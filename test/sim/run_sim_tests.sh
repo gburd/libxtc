@@ -114,7 +114,7 @@ fi
 engobjs="$bmobj"
 [ "$have_sqlxtc" -eq 1 ] || engobjs=""
 for s in engine db quack metrics vexec vxfunc sql_parse sql_parse_drv sql_ast \
-	sql_parse_gen xstore xlog wal btree btnode; do
+	sql_parse_gen xstore rowlog keydir run ef xlog wal btree btnode; do
 	[ "$have_sqlxtc" -eq 1 ] || break
 	o="$work/$s.o"
 	# shellcheck disable=SC2086
