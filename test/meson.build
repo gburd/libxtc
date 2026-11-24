@@ -48,7 +48,7 @@ munit_tests = [
   ['proc_wait_fd', 'm8'], ['recv_correlate', 'm8'], ['send_owned', 'm8'],
   ['proc_link_race', 'm8'],
   # M9
-  ['sync', 'm9'], ['par', 'm9'], ['amutex_xloop', 'm9'], ['dio_sched', 'm9'],
+  ['sync', 'm9'], ['par', 'm9'], ['thrd_wait', 'm9'], ['amutex_xloop', 'm9'], ['dio_sched', 'm9'],
   ['iosched', 'm9'], ['blocking', 'm9'], ['alloc_audit', 'm9'],
   # M10
   ['sup', 'm10'], ['reg', 'm10'], ['svr', 'm10'], ['svr_edge', 'm10'], ['svr_copies', 'm10'],

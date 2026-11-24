@@ -574,6 +574,12 @@ xtc_tuning_finding_t.probe off=8 size=8
 xtc_tuning_finding_t.current off=16 size=8
 xtc_tuning_finding_t.recommended off=24 size=8
 xtc_tuning_finding_t.advice off=32 size=8
+xtc_wait_item_t size=32 align=8
+xtc_wait_item_t.kind off=0 size=4
+xtc_wait_item_t.fd off=4 size=4
+xtc_wait_item_t.events off=8 size=4
+xtc_wait_item_t.notify off=16 size=8
+xtc_wait_item_t.revents off=24 size=4
 xtc_waker_t size=16 align=8
 xtc_waker_t.loop off=0 size=8
 xtc_waker_t.task off=8 size=8

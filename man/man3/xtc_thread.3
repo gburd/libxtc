@@ -5,18 +5,21 @@
 .Os
 .Sh NAME
 .Nm xtc_topology ,
-.Nm xtc_thread_set_cpus
-.Nd CPU topology and thread placement
+.Nm xtc_thread_set_cpus ,
+.Nm xtc_thrd_wait
+.Nd CPU topology, thread placement, and a plain-thread wait
 .Sh SYNOPSIS
 .In xtc_thread.h
 .Ft int
 .Fn xtc_topology "xtc_topo_cpu_t *out" "int max"
 .Ft int
 .Fn xtc_thread_set_cpus "const int *cpus" "int n"
+.Ft int
+.Fn xtc_thrd_wait "xtc_wait_item_t *items" "int n" "int64_t timeout_ns" "int *out_ready"
 .Sh DESCRIPTION
 .Fn xtc_topology
 describes each online CPU into
-.Fa out Ns [0.. Ns Fa max Ns ) .
+.Fa out Ns [0.. Ns Fa max ) .
 Set
 .Fa out Ns [0].size
 to
@@ -72,8 +75,68 @@ nothing is guessed from a model string.
 lets the
 .Em calling
 OS thread run only on
-.Fa cpus Ns [0.. Ns Fa n Ns ) .
+.Fa cpus Ns [0.. Ns Fa n ) .
 Called on a loop thread, it moves every fiber of the loop.
+.Pp
+.Fn xtc_thrd_wait
+blocks the calling OS thread, one that runs no loop (a device's waiter
+thread, say), until one of
+.Fa items Ns [0.. Ns Fa n )
+fires or
+.Fa timeout_ns
+passes (negative: no limit; 0: poll).
+An item is an fd
+.Pq Dv XTC_WAIT_FD : Va fd No and Va events , Dv XTC_IO_READABLE No and/or Dv XTC_IO_WRITABLE
+or a notify
+.Pq Dv XTC_WAIT_NOTIFY : Va notify .
+On return every item's
+.Va revents
+says whether it fired
+.Pq Dv XTC_IO_* No for an fd, 1 for a notify ,
+and
+.Fa *out_ready
+.Pq when not Dv NULL
+counts them.
+An fd is level-checked and left as it is.
+A notify's signal is consumed, as by
+.Fn xtc_notify_wait :
+each
+.Fn xtc_notify_signal
+goes to one waiter, a parked fiber first, then the oldest thread in
+.Fn xtc_thrd_wait ,
+else it is stored for the next wait.
+Any thread or fiber may signal.
+.Pp
+On POSIX the wait is
+.Xr poll 2
+over the fds plus a per-thread eventfd (a pipe off Linux), the same
+under every io backend.
+On Windows it is
+.Fn WSAPoll
+over SOCKETs plus a per-thread loopback socket pair, so
+.Va fd
+must be a SOCKET there.
+The thread's channel is made on its first wait and closed when it
+exits.
+.Pp
+A promise may be set from any thread
+.Pq Xr xtc_future 3 ,
+so a waiter thread completes the engine's future directly:
+.Bd -literal -offset indent
+for (;;) {
+	xtc_wait_item_t it[2] = {
+		{ .kind = XTC_WAIT_FD, .fd = dev_fd,
+		  .events = XTC_IO_READABLE },
+		{ .kind = XTC_WAIT_NOTIFY, .notify = kick },
+	};
+	if (xtc_thrd_wait(it, 2, 100 * 1000 * 1000, NULL) == XTC_E_AGAIN)
+		continue;              /* poll the runtime */
+	if (it[0].revents)
+		xtc_promise_set(pending, read_result(dev_fd), XTC_OK);
+	if (it[1].revents && stopping)
+		break;
+}
+.Ed
 .Sh RETURN VALUES
 .Fn xtc_topology
 returns the CPU count,
@@ -90,6 +153,23 @@ with
 > 0, or an
 .Fa out Ns [0].size
 of 0.
+.Pp
+.Fn xtc_thrd_wait
+returns
+.Er XTC_OK
+when an item fired,
+.Er XTC_E_AGAIN
+on timeout,
+.Er XTC_E_INVAL
+for no items, more than 1024, an fd item with a negative fd or no
+events, or a notify item with no notify,
+.Er XTC_E_STATE
+from a fiber (use
+.Fn xtc_proc_wait_fd
+and
+.Fn xtc_notify_wait
+there) or from the simulator's own thread during a run (nothing could
+end the wait), or a system error.
 .Pp
 .Fn xtc_thread_set_cpus
 returns
@@ -154,7 +234,17 @@ hard affinity.
 The answer is a property of the host, so it is not a determinism-guard
 source; it differs between hosts, so a simulation test must not let it
 steer a seeded run.
+.Fn xtc_thrd_wait
+waits in the kernel, so it is not simulated: under a simulation run a
+device thread that calls it blocks for real, outside the seed, like any
+plain-thread wait; hand the device's completions to the run with
+.Fn xtc_sim_external_begin
+.Pq Xr xtc_sim 3
+instead.
 .Sh SEE ALSO
-.Xr xtc_free 3 Pq Fn xtc_ncpus , Fn xtc_numa_node_of_cpu
+.Xr xtc_free 3 Pq Fn xtc_ncpus , Fn xtc_numa_node_of_cpu ,
+.Xr xtc_future 3 ,
+.Xr xtc_par 3 ,
+.Xr xtc_sync 3
 .Sh HISTORY
 Added in libxtc 2.4.

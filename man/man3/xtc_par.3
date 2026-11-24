@@ -103,7 +103,7 @@ and labels the pool in
 default
 .Dq par .
 Each thread registers itself
-.Pq Xr xtc_thread_register 3 .
+.Pq Fn xtc_thread_register , Xr xtc_proc 3 .
 .El
 .Pp
 One dispatch runs at a time: a second
@@ -149,7 +149,8 @@ With the cores to itself a pinned pool is no slower, and its rows stay
 in one core's cache.
 Pin when the pool owns its cores; leave it unpinned, or pin to a set
 with
-.Xr xtc_thread_set_cpus 3 ,
+.Fn xtc_thread_set_cpus
+.Pq Xr xtc_thread 3 ,
 when other work shares them.
 .Sh SIMULATION
 A pool made in a simulator build, or while the simulator is active,
@@ -180,7 +181,7 @@ or
 when a CPU of
 .Va cpus
 cannot be used
-.Pq Xr xtc_thread_set_cpus 3 ;
+.Pq Xr xtc_thread 3 ;
 or
 .Er XTC_E_NOMEM .
 .Fn xtc_par_run
@@ -221,9 +222,9 @@ xtc_par_run(pool, rows, &mm, 4096, 0);
 xtc_par_destroy(pool);
 .Ed
 .Sh SEE ALSO
-.Xr xtc_thread 3 ,
-.Xr xtc_sync 3 ,
 .Xr xtc_blocking 3 ,
-.Xr xtc_inspect 3
+.Xr xtc_inspect 3 ,
+.Xr xtc_sync 3 ,
+.Xr xtc_thread 3
 .Sh HISTORY
 Added in libxtc 2.4.

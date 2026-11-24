@@ -14,6 +14,7 @@
 #include "xtc_int.h"
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_sync.h"
+#include "sync_int.h"    /* the xtc_thrd_wait seam */
 #include "xtc_proc.h"
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore (internal) */
 #include "sim_int.h"    /* XTC_SIM_BUGGIFY / xtc_sim_fault (DST) */
@@ -474,7 +475,13 @@ struct xtc_notify {
 	unsigned off_parks;           /* off-loop condvar sleeps (test counter:
 	                               * __xtc_notify_offloop_parks) */
 	int64_t spin_ns;              /* xtc_notify_opts_t.spin_ns */
+	struct __xtc_thrd_waiter *tw_head; /* xtc_thrd_wait waiters, FIFO */
+	struct __xtc_thrd_waiter *tw_tail;
 };
+
+/* A signal no fiber takes goes to the oldest xtc_thrd_wait waiter
+ * (sync_int.h), so a thread in xtc_thrd_wait is served before one in
+ * xtc_notify_wait. */
 
 #define NT_STORED(n) xtc_atomic_load_i32(&(n)->stored, xtc_mo_relaxed)
 #define NT_SET(n, v) xtc_atomic_store_i32(&(n)->stored, (v), xtc_mo_relaxed)
@@ -528,6 +535,14 @@ static void
 notify_give_locked(xtc_notify_t *n)
 {
 	struct fiber_waiter *w = n->wq.head;
+	struct __xtc_thrd_waiter *t = n->tw_head;
+	if (w == NULL && t != NULL) {
+		n->tw_head = t->next;
+		if (n->tw_head == NULL)
+			n->tw_tail = NULL;
+		__xtc_thrd_waiter_grant(t);
+		return;
+	}
 	if (w == NULL) {
 		NT_SET(n, 1);
 		(void)pthread_cond_broadcast(&n->cv);
@@ -701,6 +716,46 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 	}
 	(void)__xtc_mtx_unlock(&n->lock);
 	return rc;
+}
+
+/* sync_int.h */
+int
+__xtc_notify_thrd_add(xtc_notify_t *n, struct __xtc_thrd_waiter *w)
+{
+	(void)__xtc_mtx_lock(&n->lock);
+	if (NT_STORED(n)) {
+		NT_SET(n, 0);
+		(void)__xtc_mtx_unlock(&n->lock);
+		return 1;
+	}
+	w->next = NULL;
+	if (n->tw_tail != NULL)
+		n->tw_tail->next = w;
+	else
+		n->tw_head = w;
+	n->tw_tail = w;
+	(void)__xtc_mtx_unlock(&n->lock);
+	return 0;
+}
+
+/* sync_int.h */
+int
+__xtc_notify_thrd_del(xtc_notify_t *n, struct __xtc_thrd_waiter *w)
+{
+	struct __xtc_thrd_waiter **pp, *prev = NULL;
+	int found = 0;
+
+	(void)__xtc_mtx_lock(&n->lock);
+	for (pp = &n->tw_head; *pp != NULL; prev = *pp, pp = &(*pp)->next)
+		if (*pp == w) {
+			*pp = w->next;
+			if (n->tw_tail == w)
+				n->tw_tail = prev;
+			found = 1;
+			break;
+		}
+	(void)__xtc_mtx_unlock(&n->lock);
+	return !found;
 }
 
 /* Test-only (not PUBLIC): off-loop condvar sleeps on n so far.  The

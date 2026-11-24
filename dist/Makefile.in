@@ -179,6 +179,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/ptc/mctx.c \
 	$(srcdir)/../src/ptc/rcu.c \
 	$(srcdir)/../src/ptc/par.c \
+	$(srcdir)/../src/ptc/thrd_wait.c \
 	$(srcdir)/../src/ptc/chash.c \
 	$(srcdir)/../src/ptc/cskip.c \
 	$(srcdir)/../src/ptc/prob.c \
@@ -281,6 +282,7 @@ LIB_OBJS	= \
 	mctx.o \
 	rcu.o \
 	par.o \
+	thrd_wait.o \
 	chash.o \
 	cskip.o \
 	prob.o \
@@ -511,6 +513,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_send_owned \
 		  test_sync \
 		  test_par \
+		  test_thrd_wait \
 		  test_amutex_xloop \
 		  test_dio_sched \
 		  test_iosched \
@@ -862,6 +865,9 @@ rcu.o: $(srcdir)/../src/ptc/rcu.c xtc_config.h
 
 par.o: $(srcdir)/../src/ptc/par.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/par.c
+
+thrd_wait.o: $(srcdir)/../src/ptc/thrd_wait.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/thrd_wait.c
 
 chash.o: $(srcdir)/../src/ptc/chash.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chash.c
@@ -2139,6 +2145,12 @@ test_par: $(srcdir)/../test/m9/test_par.c \
 		$(srcdir)/../test/m9/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m9 \
 		-o $@ $(srcdir)/../test/m9/test_par.c \
+		$(srcdir)/../test/m9/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_thrd_wait: $(srcdir)/../test/m9/test_thrd_wait.c \
+		$(srcdir)/../test/m9/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m9 \
+		-o $@ $(srcdir)/../test/m9/test_thrd_wait.c \
 		$(srcdir)/../test/m9/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_amutex_xloop: $(srcdir)/../test/m9/test_amutex_xloop.c \

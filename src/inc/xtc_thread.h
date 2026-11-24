@@ -5,7 +5,8 @@
  *
  * src/inc/xtc_thread.h
  *	Plain OS threads: where they run (xtc_thread_set_cpus), what the
- *	CPUs are (xtc_topology).
+ *	CPUs are (xtc_topology), and how a thread that is not a loop
+ *	waits for fds and xtc_notify signals together (xtc_thrd_wait).
  *	See xtc_thread(3).
  */
 
@@ -21,6 +22,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* The notify of xtc_sync.h, named here so this header stands alone. */
+typedef struct xtc_notify xtc_notify_t;
 
 /*
  * One logical CPU, as xtc_topology reports it.  Every group id names
@@ -68,6 +72,48 @@ XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
  * PUBLIC: int xtc_thread_set_cpus __P((const int *, int));
  */
 XTC_API int xtc_thread_set_cpus(const int *cpus, int n);
+
+/*
+ * xtc_thrd_wait: block the calling OS thread until an fd is ready, an
+ * xtc_notify is signalled, or the timeout passes.
+ */
+typedef enum xtc_wait_kind {
+	XTC_WAIT_FD     = 1,    /* .fd, waiting for .events */
+	XTC_WAIT_NOTIFY = 2     /* .notify */
+} xtc_wait_kind_t;
+
+typedef struct xtc_wait_item {
+	int           kind;     /* xtc_wait_kind_t */
+	int           fd;       /* XTC_WAIT_FD: the fd (a SOCKET on Windows) */
+	uint32_t      events;   /* XTC_WAIT_FD: XTC_IO_READABLE | WRITABLE */
+	xtc_notify_t *notify;   /* XTC_WAIT_NOTIFY */
+	uint32_t      revents;  /* out: XTC_IO_* for an fd, 1 for a notify */
+} xtc_wait_item_t;
+
+/*
+ * xtc_thrd_wait --
+ *	Wait on items[0..n): fds for readiness and notifies for a signal.
+ *	timeout_ns < 0 waits forever, 0 polls.  On return every item's
+ *	revents says whether it fired, and *out_ready (may be NULL) counts
+ *	the items that did.  A notify that fired had its signal CONSUMED,
+ *	as xtc_notify_wait would; an fd is level-checked and left as is.
+ *	Returns XTC_OK when at least one item fired, XTC_E_AGAIN on
+ *	timeout, XTC_E_INVAL for a bad item, XTC_E_STATE from a fiber
+ *	(use xtc_wait_fd and xtc_notify_wait there) or from the simulator's
+ *	own thread during a run (nothing could end the wait).
+ *
+ *	Each signal goes to one waiter: a parked fiber first (oldest
+ *	first), then the oldest thread in xtc_thrd_wait, else it is stored
+ *	for the next wait.  xtc_notify_signal from any thread or fiber wakes
+ *	it.  POSIX: poll(2) over the fds plus a per-thread eventfd (a pipe
+ *	off Linux), the same under every io backend; Windows: WSAPoll over
+ *	SOCKETs plus a per-thread loopback socket pair, so .fd must be a
+ *	SOCKET there.  The thread's channel is closed when it exits.
+ *
+ * PUBLIC: int xtc_thrd_wait __P((xtc_wait_item_t *, int, int64_t, int *));
+ */
+XTC_API int xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns,
+    int *out_ready);
 
 #ifdef __cplusplus
 }

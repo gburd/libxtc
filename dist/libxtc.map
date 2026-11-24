@@ -193,6 +193,7 @@ XTC_2.4 {
 		xtc_par_destroy;
 		xtc_par_run;
 		xtc_par_stats;
+		xtc_thrd_wait;
 		xtc_thread_set_cpus;
 		xtc_topology;
 } XTC_2.3;
