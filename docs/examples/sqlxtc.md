@@ -358,6 +358,23 @@ refuses it again at every later start; it does not open an empty store
 over it.  A store from sqlxtc 2.2 and earlier (a page file and a
 one-file log at `NAME-wal`) is refused by name and not converted.
 
+A refused start changes no file, so each of these steps can be tried
+and undone:
+
+- **`NAME-wal` missing, or without a `MANIFEST`.**  Put the directory
+  back, from wherever it went or from a backup, and the store opens
+  with every row.  To accept the loss instead, remove the page file:
+  an absent page file starts a new, empty store.
+- **The log ends short of the clean close's tail** (below).  Restore
+  the missing segments.  To accept losing the commits they held,
+  truncate the page file to 0 bytes: the start then refills it from
+  the row log that is left and runs with what that log holds.
+- **The segment that holds the flush boundary is missing** (after a
+  crash, or with every segment gone and the `MANIFEST` kept).  Only
+  restoring that segment opens the store; removing or truncating the
+  page file does not.  The run files cannot be opened without it, so
+  the alternative is to move the store aside and start a new one.
+
 The page file's format below is the one 2.0 writes and reads.  It is
 frozen: a change to anything below bumps the version field named with
 it, and an older page file is rebuilt from the row log rather than read
@@ -388,7 +405,7 @@ holds and *clean* is 1; anything else (a crash, a 1.59 `XBT1` or 1.60
 `XBT2` store, a damaged page 0) discards the page file and rebuilds it
 from the row log.  After a clean close the log must end where the close
 recorded; a log that ends anywhere else has lost segments, and the start
-is refused.
+is refused (see above for what to do).
 
 *B-tree node* (every other page that is not out-of-line value data):
 a 48-byte header, a slot array growing up, and cells growing down from
