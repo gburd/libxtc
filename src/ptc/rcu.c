@@ -39,6 +39,7 @@
 #include "xtc_rcu.h"
 #include "xtc_slab.h"
 #include "xtc_async.h"     /* xtc_yield (DST drain) */
+#include "xtc_sim.h"       /* xtc_sim_clock_advance (DST drain) */
 #include "xtc_proc.h"      /* __xtc_proc_ctx_save/restore */
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore (internal) */
 #include "coro_int.h"      /* __xtc_current_task */
@@ -586,6 +587,12 @@ xtc_rcu_synchronize(void)
 		 */
 		if (__xtc_current_task() != NULL) {
 			void *proc_ctx = __xtc_proc_ctx_save();
+			/* Under the virtual clock, the wait costs time: a reader
+			 * parked on a timed wait inside its read side wakes only
+			 * when virtual time passes, which it never would while
+			 * this writer stays runnable. */
+			if (xtc_sim_clock_active())
+				xtc_sim_clock_advance(1000);
 			xtc_yield();
 			__xtc_proc_ctx_restore(proc_ctx);
 		} else {
