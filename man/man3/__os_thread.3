@@ -11,6 +11,7 @@
 .Nm __os_thread_yield ,
 .Nm __os_thread_setname ,
 .Nm __os_thread_set_affinity ,
+.Nm __os_thread_set_cpus ,
 .Nm __os_thread_apply_default_qos ,
 .Nm __os_thread_atexit ,
 .Nm __os_call_once
@@ -31,6 +32,8 @@
 .Fn __os_thread_setname "const char *name"
 .Ft int
 .Fn __os_thread_set_affinity "int cpu"
+.Ft int
+.Fn __os_thread_set_cpus "const int *cpus" "int n"
 .Ft void
 .Fn __os_thread_apply_default_qos "void"
 .Ft int
@@ -97,6 +100,14 @@ It is a best-effort hint elsewhere
 on those platforms it returns
 .Dv XTC_E_NOSYS
 and the thread is left to the scheduler.
+.Pp
+.Fn __os_thread_set_cpus
+pins the calling thread to the
+.Fa n
+CPUs of
+.Fa cpus ;
+it is the body of the public
+.Xr xtc_thread_set_cpus 3 .
 .Pp
 .Fn __os_thread_apply_default_qos
 applies the runtime's default quality-of-service class to the calling

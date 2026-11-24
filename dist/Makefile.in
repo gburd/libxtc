@@ -129,6 +129,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/os/os_tls.c \
 	$(srcdir)/../src/os/os_mutex.c \
 	$(srcdir)/../src/os/os_cpu.c \
+	$(srcdir)/../src/os/os_topo.c \
 	$(srcdir)/../src/os/os_tuning.c \
 	$(srcdir)/../src/os/os_crypto.c \
 	$(srcdir)/../src/os/os_pkey.c \
@@ -228,6 +229,7 @@ LIB_OBJS	= \
 	os_tls.o \
 	os_mutex.o \
 	os_cpu.o \
+	os_topo.o \
 	os_tuning.o \
 	os_crypto.o \
 	os_pkey.o \
@@ -383,6 +385,7 @@ LIB_HDRS_PUBLIC	= \
 	$(srcdir)/../src/inc/xtc_dispatch.h \
 	$(srcdir)/../src/inc/xtc_tailcall.h \
 	$(srcdir)/../src/inc/xtc_tls.h \
+	$(srcdir)/../src/inc/xtc_thread.h \
 	$(srcdir)/../src/inc/xtc_tnt.h \
 	$(srcdir)/../src/inc/xtc_trace.h
 STATIC_LIB	= libxtc.a
@@ -764,6 +767,9 @@ sim.o: $(srcdir)/../src/evt/sim.c xtc_config.h
 
 os_cpu.o: $(srcdir)/../src/os/os_cpu.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_cpu.c
+
+os_topo.o: $(srcdir)/../src/os/os_topo.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_topo.c
 
 os_tuning.o: $(srcdir)/../src/os/os_tuning.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_tuning.c

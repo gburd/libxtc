@@ -16,6 +16,7 @@
 #            xtc_osproc.h xtc_tnt.h
 #
 # NOT layer-owned (deliberately usable from any layer >= L1):
+#   xtc_thread.h -- topology and pinning, in src/os/os_topo.c.
 #   xtc_slab.h  -- the slab CORE is an allocator primitive that depends
 #                  only on the __os_* substrate (the L3-dependent
 #                  reaper convenience lives in src/ptc/slab_reaper.c).

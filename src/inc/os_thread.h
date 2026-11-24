@@ -221,4 +221,13 @@ XTC_API int __os_sem_post(__os_sem_t *s);
 XTC_API int __os_sem_wait(__os_sem_t *s);
 XTC_API int __os_sem_trywait(__os_sem_t *s);
 
+/*
+ * --- CPU sets (src/os/os_topo.c) ---
+ *
+ * Pin the CALLING thread to the n CPUs in cpus[].
+ *
+ * PUBLIC: int __os_thread_set_cpus __P((const int *, int));
+ */
+XTC_API int __os_thread_set_cpus(const int *cpus, int n);
+
 #endif /* XTC_OS_THREAD_H */

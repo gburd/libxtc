@@ -90,7 +90,7 @@ LIBS="-pthread"
 # librt on the BSDs and illumos (in libc on modern glibc), so link -lrt
 # there too.
 case "$(uname -s 2>/dev/null)" in
-	SunOS) LIBS="$LIBS -lsocket -lnsl -lrt" ;;
+	SunOS) LIBS="$LIBS -lsocket -lnsl -lrt -lkstat -llgrp" ;;
 	FreeBSD|NetBSD|OpenBSD|DragonFly) LIBS="$LIBS -lrt" ;;
 esac
 if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists liburing 2>/dev/null; then

@@ -205,7 +205,7 @@ if host_sys == 'windows'
     lib_deps += cc.find_library(l, required : false)
   endforeach
 elif host_sys == 'sunos'
-  foreach l : ['socket', 'nsl']
+  foreach l : ['socket', 'nsl', 'kstat', 'lgrp']
     lib_deps += cc.find_library(l, required : false)
   endforeach
 endif
@@ -389,6 +389,7 @@ lib_sources = files(
   'src/os/os_tls.c',
   'src/os/os_mutex.c',
   'src/os/os_cpu.c',
+  'src/os/os_topo.c',
   'src/os/os_tuning.c',
   'src/os/os_crypto.c',
   'src/os/os_pkey.c',
@@ -645,6 +646,7 @@ install_headers(
   'src/inc/xtc_dispatch.h',
   'src/inc/xtc_tailcall.h',
   'src/inc/xtc_tls.h',
+  'src/inc/xtc_thread.h',
   'src/inc/xtc_tnt.h',
   'src/inc/xtc_trace.h',
 )
