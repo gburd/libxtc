@@ -385,8 +385,20 @@ The restart intensity counts the death when it happens, not when the
 restart runs, so a backoff never lets more than
 .Va max_restarts
 deaths through within
-.Va period_ns ;
-pick a period longer than the delays it should cover.  The restart
+.Va period_ns .
+A child that fails on every start dies once per delay, and its deaths
+come closest together while the delay is still doubling.  So the
+supervisor gives up when
+.Va period_ns
+is longer than the first
+.Va max_restarts
+delays added up, and lets the child crash-loop for as long as it fails
+when the period is shorter.  With the delays above and
+.Va max_restarts
+of 10, that sum is 0.1 + 0.2 + ... + 6.4 + 10 + 10 + 10 = 42.7 s: a
+period of 30 s keeps restarting the child every 10 s, and a period of
+60 s gives up about 43 s after the first failure.  The time each
+incarnation runs before it dies adds to the spacing.  The restart
 counts
 .Pq Fn xtc_sup_n_restarts , Fn xtc_sup_child_restarts
 count a restart that waits when it runs, and one that does not wait at
