@@ -33,6 +33,12 @@
  *	  REPLAY    the same seed gives the same fingerprint (the order of
  *	            the ops' results, the watcher's wakes, and the names
  *	            left after the crash).
+ *	  WATCHGEN  a second run per seed rewrites one file in place, the
+ *	            same size each time, with its modification time pinned
+ *	            (what a kernel with coarse timestamps gives two writes
+ *	            within one tick): the watcher must still wake for every
+ *	            write, because under the simulator the watch hashes the
+ *	            file's change generation, not real time.
  *
  *	usage: test_sim_aiofs [base [count]]
  */
@@ -307,6 +313,76 @@ open_fds(void)
 	return n;
 }
 
+/* WATCHGEN: GEN_WRITES same-size rewrites of one file, each with its
+ * mtime pinned, one per GEN_STEP virtual ns; the watcher waits for each. */
+#define GEN_WRITES 8
+#define GEN_STEP (250LL * 1000 * 1000)  /* > the 100 ms poll */
+static int g_gen_fd = -1, g_gen_wakes, g_gen_done;
+
+static void
+gen_writer(void *arg)
+{
+	struct timespec pin[2] = { { 1000, 0 }, { 1000, 0 } };
+	uint32_t v;
+	int i;
+
+	(void)arg;
+	for (i = 0; i < GEN_WRITES; i++) {
+		(void)xtc_proc_sleep(GEN_STEP);
+		v = (uint32_t)i;
+		(void)xtc_aio_pwrite(g_gen_fd, &v, sizeof v, 0);
+		(void)futimens(g_gen_fd, pin);
+	}
+	g_gen_done = 1;
+}
+
+static void
+gen_watcher(void *arg)
+{
+	xtc_fs_watch_t *w = NULL;
+	(void)arg;
+	if (xtc_fs_watch_open(g_dir, &w) != XTC_OK)
+		return;
+	while (!g_gen_done || g_gen_wakes < GEN_WRITES)
+		if (xtc_fs_watch_wait(w, 4 * GEN_STEP) == XTC_OK)
+			g_gen_wakes++;
+		else if (g_gen_done)
+			break;
+	xtc_fs_watch_close(w);
+}
+
+static int
+run_gen(uint64_t seed)
+{
+	xtc_exec_t *e = NULL;
+	char path[600];
+	uint32_t z = 0;
+	int rc;
+
+	(void)snprintf(path, sizeof path, "%s/gen", g_dir);
+	if ((g_gen_fd = open(path, O_CREAT | O_RDWR, 0644)) < 0 ||
+	    write(g_gen_fd, &z, sizeof z) != (ssize_t)sizeof z)
+		return 1;
+	g_gen_wakes = g_gen_done = 0;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	        .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
+		return 1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), gen_writer, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), gen_watcher, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, MAX_STEPS);
+	xtc_exec_destroy(e);
+	(void)close(g_gen_fd);
+	(void)unlink(path);
+	fold((uint64_t)g_gen_wakes);
+	if (rc != XTC_OK || g_gen_wakes != GEN_WRITES) {
+		printf("  seed 0x%016llx: FAIL WATCHGEN: %d wakes for %d "
+		    "same-size writes in one timestamp tick (rc=%d)\n",
+		    (unsigned long long)seed, g_gen_wakes, GEN_WRITES, rc);
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_one(uint64_t seed, uint64_t *out_fp)
 {
@@ -373,6 +449,8 @@ run_one(uint64_t seed, uint64_t *out_fp)
 	}
 	xtc_sim_io_ns_enable(0);
 	if (check_durable(seed) != 0)
+		bad = 1;
+	if (run_gen(seed) != 0)
 		bad = 1;
 	(void)close(g_dirfd);
 	g_dirfd = -1;

@@ -83,6 +83,13 @@ XTC_API void     __xtc_sim_io_ns_done(int kind, const char *a,
                      const char *b);
 XTC_API void     __xtc_sim_io_ns_synced(int fd);
 
+/* File change generations for the directory watch under the simulator
+ * (sim.c): io_sim.c bumps fd's file on every write (reset: the open
+ * created it), and the watch hashes a path's generation, not its real
+ * modification time. */
+XTC_API void     __xtc_sim_io_file_bump(int fd, int reset);
+XTC_API uint64_t __xtc_sim_io_path_gen(const char *path);
+
 /* The network model's draws (proc.c's cross-loop delivery). */
 XTC_API int      __xtc_sim_partition_blocked(int src_loop_id,
                      int dst_loop_id);

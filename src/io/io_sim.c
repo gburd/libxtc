@@ -598,6 +598,8 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		n = pwrite(a->fd, a->buf, (size_t)persist, (off_t)a->off); /* XTC_BLOCKING_OK: sim inline file op */
 		if (n > 0)
 			__xtc_sim_io_wb_wrote(a->fd, a->off + (uint64_t)n);
+		if (n >= 0)
+			__xtc_sim_io_file_bump(a->fd, 0);
 		if (n < 0)
 			res = -errno;
 		else if (persist < (int)a->len)
@@ -633,6 +635,8 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		n = pwritev(a->fd, (const struct iovec *)a->iov, a->iovcnt,
 		    (off_t)a->off); /* XTC_BLOCKING_OK: sim inline file op */
 		res = n < 0 ? -errno : (int)n;
+		if (n >= 0)
+			__xtc_sim_io_file_bump(a->fd, 0);
 		break;
 	default:
 		return XTC_E_INVAL;
@@ -731,6 +735,9 @@ __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
 		if (kind != 0)
 			__xtc_sim_io_ns_before(kind, ns->path, ns->path2);
 		res = __xtc_fs_ns_exec(ns);
+		if (res >= 0 && ns->op == __XTC_FS_NS_OPEN &&
+		    (ns->created || (ns->flags & XTC_FS_TRUNC) != 0))
+			__xtc_sim_io_file_bump(res, ns->created);
 		if (res >= 0 && kind != 0 &&
 		    (kind != XTC_SIM_NS_CREATE || ns->created))
 			__xtc_sim_io_ns_done(kind, ns->path, ns->path2);

@@ -92,8 +92,10 @@ struct xtc_fs_watch {
  * The directory's signature for the poll: an FNV-1a hash over every
  * entry's name, size and modification time, in the order xtc_fs_dir_next
  * gives (the same order between two scans of an unchanged directory on
- * every file system the poll runs on).  Returns XTC_OK or the error of
- * opening the directory.
+ * every file system the poll runs on).  Under the simulator the file's
+ * change generation (__xtc_sim_io_path_gen) stands in for the time,
+ * which would make the watch depend on real elapsed time rather than on
+ * the seed.  Returns XTC_OK or the error of opening the directory.
  */
 static int
 fsw_signature(const char *path, uint64_t *out)
@@ -102,9 +104,9 @@ fsw_signature(const char *path, uint64_t *out)
 	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
 	const char *name;
 	char full[1024];
-	uint64_t h = 0xcbf29ce484222325ull;
+	uint64_t h = 0xcbf29ce484222325ull, t;
 	size_t i;
-	int rc;
+	int rc, sim = __xtc_sim_active();
 
 	if ((rc = xtc_fs_dir_open(path, &d)) != XTC_OK)
 		return rc;
@@ -112,10 +114,12 @@ fsw_signature(const char *path, uint64_t *out)
 		for (i = 0; name[i] != '\0'; i++)
 			h = (h ^ (unsigned char)name[i]) * 0x100000001b3ull;
 		(void)snprintf(full, sizeof full, "%s/%s", path, name);
-		if (xtc_fs_lstat(full, &st) == XTC_OK)
-			h = ((h ^ (uint64_t)st.bytes) * 0x100000001b3ull ^
-			        (uint64_t)st.mtime_ns) *
+		if (xtc_fs_lstat(full, &st) == XTC_OK) {
+			t = sim ? __xtc_sim_io_path_gen(full) :
+			          (uint64_t)st.mtime_ns;
+			h = ((h ^ (uint64_t)st.bytes) * 0x100000001b3ull ^ t) *
 			    0x100000001b3ull;
+		}
 		h = (h ^ 0xff) * 0x100000001b3ull;
 	}
 	xtc_fs_dir_close(d);

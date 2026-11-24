@@ -232,6 +232,7 @@ xtc_sim_nondeterminism_count(void)
 }
 
 static void __ext_reset(void);
+static void gen_reset(void);
 
 /* PUBLIC: void xtc_sim_activate __P((uint64_t)); */
 void
@@ -247,6 +248,7 @@ xtc_sim_activate(uint64_t seed)
 	}
 	xtc_atomic_store_i32(&g_nondet_count, 0, xtc_mo_relaxed);
 	__ext_reset();
+	gen_reset();
 	g_sim_thread = 1;
 	xtc_atomic_store_i32(&g_sim_active, 1, xtc_mo_release);
 }
@@ -1236,6 +1238,113 @@ int
 xtc_sim_io_ns_crash(void)
 {
 	return XTC_OK;
+}
+#endif /* !_WIN32 */
+
+/*
+ * File change generations, for the directory watch under the simulator
+ * (src/ptc/fswatch.c).  The watch's poll would otherwise hash each
+ * entry's real modification time, which depends on real elapsed time
+ * and the kernel's timestamp granularity, not on the seed: two writes
+ * of one size within a timestamp tick look like one.  Instead every
+ * simulated write (and every open that creates or truncates) bumps a
+ * counter keyed by the file's device and inode, and the watch hashes
+ * the counter.  The counter is a function of the run's operations, so
+ * the watch replays.  The table resets on each xtc_sim_activate, and a
+ * create resets its file's counter (an inode number reused from a
+ * removed file must not carry that file's count).  Bounded: past
+ * XTC_SIM_GEN_MAX files a new file has generation 0, which the watch
+ * still sees through its name and size.
+ */
+#if !defined(_WIN32)
+#define XTC_SIM_GEN_MAX 1024
+struct sim_gen_ent { dev_t dev; ino_t ino; uint64_t gen; };
+static struct sim_gen_ent g_gen[XTC_SIM_GEN_MAX];
+static int g_gen_n;
+static pthread_mutex_t g_gen_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void
+gen_reset(void)
+{
+	(void)pthread_mutex_lock(&g_gen_lock);
+	g_gen_n = 0;
+	(void)pthread_mutex_unlock(&g_gen_lock);
+}
+
+static struct sim_gen_ent *
+gen_slot_locked(const struct stat *st, int add)
+{
+	int k;
+	for (k = 0; k < g_gen_n; k++)
+		if (g_gen[k].dev == st->st_dev && g_gen[k].ino == st->st_ino)
+			return &g_gen[k];
+	if (!add || g_gen_n >= XTC_SIM_GEN_MAX)
+		return NULL;
+	g_gen[g_gen_n].dev = st->st_dev;
+	g_gen[g_gen_n].ino = st->st_ino;
+	g_gen[g_gen_n].gen = 0;
+	return &g_gen[g_gen_n++];
+}
+
+/*
+ * PUBLIC: void __xtc_sim_io_file_bump __P((int, int));
+ *
+ * fd's file changed under the simulator: bump its generation, or with
+ * reset set (the open created the file) start it again from 1.
+ */
+void
+__xtc_sim_io_file_bump(int fd, int reset)
+{
+	struct sim_gen_ent *e;
+	struct stat st;
+
+	if (!__xtc_sim_active() || fstat(fd, &st) != 0)
+		return;
+	(void)pthread_mutex_lock(&g_gen_lock);
+	if ((e = gen_slot_locked(&st, 1)) != NULL)
+		e->gen = reset ? 1 : e->gen + 1;
+	(void)pthread_mutex_unlock(&g_gen_lock);
+}
+
+/*
+ * PUBLIC: uint64_t __xtc_sim_io_path_gen __P((const char *));
+ *
+ * The generation of path's file (not following a symlink); 0 for a file
+ * no simulated write touched.
+ */
+uint64_t
+__xtc_sim_io_path_gen(const char *path)
+{
+	struct sim_gen_ent *e;
+	struct stat st;
+	uint64_t g = 0;
+
+	if (lstat(path, &st) != 0)
+		return 0;
+	(void)pthread_mutex_lock(&g_gen_lock);
+	if ((e = gen_slot_locked(&st, 0)) != NULL)
+		g = e->gen;
+	(void)pthread_mutex_unlock(&g_gen_lock);
+	return g;
+}
+#else /* _WIN32: the sim I/O backend is POSIX-only */
+static void
+gen_reset(void)
+{
+}
+
+void
+__xtc_sim_io_file_bump(int fd, int reset)
+{
+	(void)fd;
+	(void)reset;
+}
+
+uint64_t
+__xtc_sim_io_path_gen(const char *path)
+{
+	(void)path;
+	return 0;
 }
 #endif /* !_WIN32 */
 
