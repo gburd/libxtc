@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd May 28, 2026
+.Dd November 24, 2026
 .Dt XTC_STATS 3
 .Os
 .Sh NAME
@@ -37,6 +37,12 @@
 .Nm xtc_metrics_dump_prometheus ,
 .Nm xtc_metrics_write_prometheus ,
 .Nm xtc_metrics_set_help ,
+.Nm xtc_metric_family_create ,
+.Nm xtc_metric_family_counter ,
+.Nm xtc_metric_family_gauge ,
+.Nm xtc_metric_family_hist ,
+.Nm xtc_metric_family_refused ,
+.Nm xtc_metric_family_destroy ,
 .Nm xtc_runtime_tuning_check ,
 .Nm xtc_runtime_tuning_check_ex ,
 .Nm xtc_tuning_check
@@ -108,6 +114,18 @@
 .Fn xtc_metrics_write_prometheus "xtc_metrics_write_fn fn" "void *user"
 .Ft int
 .Fn xtc_metrics_set_help "const void *metric" "const char *help"
+.Ft int
+.Fn xtc_metric_family_create "const xtc_metric_family_opts_t *opts" "xtc_metric_family_t **out"
+.Ft int
+.Fn xtc_metric_family_counter "xtc_metric_family_t *f" "const char *const *values" "xtc_counter_t **out"
+.Ft int
+.Fn xtc_metric_family_gauge "xtc_metric_family_t *f" "const char *const *values" "xtc_gauge_t **out"
+.Ft int
+.Fn xtc_metric_family_hist "xtc_metric_family_t *f" "const char *const *values" "xtc_hist_t **out"
+.Ft uint64_t
+.Fn xtc_metric_family_refused "const xtc_metric_family_t *f"
+.Ft void
+.Fn xtc_metric_family_destroy "xtc_metric_family_t *f"
 .Ft void
 .Fn xtc_runtime_tuning_check "void"
 .Ft int
@@ -376,6 +394,97 @@ xtc_hist_record_value(ttft, first_token_s);
 /* The scrape handler: */
 xtc_metrics_write_prometheus(send_page, conn);
 .Ed
+.Sh LABELLED FAMILIES
+A family (2.4) is one Prometheus family, one
+.Li # HELP
+and one
+.Li # TYPE ,
+whose children are counters, gauges or histograms told apart by a fixed
+set of label names, one child per tuple of label values.
+.Fn xtc_metric_family_create
+takes an
+.Vt xtc_metric_family_opts_t
+initialized with
+.Dv XTC_METRIC_FAMILY_OPTS_INIT :
+.Bl -tag -width "label_names" -offset indent
+.It Va kind
+.Dv XTC_METRIC_COUNTER ,
+.Dv XTC_METRIC_GAUGE ,
+or
+.Dv XTC_METRIC_HIST .
+.It Va name , Va help
+The family's name (made a Prometheus name as for a plain metric) and
+its help text, or
+.Dv NULL ;
+copied.
+.It Va label_names , Va n_labels
+1 to
+.Dv XTC_METRIC_FAMILY_LABELS_MAX
+(8) label names, each
+.Li [a-zA-Z_][a-zA-Z0-9_]* ,
+not starting with
+.Dq __ ,
+distinct, and for a histogram not
+.Dq le ;
+copied.
+.It Va max_children
+The cardinality bound: 0 is 1024, at most 65536.
+.It Va hist_bounds , Va n_hist_bounds , Va hist_scale
+For a histogram: fixed bucket bounds as for
+.Fn xtc_hist_create_bounds
+.Pq Dv NULL : No log-linear ,
+and the exposition factor of
+.Fn xtc_hist_set_scale
+(0 is 1.0).
+.El
+.Pp
+.Fn xtc_metric_family_counter ,
+.Fn xtc_metric_family_gauge ,
+and
+.Fn xtc_metric_family_hist
+return the child for the
+.Va n_labels
+.Fa values
+(any bytes but NUL; copied), creating it on first use.
+The child belongs to the family: do not destroy it, and keep the pointer
+for the hot path, since the lookup takes the family's lock and compares
+the values.
+They return
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+argument or value, or the wrong kind.
+At the bound a new tuple gets
+.Dv XTC_E_RESOURCE
+and no child; the children that exist keep working, and
+.Fn xtc_metric_family_refused
+counts the refusals.
+The bound keeps a label fed from client input (a path, a user id) from
+growing the page and the heap without limit.
+.Fn xtc_metric_family_destroy
+frees the family and every child.
+.Pp
+.Fn xtc_metrics_write_prometheus
+renders a family as one block: its
+.Li # HELP
+and
+.Li # TYPE ,
+then each child's samples with its labels, in creation order, a
+histogram's
+.Li le
+label last:
+.Bd -literal -offset indent
+# HELP davros_requests_total Requests by status.
+# TYPE davros_requests_total counter
+davros_requests_total{status="200",method="GET"} 7
+davros_requests_total{status="500",method="POST"} 1
+.Ed
+.Pp
+A label value's backslash, double quote and newline are escaped.
+.Fn xtc_metrics_iterate
+visits a family once, with kind
+.Dv XTC_METRIC_FAMILY
+and the family as the handle.
 .Sh PROMETHEUS OUTPUT
 .Fn xtc_metrics_write_prometheus
 renders every registered metric in the Prometheus text exposition
@@ -582,3 +691,4 @@ Appeared in xtc 0.1.
 and
 .Fn xtc_metrics_set_help
 appeared in xtc 2.2, as did the valid Prometheus exposition.
+The labelled families appeared in xtc 2.4.

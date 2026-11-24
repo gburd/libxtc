@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): labelled metric families
+
+`xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer
+with per-status or per-device series rendered those families itself,
+outside `xtc_metrics_write_prometheus` (davros, report 21.6).  2.4 adds
+`xtc_metric_family_create` (a kind, a name, help, and 1 to 8 label
+names) and `xtc_metric_family_counter` / `_gauge` / `_hist`, which
+return the child for a tuple of label values.  The page renders a
+family once, one HELP and TYPE, a labelled sample per child;
+`promtool check metrics` accepts it.  The family's cardinality is
+bounded (1024 children by default, `max_children` up to 65536): past
+it a new tuple gets `XTC_E_RESOURCE` and no child, existing children
+keep working, and `xtc_metric_family_refused` counts the refusals.
+`xtc_metrics_iterate` reports a family as the new kind
+`XTC_METRIC_FAMILY`; a visitor that switches over the kind needs a
+default.
+
 ## CHANGED (2.4): a connection fd's TLS session, and a handshake with a deadline
 
 A server whose writers hold only a connection fd kept its own

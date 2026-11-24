@@ -196,6 +196,12 @@ XTC_2.4 {
 		xtc_fs_watch_close;
 		xtc_fs_watch_open;
 		xtc_fs_watch_wait;
+		xtc_metric_family_counter;
+		xtc_metric_family_create;
+		xtc_metric_family_destroy;
+		xtc_metric_family_gauge;
+		xtc_metric_family_hist;
+		xtc_metric_family_refused;
 		xtc_sim_io_ns_crash;
 		xtc_sim_io_ns_enable;
 		xtc_tls_by_fd;

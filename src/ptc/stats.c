@@ -156,12 +156,12 @@ struct xtc_counter {
 	struct counter_shard *shards;
 };
 
-int
-xtc_counter_create(const char *name, xtc_counter_t **out)
+/* A counter; registered unless it is a family's child (reg 0). */
+static int
+__counter_new(const char *name, int reg, xtc_counter_t **out)
 {
 	xtc_counter_t *c;
 	int rc;
-	if (name == NULL || out == NULL) return XTC_E_INVAL;
 	if ((rc = __os_calloc(1, sizeof *c, (void **)&c)) != XTC_OK) return rc;
 	strncpy(c->name, name, XTC_STATS_NAME_MAX - 1);
 	c->n_cpus = __ncpus();
@@ -175,9 +175,24 @@ xtc_counter_create(const char *name, xtc_counter_t **out)
 		return rc;
 	}
 	memset(c->shards, 0, (size_t)c->n_cpus * sizeof *c->shards);
-	__reg_add(c, XTC_METRIC_COUNTER, c->name);
+	if (reg)
+		__reg_add(c, XTC_METRIC_COUNTER, c->name);
 	*out = c;
 	return XTC_OK;
+}
+
+int
+xtc_counter_create(const char *name, xtc_counter_t **out)
+{
+	if (name == NULL || out == NULL) return XTC_E_INVAL;
+	return __counter_new(name, 1, out);
+}
+
+static void
+__counter_free(xtc_counter_t *c)
+{
+	__os_aligned_free(c->shards);
+	__os_free(c);
 }
 
 void
@@ -185,8 +200,7 @@ xtc_counter_destroy(xtc_counter_t *c)
 {
 	if (c == NULL) return;
 	__reg_remove(c);
-	__os_aligned_free(c->shards);
-	__os_free(c);
+	__counter_free(c);
 }
 
 void
@@ -224,17 +238,24 @@ struct xtc_gauge {
 	int64_t value;
 };
 
-int
-xtc_gauge_create(const char *name, xtc_gauge_t **out)
+static int
+__gauge_new(const char *name, int reg, xtc_gauge_t **out)
 {
 	xtc_gauge_t *g;
 	int rc;
-	if (name == NULL || out == NULL) return XTC_E_INVAL;
 	if ((rc = __os_calloc(1, sizeof *g, (void **)&g)) != XTC_OK) return rc;
-	strncpy(g->name, name, XTC_STATS_NAME_MAX - 1);
-	__reg_add(g, XTC_METRIC_GAUGE, g->name);
+	(void)snprintf(g->name, sizeof g->name, "%s", name);
+	if (reg)
+		__reg_add(g, XTC_METRIC_GAUGE, g->name);
 	*out = g;
 	return XTC_OK;
+}
+
+int
+xtc_gauge_create(const char *name, xtc_gauge_t **out)
+{
+	if (name == NULL || out == NULL) return XTC_E_INVAL;
+	return __gauge_new(name, 1, out);
 }
 
 void
@@ -366,12 +387,11 @@ __hist_one_bits(void)
 	return bits;
 }
 
-int
-xtc_hist_create(const char *name, xtc_hist_t **out)
+static int
+__hist_new(const char *name, int reg, xtc_hist_t **out)
 {
 	xtc_hist_t *h;
 	int rc;
-	if (name == NULL || out == NULL) return XTC_E_INVAL;
 	if ((rc = __os_calloc(1, sizeof *h, (void **)&h)) != XTC_OK) return rc;
 	strncpy(h->name, name, XTC_STATS_NAME_MAX - 1);
 	h->n_cpus = __ncpus();
@@ -385,28 +405,44 @@ xtc_hist_create(const char *name, xtc_hist_t **out)
 		return rc;
 	}
 	memset(h->shards, 0, (size_t)h->n_cpus * sizeof *h->shards);
-	__reg_add(h, XTC_METRIC_HIST, h->name);
+	if (reg)
+		__reg_add(h, XTC_METRIC_HIST, h->name);
 	*out = h;
 	return XTC_OK;
 }
 
+int
+xtc_hist_create(const char *name, xtc_hist_t **out)
+{
+	if (name == NULL || out == NULL) return XTC_E_INVAL;
+	return __hist_new(name, 1, out);
+}
+
 /* PUBLIC: int xtc_hist_create_bounds __P((const char *, const double *, int,
  * xtc_hist_t **)); */
-int
-xtc_hist_create_bounds(const char *name, const double *upper_bounds,
-    int n_bounds, xtc_hist_t **out)
+/* 1 if upper_bounds is a valid fixed-bound set: 1..64 finite values,
+ * >= 0 and strictly ascending (a NaN fails each test). */
+static int
+__bounds_ok(const double *upper_bounds, int n_bounds)
 {
-	xtc_hist_t *h;
-	int rc, i;
-
-	if (name == NULL || out == NULL || upper_bounds == NULL ||
-	    n_bounds < 1 || n_bounds > XTC_HIST_BOUNDS_MAX)
-		return XTC_E_INVAL;
-	/* Finite, >= 0 and strictly ascending (a NaN fails each test). */
+	int i;
+	if (upper_bounds == NULL || n_bounds < 1 ||
+	    n_bounds > XTC_HIST_BOUNDS_MAX)
+		return 0;
 	for (i = 0; i < n_bounds; i++)
 		if (!(upper_bounds[i] >= 0.0 && upper_bounds[i] < 1e300) ||
 		    (i > 0 && !(upper_bounds[i] > upper_bounds[i - 1])))
-			return XTC_E_INVAL;
+			return 0;
+	return 1;
+}
+
+static int
+__hist_new_bounds(const char *name, const double *upper_bounds, int n_bounds,
+    int reg, xtc_hist_t **out)
+{
+	xtc_hist_t *h;
+	int rc;
+
 	if ((rc = __os_calloc(1, sizeof *h, (void **)&h)) != XTC_OK)
 		return rc;
 	strncpy(h->name, name, XTC_STATS_NAME_MAX - 1);
@@ -422,9 +458,29 @@ xtc_hist_create_bounds(const char *name, const double *upper_bounds,
 		return rc;
 	}
 	memset(h->bshards, 0, (size_t)h->n_cpus * sizeof *h->bshards);
-	__reg_add(h, XTC_METRIC_HIST, h->name);
+	if (reg)
+		__reg_add(h, XTC_METRIC_HIST, h->name);
 	*out = h;
 	return XTC_OK;
+}
+
+int
+xtc_hist_create_bounds(const char *name, const double *upper_bounds,
+    int n_bounds, xtc_hist_t **out)
+{
+	if (name == NULL || out == NULL || !__bounds_ok(upper_bounds, n_bounds))
+		return XTC_E_INVAL;
+	return __hist_new_bounds(name, upper_bounds, n_bounds, 1, out);
+}
+
+static void
+__hist_free(xtc_hist_t *h)
+{
+	if (h->shards != NULL)
+		__os_aligned_free(h->shards);
+	if (h->bshards != NULL)
+		__os_aligned_free(h->bshards);
+	__os_free(h);
 }
 
 void
@@ -432,11 +488,7 @@ xtc_hist_destroy(xtc_hist_t *h)
 {
 	if (h == NULL) return;
 	__reg_remove(h);
-	if (h->shards != NULL)
-		__os_aligned_free(h->shards);
-	if (h->bshards != NULL)
-		__os_aligned_free(h->bshards);
-	__os_free(h);
+	__hist_free(h);
 }
 
 /* Record into a fixed-bound histogram: a binary search for the first
@@ -1128,12 +1180,26 @@ __prom_header(struct prom_buf *b, const char *n, const char *help,
 	__pb_printf(b, "# TYPE %s %s\n", n, type);
 }
 
+/*
+ * A histogram bucket.  lbl is the child's label list rendered without
+ * braces (`a="x",b="y"`), "" for a plain histogram: le goes after it.
+ */
 static void
-__prom_bucket(struct prom_buf *b, const char *n, double le, uint64_t cum)
+__prom_bucket(struct prom_buf *b, const char *n, const char *lbl, double le,
+    uint64_t cum)
 {
-	__pb_printf(b, "%s_bucket{le=\"", n);
+	__pb_printf(b, "%s_bucket{%s%sle=\"", n, lbl,
+	    lbl[0] != '\0' ? "," : "");
 	__pb_float(b, le);
 	__pb_printf(b, "\"} %llu\n", (unsigned long long)cum);
+}
+
+/* "{lbl}" for a labelled sample, "" for a plain one (its braces). */
+static void
+__prom_labels(struct prom_buf *b, const char *lbl)
+{
+	if (lbl[0] != '\0')
+		__pb_printf(b, "{%s}", lbl);
 }
 
 /*
@@ -1141,10 +1207,12 @@ __prom_bucket(struct prom_buf *b, const char *n, double le, uint64_t cum)
  * then _sum and _count.  A fixed-bound histogram writes every bound, so
  * the series a dashboard keys on are always present; a log-linear one
  * writes the buckets that have ever held a value (they never empty).
- * Bounds and the sum are multiplied by the histogram's scale.
+ * Bounds and the sum are multiplied by the histogram's scale.  lbl as
+ * for __prom_bucket.
  */
 static void
-__prom_hist(struct prom_buf *b, const char *n, const xtc_hist_t *h)
+__prom_hist(struct prom_buf *b, const char *n, const char *lbl,
+    const xtc_hist_t *h)
 {
 	uint64_t cum = 0, c;
 	double scale = __hist_scale(h);
@@ -1156,7 +1224,7 @@ __prom_hist(struct prom_buf *b, const char *n, const xtc_hist_t *h)
 		for (i = 0; i <= h->n_bounds; i++) {
 			cum += __bhist_bucket_total(h, i);
 			if (i < h->n_bounds)
-				__prom_bucket(b, n,
+				__prom_bucket(b, n, lbl,
 				    __hist_scaled(h->bounds[i], scale), cum);
 		}
 	} else {
@@ -1165,7 +1233,7 @@ __prom_hist(struct prom_buf *b, const char *n, const xtc_hist_t *h)
 				continue;
 			cum += c;
 			if (i < XTC_HIST_BUCKETS - 1)
-				__prom_bucket(b, n,
+				__prom_bucket(b, n, lbl,
 				    __hist_scaled((double)
 				                      __hist_bucket_upper_bound(
 				                          i),
@@ -1173,11 +1241,18 @@ __prom_hist(struct prom_buf *b, const char *n, const xtc_hist_t *h)
 				    cum);
 		}
 	}
-	__prom_bucket(b, n, HUGE_VAL, cum);
-	__pb_printf(b, "%s_sum ", n);
+	__prom_bucket(b, n, lbl, HUGE_VAL, cum);
+	__pb_printf(b, "%s_sum", n);
+	__prom_labels(b, lbl);
+	__pb_printf(b, " ");
 	__pb_float(b, __hist_scaled(xtc_hist_sum(h), scale));
-	__pb_printf(b, "\n%s_count %llu\n", n, (unsigned long long)cum);
+	__pb_printf(b, "\n%s_count", n);
+	__prom_labels(b, lbl);
+	__pb_printf(b, " %llu\n", (unsigned long long)cum);
 }
+
+static void __prom_family(struct prom_buf *b, const char *n, const char *help,
+    const xtc_metric_family_t *f);
 
 /* One registry entry as one family (two for a dist). */
 static void
@@ -1202,7 +1277,11 @@ __prom_entry(struct prom_buf *b, const struct stats_registry_entry *e)
 		break;
 	case XTC_METRIC_HIST:
 		__prom_header(b, n, e->help, "histogram");
-		__prom_hist(b, n, (const xtc_hist_t *)e->handle);
+		__prom_hist(b, n, "", (const xtc_hist_t *)e->handle);
+		break;
+	case XTC_METRIC_FAMILY:
+		__prom_family(b, n, e->help,
+		    (const xtc_metric_family_t *)e->handle);
 		break;
 	case XTC_METRIC_DIST:
 		/* A summary with no quantiles: mean = _sum / _count.  The
@@ -1224,6 +1303,347 @@ __prom_entry(struct prom_buf *b, const struct stats_registry_entry *e)
 		__pb_printf(b, "\n");
 		break;
 	}
+}
+
+/* ---- labelled families ---- */
+
+#define XTC_FAMILY_CHILDREN_DEFAULT 1024
+#define XTC_FAMILY_CHILDREN_MAX 65536
+
+/* One child: its label values (rendered `a="x",b="y"`, escaped) and the
+ * metric.  The rendered list is also the lookup key. */
+struct fam_child {
+	char *lbl;
+	void *m;   /* xtc_counter_t, xtc_gauge_t or xtc_hist_t */
+};
+
+struct xtc_metric_family {
+	int kind;
+	char name[XTC_STATS_NAME_MAX];
+	char *labels[XTC_METRIC_FAMILY_LABELS_MAX];
+	int n_labels;
+	int max;
+	int n_bounds;          /* histogram: fixed bounds, 0 = log-linear */
+	double bounds[XTC_HIST_BOUNDS_MAX];
+	double scale;          /* histogram: exposition factor */
+	pthread_mutex_t lock;  /* children; taken after __stats_reg_lock */
+	struct fam_child *kids;
+	int n_kids, cap_kids;
+	uint64_t refused;      /* new tuples refused at the bound */
+};
+
+/* 1 if name is a Prometheus label name a family may use. */
+static int
+__label_name_ok(const char *name, int kind)
+{
+	size_t i;
+
+	if (name == NULL || name[0] == '\0' ||
+	    (name[0] >= '0' && name[0] <= '9') ||
+	    strncmp(name, "__", 2) == 0 ||
+	    (kind == XTC_METRIC_HIST && strcmp(name, "le") == 0))
+		return 0;
+	for (i = 0; name[i] != '\0'; i++)
+		if (!((name[i] >= 'a' && name[i] <= 'z') ||
+		        (name[i] >= 'A' && name[i] <= 'Z') ||
+		        (name[i] >= '0' && name[i] <= '9') || name[i] == '_'))
+			return 0;
+	return 1;
+}
+
+/* Validate the opts; XTC_OK or XTC_E_INVAL. */
+static int
+__family_opts_ok(const xtc_metric_family_opts_t *o)
+{
+	int i, j;
+
+	if (o->kind != XTC_METRIC_COUNTER && o->kind != XTC_METRIC_GAUGE &&
+	    o->kind != XTC_METRIC_HIST)
+		return XTC_E_INVAL;
+	if (o->name == NULL || o->label_names == NULL || o->n_labels < 1 ||
+	    o->n_labels > XTC_METRIC_FAMILY_LABELS_MAX ||
+	    o->max_children < 0 || o->max_children > XTC_FAMILY_CHILDREN_MAX)
+		return XTC_E_INVAL;
+	for (i = 0; i < o->n_labels; i++) {
+		if (!__label_name_ok(o->label_names[i], o->kind))
+			return XTC_E_INVAL;
+		for (j = 0; j < i; j++)
+			if (strcmp(o->label_names[i], o->label_names[j]) == 0)
+				return XTC_E_INVAL;
+	}
+	if (o->kind != XTC_METRIC_HIST)
+		return o->hist_bounds == NULL && o->n_hist_bounds == 0 &&
+		        o->hist_scale == 0.0 ?
+		    XTC_OK :
+		    XTC_E_INVAL;
+	if (o->hist_bounds != NULL &&
+	    !__bounds_ok(o->hist_bounds, o->n_hist_bounds))
+		return XTC_E_INVAL;
+	if (o->hist_bounds == NULL && o->n_hist_bounds != 0)
+		return XTC_E_INVAL;
+	if (!(o->hist_scale == 0.0 ||
+	        (o->hist_scale > 0.0 && o->hist_scale < 1e300)))
+		return XTC_E_INVAL;
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_metric_family_create __P((const xtc_metric_family_opts_t *,
+ * xtc_metric_family_t **)); */
+int
+xtc_metric_family_create(const xtc_metric_family_opts_t *uopts,
+    xtc_metric_family_t **out)
+{
+	xtc_metric_family_opts_t o;
+	xtc_metric_family_t *f;
+	int rc, i;
+
+	if (uopts == NULL || out == NULL)
+		return XTC_E_INVAL;
+	*out = NULL;
+	if ((rc = __xtc_sized_in(&o, NULL, sizeof o, uopts, 0)) != XTC_OK)
+		return rc;
+	if ((rc = __family_opts_ok(&o)) != XTC_OK)
+		return rc;
+	if ((rc = __os_calloc(1, sizeof *f, (void **)&f)) != XTC_OK)
+		return rc;
+	f->kind = o.kind;
+	strncpy(f->name, o.name, XTC_STATS_NAME_MAX - 1);
+	f->max = o.max_children != 0 ? o.max_children :
+	                               XTC_FAMILY_CHILDREN_DEFAULT;
+	f->n_bounds = o.hist_bounds != NULL ? o.n_hist_bounds : 0;
+	if (f->n_bounds > 0)
+		memcpy(f->bounds, o.hist_bounds,
+		    (size_t)f->n_bounds * sizeof f->bounds[0]);
+	f->scale = o.hist_scale != 0.0 ? o.hist_scale : 1.0;
+	(void)pthread_mutex_init(&f->lock, NULL);
+	for (i = 0; i < o.n_labels; i++) {
+		if ((rc = __os_strdup(o.label_names[i], &f->labels[i])) !=
+		    XTC_OK) {
+			xtc_metric_family_destroy(f);
+			return rc;
+		}
+		f->n_labels++;
+	}
+	__reg_add(f, XTC_METRIC_FAMILY, f->name);
+	if (o.help != NULL &&
+	    (rc = xtc_metrics_set_help(f, o.help)) != XTC_OK) {
+		xtc_metric_family_destroy(f);
+		return rc;
+	}
+	*out = f;
+	return XTC_OK;
+}
+
+static void
+__family_child_free(const xtc_metric_family_t *f, void *m)
+{
+	if (f->kind == XTC_METRIC_COUNTER)
+		__counter_free(m);
+	else if (f->kind == XTC_METRIC_GAUGE)
+		__os_free(m);
+	else
+		__hist_free(m);
+}
+
+/* PUBLIC: void xtc_metric_family_destroy __P((xtc_metric_family_t *)); */
+void
+xtc_metric_family_destroy(xtc_metric_family_t *f)
+{
+	int i;
+
+	if (f == NULL)
+		return;
+	__reg_remove(f);
+	for (i = 0; i < f->n_kids; i++) {
+		__family_child_free(f, f->kids[i].m);
+		__os_free(f->kids[i].lbl);
+	}
+	if (f->kids != NULL)
+		__os_free(f->kids);
+	for (i = 0; i < f->n_labels; i++)
+		__os_free(f->labels[i]);
+	(void)pthread_mutex_destroy(&f->lock);
+	__os_free(f);
+}
+
+/*
+ * The rendered label list of values: name="value" pairs joined by ',',
+ * each value escaped as the text format asks (backslash, double quote
+ * and newline).  Allocated; NULL on a NULL value or no memory.
+ */
+static char *
+__family_lbl(const xtc_metric_family_t *f, const char *const *values)
+{
+	struct prom_buf b;
+	const char *c;
+	int i;
+
+	memset(&b, 0, sizeof b);
+	b.cap = 64;
+	if (__os_malloc(b.cap, (void **)&b.p) != XTC_OK)
+		return NULL;
+	b.p[0] = '\0';
+	for (i = 0; i < f->n_labels; i++) {
+		if (values[i] == NULL) {
+			__os_free(b.p);
+			return NULL;
+		}
+		__pb_printf(&b, "%s%s=\"", i > 0 ? "," : "", f->labels[i]);
+		for (c = values[i]; *c != '\0'; c++) {
+			if (*c == '\\')
+				__pb_printf(&b, "\\\\");
+			else if (*c == '"')
+				__pb_printf(&b, "\\\"");
+			else if (*c == '\n')
+				__pb_printf(&b, "\\n");
+			else
+				__pb_printf(&b, "%c", *c);
+		}
+		__pb_printf(&b, "\"");
+	}
+	if (b.nomem) {
+		__os_free(b.p);
+		return NULL;
+	}
+	return b.p;
+}
+
+/* A new child metric of the family's kind, unregistered. */
+static int
+__family_child_new(const xtc_metric_family_t *f, void **out)
+{
+	int rc;
+
+	if (f->kind == XTC_METRIC_COUNTER)
+		return __counter_new(f->name, 0, (xtc_counter_t **)out);
+	if (f->kind == XTC_METRIC_GAUGE)
+		return __gauge_new(f->name, 0, (xtc_gauge_t **)out);
+	rc = f->n_bounds > 0 ?
+	    __hist_new_bounds(f->name, f->bounds, f->n_bounds, 0,
+	        (xtc_hist_t **)out) :
+	    __hist_new(f->name, 0, (xtc_hist_t **)out);
+	if (rc == XTC_OK)
+		(void)xtc_hist_set_scale(*out, f->scale);
+	return rc;
+}
+
+/*
+ * The child for values, made on first use.  XTC_E_RESOURCE for a new
+ * tuple at the bound.
+ */
+static int
+__family_with(xtc_metric_family_t *f, int kind, const char *const *values,
+    void **out)
+{
+	struct fam_child *nk;
+	char *lbl;
+	void *m = NULL;
+	int i, rc = XTC_OK, ncap;
+
+	if (f == NULL || values == NULL || out == NULL || f->kind != kind)
+		return XTC_E_INVAL;
+	*out = NULL;
+	if ((lbl = __family_lbl(f, values)) == NULL) {
+		for (i = 0; i < f->n_labels; i++)
+			if (values[i] == NULL)
+				return XTC_E_INVAL;
+		return XTC_E_NOMEM;
+	}
+	(void)__xtc_mtx_lock(&f->lock);
+	for (i = 0; i < f->n_kids; i++)
+		if (strcmp(f->kids[i].lbl, lbl) == 0) {
+			m = f->kids[i].m;
+			break;
+		}
+	if (m == NULL && f->n_kids >= f->max) {
+		f->refused++;
+		rc = XTC_E_RESOURCE;
+	} else if (m == NULL) {
+		if (f->n_kids == f->cap_kids) {
+			ncap = f->cap_kids != 0 ? f->cap_kids * 2 : 8;
+			if ((rc = __os_realloc(f->kids, (size_t)ncap * sizeof *nk,
+			         (void **)&nk)) == XTC_OK) {
+				f->kids = nk;
+				f->cap_kids = ncap;
+			}
+		}
+		if (rc == XTC_OK && (rc = __family_child_new(f, &m)) == XTC_OK) {
+			f->kids[f->n_kids].lbl = lbl;
+			f->kids[f->n_kids].m = m;
+			f->n_kids++;
+			lbl = NULL;
+		}
+	}
+	(void)__xtc_mtx_unlock(&f->lock);
+	if (lbl != NULL)
+		__os_free(lbl);
+	*out = m;
+	return rc;
+}
+
+/* PUBLIC: int xtc_metric_family_counter __P((xtc_metric_family_t *,
+ * const char *const *, xtc_counter_t **)); */
+int
+xtc_metric_family_counter(xtc_metric_family_t *f, const char *const *values,
+    xtc_counter_t **out)
+{
+	return __family_with(f, XTC_METRIC_COUNTER, values, (void **)out);
+}
+
+/* PUBLIC: int xtc_metric_family_gauge __P((xtc_metric_family_t *,
+ * const char *const *, xtc_gauge_t **)); */
+int
+xtc_metric_family_gauge(xtc_metric_family_t *f, const char *const *values,
+    xtc_gauge_t **out)
+{
+	return __family_with(f, XTC_METRIC_GAUGE, values, (void **)out);
+}
+
+/* PUBLIC: int xtc_metric_family_hist __P((xtc_metric_family_t *,
+ * const char *const *, xtc_hist_t **)); */
+int
+xtc_metric_family_hist(xtc_metric_family_t *f, const char *const *values,
+    xtc_hist_t **out)
+{
+	return __family_with(f, XTC_METRIC_HIST, values, (void **)out);
+}
+
+/* PUBLIC: uint64_t xtc_metric_family_refused __P((const xtc_metric_family_t *)); */
+uint64_t
+xtc_metric_family_refused(const xtc_metric_family_t *f)
+{
+	uint64_t n;
+
+	if (f == NULL)
+		return 0;
+	(void)__xtc_mtx_lock((pthread_mutex_t *)&f->lock);
+	n = f->refused;
+	(void)__xtc_mtx_unlock((pthread_mutex_t *)&f->lock);
+	return n;
+}
+
+/* A family: one HELP and TYPE, then each child's samples with its
+ * labels, in creation order.  Called under the registry lock. */
+static void
+__prom_family(struct prom_buf *b, const char *n, const char *help,
+    const xtc_metric_family_t *f)
+{
+	static const char *const type[] = { "counter", "gauge", "histogram" };
+	int i;
+
+	__prom_header(b, n, help, type[f->kind]);
+	(void)__xtc_mtx_lock((pthread_mutex_t *)&f->lock);
+	for (i = 0; i < f->n_kids; i++) {
+		if (f->kind == XTC_METRIC_COUNTER)
+			__pb_printf(b, "%s{%s} %llu\n", n, f->kids[i].lbl,
+			    (unsigned long long)xtc_counter_read(f->kids[i].m));
+		else if (f->kind == XTC_METRIC_GAUGE)
+			__pb_printf(b, "%s{%s} %lld\n", n, f->kids[i].lbl,
+			    (long long)xtc_gauge_read(f->kids[i].m));
+		else
+			__prom_hist(b, n, f->kids[i].lbl, f->kids[i].m);
+	}
+	(void)__xtc_mtx_unlock((pthread_mutex_t *)&f->lock);
 }
 
 /*
