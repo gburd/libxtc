@@ -183,3 +183,9 @@ XTC_2.3 {
 		xtc_recv_match_ex;
 		xtc_recv_match_since;
 } XTC_2.2;
+
+XTC_2.4 {
+	global:
+		xtc_fs_fstat;
+		xtc_fs_lstat;
+} XTC_2.3;

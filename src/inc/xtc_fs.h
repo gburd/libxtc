@@ -46,13 +46,31 @@ extern "C" {
                                 * FILE_FLAG_NO_BUFFERING (Windows).
                                 * Buffer address, file offset and transfer
                                 * length must satisfy xtc_fs_dio_align(). */
+/* Refuse a symlink as the last path component (O_NOFOLLOW): the open
+ * fails with XTC_E_INVAL instead of following it.  2.4. */
+#define XTC_FS_NOFOLLOW 0x80u
+/* Do not block in the open itself (O_NONBLOCK), so a FIFO or a device
+ * cannot hang the opener; the flag is cleared on the returned fd.  2.4. */
+#define XTC_FS_NONBLOCK 0x100u
 
-/* Metadata returned by xtc_fs_stat. */
+/* xtc_fs_stat_t.kind (2.4).  0 is also what a library older than 2.4
+ * leaves there. */
+#define XTC_FS_KIND_UNKNOWN 0 /* not reported */
+#define XTC_FS_KIND_REGULAR 1 /* a regular file */
+#define XTC_FS_KIND_DIR 2     /* a directory */
+#define XTC_FS_KIND_SYMLINK 3 /* a symbolic link (xtc_fs_lstat only) */
+#define XTC_FS_KIND_OTHER 4   /* FIFO, socket, device, ... */
+
+/* Metadata returned by xtc_fs_stat, xtc_fs_lstat and xtc_fs_fstat. */
 typedef struct xtc_fs_stat {
 	size_t  size;        /* sizeof(xtc_fs_stat_t): XTC_FS_STAT_INIT */
 	int64_t bytes;       /* file size in bytes (1.x: `size`) */
 	int64_t mtime_ns;    /* last-modified time, nanoseconds since the epoch */
 	int     is_dir;      /* 1 if a directory, 0 otherwise */
+	/* XTC_FS_KIND_*; 2.4.  64 bits so it lies past the 2.0 struct's
+	 * tail padding: a 2.0 library zeroes it rather than leaving the
+	 * padding's bytes there. */
+	int64_t kind;
 } xtc_fs_stat_t;
 
 #define XTC_FS_STAT_INIT { .size = sizeof(xtc_fs_stat_t) }
@@ -93,6 +111,10 @@ XTC_API void xtc_fs_dio_free(void *p);
 
 /* ---- namespace operations ---- */
 XTC_API int xtc_fs_stat(const char *path, xtc_fs_stat_t *out);
+/* As xtc_fs_stat, but a symlink is described itself, not followed
+ * (kind XTC_FS_KIND_SYMLINK); and of an open fd.  2.4. */
+XTC_API int xtc_fs_lstat(const char *path, xtc_fs_stat_t *out);
+XTC_API int xtc_fs_fstat(int fd, xtc_fs_stat_t *out);
 XTC_API int xtc_fs_exists(const char *path); /* returns 1 (yes) or 0 (no) */
 XTC_API int xtc_fs_unlink(const char *path);
 XTC_API int

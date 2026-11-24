@@ -16,6 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <sys/stat.h> /* mkfifo */
+#include <unistd.h>   /* symlink */
+#endif
 
 /* open -> pwrite -> pread round-trip, size, fsync, truncate. */
 static MunitResult
@@ -85,6 +89,9 @@ test_namespace(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_fs_stat(a, &st), ==, XTC_OK);
 	munit_assert_int64(st.bytes, ==, 4);
 	munit_assert_int(st.is_dir, ==, 0);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_REGULAR);
+	munit_assert_int(xtc_fs_stat(dir, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_DIR);
 
 	/* rename to a sibling, old name gone, new name present */
 	snprintf(b, sizeof b, "%s.renamed", a);
@@ -177,12 +184,82 @@ test_einval(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(_WIN32)
+/*
+ * A checkpoint scanner must refuse what is not a regular file before it
+ * reads it: a FIFO opened without XTC_FS_NONBLOCK blocks the opener
+ * until a writer comes (forever, if none does), and a symlink is
+ * followed unless XTC_FS_NOFOLLOW is set.
+ */
+static MunitResult
+test_kind_nofollow(const MunitParameter p[], void *d)
+{
+	char dir[512], sub[600], fifo[700], file[700], link[700];
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	int fd = -1;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(dir, sizeof dir), ==, XTC_OK);
+	snprintf(sub, sizeof sub, "%s/xtcfs-kind-XXXXXX", dir);
+	munit_assert_int(xtc_fs_mkstemp(sub, &fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(sub), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(sub), ==, XTC_OK);
+	snprintf(fifo, sizeof fifo, "%s/ckpt.fifo", sub);
+	snprintf(file, sizeof file, "%s/ckpt.0", sub);
+	snprintf(link, sizeof link, "%s/ckpt.link", sub);
+	munit_assert_int(mkfifo(fifo, 0600), ==, 0);
+	munit_assert_int(xtc_fs_open(file, XTC_FS_WRITE | XTC_FS_CREATE, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(symlink(file, link), ==, 0);
+
+	/* The kinds, with and without following the link. */
+	munit_assert_int(xtc_fs_stat(fifo, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_OTHER);
+	munit_assert_int(xtc_fs_stat(link, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_REGULAR);
+	munit_assert_int(xtc_fs_lstat(link, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_SYMLINK);
+	munit_assert_int(st.is_dir, ==, 0);
+	munit_assert_int(xtc_fs_lstat(file, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_REGULAR);
+
+	/* NONBLOCK: the FIFO's open returns at once; fstat then names it. */
+	munit_assert_int(xtc_fs_open(fifo, XTC_FS_READ | XTC_FS_NONBLOCK, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_fstat(fd, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_OTHER);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+
+	/* NOFOLLOW: a symlink is refused, a regular file opens. */
+	munit_assert_int(xtc_fs_open(link, XTC_FS_READ | XTC_FS_NOFOLLOW, &fd),
+	    ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_open(file, XTC_FS_READ | XTC_FS_NOFOLLOW, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_fstat(fd, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_REGULAR);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+
+	munit_assert_int(xtc_fs_fstat(-1, &st), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_lstat(NULL, &st), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_unlink(link), ==, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(file), ==, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(fifo), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(sub), ==, XTC_OK);
+	return MUNIT_OK;
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/file_io",     test_file_io,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/namespace",   test_namespace,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dir",         test_dir,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tmpdir_env",  test_tmpdir_env,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/einval",      test_einval,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/kind_nofollow", test_kind_nofollow, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m1/fs", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

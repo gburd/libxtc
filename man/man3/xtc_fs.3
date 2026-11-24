@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd June 7, 2026
+.Dd November 24, 2026
 .Dt XTC_FS 3
 .Os
 .Sh NAME
@@ -13,6 +13,8 @@
 .Nm xtc_fs_ftruncate ,
 .Nm xtc_fs_fsize ,
 .Nm xtc_fs_stat ,
+.Nm xtc_fs_lstat ,
+.Nm xtc_fs_fstat ,
 .Nm xtc_fs_exists ,
 .Nm xtc_fs_unlink ,
 .Nm xtc_fs_rename ,
@@ -45,6 +47,10 @@
 .Fn xtc_fs_fsize "int fd" "int64_t *out_size"
 .Ft int
 .Fn xtc_fs_stat "const char *path" "xtc_fs_stat_t *out"
+.Ft int
+.Fn xtc_fs_lstat "const char *path" "xtc_fs_stat_t *out"
+.Ft int
+.Fn xtc_fs_fstat "int fd" "xtc_fs_stat_t *out"
 .Ft int
 .Fn xtc_fs_exists "const char *path"
 .Ft int
@@ -108,10 +114,31 @@ a bitwise OR of
 .Dv XTC_FS_CREATE ,
 .Dv XTC_FS_TRUNC ,
 .Dv XTC_FS_APPEND ,
-and
 .Dv XTC_FS_EXCL ,
+.Dv XTC_FS_DIRECT ,
+.Dv XTC_FS_NOFOLLOW ,
+and
+.Dv XTC_FS_NONBLOCK ,
 returning the descriptor in
 .Fa *out_fd .
+.Dv XTC_FS_NOFOLLOW
+refuses a symbolic link as the last component of
+.Fa path
+with
+.Dv XTC_E_INVAL
+instead of opening its target.
+.Dv XTC_FS_NONBLOCK
+makes the open itself not wait, so opening a FIFO that has no writer,
+or a device that would block, cannot hang the caller; the flag is
+cleared on the returned descriptor, so its reads and writes block as
+usual.
+To refuse anything but a regular file, open with both flags and check
+.Fn xtc_fs_fstat
+of the descriptor: checking a path first and opening it second leaves a
+window in which the name can change.
+On Windows a FIFO does not block an open, and
+.Dv XTC_FS_NOFOLLOW
+refuses a reparse point (a symbolic link or junction).
 .Fn xtc_fs_pread
 and
 .Fn xtc_fs_pwrite
@@ -137,8 +164,35 @@ with the file size
 .Pq Va bytes ,
 last-modified time
 .Pq Va mtime_ns ,
-nanoseconds since the epoch, and a directory flag
-.Pq Va is_dir .
+nanoseconds since the epoch, a directory flag
+.Pq Va is_dir ,
+and, since 2.4, the file's kind
+.Pq Va kind :
+.Dv XTC_FS_KIND_REGULAR ,
+.Dv XTC_FS_KIND_DIR ,
+.Dv XTC_FS_KIND_SYMLINK ,
+or
+.Dv XTC_FS_KIND_OTHER
+(a FIFO, socket or device).
+A library older than 2.4 leaves
+.Va kind
+0
+.Pq Dv XTC_FS_KIND_UNKNOWN .
+.Fn xtc_fs_stat
+follows a symbolic link;
+.Fn xtc_fs_lstat
+describes the link itself
+.Pq Va kind No is Dv XTC_FS_KIND_SYMLINK ;
+.Fn xtc_fs_fstat
+describes the open descriptor
+.Fa fd .
+On Windows
+.Fn xtc_fs_lstat
+reports a reparse point as a symbolic link with
+.Va bytes
+and
+.Va mtime_ns
+0.
 Initialize
 .Fa out
 with

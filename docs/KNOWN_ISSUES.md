@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
+
+`xtc_fs_open` had no way to refuse a symlink, and opening a FIFO with no
+writer blocked the caller in `open(2)` forever (SIGTERM did not end it:
+the process was in the kernel).  A server scanning a directory it
+shares with others had no safe way to open a name it found there.
+
+2.4 adds two open flags and the file's kind:
+
+* `XTC_FS_NOFOLLOW` refuses a symlink as the last path component
+  (`XTC_E_INVAL`); `XTC_FS_NONBLOCK` makes the open itself not wait (the
+  flag is cleared on the returned fd).
+* `xtc_fs_stat_t.kind` (appended after `is_dir`, 32 -> 40 bytes):
+  `XTC_FS_KIND_REGULAR`, `_DIR`, `_SYMLINK` or `_OTHER`; a 2.3 library
+  leaves it 0, `XTC_FS_KIND_UNKNOWN`.  `xtc_fs_lstat` does not follow a
+  symlink; `xtc_fs_fstat` describes an open fd.
+
+To accept only a regular file, open with both flags and check
+`xtc_fs_fstat` of the fd: a stat of the path before the open leaves a
+window in which the name can change.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are

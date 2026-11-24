@@ -37,6 +37,8 @@
  * PUBLIC: int xtc_fs_dio_alloc __P((int, size_t, void **));
  * PUBLIC: void xtc_fs_dio_free __P((void *));
  * PUBLIC: int xtc_fs_stat __P((const char *, xtc_fs_stat_t *));
+ * PUBLIC: int xtc_fs_lstat __P((const char *, xtc_fs_stat_t *));
+ * PUBLIC: int xtc_fs_fstat __P((int, xtc_fs_stat_t *));
  * PUBLIC: int xtc_fs_exists __P((const char *));
  * PUBLIC: int xtc_fs_unlink __P((const char *));
  * PUBLIC: int xtc_fs_rename __P((const char *, const char *));
@@ -98,6 +100,15 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 	if (flags & XTC_FS_TRUNC)  oflags |= _O_TRUNC;
 	if (flags & XTC_FS_APPEND) oflags |= _O_APPEND;
 	if (flags & XTC_FS_EXCL)   oflags |= _O_EXCL;
+	/* A Windows open does not block on a FIFO (XTC_FS_NONBLOCK has
+	 * nothing to do); a symlink is a reparse point the CRT follows, so
+	 * NOFOLLOW refuses one before the open. */
+	if ((flags & XTC_FS_NOFOLLOW) != 0) {
+		DWORD attr = GetFileAttributesA(path);
+		if (attr != INVALID_FILE_ATTRIBUTES &&
+		    (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+			return XTC_E_INVAL;
+	}
 	fd = _open(path, oflags, _S_IREAD | _S_IWRITE);
 	if (fd < 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND :
@@ -181,19 +192,66 @@ xtc_fs_fsize(int fd, int64_t *out_size)
 	return XTC_OK;
 }
 
+/* The xtc_fs_stat_t of a CRT stat result. */
+static int
+stat_out(const struct __stat64 *st, xtc_fs_stat_t *uout)
+{
+	xtc_fs_stat_t full;
+
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.bytes = (int64_t)st->st_size;
+	full.mtime_ns = (int64_t)st->st_mtime * 1000000000LL;
+	full.is_dir = (st->st_mode & _S_IFDIR) ? 1 : 0;
+	full.kind = (st->st_mode & _S_IFDIR) ? XTC_FS_KIND_DIR :
+	    (st->st_mode & _S_IFREG)         ? XTC_FS_KIND_REGULAR :
+	                                       XTC_FS_KIND_OTHER;
+	return __xtc_sized_out(uout, &full, sizeof full);
+}
+
 int
 xtc_fs_stat(const char *path, xtc_fs_stat_t *uout)
 {
-	xtc_fs_stat_t full, *out = &full;
 	struct __stat64 st;
-	if (path == NULL || !__XTC_SIZED_OUT_OK(uout)) return XTC_E_INVAL;
-	full.size = sizeof full;
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
 	if (_stat64(path, &st) != 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND : XTC_E_IO;
-	out->bytes = (int64_t)st.st_size;
-	out->mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
-	out->is_dir = (st.st_mode & _S_IFDIR) ? 1 : 0;
+	return stat_out(&st, uout);
+}
+
+/*
+ * The CRT stat follows a reparse point (a symlink or junction), so ask
+ * for the attributes first and report a reparse point as a symlink.
+ */
+int
+xtc_fs_lstat(const char *path, xtc_fs_stat_t *uout)
+{
+	xtc_fs_stat_t full;
+	DWORD attr;
+
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	attr = GetFileAttributesA(path);
+	if (attr == INVALID_FILE_ATTRIBUTES)
+		return err_map(GetLastError());
+	if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+		return xtc_fs_stat(path, uout);
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.kind = XTC_FS_KIND_SYMLINK;
 	return __xtc_sized_out(uout, &full, sizeof full);
+}
+
+int
+xtc_fs_fstat(int fd, xtc_fs_stat_t *uout)
+{
+	struct __stat64 st;
+	if (fd < 0 || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (_fstat64(fd, &st) != 0)
+		return XTC_E_IO;
+	return stat_out(&st, uout);
 }
 
 int xtc_fs_exists(const char *path) { return path && _access(path, 0) == 0; }
@@ -339,6 +397,19 @@ err_map(int e)
 	return __os_errno_map(e);
 }
 
+/*
+ * An open's error.  O_NOFOLLOW on a symlink fails ELOOP (Linux, illumos,
+ * macOS) or EMLINK (FreeBSD, NetBSD), both of which __os_errno_map folds
+ * to XTC_E_IO; report XTC_E_INVAL, "not this kind of file", instead.
+ */
+static int
+open_err(int e, uint32_t flags)
+{
+	if ((flags & XTC_FS_NOFOLLOW) != 0 && (e == ELOOP || e == EMLINK))
+		return XTC_E_INVAL;
+	return err_map(e);
+}
+
 int
 xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 {
@@ -358,9 +429,18 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 #if defined(O_DIRECT)
 	if (flags & XTC_FS_DIRECT) oflags |= O_DIRECT;   /* Linux, *BSD, illumos */
 #endif
+	if (flags & XTC_FS_NOFOLLOW)
+		oflags |= O_NOFOLLOW;
+	if (flags & XTC_FS_NONBLOCK)
+		oflags |= O_NONBLOCK;
 	FS_RETRY(open(path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: blocking fs helper */
 	if (fd < 0)
-		return err_map(errno);
+		return open_err(errno, flags);
+	/* NONBLOCK is for the open: a FIFO's open returns at once instead of
+	 * waiting for a writer.  The caller's reads and writes keep their
+	 * usual blocking meaning, so clear it again. */
+	if ((flags & XTC_FS_NONBLOCK) != 0)
+		(void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 	if (flags & XTC_FS_DIRECT) {
 #if defined(__APPLE__)
 		/* Darwin has no O_DIRECT; F_NOCACHE bypasses the unified
@@ -471,26 +551,67 @@ xtc_fs_fsize(int fd, int64_t *out_size)
 	return XTC_OK;
 }
 
+/*
+ * The xtc_fs_stat_t of a stat(2) result, written into the caller's
+ * sized struct.  Shared with xtc_aio's stat (src/ptc/aio.c declares it:
+ * a PUBLIC marker would put struct stat into os_ext.h).
+ */
+int
+__xtc_fs_stat_out(const struct stat *st, xtc_fs_stat_t *uout)
+{
+	xtc_fs_stat_t full;
+
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.bytes = (int64_t)st->st_size;
+#if defined(__APPLE__)
+	full.mtime_ns = (int64_t)st->st_mtimespec.tv_sec * 1000000000LL +
+	    st->st_mtimespec.tv_nsec;
+#elif defined(st_mtime)
+	full.mtime_ns =
+	    (int64_t)st->st_mtim.tv_sec * 1000000000LL + st->st_mtim.tv_nsec;
+#else
+	full.mtime_ns = (int64_t)st->st_mtime * 1000000000LL;
+#endif
+	full.is_dir = S_ISDIR(st->st_mode) ? 1 : 0;
+	full.kind = S_ISREG(st->st_mode) ? XTC_FS_KIND_REGULAR :
+	    S_ISDIR(st->st_mode)         ? XTC_FS_KIND_DIR :
+	    S_ISLNK(st->st_mode)         ? XTC_FS_KIND_SYMLINK :
+	                                   XTC_FS_KIND_OTHER;
+	return __xtc_sized_out(uout, &full, sizeof full);
+}
+
 int
 xtc_fs_stat(const char *path, xtc_fs_stat_t *uout)
 {
-	xtc_fs_stat_t full, *out = &full;
 	struct stat st;
-	if (path == NULL || !__XTC_SIZED_OUT_OK(uout)) return XTC_E_INVAL;
-	full.size = sizeof full;
-	if (stat(path, &st) != 0) return err_map(errno);
-	out->bytes = (int64_t)st.st_size;
-#if defined(__APPLE__)
-	out->mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL +
-	    st.st_mtimespec.tv_nsec;
-#elif defined(st_mtime)
-	out->mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL +
-	    st.st_mtim.tv_nsec;
-#else
-	out->mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
-#endif
-	out->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
-	return __xtc_sized_out(uout, &full, sizeof full);
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (stat(path, &st) != 0)
+		return err_map(errno);
+	return __xtc_fs_stat_out(&st, uout);
+}
+
+int
+xtc_fs_lstat(const char *path, xtc_fs_stat_t *uout)
+{
+	struct stat st;
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (lstat(path, &st) != 0)
+		return err_map(errno);
+	return __xtc_fs_stat_out(&st, uout);
+}
+
+int
+xtc_fs_fstat(int fd, xtc_fs_stat_t *uout)
+{
+	struct stat st;
+	if (fd < 0 || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (fstat(fd, &st) != 0)
+		return err_map(errno);
+	return __xtc_fs_stat_out(&st, uout);
 }
 
 int
