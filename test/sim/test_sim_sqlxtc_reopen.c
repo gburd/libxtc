@@ -46,9 +46,11 @@
  *	  IDREUSE     each open creates a scratch table with an index, gives
  *	              it a row and drops it, runs GC (which forgets the drop's
  *	              tombstones from the row log's nursery) and creates and
- *	              drops it again; the next open creates it once more.  Each
- *	              new table and index must take ids past every one handed
- *	              out, and the table must be empty;
+ *	              drops it again, then runs GC and a flush, so the next
+ *	              open starts from a catalog without the drop's tombstone
+ *	              and creates it once more.  Each new table and index must
+ *	              take ids past every one handed out, and the table must
+ *	              be empty (plant 79, in one process and across a restart);
  *	  DROPGAP     the final child crashes a DROP TABLE and a DROP INDEX
  *	              between the high-water mark and the tombstone (buggify
  *	              sites xstore.drop.*_gap): the table, its row and the
@@ -957,6 +959,20 @@ max_index_id(const char *table)
 }
 
 /*
+ * After scratch_ddl's last DROP: GC forgets the tombstone from the row
+ * log's nursery, then a flush writes a run without it and moves the
+ * flush boundary past the DROP's frame.  The next open replays the WAL
+ * only from that boundary, so it starts from a catalog that has lost
+ * the tombstone (the case R12 was about).  0 or -1.
+ */
+static int
+forget_drop(sx_db *h)
+{
+	(void)xstore_gc_run((struct xsql *)h);
+	return sx_storage_checkpoint() == SX_OK ? 0 : -1;
+}
+
+/*
  * The IDREUSE check, off the run on a clock fixed at 0 like the table's
  * CREATE: a scratch table and index made now must take ids past every
  * one handed out and hold no row; then it gets a row and is dropped, so
@@ -1012,6 +1028,11 @@ scratch_ddl(const char *kind)
 			g_sh->max_iid = iid;
 		bad = bad || sx_exec(h, "DROP TABLE s", NULL) != SX_OK;
 	}
+	/* Across a restart: the next open's catalog has lost this DROP's
+	 * tombstone (forget_drop), so only the high-water mark keeps its
+	 * CREATE from reusing the id (R12, plant 79). */
+	if (!bad)
+		bad = forget_drop(h) != 0;
 	if (h != NULL)
 		sx_close(h);
 	xtc_sim_clock_disable();
