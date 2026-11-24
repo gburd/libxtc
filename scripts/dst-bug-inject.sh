@@ -143,6 +143,8 @@ write_cases() {
 		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
 		"89;test_sim_sqlxtc_ckpt;1;1;after crash recovery: sx_storage_open failed" \
 		"90;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle)" \
+		"112;test_sim_sqlxtc_flush2;1;1;(after crash recovery: sx_storage_open failed|DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g)" \
+		"113;test_sim_sqlxtc_flush2;1;1;FLUSH: sx_storage_checkpoint failed" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -268,6 +270,10 @@ write_cases() {
 #               run is durable -> recovery always finds the boundary's segment
 # 90 REPLAY     xstore.c the nursery replay starts at the segment after the
 #               boundary's -> every acked commit past the boundary replayed
+# 112 RELEASEEND xstore.c the WAL release after a flush is the WAL end, not
+#               the flush boundary -> no commit acked during a flush is lost
+# 113 FLUSHLOCK xstore.c two nursery flushes may run at once -> one flush
+#               at a time (a second never works on the first's frozen delta)
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog
 #               row before its indexes' rows -> a crash in a RENAME leaves
 #               the table and its indexes under one name

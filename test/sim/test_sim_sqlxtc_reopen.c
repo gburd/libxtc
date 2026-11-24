@@ -97,6 +97,9 @@
 #include "wal.h"
 #include "engine.h"
 #include "xstore.h"
+#ifdef SIM_FLUSH2
+#include "manifest.h"   /* MF_STEP_FROZEN */
+#endif
 
 #define N_LOOPS   3
 #define NW        4               /* lanes (one fiber each) */
@@ -111,6 +114,9 @@
  * back and reloaded between the opens. */
 #ifndef SIM_FRAMES
 #define SIM_FRAMES 512            /* the whole store stays resident */
+#endif
+#ifndef SIM_SEG_BYTES
+#define SIM_SEG_BYTES (64u << 10) /* WAL segment size */
 #endif
 #ifndef SIM_PAD
 #define SIM_PAD    0              /* bytes of padding per row (column p) */
@@ -367,22 +373,51 @@ out:
 
 #ifdef SIM_CKPT
 static uint64_t g_seg_ckpts;      /* nursery flushes done this segment */
+#endif
+#ifdef SIM_FLUSH2
+/* The flush's step hook: once the delta is frozen (MF_STEP_FROZEN), on
+ * a seeded coin, park the flusher for 2-10 ms of virtual time.  Commits
+ * then land after the freeze (their frames past the boundary, their rows
+ * in the new delta), the log rolls under them, and the other flusher may
+ * ask for a flush meanwhile: the windows plants 112 (release raised past
+ * the boundary) and 113 (no flush lock) need. */
+static void
+frz_hold(int step)
+{
+	if (step != MF_STEP_FROZEN || xtc_pid_is_none(xtc_self()) ||
+	    __xtc_sim_rng_range(XTC_SIM_RNG_APP, 2) != 0)
+		return;
+	(void)xtc_proc_sleep((int64_t)(2000 +
+	    __xtc_sim_rng_range(XTC_SIM_RNG_APP, 8000)) * 1000);
+}
+#endif
 
+#ifdef SIM_CKPT
 /* Nursery flushes back to back until the lanes are done: each moves the
  * rows committed since the last one into a run (sx_storage_checkpoint),
- * and the WAL segments below its boundary go at the next roll. */
+ * and the WAL segments below its boundary go at the next roll.  Under
+ * SIM_FLUSH2 two of these run, on different loops, and a flush that
+ * fails is a violation: this tier injects no I/O fault, so nothing but
+ * a bug (two flushes on one frozen delta) can fail one. */
 static void
 ckpt_proc(void *arg)
 {
 	(void)arg;
 	while (xtc_atomic_load_i32(&g_left, xtc_mo_seq_cst) > 0) {
 		uint64_t n0 = sx_storage_checkpoints();
-		if (sx_storage_checkpoint() == SX_OK &&
+		int ckrc = sx_storage_checkpoint();
+		if (ckrc == SX_OK &&
 		    sx_storage_checkpoints() > n0) {
 			g_sh->ckpts++;
 			g_seg_ckpts++;
 		} else
 			g_sh->ckpt_again++;
+#ifdef SIM_FLUSH2
+		if (ckrc != SX_OK && !xtc_atomic_load_i32(&g_crashed,
+		    xtc_mo_seq_cst))
+			FAILF("FLUSH: sx_storage_checkpoint failed (rc %d) with "
+			    "no fault injected", ckrc);
+#endif
 		(void)xtc_proc_sleep((int64_t)(100 +
 		    __xtc_sim_rng_range(XTC_SIM_RNG_APP, 2000)) * 1000);
 	}
@@ -828,10 +863,26 @@ segment(uint64_t rs, int crash)
 		FAILF("spawn checkpointer failed");
 		return -1;
 	}
+#ifdef SIM_FLUSH2
+	/* A second flusher on another loop: the checkpoint proc and a
+	 * committer the nursery bound stops can both ask, and one flush at
+	 * a time (XS_LK_FLUSH) is what keeps them apart (plant 113). */
+	if (xtc_proc_spawn(xtc_exec_loop(g_exec, 1), ckpt_proc, NULL, &po,
+	    &pid) != XTC_OK) {
+		FAILF("spawn second checkpointer failed");
+		return -1;
+	}
+#endif
 #endif
 	xtc_sim_io_faults_enable(20 * 1000LL, 300 * 1000LL, 0);
 	xtc_sim_buggify_enable(500);
+#ifdef SIM_FLUSH2
+	xstore_rowlog_flush_hook(frz_hold);
+#endif
 	rc = xtc_sim_exec_run(g_exec, rs, MAX_STEPS);
+#ifdef SIM_FLUSH2
+	xstore_rowlog_flush_hook(NULL);
+#endif
 	sites_note();
 	xtc_sim_buggify_disable();
 	xtc_sim_io_faults_disable();
@@ -1169,7 +1220,7 @@ round_child(int last)
 		return 3;
 	sx_storage_set_checkpoint(1ull << 40);   /* no periodic checkpoint proc */
 	/* Small segments: the log rolls, and flushes let it delete some. */
-	sx_storage_set_segment(64u << 10);
+	sx_storage_set_segment(SIM_SEG_BYTES);
 	for (g_seg = 0; g_seg < nseg; g_seg++) {
 		if (open_store(&kind) != 0 || verify(kind) != 0 ||
 		    scratch_ddl(kind) != 0)
