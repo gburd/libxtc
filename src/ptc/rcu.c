@@ -41,6 +41,7 @@
 #include "xtc_rcu.h"
 #include "xtc_slab.h"
 #include "xtc_async.h"     /* xtc_yield (DST drain) */
+#include "xtc_sim.h"       /* xtc_sim_clock_advance (DST drain) */
 #include "xtc_proc.h"      /* __xtc_proc_ctx_save/restore */
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore (internal) */
 #include "coro_int.h"      /* __xtc_current_task */
@@ -715,10 +716,14 @@ __rcu_park(uint64_t old)
 }
 
 /*
- * Wait until no reader is in an epoch <= old.  On a fiber, yield to the
- * loop so reader fibers run (sched_yield would not reach the simulator's
- * scheduler, and parking the thread would park the loop); __current_proc
- * is saved and restored around the yield.  Off a fiber, spin with
+ * Wait until no reader is in an epoch <= old.  On a fiber, give the loop
+ * to the readers (sched_yield would not reach the simulator's scheduler,
+ * and parking the thread would park the loop); __current_proc is saved
+ * and restored around it.  Under the virtual clock each turn also
+ * advances the clock 1 us: a yield leaves the writer runnable, so the
+ * simulator would never advance its clock and a reader asleep inside its
+ * read side (xtc_proc_sleep, simulated I/O latency) would never wake, a
+ * livelock (test_sim_rcu's sleep phase).  Off a fiber, spin with
  * sched_yield for RCU_SPIN_NS, which covers a short read side, then park
  * (__rcu_park) so a long read side costs the writer no CPU.
  */
@@ -731,6 +736,8 @@ __rcu_drain(uint64_t old)
 	while (__rcu_readers_in(old)) {
 		if (__xtc_current_task() != NULL) {
 			void *proc_ctx = __xtc_proc_ctx_save();
+			if (xtc_sim_clock_active())
+				xtc_sim_clock_advance(1000);
 			xtc_yield();
 			__xtc_proc_ctx_restore(proc_ctx);
 			continue;

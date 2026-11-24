@@ -731,6 +731,80 @@ check_cw(uint64_t seed, int alias)
 	return 0;
 }
 
+/*
+ * Sleep phase: a reader parks on a timed wait (xtc_proc_sleep) INSIDE its
+ * read side while a writer synchronizes.  The writer's wait must let
+ * virtual time pass: a bare xtc_yield loop keeps the writer runnable, so
+ * the simulator never advances the clock, the reader never wakes, and the
+ * run fails liveness (sbconv3, 2026-11-24).
+ */
+static int g_sl_in;  /* the reader holds its read side */
+static int g_sl_out; /* the reader left it */
+
+static void
+sl_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_sl_in, 1, xtc_mo_release);
+	(void)xtc_proc_sleep(5LL * 1000 * 1000); /* 5 ms, virtual */
+	xtc_atomic_store_i32(&g_sl_out, 1, xtc_mo_release);
+	xtc_rcu_read_unlock();
+}
+
+static void
+sl_writer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_sl_in, xtc_mo_acquire))
+		xtc_yield();
+	xtc_rcu_synchronize();
+	/* It may return only once the reader has left. */
+	if (!xtc_atomic_load_i32(&g_sl_out, xtc_mo_acquire))
+		xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+	xtc_atomic_fetch_add_i32(&g_wr_done, 1, xtc_mo_relaxed);
+}
+
+static int
+check_sleep(uint64_t seed)
+{
+	xtc_exec_t *e = NULL;
+	int rc;
+
+	xtc_atomic_store_i32(&g_sl_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_sl_out, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_uaf, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_wr_done, 0, xtc_mo_seq_cst);
+	if (xtc_rcu_init() != XTC_OK)
+		return 1;
+	if (xtc_exec_create(&(xtc_exec_opts_t){ .size = sizeof(xtc_exec_opts_t),
+	    .n_loops = N_LOOPS }, &e) != XTC_OK)
+		return 1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), sl_reader, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), sl_writer, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+	xtc_exec_destroy(e);
+	xtc_rcu_fini();
+	printf("rcu sleep seed %llx: rc=%d wr=%d early=%d\n",
+	    (unsigned long long)seed, rc,
+	    xtc_atomic_load_i32(&g_wr_done, xtc_mo_seq_cst),
+	    xtc_atomic_load_i32(&g_uaf, xtc_mo_seq_cst));
+	if (rc != XTC_OK ||
+	    xtc_atomic_load_i32(&g_wr_done, xtc_mo_seq_cst) != 1) {
+		printf("FAIL: sleep: a writer's synchronize behind a reader "
+		       "asleep in its read side did not finish (rc %d): its "
+		       "wait kept virtual time from passing\n",
+		    rc);
+		return 1;
+	}
+	if (xtc_atomic_load_i32(&g_uaf, xtc_mo_seq_cst) != 0) {
+		printf("FAIL: sleep: synchronize returned while the reader "
+		       "was still inside its read side\n");
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_rcu(uint64_t seed, int *out_rd, int *out_wr, int *out_uaf,
     int *out_alloc, int *out_freed, long *out_hash, uint64_t *out_state)
@@ -888,6 +962,8 @@ main(void)
 	if (check_cw(0x5C0FF, 0) != 0 || check_cw(0xB1DE7, 0) != 0 ||
 	    check_cw(0x5C0FF, 1) != 0 || check_cw(0xB1DE7, 1) != 0)
 		return 1;
+	if (check_sleep(0x5C0FF) != 0 || check_sleep(0xB1DE7) != 0)
+		return 1;
 
 	printf(
 	    "OK: rcu under DST -- per-fiber reader slot keeps read-sides "
@@ -895,7 +971,8 @@ main(void)
 	    "synchronize drains without hanging, every retired node "
 	    "reclaimed, fibers that live through xtc_rcu_fini stay "
 	    "visible, nothing freed under a reader out of memory, concurrent "
-	    "writers advance the epoch once each and free nothing early; replayed byte-identically and a different seed "
+	    "writers advance the epoch once each and free nothing early, a "
+	    "reader asleep in its read side wakes; replayed byte-identically and a different seed "
 	    "reorders but stays consistent\n");
 	return 0;
 }
