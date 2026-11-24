@@ -47,6 +47,22 @@ transparently falls back to the blocking pool (below) -- so you write
 storage code once, as if async file I/O is always available, and it is
 always correct.
 
+The names around the data park the fiber the same way (2.4):
+`xtc_aio_open`, `xtc_aio_stat`, `xtc_aio_rename`, `xtc_aio_unlink` and
+`xtc_aio_dir_read`. On io_uring the first four are native
+(`IORING_OP_OPENAT`, `STATX`, `RENAMEAT`, `UNLINKAT`); the directory read,
+and every op on the other backends, runs on the blocking pool. An open
+never blocks in the open itself, so a FIFO with no writer cannot hold the
+pool. The checkpoint pattern -- write a temporary, fsync it, rename it into
+place, fsync the directory -- is then one fiber that never stalls its
+loop, and the simulator can crash it at any point (`xtc_sim_io_ns_crash`).
+
+To notice another process's changes to a shared directory,
+`xtc_fs_watch_open` and `xtc_fs_watch_wait` park the fiber until something
+in the directory changed (inotify on Linux, kqueue on the BSDs and macOS, a
+100 ms poll elsewhere). Every change since the last wait is one wake, so
+rescan after each; a removed directory gives `XTC_E_NOTFOUND`.
+
 ## 3. The blocking pool: escaping to a thread, on purpose
 
 When you must call something that will block and has no async form -- a

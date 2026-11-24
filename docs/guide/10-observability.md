@@ -288,6 +288,22 @@ Prometheus base unit. Through 2.1 the dump wrote `_p50`/`_p99` samples under a
 
 {% include snippet.html file="stats_prometheus.c" region="full" %}
 
+### Labelled families
+
+A per-status or per-device series is a family (2.4):
+`xtc_metric_family_create` takes a kind, a name and up to eight label names,
+and `xtc_metric_family_counter` / `_gauge` / `_hist` return the child for a
+tuple of label values, made on first use. The page renders the family once,
+one `# HELP` and `# TYPE`, then a labelled sample per child. Keep the child
+pointer for the hot path; the lookup is a hash probe under the family's lock.
+The family is bounded (`max_children`, 1024 by default and 64 for a log-linear
+histogram, whose children hold about 5 KiB per CPU each): past it a new tuple
+is refused with `XTC_E_RESOURCE` and counted, so a label fed from client input
+cannot grow the page without limit. A label value must be UTF-8 and a family
+cannot take a name already on the page, so the page always parses.
+
+{% include snippet.html file="stats_family.c" region="full" %}
+
 ## Logging without format strings to get wrong
 
 `xtc_log` is the ring-buffer logger the rest of this page assumes: a writer
