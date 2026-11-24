@@ -790,11 +790,13 @@ __rcu_drain(uint64_t old)
  *      on S and coherence-ordered-before.)
  *   4. F_R precedes F_W (1, 2), and P is before F_R, so W's scan, after
  *      F_W, reads P or a later store to that slot.  P is e <= r < old,
- *      so W waits; a later store is the reader's unlock, a release
- *      store W's acquire scan reads, so the read side that reached X
- *      happens before the free.  The scan does see the slot: it was
- *      registered under __rcu.lock before P, and had W's scan held the
- *      lock first, F_W would happen before F_R.
+ *      so W waits; a later store is the reader's unlock or a store
+ *      after it (the slot's next publish), either a release store W's
+ *      acquire scan reads, and the unlock is sequenced before it, so
+ *      the read side that reached X happens before the free.  The scan
+ *      does see the slot: it was registered under __rcu.lock before P,
+ *      and had W's scan held the lock first, F_W would happen before
+ *      F_R.
  *
  * Steps 1 and 2 use the fence rule for reads (a load after fence Y sees
  * a store before fence X, or a later one, when X precedes Y), step 4 the

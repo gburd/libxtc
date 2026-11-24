@@ -56,7 +56,8 @@ typedef void (*xtc_rcu_free_fn)(void *p);
 XTC_API int  xtc_rcu_init(void);
 
 /* Finalise: drain all pending callbacks and free per-thread state.
- * Safe to call only when no readers are active. */
+ * Safe to call only when no readers are active and no xtc_rcu_retire
+ * or xtc_rcu_synchronize is in flight (fini resets the epoch). */
 XTC_API void xtc_rcu_fini(void);
 
 /* Mark the start / end of a read-side critical section.  Reads

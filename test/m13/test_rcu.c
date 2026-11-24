@@ -786,7 +786,10 @@ test_concurrent_stress(const MunitParameter p[], void *d)
  * 48-core x86-64 host (1 to 13 violations each; the raw litmus failed
  * 1 in 20 to 9 in 10 runs, by core pair and load, and never on two
  * hyperthreads of one core, which is why the test pins the threads to
- * two cores).  So it catches a regression only some of the time; the
+ * two cores).  It does not catch a missing fence on aarch64 (ARMv8
+ * orders a release store before a later acquire load) and rarely on
+ * riscv64 (1 run in 20 with a 100x longer reader window).  So it
+ * catches a regression only some of the time, on x86 alone; the
  * argument above xtc_rcu_synchronize is the guarantee.
  */
 #define PO_ROUNDS 10000000L

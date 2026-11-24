@@ -125,8 +125,11 @@ the writer's old flag must not see the writer's done mark inside its read
 side) failed in 10 of 20 runs with only the reader's fence removed, and
 passes with it; with one writer on the old code (no fetch-add involved)
 a litmus of the same shape failed in 9 of 10 runs.  It is
-probabilistic, and the simulator, which runs one
-fiber at a time, cannot see this class.  `test_sim_rcu` runs the first two under
+probabilistic and x86 evidence alone: the test does not catch the
+missing fence on aarch64 (ARMv8 orders a release store before a later
+acquire load), and on riscv64 only rarely (1 run in 20 with a 100x
+longer reader window); the argument is the guarantee.  The simulator,
+which runs one fiber at a time, cannot see this class.  `test_sim_rcu` runs the first two under
 DST: planted bugs 92 (load and store) and 93 (whole-bucket reclaim) are
 caught on both built-in seeds.
 
