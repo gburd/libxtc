@@ -91,7 +91,7 @@ write_cases() {
 		"20;test_sim_sqlxtc_ckpt;1;1;after crash recovery: (DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|ATOMICITY)" \
 		"21;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"22;test_sim_btree_scan;0;1;FAIL: seed 0x[0-9a-f]+ \\((benign|adversarial)\\): .* skipped=[1-9]" \
-		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing)" \
+		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing|rows before a clean restart, [0-9]+ after)" \
 		"24;test_sim_scope;0;1;a recovery record ran twice or not at all" \
 		"25;test_sim_scope;0;1;a scope finalizer was skipped after a kill inside xtc_scope_leave" \
 		"26;test_sim_sup_strategy;0;1;a fiber yielded holding an internal lock" \

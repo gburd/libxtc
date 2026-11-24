@@ -28,6 +28,10 @@
  *	xstore_index_check must report 0 missing entries.  The same seed
  *	run twice must give the same result text (and the run must return
  *	XTC_OK: no determinism guard tripped).
+ *	After each round's check the tree is closed cleanly and reopened in
+ *	place, and the row count and the check must come out the same: the
+ *	reopen reads every row's newest version from the tree, so a version
+ *	GC left behind that should be gone shows up as a live row there.
  *	The GC runs in seed-chosen batches of 2-17 keys, so a batch often
  *	ends right after a deleted row's tombstone with its older versions
  *	in the next one (a GC that forgot the row there resurrected it, its
@@ -52,7 +56,9 @@
 #include "sim_int.h"
 
 #include "bufmgr.h"
+#include "btnode.h"
 #include "btree.h"
+#include "wal.h"
 #include "engine.h"
 #include "xstore.h"
 
@@ -128,12 +134,58 @@ check(sx_db *h, int round)
 	return 0;
 }
 
+static bm_opts_t g_bo;
+static bm_t     *g_bm;
+
+/*
+ * A clean close and a trusted reopen of the tree, inside the run: flush
+ * every page, write the superblock, close, and reopen the page file in
+ * place.  The reopen loads the row log from the tree (the newest version
+ * of each row), so versions the GC should have reclaimed, and did not,
+ * come back as current rows: plant 23 (the GC forgets its row state at
+ * a batch boundary) resurrects a deleted row's older version here, and
+ * the check after the reopen counts it.  0, or -1 with g_why set.
+ */
+static int
+reopen(sx_db **h)
+{
+	uint64_t tag;
+
+	sx_close(*h);
+	*h = NULL;
+	tag = xstore_index_trust_tag(g_bt);
+	(void)xstore_index_close(g_bt);
+	bt_set_meta(g_bt, 1, xstore_clock());
+	if (bm_checkpoint(g_bm) != XTC_OK || bt_write_super(g_bt) != XTC_OK ||
+	    bm_sync(g_bm) != XTC_OK) {
+		snprintf(g_why, sizeof g_why, "clean close failed");
+		return -1;
+	}
+	bt_close(g_bt);
+	g_bt = NULL;
+	bm_destroy(g_bm);
+	g_bm = NULL;
+	g_bo.reopen = 1;
+	if (bm_create(&g_bo, &g_bm) != XTC_OK ||
+	    bt_reopen(g_bm, &g_bt) != XTC_OK ||
+	    xstore_index_open(g_bt, tag, 0, 0, 1) < 0 ||
+	    sx_open_bt(g_bt, h) != SX_OK) {
+		snprintf(g_why, sizeof g_why, "trusted reopen failed");
+		return -1;
+	}
+	(void)xstore_autovacuum_set((struct xsql *)*h, 0);
+	(void)sx_exec(*h, "CREATE TABLE t(k INTEGER PRIMARY KEY, s TEXT, "
+	    "n INTEGER)", NULL);
+	return 0;
+}
+
 static void
 worker(void *arg)
 {
 	xtc_exec_t *e = arg;
 	sx_db *h = NULL;
 	char sql[200];
+	int64_t before, after;
 	int i, r, k, rc;
 	if (sx_open_bt(g_bt, &h) != SX_OK) {
 		snprintf(g_why, sizeof g_why, "open failed");
@@ -192,6 +244,20 @@ worker(void *arg)
 		}
 		if (check(h, r) != 0)
 			goto out;
+		/* The same counts after a restart (the live rows, from the
+		 * tree's newest versions). */
+		before = q1(h, "SELECT count(*) FROM t");
+		if (reopen(&h) != 0)
+			goto out;
+		after = q1(h, "SELECT count(*) FROM t");
+		if (after != before) {
+			snprintf(g_why, sizeof g_why, "round %d: %lld rows before a "
+			    "clean restart, %lld after", r, (long long)before,
+			    (long long)after);
+			goto out;
+		}
+		if (check(h, r) != 0)
+			goto out;
 	}
 	g_ok = 1;
 out:
@@ -223,18 +289,18 @@ run_one(uint64_t seed, char *out)
 /* A fresh, empty tree in the same page file, and the commit clock back
  * at its start (xstore_clock_reset: no store open, nothing in flight). */
 static int
-fresh(bm_t **bm, bm_opts_t *bo)
+fresh(void)
 {
 	if (g_bt != NULL)
 		bt_close(g_bt);
-	if (*bm != NULL)
-		bm_destroy(*bm);
+	if (g_bm != NULL)
+		bm_destroy(g_bm);
 	g_bt = NULL;
-	*bm = NULL;
+	g_bm = NULL;
 	xstore_clock_reset();
-	bo->reopen = 0;
-	if (truncate(bo->path, 0) != 0 || bm_create(bo, bm) != XTC_OK ||
-	    bt_open(*bm, &g_bt) != XTC_OK)
+	g_bo.reopen = 0;
+	if (truncate(g_bo.path, 0) != 0 || bm_create(&g_bo, &g_bm) != XTC_OK ||
+	    bt_open(g_bm, &g_bt) != XTC_OK)
 		return -1;
 	return 0;
 }
@@ -243,7 +309,6 @@ int
 main(int argc, char **argv)
 {
 	bm_opts_t bo = BM_OPTS_DEFAULT;
-	bm_t *bm = NULL;
 	char btf[] = "/tmp/xtc-gcidx-bt-XXXXXX";
 	static char a[OUTCAP], b[OUTCAP];
 	uint64_t base = argc > 1 ? strtoull(argv[1], NULL, 0) : 1;
@@ -261,6 +326,11 @@ main(int argc, char **argv)
 	bo.path = btf;
 	bo.page_size = 4096;
 	bo.n_frames = 512;
+	/* Page checksums, as the engine opens it, so a reopen checks them. */
+	bo.lsn_off = 0;
+	bo.cksum_off = BTNODE_CKSUM_OFF;
+	bo.cksum = wal_crc32c;
+	g_bo = bo;
 	for (s = base; s < base + count; s++) {
 		uint64_t seed = 0x9E3779B97F4A7C15ull * (s + 1);
 		int ra, rb;
@@ -269,8 +339,8 @@ main(int argc, char **argv)
 		 * and the clock never runs backwards, so a second run in this
 		 * process would otherwise continue from the first one's last
 		 * stamp (and its versions would sit under the older ones). */
-		ra = fresh(&bm, &bo) != 0 ? -1 : run_one(seed, a);
-		rb = ra != 0 || fresh(&bm, &bo) != 0 ? -1 : run_one(seed, b);
+		ra = fresh() != 0 ? -1 : run_one(seed, a);
+		rb = ra != 0 || fresh() != 0 ? -1 : run_one(seed, b);
 		if (ra != 0 || rb != 0) {
 			printf("  FAIL: seed=%llu (0x%016llx): %s\n",
 			    (unsigned long long)s, (unsigned long long)seed,
@@ -288,8 +358,8 @@ main(int argc, char **argv)
 	}
 	if (g_bt != NULL)
 		bt_close(g_bt);
-	if (bm != NULL)
-		bm_destroy(bm);
+	if (g_bm != NULL)
+		bm_destroy(g_bm);
 	unlink(btf);
 	if (fails) {
 		printf("FAIL: %d of %llu seeds\n", fails, (unsigned long long)count);
