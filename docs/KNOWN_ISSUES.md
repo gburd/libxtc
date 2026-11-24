@@ -101,6 +101,11 @@ the window is a few instructions wide.  libxtc
 itself never calls `xtc_rcu_synchronize` (`xtc_chash` and `xtc_cskip`
 leave it to the caller).
 
+**What to do.**  Upgrade (2.4.0, or 2.1.7 on the LTS line).
+Serializing every `xtc_rcu_synchronize` call behind one mutex avoids
+the first two defects on older releases, but no workaround covers the
+third.
+
 **Fix.**  The epoch advances with a fetch-add, so each caller gets its
 own grace period, and every retirement is stamped with the epoch it was
 retired in.  A caller frees only the records two or more epochs older
@@ -111,7 +116,8 @@ before it reads the epoch, and `xtc_rcu_synchronize` one between its
 advance and its scan; the comment above `xtc_rcu_synchronize` gives the
 argument under the C11 model.  The fence costs the read side about 9 ns
 on x86-64 (a lock+unlock pair, measured on a 48-core host: 7.0 ns
-before, 16.0 ns after on one thread; 13.4 and 21.3 ns on each of 32).
+before, 16.0 ns after on one thread; 13.4 and 21.3 ns on each of 32),
+and about 1.4 ns on aarch64 (12.4 to 13.8 ns).
 `test/m13/test_rcu`
 `/concurrent_synchronize` (8 threads, 20,000 calls each) rose by
 156,883 to 156,985 instead of 160,000 before and rises by exactly
