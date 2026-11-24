@@ -119,6 +119,7 @@ struct xtc_supervisor {
 	int release;
 	int nested;   /* xtc_sup_child_main: a supervisor that is a child */
 	int draining; /* nested: a drain arrived; restart nothing */
+	int n_pending; /* children whose restart waits (backoff) */
 #if XTC_DST_BUG(XTC_DST_BUG_SUP_LOCKPARK)
 	pthread_mutex_t        plant_lock;     /* 2.1.1's sup->lock shape */
 #endif
@@ -446,6 +447,8 @@ __restart_at(struct xtc_supervisor *sup, struct child *c, int64_t due)
 		return __respawn(sup, c);
 	if (!c->pending || due > c->due)
 		c->due = due;
+	if (!c->pending)
+		sup->n_pending++;
 	c->pending = 1;
 	return XTC_OK;
 }
@@ -463,6 +466,10 @@ __run_due(struct xtc_supervisor *sup)
 	int64_t now = 0;
 	int i, group;
 
+	/* Without a waiting restart, no clock read and no table scan: a
+	 * large dynamic pool pays nothing per message for the backoff. */
+	if (sup->n_pending == 0)
+		return;
 	group = sup->opts.strategy == XTC_SUP_ONE_FOR_ALL ||
 	    sup->opts.strategy == XTC_SUP_REST_FOR_ONE;
 	(void)__os_clock_mono(&now);
@@ -471,6 +478,7 @@ __run_due(struct xtc_supervisor *sup)
 		if (!c->pending || c->due > now)
 			continue;
 		c->pending = 0;
+		sup->n_pending--;
 		if (__respawn(sup, c) != XTC_OK && group) {
 			xtc_atomic_store_i32(&sup->stop_requested, 1,
 			    xtc_mo_release);
@@ -499,6 +507,8 @@ __next_wait(const struct xtc_supervisor *sup)
 	int64_t now = 0, t = 100LL * 1000 * 1000;
 	int i;
 
+	if (sup->n_pending == 0)
+		return t;
 	(void)__os_clock_mono(&now);
 	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].pending && sup->children[i].due - now < t)
@@ -1209,6 +1219,7 @@ __sup_drain(struct xtc_supervisor *sup)
 	sup->draining = 1;
 	for (i = 0; i < sup->n_children; i++)
 		sup->children[i].pending = 0; /* a drain restarts nothing */
+	sup->n_pending = 0;
 	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].alive)
 			(void)__xtc_send_on(__child_loop(sup,
