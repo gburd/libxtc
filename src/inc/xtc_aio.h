@@ -114,6 +114,10 @@ XTC_API int xtc_aio_fdatasync(int fd);   /* data only (the page/WAL flush hot pa
  * A kill (xtc_exit_pid) that arrives while one is in flight is held
  * until the op is over and delivered when the call returns, after the
  * call has closed the fd or freed the names it would have returned.
+ * Inside an enclosing cancellation mask (xtc_mask_enter, xtc_uncancelable,
+ * xtc_bracket's acquire) the kill waits for that mask instead, so the
+ * call returns the fd or the names as usual and the enclosing region
+ * releases them.
  */
 XTC_API int xtc_aio_open(const char *path, uint32_t flags);
 XTC_API int xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out);

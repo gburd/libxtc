@@ -282,6 +282,17 @@ A kill that arrives while a namespace operation is in flight is held
 until the operation is over and delivered when the call returns, after
 the call has closed the descriptor or freed the names it would have
 returned, so a killed proc leaks neither.
+Inside an enclosing cancellation mask
+.Po
+.Fn xtc_mask_enter ,
+.Fn xtc_uncancelable ,
+the acquire of
+.Fn xtc_bracket ;
+see
+.Xr xtc_proc 3
+.Pc
+the kill waits for that mask instead: the call returns the descriptor or
+the names as usual, and the enclosing region releases them.
 .Pp
 A proc killed
 .Pq Xr xtc_exit_pid 3

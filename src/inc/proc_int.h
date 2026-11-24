@@ -134,6 +134,21 @@ void      __xtc_trace_causal(int kind, const char *site);
  */
 void      __xtc_proc_kill_poll(void);
 
+/*
+ * Whether dropping one mask level now unwinds the calling proc: it is on
+ * a proc, exactly one mask level is held (the caller's own), and a kill
+ * is pending or latched.  A site that holds a resource under its own
+ * xtc_mask_enter asks this before deciding to release the resource:
+ * when it is 1, the site releases, calls xtc_mask_leave and then
+ * __xtc_proc_kill_poll (a kill that arrived from another thread after
+ * the last park is pending but not latched, so the leave alone would
+ * return); when it is 0, an enclosing mask holds the kill (or there is
+ * none) and the site returns the resource to its caller as usual.
+ * xtc_cancel_requested cannot make this decision: it is also 1 inside
+ * an enclosing mask, where nothing unwinds.  Owner-only.
+ */
+int       __xtc_mask_will_unwind(void);
+
 /* Unbind any xtc_cfg session bound by task `t` (cfg.c).  Called on the
  * proc exit path after the at-exit hooks, before the task can be
  * recycled for another proc. */

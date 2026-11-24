@@ -582,6 +582,245 @@ test_aio_ns_offload(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 	return run_ns(1);
 }
+
+/*
+ * A kill against xtc_aio_open and xtc_aio_dir_read.  Either the call
+ * does not return (it closed the fd or freed the names it had), or it
+ * returns them intact.  Two shapes break the naive "kill pending, so
+ * release" test, and both are run here:
+ *   /ns_kill_race   victims on loop 0 open and list in a loop while a
+ *                   killer on loop 1 (another OS thread) kills them; a
+ *                   kill that lands after the victim's last park is
+ *                   pending but not latched, and the mask leave alone
+ *                   would return.  Native and forced offload.
+ *   /ns_kill_masked the kill is latched in an enclosing mask (a bare
+ *                   xtc_mask_enter, and xtc_bracket's acquire): nothing
+ *                   unwinds at the op's leave, so the op must return
+ *                   its fd and names, and the outer region releases them.
+ * Each case also checks that no fd leaks.
+ */
+#include "xtc_exec.h"
+
+#define KILL_VICTIMS 32
+
+static char g_kfile[700], g_kdir[600];
+static xtc_pid_t g_kvic[KILL_VICTIMS];
+static int g_kbad_fd, g_kbad_names, g_kops;
+
+static int
+open_fds(void)
+{
+	int fd, n = 0;
+	for (fd = 0; fd < 1024; fd++)
+		if (fcntl(fd, F_GETFD) != -1)
+			n++;
+	return n;
+}
+
+/* One open and one directory read; count a dead fd or a NULL block
+ * with names as a failure. */
+static void
+kill_ops(void)
+{
+	char *names;
+	int fd, n;
+
+	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	if (fd >= 0) {
+		if (fcntl(fd, F_GETFD) == -1)
+			xtc_atomic_fetch_add_i32(&g_kbad_fd, 1, xtc_mo_relaxed);
+		else
+			(void)close(fd);
+	}
+	if (xtc_aio_dir_read(g_kdir, &names, &n) == XTC_OK) {
+		if (names == NULL && n > 0)
+			xtc_atomic_fetch_add_i32(&g_kbad_names, 1,
+			    xtc_mo_relaxed);
+		xtc_free(names);
+	}
+	xtc_atomic_fetch_add_i32(&g_kops, 1, xtc_mo_relaxed);
+}
+
+static void
+kill_victim(void *arg)
+{
+	(void)arg;
+	for (;;)
+		kill_ops();
+}
+
+static void
+kill_killer(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < KILL_VICTIMS; i++) {
+		xtc_proc_sleep(100000 + (int64_t)(xtc_rand_u64() % 2000000));
+		(void)xtc_exit_pid(g_kvic[i], 9);
+	}
+}
+
+static void
+kill_setup(void)
+{
+	char tmpdir[512];
+	int fd;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_kdir, sizeof g_kdir, "%s/xtc_aiokill_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_kdir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(g_kdir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(g_kdir), ==, XTC_OK);
+	snprintf(g_kfile, sizeof g_kfile, "%s/f", g_kdir);
+	munit_assert_int(xtc_fs_open(g_kfile, XTC_FS_WRITE | XTC_FS_CREATE,
+	    &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	g_kbad_fd = g_kbad_names = g_kops = 0;
+}
+
+static void
+kill_teardown(void)
+{
+	(void)xtc_fs_unlink(g_kfile);
+	(void)xtc_fs_rmdir(g_kdir);
+}
+
+static MunitResult
+test_aio_ns_kill_race(const MunitParameter p[], void *d)
+{
+	xtc_exec_opts_t eo = XTC_EXEC_OPTS_INIT;
+	xtc_exec_t *e;
+	int round, i, before;
+	(void)p; (void)d;
+
+	kill_setup();
+	before = open_fds();
+	eo.n_loops = 2;
+	for (round = 0; round < 8; round++) {
+		__xtc_aio_force_offload(round & 1);
+		munit_assert_int(xtc_exec_create(&eo, &e), ==, XTC_OK);
+		for (i = 0; i < KILL_VICTIMS; i++)
+			munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0),
+			    kill_victim, NULL, NULL, &g_kvic[i]), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 1),
+		    kill_killer, NULL, NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+		xtc_exec_destroy(e);
+	}
+	__xtc_aio_force_offload(0);
+	kill_teardown();
+	munit_assert_int(g_kops, >, 0);
+	munit_assert_int(g_kbad_fd, ==, 0);
+	munit_assert_int(g_kbad_names, ==, 0);
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
+
+/* The kill has latched in the victim's own mask before the ops run. */
+static int g_kmask_fd = -2, g_kmask_names, g_kbrk_fd = -2, g_kbrk_rel;
+
+static void
+kill_masked_victim(void *arg)
+{
+	char *names = NULL;
+	int fd, n = 0;
+	(void)arg;
+
+	(void)xtc_mask_enter();
+	while (!xtc_cancel_requested())
+		xtc_proc_sleep(1000000);
+	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	g_kmask_fd = fd >= 0 && fcntl(fd, F_GETFD) != -1 ? 1 : 0;
+	if (fd >= 0)
+		(void)xtc_fs_close(fd);
+	g_kmask_names = xtc_aio_dir_read(g_kdir, &names, &n) == XTC_OK &&
+	    names != NULL && n == 1;
+	xtc_free(names);
+	(void)xtc_mask_leave();     /* the kill lands here */
+	g_kmask_fd = -3;            /* not reached */
+}
+
+static int
+kill_brk_acquire(void **res, void *ud)
+{
+	int fd;
+	(void)ud;
+	while (!xtc_cancel_requested())
+		xtc_proc_sleep(1000000);
+	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	g_kbrk_fd = fd >= 0 && fcntl(fd, F_GETFD) != -1 ? 1 : 0;
+	if (fd < 0)
+		return fd;
+	*res = (void *)(intptr_t)fd;
+	return XTC_OK;
+}
+
+static int
+kill_brk_use(void *res, void *ud)
+{
+	(void)res; (void)ud;
+	return XTC_OK;
+}
+
+static void
+kill_brk_release(void *res, void *ud)
+{
+	(void)ud;
+	g_kbrk_rel = close((int)(intptr_t)res) == 0;
+}
+
+static void
+kill_brk_victim(void *arg)
+{
+	(void)arg;
+	(void)xtc_bracket(kill_brk_acquire, kill_brk_use, kill_brk_release,
+	    NULL);
+}
+
+static void
+kill_one(void *arg)
+{
+	xtc_pid_t *v = arg;
+	xtc_proc_sleep(5000000);
+	(void)xtc_exit_pid(*v, 9);
+}
+
+static MunitResult
+test_aio_ns_kill_masked(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t v1, v2;
+	int before, off;
+	(void)p; (void)d;
+
+	kill_setup();
+	before = open_fds();
+	for (off = 0; off < 2; off++) {
+		__xtc_aio_force_offload(off);
+		g_kmask_fd = g_kbrk_fd = -2;
+		g_kmask_names = g_kbrk_rel = 0;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_masked_victim, NULL,
+		    NULL, &v1), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_brk_victim, NULL,
+		    NULL, &v2), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_one, &v1, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_one, &v2, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		munit_assert_int(g_kmask_fd, ==, 1);
+		munit_assert_int(g_kmask_names, ==, 1);
+		munit_assert_int(g_kbrk_fd, ==, 1);
+		munit_assert_int(g_kbrk_rel, ==, 1);
+	}
+	__xtc_aio_force_offload(0);
+	kill_teardown();
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
 #endif
 
 #if !defined(_WIN32)
@@ -702,6 +941,8 @@ static MunitTest tests[] = {
 	{ "/vec_bounds",        test_aiov_bounds,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns",                test_aio_ns,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns_offload",        test_aio_ns_offload,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_kill_race",      test_aio_ns_kill_race,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_kill_masked",    test_aio_ns_kill_masked,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

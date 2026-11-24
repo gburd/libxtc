@@ -2844,6 +2844,18 @@ __xtc_proc_kill_poll(void)
 	__xtc_proc_kill_deliver(__proc_reanchor(__current_proc));
 }
 
+/* See proc_int.h. */
+int
+__xtc_mask_will_unwind(void)
+{
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
+	if (p == NULL || __mask_depth(p) != 1)
+		return 0;
+	if (xtc_atomic_load_i64(&p->kill_pending, xtc_mo_acquire) != 0)
+		return 1;
+	return __mask_deferred(p) != 0;
+}
+
 /* ---------- A3: async causal trace ---------- */
 
 /*

@@ -590,8 +590,9 @@ aio_ns_run(struct __xtc_fs_ns *ns)
 
 /*
  * Run ns with cancellation masked and return its raw result.  A kill
- * latched during the op is NOT delivered here: the caller releases what
- * the op produced first (see aio_ns_leave).
+ * that arrived during the op is NOT delivered here: the caller asks
+ * __xtc_mask_will_unwind, releases what the op produced only if the call
+ * is not going to return, and then calls aio_ns_leave.
  */
 static int
 aio_ns_enter(struct __xtc_fs_ns *ns)
@@ -600,12 +601,19 @@ aio_ns_enter(struct __xtc_fs_ns *ns)
 	return aio_ns_run(ns);
 }
 
-/* Drop the mask; delivers a kill that arrived during the op (and then
- * does not return). */
+/*
+ * Drop the op's mask.  With killed set (the caller saw
+ * __xtc_mask_will_unwind and released the op's result) deliver the kill:
+ * the leave unwinds a kill the resume hook latched, and the poll one
+ * that arrived from another thread after the last park, which nothing
+ * latched.  Either way it does not return then.
+ */
 static void
-aio_ns_leave(void)
+aio_ns_leave(int killed)
 {
 	(void)xtc_mask_leave();
+	if (killed)
+		__xtc_proc_kill_poll();
 }
 
 /* PUBLIC: int xtc_aio_open __P((const char *, uint32_t)); */
@@ -613,7 +621,7 @@ int
 xtc_aio_open(const char *path, uint32_t flags)
 {
 	struct __xtc_fs_ns ns;
-	int rc;
+	int rc, killed;
 
 	if (path == NULL)
 		return XTC_E_SYS(EINVAL);
@@ -622,13 +630,15 @@ xtc_aio_open(const char *path, uint32_t flags)
 	ns.path = path;
 	ns.flags = flags;
 	rc = aio_ns_enter(&ns);
-	/* A kill latched during the open: the fd is the caller's only if
-	 * the call returns, so close it before the kill unwinds us. */
+	/* The fd is the caller's only if the call returns.  Close it when
+	 * the kill will unwind us at the leave; inside an enclosing mask
+	 * the kill waits for that mask, and the fd is returned as usual. */
+	killed = rc >= 0 && __xtc_mask_will_unwind();
 #if !XTC_DST_BUG(XTC_DST_BUG_AIO_OPEN_KILL_LEAK)
-	if (rc >= 0 && xtc_cancel_requested())
+	if (killed)
 		(void)xtc_fs_close(rc);
 #endif
-	aio_ns_leave();
+	aio_ns_leave(killed);
 	return aio_result(rc);
 }
 
@@ -648,7 +658,7 @@ xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out)
 	ns.flags = flags;
 	ns.out = out;
 	rc = aio_ns_enter(&ns);
-	aio_ns_leave();
+	aio_ns_leave(__xtc_mask_will_unwind());
 	return aio_result(rc);
 }
 
@@ -666,7 +676,7 @@ xtc_aio_rename(const char *from, const char *to)
 	ns.path = from;
 	ns.path2 = to;
 	rc = aio_ns_enter(&ns);
-	aio_ns_leave();
+	aio_ns_leave(__xtc_mask_will_unwind());
 	return aio_result(rc);
 }
 
@@ -683,7 +693,7 @@ xtc_aio_unlink(const char *path)
 	ns.op = __XTC_FS_NS_UNLINK;
 	ns.path = path;
 	rc = aio_ns_enter(&ns);
-	aio_ns_leave();
+	aio_ns_leave(__xtc_mask_will_unwind());
 	return aio_result(rc);
 }
 
@@ -692,7 +702,7 @@ int
 xtc_aio_dir_read(const char *path, char **out_names, int *out_n)
 {
 	struct __xtc_fs_ns ns;
-	int rc;
+	int rc, killed;
 
 	if (path == NULL || out_names == NULL || out_n == NULL)
 		return XTC_E_SYS(EINVAL);
@@ -702,13 +712,14 @@ xtc_aio_dir_read(const char *path, char **out_names, int *out_n)
 	ns.op = __XTC_FS_NS_DIRREAD;
 	ns.path = path;
 	rc = aio_ns_enter(&ns);
-	/* The names are the caller's only if the call returns: free them
-	 * before a kill latched during the read unwinds the frame. */
-	if (rc >= 0 && xtc_cancel_requested() && ns.names != NULL) {
+	/* The names are the caller's only if the call returns (as the fd
+	 * in xtc_aio_open). */
+	killed = rc >= 0 && __xtc_mask_will_unwind();
+	if (killed && ns.names != NULL) {
 		__os_free(ns.names);
 		ns.names = NULL;
 	}
-	aio_ns_leave();
+	aio_ns_leave(killed);
 	if (rc < 0)
 		return aio_result(rc);
 	*out_names = ns.names;
