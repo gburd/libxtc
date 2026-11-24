@@ -73,6 +73,8 @@ int __os_tls_create __P((__os_tls_key_t *, __os_tls_dtor));
 int __os_tls_destroy __P((__os_tls_key_t));
 int __os_tls_set __P((__os_tls_key_t, void *));
 int __xtc_dio_is_direct __P((int));
+int __xtc_fs_ns_exec __P((struct __xtc_fs_ns *));
+int __xtc_fs_oflags __P((uint32_t));
 int xtc_fs_close __P((int));
 int xtc_fs_dio_align __P((int, size_t *, size_t *, size_t *));
 int xtc_fs_dio_alloc __P((int, size_t, void **));
@@ -109,6 +111,7 @@ void __os_free __P((void *));
 void __os_rand_seed __P((uint64_t));
 void __os_thread_apply_default_qos __P((void));
 void __os_thread_yield __P((void));
+void __xtc_fs_opened __P((int, uint32_t));
 void xtc_fs_dio_free __P((void *));
 void xtc_fs_dir_close __P((xtc_fs_dir_t *));
 

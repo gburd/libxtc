@@ -23,6 +23,11 @@
 #include "coro_int.h" /* __xtc_current_task */
 
 #include <pthread.h>
+#include <errno.h>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>      /* unlink: the namespace crash model */
+#endif
 #include <time.h>
 #include <string.h>
 #include <stdio.h>
@@ -938,6 +943,301 @@ __xtc_sim_io_wb_synced(int fd)
 		e->durable_end = e->written_end;
 	(void)pthread_mutex_unlock(&g_wb_lock);
 }
+
+/*
+ * Namespace crash model, the directory counterpart of the write-back
+ * model above.  On a real file system a create, rename or unlink is
+ * durable only once the directory holding the new name is fsynced;
+ * until then a crash can undo it, which is why a checkpoint written to
+ * a temporary name and renamed into place needs that fsync.  The sim
+ * changes the real file system at once, so without this a test cannot
+ * see a missing directory fsync.
+ *
+ * While armed (xtc_sim_io_ns_enable), each create, rename or unlink made
+ * through xtc_aio is journalled with what undoing it needs: the bytes of
+ * the file a rename replaced or an unlink removed.  xtc_aio_fsync /
+ * fdatasync of a directory fd makes the journalled changes in that
+ * directory durable and drops them.  xtc_sim_io_ns_crash undoes the
+ * rest, newest first.
+ * Bounded: XTC_SIM_NS_MAX pending changes, XTC_SIM_NS_SAVE_MAX bytes saved per
+ * file, paths under XTC_SIM_NS_PATH; a change past a bound is counted
+ * and xtc_sim_io_ns_crash returns XTC_E_RANGE, so it is never silently
+ * left out.  The sim runs on one thread; the lock is for a test thread
+ * that arms or crashes the model between runs.
+ */
+#if !defined(_WIN32)
+#define XTC_SIM_NS_MAX 64
+#define XTC_SIM_NS_SAVE_MAX (1u << 20)
+#define XTC_SIM_NS_PATH 512
+
+#define NS_CREATE XTC_SIM_NS_CREATE
+#define NS_RENAME XTC_SIM_NS_RENAME
+#define NS_UNLINK XTC_SIM_NS_UNLINK
+
+struct sim_ns_ent {
+	int kind;                     /* NS_* */
+	char a[XTC_SIM_NS_PATH];      /* created / renamed from / unlinked */
+	char b[XTC_SIM_NS_PATH];      /* rename: the new name */
+	dev_t dev;                    /* the directory of the new name */
+	ino_t ino;                    /* (unlink: of the removed one) */
+	unsigned char *saved;         /* bytes the change removed */
+	size_t saved_len;
+	int had;                      /* a rename replaced an existing b */
+};
+
+static struct sim_ns_ent g_ns[XTC_SIM_NS_MAX];
+static int g_ns_n;
+static int g_ns_on;
+static int g_ns_lost;                 /* changes past a bound */
+static struct sim_ns_ent g_ns_pend;   /* between before and done */
+static int g_ns_pend_ok;              /* g_ns_pend holds a valid save */
+static pthread_mutex_t g_ns_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void
+ns_free_locked(void)
+{
+	int k;
+	for (k = 0; k < g_ns_n; k++)
+		if (g_ns[k].saved != NULL)
+			__os_free(g_ns[k].saved);
+	if (g_ns_pend.saved != NULL)
+		__os_free(g_ns_pend.saved);
+	memset(g_ns, 0, sizeof g_ns);
+	memset(&g_ns_pend, 0, sizeof g_ns_pend);
+	g_ns_n = 0;
+	g_ns_lost = 0;
+	g_ns_pend_ok = 0;
+}
+
+/* PUBLIC: void xtc_sim_io_ns_enable __P((int)); */
+void
+xtc_sim_io_ns_enable(int on)
+{
+	(void)pthread_mutex_lock(&g_ns_lock);
+	ns_free_locked();
+	xtc_atomic_store_i32(&g_ns_on, on ? 1 : 0, xtc_mo_release);
+	(void)pthread_mutex_unlock(&g_ns_lock);
+}
+
+/* The device and inode of the directory holding path; 0 on success. */
+static int
+ns_parent(const char *path, dev_t *dev, ino_t *ino)
+{
+	char dir[XTC_SIM_NS_PATH];
+	const char *slash = strrchr(path, '/');
+	struct stat st;
+	size_t n;
+
+	if (slash == NULL) {
+		dir[0] = '.';
+		dir[1] = '\0';
+	} else {
+		n = slash == path ? 1 : (size_t)(slash - path);
+		if (n >= sizeof dir)
+			return -1;
+		memcpy(dir, path, n);
+		dir[n] = '\0';
+	}
+	if (stat(dir, &st) != 0)
+		return -1;
+	*dev = st.st_dev;
+	*ino = st.st_ino;
+	return 0;
+}
+
+/* Read path's bytes into e->saved.  0 (a missing path is 0 with
+ * e->had 0), or -1 if it is not a regular file of a bounded size. */
+static int
+ns_save(const char *path, struct sim_ns_ent *e)
+{
+	struct stat st;
+	FILE *f;
+
+	e->had = 0;
+	if (lstat(path, &st) != 0)
+		return errno == ENOENT ? 0 : -1;
+	if (!S_ISREG(st.st_mode) || (size_t)st.st_size > XTC_SIM_NS_SAVE_MAX)
+		return -1;
+	e->had = 1;
+	if (st.st_size == 0)
+		return 0;
+	if (__os_malloc((size_t)st.st_size, (void **)&e->saved) != XTC_OK)
+		return -1;
+	if ((f = fopen(path, "rb")) == NULL)
+		return -1;
+	e->saved_len = fread(e->saved, 1, (size_t)st.st_size, f);
+	(void)fclose(f);
+	return 0;
+}
+
+/* Write a saved file back; 0 or -1. */
+static int
+ns_restore(const char *path, const struct sim_ns_ent *e)
+{
+	FILE *f = fopen(path, "wb");
+	size_t w;
+
+	if (f == NULL)
+		return -1;
+	w = e->saved_len == 0 ? 0 : fwrite(e->saved, 1, e->saved_len, f);
+	return fclose(f) == 0 && w == e->saved_len ? 0 : -1;
+}
+
+/*
+ * PUBLIC: void __xtc_sim_io_ns_before __P((int, const char *, const char *));
+ *
+ * io_sim.c, before a namespace op of kind XTC_SIM_NS_* runs: save what
+ * undoing it will need, the file a rename replaces or an unlink removes.
+ */
+void
+__xtc_sim_io_ns_before(int kind, const char *a, const char *b)
+{
+	const char *gone = kind == NS_RENAME ? b : a;
+
+	if (!xtc_atomic_load_i32(&g_ns_on, xtc_mo_acquire))
+		return;
+	(void)pthread_mutex_lock(&g_ns_lock);
+	if (g_ns_pend.saved != NULL)
+		__os_free(g_ns_pend.saved);
+	memset(&g_ns_pend, 0, sizeof g_ns_pend);
+	g_ns_pend_ok = strlen(a) < XTC_SIM_NS_PATH &&
+	    (b == NULL || strlen(b) < XTC_SIM_NS_PATH) &&
+	    (kind == NS_CREATE || ns_save(gone, &g_ns_pend) == 0);
+	(void)pthread_mutex_unlock(&g_ns_lock);
+}
+
+/*
+ * PUBLIC: void __xtc_sim_io_ns_done __P((int, const char *, const char *));
+ *
+ * The op saved by __xtc_sim_io_ns_before took effect: journal it.
+ */
+void
+__xtc_sim_io_ns_done(int kind, const char *a, const char *b)
+{
+	struct sim_ns_ent *e;
+
+	if (!xtc_atomic_load_i32(&g_ns_on, xtc_mo_acquire))
+		return;
+	(void)pthread_mutex_lock(&g_ns_lock);
+	if (!g_ns_pend_ok || g_ns_n >= XTC_SIM_NS_MAX ||
+	    ns_parent(kind == NS_RENAME ? b : a, &g_ns_pend.dev,
+	        &g_ns_pend.ino) != 0) {
+		g_ns_lost++;
+		if (g_ns_pend.saved != NULL)
+			__os_free(g_ns_pend.saved);
+	} else {
+		e = &g_ns[g_ns_n++];
+		*e = g_ns_pend;
+		e->kind = kind;
+		memcpy(e->a, a, strlen(a) + 1);
+		if (b != NULL)
+			memcpy(e->b, b, strlen(b) + 1);
+	}
+	memset(&g_ns_pend, 0, sizeof g_ns_pend);
+	g_ns_pend_ok = 0;
+	(void)pthread_mutex_unlock(&g_ns_lock);
+}
+
+/*
+ * PUBLIC: void __xtc_sim_io_ns_synced __P((int));
+ *
+ * An fsync / fdatasync of fd (io_sim.c): if fd is a directory, the
+ * journalled changes in it are durable.
+ */
+void
+__xtc_sim_io_ns_synced(int fd)
+{
+	struct stat st;
+	int k, n;
+
+	if (!xtc_atomic_load_i32(&g_ns_on, xtc_mo_acquire))
+		return;
+	if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode))
+		return;
+	/* A durable change is never undone, and undoing a later one does
+	 * not depend on it, so drop it: the journal holds only what a crash
+	 * would lose. */
+	(void)pthread_mutex_lock(&g_ns_lock);
+	for (k = 0, n = 0; k < g_ns_n; k++) {
+		if (g_ns[k].dev == st.st_dev && g_ns[k].ino == st.st_ino) {
+			if (g_ns[k].saved != NULL)
+				__os_free(g_ns[k].saved);
+			continue;
+		}
+		g_ns[n++] = g_ns[k];
+	}
+	g_ns_n = n;
+	(void)pthread_mutex_unlock(&g_ns_lock);
+}
+
+/* PUBLIC: int xtc_sim_io_ns_crash __P((void)); */
+int
+xtc_sim_io_ns_crash(void)
+{
+	struct sim_ns_ent *e;
+	int k, rc = XTC_OK;
+
+	(void)pthread_mutex_lock(&g_ns_lock);
+	for (k = g_ns_n - 1; k >= 0; k--) {
+		e = &g_ns[k];
+		switch (e->kind) {
+		case NS_CREATE:
+			if (unlink(e->a) != 0 && errno != ENOENT)
+				rc = XTC_E_IO;
+			break;
+		case NS_RENAME:
+			if (rename(e->b, e->a) != 0 ||
+			    (e->had && ns_restore(e->b, e) != 0))
+				rc = XTC_E_IO;
+			break;
+		default: /* NS_UNLINK */
+			if (ns_restore(e->a, e) != 0)
+				rc = XTC_E_IO;
+			break;
+		}
+	}
+	if (rc == XTC_OK && g_ns_lost != 0)
+		rc = XTC_E_RANGE;
+	ns_free_locked();
+	(void)pthread_mutex_unlock(&g_ns_lock);
+	return rc;
+}
+
+#else /* _WIN32: the sim I/O backend is POSIX-only, so nothing records */
+void
+xtc_sim_io_ns_enable(int on)
+{
+	(void)on;
+}
+
+void
+__xtc_sim_io_ns_before(int kind, const char *a, const char *b)
+{
+	(void)kind;
+	(void)a;
+	(void)b;
+}
+
+void
+__xtc_sim_io_ns_done(int kind, const char *a, const char *b)
+{
+	(void)kind;
+	(void)a;
+	(void)b;
+}
+
+void
+__xtc_sim_io_ns_synced(int fd)
+{
+	(void)fd;
+}
+
+int
+xtc_sim_io_ns_crash(void)
+{
+	return XTC_OK;
+}
+#endif /* !_WIN32 */
 
 /* PUBLIC: uint64_t xtc_sim_io_durable_end __P((int)); */
 /* The last fsync-confirmed byte offset on fd -- what survives a crash.

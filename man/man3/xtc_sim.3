@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd November 13, 2026
+.Dd November 24, 2026
 .Dt XTC_SIM 3
 .Os
 .Sh NAME
@@ -38,6 +38,8 @@
 .Nm xtc_sim_io_stale_enable ,
 .Nm xtc_sim_io_wb_enable ,
 .Nm xtc_sim_io_durable_end ,
+.Nm xtc_sim_io_ns_enable ,
+.Nm xtc_sim_io_ns_crash ,
 .Nm xtc_sim_partition_set ,
 .Nm xtc_sim_partition_isolate ,
 .Nm xtc_sim_partition_clear ,
@@ -133,6 +135,10 @@ pkg-config
 .Fn xtc_sim_io_wb_enable "int on"
 .Ft uint64_t
 .Fn xtc_sim_io_durable_end "int fd"
+.Ft void
+.Fn xtc_sim_io_ns_enable "int on"
+.Ft int
+.Fn xtc_sim_io_ns_crash "void"
 .Ft void
 .Fn xtc_sim_partition_set "int src_loop_id" "int dst_loop_id" "int blocked"
 .Ft void
@@ -380,6 +386,38 @@ models a write-back cache: after a simulated crash,
 is the last byte of
 .Fa fd
 that an fsync confirmed.
+.Pp
+.Fn xtc_sim_io_ns_enable
+(2.4) is the same model for names: while armed, each create, rename or
+unlink made through
+.Fn xtc_aio_open ,
+.Fn xtc_aio_rename
+or
+.Fn xtc_aio_unlink
+is journalled, an
+.Fn xtc_aio_fsync
+or
+.Fn xtc_aio_fdatasync
+of a directory descriptor makes the changes in that directory durable,
+and
+.Fn xtc_sim_io_ns_crash ,
+called after the run, undoes the others newest first: a created file is
+removed, a renamed one is moved back and the file it replaced restored,
+an unlinked one is restored.
+It returns
+.Dv XTC_OK ,
+.Dv XTC_E_IO
+when an undo failed, or
+.Dv XTC_E_RANGE
+when a change was past the model's bounds (64 pending changes, 1 MiB
+per file it saved, 511-byte paths) and could not be undone.
+Arming and crashing both empty the journal.
+With
+.Fn xtc_sim_io_faults_enable
+on, each namespace operation also completes after a seeded latency and
+fails with
+.Er EIO
+at the fault rate, before it takes effect.
 .Pp
 .Fn xtc_sim_partition_set ,
 .Fn xtc_sim_partition_isolate

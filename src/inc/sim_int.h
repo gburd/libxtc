@@ -69,6 +69,20 @@ XTC_API int      __xtc_sim_io_stale_read(int fd, uint64_t off, void *buf,
 XTC_API void     __xtc_sim_io_wb_wrote(int fd, uint64_t end_off);
 XTC_API void     __xtc_sim_io_wb_synced(int fd);
 
+/* The namespace crash model (xtc_sim_io_ns_enable): io_sim.c reports a
+ * create, rename or unlink before it runs (to save what undoing it
+ * needs) and once it took effect, and every fsync of an fd. */
+enum {
+	XTC_SIM_NS_CREATE = 1,
+	XTC_SIM_NS_RENAME = 2,
+	XTC_SIM_NS_UNLINK = 3
+};
+XTC_API void     __xtc_sim_io_ns_before(int kind, const char *a,
+                     const char *b);
+XTC_API void     __xtc_sim_io_ns_done(int kind, const char *a,
+                     const char *b);
+XTC_API void     __xtc_sim_io_ns_synced(int fd);
+
 /* The network model's draws (proc.c's cross-loop delivery). */
 XTC_API int      __xtc_sim_partition_blocked(int src_loop_id,
                      int dst_loop_id);

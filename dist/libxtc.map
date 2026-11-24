@@ -186,6 +186,13 @@ XTC_2.3 {
 
 XTC_2.4 {
 	global:
+		xtc_aio_dir_read;
+		xtc_aio_open;
+		xtc_aio_rename;
+		xtc_aio_stat;
+		xtc_aio_unlink;
 		xtc_fs_fstat;
 		xtc_fs_lstat;
+		xtc_sim_io_ns_crash;
+		xtc_sim_io_ns_enable;
 } XTC_2.3;

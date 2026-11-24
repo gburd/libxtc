@@ -21,7 +21,9 @@
 #include "aio_int.h"     /* __xtc_aio_force_offload; __xtc_aio_done_get */
 #include "proc_int.h"    /* __xtc_proc_kill_poll: the kill point after an op */
 #include "xtc_io.h"
+#include "io_int.h"     /* __xtc_io_aio_submit_ns */
 #include "xtc_fs.h"
+#include "fs_int.h"      /* __xtc_fs_ns: the namespace ops */
 #include "xtc_blocking.h"
 #include "loop_int.h"
 #include "coro_int.h"
@@ -30,6 +32,7 @@
 #include "xtc_probes.h"
 #include "os_sharp.h" /* __os_env_get */
 #include "sim_int.h"  /* __xtc_sim_active */
+#include "xtc_dst_inject.h" /* planted bug 107 (no-op in prod) */
 
 #include <errno.h>
 #include <string.h>
@@ -518,3 +521,197 @@ xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off)
 	return aio_do_v(XTC_AIO_PWRITEV, fd, iov, iovcnt, off);
 }
 #endif /* !_WIN32 */
+
+/* ---- namespace ops: open, stat, rename, unlink, directory read ---- */
+
+/*
+ * One namespace op, run on the blocking pool (or inline off a loop and
+ * under the simulator, which is how xtc_blocking_run itself behaves).
+ */
+static int
+aio_ns_blk_fn(void *arg)
+{
+	return __xtc_fs_ns_exec(arg);
+}
+
+static int
+aio_ns_offload(struct __xtc_fs_ns *ns)
+{
+	int rc = 0;
+	aio_blk_refused(xtc_blocking_run(aio_ns_blk_fn, ns, &rc), &rc);
+	return rc;
+}
+
+/*
+ * Run ns, natively when the loop's backend takes it (io_uring, the sim
+ * backend), else on the blocking pool, and return the raw result (a
+ * negative errno on failure).  A kill that arrives while the op is in
+ * flight is held (the cancellation mask) and delivered by the caller
+ * after it has released what the op produced: an open's fd, a
+ * directory read's names.  The caller brackets it with xtc_mask_enter /
+ * xtc_mask_leave for that reason; here it only parks.
+ */
+static int
+aio_ns_run(struct __xtc_fs_ns *ns)
+{
+	xtc_task_t  *t = __xtc_current_task();
+	xtc_loop_t  *loop = __xtc_current_loop;
+	xtc_aio_t    a;
+
+	if (t == NULL || loop == NULL || loop->io == NULL ||
+	    ns->op == __XTC_FS_NS_DIRREAD || aio_offload_forced())
+		return aio_ns_offload(ns);
+	memset(&a, 0, sizeof a);
+	a.size = sizeof a;
+	a.fd = -1;
+	a.op = ns->op;
+	a.buf = ns;
+	a.tag = t;
+	if (__xtc_io_aio_submit_ns(loop->io, &a) != XTC_OK)
+		return aio_ns_offload(ns);
+	XTC_PROBE_AIO_SUBMIT((uintptr_t)&a, ns->op, -1, 0);
+	/* As aio_do: park until this op completes, nudging the submitting
+	 * loop when a migratable fiber resumes elsewhere. */
+	while (!__xtc_aio_done_get(&a)) {
+		t->park_requested = 1;
+		xtc_atomic_store_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+		XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)&a);
+		xtc_yield();
+		XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)&a);
+		if (!__xtc_aio_done_get(&a) && __xtc_current_loop_get() != loop)
+			(void)xtc_loop_wake(loop);
+	}
+	XTC_PROBE_AIO_DONE((uintptr_t)&a, ns->op, a.res);
+	AIO_SIM_RELEASE(loop, &a);
+	return a.res;
+}
+
+/*
+ * Run ns with cancellation masked and return its raw result.  A kill
+ * latched during the op is NOT delivered here: the caller releases what
+ * the op produced first (see aio_ns_leave).
+ */
+static int
+aio_ns_enter(struct __xtc_fs_ns *ns)
+{
+	(void)xtc_mask_enter();
+	return aio_ns_run(ns);
+}
+
+/* Drop the mask; delivers a kill that arrived during the op (and then
+ * does not return). */
+static void
+aio_ns_leave(void)
+{
+	(void)xtc_mask_leave();
+}
+
+/* PUBLIC: int xtc_aio_open __P((const char *, uint32_t)); */
+int
+xtc_aio_open(const char *path, uint32_t flags)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (path == NULL)
+		return XTC_E_SYS(EINVAL);
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_OPEN;
+	ns.path = path;
+	ns.flags = flags;
+	rc = aio_ns_enter(&ns);
+	/* A kill latched during the open: the fd is the caller's only if
+	 * the call returns, so close it before the kill unwinds us. */
+#if !XTC_DST_BUG(XTC_DST_BUG_AIO_OPEN_KILL_LEAK)
+	if (rc >= 0 && xtc_cancel_requested())
+		(void)xtc_fs_close(rc);
+#endif
+	aio_ns_leave();
+	return aio_result(rc);
+}
+
+/* PUBLIC: int xtc_aio_stat __P((const char *, uint32_t, xtc_fs_stat_t *)); */
+int
+xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (path == NULL || out == NULL || out->size < sizeof(size_t) ||
+	    (flags & ~XTC_FS_NOFOLLOW) != 0)
+		return XTC_E_SYS(EINVAL);
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_STAT;
+	ns.path = path;
+	ns.flags = flags;
+	ns.out = out;
+	rc = aio_ns_enter(&ns);
+	aio_ns_leave();
+	return aio_result(rc);
+}
+
+/* PUBLIC: int xtc_aio_rename __P((const char *, const char *)); */
+int
+xtc_aio_rename(const char *from, const char *to)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (from == NULL || to == NULL)
+		return XTC_E_SYS(EINVAL);
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_RENAME;
+	ns.path = from;
+	ns.path2 = to;
+	rc = aio_ns_enter(&ns);
+	aio_ns_leave();
+	return aio_result(rc);
+}
+
+/* PUBLIC: int xtc_aio_unlink __P((const char *)); */
+int
+xtc_aio_unlink(const char *path)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (path == NULL)
+		return XTC_E_SYS(EINVAL);
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_UNLINK;
+	ns.path = path;
+	rc = aio_ns_enter(&ns);
+	aio_ns_leave();
+	return aio_result(rc);
+}
+
+/* PUBLIC: int xtc_aio_dir_read __P((const char *, char **, int *)); */
+int
+xtc_aio_dir_read(const char *path, char **out_names, int *out_n)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (path == NULL || out_names == NULL || out_n == NULL)
+		return XTC_E_SYS(EINVAL);
+	*out_names = NULL;
+	*out_n = 0;
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_DIRREAD;
+	ns.path = path;
+	rc = aio_ns_enter(&ns);
+	/* The names are the caller's only if the call returns: free them
+	 * before a kill latched during the read unwinds the frame. */
+	if (rc >= 0 && xtc_cancel_requested() && ns.names != NULL) {
+		__os_free(ns.names);
+		ns.names = NULL;
+	}
+	aio_ns_leave();
+	if (rc < 0)
+		return aio_result(rc);
+	*out_names = ns.names;
+	*out_n = ns.n_names;
+	return XTC_OK;
+}

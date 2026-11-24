@@ -437,4 +437,19 @@
  */
 #define XTC_DST_BUG_REG_FORGED_DOWN 78
 
+/*
+ * 106 SIM_NS_EIO_APPLIES: the sim backend runs a namespace op and then
+ * reports the seeded EIO, so an op the caller saw fail took effect
+ * anyway: a "failed" rename moved the file (test_sim_aiofs: "a failed
+ * namespace op changed the file system").
+ */
+#define XTC_DST_BUG_SIM_NS_EIO_APPLIES 106
+
+/*
+ * 107 AIO_OPEN_KILL_LEAK: xtc_aio_open keeps the fd of an open that a
+ * kill interrupted, so the killed fiber's unwind leaks it
+ * (test_sim_aiofs: "killed opens leaked fds").
+ */
+#define XTC_DST_BUG_AIO_OPEN_KILL_LEAK 107
+
 #endif /* XTC_DST_INJECT_H */

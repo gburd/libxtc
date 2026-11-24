@@ -6,6 +6,31 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): `xtc_aio` opens, stats, renames, unlinks and lists directories
+
+A fiber that needed a path operation had to block its loop in
+`xtc_fs_open` / `xtc_fs_rename` (or hand-wrap it in `xtc_blocking_run`).
+2.4 adds `xtc_aio_open`, `xtc_aio_stat`, `xtc_aio_rename`,
+`xtc_aio_unlink` and `xtc_aio_dir_read`, which park the fiber like the
+data ops.  On io_uring the first four use `IORING_OP_OPENAT`, `STATX`,
+`RENAMEAT` and `UNLINKAT` (probed once; a kernel without them offloads);
+the directory read, and every op on the other backends, runs on the
+blocking pool.  The kernel runs io_uring's path ops on its io-wq
+threads, so native submission saves the pool hand-off, not a thread.
+
+`xtc_aio_dir_read` returns the names sorted bytewise in one block the
+caller frees with `xtc_free`.  A kill during any of them is held until
+the op ends, and the call closes the fd or frees the names before the
+kill unwinds the proc.
+
+Under the simulator each op takes a seeded latency and can fail with
+EIO before it takes effect, and `xtc_sim_io_ns_enable` /
+`xtc_sim_io_ns_crash` model a power cut: a create, rename or unlink that
+no directory fsync covered is undone.  `test_sim_aiofs` runs a
+checkpoint store under all three; planted bugs 106 and 107 (an EIO op
+that took effect, a killed open that leaks its fd) are caught at the
+first and third seed.
+
 ## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
 
 `xtc_fs_open` had no way to refuse a symlink, and opening a FIFO with no

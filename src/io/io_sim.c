@@ -29,6 +29,7 @@
 #include "sim_int.h"
 #include "xtc_inject.h"     /* sim.aio.wake_after_done: opt-in buggify */
 #include "xtc_dst_inject.h" /* DST bug-injection harness (no-op in prod) */
+#include "fs_int.h"         /* __xtc_fs_ns: the xtc_aio namespace ops */
 
 #include <stdio.h>
 #include <string.h>
@@ -607,7 +608,10 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	}
 	case XTC_AIO_FSYNC:
 		res = fsync(a->fd) == 0 ? 0 : -errno;
-		if (res == 0) __xtc_sim_io_wb_synced(a->fd);
+		if (res == 0) {
+			__xtc_sim_io_wb_synced(a->fd);
+			__xtc_sim_io_ns_synced(a->fd);
+		}
 		break;
 	case XTC_AIO_FDATASYNC:
 #if defined(__APPLE__)
@@ -615,7 +619,10 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 #else
 		res = fdatasync(a->fd) == 0 ? 0 : -errno;
 #endif
-		if (res == 0) __xtc_sim_io_wb_synced(a->fd);
+		if (res == 0) {
+			__xtc_sim_io_wb_synced(a->fd);
+			__xtc_sim_io_ns_synced(a->fd);
+		}
 		break;
 	case XTC_AIO_PREADV:
 		n = preadv(a->fd, (const struct iovec *)a->iov, a->iovcnt,
@@ -678,6 +685,69 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		/* calloc failed -- fall through to inline completion. */
 	}
 
+	a->res = res;
+	__xtc_aio_done_set(a);
+	return XTC_OK;
+}
+
+/* ---- namespace ops (xtc_aio_open / stat / rename / unlink) ---- */
+
+/* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */
+/*
+ * The deterministic model of a namespace op.  It runs against the real
+ * file system at submit time, as the data ops do, and the run's seeded
+ * I/O fault model decides two things: whether the op fails with EIO
+ * BEFORE it takes effect (so a caller's error path runs and nothing
+ * changed on disk, the case a crash test must get right), and when the
+ * completion arrives (a seeded latency, so several namespace ops in
+ * flight complete in a replayable order).  A create, rename or unlink
+ * that took effect goes into the namespace crash model
+ * (xtc_sim_io_ns_enable), which undoes those no directory fsync made
+ * durable.  With faults off the op completes inline.
+ */
+int
+__xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
+{
+	struct __xtc_fs_ns *ns;
+	struct __xtc_sim_ev *ev;
+	int64_t now = 0;
+	int res, kind;
+
+	if (io == NULL || a == NULL || (ns = a->buf) == NULL ||
+	    ns->op == __XTC_FS_NS_DIRREAD)
+		return XTC_E_NOSYS;
+	kind = ns->op == __XTC_FS_NS_RENAME ? XTC_SIM_NS_RENAME :
+	    ns->op == __XTC_FS_NS_UNLINK    ? XTC_SIM_NS_UNLINK :
+	    ns->op == __XTC_FS_NS_OPEN      ? XTC_SIM_NS_CREATE :
+	                                      0;
+	if (__xtc_sim_io_faults_active() && __xtc_sim_io_should_fault()) {
+#if XTC_DST_BUG(XTC_DST_BUG_SIM_NS_EIO_APPLIES)
+		res = __xtc_fs_ns_exec(ns);   /* planted: applied, then failed */
+		if (res >= 0 && ns->op == __XTC_FS_NS_OPEN)
+			(void)close(res);
+#endif
+		res = -EIO;
+	} else {
+		if (kind != 0)
+			__xtc_sim_io_ns_before(kind, ns->path, ns->path2);
+		res = __xtc_fs_ns_exec(ns);
+		if (res >= 0 && kind != 0 &&
+		    (kind != XTC_SIM_NS_CREATE || ns->created))
+			__xtc_sim_io_ns_done(kind, ns->path, ns->path2);
+	}
+	if (__xtc_sim_io_faults_active() && a->tag != NULL &&
+	    io->sim != NULL &&
+	    __os_calloc(1, sizeof *ev, (void **)&ev) == XTC_OK) {
+		(void)__xtc_sim_vclock(&now);
+		ev->due_ns = now + __xtc_sim_io_latency();
+		ev->fd = -1;
+		ev->aio = a;
+		ev->aio_res = res;
+		a->done = 0;
+		a->res = 0;
+		sim_events_insert(io->sim, ev);
+		return XTC_OK;
+	}
 	a->res = res;
 	__xtc_aio_done_set(a);
 	return XTC_OK;

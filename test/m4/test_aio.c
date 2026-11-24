@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/stat.h>     /* mkfifo */
 
 #include "munit.h"
 #include "xtc.h"
@@ -456,6 +457,133 @@ test_aio_badfd_offload(const MunitParameter p[], void *d)
 	return run_badfd(1);
 }
 
+#if !defined(_WIN32)
+/*
+ * The namespace ops (2.4): a checkpoint store's cycle -- create a
+ * temporary file, write it, rename it into place, list the directory,
+ * stat the result, unlink it -- from a fiber, with a peer fiber that
+ * must run meanwhile.  Native on io_uring (OPENAT/STATX/RENAMEAT/
+ * UNLINKAT), on the blocking pool elsewhere and when forced.
+ */
+struct ns_ctx {
+	char dir[600];
+	int open_fd, wrote, renamed, unlinked, stat_rc, lstat_rc, nofollow;
+	int dir_rc, n_names, names_ok, enoent, fifo_fd;
+	xtc_fs_stat_t st, lst;
+};
+
+static void
+ns_proc(void *arg)
+{
+	struct ns_ctx *c = arg;
+	char tmp[700], fin[700], lnk[700], fifo[700];
+	char *names = NULL;
+	const char *n2;
+
+	snprintf(tmp, sizeof tmp, "%s/ckpt.tmp", c->dir);
+	snprintf(fin, sizeof fin, "%s/ckpt.0", c->dir);
+	snprintf(lnk, sizeof lnk, "%s/ckpt.link", c->dir);
+	snprintf(fifo, sizeof fifo, "%s/ckpt.fifo", c->dir);
+	xtc_yield();
+	c->open_fd = xtc_aio_open(tmp, XTC_FS_WRITE | XTC_FS_CREATE |
+	    XTC_FS_EXCL);
+	if (c->open_fd < 0)
+		return;
+	c->wrote = xtc_aio_pwrite(c->open_fd, "hdr!", 4, 0);
+	(void)xtc_aio_fsync(c->open_fd);
+	(void)xtc_fs_close(c->open_fd);
+	c->renamed = xtc_aio_rename(tmp, fin);
+	c->st.size = sizeof c->st;
+	c->stat_rc = xtc_aio_stat(fin, 0, &c->st);
+	if (symlink(fin, lnk) != 0)
+		return;
+	c->lst.size = sizeof c->lst;
+	c->lstat_rc = xtc_aio_stat(lnk, XTC_FS_NOFOLLOW, &c->lst);
+	c->nofollow = xtc_aio_open(lnk, XTC_FS_READ | XTC_FS_NOFOLLOW);
+	(void)mkfifo(fifo, 0600);
+	c->fifo_fd = xtc_aio_open(fifo, XTC_FS_READ | XTC_FS_NONBLOCK);
+	if (c->fifo_fd >= 0)
+		(void)xtc_fs_close(c->fifo_fd);
+	c->dir_rc = xtc_aio_dir_read(c->dir, &names, &c->n_names);
+	/* Sorted bytewise: ckpt.0 < ckpt.fifo < ckpt.link. */
+	n2 = names;
+	c->names_ok = names != NULL && c->n_names == 3 &&
+	    strcmp(n2, "ckpt.0") == 0 &&
+	    strcmp(n2 += strlen(n2) + 1, "ckpt.fifo") == 0 &&
+	    strcmp(n2 += strlen(n2) + 1, "ckpt.link") == 0;
+	xtc_free(names);
+	(void)xtc_aio_unlink(lnk);
+	(void)xtc_aio_unlink(fifo);
+	c->unlinked = xtc_aio_unlink(fin);
+	c->enoent = xtc_aio_unlink(fin);
+}
+
+static MunitResult
+run_ns(int force_offload)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	struct ns_ctx c;
+	char tmpdir[512];
+	int fd;
+
+	__xtc_aio_force_offload(force_offload);
+	memset(&c, 0, sizeof c);
+	xtc_atomic_store_i32(&g_peer_ran, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(c.dir, sizeof c.dir, "%s/xtc_aions_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(c.dir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(c.dir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(c.dir), ==, XTC_OK);
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, peer_proc, NULL, &o, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ns_proc, &c, &o, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	__xtc_aio_force_offload(0);
+	(void)xtc_fs_rmdir(c.dir);
+
+	munit_assert_int(c.open_fd, >=, 0);
+	munit_assert_int(c.wrote, ==, 4);
+	munit_assert_int(c.renamed, ==, 0);
+	munit_assert_int(c.stat_rc, ==, 0);
+	munit_assert_int64(c.st.bytes, ==, 4);
+	munit_assert_int64(c.st.kind, ==, XTC_FS_KIND_REGULAR);
+	munit_assert_int(c.lstat_rc, ==, 0);
+	munit_assert_int64(c.lst.kind, ==, XTC_FS_KIND_SYMLINK);
+	munit_assert_int(c.nofollow, ==, XTC_E_SYS(ELOOP));
+	munit_assert_int(c.fifo_fd, >=, 0);
+	munit_assert_int(c.dir_rc, ==, XTC_OK);
+	munit_assert_int(c.names_ok, ==, 1);
+	munit_assert_int(c.unlinked, ==, 0);
+	munit_assert_int(c.enoent, ==, XTC_E_SYS(ENOENT));
+	munit_assert_int(xtc_atomic_load_i32(&g_peer_ran, xtc_mo_seq_cst), ==,
+	    1);
+	/* Off a loop: the same ops run inline. */
+	munit_assert_int(xtc_aio_unlink(c.dir), ==, XTC_E_SYS(ENOENT));
+	munit_assert_int(xtc_aio_open(NULL, 0), ==, XTC_E_SYS(EINVAL));
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_ns(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_ns(0);
+}
+
+static MunitResult
+test_aio_ns_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_ns(1);
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/roundtrip",         test_aio_roundtrip,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/roundtrip_offload", test_aio_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -463,6 +591,8 @@ static MunitTest tests[] = {
 	{ "/vec_roundtrip",     test_aiov_roundtrip,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/vec_roundtrip_offload", test_aiov_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/vec_bounds",        test_aiov_bounds,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns",                test_aio_ns,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_offload",        test_aio_ns_offload,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

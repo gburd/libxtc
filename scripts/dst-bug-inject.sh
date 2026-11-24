@@ -139,6 +139,8 @@ write_cases() {
 		"76;test_sim_recv_mark;0;1;a marked receive skipped a reply" \
 		"77;test_sim_forged_down;0;1;a forged DOWN restarted a live child" \
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
+		"106;test_sim_aiofs;0;1;FAIL NOEFFECT: a failed namespace op changed the file system" \
+		"107;test_sim_aiofs;0;1;FAIL NOLEAK: killed opens leaked fds" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		> "$1"
 }
