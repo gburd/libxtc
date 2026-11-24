@@ -113,7 +113,7 @@ XTC_PROBES_D        = $(srcdir)/../src/xtc_probes.d
 # tls_<backend>.c is compiled per build; that source provides the
 # public xtc_tls_* symbols.  For --with-tls=none the NOSYS stubs in
 # tls_none.c are compiled instead.
-TLS_OBJS = tls_@XTC_TLS_BACKEND@.o
+TLS_OBJS = tls_@XTC_TLS_BACKEND@.o tls_fd.o
 
 LIB_SRCS	= \
 	$(srcdir)/../src/xtc_version.c \
@@ -664,6 +664,9 @@ tls_wolfssl.o: $(srcdir)/../src/io/tls_wolfssl.c $(srcdir)/../src/inc/xtc_tls.h 
 
 tls_schannel.o: $(srcdir)/../src/io/tls_schannel.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_schannel.c
+
+tls_fd.o: $(srcdir)/../src/io/tls_fd.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_fd.c
 
 tls_none.o: $(srcdir)/../src/io/tls_none.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_none.c

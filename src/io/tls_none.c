@@ -92,6 +92,15 @@ xtc_tls_destroy(xtc_tls_t *tls)
 	(void)tls;
 }
 
+/* PUBLIC: int __xtc_tls_fd __P((const xtc_tls_t *)); */
+/* No session ever exists here. */
+int
+__xtc_tls_fd(const xtc_tls_t *tls)
+{
+	(void)tls;
+	return -1;
+}
+
 int
 xtc_tls_handshake(xtc_tls_t *tls)
 {

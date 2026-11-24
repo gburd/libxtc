@@ -6,6 +6,32 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): a connection fd's TLS session, and a handshake with a deadline
+
+A server whose writers hold only a connection fd kept its own
+fd-to-session table (davros, report 21.11), and each consumer wrote the
+same WANT_READ / WANT_WRITE loop around `xtc_proc_wait_fd` to bound a
+handshake.  2.4 adds:
+
+* `xtc_tls_by_fd(fd)`: the session `xtc_tls_create` made for the fd,
+  or NULL.  Every backend binds the fd at create and unbinds it at
+  destroy; a custom-transport session has no fd and is never found.
+  The lifetime stays the caller's: destroy a session only when no
+  writer can still look it up, then close the fd.
+* `xtc_tls_handshake_deadline(tls, deadline_ns)`: the whole handshake
+  under an absolute `xtc_clock_mono` deadline, parked (mail-blind) on a
+  proc, `poll(2)` off one; `XTC_E_AGAIN` when the deadline passes.
+
+A TLS socket at the `xtc_net` level (every read and write on the fd
+going through the session) was the larger alternative and was not
+taken: the io layer has no per-fd read/write hook to hang it on, and
+the lookup removes the table the consumer keeps.  Both work on every
+backend (`--with-tls=none` finds no session and refuses a NULL one).
+
+`--with-tls=openssl` (and `libressl`) now take their flags from
+`pkg-config openssl` when the header is not on the default path, as on
+Nix.
+
 ## CHANGED (2.4): `xtc_aio` opens, stats, renames, unlinks and lists directories
 
 A fiber that needed a path operation had to block its loop in

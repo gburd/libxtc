@@ -485,6 +485,121 @@ test_server_handshake_roundtrip(const MunitParameter params[], void *data)
 }
 
 /* -------------------------------------------------------------------------
+ * test_server_handshake_deadline (2.4):
+ *   xtc_tls_by_fd finds the session of an fd until it is destroyed, and
+ *   xtc_tls_handshake_deadline drives a fiber's handshake to completion
+ *   against a client thread, then times out against a peer that never
+ *   speaks, at about its deadline, without blocking the loop.
+ * ----------------------------------------------------------------------- */
+struct hsd {
+    xtc_tls_t *tls;
+    int64_t    deadline;
+    int        rc;
+    int64_t    took;
+    int        peer_ran;
+};
+
+static void
+hsd_fiber(void *arg)
+{
+    struct hsd *h = arg;
+    int64_t t0 = xtc_clock_mono();
+    h->rc = xtc_tls_handshake_deadline(h->tls, t0 + h->deadline);
+    h->took = xtc_clock_mono() - t0;
+}
+
+static void
+hsd_peer(void *arg)
+{
+    struct hsd *h = arg;
+    (void)xtc_proc_sleep(10 * 1000 * 1000);
+    h->peer_ran = 1;
+}
+
+static MunitResult
+test_server_handshake_deadline(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t  opts;
+    xtc_tls_ctx_t  *ctx = NULL;
+    xtc_loop_t     *loop = NULL;
+    struct client_args ca;
+    struct hsd      h;
+    pthread_t       tid;
+    int             sv[2], rc;
+    char            rbuf[CLIENT_MSG_LEN + 1];
+
+    (void)params;
+    (void)data;
+
+    memset(&opts, 0, sizeof(opts));
+    opts.size = sizeof opts;
+    opts.cert_file   = TEST_CERT_PATH;
+    opts.key_file    = TEST_KEY_PATH;
+    opts.min_version = XTC_TLS_VER_12;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &opts, &ctx), ==,
+                     XTC_OK);
+
+    /* 1. Completes, from a fiber, with the session found by its fd. */
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    memset(&h, 0, sizeof h);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &h.tls), ==, XTC_OK);
+    munit_assert_ptr_equal(xtc_tls_by_fd(sv[0]), h.tls);
+    munit_assert_ptr_null(xtc_tls_by_fd(sv[1]));
+    munit_assert_ptr_null(xtc_tls_by_fd(-1));
+    memset(&ca, 0, sizeof(ca));
+    ca.fd = sv[1];
+    ca.rc = 1;
+    munit_assert_int(pthread_create(&tid, NULL, client_thread, &ca), ==, 0);
+    h.deadline = 5LL * 1000 * 1000 * 1000;
+    munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+    munit_assert_int(xtc_proc_spawn(loop, hsd_fiber, &h, NULL, NULL), ==,
+                     XTC_OK);
+    munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+    munit_assert_int(h.rc, ==, XTC_OK);
+    rc = tls_write_all(h.tls, sv[0], "hello", CLIENT_MSG_LEN, 5000);
+    munit_assert_int(rc, ==, XTC_OK);
+    memset(rbuf, 0, sizeof rbuf);
+    munit_assert_int(tls_read_exact(xtc_tls_by_fd(sv[0]), sv[0], rbuf,
+                     CLIENT_MSG_LEN, 5000), ==, XTC_OK);
+    (void)xtc_tls_shutdown(h.tls);
+    pthread_join(tid, NULL);
+    munit_assert_int(ca.rc, ==, 0);
+    xtc_tls_destroy(h.tls);
+    munit_assert_ptr_null(xtc_tls_by_fd(sv[0]));
+    close(sv[0]);
+    close(sv[1]);
+
+    /* 2. A peer that never speaks: the deadline ends it, and the loop
+     * ran other work meanwhile. */
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    memset(&h, 0, sizeof h);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &h.tls), ==, XTC_OK);
+    h.deadline = 100LL * 1000 * 1000;
+    munit_assert_int(xtc_proc_spawn(loop, hsd_fiber, &h, NULL, NULL), ==,
+                     XTC_OK);
+    munit_assert_int(xtc_proc_spawn(loop, hsd_peer, &h, NULL, NULL), ==,
+                     XTC_OK);
+    munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+    xtc_loop_destroy(loop);
+    munit_assert_int(h.rc, ==, XTC_E_AGAIN);
+    munit_assert_int64(h.took, >=, 90LL * 1000 * 1000);
+    munit_assert_int64(h.took, <, 2000LL * 1000 * 1000);
+    munit_assert_int(h.peer_ran, ==, 1);
+    /* Off a proc: poll(2), the same deadline. */
+    munit_assert_int(xtc_tls_handshake_deadline(h.tls,
+                     xtc_clock_mono() + 20 * 1000 * 1000), ==, XTC_E_AGAIN);
+    munit_assert_int(xtc_tls_handshake_deadline(NULL, -1), ==, XTC_E_INVAL);
+    xtc_tls_destroy(h.tls);
+    close(sv[0]);
+    close(sv[1]);
+    xtc_tls_ctx_destroy(ctx);
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
  * test_server_alpn:
  *   Create a SERVER ctx with ALPN h2 preference; exercise the ALPN path.
  * ----------------------------------------------------------------------- */
@@ -1974,6 +2089,8 @@ static MunitTest tests[] = {
     { "/transport_yield_isolation", test_server_transport_yield_isolation,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/ctx_create_destroy",   test_server_ctx_create_destroy,  suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/handshake_deadline",   test_server_handshake_deadline,  suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/handshake_roundtrip",  test_server_handshake_roundtrip, suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },

@@ -320,6 +320,23 @@ test_ctx_bad_alpn(const MunitParameter params[], void *data)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_tls_by_fd and xtc_tls_handshake_deadline (2.4) on every backend,
+ * --with-tls=none included: no session is ever found for an fd that has
+ * none, and a NULL session is XTC_E_INVAL.
+ */
+static MunitResult
+test_by_fd_deadline_args(const MunitParameter params[], void *data)
+{
+	(void)params;
+	(void)data;
+	munit_assert_null(xtc_tls_by_fd(-1));
+	munit_assert_null(xtc_tls_by_fd(0));
+	munit_assert_null(xtc_tls_by_fd(1 << 20));
+	munit_assert_int(xtc_tls_handshake_deadline(NULL, -1), ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
 /* -------------------------------------------------------------------------
  * Suite.
  * ----------------------------------------------------------------------- */
@@ -343,6 +360,8 @@ static MunitTest tests[] = {
 	{ "/version_constants",    test_version_constants,  NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ctx_bad_alpn",         test_ctx_bad_alpn,       NULL, NULL,
+	  MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/by_fd_deadline_args",  test_by_fd_deadline_args, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
