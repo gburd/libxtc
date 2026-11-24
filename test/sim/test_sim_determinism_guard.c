@@ -27,12 +27,25 @@
  *	depend on the thread's TLS address either: two fresh threads, whose
  *	state cells sit at different addresses, must draw the same value.
  *
+ *	The CPU topology is not a guarded class either: it changes at
+ *	runtime (hotplug, turbo, ITMT) and differs between hosts, so under
+ *	the simulator xtc_topology answers with a fixed synthetic host and
+ *	xtc_thread_set_cpus checks its set against that host and pins
+ *	nothing.  Assert the documented host comes back, that pinning
+ *	leaves the thread's mask alone, and that neither trips the guard.
+ *
  *	Count mode (xtc_sim_strict(0)) is used deliberately: the guard's
  *	behavior under a real sim run is to abort, which a test cannot
  *	observe.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <pthread.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +53,7 @@
 
 #include "xtc.h"
 #include "xtc_atomic.h"
+#include "xtc_thread.h"
 #include "sim_int.h"
 #include "os_thread.h"   /* __os_thread_t, __os_thread_self */
 
@@ -104,6 +118,64 @@ vclock_draws(int64_t vns, uint64_t r[2])
 	r[0] = d.r[0];
 	r[1] = d.r[1];
 	return rc;
+}
+
+static int
+topo_fail(const char *what)
+{
+	printf("  [guard] FAIL: %s\n", what);
+	return -1;
+}
+
+/*
+ * The simulator's host (xtc_thread(3), xtc_sim(3)): 8 CPUs; 0-3 two
+ * SMT P-cores (class 0, capacity 1024, an L2 each), 4-7 four E-cores
+ * (class 1, capacity 512, one L2); one package, node and L3.  0 when
+ * xtc_topology and xtc_thread_set_cpus answer with it, untrapped.
+ */
+static int
+check_sim_topology(void)
+{
+	xtc_topo_cpu_t t[16];
+	int i, before, cpus[2] = { 0, 1 }, big = 8;
+#if defined(__linux__)
+	cpu_set_t m0, m1;
+#endif
+
+	memset(t, 0, sizeof t);
+	t[0].size = sizeof t[0];
+	before = xtc_sim_nondeterminism_count();
+	if (xtc_topology(t, 16) != 8 || xtc_topology(NULL, 0) != 8)
+		return topo_fail("xtc_topology does not give the simulator's "
+		    "8 CPUs");
+	for (i = 0; i < 8; i++) {
+		int p = i < 4;
+		if (t[i].cpu != i || t[i].core != (p ? (i & ~1) : i) ||
+		    t[i].l2 != (p ? (i & ~1) : 4) || t[i].l3 != 0 ||
+		    t[i].package != 0 || t[i].node != 0 ||
+		    t[i].capacity != (p ? 1024 : 512) ||
+		    t[i].perf_class != (p ? 0 : 1))
+			return topo_fail("an xtc_topology CPU is not the "
+			    "simulator's host");
+	}
+#if defined(__linux__)
+	CPU_ZERO(&m0);
+	CPU_ZERO(&m1);
+	(void)sched_getaffinity(0, sizeof m0, &m0);
+#endif
+	if (xtc_thread_set_cpus(cpus, 2) != XTC_OK ||
+	    xtc_thread_set_cpus(&big, 1) != XTC_E_INVAL)
+		return topo_fail("xtc_thread_set_cpus does not check "
+		    "against the simulator's host");
+#if defined(__linux__)
+	(void)sched_getaffinity(0, sizeof m1, &m1);
+	if (!CPU_EQUAL(&m0, &m1))
+		return topo_fail("xtc_thread_set_cpus pinned the thread "
+		    "under the simulator");
+#endif
+	if (xtc_sim_nondeterminism_count() != before)
+		return topo_fail("the synthetic topology tripped the guard");
+	return 0;
 }
 
 static void
@@ -246,6 +318,13 @@ main(void)
 		    before, after);
 	}
 
+	/* --- 5. CPU topology -- a fixed synthetic host, not trapped --- */
+	if (check_sim_topology() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: xtc_topology and xtc_thread_set_cpus "
+		    "answer with the simulator's 8-CPU host (not trapped)\n");
+
 	if (g_failures != 0) {
 		printf("FAIL: %d determinism-guard hole(s) -- AGENTS.md "
 		    "yardstick #1 claims these classes are trapped\n",
@@ -255,6 +334,6 @@ main(void)
 	printf("OK: determinism guard traps the real clock, env reads and raw "
 	    "thread ids; an un-seeded RNG draw replays from the run's seed, "
 	    "does not depend on the thread under the virtual clock, and a "
-	    "seeded one is not trapped\n");
+	    "seeded one is not trapped; the topology is the simulator's\n");
 	return 0;
 }

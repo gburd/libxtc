@@ -71,6 +71,14 @@ A field the platform does not report is -1
 .Pq Va capacity : No 0 ;
 nothing is guessed from a model string.
 .Pp
+The answer is not fixed for the life of the process: CPU hotplug
+changes the online list, toggling turbo rewrites the maximum frequency,
+and ITMT and hybrid kernels rewrite
+.Pa cpu_capacity .
+A call reads several files per CPU (about 2.7 ms for 48 CPUs on
+Linux), so call it at start-up, or when the host reconfigures, and
+cache the result.
+.Pp
 .Fn xtc_thread_set_cpus
 lets the
 .Em calling
@@ -230,10 +238,39 @@ return
 macOS names no core or performance level per logical CPU and has no
 hard affinity.
 .El
+.Sh SIMULATION
+The topology differs between hosts and changes at runtime, so under the
+simulator (a simulator build, or a native build while the simulator is
+active)
+.Fn xtc_topology
+describes a fixed synthetic host instead of the real one, and a seeded
+run that sizes a pool or picks CPUs from it replays on any machine:
+.Bl -bullet -offset indent
+.It
+8 CPUs, 0 to 7, in one package, one NUMA node and one L3
+.Pq Va l3 No 0 .
+.It
+CPUs 0 to 3 are two P-cores of two SMT siblings each
+.Pq Va core No and Va l2 No 0 and 2 ,
+.Va perf_class
+0,
+.Va capacity
+1024.
+.It
+CPUs 4 to 7 are four E-cores of one CPU each
+.Pq Va core No is the CPU ,
+sharing one L2
+.Pq Va l2 No 4 ,
+.Va perf_class
+1,
+.Va capacity
+512.
+.El
 .Pp
-The answer is a property of the host, so it is not a determinism-guard
-source; it differs between hosts, so a simulation test must not let it
-steer a seeded run.
+.Fn xtc_thread_set_cpus
+then checks its set against that host
+.Pq Er XTC_E_INVAL No for a CPU outside 0 to 7
+and pins nothing.
 .Fn xtc_thrd_wait
 waits in the kernel, so it is not simulated: under a simulation run a
 device thread that calls it blocks for real, outside the seed, like any

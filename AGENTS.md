@@ -251,6 +251,11 @@ in priority order:
    there.  Off the virtual clock the address stays in the seed, so
    real threads still get distinct streams.
 
+   The CPU topology is not on the list either: it is VIRTUALIZED (2.4).
+   Under the simulator xtc_topology returns a fixed synthetic 8-CPU host
+   and xtc_thread_set_cpus checks against it and pins nothing
+   (src/os/os_topo.c); the guard test asserts both, untrapped.
+
    CONSUMER-VISIBLE COROLLARY: xtc_clock_mono is virtualized by the
    simulator and is the clock to use on any sim-reachable path;
    xtc_clock_real is NOT virtualized.  A value DERIVED from real time

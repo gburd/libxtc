@@ -53,8 +53,10 @@ typedef struct xtc_topo_cpu {
  *	Returns the number of online CPUs, which may be larger than max
  *	(call with max 0 and out NULL to size the array), XTC_E_NOSYS where
  *	the platform has no per-CPU topology (macOS), or XTC_E_INVAL.
- *	The answer is a property of the host: cheap enough to call at
- *	start-up, not meant for a hot path.
+ *	The answer can change while the process runs (CPU hotplug, turbo,
+ *	ITMT), and a call costs milliseconds (about 2.7 ms for 48 CPUs on
+ *	Linux): call it at start-up and cache the result.  Under the
+ *	simulator it is a fixed synthetic 8-CPU host (xtc_thread(3)).
  *
  * PUBLIC: int xtc_topology __P((xtc_topo_cpu_t *, int));
  */
@@ -68,6 +70,8 @@ XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
  *	XTC_E_NOSYS where the platform cannot pin to that set (macOS: no
  *	hard affinity; illumos: one CPU only).  On a loop thread this moves
  *	every fiber of the loop.  Windows: processor group 0 (CPUs 0-63).
+ *	Under the simulator it checks the set against the synthetic host
+ *	(CPUs 0-7) and pins nothing.
  *
  * PUBLIC: int xtc_thread_set_cpus __P((const int *, int));
  */

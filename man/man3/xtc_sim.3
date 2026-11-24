@@ -422,6 +422,14 @@ carries real time into the run, and the guard cannot see it.
 .Fn xtc_sim_clock_skew
 offsets (and jitters) what fibers read without changing when timers
 fire.
+.Ss Host
+Under the simulator
+.Fn xtc_topology
+describes a fixed synthetic 8-CPU host (two SMT P-cores and four
+E-cores) and
+.Fn xtc_thread_set_cpus
+pins nothing; see
+.Xr xtc_thread 3 .
 .Sh RETURN VALUES
 .Fn xtc_sim_exec_run
 returns
@@ -513,7 +521,8 @@ it compiles in every build and runs only against a sim build.
 .Xr xtc_accel 3 ,
 .Xr xtc_exec 3 ,
 .Xr xtc_free 3 ,
-.Xr xtc_proc 3
+.Xr xtc_proc 3 ,
+.Xr xtc_thread 3
 .Sh HISTORY
 The simulator appeared in xtc 1.0.
 The header was installed, and

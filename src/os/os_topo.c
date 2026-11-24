@@ -24,10 +24,19 @@
  *	  macOS    XTC_E_NOSYS: the kernel names neither a CPU's core nor
  *	           its perf level per logical CPU, and does not pin.
  *
- *	The answer is a static property of the host, like xtc_ncpus, so
- *	it is not a determinism-guard source (AGENTS.md): it does not vary
- *	between runs on one host.  It does vary between hosts, so a DST
- *	test must not let it steer a seeded run.
+ *	The answer is not static: the online list changes with CPU
+ *	hotplug, intel_pstate rewrites cpuinfo_max_freq when turbo is
+ *	toggled, and cpu_capacity is rewritten at runtime on ITMT and
+ *	hybrid systems.  It also differs between hosts.  So under the
+ *	simulator (a sim build, or a native build while the simulator is
+ *	active) xtc_topology answers with the fixed synthetic host below,
+ *	and xtc_thread_set_cpus checks its set against that host and pins
+ *	nothing: a consumer that sizes a pool or picks CPUs from the
+ *	answer replays from the seed on any host (AGENTS.md rule 1).
+ *	test_sim_determinism_guard asserts both.
+ *
+ *	A probe reads several sysfs files per CPU (about 2.7 ms for 48
+ *	CPUs), so callers should cache the answer, not call it per use.
  */
 
 #if defined(__linux__)
@@ -38,6 +47,7 @@
 
 #include "xtc_int.h"
 #include "xtc_thread.h"
+#include "sim_int.h"
 
 #include <limits.h>
 #include <stddef.h>
@@ -715,6 +725,52 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 #endif
 
 /*
+ * The simulator's host (xtc_sim(3)): 8 CPUs in one package, one node
+ * and one L3.  CPUs 0-3 are two P-cores of two SMT siblings each
+ * (class 0, capacity 1024, an L2 per core); CPUs 4-7 are four E-cores
+ * of one CPU each (class 1, capacity 512, one shared L2).  Small enough
+ * to keep a DST pool cheap, and it has siblings to skip and two classes
+ * to choose between, so a consumer's placement logic runs its branches.
+ */
+#define TOPO_SIM_NCPUS 8
+
+static int
+topo_sim(topo_cpu *t)
+{
+	int i;
+
+	topo_unknown(t, TOPO_SIM_NCPUS, NULL);
+	for (i = 0; i < TOPO_SIM_NCPUS; i++) {
+		t[i].package = 0;
+		t[i].node = 0;
+		t[i].l3 = 0;
+		if (i < 4) {
+			t[i].core = i & ~1;
+			t[i].l2 = i & ~1;
+			t[i].capacity = 1024;
+			t[i].perf_class = 0;
+		} else {
+			t[i].core = i;
+			t[i].l2 = 4;
+			t[i].capacity = 512;
+			t[i].perf_class = 1;
+		}
+	}
+	return TOPO_SIM_NCPUS;
+}
+
+/* The topology is the simulator's synthetic host, not this one. */
+static int
+topo_simulated(void)
+{
+#if defined(XTC_IO_BACKEND_SIM)
+	return 1;
+#else
+	return __xtc_sim_active();
+#endif
+}
+
+/*
  * PUBLIC: int xtc_topology __P((xtc_topo_cpu_t *, int));
  */
 int
@@ -731,12 +787,16 @@ xtc_topology(xtc_topo_cpu_t *out, int max)
 		return XTC_E_INVAL;
 	if ((rc = __os_calloc(TOPO_MAX_CPUS, sizeof *t, (void **)&t)) != XTC_OK)
 		return rc;
-	if ((rc = __os_malloc(sizeof *s, (void **)&s)) != XTC_OK) {
-		__os_free(t);
-		return rc;
+	if (topo_simulated()) {
+		n = topo_sim(t);
+	} else {
+		if ((rc = __os_malloc(sizeof *s, (void **)&s)) != XTC_OK) {
+			__os_free(t);
+			return rc;
+		}
+		n = topo_probe(t, TOPO_MAX_CPUS, s);
+		__os_free(s);
 	}
-	n = topo_probe(t, TOPO_MAX_CPUS, s);
-	__os_free(s);
 	if (n < 0) {
 		__os_free(t);
 		return n;
@@ -758,7 +818,17 @@ xtc_topology(xtc_topo_cpu_t *out, int max)
 int
 xtc_thread_set_cpus(const int *cpus, int n)
 {
-	return __os_thread_set_cpus(cpus, n);
+	int i;
+
+	if (!topo_simulated())
+		return __os_thread_set_cpus(cpus, n);
+	/* The synthetic host: check the set against it and pin nothing. */
+	if (cpus == NULL || n < 1)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++)
+		if (cpus[i] < 0 || cpus[i] >= TOPO_SIM_NCPUS)
+			return XTC_E_INVAL;
+	return XTC_OK;
 }
 
 /*
