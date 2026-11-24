@@ -884,6 +884,63 @@ test_publish_order(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A thread's synchronize behind a long reader parks instead of spinning:
+ * the reader holds its read side 100 ms, and the writer's thread must use
+ * well under half a core meanwhile (it used the whole core before 2.4)
+ * and return soon after the reader leaves (the reader's unlock wakes it;
+ * the 1 ms timed park bounds a missed wake).
+ */
+static int g_pk_in, g_pk_go;
+static int64_t g_pk_left;
+
+static void *
+pk_reader(void *arg)
+{
+	struct timespec hold = { 0, 100 * 1000 * 1000 };
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_pk_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_pk_go, xtc_mo_seq_cst))
+		sched_yield();
+	nanosleep(&hold, NULL);
+	xtc_atomic_store_i64(&g_pk_left, xtc_clock_mono(), xtc_mo_seq_cst);
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static MunitResult
+test_synchronize_parks(const MunitParameter p[], void *d)
+{
+	pthread_t th;
+	int64_t t0, t1, cpu0, cpu1;
+	struct timespec c;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_pk_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_pk_go, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, pk_reader, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_pk_in, xtc_mo_seq_cst))
+		sched_yield();
+	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), ==, 0);
+	cpu0 = (int64_t)c.tv_sec * 1000000000 + c.tv_nsec;
+	t0 = xtc_clock_mono();
+	xtc_atomic_store_i32(&g_pk_go, 1, xtc_mo_seq_cst);
+	xtc_rcu_synchronize();
+	t1 = xtc_clock_mono();
+	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), ==, 0);
+	cpu1 = (int64_t)c.tv_sec * 1000000000 + c.tv_nsec;
+	pthread_join(th, NULL);
+	munit_assert_int64(t1 - t0, >=, 100 * 1000 * 1000);
+	munit_assert_int64(cpu1 - cpu0, <, (t1 - t0) / 2);
+	munit_assert_int64(t1 - xtc_atomic_load_i64(&g_pk_left, xtc_mo_seq_cst),
+	    <, 50 * 1000 * 1000);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/basic",          test_basic,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/blocks_reclaim", test_blocks_reclaim,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -902,6 +959,8 @@ static MunitTest tests[] = {
 	{ "/concurrent_stress", test_concurrent_stress, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/publish_order", test_publish_order, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/synchronize_parks", test_synchronize_parks, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

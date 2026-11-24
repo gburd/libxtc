@@ -79,7 +79,8 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
 /* Advance the global epoch and reclaim everything that's now safe.
  * Safe to call from any thread, and from several at once: each call
  * advances the epoch by one.  Blocks while waiting for readers in the
- * previous epoch to drain. */
+ * previous epoch to drain: a thread spins briefly, then sleeps until the
+ * last of them leaves; a fiber yields to its loop. */
 XTC_API void xtc_rcu_synchronize(void);
 
 XTC_API uint64_t xtc_rcu_current_epoch(void);

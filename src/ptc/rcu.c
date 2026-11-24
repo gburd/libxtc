@@ -49,6 +49,7 @@
 #include "xtc_inject.h" /* rcu.slot_oom / rcu.retire_oom (DST) */
 #include "xtc_tail.h"   /* XTC_TAIL_LIFECYCLE_DROP */
 #include "tail_int.h"   /* __xtc_tail_emit */
+#include "sim_int.h"    /* __xtc_sim_cond_deadline: the park deadline */
 
 #include <pthread.h>
 #include <sched.h>
@@ -132,6 +133,32 @@ static uint32_t __rcu_gen = 1;
  * two kinds of bracket.
  */
 static int __rcu_noslot;
+
+/*
+ * Parking (a thread's synchronize behind a long reader).  A thread that
+ * has spun RCU_SPIN_NS without the readers draining sets __rcu_waiters
+ * and sleeps on __rcu_park_cv; the outermost read_unlock, and a slotless
+ * reader's leave, wake it when they see the flag.  The flag and a
+ * reader's active_epoch are a store-buffer (Dekker) pair: the waiter
+ * increments the flag (seq_cst RMW) and runs a seq_cst fence, then
+ * rescans the slots; the reader clears its slot with a seq_cst store (a
+ * slotless reader: its seq_cst decrement) and then loads the flag with a
+ * seq_cst load.  If the reader's load misses the increment, the load
+ * precedes the increment in the seq_cst order S (P0668), so the
+ * reader's clear precedes the waiter's fence in S, and the rescan after
+ * that fence reads the clear: either the reader wakes the waiter or the
+ * waiter sees the slot clear.  The unlock side needs no fence because
+ * the load that must stay after the clear is itself seq_cst (on x86 the
+ * store is an xchg; the load a plain mov).  The sleep is still TIMED
+ * (RCU_PARK_NS, then a rescan): a wakeup lost to a bug, or to a reader
+ * the flag does not cover, costs that much latency, never a hang.
+ */
+#define RCU_SPIN_NS (50LL * 1000)
+#define RCU_PARK_NS (1LL * 1000 * 1000)
+static int __rcu_waiters; /* threads parked, or about to park */
+static pthread_mutex_t __rcu_park_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t __rcu_park_cv = PTHREAD_COND_INITIALIZER;
+static uint64_t __rcu_park_gen; /* bumped by each wake, under the lock */
 
 /* Retirements that could not be recorded, and so were leaked. */
 static uint64_t __rcu_leaked;
@@ -412,6 +439,28 @@ __rcu_noslot_nest(void)
 	return cur != NULL ? &cur->rcu_noslot : &__rcu_self.noslot;
 }
 
+/* Wake every parked synchronize.  Out of line: a reader reaches it only
+ * when a writer has set __rcu_waiters. */
+RCU_SLOW static void
+__rcu_wake(void)
+{
+	(void)__xtc_mtx_lock(&__rcu_park_lock);
+	__rcu_park_gen++;
+	(void)pthread_cond_broadcast(&__rcu_park_cv);
+	(void)__xtc_mtx_unlock(&__rcu_park_lock);
+}
+
+/* A reader has just left its outermost read side with a seq_cst store
+ * or RMW: wake a parked writer if there is one.  The seq_cst load is the
+ * reader's half of the store-buffer pair (see above). */
+static inline void
+__rcu_reader_left(void)
+{
+	if (XTC_UNLIKELY(
+	        xtc_atomic_load_i32(&__rcu_waiters, xtc_mo_seq_cst) != 0))
+		__rcu_wake();
+}
+
 /*
  * A read-side entered without a reader slot: count it in the caller's
  * nesting and in __rcu_noslot, so synchronize waits for it.  Out of
@@ -436,6 +485,7 @@ __rcu_noslot_leave(void)
 		return;
 	--*noslot;
 	(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
+	__rcu_reader_left();
 }
 
 int
@@ -510,8 +560,10 @@ xtc_rcu_read_unlock(void)
 		__rcu_noslot_leave();
 		return;
 	}
-	if (--t->nest == 0)
-		xtc_atomic_store_u64(&t->active_epoch, 0, xtc_mo_release);
+	if (--t->nest == 0) {
+		xtc_atomic_store_u64(&t->active_epoch, 0, xtc_mo_seq_cst);
+		__rcu_reader_left();
+	}
 }
 
 void
@@ -555,6 +607,87 @@ xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
 	r->next = __rcu.buckets[b];
 	__rcu.buckets[b] = r;
 	(void)__xtc_mtx_unlock(&__rcu.lock);
+}
+
+/* 1 while a reader is in an epoch <= old (or slotless). */
+static int
+__rcu_readers_in(uint64_t old)
+{
+	struct rcu_tls *t;
+	int in = 0;
+
+	(void)__xtc_mtx_lock(&__rcu.lock);
+	for (t = __rcu.registry; t != NULL; t = t->next) {
+		uint64_t a =
+		    xtc_atomic_load_u64(&t->active_epoch, xtc_mo_acquire);
+		if (a != 0 && a <= old) {
+			in = 1;
+			break;
+		}
+	}
+	(void)__xtc_mtx_unlock(&__rcu.lock);
+	return in || xtc_atomic_load_i32(&__rcu_noslot, xtc_mo_seq_cst) > 0;
+}
+
+/*
+ * Sleep until a reader leaves (__rcu_wake) or RCU_PARK_NS pass, unless
+ * the readers in epoch <= old are already gone.  The flag is set, then
+ * the fence, then the rescan (the waiter's half of the Dekker pair).
+ */
+static void
+__rcu_park(uint64_t old)
+{
+	struct timespec ts;
+	uint64_t gen;
+
+	(void)xtc_atomic_fetch_add_i32(&__rcu_waiters, 1, xtc_mo_seq_cst);
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	(void)__xtc_mtx_lock(&__rcu_park_lock);
+	gen = __rcu_park_gen;
+	(void)__xtc_mtx_unlock(&__rcu_park_lock);
+	if (__rcu_readers_in(old)) {
+		(void)__xtc_sim_cond_deadline(RCU_PARK_NS, &ts);
+		(void)__xtc_mtx_lock(&__rcu_park_lock);
+		/* XTC_BLOCKING_OK: off a fiber only (__rcu_drain). */
+		if (__rcu_park_gen == gen)
+			(void)pthread_cond_timedwait(&__rcu_park_cv, /* XTC_BLOCKING_OK */
+			    &__rcu_park_lock, &ts);
+		(void)__xtc_mtx_unlock(&__rcu_park_lock);
+	}
+	(void)xtc_atomic_fetch_sub_i32(&__rcu_waiters, 1, xtc_mo_seq_cst);
+}
+
+/*
+ * Wait until no reader is in an epoch <= old.  On a fiber, yield to the
+ * loop so reader fibers run (sched_yield would not reach the simulator's
+ * scheduler, and parking the thread would park the loop); __current_proc
+ * is saved and restored around the yield.  Off a fiber, spin with
+ * sched_yield for RCU_SPIN_NS, which covers a short read side, then park
+ * (__rcu_park) so a long read side costs the writer no CPU.
+ */
+static void
+__rcu_drain(uint64_t old)
+{
+	int64_t start = 0, now = 0;
+	int spun = 0;
+
+	while (__rcu_readers_in(old)) {
+		if (__xtc_current_task() != NULL) {
+			void *proc_ctx = __xtc_proc_ctx_save();
+			xtc_yield();
+			__xtc_proc_ctx_restore(proc_ctx);
+			continue;
+		}
+		if (!spun) {
+			(void)__os_clock_mono(&now);
+			if (start == 0)
+				start = now;
+			spun = now - start >= RCU_SPIN_NS;
+			sched_yield();
+			continue;
+		}
+		__rcu_park(old);
+	}
 }
 
 /*
@@ -618,7 +751,6 @@ void
 xtc_rcu_synchronize(void)
 {
 	uint64_t old, new_e;
-	struct rcu_tls *t;
 	struct retired *to_free, *r, *next, **pp;
 	int reclaim_bucket;
 
@@ -640,36 +772,7 @@ xtc_rcu_synchronize(void)
 
 	/* Wait for all readers active in epoch <= old to drain.
 	 * (Readers see the new epoch on their next read_lock.) */
-	for (;;) {
-		int still_in_old = 0;
-		(void)__xtc_mtx_lock(&__rcu.lock);
-		for (t = __rcu.registry; t != NULL; t = t->next) {
-			uint64_t a = xtc_atomic_load_u64(&t->active_epoch,
-			    xtc_mo_acquire);
-			if (a != 0 && a <= old) { still_in_old = 1; break; }
-		}
-		(void)__xtc_mtx_unlock(&__rcu.lock);
-		if (xtc_atomic_load_i32(&__rcu_noslot, xtc_mo_seq_cst) > 0)
-			still_in_old = 1;
-		if (!still_in_old) break;
-		/*
-		 * Hand control to a reader so it can leave the old epoch.
-		 * On a fiber (DST) sched_yield does NOT reach the sim
-		 * scheduler -- the writer fiber would spin forever and the
-		 * reader fibers would never run to drain -- so yield
-		 * cooperatively to the loop instead.  __current_proc is
-		 * saved/restored across the yield (another proc runs while
-		 * we are parked).  Off a fiber the original sched_yield()
-		 * spin is unchanged.
-		 */
-		if (__xtc_current_task() != NULL) {
-			void *proc_ctx = __xtc_proc_ctx_save();
-			xtc_yield();
-			__xtc_proc_ctx_restore(proc_ctx);
-		} else {
-			sched_yield();
-		}
-	}
+	__rcu_drain(old);
 
 	if (new_e < 2) return;
 	reclaim_bucket = (int)((new_e - 2) % XTC_RCU_NBUCKETS);

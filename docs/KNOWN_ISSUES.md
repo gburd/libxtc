@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): `xtc_rcu_synchronize` sleeps behind a slow reader
+
+On a thread, `xtc_rcu_synchronize` used to spin (`sched_yield`) for as
+long as a reader held its read side, so a writer behind a reader in a
+5 ms step burned a whole core for 5 ms (5.02 ms of CPU per call,
+measured on a 48-core x86-64 host).  It now spins for 50 us and then
+sleeps on a condition variable that the leaving reader signals, waking
+every 1 ms to rescan in case a wakeup was missed: 0.08 ms of CPU per
+call, and it returns 12 us (median) after the reader leaves, against
+0.6 us when it spun.  The outermost `xtc_rcu_read_unlock` pays for the
+handshake: a sequentially consistent store and one load, about 6 ns per
+lock and unlock pair (16 to 22 ns on one thread, 22 to 31 ns on each of
+32).  Fibers yield to their loop as before.  `test/m13/test_rcu`
+`/synchronize_parks` (a 100 ms reader; the writer must use less than
+half a core) failed before (99 ms of CPU in 100 ms) and passes after.
+
 ## CHANGED (2.4): a restart backoff for a supervised child
 
 `xtc_child_spec_t` gains `restart_delay_ns`, `restart_delay_max_ns` and

@@ -61,9 +61,20 @@ The read side's first
 .Fn xtc_rcu_read_lock
 publishes its epoch and then runs a sequentially consistent fence, so
 the pointer loads that follow cannot be reordered ahead of the publish
-(about 9 ns on x86-64; nested calls and
+(about 9 ns on x86-64; nested calls take none).
+The outermost
 .Fn xtc_rcu_read_unlock
-take none).
+clears it with a sequentially consistent store and checks whether a
+writer is parked (about 6 ns more per pair on x86-64).
+.Pp
+.Fn xtc_rcu_synchronize
+on a thread waits for slow readers without burning a core: it spins
+for 50 microseconds, then sleeps, and the reader that leaves last wakes
+it.  The sleep is timed, 1 ms at a time, so a wakeup that is missed
+costs at most that much, never a hang.  Behind a reader that holds its
+read side 5 ms, a call costs its thread about 0.08 ms of CPU and returns
+about 12 microseconds after the reader leaves.  On a fiber it yields to
+the loop instead, as before, so the loop keeps running other fibers.
 .Pp
 The implementation tracks per-reader epoch counters in a registered
 linked list: one per OS thread, and one per fiber when the reader runs
