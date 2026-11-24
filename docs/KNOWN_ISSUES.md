@@ -87,13 +87,15 @@ release store may be reordered after a later load (x86 does it, through
 its store buffer).  The writer's scan could miss a reader whose pointer
 load had already found the object the writer just retired.
 
-Every release since 0.1 is affected.  The first two need a program that
-calls `xtc_rcu_synchronize` from two or more threads (or fibers on
-different loops) at the same time; a program with one reclaiming thread,
-or one that serializes its calls with its own mutex, is not exposed to
-them.  The third needs only a reader on another thread whose read side
-begins as the writer retires, so any multi-threaded use is exposed,
-though the window is a few instructions wide.  libxtc
+Every release since 0.1 is affected.  The first two need two or more
+`xtc_rcu_synchronize` calls in flight at once: from two or more
+threads, or from two or more fibers, on one loop or several (a fiber's
+call yields while it waits, so another fiber can call it meanwhile).
+A program that makes every call from one thread or one fiber, or that
+serializes its calls with its own mutex, is not exposed to them.  The
+third needs only a reader and a writer on different OS threads, even
+with a single writer, so every multi-threaded use is exposed, though
+the window is a few instructions wide.  libxtc
 itself never calls `xtc_rcu_synchronize` (`xtc_chash` and `xtc_cskip`
 leave it to the caller).
 

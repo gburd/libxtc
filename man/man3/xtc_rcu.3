@@ -180,3 +180,9 @@ Memory is 2x; reclamation is immediate via the publish-drain.
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+Releases before 2.4.0 and 2.1.7 could free a retired object while a
+reader still held it: when two or more calls of
+.Fn xtc_rcu_synchronize
+were in flight at once, from threads or from fibers on one loop or
+several, and, even with a single writer, when a reader and a writer ran
+on different OS threads.
