@@ -91,6 +91,11 @@ when there is none (never created, destroyed, a custom-transport
 session, or no TLS compiled in).
 It is for code that holds a connection's fd and needs its session, so
 a server need not keep its own fd-to-session table.
+It takes no lock (two atomic loads), so calling it on every write costs
+the same at any thread count.
+.Fn xtc_tls_create
+on an fd of 16777216 or more returns
+.Dv XTC_E_RANGE .
 It is safe from any thread, but the session's lifetime stays the
 caller's: a lookup that races
 .Fn xtc_tls_destroy

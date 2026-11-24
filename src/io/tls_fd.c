@@ -8,10 +8,10 @@
  *	(none included), on top of the seam each one implements
  *	(xtc_tls_handshake, the wants accessors, and __xtc_tls_fd).
  *
- *	The fd table is direct-indexed by fd, like io_net.c's XTC_RES_FDS
- *	table: fds are small and dense on POSIX, and a Windows SOCKET is a
- *	handle value that is small in practice.  It holds one session per
- *	fd; xtc_tls_create binds it and xtc_tls_destroy unbinds it.
+ *	The fd table is indexed by fd, like io_net.c's XTC_RES_FDS table:
+ *	fds are small and dense on POSIX, and a Windows SOCKET is a handle
+ *	value that is small in practice.  It holds one session per fd;
+ *	xtc_tls_create binds it and xtc_tls_destroy unbinds it.
  */
 
 #include "xtc_int.h"
@@ -30,9 +30,36 @@
 #include <poll.h>
 #endif
 
+/*
+ * Two levels, so the lookup takes no lock: a fixed directory of chunk
+ * pointers, each chunk TLS_FD_CHUNK slots.  A chunk is allocated under
+ * the lock the first time a bind needs it and is never moved or freed
+ * (the process keeps it, as it keeps the fd numbers), so a reader that
+ * loaded a chunk pointer can always read it.  Slots are read with an
+ * acquire load and written with a release store: a lookup that finds a
+ * session sees it built.  The lock only orders the writers (bind,
+ * unbind, chunk allocation).  TLS_FD_CHUNKS * TLS_FD_CHUNK fds
+ * (16 Mi, past any default RLIMIT_NOFILE; the directory is 32 KiB of
+ * static pointers); a bind past that is XTC_E_RANGE.
+ */
+#define TLS_FD_CHUNK  4096
+#define TLS_FD_CHUNKS 4096
+
 static pthread_mutex_t __tls_fd_lock = PTHREAD_MUTEX_INITIALIZER;
-static xtc_tls_t **__tls_fd_tab;   /* indexed by fd; NULL = none */
-static size_t __tls_fd_cap;
+static xtc_tls_t **__tls_fd_dir[TLS_FD_CHUNKS];   /* NULL = no chunk yet */
+
+/* The slot of fd, or NULL when its chunk is not there (lock-free). */
+static xtc_tls_t **
+tls_fd_slot(int fd)
+{
+	xtc_tls_t **chunk;
+
+	if ((size_t)fd >= (size_t)TLS_FD_CHUNKS * TLS_FD_CHUNK)
+		return NULL;
+	chunk = xtc_atomic_load_ptr(&__tls_fd_dir[fd / TLS_FD_CHUNK],
+	    xtc_mo_acquire);
+	return chunk == NULL ? NULL : &chunk[fd % TLS_FD_CHUNK];
+}
 
 /*
  * PUBLIC: int  __xtc_tls_fd_bind __P((int, xtc_tls_t *));
@@ -40,33 +67,31 @@ static size_t __tls_fd_cap;
  * xtc_tls_create, once its session is built: fd now names tls.  A
  * second bind of the same fd replaces the first (the earlier session's
  * fd was closed and reused without an xtc_tls_destroy, a caller bug the
- * lookup should not keep answering with a stale session).  XTC_OK or
- * XTC_E_NOMEM.
+ * lookup should not keep answering with a stale session).  XTC_OK,
+ * XTC_E_NOMEM, or XTC_E_RANGE for an fd past the table.
  */
 int
 __xtc_tls_fd_bind(int fd, xtc_tls_t *tls)
 {
-	size_t ncap;
-	void *nt;
+	xtc_tls_t **chunk, **slot;
+	int rc;
 
 	if (fd < 0)
 		return XTC_E_INVAL;
+	if ((size_t)fd >= (size_t)TLS_FD_CHUNKS * TLS_FD_CHUNK)
+		return XTC_E_RANGE;
 	(void)__xtc_mtx_lock(&__tls_fd_lock);
-	if ((size_t)fd >= __tls_fd_cap) {
-		ncap = __tls_fd_cap == 0 ? 64 : __tls_fd_cap;
-		while (ncap <= (size_t)fd)
-			ncap *= 2;
-		if (__os_realloc(__tls_fd_tab, ncap * sizeof *__tls_fd_tab,
-		        &nt) != XTC_OK) {
+	if ((slot = tls_fd_slot(fd)) == NULL) {
+		if ((rc = __os_calloc(TLS_FD_CHUNK, sizeof *chunk,
+		        (void **)&chunk)) != XTC_OK) {
 			(void)__xtc_mtx_unlock(&__tls_fd_lock);
-			return XTC_E_NOMEM;
+			return rc;
 		}
-		__tls_fd_tab = nt;
-		memset(__tls_fd_tab + __tls_fd_cap, 0,
-		    (ncap - __tls_fd_cap) * sizeof *__tls_fd_tab);
-		__tls_fd_cap = ncap;
+		xtc_atomic_store_ptr(&__tls_fd_dir[fd / TLS_FD_CHUNK], chunk,
+		    xtc_mo_release);
+		slot = &chunk[fd % TLS_FD_CHUNK];
 	}
-	__tls_fd_tab[fd] = tls;
+	xtc_atomic_store_ptr(slot, tls, xtc_mo_release);
 	(void)__xtc_mtx_unlock(&__tls_fd_lock);
 	return XTC_OK;
 }
@@ -80,11 +105,14 @@ __xtc_tls_fd_bind(int fd, xtc_tls_t *tls)
 void
 __xtc_tls_fd_unbind(int fd, const xtc_tls_t *tls)
 {
+	xtc_tls_t **slot;
+
 	if (fd < 0)
 		return;
 	(void)__xtc_mtx_lock(&__tls_fd_lock);
-	if ((size_t)fd < __tls_fd_cap && __tls_fd_tab[fd] == tls)
-		__tls_fd_tab[fd] = NULL;
+	if ((slot = tls_fd_slot(fd)) != NULL &&
+	    xtc_atomic_load_ptr(slot, xtc_mo_relaxed) == tls)
+		xtc_atomic_store_ptr(slot, (xtc_tls_t *)NULL, xtc_mo_release);
 	(void)__xtc_mtx_unlock(&__tls_fd_lock);
 }
 
@@ -92,15 +120,11 @@ __xtc_tls_fd_unbind(int fd, const xtc_tls_t *tls)
 xtc_tls_t *
 xtc_tls_by_fd(int fd)
 {
-	xtc_tls_t *t = NULL;
+	xtc_tls_t **slot;
 
-	if (fd < 0)
+	if (fd < 0 || (slot = tls_fd_slot(fd)) == NULL)
 		return NULL;
-	(void)__xtc_mtx_lock(&__tls_fd_lock);
-	if ((size_t)fd < __tls_fd_cap)
-		t = __tls_fd_tab[fd];
-	(void)__xtc_mtx_unlock(&__tls_fd_lock);
-	return t;
+	return xtc_atomic_load_ptr(slot, xtc_mo_acquire);
 }
 
 /*
