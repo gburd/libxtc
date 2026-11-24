@@ -414,6 +414,11 @@ xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off)
 int
 xtc_aio_fsync(int fd)
 {
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_FSYNC_FILE_SKIP)
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	if (xtc_fs_fstat(fd, &st) == XTC_OK && st.kind == XTC_FS_KIND_REGULAR)
+		return 0;   /* planted: acked, never synced */
+#endif
 	return aio_do(XTC_AIO_FSYNC, fd, NULL, 0, 0);
 }
 
@@ -679,6 +684,10 @@ xtc_aio_rename(const char *from, const char *to)
 	ns.path = from;
 	ns.path2 = to;
 	rc = aio_ns_enter(&ns);
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_RENAME_EIO_LOST)
+	if (rc == -EIO)
+		rc = 0;   /* planted: the failure never reaches the caller */
+#endif
 	aio_ns_leave(__xtc_mask_will_unwind());
 	return aio_result(rc);
 }

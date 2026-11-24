@@ -40,6 +40,7 @@
 .Nm xtc_sim_io_durable_end ,
 .Nm xtc_sim_io_ns_enable ,
 .Nm xtc_sim_io_ns_crash ,
+.Nm xtc_sim_io_ns_eio_applied_enable ,
 .Nm xtc_sim_partition_set ,
 .Nm xtc_sim_partition_isolate ,
 .Nm xtc_sim_partition_clear ,
@@ -139,6 +140,8 @@ pkg-config
 .Fn xtc_sim_io_ns_enable "int on"
 .Ft int
 .Fn xtc_sim_io_ns_crash "void"
+.Ft void
+.Fn xtc_sim_io_ns_eio_applied_enable "unsigned pct_per_1000"
 .Ft void
 .Fn xtc_sim_partition_set "int src_loop_id" "int dst_loop_id" "int blocked"
 .Ft void
@@ -417,7 +420,26 @@ With
 on, each namespace operation also completes after a seeded latency and
 fails with
 .Er EIO
-at the fault rate, before it takes effect.
+at the fault rate, by default before it takes effect.
+.Fn xtc_sim_io_ns_eio_applied_enable
+(2.4) makes
+.Fa pct_per_1000
+of those failures take effect first and then report
+.Er EIO ,
+as a journal write error can, so a caller that reads
+.Er EIO
+as
+.Dq nothing happened
+is caught; the descriptor of such an open is closed.
+Zero, or
+.Fn xtc_sim_io_faults_disable ,
+turns it off.
+With the write-back model armed,
+.Fn xtc_sim_io_ns_crash
+also truncates every file opened through
+.Fn xtc_aio_open
+to what its last fsync covered, under whatever name it has then, so a
+file renamed into place without a data fsync comes back short.
 .Pp
 .Fn xtc_sim_partition_set ,
 .Fn xtc_sim_partition_isolate

@@ -82,12 +82,19 @@ XTC_API void     __xtc_sim_io_ns_before(int kind, const char *a,
 XTC_API void     __xtc_sim_io_ns_done(int kind, const char *a,
                      const char *b);
 XTC_API void     __xtc_sim_io_ns_synced(int fd);
+XTC_API int      __xtc_sim_io_ns_eio_applies(void);
 
-/* File change generations for the directory watch under the simulator
- * (sim.c): io_sim.c bumps fd's file on every write (reset: the open
- * created it), and the watch hashes a path's generation, not its real
- * modification time. */
-XTC_API void     __xtc_sim_io_file_bump(int fd, int reset);
+/* The per-file table (sim.c), keyed by device and inode: io_sim.c
+ * reports each xtc_aio open, write, fsync, rename and unlink; the
+ * directory watch hashes a path's change generation instead of its real
+ * modification time, and the namespace crash truncates each named file
+ * to its fsynced extent while the write-back model is armed. */
+XTC_API void     __xtc_sim_io_file_open(int fd, const char *path,
+                     int created, int trunc);
+XTC_API void     __xtc_sim_io_file_wrote(int fd, uint64_t end);
+XTC_API void     __xtc_sim_io_file_synced(int fd);
+XTC_API void     __xtc_sim_io_file_renamed(const char *from,
+                     const char *to);
 XTC_API uint64_t __xtc_sim_io_path_gen(const char *path);
 
 /* The network model's draws (proc.c's cross-loop delivery). */

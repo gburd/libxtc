@@ -17,16 +17,30 @@
  *	then cleans up and retries.  A killer kills writers at random
  *	points, and a reader lists and stats the directory meanwhile.
  *
+ *	Odd seed indexes also arm xtc_sim_io_ns_eio_applied_enable: a
+ *	third of the failed namespace ops take effect and then report EIO,
+ *	so the writer must treat EIO as an unknown outcome.  Every run arms
+ *	the write-back model too, so the crash truncates each checkpoint to
+ *	what its fsync covered.
+ *
  *	Invariants (each a FAIL line naming the seed):
- *	  NOEFFECT  an op that failed changed nothing: after a failed
- *	            rename the temporary file is still there and the target
- *	            is not; after a failed create there is no temporary.
+ *	  NOEFFECT  (EIO-before-effect seeds only; a check of the sim's own
+ *	            fault model) an op that failed changed nothing: after a
+ *	            failed rename the temporary file is still there and the
+ *	            target is not; after a failed create there is no
+ *	            temporary.
  *	  NOLEAK    the process has as many open fds after the run as
  *	            before it: a writer closes what it opened, and an open a
  *	            kill interrupted is closed by xtc_aio_open itself.
  *	  DURABLE   after the crash (xtc_sim_io_ns_crash), each writer's
  *	            newest checkpoint is at least its last acknowledged one,
- *	            and every checkpoint file holds its own sequence number.
+ *	            and every checkpoint file holds its own sequence number,
+ *	            on every seed, whichever way EIO fell.
+ *	  RENAMED   a rename that reported success left its target in place
+ *	            and its source gone (checked at once: a later checkpoint
+ *	            would otherwise hide a lost one from DURABLE).
+ *	  APPLIED   over 8 or more applied-EIO seeds, at least one failed
+ *	            op did take effect (the mode is exercised).
  *	  WATCH     a watcher parked in xtc_fs_watch_wait (the poll the sim
  *	            uses on every platform) wakes for the writers' changes
  *	            and is woken at least once.
@@ -80,9 +94,12 @@ static int g_dirfd = -1;
 static struct writer g_w[N_WRITERS];
 static uint64_t g_fp;        /* fingerprint (replay) */
 static int g_noeffect;       /* NOEFFECT violations */
-static char g_why[256];
+static char g_why[700];
 static int g_done;
 static int g_wakes;          /* the watcher's change wakes */
+static int g_applied_mode;   /* this run arms the applied-EIO outcome */
+static int g_applied_seen;   /* failed ops seen to have taken effect */
+static int g_renamed_bad;    /* RENAMED violations */
 
 static void
 fold(uint64_t v)
@@ -97,9 +114,15 @@ exists(const char *path)
 	return lstat(path, &st) == 0;
 }
 
+/* A failed op changed the file system: a NOEFFECT violation, or with
+ * the applied-EIO outcome armed, the outcome the writer must survive. */
 static void
 noeffect(const char *what, const char *path)
 {
+	if (g_applied_mode) {
+		g_applied_seen++;
+		return;
+	}
 	if (g_noeffect++ == 0)
 		(void)snprintf(g_why, sizeof g_why, "%s: %s", what, path);
 }
@@ -147,6 +170,11 @@ store_one(struct writer *w, int id, uint32_t seq)
 		noeffect("a failed rename moved the file", tmp);
 	if (rc != 0) {
 		(void)xtc_aio_unlink(tmp);
+		return -1;
+	}
+	if (!exists(fin) || exists(tmp)) {
+		if (g_renamed_bad++ == 0)
+			(void)snprintf(g_why, sizeof g_why, "%s", fin);
 		return -1;
 	}
 	if (xtc_aio_fsync(g_dirfd) != 0)
@@ -393,6 +421,7 @@ run_one(uint64_t seed, uint64_t *out_fp)
 	memset(g_w, 0, sizeof g_w);
 	g_fp = 0;
 	g_noeffect = 0;
+	g_renamed_bad = 0;
 	g_why[0] = '\0';
 	g_done = 0;
 	g_wakes = 0;
@@ -407,8 +436,11 @@ run_one(uint64_t seed, uint64_t *out_fp)
 	        .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) !=
 	    XTC_OK)
 		return 1;
+	xtc_sim_io_wb_enable(1);
 	xtc_sim_io_ns_enable(1);
 	xtc_sim_io_faults_enable(20 * 1000LL, 200 * 1000LL, 60);
+	if (g_applied_mode)
+		xtc_sim_io_ns_eio_applied_enable(333);
 	for (i = 0; i < N_WRITERS; i++)
 		(void)xtc_proc_spawn(xtc_exec_loop(e, i % N_LOOPS), writer,
 		    (void *)(intptr_t)i, NULL, &g_w[i].pid);
@@ -435,6 +467,12 @@ run_one(uint64_t seed, uint64_t *out_fp)
 		    (unsigned long long)seed, g_noeffect, g_why);
 		bad = 1;
 	}
+	if (g_renamed_bad != 0) {
+		printf("  seed 0x%016llx: FAIL RENAMED: a rename reported done "
+		    "but its target is missing (%d; first: %s)\n",
+		    (unsigned long long)seed, g_renamed_bad, g_why);
+		bad = 1;
+	}
 	leaked = open_fds() - fds_before;
 	if (leaked > 0) {
 		printf("  seed 0x%016llx: FAIL NOLEAK: killed opens leaked fds "
@@ -448,6 +486,7 @@ run_one(uint64_t seed, uint64_t *out_fp)
 		bad = 1;
 	}
 	xtc_sim_io_ns_enable(0);
+	xtc_sim_io_wb_enable(0);
 	if (check_durable(seed) != 0)
 		bad = 1;
 	if (run_gen(seed) != 0)
@@ -473,6 +512,7 @@ main(int argc, char **argv)
 	    (unsigned long long)base);
 	for (i = 0; i < n; i++) {
 		seed = 0x9E3779B97F4A7C15ull * (base + (uint64_t)i + 1);
+		g_applied_mode = (base + (uint64_t)i) % 2 == 1;
 		if (run_one(seed, &fp1) != 0) {
 			fails++;
 			continue;
@@ -484,10 +524,18 @@ main(int argc, char **argv)
 			fails++;
 		}
 	}
+	/* A short run may see none by chance: judged only over 8 or more
+	 * applied-EIO seeds (24 seeds gave 6 outcomes). */
+	if (n >= 16 && g_applied_seen == 0) {
+		printf("  FAIL APPLIED: no failed namespace op took effect over "
+		    "the applied-EIO seeds\n");
+		fails++;
+	}
 	if (fails == 0) {
-		printf("OK: namespace-AIO DST -- %d seeds: failed ops change "
-		    "nothing, killed opens leak no fd, acked checkpoints "
-		    "survive the crash, the watch wakes, replay identical\n",
+		printf("OK: namespace-AIO DST -- %d seeds: a failed op changes "
+		    "nothing or (applied-EIO seeds) is survived, killed opens "
+		    "leak no fd, acked checkpoints survive a crash that keeps "
+		    "only fsynced data, the watch wakes, replay identical\n",
 		    n);
 		return 0;
 	}

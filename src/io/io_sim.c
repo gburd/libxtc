@@ -598,8 +598,8 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		n = pwrite(a->fd, a->buf, (size_t)persist, (off_t)a->off); /* XTC_BLOCKING_OK: sim inline file op */
 		if (n > 0)
 			__xtc_sim_io_wb_wrote(a->fd, a->off + (uint64_t)n);
-		if (n >= 0)
-			__xtc_sim_io_file_bump(a->fd, 0);
+		if (n > 0)
+			__xtc_sim_io_file_wrote(a->fd, a->off + (uint64_t)n);
 		if (n < 0)
 			res = -errno;
 		else if (persist < (int)a->len)
@@ -612,6 +612,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		res = fsync(a->fd) == 0 ? 0 : -errno;
 		if (res == 0) {
 			__xtc_sim_io_wb_synced(a->fd);
+			__xtc_sim_io_file_synced(a->fd);
 			__xtc_sim_io_ns_synced(a->fd);
 		}
 		break;
@@ -623,6 +624,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 #endif
 		if (res == 0) {
 			__xtc_sim_io_wb_synced(a->fd);
+			__xtc_sim_io_file_synced(a->fd);
 			__xtc_sim_io_ns_synced(a->fd);
 		}
 		break;
@@ -635,8 +637,8 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		n = pwritev(a->fd, (const struct iovec *)a->iov, a->iovcnt,
 		    (off_t)a->off); /* XTC_BLOCKING_OK: sim inline file op */
 		res = n < 0 ? -errno : (int)n;
-		if (n >= 0)
-			__xtc_sim_io_file_bump(a->fd, 0);
+		if (n > 0)
+			__xtc_sim_io_file_wrote(a->fd, a->off + (uint64_t)n);
 		break;
 	default:
 		return XTC_E_INVAL;
@@ -700,9 +702,11 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 /*
  * The deterministic model of a namespace op.  It runs against the real
  * file system at submit time, as the data ops do, and the run's seeded
- * I/O fault model decides two things: whether the op fails with EIO
- * BEFORE it takes effect (so a caller's error path runs and nothing
- * changed on disk, the case a crash test must get right), and when the
+ * I/O fault model decides three things: whether the op fails with EIO,
+ * whether a failed op took effect first (POSIX leaves the state after
+ * an EIO from rename or unlink unspecified, and a journal write error
+ * can leave the change made: xtc_sim_io_ns_eio_applied_enable sets that
+ * share; otherwise a failed op changed nothing), and when the
  * completion arrives (a seeded latency, so several namespace ops in
  * flight complete in a replayable order).  A create, rename or unlink
  * that took effect goes into the namespace crash model
@@ -715,7 +719,7 @@ __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
 	struct __xtc_fs_ns *ns;
 	struct __xtc_sim_ev *ev;
 	int64_t now = 0;
-	int res, kind;
+	int res, kind, failed, applied;
 
 	if (io == NULL || a == NULL || (ns = a->buf) == NULL ||
 	    ns->op == __XTC_FS_NS_DIRREAD)
@@ -724,23 +728,28 @@ __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
 	    ns->op == __XTC_FS_NS_UNLINK    ? XTC_SIM_NS_UNLINK :
 	    ns->op == __XTC_FS_NS_OPEN      ? XTC_SIM_NS_CREATE :
 	                                      0;
-	if (__xtc_sim_io_faults_active() && __xtc_sim_io_should_fault()) {
-#if XTC_DST_BUG(XTC_DST_BUG_SIM_NS_EIO_APPLIES)
-		res = __xtc_fs_ns_exec(ns);   /* planted: applied, then failed */
-		if (res >= 0 && ns->op == __XTC_FS_NS_OPEN)
-			(void)close(res);
-#endif
-		res = -EIO;
-	} else {
+	failed = __xtc_sim_io_faults_active() && __xtc_sim_io_should_fault();
+	applied = !failed || __xtc_sim_io_ns_eio_applies();
+	res = -EIO;
+	if (applied) {
 		if (kind != 0)
 			__xtc_sim_io_ns_before(kind, ns->path, ns->path2);
 		res = __xtc_fs_ns_exec(ns);
-		if (res >= 0 && ns->op == __XTC_FS_NS_OPEN &&
-		    (ns->created || (ns->flags & XTC_FS_TRUNC) != 0))
-			__xtc_sim_io_file_bump(res, ns->created);
+		if (res >= 0 && ns->op == __XTC_FS_NS_OPEN)
+			__xtc_sim_io_file_open(res, ns->path, ns->created,
+			    (ns->flags & XTC_FS_TRUNC) != 0);
+		else if (res >= 0 && (ns->op == __XTC_FS_NS_RENAME ||
+		    ns->op == __XTC_FS_NS_UNLINK))
+			__xtc_sim_io_file_renamed(ns->path, ns->path2);
 		if (res >= 0 && kind != 0 &&
 		    (kind != XTC_SIM_NS_CREATE || ns->created))
 			__xtc_sim_io_ns_done(kind, ns->path, ns->path2);
+		/* Applied, then failed: an opened fd is not the caller's. */
+		if (failed && res >= 0) {
+			if (ns->op == __XTC_FS_NS_OPEN)
+				(void)close(res);
+			res = -EIO;
+		}
 	}
 	if (__xtc_sim_io_faults_active() && a->tag != NULL &&
 	    io->sim != NULL &&

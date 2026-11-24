@@ -58,21 +58,29 @@ A fiber that needed a path operation had to block its loop in
 data ops.  On io_uring the first four use `IORING_OP_OPENAT`, `STATX`,
 `RENAMEAT` and `UNLINKAT` (probed once; a kernel without them offloads);
 the directory read, and every op on the other backends, runs on the
-blocking pool.  The kernel runs io_uring's path ops on its io-wq
-threads, so native submission saves the pool hand-off, not a thread.
+blocking pool.  The kernel tries io_uring's path ops inline and
+non-blocking first and hands them to its io-wq threads only when they
+would block.  `xtc_aio_open` never blocks in the open itself on any
+backend (a FIFO with no writer opens at once, as with OPENAT's first
+attempt), so a FIFO cannot hold a pool thread.
 
 `xtc_aio_dir_read` returns the names sorted bytewise in one block the
 caller frees with `xtc_free`.  A kill during any of them is held until
 the op ends, and the call closes the fd or frees the names before the
-kill unwinds the proc.
+kill unwinds the proc.  Inside an enclosing mask (`xtc_uncancelable`,
+`xtc_bracket`'s acquire) the kill waits for that mask, and the call
+returns the fd or the names as usual.
 
 Under the simulator each op takes a seeded latency and can fail with
-EIO before it takes effect, and `xtc_sim_io_ns_enable` /
+EIO, by default before it takes effect and with
+`xtc_sim_io_ns_eio_applied_enable` after it.  `xtc_sim_io_ns_enable` /
 `xtc_sim_io_ns_crash` model a power cut: a create, rename or unlink that
-no directory fsync covered is undone.  `test_sim_aiofs` runs a
-checkpoint store under all three; planted bugs 106 and 107 (an EIO op
-that took effect, a killed open that leaks its fd) are caught at the
-first and third seed.
+no directory fsync covered is undone, and with `xtc_sim_io_wb_enable`
+armed each file keeps only what its last fsync covered.
+`test_sim_aiofs` runs a checkpoint store under all of them; planted bugs
+106, 107 and 108 (a rename's EIO reported as done, a killed open that
+leaks its fd, a file fsync that does nothing) are each caught within
+the first six seeds.
 
 ## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
 

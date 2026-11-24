@@ -281,8 +281,10 @@ io_uring has no directory read, and every other backend has no native
 form of any of them: those run on the blocking pool.
 Under the simulator they complete after a seeded latency and can fail
 with
-.Er EIO
-before taking effect, and a create, rename or unlink can be undone by
+.Er EIO ,
+before taking effect or (with
+.Fn xtc_sim_io_ns_eio_applied_enable )
+after it, and a create, rename or unlink can be undone by
 the namespace crash model unless the directory was fsynced
 .Pq Xr xtc_sim 3 .
 To make a rename or a create durable, open the directory and
