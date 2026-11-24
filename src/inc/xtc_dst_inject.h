@@ -80,11 +80,10 @@
  *	                   4th dirty victim without writing it back; the
  *	                   page reloads stale (test_sim_sqlxtc_evict: a lost
  *	                   or wrong row).
- *	 20  OCKDROP   -- examples/06_sqlxtc/wal.c's online checkpoint drops
- *	                   the last frame of each catch-up / finish copy, so
- *	                   a commit acked during the checkpoint is missing
- *	                   from the new log (test_sim_sqlxtc_ckpt: a lost
- *	                   or wrong row after crash recovery).
+ *	 20  OCKDROP   -- RETIRED, never reuse the id.  It planted into the
+ *	                   one-file log's online checkpoint, which sqlxtc's
+ *	                   row-log nursery flush replaced and which is
+ *	                   deleted; 88-90 guard the flush instead.
  *	 21  PRUNEHZN  -- examples/06_sqlxtc/xstore.c's prune-on-write
  *	                   deletes the version AT the snapshot horizon (the
  *	                   one the oldest snapshot reads) when a newer one

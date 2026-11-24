@@ -44,16 +44,20 @@
  *	  EXACTNESS   no row the oracle does not hold, every column right;
  *	  INDEX       0 rows missing from an index, index counts = oracle;
  *	  IDREUSE     each open creates a scratch table with an index, gives
- *	              it a row and drops it, so the next open's CREATE comes
- *	              after a clean close's GC or a crash rebuild's log dump
- *	              has removed the drop's tombstones: the new table and
- *	              index must take ids past every one handed out, and the
- *	              table must be empty;
+ *	              it a row and drops it, runs GC (which forgets the drop's
+ *	              tombstones from the row log's nursery) and creates and
+ *	              drops it again; the next open creates it once more.  Each
+ *	              new table and index must take ids past every one handed
+ *	              out, and the table must be empty;
  *	  DROPGAP     the final child crashes a DROP TABLE and a DROP INDEX
  *	              between the high-water mark and the tombstone (buggify
  *	              sites xstore.drop.*_gap): the table, its row and the
  *	              index must survive recovery, and a new table must take
  *	              a fresh id;
+ *	  RENAMEGAP   the final child crashes an ALTER TABLE RENAME of a table
+ *	              with an index before its commit (buggify site
+ *	              xstore.rename.gap): after recovery the table and its
+ *	              index both have the old name, or both the new one;
  *	  LIVENESS    every run quiesces (no deadlock / step budget);
  *	  REPLAY      the same seed yields the identical fingerprint: the
  *	              final rows and statuses, the counters, and every commit
@@ -68,6 +72,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dirent.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -147,7 +152,7 @@ struct shared {
 	uint64_t    acked, crashes, cleans, trusted_opens, recover_opens;
 	uint64_t    idx_trusted;      /* trusted opens that kept the indexes */
 	uint64_t    evicted, loads;   /* buffer pool, summed over segments */
-	uint64_t    ckpts, ckpt_again, ckpt_frames, crash_after_ckpt;
+	uint64_t    ckpts, ckpt_again, crash_after_ckpt;
 	uint64_t    snaps, snaps_spanning, gc_runs, gc_reclaimed, prunes;
 	uint64_t    ikeys;            /* hash of every open's index SipHash keys */
 	int         failed;
@@ -361,21 +366,20 @@ out:
 }
 
 #ifdef SIM_CKPT
-static uint64_t g_seg_ckpts;      /* online checkpoints done this segment */
+static uint64_t g_seg_ckpts;      /* nursery flushes done this segment */
 
-/* Online checkpoints back to back until the lanes are done (the last
- * lane's sx_storage_quiesce cancels one in progress). */
+/* Nursery flushes back to back until the lanes are done: each moves the
+ * rows committed since the last one into a run (sx_storage_checkpoint),
+ * and the WAL segments below its boundary go at the next roll. */
 static void
 ckpt_proc(void *arg)
 {
 	(void)arg;
 	while (xtc_atomic_load_i32(&g_left, xtc_mo_seq_cst) > 0) {
-		uint64_t tail = 0;
-		int rc = xstore_checkpoint_wal_online(sx_storage_bt(),
-		    sx_storage_wal(), sx_storage_wal_path(), &tail);
-		if (rc == XTC_OK) {
+		uint64_t n0 = sx_storage_checkpoints();
+		if (sx_storage_checkpoint() == SX_OK &&
+		    sx_storage_checkpoints() > n0) {
 			g_sh->ckpts++;
-			g_sh->ckpt_frames += tail;
 			g_seg_ckpts++;
 		} else
 			g_sh->ckpt_again++;
@@ -673,14 +677,18 @@ verify(const char *kind)
  * The crash cut: keep the log's frames up to the durable LSN (what the
  * group-commit writer fsync-confirmed), as test_sim_crash_recover does.
  * The sim writes bytes at submit time, so frames past the frontier are
- * physically there; a real crash may lose them.  Zero-filled
- * preallocation past the end reads as lsn 0 and ends the scan.
+ * physically there; a real crash may lose them.  The log is a directory
+ * of segments (wal-<n>.log, WAL_SEG_HDR bytes of header each): every
+ * segment is cut after its last frame at or below the frontier, so the
+ * segments past it keep only their headers, which a crash after a roll
+ * leaves as well.  Zero-filled preallocation past the end reads as lsn
+ * 0 and ends a segment.
  */
 static int
-wal_cut_durable(const char *path, uint64_t durable_lsn)
+wal_cut_seg(const char *path, uint64_t durable_lsn)
 {
 	int fd;
-	off_t off = 0, keep = 0;
+	off_t off = WAL_SEG_HDR, keep = WAL_SEG_HDR;
 	uint8_t hdr[12];
 	uint64_t prev = 0;
 	struct stat sb;
@@ -707,12 +715,61 @@ wal_cut_durable(const char *path, uint64_t durable_lsn)
 		off = end;
 		keep = off;
 	}
-	if (ftruncate(fd, keep) != 0) {
+	if (sb.st_size > keep && ftruncate(fd, keep) != 0) {
 		close(fd);
 		return -1;
 	}
 	close(fd);
 	return 0;
+}
+
+static int
+wal_cut_durable(const char *dir, uint64_t durable_lsn)
+{
+	char p[1400];
+	struct dirent *e;
+	DIR *dh;
+	int rc = 0;
+
+	if ((dh = opendir(dir)) == NULL)
+		return -1;
+	while (rc == 0 && (e = readdir(dh)) != NULL) {
+		if (strncmp(e->d_name, "wal-", 4) != 0)
+			continue;
+		snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+		rc = wal_cut_seg(p, durable_lsn);
+	}
+	closedir(dh);
+	return rc;
+}
+
+/* Remove the store at `path`: the page file, the WAL directory and what
+ * it holds, and the files older formats left beside them. */
+static void
+store_rm(const char *path)
+{
+	static const char *const sfx[] = { "", ".dwb", "-wal.compact",
+		"-wal.ocompact" };
+	char d[1100], p[1400];
+	struct dirent *e;
+	DIR *dh;
+	size_t i;
+
+	for (i = 0; i < sizeof sfx / sizeof sfx[0]; i++) {
+		snprintf(p, sizeof p, "%s%s", path, sfx[i]);
+		(void)unlink(p);
+	}
+	snprintf(d, sizeof d, "%s-wal", path);
+	if ((dh = opendir(d)) == NULL)
+		return;
+	while ((e = readdir(dh)) != NULL) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+			continue;
+		snprintf(p, sizeof p, "%s/%s", d, e->d_name);
+		(void)unlink(p);
+	}
+	closedir(dh);
+	(void)rmdir(d);
 }
 
 /* One workload segment on the open store.  Returns 1 if it crashed,
@@ -883,6 +940,27 @@ scratch_ddl(const char *kind)
 		g_sh->max_iid = iid;
 	bad = bad || sx_exec(h, "INSERT INTO s VALUES(1, 'dropped')", NULL) != SX_OK ||
 	    sx_exec(h, "DROP TABLE s", NULL) != SX_OK;
+	/* The same in this process: GC forgets the drop's tombstone from the
+	 * row log's nursery (an open replays it back from the WAL), so only
+	 * the high-water mark keeps the id from coming back here. */
+	if (!bad) {
+		(void)xstore_gc_run((struct xsql *)h);
+		bad = sx_exec(h, "CREATE TABLE s(k INTEGER PRIMARY KEY, v TEXT)",
+		    NULL) != SX_OK ||
+		    sx_exec(h, "CREATE INDEX s_v ON s(v)", NULL) != SX_OK ||
+		    xstore_table_id(sx_storage_bt(), "s", &tid) != 1;
+		iid = bad ? 0 : max_index_id("s");
+		if (!bad && (tid <= g_sh->max_tid || iid <= g_sh->max_iid))
+			FAILF("%s: IDREUSE: new table s has id %u and index id %u "
+			    "after a GC in the same process (ids up to %u / %u "
+			    "handed out)", kind, tid, iid, g_sh->max_tid,
+			    g_sh->max_iid);
+		if (tid > g_sh->max_tid)
+			g_sh->max_tid = tid;
+		if (iid > g_sh->max_iid)
+			g_sh->max_iid = iid;
+		bad = bad || sx_exec(h, "DROP TABLE s", NULL) != SX_OK;
+	}
 	if (h != NULL)
 		sx_close(h);
 	xtc_sim_clock_disable();
@@ -965,6 +1043,59 @@ drop_gap(void)
 	return g_sh->failed ? -1 : 0;
 }
 
+/*
+ * RENAMEGAP, in the final child after DROPGAP: a crash in an ALTER TABLE
+ * RENAME of table r, which has a row and index ri.  Under the simulator
+ * with every buggify site armed the RENAME stops before its commit
+ * (xstore.rename.gap); the store crashes and recovers.  The RENAME is one
+ * commit of the table's catalog row and its index's, so r must come back
+ * whole under one name with ri on it: the old name (the commit never
+ * happened), never the table under the new name with ri left naming the
+ * old one, where the next open neither maintains nor enforces it.
+ */
+static int
+rename_gap(void)
+{
+	sx_db *h = NULL;
+	int bad, as_old, as_new;
+
+	xtc_sim_clock_enable(0);
+	bad = sx_open(":memory:", &h) != SX_OK ||
+	    sx_exec(h, "CREATE TABLE r(k INTEGER PRIMARY KEY, v TEXT)", NULL) != SX_OK ||
+	    sx_exec(h, "INSERT INTO r VALUES(1, 'kept')", NULL) != SX_OK ||
+	    sx_exec(h, "CREATE INDEX ri ON r(v)", NULL) != SX_OK;
+	if (!bad) {
+		xtc_sim_activate(g_seed);
+		xtc_sim_buggify_enable(1000);
+		(void)sx_exec(h, "ALTER TABLE r RENAME TO r2", NULL);
+		sites_note();
+		xtc_sim_buggify_disable();
+		xtc_sim_deactivate();
+	}
+	if (h != NULL)
+		sx_close(h);
+	h = NULL;
+	sx_storage_abandon();
+	if (!bad && (sx_storage_open(g_path, SIM_FRAMES) != SX_OK ||
+	    sx_open(":memory:", &h) != SX_OK))
+		bad = 1;
+	if (!bad) {
+		as_old = gap_intact(h, "r", "ri", 1);
+		as_new = gap_intact(h, "r2", "ri", 1);
+		if (as_old == as_new)
+			FAILF("final: RENAMEGAP: after a crash in ALTER TABLE r "
+			    "RENAME TO r2, table r %s with index ri, r2 %s with "
+			    "index ri", as_old ? "is whole" : "is not whole",
+			    as_new ? "is whole" : "is not whole");
+	}
+	if (h != NULL)
+		sx_close(h);
+	xtc_sim_clock_disable();
+	if (bad)
+		FAILF("final: RENAMEGAP: DDL or reopen failed");
+	return g_sh->failed ? -1 : 0;
+}
+
 /* Fold the SipHash keys of t's indexes into the fingerprint.  A key is
  * drawn at CREATE INDEX, before any run, and shapes the truncated keys
  * in the tree: a key that is not a function of the seed (one that took
@@ -1037,12 +1168,14 @@ round_child(int last)
 	if (xtc_runtime_set_stack_size(512u * 1024u) != XTC_OK || sx_init() != SX_OK)
 		return 3;
 	sx_storage_set_checkpoint(1ull << 40);   /* no periodic checkpoint proc */
+	/* Small segments: the log rolls, and flushes let it delete some. */
+	sx_storage_set_segment(64u << 10);
 	for (g_seg = 0; g_seg < nseg; g_seg++) {
 		if (open_store(&kind) != 0 || verify(kind) != 0 ||
 		    scratch_ddl(kind) != 0)
 			return 3;
 		if (last) {
-			if (drop_gap() != 0)
+			if (drop_gap() != 0 || rename_gap() != 0)
 				return 3;
 			(void)sx_storage_close();
 			return 0;
@@ -1057,8 +1190,6 @@ round_child(int last)
 	return 0;
 }
 
-static const char *const k_sfx[] = { "", "-wal", ".dwb", "-wal.compact",
-	"-wal.ocompact" };
 
 /* Run one seed: ROUNDS rounds + a final verify.  0 ok, else 1; *fp is
  * the replay fingerprint. */
@@ -1066,7 +1197,6 @@ static int
 run_seed(uint64_t seed, uint64_t *fp)
 {
 	const char *td = getenv("TMPDIR");
-	char p2[600];
 	int fd, r, st, ok = 1;
 	pid_t p;
 	uint64_t h = 0xCBF29CE484222325ull;
@@ -1097,10 +1227,7 @@ run_seed(uint64_t seed, uint64_t *fp)
 			ok = 0;
 		}
 	}
-	for (i = 0; i < sizeof k_sfx / sizeof k_sfx[0]; i++) {
-		snprintf(p2, sizeof p2, "%s%s", g_path, k_sfx[i]);
-		(void)unlink(p2);
-	}
+	store_rm(g_path);
 	for (id = 0; id < MAXID; id++) {
 		h = (h ^ (uint64_t)g_sh->row[id].present) * 0x100000001B3ull;
 		h = (h ^ (uint64_t)(uint32_t)g_sh->row[id].g) * 0x100000001B3ull;
@@ -1115,7 +1242,6 @@ run_seed(uint64_t seed, uint64_t *fp)
 	h = (h ^ g_sh->acked) * 0x100000001B3ull;
 	h = (h ^ g_sh->crashes) * 0x100000001B3ull;
 	h = (h ^ g_sh->ckpts) * 0x100000001B3ull;
-	h = (h ^ g_sh->ckpt_frames) * 0x100000001B3ull;
 	h = (h ^ g_sh->ikeys) * 0x100000001B3ull;
 	*fp = h;
 	return ok ? 0 : 1;
@@ -1250,7 +1376,7 @@ main(int argc, char **argv)
 	 * child side of fresh_replay). */
 	int fp_mode = argc > 3 && strcmp(argv[3], "fp") == 0;
 	uint64_t acked = 0, crashes = 0, cleans = 0, tr = 0, rec = 0, it = 0;
-	uint64_t ev = 0, ld = 0, ck = 0, cka = 0, ckf = 0, cac = 0;
+	uint64_t ev = 0, ld = 0, ck = 0, cka = 0, cac = 0;
 	uint64_t sn = 0, sns = 0, gcr = 0, gcv = 0, pr = 0;
 
 	memset(g_pad, 'x', SIM_PAD);
@@ -1288,7 +1414,6 @@ main(int argc, char **argv)
 		ld += g_sh->loads;
 		ck += g_sh->ckpts;
 		cka += g_sh->ckpt_again;
-		ckf += g_sh->ckpt_frames;
 		cac += g_sh->crash_after_ckpt;
 		sn += g_sh->snaps;
 		sns += g_sh->snaps_spanning;
@@ -1340,11 +1465,11 @@ main(int argc, char **argv)
 	}
 #endif
 #ifdef SIM_CKPT
-	printf("online checkpoints: %llu done (%llu live frames copied), %llu "
-	    "gave up; %llu crashes after a checkpoint in the same segment\n",
-	    (unsigned long long)ck, (unsigned long long)ckf,
-	    (unsigned long long)cka, (unsigned long long)cac);
-	if (count >= 4 && (ck == 0 || ckf == 0 || cac == 0)) {
+	printf("nursery flushes: %llu done, %llu found nothing or failed; "
+	    "%llu crashes after a flush in the same segment\n",
+	    (unsigned long long)ck, (unsigned long long)cka,
+	    (unsigned long long)cac);
+	if (count >= 4 && (ck == 0 || cac == 0)) {
 		printf("FAIL: the sweep did not checkpoint under commits and "
 		    "crash after it\n");
 		return 1;

@@ -88,7 +88,6 @@ write_cases() {
 		"17;test_sim_wal_kill;0;1;FAIL LIVENESS" \
 		"18;test_sim_sqlxtc_reopen;1;1;after crash recovery: INDEX: " \
 		"19;test_sim_sqlxtc_evict;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|INDEX: |page checksum mismatch at pid)" \
-		"20;test_sim_sqlxtc_ckpt;1;1;after crash recovery: (DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|ATOMICITY)" \
 		"21;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"22;test_sim_btree_scan;0;1;FAIL: seed 0x[0-9a-f]+ \\((benign|adversarial)\\): .* skipped=[1-9]" \
 		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing|rows before a clean restart, [0-9]+ after)" \
@@ -140,6 +139,10 @@ write_cases() {
 		"77;test_sim_forged_down;0;1;a forged DOWN restarted a live child" \
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
+		"91;test_sim_sqlxtc_reopen;1;1;RENAMEGAP: after a crash in ALTER TABLE r RENAME" \
+		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
+		"89;test_sim_sqlxtc_ckpt;1;1;after crash recovery: sx_storage_open failed" \
+		"90;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle)" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -163,7 +166,12 @@ write_cases() {
 # 19 EVICTNOWB  bufmgr.c evicts dirty unwritten -> acked rows exact across eviction
 #               (with page checksums the stale reload is refused -- "page checksum
 #               mismatch" -- before it can lose a row; both reasons are the catch)
-# 20 OCKDROP    wal.c ckpt copy drops last frame -> acked commit survives an online checkpoint
+# 20 OCKDROP    RETIRED (2026-11-24): planted into the one-file log's online
+#               compaction (wal_ockpt_*), which the row log's nursery flush
+#               replaced and which is deleted.  Its guarantee (no acked commit
+#               lost across a checkpoint and a crash) is guarded on the new
+#               path by 88 FLUSHBND, 89 MFSWITCH and 90 REPLAY.  The id is
+#               never reused.
 # 21 PRUNEHZN   xstore.c prunes AT the horizon   -> a snapshot reads exactly its versions
 # 22 SHIFTLO    btree.c resume skips lo-fence chk -> a scan skips no live key across a left shift
 #               (test_sim_btree_scan #includes btree.c, so no engine objects are needed)
@@ -254,6 +262,15 @@ write_cases() {
 #               reads "not reused" -> a live UNIQUE entry is never reaped
 # 87 STMTATOMIC xstore.c a multi-row autocommit statement commits each
 #               row on its own -> a statement that fails leaves no row
+# 88 FLUSHBND   xstore.c the flush boundary ignores the commits in flight
+#               -> no acked commit lost across a flush and a crash
+# 89 MFSWITCH   xstore.c the WAL is released before the manifest naming the
+#               run is durable -> recovery always finds the boundary's segment
+# 90 REPLAY     xstore.c the nursery replay starts at the segment after the
+#               boundary's -> every acked commit past the boundary replayed
+# 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog
+#               row before its indexes' rows -> a crash in a RENAME leaves
+#               the table and its indexes under one name
 #
 # Bug 13 fires before slot reuse: setup cancel(handle4) incorrectly finds
 # slot0/handle1. Its terminal callback expects OK but receives ABORTED.
@@ -498,6 +515,8 @@ if [ "$total" -eq 0 ]; then
 	exit 1
 fi
 
+# The target: every planted bug in the table caught.  Retired ids (20)
+# have no row, so $total counts the non-retired plants only.
 echo "dst-bug-inject: $caught/$total planted bugs caught by DST" \
 	"(each verified to pass CLEAN and to fail for its intended reason," \
 	"within a $BUDGET-seed budget)"
