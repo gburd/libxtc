@@ -50,6 +50,16 @@ struct child {
 	 * the child had started, and the main loop handles the DOWN. */
 	xtc_down_info_t early_down;
 	int early_pending;
+	/* Restart backoff (spec.restart_delay_ns > 0).  A child whose
+	 * restart waits is dead, `pending`, and respawned by __run_due once
+	 * the clock reaches `due`.  `backoff` is the delay the next restart
+	 * waits (0 = not started: the spec's first delay); `spawned_at`
+	 * dates this incarnation, for the reset. */
+	int64_t spawned_at;
+	int64_t backoff;
+	int64_t due;
+	int pending;
+	int restart_owed; /* its next spawn is a counted restart */
 };
 
 /*
@@ -357,6 +367,7 @@ __spawn_child_ex(struct xtc_supervisor *sup, struct child *c, int ack)
 	           xtc_proc_spawn_monitor(target, c->spec.fn, c->spec.arg, &pop,
 	               &c->pid, &c->monitor_ref);
 	if (rc != XTC_OK) return rc;
+	(void)__os_clock_mono(&c->spawned_at);
 	__child_alive(sup, c, 1);
 	/* Name the new incarnation (replacing any earlier one's entry, so
 	 * the name never names two).  The child may already be running on
@@ -378,6 +389,125 @@ __spawn_child(struct xtc_supervisor *sup, struct child *c)
 	return __spawn_child_ex(sup, c, 0);
 }
 
+static void __count_restart(struct xtc_supervisor *sup, const struct child *c);
+
+/* Spawn a child the supervisor restarts, counting the restart for the
+ * child that died (restart_owed), not for the siblings a group restart
+ * brings back with it. */
+static int
+__respawn(struct xtc_supervisor *sup, struct child *c)
+{
+	if (c->restart_owed) {
+		c->restart_owed = 0;
+		__count_restart(sup, c);
+	}
+	return __spawn_child(sup, c);
+}
+
+/*
+ * The delay before restarting `c`, which died at `now`: 0 without a
+ * backoff.  The first restart waits spec.restart_delay_ns, and each one
+ * after it twice the last, up to spec.restart_delay_max_ns (a cap at or
+ * below the first delay keeps it constant).  An incarnation that stayed
+ * up spec.restart_reset_ns (0: the supervisor's period_ns) starts over
+ * at the first delay.  Planted bugs 94 (SUP_BACKOFF_NODELAY) and 95
+ * (SUP_BACKOFF_NORESET) skip the delay and the reset.
+ */
+static int64_t
+__restart_delay(const struct xtc_supervisor *sup, struct child *c, int64_t now)
+{
+	const xtc_child_spec_t *s = &c->spec;
+	int64_t reset, d, cap;
+
+	if (s->restart_delay_ns <= 0 ||
+	    XTC_DST_BUG(XTC_DST_BUG_SUP_BACKOFF_NODELAY))
+		return 0;
+	reset =
+	    s->restart_reset_ns > 0 ? s->restart_reset_ns : sup->opts.period_ns;
+	if (c->backoff == 0 ||
+	    (now - c->spawned_at >= reset &&
+	        !XTC_DST_BUG(XTC_DST_BUG_SUP_BACKOFF_NORESET)))
+		c->backoff = s->restart_delay_ns;
+	d = c->backoff;
+	cap = s->restart_delay_max_ns;
+	if (cap > c->backoff)
+		c->backoff = c->backoff > cap / 2 ? cap : c->backoff * 2;
+	return d;
+}
+
+/* Restart `c` now (due == 0) or once the clock reaches `due`.  A child
+ * already waiting keeps the later of the two times, so a second
+ * failure never brings a restart forward.  Returns the spawn's result,
+ * XTC_OK when deferred. */
+static int
+__restart_at(struct xtc_supervisor *sup, struct child *c, int64_t due)
+{
+	if (due == 0 && !c->pending)
+		return __respawn(sup, c);
+	if (!c->pending || due > c->due)
+		c->due = due;
+	c->pending = 1;
+	return XTC_OK;
+}
+
+/*
+ * Respawn, in table order, every waiting child whose time has come.  A
+ * group restart's children share one time, so they start together and
+ * in order; a rest_for_one group's later children never wait less than
+ * its earlier ones.  A failed spawn of a group member stops the
+ * supervisor, as an immediate group restart does.  Supervisor fiber.
+ */
+static void
+__run_due(struct xtc_supervisor *sup)
+{
+	int64_t now = 0;
+	int i, group;
+
+	group = sup->opts.strategy == XTC_SUP_ONE_FOR_ALL ||
+	    sup->opts.strategy == XTC_SUP_REST_FOR_ONE;
+	(void)__os_clock_mono(&now);
+	for (i = 0; i < sup->n_children; i++) {
+		struct child *c = &sup->children[i];
+		if (!c->pending || c->due > now)
+			continue;
+		c->pending = 0;
+		if (__respawn(sup, c) != XTC_OK && group) {
+			xtc_atomic_store_i32(&sup->stop_requested, 1,
+			    xtc_mo_release);
+			return;
+		}
+	}
+}
+
+/* The time a group restart of [lo, hi) waits for: `due`, or later if
+ * a member is already waiting (a group comes back together). */
+static int64_t
+__group_due(const struct xtc_supervisor *sup, int lo, int hi, int64_t due)
+{
+	int i;
+	for (i = lo; i < hi; i++)
+		if (sup->children[i].pending && sup->children[i].due > due)
+			due = sup->children[i].due;
+	return due;
+}
+
+/* How long the main loop may wait for mail: its 100 ms tick, or less
+ * when a waiting restart falls due sooner. */
+static int64_t
+__next_wait(const struct xtc_supervisor *sup)
+{
+	int64_t now = 0, t = 100LL * 1000 * 1000;
+	int i;
+
+	(void)__os_clock_mono(&now);
+	for (i = 0; i < sup->n_children; i++)
+		if (sup->children[i].pending && sup->children[i].due - now < t)
+			t = sup->children[i].due > now ?
+			    sup->children[i].due - now :
+			    0;
+	return t;
+}
+
 /* Handle an ADD_CHILD control message inside the supervisor proc, so
  * the spawn + monitor are owned by it (the recv loop reaps the DOWN).
  * Grows the children array, spawns, and replies with the new pid. */
@@ -396,7 +526,8 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	if (sup->opts.max_children > 0) {
 		int live = 0, i;
 		for (i = 0; i < sup->n_children; i++)
-			if (sup->children[i].alive) live++;
+			if (sup->children[i].alive || sup->children[i].pending)
+				live++; /* a waiting restart holds its slot */
 		if (live >= sup->opts.max_children) {
 			rep.ok = 2;   /* at cap -> XTC_E_RESOURCE */
 			(void)__xtc_send_on(a->reply_loop, a->reply, &rep, sizeof rep);
@@ -535,9 +666,9 @@ static void __drain_killed_downs(struct xtc_supervisor *sup);
 
 /* For one_for_all: after a child crash, kill every sibling that's
  * still alive, drain pending DOWN signals, then respawn all in
- * original order. */
+ * original order, now or (a backoff) together at `due`. */
 static void
-__do_one_for_all(struct xtc_supervisor *sup, int dead_idx)
+__do_one_for_all(struct xtc_supervisor *sup, int dead_idx, int64_t due)
 {
 	int i;
 	xtc_pid_t *old = NULL;
@@ -576,8 +707,9 @@ __do_one_for_all(struct xtc_supervisor *sup, int dead_idx)
 	__drain_killed_downs(sup);
 #endif
 
+	due = __group_due(sup, 0, sup->n_children, due);
 	for (i = 0; i < sup->n_children; i++) {
-		if (__spawn_child(sup, &sup->children[i]) != XTC_OK) {
+		if (__restart_at(sup, &sup->children[i], due) != XTC_OK) {
 			/* Spawn failure aborts the supervisor. */
 			xtc_atomic_store_i32(&sup->stop_requested, 1,
 			    xtc_mo_release);
@@ -587,9 +719,9 @@ __do_one_for_all(struct xtc_supervisor *sup, int dead_idx)
 }
 
 /* For rest_for_one: kill children dead_idx+1..end (in reverse),
- * then respawn dead_idx..end in forward order. */
+ * then respawn dead_idx..end in forward order, now or at `due`. */
 static void
-__do_rest_for_one(struct xtc_supervisor *sup, int dead_idx)
+__do_rest_for_one(struct xtc_supervisor *sup, int dead_idx, int64_t due)
 {
 	int i;
 	xtc_pid_t *old = NULL;
@@ -618,8 +750,9 @@ __do_rest_for_one(struct xtc_supervisor *sup, int dead_idx)
 	__drain_killed_downs(sup);
 #endif
 
+	due = __group_due(sup, dead_idx, sup->n_children, due);
 	for (i = dead_idx; i < sup->n_children; i++) {
-		if (__spawn_child(sup, &sup->children[i]) != XTC_OK) {
+		if (__restart_at(sup, &sup->children[i], due) != XTC_OK) {
 			xtc_atomic_store_i32(&sup->stop_requested, 1,
 			    xtc_mo_release);
 			return;
@@ -882,7 +1015,7 @@ __sup_exited(void *arg)
 static int
 __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 {
-	int64_t now;
+	int64_t now, delay, due;
 	int idx = __find_child_by_pid(sup, d->pid);
 
 	if (idx < 0) {
@@ -938,23 +1071,31 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 			sup->start_rc = XTC_E_RESOURCE;
 		return 1;
 	}
-	__count_restart(sup, &sup->children[idx]);
+	/* The intensity window has the death; an immediate restart counts
+	 * now (the hooks of a group restart's siblings see it), a delayed
+	 * one when it runs (__respawn), so one a stop cancels never counts. */
+	delay = __restart_delay(sup, &sup->children[idx], now);
+	due = delay > 0 ? now + delay : 0;
+	if (due == 0)
+		__count_restart(sup, &sup->children[idx]);
+	else
+		sup->children[idx].restart_owed = 1;
 
 	switch (sup->opts.strategy) {
 	case XTC_SUP_ONE_FOR_ONE:
-		(void)__spawn_child(sup, &sup->children[idx]);
+		(void)__restart_at(sup, &sup->children[idx], due);
 		break;
 	case XTC_SUP_ONE_FOR_ALL:
-		__do_one_for_all(sup, idx);
+		__do_one_for_all(sup, idx, due);
 		break;
 	case XTC_SUP_REST_FOR_ONE:
-		__do_rest_for_one(sup, idx);
+		__do_rest_for_one(sup, idx, due);
 		break;
 	case XTC_SUP_SIMPLE_OFO:
 		/* simple_one_for_one is dynamic-only: children spawned via
 		 * xtc_sup_add_child are automatically one-for-one'd here.
 		 * No-op for static children. */
-		(void)__spawn_child(sup, &sup->children[idx]);
+		(void)__restart_at(sup, &sup->children[idx], due);
 		break;
 	}
 	return 0;
@@ -1067,6 +1208,8 @@ __sup_drain(struct xtc_supervisor *sup)
 	int i;
 	sup->draining = 1;
 	for (i = 0; i < sup->n_children; i++)
+		sup->children[i].pending = 0; /* a drain restarts nothing */
+	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].alive)
 			(void)__xtc_send_on(__child_loop(sup,
 			                        &sup->children[i]),
@@ -1113,11 +1256,17 @@ __sup_entry(void *arg)
 		uint8_t kind;
 		int sys;
 
+		/* Restarts whose backoff has run out, then wait for mail no
+		 * longer than the next one's time: the receive's timeout is
+		 * the backoff timer, so the mailbox is served meanwhile. */
+		__run_due(sup);
+		if (xtc_atomic_load_i32(&sup->stop_requested, xtc_mo_acquire))
+			break;
 		/* Receive ANY message (not a selective match): DOWN signals
 		 * AND ADD_CHILD control messages share this mailbox, and a
 		 * selective match would pile the others into the (capped)
 		 * save queue. */
-		rc = __xtc_recv_sys(&msg, &sz, &sys, 100LL * 1000 * 1000);
+		rc = __xtc_recv_sys(&msg, &sz, &sys, __next_wait(sup));
 		if (rc == XTC_E_AGAIN) continue;
 		if (rc != XTC_OK) break;
 		if (sz < 1) { __os_free(msg); continue; }
@@ -1183,7 +1332,12 @@ out:
 static int
 __sup_spec_in(xtc_child_spec_t *dst, const void *src)
 {
-	return __xtc_sized_in(dst, NULL, sizeof *dst, src, 0);
+	int rc = __xtc_sized_in(dst, NULL, sizeof *dst, src, 0);
+	if (rc == XTC_OK &&
+	    (dst->restart_delay_ns < 0 || dst->restart_delay_max_ns < 0 ||
+	        dst->restart_reset_ns < 0))
+		rc = XTC_E_INVAL;
+	return rc;
 }
 
 int

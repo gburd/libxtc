@@ -123,6 +123,8 @@ write_cases() {
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
 		"62;test_sim_sup_child;0;1;a drain did not reach a nested supervisor's child" \
+		"94;test_sim_sup_backoff;0;1;a restart came before its backoff" \
+		"95;test_sim_sup_backoff;0;1;the backoff did not reset after a healthy run" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
 		"68;test_sim_external;0;0;a delivery fn's wait did not return at once" \
 		"69;test_sim_batch;0;1;a dead owner's group was not closed" \

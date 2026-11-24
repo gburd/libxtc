@@ -94,6 +94,23 @@ typedef struct xtc_child_spec {
 	 * xtc_proc_opts_t.stack_size (0 = xtc_runtime_get_stack_size()); a size below
 	 * 16 KiB fails the spawn with XTC_E_INVAL. */
 	size_t stack_size;
+	/*
+	 * 2.4: restart backoff.  0 = restart at once (as before).  A child
+	 * that dies and is to be restarted waits restart_delay_ns first;
+	 * each later restart waits twice the one before, up to
+	 * restart_delay_max_ns (a cap at or below restart_delay_ns keeps the
+	 * delay constant).  An incarnation that stayed up restart_reset_ns
+	 * (0 = the supervisor's period_ns) starts over at restart_delay_ns.
+	 * The supervisor keeps serving its mailbox while a restart waits.
+	 * The restart intensity counts the death when it happens, not when
+	 * the restart runs; one_for_all and rest_for_one take their group
+	 * down at once and bring it back together after the dead child's
+	 * delay.  See xtc_supervisor(3), RESTART BACKOFF.  Negative values
+	 * are XTC_E_INVAL.
+	 */
+	int64_t restart_delay_ns;
+	int64_t restart_delay_max_ns;
+	int64_t restart_reset_ns;
 } xtc_child_spec_t;
 
 /* Every spec, including each element of an xtc_sup_start / xtc_app_start

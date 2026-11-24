@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): a restart backoff for a supervised child
+
+`xtc_child_spec_t` gains `restart_delay_ns`, `restart_delay_max_ns` and
+`restart_reset_ns` (appended; a spec built with the 2.2 size reads them
+as 0, restart at once, as before).  A restart waits the delay, doubling
+to the cap, and an incarnation that stayed up the reset time (default
+the supervisor's period) starts over.  The wait is the timeout of the
+supervisor's own mailbox receive, so it keeps serving the mailbox.  The
+restart intensity counts the death when it happens; `one_for_all` and
+`rest_for_one` take the group down at once and bring it back together
+after the dead child's delay; a stop, a give-up or a drain cancels a
+waiting restart, which is then not counted.  See *Restart backoff* in
+`xtc_supervisor(3)`.  `test_sim_sup_backoff` runs it under DST (planted
+bugs 94, no delay, and 95, no reset, caught on the first seed), and
+`test/m10/test_sup` `/restart_backoff` on the real clock.
+
 ## CHANGED (2.4): a supervisor's restart counts leave out the restart it refuses
 
 `xtc_sup_n_restarts` and `xtc_sup_child_restarts` counted every restart

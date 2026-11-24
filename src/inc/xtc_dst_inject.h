@@ -130,6 +130,10 @@
  *	 93  RCU_RECLAIM_ALIAS -- rcu.c empties a whole epoch bucket, so a
  *	                   writer that waited frees a newer retirement
  *	                   under its reader (test_sim_rcu).
+ *	 94  SUP_BACKOFF_NODELAY -- sup.c ignores a child's restart delay
+ *	                   (test_sim_sup_backoff).
+ *	 95  SUP_BACKOFF_NORESET -- sup.c never resets a child's backoff
+ *	                   (test_sim_sup_backoff).
  *
  *	NOT plantable under DST (an honest gap, recorded so it is not
  *	mistaken for missing coverage): the xtc_amutex mutual-exclusion and
@@ -459,5 +463,19 @@
  * with the bucket (test_sim_rcu: "an aliased bucket freed a node").
  */
 #define XTC_DST_BUG_RCU_RECLAIM_ALIAS 93
+
+/*
+ * 94 SUP_BACKOFF_NODELAY: a supervisor restarts a child with a restart
+ * backoff at once, ignoring spec.restart_delay_ns (test_sim_sup_backoff:
+ * "a restart came before its backoff").
+ */
+#define XTC_DST_BUG_SUP_BACKOFF_NODELAY 94
+
+/*
+ * 95 SUP_BACKOFF_NORESET: the backoff never starts over, however long an
+ * incarnation stayed up (test_sim_sup_backoff: "the backoff did not
+ * reset after a healthy run").
+ */
+#define XTC_DST_BUG_SUP_BACKOFF_NORESET 95
 
 #endif /* XTC_DST_INJECT_H */

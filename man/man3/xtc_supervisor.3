@@ -134,6 +134,10 @@ typedef struct xtc_child_spec {
 	int                  mailbox_watermark_pct;
 	int                  migratable;
 	size_t               stack_size;
+	/* 2.4: see Restart backoff */
+	int64_t              restart_delay_ns;
+	int64_t              restart_delay_max_ns;
+	int64_t              restart_reset_ns;
 } xtc_child_spec_t;
 .Ed
 .Pp
@@ -342,6 +346,71 @@ returns
 .Er XTC_E_STATE
 at once: the supervisor cannot answer a request while it is the one
 waiting for the answer.
+.Ss Restart backoff
+A child that fails on every start would spend the restart intensity in
+milliseconds.  Since 2.4 a child spec can make each restart of that
+child wait:
+.Bd -literal -offset indent
+xtc_child_spec_t k = XTC_CHILD_SPEC_INIT;
+k.fn = update_server;
+k.policy = XTC_RESTART_TRANSIENT;
+k.restart_delay_ns = 100LL * 1000 * 1000;           /* 0.1 s */
+k.restart_delay_max_ns = 10LL * 1000 * 1000 * 1000; /* 10 s */
+k.restart_reset_ns = 30LL * 1000 * 1000 * 1000;     /* 30 s up */
+.Ed
+.Pp
+The first restart waits
+.Va restart_delay_ns ,
+and each one after it twice the last, up to
+.Va restart_delay_max_ns
+(a cap at or below the first delay keeps it constant).  An
+incarnation that stayed up
+.Va restart_reset_ns
+.Pq 0: the supervisor's Va period_ns
+starts the next restart over at the first delay.  All three 0, the
+default, restart at once.  Negative values make
+.Fn xtc_sup_start
+and
+.Fn xtc_sup_add_child
+return
+.Er XTC_E_INVAL .
+.Pp
+The delay is a timeout on the supervisor's own mailbox wait, so the
+supervisor goes on serving its mailbox, other children's DOWNs and
+.Fn xtc_sup_add_child ,
+while a restart waits.
+.Bl -bullet
+.It
+The restart intensity counts the death when it happens, not when the
+restart runs, so a backoff never lets more than
+.Va max_restarts
+deaths through within
+.Va period_ns ;
+pick a period longer than the delays it should cover.  The restart
+counts
+.Pq Fn xtc_sup_n_restarts , Fn xtc_sup_child_restarts
+count a restart when it runs.
+.It
+.Dv XTC_SUP_ONE_FOR_ALL
+and
+.Dv XTC_SUP_REST_FOR_ONE
+take their group down at once, as without a delay, and bring it back
+together, in order, after the dead child's delay; the delay is that
+child's.  A second death in a group that is already waiting never
+brings its restart forward.
+.It
+.Fn xtc_sup_stop ,
+a supervisor's own exit, a give-up, and a nested supervisor's drain
+cancel a waiting restart: the child stays down and the restart is not
+counted.
+.It
+A dynamic child waiting for its restart still holds its place under
+.Va opts.max_children .
+.El
+.Pp
+Erlang/OTP has no restart delay; its budget is per supervisor.  The
+backoff lets a crash loop in one side service run slowly instead of
+spending its supervisor's budget, and its parent's, in a second.
 .Ss Observing child exits
 Set
 .Va opts.on_child_down
