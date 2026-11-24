@@ -141,10 +141,12 @@ XTC_API int xtc_fs_rmdir(const char *path);
  *                       (every later wait too; open a new watch).  On a
  *                       proc it parks the fiber (a kill ends it as for
  *                       xtc_proc_wait_fd); off one it blocks the thread.
- *   xtc_fs_watch_close  release it.  Not while a wait on it is in
- *                       flight.  A watch opened on a proc belongs to it:
- *                       released when the proc exits or is killed, so
- *                       do not use it after that.
+ *   xtc_fs_watch_close  release it, from any proc or thread.  Not while
+ *                       a wait on it is in flight.  A watch still open
+ *                       when the proc that opened it exits or is killed
+ *                       is released then, so do not use it after that
+ *                       (close a handed-off watch before its opener exits).
+ *                       A watch takes no recovery slot of the proc.
  *
  * inotify on Linux and EVFILT_VNODE on the BSDs and macOS (which sees
  * the directory's entries change, not a write inside a file that keeps

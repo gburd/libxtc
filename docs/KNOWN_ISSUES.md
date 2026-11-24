@@ -122,7 +122,10 @@ changes only, not a write inside a file), and a 100 ms poll of the
 directory's names, sizes and times on illumos, AIX and Windows.  Two
 servers sharing a directory no longer need its 1 s mtime to notice each
 other.  `ReadDirectoryChangesW` is not used: the IOCP backend does not
-route its completion to a fiber, so Windows polls.
+route its completion to a fiber, so Windows polls.  A watch still open
+when its opening proc exits or is killed is freed then, so a watch
+handed to another proc must be closed before its opener exits; any proc
+may close one, and a watch takes none of the proc's 16 recovery slots.
 
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 

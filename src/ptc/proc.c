@@ -1190,6 +1190,7 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 		}
 		p->monitored_by = NULL;
 		__xtc_pdict_proc_exit(p->pid);
+		__xtc_fswatch_proc_exit(p->pid);
 		if (p->proc_mctx != NULL) {
 			xtc_mctx_destroy(p->proc_mctx);
 			p->proc_mctx = NULL;
@@ -5531,6 +5532,7 @@ __run_proc_at_exit(struct xtc_proc *p)
 		p->at_exit[i].fn(p->at_exit[i].arg);
 	p->n_at_exit = 0;
 	__xtc_pdict_proc_exit(p->pid);
+	__xtc_fswatch_proc_exit(p->pid);
 	__xtc_cfg_task_exit(p->task);
 	if (p->proc_mctx != NULL) {
 		xtc_mctx_destroy(p->proc_mctx);
@@ -5718,26 +5720,6 @@ xtc_proc_recovery_cleanup(void)
 #if !XTC_DST_BUG(XTC_DST_BUG_RECOV_REWALK)
 	__mask_depth_dec(p);
 #endif
-}
-
-/* See proc_int.h. */
-int
-__xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
-{
-	struct xtc_proc *p = __proc_reanchor(__current_proc);
-	int i, j;
-	if (p == NULL)
-		return XTC_E_NOTFOUND;
-	for (i = p->n_recov - 1; i >= 0; i--) {
-		if (p->recov[i].kind == XTC_RECOV_CB && p->recov[i].fn == fn &&
-		    p->recov[i].ptr == arg) {
-			for (j = i; j < p->n_recov - 1; j++)
-				p->recov[j] = p->recov[j + 1];
-			p->n_recov--;
-			return XTC_OK;
-		}
-	}
-	return XTC_E_NOTFOUND;
 }
 
 /* PUBLIC: int xtc_proc_recovery_untrack_fd __P((int)); */

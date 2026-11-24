@@ -47,9 +47,11 @@
 #include "sim_int.h"  /* __xtc_sim_active */
 #include "os_time.h"  /* __os_sleep_ns */
 #include "os_errno.h" /* __os_errno_map */
-#include "proc_int.h" /* __xtc_proc_recovery_untrack */
+#include "proc_int.h" /* __xtc_fswatch_proc_exit */
+#include "preempt_int.h" /* __xtc_mtx_lock */
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #if !defined(_WIN32)
@@ -70,13 +72,14 @@
 #define XTC_FS_WATCH_POLL_NS (100LL * 1000 * 1000)
 
 /*
- * A watch opened on a proc belongs to that proc: it is also a recovery
- * record of the proc (xtc_proc_recovery_track), so a proc killed while
- * it holds the watch (parked in the wait, typically) frees it, fds and
- * all, when it exits.  A close on the opening proc drops the record and
- * frees at once.  A close on another proc or thread cannot reach the
- * opener's records: it closes the fds and leaves the struct to the
- * record.  Either way nobody may use the watch once its opener exited.
+ * A watch opened on a proc belongs to that proc: it is linked on a list
+ * of open watches under its opener's pid, and the proc exit path
+ * (__xtc_fswatch_proc_exit) frees the watches still open there, so a
+ * proc killed while it holds a watch (parked in the wait, typically)
+ * leaks nothing.  A close on any proc or thread unlinks it and frees it
+ * at once.  The list costs no recovery slot of the proc, so a proc may
+ * hold any number of watches and hand them to others to close.  Nobody
+ * may use a watch once its opener exited.
  */
 struct xtc_fs_watch {
 	int fd;             /* inotify / kqueue fd; -1 when polling */
@@ -84,9 +87,49 @@ struct xtc_fs_watch {
 	char *path;         /* poll: the directory */
 	uint64_t sig;       /* poll: the last signature */
 	int gone;           /* the directory was removed or renamed */
-	int tracked;        /* a recovery record of the opening proc */
-	int32_t released;   /* the fds are closed */
+	int linked;         /* on g_fsw_open (under g_fsw_lock) */
+	xtc_pid_t owner;    /* the opening proc; none off a proc */
+	struct xtc_fs_watch *prev, *next;
 };
+
+/* The watches opened on a proc and not closed yet.  g_fsw_n lets a proc
+ * exit skip the lock when there are none (a proc's open happens-before
+ * its exit, as for the pdict's count). */
+static pthread_mutex_t g_fsw_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct xtc_fs_watch *g_fsw_open;
+static uint32_t g_fsw_n;
+
+static void
+fsw_link(xtc_fs_watch_t *w, xtc_pid_t owner)
+{
+	(void)__xtc_mtx_lock(&g_fsw_lock);
+	w->owner = owner;
+	w->prev = NULL;
+	w->next = g_fsw_open;
+	if (g_fsw_open != NULL)
+		g_fsw_open->prev = w;
+	g_fsw_open = w;
+	w->linked = 1;
+	xtc_atomic_fetch_add_u32(&g_fsw_n, 1, xtc_mo_relaxed);
+	(void)__xtc_mtx_unlock(&g_fsw_lock);
+}
+
+/* Unlink w; returns 1 if this call did (so it is the one to free). */
+static int
+fsw_unlink_locked(xtc_fs_watch_t *w)
+{
+	if (!w->linked)
+		return 0;
+	if (w->prev != NULL)
+		w->prev->next = w->next;
+	else
+		g_fsw_open = w->next;
+	if (w->next != NULL)
+		w->next->prev = w->prev;
+	w->linked = 0;
+	xtc_atomic_fetch_sub_u32(&g_fsw_n, 1, xtc_mo_relaxed);
+	return 1;
+}
 
 /*
  * The directory's signature for the poll: an FNV-1a hash over every
@@ -181,35 +224,44 @@ fsw_native_open(xtc_fs_watch_t *w, const char *path)
 #endif
 }
 
-/* Close the fds, once, whoever comes first. */
 static void
-fsw_release_fds(xtc_fs_watch_t *w)
+fsw_free(xtc_fs_watch_t *w)
 {
-	if (xtc_atomic_exchange_i32(&w->released, 1, xtc_mo_acq_rel) != 0)
-		return;
 #if !defined(_WIN32)
 	if (w->fd >= 0)
 		(void)close(w->fd);
 	if (w->dirfd >= 0)
 		(void)close(w->dirfd);
 #endif
-}
-
-static void
-fsw_free(xtc_fs_watch_t *w)
-{
-	fsw_release_fds(w);
 	if (w->path != NULL)
 		__os_free(w->path);
 	__os_free(w);
 }
 
-/* The recovery record: the opening proc exited (or was killed) with the
- * watch still open, or closed by someone else. */
-static void
-fsw_recover(void *arg)
+/*
+ * Free the watches proc pid opened and did not close.  Called from the
+ * proc exit path and by xtc_loop_destroy for a proc it tears down.
+ */
+void
+__xtc_fswatch_proc_exit(xtc_pid_t pid)
 {
-	fsw_free(arg);
+	xtc_fs_watch_t *w, *next, *mine = NULL;
+
+	if (xtc_atomic_load_u32(&g_fsw_n, xtc_mo_relaxed) == 0)
+		return;
+	(void)__xtc_mtx_lock(&g_fsw_lock);
+	for (w = g_fsw_open; w != NULL; w = next) {
+		next = w->next;
+		if (xtc_pid_eq(w->owner, pid) && fsw_unlink_locked(w)) {
+			w->next = mine;
+			mine = w;
+		}
+	}
+	(void)__xtc_mtx_unlock(&g_fsw_lock);
+	for (w = mine; w != NULL; w = next) {
+		next = w->next;
+		fsw_free(w);
+	}
 }
 
 /* PUBLIC: int xtc_fs_watch_open __P((const char *, xtc_fs_watch_t **)); */
@@ -238,11 +290,8 @@ xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out)
 	} else if (rc != XTC_OK) {
 		goto fail;
 	}
-	if (!xtc_pid_is_none(xtc_self())) {
-		if ((rc = xtc_proc_recovery_track(fsw_recover, w)) != XTC_OK)
-			goto fail;
-		w->tracked = 1;
-	}
+	if (!xtc_pid_is_none(xtc_self()))
+		fsw_link(w, xtc_self());
 	*out = w;
 	return XTC_OK;
 fail:
@@ -394,12 +443,17 @@ xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 void
 xtc_fs_watch_close(xtc_fs_watch_t *w)
 {
+	int mine = 1;
+
 	if (w == NULL)
 		return;
-	if (w->tracked && __xtc_proc_recovery_untrack(fsw_recover, w) !=
-	    XTC_OK) {
-		fsw_release_fds(w);     /* not the opener: its record frees */
-		return;
+	/* Opened on a proc: whoever unlinks it (this close, or its
+	 * opener's exit racing it) frees it. */
+	if (!xtc_pid_is_none(w->owner)) {
+		(void)__xtc_mtx_lock(&g_fsw_lock);
+		mine = fsw_unlink_locked(w);
+		(void)__xtc_mtx_unlock(&g_fsw_lock);
 	}
-	fsw_free(w);
+	if (mine)
+		fsw_free(w);
 }

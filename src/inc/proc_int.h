@@ -149,14 +149,6 @@ void      __xtc_proc_kill_poll(void);
  */
 int       __xtc_mask_will_unwind(void);
 
-/*
- * Drop the newest recovery record (xtc_proc_recovery_track) of the
- * calling proc that is fn(arg), without running it.  XTC_OK, or
- * XTC_E_NOTFOUND when the calling proc has none (off a proc, or the
- * record belongs to another proc: records are owner-only).
- */
-int       __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
-
 /* Unbind any xtc_cfg session bound by task `t` (cfg.c).  Called on the
  * proc exit path after the at-exit hooks, before the task can be
  * recycled for another proc. */
@@ -166,6 +158,10 @@ void      __xtc_cfg_task_exit(xtc_task_t *t);
  * (pdict.c).  Called on the proc exit path after the at-exit hooks, and
  * by xtc_loop_destroy for a proc it tears down. */
 void __xtc_pdict_proc_exit(xtc_pid_t pid);
+
+/* Free the directory watches proc `pid` opened and did not close
+ * (fswatch.c).  Called where __xtc_pdict_proc_exit is. */
+void __xtc_fswatch_proc_exit(xtc_pid_t pid);
 
 /* xtc_exit_pid makes a target parked anywhere runnable (except inside
  * xtc_coro_join), so a park site re-checks promptly and can deliver the kill. */

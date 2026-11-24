@@ -1073,9 +1073,8 @@ test_fs_watch(const MunitParameter p[], void *d)
 
 /*
  * Watchers killed while parked in xtc_fs_watch_wait leak no fd: the
- * watch is a recovery record of the proc that opened it.  One more is
- * closed from another proc while its opener is still alive, and the
- * opener's exit then frees it.
+ * opener's exit frees the watches it did not close.  One more is closed
+ * from another proc while its opener is still alive.
  */
 #define WATCH_KILLED 8
 static char g_wkdir[600];
@@ -1147,6 +1146,86 @@ test_fs_watch_kill(const MunitParameter p[], void *d)
 }
 #endif
 
+#if !defined(_WIN32)
+/*
+ * A watch takes no recovery slot of its opener: one proc holds
+ * WATCH_MANY (more than the 16 recovery slots) at once, then opens
+ * WATCH_MANY more and hands each to a worker proc that closes it.
+ * Afterwards the opener's recovery registry still takes a record, no fd
+ * is left open, and (under ASan) nothing leaks.
+ */
+#define WATCH_MANY 20
+static char g_wmdir[600];
+static int g_wm_held, g_wm_handed, g_wm_track;
+static xtc_loop_t *g_wm_loop;
+
+static void
+watch_closer(void *arg)
+{
+	xtc_fs_watch_close(arg);
+	g_wm_handed++;
+}
+
+static void
+watch_many(void *arg)
+{
+	xtc_fs_watch_t *w[WATCH_MANY], *h;
+	int i;
+
+	(void)arg;
+	for (i = 0; i < WATCH_MANY; i++)
+		if (xtc_fs_watch_open(g_wmdir, &w[i]) != XTC_OK)
+			break;
+	g_wm_held = i;
+	while (i-- > 0)
+		xtc_fs_watch_close(w[i]);
+	for (i = 0; i < WATCH_MANY; i++) {
+		if (xtc_fs_watch_open(g_wmdir, &h) != XTC_OK)
+			return;
+		if (xtc_proc_spawn(g_wm_loop, watch_closer, h, NULL,
+		    NULL) != XTC_OK) {
+			xtc_fs_watch_close(h);
+			return;
+		}
+		(void)xtc_proc_sleep(1000 * 1000);
+	}
+	g_wm_track = xtc_proc_recovery_track_fd(0);
+	if (g_wm_track == XTC_OK)
+		(void)xtc_proc_recovery_untrack_fd(0);
+}
+
+static MunitResult
+test_fs_watch_many(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512];
+	int fd, before;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_wmdir, sizeof g_wmdir, "%s/xtc_wmany_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_wmdir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(g_wmdir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(g_wmdir), ==, XTC_OK);
+	g_wm_held = g_wm_handed = 0;
+	g_wm_track = -1;
+	before = open_fds();
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	g_wm_loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, watch_many, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)xtc_fs_rmdir(g_wmdir);
+	munit_assert_int(g_wm_held, ==, WATCH_MANY);
+	munit_assert_int(g_wm_handed, ==, WATCH_MANY);
+	munit_assert_int(g_wm_track, ==, XTC_OK);
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/roundtrip",         test_aio_roundtrip,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/roundtrip_offload", test_aio_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1164,6 +1243,7 @@ static MunitTest tests[] = {
 	{ "/ns_kill_masked",    test_aio_ns_kill_masked,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch_kill",     test_fs_watch_kill,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fs_watch_many",     test_fs_watch_many,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

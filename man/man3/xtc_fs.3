@@ -302,9 +302,15 @@ A kill ends a parked wait as it ends
 .Fn xtc_fs_watch_close
 releases the watch; do not call it while a wait on the watch is in
 flight.
-A watch opened on a proc belongs to that proc: it is released when the
-proc exits or is killed, so a killed watcher leaks no descriptor, and it
-must not be used after that, by any proc.
+Any proc or thread may close a watch.
+A watch opened on a proc and still open when that proc exits or is
+killed is released then, so a killed watcher leaks no descriptor, and it
+must not be used after that, by any proc: a watch handed to another proc
+must be closed before its opener exits.
+A watch takes none of the proc's recovery slots
+.Pq Fn xtc_proc_recovery_track ;
+a proc may hold any number, limited only by its descriptors (one or two
+per watch) and memory.
 .Pp
 The watch is inotify on Linux and
 .Dv EVFILT_VNODE
