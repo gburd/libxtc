@@ -196,7 +196,7 @@ fsw_drain(xtc_fs_watch_t *w)
 	char buf[4096];
 	ssize_t n;
 
-	while ((n = read(w->fd, buf, sizeof buf)) > 0)
+	while ((n = read(w->fd, buf, sizeof buf)) > 0) /* XTC_BLOCKING_OK: an IN_NONBLOCK fd */
 		any = 1;
 #else
 	struct kevent kev[8];
