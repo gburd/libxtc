@@ -142,6 +142,7 @@ write_cases() {
 		"106;test_sim_aiofs;0;1;FAIL RENAMED: a rename reported done but its target is missing" \
 		"107;test_sim_aiofs;0;1;FAIL NOLEAK: killed opens leaked fds" \
 		"108;test_sim_aiofs;0;1;FAIL DURABLE: w[0-9]+\\.[0-9]+ holds 0" \
+		"109;test_sim_aiofs;0;1;FAIL DURABLE: (w[0-9]+\\.[0-9]+ holds 0|writer [0-9]+ acked)" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		> "$1"
 }

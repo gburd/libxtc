@@ -460,4 +460,12 @@
  */
 #define XTC_DST_BUG_AIO_FSYNC_FILE_SKIP 108
 
+/*
+ * 109 AIO_FSYNC_EIO_LOST: xtc_aio_fsync reports an fsync that failed
+ * with EIO as done, so a writer acknowledges a checkpoint (or a rename)
+ * the failed sync never made durable (test_sim_aiofs, write-back and
+ * namespace models armed: "FAIL DURABLE").
+ */
+#define XTC_DST_BUG_AIO_FSYNC_EIO_LOST 109
+
 #endif /* XTC_DST_INJECT_H */

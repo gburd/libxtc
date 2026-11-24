@@ -419,6 +419,10 @@ xtc_aio_fsync(int fd)
 	if (xtc_fs_fstat(fd, &st) == XTC_OK && st.kind == XTC_FS_KIND_REGULAR)
 		return 0;   /* planted: acked, never synced */
 #endif
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_FSYNC_EIO_LOST)
+	int prc = aio_do(XTC_AIO_FSYNC, fd, NULL, 0, 0);
+	return prc == XTC_E_SYS(EIO) ? 0 : prc;   /* planted: EIO as done */
+#endif
 	return aio_do(XTC_AIO_FSYNC, fd, NULL, 0, 0);
 }
 

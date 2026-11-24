@@ -376,6 +376,11 @@ arm and count them.
 .Fn xtc_sim_io_faults_enable
 defers file-AIO completions by a seeded latency and fails a fraction of
 them (a short transfer, or EIO on a sync).
+A sync that fails with
+.Er EIO
+makes nothing durable: the write-back model, the per-file extents and
+the namespace journal stay as they were, so a caller that ignores the
+error loses the data in the crash, as it can on Linux.
 .Fn xtc_sim_io_corrupt_enable
 tears writes (a prefix persists, full success is reported) and flips a
 byte of reads.

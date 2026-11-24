@@ -21,7 +21,8 @@
  *	third of the failed namespace ops take effect and then report EIO,
  *	so the writer must treat EIO as an unknown outcome.  Every run arms
  *	the write-back model too, so the crash truncates each checkpoint to
- *	what its fsync covered.
+ *	what its fsync covered; an fsync that failed with a seeded EIO
+ *	covered nothing.
  *
  *	Invariants (each a FAIL line naming the seed):
  *	  NOEFFECT  (EIO-before-effect seeds only; a check of the sim's own

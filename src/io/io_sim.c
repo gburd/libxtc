@@ -609,18 +609,21 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		break;
 	}
 	case XTC_AIO_FSYNC:
-		res = fsync(a->fd) == 0 ? 0 : -errno;
-		if (res == 0) {
-			__xtc_sim_io_wb_synced(a->fd);
-			__xtc_sim_io_file_synced(a->fd);
-			__xtc_sim_io_ns_synced(a->fd);
-		}
-		break;
 	case XTC_AIO_FDATASYNC:
+		/* The seeded EIO is drawn before the sync, and a failed sync
+		 * makes nothing durable: on Linux a failed fsync can drop the
+		 * dirty pages, so a caller that ignores the EIO must lose the
+		 * data in the crash models (the write-back extents, the per-file
+		 * extents and the namespace journal all stay as they were). */
+		if (__xtc_sim_io_should_fault()) {
+			res = -EIO;
+			break;
+		}
 #if defined(__APPLE__)
 		res = fsync(a->fd) == 0 ? 0 : -errno;
 #else
-		res = fdatasync(a->fd) == 0 ? 0 : -errno;
+		res = (a->op == XTC_AIO_FSYNC ? fsync(a->fd) :
+		    fdatasync(a->fd)) == 0 ? 0 : -errno;
 #endif
 		if (res == 0) {
 			__xtc_sim_io_wb_synced(a->fd);
@@ -648,16 +651,13 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	 * Seeded fault (only when I/O faults are enabled).  A read/write
 	 * that transferred >1 byte may be reported SHORT (a partial
 	 * transfer the caller must handle by re-issuing the remainder).
-	 * fsync/fdatasync may be reported as an error.  Real bytes already
-	 * moved; the fault is in what we REPORT, which is exactly how a
-	 * short read or an EIO presents to a caller.
+	 * Real bytes already moved; the fault is in what we REPORT, which
+	 * is exactly how a short read presents to a caller.  (The
+	 * fsync/fdatasync EIO is drawn above, before the sync.)
 	 */
 	if (res > 0 && (a->op == XTC_AIO_PREAD || a->op == XTC_AIO_PWRITE) &&
 	    __xtc_sim_io_should_fault()) {
 		res = 1 + (int)__xtc_sim_rng_range(XTC_SIM_RNG_IO, (uint64_t)res);
-	} else if (res == 0 && (a->op == XTC_AIO_FSYNC ||
-	    a->op == XTC_AIO_FDATASYNC) && __xtc_sim_io_should_fault()) {
-		res = -EIO; /* fsync/fdatasync EIO */
 	}
 
 	if (__xtc_sim_io_faults_active() && a->tag != NULL && io->sim != NULL) {

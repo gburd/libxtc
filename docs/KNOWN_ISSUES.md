@@ -81,11 +81,13 @@ EIO, by default before it takes effect and with
 `xtc_sim_io_ns_eio_applied_enable` after it.  `xtc_sim_io_ns_enable` /
 `xtc_sim_io_ns_crash` model a power cut: a create, rename or unlink that
 no directory fsync covered is undone, and with `xtc_sim_io_wb_enable`
-armed each file keeps only what its last fsync covered.
+armed each file keeps only what its last fsync covered.  An fsync that
+fails with a seeded EIO covers nothing, so a store that ignores the
+error loses the data in the crash.
 `test_sim_aiofs` runs a checkpoint store under all of them; planted bugs
-106, 107 and 108 (a rename's EIO reported as done, a killed open that
-leaks its fd, a file fsync that does nothing) are each caught within
-the first six seeds.
+106, 107, 108 and 109 (a rename's EIO reported as done, a killed open
+that leaks its fd, a file fsync that does nothing, an fsync's EIO
+reported as done) are each caught within the first six seeds.
 
 ## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
 
