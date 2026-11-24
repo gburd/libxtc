@@ -32,6 +32,10 @@
  *	place, and the row count and the check must come out the same: the
  *	reopen reads every row's newest version from the tree, so a version
  *	GC left behind that should be gone shows up as a live row there.
+ *	Before the restart, a snapshot S is pinned after the GC and every
+ *	rowid deleted at S is inserted again; the count at S must not move
+ *	(as_of_check): a version the GC left under a removed tombstone is
+ *	read there as a live row.
  *	The GC runs in seed-chosen batches of 2-17 keys, so a batch often
  *	ends right after a deleted row's tombstone with its older versions
  *	in the next one (a GC that forgot the row there resurrected it, its
@@ -179,6 +183,53 @@ reopen(sx_db **h)
 	return 0;
 }
 
+/*
+ * The pinned-snapshot check of a round, after its GC.  Pin a snapshot S
+ * (xstore_as_of) and count the rows at S, then INSERT every rowid of
+ * g_rid that is absent (deleted) at S, and count again at S: it must
+ * not change.  A re-inserted row has a version newer than S, so the
+ * read at S goes below it, to the versions the GC left; a deleted row's
+ * older version that the GC kept while removing its tombstone (plant 23)
+ * is then read as live at S.  Without a pin no reader goes there.  The
+ * re-inserted rows stay for the next round.  0, or -1 with g_why set.
+ */
+static int
+as_of_check(sx_db *h, int round)
+{
+	char sql[200];
+	int64_t s, before, after;
+	int i, n = 0;
+
+	s = xstore_clock_now();
+	(void)xstore_as_of((struct xsql *)h, s);
+	before = q1(h, "SELECT count(*) FROM t");
+	(void)xstore_as_of((struct xsql *)h, 0);
+	for (i = 0; i < NROW; i++) {
+		snprintf(sql, sizeof sql, "SELECT count(*) FROM t WHERE k = %lld",
+		    (long long)g_rid[i]);
+		if (q1(h, sql) != 0)
+			continue;
+		snprintf(sql, sizeof sql, "INSERT INTO t VALUES(%lld, 'v000', "
+		    "%lld)", (long long)g_rid[i], 1LL << 40);
+		if (sx_exec(h, sql, NULL) != SX_OK) {
+			snprintf(g_why, sizeof g_why, "round %d: re-insert failed",
+			    round);
+			return -1;
+		}
+		n++;
+	}
+	(void)xstore_as_of((struct xsql *)h, s);
+	after = q1(h, "SELECT count(*) FROM t");
+	(void)xstore_as_of((struct xsql *)h, 0);
+	if (after != before) {
+		snprintf(g_why, sizeof g_why, "round %d: AS OF a snapshot after "
+		    "GC: %lld rows, %lld once %d deleted rows were inserted again",
+		    round, (long long)before, (long long)after, n);
+		return -1;
+	}
+	return 0;
+}
+
 static void
 worker(void *arg)
 {
@@ -242,7 +293,7 @@ worker(void *arg)
 			snprintf(g_why, sizeof g_why, "xstore_gc_run failed");
 			goto out;
 		}
-		if (check(h, r) != 0)
+		if (check(h, r) != 0 || as_of_check(h, r) != 0)
 			goto out;
 		/* The same counts after a restart (the live rows, from the
 		 * tree's newest versions). */
