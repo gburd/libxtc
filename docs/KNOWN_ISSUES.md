@@ -47,7 +47,9 @@ supervisor's own mailbox receive, so it keeps serving the mailbox.  The
 restart intensity counts the death when it happens; `one_for_all` and
 `rest_for_one` take the group down at once and bring it back together
 after the dead child's delay; a stop, a give-up or a drain cancels a
-waiting restart, which is then not counted.  See *Restart backoff* in
+waiting restart, which is then not counted (a restart that waits for its
+group's waiting member counts when it runs too, even for a child with no
+delay of its own).  See *Restart backoff* in
 `xtc_supervisor(3)`.  `test_sim_sup_backoff` runs it under DST (planted
 bugs 94, no delay, and 95, no reset, caught on the first seed), and
 `test/m10/test_sup` `/restart_backoff` on the real clock.

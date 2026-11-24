@@ -24,7 +24,11 @@
  *	          dies: all three are down during its delay and come back
  *	          together once it has passed;
  *	  stop    xtc_sup_stop during a restart's delay: the child is never
- *	          restarted and the restart is not counted.
+ *	          restarted and the restart is not counted;
+ *	  gstop   rest_for_one: the last child waits its 50 ms delay when
+ *	          the first, with no delay of its own, dies; its group
+ *	          waits for the last child's time, and an xtc_sup_stop
+ *	          meanwhile restarts nothing and counts nothing.
  *	Every scenario replays from its seed (a fingerprint of the virtual
  *	spawn times).
  *
@@ -58,7 +62,7 @@ static int g_add_late; /* the add_child reply took longer than 5 ms */
 static int g_add_rc;
 static xtc_supervisor_t *g_sup;
 
-enum scen { SC_DELAY, SC_RESET, SC_GROUP, SC_STOP };
+enum scen { SC_DELAY, SC_RESET, SC_GROUP, SC_STOP, SC_GSTOP };
 static enum scen g_scen;
 
 static int64_t
@@ -110,6 +114,22 @@ kid(void *arg)
 		}
 		idle(NULL);
 		break;
+	case SC_GSTOP:
+		/* Slot 2 dies after a seeded 1-3 ms, slot 0 at 10 ms, while
+		 * slot 2 waits. */
+		if (slot == 2 && k == 0) {
+			(void)xtc_proc_sleep(
+			    (int64_t)(1 +
+			        __xtc_sim_rng_range(XTC_SIM_RNG_APP, 3)) *
+			    MS);
+			(void)xtc_exit_self(1);
+		}
+		if (slot == 0 && k == 0) {
+			(void)xtc_proc_sleep(10 * MS);
+			(void)xtc_exit_self(1);
+		}
+		idle(NULL);
+		break;
 	}
 }
 
@@ -152,7 +172,8 @@ ender(void *arg)
 			(void)xtc_proc_sleep(MS);
 		break;
 	case SC_STOP:
-		/* Into slot 1's 50 ms delay, then stop. */
+	case SC_GSTOP:
+		/* Into the 50 ms delay, then stop. */
 		while (g_n_order < N_KIDS)
 			(void)xtc_proc_sleep(MS);
 		(void)xtc_proc_sleep(25 * MS);
@@ -194,14 +215,19 @@ run(uint64_t seed, enum scen sc, struct result *r)
 		kids[i].arg = (void *)(intptr_t)i;
 		kids[i].policy = XTC_RESTART_PERMANENT;
 		kids[i].loop = i % N_LOOPS;
-		kids[i].restart_delay_ns = sc == SC_STOP ? 50 * MS :
-		    sc == SC_GROUP                       ? 30 * MS :
-		                                           10 * MS;
+		kids[i].restart_delay_ns = 10 * MS;
+		if (sc == SC_GROUP)
+			kids[i].restart_delay_ns = 30 * MS;
+		if (sc == SC_STOP || sc == SC_GSTOP)
+			kids[i].restart_delay_ns = 50 * MS;
 		kids[i].restart_delay_max_ns = 40 * MS;
 		kids[i].restart_reset_ns = 100 * MS;
 	}
-	opts.strategy =
-	    sc == SC_GROUP ? XTC_SUP_ONE_FOR_ALL : XTC_SUP_ONE_FOR_ONE;
+	if (sc == SC_GSTOP)
+		kids[0].restart_delay_ns = 0;
+	opts.strategy = sc == SC_GROUP ? XTC_SUP_ONE_FOR_ALL :
+	    sc == SC_GSTOP             ? XTC_SUP_REST_FOR_ONE :
+	                                 XTC_SUP_ONE_FOR_ONE;
 	opts.max_restarts = 5;
 	opts.period_ns = 10LL * 1000 * MS;
 	opts.exec = e;
@@ -350,6 +376,27 @@ check_stop(uint64_t seed)
 	return 0;
 }
 
+/* A restart that waits for its group counts when it runs, even for a
+ * child with no delay of its own, so a stop that cancels it leaves the
+ * count at 0. */
+static int
+check_gstop(uint64_t seed)
+{
+	struct result r;
+
+	if (run(seed, SC_GSTOP, &r) != 0 || r.rc != XTC_OK)
+		return printf("FAIL: gstop: run rc %d\n", r.rc), 1;
+	if (g_n[0] != 1 || g_n[2] != 1 || r.restarts != 0) {
+		printf("FAIL: gstop seed %llx: a stop cancelled a group "
+		       "restart that was counted (starts %d %d %d, restarts "
+		       "%d)\n",
+		    (unsigned long long)seed, g_n[0], g_n[1], g_n[2],
+		    r.restarts);
+		return 1;
+	}
+	return 0;
+}
+
 /* Run the scenario twice: same fingerprint. */
 static int
 replays(uint64_t seed, enum scen sc)
@@ -370,14 +417,15 @@ main(int argc, char **argv)
 	for (i = 1; i <= n; i++) {
 		uint64_t seed = (base + (uint64_t)i) * 0x9E3779B97F4A7C15ULL;
 		if (check_delay(seed) || check_reset(seed) ||
-		    check_group(seed) || check_stop(seed)) {
+		    check_group(seed) || check_stop(seed) ||
+		    check_gstop(seed)) {
 			printf("  seed %llx (base offset %llu)\n",
 			    (unsigned long long)seed,
 			    (unsigned long long)(base + (uint64_t)i));
 			fails++;
 			continue;
 		}
-		for (sc = SC_DELAY; sc <= SC_STOP; sc++)
+		for (sc = SC_DELAY; sc <= SC_GSTOP; sc++)
 			if (!replays(seed, sc)) {
 				printf("FAIL: scenario %d did not replay (seed "
 				       "%llx)\n",
@@ -393,8 +441,9 @@ main(int argc, char **argv)
 	printf("OK: supervisor restart backoff under DST -- %d seeds: each "
 	       "restart waits its doubling delay, the backoff resets after a "
 	       "healthy run, a one_for_all group comes back together after "
-	       "the delay, a stop during a delay restarts nothing, the "
-	       "mailbox is served meanwhile; all replay\n",
+	       "the delay, a stop during a delay restarts nothing and "
+	       "counts nothing (a group's too), the mailbox is served "
+	       "meanwhile; all replay\n",
 	    n);
 	return 0;
 }

@@ -389,7 +389,12 @@ deaths through within
 pick a period longer than the delays it should cover.  The restart
 counts
 .Pq Fn xtc_sup_n_restarts , Fn xtc_sup_child_restarts
-count a restart when it runs.
+count a restart that waits when it runs, and one that does not wait at
+the decision.  A restart waits when the dead child has a delay, and
+also when its group
+.Pq one_for_all, rest_for_one
+already has a member waiting, even if the dead child has no delay of
+its own.
 .It
 .Dv XTC_SUP_ONE_FOR_ALL
 and

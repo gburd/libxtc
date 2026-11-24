@@ -1084,10 +1084,18 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 		return 1;
 	}
 	/* The intensity window has the death; an immediate restart counts
-	 * now (the hooks of a group restart's siblings see it), a delayed
-	 * one when it runs (__respawn), so one a stop cancels never counts. */
+	 * now (the hooks of a group restart's siblings see it), one that
+	 * waits when it runs (__respawn), so one a stop cancels never
+	 * counts.  A group restart waits for a member already waiting even
+	 * when the dead child has no delay of its own, so its time is known
+	 * before the decision: the kill and the drain change no waiting
+	 * child. */
 	delay = __restart_delay(sup, &sup->children[idx], now);
 	due = delay > 0 ? now + delay : 0;
+	if (sup->opts.strategy == XTC_SUP_ONE_FOR_ALL)
+		due = __group_due(sup, 0, sup->n_children, due);
+	else if (sup->opts.strategy == XTC_SUP_REST_FOR_ONE)
+		due = __group_due(sup, idx, sup->n_children, due);
 	if (due == 0) {
 		__count_restart(sup, &sup->children[idx], d->reason);
 	} else {

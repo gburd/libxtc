@@ -105,7 +105,10 @@ typedef struct xtc_child_spec {
 	 * The restart intensity counts the death when it happens, not when
 	 * the restart runs; one_for_all and rest_for_one take their group
 	 * down at once and bring it back together after the dead child's
-	 * delay.  See xtc_supervisor(3), RESTART BACKOFF.  Negative values
+	 * delay.  A restart that waits (for its own delay or its group's)
+	 * is counted in xtc_sup_n_restarts when it runs, so one a stop
+	 * cancels is never counted.  See xtc_supervisor(3), RESTART
+	 * BACKOFF.  Negative values
 	 * are XTC_E_INVAL.
 	 */
 	int64_t restart_delay_ns;
