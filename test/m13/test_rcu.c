@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "munit.h"
@@ -941,6 +942,204 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_rcu_retire_async (2.4).  Reader threads hold read sides on and off
+ * and retire nodes asynchronously; the free function records the thread
+ * it ran on and whether that thread was inside a read side.  Every
+ * callback must run on one libxtc thread that is none of the readers,
+ * none may run while the node's reader holds it, a callback that calls
+ * retire_async and synchronize itself must work, and xtc_rcu_fini must
+ * free whatever is still pending before it returns.
+ */
+#define RA_READERS 4
+#define RA_EACH 2000
+static int g_ra_freed, g_ra_bad_thread, g_ra_held_bad, g_ra_nested;
+static pthread_t g_ra_readers[RA_READERS];
+static pthread_t g_ra_cb_thread;
+static int g_ra_cb_set, g_ra_cb_varies;
+static XTC_THREAD_LOCAL int g_ra_in_read;
+
+struct ra_node {
+	uint64_t sentinel;
+	int nested; /* the callback retires one more node */
+};
+
+static void
+ra_free(void *p)
+{
+	struct ra_node *n = p;
+	pthread_t self = pthread_self();
+	int i;
+
+	for (i = 0; i < RA_READERS; i++)
+		if (pthread_equal(self, g_ra_readers[i]))
+			xtc_atomic_fetch_add_i32(&g_ra_bad_thread, 1,
+			    xtc_mo_relaxed);
+	if (g_ra_in_read)
+		xtc_atomic_fetch_add_i32(&g_ra_bad_thread, 1, xtc_mo_relaxed);
+	if (!xtc_atomic_load_i32(&g_ra_cb_set, xtc_mo_acquire)) {
+		g_ra_cb_thread = self;
+		xtc_atomic_store_i32(&g_ra_cb_set, 1, xtc_mo_release);
+	} else if (!pthread_equal(self, g_ra_cb_thread)) {
+		xtc_atomic_fetch_add_i32(&g_ra_cb_varies, 1, xtc_mo_relaxed);
+	}
+	if (n->nested) {
+		struct ra_node *m = malloc(sizeof *m);
+		munit_assert_not_null(m);
+		m->sentinel = ST_LIVE;
+		m->nested = 0;
+		xtc_rcu_synchronize(); /* allowed from a callback */
+		munit_assert_int(xtc_rcu_retire_async(m, ra_free), ==, XTC_OK);
+		xtc_atomic_fetch_add_i32(&g_ra_nested, 1, xtc_mo_relaxed);
+	}
+	xtc_atomic_store_u64(&n->sentinel, ST_DEAD, xtc_mo_release);
+	xtc_atomic_fetch_add_i32(&g_ra_freed, 1, xtc_mo_relaxed);
+	free(n);
+}
+
+static void *
+ra_reader(void *arg)
+{
+	struct ra_node *n;
+	int i, k;
+	(void)arg;
+	for (i = 0; i < RA_EACH; i++) {
+		n = malloc(sizeof *n);
+		munit_assert_not_null(n);
+		n->sentinel = ST_LIVE;
+		n->nested = (i % 500) == 0;
+		xtc_rcu_read_lock();
+		g_ra_in_read = 1;
+		/* Retire it while still holding it: it must outlive this
+		 * read side. */
+		munit_assert_int(xtc_rcu_retire_async(n, ra_free), ==, XTC_OK);
+		for (k = 0; k < 32; k++)
+			if (xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire) !=
+			    ST_LIVE)
+				xtc_atomic_fetch_add_i32(&g_ra_held_bad, 1,
+				    xtc_mo_relaxed);
+		g_ra_in_read = 0;
+		xtc_rcu_read_unlock();
+		/* A reader thread's own synchronize must not run the
+		 * asynchronous retirements' free functions either. */
+		if ((i & 63) == 0)
+			xtc_rcu_synchronize();
+	}
+	return NULL;
+}
+
+static MunitResult
+test_retire_async(const MunitParameter p[], void *d)
+{
+	int i, total = RA_READERS * RA_EACH + RA_READERS * (RA_EACH / 500);
+	int64_t deadline;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_retire_async(NULL, ra_free), ==, XTC_E_INVAL);
+	xtc_atomic_store_i32(&g_ra_freed, 0, xtc_mo_seq_cst);
+	for (i = 0; i < RA_READERS; i++)
+		munit_assert_int(pthread_create(&g_ra_readers[i], NULL,
+		                     ra_reader, NULL),
+		    ==, 0);
+	for (i = 0; i < RA_READERS; i++)
+		pthread_join(g_ra_readers[i], NULL);
+	/* No synchronize from here: the reclaimer frees them on its own. */
+	deadline = xtc_clock_mono() + 5LL * 1000 * 1000 * 1000;
+	while (xtc_atomic_load_i32(&g_ra_freed, xtc_mo_seq_cst) < total &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed, xtc_mo_seq_cst), ==,
+	    total);
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_bad_thread, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_cb_varies, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_held_bad, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_nested, xtc_mo_seq_cst), ==,
+	    RA_READERS * (RA_EACH / 500));
+	munit_assert_true(xtc_atomic_load_i32(&g_ra_cb_set, xtc_mo_acquire));
+	munit_assert_false(pthread_equal(g_ra_cb_thread, pthread_self()));
+
+	/* fini with records pending (a reader holds them back until fini's
+	 * own contract says no reader is left): all freed when it returns. */
+	xtc_atomic_store_i32(&g_ra_freed, 0, xtc_mo_seq_cst);
+	for (i = 0; i < 100; i++) {
+		struct ra_node *n = malloc(sizeof *n);
+		munit_assert_not_null(n);
+		n->sentinel = ST_LIVE;
+		n->nested = 0;
+		munit_assert_int(xtc_rcu_retire_async(n, ra_free), ==, XTC_OK);
+	}
+	xtc_rcu_fini();
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed, xtc_mo_seq_cst), ==,
+	    100);
+	return MUNIT_OK;
+}
+
+/* After fork() the child's retire_async starts its own reclaimer, which
+ * also frees what was pending in the parent's copy. */
+static MunitResult
+test_retire_async_fork(const MunitParameter p[], void *d)
+{
+	struct timespec hold = { 0, 20 * 1000 * 1000 };
+	struct ra_node *n;
+	int status = -1;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	/* TSan refuses to start a thread in the child of a multi-threaded
+	 * fork (die_after_fork), which is what this tests. */
+#if defined(__SANITIZE_THREAD__)
+	return MUNIT_SKIP;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;
+#endif
+#endif
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_freed, 0, xtc_mo_seq_cst);
+	/* Start the parent's reclaimer, and leave one record pending behind
+	 * a reader so the child inherits it. */
+	xtc_rcu_read_lock();
+	n = malloc(sizeof *n);
+	munit_assert_not_null(n);
+	n->sentinel = ST_LIVE;
+	n->nested = 0;
+	munit_assert_int(xtc_rcu_retire_async(n, ra_free), ==, XTC_OK);
+	nanosleep(&hold, NULL); /* the reclaimer takes it and waits */
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		int64_t deadline = xtc_clock_mono() + 2LL * 1000 * 1000 * 1000;
+		n = malloc(sizeof *n);
+		xtc_rcu_read_unlock();
+		if (n == NULL)
+			_exit(2);
+		n->sentinel = ST_LIVE;
+		n->nested = 0;
+		if (xtc_rcu_retire_async(n, ra_free) != XTC_OK)
+			_exit(3);
+		while (xtc_atomic_load_i32(&g_ra_freed, xtc_mo_seq_cst) < 1 &&
+		    xtc_clock_mono() < deadline)
+			sched_yield();
+		_exit(xtc_atomic_load_i32(&g_ra_freed, xtc_mo_seq_cst) >= 1 ?
+		        0 :
+		        4);
+	}
+	xtc_rcu_read_unlock();
+	munit_assert_int(waitpid(pid, &status, 0), ==, pid);
+	munit_assert_true(WIFEXITED(status));
+	munit_assert_int(WEXITSTATUS(status), ==, 0);
+	xtc_rcu_fini();
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed, xtc_mo_seq_cst), ==,
+	    1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/basic",          test_basic,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/blocks_reclaim", test_blocks_reclaim,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -961,6 +1160,10 @@ static MunitTest tests[] = {
 	{ "/publish_order", test_publish_order, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/synchronize_parks", test_synchronize_parks, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/retire_async", test_retire_async, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

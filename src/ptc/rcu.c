@@ -164,6 +164,46 @@ static uint64_t __rcu_park_gen; /* bumped by each wake, under the lock */
 static uint64_t __rcu_leaked;
 
 /*
+ * xtc_rcu_retire_async.  Its records sit on their own list, each
+ * stamped with the epoch it was retired in, and only the reclaimer
+ * thread frees them: a reader's thread never runs one of their free
+ * functions, even if it calls xtc_rcu_synchronize itself.  The thread
+ * starts on the first retire_async, and sleeps until there is work.
+ * Each pass detaches the list, synchronizes until the epoch is two past
+ * the newest record's (a record stamped e is safe at e + 2, as in a
+ * bucket), and frees the batch with no lock held, so a free function
+ * may call into xtc_rcu (retire, retire_async, synchronize; not
+ * xtc_rcu_fini).  The list is not bounded: like a bucket, it holds what
+ * was retired faster than grace periods end, and a pass ends when the
+ * readers it waits for leave.
+ *
+ * fork: only the forking thread survives in the child, so a child that
+ * inherited a running reclaimer has none, and the reclaimer may have
+ * been holding __rcu.lock (it rescans every millisecond while it waits
+ * for a reader) or the park lock.  So the fork handlers, registered on
+ * first use, take the async lock, __rcu.lock and the park lock in
+ * prepare and release them after; the child also forgets the thread,
+ * puts the batch it was working on back on the list, and zeroes
+ * __rcu_waiters (no thread of the child is parked).  The child's next
+ * retire_async starts a new reclaimer, which frees all of it.
+ * xtc_rcu_fini stops the thread and frees every pending record before
+ * it returns.
+ */
+struct rcu_async {
+	pthread_mutex_t lock;  /* guards everything below */
+	pthread_cond_t cv;     /* work, or stop */
+	struct retired *head;  /* pending, newest first */
+	struct retired *batch; /* the reclaimer's current pass */
+	__os_thread_t thr;
+	int running; /* thr exists in this process */
+	int stop;
+	int atfork; /* the fork handlers are registered */
+};
+static struct rcu_async __rcu_async = { PTHREAD_MUTEX_INITIALIZER,
+	PTHREAD_COND_INITIALIZER, NULL, NULL, { NULL }, 0, 0, 0 };
+static void __rcu_async_stop(void);
+
+/*
  * Fiber reader slots.  All fibers of a loop share one OS thread, hence
  * one __rcu_self slot -- fiber A's read_lock (which publishes the
  * global epoch into active_epoch) would collide with fiber B's,
@@ -502,6 +542,7 @@ xtc_rcu_fini(void)
 {
 	struct rcu_tls *t, *next_t;
 	int b;
+	__rcu_async_stop();
 	(void)__xtc_mtx_lock(&__rcu.lock);
 	for (b = 0; b < XTC_RCU_NBUCKETS; b++) {
 		struct retired *r, *next_r;
@@ -607,6 +648,22 @@ xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
 	r->next = __rcu.buckets[b];
 	__rcu.buckets[b] = r;
 	(void)__xtc_mtx_unlock(&__rcu.lock);
+}
+
+/* Run the free functions of a detached list of records and release
+ * the records.  No lock held: a free function may call into xtc_rcu. */
+static void
+__rcu_free_list(struct retired *r)
+{
+	struct retired *next;
+
+	for (; r != NULL; r = next) {
+		next = r->next;
+		r->fn(r->p);
+		__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_retired_slab,
+		                   xtc_mo_seq_cst),
+		    r, r->heap);
+	}
 }
 
 /* 1 while a reader is in an epoch <= old (or slotless). */
@@ -751,7 +808,7 @@ void
 xtc_rcu_synchronize(void)
 {
 	uint64_t old, new_e;
-	struct retired *to_free, *r, *next, **pp;
+	struct retired *to_free, *r, **pp;
 	int reclaim_bucket;
 
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_EPOCH_STORE)) {
@@ -791,13 +848,176 @@ xtc_rcu_synchronize(void)
 	}
 	(void)__xtc_mtx_unlock(&__rcu.lock);
 
-	for (r = to_free; r != NULL; r = next) {
-		next = r->next;
-		r->fn(r->p);
+	__rcu_free_list(to_free);
+}
+
+/*
+ * The reclaimer thread (see struct rcu_async).  Sleeps until there is a
+ * pending record or a stop; then takes the whole list, synchronizes
+ * until every record in it is two epochs old, and frees it.  Records
+ * that arrive during a pass wait for the next.
+ */
+static void *
+__rcu_reclaimer(void *arg)
+{
+	struct retired *batch, *r;
+	uint64_t newest;
+
+	(void)arg;
+	(void)__os_thread_setname("xtc-rcu-reclaim");
+	for (;;) {
+		(void)__xtc_mtx_lock(&__rcu_async.lock);
+		/* The reclaimer's own thread, never a fiber. */
+		while (__rcu_async.head == NULL && !__rcu_async.stop)
+			(void)pthread_cond_wait(&__rcu_async.cv, /* XTC_BLOCKING_OK */
+			    &__rcu_async.lock);
+		batch = __rcu_async.head;
+		__rcu_async.head = NULL;
+		__rcu_async.batch = batch;
+		(void)__xtc_mtx_unlock(&__rcu_async.lock);
+		if (batch == NULL)
+			return NULL; /* stop, nothing left */
+		newest = 0;
+		for (r = batch; r != NULL; r = r->next)
+			if (r->epoch > newest)
+				newest = r->epoch;
+		while (xtc_rcu_current_epoch() < newest + 2)
+			xtc_rcu_synchronize();
+		(void)__xtc_mtx_lock(&__rcu_async.lock);
+		__rcu_async.batch = NULL;
+		(void)__xtc_mtx_unlock(&__rcu_async.lock);
+		__rcu_free_list(batch);
+	}
+}
+
+/* fork prepare and parent (see struct rcu_async).  Raw pthread calls:
+ * these run inside fork(), not on a fiber. */
+static void
+__rcu_atfork_prepare(void)
+{
+	(void)pthread_mutex_lock(&__rcu_async.lock);
+	(void)pthread_mutex_lock(&__rcu.lock);
+	(void)pthread_mutex_lock(&__rcu_park_lock);
+}
+
+static void
+__rcu_atfork_parent(void)
+{
+	(void)pthread_mutex_unlock(&__rcu_park_lock);
+	(void)pthread_mutex_unlock(&__rcu.lock);
+	(void)pthread_mutex_unlock(&__rcu_async.lock);
+}
+
+/* fork child: as the parent, and the reclaimer is gone. */
+static void
+__rcu_atfork_child(void)
+{
+	struct retired *r = __rcu_async.batch;
+
+	__rcu_async.batch = NULL;
+	while (r != NULL) {
+		struct retired *next = r->next;
+		r->next = __rcu_async.head;
+		__rcu_async.head = r;
+		r = next;
+	}
+	__rcu_async.running = 0;
+	__rcu_async.stop = 0;
+	xtc_atomic_store_i32(&__rcu_waiters, 0, xtc_mo_seq_cst);
+	(void)pthread_cond_init(&__rcu_park_cv, NULL);
+	(void)pthread_cond_init(&__rcu_async.cv, NULL);
+	__rcu_atfork_parent();
+}
+
+/* Start the reclaimer if this process has none.  Caller holds the lock. */
+static int
+__rcu_async_start(void)
+{
+	int rc;
+
+	if (__rcu_async.running)
+		return XTC_OK;
+	if (!__rcu_async.atfork) {
+		if (pthread_atfork(__rcu_atfork_prepare, __rcu_atfork_parent,
+		        __rcu_atfork_child) != 0)
+			return XTC_E_NOMEM;
+		__rcu_async.atfork = 1;
+	}
+	__rcu_async.stop = 0;
+	if ((rc = __os_thread_create(&__rcu_async.thr, __rcu_reclaimer,
+	         NULL)) != XTC_OK)
+		return rc;
+	__rcu_async.running = 1;
+	return XTC_OK;
+}
+
+/*
+ * Stop the reclaimer and free what it had not yet freed: called by
+ * xtc_rcu_fini, under its contract (no readers).  The thread finishes
+ * its pass (its synchronize sees no readers), then exits; what is left
+ * on the list is freed here.
+ */
+static void
+__rcu_async_stop(void)
+{
+	struct retired *rest;
+	int join;
+
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	join = __rcu_async.running;
+	__rcu_async.stop = 1;
+	(void)pthread_cond_broadcast(&__rcu_async.cv);
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+	if (join)
+		(void)__os_thread_join(&__rcu_async.thr, NULL);
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	__rcu_async.running = 0;
+	__rcu_async.stop = 0;
+	rest = __rcu_async.head;
+	__rcu_async.head = NULL;
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+	__rcu_free_list(rest);
+}
+
+int
+xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
+{
+	struct retired *r;
+	int heap, rc;
+
+	if (p == NULL || fn == NULL)
+		return XTC_E_INVAL;
+	/* No threads under the simulator: a plain retire, freed by the
+	 * run's next synchronizes, keeps the run deterministic. */
+	if (__xtc_sim_active()) {
+		xtc_rcu_retire(p, fn);
+		return XTC_OK;
+	}
+	__rcu_slabs_ensure();
+	r = __rcu_rec_alloc(xtc_atomic_load_ptr(&__rcu_retired_slab,
+	                        xtc_mo_seq_cst),
+	    sizeof *r, "rcu.retire_oom", &heap);
+	if (r == NULL)
+		return XTC_E_NOMEM;
+	r->heap = heap;
+	r->p = p;
+	r->fn = fn;
+	/* F_U, as in xtc_rcu_retire: the unlink before the epoch read. */
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	r->epoch = xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_seq_cst);
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	if ((rc = __rcu_async_start()) != XTC_OK) {
+		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_retired_slab,
 		                   xtc_mo_seq_cst),
 		    r, r->heap);
+		return rc;
 	}
+	r->next = __rcu_async.head;
+	__rcu_async.head = r;
+	(void)pthread_cond_signal(&__rcu_async.cv);
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+	return XTC_OK;
 }
 
 uint64_t

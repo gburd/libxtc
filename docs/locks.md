@@ -360,6 +360,7 @@ one global epoch and a reader slot per thread (per fiber on a fiber).
     void     xtc_rcu_read_lock    (void);
     void     xtc_rcu_read_unlock  (void);
     void     xtc_rcu_retire       (void *p, xtc_rcu_free_fn fn);
+    int      xtc_rcu_retire_async (void *p, xtc_rcu_free_fn fn); /* 2.4 */
     void     xtc_rcu_synchronize  (void);
     uint64_t xtc_rcu_current_epoch(void);
 
@@ -368,7 +369,8 @@ pointer (for example `xtc_atomic_store_ptr`), then hands the old one to
 `xtc_rcu_retire`, which queues it.  `xtc_rcu_synchronize` advances the
 epoch, waits out readers of the previous one, and frees (with `fn`)
 what was retired two epochs earlier, so a writer must call it for
-retired versions to be freed.
+retired versions to be freed.  `xtc_rcu_retire_async` needs no such
+call: a libxtc thread frees the version once its grace period ends.
 
 Use `xtc_rcu` for graph data structures whose updates produce
 new versions and whose old versions can be freed once no reader

@@ -6,6 +6,20 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): `xtc_rcu_retire_async`, reclaim without a later synchronize
+
+`xtc_rcu_retire` frees an object only in a later `xtc_rcu_synchronize`,
+so an object whose last reader leaves after the writer's last
+synchronize stays allocated until someone calls it again (davros report
+21.8: a multi-gigabyte model mapping).  `xtc_rcu_retire_async(p, fn)`
+(new in the XTC_2.4 node) hands `p` to one libxtc thread that waits out
+the grace period and runs `fn` there, about 12 us after the last reader
+leaves; `fn` never runs on a reader's thread.  `xtc_rcu_fini` frees what
+is pending before it returns, a fork child starts its own thread, and a
+simulation run treats it as `xtc_rcu_retire`.  See `xtc_rcu(3)`.
+`test/m13/test_rcu` `/retire_async` (4 reader threads, 8,016 retirements,
+some of whose callbacks retire again) and `/retire_async_fork` test it.
+
 ## CHANGED (2.4): `xtc_rcu_synchronize` sleeps behind a slow reader
 
 On a thread, `xtc_rcu_synchronize` used to spin (`sched_yield`) for as

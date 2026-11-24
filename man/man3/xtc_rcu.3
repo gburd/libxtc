@@ -9,6 +9,7 @@
 .Nm xtc_rcu_read_lock ,
 .Nm xtc_rcu_read_unlock ,
 .Nm xtc_rcu_retire ,
+.Nm xtc_rcu_retire_async ,
 .Nm xtc_rcu_synchronize ,
 .Nm xtc_rcu_current_epoch
 .Nd epoch-based read-copy-update
@@ -25,6 +26,8 @@
 .Fn xtc_rcu_read_unlock "void"
 .Ft void
 .Fn xtc_rcu_retire "void *p" "xtc_rcu_free_fn fn"
+.Ft int
+.Fn xtc_rcu_retire_async "void *p" "xtc_rcu_free_fn fn"
 .Ft void
 .Fn xtc_rcu_synchronize "void"
 .Ft uint64_t
@@ -75,6 +78,63 @@ costs at most that much, never a hang.  Behind a reader that holds its
 read side 5 ms, a call costs its thread about 0.08 ms of CPU and returns
 about 12 microseconds after the reader leaves.  On a fiber it yields to
 the loop instead, as before, so the loop keeps running other fibers.
+.Pp
+.Fn xtc_rcu_retire_async ,
+added in 2.4, frees
+.Fa p
+without a later call from anyone: a libxtc thread, started on the
+first call and named
+.Dq xtc-rcu-reclaim ,
+waits out the grace period and runs
+.Fa fn
+there.
+.Fa fn
+never runs on a reader's thread, or on any other thread, even one that
+calls
+.Fn xtc_rcu_synchronize
+itself.  A retirement is freed about 12 microseconds after the last
+reader that could hold it leaves (median, x86-64), however long that
+reader held it.
+.Fa fn
+runs with no lock held and may call
+.Fn xtc_rcu_retire ,
+.Fn xtc_rcu_retire_async
+and
+.Fn xtc_rcu_synchronize ,
+but not
+.Fn xtc_rcu_fini .
+Pending retirements are not bounded; like those of
+.Fn xtc_rcu_retire ,
+they are held exactly as long as a reader holds off their grace period.
+.Fn xtc_rcu_fini
+stops the thread and runs every pending
+.Fa fn
+before it returns.  After
+.Xr fork 2 ,
+the child has no reclaimer thread; its next
+.Fn xtc_rcu_retire_async
+starts one, which also frees what the child inherited.
+It returns
+.Er XTC_OK ,
+.Er XTC_E_INVAL
+for a NULL
+.Fa p
+or
+.Fa fn ,
+or
+.Er XTC_E_NOMEM
+(or the thread's start failure) when the retirement cannot be recorded;
+then
+.Fa p
+is still the caller's.
+During a simulation run
+.Pq Xr xtc_sim 3
+it is
+.Fn xtc_rcu_retire :
+the simulator runs no threads, so
+.Fa fn
+runs in a later
+.Fn xtc_rcu_synchronize .
 .Pp
 The implementation tracks per-reader epoch counters in a registered
 linked list: one per OS thread, and one per fiber when the reader runs

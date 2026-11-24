@@ -44,6 +44,7 @@ typedef void (*xtc_rcu_free_fn)(void *p);
  * PUBLIC: void xtc_rcu_read_unlock __P((void));
  *
  * PUBLIC: void xtc_rcu_retire __P((void *, xtc_rcu_free_fn));
+ * PUBLIC: int  xtc_rcu_retire_async __P((void *, xtc_rcu_free_fn));
  * PUBLIC: void xtc_rcu_synchronize __P((void));
  *
  * PUBLIC: uint64_t xtc_rcu_current_epoch __P((void));
@@ -75,6 +76,23 @@ XTC_API void xtc_rcu_read_unlock(void);
  * inside a read-side has finished.  The actual free happens lazily
  * on the next epoch advance + a writer's synchronize call. */
 XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
+
+/*
+ * Schedule `p` to be freed (fn(p)) once every reader inside a read-side
+ * now has left, with no further call from the caller: a libxtc
+ * reclaimer thread, started on first use, waits out the grace period
+ * and runs fn there, never on a reader's thread.  fn runs with no lock
+ * held and may call xtc_rcu_retire, xtc_rcu_retire_async and
+ * xtc_rcu_synchronize, but not xtc_rcu_fini.  xtc_rcu_fini stops the
+ * thread and runs every pending fn before it returns.  After fork() the
+ * child's next xtc_rcu_retire_async starts its own thread, which frees
+ * what the child inherited.  XTC_OK; XTC_E_INVAL for a NULL p or fn;
+ * XTC_E_NOMEM (or the thread's start failure) when it cannot be
+ * recorded, and then p is still the caller's.  During a simulation run
+ * (xtc_sim_active) it is xtc_rcu_retire: no thread, and fn runs in a
+ * later xtc_rcu_synchronize, on whatever calls it.  2.4.
+ */
+XTC_API int xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn);
 
 /* Advance the global epoch and reclaim everything that's now safe.
  * Safe to call from any thread, and from several at once: each call

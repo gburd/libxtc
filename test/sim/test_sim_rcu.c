@@ -167,7 +167,12 @@ rcu_writer(void *arg)
 		 * a reader that already loaded it is still inside its
 		 * read-side. */
 		old = xtc_atomic_exchange_ptr(&g_ptr, nu, xtc_mo_acq_rel);
-		if (old != NULL)
+		/* Odd writers retire asynchronously: under the simulator that
+		 * is a plain retire (no reclaimer thread), so the same
+		 * invariants and the replay must hold. */
+		if (old != NULL && (id & 1) != 0)
+			(void)xtc_rcu_retire_async(old, node_free);
+		else if (old != NULL)
 			xtc_rcu_retire(old, node_free);
 		xtc_rcu_synchronize();
 		rcu_fold((long)(g * 7 + id));
