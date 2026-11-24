@@ -326,7 +326,7 @@ build_engine() {
 	_def=$2
 	_objs=""
 	for _s in bufmgr engine db quack metrics vexec vxfunc sql_parse \
-		sql_parse_drv sql_ast sql_parse_gen xstore rowlog keydir run ef xlog wal \
+		sql_parse_drv sql_ast sql_parse_gen xstore rowlog keydir manifest run ef xlog wal \
 		btree btnode mvcc sqlrec mem; do
 		# shellcheck disable=SC2086
 		if $CC $_def -g -O1 -std=c11 -D_GNU_SOURCE \
