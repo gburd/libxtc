@@ -60,6 +60,7 @@ struct child {
 	int64_t due;
 	int pending;
 	int restart_owed; /* its next spawn is a counted restart */
+	int owed_reason;  /* the exit reason of the death it is owed for */
 };
 
 /*
@@ -236,10 +237,15 @@ __record_restart(struct xtc_supervisor *sup, int64_t now)
 }
 
 /* Count a restart the supervisor goes on to perform (not one it refuses
- * because the budget is spent). */
+ * because the budget is spent), and fire the sup-restart probe with it,
+ * so a trace counts what xtc_sup_n_restarts counts.  c->pid is still the
+ * incarnation that died. */
 static void
-__count_restart(struct xtc_supervisor *sup, const struct child *c)
+__count_restart(struct xtc_supervisor *sup, const struct child *c, int reason)
 {
+	(void)reason; /* read by the probe alone; unused with probes off */
+	XTC_PROBE_SUP_RESTART((uintptr_t)sup, XTC_PROBE_PID_ID(c->pid),
+	    XTC_PROBE_PID_GEN(c->pid), reason);
 	(void)xtc_atomic_fetch_add_i32(&sup->n_restarts_total, 1,
 	    xtc_mo_relaxed);
 	if (!c->dynamic)
@@ -390,8 +396,6 @@ __spawn_child(struct xtc_supervisor *sup, struct child *c)
 	return __spawn_child_ex(sup, c, 0);
 }
 
-static void __count_restart(struct xtc_supervisor *sup, const struct child *c);
-
 /* Spawn a child the supervisor restarts, counting the restart for the
  * child that died (restart_owed), not for the siblings a group restart
  * brings back with it. */
@@ -400,7 +404,7 @@ __respawn(struct xtc_supervisor *sup, struct child *c)
 {
 	if (c->restart_owed) {
 		c->restart_owed = 0;
-		__count_restart(sup, c);
+		__count_restart(sup, c, c->owed_reason);
 	}
 	return __spawn_child(sup, c);
 }
@@ -1069,8 +1073,6 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 		return 0;
 	}
 
-	XTC_PROBE_SUP_RESTART((uintptr_t)sup, XTC_PROBE_PID_ID(d->pid),
-	    XTC_PROBE_PID_GEN(d->pid), d->reason);
 	(void)__os_clock_mono(&now);
 	__record_restart(sup, now);
 	if (__intensity_exceeded(sup, now)) {
@@ -1086,10 +1088,12 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 	 * one when it runs (__respawn), so one a stop cancels never counts. */
 	delay = __restart_delay(sup, &sup->children[idx], now);
 	due = delay > 0 ? now + delay : 0;
-	if (due == 0)
-		__count_restart(sup, &sup->children[idx]);
-	else
+	if (due == 0) {
+		__count_restart(sup, &sup->children[idx], d->reason);
+	} else {
 		sup->children[idx].restart_owed = 1;
+		sup->children[idx].owed_reason = d->reason;
+	}
 
 	switch (sup->opts.strategy) {
 	case XTC_SUP_ONE_FOR_ONE:
