@@ -418,7 +418,7 @@ ns_dirread(struct __xtc_fs_ns *ns)
 	xtc_fs_dir_t *d = NULL;
 	const char *name;
 	char **v = NULL, **nv, *out, *o;
-	size_t n = 0, cap = 0, total = 0, i, len;
+	size_t n = 0, cap = 0, total = 0, i, k, len;
 	int rc;
 
 	ns->names = NULL;
@@ -457,14 +457,19 @@ ns_dirread(struct __xtc_fs_ns *ns)
 		rc = -ENOMEM;
 		goto out;
 	}
-	for (o = out, i = 0; i < n; i++) {
+	/* A rename during the read can show readdir one name twice:
+	 * sorted, the copies are neighbours, and the block holds one. */
+	for (o = out, k = 0, i = 0; i < n; i++) {
+		if (i > 0 && strcmp(v[i], v[i - 1]) == 0)
+			continue;
 		len = strlen(v[i]) + 1;
 		memcpy(o, v[i], len);
 		o += len;
+		k++;
 	}
 	ns->names = out;
-	ns->n_names = (int)n;
-	rc = (int)n;
+	ns->n_names = (int)k;
+	rc = (int)k;
 out:
 	for (i = 0; i < n; i++)
 		__os_free(v[i]);
@@ -952,7 +957,7 @@ ns_dirread(struct __xtc_fs_ns *ns)
 	xtc_fs_dir_t *d = NULL;
 	const char *name;
 	char **v = NULL, **nv, *out, *o;
-	size_t n = 0, cap = 0, total = 0, i, len;
+	size_t n = 0, cap = 0, total = 0, i, k, len;
 	int rc;
 
 	ns->names = NULL;
@@ -991,14 +996,19 @@ ns_dirread(struct __xtc_fs_ns *ns)
 		rc = -ENOMEM;
 		goto out;
 	}
-	for (o = out, i = 0; i < n; i++) {
+	/* A rename during the read can show readdir one name twice:
+	 * sorted, the copies are neighbours, and the block holds one. */
+	for (o = out, k = 0, i = 0; i < n; i++) {
+		if (i > 0 && strcmp(v[i], v[i - 1]) == 0)
+			continue;
 		len = strlen(v[i]) + 1;
 		memcpy(o, v[i], len);
 		o += len;
+		k++;
 	}
 	ns->names = out;
-	ns->n_names = (int)n;
-	rc = (int)n;
+	ns->n_names = (int)k;
+	rc = (int)k;
 out:
 	for (i = 0; i < n; i++)
 		__os_free(v[i]);
