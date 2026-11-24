@@ -2660,6 +2660,63 @@ printf "%s\n" "#define XTC_VERSION_PATCH $xtc_version_patch" >>confdefs.h
 # Toolchain.
 # -------------------------------------------------------------------------
 
+# A ThreadSanitizer build whose runtime cannot link or run fails inside
+# AC_PROG_CC with "cannot run C compiled programs", which names neither
+# cause.  Two are common, so test for them first and say which:
+#   - the compiler's TSan runtime is not installed (Fedora ships gcc's as
+#     the separate libtsan package; the link fails on libtsan.so);
+#   - gcc's libtsan aborts at start with "unexpected memory mapping" on a
+#     kernel with more mmap randomization than it supports
+#     (vm.mmap_rnd_bits).  It fails at random, so try a few runs.
+# A cross build cannot run the program, so it only links.
+case " $CFLAGS $LDFLAGS " in
+  *-fsanitize=thread*|*-fsanitize=*,thread*)
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether the ThreadSanitizer runtime links and runs" >&5
+printf %s "checking whether the ThreadSanitizer runtime links and runs... " >&6; }
+    xtc_tsan_cc=${CC:-cc}
+    printf 'int main(void) { return 0; }\n' > conftest_tsan.c
+    if $xtc_tsan_cc $CFLAGS $LDFLAGS -o conftest_tsan conftest_tsan.c \
+            > conftest_tsan.err 2>&1
+then :
+  :
+else case e in #(
+  e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+       xtc_tsan_why=`grep tsan conftest_tsan.err | head -n 1`
+       if test -n "$xtc_tsan_why"
+then :
+  as_fn_error $? "$xtc_tsan_cc cannot link -fsanitize=thread because its ThreadSanitizer runtime (libtsan) is not installed: $xtc_tsan_why.  Install it (Fedora: dnf install libtsan) or use clang." "$LINENO" 5
+else case e in #(
+  e) xtc_tsan_why=`head -n 1 conftest_tsan.err`
+          as_fn_error $? "$xtc_tsan_cc cannot link -fsanitize=thread: $xtc_tsan_why" "$LINENO" 5 ;;
+esac
+fi ;;
+esac
+fi
+    if test "x$host_alias" = x || test "x$host_alias" = "x$build_alias"
+then :
+  for xtc_tsan_i in 1 2 3 4 5 6 7 8; do
+         (./conftest_tsan) > conftest_tsan.err 2>&1 && continue
+         { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+         if grep -q 'unexpected memory mapping' conftest_tsan.err ||
+                (setarch `uname -m` -R ./conftest_tsan) > /dev/null 2>&1
+then :
+  as_fn_error $? "the ThreadSanitizer runtime of $xtc_tsan_cc fails at start (\"unexpected memory mapping\", or a crash that address randomization off avoids): it does not support this kernel's mmap randomization (vm.mmap_rnd_bits).  Run configure and the tests under \"setarch \`uname -m\` -R\", lower vm.mmap_rnd_bits, or use clang." "$LINENO" 5
+else case e in #(
+  e) xtc_tsan_why=`head -n 1 conftest_tsan.err`
+            as_fn_error $? "a -fsanitize=thread program built by $xtc_tsan_cc fails to run: $xtc_tsan_why" "$LINENO" 5 ;;
+esac
+fi
+       done
+fi
+    rm -f conftest_tsan conftest_tsan.c conftest_tsan.err
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+    ;;
+esac
+
+
 
 
 
