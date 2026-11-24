@@ -187,7 +187,12 @@ XTC_2.3 {
 XTC_2.4 {
 	global:
 		xtc_barrier_create_opts;
+		xtc_inspect_pars;
 		xtc_notify_create_opts;
+		xtc_par_create;
+		xtc_par_destroy;
+		xtc_par_run;
+		xtc_par_stats;
 		xtc_thread_set_cpus;
 		xtc_topology;
 } XTC_2.3;

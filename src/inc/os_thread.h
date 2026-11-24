@@ -222,6 +222,16 @@ XTC_API int __os_sem_wait(__os_sem_t *s);
 XTC_API int __os_sem_trywait(__os_sem_t *s);
 
 /*
+ * --- Futex: wait on / wake a 32-bit word (src/os/os_futex.c) ---
+ *
+ * PUBLIC: int  __os_futex_wait __P((uint32_t *, uint32_t, int64_t));
+ * PUBLIC: void __os_futex_wake __P((uint32_t *, int));
+ */
+XTC_API int  __os_futex_wait(uint32_t *addr, uint32_t expect,
+    int64_t timeout_ns);
+XTC_API void __os_futex_wake(uint32_t *addr, int n);
+
+/*
  * --- CPU sets (src/os/os_topo.c) ---
  *
  * Pin the CALLING thread to the n CPUs in cpus[].

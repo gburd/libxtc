@@ -140,6 +140,7 @@ write_cases() {
 		"77;test_sim_forged_down;0;1;a forged DOWN restarted a live child" \
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
+		"100;test_sim_par;0;1;a dispatch returned before every item ran" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -242,6 +243,8 @@ write_cases() {
 # 79 IDREUSE    xstore.c allocates ids from the live catalog rows only
 #               -> a table or index created after a DROP (and the GC or log
 #               dump that removes its tombstone) takes a fresh id and is empty
+# 100 PAR_LEAVE_EARLY par.c a worker leaves the join gate before running the
+#               last chunk of its slice -> xtc_par_run returns with every item run
 # 82 SCANSHORT  xstore.c a failed base-scan read ends the scan as the
 #               table's end -> a scan whose read failed returns no count
 # 83 PKREAD     xstore.c the INSERT key check reads an unreadable row as

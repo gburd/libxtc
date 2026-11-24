@@ -30,6 +30,7 @@ enum xtc_sim_stream {
 	XTC_SIM_RNG_BUGGIFY = 7,   /* buggify per-call activation coins */
 	XTC_SIM_RNG_RAND    = 8,   /* xtc_rand_u64 on an un-seeded thread */
 	XTC_SIM_RNG_EXT     = 9,   /* xtc_sim_external_begin delays */
+	XTC_SIM_RNG_PAR     = 10,  /* xtc_par's virtual workers (par.c) */
 	XTC_SIM_RNG_NSTREAMS
 };
 

@@ -437,4 +437,12 @@
  */
 #define XTC_DST_BUG_REG_FORGED_DOWN 78
 
+/*
+ * 100 PAR_LEAVE_EARLY: an xtc_par worker leaves the join gate when it
+ * claims the last chunk of its own slice, before it runs it, so
+ * xtc_par_run can return with that chunk not yet run (test_sim_par:
+ * "a dispatch returned before every item ran").
+ */
+#define XTC_DST_BUG_PAR_LEAVE_EARLY 100
+
 #endif /* XTC_DST_INJECT_H */

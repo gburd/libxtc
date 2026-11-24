@@ -11,6 +11,7 @@
 #   L2 evt : xtc_loop.h xtc_async.h xtc_exec.h loop_int.h coro_int.h coro_common.h
 #   L3 ptc : xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h
 #            xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h
+#            xtc_par.h
 #   L4 orc : xtc_svr.h xtc_supervisor.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h
 #            xtc_credit.h xtc_pool.h xtc_app.h xtc_launch.h xtc_xproc.h
 #            xtc_osproc.h xtc_tnt.h
@@ -40,7 +41,7 @@ SRC="$ROOT/src"
 # Space-separated header lists per layer.
 L1_HDRS='xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h io_int.h io_ext.h'
 L2_HDRS='xtc_loop.h xtc_async.h xtc_exec.h loop_int.h coro_int.h coro_common.h'
-L3_HDRS='xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h'
+L3_HDRS='xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h xtc_par.h'
 L4_HDRS='xtc_svr.h xtc_supervisor.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h xtc_credit.h xtc_pool.h xtc_app.h xtc_launch.h xtc_xproc.h xtc_osproc.h xtc_tnt.h'
 
 VIOL_FILE=$(mktemp)

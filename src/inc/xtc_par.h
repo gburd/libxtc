@@ -1,0 +1,172 @@
+/*-
+ * Copyright (c) 2026, The XTC Project
+ * @stability experimental
+ * Use of this source code is governed by the ISC License.
+ *
+ * src/inc/xtc_par.h
+ *	A data-parallel fork-join pool for compute: N-1 OS worker threads
+ *	plus the calling thread, which works as worker 0.  xtc_par_run
+ *	splits [0, n) into chunks, hands each worker a slice, lets an idle
+ *	worker steal from a busy one, and returns when every chunk is done.
+ *	See xtc_par(3).
+ *
+ *	It is built for dispatches of a few microseconds each (a matmul's
+ *	rows, a set of attention heads), where the dispatch-to-start and
+ *	last-chunk-to-return latency are the whole budget:
+ *
+ *	  - between dispatches a worker polls for spin_ns, then sleeps on a
+ *	    futex (WaitOnAddress on Windows, _umtx_op on FreeBSD);
+ *	  - the join waits only for the workers that took part: a worker
+ *	    that has not woken yet when the work runs out is not waited
+ *	    for, and its slice is stolen by the others, so a worker whose
+ *	    core is busy with another process costs its share, not the step;
+ *	  - workers can be pinned (cpus), are named, register as plain
+ *	    threads (xtc_thread_register), and show in xtc_inspect_pars and
+ *	    xtc_dump.
+ *
+ *	Under the simulator (a sim build, or any run while xtc_sim_active)
+ *	there are no threads: xtc_par_run steps the caller and N-1 virtual
+ *	workers through the same join, claim, steal and leave code on the
+ *	calling thread, in an order drawn from the run's seed, and some
+ *	virtual workers wake late or not at all.  So a DST test of the
+ *	consumer covers its partitioning (every worker index, every chunk
+ *	boundary) and replays from the seed.
+ */
+
+#ifndef XTC_PAR_H
+#define XTC_PAR_H
+
+#include "xtc_export.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct xtc_par xtc_par_t;
+
+/* Run items [start, end) as worker `worker` (0 is xtc_par_run's caller;
+ * 1..n_workers-1 the pool's threads).  Two calls with the same worker
+ * index never overlap, so per-worker scratch indexed by it is safe. */
+typedef void (*xtc_par_fn)(void *arg, int worker, int start, int end);
+
+typedef struct xtc_par_opts {
+	size_t      size;              /* sizeof(xtc_par_opts_t): XTC_PAR_OPTS_INIT */
+	int         n_workers;         /* required, >= 1: threads + the caller */
+	const int  *cpus;              /* n_workers - 1 CPUs, one per pool thread
+	                                * (workers 1..n-1), or NULL: not pinned */
+	int64_t     spin_ns;           /* poll before sleeping; < 0: 100 us; 0: none */
+	int         chunks_per_worker; /* chunk count per worker when xtc_par_run's
+	                                * chunk is 0; default 8 */
+	const char *name;              /* thread names, xtc_inspect; default "par" */
+} xtc_par_opts_t;
+
+#define XTC_PAR_OPTS_INIT { .size = sizeof(xtc_par_opts_t), .spin_ns = -1 }
+
+/*
+ * PUBLIC: int  xtc_par_create __P((const xtc_par_opts_t *, xtc_par_t **));
+ * PUBLIC: int  xtc_par_run __P((xtc_par_t *, xtc_par_fn, void *, int, int));
+ * PUBLIC: void xtc_par_destroy __P((xtc_par_t *));
+ */
+
+/*
+ * Start n_workers - 1 threads (pinned to cpus[i] when given) and return
+ * the pool.  XTC_OK; XTC_E_INVAL for a bad option (n_workers < 1 or over
+ * 1024, chunks_per_worker < 0); XTC_E_INVAL or XTC_E_NOSYS from pinning
+ * (xtc_thread_set_cpus) when a CPU cannot be used; XTC_E_NOMEM.
+ */
+XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
+
+/*
+ * Run fn over [0, n) and return when every item has run.  chunk is the
+ * number of items per call (the last call may get fewer); 0 picks
+ * n / (n_workers * chunks_per_worker), at least 1.  The calling thread
+ * works as worker 0 and BLOCKS until the dispatch is done: on a loop
+ * thread that stalls every fiber of the loop.  One dispatch at a time:
+ * a second xtc_par_run on the same pool while one runs (from another
+ * thread, or from inside fn) returns XTC_E_STATE and runs nothing.
+ * XTC_OK; XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0.
+ */
+XTC_API int  xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n,
+             int chunk);
+
+/* Stop and join the threads, then free the pool.  Not while a dispatch
+ * runs.  A no-op on NULL. */
+XTC_API void xtc_par_destroy(xtc_par_t *p);
+
+/*
+ * Counters since xtc_par_create.  A dispatch "joins" a worker when the
+ * worker takes part in it; a worker that wakes after the work ran out is
+ * "late" and is not waited for.  The ns counters read the monotonic
+ * clock off the simulator only (they are 0 under it).
+ */
+typedef struct xtc_par_stats {
+	size_t   size;          /* sizeof(xtc_par_stats_t): XTC_PAR_STATS_INIT */
+	uint64_t dispatches;    /* xtc_par_run calls that ran */
+	uint64_t inline_runs;   /* of those, run on the caller alone (one chunk) */
+	uint64_t chunks;        /* fn calls */
+	uint64_t steals;        /* chunks run by a worker other than their slice's */
+	uint64_t joins;         /* pool-thread joins */
+	uint64_t late;          /* pool-thread wakes after the work ran out */
+	uint64_t spin_hits;     /* dispatches a pool thread found while polling */
+	uint64_t parks;         /* pool-thread sleeps between dispatches */
+	uint64_t caller_parks;  /* sleeps of the caller waiting for the joined */
+	int64_t  run_ns;        /* time inside xtc_par_run */
+	int64_t  join_ns;       /* of that, from the caller's last chunk to return */
+	int64_t  busy_ns;       /* pool threads' time inside dispatches */
+} xtc_par_stats_t;
+
+#define XTC_PAR_STATS_INIT { .size = sizeof(xtc_par_stats_t) }
+
+/*
+ * One worker, as xtc_inspect_pars reports it.
+ */
+typedef enum xtc_par_state {
+	XTC_PAR_IDLE    = 0,   /* polling for the next dispatch */
+	XTC_PAR_PARKED  = 1,   /* asleep until the next dispatch */
+	XTC_PAR_RUNNING = 2    /* inside a dispatch */
+} xtc_par_state_t;
+
+#define XTC_PAR_NAME_MAX 16
+
+typedef struct xtc_par_info {
+	size_t   size;                  /* the LIBRARY's sizeof: XTC_FIELD_OK */
+	char     name[XTC_PAR_NAME_MAX]; /* the pool's opts.name */
+	uint64_t pool_id;               /* distinct per pool, never reused */
+	int      worker;                /* 0 is the caller */
+	int      n_workers;
+	int      cpu;                   /* pinned CPU, -1 unpinned (worker 0: -1) */
+	int      state;                 /* xtc_par_state_t (worker 0: RUNNING
+	                                 * while a dispatch runs, else IDLE) */
+	uint64_t chunks;                /* fn calls by this worker */
+	uint64_t steals;
+	uint64_t parks;
+	int64_t  busy_ns;
+} xtc_par_info_t;
+
+typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
+
+/*
+ * PUBLIC: int  xtc_par_stats __P((xtc_par_t *, xtc_par_stats_t *));
+ * PUBLIC: int  xtc_inspect_pars __P((xtc_inspect_par_fn, void *));
+ */
+
+/* Fill *out (at most out->size bytes).  XTC_OK, or XTC_E_INVAL. */
+XTC_API int  xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out);
+
+/*
+ * Call cb once per worker of every live pool, pool by pool in creation
+ * order, from a snapshot taken under the pool registry's lock (released
+ * before cb runs; cb may call any xtc_par function except destroying a
+ * pool it is being shown).  cb returns nonzero to stop.  Returns the
+ * number of workers shown, or XTC_E_INVAL for a NULL cb.
+ */
+XTC_API int  xtc_inspect_pars(xtc_inspect_par_fn cb, void *user);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* XTC_PAR_H */
