@@ -117,6 +117,8 @@ write_cases() {
 		"54;test_sim_rcu;0;0;fiber that lived through xtc_rcu_fini was invisible" \
 		"63;test_sim_rcu;0;0;a slotless reader saw a freed node" \
 		"64;test_sim_rcu;0;0;an unrecorded retire freed a node under a reader" \
+		"92;test_sim_rcu;0;0;the epoch lost an advance" \
+		"93;test_sim_rcu;0;0;an aliased bucket freed a node a reader held" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
