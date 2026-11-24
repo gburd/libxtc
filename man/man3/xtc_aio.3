@@ -217,10 +217,19 @@ with the
 of
 .Xr xtc_fs_open 3 ,
 including
-.Dv XTC_FS_NOFOLLOW
-and
-.Dv XTC_FS_NONBLOCK ,
-and returns the descriptor;
+.Dv XTC_FS_NOFOLLOW ,
+and returns the descriptor.
+The open itself never blocks, on every backend, as if
+.Dv XTC_FS_NONBLOCK
+were always given (the flag is cleared on the descriptor): a FIFO with
+no writer opens for reading at once (its reads return end of file until
+a writer opens it), and opening one for writing with no reader fails
+with
+.Dv XTC_E_SYS Ns Pq Er ENXIO .
+This is what io_uring's
+.Dv IORING_OP_OPENAT
+does, and the blocking pool matches it, so a FIFO cannot hold a pool
+thread or a killed proc forever;
 .Fn xtc_aio_stat
 fills
 .Fa out
@@ -264,8 +273,10 @@ Free it with
 On io_uring the first four are submitted natively
 .Pq Dv IORING_OP_OPENAT , STATX , RENAMEAT , No and Dv UNLINKAT ,
 when the kernel has all four, else they offload.
-The kernel runs them on its own worker threads (a path walk can block),
-so they save the blocking pool's hand-off, not a thread.
+The kernel tries each one inline first, without blocking, and hands it
+to its own worker threads only when that attempt would block (a path
+walk that misses the cache), so they save the blocking pool's
+hand-off.
 io_uring has no directory read, and every other backend has no native
 form of any of them: those run on the blocking pool.
 Under the simulator they complete after a seeded latency and can fail

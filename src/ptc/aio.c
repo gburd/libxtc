@@ -628,7 +628,10 @@ xtc_aio_open(const char *path, uint32_t flags)
 	memset(&ns, 0, sizeof ns);
 	ns.op = __XTC_FS_NS_OPEN;
 	ns.path = path;
-	ns.flags = flags;
+	/* Always open non-blocking (cleared on the fd afterwards), as
+	 * io_uring's first OPENAT attempt does: a FIFO with no writer must
+	 * not hold a pool thread, and an unkillable proc, forever. */
+	ns.flags = flags | XTC_FS_NONBLOCK;
 	rc = aio_ns_enter(&ns);
 	/* The fd is the caller's only if the call returns.  Close it when
 	 * the kill will unwind us at the leave; inside an enclosing mask

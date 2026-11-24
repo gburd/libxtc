@@ -468,7 +468,8 @@ test_aio_badfd_offload(const MunitParameter p[], void *d)
 struct ns_ctx {
 	char dir[600];
 	int open_fd, wrote, renamed, unlinked, stat_rc, lstat_rc, nofollow;
-	int dir_rc, n_names, names_ok, enoent, fifo_fd;
+	int dir_rc, n_names, names_ok, enoent, fifo_fd, fifo_wr;
+	int dang_fd, dang_made;
 	xtc_fs_stat_t st, lst;
 };
 
@@ -476,7 +477,7 @@ static void
 ns_proc(void *arg)
 {
 	struct ns_ctx *c = arg;
-	char tmp[700], fin[700], lnk[700], fifo[700];
+	char tmp[700], fin[700], lnk[700], fifo[700], dang[700], dtgt[700];
 	char *names = NULL;
 	const char *n2;
 
@@ -500,10 +501,24 @@ ns_proc(void *arg)
 	c->lst.size = sizeof c->lst;
 	c->lstat_rc = xtc_aio_stat(lnk, XTC_FS_NOFOLLOW, &c->lst);
 	c->nofollow = xtc_aio_open(lnk, XTC_FS_READ | XTC_FS_NOFOLLOW);
+	/* A FIFO open never blocks, NONBLOCK or not, on io_uring and the
+	 * pool alike: no writer reads as EOF, no reader is ENXIO. */
 	(void)mkfifo(fifo, 0600);
-	c->fifo_fd = xtc_aio_open(fifo, XTC_FS_READ | XTC_FS_NONBLOCK);
+	c->fifo_fd = xtc_aio_open(fifo, XTC_FS_READ);
 	if (c->fifo_fd >= 0)
 		(void)xtc_fs_close(c->fifo_fd);
+	c->fifo_wr = xtc_aio_open(fifo, XTC_FS_WRITE);
+	/* CREATE through a dangling symlink creates its target. */
+	snprintf(dang, sizeof dang, "%s/ckpt.dang", c->dir);
+	snprintf(dtgt, sizeof dtgt, "%s/ckpt.tgt", c->dir);
+	if (symlink(dtgt, dang) != 0)
+		return;
+	c->dang_fd = xtc_aio_open(dang, XTC_FS_WRITE | XTC_FS_CREATE);
+	if (c->dang_fd >= 0)
+		(void)xtc_fs_close(c->dang_fd);
+	c->dang_made = access(dtgt, F_OK) == 0;
+	(void)unlink(dang);
+	(void)unlink(dtgt);
 	c->dir_rc = xtc_aio_dir_read(c->dir, &names, &c->n_names);
 	/* Sorted bytewise: ckpt.0 < ckpt.fifo < ckpt.link. */
 	n2 = names;
@@ -557,6 +572,9 @@ run_ns(int force_offload)
 	munit_assert_int64(c.lst.kind, ==, XTC_FS_KIND_SYMLINK);
 	munit_assert_int(c.nofollow, ==, XTC_E_SYS(ELOOP));
 	munit_assert_int(c.fifo_fd, >=, 0);
+	munit_assert_int(c.fifo_wr, ==, XTC_E_SYS(ENXIO));
+	munit_assert_int(c.dang_fd, >=, 0);
+	munit_assert_int(c.dang_made, ==, 1);
 	munit_assert_int(c.dir_rc, ==, XTC_OK);
 	munit_assert_int(c.names_ok, ==, 1);
 	munit_assert_int(c.unlinked, ==, 0);

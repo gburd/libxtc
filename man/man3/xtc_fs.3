@@ -140,7 +140,8 @@ instead of opening its target.
 makes the open itself not wait, so opening a FIFO that has no writer,
 or a device that would block, cannot hang the caller; the flag is
 cleared on the returned descriptor, so its reads and writes block as
-usual.
+usual, with one exception: a FIFO opened for reading with no writer
+returns end of file from a read until a writer opens it.
 To refuse anything but a regular file, open with both flags and check
 .Fn xtc_fs_fstat
 of the descriptor: checking a path first and opening it second leaves a

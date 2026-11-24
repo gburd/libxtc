@@ -19,6 +19,7 @@
 #include "fs_int.h"     /* __xtc_fs_ns: xtc_aio's namespace ops */
 #include "os_errno.h"
 #include "os_sharp.h"   /* __os_env_get: the determinism-guarded env read */
+#include "sim_int.h"    /* __xtc_sim_active */
 
 #include <errno.h>
 #include <stdio.h>      /* rename, snprintf */
@@ -967,17 +968,24 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 
 	switch (ns->op) {
 	case __XTC_FS_NS_OPEN:
-		/* O_EXCL tells a create from an open of an existing file
-		 * without a second lookup racing the first. */
 		oflags = __xtc_fs_oflags(ns->flags);
 		ns->created = 0;
-		if ((ns->flags & XTC_FS_CREATE) != 0 &&
+		if (__xtc_sim_active() && (ns->flags & XTC_FS_CREATE) != 0 &&
 		    (ns->flags & XTC_FS_EXCL) == 0) {
+			/* The namespace crash model needs to know whether
+			 * the open created the file: O_EXCL first, then the
+			 * plain open (a dangling symlink fails O_EXCL with
+			 * EEXIST, then the open without O_CREAT with ENOENT,
+			 * and the plain open creates its target). */
 			FS_RETRY(open(ns->path, oflags | O_EXCL, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
 			if (fd >= 0)
 				ns->created = 1;
 			else if (errno == EEXIST)
 				FS_RETRY(open(ns->path, oflags & ~O_CREAT, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+			if (fd < 0 && errno == ENOENT) {
+				FS_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+				ns->created = fd >= 0;
+			}
 		} else {
 			FS_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
 			if (fd >= 0 && (ns->flags & XTC_FS_CREATE) != 0)
