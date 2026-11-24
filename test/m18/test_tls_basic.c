@@ -368,13 +368,13 @@ byfd_reader(void *arg)
 	xtc_tls_t *t;
 	int i;
 	(void)arg;
-	while (!__atomic_load_n(&g_byfd_stop, __ATOMIC_ACQUIRE))
+	while (!xtc_atomic_load_i32(&g_byfd_stop, xtc_mo_acquire))
 		for (i = 0; i < BYFD_FDS; i++) {
 			t = xtc_tls_by_fd(byfd_fd(i));
 			if (t != NULL && t != (xtc_tls_t *)&g_byfd_obj[0][i] &&
 			    t != (xtc_tls_t *)&g_byfd_obj[1][i])
-				__atomic_add_fetch(&g_byfd_bad, 1,
-				    __ATOMIC_RELAXED);
+				xtc_atomic_fetch_add_i32(&g_byfd_bad, 1,
+				    xtc_mo_relaxed);
 		}
 	return NULL;
 }
@@ -399,7 +399,7 @@ test_by_fd_concurrent(const MunitParameter params[], void *data)
 			if (r % 3 == 0)
 				__xtc_tls_fd_unbind(byfd_fd(i), v);
 		}
-	__atomic_store_n(&g_byfd_stop, 1, __ATOMIC_RELEASE);
+	xtc_atomic_store_i32(&g_byfd_stop, 1, xtc_mo_release);
 	for (k = 0; k < 4; k++)
 		(void)pthread_join(th[k], NULL);
 	munit_assert_int(g_byfd_bad, ==, 0);
