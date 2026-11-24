@@ -2025,11 +2025,13 @@ in 28,000.
   ledger.  The 50-warehouse row is 1.59's, not re-measured.)  Where the
   rest goes:
   * **The log.**  SQLite in WAL mode checkpoints its log back into the
-    database and truncates it; sqlxtc keeps a compacted log of the live
-    rows next to the page file (crash recovery replays it).  It is
-    rewritten, not grown, once it passes `--checkpoint-mb` (default
-    64 MiB) and twice its size after the last checkpoint, so the
-    steady-state log is about the size of the live data.
+    database and truncates it.  sqlxtc 2.3 flushes its row log's
+    nursery into run files once the log written since the last flush
+    passes `--checkpoint-mb` (default 64 MiB) and deletes the log
+    segments below the flush boundary, so the log stays about
+    `--checkpoint-mb` plus a segment.  (Through 2.2 sqlxtc kept a
+    compacted log of the live rows, about the size of the live data.)
+    The measurements in the table are 2.0's.
   * **Per-entry overhead.**  Every table row carries a 20-byte version
     key (table id, rowid, inverted commit timestamp; about 9 bytes
     stored after prefix compression) and every entry a 10-byte slot,
@@ -2073,19 +2075,20 @@ in 28,000.
   pass, so a large pool no longer costs a full-pool walk every 5 ms; in
   process, TPROC-C at 10 warehouses runs best with a pool that holds the
   store (1048576 pages, 4 GiB).
-* **A log checkpoint costs CPU and write bandwidth while it runs.**
-  When the log passes `--checkpoint-mb` (default 64 MiB, then twice its
-  last post-checkpoint size) the live rows are dumped into a new log.
-  Since 1.59 commits keep running during the dump (they used to wait
-  for all of it: about 16 s on a 10-warehouse TPROC-C store); they are
-  held only to take its start point and to swap the files.  The dump
-  itself runs on a blocking-pool thread and reads every live row.
-* **Restart after an unclean stop replays the whole log.**  A 10-warehouse
-  TPROC-C store killed after 150 s of load at 8 connections takes 47 s to
-  reopen (1.58: 71 s; 1.59 scans the log once instead of twice and builds
-  the indexes in parallel); after a clean SIGTERM drain it reopens in
-  0.12 s (1.58: 24.7 s), because the page file and its indexes are
-  trusted.
+* **A checkpoint costs CPU and write bandwidth while it runs.**  When
+  the log written since the last flush passes `--checkpoint-mb`
+  (default 64 MiB), or the nursery passes 65536 rows, the nursery is
+  written into a run file (2.3; through 2.2 every live row was dumped
+  into a new log).  Commits keep running during the flush.
+* **Restart after an unclean stop refills the page file.**  The row
+  log's recovery replays one nursery of log (2.3), but after a crash the
+  page file (indexes, catalogs and a copy of the rows) is refilled from
+  the row log and every index rebuilt, which takes time proportional to
+  the table: about 2.5 s at 1M rows (2.3 phase b).  Through 2.2 it
+  replayed the whole log: a 10-warehouse TPROC-C store killed after
+  150 s of load at 8 connections took 47 s to reopen (1.58: 71 s).  After
+  a clean SIGTERM drain it reopens in a fraction of a second, because
+  the page file and its indexes are trusted.
 * **TPROC-C scaling is bounded by hot rows.**  A Payment holds its
   warehouse row from its first UPDATE to COMMIT (about 9 ms at 32
   connections), so throughput per warehouse levels off; connections
@@ -2635,19 +2638,22 @@ isolation defects were fixed (1.56); what remains is recorded here.
   `bt_max_key()` bytes (498 on the default 4 KiB page), so an indexed
   TEXT/BLOB value longer than about 470 bytes cannot be indexed; the
   index insert is refused.
-* **sqlxtc crash recovery rebuilds from the log.**  Recovery replays the
-  write-ahead log onto a fresh page file; it does not yet trust the
-  on-disk pages, their double-write buffer, or page LSNs
-  (`xstore_recover_inplace` is exercised by tests only).  The log is
-  compacted periodically (`--checkpoint-mb`, default 64 MiB, and at 2x
-  the last post-checkpoint size), so restart time is proportional to the
-  live data plus the writes since the last checkpoint.
+* **sqlxtc crash recovery refills the page file from the row log.**  It
+  does not yet trust the on-disk pages, their double-write buffer, or
+  page LSNs (`xstore_recover_inplace` is exercised by tests only).  The
+  row log's own recovery replays the log from the last flush boundary
+  (one nursery); refilling the page file and rebuilding the indexes is
+  proportional to the table until later releases take rows out of the
+  page file and give the indexes their own redo.
 * **sqlxtc fail-stops on a log I/O error.**  Any write-ahead-log write or
   fsync error (ENOSPC, EIO, EFBIG) fails the transactions in that batch
   and every later write with an I/O error until the server restarts;
-  acknowledged commits are durable.  The superblock (clean flag) is a
-  single pwrite at offset 0, not double-written.  Mid-log corruption is
-  treated as end-of-log and truncated on reopen without a diagnostic.
+  acknowledged commits are durable.  A nursery flush that keeps failing
+  does the same once the nursery is at twice its bound (2.3).  The
+  superblock (clean flag) is a single pwrite at offset 0, not
+  double-written.  Damage in an older log segment, a missing segment, or
+  a log that ends short of where a clean close left it refuses the
+  start, naming it (2.3); only the newest segment's torn tail is cut.
 * **sqlxtc serialization failures.**  SNAPSHOT, REPEATABLE READ and
   SERIALIZABLE fail a write-write conflict at the conflicting statement
   (1.58: row write intents; before 1.58, at COMMIT) with "could not

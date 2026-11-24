@@ -331,23 +331,37 @@ tree pays for with a parent write on every page write-back.
 torn write, a misdirected write, a damaged fence and right link, a
 damaged superblock, the restart that repairs it, and a 1.59 store.
 
-The log is compacted while the server runs: a background checkpoint
-replaces it with a checkpoint record plus the live rows whenever it
-passes `max(--checkpoint-mb, 2 x its size after the last checkpoint)`
-(default 64 MiB). Commits pause for the duration of the dump; reads do
-not. Crash recovery replays the compacted log onto a fresh page file,
-so restart time is proportional to the live data plus the writes since
-the last checkpoint. (The in-place recovery path that would trust the
-page file and its double-write buffer exists and is tested, but the
-server does not use it yet.)
+The row log keeps its newest rows (the nursery) in memory and in the
+write-ahead log, and a background checkpoint flushes them into a run
+file once the log written since the last flush passes `--checkpoint-mb`
+(default 64 MiB) or the nursery passes 65536 rows.  Commits keep
+running during a flush; the log segments below the flush boundary are
+deleted afterwards.  A restart opens the runs and replays the nursery
+from the log, so the row log's recovery reads one nursery of log, not
+the whole database.  After a crash the page file (indexes, catalogs
+and, until the row log replaces it, a copy of the rows) is refilled
+from the row log and the indexes are rebuilt, which takes time
+proportional to the table; a clean close lets the next start trust it.
+(The in-place recovery path that would trust the page file and its
+double-write buffer exists and is tested, but the server does not use
+it.)
 
 ## On-disk format (2.0)
 
-A store is two files: the page file (`NAME.xstore`, or the path given)
-and the log (`NAME-wal`).  This is the format 2.0 writes and reads.
-It is frozen: a change to anything below bumps the version field named
-with it, and an older store is rebuilt from its log rather than read in
-a format it was not written in.  All integers are little-endian unless
+A store is a page file (`NAME.xstore`, or the path given) and a
+directory beside it, `NAME-wal`, that holds the write-ahead log's
+segments (`wal-NNNNNNNN.log`), the row log's `MANIFEST` and its run files
+(`rl-N.run`).  The rows live in the directory: never delete or move it
+apart from the page file.  A start refuses a page file that has been
+written beside a directory with no `MANIFEST` or no log segment, and
+refuses it again at every later start; it does not open an empty store
+over it.  A store from sqlxtc 2.2 and earlier (a page file and a
+one-file log at `NAME-wal`) is refused by name and not converted.
+
+The page file's format below is the one 2.0 writes and reads.  It is
+frozen: a change to anything below bumps the version field named with
+it, and an older page file is rebuilt from the row log rather than read
+in a format it was not written in.  All integers are little-endian unless
 marked BE; keys compare as unsigned bytes (`memcmp`).
 
 **Page file.**  Fixed-size pages, 4096 bytes by default (`page_size`
@@ -365,14 +379,16 @@ page ids are 32 bits.
 | 16 | 8 | height (levels; 1 = the root is a leaf) |
 | 24 | 8 | clean: 1 if the page file was flushed and closed cleanly |
 | 32 | 8 | commit clock at the clean close |
-| 40 | 64 | 8 engine words: index trust tag (`XS_IDX_FORMAT`, **the index-entry version**), log tail (end, last frame, max LSN, valid), stale index entries |
+| 40 | 64 | 8 engine words: index trust tag (`XS_IDX_FORMAT`, **the index-entry version**), the log's end at the clean close (a log address: segment number and offset), two unused, stale index entries |
 | size - 40 | 8 | page checksum: CRC32C of the page with these 4 bytes as zero, then the page id (0) |
 | size - 32 | 32 | freelist trailer (a clean close only): magic `XFL1` (4), page size (4), first chain page (8), free page ids (8), chain pages (8) |
 
 A start trusts the page file only if the magic is `XBT3`, the checksum
 holds and *clean* is 1; anything else (a crash, a 1.59 `XBT1` or 1.60
 `XBT2` store, a damaged page 0) discards the page file and rebuilds it
-from the log.
+from the row log.  After a clean close the log must end where the close
+recorded; a log that ends anywhere else has lost segments, and the start
+is refused.
 
 *B-tree node* (every other page that is not out-of-line value data):
 a 48-byte header, a slot array growing up, and cells growing down from
@@ -428,11 +444,19 @@ only at a trusted start, after the trailer named them): LSN slot (all
 ones, 8), magic `XFL1` (4), count (4), next chain page (8), page ids (8
 bytes each).  A malformed chain loads nothing (the pages stay unused).
 
-**Log.**  A sequence of frames `[LSN:8][length:4][body][checksum:8]`;
+**Log.**  A run of segment files `wal-NNNNNNNN.log` (64 MiB each by
+default), numbered consecutively.  Each begins with a 4096-byte header
+block: magic `SXWALSEG` (8), version (4), segment number (4), the first
+LSN its frames carry (8), its offset in the log (8), CRC32C of those 32
+bytes (4), zeros.  A log address is the segment number (32 bits) and the
+byte offset in it (32 bits).  The frames follow the header, each
+`[LSN:8][length:4][body][checksum:8]`;
 the checksum is `0x43524332` ("2CRC") in the high 32 bits and the
 CRC32C of the LSN, length and body in the low 32 (a frame whose
 checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame, still
-read).  The first frame that does not check ends the log.  A body is a
+read).  The first frame that does not check ends the newest segment;
+in an older one it is damage, and so is a missing segment or a header
+that does not check, and the start is refused.  A body is a
 run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
 
 | type | record | after the header |
@@ -440,15 +464,28 @@ run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
 | 1, 3, 4, 7 | begin, commit, abort, end | nothing |
 | 2 | update | page id (4), table id (4), rowid (8), commit stamp (8), flags (1), redo length (2), redo, undo length (2), undo |
 | 5 | compensation | undo-next LSN (8), then as update without the undo |
-| 6 | checkpoint | commit clock (8), start LSN (8); the live rows follow as updates |
+| 6 | checkpoint | commit clock (8), start LSN (8) (a flush logs one so the clock survives the segments it deletes) |
 | 8 | page image | page id (4), image length (2), the page (in the page-file format) |
 
 The log carries rows, not pages (page images are written only by the
 in-place recovery path, which the server does not use), so it is
-independent of the page format: an `XBT2` store's log rebuilds an
-`XBT3` page file.  The record types and their layouts are the log
-format; a new type or field is a log-format change and has no version
-field today -- add one (a first frame naming the version) with it.
+independent of the page format.  The record types and their layouts are
+the log format; a new type or field is a log-format change and needs a
+new segment-header version with it.
+
+**Row log.**  `MANIFEST` is a short text file: `sqlxtc-manifest 1`, then
+`next <next run id>`, `boundary <flush boundary, a log address, hex>`,
+one `run <id> <level> <slot> <rows> <header crc>` line per run, and
+`crc <CRC32C of every byte before it, hex>`.  It is replaced whole:
+`MANIFEST.tmp` written and fsynced, renamed over it, the directory
+fsynced.  A start opens every run it names, deletes run files it does
+not name, and replays every committed frame of the log from the
+boundary.  A run file holds the current versions of a set of rows,
+sorted by table id and rowid, in pages of the page file's size, each
+sealed with the same page checksum (`run.h`): a header page (magic
+`XRUN`, version 1), data pages of one table each, and a footer with the
+table directory and the Elias-Fano rowid index.  A run is written once
+and never changed.
 
 **Keys.**  A row version is `[table id:4 BE][rowid:8 BE, sign bit
 flipped][~commit stamp:8 BE]`, value `[flags:1][record]` (the record in
@@ -481,7 +518,8 @@ the same element encoding with the same keyed SipHash-1-3.
 What to bump: the superblock magic for anything in the page file
 (header, slot, cells, fences, separators, child ids, the out-of-line
 and freelist pages); `XS_IDX_FORMAT` for the index-entry encoding,
-the truncation rule, or the hash; the log has none yet (see above).
+the truncation rule, or the hash; the segment header's version for the
+log, `MANIFEST`'s first line for the manifest, `RUN_VERSION` for a run.
 
 ## Buffer replacement: HOT/COOL and CLOCK
 
@@ -550,7 +588,10 @@ amplification. The benchmark's sweep maximum includes warm-up.
 
 ### Checkpoint LSN continuity
 
-Compacting the WAL must not restart its log sequence numbers. Data-page
+This applies to the one-file log's compaction (`wal_checkpoint`), which
+the in-place recovery path and its tests use; the server's segmented log
+is never compacted, and its segment headers carry the LSN on (see the
+on-disk format).  Compacting the WAL must not restart its log sequence numbers. Data-page
 LSNs survive compaction, and in-place recovery compares each image's
 record LSN against the page LSN before applying it. Restarting at one
 can incorrectly suppress newer images. The compaction emitter continues
