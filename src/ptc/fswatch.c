@@ -103,9 +103,9 @@ fsw_signature(const char *path, uint64_t *out)
 	xtc_fs_dir_t *d = NULL;
 	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
 	const char *name;
-	char full[1024];
+	char *full = NULL;
 	uint64_t h = 0xcbf29ce484222325ull, t;
-	size_t i;
+	size_t i, plen = strlen(path), cap = 0, need;
 	int rc, sim = __xtc_sim_active();
 
 	if ((rc = xtc_fs_dir_open(path, &d)) != XTC_OK)
@@ -113,7 +113,20 @@ fsw_signature(const char *path, uint64_t *out)
 	while (xtc_fs_dir_next(d, &name) == XTC_OK && name != NULL) {
 		for (i = 0; name[i] != '\0'; i++)
 			h = (h ^ (unsigned char)name[i]) * 0x100000001b3ull;
-		(void)snprintf(full, sizeof full, "%s/%s", path, name);
+		/* The entry's full path, in a buffer grown to fit (a fixed
+		 * one would truncate a long path into another path). */
+		need = plen + 1 + i + 1;
+		if (need > cap) {
+			__os_free(full);
+			full = NULL;
+			cap = 0;
+			if (__os_malloc(need, (void **)&full) != XTC_OK) {
+				xtc_fs_dir_close(d);
+				return XTC_E_NOMEM;
+			}
+			cap = need;
+		}
+		(void)snprintf(full, cap, "%s/%s", path, name);
 		if (xtc_fs_lstat(full, &st) == XTC_OK) {
 			t = sim ? __xtc_sim_io_path_gen(full) :
 			          (uint64_t)st.mtime_ns;
@@ -123,6 +136,7 @@ fsw_signature(const char *path, uint64_t *out)
 		h = (h ^ 0xff) * 0x100000001b3ull;
 	}
 	xtc_fs_dir_close(d);
+	__os_free(full);
 	*out = h;
 	return XTC_OK;
 }
