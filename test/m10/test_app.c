@@ -914,11 +914,13 @@ test_app_hook_spec(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_app_start(a, &k, 1), ==, XTC_OK);
 	munit_assert_not_null(xtc_app_supervisor(a));
 	munit_assert_int(xtc_app_run(a), ==, XTC_OK);
-	/* The app's root supervisor, and its per-child restart count. */
-	munit_assert_int(xtc_sup_n_restarts(xtc_app_supervisor(a)), ==, 2);
+	/* The app's root supervisor, and its per-child restart count: the
+	 * one restart that ran (max_restarts 1), not the refused second
+	 * (davros report 19). */
+	munit_assert_int(xtc_sup_n_restarts(xtc_app_supervisor(a)), ==, 1);
 	munit_assert_int(xtc_sup_child_restarts(xtc_app_supervisor(a), 0, &n),
 	    ==, XTC_OK);
-	munit_assert_int(n, ==, 2);
+	munit_assert_int(n, ==, 1);
 	xtc_app_destroy(a);
 	munit_assert_null(xtc_app_supervisor(NULL));
 	munit_assert_int(g_hs_own, ==, 2);   /* the first exit + the restart */

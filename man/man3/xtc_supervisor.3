@@ -201,7 +201,7 @@ slot was kept forever);
 .Fn xtc_sup_n_alive
 returns only the currently-live children (pool utilization).
 .Fn xtc_sup_n_restarts
-counts the supervisor's restart decisions;
+counts the restarts the supervisor performs;
 .Fn xtc_sup_child_restarts ,
 added in 2.2, stores in
 .Fa *out
@@ -214,7 +214,15 @@ array.  A one_for_all or rest_for_one restart counts for the child that
 died, not for the siblings restarted with it, so the per-child counts
 sum to
 .Fn xtc_sup_n_restarts
-less the restarts of dynamic children.  It may be called from any
+less the restarts of dynamic children.  The death that exceeds the
+restart intensity is not counted, because nothing restarts: after a
+give-up with
+.Va opts.max_restarts
+of 3, a child that died 4 times in the window reads 3.  Before 2.4 the
+counts included that refused restart.  When the supervisor gives up is
+unchanged, and matches OTP: the fourth death within the period exceeds
+a budget of 3.
+It may be called from any
 thread and returns
 .Er XTC_E_NOTFOUND
 for an index outside the static array.

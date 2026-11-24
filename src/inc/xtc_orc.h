@@ -229,9 +229,12 @@ XTC_API int  xtc_sup_alive(const xtc_supervisor_t *sup);
 /*
  * Restarts of one static child (2.2): the child at `index` in the array
  * given to xtc_sup_start (or xtc_app_start), counted the way
- * xtc_sup_n_restarts counts them all (one per restart decision; a
- * one_for_all or rest_for_one restart counts for the child that died,
- * not for the siblings restarted with it).  Any thread, any time while
+ * xtc_sup_n_restarts counts them all (one per restart the supervisor
+ * performs; a one_for_all or rest_for_one restart counts for the child
+ * that died, not for the siblings restarted with it).  Since 2.4 the
+ * restart refused because the budget is spent is not counted, so after
+ * a give-up the count is opts.max_restarts within the window, not one
+ * more.  Any thread, any time while
  * the handle is valid.  XTC_E_INVAL for a NULL sup or out, XTC_E_NOTFOUND
  * for an index outside the static array.
  */

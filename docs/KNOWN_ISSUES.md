@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): a supervisor's restart counts leave out the restart it refuses
+
+`xtc_sup_n_restarts` and `xtc_sup_child_restarts` counted every restart
+decision, including the one that exceeded the restart intensity, so
+after a give-up they read one more than the restarts that ran
+(`max_restarts + 1` within the window).  A `*_restarts_total` metric
+built on them read one high after every give-up.  They now count the
+restarts the supervisor performs: a child that died 4 times in the
+window under `max_restarts = 3` reads 3.  When a supervisor gives up is
+unchanged, and matches OTP's `add_restart`.  2.1.x keeps the old count; its man
+page says so.  `test/m10/test_app` `/hook_spec` (2 to 1),
+`test/otp/test_otp_supervisor` `/hanging_restart_loop` (6 to 5, and the
+bound tightened from at most `max_restarts + 2` to exactly
+`max_restarts`), and `test_sim_sup_strategy`'s intensity scenario
+("a give-up counted 3 restarts, want 2" on every seed before) fail on
+the old count and pass on the new.
+
 ## FIXED (2.4.0, 2.1.7): `xtc_rcu_synchronize` freed objects under readers
 
 **What it was.**  `xtc_rcu_synchronize` advanced the global epoch with a

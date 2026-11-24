@@ -203,8 +203,15 @@ __intensity_exceeded(struct xtc_supervisor *sup, int64_t now)
 	return in_window > sup->opts.max_restarts;
 }
 
+/*
+ * Put a restart decision in the intensity window, before the check, so
+ * the check sees "more than max_restarts" when that death arrives.  OTP's
+ * add_restart checks first and adds only an allowed restart; the two give
+ * up on the same death, and a supervisor that gave up exits, so the
+ * refused entry is never read again.
+ */
 static void
-__record_restart(struct xtc_supervisor *sup, const struct child *c, int64_t now)
+__record_restart(struct xtc_supervisor *sup, int64_t now)
 {
 	if (sup->rr_n < sup->rr_cap) {
 		sup->recent_restarts[sup->rr_n++] = now;
@@ -215,6 +222,13 @@ __record_restart(struct xtc_supervisor *sup, const struct child *c, int64_t now)
 		    (size_t)(sup->rr_cap - 1) * sizeof *sup->recent_restarts);
 		sup->recent_restarts[sup->rr_cap - 1] = now;
 	}
+}
+
+/* Count a restart the supervisor goes on to perform (not one it refuses
+ * because the budget is spent). */
+static void
+__count_restart(struct xtc_supervisor *sup, const struct child *c)
+{
 	(void)xtc_atomic_fetch_add_i32(&sup->n_restarts_total, 1,
 	    xtc_mo_relaxed);
 	if (!c->dynamic)
@@ -915,7 +929,7 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 	XTC_PROBE_SUP_RESTART((uintptr_t)sup, XTC_PROBE_PID_ID(d->pid),
 	    XTC_PROBE_PID_GEN(d->pid), d->reason);
 	(void)__os_clock_mono(&now);
-	__record_restart(sup, &sup->children[idx], now);
+	__record_restart(sup, now);
 	if (__intensity_exceeded(sup, now)) {
 		/* A nested supervisor's give-up is a failure its parent
 		 * restarts (the root's ends the app).  Planted bug 61
@@ -924,6 +938,7 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 			sup->start_rc = XTC_E_RESOURCE;
 		return 1;
 	}
+	__count_restart(sup, &sup->children[idx]);
 
 	switch (sup->opts.strategy) {
 	case XTC_SUP_ONE_FOR_ONE:

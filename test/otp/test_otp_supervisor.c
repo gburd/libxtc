@@ -550,14 +550,12 @@ test_hanging_restart_loop(const MunitParameter p[], void *d)
 
 	munit_assert_int(xtc_sup_alive(sup), ==, 0);
 	n_restarts = xtc_sup_n_restarts(sup);
-	/* Bounded: at most max_restarts + a small slack for race. */
-	munit_assert_int(n_restarts, <=, opts.max_restarts + 2);
+	/* Exactly the restarts that ran: the first run plus max_restarts
+	 * restarts, and the sixth death refused, not counted. */
+	munit_assert_int(n_restarts, ==, opts.max_restarts);
 	munit_assert_int(xtc_atomic_load_i32(&g_quick_exit_count,
 	                     xtc_mo_seq_cst),
-	    >=, 1);
-	munit_assert_int(xtc_atomic_load_i32(&g_quick_exit_count,
-	                     xtc_mo_seq_cst),
-	    <=, opts.max_restarts + 3);
+	    ==, opts.max_restarts + 1);
 	munit_assert_int(xtc_sup_join(sup, 1000LL * 1000 * 1000), ==, XTC_OK);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
