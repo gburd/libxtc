@@ -288,7 +288,9 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  * opts:
  *   kind          XTC_METRIC_COUNTER, _GAUGE or _HIST.
  *   name, help    the family's name (made a Prometheus name as for a
- *                 plain metric) and help text (NULL: none); copied.
+ *                 plain metric) and help text (NULL: none); copied.  A
+ *                 name that renders the same as a registered metric is
+ *                 XTC_E_EXIST (a second # TYPE line breaks the page).
  *   label_names   n_labels (1..XTC_METRIC_FAMILY_LABELS_MAX) names, each
  *                 [a-zA-Z_][a-zA-Z0-9_]*, not starting with "__",
  *                 distinct, and for a histogram not "le"; copied.
@@ -300,10 +302,11 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  * XTC_E_INVAL for a bad field.
  *
  * xtc_metric_family_counter / _gauge / _hist return the child for the n_labels
- * values (any bytes but NUL; copied), creating it on first use.  The
+ * values (well-formed UTF-8; copied), creating it on first use.  The
  * child belongs to the family: do not destroy it, and keep the pointer
  * for the hot path (the lookup takes the family's lock and compares
- * the values).  XTC_E_INVAL for a NULL argument or the wrong kind.  At
+ * the values).  XTC_E_INVAL for a NULL argument, a value that is not
+ * UTF-8 (one would make the whole page invalid), or the wrong kind.  At
  * the bound a NEW tuple gets XTC_E_RESOURCE and no child (existing
  * children keep working, and the family's refusals are counted by
  * xtc_metric_family_refused): the bound keeps a label fed from client

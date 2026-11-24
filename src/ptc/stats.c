@@ -1158,6 +1158,42 @@ __prom_name(char *out, size_t outsz, const char *name)
 	out[o] = '\0';
 }
 
+/*
+ * __reg_add for a family: XTC_E_EXIST when a registered metric already
+ * renders under the same Prometheus name (a second # TYPE line for one
+ * name makes the whole page invalid), XTC_E_NOMEM.  The check and the
+ * insert share the registry lock, so two creates of one name cannot
+ * both win.  A plain metric made later under the name is not refused:
+ * its create has no error for it (a pre-2.4 contract).
+ */
+static int
+__reg_add_unique(const void *handle, xtc_metric_kind_t kind,
+    const char *name)
+{
+	struct stats_registry_entry *e, *it;
+	char want[XTC_STATS_NAME_MAX + 2], have[XTC_STATS_NAME_MAX + 2];
+
+	if (__os_calloc(1, sizeof *e, (void **)&e) != XTC_OK)
+		return XTC_E_NOMEM;
+	e->handle = handle;
+	e->kind = kind;
+	(void)snprintf(e->name, sizeof e->name, "%s", name);
+	__prom_name(want, sizeof want, e->name);
+	(void)__xtc_mtx_lock(&__stats_reg_lock);
+	for (it = __reg_head; it != NULL; it = it->next) {
+		__prom_name(have, sizeof have, it->name);
+		if (strcmp(have, want) == 0) {
+			(void)__xtc_mtx_unlock(&__stats_reg_lock);
+			__os_free(e);
+			return XTC_E_EXIST;
+		}
+	}
+	e->next = __reg_head;
+	__reg_head = e;
+	(void)__xtc_mtx_unlock(&__stats_reg_lock);
+	return XTC_OK;
+}
+
 /* # HELP (escaped: backslash and newline) and # TYPE lines. */
 static void
 __prom_header(struct prom_buf *b, const char *n, const char *help,
@@ -1424,7 +1460,10 @@ xtc_metric_family_create(const xtc_metric_family_opts_t *uopts,
 		}
 		f->n_labels++;
 	}
-	__reg_add(f, XTC_METRIC_FAMILY, f->name);
+	if ((rc = __reg_add_unique(f, XTC_METRIC_FAMILY, f->name)) != XTC_OK) {
+		xtc_metric_family_destroy(f);
+		return rc;
+	}
 	if (o.help != NULL &&
 	    (rc = xtc_metrics_set_help(f, o.help)) != XTC_OK) {
 		xtc_metric_family_destroy(f);
@@ -1467,9 +1506,52 @@ xtc_metric_family_destroy(xtc_metric_family_t *f)
 }
 
 /*
+ * 1 if s is well-formed UTF-8 (RFC 3629: no overlongs, no surrogates,
+ * nothing past U+10FFFF), which the text format requires of a label
+ * value; one invalid value makes promtool refuse the whole page.
+ */
+static int
+__utf8_ok(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	unsigned c, lo, hi;
+	int n, i;
+
+	while ((c = *p++) != 0) {
+		if (c < 0x80)
+			continue;
+		lo = 0x80;
+		hi = 0xBF;
+		if (c >= 0xC2 && c <= 0xDF) {
+			n = 1;
+		} else if (c >= 0xE0 && c <= 0xEF) {
+			n = 2;
+			if (c == 0xE0)
+				lo = 0xA0;      /* overlong */
+			else if (c == 0xED)
+				hi = 0x9F;      /* surrogates */
+		} else if (c >= 0xF0 && c <= 0xF4) {
+			n = 3;
+			if (c == 0xF0)
+				lo = 0x90;      /* overlong */
+			else if (c == 0xF4)
+				hi = 0x8F;      /* past U+10FFFF */
+		} else {
+			return 0;
+		}
+		for (i = 0; i < n; i++, lo = 0x80, hi = 0xBF)
+			if (p[i] < lo || p[i] > hi)
+				return 0;
+		p += n;
+	}
+	return 1;
+}
+
+/*
  * The rendered label list of values: name="value" pairs joined by ',',
  * each value escaped as the text format asks (backslash, double quote
- * and newline).  Allocated; NULL on a NULL value or no memory.
+ * and newline).  Allocated; NULL on a NULL or invalid UTF-8 value or no
+ * memory (the caller tells them apart).
  */
 static char *
 __family_lbl(const xtc_metric_family_t *f, const char *const *values)
@@ -1484,7 +1566,7 @@ __family_lbl(const xtc_metric_family_t *f, const char *const *values)
 		return NULL;
 	b.p[0] = '\0';
 	for (i = 0; i < f->n_labels; i++) {
-		if (values[i] == NULL) {
+		if (values[i] == NULL || !__utf8_ok(values[i])) {
 			__os_free(b.p);
 			return NULL;
 		}
@@ -1545,7 +1627,7 @@ __family_with(xtc_metric_family_t *f, int kind, const char *const *values,
 	*out = NULL;
 	if ((lbl = __family_lbl(f, values)) == NULL) {
 		for (i = 0; i < f->n_labels; i++)
-			if (values[i] == NULL)
+			if (values[i] == NULL || !__utf8_ok(values[i]))
 				return XTC_E_INVAL;
 		return XTC_E_NOMEM;
 	}

@@ -614,8 +614,13 @@ test_metric_family(const MunitParameter p[], void *d)
 	xtc_gauge_t *g;
 	xtc_hist_t *h;
 	const char *v200[] = { "200", "GET" }, *v500[] = { "500", "POST" };
-	const char *vesc[] = { "a\"b\\c\nd", "GET" }, *vgpu[] = { "gpu0" };
+	const char *vesc[] = { "a\"b\\c\nd", "\xc3\xa9" };
+	const char *vgpu[] = { "gpu0" };
 	const char *vnull[] = { "200", NULL };
+	const char *vbad8[] = { "\xff\xfe", "GET" };
+	const char *vsurr[] = { "\xed\xa0\x80", "GET" };
+	const char *vlong[] = { "\xc0\xaf", "GET" };
+	xtc_counter_t *cdup;
 	char *page = NULL, key[16];
 	const char *vk[2];
 	const char *env;
@@ -668,6 +673,21 @@ test_metric_family(const MunitParameter p[], void *d)
 	    XTC_E_INVAL);
 	munit_assert_int(xtc_metric_family_gauge(req, v200, &g), ==,
 	    XTC_E_INVAL);
+	/* A label value must be UTF-8 (the page must parse). */
+	munit_assert_int(xtc_metric_family_counter(req, vbad8, &cx), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_metric_family_counter(req, vsurr, &cx), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_metric_family_counter(req, vlong, &cx), ==,
+	    XTC_E_INVAL);
+	/* A name already on the page is refused, family or plain. */
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_EXIST);
+	munit_assert_int(xtc_counter_create("davros.dup_total", &cdup), ==,
+	    XTC_OK);
+	fo.name = "davros_dup_total";
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_EXIST);
+	xtc_counter_destroy(cdup);
+	fo.name = "davros_requests_total";
 	xtc_counter_add(c200, 7);
 	xtc_counter_inc(c500);
 	for (i = 0; i < 3; i++) {
@@ -719,7 +739,7 @@ test_metric_family(const MunitParameter p[], void *d)
 	    "# TYPE davros_requests_total counter\n"
 	    "davros_requests_total{status=\"200\",method=\"GET\"} 7\n"
 	    "davros_requests_total{status=\"500\",method=\"POST\"} 1\n"
-	    "davros_requests_total{status=\"a\\\"b\\\\c\\nd\",method=\"GET\"} 0\n"
+	    "davros_requests_total{status=\"a\\\"b\\\\c\\nd\",method=\"\xc3\xa9\"} 0\n"
 	    "davros_requests_total{status=\"600\",method=\"GET\"} 0\n"));
 	munit_assert_not_null(strstr(page,
 	    "# TYPE davros_device_busy gauge\n"

@@ -417,6 +417,12 @@ The family's name (made a Prometheus name as for a plain metric) and
 its help text, or
 .Dv NULL ;
 copied.
+A name that renders the same as a registered metric or family is
+refused with
+.Dv XTC_E_EXIST
+(two
+.Li # TYPE
+lines for one name make the whole page invalid).
 .It Va label_names , Va n_labels
 1 to
 .Dv XTC_METRIC_FAMILY_LABELS_MAX
@@ -445,7 +451,7 @@ and
 return the child for the
 .Va n_labels
 .Fa values
-(any bytes but NUL; copied), creating it on first use.
+(UTF-8, as the text format requires; copied), creating it on first use.
 The child belongs to the family: do not destroy it, and keep the pointer
 for the hot path, since the lookup takes the family's lock and compares
 the values.
@@ -453,7 +459,8 @@ They return
 .Dv XTC_E_INVAL
 for a
 .Dv NULL
-argument or value, or the wrong kind.
+argument or value, a value that is not well-formed UTF-8 (pass client
+bytes through your own escaping first), or the wrong kind.
 At the bound a new tuple gets
 .Dv XTC_E_RESOURCE
 and no child; the children that exist keep working, and
