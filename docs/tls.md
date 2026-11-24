@@ -102,7 +102,10 @@ Default: `auto`, which uses OpenSSL (or LibreSSL, which installs the
 same library names) when its library and header are found, and
 otherwise builds with no TLS.  No other backend is picked
 automatically, so a build stays reproducible.  There is no runtime
-selection, the same discipline as the `xtc_io` backends.
+selection, the same discipline as the `xtc_io` backends.  An explicit
+`--with-tls=openssl` (or `libressl`) whose header is not on the default
+include path takes the flags from `pkg-config openssl`, as on Nix, where
+the headers sit in a separate `-dev` output.
 
 ```sh
 ./configure --with-tls=openssl    # what auto picks when it is found
