@@ -1797,6 +1797,7 @@ test_offloop_notify_spin(const MunitParameter p[], void *d)
 	xtc_notify_destroy(g_ns);
 	return MUNIT_OK;
 }
+
 /*
  * 6. A hot mutex does not wake sleepers only to lose (offloop_hot_mutex).
  *    HM_T threads hammer one amutex with short holds.  A release that
@@ -2131,6 +2132,195 @@ test_sync_objects_line_aligned(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The spin options of 2.4 (xtc_notify_create_opts, xtc_barrier_create_opts).
+ * Portable: they count the library's own sleeps, not the OS's context
+ * switches.
+ */
+#define OP_N 20000
+extern unsigned __xtc_notify_offloop_parks(xtc_notify_t *);
+extern unsigned __xtc_barrier_offloop_parks(xtc_barrier_t *);
+static xtc_notify_t *g_op;
+static int g_op_ack;
+
+/* Busy-wait ns of real time. */
+static void
+op_wait_ns(int64_t ns)
+{
+	int64_t t0 = xtc_clock_mono();
+	while (xtc_clock_mono() - t0 < ns)
+		;
+}
+
+static void *
+op_waiter(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < OP_N; i++) {
+		munit_assert_int(xtc_notify_wait(g_op, -1), ==, XTC_OK);
+		xtc_atomic_store_i32(&g_op_ack, i + 1, xtc_mo_seq_cst);
+	}
+	return NULL;
+}
+
+/*
+ * A notify's own spin budget (xtc_notify_create_opts, 2.4): spin_ns 0
+ * sleeps on every wait the signal has not reached yet, and a budget
+ * polls like the default (the same 2 us late signal) without the
+ * process-wide cap.  A timed wait polls under its own budget too, where
+ * the default never polls.
+ */
+static void *
+op_waiter_timed(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < OP_N; i++) {
+		munit_assert_int(xtc_notify_wait(g_op, 1000LL * 1000 * 1000),
+		    ==, XTC_OK);
+		xtc_atomic_store_i32(&g_op_ack, i + 1, xtc_mo_seq_cst);
+	}
+	return NULL;
+}
+
+static unsigned
+op_run(int64_t spin_ns, void *(*waiter)(void *), long *n_late)
+{
+	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
+	pthread_t th;
+	unsigned parks;
+	int64_t t0;
+	int i;
+
+	o.spin_ns = spin_ns;
+	munit_assert_int(xtc_notify_create_opts(&o, &g_op), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_op_ack, 0, xtc_mo_seq_cst);
+	*n_late = 0;
+	munit_assert_int(pthread_create(&th, NULL, waiter, NULL), ==, 0);
+	for (i = 0; i < OP_N; i++) {
+		t0 = xtc_clock_mono();
+		op_wait_ns(2000);
+		munit_assert_int(xtc_notify_signal(g_op), ==, XTC_OK);
+		*n_late += xtc_clock_mono() - t0 > 10000;
+		while (xtc_atomic_load_i32(&g_op_ack, xtc_mo_seq_cst) <= i)
+			;
+	}
+	(void)pthread_join(th, NULL);
+	parks = __xtc_notify_offloop_parks(g_op);
+	xtc_notify_destroy(g_op);
+	return parks;
+}
+
+static MunitResult
+test_offloop_notify_opts(const MunitParameter p[], void *d)
+{
+	xtc_notify_opts_t bad = XTC_NOTIFY_OPTS_INIT;
+	xtc_notify_t *n;
+	unsigned parks;
+	long late;
+	(void)p;
+	(void)d;
+	bad.size = 0;
+	munit_assert_int(xtc_notify_create_opts(&bad, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_notify_create_opts(NULL, &n), ==, XTC_E_INVAL);
+	if (getenv("XTC_UNDER_VALGRIND") != NULL)
+		return MUNIT_SKIP;
+	if (xtc_ncpus() < 2)
+		return MUNIT_SKIP;
+	parks = op_run(0, op_waiter, &late);
+	fprintf(stderr, "  spin_ns 0: %u parks / %d waits\n", parks, OP_N);
+	munit_assert_long((long)parks, >, (long)OP_N / 2);
+	parks = op_run(100 * 1000, op_waiter, &late);
+	fprintf(stderr, "  spin_ns 100us: %u parks / %d waits, %ld late\n",
+	    parks, OP_N, late);
+	munit_assert_long((long)parks, <, (long)OP_N / 10 + late);
+	parks = op_run(100 * 1000, op_waiter_timed, &late);
+	fprintf(stderr,
+	    "  spin_ns 100us timed: %u parks / %d waits, %ld "
+	    "late\n",
+	    parks, OP_N, late);
+	munit_assert_long((long)parks, <, (long)OP_N / 10 + late);
+	return MUNIT_OK;
+}
+
+/*
+ * xtc_barrier_create_opts (2.4): with a spin budget, two OS threads
+ * that meet every few microseconds release each other without
+ * sleeping; with none (xtc_barrier_create) every early arrival sleeps.
+ */
+#define BS_N 20000
+
+/* Waits that ran past the budget: a party that lost its CPU that long
+ * sleeps whatever the budget (as the notify test's late signals). */
+static int g_bs_late;
+
+static void
+bs_wait(xtc_barrier_t *b)
+{
+	int64_t t0 = xtc_clock_mono();
+	(void)xtc_barrier_wait(b);
+	if (xtc_clock_mono() - t0 > 100 * 1000)
+		(void)xtc_atomic_fetch_add_i32(&g_bs_late, 1, xtc_mo_relaxed);
+}
+
+static void *
+bs_party(void *arg)
+{
+	xtc_barrier_t *b = arg;
+	int i;
+	for (i = 0; i < BS_N; i++) {
+		op_wait_ns(2000);
+		bs_wait(b);
+	}
+	return NULL;
+}
+
+static unsigned
+bs_run(int64_t spin_ns)
+{
+	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
+	xtc_barrier_t *b;
+	pthread_t th;
+	unsigned parks;
+	int i;
+
+	o.parties = 2;
+	o.spin_ns = spin_ns;
+	munit_assert_int(xtc_barrier_create_opts(&o, &b), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_bs_late, 0, xtc_mo_relaxed);
+	munit_assert_int(pthread_create(&th, NULL, bs_party, b), ==, 0);
+	for (i = 0; i < BS_N; i++)
+		bs_wait(b);
+	(void)pthread_join(th, NULL);
+	parks = __xtc_barrier_offloop_parks(b);
+	xtc_barrier_destroy(b);
+	return parks;
+}
+
+static MunitResult
+test_barrier_opts(const MunitParameter p[], void *d)
+{
+	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
+	xtc_barrier_t *b;
+	unsigned p0, p1;
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_barrier_create_opts(&o, &b), ==, XTC_E_INVAL);
+	if (getenv("XTC_UNDER_VALGRIND") != NULL)
+		return MUNIT_SKIP;
+	if (xtc_ncpus() < 2)
+		return MUNIT_SKIP;
+	p0 = bs_run(0);
+	p1 = bs_run(100 * 1000);
+	fprintf(stderr,
+	    "  barrier: %u sleeps without a budget, %u with "
+	    "100 us (%d late waits), over %d rounds\n",
+	    p0, p1, g_bs_late, BS_N);
+	munit_assert_long((long)p0, >, (long)BS_N / 2);
+	munit_assert_long((long)p1, <, (long)BS_N / 10 + g_bs_late);
+	return MUNIT_OK;
+}
 static MunitTest tests[] = {
 	{ "/amutex_no_starve",    test_amutex_no_starve,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/amutex_recursive_exit", test_amutex_recursive_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -2155,6 +2345,8 @@ static MunitTest tests[] = {
 	{ "/offloop_hot_mutex",   test_offloop_hot_mutex,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/barrier",             test_barrier,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/barrier_opts",        test_barrier_opts,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/offloop_notify_opts", test_offloop_notify_opts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/gate",                test_gate,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fiber_timeout_expiry", test_fiber_timeout_expiry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/sem_two_waiters",     test_sem_two_waiters,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

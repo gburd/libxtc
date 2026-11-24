@@ -34,6 +34,10 @@ xtc_app_opts_t.sup off=32 size=8
 xtc_atomic_pid_t size=24 align=8
 xtc_atomic_pid_t.seq_ off=0 size=8
 xtc_atomic_pid_t.w_ off=8 size=16
+xtc_barrier_opts_t size=24 align=8
+xtc_barrier_opts_t.size off=0 size=8
+xtc_barrier_opts_t.parties off=8 size=4
+xtc_barrier_opts_t.spin_ns off=16 size=8
 xtc_batch_async_opts_t size=88 align=8
 xtc_batch_async_opts_t.size off=0 size=4
 xtc_batch_async_opts_t.version off=4 size=4
@@ -272,6 +276,9 @@ xtc_msg_info_t.data_size off=40 size=8
 xtc_msg_t size=16 align=8
 xtc_msg_t.data off=0 size=8
 xtc_msg_t.size off=8 size=8
+xtc_notify_opts_t size=16 align=8
+xtc_notify_opts_t.size off=0 size=8
+xtc_notify_opts_t.spin_ns off=8 size=8
 xtc_osproc_opts_t size=48 align=8
 xtc_osproc_opts_t.size off=0 size=8
 xtc_osproc_opts_t.name off=8 size=8
