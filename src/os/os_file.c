@@ -86,6 +86,59 @@ err_map(DWORD e)
 	}
 }
 
+/*
+ * xtc_fs_open with XTC_FS_NOFOLLOW.  A check of the path followed by an
+ * open of it would leave a window in which a writer of the directory
+ * swaps a reparse point in, and the open follows it: the shared
+ * directory NOFOLLOW is for.  So open the name itself, not what it
+ * points to (FILE_FLAG_OPEN_REPARSE_POINT), refuse the handle if it is a
+ * reparse point, and only then wrap it in a CRT fd.  XTC_E_INVAL for a
+ * reparse point, as on POSIX.
+ */
+static int
+win_open_nofollow(const char *path, uint32_t flags, int oflags, int *out_fd)
+{
+	BY_HANDLE_FILE_INFORMATION bi;
+	DWORD access = 0, disp;
+	HANDLE h;
+	int fd;
+
+	if (flags & XTC_FS_READ)  access |= GENERIC_READ;
+	if (flags & XTC_FS_WRITE) access |= GENERIC_WRITE;
+	if (access == 0)          access = GENERIC_READ;
+	if ((flags & XTC_FS_CREATE) && (flags & XTC_FS_EXCL))
+		disp = CREATE_NEW;
+	else if ((flags & XTC_FS_CREATE) && (flags & XTC_FS_TRUNC))
+		disp = CREATE_ALWAYS;
+	else if (flags & XTC_FS_CREATE)
+		disp = OPEN_ALWAYS;
+	else if (flags & XTC_FS_TRUNC)
+		disp = TRUNCATE_EXISTING;
+	else
+		disp = OPEN_EXISTING;
+	h = CreateFileA(path, access,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp,
+	    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_FILE_EXISTS ? XTC_E_INVAL :
+		    err_map(GetLastError());
+	if (!GetFileInformationByHandle(h, &bi)) {
+		(void)CloseHandle(h);
+		return XTC_E_IO;
+	}
+	if ((bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+		(void)CloseHandle(h);
+		return XTC_E_INVAL;
+	}
+	oflags &= _O_RDONLY | _O_WRONLY | _O_RDWR | _O_APPEND | _O_BINARY;
+	if ((fd = _open_osfhandle((intptr_t)h, oflags)) < 0) {
+		(void)CloseHandle(h);
+		return XTC_E_IO;
+	}
+	*out_fd = fd;
+	return XTC_OK;
+}
+
 int
 xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 {
@@ -103,14 +156,9 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 	if (flags & XTC_FS_APPEND) oflags |= _O_APPEND;
 	if (flags & XTC_FS_EXCL)   oflags |= _O_EXCL;
 	/* A Windows open does not block on a FIFO (XTC_FS_NONBLOCK has
-	 * nothing to do); a symlink is a reparse point the CRT follows, so
-	 * NOFOLLOW refuses one before the open. */
-	if ((flags & XTC_FS_NOFOLLOW) != 0) {
-		DWORD attr = GetFileAttributesA(path);
-		if (attr != INVALID_FILE_ATTRIBUTES &&
-		    (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-			return XTC_E_INVAL;
-	}
+	 * nothing to do).  A symlink is a reparse point the CRT follows. */
+	if ((flags & XTC_FS_NOFOLLOW) != 0)
+		return win_open_nofollow(path, flags, oflags, out_fd);
 	fd = _open(path, oflags, _S_IREAD | _S_IWRITE);
 	if (fd < 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND :
@@ -437,14 +485,17 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 
 	switch (ns->op) {
 	case __XTC_FS_NS_OPEN:
+		/* "created" is only read by the sim backend, POSIX-only. */
 		attr = GetFileAttributesA(ns->path);
-		if ((ns->flags & XTC_FS_NOFOLLOW) != 0 &&
-		    attr != INVALID_FILE_ATTRIBUTES &&
-		    (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-			return -ELOOP;
 		ns->created = (ns->flags & XTC_FS_CREATE) != 0 &&
 		    attr == INVALID_FILE_ATTRIBUTES;
 		rc = xtc_fs_open(ns->path, ns->flags, &fd);
+		/* xtc_fs_open's NOFOLLOW refusal is the POSIX ELOOP here; the
+		 * open checked the handle it opened, so a reparse point it
+		 * refused is the one it would have followed. */
+		if (rc == XTC_E_INVAL && (ns->flags & XTC_FS_NOFOLLOW) != 0 &&
+		    (ns->flags & XTC_FS_EXCL) == 0)
+			return -ELOOP;
 		return rc == XTC_OK ? fd : ns_errno(rc);
 	case __XTC_FS_NS_STAT:
 		rc = (ns->flags & XTC_FS_NOFOLLOW) != 0 ?

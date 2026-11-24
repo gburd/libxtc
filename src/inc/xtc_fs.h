@@ -47,7 +47,9 @@ extern "C" {
                                 * Buffer address, file offset and transfer
                                 * length must satisfy xtc_fs_dio_align(). */
 /* Refuse a symlink as the last path component (O_NOFOLLOW): the open
- * fails with XTC_E_INVAL instead of following it.  2.4. */
+ * fails with XTC_E_INVAL instead of following it.  A symlink among the
+ * directories of the path is still followed.  On Windows the refused
+ * symlink is a reparse point, checked on the opened handle.  2.4. */
 #define XTC_FS_NOFOLLOW 0x80u
 /* Do not block in the open itself (O_NONBLOCK), so a FIFO or a device
  * cannot hang the opener; the flag is cleared on the returned fd.  2.4. */

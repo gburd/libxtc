@@ -251,6 +251,56 @@ test_kind_nofollow(const MunitParameter p[], void *d)
 }
 #endif
 
+#if defined(_WIN32)
+#include <windows.h>
+/*
+ * Windows NOFOLLOW: the open takes the name itself and refuses a
+ * reparse point it opened, and a plain file still opens (and is created
+ * when asked).  Creating a symlink needs developer mode or the
+ * privilege; without either the refusal half is skipped.
+ */
+static MunitResult
+test_win_nofollow(const MunitParameter p[], void *d)
+{
+	char dir[512], file[700], link[700], made[700];
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	int fd = -1, have_link;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(dir, sizeof dir), ==, XTC_OK);
+	snprintf(file, sizeof file, "%s\\xtcfs-nf-%lu.dat", dir,
+	    (unsigned long)GetCurrentProcessId());
+	snprintf(link, sizeof link, "%s.lnk", file);
+	snprintf(made, sizeof made, "%s.new", file);
+	munit_assert_int(xtc_fs_open(file, XTC_FS_WRITE | XTC_FS_CREATE, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_pwrite(fd, "abcd", 4, 0, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	have_link = CreateSymbolicLinkA(link, file,
+	    0x2 /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */) != 0;
+	if (have_link) {
+		munit_assert_int(xtc_fs_open(link, XTC_FS_READ | XTC_FS_NOFOLLOW,
+		    &fd), ==, XTC_E_INVAL);
+		munit_assert_int(xtc_fs_open(link, XTC_FS_READ, &fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+		(void)DeleteFileA(link);
+	}
+	munit_assert_int(xtc_fs_open(file, XTC_FS_READ | XTC_FS_NOFOLLOW, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_fstat(fd, &st), ==, XTC_OK);
+	munit_assert_int64(st.bytes, ==, 4);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_open(made, XTC_FS_WRITE | XTC_FS_CREATE |
+	    XTC_FS_EXCL | XTC_FS_NOFOLLOW, &fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_open(made, XTC_FS_WRITE | XTC_FS_CREATE |
+	    XTC_FS_EXCL | XTC_FS_NOFOLLOW, &fd), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_unlink(made), ==, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(file), ==, XTC_OK);
+	return have_link ? MUNIT_OK : MUNIT_SKIP;
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/file_io",     test_file_io,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/namespace",   test_namespace,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -259,6 +309,8 @@ static MunitTest tests[] = {
 	{ "/einval",      test_einval,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/kind_nofollow", test_kind_nofollow, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#else
+	{ "/win_nofollow", test_win_nofollow, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

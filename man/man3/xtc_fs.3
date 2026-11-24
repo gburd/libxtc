@@ -148,7 +148,19 @@ of the descriptor: checking a path first and opening it second leaves a
 window in which the name can change.
 On Windows a FIFO does not block an open, and
 .Dv XTC_FS_NOFOLLOW
-refuses a reparse point (a symbolic link or junction).
+refuses a reparse point (a symbolic link or junction): the open takes
+the name itself
+.Pq Dv FILE_FLAG_OPEN_REPARSE_POINT
+and checks the handle it got, so a reparse point swapped in during the
+open is refused, not followed.
+On every platform
+.Dv XTC_FS_NOFOLLOW
+covers the last component only: a symbolic link among the directories
+of
+.Fa path
+is followed (there is no
+.Dv RESOLVE_NO_SYMLINKS
+form); open a directory you trust and name the file under it.
 .Fn xtc_fs_pread
 and
 .Fn xtc_fs_pwrite
