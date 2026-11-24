@@ -152,7 +152,9 @@ tls_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 #if !defined(_WIN32)
 	{
 		struct pollfd p;
-		int ms = to < 0 ? -1 : (int)((to + 999999) / 1000000);
+		int ms = to < 0 ? -1 :
+		    to / 1000000 >= 0x7fffffff ? 0x7fffffff :
+		                                 (int)((to + 999999) / 1000000);
 		p.fd = fd;
 		p.events = (interest & XTC_IO_READABLE) ? POLLIN : POLLOUT;
 		do {
