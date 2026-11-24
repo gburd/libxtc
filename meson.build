@@ -441,6 +441,7 @@ lib_sources = files(
   'src/ptc/iosched.c',
   'src/ptc/dump.c',
   'src/ptc/aio.c',
+  'src/ptc/fswatch.c',
   'src/orc/sup.c',
   'src/orc/reg.c',
   'src/orc/svr.c',

@@ -183,6 +183,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/ptc/iosched.c \
 	$(srcdir)/../src/ptc/dump.c \
 	$(srcdir)/../src/ptc/aio.c \
+	$(srcdir)/../src/ptc/fswatch.c \
 	$(srcdir)/../src/orc/sup.c \
 	$(srcdir)/../src/orc/reg.c \
 	$(srcdir)/../src/orc/svr.c \
@@ -282,6 +283,7 @@ LIB_OBJS	= \
 	iosched.o \
 	dump.o \
 	aio.o \
+	fswatch.o \
 	sup.o \
 	reg.o \
 	svr.o \
@@ -794,6 +796,8 @@ dump.o: $(srcdir)/../src/ptc/dump.c xtc_config.h
 
 aio.o: $(srcdir)/../src/ptc/aio.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/aio.c
+fswatch.o: $(srcdir)/../src/ptc/fswatch.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/fswatch.c
 
 sync.o: $(srcdir)/../src/ptc/sync.c xtc_config.h
 	$(CC) $(CFLAGS) $(XTC_ALIGN_CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/sync.c

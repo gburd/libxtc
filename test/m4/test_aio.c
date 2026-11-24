@@ -584,6 +584,115 @@ test_aio_ns_offload(const MunitParameter p[], void *d)
 }
 #endif
 
+#if !defined(_WIN32)
+/*
+ * Directory watch (2.4): a fiber parked in xtc_fs_watch_wait wakes when
+ * a peer fiber renames a file into the directory, times out when
+ * nothing changes, and wakes once for a burst of five changes made
+ * before it looked (they coalesce).
+ */
+struct watch_ctx {
+	char dir[600];
+	int rc_change, rc_quiet, rc_burst, rc_after, writer_done;
+};
+
+static void
+watch_writer(void *arg)
+{
+	struct watch_ctx *c = arg;
+	char a[700], b[700];
+	int fd, i;
+
+	(void)xtc_proc_sleep(20 * 1000 * 1000);   /* the waiter is parked */
+	snprintf(a, sizeof a, "%s/x.tmp", c->dir);
+	snprintf(b, sizeof b, "%s/x.0", c->dir);
+	fd = xtc_aio_open(a, XTC_FS_WRITE | XTC_FS_CREATE);
+	if (fd >= 0)
+		(void)xtc_fs_close(fd);
+	(void)xtc_aio_rename(a, b);
+	(void)xtc_proc_sleep(250 * 1000 * 1000);
+	/* A burst: five changes before the waiter looks again. */
+	for (i = 0; i < 5; i++) {
+		snprintf(a, sizeof a, "%s/y.%d", c->dir, i);
+		fd = xtc_aio_open(a, XTC_FS_WRITE | XTC_FS_CREATE);
+		if (fd >= 0)
+			(void)xtc_fs_close(fd);
+	}
+	c->writer_done = 1;
+}
+
+static void
+watch_waiter(void *arg)
+{
+	struct watch_ctx *c = arg;
+	xtc_fs_watch_t *w = NULL;
+
+	if (xtc_fs_watch_open(c->dir, &w) != XTC_OK)
+		return;
+	c->rc_change = xtc_fs_watch_wait(w, 2LL * 1000 * 1000 * 1000);
+	/* The create, close and rename may straddle that wake: let the
+	 * writer finish them and take what is left as one. */
+	(void)xtc_proc_sleep(50 * 1000 * 1000);
+	(void)xtc_fs_watch_wait(w, 0);
+	c->rc_quiet = xtc_fs_watch_wait(w, 50LL * 1000 * 1000);
+	while (!c->writer_done)
+		(void)xtc_proc_sleep(10 * 1000 * 1000);
+	c->rc_burst = xtc_fs_watch_wait(w, 2LL * 1000 * 1000 * 1000);
+	c->rc_after = xtc_fs_watch_wait(w, 50LL * 1000 * 1000);
+	xtc_fs_watch_close(w);
+}
+
+static MunitResult
+test_fs_watch(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct watch_ctx c;
+	char tmpdir[512], path[700];
+	xtc_fs_watch_t *w = NULL;
+	int fd, i;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(c.dir, sizeof c.dir, "%s/xtc_watch_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(c.dir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(c.dir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(c.dir), ==, XTC_OK);
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_waiter, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_writer, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	munit_assert_int(c.rc_change, ==, XTC_OK);
+	munit_assert_int(c.rc_quiet, ==, XTC_E_AGAIN);
+	munit_assert_int(c.rc_burst, ==, XTC_OK);
+	munit_assert_int(c.rc_after, ==, XTC_E_AGAIN);   /* coalesced */
+
+	/* Off a proc it blocks the thread, with the same answers. */
+	munit_assert_int(xtc_fs_watch_open(c.dir, &w), ==, XTC_OK);
+	munit_assert_int(xtc_fs_watch_wait(w, 10 * 1000 * 1000), ==,
+	    XTC_E_AGAIN);
+	snprintf(path, sizeof path, "%s/x.0", c.dir);
+	munit_assert_int(xtc_fs_unlink(path), ==, XTC_OK);
+	munit_assert_int(xtc_fs_watch_wait(w, 1000LL * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_fs_watch_close(w);
+	munit_assert_int(xtc_fs_watch_open(path, &w), ==, XTC_E_NOTFOUND);
+	for (i = 0; i < 5; i++) {
+		snprintf(path, sizeof path, "%s/y.%d", c.dir, i);
+		(void)xtc_fs_unlink(path);
+	}
+	munit_assert_int(xtc_fs_watch_open(tmpdir, NULL), ==, XTC_E_INVAL);
+	(void)xtc_fs_rmdir(c.dir);
+	return MUNIT_OK;
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/roundtrip",         test_aio_roundtrip,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/roundtrip_offload", test_aio_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -593,6 +702,7 @@ static MunitTest tests[] = {
 	{ "/vec_bounds",        test_aiov_bounds,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns",                test_aio_ns,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns_offload",        test_aio_ns_offload,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

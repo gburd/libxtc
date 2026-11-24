@@ -122,6 +122,34 @@ xtc_fs_rename(const char *from, const char *to); /* atomic replace */
 XTC_API int xtc_fs_mkdir(const char *path);
 XTC_API int xtc_fs_rmdir(const char *path);
 
+/* ---- directory change watch (2.4) ---- */
+/*
+ * Wake when something in one directory changed: an entry was created,
+ * removed, renamed, written or had its attributes changed.  Every change
+ * since the last wait coalesces into one wake; the watch says that, not
+ * what, so rescan the directory after each one.  Not recursive.
+ *
+ *   xtc_fs_watch_open   watch the directory path.  XTC_E_INVAL if it is
+ *                       not a directory, XTC_E_NOTFOUND, XTC_E_NOMEM, or
+ *                       the error of arming the kernel watch.
+ *   xtc_fs_watch_wait   XTC_OK when something changed since the last
+ *                       wait (or the open), XTC_E_AGAIN when timeout_ns
+ *                       (< 0: no limit) passed first.  On a proc it
+ *                       parks the fiber (a kill ends it as for
+ *                       xtc_proc_wait_fd); off one it blocks the thread.
+ *   xtc_fs_watch_close  release it.
+ *
+ * inotify on Linux and EVFILT_VNODE on the BSDs and macOS (which sees
+ * the directory's entries change, not a write inside a file that keeps
+ * its name); elsewhere (illumos, AIX, Windows) and under the simulator
+ * the wait compares the directory's names, sizes and modification times
+ * every 100 ms.  One watch per waiting proc.  See xtc_fs(3).
+ */
+typedef struct xtc_fs_watch xtc_fs_watch_t;
+XTC_API int xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out);
+XTC_API int xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns);
+XTC_API void xtc_fs_watch_close(xtc_fs_watch_t *w);
+
 /* ---- temporary files ---- */
 XTC_API int
 xtc_fs_tmpdir(char *buf, size_t cap); /* $TMPDIR/$TMP/$TEMP, else /tmp */

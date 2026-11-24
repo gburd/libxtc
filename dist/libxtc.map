@@ -193,6 +193,9 @@ XTC_2.4 {
 		xtc_aio_unlink;
 		xtc_fs_fstat;
 		xtc_fs_lstat;
+		xtc_fs_watch_close;
+		xtc_fs_watch_open;
+		xtc_fs_watch_wait;
 		xtc_sim_io_ns_crash;
 		xtc_sim_io_ns_enable;
 } XTC_2.3;

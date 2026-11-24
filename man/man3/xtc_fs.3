@@ -24,7 +24,10 @@
 .Nm xtc_fs_mkstemp ,
 .Nm xtc_fs_dir_open ,
 .Nm xtc_fs_dir_next ,
-.Nm xtc_fs_dir_close
+.Nm xtc_fs_dir_close ,
+.Nm xtc_fs_watch_open ,
+.Nm xtc_fs_watch_wait ,
+.Nm xtc_fs_watch_close
 .Nd portable synchronous filesystem helpers
 .Sh SYNOPSIS
 .In xtc.h
@@ -71,6 +74,12 @@
 .Fn xtc_fs_dir_next "xtc_fs_dir_t *d" "const char **out_name"
 .Ft void
 .Fn xtc_fs_dir_close "xtc_fs_dir_t *d"
+.Ft int
+.Fn xtc_fs_watch_open "const char *path" "xtc_fs_watch_t **out"
+.Ft int
+.Fn xtc_fs_watch_wait "xtc_fs_watch_t *w" "int64_t timeout_ns"
+.Ft void
+.Fn xtc_fs_watch_close "xtc_fs_watch_t *w"
 .Sh DESCRIPTION
 These functions are a small, uniform surface over the platform's file
 API (POSIX file descriptors and directories, or the Win32 equivalents),
@@ -248,6 +257,41 @@ sets
 to
 .Dv NULL
 at the end of the directory.
+.Ss Directory change watch
+.Fn xtc_fs_watch_open
+(2.4) watches the directory
+.Fa path
+for changes to its entries: one created, removed, renamed, written, or
+with its attributes changed.
+.Fn xtc_fs_watch_wait
+returns
+.Dv XTC_OK
+when something changed since the last wait (or the open), and
+.Dv XTC_E_AGAIN
+when
+.Fa timeout_ns
+.Pq negative: no limit
+passed first.
+It says that something changed, not what: every change since the last
+wait is one wake, so a burst of renames costs one wait, and the caller
+rescans the directory after each.
+On a proc it parks the fiber and the loop keeps running; off a proc it
+blocks the thread.
+A kill ends a parked wait as it ends
+.Xr xtc_proc_wait_fd 3 .
+.Fn xtc_fs_watch_close
+releases the watch.
+.Pp
+The watch is inotify on Linux and
+.Dv EVFILT_VNODE
+on FreeBSD, the other BSDs and macOS, where it sees the directory's
+entries change but not a write inside a file that keeps its name.
+On illumos, AIX and Windows, and on every platform under the simulator,
+the wait compares a signature of the directory (each entry's name, size
+and modification time) every 100 ms.
+On Windows a modification time has one-second resolution on some file
+systems, so two writes to one name in the same second can look like one;
+a rename, create or remove always changes the signature.
 .Pp
 These are blocking calls.
 On a fiber loop, prefer
@@ -269,9 +313,21 @@ on allocation failure, or
 .Dv XTC_E_IO
 for an underlying I/O error.
 .Fn xtc_fs_exists
-returns 1 or 0 and
+returns 1 or 0, and
 .Fn xtc_fs_dir_close
-returns nothing.
+and
+.Fn xtc_fs_watch_close
+return nothing.
+.Fn xtc_fs_watch_wait
+returns
+.Dv XTC_E_AGAIN
+on its timeout, and
+.Fn xtc_fs_watch_open
+returns
+.Dv XTC_E_INVAL
+when
+.Fa path
+is not a directory.
 .Sh SEE ALSO
 .Xr xtc_aio 3 ,
 .Xr xtc_strerror 3

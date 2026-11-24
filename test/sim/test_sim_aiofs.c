@@ -27,8 +27,12 @@
  *	  DURABLE   after the crash (xtc_sim_io_ns_crash), each writer's
  *	            newest checkpoint is at least its last acknowledged one,
  *	            and every checkpoint file holds its own sequence number.
+ *	  WATCH     a watcher parked in xtc_fs_watch_wait (the poll the sim
+ *	            uses on every platform) wakes for the writers' changes
+ *	            and is woken at least once.
  *	  REPLAY    the same seed gives the same fingerprint (the order of
- *	            the ops' results, and the names left after the crash).
+ *	            the ops' results, the watcher's wakes, and the names
+ *	            left after the crash).
  *
  *	usage: test_sim_aiofs [base [count]]
  */
@@ -72,6 +76,7 @@ static uint64_t g_fp;        /* fingerprint (replay) */
 static int g_noeffect;       /* NOEFFECT violations */
 static char g_why[256];
 static int g_done;
+static int g_wakes;          /* the watcher's change wakes */
 
 static void
 fold(uint64_t v)
@@ -191,6 +196,26 @@ reader(void *arg)
 	}
 }
 
+/* Waits for changes in the directory for a bounded number of waits
+ * (a killed writer never says it is done). */
+static void
+watcher(void *arg)
+{
+	xtc_fs_watch_t *w = NULL;
+	int rc, k;
+
+	(void)arg;
+	if (xtc_fs_watch_open(g_dir, &w) != XTC_OK)
+		return;
+	for (k = 0; k < 40 && g_done < N_WRITERS; k++) {
+		rc = xtc_fs_watch_wait(w, 500 * 1000);
+		if (rc == XTC_OK)
+			g_wakes++;
+		fold((uint64_t)rc);
+	}
+	xtc_fs_watch_close(w);
+}
+
 static void
 killer(void *arg)
 {
@@ -294,6 +319,7 @@ run_one(uint64_t seed, uint64_t *out_fp)
 	g_noeffect = 0;
 	g_why[0] = '\0';
 	g_done = 0;
+	g_wakes = 0;
 	(void)snprintf(g_dir, sizeof g_dir, "%s/sim_aiofs_XXXXXX",
 	    td != NULL && td[0] != '\0' ? td : "/tmp");
 	if (mkdtemp(g_dir) == NULL)
@@ -312,6 +338,7 @@ run_one(uint64_t seed, uint64_t *out_fp)
 		    (void *)(intptr_t)i, NULL, &g_w[i].pid);
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), reader, NULL, NULL, NULL);
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 2), killer, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), watcher, NULL, NULL, NULL);
 	rc = xtc_sim_exec_run(e, seed, MAX_STEPS);
 	xtc_sim_io_faults_disable();
 	xtc_exec_destroy(e);
@@ -319,6 +346,11 @@ run_one(uint64_t seed, uint64_t *out_fp)
 	if (rc != XTC_OK) {
 		printf("  seed 0x%016llx: FAIL run rc=%d (done %d)\n",
 		    (unsigned long long)seed, rc, g_done);
+		bad = 1;
+	}
+	if (g_wakes == 0) {
+		printf("  seed 0x%016llx: FAIL WATCH: the watcher never woke\n",
+		    (unsigned long long)seed);
 		bad = 1;
 	}
 	if (g_noeffect != 0) {
@@ -377,7 +409,8 @@ main(int argc, char **argv)
 	if (fails == 0) {
 		printf("OK: namespace-AIO DST -- %d seeds: failed ops change "
 		    "nothing, killed opens leak no fd, acked checkpoints "
-		    "survive the crash, replay identical\n", n);
+		    "survive the crash, the watch wakes, replay identical\n",
+		    n);
 		return 0;
 	}
 	printf("FAIL: %d/%d namespace-AIO seeds failed\n", fails, n);

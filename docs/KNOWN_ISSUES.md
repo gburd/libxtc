@@ -52,6 +52,15 @@ To accept only a regular file, open with both flags and check
 `xtc_fs_fstat` of the fd: a stat of the path before the open leaves a
 window in which the name can change.
 
+`xtc_fs_watch_open` / `_wait` / `_close` wake a proc when an entry of
+one directory changed, every change since the last wait coalesced into
+one wake: inotify on Linux, `EVFILT_VNODE` on the BSDs and macOS (entry
+changes only, not a write inside a file), and a 100 ms poll of the
+directory's names, sizes and times on illumos, AIX and Windows.  Two
+servers sharing a directory no longer need its 1 s mtime to notice each
+other.  `ReadDirectoryChangesW` is not used: the IOCP backend does not
+route its completion to a fiber, so Windows polls.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are
