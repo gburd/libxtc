@@ -434,7 +434,13 @@ distinct, and for a histogram not
 .Dq le ;
 copied.
 .It Va max_children
-The cardinality bound: 0 is 1024, at most 65536.
+The cardinality bound: 0 is 1024, or 64 for a log-linear histogram; at
+most 65536.
+Each child is one metric of the family's kind, sharded per CPU like any
+other: about 70 bytes per CPU for a counter or gauge, 600 for a
+fixed-bound histogram and 5 KiB for a log-linear one.
+On 48 CPUs that is 3.3 KiB, 28 KiB and 245 KiB per child, so 1024
+log-linear children would hold 250 MiB; size the bound with it.
 .It Va hist_bounds , Va n_hist_bounds , Va hist_scale
 For a histogram: fixed bucket bounds as for
 .Fn xtc_hist_create_bounds
@@ -453,8 +459,9 @@ return the child for the
 .Fa values
 (UTF-8, as the text format requires; copied), creating it on first use.
 The child belongs to the family: do not destroy it, and keep the pointer
-for the hot path, since the lookup takes the family's lock and compares
-the values.
+for the hot path, since the lookup renders the values and takes the
+family's lock for a hash probe (a few hundred nanoseconds at any child
+count; a label list longer than 256 bytes also allocates).
 They return
 .Dv XTC_E_INVAL
 for a

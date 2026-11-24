@@ -16,9 +16,14 @@ names) and `xtc_metric_family_counter` / `_gauge` / `_hist`, which
 return the child for a tuple of label values.  The page renders a
 family once, one HELP and TYPE, a labelled sample per child;
 `promtool check metrics` accepts it.  The family's cardinality is
-bounded (1024 children by default, `max_children` up to 65536): past
-it a new tuple gets `XTC_E_RESOURCE` and no child, existing children
-keep working, and `xtc_metric_family_refused` counts the refusals.
+bounded (1024 children by default, 64 for a log-linear histogram,
+`max_children` up to 65536): past it a new tuple gets `XTC_E_RESOURCE`
+and no child, existing children keep working, and
+`xtc_metric_family_refused` counts the refusals.  Each child is a
+per-CPU sharded metric: on 48 CPUs a counter child holds 3.3 KiB, a
+fixed-bound histogram 28 KiB and a log-linear one 245 KiB.  A label
+value must be UTF-8 (`XTC_E_INVAL` otherwise), and a family cannot take
+a name already on the page (`XTC_E_EXIST`), so the page always parses.
 `xtc_metrics_iterate` reports a family as the new kind
 `XTC_METRIC_FAMILY`; a visitor that switches over the kind needs a
 default.

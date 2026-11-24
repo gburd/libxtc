@@ -1065,6 +1065,7 @@ struct prom_buf {
 	char *p;
 	size_t len, cap;
 	int nomem;
+	int borrowed;   /* p is the caller's buffer: copy it out to grow */
 };
 
 static void __pb_printf(struct prom_buf *b, const char *fmt, ...)
@@ -1093,7 +1094,14 @@ __pb_printf(struct prom_buf *b, const char *fmt, ...)
 			return;
 		}
 		ncap = b->cap * 2 + (size_t)n;
-		if (__os_realloc(b->p, ncap, (void **)&np) != XTC_OK) {
+		if (b->borrowed) {
+			if (__os_malloc(ncap, (void **)&np) != XTC_OK) {
+				b->nomem = 1;
+				return;
+			}
+			memcpy(np, b->p, b->len + 1);
+			b->borrowed = 0;
+		} else if (__os_realloc(b->p, ncap, (void **)&np) != XTC_OK) {
 			b->nomem = 1;
 			return;
 		}
@@ -1344,12 +1352,16 @@ __prom_entry(struct prom_buf *b, const struct stats_registry_entry *e)
 /* ---- labelled families ---- */
 
 #define XTC_FAMILY_CHILDREN_DEFAULT 1024
+/* A log-linear histogram child holds 640 buckets per CPU (about 5 KiB
+ * per CPU), so its default bound is lower. */
+#define XTC_FAMILY_CHILDREN_DEFAULT_LOGHIST 64
 #define XTC_FAMILY_CHILDREN_MAX 65536
 
 /* One child: its label values (rendered `a="x",b="y"`, escaped) and the
  * metric.  The rendered list is also the lookup key. */
 struct fam_child {
 	char *lbl;
+	uint64_t hash;   /* of lbl */
 	void *m;   /* xtc_counter_t, xtc_gauge_t or xtc_hist_t */
 };
 
@@ -1363,8 +1375,10 @@ struct xtc_metric_family {
 	double bounds[XTC_HIST_BOUNDS_MAX];
 	double scale;          /* histogram: exposition factor */
 	pthread_mutex_t lock;  /* children; taken after __stats_reg_lock */
-	struct fam_child *kids;
+	struct fam_child *kids; /* in creation order (the page's order) */
 	int n_kids, cap_kids;
+	int *slots;            /* open addressing: kids index + 1, 0 = empty */
+	int n_slots;           /* a power of two, > 2 * n_kids */
 	uint64_t refused;      /* new tuples refused at the bound */
 };
 
@@ -1444,8 +1458,10 @@ xtc_metric_family_create(const xtc_metric_family_opts_t *uopts,
 		return rc;
 	f->kind = o.kind;
 	strncpy(f->name, o.name, XTC_STATS_NAME_MAX - 1);
-	f->max = o.max_children != 0 ? o.max_children :
-	                               XTC_FAMILY_CHILDREN_DEFAULT;
+	f->max = o.max_children != 0                         ? o.max_children :
+	    o.kind == XTC_METRIC_HIST && o.hist_bounds == NULL ?
+	                                     XTC_FAMILY_CHILDREN_DEFAULT_LOGHIST :
+	                                     XTC_FAMILY_CHILDREN_DEFAULT;
 	f->n_bounds = o.hist_bounds != NULL ? o.n_hist_bounds : 0;
 	if (f->n_bounds > 0)
 		memcpy(f->bounds, o.hist_bounds,
@@ -1499,6 +1515,8 @@ xtc_metric_family_destroy(xtc_metric_family_t *f)
 	}
 	if (f->kids != NULL)
 		__os_free(f->kids);
+	if (f->slots != NULL)
+		__os_free(f->slots);
 	for (i = 0; i < f->n_labels; i++)
 		__os_free(f->labels[i]);
 	(void)pthread_mutex_destroy(&f->lock);
@@ -1548,46 +1566,109 @@ __utf8_ok(const char *s)
 }
 
 /*
- * The rendered label list of values: name="value" pairs joined by ',',
- * each value escaped as the text format asks (backslash, double quote
- * and newline).  Allocated; NULL on a NULL or invalid UTF-8 value or no
- * memory (the caller tells them apart).
+ * Render the label list of values into *b: name="value" pairs joined by
+ * ',', each value escaped as the text format asks (backslash, double
+ * quote and newline).  b starts as the caller's stack buffer and grows
+ * on the heap only for a long list (the caller frees b->p when it is
+ * not that buffer).  XTC_OK, XTC_E_INVAL for a NULL or non-UTF-8 value,
+ * XTC_E_NOMEM.
  */
-static char *
-__family_lbl(const xtc_metric_family_t *f, const char *const *values)
+static int
+__family_lbl(const xtc_metric_family_t *f, const char *const *values,
+    struct prom_buf *b)
 {
-	struct prom_buf b;
 	const char *c;
 	int i;
 
-	memset(&b, 0, sizeof b);
-	b.cap = 64;
-	if (__os_malloc(b.cap, (void **)&b.p) != XTC_OK)
-		return NULL;
-	b.p[0] = '\0';
+	for (i = 0; i < f->n_labels; i++)
+		if (values[i] == NULL || !__utf8_ok(values[i]))
+			return XTC_E_INVAL;
+	b->p[0] = '\0';
 	for (i = 0; i < f->n_labels; i++) {
-		if (values[i] == NULL || !__utf8_ok(values[i])) {
-			__os_free(b.p);
-			return NULL;
-		}
-		__pb_printf(&b, "%s%s=\"", i > 0 ? "," : "", f->labels[i]);
+		__pb_printf(b, "%s%s=\"", i > 0 ? "," : "", f->labels[i]);
 		for (c = values[i]; *c != '\0'; c++) {
 			if (*c == '\\')
-				__pb_printf(&b, "\\\\");
+				__pb_printf(b, "\\\\");
 			else if (*c == '"')
-				__pb_printf(&b, "\\\"");
+				__pb_printf(b, "\\\"");
 			else if (*c == '\n')
-				__pb_printf(&b, "\\n");
+				__pb_printf(b, "\\n");
 			else
-				__pb_printf(&b, "%c", *c);
+				__pb_printf(b, "%c", *c);
 		}
-		__pb_printf(&b, "\"");
+		__pb_printf(b, "\"");
 	}
-	if (b.nomem) {
-		__os_free(b.p);
-		return NULL;
+	return b->nomem ? XTC_E_NOMEM : XTC_OK;
+}
+
+/* FNV-1a of a rendered label list. */
+static uint64_t
+__family_hash(const char *lbl)
+{
+	uint64_t h = 0xcbf29ce484222325ull;
+	for (; *lbl != '\0'; lbl++)
+		h = (h ^ (unsigned char)*lbl) * 0x100000001b3ull;
+	return h;
+}
+
+/* The kids index of lbl, or -1.  Under f->lock. */
+static int
+__family_find(const xtc_metric_family_t *f, const char *lbl, uint64_t h)
+{
+	unsigned mask, k;
+	int s;
+
+	if (f->n_slots == 0)
+		return -1;
+	mask = (unsigned)f->n_slots - 1;
+	for (k = (unsigned)h & mask; (s = f->slots[k]) != 0; k = (k + 1) & mask)
+		if (f->kids[s - 1].hash == h &&
+		    strcmp(f->kids[s - 1].lbl, lbl) == 0)
+			return s - 1;
+	return -1;
+}
+
+/* Put kids index i into the slot table.  Under f->lock, with room. */
+static void
+__family_slot_put(xtc_metric_family_t *f, int i)
+{
+	unsigned mask = (unsigned)f->n_slots - 1, k;
+
+	for (k = (unsigned)f->kids[i].hash & mask; f->slots[k] != 0;
+	    k = (k + 1) & mask)
+		;
+	f->slots[k] = i + 1;
+}
+
+/* Make room for one more child: kids and the slot table (kept at most
+ * half full).  Under f->lock.  XTC_OK or XTC_E_NOMEM. */
+static int
+__family_grow(xtc_metric_family_t *f)
+{
+	struct fam_child *nk;
+	int ncap, ns, *nslots, i, rc;
+
+	if (f->n_kids == f->cap_kids) {
+		ncap = f->cap_kids != 0 ? f->cap_kids * 2 : 8;
+		if ((rc = __os_realloc(f->kids, (size_t)ncap * sizeof *nk,
+		         (void **)&nk)) != XTC_OK)
+			return rc;
+		f->kids = nk;
+		f->cap_kids = ncap;
 	}
-	return b.p;
+	if (2 * (f->n_kids + 1) < f->n_slots)
+		return XTC_OK;
+	ns = f->n_slots != 0 ? f->n_slots * 2 : 16;
+	if ((rc = __os_calloc((size_t)ns, sizeof *nslots,
+	         (void **)&nslots)) != XTC_OK)
+		return rc;
+	if (f->slots != NULL)
+		__os_free(f->slots);
+	f->slots = nslots;
+	f->n_slots = ns;
+	for (i = 0; i < f->n_kids; i++)
+		__family_slot_put(f, i);
+	return XTC_OK;
 }
 
 /* A new child metric of the family's kind, unregistered. */
@@ -1617,49 +1698,44 @@ static int
 __family_with(xtc_metric_family_t *f, int kind, const char *const *values,
     void **out)
 {
-	struct fam_child *nk;
-	char *lbl;
+	char stack[256];
+	struct prom_buf b;
+	uint64_t h;
 	void *m = NULL;
-	int i, rc = XTC_OK, ncap;
+	int i, rc;
 
 	if (f == NULL || values == NULL || out == NULL || f->kind != kind)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((lbl = __family_lbl(f, values)) == NULL) {
-		for (i = 0; i < f->n_labels; i++)
-			if (values[i] == NULL || !__utf8_ok(values[i]))
-				return XTC_E_INVAL;
-		return XTC_E_NOMEM;
-	}
+	memset(&b, 0, sizeof b);
+	b.p = stack;
+	b.cap = sizeof stack;
+	b.borrowed = 1;
+	if ((rc = __family_lbl(f, values, &b)) != XTC_OK)
+		goto out;
+	h = __family_hash(b.p);
 	(void)__xtc_mtx_lock(&f->lock);
-	for (i = 0; i < f->n_kids; i++)
-		if (strcmp(f->kids[i].lbl, lbl) == 0) {
-			m = f->kids[i].m;
-			break;
-		}
-	if (m == NULL && f->n_kids >= f->max) {
+	if ((i = __family_find(f, b.p, h)) >= 0) {
+		m = f->kids[i].m;
+	} else if (f->n_kids >= f->max) {
 		f->refused++;
 		rc = XTC_E_RESOURCE;
-	} else if (m == NULL) {
-		if (f->n_kids == f->cap_kids) {
-			ncap = f->cap_kids != 0 ? f->cap_kids * 2 : 8;
-			if ((rc = __os_realloc(f->kids, (size_t)ncap * sizeof *nk,
-			         (void **)&nk)) == XTC_OK) {
-				f->kids = nk;
-				f->cap_kids = ncap;
-			}
-		}
-		if (rc == XTC_OK && (rc = __family_child_new(f, &m)) == XTC_OK) {
-			f->kids[f->n_kids].lbl = lbl;
+	} else if ((rc = __family_grow(f)) == XTC_OK &&
+	    (rc = __os_strdup(b.p, &f->kids[f->n_kids].lbl)) == XTC_OK) {
+		if ((rc = __family_child_new(f, &m)) == XTC_OK) {
+			f->kids[f->n_kids].hash = h;
 			f->kids[f->n_kids].m = m;
+			__family_slot_put(f, f->n_kids);
 			f->n_kids++;
-			lbl = NULL;
+		} else {
+			__os_free(f->kids[f->n_kids].lbl);
 		}
 	}
 	(void)__xtc_mtx_unlock(&f->lock);
-	if (lbl != NULL)
-		__os_free(lbl);
 	*out = m;
+out:
+	if (!b.borrowed)
+		__os_free(b.p);
 	return rc;
 }
 

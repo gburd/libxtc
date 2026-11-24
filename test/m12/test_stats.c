@@ -621,7 +621,7 @@ test_metric_family(const MunitParameter p[], void *d)
 	const char *vsurr[] = { "\xed\xa0\x80", "GET" };
 	const char *vlong[] = { "\xc0\xaf", "GET" };
 	xtc_counter_t *cdup;
-	char *page = NULL, key[16];
+	char *page = NULL, key[16], longv[400];
 	const char *vk[2];
 	const char *env;
 	FILE *fp;
@@ -653,13 +653,13 @@ test_metric_family(const MunitParameter p[], void *d)
 	fo.size = sizeof fo;
 	munit_assert_int(xtc_metric_family_create(NULL, &bad), ==, XTC_E_INVAL);
 
-	/* A counter family, bounded at 4 children. */
+	/* A counter family, bounded at 5 children. */
 	fo.kind = XTC_METRIC_COUNTER;
 	fo.name = "davros_requests_total";
 	fo.help = "Requests by status.";
 	fo.label_names = sl;
 	fo.n_labels = 2;
-	fo.max_children = 4;
+	fo.max_children = 5;
 	munit_assert_int(xtc_metric_family_create(&fo, &req), ==, XTC_OK);
 	munit_assert_int(xtc_metric_family_counter(req, v200, &c200), ==,
 	    XTC_OK);
@@ -680,6 +680,15 @@ test_metric_family(const MunitParameter p[], void *d)
 	    XTC_E_INVAL);
 	munit_assert_int(xtc_metric_family_counter(req, vlong, &cx), ==,
 	    XTC_E_INVAL);
+	/* A label list past the lookup's stack buffer, found again. */
+	memset(longv, 'x', sizeof longv - 1);
+	longv[sizeof longv - 1] = '\0';
+	vk[0] = longv;
+	vk[1] = "GET";
+	munit_assert_int(xtc_metric_family_counter(req, vk, &cx), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(req, vk, &c200b), ==,
+	    XTC_OK);
+	munit_assert_ptr_equal(cx, c200b);
 	/* A name already on the page is refused, family or plain. */
 	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_EXIST);
 	munit_assert_int(xtc_counter_create("davros.dup_total", &cdup), ==,
@@ -739,7 +748,9 @@ test_metric_family(const MunitParameter p[], void *d)
 	    "# TYPE davros_requests_total counter\n"
 	    "davros_requests_total{status=\"200\",method=\"GET\"} 7\n"
 	    "davros_requests_total{status=\"500\",method=\"POST\"} 1\n"
-	    "davros_requests_total{status=\"a\\\"b\\\\c\\nd\",method=\"\xc3\xa9\"} 0\n"
+	    "davros_requests_total{status=\"a\\\"b\\\\c\\nd\",method=\"\xc3\xa9\"} 0\n"));
+	munit_assert_not_null(strstr(page,
+	    "xxx\",method=\"GET\"} 0\n"
 	    "davros_requests_total{status=\"600\",method=\"GET\"} 0\n"));
 	munit_assert_not_null(strstr(page,
 	    "# TYPE davros_device_busy gauge\n"

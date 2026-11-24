@@ -294,7 +294,13 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  *   label_names   n_labels (1..XTC_METRIC_FAMILY_LABELS_MAX) names, each
  *                 [a-zA-Z_][a-zA-Z0-9_]*, not starting with "__",
  *                 distinct, and for a histogram not "le"; copied.
- *   max_children  the cardinality bound (0: 1024; at most 65536).
+ *   max_children  the cardinality bound (0: 1024, or 64 for a
+ *                 log-linear histogram; at most 65536).  Each child is
+ *                 one metric of the kind, sharded per CPU: about 70 B
+ *                 per CPU for a counter, 600 B for a fixed-bound
+ *                 histogram and 5 KiB for a log-linear one (48 CPUs:
+ *                 3.3 KiB, 28 KiB and 245 KiB per child).  Size the
+ *                 bound with that.
  *   hist_bounds   for a histogram: n_hist_bounds fixed bucket bounds as
  *                 for xtc_hist_create_bounds; NULL: log-linear buckets.
  *   hist_scale    for a histogram: the exposition factor of
@@ -304,8 +310,9 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  * xtc_metric_family_counter / _gauge / _hist return the child for the n_labels
  * values (well-formed UTF-8; copied), creating it on first use.  The
  * child belongs to the family: do not destroy it, and keep the pointer
- * for the hot path (the lookup takes the family's lock and compares
- * the values).  XTC_E_INVAL for a NULL argument, a value that is not
+ * for the hot path (the lookup renders the values and takes the
+ * family's lock for a hash probe, a few hundred ns; a label list
+ * longer than 256 bytes also allocates).  XTC_E_INVAL for a NULL argument, a value that is not
  * UTF-8 (one would make the whole page invalid), or the wrong kind.  At
  * the bound a NEW tuple gets XTC_E_RESOURCE and no child (existing
  * children keep working, and the family's refusals are counted by
