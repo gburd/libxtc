@@ -38,8 +38,9 @@
  *	for the joined threads polls the same budget, then sleeps on
  *	`done_seq`; the last thread out bumps and wakes it when the caller
  *	says it sleeps (`caller_parked`).  Both hand-offs are Dekker-style
- *	(store own word, then load the other side's, seq_cst), and the
- *	futex re-checks the word, so a wake is never lost.
+ *	(store own word, then load the other side's, every access seq_cst;
+ *	see par_moved), and the futex re-checks the word, so a wake is
+ *	never lost.
  *
  *	The simulator.  A pool made in a sim build, or while the simulator
  *	is active, has no threads.  xtc_par_run then steps the caller and
@@ -313,12 +314,36 @@ par_spin(struct xtc_par *p, int (*done)(struct xtc_par *, uint32_t),
 	}
 }
 
+/*
+ * The two sleep hand-offs are store-buffer (Dekker) pairs:
+ *
+ *   worker:  RMW sleepers += 1;      then load seq (par_moved)
+ *   caller:  store seq = new epoch;  then load sleepers (par_open)
+ *
+ *   caller:  store caller_parked = 1; then load gate (par_drained)
+ *   leaver:  RMW gate -= 1;           then RMW caller_parked = 0
+ *
+ * Every one of these is seq_cst, so all of them sit in the single
+ * order S (C11 7.17.3, as strengthened by P0668).  Whichever of a
+ * pair's two writes comes first in S, the other side's later read sees
+ * it: either the sleeper's re-check sees the new value and does not
+ * sleep, or the waker sees the sleeper and wakes it.  Both reads
+ * missing would need each read to precede the other side's write in
+ * S, a cycle.  The re-check loads must be seq_cst, not acquire: an
+ * acquire load may be satisfied before an earlier seq_cst store is
+ * visible (arm64 RCpc emits stlr then ldapr; riscv64 clang 18 emits
+ * sw then ld with no fence between), and then both sides miss and the
+ * sleeper waits forever.  The polls in par_spin share these loads; a
+ * seq_cst load costs the same as an acquire one on x86 and one ldar
+ * instead of ldapr on arm64.
+ */
+
 /* A new dispatch, or shutdown, since epoch `seen`. */
 static int
 par_moved(struct xtc_par *p, uint32_t seen)
 {
-	return xtc_atomic_load_u32(&p->shutdown, xtc_mo_acquire) ||
-	    xtc_atomic_load_u32(&p->seq, xtc_mo_acquire) != seen;
+	return xtc_atomic_load_u32(&p->shutdown, xtc_mo_seq_cst) ||
+	    xtc_atomic_load_u32(&p->seq, xtc_mo_seq_cst) != seen;
 }
 
 /* The joined threads of the closed dispatch have all left. */
@@ -326,7 +351,7 @@ static int
 par_drained(struct xtc_par *p, uint32_t unused)
 {
 	(void)unused;
-	return (xtc_atomic_load_u64(&p->gate, xtc_mo_acquire) & GATE_COUNT) ==
+	return (xtc_atomic_load_u64(&p->gate, xtc_mo_seq_cst) & GATE_COUNT) ==
 	    0;
 }
 
