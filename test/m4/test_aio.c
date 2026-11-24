@@ -945,7 +945,90 @@ test_fs_watch(const MunitParameter p[], void *d)
 		(void)xtc_fs_unlink(path);
 	}
 	munit_assert_int(xtc_fs_watch_open(tmpdir, NULL), ==, XTC_E_INVAL);
-	(void)xtc_fs_rmdir(c.dir);
+
+	/* The directory goes away: NOTFOUND, on every later wait too. */
+	munit_assert_int(xtc_fs_watch_open(c.dir, &w), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(c.dir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_watch_wait(w, 1000LL * 1000 * 1000), ==,
+	    XTC_E_NOTFOUND);
+	munit_assert_int(xtc_fs_watch_wait(w, 300LL * 1000 * 1000), ==,
+	    XTC_E_NOTFOUND);
+	xtc_fs_watch_close(w);
+	return MUNIT_OK;
+}
+
+/*
+ * Watchers killed while parked in xtc_fs_watch_wait leak no fd: the
+ * watch is a recovery record of the proc that opened it.  One more is
+ * closed from another proc while its opener is still alive, and the
+ * opener's exit then frees it.
+ */
+#define WATCH_KILLED 8
+static char g_wkdir[600];
+static xtc_pid_t g_wk[WATCH_KILLED];
+static xtc_fs_watch_t *g_wk_other;
+static int g_wk_open;
+
+static void
+watch_killed(void *arg)
+{
+	xtc_fs_watch_t *w;
+	(void)arg;
+	if (xtc_fs_watch_open(g_wkdir, &w) != XTC_OK)
+		return;
+	g_wk_open++;
+	(void)xtc_fs_watch_wait(w, -1);
+}
+
+static void
+watch_lender(void *arg)
+{
+	(void)arg;
+	if (xtc_fs_watch_open(g_wkdir, &g_wk_other) == XTC_OK)
+		g_wk_open++;
+	xtc_proc_sleep(40LL * 1000 * 1000);
+}
+
+static void
+watch_killer(void *arg)
+{
+	int i;
+	(void)arg;
+	xtc_proc_sleep(20LL * 1000 * 1000);
+	for (i = 0; i < WATCH_KILLED; i++)
+		(void)xtc_exit_pid(g_wk[i], 3);
+	xtc_fs_watch_close(g_wk_other);
+}
+
+static MunitResult
+test_fs_watch_kill(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512];
+	int fd, i, before;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_wkdir, sizeof g_wkdir, "%s/xtc_wkill_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_wkdir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(g_wkdir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(g_wkdir), ==, XTC_OK);
+	g_wk_open = 0;
+	before = open_fds();
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < WATCH_KILLED; i++)
+		munit_assert_int(xtc_proc_spawn(loop, watch_killed, NULL, NULL,
+		    &g_wk[i]), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_lender, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_killer, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)xtc_fs_rmdir(g_wkdir);
+	munit_assert_int(g_wk_open, ==, WATCH_KILLED + 1);
+	munit_assert_int(open_fds(), ==, before);
 	return MUNIT_OK;
 }
 #endif
@@ -962,6 +1045,7 @@ static MunitTest tests[] = {
 	{ "/ns_kill_race",      test_aio_ns_kill_race,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns_kill_masked",    test_aio_ns_kill_masked,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fs_watch_kill",     test_fs_watch_kill,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -134,10 +134,15 @@ XTC_API int xtc_fs_rmdir(const char *path);
  *                       the error of arming the kernel watch.
  *   xtc_fs_watch_wait   XTC_OK when something changed since the last
  *                       wait (or the open), XTC_E_AGAIN when timeout_ns
- *                       (< 0: no limit) passed first.  On a proc it
- *                       parks the fiber (a kill ends it as for
+ *                       (< 0: no limit) passed first, XTC_E_NOTFOUND
+ *                       once the directory was removed or renamed away
+ *                       (every later wait too; open a new watch).  On a
+ *                       proc it parks the fiber (a kill ends it as for
  *                       xtc_proc_wait_fd); off one it blocks the thread.
- *   xtc_fs_watch_close  release it.
+ *   xtc_fs_watch_close  release it.  Not while a wait on it is in
+ *                       flight.  A watch opened on a proc belongs to it:
+ *                       released when the proc exits or is killed, so
+ *                       do not use it after that.
  *
  * inotify on Linux and EVFILT_VNODE on the BSDs and macOS (which sees
  * the directory's entries change, not a write inside a file that keeps

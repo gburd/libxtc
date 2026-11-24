@@ -273,6 +273,10 @@ when
 .Fa timeout_ns
 .Pq negative: no limit
 passed first.
+Once the watched directory is removed or renamed away, the wait returns
+.Dv XTC_E_NOTFOUND ,
+on every platform, and so does every later wait on that watch; a
+directory made again under the same name needs a new watch.
 It says that something changed, not what: every change since the last
 wait is one wake, so a burst of renames costs one wait, and the caller
 rescans the directory after each.
@@ -281,7 +285,11 @@ blocks the thread.
 A kill ends a parked wait as it ends
 .Xr xtc_proc_wait_fd 3 .
 .Fn xtc_fs_watch_close
-releases the watch.
+releases the watch; do not call it while a wait on the watch is in
+flight.
+A watch opened on a proc belongs to that proc: it is released when the
+proc exits or is killed, so a killed watcher leaks no descriptor, and it
+must not be used after that, by any proc.
 .Pp
 The watch is inotify on Linux and
 .Dv EVFILT_VNODE

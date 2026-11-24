@@ -149,6 +149,14 @@ void      __xtc_proc_kill_poll(void);
  */
 int       __xtc_mask_will_unwind(void);
 
+/*
+ * Drop the newest recovery record (xtc_proc_recovery_track) of the
+ * calling proc that is fn(arg), without running it.  XTC_OK, or
+ * XTC_E_NOTFOUND when the calling proc has none (off a proc, or the
+ * record belongs to another proc: records are owner-only).
+ */
+int       __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
+
 /* Unbind any xtc_cfg session bound by task `t` (cfg.c).  Called on the
  * proc exit path after the at-exit hooks, before the task can be
  * recycled for another proc. */

@@ -47,6 +47,7 @@
 #include "sim_int.h"  /* __xtc_sim_active */
 #include "os_time.h"  /* __os_sleep_ns */
 #include "os_errno.h" /* __os_errno_map */
+#include "proc_int.h" /* __xtc_proc_recovery_untrack */
 
 #include <errno.h>
 #include <stdio.h>
@@ -68,11 +69,23 @@
 
 #define XTC_FS_WATCH_POLL_NS (100LL * 1000 * 1000)
 
+/*
+ * A watch opened on a proc belongs to that proc: it is also a recovery
+ * record of the proc (xtc_proc_recovery_track), so a proc killed while
+ * it holds the watch (parked in the wait, typically) frees it, fds and
+ * all, when it exits.  A close on the opening proc drops the record and
+ * frees at once.  A close on another proc or thread cannot reach the
+ * opener's records: it closes the fds and leaves the struct to the
+ * record.  Either way nobody may use the watch once its opener exited.
+ */
 struct xtc_fs_watch {
 	int fd;             /* inotify / kqueue fd; -1 when polling */
 	int dirfd;          /* kqueue: the watched directory */
 	char *path;         /* poll: the directory */
 	uint64_t sig;       /* poll: the last signature */
+	int gone;           /* the directory was removed or renamed */
+	int tracked;        /* a recovery record of the opening proc */
+	int32_t released;   /* the fds are closed */
 };
 
 /*
@@ -150,6 +163,37 @@ fsw_native_open(xtc_fs_watch_t *w, const char *path)
 #endif
 }
 
+/* Close the fds, once, whoever comes first. */
+static void
+fsw_release_fds(xtc_fs_watch_t *w)
+{
+	if (xtc_atomic_exchange_i32(&w->released, 1, xtc_mo_acq_rel) != 0)
+		return;
+#if !defined(_WIN32)
+	if (w->fd >= 0)
+		(void)close(w->fd);
+	if (w->dirfd >= 0)
+		(void)close(w->dirfd);
+#endif
+}
+
+static void
+fsw_free(xtc_fs_watch_t *w)
+{
+	fsw_release_fds(w);
+	if (w->path != NULL)
+		__os_free(w->path);
+	__os_free(w);
+}
+
+/* The recovery record: the opening proc exited (or was killed) with the
+ * watch still open, or closed by someone else. */
+static void
+fsw_recover(void *arg)
+{
+	fsw_free(arg);
+}
+
 /* PUBLIC: int xtc_fs_watch_open __P((const char *, xtc_fs_watch_t **)); */
 int
 xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out)
@@ -176,10 +220,15 @@ xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out)
 	} else if (rc != XTC_OK) {
 		goto fail;
 	}
+	if (!xtc_pid_is_none(xtc_self())) {
+		if ((rc = xtc_proc_recovery_track(fsw_recover, w)) != XTC_OK)
+			goto fail;
+		w->tracked = 1;
+	}
 	*out = w;
 	return XTC_OK;
 fail:
-	xtc_fs_watch_close(w);
+	fsw_free(w);
 	return rc;
 }
 
@@ -193,18 +242,30 @@ fsw_drain(xtc_fs_watch_t *w)
 {
 	int any = 0;
 #if defined(FSW_INOTIFY)
-	char buf[4096];
-	ssize_t n;
+	_Alignas(struct inotify_event) char buf[4096];
+	const struct inotify_event *ev;
+	ssize_t n, off;
 
-	while ((n = read(w->fd, buf, sizeof buf)) > 0) /* XTC_BLOCKING_OK: an IN_NONBLOCK fd */
+	while ((n = read(w->fd, buf, sizeof buf)) > 0) { /* XTC_BLOCKING_OK: an IN_NONBLOCK fd */
 		any = 1;
+		for (off = 0; off < n; off += (ssize_t)sizeof *ev + ev->len) {
+			ev = (const struct inotify_event *)(buf + off);
+			if ((ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF |
+			                    IN_IGNORED)) != 0)
+				w->gone = 1;
+		}
+	}
 #else
 	struct kevent kev[8];
 	struct timespec zero = { 0, 0 };
-	int n;
+	int n, i;
 
-	while ((n = kevent(w->fd, NULL, 0, kev, 8, &zero)) > 0)
+	while ((n = kevent(w->fd, NULL, 0, kev, 8, &zero)) > 0) {
 		any = 1;
+		for (i = 0; i < n; i++)
+			if ((kev[i].fflags & (NOTE_DELETE | NOTE_RENAME)) != 0)
+				w->gone = 1;
+	}
 #endif
 	return any;
 }
@@ -248,8 +309,13 @@ fsw_poll_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 	int rc;
 
 	for (;;) {
-		if ((rc = fsw_signature(w->path, &sig)) != XTC_OK)
+		if ((rc = fsw_signature(w->path, &sig)) != XTC_OK) {
+			/* Gone, as the kernel watches latch it: a directory
+			 * made again under the name is another directory. */
+			if (rc == XTC_E_NOTFOUND)
+				w->gone = 1;
 			return rc;
+		}
 		if (sig != w->sig) {
 			w->sig = sig;
 			return XTC_OK;
@@ -278,13 +344,15 @@ xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 
 	if (w == NULL)
 		return XTC_E_INVAL;
+	if (w->gone)
+		return XTC_E_NOTFOUND;
 	if (w->fd < 0)
 		return fsw_poll_wait(w, timeout_ns);
 #if defined(FSW_INOTIFY) || defined(FSW_KQUEUE)
 	/* Changes since the last wait are pending already: report them
 	 * now, all as one. */
 	if (fsw_drain(w))
-		return XTC_OK;
+		return w->gone ? XTC_E_NOTFOUND : XTC_OK;
 	deadline = timeout_ns < 0 ? -1 : xtc_clock_mono() + timeout_ns;
 	for (;;) {
 		left = deadline < 0 ? -1 : deadline - xtc_clock_mono();
@@ -295,7 +363,7 @@ xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 		/* A readable fd with nothing to read is a spurious wake:
 		 * wait again for the time left. */
 		if (fsw_drain(w))
-			return XTC_OK;
+			return w->gone ? XTC_E_NOTFOUND : XTC_OK;
 		if (deadline >= 0 && xtc_clock_mono() >= deadline)
 			return XTC_E_AGAIN;
 	}
@@ -310,13 +378,10 @@ xtc_fs_watch_close(xtc_fs_watch_t *w)
 {
 	if (w == NULL)
 		return;
-#if !defined(_WIN32)
-	if (w->fd >= 0)
-		(void)close(w->fd);
-	if (w->dirfd >= 0)
-		(void)close(w->dirfd);
-#endif
-	if (w->path != NULL)
-		__os_free(w->path);
-	__os_free(w);
+	if (w->tracked && __xtc_proc_recovery_untrack(fsw_recover, w) !=
+	    XTC_OK) {
+		fsw_release_fds(w);     /* not the opener: its record frees */
+		return;
+	}
+	fsw_free(w);
 }
