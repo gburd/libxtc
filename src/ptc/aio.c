@@ -642,6 +642,14 @@ xtc_aio_open(const char *path, uint32_t flags)
 	 * not hold a pool thread, and an unkillable proc, forever. */
 	ns.flags = flags | XTC_FS_NONBLOCK;
 	rc = aio_ns_enter(&ns);
+	/* A file under a conflicting lease (F_SETLEASE) fails the
+	 * non-blocking open with EAGAIN; without the caller's NONBLOCK,
+	 * wait for the lease break on the pool, as io_uring's io-wq does
+	 * for a blocking OPENAT.  A FIFO's open never fails EAGAIN. */
+	if (rc == -EAGAIN && (flags & XTC_FS_NONBLOCK) == 0) {
+		ns.flags = flags;
+		rc = aio_ns_offload(&ns);
+	}
 	/* The fd is the caller's only if the call returns.  Close it when
 	 * the kill will unwind us at the leave; inside an enclosing mask
 	 * the kill waits for that mask, and the fd is returned as usual. */

@@ -568,6 +568,15 @@ void xtc_fs_dio_free(void *p) { __os_aligned_free(p); }
 	}                                                        \
 } while (0)
 
+/* open(2) retries EINTR only: an O_NONBLOCK open that fails EAGAIN (a
+ * file under a conflicting lease) must reach the caller, not spin. */
+#define FS_OPEN_RETRY(expr, fd) do {                             \
+	for (;;) {                                               \
+		(fd) = (expr);                                   \
+		if ((fd) >= 0 || errno != EINTR) break;          \
+	}                                                        \
+} while (0)
+
 struct xtc_fs_dir { DIR *dp; };
 
 #if defined(XTC_DIAGNOSTIC)
@@ -660,7 +669,7 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 	int fd;
 	if (path == NULL || out_fd == NULL)
 		return XTC_E_INVAL;
-	FS_RETRY(open(path, __xtc_fs_oflags(flags), 0644), fd);    /* XTC_BLOCKING_OK: blocking fs helper */
+	FS_OPEN_RETRY(open(path, __xtc_fs_oflags(flags), 0644), fd);    /* XTC_BLOCKING_OK: blocking fs helper */
 	if (fd < 0)
 		return open_err(errno, flags);
 	__xtc_fs_opened(fd, flags);
@@ -1038,17 +1047,17 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 			 * plain open (a dangling symlink fails O_EXCL with
 			 * EEXIST, then the open without O_CREAT with ENOENT,
 			 * and the plain open creates its target). */
-			FS_RETRY(open(ns->path, oflags | O_EXCL, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+			FS_OPEN_RETRY(open(ns->path, oflags | O_EXCL, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
 			if (fd >= 0)
 				ns->created = 1;
 			else if (errno == EEXIST)
-				FS_RETRY(open(ns->path, oflags & ~O_CREAT, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+				FS_OPEN_RETRY(open(ns->path, oflags & ~O_CREAT, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
 			if (fd < 0 && errno == ENOENT) {
-				FS_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+				FS_OPEN_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
 				ns->created = fd >= 0;
 			}
 		} else {
-			FS_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+			FS_OPEN_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
 			if (fd >= 0 && (ns->flags & XTC_FS_CREATE) != 0)
 				ns->created = 1;
 		}

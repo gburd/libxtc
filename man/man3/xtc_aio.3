@@ -229,7 +229,18 @@ with
 This is what io_uring's
 .Dv IORING_OP_OPENAT
 does, and the blocking pool matches it, so a FIFO cannot hold a pool
-thread or a killed proc forever;
+thread or a killed proc forever.
+A file another process holds a conflicting lease on
+.Pq Dv F_SETLEASE
+fails that non-blocking attempt with
+.Er EAGAIN ;
+without
+.Dv XTC_FS_NONBLOCK
+in
+.Fa flags
+the open is then made again on the blocking pool, where it waits for the
+lease break (the fiber parks), and with it the call returns
+.Dv XTC_E_SYS Ns Pq Er EAGAIN ;
 .Fn xtc_aio_stat
 fills
 .Fa out

@@ -138,7 +138,10 @@ with
 instead of opening its target.
 .Dv XTC_FS_NONBLOCK
 makes the open itself not wait, so opening a FIFO that has no writer,
-or a device that would block, cannot hang the caller; the flag is
+or a device that would block, cannot hang the caller (a file under
+another process's conflicting lease fails with
+.Dv XTC_E_AGAIN
+instead of waiting for the lease break); the flag is
 cleared on the returned descriptor, so its reads and writes block as
 usual, with one exception: a FIFO opened for reading with no writer
 returns end of file from a read until a writer opens it.

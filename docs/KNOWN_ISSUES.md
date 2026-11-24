@@ -67,7 +67,12 @@ blocking pool.  The kernel tries io_uring's path ops inline and
 non-blocking first and hands them to its io-wq threads only when they
 would block.  `xtc_aio_open` never blocks in the open itself on any
 backend (a FIFO with no writer opens at once, as with OPENAT's first
-attempt), so a FIFO cannot hold a pool thread.
+attempt), so a FIFO cannot hold a pool thread.  The one open that does
+wait is a file under another process's conflicting lease (F_SETLEASE):
+the non-blocking attempt fails EAGAIN, and without the caller's
+`XTC_FS_NONBLOCK` the open is made again, blocking, on the pool, which
+waits for the lease break (up to lease-break-time, 45 s by default)
+with the fiber parked.
 
 `xtc_aio_dir_read` returns the names sorted bytewise in one block the
 caller frees with `xtc_free`.  A kill during any of them is held until

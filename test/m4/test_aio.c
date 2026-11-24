@@ -601,6 +601,120 @@ test_aio_ns_offload(const MunitParameter p[], void *d)
 	return run_ns(1);
 }
 
+#if defined(__linux__)
+#include <signal.h>
+#include <time.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+
+#define LEASE_HOLD_MS 600
+
+/*
+ * An open of a file another process holds a read lease on (F_SETLEASE,
+ * as Samba and knfsd take): a write open waits for the lease break.  The
+ * non-blocking attempt fails EAGAIN; with the caller's NONBLOCK that is
+ * the result, without it xtc_aio_open waits on the pool, parked, and does
+ * not spin a CPU.  The lease holder gives the lease up after
+ * LEASE_HOLD_MS, well inside lease-break-time.
+ */
+static char g_lfile[700];
+static int g_lnb, g_lfsnb, g_lfd = -2;
+static int64_t g_lnb_ns, g_lwait_ns, g_lsys_us;
+
+static int64_t
+sys_us(void)
+{
+	struct rusage ru;
+	(void)getrusage(RUSAGE_SELF, &ru);
+	return (int64_t)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec;
+}
+
+static void
+lease_proc(void *arg)
+{
+	int64_t t0, s0;
+	int fd = -1;
+
+	(void)arg;
+	t0 = xtc_clock_mono();
+	g_lnb = xtc_aio_open(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK);
+	g_lfsnb = xtc_fs_open(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK, &fd);
+	g_lnb_ns = xtc_clock_mono() - t0;
+	s0 = sys_us();
+	g_lfd = xtc_aio_open(g_lfile, XTC_FS_WRITE);
+	g_lwait_ns = xtc_clock_mono() - t0;
+	g_lsys_us = sys_us() - s0;
+	if (g_lfd >= 0)
+		(void)xtc_fs_close(g_lfd);
+}
+
+static MunitResult
+run_lease(int force_offload)
+{
+	struct timespec hold = { 0, LEASE_HOLD_MS * 1000000L };
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512];
+	int p[2], fd, r = -1;
+	pid_t child;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_lfile, sizeof g_lfile, "%s/xtc_lease_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_lfile, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(pipe(p), ==, 0);
+	child = fork();
+	munit_assert_int(child, >=, 0);
+	if (child == 0) {
+		(void)signal(SIGIO, SIG_IGN);
+		fd = open(g_lfile, O_RDONLY);
+		r = fcntl(fd, F_SETLEASE, F_RDLCK);
+		(void)write(p[1], &r, sizeof r);
+		(void)nanosleep(&hold, NULL);
+		_exit(0);
+	}
+	(void)close(p[1]);
+	munit_assert_int(read(p[0], &r, sizeof r), ==, (int)sizeof r);
+	(void)close(p[0]);
+	if (r != 0) {
+		(void)waitpid(child, NULL, 0);
+		(void)unlink(g_lfile);
+		return MUNIT_SKIP;   /* this file system takes no leases */
+	}
+	__xtc_aio_force_offload(force_offload);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, lease_proc, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	__xtc_aio_force_offload(0);
+	(void)waitpid(child, NULL, 0);
+	(void)unlink(g_lfile);
+
+	munit_assert_int(g_lnb, ==, XTC_E_SYS(EAGAIN));
+	munit_assert_int(g_lfsnb, ==, XTC_E_AGAIN);
+	munit_assert_int64(g_lnb_ns, <, 200 * 1000000LL);
+	munit_assert_int(g_lfd, >=, 0);
+	munit_assert_int64(g_lwait_ns, >=, (LEASE_HOLD_MS - 200) * 1000000LL);
+	/* A spin would burn most of the hold in system time. */
+	munit_assert_int64(g_lsys_us, <, 100 * 1000);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_ns_lease(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_lease(0);
+}
+
+static MunitResult
+test_aio_ns_lease_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_lease(1);
+}
+#endif
+
 /*
  * A kill against xtc_aio_open and xtc_aio_dir_read.  Either the call
  * does not return (it closed the fd or freed the names it had), or it
@@ -1042,6 +1156,10 @@ static MunitTest tests[] = {
 	{ "/vec_bounds",        test_aiov_bounds,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns",                test_aio_ns,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns_offload",        test_aio_ns_offload,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(__linux__)
+	{ "/ns_lease",          test_aio_ns_lease,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_lease_offload",  test_aio_ns_lease_offload,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/ns_kill_race",      test_aio_ns_kill_race,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns_kill_masked",    test_aio_ns_kill_masked,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
