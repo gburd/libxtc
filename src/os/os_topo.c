@@ -72,6 +72,21 @@ typedef xtc_topo_cpu_t topo_cpu;
 
 #define TOPO_MAX_CPUS 4096
 
+/*
+ * The probes' working arrays, one TOPO_MAX_CPUS entry per CPU.  They
+ * are 80 KiB and more, so xtc_topology allocates them on the heap: a
+ * fiber's default stack is 64 KiB, and a consumer may size its pool
+ * from inside a proc.
+ */
+struct topo_scratch {
+	int ids[TOPO_MAX_CPUS];
+	long long a[TOPO_MAX_CPUS];
+	long long b[TOPO_MAX_CPUS];
+#if defined(__sun) || defined(__illumos__)
+	processorid_t cpus[TOPO_MAX_CPUS];
+#endif
+};
+
 /* Mark every field of t[0..n) unknown and number the CPUs. */
 static void
 topo_unknown(topo_cpu *t, int n, const int *ids)
@@ -259,12 +274,11 @@ linux_node(int cpu)
  * i7-12800H), so without either source the class stays unknown.
  */
 static void
-linux_perf_class(topo_cpu *t, int n, const long long *cap)
+linux_perf_class(topo_cpu *t, int n, const long long *cap, int *ids)
 {
 	static const char *const pmu[] = { "/sys/devices/cpu_core/cpus",
 		"/sys/devices/cpu_atom/cpus" };
 	char buf[1024];
-	int ids[TOPO_MAX_CPUS];
 	int k, m, j, i, have_pmu = 0, cls;
 	long long cur, nxt;
 
@@ -296,11 +310,11 @@ linux_perf_class(topo_cpu *t, int n, const long long *cap)
 }
 
 static int
-topo_probe(topo_cpu *t, int max)
+topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
 	char buf[1024], path[160];
-	int ids[TOPO_MAX_CPUS];
-	long long cap[TOPO_MAX_CPUS], freq[TOPO_MAX_CPUS];
+	int *ids = s->ids;
+	long long *cap = s->a, *freq = s->b;
 	int n, i, c, have_cap = 1, have_freq = 1;
 
 	if (sys_line("/sys/devices/system/cpu/online", buf, sizeof buf) != 0)
@@ -353,7 +367,7 @@ topo_probe(topo_cpu *t, int max)
 		topo_scale_capacity(t, n, cap);
 	else if (have_freq)
 		topo_scale_capacity(t, n, freq);
-	linux_perf_class(t, n, have_cap ? cap : NULL);
+	linux_perf_class(t, n, have_cap ? cap : NULL, ids);
 	return n;
 }
 
@@ -390,10 +404,9 @@ fbsd_cpus(const char *s, const char *end, int *ids, int max)
  * cache-level 2 and 3 groups the L2 and L3 domains.
  */
 static void
-fbsd_groups(topo_cpu *t, int n, const char *xml)
+fbsd_groups(topo_cpu *t, int n, const char *xml, int *ids)
 {
 	const char *g = xml, *cl, *cpu, *body, *close, *nextg, *fl;
-	int ids[TOPO_MAX_CPUS];
 	int m, j, i, lvl, lo, smt;
 
 	while ((g = strstr(g, "<group")) != NULL) {
@@ -429,12 +442,12 @@ fbsd_groups(topo_cpu *t, int n, const char *xml)
 }
 
 static int
-topo_probe(topo_cpu *t, int max)
+topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
 	char name[64], lv[256];
 	char *xml;
 	size_t len = 0;
-	long long raw[TOPO_MAX_CPUS];
+	long long *raw = s->a;
 	int n, i, nd = 0;
 	size_t ndlen = sizeof nd;
 
@@ -453,7 +466,7 @@ topo_probe(topo_cpu *t, int max)
 		if (sysctlbyname("kern.sched.topology_spec", xml, &len, NULL,
 		        0) == 0) {
 			xml[len] = '\0';
-			fbsd_groups(t, n, xml);
+			fbsd_groups(t, n, xml, s->ids);
 		}
 		__os_free(xml);
 	}
@@ -517,11 +530,10 @@ ks_max_freq(kstat_t *ks)
 
 /* Number each leaf lgroup (a NUMA node) and give its CPUs that node. */
 static void
-lgrp_nodes(topo_cpu *t, int n)
+lgrp_nodes(topo_cpu *t, int n, processorid_t *cpus)
 {
 	lgrp_cookie_t ck = lgrp_init(LGRP_VIEW_OS);
 	lgrp_id_t stack[64], kids[64], lg;
-	processorid_t cpus[TOPO_MAX_CPUS];
 	int sp = 0, node = 0, nk, nc, j, i;
 
 	if (ck == LGRP_COOKIE_NONE)
@@ -547,12 +559,12 @@ lgrp_nodes(topo_cpu *t, int n)
 }
 
 static int
-topo_probe(topo_cpu *t, int max)
+topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
 	kstat_ctl_t *kc;
 	kstat_t *ks;
-	long long raw[TOPO_MAX_CPUS], core[TOPO_MAX_CPUS];
-	int ids[TOPO_MAX_CPUS];
+	long long *raw = s->a, *core = s->b;
+	int *ids = s->ids;
 	int n = 0, i, j;
 
 	if ((kc = kstat_open()) == NULL)
@@ -596,7 +608,7 @@ topo_probe(topo_cpu *t, int max)
 		t[i].l3 = lo3;
 	}
 	topo_scale_capacity(t, n, raw);
-	lgrp_nodes(t, n);
+	lgrp_nodes(t, n, s->cpus);
 	return n > 0 ? n : XTC_E_NOSYS;
 }
 
@@ -618,12 +630,12 @@ win_mask(topo_cpu *t, int n, KAFFINITY m, size_t off)
 }
 
 static int
-topo_probe(topo_cpu *t, int max)
+topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
 	SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *buf, *p;
 	DWORD len = 0;
 	char *q, *end;
-	long long raw[64];
+	long long *raw = s->a;
 	int n, i, b, top = 0, cls;
 	KAFFINITY m;
 
@@ -692,10 +704,11 @@ topo_probe(topo_cpu *t, int max)
 #else
 
 static int
-topo_probe(topo_cpu *t, int max)
+topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
 	(void)t;
 	(void)max;
+	(void)s;
 	return XTC_E_NOSYS;
 }
 
@@ -707,6 +720,7 @@ topo_probe(topo_cpu *t, int max)
 int
 xtc_topology(xtc_topo_cpu_t *out, int max)
 {
+	struct topo_scratch *s;
 	topo_cpu *t;
 	size_t stride;
 	int n, i, rc;
@@ -717,7 +731,12 @@ xtc_topology(xtc_topo_cpu_t *out, int max)
 		return XTC_E_INVAL;
 	if ((rc = __os_calloc(TOPO_MAX_CPUS, sizeof *t, (void **)&t)) != XTC_OK)
 		return rc;
-	n = topo_probe(t, TOPO_MAX_CPUS);
+	if ((rc = __os_malloc(sizeof *s, (void **)&s)) != XTC_OK) {
+		__os_free(t);
+		return rc;
+	}
+	n = topo_probe(t, TOPO_MAX_CPUS, s);
+	__os_free(s);
 	if (n < 0) {
 		__os_free(t);
 		return n;

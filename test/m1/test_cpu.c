@@ -22,6 +22,8 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_int.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
 #include "xtc_thread.h"
 
 /* ncpus is always at least 1. */
@@ -248,6 +250,37 @@ test_topology(const MunitParameter p[], void *d)
 #endif
 }
 
+/* A proc on the default fiber stack: xtc_topology must fit in it. */
+static int g_fiber_topo_rc;
+
+static void
+topo_in_fiber(void *arg)
+{
+	xtc_topo_cpu_t t[4];
+
+	(void)arg;
+	memset(t, 0, sizeof t);
+	t[0].size = sizeof t[0];
+	g_fiber_topo_rc = xtc_topology(t, 4);
+}
+
+static MunitResult
+test_topology_fiber(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+
+	(void)p;
+	(void)d;
+	g_fiber_topo_rc = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, topo_in_fiber, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_fiber_topo_rc, ==, xtc_topology(NULL, 0));
+	return MUNIT_OK;
+}
+
 /*
  * xtc_thread_set_cpus: a bad list is XTC_E_INVAL; a two-CPU set pins
  * the thread to exactly those two where the platform pins to a set.
@@ -307,6 +340,8 @@ static MunitTest tests[] = { { "/ncpus", test_ncpus, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/topology", test_topology, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
+	{ "/topology_fiber", test_topology_fiber, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/set_cpus", test_set_cpus, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
