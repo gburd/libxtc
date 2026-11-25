@@ -87,7 +87,7 @@ write_cases() {
 		"16;test_sim_batch;0;1;mt accepted hand-in never completed" \
 		"17;test_sim_wal_kill;0;1;FAIL LIVENESS" \
 		"18;test_sim_sqlxtc_reopen;1;1;after crash recovery: INDEX: " \
-		"19;test_sim_sqlxtc_evict;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|INDEX: |page checksum mismatch at pid)" \
+		"19;test_sim_sqlxtc_evict;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|INDEX: |page checksum mismatch at pid|sx_storage_close failed \\([1-9][0-9]* page-file read errors)" \
 		"21;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"22;test_sim_btree_scan;0;1;FAIL: seed 0x[0-9a-f]+ \\((benign|adversarial)\\): .* skipped=[1-9]" \
 		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing|AS OF a snapshot after GC)" \
@@ -145,6 +145,8 @@ write_cases() {
 		"90;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle)" \
 		"112;test_sim_sqlxtc_flush2;1;1;(after crash recovery: sx_storage_open failed|DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g)" \
 		"113;test_sim_sqlxtc_flush2;1;1;FLUSH: sx_storage_checkpoint failed" \
+		"114;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"115;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -274,6 +276,14 @@ write_cases() {
 #               the flush boundary -> no commit acked during a flush is lost
 # 113 FLUSHLOCK xstore.c two nursery flushes may run at once -> one flush
 #               at a time (a second never works on the first's frozen delta)
+# 114 SUPERSEDE xstore.c the MVCC interim's apply does not move the
+#               superseded version into the tree -> a held snapshot reads
+#               exactly its versions
+# 115 GCCUR     xstore.c the interim GC keeps the row log's current version
+#               as the survivor above the horizon -> a held snapshot reads
+#               exactly its versions
+# 21 PRUNEHZN   (moved with the interim) the prune deletes the version at
+#               the horizon in xs_gc_dies, the interim's keep rule
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog
 #               row before its indexes' rows -> a crash in a RENAME leaves
 #               the table and its indexes under one name

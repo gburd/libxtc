@@ -816,7 +816,7 @@ segment(uint64_t rs, int crash)
 {
 	xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
 	xtc_pid_t pid;
-	uint64_t miss = 0, stale = 0;
+	uint64_t miss = 0, stale = 0, rderr;
 	struct bm_stats bs;
 	int l, rc, n;
 #ifdef SIM_GC
@@ -924,8 +924,12 @@ segment(uint64_t rs, int crash)
 		FAILF("in run, before a clean close: INDEX: %llu rows missing "
 		    "from an index (%d indexes checked)",
 		    (unsigned long long)miss, n);
+	rderr = xstore_read_errors();
 	if (sx_storage_close() != SX_OK) {
-		FAILF("sx_storage_close failed");
+		/* A close refuses to mark the store clean when its GC could not
+		 * read the page file: name that cause, a damaged tree. */
+		FAILF("sx_storage_close failed (%llu page-file read errors)",
+		    (unsigned long long)(xstore_read_errors() - rderr));
 		return -1;
 	}
 	g_sh->cleans++;

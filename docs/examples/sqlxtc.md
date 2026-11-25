@@ -338,9 +338,12 @@ file once the log written since the last flush passes `--checkpoint-mb`
 running during a flush; the log segments below the flush boundary are
 deleted afterwards.  A restart opens the runs and replays the nursery
 from the log, so the row log's recovery reads one nursery of log, not
-the whole database.  After a crash the page file (indexes, catalogs
-and, until the row log replaces it, a copy of the rows) is refilled
-from the row log and the indexes are rebuilt, which takes time
+the whole database.  The page file holds the secondary indexes and,
+until phase (c) of the storage redesign replaces them with
+before-images in the log, the superseded versions of rows that older
+snapshots read; every current version is in the row log.  After a
+crash the page file starts empty (no snapshot survives a crash) and
+the indexes are rebuilt from the row log, which takes time
 proportional to the table; a clean close lets the next start trust it.
 (The in-place recovery path that would trust the page file and its
 double-write buffer exists and is tested, but the server does not use
@@ -367,7 +370,7 @@ and undone:
   an absent page file starts a new, empty store.
 - **The log ends short of the clean close's tail** (below).  Restore
   the missing segments.  To accept losing the commits they held,
-  truncate the page file to 0 bytes: the start then refills it from
+  truncate the page file to 0 bytes: the start then rebuilds it from
   the row log that is left and runs with what that log holds.
 - **The segment that holds the flush boundary is missing** (after a
   crash, or with every segment gone and the `MANIFEST` kept).  Only

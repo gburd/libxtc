@@ -188,3 +188,8 @@ test_sim_sqlxtc_reopen  1          1   bug91 RENAME2: a crash in RENAME splits a
 # flush's release boundary and its one-flush-at-a-time lock".
 test_sim_sqlxtc_flush2  2          1   bug112 RELEASEEND: WAL released to the WAL end, a commit made during a flush lost
 test_sim_sqlxtc_flush2  1          1   bug113 FLUSHLOCK: two flushes at once on one frozen delta
+# Phase (b) step 7, the MVCC interim (libxtc-examples "06_sqlxtc: the MVCC
+# interim: the tree holds superseded versions only"): pinned for
+# bug114 SUPERSEDE and bug115 GCCUR, both failing seed 1 with "SNAPSHOT: a
+# snapshot read 6 rows ..., then 0", and passing clean.
+test_sim_sqlxtc_gc      1          1   bug114 SUPERSEDE / bug115 GCCUR: the interim's apply skips the superseded copy; the interim GC keeps the current version as survivor
