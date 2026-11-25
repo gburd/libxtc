@@ -116,6 +116,12 @@ The caller blocks until the dispatch is done; on a loop thread that
 stalls every fiber of the loop, so dispatch from a plain thread or a
 .Xr xtc_blocking 3
 job.
+A dispatch from a loop thread is allowed, and counted in
+.Va loop_dispatches
+of
+.Fn xtc_par_stats ,
+so the cost can be seen: no other fiber of the loop runs until the
+dispatch ends, a supervisor or a killer on that loop included.
 .Pp
 On a proc, a dispatch masks kills
 .Pq Fn xtc_mask_enter , Xr xtc_proc 3 :
@@ -175,7 +181,8 @@ chunks, steals, pool-thread joins, late wakes (a thread that woke after
 the work ran out), spin hits, sleeps, the caller's sleeps, and the time
 inside
 .Fn xtc_par_run ,
-of it after the caller's last chunk, and the pool threads' busy time.
+of it after the caller's last chunk, the pool threads' busy time, and
+the dispatches made on a loop thread.
 .Pp
 .Fn xtc_inspect_pars
 calls

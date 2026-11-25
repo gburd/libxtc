@@ -113,7 +113,7 @@ XTC_API void xtc_par_destroy(xtc_par_t *p);
  */
 typedef struct xtc_par_stats {
 	size_t   size;          /* sizeof(xtc_par_stats_t): XTC_PAR_STATS_INIT */
-	uint64_t dispatches;    /* xtc_par_run calls that ran */
+	uint64_t dispatches;    /* xtc_par_run calls that started work */
 	uint64_t inline_runs;   /* of those, run on the caller alone (one chunk) */
 	uint64_t chunks;        /* fn calls */
 	uint64_t steals;        /* chunks run by a worker other than their slice's */
@@ -125,6 +125,8 @@ typedef struct xtc_par_stats {
 	int64_t  run_ns;        /* time inside xtc_par_run */
 	int64_t  join_ns;       /* of that, from the caller's last chunk to return */
 	int64_t  busy_ns;       /* pool threads' time inside dispatches */
+	uint64_t loop_dispatches; /* of dispatches, made on a loop thread
+	                           * (each stalled that loop's fibers) */
 } xtc_par_stats_t;
 
 #define XTC_PAR_STATS_INIT { .size = sizeof(xtc_par_stats_t) }

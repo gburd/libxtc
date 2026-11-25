@@ -287,6 +287,7 @@ test_api(const MunitParameter p[], void *d)
 	munit_assert_int(seen, ==, 3);
 	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
 	munit_assert_llong((long long)st.dispatches, ==, 1);
+	munit_assert_llong((long long)st.loop_dispatches, ==, 0);
 	xtc_par_destroy(pool);
 	seen = 0;
 	(void)xtc_inspect_pars(count_cb, &seen);
@@ -321,10 +322,12 @@ exit_proc(void *arg)
 /*
  * The dispatching proc exits inside fn: the pool's recovery record
  * drains the joined threads, and the next dispatch runs every item.
+ * The stats count the proc's dispatch as made on a loop thread.
  */
 static MunitResult
 test_fiber_exit(const MunitParameter p[], void *d)
 {
+	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
 	struct cover *c = calloc(1, sizeof *c);
 	xtc_loop_t *loop;
 	int i;
@@ -341,6 +344,10 @@ test_fiber_exit(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_par_run(g_ep, cover_fn, c, 3000, 7), ==, XTC_OK);
 	for (i = 0; i < 3000; i++)
 		munit_assert_int(c->hits[i], ==, 1);
+	/* Two dispatches, the first from a proc on the loop thread. */
+	munit_assert_int(xtc_par_stats(g_ep, &st), ==, XTC_OK);
+	munit_assert_llong((long long)st.dispatches, ==, 2);
+	munit_assert_llong((long long)st.loop_dispatches, ==, 1);
 	xtc_par_destroy(g_ep);
 	free(c);
 	return MUNIT_OK;

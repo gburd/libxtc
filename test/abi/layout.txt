@@ -305,7 +305,7 @@ xtc_par_opts_t.cpus off=16 size=8
 xtc_par_opts_t.spin_ns off=24 size=8
 xtc_par_opts_t.chunks_per_worker off=32 size=4
 xtc_par_opts_t.name off=40 size=8
-xtc_par_stats_t size=104 align=8
+xtc_par_stats_t size=112 align=8
 xtc_par_stats_t.size off=0 size=8
 xtc_par_stats_t.dispatches off=8 size=8
 xtc_par_stats_t.inline_runs off=16 size=8
@@ -319,6 +319,7 @@ xtc_par_stats_t.caller_parks off=72 size=8
 xtc_par_stats_t.run_ns off=80 size=8
 xtc_par_stats_t.join_ns off=88 size=8
 xtc_par_stats_t.busy_ns off=96 size=8
+xtc_par_stats_t.loop_dispatches off=104 size=8
 xtc_pid_t size=16 align=8
 xtc_pid_t.loop_id off=0 size=4
 xtc_pid_t.local_id off=4 size=4

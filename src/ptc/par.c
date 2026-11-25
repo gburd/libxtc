@@ -80,6 +80,7 @@
 #include "sim_int.h"
 #include "xtc_dst_inject.h"
 #include "os_thread.h"
+#include "loop_int.h" /* __xtc_current_loop_get */
 #include "xtc_dump.h" /* XTC_PANIC */
 
 #include <limits.h>
@@ -157,6 +158,7 @@ struct xtc_par {
 	uint64_t id;
 	/* The caller's counters (it is worker 0 for chunks and steals). */
 	uint64_t dispatches;
+	uint64_t loop_dispatches; /* made on a loop thread */
 	uint64_t inline_runs;
 	uint64_t caller_parks;
 	int64_t run_ns;
@@ -1178,6 +1180,10 @@ par_dispatch(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 	int rc = XTC_OK, c, last;
 
 	t0 = p->virt ? 0 : par_now();
+	/* Counted at the start: an exit inside fn does not come back. */
+	par_inc(&p->dispatches);
+	if (__xtc_current_loop_get() != NULL)
+		par_inc(&p->loop_dispatches);
 	if (chunk == 0) {
 		int64_t per = (int64_t)p->n_workers * p->cpw;
 		chunk = (int)(((int64_t)n + per - 1) / per);
@@ -1197,7 +1203,6 @@ par_dispatch(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 	} else {
 		par_run_threads(p);
 	}
-	par_inc(&p->dispatches);
 	if (!p->virt)
 		xtc_atomic_store_i64(&p->run_ns, p->run_ns + par_now() - t0,
 		    xtc_mo_relaxed);
@@ -1264,6 +1269,8 @@ xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out)
 	s.size = sizeof s;
 	s.dispatches = xtc_atomic_load_u64(&p->dispatches, xtc_mo_relaxed);
 	s.inline_runs = xtc_atomic_load_u64(&p->inline_runs, xtc_mo_relaxed);
+	s.loop_dispatches =
+	    xtc_atomic_load_u64(&p->loop_dispatches, xtc_mo_relaxed);
 	s.caller_parks = xtc_atomic_load_u64(&p->caller_parks, xtc_mo_relaxed);
 	s.run_ns = xtc_atomic_load_i64(&p->run_ns, xtc_mo_relaxed);
 	s.join_ns = xtc_atomic_load_i64(&p->join_ns, xtc_mo_relaxed);
