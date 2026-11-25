@@ -151,12 +151,42 @@ static int __rcu_noslot;
  * waiter sees the slot clear.  The unlock side needs no fence because
  * the load that must stay after the clear is itself seq_cst (on x86 the
  * store is an xchg; the load a plain mov).  The sleep is still TIMED
- * (RCU_PARK_NS, then a rescan): a wakeup lost to a bug, or to a reader
- * the flag does not cover, costs that much latency, never a hang.
+ * (RCU_PARK_NS, then a rescan): a wakeup lost to a bug costs that much
+ * latency, never a hang.
+ *
+ * A reader wakes only a waiter that can be waiting for it.  A waiter
+ * waits for the readers in an epoch <= its old, so before it increments
+ * the flag it raises __rcu_wait_epoch to at least old (a relaxed CAS
+ * loop; the value only grows).  The outermost unlock reads its own
+ * slot's epoch a before it clears the slot, and after its seq_cst load
+ * of the flag reads nonzero it wakes only if a <= __rcu_wait_epoch (a
+ * relaxed load); a slotless reader has no epoch and always wakes.
+ * Without that test every unlock on every thread took the park lock and
+ * a futex wake while any writer was parked, including the readers that
+ * entered after the advance, which the waiter never scans for: 16
+ * tight readers beside one 5 ms reader lost 75% of their sections, and
+ * the writer still used 75% of a core.
+ *
+ * Why a reader the waiter waits for still wakes it.  Let W be the
+ * waiter's increment and L the reader's load of the flag.  If L reads a
+ * value before W, the argument above applies unchanged (the rescan sees
+ * the clear).  Otherwise L reads W or a later write.  Every write to
+ * the flag is an RMW (the fork child's reset runs with no waiter), so L
+ * reads from W's release sequence and, being seq_cst (hence acquire),
+ * synchronizes with W, which is release.  The waiter's CAS, or the load
+ * that found __rcu_wait_epoch already >= old, is sequenced before W, so
+ * it happens before the reader's load of __rcu_wait_epoch, which by
+ * coherence reads that value or a later one, and the value only grows:
+ * the reader reads at least old.  A reader with a <= old therefore
+ * wakes; a reader with a > old is not one this waiter waits for.  A
+ * value left large by an earlier waiter (or by two waiters with
+ * different olds) only causes extra wakes.  xtc_rcu_fini and the fork
+ * child reset it to 0, with no waiter.
  */
 #define RCU_SPIN_NS (50LL * 1000)
 #define RCU_PARK_NS (1LL * 1000 * 1000)
 static int __rcu_waiters; /* threads parked, or about to park */
+static uint64_t __rcu_wait_epoch; /* the highest old a waiter waits out */
 static pthread_mutex_t __rcu_park_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t __rcu_park_cv = PTHREAD_COND_INITIALIZER;
 static uint64_t __rcu_park_gen; /* bumped by each wake, under the lock */
@@ -492,14 +522,16 @@ __rcu_wake(void)
 	(void)__xtc_mtx_unlock(&__rcu_park_lock);
 }
 
-/* A reader has just left its outermost read side with a seq_cst store
- * or RMW: wake a parked writer if there is one.  The seq_cst load is the
- * reader's half of the store-buffer pair (see above). */
+/* A reader in epoch a (0: slotless) has just left its outermost read
+ * side with a seq_cst store or RMW: wake a parked writer that can be
+ * waiting for it.  The seq_cst load is the reader's half of the
+ * store-buffer pair (see above). */
 static inline void
-__rcu_reader_left(void)
+__rcu_reader_left(uint64_t a)
 {
 	if (XTC_UNLIKELY(
-	        xtc_atomic_load_i32(&__rcu_waiters, xtc_mo_seq_cst) != 0))
+	        xtc_atomic_load_i32(&__rcu_waiters, xtc_mo_seq_cst) != 0) &&
+	    a <= xtc_atomic_load_u64(&__rcu_wait_epoch, xtc_mo_relaxed))
 		__rcu_wake();
 }
 
@@ -527,7 +559,7 @@ __rcu_noslot_leave(void)
 		return;
 	--*noslot;
 	(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
-	__rcu_reader_left();
+	__rcu_reader_left(0);
 }
 
 int
@@ -575,6 +607,7 @@ xtc_rcu_fini(void)
 	__rcu_self.slot = NULL;
 	__rcu.inited = 0;
 	xtc_atomic_store_u64(&__rcu.epoch, XTC_RCU_EPOCH_START, xtc_mo_relaxed);
+	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
 	(void)__xtc_mtx_unlock(&__rcu.lock);
 }
 
@@ -604,8 +637,10 @@ xtc_rcu_read_unlock(void)
 		return;
 	}
 	if (--t->nest == 0) {
+		uint64_t a =
+		    xtc_atomic_load_u64(&t->active_epoch, xtc_mo_relaxed);
 		xtc_atomic_store_u64(&t->active_epoch, 0, xtc_mo_seq_cst);
-		__rcu_reader_left();
+		__rcu_reader_left(a);
 	}
 }
 
@@ -690,15 +725,24 @@ __rcu_readers_in(uint64_t old)
 
 /*
  * Sleep until a reader leaves (__rcu_wake) or RCU_PARK_NS pass, unless
- * the readers in epoch <= old are already gone.  The flag is set, then
- * the fence, then the rescan (the waiter's half of the Dekker pair).
+ * the readers in epoch <= old are already gone.  __rcu_wait_epoch is
+ * raised, then the flag is set, then the fence, then the rescan (the
+ * waiter's half of the Dekker pair).  The park generation is read
+ * BEFORE the rescan: a reader whose wake runs between the rescan and
+ * the sleep has then bumped it, and the waiter does not sleep.  Read
+ * after the rescan, that wake would be lost until the timeout.
  */
 static void
 __rcu_park(uint64_t old)
 {
 	struct timespec ts;
-	uint64_t gen;
+	uint64_t gen, we;
 
+	we = xtc_atomic_load_u64(&__rcu_wait_epoch, xtc_mo_relaxed);
+	while (we < old &&
+	    !xtc_atomic_cas_weak_u64(&__rcu_wait_epoch, &we, old,
+	        xtc_mo_relaxed, xtc_mo_relaxed))
+		;
 	(void)xtc_atomic_fetch_add_i32(&__rcu_waiters, 1, xtc_mo_seq_cst);
 	xtc_atomic_thread_fence(xtc_mo_seq_cst);
 	(void)__xtc_mtx_lock(&__rcu_park_lock);
@@ -1009,6 +1053,7 @@ __rcu_atfork_child(void)
 	__rcu_async.running = 0;
 	__rcu_async.stop = 0;
 	xtc_atomic_store_i32(&__rcu_waiters, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
 	(void)pthread_cond_init(&__rcu_park_cv, NULL);
 	(void)pthread_cond_init(&__rcu_async.cv, NULL);
 	__rcu_atfork_parent();

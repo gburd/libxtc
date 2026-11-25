@@ -891,12 +891,28 @@ test_publish_order(const MunitParameter p[], void *d)
 /*
  * A thread's synchronize behind a long reader parks instead of spinning:
  * the reader holds its read side 100 ms, and the writer's thread must use
- * well under half a core meanwhile (it used the whole core before 2.4)
+ * under a tenth of a core meanwhile (it used the whole core before 2.4)
  * and return soon after the reader leaves (the reader's unlock wakes it;
- * the 1 ms timed park bounds a missed wake).
+ * the 1 ms timed park bounds a missed wake).  PK_CHURN more threads run
+ * short read sides back to back all the while: those enter after the
+ * writer's advance, so it does not wait for them, and their unlocks must
+ * not wake it.  When every unlock woke it, it used 54-55 ms of CPU in
+ * 100 ms; it uses about 0.4 ms (48-core x86-64 host).
  */
-static int g_pk_in, g_pk_go;
+#define PK_CHURN 8
+static int g_pk_in, g_pk_go, g_pk_stop;
 static int64_t g_pk_left;
+
+static void *
+pk_churner(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_pk_stop, xtc_mo_acquire)) {
+		xtc_rcu_read_lock();
+		xtc_rcu_read_unlock();
+	}
+	return NULL;
+}
 
 static void *
 pk_reader(void *arg)
@@ -916,15 +932,20 @@ pk_reader(void *arg)
 static MunitResult
 test_synchronize_parks(const MunitParameter p[], void *d)
 {
-	pthread_t th;
+	pthread_t th, ch[PK_CHURN];
 	int64_t t0, t1, cpu0, cpu1;
 	struct timespec c;
+	int i;
 	(void)p;
 	(void)d;
 
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_pk_in, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_pk_go, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_pk_stop, 0, xtc_mo_seq_cst);
+	for (i = 0; i < PK_CHURN; i++)
+		munit_assert_int(pthread_create(&ch[i], NULL, pk_churner, NULL),
+		    ==, 0);
 	munit_assert_int(pthread_create(&th, NULL, pk_reader, NULL), ==, 0);
 	while (!xtc_atomic_load_i32(&g_pk_in, xtc_mo_seq_cst))
 		sched_yield();
@@ -937,8 +958,11 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), ==, 0);
 	cpu1 = (int64_t)c.tv_sec * 1000000000 + c.tv_nsec;
 	pthread_join(th, NULL);
+	xtc_atomic_store_i32(&g_pk_stop, 1, xtc_mo_release);
+	for (i = 0; i < PK_CHURN; i++)
+		pthread_join(ch[i], NULL);
 	munit_assert_int64(t1 - t0, >=, 100 * 1000 * 1000);
-	munit_assert_int64(cpu1 - cpu0, <, (t1 - t0) / 2);
+	munit_assert_int64(cpu1 - cpu0, <, (t1 - t0) / 10);
 	munit_assert_int64(t1 - xtc_atomic_load_i64(&g_pk_left, xtc_mo_seq_cst),
 	    <, 50 * 1000 * 1000);
 	xtc_rcu_fini();

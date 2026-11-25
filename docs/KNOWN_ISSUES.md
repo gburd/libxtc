@@ -30,11 +30,17 @@ sleeps on a condition variable that the leaving reader signals, waking
 every 1 ms to rescan in case a wakeup was missed: 0.08 ms of CPU per
 call, and it returns 12 us (median) after the reader leaves, against
 0.6 us when it spun.  The outermost `xtc_rcu_read_unlock` pays for the
-handshake: a sequentially consistent store and one load, about 6 ns per
-lock and unlock pair (16 to 22 ns on one thread, 22 to 31 ns on each of
-32).  Fibers yield to their loop as before.  `test/m13/test_rcu`
-`/synchronize_parks` (a 100 ms reader; the writer must use less than
-half a core) failed before (99 ms of CPU in 100 ms) and passes after.
+handshake: a sequentially consistent store and two loads, about 6 ns per
+lock and unlock pair on x86-64 (16 to 22 ns on one thread, 22 to 31 ns
+on each of 32) and about 21 ns on a riscv64 core.  Only a reader the
+writer waits for wakes it, so read sides that start during the grace
+period cost nothing extra: with 16 threads running short read sides
+beside one 5 ms reader, each kept 1.2 to 1.3 million sections a second
+(1.3 to 1.4 million with no writer) and the writer used 6% of a core.
+Fibers yield to their loop as before.  `test/m13/test_rcu`
+`/synchronize_parks` (a 100 ms reader beside 8 threads of short read
+sides; the writer must use less than a tenth of a core) uses about
+0.4 ms of CPU; spinning used 99 ms.
 
 ## CHANGED (2.4): a restart backoff for a supervised child
 
