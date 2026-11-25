@@ -32,10 +32,14 @@
  *	the platform has it, so a timeout keeps its nanoseconds.
  */
 
+/* ppoll: glibc's _GNU_SOURCE, illumos's __EXTENSIONS__, and on
+ * FreeBSD POSIX 2024 (xtc_int.h's _XOPEN_SOURCE 700 is 2008). */
 #if defined(__linux__)
 #define _GNU_SOURCE
 #elif (defined(__sun) || defined(__illumos__)) && !defined(__EXTENSIONS__)
-#define __EXTENSIONS__ /* ppoll */
+#define __EXTENSIONS__
+#elif defined(__FreeBSD__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 800
 #endif
 
 #include "xtc_int.h"
