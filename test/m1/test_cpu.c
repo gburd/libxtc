@@ -15,6 +15,7 @@
 #  endif
 #  include <sched.h>
 #  include <pthread.h>
+#  include <unistd.h>
 #endif
 
 #include <string.h>
@@ -240,6 +241,18 @@ test_topology(const MunitParameter p[], void *d)
 		}
 	}
 	munit_assert_true(top == 0 || top == 1024);
+#if defined(__linux__)
+	{
+		/* Only the CPUs this thread may run on, as xtc_ncpus. */
+		cpu_set_t mask;
+		CPU_ZERO(&mask);
+		munit_assert_int(sched_getaffinity(0, sizeof mask, &mask), ==,
+		    0);
+		munit_assert_int(n, ==, CPU_COUNT(&mask));
+		for (i = 0; i < m; i++)
+			munit_assert_true(CPU_ISSET(t[i].cpu, &mask));
+	}
+#endif
 	/* A two-element array strides by its own size and gets the prefix. */
 	memset(one, 0x5a, sizeof one);
 	one[0].size = sizeof one[0];
@@ -307,6 +320,21 @@ test_set_cpus(const MunitParameter p[], void *d)
 				pair[k++] = i;
 		if (k < 2)
 			return MUNIT_SKIP;
+		{
+			/* A set with a CPU that does not exist is refused,
+			 * and the thread's mask is left alone. */
+			long conf = sysconf(_SC_NPROCESSORS_CONF);
+			int with_bad[2] = { pair[0], (int)conf };
+			if (conf > 0 && conf < CPU_SETSIZE) {
+				munit_assert_int(xtc_thread_set_cpus(with_bad, 2),
+				    ==, XTC_E_INVAL);
+				munit_assert_int(pthread_getaffinity_np(
+				                     pthread_self(), sizeof mask,
+				                     &mask),
+				    ==, 0);
+				munit_assert_true(CPU_EQUAL(&mask, &allowed));
+			}
+		}
 		munit_assert_int(xtc_thread_set_cpus(pair, 2), ==, XTC_OK);
 		munit_assert_int(pthread_getaffinity_np(pthread_self(),
 		                     sizeof mask, &mask),

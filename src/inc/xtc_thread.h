@@ -48,9 +48,11 @@ typedef struct xtc_topo_cpu {
 
 /*
  * xtc_topology --
- *	Describe the online CPUs into out[0..max), striding by out[0].size
- *	(set .size in out[0]; the library writes every element's .size).
- *	Returns the number of online CPUs, which may be larger than max
+ *	Describe the usable CPUs into out[0..max), striding by out[0].size
+ *	(set .size in out[0]; the library writes every element's .size):
+ *	the CPUs xtc_ncpus counts, so on Linux the online CPUs in the
+ *	calling thread's affinity mask, elsewhere every online CPU.
+ *	Returns that count, which may be larger than max
  *	(call with max 0 and out NULL to size the array), XTC_E_NOSYS where
  *	the platform has no per-CPU topology (macOS), or XTC_E_INVAL.
  *	The answer can change while the process runs (CPU hotplug, turbo,
@@ -65,8 +67,9 @@ XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
 /*
  * xtc_thread_set_cpus --
  *	Let the CALLING OS thread run only on cpus[0..n).  XTC_OK;
- *	XTC_E_INVAL for an empty or negative list, or a set the kernel
- *	refuses (a CPU offline or outside the process's cpuset);
+ *	XTC_E_INVAL for an empty or negative list, or any CPU of the set
+ *	the thread cannot run on (offline, outside the process's cpuset,
+ *	or >= 1024), and the thread's mask is then left as it was;
  *	XTC_E_NOSYS where the platform cannot pin to that set (macOS: no
  *	hard affinity; illumos: one CPU only).  On a loop thread this moves
  *	every fiber of the loop.  Windows: processor group 0 (CPUs 0-63).

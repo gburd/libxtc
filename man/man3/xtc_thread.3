@@ -18,8 +18,13 @@
 .Fn xtc_thrd_wait "xtc_wait_item_t *items" "int n" "int64_t timeout_ns" "int *out_ready"
 .Sh DESCRIPTION
 .Fn xtc_topology
-describes each online CPU into
-.Fa out Ns [0.. Ns Fa max ) .
+describes each usable CPU into
+.Fa out Ns [0.. Ns Fa max ) :
+the CPUs
+.Fn xtc_ncpus
+counts, which on Linux are the online CPUs in the calling thread's
+affinity mask (a cpuset, taskset, or a SoC whose extra cores no process
+may use leaves the others out) and elsewhere every online CPU.
 Set
 .Fa out Ns [0].size
 to
@@ -28,7 +33,7 @@ to
 the array strides by that size, and the library writes every
 element's
 .Va size .
-It returns the number of online CPUs, which may exceed
+It returns that count, which may exceed
 .Fa max ;
 call it with
 .Fa out
@@ -187,8 +192,9 @@ end the wait), or a system error.
 returns
 .Er XTC_OK ;
 .Er XTC_E_INVAL
-for an empty or negative list or a set the kernel refuses (a CPU
-offline or outside the process's cpuset); or
+for an empty or negative list, or a set with any CPU the thread cannot
+run on (offline, outside the process's cpuset, or 1024 and above on
+Linux and FreeBSD), and the thread's mask is then unchanged; or
 .Er XTC_E_NOSYS
 where the platform cannot pin to that set.
 .Sh EXAMPLES

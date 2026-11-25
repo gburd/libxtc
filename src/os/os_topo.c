@@ -319,6 +319,27 @@ linux_perf_class(topo_cpu *t, int n, const long long *cap, int *ids)
 	}
 }
 
+/*
+ * Keep the CPUs of ids[0..n) the calling thread may run on, as
+ * xtc_ncpus counts them (sched_getaffinity): an online CPU outside the
+ * mask (a cpuset, taskset, or a SoC whose extra cores no process may
+ * use) cannot take a thread.  Returns the new count; all of them when
+ * the mask cannot be read.
+ */
+static int
+linux_usable(int *ids, int n)
+{
+	cpu_set_t set;
+	int i, k = 0;
+
+	if (sched_getaffinity(0, sizeof set, &set) != 0)
+		return n;
+	for (i = 0; i < n; i++)
+		if (ids[i] < CPU_SETSIZE && CPU_ISSET(ids[i], &set))
+			ids[k++] = ids[i];
+	return k > 0 ? k : n;
+}
+
 static int
 topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
@@ -332,6 +353,9 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 	n = cpulist_parse(buf, ids, TOPO_MAX_CPUS);
 	if (n < 1)
 		return XTC_E_NOSYS;
+	if (n > TOPO_MAX_CPUS)
+		n = TOPO_MAX_CPUS;
+	n = linux_usable(ids, n);
 	if (n > max)
 		n = max;
 	topo_unknown(t, n, ids);
@@ -831,6 +855,49 @@ xtc_thread_set_cpus(const int *cpus, int n)
 	return XTC_OK;
 }
 
+#if defined(__linux__) || defined(__FreeBSD__)
+#if defined(__linux__)
+typedef cpu_set_t topo_cpuset;
+#else
+typedef cpuset_t topo_cpuset;
+#endif
+
+/*
+ * Pin the calling thread to exactly cpus[0..n).  The kernel applies
+ * the set intersected with the process's cpuset and refuses only when
+ * nothing is left, so the mask is read back: a CPU it dropped (offline,
+ * outside the cpuset) makes the call XTC_E_INVAL, and the thread's old
+ * mask is put back.  CPUs at or above CPU_SETSIZE (1024) are
+ * XTC_E_INVAL; a host that large needs CPU_ALLOC.
+ */
+static int
+pthread_set_cpus(const int *cpus, int n)
+{
+	topo_cpuset set, old, got;
+	int i;
+
+	CPU_ZERO(&set);
+	for (i = 0; i < n; i++) {
+		if (cpus[i] >= CPU_SETSIZE)
+			return XTC_E_INVAL;
+		CPU_SET((unsigned)cpus[i], &set);
+	}
+	if (pthread_getaffinity_np(pthread_self(), sizeof old, &old) != 0)
+		return XTC_E_INVAL;
+	if (pthread_setaffinity_np(pthread_self(), sizeof set, &set) != 0)
+		return XTC_E_INVAL;
+	if (pthread_getaffinity_np(pthread_self(), sizeof got, &got) != 0)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++)
+		if (!CPU_ISSET((unsigned)cpus[i], &got)) {
+			(void)pthread_setaffinity_np(pthread_self(), sizeof old,
+			    &old);
+			return XTC_E_INVAL;
+		}
+	return XTC_OK;
+}
+#endif
+
 /*
  * Pin the calling thread to cpus[0..n).  XTC_E_INVAL for a bad
  * argument or a CPU the kernel refuses (offline, outside the process's
@@ -848,34 +915,8 @@ __os_thread_set_cpus(const int *cpus, int n)
 	for (i = 0; i < n; i++)
 		if (cpus[i] < 0)
 			return XTC_E_INVAL;
-#if defined(__linux__)
-	{
-		cpu_set_t set;
-		CPU_ZERO(&set);
-		for (i = 0; i < n; i++) {
-			if (cpus[i] >= CPU_SETSIZE)
-				return XTC_E_INVAL;
-			CPU_SET((unsigned)cpus[i], &set);
-		}
-		return pthread_setaffinity_np(pthread_self(), sizeof set,
-		           &set) == 0 ?
-		    XTC_OK :
-		    XTC_E_INVAL;
-	}
-#elif defined(__FreeBSD__)
-	{
-		cpuset_t set;
-		CPU_ZERO(&set);
-		for (i = 0; i < n; i++) {
-			if (cpus[i] >= CPU_SETSIZE)
-				return XTC_E_INVAL;
-			CPU_SET((unsigned)cpus[i], &set);
-		}
-		return pthread_setaffinity_np(pthread_self(), sizeof set,
-		           &set) == 0 ?
-		    XTC_OK :
-		    XTC_E_INVAL;
-	}
+#if defined(__linux__) || defined(__FreeBSD__)
+	return pthread_set_cpus(cpus, n);
 #elif defined(__sun) || defined(__illumos__)
 	/* processor_bind binds to one CPU; illumos has no set affinity. */
 	if (n != 1)
