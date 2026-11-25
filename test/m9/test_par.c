@@ -13,6 +13,7 @@
  *	usable, and a forked child's pool refuses to run and frees cleanly.
  *	An exit inside fn drains the pool threads before it unwinds the
  *	stack their arg lives on, and a fault inside fn kills the process.
+ *	A pool thread's poll reads no clock once a simulation is active.
  */
 
 #ifndef _GNU_SOURCE
@@ -33,6 +34,7 @@
 #include "xtc_loop.h"
 #include "xtc_par.h"
 #include "xtc_proc.h"
+#include "xtc_sim.h"
 #include "xtc_thread.h"
 
 #define MAXN 5000
@@ -489,6 +491,33 @@ test_fault_escalates(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A pool's threads poll after a dispatch.  If a simulation is activated
+ * meanwhile, a poll that reads the clock trips the determinism guard:
+ * the poll must end, unread, and the threads park.
+ */
+static MunitResult
+test_sim_active_poll(const MunitParameter p[], void *d)
+{
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_par_t *pool = mkpool(4, 200 * 1000 * 1000);
+	int trips;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==, XTC_OK);
+	xtc_sim_activate(1);
+	xtc_sim_strict(0);
+	(void)xtc_thrd_sleep_ns(20 * 1000 * 1000);
+	trips = xtc_sim_nondeterminism_count();
+	xtc_sim_strict(1);
+	xtc_sim_deactivate();
+	xtc_par_destroy(pool);
+	free(c);
+	munit_assert_int(trips, ==, 0);
+	return MUNIT_OK;
+}
+
 /* fork: the child's pool refuses to run and frees without joining. */
 static MunitResult
 test_fork(const MunitParameter p[], void *d)
@@ -533,6 +562,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	{ "/exit_stack_arg", test_exit_stack_arg, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalates", test_fault_escalates, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sim_active_poll", test_sim_active_poll, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m9/par", tests, NULL, 1,

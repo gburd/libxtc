@@ -34,6 +34,12 @@
  *	nothing.  Assert the documented host comes back, that pinning
  *	leaves the thread's mask alone, and that neither trips the guard.
  *
+ *	A spin that sizes its budget once, at create time (an xtc_barrier
+ *	with an own spin_ns), may have sized it before xtc_sim_activate.
+ *	Waited on under the simulator it must not spin, since its spin
+ *	reads the clock: assert a barrier made before activation trips
+ *	nothing.
+ *
  *	Count mode (xtc_sim_strict(0)) is used deliberately: the guard's
  *	behavior under a real sim run is to abort, which a test cannot
  *	observe.
@@ -53,6 +59,7 @@
 
 #include "xtc.h"
 #include "xtc_atomic.h"
+#include "xtc_sync.h"
 #include "xtc_thread.h"
 #include "sim_int.h"
 #include "os_thread.h"   /* __os_thread_t, __os_thread_self */
@@ -175,6 +182,53 @@ check_sim_topology(void)
 #endif
 	if (xtc_sim_nondeterminism_count() != before)
 		return topo_fail("the synthetic topology tripped the guard");
+	return 0;
+}
+
+/* Two plain threads meet at a barrier for 100 rounds. */
+static void *
+barrier_party(void *arg)
+{
+	int i;
+
+	for (i = 0; i < 100; i++)
+		(void)xtc_barrier_wait((xtc_barrier_t *)arg);
+	return NULL;
+}
+
+/*
+ * A barrier with an own spin budget, made BEFORE the simulator was
+ * activated (so its budget was sized off the simulator), then waited on
+ * by plain threads while it is active.  The spin must not run, so it
+ * reads no clock: 0 trips.  Count mode is on (the caller's).  0 or -1.
+ */
+static int
+check_sim_barrier_spin(void)
+{
+	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
+	xtc_barrier_t *b = NULL;
+	pthread_t th[2];
+	int k, n;
+
+	xtc_sim_deactivate();
+	o.parties = 2;
+	o.spin_ns = 100 * 1000;
+	if (xtc_barrier_create_opts(&o, &b) != XTC_OK)
+		return topo_fail("xtc_barrier_create_opts failed");
+	xtc_sim_activate(0xD371E511u);
+	xtc_sim_strict(0);
+	for (k = 0; k < 2; k++)
+		if (pthread_create(&th[k], NULL, barrier_party, b) != 0)
+			abort(); /* the other party would wait forever */
+	for (k = 0; k < 2; k++)
+		(void)pthread_join(th[k], NULL);
+	n = xtc_sim_nondeterminism_count();
+	xtc_barrier_destroy(b);
+	if (n != 0) {
+		printf("  [guard] FAIL: a barrier's own spin read the clock "
+		    "%d times under an active simulator\n", n);
+		return -1;
+	}
 	return 0;
 }
 
@@ -324,6 +378,13 @@ main(void)
 	else
 		printf("  [guard] OK: xtc_topology and xtc_thread_set_cpus "
 		    "answer with the simulator's 8-CPU host (not trapped)\n");
+
+	/* --- 6. an own spin budget sized before the run: no spin --- */
+	if (check_sim_barrier_spin() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: a barrier made before xtc_sim_activate "
+		    "does not spin, or read the clock, under it\n");
 
 	if (g_failures != 0) {
 		printf("FAIL: %d determinism-guard hole(s) -- AGENTS.md "

@@ -547,9 +547,12 @@ sync_own_spin_rounds(int64_t spin_ns)
  * and stops once spin_ns has passed: the budget is at most spin_ns of
  * real time, as xtc_sync.h promises.  A gap of more than
  * SYNC_OWN_PREEMPT_NS between two reads means the poller lost its CPU,
- * and it stops too, as xtc_par's spin does.  Only reached off the
- * simulator (sync_own_spin_rounds is 0 under it), so no read is a sim
- * read.
+ * and it stops too, as xtc_par's spin does.  The clock is the host's:
+ * a plain thread may spin while a simulation runs on another thread,
+ * and its spin is outside the seed.  Under an active simulator the
+ * spin does not start: a barrier sized its budget at create time,
+ * which may have been before xtc_sim_activate, so the test is made
+ * here, at the start of every spin.
  */
 #define SYNC_OWN_CLOCK_POLLS 64
 #define SYNC_OWN_PREEMPT_NS (200 * 1000)
@@ -563,9 +566,11 @@ static void
 own_spin_start(struct own_spin *s, int rounds, int64_t spin_ns)
 {
 	s->i = 0;
-	s->rounds = rounds;
-	s->last = 0;
-	(void)__os_clock_mono(&s->last);
+	s->rounds = __xtc_sim_active() ? 0 : rounds;
+	s->last = s->end = 0;
+	if (s->rounds == 0)
+		return;
+	(void)__os_clock_host(&s->last);
 	s->end = s->last + spin_ns;
 }
 
@@ -579,7 +584,7 @@ own_spin_more(struct own_spin *s)
 		return 0;
 	if (s->i % SYNC_OWN_CLOCK_POLLS != 0)
 		return 1;
-	(void)__os_clock_mono(&t);
+	(void)__os_clock_host(&t);
 	if (t >= s->end || t - s->last > SYNC_OWN_PREEMPT_NS)
 		return 0;
 	s->last = t;

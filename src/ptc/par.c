@@ -275,12 +275,20 @@ par_leave(struct xtc_par *p)
 
 /* ---- waiting ---- */
 
+/*
+ * The pool's clock: the host's, never the simulator's.  Only a thread
+ * pool reads it (its threads, and a caller the simulator is not
+ * running), and a pool thread may poll while a simulation runs on
+ * another thread.  __os_clock_mono would trip the determinism guard
+ * there; a test of __xtc_sim_active() before it would race with the
+ * activation.
+ */
 static int64_t
 par_now(void)
 {
 	int64_t t = 0;
 
-	(void)__os_clock_mono(&t);
+	(void)__os_clock_host(&t);
 	return t;
 }
 

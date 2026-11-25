@@ -193,10 +193,12 @@ __os_clock_mono(int64_t *out)
 /*
  * PUBLIC: int __os_clock_host __P((int64_t *));
  *
- * The host's monotonic clock, never the simulator's.  Only for a wait
+ * The host's monotonic clock, never the simulator's.  Only for code
  * that runs outside the seed by definition: a plain OS thread that is
  * not the simulator's (xtc_thrd_wait on a device thread, which the sim
- * thread is refused).  Every sim-reachable path uses __os_clock_mono.
+ * thread is refused; an xtc_par pool thread's poll; an own spin
+ * budget), which may run while a simulation is active on another
+ * thread.  Every sim-reachable path uses __os_clock_mono.
  */
 int
 __os_clock_host(int64_t *out)
