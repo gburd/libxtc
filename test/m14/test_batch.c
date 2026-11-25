@@ -3053,13 +3053,18 @@ cm_stress(void)
  *   AG_CANCEL   the singles, then a cancel_mt of the other member;
  *   AG_COLLECT  one recharge_mt (3 records free: no wake), then the op
  *               completes: on a FENCE op nothing but the drain before
- *               collect applies it, and collect must see it. */
-enum { AG_SINGLES, AG_VECTOR, AG_CANCEL, AG_COLLECT };
+ *               collect applies it, and collect must see it;
+ *   AG_SLOTS    the loop's XTC_RES_CHAN_SLOTS capped one above its use,
+ *               a preempt_mt (no wake) takes that slot, and a second one,
+ *               whose ring push the cap refuses, must get through: its
+ *               refusal wakes the driver, whose drain frees the slot. */
+enum { AG_SINGLES, AG_VECTOR, AG_CANCEL, AG_COLLECT, AG_SLOTS };
 #define AG_BOUND 5.0 /* seconds a call may stay refused */
 struct ag {
 	xtc_batch_t *g;
 	uint64_t h[2], seen;
 	xtc_promise_t *prom;
+	xtc_res_t *res;
 	int efd, fence, mode, ops, collects, stop, outcome[2];
 };
 static struct ag g_ag;
@@ -3186,6 +3191,13 @@ ag_thread(void *arg)
 		assert(xtc_batch_recharge_mt(g_ag.g, g_ag.h[0], 3) == XTC_OK);
 		usleep(50000);
 		break;
+	case AG_SLOTS:
+		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS,
+		    xtc_res_used(g_ag.res, XTC_RES_CHAN_SLOTS) + 1);
+		assert(ag_preempt1() == XTC_OK);
+		ag_retry(ag_preempt1, "a preempt_mt refused a channel slot");
+		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS, 0);
+		break;
 	default:
 		for (i = 0; i < 41; ++i)
 			ag_retry(ag_preempt1, "a preempt_mt");
@@ -3217,7 +3229,8 @@ cm_again(int fence, int mode)
 {
 	static const char *names[] = { "41 single changes",
 		"a full vector after a no-wake change", "then a cancel_mt",
-		"collect sees a no-wake change" };
+		"collect sees a no-wake change",
+		"a push refused a channel slot" };
 	xtc_batch_async_opts_t o = { .size = sizeof(o),
 		.version = XTC_BATCH_VERSION,
 		.capacity = 2,
@@ -3249,6 +3262,7 @@ cm_again(int fence, int mode)
 	                                                sizeof(xtc_exec_opts_t),
 	                           .n_loops = 1 },
 	           &exec) == XTC_OK);
+	g_ag.res = xtc_loop_res(xtc_exec_loop(exec, 0));
 	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_ag.g) ==
 	    XTC_OK);
 	assert(xtc_batch_submit(g_ag.g, NULL, 1, &g_ag.h[0]) == XTC_OK);
@@ -3506,6 +3520,7 @@ cm_tests(void)
 	cm_again(1, AG_SINGLES);
 	cm_again(1, AG_CANCEL);
 	cm_again(1, AG_COLLECT);
+	cm_again(0, AG_SLOTS);
 	cm_callback_wait_quiet();
 	cm_drain_bound();
 	cm_stress();

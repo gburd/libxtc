@@ -2715,6 +2715,12 @@ batch_change_push(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
 		tail = rec;
 	}
 	if (xtc_chan_mpsc_try_send(b->mt.ring, head) != XTC_OK) {
+		/* The ring has 2 * cap slots for at most 2 * cap records, so
+		 * it is never full, but the push also charges a slot to the
+		 * loop's XTC_RES_CHAN_SLOTS (and DST buggifies it), so it can
+		 * still fail.  The wake has the driver drain the ring, which
+		 * gives back the slots of no-wake changes, or a retry stays
+		 * refused until the op ends. */
 		batch_mt_apply_none(b, head);
 		batch_mt_wake(b);
 		return XTC_E_AGAIN;
