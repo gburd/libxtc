@@ -111,10 +111,13 @@ fi
 # non-sim test_wal_recover links).  These depend only on the library
 # (which the sim lib provides) + the SQLXTC_HAVE_LIME parser, so compile
 # each against the sim lib into per-test objects (bufmgr.o is reused).
+# xstore_legacy is the one-file-WAL recovery test_sim_crash_recover and
+# test_sim_compose_crash still use (tests only until phase (f)); the
+# examples' test_legacy_reach.sh proves the engine itself never links it.
 engobjs="$bmobj"
 [ "$have_sqlxtc" -eq 1 ] || engobjs=""
 for s in engine db quack metrics vexec vxfunc sql_parse sql_parse_drv sql_ast \
-	sql_parse_gen xstore rowlog keydir manifest run ef xlog wal btree btnode; do
+	sql_parse_gen xstore xstore_legacy rowlog keydir manifest run ef xlog wal btree btnode; do
 	[ "$have_sqlxtc" -eq 1 ] || break
 	o="$work/$s.o"
 	# shellcheck disable=SC2086

@@ -72,7 +72,7 @@ engobjs=""
 build_engine() {
 	[ -n "$engobjs" ] && return 0
 	for _s in bufmgr engine db quack metrics vexec vxfunc sql_parse \
-		sql_parse_drv sql_ast sql_parse_gen xstore rowlog keydir manifest run ef xlog wal \
+		sql_parse_drv sql_ast sql_parse_gen xstore xstore_legacy rowlog keydir manifest run ef xlog wal \
 		btree btnode; do
 		# shellcheck disable=SC2086
 		$CC -g -O1 -std=c11 -D_GNU_SOURCE -DSQLXTC_HAVE_LIME=1 \
