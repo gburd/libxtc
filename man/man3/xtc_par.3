@@ -180,6 +180,8 @@ and
 .Fn xtc_par_destroy
 frees the pool without joining (a pool the fork caught in its
 registry's lock is leaked instead).
+A loop destroyed in the child leaves a dispatch inherited from the
+parent as it is, without waiting for threads the child does not have.
 .Pp
 .Fn xtc_par_stats
 fills a size-first

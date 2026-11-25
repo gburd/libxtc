@@ -396,6 +396,9 @@ static int g_fstop;      /* mode 3: the caller is parked in fn */
 static int g_fdestroyed; /* mode 3: xtc_loop_destroy returned */
 static int g_flate;      /* reads made after that */
 static int g_fonce;      /* caller_first */
+static xtc_loop_t *g_floop;
+static int g_ffork;      /* mode 3: stop only once g_ffork_st is set */
+static int g_ffork_st;   /* the forked child's wait status, or -1 */
 static volatile uintptr_t g_wild = 0x10; /* a volatile: no -Warray-bounds */
 
 static void
@@ -459,6 +462,8 @@ frame_stopper(void *arg)
 	(void)arg;
 	while (!xtc_atomic_load_i32(&g_fstop, xtc_mo_acquire))
 		xtc_yield();
+	while (g_ffork && xtc_atomic_load_i32(&g_ffork_st, xtc_mo_acquire) < 0)
+		xtc_yield();
 	(void)xtc_loop_stop((xtc_loop_t *)arg);
 }
 
@@ -491,6 +496,7 @@ frame_run(int mode)
 	g_fstop = g_fdestroyed = g_flate = g_fonce = 0;
 	g_fp = mkpool(4, 1000 * 1000);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	xtc_atomic_store_ptr(&g_floop, loop, xtc_mo_release);
 	if (mode == 4) {
 		munit_assert_int(xtc_coro_spawn(loop, frame_coro, NULL, NULL),
 		    ==, XTC_OK);
@@ -572,6 +578,59 @@ test_destroy_parked_coro(const MunitParameter p[], void *d)
 	munit_assert_int(g_fbad, ==, 0);
 	munit_assert_int(g_flate, ==, 0);
 	return MUNIT_OK;
+}
+
+#if !defined(_WIN32)
+/*
+ * While the proc is parked in fn, fork; the child destroys the inherited
+ * loop and exits.  The child has none of the pool's threads, so it must
+ * leave the dispatch alone, not wait for them.  Then the parent goes on
+ * as /destroy_parked.
+ */
+static void *
+forker(void *arg)
+{
+	int st = 0;
+	pid_t pid;
+
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_fstop, xtc_mo_acquire))
+		(void)xtc_thrd_sleep_ns(1000 * 1000);
+	pid = fork();
+	if (pid == 0) {
+		alarm(5);
+		xtc_loop_destroy(xtc_atomic_load_ptr(&g_floop, xtc_mo_acquire));
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		st = 0xffff;
+	xtc_atomic_store_i32(&g_ffork_st, st, xtc_mo_release);
+	return NULL;
+}
+#endif
+
+static MunitResult
+test_destroy_parked_fork(const MunitParameter p[], void *d)
+{
+#if defined(_WIN32)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
+#else
+	pthread_t th;
+
+	(void)p;
+	(void)d;
+	g_ffork = 1;
+	g_ffork_st = -1;
+	munit_assert_int(pthread_create(&th, NULL, forker, NULL), ==, 0);
+	munit_assert_int(frame_run(3), ==, XTC_OK);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_true(WIFEXITED(g_ffork_st));
+	munit_assert_int(WEXITSTATUS(g_ffork_st), ==, 0);
+	munit_assert_int(g_flate, ==, 0);
+	return MUNIT_OK;
+#endif
 }
 
 /*
@@ -813,6 +872,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	{ "/destroy_parked", test_destroy_parked, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_parked_coro", test_destroy_parked_coro, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_parked_fork", test_destroy_parked_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_newer_record", test_exit_newer_record, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

@@ -173,6 +173,9 @@ struct xtc_par {
 static __os_mutex_t g_par_lock = XTC_OS_MUTEX_INIT;
 static struct xtc_par *g_par_head;
 static uint64_t g_par_ids;
+/* The process that last registered a pool (0: none yet).  A forked
+ * child that has made no pool of its own sees its parent's pid here. */
+static long g_par_reg_pid;
 
 /* Count one on a counter only its owner writes (readers: stats). */
 static void
@@ -1002,6 +1005,7 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	p->id = ++g_par_ids;
 	p->next = g_par_head;
 	g_par_head = p;
+	xtc_atomic_store_long(&g_par_reg_pid, p->owner_pid, xtc_mo_relaxed);
 	(void)__os_mutex_unlock(&g_par_lock);
 	*out = p;
 	return XTC_OK;
@@ -1178,6 +1182,11 @@ par_abandon(void *arg)
  * never resumes to end it.  A proc's pre-unwind record goes with the
  * proc, unrun.  One pool per pass, with g_par_lock dropped: a worker
  * still in fn may call xtc_inspect_pars.
+ *
+ * In a forked child the inherited pools' threads are gone, so their
+ * dispatches are left as they are (xtc_par_run refuses there anyway).
+ * A child that made no pool returns at once, without the lock, which a
+ * thread of the parent may have held at the fork.
  */
 void
 __xtc_par_loop_fini(xtc_loop_t *loop)
@@ -1186,11 +1195,14 @@ __xtc_par_loop_fini(xtc_loop_t *loop)
 
 	if (XTC_DST_BUG(XTC_DST_BUG_PAR_LOOP_FINI))
 		return; /* planted bug: the dispatch outlives the fiber */
+	if (xtc_atomic_load_long(&g_par_reg_pid, xtc_mo_relaxed) != par_pid())
+		return;
 	for (;;) {
 		(void)__os_mutex_lock(&g_par_lock);
 		for (p = g_par_head; p != NULL; p = p->next)
-			if (xtc_atomic_load_ptr(&p->home, xtc_mo_relaxed) ==
-			    loop)
+			if (p->owner_pid == par_pid() &&
+			    xtc_atomic_load_ptr(&p->home, xtc_mo_relaxed) ==
+			        loop)
 				break;
 		if (p != NULL)
 			xtc_atomic_store_ptr(&p->home, NULL, xtc_mo_relaxed);
