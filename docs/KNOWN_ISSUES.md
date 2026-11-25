@@ -2044,12 +2044,13 @@ in 28,000.
     file 9.6% smaller), off by default because it cost the 16- and
     64-connection write shapes 7-10%.
   * **Old versions.**  Versions no snapshot can see are reclaimed by
-    autovacuum while the server runs, and the rest at a clean close (it
-    leaves one version per live row): a load used to leave about 5 per
-    updated row (the ledger's accounts table: 512k versions for 100k
-    rows, 31 MB).  A store that crashes keeps them until the rows are
-    written again or the next clean close.  The pages freed are holes
-    on the saved freelist: allocated size drops, the file's apparent
+    autovacuum while the server runs, and the rest at a clean close,
+    which leaves none in the page file (2.3: every current version is in
+    the row log, and the page file holds only superseded ones).  Through
+    2.2 a load left about 5 per updated row (the ledger's accounts
+    table: 512k versions for 100k rows, 31 MB).  A crash open starts a
+    fresh page file, so none survive a crash either.  The pages freed
+    are holes on the saved freelist: allocated size drops, the file's apparent
     size does not until they are reused.
   * **Growth steps.**  An open store's page file is grown ahead of its
     pages, an eighth of its size at a time (1 to 8 MiB), so a page
@@ -2080,11 +2081,13 @@ in 28,000.
   (default 64 MiB), or the nursery passes 65536 rows, the nursery is
   written into a run file (2.3; through 2.2 every live row was dumped
   into a new log).  Commits keep running during the flush.
-* **Restart after an unclean stop refills the page file.**  The row
-  log's recovery replays one nursery of log (2.3), but after a crash the
-  page file (indexes, catalogs and a copy of the rows) is refilled from
-  the row log and every index rebuilt, which takes time proportional to
-  the table: about 2.5 s at 1M rows (2.3 phase b).  Through 2.2 it
+* **Restart after an unclean stop rebuilds the indexes.**  The row
+  log's recovery replays one nursery of log (2.3).  After a crash the
+  page file starts empty (it holds only the indexes and the superseded
+  versions old snapshots read, and no snapshot survives a crash), and
+  every index is rebuilt from the row log, which takes time proportional
+  to the table: a crash open of 200k rows took 75 ms (2.3 phase b; 307 ms
+  before the row log).  Through 2.2 it
   replayed the whole log: a 10-warehouse TPROC-C store killed after
   150 s of load at 8 connections took 47 s to reopen (1.58: 71 s).  After
   a clean SIGTERM drain it reopens in a fraction of a second, because
@@ -2638,13 +2641,13 @@ isolation defects were fixed (1.56); what remains is recorded here.
   `bt_max_key()` bytes (498 on the default 4 KiB page), so an indexed
   TEXT/BLOB value longer than about 470 bytes cannot be indexed; the
   index insert is refused.
-* **sqlxtc crash recovery refills the page file from the row log.**  It
-  does not yet trust the on-disk pages, their double-write buffer, or
-  page LSNs (`xstore_recover_inplace` is exercised by tests only).  The
-  row log's own recovery replays the log from the last flush boundary
-  (one nursery); refilling the page file and rebuilding the indexes is
-  proportional to the table until later releases take rows out of the
-  page file and give the indexes their own redo.
+* **sqlxtc crash recovery rebuilds every index.**  It does not yet
+  trust the on-disk pages, their double-write buffer, or page LSNs
+  (`xstore_recover_inplace` is exercised by tests only).  The row log's
+  own recovery replays the log from the last flush boundary (one
+  nursery), and the rows are no longer in the page file (2.3), but the
+  index rebuild is proportional to the table until a later release
+  gives the indexes their own redo.
 * **sqlxtc fail-stops on a log I/O error.**  Any write-ahead-log write or
   fsync error (ENOSPC, EIO, EFBIG) fails the transactions in that batch
   and every later write with an I/O error until the server restarts;

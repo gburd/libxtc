@@ -303,6 +303,14 @@ cannot be made durable blocks the page's home write, and a clean
 shutdown whose flush fails does not mark the store clean, so the next
 start replays the log.
 
+A commit whose log record is durable has happened, even if writing its
+superseded version into the page file then fails.  The client is told
+the commit succeeded, the server fail-stops as above, and every later
+write, and any read of an older snapshot that needs that page file,
+gets `I/O error: a committed change could not be written to the page
+file; the change is committed (a restart recovers it) and the database
+is read-only until restart`.  The restart replays the commit.
+
 **Page checksums (1.60).**  After a clean shutdown the next start trusts
 the page file and does not replay the log, so the page file must not
 lie.  Every page carries a CRC32C of its bytes and the low 32 bits of
@@ -345,6 +353,10 @@ snapshots read; every current version is in the row log.  After a
 crash the page file starts empty (no snapshot survives a crash) and
 the indexes are rebuilt from the row log, which takes time
 proportional to the table; a clean close lets the next start trust it.
+A clean close drops every superseded version too, so no snapshot
+survives a restart of either kind: an `AS OF` read at a time from
+before the restart reads the rows as they are now (a deleted row as
+absent), with no error.
 (The in-place recovery path that would trust the page file and its
 double-write buffer exists and is tested, but the server does not use
 it.)
