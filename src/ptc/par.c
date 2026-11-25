@@ -80,7 +80,8 @@
 #include "sim_int.h"
 #include "xtc_dst_inject.h"
 #include "os_thread.h"
-#include "loop_int.h" /* __xtc_current_loop_get */
+#include "loop_int.h" /* __xtc_current_loop_get, struct xtc_task */
+#include "coro_int.h" /* __xtc_current_task */
 #include "xtc_dump.h" /* XTC_PANIC */
 
 #include <limits.h>
@@ -146,6 +147,7 @@ struct xtc_par {
 	int chunk;
 	int nchunks;
 	int running; /* one dispatch at a time */
+	xtc_loop_t *home; /* a fiber's dispatch: the fiber's loop (atomic) */
 	int n_workers;
 	int cpw;
 	int virt;         /* no threads (simulator) */
@@ -1156,7 +1158,43 @@ par_abandon(void *arg)
 				(void)__os_futex_wait(&p->done_seq, d, -1);
 	}
 	p->caller_phase = PC_DONE;
+	xtc_atomic_store_ptr(&p->home, NULL, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&p->running, 0, xtc_mo_release);
+}
+
+void __xtc_par_loop_fini(xtc_loop_t *loop);
+
+/*
+ * xtc_loop_destroy, before it frees any task: abandon every dispatch a
+ * fiber of `loop` holds while parked inside fn (the loop was stopped
+ * under it), so the pool threads leave fn while the fiber's frames, and
+ * arg with them, still exist, and the pool can run again.  Unlike
+ * __xtc_blocking_loop_fini, which waits for work that finishes by
+ * itself, this ends the dispatch on the destroying thread: the fiber
+ * never resumes to end it.  A proc's pre-unwind record goes with the
+ * proc, unrun.  One pool per pass, with g_par_lock dropped: a worker
+ * still in fn may call xtc_inspect_pars.
+ */
+void
+__xtc_par_loop_fini(xtc_loop_t *loop)
+{
+	struct xtc_par *p;
+
+	if (XTC_DST_BUG(XTC_DST_BUG_PAR_LOOP_FINI))
+		return; /* planted bug: the dispatch outlives the fiber */
+	for (;;) {
+		(void)__os_mutex_lock(&g_par_lock);
+		for (p = g_par_head; p != NULL; p = p->next)
+			if (xtc_atomic_load_ptr(&p->home, xtc_mo_relaxed) ==
+			    loop)
+				break;
+		if (p != NULL)
+			xtc_atomic_store_ptr(&p->home, NULL, xtc_mo_relaxed);
+		(void)__os_mutex_unlock(&g_par_lock);
+		if (p == NULL)
+			return;
+		par_abandon(p);
+	}
 }
 
 /*
@@ -1219,6 +1257,7 @@ par_dispatch(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 int
 xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 {
+	xtc_task_t *t;
 	int busy = 0, rc, masked, tracked;
 
 	if (p == NULL || fn == NULL || n < 0 || chunk < 0)
@@ -1252,7 +1291,13 @@ xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 		}
 		tracked = 1;
 	}
+	/* A fiber's loop, for __xtc_par_loop_fini: a destroy of that loop
+	 * while the fiber is parked in fn frees its stack. */
+	t = __xtc_current_task();
+	xtc_atomic_store_ptr(&p->home, t != NULL ? t->loop : NULL,
+	    xtc_mo_relaxed);
 	rc = par_dispatch(p, fn, arg, n, chunk);
+	xtc_atomic_store_ptr(&p->home, NULL, xtc_mo_relaxed);
 	if (tracked)
 		(void)__xtc_proc_recovery_untrack(par_abandon, p);
 	xtc_atomic_store_i32(&p->running, 0, xtc_mo_release);

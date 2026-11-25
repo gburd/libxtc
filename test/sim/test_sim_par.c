@@ -33,6 +33,8 @@
  *	      the pool usable: the next dispatch runs every item once;
  *	  (g) and no chunk of its dispatch runs after it exited: arg is on
  *	      its stack, which the exit unwinds.
+ *	  (h) a run stopped while a dispatching fiber is parked in fn,
+ *	      and its exec destroyed, leaves the pool usable.
  *
  *	The stepper drives the same worker and caller machines the pool
  *	threads run (par_worker_step, par_caller_step), and keeps each
@@ -53,6 +55,9 @@
  *	                        "running" for good.
  *	  105 PAR_ABANDON_LATE  the record runs after the exit's unwind, so
  *	                        workers run fn on the dead frame's arg.
+ *	  128 PAR_LOOP_FINI     a loop's destroy does not end the dispatches
+ *	                        of its procs parked in fn, so the pool stays
+ *	                        "running" for good.
  *
  *	Known blind spots (mutants that pass this test, and why that is
  *	acceptable).  A worker that parks without the Dekker re-check, or
@@ -197,6 +202,7 @@ static xtc_pid_t g_victim;
 static int g_kill_at, g_kill_calls, g_after_rc, g_after_bad;
 static int g_kill_hits[MAXN];
 static int g_exited, g_returned, g_killed_short, g_dead_frame;
+static int g_teardown; /* the killer stops the run instead (h) */
 
 int __xtc_proc_alive(xtc_pid_t pid); /* proc.c, internal */
 
@@ -222,7 +228,7 @@ kill_fn(void *arg, int worker, int start, int end)
 	for (i = start; i < end; i++)
 		g_kill_hits[i]++;
 	if (++g_kill_calls == g_kill_at) {
-		if (xtc_sim_rand(2) == 0) {
+		if (!g_teardown && xtc_sim_rand(2) == 0) {
 			g_exited = 1;
 			(void)xtc_exit_self(1);
 		}
@@ -261,7 +267,10 @@ killer(void *arg)
 	(void)arg;
 	while (g_kill_calls < g_kill_at)
 		xtc_yield();
-	(void)xtc_exit_pid(g_victim, 2);
+	if (g_teardown)
+		(void)xtc_exec_stop(g_r.exec); /* the victim is parked in fn */
+	else
+		(void)xtc_exit_pid(g_victim, 2);
 }
 
 static void
@@ -284,8 +293,27 @@ after(void *arg)
 	(void)xtc_exec_stop(g_r.exec);
 }
 
+/*
+ * (h): the run stops while the victim is parked inside fn, and
+ * xtc_exec_destroy frees its fiber.  The destroy must end the dispatch
+ * first: afterwards the pool runs a full dispatch, and destroys.
+ */
 static int
-run_kill_seed(uint64_t seed)
+teardown_check(void)
+{
+	int i, bad = 0;
+
+	memset(g_kill_hits, 0, sizeof g_kill_hits);
+	if (xtc_par_run(g_kp, kill_fn, NULL, 256, 4) != XTC_OK)
+		return -1; /* still "running": leak the pool */
+	for (i = 0; i < 256; i++)
+		bad += g_kill_hits[i] != 1;
+	xtc_par_destroy(g_kp);
+	return bad == 0 && __xtc_par_sim_violations() == g_r.viol0 ? 0 : -1;
+}
+
+static int
+run_kill_seed(uint64_t seed, int teardown)
 {
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
 	int rc;
@@ -294,6 +322,7 @@ run_kill_seed(uint64_t seed)
 	g_r.viol0 = __xtc_par_sim_violations();
 	g_kill_calls = g_after_bad = g_exited = g_returned = 0;
 	g_killed_short = g_dead_frame = 0;
+	g_teardown = teardown;
 	memset(g_kill_hits, 0, sizeof g_kill_hits);
 	g_after_rc = 99;
 	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
@@ -312,12 +341,15 @@ run_kill_seed(uint64_t seed)
 	    &g_victim);
 	(void)xtc_proc_spawn(xtc_exec_loop(g_r.exec, 0), killer, NULL, NULL,
 	    NULL);
-	(void)xtc_proc_spawn(xtc_exec_loop(g_r.exec, 0), after, NULL, NULL,
-	    NULL);
+	if (!teardown)
+		(void)xtc_proc_spawn(xtc_exec_loop(g_r.exec, 0), after, NULL,
+		    NULL, NULL);
 	rc = xtc_sim_exec_run(g_r.exec, seed, 10000000);
 	xtc_exec_destroy(g_r.exec);
 	if (g_dead_frame != 0)
 		return -2;
+	if (teardown)
+		return rc == XTC_OK && !g_returned ? teardown_check() : -1;
 	return rc == XTC_OK && g_after_rc == XTC_OK && g_after_bad == 0 &&
 	        !g_returned && g_killed_short == 0 ?
 	    0 :
@@ -407,7 +439,16 @@ main(int argc, char **argv)
 	}
 	strad0 = __xtc_par_sim_straddles() - strad0;
 	for (s = base; s < base + count; s++) {
-		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1));
+		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1), 1);
+		if (rc != 0) {
+			printf("  seed %llu: FAIL (a run stopped while its "
+			       "dispatching fiber was parked in fn: the pool "
+			       "did not run again after xtc_exec_destroy)\n",
+			    (unsigned long long)(s + 1));
+			fails++;
+			continue;
+		}
+		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1), 0);
 		if (rc == -2) {
 			printf("  seed %llu: FAIL (a worker ran fn on a dead "
 			       "dispatch's arg: %d chunks after the victim "

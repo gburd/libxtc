@@ -146,6 +146,7 @@ write_cases() {
 		"103;test_sim_par;0;1;a dispatch returned before every item ran" \
 		"104;test_sim_par;0;1;a dispatching fiber that died in fn" \
 		"105;test_sim_par;0;1;a worker ran fn on a dead dispatch's arg" \
+		"128;test_sim_par;0;1;parked in fn" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -260,6 +261,8 @@ write_cases() {
 #               whose dispatching proc exits in fn runs its next dispatch
 # 105 PAR_ABANDON_LATE par.c the record runs after the exit's unwind ->
 #               no chunk of a dispatch runs once its proc's stack is gone
+# 128 PAR_LOOP_FINI par.c a loop's destroy leaves a parked proc's dispatch
+#               running -> the destroy drains it and the pool runs again
 # 82 SCANSHORT  xstore.c a failed base-scan read ends the scan as the
 #               table's end -> a scan whose read failed returns no count
 # 83 PKREAD     xstore.c the INSERT key check reads an unreadable row as

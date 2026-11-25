@@ -367,8 +367,11 @@ struct frame_job {
 	unsigned magic[FW];
 };
 static xtc_par_t *g_fp;
-static int g_fmode; /* 1 exit, 2 fault */
+static int g_fmode; /* 1 exit, 2 fault, 3 park until the loop is destroyed */
 static int g_finside, g_fbad, g_freads;
+static int g_fstop;      /* mode 3: the caller is parked in fn */
+static int g_fdestroyed; /* mode 3: xtc_loop_destroy returned */
+static int g_flate;      /* reads made after that */
 static volatile uintptr_t g_wild = 0x10; /* a volatile: no -Warray-bounds */
 
 static void
@@ -389,6 +392,11 @@ frame_fn(void *arg, int worker, int start, int end)
 			;
 		if (g_fmode == 1)
 			(void)xtc_exit_self(1);
+		if (g_fmode == 3) {
+			xtc_atomic_store_i32(&g_fstop, 1, xtc_mo_release);
+			for (;;)
+				xtc_yield();
+		}
 		*(volatile int *)g_wild = 1;
 	}
 	(void)xtc_atomic_fetch_add_i32(&g_finside, 1, xtc_mo_release);
@@ -397,6 +405,9 @@ frame_fn(void *arg, int worker, int start, int end)
 		for (i = 0; i < FW; i++) {
 			(void)xtc_atomic_fetch_add_i32(&g_freads, 1,
 			    xtc_mo_relaxed);
+			if (xtc_atomic_load_i32(&g_fdestroyed, xtc_mo_acquire))
+				(void)xtc_atomic_fetch_add_i32(&g_flate, 1,
+				    xtc_mo_relaxed);
 			if (j->magic[i] != 0xC0FFEE00u + (unsigned)i)
 				(void)xtc_atomic_fetch_add_i32(&g_fbad, 1,
 				    xtc_mo_relaxed);
@@ -417,6 +428,16 @@ frame_proc(void *arg)
 	(void)xtc_par_run(g_fp, frame_fn, &j, 64, 1);
 }
 
+/* Mode 3: stop the loop once the dispatching proc is parked in fn. */
+static void
+frame_stopper(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_fstop, xtc_mo_acquire))
+		xtc_yield();
+	(void)xtc_loop_stop((xtc_loop_t *)arg);
+}
+
 /* Run frame_proc on a fresh loop and pool; the result of the next
  * dispatch on the pool. */
 static int
@@ -428,13 +449,24 @@ frame_run(int mode)
 
 	g_fmode = mode;
 	g_finside = g_fbad = g_freads = 0;
+	g_fstop = g_fdestroyed = g_flate = 0;
 	g_fp = mkpool(4, 1000 * 1000);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, frame_proc, NULL, NULL, NULL),
 	    ==, XTC_OK);
+	if (mode == 3)
+		munit_assert_int(xtc_proc_spawn(loop, frame_stopper, loop,
+		                     NULL, NULL),
+		    ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	xtc_loop_destroy(loop);
+	xtc_atomic_store_i32(&g_fdestroyed, 1, xtc_mo_release);
 	rc = xtc_par_run(g_fp, cover_fn, c, 300, 1);
+	/* A pool left running would make destroy panic: leak it then. */
+	if (rc == XTC_E_STATE) {
+		free(c);
+		return rc;
+	}
 	for (i = 0; i < 300; i++)
 		if (c->hits[i] != 1)
 			rc = XTC_E_INTERNAL;
@@ -454,6 +486,25 @@ test_exit_stack_arg(const MunitParameter p[], void *d)
 	munit_assert_int(g_finside, >, 0);
 	munit_assert_int(g_freads, >, 0);
 	munit_assert_int(g_fbad, ==, 0);
+	return MUNIT_OK;
+}
+
+/*
+ * The loop is stopped and destroyed while the dispatching proc is
+ * parked inside fn (a shutdown whose kill the dispatch masked): the
+ * destroy drains the pool threads before it frees the proc's stack, so
+ * no thread reads arg after it returns, and the pool runs again.
+ */
+static MunitResult
+test_destroy_parked(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	munit_assert_int(frame_run(3), ==, XTC_OK);
+	munit_assert_int(g_finside, >, 0);
+	munit_assert_int(g_freads, >, 0);
+	munit_assert_int(g_fbad, ==, 0);
+	munit_assert_int(g_flate, ==, 0);
 	return MUNIT_OK;
 }
 
@@ -567,6 +618,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	    NULL },
 	{ "/fork", test_fork, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_stack_arg", test_exit_stack_arg, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_parked", test_destroy_parked, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalates", test_fault_escalates, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

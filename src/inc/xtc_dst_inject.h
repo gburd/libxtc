@@ -484,4 +484,12 @@
  */
 #define XTC_DST_BUG_PAR_ABANDON_LATE 105
 
+/*
+ * 128 PAR_LOOP_FINI: a loop's destroy does not end the xtc_par
+ * dispatches its procs hold while parked inside fn, so the pool threads
+ * keep running fn on the freed fiber's frames and the pool stays
+ * "running" for good (test_sim_par: "parked in fn").
+ */
+#define XTC_DST_BUG_PAR_LOOP_FINI 128
+
 #endif /* XTC_DST_INJECT_H */
