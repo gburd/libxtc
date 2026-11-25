@@ -52,6 +52,11 @@
  *	              and creates it once more.  Each new table and index must
  *	              take ids past every one handed out, and the table must
  *	              be empty (plant 79, in one process and across a restart);
+ *	  REAPCUR     (SIM_GC) after each open, a scratch table's row goes
+ *	              c = 10 -> 20 -> 10 under a pinned snapshot; once the pin
+ *	              ends the reap of the 10 entry must see the current
+ *	              version (in the row log only) uses it again: a duplicate
+ *	              10 is refused and the index finds the row (plant 118);
  *	  DROPGAP     the final child crashes a DROP TABLE and a DROP INDEX
  *	              between the high-water mark and the tombstone (buggify
  *	              sites xstore.drop.*_gap): the table, its row and the
@@ -522,6 +527,22 @@ reader_proc(void *arg)
 		if (snap_read(h, 0, &h1, &n1, c1) != 0) {
 			FAILF("reader: first read failed");
 			break;
+		}
+		/* Read it again a few times while the lanes commit, so a
+		 * window that closes again (the GC between a copy and its
+		 * install) is seen too, not just one that stays open. */
+		for (g = 0; g < 3 && !g_sh->failed; g++) {
+			(void)xtc_proc_sleep((int64_t)(100 +
+			    __xtc_sim_rng_range(XTC_SIM_RNG_APP, 1000)) * 1000);
+			if (snap_read(h, 0, &h2, &n2, c2) != 0) {
+				FAILF("reader: a middle read failed");
+				break;
+			}
+			if (h1 != h2 || n1 != n2)
+				FAILF("SNAPSHOT: a snapshot read %lld rows (hash "
+				    "%016llx), then %lld (hash %016llx)",
+				    (long long)n1, (unsigned long long)h1,
+				    (long long)n2, (unsigned long long)h2);
 		}
 		(void)xtc_proc_sleep((int64_t)(200 +
 		    __xtc_sim_rng_range(XTC_SIM_RNG_APP, 3000)) * 1000);
@@ -1075,6 +1096,75 @@ scratch_ddl(const char *kind)
 	return g_sh->failed ? -1 : 0;
 }
 
+#ifdef SIM_GC
+/* One int from `sql` on h, or -1. */
+static int64_t
+gc_one(sx_db *h, const char *sql)
+{
+	sx_stmt *st = NULL;
+	int64_t v = -1;
+
+	if (sx_prepare(h, sql, -1, &st, NULL) == SX_OK && sx_step(st) == SX_ROW)
+		v = sx_column_int64(st, 0);
+	sx_finalize(st);
+	return v;
+}
+
+/*
+ * REAPCUR, in SIM_GC after scratch_ddl, on a clock fixed at 0: on an
+ * engine store a row's current version lives only in the row log.  Row
+ * 1 of a scratch table q goes c = 10 -> 20 -> 10 while a snapshot pins
+ * the first version, so the 10 entry of q's UNIQUE index is queued for
+ * the reap; the pin ends, and the next commits reap it.  The reap must
+ * see that the current version carries 10 again and keep the entry: a
+ * duplicate 10 is refused, and the index finds row 1.  0 or -1.
+ */
+static int
+reap_current(const char *kind)
+{
+	sx_db *h = NULL, *pin = NULL;
+	int bad, rc = SX_OK, i;
+	char sql[64];
+
+	xtc_sim_clock_enable(0);
+	bad = sx_open(":memory:", &h) != SX_OK ||
+	    sx_open(":memory:", &pin) != SX_OK ||
+	    sx_exec(h, "CREATE TABLE q(k INTEGER PRIMARY KEY, c INTEGER UNIQUE)",
+	    NULL) != SX_OK ||
+	    sx_exec(h, "INSERT INTO q VALUES(1, 10)", NULL) != SX_OK ||
+	    sx_exec(pin, "BEGIN ISOLATION LEVEL REPEATABLE READ", NULL) != SX_OK ||
+	    gc_one(pin, "SELECT c FROM q WHERE k = 1") != 10 ||
+	    sx_exec(h, "UPDATE q SET c = 20 WHERE k = 1", NULL) != SX_OK ||
+	    sx_exec(h, "UPDATE q SET c = 10 WHERE k = 1", NULL) != SX_OK ||
+	    sx_exec(pin, "COMMIT", NULL) != SX_OK;
+	for (i = 0; !bad && i < 4; i++) {
+		snprintf(sql, sizeof sql, "INSERT INTO q VALUES(%d, %d)", 100 + i,
+		    100 + i);
+		bad = sx_exec(h, sql, NULL) != SX_OK;
+	}
+	if (!bad) {
+		rc = sx_exec(h, "INSERT INTO q VALUES(2, 10)", NULL);
+		if (rc == SX_OK || gc_one(h, "SELECT count(*) FROM q WHERE c = 10")
+		    != 1)
+			FAILF("%s: REAPCUR: the UNIQUE entry of a value row 1 went "
+			    "back to was reaped (a duplicate %s, %lld found through "
+			    "the index)", kind, rc == SX_OK ? "went in" : "refused",
+			    (long long)gc_one(h, "SELECT count(*) FROM q WHERE c = 10"));
+		else if (rc != SX_CONSTRAINT)
+			bad = 1;
+	}
+	bad = bad || sx_exec(h, "DROP TABLE q", NULL) != SX_OK;
+	if (pin != NULL)
+		sx_close(pin);
+	if (h != NULL)
+		sx_close(h);
+	xtc_sim_clock_disable();
+	if (bad)
+		FAILF("%s: REAPCUR: scratch table DDL or DML failed", kind);
+	return g_sh->failed ? -1 : 0;
+}
+#endif
+
 /* 1 if the store has table `name` with `rows` rows and index `idx`. */
 static int
 gap_intact(sx_db *h, const char *name, const char *idx, int64_t rows)
@@ -1280,6 +1370,10 @@ round_child(int last)
 		if (open_store(&kind) != 0 || verify(kind) != 0 ||
 		    scratch_ddl(kind) != 0)
 			return 3;
+#ifdef SIM_GC
+		if (reap_current(kind) != 0)
+			return 3;
+#endif
 		if (last) {
 			if (drop_gap() != 0 || rename_gap() != 0)
 				return 3;

@@ -148,6 +148,7 @@ write_cases() {
 		"114;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"115;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"117;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"118;test_sim_sqlxtc_gc;1;1;REAPCUR: the UNIQUE entry of a value row 1 went back to was reaped" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -286,6 +287,9 @@ write_cases() {
 # 117 TOMBCOPY xstore.c the interim GC deletes the tree copy of a current
 #               tombstone (a racing re-INSERT's) -> a held snapshot reads
 #               exactly its versions (no deleted row shows through)
+# 118 REUSECUR xstore.c the index reap's reuse check ignores the row's
+#               current version (row log only) -> the entry of a value a
+#               row went back to is kept (REAPCUR)
 # 21 PRUNEHZN   (moved with the interim) the prune deletes the version at
 #               the horizon in xs_gc_dies, the interim's keep rule
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog

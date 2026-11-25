@@ -196,6 +196,9 @@ test_sim_sqlxtc_gc      1          1   bug114 SUPERSEDE / bug115 GCCUR: the inte
 # REVIEW-step7 B1 (libxtc-examples "06_sqlxtc: the interim GC keeps a
 # current tombstone's tree copy"): the gc tier's lanes re-INSERT the rows
 # they deleted and two buggify sites park the apply and the GC inside their
-# windows.  bug117 TOMBCOPY fails seed 11 with "SNAPSHOT: a snapshot read
-# 62 rows ..., then 63" (seeds 11, 31, 35 of 1..48), and passes clean.
-test_sim_sqlxtc_gc      11         1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row
+# windows.  bug117 TOMBCOPY fails seed 10 with "SNAPSHOT: a snapshot read
+# 96 rows ..., then 97" (seeds 10, 21, 28, 30, 51 of 1..64, run singly),
+# and passes clean.  bug118 REUSECUR (examples "06_sqlxtc: test the index
+# reap's check of the current version") fails seed 1 with "REAPCUR".
+test_sim_sqlxtc_gc      10         1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row
+test_sim_sqlxtc_gc      1          1   bug118 REUSECUR: the index reap ignored the row-log current version, the entry of a value the row went back to was reaped
