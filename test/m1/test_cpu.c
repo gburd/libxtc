@@ -259,6 +259,24 @@ test_topology(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_topology(one, 1), ==, n);
 	munit_assert_int(one[0].cpu, ==, t[0].cpu);
 	munit_assert_int(one[1].cpu, ==, 0x5a5a5a5a); /* untouched */
+	{
+		/* An odd stride (an older, shorter view plus a byte) puts
+		 * element 1 at an unaligned offset; it is written byte-wise
+		 * (UBSan checks the alignment). */
+		static unsigned char odd[4 * (sizeof(size_t) + 9)];
+		size_t sz = sizeof(size_t) + 2 * sizeof(int) + 1, got;
+		int cpu1;
+		memset(odd, 0, sizeof odd);
+		memcpy(odd, &sz, sizeof sz);
+		munit_assert_int(xtc_topology((xtc_topo_cpu_t *)(void *)odd, 4),
+		    ==, n);
+		if (n >= 2) {
+			memcpy(&got, odd + sz, sizeof got);
+			memcpy(&cpu1, odd + sz + sizeof(size_t), sizeof cpu1);
+			munit_assert_size(got, ==, sz);
+			munit_assert_int(cpu1, ==, t[1].cpu);
+		}
+	}
 	return MUNIT_OK;
 #endif
 }

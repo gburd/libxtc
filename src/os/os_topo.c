@@ -825,11 +825,14 @@ xtc_topology(xtc_topo_cpu_t *out, int max)
 		__os_free(t);
 		return n;
 	}
+	/* Elements after the first may sit at any byte offset when the
+	 * caller's size is not a multiple of size_t's alignment: write
+	 * their size, and so the element, by memcpy, never through a
+	 * typed pointer (__xtc_sized_out copies bytes too). */
 	stride = max > 0 ? out[0].size : 0;
 	for (i = 0; i < n && i < max; i++) {
-		xtc_topo_cpu_t *dst = (xtc_topo_cpu_t *)(void *)((char *)out +
-		    (size_t)i * stride);
-		dst->size = stride;
+		char *dst = (char *)out + (size_t)i * stride;
+		memcpy(dst, &stride, sizeof stride);
 		(void)__xtc_sized_out(dst, &t[i], sizeof t[i]);
 	}
 	__os_free(t);
