@@ -2246,9 +2246,12 @@ test_offloop_notify_opts(const MunitParameter p[], void *d)
 }
 
 /*
- * A timed wait's spin is part of its timeout: with a 5 ms budget, an
- * unsignalled 2 ms wait returns after about 2 ms, not 2 ms of spin plus
- * 2 ms of sleep.  The slack (1.5 ms) covers a busy host.
+ * A timed wait's spin is part of its timeout: with a 50 ms budget, an
+ * unsignalled 20 ms wait returns after about 20 ms, not 20 ms of spin
+ * plus 20 ms of sleep.  The bound (30 ms, best of 5) leaves a busy host
+ * 10 ms of slack and still catches the 40 ms of spin plus timeout.  No
+ * lower bound: Windows's condvar sleep is tick-grained and may return
+ * a little early, which is not what this tests.
  */
 static MunitResult
 test_notify_opts_timeout(const MunitParameter p[], void *d)
@@ -2259,21 +2262,20 @@ test_notify_opts_timeout(const MunitParameter p[], void *d)
 	int i;
 	(void)p;
 	(void)d;
-	o.spin_ns = 5 * 1000 * 1000;
+	o.spin_ns = 50 * 1000 * 1000;
 	munit_assert_int(xtc_notify_create_opts(&o, &n), ==, XTC_OK);
 	for (i = 0; i < 5; i++) {
 		t0 = xtc_clock_mono();
-		munit_assert_int(xtc_notify_wait(n, 2 * 1000 * 1000), ==,
+		munit_assert_int(xtc_notify_wait(n, 20 * 1000 * 1000), ==,
 		    XTC_E_AGAIN);
 		el = xtc_clock_mono() - t0;
 		if (el < best)
 			best = el;
 	}
 	xtc_notify_destroy(n);
-	fprintf(stderr, "  2 ms wait, 5 ms budget: best %lld us\n",
+	fprintf(stderr, "  20 ms wait, 50 ms budget: best %lld us\n",
 	    (long long)(best / 1000));
-	munit_assert_llong((long long)best, >=, 2 * 1000 * 1000);
-	munit_assert_llong((long long)best, <, 3500 * 1000);
+	munit_assert_llong((long long)best, <, 30 * 1000 * 1000);
 	return MUNIT_OK;
 }
 

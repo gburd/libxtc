@@ -540,6 +540,52 @@ sync_own_spin_rounds(int64_t spin_ns)
 	return sync_spin_rounds((int)polls);
 }
 
+/*
+ * An own budget's poll loop.  The poll count comes from the calibration,
+ * but a poll's cost moves (another hyperthread, a frequency change, a
+ * VM), so the loop also reads the clock every SYNC_OWN_CLOCK_POLLS polls
+ * and stops once spin_ns has passed: the budget is at most spin_ns of
+ * real time, as xtc_sync.h promises.  A gap of more than
+ * SYNC_OWN_PREEMPT_NS between two reads means the poller lost its CPU,
+ * and it stops too, as xtc_par's spin does.  Only reached off the
+ * simulator (sync_own_spin_rounds is 0 under it), so no read is a sim
+ * read.
+ */
+#define SYNC_OWN_CLOCK_POLLS 64
+#define SYNC_OWN_PREEMPT_NS (200 * 1000)
+
+struct own_spin {
+	int i, rounds;
+	int64_t last, end;
+};
+
+static void
+own_spin_start(struct own_spin *s, int rounds, int64_t spin_ns)
+{
+	s->i = 0;
+	s->rounds = rounds;
+	s->last = 0;
+	(void)__os_clock_mono(&s->last);
+	s->end = s->last + spin_ns;
+}
+
+/* 1 while the budget lasts; call once per poll. */
+static int
+own_spin_more(struct own_spin *s)
+{
+	int64_t t = 0;
+
+	if (++s->i >= s->rounds)
+		return 0;
+	if (s->i % SYNC_OWN_CLOCK_POLLS != 0)
+		return 1;
+	(void)__os_clock_mono(&t);
+	if (t >= s->end || t - s->last > SYNC_OWN_PREEMPT_NS)
+		return 0;
+	s->last = t;
+	return 1;
+}
+
 /* Hand one signal to the oldest fiber waiter, else store it for the next
  * wait (under the lock).  Direct hand-off, so N signals reach N parked
  * fibers; with a stored bit alone two signals before either waiter ran
@@ -630,7 +676,8 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 	xtc_task_t *cur;
 	struct fiber_waiter w;
 	struct timespec ts;
-	int64_t deadline, now = 0;
+	struct own_spin sp;
+	int64_t deadline, now = 0, spin;
 	int masked, i, rounds;
 
 	if (n == NULL) return XTC_E_INVAL;
@@ -693,12 +740,13 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 	if (n->spin_ns > 0) {
 		/* An own budget: spin it, outside the shared cap, timed or
 		 * not (a timed wait spins at most its timeout). */
-		rounds = sync_own_spin_rounds(
-		    timeout_ns > 0 && timeout_ns < n->spin_ns ? timeout_ns :
-		                                                n->spin_ns);
+		spin = timeout_ns > 0 && timeout_ns < n->spin_ns ? timeout_ns :
+		                                                   n->spin_ns;
+		rounds = sync_own_spin_rounds(spin);
 		if (rounds > 0) {
 			(void)__xtc_mtx_unlock(&n->lock);
-			for (i = 0; i < rounds && !NT_STORED(n); i++)
+			own_spin_start(&sp, rounds, spin);
+			while (!NT_STORED(n) && own_spin_more(&sp))
 				sync_spin_hint();
 			(void)__xtc_mtx_lock(&n->lock);
 		}
@@ -1931,6 +1979,7 @@ struct xtc_barrier {
 	unsigned        sleepers;     /* off-loop parties in cond_wait */
 	unsigned        off_parks;    /* off-loop sleeps (test counter) */
 	int             spin_rounds;  /* xtc_barrier_opts_t.spin_ns, polls */
+	int64_t         spin_ns;      /* and in ns (the clock bound) */
 	struct fw_queue wq;           /* fiber parties */
 };
 
@@ -1964,6 +2013,7 @@ xtc_barrier_create_opts(const xtc_barrier_opts_t *opts, xtc_barrier_t **out)
 	(void)pthread_cond_init(&b->cv, NULL);
 	b->target = o.parties;
 	b->spin_rounds = sync_own_spin_rounds(o.spin_ns);
+	b->spin_ns = o.spin_ns;
 	*out = b;
 	return XTC_OK;
 }
@@ -1983,7 +2033,8 @@ xtc_barrier_wait(xtc_barrier_t *b)
 	unsigned gen;
 	xtc_task_t *cur;
 	struct fiber_waiter w;
-	int masked, i;
+	struct own_spin sp;
+	int masked;
 
 	if (b == NULL) return XTC_E_INVAL;
 	(void)__xtc_mtx_lock(&b->lock);
@@ -2031,9 +2082,10 @@ xtc_barrier_wait(xtc_barrier_t *b)
 		/* Spin on the generation with the lock dropped (the opts'
 		 * budget), then sleep. */
 		(void)__xtc_mtx_unlock(&b->lock);
-		for (i = 0; i < b->spin_rounds &&
-		     xtc_atomic_load_u32(&b->generation, xtc_mo_acquire) == gen;
-		     i++)
+		own_spin_start(&sp, b->spin_rounds, b->spin_ns);
+		while (xtc_atomic_load_u32(&b->generation, xtc_mo_acquire) ==
+		        gen &&
+		    own_spin_more(&sp))
 			sync_spin_hint();
 		(void)__xtc_mtx_lock(&b->lock);
 	}
