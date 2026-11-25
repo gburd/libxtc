@@ -95,8 +95,8 @@ grows, the library also accepts each earlier exact size (2.2:
 `xtc_batch_stats_t` 88 -> 96, `preemptions` appended, and
 `xtc_batch_async_stats_t` 48 -> 64, `busy_ns` and `idle_with_work_ns`
 appended; a 2.1-sized struct still gets its prefix; 2.4:
-`xtc_batch_async_opts_t` 88 -> 96, `charge_refused` appended, an
-88-byte struct still accepted).
+`xtc_batch_async_opts_t` 88 -> 96, `charge_refused` appended, a struct
+ending at `user` still accepted; sizes on x86-64).
 
 ## Struct layout gate (ENFORCED)
 
