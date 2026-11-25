@@ -34,7 +34,7 @@ xtc_app_opts_t.sup off=32 size=8
 xtc_atomic_pid_t size=24 align=8
 xtc_atomic_pid_t.seq_ off=0 size=8
 xtc_atomic_pid_t.w_ off=8 size=16
-xtc_batch_async_opts_t size=88 align=8
+xtc_batch_async_opts_t size=96 align=8
 xtc_batch_async_opts_t.size off=0 size=4
 xtc_batch_async_opts_t.version off=4 size=4
 xtc_batch_async_opts_t.capacity off=8 size=4
@@ -48,6 +48,7 @@ xtc_batch_async_opts_t.collect off=56 size=8
 xtc_batch_async_opts_t.complete off=64 size=8
 xtc_batch_async_opts_t.cancel_hint off=72 size=8
 xtc_batch_async_opts_t.user off=80 size=8
+xtc_batch_async_opts_t.charge_refused off=88 size=8
 xtc_batch_async_stats_t size=64 align=8
 xtc_batch_async_stats_t.size off=0 size=4
 xtc_batch_async_stats_t.version off=4 size=4
@@ -58,6 +59,10 @@ xtc_batch_async_stats_t.mt_queued off=32 size=8
 xtc_batch_async_stats_t.mt_rejections off=40 size=8
 xtc_batch_async_stats_t.busy_ns off=48 size=8
 xtc_batch_async_stats_t.idle_with_work_ns off=56 size=8
+xtc_batch_change_t size=24 align=8
+xtc_batch_change_t.op off=0 size=4
+xtc_batch_change_t.handle off=8 size=8
+xtc_batch_change_t.charge off=16 size=8
 xtc_batch_exec_t size=32 align=8
 xtc_batch_exec_t.kind off=0 size=4
 xtc_batch_exec_t.fence_fd off=4 size=4

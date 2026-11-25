@@ -1183,6 +1183,482 @@ erun(uint64_t seed, struct trace *trace, int *out_restarted)
 	return f.preempts;
 }
 
+/* --------------------------------------------------------------------------
+ * 2.4: charge changes from another loop (xtc_batch_change_mt), davros's
+ * shape.  The group runs FUTURE ops on loop 0; a "device" proc on loop 1
+ * plays the device thread: while an op is in flight it plans the next
+ * step, growing each member it runs by one unit (to at most CMAX) and,
+ * when the pool is full, preempting another member of the vector in the
+ * same change vector ("preempt V, recharge V to 1, recharge A"), then
+ * resolves the op after a seeded virtual delay.  The device keeps its own
+ * model of every member's charge; the driver's callbacks check it.
+ *
+ * Invariants:
+ *   - a growth the model says fits is never refused, and one it says does
+ *     not is refused once ("a recharge after the preempt that made room
+ *     was refused", "an unexpected recharge refusal");
+ *   - at every collect the group's reservation is the sum of the charges
+ *     of the vector members not preempted in it ("the group's reservation
+ *     differs from the model"), and never above the pool;
+ *   - a member runs exactly `need` steps ("a member ran after it was
+ *     done"), every member ends XTC_OK once, and a preempted member runs
+ *     again within CPREEMPT_BOUND ops.
+ * Victims include members on their last step, so "DONE wins over a
+ * preempt in flight" is exercised on most seeds. */
+#define CNREQ 6
+#define CUNITS 6
+#define CACTIVE 4
+#define CMAX 3
+#define CPREEMPT_BOUND 64
+struct creq {
+	uint64_t h, charge;
+	int need, runs, done, completions, inop, preempted, expect_refuse;
+	long preempted_at;
+};
+struct cfix {
+	uint64_t seed;
+	xtc_batch_t *g;
+	struct creq r[CNREQ];
+	struct creq *vec[CACTIVE];
+	size_t nvec;
+	xtc_promise_t *prom;
+	long ops;
+	int done, preempts, refusals, finished;
+	const char *bad;
+	struct trace *trace;
+};
+
+static void
+cfail(struct cfix *f, const char *why)
+{
+	if (f->bad == NULL)
+		f->bad = why;
+}
+
+static void
+cevent(struct cfix *f, uint64_t k, uint64_t a, uint64_t b, uint64_t c)
+{
+	struct trace *t = f->trace;
+	if (t->used + 4 > TRACE_WORDS) {
+		cfail(f, "ctrace capacity");
+		return;
+	}
+	t->words[t->used++] = k;
+	t->words[t->used++] = a;
+	t->words[t->used++] = b;
+	t->words[t->used++] = c;
+}
+
+static int
+csubmit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	struct cfix *f = user;
+	xtc_future_t *fut = NULL;
+	struct creq *q;
+	size_t i;
+	if (n > CACTIVE || f->prom != NULL) {
+		cfail(f, "vector or op count");
+		return XTC_E_INTERNAL;
+	}
+	for (i = 0; i < n; ++i) {
+		q = items[i].request;
+		q->inop = 1;
+		q->preempted = 0;
+		q->preempted_at = -1;
+		f->vec[i] = q;
+	}
+	f->nvec = n;
+	if (xtc_future_create(&f->prom, &fut) != XTC_OK)
+		return XTC_E_NOMEM;
+	exec->kind = XTC_BATCH_EXEC_FUTURE;
+	exec->future = fut;
+	f->ops++;
+	cevent(f, 400, n, (uint64_t)f->ops, 0);
+	return XTC_OK;
+}
+
+static int
+ccollect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	struct cfix *f = user;
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	struct creq *q;
+	uint64_t model = 0;
+	size_t i;
+	int k;
+	if (exec_status != XTC_BATCH_EXEC_OK)
+		cfail(f, "exec status");
+	for (i = 0; i < n; ++i) {
+		q = items[i].request;
+		if (!q->preempted)
+			model += q->charge;
+	}
+	if (xtc_batch_get_stats(f->g, &s) != XTC_OK)
+		cfail(f, "stats");
+	if (s.reserved_units != model)
+		cfail(f, "the group's reservation differs from the model");
+	if (s.reserved_units > CUNITS)
+		cfail(f, "reservation over capacity");
+	for (i = 0; i < n; ++i) {
+		q = items[i].request;
+		q->inop = 0;
+		if (++q->runs > q->need)
+			cfail(f, "a member ran after it was done");
+		results[i].state =
+		    q->runs >= q->need ? XTC_BATCH_DONE : XTC_BATCH_CONTINUE;
+	}
+	for (k = 0; k < CNREQ; ++k)
+		if (f->r[k].preempted_at >= 0 && !f->r[k].done &&
+		    f->ops - f->r[k].preempted_at > CPREEMPT_BOUND)
+			cfail(f, "a preempted member was never readmitted");
+	cevent(f, 401, n, s.reserved_units, (uint64_t)f->ops);
+	return XTC_OK;
+}
+
+static void
+ccomplete(uint64_t handle, void *request, int outcome, void *user)
+{
+	struct cfix *f = user;
+	struct creq *q = request;
+	if (handle != q->h || ++q->completions != 1)
+		cfail(f, "complete identity or count");
+	if (outcome != XTC_OK)
+		cfail(f, "a member failed");
+	q->done = 1;
+	q->preempted_at = -1;
+	f->done++;
+	cevent(f, 402, (uint64_t)(q - f->r), (uint64_t)(int64_t)outcome,
+	    (uint64_t)q->runs);
+}
+
+static void
+crefused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	struct cfix *f = user;
+	struct creq *q = request;
+	(void)handle;
+	f->refusals++;
+	if (q->expect_refuse) {
+		q->expect_refuse = 0;
+		if (kept != q->charge)
+			cfail(f, "a refusal changed the charge");
+	} else if (q->preempted_at >= 0 || f->preempts > 0)
+		cfail(f,
+		    "a recharge after the preempt that made room was "
+		    "refused");
+	else
+		cfail(f, "an unexpected recharge refusal");
+	cevent(f, 403, (uint64_t)(q - f->r), want, kept);
+}
+
+/* Plan one step while the op runs: grow each member of the vector by one
+ * unit, preempting another member of the vector when the pool is full. */
+static void
+cplan(struct cfix *f)
+{
+	xtc_batch_change_t v[3];
+	struct creq *a, *w;
+	uint64_t held = 0;
+	size_t i, j, victim, nv;
+	for (i = 0; i < f->nvec; ++i)
+		if (!f->vec[i]->preempted)
+			held += f->vec[i]->charge;
+	for (i = 0; i < f->nvec; ++i) {
+		a = f->vec[(i + f->seed) % f->nvec];
+		if (a->preempted || a->charge >= CMAX)
+			continue;
+		nv = 0;
+		if (held == CUNITS) {
+			/* The youngest other member, on most seeds also one
+			 * on its last step. */
+			victim = f->nvec;
+			for (j = 0; j < f->nvec; ++j) {
+				w = f->vec[j];
+				if (w == a || w->preempted)
+					continue;
+				if (victim == f->nvec ||
+				    w->h > f->vec[victim]->h)
+					victim = j;
+			}
+			if (victim == f->nvec ||
+			    ((f->seed >> (f->ops % 7)) & 3) == 0) {
+				/* No victim, or this seed's turn to ask for a
+				 * growth that cannot fit. */
+				a->expect_refuse = 1;
+				v[0] = (xtc_batch_change_t) {
+					XTC_BATCH_CHANGE_RECHARGE, a->h,
+					a->charge + 1
+				};
+				if (xtc_batch_change_mt(f->g, v, 1) != XTC_OK)
+					cfail(f, "change_mt rc");
+				continue;
+			}
+			w = f->vec[victim];
+			v[nv++] =
+			    (xtc_batch_change_t) { XTC_BATCH_CHANGE_PREEMPT,
+				    w->h, 0 };
+			v[nv++] =
+			    (xtc_batch_change_t) { XTC_BATCH_CHANGE_RECHARGE,
+				    w->h, 1 };
+			held -= w->charge;
+			w->charge = 1;
+			w->preempted = 1;
+			w->preempted_at = f->ops;
+			f->preempts++;
+			cevent(f, 404, (uint64_t)(w - f->r),
+			    (uint64_t)(a - f->r), (uint64_t)f->ops);
+		}
+		v[nv++] = (xtc_batch_change_t) { XTC_BATCH_CHANGE_RECHARGE,
+			a->h, a->charge + 1 };
+		if (xtc_batch_change_mt(f->g, v, nv) != XTC_OK)
+			cfail(f, "change_mt rc");
+		a->charge++;
+		held++;
+	}
+}
+
+/* The device: plan while each op runs, then resolve it. */
+static void
+cdevice(void *arg)
+{
+	struct cfix *f = arg;
+	xtc_promise_t *p;
+	long guard = 0;
+	while (f->done < CNREQ && f->bad == NULL) {
+		if (++guard > 200000) {
+			cfail(f, "device bound");
+			break;
+		}
+		if (f->prom == NULL) {
+			xtc_yield();
+			continue;
+		}
+		cplan(f);
+		(void)xtc_proc_sleep(
+		    20 + (int64_t)((f->seed >> (f->ops % 11)) % 50));
+		p = f->prom;
+		f->prom = NULL;
+		(void)xtc_promise_set(p, 0, XTC_OK);
+	}
+	f->finished = 1;
+}
+
+/* Owner on loop 0: close once every member is done. */
+static void
+cowner(void *arg)
+{
+	struct cfix *f = arg;
+	while (!f->finished)
+		(void)xtc_proc_sleep(100);
+	(void)xtc_batch_shutdown(f->g, XTC_BATCH_CANCEL);
+}
+
+static int
+crun(uint64_t seed, struct trace *trace)
+{
+	static struct cfix f;
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = CNREQ,
+		.max_active = CACTIVE,
+		.resource_capacity = CUNITS,
+		.mt_queue_cap = 8,
+		.submit = csubmit,
+		.collect = ccollect,
+		.complete = ccomplete,
+		.charge_refused = crefused,
+		.user = &f };
+	xtc_exec_t *exec = NULL;
+	int i, rc;
+	memset(&f, 0, sizeof f);
+	f.seed = seed;
+	f.trace = trace;
+	trace->used = 0;
+	for (i = 0; i < CNREQ; ++i) {
+		f.r[i].need = 2 + (int)((seed * (2 * (uint64_t)i + 7)) % 6);
+		f.r[i].charge = 1;
+		f.r[i].preempted_at = -1;
+	}
+	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                             sizeof(xtc_exec_opts_t),
+	                        .n_loops = 2 },
+	        &exec) != XTC_OK ||
+	    xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &f.g) != XTC_OK)
+		return -1;
+	for (i = 0; i < CNREQ; ++i)
+		if (xtc_batch_submit(f.g, &f.r[i], 1, &f.r[i].h) != XTC_OK)
+			cfail(&f, "submit");
+	(void)xtc_proc_spawn(xtc_exec_loop(exec, 1), cdevice, &f, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(exec, 0), cowner, &f, NULL, NULL);
+	rc = xtc_sim_exec_run(exec, seed, 4000000);
+	if (f.bad == NULL && rc != XTC_OK)
+		f.bad = "the run did not quiesce";
+	if (f.bad == NULL && f.done != CNREQ)
+		f.bad = "a request did not finish";
+	for (i = 0; f.bad == NULL && i < CNREQ; ++i)
+		if (f.r[i].runs != f.r[i].need || f.r[i].completions != 1)
+			f.bad = "a member did not run exactly its steps";
+	if (f.bad == NULL && xtc_batch_destroy(f.g) != XTC_OK)
+		f.bad = "destroy";
+	xtc_exec_destroy(exec);
+	if (f.bad != NULL) {
+		fprintf(stderr,
+		    "FAIL: cbatch seed=%" PRIu64 " ops=%ld preempts=%d "
+		    "refusals=%d: %s\n",
+		    seed, f.ops, f.preempts, f.refusals, f.bad);
+		return -1;
+	}
+	cevent(&f, 405, (uint64_t)f.preempts, (uint64_t)f.refusals,
+	    (uint64_t)f.ops);
+	return f.preempts;
+}
+
+/* The idle-group case: no op outstanding, so a change must wake the
+ * driver.  Pool 2: A (charge 2) runs once and stays BLOCKED; B (charge 2)
+ * waits.  A device proc on loop 1 shrinks A and B to 1 with one change
+ * vector; B must then run within WBOUND virtual ms, with nothing else to
+ * wake the driver.  Then resume_mt lets A finish. */
+#define WBOUND 1000
+struct wfix {
+	xtc_batch_t *g;
+	uint64_t ha, hb;
+	int a_runs, b_runs, done, a_blocked;
+	const char *bad;
+};
+
+static int
+wsubmit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	(void)items;
+	(void)n;
+	(void)user;
+	exec->kind = XTC_BATCH_EXEC_SYNC;
+	return XTC_OK;
+}
+
+static int
+wcollect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	struct wfix *f = user;
+	size_t i;
+	(void)exec_status;
+	for (i = 0; i < n; ++i) {
+		if (items[i].handle == f->ha) {
+			results[i].state = f->a_runs++ == 0 ?
+			    XTC_BATCH_BLOCKED :
+			    XTC_BATCH_DONE;
+			f->a_blocked = 1;
+		} else {
+			f->b_runs++;
+			results[i].state = XTC_BATCH_DONE;
+		}
+	}
+	return XTC_OK;
+}
+
+static void
+wcomplete(uint64_t handle, void *request, int outcome, void *user)
+{
+	struct wfix *f = user;
+	(void)handle;
+	(void)request;
+	if (outcome != XTC_OK && f->bad == NULL)
+		f->bad = "a member failed";
+	f->done++;
+}
+
+static void
+wrefused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	struct wfix *f = user;
+	(void)handle;
+	(void)request;
+	(void)want;
+	(void)kept;
+	if (f->bad == NULL)
+		f->bad = "an unexpected recharge refusal";
+}
+
+static void
+wdevice(void *arg)
+{
+	struct wfix *f = arg;
+	xtc_batch_change_t v[2] = {
+		{ XTC_BATCH_CHANGE_RECHARGE, f->ha, 1 },
+		{ XTC_BATCH_CHANGE_RECHARGE, f->hb, 1 },
+	};
+	int t;
+	while (!f->a_blocked)
+		(void)xtc_proc_sleep(1000);
+	/* Let the driver park first. */
+	(void)xtc_proc_sleep(1000 * 1000);
+	if (xtc_batch_change_mt(f->g, v, 2) != XTC_OK && f->bad == NULL)
+		f->bad = "change_mt rc";
+	for (t = 0; f->b_runs == 0 && t < WBOUND; ++t)
+		(void)xtc_proc_sleep(1000 * 1000);
+	if (f->b_runs == 0 && f->bad == NULL)
+		f->bad = "a recharge_mt of a waiting member was never applied";
+	(void)xtc_batch_resume_mt(f->g, f->ha);
+}
+
+static void
+wowner(void *arg)
+{
+	struct wfix *f = arg;
+	while (f->done < 2)
+		(void)xtc_proc_sleep(1000 * 1000);
+	(void)xtc_batch_shutdown(f->g, XTC_BATCH_DRAIN);
+}
+
+static int
+wrun(uint64_t seed)
+{
+	struct wfix f = { 0 };
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 2,
+		.max_active = 2,
+		.resource_capacity = 2,
+		.mt_queue_cap = 4,
+		.submit = wsubmit,
+		.collect = wcollect,
+		.complete = wcomplete,
+		.charge_refused = wrefused,
+		.user = &f };
+	xtc_exec_t *exec = NULL;
+	int rc;
+	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                             sizeof(xtc_exec_opts_t),
+	                        .n_loops = 2 },
+	        &exec) != XTC_OK ||
+	    xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &f.g) !=
+	        XTC_OK ||
+	    xtc_batch_submit(f.g, NULL, 2, &f.ha) != XTC_OK ||
+	    xtc_batch_submit(f.g, NULL, 2, &f.hb) != XTC_OK)
+		return -1;
+	(void)xtc_proc_spawn(xtc_exec_loop(exec, 1), wdevice, &f, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(exec, 0), wowner, &f, NULL, NULL);
+	rc = xtc_sim_exec_run(exec, seed, 4000000);
+	if (f.bad == NULL && (rc != XTC_OK || f.done != 2 || f.b_runs != 1))
+		f.bad = "the idle-group run did not finish";
+	if (f.bad == NULL && xtc_batch_destroy(f.g) != XTC_OK)
+		f.bad = "destroy";
+	xtc_exec_destroy(exec);
+	if (f.bad != NULL) {
+		fprintf(stderr, "FAIL: cbatch seed=%" PRIu64 " idle: %s\n",
+		    seed, f.bad);
+		return -1;
+	}
+	return 0;
+}
+
 static uint64_t
 number(const char *text)
 {
@@ -1204,8 +1680,10 @@ main(int argc, char **argv)
 	static struct trace afirst, areplay;
 	static struct trace mfirst, mreplay;
 	static struct trace efirst, ereplay;
+	static struct trace cfirst, creplay;
 	uint64_t base = 1, count = 64, i, epreempts = 0, erestarts = 0;
-	int ep, er = 0;
+	uint64_t cpreempts = 0;
+	int ep, er = 0, cp;
 	if (argc > 3) {
 		fprintf(stderr, "usage: %s [base-seed [count]]\n", argv[0]);
 		return 2;
@@ -1257,21 +1735,38 @@ main(int argc, char **argv)
 		}
 		epreempts += (uint64_t)ep;
 		erestarts += (uint64_t)er;
+		if ((cp = crun(base + i, &cfirst)) < 0 ||
+		    crun(base + i, &creplay) != cp)
+			return 1;
+		if (cfirst.used != creplay.used ||
+		    memcmp(cfirst.words, creplay.words,
+		        cfirst.used * sizeof(cfirst.words[0])) != 0) {
+			fprintf(stderr,
+			    "FAIL: cbatch seed=%" PRIu64
+			    " event replay differs\n",
+			    base + i);
+			return 1;
+		}
+		cpreempts += (uint64_t)cp;
+		if (wrun(base + i) != 0)
+			return 1;
 	}
 	/* The sweep must reach both paths it is there to check. */
-	if (count >= 8 && (epreempts == 0 || erestarts == 0)) {
+	if (count >= 8 &&
+	    (epreempts == 0 || erestarts == 0 || cpreempts == 0)) {
 		fprintf(stderr,
 		    "FAIL: ebatch sweep reached preempts=%" PRIu64
-		    " restarts=%" PRIu64 "\n",
-		    epreempts, erestarts);
+		    " restarts=%" PRIu64 " cross-loop preempts=%" PRIu64 "\n",
+		    epreempts, erestarts, cpreempts);
 		return 1;
 	}
 	printf("OK: batch seeds=%" PRIu64 "..%" PRIu64
 	       " replayed twice; real driver + async offload (FUTURE) + "
 	       "cross-loop admission (mt), two-loop, bounded progress; "
 	       "supervised engine: run-time group per incarnation, %" PRIu64
-	       " restarts, %" PRIu64 " preempts\n",
-	    base, base + count - 1, erestarts, epreempts);
+	       " restarts, %" PRIu64
+	       " preempts; cross-loop charge changes: %" PRIu64 " preempts\n",
+	    base, base + count - 1, erestarts, epreempts, cpreempts);
 	return 0;
 }
 #endif

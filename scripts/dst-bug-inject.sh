@@ -126,6 +126,10 @@ write_cases() {
 		"69;test_sim_batch;0;1;a dead owner's group was not closed" \
 		"70;test_sim_batch;0;1;preempt did not free the units" \
 		"71;test_sim_batch;0;1;reservation over capacity" \
+		"120;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: the group's reservation differs from the model" \
+		"121;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: a member ran after it was done" \
+		"122;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: the group's reservation differs from the model" \
+		"123;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: a recharge_mt of a waiting member was never applied" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
 		"80;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
@@ -232,6 +236,14 @@ write_cases() {
 #               -> preempt frees the units in the same callback
 # 71 BATCH_RECHARGE_OVER batch.c recharge grows past the free units
 #               -> reserved_units never exceeds resource_capacity
+# 120 BATCH_MT_ORDER batch.c a change_mt vector's preempt applied late
+#               -> reserved_units matches the application's charges
+# 121 BATCH_MT_PREEMPT_DONE batch.c a pending preempt_mt overrides DONE
+#               -> a member runs exactly its steps
+# 122 BATCH_MT_PREEMPT_REREL batch.c preempt_mt units released twice
+#               -> reserved_units matches the application's charges
+# 123 BATCH_MT_NOWAKE batch.c change_mt never wakes the driver
+#               -> an idle group applies a recharge of a waiting member
 # 76 RMARK_LATE proc.c a marked receive starts after what has arrived by
 #               the receive, not by the mark -> a reply that arrived between
 #               the mark and the receive is found

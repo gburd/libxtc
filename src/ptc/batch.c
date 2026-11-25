@@ -54,6 +54,12 @@ struct batch_slot {
 	enum batch_slot_state state;
 	int outcome, cancel, on_clist, hinted;
 	int preempted; /* waiting again after xtc_batch_preempt */
+	/* xtc_batch_preempt_mt landed while the member's op was in flight:
+	 * its units are already released, and its collect puts it back to
+	 * waiting unless the collect ends it.  An admitted member with this
+	 * set holds no reservation. */
+	int mt_preempt;
+	uint64_t refused; /* charge of a refused recharge_mt, to report */
 	uint32_t prev, next, cnext;
 };
 struct batch_list {
@@ -108,12 +114,15 @@ struct batch_inflight {
  * then wedged). A control record is never held; the driver returns it at
  * the next drain. The ring holds both kinds, so it never fills while a
  * record is claimed. */
-enum batch_mt_op { MT_SUBMIT, MT_CANCEL, MT_RESUME };
+enum batch_mt_op { MT_SUBMIT, MT_CANCEL, MT_RESUME, MT_RECHARGE, MT_PREEMPT };
 struct batch_mt_rec {
 	enum batch_mt_op op;
 	uint64_t handle, charge;
 	void *request;
 	struct batch_mt_rec *next; /* held FIFO link (driver only) */
+	/* The rest of one xtc_batch_change_mt vector: only the first record
+	 * goes on the ring, and the driver applies the chain in one drain. */
+	struct batch_mt_rec *chain;
 	int cancel;                /* cancel_mt landed while held */
 };
 struct batch_mt {
@@ -137,6 +146,10 @@ struct batch_mt {
 	uint64_t n_rejections;
 	int gate;          /* 0 open, 1 closed, 2 driver done */
 	uint32_t inflight; /* producers between gate and push */
+	/* 1 while the driver awaits an offload and will drain before its
+	 * collect: a charge change pushed then needs no wake (see
+	 * batch_change_push).  Driver writes, producers read. */
+	int awaiting;
 };
 
 struct xtc_batch {
@@ -173,6 +186,10 @@ struct xtc_batch {
 	int (*collect)(const xtc_batch_item_t *, xtc_batch_result_t *, size_t,
 	               int, void *);
 	void (*cancel_hint)(uint64_t, void *);
+	/* 2.4: told of a recharge_mt growth that did not fit.  n_refused
+	 * counts the live members whose slot->refused is set. */
+	void (*charge_refused)(uint64_t, void *, uint64_t, uint64_t, void *);
+	uint32_t n_refused;
 	struct batch_inflight inflight;
 	struct batch_mt mt;
 	uint32_t mt_cap_req; /* requested mt_queue_cap; 0 => mt disabled */
@@ -499,11 +516,19 @@ batch_mark_cancel(xtc_batch_t *b, struct batch_slot *s)
 static void
 batch_terminal(xtc_batch_t *b, struct batch_slot *s, int outcome)
 {
-	if (s->state == B_READY || s->state == B_BLOCKED
-	    || s->state == B_INFLIGHT) {
+	if ((s->state == B_READY || s->state == B_BLOCKED ||
+	        s->state == B_INFLIGHT)
+#if !XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_PREEMPT_REREL)
+	    && !s->mt_preempt
+#endif
+	) {
 #if !XTC_DST_BUG(XTC_DST_BUG_BATCHRES)
 		b->stats.reserved_units -= s->charge;
 #endif
+	}
+	if (s->refused != 0) {
+		s->refused = 0; /* ended: complete tells the application */
+		b->n_refused--;
 	}
 	batch_move(b, s, B_TERMINAL);
 	s->outcome = outcome;
@@ -543,6 +568,8 @@ batch_consume_cancels(xtc_batch_t *b)
 
 static void batch_mt_admit_held(xtc_batch_t *);
 static void batch_mt_drain(xtc_batch_t *);
+static int batch_recharge_locked(xtc_batch_t *, struct batch_slot *, uint64_t);
+static int batch_preempt_locked(xtc_batch_t *, struct batch_slot *);
 static int batch_mt_quiesced(xtc_batch_t *);
 
 static void
@@ -564,6 +591,7 @@ batch_retire(xtc_batch_t *b, struct batch_slot *s)
 	s->cancel = 0;
 	s->hinted = 0;
 	s->preempted = 0;
+	s->mt_preempt = 0;
 	batch_move(b, s, B_FREE);
 	--b->live;
 	batch_mt_admit_held(b);
@@ -659,6 +687,16 @@ batch_fire_hints(xtc_batch_t *b, int all)
 	}
 }
 
+/* A member xtc_batch_preempt_mt took back while its op ran: the op is
+ * known finished and collect did not end it, so it waits again, first in
+ * line.  Its units were released when the record was applied. */
+static void
+batch_mt_requeue(xtc_batch_t *b, struct batch_slot *s)
+{
+	s->mt_preempt = 0;
+	batch_move_preempted(b, s);
+}
+
 /* THE SINGLE FINALIZER for an offloaded op. collect() runs exactly once; each
  * in-flight member is finalized by exactly one call to this. Reached from (1)
  * the driver after the token wait returns and (2) batch_cleanup on forced
@@ -680,6 +718,17 @@ batch_collect_inflight(xtc_batch_t *b, int exec_status)
 	xtc_batch_result_t *r;
 	size_t n, j;
 	int rc, aborted;
+	/* Apply what producers pushed before the op's completion fired (a
+	 * BLOCKING wait never drains, a FENCE or FUTURE one only on a wake),
+	 * so collect sees every change made while the op ran.  Clearing
+	 * `awaiting` and a full fence before the drain pair with the
+	 * producer's push, fence, load (batch_change_push): a change this
+	 * drain misses saw 0 and woke the driver. */
+	xtc_atomic_store_i32(&b->mt.awaiting, 0, xtc_mo_relaxed);
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	__xtc_unsafe_enter();
+	batch_mt_drain(b);
+	__xtc_unsafe_leave();
 	batch_fire_hints(b, exec_status == XTC_BATCH_EXEC_ABORTED);
 	__xtc_unsafe_enter();
 #if defined(XTC_DIAGNOSTIC)
@@ -708,6 +757,10 @@ batch_collect_inflight(xtc_batch_t *b, int exec_status)
 		else if (rc != XTC_OK)
 			batch_terminal(b, s,
 			               batch_error(rc) ? rc : XTC_E_INTERNAL);
+#if XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_PREEMPT_DONE)
+		else if (s->mt_preempt)
+			batch_mt_requeue(b, s);
+#endif
 		else if (r->state == XTC_BATCH_DONE)
 			batch_terminal(b, s, XTC_OK);
 		else if (r->state == XTC_BATCH_ERROR)
@@ -716,6 +769,8 @@ batch_collect_inflight(xtc_batch_t *b, int exec_status)
 			                                       XTC_E_INTERNAL);
 		else if (exec_status == XTC_BATCH_EXEC_TIMEOUT)
 			batch_terminal(b, s, XTC_E_AGAIN); /* op may be live */
+		else if (s->mt_preempt)
+			batch_mt_requeue(b, s); /* CONTINUE, BLOCKED or UNSET */
 		else if (r->state == XTC_BATCH_BLOCKED)
 			batch_move(b, s, B_BLOCKED);
 		else if (r->state == XTC_BATCH_CONTINUE)
@@ -997,6 +1052,68 @@ batch_mt_push(xtc_batch_t *b, struct batch_mt_rec *rec)
 	return XTC_OK;
 }
 
+/* Note a recharge_mt growth that did not fit, for charge_refused.  Only
+ * the latest refusal of a member is kept; a later record that applies
+ * clears it (the member's charge is then what the application last
+ * asked for). */
+static void
+batch_mt_refuse(xtc_batch_t *b, struct batch_slot *s, uint64_t charge)
+{
+	if (s->refused == 0)
+		b->n_refused++;
+	s->refused = charge;
+}
+
+static void
+batch_mt_unrefuse(xtc_batch_t *b, struct batch_slot *s)
+{
+	if (s->refused != 0) {
+		s->refused = 0;
+		b->n_refused--;
+	}
+}
+
+/* Driver side: xtc_batch_preempt_mt of a live, admitted member.  One the
+ * owner form could take back now is moved now.  One whose op may still
+ * be running (in flight, or in the vector a submit was handed) has its
+ * units released now, so a recharge_mt behind this record in the ring
+ * can grow into them, and goes back to waiting after its collect, unless
+ * the collect ends it (see batch_collect_inflight). */
+static void
+batch_mt_preempt(xtc_batch_t *b, struct batch_slot *s)
+{
+	if (s->mt_preempt)
+		return; /* already taken back */
+	/* An in-flight member always waits for its collect, also when this
+	 * drain runs inside that collect, so DONE still wins. */
+	if (s->state != B_INFLIGHT && batch_preempt_locked(b, s) == XTC_OK)
+		return;
+	if (s->state != B_INFLIGHT && s->state != B_READY)
+		return;
+	b->stats.reserved_units -= s->charge;
+	s->mt_preempt = 1;
+	batch_inc(&b->stats.preemptions);
+}
+
+/* Driver side: apply a RECHARGE/PREEMPT record to a member's slot.  A
+ * member that has ended, or whose cancel has landed, ignores it: the
+ * cancel wins and its complete callback tells the application. */
+static void
+batch_mt_member(xtc_batch_t *b, struct batch_slot *s,
+    const struct batch_mt_rec *rec)
+{
+	if (s->state == B_TERMINAL || s->state == B_DELIVERING || s->cancel)
+		return;
+	if (rec->op == MT_PREEMPT) {
+		if (s->state != B_WAITING)
+			batch_mt_preempt(b, s);
+	} else if (batch_recharge_locked(b, s, rec->charge) == XTC_OK)
+		batch_mt_unrefuse(b, s);
+	else
+		batch_mt_refuse(b, s, rec->charge);
+	batch_hint(b);
+}
+
 /* Driver side: apply a CANCEL/RESUME to handle H. H is a live slot, a held
  * SUBMIT, or neither -- and "neither" always means stale (H already
  * completed, the client-disconnect race) or never issued, so the control
@@ -1012,20 +1129,28 @@ batch_mt_push(xtc_batch_t *b, struct batch_mt_rec *rec)
  * always drained after the submit. (The private __xtc_batch_mt_inject hook
  * can forge the reverse order; such a control is treated as stale.) */
 static void
-batch_mt_control(xtc_batch_t *b, uint64_t handle, enum batch_mt_op op)
+batch_mt_control(xtc_batch_t *b, const struct batch_mt_rec *rec)
 {
 	struct batch_slot *s;
 	uint32_t v;
-	if (!batch_map_get(b, handle, &v))
+	enum batch_mt_op op = rec->op;
+	if (!batch_map_get(b, rec->handle, &v))
 		return;
 	if (v >= b->opts.capacity) {
-		/* Held: not yet in a slot. A cancel aborts it before it runs;
-		 * a resume of a never-run request is a no-op. */
+		/* Held: not yet in a slot. A cancel aborts it before it runs,
+		 * a recharge sets the charge it will be admitted at, and a
+		 * resume or preempt of a never-run request is a no-op. */
 		if (op == MT_CANCEL)
 			b->mt.recs[v - b->opts.capacity].cancel = 1;
+		else if (op == MT_RECHARGE)
+			b->mt.recs[v - b->opts.capacity].charge = rec->charge;
 		return;
 	}
 	s = &b->slots[v];
+	if (op == MT_RECHARGE || op == MT_PREEMPT) {
+		batch_mt_member(b, s, rec);
+		return;
+	}
 	if (op == MT_CANCEL) {
 		if (s->state != B_TERMINAL && s->state != B_DELIVERING)
 			batch_mark_cancel(b, s);
@@ -1073,6 +1198,32 @@ batch_mt_admit_held(xtc_batch_t *b)
 	}
 }
 
+/* Producer side: return an unpushed chain's records to their pool. */
+static void
+batch_mt_apply_none(xtc_batch_t *b, struct batch_mt_rec *rec)
+{
+	struct batch_mt_rec *nx;
+	for (; rec != NULL; rec = nx) {
+		nx = rec->chain;
+		rec->chain = NULL;
+		batch_mt_release(b, rec);
+	}
+}
+
+/* Driver side: apply a control record and the rest of its vector, in
+ * order, and return each record to its pool. */
+static void
+batch_mt_apply_chain(xtc_batch_t *b, struct batch_mt_rec *rec)
+{
+	struct batch_mt_rec *nx;
+	for (; rec != NULL; rec = nx) {
+		nx = rec->chain;
+		rec->chain = NULL;
+		batch_mt_control(b, rec);
+		batch_mt_release(b, rec);
+	}
+}
+
 /* Driver side: drain the whole admission ring at an iteration boundary, before
  * the next vector is built. A SUBMIT takes a free WAITING slot, or, when the
  * group is full, joins the held FIFO: it was accepted when submit_mt returned
@@ -1084,15 +1235,35 @@ batch_mt_drain(xtc_batch_t *b)
 {
 	struct batch_mt_rec *rec;
 	void *p;
+	size_t budget;
+#if XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_ORDER)
+	struct batch_mt_rec *late = NULL;
+#endif
 	if (b->mt.ring == NULL)
 		return;
-	while (xtc_chan_mpsc_try_recv(b->mt.ring, &p) == XTC_OK) {
+	/* Only what was on the ring when the drain started: producers that
+	 * refill it as fast as it drains must not keep the driver here
+	 * forever (eight threads calling change_mt starved every step).
+	 * Later records stay, in ring order, for the next drain. */
+	budget = xtc_chan_mpsc_len(b->mt.ring);
+	while (
+	    budget-- > 0 && xtc_chan_mpsc_try_recv(b->mt.ring, &p) == XTC_OK) {
 		rec = p;
 		rec->next = NULL;
 		rec->cancel = 0;
+#if XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_ORDER)
+		/* Planted bug: a vector that starts with a preempt is applied
+		 * after the rest of the drain, its recharges split from it. */
+		if (rec->op == MT_PREEMPT && rec->chain != NULL) {
+			batch_mt_apply_chain(b, rec->chain);
+			rec->chain = NULL;
+			rec->next = late;
+			late = rec;
+			continue;
+		}
+#endif
 		if (rec->op != MT_SUBMIT) {
-			batch_mt_control(b, rec->handle, rec->op);
-			batch_mt_release(b, rec);
+			batch_mt_apply_chain(b, rec);
 		} else if (b->mt.held != NULL || b->live == b->opts.capacity) {
 #if XTC_DST_BUG(XTC_DST_BUG_BATCHDROP)
 			/* Planted bug: drop the accepted hand-in (v1.55.0). */
@@ -1110,6 +1281,64 @@ batch_mt_drain(xtc_batch_t *b)
 		} else {
 			batch_mt_place(b, rec);
 		}
+	}
+#if XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_ORDER)
+	while ((rec = late) != NULL) {
+		late = rec->next;
+		rec->next = NULL;
+		batch_mt_apply_chain(b, rec);
+	}
+#endif
+}
+
+/* The first member on list l with a refusal to report, or NULL. */
+static struct batch_slot *
+batch_refused_on(xtc_batch_t *b, const struct batch_list *l)
+{
+	uint32_t i;
+	for (i = l->head; i != B_NIL; i = b->slots[i].next)
+		if (b->slots[i].refused != 0)
+			return &b->slots[i];
+	return NULL;
+}
+
+/* Driver side, outside the bracket: tell the application of every
+ * recharge_mt growth that did not fit (charge_refused), once each.  A
+ * member stays where it is while the callback runs; the callback may
+ * call xtc_batch_recharge and xtc_batch_preempt, which are allowed on the
+ * driver. */
+static void
+batch_report_refused(xtc_batch_t *b)
+{
+	struct batch_slot *s;
+	uint64_t want, have, handle;
+	void *request;
+	for (;;) {
+		(void)xtc_mask_enter();
+		__xtc_unsafe_enter();
+		/* A refused member is admitted, or waiting again after a
+		 * preempt; one that ended dropped its refusal. */
+		s = NULL;
+		if (b->n_refused != 0 &&
+		    (s = batch_refused_on(b, &b->l_active)) == NULL)
+			s = batch_refused_on(b, &b->l_wait);
+		if (s == NULL) {
+			__xtc_unsafe_leave();
+			(void)xtc_mask_leave();
+			return;
+		}
+		want = s->refused;
+		have = s->charge;
+		handle = s->handle;
+		request = s->request;
+		batch_mt_unrefuse(b, s);
+		b->callback = 1;
+		__xtc_unsafe_leave();
+		b->charge_refused(handle, request, want, have, b->opts.user);
+		__xtc_unsafe_enter();
+		b->callback = 0;
+		__xtc_unsafe_leave();
+		(void)xtc_mask_leave();
 	}
 }
 
@@ -1382,6 +1611,7 @@ batch_driver(void *arg)
 		batch_consume_cancels(b);
 		__xtc_unsafe_leave();
 		batch_deliver(b);
+		batch_report_refused(b);
 		(void)xtc_mask_enter();
 		__xtc_unsafe_enter();
 		batch_mt_drain(b);
@@ -1390,9 +1620,8 @@ batch_driver(void *arg)
 		 * in a request it was promised (see the admission gate). */
 		finished = b->closed && b->live == 0 && b->mt.n_held == 0
 		    && batch_mt_quiesced(b);
-		pending = b->l_term.head != B_NIL
-		    || (b->mt.ring != NULL
-		        && xtc_chan_mpsc_len(b->mt.ring) != 0);
+		pending = b->l_term.head != B_NIL || b->n_refused != 0 ||
+		    (b->mt.ring != NULL && xtc_chan_mpsc_len(b->mt.ring) != 0);
 		if (n != 0) {
 			b->callback = 1;
 			batch_inc(&b->stats.iterations);
@@ -1473,6 +1702,9 @@ batch_driver(void *arg)
 			busy_since = -1;
 			if (exec.kind != XTC_BATCH_EXEC_SYNC)
 				(void)__os_clock_mono(&busy_since);
+			if (b->mt.ring != NULL)
+				xtc_atomic_store_i32(&b->mt.awaiting, 1,
+				    xtc_mo_relaxed);
 			exec_status = exec.kind == XTC_BATCH_EXEC_SYNC ?
 			                  XTC_BATCH_EXEC_OK :
 			                  batch_await(b);
@@ -1624,8 +1856,8 @@ batch_recharge_locked(xtc_batch_t *b, struct batch_slot *s, uint64_t charge)
 	uint64_t delta;
 	if (s->state == B_TERMINAL || s->state == B_DELIVERING)
 		return XTC_E_INVAL;
-	if (s->state == B_WAITING) {
-		s->charge = charge; /* nothing reserved yet */
+	if (s->state == B_WAITING || s->mt_preempt) {
+		s->charge = charge; /* nothing reserved */
 		return XTC_OK;
 	}
 	if (charge > s->charge) {
@@ -1644,6 +1876,14 @@ batch_recharge_locked(xtc_batch_t *b, struct batch_slot *s, uint64_t charge)
 static int
 batch_preempt_locked(xtc_batch_t *b, struct batch_slot *s)
 {
+	if (s->mt_preempt) {
+		/* A preempt_mt already released its units and counted it;
+		 * the member goes back once its op is known finished. */
+		if (s->state == B_INFLIGHT && b->collecting &&
+		    b->collect_status == XTC_BATCH_EXEC_OK)
+			batch_mt_requeue(b, s);
+		return XTC_OK;
+	}
 	switch (s->state) {
 	case B_READY:
 		/* A READY member is in the vector an async submit is handed;
@@ -1867,6 +2107,7 @@ __xtc_batch_mt_inject(xtc_batch_t *b, int op_cancel_resume_submit,
 	rec->handle = handle;
 	rec->request = request;
 	rec->charge = charge;
+	rec->chain = NULL;
 	return batch_mt_push(b, rec);
 }
 
@@ -1969,9 +2210,13 @@ xtc_batch_create_async(xtc_loop_t *loop, const xtc_batch_async_opts_t *o,
 {
 #ifdef XTC_ENABLE_SCHED_POLICY
 	xtc_batch_t *b;
-	int rc, lane = -1, running;
-	if (loop == NULL || o == NULL || out == NULL || o->size != sizeof(*o))
+	int rc, lane = -1, running, full;
+	/* 2.4 appended charge_refused; a 2.3 struct ends before it. */
+	if (loop == NULL || o == NULL || out == NULL ||
+	    (o->size != sizeof(*o) &&
+	        o->size != offsetof(xtc_batch_async_opts_t, charge_refused)))
 		return XTC_E_INVAL;
+	full = o->size == sizeof(*o);
 	if (o->version != XTC_BATCH_VERSION)
 		return XTC_E_VERSION;
 	if (o->capacity == 0 || o->max_active == 0
@@ -2004,6 +2249,7 @@ xtc_batch_create_async(xtc_loop_t *loop, const xtc_batch_async_opts_t *o,
 	b->submit = o->submit;
 	b->collect = o->collect;
 	b->cancel_hint = o->cancel_hint;
+	b->charge_refused = full ? o->charge_refused : NULL;
 	b->class_index = lane;
 	return batch_finish_create(b, loop, lane, running, out);
 #else
@@ -2299,6 +2545,7 @@ batch_mt_control_submit(xtc_batch_t *b, uint64_t handle, enum batch_mt_op op)
 	rec->handle = handle;
 	rec->request = NULL;
 	rec->charge = 0;
+	rec->chain = NULL;
 	if (batch_mt_push(b, rec) != XTC_OK) {
 		batch_mt_leave(b, 0);
 		return XTC_E_AGAIN;
@@ -2337,6 +2584,125 @@ xtc_batch_resume_mt(xtc_batch_t *b, uint64_t handle)
 	(void)handle;
 	return XTC_E_NOSYS;
 #endif
+}
+
+#ifdef XTC_ENABLE_SCHED_POLICY
+/* Producer side: check one change of an xtc_batch_change_mt vector.
+ * resource_capacity and charge_refused are set at create and never
+ * change, so any thread may read them. */
+static int
+batch_change_check(xtc_batch_t *b, const xtc_batch_change_t *c)
+{
+	if (c->handle == 0)
+		return XTC_E_INVAL;
+	if (c->op == XTC_BATCH_CHANGE_PREEMPT)
+		return XTC_OK;
+	if (c->op != XTC_BATCH_CHANGE_RECHARGE || c->charge == 0)
+		return XTC_E_INVAL;
+	if (c->charge > b->opts.resource_capacity)
+		return XTC_E_RANGE;
+	if (b->charge_refused == NULL)
+		return XTC_E_NOSYS; /* a refusal would have nobody to tell */
+	return XTC_OK;
+}
+
+/* Producer side: claim one control record per change, chain them, and
+ * push the first: all or nothing, one ring slot and one wake. */
+static int
+batch_change_push(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
+{
+	struct batch_mt_rec *head = NULL, *tail = NULL, *rec;
+	size_t i;
+	for (i = 0; i < n; ++i) {
+		if ((rec = batch_mt_claim(b, MT_CANCEL)) == NULL) {
+			batch_mt_apply_none(b, head);
+			return XTC_E_AGAIN;
+		}
+		rec->op = v[i].op == XTC_BATCH_CHANGE_PREEMPT ? MT_PREEMPT :
+		                                                MT_RECHARGE;
+		rec->handle = v[i].handle;
+		rec->charge = v[i].charge;
+		rec->request = NULL;
+		rec->chain = NULL;
+		if (tail != NULL)
+			tail->chain = rec;
+		else
+			head = rec;
+		tail = rec;
+	}
+	if (xtc_chan_mpsc_try_send(b->mt.ring, head) != XTC_OK) {
+		batch_mt_apply_none(b, head);
+		return XTC_E_AGAIN;
+	}
+	/* While the driver awaits an offload it drains before the collect,
+	 * and no change can admit anyone before the boundary after it, so
+	 * the change needs no wake: that saves the loop wake (a syscall) and
+	 * a notify per call in a plan loop that runs while the op runs.  The
+	 * fence pairs with the one in batch_collect_inflight (store-buffer
+	 * pattern): either this load sees the driver's clear, or the
+	 * driver's drain sees the record. */
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+#if XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_NOWAKE)
+	return XTC_OK; /* planted bug: a change never wakes the driver */
+#endif
+	/* Once half the control records are out, wake anyway: an op that
+	 * runs long must not let a planner use them all up and get
+	 * XTC_E_AGAIN until the op ends.  The wake drains the ring and
+	 * returns them (the await drains after every wake). */
+	if (xtc_atomic_load_i32(&b->mt.awaiting, xtc_mo_relaxed) &&
+	    xtc_chan_mpmc_len(b->mt.cpool) * 2 > b->mt.cap)
+		return XTC_OK;
+	(void)xtc_notify_signal(b->notify);
+	(void)xtc_loop_wake(b->loop);
+	return XTC_OK;
+}
+#endif
+
+/* PUBLIC: int xtc_batch_change_mt __P((xtc_batch_t *, const xtc_batch_change_t *, size_t)); */
+int
+xtc_batch_change_mt(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
+{
+#ifdef XTC_ENABLE_SCHED_POLICY
+	size_t i;
+	int rc;
+	if (b == NULL || (v == NULL && n != 0))
+		return XTC_E_INVAL;
+	if (b->mt.ring == NULL)
+		return XTC_E_NOSYS;
+	if (n == 0)
+		return XTC_OK;
+	if (n > b->mt.cap)
+		return XTC_E_RANGE; /* more than the control records */
+	for (i = 0; i < n; ++i)
+		if ((rc = batch_change_check(b, &v[i])) != XTC_OK)
+			return rc;
+	if (batch_mt_enter(b, 2, 0) != XTC_OK)
+		return XTC_E_INVAL; /* driver finished: every handle stale */
+	rc = batch_change_push(b, v, n);
+	batch_mt_leave(b, rc == XTC_OK);
+	return rc;
+#else
+	(void)b;
+	(void)v;
+	(void)n;
+	return XTC_E_NOSYS;
+#endif
+}
+
+/* PUBLIC: int xtc_batch_recharge_mt __P((xtc_batch_t *, uint64_t, uint64_t)); */
+int
+xtc_batch_recharge_mt(xtc_batch_t *b, uint64_t handle, uint64_t charge)
+{
+	xtc_batch_change_t c = { XTC_BATCH_CHANGE_RECHARGE, handle, charge };
+	return xtc_batch_change_mt(b, &c, 1);
+}
+
+/* PUBLIC: int xtc_batch_preempt_mt __P((xtc_batch_t *, uint64_t)); */
+int
+xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle)
+{
+	xtc_batch_change_t c = { XTC_BATCH_CHANGE_PREEMPT, handle, 0 };
+	return xtc_batch_change_mt(b, &c, 1);
 }
 
 /* PUBLIC: int xtc_batch_shutdown __P((xtc_batch_t *, enum xtc_batch_close_mode)); */

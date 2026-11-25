@@ -79,7 +79,9 @@ finish. A watcher kills the first incarnation mid-batch; the run ends with
 two incarnations and every request done once, checked against the scalar
 reference. `xtc_batch(3)` RUN-TIME CREATION has the contract, and VARIABLE
 CHARGE AND PREEMPTION the calls (`xtc_batch_recharge`, `xtc_batch_preempt`)
-a scheduler with a growing reservation uses.
+a scheduler with a growing reservation uses.  A scheduler that plans on a device
+thread makes the same changes from there with `xtc_batch_change_mt`
+(libxtc 2.4, CROSS-LOOP CHARGE CHANGES).
 
 ## Build and check
 

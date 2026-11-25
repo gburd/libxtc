@@ -415,6 +415,42 @@
 #define XTC_DST_BUG_BATCH_RECHARGE_OVER 71
 
 /*
+ * 120 BATCH_MT_ORDER: the batch driver applies an xtc_batch_change_mt
+ * vector that starts with a preempt out of order: its recharges first,
+ * the preempt after the rest of the drain, so the growth the preempt was
+ * to make room for is refused and the group's units no longer match what
+ * the application asked for (test_sim_batch: "the group's reservation
+ * differs from the model", seed 1).
+ */
+#define XTC_DST_BUG_BATCH_MT_ORDER 120
+
+/*
+ * 121 BATCH_MT_PREEMPT_DONE: a pending xtc_batch_preempt_mt of an
+ * in-flight member overrides its collect's DONE, so a finished member
+ * waits again and runs once more (test_sim_batch: "a member ran after it
+ * was done", seed 5).
+ */
+#define XTC_DST_BUG_BATCH_MT_PREEMPT_DONE 121
+
+/*
+ * 122 BATCH_MT_PREEMPT_REREL: a member whose units xtc_batch_preempt_mt
+ * released while its op ran releases them again when it ends, so the
+ * group's reservation drifts below the units its members hold
+ * (test_sim_batch: "the group's reservation differs from the model",
+ * seed 5).
+ */
+#define XTC_DST_BUG_BATCH_MT_PREEMPT_REREL 122
+
+/*
+ * 123 BATCH_MT_NOWAKE: xtc_batch_change_mt never wakes the driver (the
+ * wake it skips while an offload is outstanding is skipped always), so a
+ * recharge that would let a waiting member in is never applied while the
+ * group is idle (test_sim_batch: "a recharge_mt of a waiting member was
+ * never applied").
+ */
+#define XTC_DST_BUG_BATCH_MT_NOWAKE 123
+
+/*
  * 76 RMARK_LATE: xtc_recv_match_since starts after what has arrived by
  * the time of the receive, not by the time of xtc_recv_mark, so a reply
  * that arrived after the mark and before the receive is skipped

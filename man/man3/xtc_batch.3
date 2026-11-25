@@ -8,6 +8,7 @@ xtc_batch_resume, xtc_batch_resume_mt,
 xtc_batch_shutdown, xtc_batch_destroy, xtc_batch_get_stats,
 xtc_batch_get_async_stats,
 xtc_batch_recharge, xtc_batch_preempt,
+xtc_batch_change_mt, xtc_batch_recharge_mt, xtc_batch_preempt_mt,
 xtc_batch_loop_for_device, xtc_batch_router_create,
 xtc_batch_router_destroy, xtc_batch_route,
 xtc_batch_close \- bounded continuous batching
@@ -35,6 +36,11 @@ int xtc_batch_get_async_stats(xtc_batch_t *group,
 int xtc_batch_recharge(xtc_batch_t *group, uint64_t handle,
                     uint64_t charge);
 int xtc_batch_preempt(xtc_batch_t *group, uint64_t handle);
+int xtc_batch_change_mt(xtc_batch_t *group,
+                    const xtc_batch_change_t *changes, size_t n);
+int xtc_batch_recharge_mt(xtc_batch_t *group, uint64_t handle,
+                    uint64_t charge);
+int xtc_batch_preempt_mt(xtc_batch_t *group, uint64_t handle);
 int xtc_batch_loop_for_device(xtc_exec_t *exec,
                     const xtc_accel_dev_t *dev, int *out_loop_idx);
 int xtc_batch_router_create(xtc_batch_t **groups, int n,
@@ -251,8 +257,10 @@ The group is otherwise identical: submit, cancel, resume, close, destroy,
 and get_stats behave as for a synchronous group, and continuous batching's
 variable-length completion is preserved across the asynchronous boundary.
 Options carry capacity, max_active, resource_capacity, exec_timeout_ns,
-sched_class, submit, collect, complete, an optional cancel_hint, and user.
-submit, collect, and complete are mandatory.
+sched_class, submit, collect, complete, an optional cancel_hint, user, and
+(2.4) an optional charge_refused (see CROSS-LOOP CHARGE CHANGES).
+submit, collect, and complete are mandatory. A 2.3 caller's struct, ending
+at user, is still accepted and has no charge_refused.
 exec_timeout_ns must not be negative; 0 means no engine timeout.
 Initialize size and version as for the synchronous options.
 Submission into an async group uses the same xtc_batch_submit path and the
@@ -466,9 +474,182 @@ the result on its own loop passes a request that carries an xtc_future_t
 xtc_promise_set; the submitter awaits that future on its own loop. The request
 pointer is the consumer's per-sequence handle and carries whatever outbound
 state (device-output location, KV-cache slot id) the application needs.
+.SH CROSS-LOOP CHARGE CHANGES
+.B xtc_batch_change_mt,
+.B xtc_batch_recharge_mt,
+and
+.B xtc_batch_preempt_mt
+(2.4) are
+.B xtc_batch_recharge
+and
+.B xtc_batch_preempt
+for a caller on another loop or a plain OS thread, such as a device thread
+that plans each step while the previous one runs. They need an async group
+with mt_queue_cap > 0 (else XTC_E_NOSYS), and they go through the same
+admission ring as
+.BR xtc_batch_submit_mt ,
+so they are applied by the driver at its next drain, in ring order with
+every other cross-loop call. The driver drains at each iteration boundary,
+after each wake of an offload wait, and just before each collect, so a
+change pushed while an operation runs is applied before that operation's
+collect starts.
+.PP
+.nf
+typedef struct xtc_batch_change {
+	enum xtc_batch_change_op op; /* XTC_BATCH_CHANGE_RECHARGE or _PREEMPT */
+	uint64_t handle, charge;     /* charge: RECHARGE only */
+} xtc_batch_change_t;
+.fi
+.PP
+.B xtc_batch_change_mt
+queues n changes as one record, so all are accepted or none, and the driver
+applies them together and in vector order. That is how the owner form's
+"preempt, then recharge into the freed units" is written from another
+thread: put the preempt first and the growth after it, in one vector. The
+vector takes n of the group's mt_queue_cap control records until the next
+drain (n above mt_queue_cap is XTC_E_RANGE).
+.B xtc_batch_recharge_mt
+and
+.B xtc_batch_preempt_mt
+are the one-change forms. All three cost one ring push and one wake of the
+owner loop, whatever n is.
+.PP
+RESULTS. The call returns once the change is queued, before it is applied,
+so it cannot report "no room to grow" itself. XTC_OK means the change was
+accepted; XTC_E_AGAIN means the ring or the control records are full and
+nothing was queued (retry, as for submit_mt); XTC_E_INVAL is a zero handle
+or charge, or an unknown op, or a driver that has finished; XTC_E_RANGE a
+charge above resource_capacity or n above mt_queue_cap; XTC_E_NOSYS mt
+disabled, or a recharge on a group with no charge_refused callback. Every
+change is checked before any is queued. When applied:
+.IP \(bu 3
+A recharge applies as the owner form does: a waiting member, or a hand-in
+held for a slot, takes the new charge for its admission; an admitted
+member shrinks at once or grows into free units. A growth that does not fit
+changes nothing and is reported to
+.nf
+void charge_refused(uint64_t handle, void *request, uint64_t asked,
+                    uint64_t kept, void *user);
+.fi
+on the driver, at the next boundary, once per refused member (if several
+recharges of one member were refused before the boundary, the last one is
+reported). A later recharge of the member that applies cancels a pending
+report, and a member that ends before the boundary is not reported: its
+complete callback tells the application instead. Success is not reported,
+so a planner that grows every member each step pays nothing per growth that
+fits. The callback runs in the driver's callback bracket, as the other
+callbacks do:
+.B xtc_batch_recharge
+and
+.B xtc_batch_preempt
+are allowed in it, so it may preempt and retry at once, and every other
+mutator returns XTC_E_DEADLK.
+.IP \(bu 3
+A preempt of an admitted member releases its whole reservation at once,
+also while the member's operation may still be running (in flight, or in
+the vector its submit was handed), where the owner form returns
+XTC_E_AGAIN. That is what lets a growth later in the same drain use the
+units. A member whose operation may be running stays where it is until
+that operation's collect: if the collect ends it (DONE, ERROR, a timeout,
+an abort or a cancel) it ends as the collect says, and its units are not
+released twice; otherwise it waits again, first in line, as after
+.BR xtc_batch_preempt .
+Preempting a waiting member, or one already taken back, does nothing.
+Preemptions count in the statistics.
+.IP \(bu 3
+A change for a handle that has already ended, whose complete callback ran
+or is running, or for one never issued, is discarded with no callback. A
+change for a member whose cancel has landed (cancel_mt, an owner cancel,
+or a cancel close) is discarded too: the cancel wins, the member ends
+XTC_E_ABORTED, and its units are released once, whatever order the
+cancel and the change took on the ring.
+.PP
+ORDER. Changes from one thread apply in the order that thread queued
+them; changes from different threads apply in ring order, which is the
+order of their XTC_OK returns when one happened before the other. A change
+queued before the boundary that admits, completes or delivers a member is
+applied before the vector of that boundary is built. Where a completion,
+a cancel and a preempt for one member race into the same boundary, the
+first that the driver sees decides: a recorded result (DONE or a failure)
+or a cancel is final, and a preempt or recharge after it is discarded.
+.PP
+A plan() loop on a device thread, in davros's shape: grow each member by
+one block, and when the pool is dry preempt a victim in the same vector.
+.nf
+xtc_batch_change_t v[2];
+size_t n = 0;
+if (pool_free(pool) == 0) {
+	victim = pick_victim(); /* not one that just returned */
+	v[n++] = (xtc_batch_change_t){ XTC_BATCH_CHANGE_PREEMPT,
+	                               victim->h, 0 };
+	unplan(victim);
+}
+v[n++] = (xtc_batch_change_t){ XTC_BATCH_CHANGE_RECHARGE, a->h,
+                               a->blocks + 1 };
+if (xtc_batch_change_mt(g, v, n) == XTC_OK)
+	a->blocks++; /* refused later only if the accounting disagrees */
+.fi
+The planner's own block accounting decides; charge_refused is the alarm
+for the case where the group's view and the planner's differ.
+.SH SHARED UNITS
+Charges are additive: an admitted member's charge is reserved for it
+alone, and the group admits a member when the free units cover its charge.
+There is no shared or reference-counted charge. A consumer whose units are
+shared between members, such as KV-cache blocks of a common prompt prefix,
+models the sharing in which member it charges: charge each member for the
+units only it holds, and charge the shared units once, to the member that
+first registered them (its owner), or, when they must outlive every member,
+to a long-lived "pin" member that runs once and then stays BLOCKED,
+submitted at the charge of the shared units and recharged as the cache
+grows or shrinks. A pin takes one active slot (count it in max_active),
+and it must be cancelled before an XTC_BATCH_DRAIN close can finish.
+Then the reservation equals the units in use, and FCFS admission, preempt
+and recharge work unchanged.
+.PP
+A worked example. Pool 100 blocks. Sixteen requests share a 60-block
+system prompt and each adds 4 private blocks:
+.nf
+/* At engine start: a pin member holds the cached prefix. */
+xtc_batch_submit(g, &pin, 60, &pin_h); /* its step returns BLOCKED */
+
+/* Each request: only its private blocks. */
+xtc_batch_submit(g, &req[i], 4, &req[i].h);
+/* 60 + 16 * 4 = 124 > 100: ten requests run, six wait. */
+
+/* A request extends past the prefix by one block. */
+xtc_batch_recharge_mt(g, req[i].h, 5);
+
+/* The cache drops the prefix (no request needs it): */
+xtc_batch_recharge_mt(g, pin_h, 1); /* or cancel the pin */
+.fi
+Charging each request 64 blocks would count the prefix sixteen times
+(1024 blocks for 124 held) and admit one request at a time. A prefix
+first registered by a request instead of a pin moves with it: when that
+request ends, recharge another sharer up by the prefix size (preempting if
+it does not fit) before the blocks are freed, or hand the prefix to the pin.
+Cached blocks that are free for admission but not yet evicted are free
+units: do not charge them.
+.SH MULTI-STAGE OPERATIONS
+A step whose work runs as several device operations in sequence (one part
+on the CPU, the next on a GPU, the hidden states handed between them) is
+one
+.B XTC_BATCH_EXEC_FUTURE
+operation to the group: submit starts the first stage, the application's
+own threads run the stages in order, and the last one resolves the
+promise. collect then runs once, after the last stage, with the outputs of
+the whole chain. A cancel_hint covers the whole chain, and the
+application aborts whichever stage is running. busy_ns measures the whole
+chain, from submit's return to collect's start, not each device's share;
+measure per-device time in the stages. There is no stage list in
+xtc_batch_exec_t: the driver would only await each stage in turn, which
+the application's stage threads already do without a hop through the loop
+between stages. A member belongs to one group for its life, so a pipeline
+of groups that moves members between them is not supported; keep one
+group per model and the pipeline outside it.
 .SH OWNERSHIP AND SHUTDOWN
 Mutation is permitted during externally serialized pre-run setup and, once
-started, only from the actual owner loop. Send commands to an owner process
+started, only from the actual owner loop, except through the cross-loop
+calls above. Send commands to an owner process
 using existing messaging APIs for cross-loop submission. A physical thread
 identity is not a loop identity, especially under deterministic simulation.
 .PP
@@ -598,8 +779,10 @@ XTC_E_VERSION indicates an unsupported descriptor version.
 XTC_E_RANGE indicates charge, allocation arithmetic, or handle exhaustion.
 XTC_E_AGAIN indicates full/closed admission, creation on a loop that has run
 from outside it, destruction before the driver has ended, a recharge growth
-that does not fit, or a preempt while the member's offload may still be
-running.
+that does not fit, a preempt while the member's offload may still be
+running, or a full ring or record pool for a cross-loop call.
+XTC_E_NOSYS also indicates a cross-loop call on a group without
+mt_queue_cap, or a cross-loop recharge on a group without charge_refused.
 XTC_E_DEADLK indicates mutation during a callback.
 XTC_E_NOMEM indicates allocation failure during create.
 .SH DEPRECATED
