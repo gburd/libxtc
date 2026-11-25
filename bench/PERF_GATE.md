@@ -120,6 +120,16 @@ A bench that the base release predates (for example `bench_hop` before
 is a cell whose bench reads zero on one side (for example the WAL
 cells against 1.58, whose WAL has no thread-mode commit path).
 
+The gate does not cover `xtc_batch`.  It configures both sides without
+`--enable-sched-policy`, so the batch API returns `XTC_E_NOSYS` there,
+and building a sched-policy variant of each release for one cell would
+double the gate's build.  Before a release that touches `src/ptc/batch.c`,
+run `bench_batch_mt` by hand on both releases (`make bench_batch_mt` in a
+`--enable-sched-policy` build, then `./bench_batch_mt`).  It prints the
+owner-loop `xtc_batch_recharge`, and `xtc_batch_recharge_mt` and
+`xtc_batch_change_mt` from a plain thread, with an op in flight and on an
+idle group, in ns per change.
+
 To guard a new path, add one line to `cells()` in `scripts/perf-gate.sh`:
 the name, 1 if higher is better (throughput) or 0 if lower is better
 (latency), its threshold, the command, and an awk program that prints the
