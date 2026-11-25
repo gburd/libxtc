@@ -23,7 +23,9 @@ and no child, existing children keep working, and
 per-CPU sharded metric: on 48 CPUs a counter child holds 3.3 KiB, a
 fixed-bound histogram 28 KiB and a log-linear one 245 KiB.  A label
 value must be UTF-8 (`XTC_E_INVAL` otherwise), and a family cannot take
-a name already on the page (`XTC_E_EXIST`), so the page always parses.
+a name already on the page (`XTC_E_EXIST`).  A plain metric created
+later under a family's name is not refused (its create has no such
+error) and breaks the page: `promtool` rejects the second TYPE line.
 `xtc_metrics_iterate` reports a family as the new kind
 `XTC_METRIC_FAMILY`; a visitor that switches over the kind needs a
 default.
@@ -39,7 +41,10 @@ handshake.  2.4 adds:
   or NULL.  Every backend binds the fd at create and unbinds it at
   destroy; a custom-transport session has no fd and is never found.
   The lifetime stays the caller's: destroy a session only when no
-  writer can still look it up, then close the fd.
+  writer can still look it up, then close the fd.  The table is bounded at fd 16777216 (2^24): `xtc_tls_create` on an
+  fd at or above it returns `XTC_E_RANGE`, which it did not before 2.4.
+  Reaching it takes about 16.7 M descriptors open at once, or a dup2
+  to a high number.
 * `xtc_tls_handshake_deadline(tls, deadline_ns)`: the whole handshake
   under an absolute `xtc_clock_mono` deadline, parked (mail-blind) on a
   proc, `poll(2)` off one; `XTC_E_AGAIN` when the deadline passes.

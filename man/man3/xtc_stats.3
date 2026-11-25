@@ -423,6 +423,9 @@ refused with
 (two
 .Li # TYPE
 lines for one name make the whole page invalid).
+A plain metric created later under the family's name is not refused
+(its create has no such error), and it breaks the page; do not reuse
+the name.
 .It Va label_names , Va n_labels
 1 to
 .Dv XTC_METRIC_FAMILY_LABELS_MAX

@@ -350,6 +350,8 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  *	  XTC_E_INVAL   if ctx or out is NULL, or fd < 0
  *	  XTC_E_NOMEM   on allocation failure
  *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *	  XTC_E_RANGE   if fd >= 16777216 (the bound of xtc_tls_by_fd's
+ *	                table; 2.4)
  */
 XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
 

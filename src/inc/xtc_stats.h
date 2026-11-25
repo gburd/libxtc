@@ -307,18 +307,18 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  *                 xtc_hist_set_scale (0: 1.0).
  * XTC_E_INVAL for a bad field.
  *
- * xtc_metric_family_counter / _gauge / _hist return the child for the n_labels
- * values (well-formed UTF-8; copied), creating it on first use.  The
- * child belongs to the family: do not destroy it, and keep the pointer
- * for the hot path (the lookup renders the values and takes the
- * family's lock for a hash probe, a few hundred ns; a label list
- * longer than 256 bytes also allocates).  XTC_E_INVAL for a NULL argument, a value that is not
- * UTF-8 (one would make the whole page invalid), or the wrong kind.  At
- * the bound a NEW tuple gets XTC_E_RESOURCE and no child (existing
- * children keep working, and the family's refusals are counted by
- * xtc_metric_family_refused): the bound keeps a label fed from client
- * input (a path, a user id) from growing the page and the heap without
- * limit.
+ * xtc_metric_family_counter / _gauge / _hist return the child for the
+ * n_labels values (well-formed UTF-8; copied), creating it on first
+ * use.  The child belongs to the family: do not destroy it, and keep
+ * the pointer for the hot path (the lookup renders the values and takes
+ * the family's lock for a hash probe, a few hundred ns; a label list
+ * longer than 256 bytes also allocates).  XTC_E_INVAL for a NULL
+ * argument, a value that is not UTF-8 (one would make the whole page
+ * invalid), or the wrong kind.  At the bound a NEW tuple gets
+ * XTC_E_RESOURCE and no child (existing children keep working, and the
+ * family's refusals are counted by xtc_metric_family_refused): the bound
+ * keeps a label fed from client input (a path, a user id) from growing
+ * the page and the heap without limit.
  *
  * xtc_metrics_write_prometheus renders the family as one block: # HELP,
  * # TYPE, then each child's samples with its labels (a histogram's
