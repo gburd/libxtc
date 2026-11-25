@@ -42,9 +42,11 @@
  *
  *	A spin that sizes its budget once, at create time (an xtc_barrier
  *	with an own spin_ns), may have sized it before xtc_sim_activate.
- *	Waited on under the simulator it must not spin, since its spin
- *	reads the clock: assert a barrier made before activation trips
- *	nothing.
+ *	Waited on by the simulator's thread it must not spin, since its
+ *	spin reads the host clock: assert a barrier and a notify made
+ *	before activation trip nothing there.  A plain thread's spin that
+ *	was running when the simulator was activated goes on, outside the
+ *	seed: assert it reads only the host clock.
  *
  *	Count mode (xtc_sim_strict(0)) is used deliberately: the guard's
  *	behavior under a real sim run is to abort, which a test cannot
@@ -62,6 +64,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "xtc.h"
 #include "xtc_atomic.h"
@@ -249,48 +252,125 @@ check_host_clock(void)
 	return 0;
 }
 
-/* Two plain threads meet at a barrier for 100 rounds. */
+/* The plain side of check_sim_thread_spin: 50 barrier rounds, then 50
+ * signals, each after a short sleep so the simulator's thread waits. */
 static void *
-barrier_party(void *arg)
+spin_peer(void *arg)
 {
+	struct timespec ts = { 0, 300 * 1000 };
+	void **o = arg;
 	int i;
 
-	for (i = 0; i < 100; i++)
-		(void)xtc_barrier_wait((xtc_barrier_t *)arg);
+	for (i = 0; i < 50; i++) {
+		nanosleep(&ts, NULL);
+		(void)xtc_barrier_wait(o[0]);
+	}
+	for (i = 0; i < 50; i++) {
+		nanosleep(&ts, NULL);
+		xtc_notify_signal(o[1]);
+	}
 	return NULL;
 }
 
 /*
- * A barrier with an own spin budget, made BEFORE the simulator was
- * activated (so its budget was sized off the simulator), then waited on
- * by plain threads while it is active.  The spin must not run, so it
- * reads no clock: 0 trips.  Count mode is on (the caller's).  0 or -1.
+ * A barrier and a notify with own spin budgets, made BEFORE the
+ * simulator was activated (so the barrier's budget was sized off it),
+ * waited on by the simulator's own thread while it is active.  The spin
+ * must not start there: its clock, the host's, trips on that thread.
+ * Count mode is on (the caller's).  0 or -1.
  */
 static int
-check_sim_barrier_spin(void)
+check_sim_thread_spin(void)
 {
-	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
-	xtc_barrier_t *b = NULL;
-	pthread_t th[2];
-	int k, n;
+	xtc_barrier_opts_t bo = XTC_BARRIER_OPTS_INIT;
+	xtc_notify_opts_t no = XTC_NOTIFY_OPTS_INIT;
+	void *o[2] = { NULL, NULL };
+	pthread_t th;
+	int i, n;
 
 	xtc_sim_deactivate();
-	o.parties = 2;
-	o.spin_ns = 100 * 1000;
-	if (xtc_barrier_create_opts(&o, &b) != XTC_OK)
-		return topo_fail("xtc_barrier_create_opts failed");
+	bo.parties = 2;
+	bo.spin_ns = no.spin_ns = 1000 * 1000;
+	if (xtc_barrier_create_opts(&bo, (xtc_barrier_t **)&o[0]) != XTC_OK ||
+	    xtc_notify_create_opts(&no, (xtc_notify_t **)&o[1]) != XTC_OK)
+		return topo_fail("xtc_barrier/notify_create_opts failed");
 	xtc_sim_activate(0xD371E511u);
 	xtc_sim_strict(0);
-	for (k = 0; k < 2; k++)
-		if (pthread_create(&th[k], NULL, barrier_party, b) != 0)
-			abort(); /* the other party would wait forever */
-	for (k = 0; k < 2; k++)
-		(void)pthread_join(th[k], NULL);
+	if (pthread_create(&th, NULL, spin_peer, o) != 0)
+		abort(); /* this thread would wait forever */
+	for (i = 0; i < 50; i++)
+		(void)xtc_barrier_wait(o[0]);
+	for (i = 0; i < 50; i++)
+		(void)xtc_notify_wait(o[1], -1);
+	(void)pthread_join(th, NULL);
 	n = xtc_sim_nondeterminism_count();
-	xtc_barrier_destroy(b);
+	xtc_barrier_destroy(o[0]);
+	xtc_notify_destroy(o[1]);
 	if (n != 0) {
-		printf("  [guard] FAIL: a barrier's own spin read the clock "
-		    "%d times under an active simulator\n", n);
+		printf("  [guard] FAIL: an own spin on the simulator's thread "
+		    "read the clock %d times\n", n);
+		return -1;
+	}
+	return 0;
+}
+
+static void *
+across_notify(void *arg)
+{
+	(void)xtc_notify_wait(arg, -1);
+	return NULL;
+}
+
+static void *
+across_barrier(void *arg)
+{
+	(void)xtc_barrier_wait(arg);
+	return NULL;
+}
+
+/*
+ * Plain threads already spinning on own budgets (a notify and a barrier,
+ * 200 ms each) when the simulator is activated keep spinning under it.
+ * Their spins are outside the seed and read the host clock, which does
+ * not trip off the simulator's thread: 0 trips.  0 or -1.
+ */
+static int
+check_spin_across_activate(void)
+{
+	xtc_barrier_opts_t bo = XTC_BARRIER_OPTS_INIT;
+	xtc_notify_opts_t no = XTC_NOTIFY_OPTS_INIT;
+	struct timespec ts = { 0, 20 * 1000 * 1000 };
+	xtc_barrier_t *b = NULL;
+	xtc_notify_t *n = NULL;
+	pthread_t t1, t2;
+	int c;
+
+	xtc_sim_deactivate();
+	bo.parties = 2;
+	bo.spin_ns = no.spin_ns = 200 * 1000 * 1000;
+	if (xtc_barrier_create_opts(&bo, &b) != XTC_OK ||
+	    xtc_notify_create_opts(&no, &n) != XTC_OK)
+		return topo_fail("xtc_barrier/notify_create_opts failed");
+	if (pthread_create(&t1, NULL, across_notify, n) != 0 ||
+	    pthread_create(&t2, NULL, across_barrier, b) != 0)
+		abort(); /* the joins below would wait forever */
+	nanosleep(&ts, NULL); /* both are spinning now */
+	xtc_sim_activate(0xD371E511u);
+	xtc_sim_strict(0);
+	nanosleep(&ts, NULL); /* and keep spinning under it */
+	c = xtc_sim_nondeterminism_count();
+	xtc_sim_deactivate();
+	xtc_notify_signal(n);
+	(void)xtc_barrier_wait(b);
+	(void)pthread_join(t1, NULL);
+	(void)pthread_join(t2, NULL);
+	xtc_barrier_destroy(b);
+	xtc_notify_destroy(n);
+	xtc_sim_activate(0xD371E511u);
+	xtc_sim_strict(0);
+	if (c != 0) {
+		printf("  [guard] FAIL: spins started before xtc_sim_activate "
+		    "read a guarded clock %d times under it\n", c);
 		return -1;
 	}
 	return 0;
@@ -451,12 +531,19 @@ main(void)
 		    "the simulator's thread, not on another; xtc_thrd_wait "
 		    "refused there without a read\n");
 
-	/* --- 7. an own spin budget sized before the run: no spin --- */
-	if (check_sim_barrier_spin() != 0)
+	/* --- 7. an own spin on the simulator's thread: no spin --- */
+	if (check_sim_thread_spin() != 0)
 		g_failures++;
 	else
-		printf("  [guard] OK: a barrier made before xtc_sim_activate "
-		    "does not spin, or read the clock, under it\n");
+		printf("  [guard] OK: an own-budget barrier and notify do not "
+		    "spin on the simulator's thread\n");
+
+	/* --- 8. spins already running at activation: host clock --- */
+	if (check_spin_across_activate() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: own spins started before "
+		    "xtc_sim_activate read only the host clock under it\n");
 
 	if (g_failures != 0) {
 		printf("FAIL: %d determinism-guard hole(s) -- AGENTS.md "
