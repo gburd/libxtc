@@ -158,14 +158,14 @@ does
 .Pq Xr xtc_proc 3 .
 Containing it would unwind the proc's stack while the pool threads
 still use it.
-If the proc's loop is destroyed
+If the loop of the dispatching fiber, a proc or a coroutine, is destroyed
 .Pq Fn xtc_loop_destroy , xtc_exec_destroy , xtc_app_destroy
-while the proc is parked inside
+while the fiber is parked inside
 .Fa fn
 (the loop was stopped while
 .Fa fn
 yielded), the destroy drains the dispatch the same way before it frees
-the proc's stack.
+the fiber's stack.
 In the kill, exit and destroy cases the pool stays usable.
 .Fa arg
 must outlive the dispatch, as it must for any thread that reads it:

@@ -31,6 +31,7 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_async.h"
 #include "xtc_loop.h"
 #include "xtc_par.h"
 #include "xtc_proc.h"
@@ -388,7 +389,8 @@ caller_first(int *once, int worker)
 }
 
 static xtc_par_t *g_fp;
-static int g_fmode; /* 1 exit, 2 fault, 3 park until the loop is destroyed */
+/* 1 exit, 2 fault, 3 park until the loop is destroyed, 4 as 3 on coroutines */
+static int g_fmode;
 static int g_finside, g_fbad, g_freads;
 static int g_fstop;      /* mode 3: the caller is parked in fn */
 static int g_fdestroyed; /* mode 3: xtc_loop_destroy returned */
@@ -412,7 +414,7 @@ frame_fn(void *arg, int worker, int start, int end)
 			;
 		if (g_fmode == 1)
 			(void)xtc_exit_self(1);
-		if (g_fmode == 3) {
+		if (g_fmode >= 3) {
 			xtc_atomic_store_i32(&g_fstop, 1, xtc_mo_release);
 			for (;;)
 				xtc_yield();
@@ -460,6 +462,21 @@ frame_stopper(void *arg)
 	(void)xtc_loop_stop((xtc_loop_t *)arg);
 }
 
+/* Mode 4: the same two fibers as coroutines, not procs. */
+static intptr_t
+frame_coro(void *arg)
+{
+	frame_proc(arg);
+	return 0;
+}
+
+static intptr_t
+frame_coro_stopper(void *arg)
+{
+	frame_stopper(arg);
+	return 0;
+}
+
 /* Run frame_proc on a fresh loop and pool; the result of the next
  * dispatch on the pool. */
 static int
@@ -474,8 +491,17 @@ frame_run(int mode)
 	g_fstop = g_fdestroyed = g_flate = g_fonce = 0;
 	g_fp = mkpool(4, 1000 * 1000);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
-	munit_assert_int(xtc_proc_spawn(loop, frame_proc, NULL, NULL, NULL),
-	    ==, XTC_OK);
+	if (mode == 4) {
+		munit_assert_int(xtc_coro_spawn(loop, frame_coro, NULL, NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_coro_spawn(loop, frame_coro_stopper, loop,
+		                     NULL),
+		    ==, XTC_OK);
+	} else {
+		munit_assert_int(xtc_proc_spawn(loop, frame_proc, NULL, NULL,
+		                     NULL),
+		    ==, XTC_OK);
+	}
 	if (mode == 3)
 		munit_assert_int(xtc_proc_spawn(loop, frame_stopper, loop,
 		                     NULL, NULL),
@@ -523,6 +549,24 @@ test_destroy_parked(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	munit_assert_int(frame_run(3), ==, XTC_OK);
+	munit_assert_int(g_finside, >, 0);
+	munit_assert_int(g_freads, >, 0);
+	munit_assert_int(g_fbad, ==, 0);
+	munit_assert_int(g_flate, ==, 0);
+	return MUNIT_OK;
+}
+
+/*
+ * The same with a coroutine dispatcher, in a process that has spawned no
+ * proc (munit runs each test in its own child): the loop's destroy, not
+ * the proc layer, drains the dispatch.
+ */
+static MunitResult
+test_destroy_parked_coro(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	munit_assert_int(frame_run(4), ==, XTC_OK);
 	munit_assert_int(g_finside, >, 0);
 	munit_assert_int(g_freads, >, 0);
 	munit_assert_int(g_fbad, ==, 0);
@@ -767,6 +811,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	{ "/exit_stack_arg", test_exit_stack_arg, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_parked", test_destroy_parked, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_parked_coro", test_destroy_parked_coro, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_newer_record", test_exit_newer_record, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

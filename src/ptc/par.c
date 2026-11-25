@@ -1168,8 +1168,6 @@ par_abandon(void *arg)
 	xtc_atomic_store_i32(&p->running, 0, xtc_mo_release);
 }
 
-void __xtc_par_loop_fini(xtc_loop_t *loop);
-
 /*
  * xtc_loop_destroy, before it frees any task: abandon every dispatch a
  * fiber of `loop` holds while parked inside fn (the loop was stopped
