@@ -5746,6 +5746,34 @@ __recov_run_pre(struct xtc_proc *p)
 }
 
 /*
+ * The public walk: release every record but the XTC_RECOV_PRE ones,
+ * newest first, popping each before it runs.  A pre-unwind record
+ * stays: it stands for frames that have not unwound (an xtc_par
+ * dispatch still running inside fn), and only that frame's own return
+ * or the proc's exit ends it.  A record a release pushes is on top and
+ * runs next, as in __recov_release_all.
+ */
+static void
+__recov_release_unwound(struct xtc_proc *p)
+{
+	struct xtc_recov_rec r;
+	int i, j;
+
+	for (;;) {
+		for (i = p->n_recov - 1; i >= 0; i--)
+			if (p->recov[i].kind != XTC_RECOV_PRE)
+				break;
+		if (i < 0)
+			return;
+		r = p->recov[i];
+		for (j = i; j < p->n_recov - 1; j++)
+			p->recov[j] = p->recov[j + 1];
+		p->n_recov--;
+		__recov_run(&r);
+	}
+}
+
+/*
  * PUBLIC: void xtc_proc_recovery_cleanup __P((void));
  *
  * Masked for the walk: a kill delivered at a park inside a record is
@@ -5760,11 +5788,11 @@ xtc_proc_recovery_cleanup(void)
 	struct xtc_proc *p = __current_proc;
 	if (p == NULL)
 		return;
-#if !XTC_DST_BUG(XTC_DST_BUG_RECOV_REWALK)
-	__mask_depth_inc(p);
-#endif
+#if XTC_DST_BUG(XTC_DST_BUG_RECOV_REWALK)
 	__recov_release_all(p);
-#if !XTC_DST_BUG(XTC_DST_BUG_RECOV_REWALK)
+#else
+	__mask_depth_inc(p);
+	__recov_release_unwound(p);
 	__mask_depth_dec(p);
 #endif
 }

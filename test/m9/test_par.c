@@ -577,6 +577,60 @@ test_exit_newer_record(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * fn calls xtc_proc_recovery_cleanup() on the caller (a consumer's
+ * recovery idiom) and carries on.  The pool's pre-unwind record stays:
+ * the dispatch runs every item, and is still running inside fn, so a
+ * second run on the pool is refused.
+ */
+static int g_cl_rerun;
+
+static void
+cleanup_fn(void *arg, int worker, int start, int end)
+{
+	struct cover *c = arg;
+
+	if (worker == 0 && start == 0) {
+		xtc_proc_recovery_cleanup();
+		g_cl_rerun = xtc_par_run(c->pool, cover_fn, c, 1, 1);
+	}
+	cover_fn(arg, worker, start, end);
+}
+
+static void
+cleanup_proc(void *arg)
+{
+	struct cover *c = arg;
+
+	c->reentry_rc = xtc_par_run(c->pool, cleanup_fn, c, 640, 10);
+}
+
+static MunitResult
+test_cleanup_in_fn(const MunitParameter p[], void *d)
+{
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_loop_t *loop;
+	int i;
+
+	(void)p;
+	(void)d;
+	c->pool = mkpool(4, -1);
+	c->reentry_rc = 99;
+	g_cl_rerun = 99;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, cleanup_proc, c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(c->reentry_rc, ==, XTC_OK);
+	munit_assert_int(g_cl_rerun, ==, XTC_E_STATE);
+	for (i = 0; i < 640; i++)
+		munit_assert_int(c->hits[i], ==, 1);
+	xtc_par_destroy(c->pool);
+	free(c);
+	return MUNIT_OK;
+}
+
 /* A fault inside fn on the caller is not contained: it kills the
  * process, as a fault on a pool thread does, rather than unwinding the
  * stack the pool threads are using.  POSIX without a sanitizer: those
@@ -691,6 +745,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	{ "/destroy_parked", test_destroy_parked, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_newer_record", test_exit_newer_record, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cleanup_in_fn", test_cleanup_in_fn, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalates", test_fault_escalates, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
