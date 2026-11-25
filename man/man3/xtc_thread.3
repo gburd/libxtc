@@ -194,8 +194,11 @@ from a fiber (use
 .Fn xtc_proc_wait_fd
 and
 .Fn xtc_notify_wait
-there) or from the simulator's own thread during a run (nothing could
-end the wait), or a system error.
+there) or from the simulator's own thread while a simulation is active,
+in any build (the thread that called
+.Fn xtc_sim_activate :
+nothing could end the wait, and its clock read would be inside the
+seed), or a system error.
 .Pp
 .Fn xtc_thread_set_cpus
 returns
@@ -297,7 +300,8 @@ plain-thread wait, and its timeout is measured on the host's monotonic
 clock, not the run's virtual one (which a device thread cannot see
 advance).
 The simulator's own thread gets
-.Er XTC_E_STATE .
+.Er XTC_E_STATE ,
+in a native build as in a simulator build, without reading any clock.
 Hand the device's completions to the run with
 .Fn xtc_sim_external_begin
 .Pq Xr xtc_sim 3

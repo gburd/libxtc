@@ -234,6 +234,13 @@ in priority order:
      - real/monotonic clock  -- src/os/os_time.c (__os_clock_mono's
        non-virtualized fallbacks, and __os_clock_real on BOTH the POSIX
        and Windows branches; the WALL clock is never virtualized)
+     - host clock            -- src/os/os_time.c (__os_clock_host, on
+       the simulator's own thread only, POSIX and Windows).  It is the
+       clock of threads outside the seed (a device thread's
+       xtc_thrd_wait, an xtc_par pool thread's poll, an own spin
+       budget), so another thread's read does not trip, and the test
+       asserts that too; xtc_thrd_wait refuses the simulator's thread
+       before reading it.
      - environment read      -- src/os/os_env.c (__os_env_get)
      - raw OS thread id      -- src/os/os_thread.c (__os_thread_self)
 

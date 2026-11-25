@@ -255,11 +255,13 @@ typedef struct pollfd tw_pollfd;
 
 /*
  * The wait's clock.  The calling thread is a plain OS thread, never the
- * simulator's (xtc_thrd_wait refuses that one), and its wait is in the
- * kernel, outside the seed: so its timeout is real time, read from the
- * host's monotonic clock even while a simulation runs on another thread
- * and the virtual clock is on.  __os_clock_mono would follow the frozen
- * virtual time there and never let the deadline pass.
+ * simulator's (xtc_thrd_wait refuses that one in every build, before
+ * any read: a host-clock read there trips the guard), and its wait is
+ * in the kernel, outside the seed.  So its timeout is real time, read
+ * from the host's monotonic clock even while a simulation runs on
+ * another thread and the virtual clock is on.  __os_clock_mono would
+ * follow the frozen virtual time there and never let the deadline
+ * pass.
  */
 static int64_t
 tw_now(void)
@@ -372,7 +374,8 @@ xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns, int *out_ready)
 		*out_ready = 0;
 	if ((rc = tw_check(items, n)) != XTC_OK)
 		return rc;
-	if (__xtc_current_task() != NULL || __xtc_sim_offloop_wait())
+	if (__xtc_current_task() != NULL || __xtc_sim_offloop_wait() ||
+	    __xtc_sim_thread())
 		return XTC_E_STATE;
 	if ((rc = chan_get(&c)) != XTC_OK)
 		return rc;

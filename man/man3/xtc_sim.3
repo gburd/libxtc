@@ -230,7 +230,12 @@ start and stop the seeded streams outside
 to draw from them in a unit test.
 .Pp
 The determinism guard traps a sim-reachable read of the real clock, the
-environment or a raw thread id: in strict mode (the default) it aborts
+environment or a raw thread id, and a read of the host's monotonic
+clock on the thread that called
+.Fn xtc_sim_activate
+(other threads, such as a device thread in
+.Fn xtc_thrd_wait ,
+read it outside the seed): in strict mode (the default) it aborts
 and names the source;
 .Fn xtc_sim_strict
 with 0 makes it count instead, and

@@ -34,6 +34,12 @@
  *	nothing.  Assert the documented host comes back, that pinning
  *	leaves the thread's mask alone, and that neither trips the guard.
  *
+ *	The host clock (__os_clock_host) is not virtualized: it is for
+ *	threads outside the seed.  Assert that it is trapped on the
+ *	simulator's own thread (in every build), is not trapped on another
+ *	thread, and that xtc_thrd_wait refuses the simulator's thread
+ *	before it reads a clock.
+ *
  *	A spin that sizes its budget once, at create time (an xtc_barrier
  *	with an own spin_ns), may have sized it before xtc_sim_activate.
  *	Waited on under the simulator it must not spin, since its spin
@@ -73,6 +79,7 @@ int      __os_clock_real(int64_t *out);
 uint64_t __os_rand_u64(void);
 void     __os_rand_seed(uint64_t seed);
 int      __os_env_get(const char *name, char *buf, size_t bufsize);
+int      __os_clock_host(int64_t *out);
 
 static int g_failures;
 
@@ -182,6 +189,63 @@ check_sim_topology(void)
 #endif
 	if (xtc_sim_nondeterminism_count() != before)
 		return topo_fail("the synthetic topology tripped the guard");
+	return 0;
+}
+
+/* A plain thread's host-clock read, and the guard count after it. */
+static void *
+host_clock_read(void *arg)
+{
+	int64_t ns = 0;
+
+	(void)__os_clock_host(&ns);
+	*(int *)arg = xtc_sim_nondeterminism_count();
+	return NULL;
+}
+
+/*
+ * The host clock (__os_clock_host) is never virtualized: it is for
+ * threads outside the seed (a device thread's xtc_thrd_wait, a pool
+ * thread's poll).  On the simulator's own thread it trips the guard;
+ * on another thread it does not; and xtc_thrd_wait on the simulator's
+ * thread is refused before it reads any clock.  Count mode, and a
+ * simulation active on this thread, on entry.  0 or -1.
+ */
+static int
+check_host_clock(void)
+{
+	xtc_wait_item_t it;
+	xtc_notify_t *n = NULL;
+	pthread_t th;
+	int64_t ns = 0;
+	int before, other = -1, rc;
+
+	before = xtc_sim_nondeterminism_count();
+	(void)__os_clock_host(&ns);
+	if (xtc_sim_nondeterminism_count() == before)
+		return topo_fail("host clock (__os_clock_host) on the "
+		    "simulator's thread NOT trapped");
+	before = xtc_sim_nondeterminism_count();
+	if (pthread_create(&th, NULL, host_clock_read, &other) != 0)
+		return topo_fail("pthread_create failed");
+	(void)pthread_join(th, NULL);
+	if (other != before)
+		return topo_fail("host clock on a plain thread tripped the "
+		    "guard (a false positive)");
+	if (xtc_notify_create(&n) != XTC_OK)
+		return topo_fail("xtc_notify_create failed");
+	memset(&it, 0, sizeof it);
+	it.kind = XTC_WAIT_NOTIFY;
+	it.notify = n;
+	before = xtc_sim_nondeterminism_count();
+	rc = xtc_thrd_wait(&it, 1, 1000 * 1000, NULL);
+	xtc_notify_destroy(n);
+	if (rc != XTC_E_STATE)
+		return topo_fail("xtc_thrd_wait on the simulator's thread "
+		    "was not refused");
+	if (xtc_sim_nondeterminism_count() != before)
+		return topo_fail("xtc_thrd_wait on the simulator's thread "
+		    "read a clock before refusing");
 	return 0;
 }
 
@@ -379,7 +443,15 @@ main(void)
 		printf("  [guard] OK: xtc_topology and xtc_thread_set_cpus "
 		    "answer with the simulator's 8-CPU host (not trapped)\n");
 
-	/* --- 6. an own spin budget sized before the run: no spin --- */
+	/* --- 6. host clock: trapped on the sim thread only --- */
+	if (check_host_clock() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: host clock (__os_clock_host) trapped on "
+		    "the simulator's thread, not on another; xtc_thrd_wait "
+		    "refused there without a read\n");
+
+	/* --- 7. an own spin budget sized before the run: no spin --- */
 	if (check_sim_barrier_spin() != 0)
 		g_failures++;
 	else
@@ -392,8 +464,8 @@ main(void)
 		    g_failures);
 		return 1;
 	}
-	printf("OK: determinism guard traps the real clock, env reads and raw "
-	    "thread ids; an un-seeded RNG draw replays from the run's seed, "
+	printf("OK: determinism guard traps the real clock, the host clock "
+	    "on the simulator's thread, env reads and raw thread ids; an un-seeded RNG draw replays from the run's seed, "
 	    "does not depend on the thread under the virtual clock, and a "
 	    "seeded one is not trapped; the topology is the simulator's\n");
 	return 0;

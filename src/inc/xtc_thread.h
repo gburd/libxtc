@@ -112,7 +112,8 @@ typedef struct xtc_wait_item {
  *	Returns XTC_OK when at least one item fired, XTC_E_AGAIN on
  *	timeout, XTC_E_INVAL for a bad item, XTC_E_STATE from a fiber
  *	(use xtc_wait_fd and xtc_notify_wait there) or from the simulator's
- *	own thread during a run (nothing could end the wait).
+ *	own thread while a simulation is active, in any build (nothing
+ *	could end the wait).
  *
  *	Each signal goes to one waiter: a parked fiber first (oldest
  *	first), then the oldest thread in xtc_thrd_wait, else it is stored

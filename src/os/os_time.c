@@ -24,6 +24,7 @@
 int __xtc_sim_vclock(int64_t *out_ns);
 int __xtc_sim_vclock_observed(int64_t *out_ns);
 int __xtc_sim_active(void);
+int __xtc_sim_thread(void);
 void __xtc_sim_nondeterminism(const char *what);
 
 #if defined(_WIN32)
@@ -72,6 +73,9 @@ __os_clock_host(int64_t *out)
 	LARGE_INTEGER c, f;
 	if (out == NULL)
 		return XTC_E_INVAL;
+	if (__xtc_sim_thread())
+		__xtc_sim_nondeterminism("host clock (QueryPerformanceCounter "
+		    "on the simulator's thread)");
 	if (!QueryPerformanceCounter(&c) || !QueryPerformanceFrequency(&f)
 	    || f.QuadPart == 0)
 		return XTC_E_INTERNAL;
@@ -198,7 +202,9 @@ __os_clock_mono(int64_t *out)
  * not the simulator's (xtc_thrd_wait on a device thread, which the sim
  * thread is refused; an xtc_par pool thread's poll; an own spin
  * budget), which may run while a simulation is active on another
- * thread.  Every sim-reachable path uses __os_clock_mono.
+ * thread.  On the simulator's own thread a read would be inside the
+ * seed, so it trips the determinism guard, in every build.  Every
+ * sim-reachable path uses __os_clock_mono.
  */
 int
 __os_clock_host(int64_t *out)
@@ -206,6 +212,9 @@ __os_clock_host(int64_t *out)
 	struct timespec ts;
 	if (out == NULL)
 		return XTC_E_INVAL;
+	if (__xtc_sim_thread())
+		__xtc_sim_nondeterminism("host clock (clock_gettime "
+		    "CLOCK_MONOTONIC on the simulator's thread)");
 	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
 		return XTC_E_INTERNAL;
 	return __ts_to_ns(&ts, out);
