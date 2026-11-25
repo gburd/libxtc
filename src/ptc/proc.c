@@ -5714,29 +5714,33 @@ __recov_release_all(struct xtc_proc *p)
 }
 
 /*
- * Run and drop the XTC_RECOV_PRE records, newest first, on the exiting
- * proc's own stack: xtc_exit_self calls this before it unwinds, so a
- * record may still use the frames below it (xtc_par drains its pool
- * threads here, while the dispatch's arg is alive).  Masked, so a kill
- * latched at a park inside a record does not unwind out of it.  The
- * fault guard does not contain a fault while such a record is held
- * (__recov_has_pre), so a contained fault never skips this.
+ * Before an exit unwinds: run and drop, newest first, every record down
+ * to and including the oldest XTC_RECOV_PRE one, on the exiting proc's
+ * own stack, and leave the older ones to the walk after the unwind.  A
+ * pre-unwind record may still use the frames below it (xtc_par drains
+ * its pool threads here, while the dispatch's arg is alive), and the
+ * records pushed after it run first, as LIFO says: a pool thread may be
+ * waiting for what one of them releases.  Popped before each runs, as
+ * in __recov_release_all.  Masked, so a kill latched at a park inside a
+ * record does not unwind out of it.  The fault guard does not contain a
+ * fault while a pre-unwind record is held (__recov_has_pre), so a
+ * contained fault never skips this.
  */
 static void
 __recov_run_pre(struct xtc_proc *p)
 {
 	struct xtc_recov_rec r;
-	int i, j;
+	int i, lo = -1;
 
+	for (i = p->n_recov - 1; i >= 0; i--)
+		if (p->recov[i].kind == XTC_RECOV_PRE)
+			lo = i;
+	if (lo < 0)
+		return;
 	__mask_depth_inc(p);
-	for (i = p->n_recov - 1; i >= 0; i--) {
-		if (i >= p->n_recov || p->recov[i].kind != XTC_RECOV_PRE)
-			continue;
-		r = p->recov[i];
-		for (j = i; j < p->n_recov - 1; j++)
-			p->recov[j] = p->recov[j + 1];
-		p->n_recov--;
-		__recov_run(&r);
+	while (p->n_recov > lo) {
+		r = p->recov[--p->n_recov];
+		__recov_run(&r); /* a copy: the record may push another */
 	}
 	__mask_depth_dec(p);
 }

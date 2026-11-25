@@ -508,6 +508,75 @@ test_destroy_parked(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The caller pushes a recovery record inside fn (a lock it holds, say)
+ * and exits while a pool thread waits for what that record releases.
+ * The records newer than the pool's run before its drain, LIFO, so the
+ * thread is released and the drain ends: no wait times out.
+ */
+static xtc_par_t *g_rp;
+static int g_rreleased, g_rinside, g_rtimeouts;
+
+static void
+rec_release(void *arg)
+{
+	(void)arg;
+	xtc_atomic_store_i32(&g_rreleased, 1, xtc_mo_release);
+}
+
+static void
+rec_fn(void *arg, int worker, int start, int end)
+{
+	int64_t until;
+
+	(void)arg;
+	(void)end;
+	if (worker == 0) {
+		if (start != 0)
+			return;
+		munit_assert_int(xtc_proc_recovery_track(rec_release, NULL), ==,
+		    XTC_OK);
+		while (!xtc_atomic_load_i32(&g_rinside, xtc_mo_acquire))
+			;
+		(void)xtc_exit_self(1);
+	}
+	if (xtc_atomic_exchange_i32(&g_rinside, 1, xtc_mo_acq_rel))
+		return;
+	until = xtc_clock_mono() + 2000 * 1000 * 1000LL;
+	while (!xtc_atomic_load_i32(&g_rreleased, xtc_mo_acquire))
+		if (xtc_clock_mono() > until) {
+			xtc_atomic_store_i32(&g_rtimeouts, 1, xtc_mo_relaxed);
+			break;
+		}
+}
+
+static void
+rec_proc(void *arg)
+{
+	(void)arg;
+	(void)xtc_par_run(g_rp, rec_fn, NULL, 64, 1);
+}
+
+static MunitResult
+test_exit_newer_record(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+
+	(void)p;
+	(void)d;
+	g_rreleased = g_rinside = g_rtimeouts = 0;
+	g_rp = mkpool(4, -1);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, rec_proc, NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_rreleased, ==, 1);
+	munit_assert_int(g_rtimeouts, ==, 0);
+	xtc_par_destroy(g_rp);
+	return MUNIT_OK;
+}
+
 /* A fault inside fn on the caller is not contained: it kills the
  * process, as a fault on a pool thread does, rather than unwinding the
  * stack the pool threads are using.  POSIX without a sanitizer: those
@@ -620,6 +689,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	{ "/exit_stack_arg", test_exit_stack_arg, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_parked", test_destroy_parked, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/exit_newer_record", test_exit_newer_record, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalates", test_fault_escalates, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
