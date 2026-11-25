@@ -158,7 +158,10 @@ sync_spin_cap(void)
  * load), best of SYNC_CAL_TRIALS so an interrupt in one trial cannot
  * shorten every later spin, and set the scale.  One-off cost about
  * 3 x 256 polls (10 us at 13 ns, 110 us at 140 ns).  Racing first
- * spinners may each calibrate; any of their results is fine.
+ * spinners may each calibrate; any of their results is fine.  The
+ * clock is the host's: this measures the host, and the first spinner
+ * may be a plain thread racing an xtc_sim_activate on another (the
+ * simulator's own thread never gets here while it is active).
  */
 static int
 sync_spin_calibrate(void)
@@ -167,14 +170,14 @@ sync_spin_calibrate(void)
 	int i, k, sink = 0, pm;
 
 	for (k = 0; k < SYNC_CAL_TRIALS; k++) {
-		if (__os_clock_mono(&t0) != XTC_OK)
+		if (__os_clock_host(&t0) != XTC_OK)
 			return 1000;
 		for (i = 0; i < SYNC_CAL_POLLS; i++) {
 			sync_spin_hint();
 			sink += xtc_atomic_load_i32(&g_sync_cal_word,
 			    xtc_mo_relaxed);
 		}
-		if (__os_clock_mono(&t1) != XTC_OK)
+		if (__os_clock_host(&t1) != XTC_OK)
 			return 1000;
 		ns = t1 - t0 + (sink != 0);
 		if (ns < best)
