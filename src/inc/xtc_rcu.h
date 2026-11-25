@@ -102,6 +102,8 @@ XTC_API int xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn);
  * last of them leaves; a fiber yields to its loop. */
 XTC_API void xtc_rcu_synchronize(void);
 
+/* The global epoch, for diagnostics and tests.  Not proof that a grace
+ * period has ended: xtc_rcu_synchronize advances it before it waits. */
 XTC_API uint64_t xtc_rcu_current_epoch(void);
 
 #ifdef __cplusplus

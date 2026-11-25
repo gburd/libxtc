@@ -143,8 +143,11 @@ loop inside a read-side critical section.
 A fiber looks its counter up under a lock on its first
 .Fn xtc_rcu_read_lock
 and keeps it, so later read-side sections on the fiber take no lock.
-Retired records are stamped with their epoch;
-records two epochs old are guaranteed safe to free.
+Retired records are stamped with their epoch, and a call of
+.Fn xtc_rcu_synchronize
+frees a record only when the record is two or more epochs older than
+the epoch that call itself advanced to, after that call has waited for
+the readers.
 .Pp
 Out of memory,
 .Nm xtc_rcu
@@ -159,9 +162,14 @@ A read-side that cannot get its per-reader counter still holds off
 until it ends.
 .Pp
 .Fn xtc_rcu_current_epoch
-returns the current value of the global epoch counter.  It is
-intended for diagnostics and tests -- the counter advances on each
-grace period.
+returns the current value of the global epoch counter, for diagnostics
+and tests.
+Each
+.Fn xtc_rcu_synchronize
+advances it by one when it starts, before it waits for readers, so its
+value is not proof that a grace period has ended: it can read two past
+an object's retirement while both calls that advanced it still wait for
+a reader that holds the object.
 .Sh CHOOSING vs. xtc_lrlock
 Both give wait-free reads.  Trade-offs:
 .Bl -tag -width "xtc_lrlock" -offset indent

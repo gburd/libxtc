@@ -170,9 +170,10 @@ static uint64_t __rcu_leaked;
  * thread frees them: a reader's thread never runs one of their free
  * functions, even if it calls xtc_rcu_synchronize itself.  The thread
  * starts on the first retire_async, and sleeps until there is work.
- * Each pass detaches the list, synchronizes until the epoch is two past
- * the newest record's (a record stamped e is safe at e + 2, as in a
- * bucket), and frees the batch with no lock held, so a free function
+ * Each pass detaches the list, synchronizes until one of its own calls
+ * returns a new_e two past the newest record's stamp (a record stamped
+ * e is safe at e + 2 of a call that drained, as in a bucket), and frees
+ * the batch with no lock held, so a free function
  * may call into xtc_rcu (retire, retire_async, synchronize; not
  * xtc_rcu_fini).  The list is not bounded: like a bucket, it holds what
  * was retired faster than grace periods end, and a pass ends when the
@@ -756,7 +757,9 @@ __rcu_drain(uint64_t old)
 
 /*
  * Advance the epoch, wait for every reader in an older epoch to leave,
- * then free what was retired two or more epochs back.
+ * then free what was retired two or more epochs back.  Returns this
+ * call's new_e: a record stamped r <= new_e - 2 is past a grace period
+ * this call waited out itself.
  *
  * Several threads may call this at once, so the argument is per caller
  * W (old = the value its fetch-add returned, new_e = old + 1).  The
@@ -812,9 +815,14 @@ __rcu_drain(uint64_t old)
  * test_rcu /publish_order shows it on x86).  Without F_U the unlink can
  * likewise be late against retire's epoch read.  A slotless reader's
  * count works the same way, with F_R after its increment.
+ *
+ * NB: only a caller's own new_e proves a grace period.  The epoch's
+ * value does not: other callers advance it before they drain, so it
+ * can read r + 2 while both of the calls that advanced it still wait
+ * for a reader that holds r.
  */
-void
-xtc_rcu_synchronize(void)
+static uint64_t
+__rcu_synchronize(void)
 {
 	uint64_t old, new_e;
 	struct retired *to_free, *r, **pp;
@@ -840,7 +848,8 @@ xtc_rcu_synchronize(void)
 	 * (Readers see the new epoch on their next read_lock.) */
 	__rcu_drain(old);
 
-	if (new_e < 2) return;
+	if (new_e < 2)
+		return new_e;
 	reclaim_bucket = (int)((new_e - 2) % XTC_RCU_NBUCKETS);
 	to_free = NULL;
 	(void)__xtc_mtx_lock(&__rcu.lock);
@@ -858,13 +867,21 @@ xtc_rcu_synchronize(void)
 	(void)__xtc_mtx_unlock(&__rcu.lock);
 
 	__rcu_free_list(to_free);
+	return new_e;
+}
+
+void
+xtc_rcu_synchronize(void)
+{
+	(void)__rcu_synchronize();
 }
 
 /*
  * The reclaimer thread (see struct rcu_async).  Sleeps until there is a
  * pending record or a stop; then takes the whole list, synchronizes
- * until every record in it is two epochs old, and frees it.  Records
- * that arrive during a pass wait for the next.
+ * until one of its own calls returns a new_e two past every record in
+ * it, and frees it.  Records that arrive during a pass wait for the
+ * next.
  */
 static void *
 __rcu_reclaimer(void *arg)
@@ -890,8 +907,8 @@ __rcu_reclaimer(void *arg)
 		for (r = batch; r != NULL; r = r->next)
 			if (r->epoch > newest)
 				newest = r->epoch;
-		while (xtc_rcu_current_epoch() < newest + 2)
-			xtc_rcu_synchronize();
+		while (__rcu_synchronize() < newest + 2)
+			;
 		(void)__xtc_mtx_lock(&__rcu_async.lock);
 		__rcu_async.batch = NULL;
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);

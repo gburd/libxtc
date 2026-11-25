@@ -1082,6 +1082,215 @@ test_retire_async(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The reclaimer must wait out a grace period of its own.  Other threads'
+ * synchronizes advance the epoch before they drain, so the epoch reads
+ * two past a record while both of them still wait for the reader that
+ * holds it.  Sequenced with flags: a first record's free function holds
+ * the reclaimer between passes; a reader enters and holds X; X is
+ * retired; two threads synchronize (the epoch goes up two, both wait
+ * for the reader); then the first free function returns, and the next
+ * pass must not free X while the reader is inside.
+ */
+static int g_oa_y_in, g_oa_y_go, g_oa_r_in, g_oa_r_go, g_oa_x_freed;
+static int g_oa_bad;
+static struct ra_node *g_oa_ptr;
+
+static void
+oa_y_free(void *p)
+{
+	xtc_atomic_store_i32(&g_oa_y_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_oa_y_go, xtc_mo_seq_cst))
+		sched_yield();
+	free(p);
+}
+
+/* Poison, do not free: the reader's late check stays defined. */
+static void
+oa_x_free(void *p)
+{
+	struct ra_node *n = p;
+	xtc_atomic_store_u64(&n->sentinel, ST_DEAD, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_oa_x_freed, 1, xtc_mo_seq_cst);
+}
+
+static void *
+oa_reader(void *arg)
+{
+	struct ra_node *n;
+	(void)arg;
+	xtc_rcu_read_lock();
+	n = xtc_atomic_load_ptr(&g_oa_ptr, xtc_mo_acquire);
+	xtc_atomic_store_i32(&g_oa_r_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_oa_r_go, xtc_mo_seq_cst))
+		sched_yield();
+	if (xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire) != ST_LIVE)
+		xtc_atomic_store_i32(&g_oa_bad, 1, xtc_mo_seq_cst);
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static void *
+oa_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize();
+	return NULL;
+}
+
+static MunitResult
+test_retire_async_others_advance(const MunitParameter p[], void *d)
+{
+	struct timespec ms = { 0, 1000 * 1000 };
+	pthread_t r, t1, t2;
+	struct ra_node *x, *y;
+	uint64_t e;
+	int i;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	g_oa_y_in = g_oa_y_go = g_oa_r_in = g_oa_r_go = 0;
+	g_oa_x_freed = g_oa_bad = 0;
+	x = malloc(sizeof *x);
+	y = malloc(sizeof *y);
+	munit_assert_not_null(x);
+	munit_assert_not_null(y);
+	x->sentinel = ST_LIVE;
+	y->sentinel = ST_LIVE;
+	xtc_atomic_store_ptr(&g_oa_ptr, x, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_retire_async(y, oa_y_free), ==, XTC_OK);
+	while (!xtc_atomic_load_i32(&g_oa_y_in, xtc_mo_seq_cst))
+		sched_yield();
+	munit_assert_int(pthread_create(&r, NULL, oa_reader, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_oa_r_in, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_atomic_store_ptr(&g_oa_ptr, NULL, xtc_mo_seq_cst);
+	e = xtc_rcu_current_epoch();
+	munit_assert_int(xtc_rcu_retire_async(x, oa_x_free), ==, XTC_OK);
+	munit_assert_int(pthread_create(&t1, NULL, oa_syncer, NULL), ==, 0);
+	munit_assert_int(pthread_create(&t2, NULL, oa_syncer, NULL), ==, 0);
+	while (xtc_rcu_current_epoch() < e + 2)
+		sched_yield();
+	xtc_atomic_store_i32(&g_oa_y_go, 1, xtc_mo_seq_cst);
+	/* Long enough for a pass that does not wait to free X. */
+	for (i = 0;
+	     i < 100 && !xtc_atomic_load_i32(&g_oa_x_freed, xtc_mo_seq_cst);
+	     i++)
+		nanosleep(&ms, NULL);
+	munit_assert_int(xtc_atomic_load_i32(&g_oa_x_freed, xtc_mo_seq_cst), ==,
+	    0);
+	xtc_atomic_store_i32(&g_oa_r_go, 1, xtc_mo_seq_cst);
+	pthread_join(r, NULL);
+	pthread_join(t1, NULL);
+	pthread_join(t2, NULL);
+	munit_assert_int(xtc_atomic_load_i32(&g_oa_bad, xtc_mo_seq_cst), ==, 0);
+	xtc_rcu_fini();
+	munit_assert_int(xtc_atomic_load_i32(&g_oa_x_freed, xtc_mo_seq_cst), ==,
+	    1);
+	free(x);
+	return MUNIT_OK;
+}
+
+/*
+ * The same, unscripted: reader threads check the node they hold
+ * throughout each read side, a writer swaps it every 20 us and hands
+ * the old one to retire_async, and syncer threads loop
+ * xtc_rcu_synchronize.  The free function poisons the node (they are
+ * freed at the end), so a node freed under a reader reads as poisoned.
+ * Runs 2 s.  With the reclaimer trusting the epoch's value, 20 of 20
+ * runs of 2 s read a poisoned node on a 48-core x86-64 host (8 of 10 at
+ * 1 s).
+ */
+#define AS_READERS 6
+#define AS_SYNCERS 4
+#define AS_SWAPS 40000
+static struct ra_node *g_as_ptr;
+static struct ra_node *g_as_nodes; /* AS_SWAPS + 1, freed at the end */
+static int g_as_stop, g_as_bad;
+
+static void
+as_poison(void *p)
+{
+	struct ra_node *n = p;
+	xtc_atomic_store_u64(&n->sentinel, ST_DEAD, xtc_mo_release);
+}
+
+static void *
+as_reader(void *arg)
+{
+	struct ra_node *n;
+	int k;
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_as_stop, xtc_mo_acquire)) {
+		xtc_rcu_read_lock();
+		n = xtc_atomic_load_ptr(&g_as_ptr, xtc_mo_acquire);
+		for (k = 0; k < 64; k++)
+			if (xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire) !=
+			    ST_LIVE) {
+				xtc_atomic_fetch_add_i32(&g_as_bad, 1,
+				    xtc_mo_relaxed);
+				break;
+			}
+		xtc_rcu_read_unlock();
+	}
+	return NULL;
+}
+
+static void *
+as_syncer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_as_stop, xtc_mo_acquire))
+		xtc_rcu_synchronize();
+	return NULL;
+}
+
+static MunitResult
+test_retire_async_stress(const MunitParameter p[], void *d)
+{
+	struct timespec gap = { 0, 20 * 1000 };
+	pthread_t rd[AS_READERS], sy[AS_SYNCERS];
+	struct ra_node *old;
+	int64_t deadline;
+	int i;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	g_as_nodes = calloc(AS_SWAPS + 1, sizeof *g_as_nodes);
+	munit_assert_not_null(g_as_nodes);
+	for (i = 0; i <= AS_SWAPS; i++)
+		g_as_nodes[i].sentinel = ST_LIVE;
+	g_as_stop = g_as_bad = 0;
+	xtc_atomic_store_ptr(&g_as_ptr, &g_as_nodes[0], xtc_mo_seq_cst);
+	for (i = 0; i < AS_READERS; i++)
+		munit_assert_int(pthread_create(&rd[i], NULL, as_reader, NULL),
+		    ==, 0);
+	for (i = 0; i < AS_SYNCERS; i++)
+		munit_assert_int(pthread_create(&sy[i], NULL, as_syncer, NULL),
+		    ==, 0);
+	deadline = xtc_clock_mono() + 2LL * 1000 * 1000 * 1000;
+	for (i = 1; i <= AS_SWAPS && xtc_clock_mono() < deadline &&
+	     xtc_atomic_load_i32(&g_as_bad, xtc_mo_relaxed) == 0;
+	     i++) {
+		old = xtc_atomic_exchange_ptr(&g_as_ptr, &g_as_nodes[i],
+		    xtc_mo_acq_rel);
+		munit_assert_int(xtc_rcu_retire_async(old, as_poison), ==,
+		    XTC_OK);
+		nanosleep(&gap, NULL);
+	}
+	xtc_atomic_store_i32(&g_as_stop, 1, xtc_mo_release);
+	for (i = 0; i < AS_READERS; i++)
+		pthread_join(rd[i], NULL);
+	for (i = 0; i < AS_SYNCERS; i++)
+		pthread_join(sy[i], NULL);
+	munit_assert_int(xtc_atomic_load_i32(&g_as_bad, xtc_mo_seq_cst), ==, 0);
+	xtc_rcu_fini();
+	free(g_as_nodes);
+	return MUNIT_OK;
+}
+
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
 static MunitResult
@@ -1165,6 +1374,10 @@ static MunitTest tests[] = {
 	{ "/synchronize_parks", test_synchronize_parks, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/retire_async", test_retire_async, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/retire_async_others_advance", test_retire_async_others_advance,
+	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/retire_async_stress", test_retire_async_stress, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
