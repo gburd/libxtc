@@ -116,6 +116,8 @@ struct batch_inflight {
  * the next drain. The ring holds both kinds, so it never fills while a
  * record is claimed. */
 enum batch_mt_op { MT_SUBMIT, MT_CANCEL, MT_RESUME, MT_RECHARGE, MT_PREEMPT };
+/* Values of the group's mt.awaiting. */
+enum { MT_AWAIT_NONE, MT_AWAIT_OP, MT_AWAIT_FENCE };
 struct batch_mt_rec {
 	enum batch_mt_op op;
 	uint64_t handle, charge;
@@ -147,9 +149,11 @@ struct batch_mt {
 	uint64_t n_rejections;
 	int gate;          /* 0 open, 1 closed, 2 driver done */
 	uint32_t inflight; /* producers between gate and push */
-	/* 1 while the driver awaits an offload and will drain before its
-	 * collect: a charge change pushed then needs no wake (see
-	 * batch_change_push).  Driver writes, producers read. */
+	/* MT_AWAIT_OP while the driver awaits an offload and will drain
+	 * before its collect: a charge change pushed then needs no wake (see
+	 * batch_change_push).  MT_AWAIT_FENCE when that await is a FENCE
+	 * wait, the one park only xtc_proc_wake ends (batch_mt_fence_wake).
+	 * Driver writes, producers read. */
 	int awaiting;
 };
 
@@ -729,7 +733,7 @@ batch_collect_inflight(xtc_batch_t *b, int exec_status)
 	 * `awaiting` and a full fence before the drain pair with the
 	 * producer's push, fence, load (batch_change_push): a change this
 	 * drain misses saw 0 and woke the driver. */
-	xtc_atomic_store_i32(&b->mt.awaiting, 0, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&b->mt.awaiting, MT_AWAIT_NONE, xtc_mo_relaxed);
 	xtc_atomic_thread_fence(xtc_mo_seq_cst);
 	__xtc_unsafe_enter();
 	batch_mt_drain(b);
@@ -1034,19 +1038,54 @@ batch_mt_release(xtc_batch_t *b, struct batch_mt_rec *rec)
 			abort();
 }
 
+/* Producer side: wake a driver parked in a FENCE wait.  That wait parks
+ * in xtc_proc_wait_fd, which neither the notify nor the loop wake ends,
+ * so it takes xtc_proc_wake.  Any other park of the driver is left alone:
+ * xtc_proc_wake ends whatever xtc_recv or xtc_proc_wait_fd the driver's
+ * fiber is in, and outside a FENCE wait that is an application callback's
+ * own wait, which a stray wake would end early (and on an idle group the
+ * wake would cost a pid resolve and the mailbox lock per change).
+ *
+ * The flag is a store-buffer handshake, as in rcu.c and par.c, with a
+ * seq_cst fence on both sides.  The driver stores MT_AWAIT_FENCE, fences,
+ * then drains (the fence wait's first stop() call) before it parks; the
+ * producer pushes its record, fences, then loads the flag here.  One of
+ * the two must see the other's store: either the driver's drain finds
+ * the record, or the producer sees MT_AWAIT_FENCE and wakes it.  Two
+ * windows remain, both harmless.  A wake that lands after the drain and
+ * before xtc_proc_wait_fd arms the waker is lost (xtc_proc_wake fires
+ * only an armed waker), so the record waits for the next wake or the
+ * drain before collect, as a no-wake change does: a cancel_mt's hint can
+ * come late, never the cancel itself, and a refused call retries and its
+ * retry's wake finds the driver parked.  And a producer that loaded the flag
+ * just before the driver cleared it (batch_collect_inflight) can wake a
+ * wait a collect callback has started since, a rare spurious wake that
+ * xtc_proc_wait_fd and xtc_recv permit.
+ *
+ * NB: the caller has pushed and issued the seq_cst fence before this
+ * call (a refused call, which pushed nothing, relies on its retry). */
+static void
+batch_mt_fence_wake(xtc_batch_t *b)
+{
+#if !XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_FENCE_NOWAKE)
+	if (xtc_atomic_load_i32(&b->mt.awaiting, xtc_mo_relaxed) ==
+	    MT_AWAIT_FENCE)
+		(void)xtc_proc_wake(b->driver);
+#else
+	(void)b; /* planted bug: a change never wakes a FENCE await */
+#endif
+}
+
 /* Producer side: wake the driver wherever it waits.  notify ends a
  * boundary or FUTURE wait and loop_wake gets the owner loop out of its
- * poller; a FENCE wait parks in xtc_proc_wait_fd, which neither reaches,
- * so it takes xtc_proc_wake.  NB: callers are inside the admission gate,
- * so the driver (and its pid) cannot be gone yet. */
+ * poller; batch_mt_fence_wake ends a FENCE wait.  NB: callers are inside
+ * the admission gate, so the driver (and its pid) cannot be gone yet. */
 static void
 batch_mt_wake(xtc_batch_t *b)
 {
 	(void)xtc_notify_signal(b->notify);
 	(void)xtc_loop_wake(b->loop);
-#if !XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_FENCE_NOWAKE)
-	(void)xtc_proc_wake(b->driver);
-#endif
+	batch_mt_fence_wake(b);
 }
 
 /* Producer side: push a filled record onto the ring, wake the driver. On a
@@ -1728,9 +1767,17 @@ batch_driver(void *arg)
 			busy_since = -1;
 			if (exec.kind != XTC_BATCH_EXEC_SYNC)
 				(void)__os_clock_mono(&busy_since);
-			if (b->mt.ring != NULL)
-				xtc_atomic_store_i32(&b->mt.awaiting, 1,
-				    xtc_mo_relaxed);
+			if (b->mt.ring != NULL &&
+			    exec.kind == XTC_BATCH_EXEC_FENCE) {
+				/* The driver's half of the handshake in
+				 * batch_mt_fence_wake: the fence wait's
+				 * first stop() drains after this fence. */
+				xtc_atomic_store_i32(&b->mt.awaiting,
+				    MT_AWAIT_FENCE, xtc_mo_relaxed);
+				xtc_atomic_thread_fence(xtc_mo_seq_cst);
+			} else if (b->mt.ring != NULL)
+				xtc_atomic_store_i32(&b->mt.awaiting,
+				    MT_AWAIT_OP, xtc_mo_relaxed);
 			exec_status = exec.kind == XTC_BATCH_EXEC_SYNC ?
 			                  XTC_BATCH_EXEC_OK :
 			                  batch_await(b);
@@ -2581,8 +2628,10 @@ batch_mt_control_submit(xtc_batch_t *b, uint64_t handle, enum batch_mt_op op)
 	}
 	/* A FENCE await parks on the fd, not the notify: wake it so a cancel
 	 * reaches cancel_hint at once and every control record comes back
-	 * before the fence signals. */
-	(void)xtc_proc_wake(b->driver);
+	 * before the fence signals.  The fence is the producer's half of the
+	 * handshake (batch_mt_fence_wake). */
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	batch_mt_fence_wake(b);
 	batch_mt_leave(b, 1);
 	return XTC_OK;
 }
@@ -2685,7 +2734,8 @@ batch_change_push(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
 	 * runs long must not let a planner use them all up and get
 	 * XTC_E_AGAIN until the op ends.  The wake drains the ring and
 	 * returns them (the await drains after every wake). */
-	if (xtc_atomic_load_i32(&b->mt.awaiting, xtc_mo_relaxed) &&
+	if (xtc_atomic_load_i32(&b->mt.awaiting, xtc_mo_relaxed) !=
+	        MT_AWAIT_NONE &&
 	    xtc_chan_mpmc_len(b->mt.cpool) * 2 > b->mt.cap)
 		return XTC_OK;
 	batch_mt_wake(b);

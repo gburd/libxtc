@@ -3384,6 +3384,110 @@ cm_drain_bound(void)
 	    g_db.max_since);
 }
 
+/* (k) A change wakes the driver out of a FENCE wait only.  A collect
+ * callback parks in xtc_proc_wait_fd on a pipe nobody writes, as an
+ * application callback may, while a plain thread pushes recharge_mt
+ * every few milliseconds.  No op is outstanding during collect, so each
+ * change wakes the driver's loop, but none may end the callback's own
+ * wait: every wait must last until its timeout. */
+#define CQ_CHANGES 20
+static struct {
+	xtc_batch_t *g;
+	uint64_t h;
+	int fd[2], in_collect, stop, waits, stray;
+} g_cq;
+
+static int
+cq_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	uint32_t rev = 0;
+	int rc;
+	(void)items;
+	(void)exec_status;
+	(void)user;
+	(void)n;
+	xtc_atomic_store_i32(&g_cq.in_collect, 1, xtc_mo_release);
+	rc = xtc_proc_wait_fd(g_cq.fd[0], XTC_IO_READABLE | XTC_WAIT_FD_ONLY,
+	    50000000, &rev);
+	g_cq.waits++;
+	if (rc == XTC_OK && rev == 0)
+		g_cq.stray++;
+	results[0].state = xtc_atomic_load_i32(&g_cq.stop, xtc_mo_acquire) ?
+	    XTC_BATCH_DONE :
+	    XTC_BATCH_CONTINUE;
+	return XTC_OK;
+}
+
+static void
+cq_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)user;
+	assert(outcome == XTC_OK);
+}
+
+static void *
+cq_thread(void *arg)
+{
+	struct timespec pace = { 0, 5000000 };
+	int i;
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_cq.in_collect, xtc_mo_acquire))
+		usleep(1000);
+	for (i = 0; i < CQ_CHANGES; ++i) {
+		assert(xtc_batch_recharge_mt(g_cq.g, g_cq.h, 1 + (i & 1)) ==
+		    XTC_OK);
+		(void)nanosleep(&pace, NULL);
+	}
+	xtc_atomic_store_i32(&g_cq.stop, 1, xtc_mo_release);
+	return NULL;
+}
+
+static void
+cm_callback_wait_quiet(void)
+{
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 1,
+		.max_active = 1,
+		.resource_capacity = 4,
+		.mt_queue_cap = 32, /* room for every change: no AGAIN */
+		.submit = st_submit,
+		.collect = cq_collect,
+		.complete = cq_complete,
+		.charge_refused = st_refused };
+	xtc_exec_t *exec;
+	pthread_t t;
+	memset(&g_cq, 0, sizeof g_cq);
+	assert(pipe(g_cq.fd) == 0);
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_cq.g) ==
+	    XTC_OK);
+	assert(xtc_batch_submit(g_cq.g, NULL, 1, &g_cq.h) == XTC_OK);
+	assert(pthread_create(&t, NULL, cq_thread, NULL) == 0);
+	assert(xtc_batch_shutdown(g_cq.g, XTC_BATCH_DRAIN) == XTC_OK);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	assert(pthread_join(t, NULL) == 0);
+	if (g_cq.stray != 0)
+		fprintf(stderr,
+		    "batch-cm: %d of %d callback waits ended by a change's "
+		    "stray wake\n",
+		    g_cq.stray, g_cq.waits);
+	assert(g_cq.stray == 0);
+	assert(xtc_batch_destroy(g_cq.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+	(void)close(g_cq.fd[0]);
+	(void)close(g_cq.fd[1]);
+	printf("batch-cm: %d changes never end a callback's own wait (%d "
+	       "waits) OK\n",
+	    CQ_CHANGES, g_cq.waits);
+}
+
 static void
 cm_tests(void)
 {
@@ -3402,6 +3506,7 @@ cm_tests(void)
 	cm_again(1, AG_SINGLES);
 	cm_again(1, AG_CANCEL);
 	cm_again(1, AG_COLLECT);
+	cm_callback_wait_quiet();
 	cm_drain_bound();
 	cm_stress();
 }
