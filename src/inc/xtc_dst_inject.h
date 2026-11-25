@@ -130,6 +130,9 @@
  *	 93  RCU_RECLAIM_ALIAS -- rcu.c empties a whole epoch bucket, so a
  *	                   writer that waited frees a newer retirement
  *	                   under its reader (test_sim_rcu).
+ *	141  RCU_DEAD_KEEP -- rcu.c keeps the reader slot of a fiber
+ *	                   killed inside its read side, so synchronize waits
+ *	                   for it forever (test_sim_rcu).
  *	140  RCU_RECL_EPOCH -- rcu.c's retire_async reclaimer trusts the
  *	                   epoch's value, not its own synchronize, and frees
  *	                   under a reader other writers wait for
@@ -477,6 +480,14 @@
  * reader held").
  */
 #define XTC_DST_BUG_RCU_RECL_EPOCH 140
+
+/*
+ * 141 RCU_DEAD_KEEP: a fiber that ends inside an RCU read side (a kill
+ * or an exit unwinds past its read_unlock) keeps its reader slot, so
+ * every later synchronize waits for a reader that can never leave
+ * (test_sim_rcu: "a killed reader held a grace period open").
+ */
+#define XTC_DST_BUG_RCU_DEAD_KEEP 141
 
 /*
  * 94 SUP_BACKOFF_NODELAY: a supervisor restarts a child with a restart

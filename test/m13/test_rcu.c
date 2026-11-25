@@ -23,6 +23,7 @@
 #include "xtc_rcu.h"
 #include "xtc_exec.h"
 #include "xtc_proc.h"
+#include "xtc_loop.h"
 #include "xtc_async.h"
 #include "xtc_tail.h"
 #include "xtc_inject.h"
@@ -1315,6 +1316,167 @@ test_retire_async_stress(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A fiber that can never run again must not hold a grace period open.
+ * Each route leaves a fiber inside a read side for good: it calls
+ * xtc_exit_self there, it is killed parked there, its loop is destroyed
+ * with it parked there, or it exits there and a new fiber reuses its
+ * task struct for a balanced lock and unlock.  A kill or an exit unwinds
+ * past read_unlock, and the loop's destroy freed a parked fiber without
+ * its slot, so every later xtc_rcu_synchronize in the process waited
+ * forever.  The synchronize runs on a helper thread with a 2 s deadline,
+ * so a hang is a failure rather than a stuck test.  The destroy route
+ * also checks the case that is NOT released: a loop that has stopped but
+ * still exists could run the parked fiber again, so a synchronize waits
+ * for it until the loop is destroyed.
+ */
+static xtc_pid_t g_dg_victim;
+static int g_dg_in, g_dg_synced;
+
+static void
+dg_exit_inside(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_dg_in, 1, xtc_mo_release);
+	(void)xtc_exit_self(0);
+}
+
+static void
+dg_park_inside(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_dg_in, 1, xtc_mo_release);
+	for (;;)
+		(void)xtc_proc_sleep(1000LL * 1000 * 1000);
+}
+
+static void
+dg_killer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_dg_in, xtc_mo_acquire))
+		xtc_yield();
+	(void)xtc_exit_pid(g_dg_victim, 9);
+}
+
+static void
+dg_stopper(void *arg)
+{
+	while (!xtc_atomic_load_i32(&g_dg_in, xtc_mo_acquire))
+		xtc_yield();
+	(void)xtc_loop_stop(arg);
+}
+
+static void
+dg_lock_unlock(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+}
+
+static void *
+dg_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize();
+	xtc_atomic_store_i32(&g_dg_synced, 1, xtc_mo_release);
+	return NULL;
+}
+
+/* Start a synchronize on a helper thread. */
+static pthread_t
+dg_sync_start(void)
+{
+	pthread_t th;
+
+	xtc_atomic_store_i32(&g_dg_synced, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dg_syncer, NULL), ==, 0);
+	return th;
+}
+
+/* 1 (and the helper joined) if its synchronize returns within ms. */
+static int
+dg_sync_wait(pthread_t th, int64_t ms)
+{
+	int64_t deadline = xtc_clock_mono() + ms * 1000 * 1000;
+
+	while (!xtc_atomic_load_i32(&g_dg_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_dg_synced, xtc_mo_acquire))
+		return 0;
+	pthread_join(th, NULL);
+	return 1;
+}
+
+static MunitResult
+dg_route(const MunitParameter p[], void *d)
+{
+	const char *route = munit_parameters_get(p, "route");
+	xtc_loop_t *l = NULL;
+	pthread_t th;
+	int started = 0;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_dg_in, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	if (strcmp(route, "exit") == 0 || strcmp(route, "recycle") == 0) {
+		munit_assert_int(xtc_proc_spawn(l, dg_exit_inside, NULL, NULL,
+		                     NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+		if (strcmp(route, "recycle") == 0) {
+			munit_assert_int(xtc_proc_spawn(l, dg_lock_unlock, NULL,
+			                     NULL, NULL),
+			    ==, XTC_OK);
+			munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+		}
+	} else if (strcmp(route, "kill") == 0) {
+		munit_assert_int(xtc_proc_spawn(l, dg_park_inside, NULL, NULL,
+		                     &g_dg_victim),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(l, dg_killer, NULL, NULL, NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	} else {
+		munit_assert_int(xtc_proc_spawn(l, dg_park_inside, NULL, NULL,
+		                     NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(l, dg_stopper, l, NULL, NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+		/* Halted, not destroyed: the loop could run the fiber again,
+		 * so its read side stands.  The caller must end its readers
+		 * before it synchronizes. */
+		th = dg_sync_start();
+		munit_assert_false(dg_sync_wait(th, 200));
+		xtc_loop_destroy(l);
+		l = NULL;
+		started = 1;
+	}
+	munit_assert_true(xtc_atomic_load_i32(&g_dg_in, xtc_mo_acquire));
+	if (!started)
+		th = dg_sync_start();
+	if (!dg_sync_wait(th, 2000)) {
+		(void)pthread_detach(th);
+		munit_errorf("route %s: a dead fiber's read side held off "
+		             "xtc_rcu_synchronize for 2 s",
+		    route);
+	}
+	if (l != NULL)
+		xtc_loop_destroy(l);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+static char *dg_routes[] = { "exit", "kill", "destroy", "recycle", NULL };
+static MunitParameterEnum dg_params[] = { { "route", dg_routes },
+	{ NULL, NULL } };
+
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
 static MunitResult
@@ -1405,6 +1567,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/dead_fiber_read_side", dg_route, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    dg_params },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/rcu", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

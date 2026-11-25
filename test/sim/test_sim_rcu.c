@@ -1017,6 +1017,101 @@ check_offrun(void)
 	return 0;
 }
 
+/*
+ * Dead phase: a reader fiber is killed (xtc_exit_pid) while it sleeps
+ * inside its read side, and another exits (xtc_exit_self) inside one.
+ * Neither runs its read_unlock: a kill or an exit unwinds past it.  A
+ * writer then synchronizes and must return: a fiber that can never run
+ * again holds no grace period open (plant 141, RCU_DEAD_KEEP: it keeps
+ * its slot and the writer waits forever, so the run never quiesces).
+ */
+static xtc_pid_t g_dd_victim;
+static int g_dd_in, g_dd_synced;
+
+static void
+dd_sleeper(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_fetch_add_i32(&g_dd_in, 1, xtc_mo_release);
+	for (;;)
+		(void)xtc_proc_sleep(1000LL * 1000 * 1000);
+}
+
+static void
+dd_exiter(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_fetch_add_i32(&g_dd_in, 1, xtc_mo_release);
+	(void)xtc_exit_self(0);
+}
+
+static void
+dd_killer(void *arg)
+{
+	(void)arg;
+	while (xtc_atomic_load_i32(&g_dd_in, xtc_mo_acquire) < 2)
+		xtc_yield();
+	(void)xtc_exit_pid(g_dd_victim, 9);
+	xtc_rcu_synchronize();
+	xtc_rcu_synchronize();
+	xtc_atomic_store_i32(&g_dd_synced, 1, xtc_mo_release);
+	rcu_fold((long)xtc_rcu_current_epoch());
+}
+
+static int
+run_dead(uint64_t seed, int *out_synced, long *out_hash, uint64_t *out_state)
+{
+	xtc_exec_opts_t eo = { 0 };
+	xtc_exec_t *e = NULL;
+	int rc;
+
+	g_dd_in = g_dd_synced = 0;
+	xtc_atomic_store_long(&g_hash, 0, xtc_mo_seq_cst);
+	if (xtc_rcu_init() != XTC_OK)
+		return -1;
+	eo.size = sizeof eo;
+	eo.n_loops = N_LOOPS;
+	if (xtc_exec_create(&eo, &e) != XTC_OK)
+		return -1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), dd_sleeper, NULL, NULL,
+	    &g_dd_victim);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), dd_exiter, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 2), dd_killer, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 200000);
+	*out_synced = g_dd_synced;
+	*out_hash = xtc_atomic_load_long(&g_hash, xtc_mo_seq_cst);
+	*out_state = xtc_sim_state_hash(e);
+	xtc_exec_destroy(e);
+	xtc_rcu_fini();
+	return rc;
+}
+
+static int
+check_dead(uint64_t seed)
+{
+	int sy1 = 0, sy2 = 0, rc;
+	long h1 = 0, h2 = 0;
+	uint64_t s1 = 0, s2 = 0;
+
+	rc = run_dead(seed, &sy1, &h1, &s1);
+	printf("rcu dead seed %llx: rc=%d synced=%d\n",
+	    (unsigned long long)seed, rc, sy1);
+	if (rc != XTC_OK || !sy1) {
+		printf("FAIL: dead: a killed reader held a grace period open "
+		       "(rc %d)\n",
+		    rc);
+		return 1;
+	}
+	(void)run_dead(seed, &sy2, &h2, &s2);
+	if (sy1 != sy2 || h1 != h2 || s1 != s2) {
+		printf("FAIL: dead: did not replay (hash %ld/%ld)\n", h1, h2);
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_rcu(uint64_t seed, int *out_rd, int *out_wr, int *out_uaf,
     int *out_alloc, int *out_freed, long *out_hash, uint64_t *out_state)
@@ -1180,6 +1275,8 @@ main(void)
 		return 1;
 	if (check_offrun() != 0)
 		return 1;
+	if (check_dead(0x5C0FF) != 0 || check_dead(0xB1DE7) != 0)
+		return 1;
 
 	printf(
 	    "OK: rcu under DST -- per-fiber reader slot keeps read-sides "
@@ -1189,7 +1286,8 @@ main(void)
 	    "visible, nothing freed under a reader out of memory, concurrent "
 	    "writers advance the epoch once each and free nothing early, a "
 	    "reader asleep in its read side wakes, the retire_async reclaimer "
-	    "waits out its own grace period; replayed byte-identically and a "
+	    "waits out its own grace period, a reader killed inside its read "
+	    "side holds nothing open; replayed byte-identically and a "
 	    "different seed "
 	    "reorders but stays consistent\n");
 	return 0;

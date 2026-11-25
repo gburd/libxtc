@@ -562,6 +562,45 @@ __rcu_noslot_leave(void)
 	__rcu_reader_left(0);
 }
 
+/*
+ * PUBLIC: void __xtc_rcu_task_gone __P((xtc_task_t *));
+ *
+ * End whatever read side the fiber on task t still holds: it can never
+ * run again (it finished, or it was killed, exited or faulted inside a
+ * read side, which unwinds past its read_unlock), or its loop is being
+ * destroyed with it parked.  Such a fiber never dereferences again, so
+ * its slot is cleared as if it had unlocked, and its slotless count is
+ * given back: a later synchronize no longer waits for it, and a fiber
+ * that reuses the task struct starts at nest 0.  Called by the loop at
+ * XTC_TASK_DONE and by xtc_loop_destroy's walk, on the thread running
+ * or destroying the loop, never concurrently with the fiber itself.
+ * The slot pointer is taken only if it is from the current registry
+ * generation: an older one names a slot xtc_rcu_fini freed.
+ */
+void
+__xtc_rcu_task_gone(xtc_task_t *t)
+{
+	struct rcu_tls *slot = t->rcu_slot;
+	uint64_t a;
+
+	if (XTC_DST_BUG(XTC_DST_BUG_RCU_DEAD_KEEP))
+		return;
+	if (slot != NULL &&
+	    t->rcu_gen == xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire) &&
+	    slot->nest > 0) {
+		a = xtc_atomic_load_u64(&slot->active_epoch, xtc_mo_relaxed);
+		slot->nest = 0;
+		xtc_atomic_store_u64(&slot->active_epoch, 0, xtc_mo_seq_cst);
+		__rcu_reader_left(a);
+	}
+	if (t->rcu_noslot > 0) {
+		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, t->rcu_noslot,
+		    xtc_mo_seq_cst);
+		t->rcu_noslot = 0;
+		__rcu_reader_left(0);
+	}
+}
+
 int
 xtc_rcu_init(void)
 {

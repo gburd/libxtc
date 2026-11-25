@@ -156,6 +156,38 @@ frees a record only when the record is two or more epochs older than
 the epoch that call itself advanced to, after that call has waited for
 the readers.
 .Pp
+A fiber that can never run again holds no read side open.
+A proc that is killed
+.Pq Fn xtc_exit_pid ,
+exits
+.Pq Fn xtc_exit_self
+or takes a contained fault inside a read side
+.Pq Xr xtc_proc 3
+unwinds past its
+.Fn xtc_rcu_read_unlock ,
+and
+.Fn xtc_loop_destroy
+.Pq Xr xtc_loop 3
+or
+.Fn xtc_exec_destroy
+.Pq Xr xtc_exec 3
+frees the fibers parked on the loop; in each case the fiber's read side
+ends there, as if it had unlocked.
+A loop that has stopped but still exists is different: it may run its
+parked fibers again, so their read sides stand, and an
+.Fn xtc_rcu_synchronize
+waits for them until the loop runs them to their unlock or is
+destroyed.
+In particular, after
+.Fn xtc_app_shutdown
+or
+.Fn xtc_app_run
+.Pq Xr xtc_app 3
+returns, a proc it left parked inside a read side holds every
+synchronize off until
+.Fn xtc_app_destroy :
+stop such readers, or destroy the app, before synchronizing.
+.Pp
 Out of memory,
 .Nm xtc_rcu
 never frees an object under a reader.
@@ -190,11 +222,20 @@ place
 Memory is 2x; reclamation is immediate via the publish-drain.
 .El
 .Sh SEE ALSO
+.Xr xtc_app 3 ,
+.Xr xtc_exec 3 ,
+.Xr xtc_loop 3 ,
 .Xr xtc_lrlock 3 ,
 .Xr xtc_lwlock 3 ,
+.Xr xtc_proc 3 ,
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+Releases before 2.4.0 and 2.1.8 kept the read side of a fiber killed
+or exited inside one, or freed with its loop, open for good: every
+later
+.Fn xtc_rcu_synchronize
+in the process waited forever.
 Releases before 2.4.0 and 2.1.7 could free a retired object while a
 reader still held it: when two or more calls of
 .Fn xtc_rcu_synchronize

@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.4.0, 2.1.8): a fiber that died inside an RCU read side held every grace period
+
+A proc that was killed (`xtc_exit_pid`), exited (`xtc_exit_self`) or
+took a contained fault inside `xtc_rcu_read_lock` unwound past its
+`xtc_rcu_read_unlock`, and `xtc_loop_destroy` freed the fibers parked on
+a loop without their reader slots.  Either way the slot stayed in its
+read side for good, and every later `xtc_rcu_synchronize` in the process
+waited forever; a recycled task struct inherited the open read side too.
+A server whose clean shutdown killed or abandoned a connection fiber
+inside a read side hung in its store's close.  Every release with
+fiber reader slots is affected (1.x through 2.1.7 and 2026.11.23).  The
+loop now ends such a fiber's read side when the fiber finishes (however
+it ends) and when its loop is destroyed.  A loop that has stopped but
+still exists keeps its parked fibers' read sides, since it may run them
+again: stop those readers, or destroy the loop, before synchronizing.
+`test/m13/test_rcu` `/dead_fiber_read_side` (exit, kill, destroy and
+recycle) hung on each route before and passes after; `test_sim_rcu`'s
+dead phase catches planted bug 141.
+
 ## CHANGED (2.4): `xtc_rcu_retire_async`, reclaim without a later synchronize
 
 `xtc_rcu_retire` frees an object only in a later `xtc_rcu_synchronize`,
