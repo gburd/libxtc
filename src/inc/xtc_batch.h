@@ -196,7 +196,7 @@ XTC_API int xtc_batch_get_async_stats(xtc_batch_t *, xtc_batch_async_stats_t *);
  * applied; one for a completed handle is discarded. Returns XTC_E_NOSYS if
  * mt_queue_cap == 0 (mt not enabled) or the build lacks
  * --enable-sched-policy; XTC_E_AGAIN if the ring/pool is full or the group is
- * closed (no handle issued; retry with a yield/sleep, there is no blocking
+ * closed (no handle issued; retry after a short sleep, there is no blocking
  * variant); XTC_E_RANGE on an impossible charge or handle exhaustion.
  * cancel_mt/resume_mt return XTC_E_INVAL once the driver has finished.
  * See xtc_batch(3). */

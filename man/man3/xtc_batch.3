@@ -438,11 +438,12 @@ other controls are themselves still undrained, so a group whose slots are
 all BLOCKED behind held hand-ins can always be resumed or cancelled from
 another loop.
 .PP
-There is no blocking submit_mt. On XTC_E_AGAIN the caller retries: a fiber
-yields (xtc_yield) or sleeps (xtc_proc_sleep) between attempts, a plain
-thread sleeps or yields its CPU. The ring empties at the driver's next
-iteration boundary, and records return to the pool as hand-ins are admitted,
-so a short back-off (tens of microseconds, growing) avoids burning a core.
+There is no blocking submit_mt. On XTC_E_AGAIN the caller retries after a
+short sleep (tens of microseconds, growing): a fiber calls xtc_proc_sleep,
+a plain thread nanosleep. The ring empties at the driver's next iteration
+boundary, and records return to the pool as hand-ins are admitted. Neither
+xtc_yield nor sched_yield is a back-off where nothing else is waiting to
+run, since both return at once there (see BACKING OFF below).
 .PP
 HANDLE RETURNED IMMEDIATELY, ADMISSION AT A BOUNDARY.
 .B xtc_batch_submit_mt
@@ -502,6 +503,8 @@ before that operation's collect, or earlier if something else wakes the
 driver (another change, a cancel_mt, a FUTURE completing). So a change
 waits at most until the running operation completes, which is bounded by
 the operation itself or, for FUTURE and FENCE, by exec_timeout_ns. A
+BLOCKING wait is never woken, so during a BLOCKING operation every change
+waits for the closure to return. A
 change is never left unapplied on an idle driver: either the drain before
 collect sees it, or the change sees no operation outstanding and wakes the
 driver. Until it is applied, a vector of n holds n control records.
@@ -537,25 +540,43 @@ charge above resource_capacity or n above mt_queue_cap; XTC_E_NOSYS mt
 disabled, or a recharge on a group with no charge_refused callback. Every
 change is checked before any is queued.
 .PP
-BACKING OFF. An XTC_E_AGAIN is transient while the driver lives: a refused
-call wakes the driver, also out of an offload wait of any kind, and the
-driver's drain returns the records, so a retry gets through while the
-operation still runs. It does not get through at once, so the caller must
-back off and let the driver run between attempts: a fiber calls xtc_yield
-or xtc_proc_sleep, and a plain thread sleeps for tens of microseconds
-(nanosleep), growing the sleep while it keeps failing. sched_yield is not
-a back-off on a host with idle CPUs, where it returns at once. Never spin
-on XTC_E_AGAIN. A device thread that plans while the operation runs is the
-thread that completes it, so a spin there waits on itself: on a fiber of
-the driver's loop the driver cannot run at all until the fiber yields, and
-on a plain thread a bare retry loop takes the control-record pool's lock
-as fast as it can and starves the driver of it. Measured on a 48-core
-x86-64 host (SYNC operations, mt_queue_cap 32): with no producer the
-driver ran 6.8 million steps in 2 s; eight plain threads retrying at once
-on XTC_E_AGAIN cut that to 11 to 12 thousand with the host loaded (about
-600 times fewer) and to 37 to 55 thousand with it quiet, sched_yield
-between attempts made no difference, and a 20 microsecond sleep kept 1.3
-to 1.5 million.
+BACKING OFF. An XTC_E_AGAIN is transient while the driver lives. A
+refused call wakes the driver, also out of a FUTURE or a FENCE wait, and
+the driver's drain returns the records, so a retry gets through while the
+operation still runs. A BLOCKING wait cannot be woken: it parks until the
+closure returns and drains nothing before that, so during a BLOCKING
+operation an XTC_E_AGAIN lasts until the closure returns, and a cancel_mt
+can be refused (XTC_E_AGAIN) until then too, once cross-loop calls have
+taken every control record. That cannot deadlock by itself: a pool thread
+runs the closure, not the refused caller, and once the closure returns
+the driver drains before the collect and the records come back. NB: a
+closure that waits for the refused caller does deadlock, so a BLOCKING
+closure must not wait on a thread or fiber that makes cross-loop calls on
+its own group.
+.PP
+A retry does not get through at once, so the caller must back off and
+let the driver run between attempts: it sleeps for tens of microseconds,
+growing the sleep while it keeps failing. A fiber calls xtc_proc_sleep, a
+plain thread nanosleep. xtc_yield and sched_yield are no back-off where
+nothing else waits to run, since there they return at once. On the
+driver's own loop xtc_yield does let the driver run, but it still costs
+the driver far more than a sleep. Never spin on XTC_E_AGAIN. A device
+thread that plans while the operation runs is the thread that completes
+it, so a spin there waits on itself: on a fiber of the driver's loop the
+driver cannot run at all until the fiber yields, and on a plain thread a
+bare retry loop takes the control-record pool's lock as fast as it can
+and starves the driver of it. Measured on a 48-core x86-64 host (SYNC
+operations, mt_queue_cap 32, 2 s): with no producer the driver ran 6.8
+million steps. Eight plain threads retrying at once on XTC_E_AGAIN cut
+that to 11 to 12 thousand with the host loaded (about 600 times fewer)
+and to 37 to 55 thousand with it quiet; sched_yield between attempts made
+no difference, and a 20 microsecond nanosleep kept 1.3 to 1.5 million.
+Eight fibers, each on a loop of its own: 11 to 59 thousand whether they
+spin or call xtc_yield (the spread is the host's load), 0.6 to 0.84
+million with a 20 microsecond xtc_proc_sleep. Eight fibers on the
+driver's loop: 114 to 132 thousand with xtc_yield, 2.3 to 2.5 million
+with xtc_proc_sleep.
+.PP
 When applied:
 .IP \(bu 3
 A recharge applies as the owner form does: a waiting member, or a hand-in
