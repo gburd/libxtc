@@ -54,6 +54,15 @@
  *	  105 PAR_ABANDON_LATE  the record runs after the exit's unwind, so
  *	                        workers run fn on the dead frame's arg.
  *
+ *	Known blind spots (mutants that pass this test, and why that is
+ *	acceptable).  A worker that parks without the Dekker re-check, or
+ *	a dispatch that wakes one parked worker at par_open instead of all,
+ *	costs latency only: the missed worker wakes on the next dispatch or
+ *	at shutdown, and the caller runs its chunks meanwhile, so no item
+ *	is lost and nothing hangs.  The thread driver's own lines
+ *	(par_thread, par_wait_dispatch, par_run_threads' futex sleep) do
+ *	not run here; native test_par covers them.
+ *
  *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 24).
  */
 

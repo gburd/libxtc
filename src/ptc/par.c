@@ -474,7 +474,14 @@ enum { PW_IDLE, PW_SEEN, PW_JOIN, PW_CLAIM, PW_RUN, PW_EXIT };
  * worker straddling two dispatches); test-only, see below. */
 static uint64_t g_par_sim_straddles;
 
-/* 1 when the gate word lets `epoch` be joined. */
+/*
+ * 1 when the gate word lets `epoch` be joined.  The closed bit is the
+ * guard that matters (plant 101).  The epoch test is defence in depth:
+ * a worker reads the dispatch's shape only after it joins, so joining
+ * E+1 with a stale `seen` of E would run E+1's chunks correctly, and no
+ * test can fail without it.  Keep it anyway; plant 103 shows what a
+ * shape read before the join costs.
+ */
 static int
 par_gate_open(uint64_t g, uint32_t epoch)
 {
