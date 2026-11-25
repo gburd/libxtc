@@ -2325,6 +2325,7 @@ struct cm {
 	xtc_promise_t *prom;
 	int ops, total, completed, during_op, cancel_first;
 	void (*during)(struct cm *);
+	void (*in_collect)(struct cm *); /* at op during_op's collect */
 	uint64_t res_at_during; /* reserved_units at op during_op's collect */
 };
 
@@ -2362,8 +2363,11 @@ cm_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
 	uint64_t held = cm_reserved(c);
 	size_t i;
 	assert(exec_status == XTC_BATCH_EXEC_OK);
-	if (c->ops == c->during_op)
+	if (c->ops == c->during_op) {
 		c->res_at_during = held;
+		if (c->in_collect != NULL)
+			c->in_collect(c);
+	}
 	for (i = 0; i < n; ++i) {
 		q = items[i].request;
 		if (held > q->res_seen)
@@ -2599,6 +2603,42 @@ cm_cancel_wins(int cancel_first)
 	printf("batch-cm: cancel_mt %s preempt_mt + recharge_mt in one drain: "
 	       "the cancel wins OK\n",
 	    cancel_first ? "before" : "after");
+}
+
+/* (d2) A preempt_mt and then a cancel_mt land while r[1]'s op runs, and
+ * its collect owner-preempts it (allowed in collect): the preempt only
+ * requeues the member preempt_mt already took back, and the cancel must
+ * still end it, ABORTED, without another run. */
+static void
+cm_preempt_cancel(struct cm *c)
+{
+	assert(xtc_batch_preempt_mt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
+}
+
+static void
+cm_owner_preempt(struct cm *c)
+{
+	assert(xtc_batch_preempt(c->g, c->r[1].h) == XTC_OK);
+}
+
+static void
+cm_cancel_after_requeue(void)
+{
+	static const int left[4] = { 2, 3, 1, 1 };
+	struct cm c = { 0 };
+	int i;
+	cm_setup(&c, left);
+	c.during = cm_preempt_cancel;
+	c.in_collect = cm_owner_preempt;
+	cm_go(&c);
+	assert(c.r[1].completions == 1 && c.r[1].outcome == XTC_E_ABORTED);
+	assert(c.r[1].runs == 1);
+	for (i = 0; i < 4; ++i)
+		assert(i == 1 || c.r[i].outcome == XTC_OK);
+	cm_end(&c);
+	puts("batch-cm: a cancel_mt survives an owner preempt in collect of a "
+	     "member preempt_mt took back OK");
 }
 
 /* (e) A completion and a change in the same boundary, and a handle that
@@ -3152,6 +3192,7 @@ cm_tests(void)
 	cm_done_wins();
 	cm_cancel_wins(1);
 	cm_cancel_wins(0);
+	cm_cancel_after_requeue();
 	cm_gone_handle();
 	cm_waiting_and_held();
 	cm_contract();

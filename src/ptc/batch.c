@@ -689,12 +689,16 @@ batch_fire_hints(xtc_batch_t *b, int all)
 
 /* A member xtc_batch_preempt_mt took back while its op ran: the op is
  * known finished and collect did not end it, so it waits again, first in
- * line.  Its units were released when the record was applied. */
+ * line.  Its units were released when the record was applied.  A cancel
+ * that landed while it was in flight was never on the pending list (as in
+ * batch_preempt_locked): link it now, or the member runs again. */
 static void
 batch_mt_requeue(xtc_batch_t *b, struct batch_slot *s)
 {
 	s->mt_preempt = 0;
 	batch_move_preempted(b, s);
+	if (s->cancel)
+		batch_mark_cancel(b, s);
 }
 
 /* THE SINGLE FINALIZER for an offloaded op. collect() runs exactly once; each
