@@ -571,6 +571,10 @@ par_worker_step(struct xtc_par *p, int w)
 		 * exit inside fn drains the dispatch from inside this call
 		 * (par_abandon), and must not run the chunk again. */
 		me->phase = me->left ? PW_IDLE : PW_CLAIM;
+		/* A virtual worker runs fn on the caller's fiber; on threads
+		 * it is a pool thread, which is no proc. */
+		if (p->virt)
+			__xtc_proc_not_proc(1);
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_STRADDLE)
 		par_inc(&me->chunks);
 		p->fn(p->arg, w, me->chunk * me->snap_chunk,
@@ -580,6 +584,8 @@ par_worker_step(struct xtc_par *p, int w)
 #else
 		par_run_chunk(p, w, me->chunk);
 #endif
+		if (p->virt)
+			__xtc_proc_not_proc(0);
 		if (me->phase == PW_CLAIM)
 			return 1;
 		break;

@@ -35,6 +35,8 @@
  *	      its stack, which the exit unwinds.
  *	  (h) a run stopped while a dispatching fiber is parked in fn,
  *	      and its exec destroyed, leaves the pool usable.
+ *	  (i) xtc_exit_self in a worker's fn returns XTC_E_INVAL, as on
+ *	      a pool thread (which is no proc).
  *
  *	The stepper drives the same worker and caller machines the pool
  *	threads run (par_worker_step, par_caller_step), and keeps each
@@ -203,6 +205,7 @@ static int g_kill_at, g_kill_calls, g_after_rc, g_after_bad;
 static int g_kill_hits[MAXN];
 static int g_exited, g_returned, g_killed_short, g_dead_frame;
 static int g_teardown; /* the killer stops the run instead (h) */
+static int g_worker_exit; /* a worker's xtc_exit_self not refused (i) */
 
 int __xtc_proc_alive(xtc_pid_t pid); /* proc.c, internal */
 
@@ -227,6 +230,12 @@ kill_fn(void *arg, int worker, int start, int end)
 		g_dead_frame++;
 	for (i = start; i < end; i++)
 		g_kill_hits[i]++;
+	/* After the caller's exit, a pool worker's fn exits too (a stop
+	 * flag): on a pool thread that is not a proc, so it is refused and
+	 * fn goes on, and a virtual worker must behave the same. */
+	if (a != NULL && g_exited && worker != 0 &&
+	    xtc_exit_self(1) != XTC_E_INVAL)
+		g_worker_exit++;
 	if (++g_kill_calls == g_kill_at) {
 		if (!g_teardown && xtc_sim_rand(2) == 0) {
 			g_exited = 1;
@@ -321,7 +330,7 @@ run_kill_seed(uint64_t seed, int teardown)
 	memset(&g_r, 0, sizeof g_r);
 	g_r.viol0 = __xtc_par_sim_violations();
 	g_kill_calls = g_after_bad = g_exited = g_returned = 0;
-	g_killed_short = g_dead_frame = 0;
+	g_killed_short = g_dead_frame = g_worker_exit = 0;
 	g_teardown = teardown;
 	memset(g_kill_hits, 0, sizeof g_kill_hits);
 	g_after_rc = 99;
@@ -348,6 +357,8 @@ run_kill_seed(uint64_t seed, int teardown)
 	xtc_exec_destroy(g_r.exec);
 	if (g_dead_frame != 0)
 		return -2;
+	if (g_worker_exit != 0)
+		return -3;
 	if (teardown)
 		return rc == XTC_OK && !g_returned ? teardown_check() : -1;
 	return rc == XTC_OK && g_after_rc == XTC_OK && g_after_bad == 0 &&
@@ -449,7 +460,13 @@ main(int argc, char **argv)
 			continue;
 		}
 		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1), 0);
-		if (rc == -2) {
+		if (rc == -3) {
+			printf("  seed %llu: FAIL (xtc_exit_self in a worker's "
+			       "fn was not refused, as it is on a pool "
+			       "thread)\n",
+			    (unsigned long long)(s + 1));
+			fails++;
+		} else if (rc == -2) {
 			printf("  seed %llu: FAIL (a worker ran fn on a dead "
 			       "dispatch's arg: %d chunks after the victim "
 			       "exited)\n",

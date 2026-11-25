@@ -646,6 +646,10 @@ struct xtc_proc {
 	 * read.  See xtc_proc_info's mask_depth / mask_deferred. */
 	unsigned mask_depth;
 	int64_t mask_deferred; /* latched kill word; 0 = none pending */
+	/* > 0 while the fiber runs code that is not the proc's own, as a
+	 * pool thread would (an xtc_par virtual worker's fn under DST):
+	 * xtc_exit_self refuses then.  Owner-only. */
+	int not_proc;
 
 	/* A3 async causal trace: a small per-fiber ring of the recent
 	 * suspend/resume boundaries (park reason / resume) with a static
@@ -4984,7 +4988,8 @@ xtc_exit_self(int reason)
 	 * exit_jb would unwind onto ANOTHER fiber's stack (see
 	 * __proc_reanchor). */
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
-	if (self == NULL || !self->exit_jb_set) return XTC_E_INVAL;
+	if (self == NULL || !self->exit_jb_set || self->not_proc > 0)
+		return XTC_E_INVAL;
 	__recov_run_pre(self);
 	self->exit_req = reason;
 	EXIT_LONGJMP(self);
@@ -5011,7 +5016,8 @@ int
 __xtc_exit_self_kind(int reason, int kind)
 {
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
-	if (self == NULL || !self->exit_jb_set) return XTC_E_INVAL;
+	if (self == NULL || !self->exit_jb_set || self->not_proc > 0)
+		return XTC_E_INVAL;
 	if (kind < XTC_DOWN_KIND_CLEAN || kind > XTC_DOWN_KIND_KILLED)
 		return XTC_E_INVAL;
 	__recov_run_pre(self);
@@ -5836,6 +5842,22 @@ __xtc_proc_recovery_track_pre(void (*fn)(void *), void *arg)
 	r.fn = fn;
 	r.ptr = arg;
 	return __recov_push(__current_proc, r);
+}
+
+/*
+ * Bracket code the calling fiber runs on behalf of something that is
+ * not a proc (an xtc_par virtual worker's fn under the simulator, which
+ * on threads runs on a pool thread): xtc_exit_self inside returns
+ * XTC_E_INVAL, as it does on that thread.  Nests.  A no-op off a proc.
+ * Internal (proc_int.h).
+ */
+void
+__xtc_proc_not_proc(int enter)
+{
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
+
+	if (p != NULL)
+		p->not_proc += enter ? 1 : -1;
 }
 
 /*

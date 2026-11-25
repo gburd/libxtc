@@ -34,6 +34,11 @@ int __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
  * exist (proc.c).  Untracked by __xtc_proc_recovery_untrack. */
 int __xtc_proc_recovery_track_pre(void (*fn)(void *), void *arg);
 
+/* enter 1 / 0: bracket code the calling fiber runs for a non-proc (an
+ * xtc_par virtual worker's fn under DST); xtc_exit_self refuses inside
+ * with XTC_E_INVAL, as on a pool thread (proc.c).  Nests. */
+void __xtc_proc_not_proc(int enter);
+
 /* Owner/quiescent lookup on a live loop, including procs still in exit hooks.
  * One table probe, no registry walk (through 2.1 PIDs were executor-relative
  * and a global info scan could not establish this join). */
