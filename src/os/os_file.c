@@ -106,14 +106,13 @@ win_open_nofollow(const char *path, uint32_t flags, int oflags, int *out_fd)
 	if (flags & XTC_FS_READ)  access |= GENERIC_READ;
 	if (flags & XTC_FS_WRITE) access |= GENERIC_WRITE;
 	if (access == 0)          access = GENERIC_READ;
+	/* TRUNC is applied to the handle after the reparse check:
+	 * CREATE_ALWAYS or TRUNCATE_EXISTING would act on a link before it
+	 * could be refused. */
 	if ((flags & XTC_FS_CREATE) && (flags & XTC_FS_EXCL))
 		disp = CREATE_NEW;
-	else if ((flags & XTC_FS_CREATE) && (flags & XTC_FS_TRUNC))
-		disp = CREATE_ALWAYS;
 	else if (flags & XTC_FS_CREATE)
 		disp = OPEN_ALWAYS;
-	else if (flags & XTC_FS_TRUNC)
-		disp = TRUNCATE_EXISTING;
 	else
 		disp = OPEN_EXISTING;
 	h = CreateFileA(path, access,
@@ -129,6 +128,10 @@ win_open_nofollow(const char *path, uint32_t flags, int oflags, int *out_fd)
 	if ((bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
 		(void)CloseHandle(h);
 		return XTC_E_INVAL;
+	}
+	if ((flags & XTC_FS_TRUNC) != 0 && !SetEndOfFile(h)) {
+		(void)CloseHandle(h);
+		return err_map(GetLastError());
 	}
 	oflags &= _O_RDONLY | _O_WRONLY | _O_RDWR | _O_APPEND | _O_BINARY;
 	if ((fd = _open_osfhandle((intptr_t)h, oflags)) < 0) {

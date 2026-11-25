@@ -281,7 +281,15 @@ test_win_nofollow(const MunitParameter p[], void *d)
 	if (have_link) {
 		munit_assert_int(xtc_fs_open(link, XTC_FS_READ | XTC_FS_NOFOLLOW,
 		    &fd), ==, XTC_E_INVAL);
+		/* CREATE|TRUNC refuses the link too, and leaves the link and
+		 * its target as they were. */
+		munit_assert_int(xtc_fs_open(link, XTC_FS_WRITE | XTC_FS_CREATE |
+		    XTC_FS_TRUNC | XTC_FS_NOFOLLOW, &fd), ==, XTC_E_INVAL);
+		munit_assert_int(xtc_fs_lstat(link, &st), ==, XTC_OK);
+		munit_assert_int64(st.kind, ==, XTC_FS_KIND_SYMLINK);
 		munit_assert_int(xtc_fs_open(link, XTC_FS_READ, &fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_fstat(fd, &st), ==, XTC_OK);
+		munit_assert_int64(st.bytes, ==, 4);
 		munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
 		(void)DeleteFileA(link);
 	}
@@ -296,6 +304,12 @@ test_win_nofollow(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_fs_open(made, XTC_FS_WRITE | XTC_FS_CREATE |
 	    XTC_FS_EXCL | XTC_FS_NOFOLLOW, &fd), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_fs_unlink(made), ==, XTC_OK);
+	/* TRUNC on a regular file still truncates. */
+	munit_assert_int(xtc_fs_open(file, XTC_FS_WRITE | XTC_FS_TRUNC |
+	    XTC_FS_NOFOLLOW, &fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_fstat(fd, &st), ==, XTC_OK);
+	munit_assert_int64(st.bytes, ==, 0);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
 	munit_assert_int(xtc_fs_unlink(file), ==, XTC_OK);
 	return have_link ? MUNIT_OK : MUNIT_SKIP;
 }
