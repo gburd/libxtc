@@ -1907,8 +1907,13 @@ frun(uint64_t seed, struct trace *trace)
 	    xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &f.g) !=
 	        XTC_OK ||
 	    xtc_batch_submit(f.g, NULL, 1, &f.ha) != XTC_OK ||
-	    xtc_batch_submit(f.g, NULL, 1, &f.hb) != XTC_OK)
+	    xtc_batch_submit(f.g, NULL, 1, &f.hb) != XTC_OK) {
+		if (exec != NULL)
+			xtc_exec_destroy(exec);
+		(void)close(f.fd[0]);
+		(void)close(f.fd[1]);
 		return -1;
+	}
 	(void)xtc_proc_spawn(xtc_exec_loop(exec, 1), fdevice, &f, NULL, NULL);
 	(void)xtc_proc_spawn(xtc_exec_loop(exec, 0), fowner, &f, NULL, NULL);
 	rc = xtc_sim_exec_run(exec, seed, 4000000);
