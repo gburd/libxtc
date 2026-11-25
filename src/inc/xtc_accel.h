@@ -44,6 +44,15 @@
  *	(xtc_accel_kind_t) is a stats/observability tag only, never a
  *	behavioral branch.
  *
+ *	PLATFORMS.  Linux as above.  FreeBSD (drm-kmod): the same render
+ *	nodes, and a sync_file that kqueue reports readable when its fence
+ *	signals.  illumos: render nodes exist, but the solnix DRM ports
+ *	poll an exported sync_file ready before its fence signals, so the
+ *	wait refuses a DRM driver's fd there with XTC_E_NOSYS (use
+ *	xtc_accel_run_blocking with DRM_IOCTL_SYNCOBJ_WAIT); an eventfd or
+ *	pipe fence parks as on Linux.  Neither has an NPU node.  See
+ *	xtc_accel(3) CAVEATS and docs/KNOWN_ISSUES.md.
+ *
  *	TWO WAYS TO WAIT (pick per submission):
  *	  1. FENCE-FD (preferred, no OS thread held): the consumer's
  *	     runtime submits work and returns a completion fence exported
@@ -60,8 +69,9 @@
  *	     inference, not thousands of tiny ops/sec.
  *
  *	AVAILABILITY.  When the build was configured without accelerator
- *	support (XTC_HAVE_ACCEL undefined -- no DRM/accel present, or
- *	--without-accel), the probe reports zero devices and the fence
+ *	support (XTC_HAVE_ACCEL undefined -- not Linux, FreeBSD or illumos,
+ *	no Linux DRM header, or --without-accel), the probe reports zero
+ *	devices and the fence
  *	wait returns XTC_E_NOSYS, following the same "always linkable,
  *	NOSYS when unsupported" convention as the TLS and crypto modules.
  *	xtc_accel_run_blocking works regardless (it needs no device
@@ -124,7 +134,8 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * (< 0 = wait forever).  On the fence signalling, resumes the fiber
  * and returns XTC_OK.  Returns XTC_E_AGAIN on timeout (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
- * accelerator support.
+ * accelerator support or, on illumos, when fence_fd is a DRM driver's
+ * file (its poll is not a fence there; see the header comment).
  *
  * libxtc does NOT own, dup, or close `fence_fd` -- the caller retains
  * ownership and closes it after this returns.  This must be called

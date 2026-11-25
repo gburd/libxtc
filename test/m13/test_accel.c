@@ -39,12 +39,13 @@
 /*
  * The fence-fd wait tests stand a real accelerator completion fence in
  * with an eventfd -- both are pollable fds that become readable when
- * signalled.  eventfd is Linux-only; on other platforms (where
- * XTC_HAVE_ACCEL is also off, since the DRM/accel subsystem is
- * Linux-only) those tests SKIP and we exercise probe + run_blocking +
- * the NOSYS contract only.  Guarding the include AND use keeps the
- * file compiling everywhere. */
-#if defined(__linux__)
+ * signalled.  eventfd exists on Linux, FreeBSD (13+) and illumos, the
+ * three platforms that build accel support; elsewhere those tests SKIP
+ * and we exercise probe + run_blocking + the NOSYS contract only.
+ * /wait_fence_pipe runs the same park on a pipe, the other fence a
+ * runtime may bridge to.  Guarding the include AND use keeps the file
+ * compiling everywhere. */
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun)
 #include <sys/eventfd.h>
 #define HAVE_EVENTFD 1
 #else
@@ -385,6 +386,270 @@ test_wait_fence_stray_wake(const MunitParameter p[], void *d)
 #endif
 }
 
+/* ---- wait_fence on a pipe or eventfd "fence", signalled from a plain
+ * thread ----
+ * The device's completion arrives from outside the loop, as a real one
+ * does.  The waiter records when it resumed; the signaller records when
+ * its write returned; the difference is the signal-to-resume latency of
+ * the loop's readiness backend (epoll / io_uring / kqueue / event
+ * ports).  Printed as p50/p99 so a platform run can be quoted; the test
+ * asserts only correctness (every wait returns XTC_OK, none early). */
+#if HAVE_EVENTFD && defined(XTC_HAVE_ACCEL)
+#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
+
+#define LAT_ROUNDS 400
+static int g_lat_fd[2]; /* [0] the fence (read end), [1] its write end */
+static int g_lat_efd;   /* nonzero: g_lat_fd[0] is an eventfd */
+static int g_lat_round; /* round the waiter is parked in */
+static int g_lat_bad, g_lat_early;
+static int64_t g_lat_sig[LAT_ROUNDS], g_lat_wake[LAT_ROUNDS];
+
+static int64_t
+lat_now(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static void
+lat_waiter(void *a)
+{
+	uint64_t v;
+	int i, rc;
+	(void)a;
+	for (i = 0; i < LAT_ROUNDS; i++) {
+		xtc_atomic_store_i32(&g_lat_round, i + 1, xtc_mo_seq_cst);
+		rc =
+		    xtc_accel_wait_fence(g_lat_fd[0], 5LL * 1000 * 1000 * 1000);
+		g_lat_wake[i] = lat_now();
+		if (rc != XTC_OK)
+			g_lat_bad++;
+		if (read(g_lat_fd[0], &v, g_lat_efd ? sizeof v : 1) <= 0)
+			g_lat_early++; /* woke with nothing written */
+	}
+	xtc_atomic_store_i32(&g_lat_round, -1, xtc_mo_seq_cst);
+}
+
+/* Plain thread: wait until the waiter is in round i (and parked; 200 us
+ * of slack covers the yield), sleep a little, signal, record the time. */
+static void *
+lat_signaller(void *a)
+{
+	struct timespec d;
+	uint64_t one = 1;
+	int i;
+	(void)a;
+	for (i = 0; i < LAT_ROUNDS; i++) {
+		while (
+		    xtc_atomic_load_i32(&g_lat_round, xtc_mo_seq_cst) != i + 1)
+			usleep(50);
+		d.tv_sec = 0;
+		d.tv_nsec = 200000 + (i % 7) * 50000;
+		nanosleep(&d, NULL);
+		g_lat_sig[i] = lat_now();
+		if (write(g_lat_fd[1], &one, g_lat_efd ? sizeof one : 1) <= 0)
+			g_lat_bad++;
+	}
+	return NULL;
+}
+
+static int
+lat_cmp(const void *a, const void *b)
+{
+	int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+/* One latency run on a pipe (efd 0) or an eventfd (efd 1). */
+static MunitResult
+wait_fence_lat_run(int efd)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t w;
+	pthread_t t;
+	int64_t lat[LAT_ROUNDS];
+	int i;
+
+	g_lat_efd = efd;
+	if (efd) {
+		g_lat_fd[0] = g_lat_fd[1] = eventfd(0, EFD_NONBLOCK);
+		munit_assert_int(g_lat_fd[0], >=, 0);
+	} else {
+		munit_assert_int(pipe(g_lat_fd), ==, 0);
+	}
+	g_lat_bad = g_lat_early = 0;
+	xtc_atomic_store_i32(&g_lat_round, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, lat_waiter, NULL, NULL, &w), ==,
+	    XTC_OK);
+	munit_assert_int(pthread_create(&t, NULL, lat_signaller, NULL), ==, 0);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(pthread_join(t, NULL), ==, 0);
+	xtc_loop_destroy(loop);
+	(void)close(g_lat_fd[0]);
+	if (!efd)
+		(void)close(g_lat_fd[1]);
+	munit_assert_int(g_lat_bad, ==, 0);
+	munit_assert_int(g_lat_early, ==, 0);
+	for (i = 0; i < LAT_ROUNDS; i++) {
+		munit_assert_int64(g_lat_wake[i], >=, g_lat_sig[i]);
+		lat[i] = g_lat_wake[i] - g_lat_sig[i];
+	}
+	qsort(lat, LAT_ROUNDS, sizeof lat[0], lat_cmp);
+	printf("# %s fence, %d rounds: signal->resume p50 %.1f us, "
+	       "p99 %.1f us, max %.1f us\n",
+	    efd ? "eventfd" : "pipe", LAT_ROUNDS,
+	    (double)lat[LAT_ROUNDS / 2] / 1e3,
+	    (double)lat[LAT_ROUNDS * 99 / 100] / 1e3,
+	    (double)lat[LAT_ROUNDS - 1] / 1e3);
+	return MUNIT_OK;
+}
+#endif
+
+static MunitResult
+test_wait_fence_pipe(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	if (!ACCEL_BUILT)
+		return MUNIT_SKIP;
+#if HAVE_EVENTFD && defined(XTC_HAVE_ACCEL)
+	return wait_fence_lat_run(0);
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+static MunitResult
+test_wait_fence_eventfd_lat(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	if (!ACCEL_BUILT)
+		return MUNIT_SKIP;
+#if HAVE_EVENTFD && defined(XTC_HAVE_ACCEL)
+	return wait_fence_lat_run(1);
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+/* ---- wait_fence on a DRM-exported sync_file (illumos: refused) ----
+ * The solnix DRM ports poll an exported sync_file ready before the GPU
+ * finishes, so the wait must refuse one with XTC_E_NOSYS rather than
+ * return XTC_OK early.  The test exports a real one: a signalled DRM
+ * syncobj on the first openable render node, through
+ * DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD with EXPORT_SYNC_FILE.  The solnix
+ * ports take the Linux ioctl encoding, so the two commands are spelled
+ * out here rather than taken from libdrm's headers, which illumos does
+ * not install in the default include path.  SKIP without a GPU. */
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+#include <fcntl.h>
+#include <sys/ioctl.h>
+
+struct t_syncobj_create {
+	uint32_t handle, flags;
+};
+struct t_syncobj_handle {
+	uint32_t handle, flags;
+	int32_t fd;
+	uint32_t pad;
+};
+/* DRM_IOWR('d', nr, size): (READ|WRITE) << 30 | size << 16 | 'd' << 8 | nr */
+#define T_DRM_IOWR(nr, sz)                                                     \
+	((3u << 30) | ((uint32_t)(sz) << 16) | ((uint32_t)'d' << 8) | (nr))
+#define T_SYNCOBJ_CREATE T_DRM_IOWR(0xBF, sizeof(struct t_syncobj_create))
+#define T_SYNCOBJ_TO_FD T_DRM_IOWR(0xC1, sizeof(struct t_syncobj_handle))
+
+static int g_drm_rc;
+
+/* 10 ms: long enough that a wait which parks reports the fd's poll (the
+ * bug returned XTC_OK here), short for the eventfd that never fires. */
+static void
+drm_waiter(void *arg)
+{
+	g_drm_rc = xtc_accel_wait_fence((int)(intptr_t)arg, 10 * 1000 * 1000);
+}
+
+/* A signalled syncobj's fence as a sync_file fd, or -1. */
+static int
+drm_sync_file(void)
+{
+	xtc_accel_dev_t devs[8];
+	struct t_syncobj_create c;
+	struct t_syncobj_handle h;
+	int n = 0, i, dfd = -1;
+
+	if (xtc_accel_probe(devs, 8, &n) != XTC_OK)
+		return -1;
+	for (i = 0; i < n && i < 8 && dfd < 0; i++)
+		dfd = open(devs[i].node, O_RDWR);
+	if (dfd < 0)
+		return -1;
+	memset(&c, 0, sizeof c);
+	c.flags = 1; /* DRM_SYNCOBJ_CREATE_SIGNALED */
+	memset(&h, 0, sizeof h);
+	h.fd = -1;
+	if (ioctl(dfd, T_SYNCOBJ_CREATE, &c) == 0) {
+		h.handle = c.handle;
+		h.flags = 1; /* EXPORT_SYNC_FILE */
+		if (ioctl(dfd, T_SYNCOBJ_TO_FD, &h) != 0)
+			h.fd = -1;
+	}
+	(void)close(dfd); /* the sync_file outlives it */
+	return h.fd;
+}
+
+/* The /wait_fence_drm body: refuse the sync_file, accept an eventfd. */
+static MunitResult
+wait_fence_drm_run(int sfd)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t w;
+	int efd;
+
+	g_drm_rc = 12345;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, drm_waiter, (void *)(intptr_t)sfd,
+	                     NULL, &w),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(g_drm_rc, ==, XTC_E_NOSYS);
+	/* An eventfd is a character device too (of the eventfd driver): the
+	 * refusal must not catch it.  Never signalled: it times out. */
+	efd = eventfd(0, EFD_NONBLOCK);
+	munit_assert_int(efd, >=, 0);
+	munit_assert_int(xtc_proc_spawn(loop, drm_waiter, (void *)(intptr_t)efd,
+	                     NULL, &w),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(g_drm_rc, ==, XTC_E_AGAIN);
+	xtc_loop_destroy(loop);
+	(void)close(efd);
+	(void)close(sfd);
+	return MUNIT_OK;
+}
+#endif
+
+static MunitResult
+test_wait_fence_drm(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	int sfd = drm_sync_file();
+
+	if (sfd < 0)
+		return MUNIT_SKIP; /* no GPU, or no syncobj support */
+	return wait_fence_drm_run(sfd);
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
 /* ---- run_blocking: runs the closure, returns its result ---- */
 static int
 compute_fn(void *arg)
@@ -417,6 +682,9 @@ static MunitTest tests[] = {
 	{ "/wait_fence_badfd",   test_wait_fence_badfd,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_mailbox", test_wait_fence_mailbox,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_stray_wake", test_wait_fence_stray_wake, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_pipe",    test_wait_fence_pipe,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_eventfd_lat", test_wait_fence_eventfd_lat, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_drm",     test_wait_fence_drm,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/run_blocking",       test_run_blocking,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

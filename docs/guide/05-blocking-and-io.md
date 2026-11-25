@@ -113,8 +113,17 @@ above instead.
 > runs: a simulated device hands out an fd it owns and makes it ready at
 > a seeded virtual time with `xtc_sim_fd_ready_at` (`xtc_sim(3)`).
 > That boundary is what keeps this a concurrency primitive rather than
-> a compute-runtime shim. Built only where the platform has the
-> DRM/accel subsystem (auto-detected; `--without-accel` to force off).
+> a compute-runtime shim. Built on Linux (where the DRM uapi header is
+> present), FreeBSD and illumos (auto-detected; `--without-accel` to
+> force off).
+
+On FreeBSD a DRM `sync_file` works as on Linux, through kqueue. On
+illumos an eventfd or pipe fence works, but the solnix DRM ports report
+a `sync_file` ready before its fence signals, so `xtc_accel_wait_fence`
+refuses one with `XTC_E_NOSYS`; wait for it with
+`xtc_accel_run_blocking` and `DRM_IOCTL_SYNCOBJ_WAIT` instead (see the
+CAVEATS in `xtc_accel(3)` and the
+[known issues]({{ '/reference/known-issues/' | relative_url }})).
 
 ## Scaling across cores: the executor
 

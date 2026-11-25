@@ -1417,8 +1417,8 @@ Optional Packages:
                           backend (default: no).
   --with-accel=auto|yes|no
                           Attached-compute (GPU/NPU) fence-wait + device probe
-                          support (default: auto -- on where the Linux
-                          DRM/accel subsystem is present).
+                          support (default: auto -- on for Linux with the DRM
+                          uapi header, FreeBSD, and illumos).
   --with-libunwind=auto|yes|no|PATH
                           Use the third-party libunwind for stack backtraces.
                           Default auto: libunwind is used only when both
@@ -4460,18 +4460,24 @@ XTC_DPDK_LIBS=$dpdk_libs
 # bridge over accelerator completion fences (src/ptc/accel.c).
 #
 # This needs NO vendor SDK and NO device library to build: the device
-# probe scans /dev/dri + /dev/accel via POSIX opendir + sysfs, and the
-# fence wait parks a fiber on a pollable sync_file fd through the
-# existing loop-readiness path.  So the only thing that gates it is
-# whether the platform HAS the Linux DRM/accel subsystem (the sync_file
-# / dma-fence fd + the /dev/dri, /dev/accel node convention).  We key
-# that off the Linux DRM uapi header; auto-detected, default on where
-# present, and forceable off with --without-accel.
+# probe scans /dev/dri (+ /dev/accel on Linux) with opendir, and the
+# fence wait parks a fiber on a pollable fence fd through the existing
+# loop-readiness path.  So what gates it is whether the platform's
+# fence fds are pollable through that path:
+#   - Linux: the DRM/accel subsystem (a dma-fence sync_file is
+#     epoll/io_uring pollable); keyed off the DRM uapi header.
+#   - FreeBSD (drm-kmod): a sync_file is a LinuxKPI file whose
+#     kqfilter reports EVFILT_READ when the fence signals; eventfd(2)
+#     is kqueue pollable.  No header needed.
+#   - illumos: eventfd and pipe fences are event-port pollable; DRM
+#     sync_files of the solnix ports are NOT (they poll ready at once),
+#     and the wait refuses them at run time (docs/KNOWN_ISSUES.md).
+# Auto-detected, default on there, forceable off with --without-accel.
 #
 # If libdrm is additionally available (pkg-config) we record it
 # (XTC_HAVE_LIBDRM) so a future richer fence path can use it -- but the
-# base sync_file poll path deliberately does not require it, so a
-# missing libdrm never disables accel support.
+# base poll path deliberately does not require it, so a missing libdrm
+# never disables accel support.
 
 # Check whether --with-accel was given.
 if test ${with_accel+y}
@@ -4517,7 +4523,11 @@ printf "%s\n" "#define STDC_HEADERS 1" >>confdefs.h
 fi
 if test "x$xtc_with_accel" != xno
 then :
-  ac_fn_c_check_header_compile "$LINENO" "linux/dma-buf.h" "ac_cv_header_linux_dma_buf_h" "$ac_includes_default"
+  case $host_os in #(
+  freebsd*|solaris*|illumos*) :
+    have_accel=yes ;; #(
+  *) :
+    ac_fn_c_check_header_compile "$LINENO" "linux/dma-buf.h" "ac_cv_header_linux_dma_buf_h" "$ac_includes_default"
 if test "x$ac_cv_header_linux_dma_buf_h" = xyes
 then :
   have_accel=yes
@@ -4541,12 +4551,13 @@ fi
  ;;
 esac
 fi
-
+ ;;
+esac
    if test "x$xtc_with_accel" = xyes && test "x$have_accel" = xno
 then :
-  as_fn_error $? "--with-accel=yes: no Linux DRM/accel uapi header found (this platform has no GPU/NPU subsystem support)" "$LINENO" 5
+  as_fn_error $? "--with-accel=yes: no pollable accelerator fence support on $host_os (Linux needs the DRM uapi header; FreeBSD and illumos need nothing)" "$LINENO" 5
 fi
-   # Optional libdrm enhancement (never required for the sync_file path).
+   # Optional libdrm enhancement (never required for the fence path).
    if test "x$have_accel" = xyes
 then :
   # Extract the first word of "pkg-config", so it can be a program name with args.
@@ -4604,6 +4615,10 @@ then :
 fi
 fi
 fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for attached-compute (accel) fence support" >&5
+printf %s "checking for attached-compute (accel) fence support... " >&6; }
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $have_accel" >&5
+printf "%s\n" "$have_accel" >&6; }
 if test "x$have_accel" = xyes
 then :
 

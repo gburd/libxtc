@@ -68,8 +68,9 @@
 /* Define to enable optional runtime lane policies. */
 #undef XTC_ENABLE_SCHED_POLICY
 
-/* Define to 1 if the platform has the DRM/accel subsystem for
-   attached-compute (GPU/NPU) fence-wait + device probe support */
+/* Define to 1 if accelerator fence fds are pollable on this platform (Linux
+   DRM/accel, FreeBSD drm-kmod, illumos) for the attached-compute (GPU/NPU)
+   fence-wait + device probe support */
 #undef XTC_HAVE_ACCEL
 
 /* Define to 1 to use the builtin _Unwind_Backtrace backend */

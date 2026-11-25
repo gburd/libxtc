@@ -6,6 +6,48 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): `xtc_accel_wait_fence` on FreeBSD and illumos
+
+Accelerator support (`XTC_HAVE_ACCEL`) was Linux-only.  2.4 builds it
+on FreeBSD and illumos as well, with the same wait: the fiber parks on
+the fence fd through the loop's readiness backend (kqueue, event
+ports) and holds no OS thread.  `xtc_accel_probe` lists
+`/dev/dri/renderD*` there and fills `driver` (FreeBSD: the first word
+of `sysctl hw.dri.<N-128>.name`; illumos: the owner of the node's major
+in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
+
+* **FreeBSD (drm-kmod): DRM fences work.**  A sync_file is a LinuxKPI
+  file whose `kqfilter` fires `EVFILT_READ` when the fence signals.
+  Measured on an amdgpu GPU (FreeBSD 15.1, drm-kmod 6.12): a fiber in
+  `xtc_accel_wait_fence` on a real SDMA-copy fence resumed 6.1 us
+  (p50) and 12.7 us (p99) after the fence signalled, never before it,
+  over 500 copies.  `DRM_IOCTL_SYNCOBJ_EVENTFD` and `eventfd(2)` work
+  too.
+* **illumos: eventfd and pipe fences work; DRM sync_files are
+  refused.**  The solnix DRM ports (i915, and nvidia_drm 615.71.09)
+  export a sync_file as a character device of the driver whose
+  `chpoll(9E)` reports it readable at once, signalled or not: the
+  DMA-buf branch of `i915_il_chpoll` in
+  `src/drm-port/i915/i915_illumos.c` (around line 416 of the solnix
+  tree, "MAP: implicit fences are not waited for; always ready"), and
+  `nvd_chpoll` in `src/drm-port/nvidia-drm/nvidia_drm_illumos.c`.
+  Measured on an Alder Lake i915: a 64 MiB batch's out fence polled
+  ready 8 us after submit, while the GPU finished 25 ms later.  Parking
+  on one would resume the fiber while the GPU still runs, so on
+  illumos `xtc_accel_wait_fence` (and the batch FENCE kind) refuse any
+  character device whose major belongs to a `/dev/dri` driver with
+  `XTC_E_NOSYS`, and log one warning per process: "a DRM sync_file is
+  not pollable on this illumos DRM port; use xtc_accel_run_blocking
+  with DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread
+  per wait.  The check costs one `fstat(2)` per wait (about 0.4 us).  An
+  eventfd or a pipe the runtime signals (a CUDA event bridged to an
+  eventfd) parks with no thread held, as on Linux.
+* **The fix belongs in the port.**  A real `chpoll` for sync_file
+  slots: `POLLIN` when `dma_fence_is_signaled()`, otherwise register a
+  `dma_fence_add_callback()` that calls `pollwakeup()` on the slot's
+  pollhead, and hand that pollhead back.  Once a fixed port can be
+  detected, the refusal can be lifted for it.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are

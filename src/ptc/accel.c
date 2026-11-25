@@ -8,8 +8,8 @@
  *	Attached-compute (GPU / NPU) fiber-parking bridge -- see
  *	src/inc/xtc_accel.h for the scope statement.  This file is
  *	ALWAYS compiled; the device-discovery path self-gates on
- *	XTC_HAVE_ACCEL (defined by configure when a DRM/accel subsystem
- *	is present), returning "no devices" / XTC_E_NOSYS otherwise, per
+ *	XTC_HAVE_ACCEL (defined by configure on Linux, FreeBSD and
+ *	illumos), returning "no devices" / XTC_E_NOSYS otherwise, per
  *	the module's "always linkable, NOSYS when unsupported"
  *	convention.
  *
@@ -32,6 +32,7 @@
 #include "xtc_proc.h"      /* xtc_proc_wait_fd */
 #include "xtc_blocking.h"  /* xtc_blocking_run */
 #include "os_time.h"       /* __os_clock_mono (sim-virtualized) */
+#include "xtc_log.h"       /* xtc_log_write */
 
 /* Internal; declared here and at its one caller (src/ptc/batch.c). */
 int __xtc_accel_fence_wait(int, int64_t, int (*)(void *), void *);
@@ -40,9 +41,21 @@ int __xtc_accel_fence_wait(int, int64_t, int (*)(void *), void *);
 
 #if defined(XTC_HAVE_ACCEL)
 #include <stdio.h>
+#include <stdlib.h>
 #include <dirent.h>
 #include <unistd.h>
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+#if defined(__sun)
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/mkdev.h>
+#include "os_thread.h" /* __os_call_once */
+#endif
 
+#if defined(__linux__)
 /*
  * Read the kernel driver name backing a DRM/accel device into
  * drv[0..drvsz) from sysfs (.../device/driver is a symlink whose
@@ -71,6 +84,74 @@ read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
 	 * regardless of optimization level -- driver names are short. */
 	(void)snprintf(drv, drvsz, "%.*s", (int)(drvsz - 1), base);
 }
+#elif defined(__FreeBSD__)
+/*
+ * FreeBSD (drm-kmod): the driver of /dev/dri/renderD<N> is the first
+ * word of sysctl hw.dri.<N-128>.name ("amdgpu 0x6f"), the mapping
+ * libdrm's drmParsePciBusInfo uses.  drm-kmod creates both nodes of a
+ * device, so card<i> and renderD<128+i> share hw.dri.<i>.  `cls` is
+ * unused (FreeBSD has no accel subsystem).  Best effort: "" on any
+ * failure.
+ */
+static void
+read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
+{
+	char oid[32];
+	char val[64];
+	size_t len = sizeof val - 1;
+	long idx;
+
+	(void)cls;
+	drv[0] = '\0';
+	if (strncmp(dev, "renderD", 7) != 0)
+		return;
+	idx = strtol(dev + 7, NULL, 10) - 128;
+	if (idx < 0 ||
+	    (size_t)snprintf(oid, sizeof oid, "hw.dri.%ld.name", idx) >=
+	        sizeof oid)
+		return;
+	if (sysctlbyname(oid, val, &len, NULL, 0) != 0)
+		return;
+	val[len] = '\0';
+	(void)snprintf(drv, drvsz, "%.*s", (int)strcspn(val, " "), val);
+}
+#elif defined(__sun)
+/*
+ * illumos: /dev/dri/<node> links into /devices, but the link names the
+ * device node ("pci@0,0/display@2:renderD128"), which for a PCI device
+ * is its class, not its driver.  The driver is the one that owns the
+ * node's major number, read from /etc/name_to_major ("i915 363",
+ * "nvidia_drm 369").  `cls` is unused.  Best effort: "" on any failure.
+ */
+static void
+read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
+{
+	char path[64];
+	char line[128];
+	char name[64];
+	struct stat st;
+	unsigned long maj;
+	FILE *f;
+
+	(void)cls;
+	drv[0] = '\0';
+	if ((size_t)snprintf(path, sizeof path, "/dev/dri/%s", dev) >=
+	        sizeof path ||
+	    stat(path, &st) != 0 || !S_ISCHR(st.st_mode))
+		return;
+	if ((f = fopen("/etc/name_to_major", "r")) == NULL)
+		return;
+	while (fgets(line, sizeof line, f) != NULL) {
+		if (sscanf(line, "%63s %lu", name, &maj) == 2 &&
+		    maj == (unsigned long)major(st.st_rdev)) {
+			(void)snprintf(drv, drvsz, "%.*s", (int)(drvsz - 1),
+			    name);
+			break;
+		}
+	}
+	(void)fclose(f);
+}
+#endif
 
 /*
  * Scan one device class directory (/dev/dri or /dev/accel) for nodes
@@ -119,6 +200,71 @@ scan_class(const char *devdir, const char *sysclass, const char *prefix,
 	(void)closedir(d);
 	return found;
 }
+
+#if defined(__sun)
+/*
+ * illumos refusal of DRM-exported fences.  The solnix DRM ports (i915,
+ * nvidia_drm) export a sync_file or dma-buf as a character-device fd of
+ * the driver itself, and their chpoll(9E) reports such an fd readable at
+ * once whether or not the fence has signalled (docs/KNOWN_ISSUES.md).
+ * Parking on one would resume the fiber while the GPU still runs, so
+ * the wait refuses any character device whose major belongs to a driver
+ * of a /dev/dri node.  An eventfd (its own driver's major) and a pipe
+ * (a FIFO) are unaffected.
+ *
+ * The majors are read once, by stat of every /dev/dri entry; a driver
+ * loaded after the first wait is not seen until the process restarts,
+ * which is the cost of keeping the per-wait check to one fstat(2).
+ */
+#define DRM_MAJOR_MAX 8
+static __os_once_t drm_majors_once = XTC_OS_ONCE_INIT;
+static major_t drm_majors[DRM_MAJOR_MAX];
+static int drm_nmajors;
+static int drm_warned; /* the refusal is logged once per process */
+
+static void
+drm_majors_load(void)
+{
+	char path[300];
+	struct stat st;
+	struct dirent *e;
+	DIR *d;
+	int i;
+
+	if ((d = opendir("/dev/dri")) == NULL)
+		return;
+	while ((e = readdir(d)) != NULL && drm_nmajors < DRM_MAJOR_MAX) {
+		if (e->d_name[0] == '.' ||
+		    (size_t)snprintf(path, sizeof path, "/dev/dri/%s",
+		        e->d_name) >= sizeof path ||
+		    stat(path, &st) != 0 || !S_ISCHR(st.st_mode))
+			continue;
+		for (i = 0; i < drm_nmajors; i++)
+			if (drm_majors[i] == major(st.st_rdev))
+				break;
+		if (i == drm_nmajors)
+			drm_majors[drm_nmajors++] = major(st.st_rdev);
+	}
+	(void)closedir(d);
+}
+
+/* True iff fd is a character device of a DRM driver.  An fstat(2)
+ * failure is "not DRM": the wait then reports the fd as usual. */
+static int
+fence_fd_is_drm(int fd)
+{
+	struct stat st;
+	int i;
+
+	if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
+		return 0;
+	(void)__os_call_once(&drm_majors_once, drm_majors_load);
+	for (i = 0; i < drm_nmajors; i++)
+		if (drm_majors[i] == major(st.st_rdev))
+			return 1;
+	return 0;
+}
+#endif /* __sun */
 #endif /* XTC_HAVE_ACCEL */
 
 int
@@ -169,6 +315,19 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 
 	if (fence_fd < 0)
 		return XTC_E_INVAL;
+#if defined(__sun)
+	if (fence_fd_is_drm(fence_fd)) {
+		if (xtc_atomic_exchange_i32(&drm_warned, 1, xtc_mo_relaxed) ==
+		    0)
+			xtc_log_write(xtc_log_default(), XTC_LOG_WARN,
+			    "xtc_accel_wait_fence: fd %d: a DRM sync_file is "
+			    "not pollable on this illumos DRM port; use "
+			    "xtc_accel_run_blocking with "
+			    "DRM_IOCTL_SYNCOBJ_WAIT",
+			    fence_fd);
+		return XTC_E_NOSYS;
+	}
+#endif
 	for (;;) {
 		if (stop != NULL && stop(arg))
 			return XTC_E_ABORTED;

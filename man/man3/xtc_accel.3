@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd July 23, 2026
+.Dd November 25, 2026
 .Dt XTC_ACCEL 3
 .Os
 .Sh NAME
@@ -33,7 +33,15 @@ file descriptor, the identical readiness event the loop already
 multiplexes for sockets and pipes.  A GPU fence fd and an NPU fence fd
 are indistinguishable to
 .Xr poll 2 ,
-so they are handled by one API here.
+so they are handled by one API here.  FreeBSD (drm-kmod) has the same
+render nodes and a
+.Vt sync_file
+that
+.Xr kqueue 2
+reports readable when its fence signals.  On illumos the render nodes
+exist, but see
+.Sx CAVEATS
+for its DRM fences.
 .Pp
 The
 .Nm xtc_accel
@@ -75,6 +83,13 @@ name if cheaply known (for example
 .Ql xe
 or
 .Ql intel_vpu ) .
+The driver name comes from
+.Pa /sys/class/drm
+on Linux, the first word of the sysctl
+.Va hw.dri.N.name
+on FreeBSD, and
+.Pa /etc/name_to_major
+on illumos.  FreeBSD and illumos have no NPU nodes.
 These are for device selection and observability by the consumer and
 its runtime;
 .Nm libxtc
@@ -149,7 +164,11 @@ on timeout (the fence never fired),
 .Dv XTC_E_INVAL
 on a bad file descriptor, or
 .Dv XTC_E_NOSYS
-when the library was built without accelerator support.
+when the library was built without accelerator support, or, on
+illumos, when
+.Fa fence_fd
+is a DRM driver's file (see
+.Sx CAVEATS ) .
 .Pp
 .Fn xtc_accel_run_blocking
 returns
@@ -168,8 +187,8 @@ Accelerator support is selected at configure time with
 .Fl -with-accel Ns = Ns Ar auto Ns | Ns Ar yes Ns | Ns Ar no
 (default
 .Ar auto :
-enabled where the Linux DRM/accel subsystem is present).  When it is
-not built in,
+enabled on Linux where the DRM uapi header is present, and on FreeBSD
+and illumos).  When it is not built in,
 .Fn xtc_accel_probe
 reports zero devices and
 .Fn xtc_accel_wait_fence
@@ -190,3 +209,28 @@ The
 facility appeared in
 .Nm libxtc
 1.30.
+.Sh CAVEATS
+On illumos the solnix DRM ports (i915 and nvidia_drm) export a
+.Vt sync_file
+as a character device of the driver that
+.Xr poll 2
+and event ports report readable at once, whether or not the fence has
+signalled: a wait on it would resume the fiber while the GPU still
+runs.
+.Fn xtc_accel_wait_fence
+therefore refuses, with
+.Dv XTC_E_NOSYS
+and a warning logged on the first refusal, any character device
+whose major number belongs to a driver of a
+.Pa /dev/dri
+node.  To wait for such a fence, call
+.Fn xtc_accel_run_blocking
+with a closure that issues
+.Dv DRM_IOCTL_SYNCOBJ_WAIT ,
+which holds one pool thread for the wait.  An
+.Xr eventfd 3C
+or a pipe that the consumer's runtime signals is unaffected and parks
+with no thread held, as on Linux.  The refusal costs one
+.Xr fstat 2
+per wait; the set of DRM majors is read once per process, so a DRM
+driver loaded later is not recognised until the process restarts.

@@ -20,9 +20,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
-#if defined(__linux__)
-#include <sys/eventfd.h>
 #include <unistd.h>
+/* The FENCE-kind tests stand an eventfd in for a device's completion
+ * fence; eventfd exists on the three platforms that build accel support
+ * (Linux, FreeBSD, illumos). */
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun)
+#include <sys/eventfd.h>
+#define HAVE_FENCE_EVENTFD 1
 #endif
 
 #ifdef XTC_ENABLE_SCHED_POLICY
@@ -781,7 +785,7 @@ asub(const xtc_batch_item_t *items, size_t n, void *user,
 			r->done_result = (--r->left == 0);
 		}
 		break;
-#if defined(__linux__)
+#if defined(HAVE_FENCE_EVENTFD)
 	case XTC_BATCH_EXEC_FENCE:
 		exec->fence_fd = c->fence_fd; /* app owns it; engine never closes */
 		for (i = 0; i < n; ++i) {
@@ -1187,7 +1191,7 @@ async_cancel_wakes_immediately(void)
 /* FENCE kind (native only): submit hands the engine an eventfd; a peer signals
  * it to complete the op. Proves the FENCE await (xtc_accel_wait_fence) wires
  * end-to-end. The app owns the fd; the engine never closes it. */
-#if defined(__linux__)
+#if defined(HAVE_FENCE_EVENTFD) && defined(XTC_HAVE_ACCEL)
 static void
 fence_peer(void *arg)
 {
@@ -1229,7 +1233,8 @@ async_fence_kind(void)
 static void
 async_fence_kind(void)
 {
-	puts("batch-async: FENCE test skipped (non-Linux)");
+	puts(
+	    "batch-async: FENCE test skipped (no accel support or no eventfd)");
 }
 #endif
 
@@ -2690,7 +2695,7 @@ oc_peer_drain(void *arg)
 static void
 async_fence_errors(void)
 {
-#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+#if defined(HAVE_FENCE_EVENTFD) && defined(XTC_HAVE_ACCEL)
 	struct oc *c = &g_oc;
 	xtc_batch_async_stats_t as = { .size = sizeof(as),
 		                       .version = XTC_BATCH_VERSION };
@@ -2786,7 +2791,7 @@ oc_peer_stray(void *arg)
 static void
 async_fence_stray_wake(void)
 {
-#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+#if defined(HAVE_FENCE_EVENTFD) && defined(XTC_HAVE_ACCEL)
 	struct oc *c = &g_oc;
 	oc_setup(c, "fence stray wake", XTC_BATCH_EXEC_FENCE, 2000000000LL);
 	c->fence_fd = eventfd(0, EFD_NONBLOCK);
@@ -2811,7 +2816,7 @@ oc_peer_cancel(void *arg)
 static void
 async_fence_close_cancel(void)
 {
-#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+#if defined(HAVE_FENCE_EVENTFD) && defined(XTC_HAVE_ACCEL)
 	struct oc *c = &g_oc;
 	oc_setup(c, "fence close(CANCEL)", XTC_BATCH_EXEC_FENCE, 0);
 	c->fence_fd = eventfd(0, EFD_NONBLOCK);
@@ -2890,7 +2895,7 @@ async_hint_on_landing(void)
 		oc_setup(c, kind ? "hint (FENCE, cancel_mt)" :
 		                   "hint (FUTURE, owner cancel)",
 		    kind ? XTC_BATCH_EXEC_FENCE : XTC_BATCH_EXEC_FUTURE, 0);
-#if !defined(__linux__) || !defined(XTC_HAVE_ACCEL)
+#if !defined(HAVE_FENCE_EVENTFD) || !defined(XTC_HAVE_ACCEL)
 		if (kind) {
 			assert(xtc_batch_shutdown(c->batch, XTC_BATCH_CANCEL)
 			       == XTC_OK);
