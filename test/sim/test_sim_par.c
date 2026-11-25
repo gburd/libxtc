@@ -25,10 +25,30 @@
  *	  (d) REPLAY: the same seed gives the same (worker, start, end)
  *	      trace hash and sim state hash.
  *
- *	Planted bug (src/inc/xtc_dst_inject.h) this test must catch:
- *	  100 PAR_LEAVE_EARLY  a worker leaves the join gate when it claims
- *	                       the last chunk of its slice, before running
- *	                       it, so a dispatch can return early.
+ *	  (e) liveness: no dispatch and no destroy would hang on threads
+ *	      (the stepper reports a state where the caller, or destroy,
+ *	      waits and no worker can move: __xtc_par_sim_violations).
+ *
+ *	  (f) a dispatching fiber that exits or is killed inside fn leaves
+ *	      the pool usable: the next dispatch runs every item once.
+ *
+ *	The stepper drives the same worker and caller machines the pool
+ *	threads run (par_worker_step, par_caller_step), and keeps each
+ *	virtual worker's state across dispatches, so a worker that read an
+ *	epoch and then slept acts during a later dispatch (a straddle).
+ *
+ *	Planted bugs (src/inc/xtc_dst_inject.h) this test must catch:
+ *	  100 PAR_LEAVE_EARLY   a worker leaves the join gate when it claims
+ *	                        the last chunk of its slice, before running
+ *	                        it, so a dispatch can return early.
+ *	  101 PAR_JOIN_CLOSED   a worker joins a closed gate.
+ *	  102 PAR_STOP_WAKE_ONE a dispatch or destroy wakes one parked
+ *	                        worker, not all.
+ *	  103 PAR_STRADDLE      a worker that read epoch E runs E+1's chunks
+ *	                        with E's shape.
+ *	  104 PAR_EXIT_WEDGE    a dispatch holds no recovery record, so a
+ *	                        fiber that exits in fn leaves the pool
+ *	                        "running" for good.
  *
  *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 24).
  */
@@ -49,6 +69,9 @@
 #include "xtc_sim.h"
 
 #define N_LOOPS 2
+
+int __xtc_par_sim_violations(void); /* par.c, test-only */
+uint64_t __xtc_par_sim_straddles(void);
 #define ROUNDS 40
 #define MAXN 600
 
@@ -61,6 +84,8 @@ struct run {
 	int lost;  /* an item that ran twice */
 	uint64_t trace;
 	uint64_t late, steals;
+	int hang;  /* the stepper found a would-be hang */
+	int viol0; /* __xtc_par_sim_violations at the seed's start */
 	int done;
 	xtc_exec_t *exec;
 };
@@ -106,6 +131,7 @@ driver(void *arg)
 	int round, i, n, chunk;
 
 	(void)arg;
+	p = NULL;
 	for (round = 0; round < ROUNDS; round++) {
 		if (round % 10 == 0) {
 			o.n_workers = 2 + (int)xtc_sim_rand(7);
@@ -121,6 +147,8 @@ driver(void *arg)
 		memset(g_r.hits, 0, sizeof g_r.hits);
 		if (xtc_par_run(p, rows, &g_r, n, chunk) != XTC_OK)
 			g_r.bad++;
+		if (g_r.bad || __xtc_par_sim_violations() != g_r.viol0)
+			break;
 		for (i = 0; i < n; i++) {
 			if (g_r.hits[i] == 0)
 				g_r.early++;
@@ -132,10 +160,136 @@ driver(void *arg)
 			g_r.late += st.late;
 			g_r.steals += st.steals;
 			xtc_par_destroy(p);
+			p = NULL;
 		}
 	}
+	if (p != NULL)
+		xtc_par_destroy(p);
+	g_r.hang = __xtc_par_sim_violations() - g_r.viol0;
 	g_r.done = 1;
 	(void)xtc_exec_stop(g_r.exec);
+}
+
+/*
+ * A dispatching fiber that dies inside fn (S4).  `victim` makes a pool
+ * and dispatches; its fn exits the fiber (xtc_exit_self) on a seeded
+ * chunk, or `killer` kills it (xtc_exit_pid) while fn yields.  Either
+ * way the pool must be usable afterwards: `after` runs a full dispatch
+ * on it and checks it.  A killed fiber's kill waits for the drain, so
+ * every item of the killed dispatch ran; an exiting one leaves the
+ * unclaimed chunks.
+ */
+static xtc_par_t *g_kp;
+static xtc_pid_t g_victim;
+static int g_kill_at, g_kill_calls, g_after_rc, g_after_bad;
+static int g_kill_hits[MAXN];
+static int g_exited, g_returned, g_killed_short;
+
+static void
+kill_fn(void *arg, int worker, int start, int end)
+{
+	int i;
+
+	(void)arg;
+	(void)worker;
+	for (i = start; i < end; i++)
+		g_kill_hits[i]++;
+	if (++g_kill_calls == g_kill_at) {
+		if (xtc_sim_rand(2) == 0) {
+			g_exited = 1;
+			(void)xtc_exit_self(1);
+		}
+		xtc_yield(); /* the killer runs here */
+	}
+}
+
+static void
+victim(void *arg)
+{
+	(void)arg;
+	(void)xtc_par_run(g_kp, kill_fn, NULL, 256, 4);
+	g_returned = 1; /* a kill must not let xtc_par_run return */
+	(void)xtc_exit_self(0);
+}
+
+/* After the victim died: a kill waited for the drain, so the killed
+ * dispatch ran every item once; an exit left some. */
+static void
+victim_check(void)
+{
+	int i;
+
+	if (g_exited)
+		return;
+	for (i = 0; i < 256; i++)
+		g_killed_short += g_kill_hits[i] != 1;
+}
+
+static void
+killer(void *arg)
+{
+	(void)arg;
+	while (g_kill_calls < g_kill_at)
+		xtc_yield();
+	(void)xtc_exit_pid(g_victim, 2);
+}
+
+static void
+after(void *arg)
+{
+	int i;
+
+	(void)arg;
+	(void)xtc_proc_sleep(1000 * 1000);
+	victim_check();
+	memset(g_kill_hits, 0, sizeof g_kill_hits);
+	g_after_rc = xtc_par_run(g_kp, kill_fn, NULL, 256, 4);
+	for (i = 0; i < 256; i++)
+		g_after_bad += g_kill_hits[i] != 1;
+	/* A wedged pool is still "running": destroying it aborts, so leak
+	 * it and let the seed report the failure. */
+	if (g_after_rc == XTC_OK)
+		xtc_par_destroy(g_kp);
+	g_after_bad += __xtc_par_sim_violations() != g_r.viol0;
+	(void)xtc_exec_stop(g_r.exec);
+}
+
+static int
+run_kill_seed(uint64_t seed)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	int rc;
+
+	memset(&g_r, 0, sizeof g_r);
+	g_r.viol0 = __xtc_par_sim_violations();
+	g_kill_calls = g_after_bad = g_exited = g_returned = 0;
+	g_killed_short = 0;
+	memset(g_kill_hits, 0, sizeof g_kill_hits);
+	g_after_rc = 99;
+	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                             sizeof(xtc_exec_opts_t),
+	                        .n_loops = 1 },
+	        &g_r.exec) != XTC_OK)
+		return -1;
+	xtc_sim_activate(seed);
+	o.n_workers = 4;
+	rc = xtc_par_create(&o, &g_kp);
+	g_kill_at = 1 + (int)xtc_sim_rand(32);
+	xtc_sim_deactivate();
+	if (rc != XTC_OK)
+		return -1;
+	(void)xtc_proc_spawn(xtc_exec_loop(g_r.exec, 0), victim, NULL, NULL,
+	    &g_victim);
+	(void)xtc_proc_spawn(xtc_exec_loop(g_r.exec, 0), killer, NULL, NULL,
+	    NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(g_r.exec, 0), after, NULL, NULL,
+	    NULL);
+	rc = xtc_sim_exec_run(g_r.exec, seed, 10000000);
+	xtc_exec_destroy(g_r.exec);
+	return rc == XTC_OK && g_after_rc == XTC_OK && g_after_bad == 0 &&
+	        !g_returned && g_killed_short == 0 ?
+	    0 :
+	    -1;
 }
 
 /* Noise fibers that run while a dispatch yields. */
@@ -154,6 +308,7 @@ run_seed(uint64_t seed, uint64_t *trace, uint64_t *state)
 	int rc;
 
 	memset(&g_r, 0, sizeof g_r);
+	g_r.viol0 = __xtc_par_sim_violations();
 	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
 	                                             sizeof(xtc_exec_opts_t),
 	                        .n_loops = N_LOOPS },
@@ -177,12 +332,21 @@ main(int argc, char **argv)
 {
 	uint64_t base = argc > 1 ? strtoull(argv[1], NULL, 0) : 0;
 	uint64_t count = argc > 2 ? strtoull(argv[2], NULL, 0) : 24;
-	uint64_t s, seed, t1, t2, h1, h2, late = 0, steals = 0;
+	uint64_t s, seed, t1, t2, h1, h2, late = 0, steals = 0, strad0;
 	int fails = 0;
 
+	strad0 = __xtc_par_sim_straddles();
 	for (s = base; s < base + count; s++) {
 		seed = 0x9E3779B97F4A7C15ull * (s + 1);
-		if (run_seed(seed, &t1, &h1) != 0) {
+		if (run_seed(seed, &t1, &h1) != 0 || g_r.hang) {
+			if (g_r.hang) {
+				printf(
+				    "  seed %llu: FAIL (a dispatch or destroy "
+				    "would hang on threads)\n",
+				    (unsigned long long)(s + 1));
+				fails++;
+				continue;
+			}
 			printf(
 			    "  seed %llu: FAIL (run did not quiesce: bad=%d)\n",
 			    (unsigned long long)(s + 1), g_r.bad);
@@ -209,10 +373,23 @@ main(int argc, char **argv)
 			fails++;
 		}
 	}
-	if (fails == 0 && (late == 0 || steals == 0)) {
-		printf("FAIL: the seeds never exercised a late join (%llu) or "
-		       "a steal (%llu)\n",
-		    (unsigned long long)late, (unsigned long long)steals);
+	strad0 = __xtc_par_sim_straddles() - strad0;
+	for (s = base; s < base + count; s++)
+		if (run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1)) != 0) {
+			printf("  seed %llu: FAIL (a dispatching fiber that "
+			       "died in fn: next dispatch rc %d with %d bad "
+			       "items; killed dispatch %d items short, "
+			       "returned %d)\n",
+			    (unsigned long long)(s + 1), g_after_rc,
+			    g_after_bad, g_killed_short, g_returned);
+			fails++;
+		}
+	if (fails == 0 && count >= 8 &&
+	    (late == 0 || steals == 0 || strad0 == 0)) {
+		printf("FAIL: the seeds never exercised a late join (%llu), "
+		       "a steal (%llu) or a straddle (%llu)\n",
+		    (unsigned long long)late, (unsigned long long)steals,
+		    (unsigned long long)strad0);
 		fails++;
 	}
 	if (fails) {
@@ -220,9 +397,9 @@ main(int argc, char **argv)
 		return 1;
 	}
 	printf("OK: xtc_par under DST -- %llu seeds x %d dispatches, every "
-	       "item ran once, %llu late joins, %llu steals, every seed "
-	       "replays\n",
+	       "item ran once, %llu late joins, %llu steals, %llu "
+	       "straddles, every seed replays\n",
 	    (unsigned long long)count, ROUNDS, (unsigned long long)late,
-	    (unsigned long long)steals);
+	    (unsigned long long)steals, (unsigned long long)strad0);
 	return 0;
 }

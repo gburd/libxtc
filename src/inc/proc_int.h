@@ -24,6 +24,11 @@
  * XTC_E_INVAL off a proc. */
 int __xtc_proc_at_exit_cancel(void (*fn)(void *), void *arg);
 
+/* Drop the calling proc's newest xtc_proc_recovery_track record (fn,
+ * arg) once its resource was released normally (proc.c).  XTC_OK, or
+ * XTC_E_NOTFOUND (absent, or off a proc). */
+int __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
+
 /* Owner/quiescent lookup on a live loop, including procs still in exit hooks.
  * One table probe, no registry walk (through 2.1 PIDs were executor-relative
  * and a global info scan could not establish this join). */

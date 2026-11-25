@@ -5730,6 +5730,31 @@ xtc_proc_recovery_untrack_fd(int fd)
 	return XTC_E_NOTFOUND;
 }
 
+/*
+ * Drop the most recent XTC_RECOV_CB record of (fn, arg), registered
+ * with xtc_proc_recovery_track, once the resource it guarded was
+ * released normally.  XTC_E_NOTFOUND if there is none (or off a proc).
+ * Internal (proc_int.h).
+ */
+int
+__xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
+{
+	struct xtc_proc *p = __current_proc;
+	int i, j;
+
+	if (p == NULL)
+		return XTC_E_NOTFOUND;
+	for (i = p->n_recov - 1; i >= 0; i--)
+		if (p->recov[i].kind == XTC_RECOV_CB && p->recov[i].fn == fn &&
+		    p->recov[i].ptr == arg) {
+			for (j = i; j < p->n_recov - 1; j++)
+				p->recov[j] = p->recov[j + 1];
+			p->n_recov--;
+			return XTC_OK;
+		}
+	return XTC_E_NOTFOUND;
+}
+
 /* ---------- A2: cancellation masking (uncancelable / poll) ----------
  *
  * MonadCancel's masking discipline for C.  A per-proc mask_depth counter

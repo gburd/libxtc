@@ -141,6 +141,10 @@ write_cases() {
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		"100;test_sim_par;0;1;a dispatch returned before every item ran" \
+		"101;test_sim_par;0;1;(a dispatch or destroy would hang on threads|a dispatch returned before every item ran)" \
+		"102;test_sim_par;0;1;a dispatch or destroy would hang on threads" \
+		"103;test_sim_par;0;1;a dispatch returned before every item ran" \
+		"104;test_sim_par;0;1;a dispatching fiber that died in fn" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -245,6 +249,14 @@ write_cases() {
 #               dump that removes its tombstone) takes a fresh id and is empty
 # 100 PAR_LEAVE_EARLY par.c a worker leaves the join gate before running the
 #               last chunk of its slice -> xtc_par_run returns with every item run
+# 101 PAR_JOIN_CLOSED par.c a worker joins a closed gate -> no worker joins
+#               a dispatch the caller has stopped waiting for
+# 102 PAR_STOP_WAKE_ONE par.c one parked worker is woken, not all -> every
+#               parked worker wakes for a dispatch and for shutdown
+# 103 PAR_STRADDLE par.c a worker that read epoch E runs E+1's chunks with
+#               E's shape -> a worker joins only the epoch it read
+# 104 PAR_EXIT_WEDGE par.c no recovery record for a dispatch -> a pool
+#               whose dispatching proc exits in fn runs its next dispatch
 # 82 SCANSHORT  xstore.c a failed base-scan read ends the scan as the
 #               table's end -> a scan whose read failed returns no count
 # 83 PKREAD     xstore.c the INSERT key check reads an unreadable row as

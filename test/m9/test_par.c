@@ -9,7 +9,8 @@
  *	the caller is worker 0; a busy pool thread's slice is stolen rather
  *	than waited for; a re-entrant run is refused; the pool shows in
  *	xtc_inspect_pars; and the options and stats follow the size-first
- *	rules.
+ *	rules.  A dispatching fiber that exits inside fn leaves the pool
+ *	usable, and a forked child's pool refuses to run and frees cleanly.
  */
 
 #ifndef _GNU_SOURCE
@@ -18,10 +19,16 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_loop.h"
 #include "xtc_par.h"
+#include "xtc_proc.h"
 #include "xtc_thread.h"
 
 #define MAXN 5000
@@ -283,12 +290,97 @@ test_api(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A proc dispatches and exits from fn on its 5th chunk. */
+static xtc_par_t *g_ep;
+static int g_ecalls;
+
+static void
+exit_fn(void *arg, int worker, int start, int end)
+{
+	(void)arg;
+	(void)start;
+	(void)end;
+	if (worker == 0 &&
+	    xtc_atomic_fetch_add_i32(&g_ecalls, 1, xtc_mo_relaxed) == 4)
+		(void)xtc_exit_self(1);
+}
+
+static void
+exit_proc(void *arg)
+{
+	(void)arg;
+	(void)xtc_par_run(g_ep, exit_fn, NULL, 4000, 1);
+}
+
+/*
+ * The dispatching proc exits inside fn: the pool's recovery record
+ * drains the joined threads, and the next dispatch runs every item.
+ */
+static MunitResult
+test_fiber_exit(const MunitParameter p[], void *d)
+{
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_loop_t *loop;
+	int i;
+
+	(void)p;
+	(void)d;
+	g_ep = mkpool(4, -1);
+	g_ecalls = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, exit_proc, NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(xtc_par_run(g_ep, cover_fn, c, 3000, 7), ==, XTC_OK);
+	for (i = 0; i < 3000; i++)
+		munit_assert_int(c->hits[i], ==, 1);
+	xtc_par_destroy(g_ep);
+	free(c);
+	return MUNIT_OK;
+}
+
+/* fork: the child's pool refuses to run and frees without joining. */
+static MunitResult
+test_fork(const MunitParameter p[], void *d)
+{
+#if defined(_WIN32)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
+#else
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_par_t *pool = mkpool(4, -1);
+	int st = 0;
+	pid_t pid;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_par_run(pool, cover_fn, c, 100, 1), ==, XTC_OK);
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		int rc = xtc_par_run(pool, cover_fn, c, 100, 1);
+		xtc_par_destroy(pool);
+		_exit(rc == XTC_E_STATE ? 0 : 1);
+	}
+	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+	munit_assert_true(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	xtc_par_destroy(pool);
+	free(c);
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/many", test_many, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/steal_busy_core", test_steal_busy_core, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/api", test_api, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fiber_exit", test_fiber_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/fork", test_fork, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m9/par", tests, NULL, 1,
 	MUNIT_SUITE_OPTION_NONE };

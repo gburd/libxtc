@@ -87,13 +87,19 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * thread that stalls every fiber of the loop.  One dispatch at a time:
  * a second xtc_par_run on the same pool while one runs (from another
  * thread, or from inside fn) returns XTC_E_STATE and runs nothing.
- * XTC_OK; XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0.
+ * On a proc, kills are masked for the dispatch (a kill takes effect
+ * once it has drained, and xtc_par_run does not return); a proc that
+ * exits or faults inside fn leaves the pool usable for the next run.
+ * In a forked child the pool refuses (XTC_E_STATE).  XTC_OK;
+ * XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0; XTC_E_INTERNAL
+ * under the simulator for a dispatch that would hang on threads.
  */
 XTC_API int  xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n,
              int chunk);
 
 /* Stop and join the threads, then free the pool.  Not while a dispatch
- * runs.  A no-op on NULL. */
+ * runs (that aborts).  In a forked child it frees without joining.  A
+ * no-op on NULL. */
 XTC_API void xtc_par_destroy(xtc_par_t *p);
 
 /*

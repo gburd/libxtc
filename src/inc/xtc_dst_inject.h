@@ -445,4 +445,35 @@
  */
 #define XTC_DST_BUG_PAR_LEAVE_EARLY 100
 
+/*
+ * 101 PAR_JOIN_CLOSED: an xtc_par worker's join ignores the gate's
+ * closed bit, so a worker that read epoch E joins after the caller
+ * closed E and stopped waiting for joiners (test_sim_par: a dispatch
+ * returned early, or a later one "would hang").
+ */
+#define XTC_DST_BUG_PAR_JOIN_CLOSED 101
+
+/*
+ * 102 PAR_STOP_WAKE_ONE: xtc_par wakes one parked worker instead of all
+ * of them, at a dispatch's open and at shutdown, so xtc_par_destroy
+ * waits forever on the others (test_sim_par: "destroy would hang").
+ */
+#define XTC_DST_BUG_PAR_STOP_WAKE_ONE 102
+
+/*
+ * 103 PAR_STRADDLE: an xtc_par worker takes the dispatch's shape when
+ * it reads the epoch, not after it joins, and joins whatever epoch is
+ * open; a worker that read epoch E and joins E+1 runs E+1's chunks with
+ * E's n and chunk (test_sim_par: an item ran twice or not at all).
+ */
+#define XTC_DST_BUG_PAR_STRADDLE 103
+
+/*
+ * 104 PAR_EXIT_WEDGE: xtc_par_run holds no recovery record for the
+ * dispatch, so a proc that exits inside fn leaves the pool marked
+ * running, and every later run is XTC_E_STATE (test_sim_par: "a
+ * dispatching fiber that died in fn").
+ */
+#define XTC_DST_BUG_PAR_EXIT_WEDGE 104
+
 #endif /* XTC_DST_INJECT_H */
