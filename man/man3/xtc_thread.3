@@ -98,8 +98,9 @@ thread, say), until one of
 fires or
 .Fa timeout_ns
 passes (negative: no limit; 0: poll).
-The timeout keeps its nanoseconds on Linux, FreeBSD and illumos
-.Pq Xr ppoll 2 ;
+The timeout keeps its nanoseconds on Linux and FreeBSD
+.Pq Xr ppoll 2 .
+On illumos it sleeps to the next clock tick (1 ms by default), and
 elsewhere (macOS, the other BSDs, Windows) it is rounded up to whole
 milliseconds.
 An item is an fd

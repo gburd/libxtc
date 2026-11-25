@@ -102,8 +102,9 @@ typedef struct xtc_wait_item {
  * xtc_thrd_wait --
  *	Wait on items[0..n): fds for readiness and notifies for a signal.
  *	timeout_ns < 0 waits forever, 0 polls; the timeout keeps its
- *	nanoseconds on Linux, FreeBSD and illumos (ppoll) and rounds up to
- *	whole milliseconds elsewhere, and it is real time even while a
+ *	nanoseconds on Linux and FreeBSD (ppoll), is tick-grained (1 ms) on
+ *	illumos, and rounds up to whole milliseconds elsewhere; it is real
+ *	time even while a
  *	simulation runs on another thread.  On return every item's
  *	revents says whether it fired, and *out_ready (may be NULL) counts
  *	the items that did.  A notify that fired had its signal CONSUMED,

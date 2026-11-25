@@ -374,10 +374,11 @@ test_foreign_promise(const MunitParameter p[], void *d)
 }
 
 /*
- * A timeout keeps sub-millisecond precision where ppoll exists (Linux,
- * FreeBSD, illumos): a 100 us wait returns well before a whole
- * millisecond.  Elsewhere it rounds up to whole milliseconds, which the
- * man page says.
+ * A timeout keeps sub-millisecond precision on Linux and FreeBSD (ppoll
+ * with high-resolution timers): a 100 us wait returns well before a
+ * whole millisecond.  illumos's ppoll sleeps to the 1 ms clock tick, and
+ * the other platforms round up to whole milliseconds, which the man page
+ * says.
  */
 static MunitResult
 test_timeout_ns(const MunitParameter p[], void *d)
@@ -405,7 +406,7 @@ test_timeout_ns(const MunitParameter p[], void *d)
 	xtc_notify_destroy(n);
 	fprintf(stderr, "  100 us wait: best %lld us\n",
 	    (long long)(best / 1000));
-#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun)
+#if defined(__linux__) || defined(__FreeBSD__)
 	munit_assert_llong((long long)best, <, 900 * 1000);
 #endif
 	return MUNIT_OK;

@@ -284,8 +284,8 @@ tw_left(int64_t deadline)
 
 /*
  * poll the set for at most ns (-1: no limit).  ppoll keeps the ns where
- * the platform has it (Linux, FreeBSD, illumos); poll and WSAPoll round
- * up to whole milliseconds.
+ * the platform has it (Linux, FreeBSD; illumos's sleeps to the clock
+ * tick); poll and WSAPoll round up to whole milliseconds.
  */
 static int
 tw_poll(tw_pollfd *pf, int n, int64_t ns)
