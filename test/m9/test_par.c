@@ -388,6 +388,20 @@ caller_first(int *once, int worker)
 	return 0;
 }
 
+/*
+ * POSIX, and not under TSan: its runtime does not support a fork while
+ * other threads run, and the child dies in it (CHECK failed in
+ * tsan_rtl_proc.cpp) when the fork lands while pool threads are in fn.
+ */
+#if !defined(_WIN32) && !defined(__SANITIZE_THREAD__)
+#define FORK_TEST 1
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#undef FORK_TEST
+#endif
+#endif
+#endif
+
 static xtc_par_t *g_fp;
 /* 1 exit, 2 fault, 3 park until the loop is destroyed, 4 as 3 on coroutines */
 static int g_fmode;
@@ -397,8 +411,12 @@ static int g_fdestroyed; /* mode 3: xtc_loop_destroy returned */
 static int g_flate;      /* reads made after that */
 static int g_fonce;      /* caller_first */
 static xtc_loop_t *g_floop;
-static int g_ffork;      /* mode 3: stop only once g_ffork_st is set */
+static int g_ffork;      /* mode 3: fork, stop once g_ffork_st is set */
 static int g_ffork_st;   /* the forked child's wait status, or -1 */
+#if defined(FORK_TEST)
+static pthread_t g_ffork_th;
+static void *forker(void *arg);
+#endif
 static volatile uintptr_t g_wild = 0x10; /* a volatile: no -Warray-bounds */
 
 static void
@@ -497,6 +515,11 @@ frame_run(int mode)
 	g_fp = mkpool(4, 1000 * 1000);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	xtc_atomic_store_ptr(&g_floop, loop, xtc_mo_release);
+#if defined(FORK_TEST)
+	if (g_ffork)
+		munit_assert_int(pthread_create(&g_ffork_th, NULL, forker, NULL),
+		    ==, 0);
+#endif
 	if (mode == 4) {
 		munit_assert_int(xtc_coro_spawn(loop, frame_coro, NULL, NULL),
 		    ==, XTC_OK);
@@ -580,7 +603,7 @@ test_destroy_parked_coro(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-#if !defined(_WIN32)
+#if defined(FORK_TEST)
 /*
  * While the proc is parked in fn, fork; the child destroys the inherited
  * loop and exits.  The child has none of the pool's threads, so it must
@@ -612,20 +635,17 @@ forker(void *arg)
 static MunitResult
 test_destroy_parked_fork(const MunitParameter p[], void *d)
 {
-#if defined(_WIN32)
+#if !defined(FORK_TEST)
 	(void)p;
 	(void)d;
 	return MUNIT_SKIP;
 #else
-	pthread_t th;
-
 	(void)p;
 	(void)d;
 	g_ffork = 1;
 	g_ffork_st = -1;
-	munit_assert_int(pthread_create(&th, NULL, forker, NULL), ==, 0);
 	munit_assert_int(frame_run(3), ==, XTC_OK);
-	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(pthread_join(g_ffork_th, NULL), ==, 0);
 	munit_assert_true(WIFEXITED(g_ffork_st));
 	munit_assert_int(WEXITSTATUS(g_ffork_st), ==, 0);
 	munit_assert_int(g_flate, ==, 0);
