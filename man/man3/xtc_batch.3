@@ -517,11 +517,24 @@ owner loop, whatever n is.
 RESULTS. The call returns once the change is queued, before it is applied,
 so it cannot report "no room to grow" itself. XTC_OK means the change was
 accepted; XTC_E_AGAIN means the ring or the control records are full and
-nothing was queued (retry, as for submit_mt); XTC_E_INVAL is a zero handle
+nothing was queued (see BACKING OFF below); XTC_E_INVAL is a zero handle
 or charge, or an unknown op, or a driver that has finished; XTC_E_RANGE a
 charge above resource_capacity or n above mt_queue_cap; XTC_E_NOSYS mt
 disabled, or a recharge on a group with no charge_refused callback. Every
-change is checked before any is queued. When applied:
+change is checked before any is queued.
+.PP
+BACKING OFF. An XTC_E_AGAIN is transient while the driver lives: a refused
+call wakes the driver, also out of an offload wait of any kind, and the
+driver's drain returns the records, so a retry gets through while the
+operation still runs. It does not get through at once, so the caller must
+back off and let the driver run between attempts: a plain thread yields its
+CPU (sched_yield) or sleeps, a fiber calls xtc_yield or xtc_proc_sleep, as
+for submit_mt. Never spin on XTC_E_AGAIN. A device thread that plans while
+the operation runs is the thread that completes it, so a spin there waits
+on itself: on a fiber of the driver's loop the driver cannot run at all
+until the fiber yields, and on a plain thread a bare retry loop takes the
+control-record pool's lock as fast as it can and starves the driver of it.
+When applied:
 .IP \(bu 3
 A recharge applies as the owner form does: a waiting member, or a hand-in
 held for a slot, takes the new charge for its admission; an admitted
@@ -582,12 +595,16 @@ if (pool_free(pool) == 0) {
 	victim = pick_victim(); /* not one that just returned */
 	v[n++] = (xtc_batch_change_t){ XTC_BATCH_CHANGE_PREEMPT,
 	                               victim->h, 0 };
-	unplan(victim);
 }
 v[n++] = (xtc_batch_change_t){ XTC_BATCH_CHANGE_RECHARGE, a->h,
                                a->blocks + 1 };
-if (xtc_batch_change_mt(g, v, n) == XTC_OK)
+while ((rc = xtc_batch_change_mt(g, v, n)) == XTC_E_AGAIN)
+	sched_yield(); /* the driver returns the records */
+if (rc == XTC_OK) {
+	if (n == 2)
+		unplan(victim);
 	a->blocks++; /* refused later only if the accounting disagrees */
+}
 .fi
 The planner's own block accounting decides; charge_refused is the alarm
 for the case where the group's view and the planner's differ.

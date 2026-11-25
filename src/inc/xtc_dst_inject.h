@@ -451,6 +451,25 @@
 #define XTC_DST_BUG_BATCH_MT_NOWAKE 123
 
 /*
+ * 124 BATCH_MT_AGAIN_NOWAKE: an xtc_batch_change_mt that finds too few
+ * free control records returns XTC_E_AGAIN without waking the driver, so
+ * the records earlier changes left on the ring (pushed with no wake while
+ * an op runs) stay out until the op ends, and a planner that retries on
+ * the thread that completes the op waits on itself (test_sim_batch: "a
+ * change_mt stayed refused while the op ran").
+ */
+#define XTC_DST_BUG_BATCH_MT_AGAIN_NOWAKE 124
+
+/*
+ * 125 BATCH_MT_FENCE_NOWAKE: the wake a cross-loop change or cancel gives
+ * the driver misses a FENCE await (no xtc_proc_wake), so once a planner
+ * has used up the control records during a FENCE op every later change
+ * and cancel_mt gets XTC_E_AGAIN until the fence signals
+ * (test_sim_batch: "a change_mt stayed refused while the op ran").
+ */
+#define XTC_DST_BUG_BATCH_MT_FENCE_NOWAKE 125
+
+/*
  * 76 RMARK_LATE: xtc_recv_match_since starts after what has arrived by
  * the time of the receive, not by the time of xtc_recv_mark, so a reply
  * that arrived after the mark and before the receive is skipped

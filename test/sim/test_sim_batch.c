@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef XTC_ENABLE_SCHED_POLICY
 int
@@ -1659,6 +1660,281 @@ wrun(uint64_t seed)
 	return 0;
 }
 
+/* FENCE ops and a planner that retries on XTC_E_AGAIN (davros's shape on
+ * a FENCE group).  The group runs FENCE ops on loop 0, each on a pipe the
+ * test owns; a device proc on loop 1 plays the device thread that
+ * completes each op: while the op runs it pushes changes, backing off
+ * 1 virtual ms on each XTC_E_AGAIN, and only then schedules the fence
+ * (xtc_sim_fd_ready_at).  Per op, a seeded mode:
+ *   singles  FSINGLES one-change recharge_mt calls, more than the
+ *            control records: once they run out, a call gets through
+ *            only if a change reaches the driver parked in its FENCE
+ *            wait (xtc_proc_wait_fd, which a notify does not end);
+ *   vector   one recharge_mt (3 of 4 records free: no wake), then a
+ *            vector of all 4: it gets through only if the refused call
+ *            woke the driver to return the record;
+ *   cancel   the singles, then a cancel_mt of B (the control records
+ *            are shared, so a starved pool starves the cancel too).
+ * Then one last recharge of A to a seeded charge, pushed with no wake:
+ * the drain before collect must apply it.
+ * Invariants: no call stays refused for FBOUND backoffs ("a change_mt
+ * stayed refused while the op ran"); at each collect the reservation is
+ * A's last charge plus B's ("the group's reservation at a FENCE collect
+ * differs from the model"); A ends XTC_OK after its steps, B XTC_OK or,
+ * after a cancel, XTC_E_ABORTED. */
+#define FSINGLES 9
+#define FBOUND 1000
+struct ffix {
+	uint64_t seed;
+	xtc_batch_t *g;
+	uint64_t ha, hb, charge_a, charge_b;
+	int fd[2], ops, collects, a_need, a_runs, cancelled, finished;
+	int outcome_a, outcome_b;
+	const char *bad;
+	struct trace *trace;
+};
+
+static void
+ffail(struct ffix *f, const char *why)
+{
+	if (f->bad == NULL)
+		f->bad = why;
+}
+
+static void
+fevent(struct ffix *f, uint64_t k, uint64_t a, uint64_t b, uint64_t c)
+{
+	struct trace *t = f->trace;
+	if (t->used + 4 > TRACE_WORDS) {
+		ffail(f, "ftrace capacity");
+		return;
+	}
+	t->words[t->used++] = k;
+	t->words[t->used++] = a;
+	t->words[t->used++] = b;
+	t->words[t->used++] = c;
+}
+
+static int
+fsubmit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	struct ffix *f = user;
+	(void)items;
+	/* The last op's fence is still readable: withdraw it. */
+	(void)xtc_sim_fd_ready_at(f->fd[0], 0, 0);
+	exec->kind = XTC_BATCH_EXEC_FENCE;
+	exec->fence_fd = f->fd[0];
+	f->ops++;
+	fevent(f, 500, n, (uint64_t)f->ops, 0);
+	return XTC_OK;
+}
+
+static int
+fcollect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	struct ffix *f = user;
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	uint64_t model = 0;
+	size_t i;
+	/* A cancelled B still holds its unit at this collect: it is
+	 * released when the collect ends it. */
+	for (i = 0; i < n; ++i)
+		model += items[i].handle == f->ha ? f->charge_a : f->charge_b;
+	if (exec_status != XTC_BATCH_EXEC_OK)
+		ffail(f, "exec status");
+	if (xtc_batch_get_stats(f->g, &s) != XTC_OK)
+		ffail(f, "stats");
+	if (s.reserved_units != model)
+		ffail(f,
+		    "the group's reservation at a FENCE collect differs "
+		    "from the model");
+	for (i = 0; i < n; ++i) {
+		if (items[i].handle == f->ha)
+			results[i].state = ++f->a_runs >= f->a_need ?
+			    XTC_BATCH_DONE :
+			    XTC_BATCH_CONTINUE;
+		else
+			results[i].state = f->a_runs >= f->a_need ?
+			    XTC_BATCH_DONE :
+			    XTC_BATCH_CONTINUE;
+	}
+	f->collects++;
+	fevent(f, 501, n, s.reserved_units, (uint64_t)f->collects);
+	return XTC_OK;
+}
+
+static void
+fcomplete(uint64_t handle, void *request, int outcome, void *user)
+{
+	struct ffix *f = user;
+	(void)request;
+	if (handle == f->ha)
+		f->outcome_a = outcome;
+	else
+		f->outcome_b = outcome;
+	fevent(f, 502, handle == f->ha, (uint64_t)(int64_t)outcome, 0);
+}
+
+static void
+frefused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)want;
+	(void)kept;
+	ffail(user, "an unexpected recharge refusal"); /* every growth fits */
+}
+
+/* Push one vector, backing off on XTC_E_AGAIN as a planner on the
+ * device thread must: it cannot complete the op while it waits. */
+static void
+fpush(struct ffix *f, const xtc_batch_change_t *v, size_t n, int cancel)
+{
+	int rc, t;
+	for (t = 0; t < FBOUND; ++t) {
+		rc = cancel ? xtc_batch_cancel_mt(f->g, f->hb) :
+		              xtc_batch_change_mt(f->g, v, n);
+		if (rc == XTC_OK)
+			return;
+		if (rc != XTC_E_AGAIN) {
+			ffail(f, "change_mt rc");
+			return;
+		}
+		(void)xtc_proc_sleep(1000 * 1000);
+	}
+	ffail(f, "a change_mt stayed refused while the op ran");
+}
+
+/* One op's plan: the seeded mode, then the last, no-wake recharge. */
+static void
+fplan(struct ffix *f)
+{
+	xtc_batch_change_t v[4];
+	int mode = (int)((f->seed >> (f->ops % 13)) % 3), i;
+	for (i = 0; i < 4; ++i)
+		v[i] = (xtc_batch_change_t) { XTC_BATCH_CHANGE_RECHARGE, f->ha,
+			f->charge_a };
+	if (mode == 1) {
+		fpush(f, v, 1, 0);
+		fpush(f, v, 4, 0);
+	} else {
+		for (i = 0; i < FSINGLES; ++i)
+			fpush(f, v, 1, 0);
+		if (mode == 2 && !f->cancelled) {
+			fpush(f, NULL, 0, 1);
+			f->cancelled = 1;
+		}
+	}
+	/* Let the driver drain and return every record, so the last change
+	 * is one the driver is not woken for. */
+	(void)xtc_proc_sleep(1000 * 1000);
+	f->charge_a = 1 + (f->seed + (uint64_t)f->ops) % 3;
+	v[0].charge = f->charge_a;
+	fpush(f, v, 1, 0);
+	fevent(f, 503, (uint64_t)mode, f->charge_a, (uint64_t)f->ops);
+}
+
+static void
+fdevice(void *arg)
+{
+	struct ffix *f = arg;
+	int planned = 0;
+	long guard = 0;
+	while (f->outcome_a == 1 && f->bad == NULL) {
+		if (++guard > 200000) {
+			ffail(f, "device bound");
+			break;
+		}
+		if (f->ops == planned || f->collects != planned) {
+			(void)xtc_proc_sleep(100 * 1000);
+			continue;
+		}
+		/* The op is in flight: let the driver park in its fence
+		 * wait, plan, then complete the op. */
+		(void)xtc_proc_sleep(
+		    1000 * (int64_t)(1 + (f->seed >> (f->ops % 7)) % 5));
+		fplan(f);
+		planned = f->ops;
+		(void)xtc_sim_fd_ready_at(f->fd[0],
+		    xtc_clock_mono() + 1000 * 1000, XTC_IO_READABLE);
+	}
+	f->finished = 1;
+}
+
+static void
+fowner(void *arg)
+{
+	struct ffix *f = arg;
+	while (!f->finished)
+		(void)xtc_proc_sleep(1000 * 1000);
+	(void)xtc_batch_shutdown(f->g, XTC_BATCH_CANCEL);
+}
+
+static int
+frun(uint64_t seed, struct trace *trace)
+{
+	static struct ffix f;
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 2,
+		.max_active = 2,
+		.resource_capacity = 4,
+		.mt_queue_cap = 4,
+		.submit = fsubmit,
+		.collect = fcollect,
+		.complete = fcomplete,
+		.charge_refused = frefused,
+		.user = &f };
+	xtc_exec_t *exec = NULL;
+	int rc;
+	memset(&f, 0, sizeof f);
+	f.seed = seed;
+	f.trace = trace;
+	trace->used = 0;
+	f.charge_a = f.charge_b = 1;
+	f.a_need = 3 + (int)(seed % 5);
+	f.outcome_a = f.outcome_b = 1;
+	if (pipe(f.fd) != 0)
+		return -1;
+	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                             sizeof(xtc_exec_opts_t),
+	                        .n_loops = 2 },
+	        &exec) != XTC_OK ||
+	    xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &f.g) !=
+	        XTC_OK ||
+	    xtc_batch_submit(f.g, NULL, 1, &f.ha) != XTC_OK ||
+	    xtc_batch_submit(f.g, NULL, 1, &f.hb) != XTC_OK)
+		return -1;
+	(void)xtc_proc_spawn(xtc_exec_loop(exec, 1), fdevice, &f, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(exec, 0), fowner, &f, NULL, NULL);
+	rc = xtc_sim_exec_run(exec, seed, 4000000);
+	(void)xtc_sim_fd_ready_at(f.fd[0], 0, 0);
+	if (f.bad == NULL && rc != XTC_OK)
+		f.bad = "the FENCE run did not quiesce";
+	if (f.bad == NULL && (f.outcome_a != XTC_OK || f.a_runs != f.a_need))
+		f.bad = "A did not run exactly its steps";
+	if (f.bad == NULL &&
+	    f.outcome_b != (f.cancelled ? XTC_E_ABORTED : XTC_OK))
+		f.bad = "B did not end as its cancel says";
+	if (f.bad == NULL && xtc_batch_destroy(f.g) != XTC_OK)
+		f.bad = "destroy";
+	xtc_exec_destroy(exec);
+	(void)close(f.fd[0]);
+	(void)close(f.fd[1]);
+	if (f.bad != NULL) {
+		fprintf(stderr,
+		    "FAIL: cbatch seed=%" PRIu64 " fence ops=%d: %s\n", seed,
+		    f.ops, f.bad);
+		return -1;
+	}
+	fevent(&f, 504, (uint64_t)f.ops, (uint64_t)f.cancelled, 0);
+	return f.cancelled;
+}
+
 static uint64_t
 number(const char *text)
 {
@@ -1681,9 +1957,10 @@ main(int argc, char **argv)
 	static struct trace mfirst, mreplay;
 	static struct trace efirst, ereplay;
 	static struct trace cfirst, creplay;
+	static struct trace ffirst, freplay;
 	uint64_t base = 1, count = 64, i, epreempts = 0, erestarts = 0;
-	uint64_t cpreempts = 0;
-	int ep, er = 0, cp;
+	uint64_t cpreempts = 0, fcancels = 0;
+	int ep, er = 0, cp, fc;
 	if (argc > 3) {
 		fprintf(stderr, "usage: %s [base-seed [count]]\n", argv[0]);
 		return 2;
@@ -1750,14 +2027,29 @@ main(int argc, char **argv)
 		cpreempts += (uint64_t)cp;
 		if (wrun(base + i) != 0)
 			return 1;
+		if ((fc = frun(base + i, &ffirst)) < 0 ||
+		    frun(base + i, &freplay) != fc)
+			return 1;
+		if (ffirst.used != freplay.used ||
+		    memcmp(ffirst.words, freplay.words,
+		        ffirst.used * sizeof(ffirst.words[0])) != 0) {
+			fprintf(stderr,
+			    "FAIL: cbatch seed=%" PRIu64
+			    " fence event replay differs\n",
+			    base + i);
+			return 1;
+		}
+		fcancels += (uint64_t)fc;
 	}
 	/* The sweep must reach both paths it is there to check. */
 	if (count >= 8 &&
-	    (epreempts == 0 || erestarts == 0 || cpreempts == 0)) {
+	    (epreempts == 0 || erestarts == 0 || cpreempts == 0 ||
+	        fcancels == 0)) {
 		fprintf(stderr,
 		    "FAIL: ebatch sweep reached preempts=%" PRIu64
-		    " restarts=%" PRIu64 " cross-loop preempts=%" PRIu64 "\n",
-		    epreempts, erestarts, cpreempts);
+		    " restarts=%" PRIu64 " cross-loop preempts=%" PRIu64
+		    " fence cancels=%" PRIu64 "\n",
+		    epreempts, erestarts, cpreempts, fcancels);
 		return 1;
 	}
 	printf("OK: batch seeds=%" PRIu64 "..%" PRIu64
@@ -1765,8 +2057,9 @@ main(int argc, char **argv)
 	       "cross-loop admission (mt), two-loop, bounded progress; "
 	       "supervised engine: run-time group per incarnation, %" PRIu64
 	       " restarts, %" PRIu64
-	       " preempts; cross-loop charge changes: %" PRIu64 " preempts\n",
-	    base, base + count - 1, erestarts, epreempts, cpreempts);
+	       " preempts; cross-loop charge changes: %" PRIu64 " preempts; "
+	       "FENCE planner: %" PRIu64 " cancels\n",
+	    base, base + count - 1, erestarts, epreempts, cpreempts, fcancels);
 	return 0;
 }
 #endif

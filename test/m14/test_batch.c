@@ -2918,6 +2918,232 @@ cm_stress(void)
 	    ST_THREADS, s.preemptions, g_st.refusals);
 }
 
+/* (i) Liveness of XTC_E_AGAIN.  A change pushed while an op runs gives no
+ * wake while half the control records are free, so records can be out
+ * with nothing to bring them back before the op ends.  A planner on the
+ * thread that completes the op, which backs off and retries on AGAIN,
+ * must still get through before it completes the op: a refused call wakes
+ * the driver to return them, and every wake reaches a FENCE await (it
+ * parks in xtc_proc_wait_fd, which a notify does not end).  Pool 4, two
+ * members at charge 1, mt_queue_cap 4, one op held open by a plain
+ * thread T, which completes it only after its calls.  Modes:
+ *   AG_SINGLES  41 preempt_mt calls, each queued within AG_BOUND;
+ *   AG_VECTOR   a preempt_mt (3 records free: no wake), then a vector of
+ *               all 4 records;
+ *   AG_CANCEL   the singles, then a cancel_mt of the other member. */
+enum { AG_SINGLES, AG_VECTOR, AG_CANCEL };
+#define AG_BOUND 5.0 /* seconds a call may stay refused */
+struct ag {
+	xtc_batch_t *g;
+	uint64_t h[2], seen;
+	xtc_promise_t *prom;
+	int efd, fence, mode, ops, collects, stop, outcome[2];
+};
+static struct ag g_ag;
+
+static int
+ag_submit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	xtc_future_t *f = NULL;
+	(void)items;
+	(void)n;
+	(void)user;
+	if (g_ag.fence) {
+		exec->kind = XTC_BATCH_EXEC_FENCE;
+		exec->fence_fd = g_ag.efd;
+	} else {
+		assert(xtc_future_create(&g_ag.prom, &f) == XTC_OK);
+		exec->kind = XTC_BATCH_EXEC_FUTURE;
+		exec->future = f;
+	}
+	xtc_atomic_fetch_add_i32(&g_ag.ops, 1, xtc_mo_release);
+	return XTC_OK;
+}
+
+static int
+ag_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	size_t i;
+	(void)items;
+	(void)user;
+	assert(exec_status == XTC_BATCH_EXEC_OK);
+	if (g_ag.collects++ == 0) {
+		xtc_batch_stats_t s = { .size = sizeof(s),
+			.version = XTC_BATCH_VERSION };
+		assert(xtc_batch_get_stats(g_ag.g, &s) == XTC_OK);
+		g_ag.seen = s.reserved_units;
+	}
+	for (i = 0; i < n; ++i)
+		results[i].state = XTC_BATCH_DONE;
+	return XTC_OK;
+}
+
+static void
+ag_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	(void)request;
+	(void)user;
+	g_ag.outcome[handle == g_ag.h[0] ? 0 : 1] = outcome;
+	if (g_ag.outcome[0] != 1 && g_ag.outcome[1] != 1)
+		xtc_atomic_store_i32(&g_ag.stop, 1, xtc_mo_release);
+}
+
+static void
+ag_refused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)want;
+	(void)kept;
+	(void)user;
+	assert(0); /* every growth here fits */
+}
+
+/* Retry fn's call until it is queued, backing off as a plain thread
+ * should (yield the CPU), and fail if it stays refused for AG_BOUND. */
+static void
+ag_retry(int (*fn)(void), const char *what)
+{
+	double t0 = oc_now();
+	int rc;
+	while ((rc = fn()) == XTC_E_AGAIN && oc_now() - t0 < AG_BOUND)
+		sched_yield();
+	if (rc != XTC_OK)
+		fprintf(stderr,
+		    "batch-cm: %s stayed refused (rc %d) while the "
+		    "op ran\n",
+		    what, rc);
+	assert(rc == XTC_OK);
+}
+
+static int
+ag_preempt1(void)
+{
+	return xtc_batch_preempt_mt(g_ag.g, g_ag.h[1]);
+}
+
+static int
+ag_vector(void)
+{
+	xtc_batch_change_t v[4];
+	int i;
+	for (i = 0; i < 4; ++i)
+		v[i] = (xtc_batch_change_t) { XTC_BATCH_CHANGE_PREEMPT,
+			g_ag.h[1], 0 };
+	return xtc_batch_change_mt(g_ag.g, v, 4);
+}
+
+static int
+ag_cancel0(void)
+{
+	return xtc_batch_cancel_mt(g_ag.g, g_ag.h[0]);
+}
+
+/* T: wait for the op, let the driver park in its await, make the calls,
+ * then complete the op. */
+static void *
+ag_thread(void *arg)
+{
+	uint64_t one = 1;
+	int i;
+	(void)arg;
+	(void)one;
+	while (xtc_atomic_load_i32(&g_ag.ops, xtc_mo_acquire) == 0)
+		usleep(1000);
+	usleep(50000);
+	switch (g_ag.mode) {
+	case AG_VECTOR:
+		assert(ag_preempt1() == XTC_OK);
+		ag_retry(ag_vector, "a 4-change vector");
+		break;
+	default:
+		for (i = 0; i < 41; ++i)
+			ag_retry(ag_preempt1, "a preempt_mt");
+		if (g_ag.mode == AG_CANCEL)
+			ag_retry(ag_cancel0, "a cancel_mt");
+		break;
+	}
+#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+	if (g_ag.fence)
+		assert(
+		    write(g_ag.efd, &one, sizeof one) == (ssize_t)sizeof one);
+	else
+#endif
+		assert(xtc_promise_set(g_ag.prom, 0, XTC_OK) == XTC_OK);
+	return NULL;
+}
+
+static void
+ag_closer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_ag.stop, xtc_mo_acquire))
+		(void)xtc_proc_sleep(1000000);
+	assert(xtc_batch_shutdown(g_ag.g, XTC_BATCH_DRAIN) == XTC_OK);
+}
+
+static void
+cm_again(int fence, int mode)
+{
+	static const char *names[] = { "41 single changes",
+		"a full vector after a no-wake change", "then a cancel_mt" };
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 2,
+		.max_active = 2,
+		.resource_capacity = 4,
+		.mt_queue_cap = 4,
+		.submit = ag_submit,
+		.collect = ag_collect,
+		.complete = ag_complete,
+		.charge_refused = ag_refused };
+	xtc_exec_t *exec;
+	pthread_t t;
+	xtc_pid_t pid;
+	memset(&g_ag, 0, sizeof g_ag);
+	g_ag.fence = fence;
+	g_ag.mode = mode;
+	g_ag.outcome[0] = g_ag.outcome[1] = 1;
+	g_ag.efd = -1;
+#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+	if (fence)
+		assert((g_ag.efd = eventfd(0, EFD_NONBLOCK)) >= 0);
+#else
+	if (fence) {
+		puts("batch-cm: AGAIN liveness, FENCE skipped (no eventfd)");
+		return;
+	}
+#endif
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_ag.g) ==
+	    XTC_OK);
+	assert(xtc_batch_submit(g_ag.g, NULL, 1, &g_ag.h[0]) == XTC_OK);
+	assert(xtc_batch_submit(g_ag.g, NULL, 1, &g_ag.h[1]) == XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(exec, 0), ag_closer, NULL, NULL,
+	           &pid) == XTC_OK);
+	assert(pthread_create(&t, NULL, ag_thread, NULL) == 0);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	assert(pthread_join(t, NULL) == 0);
+	assert(g_ag.collects == 1);
+	assert(g_ag.seen == 1);
+	assert(g_ag.outcome[0] == (mode == AG_CANCEL ? XTC_E_ABORTED : XTC_OK));
+	assert(g_ag.outcome[1] == XTC_OK);
+	assert(xtc_batch_destroy(g_ag.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+	if (g_ag.efd >= 0)
+		(void)close(g_ag.efd);
+#endif
+	printf("batch-cm: AGAIN liveness, %s: %s OK\n",
+	    fence ? "FENCE" : "FUTURE", names[mode]);
+}
+
 static void
 cm_tests(void)
 {
@@ -2929,6 +3155,10 @@ cm_tests(void)
 	cm_gone_handle();
 	cm_waiting_and_held();
 	cm_contract();
+	cm_again(0, AG_SINGLES);
+	cm_again(0, AG_VECTOR);
+	cm_again(1, AG_SINGLES);
+	cm_again(1, AG_CANCEL);
 	cm_stress();
 }
 

@@ -1029,6 +1029,21 @@ batch_mt_release(xtc_batch_t *b, struct batch_mt_rec *rec)
 			abort();
 }
 
+/* Producer side: wake the driver wherever it waits.  notify ends a
+ * boundary or FUTURE wait and loop_wake gets the owner loop out of its
+ * poller; a FENCE wait parks in xtc_proc_wait_fd, which neither reaches,
+ * so it takes xtc_proc_wake.  NB: callers are inside the admission gate,
+ * so the driver (and its pid) cannot be gone yet. */
+static void
+batch_mt_wake(xtc_batch_t *b)
+{
+	(void)xtc_notify_signal(b->notify);
+	(void)xtc_loop_wake(b->loop);
+#if !XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_FENCE_NOWAKE)
+	(void)xtc_proc_wake(b->driver);
+#endif
+}
+
 /* Producer side: push a filled record onto the ring, wake the driver. On a
  * full ring the record is returned to the pool and XTC_E_AGAIN is reported.
  * Closed groups are refused before this, by the admission gate. Freedom
@@ -2538,6 +2553,9 @@ batch_mt_control_submit(xtc_batch_t *b, uint64_t handle, enum batch_mt_op op)
 		return XTC_E_INVAL; /* driver finished: the handle is stale */
 	rec = batch_mt_claim(b, op);
 	if (rec == NULL) {
+		/* The control records are out: have the driver drain the
+		 * ring now, so they come back while an op still runs. */
+		batch_mt_wake(b);
 		batch_mt_leave(b, 0);
 		return XTC_E_AGAIN;
 	}
@@ -2551,10 +2569,9 @@ batch_mt_control_submit(xtc_batch_t *b, uint64_t handle, enum batch_mt_op op)
 		return XTC_E_AGAIN;
 	}
 	/* A FENCE await parks on the fd, not the notify: wake it so a cancel
-	 * of an in-flight member reaches cancel_hint at once. Still inside the
-	 * gate, so the driver (and its pid) cannot be gone yet. */
-	if (op == MT_CANCEL)
-		(void)xtc_proc_wake(b->driver);
+	 * reaches cancel_hint at once and every control record comes back
+	 * before the fence signals. */
+	(void)xtc_proc_wake(b->driver);
 	batch_mt_leave(b, 1);
 	return XTC_OK;
 }
@@ -2615,7 +2632,14 @@ batch_change_push(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
 	size_t i;
 	for (i = 0; i < n; ++i) {
 		if ((rec = batch_mt_claim(b, MT_CANCEL)) == NULL) {
+			/* Too few free: the ones out may be records no wake
+			 * has drained yet (below), so wake the driver to
+			 * return them, or the call stays refused until the
+			 * op ends. */
 			batch_mt_apply_none(b, head);
+#if !XTC_DST_BUG(XTC_DST_BUG_BATCH_MT_AGAIN_NOWAKE)
+			batch_mt_wake(b);
+#endif
 			return XTC_E_AGAIN;
 		}
 		rec->op = v[i].op == XTC_BATCH_CHANGE_PREEMPT ? MT_PREEMPT :
@@ -2632,6 +2656,7 @@ batch_change_push(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
 	}
 	if (xtc_chan_mpsc_try_send(b->mt.ring, head) != XTC_OK) {
 		batch_mt_apply_none(b, head);
+		batch_mt_wake(b);
 		return XTC_E_AGAIN;
 	}
 	/* While the driver awaits an offload it drains before the collect,
@@ -2652,8 +2677,7 @@ batch_change_push(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
 	if (xtc_atomic_load_i32(&b->mt.awaiting, xtc_mo_relaxed) &&
 	    xtc_chan_mpmc_len(b->mt.cpool) * 2 > b->mt.cap)
 		return XTC_OK;
-	(void)xtc_notify_signal(b->notify);
-	(void)xtc_loop_wake(b->loop);
+	batch_mt_wake(b);
 	return XTC_OK;
 }
 #endif
