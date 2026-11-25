@@ -94,6 +94,19 @@ chan_close(void *arg)
 }
 
 #if defined(_WIN32)
+/* Winsock, once per process and never cleaned up (as io_net.c).  A
+ * call_once, so a second waiter blocks until the first's WSAStartup has
+ * returned, and no waiter thread adds a reference of its own. */
+static __os_once_t g_wsa_once = XTC_OS_ONCE_INIT;
+
+static void
+chan_wsa_init(void)
+{
+	WSADATA wsa;
+
+	(void)WSAStartup(MAKEWORD(2, 2), &wsa);
+}
+
 /* Two connected loopback UDP sockets: a datagram on wr makes rd
  * readable for WSAPoll. */
 static int
@@ -102,9 +115,8 @@ chan_open_os(struct wake_chan *c)
 	struct sockaddr_in a;
 	int len = sizeof a;
 	u_long nb = 1;
-	WSADATA wsa;
 
-	(void)WSAStartup(MAKEWORD(2, 2), &wsa);
+	(void)__os_call_once(&g_wsa_once, chan_wsa_init);
 	c->rd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	c->wr = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (c->rd == INVALID_SOCKET || c->wr == INVALID_SOCKET)
