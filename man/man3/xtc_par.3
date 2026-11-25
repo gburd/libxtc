@@ -171,6 +171,26 @@ In the kill, exit and destroy cases the pool stays usable.
 must outlive the dispatch, as it must for any thread that reads it:
 on a proc's stack it does.
 .Pp
+On a pool thread,
+.Fa fn
+must not wait for anything the dispatching fiber releases: a recovery
+record it tracked
+.Pq Fn xtc_proc_recovery_track ,
+a lock it holds, or a message it would send.
+Each drain above waits until every pool thread has returned from
+.Fa fn ,
+and the dispatching fiber does not run again until the drain is done.
+An exit runs the records the proc tracked inside
+.Fa fn
+before its drain, newest first, so a pool thread waiting on one of those
+is released.
+A destroy runs none: records are not run off their fiber, and the
+fiber never resumes.
+So a pool thread waiting on the fiber holds the destroy (or, for a lock
+or a message, the exit) for as long as it waits, which is forever unless
+.Fa fn
+gives up by itself.
+.Pp
 A forked child inherits the pool but not its threads.
 There,
 .Fn xtc_par_run

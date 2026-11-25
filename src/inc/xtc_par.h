@@ -94,6 +94,9 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * may be on its stack, and the pool stays usable.  So does destroying
  * the loop of a fiber (a proc or a coroutine) parked inside fn.  A fault
  * inside fn during a dispatch is never contained: it ends the process.
+ * NB: fn on a pool thread must not wait on anything the dispatching
+ * fiber releases (a recovery record, a lock it holds, a message): the
+ * drain of a destroy, which runs no record, waits for it forever.
  * In a forked child the pool refuses (XTC_E_STATE).  XTC_OK;
  * XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0; XTC_E_INTERNAL
  * under the simulator for a dispatch that would hang on threads.
