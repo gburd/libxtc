@@ -22,6 +22,8 @@
 #include <fcntl.h>
 #if !defined(_WIN32)
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <signal.h>
 #endif
 
 #include "munit.h"
@@ -294,6 +296,66 @@ test_loop_fini_waits(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_atomic_load_i32(&g_fini_fn_done, xtc_mo_seq_cst),
 	    ==, 1);
 	return MUNIT_OK;
+}
+
+/* ---- the same in a forked child ----
+ * A thread forks while a proc is parked in xtc_blocking_run.  The child
+ * has the parent's item on its copy of the pool's list but none of the
+ * pool's threads; a child that destroys the inherited loop must not wait
+ * for them.  Through 2.2 (and 2.1.3 on) it waited forever. */
+#if !defined(_WIN32)
+static xtc_loop_t *g_fork_loop;
+static int g_fork_st;
+
+static void *
+fini_forker(void *arg)
+{
+	int st = 0;
+	pid_t pid;
+
+	(void)arg;
+	(void)xtc_thrd_sleep_ns(30LL * 1000 * 1000);
+	pid = fork();
+	if (pid == 0) {
+		alarm(5);
+		xtc_loop_destroy(g_fork_loop);
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		st = 0xffff;
+	xtc_atomic_store_i32(&g_fork_st, st, xtc_mo_seq_cst);
+	return NULL;
+}
+#endif
+
+static MunitResult
+test_loop_fini_fork(const MunitParameter p[], void *d)
+{
+#if defined(_WIN32)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
+#else
+	pthread_t th;
+	(void)p;
+	(void)d;
+
+	xtc_atomic_store_i32(&g_fini_fn_done, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&g_fork_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_fork_loop, fini_parker, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_fork_loop, fini_stopper,
+	    g_fork_loop, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(pthread_create(&th, NULL, fini_forker, NULL), ==, 0);
+	munit_assert_int(xtc_loop_run(g_fork_loop), ==, XTC_OK);
+	xtc_loop_destroy(g_fork_loop);
+	munit_assert_int(xtc_atomic_load_i32(&g_fini_fn_done, xtc_mo_seq_cst),
+	    ==, 1);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_true(WIFEXITED(g_fork_st));
+	munit_assert_int(WEXITSTATUS(g_fork_st), ==, 0);
+	return MUNIT_OK;
+#endif
 }
 
 /* ---- clean shutdown (and restart) ---- */
@@ -666,6 +728,7 @@ static MunitTest tests[] = {
 	{ "/file_offload", test_file_offload,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown",   test_shutdown,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/loop_fini_waits", test_loop_fini_waits, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/loop_fini_fork", test_loop_fini_fork, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

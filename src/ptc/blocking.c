@@ -55,6 +55,9 @@
 
 #include <pthread.h>
 #include <errno.h>
+#if !defined(_WIN32)
+#include <unistd.h> /* getpid */
+#endif
 
 struct blk_work {
 	int            (*fn)(void *);
@@ -77,6 +80,7 @@ static pthread_mutex_t   g_done_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t    g_done_cv = PTHREAD_COND_INITIALIZER;
 static struct blk_work *g_fly; /* fiber items not yet done; g_done_lock */
 static int g_fly_waiters;      /* loop finis waiting on g_fly; g_done_lock */
+static long g_fly_pid;         /* the process that last linked onto g_fly */
 static struct blk_work  *g_head;          /* queue head (dequeue) */
 static struct blk_work  *g_tail;          /* queue tail (enqueue) */
 static __os_thread_t     g_threads[BLK_MAX_THREADS];
@@ -105,10 +109,22 @@ blk_auto_size(void)
 	return n;
 }
 
+/* This process's id, to tell a forked child from its parent. */
+static long
+blk_pid(void)
+{
+#if defined(_WIN32)
+	return 0; /* no fork */
+#else
+	return (long)getpid();
+#endif
+}
+
 /* Link / unlink a fiber caller's item on g_fly.  g_done_lock held. */
 static void
 blk_fly_link(struct blk_work *w)
 {
+	xtc_atomic_store_long(&g_fly_pid, blk_pid(), xtc_mo_relaxed);
 	w->fly_prev = NULL;
 	w->fly_next = g_fly;
 	if (g_fly != NULL)
@@ -524,12 +540,19 @@ xtc_blocking_submit(int (*fn)(void *), void *arg)
  * a freed fiber frame or wakes a freed task.  A fiber belongs to the
  * loop when it is its home loop or the loop its waker names (a stolen
  * fiber).  Waits as long as fn runs; a queued fn is run first.
+ *
+ * A forked child that has not offloaded anything itself returns at once:
+ * the items on g_fly are its parent's, the pool threads that would
+ * finish them were not copied, and g_done_lock may have been held at
+ * the fork.
  */
 void
 __xtc_blocking_loop_fini(xtc_loop_t *loop)
 {
 	struct blk_work *w;
 
+	if (xtc_atomic_load_long(&g_fly_pid, xtc_mo_relaxed) != blk_pid())
+		return;
 	(void)__xtc_mtx_lock(&g_done_lock);
 	for (;;) {
 		for (w = g_fly; w != NULL; w = w->fly_next)
