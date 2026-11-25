@@ -51,9 +51,12 @@
 #include <pthread.h>
 #include <time.h>
 #define FUTEX_BUCKETS 64
+/* The absolute deadline every timed plain-thread wait takes (sim.c):
+ * no wall-clock read on a sim-reachable path. */
+int __xtc_sim_cond_deadline(int64_t timeout_ns, struct timespec *ts);
 #endif
 
-#if !defined(_WIN32)
+#if defined(__linux__) || defined(__FreeBSD__)
 /* A relative timeout of ns (>= 0) as a timespec. */
 static void
 futex_rel_ts(int64_t ns, struct timespec *ts)
@@ -138,7 +141,6 @@ __os_futex_wait(uint32_t *addr, uint32_t expect, int64_t timeout_ns)
 #else
 	struct futex_bucket *b = futex_bucket(addr);
 	struct timespec ts;
-	int64_t now = 0, end;
 	int rc = XTC_OK;
 
 	(void)pthread_mutex_lock(&b->m);
@@ -146,10 +148,7 @@ __os_futex_wait(uint32_t *addr, uint32_t expect, int64_t timeout_ns)
 		if (timeout_ns < 0) {
 			(void)pthread_cond_wait(&b->cv, &b->m);
 		} else {
-			(void)__os_clock_real(&now);
-			end = timeout_ns > INT64_MAX - now ? INT64_MAX :
-			                                     now + timeout_ns;
-			futex_rel_ts(end, &ts);
+			(void)__xtc_sim_cond_deadline(timeout_ns, &ts);
 			if (pthread_cond_timedwait(&b->cv, &b->m, &ts) ==
 			    ETIMEDOUT)
 				rc = XTC_E_AGAIN;
