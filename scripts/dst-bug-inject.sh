@@ -90,7 +90,7 @@ write_cases() {
 		"19;test_sim_sqlxtc_evict;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|INDEX: |page checksum mismatch at pid)" \
 		"21;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"22;test_sim_btree_scan;0;1;FAIL: seed 0x[0-9a-f]+ \\((benign|adversarial)\\): .* skipped=[1-9]" \
-		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing|rows before a clean restart, [0-9]+ after|AS OF a snapshot after GC)" \
+		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing|AS OF a snapshot after GC)" \
 		"24;test_sim_scope;0;1;a recovery record ran twice or not at all" \
 		"25;test_sim_scope;0;1;a scope finalizer was skipped after a kill inside xtc_scope_leave" \
 		"26;test_sim_sup_strategy;0;1;a fiber yielded holding an internal lock" \

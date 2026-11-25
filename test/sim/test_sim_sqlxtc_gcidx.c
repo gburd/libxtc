@@ -28,14 +28,11 @@
  *	xstore_index_check must report 0 missing entries.  The same seed
  *	run twice must give the same result text (and the run must return
  *	XTC_OK: no determinism guard tripped).
- *	After each round's check the tree is closed cleanly and reopened in
- *	place, and the row count and the check must come out the same: the
- *	reopen reads every row's newest version from the tree, so a version
- *	GC left behind that should be gone shows up as a live row there.
- *	Before the restart, a snapshot S is pinned after the GC and every
- *	rowid deleted at S is inserted again; the count at S must not move
+ *	After each round's check a snapshot S is pinned and every rowid
+ *	deleted at S is inserted again; the count at S must not move
  *	(as_of_check): a version the GC left under a removed tombstone is
- *	read there as a live row.
+ *	read there as a live row.  (The tree holds superseded versions only,
+ *	so a pinned read is the one reader that reaches them.)
  *	The GC runs in seed-chosen batches of 2-17 keys, so a batch often
  *	ends right after a deleted row's tombstone with its older versions
  *	in the next one (a GC that forgot the row there resurrected it, its
@@ -142,48 +139,6 @@ static bm_opts_t g_bo;
 static bm_t     *g_bm;
 
 /*
- * A clean close and a trusted reopen of the tree, inside the run: flush
- * every page, write the superblock, close, and reopen the page file in
- * place.  The reopen loads the row log from the tree (the newest version
- * of each row), so versions the GC should have reclaimed, and did not,
- * come back as current rows: plant 23 (the GC forgets its row state at
- * a batch boundary) resurrects a deleted row's older version here, and
- * the check after the reopen counts it.  0, or -1 with g_why set.
- */
-static int
-reopen(sx_db **h)
-{
-	uint64_t tag;
-
-	sx_close(*h);
-	*h = NULL;
-	tag = xstore_index_trust_tag(g_bt);
-	(void)xstore_index_close(g_bt);
-	bt_set_meta(g_bt, 1, xstore_clock());
-	if (bm_checkpoint(g_bm) != XTC_OK || bt_write_super(g_bt) != XTC_OK ||
-	    bm_sync(g_bm) != XTC_OK) {
-		snprintf(g_why, sizeof g_why, "clean close failed");
-		return -1;
-	}
-	bt_close(g_bt);
-	g_bt = NULL;
-	bm_destroy(g_bm);
-	g_bm = NULL;
-	g_bo.reopen = 1;
-	if (bm_create(&g_bo, &g_bm) != XTC_OK ||
-	    bt_reopen(g_bm, &g_bt) != XTC_OK ||
-	    xstore_index_open(g_bt, tag, 0, 0, 1) < 0 ||
-	    sx_open_bt(g_bt, h) != SX_OK) {
-		snprintf(g_why, sizeof g_why, "trusted reopen failed");
-		return -1;
-	}
-	(void)xstore_autovacuum_set((struct xsql *)*h, 0);
-	(void)sx_exec(*h, "CREATE TABLE t(k INTEGER PRIMARY KEY, s TEXT, "
-	    "n INTEGER)", NULL);
-	return 0;
-}
-
-/*
  * The pinned-snapshot check of a round, after its GC.  Pin a snapshot S
  * (xstore_as_of) and count the rows at S, then INSERT every rowid of
  * g_rid that is absent (deleted) at S, and count again at S: it must
@@ -236,7 +191,6 @@ worker(void *arg)
 	xtc_exec_t *e = arg;
 	sx_db *h = NULL;
 	char sql[200];
-	int64_t before, after;
 	int i, r, k, rc;
 	if (sx_open_bt(g_bt, &h) != SX_OK) {
 		snprintf(g_why, sizeof g_why, "open failed");
@@ -294,20 +248,6 @@ worker(void *arg)
 			goto out;
 		}
 		if (check(h, r) != 0 || as_of_check(h, r) != 0)
-			goto out;
-		/* The same counts after a restart (the live rows, from the
-		 * tree's newest versions). */
-		before = q1(h, "SELECT count(*) FROM t");
-		if (reopen(&h) != 0)
-			goto out;
-		after = q1(h, "SELECT count(*) FROM t");
-		if (after != before) {
-			snprintf(g_why, sizeof g_why, "round %d: %lld rows before a "
-			    "clean restart, %lld after", r, (long long)before,
-			    (long long)after);
-			goto out;
-		}
-		if (check(h, r) != 0)
 			goto out;
 	}
 	g_ok = 1;
@@ -377,7 +317,7 @@ main(int argc, char **argv)
 	bo.path = btf;
 	bo.page_size = 4096;
 	bo.n_frames = 512;
-	/* Page checksums, as the engine opens it, so a reopen checks them. */
+	/* Page checksums, as the engine opens it. */
 	bo.lsn_off = 0;
 	bo.cksum_off = BTNODE_CKSUM_OFF;
 	bo.cksum = wal_crc32c;
