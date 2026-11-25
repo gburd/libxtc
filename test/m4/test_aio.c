@@ -668,7 +668,8 @@ run_lease(int force_offload)
 		(void)signal(SIGIO, SIG_IGN);
 		fd = open(g_lfile, O_RDONLY);
 		r = fcntl(fd, F_SETLEASE, F_RDLCK);
-		(void)write(p[1], &r, sizeof r);
+		if (write(p[1], &r, sizeof r) != (ssize_t)sizeof r)
+			_exit(1);
 		(void)nanosleep(&hold, NULL);
 		_exit(0);
 	}
