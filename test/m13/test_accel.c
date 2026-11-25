@@ -403,7 +403,8 @@ test_wait_fence_stray_wake(const MunitParameter p[], void *d)
 static int g_lat_fd[2]; /* [0] the fence (read end), [1] its write end */
 static int g_lat_efd;   /* nonzero: g_lat_fd[0] is an eventfd */
 static int g_lat_round; /* round the waiter is parked in */
-static int g_lat_bad, g_lat_early;
+static int g_lat_bad;   /* both threads count failures: atomic */
+static int g_lat_early; /* waiter only */
 static int64_t g_lat_sig[LAT_ROUNDS], g_lat_wake[LAT_ROUNDS];
 
 static int64_t
@@ -426,7 +427,7 @@ lat_waiter(void *a)
 		    xtc_accel_wait_fence(g_lat_fd[0], 5LL * 1000 * 1000 * 1000);
 		g_lat_wake[i] = lat_now();
 		if (rc != XTC_OK)
-			g_lat_bad++;
+			xtc_atomic_fetch_add_i32(&g_lat_bad, 1, xtc_mo_relaxed);
 		if (read(g_lat_fd[0], &v, g_lat_efd ? sizeof v : 1) <= 0)
 			g_lat_early++; /* woke with nothing written */
 	}
@@ -451,7 +452,7 @@ lat_signaller(void *a)
 		nanosleep(&d, NULL);
 		g_lat_sig[i] = lat_now();
 		if (write(g_lat_fd[1], &one, g_lat_efd ? sizeof one : 1) <= 0)
-			g_lat_bad++;
+			xtc_atomic_fetch_add_i32(&g_lat_bad, 1, xtc_mo_relaxed);
 	}
 	return NULL;
 }
@@ -480,7 +481,8 @@ wait_fence_lat_run(int efd)
 	} else {
 		munit_assert_int(pipe(g_lat_fd), ==, 0);
 	}
-	g_lat_bad = g_lat_early = 0;
+	xtc_atomic_store_i32(&g_lat_bad, 0, xtc_mo_seq_cst);
+	g_lat_early = 0;
 	xtc_atomic_store_i32(&g_lat_round, 0, xtc_mo_seq_cst);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, lat_waiter, NULL, NULL, &w), ==,
@@ -492,7 +494,8 @@ wait_fence_lat_run(int efd)
 	(void)close(g_lat_fd[0]);
 	if (!efd)
 		(void)close(g_lat_fd[1]);
-	munit_assert_int(g_lat_bad, ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_lat_bad, xtc_mo_seq_cst), ==,
+	    0);
 	munit_assert_int(g_lat_early, ==, 0);
 	for (i = 0; i < LAT_ROUNDS; i++) {
 		munit_assert_int64(g_lat_wake[i], >=, g_lat_sig[i]);
