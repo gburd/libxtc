@@ -91,7 +91,8 @@ typedef enum xtc_wait_kind {
 
 typedef struct xtc_wait_item {
 	int           kind;     /* xtc_wait_kind_t */
-	int           fd;       /* XTC_WAIT_FD: the fd (a SOCKET on Windows) */
+	int           fd;       /* XTC_WAIT_FD: the fd (a SOCKET on Windows;
+	                         * one above INT_MAX is refused) */
 	uint32_t      events;   /* XTC_WAIT_FD: XTC_IO_READABLE | WRITABLE */
 	xtc_notify_t *notify;   /* XTC_WAIT_NOTIFY */
 	uint32_t      revents;  /* out: XTC_IO_* for an fd, 1 for a notify */

@@ -133,6 +133,14 @@ On Windows it is
 over SOCKETs plus a per-thread loopback socket pair, so
 .Va fd
 must be a SOCKET there.
+.Va fd
+is an
+.Vt int ,
+and a SOCKET is pointer-sized on Win64: a handle above
+.Dv INT_MAX
+(which Windows does not hand out in practice) would arrive negative and
+be refused with
+.Er XTC_E_INVAL .
 The thread's channel is made on its first wait and closed when it
 exits.
 .Pp
