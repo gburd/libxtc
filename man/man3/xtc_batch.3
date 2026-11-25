@@ -640,13 +640,29 @@ units only it holds, and charge the shared units once, to the member that
 first registered them (its owner), or, when they must outlive every member,
 to a long-lived "pin" member that runs once and then stays BLOCKED,
 submitted at the charge of the shared units and recharged as the cache
-grows or shrinks. A pin takes one active slot (count it in max_active),
-and it must be cancelled before an XTC_BATCH_DRAIN close can finish.
-Then the reservation equals the units in use, and FCFS admission, preempt
-and recharge work unchanged.
+grows or shrinks. A pin takes one active slot (count it in max_active)
+and one slot of capacity, and it must be cancelled before an
+XTC_BATCH_DRAIN close can finish (an XTC_BATCH_CANCEL close ends it like
+any member). Then the reservation equals the units in use, and FCFS
+admission, preempt and recharge work unchanged.
+.PP
+Never preempt the pin, with
+.B xtc_batch_preempt
+or a preempt in
+.BR xtc_batch_change_mt .
+A preempt releases the pin's whole charge although the shared units are
+still in use, so the group admits new members onto units that are not
+free. The pin then waits again, first in line, and FCFS admission lets no
+later member in until its whole charge is free again; when it is
+readmitted its step runs once more. A victim picker that takes the
+youngest member never picks the pin (it has the oldest handle), but one
+that picks by size can: exclude the pin's handle. To give the shared
+units back, recharge the pin down or cancel it.
 .PP
 A worked example. Pool 100 blocks. Sixteen requests share a 60-block
-system prompt and each adds 4 private blocks:
+system prompt and each adds 4 private blocks. The group needs
+resource_capacity 100, capacity at least 17 (the pin and sixteen
+requests) and max_active at least 11 (the pin and the ten that fit):
 .nf
 /* At engine start: a pin member holds the cached prefix. */
 xtc_batch_submit(g, &pin, 60, &pin_h); /* its step returns BLOCKED */
@@ -655,8 +671,15 @@ xtc_batch_submit(g, &pin, 60, &pin_h); /* its step returns BLOCKED */
 xtc_batch_submit(g, &req[i], 4, &req[i].h);
 /* 60 + 16 * 4 = 124 > 100: ten requests run, six wait. */
 
-/* A request extends past the prefix by one block. */
-xtc_batch_recharge_mt(g, req[i].h, 5);
+/* A request extends past the prefix by one block.  With ten running
+ * the pool holds 60 + 10 * 4 = 100 of 100, so a lone growth is refused
+ * (charge_refused); preempt another request (never the pin) in the
+ * same vector. */
+xtc_batch_change_t v[2] = {
+	{ XTC_BATCH_CHANGE_PREEMPT, req[j].h, 0 },
+	{ XTC_BATCH_CHANGE_RECHARGE, req[i].h, 5 },
+};
+xtc_batch_change_mt(g, v, 2);
 
 /* The cache drops the prefix (no request needs it): */
 xtc_batch_recharge_mt(g, pin_h, 1); /* or cancel the pin */
