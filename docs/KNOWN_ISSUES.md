@@ -2082,12 +2082,15 @@ in 28,000.
   written into a run file (2.3; through 2.2 every live row was dumped
   into a new log).  Commits keep running during the flush.
 * **Restart after an unclean stop rebuilds the indexes.**  The row
-  log's recovery replays one nursery of log (2.3).  After a crash the
+  log's recovery replays one nursery of log (2.3); after a clean
+  shutdown, which flushes a nursery past a sixteenth of its bound,
+  almost nothing.  After a crash the
   page file starts empty (it holds only the indexes and the superseded
   versions old snapshots read, and no snapshot survives a crash), and
   every index is rebuilt from the row log, which takes time proportional
-  to the table: a crash open of 200k rows took 75 ms (2.3 phase b; 307 ms
-  before the row log).  Through 2.2 it
+  to the table and its indexes.  A crash open of a 200k-row table with
+  no secondary index took 25-27 ms with a cold page cache (2.3 phase b;
+  478-482 ms before the row log).  Through 2.2 it
   replayed the whole log: a 10-warehouse TPROC-C store killed after
   150 s of load at 8 connections took 47 s to reopen (1.58: 71 s).  After
   a clean SIGTERM drain it reopens in a fraction of a second, because

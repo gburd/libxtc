@@ -175,7 +175,12 @@ test_sim_sqlxtc_evict   4          1   rngseed: a setup-time RAND draw took the 
 # durable: segmented WAL, MANIFEST, nursery flush and replay" and
 # "06_sqlxtc: ALTER TABLE RENAME is one commit".
 test_sim_sqlxtc_ckpt    7          1   bug88 FLUSHBND: a commit in flight across a flush lost after a crash
-test_sim_sqlxtc_ckpt    3          1   bug89 MFSWITCH: WAL released before the manifest naming the run is durable
+# bug89 re-pinned from seed 3 to seed 2 by sbfinal: libxtc-examples "06_sqlxtc:
+# a clean close flushes the nursery when the replay would be long" moved the
+# ckpt tier's schedule, and seed 3 no longer reaches the window.  Seed 2
+# fails with the plant before that commit and after it ("the WAL segment
+# holding the flush boundary ... is missing"), and passes clean.
+test_sim_sqlxtc_ckpt    2          1   bug89 MFSWITCH: WAL released before the manifest naming the run is durable
 test_sim_sqlxtc_ckpt    1          1   bug90 REPLAY: the nursery replay skips the boundary's segment
 test_sim_sqlxtc_reopen  1          1   bug91 RENAME2: a crash in RENAME splits a table from its index
 # Planted bugs 112 and 113 (REVIEW-sbconv2 B2, mutants m06 and m11), caught

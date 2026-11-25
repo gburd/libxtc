@@ -346,7 +346,11 @@ file once the log written since the last flush passes `--checkpoint-mb`
 running during a flush; the log segments below the flush boundary are
 deleted afterwards.  A restart opens the runs and replays the nursery
 from the log, so the row log's recovery reads one nursery of log, not
-the whole database.  The page file holds the secondary indexes and,
+the whole database.  A clean shutdown keeps that replay short: when the
+nursery holds a sixteenth of its bound or the replay would read 4 MiB
+of log or more, the shutdown flushes it first, so the next start
+replays almost nothing.  A smaller nursery stays in the log (a flush at
+every shutdown would add a run file per restart).  The page file holds the secondary indexes and,
 until phase (c) of the storage redesign replaces them with
 before-images in the log, the superseded versions of rows that older
 snapshots read; every current version is in the row log.  After a
