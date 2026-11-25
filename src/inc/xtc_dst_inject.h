@@ -476,4 +476,12 @@
  */
 #define XTC_DST_BUG_PAR_EXIT_WEDGE 104
 
+/*
+ * 105 PAR_ABANDON_LATE: xtc_par_run's recovery record runs after an
+ * xtc_exit_self inside fn has unwound the proc's stack, not before, so
+ * the workers still in fn use the dead frames arg points into
+ * (test_sim_par: "a worker ran fn on a dead dispatch's arg").
+ */
+#define XTC_DST_BUG_PAR_ABANDON_LATE 105
+
 #endif /* XTC_DST_INJECT_H */

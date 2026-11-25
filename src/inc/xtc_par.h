@@ -88,8 +88,11 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * a second xtc_par_run on the same pool while one runs (from another
  * thread, or from inside fn) returns XTC_E_STATE and runs nothing.
  * On a proc, kills are masked for the dispatch (a kill takes effect
- * once it has drained, and xtc_par_run does not return); a proc that
- * exits or faults inside fn leaves the pool usable for the next run.
+ * once it has drained, and xtc_par_run does not return).  A proc that
+ * exits inside fn drains the dispatch before its stack unwinds (the
+ * unclaimed chunks do not run; no fn call outlives the frame), so arg
+ * may be on its stack, and the pool stays usable.  A fault inside fn
+ * during a dispatch is never contained: it ends the process.
  * In a forked child the pool refuses (XTC_E_STATE).  XTC_OK;
  * XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0; XTC_E_INTERNAL
  * under the simulator for a dispatch that would hang on threads.

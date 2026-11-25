@@ -595,6 +595,7 @@ struct xtc_proc {
 #define XTC_RECOV_MCTX  2   /* xtc_mctx_reset(ptr) */
 #define XTC_RECOV_LOCKS 3   /* lock-manager release-all (fn(ptr) with u64=locker) */
 #define XTC_RECOV_CB    4   /* generic fn(ptr) */
+#define XTC_RECOV_PRE   5   /* fn(ptr), run before an exit's unwind */
 	struct xtc_recov_rec {
 		int   kind;       /* XTC_RECOV_* */
 		int   fd;         /* XTC_RECOV_FD */
@@ -1943,6 +1944,25 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int sys, int *queued,
 static void __notify_links_and_monitors(struct xtc_proc *p);
 static void __run_proc_at_exit(struct xtc_proc *p);
 static void __recov_release_all(struct xtc_proc *p);
+static void __recov_run_pre(struct xtc_proc *p);
+
+/*
+ * 1 while p holds an XTC_RECOV_PRE record: other threads are using its
+ * frames, so a fault must not be contained (a siglongjmp would unwind
+ * the frames under them before the record could wait for them).  Read
+ * by the fault handler on the proc's own thread: plain reads of memory
+ * only that thread writes.
+ */
+static int
+__recov_has_pre(const struct xtc_proc *p)
+{
+	int i;
+
+	for (i = 0; i < p->n_recov; i++)
+		if (p->recov[i].kind == XTC_RECOV_PRE)
+			return 1;
+	return 0;
+}
 /* A2 mask helpers, defined below but needed by the park paths above them:
  * a cancellable park must release its SCHEDULER resources (fd
  * registration, timeout timer) before the kill unwinds it. */
@@ -4961,6 +4981,7 @@ xtc_exit_self(int reason)
 	 * __proc_reanchor). */
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
 	if (self == NULL || !self->exit_jb_set) return XTC_E_INVAL;
+	__recov_run_pre(self);
 	self->exit_req = reason;
 	EXIT_LONGJMP(self);
 	/* NOTREACHED */
@@ -4989,6 +5010,7 @@ __xtc_exit_self_kind(int reason, int kind)
 	if (self == NULL || !self->exit_jb_set) return XTC_E_INVAL;
 	if (kind < XTC_DOWN_KIND_CLEAN || kind > XTC_DOWN_KIND_KILLED)
 		return XTC_E_INVAL;
+	__recov_run_pre(self);
 	self->exit_kind_override = kind;
 	self->exit_req = reason;
 	EXIT_LONGJMP(self);
@@ -5147,7 +5169,8 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 	}
 
 	if (!stack_overflow && p != NULL && p->recovery_armed &&
-	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0) {
+	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0 &&
+	    !__recov_has_pre(p)) {
 		/* One-shot: a fault during recovery/cleanup must escalate
 		 * rather than loop back here. */
 		p->recovery_armed = 0;
@@ -5240,7 +5263,8 @@ __xtc_veh(EXCEPTION_POINTERS *ep)
 
 	p = __current_proc;
 	if (p != NULL && p->recovery_armed &&
-	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0) {
+	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0 &&
+	    !__recov_has_pre(p)) {
 		p->recovery_armed = 0;          /* one-shot */
 		p->fault_sig = __xtc_veh_code_to_signo(code);
 		p->recovery_fired = 1;          /* arm helper reads this */
@@ -5647,6 +5671,7 @@ __recov_run(const struct xtc_recov_rec *r)
 			r->lock_release(r->ptr, r->u64);
 		break;
 	case XTC_RECOV_CB:
+	case XTC_RECOV_PRE:
 		if (r->fn != NULL)
 			r->fn(r->ptr);
 		break;
@@ -5682,6 +5707,34 @@ __recov_release_all(struct xtc_proc *p)
 		__recov_run(&r); /* a copy: the record may push another */
 	}
 #endif
+}
+
+/*
+ * Run and drop the XTC_RECOV_PRE records, newest first, on the exiting
+ * proc's own stack: xtc_exit_self calls this before it unwinds, so a
+ * record may still use the frames below it (xtc_par drains its pool
+ * threads here, while the dispatch's arg is alive).  Masked, so a kill
+ * latched at a park inside a record does not unwind out of it.  The
+ * fault guard does not contain a fault while such a record is held
+ * (__recov_has_pre), so a contained fault never skips this.
+ */
+static void
+__recov_run_pre(struct xtc_proc *p)
+{
+	struct xtc_recov_rec r;
+	int i, j;
+
+	__mask_depth_inc(p);
+	for (i = p->n_recov - 1; i >= 0; i--) {
+		if (i >= p->n_recov || p->recov[i].kind != XTC_RECOV_PRE)
+			continue;
+		r = p->recov[i];
+		for (j = i; j < p->n_recov - 1; j++)
+			p->recov[j] = p->recov[j + 1];
+		p->n_recov--;
+		__recov_run(&r);
+	}
+	__mask_depth_dec(p);
 }
 
 /*
@@ -5731,10 +5784,29 @@ xtc_proc_recovery_untrack_fd(int fd)
 }
 
 /*
- * Drop the most recent XTC_RECOV_CB record of (fn, arg), registered
- * with xtc_proc_recovery_track, once the resource it guarded was
- * released normally.  XTC_E_NOTFOUND if there is none (or off a proc).
- * Internal (proc_int.h).
+ * A record of fn(arg) that runs before an exit unwinds the proc's
+ * stack (__recov_run_pre), not after.  For a resource other threads use
+ * through the proc's frames: the record can wait for them while the
+ * frames are still there.  Internal (proc_int.h).
+ */
+int
+__xtc_proc_recovery_track_pre(void (*fn)(void *), void *arg)
+{
+	struct xtc_recov_rec r;
+	if (fn == NULL)
+		return XTC_E_INVAL;
+	memset(&r, 0, sizeof r);
+	r.kind = XTC_RECOV_PRE;
+	r.fn = fn;
+	r.ptr = arg;
+	return __recov_push(__current_proc, r);
+}
+
+/*
+ * Drop the most recent callback record of (fn, arg), registered with
+ * xtc_proc_recovery_track or __xtc_proc_recovery_track_pre, once the
+ * resource it guarded was released normally.  XTC_E_NOTFOUND if there
+ * is none (or off a proc).  Internal (proc_int.h).
  */
 int
 __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
@@ -5745,7 +5817,9 @@ __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
 	if (p == NULL)
 		return XTC_E_NOTFOUND;
 	for (i = p->n_recov - 1; i >= 0; i--)
-		if (p->recov[i].kind == XTC_RECOV_CB && p->recov[i].fn == fn &&
+		if ((p->recov[i].kind == XTC_RECOV_CB ||
+		        p->recov[i].kind == XTC_RECOV_PRE) &&
+		    p->recov[i].fn == fn &&
 		    p->recov[i].ptr == arg) {
 			for (j = i; j < p->n_recov - 1; j++)
 				p->recov[j] = p->recov[j + 1];

@@ -1215,7 +1215,13 @@ and
 .Fn xtc_proc_critical_leave
 bracket a region in which a fault must NOT be contained -- shared
 state may be torn -- so it escalates to process abort, preserving the
-embedder's critical-section panic semantics.  The recovery frame only
+embedder's critical-section panic semantics.
+A dispatch of
+.Fn xtc_par_run
+.Pq Xr xtc_par 3
+is such a region too: its pool threads use the dispatching proc's
+frames, which a contained fault would unwind under them.
+The recovery frame only
 unwinds the call stack; locks, fds, allocations and other resources
 held at fault time are the recovery block's responsibility to
 release.  Containment is POSIX-only; on Windows the calls compile but

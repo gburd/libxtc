@@ -29,6 +29,11 @@ int __xtc_proc_at_exit_cancel(void (*fn)(void *), void *arg);
  * XTC_E_NOTFOUND (absent, or off a proc). */
 int __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
 
+/* Like xtc_proc_recovery_track, but fn(arg) runs before an exit
+ * (xtc_exit_self) unwinds the proc's stack, while its frames still
+ * exist (proc.c).  Untracked by __xtc_proc_recovery_untrack. */
+int __xtc_proc_recovery_track_pre(void (*fn)(void *), void *arg);
+
 /* Owner/quiescent lookup on a live loop, including procs still in exit hooks.
  * One table probe, no registry walk (through 2.1 PIDs were executor-relative
  * and a global info scan could not establish this join). */

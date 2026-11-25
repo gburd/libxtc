@@ -127,15 +127,35 @@ the pool's threads have left, and
 then does not return (the proc exits with the kill's reason).
 A proc that exits
 .Pq Fn xtc_exit_self
-or faults inside
+inside
 .Fa fn
-leaves the dispatch unfinished: its recovery walk drops the chunks
-nobody claimed, waits for the threads still inside a chunk, and frees
-the pool for the next
+leaves the dispatch unfinished, and the exit drains it before it
+unwinds the proc's stack: it drops the chunks nobody claimed, waits
+until every pool thread inside a chunk has returned from
+.Fa fn ,
+and frees the pool for the next
 .Fn xtc_par_run .
-In both cases the pool stays usable.
+So when the proc's frames go away, no call of
+.Fa fn
+is running, and
 .Fa arg
-must outlive the dispatch, as it must for any thread that reads it.
+may live on the dispatching proc's stack.
+Chunks nobody had claimed do not run, and the output of the dispatch is
+partial.
+A fault inside
+.Fa fn
+.Pq Dv SIGSEGV , SIGBUS , SIGFPE , SIGILL
+is not contained during a dispatch, on the caller as on a pool thread:
+it ends the process, as a fault inside
+.Fn xtc_proc_critical_enter
+does
+.Pq Xr xtc_proc 3 .
+Containing it would unwind the proc's stack while the pool threads
+still use it.
+In the kill and exit cases the pool stays usable.
+.Fa arg
+must outlive the dispatch, as it must for any thread that reads it:
+on a proc's stack it does.
 .Pp
 A forked child inherits the pool but not its threads.
 There,

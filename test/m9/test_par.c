@@ -11,15 +11,19 @@
  *	xtc_inspect_pars; and the options and stats follow the size-first
  *	rules.  A dispatching fiber that exits inside fn leaves the pool
  *	usable, and a forked child's pool refuses to run and frees cleanly.
+ *	An exit inside fn drains the pool threads before it unwinds the
+ *	stack their arg lives on, and a fault inside fn kills the process.
  */
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -340,6 +344,151 @@ test_fiber_exit(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The dispatching proc keeps arg on its own stack, as a consumer does,
+ * and exits (or faults) inside fn on chunk 0 while pool threads are in
+ * their chunks, reading and writing arg.  An exit must drain the threads
+ * before it unwinds the stack: after it, the frame is reused by the exit
+ * path, and a thread still in fn would read changed words or write
+ * into a stack that is gone.
+ */
+#define FW 512
+struct frame_job {
+	unsigned out[64]; /* below magic: the exit path's frames reach magic */
+	unsigned magic[FW];
+};
+static xtc_par_t *g_fp;
+static int g_fmode; /* 1 exit, 2 fault */
+static int g_finside, g_fbad, g_freads;
+static volatile uintptr_t g_wild = 0x10; /* a volatile: no -Warray-bounds */
+
+static void
+frame_fn(void *arg, int worker, int start, int end)
+{
+	struct frame_job *j = arg;
+	int64_t until;
+	int i, k;
+
+	(void)end;
+	if (worker == 0) {
+		if (start != 0)
+			return;
+		/* Wait until a pool thread is inside its chunk, then die. */
+		until = xtc_clock_mono() + 2000 * 1000 * 1000LL;
+		while (xtc_atomic_load_i32(&g_finside, xtc_mo_acquire) == 0 &&
+		    xtc_clock_mono() < until)
+			;
+		if (g_fmode == 1)
+			(void)xtc_exit_self(1);
+		*(volatile int *)g_wild = 1;
+	}
+	(void)xtc_atomic_fetch_add_i32(&g_finside, 1, xtc_mo_release);
+	for (k = 0; k < 4; k++) {
+		(void)xtc_thrd_sleep_ns(2 * 1000 * 1000);
+		for (i = 0; i < FW; i++) {
+			(void)xtc_atomic_fetch_add_i32(&g_freads, 1,
+			    xtc_mo_relaxed);
+			if (j->magic[i] != 0xC0FFEE00u + (unsigned)i)
+				(void)xtc_atomic_fetch_add_i32(&g_fbad, 1,
+				    xtc_mo_relaxed);
+		}
+		j->out[start] = 0xA5A5A5A5u;
+	}
+}
+
+static void
+frame_proc(void *arg)
+{
+	struct frame_job j;
+	int i;
+
+	(void)arg;
+	for (i = 0; i < FW; i++)
+		j.magic[i] = 0xC0FFEE00u + (unsigned)i;
+	(void)xtc_par_run(g_fp, frame_fn, &j, 64, 1);
+}
+
+/* Run frame_proc on a fresh loop and pool; the result of the next
+ * dispatch on the pool. */
+static int
+frame_run(int mode)
+{
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_loop_t *loop;
+	int i, rc;
+
+	g_fmode = mode;
+	g_finside = g_fbad = g_freads = 0;
+	g_fp = mkpool(4, 1000 * 1000);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, frame_proc, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	rc = xtc_par_run(g_fp, cover_fn, c, 300, 1);
+	for (i = 0; i < 300; i++)
+		if (c->hits[i] != 1)
+			rc = XTC_E_INTERNAL;
+	xtc_par_destroy(g_fp);
+	free(c);
+	return rc;
+}
+
+/* An exit inside fn: every pool-thread read of the stack arg sees it
+ * intact, and the pool runs the next dispatch. */
+static MunitResult
+test_exit_stack_arg(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	munit_assert_int(frame_run(1), ==, XTC_OK);
+	munit_assert_int(g_finside, >, 0);
+	munit_assert_int(g_freads, >, 0);
+	munit_assert_int(g_fbad, ==, 0);
+	return MUNIT_OK;
+}
+
+/* A fault inside fn on the caller is not contained: it kills the
+ * process, as a fault on a pool thread does, rather than unwinding the
+ * stack the pool threads are using.  POSIX without a sanitizer: those
+ * own the fault signals. */
+#if !defined(_WIN32) && !defined(__SANITIZE_ADDRESS__) && \
+    !defined(__SANITIZE_THREAD__)
+#define FAULT_TEST 1
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#undef FAULT_TEST
+#endif
+#endif
+#endif
+
+static MunitResult
+test_fault_escalates(const MunitParameter p[], void *d)
+{
+#if defined(FAULT_TEST)
+	pid_t pid;
+	int st = 0;
+
+	(void)p;
+	(void)d;
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		(void)xtc_fault_guard_install();
+		(void)frame_run(2);
+		_exit(0); /* the fault was contained */
+	}
+	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	return MUNIT_OK;
+#else
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
+#endif
+}
+
 /* fork: the child's pool refuses to run and frees without joining. */
 static MunitResult
 test_fork(const MunitParameter p[], void *d)
@@ -381,6 +530,10 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	{ "/fiber_exit", test_fiber_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
 	{ "/fork", test_fork, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/exit_stack_arg", test_exit_stack_arg, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fault_escalates", test_fault_escalates, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m9/par", tests, NULL, 1,
 	MUNIT_SUITE_OPTION_NONE };

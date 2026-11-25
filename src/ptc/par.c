@@ -60,12 +60,17 @@
  *	seed.  A state where the caller waits and no worker can move is a
  *	dispatch that would hang on threads, reported (par_violation).
  *
- *	Kills and exits.  On a proc, xtc_par_run masks kills and holds a
- *	recovery record (par_abandon) for the dispatch: a kill fires once
- *	the dispatch drained, and an exit or a contained fault in fn runs
- *	the record, which empties the slices, waits out the joined workers
- *	and frees the pool.  A forked child's pool has no threads: run is
- *	refused and destroy frees without joining.
+ *	Kills, exits and faults.  On a proc, xtc_par_run masks kills and
+ *	holds a pre-unwind recovery record (par_abandon).  A kill fires
+ *	once the dispatch drained.  An xtc_exit_self inside fn runs the
+ *	record BEFORE it unwinds the proc's stack: the record empties the
+ *	slices and waits until every joined worker has left fn, so no pool
+ *	thread touches arg, or any other frame of the dispatching proc,
+ *	once that stack is reused.  A fault inside fn is not contained, on
+ *	the caller as on a pool thread (the fault guard escalates while a
+ *	pre-unwind record is held): a siglongjmp would leave the threads on
+ *	a dead frame.  A forked child's pool has no threads: run is refused
+ *	and destroy frees without joining.
  */
 
 #include "xtc_int.h"
@@ -543,6 +548,10 @@ par_worker_step(struct xtc_par *p, int w)
 #endif
 		return 1;
 	case PW_RUN:
+		/* The next phase is set before fn runs: under the simulator an
+		 * exit inside fn drains the dispatch from inside this call
+		 * (par_abandon), and must not run the chunk again. */
+		me->phase = me->left ? PW_IDLE : PW_CLAIM;
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_STRADDLE)
 		par_inc(&me->chunks);
 		p->fn(p->arg, w, me->chunk * me->snap_chunk,
@@ -552,11 +561,8 @@ par_worker_step(struct xtc_par *p, int w)
 #else
 		par_run_chunk(p, w, me->chunk);
 #endif
-		if (!me->left) {
-			me->phase = PW_CLAIM;
+		if (me->phase == PW_CLAIM)
 			return 1;
-		}
-		me->phase = PW_IDLE;
 		break;
 	default:
 		return 0;
@@ -1083,16 +1089,35 @@ par_run_threads(struct xtc_par *p)
 }
 
 /*
- * The dispatching proc exited (xtc_exit_self) or faulted inside fn, and
- * its recovery walk runs this: drop the chunks nobody claimed, close
- * the gate, wait for the joined workers to leave (a thread finishes the
- * chunk it holds), and free the pool for the next run.
+ * The virtual workers of an abandoned dispatch finish as threads would:
+ * a worker that holds a chunk runs it, and every joined worker then
+ * finds the slices empty and leaves.  Seeded turns, as in a dispatch.
+ */
+static void
+par_abandon_virtual(struct xtc_par *p)
+{
+	int w;
+
+	while (!par_drained(p, 0)) {
+		w = 1 + par_draw(p->n_workers - 1);
+		if (!par_virt_turn(p, w) && !par_virt_any(p, 0, NULL, NULL)) {
+			par_violation(p, "an abandoned dispatch would hang");
+			return;
+		}
+	}
+}
+
+/*
+ * The dispatching proc exits (xtc_exit_self) inside fn, and xtc_exit_self
+ * runs this before it unwinds the proc's stack: drop the chunks nobody
+ * claimed, close the gate, wait for the joined workers to leave (a
+ * worker finishes the chunk it holds, while arg is still alive), and
+ * free the pool for the next run.
  */
 static void
 par_abandon(void *arg)
 {
 	struct xtc_par *p = arg;
-	struct par_worker *me;
 	uint32_t d;
 	int i;
 
@@ -1106,16 +1131,7 @@ par_abandon(void *arg)
 		p->caller_phase = PC_DRAIN;
 	}
 	if (p->virt) {
-		/* The virtual workers' chunks were claimed by this dead
-		 * dispatch: they leave without running them. */
-		for (i = 1; i < p->n_workers; i++) {
-			me = &p->w[i];
-			if (me->phase == PW_RUN || me->phase == PW_CLAIM) {
-				if (!me->left)
-					par_leave(p);
-				me->phase = PW_IDLE;
-			}
-		}
+		par_abandon_virtual(p);
 	} else {
 		while (!par_drained(p, 0))
 			if (!par_spin(p, par_drained, 0) &&
@@ -1127,9 +1143,25 @@ par_abandon(void *arg)
 }
 
 /*
+ * Track par_abandon to run before an exit unwinds the stack.  Plant 105
+ * tracks it as an ordinary record instead, which runs after the unwind,
+ * with the workers still in fn on the dead frames.
+ */
+static int
+par_track(struct xtc_par *p)
+{
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_ABANDON_LATE)
+	return xtc_proc_recovery_track(par_abandon, p);
+#else
+	return __xtc_proc_recovery_track_pre(par_abandon, p);
+#endif
+}
+
+/*
  * Run the dispatch.  On a proc, kills are masked for its length, and a
- * recovery record (par_abandon) is held, so an exit or a fault inside
- * fn leaves the pool usable.  The mask is dropped by the caller.
+ * pre-unwind recovery record (par_abandon) is held, so an exit inside
+ * fn leaves the pool usable and a fault escalates.  The caller drops
+ * the mask.
  */
 static int
 par_dispatch(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
@@ -1186,12 +1218,14 @@ xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 		xtc_atomic_store_i32(&p->running, 0, xtc_mo_release);
 		return XTC_OK;
 	}
-	/* On a proc: a kill waits for the drain, and an exit or a fault
-	 * inside fn runs par_abandon. */
+	/* On a proc: a kill waits for the drain, an exit inside fn runs
+	 * par_abandon before the unwind, and a fault inside fn escalates
+	 * (a pre-unwind record is held), since a contained one would
+	 * unwind the stack under the workers. */
 	masked = xtc_mask_enter() == XTC_OK;
 	tracked = 0;
 	if (masked && !XTC_DST_BUG(XTC_DST_BUG_PAR_EXIT_WEDGE)) {
-		if ((rc = xtc_proc_recovery_track(par_abandon, p)) != XTC_OK) {
+		if ((rc = par_track(p)) != XTC_OK) {
 			xtc_atomic_store_i32(&p->running, 0, xtc_mo_release);
 			(void)xtc_mask_leave();
 			return rc;

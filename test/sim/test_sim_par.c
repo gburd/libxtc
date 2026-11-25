@@ -30,7 +30,9 @@
  *	      waits and no worker can move: __xtc_par_sim_violations).
  *
  *	  (f) a dispatching fiber that exits or is killed inside fn leaves
- *	      the pool usable: the next dispatch runs every item once.
+ *	      the pool usable: the next dispatch runs every item once;
+ *	  (g) and no chunk of its dispatch runs after it exited: arg is on
+ *	      its stack, which the exit unwinds.
  *
  *	The stepper drives the same worker and caller machines the pool
  *	threads run (par_worker_step, par_caller_step), and keeps each
@@ -49,6 +51,8 @@
  *	  104 PAR_EXIT_WEDGE    a dispatch holds no recovery record, so a
  *	                        fiber that exits in fn leaves the pool
  *	                        "running" for good.
+ *	  105 PAR_ABANDON_LATE  the record runs after the exit's unwind, so
+ *	                        workers run fn on the dead frame's arg.
  *
  *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 24).
  */
@@ -183,15 +187,29 @@ static xtc_par_t *g_kp;
 static xtc_pid_t g_victim;
 static int g_kill_at, g_kill_calls, g_after_rc, g_after_bad;
 static int g_kill_hits[MAXN];
-static int g_exited, g_returned, g_killed_short;
+static int g_exited, g_returned, g_killed_short, g_dead_frame;
 
+int __xtc_proc_alive(xtc_pid_t pid); /* proc.c, internal */
+
+/* The victim's arg, on its stack as a consumer's is. */
+#define KILL_MAGIC 0x5EEDC0DEu
+struct kill_arg {
+	unsigned magic;
+};
+
+/* arg NULL: the after-check's dispatch, from another proc. */
 static void
 kill_fn(void *arg, int worker, int start, int end)
 {
+	struct kill_arg *a = arg;
 	int i;
 
-	(void)arg;
 	(void)worker;
+	/* A chunk of the victim's dispatch runs while the victim lives:
+	 * once it exited, its stack, and arg with it, is gone. */
+	if (a != NULL &&
+	    (!__xtc_proc_alive(g_victim) || a->magic != KILL_MAGIC))
+		g_dead_frame++;
 	for (i = start; i < end; i++)
 		g_kill_hits[i]++;
 	if (++g_kill_calls == g_kill_at) {
@@ -206,8 +224,11 @@ kill_fn(void *arg, int worker, int start, int end)
 static void
 victim(void *arg)
 {
+	struct kill_arg a;
+
 	(void)arg;
-	(void)xtc_par_run(g_kp, kill_fn, NULL, 256, 4);
+	a.magic = KILL_MAGIC;
+	(void)xtc_par_run(g_kp, kill_fn, &a, 256, 4);
 	g_returned = 1; /* a kill must not let xtc_par_run return */
 	(void)xtc_exit_self(0);
 }
@@ -263,7 +284,7 @@ run_kill_seed(uint64_t seed)
 	memset(&g_r, 0, sizeof g_r);
 	g_r.viol0 = __xtc_par_sim_violations();
 	g_kill_calls = g_after_bad = g_exited = g_returned = 0;
-	g_killed_short = 0;
+	g_killed_short = g_dead_frame = 0;
 	memset(g_kill_hits, 0, sizeof g_kill_hits);
 	g_after_rc = 99;
 	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
@@ -286,6 +307,8 @@ run_kill_seed(uint64_t seed)
 	    NULL);
 	rc = xtc_sim_exec_run(g_r.exec, seed, 10000000);
 	xtc_exec_destroy(g_r.exec);
+	if (g_dead_frame != 0)
+		return -2;
 	return rc == XTC_OK && g_after_rc == XTC_OK && g_after_bad == 0 &&
 	        !g_returned && g_killed_short == 0 ?
 	    0 :
@@ -333,7 +356,7 @@ main(int argc, char **argv)
 	uint64_t base = argc > 1 ? strtoull(argv[1], NULL, 0) : 0;
 	uint64_t count = argc > 2 ? strtoull(argv[2], NULL, 0) : 24;
 	uint64_t s, seed, t1, t2, h1, h2, late = 0, steals = 0, strad0;
-	int fails = 0;
+	int fails = 0, rc;
 
 	strad0 = __xtc_par_sim_straddles();
 	for (s = base; s < base + count; s++) {
@@ -374,8 +397,15 @@ main(int argc, char **argv)
 		}
 	}
 	strad0 = __xtc_par_sim_straddles() - strad0;
-	for (s = base; s < base + count; s++)
-		if (run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1)) != 0) {
+	for (s = base; s < base + count; s++) {
+		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1));
+		if (rc == -2) {
+			printf("  seed %llu: FAIL (a worker ran fn on a dead "
+			       "dispatch's arg: %d chunks after the victim "
+			       "exited)\n",
+			    (unsigned long long)(s + 1), g_dead_frame);
+			fails++;
+		} else if (rc != 0) {
 			printf("  seed %llu: FAIL (a dispatching fiber that "
 			       "died in fn: next dispatch rc %d with %d bad "
 			       "items; killed dispatch %d items short, "
@@ -384,6 +414,7 @@ main(int argc, char **argv)
 			    g_after_bad, g_killed_short, g_returned);
 			fails++;
 		}
+	}
 	if (fails == 0 && count >= 8 &&
 	    (late == 0 || steals == 0 || strad0 == 0)) {
 		printf("FAIL: the seeds never exercised a late join (%llu), "
