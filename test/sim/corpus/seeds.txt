@@ -193,3 +193,9 @@ test_sim_sqlxtc_flush2  1          1   bug113 FLUSHLOCK: two flushes at once on 
 # bug114 SUPERSEDE and bug115 GCCUR, both failing seed 1 with "SNAPSHOT: a
 # snapshot read 6 rows ..., then 0", and passing clean.
 test_sim_sqlxtc_gc      1          1   bug114 SUPERSEDE / bug115 GCCUR: the interim's apply skips the superseded copy; the interim GC keeps the current version as survivor
+# REVIEW-step7 B1 (libxtc-examples "06_sqlxtc: the interim GC keeps a
+# current tombstone's tree copy"): the gc tier's lanes re-INSERT the rows
+# they deleted and two buggify sites park the apply and the GC inside their
+# windows.  bug117 TOMBCOPY fails seed 11 with "SNAPSHOT: a snapshot read
+# 62 rows ..., then 63" (seeds 11, 31, 35 of 1..48), and passes clean.
+test_sim_sqlxtc_gc      11         1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row

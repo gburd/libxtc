@@ -147,6 +147,7 @@ write_cases() {
 		"113;test_sim_sqlxtc_flush2;1;1;FLUSH: sx_storage_checkpoint failed" \
 		"114;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"115;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"117;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -282,6 +283,9 @@ write_cases() {
 # 115 GCCUR     xstore.c the interim GC keeps the row log's current version
 #               as the survivor above the horizon -> a held snapshot reads
 #               exactly its versions
+# 117 TOMBCOPY xstore.c the interim GC deletes the tree copy of a current
+#               tombstone (a racing re-INSERT's) -> a held snapshot reads
+#               exactly its versions (no deleted row shows through)
 # 21 PRUNEHZN   (moved with the interim) the prune deletes the version at
 #               the horizon in xs_gc_dies, the interim's keep rule
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog

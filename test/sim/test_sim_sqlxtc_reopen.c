@@ -27,7 +27,8 @@
  *	  run     NW lane fibers over N_LOOPS loops with the background
  *	          storage procs (WAL writer, checkpoint proc, page provider,
  *	          trickler: sx_storage_run) commit a seeded number of ops
- *	          (INSERT; BEGIN INSERT+UPDATE COMMIT; UPDATE; DELETE) under
+ *	          (INSERT; BEGIN INSERT+UPDATE COMMIT; UPDATE; DELETE; and
+ *	          under SIM_GC a re-INSERT of the deleted row) under
  *	          xtc_sim_exec_run with seeded I/O latency;
  *	  end     clean: the in-run index check, then sx_storage_close (must
  *	          succeed); the next segment reopens in-process.  Crash (the
@@ -142,7 +143,7 @@
 #define N_IDX     2               /* u UNIQUE + t_g */
 #define MAX_STEPS 20000000L
 
-enum { K_INS, K_TXN, K_UPD, K_DEL };
+enum { K_INS, K_TXN, K_UPD, K_DEL, K_REINS };
 enum { S_NONE, S_ACKED, S_UNKNOWN, S_APPLIED, S_GONE, S_FAILED };
 
 struct mrow { uint8_t present; int32_t g, w; };
@@ -237,15 +238,25 @@ id_of(int64_t s, int l)
 	return s * NW + l;
 }
 
-/* Op kind for lane sequence s, and its target's sequence. */
+/* Op kind for lane sequence s, and its target's sequence.  SIM_GC adds
+ * a sixth op, a re-INSERT of the row the lane's previous op deleted: the
+ * apply then copies a current tombstone into the tree, the window plant
+ * 117 needs (a held snapshot between the DELETE and the re-INSERT must
+ * still read the row as absent while the GC runs). */
+#ifdef SIM_GC
+#define OP_CYCLE 6
+#else
+#define OP_CYCLE 5
+#endif
 static int
 op_of(int64_t s, int64_t *ts)
 {
-	switch (s % 5) {
+	switch (s % OP_CYCLE) {
 	case 0: case 1: *ts = -1; return K_INS;
-	case 2: *ts = s - 2; return K_TXN;   /* s-2 is an insert (s%5 == 0) */
-	case 3: *ts = s - 3; return K_UPD;   /* s-3 is an insert (s%5 == 0) */
-	default: *ts = s - 3; return K_DEL;  /* s-3 is an insert (s%5 == 1) */
+	case 2: *ts = s - 2; return K_TXN;   /* s-2 is an insert (s%c == 0) */
+	case 3: *ts = s - 3; return K_UPD;   /* s-3 is an insert (s%c == 0) */
+	case 4: *ts = s - 3; return K_DEL;   /* s-3 is an insert (s%c == 1) */
+	default: *ts = s - 4; return K_REINS; /* s-4 was deleted by s-1 */
 	}
 }
 
@@ -273,6 +284,11 @@ model_apply(int64_t id)
 			g_sh->row[t].g = (g_sh->row[t].g + 3) % NG;
 			g_sh->row[t].w = (int32_t)id;
 		}
+		break;
+	case K_REINS:
+		g_sh->row[t].present = 1;
+		g_sh->row[t].g = (int32_t)((t + 1) % NG);
+		g_sh->row[t].w = (int32_t)id;
 		break;
 	default:
 		g_sh->row[t].present = 0;
@@ -313,6 +329,11 @@ run_op(sx_db *h, int kind, int64_t id, int64_t tgt)
 		snprintf(sql, sizeof sql, "UPDATE t SET g = (g + 3) %% %d, w = %lld "
 		    "WHERE k = %lld", NG, (long long)id, (long long)tgt);
 		return sx_exec(h, sql, NULL);
+	case K_REINS:
+		snprintf(sql, sizeof sql, "INSERT INTO t(k, u, g, w, p) VALUES(%lld, "
+		    "'u%lld', %lld, %lld, '%s')", (long long)tgt, (long long)tgt,
+		    (long long)((tgt + 1) % NG), (long long)id, g_pad);
+		return sx_exec(h, sql, NULL);
 	default:
 		snprintf(sql, sizeof sql, "DELETE FROM t WHERE k = %lld",
 		    (long long)tgt);
@@ -347,6 +368,11 @@ lane_proc(void *arg)
 		kind = op_of(s, &ts);
 		id = id_of(s, l);
 		tgt = ts < 0 ? -1 : id_of(ts, l);
+		if (kind == K_REINS && g_sh->row[tgt].present) {
+			/* A crash undid the DELETE before it: nothing to do. */
+			g_sh->next_s[l] = s + 1;
+			continue;
+		}
 		g_sh->kind[id] = (uint8_t)kind;
 		g_sh->tgt[id] = (int32_t)tgt;
 		g_sh->st[id] = S_UNKNOWN;
@@ -671,6 +697,10 @@ verify(const char *kind)
 			break;
 		case K_UPD:
 			app = g_sh->row[t].present && g_obs[t].present &&
+			    g_obs[t].w == id;
+			break;
+		case K_REINS:
+			app = !g_sh->row[t].present && g_obs[t].present &&
 			    g_obs[t].w == id;
 			break;
 		default:
