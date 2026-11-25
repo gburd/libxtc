@@ -511,15 +511,28 @@ static int g_notify_spinners;
  * The polls of an own spin budget (xtc_notify_opts_t.spin_ns,
  * xtc_barrier_opts_t.spin_ns): ns of the reference core, scaled to this
  * one like the tuned counts.  0 where spinning is never allowed (one
- * CPU, the simulator), so an own budget never makes a sim run read the
- * clock or depend on timing.
+ * online CPU, the simulator), so an own budget never makes a sim run
+ * read the clock or depend on timing.  The CPU test reads the host's
+ * online count, not sync_spin_cap: the cap is cached from the first
+ * caller's affinity mask (__os_ncpus), and a budget the caller asked
+ * for must not vanish process-wide because that thread was pinned.
  */
+static int g_sync_online = -1;
+
 static int
 sync_own_spin_rounds(int64_t spin_ns)
 {
 	int64_t polls;
+	int on;
 
-	if (spin_ns <= 0 || sync_spin_cap() == 0)
+	if (spin_ns <= 0 || __xtc_sim_active())
+		return 0;
+	on = xtc_atomic_load_i32(&g_sync_online, xtc_mo_relaxed);
+	if (on < 0) {
+		on = __os_ncpus_online();
+		xtc_atomic_store_i32(&g_sync_online, on, xtc_mo_relaxed);
+	}
+	if (on < 2)
 		return 0;
 	polls = spin_ns / SYNC_REF_POLL_NS;
 	if (polls > INT32_MAX / 64)

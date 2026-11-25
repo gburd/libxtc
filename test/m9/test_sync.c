@@ -26,6 +26,7 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_sync.h"
+#include "xtc_thread.h"
 #include "xtc_future.h"
 #include "xtc_loop.h"
 #include "xtc_async.h"
@@ -2277,6 +2278,51 @@ test_notify_opts_timeout(const MunitParameter p[], void *d)
 }
 
 /*
+ * An own budget does not depend on the affinity of the thread that
+ * first sizes a spin.  Here that thread is pinned to one CPU (munit
+ * runs each test in a fresh child, so the caches start empty); it then
+ * unpins, and the waiter, unpinned, must still poll.  The budget used
+ * to read the shared cap, which was cached from the pinned thread's
+ * one-CPU mask and stayed 0 for the whole process.
+ */
+static MunitResult
+test_notify_opts_pinned(const MunitParameter p[], void *d)
+{
+	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
+	xtc_topo_cpu_t t[64];
+	xtc_notify_t *n;
+	int cpus[64], k, m;
+	unsigned parks;
+	long late;
+	(void)p;
+	(void)d;
+	if (getenv("XTC_UNDER_VALGRIND") != NULL)
+		return MUNIT_SKIP;
+	memset(t, 0, sizeof t);
+	t[0].size = sizeof t[0];
+	m = xtc_topology(t, 64);
+	if (m < 2)
+		return MUNIT_SKIP;
+	for (k = 0; k < m && k < 64; k++)
+		cpus[k] = t[k].cpu;
+	if (xtc_thread_set_cpus(&cpus[0], 1) != XTC_OK)
+		return MUNIT_SKIP;
+	o.spin_ns = 100 * 1000;
+	munit_assert_int(xtc_notify_create_opts(&o, &n), ==, XTC_OK);
+	(void)xtc_notify_wait(n, 1000); /* sizes the spin, pinned */
+	xtc_notify_destroy(n);
+	if (xtc_thread_set_cpus(cpus, k) != XTC_OK)
+		return MUNIT_SKIP; /* some listed CPU is outside the mask */
+	parks = op_run(100 * 1000, op_waiter, &late);
+	fprintf(stderr,
+	    "  after a pinned first wait, spin_ns 100us: %u parks / %d "
+	    "waits, %ld late\n",
+	    parks, OP_N, late);
+	munit_assert_long((long)parks, <, (long)OP_N / 10 + late);
+	return MUNIT_OK;
+}
+
+/*
  * xtc_barrier_create_opts (2.4): with a spin budget, two OS threads
  * that meet every few microseconds release each other without
  * sleeping; with none (xtc_barrier_create) every early arrival sleeps.
@@ -2380,6 +2426,7 @@ static MunitTest tests[] = {
 	{ "/barrier_opts",        test_barrier_opts,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/offloop_notify_opts", test_offloop_notify_opts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/notify_opts_timeout", test_notify_opts_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/notify_opts_pinned", test_notify_opts_pinned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/gate",                test_gate,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fiber_timeout_expiry", test_fiber_timeout_expiry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/sem_two_waiters",     test_sem_two_waiters,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
