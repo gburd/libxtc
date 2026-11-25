@@ -366,12 +366,34 @@ struct frame_job {
 	unsigned out[64]; /* below magic: the exit path's frames reach magic */
 	unsigned magic[FW];
 };
+/*
+ * 1 for the caller's first chunk of a dispatch, whichever chunk that
+ * is.  A pool thread waits here (up to 2 s) until the caller has one:
+ * under load the threads could otherwise run every chunk before the
+ * caller claims any, and the caller's half of the test would not run.
+ * *once is reset to 0 before each dispatch.
+ */
+static int
+caller_first(int *once, int worker)
+{
+	int64_t until;
+
+	if (worker == 0)
+		return !xtc_atomic_exchange_i32(once, 1, xtc_mo_acq_rel);
+	until = xtc_clock_mono() + 2000 * 1000 * 1000LL;
+	while (!xtc_atomic_load_i32(once, xtc_mo_acquire) &&
+	    xtc_clock_mono() < until)
+		;
+	return 0;
+}
+
 static xtc_par_t *g_fp;
 static int g_fmode; /* 1 exit, 2 fault, 3 park until the loop is destroyed */
 static int g_finside, g_fbad, g_freads;
 static int g_fstop;      /* mode 3: the caller is parked in fn */
 static int g_fdestroyed; /* mode 3: xtc_loop_destroy returned */
 static int g_flate;      /* reads made after that */
+static int g_fonce;      /* caller_first */
 static volatile uintptr_t g_wild = 0x10; /* a volatile: no -Warray-bounds */
 
 static void
@@ -382,9 +404,7 @@ frame_fn(void *arg, int worker, int start, int end)
 	int i, k;
 
 	(void)end;
-	if (worker == 0) {
-		if (start != 0)
-			return;
+	if (caller_first(&g_fonce, worker)) {
 		/* Wait until a pool thread is inside its chunk, then die. */
 		until = xtc_clock_mono() + 2000 * 1000 * 1000LL;
 		while (xtc_atomic_load_i32(&g_finside, xtc_mo_acquire) == 0 &&
@@ -399,6 +419,8 @@ frame_fn(void *arg, int worker, int start, int end)
 		}
 		*(volatile int *)g_wild = 1;
 	}
+	if (worker == 0)
+		return;
 	(void)xtc_atomic_fetch_add_i32(&g_finside, 1, xtc_mo_release);
 	for (k = 0; k < 4; k++) {
 		(void)xtc_thrd_sleep_ns(2 * 1000 * 1000);
@@ -449,7 +471,7 @@ frame_run(int mode)
 
 	g_fmode = mode;
 	g_finside = g_fbad = g_freads = 0;
-	g_fstop = g_fdestroyed = g_flate = 0;
+	g_fstop = g_fdestroyed = g_flate = g_fonce = 0;
 	g_fp = mkpool(4, 1000 * 1000);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, frame_proc, NULL, NULL, NULL),
@@ -515,7 +537,7 @@ test_destroy_parked(const MunitParameter p[], void *d)
  * thread is released and the drain ends: no wait times out.
  */
 static xtc_par_t *g_rp;
-static int g_rreleased, g_rinside, g_rtimeouts;
+static int g_rreleased, g_rinside, g_rtimeouts, g_ronce;
 
 static void
 rec_release(void *arg)
@@ -530,16 +552,17 @@ rec_fn(void *arg, int worker, int start, int end)
 	int64_t until;
 
 	(void)arg;
+	(void)start;
 	(void)end;
-	if (worker == 0) {
-		if (start != 0)
-			return;
+	if (caller_first(&g_ronce, worker)) {
 		munit_assert_int(xtc_proc_recovery_track(rec_release, NULL), ==,
 		    XTC_OK);
 		while (!xtc_atomic_load_i32(&g_rinside, xtc_mo_acquire))
 			;
 		(void)xtc_exit_self(1);
 	}
+	if (worker == 0)
+		return;
 	if (xtc_atomic_exchange_i32(&g_rinside, 1, xtc_mo_acq_rel))
 		return;
 	until = xtc_clock_mono() + 2000 * 1000 * 1000LL;
@@ -564,7 +587,7 @@ test_exit_newer_record(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	g_rreleased = g_rinside = g_rtimeouts = 0;
+	g_rreleased = g_rinside = g_rtimeouts = g_ronce = 0;
 	g_rp = mkpool(4, -1);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, rec_proc, NULL, NULL, NULL), ==,
@@ -583,14 +606,14 @@ test_exit_newer_record(const MunitParameter p[], void *d)
  * the dispatch runs every item, and is still running inside fn, so a
  * second run on the pool is refused.
  */
-static int g_cl_rerun;
+static int g_cl_rerun, g_cl_once;
 
 static void
 cleanup_fn(void *arg, int worker, int start, int end)
 {
 	struct cover *c = arg;
 
-	if (worker == 0 && start == 0) {
+	if (caller_first(&g_cl_once, worker)) {
 		xtc_proc_recovery_cleanup();
 		g_cl_rerun = xtc_par_run(c->pool, cover_fn, c, 1, 1);
 	}
@@ -617,6 +640,7 @@ test_cleanup_in_fn(const MunitParameter p[], void *d)
 	c->pool = mkpool(4, -1);
 	c->reentry_rc = 99;
 	g_cl_rerun = 99;
+	g_cl_once = 0;
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, cleanup_proc, c, NULL, NULL), ==,
 	    XTC_OK);
