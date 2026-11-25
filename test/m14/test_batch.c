@@ -3085,6 +3085,12 @@ ag_submit(const xtc_batch_item_t *items, size_t n, void *user,
 		exec->kind = XTC_BATCH_EXEC_FUTURE;
 		exec->future = f;
 	}
+	/* The cap is plain data the loop reads, so it is set here and reset
+	 * in ag_collect, on the driver's thread; T reads it only after the
+	 * release below. */
+	if (g_ag.mode == AG_SLOTS)
+		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS,
+		    xtc_res_used(g_ag.res, XTC_RES_CHAN_SLOTS) + 1);
 	xtc_atomic_fetch_add_i32(&g_ag.ops, 1, xtc_mo_release);
 	return XTC_OK;
 }
@@ -3097,6 +3103,8 @@ ag_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
 	(void)items;
 	(void)user;
 	assert(exec_status == XTC_BATCH_EXEC_OK);
+	if (g_ag.mode == AG_SLOTS)
+		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS, 0);
 	if (g_ag.collects++ == 0) {
 		xtc_batch_stats_t s = { .size = sizeof(s),
 			.version = XTC_BATCH_VERSION };
@@ -3192,11 +3200,9 @@ ag_thread(void *arg)
 		usleep(50000);
 		break;
 	case AG_SLOTS:
-		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS,
-		    xtc_res_used(g_ag.res, XTC_RES_CHAN_SLOTS) + 1);
+		/* ag_submit capped the slots, on the driver's thread. */
 		assert(ag_preempt1() == XTC_OK);
 		ag_retry(ag_preempt1, "a preempt_mt refused a channel slot");
-		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS, 0);
 		break;
 	default:
 		for (i = 0; i < 41; ++i)
