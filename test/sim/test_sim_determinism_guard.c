@@ -552,7 +552,8 @@ main(void)
 		return 1;
 	}
 	printf("OK: determinism guard traps the real clock, the host clock "
-	    "on the simulator's thread, env reads and raw thread ids; an un-seeded RNG draw replays from the run's seed, "
+	    "on the simulator's thread, env reads and raw thread ids; an "
+	    "un-seeded RNG draw replays from the run's seed, "
 	    "does not depend on the thread under the virtual clock, and a "
 	    "seeded one is not trapped; the topology is the simulator's\n");
 	return 0;
