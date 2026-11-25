@@ -396,8 +396,8 @@ run(uint64_t seed, struct trace *trace)
  * producer loop resolves each outstanding future after a seeded virtual sleep.
  * Variable-length completion, one cancel-in-flight, and a cancel-close
  * teardown of the remainder. Everything is virtual-time + seeded RNG, so the
- * event trace replays byte-identically. FENCE is native-only (no sim fd
- * readiness); FUTURE is the sim-clean path. */
+ * event trace replays byte-identically. FENCE ops are driven by frun,
+ * through xtc_sim_fd_ready_at. */
 #define ANREQ 4
 struct areq {
 	uint64_t handle;

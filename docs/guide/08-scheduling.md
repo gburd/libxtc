@@ -315,6 +315,14 @@ the summary:
   sleep between attempts -- there is no blocking variant). A
   `cancel_mt` from any producer for a handle it was given is always
   applied; one for a handle that already completed is discarded.
+  `xtc_batch_change_mt` (with the one-change forms `_recharge_mt` and
+  `_preempt_mt`, 2.4) puts recharges and preempts on the same ring, so a
+  device thread can plan the next step while the current one runs; the
+  driver applies them before the running op's collect.  On `XTC_E_AGAIN`
+  back off (a fiber yields, a plain thread sleeps for tens of
+  microseconds) rather than spin: the driver needs the CPU and the record
+  pool's lock to give the records back.  See xtc_batch(3) CROSS-LOOP
+  CHARGE CHANGES.
 - **Placement.** `xtc_batch_loop_for_device` maps a probed accelerator
   to the executor loop whose carrier is on the device's NUMA node
   (best-effort, loop 0 fallback). Carriers record their node only when

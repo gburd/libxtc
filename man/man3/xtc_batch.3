@@ -287,8 +287,9 @@ XTC_BATCH_EXEC_ABORTED), or when the driver is killed; mail sent to the
 driver does not end it. A bad or closed fd, or a build without accelerator
 support, is reported as a negative exec_status (see below), never as
 success.
-NATIVE ONLY: the simulator has no fd-readiness hook, so a FENCE group is not
-sim-reachable (use FUTURE for deterministic coverage).
+Under the simulator a FENCE group's fd is made ready by
+.BR xtc_sim_fd_ready_at (3),
+which a simulated device calls to complete the operation.
 .TP
 .B XTC_BATCH_EXEC_FUTURE
 An xtc_future_t in out_exec->future that the application resolves from any
@@ -494,6 +495,17 @@ after each wake of an offload wait, and just before each collect, so a
 change pushed while an operation runs is applied before that operation's
 collect starts.
 .PP
+LATENCY. On an idle group (no operation outstanding) every change wakes
+the driver, so it applies at once. While an operation runs, a change wakes
+nobody until half the control records are out: it is applied at the drain
+before that operation's collect, or earlier if something else wakes the
+driver (another change, a cancel_mt, a FUTURE completing). So a change
+waits at most until the running operation completes, which is bounded by
+the operation itself or, for FUTURE and FENCE, by exec_timeout_ns. A
+change is never left unapplied on an idle driver: either the drain before
+collect sees it, or the change sees no operation outstanding and wakes the
+driver. Until it is applied, a vector of n holds n control records.
+.PP
 .nf
 typedef struct xtc_batch_change {
 	enum xtc_batch_change_op op; /* XTC_BATCH_CHANGE_RECHARGE or _PREEMPT */
@@ -511,8 +523,10 @@ drain (n above mt_queue_cap is XTC_E_RANGE).
 .B xtc_batch_recharge_mt
 and
 .B xtc_batch_preempt_mt
-are the one-change forms. All three cost one ring push and one wake of the
-owner loop, whatever n is.
+are the one-change forms. All three cost one ring push, whatever n is,
+plus one wake of the driver when it is idle or when half the control
+records are out; while an operation runs and records are free there is no
+wake, which saves a system call per change in a planner's loop.
 .PP
 RESULTS. The call returns once the change is queued, before it is applied,
 so it cannot report "no room to grow" itself. XTC_OK means the change was
@@ -527,13 +541,21 @@ BACKING OFF. An XTC_E_AGAIN is transient while the driver lives: a refused
 call wakes the driver, also out of an offload wait of any kind, and the
 driver's drain returns the records, so a retry gets through while the
 operation still runs. It does not get through at once, so the caller must
-back off and let the driver run between attempts: a plain thread yields its
-CPU (sched_yield) or sleeps, a fiber calls xtc_yield or xtc_proc_sleep, as
-for submit_mt. Never spin on XTC_E_AGAIN. A device thread that plans while
-the operation runs is the thread that completes it, so a spin there waits
-on itself: on a fiber of the driver's loop the driver cannot run at all
-until the fiber yields, and on a plain thread a bare retry loop takes the
-control-record pool's lock as fast as it can and starves the driver of it.
+back off and let the driver run between attempts: a fiber calls xtc_yield
+or xtc_proc_sleep, and a plain thread sleeps for tens of microseconds
+(nanosleep), growing the sleep while it keeps failing. sched_yield is not
+a back-off on a host with idle CPUs, where it returns at once. Never spin
+on XTC_E_AGAIN. A device thread that plans while the operation runs is the
+thread that completes it, so a spin there waits on itself: on a fiber of
+the driver's loop the driver cannot run at all until the fiber yields, and
+on a plain thread a bare retry loop takes the control-record pool's lock
+as fast as it can and starves the driver of it. Measured on a 48-core
+x86-64 host (SYNC operations, mt_queue_cap 32): with no producer the
+driver ran 6.8 million steps in 2 s; eight plain threads retrying at once
+on XTC_E_AGAIN cut that to 11 to 12 thousand with the host loaded (about
+600 times fewer) and to 37 to 55 thousand with it quiet, sched_yield
+between attempts made no difference, and a 20 microsecond sleep kept 1.3
+to 1.5 million.
 When applied:
 .IP \(bu 3
 A recharge applies as the owner form does: a waiting member, or a hand-in
@@ -599,7 +621,7 @@ if (pool_free(pool) == 0) {
 v[n++] = (xtc_batch_change_t){ XTC_BATCH_CHANGE_RECHARGE, a->h,
                                a->blocks + 1 };
 while ((rc = xtc_batch_change_mt(g, v, n)) == XTC_E_AGAIN)
-	sched_yield(); /* the driver returns the records */
+	nanosleep(&(struct timespec){ 0, 20000 }, NULL); /* back off */
 if (rc == XTC_OK) {
 	if (n == 2)
 		unplan(victim);

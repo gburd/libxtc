@@ -69,7 +69,14 @@ changes need it.  A change for a member that ended or was cancelled is
 discarded.  `xtc_batch_async_opts_t` grows from 88 to 96 bytes (a
 2.3-sized struct is still accepted).  A recharge_mt from a plain thread
 costs 160 to 320 ns, against 28 ns for the owner-loop recharge (see
-xtc_batch(3) CROSS-LOOP CHARGE CHANGES).  xtc_batch(3) also documents how
+xtc_batch(3) CROSS-LOOP CHARGE CHANGES).  While an op runs a change
+wakes nobody until half the control records are out, so it may wait for
+that op's completion (bounded by the op, or `exec_timeout_ns`); an idle
+group applies it at once.  `XTC_E_AGAIN` means the control records are
+out and clears while the op runs: back off and retry (a plain thread
+sleeps for tens of microseconds; `sched_yield` does not back off on a
+host with idle CPUs), never spin, which cuts the driver's throughput
+by 100 to 600 times.  xtc_batch(3) also documents how
 to charge shared units (SHARED UNITS) and multi-stage steps
 (MULTI-STAGE OPERATIONS).  New symbols: `xtc_batch_change_mt`,
 `xtc_batch_recharge_mt`, `xtc_batch_preempt_mt` (`XTC_2.4`).
