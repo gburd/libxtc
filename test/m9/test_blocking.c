@@ -532,6 +532,66 @@ test_fork_shutdown(const MunitParameter p[], void *d)
 	return fork_child_run(FORK_SHUTDOWN);
 }
 
+/* ---- a fork that races the pool's lock, before any offload ----
+ * One thread takes and drops g_lock in a loop
+ * (xtc_runtime_set_blocking_threads) in a process that has never
+ * offloaded, and the test thread forks meanwhile; each child takes
+ * g_lock itself.  When the first offload registered the fork handlers,
+ * nothing had registered them here, so a child could copy the lock held
+ * and hang.  They are registered at load now, so prepare takes the lock
+ * before every fork. */
+#define FORK_RACE_N 200
+
+#if defined(FORK_TEST)
+static int g_race_stop;
+
+static void *
+race_locker(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_race_stop, xtc_mo_relaxed))
+		(void)xtc_runtime_set_blocking_threads(FORK_POOL);
+	return NULL;
+}
+#endif
+
+static MunitResult
+test_fork_race(const MunitParameter p[], void *d)
+{
+#if !defined(FORK_TEST)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
+#else
+	pthread_t th;
+	int i, st = 0;
+	pid_t pid;
+
+	(void)p;
+	(void)d;
+	xtc_atomic_store_i32(&g_race_stop, 0, xtc_mo_relaxed);
+	munit_assert_int(pthread_create(&th, NULL, race_locker, NULL), ==, 0);
+	for (i = 0; i < FORK_RACE_N; i++) {
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			alarm(5);
+			(void)xtc_runtime_set_blocking_threads(FORK_POOL);
+			_exit(0);
+		}
+		if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+		    WEXITSTATUS(st) != 0)
+			break;
+	}
+	xtc_atomic_store_i32(&g_race_stop, 1, xtc_mo_relaxed);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	if (i < FORK_RACE_N)
+		munit_errorf("fork %d of %d: child status 0x%x (14 = hung)",
+		    i + 1, FORK_RACE_N, st);
+	return MUNIT_OK;
+#endif
+}
+
 /* ---- clean shutdown (and restart) ---- */
 static MunitResult
 test_shutdown(const MunitParameter p[], void *d)
@@ -907,6 +967,7 @@ static MunitTest tests[] = {
 	{ "/fork_run_started", test_fork_run_started, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_run_cold", test_fork_run_cold,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_shutdown", test_fork_shutdown,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_race",  test_fork_race,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {
