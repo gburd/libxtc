@@ -616,6 +616,7 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 	int rc = XTC_OK;
 	xtc_task_t *cur;
 	struct fiber_waiter w;
+	struct timespec ts;
 	int64_t deadline, now = 0;
 	int masked, i, rounds;
 
@@ -672,6 +673,10 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 		return rc;
 	}
 
+	/* A timed wait's deadline is taken before any spin, so the spin is
+	 * part of the timeout, not added to it. */
+	if (timeout_ns > 0)
+		deadline_from_timeout(timeout_ns, &ts);
 	if (n->spin_ns > 0) {
 		/* An own budget: spin it, outside the shared cap, timed or
 		 * not (a timed wait spins at most its timeout). */
@@ -703,8 +708,6 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 		}
 		NT_SET(n, 0);
 	} else {
-		struct timespec ts;
-		deadline_from_timeout(timeout_ns, &ts);
 		while (!NT_STORED(n)) {
 			n->off_parks++;
 			if (cv_wait_until(&n->cv, &n->lock, &ts)) {

@@ -2245,6 +2245,38 @@ test_offloop_notify_opts(const MunitParameter p[], void *d)
 }
 
 /*
+ * A timed wait's spin is part of its timeout: with a 5 ms budget, an
+ * unsignalled 2 ms wait returns after about 2 ms, not 2 ms of spin plus
+ * 2 ms of sleep.  The slack (1.5 ms) covers a busy host.
+ */
+static MunitResult
+test_notify_opts_timeout(const MunitParameter p[], void *d)
+{
+	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
+	xtc_notify_t *n;
+	int64_t t0, best = INT64_MAX, el;
+	int i;
+	(void)p;
+	(void)d;
+	o.spin_ns = 5 * 1000 * 1000;
+	munit_assert_int(xtc_notify_create_opts(&o, &n), ==, XTC_OK);
+	for (i = 0; i < 5; i++) {
+		t0 = xtc_clock_mono();
+		munit_assert_int(xtc_notify_wait(n, 2 * 1000 * 1000), ==,
+		    XTC_E_AGAIN);
+		el = xtc_clock_mono() - t0;
+		if (el < best)
+			best = el;
+	}
+	xtc_notify_destroy(n);
+	fprintf(stderr, "  2 ms wait, 5 ms budget: best %lld us\n",
+	    (long long)(best / 1000));
+	munit_assert_llong((long long)best, >=, 2 * 1000 * 1000);
+	munit_assert_llong((long long)best, <, 3500 * 1000);
+	return MUNIT_OK;
+}
+
+/*
  * xtc_barrier_create_opts (2.4): with a spin budget, two OS threads
  * that meet every few microseconds release each other without
  * sleeping; with none (xtc_barrier_create) every early arrival sleeps.
@@ -2347,6 +2379,7 @@ static MunitTest tests[] = {
 	{ "/barrier",             test_barrier,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/barrier_opts",        test_barrier_opts,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/offloop_notify_opts", test_offloop_notify_opts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/notify_opts_timeout", test_notify_opts_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/gate",                test_gate,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fiber_timeout_expiry", test_fiber_timeout_expiry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/sem_two_waiters",     test_sem_two_waiters,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
