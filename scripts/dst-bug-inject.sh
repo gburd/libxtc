@@ -141,7 +141,7 @@ write_cases() {
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		"91;test_sim_sqlxtc_reopen;1;1;RENAMEGAP: after a crash in ALTER TABLE r RENAME" \
 		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
-		"89;test_sim_sqlxtc_ckpt;1;1;after crash recovery: sx_storage_open failed" \
+		"89;test_sim_sqlxtc_ckpt;1;1;the WAL segment holding the flush boundary 0x[0-9a-f]+ is missing" \
 		"90;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle)" \
 		"112;test_sim_sqlxtc_flush2;1;1;(after crash recovery: sx_storage_open failed|DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g)" \
 		"113;test_sim_sqlxtc_flush2;1;1;FLUSH: sx_storage_checkpoint failed" \

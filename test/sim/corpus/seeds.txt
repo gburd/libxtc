@@ -186,7 +186,13 @@ test_sim_sqlxtc_reopen  1          1   bug91 RENAME2: a crash in RENAME splits a
 #   bug113 FLUSHLOCK: seed 1, "FLUSH: sx_storage_checkpoint failed".
 # Built right in libxtc-examples "06_sqlxtc: tests and plants for the
 # flush's release boundary and its one-flush-at-a-time lock".
-test_sim_sqlxtc_flush2  2          1   bug112 RELEASEEND: WAL released to the WAL end, a commit made during a flush lost
+# Moved from seed 2 to seed 4 by step7fix: examples 6ee6258's buggify parks
+# (xstore.apply.copied, xstore.gc.delete) move flush2's schedule, and seed 2
+# no longer fails under 112; seed 4 fails under 112 both before and after
+# that commit ("the WAL segment holding the flush boundary ... is missing")
+# and passes clean.  Of seeds 1..32 after it, 112 fails 4, 5, 7, 11, 13, 17,
+# 21, 23, 25, 26, 30 and 32.
+test_sim_sqlxtc_flush2  4          1   bug112 RELEASEEND: WAL released to the WAL end, a commit made during a flush lost
 test_sim_sqlxtc_flush2  1          1   bug113 FLUSHLOCK: two flushes at once on one frozen delta
 # Phase (b) step 7, the MVCC interim (libxtc-examples "06_sqlxtc: the MVCC
 # interim: the tree holds superseded versions only"): pinned for
