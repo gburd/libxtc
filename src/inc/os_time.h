@@ -20,10 +20,12 @@
 
 /*
  * PUBLIC: int __os_clock_mono __P((int64_t *));
+ * PUBLIC: int __os_clock_host __P((int64_t *));
  * PUBLIC: int __os_clock_real __P((int64_t *));
  * PUBLIC: int __os_sleep_ns __P((int64_t));
  */
 XTC_API int __os_clock_mono(int64_t *out_ns);
+XTC_API int __os_clock_host(int64_t *out_ns);
 XTC_API int __os_clock_real(int64_t *out_ns);
 XTC_API int __os_sleep_ns(int64_t ns);
 

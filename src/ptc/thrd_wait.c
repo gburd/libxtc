@@ -28,11 +28,14 @@
  *
  *	poll(2) is used on every POSIX backend: the set is small, the
  *	thread is not a loop, and one code path is the same under epoll,
- *	io_uring, kqueue, event ports and the poll fallback.
+ *	io_uring, kqueue, event ports and the poll fallback.  ppoll where
+ *	the platform has it, so a timeout keeps its nanoseconds.
  */
 
 #if defined(__linux__)
 #define _GNU_SOURCE
+#elif (defined(__sun) || defined(__illumos__)) && !defined(__EXTENSIONS__)
+#define __EXTENSIONS__ /* ppoll */
 #endif
 
 #include "xtc_int.h"
@@ -46,6 +49,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -229,25 +233,67 @@ __xtc_thrd_waiter_grant(struct __xtc_thrd_waiter *l)
 
 #if defined(_WIN32)
 typedef WSAPOLLFD tw_pollfd;
-#define tw_poll(p, n, ms) WSAPoll((p), (ULONG)(n), (ms))
 #else
 typedef struct pollfd tw_pollfd;
-#define tw_poll(p, n, ms) poll((p), (nfds_t)(n), (ms))
 #endif
 
-/* Milliseconds left until `deadline` (mono ns), for poll. */
-static int
-tw_ms_left(int64_t deadline)
+/*
+ * The wait's clock.  The calling thread is a plain OS thread, never the
+ * simulator's (xtc_thrd_wait refuses that one), and its wait is in the
+ * kernel, outside the seed: so its timeout is real time, read from the
+ * host's monotonic clock even while a simulation runs on another thread
+ * and the virtual clock is on.  __os_clock_mono would follow the frozen
+ * virtual time there and never let the deadline pass.
+ */
+static int64_t
+tw_now(void)
 {
-	int64_t now = 0, ms;
+	int64_t now = 0;
+
+	(void)__os_clock_host(&now);
+	return now;
+}
+
+/* ns left until `deadline` (host mono ns): -1 none, 0 passed. */
+static int64_t
+tw_left(int64_t deadline)
+{
+	int64_t now;
 
 	if (deadline < 0)
 		return -1;
-	(void)__os_clock_mono(&now);
-	if (now >= deadline)
-		return 0;
-	ms = (deadline - now + 999999) / 1000000;
-	return ms > INT_MAX ? INT_MAX : (int)ms;
+	now = tw_now();
+	return now >= deadline ? 0 : deadline - now;
+}
+
+/*
+ * poll the set for at most ns (-1: no limit).  ppoll keeps the ns where
+ * the platform has it (Linux, FreeBSD, illumos); poll and WSAPoll round
+ * up to whole milliseconds.
+ */
+static int
+tw_poll(tw_pollfd *pf, int n, int64_t ns)
+{
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun) || \
+    defined(__illumos__)
+	struct timespec ts;
+
+	if (ns < 0)
+		return ppoll(pf, (nfds_t)n, NULL, NULL);
+	ts.tv_sec = (time_t)(ns / 1000000000LL);
+	ts.tv_nsec = (long)(ns % 1000000000LL);
+	return ppoll(pf, (nfds_t)n, &ts, NULL);
+#else
+	int64_t ms = ns < 0 ? -1 : (ns + 999999) / 1000000;
+
+	if (ms > INT_MAX)
+		ms = INT_MAX;
+#if defined(_WIN32)
+	return WSAPoll(pf, (ULONG)n, (int)ms);
+#else
+	return poll(pf, (nfds_t)n, (int)ms);
+#endif
+#endif
 }
 
 static int
@@ -322,7 +368,7 @@ xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns, int *out_ready)
 		return rc;
 	}
 	if (timeout_ns > 0) {
-		(void)__os_clock_mono(&now);
+		now = tw_now();
 		deadline =
 		    timeout_ns > INT64_MAX - now ? INT64_MAX : now + timeout_ns;
 	} else if (timeout_ns == 0) {
@@ -354,7 +400,7 @@ xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns, int *out_ready)
 	pf[nfd].fd = c->rd;
 	pf[nfd].events = POLLIN;
 	for (;;) {
-		pr = tw_poll(pf, nfd + 1, ready > 0 ? 0 : tw_ms_left(deadline));
+		pr = tw_poll(pf, nfd + 1, ready > 0 ? 0 : tw_left(deadline));
 		if (pr < 0) {
 #if defined(_WIN32)
 			rc = XTC_E_IO;
@@ -374,7 +420,7 @@ xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns, int *out_ready)
 				items[i].revents = 1;
 				ready++;
 			}
-		if (ready > 0 || tw_ms_left(deadline) == 0)
+		if (ready > 0 || tw_left(deadline) == 0)
 			break;
 		chan_drain(c);
 	}

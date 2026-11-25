@@ -63,6 +63,24 @@ __os_clock_mono(int64_t *out)
 }
 
 /*
+ * The host's monotonic clock, never the simulator's (see the POSIX
+ * __os_clock_host).
+ */
+int
+__os_clock_host(int64_t *out)
+{
+	LARGE_INTEGER c, f;
+	if (out == NULL)
+		return XTC_E_INVAL;
+	if (!QueryPerformanceCounter(&c) || !QueryPerformanceFrequency(&f)
+	    || f.QuadPart == 0)
+		return XTC_E_INTERNAL;
+	*out = (c.QuadPart / f.QuadPart) * XTC_NS_PER_SEC
+	     + ((c.QuadPart % f.QuadPart) * XTC_NS_PER_SEC) / f.QuadPart;
+	return XTC_OK;
+}
+
+/*
  * PUBLIC: int __os_clock_real __P((int64_t *));
  *
  * Wall clock from GetSystemTimePreciseAsFileTime.  FILETIME is
@@ -171,6 +189,25 @@ __os_clock_mono(int64_t *out)
 	return __ts_to_ns(&ts, out);
 }
 #endif
+
+/*
+ * PUBLIC: int __os_clock_host __P((int64_t *));
+ *
+ * The host's monotonic clock, never the simulator's.  Only for a wait
+ * that runs outside the seed by definition: a plain OS thread that is
+ * not the simulator's (xtc_thrd_wait on a device thread, which the sim
+ * thread is refused).  Every sim-reachable path uses __os_clock_mono.
+ */
+int
+__os_clock_host(int64_t *out)
+{
+	struct timespec ts;
+	if (out == NULL)
+		return XTC_E_INVAL;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return XTC_E_INTERNAL;
+	return __ts_to_ns(&ts, out);
+}
 
 /*
  * PUBLIC: int __os_clock_real __P((int64_t *));

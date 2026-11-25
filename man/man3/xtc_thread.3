@@ -93,6 +93,10 @@ thread, say), until one of
 fires or
 .Fa timeout_ns
 passes (negative: no limit; 0: poll).
+The timeout keeps its nanoseconds on Linux, FreeBSD and illumos
+.Pq Xr ppoll 2 ;
+elsewhere (macOS, the other BSDs, Windows) it is rounded up to whole
+milliseconds.
 An item is an fd
 .Pq Dv XTC_WAIT_FD : Va fd No and Va events , Dv XTC_IO_READABLE No and/or Dv XTC_IO_WRITABLE
 or a notify
@@ -274,7 +278,12 @@ and pins nothing.
 .Fn xtc_thrd_wait
 waits in the kernel, so it is not simulated: under a simulation run a
 device thread that calls it blocks for real, outside the seed, like any
-plain-thread wait; hand the device's completions to the run with
+plain-thread wait, and its timeout is measured on the host's monotonic
+clock, not the run's virtual one (which a device thread cannot see
+advance).
+The simulator's own thread gets
+.Er XTC_E_STATE .
+Hand the device's completions to the run with
 .Fn xtc_sim_external_begin
 .Pq Xr xtc_sim 3
 instead.

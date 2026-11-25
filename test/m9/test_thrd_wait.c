@@ -17,7 +17,10 @@
 #define _GNU_SOURCE
 #endif
 #include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -39,6 +42,7 @@ typedef int sock_t;
 #include "xtc_io.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
+#include "xtc_sim.h"
 #include "xtc_sync.h"
 #include "xtc_thread.h"
 
@@ -369,6 +373,107 @@ test_foreign_promise(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A timeout keeps sub-millisecond precision where ppoll exists (Linux,
+ * FreeBSD, illumos): a 100 us wait returns well before a whole
+ * millisecond.  Elsewhere it rounds up to whole milliseconds, which the
+ * man page says.
+ */
+static MunitResult
+test_timeout_ns(const MunitParameter p[], void *d)
+{
+	xtc_notify_t *n;
+	xtc_wait_item_t it;
+	int64_t t0, el, best = INT64_MAX;
+	int i;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	memset(&it, 0, sizeof it);
+	it.kind = XTC_WAIT_NOTIFY;
+	it.notify = n;
+	for (i = 0; i < 10; i++) {
+		t0 = xtc_clock_mono();
+		munit_assert_int(xtc_thrd_wait(&it, 1, 100 * 1000, NULL), ==,
+		    XTC_E_AGAIN);
+		el = xtc_clock_mono() - t0;
+		munit_assert_llong((long long)el, >=, 100 * 1000);
+		if (el < best)
+			best = el;
+	}
+	xtc_notify_destroy(n);
+	fprintf(stderr, "  100 us wait: best %lld us\n",
+	    (long long)(best / 1000));
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun)
+	munit_assert_llong((long long)best, <, 900 * 1000);
+#endif
+	return MUNIT_OK;
+}
+
+/*
+ * During a simulation run on another thread, with the virtual clock
+ * frozen, a device thread's timeout still passes in real time: the wait
+ * is outside the seed.
+ */
+struct sim_tw {
+	xtc_notify_t *n;
+	int rc;
+	int64_t el;
+};
+
+/* Host time in ns, past the simulator's virtual clock. */
+static int64_t
+host_ns(void)
+{
+#if defined(_WIN32)
+	return (int64_t)GetTickCount64() * MS;
+#else
+	struct timespec t;
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+#endif
+}
+
+static void *
+sim_device(void *arg)
+{
+	struct sim_tw *s = arg;
+	xtc_wait_item_t it;
+	int64_t t0;
+
+	memset(&it, 0, sizeof it);
+	it.kind = XTC_WAIT_NOTIFY;
+	it.notify = s->n;
+	t0 = host_ns();
+	s->rc = xtc_thrd_wait(&it, 1, 50 * MS, NULL);
+	s->el = host_ns() - t0;
+	return NULL;
+}
+
+static MunitResult
+test_sim_clock(const MunitParameter p[], void *d)
+{
+	struct sim_tw s;
+	pthread_t th;
+
+	(void)p;
+	(void)d;
+	memset(&s, 0, sizeof s);
+	munit_assert_int(xtc_notify_create(&s.n), ==, XTC_OK);
+	xtc_sim_activate(7);
+	xtc_sim_clock_enable(1000);
+	munit_assert_int(pthread_create(&th, NULL, sim_device, &s), ==, 0);
+	(void)pthread_join(th, NULL);
+	xtc_sim_clock_disable();
+	xtc_sim_deactivate();
+	xtc_notify_destroy(s.n);
+	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	munit_assert_llong((long long)s.el, >=, 50 * MS);
+	munit_assert_llong((long long)s.el, <, 2000 * MS);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = { { "/fd", test_fd, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/notify", test_notify, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -379,6 +484,10 @@ static MunitTest tests[] = { { "/fd", test_fd, NULL, NULL,
 	{ "/inval", test_inval, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/foreign_promise", test_foreign_promise, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/timeout_ns", test_timeout_ns, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/sim_clock", test_sim_clock, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m9/thrd_wait", tests, NULL, 1,
 	MUNIT_SUITE_OPTION_NONE };
