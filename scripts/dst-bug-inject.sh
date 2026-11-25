@@ -144,7 +144,7 @@ write_cases() {
 		"101;test_sim_par;0;1;(a dispatch or destroy would hang on threads|a dispatch returned before every item ran)" \
 		"102;test_sim_par;0;1;a dispatch or destroy would hang on threads" \
 		"103;test_sim_par;0;1;a dispatch returned before every item ran" \
-		"104;test_sim_par;0;1;a dispatching fiber that died in fn" \
+		"104;test_sim_par;0;1;(a dispatching fiber that died in fn|a worker ran fn on a dead dispatch's arg)" \
 		"105;test_sim_par;0;1;a worker ran fn on a dead dispatch's arg" \
 		"128;test_sim_par;0;1;parked in fn" \
 		> "$1"
@@ -259,6 +259,8 @@ write_cases() {
 #               E's shape -> a worker joins only the epoch it read
 # 104 PAR_EXIT_WEDGE par.c no recovery record for a dispatch -> a pool
 #               whose dispatching proc exits in fn runs its next dispatch
+#               (or, once the loop's destroy drains the wedged dispatch,
+#               its workers run their chunks on the dead frame)
 # 105 PAR_ABANDON_LATE par.c the record runs after the exit's unwind ->
 #               no chunk of a dispatch runs once its proc's stack is gone
 # 128 PAR_LOOP_FINI par.c a loop's destroy leaves a parked proc's dispatch
