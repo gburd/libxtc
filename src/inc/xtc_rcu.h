@@ -89,9 +89,11 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * child's next xtc_rcu_retire_async starts its own thread, which frees
  * what the child inherited.  XTC_OK; XTC_E_INVAL for a NULL p or fn;
  * XTC_E_NOMEM (or the thread's start failure) when it cannot be
- * recorded, and then p is still the caller's.  During a simulation run
- * (xtc_sim_active) it is xtc_rcu_retire: no thread, and fn runs in a
- * later xtc_rcu_synchronize, on whatever calls it.  2.4.
+ * recorded, and then p is still the caller's.  A simulator build
+ * (--with-io-backend=sim) starts no thread: on a fiber during a run a
+ * fiber of the run reclaims instead, and any other call is
+ * xtc_rcu_retire (fn runs in a later xtc_rcu_synchronize, on whatever
+ * calls it).  2.4.
  */
 XTC_API int xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn);
 

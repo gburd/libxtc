@@ -877,17 +877,58 @@ xtc_rcu_synchronize(void)
 }
 
 /*
+ * Take the pending list as the reclaimer's batch (NULL when there is
+ * nothing pending).  __rcu_async.lock held.
+ */
+static struct retired *
+__rcu_async_take(void)
+{
+	struct retired *batch = __rcu_async.head;
+
+	__rcu_async.head = NULL;
+	__rcu_async.batch = batch;
+	return batch;
+}
+
+/*
+ * One reclaimer pass over a batch __rcu_async_take returned: synchronize
+ * until one of this pass's own calls returns a new_e two past every
+ * record in it, then free it.  No lock held, so a free function may call
+ * into xtc_rcu.  The thread and, under the simulator, the reclaimer
+ * fiber both run it.
+ */
+static void
+__rcu_reclaim(struct retired *batch)
+{
+	struct retired *r;
+	uint64_t newest = 0;
+
+	for (r = batch; r != NULL; r = r->next)
+		if (r->epoch > newest)
+			newest = r->epoch;
+	if (XTC_DST_BUG(XTC_DST_BUG_RCU_RECL_EPOCH)) {
+		while (xtc_rcu_current_epoch() < newest + 2)
+			xtc_rcu_synchronize();
+	} else {
+		while (__rcu_synchronize() < newest + 2)
+			;
+	}
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	__rcu_async.batch = NULL;
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+	__rcu_free_list(batch);
+}
+
+#if !defined(XTC_IO_BACKEND_SIM)
+/*
  * The reclaimer thread (see struct rcu_async).  Sleeps until there is a
- * pending record or a stop; then takes the whole list, synchronizes
- * until one of its own calls returns a new_e two past every record in
- * it, and frees it.  Records that arrive during a pass wait for the
- * next.
+ * pending record or a stop, then runs a pass over the whole list.
+ * Records that arrive during a pass wait for the next.
  */
 static void *
 __rcu_reclaimer(void *arg)
 {
-	struct retired *batch, *r;
-	uint64_t newest;
+	struct retired *batch;
 
 	(void)arg;
 	(void)__os_thread_setname("xtc-rcu-reclaim");
@@ -897,24 +938,42 @@ __rcu_reclaimer(void *arg)
 		while (__rcu_async.head == NULL && !__rcu_async.stop)
 			(void)pthread_cond_wait(&__rcu_async.cv, /* XTC_BLOCKING_OK */
 			    &__rcu_async.lock);
-		batch = __rcu_async.head;
-		__rcu_async.head = NULL;
-		__rcu_async.batch = batch;
+		batch = __rcu_async_take();
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		if (batch == NULL)
 			return NULL; /* stop, nothing left */
-		newest = 0;
-		for (r = batch; r != NULL; r = r->next)
-			if (r->epoch > newest)
-				newest = r->epoch;
-		while (__rcu_synchronize() < newest + 2)
-			;
-		(void)__xtc_mtx_lock(&__rcu_async.lock);
-		__rcu_async.batch = NULL;
-		(void)__xtc_mtx_unlock(&__rcu_async.lock);
-		__rcu_free_list(batch);
+		__rcu_reclaim(batch);
 	}
 }
+#else
+/*
+ * The reclaimer in a simulator build: a fiber of the run, spawned on the
+ * caller's loop by the retire_async that finds none, which runs passes
+ * until the list is empty and then ends.  It runs the thread's pass, so
+ * DST covers the reclaimer's grace-period logic, and the run cannot
+ * reach quiescence before it has freed what was retired during it.  A
+ * run that stops early (its step budget, a deadlock) leaves the fiber
+ * with its loop; xtc_rcu_fini then forgets it and frees the list, and
+ * the batch the fiber held is leaked with the failed run.
+ */
+static intptr_t
+__rcu_reclaimer_fiber(void *arg)
+{
+	struct retired *batch;
+
+	(void)arg;
+	for (;;) {
+		(void)__xtc_mtx_lock(&__rcu_async.lock);
+		batch = __rcu_async_take();
+		if (batch == NULL)
+			__rcu_async.running = 0;
+		(void)__xtc_mtx_unlock(&__rcu_async.lock);
+		if (batch == NULL)
+			return 0;
+		__rcu_reclaim(batch);
+	}
+}
+#endif
 
 /* fork prepare and parent (see struct rcu_async).  Raw pthread calls:
  * these run inside fork(), not on a fiber. */
@@ -955,7 +1014,10 @@ __rcu_atfork_child(void)
 	__rcu_atfork_parent();
 }
 
-/* Start the reclaimer if this process has none.  Caller holds the lock. */
+/*
+ * Start the reclaimer if this process has none: the thread, or in a
+ * simulator build a fiber on the caller's loop.  Caller holds the lock.
+ */
 static int
 __rcu_async_start(void)
 {
@@ -970,8 +1032,13 @@ __rcu_async_start(void)
 		__rcu_async.atfork = 1;
 	}
 	__rcu_async.stop = 0;
-	if ((rc = __os_thread_create(&__rcu_async.thr, __rcu_reclaimer,
-	         NULL)) != XTC_OK)
+#if defined(XTC_IO_BACKEND_SIM)
+	rc = xtc_coro_spawn(__xtc_current_loop, __rcu_reclaimer_fiber, NULL,
+	    NULL);
+#else
+	rc = __os_thread_create(&__rcu_async.thr, __rcu_reclaimer, NULL);
+#endif
+	if (rc != XTC_OK)
 		return rc;
 	__rcu_async.running = 1;
 	return XTC_OK;
@@ -981,7 +1048,7 @@ __rcu_async_start(void)
  * Stop the reclaimer and free what it had not yet freed: called by
  * xtc_rcu_fini, under its contract (no readers).  The thread finishes
  * its pass (its synchronize sees no readers), then exits; what is left
- * on the list is freed here.
+ * on the list is freed here.  A simulator build has no thread to join.
  */
 static void
 __rcu_async_stop(void)
@@ -994,8 +1061,12 @@ __rcu_async_stop(void)
 	__rcu_async.stop = 1;
 	(void)pthread_cond_broadcast(&__rcu_async.cv);
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+#if !defined(XTC_IO_BACKEND_SIM)
 	if (join)
 		(void)__os_thread_join(&__rcu_async.thr, NULL);
+#else
+	(void)join;
+#endif
 	(void)__xtc_mtx_lock(&__rcu_async.lock);
 	__rcu_async.running = 0;
 	__rcu_async.stop = 0;
@@ -1003,6 +1074,26 @@ __rcu_async_stop(void)
 	__rcu_async.head = NULL;
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
 	__rcu_free_list(rest);
+}
+
+/*
+ * Where xtc_rcu_retire_async hands its record: to the reclaimer (1), or
+ * to a plain xtc_rcu_retire (0).  In a simulator build there is no
+ * thread: a call on a fiber of a run goes to the run's reclaimer fiber,
+ * and any other call is a plain retire, freed by a later synchronize on
+ * whatever thread makes it.  A native build cannot run the simulator,
+ * but xtc_sim_activate exists in every build, so an activation there is
+ * a plain retire too.
+ */
+static int
+__rcu_async_reclaims(void)
+{
+#if defined(XTC_IO_BACKEND_SIM)
+	return __xtc_sim_active() && __xtc_current_task() != NULL &&
+	    __xtc_current_loop != NULL;
+#else
+	return !__xtc_sim_active();
+#endif
 }
 
 int
@@ -1013,9 +1104,7 @@ xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 
 	if (p == NULL || fn == NULL)
 		return XTC_E_INVAL;
-	/* No threads under the simulator: a plain retire, freed by the
-	 * run's next synchronizes, keeps the run deterministic. */
-	if (__xtc_sim_active()) {
+	if (!__rcu_async_reclaims()) {
 		xtc_rcu_retire(p, fn);
 		return XTC_OK;
 	}

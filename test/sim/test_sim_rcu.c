@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <sys/resource.h>
+#include <pthread.h>
 #include "xtc.h"
 #include "xtc_loop.h"
 #include "xtc_exec.h"
@@ -167,9 +168,9 @@ rcu_writer(void *arg)
 		 * a reader that already loaded it is still inside its
 		 * read-side. */
 		old = xtc_atomic_exchange_ptr(&g_ptr, nu, xtc_mo_acq_rel);
-		/* Odd writers retire asynchronously: under the simulator that
-		 * is a plain retire (no reclaimer thread), so the same
-		 * invariants and the replay must hold. */
+		/* Odd writers retire asynchronously: in a simulator build the
+		 * reclaimer is a fiber of the run, so the same invariants and
+		 * the replay must hold. */
 		if (old != NULL && (id & 1) != 0)
 			(void)xtc_rcu_retire_async(old, node_free);
 		else if (old != NULL)
@@ -805,6 +806,217 @@ check_sleep(uint64_t seed)
 	return 0;
 }
 
+/*
+ * Reclaim phase: the xtc_rcu_retire_async reclaimer (a fiber of the run
+ * in a simulator build, running the reclaimer thread's pass) must wait
+ * out a grace period of its own.  rc_main retires Y, whose free function
+ * holds the reclaimer between passes; the reader then enters and holds
+ * X; X is retired, and two writers synchronize, advancing the epoch two
+ * past X while both wait for the reader.  When Y's free function
+ * returns, the reclaimer's next pass must not free X while the reader is
+ * still inside (plant 140, RCU_RECL_EPOCH: a pass that trusts the
+ * epoch's value frees it at once).
+ */
+#define RC_HOLD 64
+static int g_rc_y_in, g_rc_y_go, g_rc_r_in, g_rc_r_go, g_rc_sync_go;
+static int g_rc_x_freed;
+static struct node *g_rc_x;
+
+static void
+rc_y_free(void *p)
+{
+	xtc_atomic_store_i32(&g_rc_y_in, 1, xtc_mo_release);
+	while (!xtc_atomic_load_i32(&g_rc_y_go, xtc_mo_acquire))
+		xtc_yield();
+	node_free(p);
+}
+
+/* Poison and count, but do not free: the reader's late check stays
+ * defined, and the phase frees X at the end. */
+static void
+rc_x_free(void *p)
+{
+	struct node *n = p;
+	xtc_atomic_store_u64(&n->sentinel, NODE_FREED_MAGIC, xtc_mo_release);
+	xtc_atomic_store_i32(&g_rc_x_freed, 1, xtc_mo_release);
+}
+
+static void
+rc_reader(void *arg)
+{
+	struct node *n;
+
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_rc_y_in, xtc_mo_acquire))
+		xtc_yield();
+	xtc_rcu_read_lock();
+	n = xtc_atomic_load_ptr(&g_ptr, xtc_mo_acquire);
+	xtc_atomic_store_i32(&g_rc_r_in, 1, xtc_mo_release);
+	while (!xtc_atomic_load_i32(&g_rc_r_go, xtc_mo_acquire))
+		xtc_yield();
+	if (xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire) !=
+	    NODE_LIVE_MAGIC)
+		xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+	xtc_rcu_read_unlock();
+	xtc_atomic_fetch_add_i32(&g_rd_done, 1, xtc_mo_relaxed);
+}
+
+static void
+rc_syncer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_rc_sync_go, xtc_mo_acquire))
+		xtc_yield();
+	xtc_rcu_synchronize();
+	rcu_fold((long)xtc_rcu_current_epoch());
+	xtc_atomic_fetch_add_i32(&g_wr_done, 1, xtc_mo_relaxed);
+}
+
+static void
+rc_main(void *arg)
+{
+	struct node *y;
+	uint64_t e;
+	int k;
+
+	(void)arg;
+	y = node_new(0);
+	if (y == NULL || xtc_rcu_retire_async(y, rc_y_free) != XTC_OK)
+		return;
+	while (!xtc_atomic_load_i32(&g_rc_r_in, xtc_mo_acquire))
+		xtc_yield();
+	xtc_atomic_store_ptr(&g_ptr, NULL, xtc_mo_release);
+	e = xtc_rcu_current_epoch();
+	if (xtc_rcu_retire_async(g_rc_x, rc_x_free) != XTC_OK)
+		return;
+	xtc_atomic_store_i32(&g_rc_sync_go, 1, xtc_mo_release);
+	while (xtc_rcu_current_epoch() < e + 2)
+		xtc_yield();
+	xtc_atomic_store_i32(&g_rc_y_go, 1, xtc_mo_release);
+	/* Long enough for a pass that does not wait to free X. */
+	for (k = 0; k < RC_HOLD; k++)
+		xtc_yield();
+	if (xtc_atomic_load_i32(&g_rc_x_freed, xtc_mo_acquire))
+		xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&g_rc_r_go, 1, xtc_mo_release);
+	xtc_atomic_fetch_add_i32(&g_wr_done, 1, xtc_mo_relaxed);
+}
+
+static int
+run_reclaim(uint64_t seed, int *out_uaf, int *out_freed, long *out_hash,
+    uint64_t *out_state)
+{
+	xtc_exec_opts_t eo = { 0 };
+	xtc_exec_t *e = NULL;
+	int rc;
+
+	g_rc_y_in = g_rc_y_go = g_rc_r_in = g_rc_r_go = g_rc_sync_go = 0;
+	g_rc_x_freed = 0;
+	xtc_atomic_store_i32(&g_uaf, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_rd_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_wr_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_long(&g_hash, 0, xtc_mo_seq_cst);
+	if (xtc_rcu_init() != XTC_OK)
+		return -1;
+	if ((g_rc_x = node_new(1)) == NULL)
+		return -1;
+	xtc_atomic_store_ptr(&g_ptr, g_rc_x, xtc_mo_release);
+	eo.size = sizeof eo;
+	eo.n_loops = N_LOOPS;
+	if (xtc_exec_create(&eo, &e) != XTC_OK)
+		return -1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), rc_main, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), rc_reader, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 2), rc_syncer, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 3), rc_syncer, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+	*out_uaf = xtc_atomic_load_i32(&g_uaf, xtc_mo_seq_cst);
+	*out_freed = g_rc_x_freed;
+	*out_hash = xtc_atomic_load_long(&g_hash, xtc_mo_seq_cst);
+	*out_state = xtc_sim_state_hash(e);
+	if (xtc_atomic_load_i32(&g_rd_done, xtc_mo_seq_cst) != 1 ||
+	    xtc_atomic_load_i32(&g_wr_done, xtc_mo_seq_cst) != 3)
+		rc = rc == XTC_OK ? XTC_E_INTERNAL : rc;
+	xtc_exec_destroy(e);
+	xtc_rcu_fini();
+	free(g_rc_x);
+	return rc;
+}
+
+static int
+check_reclaim(uint64_t seed)
+{
+	int uaf1 = 0, uaf2 = 0, fr1 = 0, fr2 = 0, rc;
+	long h1 = 0, h2 = 0;
+	uint64_t s1 = 0, s2 = 0;
+
+	rc = run_reclaim(seed, &uaf1, &fr1, &h1, &s1);
+	printf("rcu reclaim seed %llx: rc=%d uaf=%d x_freed=%d\n",
+	    (unsigned long long)seed, rc, uaf1, fr1);
+	if (uaf1 != 0) {
+		printf("FAIL: reclaim: the reclaimer freed a node a reader "
+		       "held (%d)\n",
+		    uaf1);
+		return 1;
+	}
+	if (rc != XTC_OK || fr1 != 1) {
+		printf("FAIL: reclaim: run did not finish or X was never freed "
+		       "(rc %d, freed %d)\n",
+		    rc, fr1);
+		return 1;
+	}
+	(void)run_reclaim(seed, &uaf2, &fr2, &h2, &s2);
+	if (uaf1 != uaf2 || fr1 != fr2 || h1 != h2 || s1 != s2) {
+		printf("FAIL: reclaim: did not replay (hash %ld/%ld)\n", h1,
+		    h2);
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * Off a run, a simulator build has no reclaimer: xtc_rcu_retire_async is
+ * a plain retire, freed by the calling thread's second synchronize.  A
+ * reclaimer thread started here would still run during the next run and
+ * read the wall clock there (REVIEW-rcusup2 B-S3).
+ */
+static pthread_t g_or_thread;
+static int g_or_freed, g_or_wrong;
+
+static void
+or_free(void *p)
+{
+	if (!pthread_equal(pthread_self(), g_or_thread))
+		g_or_wrong = 1;
+	g_or_freed++;
+	free(p);
+}
+
+static int
+check_offrun(void)
+{
+	void *p = malloc(16);
+
+	if (p == NULL || xtc_rcu_init() != XTC_OK)
+		return 1;
+	g_or_thread = pthread_self();
+	g_or_freed = g_or_wrong = 0;
+	if (xtc_rcu_retire_async(p, or_free) != XTC_OK)
+		return 1;
+	xtc_rcu_synchronize();
+	xtc_rcu_synchronize();
+	printf("rcu offrun: freed=%d on another thread=%d\n", g_or_freed,
+	    g_or_wrong);
+	xtc_rcu_fini();
+	if (g_or_freed != 1 || g_or_wrong) {
+		printf("FAIL: offrun: retire_async off a run was not a plain "
+		       "retire (freed %d, on another thread %d)\n",
+		    g_or_freed, g_or_wrong);
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_rcu(uint64_t seed, int *out_rd, int *out_wr, int *out_uaf,
     int *out_alloc, int *out_freed, long *out_hash, uint64_t *out_state)
@@ -964,6 +1176,10 @@ main(void)
 		return 1;
 	if (check_sleep(0x5C0FF) != 0 || check_sleep(0xB1DE7) != 0)
 		return 1;
+	if (check_reclaim(0x5C0FF) != 0 || check_reclaim(0xB1DE7) != 0)
+		return 1;
+	if (check_offrun() != 0)
+		return 1;
 
 	printf(
 	    "OK: rcu under DST -- per-fiber reader slot keeps read-sides "
@@ -972,7 +1188,9 @@ main(void)
 	    "reclaimed, fibers that live through xtc_rcu_fini stay "
 	    "visible, nothing freed under a reader out of memory, concurrent "
 	    "writers advance the epoch once each and free nothing early, a "
-	    "reader asleep in its read side wakes; replayed byte-identically and a different seed "
+	    "reader asleep in its read side wakes, the retire_async reclaimer "
+	    "waits out its own grace period; replayed byte-identically and a "
+	    "different seed "
 	    "reorders but stays consistent\n");
 	return 0;
 }

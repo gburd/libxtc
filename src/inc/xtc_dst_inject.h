@@ -130,6 +130,10 @@
  *	 93  RCU_RECLAIM_ALIAS -- rcu.c empties a whole epoch bucket, so a
  *	                   writer that waited frees a newer retirement
  *	                   under its reader (test_sim_rcu).
+ *	140  RCU_RECL_EPOCH -- rcu.c's retire_async reclaimer trusts the
+ *	                   epoch's value, not its own synchronize, and frees
+ *	                   under a reader other writers wait for
+ *	                   (test_sim_rcu).
  *	 94  SUP_BACKOFF_NODELAY -- sup.c ignores a child's restart delay
  *	                   (test_sim_sup_backoff).
  *	 95  SUP_BACKOFF_NORESET -- sup.c never resets a child's backoff
@@ -463,6 +467,16 @@
  * with the bucket (test_sim_rcu: "an aliased bucket freed a node").
  */
 #define XTC_DST_BUG_RCU_RECLAIM_ALIAS 93
+
+/*
+ * 140 RCU_RECL_EPOCH: the xtc_rcu_retire_async reclaimer synchronizes
+ * until the global epoch reads two past its batch, instead of until one
+ * of its own calls returns that new_e.  Other writers advance the epoch
+ * before they drain, so the reclaimer frees the batch under a reader
+ * they still wait for (test_sim_rcu: "the reclaimer freed a node a
+ * reader held").
+ */
+#define XTC_DST_BUG_RCU_RECL_EPOCH 140
 
 /*
  * 94 SUP_BACKOFF_NODELAY: a supervisor restarts a child with a restart

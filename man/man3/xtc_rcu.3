@@ -127,11 +127,14 @@ or
 then
 .Fa p
 is still the caller's.
-During a simulation run
-.Pq Xr xtc_sim 3
-it is
-.Fn xtc_rcu_retire :
-the simulator runs no threads, so
+A simulator build
+.Pq Fl -with-io-backend=sim , Xr xtc_sim 3
+starts no thread.
+A call on a fiber during a simulation run is reclaimed by a fiber of
+the run instead, on the caller's loop, with the same grace-period rule;
+any other call is
+.Fn xtc_rcu_retire ,
+and
 .Fa fn
 runs in a later
 .Fn xtc_rcu_synchronize .
