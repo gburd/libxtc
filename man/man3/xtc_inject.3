@@ -80,8 +80,9 @@ defining
 .Dv XTC_INJECT_DISABLE
 elides all
 .Fn XTC_INJECTION_POINT
-calls to a no-op.  Production builds may opt out entirely; debug
-and test builds keep the framework live.
+calls to a no-op.  No libxtc build defines it, so release builds
+keep every injection point, at the cost of one function call and
+one atomic load each when nothing is attached.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 /* In production code: */
