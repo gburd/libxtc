@@ -208,3 +208,7 @@ test_sim_sqlxtc_gc      1          1   bug114 SUPERSEDE / bug115 GCCUR: the inte
 # reap's check of the current version") fails seed 1 with "REAPCUR".
 test_sim_sqlxtc_gc      10         1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row
 test_sim_sqlxtc_gc      1          1   bug118 REUSECUR: the index reap ignored the row-log current version, the entry of a value the row went back to was reaped
+# The row log's scan iterator (libxtc-examples "06_sqlxtc: scan the row log
+# with one merge iterator"): pinned for bug116 ITERDUP, which fails seed 1
+# with "INDEX: 30 rows missing from an index", and passes clean.
+test_sim_sqlxtc_ckpt    1          1   bug116 ITERDUP: a run's cursor keeps a rowid a newer source won, so the scan returns it twice

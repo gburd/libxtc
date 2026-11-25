@@ -147,6 +147,7 @@ write_cases() {
 		"113;test_sim_sqlxtc_flush2;1;1;FLUSH: sx_storage_checkpoint failed" \
 		"114;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"115;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"116;test_sim_sqlxtc_ckpt;1;1;(INDEX: [0-9]+ rows missing|row k=[0-9]+ twice)" \
 		"117;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"118;test_sim_sqlxtc_gc;1;1;REAPCUR: the UNIQUE entry of a value row 1 went back to was reaped" \
 		> "$1"
@@ -284,6 +285,9 @@ write_cases() {
 # 115 GCCUR     xstore.c the interim GC keeps the row log's current version
 #               as the survivor above the horizon -> a held snapshot reads
 #               exactly its versions
+# 116 ITERDUP   rowlog.c the scan iterator leaves a run's cursor on a
+#               rowid a newer source won -> a scan returns every row once
+#               (the index counts agree with the scan's)
 # 117 TOMBCOPY xstore.c the interim GC deletes the tree copy of a current
 #               tombstone (a racing re-INSERT's) -> a held snapshot reads
 #               exactly its versions (no deleted row shows through)
