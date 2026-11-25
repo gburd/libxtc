@@ -18,6 +18,7 @@
 #include "proc_int.h"
 #include "xtc_proc.h"
 #include "xtc_sync.h"
+#include "xtc_inject.h"
 #include "os_time.h"
 #include <pthread.h>
 #include <stdio.h> /* sysfs numa_node read in the placement helper */
@@ -1267,6 +1268,9 @@ batch_mt_drain(xtc_batch_t *b)
 	budget = xtc_chan_mpsc_len(b->mt.ring);
 	while (
 	    budget-- > 0 && xtc_chan_mpsc_try_recv(b->mt.ring, &p) == XTC_OK) {
+		/* A test pushes a record here, refilling the ring as fast
+		 * as the drain takes from it (test_batch cm_drain_bound). */
+		XTC_INJECTION_POINT("batch.mt.drain.take");
 		rec = p;
 		rec->next = NULL;
 		rec->cancel = 0;

@@ -1627,7 +1627,7 @@ wrun(uint64_t seed)
 		.capacity = 2,
 		.max_active = 2,
 		.resource_capacity = 2,
-		.mt_queue_cap = 4,
+		.mt_queue_cap = 8, /* the 2-change vector leaves 6 free */
 		.submit = wsubmit,
 		.collect = wcollect,
 		.complete = wcomplete,

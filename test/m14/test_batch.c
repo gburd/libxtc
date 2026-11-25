@@ -12,6 +12,7 @@
 #include "xtc_async.h"
 #include "xtc_blocking.h"
 #include "xtc_future.h"
+#include "xtc_inject.h"
 #include "xtc_runtime.h"
 #include "loop_int.h"
 #include "proc_int.h" /* XTC_HAVE_PROC_KILL_WAKE */
@@ -2326,6 +2327,7 @@ struct cm {
 	int ops, total, completed, during_op, cancel_first;
 	void (*during)(struct cm *);
 	void (*in_collect)(struct cm *); /* at op during_op's collect */
+	void (*after)(struct cm *);      /* while op during_op + 1 runs */
 	uint64_t res_at_during; /* reserved_units at op during_op's collect */
 };
 
@@ -2416,6 +2418,8 @@ cm_resolver(void *arg)
 		}
 		if (c->during != NULL && c->ops == c->during_op)
 			c->during(c);
+		if (c->after != NULL && c->ops == c->during_op + 1)
+			c->after(c);
 		assert(xtc_promise_set(c->prom, 0, XTC_OK) == XTC_OK);
 		c->prom = NULL;
 	}
@@ -2544,11 +2548,21 @@ cm_vector_order(void)
 
 /* (c) A preempt_mt lands while the member's op runs, and its collect says
  * DONE: DONE wins, the member ends once, and its unit, released by the
- * preempt, is not released again. */
+ * preempt, is not released again.  A fifth request then takes the freed
+ * slot and must hold and release its unit like any other (the slot keeps
+ * nothing of the preempt). */
 static void
 cm_preempt_inflight(struct cm *c)
 {
 	assert(xtc_batch_preempt_mt(c->g, c->r[0].h) == XTC_OK);
+}
+
+static void
+cm_reuse_slot(struct cm *c)
+{
+	assert(c->r[0].completions == 1);
+	c->r[4].left = 1;
+	assert(xtc_batch_submit(c->g, &c->r[4], 1, &c->r[4].h) == XTC_OK);
 }
 
 static void
@@ -2560,11 +2574,14 @@ cm_done_wins(void)
 		.version = XTC_BATCH_VERSION };
 	cm_setup(&c, left);
 	c.during = cm_preempt_inflight;
+	c.after = cm_reuse_slot;
+	c.total = 5;
 	cm_go(&c);
 	assert(c.res_at_during == 1);
 	assert(c.r[0].runs == 1 && c.r[0].outcome == XTC_OK);
+	assert(c.r[4].runs == 1 && c.r[4].outcome == XTC_OK);
 	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
-	assert(s.preemptions == 1 && s.completed == 4);
+	assert(s.preemptions == 1 && s.completed == 5);
 	cm_end(&c);
 	puts("batch-cm: DONE wins over a preempt_mt in flight; units released "
 	     "once OK");
@@ -2590,6 +2607,8 @@ cm_cancel_wins(int cancel_first)
 {
 	static const int left[4] = { 2, 3, 1, 1 };
 	struct cm c = { 0 };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
 	int i;
 	cm_setup(&c, left);
 	c.cancel_first = cancel_first;
@@ -2597,6 +2616,9 @@ cm_cancel_wins(int cancel_first)
 	cm_go(&c);
 	assert(c.r[1].completions == 1 && c.r[1].outcome == XTC_E_ABORTED);
 	assert(c.r[1].runs == 1 && c.r[1].refusals == 0);
+	/* A preempt after the cancel is discarded, so it is not counted. */
+	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
+	assert(s.preemptions == (cancel_first ? 0u : 1u));
 	for (i = 0; i < 4; ++i)
 		assert(i == 1 || c.r[i].outcome == XTC_OK);
 	cm_end(&c);
@@ -2970,8 +2992,11 @@ cm_stress(void)
  *   AG_SINGLES  41 preempt_mt calls, each queued within AG_BOUND;
  *   AG_VECTOR   a preempt_mt (3 records free: no wake), then a vector of
  *               all 4 records;
- *   AG_CANCEL   the singles, then a cancel_mt of the other member. */
-enum { AG_SINGLES, AG_VECTOR, AG_CANCEL };
+ *   AG_CANCEL   the singles, then a cancel_mt of the other member;
+ *   AG_COLLECT  one recharge_mt (3 records free: no wake), then the op
+ *               completes: on a FENCE op nothing but the drain before
+ *               collect applies it, and collect must see it. */
+enum { AG_SINGLES, AG_VECTOR, AG_CANCEL, AG_COLLECT };
 #define AG_BOUND 5.0 /* seconds a call may stay refused */
 struct ag {
 	xtc_batch_t *g;
@@ -3099,6 +3124,10 @@ ag_thread(void *arg)
 		assert(ag_preempt1() == XTC_OK);
 		ag_retry(ag_vector, "a 4-change vector");
 		break;
+	case AG_COLLECT:
+		assert(xtc_batch_recharge_mt(g_ag.g, g_ag.h[0], 3) == XTC_OK);
+		usleep(50000);
+		break;
 	default:
 		for (i = 0; i < 41; ++i)
 			ag_retry(ag_preempt1, "a preempt_mt");
@@ -3129,7 +3158,8 @@ static void
 cm_again(int fence, int mode)
 {
 	static const char *names[] = { "41 single changes",
-		"a full vector after a no-wake change", "then a cancel_mt" };
+		"a full vector after a no-wake change", "then a cancel_mt",
+		"collect sees a no-wake change" };
 	xtc_batch_async_opts_t o = { .size = sizeof(o),
 		.version = XTC_BATCH_VERSION,
 		.capacity = 2,
@@ -3171,7 +3201,7 @@ cm_again(int fence, int mode)
 	assert(xtc_exec_run(exec) == XTC_OK);
 	assert(pthread_join(t, NULL) == 0);
 	assert(g_ag.collects == 1);
-	assert(g_ag.seen == 1);
+	assert(g_ag.seen == (mode == AG_COLLECT ? 4u : 1u));
 	assert(g_ag.outcome[0] == (mode == AG_CANCEL ? XTC_E_ABORTED : XTC_OK));
 	assert(g_ag.outcome[1] == XTC_OK);
 	assert(xtc_batch_destroy(g_ag.g) == XTC_OK);
@@ -3182,6 +3212,118 @@ cm_again(int fence, int mode)
 #endif
 	printf("batch-cm: AGAIN liveness, %s: %s OK\n",
 	    fence ? "FENCE" : "FUTURE", names[mode]);
+}
+
+/* (j) A drain takes only what was on the ring when it started.  A
+ * callback at the injection point inside the drain pushes a new record
+ * for every one the drain takes, as producers on other threads that
+ * refill the ring as fast as it drains would.  The driver must still
+ * reach each collect after a bounded number of records; an unbounded
+ * drain stays in one drain until the callback stops at DB_PUSHES. */
+#define DB_PUSHES 5000
+static struct {
+	xtc_batch_t *g;
+	int pushes, since, max_since, collects, completed;
+} g_db;
+
+static void
+db_take(const char *name, void *user)
+{
+	(void)name;
+	(void)user;
+	g_db.since++;
+	/* A never-issued handle: the driver discards the change. */
+	if (g_db.pushes < DB_PUSHES &&
+	    xtc_batch_preempt_mt(g_db.g, 1000000) == XTC_OK)
+		g_db.pushes++;
+}
+
+static int
+db_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	size_t i;
+	int *left;
+	(void)exec_status;
+	(void)user;
+	if (g_db.since > g_db.max_since)
+		g_db.max_since = g_db.since;
+	g_db.since = 0;
+	g_db.collects++;
+	for (i = 0; i < n; ++i) {
+		left = items[i].request;
+		results[i].state =
+		    --*left <= 0 ? XTC_BATCH_DONE : XTC_BATCH_CONTINUE;
+	}
+	return XTC_OK;
+}
+
+static void
+db_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)user;
+	assert(outcome == XTC_OK);
+	g_db.completed++;
+}
+
+static void
+db_closer(void *arg)
+{
+	(void)arg;
+	while (g_db.completed < 2)
+		xtc_yield();
+	assert(xtc_batch_shutdown(g_db.g, XTC_BATCH_DRAIN) == XTC_OK);
+}
+
+static void
+cm_drain_bound(void)
+{
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 2,
+		.max_active = 2,
+		.resource_capacity = 2,
+		.mt_queue_cap = 4,
+		.submit = st_submit,
+		.collect = db_collect,
+		.complete = db_complete,
+		.charge_refused = st_refused };
+	xtc_exec_t *exec;
+	xtc_pid_t pid;
+	int left[2] = { 50, 50 }, i;
+	uint64_t h;
+	memset(&g_db, 0, sizeof g_db);
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_db.g) ==
+	    XTC_OK);
+	for (i = 0; i < 2; ++i)
+		assert(xtc_batch_submit(g_db.g, &left[i], 1, &h) == XTC_OK);
+	/* The first record; the callback keeps one on the ring from then
+	 * on. */
+	assert(xtc_batch_preempt_mt(g_db.g, 1000000) == XTC_OK);
+	assert(
+	    xtc_inject_attach("batch.mt.drain.take", db_take, NULL) == XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(exec, 0), db_closer, NULL, NULL,
+	           &pid) == XTC_OK);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	assert(xtc_inject_detach("batch.mt.drain.take") == XTC_OK);
+	if (g_db.max_since > 2 * (int)o.mt_queue_cap)
+		fprintf(stderr,
+		    "batch-cm: one drain took %d records while producers "
+		    "refilled the ring\n",
+		    g_db.max_since);
+	assert(g_db.collects == 50 && g_db.pushes > 0);
+	assert(g_db.max_since <= 2 * (int)o.mt_queue_cap);
+	assert(xtc_batch_destroy(g_db.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+	printf("batch-cm: a drain is bounded while the ring refills (at most "
+	       "%d records between collects) OK\n",
+	    g_db.max_since);
 }
 
 static void
@@ -3200,6 +3342,8 @@ cm_tests(void)
 	cm_again(0, AG_VECTOR);
 	cm_again(1, AG_SINGLES);
 	cm_again(1, AG_CANCEL);
+	cm_again(1, AG_COLLECT);
+	cm_drain_bound();
 	cm_stress();
 }
 
