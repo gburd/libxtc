@@ -2314,7 +2314,7 @@ mt_owner_cancel_in_ring(void)
  * Pool 4 units, 4 slots, 2 active, mt_queue_cap 4, every member submitted
  * at charge 1, so r[0] and r[1] run first.  collect marks a member DONE
  * when its `left` reaches 0 and records the reservation it saw. */
-#define CM_N 5
+#define CM_N 6
 struct cm_req {
 	uint64_t h, want, kept, res_seen;
 	int left, runs, outcome, completions, refusals;
@@ -2328,6 +2328,7 @@ struct cm {
 	void (*during)(struct cm *);
 	void (*in_collect)(struct cm *); /* at op during_op's collect */
 	void (*after)(struct cm *);      /* while op during_op + 1 runs */
+	void (*on_complete)(struct cm *); /* in each complete callback */
 	uint64_t res_at_during; /* reserved_units at op during_op's collect */
 };
 
@@ -2389,6 +2390,8 @@ cm_complete(uint64_t handle, void *request, int outcome, void *user)
 	assert(++q->completions == 1);
 	q->outcome = outcome;
 	c->completed++;
+	if (c->on_complete != NULL)
+		c->on_complete(c);
 }
 
 static void
@@ -2510,10 +2513,12 @@ cm_fit_and_refuse(void)
 	     "once OK");
 }
 
-/* (b) A refused growth, then "preempt V, recharge A" in one vector while
- * V's op is still in flight: the growth uses V's released units, the
- * later applied recharge supersedes the refusal (none is reported), and
- * V waits again after its collect and comes back first. */
+/* (b) V grows to 2 (the pool then holds 3 of 4), a growth of A to 4 is
+ * refused, then "preempt V, recharge A to 3" in one vector while V's op
+ * is still in flight: A's growth fits only in V's released units, so only
+ * the vector's order makes it fit; the later applied recharge supersedes
+ * the refusal (none is reported), and V waits again after its collect and
+ * comes back first. */
 static void
 cm_preempt_then_grow(struct cm *c)
 {
@@ -2521,6 +2526,7 @@ cm_preempt_then_grow(struct cm *c)
 		{ XTC_BATCH_CHANGE_PREEMPT, c->r[1].h, 0 },
 		{ XTC_BATCH_CHANGE_RECHARGE, c->r[0].h, 3 },
 	};
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 2) == XTC_OK);
 	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 4) == XTC_OK);
 	assert(xtc_batch_change_mt(c->g, v, 2) == XTC_OK);
 }
@@ -2661,6 +2667,58 @@ cm_cancel_after_requeue(void)
 	cm_end(&c);
 	puts("batch-cm: a cancel_mt survives an owner preempt in collect of a "
 	     "member preempt_mt took back OK");
+}
+
+/* (d3) A drain can meet a member that has ended but not yet been
+ * delivered: r[0] and r[1] end DONE in one collect, which pushes a
+ * recharge_mt for each, and the first complete callback calls the owner
+ * xtc_batch_recharge for a handle it does not know, which drains the ring
+ * (as it would to find a submit_mt handle).  The change for the member
+ * still waiting for its complete is discarded: no refusal, no units.
+ * Two new requests then take both freed slots, and neither may be told
+ * of a refusal it never asked for. */
+static void
+cm_push_for_ended(struct cm *c)
+{
+	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 4) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+}
+
+static void
+cm_drain_in_complete(struct cm *c)
+{
+	if (c->completed == 1)
+		assert(xtc_batch_recharge(c->g, 1000, 1) == XTC_E_INVAL);
+}
+
+static void
+cm_reuse_both(struct cm *c)
+{
+	int i;
+	for (i = 4; i < 6; ++i) {
+		c->r[i].left = 1;
+		assert(
+		    xtc_batch_submit(c->g, &c->r[i], 1, &c->r[i].h) == XTC_OK);
+	}
+}
+
+static void
+cm_ended_not_delivered(void)
+{
+	static const int left[4] = { 1, 1, 1, 1 };
+	struct cm c = { 0 };
+	int i;
+	cm_setup(&c, left);
+	c.in_collect = cm_push_for_ended;
+	c.on_complete = cm_drain_in_complete;
+	c.after = cm_reuse_both;
+	c.total = 6;
+	cm_go(&c);
+	for (i = 0; i < 6; ++i)
+		assert(c.r[i].refusals == 0 && c.r[i].outcome == XTC_OK);
+	cm_end(&c);
+	puts("batch-cm: a change for an ended, undelivered member is "
+	     "discarded OK");
 }
 
 /* (e) A completion and a change in the same boundary, and a handle that
@@ -3335,6 +3393,7 @@ cm_tests(void)
 	cm_cancel_wins(1);
 	cm_cancel_wins(0);
 	cm_cancel_after_requeue();
+	cm_ended_not_delivered();
 	cm_gone_handle();
 	cm_waiting_and_held();
 	cm_contract();

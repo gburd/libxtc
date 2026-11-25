@@ -1117,7 +1117,10 @@ batch_mt_preempt(xtc_batch_t *b, struct batch_slot *s)
 
 /* Driver side: apply a RECHARGE/PREEMPT record to a member's slot.  A
  * member that has ended, or whose cancel has landed, ignores it: the
- * cancel wins and its complete callback tells the application. */
+ * cancel wins and its complete callback tells the application.  An ended
+ * member is still TERMINAL here when an owner call in a complete callback
+ * drains the ring before the member's own delivery (test_batch
+ * cm_ended_not_delivered). */
 static void
 batch_mt_member(xtc_batch_t *b, struct batch_slot *s,
     const struct batch_mt_rec *rec)
