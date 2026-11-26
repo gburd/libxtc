@@ -35,7 +35,12 @@ synchronize stays allocated until someone calls it again (davros report
 the grace period and runs `fn` there, about 12 us after the last reader
 leaves; `fn` never runs on a reader's thread.  `xtc_rcu_fini` frees what
 is pending before it returns, a fork child starts its own thread, and a
-simulator build reclaims with a fiber of the run instead of a thread.  See `xtc_rcu(3)`.
+simulator build reclaims with a fiber of the run instead of a thread.
+`xtc_rcu`'s fork handlers are registered when the library loads and
+cover every lock it uses, including its two record slabs, so a child
+never inherits one held; in the child, the read sides of the parent's
+other threads end (those threads do not exist there), while fibers keep
+theirs for the loops the child may run again.  See `xtc_rcu(3)`.
 `test/m13/test_rcu` `/retire_async` (4 reader threads, 8,016 retirements,
 some of whose callbacks retire again) and `/retire_async_fork` test it.
 

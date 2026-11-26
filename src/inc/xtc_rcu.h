@@ -57,7 +57,13 @@ XTC_API int  xtc_rcu_init(void);
 
 /* Finalise: drain all pending callbacks and free per-thread state.
  * Safe to call only when no readers are active and no xtc_rcu_retire
- * or xtc_rcu_synchronize is in flight (fini resets the epoch). */
+ * or xtc_rcu_synchronize is in flight (fini resets the epoch).  The
+ * callbacks run with no lock held and may retire again, retire_async,
+ * or fork; fini returns when nothing is pending and no reclaimer runs.
+ *
+ * fork(): in the child the other parent threads' read sides end (those
+ * threads do not exist there); the forking thread's own and its loops'
+ * fibers' stand, as the child may run them.  xtc_rcu(3). */
 XTC_API void xtc_rcu_fini(void);
 
 /* Mark the start / end of a read-side critical section.  Reads
@@ -90,9 +96,11 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * xtc_rcu_synchronize, but not xtc_rcu_fini.  xtc_rcu_fini stops the
  * thread and runs every pending fn before it returns.  After fork() the
  * child's next xtc_rcu_retire_async starts its own thread, which frees
- * what the child inherited.  XTC_OK; XTC_E_INVAL for a NULL p or fn;
- * XTC_E_NOMEM (or the thread's start failure) when it cannot be
- * recorded, and then p is still the caller's.  A simulator build
+ * what the child inherited; fn must not fork() except to exec or
+ * _exit.  XTC_OK; XTC_E_INVAL for a NULL p or fn; XTC_E_NOMEM (or the
+ * thread's start failure, or XTC_E_RESOURCE if the fork handlers could
+ * not be registered at load) when it cannot be recorded, and then p is
+ * still the caller's.  A simulator build
  * (--with-io-backend=sim) starts no thread: on a fiber during a run a
  * fiber of the run reclaims instead, and any other call is
  * xtc_rcu_retire (fn runs in a later xtc_rcu_synchronize, on whatever

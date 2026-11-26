@@ -14,8 +14,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <unistd.h>
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#endif
 
 #include "munit.h"
 #include "xtc.h"
@@ -1477,6 +1479,7 @@ static char *dg_routes[] = { "exit", "kill", "destroy", "recycle", NULL };
 static MunitParameterEnum dg_params[] = { { "route", dg_routes },
 	{ NULL, NULL } };
 
+#if !defined(_WIN32)
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
 static MunitResult
@@ -1538,6 +1541,351 @@ test_retire_async_fork(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * fork() and rcu's locks and slots.  Each child runs its part under a
+ * 3 s alarm, so a child that hangs dies of SIGALRM and the parent sees
+ * it.  fk_wait_child returns the child's exit code, or 100 + the signal
+ * that killed it.
+ */
+static int
+fk_wait_child(pid_t pid)
+{
+	int st = 0;
+
+	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+	if (WIFSIGNALED(st))
+		return 100 + WTERMSIG(st);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 99;
+}
+
+/* TSan cannot start a thread in the child of a multi-threaded fork
+ * (die_after_fork); the tests whose child does skip under it. */
+static int
+fk_tsan(void)
+{
+#if defined(__SANITIZE_THREAD__)
+	return 1;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+	return 1;
+#else
+	return 0;
+#endif
+#else
+	return 0;
+#endif
+}
+
+/*
+ * A process that never calls xtc_rcu_retire_async forks while a writer
+ * is parked behind a long reader and other threads churn short read
+ * sides (REVIEW-rcusup2 B-S1).  The handlers used to be registered only
+ * by retire_async, so the child could inherit the park lock or
+ * __rcu.lock held, and hang in its first read side or unlock (42-48 of
+ * 100 children then; 2 of 100 after the A-B2 fix cut the traffic).
+ */
+#define FK_CHURN 16
+#define FK_FORKS 100
+static int g_fk_stop;
+
+static void *
+fk_churner(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_fk_stop, xtc_mo_acquire)) {
+		xtc_rcu_read_lock();
+		xtc_rcu_read_unlock();
+	}
+	return NULL;
+}
+
+static void *
+fk_long_reader(void *arg)
+{
+	struct timespec hold = { 0, 5 * 1000 * 1000 }, gap = { 0, 200 * 1000 };
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_fk_stop, xtc_mo_acquire)) {
+		xtc_rcu_read_lock();
+		nanosleep(&hold, NULL);
+		xtc_rcu_read_unlock();
+		nanosleep(&gap, NULL);
+	}
+	return NULL;
+}
+
+static void *
+fk_writer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_fk_stop, xtc_mo_acquire))
+		xtc_rcu_synchronize();
+	return NULL;
+}
+
+static MunitResult
+test_fork_parked_writer(const MunitParameter p[], void *d)
+{
+	pthread_t ch[FK_CHURN], lr, wr;
+	struct timespec settle = { 0, 50 * 1000 * 1000 };
+	int i, k, hung = 0;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_fk_stop, 0, xtc_mo_seq_cst);
+	for (i = 0; i < FK_CHURN; i++)
+		munit_assert_int(pthread_create(&ch[i], NULL, fk_churner, NULL),
+		    ==, 0);
+	munit_assert_int(pthread_create(&lr, NULL, fk_long_reader, NULL), ==,
+	    0);
+	munit_assert_int(pthread_create(&wr, NULL, fk_writer, NULL), ==, 0);
+	nanosleep(&settle, NULL);
+	for (i = 0; i < FK_FORKS; i++) {
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			alarm(3);
+			for (k = 0; k < 1000; k++) {
+				xtc_rcu_read_lock();
+				xtc_rcu_read_unlock();
+			}
+			xtc_rcu_synchronize();
+			_exit(0);
+		}
+		if (fk_wait_child(pid) != 0)
+			hung++;
+	}
+	xtc_atomic_store_i32(&g_fk_stop, 1, xtc_mo_release);
+	for (i = 0; i < FK_CHURN; i++)
+		pthread_join(ch[i], NULL);
+	pthread_join(lr, NULL);
+	pthread_join(wr, NULL);
+	xtc_rcu_fini();
+	munit_assert_int(hung, ==, 0);
+	return MUNIT_OK;
+}
+
+/*
+ * Another thread is inside a read side when the process forks
+ * (REVIEW-rcusup2 B-S2).  That thread does not exist in the child, so
+ * its slot is no reader there: the child's synchronize must return, and
+ * its retire_async must be freed.  Both used to wait forever.  The
+ * forking thread's own read side, by contrast, stands in the child
+ * until the child unlocks it.
+ */
+static int g_fs_in, g_fs_go, g_fs_freed;
+
+static void *
+fs_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_fs_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_fs_go, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static void
+fs_free(void *p)
+{
+	free(p);
+	xtc_atomic_store_i32(&g_fs_freed, 1, xtc_mo_seq_cst);
+}
+
+/* The child's part: 0 when it passes. */
+static int
+fs_child(void)
+{
+	int64_t deadline;
+	void *p;
+
+	alarm(3);
+	xtc_rcu_synchronize(); /* the parent's reader is no reader here */
+	xtc_rcu_read_lock();   /* the forking thread's own read side */
+	if ((p = malloc(16)) == NULL ||
+	    xtc_rcu_retire_async(p, fs_free) != XTC_OK)
+		return 2;
+	deadline = xtc_clock_mono() + 300LL * 1000 * 1000;
+	while (xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_fs_freed, xtc_mo_seq_cst))
+		return 3; /* freed under the child's own reader */
+	xtc_rcu_read_unlock();
+	deadline = xtc_clock_mono() + 2LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_fs_freed, xtc_mo_seq_cst) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	return xtc_atomic_load_i32(&g_fs_freed, xtc_mo_seq_cst) ? 0 : 4;
+}
+
+static MunitResult
+test_fork_other_reader(const MunitParameter p[], void *d)
+{
+	pthread_t th;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	g_fs_in = g_fs_go = g_fs_freed = 0;
+	munit_assert_int(pthread_create(&th, NULL, fs_reader, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_fs_in, xtc_mo_seq_cst))
+		sched_yield();
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(fs_child());
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_fs_go, 1, xtc_mo_seq_cst);
+	pthread_join(th, NULL);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * A free function that forks, run by xtc_rcu_fini (REVIEW-rcusup2
+ * B-S6).  fini ran bucket free functions with __rcu.lock held, so once
+ * the fork handlers existed the prepare handler blocked on that lock,
+ * held by its own thread: fini never returned.  Also a free function
+ * that retires again (B-N2: it deadlocked on the same lock) and one that
+ * calls retire_async (B-S5: fini returned with a reclaimer running and
+ * the record pending).
+ */
+static int g_ff_freed, g_ff_forked;
+
+static void
+ff_plain(void *p)
+{
+	free(p);
+	xtc_atomic_fetch_add_i32(&g_ff_freed, 1, xtc_mo_seq_cst);
+}
+
+static void
+ff_forker(void *p)
+{
+	pid_t c = fork();
+
+	if (c == 0)
+		_exit(0);
+	if (c > 0 && waitpid(c, NULL, 0) == c)
+		xtc_atomic_store_i32(&g_ff_forked, 1, xtc_mo_seq_cst);
+	ff_plain(p);
+}
+
+static void
+ff_retires(void *p)
+{
+	void *q = malloc(8), *r = malloc(8);
+
+	if (q != NULL)
+		xtc_rcu_retire(q, ff_plain);
+	if (r != NULL && xtc_rcu_retire_async(r, ff_plain) != XTC_OK)
+		free(r);
+	ff_plain(p);
+}
+
+static MunitResult
+test_fini_free_fn_calls_back(const MunitParameter p[], void *d)
+{
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		int i;
+		alarm(3);
+		g_ff_freed = g_ff_forked = 0;
+		if (xtc_rcu_init() != XTC_OK)
+			_exit(2);
+		for (i = 0; i < 4; i++)
+			xtc_rcu_retire(malloc(8), ff_forker);
+		for (i = 0; i < 4; i++)
+			xtc_rcu_retire(malloc(8), ff_retires);
+		xtc_rcu_fini();
+		/* 4 forkers + 4 retirers + their 8 records, all freed by
+		 * the time fini returns. */
+		if (xtc_atomic_load_i32(&g_ff_freed, xtc_mo_seq_cst) != 16 ||
+		    !g_ff_forked)
+			_exit(3);
+		_exit(0);
+	}
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	return MUNIT_OK;
+}
+
+/*
+ * A child's retire_async while parent threads retire (REVIEW-rcusup2
+ * B-S7): the child could inherit the retired-record slab's chunk lock
+ * held and hang in its first retire_async (12-42 of 100 children).  The
+ * child does not call xtc_rcu_fini: it would free the parent's whole
+ * backlog, inherited, which takes seconds and tests nothing here.
+ */
+#define FR_RETIRERS 2
+static void *
+fr_retirer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_fk_stop, xtc_mo_acquire)) {
+		void *q = malloc(32);
+		if (q != NULL && xtc_rcu_retire_async(q, free) != XTC_OK)
+			free(q);
+	}
+	return NULL;
+}
+
+static MunitResult
+test_fork_retiring(const MunitParameter p[], void *d)
+{
+	pthread_t th[FR_RETIRERS];
+	struct timespec settle = { 0, 50 * 1000 * 1000 };
+	int i, bad = 0;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_fk_stop, 0, xtc_mo_seq_cst);
+	for (i = 0; i < FR_RETIRERS; i++)
+		munit_assert_int(pthread_create(&th[i], NULL, fr_retirer, NULL),
+		    ==, 0);
+	nanosleep(&settle, NULL);
+	for (i = 0; i < FK_FORKS; i++) {
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			void *q = malloc(32);
+			alarm(3);
+			if (q == NULL ||
+			    xtc_rcu_retire_async(q, free) != XTC_OK)
+				_exit(2);
+			xtc_rcu_retire(malloc(32), free);
+			xtc_rcu_synchronize();
+			_exit(0);
+		}
+		if (fk_wait_child(pid) != 0)
+			bad++;
+	}
+	xtc_atomic_store_i32(&g_fk_stop, 1, xtc_mo_release);
+	for (i = 0; i < FR_RETIRERS; i++)
+		pthread_join(th[i], NULL);
+	xtc_rcu_fini();
+	munit_assert_int(bad, ==, 0);
+	return MUNIT_OK;
+}
+
+#endif /* !_WIN32 */
+
 static MunitTest tests[] = {
 	{ "/basic",          test_basic,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/blocks_reclaim", test_blocks_reclaim,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1565,10 +1913,20 @@ static MunitTest tests[] = {
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/retire_async_stress", test_retire_async_stress, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
-	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dead_fiber_read_side", dg_route, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    dg_params },
+#if !defined(_WIN32)
+	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_parked_writer", test_fork_parked_writer, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_other_reader", test_fork_other_reader, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fini_free_fn_calls_back", test_fini_free_fn_calls_back, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_retiring", test_fork_retiring, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/rcu", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

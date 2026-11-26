@@ -52,6 +52,9 @@
 #include "tail_int.h"   /* __xtc_tail_emit */
 #include "sim_int.h"    /* __xtc_sim_cond_deadline: the park deadline */
 
+void __xtc_slab_fork_lock(xtc_slab_t *s);   /* slab.c */
+void __xtc_slab_fork_unlock(xtc_slab_t *s); /* slab.c */
+
 #include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -131,9 +134,11 @@ static uint32_t __rcu_gen = 1;
  * grace period until it leaves.  Each context counts its own nesting
  * (rcu_self.noslot, task->rcu_noslot) and keeps using the count until
  * its outermost read-side ends, so a nested read_lock never mixes the
- * two kinds of bracket.
+ * two kinds of bracket.  __rcu_noslot_thr counts the share entered off
+ * a fiber, which a fork child drops for the threads it does not have.
  */
 static int __rcu_noslot;
+static int __rcu_noslot_thr;
 
 /*
  * Parking (a thread's synchronize behind a long reader).  A thread that
@@ -209,17 +214,8 @@ static uint64_t __rcu_leaked;
  * was retired faster than grace periods end, and a pass ends when the
  * readers it waits for leave.
  *
- * fork: only the forking thread survives in the child, so a child that
- * inherited a running reclaimer has none, and the reclaimer may have
- * been holding __rcu.lock (it rescans every millisecond while it waits
- * for a reader) or the park lock.  So the fork handlers, registered on
- * first use, take the async lock, __rcu.lock and the park lock in
- * prepare and release them after; the child also forgets the thread,
- * puts the batch it was working on back on the list, and zeroes
- * __rcu_waiters (no thread of the child is parked).  The child's next
- * retire_async starts a new reclaimer, which frees all of it.
- * xtc_rcu_fini stops the thread and frees every pending record before
- * it returns.
+ * fork: see __rcu_atfork_child.  xtc_rcu_fini stops the thread and
+ * frees every pending record before it returns.
  */
 struct rcu_async {
 	pthread_mutex_t lock;  /* guards everything below */
@@ -229,11 +225,12 @@ struct rcu_async {
 	__os_thread_t thr;
 	int running; /* thr exists in this process */
 	int stop;
-	int atfork; /* the fork handlers are registered */
 };
 static struct rcu_async __rcu_async = { PTHREAD_MUTEX_INITIALIZER,
-	PTHREAD_COND_INITIALIZER, NULL, NULL, { NULL }, 0, 0, 0 };
+	PTHREAD_COND_INITIALIZER, NULL, NULL, { NULL }, 0, 0 };
 static void __rcu_async_stop(void);
+static void __rcu_free_list(struct retired *r);
+static int __rcu_async_busy(void);
 
 /*
  * Fiber reader slots.  All fibers of a loop share one OS thread, hence
@@ -546,6 +543,9 @@ __rcu_noslot_enter(void)
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_NOSLOT))
 		return;
 	++*__rcu_noslot_nest();
+	if (__xtc_current_task() == NULL)
+		(void)xtc_atomic_fetch_add_i32(&__rcu_noslot_thr, 1,
+		    xtc_mo_relaxed);
 	(void)xtc_atomic_fetch_add_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
 	xtc_atomic_thread_fence(xtc_mo_seq_cst); /* F_R, as in read_lock */
 }
@@ -558,6 +558,9 @@ __rcu_noslot_leave(void)
 	if (*noslot <= 0)
 		return;
 	--*noslot;
+	if (__xtc_current_task() == NULL)
+		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot_thr, 1,
+		    xtc_mo_relaxed);
 	(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
 	__rcu_reader_left(0);
 }
@@ -610,24 +613,51 @@ xtc_rcu_init(void)
 	return XTC_OK;
 }
 
+/*
+ * Detach every bucket's records, under __rcu.lock.  Returns NULL when
+ * the buckets are empty.
+ */
+static struct retired *
+__rcu_take_buckets(void)
+{
+	struct retired *all = NULL, *r, *next;
+	int b;
+
+	(void)__xtc_mtx_lock(&__rcu.lock);
+	for (b = 0; b < XTC_RCU_NBUCKETS; b++) {
+		for (r = __rcu.buckets[b]; r != NULL; r = next) {
+			next = r->next;
+			r->next = all;
+			all = r;
+		}
+		__rcu.buckets[b] = NULL;
+	}
+	(void)__xtc_mtx_unlock(&__rcu.lock);
+	return all;
+}
+
 void
 xtc_rcu_fini(void)
 {
 	struct rcu_tls *t, *next_t;
+	struct retired *pending;
 	int b;
-	__rcu_async_stop();
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	for (b = 0; b < XTC_RCU_NBUCKETS; b++) {
-		struct retired *r, *next_r;
-		for (r = __rcu.buckets[b]; r != NULL; r = next_r) {
-			next_r = r->next;
-			r->fn(r->p);
-			__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_retired_slab,
-			                   xtc_mo_seq_cst),
-			    r, r->heap);
-		}
-		__rcu.buckets[b] = NULL;
+
+	/*
+	 * Free everything pending, with no lock held, until nothing is: a
+	 * free function may call xtc_rcu_retire or xtc_rcu_retire_async
+	 * (which starts a new reclaimer), and so may one that fork()s (the
+	 * fork handlers take __rcu.lock).  fini's contract (no readers, no
+	 * writer in flight) makes the frees safe at once.
+	 */
+	for (;;) {
+		__rcu_async_stop();
+		if ((pending = __rcu_take_buckets()) == NULL &&
+		    !__rcu_async_busy())
+			break;
+		__rcu_free_list(pending);
 	}
+	(void)__xtc_mtx_lock(&__rcu.lock);
 	for (t = __rcu.registry; t != NULL; t = next_t) {
 		next_t = t->next;
 		__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_tls_slab,
@@ -1058,29 +1088,68 @@ __rcu_reclaimer_fiber(void *arg)
 }
 #endif
 
-/* fork prepare and parent (see struct rcu_async).  Raw pthread calls:
- * these run inside fork(), not on a fiber. */
+/*
+ * fork.  Only the forking thread survives in the child.  Any other
+ * thread may have held one of rcu's locks at the fork (the reclaimer
+ * rescans under __rcu.lock every millisecond while it waits, a reader
+ * wakes a writer under the park lock, and a retire or a free holds a
+ * slab's chunk lock), and any other thread's reader slot may have been
+ * inside a read side.  So the handlers, registered when the library is
+ * loaded, take every rcu lock in prepare, in the one order no other
+ * path inverts (async lock, __rcu.lock, park lock, then the two slabs'
+ * chunk locks), and release them after.  The child also starts over:
+ *
+ *   - no reclaimer thread: the batch it was working on goes back on the
+ *     list, and the child's next retire_async starts a reclaimer, which
+ *     frees all of it;
+ *   - no parked writer: __rcu_waiters and __rcu_wait_epoch are zeroed;
+ *   - no thread reader but the forking thread: every other thread's
+ *     slot is cleared to nest 0, epoch 0, and the threads' share of the
+ *     slotless count drops to the forking thread's own.  Those threads
+ *     do not exist in the child, so they are never readers there.  The
+ *     forking thread keeps its read side (a fork inside one ends it in
+ *     both processes with the same unlock).  Fiber slots stay: the
+ *     child may run their loops again, and a fiber inside a read side
+ *     then unlocks it, so clearing its slot would unbalance its nest.
+ *     Destroying such a loop ends its fibers' read sides
+ *     (__xtc_rcu_task_gone), as in any process.
+ *
+ * A free function must not fork() except to exec or _exit: the child's
+ * only thread is then the reclaimer, which goes on running its loop.
+ */
+#if !defined(_WIN32)
 static void
 __rcu_atfork_prepare(void)
 {
 	(void)pthread_mutex_lock(&__rcu_async.lock);
 	(void)pthread_mutex_lock(&__rcu.lock);
 	(void)pthread_mutex_lock(&__rcu_park_lock);
+	__xtc_slab_fork_lock(
+	    xtc_atomic_load_ptr(&__rcu_tls_slab, xtc_mo_acquire));
+	__xtc_slab_fork_lock(
+	    xtc_atomic_load_ptr(&__rcu_retired_slab, xtc_mo_acquire));
 }
 
 static void
 __rcu_atfork_parent(void)
 {
+	__xtc_slab_fork_unlock(
+	    xtc_atomic_load_ptr(&__rcu_retired_slab, xtc_mo_relaxed));
+	__xtc_slab_fork_unlock(
+	    xtc_atomic_load_ptr(&__rcu_tls_slab, xtc_mo_relaxed));
 	(void)pthread_mutex_unlock(&__rcu_park_lock);
 	(void)pthread_mutex_unlock(&__rcu.lock);
 	(void)pthread_mutex_unlock(&__rcu_async.lock);
 }
 
-/* fork child: as the parent, and the reclaimer is gone. */
+/* fork child: the locks as in the parent, and the start-over above.
+ * The child is single-threaded, so the stores are plain. */
 static void
 __rcu_atfork_child(void)
 {
 	struct retired *r = __rcu_async.batch;
+	struct rcu_tls *t;
+	int gone;
 
 	__rcu_async.batch = NULL;
 	while (r != NULL) {
@@ -1091,12 +1160,51 @@ __rcu_atfork_child(void)
 	}
 	__rcu_async.running = 0;
 	__rcu_async.stop = 0;
-	xtc_atomic_store_i32(&__rcu_waiters, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&__rcu_waiters, 0, xtc_mo_relaxed);
 	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
+	for (t = __rcu.registry; t != NULL; t = t->next)
+		if (t->owner == NULL && t != __rcu_self.slot) {
+			t->nest = 0;
+			xtc_atomic_store_u64(&t->active_epoch, 0,
+			    xtc_mo_relaxed);
+		}
+	gone = xtc_atomic_load_i32(&__rcu_noslot_thr, xtc_mo_relaxed) -
+	    __rcu_self.noslot;
+	xtc_atomic_store_i32(&__rcu_noslot_thr, __rcu_self.noslot,
+	    xtc_mo_relaxed);
+	xtc_atomic_store_i32(&__rcu_noslot,
+	    xtc_atomic_load_i32(&__rcu_noslot, xtc_mo_relaxed) - gone,
+	    xtc_mo_relaxed);
 	(void)pthread_cond_init(&__rcu_park_cv, NULL);
 	(void)pthread_cond_init(&__rcu_async.cv, NULL);
 	__rcu_atfork_parent();
 }
+
+/*
+ * Register the fork handlers when the library is loaded: before main for
+ * a program linked with it, before dlopen returns for a plugin.  No
+ * libxtc code has run yet, so no thread holds an rcu lock, and every
+ * later fork runs prepare.  Registering on first use (the first
+ * retire_async) left a window: a fork racing the registration, or any
+ * fork before it while a writer was parked, could copy a lock held, and
+ * a child forked under reader churn hung in read_unlock.  If the
+ * registration fails (out of memory at load), forks are as before this
+ * existed and xtc_rcu_retire_async refuses with XTC_E_RESOURCE, since a
+ * child could then inherit the reclaimer's locks.  The same shape as the
+ * blocking pool's (blocking.c).
+ */
+static int __rcu_atfork_rc = XTC_OK;
+
+__attribute__((constructor)) static void
+__rcu_atfork_register(void)
+{
+	if (pthread_atfork(__rcu_atfork_prepare, __rcu_atfork_parent,
+	        __rcu_atfork_child) != 0)
+		__rcu_atfork_rc = XTC_E_RESOURCE;
+}
+#else
+static const int __rcu_atfork_rc = XTC_OK; /* no fork */
+#endif
 
 /*
  * Start the reclaimer if this process has none: the thread, or in a
@@ -1109,12 +1217,8 @@ __rcu_async_start(void)
 
 	if (__rcu_async.running)
 		return XTC_OK;
-	if (!__rcu_async.atfork) {
-		if (pthread_atfork(__rcu_atfork_prepare, __rcu_atfork_parent,
-		        __rcu_atfork_child) != 0)
-			return XTC_E_NOMEM;
-		__rcu_async.atfork = 1;
-	}
+	if (__rcu_atfork_rc != XTC_OK)
+		return __rcu_atfork_rc;
 	__rcu_async.stop = 0;
 #if defined(XTC_IO_BACKEND_SIM)
 	rc = xtc_coro_spawn(__xtc_current_loop, __rcu_reclaimer_fiber, NULL,
@@ -1158,6 +1262,18 @@ __rcu_async_stop(void)
 	__rcu_async.head = NULL;
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
 	__rcu_free_list(rest);
+}
+
+/* 1 while a reclaimer runs or records are pending on its list. */
+static int
+__rcu_async_busy(void)
+{
+	int busy;
+
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	busy = __rcu_async.running || __rcu_async.head != NULL;
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+	return busy;
 }
 
 /*

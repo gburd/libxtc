@@ -113,11 +113,12 @@ they are held exactly as long as a reader holds off their grace period.
 .Fn xtc_rcu_fini
 stops the thread and runs every pending
 .Fa fn
-before it returns.  After
-.Xr fork 2 ,
-the child has no reclaimer thread; its next
-.Fn xtc_rcu_retire_async
-starts one, which also frees what the child inherited.
+before it returns.
+.Fa fn
+must not call
+.Xr fork 2
+except to exec or exit at once: the child's only thread would be the
+reclaimer.
 It returns
 .Er XTC_OK ,
 .Er XTC_E_INVAL
@@ -127,7 +128,10 @@ or
 .Fa fn ,
 or
 .Er XTC_E_NOMEM
-(or the thread's start failure) when the retirement cannot be recorded;
+(or the thread's start failure, or
+.Er XTC_E_RESOURCE
+when the fork handlers could not be registered) when the retirement
+cannot be recorded;
 then
 .Fa p
 is still the caller's.
@@ -142,6 +146,45 @@ and
 .Fa fn
 runs in a later
 .Fn xtc_rcu_synchronize .
+.Pp
+After
+.Xr fork 2 ,
+the child's only thread is the one that forked, and
+.Nm xtc_rcu
+starts over around it.
+Its own read side stands until it unlocks it; every other parent
+thread's read side ends in the child, because that thread does not
+exist there, so the child's
+.Fn xtc_rcu_synchronize
+does not wait for it.
+A fiber's read side is copied as it was: the child may run that
+fiber's loop again, and the fiber then unlocks it.
+A child that will not run a loop it inherited should destroy it before
+synchronizing, which ends those read sides.
+No writer is parked in the child, and it has no reclaimer thread: its
+next
+.Fn xtc_rcu_retire_async
+starts one, which also frees what the child inherited.
+The fork handlers are registered when libxtc is loaded, and take every
+lock
+.Nm xtc_rcu
+uses for the length of the fork, so a child never inherits one held.
+If they cannot be registered (out of memory at load),
+.Fn xtc_rcu_retire_async
+returns
+.Er XTC_E_RESOURCE .
+On
+.Fx
+the shared library is linked
+.Fl z Cm nodelete ,
+so the handlers never outlive a dlclosed copy of it.
+.Fn xtc_rcu_fini
+runs pending free functions with no lock held; one may retire again,
+call
+.Fn xtc_rcu_retire_async ,
+or fork, and
+.Fn xtc_rcu_fini
+returns only when nothing is pending and no reclaimer runs.
 .Pp
 The implementation tracks per-reader epoch counters in a registered
 linked list: one per OS thread, and one per fiber when the reader runs
