@@ -150,6 +150,7 @@ write_cases() {
 		"116;test_sim_sqlxtc_ckpt;1;1;(INDEX: [0-9]+ rows missing|row k=[0-9]+ twice)" \
 		"117;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"118;test_sim_sqlxtc_gc;1;1;REAPCUR: the UNIQUE entry of a value row 1 went back to was reaped" \
+		"144;test_sim_sqlxtc_gc;1;1;(INDEX: [0-9]+ rows missing|SNAPSHOT: )" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -294,6 +295,10 @@ write_cases() {
 # 118 REUSECUR xstore.c the index reap's reuse check ignores the row's
 #               current version (row log only) -> the entry of a value a
 #               row went back to is kept (REAPCUR)
+# 144 FORGETRACE rowlog.c GC's forget acts on the tombstone it saw before
+#               its run read (made with no stripe lock held), skipping the
+#               recheck -> a rowid inserted again in that window is never
+#               forgotten with the tombstone (its index entry stays: INDEX)
 # 21 PRUNEHZN   (moved with the interim) the prune deletes the version at
 #               the horizon in xs_gc_dies, the interim's keep rule
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog

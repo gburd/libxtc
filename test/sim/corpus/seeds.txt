@@ -217,3 +217,10 @@ test_sim_sqlxtc_gc      1          1   bug118 REUSECUR: the index reap ignored t
 # with one merge iterator"): pinned for bug116 ITERDUP, which fails seed 1
 # with "INDEX: 30 rows missing from an index", and passes clean.
 test_sim_sqlxtc_ckpt    1          1   bug116 ITERDUP: a run's cursor keeps a rowid a newer source won, so the scan returns it twice
+# No row-log stripe lock across a run-page read (libxtc-examples "06_sqlxtc:
+# hold no row-log stripe lock across a run-page read"): GC's forget reads
+# whether a run holds the row with the stripe released, then rechecks its
+# tombstone.  bug144 FORGETRACE (no recheck) fails seed 55 with "after a
+# clean reopen: INDEX: 1 rows missing" (55, 142, 183 of 1..232, singly)
+# and passes clean.
+test_sim_sqlxtc_gc      55         1   bug144 FORGETRACE: GC's forget dropped a rowid inserted again during its unlocked run read
