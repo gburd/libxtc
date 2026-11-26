@@ -116,7 +116,9 @@ event or fence, an exported DRM sync object, a
 .Dv VK_KHR_external_fence_fd
 Vulkan fence, a CUDA event bridged to an
 .Xr eventfd 2 ,
-and so on).  While waiting the fiber holds no OS thread -- the wait
+and so on; on illumos, only an eventfd, pipe, or socket, see
+.Sx CAVEATS ) .
+While waiting the fiber holds no OS thread -- the wait
 rides the loop's normal readiness path via
 .Xr xtc_proc_wait_fd 3 .
 .Nm libxtc

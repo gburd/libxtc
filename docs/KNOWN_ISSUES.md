@@ -23,10 +23,10 @@ single-GPU host.
 
 * **FreeBSD (drm-kmod): DRM fences work.**  A sync_file is a LinuxKPI
   file whose `kqfilter` fires `EVFILT_READ` when the fence signals.
-  Measured on an amdgpu GPU (FreeBSD 15.1, drm-kmod 6.12): a fiber in
-  `xtc_accel_wait_fence` on a real SDMA-copy fence resumed 6.1 us
-  (p50) and 12.7 us (p99) after the fence signalled, never before it,
-  over 500 copies.  The test's timing thread kept one core busy; on
+  Measured on an amdgpu GPU (FreeBSD 15.1, drm-612-kmod 6.12.110): a
+  fiber in `xtc_accel_wait_fence` on a real SDMA-copy fence resumed
+  6.1 us (p50) and 12.7 us (p99) after the fence signalled, never
+  before it, over 500 copies.  The test's timing thread kept one core busy; on
   that host the wake time follows the CPU's power state, not libxtc.
   With every core idle, a thread blocked in a raw `kevent` woke 22 us
   after an eventfd write, against 1.3 us with one other core busy, and

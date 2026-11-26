@@ -132,7 +132,8 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  *
  * Park the CALLING FIBER until the completion fence `fence_fd` (a
  * pollable sync_file / dma-fence / eventfd the consumer's runtime
- * produced when it submitted work) signals, or `timeout_ns` elapses
+ * produced when it submitted work; on illumos an eventfd, pipe, or
+ * socket only, see below) signals, or `timeout_ns` elapses
  * (< 0 = wait forever).  On the fence signalling, resumes the fiber
  * and returns XTC_OK.  Returns XTC_E_AGAIN on timeout (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
