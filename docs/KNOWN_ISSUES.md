@@ -21,12 +21,17 @@ in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
   Measured on an amdgpu GPU (FreeBSD 15.1, drm-kmod 6.12): a fiber in
   `xtc_accel_wait_fence` on a real SDMA-copy fence resumed 6.1 us
   (p50) and 12.7 us (p99) after the fence signalled, never before it,
-  over 500 copies.  `DRM_IOCTL_SYNCOBJ_EVENTFD` and `eventfd(2)` work
-  too.
+  over 500 copies.  The test's timing thread kept one core busy; on
+  that host the wake time follows the CPU's power state, not libxtc.
+  With every core idle, a thread blocked in a raw `kevent` woke 22 us
+  after an eventfd write, against 1.3 us with one other core busy, and
+  libxtc's wait added 1.5 to 4.5 us to either.
+  `DRM_IOCTL_SYNCOBJ_EVENTFD` and `eventfd(2)` work too.
 * **illumos: eventfd, pipe, and socket fences work; DRM sync_files
-  and every other character device are refused.**  The solnix DRM ports (i915, and nvidia_drm 615.71.09)
-  export a sync_file as a character device of the driver whose
-  `chpoll(9E)` reports it readable at once, signalled or not: the
+  and every other character device are refused.**  The solnix DRM
+  ports (i915, and nvidia_drm 615.71.09) export a sync_file as a
+  character device of the driver whose `chpoll(9E)` reports it
+  readable at once, signalled or not: the
   DMA-buf branch of `i915_il_chpoll` in
   `src/drm-port/i915/i915_illumos.c` (around line 416 of the solnix
   tree, "MAP: implicit fences are not waited for; always ready"), and
