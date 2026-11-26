@@ -538,8 +538,8 @@ test_fork_shutdown(const MunitParameter p[], void *d)
  * offloaded, and the test thread forks meanwhile; each child takes
  * g_lock itself.  When the first offload registered the fork handlers,
  * nothing had registered them here, so a child could copy the lock held
- * and hang.  They are registered at load now, so prepare takes the lock
- * before every fork. */
+ * and hang.  The child handler is registered at load now, and it
+ * re-initializes the lock in every child. */
 #define FORK_RACE_N 200
 
 #if defined(FORK_TEST)
