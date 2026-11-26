@@ -1112,6 +1112,77 @@ check_dead(uint64_t seed)
 	return 0;
 }
 
+/*
+ * Thread phase: a plain thread beside the run (a device worker, the
+ * pattern xtc_sim_external_complete serves) calls xtc_rcu_synchronize
+ * while a fiber of the run holds its read side across 100 virtual
+ * milliseconds.  The synchronize must not park: its deadline was the
+ * wall clock, which the determinism guard refuses, so every such run
+ * failed (REVIEW-rcusup2 A-S1).  Count-only mode, so a violation fails
+ * the run instead of aborting the test.
+ */
+static int g_th_in, g_th_synced;
+
+static void
+th_reader(void *arg)
+{
+	int i;
+
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_th_in, 1, xtc_mo_seq_cst);
+	for (i = 0; i < 100; i++)
+		(void)xtc_proc_sleep(1000LL * 1000);
+	xtc_rcu_read_unlock();
+}
+
+static void *
+th_device(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_th_in, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_synchronize();
+	xtc_atomic_store_i32(&g_th_synced, 1, xtc_mo_seq_cst);
+	return NULL;
+}
+
+static int
+check_thread(uint64_t seed)
+{
+	xtc_exec_opts_t eo = { 0 };
+	xtc_exec_t *e = NULL;
+	pthread_t th;
+	int rc, nd;
+
+	g_th_in = g_th_synced = 0;
+	if (xtc_rcu_init() != XTC_OK)
+		return 1;
+	eo.size = sizeof eo;
+	eo.n_loops = 1;
+	if (xtc_exec_create(&eo, &e) != XTC_OK)
+		return 1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), th_reader, NULL, NULL, NULL);
+	if (pthread_create(&th, NULL, th_device, NULL) != 0)
+		return 1;
+	xtc_sim_strict(0);
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+	nd = xtc_sim_nondeterminism_count();
+	xtc_sim_strict(1);
+	pthread_join(th, NULL);
+	xtc_exec_destroy(e);
+	xtc_rcu_fini();
+	printf("rcu thread seed %llx: rc=%d nondeterminism=%d synced=%d\n",
+	    (unsigned long long)seed, rc, nd, g_th_synced);
+	if (rc != XTC_OK || nd != 0 || !g_th_synced) {
+		printf("FAIL: thread: a plain thread's synchronize during a "
+		       "run read the wall clock (rc %d, %d hits)\n",
+		    rc, nd);
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_rcu(uint64_t seed, int *out_rd, int *out_wr, int *out_uaf,
     int *out_alloc, int *out_freed, long *out_hash, uint64_t *out_state)
@@ -1277,6 +1348,8 @@ main(void)
 		return 1;
 	if (check_dead(0x5C0FF) != 0 || check_dead(0xB1DE7) != 0)
 		return 1;
+	if (check_thread(0x5C0FF) != 0 || check_thread(0xB1DE7) != 0)
+		return 1;
 
 	printf(
 	    "OK: rcu under DST -- per-fiber reader slot keeps read-sides "
@@ -1287,7 +1360,8 @@ main(void)
 	    "writers advance the epoch once each and free nothing early, a "
 	    "reader asleep in its read side wakes, the retire_async reclaimer "
 	    "waits out its own grace period, a reader killed inside its read "
-	    "side holds nothing open; replayed byte-identically and a "
+	    "side holds nothing open, a plain thread's synchronize during a "
+	    "run stays off the wall clock; replayed byte-identically and a "
 	    "different seed "
 	    "reorders but stays consistent\n");
 	return 0;

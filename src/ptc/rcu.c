@@ -872,6 +872,15 @@ __rcu_drain(uint64_t old)
 			__xtc_proc_ctx_restore(proc_ctx);
 			continue;
 		}
+		/* A plain thread during a simulation run (a device worker
+		 * beside the run) neither parks nor reads a clock: the park's
+		 * deadline is wall-clock time, and the virtual clock's skew
+		 * jitter would draw from the run's stream at a wall-clock-
+		 * dependent point.  It spins, as before the park existed. */
+		if (__xtc_sim_active()) {
+			sched_yield();
+			continue;
+		}
 		if (!spun) {
 			(void)__os_clock_mono(&now);
 			if (start == 0)

@@ -91,7 +91,8 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * Schedule `p` to be freed (fn(p)) once every reader inside a read-side
  * now has left, with no further call from the caller: a libxtc
  * reclaimer thread, started on first use, waits out the grace period
- * and runs fn there, never on a reader's thread.  fn runs with no lock
+ * and runs fn there, never on a reader's thread (xtc_rcu_fini runs what
+ * is still pending on its caller's thread).  fn runs with no lock
  * held and may call xtc_rcu_retire, xtc_rcu_retire_async and
  * xtc_rcu_synchronize, but not xtc_rcu_fini.  xtc_rcu_fini stops the
  * thread and runs every pending fn before it returns.  After fork() the

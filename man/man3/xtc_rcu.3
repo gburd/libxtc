@@ -82,6 +82,8 @@ read side 5 ms, a call costs its thread about 0.08 ms of CPU and returns
 about 12 microseconds after the reader leaves, however many other
 readers come and go meanwhile.  On a fiber it yields to
 the loop instead, as before, so the loop keeps running other fibers.
+A plain thread that calls it during a simulation run spins instead of
+sleeping, so it reads no clock the run does not control.
 .Pp
 .Fn xtc_rcu_retire_async ,
 added in 2.4, frees
@@ -96,7 +98,10 @@ there.
 never runs on a reader's thread, or on any other thread, even one that
 calls
 .Fn xtc_rcu_synchronize
-itself.  A retirement is freed about 12 microseconds after the last
+itself; the one exception is
+.Fn xtc_rcu_fini ,
+which runs what is still pending on its caller's thread.
+A retirement is freed about 12 microseconds after the last
 reader that could hold it leaves (median, x86-64), however long that
 reader held it.
 .Fa fn

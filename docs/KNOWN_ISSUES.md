@@ -33,9 +33,12 @@ synchronize stays allocated until someone calls it again (davros report
 21.8: a multi-gigabyte model mapping).  `xtc_rcu_retire_async(p, fn)`
 (new in the XTC_2.4 node) hands `p` to one libxtc thread that waits out
 the grace period and runs `fn` there, about 12 us after the last reader
-leaves; `fn` never runs on a reader's thread.  `xtc_rcu_fini` frees what
-is pending before it returns, a fork child starts its own thread, and a
-simulator build reclaims with a fiber of the run instead of a thread.
+leaves; `fn` never runs on a reader's thread (except for what
+`xtc_rcu_fini` frees, on its caller's thread).  `xtc_rcu_fini` frees
+what is pending before it returns, a fork child starts its own thread,
+and a simulator build reclaims with a fiber of the run instead of a
+thread (the tests of the simulator see the reclaimer's logic, which a
+native build runs on its thread).
 At most 65,536 retirements are pending; above that it returns
 `XTC_E_AGAIN` at once, never waiting (so a caller may hold a lock its
 readers wait on), and the caller falls back to `xtc_rcu_retire` as for
