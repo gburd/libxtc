@@ -906,6 +906,19 @@ test_publish_order(const MunitParameter p[], void *d)
 static int g_pk_in, g_pk_go, g_pk_stop;
 static int64_t g_pk_left;
 
+/* The calling thread's CPU time, in ns (0 on Windows; see the check). */
+static int64_t
+pk_thread_cpu_ns(void)
+{
+#if defined(_WIN32)
+	return 0;
+#else
+	struct timespec c;
+	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), ==, 0);
+	return (int64_t)c.tv_sec * 1000000000 + c.tv_nsec;
+#endif
+}
+
 static void *
 pk_churner(void *arg)
 {
@@ -937,7 +950,6 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 {
 	pthread_t th, ch[PK_CHURN];
 	int64_t t0, t1, cpu0, cpu1;
-	struct timespec c;
 	int i;
 	(void)p;
 	(void)d;
@@ -952,20 +964,26 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 	munit_assert_int(pthread_create(&th, NULL, pk_reader, NULL), ==, 0);
 	while (!xtc_atomic_load_i32(&g_pk_in, xtc_mo_seq_cst))
 		sched_yield();
-	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), ==, 0);
-	cpu0 = (int64_t)c.tv_sec * 1000000000 + c.tv_nsec;
+	cpu0 = pk_thread_cpu_ns();
 	t0 = xtc_clock_mono();
 	xtc_atomic_store_i32(&g_pk_go, 1, xtc_mo_seq_cst);
 	xtc_rcu_synchronize();
 	t1 = xtc_clock_mono();
-	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), ==, 0);
-	cpu1 = (int64_t)c.tv_sec * 1000000000 + c.tv_nsec;
+	cpu1 = pk_thread_cpu_ns();
 	pthread_join(th, NULL);
 	xtc_atomic_store_i32(&g_pk_stop, 1, xtc_mo_release);
 	for (i = 0; i < PK_CHURN; i++)
 		pthread_join(ch[i], NULL);
 	munit_assert_int64(t1 - t0, >=, 100 * 1000 * 1000);
+	/* Windows charges thread time by sampling at the scheduler tick
+	 * (15.6 ms), which says nothing at this scale: an emulated x64 run
+	 * was charged two ticks.  The bound is checked on the other hosts. */
+#if !defined(_WIN32)
 	munit_assert_int64(cpu1 - cpu0, <, (t1 - t0) / 10);
+#else
+	(void)cpu0;
+	(void)cpu1;
+#endif
 	munit_assert_int64(t1 - xtc_atomic_load_i64(&g_pk_left, xtc_mo_seq_cst),
 	    <, 50 * 1000 * 1000);
 	xtc_rcu_fini();
