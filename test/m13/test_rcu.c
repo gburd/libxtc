@@ -1479,6 +1479,109 @@ static char *dg_routes[] = { "exit", "kill", "destroy", "recycle", NULL };
 static MunitParameterEnum dg_params[] = { { "route", dg_routes },
 	{ NULL, NULL } };
 
+/*
+ * xtc_rcu_retire_async keeps at most 65,536 records pending, and above
+ * that returns XTC_E_AGAIN at once, never waiting for a grace period.
+ * The shape that a waiting call would deadlock: the retiring thread
+ * holds lock L, a reader inside its read side waits for L, and the list
+ * is at the mark (the reader holds every grace period off).  The call
+ * must return XTC_E_AGAIN promptly and leave p with the caller; once the
+ * retirer drops L and the reader leaves, everything retired is freed and
+ * retire_async accepts again.  A version that reclaimed inline above
+ * the mark hung here.
+ */
+#define RB_MARK (64 * 1024)
+static pthread_mutex_t g_rb_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_rb_in, g_rb_freed, g_rb_done, g_rb_again;
+static int64_t g_rb_again_ns;
+
+static void
+rb_free(void *p)
+{
+	(void)p;
+	xtc_atomic_fetch_add_i32(&g_rb_freed, 1, xtc_mo_relaxed);
+}
+
+static void *
+rb_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_rb_in, 1, xtc_mo_seq_cst);
+	(void)pthread_mutex_lock(&g_rb_lock);
+	(void)pthread_mutex_unlock(&g_rb_lock);
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static void *
+rb_retirer(void *arg)
+{
+	static char objs[RB_MARK + 1];
+	int64_t t0;
+	int i;
+	(void)arg;
+	for (i = 0; i < RB_MARK; i++)
+		if (xtc_rcu_retire_async(&objs[i], rb_free) != XTC_OK)
+			break;
+	t0 = xtc_clock_mono();
+	g_rb_again = xtc_rcu_retire_async(&objs[RB_MARK], rb_free);
+	g_rb_again_ns = xtc_clock_mono() - t0;
+	xtc_atomic_store_i32(&g_rb_done, i, xtc_mo_seq_cst);
+	return NULL;
+}
+
+static MunitResult
+test_retire_async_bound(const MunitParameter p[], void *d)
+{
+	static char extra;
+	int64_t deadline;
+	pthread_t rd, rt;
+	int rc;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	g_rb_in = g_rb_freed = g_rb_done = 0;
+	(void)pthread_mutex_lock(&g_rb_lock); /* the retirer's L, held */
+	munit_assert_int(pthread_create(&rd, NULL, rb_reader, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_rb_in, xtc_mo_seq_cst))
+		sched_yield();
+	munit_assert_int(pthread_create(&rt, NULL, rb_retirer, NULL), ==, 0);
+	deadline = xtc_clock_mono() + 5LL * 1000 * 1000 * 1000;
+	while (xtc_atomic_load_i32(&g_rb_done, xtc_mo_seq_cst) == 0 &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_rb_done, xtc_mo_seq_cst) == 0) {
+		(void)pthread_detach(rt);
+		munit_error(
+		    "retire_async above the mark waited for a grace "
+		    "period behind a reader blocked on the caller's lock");
+	}
+	pthread_join(rt, NULL);
+	munit_assert_int(g_rb_done, ==, RB_MARK);
+	munit_assert_int(g_rb_again, ==, XTC_E_AGAIN);
+	munit_assert_int64(g_rb_again_ns, <, 100 * 1000 * 1000);
+	munit_assert_int(xtc_atomic_load_i32(&g_rb_freed, xtc_mo_seq_cst), ==,
+	    0);
+	(void)pthread_mutex_unlock(&g_rb_lock);
+	pthread_join(rd, NULL);
+	/* The reader is gone: the reclaimer frees the backlog, and then the
+	 * list takes records again. */
+	deadline = xtc_clock_mono() + 5LL * 1000 * 1000 * 1000;
+	while (xtc_atomic_load_i32(&g_rb_freed, xtc_mo_seq_cst) < RB_MARK &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	munit_assert_int(xtc_atomic_load_i32(&g_rb_freed, xtc_mo_seq_cst), ==,
+	    RB_MARK);
+	rc = xtc_rcu_retire_async(&extra, rb_free);
+	munit_assert_int(rc, ==, XTC_OK);
+	xtc_rcu_fini();
+	munit_assert_int(xtc_atomic_load_i32(&g_rb_freed, xtc_mo_seq_cst), ==,
+	    RB_MARK + 1);
+	return MUNIT_OK;
+}
+
 #if !defined(_WIN32)
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
@@ -1847,7 +1950,7 @@ test_fork_retiring(const MunitParameter p[], void *d)
 {
 	pthread_t th[FR_RETIRERS];
 	struct timespec settle = { 0, 50 * 1000 * 1000 };
-	int i, bad = 0;
+	int i, rc, bad = 0;
 	pid_t pid;
 	(void)p;
 	(void)d;
@@ -1866,8 +1969,14 @@ test_fork_retiring(const MunitParameter p[], void *d)
 		if (pid == 0) {
 			void *q = malloc(32);
 			alarm(3);
-			if (q == NULL ||
-			    xtc_rcu_retire_async(q, free) != XTC_OK)
+			/* The child inherits the parent's list, which may be
+			 * at the bound: XTC_E_AGAIN is an answer, a hang is
+			 * not. */
+			rc = q == NULL ? XTC_E_NOMEM :
+			                 xtc_rcu_retire_async(q, free);
+			if (rc == XTC_E_AGAIN)
+				free(q);
+			else if (rc != XTC_OK)
 				_exit(2);
 			xtc_rcu_retire(malloc(32), free);
 			xtc_rcu_synchronize();
@@ -1915,6 +2024,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dead_fiber_read_side", dg_route, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    dg_params },
+	{ "/retire_async_bound", test_retire_async_bound, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

@@ -210,9 +210,8 @@ static uint64_t __rcu_leaked;
  * e is safe at e + 2 of a call that drained, as in a bucket), and frees
  * the batch with no lock held, so a free function
  * may call into xtc_rcu (retire, retire_async, synchronize; not
- * xtc_rcu_fini).  The list is not bounded: like a bucket, it holds what
- * was retired faster than grace periods end, and a pass ends when the
- * readers it waits for leave.
+ * xtc_rcu_fini).  The list holds at most RCU_ASYNC_MAX_PENDING records;
+ * a call above that returns XTC_E_AGAIN.
  *
  * fork: see __rcu_atfork_child.  xtc_rcu_fini stops the thread and
  * frees every pending record before it returns.
@@ -225,11 +224,24 @@ struct rcu_async {
 	__os_thread_t thr;
 	int running; /* thr exists in this process */
 	int stop;
+	int sleeping; /* the thread waits on cv */
+	int pending;  /* records on head and batch; read relaxed off the lock */
 };
 static struct rcu_async __rcu_async = { PTHREAD_MUTEX_INITIALIZER,
-	PTHREAD_COND_INITIALIZER, NULL, NULL, { NULL }, 0, 0 };
+	PTHREAD_COND_INITIALIZER, NULL, NULL, { NULL }, 0, 0, 0, 0 };
+
+/*
+ * The most records retire_async keeps pending; above it a call returns
+ * XTC_E_AGAIN.  Fixed, not a knob: it bounds the list at about 3 MiB of
+ * records plus the objects themselves.  One reclaimer frees for every
+ * retirer, so without a bound a few fast retirers outran it without
+ * limit (1.2 million records, 164 MiB, a 4 s xtc_rcu_fini after 10 s
+ * of four threads).  The call never waits instead: a caller that holds
+ * a lock one of its readers waits on would deadlock in a grace period.
+ */
+#define RCU_ASYNC_MAX_PENDING (64 * 1024)
 static void __rcu_async_stop(void);
-static void __rcu_free_list(struct retired *r);
+static int __rcu_free_list(struct retired *r);
 static int __rcu_async_busy(void);
 
 /*
@@ -757,11 +769,13 @@ xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
 }
 
 /* Run the free functions of a detached list of records and release
- * the records.  No lock held: a free function may call into xtc_rcu. */
-static void
+ * the records; returns how many.  No lock held: a free function may
+ * call into xtc_rcu. */
+static int
 __rcu_free_list(struct retired *r)
 {
 	struct retired *next;
+	int n = 0;
 
 	for (; r != NULL; r = next) {
 		next = r->next;
@@ -769,7 +783,9 @@ __rcu_free_list(struct retired *r)
 		__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_retired_slab,
 		                   xtc_mo_seq_cst),
 		    r, r->heap);
+		n++;
 	}
+	return n;
 }
 
 /* 1 while a reader is in an epoch <= old (or slotless). */
@@ -993,6 +1009,18 @@ xtc_rcu_synchronize(void)
  * Take the pending list as the reclaimer's batch (NULL when there is
  * nothing pending).  __rcu_async.lock held.
  */
+/* n records retire_async queued were freed. */
+static void
+__rcu_async_freed(int n)
+{
+	if (n == 0)
+		return;
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	xtc_atomic_store_i32(&__rcu_async.pending, __rcu_async.pending - n,
+	    xtc_mo_relaxed);
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+}
+
 static struct retired *
 __rcu_async_take(void)
 {
@@ -1029,7 +1057,7 @@ __rcu_reclaim(struct retired *batch)
 	(void)__xtc_mtx_lock(&__rcu_async.lock);
 	__rcu_async.batch = NULL;
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
-	__rcu_free_list(batch);
+	__rcu_async_freed(__rcu_free_list(batch));
 }
 
 #if !defined(XTC_IO_BACKEND_SIM)
@@ -1048,9 +1076,12 @@ __rcu_reclaimer(void *arg)
 	for (;;) {
 		(void)__xtc_mtx_lock(&__rcu_async.lock);
 		/* The reclaimer's own thread, never a fiber. */
-		while (__rcu_async.head == NULL && !__rcu_async.stop)
+		while (__rcu_async.head == NULL && !__rcu_async.stop) {
+			__rcu_async.sleeping = 1;
 			(void)pthread_cond_wait(&__rcu_async.cv, /* XTC_BLOCKING_OK */
 			    &__rcu_async.lock);
+			__rcu_async.sleeping = 0;
+		}
 		batch = __rcu_async_take();
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		if (batch == NULL)
@@ -1160,6 +1191,7 @@ __rcu_atfork_child(void)
 	}
 	__rcu_async.running = 0;
 	__rcu_async.stop = 0;
+	__rcu_async.sleeping = 0;
 	xtc_atomic_store_i32(&__rcu_waiters, 0, xtc_mo_relaxed);
 	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
 	for (t = __rcu.registry; t != NULL; t = t->next)
@@ -1261,7 +1293,7 @@ __rcu_async_stop(void)
 	rest = __rcu_async.head;
 	__rcu_async.head = NULL;
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
-	__rcu_free_list(rest);
+	__rcu_async_freed(__rcu_free_list(rest));
 }
 
 /* 1 while a reclaimer runs or records are pending on its list. */
@@ -1296,6 +1328,19 @@ __rcu_async_reclaims(void)
 #endif
 }
 
+/*
+ * Refuse a retire_async above RCU_ASYNC_MAX_PENDING: XTC_E_AGAIN, p is
+ * still the caller's.  Reported as an XTC_TAIL_LIFECYCLE_DROP event with
+ * detail XTC_E_AGAIN, so a refusal storm is visible in xtc_tail.
+ */
+RCU_SLOW static int
+__rcu_async_refuse(void)
+{
+	__xtc_tail_emit(XTC_TAIL_SCHED, XTC_TAIL_LIFECYCLE_DROP,
+	    __xtc_sender_pid(), (uint64_t)(int64_t)XTC_E_AGAIN);
+	return XTC_E_AGAIN;
+}
+
 int
 xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 {
@@ -1308,6 +1353,9 @@ xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 		xtc_rcu_retire(p, fn);
 		return XTC_OK;
 	}
+	if (xtc_atomic_load_i32(&__rcu_async.pending, xtc_mo_relaxed) >=
+	    RCU_ASYNC_MAX_PENDING)
+		return __rcu_async_refuse();
 	__rcu_slabs_ensure();
 	r = __rcu_rec_alloc(xtc_atomic_load_ptr(&__rcu_retired_slab,
 	                        xtc_mo_seq_cst),
@@ -1321,16 +1369,25 @@ xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 	xtc_atomic_thread_fence(xtc_mo_seq_cst);
 	r->epoch = xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_seq_cst);
 	(void)__xtc_mtx_lock(&__rcu_async.lock);
-	if ((rc = __rcu_async_start()) != XTC_OK) {
+	if (__rcu_async.pending >= RCU_ASYNC_MAX_PENDING)
+		rc = XTC_E_AGAIN;
+	else
+		rc = __rcu_async_start();
+	if (rc != XTC_OK) {
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_retired_slab,
 		                   xtc_mo_seq_cst),
 		    r, r->heap);
-		return rc;
+		return rc == XTC_E_AGAIN ? __rcu_async_refuse() : rc;
 	}
 	r->next = __rcu_async.head;
 	__rcu_async.head = r;
-	(void)pthread_cond_signal(&__rcu_async.cv);
+	xtc_atomic_store_i32(&__rcu_async.pending, __rcu_async.pending + 1,
+	    xtc_mo_relaxed);
+	/* Only a sleeping thread waits on the cv; one in a pass takes the
+	 * list again when it ends. */
+	if (__rcu_async.sleeping)
+		(void)pthread_cond_signal(&__rcu_async.cv);
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
 	return XTC_OK;
 }

@@ -36,6 +36,15 @@ the grace period and runs `fn` there, about 12 us after the last reader
 leaves; `fn` never runs on a reader's thread.  `xtc_rcu_fini` frees what
 is pending before it returns, a fork child starts its own thread, and a
 simulator build reclaims with a fiber of the run instead of a thread.
+At most 65,536 retirements are pending; above that it returns
+`XTC_E_AGAIN` at once, never waiting (so a caller may hold a lock its
+readers wait on), and the caller falls back to `xtc_rcu_retire` as for
+`XTC_E_NOMEM`.  Unbounded, four threads retiring as fast as they could
+grew the list to 1.2 million records and 164 MiB in 10 s and `xtc_rcu_fini`
+then took 4 s; with the bound the process stays at 13 MiB and fini takes
+under 10 ms.  `test/m13/test_rcu` `/retire_async_bound` holds a lock a
+reader waits on while it fills the list and checks the refusal is
+immediate.
 `xtc_rcu`'s fork handlers are registered when the library loads and
 cover every lock it uses, including its two record slabs, so a child
 never inherits one held; in the child, the read sides of the parent's

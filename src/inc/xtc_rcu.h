@@ -97,10 +97,15 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * thread and runs every pending fn before it returns.  After fork() the
  * child's next xtc_rcu_retire_async starts its own thread, which frees
  * what the child inherited; fn must not fork() except to exec or
- * _exit.  XTC_OK; XTC_E_INVAL for a NULL p or fn; XTC_E_NOMEM (or the
- * thread's start failure, or XTC_E_RESOURCE if the fork handlers could
- * not be registered at load) when it cannot be recorded, and then p is
- * still the caller's.  A simulator build
+ * _exit.  At most 65,536 retirements are pending (fixed); above that it
+ * returns XTC_E_AGAIN at once and never waits, so it may be called with
+ * a lock held that a reader waits on.  XTC_OK; XTC_E_INVAL for a NULL p
+ * or fn; XTC_E_AGAIN above the bound; XTC_E_NOMEM (or the thread's start
+ * failure, or XTC_E_RESOURCE if the fork handlers could not be
+ * registered at load) when it cannot be recorded.  On any error p is
+ * still the caller's: on XTC_E_AGAIN and XTC_E_NOMEM alike, hand it to
+ * xtc_rcu_retire (and synchronize later, holding no lock a reader can
+ * block on) or retry later.  A simulator build
  * (--with-io-backend=sim) starts no thread: on a fiber during a run a
  * fiber of the run reclaims instead, and any other call is
  * xtc_rcu_retire (fn runs in a later xtc_rcu_synchronize, on whatever

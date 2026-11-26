@@ -107,9 +107,35 @@ and
 .Fn xtc_rcu_synchronize ,
 but not
 .Fn xtc_rcu_fini .
-Pending retirements are not bounded; like those of
-.Fn xtc_rcu_retire ,
-they are held exactly as long as a reader holds off their grace period.
+At most 65,536 retirements are pending at once; that is fixed, not a
+setting.
+Above it
+.Fn xtc_rcu_retire_async
+returns
+.Er XTC_E_AGAIN
+at once and records nothing: it never waits for a grace period, so it is
+safe to call while holding a lock that a reader inside its read side
+waits on.
+The caller still owns
+.Fa p
+and handles it as it does
+.Er XTC_E_NOMEM :
+hand it to
+.Fn xtc_rcu_retire
+(and call
+.Fn xtc_rcu_synchronize
+later, somewhere it holds no lock a reader can block on), or retry the
+call later.
+Each refusal is reported as an
+.Dv XTC_TAIL_LIFECYCLE_DROP
+event of
+.Xr xtc_tail 3
+whose detail is
+.Er XTC_E_AGAIN .
+At the bound the pending records take about 3 MiB besides the objects
+themselves, and
+.Fn xtc_rcu_fini
+frees them in about 10 ms (64-byte objects, x86-64).
 .Fn xtc_rcu_fini
 stops the thread and runs every pending
 .Fa fn
@@ -126,7 +152,8 @@ for a NULL
 .Fa p
 or
 .Fa fn ,
-or
+.Er XTC_E_AGAIN
+above the bound, or
 .Er XTC_E_NOMEM
 (or the thread's start failure, or
 .Er XTC_E_RESOURCE
