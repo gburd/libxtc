@@ -238,10 +238,12 @@ scan_class(const char *devdir, const char *sysclass, const char *prefix,
  *
  * The eventfd driver's major number differs between hosts, so it is
  * learned from stat("/dev/eventfd"), which needs no fd, and kept as
- * major + 1 (0: not learned yet).  A failed stat refuses that one wait
- * and the next wait tries again: a failure is never kept.  There is no
- * lock and no once, so a fork(2) at any moment leaves the child nothing
- * to wait for.
+ * major + 1 (0: not learned yet).  That is the node of the caller's
+ * root that eventfd(3C) itself opens, so a node there that names
+ * another driver misleads both alike.  A failed stat refuses that one
+ * wait and the next wait tries again: a failure is never kept.  There
+ * is no lock and no once, so a fork(2) at any moment leaves the child
+ * nothing to wait for.
  */
 static uint32_t eventfd_major_p1;
 static int32_t fence_warned; /* the refusal is logged once per process */
@@ -334,9 +336,10 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 		        0)
 			xtc_log_write(log, XTC_LOG_WARN,
 			    "xtc_accel_wait_fence: fd %d refused: on illumos "
-			    "only an eventfd, pipe, or socket is waited on (a "
-			    "DRM sync_file polls ready early); for a DRM fence "
-			    "use xtc_accel_run_blocking with "
+			    "only an eventfd or an fd that is not a character "
+			    "device is waited on (a DRM sync_file polls ready "
+			    "early); for a DRM fence use "
+			    "xtc_accel_run_blocking with "
 			    "DRM_IOCTL_SYNCOBJ_WAIT",
 			    fence_fd);
 		return XTC_E_NOSYS;

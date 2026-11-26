@@ -116,7 +116,8 @@ event or fence, an exported DRM sync object, a
 .Dv VK_KHR_external_fence_fd
 Vulkan fence, a CUDA event bridged to an
 .Xr eventfd 2 ,
-and so on; on illumos, only an eventfd, pipe, or socket, see
+and so on; on illumos, only an eventfd or an fd that is not a
+character device, see
 .Sx CAVEATS ) .
 While waiting the fiber holds no OS thread -- the wait
 rides the loop's normal readiness path via
@@ -177,8 +178,9 @@ illumos, for a
 this platform cannot wait on (see
 .Sx CAVEATS ) .
 On illumos that answer depends on the fd, and other fds may still
-succeed: an eventfd, a pipe, a FIFO, a socket, or a regular file is
-waited on, and every other character device is refused.  So one
+succeed: an eventfd and any fd that is not a character device (a
+pipe, FIFO, socket, or regular file, for example) are waited on, and
+every other character device is refused.  So one
 process can get both answers, and
 .Dv XTC_E_NOSYS
 for one fd does not mean that fence waits are unavailable.  Elsewhere
@@ -256,8 +258,18 @@ number is learned from
 .Pa /dev/eventfd
 on the first wait on a character device; if that
 .Xr stat 2
-fails, the wait refuses and the next one looks again.  The check costs
-one
+fails, the wait refuses and the next one looks again.  That is the
+.Pa /dev/eventfd
+of the caller's root, the node
+.Xr eventfd 3C
+itself opens: in a root whose
+.Pa /dev/eventfd
+names another driver's device (made by a privileged user, or copied
+from another host's
+.Pa /dev ) ,
+.Xr eventfd 3C
+opens that device, and the wait parks on that driver's fds and
+refuses a real eventfd.  The check costs one
 .Xr fstat 2
 per wait, and an fd that
 fstat cannot describe is refused too: in a 32-bit process it fails

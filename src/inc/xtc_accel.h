@@ -49,8 +49,9 @@
  *	signals.  illumos: render nodes exist, but the solnix DRM ports
  *	poll an exported sync_file ready before its fence signals, and
  *	the fd cannot be told apart from other character devices.  So on
- *	illumos only an eventfd, pipe, or socket parks (and a FIFO or a
- *	regular file); any other character device is refused with
+ *	illumos only an eventfd and an fd that is not a character device
+ *	(a pipe, FIFO, socket, or regular file, for example) park; any
+ *	other character device is refused with
  *	XTC_E_NOSYS (for a DRM fence use xtc_accel_run_blocking with
  *	DRM_IOCTL_SYNCOBJ_WAIT).  Neither has an NPU node.  See
  *	xtc_accel(3) CAVEATS and docs/KNOWN_ISSUES.md.
@@ -132,15 +133,17 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  *
  * Park the CALLING FIBER until the completion fence `fence_fd` (a
  * pollable sync_file / dma-fence / eventfd the consumer's runtime
- * produced when it submitted work; on illumos an eventfd, pipe, or
- * socket only, see below) signals, or `timeout_ns` elapses
+ * produced when it submitted work; on illumos only an eventfd or an
+ * fd that is not a character device, see below) signals, or
+ * `timeout_ns` elapses
  * (< 0 = wait forever).  On the fence signalling, resumes the fiber
  * and returns XTC_OK.  Returns XTC_E_AGAIN on timeout (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
  * accelerator support or, on illumos, for a fence_fd this platform
  * cannot wait on.  On illumos that answer depends on the fd, and other
- * fds may still succeed: an eventfd, pipe, FIFO, socket, or regular
- * file is waited on, and every other character device is refused (see
+ * fds may still succeed: an eventfd and any fd that is not a character
+ * device (a pipe, FIFO, socket, or regular file, for example) are
+ * waited on, and every other character device is refused (see
  * PLATFORMS in the header comment).  So NOSYS for one fd there does not
  * mean fence waits are unavailable.
  *

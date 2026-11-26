@@ -120,8 +120,9 @@ above instead.
 On FreeBSD a DRM `sync_file` works as on Linux, through kqueue. On
 illumos the solnix DRM ports report a `sync_file` ready before its
 fence signals, and the fd looks like any other character device, so
-`xtc_accel_wait_fence` waits only on an eventfd, pipe, or socket there
-and refuses any other character device with `XTC_E_NOSYS`; wait for a
+`xtc_accel_wait_fence` waits only on an eventfd or an fd that is not a
+character device (a pipe or socket, for example) there and refuses any
+other character device with `XTC_E_NOSYS`; wait for a
 DRM fence with `xtc_accel_run_blocking` and `DRM_IOCTL_SYNCOBJ_WAIT`
 instead (see the CAVEATS in `xtc_accel(3)` and the
 [known issues]({{ '/reference/known-issues/' | relative_url }})).

@@ -52,17 +52,24 @@ single-GPU host.
   that is not a character device (a pipe, FIFO, socket, or regular
   file) or on an eventfd (the eventfd driver's major, learned from
   `stat("/dev/eventfd")`; a failed stat refuses that call and is
-  retried on the next).  Every other character device is refused with
-  `XTC_E_NOSYS`: a DRM sync_file or dma-buf, and also a timerfd, a
-  signalfd, a pty, or `/dev/null`, none of which is a completion fence.
+  retried on the next).  That is the `/dev/eventfd` of the caller's
+  root, the node `eventfd(3C)` itself opens, so a root whose
+  `/dev/eventfd` names another driver's device (made by a privileged
+  user, or copied from another host's `/dev`) misleads both:
+  `eventfd(3C)` opens that device, and the wait parks on that
+  driver's fds and refuses a real eventfd.  Every other character
+  device is refused with `XTC_E_NOSYS`: a DRM sync_file or dma-buf,
+  and also a timerfd, a signalfd, a pty, or `/dev/null`, none of
+  which is a completion fence.
   An fd that `fstat(2)` cannot describe is refused too: in a 32-bit
   process `fstat` fails with `EOVERFLOW` on every solnix DRM export,
   whose minor number does not fit a 32-bit `dev_t`.
   The first refusal logs one warning per process to the default
   logger, if one is set (a refusal while none is set is not logged and
-  does not use up the warning): "on illumos only an eventfd, pipe, or
-  socket is waited on (a DRM sync_file polls ready early); for a DRM
-  fence use xtc_accel_run_blocking with DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread per
+  does not use up the warning): "on illumos only an eventfd or an fd
+  that is not a character device is waited on (a DRM sync_file polls
+  ready early); for a DRM fence use xtc_accel_run_blocking with
+  DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread per
   wait.  The check costs one `fstat(2)` per wait (about 0.4 us).  An
   eventfd or a pipe the runtime signals (a CUDA event bridged to an
   eventfd) parks with no thread held, as on Linux.
