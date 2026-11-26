@@ -88,10 +88,14 @@ read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
 /*
  * FreeBSD (drm-kmod): the driver of /dev/dri/renderD<N> is the first
  * word of sysctl hw.dri.<N-128>.name ("amdgpu 0x6f"), the mapping
- * libdrm's drmParsePciBusInfo uses.  drm-kmod creates both nodes of a
- * device, so card<i> and renderD<128+i> share hw.dri.<i>.  `cls` is
- * unused (FreeBSD has no accel subsystem).  Best effort: "" on any
- * failure.
+ * libdrm's drmParsePciBusInfo uses.  It holds while every GPU has both
+ * a card and a render node and none has been detached: hw.dri.<i> is
+ * the first free slot when a device attaches, and the render minor the
+ * first free one from 128, so a display-only GPU or a re-attach shifts
+ * one against the other and the name can be another GPU's.  An exact
+ * answer needs DRM_IOCTL_VERSION on the node, and the probe opens
+ * nothing.  `cls` is unused (FreeBSD has no accel subsystem).  Best
+ * effort: "" on any failure.
  */
 static void
 read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)

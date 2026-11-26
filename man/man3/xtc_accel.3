@@ -89,7 +89,12 @@ on Linux, the first word of the sysctl
 .Va hw.dri.N.name
 on FreeBSD, and
 .Pa /etc/name_to_major
-on illumos.  FreeBSD and illumos have no NPU nodes.
+on illumos.  The FreeBSD mapping from render node to sysctl is the
+one libdrm uses, and it is best effort: on a host with more than one
+GPU, one of them without a render node, or a GPU that was detached and
+attached again,
+.Fa driver
+can name another GPU's driver.  FreeBSD and illumos have no NPU nodes.
 These are for device selection and observability by the consumer and
 its runtime;
 .Nm libxtc

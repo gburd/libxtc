@@ -15,6 +15,11 @@ ports) and holds no OS thread.  `xtc_accel_probe` lists
 `/dev/dri/renderD*` there and fills `driver` (FreeBSD: the first word
 of `sysctl hw.dri.<N-128>.name`; illumos: the owner of the node's major
 in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
+The FreeBSD `driver` is best effort, as in libdrm: `hw.dri.<i>` and
+the render minor are numbered separately, so on a host with more than
+one GPU, one of them without a render node, or a GPU detached and
+attached again, it can name another GPU's driver.  Checked only on a
+single-GPU host.
 
 * **FreeBSD (drm-kmod): DRM fences work.**  A sync_file is a LinuxKPI
   file whose `kqfilter` fires `EVFILT_READ` when the fence signals.
