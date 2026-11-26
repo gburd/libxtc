@@ -136,8 +136,12 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * (< 0 = wait forever).  On the fence signalling, resumes the fiber
  * and returns XTC_OK.  Returns XTC_E_AGAIN on timeout (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
- * accelerator support or, on illumos, when fence_fd is a character
- * device other than an eventfd (see PLATFORMS in the header comment).
+ * accelerator support or, on illumos, for a fence_fd this platform
+ * cannot wait on.  On illumos that answer depends on the fd, and other
+ * fds may still succeed: an eventfd, pipe, FIFO, socket, or regular
+ * file is waited on, and every other character device is refused (see
+ * PLATFORMS in the header comment).  So NOSYS for one fd there does not
+ * mean fence waits are unavailable.
  *
  * libxtc does NOT own, dup, or close `fence_fd` -- the caller retains
  * ownership and closes it after this returns.  This must be called

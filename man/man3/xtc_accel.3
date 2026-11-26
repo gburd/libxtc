@@ -165,10 +165,17 @@ on timeout (the fence never fired),
 on a bad file descriptor, or
 .Dv XTC_E_NOSYS
 when the library was built without accelerator support, or, on
-illumos, when
+illumos, for a
 .Fa fence_fd
-is a character device other than an eventfd (see
+this platform cannot wait on (see
 .Sx CAVEATS ) .
+On illumos that answer depends on the fd, and other fds may still
+succeed: an eventfd, a pipe, a FIFO, a socket, or a regular file is
+waited on, and every other character device is refused.  So one
+process can get both answers, and
+.Dv XTC_E_NOSYS
+for one fd does not mean that fence waits are unavailable.  Elsewhere
+it does not depend on the fd.
 .Pp
 .Fn xtc_accel_run_blocking
 returns
