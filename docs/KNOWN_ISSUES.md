@@ -55,8 +55,16 @@ in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
 * **The fix belongs in the port.**  A real `chpoll` for sync_file
   slots: `POLLIN` when `dma_fence_is_signaled()`, otherwise register a
   `dma_fence_add_callback()` that calls `pollwakeup()` on the slot's
-  pollhead, and hand that pollhead back.  Once a fixed port can be
-  detected, the refusal can be lifted for it.
+  pollhead, and hand that pollhead back.  For libxtc to tell a fixed
+  port's sync_file from any other character device, the fixed port
+  must also answer `SYNC_IOC_FILE_INFO` on the fd, the ioctl Linux
+  defines on a sync_file; solnix returns `ENOTTY` for it today.  The
+  refusal could then park on an fd that answers it and keep refusing
+  one that does not.  Until then, a consumer that knows its fd polls
+  honestly can park on it directly with
+  `xtc_proc_wait_fd(fd, XTC_IO_READABLE | XTC_WAIT_FD_ONLY, timeout_ns,
+  &revents)`: the refusal sits only in `xtc_accel_wait_fence` and the
+  batch FENCE kind.
 
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 

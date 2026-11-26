@@ -248,4 +248,10 @@ To wait for a DRM fence there, call
 .Fn xtc_accel_run_blocking
 with a closure that issues
 .Dv DRM_IOCTL_SYNCOBJ_WAIT ,
-which holds one pool thread for the wait.
+which holds one pool thread for the wait.  A consumer that knows its
+fd polls honestly (a fixed DRM port, or a character device of its own)
+can park on it directly with
+.Fn xtc_proc_wait_fd fd "XTC_IO_READABLE | XTC_WAIT_FD_ONLY" timeout_ns revents :
+the refusal sits only in
+.Fn xtc_accel_wait_fence
+and the batch FENCE kind.
