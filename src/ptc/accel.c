@@ -155,6 +155,19 @@ read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
 	}
 	(void)fclose(f);
 }
+#else
+/*
+ * Any other platform: configure never sets XTC_HAVE_ACCEL there, but a
+ * hand-made configuration may.  The driver name is unknown.
+ */
+static void
+read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
+{
+	(void)cls;
+	(void)dev;
+	(void)drvsz;
+	drv[0] = '\0';
+}
 #endif
 
 /*
