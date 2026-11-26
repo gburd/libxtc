@@ -365,6 +365,39 @@ absent), with no error.
 double-write buffer exists and is tested, but the server does not use
 it.)
 
+## Stopping the server
+
+SIGTERM or SIGINT starts a clean stop.  The server stops accepting
+connections, then closes every open one before it touches the store:
+
+- A statement that is running finishes, and its reply is sent.
+- Every request the connection has not started yet, including one the
+  client already sent, gets `{"err":"server shutting down"}`, and then
+  the connection is closed.
+- An open transaction is rolled back, as when a client disconnects.  A
+  `COMMIT` sent after the signal is refused like any other request, so
+  its transaction did not commit.  A `COMMIT` or an autocommit write
+  whose reply the client never got may or may not have committed, as
+  after any lost connection: check after reconnecting.
+- An idle connection closes at once.
+
+A connection still running a statement 5 s after the signal is
+cancelled.  A statement runs with cancellation deferred, so the cancel
+takes effect when it returns: a write that has not reached its commit by
+then commits nothing, and the connection may close before the
+statement's reply is sent.  Once every connection is closed the storage procs
+stop, the store is flushed and closed, and the process exits 0.  If any
+connection is still running 10 s after the signal (a statement that runs
+that long), the server writes `sqlxtc: the drain timed out: N
+connection(s) still running; exiting without closing the store` to
+stderr and exits 1 without closing the store.  The next start recovers it as after a crash:
+every acknowledged commit is in the log, and the indexes are rebuilt
+from the row log.  A supervisor should allow a stop 15 s before it
+escalates to SIGKILL, which has the same outcome.
+
+A storage proc that exits while the server runs stops it the same way
+(see "How libxtc concepts are applied"), and the exit status is 1.
+
 ## On-disk format (2.0)
 
 A store is a page file (`NAME.xstore`, or the path given) and a
@@ -707,8 +740,9 @@ flowchart TD
   are not restarted -- one that died mid-flight cannot be trusted to
   resume -- so their exit, like a provider or trickler past its budget,
   stops the server: it logs `storage proc <name> exited` and drains
-  exactly as on SIGTERM (stop accepting, quiesce the storage procs in
-  order, close the store), then exits 1. This is not an `xtc_sup` tree:
+  exactly as on SIGTERM (stop accepting, close every connection,
+  quiesce the storage procs in order, close the store; see "Stopping
+  the server"), then exits 1. This is not an `xtc_sup` tree:
   exhausting its restart intensity exits with nothing to escalate from,
   and its stop kills children that need their graceful stop. Shutdown
   stops the watcher first, so nothing is restarted mid-drain.
