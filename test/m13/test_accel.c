@@ -33,6 +33,7 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_accel.h"
+#include "xtc_log.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 
@@ -941,6 +942,53 @@ test_wait_fence_fork(const MunitParameter p[], void *d)
 #endif
 }
 
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+static int g_warns;
+
+static int
+count_warn(void *user, xtc_log_level_t lvl, const char *buf, size_t len)
+{
+	(void)user;
+	(void)len;
+	if (lvl == XTC_LOG_WARN && strstr(buf, "xtc_accel_wait_fence") != NULL)
+		g_warns++;
+	return 0;
+}
+#endif
+
+/* ---- illumos: the refusal's one warning is not lost before a logger ----
+ * A refusal while no default logger is set has nowhere to write; it must
+ * not spend the once-per-process warning, so the first refusal after a
+ * logger is set still logs it, and a later one does not. */
+static MunitResult
+test_wait_fence_warn_once(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	xtc_log_opts_t o = XTC_LOG_OPTS_INIT;
+	xtc_log_t *log = NULL;
+	int nfd = open("/dev/null", O_RDONLY);
+
+	munit_assert_int(nfd, >=, 0);
+	munit_assert_null(xtc_log_default());
+	munit_assert_int(illumos_wait(nfd), ==, XTC_E_NOSYS);
+	o.sink = count_warn;
+	munit_assert_int(xtc_log_create(&o, &log), ==, XTC_OK);
+	munit_assert_int(xtc_log_set_default(log), ==, XTC_OK);
+	munit_assert_int(illumos_wait(nfd), ==, XTC_E_NOSYS);
+	munit_assert_int(illumos_wait(nfd), ==, XTC_E_NOSYS);
+	(void)xtc_log_drain(log);
+	munit_assert_int(g_warns, ==, 1);
+	munit_assert_int(xtc_log_set_default(NULL), ==, XTC_OK);
+	xtc_log_destroy(log);
+	(void)close(nfd);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
 static MunitResult
 test_wait_fence_drm(const MunitParameter p[], void *d)
 {
@@ -997,6 +1045,7 @@ static MunitTest tests[] = {
 	{ "/wait_fence_fd_limit", test_wait_fence_fd_limit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_stat_retry", test_wait_fence_stat_retry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_fork",    test_wait_fence_fork,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_warn_once", test_wait_fence_warn_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/run_blocking",       test_run_blocking,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

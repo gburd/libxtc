@@ -55,10 +55,11 @@ single-GPU host.
   retried on the next).  Every other character device is refused with
   `XTC_E_NOSYS`: a DRM sync_file or dma-buf, and also a timerfd, a
   signalfd, a pty, or `/dev/null`, none of which is a completion fence.
-  The first refusal logs one warning per process: "on illumos only an
-  eventfd, pipe, or socket is waited on (a DRM sync_file polls ready
-  early); for a DRM fence use xtc_accel_run_blocking with
-  DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread per
+  The first refusal logs one warning per process to the default
+  logger, if one is set (a refusal while none is set is not logged and
+  does not use up the warning): "on illumos only an eventfd, pipe, or
+  socket is waited on (a DRM sync_file polls ready early); for a DRM
+  fence use xtc_accel_run_blocking with DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread per
   wait.  The check costs one `fstat(2)` per wait (about 0.4 us).  An
   eventfd or a pipe the runtime signals (a CUDA event bridged to an
   eventfd) parks with no thread held, as on Linux.

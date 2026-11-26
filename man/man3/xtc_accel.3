@@ -242,11 +242,14 @@ waits only on an fd that is not a character device (a pipe, FIFO,
 socket, or regular file) or on an
 .Xr eventfd 3C ,
 and refuses every other character device with
-.Dv XTC_E_NOSYS
-and a warning logged on the first refusal: a DRM fence, and also a
-timerfd, a signalfd, a pty, or
+.Dv XTC_E_NOSYS :
+a DRM fence, and also a timerfd, a signalfd, a pty, or
 .Pa /dev/null ,
-none of which is a completion fence.  The eventfd driver's major
+none of which is a completion fence.  The first refusal logs one
+warning to the default logger
+.Pq Xr xtc_log 3 ,
+if one is set; a refusal while none is set is not logged, and the
+warning is kept for a later refusal.  The eventfd driver's major
 number is learned from
 .Pa /dev/eventfd
 on the first wait on a character device; if that

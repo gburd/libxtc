@@ -305,14 +305,20 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 	int64_t now = 0, remaining;
 	uint32_t revents;
 	int rc;
+#if defined(__sun)
+	xtc_log_t *log;
+#endif
 
 	if (fence_fd < 0)
 		return XTC_E_INVAL;
 #if defined(__sun)
 	if (!fence_fd_parks(fence_fd)) {
-		if (xtc_atomic_exchange_i32(&fence_warned, 1, xtc_mo_relaxed) ==
-		    0)
-			xtc_log_write(xtc_log_default(), XTC_LOG_WARN,
+		/* The warning is spent only once a logger can take it. */
+		log = xtc_log_default();
+		if (log != NULL &&
+		    xtc_atomic_exchange_i32(&fence_warned, 1, xtc_mo_relaxed) ==
+		        0)
+			xtc_log_write(log, XTC_LOG_WARN,
 			    "xtc_accel_wait_fence: fd %d refused: on illumos "
 			    "only an eventfd, pipe, or socket is waited on (a "
 			    "DRM sync_file polls ready early); for a DRM fence "
