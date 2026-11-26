@@ -55,6 +55,9 @@ single-GPU host.
   retried on the next).  Every other character device is refused with
   `XTC_E_NOSYS`: a DRM sync_file or dma-buf, and also a timerfd, a
   signalfd, a pty, or `/dev/null`, none of which is a completion fence.
+  An fd that `fstat(2)` cannot describe is refused too: in a 32-bit
+  process `fstat` fails with `EOVERFLOW` on every solnix DRM export,
+  whose minor number does not fit a 32-bit `dev_t`.
   The first refusal logs one warning per process to the default
   logger, if one is set (a refusal while none is set is not logged and
   does not use up the warning): "on illumos only an eventfd, pipe, or

@@ -259,7 +259,12 @@ on the first wait on a character device; if that
 fails, the wait refuses and the next one looks again.  The check costs
 one
 .Xr fstat 2
-per wait.
+per wait, and an fd that
+fstat cannot describe is refused too: in a 32-bit process it fails
+with
+.Er EOVERFLOW
+on every solnix DRM export, whose minor number does not fit a 32-bit
+.Vt dev_t .
 .Pp
 To wait for a DRM fence there, call
 .Fn xtc_accel_run_blocking

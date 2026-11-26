@@ -738,6 +738,23 @@ stat(const char *restrict path, struct stat *restrict st)
 	}
 	return real(path, st);
 }
+
+/* fstat(2) of g_fstat_fail_fd fails with EOVERFLOW, as it does in a
+ * 32-bit process for every solnix DRM export (its minor does not fit). */
+static int g_fstat_fail_fd = -1;
+
+int
+fstat(int fd, struct stat *st)
+{
+	int (*real)(int, struct stat *);
+
+	next_sym("fstat", &real, sizeof real);
+	if (fd == g_fstat_fail_fd) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	return real(fd, st);
+}
 #endif
 
 /* ---- illumos: which fd kinds park, which are refused ----
@@ -952,6 +969,31 @@ test_wait_fence_fork(const MunitParameter p[], void *d)
 #endif
 }
 
+/* ---- illumos: an fd fstat(2) cannot describe is refused ----
+ * The check cannot tell such an fd from a DRM export, so it must not
+ * park on it: in a 32-bit process fstat fails with EOVERFLOW on every
+ * solnix DRM export.  A closed fd (EBADF) still reports XTC_E_INVAL. */
+static MunitResult
+test_wait_fence_fstat_fail(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	int efd = eventfd(0, EFD_NONBLOCK);
+
+	munit_assert_int(efd, >=, 0);
+	g_fstat_fail_fd = efd;
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_NOSYS);
+	g_fstat_fail_fd = -1;
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_AGAIN);
+	munit_assert_int(illumos_wait(900), ==, XTC_E_INVAL);
+	(void)close(efd);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
 #if defined(__sun) && defined(XTC_HAVE_ACCEL)
 static int g_warns;
 
@@ -1056,6 +1098,7 @@ static MunitTest tests[] = {
 	{ "/wait_fence_stat_retry", test_wait_fence_stat_retry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_fork",    test_wait_fence_fork,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_warn_once", test_wait_fence_warn_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_fstat_fail", test_wait_fence_fstat_fail, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/run_blocking",       test_run_blocking,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

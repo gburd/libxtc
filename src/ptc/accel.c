@@ -249,7 +249,8 @@ static int32_t fence_warned; /* the refusal is logged once per process */
 /*
  * True iff the fence wait may park on fd.  A closed fd (EBADF) goes on
  * to the wait, which reports it as XTC_E_INVAL; any other fstat(2)
- * failure refuses.
+ * failure refuses, because in a 32-bit process fstat fails with
+ * EOVERFLOW on every solnix DRM export (its minor does not fit).
  */
 static int
 fence_fd_parks(int fd)
