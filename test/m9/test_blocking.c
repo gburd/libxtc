@@ -592,6 +592,91 @@ test_fork_race(const MunitParameter p[], void *d)
 #endif
 }
 
+/* ---- a fork while threads wait for their offloads ----
+ * Two threads loop xtc_blocking_run_off_loop, so at a fork one of them
+ * may hold g_done_lock or wait in g_done_cv, and the pool's threads
+ * wait in g_cv or take g_done_lock to complete.  Each child offloads
+ * off the loop itself, under a 5 s alarm.  /fork_race covers g_lock
+ * only; this covers g_done_lock and the two condition variables, which
+ * a child inherits with the parent's waiters counted in them. */
+#if defined(CHILD_THREAD_TEST)
+static int g_done_stop, g_done_up;
+
+static int
+done_fn(void *arg)
+{
+	(void)arg;
+	return 7;
+}
+
+static void *
+done_offloader(void *arg)
+{
+	int r, up = 0;
+
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_done_stop, xtc_mo_relaxed)) {
+		(void)xtc_blocking_run_off_loop(done_fn, NULL, &r);
+		if (!up) {
+			up = 1;
+			xtc_atomic_fetch_add_i32(&g_done_up, 1, xtc_mo_relaxed);
+		}
+	}
+	return NULL;
+}
+#endif
+
+static MunitResult
+test_fork_race_done(const MunitParameter p[], void *d)
+{
+#if !defined(CHILD_THREAD_TEST)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
+#else
+	pthread_t th[2];
+	int i, r, rc, st = 0;
+	pid_t pid;
+
+	(void)p;
+	(void)d;
+	xtc_blocking_shutdown();
+	munit_assert_int(xtc_runtime_set_blocking_threads(FORK_POOL), ==,
+	    XTC_OK);
+	munit_assert_int(offload_meet(FORK_POOL), ==, 0);
+	xtc_atomic_store_i32(&g_done_stop, 0, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&g_done_up, 0, xtc_mo_relaxed);
+	munit_assert_int(pthread_create(&th[0], NULL, done_offloader, NULL), ==,
+	    0);
+	munit_assert_int(pthread_create(&th[1], NULL, done_offloader, NULL), ==,
+	    0);
+	/* Both threads are past their set-up (see the ASan note above). */
+	while (xtc_atomic_load_i32(&g_done_up, xtc_mo_relaxed) < 2)
+		(void)usleep(1000);
+	for (i = 0; i < FORK_RACE_N; i++) {
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			alarm(5);
+			r = 0;
+			rc = xtc_blocking_run_off_loop(done_fn, NULL, &r);
+			_exit(rc == XTC_OK && r == 7 ? 0 : 3);
+		}
+		if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+		    WEXITSTATUS(st) != 0)
+			break;
+	}
+	xtc_atomic_store_i32(&g_done_stop, 1, xtc_mo_relaxed);
+	munit_assert_int(pthread_join(th[0], NULL), ==, 0);
+	munit_assert_int(pthread_join(th[1], NULL), ==, 0);
+	xtc_blocking_shutdown();
+	if (i < FORK_RACE_N)
+		munit_errorf("fork %d of %d: child status 0x%x (14 = hung)",
+		    i + 1, FORK_RACE_N, st);
+	return MUNIT_OK;
+#endif
+}
+
 /* ---- clean shutdown (and restart) ---- */
 static MunitResult
 test_shutdown(const MunitParameter p[], void *d)
@@ -968,6 +1053,7 @@ static MunitTest tests[] = {
 	{ "/fork_run_cold", test_fork_run_cold,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_shutdown", test_fork_shutdown,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_race",  test_fork_race,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_race_done", test_fork_race_done, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

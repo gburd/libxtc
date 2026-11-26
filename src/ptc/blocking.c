@@ -55,7 +55,8 @@
  *	g_lock, while a thread holding g_lock waits for the allocator's
  *	lock, because the pool allocates under g_lock (blk_start_locked,
  *	blk_grow_locked).  Re-initializing the locks in the child needs no
- *	lock in the parent.
+ *	lock in the parent, and the child handler calls nothing at all (see
+ *	blk_atfork_child).
  */
 
 #include "xtc_int.h"
@@ -132,17 +133,31 @@ blk_auto_size(void)
 static int g_atfork_rc = XTC_OK;
 
 #if !defined(_WIN32)
-/* fork child (see the file comment): the pool's threads are gone, and
+/*
+ * fork child (see the file comment): the pool's threads are gone, and
  * any of them may have held g_lock or g_done_lock at the fork; give the
- * child fresh locks and an empty pool.  Raw pthread calls: this runs
- * inside fork(), not on a fiber. */
+ * child fresh locks and an empty pool.
+ *
+ * NB: this handler must make no call that can allocate or take a lock
+ * that another fork handler owns.  FreeBSD runs child handlers in
+ * registration order, so this one, registered at load, runs before the
+ * child handler of anything registered later, such as a preloaded
+ * allocator whose prepare handler still holds its lock; and there
+ * pthread_cond_init allocates with the public calloc.  So the locks and
+ * condition variables are re-initialized by assigning the static
+ * initializers, which calls nothing.  On FreeBSD those are NULL, and
+ * the objects are built again on first use, outside fork().
+ */
 static void
 blk_atfork_child(void)
 {
-	(void)pthread_mutex_init(&g_lock, NULL);
-	(void)pthread_mutex_init(&g_done_lock, NULL);
-	(void)pthread_cond_init(&g_cv, NULL);
-	(void)pthread_cond_init(&g_done_cv, NULL);
+	static const pthread_mutex_t mtx0 = PTHREAD_MUTEX_INITIALIZER;
+	static const pthread_cond_t cv0 = PTHREAD_COND_INITIALIZER;
+
+	g_lock = mtx0;
+	g_done_lock = mtx0;
+	g_cv = cv0;
+	g_done_cv = cv0;
 	g_started = 0;
 	g_nstarted = 0;
 	g_idle = 0;
