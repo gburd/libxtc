@@ -668,8 +668,10 @@ illumos_wait(int fd)
  * Interposers for the review's probes (REVIEW-accelbsd B1, B2, S1).  The
  * static libxtc.a binds its opendir(3C) and stat(2) calls to these, as
  * an LD_PRELOAD shim would.  g_dri_mode 1 hides /dev/dri (ENOENT, as in
- * a zone without it); 2 holds the caller in opendir("/dev/dri") for 2 s
- * and sets g_dri_entered.  g_evfd_stat_fail makes stat("/dev/eventfd")
+ * a zone without it); 2 holds the caller in opendir("/dev/dri") or in
+ * stat("/dev/eventfd") for 2 s and sets g_dri_entered.  The fence wait
+ * calls only the stat; the opendir hooks guard against bringing back a
+ * /dev/dri scan.  g_evfd_stat_fail makes stat("/dev/eventfd")
  * fail with EIO and counts the calls.  Everything else passes through.
  * Each test runs in its own process (munit forks), so the library's
  * per-process state starts empty in every one of them.
@@ -725,6 +727,10 @@ stat(const char *restrict path, struct stat *restrict st)
 	next_sym("stat", &real, sizeof real);
 	if (strcmp(path, "/dev/eventfd") == 0) {
 		g_evfd_stats++;
+		if (g_dri_mode == 2) {
+			xtc_atomic_store_i32(&g_dri_entered, 1, xtc_mo_seq_cst);
+			(void)sleep(2);
+		}
 		if (g_evfd_stat_fail) {
 			errno = EIO;
 			return -1;
@@ -771,7 +777,9 @@ test_wait_fence_kinds(const MunitParameter p[], void *d)
 /* ---- illumos B1: a DRM fence in a process that cannot see /dev/dri ----
  * The fence can come over a socket, or the process can run in a zone
  * without /dev/dri.  A refusal that learned the DRM majors from
- * /dev/dri let such a fence park and returned XTC_OK early. */
+ * /dev/dri let such a fence park and returned XTC_OK early.  The wait
+ * does not read /dev/dri, so this guards against a /dev/dri scan coming
+ * back. */
 static MunitResult
 test_wait_fence_hidden_dri(const MunitParameter p[], void *d)
 {
@@ -896,8 +904,10 @@ fork_child_wait(void)
 /* ---- illumos S1: fork(2) while another thread's first wait runs ----
  * A refusal that loaded its state under pthread_once hung the child
  * forever when the fork landed inside the once.  T's first wait holds
- * any opendir("/dev/dri") for 2 s, and the fork waits until T finished
- * or entered that opendir, so it lands inside a load if there is one.
+ * its lazy step, stat("/dev/eventfd"), for 2 s (and any opendir of
+ * /dev/dri, so a scan coming back is caught too), and the fork waits
+ * until T finished or entered it, so it lands inside the step: a lock
+ * or once around it hangs the child.
  * The child's signals may be blocked inside libxtc, so the parent, not
  * an alarm(2), ends a hung child: SIGKILL after 4 s. */
 static MunitResult
