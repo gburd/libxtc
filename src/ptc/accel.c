@@ -52,7 +52,7 @@ int __xtc_accel_fence_wait(int, int64_t, int (*)(void *), void *);
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/mkdev.h>
-#include "os_thread.h" /* __os_call_once */
+#include <errno.h>
 #endif
 
 #if defined(__linux__)
@@ -203,66 +203,55 @@ scan_class(const char *devdir, const char *sysclass, const char *prefix,
 
 #if defined(__sun)
 /*
- * illumos refusal of DRM-exported fences.  The solnix DRM ports (i915,
- * nvidia_drm) export a sync_file or dma-buf as a character-device fd of
- * the driver itself, and their chpoll(9E) reports such an fd readable at
- * once whether or not the fence has signalled (docs/KNOWN_ISSUES.md).
- * Parking on one would resume the fiber while the GPU still runs, so
- * the wait refuses any character device whose major belongs to a driver
- * of a /dev/dri node.  An eventfd (its own driver's major) and a pipe
- * (a FIFO) are unaffected.
+ * illumos: which fds the fence wait may park on.  The solnix DRM ports
+ * (i915, nvidia_drm) export a sync_file or dma-buf as a character-device
+ * fd of the driver itself, and their chpoll(9E) reports such an fd
+ * readable at once whether or not the fence has signalled
+ * (docs/KNOWN_ISSUES.md).  Parking on one would resume the fiber while
+ * the GPU still runs.
  *
- * The majors are read once, by stat of every /dev/dri entry; a driver
- * loaded after the first wait is not seen until the process restarts,
- * which is the cost of keeping the per-wait check to one fstat(2).
+ * The fd carries no usable signature (on solnix it answers neither
+ * SYNC_IOC_FILE_INFO nor DRM_IOCTL_VERSION), and the waiting process may
+ * not see the driver's /dev/dri nodes at all: the fence can arrive over
+ * a socket, or the process can run in a zone without /dev/dri.  So the
+ * check allows rather than denies.  The wait parks on an fd that is not
+ * a character device (a pipe, FIFO, socket or regular file) and on an
+ * eventfd, a character device of the eventfd driver; every other
+ * character device is refused.
+ *
+ * The eventfd driver's major number differs between hosts, so it is
+ * learned from stat("/dev/eventfd"), which needs no fd, and kept as
+ * major + 1 (0: not learned yet).  A failed stat refuses that one wait
+ * and the next wait tries again: a failure is never kept.  There is no
+ * lock and no once, so a fork(2) at any moment leaves the child nothing
+ * to wait for.
  */
-#define DRM_MAJOR_MAX 8
-static __os_once_t drm_majors_once = XTC_OS_ONCE_INIT;
-static major_t drm_majors[DRM_MAJOR_MAX];
-static int drm_nmajors;
-static int drm_warned; /* the refusal is logged once per process */
+static uint32_t eventfd_major_p1;
+static int32_t fence_warned; /* the refusal is logged once per process */
 
-static void
-drm_majors_load(void)
-{
-	char path[300];
-	struct stat st;
-	struct dirent *e;
-	DIR *d;
-	int i;
-
-	if ((d = opendir("/dev/dri")) == NULL)
-		return;
-	while ((e = readdir(d)) != NULL && drm_nmajors < DRM_MAJOR_MAX) {
-		if (e->d_name[0] == '.' ||
-		    (size_t)snprintf(path, sizeof path, "/dev/dri/%s",
-		        e->d_name) >= sizeof path ||
-		    stat(path, &st) != 0 || !S_ISCHR(st.st_mode))
-			continue;
-		for (i = 0; i < drm_nmajors; i++)
-			if (drm_majors[i] == major(st.st_rdev))
-				break;
-		if (i == drm_nmajors)
-			drm_majors[drm_nmajors++] = major(st.st_rdev);
-	}
-	(void)closedir(d);
-}
-
-/* True iff fd is a character device of a DRM driver.  An fstat(2)
- * failure is "not DRM": the wait then reports the fd as usual. */
+/*
+ * True iff the fence wait may park on fd.  A closed fd (EBADF) goes on
+ * to the wait, which reports it as XTC_E_INVAL; any other fstat(2)
+ * failure refuses.
+ */
 static int
-fence_fd_is_drm(int fd)
+fence_fd_parks(int fd)
 {
-	struct stat st;
-	int i;
+	struct stat st, ev;
+	uint32_t m;
 
-	if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
-		return 0;
-	(void)__os_call_once(&drm_majors_once, drm_majors_load);
-	for (i = 0; i < drm_nmajors; i++)
-		if (drm_majors[i] == major(st.st_rdev))
-			return 1;
-	return 0;
+	if (fstat(fd, &st) != 0)
+		return errno == EBADF;
+	if (!S_ISCHR(st.st_mode))
+		return 1;
+	m = xtc_atomic_load_u32(&eventfd_major_p1, xtc_mo_relaxed);
+	if (m == 0) {
+		if (stat("/dev/eventfd", &ev) != 0 || !S_ISCHR(ev.st_mode))
+			return 0;
+		m = (uint32_t)major(ev.st_rdev) + 1;
+		xtc_atomic_store_u32(&eventfd_major_p1, m, xtc_mo_relaxed);
+	}
+	return (uint32_t)major(st.st_rdev) + 1 == m;
 }
 #endif /* __sun */
 #endif /* XTC_HAVE_ACCEL */
@@ -316,13 +305,14 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 	if (fence_fd < 0)
 		return XTC_E_INVAL;
 #if defined(__sun)
-	if (fence_fd_is_drm(fence_fd)) {
-		if (xtc_atomic_exchange_i32(&drm_warned, 1, xtc_mo_relaxed) ==
+	if (!fence_fd_parks(fence_fd)) {
+		if (xtc_atomic_exchange_i32(&fence_warned, 1, xtc_mo_relaxed) ==
 		    0)
 			xtc_log_write(xtc_log_default(), XTC_LOG_WARN,
-			    "xtc_accel_wait_fence: fd %d: a DRM sync_file is "
-			    "not pollable on this illumos DRM port; use "
-			    "xtc_accel_run_blocking with "
+			    "xtc_accel_wait_fence: fd %d refused: on illumos "
+			    "only an eventfd, pipe, or socket is waited on (a "
+			    "DRM sync_file polls ready early); for a DRM fence "
+			    "use xtc_accel_run_blocking with "
 			    "DRM_IOCTL_SYNCOBJ_WAIT",
 			    fence_fd);
 		return XTC_E_NOSYS;

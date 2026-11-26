@@ -23,8 +23,8 @@ in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
   (p50) and 12.7 us (p99) after the fence signalled, never before it,
   over 500 copies.  `DRM_IOCTL_SYNCOBJ_EVENTFD` and `eventfd(2)` work
   too.
-* **illumos: eventfd and pipe fences work; DRM sync_files are
-  refused.**  The solnix DRM ports (i915, and nvidia_drm 615.71.09)
+* **illumos: eventfd, pipe, and socket fences work; DRM sync_files
+  and every other character device are refused.**  The solnix DRM ports (i915, and nvidia_drm 615.71.09)
   export a sync_file as a character device of the driver whose
   `chpoll(9E)` reports it readable at once, signalled or not: the
   DMA-buf branch of `i915_il_chpoll` in
@@ -33,13 +33,23 @@ in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
   `nvd_chpoll` in `src/drm-port/nvidia-drm/nvidia_drm_illumos.c`.
   Measured on an Alder Lake i915: a 64 MiB batch's out fence polled
   ready 8 us after submit, while the GPU finished 25 ms later.  Parking
-  on one would resume the fiber while the GPU still runs, so on
-  illumos `xtc_accel_wait_fence` (and the batch FENCE kind) refuse any
-  character device whose major belongs to a `/dev/dri` driver with
-  `XTC_E_NOSYS`, and log one warning per process: "a DRM sync_file is
-  not pollable on this illumos DRM port; use xtc_accel_run_blocking
-  with DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread
-  per wait.  The check costs one `fstat(2)` per wait (about 0.4 us).  An
+  on one would resume the fiber while the GPU still runs.  The fd
+  carries no signature (it answers neither `SYNC_IOC_FILE_INFO` nor
+  `DRM_IOCTL_VERSION`), and the process that waits may not see
+  `/dev/dri` at all: the fence can arrive over a socket, or the
+  process can run in a zone without it.  So on illumos
+  `xtc_accel_wait_fence` (and the batch FENCE kind) park only on an fd
+  that is not a character device (a pipe, FIFO, socket, or regular
+  file) or on an eventfd (the eventfd driver's major, learned from
+  `stat("/dev/eventfd")`; a failed stat refuses that call and is
+  retried on the next).  Every other character device is refused with
+  `XTC_E_NOSYS`: a DRM sync_file or dma-buf, and also a timerfd, a
+  signalfd, a pty, or `/dev/null`, none of which is a completion fence.
+  The first refusal logs one warning per process: "on illumos only an
+  eventfd, pipe, or socket is waited on (a DRM sync_file polls ready
+  early); for a DRM fence use xtc_accel_run_blocking with
+  DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread per
+  wait.  The check costs one `fstat(2)` per wait (about 0.4 us).  An
   eventfd or a pipe the runtime signals (a CUDA event bridged to an
   eventfd) parks with no thread held, as on Linux.
 * **The fix belongs in the port.**  A real `chpoll` for sync_file

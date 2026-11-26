@@ -47,10 +47,12 @@
  *	PLATFORMS.  Linux as above.  FreeBSD (drm-kmod): the same render
  *	nodes, and a sync_file that kqueue reports readable when its fence
  *	signals.  illumos: render nodes exist, but the solnix DRM ports
- *	poll an exported sync_file ready before its fence signals, so the
- *	wait refuses a DRM driver's fd there with XTC_E_NOSYS (use
- *	xtc_accel_run_blocking with DRM_IOCTL_SYNCOBJ_WAIT); an eventfd or
- *	pipe fence parks as on Linux.  Neither has an NPU node.  See
+ *	poll an exported sync_file ready before its fence signals, and
+ *	the fd cannot be told apart from other character devices.  So on
+ *	illumos only an eventfd, pipe, or socket parks (and a FIFO or a
+ *	regular file); any other character device is refused with
+ *	XTC_E_NOSYS (for a DRM fence use xtc_accel_run_blocking with
+ *	DRM_IOCTL_SYNCOBJ_WAIT).  Neither has an NPU node.  See
  *	xtc_accel(3) CAVEATS and docs/KNOWN_ISSUES.md.
  *
  *	TWO WAYS TO WAIT (pick per submission):
@@ -134,8 +136,8 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * (< 0 = wait forever).  On the fence signalling, resumes the fiber
  * and returns XTC_OK.  Returns XTC_E_AGAIN on timeout (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
- * accelerator support or, on illumos, when fence_fd is a DRM driver's
- * file (its poll is not a fence there; see the header comment).
+ * accelerator support or, on illumos, when fence_fd is a character
+ * device other than an eventfd (see PLATFORMS in the header comment).
  *
  * libxtc does NOT own, dup, or close `fence_fd` -- the caller retains
  * ownership and closes it after this returns.  This must be called

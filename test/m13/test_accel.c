@@ -635,7 +635,311 @@ wait_fence_drm_run(int sfd)
 	(void)close(sfd);
 	return MUNIT_OK;
 }
+
+/* One xtc_accel_wait_fence(fd, 10 ms) from a fiber on loop. */
+static int
+wait_on(xtc_loop_t *loop, int fd)
+{
+	xtc_pid_t w;
+
+	g_drm_rc = 12345;
+	munit_assert_int(xtc_proc_spawn(loop, drm_waiter, (void *)(intptr_t)fd,
+	                     NULL, &w),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	return g_drm_rc;
+}
+
+/* The same on a loop of its own. */
+static int
+illumos_wait(int fd)
+{
+	xtc_loop_t *loop = NULL;
+	int rc;
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	rc = wait_on(loop, fd);
+	xtc_loop_destroy(loop);
+	return rc;
+}
+
+/*
+ * Interposers for the review's probes (REVIEW-accelbsd B1, B2, S1).  The
+ * static libxtc.a binds its opendir(3C) and stat(2) calls to these, as
+ * an LD_PRELOAD shim would.  g_dri_mode 1 hides /dev/dri (ENOENT, as in
+ * a zone without it); 2 holds the caller in opendir("/dev/dri") for 2 s
+ * and sets g_dri_entered.  g_evfd_stat_fail makes stat("/dev/eventfd")
+ * fail with EIO and counts the calls.  Everything else passes through.
+ * Each test runs in its own process (munit forks), so the library's
+ * per-process state starts empty in every one of them.
+ */
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+static int g_dri_mode;
+static int g_dri_entered;
+static int g_evfd_stat_fail;
+static int g_evfd_stats;
+
+/* dlsym's object pointer as a function pointer, without a cast that
+ * -Wpedantic rejects. */
+static void
+next_sym(const char *name, void *fnp, size_t fnsz)
+{
+	void *sym = dlsym(RTLD_NEXT, name);
+
+	munit_assert_not_null(sym);
+	memcpy(fnp, &sym, fnsz);
+}
+
+DIR *
+opendir(const char *path)
+{
+	DIR *(*real)(const char *);
+
+	next_sym("opendir", &real, sizeof real);
+	if (strcmp(path, "/dev/dri") == 0 && g_dri_mode == 1) {
+		errno = ENOENT;
+		return NULL;
+	}
+	if (strcmp(path, "/dev/dri") == 0 && g_dri_mode == 2) {
+		xtc_atomic_store_i32(&g_dri_entered, 1, xtc_mo_seq_cst);
+		(void)sleep(2);
+	}
+	return real(path);
+}
+
+int
+stat(const char *restrict path, struct stat *restrict st)
+{
+	int (*real)(const char *restrict, struct stat *restrict);
+
+	next_sym("stat", &real, sizeof real);
+	if (strcmp(path, "/dev/eventfd") == 0) {
+		g_evfd_stats++;
+		if (g_evfd_stat_fail) {
+			errno = EIO;
+			return -1;
+		}
+	}
+	return real(path, st);
+}
 #endif
+
+/* ---- illumos: which fd kinds park, which are refused ----
+ * Only a non-character device (pipe, FIFO, socket, regular file) or an
+ * eventfd parks; any other character device is refused, a DRM driver's
+ * or not.  /dev/null stands in for "a character device nobody listed". */
+static MunitResult
+test_wait_fence_kinds(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	int efd, nfd, pfd[2], sfd[2];
+
+	efd = eventfd(0, EFD_NONBLOCK);
+	nfd = open("/dev/null", O_RDONLY);
+	munit_assert_int(efd, >=, 0);
+	munit_assert_int(nfd, >=, 0);
+	munit_assert_int(pipe(pfd), ==, 0);
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sfd), ==, 0);
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_AGAIN);
+	munit_assert_int(illumos_wait(pfd[0]), ==, XTC_E_AGAIN);
+	munit_assert_int(illumos_wait(sfd[0]), ==, XTC_E_AGAIN);
+	munit_assert_int(illumos_wait(nfd), ==, XTC_E_NOSYS);
+	(void)close(efd);
+	(void)close(nfd);
+	(void)close(pfd[0]);
+	(void)close(pfd[1]);
+	(void)close(sfd[0]);
+	(void)close(sfd[1]);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+/* ---- illumos B1: a DRM fence in a process that cannot see /dev/dri ----
+ * The fence can come over a socket, or the process can run in a zone
+ * without /dev/dri.  A refusal that learned the DRM majors from
+ * /dev/dri let such a fence park and returned XTC_OK early. */
+static MunitResult
+test_wait_fence_hidden_dri(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	int sfd = drm_sync_file();
+
+	if (sfd < 0)
+		return MUNIT_SKIP;
+	g_dri_mode = 1;
+	munit_assert_int(illumos_wait(sfd), ==, XTC_E_NOSYS);
+	g_dri_mode = 0;
+	(void)close(sfd);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+/* ---- illumos B2: the first wait runs at the fd limit ----
+ * A refusal that loaded its state once, with an fd, lost it for good
+ * when that first load hit EMFILE: a later DRM fence returned XTC_OK. */
+static MunitResult
+test_wait_fence_fd_limit(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	struct rlimit rl, low;
+	xtc_loop_t *loop = NULL;
+	int fill[64], n = 0, efd, sfd = drm_sync_file();
+
+	if (sfd < 0)
+		return MUNIT_SKIP;
+	efd = eventfd(0, EFD_NONBLOCK);
+	munit_assert_int(efd, >=, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(getrlimit(RLIMIT_NOFILE, &rl), ==, 0);
+	low = rl;
+	low.rlim_cur = 64;
+	munit_assert_int(setrlimit(RLIMIT_NOFILE, &low), ==, 0);
+	while (n < 64 && (fill[n] = dup(efd)) >= 0)
+		n++;
+	munit_assert_int(errno, ==, EMFILE);
+	munit_assert_int(wait_on(loop, efd), ==, XTC_E_AGAIN);
+	while (n > 0)
+		(void)close(fill[--n]);
+	munit_assert_int(setrlimit(RLIMIT_NOFILE, &rl), ==, 0);
+	munit_assert_int(wait_on(loop, sfd), ==, XTC_E_NOSYS);
+	xtc_loop_destroy(loop);
+	(void)close(efd);
+	(void)close(sfd);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+/* ---- illumos: a failed stat("/dev/eventfd") refuses, and is retried ----
+ * While the eventfd driver's major is unknown the wait cannot tell an
+ * eventfd from a DRM fd, so it refuses; the next wait looks again. */
+static MunitResult
+test_wait_fence_stat_retry(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	int efd = eventfd(0, EFD_NONBLOCK);
+
+	munit_assert_int(efd, >=, 0);
+	if (g_evfd_stats != 0)
+		return MUNIT_SKIP; /* --no-fork: an earlier test learned it */
+	g_evfd_stat_fail = 1;
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_NOSYS);
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_NOSYS);
+	munit_assert_int(g_evfd_stats, ==, 2);
+	g_evfd_stat_fail = 0;
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_AGAIN);
+	munit_assert_int(illumos_wait(efd), ==, XTC_E_AGAIN);
+	munit_assert_int(g_evfd_stats, ==, 3); /* learned once, then kept */
+	(void)close(efd);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+static int g_fork_efd;
+static int g_fork_t_done;
+
+/* Thread T: the process's first fence wait. */
+static void *
+fork_first_wait(void *a)
+{
+	(void)a;
+	(void)illumos_wait(g_fork_efd);
+	xtc_atomic_store_i32(&g_fork_t_done, 1, xtc_mo_seq_cst);
+	return NULL;
+}
+
+/* The forked child's wait, without munit (whose asserts would unwind
+ * into the parent's runner state): 0 iff the eventfd timed out. */
+static int
+fork_child_wait(void)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t w;
+
+	g_drm_rc = 12345;
+	if (xtc_loop_create(&loop) != XTC_OK ||
+	    xtc_proc_spawn(loop, drm_waiter, (void *)(intptr_t)g_fork_efd,
+	        NULL, &w) != XTC_OK ||
+	    xtc_loop_run(loop) != XTC_OK)
+		return 2;
+	xtc_loop_destroy(loop);
+	return g_drm_rc == XTC_E_AGAIN ? 0 : 1;
+}
+#endif
+
+/* ---- illumos S1: fork(2) while another thread's first wait runs ----
+ * A refusal that loaded its state under pthread_once hung the child
+ * forever when the fork landed inside the once.  T's first wait holds
+ * any opendir("/dev/dri") for 2 s, and the fork waits until T finished
+ * or entered that opendir, so it lands inside a load if there is one.
+ * The child's signals may be blocked inside libxtc, so the parent, not
+ * an alarm(2), ends a hung child: SIGKILL after 4 s. */
+static MunitResult
+test_wait_fence_fork(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if defined(__sun) && defined(XTC_HAVE_ACCEL)
+	pthread_t t;
+	pid_t c, r = 0;
+	int st = 0, i;
+
+	g_fork_efd = eventfd(0, EFD_NONBLOCK);
+	munit_assert_int(g_fork_efd, >=, 0);
+	g_dri_mode = 2;
+	munit_assert_int(pthread_create(&t, NULL, fork_first_wait, NULL), ==,
+	    0);
+	for (i = 0; i < 5000 &&
+	     !xtc_atomic_load_i32(&g_fork_t_done, xtc_mo_seq_cst) &&
+	     !xtc_atomic_load_i32(&g_dri_entered, xtc_mo_seq_cst);
+	     i++)
+		(void)usleep(1000);
+	c = fork();
+	munit_assert_int(c, >=, 0);
+	if (c == 0)
+		_exit(fork_child_wait());
+	for (i = 0; i < 400 && (r = waitpid(c, &st, WNOHANG)) == 0; i++)
+		(void)usleep(10000);
+	if (r == 0) {
+		(void)kill(c, SIGKILL);
+		(void)waitpid(c, &st, 0);
+	}
+	munit_assert_int(pthread_join(t, NULL), ==, 0);
+	g_dri_mode = 0;
+	munit_assert_int(r, ==, c); /* 0: the child hung */
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 0);
+	(void)close(g_fork_efd);
+	return MUNIT_OK;
+#else
+	return MUNIT_SKIP;
+#endif
+}
 
 static MunitResult
 test_wait_fence_drm(const MunitParameter p[], void *d)
@@ -688,6 +992,11 @@ static MunitTest tests[] = {
 	{ "/wait_fence_pipe",    test_wait_fence_pipe,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_eventfd_lat", test_wait_fence_eventfd_lat, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_drm",     test_wait_fence_drm,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_kinds",   test_wait_fence_kinds,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_hidden_dri", test_wait_fence_hidden_dri, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_fd_limit", test_wait_fence_fd_limit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_stat_retry", test_wait_fence_stat_retry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_fork",    test_wait_fence_fork,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/run_blocking",       test_run_blocking,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

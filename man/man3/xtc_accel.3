@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd November 25, 2026
+.Dd November 26, 2026
 .Dt XTC_ACCEL 3
 .Os
 .Sh NAME
@@ -167,7 +167,7 @@ on a bad file descriptor, or
 when the library was built without accelerator support, or, on
 illumos, when
 .Fa fence_fd
-is a DRM driver's file (see
+is a character device other than an eventfd (see
 .Sx CAVEATS ) .
 .Pp
 .Fn xtc_accel_run_blocking
@@ -216,21 +216,36 @@ as a character device of the driver that
 .Xr poll 2
 and event ports report readable at once, whether or not the fence has
 signalled: a wait on it would resume the fiber while the GPU still
-runs.
-.Fn xtc_accel_wait_fence
-therefore refuses, with
-.Dv XTC_E_NOSYS
-and a warning logged on the first refusal, any character device
-whose major number belongs to a driver of a
+runs.  The fd itself cannot be told apart from other character devices
+(it answers neither
+.Dv SYNC_IOC_FILE_INFO
+nor
+.Dv DRM_IOCTL_VERSION ) ,
+and the waiting process may not see the driver's
 .Pa /dev/dri
-node.  To wait for such a fence, call
+nodes at all (the fence can arrive over a socket, or the process can
+run in a zone without them).  So on illumos
+.Fn xtc_accel_wait_fence
+waits only on an fd that is not a character device (a pipe, FIFO,
+socket, or regular file) or on an
+.Xr eventfd 3C ,
+and refuses every other character device with
+.Dv XTC_E_NOSYS
+and a warning logged on the first refusal: a DRM fence, and also a
+timerfd, a signalfd, a pty, or
+.Pa /dev/null ,
+none of which is a completion fence.  The eventfd driver's major
+number is learned from
+.Pa /dev/eventfd
+on the first wait on a character device; if that
+.Xr stat 2
+fails, the wait refuses and the next one looks again.  The check costs
+one
+.Xr fstat 2
+per wait.
+.Pp
+To wait for a DRM fence there, call
 .Fn xtc_accel_run_blocking
 with a closure that issues
 .Dv DRM_IOCTL_SYNCOBJ_WAIT ,
-which holds one pool thread for the wait.  An
-.Xr eventfd 3C
-or a pipe that the consumer's runtime signals is unaffected and parks
-with no thread held, as on Linux.  The refusal costs one
-.Xr fstat 2
-per wait; the set of DRM majors is read once per process, so a DRM
-driver loaded later is not recognised until the process restarts.
+which holds one pool thread for the wait.
