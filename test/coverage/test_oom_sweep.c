@@ -38,9 +38,11 @@
 #include <string.h>
 
 #include "munit.h"
+#include "io_pipe_compat.h"
 #include "xtc.h"
 #include "xtc_cfg.h"
 #include "xtc_exec.h"
+#include "xtc_io.h"
 #include "xtc_loop.h"
 #include "xtc_mctx.h"
 #include "xtc_proc.h"
@@ -783,6 +785,69 @@ test_slab(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- xtc_io lifecycle, per backend ----------------------------------
+ *
+ * The backends split the work between init and fini very differently --
+ * epoll and io_uring hold a kernel object and (uring) several heap
+ * tables, while poll and select keep the whole fd registry on the heap
+ * and grow it -- so this one step covers a different set of cleanup
+ * edges in each build, and the sweep must run on each backend to mean
+ * anything.  Which one it exercised is in the step's log line, from
+ * xtc_io_backend_name().
+ *
+ * The step registers and then unregisters an fd, and polls once, before
+ * destroying the io: a create-destroy pair alone never grows the
+ * registry, which is where poll's and select's fini work is.  The
+ * unregister is deliberately left to xtc_io_destroy for one of the two
+ * fds, so fini runs with a live registration rather than an empty
+ * table.
+ */
+static int
+step_io(int *ok)
+{
+	xtc_io_t *io = NULL;
+	xtc_io_event_t evs[4];
+	int r = -1, w = -1, n = 0, rc;
+
+	*ok = 1;
+	if (xtc_test_make_pipe(&r, &w) != 0)
+		return XTC_E_INTERNAL;
+	arm();
+	rc = xtc_io_create(&io);
+	if (rc == XTC_OK) {
+		if (io == NULL) {
+			disarm();
+			xtc_test_close_pipe(r, w);
+			*ok = 0;
+			return rc;
+		}
+		/* Grow the registry, then shrink it: poll and select keep
+		 * it on the heap and reallocate here. */
+		rc = xtc_io_reg_fd(io, r, XTC_IO_READABLE, &evs[0]);
+		if (rc == XTC_OK)
+			rc = xtc_io_reg_fd(io, w, XTC_IO_WRITABLE, &evs[1]);
+		if (rc == XTC_OK)
+			rc = xtc_io_poll(io, evs, 4, 0, &n);
+		if (rc == XTC_OK)
+			rc = xtc_io_del_fd(io, w);
+	}
+	disarm();
+	/* fini with one fd still registered. */
+	if (io != NULL)
+		xtc_io_destroy(io);
+	xtc_test_close_pipe(r, w);
+	return rc;
+}
+
+static MunitResult
+test_io(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	munit_logf(MUNIT_LOG_INFO, "io backend: %s", xtc_io_backend_name());
+	sweep("io_create_reg_poll_destroy", step_io);
+	return MUNIT_OK;
+}
+
 #define T(name, fn) { name, fn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 /* A KNOWN, reported bug can be listed as
  *   { name, fn, NULL, NULL, MUNIT_TEST_OPTION_TODO, NULL }
@@ -810,6 +875,9 @@ static MunitTest tests[] = {
 	T("/spawn_link",       test_spawn_link),
 	T("/mctx",             test_mctx),
 	T("/slab",             test_slab),
+	/* KI-059: the per-backend xtc_io_create/destroy cleanup edges.
+	 * Covers a different set in each build; the case logs which. */
+	T("/io",               test_io),
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

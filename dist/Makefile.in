@@ -2417,7 +2417,7 @@ test_fault_inject: $(srcdir)/../test/coverage/test_fault_inject.c \
 
 test_oom_sweep: $(srcdir)/../test/coverage/test_oom_sweep.c \
 		$(srcdir)/../test/coverage/munit.c $(STATIC_LIB)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/coverage \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/coverage -I$(srcdir)/../test/include \
 		-o $@ $(srcdir)/../test/coverage/test_oom_sweep.c \
 		$(srcdir)/../test/coverage/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 

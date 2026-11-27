@@ -3913,15 +3913,33 @@ and pinned in `test/sim/corpus/seeds.txt`.
 
 ## io_common.c coverage
 
-**Status:** improved this round.  The four `io.init.*` fault-injection
-points (calloc/pipe/fcntl/backend fail) were already tested; added
-`/io/null_guards` (xtc_io_init/fini/wakeup reject NULL with
-XTC_E_INVAL) and `/io/wakeup_roundtrip` (the live xtc_io_wakeup post +
-coalesced second post) in test/coverage/test_fault_inject.c.  The
-remaining uncovered branches are backend-specific cleanup edges in
-`xtc_io_fini` and the ENOMEM/EAGAIN corners only reachable on a
-particular backend; a per-backend fault-injection sweep is the way to
-close them further.
+**Status:** closed this round.  The four `io.init.*` fault-injection
+points (calloc/pipe/fcntl/backend fail) cover the init failure paths,
+`/io/null_guards` and `/io/wakeup_roundtrip` (test/coverage/
+test_fault_inject.c) cover the NULL rejections and the live wakeup
+round-trip, and `/io` in test/coverage/test_oom_sweep.c (2.4) covers the
+per-backend create/register/poll/destroy cleanup edges: it fails the Nth
+allocation of the sequence for N = 1, 2, ... and asserts for every N
+that the call returns an error rather than a half-built object, and that
+nothing allocated during the step is still live after the destroy.
+
+That sweep is per-backend by construction, since it runs whatever
+backend the build selected and logs which: io_uring sweeps 7
+allocations, select 5, poll 4, epoll 1 -- the spread is the point,
+because epoll and io_uring keep a kernel object while poll and select
+keep the whole fd registry on the heap and grow it.  All four are clean,
+and ASan over the same case is clean.  Checked that it would notice: a
+build whose poll `__xtc_io_backend_fini` drops the `io->pfds` free fails
+it at allocation #3 with `leaked=1`.
+
+The ENOMEM half is what that sweep is; there is no EAGAIN half in fini.
+`__xtc_io_backend_fini` returns `void` on every backend and makes no
+failable call (`close`, `__os_free`, `pthread_mutex_destroy`,
+`io_uring_queue_exit`), so a transient-failure corner cannot exist
+there.  The backends' real `XTC_E_AGAIN` corner is io_uring's SQ-full
+path, which `io.uring.sq_full` already drives in
+`/m2/io_register/R7_overflow_no_leak`: 64 arms and 64 cancels all
+deferred, with live, zombie and pending counts asserted back to zero.
 
 ## RESOLVED: macOS/arm64 xtc_dump() SIGBUS when called from a live fiber
 
