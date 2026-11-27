@@ -2710,8 +2710,15 @@ isolation defects were fixed (1.56); what remains is recorded here.
   "CHANGED (2.0): late kills" for the measured delays.  `xtc_await` and
   every other park deliver at once.
 * `xtc_timer_set` with a non-NULL `out_timer`: a handle that is never
-  passed to `xtc_timer_release` stays allocated (~128 B) until
-  `xtc_loop_fini`.  Pass NULL when no handle is needed.
+  passed to `xtc_timer_detach` stays allocated (~128 B) until
+  `xtc_loop_destroy`.  Pass NULL when no handle is needed.  The leak is
+  bounded but used to be silent; since 2.4 the loop counts the handles
+  it has handed out and not taken back, `xtc_loop_destroy` logs a
+  non-zero count at `XTC_LOG_DEBUG`, and `xtc_inspect_loops` publishes
+  the live count as `xtc_loop_info`'s `timers_held`.  A non-zero count is
+  not an error on its own -- a live timer's handle is legitimately held
+  until it fires or is cancelled -- but one that only grows is a caller
+  forgetting to detach.
 * The poll and select backends do O(registered fds) work per wait,
   inherent to poll(2)/select(2): measured 216k round-trips/s with no idle
   connections, 57k at 10k idle and 7.5k at 30k idle.  Use epoll or

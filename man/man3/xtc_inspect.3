@@ -294,6 +294,7 @@ typedef struct xtc_loop_info {
         int      n_alive;     /* live tasks (procs + plain tasks) */
         uint64_t tasks_run;
         uint64_t steals;
+        int      timers_held; /* undetached xtc_timer_set handles (2.4) */
 } xtc_loop_info_t;
 .Ed
 .Pp
@@ -302,6 +303,23 @@ and
 .Va steals
 are the scheduler-utilization view: how much work the loop has run and
 how much it took by work-stealing.
+.Pp
+.Va timers_held
+is the number of handles
+.Fn xtc_timer_set
+has returned that
+.Fn xtc_timer_detach
+has not taken back.
+Each one holds its timer's block until
+.Fn xtc_loop_destroy ,
+so a count that only grows is a caller forgetting to detach.
+It is not an error on its own: a live timer's handle is legitimately
+held until the timer fires or is cancelled.
+.Fn xtc_loop_destroy
+logs a non-zero count at
+.Dv XTC_LOG_DEBUG .
+New in 2.4, so read it behind
+.Fn XTC_FIELD_OK .
 .Pp
 Link and monitor topology is intentionally NOT exposed by the live
 API.  A proc mutates its own link and monitor lists without a lock, so

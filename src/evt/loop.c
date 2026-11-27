@@ -491,6 +491,7 @@ xtc_loop_destroy(xtc_loop_t *loop)
 	}
 	if (loop->timer_slab != NULL)
 		xtc_slab_destroy((struct xtc_slab *)loop->timer_slab);
+	__xtc_timer_loop_fini(loop);   /* report handles never detached */
 	/* Drain the task free-list (recycled task structs). */
 	__xtc_task_spare_fini(loop);
 	{

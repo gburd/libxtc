@@ -225,13 +225,14 @@ xtc_logarg_t size=24 align=8
 xtc_logarg_t.kind off=0 size=4
 xtc_logarg_t.size off=4 size=4
 xtc_logarg_t.v off=8 size=16
-xtc_loop_info_t size=40 align=8
+xtc_loop_info_t size=48 align=8
 xtc_loop_info_t.size off=0 size=8
 xtc_loop_info_t.loop_id off=8 size=4
 xtc_loop_info_t.n_procs off=12 size=4
 xtc_loop_info_t.n_alive off=16 size=4
 xtc_loop_info_t.tasks_run off=24 size=8
 xtc_loop_info_t.steals off=32 size=8
+xtc_loop_info_t.timers_held off=40 size=4
 xtc_loop_stats_t size=24 align=8
 xtc_loop_stats_t.size off=0 size=8
 xtc_loop_stats_t.tasks_run off=8 size=8

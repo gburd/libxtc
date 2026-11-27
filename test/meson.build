@@ -45,7 +45,7 @@ munit_tests = [
   ['chan', 'm7'], ['chan_mpmc_bcast', 'm7'], ['future', 'm7'],
   ['res_meter', 'm7'], ['res_contract', 'm7'],
   # M8
-  ['proc_wait_fd', 'm8'], ['recv_correlate', 'm8'], ['send_owned', 'm8'],
+  ['recv_correlate', 'm8'], ['send_owned', 'm8'],
   ['proc_link_race', 'm8'],
   # M9
   ['sync', 'm9'], ['amutex_xloop', 'm9'], ['dio_sched', 'm9'],
@@ -85,6 +85,7 @@ io_include_tests = {
   'io_integration' : 'm3',
   'exec'           : 'm5',
   'proc'           : 'm8',
+  'proc_wait_fd'   : 'm8',
 }
 
 foreach spec : munit_tests
