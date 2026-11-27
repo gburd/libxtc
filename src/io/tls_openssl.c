@@ -1498,6 +1498,13 @@ xtc_tls_shutdown(xtc_tls_t *tls)
  * PUBLIC: int  xtc_tls_sendfile __P((xtc_tls_t *, int, int64_t, size_t, size_t *));
  * ----------------------------------------------------------------------- */
 
+/*
+ * The argument checks sit OUTSIDE the XTC_OSSL_KTLS gate on purpose: an
+ * OpenSSL without kTLS (macOS Homebrew, a --no-ktls build) must still
+ * answer a bad argument with XTC_E_INVAL, which is what xtc_tls.h
+ * promises and what XTC_TLS_DEFINE_KTLS_STUBS gives on every other
+ * backend.  Validation first, feature second.
+ */
 int
 xtc_tls_enable_ktls(xtc_tls_t *tls)
 {
@@ -1506,8 +1513,11 @@ xtc_tls_enable_ktls(xtc_tls_t *tls)
 #if defined(SO_NOSIGPIPE)
 	int one = 1;
 #endif
+#endif
+
 	if (tls == NULL)
 		return XTC_E_INVAL;
+#if XTC_OSSL_KTLS
 	if (tls->have_transport)
 		return XTC_E_NOSYS;              /* no socket to hand the kernel */
 	if (tls->ktls)
@@ -1528,7 +1538,6 @@ xtc_tls_enable_ktls(xtc_tls_t *tls)
 #endif
 	return XTC_OK;
 #else
-	(void)tls;
 	return XTC_E_NOSYS;                  /* this OpenSSL has no kTLS */
 #endif
 }
@@ -1556,10 +1565,12 @@ xtc_tls_sendfile(xtc_tls_t *tls, int fd, int64_t off, size_t len,
 	struct ktls_sig ks;
 	ossl_ssize_t n;
 	int err;
+#endif
 
 	if (tls == NULL || fd < 0 || off < 0 || out_n == NULL)
 		return XTC_E_INVAL;
 	*out_n = 0;
+#if XTC_OSSL_KTLS
 	if ((xtc_tls_ktls_active(tls) & XTC_TLS_KTLS_TX) == 0)
 		return XTC_E_NOSYS;              /* no kernel TX: read + write */
 	if (len == 0)
@@ -1580,9 +1591,7 @@ xtc_tls_sendfile(xtc_tls_t *tls, int fd, int64_t off, size_t len,
 		err = SSL_ERROR_WANT_WRITE;      /* EAGAIN from sendfile */
 	return tls_fail(tls, err);
 #else
-	(void)tls; (void)fd; (void)off; (void)len;
-	if (out_n != NULL)
-		*out_n = 0;
+	(void)len;
 	return XTC_E_NOSYS;
 #endif
 }
