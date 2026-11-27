@@ -130,8 +130,6 @@ void *xtc_proc_userdata __P((void));
 void __xtc_blocking_loop_fini __P((xtc_loop_t *));
 void __xtc_proc_start_ack __P((void));
 void __xtc_rcu_task_gone __P((xtc_task_t *));
-void __xtc_slab_fork_lock __P((xtc_slab_t *));
-void __xtc_slab_fork_unlock __P((xtc_slab_t *));
 void __xtc_unsafe_enter __P((void));
 void __xtc_unsafe_leave __P((void));
 void xtc_alloc_audit_proc_leaks __P((xtc_pid_t, size_t *, size_t *));

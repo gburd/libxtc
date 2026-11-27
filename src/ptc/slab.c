@@ -1378,31 +1378,6 @@ xtc_slab_resolve(const xtc_slab_t *s, xtc_slab_off_t off)
 	return NULL;
 }
 
-/*
- * PUBLIC: void __xtc_slab_fork_lock __P((xtc_slab_t *));
- * PUBLIC: void __xtc_slab_fork_unlock __P((xtc_slab_t *));
- *
- * Take and release a slab's chunk lock around fork(), for a subsystem
- * whose fork handlers must not let the child inherit it held (rcu.c:
- * its records come from two slabs that other threads may be in at the
- * fork).  Raw pthread calls: these run inside fork's handlers, not on a
- * fiber.  A NULL slab is a no-op.  The magazines are per thread, so the
- * child keeps the forking thread's and loses the others'.
- */
-void
-__xtc_slab_fork_lock(xtc_slab_t *s)
-{
-	if (s != NULL)
-		(void)pthread_mutex_lock(&s->lock);
-}
-
-void
-__xtc_slab_fork_unlock(xtc_slab_t *s)
-{
-	if (s != NULL)
-		(void)pthread_mutex_unlock(&s->lock);
-}
-
 #if !defined(_WIN32)
 /*
  * fork child: only the forking thread survives, and any other thread
