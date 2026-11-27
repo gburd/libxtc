@@ -40,6 +40,7 @@
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_rcu.h"
 #include "xtc_slab.h"
+#include "xtc_log.h"    /* the conservative-fork warning */
 #include "xtc_async.h"     /* xtc_yield (DST drain) */
 #include "xtc_sim.h"       /* xtc_sim_clock_advance (DST drain) */
 #include "xtc_proc.h"      /* __xtc_proc_ctx_save/restore */
@@ -322,8 +323,14 @@ static struct rcu_owner __rcu_owners[XTC_RCU_OWNERS];
  * full when a thread tried to claim an entry, or two live threads
  * presented the same key.  A fork child then keeps NO read sides (the
  * conservative path) and reports it once.
+ *
+ * __rcu_forked_cold says a fork child took that path, so the first rcu
+ * slow path after it can warn.  The handler sets it (a plain store, no
+ * call); the warning itself happens outside fork(), where logging is
+ * allowed.
  */
 static int __rcu_owners_off;
+static int __rcu_forked_cold;
 static int __rcu_owners_warned;
 #endif /* !_WIN32 */
 
@@ -573,6 +580,25 @@ __rcu_rec_free(xtc_slab_t *slab, void *r, int heap)
 #endif
 
 /*
+ * Report once that a fork child took the conservative path, so its
+ * dropped read sides are explainable rather than mysterious.  Called
+ * from the registration slow path, never from the handler: this logs,
+ * and a fork handler may not.
+ */
+#if !defined(_WIN32)
+RCU_SLOW static void
+__rcu_warn_cold_fork(void)
+{
+	__rcu_owners_warned = 1;
+	xtc_logf(XTC_LOG_WARN,
+	    "xtc_rcu: fork child kept no inherited read sides (owner table "
+	    "unavailable: unverified thread key, >{} threads, or a "
+	    "collision).  See xtc_rcu(3) 'fork'.",
+	    (unsigned)XTC_RCU_OWNERS);
+}
+#endif
+
+/*
  * Claim this thread's owner-table entry, so a fork child's handler can
  * reach its owner list without a thread-local.  Caller holds
  * __rcu.lock; the thread is the only writer of its own entry.  Called
@@ -596,6 +622,13 @@ __rcu_owner_claim(uint32_t gen)
 	void *key = __rcu_tp_key();
 	size_t i, free_i = XTC_RCU_OWNERS;
 
+	/*
+	 * A child that took the conservative path says so on the first
+	 * registration after the fork, which is the earliest point that may
+	 * log.  The warning is one per process.
+	 */
+	if (__rcu_forked_cold && !__rcu_owners_warned)
+		__rcu_warn_cold_fork();
 	if (__rcu_self.owner_claimed || __rcu_owners_off)
 		return;
 	if (key == NULL) {
@@ -1632,6 +1665,14 @@ __rcu_atfork_child(void)
 		else
 			me = NULL;
 	}
+	/*
+	 * No owner entry for the forking thread: it had registered no slot
+	 * (nothing to keep, which is the common case and not worth a word),
+	 * or the eager path is off for this process.  Only the second is
+	 * worth reporting, and the report happens outside fork().
+	 */
+	if (__rcu_owners_off)
+		__rcu_forked_cold = 1;
 
 	/*
 	 * Everything the child does not keep, dropped without a free.
@@ -1734,7 +1775,6 @@ __rcu_atfork_child(void)
 		me->noslot = 0; /* its slotless count is dropped above */
 	}
 	__rcu_gen = new_gen;
-	__rcu_owners_warned = 0;
 }
 
 /*
