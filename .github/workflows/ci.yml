@@ -248,16 +248,32 @@ jobs:
           echo "musl: the x86-64 signal-context redirect is active"
       - name: Backtrace on musl (builtin unwind tier, and libunwind)
         # KI-041: the libunwind tier had never run on a real musl host.
-        # Run it in both tiers the musl build can select.
+        # Run the builtin tier always, and the libunwind tier when this
+        # runner has a MUSL libunwind.  Ubuntu's libunwind-dev is the
+        # glibc build, which musl-gcc cannot link, so the tier is
+        # normally absent here; KI-041's libunwind run is recorded from a
+        # native pkgsMusl toolchain.
         run: |
           make -C build_musl test_backtrace
           ./build_musl/test_backtrace
-          sudo apt-get install -y libunwind-dev
+          # Decide on a measured fact, not on configure's exit status:
+          # --with-libunwind=yes does NOT fail when the probe finds no
+          # libunwind, it warns and selects the builtin tier (status 0),
+          # so a configure-status test would skip on a real failure and
+          # a bare grep would fail the job on a correct tree.
+          printf '%s\n' '#include <libunwind.h>' \
+            'int main(void) { unw_context_t c; return unw_getcontext(&c); }' \
+            > /tmp/unw.c
+          if ! musl-gcc -o /tmp/unw /tmp/unw.c -lunwind 2>/dev/null; then
+            echo "musl: no musl libunwind on this runner; the builtin" \
+                 "tier above is the one this job covers"
+            exit 0
+          fi
           mkdir -p build_musl_unw && cd build_musl_unw
           CC=musl-gcc ../dist/configure --with-tls=none --without-liburing \
-            --with-libunwind=yes || { echo "no musl libunwind: skipping the tier"; exit 0; }
+            --with-libunwind=yes
           grep -q 'define XTC_HAVE_LIBUNWIND 1' xtc_config.h \
-            || { echo "libunwind not selected"; exit 1; }
+            || { echo "libunwind links but configure did not select it"; exit 1; }
           make -j"$(nproc)" && make test_backtrace && ./test_backtrace
 
   musl-aarch64:

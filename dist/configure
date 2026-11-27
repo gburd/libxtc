@@ -4947,6 +4947,27 @@ fi ;;
 esac
 fi
 
+# An explicit --with-libunwind=yes that could not be honoured is worth
+# saying out loud.  The build still succeeds on a documented tier
+# (execinfo wins over libunwind by design; the builtin unwinder is the
+# no-dependency fallback), so this is a warning and not an error -- but
+# without it a caller who asked for libunwind and got another tier has
+# to read xtc_config.h to find out.  The --with-libunwind=PATH form
+# stays an error above, because there the caller named a prefix that
+# must exist.
+if test "x$xtc_with_libunwind" = xyes && test "x$xtc_use_libunwind" != xyes
+then :
+  if test "x$have_libunwind" = xyes
+then :
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: --with-libunwind=yes: execinfo takes priority; using the execinfo backtrace tier" >&5
+printf "%s\n" "$as_me: WARNING: --with-libunwind=yes: execinfo takes priority; using the execinfo backtrace tier" >&2;}
+else case e in #(
+  e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: --with-libunwind=yes: no usable libunwind found; using another backtrace tier (see XTC_HAVE_* in xtc_config.h)" >&5
+printf "%s\n" "$as_me: WARNING: --with-libunwind=yes: no usable libunwind found; using another backtrace tier (see XTC_HAVE_* in xtc_config.h)" >&2;} ;;
+esac
+fi
+fi
+
 if test "x$xtc_use_libunwind" = xyes
 then :
 
