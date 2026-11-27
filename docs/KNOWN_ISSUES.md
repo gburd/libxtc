@@ -6,6 +6,35 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): x86-64 musl has involuntary preemption, and musl runs libunwind
+
+Two platform claims that said "not verified on musl" now have a musl
+run behind them, made on a native x86-64 musl toolchain (nixpkgs
+`pkgsMusl`, musl 1.2.5, gcc 15.3, `--with-tls=none --without-liburing`).
+
+* **x86-64 musl has the signal-context redirect.**  The x86-64 gate
+  admitted the fcontext substrate only under glibc, so on musl, where
+  fcontext is the only substrate, `xtc_runtime_set_preempt_involuntary(1)`
+  fell back to cooperative ticks.  The gate was a verification debt, not
+  a portability one: the redirect reads and rewrites the kernel's own
+  signal `ucontext`, and musl's `<bits/signal.h>` gives `REG_RIP`,
+  `REG_RSP` and `gregs` the same meaning glibc's does, while the
+  trampoline makes raw system calls.  With the gate gone, `test_preempt`,
+  `_p1`, `_p2` and `_ring` ran 200 times each on musl with no failure,
+  and the 14 `test_preempt_p2` cases that used to skip there (the
+  register-file, vector-state, red-zone and per-tick-state checks) run
+  and pass.  `__xtc_coro_preempt_effective()` reports 1 on musl.  The
+  two remaining `_p2` skips are io_uring submission windows, absent
+  because the musl build is configured `--without-liburing`.
+* **libunwind backtraces work on musl.**  The libunwind tier had only
+  ever been forced on glibc.  Configured with `--with-libunwind=yes`
+  against a musl libunwind 1.8.3, `XTC_HAVE_LIBUNWIND` is the active
+  backend and `test/m12/test_backtrace` passes both cases; a probe
+  confirms `__os_backtrace_supported()` is 1, that a 4-frame capture
+  comes back, and that dladdr symbolizes the names (`__os_backtrace`,
+  `main`, `_start_c`) rather than emitting bare addresses.  The stock
+  musl build still selects the builtin `_Unwind_Backtrace` tier, which
+  also passes there.
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are
@@ -1715,8 +1744,8 @@ reachable under DST: the simulator runs no fiber inside a timer drain.
   1.2.6, gcc 15.2), `test_preempt`, `_p1`, `_p2` and `_ring` ran 200
   times each with no failure, `/a64_sve_state` and `/a64_x16_preserved`
   included; they used to skip.  `test_preempt_p2` now fails, rather than
-  skips, on an aarch64 Linux build without the redirect.  x86-64 musl
-  still declines (not yet verified there).
+  skips, on an aarch64 Linux build without the redirect.  (2.4: x86-64
+  musl too; see below.)
 * **DTrace, verified on FreeBSD 15.1.**  An `--enable-dtrace` build's
   `gmake check` passes, and `test_probes` there checks the real thing
   (as root, or through passwordless `sudo`): `dtrace -l` lists all 30
@@ -3048,13 +3077,14 @@ got an empty C backtrace in `xtc_dump` / the panic+crash handler.
   - libunwind+dladdr path: built by forcing `XTC_HAVE_LIBUNWIND` and
     linking the system libunwind; produced a REAL symbolized trace and
     passed `test_backtrace`.
+  - libunwind on x86-64 MUSL (2.4): `--with-libunwind=yes` against musl
+    libunwind 1.8.3 selects `XTC_HAVE_LIBUNWIND`, and `test_backtrace`
+    passes both cases with dladdr-symbolized names.
   - libunwind addresses-only path (dladdr disabled): `test_backtrace`
     passes on frame count alone.
   - All three Unix variants compile `-Wall -Wextra -Wpedantic` clean.
 
 **NOT runtime-verified (honest gaps):**
-  - The libunwind path has not run on an actual musl host yet, only by
-    forcing the backend on glibc.
   - The Windows DbgHelp path is COMPILED-NOT-RUNTIME-VERIFIED: it
     cross-compiles clean with mingw-w64 and links with `-ldbghelp`, but
     no Windows machine in the CI matrix exercises it.  Reviewed against

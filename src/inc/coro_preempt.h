@@ -22,15 +22,14 @@
 
 /*
  * XTC_CORO_REDIRECT_X86_64: this build implements the x86-64 Linux
- * signal-context redirect (Phase 2b-arch).  ucontext: as before, every
- * x86-64 Linux build outside the amalgamation.  fcontext: glibc only --
- * the code is libc-independent (the kernel's signal ucontext, the
- * trampoline, xtc_yield), but it has been verified on glibc alone; musl
- * keeps declining (cooperative-assisted preemption) until it is.
+ * signal-context redirect (Phase 2b-arch).  Either substrate, either
+ * libc: the redirect reads and rewrites the kernel's own signal
+ * ucontext, whose REG_RIP / REG_RSP / gregs musl's <bits/signal.h>
+ * defines exactly as glibc does, and the trampoline makes raw
+ * syscalls.  Verified on musl with test/m14/test_preempt*.
  */
 #if defined(__x86_64__) && defined(__linux__) && !defined(__APPLE__) && \
-    !defined(XTC_AMALGAMATION) && \
-    (!defined(XTC_CORO_FCTX) || defined(__GLIBC__))
+    !defined(XTC_AMALGAMATION)
 # define XTC_CORO_REDIRECT_X86_64 1
 #endif
 /*

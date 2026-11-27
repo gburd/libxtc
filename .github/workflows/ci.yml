@@ -229,6 +229,36 @@ jobs:
           echo "musl: execinfo + ucontext absent (fctx substrate active); backtrace tier:"
           grep -E 'define XTC_HAVE_(BUILTIN_UNWIND|LIBUNWIND) 1' build_musl/xtc_config.h \
             || echo "  (stub backtrace -- toolchain did not link an unwinder in the probe)"
+      - name: Confirm the x86-64 redirect is active on musl
+        # 2.4 admitted musl to the x86-64 signal-context redirect (it
+        # reads the kernel's own signal ucontext, which musl spells the
+        # same way glibc does).  The 14 test_preempt_p2 cases that
+        # measure the redirect used to SKIP here, and a skip does not
+        # fail a job -- so assert the redirect is on rather than trust
+        # the suite's exit status.
+        run: |
+          printf '%s\n' \
+            'extern int __xtc_coro_preempt_effective(void);' \
+            'extern int xtc_preempt_involuntary_supported(void);' \
+            'int main(void) { return (__xtc_coro_preempt_effective() &&' \
+            '    xtc_preempt_involuntary_supported()) ? 0 : 1; }' > /tmp/eff.c
+          musl-gcc -I build_musl -I src/inc -o /tmp/eff /tmp/eff.c \
+            build_musl/libxtc.a -pthread
+          /tmp/eff || { echo "musl x86-64 redirect is not active"; exit 1; }
+          echo "musl: the x86-64 signal-context redirect is active"
+      - name: Backtrace on musl (builtin unwind tier, and libunwind)
+        # KI-041: the libunwind tier had never run on a real musl host.
+        # Run it in both tiers the musl build can select.
+        run: |
+          make -C build_musl test_backtrace
+          ./build_musl/test_backtrace
+          sudo apt-get install -y libunwind-dev
+          mkdir -p build_musl_unw && cd build_musl_unw
+          CC=musl-gcc ../dist/configure --with-tls=none --without-liburing \
+            --with-libunwind=yes || { echo "no musl libunwind: skipping the tier"; exit 0; }
+          grep -q 'define XTC_HAVE_LIBUNWIND 1' xtc_config.h \
+            || { echo "libunwind not selected"; exit 1; }
+          make -j"$(nproc)" && make test_backtrace && ./test_backtrace
 
   musl-aarch64:
     # musl libc on aarch64, natively: Alpine in docker on GitHub's arm64
