@@ -284,9 +284,10 @@ eventfd), awaited through the same loop readiness path as xtc_accel_wait_fence.
 The application owns the fd; the engine never dups or closes it. The wait
 ends on the fence, on exec_timeout_ns, on close(XTC_BATCH_CANCEL) (status
 XTC_BATCH_EXEC_ABORTED), or when the driver is killed; mail sent to the
-driver does not end it. A bad or closed fd, or a build without accelerator
-support, is reported as a negative exec_status (see below), never as
-success.
+driver does not end it. A bad or closed fd, a build without accelerator
+support, or (on illumos) a character-device fd other than an eventfd, which
+xtc_accel_wait_fence refuses (see xtc_accel(3), CAVEATS), is reported as a
+negative exec_status (see below), never as success.
 Under the simulator a FENCE group's fd is made ready by
 .BR xtc_sim_fd_ready_at (3),
 which a simulated device calls to complete the operation.

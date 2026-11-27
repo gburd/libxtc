@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd July 23, 2026
+.Dd November 26, 2026
 .Dt XTC_ACCEL 3
 .Os
 .Sh NAME
@@ -33,7 +33,15 @@ file descriptor, the identical readiness event the loop already
 multiplexes for sockets and pipes.  A GPU fence fd and an NPU fence fd
 are indistinguishable to
 .Xr poll 2 ,
-so they are handled by one API here.
+so they are handled by one API here.  FreeBSD (drm-kmod) has the same
+render nodes and a
+.Vt sync_file
+that
+.Xr kqueue 2
+reports readable when its fence signals.  On illumos the render nodes
+exist, but see
+.Sx CAVEATS
+for its DRM fences.
 .Pp
 The
 .Nm xtc_accel
@@ -75,6 +83,18 @@ name if cheaply known (for example
 .Ql xe
 or
 .Ql intel_vpu ) .
+The driver name comes from
+.Pa /sys/class/drm
+on Linux, the first word of the sysctl
+.Va hw.dri.N.name
+on FreeBSD, and
+.Pa /etc/name_to_major
+on illumos.  The FreeBSD mapping from render node to sysctl is the
+one libdrm uses, and it is best effort: on a host with more than one
+GPU, one of them without a render node, or a GPU that was detached and
+attached again,
+.Fa driver
+can name another GPU's driver.  FreeBSD and illumos have no NPU nodes.
 These are for device selection and observability by the consumer and
 its runtime;
 .Nm libxtc
@@ -96,7 +116,10 @@ event or fence, an exported DRM sync object, a
 .Dv VK_KHR_external_fence_fd
 Vulkan fence, a CUDA event bridged to an
 .Xr eventfd 2 ,
-and so on).  While waiting the fiber holds no OS thread -- the wait
+and so on; on illumos, only an eventfd or an fd that is not a
+character device, see
+.Sx CAVEATS ) .
+While waiting the fiber holds no OS thread -- the wait
 rides the loop's normal readiness path via
 .Xr xtc_proc_wait_fd 3 .
 .Nm libxtc
@@ -108,11 +131,10 @@ The timeout is measured against a deadline, so spurious wakes (for
 example
 .Xr xtc_proc_wake 3 )
 never shorten it.  Messages in the caller's mailbox neither end the
-wait nor are consumed by it.  While a message is pending the fiber
-cannot park on the fd, so it checks the fence every 50 microseconds,
-backing off to every millisecond, sleeping in between; the loop keeps
-running other fibers, at the cost of up to one millisecond of extra
-completion latency until the caller drains its mailbox.
+wait nor are consumed by it: the wait parks on the fd with
+.Dv XTC_WAIT_FD_ONLY
+.Pq Xr xtc_proc_wait_fd 3 ,
+so pending mail adds no latency.
 .Pp
 .Fn xtc_accel_run_blocking
 runs the synchronous accelerator call
@@ -150,7 +172,19 @@ on timeout (the fence never fired),
 .Dv XTC_E_INVAL
 on a bad file descriptor, or
 .Dv XTC_E_NOSYS
-when the library was built without accelerator support.
+when the library was built without accelerator support, or, on
+illumos, for a
+.Fa fence_fd
+this platform cannot wait on (see
+.Sx CAVEATS ) .
+On illumos that answer depends on the fd, and other fds may still
+succeed: an eventfd and any fd that is not a character device (a
+pipe, FIFO, socket, or regular file, for example) are waited on, and
+every other character device is refused.  So one
+process can get both answers, and
+.Dv XTC_E_NOSYS
+for one fd does not mean that fence waits are unavailable.  Elsewhere
+it does not depend on the fd.
 .Pp
 .Fn xtc_accel_run_blocking
 returns
@@ -169,8 +203,8 @@ Accelerator support is selected at configure time with
 .Fl -with-accel Ns = Ns Ar auto Ns | Ns Ar yes Ns | Ns Ar no
 (default
 .Ar auto :
-enabled where the Linux DRM/accel subsystem is present).  When it is
-not built in,
+enabled on Linux where the DRM uapi header is present, and on FreeBSD
+and illumos).  When it is not built in,
 .Fn xtc_accel_probe
 reports zero devices and
 .Fn xtc_accel_wait_fence
@@ -191,3 +225,67 @@ The
 facility appeared in
 .Nm libxtc
 1.30.
+.Sh CAVEATS
+On illumos the solnix DRM ports (i915 and nvidia_drm) export a
+.Vt sync_file
+as a character device of the driver that
+.Xr poll 2
+and event ports report readable at once, whether or not the fence has
+signalled: a wait on it would resume the fiber while the GPU still
+runs.  The fd itself cannot be told apart from other character devices
+(it answers neither
+.Dv SYNC_IOC_FILE_INFO
+nor
+.Dv DRM_IOCTL_VERSION ) ,
+and the waiting process may not see the driver's
+.Pa /dev/dri
+nodes at all (the fence can arrive over a socket, or the process can
+run in a zone without them).  So on illumos
+.Fn xtc_accel_wait_fence
+waits only on an fd that is not a character device (a pipe, FIFO,
+socket, or regular file) or on an
+.Xr eventfd 3C ,
+and refuses every other character device with
+.Dv XTC_E_NOSYS :
+a DRM fence, and also a timerfd, a signalfd, a pty, or
+.Pa /dev/null ,
+none of which is a completion fence.  The first refusal logs one
+warning to the default logger
+.Pq Xr xtc_log 3 ,
+if one is set; a refusal while none is set is not logged, and the
+warning is kept for a later refusal.  The eventfd driver's major
+number is learned from
+.Pa /dev/eventfd
+on the first wait on a character device; if that
+.Xr stat 2
+fails, the wait refuses and the next one looks again.  That is the
+.Pa /dev/eventfd
+of the caller's root, the node
+.Xr eventfd 3C
+itself opens: in a root whose
+.Pa /dev/eventfd
+names another driver's device (made by a privileged user, or copied
+from another host's
+.Pa /dev ) ,
+.Xr eventfd 3C
+opens that device, and the wait parks on that driver's fds and
+refuses a real eventfd.  The check costs one
+.Xr fstat 2
+per wait, and an fd that
+fstat cannot describe is refused too: in a 32-bit process it fails
+with
+.Er EOVERFLOW
+on every solnix DRM export, whose minor number does not fit a 32-bit
+.Vt dev_t .
+.Pp
+To wait for a DRM fence there, call
+.Fn xtc_accel_run_blocking
+with a closure that issues
+.Dv DRM_IOCTL_SYNCOBJ_WAIT ,
+which holds one pool thread for the wait.  A consumer that knows its
+fd polls honestly (a fixed DRM port, or a character device of its own)
+can park on it directly with
+.Fn xtc_proc_wait_fd fd "XTC_IO_READABLE | XTC_WAIT_FD_ONLY" timeout_ns revents :
+the refusal sits only in
+.Fn xtc_accel_wait_fence
+and the batch FENCE kind.

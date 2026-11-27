@@ -8,8 +8,8 @@
  *	Attached-compute (GPU / NPU) fiber-parking bridge -- see
  *	src/inc/xtc_accel.h for the scope statement.  This file is
  *	ALWAYS compiled; the device-discovery path self-gates on
- *	XTC_HAVE_ACCEL (defined by configure when a DRM/accel subsystem
- *	is present), returning "no devices" / XTC_E_NOSYS otherwise, per
+ *	XTC_HAVE_ACCEL (defined by configure on Linux, FreeBSD and
+ *	illumos), returning "no devices" / XTC_E_NOSYS otherwise, per
  *	the module's "always linkable, NOSYS when unsupported"
  *	convention.
  *
@@ -32,6 +32,7 @@
 #include "xtc_proc.h"      /* xtc_proc_wait_fd */
 #include "xtc_blocking.h"  /* xtc_blocking_run */
 #include "os_time.h"       /* __os_clock_mono (sim-virtualized) */
+#include "xtc_log.h"       /* xtc_log_write */
 
 /* Internal; declared here and at its one caller (src/ptc/batch.c). */
 int __xtc_accel_fence_wait(int, int64_t, int (*)(void *), void *);
@@ -40,9 +41,21 @@ int __xtc_accel_fence_wait(int, int64_t, int (*)(void *), void *);
 
 #if defined(XTC_HAVE_ACCEL)
 #include <stdio.h>
+#include <stdlib.h>
 #include <dirent.h>
 #include <unistd.h>
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+#if defined(__sun)
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/mkdev.h>
+#include <errno.h>
+#endif
 
+#if defined(__linux__)
 /*
  * Read the kernel driver name backing a DRM/accel device into
  * drv[0..drvsz) from sysfs (.../device/driver is a symlink whose
@@ -71,6 +84,91 @@ read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
 	 * regardless of optimization level -- driver names are short. */
 	(void)snprintf(drv, drvsz, "%.*s", (int)(drvsz - 1), base);
 }
+#elif defined(__FreeBSD__)
+/*
+ * FreeBSD (drm-kmod): the driver of /dev/dri/renderD<N> is the first
+ * word of sysctl hw.dri.<N-128>.name ("amdgpu 0x6f"), the mapping
+ * libdrm's drmParsePciBusInfo uses.  It holds while every GPU has both
+ * a card and a render node and none has been detached: hw.dri.<i> is
+ * the first free slot when a device attaches, and the render minor the
+ * first free one from 128, so a display-only GPU or a re-attach shifts
+ * one against the other and the name can be another GPU's.  An exact
+ * answer needs DRM_IOCTL_VERSION on the node, and the probe opens
+ * nothing.  `cls` is unused (FreeBSD has no accel subsystem).  Best
+ * effort: "" on any failure.
+ */
+static void
+read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
+{
+	char oid[32];
+	char val[64];
+	size_t len = sizeof val - 1;
+	long idx;
+
+	(void)cls;
+	drv[0] = '\0';
+	if (strncmp(dev, "renderD", 7) != 0)
+		return;
+	idx = strtol(dev + 7, NULL, 10) - 128;
+	if (idx < 0 ||
+	    (size_t)snprintf(oid, sizeof oid, "hw.dri.%ld.name", idx) >=
+	        sizeof oid)
+		return;
+	if (sysctlbyname(oid, val, &len, NULL, 0) != 0)
+		return;
+	val[len] = '\0';
+	(void)snprintf(drv, drvsz, "%.*s", (int)strcspn(val, " "), val);
+}
+#elif defined(__sun)
+/*
+ * illumos: /dev/dri/<node> links into /devices, but the link names the
+ * device node ("pci@0,0/display@2:renderD128"), which for a PCI device
+ * is its class, not its driver.  The driver is the one that owns the
+ * node's major number, read from /etc/name_to_major ("i915 363",
+ * "nvidia_drm 369").  `cls` is unused.  Best effort: "" on any failure.
+ */
+static void
+read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
+{
+	char path[64];
+	char line[128];
+	char name[64];
+	struct stat st;
+	unsigned long maj;
+	FILE *f;
+
+	(void)cls;
+	drv[0] = '\0';
+	if ((size_t)snprintf(path, sizeof path, "/dev/dri/%s", dev) >=
+	        sizeof path ||
+	    stat(path, &st) != 0 || !S_ISCHR(st.st_mode))
+		return;
+	if ((f = fopen("/etc/name_to_major", "r")) == NULL)
+		return;
+	while (fgets(line, sizeof line, f) != NULL) {
+		if (sscanf(line, "%63s %lu", name, &maj) == 2 &&
+		    maj == (unsigned long)major(st.st_rdev)) {
+			(void)snprintf(drv, drvsz, "%.*s", (int)(drvsz - 1),
+			    name);
+			break;
+		}
+	}
+	(void)fclose(f);
+}
+#else
+/*
+ * Any other platform: configure never sets XTC_HAVE_ACCEL there, but a
+ * hand-made configuration may.  The driver name is unknown.
+ */
+static void
+read_driver(const char *cls, const char *dev, char *drv, size_t drvsz)
+{
+	(void)cls;
+	(void)dev;
+	(void)drvsz;
+	drv[0] = '\0';
+}
+#endif
 
 /*
  * Scan one device class directory (/dev/dri or /dev/accel) for nodes
@@ -119,6 +217,63 @@ scan_class(const char *devdir, const char *sysclass, const char *prefix,
 	(void)closedir(d);
 	return found;
 }
+
+#if defined(__sun)
+/*
+ * illumos: which fds the fence wait may park on.  The solnix DRM ports
+ * (i915, nvidia_drm) export a sync_file or dma-buf as a character-device
+ * fd of the driver itself, and their chpoll(9E) reports such an fd
+ * readable at once whether or not the fence has signalled
+ * (docs/KNOWN_ISSUES.md).  Parking on one would resume the fiber while
+ * the GPU still runs.
+ *
+ * The fd carries no usable signature (on solnix it answers neither
+ * SYNC_IOC_FILE_INFO nor DRM_IOCTL_VERSION), and the waiting process may
+ * not see the driver's /dev/dri nodes at all: the fence can arrive over
+ * a socket, or the process can run in a zone without /dev/dri.  So the
+ * check allows rather than denies.  The wait parks on an fd that is not
+ * a character device (a pipe, FIFO, socket or regular file) and on an
+ * eventfd, a character device of the eventfd driver; every other
+ * character device is refused.
+ *
+ * The eventfd driver's major number differs between hosts, so it is
+ * learned from stat("/dev/eventfd"), which needs no fd, and kept as
+ * major + 1 (0: not learned yet).  That is the node of the caller's
+ * root that eventfd(3C) itself opens, so a node there that names
+ * another driver misleads both alike.  A failed stat refuses that one
+ * wait and the next wait tries again: a failure is never kept.  There
+ * is no lock and no once, so a fork(2) at any moment leaves the child
+ * nothing to wait for.
+ */
+static uint32_t eventfd_major_p1;
+static int32_t fence_warned; /* the refusal is logged once per process */
+
+/*
+ * True iff the fence wait may park on fd.  A closed fd (EBADF) goes on
+ * to the wait, which reports it as XTC_E_INVAL; any other fstat(2)
+ * failure refuses, because in a 32-bit process fstat fails with
+ * EOVERFLOW on every solnix DRM export (its minor does not fit).
+ */
+static int
+fence_fd_parks(int fd)
+{
+	struct stat st, ev;
+	uint32_t m;
+
+	if (fstat(fd, &st) != 0)
+		return errno == EBADF;
+	if (!S_ISCHR(st.st_mode))
+		return 1;
+	m = xtc_atomic_load_u32(&eventfd_major_p1, xtc_mo_relaxed);
+	if (m == 0) {
+		if (stat("/dev/eventfd", &ev) != 0 || !S_ISCHR(ev.st_mode))
+			return 0;
+		m = (uint32_t)major(ev.st_rdev) + 1;
+		xtc_atomic_store_u32(&eventfd_major_p1, m, xtc_mo_relaxed);
+	}
+	return (uint32_t)major(st.st_rdev) + 1 == m;
+}
+#endif /* __sun */
 #endif /* XTC_HAVE_ACCEL */
 
 int
@@ -166,9 +321,30 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 	int64_t now = 0, remaining;
 	uint32_t revents;
 	int rc;
+#if defined(__sun)
+	xtc_log_t *log;
+#endif
 
 	if (fence_fd < 0)
 		return XTC_E_INVAL;
+#if defined(__sun)
+	if (!fence_fd_parks(fence_fd)) {
+		/* The warning is spent only once a logger can take it. */
+		log = xtc_log_default();
+		if (log != NULL &&
+		    xtc_atomic_exchange_i32(&fence_warned, 1, xtc_mo_relaxed) ==
+		        0)
+			xtc_log_write(log, XTC_LOG_WARN,
+			    "xtc_accel_wait_fence: fd %d refused: on illumos "
+			    "only an eventfd or an fd that is not a character "
+			    "device is waited on (a DRM sync_file polls ready "
+			    "early); for a DRM fence use "
+			    "xtc_accel_run_blocking with "
+			    "DRM_IOCTL_SYNCOBJ_WAIT",
+			    fence_fd);
+		return XTC_E_NOSYS;
+	}
+#endif
 	for (;;) {
 		if (stop != NULL && stop(arg))
 			return XTC_E_ABORTED;

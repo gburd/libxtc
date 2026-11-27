@@ -214,9 +214,10 @@ endif
 accel_opt = get_option('accel')
 have_accel = false
 if accel_opt != 'no'
-  have_accel = cc.has_header('linux/dma-buf.h') or cc.has_header('drm/drm.h') or cc.has_header('libdrm/drm.h')
+  # FreeBSD and illumos need no header (see dist/configure.ac).
+  have_accel = host_sys == 'freebsd' or host_sys == 'sunos' or cc.has_header('linux/dma-buf.h') or cc.has_header('drm/drm.h') or cc.has_header('libdrm/drm.h')
   if accel_opt == 'yes' and not have_accel
-    error('accel=yes: no Linux DRM/accel uapi header found')
+    error('accel=yes: no pollable accelerator fence support on this platform')
   endif
 endif
 if have_accel

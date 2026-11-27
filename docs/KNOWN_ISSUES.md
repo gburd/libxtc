@@ -132,6 +132,87 @@ when its opening proc exits or is killed is freed then, so a watch
 handed to another proc must be closed before its opener exits; any proc
 may close one, and a watch takes none of the proc's 16 recovery slots.
 
+## CHANGED (2.4): `xtc_accel_wait_fence` on FreeBSD and illumos
+
+Accelerator support (`XTC_HAVE_ACCEL`) was Linux-only.  2.4 builds it
+on FreeBSD and illumos as well, with the same wait: the fiber parks on
+the fence fd through the loop's readiness backend (kqueue, event
+ports) and holds no OS thread.  `xtc_accel_probe` lists
+`/dev/dri/renderD*` there and fills `driver` (FreeBSD: the first word
+of `sysctl hw.dri.<N-128>.name`; illumos: the owner of the node's major
+in `/etc/name_to_major`).  FreeBSD and illumos have no `/dev/accel`.
+The FreeBSD `driver` is best effort, as in libdrm: `hw.dri.<i>` and
+the render minor are numbered separately, so on a host with more than
+one GPU, one of them without a render node, or a GPU detached and
+attached again, it can name another GPU's driver.  Checked only on a
+single-GPU host.
+
+* **FreeBSD (drm-kmod): DRM fences work.**  A sync_file is a LinuxKPI
+  file whose `kqfilter` fires `EVFILT_READ` when the fence signals.
+  Measured on an amdgpu GPU (FreeBSD 15.1, drm-612-kmod 6.12.110): a
+  fiber in `xtc_accel_wait_fence` on a real SDMA-copy fence resumed
+  6.1 us (p50) and 12.7 us (p99) after the fence signalled, never
+  before it, over 500 copies.  The test's timing thread kept one core busy; on
+  that host the wake time follows the CPU's power state, not libxtc.
+  With every core idle, a thread blocked in a raw `kevent` woke 22 us
+  after an eventfd write, against 1.3 us with one other core busy, and
+  libxtc's wait added 1.5 to 4.5 us to either.
+  `DRM_IOCTL_SYNCOBJ_EVENTFD` and `eventfd(2)` work too.
+* **illumos: eventfd, pipe, and socket fences work; DRM sync_files
+  and every other character device are refused.**  The solnix DRM
+  ports (i915, and nvidia_drm 615.71.09) export a sync_file as a
+  character device of the driver whose `chpoll(9E)` reports it
+  readable at once, signalled or not: the
+  DMA-buf branch of `i915_il_chpoll` in
+  `src/drm-port/i915/i915_illumos.c` (around line 416 of the solnix
+  tree, "MAP: implicit fences are not waited for; always ready"), and
+  `nvd_chpoll` in `src/drm-port/nvidia-drm/nvidia_drm_illumos.c`.
+  Measured on an Alder Lake i915: a 64 MiB batch's out fence polled
+  ready 8 us after submit, while the GPU finished 25 ms later.  Parking
+  on one would resume the fiber while the GPU still runs.  The fd
+  carries no signature (it answers neither `SYNC_IOC_FILE_INFO` nor
+  `DRM_IOCTL_VERSION`), and the process that waits may not see
+  `/dev/dri` at all: the fence can arrive over a socket, or the
+  process can run in a zone without it.  So on illumos
+  `xtc_accel_wait_fence` (and the batch FENCE kind) park only on an fd
+  that is not a character device (a pipe, FIFO, socket, or regular
+  file) or on an eventfd (the eventfd driver's major, learned from
+  `stat("/dev/eventfd")`; a failed stat refuses that call and is
+  retried on the next).  That is the `/dev/eventfd` of the caller's
+  root, the node `eventfd(3C)` itself opens, so a root whose
+  `/dev/eventfd` names another driver's device (made by a privileged
+  user, or copied from another host's `/dev`) misleads both:
+  `eventfd(3C)` opens that device, and the wait parks on that
+  driver's fds and refuses a real eventfd.  Every other character
+  device is refused with `XTC_E_NOSYS`: a DRM sync_file or dma-buf,
+  and also a timerfd, a signalfd, a pty, or `/dev/null`, none of
+  which is a completion fence.
+  An fd that `fstat(2)` cannot describe is refused too: in a 32-bit
+  process `fstat` fails with `EOVERFLOW` on every solnix DRM export,
+  whose minor number does not fit a 32-bit `dev_t`.
+  The first refusal logs one warning per process to the default
+  logger, if one is set (a refusal while none is set is not logged and
+  does not use up the warning): "on illumos only an eventfd or an fd
+  that is not a character device is waited on (a DRM sync_file polls
+  ready early); for a DRM fence use xtc_accel_run_blocking with
+  DRM_IOCTL_SYNCOBJ_WAIT".  That workaround holds one pool thread per
+  wait.  The check costs one `fstat(2)` per wait (about 0.4 us).  An
+  eventfd or a pipe the runtime signals (a CUDA event bridged to an
+  eventfd) parks with no thread held, as on Linux.
+* **The fix belongs in the port.**  A real `chpoll` for sync_file
+  slots: `POLLIN` when `dma_fence_is_signaled()`, otherwise register a
+  `dma_fence_add_callback()` that calls `pollwakeup()` on the slot's
+  pollhead, and hand that pollhead back.  For libxtc to tell a fixed
+  port's sync_file from any other character device, the fixed port
+  must also answer `SYNC_IOC_FILE_INFO` on the fd, the ioctl Linux
+  defines on a sync_file; solnix returns `ENOTTY` for it today.  The
+  refusal could then park on an fd that answers it and keep refusing
+  one that does not.  Until then, a consumer that knows its fd polls
+  honestly can park on it directly with
+  `xtc_proc_wait_fd(fd, XTC_IO_READABLE | XTC_WAIT_FD_ONLY, timeout_ns,
+  &revents)`: the refusal sits only in `xtc_accel_wait_fence` and the
+  batch FENCE kind.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are
