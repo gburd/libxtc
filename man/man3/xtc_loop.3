@@ -252,6 +252,10 @@ cancelled first.
 The timer's memory is reclaimed once it has fired or been cancelled
 and its handle has been released.
 The handle must not be used after the release.
+A second
+.Fn xtc_timer_detach
+of the same handle releases nothing and returns
+.Dv XTC_E_INVAL .
 Every handle should be released or cancelled-and-released: a handle
 that is never released keeps its timer (about 128 bytes) allocated
 until

@@ -400,6 +400,16 @@ xtc_timer_detach(xtc_timer_t *timer)
 	/* Only xtc_timer_set hands out handles (from_slab); a park timer is
 	 * never the caller's to release. */
 	if (timer == NULL || !timer->from_slab) return XTC_E_INVAL;
+	/* A handle holds a reference until it is detached, so refs == 0 says
+	 * this handle is already gone: __xtc_timer_park_release would release
+	 * nothing (its own refs == 0 guard), and decrementing the count
+	 * anyway would drive it negative, which silences
+	 * __xtc_timer_loop_fini's report for a loop that IS leaking.  Note
+	 * that the two calls of a double detach must not overlap in time for
+	 * this to hold; serializing a handle's own detach is the caller's,
+	 * like any other use of it after the release. */
+	if (xtc_atomic_load_i32(&timer->refs, xtc_mo_relaxed) == 0)
+		return XTC_E_INVAL;
 	(void)xtc_atomic_fetch_sub_i32(&timer->loop->n_timer_handles, 1,
 	    xtc_mo_relaxed);
 	__xtc_timer_park_release(timer);   /* the handle's reference */

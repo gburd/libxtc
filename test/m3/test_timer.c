@@ -783,7 +783,10 @@ test_fire_clears_own_slot(const MunitParameter p[], void *d)
  * them.  It sets TM17_N timers keeping every handle and asserts the
  * count is exactly TM17_N through that public surface, then detaches
  * half and asserts it falls to exactly the other half, so the test pins
- * the number rather than merely "non-zero".  The remaining handles are
+ * the number rather than merely "non-zero".  It then detaches one of
+ * those handles a SECOND time: the count must not move, because a count
+ * driven negative would silence the report for a loop that really is
+ * leaking.  The remaining handles are
  * left un-detached on purpose: destroying the loop with them outstanding
  * is the case the report exists for, and it must stay leak-free (ASan
  * runs this suite).
@@ -849,6 +852,13 @@ tm17_proc(void *a)
 		(void)xtc_timer_cancel(h[i]);
 	for (i = 0; i < TM17_N / 2; i++)
 		munit_assert_int(xtc_timer_detach(h[i]), ==, XTC_OK);
+	munit_assert_int(tm17_held(), ==, TM17_N - TM17_N / 2);
+
+	/* A second detach of a handle already detached releases nothing, so
+	 * it must not move the count either.  It reports XTC_E_INVAL: the
+	 * handle is spent, which is the same answer a NULL or a park timer
+	 * gets. */
+	munit_assert_int(xtc_timer_detach(h[0]), ==, XTC_E_INVAL);
 	munit_assert_int(tm17_held(), ==, TM17_N - TM17_N / 2);
 	g_tm17_ran = 1;
 }
