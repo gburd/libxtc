@@ -3983,23 +3983,30 @@ source on macOS (tracked in PLAN.md).  Neither changes correctness.
 
 ## sqlxtc multi-thread load test flakes on the macOS CI runner
 
-**Status:** KNOWN FLAKE (transient, re-run passes).  The
-`sqlxtc multi-thread load` CI step
+**Status:** HISTORICAL (measured clean; 0 failures in 188 executions).
+The `sqlxtc multi-thread load` CI step
 (`examples/06_sqlxtc/test/test_sqlxtc_mt.sh` ->
 `test_sqlxtc_concurrent.py`, N clients * M queries against a shared
-server on a plain `CREATE TABLE`) intermittently fails on the macOS
-runner with all clients timing out and `server CRASHED under multi-loop
-load (cores=3)`.  Observed once on 5d78c00 and passed on re-run with no
-code change; the 5 preceding commits' macOS jobs were green.
+server on a plain `CREATE TABLE`) failed once on the macOS runner with
+all clients timing out and `server CRASHED under multi-loop load
+(cores=3)`, then passed on re-run with no code change; the 5 preceding
+commits' macOS jobs were green.
 
-The failing path is the VDBE/connection handling under concurrent load
-(the test table is NOT xstore-backed, so it never reaches the vexec
-fast path) -- so it is independent of the vexec/Track-B work.  Likely
-the same multi-loop cross-thread timing sensitivity seen elsewhere on
-the macOS/kqueue runner.  Treat a lone macOS MT-load failure as flaky:
-re-run the job (`gh run rerun <id> --failed`) and judge by the other 12
-jobs.  A persistent failure across re-runs would indicate a real
-concurrency regression and must be chased.
+A survey of the last 200 CI runs (2026-09-10 to 2026-11-27) found the
+step executed 188 times and failed none of them.  The macOS job itself
+failed 11 times in that window, every one of them at an earlier step
+(10 at `Check (full C + shell suite)`, one at `actions/checkout`), which
+leaves the MT-load step reported as `skipped`.  The one observed failure
+predates the window: its commit no longer exists in either repository's
+history.
+
+If it ever returns, the suspect path is the VDBE/connection handling
+under concurrent load (the test table is NOT xstore-backed, so it never
+reaches the vexec fast path), and the shape would be the multi-loop
+cross-thread timing sensitivity seen elsewhere on the macOS/kqueue
+runner.  Re-run the job (`gh run rerun <id> --failed`) and judge by the
+other jobs; a failure that survives a re-run is a real concurrency
+regression and must be chased.
 
 ## `pbt_proc::send_recv_roundtrip` and `pbt_proc::fifo_order` flake under `make check`
 
