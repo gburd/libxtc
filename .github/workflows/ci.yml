@@ -942,6 +942,12 @@ jobs:
     # under XTC_TSAN_FIBERS.  This job proves the fiber suite runs TSan-
     # clean with clang; gcc TSan has no fiber support (documented), so
     # this job is clang-only by design.
+    #
+    # --enable-sched-policy is on so that test_batch's cross-loop charge
+    # changes (xtc_batch_change_mt, 2.4) run here for real: without the
+    # policy the group's admission path is XTC_E_NOSYS and the mt ring and
+    # the control-record pools, which several threads touch, never see a
+    # data-race check.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -962,7 +968,8 @@ jobs:
           CC=clang \
           CFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
           LDFLAGS="-fsanitize=thread" \
-            ../dist/configure --with-io-backend=epoll --with-tls=auto
+            ../dist/configure --with-io-backend=epoll --with-tls=auto \
+              --enable-sched-policy
       - name: Build
         run: make -C build_tsan -j"$(nproc)"
       - name: Fiber suite under TSan (zero warnings required)
@@ -976,7 +983,7 @@ jobs:
         run: |
           cd build_tsan
           rc=0
-          for t in test_fctx test_async test_proc test_svr test_chan test_proc_table_stress test_atomic_pid test_blocking; do
+          for t in test_fctx test_async test_proc test_svr test_chan test_proc_table_stress test_atomic_pid test_blocking test_batch; do
             # A test that does not BUILD is a FAILURE, not a skip.  This
             # loop used to `|| continue`, so a test that stopped compiling
             # under clang+TSan vanished from the gate silently and the job
