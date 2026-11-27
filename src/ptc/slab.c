@@ -1403,6 +1403,64 @@ __xtc_slab_fork_unlock(xtc_slab_t *s)
 		(void)pthread_mutex_unlock(&s->lock);
 }
 
+#if !defined(_WIN32)
+/*
+ * fork child: only the forking thread survives, and any other thread
+ * may have held __slab_reg_lock at the fork (a create inserting, a
+ * destroy unlinking, a reap_all walking).  So the child gets a fresh
+ * lock and an EMPTY registry.
+ *
+ * The inherited registry is untrusted, which is why it is dropped
+ * rather than kept.  Its entries are linked with plain stores under the
+ * lock, so a child whose fork caught another thread inside
+ * xtc_slab_create can see the new head without the stores that filled
+ * it in: an entry with a garbage slab pointer or next.  And an entry
+ * that is intact names a slab whose own chunk lock may be inherited
+ * held by a thread the child does not have, so reaping it would hang.
+ *
+ * What that costs the child: xtc_slab_reap_all and the memory-pressure
+ * listener reach only the slabs the child itself creates, never an
+ * inherited one, and the registry entries of the inherited slabs are
+ * leaked (as the blocking pool leaks its inherited queue).  Nothing
+ * else reads the registry: xtc_slab_destroy only unlinks, and an
+ * inherited slab it destroys simply finds no entry.  The slabs
+ * themselves still work in the child, allocation and free included.
+ *
+ * NB: this handler makes no libc call.  FreeBSD runs child handlers in
+ * registration order, so this one, registered at load, runs before the
+ * child handler of anything registered later, such as a preloaded
+ * allocator whose prepare handler still holds its lock; and there
+ * pthread_mutex_init allocates with the public calloc.  The lock is
+ * re-initialized by assigning the static initializer, which calls
+ * nothing (see src/ptc/blocking.c and src/ptc/rcu.c, under the same
+ * rule).
+ */
+static void
+__slab_atfork_child(void)
+{
+	static const pthread_mutex_t mtx0 = PTHREAD_MUTEX_INITIALIZER;
+
+	__slab_reg_lock = mtx0;
+	__registry = NULL;
+}
+
+/*
+ * Register the fork handler when the library is loaded, as rcu.c and
+ * the blocking pool do: before main for a program linked with it,
+ * before dlopen returns for a plugin, so every later fork runs it.
+ * There is no prepare handler, hence no lock for a fork to wait on and
+ * no window between the first slab and the registration.  A failure
+ * (out of memory at load) is not reported: it leaves a fork child with
+ * the inherited registry, which is what every release before this one
+ * gave it, and no caller could do anything else about it.
+ */
+__attribute__((constructor)) static void
+__slab_atfork_register(void)
+{
+	(void)pthread_atfork(NULL, NULL, __slab_atfork_child);
+}
+#endif
+
 int
 xtc_slab_reap_all(void)
 {

@@ -74,6 +74,13 @@ struct rcu_tls {
 	 */
 	xtc_task_t       *owner;
 	struct rcu_tls   *tbl_next;       /* fiber-slot hash bucket chain */
+	/*
+	 * The next slot on the owner list of the thread that registered
+	 * this one (see __rcu_own_link).  Written by that thread while it
+	 * holds __rcu.lock at registration, and never again; read by the
+	 * fork child's rebuild, which runs single-threaded.
+	 */
+	struct rcu_tls   *own_next;
 	int heap;                         /* from the heap, not the slab */
 };
 
@@ -113,6 +120,23 @@ struct rcu_self {
 	struct rcu_tls *slot;
 	uint32_t gen;
 	int noslot; /* nesting of read-sides entered without a slot */
+	/*
+	 * Every slot this thread registered, newest first, linked through
+	 * own_next: its own and those of the fibers whose first read-side
+	 * ran on it.  A fork child keeps the read sides on the forking
+	 * thread's list and drops the rest, which is the only way it can
+	 * tell a slot that can still be unlocked in the child from one
+	 * belonging to a thread the fork did not copy (see
+	 * __rcu_fork_rebuild).  owned_gen is the registry generation the
+	 * list was built in: xtc_rcu_fini frees every slot and bumps
+	 * __rcu_gen, so an older generation names freed memory and the
+	 * list starts over.  One slot is on at most one thread's list,
+	 * because __rcu_fiber_slot hands out an existing slot without
+	 * moving it: a fiber that migrated and is then forked over is not
+	 * kept (xtc_rcu(3) says so).
+	 */
+	struct rcu_tls *owned;
+	uint32_t owned_gen;
 };
 static XTC_THREAD_LOCAL struct rcu_self __rcu_self;
 
@@ -361,6 +385,24 @@ __rcu_rec_free(xtc_slab_t *slab, void *r, int heap)
 #define RCU_SLOW __attribute__((noinline, cold))
 #endif
 
+/*
+ * Put a slot this thread just registered on the thread's owner list.
+ * Caller holds __rcu.lock, and the slot is not yet reachable by any
+ * other thread's read side, so the write to own_next needs no atomic.
+ * A list from an older registry generation was freed by xtc_rcu_fini:
+ * start over rather than chain onto freed memory.
+ */
+static void
+__rcu_own_link(struct rcu_tls *t, uint32_t gen)
+{
+	if (__rcu_self.owned_gen != gen) {
+		__rcu_self.owned = NULL;
+		__rcu_self.owned_gen = gen;
+	}
+	t->own_next = __rcu_self.owned;
+	__rcu_self.owned = t;
+}
+
 /* Register a slot for this thread in generation `gen` (the caller's
  * read of __rcu_gen).  On OOM the thread has no slot. */
 RCU_SLOW static int
@@ -379,6 +421,7 @@ __rcu_register(uint32_t gen)
 	(void)__xtc_mtx_lock(&__rcu.lock);
 	t->next = __rcu.registry;
 	__rcu.registry = t;
+	__rcu_own_link(t, gen);
 	(void)__xtc_mtx_unlock(&__rcu.lock);
 	__rcu_self.slot = t;
 	__rcu_self.gen = gen;
@@ -390,10 +433,13 @@ __rcu_register(uint32_t gen)
  * and registering it on first use, reusing an existing slot for a
  * recycled task pointer.  Callers hold nothing; this takes __rcu.lock
  * internally.  Returns NULL only when no record can be had at all (the
- * caller then counts the read-side in __rcu_noslot).
+ * caller then counts the read-side in __rcu_noslot).  A slot created
+ * here goes on the calling thread's owner list; one found already
+ * registered stays on the list it is on, so a fiber that migrated keeps
+ * the owner it was first seen on.
  */
 static struct rcu_tls *
-__rcu_fiber_slot(xtc_task_t *cur)
+__rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 {
 	struct rcu_tls *t;
 	size_t h;
@@ -441,6 +487,7 @@ __rcu_fiber_slot(xtc_task_t *cur)
 	__rcu_ftbl[h] = t;
 	t->next = __rcu.registry;         /* synchronize scans this list */
 	__rcu.registry = t;
+	__rcu_own_link(t, gen);
 	(void)__xtc_mtx_unlock(&__rcu.lock);
 	return t;
 }
@@ -457,7 +504,7 @@ __rcu_fiber_slot_refresh(xtc_task_t *cur, uint32_t gen)
 {
 	if (cur->rcu_noslot > 0)
 		return NULL;
-	cur->rcu_slot = __rcu_fiber_slot(cur);
+	cur->rcu_slot = __rcu_fiber_slot(cur, gen);
 	cur->rcu_gen = gen;
 	return cur->rcu_slot;
 }
@@ -686,6 +733,12 @@ xtc_rcu_fini(void)
 	    xtc_atomic_load_u32(&__rcu_gen, xtc_mo_relaxed) + 1u,
 	    xtc_mo_release);
 	__rcu_self.slot = NULL;
+	/*
+	 * Every slot on this thread's owner list was freed above.  Another
+	 * thread's list is left dangling and is dropped by its owner at the
+	 * next registration, which sees the bumped generation.
+	 */
+	__rcu_self.owned = NULL;
 	__rcu.inited = 0;
 	xtc_atomic_store_u64(&__rcu.epoch, XTC_RCU_EPOCH_START, xtc_mo_relaxed);
 	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
