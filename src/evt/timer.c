@@ -440,7 +440,7 @@ __xtc_timer_loop_fini(xtc_loop_t *loop)
 	if (held <= 0)
 		return;
 	xtc_log_write(xtc_log_default(), XTC_LOG_DEBUG,
-	    "loop %d: %d xtc_timer_set handle(s) never passed to "
+	    "loop %u: %d xtc_timer_set handle(s) never passed to "
 	    "xtc_timer_detach; each held a timer block until now",
-	    loop->exec_id, held);
+	    loop->id, held);
 }
