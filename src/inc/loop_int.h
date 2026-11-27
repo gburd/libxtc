@@ -669,11 +669,13 @@ void __xtc_timer_park_release(xtc_timer_t *t);
 int  __xtc_timer_try_cancel(xtc_timer_t *t);
 int64_t      __xtc_timer_heap_next_deadline(xtc_loop_t *loop);
 /*
- * Timer-side teardown, called once from xtc_loop_destroy BEFORE the
- * timer slab goes.  Reports the handles xtc_timer_set returned that
+ * Timer-side teardown, called once from xtc_loop_destroy AFTER the timer
+ * slab is destroyed.  Reports the handles xtc_timer_set returned that
  * xtc_timer_detach never took back: each held its slab block for the
  * loop's life, which is a bounded but silent leak, so a non-zero count
- * reaches the debug log where a caller can see it.  Defined in timer.c.
+ * reaches the debug log where a caller can see it.  It reads only the
+ * loop's counter, never a timer block -- NB: a per-handle walk added
+ * here would walk freed memory.  Defined in timer.c.
  */
 void __xtc_timer_loop_fini(xtc_loop_t *loop);
 void __xtc_task_cancel_park_timer(xtc_task_t *self);

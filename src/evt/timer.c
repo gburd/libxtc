@@ -417,7 +417,11 @@ xtc_timer_detach(xtc_timer_t *timer)
 }
 
 /*
- * Timer-side teardown, from xtc_loop_destroy before the timer slab goes.
+ * Timer-side teardown, from xtc_loop_destroy after the timer slab is
+ * destroyed.  The placement is deliberate: the line's "held a timer
+ * block until now" is only true once the blocks are actually gone.  So
+ * this reads the loop's counter and nothing else -- NB: a per-handle
+ * walk added here would walk freed memory.
  *
  * A handle xtc_timer_set returned keeps its timer's slab block alive
  * until the handle is detached, so one a caller forgets holds about a
@@ -427,9 +431,6 @@ xtc_timer_detach(xtc_timer_t *timer)
  * clean run says the count was not zero.  Report it here, once, at debug
  * level; xtc_inspect_loops publishes the same count as timers_held while
  * the loop is alive.
- *
- * The count can only be read, not acted on: these blocks are about to go
- * with the slab either way.
  */
 void
 __xtc_timer_loop_fini(xtc_loop_t *loop)
