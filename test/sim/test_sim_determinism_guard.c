@@ -55,10 +55,65 @@ int      __os_env_get(const char *name, char *buf, size_t bufsize);
 
 static int g_failures;
 
+/*
+ * A two-thread rendezvous, built from a mutex and a condition variable.
+ *
+ * Not pthread_barrier_*: barriers are an OPTIONAL POSIX feature
+ * (_POSIX_BARRIERS) and macOS implements none of them, so a barrier made
+ * this test fail to COMPILE on Darwin -- which meant the whole check-dst
+ * tier, and with it yardstick 1's enforcement, had never run there.  Not
+ * xtc_barrier either: this test guards the library, so it must not depend
+ * on it.  This is the same code on every platform, so macOS runs exactly
+ * what Linux runs.
+ *
+ * rv_wait blocks until `need` threads have called it, then releases them
+ * all.  Single-use, which is all the caller needs.
+ */
+struct rendezvous {
+	pthread_mutex_t mu;
+	pthread_cond_t  cv;
+	int             arrived;
+	int             need;
+};
+
+/* 0, or -1 when either object could not be created. */
+static int
+rv_init(struct rendezvous *r, int need)
+{
+	r->arrived = 0;
+	r->need = need;
+	if (pthread_mutex_init(&r->mu, NULL) != 0)
+		return -1;
+	if (pthread_cond_init(&r->cv, NULL) != 0) {
+		(void)pthread_mutex_destroy(&r->mu);
+		return -1;
+	}
+	return 0;
+}
+
+static void
+rv_wait(struct rendezvous *r)
+{
+	(void)pthread_mutex_lock(&r->mu);
+	if (++r->arrived >= r->need)
+		(void)pthread_cond_broadcast(&r->cv);
+	else
+		while (r->arrived < r->need)
+			(void)pthread_cond_wait(&r->cv, &r->mu);
+	(void)pthread_mutex_unlock(&r->mu);
+}
+
+static void
+rv_fini(struct rendezvous *r)
+{
+	(void)pthread_cond_destroy(&r->cv);
+	(void)pthread_mutex_destroy(&r->mu);
+}
+
 /* Two threads alive at once, so their TLS state cells sit at different
  * addresses (a joined thread's stack and TLS are reused by the next). */
 struct draw_pair {
-	pthread_barrier_t bar;     /* both drawn before either exits */
+	struct rendezvous rv;      /* both drawn before either exits */
 	uint64_t r[2];
 	const void *cell[2];       /* each thread's stack, for the check */
 	int i;
@@ -74,7 +129,7 @@ first_draw(void *arg)
 
 	d->r[me] = __os_rand_u64();
 	d->cell[me] = &tls_probe;
-	(void)pthread_barrier_wait(&d->bar);
+	rv_wait(&d->rv);
 	return NULL;
 }
 
@@ -91,14 +146,14 @@ vclock_draws(int64_t vns, uint64_t r[2])
 	memset(&d, 0, sizeof d);
 	r[0] = r[1] = 0;
 	xtc_sim_clock_set(vns);
-	if (pthread_barrier_init(&d.bar, NULL, 2) != 0)
+	if (rv_init(&d.rv, 2) != 0)
 		return -1;
 	for (k = 0; k < 2; k++)
 		if (pthread_create(&th[k], NULL, first_draw, &d) != 0)
-			abort();   /* the other thread would wait on the barrier */
+			abort();   /* the other thread would wait on the rendezvous */
 	for (k = 0; k < 2; k++)
 		(void)pthread_join(th[k], NULL);
-	(void)pthread_barrier_destroy(&d.bar);
+	rv_fini(&d.rv);
 	if (d.cell[0] == d.cell[1])
 		rc = -1;
 	r[0] = d.r[0];
