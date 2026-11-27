@@ -1683,7 +1683,18 @@ __rcu_atfork_child(void)
 	__rcu_noslot = 0;
 	__rcu_noslot_thr = 0;
 
-	/* Re-link the kept slots into a fresh registry and fiber table. */
+	/*
+	 * Re-link the kept slots into a fresh registry and fiber table.
+	 *
+	 * A kept fiber slot's TASK is re-tagged with the new generation
+	 * too, through the slot's own `owner` pointer (a plain field, so
+	 * still no call and no thread-local).  The task's cached gen must
+	 * keep matching the registry, because both the read-side fast path
+	 * and __xtc_rcu_task_gone ignore a slot whose cached gen is stale.
+	 * Leaving it stale silently broke the loop-destroy route in the
+	 * child: task_gone skipped the release, so the kept read side was
+	 * never ended and every later grace period hung.
+	 */
 	for (t = keep; t != NULL; t = next) {
 		next = t->own_next;
 		t->inherited = 1;
@@ -1693,6 +1704,8 @@ __rcu_atfork_child(void)
 			h = __rcu_ftbl_hash(t->owner);
 			t->tbl_next = __rcu_ftbl[h];
 			__rcu_ftbl[h] = t;
+			if (t->owner->rcu_slot == t)
+				t->owner->rcu_gen = new_gen;
 		}
 	}
 
@@ -1914,4 +1927,21 @@ uint64_t
 __xtc_rcu_leaked(void)
 {
 	return xtc_atomic_load_u64(&__rcu_leaked, xtc_mo_relaxed);
+}
+
+/*
+ * Test-only (not PUBLIC): this thread's owner-table key, or NULL on a
+ * target with no verified one.  test_rcu uses it to tell whether a
+ * thread pointer was reused after a thread exited, which is the case
+ * the table's clear-at-exit exists for; exported so the test does not
+ * carry its own copy of the per-target asm.
+ */
+void *
+__xtc_rcu_tp_key(void)
+{
+#if defined(_WIN32)
+	return NULL;
+#else
+	return __rcu_tp_key();
+#endif
 }

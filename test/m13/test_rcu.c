@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 #if !defined(_WIN32)
+#include <sys/mman.h>
 #include <sys/wait.h>
 #endif
 
@@ -2079,6 +2080,741 @@ test_fork_retiring(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The fork child's discard-and-rebuild (rcu.c's fork section).  A child
+ * keeps the read sides of the forking thread and of the fibers whose
+ * slots were first registered on it, drops every other slot, and leaks
+ * what the parent had retired without running one free function.  These
+ * five tests cover the cases that make that correct, and each one is a
+ * case an earlier design got wrong.
+ *
+ * Each child runs under its own alarm, so a child that hangs dies and
+ * the parent reports it rather than the test sitting there.
+ */
+
+/*
+ * H1: a parked fiber's read side in a STOPPED loop must survive the
+ * fork.
+ *
+ * A fiber takes a read side and parks; the loop is stopped, so it is
+ * halted but alive, and xtc_rcu(3) promises the child may run it again.
+ * Then the process forks.  The child synchronizes from a plain thread
+ * (NOT from the loop), which is the ordering that broke the first
+ * design: a rebuild that only looked at the loop current on the
+ * rebuilding thread found no loop at all, dropped the parked fiber's
+ * slot, let the synchronize return, and freed the object the fiber
+ * dereferences when the child runs the loop.  Under ASan that free is
+ * the use-after-free this test is here to catch.
+ *
+ * So the child's synchronize must NOT complete while the fiber is
+ * parked, and must complete once the child runs the loop and the fiber
+ * unlocks.  The fiber is kept because the forking thread is the one
+ * that registered its slot, which is what the owner list records.
+ */
+static int g_h1_parked, g_h1_release, g_h1_synced, g_h1_saw;
+static void *g_h1_obj;
+
+static void
+h1_free(void *p)
+{
+	free(p);
+	xtc_atomic_store_i32(&g_h1_saw, 1, xtc_mo_seq_cst);
+}
+
+/* Parks inside a read side; reads the object after it resumes, so ASan
+ * sees a free that happened under it. */
+static void
+h1_parked_reader(void *arg)
+{
+	volatile char *o;
+	(void)arg;
+
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_h1_parked, 1, xtc_mo_release);
+	while (!xtc_atomic_load_i32(&g_h1_release, xtc_mo_acquire))
+		(void)xtc_proc_sleep(1000LL * 1000);
+	o = xtc_atomic_load_ptr(&g_h1_obj, xtc_mo_acquire);
+	if (o != NULL)
+		(void)o[0];
+	xtc_rcu_read_unlock();
+}
+
+static void
+h1_stopper(void *arg)
+{
+	while (!xtc_atomic_load_i32(&g_h1_parked, xtc_mo_acquire))
+		xtc_yield();
+	(void)xtc_loop_stop(arg);
+}
+
+static void *
+h1_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize();
+	xtc_atomic_store_i32(&g_h1_synced, 1, xtc_mo_release);
+	return NULL;
+}
+
+/*
+ * The child's part: 0 when it passes.  It retires the object, then
+ * synchronizes on a plain thread with a 400 ms budget.  That must not
+ * finish while the fiber holds its read side; running the loop lets the
+ * fiber unlock, and then it must finish.
+ */
+static int
+h1_child(xtc_loop_t *l)
+{
+	int64_t deadline;
+	pthread_t th;
+	void *p;
+
+	alarm(10);
+	if ((p = malloc(16)) == NULL)
+		return 2;
+	memset(p, 0x5a, 16);
+	xtc_atomic_store_ptr(&g_h1_obj, p, xtc_mo_release);
+	xtc_atomic_store_i32(&g_h1_saw, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	xtc_rcu_retire(p, h1_free);
+	if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+		return 3;
+	deadline = xtc_clock_mono() + 400LL * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 4; /* the parked fiber's read side was dropped */
+	if (xtc_atomic_load_i32(&g_h1_saw, xtc_mo_seq_cst))
+		return 5; /* freed under the fiber */
+
+	/* Run the loop: the fiber resumes, reads the object, unlocks. */
+	xtc_atomic_store_i32(&g_h1_release, 1, xtc_mo_release);
+	if (xtc_loop_run(l) != XTC_OK)
+		return 6;
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 7; /* the read side ended but synchronize never woke */
+	pthread_join(th, NULL);
+	return 0;
+}
+
+static MunitResult
+test_fork_parked_fiber(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *l = NULL;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_h1_parked, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_h1_release, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, h1_parked_reader, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, h1_stopper, l, NULL, NULL), ==,
+	    XTC_OK);
+	/* Returns with the loop halted and the reader parked inside its
+	 * read side, on this thread: the fork's forking thread. */
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	munit_assert_true(xtc_atomic_load_i32(&g_h1_parked, xtc_mo_acquire));
+
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(h1_child(l));
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_h1_release, 1, xtc_mo_release);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	xtc_loop_destroy(l);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * The loop_fini route out of a kept read side.  A child that keeps a
+ * parked fiber's read side but never runs its loop again would hold
+ * every grace period off for good, so destroying the loop must end it,
+ * exactly as it does in a process that never forked
+ * (__xtc_rcu_task_gone from xtc_loop_destroy's walk).
+ */
+static int
+lf_child(xtc_loop_t *l)
+{
+	int64_t deadline;
+	pthread_t th;
+
+	alarm(10);
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+		return 2;
+	deadline = xtc_clock_mono() + 200LL * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 3; /* the kept read side did not hold it off */
+	xtc_loop_destroy(l);
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 4; /* destroying the loop did not release it */
+	pthread_join(th, NULL);
+	return 0;
+}
+
+static MunitResult
+test_fork_kept_loop_fini(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *l = NULL;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_h1_parked, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_h1_release, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_ptr(&g_h1_obj, NULL, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, h1_parked_reader, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, h1_stopper, l, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(lf_child(l));
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_h1_release, 1, xtc_mo_release);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	xtc_loop_destroy(l);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * H1b: an unlock that lands on a freshly refreshed slot must not hide
+ * the reader for good.
+ *
+ * A thread other than the forking one is inside a read side at the
+ * fork.  In the child that thread does not exist, so its slot is
+ * dropped; the forking thread then calls read_unlock for the read side
+ * IT entered before the fork on a slot the rebuild also replaced.  Its
+ * refreshed slot is at nest 0, and decrementing that to -1 would make
+ * every later read_lock skip the publish (read_lock publishes only on
+ * the outermost), so this thread would be an invisible reader from then
+ * on and a synchronize would free objects under it.
+ *
+ * The child therefore unlocks, then takes a fresh read side and checks
+ * a synchronize on another thread WAITS for it.  That is only true if
+ * the publish still happens, so it fails if the guard is gone.
+ */
+static int
+h1b_child(void)
+{
+	int64_t deadline;
+	pthread_t th;
+
+	alarm(10);
+	/* The read side this thread entered before the fork, on a slot the
+	 * rebuild replaced. */
+	xtc_rcu_read_unlock();
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	xtc_rcu_read_lock();
+	if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+		return 2;
+	deadline = xtc_clock_mono() + 300LL * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 3; /* the new read side published nothing */
+	xtc_rcu_read_unlock();
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 4;
+	pthread_join(th, NULL);
+	return 0;
+}
+
+static MunitResult
+test_fork_unlock_after_refresh(const MunitParameter p[], void *d)
+{
+	pthread_t th;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	g_fs_in = g_fs_go = 0;
+	/* Another thread inside a read side at the fork, so the child has a
+	 * slot it must drop. */
+	munit_assert_int(pthread_create(&th, NULL, fs_reader, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_fs_in, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_lock(); /* the forking thread's own read side */
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(h1b_child());
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_rcu_read_unlock();
+	xtc_atomic_store_i32(&g_fs_go, 1, xtc_mo_seq_cst);
+	pthread_join(th, NULL);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * An inherited retirement's free function never runs in the child, and
+ * the child's own rcu works from there.
+ *
+ * The callbacks may need threads, loops or locks the child does not
+ * have, so the child leaks what it inherited rather than calling it
+ * (documented, as the blocking pool leaks its inherited queue).  The
+ * flag the free function would set lives in shared memory, so the
+ * parent can tell whether the child ran it: a plain global would be
+ * copied and the child's store invisible here.
+ */
+static int *g_in_ran; /* MAP_SHARED, so a child's store is visible */
+
+static void
+in_free(void *p)
+{
+	free(p);
+	if (g_in_ran != NULL)
+		*g_in_ran = 1;
+}
+
+/*
+ * 0 when the child passes: no inherited callback ran, and a retire plus
+ * synchronize of its own frees its own object.  The child inherits the
+ * forking thread's read side, so it unlocks before expecting its own
+ * retirement to be reclaimed.
+ */
+static int
+in_child(void)
+{
+	void *q;
+
+	alarm(10);
+	xtc_rcu_read_unlock(); /* the read side inherited from the parent */
+	xtc_rcu_synchronize(); /* a full grace period in the child */
+	if (*g_in_ran)
+		return 2;
+	g_freed_count = 0;
+	if ((q = malloc(16)) == NULL)
+		return 3;
+	xtc_rcu_retire(q, my_free);
+	xtc_rcu_synchronize();
+	xtc_rcu_synchronize(); /* a record retired at e is freed at e + 2 */
+	if (xtc_atomic_load_i32(&g_freed_count, xtc_mo_seq_cst) != 1)
+		return 4; /* the child's own rcu does not reclaim */
+	if (*g_in_ran)
+		return 5;
+	return 0;
+}
+
+static MunitResult
+test_fork_inherited_callback(const MunitParameter p[], void *d)
+{
+	void *p1, *p2;
+	pid_t pid;
+	int i;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	g_in_ran = mmap(NULL, sizeof *g_in_ran, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	munit_assert_ptr_not_equal(g_in_ran, MAP_FAILED);
+	*g_in_ran = 0;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	/*
+	 * Retirements in several buckets, and one on the async list, so the
+	 * child inherits both kinds, and all of them still PENDING at the
+	 * fork: this thread holds a read side, which holds every grace
+	 * period off, so nothing is freed here before the child runs.
+	 * (Without that, the parent's own synchronize frees them first and
+	 * the child's check of the flag proves nothing.)
+	 */
+	xtc_rcu_read_lock();
+	for (i = 0; i < 4; i++) {
+		munit_assert_not_null((p1 = malloc(16)));
+		xtc_rcu_retire(p1, in_free);
+	}
+	munit_assert_not_null((p2 = malloc(16)));
+	munit_assert_int(xtc_rcu_retire_async(p2, in_free), ==, XTC_OK);
+	munit_assert_int(*g_in_ran, ==, 0);
+
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(in_child());
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	/* The parent still frees its own records normally. */
+	xtc_rcu_read_unlock();
+	xtc_rcu_fini();
+	munit_assert_int(*g_in_ran, ==, 1);
+	munit_assert_int(munmap(g_in_ran, sizeof *g_in_ran), ==, 0);
+	g_in_ran = NULL;
+	return MUNIT_OK;
+}
+
+/* Test-only: the owner-table key (see rcu.c), NULL where there is none. */
+extern void *__xtc_rcu_tp_key(void);
+
+/*
+ * H3: the child's first rcu call on a thread the CHILD created must not
+ * cost the forking thread its read side (hole2.c, made a test).
+ *
+ * This is why the rebuild happens eagerly in the handler rather than on
+ * the child's first rcu call.  A lazy rebuild read the owner list of
+ * whatever thread ran it, so a child that called rcu from a new thread
+ * first found an empty list, kept nothing, and dropped the forking
+ * thread's own open read side, which the contract says survives the
+ * fork.
+ *
+ * Both orderings of the child's FIRST rcu call are checked, since that
+ * is the whole variable: on the forking thread, and on a thread the
+ * child started.  The forking-thread call cannot be a synchronize (a
+ * thread inside its own read side that synchronizes waits for itself,
+ * in this or any other epoch reclaimer), so it is a retire, which takes
+ * __rcu.lock and walks the buckets just the same.
+ */
+static int
+h3_child(int on_new_thread)
+{
+	int64_t deadline;
+	pthread_t th;
+	void *q;
+
+	alarm(10);
+	if (!on_new_thread) {
+		/* First rcu call in the child, on the forking thread. */
+		if ((q = malloc(16)) == NULL)
+			return 5;
+		xtc_rcu_retire(q, free);
+	}
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+		return 2;
+	deadline = xtc_clock_mono() + 300LL * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	/* The forking thread still holds a read side, so it must wait. */
+	if (xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 3;
+	xtc_rcu_read_unlock();
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 4;
+	pthread_join(th, NULL);
+	return 0;
+}
+
+static MunitResult
+test_fork_child_thread_first(const MunitParameter p[], void *d)
+{
+	pid_t pid;
+	int v;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	for (v = 0; v < 2; v++) {
+		xtc_rcu_read_lock(); /* the forking thread's read side */
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0)
+			_exit(h3_child(v));
+		munit_assert_int(fk_wait_child(pid), ==, 0);
+		xtc_rcu_read_unlock();
+	}
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * A thread pointer is reused after a thread exits, so the owner table's
+ * entry must not be.
+ *
+ * Thread A registers a reader slot and exits; thread B is then handed
+ * A's exact thread pointer (measured on glibc), and the fork happens on
+ * B.  If A's entry were still in the table under that key, the child
+ * would keep A's slots: A is dead, its slot's read side can never end,
+ * and every grace period in the child would hang on it.  B's own slots
+ * are what must be kept.  The check: in the child, B unlocks the read
+ * side it holds, and then a synchronize must COMPLETE.  It cannot if a
+ * dead thread's slot was kept at nest > 0.
+ */
+static void *g_ru_a_tp, *g_ru_b_tp;
+static int g_ru_ready;
+
+/* Thread A: register a slot (first read side does it), then exit while
+ * its entry is in the table. */
+static void *
+ru_thread_a(void *arg)
+{
+	(void)arg;
+	g_ru_a_tp = __xtc_rcu_tp_key();
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static int
+ru_child(void)
+{
+	int64_t deadline;
+	pthread_t th;
+
+	alarm(10);
+	xtc_rcu_read_unlock(); /* the read side this thread (B) held */
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+		return 2;
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 3; /* a dead thread's slot was kept */
+	pthread_join(th, NULL);
+	return 0;
+}
+
+/* Thread B: forks, with a read side of its own open. */
+static void *
+ru_thread_b(void *arg)
+{
+	pid_t pid;
+	(void)arg;
+
+	g_ru_b_tp = __xtc_rcu_tp_key();
+	xtc_rcu_read_lock();
+	pid = fork();
+	if (pid == 0)
+		_exit(ru_child());
+	xtc_atomic_store_i32(&g_ru_ready, pid > 0 ? fk_wait_child(pid) + 1 : -1,
+	    xtc_mo_release);
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static MunitResult
+test_fork_thread_pointer_reuse(const MunitParameter p[], void *d)
+{
+	pthread_t a, b;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	if (__xtc_rcu_tp_key() == NULL)
+		return MUNIT_SKIP; /* conservative target: no table */
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ru_ready, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&a, NULL, ru_thread_a, NULL), ==, 0);
+	munit_assert_int(pthread_join(a, NULL), ==, 0);
+	munit_assert_int(pthread_create(&b, NULL, ru_thread_b, NULL), ==, 0);
+	munit_assert_int(pthread_join(b, NULL), ==, 0);
+	/*
+	 * The reuse is what makes this interesting, and it is the platform's
+	 * choice, not ours: say so rather than failing when B happens to
+	 * get a different pointer.
+	 */
+	if (g_ru_a_tp != g_ru_b_tp)
+		munit_logf(MUNIT_LOG_INFO,
+		    "thread pointer not reused (%p then %p): the stale-entry "
+		    "path was not exercised",
+		    g_ru_a_tp, g_ru_b_tp);
+	munit_assert_int(xtc_atomic_load_i32(&g_ru_ready, xtc_mo_acquire), ==,
+	    1);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * A fork from inside a fiber.  The forking context is a fiber, so the
+ * slot the child must keep is the one keyed on the current task, not
+ * the thread's; the child then synchronizes from a plain thread, which
+ * must wait until the fiber unlocks.
+ */
+static int g_ff_rc;
+
+static void
+ff_fiber(void *arg)
+{
+	pthread_t th;
+	int64_t deadline;
+	pid_t pid;
+	(void)arg;
+
+	xtc_rcu_read_lock();
+	pid = fork();
+	if (pid == 0) {
+		/* In the child, on the forking thread, inside the fiber. */
+		alarm(10);
+		xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+		if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+			_exit(2);
+		deadline = xtc_clock_mono() + 300LL * 1000 * 1000;
+		while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+		    xtc_clock_mono() < deadline)
+			sched_yield();
+		if (xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+			_exit(3); /* the fiber's read side was dropped */
+		xtc_rcu_read_unlock();
+		deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+		while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+		    xtc_clock_mono() < deadline)
+			sched_yield();
+		_exit(xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) ? 0 : 4);
+	}
+	g_ff_rc = pid > 0 ? fk_wait_child(pid) : -1;
+	xtc_rcu_read_unlock();
+}
+
+static MunitResult
+test_fork_from_fiber(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *l = NULL;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	g_ff_rc = -1;
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, ff_fiber, NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	xtc_loop_destroy(l);
+	munit_assert_int(g_ff_rc, ==, 0);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * Eight threads in the child synchronize at once while the forking
+ * thread's parked fiber holds X.  None of them may free X before that
+ * fiber unlocks; under ASan a free that happens anyway is reported when
+ * the fiber reads X after it resumes.  The point is that the kept slot
+ * holds off EVERY writer, not just the first.
+ */
+#define MS_SYNCERS 8
+static int g_ms_done;
+
+static void *
+ms_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize();
+	(void)xtc_atomic_fetch_add_i32(&g_ms_done, 1, xtc_mo_seq_cst);
+	return NULL;
+}
+
+static int
+ms_child(xtc_loop_t *l)
+{
+	pthread_t th[MS_SYNCERS];
+	int64_t deadline;
+	void *p;
+	int i;
+
+	alarm(20);
+	if ((p = malloc(16)) == NULL)
+		return 2;
+	memset(p, 0x5a, 16);
+	xtc_atomic_store_ptr(&g_h1_obj, p, xtc_mo_release);
+	xtc_atomic_store_i32(&g_h1_saw, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ms_done, 0, xtc_mo_seq_cst);
+	xtc_rcu_retire(p, h1_free);
+	for (i = 0; i < MS_SYNCERS; i++)
+		if (pthread_create(&th[i], NULL, ms_syncer, NULL) != 0)
+			return 3;
+	/* Let them all pile up on the parked fiber's read side. */
+	deadline = xtc_clock_mono() + 400LL * 1000 * 1000;
+	while (xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_ms_done, xtc_mo_seq_cst) != 0)
+		return 4; /* a writer got through the kept read side */
+	if (xtc_atomic_load_i32(&g_h1_saw, xtc_mo_seq_cst))
+		return 5; /* X freed under the fiber */
+	/* Run the loop: the fiber resumes, READS X (ASan checks), unlocks. */
+	xtc_atomic_store_i32(&g_h1_release, 1, xtc_mo_release);
+	if (xtc_loop_run(l) != XTC_OK)
+		return 6;
+	deadline = xtc_clock_mono() + 5LL * 1000 * 1000 * 1000;
+	while (xtc_atomic_load_i32(&g_ms_done, xtc_mo_seq_cst) < MS_SYNCERS &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_ms_done, xtc_mo_seq_cst) != MS_SYNCERS)
+		return 7; /* a writer never woke after the unlock */
+	for (i = 0; i < MS_SYNCERS; i++)
+		pthread_join(th[i], NULL);
+	return 0;
+}
+
+static MunitResult
+test_fork_many_syncers(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *l = NULL;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_h1_parked, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_h1_release, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, h1_parked_reader, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, h1_stopper, l, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	munit_assert_true(xtc_atomic_load_i32(&g_h1_parked, xtc_mo_acquire));
+
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(ms_child(l));
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_h1_release, 1, xtc_mo_release);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	xtc_loop_destroy(l);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -2122,6 +2858,22 @@ static MunitTest tests[] = {
 	{ "/fini_free_fn_calls_back", test_fini_free_fn_calls_back, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_retiring", test_fork_retiring, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_parked_fiber", test_fork_parked_fiber, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_kept_loop_fini", test_fork_kept_loop_fini, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_unlock_after_refresh", test_fork_unlock_after_refresh, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_inherited_callback", test_fork_inherited_callback, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_child_thread_first", test_fork_child_thread_first, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_thread_pointer_reuse", test_fork_thread_pointer_reuse, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_from_fiber", test_fork_from_fiber, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_many_syncers", test_fork_many_syncers, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
