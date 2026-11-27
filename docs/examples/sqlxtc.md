@@ -491,13 +491,16 @@ and undone:
 - **A frame in the middle of the newest segment does not check**:
   `sqlxtc wal: DIR/wal-N.log: a frame that does not check with whole
   frames of the log after it: the damage is inside the log, not a torn
-  tail`.  A crash or a `SIGKILL` leaves a partly written frame at the
-  very end, which the start cuts off; a frame that fails with whole
-  frames behind it is damage at rest (a bad block, a flipped bit), and
-  the commits past it are acknowledged, so the start refuses the store
-  rather than drop them.  Restore the segment from a backup.  To accept
-  losing every commit from the damaged frame on, there is no supported
-  step: move the store aside and start a new one.
+  tail`.  A crash, a `SIGKILL` or a power cut leaves a partly written
+  frame, which the start cuts the log at: the frame's own bytes hold a
+  512-byte sector of zeros, so the write never reached it and nothing
+  past it was acknowledged.  This refusal is the other case, a frame
+  whose bytes were all written and then changed (a bad block, a flipped
+  bit) with whole frames behind it, whose commits the store
+  acknowledged, so the start refuses rather than drop them.  Restore the
+  segment from a backup.  To accept losing every commit from the damaged
+  frame on, there is no supported step: move the store aside and start a
+  new one.
 - **A page file of the older format beside a row-log directory**
   (`NAME.xstore was written by an older sqlxtc`): the page file and the
   directory are from different stores.  Put back the page file that
@@ -624,10 +627,28 @@ the checksum is `0x43524332` ("2CRC") in the high 32 bits and the
 CRC32C of the LSN, length and body in the low 32 (a frame whose
 checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame, still
 read).  The first frame that does not check ends the newest segment,
-but only when nothing whole follows it: the frame carrying the next LSN
-is searched for past that point, and finding one makes this damage at
-rest rather than a torn tail, so the start is refused (`the damage is
-inside the log, not a torn tail`).  A frame that does not check in an
+but only when nothing acknowledged follows it.  The frame carrying the
+next LSN is searched for past that point; with none, nothing whole
+follows and the log ends there.  With one at offset `h`, the failing
+frame's extent is the bytes from its start to `h`, and the start asks
+whether some 512-byte sector of the FILE has its bytes inside that
+extent all zero.  One such sector means the write that should have put
+the frame there did not reach it, which is a torn write: the log ends
+there, and none of the frames after the hole was acknowledged, because
+the write they belong to never returned.  **So a power cut does not
+cause this refusal**, even though it can leave a later sector of one
+group-commit write durable and an earlier one not.  With no zeroed
+sector the frame's bytes were written and then changed, which is damage
+at rest (a flipped bit, a bad block), so the start is refused (`the
+damage is inside the log, not a torn tail`) rather than drop the
+acknowledged commits behind it.  The rule holds because a device
+persists a sector all or nothing, no byte past the log's durable end is
+ever non-zero (the zero fill ahead of the end, and a segment file
+zero-filled before its first frame), and at most one write is in flight
+over that end.  Its limit: damage that happens to zero a whole sector,
+or to flip a byte inside a sector-aligned run of zeros in a record,
+reads as a torn write, so the log ends there and the commits after it
+are dropped silently.  A frame that does not check in an
 older segment is damage too, and so is a missing segment or a header
 that does not check.  A body is a
 run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
