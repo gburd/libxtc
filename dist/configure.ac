@@ -430,6 +430,19 @@ AS_IF([test "x$xtc_have_execinfo" = xyes],
            [libunwind_cflags=
             libunwind_libs=])])])])
 
+# An explicit --with-libunwind=yes that could not be honoured is worth
+# saying out loud.  The build still succeeds on a documented tier
+# (execinfo wins over libunwind by design; the builtin unwinder is the
+# no-dependency fallback), so this is a warning and not an error -- but
+# without it a caller who asked for libunwind and got another tier has
+# to read xtc_config.h to find out.  The --with-libunwind=PATH form
+# stays an error above, because there the caller named a prefix that
+# must exist.
+AS_IF([test "x$xtc_with_libunwind" = xyes && test "x$xtc_use_libunwind" != xyes],
+  [AS_IF([test "x$have_libunwind" = xyes],
+     [AC_MSG_WARN([--with-libunwind=yes: execinfo takes priority; using the execinfo backtrace tier])],
+     [AC_MSG_WARN([--with-libunwind=yes: no usable libunwind found; using another backtrace tier (see XTC_HAVE_* in xtc_config.h)])])])
+
 AS_IF([test "x$xtc_use_libunwind" = xyes],
   [AC_DEFINE([XTC_HAVE_LIBUNWIND], 1,
      [Define to 1 to use the libunwind stack-backtrace backend])])

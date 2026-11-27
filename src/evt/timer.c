@@ -23,6 +23,7 @@
 #include "xtc_slab.h"
 #include "xtc_probes.h"
 #include "xtc_inject.h"   /* timer.heap.sift_up test hook */
+#include "xtc_log.h"      /* the un-detached-handle report at loop_fini */
 #include "preempt_int.h"  /* __xtc_unsafe_enter/leave: heap updates */
 
 #include <stdint.h>
@@ -337,8 +338,13 @@ xtc_timer_set(xtc_loop_t *loop, int64_t delay_ns, xtc_timer_fn fn, void *user,
 	}
 	XTC_PROBE_TIMER_ARM((uintptr_t)t, t->deadline_ns, (uintptr_t)0);
 	/* Not on all_timers: a handle that is never released is freed with
-	 * the timer slab at loop_fini. */
-	if (out_timer) *out_timer = t;
+	 * the timer slab at loop_fini.  Count it, so __xtc_timer_loop_fini
+	 * can say how many a caller forgot to detach. */
+	if (out_timer) {
+		(void)xtc_atomic_fetch_add_i32(&loop->n_timer_handles, 1,
+		    xtc_mo_relaxed);
+		*out_timer = t;
+	}
 	return XTC_OK;
 }
 
@@ -394,6 +400,48 @@ xtc_timer_detach(xtc_timer_t *timer)
 	/* Only xtc_timer_set hands out handles (from_slab); a park timer is
 	 * never the caller's to release. */
 	if (timer == NULL || !timer->from_slab) return XTC_E_INVAL;
+	/* A handle holds a reference until it is detached, so refs == 0 says
+	 * this handle is already gone: __xtc_timer_park_release would release
+	 * nothing (its own refs == 0 guard), and decrementing the count
+	 * anyway would drive it negative, which silences
+	 * __xtc_timer_loop_fini's report for a loop that IS leaking.  Note
+	 * that the two calls of a double detach must not overlap in time for
+	 * this to hold; serializing a handle's own detach is the caller's,
+	 * like any other use of it after the release. */
+	if (xtc_atomic_load_i32(&timer->refs, xtc_mo_relaxed) == 0)
+		return XTC_E_INVAL;
+	(void)xtc_atomic_fetch_sub_i32(&timer->loop->n_timer_handles, 1,
+	    xtc_mo_relaxed);
 	__xtc_timer_park_release(timer);   /* the handle's reference */
 	return XTC_OK;
+}
+
+/*
+ * Timer-side teardown, from xtc_loop_destroy after the timer slab is
+ * destroyed.  The placement is deliberate: the line's "held a timer
+ * block until now" is only true once the blocks are actually gone.  So
+ * this reads the loop's counter and nothing else -- NB: a per-handle
+ * walk added here would walk freed memory.
+ *
+ * A handle xtc_timer_set returned keeps its timer's slab block alive
+ * until the handle is detached, so one a caller forgets holds about a
+ * timer's worth of memory for the loop's whole life.  The contract is
+ * deliberate (it is a handle, like any other) and the leak is bounded,
+ * but it is silent, which is what makes it hard to find: nothing in a
+ * clean run says the count was not zero.  Report it here, once, at debug
+ * level; xtc_inspect_loops publishes the same count as timers_held while
+ * the loop is alive.
+ */
+void
+__xtc_timer_loop_fini(xtc_loop_t *loop)
+{
+	int held = xtc_atomic_load_i32(&loop->n_timer_handles,
+	    xtc_mo_relaxed);
+
+	if (held <= 0)
+		return;
+	xtc_log_write(xtc_log_default(), XTC_LOG_DEBUG,
+	    "loop %u: %d xtc_timer_set handle(s) never passed to "
+	    "xtc_timer_detach; each held a timer block until now",
+	    loop->id, held);
 }

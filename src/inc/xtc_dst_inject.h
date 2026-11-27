@@ -124,6 +124,9 @@
  *	                   once, under its readers (test_sim_rcu).
  *	 65  LRLOCK_OPLOG_DROP -- lock_lr.c drops an op the oplog cannot
  *	                   grow to hold (test_sim_lrlock).
+ *	160  SVR_STOP_LOSTREPLY -- svr.c drops a reply once a stop has been
+ *	                   requested, after the handler applied its update
+ *	                   (test_sim_svr_stop_race).
  *
  *	NOT plantable under DST (an honest gap, recorded so it is not
  *	mistaken for missing coverage): the xtc_amutex mutual-exclusion and
@@ -577,5 +580,14 @@
  * "running" for good (test_sim_par: "parked in fn").
  */
 #define XTC_DST_BUG_PAR_LOOP_FINI 128
+
+/*
+ * 160 SVR_STOP_LOSTREPLY: xtc_svr_reply drops the reply once a stop has
+ * been requested.  The handler has already applied its update by then,
+ * so the caller times out believing nothing happened and retries,
+ * double-applying (test_sim_svr_stop_race: "a call racing the stop
+ * applied its update and lost its reply").
+ */
+#define XTC_DST_BUG_SVR_STOP_LOSTREPLY 160
 
 #endif /* XTC_DST_INJECT_H */

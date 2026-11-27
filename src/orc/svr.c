@@ -839,6 +839,18 @@ xtc_svr_reply(xtc_svr_call_t *call, const void *reply, size_t size)
 
 	if (call == NULL) return XTC_E_INVAL;
 
+	/*
+	 * Planted bug 160: drop the reply once a stop has been requested.
+	 * The handler has already applied its update by the time it calls
+	 * xtc_svr_reply, so the caller times out believing nothing happened
+	 * and retries, double-applying.  That is the "applied its update and
+	 * lost its reply" outcome test_sim_svr_stop_race forbids.
+	 */
+	if (XTC_DST_BUG(XTC_DST_BUG_SVR_STOP_LOSTREPLY) &&
+	    call->svr != NULL &&
+	    xtc_atomic_load_i32(&call->svr->stop_requested, xtc_mo_acquire))
+		return XTC_OK;
+
 	/* Fault-injection: force the reply-copy allocation to fail on the
 	 * non-empty-payload path, whichever branch (slot or in-proc
 	 * reply_pid) this call uses.  Covers the XTC_E_NOMEM edge in both. */

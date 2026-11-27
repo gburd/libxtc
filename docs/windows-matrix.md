@@ -166,7 +166,7 @@ same CFLAGS/`/WX` as the gate).  The curated 16-test subset grew to a
   (C4244 SOCKET->int), `(uintptr_t)` a 32-bit sentinel (C4312),
   `(void *)` casts dropping `_Atomic` qualifiers (C4090).
 
-### Legitimately POSIX-only -- cannot run on Windows (9)
+### Legitimately POSIX-only -- cannot run on Windows (8)
 
 | Test | Blocker |
 |------|---------|
@@ -175,10 +175,27 @@ same CFLAGS/`/WX` as the gate).  The curated 16-test subset grew to a
 | `m12/test_dump` | `fork()` |
 | `m10/test_osproc` | `xtc_osproc_*` is `XTC_E_NOSYS` on Windows (fork/exec + pidfd; launches `/bin/sh`) |
 | `m1/test_thread_sigmask` | `sigaction`/`SIGUSR1`/`pthread_sigmask` -- POSIX signals |
-| `m8/test_proc_wait_fd` | `CLOCK_PROCESS_CPUTIME_ID` + timing-sensitive idle-CPU accounting |
 | `m16/test_pgmock_smoke` | raw sockets + `MSG_NOSIGNAL` + `errno`/`EINTR`; a Winsock port (WSAStartup/closesocket/WSAGetLastError) is future work |
 | `m18/test_tls_basic` | references TLS symbols the MSVC build wires no backend for |
 | `concurrency/test_proc_wake_crossthread` | intentionally exits 77 (SKIP) on Windows; its wake path is covered by `test/msvc` |
+
+### Resolved 2026-11-27 (santorini, MSVC 19.4x native ARM64 + emulated x64, and clang64)
+
+* `m8/test_proc_wait_fd`: **now BUILDS AND RUNS, 4/4 pass + 1 SKIP**, and
+  is in the gate (102 munit tests, up from 101).  Three test-side
+  portability defects blocked it, all with a precedent already in the
+  tree: `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` for the idle-CPU proof
+  (`GetProcessTimes`, exactly as `m8/test_proc` does it), `pipe(2)` for
+  the fd under test (`test/include/io_pipe_compat.h`, whose Windows half
+  is a loopback socket pair, because anonymous Windows pipes do not
+  compose with IOCP), and `pthread_create` for the writer thread
+  (`__os_thread_create`).  Only `/no_probe_per_park` skips, and that one
+  is Linux-only everywhere: it counts `fcntl` calls through an
+  interposed definition.  The same change makes the test LINK under
+  clang64, where it was one of the three listed failures; it passes
+  there too.  The idle-CPU assertion is worth more on Windows than
+  anywhere else, since the IOCP backend's 8 ms AFD repoll sweep is just
+  the kind of thing a regression turns into a spin.
 
 ### Resolved 2026-09-09 (interactive cloud Windows Server 2022, MSVC 19.44)
 
@@ -392,16 +409,17 @@ MinGW64 with `CC=clang`:
     CC=clang ../dist/configure --with-tls=none
     make -j4
 
-47 of 50 test binaries compile.  The three that fail to link are:
+48 of 50 test binaries compile.  The two that fail to link are:
 
   * `test_net_udp` -- uses POSIX-only `nanosleep` semantics.
-  * `test_proc_wait_fd` -- exercises a Linux-specific eventfd path
-    that hasn't been ported to Windows IOCP.
   * `test_slab_shm` -- uses `mmap(MAP_SHARED)` cross-process state
     that has no Windows equivalent in xtc yet.
 
-The 47 that build pass 48/48 (the 2 TLS handshake cases SKIP, same
-reason as MinGW64).  Tracking the three Windows ports in
+(`test_proc_wait_fd` was a third until 2026-11-27; it now links and
+passes here, 4/4 with the Linux-only `/no_probe_per_park` skip.)
+
+The 48 that build pass 48/48 (the 2 TLS handshake cases SKIP, same
+reason as MinGW64).  Tracking the two remaining Windows ports in
 [PLAN.md](https://codeberg.org/gregburd/libxtc/src/branch/main/PLAN.md).
 
 ## MSVC cl.exe

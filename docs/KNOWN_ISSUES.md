@@ -213,6 +213,36 @@ single-GPU host.
   &revents)`: the refusal sits only in `xtc_accel_wait_fence` and the
   batch FENCE kind.
 
+## CHANGED (2.4): x86-64 musl has involuntary preemption, and musl runs libunwind
+
+Two platform claims that said "not verified on musl" now have a musl
+run behind them, made on a native x86-64 musl toolchain (nixpkgs
+`pkgsMusl`, musl 1.2.5, gcc 15.3, `--with-tls=none --without-liburing`).
+
+* **x86-64 musl has the signal-context redirect.**  The x86-64 gate
+  admitted the fcontext substrate only under glibc, so on musl, where
+  fcontext is the only substrate, `xtc_runtime_set_preempt_involuntary(1)`
+  fell back to cooperative ticks.  The gate was a verification debt, not
+  a portability one: the redirect reads and rewrites the kernel's own
+  signal `ucontext`, and musl's `<bits/signal.h>` gives `REG_RIP`,
+  `REG_RSP` and `gregs` the same meaning glibc's does, while the
+  trampoline makes raw system calls.  With the gate gone, `test_preempt`,
+  `_p1`, `_p2` and `_ring` ran 200 times each on musl with no failure,
+  and the 14 `test_preempt_p2` cases that used to skip there (the
+  register-file, vector-state, red-zone and per-tick-state checks) run
+  and pass.  `__xtc_coro_preempt_effective()` reports 1 on musl.  The
+  two remaining `_p2` skips are io_uring submission windows, absent
+  because the musl build is configured `--without-liburing`.
+* **libunwind backtraces work on musl.**  The libunwind tier had only
+  ever been forced on glibc.  Configured with `--with-libunwind=yes`
+  against a musl libunwind 1.8.3, `XTC_HAVE_LIBUNWIND` is the active
+  backend and `test/m12/test_backtrace` passes both cases; a probe
+  confirms `__os_backtrace_supported()` is 1, that a 4-frame capture
+  comes back, and that dladdr symbolizes the names (`__os_backtrace`,
+  `main`, `_start_c`) rather than emitting bare addresses.  The stock
+  musl build still selects the builtin `_Unwind_Backtrace` tier, which
+  also passes there.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are
@@ -1956,8 +1986,8 @@ reachable under DST: the simulator runs no fiber inside a timer drain.
   1.2.6, gcc 15.2), `test_preempt`, `_p1`, `_p2` and `_ring` ran 200
   times each with no failure, `/a64_sve_state` and `/a64_x16_preserved`
   included; they used to skip.  `test_preempt_p2` now fails, rather than
-  skips, on an aarch64 Linux build without the redirect.  x86-64 musl
-  still declines (not yet verified there).
+  skips, on an aarch64 Linux build without the redirect.  (2.4: x86-64
+  musl too; see the CHANGED (2.4) section at the top.)
 * **DTrace, verified on FreeBSD 15.1.**  An `--enable-dtrace` build's
   `gmake check` passes, and `test_probes` there checks the real thing
   (as root, or through passwordless `sudo`): `dtrace -l` lists all 30
@@ -2908,8 +2938,6 @@ isolation defects were fixed (1.56); what remains is recorded here.
   limit is disconnected.  A value of 4 KiB or more that a GET reply is
   still sending stays allocated (and charged to the client's budget)
   after a SET or DEL replaces it, until the reply has left.
-* **lorb `test_lob` leaks under LeakSanitizer** (pre-existing):
-  `lob_book_destroy` does not free its `xtc_chash` nodes.
 * **sqlxtc restart after kill -9.**  For about 50 ms after the killed
   process is reaped, the kernel can still accept a connection on its
   listening socket and then reset it.  Nothing is acknowledged on such a
@@ -2924,8 +2952,15 @@ isolation defects were fixed (1.56); what remains is recorded here.
   "CHANGED (2.0): late kills" for the measured delays.  `xtc_await` and
   every other park deliver at once.
 * `xtc_timer_set` with a non-NULL `out_timer`: a handle that is never
-  passed to `xtc_timer_release` stays allocated (~128 B) until
-  `xtc_loop_fini`.  Pass NULL when no handle is needed.
+  passed to `xtc_timer_detach` stays allocated (~128 B) until
+  `xtc_loop_destroy`.  Pass NULL when no handle is needed.  The leak is
+  bounded but used to be silent; since 2.4 the loop counts the handles
+  it has handed out and not taken back, `xtc_loop_destroy` logs a
+  non-zero count at `XTC_LOG_DEBUG`, and `xtc_inspect_loops` publishes
+  the live count as `xtc_loop_info`'s `timers_held`.  A non-zero count is
+  not an error on its own -- a live timer's handle is legitimately held
+  until it fires or is cancelled -- but one that only grows is a caller
+  forgetting to detach.
 * The poll and select backends do O(registered fds) work per wait,
   inherent to poll(2)/select(2): measured 216k round-trips/s with no idle
   connections, 57k at 10k idle and 7.5k at 30k idle.  Use epoll or
@@ -3291,13 +3326,14 @@ got an empty C backtrace in `xtc_dump` / the panic+crash handler.
   - libunwind+dladdr path: built by forcing `XTC_HAVE_LIBUNWIND` and
     linking the system libunwind; produced a REAL symbolized trace and
     passed `test_backtrace`.
+  - libunwind on x86-64 MUSL (2.4): `--with-libunwind=yes` against musl
+    libunwind 1.8.3 selects `XTC_HAVE_LIBUNWIND`, and `test_backtrace`
+    passes both cases with dladdr-symbolized names.
   - libunwind addresses-only path (dladdr disabled): `test_backtrace`
     passes on frame count alone.
   - All three Unix variants compile `-Wall -Wextra -Wpedantic` clean.
 
 **NOT runtime-verified (honest gaps):**
-  - The libunwind path has not run on an actual musl host yet, only by
-    forcing the backend on glibc.
   - The Windows DbgHelp path is COMPILED-NOT-RUNTIME-VERIFIED: it
     cross-compiles clean with mingw-w64 and links with `-ldbghelp`, but
     no Windows machine in the CI matrix exercises it.  Reviewed against
@@ -3771,11 +3807,13 @@ must re-establish on santorini.  Round-1 notes that still stand:
 
   - **Clang64 POSIX-only test ports.**  `test_net_udp` used a bare
     `nanosleep` (absent in the Clang64/MinGW runtime) -- now portable
-    (a `test_msleep` shim).  `test_proc_wait_fd` still uses `pipe(2)` +
-    `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` + pthreads; porting it to
-    the socket-pipe compat is straightforward but must be verified on
-    the host before landing (an unverifiable Windows edit risks a
-    silent Linux regression), so it is deferred to a santorini pass.
+    (a `test_msleep` shim).  `test_proc_wait_fd` used `pipe(2)` +
+    `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` + pthreads; ported in 2.4
+    to `io_pipe_compat.h`, `GetProcessTimes` and `__os_thread_create`,
+    and verified on santorini under MSVC (native ARM64 and emulated
+    x64) and clang64 before landing: 4/4 pass, with the Linux-only
+    `/no_probe_per_park` fcntl-interposer case skipping.  It is now in
+    the `build_msvc.bat` gate.
   - **`test_proc::selective_receive` flake** (above): the cooperative
     equivalent (`test/otp/test_otp_proc_lib.c`) passes on every
     platform, so selective receive itself is correct; the flake is in
@@ -4107,22 +4145,55 @@ covering the XTC_E_NOMEM return on BOTH reply branches (the synchronous
 slot path and the in-proc reply_pid tag+payload path) -- ASan-clean, no
 leak on the failure path.
 
-**Targets remaining:** the deeper call-after-stop timing edge (a call
-that races xtc_svr_stop) still needs a scheduler-ordering harness
-rather than a plain injection point; it is error handling, not mainline
-behavior.
+**Targets remaining:** none for this file.  The call-after-stop timing
+edge is closed by `test/sim/test_sim_svr_stop_race.c` (2.4), which uses
+the simulator as the scheduler-ordering harness the edge needs: a
+stopper proc sleeps a seeded number of ticks and then calls
+`xtc_svr_stop`, so across seeds the stop lands before a call, between
+calls, and after them all.  A call racing a stop may be served or
+refused -- both are correct, and the sweep requires both to happen or it
+fails as vacuous -- but the test forbids the third outcomes: a reply the
+handler never produced, an applied update whose reply was lost, or a
+call that neither replies nor errors.  It checks per seed that the
+handler count equals the reply count, that no call vanished, and that
+the server's accumulator moved only for replied calls.  Planted bug 160
+(SVR_STOP_LOSTREPLY) is the negative control, caught at seed offset 1
+and pinned in `test/sim/corpus/seeds.txt`.
 
 ## io_common.c coverage
 
-**Status:** improved this round.  The four `io.init.*` fault-injection
-points (calloc/pipe/fcntl/backend fail) were already tested; added
-`/io/null_guards` (xtc_io_init/fini/wakeup reject NULL with
-XTC_E_INVAL) and `/io/wakeup_roundtrip` (the live xtc_io_wakeup post +
-coalesced second post) in test/coverage/test_fault_inject.c.  The
-remaining uncovered branches are backend-specific cleanup edges in
-`xtc_io_fini` and the ENOMEM/EAGAIN corners only reachable on a
-particular backend; a per-backend fault-injection sweep is the way to
-close them further.
+**Status:** closed for the allocation-failure edges.  The four
+`io.init.*` fault-injection
+points (calloc/pipe/fcntl/backend fail) cover the init failure paths,
+`/io/null_guards` and `/io/wakeup_roundtrip` (test/coverage/
+test_fault_inject.c) cover the NULL rejections and the live wakeup
+round-trip, and `/io` in test/coverage/test_oom_sweep.c (2.4) covers the
+per-backend create/register/poll/del allocations with the destroy
+checked for leaks: it fails the Nth
+allocation of the sequence for N = 1, 2, ... and asserts for every N
+that the call returns an error rather than a half-built object, and that
+nothing allocated during the step is still live after the destroy.
+The registry grows by two fds there, so the capacity-growth path past
+the initial grow is covered on io_uring only
+(`/m2/io_register/R7_overflow_no_leak`), not per backend.
+
+That sweep is per-backend by construction, since it runs whatever
+backend the build selected and logs which: io_uring sweeps 7
+allocations, select 5, poll 4, epoll 1 -- the spread is the point,
+because epoll and io_uring keep a kernel object while poll and select
+keep the whole fd registry on the heap and grow it.  All four are clean,
+and ASan over the same case is clean.  Checked that it would notice: a
+build whose poll `__xtc_io_backend_fini` drops the `io->pfds` free fails
+it at allocation #3 with `leaked=1`.
+
+The ENOMEM half is what that sweep is; there is no EAGAIN half in fini.
+`__xtc_io_backend_fini` returns `void` on every backend and makes no
+failable call (`close`, `__os_free`, `pthread_mutex_destroy`,
+`io_uring_queue_exit`), so a transient-failure corner cannot exist
+there.  The backends' real `XTC_E_AGAIN` corner is io_uring's SQ-full
+path, which `io.uring.sq_full` already drives in
+`/m2/io_register/R7_overflow_no_leak`: 64 arms and 64 cancels all
+deferred, with live, zombie and pending counts asserted back to zero.
 
 ## RESOLVED: macOS/arm64 xtc_dump() SIGBUS when called from a live fiber
 
@@ -4224,23 +4295,30 @@ source on macOS (tracked in PLAN.md).  Neither changes correctness.
 
 ## sqlxtc multi-thread load test flakes on the macOS CI runner
 
-**Status:** KNOWN FLAKE (transient, re-run passes).  The
-`sqlxtc multi-thread load` CI step
+**Status:** HISTORICAL (measured clean; 0 failures in 188 executions).
+The `sqlxtc multi-thread load` CI step
 (`examples/06_sqlxtc/test/test_sqlxtc_mt.sh` ->
 `test_sqlxtc_concurrent.py`, N clients * M queries against a shared
-server on a plain `CREATE TABLE`) intermittently fails on the macOS
-runner with all clients timing out and `server CRASHED under multi-loop
-load (cores=3)`.  Observed once on 5d78c00 and passed on re-run with no
-code change; the 5 preceding commits' macOS jobs were green.
+server on a plain `CREATE TABLE`) failed once on the macOS runner with
+all clients timing out and `server CRASHED under multi-loop load
+(cores=3)`, then passed on re-run with no code change; the 5 preceding
+commits' macOS jobs were green.
 
-The failing path is the VDBE/connection handling under concurrent load
-(the test table is NOT xstore-backed, so it never reaches the vexec
-fast path) -- so it is independent of the vexec/Track-B work.  Likely
-the same multi-loop cross-thread timing sensitivity seen elsewhere on
-the macOS/kqueue runner.  Treat a lone macOS MT-load failure as flaky:
-re-run the job (`gh run rerun <id> --failed`) and judge by the other 12
-jobs.  A persistent failure across re-runs would indicate a real
-concurrency regression and must be chased.
+A survey of the last 200 CI runs (2026-09-10 to 2026-11-27) found the
+step executed 188 times and failed none of them.  The macOS job itself
+failed 11 times in that window, every one of them at an earlier step
+(10 at `Check (full C + shell suite)`, one at `actions/checkout`), which
+leaves the MT-load step reported as `skipped`.  The one observed failure
+predates the window: its commit no longer exists in either repository's
+history.
+
+If it ever returns, the suspect path is the VDBE/connection handling
+under concurrent load (the test table is NOT xstore-backed, so it never
+reaches the vexec fast path), and the shape would be the multi-loop
+cross-thread timing sensitivity seen elsewhere on the macOS/kqueue
+runner.  Re-run the job (`gh run rerun <id> --failed`) and judge by the
+other jobs; a failure that survives a re-run is a real concurrency
+regression and must be chased.
 
 ## `pbt_proc::send_recv_roundtrip` and `pbt_proc::fifo_order` flake under `make check`
 

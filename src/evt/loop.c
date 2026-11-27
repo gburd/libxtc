@@ -494,6 +494,7 @@ xtc_loop_destroy(xtc_loop_t *loop)
 	}
 	if (loop->timer_slab != NULL)
 		xtc_slab_destroy((struct xtc_slab *)loop->timer_slab);
+	__xtc_timer_loop_fini(loop);   /* report handles never detached */
 	/* Drain the task free-list (recycled task structs). */
 	__xtc_task_spare_fini(loop);
 	{
@@ -1824,8 +1825,8 @@ __xtc_loop_stall_report(xtc_loop_t *loop, xtc_task_t *task, int64_t ran_ns,
 	 * A3 causal trace -- if enabled -- explains how the parked/ran
 	 * proc reached here).  Reuse os_backtrace.h. */
 	xtc_log_write(xtc_log_default(), XTC_LOG_WARN,
-	    "loop %d: task %p went over-budget (ran %lld ms, budget %lld ms)",
-	    loop->exec_id, (void *)task,
+	    "loop %u: task %p went over-budget (ran %lld ms, budget %lld ms)",
+	    loop->id, (void *)task,
 	    (long long)(ran_ns / (1000 * 1000LL)),
 	    (long long)(budget_ns / (1000 * 1000LL)));
 

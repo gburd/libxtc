@@ -8,17 +8,62 @@
  */
 
 #include "munit.h"
+#include "io_pipe_compat.h"   /* portable pipe pair (sockets on Windows) */
+#include "os_thread.h"        /* __os_thread_create: the writer thread */
+#include "os_time.h"          /* __os_sleep_ns: the writer's delay */
 #include "xtc.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_int.h"
 
-#include <fcntl.h>
-#include <pthread.h>
 #include <string.h>
+#include <stdint.h>
+#if defined(_WIN32)
+#include <windows.h>          /* GetProcessTimes for the idle-CPU check */
+#else
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <time.h>
+#endif
+
+/*
+ * Process CPU seconds and a monotonic wall clock, portably.  POSIX gets
+ * CLOCK_PROCESS_CPUTIME_ID and CLOCK_MONOTONIC; Windows gets
+ * GetProcessTimes (kernel+user, in 100 ns units), which is the clean
+ * Win32 equivalent, and __os_clock_mono (QPC there) for the wall side,
+ * not GetTickCount64, whose ~15.6 ms granularity is too coarse next to
+ * this test's 150 ms floor.  Same
+ * precedent as test_proc's park-CPU check, and it is worth more on
+ * Windows: the IOCP backend's 8 ms AFD repoll sweep is exactly the kind
+ * of thing a regression turns into a spin.
+ */
+static int64_t
+wf_cpu_us(void)
+{
+#if defined(_WIN32)
+	FILETIME cr, ex, kt, ut;
+	ULARGE_INTEGER k, u;
+	if (!GetProcessTimes(GetCurrentProcess(), &cr, &ex, &kt, &ut))
+		return 0;
+	k.LowPart = kt.dwLowDateTime; k.HighPart = kt.dwHighDateTime;
+	u.LowPart = ut.dwLowDateTime; u.HighPart = ut.dwHighDateTime;
+	return (int64_t)((k.QuadPart + u.QuadPart) / 10u);
+#else
+	struct timespec ts;
+	if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0)
+		return 0;
+	return (int64_t)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+#endif
+}
+
+static int64_t
+wf_wall_us(void)
+{
+	int64_t ns = 0;
+	(void)__os_clock_mono(&ns);
+	return ns / 1000;
+}
 
 /* ---- test 1: readable fires ---- */
 
@@ -42,9 +87,8 @@ static void *
 rdbl_writer(void *arg)
 {
 	int wfd = (int)(intptr_t)arg;
-	struct timespec ts = { 0, 50LL * 1000 * 1000 };
-	nanosleep(&ts, NULL);
-	{ ssize_t wr = write(wfd, "x", 1); (void)wr; }
+	(void)__os_sleep_ns(50LL * 1000 * 1000);
+	(void)xtc_test_pipe_write(wfd, "x", 1);
 	return NULL;
 }
 
@@ -52,49 +96,33 @@ static MunitResult
 test_wait_fd_readable(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop;
-	int pipefd[2];
-	xtc_pid_t pid, self;
+	int rfd, wfd;
+	xtc_pid_t pid;
 	struct rdbl_ctx ctx;
-	pthread_t writer;
-	void *msg; size_t sz;
-	uint32_t revents;
+	__os_thread_t writer;
 	(void)p; (void)d;
 
-	munit_assert_int(pipe(pipefd), ==, 0);
+	munit_assert_int(xtc_test_make_pipe(&rfd, &wfd), ==, 0);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 
-	/* The "self" pid in this thread is initialized lazily; we spawn
-	 * a "collector" pseudo-proc by sending to ourselves once a real
-	 * proc is alive, then catching the result via xtc_recv. */
-	{
-		xtc_pid_t collector;
-		ctx.rfd = pipefd[0];
-		ctx.result_to = (xtc_pid_t){0};   /* set after spawn */
-		(void)collector;
-	}
-
-	/* Easier: have the test be the receiver via xtc_self() called
-	 * from inside a temporary proc. */
-	(void)self;
-
-	/* Spawn the waiter; the result_to pid is captured inside
-	 * the producer-style indirection below. */
-	ctx.rfd = pipefd[0];
+	ctx.rfd = rfd;
 	ctx.result_to = (xtc_pid_t){0};
 	munit_assert_int(xtc_proc_spawn(loop, rdbl_proc, &ctx, NULL, &pid),
 	    ==, XTC_OK);
 
-	/* Race: writer thread fires data after 50ms. */
-	pthread_create(&writer, NULL, rdbl_writer, (void *)(intptr_t)pipefd[1]);
+	/* Race: the writer thread fires data after 50 ms, so the proc's
+	 * park must be woken by readiness rather than by its timeout. */
+	munit_assert_int(__os_thread_create(&writer, rdbl_writer,
+	    (void *)(intptr_t)wfd), ==, XTC_OK);
 
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-	pthread_join(writer, NULL);
+	munit_assert_int(__os_thread_join(&writer, NULL), ==, XTC_OK);
 
-	/* The waiter should have completed; in this simple test we
-	 * trust loop_run returning means the proc ran. */
+	/* loop_run returning means the proc ran to completion: the park
+	 * ended.  /wait_fd_timeout below is what distinguishes the two
+	 * ways it can end. */
 
-	(void)msg; (void)sz; (void)revents;
-	close(pipefd[0]); close(pipefd[1]);
+	xtc_test_close_pipe(rfd, wfd);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
@@ -119,16 +147,16 @@ static MunitResult
 test_wait_fd_timeout(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop;
-	int pipefd[2];
+	int rfd, wfd;
 	xtc_pid_t pid;
 	(void)p; (void)d;
 	xtc_atomic_store_i32(&t_rc, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&t_revents, 0, xtc_mo_seq_cst);
 
-	munit_assert_int(pipe(pipefd), ==, 0);
+	munit_assert_int(xtc_test_make_pipe(&rfd, &wfd), ==, 0);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, to_proc,
-	    (void *)(intptr_t)pipefd[0], NULL, &pid), ==, XTC_OK);
+	    (void *)(intptr_t)rfd, NULL, &pid), ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 
 	munit_assert_int(xtc_atomic_load_i32(&t_rc, xtc_mo_seq_cst), ==,
@@ -140,7 +168,7 @@ test_wait_fd_timeout(const MunitParameter p[], void *d)
 	        XTC_IO_READABLE,
 	    ==, 0);
 
-	close(pipefd[0]); close(pipefd[1]);
+	xtc_test_close_pipe(rfd, wfd);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
@@ -159,43 +187,33 @@ idle_proc(void *arg)
 	    200LL * 1000 * 1000, &revents);
 }
 
-static int64_t
-__monotonic_us(void)
-{
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (int64_t)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
-}
-
 static MunitResult
 test_wait_fd_idle_low_cpu(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop;
-	int pipefd[2];
+	int rfd, wfd;
 	xtc_pid_t pid;
 	int64_t t0_us, t1_us;
 	int64_t cpu_t0_us, cpu_t1_us;
-	struct timespec ts;
+	int64_t wall_us, cpu_us;
 	(void)p; (void)d;
 	xtc_atomic_store_i32(&idle_proc_ran, 0, xtc_mo_seq_cst);
 
-	munit_assert_int(pipe(pipefd), ==, 0);
+	munit_assert_int(xtc_test_make_pipe(&rfd, &wfd), ==, 0);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, idle_proc,
-	    (void *)(intptr_t)pipefd[0], NULL, &pid), ==, XTC_OK);
+	    (void *)(intptr_t)rfd, NULL, &pid), ==, XTC_OK);
 
-	t0_us = __monotonic_us();
-	(void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-	cpu_t0_us = (int64_t)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+	t0_us = wf_wall_us();
+	cpu_t0_us = wf_cpu_us();
 
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 
-	t1_us = __monotonic_us();
-	(void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-	cpu_t1_us = (int64_t)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+	t1_us = wf_wall_us();
+	cpu_t1_us = wf_cpu_us();
 
-	int64_t wall_us = t1_us - t0_us;
-	int64_t cpu_us  = cpu_t1_us - cpu_t0_us;
+	wall_us = t1_us - t0_us;
+	cpu_us  = cpu_t1_us - cpu_t0_us;
 	/* During the 200ms idle wait we expect CPU to be a small fraction
 	 * of wall.  Tolerance 10% (we'd typically see <1%). */
 	munit_assert_int(xtc_atomic_load_i32(&idle_proc_ran, xtc_mo_seq_cst),
@@ -203,7 +221,7 @@ test_wait_fd_idle_low_cpu(const MunitParameter p[], void *d)
 	munit_assert_int64(wall_us, >, 150000);    /* >= 150ms wall */
 	munit_assert_int64(cpu_us, <, wall_us / 10);  /* < 10% busy */
 
-	close(pipefd[0]); close(pipefd[1]);
+	xtc_test_close_pipe(rfd, wfd);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }

@@ -394,6 +394,15 @@ struct xtc_loop {
 	 * threaded ownership = magazine fast path is lock-free. */
 	struct xtc_slab *timer_slab;
 
+	/* Handles xtc_timer_set has returned and xtc_timer_detach has not
+	 * taken back.  Each one holds its timer's slab block until
+	 * xtc_loop_destroy, so a caller that forgets to detach leaks (a
+	 * bounded leak, but an invisible one): __xtc_timer_loop_fini
+	 * reports a non-zero count, and xtc_inspect_loops publishes it as
+	 * timers_held.  Incremented by xtc_timer_set, decremented by
+	 * xtc_timer_detach, both of which may run on any thread. */
+	int n_timer_handles;
+
 	/* Per-loop task-struct free-list: a plain single-threaded LIFO of
 	 * recycled task structs (linked through their q_next while free).
 	 * xtc_task_spawn pops from it instead of malloc'ing, and a
@@ -659,6 +668,16 @@ void __xtc_timer_park_release(xtc_timer_t *t);
  * caller holds a reference.  Defined in timer.c. */
 int  __xtc_timer_try_cancel(xtc_timer_t *t);
 int64_t      __xtc_timer_heap_next_deadline(xtc_loop_t *loop);
+/*
+ * Timer-side teardown, called once from xtc_loop_destroy AFTER the timer
+ * slab is destroyed.  Reports the handles xtc_timer_set returned that
+ * xtc_timer_detach never took back: each held its slab block for the
+ * loop's life, which is a bounded but silent leak, so a non-zero count
+ * reaches the debug log where a caller can see it.  It reads only the
+ * loop's counter, never a timer block -- NB: a per-handle walk added
+ * here would walk freed memory.  Defined in timer.c.
+ */
+void __xtc_timer_loop_fini(xtc_loop_t *loop);
 void __xtc_task_cancel_park_timer(xtc_task_t *self);
 /* xtc_task_park_on_timer on an absolute mono deadline (task.c). */
 int  __xtc_task_park_on_timer_at(xtc_task_t *self, int64_t deadline_ns);

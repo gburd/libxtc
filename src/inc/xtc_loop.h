@@ -155,7 +155,8 @@ XTC_API int  xtc_timer_cancel(xtc_timer_t *timer);
  * released.  The handle must not be used afterwards.  A handle that is
  * never released stays valid until xtc_loop_destroy, as before 1.55.1.
  * Pass NULL as xtc_timer_set's out_timer to need no handle at all.
- * Returns XTC_OK, or XTC_E_INVAL for NULL.  Any thread.
+ * Returns XTC_OK, or XTC_E_INVAL for NULL and for a handle already
+ * detached.  Any thread.
  */
 XTC_API int  xtc_timer_detach(xtc_timer_t *timer);
 

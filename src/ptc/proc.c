@@ -7068,6 +7068,8 @@ xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user)
 		    xtc_atomic_load_u64(&loop->n_tasks_run, xtc_mo_relaxed);
 		infos[n].steals =
 		    xtc_atomic_load_u64(&loop->n_steals, xtc_mo_relaxed);
+		infos[n].timers_held =
+		    xtc_atomic_load_i32(&loop->n_timer_handles, xtc_mo_relaxed);
 		n++;
 	}
 	(void) __proc_mtx_unlock(&__lt_lock);

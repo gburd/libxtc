@@ -702,17 +702,17 @@ xtc_yield(void)
 /* PUBLIC: int __xtc_coro_preempt __P((void *)); */
 /*
  * Signal-context involuntary yield (M_PREEMPTION Phase 2b), fcontext
- * substrate.  On x86-64 Linux (glibc) this is the SAME redirect the
- * ucontext substrate uses: the handler rewrites the interrupted RIP/RSP
- * so sigreturn resumes the fiber, on its own stack, in
+ * substrate.  On x86-64 Linux this is the SAME redirect the ucontext
+ * substrate uses: the handler rewrites the interrupted RIP/RSP so
+ * sigreturn resumes the fiber, on its own stack, in
  * __xtc_preempt_trampoline, which saves the interrupted register file
  * and vector state, calls xtc_yield() -- here a guarded jump_fcontext --
  * and returns to the interrupted instruction.  Nothing in that path
  * depends on how the scheduler switch saves its context.  It declines
  * (returns 0) while a switch is in flight (g_in_preempt), inside the
- * trampoline, and off a fiber.  On aarch64 Linux (glibc or musl) it is
- * likewise the shared redirect (rt_sigreturn on the kernel's in-place
- * signal frame).  Elsewhere (x86-64 musl, macOS) it declines, and the
+ * trampoline, and off a fiber.  On aarch64 Linux it is likewise the
+ * shared redirect (rt_sigreturn on the kernel's in-place signal frame).
+ * Both are libc-independent.  Elsewhere (macOS) it declines, and the
  * timer falls back to Phase 1 cooperative-assisted preemption.
  */
 int

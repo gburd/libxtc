@@ -157,6 +157,7 @@ write_cases() {
 		"104;test_sim_par;0;1;(a dispatching fiber that died in fn|a worker ran fn on a dead dispatch's arg)" \
 		"105;test_sim_par;0;1;a worker ran fn on a dead dispatch's arg" \
 		"128;test_sim_par;0;1;parked in fn" \
+		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence

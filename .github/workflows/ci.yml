@@ -229,6 +229,80 @@ jobs:
           echo "musl: execinfo + ucontext absent (fctx substrate active); backtrace tier:"
           grep -E 'define XTC_HAVE_(BUILTIN_UNWIND|LIBUNWIND) 1' build_musl/xtc_config.h \
             || echo "  (stub backtrace -- toolchain did not link an unwinder in the probe)"
+      - name: Confirm the x86-64 redirect is active on musl
+        # 2.4 admitted musl to the x86-64 signal-context redirect (it
+        # reads the kernel's own signal ucontext, which musl spells the
+        # same way glibc does).  The 14 test_preempt_p2 cases that
+        # measure the redirect SKIP when it is off, and a skip does not
+        # fail a job -- so assert the redirect is on rather than trust
+        # the suite's exit status.
+        #
+        # The probe enables involuntary preemption for real instead of
+        # reading a compile-time constant.  Two reasons.  The cases skip
+        # on `!xtc_preempt_supported() || !__xtc_coro_preempt_effective()`,
+        # and xtc_preempt_supported() is a RUNTIME probe (it calls
+        # timer_create(CLOCK_THREAD_CPUTIME_ID)), so a constant cannot
+        # see it fail.  And xtc_runtime_set_preempt_involuntary(1) is
+        # what a caller actually does: it needs the redirect AND a
+        # preemptible range, and it declines with XTC_E_NOSYS otherwise
+        # (measured: drop the XTC_PREEMPTIBLE below and it returns -3,
+        # "libxtc is linked statically ... not preemptible by default").
+        # xtc_preempt_involuntary_supported() is not worth a second call
+        # here: it is a one-line forward to
+        # __xtc_coro_preempt_effective() (src/ptc/preempt.c), so testing
+        # both would test one constant twice.
+        run: |
+          printf '%s\n' \
+            '#include "xtc_runtime.h"' \
+            '#include "xtc_preempt.h"' \
+            '#include "xtc_preempt_involuntary.h"' \
+            '#include <stdio.h>' \
+            'extern int __xtc_coro_preempt_effective(void);' \
+            'XTC_PREEMPTIBLE static void nop(void) { }' \
+            'int main(void) {' \
+            '  int eff, sup, rc, on;' \
+            '  nop();' \
+            '  eff = __xtc_coro_preempt_effective();' \
+            '  sup = xtc_preempt_supported();' \
+            '  rc = xtc_runtime_set_preempt_involuntary(1);' \
+            '  on = xtc_runtime_get_preempt_involuntary();' \
+            '  printf("eff=%d supported=%d set_rc=%d on=%d\n",' \
+            '      eff, sup, rc, on);' \
+            '  return (eff && sup && rc == XTC_OK && on == 1) ? 0 : 1;' \
+            '}' > /tmp/eff.c
+          musl-gcc -I build_musl -I src/inc -o /tmp/eff /tmp/eff.c \
+            build_musl/libxtc.a -pthread
+          /tmp/eff || { echo "musl x86-64 redirect is not active"; exit 1; }
+          echo "musl: the x86-64 signal-context redirect is active"
+      - name: Backtrace on musl (builtin unwind tier, and libunwind)
+        # KI-041: the libunwind tier had never run on a real musl host.
+        # Run the builtin tier always, and the libunwind tier when this
+        # runner has a MUSL libunwind.  Ubuntu's libunwind-dev is the
+        # glibc build, which musl-gcc cannot link, so the tier is
+        # normally absent here; KI-041's libunwind run is recorded from a
+        # native pkgsMusl toolchain.
+        run: |
+          make -C build_musl test_backtrace
+          ./build_musl/test_backtrace
+          # Decide on a measured fact, not on configure's exit status:
+          # --with-libunwind=yes does NOT fail when the probe finds no
+          # libunwind, it warns and selects the builtin tier (status 0),
+          # so a configure-status test would skip on a real failure and
+          # a bare grep would fail the job on a correct tree.
+          printf '%s\n' '#include <libunwind.h>' \
+            'int main(void) { unw_context_t c; return unw_getcontext(&c); }' \
+            > /tmp/unw.c
+          if ! musl-gcc -o /tmp/unw /tmp/unw.c -lunwind 2>/dev/null; then
+            echo "musl: no musl libunwind on this runner; the builtin" \
+                 "tier above is the one this job covers"
+            exit 0
+          fi
+          mkdir -p build_musl_unw && cd build_musl_unw
+          CC=musl-gcc ../dist/configure --with-tls=none --without-liburing \
+            --with-libunwind=yes
+          grep -q 'define XTC_HAVE_LIBUNWIND 1' xtc_config.h \
+            || { echo "libunwind links but configure did not select it"; exit 1; }
+          make -j"$(nproc)" && make test_backtrace && ./test_backtrace
 
   musl-aarch64:
     # musl libc on aarch64, natively: Alpine in docker on GitHub's arm64

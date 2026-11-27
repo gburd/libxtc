@@ -158,6 +158,20 @@ entry of the same kind, `xtc_chan_broadcast_create`, through
 offsets, as in `xtc_lwlock_t`.  `scripts/compat-check.sh v2.1.2` runs
 2.1.2's consumer against 2.2.0's `libxtc.a` and `libxtc.so`.
 
+2.3 to 2.4 grows one stable-tier struct, so abidiff reports it against
+that struct's function:
+
+| function | struct (bytes, x86-64) | change |
+|---|---|---|
+| `xtc_inspect_loops` | `xtc_loop_info_t` 40 -> 48 | appended `timers_held` |
+
+It is an append to a size-first struct, which a minor may make, and the
+direction is the safe one: `xtc_inspect_loops` hands the struct to a
+callback, so the library owns the buffer and a 2.3 consumer reads a
+prefix of it.  Read `timers_held` behind `XTC_FIELD_OK`.  (2.4's other
+ABI changes are in the experimental tier: `xtc_batch_async_opts_t`
+above, and the new experimental headers.)
+
 ## Symbol versions and the export set (ENFORCED)
 
 `dist/libxtc.map` is an ELF version script whose base node, `XTC_2.0`,

@@ -160,3 +160,12 @@ test_sim_sqlxtc_reopen  1          1   bug79: a dropped table's id (and rows) re
 # thread's auto-seed mixed in its TLS address, so the key and the tree
 # differed per process under ASLR.  The clean build replays it.
 test_sim_sqlxtc_evict   4          1   rngseed: a setup-time RAND draw took the TLS address; fixed libxtc "os_rand: seed from the virtual clock alone outside a sim run"
+# p170/kifix-a (2.4), KI-058.  The offset-1 seed FAILS on the planted
+# build of bug 160 SVR_STOP_LOSTREPLY ("the server handled 8 calls but 7
+# replied -- a call racing the stop applied its update and lost its
+# reply", plus "an errored call moved the accumulator") and passes
+# clean.  It is the FIRST offset that does: of offsets 0..7 the plant is
+# caught at 1 and 6, and offset 1's single run also exercises BOTH
+# outcomes (a served call and a refused one), so it proves the race
+# happened rather than that the stop landed clear of every call.
+test_sim_svr_stop_race  1          1   bug160 SVR_STOP_LOSTREPLY: a call racing xtc_svr_stop must either reply or error, never apply its update and lose its reply

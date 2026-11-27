@@ -143,6 +143,14 @@ typedef struct xtc_loop_info {
 	int      n_alive;           /* live tasks (procs + plain tasks) */
 	uint64_t tasks_run;
 	uint64_t steals;
+	/*
+	 * Handles xtc_timer_set returned that xtc_timer_detach has not taken
+	 * back (2.4).  Each holds its timer's block until xtc_loop_destroy,
+	 * so a number that only grows is a caller forgetting to detach.  Not
+	 * an error on its own: a live timer's handle is legitimately held
+	 * until it fires or is cancelled.
+	 */
+	int      timers_held;
 } xtc_loop_info_t;
 
 /* Enumeration callbacks: return 0 to continue, nonzero to stop early. */

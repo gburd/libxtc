@@ -16,6 +16,7 @@
 #include "xtc_slab.h"
 #include "xtc_proc.h"
 #include "xtc_future.h"
+#include "xtc_inspect.h"   /* xtc_loop_info's timers_held (Tm17) */
 
 
 /* [Tm5] basic */
@@ -769,6 +770,117 @@ test_fire_clears_own_slot(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * [Tm17_held_handles_counted] An xtc_timer_set handle the caller never
+ * detaches holds its timer's slab block until xtc_loop_destroy.  That is
+ * the documented contract, not a bug, but it is invisible: nothing in a
+ * clean run says a handle was left behind.  The loop now counts them,
+ * reports a non-zero count from xtc_loop_destroy at debug level, and
+ * publishes the live count as xtc_loop_info's timers_held.
+ *
+ * The body runs inside a proc, because xtc_inspect_loops enumerates the
+ * loops the proc table knows and a loop with no proc on it is not one of
+ * them.  It sets TM17_N timers keeping every handle and asserts the
+ * count is exactly TM17_N through that public surface, then detaches
+ * half and asserts it falls to exactly the other half, so the test pins
+ * the number rather than merely "non-zero".  It then detaches one of
+ * those handles a SECOND time: the count must not move, because a count
+ * driven negative would silence the report for a loop that really is
+ * leaking.  The remaining handles are
+ * left un-detached on purpose: destroying the loop with them outstanding
+ * is the case the report exists for, and it must stay leak-free (ASan
+ * runs this suite).
+ */
+#define TM17_N 7
+static int g_tm17_seen;
+static int g_tm17_loop_id;
+static int g_tm17_ran;
+static xtc_loop_t *g_tm17_loop;
+
+static void
+tm17_cb(void *user)
+{
+	(void)user;
+}
+
+static int
+tm17_visit(const xtc_loop_info_t *info, void *user)
+{
+	(void)user;
+	if (info->loop_id != g_tm17_loop_id)
+		return 0;
+	if (XTC_FIELD_OK(info, timers_held))
+		g_tm17_seen = info->timers_held;
+	return 1;
+}
+
+static int
+tm17_held(void)
+{
+	g_tm17_seen = -1;
+	munit_assert_int(xtc_inspect_loops(tm17_visit, NULL), >, 0);
+	return g_tm17_seen;
+}
+
+static void
+tm17_proc(void *a)
+{
+	static xtc_timer_t *h[TM17_N];
+	int i;
+	(void)a;
+
+	g_tm17_loop_id = (int)g_tm17_loop->id;
+	munit_assert_int(tm17_held(), ==, 0);
+
+	/* Far-future deadlines: none fires during the test, so the count
+	 * reflects the handles alone. */
+	for (i = 0; i < TM17_N; i++)
+		munit_assert_int(xtc_timer_set(g_tm17_loop,
+		    60 * XTC_NS_PER_SEC, tm17_cb, NULL, &h[i]), ==, XTC_OK);
+	munit_assert_int(tm17_held(), ==, TM17_N);
+
+	/* A timer set with no out_timer is not counted: nobody holds it.
+	 * Zero delay so it fires at once rather than holding the loop. */
+	munit_assert_int(xtc_timer_set(g_tm17_loop, 0, tm17_cb, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(tm17_held(), ==, TM17_N);
+
+	/* Cancel every timer before returning, so the loop is not waiting on
+	 * a 60 s deadline; cancelling does NOT release the handle, which is
+	 * the point -- the count must still be the handles held. */
+	for (i = 0; i < TM17_N; i++)
+		(void)xtc_timer_cancel(h[i]);
+	for (i = 0; i < TM17_N / 2; i++)
+		munit_assert_int(xtc_timer_detach(h[i]), ==, XTC_OK);
+	munit_assert_int(tm17_held(), ==, TM17_N - TM17_N / 2);
+
+	/* A second detach of a handle already detached releases nothing, so
+	 * it must not move the count either.  It reports XTC_E_INVAL: the
+	 * handle is spent, which is the same answer a NULL or a park timer
+	 * gets. */
+	munit_assert_int(xtc_timer_detach(h[0]), ==, XTC_E_INVAL);
+	munit_assert_int(tm17_held(), ==, TM17_N - TM17_N / 2);
+	g_tm17_ran = 1;
+}
+
+static MunitResult
+test_held_handles_counted(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	g_tm17_ran = 0;
+	munit_assert_int(xtc_loop_create(&g_tm17_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_tm17_loop, tm17_proc, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(g_tm17_loop), ==, XTC_OK);
+	munit_assert_int(g_tm17_ran, ==, 1);
+	/* Destroy with the undetached handles outstanding -- the case the
+	 * report is for.  It must stay leak-free: those blocks go with the
+	 * timer slab, and ASan runs this suite. */
+	xtc_loop_destroy(g_tm17_loop);
+	g_tm17_loop = NULL;
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/Tm5_basic",            test_timer_basic,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Tm6_order",            test_order,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -785,6 +897,7 @@ static MunitTest tests[] = {
 	{ "/Tm14_future_timeout_reclaimed", test_future_timeout_reclaimed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Tm15_heap_slots_consistent", test_heap_slots_consistent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Tm16_fire_clears_own_slot", test_fire_clears_own_slot, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/Tm17_held_handles_counted", test_held_handles_counted, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m3/timer", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
