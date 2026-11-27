@@ -22,11 +22,14 @@
 
 /*
  * XTC_CORO_REDIRECT_X86_64: this build implements the x86-64 Linux
- * signal-context redirect (Phase 2b-arch).  Either substrate, either
- * libc: the redirect reads and rewrites the kernel's own signal
- * ucontext, whose REG_RIP / REG_RSP / gregs musl's <bits/signal.h>
- * defines exactly as glibc does, and the trampoline makes raw
- * syscalls.  Verified on musl with test/m14/test_preempt*.
+ * signal-context redirect (Phase 2b-arch).  Either substrate: the
+ * redirect reads and rewrites the kernel's own signal ucontext, whose
+ * REG_RIP / REG_RSP / gregs musl's <bits/signal.h> defines exactly as
+ * glibc does, and the trampoline makes raw syscalls.  Tested on glibc
+ * (both substrates) and on musl (fcontext, its only substrate there):
+ * test/m14/test_preempt*.  Note that the macro admits any non-glibc
+ * libc, bionic and uclibc-ng included; the layout argument holds for
+ * them (the kernel builds the frame) but nothing has run there.
  */
 #if defined(__x86_64__) && defined(__linux__) && !defined(__APPLE__) && \
     !defined(XTC_AMALGAMATION)

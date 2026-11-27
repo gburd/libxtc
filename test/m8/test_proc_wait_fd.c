@@ -31,7 +31,9 @@
  * Process CPU seconds and a monotonic wall clock, portably.  POSIX gets
  * CLOCK_PROCESS_CPUTIME_ID and CLOCK_MONOTONIC; Windows gets
  * GetProcessTimes (kernel+user, in 100 ns units), which is the clean
- * Win32 equivalent, and GetTickCount64 for the wall side.  Same
+ * Win32 equivalent, and __os_clock_mono (QPC there) for the wall side,
+ * not GetTickCount64, whose ~15.6 ms granularity is too coarse next to
+ * this test's 150 ms floor.  Same
  * precedent as test_proc's park-CPU check, and it is worth more on
  * Windows: the IOCP backend's 8 ms AFD repoll sweep is exactly the kind
  * of thing a regression turns into a spin.

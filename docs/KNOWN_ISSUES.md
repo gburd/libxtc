@@ -1745,7 +1745,7 @@ reachable under DST: the simulator runs no fiber inside a timer drain.
   times each with no failure, `/a64_sve_state` and `/a64_x16_preserved`
   included; they used to skip.  `test_preempt_p2` now fails, rather than
   skips, on an aarch64 Linux build without the redirect.  (2.4: x86-64
-  musl too; see below.)
+  musl too; see the CHANGED (2.4) section at the top.)
 * **DTrace, verified on FreeBSD 15.1.**  An `--enable-dtrace` build's
   `gmake check` passes, and `test_probes` there checks the real thing
   (as root, or through passwordless `sudo`): `dtrace -l` lists all 30
@@ -3920,15 +3920,20 @@ and pinned in `test/sim/corpus/seeds.txt`.
 
 ## io_common.c coverage
 
-**Status:** closed this round.  The four `io.init.*` fault-injection
+**Status:** closed for the allocation-failure edges.  The four
+`io.init.*` fault-injection
 points (calloc/pipe/fcntl/backend fail) cover the init failure paths,
 `/io/null_guards` and `/io/wakeup_roundtrip` (test/coverage/
 test_fault_inject.c) cover the NULL rejections and the live wakeup
 round-trip, and `/io` in test/coverage/test_oom_sweep.c (2.4) covers the
-per-backend create/register/poll/destroy cleanup edges: it fails the Nth
+per-backend create/register/poll/del allocations with the destroy
+checked for leaks: it fails the Nth
 allocation of the sequence for N = 1, 2, ... and asserts for every N
 that the call returns an error rather than a half-built object, and that
 nothing allocated during the step is still live after the destroy.
+The registry grows by two fds there, so the capacity-growth path past
+the initial grow is covered on io_uring only
+(`/m2/io_register/R7_overflow_no_leak`), not per backend.
 
 That sweep is per-backend by construction, since it runs whatever
 backend the build selected and logs which: io_uring sweeps 7

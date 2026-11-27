@@ -418,8 +418,8 @@ MinGW64 with `CC=clang`:
 (`test_proc_wait_fd` was a third until 2026-11-27; it now links and
 passes here, 4/4 with the Linux-only `/no_probe_per_park` skip.)
 
-The 47 that build pass 48/48 (the 2 TLS handshake cases SKIP, same
-reason as MinGW64).  Tracking the three Windows ports in
+The 48 that build pass 48/48 (the 2 TLS handshake cases SKIP, same
+reason as MinGW64).  Tracking the two remaining Windows ports in
 [PLAN.md](https://codeberg.org/gregburd/libxtc/src/branch/main/PLAN.md).
 
 ## MSVC cl.exe
