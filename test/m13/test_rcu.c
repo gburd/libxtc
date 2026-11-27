@@ -29,6 +29,7 @@
 #include "xtc_async.h"
 #include "xtc_tail.h"
 #include "xtc_inject.h"
+#include "coro_int.h" /* __xtc_current_task (test-internal) */
 
 /* Counter incremented by the free function. */
 static int g_freed_count;
@@ -1345,18 +1346,28 @@ test_retire_async_stress(const MunitParameter p[], void *d)
  * past read_unlock, and the loop's destroy freed a parked fiber without
  * its slot, so every later xtc_rcu_synchronize in the process waited
  * forever.  The synchronize runs on a helper thread with a 2 s deadline,
- * so a hang is a failure rather than a stuck test.  The destroy route
+ * so a hang is a failure rather than a stuck test.  * The destroy route
  * also checks the case that is NOT released: a loop that has stopped but
  * still exists could run the parked fiber again, so a synchronize waits
  * for it until the loop is destroyed.
+ *
+ * The recycle route checks the struct really is reused (a spawn from the
+ * loop's own thread takes it off the owner-only free list), then that
+ * the new fiber's read side is visible: a synchronize must WAIT while it
+ * is inside.  A struct that kept the dead fiber's nest > 0 would hide
+ * the new reader from synchronize, because its read_lock would not be
+ * the outermost and would publish no epoch, and the object it is reading
+ * would be freed under it.
  */
 static xtc_pid_t g_dg_victim;
-static int g_dg_in, g_dg_synced;
+static int g_dg_in, g_dg_synced, g_dg_reading, g_dg_release;
+static xtc_task_t *g_dg_dead_task, *g_dg_new_task;
 
 static void
 dg_exit_inside(void *arg)
 {
 	(void)arg;
+	g_dg_dead_task = __xtc_current_task();
 	xtc_rcu_read_lock();
 	xtc_atomic_store_i32(&g_dg_in, 1, xtc_mo_release);
 	(void)xtc_exit_self(0);
@@ -1389,12 +1400,49 @@ dg_stopper(void *arg)
 	(void)xtc_loop_stop(arg);
 }
 
+/* Inside a read side until the test releases it. */
 static void
-dg_lock_unlock(void *arg)
+dg_recycled_reader(void *arg)
 {
 	(void)arg;
+	g_dg_new_task = __xtc_current_task();
 	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_dg_reading, 1, xtc_mo_release);
+	while (!xtc_atomic_load_i32(&g_dg_release, xtc_mo_acquire))
+		(void)xtc_proc_sleep(1000LL * 1000);
 	xtc_rcu_read_unlock();
+}
+
+/*
+ * On the loop: let a fiber exit inside a read side, then spawn a reader
+ * once its struct is back on the free list.  Both spawns run on the
+ * loop's own thread, so the second takes the first's struct off the
+ * owner-only free list, which is what makes this a real recycle.  A
+ * failed spawn sets g_dg_reading to -1, so the test fails instead of
+ * waiting for a reader that never starts.
+ */
+static void
+dg_recycle_parent(void *arg)
+{
+	int i;
+
+	if (xtc_proc_spawn(arg, dg_exit_inside, NULL, NULL, NULL) != XTC_OK) {
+		xtc_atomic_store_i32(&g_dg_reading, -1, xtc_mo_release);
+		return;
+	}
+	while (!xtc_atomic_load_i32(&g_dg_in, xtc_mo_acquire))
+		xtc_yield();
+	for (i = 0; i < 10; i++)
+		xtc_yield();
+	if (xtc_proc_spawn(arg, dg_recycled_reader, NULL, NULL, NULL) != XTC_OK)
+		xtc_atomic_store_i32(&g_dg_reading, -1, xtc_mo_release);
+}
+
+static void *
+dg_loop_runner(void *arg)
+{
+	(void)xtc_loop_run(arg);
+	return NULL;
 }
 
 static void *
@@ -1437,24 +1485,44 @@ dg_route(const MunitParameter p[], void *d)
 {
 	const char *route = munit_parameters_get(p, "route");
 	xtc_loop_t *l = NULL;
-	pthread_t th;
-	int started = 0;
+	pthread_t th, lt;
+	int started = 0, hidden;
 	(void)d;
 
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_dg_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_dg_reading, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_dg_release, 0, xtc_mo_seq_cst);
 	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
-	if (strcmp(route, "exit") == 0 || strcmp(route, "recycle") == 0) {
+	if (strcmp(route, "exit") == 0) {
 		munit_assert_int(xtc_proc_spawn(l, dg_exit_inside, NULL, NULL,
 		                     NULL),
 		    ==, XTC_OK);
 		munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
-		if (strcmp(route, "recycle") == 0) {
-			munit_assert_int(xtc_proc_spawn(l, dg_lock_unlock, NULL,
-			                     NULL, NULL),
-			    ==, XTC_OK);
-			munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
-		}
+	} else if (strcmp(route, "recycle") == 0) {
+		/*
+		 * The loop runs on its own thread here, so the reader can
+		 * sit inside its read side while this thread synchronizes.
+		 */
+		munit_assert_int(xtc_proc_spawn(l, dg_recycle_parent, l, NULL,
+		                     NULL),
+		    ==, XTC_OK);
+		munit_assert_int(pthread_create(&lt, NULL, dg_loop_runner, l),
+		    ==, 0);
+		while (!xtc_atomic_load_i32(&g_dg_reading, xtc_mo_acquire))
+			sched_yield();
+		munit_assert_int(xtc_atomic_load_i32(&g_dg_reading,
+		                     xtc_mo_acquire),
+		    ==, 1);
+		munit_assert_ptr_equal(g_dg_new_task, g_dg_dead_task);
+		th = dg_sync_start();
+		hidden = dg_sync_wait(th, 200);
+		xtc_atomic_store_i32(&g_dg_release, 1, xtc_mo_release);
+		munit_assert_int(pthread_join(lt, NULL), ==, 0);
+		if (hidden)
+			munit_error("route recycle: synchronize returned while "
+			            "the reader on a recycled task was inside");
+		started = 1;
 	} else if (strcmp(route, "kill") == 0) {
 		munit_assert_int(xtc_proc_spawn(l, dg_park_inside, NULL, NULL,
 		                     &g_dg_victim),
