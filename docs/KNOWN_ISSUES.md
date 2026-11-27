@@ -48,13 +48,28 @@ then took 4 s; with the bound the process stays at 13 MiB and fini takes
 under 10 ms.  `test/m13/test_rcu` `/retire_async_bound` holds a lock a
 reader waits on while it fills the list and checks the refusal is
 immediate.
-`xtc_rcu`'s fork handlers are registered when the library loads and
-cover every lock it uses, including its two record slabs, so a child
-never inherits one held; in the child, the read sides of the parent's
-other threads end (those threads do not exist there), while fibers keep
-theirs for the loops the child may run again.  See `xtc_rcu(3)`.
+`xtc_rcu`'s fork handler is registered when the library loads, runs in
+the child only, and makes no call at all: it assigns static initializers
+to the locks and condition variables and rebuilds the child's state with
+plain stores, before `fork` returns.  It has to, because on FreeBSD
+`pthread_cond_init` allocates with the public `calloc` and child handlers
+run in registration order, so a handler that allocated would hang every
+fork child of every program linked against libxtc; and a *prepare*
+handler that took an rcu lock would deadlock the parent inside `fork`.
+In the child, the read sides of the forking thread and of every fiber
+whose slot was first registered on it are kept; every other slot is
+dropped, since its thread does not exist there.  A kept but unresumed
+reader holds the grace period open just as a stopped loop's does, and
+`xtc_loop_fini` in the child releases it; a fiber that had migrated away
+from the forking thread is not kept and must not be resumed; inherited
+retirements are leaked without running a callback.  Where the thread-key
+table is unavailable (an unverified target, over 4096 registered threads,
+or a key collision) the child keeps no read sides and says so once in the
+log.  A child thread that synchronizes while still holding an inherited
+read side waits forever, as it would in the parent.  See `xtc_rcu(3)`.
 `test/m13/test_rcu` `/retire_async` (4 reader threads, 8,016 retirements,
-some of whose callbacks retire again) and `/retire_async_fork` test it.
+some of whose callbacks retire again), `/retire_async_fork` and the eight
+`/fork_*` cases test it.
 
 ## CHANGED (2.4): `xtc_rcu_synchronize` sleeps behind a slow reader
 

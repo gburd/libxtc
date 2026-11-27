@@ -61,9 +61,16 @@ XTC_API int  xtc_rcu_init(void);
  * callbacks run with no lock held and may retire again, retire_async,
  * or fork; fini returns when nothing is pending and no reclaimer runs.
  *
- * fork(): in the child the other parent threads' read sides end (those
- * threads do not exist there); the forking thread's own and its loops'
- * fibers' stand, as the child may run them.  xtc_rcu(3). */
+ * fork(): the child's handler rebuilds this state before fork returns.
+ * It keeps the read sides of the forking thread and of every fiber
+ * whose slot was first registered on it (the child may run those), and
+ * drops every other slot, since its thread does not exist there.  A
+ * kept reader the child never resumes holds the grace period open, as a
+ * stopped loop's does; xtc_loop_fini releases it.  A fiber that had
+ * migrated away is not kept and must not be resumed.  Inherited
+ * retirements are leaked, running no callback.  A child thread that
+ * synchronizes while still holding an inherited read side waits
+ * forever, as in the parent: unlock first.  xtc_rcu(3). */
 XTC_API void xtc_rcu_fini(void);
 
 /* Mark the start / end of a read-side critical section.  Reads
@@ -97,12 +104,13 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * xtc_rcu_synchronize, but not xtc_rcu_fini.  xtc_rcu_fini stops the
  * thread and runs every pending fn before it returns.  After fork() the
  * child's next xtc_rcu_retire_async starts its own thread, which frees
- * what the child inherited; fn must not fork() except to exec or
+ * only what the child itself retires: what it inherited is leaked, and
+ * no inherited fn runs there.  fn must not fork() except to exec or
  * _exit.  At most 65,536 retirements are pending (fixed); above that it
  * returns XTC_E_AGAIN at once and never waits, so it may be called with
  * a lock held that a reader waits on.  XTC_OK; XTC_E_INVAL for a NULL p
  * or fn; XTC_E_AGAIN above the bound; XTC_E_NOMEM (or the thread's start
- * failure, or XTC_E_RESOURCE if the fork handlers could not be
+ * failure, or XTC_E_RESOURCE if the fork handler could not be
  * registered at load) when it cannot be recorded.  On any error p is
  * still the caller's: on XTC_E_AGAIN and XTC_E_NOMEM alike, hand it to
  * xtc_rcu_retire (and synchronize later, holding no lock a reader can

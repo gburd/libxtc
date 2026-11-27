@@ -183,25 +183,66 @@ After
 .Xr fork 2 ,
 the child's only thread is the one that forked, and
 .Nm xtc_rcu
-starts over around it.
-Its own read side stands until it unlocks it; every other parent
-thread's read side ends in the child, because that thread does not
-exist there, so the child's
+rebuilds its state around that thread, inside the fork handler, before
+.Xr fork 2
+returns.
+.Pp
+The child keeps the read sides it can still account for: the forking
+thread's own, and those of every fiber whose reader slot was first
+registered on that thread.
+The forking thread's read side stands until it unlocks it, and a kept
+fiber's until the child runs that fiber's loop again and the fiber
+unlocks.
+A kept but unresumed reader holds every grace period open, exactly as a
+stopped loop's parked reader does in the parent, so a child that will
+not run an inherited loop should call
+.Fn xtc_loop_fini
+on it, which ends those read sides, before it synchronizes.
+Every other slot is dropped, because the thread it belongs to does not
+exist in the child and would never unlock it, so the child's
 .Fn xtc_rcu_synchronize
 does not wait for it.
-A fiber's read side is copied as it was: the child may run that
-fiber's loop again, and the fiber then unlocks it.
-A child that will not run a loop it inherited should destroy it before
-synchronizing, which ends those read sides.
+A fiber that migrated away from the forking thread is not kept, and the
+child must not resume it: its read side ended with the fork.
+So a child may run new loops of its own and the loops of the forking
+thread, and nothing else.
+.Pp
+Retirements the child inherits are leaked, and no inherited free
+function runs there: a callback may need threads, loops or locks the
+child does not have.
 No writer is parked in the child, and it has no reclaimer thread: its
 next
 .Fn xtc_rcu_retire_async
-starts one, which also frees what the child inherited.
-The fork handlers are registered when libxtc is loaded, and take every
-lock
-.Nm xtc_rcu
-uses for the length of the fork, so a child never inherits one held.
-If they cannot be registered (out of memory at load),
+starts one, which frees only what the child itself retires.
+.Pp
+A thread in the child that calls
+.Fn xtc_rcu_synchronize
+while still inside a read side it inherited waits forever, because it
+waits for itself.
+That is the same rule as in the parent, where a reader leaves its read
+side before it synchronizes; the fork makes it easier to reach by
+accident, since the inherited read side is not visibly local.
+Unlock first, or synchronize on another thread.
+.Pp
+The fork handler is registered when libxtc is loaded, runs in the child
+only, and makes no call of any kind: it assigns static initializers to
+the locks and condition variables and writes the rebuilt state out
+directly.
+It has to.
+On
+.Fx
+.Fn pthread_cond_init
+allocates with the public, interposable
+.Fn calloc ,
+and child handlers run in registration order, so a handler registered at
+load runs while the prepare handler of an allocator registered later
+still holds that allocator's lock; a handler that allocated would hang
+every fork child of every program linked against libxtc.
+For the mirror-image reason there is no prepare handler: one that took
+an rcu lock would deadlock the parent inside
+.Xr fork 2 ,
+since a thread can hold an rcu lock across an allocation.
+If the handler cannot be registered (out of memory at load),
 .Fn xtc_rcu_retire_async
 returns
 .Er XTC_E_RESOURCE .
@@ -209,7 +250,46 @@ On
 .Fx
 the shared library is linked
 .Fl z Cm nodelete ,
-so the handlers never outlive a dlclosed copy of it.
+so the handler never outlives a dlclosed copy of it.
+.Pp
+To find the forking thread's slots the handler may not read a
+thread-local, which in a shared library compiles to a call.
+Instead each thread claims an entry in a fixed table of 4096, keyed on
+its thread pointer, when it first registers a reader slot.
+The key is read with one instruction, and its spelling is chosen per
+target and verified there:
+.Bl -tag -width "x86-64 Darwin" -compact -offset indent
+.It x86-64 ELF
+.Li %fs:0
+(glibc, musl,
+.Fx ,
+illumos)
+.It x86-64 Darwin
+.Li %gs:0
+.It aarch64 ELF
+.Li tpidr_el0
+.It aarch64 Darwin
+.Li tpidrro_el0
+.It riscv64 ELF
+.Li tp
+.El
+.Pp
+A target not in that list, or a process in which the table proves
+unusable, takes the conservative path: the child keeps no read sides.
+That costs the child its inherited readers and is never unsafe, and the
+child's first rcu call reports it once.
+.Bd -literal -offset indent
+xtc_rcu: fork child kept no inherited read sides (owner table
+unavailable: unverified thread key, >4096 threads, or a
+collision).  See xtc_rcu(3) 'fork'.
+.Ed
+.Pp
+Those are its three causes: the target has no verified key, more than
+4096 threads have registered reader slots, or two live threads presented
+the same key.
+libxtc checks for the last and disables the table for the process when
+it happens, because keeping the wrong thread's read sides would be worse
+than keeping none.
 .Fn xtc_rcu_fini
 runs pending free functions with no lock held; one may retire again,
 call
