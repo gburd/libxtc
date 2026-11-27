@@ -2028,9 +2028,15 @@ in 28,000.
     database and truncates it.  sqlxtc 2.3 flushes its row log's
     nursery into run files once the log written since the last flush
     passes `--checkpoint-mb` (default 64 MiB) and deletes the log
-    segments below the flush boundary, so the log stays about
-    `--checkpoint-mb` plus a segment.  (Through 2.2 sqlxtc kept a
-    compacted log of the live rows, about the size of the live data.)
+    segments below the flush boundary, so the log segments stay about
+    `--checkpoint-mb` plus a segment.  The run files sit in the same
+    `NAME-wal` directory and hold every row version flushed since the
+    store was made: nothing merges them until phase (d) of the storage
+    redesign, so the directory grows with the write volume, not with
+    the live data (89 runs and 1.45 GiB after a 10-minute mixed
+    write load; 41 runs and 203 MiB for 140 MB of live rows).
+    (Through 2.2 sqlxtc kept a compacted log of the live rows, about
+    the size of the live data.)
     The measurements in the table are 2.0's.
   * **Per-entry overhead.**  Every table row carries a 20-byte version
     key (table id, rowid, inverted commit timestamp; about 9 bytes

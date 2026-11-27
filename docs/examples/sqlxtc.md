@@ -303,6 +303,21 @@ cannot be made durable blocks the page's home write, and a clean
 shutdown whose flush fails does not mark the store clean, so the next
 start replays the log.
 
+The page file can fill first.  With the default pool (256 pages) the
+buffer manager writes dirty pages back to make room long before the log
+segment is full.  The first page write-back that fails (ENOSPC, EIO)
+fail-stops the log in the same way: the server writes `sqlxtc: a page
+write-back failed (page N of file F): the store is read-only until
+restart, which replays the log` to stderr, every later write gets the
+`I/O error` reply, reads keep working, and the shutdown does not mark the
+store clean.  No dirty page is written back again (a retry cannot make
+an earlier failed write durable, and a full disk does not drain by
+retrying), so a statement that needs a page the pool cannot free fails
+with the error instead of waiting.  A restart replays the log and has
+every acknowledged row; it needs no space to start (its page file starts
+empty after the unclean close), and writes fail again once the disk is
+full again.
+
 A commit whose log record is durable has happened, even if writing its
 superseded version into the page file then fails.  The client is told
 the commit succeeded, the server fail-stops as above, and every later
@@ -312,8 +327,8 @@ file; the change is committed (a restart recovers it) and the database
 is read-only until restart`.  The restart replays the commit.
 
 **Page checksums (1.60).**  After a clean shutdown the next start trusts
-the page file and does not replay the log, so the page file must not
-lie.  Every page carries a CRC32C of its bytes and the low 32 bits of
+the page file's indexes rather than rebuild them, so the page file must
+not lie.  Every page carries a CRC32C of its bytes and the low 32 bits of
 its own page id, in 8 bytes of the node header (PostgreSQL's
 `data_checksums`, InnoDB's page checksum).  The buffer manager writes
 them into the image it writes out and checks them on every read from
@@ -323,13 +338,17 @@ page's offset (a misdirected write) is refused, never served.  The
 statement gets an error, `page checksum mismatch at pid N`, never the
 data, and the engine fail-stops its log exactly as for a failed log
 write: later writes are refused, no checkpoint replaces the log, and the
-shutdown does not mark the store clean.  The next start rebuilds the
-page file from the log.  After a clean shutdown the log holds the whole
-live tree plus every commit since, so the restart repairs the damage.
+shutdown does not mark the store clean.  The page file holds only the
+indexes and superseded versions: every start replays the log from the
+flush boundary, and the start after the damage discards the page file
+and rebuilds the indexes from the row log, so the restart repairs it.
 A commit is logged before it is applied, so a commit whose apply reached
 the damaged page reports the error but is in the log, and it is there
 after the restart (an error that is not a "not committed" answer, as
-with a failed log fsync).
+with a failed log fsync).  Run files carry the same checksum, but a run
+is the only copy of its rows, so a damaged run page is not repaired by
+a restart: its message names the run file (see the refusals under
+"On-disk format").
 The CRC32C is the log's (hardware-accelerated on x86-64 SSE4.2 and
 ARMv8).  A header checksum does not catch a *lost* write, a page that
 still holds an older, intact image of itself.  That would take a
@@ -382,10 +401,13 @@ connections, then closes every open one before it touches the store:
 - An idle connection closes at once.
 
 A connection still running a statement 5 s after the signal is
-cancelled.  A statement runs with cancellation deferred, so the cancel
-takes effect when it returns: a write that has not reached its commit by
-then commits nothing, and the connection may close before the
-statement's reply is sent.  Once every connection is closed the storage procs
+cancelled.  A statement runs with cancellation deferred, but its scans
+and joins check for a pending cancel every few hundred rows, so a long
+SELECT stops within a few milliseconds and the client gets `{"err":
+"statement cancelled: the connection was killed"}`.  A write that has
+not reached its commit by then commits nothing.  A statement that does
+no row work for that long (sorting rows it already has) finishes before
+the cancel takes effect.  Once every connection is closed the storage procs
 stop, the store is flushed and closed, and the process exits 0.  If any
 connection is still running 10 s after the signal (a statement that runs
 that long), the server writes `sqlxtc: the drain timed out: N
@@ -404,11 +426,18 @@ A store is a page file (`NAME.xstore`, or the path given) and a
 directory beside it, `NAME-wal`, that holds the write-ahead log's
 segments (`wal-NNNNNNNN.log`), the row log's `MANIFEST` and its run files
 (`rl-N.run`).  The rows live in the directory: never delete or move it
-apart from the page file.  A start refuses a page file that has been
+apart from the page file.  It holds the log segments (64 MiB each) back
+to the flush boundary, plus the one that holds it, and every run file:
+the runs hold every row version flushed since the store was made, and
+this release never merges them (phase (d) of the storage redesign
+does), so the directory grows with the write volume rather than the
+live data.  Size the disk for it.  A start refuses a page file that has been
 written beside a directory with no `MANIFEST` or no log segment, and
 refuses it again at every later start; it does not open an empty store
-over it.  A store from sqlxtc 2.2 and earlier (a page file and a
-one-file log at `NAME-wal`) is refused by name and not converted.
+over it.  A store from before the row log (sqlxtc as shipped in libxtc
+v2026.11.23, 2.1.x, and earlier: a page file and a one-file log at
+`NAME-wal`) is refused by name and not converted; see "Upgrading from
+an older store" below.
 
 A refused start changes no file, so each of these steps can be tried
 and undone:
@@ -426,6 +455,47 @@ and undone:
   restoring that segment opens the store; removing or truncating the
   page file does not.  The run files cannot be opened without it, so
   the alternative is to move the store aside and start a new one.
+- **A run file the `MANIFEST` names cannot be opened**: `sqlxtc row
+  log: DIR/rl-N.run, named by the MANIFEST, cannot be opened (REASON)`.
+  A run holds the only copy of the rows flushed into it, so restore
+  that file from a backup.  There is no salvage without it, as for a
+  lost boundary segment.
+- **A run page fails its checksum.**  If the page holds catalog rows,
+  the start is refused: `sqlxtc row log: page P of DIR/rl-N.run fails
+  its checksum or cannot be read`.  Otherwise the store opens, and the
+  first read of a row on that page gets `page checksum mismatch at page
+  P of DIR/rl-N.run: the row log is damaged ... a restart does not
+  repair it`, also written to stderr.  From then on every read fails
+  and the store is read-only until restart, and every start fails the
+  same way.  Restore `rl-N.run` from a backup.
+- **A page file of the older format beside a row-log directory**
+  (`NAME.xstore was written by an older sqlxtc`): the page file and the
+  directory are from different stores.  Put back the page file that
+  belongs to the directory, or remove it, and the start rebuilds the
+  indexes from the row log.
+
+### Upgrading from an older store
+
+There is no migration.  A store written by sqlxtc as shipped in libxtc
+v2026.11.23, 2.1.x, or earlier keeps its rows in the page file and its
+log in one file at `NAME-wal`.  This build refuses it by name and
+leaves both files as they were.  To move the data, run the older
+server on the old store, read every table out, and load it into a new
+store with this server:
+
+1. Start the older server on the old store, read-only in practice (send
+   it no writes).
+2. List the tables.  The older server cannot: it has no `sqlite_master`,
+   `sqlite_schema` or `PRAGMA table_list`.  Take the names from the
+   application's own schema (its `CREATE TABLE` statements).
+3. For each table, `PRAGMA table_info(NAME)` gives the columns and the
+   primary key, and `SELECT * FROM NAME` gives the rows.
+4. Start this server on a new path, run the application's `CREATE TABLE`
+   and `CREATE INDEX` statements, and insert the rows (in transactions
+   of a few thousand rows; a request carries at most 32 parameters).
+
+Keep the old store until the new one has every row (`SELECT count(*)`
+per table on both).
 
 The page file's format below is the one 2.0 writes and reads.  It is
 frozen: a change to anything below bumps the version field named with
@@ -1534,7 +1604,7 @@ primary key (`EXPLAIN QUERY PLAN` on the same file).
 cd examples/06_sqlxtc && make XTC_BUILD=../../build sqlxtc-server
 ./sqlxtc-server -d /var/tmp/demo.db &    # durable store /var/tmp/demo.db.xstore
 # then talk the Quack JSON protocol, or run the in-process test suite:
-make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-wal-recover test-btree
+make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-clean-restart test-flush-fail
 ```
 
 ---
