@@ -2070,7 +2070,7 @@ test_scope: $(srcdir)/../test/m8/test_scope.c \
 
 test_proc_wait_fd: $(srcdir)/../test/m8/test_proc_wait_fd.c \
 		$(srcdir)/../test/m8/munit.c $(STATIC_LIB)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m8 \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m8 -I$(srcdir)/../test/include \
 		-o $@ $(srcdir)/../test/m8/test_proc_wait_fd.c \
 		$(srcdir)/../test/m8/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 

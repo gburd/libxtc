@@ -3558,11 +3558,13 @@ must re-establish on santorini.  Round-1 notes that still stand:
 
   - **Clang64 POSIX-only test ports.**  `test_net_udp` used a bare
     `nanosleep` (absent in the Clang64/MinGW runtime) -- now portable
-    (a `test_msleep` shim).  `test_proc_wait_fd` still uses `pipe(2)` +
-    `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` + pthreads; porting it to
-    the socket-pipe compat is straightforward but must be verified on
-    the host before landing (an unverifiable Windows edit risks a
-    silent Linux regression), so it is deferred to a santorini pass.
+    (a `test_msleep` shim).  `test_proc_wait_fd` used `pipe(2)` +
+    `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` + pthreads; ported in 2.4
+    to `io_pipe_compat.h`, `GetProcessTimes` and `__os_thread_create`,
+    and verified on santorini under MSVC (native ARM64 and emulated
+    x64) and clang64 before landing: 4/4 pass, with the Linux-only
+    `/no_probe_per_park` fcntl-interposer case skipping.  It is now in
+    the `build_msvc.bat` gate.
   - **`test_proc::selective_receive` flake** (above): the cooperative
     equivalent (`test/otp/test_otp_proc_lib.c`) passes on every
     platform, so selective receive itself is correct; the flake is in
