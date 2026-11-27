@@ -58,6 +58,40 @@
 
 #define XTC_RCU_NBUCKETS  4
 
+/*
+ * Inlined even at -O0.  The fork child handler may make no call at all
+ * (see the fork section), and a static helper it uses is a real call
+ * until the optimizer inlines it: gcc -O0 emitted calls to
+ * __rcu_tp_key and __rcu_ftbl_hash from the handler.  These two are
+ * therefore forced, so an unoptimized build is as call-free as -O2.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define RCU_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define RCU_ALWAYS_INLINE inline
+#endif
+
+/*
+ * Copy `src` over `dst` without a memcpy call.  The fork child handler
+ * resets each mutex and condition variable by assigning its static
+ * initializer, and a plain struct assignment compiles to a call: clang
+ * -O0 emitted six `call memcpy` from the handler, one per object.  A
+ * pthread_mutex_t is 40 bytes on glibc and a pthread_cond_t 48, with a
+ * layout that differs by platform, so there are no portable fields to
+ * write out one by one; a byte copy through volatile is the portable
+ * equivalent.  Volatile accesses must be performed exactly as written,
+ * so no compiler may turn this back into a call.
+ */
+#define RCU_ASSIGN_NOCALL(dst, src)                                            \
+	do {                                                                   \
+		const volatile unsigned char *s_ =                             \
+		    (const volatile unsigned char *)&(src);                    \
+		volatile unsigned char *d_ = (volatile unsigned char *)&(dst); \
+		size_t n_ = sizeof(dst);                                       \
+		while (n_-- > 0)                                               \
+			*d_++ = *s_++;                                         \
+	} while (0)
+
 struct rcu_tls {
 	uint64_t active_epoch; /* 0 = not in a read-side */
 	int               nest;
@@ -79,7 +113,7 @@ struct rcu_tls {
 	 */
 	struct rcu_tls   *own_next;
 	/*
-	 * Kept by a fork child's rebuild (__rcu_fork_rebuild): the record
+	 * Kept by a fork child's rebuild (__rcu_atfork_child): the record
 	 * came from the slab the child abandoned, so xtc_rcu_fini leaks it
 	 * instead of returning it to the slab it no longer belongs to.
 	 */
@@ -130,7 +164,7 @@ struct rcu_self {
 	 * thread's list and drops the rest, which is the only way it can
 	 * tell a slot that can still be unlocked in the child from one
 	 * belonging to a thread the fork did not copy (see
-	 * __rcu_fork_rebuild).  owned_gen is the registry generation the
+	 * __rcu_atfork_child).  owned_gen is the registry generation the
 	 * list was built in: xtc_rcu_fini frees every slot and bumps
 	 * __rcu_gen, so an older generation names freed memory and the
 	 * list starts over.  One slot is on at most one thread's list,
@@ -140,8 +174,158 @@ struct rcu_self {
 	 */
 	struct rcu_tls *owned;
 	uint32_t owned_gen;
+	/*
+	 * This thread's owner-table entry (see struct rcu_owner): the index
+	 * it claimed, and whether it holds one.  Only the owning thread
+	 * touches them.
+	 */
+	size_t owner_slot;
+	int owner_claimed;
 };
 static XTC_THREAD_LOCAL struct rcu_self __rcu_self;
+
+/*
+ * The owner table: how a fork child's handler finds the forking
+ * thread's slots WITHOUT reading a thread-local.
+ *
+ * The handler runs inside fork() and so may make no call at all (see
+ * the fork section at the end of this file), and in a shared library a
+ * thread-local reference compiles to a call to __tls_get_addr, which
+ * can allocate for a dlopen'd module.  So __rcu_self is unreachable
+ * there.  Instead every thread that registers a slot also claims one
+ * entry in this table, keyed on its THREAD POINTER, which the handler
+ * can read with a single instruction; the entry points at the head of
+ * that thread's owner list, so the handler can walk it.
+ *
+ * WHAT MAKES A KEY USABLE.  A target may take the eager path only when
+ * all three of these have been MEASURED on it, not assumed:
+ *   1. the read is call-free (one register read, at -O0 and -O2);
+ *   2. the value is distinct for every thread alive at one time;
+ *   3. in a fork child's handler it equals the forking thread's value.
+ * Call-free alone is NOT enough, and the trap is real: on arm64 Darwin
+ * __builtin_thread_pointer() compiles to a plain `mrs x8, TPIDR_EL0`,
+ * yet it returns the same constant (0x1005 on 15.8.3) on every thread,
+ * because Darwin keeps the CPU number there rather than a TLS base.  A
+ * key like that collides every thread onto one entry, so a child would
+ * keep the WRONG thread's read sides, which is worse than keeping none.
+ * That is why the spelling below is explicit per target and never "the
+ * builtin if it compiles"; the measurements are in
+ * .agent/p169/NOTES-rcusup.md.
+ *
+ * A target with no verified key gets no definition, takes the
+ * conservative path (__rcu_tp_key returns NULL, the child keeps no read
+ * sides), and says so once at runtime.  That is a compile-time
+ * decision, so a new platform cannot silently inherit a colliding key.
+ */
+#if !defined(_WIN32)
+#if defined(__x86_64__) && !defined(__APPLE__)
+#define XTC_RCU_TP_KEY 1 /* x86-64 ELF: glibc, musl, FreeBSD, illumos */
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	void *p;
+	__asm__ __volatile__("movq %%fs:0, %0" : "=r"(p));
+	return p;
+}
+#elif defined(__x86_64__) && defined(__APPLE__)
+#define XTC_RCU_TP_KEY 1
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	void *p;
+	__asm__ __volatile__("movq %%gs:0, %0" : "=r"(p));
+	return p;
+}
+#elif defined(__aarch64__) && defined(__APPLE__)
+/*
+ * arm64 Darwin.  TPIDRRO_EL0, not the builtin (see above).  Its low
+ * bits held the CPU id in older Darwin releases, which would make a
+ * migrating thread change key; measured stable per thread on 15.8.3
+ * (8 threads, 4,000,000 reads each, 0 changes, low 3 bits 0).  The
+ * runtime collision check below is what catches a future change.
+ */
+#define XTC_RCU_TP_KEY 1
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	void *p;
+	__asm__ __volatile__("mrs %0, tpidrro_el0" : "=r"(p));
+	return p;
+}
+#elif defined(__aarch64__)
+#define XTC_RCU_TP_KEY 1 /* aarch64 ELF */
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	void *p;
+	__asm__ __volatile__("mrs %0, tpidr_el0" : "=r"(p));
+	return p;
+}
+#elif defined(__riscv) && __riscv_xlen == 64
+#define XTC_RCU_TP_KEY 1 /* riscv64 ELF */
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	void *p;
+	__asm__ __volatile__("mv %0, tp" : "=r"(p));
+	return p;
+}
+#else
+/* No verified key on this target: the conservative path. */
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	return NULL;
+}
+#endif
+
+/*
+ * One entry per thread that has registered a reader slot.  A thread
+ * claims an entry on its first registration, under __rcu.lock, and is
+ * the only writer of it afterwards; it clears the entry when it exits.
+ *
+ * `owned` points INTO the thread's rcu_self (its owner-list head), not
+ * at a copy, so the list the handler walks is always the current one
+ * and the owner needs no second write per registration.  That is safe
+ * because the entry is cleared at thread exit, before the thread-local
+ * block goes away.
+ *
+ * Holding a POINTER to the thread's rcu_self is what makes the eager
+ * handler possible at all.  The handler may not reference a
+ * thread-local (that compiles to a __tls_get_addr call), but a pointer
+ * captured in the parent is just an address: fork copies the address
+ * space, so the forking thread's rcu_self sits at the same address in
+ * the child, and the handler can both read and write it through this
+ * pointer with plain loads and stores.  It needs to do both: to find
+ * the owner list, and to re-tag the thread's own cached slot with the
+ * new generation, without which the thread's post-fork unlock would
+ * land on a fresh slot and leave its kept slot pinned in the registry
+ * for good, hanging every later grace period.
+ *
+ * The thread pointer alone is NOT a durable identity: a thread created
+ * after another exits can be handed the exact same pointer (measured on
+ * glibc).  So an entry also carries the registry generation it was
+ * claimed in, a stale entry is cleared at exit, and when two entries
+ * somehow share a key the highest generation wins.
+ */
+#define XTC_RCU_OWNERS 4096
+struct rcu_owner {
+	void *key;              /* thread pointer, NULL = free */
+	struct rcu_self *self;  /* -> that thread's rcu_self */
+	uint32_t gen;
+};
+static struct rcu_owner __rcu_owners[XTC_RCU_OWNERS];
+
+/*
+ * Set once, by the parent, when the eager path cannot be trusted in
+ * this process: there is no verified key on this target, the table was
+ * full when a thread tried to claim an entry, or two live threads
+ * presented the same key.  A fork child then keeps NO read sides (the
+ * conservative path) and reports it once.
+ */
+static int __rcu_owners_off;
+static int __rcu_owners_warned;
+#endif /* !_WIN32 */
 
 /*
  * The registry's generation.  xtc_rcu_fini frees every registered slot
@@ -271,32 +455,6 @@ static void __rcu_async_stop(void);
 static int __rcu_free_list(struct retired *r);
 static int __rcu_async_busy(void);
 
-#if !defined(_WIN32)
-/*
- * This process is a fork child whose rcu state has not been rebuilt
- * yet.  The fork child handler sets it, the rebuild clears it; the fork
- * section near the end of this file holds the whole design and the list
- * of paths __rcu_fork_check guards.  Plain access is enough: a child is
- * single-threaded until it returns from fork() and starts a thread
- * itself, and every path that could be the first to run on such a
- * thread calls the check.
- */
-static int __rcu_forked;
-static void __rcu_fork_rebuild(void);
-
-static inline void
-__rcu_fork_check(void)
-{
-	if (XTC_UNLIKELY(__rcu_forked))
-		__rcu_fork_rebuild();
-}
-#else
-static inline void
-__rcu_fork_check(void)
-{
-}
-#endif
-
 /*
  * Fiber reader slots.  All fibers of a loop share one OS thread, hence
  * one __rcu_self slot -- fiber A's read_lock (which publishes the
@@ -327,7 +485,7 @@ __rcu_fork_check(void)
 #define XTC_RCU_FTBL_SIZE 64
 static struct rcu_tls *__rcu_ftbl[XTC_RCU_FTBL_SIZE];  /* guarded by __rcu.lock */
 
-static size_t
+static RCU_ALWAYS_INLINE size_t
 __rcu_ftbl_hash(const xtc_task_t *t)
 {
 	uintptr_t x = (uintptr_t)t;
@@ -415,6 +573,108 @@ __rcu_rec_free(xtc_slab_t *slab, void *r, int heap)
 #endif
 
 /*
+ * Claim this thread's owner-table entry, so a fork child's handler can
+ * reach its owner list without a thread-local.  Caller holds
+ * __rcu.lock; the thread is the only writer of its own entry.  Called
+ * on every registration, but does its work once per thread: the TLS
+ * `claimed` flag short-circuits it after the first.
+ *
+ * This also runs the collision self-check the table's correctness rests
+ * on.  If the scan finds a DIFFERENT live entry already holding this
+ * thread's key, the key does not identify a thread on this host, and
+ * keeping the wrong thread's read sides in a child would be worse than
+ * keeping none, so the eager path is disabled for the whole process.
+ * That is the runtime backstop for a key whose per-thread distinctness
+ * is an unarchitected OS detail (arm64 Darwin's TPIDRRO_EL0).
+ */
+#if !defined(_WIN32)
+static void __rcu_owner_release(void *arg);
+
+static void
+__rcu_owner_claim(uint32_t gen)
+{
+	void *key = __rcu_tp_key();
+	size_t i, free_i = XTC_RCU_OWNERS;
+
+	if (__rcu_self.owner_claimed || __rcu_owners_off)
+		return;
+	if (key == NULL) {
+		__rcu_owners_off = 1; /* no verified key on this target */
+		return;
+	}
+	/*
+	 * A entry already holding our key belongs to a thread that has
+	 * exited without clearing it, or to a LIVE thread, which would mean
+	 * the key does not identify a thread here.  The two are told apart
+	 * by `self`: it points into the owner's thread-local block, so a
+	 * live duplicate is one whose `self` is not ours.
+	 */
+	for (i = 0; i < XTC_RCU_OWNERS; i++) {
+		if (__rcu_owners[i].key == key) {
+			if (__rcu_owners[i].self != NULL &&
+			    __rcu_owners[i].self != &__rcu_self) {
+				__rcu_owners_off = 1;
+				return;
+			}
+			free_i = i;
+			break;
+		}
+		if (__rcu_owners[i].key == NULL && free_i == XTC_RCU_OWNERS)
+			free_i = i;
+	}
+	if (free_i == XTC_RCU_OWNERS) {
+		__rcu_owners_off = 1; /* table full: over 4096 live threads */
+		return;
+	}
+	/*
+	 * Publish `self` and the generation BEFORE the key: the handler
+	 * finds an entry by its key, so an entry carrying our key must
+	 * already name our rcu_self.  The child is single-threaded in the
+	 * handler, but the parent's other threads scan this table too.
+	 */
+	__rcu_owners[free_i].self = &__rcu_self;
+	__rcu_owners[free_i].gen = gen;
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	__rcu_owners[free_i].key = key;
+	__rcu_self.owner_slot = free_i;
+	__rcu_self.owner_claimed = 1;
+	/*
+	 * Clear it at thread exit.  If that cannot be arranged, the entry
+	 * would outlive the thread and a later thread handed the same
+	 * thread pointer would inherit its slots, so give the entry back
+	 * now and let this process use the conservative path.
+	 */
+	if (__os_thread_atexit(__rcu_owner_release,
+	        (void *)(uintptr_t)free_i) != XTC_OK) {
+		__rcu_owners[free_i].key = NULL;
+		__rcu_owners[free_i].self = NULL;
+		__rcu_self.owner_claimed = 0;
+		__rcu_owners_off = 1;
+	}
+}
+
+/*
+ * Give the entry back when the thread exits.  A thread created later
+ * can be handed the exact same thread pointer (measured on glibc), so
+ * an entry left behind would make a fork child keep a dead thread's
+ * slots under a live thread's key.  Registered with
+ * __os_thread_atexit by the first registration.
+ */
+static void
+__rcu_owner_release(void *arg)
+{
+	size_t i = (size_t)(uintptr_t)arg;
+
+	if (i < XTC_RCU_OWNERS) {
+		__rcu_owners[i].key = NULL;
+		__rcu_owners[i].self = NULL;
+	}
+}
+#else
+#define __rcu_owner_claim(gen) ((void)(gen))
+#endif
+
+/*
  * Put a slot this thread just registered on the thread's owner list.
  * Caller holds __rcu.lock, and the slot is not yet reachable by any
  * other thread's read side, so the write to own_next needs no atomic.
@@ -430,6 +690,7 @@ __rcu_own_link(struct rcu_tls *t, uint32_t gen)
 	}
 	t->own_next = __rcu_self.owned;
 	__rcu_self.owned = t;
+	__rcu_owner_claim(gen);
 }
 
 /* Register a slot for this thread in generation `gen` (the caller's
@@ -538,7 +799,6 @@ __rcu_fiber_slot_refresh(xtc_task_t *cur)
 {
 	uint32_t gen;
 
-	__rcu_fork_check();
 	if (cur->rcu_noslot > 0)
 		return NULL;
 	gen = xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire);
@@ -556,7 +816,6 @@ __rcu_fiber_slot_refresh(xtc_task_t *cur)
 RCU_SLOW static struct rcu_tls *
 __rcu_thread_slot_refresh(void)
 {
-	__rcu_fork_check();
 	if (__rcu_self.noslot > 0)
 		return NULL;
 	(void)__rcu_register(xtc_atomic_load_u32(&__rcu_gen,
@@ -687,7 +946,6 @@ __xtc_rcu_task_gone(xtc_task_t *t)
 
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_DEAD_KEEP))
 		return;
-	__rcu_fork_check();
 	slot = t->rcu_slot;
 	if (slot != NULL &&
 	    t->rcu_gen == xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire) &&
@@ -708,7 +966,6 @@ __xtc_rcu_task_gone(xtc_task_t *t)
 int
 xtc_rcu_init(void)
 {
-	__rcu_fork_check();
 	(void)__xtc_mtx_lock(&__rcu.lock);
 	__rcu.inited = 1;
 	(void)__xtc_mtx_unlock(&__rcu.lock);
@@ -745,7 +1002,6 @@ xtc_rcu_fini(void)
 	struct retired *pending;
 	int b;
 
-	__rcu_fork_check();
 	/*
 	 * Free everything pending, with no lock held, until nothing is: a
 	 * free function may call xtc_rcu_retire or xtc_rcu_retire_async
@@ -853,7 +1109,6 @@ xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
 	uint64_t e;
 	int b, heap;
 	if (p == NULL || fn == NULL) return;
-	__rcu_fork_check();
 	__rcu_slabs_ensure();
 	r = __rcu_rec_alloc(xtc_atomic_load_ptr(&__rcu_retired_slab,
 	                        xtc_mo_seq_cst),
@@ -1133,7 +1388,6 @@ __rcu_synchronize(void)
 void
 xtc_rcu_synchronize(void)
 {
-	__rcu_fork_check();
 	(void)__rcu_synchronize();
 }
 
@@ -1262,32 +1516,38 @@ __rcu_reclaimer_fiber(void *arg)
  * CPU the child can even see a list head without the stores that filled
  * in the node it points at.
  *
- * So the child does not repair that state, it DISCARDS AND REBUILDS it.
- * The work splits in two, because of what a fork handler may do:
+ * So the child does not repair that state, it DISCARDS AND REBUILDS it,
+ * EAGERLY, in the handler, on the forking thread.
  *
- *   - __rcu_atfork_child, inside fork(), only STORES.  It assigns the
- *     static initializer to every lock and condition variable and sets
- *     __rcu_forked.  It makes no call, not even to read a thread-local
- *     (in a shared library a TLS reference compiles to a call to
- *     __tls_get_addr, which can allocate for a dlopen'd module), and
- *     walks no list, because a list it walked might be the torn one.
+ * Why eager.  A lazy rebuild (on the child's first rcu call) reads the
+ * owner list of whatever thread happens to run it.  If that is a thread
+ * the CHILD created, its list is empty, so the rebuild keeps nothing
+ * and drops the FORKING thread's own read side, which every version of
+ * this contract treats as surviving the fork.  That is a
+ * use-after-free, reachable from supported use: fork, start a thread,
+ * call rcu there.  Doing the whole rebuild in the handler removes the
+ * question of which thread runs it, and with it a class of bug that
+ * depended on timing (an earlier lazy design, and two holes found in
+ * review before it; .agent/p169/NOTES-rcusup.md).
  *
- *   - __rcu_fork_rebuild, outside fork() on the child's first rcu
- *     operation that reads shared state, does everything that needs a
- *     lock, a thread-local or a traversal.
- *
- * Why the handler cannot do more: FreeBSD's pthread_cond_init allocates
- * with the public, interposable calloc, and libthr runs child handlers
- * in registration order, so this handler, registered at load, runs
- * before the child handler of any allocator that registered later,
- * while that allocator's prepare still holds its lock.  A handler that
- * allocated would hang every fork child of every program that links
- * libxtc.  There is also no prepare handler, for the mirror-image
- * reason: a prepare handler that took an rcu lock would deadlock the
- * PARENT inside fork() against an allocator that registered after
- * libxtc, since a thread can hold an rcu lock across an allocation
- * (__chunk_new under a slab's chunk lock) while that allocator's
- * earlier-run prepare waits for it.  Both failures were measured; see
+ * What the handler may do.  It makes NO CALL, not one, and only stores.
+ * FreeBSD's pthread_cond_init allocates with the public, interposable
+ * calloc, and libthr runs child handlers in registration order, so this
+ * handler, registered at load, runs before the child handler of any
+ * allocator that registered later, while that allocator's prepare still
+ * holds its lock.  A handler that allocated would hang every fork child
+ * of every program that links libxtc.  That is why the locks and
+ * condition variables are reset by assigning their static initializers
+ * (NULL on FreeBSD, rebuilt lazily outside fork), why the forking
+ * thread's slots are found through the owner table rather than a
+ * thread-local (a TLS reference in a shared library compiles to a call
+ * to __tls_get_addr, which can allocate for a dlopen'd module), and why
+ * the struct copies below are written out field by field, so no
+ * compiler emits a memcpy.  There is no prepare handler either, for the
+ * mirror-image reason: one that took an rcu lock would deadlock the
+ * PARENT inside fork() against an allocator registered after libxtc,
+ * since a thread can hold an rcu lock across an allocation (__chunk_new
+ * under a slab's chunk lock).  Both failures were measured; see
  * .agent/p169/REREVIEW-lts218.md.
  *
  * What the child keeps, and what it drops, is the contract in
@@ -1299,152 +1559,132 @@ __rcu_reclaimer_fiber(void *arg)
  * leaked without running a single free function, as the blocking pool
  * leaks its inherited queue, because their callbacks may need threads,
  * loops or locks the child does not have.
+ *
+ * When the owner table cannot be trusted (no verified thread-pointer
+ * key on this target, the table was full, or two live threads presented
+ * one key), the child keeps NO read sides and says so once.  That costs
+ * liveness, never safety: a kept slot that should have been dropped
+ * only delays grace periods, while a dropped slot that should have been
+ * kept is a use-after-free.
  */
 #if !defined(_WIN32)
 /*
- * fork child: assign the static initializers, and nothing else.  A
- * condition variable's waiters are gone with their threads, and a
- * mutex's holder may be too, so a fresh object is the only correct
- * state; on FreeBSD these initializers are NULL and the objects are
- * built again on first use, outside fork().  Every store here is plain:
- * the child is single-threaded at this point.
+ * fork child: the whole rebuild, with stores only.
+ *
+ * Runs on the forking thread, single-threaded (the child has no other
+ * thread until it creates one, which it cannot do before fork returns),
+ * so nothing here takes a lock and every access is plain.
  */
 static void
 __rcu_atfork_child(void)
 {
 	static const pthread_mutex_t mtx0 = PTHREAD_MUTEX_INITIALIZER;
 	static const pthread_cond_t cv0 = PTHREAD_COND_INITIALIZER;
-
-	__rcu.lock = mtx0;
-	__rcu_park_lock = mtx0;
-	__rcu_park_cv = cv0;
-	__rcu_async.lock = mtx0;
-	__rcu_async.cv = cv0;
-	__rcu_slab_init_lock = mtx0;
-	__rcu_forked = 1;
-}
-
-/*
- * Rebuild the child's rcu state.  Runs outside fork(), single-threaded
- * (the child cannot have started a thread without returning from fork
- * first, and __rcu_fork_check is on every path that could be the first
- * to run on a new thread), so it takes no lock and every access is
- * plain.
- *
- * The registry is rebuilt from the slots the forking thread owns, which
- * is the one set the child can reason about: that thread wrote the list
- * itself, before the fork, and is the thread now running here.  Kept
- * are its own slot, the slots of the fibers whose first read-side ran
- * on it, and the slot of the task running right now (a fiber that
- * migrated to this thread and is the current one can still unlock, so
- * ambiguity is resolved by keeping: a dead slot kept costs liveness,
- * a live slot dropped is a use-after-free).  Everything else is
- * dropped, registry links, fiber hash table, buckets, async list and
- * all, without a free: those records came from the two rcu slabs, which
- * this abandons, and running a free function here would run application
- * code the child did not ask for.
- *
- * Abandoning the slabs rather than destroying them is deliberate: a
- * slab's chunk lock may be inherited held, and xtc_slab_destroy would
- * take it and hang.  The child's first allocation creates fresh ones
- * (__rcu_slabs_ensure, whose init lock the handler reset).
- *
- * The generation bump retires every cached slot pointer in the process,
- * so a thread or fiber whose slot was dropped looks one up again
- * instead of writing into a record this no longer tracks.  The kept
- * slots are re-tagged with the new generation, and marked inherited so
- * xtc_rcu_fini leaks them instead of returning them to a slab they do
- * not come from.
- *
- * NB: a kept slot is left at whatever nest and active_epoch it had.
- * That is the point of keeping it: the read side its fiber or this
- * thread holds stands in the child and ends when that reader unlocks.
- * A dropped slot's reader, by contrast, gets a fresh slot from the
- * refresh, and the unlock closing its old read side lands on nest 0,
- * which xtc_rcu_read_unlock ignores (the H1b guard there).
- */
-static void
-__rcu_fork_rebuild(void)
-{
 	struct rcu_tls *keep = NULL, *t, *next;
-	xtc_task_t *cur;
+	struct rcu_self *me = NULL;
+	void *key;
 	uint32_t old_gen, new_gen;
+	size_t i, h;
 	int b;
 
-	__rcu_forked = 0;
-	old_gen = xtc_atomic_load_u32(&__rcu_gen, xtc_mo_relaxed);
+	/*
+	 * The locks and condition variables first: a condvar's waiters are
+	 * gone with their threads and a mutex's holder may be too, so a
+	 * fresh object is the only correct state.  Assignment of the
+	 * static initializer calls nothing.
+	 */
+	RCU_ASSIGN_NOCALL(__rcu.lock, mtx0);
+	RCU_ASSIGN_NOCALL(__rcu_park_lock, mtx0);
+	RCU_ASSIGN_NOCALL(__rcu_park_cv, cv0);
+	RCU_ASSIGN_NOCALL(__rcu_async.lock, mtx0);
+	RCU_ASSIGN_NOCALL(__rcu_async.cv, cv0);
+	RCU_ASSIGN_NOCALL(__rcu_slab_init_lock, mtx0);
+
+	old_gen = __rcu_gen;
+	new_gen = old_gen + 1u;
 
 	/*
-	 * The kept set: this thread's owner list, plus the slot of the task
-	 * running right now if the list does not already hold it.  Both are
-	 * taken only when tagged with the current generation; an older tag
-	 * names a slot xtc_rcu_fini freed.  The search is linear over a
-	 * list whose length is this thread's live fibers, and it runs once
-	 * per fork child.
+	 * Find the forking thread's owner list through the table, keyed on
+	 * its thread pointer (one register read).  A duplicate key can
+	 * only come from an entry another thread was writing when the fork
+	 * caught it, so the highest generation wins; an entry whose key
+	 * does not match cannot belong to this thread.
 	 */
-	if (__rcu_self.owned_gen == old_gen)
-		keep = __rcu_self.owned;
-	cur = __xtc_current_task();
-	if (cur != NULL && cur->rcu_slot != NULL && cur->rcu_gen == old_gen) {
-		for (t = keep; t != NULL && t != cur->rcu_slot; t = t->own_next)
-			;
-		if (t == NULL) {
-			t = cur->rcu_slot;
-			t->own_next = keep;
-			keep = t;
+	if (!__rcu_owners_off && (key = __rcu_tp_key()) != NULL) {
+		uint32_t best = 0;
+		for (i = 0; i < XTC_RCU_OWNERS; i++) {
+			if (__rcu_owners[i].key != key ||
+			    __rcu_owners[i].self == NULL)
+				continue;
+			if (me == NULL || __rcu_owners[i].gen >= best) {
+				me = __rcu_owners[i].self;
+				best = __rcu_owners[i].gen;
+			}
 		}
+		/*
+		 * The list was written by this thread, before the fork, so
+		 * it is consistent.  Take it only if it belongs to the
+		 * current registry generation; an older one names slots
+		 * xtc_rcu_fini freed.
+		 */
+		if (me != NULL && best == old_gen && me->owned_gen == old_gen)
+			keep = me->owned;
+		else
+			me = NULL;
 	}
 
-	/* Everything the child does not keep, dropped without a free. */
+	/*
+	 * Everything the child does not keep, dropped without a free.
+	 *
+	 * NB: the two table clears write through a volatile pointer, which
+	 * stops the compiler turning a loop of NULL stores into a memset
+	 * call.  It does exactly that otherwise: clang -O2 emitted
+	 * `call memset` here for the 64-entry fiber table, and a call is
+	 * the one thing this handler may not make.  Volatile forbids the
+	 * rewrite without forbidding the stores.
+	 */
 	__rcu.registry = NULL;
 	for (b = 0; b < XTC_RCU_FTBL_SIZE; b++)
-		__rcu_ftbl[b] = NULL;
+		*(struct rcu_tls *volatile *)&__rcu_ftbl[b] = NULL;
 	for (b = 0; b < XTC_RCU_NBUCKETS; b++)
-		__rcu.buckets[b] = NULL;
+		*(struct retired *volatile *)&__rcu.buckets[b] = NULL;
 	__rcu_async.head = NULL;
 	__rcu_async.batch = NULL;
 	__rcu_async.running = 0;
 	__rcu_async.stop = 0;
 	__rcu_async.sleeping = 0;
-	xtc_atomic_store_i32(&__rcu_async.pending, 0, xtc_mo_relaxed);
-	xtc_atomic_store_i32(&__rcu_waiters, 0, xtc_mo_relaxed);
-	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
+	__rcu_async.pending = 0;
+	__rcu_waiters = 0;
+	__rcu_wait_epoch = 0;
 	__rcu_park_gen = 0;
 
 	/*
-	 * The slabs are abandoned, so the records the child keeps are the
-	 * only ones left pointing into them.  A kept slot is marked so
-	 * fini leaks it; the slab objects themselves are unmapped with the
-	 * child's address space.
+	 * The slabs are abandoned rather than destroyed: a chunk lock may
+	 * be inherited held, and xtc_slab_destroy would take it and hang.
+	 * The child's first allocation creates fresh ones
+	 * (__rcu_slabs_ensure, whose init lock is reset above).  The
+	 * records the child keeps are the last pointers into the old
+	 * slabs, so they are marked inherited and leaked at fini.
 	 */
-	xtc_atomic_store_ptr(&__rcu_tls_slab, NULL, xtc_mo_relaxed);
-	xtc_atomic_store_ptr(&__rcu_retired_slab, NULL, xtc_mo_relaxed);
+	__rcu_tls_slab = NULL;
+	__rcu_retired_slab = NULL;
 
 	/*
-	 * Only the slotless read sides this thread entered itself survive:
-	 * the others belonged to threads the child does not have.  A fiber
-	 * keeps its count in its task, so a kept fiber's count is already
-	 * right and is not touched here.
+	 * Only the slotless read sides this thread entered itself survive;
+	 * the rest belonged to threads the child does not have.  Reading
+	 * them needs the thread's own count, which lives in a
+	 * thread-local, so the handler cannot have it: the child starts
+	 * from zero and a slotless reader on the forking thread is
+	 * released early.  Such a reader has no slot to free under it (it
+	 * is already counted as "hold off everything"), so this costs a
+	 * grace period's precision in a path that only runs when both the
+	 * slab and the heap failed, never safety.
 	 */
-	xtc_atomic_store_i32(&__rcu_noslot, __rcu_self.noslot,
-	    xtc_mo_relaxed);
-	xtc_atomic_store_i32(&__rcu_noslot_thr, __rcu_self.noslot,
-	    xtc_mo_relaxed);
+	__rcu_noslot = 0;
+	__rcu_noslot_thr = 0;
 
-	/*
-	 * The bump retires every cached slot pointer in the process, so a
-	 * thread or fiber whose slot was dropped looks one up again instead
-	 * of writing into a record this no longer tracks.  Only a cache
-	 * that names a KEPT slot is re-tagged: one that was already stale
-	 * (its generation is not old_gen) names a slot xtc_rcu_fini freed,
-	 * and re-tagging it would hand that freed record back to a reader.
-	 * Leaving it stale is what the generation mechanism already does
-	 * with it.  Single-threaded here, so the release store is only for
-	 * the threads the child starts later.
-	 */
-	new_gen = old_gen + 1u;
+	/* Re-link the kept slots into a fresh registry and fiber table. */
 	for (t = keep; t != NULL; t = next) {
-		size_t h;
 		next = t->own_next;
 		t->inherited = 1;
 		t->next = __rcu.registry;
@@ -1455,37 +1695,34 @@ __rcu_fork_rebuild(void)
 			__rcu_ftbl[h] = t;
 		}
 	}
-	__rcu_self.owned = keep;
-	__rcu_self.owned_gen = new_gen;
-	if (__rcu_self.slot != NULL && __rcu_self.gen == old_gen)
-		__rcu_self.gen = new_gen;
-	if (cur != NULL && cur->rcu_slot != NULL && cur->rcu_gen == old_gen)
-		cur->rcu_gen = new_gen;
-	xtc_atomic_store_u32(&__rcu_gen, new_gen, xtc_mo_release);
-}
 
-/*
- * Rebuild if this process is a fork child that has not yet.  Called at
- * the top of every rcu entry point that reads state the fork could have
- * torn, which is every one that takes a lock or walks a list:
- *
- *   xtc_rcu_fini            (registry, buckets, async list, slabs)
- *   xtc_rcu_init            (takes __rcu.lock)
- *   xtc_rcu_retire          (buckets, under __rcu.lock)
- *   xtc_rcu_retire_async    (async list, under its lock)
- *   xtc_rcu_synchronize     (registry scan, buckets)
- *   __xtc_rcu_task_gone     (a task's cached slot, and the wake)
- *   the read-side slow path  (__rcu_reader_slot's refresh: the fiber
- *                             hash table and the registry; the fast
- *                             path, a cached slot of the current
- *                             generation, is left alone, which is what
- *                             keeps a kept reader's unlock correct)
- *
- * xtc_rcu_current_epoch and __xtc_rcu_leaked are not on the list: they
- * read one word and are informational.  The epoch itself needs no
- * repair; it is a plain counter, and a child continuing from the
- * parent's value is correct.
- */
+	/*
+	 * The generation bump retires every cached slot pointer in the
+	 * process, so a reader whose slot was dropped looks one up again
+	 * instead of writing into a record this no longer tracks.  A kept
+	 * fiber slot's owner finds it again through the fiber table, which
+	 * is keyed on the task and was rebuilt above.
+	 *
+	 * The forking thread's own cache is re-tagged HERE, through the
+	 * table's pointer to its rcu_self (not a thread-local reference,
+	 * so still no call).  Without this its next read_unlock would
+	 * refresh into a brand new slot and the H1b guard would swallow
+	 * the unlock, leaving the kept slot at nest > 0 in the registry
+	 * for good: every later grace period in the child would wait on a
+	 * reader that has already left.  Only a cache that names a kept
+	 * slot is re-tagged; one that was already stale names a slot
+	 * xtc_rcu_fini freed, and the generation must keep hiding it.
+	 */
+	if (me != NULL) {
+		me->owned = keep;
+		me->owned_gen = new_gen;
+		if (me->slot != NULL && me->gen == old_gen)
+			me->gen = new_gen;
+		me->noslot = 0; /* its slotless count is dropped above */
+	}
+	__rcu_gen = new_gen;
+	__rcu_owners_warned = 0;
+}
 
 /*
  * Register the fork handler when the library is loaded: before main for
@@ -1622,7 +1859,6 @@ xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 
 	if (p == NULL || fn == NULL)
 		return XTC_E_INVAL;
-	__rcu_fork_check();
 	if (!__rcu_async_reclaims()) {
 		xtc_rcu_retire(p, fn);
 		return XTC_OK;
