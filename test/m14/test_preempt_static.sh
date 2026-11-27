@@ -71,12 +71,20 @@ main(int argc, char **argv)
 }
 PROBE
 LIBS=$(sed -n 's/^LIBS[[:space:]]*=[[:space:]]*//p' "$B/Makefile")
+# LDFLAGS as well as LIBS: a TLS library outside the default linker path
+# (Homebrew's keg-only openssl@3, any --prefix build) puts its -L only in
+# LDFLAGS, and the -lssl in LIBS does not resolve without it.  make's own
+# $(NAME) references are dropped: make would expand them, this shell
+# cannot.
+# shellcheck disable=SC2016  # the sed script matches a literal $(NAME)
+LDF=$(sed -n 's/^LDFLAGS[[:space:]]*=[[:space:]]*//p' "$B/Makefile" | head -1 |
+    sed 's/\$([A-Za-z_]*)//g')
 build() {   # build OUT EXTRA-FLAGS...
 	o=$1
 	shift
 	# shellcheck disable=SC2086  # LIBS and the snippet flags are lists
 	$CC -O1 $SCF "$@" -I"$B" -I"$S/src/inc" -o "$T/$o" "$T/p.c" \
-	    "$B/libxtc.a" $SLF -pthread $LIBS >"$T/cc.log" 2>&1
+	    "$B/libxtc.a" $SLF -pthread $LDF $LIBS >"$T/cc.log" 2>&1
 }
 if ! build p; then
 	echo "[pstatic] FAIL: could not build the probe: $(head -3 "$T/cc.log")"
