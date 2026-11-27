@@ -78,6 +78,14 @@ fi
 mode=$(sed -n 's/^XTC_PROBES_MODE[[:space:]]*=[[:space:]]*//p' "$B/Makefile" | head -1)
 mode=${mode:-no}
 libs=$(sed -n 's/^LIBS[[:space:]]*=[[:space:]]*//p' "$B/Makefile" | head -1)
+# LDFLAGS as well as LIBS: a TLS library outside the default linker path
+# (Homebrew's keg-only openssl@3, any --prefix build) puts its -L only in
+# LDFLAGS, and the -lssl in LIBS does not resolve without it.  make's own
+# $(NAME) references are dropped: make would expand them, this shell
+# cannot.
+# shellcheck disable=SC2016  # the sed script matches a literal $(NAME)
+ldf=$(sed -n 's/^LDFLAGS[[:space:]]*=[[:space:]]*//p' "$B/Makefile" | head -1 |
+    sed 's/\$([A-Za-z_]*)//g')
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/xtc-probes.XXXXXX")
 trap 'find "$work" -mindepth 1 -delete 2>/dev/null; rmdir "$work" 2>/dev/null || :' EXIT
@@ -87,7 +95,7 @@ trap 'find "$work" -mindepth 1 -delete 2>/dev/null; rmdir "$work" 2>/dev/null ||
 $CC -std=c11 -D_DEFAULT_SOURCE ${XTC_SNIPPET_CFLAGS:-} -I"$B" \
     -I"$XTC_SRC_DIR/src/inc" \
     -o "$work/probe_workload" "$XTC_SRC_DIR/test/dist/probe_workload.c" \
-    "$B/libxtc.a" ${XTC_SNIPPET_LDFLAGS:-} -pthread $libs || \
+    "$B/libxtc.a" ${XTC_SNIPPET_LDFLAGS:-} -pthread $ldf $libs || \
     fail P2 "probe_workload did not link"
 "$work/probe_workload" || fail P2 "probe_workload failed without a tracer"
 
