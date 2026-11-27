@@ -311,10 +311,21 @@ the summary:
   always leads to exactly one completion: a hand-in that finds the group
   full waits (in submission order) for a slot, and a closed group refuses
   `submit_mt` with `XTC_E_AGAIN` before issuing a handle. A full ring or
-  record pool also returns `XTC_E_AGAIN`; the caller retries (yield or
-  sleep between attempts -- there is no blocking variant). A
+  record pool also returns `XTC_E_AGAIN`; the caller retries after a short
+  sleep (there is no blocking variant). A
   `cancel_mt` from any producer for a handle it was given is always
   applied; one for a handle that already completed is discarded.
+  `xtc_batch_change_mt` (with the one-change forms `_recharge_mt` and
+  `_preempt_mt`, 2.4) puts recharges and preempts on the same ring, so a
+  device thread can plan the next step while the current one runs; the
+  driver applies them before the running op's collect.  On `XTC_E_AGAIN`
+  back off rather than spin: sleep for tens of microseconds
+  (`xtc_proc_sleep` on a fiber, `nanosleep` on a plain thread).  The
+  driver needs the CPU and the record pool's lock to give the records
+  back, and `xtc_yield` or `sched_yield` returns at once where nothing
+  else waits to run.  During an `XTC_BATCH_EXEC_BLOCKING` op the driver cannot
+  be woken, so an `XTC_E_AGAIN` lasts until the closure returns.  See
+  xtc_batch(3) CROSS-LOOP CHARGE CHANGES.
 - **Placement.** `xtc_batch_loop_for_device` maps a probed accelerator
   to the executor loop whose carrier is on the device's NUMA node
   (best-effort, loop 0 fallback). Carriers record their node only when

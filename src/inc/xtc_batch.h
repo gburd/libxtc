@@ -94,15 +94,34 @@ typedef struct xtc_batch_async_opts {
 	 * while the op is still outstanding. */
 	void (*cancel_hint)(uint64_t, void *);
 	void *user;
+	/* 2.4 (a 2.3-sized struct, ending at user, is still accepted and
+	 * leaves it NULL).  Optional: runs on the driver, at an iteration
+	 * boundary, once for each xtc_batch_change_mt recharge that could
+	 * not grow the member (no free units): handle, request, the charge
+	 * asked for, the charge the member keeps, user.  NULL makes every
+	 * recharge change return XTC_E_NOSYS.  See xtc_batch(3)
+	 * CROSS-LOOP CHARGE CHANGES. */
+	void (*charge_refused)(uint64_t, void *, uint64_t, uint64_t, void *);
 } xtc_batch_async_opts_t;
+
+/* 2.4: one change for xtc_batch_change_mt. */
+typedef enum xtc_batch_change_op {
+	XTC_BATCH_CHANGE_RECHARGE, /* set the member's charge to `charge` */
+	XTC_BATCH_CHANGE_PREEMPT   /* take the member back (charge unused) */
+} xtc_batch_change_op_t;
+typedef struct xtc_batch_change {
+	enum xtc_batch_change_op op;
+	uint64_t handle, charge;
+} xtc_batch_change_t;
 
 typedef struct xtc_batch_async_stats {
 	uint32_t size, version;
 	uint64_t offloads, offload_timeouts, offload_errors;
 	/* mt_queued: hand-ins pushed through the admission ring over the
-	 * group's life (monotonic). mt_rejections: submit_mt/cancel_mt/
-	 * resume_mt rejected because the ring or record pool was full, or
-	 * submit_mt refused because the group was closed. */
+	 * group's life (monotonic; one change_mt vector counts once).
+	 * mt_rejections: submit_mt/cancel_mt/resume_mt/change_mt rejected
+	 * because the ring or record pool was full, or submit_mt refused
+	 * because the group was closed. */
 	uint64_t mt_queued, mt_rejections;
 	/* 2.2 (a caller's 2.1-sized struct is still accepted and gets the
 	 * prefix), monotonic clock ns, virtual under the simulator.
@@ -177,13 +196,31 @@ XTC_API int xtc_batch_get_async_stats(xtc_batch_t *, xtc_batch_async_stats_t *);
  * applied; one for a completed handle is discarded. Returns XTC_E_NOSYS if
  * mt_queue_cap == 0 (mt not enabled) or the build lacks
  * --enable-sched-policy; XTC_E_AGAIN if the ring/pool is full or the group is
- * closed (no handle issued; retry with a yield/sleep, there is no blocking
+ * closed (no handle issued; retry after a short sleep, there is no blocking
  * variant); XTC_E_RANGE on an impossible charge or handle exhaustion.
  * cancel_mt/resume_mt return XTC_E_INVAL once the driver has finished.
  * See xtc_batch(3). */
 XTC_API int xtc_batch_submit_mt(xtc_batch_t *, void *, uint64_t, uint64_t *);
 XTC_API int xtc_batch_cancel_mt(xtc_batch_t *, uint64_t);
 XTC_API int xtc_batch_resume_mt(xtc_batch_t *, uint64_t);
+/* 2.4.  xtc_batch_recharge and xtc_batch_preempt from any loop or a plain
+ * thread, on an mt-enabled async group.  change_mt queues n changes as ONE
+ * record on the cross-loop ring: all are accepted or none (XTC_E_AGAIN,
+ * the control records are taken; XTC_E_RANGE, n > mt_queue_cap), and the
+ * driver applies them together, in vector order, at its next drain, in
+ * ring order with every other _mt call.  So "preempt V, recharge A" in
+ * one vector grows A into V's units.  A preempt of an admitted member
+ * releases its units at once, also while its op runs (the member then
+ * waits again after its collect, unless the collect ends it).  A recharge
+ * that does not fit leaves the charge as it was and is reported to the
+ * charge_refused callback; recharge changes need that callback
+ * (XTC_E_NOSYS without).  A change for a member that has ended, or whose
+ * cancel has landed, is discarded.  recharge_mt and preempt_mt are
+ * change_mt with one change.  See xtc_batch(3). */
+XTC_API int
+xtc_batch_change_mt(xtc_batch_t *, const xtc_batch_change_t *, size_t);
+XTC_API int xtc_batch_recharge_mt(xtc_batch_t *, uint64_t, uint64_t);
+XTC_API int xtc_batch_preempt_mt(xtc_batch_t *, uint64_t);
 
 /* ----- Placement helpers (--enable-sched-policy) -----------------------
  * Advisory glue, NOT a scheduler: there is no automatic migration of a

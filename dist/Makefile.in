@@ -1064,6 +1064,13 @@ bench_continuous_batching: $(srcdir)/../bench/bench_continuous_batching.c $(STAT
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ \
 	    $(srcdir)/../bench/bench_continuous_batching.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
+# xtc_batch charge changes, owner loop and cross-loop (needs
+# --enable-sched-policy; run by hand, see bench/PERF_GATE.md).
+bench_batch_mt: $(srcdir)/../bench/bench_batch_mt.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../bench/bench_batch_mt.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
 bench_sched_shares: $(srcdir)/../bench/bench_sched_shares.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../bench/bench_sched_shares.c \
@@ -2654,7 +2661,7 @@ clean:
 	$(RM) $(LIB_OBJS) $(STATIC_LIB) $(TESTS_C) $(TESTS_PBT) compile_commands.json
 	$(RM) check-skips-c.txt check-skips-sh.txt check-skips-pbt.txt check-skips-examples.txt .tests-c.out .tests-sh.out .tests-c.rc .tests-sh.rc
 	$(RM) check-fails-c.txt check-fails-sh.txt check-fails-pbt.txt
-	$(RM) soak_mem_bound continuous_batching bench_continuous_batching mandel hetero usdt_convoy
+	$(RM) soak_mem_bound continuous_batching bench_continuous_batching bench_batch_mt mandel hetero usdt_convoy
 	$(RM) 17_checkout 18_clickstream 19_edgeacl 17_checkout.out 18_clickstream.out 19_edgeacl.out
 	$(RM) 20_jobq 20_jobq_dst 20_jobq_dst.out
 	$(RM) -r jobq-sim l2book

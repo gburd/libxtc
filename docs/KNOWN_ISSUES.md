@@ -175,6 +175,40 @@ twice and the name is gone.  `test_sim_forged_down` sends seeded bursts
 of them across three loops while one child crashes for real; planted
 bugs 77 and 78 take the forged ones again and are caught on every seed.
 
+## CHANGED (2.4): batch charge changes from another thread
+
+`xtc_batch_recharge` and `xtc_batch_preempt` work only on the group's
+owner loop, so an engine that plans each step on a device thread could
+not grow a member's charge or preempt one while the previous step ran.
+`xtc_batch_change_mt(g, changes, n)` queues recharges and preempts from
+any loop or a plain thread on the group's cross-loop ring (an async group
+with `mt_queue_cap > 0`), as one record: the driver applies them
+together, in vector order, before the running op's collect or at the next
+boundary, in ring order with `submit_mt`, `cancel_mt` and `resume_mt`.
+`xtc_batch_recharge_mt` and `xtc_batch_preempt_mt` are the one-change
+forms.  A preempt releases the units at once, also while the member's op
+runs (the member waits again after its collect, unless the collect ends
+it), so "preempt V, recharge A" in one vector grows A.  A growth that
+does not fit is reported to the new optional
+`xtc_batch_async_opts_t.charge_refused` callback on the driver; recharge
+changes need it.  A change for a member that ended or was cancelled is
+discarded.  `xtc_batch_async_opts_t` grows from 88 to 96 bytes (a
+2.3-sized struct is still accepted).  A recharge_mt from a plain thread
+costs 160 to 320 ns, against 28 ns for the owner-loop recharge (see
+xtc_batch(3) CROSS-LOOP CHARGE CHANGES).  While an op runs a change
+wakes nobody until half the control records are out, so it may wait for
+that op's completion (bounded by the op, or `exec_timeout_ns`); an idle
+group applies it at once.  `XTC_E_AGAIN` means the control records are
+out and clears while a FUTURE or FENCE op runs, and when the closure
+returns for a BLOCKING one: back off and retry (sleep for tens of
+microseconds, `xtc_proc_sleep` on a fiber, `nanosleep` on a plain
+thread; `xtc_yield` and `sched_yield` return at once where nothing else
+waits to run), never spin, which cuts the driver's throughput by 100 to
+600 times.  xtc_batch(3) also documents how
+to charge shared units (SHARED UNITS) and multi-stage steps
+(MULTI-STAGE OPERATIONS).  New symbols: `xtc_batch_change_mt`,
+`xtc_batch_recharge_mt`, `xtc_batch_preempt_mt` (`XTC_2.4`).
+
 ## CHANGED (2.3): a receive mark, so a reply wait does not scan the backlog
 
 A selective receive tests every queued message before it waits, so a

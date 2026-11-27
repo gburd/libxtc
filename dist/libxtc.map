@@ -191,6 +191,9 @@ XTC_2.4 {
 		xtc_aio_rename;
 		xtc_aio_stat;
 		xtc_aio_unlink;
+		xtc_batch_change_mt;
+		xtc_batch_preempt_mt;
+		xtc_batch_recharge_mt;
 		xtc_fs_fstat;
 		xtc_fs_lstat;
 		xtc_fs_watch_close;

@@ -12,10 +12,14 @@
 #include "xtc_async.h"
 #include "xtc_blocking.h"
 #include "xtc_future.h"
+#include "xtc_inject.h"
 #include "xtc_runtime.h"
 #include "loop_int.h"
 #include "proc_int.h" /* XTC_HAVE_PROC_KILL_WAKE */
 #include <assert.h>
+#include <inttypes.h>
+#include <sched.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2302,6 +2306,1232 @@ mt_owner_cancel_in_ring(void)
 	puts("batch-mt: owner cancel of an undrained mt handle applied OK");
 }
 
+/* ----- 2.4: xtc_batch_change_mt / recharge_mt / preempt_mt ---------- *
+ *
+ * One async group on one loop, FUTURE ops that the test proc resolves, so
+ * every change is pushed at a known point: while op `during_op` is in
+ * flight (the driver applies it at the drain before that op's collect).
+ * Pool 4 units, 4 slots, 2 active, mt_queue_cap 4, every member submitted
+ * at charge 1, so r[0] and r[1] run first.  collect marks a member DONE
+ * when its `left` reaches 0 and records the reservation it saw. */
+#define CM_N 6
+struct cm_req {
+	uint64_t h, want, kept, res_seen;
+	int left, runs, outcome, completions, refusals;
+};
+struct cm {
+	xtc_exec_t *exec;
+	xtc_batch_t *g;
+	struct cm_req r[CM_N];
+	xtc_promise_t *prom;
+	int ops, total, completed, during_op, cancel_first;
+	void (*during)(struct cm *);
+	void (*in_collect)(struct cm *); /* at op during_op's collect */
+	void (*after)(struct cm *);      /* while op during_op + 1 runs */
+	void (*on_complete)(struct cm *); /* in each complete callback */
+	uint64_t res_at_during; /* reserved_units at op during_op's collect */
+};
+
+static uint64_t
+cm_reserved(struct cm *c)
+{
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	assert(xtc_batch_get_stats(c->g, &s) == XTC_OK);
+	return s.reserved_units;
+}
+
+static int
+cm_submit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	struct cm *c = user;
+	xtc_future_t *f = NULL;
+	size_t i;
+	for (i = 0; i < n; ++i)
+		((struct cm_req *)items[i].request)->runs++;
+	assert(xtc_future_create(&c->prom, &f) == XTC_OK);
+	exec->kind = XTC_BATCH_EXEC_FUTURE;
+	exec->future = f;
+	c->ops++;
+	return XTC_OK;
+}
+
+static int
+cm_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	struct cm *c = user;
+	struct cm_req *q;
+	uint64_t held = cm_reserved(c);
+	size_t i;
+	assert(exec_status == XTC_BATCH_EXEC_OK);
+	if (c->ops == c->during_op) {
+		c->res_at_during = held;
+		if (c->in_collect != NULL)
+			c->in_collect(c);
+	}
+	for (i = 0; i < n; ++i) {
+		q = items[i].request;
+		if (held > q->res_seen)
+			q->res_seen = held;
+		results[i].state =
+		    --q->left <= 0 ? XTC_BATCH_DONE : XTC_BATCH_CONTINUE;
+	}
+	return XTC_OK;
+}
+
+static void
+cm_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	struct cm *c = user;
+	struct cm_req *q = request;
+	assert(handle == q->h);
+	assert(++q->completions == 1);
+	q->outcome = outcome;
+	c->completed++;
+	if (c->on_complete != NULL)
+		c->on_complete(c);
+}
+
+static void
+cm_refused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	struct cm_req *q = request;
+	(void)user;
+	assert(handle == q->h);
+	q->refusals++;
+	q->want = want;
+	q->kept = kept;
+}
+
+/* The test's proc on the group's loop: resolve each op in turn, running
+ * c->during while op c->during_op is in flight, then close. */
+static void
+cm_resolver(void *arg)
+{
+	struct cm *c = arg;
+	long guard = 0;
+	while (c->completed < c->total) {
+		assert(++guard < 1000000);
+		if (c->prom == NULL) {
+			xtc_yield();
+			continue;
+		}
+		if (c->during != NULL && c->ops == c->during_op)
+			c->during(c);
+		if (c->after != NULL && c->ops == c->during_op + 1)
+			c->after(c);
+		assert(xtc_promise_set(c->prom, 0, XTC_OK) == XTC_OK);
+		c->prom = NULL;
+	}
+	assert(xtc_batch_shutdown(c->g, XTC_BATCH_DRAIN) == XTC_OK);
+}
+
+static xtc_batch_async_opts_t
+cm_opts(struct cm *c)
+{
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 4,
+		.max_active = 2,
+		.resource_capacity = 4,
+		.mt_queue_cap = 4,
+		.submit = cm_submit,
+		.collect = cm_collect,
+		.complete = cm_complete,
+		.charge_refused = cm_refused,
+		.user = c };
+	return o;
+}
+
+/* Create the group and submit r[0..3] at charge 1 with the given lengths;
+ * cm_go runs it to the end. */
+static void
+cm_setup(struct cm *c, const int *left)
+{
+	xtc_batch_async_opts_t o = cm_opts(c);
+	int i;
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &c->exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(c->exec, 0), &o, &c->g) ==
+	    XTC_OK);
+	for (i = 0; i < 4; ++i) {
+		c->r[i].left = left[i];
+		assert(
+		    xtc_batch_submit(c->g, &c->r[i], 1, &c->r[i].h) == XTC_OK);
+	}
+	c->total = 4;
+	c->during_op = 1;
+}
+
+static void
+cm_go(struct cm *c)
+{
+	xtc_pid_t pid;
+	assert(xtc_proc_spawn(xtc_exec_loop(c->exec, 0), cm_resolver, c, NULL,
+	           &pid) == XTC_OK);
+	assert(xtc_exec_run(c->exec) == XTC_OK);
+	assert(c->completed == c->total);
+	assert(cm_reserved(c) == 0);
+}
+
+static void
+cm_end(struct cm *c)
+{
+	assert(xtc_batch_destroy(c->g) == XTC_OK);
+	xtc_exec_destroy(c->exec);
+}
+
+/* (a) A growth that fits is applied at the drain, so collect already sees
+ * it; one that does not fit is reported once to charge_refused, and the
+ * member keeps its charge. */
+static void
+cm_grow_during(struct cm *c)
+{
+	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 3) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 2) == XTC_OK);
+}
+
+static void
+cm_fit_and_refuse(void)
+{
+	static const int left[4] = { 3, 3, 1, 1 };
+	struct cm c = { 0 };
+	cm_setup(&c, left);
+	c.during = cm_grow_during;
+	cm_go(&c);
+	assert(c.res_at_during == 4);
+	assert(c.r[0].refusals == 0);
+	assert(c.r[1].refusals == 1 && c.r[1].want == 2 && c.r[1].kept == 1);
+	assert(c.r[0].outcome == XTC_OK && c.r[1].outcome == XTC_OK);
+	cm_end(&c);
+	puts("batch-cm: recharge_mt applied at the drain; a refusal reported "
+	     "once OK");
+}
+
+/* (b) V grows to 2 (the pool then holds 3 of 4), a growth of A to 4 is
+ * refused, then "preempt V, recharge A to 3" in one vector while V's op
+ * is still in flight: A's growth fits only in V's released units, so only
+ * the vector's order makes it fit; the later applied recharge supersedes
+ * the refusal (none is reported), and V waits again after its collect and
+ * comes back first. */
+static void
+cm_preempt_then_grow(struct cm *c)
+{
+	xtc_batch_change_t v[2] = {
+		{ XTC_BATCH_CHANGE_PREEMPT, c->r[1].h, 0 },
+		{ XTC_BATCH_CHANGE_RECHARGE, c->r[0].h, 3 },
+	};
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 2) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 4) == XTC_OK);
+	assert(xtc_batch_change_mt(c->g, v, 2) == XTC_OK);
+}
+
+static void
+cm_vector_order(void)
+{
+	static const int left[4] = { 2, 3, 1, 1 };
+	struct cm c = { 0 };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	cm_setup(&c, left);
+	c.during = cm_preempt_then_grow;
+	cm_go(&c);
+	assert(c.res_at_during == 3); /* r[0] at 3, r[1] released */
+	assert(c.r[0].refusals == 0 && c.r[1].refusals == 0);
+	/* r[1] ran in ops 1, 2 and 3: readmitted ahead of r[2] and r[3]. */
+	assert(c.r[1].runs == 3 && c.r[1].outcome == XTC_OK);
+	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
+	assert(s.preemptions == 1);
+	cm_end(&c);
+	puts("batch-cm: preempt then recharge in one vector grows into the "
+	     "freed units OK");
+}
+
+/* (c) A preempt_mt lands while the member's op runs, and its collect says
+ * DONE: DONE wins, the member ends once, and its unit, released by the
+ * preempt, is not released again.  A fifth request then takes the freed
+ * slot and must hold and release its unit like any other (the slot keeps
+ * nothing of the preempt). */
+static void
+cm_preempt_inflight(struct cm *c)
+{
+	assert(xtc_batch_preempt_mt(c->g, c->r[0].h) == XTC_OK);
+}
+
+static void
+cm_reuse_slot(struct cm *c)
+{
+	assert(c->r[0].completions == 1);
+	c->r[4].left = 1;
+	assert(xtc_batch_submit(c->g, &c->r[4], 1, &c->r[4].h) == XTC_OK);
+}
+
+static void
+cm_done_wins(void)
+{
+	static const int left[4] = { 1, 2, 1, 1 };
+	struct cm c = { 0 };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	cm_setup(&c, left);
+	c.during = cm_preempt_inflight;
+	c.after = cm_reuse_slot;
+	c.total = 5;
+	cm_go(&c);
+	assert(c.res_at_during == 1);
+	assert(c.r[0].runs == 1 && c.r[0].outcome == XTC_OK);
+	assert(c.r[4].runs == 1 && c.r[4].outcome == XTC_OK);
+	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
+	assert(s.preemptions == 1 && s.completed == 5);
+	cm_end(&c);
+	puts("batch-cm: DONE wins over a preempt_mt in flight; units released "
+	     "once OK");
+}
+
+/* (d) A cancel_mt, a preempt_mt and a recharge_mt for one in-flight
+ * member, in the same drain, the cancel first or last: the cancel wins,
+ * the member ends XTC_E_ABORTED once, no refusal is reported for it, and
+ * its unit is released exactly once. */
+static void
+cm_cancel_mix(struct cm *c)
+{
+	if (c->cancel_first)
+		assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_preempt_mt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+	if (!c->cancel_first)
+		assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
+}
+
+static void
+cm_cancel_wins(int cancel_first)
+{
+	static const int left[4] = { 2, 3, 1, 1 };
+	struct cm c = { 0 };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	int i;
+	cm_setup(&c, left);
+	c.cancel_first = cancel_first;
+	c.during = cm_cancel_mix;
+	cm_go(&c);
+	assert(c.r[1].completions == 1 && c.r[1].outcome == XTC_E_ABORTED);
+	assert(c.r[1].runs == 1 && c.r[1].refusals == 0);
+	/* A preempt after the cancel is discarded, so it is not counted. */
+	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
+	assert(s.preemptions == (cancel_first ? 0u : 1u));
+	for (i = 0; i < 4; ++i)
+		assert(i == 1 || c.r[i].outcome == XTC_OK);
+	cm_end(&c);
+	printf("batch-cm: cancel_mt %s preempt_mt + recharge_mt in one drain: "
+	       "the cancel wins OK\n",
+	    cancel_first ? "before" : "after");
+}
+
+/* (d2) A preempt_mt and then a cancel_mt land while r[1]'s op runs, and
+ * its collect owner-preempts it (allowed in collect): the preempt only
+ * requeues the member preempt_mt already took back, and the cancel must
+ * still end it, ABORTED, without another run. */
+static void
+cm_preempt_cancel(struct cm *c)
+{
+	assert(xtc_batch_preempt_mt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
+}
+
+static void
+cm_owner_preempt(struct cm *c)
+{
+	assert(xtc_batch_preempt(c->g, c->r[1].h) == XTC_OK);
+}
+
+static void
+cm_cancel_after_requeue(void)
+{
+	static const int left[4] = { 2, 3, 1, 1 };
+	struct cm c = { 0 };
+	int i;
+	cm_setup(&c, left);
+	c.during = cm_preempt_cancel;
+	c.in_collect = cm_owner_preempt;
+	cm_go(&c);
+	assert(c.r[1].completions == 1 && c.r[1].outcome == XTC_E_ABORTED);
+	assert(c.r[1].runs == 1);
+	for (i = 0; i < 4; ++i)
+		assert(i == 1 || c.r[i].outcome == XTC_OK);
+	cm_end(&c);
+	puts("batch-cm: a cancel_mt survives an owner preempt in collect of a "
+	     "member preempt_mt took back OK");
+}
+
+/* (d3) A drain can meet a member that has ended but not yet been
+ * delivered: r[0] and r[1] end DONE in one collect, which pushes a
+ * recharge_mt for each, and the first complete callback calls the owner
+ * xtc_batch_recharge for a handle it does not know, which drains the ring
+ * (as it would to find a submit_mt handle).  The change for the member
+ * still waiting for its complete is discarded: no refusal, no units.
+ * Two new requests then take both freed slots, and neither may be told
+ * of a refusal it never asked for. */
+static void
+cm_push_for_ended(struct cm *c)
+{
+	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 4) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+}
+
+static void
+cm_drain_in_complete(struct cm *c)
+{
+	if (c->completed == 1)
+		assert(xtc_batch_recharge(c->g, 1000, 1) == XTC_E_INVAL);
+}
+
+static void
+cm_reuse_both(struct cm *c)
+{
+	int i;
+	for (i = 4; i < 6; ++i) {
+		c->r[i].left = 1;
+		assert(
+		    xtc_batch_submit(c->g, &c->r[i], 1, &c->r[i].h) == XTC_OK);
+	}
+}
+
+static void
+cm_ended_not_delivered(void)
+{
+	static const int left[4] = { 1, 1, 1, 1 };
+	struct cm c = { 0 };
+	int i;
+	cm_setup(&c, left);
+	c.in_collect = cm_push_for_ended;
+	c.on_complete = cm_drain_in_complete;
+	c.after = cm_reuse_both;
+	c.total = 6;
+	cm_go(&c);
+	for (i = 0; i < 6; ++i)
+		assert(c.r[i].refusals == 0 && c.r[i].outcome == XTC_OK);
+	cm_end(&c);
+	puts("batch-cm: a change for an ended, undelivered member is "
+	     "discarded OK");
+}
+
+/* (e) A completion and a change in the same boundary, and a handle that
+ * is gone: r[0] ends DONE in op 1; during op 2 a preempt and a recharge
+ * for it (its complete already ran) and for a never-issued handle are
+ * discarded, with no callback and no change to the pool.  A refused
+ * growth whose member then ends is not reported. */
+static void
+cm_gone(struct cm *c)
+{
+	xtc_batch_change_t v[3] = {
+		{ XTC_BATCH_CHANGE_PREEMPT, c->r[0].h, 0 },
+		{ XTC_BATCH_CHANGE_RECHARGE, c->r[0].h, 4 },
+		{ XTC_BATCH_CHANGE_RECHARGE, 1000, 1 },
+	};
+	assert(c->r[0].completions == 1);
+	assert(xtc_batch_change_mt(c->g, v, 3) == XTC_OK);
+	/* r[1] (running its last step) asks for more than is free. */
+	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+}
+
+static void
+cm_gone_handle(void)
+{
+	static const int left[4] = { 1, 2, 1, 1 };
+	struct cm c = { 0 };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	int i;
+	cm_setup(&c, left);
+	c.during = cm_gone;
+	c.during_op = 2;
+	cm_go(&c);
+	assert(c.res_at_during == 2); /* r[1] and r[2], at 1 each */
+	for (i = 0; i < 4; ++i)
+		assert(c.r[i].refusals == 0 && c.r[i].outcome == XTC_OK);
+	assert(c.r[0].runs == 1);
+	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
+	assert(s.preemptions == 0);
+	cm_end(&c);
+	puts("batch-cm: changes for a gone or never-issued handle discarded; "
+	     "a refusal of a member that ended is dropped OK");
+}
+
+/* (f) Preempt and recharge of a WAITING member and of a hand-in held for
+ * a slot: a preempt is a no-op, a recharge sets the charge it will be
+ * admitted at (r[3] at 4 must wait until the pool is empty). */
+static void
+cm_waiting(struct cm *c)
+{
+	assert(xtc_batch_preempt_mt(c->g, c->r[2].h) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[3].h, 4) == XTC_OK);
+	assert(xtc_batch_recharge_mt(c->g, c->r[4].h, 2) == XTC_OK);
+}
+
+static void
+cm_waiting_and_held(void)
+{
+	static const int left[4] = { 2, 2, 1, 1 };
+	struct cm c = { 0 };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	int i;
+	cm_setup(&c, left);
+	/* A fifth request, held: every slot is taken. */
+	c.r[4].left = 1;
+	assert(xtc_batch_submit_mt(c.g, &c.r[4], 1, &c.r[4].h) == XTC_OK);
+	c.total = 5;
+	c.during = cm_waiting;
+	cm_go(&c);
+	for (i = 0; i < CM_N; ++i)
+		assert(c.r[i].refusals == 0 && c.r[i].outcome == XTC_OK);
+	assert(c.r[2].runs == 1);
+	/* r[3] at 4 units ran alone. */
+	assert(c.r[3].res_seen == 4);
+	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
+	assert(s.preemptions == 0);
+	cm_end(&c);
+	puts("batch-cm: preempt_mt of a waiting member is a no-op; recharge_mt "
+	     "of a waiting or held member sets its admission charge OK");
+}
+
+/* (g) The argument contract, the 2.3-sized options, and a finished
+ * driver. */
+static void
+cm_contract(void)
+{
+	struct cm c = { 0 };
+	xtc_batch_async_opts_t o = cm_opts(&c);
+	xtc_batch_change_t v[3] = {
+		{ XTC_BATCH_CHANGE_PREEMPT, 1, 0 },
+		{ XTC_BATCH_CHANGE_PREEMPT, 2, 0 },
+		{ XTC_BATCH_CHANGE_PREEMPT, 3, 0 },
+	};
+	xtc_batch_t *g0, *g1;
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &c.exec) == XTC_OK);
+	/* A 2.3-sized struct (ending at user) is accepted, with no
+	 * charge_refused: recharges are NOSYS, preempts work. */
+	o.size = offsetof(xtc_batch_async_opts_t, charge_refused);
+	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &g0) ==
+	    XTC_OK);
+	assert(xtc_batch_recharge_mt(g0, 1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_preempt_mt(g0, 1) == XTC_OK);
+	o.size = sizeof(o) - 1;
+	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &g1) ==
+	    XTC_E_INVAL);
+	o.size = sizeof(o);
+	o.mt_queue_cap = 0;
+	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &g1) ==
+	    XTC_OK);
+	assert(xtc_batch_change_mt(g1, v, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_recharge_mt(g1, 1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_preempt_mt(g1, 1) == XTC_E_NOSYS);
+	o.mt_queue_cap = 2;
+	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.g) ==
+	    XTC_OK);
+	assert(xtc_batch_change_mt(NULL, v, 1) == XTC_E_INVAL);
+	assert(xtc_batch_change_mt(c.g, NULL, 1) == XTC_E_INVAL);
+	assert(xtc_batch_change_mt(c.g, NULL, 0) == XTC_OK);
+	assert(xtc_batch_change_mt(c.g, v, 3) == XTC_E_RANGE);
+	assert(xtc_batch_recharge_mt(c.g, 1, 0) == XTC_E_INVAL);
+	assert(xtc_batch_recharge_mt(c.g, 1, 5) == XTC_E_RANGE);
+	assert(xtc_batch_recharge_mt(c.g, 0, 1) == XTC_E_INVAL);
+	assert(xtc_batch_preempt_mt(c.g, 0) == XTC_E_INVAL);
+	v[1].op = (enum xtc_batch_change_op)7;
+	assert(xtc_batch_change_mt(c.g, v, 2) == XTC_E_INVAL);
+	v[1].op = XTC_BATCH_CHANGE_PREEMPT;
+	/* Two records fill the control pool; a two-change vector then
+	 * gets AGAIN and takes nothing (one-change calls still fit after
+	 * the drain). */
+	assert(xtc_batch_change_mt(c.g, v, 2) == XTC_OK);
+	assert(xtc_batch_preempt_mt(c.g, 3) == XTC_E_AGAIN);
+	assert(xtc_batch_shutdown(g0, XTC_BATCH_CANCEL) == XTC_OK);
+	assert(xtc_batch_shutdown(g1, XTC_BATCH_CANCEL) == XTC_OK);
+	assert(xtc_batch_shutdown(c.g, XTC_BATCH_CANCEL) == XTC_OK);
+	assert(xtc_exec_run(c.exec) == XTC_OK);
+	/* The driver has finished: every handle is stale. */
+	assert(xtc_batch_recharge_mt(c.g, 1, 1) == XTC_E_INVAL);
+	assert(xtc_batch_preempt_mt(c.g, 1) == XTC_E_INVAL);
+	assert(xtc_batch_destroy(g0) == XTC_OK);
+	assert(xtc_batch_destroy(g1) == XTC_OK);
+	cm_end(&c);
+	puts("batch-cm: change_mt argument contract, 2.3-sized opts, finished "
+	     "driver OK");
+}
+
+/* (h) Stress: 8 plain threads hammer recharge_mt, preempt_mt and
+ * change_mt at the members of a running group while a ninth resolves
+ * nothing (SYNC ops).  Every member completes once, the reservation never
+ * passes the pool, and it is 0 at the end.  Run under TSan for the data
+ * race check. */
+#define ST_MEMBERS 16
+#define ST_THREADS 8
+struct st_ctx {
+	xtc_batch_t *g;
+	uint64_t h[ST_MEMBERS];
+	int left[ST_MEMBERS], completions[ST_MEMBERS];
+	int completed, stop, refusals, over;
+	uint64_t pool;
+};
+static struct st_ctx g_st;
+
+static int
+st_submit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	(void)items;
+	(void)n;
+	(void)user;
+	exec->kind = XTC_BATCH_EXEC_SYNC;
+	return XTC_OK;
+}
+
+static int
+st_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	size_t i;
+	int *left;
+	(void)exec_status;
+	(void)user;
+	assert(xtc_batch_get_stats(g_st.g, &s) == XTC_OK);
+	if (s.reserved_units > g_st.pool)
+		g_st.over++;
+	for (i = 0; i < n; ++i) {
+		left = items[i].request;
+		results[i].state =
+		    --*left <= 0 ? XTC_BATCH_DONE : XTC_BATCH_CONTINUE;
+	}
+	return XTC_OK;
+}
+
+static void
+st_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	int k = (int)((int *)request - g_st.left);
+	(void)handle;
+	(void)user;
+	assert(outcome == XTC_OK);
+	assert(++g_st.completions[k] == 1);
+	(void)xtc_atomic_fetch_add_i32(&g_st.completed, 1, xtc_mo_release);
+}
+
+static void
+st_refused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)want;
+	(void)kept;
+	(void)user;
+	g_st.refusals++;
+}
+
+static void *
+st_thread(void *arg)
+{
+	uintptr_t t = (uintptr_t)arg;
+	uint64_t x = 0x9E3779B97F4A7C15ull * (t + 1);
+	xtc_batch_change_t v[2];
+	int rc;
+	while (!xtc_atomic_load_i32(&g_st.stop, xtc_mo_acquire)) {
+		x ^= x << 13;
+		x ^= x >> 7;
+		x ^= x << 17;
+		v[0].handle = g_st.h[x % ST_MEMBERS];
+		v[1].handle = g_st.h[(x >> 8) % ST_MEMBERS];
+		v[0].op = XTC_BATCH_CHANGE_PREEMPT;
+		v[0].charge = 0;
+		v[1].op = XTC_BATCH_CHANGE_RECHARGE;
+		v[1].charge = 1 + (x >> 16) % g_st.pool;
+		switch ((x >> 24) % 3) {
+		case 0:
+			rc = xtc_batch_change_mt(g_st.g, v, 2);
+			break;
+		case 1:
+			rc = xtc_batch_preempt_mt(g_st.g, v[0].handle);
+			break;
+		default:
+			rc = xtc_batch_recharge_mt(g_st.g, v[1].handle,
+			    v[1].charge);
+			break;
+		}
+		assert(rc == XTC_OK || rc == XTC_E_AGAIN || rc == XTC_E_INVAL);
+		if (rc == XTC_E_AGAIN)
+			sched_yield();
+	}
+	return NULL;
+}
+
+static void
+st_closer(void *arg)
+{
+	(void)arg;
+	while (
+	    xtc_atomic_load_i32(&g_st.completed, xtc_mo_acquire) < ST_MEMBERS)
+		xtc_yield();
+	/* Stop the producers first: _mt changes are accepted until the
+	 * driver ends, and it ends only once no producer is inside one. */
+	xtc_atomic_store_i32(&g_st.stop, 1, xtc_mo_release);
+	assert(xtc_batch_shutdown(g_st.g, XTC_BATCH_DRAIN) == XTC_OK);
+}
+
+static void
+cm_stress(void)
+{
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = ST_MEMBERS,
+		.max_active = 4,
+		.resource_capacity = 6,
+		.mt_queue_cap = 32,
+		.submit = st_submit,
+		.collect = st_collect,
+		.complete = st_complete,
+		.charge_refused = st_refused };
+	xtc_batch_stats_t s = { .size = sizeof(s),
+		.version = XTC_BATCH_VERSION };
+	xtc_exec_t *exec;
+	pthread_t th[ST_THREADS];
+	xtc_pid_t pid;
+	uintptr_t t;
+	int i;
+	memset(&g_st, 0, sizeof g_st);
+	g_st.pool = o.resource_capacity;
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_st.g) ==
+	    XTC_OK);
+	for (i = 0; i < ST_MEMBERS; ++i) {
+		g_st.left[i] = 200 + 13 * i;
+		assert(xtc_batch_submit(g_st.g, &g_st.left[i], 1, &g_st.h[i]) ==
+		    XTC_OK);
+	}
+	assert(xtc_proc_spawn(xtc_exec_loop(exec, 0), st_closer, NULL, NULL,
+	           &pid) == XTC_OK);
+	for (t = 0; t < ST_THREADS; ++t)
+		assert(pthread_create(&th[t], NULL, st_thread, (void *)t) == 0);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	for (t = 0; t < ST_THREADS; ++t)
+		assert(pthread_join(th[t], NULL) == 0);
+	assert(g_st.completed == ST_MEMBERS && g_st.over == 0);
+	assert(xtc_batch_get_stats(g_st.g, &s) == XTC_OK);
+	assert(s.reserved_units == 0 && s.completed == ST_MEMBERS);
+	assert(xtc_batch_destroy(g_st.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+	printf("batch-cm: %d threads x change_mt: %" PRIu64 " preemptions, %d "
+	       "refusals, reservation within the pool OK\n",
+	    ST_THREADS, s.preemptions, g_st.refusals);
+}
+
+/* (i) Liveness of XTC_E_AGAIN.  A change pushed while an op runs gives no
+ * wake while half the control records are free, so records can be out
+ * with nothing to bring them back before the op ends.  A planner on the
+ * thread that completes the op, which backs off and retries on AGAIN,
+ * must still get through before it completes the op: a refused call wakes
+ * the driver to return them, and every wake reaches a FENCE await (it
+ * parks in xtc_proc_wait_fd, which a notify does not end).  Pool 4, two
+ * members at charge 1, mt_queue_cap 4, one op held open by a plain
+ * thread T, which completes it only after its calls.  Modes:
+ *   AG_SINGLES  41 preempt_mt calls, each queued within AG_BOUND;
+ *   AG_VECTOR   a preempt_mt (3 records free: no wake), then a vector of
+ *               all 4 records;
+ *   AG_CANCEL   the singles, then a cancel_mt of the other member;
+ *   AG_COLLECT  one recharge_mt (3 records free: no wake), then the op
+ *               completes: on a FENCE op nothing but the drain before
+ *               collect applies it, and collect must see it;
+ *   AG_SLOTS    the loop's XTC_RES_CHAN_SLOTS capped one above its use,
+ *               a preempt_mt (no wake) takes that slot, and a second one,
+ *               whose ring push the cap refuses, must get through: its
+ *               refusal wakes the driver, whose drain frees the slot. */
+enum { AG_SINGLES, AG_VECTOR, AG_CANCEL, AG_COLLECT, AG_SLOTS };
+#define AG_BOUND 5.0 /* seconds a call may stay refused */
+struct ag {
+	xtc_batch_t *g;
+	uint64_t h[2], seen;
+	xtc_promise_t *prom;
+	xtc_res_t *res;
+	int efd, fence, mode, ops, collects, stop, outcome[2];
+};
+static struct ag g_ag;
+
+static int
+ag_submit(const xtc_batch_item_t *items, size_t n, void *user,
+    xtc_batch_exec_t *exec)
+{
+	xtc_future_t *f = NULL;
+	(void)items;
+	(void)n;
+	(void)user;
+	if (g_ag.fence) {
+		exec->kind = XTC_BATCH_EXEC_FENCE;
+		exec->fence_fd = g_ag.efd;
+	} else {
+		assert(xtc_future_create(&g_ag.prom, &f) == XTC_OK);
+		exec->kind = XTC_BATCH_EXEC_FUTURE;
+		exec->future = f;
+	}
+	/* The cap is plain data the loop reads, so it is set here and reset
+	 * in ag_collect, on the driver's thread; T reads it only after the
+	 * release below. */
+	if (g_ag.mode == AG_SLOTS)
+		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS,
+		    xtc_res_used(g_ag.res, XTC_RES_CHAN_SLOTS) + 1);
+	xtc_atomic_fetch_add_i32(&g_ag.ops, 1, xtc_mo_release);
+	return XTC_OK;
+}
+
+static int
+ag_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	size_t i;
+	(void)items;
+	(void)user;
+	assert(exec_status == XTC_BATCH_EXEC_OK);
+	if (g_ag.mode == AG_SLOTS)
+		xtc_res_set_cap(g_ag.res, XTC_RES_CHAN_SLOTS, 0);
+	if (g_ag.collects++ == 0) {
+		xtc_batch_stats_t s = { .size = sizeof(s),
+			.version = XTC_BATCH_VERSION };
+		assert(xtc_batch_get_stats(g_ag.g, &s) == XTC_OK);
+		g_ag.seen = s.reserved_units;
+	}
+	for (i = 0; i < n; ++i)
+		results[i].state = XTC_BATCH_DONE;
+	return XTC_OK;
+}
+
+static void
+ag_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	(void)request;
+	(void)user;
+	g_ag.outcome[handle == g_ag.h[0] ? 0 : 1] = outcome;
+	if (g_ag.outcome[0] != 1 && g_ag.outcome[1] != 1)
+		xtc_atomic_store_i32(&g_ag.stop, 1, xtc_mo_release);
+}
+
+static void
+ag_refused(uint64_t handle, void *request, uint64_t want, uint64_t kept,
+    void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)want;
+	(void)kept;
+	(void)user;
+	assert(0); /* every growth here fits */
+}
+
+/* Retry fn's call until it is queued, backing off as a plain thread
+ * should (yield the CPU), and fail if it stays refused for AG_BOUND. */
+static void
+ag_retry(int (*fn)(void), const char *what)
+{
+	double t0 = oc_now();
+	int rc;
+	while ((rc = fn()) == XTC_E_AGAIN && oc_now() - t0 < AG_BOUND)
+		sched_yield();
+	if (rc != XTC_OK)
+		fprintf(stderr,
+		    "batch-cm: %s stayed refused (rc %d) while the "
+		    "op ran\n",
+		    what, rc);
+	assert(rc == XTC_OK);
+}
+
+static int
+ag_preempt1(void)
+{
+	return xtc_batch_preempt_mt(g_ag.g, g_ag.h[1]);
+}
+
+static int
+ag_vector(void)
+{
+	xtc_batch_change_t v[4];
+	int i;
+	for (i = 0; i < 4; ++i)
+		v[i] = (xtc_batch_change_t) { XTC_BATCH_CHANGE_PREEMPT,
+			g_ag.h[1], 0 };
+	return xtc_batch_change_mt(g_ag.g, v, 4);
+}
+
+static int
+ag_cancel0(void)
+{
+	return xtc_batch_cancel_mt(g_ag.g, g_ag.h[0]);
+}
+
+/* T: wait for the op, let the driver park in its await, make the calls,
+ * then complete the op. */
+static void *
+ag_thread(void *arg)
+{
+	uint64_t one = 1;
+	int i;
+	(void)arg;
+	(void)one;
+	while (xtc_atomic_load_i32(&g_ag.ops, xtc_mo_acquire) == 0)
+		usleep(1000);
+	usleep(50000);
+	switch (g_ag.mode) {
+	case AG_VECTOR:
+		assert(ag_preempt1() == XTC_OK);
+		ag_retry(ag_vector, "a 4-change vector");
+		break;
+	case AG_COLLECT:
+		assert(xtc_batch_recharge_mt(g_ag.g, g_ag.h[0], 3) == XTC_OK);
+		usleep(50000);
+		break;
+	case AG_SLOTS:
+		/* ag_submit capped the slots, on the driver's thread. */
+		assert(ag_preempt1() == XTC_OK);
+		ag_retry(ag_preempt1, "a preempt_mt refused a channel slot");
+		break;
+	default:
+		for (i = 0; i < 41; ++i)
+			ag_retry(ag_preempt1, "a preempt_mt");
+		if (g_ag.mode == AG_CANCEL)
+			ag_retry(ag_cancel0, "a cancel_mt");
+		break;
+	}
+#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+	if (g_ag.fence)
+		assert(
+		    write(g_ag.efd, &one, sizeof one) == (ssize_t)sizeof one);
+	else
+#endif
+		assert(xtc_promise_set(g_ag.prom, 0, XTC_OK) == XTC_OK);
+	return NULL;
+}
+
+static void
+ag_closer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_ag.stop, xtc_mo_acquire))
+		(void)xtc_proc_sleep(1000000);
+	assert(xtc_batch_shutdown(g_ag.g, XTC_BATCH_DRAIN) == XTC_OK);
+}
+
+static void
+cm_again(int fence, int mode)
+{
+	static const char *names[] = { "41 single changes",
+		"a full vector after a no-wake change", "then a cancel_mt",
+		"collect sees a no-wake change",
+		"a push refused a channel slot" };
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 2,
+		.max_active = 2,
+		.resource_capacity = 4,
+		.mt_queue_cap = 4,
+		.submit = ag_submit,
+		.collect = ag_collect,
+		.complete = ag_complete,
+		.charge_refused = ag_refused };
+	xtc_exec_t *exec;
+	pthread_t t;
+	xtc_pid_t pid;
+	memset(&g_ag, 0, sizeof g_ag);
+	g_ag.fence = fence;
+	g_ag.mode = mode;
+	g_ag.outcome[0] = g_ag.outcome[1] = 1;
+	g_ag.efd = -1;
+#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+	if (fence)
+		assert((g_ag.efd = eventfd(0, EFD_NONBLOCK)) >= 0);
+#else
+	if (fence) {
+		puts("batch-cm: AGAIN liveness, FENCE skipped (no eventfd)");
+		return;
+	}
+#endif
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	g_ag.res = xtc_loop_res(xtc_exec_loop(exec, 0));
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_ag.g) ==
+	    XTC_OK);
+	assert(xtc_batch_submit(g_ag.g, NULL, 1, &g_ag.h[0]) == XTC_OK);
+	assert(xtc_batch_submit(g_ag.g, NULL, 1, &g_ag.h[1]) == XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(exec, 0), ag_closer, NULL, NULL,
+	           &pid) == XTC_OK);
+	assert(pthread_create(&t, NULL, ag_thread, NULL) == 0);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	assert(pthread_join(t, NULL) == 0);
+	assert(g_ag.collects == 1);
+	assert(g_ag.seen == (mode == AG_COLLECT ? 4u : 1u));
+	assert(g_ag.outcome[0] == (mode == AG_CANCEL ? XTC_E_ABORTED : XTC_OK));
+	assert(g_ag.outcome[1] == XTC_OK);
+	assert(xtc_batch_destroy(g_ag.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+#if defined(__linux__) && defined(XTC_HAVE_ACCEL)
+	if (g_ag.efd >= 0)
+		(void)close(g_ag.efd);
+#endif
+	printf("batch-cm: AGAIN liveness, %s: %s OK\n",
+	    fence ? "FENCE" : "FUTURE", names[mode]);
+}
+
+/* (j) A drain takes only what was on the ring when it started.  A
+ * callback at the injection point inside the drain pushes a new record
+ * for every one the drain takes, as producers on other threads that
+ * refill the ring as fast as it drains would.  The driver must still
+ * reach each collect after a bounded number of records; an unbounded
+ * drain stays in one drain until the callback stops at DB_PUSHES. */
+#define DB_PUSHES 5000
+static struct {
+	xtc_batch_t *g;
+	int pushes, since, max_since, collects, completed;
+} g_db;
+
+static void
+db_take(const char *name, void *user)
+{
+	(void)name;
+	(void)user;
+	g_db.since++;
+	/* A never-issued handle: the driver discards the change. */
+	if (g_db.pushes < DB_PUSHES &&
+	    xtc_batch_preempt_mt(g_db.g, 1000000) == XTC_OK)
+		g_db.pushes++;
+}
+
+static int
+db_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	size_t i;
+	int *left;
+	(void)exec_status;
+	(void)user;
+	if (g_db.since > g_db.max_since)
+		g_db.max_since = g_db.since;
+	g_db.since = 0;
+	g_db.collects++;
+	for (i = 0; i < n; ++i) {
+		left = items[i].request;
+		results[i].state =
+		    --*left <= 0 ? XTC_BATCH_DONE : XTC_BATCH_CONTINUE;
+	}
+	return XTC_OK;
+}
+
+static void
+db_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)user;
+	assert(outcome == XTC_OK);
+	g_db.completed++;
+}
+
+static void
+db_closer(void *arg)
+{
+	(void)arg;
+	while (g_db.completed < 2)
+		xtc_yield();
+	assert(xtc_batch_shutdown(g_db.g, XTC_BATCH_DRAIN) == XTC_OK);
+}
+
+static void
+cm_drain_bound(void)
+{
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 2,
+		.max_active = 2,
+		.resource_capacity = 2,
+		.mt_queue_cap = 4,
+		.submit = st_submit,
+		.collect = db_collect,
+		.complete = db_complete,
+		.charge_refused = st_refused };
+	xtc_exec_t *exec;
+	xtc_pid_t pid;
+	int left[2] = { 50, 50 }, i;
+	uint64_t h;
+	memset(&g_db, 0, sizeof g_db);
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_db.g) ==
+	    XTC_OK);
+	for (i = 0; i < 2; ++i)
+		assert(xtc_batch_submit(g_db.g, &left[i], 1, &h) == XTC_OK);
+	/* The first record; the callback keeps one on the ring from then
+	 * on. */
+	assert(xtc_batch_preempt_mt(g_db.g, 1000000) == XTC_OK);
+	assert(
+	    xtc_inject_attach("batch.mt.drain.take", db_take, NULL) == XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(exec, 0), db_closer, NULL, NULL,
+	           &pid) == XTC_OK);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	assert(xtc_inject_detach("batch.mt.drain.take") == XTC_OK);
+	if (g_db.max_since > 2 * (int)o.mt_queue_cap)
+		fprintf(stderr,
+		    "batch-cm: one drain took %d records while producers "
+		    "refilled the ring\n",
+		    g_db.max_since);
+	assert(g_db.collects == 50 && g_db.pushes > 0);
+	assert(g_db.max_since <= 2 * (int)o.mt_queue_cap);
+	assert(xtc_batch_destroy(g_db.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+	printf("batch-cm: a drain is bounded while the ring refills (at most "
+	       "%d records between collects) OK\n",
+	    g_db.max_since);
+}
+
+/* (k) A change wakes the driver out of a FENCE wait only.  A collect
+ * callback parks in xtc_proc_wait_fd on a pipe nobody writes, as an
+ * application callback may, while a plain thread pushes recharge_mt
+ * every few milliseconds.  No op is outstanding during collect, so each
+ * change wakes the driver's loop, but none may end the callback's own
+ * wait: every wait must last until its timeout. */
+#define CQ_CHANGES 20
+static struct {
+	xtc_batch_t *g;
+	uint64_t h;
+	int fd[2], in_collect, stop, waits, stray;
+} g_cq;
+
+static int
+cq_collect(const xtc_batch_item_t *items, xtc_batch_result_t *results, size_t n,
+    int exec_status, void *user)
+{
+	uint32_t rev = 0;
+	int rc;
+	(void)items;
+	(void)exec_status;
+	(void)user;
+	(void)n;
+	xtc_atomic_store_i32(&g_cq.in_collect, 1, xtc_mo_release);
+	rc = xtc_proc_wait_fd(g_cq.fd[0], XTC_IO_READABLE | XTC_WAIT_FD_ONLY,
+	    50000000, &rev);
+	g_cq.waits++;
+	if (rc == XTC_OK && rev == 0)
+		g_cq.stray++;
+	results[0].state = xtc_atomic_load_i32(&g_cq.stop, xtc_mo_acquire) ?
+	    XTC_BATCH_DONE :
+	    XTC_BATCH_CONTINUE;
+	return XTC_OK;
+}
+
+static void
+cq_complete(uint64_t handle, void *request, int outcome, void *user)
+{
+	(void)handle;
+	(void)request;
+	(void)user;
+	assert(outcome == XTC_OK);
+}
+
+static void *
+cq_thread(void *arg)
+{
+	struct timespec pace = { 0, 5000000 };
+	int i;
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_cq.in_collect, xtc_mo_acquire))
+		usleep(1000);
+	for (i = 0; i < CQ_CHANGES; ++i) {
+		assert(xtc_batch_recharge_mt(g_cq.g, g_cq.h, 1 + (i & 1)) ==
+		    XTC_OK);
+		(void)nanosleep(&pace, NULL);
+	}
+	xtc_atomic_store_i32(&g_cq.stop, 1, xtc_mo_release);
+	return NULL;
+}
+
+static void
+cm_callback_wait_quiet(void)
+{
+	xtc_batch_async_opts_t o = { .size = sizeof(o),
+		.version = XTC_BATCH_VERSION,
+		.capacity = 1,
+		.max_active = 1,
+		.resource_capacity = 4,
+		.mt_queue_cap = 32, /* room for every change: no AGAIN */
+		.submit = st_submit,
+		.collect = cq_collect,
+		.complete = cq_complete,
+		.charge_refused = st_refused };
+	xtc_exec_t *exec;
+	pthread_t t;
+	memset(&g_cq, 0, sizeof g_cq);
+	assert(pipe(g_cq.fd) == 0);
+	assert(xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                                sizeof(xtc_exec_opts_t),
+	                           .n_loops = 1 },
+	           &exec) == XTC_OK);
+	assert(xtc_batch_create_async(xtc_exec_loop(exec, 0), &o, &g_cq.g) ==
+	    XTC_OK);
+	assert(xtc_batch_submit(g_cq.g, NULL, 1, &g_cq.h) == XTC_OK);
+	assert(pthread_create(&t, NULL, cq_thread, NULL) == 0);
+	assert(xtc_batch_shutdown(g_cq.g, XTC_BATCH_DRAIN) == XTC_OK);
+	assert(xtc_exec_run(exec) == XTC_OK);
+	assert(pthread_join(t, NULL) == 0);
+	if (g_cq.stray != 0)
+		fprintf(stderr,
+		    "batch-cm: %d of %d callback waits ended by a change's "
+		    "stray wake\n",
+		    g_cq.stray, g_cq.waits);
+	assert(g_cq.stray == 0);
+	assert(xtc_batch_destroy(g_cq.g) == XTC_OK);
+	xtc_exec_destroy(exec);
+	(void)close(g_cq.fd[0]);
+	(void)close(g_cq.fd[1]);
+	printf("batch-cm: %d changes never end a callback's own wait (%d "
+	       "waits) OK\n",
+	    CQ_CHANGES, g_cq.waits);
+}
+
+static void
+cm_tests(void)
+{
+	cm_fit_and_refuse();
+	cm_vector_order();
+	cm_done_wins();
+	cm_cancel_wins(1);
+	cm_cancel_wins(0);
+	cm_cancel_after_requeue();
+	cm_ended_not_delivered();
+	cm_gone_handle();
+	cm_waiting_and_held();
+	cm_contract();
+	cm_again(0, AG_SINGLES);
+	cm_again(0, AG_VECTOR);
+	cm_again(1, AG_SINGLES);
+	cm_again(1, AG_CANCEL);
+	cm_again(1, AG_COLLECT);
+	cm_again(0, AG_SLOTS);
+	cm_callback_wait_quiet();
+	cm_drain_bound();
+	cm_stress();
+}
+
 static void
 mt_tests(void)
 {
@@ -2318,6 +3548,7 @@ mt_tests(void)
 	mt_control_starvation(1);
 	mt_control_starvation(2);
 	mt_owner_cancel_in_ring();
+	cm_tests();
 }
 
 /* ----- placement helpers (S3) ---------------------------------------- */
@@ -3476,6 +4707,9 @@ main(int argc, char **argv)
 	assert(xtc_batch_get_stats(NULL, NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_recharge(NULL, 1, 1) == XTC_E_NOSYS);
 	assert(xtc_batch_preempt(NULL, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_change_mt(NULL, NULL, 0) == XTC_E_NOSYS);
+	assert(xtc_batch_recharge_mt(NULL, 1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_preempt_mt(NULL, 1) == XTC_E_NOSYS);
 	{
 		int idx = -42;
 		xtc_accel_dev_t dev;
