@@ -3896,10 +3896,20 @@ covering the XTC_E_NOMEM return on BOTH reply branches (the synchronous
 slot path and the in-proc reply_pid tag+payload path) -- ASan-clean, no
 leak on the failure path.
 
-**Targets remaining:** the deeper call-after-stop timing edge (a call
-that races xtc_svr_stop) still needs a scheduler-ordering harness
-rather than a plain injection point; it is error handling, not mainline
-behavior.
+**Targets remaining:** none for this file.  The call-after-stop timing
+edge is closed by `test/sim/test_sim_svr_stop_race.c` (2.4), which uses
+the simulator as the scheduler-ordering harness the edge needs: a
+stopper proc sleeps a seeded number of ticks and then calls
+`xtc_svr_stop`, so across seeds the stop lands before a call, between
+calls, and after them all.  A call racing a stop may be served or
+refused -- both are correct, and the sweep requires both to happen or it
+fails as vacuous -- but the test forbids the third outcomes: a reply the
+handler never produced, an applied update whose reply was lost, or a
+call that neither replies nor errors.  It checks per seed that the
+handler count equals the reply count, that no call vanished, and that
+the server's accumulator moved only for replied calls.  Planted bug 160
+(SVR_STOP_LOSTREPLY) is the negative control, caught at seed offset 1
+and pinned in `test/sim/corpus/seeds.txt`.
 
 ## io_common.c coverage
 
