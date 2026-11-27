@@ -2073,15 +2073,23 @@ in 28,000.
 
 ## OPEN (1.58): sqlxtc buffer-pool sizing and the hot-row hold
 
-* **The default buffer pool is 256 pages (1 MiB); size it.**  Pass
-  `--storage-frames`.  For TPROC-C at 10 warehouses (about 7 GB) on a
-  128-vCPU host, 262144 pages (1 GiB) measured best (49.8k tpmC at 8
-  connections).  Smaller pools spend most of their CPU in the CLOCK
-  sweep (65536 pages: `evict_one` 78% of the server at 8 connections,
-  8.4k tpmC).  Since 1.59 the trickler visits at most 16384 frames a
-  pass, so a large pool no longer costs a full-pool walk every 5 ms; in
-  process, TPROC-C at 10 warehouses runs best with a pool that holds the
-  store (1048576 pages, 4 GiB).
+* **The buffer pool is sized from the store; `--storage-frames` pins
+  it.**  The buffer manager's own default is 256 pages (1 MiB), which
+  costs a store of any real size several times its throughput: for
+  TPROC-C at 10 warehouses (about 7 GB) on a 128-vCPU host, 262144 pages
+  (1 GiB) measured best (49.8k tpmC at 8 connections) and smaller pools
+  spent most of their CPU in the CLOCK sweep (65536 pages: `evict_one`
+  78% of the server at 8 connections, 8.4k tpmC).  Since 2.3 a server
+  given no `--storage-frames` sizes the pool itself: a quarter of the
+  bytes of the page file and the run files, floored at 256 pages and
+  capped at 1 GiB of them, logged at the start.  An explicit
+  `--storage-frames` is used as given, with a warning when it is below
+  the store's pages and runs.  The size does not change while the store
+  runs; a restart re-sizes.  Since 1.59 the trickler visits at most
+  16384 frames a pass, so a large pool no longer costs a full-pool walk
+  every 5 ms; in process, TPROC-C at 10 warehouses runs best with a pool
+  that holds the store (1048576 pages, 4 GiB), which an operator asks
+  for by name.
 * **A checkpoint costs CPU and write bandwidth while it runs.**  When
   the log written since the last flush passes `--checkpoint-mb`
   (default 64 MiB), or the nursery passes 65536 rows, the nursery is
@@ -2094,13 +2102,18 @@ in 28,000.
   page file starts empty (it holds only the indexes and the superseded
   versions old snapshots read, and no snapshot survives a crash), and
   every index is rebuilt from the row log, which takes time proportional
-  to the table and its indexes.  A crash open of a 200k-row table with
+  to the table and its indexes.  Measured at 1,000,000 rows of about 230
+  bytes with a 4096-frame pool: 200-205 ms with no secondary index and
+  1,511-1,582 ms with two (one single-column, one composite), so about
+  0.2 s per million rows plus about 0.65 s per million per secondary
+  index.  A crash open of a 200k-row table with
   no secondary index took 25-27 ms with a cold page cache (2.3 phase b;
   478-482 ms before the row log).  Through 2.2 it
   replayed the whole log: a 10-warehouse TPROC-C store killed after
   150 s of load at 8 connections took 47 s to reopen (1.58: 71 s).  After
   a clean SIGTERM drain it reopens in a fraction of a second, because
-  the page file and its indexes are trusted.
+  the page file and its indexes are trusted.  Phase (f) of the storage
+  redesign replaces the rebuild with index redo.
 * **TPROC-C scaling is bounded by hot rows.**  A Payment holds its
   warehouse row from its first UPDATE to COMMIT (about 9 ms at 32
   connections), so throughput per warehouse levels off; connections

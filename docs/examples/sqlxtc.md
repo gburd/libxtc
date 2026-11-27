@@ -375,7 +375,27 @@ before-images in the log, the superseded versions of rows that older
 snapshots read; every current version is in the row log.  After a
 crash the page file starts empty (no snapshot survives a crash) and
 the indexes are rebuilt from the row log, which takes time
-proportional to the table; a clean close lets the next start trust it.
+proportional to the table and to the number of indexes on it; a clean
+close lets the next start trust them instead.
+
+Measured on a 48-CPU x86-64 host at 1-minute load average 9.7-11.0
+(shared with other work, so these are not best-case figures), with a
+4096-frame pool and a store of 1,000,000 rows of about 230 bytes:
+
+| indexes on the table | crash open |
+| ---: | --- |
+| none (the primary key only) | 200-205 ms |
+| two secondary (one single-column, one composite) | 1,511-1,582 ms |
+
+So the start's fixed work (opening the runs and replaying the nursery)
+is about 0.2 s per million rows, and each secondary index adds about
+0.65 s per million rows on top.  Both scale with the table: a 250,000-row
+store of the same shape took 249 ms with no index and 585 ms with the
+same two.  Budget a crash restart of a 10-million-row table with two
+indexes at about 15 s, and size the supervisor's start timeout for it.
+Phase (f) of the storage redesign replaces the rebuild with index redo,
+which makes the restart O(nursery) like the rows.
+
 A clean close drops every superseded version too, so no snapshot
 survives a restart of either kind: an `AS OF` read at a time from
 before the restart reads the rows as they are now (a deleted row as
@@ -468,6 +488,16 @@ and undone:
   repair it`, also written to stderr.  From then on every read fails
   and the store is read-only until restart, and every start fails the
   same way.  Restore `rl-N.run` from a backup.
+- **A frame in the middle of the newest segment does not check**:
+  `sqlxtc wal: DIR/wal-N.log: a frame that does not check with whole
+  frames of the log after it: the damage is inside the log, not a torn
+  tail`.  A crash or a `SIGKILL` leaves a partly written frame at the
+  very end, which the start cuts off; a frame that fails with whole
+  frames behind it is damage at rest (a bad block, a flipped bit), and
+  the commits past it are acknowledged, so the start refuses the store
+  rather than drop them.  Restore the segment from a backup.  To accept
+  losing every commit from the damaged frame on, there is no supported
+  step: move the store aside and start a new one.
 - **A page file of the older format beside a row-log directory**
   (`NAME.xstore was written by an older sqlxtc`): the page file and the
   directory are from different stores.  Put back the page file that
@@ -593,9 +623,13 @@ byte offset in it (32 bits).  The frames follow the header, each
 the checksum is `0x43524332` ("2CRC") in the high 32 bits and the
 CRC32C of the LSN, length and body in the low 32 (a frame whose
 checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame, still
-read).  The first frame that does not check ends the newest segment;
-in an older one it is damage, and so is a missing segment or a header
-that does not check, and the start is refused.  A body is a
+read).  The first frame that does not check ends the newest segment,
+but only when nothing whole follows it: the frame carrying the next LSN
+is searched for past that point, and finding one makes this damage at
+rest rather than a torn tail, so the start is refused (`the damage is
+inside the log, not a torn tail`).  A frame that does not check in an
+older segment is damage too, and so is a missing segment or a header
+that does not check.  A body is a
 run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
 
 | type | record | after the header |
@@ -661,6 +695,49 @@ the truncation rule, or the hash; the segment header's version for the
 log, `MANIFEST`'s first line for the manifest, `RUN_VERSION` for a run.
 
 ## Buffer replacement: HOT/COOL and CLOCK
+
+### Sizing the pool
+
+The pool's size decides whether reads come from memory or from disk, so
+it is the one setting worth getting right first.  The buffer manager's
+own default is 256 pages (1 MiB), which is far too small for a store of
+any real size: a 10-warehouse TPROC-C run (about 7 GB) measured six
+times the throughput on a pool that held its working set, and spent most
+of its CPU in the CLOCK sweep at the default because every allocation
+had to evict first.
+
+So a server given no `--storage-frames` sizes the pool from the store it
+opens: a quarter of the bytes of the page file and the run files, never
+below 256 pages and never above 1 GiB of them.  Those files are every
+byte a read can touch (the nursery is in memory, and the log segments
+are read only by the start's replay, once, in order), so a pool holding
+all of them never evicts.  A quarter, not all of it, because a server
+must not claim memory in proportion to a disk that may be much larger
+than RAM; an operator who wants the whole store resident passes
+`--storage-frames` and is told the number to pass.
+
+The server logs what it chose and what the store needs:
+
+```
+xstore buffer pool: 662 pages (2 MiB), sized from the store; store pages and runs 10 MiB
+```
+
+An explicit `--storage-frames` is used exactly as given, with one
+warning line when it is below the store:
+
+```
+sqlxtc: --storage-frames=256 is 1 MiB, below this store's 10 MiB of pages
+and runs: reads will evict; 2650 frames would hold all of it
+```
+
+The size is chosen once, at the start, and does not change while the
+store runs: the pool and its page table are one allocation, and growing
+them would mean re-hashing the table under every reader and moving every
+resident page, for a store that grows by a few MiB per nursery flush.  A
+store that outgrows its pool by a lot does so over a session long enough
+that a restart is reasonable, and a restart re-sizes.
+
+### Replacement policy
 
 The default replacement policy combines a CLOCK hand, HOT/COOL retention
 states, and a separate one-bit reference flag. These are complementary:
@@ -1104,8 +1181,10 @@ At 32 and 64 connections a sqlxtc run that catches a checkpoint shows a
 1.4 s p99 for that interval (see [Known
 issues]({{ '/reference/known-issues/' | relative_url }})).
 
-Configuration mattered as much as code.  sqlxtc's buffer pool defaults
-to 1 MiB, and these runs pass `--storage-frames=65536` (256 MiB).  The
+Configuration mattered as much as code.  These runs pass
+`--storage-frames=65536` (256 MiB); since 2.3 a server given no
+`--storage-frames` sizes the pool from the store instead (below), so a
+run like this needs the flag only to pin the pool at a stated size.  The
 1.58 server also bounds the CLOCK sweep by default (`--storage-claim=128`;
 without it the 8-connection run spent 78% of the server in `evict_one`
 and did 8.4k), and the page provider walks a bounded slice per tick
@@ -1604,7 +1683,7 @@ primary key (`EXPLAIN QUERY PLAN` on the same file).
 cd examples/06_sqlxtc && make XTC_BUILD=../../build sqlxtc-server
 ./sqlxtc-server -d /var/tmp/demo.db &    # durable store /var/tmp/demo.db.xstore
 # then talk the Quack JSON protocol, or run the in-process test suite:
-make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-clean-restart test-flush-fail
+make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-clean-restart test-flush-fail test-close-kill
 ```
 
 ---
