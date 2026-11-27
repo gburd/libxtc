@@ -57,14 +57,24 @@ if [ -z "$hdrs" ]; then
 fi
 
 # The link line the library was configured with (liburing, TLS, ...).
+# LDFLAGS as well as LIBS: a TLS library outside the default linker path
+# (Homebrew's keg-only openssl@3 on macOS, any --prefix build) puts its -L
+# only in LDFLAGS, and without it the -lssl in LIBS does not resolve -- the
+# link leg failed exactly that way on the first native macOS run.  Drop
+# make's own variable references, which make would expand and this shell
+# cannot.
 # make check passes the build's instrumentation link words (-fsanitize=,
 # --coverage and the compiler's coverage runtime) as XTC_INSTR_LDFLAGS:
 # an instrumented library needs that runtime on the C++ link too, after
 # libxtc.a, and clang++ needs it named when gcc built the library.
 LIBS="-lpthread -lm"
+LDF=""
 if [ -f "$XTC_BUILD_DIR/Makefile" ]; then
 	LIBS="$(sed -n 's/^LIBS[[:space:]]*=[[:space:]]*//p' \
 	    "$XTC_BUILD_DIR/Makefile" | head -1) $LIBS"
+	# shellcheck disable=SC2016  # the sed script matches a literal $(NAME)
+	LDF=$(sed -n 's/^LDFLAGS[[:space:]]*=[[:space:]]*//p' \
+	    "$XTC_BUILD_DIR/Makefile" | head -1 | sed 's/\$([A-Za-z_]*)//g')
 fi
 INSTR_LDFLAGS=${XTC_INSTR_LDFLAGS:-}
 
@@ -180,7 +190,7 @@ for cxx in g++ clang++; do
 	leg "$cxx/link($nfuncs-fns)" "$cxx" -std=c++11 $WARN \
 	    -Wno-deprecated-declarations -I"$INC" -I"$XTC_BUILD_DIR" \
 	    -o "$work/a.out" "$PROG" "$work/refs.cc" "$LIB" \
-	    $INSTR_LDFLAGS $LIBS
+	    $INSTR_LDFLAGS $LDF $LIBS
 done
 
 # (c) The MSVC targets.  The nix clang wrapper adds -fPIC (hardening),
