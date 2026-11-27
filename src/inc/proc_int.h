@@ -24,6 +24,21 @@
  * XTC_E_INVAL off a proc. */
 int __xtc_proc_at_exit_cancel(void (*fn)(void *), void *arg);
 
+/* Drop the calling proc's newest xtc_proc_recovery_track record (fn,
+ * arg) once its resource was released normally (proc.c).  XTC_OK, or
+ * XTC_E_NOTFOUND (absent, or off a proc). */
+int __xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
+
+/* Like xtc_proc_recovery_track, but fn(arg) runs before an exit
+ * (xtc_exit_self) unwinds the proc's stack, while its frames still
+ * exist (proc.c).  Untracked by __xtc_proc_recovery_untrack. */
+int __xtc_proc_recovery_track_pre(void (*fn)(void *), void *arg);
+
+/* enter 1 / 0: bracket code the calling fiber runs for a non-proc (an
+ * xtc_par virtual worker's fn under DST); xtc_exit_self refuses inside
+ * with XTC_E_INVAL, as on a pool thread (proc.c).  Nests. */
+void __xtc_proc_not_proc(int enter);
+
 /* Owner/quiescent lookup on a live loop, including procs still in exit hooks.
  * One table probe, no registry walk (through 2.1 PIDs were executor-relative
  * and a global info scan could not establish this join). */

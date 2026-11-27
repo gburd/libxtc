@@ -1051,7 +1051,9 @@ XTC_API struct xtc_mctx *xtc_proc_mctx(void);
  * (xtc_res_attach_net) is closed with xtc_net_close, so its XTC_RES_FDS
  * unit is refunded; any other fd is closed with xtc_fs_close.
  *
- * xtc_proc_recovery_cleanup() releases everything registered (LIFO).
+ * xtc_proc_recovery_cleanup() releases everything registered (LIFO),
+ * except an xtc_par_run dispatch the call is made inside: that ends
+ * when the dispatch returns, or when the proc exits.
  * It is the DEFAULT recovery action and is ALSO callable from a custom
  * recovery block to finish the standard bits after the block's own
  * application-specific unwinding:

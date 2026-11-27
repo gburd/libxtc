@@ -27,19 +27,49 @@
  *	depend on the thread's TLS address either: two fresh threads, whose
  *	state cells sit at different addresses, must draw the same value.
  *
+ *	The CPU topology is not a guarded class either: it changes at
+ *	runtime (hotplug, turbo, ITMT) and differs between hosts, so under
+ *	the simulator xtc_topology answers with a fixed synthetic host and
+ *	xtc_thread_set_cpus checks its set against that host and pins
+ *	nothing.  Assert the documented host comes back, that pinning
+ *	leaves the thread's mask alone, and that neither trips the guard.
+ *
+ *	The host clock (__os_clock_host) is not virtualized: it is for
+ *	threads outside the seed.  Assert that it is trapped on the
+ *	simulator's own thread (in every build), is not trapped on another
+ *	thread, and that xtc_thrd_wait refuses the simulator's thread
+ *	before it reads a clock.
+ *
+ *	A spin that sizes its budget once, at create time (an xtc_barrier
+ *	with an own spin_ns), may have sized it before xtc_sim_activate.
+ *	Waited on by the simulator's thread it must not spin, since its
+ *	spin reads the host clock: assert a barrier and a notify made
+ *	before activation trip nothing there.  A plain thread's spin that
+ *	was running when the simulator was activated goes on, outside the
+ *	seed: assert it reads only the host clock.
+ *
  *	Count mode (xtc_sim_strict(0)) is used deliberately: the guard's
  *	behavior under a real sim run is to abort, which a test cannot
  *	observe.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <pthread.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "xtc.h"
 #include "xtc_atomic.h"
+#include "xtc_sync.h"
+#include "xtc_thread.h"
 #include "sim_int.h"
 #include "os_thread.h"   /* __os_thread_t, __os_thread_self */
 
@@ -52,6 +82,7 @@ int      __os_clock_real(int64_t *out);
 uint64_t __os_rand_u64(void);
 void     __os_rand_seed(uint64_t seed);
 int      __os_env_get(const char *name, char *buf, size_t bufsize);
+int      __os_clock_host(int64_t *out);
 
 static int g_failures;
 
@@ -104,6 +135,245 @@ vclock_draws(int64_t vns, uint64_t r[2])
 	r[0] = d.r[0];
 	r[1] = d.r[1];
 	return rc;
+}
+
+static int
+topo_fail(const char *what)
+{
+	printf("  [guard] FAIL: %s\n", what);
+	return -1;
+}
+
+/*
+ * The simulator's host (xtc_thread(3), xtc_sim(3)): 8 CPUs; 0-3 two
+ * SMT P-cores (class 0, capacity 1024, an L2 each), 4-7 four E-cores
+ * (class 1, capacity 512, one L2); one package, node and L3.  0 when
+ * xtc_topology and xtc_thread_set_cpus answer with it, untrapped.
+ */
+static int
+check_sim_topology(void)
+{
+	xtc_topo_cpu_t t[16];
+	int i, before, cpus[2] = { 0, 1 }, big = 8;
+#if defined(__linux__)
+	cpu_set_t m0, m1;
+#endif
+
+	memset(t, 0, sizeof t);
+	t[0].size = sizeof t[0];
+	before = xtc_sim_nondeterminism_count();
+	if (xtc_topology(t, 16) != 8 || xtc_topology(NULL, 0) != 8)
+		return topo_fail("xtc_topology does not give the simulator's "
+		    "8 CPUs");
+	for (i = 0; i < 8; i++) {
+		int p = i < 4;
+		if (t[i].cpu != i || t[i].core != (p ? (i & ~1) : i) ||
+		    t[i].l2 != (p ? (i & ~1) : 4) || t[i].l3 != 0 ||
+		    t[i].package != 0 || t[i].node != 0 ||
+		    t[i].capacity != (p ? 1024 : 512) ||
+		    t[i].perf_class != (p ? 0 : 1))
+			return topo_fail("an xtc_topology CPU is not the "
+			    "simulator's host");
+	}
+#if defined(__linux__)
+	CPU_ZERO(&m0);
+	CPU_ZERO(&m1);
+	(void)sched_getaffinity(0, sizeof m0, &m0);
+#endif
+	if (xtc_thread_set_cpus(cpus, 2) != XTC_OK ||
+	    xtc_thread_set_cpus(&big, 1) != XTC_E_INVAL)
+		return topo_fail("xtc_thread_set_cpus does not check "
+		    "against the simulator's host");
+#if defined(__linux__)
+	(void)sched_getaffinity(0, sizeof m1, &m1);
+	if (!CPU_EQUAL(&m0, &m1))
+		return topo_fail("xtc_thread_set_cpus pinned the thread "
+		    "under the simulator");
+#endif
+	if (xtc_sim_nondeterminism_count() != before)
+		return topo_fail("the synthetic topology tripped the guard");
+	return 0;
+}
+
+/* A plain thread's host-clock read, and the guard count after it. */
+static void *
+host_clock_read(void *arg)
+{
+	int64_t ns = 0;
+
+	(void)__os_clock_host(&ns);
+	*(int *)arg = xtc_sim_nondeterminism_count();
+	return NULL;
+}
+
+/*
+ * The host clock (__os_clock_host) is never virtualized: it is for
+ * threads outside the seed (a device thread's xtc_thrd_wait, a pool
+ * thread's poll).  On the simulator's own thread it trips the guard;
+ * on another thread it does not; and xtc_thrd_wait on the simulator's
+ * thread is refused before it reads any clock.  Count mode, and a
+ * simulation active on this thread, on entry.  0 or -1.
+ */
+static int
+check_host_clock(void)
+{
+	xtc_wait_item_t it;
+	xtc_notify_t *n = NULL;
+	pthread_t th;
+	int64_t ns = 0;
+	int before, other = -1, rc;
+
+	before = xtc_sim_nondeterminism_count();
+	(void)__os_clock_host(&ns);
+	if (xtc_sim_nondeterminism_count() == before)
+		return topo_fail("host clock (__os_clock_host) on the "
+		    "simulator's thread NOT trapped");
+	before = xtc_sim_nondeterminism_count();
+	if (pthread_create(&th, NULL, host_clock_read, &other) != 0)
+		return topo_fail("pthread_create failed");
+	(void)pthread_join(th, NULL);
+	if (other != before)
+		return topo_fail("host clock on a plain thread tripped the "
+		    "guard (a false positive)");
+	if (xtc_notify_create(&n) != XTC_OK)
+		return topo_fail("xtc_notify_create failed");
+	memset(&it, 0, sizeof it);
+	it.kind = XTC_WAIT_NOTIFY;
+	it.notify = n;
+	before = xtc_sim_nondeterminism_count();
+	rc = xtc_thrd_wait(&it, 1, 1000 * 1000, NULL);
+	xtc_notify_destroy(n);
+	if (rc != XTC_E_STATE)
+		return topo_fail("xtc_thrd_wait on the simulator's thread "
+		    "was not refused");
+	if (xtc_sim_nondeterminism_count() != before)
+		return topo_fail("xtc_thrd_wait on the simulator's thread "
+		    "read a clock before refusing");
+	return 0;
+}
+
+/* The plain side of check_sim_thread_spin: 50 barrier rounds, then 50
+ * signals, each after a short sleep so the simulator's thread waits. */
+static void *
+spin_peer(void *arg)
+{
+	struct timespec ts = { 0, 300 * 1000 };
+	void **o = arg;
+	int i;
+
+	for (i = 0; i < 50; i++) {
+		nanosleep(&ts, NULL);
+		(void)xtc_barrier_wait(o[0]);
+	}
+	for (i = 0; i < 50; i++) {
+		nanosleep(&ts, NULL);
+		xtc_notify_signal(o[1]);
+	}
+	return NULL;
+}
+
+/*
+ * A barrier and a notify with own spin budgets, made BEFORE the
+ * simulator was activated (so the barrier's budget was sized off it),
+ * waited on by the simulator's own thread while it is active.  The spin
+ * must not start there: its clock, the host's, trips on that thread.
+ * Count mode is on (the caller's).  0 or -1.
+ */
+static int
+check_sim_thread_spin(void)
+{
+	xtc_barrier_opts_t bo = XTC_BARRIER_OPTS_INIT;
+	xtc_notify_opts_t no = XTC_NOTIFY_OPTS_INIT;
+	void *o[2] = { NULL, NULL };
+	pthread_t th;
+	int i, n;
+
+	xtc_sim_deactivate();
+	bo.parties = 2;
+	bo.spin_ns = no.spin_ns = 1000 * 1000;
+	if (xtc_barrier_create_opts(&bo, (xtc_barrier_t **)&o[0]) != XTC_OK ||
+	    xtc_notify_create_opts(&no, (xtc_notify_t **)&o[1]) != XTC_OK)
+		return topo_fail("xtc_barrier/notify_create_opts failed");
+	xtc_sim_activate(0xD371E511u);
+	xtc_sim_strict(0);
+	if (pthread_create(&th, NULL, spin_peer, o) != 0)
+		abort(); /* this thread would wait forever */
+	for (i = 0; i < 50; i++)
+		(void)xtc_barrier_wait(o[0]);
+	for (i = 0; i < 50; i++)
+		(void)xtc_notify_wait(o[1], -1);
+	(void)pthread_join(th, NULL);
+	n = xtc_sim_nondeterminism_count();
+	xtc_barrier_destroy(o[0]);
+	xtc_notify_destroy(o[1]);
+	if (n != 0) {
+		printf("  [guard] FAIL: an own spin on the simulator's thread "
+		    "read the clock %d times\n", n);
+		return -1;
+	}
+	return 0;
+}
+
+static void *
+across_notify(void *arg)
+{
+	(void)xtc_notify_wait(arg, -1);
+	return NULL;
+}
+
+static void *
+across_barrier(void *arg)
+{
+	(void)xtc_barrier_wait(arg);
+	return NULL;
+}
+
+/*
+ * Plain threads already spinning on own budgets (a notify and a barrier,
+ * 200 ms each) when the simulator is activated keep spinning under it.
+ * Their spins are outside the seed and read the host clock, which does
+ * not trip off the simulator's thread: 0 trips.  0 or -1.
+ */
+static int
+check_spin_across_activate(void)
+{
+	xtc_barrier_opts_t bo = XTC_BARRIER_OPTS_INIT;
+	xtc_notify_opts_t no = XTC_NOTIFY_OPTS_INIT;
+	struct timespec ts = { 0, 20 * 1000 * 1000 };
+	xtc_barrier_t *b = NULL;
+	xtc_notify_t *n = NULL;
+	pthread_t t1, t2;
+	int c;
+
+	xtc_sim_deactivate();
+	bo.parties = 2;
+	bo.spin_ns = no.spin_ns = 200 * 1000 * 1000;
+	if (xtc_barrier_create_opts(&bo, &b) != XTC_OK ||
+	    xtc_notify_create_opts(&no, &n) != XTC_OK)
+		return topo_fail("xtc_barrier/notify_create_opts failed");
+	if (pthread_create(&t1, NULL, across_notify, n) != 0 ||
+	    pthread_create(&t2, NULL, across_barrier, b) != 0)
+		abort(); /* the joins below would wait forever */
+	nanosleep(&ts, NULL); /* both are spinning now */
+	xtc_sim_activate(0xD371E511u);
+	xtc_sim_strict(0);
+	nanosleep(&ts, NULL); /* and keep spinning under it */
+	c = xtc_sim_nondeterminism_count();
+	xtc_sim_deactivate();
+	xtc_notify_signal(n);
+	(void)xtc_barrier_wait(b);
+	(void)pthread_join(t1, NULL);
+	(void)pthread_join(t2, NULL);
+	xtc_barrier_destroy(b);
+	xtc_notify_destroy(n);
+	xtc_sim_activate(0xD371E511u);
+	xtc_sim_strict(0);
+	if (c != 0) {
+		printf("  [guard] FAIL: spins started before xtc_sim_activate "
+		    "read a guarded clock %d times under it\n", c);
+		return -1;
+	}
+	return 0;
 }
 
 static void
@@ -246,15 +516,45 @@ main(void)
 		    before, after);
 	}
 
+	/* --- 5. CPU topology -- a fixed synthetic host, not trapped --- */
+	if (check_sim_topology() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: xtc_topology and xtc_thread_set_cpus "
+		    "answer with the simulator's 8-CPU host (not trapped)\n");
+
+	/* --- 6. host clock: trapped on the sim thread only --- */
+	if (check_host_clock() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: host clock (__os_clock_host) trapped on "
+		    "the simulator's thread, not on another; xtc_thrd_wait "
+		    "refused there without a read\n");
+
+	/* --- 7. an own spin on the simulator's thread: no spin --- */
+	if (check_sim_thread_spin() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: an own-budget barrier and notify do not "
+		    "spin on the simulator's thread\n");
+
+	/* --- 8. spins already running at activation: host clock --- */
+	if (check_spin_across_activate() != 0)
+		g_failures++;
+	else
+		printf("  [guard] OK: own spins started before "
+		    "xtc_sim_activate read only the host clock under it\n");
+
 	if (g_failures != 0) {
 		printf("FAIL: %d determinism-guard hole(s) -- AGENTS.md "
 		    "yardstick #1 claims these classes are trapped\n",
 		    g_failures);
 		return 1;
 	}
-	printf("OK: determinism guard traps the real clock, env reads and raw "
-	    "thread ids; an un-seeded RNG draw replays from the run's seed, "
+	printf("OK: determinism guard traps the real clock, the host clock "
+	    "on the simulator's thread, env reads and raw thread ids; an "
+	    "un-seeded RNG draw replays from the run's seed, "
 	    "does not depend on the thread under the virtual clock, and a "
-	    "seeded one is not trapped\n");
+	    "seeded one is not trapped; the topology is the simulator's\n");
 	return 0;
 }

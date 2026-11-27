@@ -687,6 +687,9 @@ void __xtc_io_flush(xtc_io_t *io);
  * proc-table side struct hashed against this loop pointer.  Must be
  * idempotent. */
 void __xtc_proc_loop_unregister(xtc_loop_t *loop);
+/* Implemented in par.c.  Called from loop_fini, before any task is
+ * freed: abandon the xtc_par dispatches the loop's parked fibers hold. */
+void __xtc_par_loop_fini(xtc_loop_t *loop);
 /* Inbox API.  Producer-side functions are thread-safe and cannot fail.
  * __xtc_inbox_push queues the task and nudges the loop's poller. */
 int  __xtc_inbox_init(struct xtc_inbox *ib);

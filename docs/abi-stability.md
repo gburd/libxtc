@@ -234,7 +234,9 @@ points), `xtc_pkey.h` (one-platform memory-protection keys),
 `xtc_preempt_involuntary.h` (involuntary preemption: Linux x86-64 and
 aarch64 only, and its safe-point contract is new in 2.0), `xtc_sim.h`
 (the deterministic simulator's application API, installed in 2.2; the
-set of fault knobs is still growing).
+set of fault knobs is still growing), `xtc_thread.h` (CPU
+topology and pinning, new in 2.4), `xtc_par.h` (the fork-join compute
+pool, new in 2.4).
 `xtc_preempt.h` (the preemption timer and cooperative preemption) is
 stable.
 
@@ -279,6 +281,7 @@ stable.
 | `xtc_net.h` | stable |
 | `xtc_orc.h` | stable |
 | `xtc_osproc.h` | stable |
+| `xtc_par.h` | experimental |
 | `xtc_pdict.h` | stable |
 | `xtc_pg.h` | stable |
 | `xtc_pkey.h` | experimental |
@@ -301,6 +304,7 @@ stable.
 | `xtc_sync.h` | stable |
 | `xtc_tail.h` | stable |
 | `xtc_tailcall.h` | experimental |
+| `xtc_thread.h` | experimental |
 | `xtc_tls.h` | stable |
 | `xtc_tnt.h` | experimental |
 | `xtc_trace.h` | stable |

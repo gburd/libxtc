@@ -15,11 +15,17 @@
 #  endif
 #  include <sched.h>
 #  include <pthread.h>
+#  include <unistd.h>
 #endif
+
+#include <string.h>
 
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_int.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+#include "xtc_thread.h"
 
 /* ncpus is always at least 1. */
 static MunitResult
@@ -184,13 +190,206 @@ test_affinity_enforced(const MunitParameter p[], void *d)
 #endif
 }
 
-static MunitTest tests[] = {
-	{ "/ncpus",       test_ncpus,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/perf_effic",  test_perf_effic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/qos_hint",    test_qos_hint,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/affinity",    test_affinity_hint, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/affinity_enforced", test_affinity_enforced, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
-	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
-};
+/*
+ * xtc_topology: the count matches a sizing call, every group id names a
+ * CPU of its own group (the lowest one), siblings agree, capacity is in
+ * 0..1024 with the fastest at 1024, and a short array gets only its
+ * prefix.  NOSYS is allowed only where no per-CPU source exists.
+ */
+static MunitResult
+test_topology(const MunitParameter p[], void *d)
+{
+	xtc_topo_cpu_t t[256], one[2];
+	int n, m, i, j, top = 0;
+
+	(void)p;
+	(void)d;
+	n = xtc_topology(NULL, 0);
+#if defined(__APPLE__)
+	munit_assert_int(n, ==, XTC_E_NOSYS);
+	return MUNIT_SKIP;
+#else
+	munit_assert_int(n, >=, 1);
+	munit_assert_int(xtc_topology(NULL, 1), ==, XTC_E_INVAL);
+	t[0].size = 0;
+	munit_assert_int(xtc_topology(t, 1), ==, XTC_E_INVAL);
+	t[0].size = sizeof t[0];
+	m = xtc_topology(t, 256);
+	munit_assert_int(m, ==, n);
+	if (m > 256)
+		m = 256;
+	for (i = 0; i < m; i++) {
+		munit_assert_size(t[i].size, ==, sizeof t[i]);
+		munit_assert_int(t[i].cpu, >=, 0);
+		munit_assert_int(t[i].capacity, >=, 0);
+		munit_assert_int(t[i].capacity, <=, 1024);
+		if (t[i].capacity > top)
+			top = t[i].capacity;
+		munit_assert_true(t[i].core == -1 || t[i].core <= t[i].cpu);
+		munit_assert_true(t[i].l2 == -1 || t[i].l2 <= t[i].cpu);
+		munit_assert_true(t[i].l3 == -1 || t[i].l3 <= t[i].cpu);
+		for (j = 0; j < m; j++) {
+			if (t[j].cpu == t[i].core) /* the core's own CPU */
+				munit_assert_int(t[j].core, ==, t[i].core);
+			if (t[i].core >= 0 && t[j].core == t[i].core) {
+				/* SMT siblings share a package, L2 and node. */
+				munit_assert_int(t[j].package, ==,
+				    t[i].package);
+				munit_assert_int(t[j].l2, ==, t[i].l2);
+				munit_assert_int(t[j].node, ==, t[i].node);
+			}
+		}
+	}
+	munit_assert_true(top == 0 || top == 1024);
+#if defined(__linux__)
+	{
+		/* Only the CPUs this thread may run on, as xtc_ncpus. */
+		cpu_set_t mask;
+		CPU_ZERO(&mask);
+		munit_assert_int(sched_getaffinity(0, sizeof mask, &mask), ==,
+		    0);
+		munit_assert_int(n, ==, CPU_COUNT(&mask));
+		for (i = 0; i < m; i++)
+			munit_assert_true(CPU_ISSET(t[i].cpu, &mask));
+	}
+#endif
+	/* A two-element array strides by its own size and gets the prefix. */
+	memset(one, 0x5a, sizeof one);
+	one[0].size = sizeof one[0];
+	munit_assert_int(xtc_topology(one, 1), ==, n);
+	munit_assert_int(one[0].cpu, ==, t[0].cpu);
+	munit_assert_int(one[1].cpu, ==, 0x5a5a5a5a); /* untouched */
+	{
+		/* An odd stride (an older, shorter view plus a byte) puts
+		 * element 1 at an unaligned offset; it is written byte-wise
+		 * (UBSan checks the alignment). */
+		static unsigned char odd[4 * (sizeof(size_t) + 9)];
+		size_t sz = sizeof(size_t) + 2 * sizeof(int) + 1, got;
+		int cpu1;
+		memset(odd, 0, sizeof odd);
+		memcpy(odd, &sz, sizeof sz);
+		munit_assert_int(xtc_topology((xtc_topo_cpu_t *)(void *)odd, 4),
+		    ==, n);
+		if (n >= 2) {
+			memcpy(&got, odd + sz, sizeof got);
+			memcpy(&cpu1, odd + sz + sizeof(size_t), sizeof cpu1);
+			munit_assert_size(got, ==, sz);
+			munit_assert_int(cpu1, ==, t[1].cpu);
+		}
+	}
+	return MUNIT_OK;
+#endif
+}
+
+/* A proc on the default fiber stack: xtc_topology must fit in it. */
+static int g_fiber_topo_rc;
+
+static void
+topo_in_fiber(void *arg)
+{
+	xtc_topo_cpu_t t[4];
+
+	(void)arg;
+	memset(t, 0, sizeof t);
+	t[0].size = sizeof t[0];
+	g_fiber_topo_rc = xtc_topology(t, 4);
+}
+
+static MunitResult
+test_topology_fiber(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+
+	(void)p;
+	(void)d;
+	g_fiber_topo_rc = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, topo_in_fiber, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_fiber_topo_rc, ==, xtc_topology(NULL, 0));
+	return MUNIT_OK;
+}
+
+/*
+ * xtc_thread_set_cpus: a bad list is XTC_E_INVAL; a two-CPU set pins
+ * the thread to exactly those two where the platform pins to a set.
+ */
+static MunitResult
+test_set_cpus(const MunitParameter p[], void *d)
+{
+	int bad = -1, rc;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_thread_set_cpus(NULL, 1), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_thread_set_cpus(&bad, 1), ==, XTC_E_INVAL);
+#if defined(__linux__)
+	{
+		cpu_set_t allowed, mask;
+		int pair[2], k = 0, i;
+		CPU_ZERO(&allowed);
+		munit_assert_int(pthread_getaffinity_np(pthread_self(),
+		                     sizeof allowed, &allowed),
+		    ==, 0);
+		for (i = 0; i < CPU_SETSIZE && k < 2; i++)
+			if (CPU_ISSET(i, &allowed))
+				pair[k++] = i;
+		if (k < 2)
+			return MUNIT_SKIP;
+		{
+			/* A set with a CPU that does not exist is refused,
+			 * and the thread's mask is left alone. */
+			long conf = sysconf(_SC_NPROCESSORS_CONF);
+			int with_bad[2] = { pair[0], (int)conf };
+			if (conf > 0 && conf < CPU_SETSIZE) {
+				munit_assert_int(xtc_thread_set_cpus(with_bad, 2),
+				    ==, XTC_E_INVAL);
+				munit_assert_int(pthread_getaffinity_np(
+				                     pthread_self(), sizeof mask,
+				                     &mask),
+				    ==, 0);
+				munit_assert_true(CPU_EQUAL(&mask, &allowed));
+			}
+		}
+		munit_assert_int(xtc_thread_set_cpus(pair, 2), ==, XTC_OK);
+		munit_assert_int(pthread_getaffinity_np(pthread_self(),
+		                     sizeof mask, &mask),
+		    ==, 0);
+		munit_assert_int(CPU_COUNT(&mask), ==, 2);
+		munit_assert_true(CPU_ISSET(pair[0], &mask));
+		munit_assert_true(CPU_ISSET(pair[1], &mask));
+		(void)pthread_setaffinity_np(pthread_self(), sizeof allowed,
+		    &allowed);
+	}
+	(void)rc;
+#else
+	{
+		int zero = 0;
+		rc = xtc_thread_set_cpus(&zero, 1);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	}
+#endif
+	return MUNIT_OK;
+}
+
+static MunitTest tests[] = { { "/ncpus", test_ncpus, NULL, NULL,
+	                         MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/perf_effic", test_perf_effic, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/qos_hint", test_qos_hint, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/affinity", test_affinity_hint, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/affinity_enforced", test_affinity_enforced, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/topology", test_topology, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/topology_fiber", test_topology_fiber, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/set_cpus", test_set_cpus, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m1/cpu", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
 int main(int argc, char *argv[]) { return munit_suite_main(&suite, NULL, argc, argv); }

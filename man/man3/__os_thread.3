@@ -11,6 +11,9 @@
 .Nm __os_thread_yield ,
 .Nm __os_thread_setname ,
 .Nm __os_thread_set_affinity ,
+.Nm __os_thread_set_cpus ,
+.Nm __os_futex_wait ,
+.Nm __os_futex_wake ,
 .Nm __os_thread_apply_default_qos ,
 .Nm __os_thread_atexit ,
 .Nm __os_call_once
@@ -31,6 +34,12 @@
 .Fn __os_thread_setname "const char *name"
 .Ft int
 .Fn __os_thread_set_affinity "int cpu"
+.Ft int
+.Fn __os_thread_set_cpus "const int *cpus" "int n"
+.Ft int
+.Fn __os_futex_wait "uint32_t *addr" "uint32_t expect" "int64_t timeout_ns"
+.Ft void
+.Fn __os_futex_wake "uint32_t *addr" "int n"
 .Ft void
 .Fn __os_thread_apply_default_qos "void"
 .Ft int
@@ -97,6 +106,39 @@ It is a best-effort hint elsewhere
 on those platforms it returns
 .Dv XTC_E_NOSYS
 and the thread is left to the scheduler.
+.Pp
+.Fn __os_thread_set_cpus
+pins the calling thread to the
+.Fa n
+CPUs of
+.Fa cpus ;
+it is the body of the public
+.Xr xtc_thread_set_cpus 3 .
+.Pp
+.Fn __os_futex_wait
+sleeps while
+.Fa *addr
+equals
+.Fa expect ,
+for at most
+.Fa timeout_ns
+.Pq negative: no limit ,
+and
+.Fn __os_futex_wake
+wakes up to
+.Fa n
+sleepers on
+.Fa addr
+.Pq Dv INT_MAX : No all ;
+the waker stores the new value first.
+A wait can return early (a signal, a spurious wake), so the caller
+re-tests its condition in a loop; it returns
+.Dv XTC_E_AGAIN
+only on the timeout.
+Linux uses futex(2), FreeBSD _umtx_op(2), Windows WaitOnAddress, and
+every other platform a table of 64 mutex and condvar buckets hashed by
+address.
+xtc_par(3) parks on it.
 .Pp
 .Fn __os_thread_apply_default_qos
 applies the runtime's default quality-of-service class to the calling

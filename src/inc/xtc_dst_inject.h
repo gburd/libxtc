@@ -523,4 +523,59 @@
  */
 #define XTC_DST_BUG_AIO_FSYNC_EIO_LOST 109
 
+/*
+ * 100 PAR_LEAVE_EARLY: an xtc_par worker leaves the join gate when it
+ * claims the last chunk of its own slice, before it runs it, so
+ * xtc_par_run can return with that chunk not yet run (test_sim_par:
+ * "a dispatch returned before every item ran").
+ */
+#define XTC_DST_BUG_PAR_LEAVE_EARLY 100
+
+/*
+ * 101 PAR_JOIN_CLOSED: an xtc_par worker's join ignores the gate's
+ * closed bit, so a worker that read epoch E joins after the caller
+ * closed E and stopped waiting for joiners (test_sim_par: a dispatch
+ * returned early, or a later one "would hang").
+ */
+#define XTC_DST_BUG_PAR_JOIN_CLOSED 101
+
+/*
+ * 102 PAR_STOP_WAKE_ONE: xtc_par wakes one parked worker instead of all
+ * of them, at a dispatch's open and at shutdown, so xtc_par_destroy
+ * waits forever on the others (test_sim_par: "destroy would hang").
+ */
+#define XTC_DST_BUG_PAR_STOP_WAKE_ONE 102
+
+/*
+ * 103 PAR_STRADDLE: an xtc_par worker takes the dispatch's shape when
+ * it reads the epoch, not after it joins, and joins whatever epoch is
+ * open; a worker that read epoch E and joins E+1 runs E+1's chunks with
+ * E's n and chunk (test_sim_par: an item ran twice or not at all).
+ */
+#define XTC_DST_BUG_PAR_STRADDLE 103
+
+/*
+ * 104 PAR_EXIT_WEDGE: xtc_par_run holds no recovery record for the
+ * dispatch, so a proc that exits inside fn leaves the pool marked
+ * running, and every later run is XTC_E_STATE (test_sim_par: "a
+ * dispatching fiber that died in fn").
+ */
+#define XTC_DST_BUG_PAR_EXIT_WEDGE 104
+
+/*
+ * 105 PAR_ABANDON_LATE: xtc_par_run's recovery record runs after an
+ * xtc_exit_self inside fn has unwound the proc's stack, not before, so
+ * the workers still in fn use the dead frames arg points into
+ * (test_sim_par: "a worker ran fn on a dead dispatch's arg").
+ */
+#define XTC_DST_BUG_PAR_ABANDON_LATE 105
+
+/*
+ * 128 PAR_LOOP_FINI: a loop's destroy does not end the xtc_par
+ * dispatches its procs hold while parked inside fn, so the pool threads
+ * keep running fn on the freed fiber's frames and the pool stays
+ * "running" for good (test_sim_par: "parked in fn").
+ */
+#define XTC_DST_BUG_PAR_LOOP_FINI 128
+
 #endif /* XTC_DST_INJECT_H */

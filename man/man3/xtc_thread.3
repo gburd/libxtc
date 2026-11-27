@@ -1,0 +1,315 @@
+.\" Copyright (c) 2026, The XTC Project
+.\" Use of this source code is governed by the ISC License.
+.Dd November 24, 2026
+.Dt XTC_THREAD 3
+.Os
+.Sh NAME
+.Nm xtc_topology ,
+.Nm xtc_thread_set_cpus ,
+.Nm xtc_thrd_wait
+.Nd CPU topology, thread placement, and a plain-thread wait
+.Sh SYNOPSIS
+.In xtc_thread.h
+.Ft int
+.Fn xtc_topology "xtc_topo_cpu_t *out" "int max"
+.Ft int
+.Fn xtc_thread_set_cpus "const int *cpus" "int n"
+.Ft int
+.Fn xtc_thrd_wait "xtc_wait_item_t *items" "int n" "int64_t timeout_ns" "int *out_ready"
+.Sh DESCRIPTION
+.Fn xtc_topology
+describes each usable CPU into
+.Fa out Ns [0.. Ns Fa max ) :
+the CPUs
+.Fn xtc_ncpus
+counts, which on Linux are the online CPUs in the calling thread's
+affinity mask (a cpuset, taskset, or a SoC whose extra cores no process
+may use leaves the others out) and elsewhere every online CPU.
+Set
+.Fa out Ns [0].size
+to
+.Li sizeof(xtc_topo_cpu_t)
+.Pq or use Dv XTC_TOPO_CPU_INIT ;
+the array strides by that size, and the library writes every
+element's
+.Va size .
+It returns that count, which may exceed
+.Fa max ;
+call it with
+.Fa out
+.Dv NULL
+and
+.Fa max
+0 to size the array.
+.Pp
+Each element holds:
+.Bl -tag -width perf_class -offset indent
+.It Va cpu
+the logical CPU id, as
+.Fn xtc_thread_set_cpus
+takes it.
+.It Va core
+the lowest CPU of its SMT sibling set: two CPUs are hyperthreads of
+one core exactly when their
+.Va core
+matches.
+.It Va package
+the socket.
+.It Va l2 , Va l3
+the lowest CPU sharing its L2, and its last-level cache.
+.It Va node
+the NUMA node.
+.It Va capacity
+its speed relative to the fastest CPU, 1 to 1024: the kernel's
+.Pa cpu_capacity
+where it differs between CPUs (ARM big.LITTLE), else the maximum
+frequency.
+.It Va perf_class
+0 for the fastest class of core, 1 for the next: on a hybrid x86 CPU
+the P-cores and the E-cores, by the kernel's core-type PMUs on Linux
+and
+.Va EfficiencyClass
+on Windows.
+.El
+.Pp
+A field the platform does not report is -1
+.Pq Va capacity : No 0 ;
+nothing is guessed from a model string.
+.Pp
+The answer is not fixed for the life of the process: CPU hotplug
+changes the online list, toggling turbo rewrites the maximum frequency,
+and ITMT and hybrid kernels rewrite
+.Pa cpu_capacity .
+A call reads several files per CPU (about 2.7 ms for 48 CPUs on
+Linux), so call it at start-up, or when the host reconfigures, and
+cache the result.
+.Pp
+.Fn xtc_thread_set_cpus
+lets the
+.Em calling
+OS thread run only on
+.Fa cpus Ns [0.. Ns Fa n ) .
+Called on a loop thread, it moves every fiber of the loop.
+.Pp
+.Fn xtc_thrd_wait
+blocks the calling OS thread, one that runs no loop (a device's waiter
+thread, say), until one of
+.Fa items Ns [0.. Ns Fa n )
+fires or
+.Fa timeout_ns
+passes (negative: no limit; 0: poll).
+The timeout keeps its nanoseconds on Linux and FreeBSD
+.Pq Xr ppoll 2 .
+On illumos it sleeps to the next clock tick (1 ms by default), and
+elsewhere (macOS, the other BSDs, Windows) it is rounded up to whole
+milliseconds.
+An item is an fd
+.Pq Dv XTC_WAIT_FD : Va fd No and Va events , Dv XTC_IO_READABLE No and/or Dv XTC_IO_WRITABLE
+or a notify
+.Pq Dv XTC_WAIT_NOTIFY : Va notify .
+On return every item's
+.Va revents
+says whether it fired
+.Pq Dv XTC_IO_* No for an fd, 1 for a notify ,
+and
+.Fa *out_ready
+.Pq when not Dv NULL
+counts them.
+An fd is level-checked and left as it is.
+A notify's signal is consumed, as by
+.Fn xtc_notify_wait :
+each
+.Fn xtc_notify_signal
+goes to one waiter, a parked fiber first, then the oldest thread in
+.Fn xtc_thrd_wait ,
+else it is stored for the next wait.
+Any thread or fiber may signal.
+.Pp
+On POSIX the wait is
+.Xr poll 2
+over the fds plus a per-thread eventfd (a pipe off Linux), the same
+under every io backend.
+On Windows it is
+.Fn WSAPoll
+over SOCKETs plus a per-thread loopback socket pair, so
+.Va fd
+must be a SOCKET there.
+.Va fd
+is an
+.Vt int ,
+and a SOCKET is pointer-sized on Win64: a handle above
+.Dv INT_MAX
+(which Windows does not hand out in practice) would arrive negative and
+be refused with
+.Er XTC_E_INVAL .
+The thread's channel is made on its first wait and closed when it
+exits.
+.Pp
+A promise may be set from any thread
+.Pq Xr xtc_future 3 ,
+so a waiter thread completes the engine's future directly:
+.Bd -literal -offset indent
+for (;;) {
+	xtc_wait_item_t it[2] = {
+		{ .kind = XTC_WAIT_FD, .fd = dev_fd,
+		  .events = XTC_IO_READABLE },
+		{ .kind = XTC_WAIT_NOTIFY, .notify = kick },
+	};
+	if (xtc_thrd_wait(it, 2, 100 * 1000 * 1000, NULL) == XTC_E_AGAIN)
+		continue;              /* poll the runtime */
+	if (it[0].revents)
+		xtc_promise_set(pending, read_result(dev_fd), XTC_OK);
+	if (it[1].revents && stopping)
+		break;
+}
+.Ed
+.Sh RETURN VALUES
+.Fn xtc_topology
+returns the CPU count,
+.Er XTC_E_NOSYS
+where the platform has no per-CPU topology, or
+.Er XTC_E_INVAL
+for a negative
+.Fa max ,
+a
+.Dv NULL
+.Fa out
+with
+.Fa max
+> 0, or an
+.Fa out Ns [0].size
+of 0.
+.Pp
+.Fn xtc_thrd_wait
+returns
+.Er XTC_OK
+when an item fired,
+.Er XTC_E_AGAIN
+on timeout,
+.Er XTC_E_INVAL
+for no items, more than 1024, an fd item with a negative fd or no
+events, or a notify item with no notify,
+.Er XTC_E_STATE
+from a fiber (use
+.Fn xtc_proc_wait_fd
+and
+.Fn xtc_notify_wait
+there) or from the simulator's own thread while a simulation is active,
+in any build (the thread that called
+.Fn xtc_sim_activate :
+nothing could end the wait, and its clock read would be inside the
+seed), or a system error.
+.Pp
+.Fn xtc_thread_set_cpus
+returns
+.Er XTC_OK ;
+.Er XTC_E_INVAL
+for an empty or negative list, or a set with any CPU the thread cannot
+run on (offline, outside the process's cpuset, or 1024 and above on
+Linux and FreeBSD), and the thread's mask is then unchanged; or
+.Er XTC_E_NOSYS
+where the platform cannot pin to that set.
+.Sh EXAMPLES
+One pool thread per performance core, skipping SMT siblings:
+.Bd -literal -offset indent
+xtc_topo_cpu_t t[256] = { XTC_TOPO_CPU_INIT };
+int n = xtc_topology(t, 256), cpus[256], k = 0, i;
+
+for (i = 0; i < n && i < 256; i++)
+	if (t[i].core == t[i].cpu && t[i].perf_class <= 0)
+		cpus[k++] = t[i].cpu;
+.Ed
+.Sh PORTABILITY
+.Bl -tag -width "illumos" -offset indent
+.It Linux
+everything, from
+.Pa /sys/devices/system/cpu .
+.It FreeBSD
+core, L2 and L3 from
+.Va kern.sched.topology_spec ,
+capacity from
+.Va dev.cpu.N.freq_levels ,
+node 0 when
+.Va vm.ndomains
+is 1 (else -1).
+No package or performance class.
+.It illumos
+core, package and last-level cache from the
+.Li cpu_info
+kstats, the node from
+.Xr lgrp_init 3LGRP ,
+capacity from
+.Va supported_frequencies_Hz .
+No L2 or performance class.
+.Fn xtc_thread_set_cpus
+binds to one CPU only
+.Pq Xr processor_bind 2 ;
+a longer list is
+.Er XTC_E_NOSYS .
+.It Windows
+GetLogicalProcessorInformationEx, processor group 0 (CPUs 0-63).
+No capacity (Windows reports no frequency); the performance class
+comes from
+.Va EfficiencyClass .
+.It macOS
+.Fn xtc_topology
+and
+.Fn xtc_thread_set_cpus
+return
+.Er XTC_E_NOSYS :
+macOS names no core or performance level per logical CPU and has no
+hard affinity.
+.El
+.Sh SIMULATION
+The topology differs between hosts and changes at runtime, so under the
+simulator (a simulator build, or a native build while the simulator is
+active)
+.Fn xtc_topology
+describes a fixed synthetic host instead of the real one, and a seeded
+run that sizes a pool or picks CPUs from it replays on any machine:
+.Bl -bullet -offset indent
+.It
+8 CPUs, 0 to 7, in one package, one NUMA node and one L3
+.Pq Va l3 No 0 .
+.It
+CPUs 0 to 3 are two P-cores of two SMT siblings each
+.Pq Va core No and Va l2 No 0 and 2 ,
+.Va perf_class
+0,
+.Va capacity
+1024.
+.It
+CPUs 4 to 7 are four E-cores of one CPU each
+.Pq Va core No is the CPU ,
+sharing one L2
+.Pq Va l2 No 4 ,
+.Va perf_class
+1,
+.Va capacity
+512.
+.El
+.Pp
+.Fn xtc_thread_set_cpus
+then checks its set against that host
+.Pq Er XTC_E_INVAL No for a CPU outside 0 to 7
+and pins nothing.
+.Fn xtc_thrd_wait
+waits in the kernel, so it is not simulated: under a simulation run a
+device thread that calls it blocks for real, outside the seed, like any
+plain-thread wait, and its timeout is measured on the host's monotonic
+clock, not the run's virtual one (which a device thread cannot see
+advance).
+The simulator's own thread gets
+.Er XTC_E_STATE ,
+in a native build as in a simulator build, without reading any clock.
+Hand the device's completions to the run with
+.Fn xtc_sim_external_begin
+.Pq Xr xtc_sim 3
+instead.
+.Sh SEE ALSO
+.Xr xtc_free 3 Pq Fn xtc_ncpus , Fn xtc_numa_node_of_cpu ,
+.Xr xtc_future 3 ,
+.Xr xtc_par 3 ,
+.Xr xtc_sync 3
+.Sh HISTORY
+Added in libxtc 2.4.

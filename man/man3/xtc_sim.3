@@ -239,7 +239,12 @@ start and stop the seeded streams outside
 to draw from them in a unit test.
 .Pp
 The determinism guard traps a sim-reachable read of the real clock, the
-environment or a raw thread id: in strict mode (the default) it aborts
+environment or a raw thread id, and a read of the host's monotonic
+clock on the thread that called
+.Fn xtc_sim_activate
+(other threads, such as a device thread in
+.Fn xtc_thrd_wait ,
+read it outside the seed): in strict mode (the default) it aborts
 and names the source;
 .Fn xtc_sim_strict
 with 0 makes it count instead, and
@@ -487,6 +492,14 @@ carries real time into the run, and the guard cannot see it.
 .Fn xtc_sim_clock_skew
 offsets (and jitters) what fibers read without changing when timers
 fire.
+.Ss Host
+Under the simulator
+.Fn xtc_topology
+describes a fixed synthetic 8-CPU host (two SMT P-cores and four
+E-cores) and
+.Fn xtc_thread_set_cpus
+pins nothing; see
+.Xr xtc_thread 3 .
 .Sh RETURN VALUES
 .Fn xtc_sim_exec_run
 returns
@@ -578,7 +591,8 @@ it compiles in every build and runs only against a sim build.
 .Xr xtc_accel 3 ,
 .Xr xtc_exec 3 ,
 .Xr xtc_free 3 ,
-.Xr xtc_proc 3
+.Xr xtc_proc 3 ,
+.Xr xtc_thread 3
 .Sh HISTORY
 The simulator appeared in xtc 1.0.
 The header was installed, and

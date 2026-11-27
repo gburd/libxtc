@@ -1,0 +1,332 @@
+.\" Copyright (c) 2026, The XTC Project
+.\" Use of this source code is governed by the ISC License.
+.Dd November 24, 2026
+.Dt XTC_PAR 3
+.Os
+.Sh NAME
+.Nm xtc_par_create ,
+.Nm xtc_par_run ,
+.Nm xtc_par_destroy ,
+.Nm xtc_par_stats ,
+.Nm xtc_inspect_pars
+.Nd data-parallel fork-join pool for compute
+.Sh SYNOPSIS
+.In xtc_par.h
+.Ft int
+.Fn xtc_par_create "const xtc_par_opts_t *opts" "xtc_par_t **out"
+.Ft int
+.Fn xtc_par_run "xtc_par_t *p" "xtc_par_fn fn" "void *arg" "int n" "int chunk"
+.Ft void
+.Fn xtc_par_destroy "xtc_par_t *p"
+.Ft int
+.Fn xtc_par_stats "xtc_par_t *p" "xtc_par_stats_t *out"
+.Ft int
+.Fn xtc_inspect_pars "xtc_inspect_par_fn cb" "void *user"
+.Sh DESCRIPTION
+A pool of
+.Va n_workers
+participants: the thread that calls
+.Fn xtc_par_run ,
+which works as worker 0, and
+.Va n_workers
+\- 1 OS threads the pool owns.
+.Fn xtc_par_run
+splits [0,
+.Fa n )
+into chunks of
+.Fa chunk
+items
+.Pq 0 picks Va n No / ( Va n_workers No \(mu Va chunks_per_worker ) ,
+gives each worker a slice of them (worker
+.Va w
+gets the same rows every dispatch), calls
+.Fa fn Ns ( Fa arg , worker , start , end )
+for each chunk, and returns when every item has run.
+Calls with the same
+.Fa worker
+never overlap, so per-worker scratch indexed by it needs no lock.
+.Pp
+It is built for dispatches of a few microseconds, where the time to
+start the workers and the time to notice the last one finishing are
+the whole cost:
+.Bl -bullet -offset indent
+.It
+Between dispatches a pool thread polls for
+.Va spin_ns
+.Pq default 100 us ,
+then sleeps on a futex
+.Pq Fn WaitOnAddress No on Windows, Fn _umtx_op No on FreeBSD .
+A thread that notices it lost its core while polling (a 200 us gap
+between two clock reads) stops polling at once.
+.It
+The join waits only for the workers that took part.
+A worker that has not woken when the work runs out is not waited for,
+and its slice is taken by the others: an idle worker steals chunks from
+the end of a busy worker's slice.
+So a worker whose core another process holds costs its share of the
+step, not the whole step.
+.It
+The caller does not sleep while it can work: it runs chunks until none
+is left, then polls (and, after
+.Va spin_ns ,
+sleeps) only for the workers still inside a chunk.
+.El
+.Pp
+.Fn xtc_par_create
+takes a size-first
+.Vt xtc_par_opts_t
+.Pq Dv XTC_PAR_OPTS_INIT :
+.Bl -tag -width chunks_per_worker -offset indent
+.It Va n_workers
+participants, 1 to 1024, the caller included.
+.It Va cpus
+.Va n_workers
+\- 1 CPUs, one per pool thread, or
+.Dv NULL
+to leave them unpinned.
+See
+.Sx PINNING .
+.It Va spin_ns
+poll before sleeping; negative for the default 100 us, 0 to sleep at
+once.
+.It Va chunks_per_worker
+chunks per worker when
+.Fa chunk
+is 0; default 8.
+More lets a slow worker's rows move to the others in smaller pieces;
+fewer saves claims.
+.It Va name
+names the threads
+.Pq Dq name/1 , Dq name/2 , No ...
+and labels the pool in
+.Fn xtc_inspect_pars ;
+default
+.Dq par .
+Each thread registers itself
+.Pq Fn xtc_thread_register , Xr xtc_proc 3 .
+.El
+.Pp
+One dispatch runs at a time: a second
+.Fn xtc_par_run
+on the pool while one runs, from another thread or from inside
+.Fa fn ,
+returns
+.Er XTC_E_STATE .
+The caller blocks until the dispatch is done; on a loop thread that
+stalls every fiber of the loop, so dispatch from a plain thread or a
+.Xr xtc_blocking 3
+job.
+A dispatch from a loop thread is allowed, and counted in
+.Va loop_dispatches
+of
+.Fn xtc_par_stats ,
+so the cost can be seen: no other fiber of the loop runs until the
+dispatch ends, a supervisor or a killer on that loop included.
+.Pp
+On a proc, a dispatch masks kills
+.Pq Fn xtc_mask_enter , Xr xtc_proc 3 :
+a kill that arrives while
+.Fa fn
+runs, or while it yields, takes effect when every chunk has run and
+the pool's threads have left, and
+.Fn xtc_par_run
+then does not return (the proc exits with the kill's reason).
+A proc that exits
+.Pq Fn xtc_exit_self
+inside
+.Fa fn
+leaves the dispatch unfinished, and the exit drains it before it
+unwinds the proc's stack: it drops the chunks nobody claimed, waits
+until every pool thread inside a chunk has returned from
+.Fa fn ,
+and frees the pool for the next
+.Fn xtc_par_run .
+So when the proc's frames go away, no call of
+.Fa fn
+is running, and
+.Fa arg
+may live on the dispatching proc's stack.
+Chunks nobody had claimed do not run, and the output of the dispatch is
+partial.
+A fault inside
+.Fa fn
+.Pq Dv SIGSEGV , SIGBUS , SIGFPE , SIGILL
+is not contained during a dispatch, on the caller as on a pool thread:
+it ends the process, as a fault inside
+.Fn xtc_proc_critical_enter
+does
+.Pq Xr xtc_proc 3 .
+Containing it would unwind the proc's stack while the pool threads
+still use it.
+If the loop of the dispatching fiber, a proc or a coroutine, is destroyed
+.Pq Fn xtc_loop_destroy , xtc_exec_destroy , xtc_app_destroy
+while the fiber is parked inside
+.Fa fn
+(the loop was stopped while
+.Fa fn
+yielded), the destroy drains the dispatch the same way before it frees
+the fiber's stack.
+In the kill, exit and destroy cases the pool stays usable.
+.Fa arg
+must outlive the dispatch, as it must for any thread that reads it:
+on a proc's stack it does.
+.Pp
+On a pool thread,
+.Fa fn
+must not wait for anything the dispatching fiber releases: a recovery
+record it tracked
+.Pq Fn xtc_proc_recovery_track ,
+a lock it holds, or a message it would send.
+Each drain above waits until every pool thread has returned from
+.Fa fn ,
+and the dispatching fiber does not run again until the drain is done.
+An exit runs the records the proc tracked inside
+.Fa fn
+before its drain, newest first, so a pool thread waiting on one of those
+is released.
+A destroy runs none: records are not run off their fiber, and the
+fiber never resumes.
+So a pool thread waiting on the fiber holds the destroy (or, for a lock
+or a message, the exit) for as long as it waits, which is forever unless
+.Fa fn
+gives up by itself.
+.Pp
+A forked child inherits the pool but not its threads.
+There,
+.Fn xtc_par_run
+returns
+.Er XTC_E_STATE ,
+and
+.Fn xtc_par_destroy
+frees the pool without joining (a pool the fork caught in its
+registry's lock is leaked instead).
+A loop destroyed in the child leaves a dispatch inherited from the
+parent as it is, without waiting for threads the child does not have.
+.Pp
+.Fn xtc_par_stats
+fills a size-first
+.Vt xtc_par_stats_t :
+dispatches, those run on the caller alone (one chunk or one worker),
+chunks, steals, pool-thread joins, late wakes (a thread that woke after
+the work ran out), spin hits, sleeps, the caller's sleeps, and the time
+inside
+.Fn xtc_par_run ,
+of it after the caller's last chunk, the pool threads' busy time, and
+the dispatches made on a loop thread.
+.Pp
+.Fn xtc_inspect_pars
+calls
+.Fa cb
+once per worker of every live pool with an
+.Vt xtc_par_info_t :
+the pool's name and id, the worker, its CPU, its state (idle, parked,
+running) and counters.
+.Xr xtc_dump 3
+lists the same workers.
+.Sh PINNING
+Pinning a pool thread to a core means it cannot leave that core when
+another process wants it.
+Unpinned, the kernel moves a worker whose core is busy, and the steal
+covers the gap while it moves; pinned, the worker waits on its core and
+its chunks wait with it until the others steal them.
+Measured on a 20-CPU i7-12800H, 8 workers, back-to-back dispatches of
+5-50 us, with a busy loop on the CPU of one worker: unpinned keeps
+88-93% of the quiet throughput, pinned 54-63%.
+With the cores to itself a pinned pool is no slower, and its rows stay
+in one core's cache.
+Pin when the pool owns its cores; leave it unpinned, or pin to a set
+with
+.Fn xtc_thread_set_cpus
+.Pq Xr xtc_thread 3 ,
+when other work shares them.
+.Sh SIMULATION
+A pool made in a simulator build, or while the simulator is active,
+has no threads.
+.Fn xtc_par_run
+steps the caller and
+.Va n_workers
+\- 1 virtual workers on the calling thread, choosing who moves next
+from the run's seed.
+A virtual worker runs the same state machine a pool thread runs (wait,
+read the epoch, join, claim, run, leave, park), one step per turn, and
+keeps its state between dispatches: it wakes after a seeded delay, one
+in eight sleeps past the dispatch, and a worker that read one
+dispatch's epoch may try to join after the next one opened.
+So a deterministic-simulation test of the consumer sees every worker
+index and chunk boundary its partitioning can produce, late, stolen and
+straddling work included, and replays from the seed.
+When a dispatch would hang on threads (the caller waits and no worker
+can move),
+.Fn xtc_par_run
+says so on stderr and returns
+.Er XTC_E_INTERNAL ;
+.Fn xtc_par_destroy
+says so when shutdown would hang.
+.Pp
+A pool made off the simulator refuses
+.Pq Er XTC_E_STATE
+to run while the simulator is active: its threads would run outside the
+seed.
+A pool made while the simulator was active, in a native build, has no
+threads and refuses to run once the simulator is off.
+.Sh RETURN VALUES
+.Fn xtc_par_create
+returns
+.Er XTC_OK ;
+.Er XTC_E_INVAL
+for a bad option;
+.Er XTC_E_INVAL
+or
+.Er XTC_E_NOSYS
+when a CPU of
+.Va cpus
+cannot be used
+.Pq Xr xtc_thread 3 ;
+or
+.Er XTC_E_NOMEM .
+.Fn xtc_par_run
+returns
+.Er XTC_OK ,
+.Er XTC_E_STATE
+(a dispatch is running, a forked child's pool, or see
+.Sx SIMULATION ) ,
+.Er XTC_E_INTERNAL
+(under the simulator, a dispatch that would hang),
+or
+.Er XTC_E_INVAL
+for a
+.Dv NULL
+pool or
+.Fa fn ,
+or a negative
+.Fa n
+or
+.Fa chunk .
+.Fn xtc_inspect_pars
+returns the number of workers shown, or
+.Er XTC_E_INVAL .
+.Sh EXAMPLES
+A matmul over 4096 rows, one worker per physical core:
+.Bd -literal -offset indent
+static void
+rows(void *arg, int worker, int start, int end)
+{
+	struct mm *m = arg;
+	for (int r = start; r < end; r++)
+		dot_row(m, r, m->scratch[worker]);
+}
+
+xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+xtc_par_t *pool;
+o.n_workers = 8;
+xtc_par_create(&o, &pool);
+xtc_par_run(pool, rows, &mm, 4096, 0);
+xtc_par_destroy(pool);
+.Ed
+.Sh SEE ALSO
+.Xr xtc_blocking 3 ,
+.Xr xtc_inspect 3 ,
+.Xr xtc_sync 3 ,
+.Xr xtc_thread 3
+.Sh HISTORY
+Added in libxtc 2.4.

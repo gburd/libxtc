@@ -129,6 +129,8 @@ LIB_SRCS	= \
 	$(srcdir)/../src/os/os_tls.c \
 	$(srcdir)/../src/os/os_mutex.c \
 	$(srcdir)/../src/os/os_cpu.c \
+	$(srcdir)/../src/os/os_topo.c \
+	$(srcdir)/../src/os/os_futex.c \
 	$(srcdir)/../src/os/os_tuning.c \
 	$(srcdir)/../src/os/os_crypto.c \
 	$(srcdir)/../src/os/os_pkey.c \
@@ -176,6 +178,8 @@ LIB_SRCS	= \
 	$(srcdir)/../src/ptc/alloc_audit.c \
 	$(srcdir)/../src/ptc/mctx.c \
 	$(srcdir)/../src/ptc/rcu.c \
+	$(srcdir)/../src/ptc/par.c \
+	$(srcdir)/../src/ptc/thrd_wait.c \
 	$(srcdir)/../src/ptc/chash.c \
 	$(srcdir)/../src/ptc/cskip.c \
 	$(srcdir)/../src/ptc/prob.c \
@@ -229,6 +233,8 @@ LIB_OBJS	= \
 	os_tls.o \
 	os_mutex.o \
 	os_cpu.o \
+	os_topo.o \
+	os_futex.o \
 	os_tuning.o \
 	os_crypto.o \
 	os_pkey.o \
@@ -276,6 +282,8 @@ LIB_OBJS	= \
 	alloc_audit.o \
 	mctx.o \
 	rcu.o \
+	par.o \
+	thrd_wait.o \
 	chash.o \
 	cskip.o \
 	prob.o \
@@ -385,6 +393,8 @@ LIB_HDRS_PUBLIC	= \
 	$(srcdir)/../src/inc/xtc_dispatch.h \
 	$(srcdir)/../src/inc/xtc_tailcall.h \
 	$(srcdir)/../src/inc/xtc_tls.h \
+	$(srcdir)/../src/inc/xtc_par.h \
+	$(srcdir)/../src/inc/xtc_thread.h \
 	$(srcdir)/../src/inc/xtc_tnt.h \
 	$(srcdir)/../src/inc/xtc_trace.h
 STATIC_LIB	= libxtc.a
@@ -504,6 +514,8 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_recv_correlate \
 		  test_send_owned \
 		  test_sync \
+		  test_par \
+		  test_thrd_wait \
 		  test_amutex_xloop \
 		  test_dio_sched \
 		  test_iosched \
@@ -770,6 +782,12 @@ sim.o: $(srcdir)/../src/evt/sim.c xtc_config.h
 os_cpu.o: $(srcdir)/../src/os/os_cpu.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_cpu.c
 
+os_topo.o: $(srcdir)/../src/os/os_topo.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_topo.c
+
+os_futex.o: $(srcdir)/../src/os/os_futex.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_futex.c
+
 os_tuning.o: $(srcdir)/../src/os/os_tuning.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_tuning.c
 
@@ -851,6 +869,12 @@ mctx.o: $(srcdir)/../src/ptc/mctx.c xtc_config.h
 
 rcu.o: $(srcdir)/../src/ptc/rcu.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/rcu.c
+
+par.o: $(srcdir)/../src/ptc/par.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/par.c
+
+thrd_wait.o: $(srcdir)/../src/ptc/thrd_wait.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/thrd_wait.c
 
 chash.o: $(srcdir)/../src/ptc/chash.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chash.c
@@ -1053,6 +1077,11 @@ bench_fairness: $(srcdir)/../bench/bench_fairness.c $(STATIC_LIB)
 bench_amutex_fibers: $(srcdir)/../bench/bench_amutex_fibers.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../bench/bench_amutex_fibers.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+bench_par: $(srcdir)/../bench/bench_par.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../bench/bench_par.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 bench_sync_offloop: $(srcdir)/../bench/bench_sync_offloop.c $(STATIC_LIB)
@@ -2124,6 +2153,18 @@ test_sync: $(srcdir)/../test/m9/test_sync.c \
 		$(srcdir)/../test/m9/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m9 \
 		-o $@ $(srcdir)/../test/m9/test_sync.c \
+		$(srcdir)/../test/m9/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_par: $(srcdir)/../test/m9/test_par.c \
+		$(srcdir)/../test/m9/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m9 \
+		-o $@ $(srcdir)/../test/m9/test_par.c \
+		$(srcdir)/../test/m9/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_thrd_wait: $(srcdir)/../test/m9/test_thrd_wait.c \
+		$(srcdir)/../test/m9/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m9 \
+		-o $@ $(srcdir)/../test/m9/test_thrd_wait.c \
 		$(srcdir)/../test/m9/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_amutex_xloop: $(srcdir)/../test/m9/test_amutex_xloop.c \

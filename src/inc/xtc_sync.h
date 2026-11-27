@@ -62,6 +62,39 @@ XTC_API int  xtc_notify_signal(xtc_notify_t *n);
  * on timeout, XTC_OK on signal received. */
 XTC_API int  xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns);
 
+/*
+ * Per-object options (2.4).  spin_ns sets how long an OS-thread waiter
+ * (not a fiber: a fiber parks at once) polls for the signal before it
+ * sleeps on the condition variable:
+ *
+ *   < 0  the default (xtc_notify_create): an untimed wait polls about
+ *        45 us, and at most a quarter of the CPUs poll at once across
+ *        the whole process (the shared spin cap); a timed wait does not
+ *        poll.
+ *     0  never poll: every wait that finds no signal sleeps.  A wake
+ *        then costs a futex wake plus the scheduler's wake-to-run, 2-3
+ *        us on a busy core and 80-130 us from a deep C-state.
+ *   > 0  poll up to spin_ns, outside the shared cap, timed or untimed
+ *        (a timed wait polls at most its timeout).  The poller holds a
+ *        CPU for that long each time it waits with no signal: size it
+ *        to the gap the signal usually arrives within, and give each
+ *        poller its own core.
+ *
+ * Nothing polls on a one-CPU host or under the simulator, whatever the
+ * setting.
+ *
+ * PUBLIC: int  xtc_notify_create_opts __P((const xtc_notify_opts_t *, xtc_notify_t **));
+ */
+typedef struct xtc_notify_opts {
+	size_t  size;      /* sizeof(xtc_notify_opts_t): XTC_NOTIFY_OPTS_INIT */
+	int64_t spin_ns;   /* < 0 default, 0 no spin, > 0 own budget */
+} xtc_notify_opts_t;
+
+#define XTC_NOTIFY_OPTS_INIT { .size = sizeof(xtc_notify_opts_t), .spin_ns = -1 }
+
+XTC_API int  xtc_notify_create_opts(const xtc_notify_opts_t *opts,
+             xtc_notify_t **out);
+
 /* ----- semaphore -------------------------------------------------- */
 
 typedef struct xtc_sem xtc_sem_t;
@@ -248,6 +281,26 @@ typedef struct xtc_barrier xtc_barrier_t;
 XTC_API int  xtc_barrier_create(unsigned n, xtc_barrier_t **out);
 XTC_API void xtc_barrier_destroy(xtc_barrier_t *b);
 XTC_API int  xtc_barrier_wait(xtc_barrier_t *b);
+
+/*
+ * Barrier options (2.4).  parties is the N of xtc_barrier_create.
+ * spin_ns is how long an OS-thread party (a fiber parks at once) polls
+ * for the release before it sleeps; 0 (the default, and
+ * xtc_barrier_create) sleeps at once.  The poller holds its CPU that
+ * long per wait, so give each party its own core.
+ *
+ * PUBLIC: int  xtc_barrier_create_opts __P((const xtc_barrier_opts_t *, xtc_barrier_t **));
+ */
+typedef struct xtc_barrier_opts {
+	size_t   size;      /* sizeof(xtc_barrier_opts_t): XTC_BARRIER_OPTS_INIT */
+	unsigned parties;   /* required, > 0 */
+	int64_t  spin_ns;   /* 0 no spin (default), > 0 poll budget */
+} xtc_barrier_opts_t;
+
+#define XTC_BARRIER_OPTS_INIT { .size = sizeof(xtc_barrier_opts_t) }
+
+XTC_API int  xtc_barrier_create_opts(const xtc_barrier_opts_t *opts,
+             xtc_barrier_t **out);
 
 /* ----- gate ------------------------------------------------------- */
 

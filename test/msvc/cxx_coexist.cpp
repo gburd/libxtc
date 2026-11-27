@@ -75,6 +75,8 @@
 #include <xtc_dispatch.h>
 #include <xtc_tailcall.h>
 #include <xtc_tls.h>
+#include <xtc_par.h>
+#include <xtc_thread.h>
 #include <xtc_tnt.h>
 #include <xtc_trace.h>
 

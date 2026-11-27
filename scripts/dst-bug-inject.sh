@@ -150,6 +150,13 @@ write_cases() {
 		"108;test_sim_aiofs;0;1;FAIL DURABLE: w[0-9]+\\.[0-9]+ holds 0" \
 		"109;test_sim_aiofs;0;1;FAIL DURABLE: (w[0-9]+\\.[0-9]+ holds 0|writer [0-9]+ acked)" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
+		"100;test_sim_par;0;1;a dispatch returned before every item ran" \
+		"101;test_sim_par;0;1;(a dispatch or destroy would hang on threads|a dispatch returned before every item ran)" \
+		"102;test_sim_par;0;1;a dispatch or destroy would hang on threads" \
+		"103;test_sim_par;0;1;a dispatch returned before every item ran" \
+		"104;test_sim_par;0;1;(a dispatching fiber that died in fn|a worker ran fn on a dead dispatch's arg)" \
+		"105;test_sim_par;0;1;a worker ran fn on a dead dispatch's arg" \
+		"128;test_sim_par;0;1;parked in fn" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -264,6 +271,22 @@ write_cases() {
 # 79 IDREUSE    xstore.c allocates ids from the live catalog rows only
 #               -> a table or index created after a DROP (and the GC or log
 #               dump that removes its tombstone) takes a fresh id and is empty
+# 100 PAR_LEAVE_EARLY par.c a worker leaves the join gate before running the
+#               last chunk of its slice -> xtc_par_run returns with every item run
+# 101 PAR_JOIN_CLOSED par.c a worker joins a closed gate -> no worker joins
+#               a dispatch the caller has stopped waiting for
+# 102 PAR_STOP_WAKE_ONE par.c one parked worker is woken, not all -> every
+#               parked worker wakes for a dispatch and for shutdown
+# 103 PAR_STRADDLE par.c a worker that read epoch E runs E+1's chunks with
+#               E's shape -> a worker joins only the epoch it read
+# 104 PAR_EXIT_WEDGE par.c no recovery record for a dispatch -> a pool
+#               whose dispatching proc exits in fn runs its next dispatch
+#               (or, once the loop's destroy drains the wedged dispatch,
+#               its workers run their chunks on the dead frame)
+# 105 PAR_ABANDON_LATE par.c the record runs after the exit's unwind ->
+#               no chunk of a dispatch runs once its proc's stack is gone
+# 128 PAR_LOOP_FINI par.c a loop's destroy leaves a parked proc's dispatch
+#               running -> the destroy drains it and the pool runs again
 # 82 SCANSHORT  xstore.c a failed base-scan read ends the scan as the
 #               table's end -> a scan whose read failed returns no count
 # 83 PKREAD     xstore.c the INSERT key check reads an unreadable row as

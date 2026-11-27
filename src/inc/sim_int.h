@@ -30,6 +30,7 @@ enum xtc_sim_stream {
 	XTC_SIM_RNG_BUGGIFY = 7,   /* buggify per-call activation coins */
 	XTC_SIM_RNG_RAND    = 8,   /* xtc_rand_u64 on an un-seeded thread */
 	XTC_SIM_RNG_EXT     = 9,   /* xtc_sim_external_begin delays */
+	XTC_SIM_RNG_PAR     = 10,  /* xtc_par's virtual workers (par.c) */
 	XTC_SIM_RNG_NSTREAMS
 };
 
@@ -129,6 +130,9 @@ XTC_API int      __xtc_sim_fd_ready(int fd, int64_t *out_due_ns,
  * plain-thread wait in the library takes its deadline from it (sim.c). */
 struct timespec;
 XTC_API int __xtc_sim_offloop_wait(void);
+/* 1 on the thread that called xtc_sim_activate while it is active, in
+ * every build (sim.c). */
+XTC_API int __xtc_sim_thread(void);
 XTC_API int __xtc_sim_cond_deadline(int64_t timeout_ns, struct timespec *ts);
 
 /* XTC_OK during a run, XTC_E_STATE (said once on stderr) outside one on

@@ -15,6 +15,10 @@
 #include "xtc_int.h"
 #include "xtc_dump.h"
 #include "xtc_inspect.h"
+#include "xtc_par.h"
+
+/* par.c: the dump's allocation-free walk of the compute pools. */
+void __xtc_par_walk_locked(xtc_inspect_par_fn cb, void *user);
 #include "xtc_trace.h"
 #include "os_backtrace.h"
 
@@ -119,6 +123,22 @@ dump_loop_cb(const xtc_loop_info_t *li, void *user)
 	    li->loop_id, li->n_procs, li->n_alive,
 	    (unsigned long long)li->tasks_run,
 	    (unsigned long long)li->steals);
+	return 0;
+}
+
+static int
+dump_par_cb(const xtc_par_info_t *pi, void *user)
+{
+	static const char *const st[] = { "idle", "parked", "running" };
+	int fd = *(int *)user;
+	dump_fmt(fd,
+	    "  par %s#%llu worker %d/%d cpu=%d %s chunks=%llu steals=%llu "
+	    "parks=%llu\n",
+	    pi->name, (unsigned long long)pi->pool_id, pi->worker,
+	    pi->n_workers, pi->cpu,
+	    pi->state >= 0 && pi->state <= 2 ? st[pi->state] : "?",
+	    (unsigned long long)pi->chunks, (unsigned long long)pi->steals,
+	    (unsigned long long)pi->parks);
 	return 0;
 }
 
@@ -229,6 +249,9 @@ xtc_dump(int fd)
 	nprocs = xtc_inspect_procs(dump_proc_cb, &fd);
 	if (nprocs <= 0)
 		dump_str(fd, "  (none)\n");
+
+	/* 4. Compute pools (xtc_par), when there are any. */
+	__xtc_par_walk_locked(dump_par_cb, &fd);
 
 	dump_str(fd, "=== end dump ===\n");
 }

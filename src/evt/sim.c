@@ -149,6 +149,19 @@ __xtc_sim_offloop_wait(void)
 #endif
 }
 
+/* PUBLIC: int __xtc_sim_thread __P((void)); */
+/*
+ * 1 on the thread that called xtc_sim_activate, while the simulation is
+ * active, in every build (a native build's xtc_sim_activate arms the
+ * guard too).  Its reads of the host clock are reads inside the seed's
+ * reach, so __os_clock_host guards them; any other thread's are not.
+ */
+int
+__xtc_sim_thread(void)
+{
+	return g_sim_thread && __xtc_sim_active();
+}
+
 /* PUBLIC: int __xtc_sim_cond_deadline __P((int64_t, struct timespec *)); */
 /*
  * The absolute pthread_cond_timedwait deadline for a plain-thread wait

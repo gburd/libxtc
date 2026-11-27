@@ -15,6 +15,8 @@
 #     lock_mgr.c                   (lock-primitive implementations)
 #   - src/ptc/inject.c             (injection-point wait semantics)
 #   - src/ptc/proc.c               (proc/loop coordination)
+#   - src/ptc/thrd_wait.c          (xtc_thrd_wait: a plain thread's
+#                                   poll(2) and its wake channel)
 # Anything else flagged here is suspect.
 #
 # Bypasses:
@@ -29,7 +31,7 @@ DIST_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIST_DIR/.." && pwd)
 SRC="$ROOT/src"
 
-ALLOWLIST_RE='/(os|io)/|/(ptc/(sync|future|blocking|lock_lr|lock_lw|lock_mgr|inject|proc))\.c'
+ALLOWLIST_RE='/(os|io)/|/(ptc/(sync|future|blocking|lock_lr|lock_lw|lock_mgr|inject|proc|thrd_wait))\.c'
 
 BLOCKING_CALLS='read write recv send accept connect sleep usleep nanosleep flock fcntl getaddrinfo gethostbyname pthread_cond_wait pthread_cond_timedwait pthread_join wait waitpid'
 

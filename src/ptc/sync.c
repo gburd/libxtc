@@ -14,6 +14,7 @@
 #include "xtc_int.h"
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_sync.h"
+#include "sync_int.h"    /* the xtc_thrd_wait seam */
 #include "xtc_proc.h"
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore (internal) */
 #include "sim_int.h"    /* XTC_SIM_BUGGIFY / xtc_sim_fault (DST) */
@@ -157,7 +158,10 @@ sync_spin_cap(void)
  * load), best of SYNC_CAL_TRIALS so an interrupt in one trial cannot
  * shorten every later spin, and set the scale.  One-off cost about
  * 3 x 256 polls (10 us at 13 ns, 110 us at 140 ns).  Racing first
- * spinners may each calibrate; any of their results is fine.
+ * spinners may each calibrate; any of their results is fine.  The
+ * clock is the host's: this measures the host, and the first spinner
+ * may be a plain thread racing an xtc_sim_activate on another (the
+ * simulator's own thread never gets here while it is active).
  */
 static int
 sync_spin_calibrate(void)
@@ -166,14 +170,14 @@ sync_spin_calibrate(void)
 	int i, k, sink = 0, pm;
 
 	for (k = 0; k < SYNC_CAL_TRIALS; k++) {
-		if (__os_clock_mono(&t0) != XTC_OK)
+		if (__os_clock_host(&t0) != XTC_OK)
 			return 1000;
 		for (i = 0; i < SYNC_CAL_POLLS; i++) {
 			sync_spin_hint();
 			sink += xtc_atomic_load_i32(&g_sync_cal_word,
 			    xtc_mo_relaxed);
 		}
-		if (__os_clock_mono(&t1) != XTC_OK)
+		if (__os_clock_host(&t1) != XTC_OK)
 			return 1000;
 		ns = t1 - t0 + (sink != 0);
 		if (ns < best)
@@ -473,7 +477,14 @@ struct xtc_notify {
 	struct fw_queue wq;           /* fiber waiters */
 	unsigned off_parks;           /* off-loop condvar sleeps (test counter:
 	                               * __xtc_notify_offloop_parks) */
+	int64_t spin_ns;              /* xtc_notify_opts_t.spin_ns */
+	struct __xtc_thrd_waiter *tw_head; /* xtc_thrd_wait waiters, FIFO */
+	struct __xtc_thrd_waiter *tw_tail;
 };
+
+/* A signal no fiber takes goes to the oldest xtc_thrd_wait waiter
+ * (sync_int.h), so a thread in xtc_thrd_wait is served before one in
+ * xtc_notify_wait. */
 
 #define NT_STORED(n) xtc_atomic_load_i32(&(n)->stored, xtc_mo_relaxed)
 #define NT_SET(n, v) xtc_atomic_store_i32(&(n)->stored, (v), xtc_mo_relaxed)
@@ -489,11 +500,99 @@ struct xtc_notify {
  * from C6, 2-3 us otherwise).  4096 polls of the reference core is about
  * 45 us (scaled per core; see sync_spin_rounds).  The spinners share one process-wide cap (sync_spin_cap(),
  * which is 0 on one CPU and under the simulator); timed waits do not spin.
+ * A notify made with xtc_notify_create_opts may replace this: spin_ns 0
+ * never spins, and a positive spin_ns spins that long (timed waits too)
+ * outside the cap, which a pool of more pollers than a quarter of the
+ * CPUs needs (davros report 21.1).
  */
 #ifndef SYNC_NOTIFY_SPIN_ROUNDS
 #define SYNC_NOTIFY_SPIN_ROUNDS 4096
 #endif
 static int g_notify_spinners;
+
+/*
+ * The polls of an own spin budget (xtc_notify_opts_t.spin_ns,
+ * xtc_barrier_opts_t.spin_ns): ns of the reference core, scaled to this
+ * one like the tuned counts.  0 where spinning is never allowed (one
+ * online CPU, the simulator), so an own budget never makes a sim run
+ * read the clock or depend on timing.  The CPU test reads the host's
+ * online count, not sync_spin_cap: the cap is cached from the first
+ * caller's affinity mask (__os_ncpus), and a budget the caller asked
+ * for must not vanish process-wide because that thread was pinned.
+ */
+static int g_sync_online = -1;
+
+static int
+sync_own_spin_rounds(int64_t spin_ns)
+{
+	int64_t polls;
+	int on;
+
+	if (spin_ns <= 0 || __xtc_sim_active())
+		return 0;
+	on = xtc_atomic_load_i32(&g_sync_online, xtc_mo_relaxed);
+	if (on < 0) {
+		on = __os_ncpus_online();
+		xtc_atomic_store_i32(&g_sync_online, on, xtc_mo_relaxed);
+	}
+	if (on < 2)
+		return 0;
+	polls = spin_ns / SYNC_REF_POLL_NS;
+	if (polls > INT32_MAX / 64)
+		polls = INT32_MAX / 64;
+	return sync_spin_rounds((int)polls);
+}
+
+/*
+ * An own budget's poll loop.  The poll count comes from the calibration,
+ * but a poll's cost moves (another hyperthread, a frequency change, a
+ * VM), so the loop also reads the clock every SYNC_OWN_CLOCK_POLLS polls
+ * and stops once spin_ns has passed: the budget is at most spin_ns of
+ * real time, as xtc_sync.h promises.  A gap of more than
+ * SYNC_OWN_PREEMPT_NS between two reads means the poller lost its CPU,
+ * and it stops too, as xtc_par's spin does.  The clock is the host's:
+ * a plain thread may spin while a simulation runs on another thread,
+ * and its spin is outside the seed.  Under an active simulator the
+ * spin does not start: a barrier sized its budget at create time,
+ * which may have been before xtc_sim_activate, so the test is made
+ * here, at the start of every spin.
+ */
+#define SYNC_OWN_CLOCK_POLLS 64
+#define SYNC_OWN_PREEMPT_NS (200 * 1000)
+
+struct own_spin {
+	int i, rounds;
+	int64_t last, end;
+};
+
+static void
+own_spin_start(struct own_spin *s, int rounds, int64_t spin_ns)
+{
+	s->i = 0;
+	s->rounds = __xtc_sim_active() ? 0 : rounds;
+	s->last = s->end = 0;
+	if (s->rounds == 0)
+		return;
+	(void)__os_clock_host(&s->last);
+	s->end = s->last + spin_ns;
+}
+
+/* 1 while the budget lasts; call once per poll. */
+static int
+own_spin_more(struct own_spin *s)
+{
+	int64_t t = 0;
+
+	if (++s->i >= s->rounds)
+		return 0;
+	if (s->i % SYNC_OWN_CLOCK_POLLS != 0)
+		return 1;
+	(void)__os_clock_host(&t);
+	if (t >= s->end || t - s->last > SYNC_OWN_PREEMPT_NS)
+		return 0;
+	s->last = t;
+	return 1;
+}
 
 /* Hand one signal to the oldest fiber waiter, else store it for the next
  * wait (under the lock).  Direct hand-off, so N signals reach N parked
@@ -503,6 +602,14 @@ static void
 notify_give_locked(xtc_notify_t *n)
 {
 	struct fiber_waiter *w = n->wq.head;
+	struct __xtc_thrd_waiter *t = n->tw_head;
+	if (w == NULL && t != NULL) {
+		n->tw_head = t->next;
+		if (n->tw_head == NULL)
+			n->tw_tail = NULL;
+		__xtc_thrd_waiter_grant(t);
+		return;
+	}
 	if (w == NULL) {
 		NT_SET(n, 1);
 		(void)pthread_cond_broadcast(&n->cv);
@@ -524,13 +631,29 @@ notify_give_locked(xtc_notify_t *n)
 int
 xtc_notify_create(xtc_notify_t **out)
 {
+	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
+
+	return xtc_notify_create_opts(&o, out);
+}
+
+int
+xtc_notify_create_opts(const xtc_notify_opts_t *opts, xtc_notify_t **out)
+{
+	static const xtc_notify_opts_t dflt = XTC_NOTIFY_OPTS_INIT;
+	xtc_notify_opts_t o;
 	xtc_notify_t *n;
 	int rc;
-	if (out == NULL) return XTC_E_INVAL;
+
+	if (out == NULL || opts == NULL)
+		return XTC_E_INVAL;
+	if ((rc = __xtc_sized_in(&o, &dflt, sizeof o, opts, sizeof(size_t))) !=
+	    XTC_OK)
+		return rc;
 	if ((rc = __os_calloc(1, sizeof *n, (void **)&n)) != XTC_OK)
 		return rc;
 	(void)pthread_mutex_init(&n->lock, NULL);
 	(void)pthread_cond_init(&n->cv, NULL);
+	n->spin_ns = o.spin_ns;
 	*out = n;
 	return XTC_OK;
 }
@@ -560,7 +683,9 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 	int rc = XTC_OK;
 	xtc_task_t *cur;
 	struct fiber_waiter w;
-	int64_t deadline, now = 0;
+	struct timespec ts;
+	struct own_spin sp;
+	int64_t deadline, now = 0, spin;
 	int masked, i, rounds;
 
 	if (n == NULL) return XTC_E_INVAL;
@@ -616,11 +741,29 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 		return rc;
 	}
 
+	/* A timed wait's deadline is taken before any spin, so the spin is
+	 * part of the timeout, not added to it. */
+	if (timeout_ns > 0)
+		deadline_from_timeout(timeout_ns, &ts);
+	if (n->spin_ns > 0) {
+		/* An own budget: spin it, outside the shared cap, timed or
+		 * not (a timed wait spins at most its timeout). */
+		spin = timeout_ns > 0 && timeout_ns < n->spin_ns ? timeout_ns :
+		                                                   n->spin_ns;
+		rounds = sync_own_spin_rounds(spin);
+		if (rounds > 0) {
+			(void)__xtc_mtx_unlock(&n->lock);
+			own_spin_start(&sp, rounds, spin);
+			while (!NT_STORED(n) && own_spin_more(&sp))
+				sync_spin_hint();
+			(void)__xtc_mtx_lock(&n->lock);
+		}
+	}
 	if (timeout_ns < 0) {
 		/* Spin first (see g_notify_spinners); the locked re-test
 		 * below decides, so a signal taken by another waiter meanwhile
 		 * only means we sleep. */
-		if (sync_spin_enter(&g_notify_spinners)) {
+		if (n->spin_ns < 0 && sync_spin_enter(&g_notify_spinners)) {
 			(void)__xtc_mtx_unlock(&n->lock);
 			rounds = sync_spin_rounds(SYNC_NOTIFY_SPIN_ROUNDS);
 			for (i = 0; i < rounds && !NT_STORED(n); i++)
@@ -634,8 +777,6 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 		}
 		NT_SET(n, 0);
 	} else {
-		struct timespec ts;
-		deadline_from_timeout(timeout_ns, &ts);
 		while (!NT_STORED(n)) {
 			n->off_parks++;
 			if (cv_wait_until(&n->cv, &n->lock, &ts)) {
@@ -647,6 +788,46 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 	}
 	(void)__xtc_mtx_unlock(&n->lock);
 	return rc;
+}
+
+/* sync_int.h */
+int
+__xtc_notify_thrd_add(xtc_notify_t *n, struct __xtc_thrd_waiter *w)
+{
+	(void)__xtc_mtx_lock(&n->lock);
+	if (NT_STORED(n)) {
+		NT_SET(n, 0);
+		(void)__xtc_mtx_unlock(&n->lock);
+		return 1;
+	}
+	w->next = NULL;
+	if (n->tw_tail != NULL)
+		n->tw_tail->next = w;
+	else
+		n->tw_head = w;
+	n->tw_tail = w;
+	(void)__xtc_mtx_unlock(&n->lock);
+	return 0;
+}
+
+/* sync_int.h */
+int
+__xtc_notify_thrd_del(xtc_notify_t *n, struct __xtc_thrd_waiter *w)
+{
+	struct __xtc_thrd_waiter **pp, *prev = NULL;
+	int found = 0;
+
+	(void)__xtc_mtx_lock(&n->lock);
+	for (pp = &n->tw_head; *pp != NULL; prev = *pp, pp = &(*pp)->next)
+		if (*pp == w) {
+			*pp = w->next;
+			if (n->tw_tail == w)
+				n->tw_tail = prev;
+			found = 1;
+			break;
+		}
+	(void)__xtc_mtx_unlock(&n->lock);
+	return !found;
 }
 
 /* Test-only (not PUBLIC): off-loop condvar sleeps on n so far.  The
@@ -1802,20 +1983,45 @@ struct xtc_barrier {
 	pthread_cond_t  cv;
 	unsigned        target;
 	unsigned        arrived;
-	unsigned        generation;
+	unsigned        generation;   /* written under lock; spinners peek */
+	unsigned        sleepers;     /* off-loop parties in cond_wait */
+	unsigned        off_parks;    /* off-loop sleeps (test counter) */
+	int             spin_rounds;  /* xtc_barrier_opts_t.spin_ns, polls */
+	int64_t         spin_ns;      /* and in ns (the clock bound) */
 	struct fw_queue wq;           /* fiber parties */
 };
 
 int
 xtc_barrier_create(unsigned n, xtc_barrier_t **out)
 {
+	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
+
+	o.parties = n;
+	return xtc_barrier_create_opts(&o, out);
+}
+
+int
+xtc_barrier_create_opts(const xtc_barrier_opts_t *opts, xtc_barrier_t **out)
+{
+	static const xtc_barrier_opts_t dflt = XTC_BARRIER_OPTS_INIT;
+	xtc_barrier_opts_t o;
 	xtc_barrier_t *b;
 	int rc;
-	if (out == NULL || n == 0) return XTC_E_INVAL;
+
+	if (out == NULL || opts == NULL)
+		return XTC_E_INVAL;
+	if ((rc = __xtc_sized_in(&o, &dflt, sizeof o, opts,
+	         offsetof(xtc_barrier_opts_t, parties) + sizeof o.parties)) !=
+	    XTC_OK)
+		return rc;
+	if (o.parties == 0)
+		return XTC_E_INVAL;
 	if ((rc = __os_calloc(1, sizeof *b, (void **)&b)) != XTC_OK) return rc;
 	(void)pthread_mutex_init(&b->lock, NULL);
 	(void)pthread_cond_init(&b->cv, NULL);
-	b->target = n;
+	b->target = o.parties;
+	b->spin_rounds = sync_own_spin_rounds(o.spin_ns);
+	b->spin_ns = o.spin_ns;
 	*out = b;
 	return XTC_OK;
 }
@@ -1835,6 +2041,7 @@ xtc_barrier_wait(xtc_barrier_t *b)
 	unsigned gen;
 	xtc_task_t *cur;
 	struct fiber_waiter w;
+	struct own_spin sp;
 	int masked;
 
 	if (b == NULL) return XTC_E_INVAL;
@@ -1842,10 +2049,13 @@ xtc_barrier_wait(xtc_barrier_t *b)
 	gen = b->generation;
 	b->arrived++;
 	if (b->arrived == b->target) {
-		/* Last party: release everyone (all parties together). */
+		/* Last party: release everyone (all parties together).  A
+		 * spinner sees the generation move; only sleepers need the
+		 * broadcast. */
 		b->arrived = 0;
-		b->generation++;
-		(void)pthread_cond_broadcast(&b->cv);
+		xtc_atomic_store_u32(&b->generation, gen + 1, xtc_mo_release);
+		if (b->sleepers > 0)
+			(void)pthread_cond_broadcast(&b->cv);
 		fw_wake_all(&b->wq);
 		(void)__xtc_mtx_unlock(&b->lock);
 		return XTC_OK;
@@ -1876,10 +2086,36 @@ xtc_barrier_wait(xtc_barrier_t *b)
 		return XTC_OK;
 	}
 
-	while (gen == b->generation)
+	if (b->spin_rounds > 0) {
+		/* Spin on the generation with the lock dropped (the opts'
+		 * budget), then sleep. */
+		(void)__xtc_mtx_unlock(&b->lock);
+		own_spin_start(&sp, b->spin_rounds, b->spin_ns);
+		while (xtc_atomic_load_u32(&b->generation, xtc_mo_acquire) ==
+		        gen &&
+		    own_spin_more(&sp))
+			sync_spin_hint();
+		(void)__xtc_mtx_lock(&b->lock);
+	}
+	b->sleepers++;
+	while (gen == b->generation) {
+		b->off_parks++;
 		(void)pthread_cond_wait(&b->cv, &b->lock);
+	}
+	b->sleepers--;
 	(void)__xtc_mtx_unlock(&b->lock);
 	return XTC_OK;
+}
+
+/* Test-only (not PUBLIC): off-loop sleeps on b so far. */
+unsigned
+__xtc_barrier_offloop_parks(xtc_barrier_t *b)
+{
+	unsigned v;
+	(void)__xtc_mtx_lock(&b->lock);
+	v = b->off_parks;
+	(void)__xtc_mtx_unlock(&b->lock);
+	return v;
 }
 
 /* ----- gate ------------------------------------------------------- */

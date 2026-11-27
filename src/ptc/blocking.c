@@ -34,6 +34,29 @@
  *	(__xtc_blocking_loop_fini) until no item on g_fly belongs to the
  *	loop: the worker would otherwise write w and wake a freed task, and
  *	fn's argument usually lives in the same freed frame.
+ *
+ *	fork.  Only the forking thread survives in the child, so a child
+ *	has none of the pool's threads, and one of them may have held
+ *	g_lock or g_done_lock at the fork.  A child-only fork handler,
+ *	registered when the library is loaded, re-initializes both locks
+ *	and both condition variables and gives the child an empty pool:
+ *	nothing started, nothing queued, nothing on g_fly, and the user's
+ *	thread count kept.  The child's next offload starts its own
+ *	threads.  The items the child drops are never run or completed
+ *	there: a queued or in-flight fiber item belongs to a fiber of the
+ *	parent's loops, so the child's copy of that fiber stays parked (and
+ *	its loop destroy no longer waits for it), and a queued
+ *	xtc_blocking_submit item is leaked.
+ *
+ *	There is deliberately no prepare handler.  One that took g_lock
+ *	would deadlock the parent inside fork(): prepare handlers run
+ *	newest first, so an allocator that registers its own after libxtc
+ *	(a preloaded scudo does) takes its lock first and then waits for
+ *	g_lock, while a thread holding g_lock waits for the allocator's
+ *	lock, because the pool allocates under g_lock (blk_start_locked,
+ *	blk_grow_locked).  Re-initializing the locks in the child needs no
+ *	lock in the parent, and the child handler calls nothing at all (see
+ *	blk_atfork_child).
  */
 
 #include "xtc_int.h"
@@ -104,6 +127,63 @@ blk_auto_size(void)
 	if (n > BLK_MAX_THREADS) n = BLK_MAX_THREADS;
 	return n;
 }
+
+/* XTC_E_RESOURCE when the fork handlers could not be registered at load;
+ * the pool then refuses every offload.  Written only by the constructor. */
+static int g_atfork_rc = XTC_OK;
+
+#if !defined(_WIN32)
+/*
+ * fork child (see the file comment): the pool's threads are gone, and
+ * any of them may have held g_lock or g_done_lock at the fork; give the
+ * child fresh locks and an empty pool.
+ *
+ * NB: this handler must make no call that can allocate or take a lock
+ * that another fork handler owns.  FreeBSD runs child handlers in
+ * registration order, so this one, registered at load, runs before the
+ * child handler of anything registered later, such as a preloaded
+ * allocator whose prepare handler still holds its lock; and there
+ * pthread_cond_init allocates with the public calloc.  So the locks and
+ * condition variables are re-initialized by assigning the static
+ * initializers, which calls nothing.  On FreeBSD those are NULL, and
+ * the objects are built again on first use, outside fork().
+ */
+static void
+blk_atfork_child(void)
+{
+	static const pthread_mutex_t mtx0 = PTHREAD_MUTEX_INITIALIZER;
+	static const pthread_cond_t cv0 = PTHREAD_COND_INITIALIZER;
+
+	g_lock = mtx0;
+	g_done_lock = mtx0;
+	g_cv = cv0;
+	g_done_cv = cv0;
+	g_started = 0;
+	g_nstarted = 0;
+	g_idle = 0;
+	g_stopping = 0;
+	g_head = NULL;
+	g_tail = NULL;
+	g_qlen = 0;
+	g_fly = NULL;
+	g_fly_waiters = 0;
+}
+
+/*
+ * Register the fork handler when the library is loaded: before main for
+ * a program linked with it, before dlopen returns for a plugin, so every
+ * later fork runs it.  Registering at first use left a window: a fork
+ * that raced it (or any lock taken before it, such as
+ * xtc_runtime_set_blocking_threads or a loop destroy) could copy a lock
+ * held, and the child had nothing to reset it.
+ */
+__attribute__((constructor)) static void
+blk_atfork_register(void)
+{
+	if (pthread_atfork(NULL, NULL, blk_atfork_child) != 0)
+		g_atfork_rc = XTC_E_RESOURCE;
+}
+#endif
 
 /* Link / unlink a fiber caller's item on g_fly.  g_done_lock held. */
 static void
@@ -286,6 +366,8 @@ xtc_runtime_get_blocking_threads(void)
 static int
 blk_enqueue(struct blk_work *w)
 {
+	if (g_atfork_rc != XTC_OK)
+		return XTC_E_RESOURCE;
 	(void)__xtc_mtx_lock(&g_lock);
 	if (blk_start_locked() != 0) {
 		(void)__xtc_mtx_unlock(&g_lock);
@@ -523,7 +605,8 @@ xtc_blocking_submit(int (*fn)(void *), void *arg)
  * `loop` is parked in xtc_blocking_run, so the pool never writes into
  * a freed fiber frame or wakes a freed task.  A fiber belongs to the
  * loop when it is its home loop or the loop its waker names (a stolen
- * fiber).  Waits as long as fn runs; a queued fn is run first.
+ * fiber).  Waits as long as fn runs; a queued fn is run first.  In a
+ * forked child g_fly holds only the child's own items (see fork, above).
  */
 void
 __xtc_blocking_loop_fini(xtc_loop_t *loop)

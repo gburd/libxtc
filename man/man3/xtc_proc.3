@@ -877,6 +877,23 @@ caller's frame until then.
 .Fn xtc_exit_pid_deadline
 reports such a proc as
 .Dv XTC_KILL_DEFERRED .
+.It Fn xtc_par_run
+when the dispatch drains: every chunk has run and the pool's threads
+have left
+.Fa fn
+.Pq Xr xtc_par 3 ,
+which can take the dispatch's whole length; the proc then exits
+without returning from
+.Fn xtc_par_run .
+The window is masked for the same reason as
+.Fn xtc_blocking_run :
+the pool threads use the caller's frames.
+.Fn xtc_exit_pid_deadline
+reports
+.Dv XTC_KILL_DEFERRED
+meanwhile.
+The dispatch also blocks its loop thread, so a killer or supervisor
+fiber on the victim's own loop does not run until the dispatch ends.
 .El
 .Pp
 A kill inside
@@ -1215,7 +1232,13 @@ and
 .Fn xtc_proc_critical_leave
 bracket a region in which a fault must NOT be contained -- shared
 state may be torn -- so it escalates to process abort, preserving the
-embedder's critical-section panic semantics.  The recovery frame only
+embedder's critical-section panic semantics.
+A dispatch of
+.Fn xtc_par_run
+.Pq Xr xtc_par 3
+is such a region too: its pool threads use the dispatching proc's
+frames, which a contained fault would unwind under them.
+The recovery frame only
 unwinds the call stack; locks, fds, allocations and other resources
 held at fault time are the recovery block's responsibility to
 release.  Containment is POSIX-only; on Windows the calls compile but

@@ -178,6 +178,23 @@ __os_ncpus(void)
 }
 
 /*
+ * The host's online CPUs, at least 1: not clamped to the calling
+ * thread's affinity mask or a cgroup quota, as __os_ncpus is.
+ */
+int
+__os_ncpus_online(void)
+{
+#if defined(_WIN32)
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	return (int)si.dwNumberOfProcessors;
+#else
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n < 1 ? 1 : (int)n;
+#endif
+}
+
+/*
  * PUBLIC: int64_t __os_mem_max __P((void));
  *
  * Usable memory cap in bytes.  Linux: cgroup v2 memory.max when set;

@@ -201,11 +201,11 @@ endif
 
 # Windows / Solaris extra platform libs (mirrors XTC_PLATFORM_LIBS).
 if host_sys == 'windows'
-  foreach l : ['ws2_32', 'ntdll', 'dbghelp']
+  foreach l : ['ws2_32', 'ntdll', 'dbghelp', 'synchronization']
     lib_deps += cc.find_library(l, required : false)
   endforeach
 elif host_sys == 'sunos'
-  foreach l : ['socket', 'nsl']
+  foreach l : ['socket', 'nsl', 'kstat', 'lgrp']
     lib_deps += cc.find_library(l, required : false)
   endforeach
 endif
@@ -389,6 +389,8 @@ lib_sources = files(
   'src/os/os_tls.c',
   'src/os/os_mutex.c',
   'src/os/os_cpu.c',
+  'src/os/os_topo.c',
+  'src/os/os_futex.c',
   'src/os/os_tuning.c',
   'src/os/os_crypto.c',
   'src/os/os_pkey.c',
@@ -434,6 +436,8 @@ lib_sources = files(
   'src/ptc/alloc_audit.c',
   'src/ptc/mctx.c',
   'src/ptc/rcu.c',
+  'src/ptc/par.c',
+  'src/ptc/thrd_wait.c',
   'src/ptc/chash.c',
   'src/ptc/cskip.c',
   'src/ptc/prob.c',
@@ -504,6 +508,11 @@ xtc_shared_link_args = []
 if build_shared and host_sys not in ['darwin', 'windows']
   xtc_shared_link_args += '-Wl,--version-script=@0@'.format(
     meson.project_source_root() / 'dist' / 'libxtc.map')
+endif
+# FreeBSD: keep a dlopened libxtc.so mapped after dlclose, so its fork
+# handlers never outlive its text (dist/configure.ac says why).
+if build_shared and host_sys == 'freebsd'
+  xtc_shared_link_args += '-Wl,-z,nodelete'
 endif
 
 probes_sh = files('dist/xtc_probes.sh')
@@ -646,6 +655,8 @@ install_headers(
   'src/inc/xtc_dispatch.h',
   'src/inc/xtc_tailcall.h',
   'src/inc/xtc_tls.h',
+  'src/inc/xtc_par.h',
+  'src/inc/xtc_thread.h',
   'src/inc/xtc_tnt.h',
   'src/inc/xtc_trace.h',
 )

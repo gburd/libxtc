@@ -234,6 +234,13 @@ in priority order:
      - real/monotonic clock  -- src/os/os_time.c (__os_clock_mono's
        non-virtualized fallbacks, and __os_clock_real on BOTH the POSIX
        and Windows branches; the WALL clock is never virtualized)
+     - host clock            -- src/os/os_time.c (__os_clock_host, on
+       the simulator's own thread only, POSIX and Windows).  It is the
+       clock of threads outside the seed (a device thread's
+       xtc_thrd_wait, an xtc_par pool thread's poll, an own spin
+       budget), so another thread's read does not trip, and the test
+       asserts that too; xtc_thrd_wait refuses the simulator's thread
+       before reading it.
      - environment read      -- src/os/os_env.c (__os_env_get)
      - raw OS thread id      -- src/os/os_thread.c (__os_thread_self)
 
@@ -250,6 +257,11 @@ in priority order:
    The guard test asserts two concurrent threads draw the same value
    there.  Off the virtual clock the address stays in the seed, so
    real threads still get distinct streams.
+
+   The CPU topology is not on the list either: it is VIRTUALIZED (2.4).
+   Under the simulator xtc_topology returns a fixed synthetic 8-CPU host
+   and xtc_thread_set_cpus checks against it and pins nothing
+   (src/os/os_topo.c); the guard test asserts both, untrapped.
 
    CONSUMER-VISIBLE COROLLARY: xtc_clock_mono is virtualized by the
    simulator and is the clock to use on any sim-reachable path;
