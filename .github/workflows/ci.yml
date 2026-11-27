@@ -233,15 +233,43 @@ jobs:
         # 2.4 admitted musl to the x86-64 signal-context redirect (it
         # reads the kernel's own signal ucontext, which musl spells the
         # same way glibc does).  The 14 test_preempt_p2 cases that
-        # measure the redirect used to SKIP here, and a skip does not
+        # measure the redirect SKIP when it is off, and a skip does not
         # fail a job -- so assert the redirect is on rather than trust
         # the suite's exit status.
+        #
+        # The probe enables involuntary preemption for real instead of
+        # reading a compile-time constant.  Two reasons.  The cases skip
+        # on `!xtc_preempt_supported() || !__xtc_coro_preempt_effective()`,
+        # and xtc_preempt_supported() is a RUNTIME probe (it calls
+        # timer_create(CLOCK_THREAD_CPUTIME_ID)), so a constant cannot
+        # see it fail.  And xtc_runtime_set_preempt_involuntary(1) is
+        # what a caller actually does: it needs the redirect AND a
+        # preemptible range, and it declines with XTC_E_NOSYS otherwise
+        # (measured: drop the XTC_PREEMPTIBLE below and it returns -3,
+        # "libxtc is linked statically ... not preemptible by default").
+        # xtc_preempt_involuntary_supported() is not worth a second call
+        # here: it is a one-line forward to
+        # __xtc_coro_preempt_effective() (src/ptc/preempt.c), so testing
+        # both would test one constant twice.
         run: |
           printf '%s\n' \
+            '#include "xtc_runtime.h"' \
+            '#include "xtc_preempt.h"' \
+            '#include "xtc_preempt_involuntary.h"' \
+            '#include <stdio.h>' \
             'extern int __xtc_coro_preempt_effective(void);' \
-            'extern int xtc_preempt_involuntary_supported(void);' \
-            'int main(void) { return (__xtc_coro_preempt_effective() &&' \
-            '    xtc_preempt_involuntary_supported()) ? 0 : 1; }' > /tmp/eff.c
+            'XTC_PREEMPTIBLE static void nop(void) { }' \
+            'int main(void) {' \
+            '  int eff, sup, rc, on;' \
+            '  nop();' \
+            '  eff = __xtc_coro_preempt_effective();' \
+            '  sup = xtc_preempt_supported();' \
+            '  rc = xtc_runtime_set_preempt_involuntary(1);' \
+            '  on = xtc_runtime_get_preempt_involuntary();' \
+            '  printf("eff=%d supported=%d set_rc=%d on=%d\n",' \
+            '      eff, sup, rc, on);' \
+            '  return (eff && sup && rc == XTC_OK && on == 1) ? 0 : 1;' \
+            '}' > /tmp/eff.c
           musl-gcc -I build_musl -I src/inc -o /tmp/eff /tmp/eff.c \
             build_musl/libxtc.a -pthread
           /tmp/eff || { echo "musl x86-64 redirect is not active"; exit 1; }
