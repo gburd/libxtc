@@ -726,8 +726,8 @@ An explicit `--storage-frames` is used exactly as given, with one
 warning line when it is below the store:
 
 ```
-sqlxtc: --storage-frames=256 is 1 MiB, below this store's 10 MiB of pages
-and runs: reads will evict; 2650 frames would hold all of it
+sqlxtc: --storage-frames=256 (1024 KiB) is below this store's 2650 pages
+of rows and indexes (10600 KiB): reads will evict
 ```
 
 The size is chosen once, at the start, and does not change while the
