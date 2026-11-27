@@ -286,6 +286,21 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 }
 #endif
 
+#if !defined(XTC_IO_BACKEND_URING) && !defined(XTC_IO_BACKEND_SIM)
+/* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */
+/*
+ * No native namespace op here (kqueue's POSIX AIO, IOCP and event ports
+ * have none): xtc_aio runs it on the blocking pool.
+ */
+int
+__xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
+{
+	(void)io;
+	(void)a;
+	return XTC_E_NOSYS;
+}
+#endif
+
 #if !defined(XTC_IO_BACKEND_URING)
 /* Recorded so the getter reads back what was set; nothing reads them. */
 static unsigned __xtc_iowq_bound = 4u;

@@ -262,7 +262,7 @@ prom_name_ok(const char *a, size_t n)
 static void
 prom_check(const char *page)
 {
-	char fam[128] = "", type[16] = "", name[160];
+	char fam[128] = "", type[16] = "", name[160], series[256] = "";
 	const char *l = page, *e, *sp;
 	double last_le = -1.0, le;
 	unsigned long long last_cum = 0, cum, inf = 0, count;
@@ -308,16 +308,32 @@ prom_check(const char *page)
 				    strcmp(name + strlen(fam), "_sum") == 0 ||
 				    strcmp(name + strlen(fam), "_count") == 0);
 			else if (strcmp(name + strlen(fam), "_bucket") == 0) {
+				/* A labelled family's bucket has its labels
+				 * before le; a new label set starts a new
+				 * series. */
+				const char *le_at = strstr(sp, "le=\"");
+				size_t ln;
+				munit_assert_not_null(le_at);
+				ln = (size_t)(le_at - sp);
+				if (ln != strlen(series) ||
+				    strncmp(sp, series, ln) != 0) {
+					munit_assert_true(ln < sizeof series);
+					memcpy(series, sp, ln);
+					series[ln] = '\0';
+					last_le = -1.0;
+					last_cum = 0;
+					saw_inf = 0;
+				}
 				munit_assert_false(saw_inf);
-				if (strncmp(sp, "{le=\"+Inf\"} ", 12) == 0) {
-					munit_assert_int(sscanf(sp + 12, "%llu",
+				if (strncmp(le_at, "le=\"+Inf\"} ", 11) == 0) {
+					munit_assert_int(sscanf(le_at + 11, "%llu",
 					                     &cum),
 					    ==, 1);
 					saw_inf = 1;
 					inf = cum;
 				} else {
 					munit_assert_int(
-					    sscanf(sp, "{le=\"%lf\"} %llu", &le,
+					    sscanf(le_at, "le=\"%lf\"} %llu", &le,
 					        &cum),
 					    ==, 2);
 					munit_assert_true(le > last_le);
@@ -327,6 +343,8 @@ prom_check(const char *page)
 				last_cum = cum;
 			} else if (strcmp(name + strlen(fam), "_count") == 0) {
 				munit_assert_true(saw_inf);
+				if (*sp == '{')
+					sp = strchr(sp, '}') + 1;
 				munit_assert_int(sscanf(sp, " %llu", &count),
 				    ==, 1);
 				munit_assert_ullong(count, ==, inf);
@@ -572,6 +590,194 @@ test_dump_prometheus(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * Labelled families (2.4): a counter, gauge and histogram family each
+ * render as one family -- one HELP, one TYPE -- with a labelled sample
+ * per child; a repeated tuple returns the same child; a value with a
+ * quote, backslash and newline is escaped; the cardinality bound
+ * refuses new tuples and keeps the old ones; destroy removes the
+ * family.  XTC_STATS_PAGE, when set, names a file the page is written
+ * to (for promtool check metrics).
+ */
+static MunitResult
+test_metric_family(const MunitParameter p[], void *d)
+{
+	static const char *const sl[] = { "status", "method" };
+	static const char *const dl[] = { "device" };
+	static const double b3[] = { 0.1, 1.0, 10.0 };
+	static const char *const bad_le[] = { "le" };
+	static const char *const bad_dup[] = { "a", "a" };
+	static const char *const bad_us[] = { "__x" };
+	xtc_metric_family_opts_t fo = XTC_METRIC_FAMILY_OPTS_INIT;
+	xtc_metric_family_t *req, *busy, *lat, *bad;
+	xtc_counter_t *c200, *c200b, *c500, *cx;
+	xtc_gauge_t *g;
+	xtc_hist_t *h;
+	const char *v200[] = { "200", "GET" }, *v500[] = { "500", "POST" };
+	const char *vesc[] = { "a\"b\\c\nd", "\xc3\xa9" };
+	const char *vgpu[] = { "gpu0" };
+	const char *vnull[] = { "200", NULL };
+	const char *vbad8[] = { "\xff\xfe", "GET" };
+	const char *vsurr[] = { "\xed\xa0\x80", "GET" };
+	const char *vlong[] = { "\xc0\xaf", "GET" };
+	xtc_counter_t *cdup;
+	char *page = NULL, key[16], longv[400];
+	const char *vk[2];
+	const char *env;
+	FILE *fp;
+	int i;
+	(void)p;
+	(void)d;
+
+	/* Bad opts. */
+	fo.kind = XTC_METRIC_HIST;
+	fo.name = "x";
+	fo.label_names = bad_le;
+	fo.n_labels = 1;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.label_names = bad_dup;
+	fo.n_labels = 2;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.label_names = bad_us;
+	fo.n_labels = 1;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.kind = XTC_METRIC_DIST;
+	fo.label_names = dl;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.kind = XTC_METRIC_COUNTER;
+	fo.n_labels = 0;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.n_labels = 1;
+	fo.size = 0;   /* size-first: 0 is refused */
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.size = sizeof fo;
+	munit_assert_int(xtc_metric_family_create(NULL, &bad), ==, XTC_E_INVAL);
+
+	/* A counter family, bounded at 5 children. */
+	fo.kind = XTC_METRIC_COUNTER;
+	fo.name = "davros_requests_total";
+	fo.help = "Requests by status.";
+	fo.label_names = sl;
+	fo.n_labels = 2;
+	fo.max_children = 5;
+	munit_assert_int(xtc_metric_family_create(&fo, &req), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(req, v200, &c200), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(req, v200, &c200b), ==,
+	    XTC_OK);
+	munit_assert_ptr_equal(c200, c200b);
+	munit_assert_int(xtc_metric_family_counter(req, v500, &c500), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(req, vesc, &cx), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(req, vnull, &cx), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_metric_family_gauge(req, v200, &g), ==,
+	    XTC_E_INVAL);
+	/* A label value must be UTF-8 (the page must parse). */
+	munit_assert_int(xtc_metric_family_counter(req, vbad8, &cx), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_metric_family_counter(req, vsurr, &cx), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_metric_family_counter(req, vlong, &cx), ==,
+	    XTC_E_INVAL);
+	/* A label list past the lookup's stack buffer, found again. */
+	memset(longv, 'x', sizeof longv - 1);
+	longv[sizeof longv - 1] = '\0';
+	vk[0] = longv;
+	vk[1] = "GET";
+	munit_assert_int(xtc_metric_family_counter(req, vk, &cx), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(req, vk, &c200b), ==,
+	    XTC_OK);
+	munit_assert_ptr_equal(cx, c200b);
+	/* A name already on the page is refused, family or plain. */
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_EXIST);
+	munit_assert_int(xtc_counter_create("davros.dup_total", &cdup), ==,
+	    XTC_OK);
+	fo.name = "davros_dup_total";
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_EXIST);
+	xtc_counter_destroy(cdup);
+	fo.name = "davros_requests_total";
+	xtc_counter_add(c200, 7);
+	xtc_counter_inc(c500);
+	for (i = 0; i < 3; i++) {
+		(void)snprintf(key, sizeof key, "%d", 600 + i);
+		vk[0] = key;
+		vk[1] = "GET";
+		cx = NULL;
+		munit_assert_int(xtc_metric_family_counter(req, vk, &cx), ==,
+		    i == 0 ? XTC_OK : XTC_E_RESOURCE);
+		if (i > 0)
+			munit_assert_null(cx);
+	}
+	munit_assert_uint64(xtc_metric_family_refused(req), ==, 2);
+	/* An existing tuple still resolves at the bound. */
+	munit_assert_int(xtc_metric_family_counter(req, v200, &c200b), ==,
+	    XTC_OK);
+	munit_assert_ptr_equal(c200, c200b);
+
+	/* A gauge family and a histogram family with fixed bounds. */
+	memset(&fo, 0, sizeof fo);
+	fo.size = sizeof fo;
+	fo.kind = XTC_METRIC_GAUGE;
+	fo.name = "davros_device_busy";
+	fo.label_names = dl;
+	fo.n_labels = 1;
+	munit_assert_int(xtc_metric_family_create(&fo, &busy), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_gauge(busy, vgpu, &g), ==, XTC_OK);
+	xtc_gauge_set(g, -3);
+	fo.kind = XTC_METRIC_HIST;
+	fo.name = "davros_latency_seconds";
+	fo.help = "Latency.";
+	fo.hist_bounds = b3;
+	fo.n_hist_bounds = 3;
+	munit_assert_int(xtc_metric_family_create(&fo, &lat), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_hist(lat, vgpu, &h), ==, XTC_OK);
+	xtc_hist_record_value(h, 0.5);
+	xtc_hist_record_value(h, 20.0);
+
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page), >,
+	    0);
+	if ((env = getenv("XTC_STATS_PAGE")) != NULL &&
+	    (fp = fopen(env, "w")) != NULL) {
+		(void)fputs(page, fp);
+		(void)fclose(fp);
+	}
+	prom_check(page);
+	munit_assert_not_null(strstr(page,
+	    "# HELP davros_requests_total Requests by status.\n"
+	    "# TYPE davros_requests_total counter\n"
+	    "davros_requests_total{status=\"200\",method=\"GET\"} 7\n"
+	    "davros_requests_total{status=\"500\",method=\"POST\"} 1\n"
+	    "davros_requests_total{status=\"a\\\"b\\\\c\\nd\",method=\"\xc3\xa9\"} 0\n"));
+	munit_assert_not_null(strstr(page,
+	    "xxx\",method=\"GET\"} 0\n"
+	    "davros_requests_total{status=\"600\",method=\"GET\"} 0\n"));
+	munit_assert_not_null(strstr(page,
+	    "# TYPE davros_device_busy gauge\n"
+	    "davros_device_busy{device=\"gpu0\"} -3\n"));
+	munit_assert_not_null(strstr(page,
+	    "davros_latency_seconds_bucket{device=\"gpu0\",le=\"1.0\"} 1\n"
+	    "davros_latency_seconds_bucket{device=\"gpu0\",le=\"10.0\"} 1\n"
+	    "davros_latency_seconds_bucket{device=\"gpu0\",le=\"+Inf\"} 2\n"
+	    "davros_latency_seconds_sum{device=\"gpu0\"} 20.5\n"
+	    "davros_latency_seconds_count{device=\"gpu0\"} 2\n"));
+	/* One HELP and one TYPE per family, however many children. */
+	munit_assert_null(strstr(strstr(page,
+	    "# TYPE davros_requests_total") + 1, "# TYPE davros_requests_total"));
+	free(page);
+
+	xtc_metric_family_destroy(req);
+	xtc_metric_family_destroy(busy);
+	xtc_metric_family_destroy(lat);
+	page = NULL;
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page), >=,
+	    0);
+	munit_assert_null(strstr(page, "davros_"));
+	free(page);
+	xtc_metric_family_destroy(NULL);
+	return MUNIT_OK;
+}
+
 /* Prometheus dump including a histogram (the XTC_METRIC_HIST arm). */
 static MunitResult
 test_dump_prometheus_hist(const MunitParameter p[], void *d)
@@ -802,6 +1008,7 @@ static MunitTest tests[] = {
 	{ "/iterate",            test_iterate,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dump_prometheus",    test_dump_prometheus,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dump_prom_hist",     test_dump_prometheus_hist, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/metric_family",      test_metric_family,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/hist_edges",         test_hist_edges,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/hist_range",         test_hist_range,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/hist_upper_bound",   test_hist_upper_bound,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

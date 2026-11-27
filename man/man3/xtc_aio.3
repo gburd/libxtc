@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd June 4, 2026
+.Dd November 24, 2026
 .Dt XTC_AIO 3
 .Os
 .Sh NAME
@@ -9,7 +9,12 @@
 .Nm xtc_aio_preadv ,
 .Nm xtc_aio_pwritev ,
 .Nm xtc_aio_fsync ,
-.Nm xtc_aio_fdatasync
+.Nm xtc_aio_fdatasync ,
+.Nm xtc_aio_open ,
+.Nm xtc_aio_stat ,
+.Nm xtc_aio_rename ,
+.Nm xtc_aio_unlink ,
+.Nm xtc_aio_dir_read
 .Nd async file I/O for fibers
 .Sh SYNOPSIS
 .In xtc.h
@@ -26,6 +31,16 @@
 .Fn xtc_aio_fsync "int fd"
 .Ft int
 .Fn xtc_aio_fdatasync "int fd"
+.Ft int
+.Fn xtc_aio_open "const char *path" "uint32_t flags"
+.Ft int
+.Fn xtc_aio_stat "const char *path" "uint32_t flags" "xtc_fs_stat_t *out"
+.Ft int
+.Fn xtc_aio_rename "const char *from" "const char *to"
+.Ft int
+.Fn xtc_aio_unlink "const char *path"
+.Ft int
+.Fn xtc_aio_dir_read "const char *path" "char **out_names" "int *out_n"
 .Sh DESCRIPTION
 These perform a file read, write, or data-sync that suspends the
 calling fiber and resumes it on completion, keeping the fiber's loop
@@ -182,6 +197,126 @@ and
 so they are not declared there; the scalar
 .Fn xtc_aio_pread Ns / Ns Fn xtc_aio_pwrite
 remain available on every platform.
+.Ss Namespace operations
+.Fn xtc_aio_open ,
+.Fn xtc_aio_stat ,
+.Fn xtc_aio_rename ,
+.Fn xtc_aio_unlink ,
+and
+.Fn xtc_aio_dir_read
+(2.4) are the path operations a storage proc makes between its reads
+and writes, parked the same way, so a checkpoint store that scans its
+directory and renames each checkpoint into place does not block its
+loop on a path lookup.
+.Fn xtc_aio_open
+opens
+.Fa path
+with the
+.Dv XTC_FS_*
+.Fa flags
+of
+.Xr xtc_fs_open 3 ,
+including
+.Dv XTC_FS_NOFOLLOW ,
+and returns the descriptor.
+The open itself never blocks, on every backend, as if
+.Dv XTC_FS_NONBLOCK
+were always given (the flag is cleared on the descriptor): a FIFO with
+no writer opens for reading at once (its reads return end of file until
+a writer opens it), and opening one for writing with no reader fails
+with
+.Dv XTC_E_SYS Ns Pq Er ENXIO .
+This is what io_uring's
+.Dv IORING_OP_OPENAT
+does, and the blocking pool matches it, so a FIFO cannot hold a pool
+thread or a killed proc forever.
+A file another process holds a conflicting lease on
+.Pq Dv F_SETLEASE
+fails that non-blocking attempt with
+.Er EAGAIN ;
+without
+.Dv XTC_FS_NONBLOCK
+in
+.Fa flags
+the open is then made again on the blocking pool, where it waits for the
+lease break (the fiber parks), and with it the call returns
+.Dv XTC_E_SYS Ns Pq Er EAGAIN ;
+.Fn xtc_aio_stat
+fills
+.Fa out
+.Pq initialized with Dv XTC_FS_STAT_INIT
+as
+.Xr xtc_fs_stat 3
+does, or as
+.Fn xtc_fs_lstat
+when
+.Fa flags
+is
+.Dv XTC_FS_NOFOLLOW ;
+.Fn xtc_aio_rename
+replaces
+.Fa to
+with
+.Fa from
+atomically;
+.Fn xtc_aio_unlink
+removes
+.Fa path .
+.Fn xtc_aio_dir_read
+reads the names in the directory
+.Fa path ,
+without
+.Dq \&.
+and
+.Dq \&.. ,
+sorted bytewise, into one block it allocates:
+.Fa *out_names
+holds
+.Fa *out_n
+NUL-terminated names back to back
+.Pq step with Fn strlen No + 1 ,
+or is
+.Dv NULL
+when there are none.
+Free it with
+.Xr xtc_free 3 .
+.Pp
+On io_uring the first four are submitted natively
+.Pq Dv IORING_OP_OPENAT , STATX , RENAMEAT , No and Dv UNLINKAT ,
+when the kernel has all four, else they offload.
+The kernel tries each one inline first, without blocking, and hands it
+to its own worker threads only when that attempt would block (a path
+walk that misses the cache), so they save the blocking pool's
+hand-off.
+io_uring has no directory read, and every other backend has no native
+form of any of them: those run on the blocking pool.
+Under the simulator they complete after a seeded latency and can fail
+with
+.Er EIO ,
+before taking effect or (with
+.Fn xtc_sim_io_ns_eio_applied_enable )
+after it, and a create, rename or unlink can be undone by
+the namespace crash model unless the directory was fsynced
+.Pq Xr xtc_sim 3 .
+To make a rename or a create durable, open the directory and
+.Fn xtc_aio_fsync
+its descriptor, as on POSIX.
+.Pp
+A kill that arrives while a namespace operation is in flight is held
+until the operation is over and delivered when the call returns, after
+the call has closed the descriptor or freed the names it would have
+returned, so a killed proc leaks neither.
+Inside an enclosing cancellation mask
+.Po
+.Fn xtc_mask_enter ,
+.Fn xtc_uncancelable ,
+the acquire of
+.Fn xtc_bracket ;
+see
+.Xr xtc_proc 3
+.Pc
+the kill waits for that mask instead: the call returns the descriptor or
+the names as usual, and the enclosing region releases them.
 .Pp
 A proc killed
 .Pq Xr xtc_exit_pid 3
@@ -203,6 +338,24 @@ return the number of bytes transferred
 a short read at end of file returns the partial count, not an error.
 .Fn xtc_aio_fsync
 returns 0.
+.Fn xtc_aio_open
+returns the descriptor
+.Pq Ar >= 0 ;
+.Fn xtc_aio_stat ,
+.Fn xtc_aio_rename ,
+.Fn xtc_aio_unlink ,
+and
+.Fn xtc_aio_dir_read
+return 0.
+.Fn xtc_aio_open
+with
+.Dv XTC_FS_NOFOLLOW
+on a symbolic link returns
+.Fn XTC_E_SYS ELOOP
+on every platform
+.Pq FreeBSD's Er EMLINK No is reported as Er ELOOP ;
+a NULL argument is
+.Fn XTC_E_SYS EINVAL .
 On failure each returns
 .Fn XTC_E_SYS errno ,
 the system-error band of
@@ -278,10 +431,34 @@ if ((n = xtc_aio_fsync(fd)) != 0) {
 }
 n = xtc_aio_pread(fd, page, 4096, (int64_t)pid * 4096);
 .Ed
+.Pp
+Store a checkpoint under its final name, durably, and list the
+directory:
+.Bd -literal -offset indent
+int fd = xtc_aio_open("kv/ckpt.tmp",
+    XTC_FS_WRITE | XTC_FS_CREATE | XTC_FS_TRUNC);
+if (fd < 0) return fd;
+n = xtc_aio_pwrite(fd, img, len, 0);
+if (n == (int)len) n = xtc_aio_fsync(fd);
+xtc_fs_close(fd);
+if (n < 0) return n;
+if ((n = xtc_aio_rename("kv/ckpt.tmp", "kv/ckpt.42")) != 0)
+        return n;
+n = xtc_aio_fsync(dirfd);            /* the rename is durable now */
+
+char *names; int count;
+if (xtc_aio_dir_read("kv", &names, &count) == XTC_OK) {
+        for (const char *p = names; count-- > 0; p += strlen(p) + 1)
+                consider(p);
+        xtc_free(names);
+}
+.Ed
 .Sh SEE ALSO
 .Xr xtc_io 3 ,
 .Xr xtc_blocking 3 ,
-.Xr xtc_loop 3
+.Xr xtc_fs 3 ,
+.Xr xtc_loop 3 ,
+.Xr xtc_sim 3
 .Sh AUTHORS
 The
 .Nm xtc

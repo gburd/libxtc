@@ -434,6 +434,15 @@ int __xtc_io_uring_enter_stats(xtc_io_t *io, unsigned long *submits,
  * caller's struct stays valid.
  */
 #define __XTC_AIO_SIZE_2_0 (offsetof(xtc_aio_t, res) + sizeof(int32_t))
+
+/*
+ * Submit a namespace op (src/inc/fs_int.h): a->op is a __XTC_FS_NS_*
+ * code and a->buf the struct __xtc_fs_ns, a->fd -1.  Completes like a
+ * data op (a->res the raw result, a->done, the XTC_IO_AIO event to
+ * a->tag).  XTC_E_NOSYS where the backend has no native form (every
+ * backend but io_uring and sim): the caller runs it on the blocking pool.
+ */
+int __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a);
 #define __XTC_AIO_OK(a) ((a) != NULL && (a)->size >= __XTC_AIO_SIZE_2_0)
 
 #endif /* XTC_IO_INT_H */

@@ -320,6 +320,103 @@ test_ctx_bad_alpn(const MunitParameter params[], void *data)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_tls_by_fd and xtc_tls_handshake_deadline (2.4) on every backend,
+ * --with-tls=none included: no session is ever found for an fd that has
+ * none, and a NULL session is XTC_E_INVAL.
+ */
+static MunitResult
+test_by_fd_deadline_args(const MunitParameter params[], void *data)
+{
+	(void)params;
+	(void)data;
+	munit_assert_null(xtc_tls_by_fd(-1));
+	munit_assert_null(xtc_tls_by_fd(0));
+	munit_assert_null(xtc_tls_by_fd(1 << 20));
+	munit_assert_int(xtc_tls_handshake_deadline(NULL, -1), ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
+/*
+ * xtc_tls_by_fd takes no lock: readers on four threads look fds up
+ * while a writer binds and unbinds them (through the internal seam
+ * xtc_tls_create uses, so every backend runs it), including fds whose
+ * chunk the writer allocates meanwhile.  A reader sees NULL or one of
+ * the two values the writer stores for that fd, never anything else.
+ * Run under TSan it also checks the publication is race-free.
+ */
+#include <pthread.h>
+
+/* The internal bind seam (src/io/tls_common.h, not installed). */
+int __xtc_tls_fd_bind(int fd, xtc_tls_t *tls);
+void __xtc_tls_fd_unbind(int fd, const xtc_tls_t *tls);
+
+#define BYFD_FDS 64
+#define BYFD_SPAN 8192      /* spans the first two chunks */
+static char g_byfd_obj[2][BYFD_FDS];
+static int g_byfd_stop, g_byfd_bad;
+
+static int
+byfd_fd(int i)
+{
+	return 3 + (i * (BYFD_SPAN / BYFD_FDS)) % BYFD_SPAN;
+}
+
+static void *
+byfd_reader(void *arg)
+{
+	xtc_tls_t *t;
+	int i;
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_byfd_stop, xtc_mo_acquire))
+		for (i = 0; i < BYFD_FDS; i++) {
+			t = xtc_tls_by_fd(byfd_fd(i));
+			if (t != NULL && t != (xtc_tls_t *)&g_byfd_obj[0][i] &&
+			    t != (xtc_tls_t *)&g_byfd_obj[1][i])
+				xtc_atomic_fetch_add_i32(&g_byfd_bad, 1,
+				    xtc_mo_relaxed);
+		}
+	return NULL;
+}
+
+static MunitResult
+test_by_fd_concurrent(const MunitParameter params[], void *data)
+{
+	pthread_t th[4];
+	int i, r, k;
+	(void)params;
+	(void)data;
+
+	g_byfd_stop = g_byfd_bad = 0;
+	for (k = 0; k < 4; k++)
+		munit_assert_int(pthread_create(&th[k], NULL, byfd_reader,
+		    NULL), ==, 0);
+	for (r = 0; r < 2000; r++)
+		for (i = 0; i < BYFD_FDS; i++) {
+			xtc_tls_t *v = (xtc_tls_t *)&g_byfd_obj[r & 1][i];
+			munit_assert_int(__xtc_tls_fd_bind(byfd_fd(i), v), ==,
+			    XTC_OK);
+			if (r % 3 == 0)
+				__xtc_tls_fd_unbind(byfd_fd(i), v);
+		}
+	xtc_atomic_store_i32(&g_byfd_stop, 1, xtc_mo_release);
+	for (k = 0; k < 4; k++)
+		(void)pthread_join(th[k], NULL);
+	munit_assert_int(g_byfd_bad, ==, 0);
+	/* Unbind only clears a slot that still names that session. */
+	munit_assert_int(__xtc_tls_fd_bind(byfd_fd(0),
+	    (xtc_tls_t *)&g_byfd_obj[0][0]), ==, XTC_OK);
+	__xtc_tls_fd_unbind(byfd_fd(0), (xtc_tls_t *)&g_byfd_obj[1][0]);
+	munit_assert_ptr_equal(xtc_tls_by_fd(byfd_fd(0)), &g_byfd_obj[0][0]);
+	for (i = 0; i < BYFD_FDS; i++) {
+		__xtc_tls_fd_unbind(byfd_fd(i), (xtc_tls_t *)&g_byfd_obj[0][i]);
+		__xtc_tls_fd_unbind(byfd_fd(i), (xtc_tls_t *)&g_byfd_obj[1][i]);
+		munit_assert_null(xtc_tls_by_fd(byfd_fd(i)));
+	}
+	munit_assert_int(__xtc_tls_fd_bind(1 << 24, NULL), ==, XTC_E_RANGE);
+	return MUNIT_OK;
+}
+
 /* -------------------------------------------------------------------------
  * Suite.
  * ----------------------------------------------------------------------- */
@@ -343,6 +440,10 @@ static MunitTest tests[] = {
 	{ "/version_constants",    test_version_constants,  NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ctx_bad_alpn",         test_ctx_bad_alpn,       NULL, NULL,
+	  MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/by_fd_deadline_args",  test_by_fd_deadline_args, NULL, NULL,
+	  MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/by_fd_concurrent",     test_by_fd_concurrent,   NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

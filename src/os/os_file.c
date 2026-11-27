@@ -16,8 +16,10 @@
 
 #include "xtc_int.h"
 #include "xtc_fs.h"
+#include "fs_int.h"     /* __xtc_fs_ns: xtc_aio's namespace ops */
 #include "os_errno.h"
 #include "os_sharp.h"   /* __os_env_get: the determinism-guarded env read */
+#include "sim_int.h"    /* __xtc_sim_active */
 
 #include <errno.h>
 #include <stdio.h>      /* rename, snprintf */
@@ -37,6 +39,8 @@
  * PUBLIC: int xtc_fs_dio_alloc __P((int, size_t, void **));
  * PUBLIC: void xtc_fs_dio_free __P((void *));
  * PUBLIC: int xtc_fs_stat __P((const char *, xtc_fs_stat_t *));
+ * PUBLIC: int xtc_fs_lstat __P((const char *, xtc_fs_stat_t *));
+ * PUBLIC: int xtc_fs_fstat __P((int, xtc_fs_stat_t *));
  * PUBLIC: int xtc_fs_exists __P((const char *));
  * PUBLIC: int xtc_fs_unlink __P((const char *));
  * PUBLIC: int xtc_fs_rename __P((const char *, const char *));
@@ -82,6 +86,62 @@ err_map(DWORD e)
 	}
 }
 
+/*
+ * xtc_fs_open with XTC_FS_NOFOLLOW.  A check of the path followed by an
+ * open of it would leave a window in which a writer of the directory
+ * swaps a reparse point in, and the open follows it: the shared
+ * directory NOFOLLOW is for.  So open the name itself, not what it
+ * points to (FILE_FLAG_OPEN_REPARSE_POINT), refuse the handle if it is a
+ * reparse point, and only then wrap it in a CRT fd.  XTC_E_INVAL for a
+ * reparse point, as on POSIX.
+ */
+static int
+win_open_nofollow(const char *path, uint32_t flags, int oflags, int *out_fd)
+{
+	BY_HANDLE_FILE_INFORMATION bi;
+	DWORD access = 0, disp;
+	HANDLE h;
+	int fd;
+
+	if (flags & XTC_FS_READ)  access |= GENERIC_READ;
+	if (flags & XTC_FS_WRITE) access |= GENERIC_WRITE;
+	if (access == 0)          access = GENERIC_READ;
+	/* TRUNC is applied to the handle after the reparse check:
+	 * CREATE_ALWAYS or TRUNCATE_EXISTING would act on a link before it
+	 * could be refused. */
+	if ((flags & XTC_FS_CREATE) && (flags & XTC_FS_EXCL))
+		disp = CREATE_NEW;
+	else if (flags & XTC_FS_CREATE)
+		disp = OPEN_ALWAYS;
+	else
+		disp = OPEN_EXISTING;
+	h = CreateFileA(path, access,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp,
+	    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_FILE_EXISTS ? XTC_E_INVAL :
+		    err_map(GetLastError());
+	if (!GetFileInformationByHandle(h, &bi)) {
+		(void)CloseHandle(h);
+		return XTC_E_IO;
+	}
+	if ((bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+		(void)CloseHandle(h);
+		return XTC_E_INVAL;
+	}
+	if ((flags & XTC_FS_TRUNC) != 0 && !SetEndOfFile(h)) {
+		(void)CloseHandle(h);
+		return err_map(GetLastError());
+	}
+	oflags &= _O_RDONLY | _O_WRONLY | _O_RDWR | _O_APPEND | _O_BINARY;
+	if ((fd = _open_osfhandle((intptr_t)h, oflags)) < 0) {
+		(void)CloseHandle(h);
+		return XTC_E_IO;
+	}
+	*out_fd = fd;
+	return XTC_OK;
+}
+
 int
 xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 {
@@ -98,6 +158,10 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 	if (flags & XTC_FS_TRUNC)  oflags |= _O_TRUNC;
 	if (flags & XTC_FS_APPEND) oflags |= _O_APPEND;
 	if (flags & XTC_FS_EXCL)   oflags |= _O_EXCL;
+	/* A Windows open does not block on a FIFO (XTC_FS_NONBLOCK has
+	 * nothing to do).  A symlink is a reparse point the CRT follows. */
+	if ((flags & XTC_FS_NOFOLLOW) != 0)
+		return win_open_nofollow(path, flags, oflags, out_fd);
 	fd = _open(path, oflags, _S_IREAD | _S_IWRITE);
 	if (fd < 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND :
@@ -181,19 +245,66 @@ xtc_fs_fsize(int fd, int64_t *out_size)
 	return XTC_OK;
 }
 
+/* The xtc_fs_stat_t of a CRT stat result. */
+static int
+stat_out(const struct __stat64 *st, xtc_fs_stat_t *uout)
+{
+	xtc_fs_stat_t full;
+
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.bytes = (int64_t)st->st_size;
+	full.mtime_ns = (int64_t)st->st_mtime * 1000000000LL;
+	full.is_dir = (st->st_mode & _S_IFDIR) ? 1 : 0;
+	full.kind = (st->st_mode & _S_IFDIR) ? XTC_FS_KIND_DIR :
+	    (st->st_mode & _S_IFREG)         ? XTC_FS_KIND_REGULAR :
+	                                       XTC_FS_KIND_OTHER;
+	return __xtc_sized_out(uout, &full, sizeof full);
+}
+
 int
 xtc_fs_stat(const char *path, xtc_fs_stat_t *uout)
 {
-	xtc_fs_stat_t full, *out = &full;
 	struct __stat64 st;
-	if (path == NULL || !__XTC_SIZED_OUT_OK(uout)) return XTC_E_INVAL;
-	full.size = sizeof full;
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
 	if (_stat64(path, &st) != 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND : XTC_E_IO;
-	out->bytes = (int64_t)st.st_size;
-	out->mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
-	out->is_dir = (st.st_mode & _S_IFDIR) ? 1 : 0;
+	return stat_out(&st, uout);
+}
+
+/*
+ * The CRT stat follows a reparse point (a symlink or junction), so ask
+ * for the attributes first and report a reparse point as a symlink.
+ */
+int
+xtc_fs_lstat(const char *path, xtc_fs_stat_t *uout)
+{
+	xtc_fs_stat_t full;
+	DWORD attr;
+
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	attr = GetFileAttributesA(path);
+	if (attr == INVALID_FILE_ATTRIBUTES)
+		return err_map(GetLastError());
+	if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+		return xtc_fs_stat(path, uout);
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.kind = XTC_FS_KIND_SYMLINK;
 	return __xtc_sized_out(uout, &full, sizeof full);
+}
+
+int
+xtc_fs_fstat(int fd, xtc_fs_stat_t *uout)
+{
+	struct __stat64 st;
+	if (fd < 0 || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (_fstat64(fd, &st) != 0)
+		return XTC_E_IO;
+	return stat_out(&st, uout);
 }
 
 int xtc_fs_exists(const char *path) { return path && _access(path, 0) == 0; }
@@ -276,6 +387,140 @@ xtc_fs_dir_close(xtc_fs_dir_t *d)
 	__os_free(d);
 }
 
+/* The negative errno of an xtc_fs result on Windows, where the CRT and
+ * Win32 errors are already folded into XTC_E_* codes. */
+static int
+ns_errno(int rc)
+{
+	switch (rc) {
+	case XTC_OK:		return 0;
+	case XTC_E_NOTFOUND:	return -ENOENT;
+	case XTC_E_INVAL:	return -EINVAL;
+	case XTC_E_NOMEM:	return -ENOMEM;
+	default:		return -EIO;
+	}
+}
+
+/* ---- one namespace op, synchronously (xtc_aio's offload and sim) ---- */
+
+static int
+ns_name_cmp(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/*
+ * Read the directory ns->path into ns->names: every name but "." and
+ * "..", sorted bytewise, so a reader sees one order on every platform
+ * and file system (and a simulated run replays).  Returns the count, or
+ * a negative errno.
+ */
+static int
+ns_dirread(struct __xtc_fs_ns *ns)
+{
+	xtc_fs_dir_t *d = NULL;
+	const char *name;
+	char **v = NULL, **nv, *out, *o;
+	size_t n = 0, cap = 0, total = 0, i, k, len;
+	int rc;
+
+	ns->names = NULL;
+	ns->n_names = 0;
+	if ((rc = xtc_fs_dir_open(ns->path, &d)) != XTC_OK)
+		return rc == XTC_E_NOTFOUND ? -ENOENT :
+		    rc == XTC_E_NOMEM ? -ENOMEM : -EIO;
+	for (;;) {
+		if ((rc = xtc_fs_dir_next(d, &name)) != XTC_OK) {
+			rc = -EIO;
+			goto out;
+		}
+		if (name == NULL)
+			break;
+		if (n == cap) {
+			cap = cap != 0 ? cap * 2 : 16;
+			if (__os_realloc(v, cap * sizeof *v, (void **)&nv) !=
+			    XTC_OK) {
+				rc = -ENOMEM;
+				goto out;
+			}
+			v = nv;
+		}
+		if (__os_strdup(name, &v[n]) != XTC_OK) {
+			rc = -ENOMEM;
+			goto out;
+		}
+		total += strlen(name) + 1;
+		n++;
+	}
+	rc = 0;
+	if (n == 0)
+		goto out;
+	qsort(v, n, sizeof *v, ns_name_cmp);
+	if (__os_malloc(total, (void **)&out) != XTC_OK) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	/* A rename during the read can show readdir one name twice:
+	 * sorted, the copies are neighbours, and the block holds one. */
+	for (o = out, k = 0, i = 0; i < n; i++) {
+		if (i > 0 && strcmp(v[i], v[i - 1]) == 0)
+			continue;
+		len = strlen(v[i]) + 1;
+		memcpy(o, v[i], len);
+		o += len;
+		k++;
+	}
+	ns->names = out;
+	ns->n_names = (int)k;
+	rc = (int)k;
+out:
+	for (i = 0; i < n; i++)
+		__os_free(v[i]);
+	if (v != NULL)
+		__os_free(v);
+	xtc_fs_dir_close(d);
+	return rc;
+}
+
+/*
+ * PUBLIC: int __xtc_fs_ns_exec __P((struct __xtc_fs_ns *));
+ */
+int
+__xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
+{
+	DWORD attr;
+	int fd, rc;
+
+	switch (ns->op) {
+	case __XTC_FS_NS_OPEN:
+		/* "created" is only read by the sim backend, POSIX-only. */
+		attr = GetFileAttributesA(ns->path);
+		ns->created = (ns->flags & XTC_FS_CREATE) != 0 &&
+		    attr == INVALID_FILE_ATTRIBUTES;
+		rc = xtc_fs_open(ns->path, ns->flags, &fd);
+		/* xtc_fs_open's NOFOLLOW refusal is the POSIX ELOOP here; the
+		 * open checked the handle it opened, so a reparse point it
+		 * refused is the one it would have followed. */
+		if (rc == XTC_E_INVAL && (ns->flags & XTC_FS_NOFOLLOW) != 0 &&
+		    (ns->flags & XTC_FS_EXCL) == 0)
+			return -ELOOP;
+		return rc == XTC_OK ? fd : ns_errno(rc);
+	case __XTC_FS_NS_STAT:
+		rc = (ns->flags & XTC_FS_NOFOLLOW) != 0 ?
+		    xtc_fs_lstat(ns->path, ns->out) :
+		    xtc_fs_stat(ns->path, ns->out);
+		return ns_errno(rc);
+	case __XTC_FS_NS_RENAME:
+		return ns_errno(xtc_fs_rename(ns->path, ns->path2));
+	case __XTC_FS_NS_UNLINK:
+		return ns_errno(xtc_fs_unlink(ns->path));
+	case __XTC_FS_NS_DIRREAD:
+		return ns_dirread(ns);
+	default:
+		return -EINVAL;
+	}
+}
+
 /* ---- direct I/O alignment (Windows) ----
  * NB: FILE_FLAG_NO_BUFFERING requires CreateFile and does not compose
  * with the CRT _open() fd path used above, so XTC_FS_DIRECT is not yet
@@ -326,6 +571,15 @@ void xtc_fs_dio_free(void *p) { __os_aligned_free(p); }
 	}                                                        \
 } while (0)
 
+/* open(2) retries EINTR only: an O_NONBLOCK open that fails EAGAIN (a
+ * file under a conflicting lease) must reach the caller, not spin. */
+#define FS_OPEN_RETRY(expr, fd) do {                             \
+	for (;;) {                                               \
+		(fd) = (expr);                                   \
+		if ((fd) >= 0 || errno != EINTR) break;          \
+	}                                                        \
+} while (0)
+
 struct xtc_fs_dir { DIR *dp; };
 
 #if defined(XTC_DIAGNOSTIC)
@@ -339,12 +593,30 @@ err_map(int e)
 	return __os_errno_map(e);
 }
 
-int
-xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
+/*
+ * An open's error.  O_NOFOLLOW on a symlink fails ELOOP (Linux, illumos,
+ * macOS) or EMLINK (FreeBSD, NetBSD), both of which __os_errno_map folds
+ * to XTC_E_IO; report XTC_E_INVAL, "not this kind of file", instead.
+ */
+static int
+open_err(int e, uint32_t flags)
 {
-	int oflags = 0, fd;
-	if (path == NULL || out_fd == NULL)
+	if ((flags & XTC_FS_NOFOLLOW) != 0 && (e == ELOOP || e == EMLINK))
 		return XTC_E_INVAL;
+	return err_map(e);
+}
+
+/*
+ * PUBLIC: int __xtc_fs_oflags __P((uint32_t));
+ *
+ * The open(2) flags of a set of XTC_FS_* flags.  Shared with xtc_aio_open,
+ * which hands them to IORING_OP_OPENAT.
+ */
+int
+__xtc_fs_oflags(uint32_t flags)
+{
+	int oflags = 0;
+
 	if ((flags & XTC_FS_READ) && (flags & XTC_FS_WRITE))
 		oflags |= O_RDWR;
 	else if (flags & XTC_FS_WRITE)
@@ -358,9 +630,27 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 #if defined(O_DIRECT)
 	if (flags & XTC_FS_DIRECT) oflags |= O_DIRECT;   /* Linux, *BSD, illumos */
 #endif
-	FS_RETRY(open(path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: blocking fs helper */
-	if (fd < 0)
-		return err_map(errno);
+	if (flags & XTC_FS_NOFOLLOW)
+		oflags |= O_NOFOLLOW;
+	if (flags & XTC_FS_NONBLOCK)
+		oflags |= O_NONBLOCK;
+	return oflags;
+}
+
+/*
+ * PUBLIC: void __xtc_fs_opened __P((int, uint32_t));
+ *
+ * What xtc_fs_open does to a descriptor after the open itself, however
+ * the open was made (open(2), or IORING_OP_OPENAT for xtc_aio_open).
+ */
+void
+__xtc_fs_opened(int fd, uint32_t flags)
+{
+	/* NONBLOCK is for the open: a FIFO's open returns at once instead of
+	 * waiting for a writer.  The caller's reads and writes keep their
+	 * usual blocking meaning, so clear it again. */
+	if ((flags & XTC_FS_NONBLOCK) != 0)
+		(void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 	if (flags & XTC_FS_DIRECT) {
 #if defined(__APPLE__)
 		/* Darwin has no O_DIRECT; F_NOCACHE bypasses the unified
@@ -374,6 +664,18 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 		__xtc_dio_register(fd);
 #endif
 	}
+}
+
+int
+xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
+{
+	int fd;
+	if (path == NULL || out_fd == NULL)
+		return XTC_E_INVAL;
+	FS_OPEN_RETRY(open(path, __xtc_fs_oflags(flags), 0644), fd);    /* XTC_BLOCKING_OK: blocking fs helper */
+	if (fd < 0)
+		return open_err(errno, flags);
+	__xtc_fs_opened(fd, flags);
 	*out_fd = fd;
 	return XTC_OK;
 }
@@ -471,26 +773,64 @@ xtc_fs_fsize(int fd, int64_t *out_size)
 	return XTC_OK;
 }
 
+/* The xtc_fs_stat_t of a stat(2) result, written into the caller's
+ * sized struct. */
+static int
+__xtc_fs_stat_out(const struct stat *st, xtc_fs_stat_t *uout)
+{
+	xtc_fs_stat_t full;
+
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.bytes = (int64_t)st->st_size;
+#if defined(__APPLE__)
+	full.mtime_ns = (int64_t)st->st_mtimespec.tv_sec * 1000000000LL +
+	    st->st_mtimespec.tv_nsec;
+#elif defined(st_mtime)
+	full.mtime_ns =
+	    (int64_t)st->st_mtim.tv_sec * 1000000000LL + st->st_mtim.tv_nsec;
+#else
+	full.mtime_ns = (int64_t)st->st_mtime * 1000000000LL;
+#endif
+	full.is_dir = S_ISDIR(st->st_mode) ? 1 : 0;
+	full.kind = S_ISREG(st->st_mode) ? XTC_FS_KIND_REGULAR :
+	    S_ISDIR(st->st_mode)         ? XTC_FS_KIND_DIR :
+	    S_ISLNK(st->st_mode)         ? XTC_FS_KIND_SYMLINK :
+	                                   XTC_FS_KIND_OTHER;
+	return __xtc_sized_out(uout, &full, sizeof full);
+}
+
 int
 xtc_fs_stat(const char *path, xtc_fs_stat_t *uout)
 {
-	xtc_fs_stat_t full, *out = &full;
 	struct stat st;
-	if (path == NULL || !__XTC_SIZED_OUT_OK(uout)) return XTC_E_INVAL;
-	full.size = sizeof full;
-	if (stat(path, &st) != 0) return err_map(errno);
-	out->bytes = (int64_t)st.st_size;
-#if defined(__APPLE__)
-	out->mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL +
-	    st.st_mtimespec.tv_nsec;
-#elif defined(st_mtime)
-	out->mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL +
-	    st.st_mtim.tv_nsec;
-#else
-	out->mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
-#endif
-	out->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
-	return __xtc_sized_out(uout, &full, sizeof full);
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (stat(path, &st) != 0)
+		return err_map(errno);
+	return __xtc_fs_stat_out(&st, uout);
+}
+
+int
+xtc_fs_lstat(const char *path, xtc_fs_stat_t *uout)
+{
+	struct stat st;
+	if (path == NULL || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (lstat(path, &st) != 0)
+		return err_map(errno);
+	return __xtc_fs_stat_out(&st, uout);
+}
+
+int
+xtc_fs_fstat(int fd, xtc_fs_stat_t *uout)
+{
+	struct stat st;
+	if (fd < 0 || !__XTC_SIZED_OUT_OK(uout))
+		return XTC_E_INVAL;
+	if (fstat(fd, &st) != 0)
+		return err_map(errno);
+	return __xtc_fs_stat_out(&st, uout);
 }
 
 int
@@ -607,6 +947,144 @@ xtc_fs_dir_close(xtc_fs_dir_t *d)
 	if (d == NULL) return;
 	if (d->dp != NULL) (void)closedir(d->dp);
 	__os_free(d);
+}
+
+/* ---- one namespace op, synchronously (xtc_aio's offload and sim) ---- */
+
+static int
+ns_name_cmp(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/*
+ * Read the directory ns->path into ns->names: every name but "." and
+ * "..", sorted bytewise, so a reader sees one order on every platform
+ * and file system (and a simulated run replays).  Returns the count, or
+ * a negative errno.
+ */
+static int
+ns_dirread(struct __xtc_fs_ns *ns)
+{
+	xtc_fs_dir_t *d = NULL;
+	const char *name;
+	char **v = NULL, **nv, *out, *o;
+	size_t n = 0, cap = 0, total = 0, i, k, len;
+	int rc;
+
+	ns->names = NULL;
+	ns->n_names = 0;
+	if ((rc = xtc_fs_dir_open(ns->path, &d)) != XTC_OK)
+		return rc == XTC_E_NOTFOUND ? -ENOENT :
+		    rc == XTC_E_NOMEM ? -ENOMEM : -EIO;
+	for (;;) {
+		if ((rc = xtc_fs_dir_next(d, &name)) != XTC_OK) {
+			rc = -EIO;
+			goto out;
+		}
+		if (name == NULL)
+			break;
+		if (n == cap) {
+			cap = cap != 0 ? cap * 2 : 16;
+			if (__os_realloc(v, cap * sizeof *v, (void **)&nv) !=
+			    XTC_OK) {
+				rc = -ENOMEM;
+				goto out;
+			}
+			v = nv;
+		}
+		if (__os_strdup(name, &v[n]) != XTC_OK) {
+			rc = -ENOMEM;
+			goto out;
+		}
+		total += strlen(name) + 1;
+		n++;
+	}
+	rc = 0;
+	if (n == 0)
+		goto out;
+	qsort(v, n, sizeof *v, ns_name_cmp);
+	if (__os_malloc(total, (void **)&out) != XTC_OK) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	/* A rename during the read can show readdir one name twice:
+	 * sorted, the copies are neighbours, and the block holds one. */
+	for (o = out, k = 0, i = 0; i < n; i++) {
+		if (i > 0 && strcmp(v[i], v[i - 1]) == 0)
+			continue;
+		len = strlen(v[i]) + 1;
+		memcpy(o, v[i], len);
+		o += len;
+		k++;
+	}
+	ns->names = out;
+	ns->n_names = (int)k;
+	rc = (int)k;
+out:
+	for (i = 0; i < n; i++)
+		__os_free(v[i]);
+	if (v != NULL)
+		__os_free(v);
+	xtc_fs_dir_close(d);
+	return rc;
+}
+
+/*
+ * PUBLIC: int __xtc_fs_ns_exec __P((struct __xtc_fs_ns *));
+ */
+int
+__xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
+{
+	struct stat st;
+	int fd, rc, oflags;
+
+	switch (ns->op) {
+	case __XTC_FS_NS_OPEN:
+		oflags = __xtc_fs_oflags(ns->flags);
+		ns->created = 0;
+		if (__xtc_sim_active() && (ns->flags & XTC_FS_CREATE) != 0 &&
+		    (ns->flags & XTC_FS_EXCL) == 0) {
+			/* The namespace crash model needs to know whether
+			 * the open created the file: O_EXCL first, then the
+			 * plain open (a dangling symlink fails O_EXCL with
+			 * EEXIST, then the open without O_CREAT with ENOENT,
+			 * and the plain open creates its target). */
+			FS_OPEN_RETRY(open(ns->path, oflags | O_EXCL, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+			if (fd >= 0)
+				ns->created = 1;
+			else if (errno == EEXIST)
+				FS_OPEN_RETRY(open(ns->path, oflags & ~O_CREAT, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+			if (fd < 0 && errno == ENOENT) {
+				FS_OPEN_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+				ns->created = fd >= 0;
+			}
+		} else {
+			FS_OPEN_RETRY(open(ns->path, oflags, 0644), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+			if (fd >= 0 && (ns->flags & XTC_FS_CREATE) != 0)
+				ns->created = 1;
+		}
+		if (fd < 0)
+			return (ns->flags & XTC_FS_NOFOLLOW) != 0 &&
+			    errno == EMLINK ? -ELOOP : -errno;
+		__xtc_fs_opened(fd, ns->flags);
+		return fd;
+	case __XTC_FS_NS_STAT:
+		rc = (ns->flags & XTC_FS_NOFOLLOW) != 0 ?
+		    lstat(ns->path, &st) : stat(ns->path, &st);
+		if (rc != 0)
+			return -errno;
+		(void)__xtc_fs_stat_out(&st, ns->out);
+		return 0;
+	case __XTC_FS_NS_RENAME:
+		return rename(ns->path, ns->path2) == 0 ? 0 : -errno;
+	case __XTC_FS_NS_UNLINK:
+		return unlink(ns->path) == 0 ? 0 : -errno;
+	case __XTC_FS_NS_DIRREAD:
+		return ns_dirread(ns);
+	default:
+		return -EINVAL;
+	}
 }
 
 /* ---- direct I/O alignment (POSIX) ---- */

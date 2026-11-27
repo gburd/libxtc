@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/stat.h>     /* mkfifo */
 
 #include "munit.h"
 #include "xtc.h"
@@ -456,6 +457,776 @@ test_aio_badfd_offload(const MunitParameter p[], void *d)
 	return run_badfd(1);
 }
 
+#if !defined(_WIN32)
+/*
+ * The namespace ops (2.4): a checkpoint store's cycle -- create a
+ * temporary file, write it, rename it into place, list the directory,
+ * stat the result, unlink it -- from a fiber, with a peer fiber that
+ * must run meanwhile.  Native on io_uring (OPENAT/STATX/RENAMEAT/
+ * UNLINKAT), on the blocking pool elsewhere and when forced.
+ */
+struct ns_ctx {
+	char dir[600];
+	int open_fd, wrote, renamed, unlinked, stat_rc, lstat_rc, nofollow;
+	int dir_rc, n_names, names_ok, enoent, fifo_fd, fifo_wr;
+	int dang_fd, dang_made;
+	xtc_fs_stat_t st, lst;
+};
+
+static void
+ns_proc(void *arg)
+{
+	struct ns_ctx *c = arg;
+	char tmp[700], fin[700], lnk[700], fifo[700], dang[700], dtgt[700];
+	char *names = NULL;
+	const char *n2;
+
+	snprintf(tmp, sizeof tmp, "%s/ckpt.tmp", c->dir);
+	snprintf(fin, sizeof fin, "%s/ckpt.0", c->dir);
+	snprintf(lnk, sizeof lnk, "%s/ckpt.link", c->dir);
+	snprintf(fifo, sizeof fifo, "%s/ckpt.fifo", c->dir);
+	xtc_yield();
+	c->open_fd = xtc_aio_open(tmp, XTC_FS_WRITE | XTC_FS_CREATE |
+	    XTC_FS_EXCL);
+	if (c->open_fd < 0)
+		return;
+	c->wrote = xtc_aio_pwrite(c->open_fd, "hdr!", 4, 0);
+	(void)xtc_aio_fsync(c->open_fd);
+	(void)xtc_fs_close(c->open_fd);
+	c->renamed = xtc_aio_rename(tmp, fin);
+	c->st.size = sizeof c->st;
+	c->stat_rc = xtc_aio_stat(fin, 0, &c->st);
+	if (symlink(fin, lnk) != 0)
+		return;
+	c->lst.size = sizeof c->lst;
+	c->lstat_rc = xtc_aio_stat(lnk, XTC_FS_NOFOLLOW, &c->lst);
+	c->nofollow = xtc_aio_open(lnk, XTC_FS_READ | XTC_FS_NOFOLLOW);
+	/* A FIFO open never blocks, NONBLOCK or not, on io_uring and the
+	 * pool alike: no writer reads as EOF, no reader is ENXIO. */
+	(void)mkfifo(fifo, 0600);
+	c->fifo_fd = xtc_aio_open(fifo, XTC_FS_READ);
+	if (c->fifo_fd >= 0)
+		(void)xtc_fs_close(c->fifo_fd);
+	c->fifo_wr = xtc_aio_open(fifo, XTC_FS_WRITE);
+	/* CREATE through a dangling symlink creates its target. */
+	snprintf(dang, sizeof dang, "%s/ckpt.dang", c->dir);
+	snprintf(dtgt, sizeof dtgt, "%s/ckpt.tgt", c->dir);
+	if (symlink(dtgt, dang) != 0)
+		return;
+	c->dang_fd = xtc_aio_open(dang, XTC_FS_WRITE | XTC_FS_CREATE);
+	if (c->dang_fd >= 0)
+		(void)xtc_fs_close(c->dang_fd);
+	c->dang_made = access(dtgt, F_OK) == 0;
+	(void)unlink(dang);
+	(void)unlink(dtgt);
+	c->dir_rc = xtc_aio_dir_read(c->dir, &names, &c->n_names);
+	/* Sorted bytewise: ckpt.0 < ckpt.fifo < ckpt.link. */
+	n2 = names;
+	c->names_ok = names != NULL && c->n_names == 3 &&
+	    strcmp(n2, "ckpt.0") == 0 &&
+	    strcmp(n2 += strlen(n2) + 1, "ckpt.fifo") == 0 &&
+	    strcmp(n2 += strlen(n2) + 1, "ckpt.link") == 0;
+	xtc_free(names);
+	(void)xtc_aio_unlink(lnk);
+	(void)xtc_aio_unlink(fifo);
+	c->unlinked = xtc_aio_unlink(fin);
+	c->enoent = xtc_aio_unlink(fin);
+}
+
+static MunitResult
+run_ns(int force_offload)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	struct ns_ctx c;
+	char tmpdir[512];
+	int fd;
+
+	__xtc_aio_force_offload(force_offload);
+	memset(&c, 0, sizeof c);
+	xtc_atomic_store_i32(&g_peer_ran, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(c.dir, sizeof c.dir, "%s/xtc_aions_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(c.dir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(c.dir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(c.dir), ==, XTC_OK);
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, peer_proc, NULL, &o, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ns_proc, &c, &o, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	__xtc_aio_force_offload(0);
+	(void)xtc_fs_rmdir(c.dir);
+
+	munit_assert_int(c.open_fd, >=, 0);
+	munit_assert_int(c.wrote, ==, 4);
+	munit_assert_int(c.renamed, ==, 0);
+	munit_assert_int(c.stat_rc, ==, 0);
+	munit_assert_int64(c.st.bytes, ==, 4);
+	munit_assert_int64(c.st.kind, ==, XTC_FS_KIND_REGULAR);
+	munit_assert_int(c.lstat_rc, ==, 0);
+	munit_assert_int64(c.lst.kind, ==, XTC_FS_KIND_SYMLINK);
+	munit_assert_int(c.nofollow, ==, XTC_E_SYS(ELOOP));
+	munit_assert_int(c.fifo_fd, >=, 0);
+	munit_assert_int(c.fifo_wr, ==, XTC_E_SYS(ENXIO));
+	munit_assert_int(c.dang_fd, >=, 0);
+	munit_assert_int(c.dang_made, ==, 1);
+	munit_assert_int(c.dir_rc, ==, XTC_OK);
+	munit_assert_int(c.names_ok, ==, 1);
+	munit_assert_int(c.unlinked, ==, 0);
+	munit_assert_int(c.enoent, ==, XTC_E_SYS(ENOENT));
+	munit_assert_int(xtc_atomic_load_i32(&g_peer_ran, xtc_mo_seq_cst), ==,
+	    1);
+	/* Off a loop: the same ops run inline. */
+	munit_assert_int(xtc_aio_unlink(c.dir), ==, XTC_E_SYS(ENOENT));
+	munit_assert_int(xtc_aio_open(NULL, 0), ==, XTC_E_SYS(EINVAL));
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_ns(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_ns(0);
+}
+
+static MunitResult
+test_aio_ns_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_ns(1);
+}
+
+#if defined(__linux__)
+#include <signal.h>
+#include <time.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+
+#define LEASE_HOLD_MS 600
+
+/*
+ * An open of a file another process holds a read lease on (F_SETLEASE,
+ * as Samba and knfsd take): a write open waits for the lease break.  The
+ * non-blocking attempt fails EAGAIN; with the caller's NONBLOCK that is
+ * the result, without it xtc_aio_open waits on the pool, parked, and does
+ * not spin a CPU.  The lease holder gives the lease up after
+ * LEASE_HOLD_MS, well inside lease-break-time.
+ */
+static char g_lfile[700];
+static int g_lnb, g_lfsnb, g_lfd = -2;
+static int64_t g_lnb_ns, g_lwait_ns, g_lsys_us;
+
+static int64_t
+sys_us(void)
+{
+	struct rusage ru;
+	(void)getrusage(RUSAGE_SELF, &ru);
+	return (int64_t)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec;
+}
+
+static void
+lease_proc(void *arg)
+{
+	int64_t t0, s0;
+	int fd = -1;
+
+	(void)arg;
+	t0 = xtc_clock_mono();
+	g_lnb = xtc_aio_open(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK);
+	g_lfsnb = xtc_fs_open(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK, &fd);
+	g_lnb_ns = xtc_clock_mono() - t0;
+	s0 = sys_us();
+	g_lfd = xtc_aio_open(g_lfile, XTC_FS_WRITE);
+	g_lwait_ns = xtc_clock_mono() - t0;
+	g_lsys_us = sys_us() - s0;
+	if (g_lfd >= 0)
+		(void)xtc_fs_close(g_lfd);
+}
+
+static MunitResult
+run_lease(int force_offload)
+{
+	struct timespec hold = { 0, LEASE_HOLD_MS * 1000000L };
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512];
+	int p[2], fd, r = -1;
+	pid_t child;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_lfile, sizeof g_lfile, "%s/xtc_lease_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_lfile, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(pipe(p), ==, 0);
+	child = fork();
+	munit_assert_int(child, >=, 0);
+	if (child == 0) {
+		(void)signal(SIGIO, SIG_IGN);
+		fd = open(g_lfile, O_RDONLY);
+		r = fcntl(fd, F_SETLEASE, F_RDLCK);
+		if (write(p[1], &r, sizeof r) != (ssize_t)sizeof r)
+			_exit(1);
+		(void)nanosleep(&hold, NULL);
+		_exit(0);
+	}
+	(void)close(p[1]);
+	munit_assert_int(read(p[0], &r, sizeof r), ==, (int)sizeof r);
+	(void)close(p[0]);
+	if (r != 0) {
+		(void)waitpid(child, NULL, 0);
+		(void)unlink(g_lfile);
+		return MUNIT_SKIP;   /* this file system takes no leases */
+	}
+	__xtc_aio_force_offload(force_offload);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, lease_proc, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	__xtc_aio_force_offload(0);
+	(void)waitpid(child, NULL, 0);
+	(void)unlink(g_lfile);
+
+	munit_assert_int(g_lnb, ==, XTC_E_SYS(EAGAIN));
+	munit_assert_int(g_lfsnb, ==, XTC_E_AGAIN);
+	munit_assert_int64(g_lnb_ns, <, 200 * 1000000LL);
+	munit_assert_int(g_lfd, >=, 0);
+	munit_assert_int64(g_lwait_ns, >=, (LEASE_HOLD_MS - 200) * 1000000LL);
+	/* A spin would burn most of the hold in system time. */
+	munit_assert_int64(g_lsys_us, <, 100 * 1000);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_ns_lease(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_lease(0);
+}
+
+static MunitResult
+test_aio_ns_lease_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_lease(1);
+}
+#endif
+
+/*
+ * A kill against xtc_aio_open and xtc_aio_dir_read.  Either the call
+ * does not return (it closed the fd or freed the names it had), or it
+ * returns them intact.  Two shapes break the naive "kill pending, so
+ * release" test, and both are run here:
+ *   /ns_kill_race   victims on loop 0 open and list in a loop while a
+ *                   killer on loop 1 (another OS thread) kills them; a
+ *                   kill that lands after the victim's last park is
+ *                   pending but not latched, and the mask leave alone
+ *                   would return.  Native and forced offload.
+ *   /ns_kill_masked the kill is latched in an enclosing mask (a bare
+ *                   xtc_mask_enter, and xtc_bracket's acquire): nothing
+ *                   unwinds at the op's leave, so the op must return
+ *                   its fd and names, and the outer region releases them.
+ * Each case also checks that no fd leaks.
+ */
+#include "xtc_exec.h"
+
+#define KILL_VICTIMS 32
+
+static char g_kfile[700], g_kdir[600];
+static xtc_pid_t g_kvic[KILL_VICTIMS];
+static int g_kbad_fd, g_kbad_names, g_kops;
+
+static int
+open_fds(void)
+{
+	int fd, n = 0;
+	for (fd = 0; fd < 1024; fd++)
+		if (fcntl(fd, F_GETFD) != -1)
+			n++;
+	return n;
+}
+
+/* One open and one directory read; count a dead fd or a NULL block
+ * with names as a failure. */
+static void
+kill_ops(void)
+{
+	char *names;
+	int fd, n;
+
+	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	if (fd >= 0) {
+		if (fcntl(fd, F_GETFD) == -1)
+			xtc_atomic_fetch_add_i32(&g_kbad_fd, 1, xtc_mo_relaxed);
+		else
+			(void)close(fd);
+	}
+	if (xtc_aio_dir_read(g_kdir, &names, &n) == XTC_OK) {
+		if (names == NULL && n > 0)
+			xtc_atomic_fetch_add_i32(&g_kbad_names, 1,
+			    xtc_mo_relaxed);
+		xtc_free(names);
+	}
+	xtc_atomic_fetch_add_i32(&g_kops, 1, xtc_mo_relaxed);
+}
+
+static void
+kill_victim(void *arg)
+{
+	(void)arg;
+	for (;;)
+		kill_ops();
+}
+
+static void
+kill_killer(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < KILL_VICTIMS; i++) {
+		xtc_proc_sleep(100000 + (int64_t)(xtc_rand_u64() % 2000000));
+		(void)xtc_exit_pid(g_kvic[i], 9);
+	}
+}
+
+static void
+kill_setup(void)
+{
+	char tmpdir[512];
+	int fd;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_kdir, sizeof g_kdir, "%s/xtc_aiokill_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_kdir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(g_kdir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(g_kdir), ==, XTC_OK);
+	snprintf(g_kfile, sizeof g_kfile, "%s/f", g_kdir);
+	munit_assert_int(xtc_fs_open(g_kfile, XTC_FS_WRITE | XTC_FS_CREATE,
+	    &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	g_kbad_fd = g_kbad_names = g_kops = 0;
+}
+
+static void
+kill_teardown(void)
+{
+	(void)xtc_fs_unlink(g_kfile);
+	(void)xtc_fs_rmdir(g_kdir);
+}
+
+static MunitResult
+test_aio_ns_kill_race(const MunitParameter p[], void *d)
+{
+	xtc_exec_opts_t eo = XTC_EXEC_OPTS_INIT;
+	xtc_exec_t *e;
+	int round, i, before;
+	(void)p; (void)d;
+
+	kill_setup();
+	before = open_fds();
+	eo.n_loops = 2;
+	for (round = 0; round < 8; round++) {
+		__xtc_aio_force_offload(round & 1);
+		munit_assert_int(xtc_exec_create(&eo, &e), ==, XTC_OK);
+		for (i = 0; i < KILL_VICTIMS; i++)
+			munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0),
+			    kill_victim, NULL, NULL, &g_kvic[i]), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 1),
+		    kill_killer, NULL, NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+		xtc_exec_destroy(e);
+	}
+	__xtc_aio_force_offload(0);
+	kill_teardown();
+	munit_assert_int(g_kops, >, 0);
+	munit_assert_int(g_kbad_fd, ==, 0);
+	munit_assert_int(g_kbad_names, ==, 0);
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
+
+/* The kill has latched in the victim's own mask before the ops run. */
+static int g_kmask_fd = -2, g_kmask_names, g_kbrk_fd = -2, g_kbrk_rel;
+
+static void
+kill_masked_victim(void *arg)
+{
+	char *names = NULL;
+	int fd, n = 0;
+	(void)arg;
+
+	(void)xtc_mask_enter();
+	while (!xtc_cancel_requested())
+		xtc_proc_sleep(1000000);
+	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	g_kmask_fd = fd >= 0 && fcntl(fd, F_GETFD) != -1 ? 1 : 0;
+	if (fd >= 0)
+		(void)xtc_fs_close(fd);
+	g_kmask_names = xtc_aio_dir_read(g_kdir, &names, &n) == XTC_OK &&
+	    names != NULL && n == 1;
+	xtc_free(names);
+	(void)xtc_mask_leave();     /* the kill lands here */
+	g_kmask_fd = -3;            /* not reached */
+}
+
+static int
+kill_brk_acquire(void **res, void *ud)
+{
+	int fd;
+	(void)ud;
+	while (!xtc_cancel_requested())
+		xtc_proc_sleep(1000000);
+	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	g_kbrk_fd = fd >= 0 && fcntl(fd, F_GETFD) != -1 ? 1 : 0;
+	if (fd < 0)
+		return fd;
+	*res = (void *)(intptr_t)fd;
+	return XTC_OK;
+}
+
+static int
+kill_brk_use(void *res, void *ud)
+{
+	(void)res; (void)ud;
+	return XTC_OK;
+}
+
+static void
+kill_brk_release(void *res, void *ud)
+{
+	(void)ud;
+	g_kbrk_rel = close((int)(intptr_t)res) == 0;
+}
+
+static void
+kill_brk_victim(void *arg)
+{
+	(void)arg;
+	(void)xtc_bracket(kill_brk_acquire, kill_brk_use, kill_brk_release,
+	    NULL);
+}
+
+static void
+kill_one(void *arg)
+{
+	xtc_pid_t *v = arg;
+	xtc_proc_sleep(5000000);
+	(void)xtc_exit_pid(*v, 9);
+}
+
+static MunitResult
+test_aio_ns_kill_masked(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t v1, v2;
+	int before, off;
+	(void)p; (void)d;
+
+	kill_setup();
+	before = open_fds();
+	for (off = 0; off < 2; off++) {
+		__xtc_aio_force_offload(off);
+		g_kmask_fd = g_kbrk_fd = -2;
+		g_kmask_names = g_kbrk_rel = 0;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_masked_victim, NULL,
+		    NULL, &v1), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_brk_victim, NULL,
+		    NULL, &v2), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_one, &v1, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, kill_one, &v2, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		munit_assert_int(g_kmask_fd, ==, 1);
+		munit_assert_int(g_kmask_names, ==, 1);
+		munit_assert_int(g_kbrk_fd, ==, 1);
+		munit_assert_int(g_kbrk_rel, ==, 1);
+	}
+	__xtc_aio_force_offload(0);
+	kill_teardown();
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
+#endif
+
+#if !defined(_WIN32)
+/*
+ * Directory watch (2.4): a fiber parked in xtc_fs_watch_wait wakes when
+ * a peer fiber renames a file into the directory, times out when
+ * nothing changes, and wakes once for a burst of five changes made
+ * before it looked (they coalesce).
+ */
+struct watch_ctx {
+	char dir[600];
+	int rc_change, rc_quiet, rc_burst, rc_after, writer_done;
+};
+
+static void
+watch_writer(void *arg)
+{
+	struct watch_ctx *c = arg;
+	char a[700], b[700];
+	int fd, i;
+
+	(void)xtc_proc_sleep(20 * 1000 * 1000);   /* the waiter is parked */
+	snprintf(a, sizeof a, "%s/x.tmp", c->dir);
+	snprintf(b, sizeof b, "%s/x.0", c->dir);
+	fd = xtc_aio_open(a, XTC_FS_WRITE | XTC_FS_CREATE);
+	if (fd >= 0)
+		(void)xtc_fs_close(fd);
+	(void)xtc_aio_rename(a, b);
+	(void)xtc_proc_sleep(250 * 1000 * 1000);
+	/* A burst: five changes before the waiter looks again. */
+	for (i = 0; i < 5; i++) {
+		snprintf(a, sizeof a, "%s/y.%d", c->dir, i);
+		fd = xtc_aio_open(a, XTC_FS_WRITE | XTC_FS_CREATE);
+		if (fd >= 0)
+			(void)xtc_fs_close(fd);
+	}
+	c->writer_done = 1;
+}
+
+static void
+watch_waiter(void *arg)
+{
+	struct watch_ctx *c = arg;
+	xtc_fs_watch_t *w = NULL;
+
+	if (xtc_fs_watch_open(c->dir, &w) != XTC_OK)
+		return;
+	c->rc_change = xtc_fs_watch_wait(w, 2LL * 1000 * 1000 * 1000);
+	/* The create, close and rename may straddle that wake: let the
+	 * writer finish them and take what is left as one. */
+	(void)xtc_proc_sleep(50 * 1000 * 1000);
+	(void)xtc_fs_watch_wait(w, 0);
+	c->rc_quiet = xtc_fs_watch_wait(w, 50LL * 1000 * 1000);
+	while (!c->writer_done)
+		(void)xtc_proc_sleep(10 * 1000 * 1000);
+	c->rc_burst = xtc_fs_watch_wait(w, 2LL * 1000 * 1000 * 1000);
+	c->rc_after = xtc_fs_watch_wait(w, 50LL * 1000 * 1000);
+	xtc_fs_watch_close(w);
+}
+
+static MunitResult
+test_fs_watch(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct watch_ctx c;
+	char tmpdir[512], path[700];
+	xtc_fs_watch_t *w = NULL;
+	int fd, i;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(c.dir, sizeof c.dir, "%s/xtc_watch_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(c.dir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(c.dir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(c.dir), ==, XTC_OK);
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_waiter, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_writer, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	munit_assert_int(c.rc_change, ==, XTC_OK);
+	munit_assert_int(c.rc_quiet, ==, XTC_E_AGAIN);
+	munit_assert_int(c.rc_burst, ==, XTC_OK);
+	munit_assert_int(c.rc_after, ==, XTC_E_AGAIN);   /* coalesced */
+
+	/* Off a proc it blocks the thread, with the same answers. */
+	munit_assert_int(xtc_fs_watch_open(c.dir, &w), ==, XTC_OK);
+	munit_assert_int(xtc_fs_watch_wait(w, 10 * 1000 * 1000), ==,
+	    XTC_E_AGAIN);
+	snprintf(path, sizeof path, "%s/x.0", c.dir);
+	munit_assert_int(xtc_fs_unlink(path), ==, XTC_OK);
+	munit_assert_int(xtc_fs_watch_wait(w, 1000LL * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_fs_watch_close(w);
+	munit_assert_int(xtc_fs_watch_open(path, &w), ==, XTC_E_NOTFOUND);
+	for (i = 0; i < 5; i++) {
+		snprintf(path, sizeof path, "%s/y.%d", c.dir, i);
+		(void)xtc_fs_unlink(path);
+	}
+	munit_assert_int(xtc_fs_watch_open(tmpdir, NULL), ==, XTC_E_INVAL);
+
+	/* The directory goes away: NOTFOUND, on every later wait too. */
+	munit_assert_int(xtc_fs_watch_open(c.dir, &w), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(c.dir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_watch_wait(w, 1000LL * 1000 * 1000), ==,
+	    XTC_E_NOTFOUND);
+	munit_assert_int(xtc_fs_watch_wait(w, 300LL * 1000 * 1000), ==,
+	    XTC_E_NOTFOUND);
+	xtc_fs_watch_close(w);
+	return MUNIT_OK;
+}
+
+/*
+ * Watchers killed while parked in xtc_fs_watch_wait leak no fd: the
+ * opener's exit frees the watches it did not close.  One more is closed
+ * from another proc while its opener is still alive.
+ */
+#define WATCH_KILLED 8
+static char g_wkdir[600];
+static xtc_pid_t g_wk[WATCH_KILLED];
+static xtc_fs_watch_t *g_wk_other;
+static int g_wk_open;
+
+static void
+watch_killed(void *arg)
+{
+	xtc_fs_watch_t *w;
+	(void)arg;
+	if (xtc_fs_watch_open(g_wkdir, &w) != XTC_OK)
+		return;
+	g_wk_open++;
+	(void)xtc_fs_watch_wait(w, -1);
+}
+
+static void
+watch_lender(void *arg)
+{
+	(void)arg;
+	if (xtc_fs_watch_open(g_wkdir, &g_wk_other) == XTC_OK)
+		g_wk_open++;
+	xtc_proc_sleep(40LL * 1000 * 1000);
+}
+
+static void
+watch_killer(void *arg)
+{
+	int i;
+	(void)arg;
+	xtc_proc_sleep(20LL * 1000 * 1000);
+	for (i = 0; i < WATCH_KILLED; i++)
+		(void)xtc_exit_pid(g_wk[i], 3);
+	xtc_fs_watch_close(g_wk_other);
+}
+
+static MunitResult
+test_fs_watch_kill(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512];
+	int fd, i, before;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_wkdir, sizeof g_wkdir, "%s/xtc_wkill_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_wkdir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(g_wkdir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(g_wkdir), ==, XTC_OK);
+	g_wk_open = 0;
+	before = open_fds();
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < WATCH_KILLED; i++)
+		munit_assert_int(xtc_proc_spawn(loop, watch_killed, NULL, NULL,
+		    &g_wk[i]), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_lender, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, watch_killer, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)xtc_fs_rmdir(g_wkdir);
+	munit_assert_int(g_wk_open, ==, WATCH_KILLED + 1);
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
+#endif
+
+#if !defined(_WIN32)
+/*
+ * A watch takes no recovery slot of its opener: one proc holds
+ * WATCH_MANY (more than the 16 recovery slots) at once, then opens
+ * WATCH_MANY more and hands each to a worker proc that closes it.
+ * Afterwards the opener's recovery registry still takes a record, no fd
+ * is left open, and (under ASan) nothing leaks.
+ */
+#define WATCH_MANY 20
+static char g_wmdir[600];
+static int g_wm_held, g_wm_handed, g_wm_track;
+static xtc_loop_t *g_wm_loop;
+
+static void
+watch_closer(void *arg)
+{
+	xtc_fs_watch_close(arg);
+	g_wm_handed++;
+}
+
+static void
+watch_many(void *arg)
+{
+	xtc_fs_watch_t *w[WATCH_MANY], *h;
+	int i;
+
+	(void)arg;
+	for (i = 0; i < WATCH_MANY; i++)
+		if (xtc_fs_watch_open(g_wmdir, &w[i]) != XTC_OK)
+			break;
+	g_wm_held = i;
+	while (i-- > 0)
+		xtc_fs_watch_close(w[i]);
+	for (i = 0; i < WATCH_MANY; i++) {
+		if (xtc_fs_watch_open(g_wmdir, &h) != XTC_OK)
+			return;
+		if (xtc_proc_spawn(g_wm_loop, watch_closer, h, NULL,
+		    NULL) != XTC_OK) {
+			xtc_fs_watch_close(h);
+			return;
+		}
+		(void)xtc_proc_sleep(1000 * 1000);
+	}
+	g_wm_track = xtc_proc_recovery_track_fd(0);
+	if (g_wm_track == XTC_OK)
+		(void)xtc_proc_recovery_untrack_fd(0);
+}
+
+static MunitResult
+test_fs_watch_many(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512];
+	int fd, before;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(g_wmdir, sizeof g_wmdir, "%s/xtc_wmany_XXXXXX", tmpdir);
+	munit_assert_int(xtc_fs_mkstemp(g_wmdir, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_unlink(g_wmdir), ==, XTC_OK);
+	munit_assert_int(xtc_fs_mkdir(g_wmdir), ==, XTC_OK);
+	g_wm_held = g_wm_handed = 0;
+	g_wm_track = -1;
+	before = open_fds();
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	g_wm_loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, watch_many, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)xtc_fs_rmdir(g_wmdir);
+	munit_assert_int(g_wm_held, ==, WATCH_MANY);
+	munit_assert_int(g_wm_handed, ==, WATCH_MANY);
+	munit_assert_int(g_wm_track, ==, XTC_OK);
+	munit_assert_int(open_fds(), ==, before);
+	return MUNIT_OK;
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/roundtrip",         test_aio_roundtrip,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/roundtrip_offload", test_aio_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -463,6 +1234,17 @@ static MunitTest tests[] = {
 	{ "/vec_roundtrip",     test_aiov_roundtrip,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/vec_roundtrip_offload", test_aiov_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/vec_bounds",        test_aiov_bounds,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns",                test_aio_ns,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_offload",        test_aio_ns_offload,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(__linux__)
+	{ "/ns_lease",          test_aio_ns_lease,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_lease_offload",  test_aio_ns_lease_offload,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
+	{ "/ns_kill_race",      test_aio_ns_kill_race,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ns_kill_masked",    test_aio_ns_kill_masked,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fs_watch_kill",     test_fs_watch_kill,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fs_watch_many",     test_fs_watch_many,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -451,6 +451,10 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 		    ctx->verify == XTC_TLS_VERIFY_REQUEST ? GNUTLS_CERT_REQUEST
 		                                          : GNUTLS_CERT_REQUIRE);
 
+	if ((rc = __xtc_tls_fd_bind(fd, t)) != XTC_OK) {
+		xtc_tls_destroy(t);
+		return rc;
+	}
 	*out = t;
 	return XTC_OK;
 
@@ -527,11 +531,20 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	return XTC_OK;
 }
 
+/* PUBLIC: int __xtc_tls_fd __P((const xtc_tls_t *)); */
+/* The connection's fd, -1 for a custom transport (tls_fd.c). */
+int
+__xtc_tls_fd(const xtc_tls_t *tls)
+{
+	return tls == NULL ? -1 : tls->fd;
+}
+
 void
 xtc_tls_destroy(xtc_tls_t *tls)
 {
 	if (tls == NULL)
 		return;
+	__xtc_tls_fd_unbind(tls->fd, tls);
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	gnutls_deinit(tls->session);

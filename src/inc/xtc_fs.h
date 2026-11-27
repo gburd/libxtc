@@ -46,13 +46,33 @@ extern "C" {
                                 * FILE_FLAG_NO_BUFFERING (Windows).
                                 * Buffer address, file offset and transfer
                                 * length must satisfy xtc_fs_dio_align(). */
+/* Refuse a symlink as the last path component (O_NOFOLLOW): the open
+ * fails with XTC_E_INVAL instead of following it.  A symlink among the
+ * directories of the path is still followed.  On Windows the refused
+ * symlink is a reparse point, checked on the opened handle.  2.4. */
+#define XTC_FS_NOFOLLOW 0x80u
+/* Do not block in the open itself (O_NONBLOCK), so a FIFO or a device
+ * cannot hang the opener; the flag is cleared on the returned fd.  2.4. */
+#define XTC_FS_NONBLOCK 0x100u
 
-/* Metadata returned by xtc_fs_stat. */
+/* xtc_fs_stat_t.kind (2.4).  0 is also what a library older than 2.4
+ * leaves there. */
+#define XTC_FS_KIND_UNKNOWN 0 /* not reported */
+#define XTC_FS_KIND_REGULAR 1 /* a regular file */
+#define XTC_FS_KIND_DIR 2     /* a directory */
+#define XTC_FS_KIND_SYMLINK 3 /* a symbolic link (xtc_fs_lstat only) */
+#define XTC_FS_KIND_OTHER 4   /* FIFO, socket, device, ... */
+
+/* Metadata returned by xtc_fs_stat, xtc_fs_lstat and xtc_fs_fstat. */
 typedef struct xtc_fs_stat {
 	size_t  size;        /* sizeof(xtc_fs_stat_t): XTC_FS_STAT_INIT */
 	int64_t bytes;       /* file size in bytes (1.x: `size`) */
 	int64_t mtime_ns;    /* last-modified time, nanoseconds since the epoch */
 	int     is_dir;      /* 1 if a directory, 0 otherwise */
+	/* XTC_FS_KIND_*; 2.4.  64 bits so it lies past the 2.0 struct's
+	 * tail padding: a 2.0 library zeroes it rather than leaving the
+	 * padding's bytes there. */
+	int64_t kind;
 } xtc_fs_stat_t;
 
 #define XTC_FS_STAT_INIT { .size = sizeof(xtc_fs_stat_t) }
@@ -93,12 +113,51 @@ XTC_API void xtc_fs_dio_free(void *p);
 
 /* ---- namespace operations ---- */
 XTC_API int xtc_fs_stat(const char *path, xtc_fs_stat_t *out);
+/* As xtc_fs_stat, but a symlink is described itself, not followed
+ * (kind XTC_FS_KIND_SYMLINK); and of an open fd.  2.4. */
+XTC_API int xtc_fs_lstat(const char *path, xtc_fs_stat_t *out);
+XTC_API int xtc_fs_fstat(int fd, xtc_fs_stat_t *out);
 XTC_API int xtc_fs_exists(const char *path); /* returns 1 (yes) or 0 (no) */
 XTC_API int xtc_fs_unlink(const char *path);
 XTC_API int
 xtc_fs_rename(const char *from, const char *to); /* atomic replace */
 XTC_API int xtc_fs_mkdir(const char *path);
 XTC_API int xtc_fs_rmdir(const char *path);
+
+/* ---- directory change watch (2.4) ---- */
+/*
+ * Wake when something in one directory changed: an entry was created,
+ * removed, renamed, written or had its attributes changed.  Every change
+ * since the last wait coalesces into one wake; the watch says that, not
+ * what, so rescan the directory after each one.  Not recursive.
+ *
+ *   xtc_fs_watch_open   watch the directory path.  XTC_E_INVAL if it is
+ *                       not a directory, XTC_E_NOTFOUND, XTC_E_NOMEM, or
+ *                       the error of arming the kernel watch.
+ *   xtc_fs_watch_wait   XTC_OK when something changed since the last
+ *                       wait (or the open), XTC_E_AGAIN when timeout_ns
+ *                       (< 0: no limit) passed first, XTC_E_NOTFOUND
+ *                       once the directory was removed or renamed away
+ *                       (every later wait too; open a new watch).  On a
+ *                       proc it parks the fiber (a kill ends it as for
+ *                       xtc_proc_wait_fd); off one it blocks the thread.
+ *   xtc_fs_watch_close  release it, from any proc or thread.  Not while
+ *                       a wait on it is in flight.  A watch still open
+ *                       when the proc that opened it exits or is killed
+ *                       is released then, so do not use it after that
+ *                       (close a handed-off watch before its opener exits).
+ *                       A watch takes no recovery slot of the proc.
+ *
+ * inotify on Linux and EVFILT_VNODE on the BSDs and macOS (which sees
+ * the directory's entries change, not a write inside a file that keeps
+ * its name); elsewhere (illumos, AIX, Windows) and under the simulator
+ * the wait compares the directory's names, sizes and modification times
+ * every 100 ms.  One watch per waiting proc.  See xtc_fs(3).
+ */
+typedef struct xtc_fs_watch xtc_fs_watch_t;
+XTC_API int xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out);
+XTC_API int xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns);
+XTC_API void xtc_fs_watch_close(xtc_fs_watch_t *w);
 
 /* ---- temporary files ---- */
 XTC_API int

@@ -161,7 +161,14 @@ full `clang -fsanitize=thread` build of libxtc runs the fiber suite
 zero TSan warnings.  This is **clang-only**: the fiber-identity API is a
 clang compiler-rt feature; gcc's `libtsan` does not implement it, so a
 gcc TSan build emits no fiber annotations (and the ASan stack-switch
-API, a distinct model, is used only under AddressSanitizer).  A
+API, a distinct model, is used only under AddressSanitizer).  Before
+AC_PROG_CC, `dist/configure` checks that a `-fsanitize=thread`
+program links and runs, and names the cause when it does not: the
+runtime is not installed (Fedora packages gcc's as `libtsan`), or gcc's
+runtime aborts with "unexpected memory mapping" on a kernel with more
+mmap randomization than it supports (seen on 6.18 kernels; run
+configure and the tests under `setarch $(uname -m) -R`, or use
+clang).  A
 Valgrind job runs memcheck, Helgrind, and DRD over a chosen subset of
 the C tests and memcheck over the DST tier; the full munit suite is too
 slow under Valgrind to run whole.

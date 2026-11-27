@@ -441,6 +441,7 @@ lib_sources = files(
   'src/ptc/iosched.c',
   'src/ptc/dump.c',
   'src/ptc/aio.c',
+  'src/ptc/fswatch.c',
   'src/orc/sup.c',
   'src/orc/reg.c',
   'src/orc/svr.c',
@@ -475,7 +476,7 @@ lib_sources = files(
 )
 
 # The one selected TLS backend source (mirrors TLS_OBJS = tls_@BACKEND@.o).
-lib_sources += files('src/io/tls_' + tls_backend + '.c')
+lib_sources += files('src/io/tls_' + tls_backend + '.c', 'src/io/tls_fd.c')
 
 # CFLAGS: match dist/Makefile.in.  -DXTC_BUILDING_DLL always on (no-op off
 # Windows).  -D_DEFAULT_SOURCE is added globally by configure so public

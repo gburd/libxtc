@@ -539,6 +539,10 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 	if (ctx->role == XTC_TLS_CLIENT)
 		(void)mbedtls_ssl_set_hostname(&t->ssl, NULL);
 
+	if ((rc = __xtc_tls_fd_bind(fd, t)) != XTC_OK) {
+		xtc_tls_destroy(t);
+		return rc;
+	}
 	*out = t;
 	return XTC_OK;
 }
@@ -590,11 +594,20 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	                                            : XTC_E_INVAL;
 }
 
+/* PUBLIC: int __xtc_tls_fd __P((const xtc_tls_t *)); */
+/* The connection's fd, -1 for a custom transport (tls_fd.c). */
+int
+__xtc_tls_fd(const xtc_tls_t *tls)
+{
+	return tls == NULL ? -1 : tls->fd;
+}
+
 void
 xtc_tls_destroy(xtc_tls_t *tls)
 {
 	if (tls == NULL)
 		return;
+	__xtc_tls_fd_unbind(tls->fd, tls);
 	mbedtls_ssl_free(&tls->ssl);
 	__os_free(tls);
 }

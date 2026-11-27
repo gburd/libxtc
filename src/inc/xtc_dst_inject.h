@@ -437,4 +437,35 @@
  */
 #define XTC_DST_BUG_REG_FORGED_DOWN 78
 
+/*
+ * 106 AIO_RENAME_EIO_LOST: xtc_aio_rename reports a rename that failed
+ * with EIO as done, so a writer acknowledges a checkpoint whose name
+ * never appeared, and unlinks the one before it (test_sim_aiofs:
+ * "FAIL RENAMED: a rename reported done but its target is missing").
+ */
+#define XTC_DST_BUG_AIO_RENAME_EIO_LOST 106
+
+/*
+ * 107 AIO_OPEN_KILL_LEAK: xtc_aio_open keeps the fd of an open that a
+ * kill interrupted, so the killed fiber's unwind leaks it
+ * (test_sim_aiofs: "killed opens leaked fds").
+ */
+#define XTC_DST_BUG_AIO_OPEN_KILL_LEAK 107
+
+/*
+ * 108 AIO_FSYNC_FILE_SKIP: xtc_aio_fsync of a regular file reports
+ * success without syncing it (a directory still syncs), so a checkpoint
+ * renamed into place after its "fsync" can come back empty after a crash
+ * (test_sim_aiofs, write-back model armed: "FAIL DURABLE: ... holds 0").
+ */
+#define XTC_DST_BUG_AIO_FSYNC_FILE_SKIP 108
+
+/*
+ * 109 AIO_FSYNC_EIO_LOST: xtc_aio_fsync reports an fsync that failed
+ * with EIO as done, so a writer acknowledges a checkpoint (or a rename)
+ * the failed sync never made durable (test_sim_aiofs, write-back and
+ * namespace models armed: "FAIL DURABLE").
+ */
+#define XTC_DST_BUG_AIO_FSYNC_EIO_LOST 109
+
 #endif /* XTC_DST_INJECT_H */

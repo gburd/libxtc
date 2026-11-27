@@ -30,6 +30,7 @@
 #define XTC_AIO_H
 
 #include "xtc_export.h"
+#include "xtc_fs.h"      /* xtc_fs_stat_t, XTC_FS_* (the namespace ops) */
 
 #include <stdint.h>
 #if !defined(_WIN32)
@@ -83,6 +84,46 @@ XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t
 
 XTC_API int xtc_aio_fsync(int fd);       /* full sync: data + metadata */
 XTC_API int xtc_aio_fdatasync(int fd);   /* data only (the page/WAL flush hot path) */
+
+/*
+ * Namespace operations (2.4): open, stat, rename, unlink and a directory
+ * read, for a fiber that must not block its loop on a path lookup.  Each
+ * parks the calling fiber like the data ops above.  On io_uring the
+ * first four are submitted natively (IORING_OP_OPENAT, STATX, RENAMEAT,
+ * UNLINKAT, when the kernel has them); everywhere else, and for the
+ * directory read always (io_uring has no getdents), they run on the
+ * blocking pool.  Off a loop they run synchronously.  Under the
+ * simulator they take a seeded latency and can fail with EIO, so a
+ * crash test reaches their error paths (xtc_sim(3)).
+ *
+ * Results are those of the data ops: XTC_E_SYS(errno) on failure.
+ *
+ *   xtc_aio_open     opens path with XTC_FS_* flags (as xtc_fs_open)
+ *                    and returns the fd (>= 0).  XTC_FS_NOFOLLOW on a
+ *                    symlink is XTC_E_SYS(ELOOP) on every platform.
+ *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
+ *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.
+ *   xtc_aio_rename   atomically replaces to with from (as xtc_fs_rename); 0.
+ *   xtc_aio_unlink   removes path; 0.
+ *   xtc_aio_dir_read reads the directory's names, without "." and "..",
+ *                    sorted bytewise, into one block: *out_names holds
+ *                    *out_n NUL-terminated names back to back (walk it
+ *                    with strlen + 1), NULL when there are none.  Free
+ *                    it with xtc_free.  XTC_OK.
+ *
+ * A kill (xtc_exit_pid) that arrives while one is in flight is held
+ * until the op is over and delivered when the call returns, after the
+ * call has closed the fd or freed the names it would have returned.
+ * Inside an enclosing cancellation mask (xtc_mask_enter, xtc_uncancelable,
+ * xtc_bracket's acquire) the kill waits for that mask instead, so the
+ * call returns the fd or the names as usual and the enclosing region
+ * releases them.
+ */
+XTC_API int xtc_aio_open(const char *path, uint32_t flags);
+XTC_API int xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out);
+XTC_API int xtc_aio_rename(const char *from, const char *to);
+XTC_API int xtc_aio_unlink(const char *path);
+XTC_API int xtc_aio_dir_read(const char *path, char **out_names, int *out_n);
 
 /*
  * The internal / test hook __xtc_aio_force_offload (force the

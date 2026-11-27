@@ -6,6 +6,132 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.4): labelled metric families
+
+`xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer
+with per-status or per-device series rendered those families itself,
+outside `xtc_metrics_write_prometheus` (davros, report 21.6).  2.4 adds
+`xtc_metric_family_create` (a kind, a name, help, and 1 to 8 label
+names) and `xtc_metric_family_counter` / `_gauge` / `_hist`, which
+return the child for a tuple of label values.  The page renders a
+family once, one HELP and TYPE, a labelled sample per child;
+`promtool check metrics` accepts it.  The family's cardinality is
+bounded (1024 children by default, 64 for a log-linear histogram,
+`max_children` up to 65536): past it a new tuple gets `XTC_E_RESOURCE`
+and no child, existing children keep working, and
+`xtc_metric_family_refused` counts the refusals.  Each child is a
+per-CPU sharded metric: on 48 CPUs a counter child holds 3.3 KiB, a
+fixed-bound histogram 28 KiB and a log-linear one 245 KiB.  A label
+value must be UTF-8 (`XTC_E_INVAL` otherwise), and a family cannot take
+a name already on the page (`XTC_E_EXIST`).  A plain metric created
+later under a family's name is not refused (its create has no such
+error) and breaks the page: `promtool` rejects the second TYPE line.
+`xtc_metrics_iterate` reports a family as the new kind
+`XTC_METRIC_FAMILY`; a visitor that switches over the kind needs a
+default.
+
+## CHANGED (2.4): a connection fd's TLS session, and a handshake with a deadline
+
+A server whose writers hold only a connection fd kept its own
+fd-to-session table (davros, report 21.11), and each consumer wrote the
+same WANT_READ / WANT_WRITE loop around `xtc_proc_wait_fd` to bound a
+handshake.  2.4 adds:
+
+* `xtc_tls_by_fd(fd)`: the session `xtc_tls_create` made for the fd,
+  or NULL.  Every backend binds the fd at create and unbinds it at
+  destroy; a custom-transport session has no fd and is never found.
+  The lifetime stays the caller's: destroy a session only when no
+  writer can still look it up, then close the fd.  The table is bounded at fd 16777216 (2^24): `xtc_tls_create` on an
+  fd at or above it returns `XTC_E_RANGE`, which it did not before 2.4.
+  Reaching it takes about 16.7 M descriptors open at once, or a dup2
+  to a high number.
+* `xtc_tls_handshake_deadline(tls, deadline_ns)`: the whole handshake
+  under an absolute `xtc_clock_mono` deadline, parked (mail-blind) on a
+  proc, `poll(2)` off one; `XTC_E_AGAIN` when the deadline passes.
+
+A TLS socket at the `xtc_net` level (every read and write on the fd
+going through the session) was the larger alternative and was not
+taken: the io layer has no per-fd read/write hook to hang it on, and
+the lookup removes the table the consumer keeps.  Both work on every
+backend (`--with-tls=none` finds no session and refuses a NULL one).
+
+`--with-tls=openssl` (and `libressl`) now take their flags from
+`pkg-config openssl` when the header is not on the default path, as on
+Nix.
+
+## CHANGED (2.4): `xtc_aio` opens, stats, renames, unlinks and lists directories
+
+A fiber that needed a path operation had to block its loop in
+`xtc_fs_open` / `xtc_fs_rename` (or hand-wrap it in `xtc_blocking_run`).
+2.4 adds `xtc_aio_open`, `xtc_aio_stat`, `xtc_aio_rename`,
+`xtc_aio_unlink` and `xtc_aio_dir_read`, which park the fiber like the
+data ops.  On io_uring the first four use `IORING_OP_OPENAT`, `STATX`,
+`RENAMEAT` and `UNLINKAT` (probed once; a kernel without them offloads);
+the directory read, and every op on the other backends, runs on the
+blocking pool.  The kernel tries io_uring's path ops inline and
+non-blocking first and hands them to its io-wq threads only when they
+would block.  `xtc_aio_open` never blocks in the open itself on any
+backend (a FIFO with no writer opens at once, as with OPENAT's first
+attempt), so a FIFO cannot hold a pool thread.  The one open that does
+wait is a file under another process's conflicting lease (F_SETLEASE):
+the non-blocking attempt fails EAGAIN, and without the caller's
+`XTC_FS_NONBLOCK` the open is made again, blocking, on the pool, which
+waits for the lease break (up to lease-break-time, 45 s by default)
+with the fiber parked.
+
+`xtc_aio_dir_read` returns the names sorted bytewise in one block the
+caller frees with `xtc_free`.  A kill during any of them is held until
+the op ends, and the call closes the fd or frees the names before the
+kill unwinds the proc.  Inside an enclosing mask (`xtc_uncancelable`,
+`xtc_bracket`'s acquire) the kill waits for that mask, and the call
+returns the fd or the names as usual.
+
+Under the simulator each op takes a seeded latency and can fail with
+EIO, by default before it takes effect and with
+`xtc_sim_io_ns_eio_applied_enable` after it.  `xtc_sim_io_ns_enable` /
+`xtc_sim_io_ns_crash` model a power cut: a create, rename or unlink that
+no directory fsync covered is undone, and with `xtc_sim_io_wb_enable`
+armed each file keeps only what its last fsync covered.  An fsync that
+fails with a seeded EIO covers nothing, so a store that ignores the
+error loses the data in the crash.
+`test_sim_aiofs` runs a checkpoint store under all of them; planted bugs
+106, 107, 108 and 109 (a rename's EIO reported as done, a killed open
+that leaks its fd, a file fsync that does nothing, an fsync's EIO
+reported as done) are each caught within the first six seeds.
+
+## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
+
+`xtc_fs_open` had no way to refuse a symlink, and opening a FIFO with no
+writer blocked the caller in `open(2)` forever (SIGTERM did not end it:
+the process was in the kernel).  A server scanning a directory it
+shares with others had no safe way to open a name it found there.
+
+2.4 adds two open flags and the file's kind:
+
+* `XTC_FS_NOFOLLOW` refuses a symlink as the last path component
+  (`XTC_E_INVAL`); `XTC_FS_NONBLOCK` makes the open itself not wait (the
+  flag is cleared on the returned fd).
+* `xtc_fs_stat_t.kind` (appended after `is_dir`, 32 -> 40 bytes):
+  `XTC_FS_KIND_REGULAR`, `_DIR`, `_SYMLINK` or `_OTHER`; a 2.3 library
+  leaves it 0, `XTC_FS_KIND_UNKNOWN`.  `xtc_fs_lstat` does not follow a
+  symlink; `xtc_fs_fstat` describes an open fd.
+
+To accept only a regular file, open with both flags and check
+`xtc_fs_fstat` of the fd: a stat of the path before the open leaves a
+window in which the name can change.
+
+`xtc_fs_watch_open` / `_wait` / `_close` wake a proc when an entry of
+one directory changed, every change since the last wait coalesced into
+one wake: inotify on Linux, `EVFILT_VNODE` on the BSDs and macOS (entry
+changes only, not a write inside a file), and a 100 ms poll of the
+directory's names, sizes and times on illumos, AIX and Windows.  Two
+servers sharing a directory no longer need its 1 s mtime to notice each
+other.  `ReadDirectoryChangesW` is not used: the IOCP backend does not
+route its completion to a fiber, so Windows polls.  A watch still open
+when its opening proc exits or is killed is freed then, so a watch
+handed to another proc must be closed before its opener exits; any proc
+may close one, and a watch takes none of the proc's 16 recovery slots.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are

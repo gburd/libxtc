@@ -1190,6 +1190,7 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 		}
 		p->monitored_by = NULL;
 		__xtc_pdict_proc_exit(p->pid);
+		__xtc_fswatch_proc_exit(p->pid);
 		if (p->proc_mctx != NULL) {
 			xtc_mctx_destroy(p->proc_mctx);
 			p->proc_mctx = NULL;
@@ -2842,6 +2843,18 @@ void
 __xtc_proc_kill_poll(void)
 {
 	__xtc_proc_kill_deliver(__proc_reanchor(__current_proc));
+}
+
+/* See proc_int.h. */
+int
+__xtc_mask_will_unwind(void)
+{
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
+	if (p == NULL || __mask_depth(p) != 1)
+		return 0;
+	if (xtc_atomic_load_i64(&p->kill_pending, xtc_mo_acquire) != 0)
+		return 1;
+	return __mask_deferred(p) != 0;
 }
 
 /* ---------- A3: async causal trace ---------- */
@@ -5519,6 +5532,7 @@ __run_proc_at_exit(struct xtc_proc *p)
 		p->at_exit[i].fn(p->at_exit[i].arg);
 	p->n_at_exit = 0;
 	__xtc_pdict_proc_exit(p->pid);
+	__xtc_fswatch_proc_exit(p->pid);
 	__xtc_cfg_task_exit(p->task);
 	if (p->proc_mctx != NULL) {
 		xtc_mctx_destroy(p->proc_mctx);

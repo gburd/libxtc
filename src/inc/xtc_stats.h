@@ -59,7 +59,8 @@ typedef enum xtc_metric_kind {
 	XTC_METRIC_COUNTER = 0,
 	XTC_METRIC_GAUGE   = 1,
 	XTC_METRIC_HIST    = 2,
-	XTC_METRIC_DIST    = 3
+	XTC_METRIC_DIST    = 3,
+	XTC_METRIC_FAMILY  = 4  /* 2.4: handle is an xtc_metric_family_t */
 } xtc_metric_kind_t;
 
 typedef int (*xtc_metric_visit_fn)(const char *name,
@@ -263,6 +264,107 @@ XTC_API int       xtc_metrics_dump_prometheus(int fd);
  * XTC_E_NOMEM.
  */
 XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
+
+/*
+ * Labelled metric families (2.4).  A family is one Prometheus family --
+ * one # HELP, one # TYPE -- whose children are counters, gauges or
+ * histograms told apart by a fixed set of label names, each child one
+ * tuple of label values:
+ *
+ *   static const char *const lbl[] = { "status" };
+ *   xtc_metric_family_opts_t fo = XTC_METRIC_FAMILY_OPTS_INIT;
+ *   fo.kind = XTC_METRIC_COUNTER;
+ *   fo.name = "davros_requests_total";
+ *   fo.help = "Requests by HTTP status.";
+ *   fo.label_names = lbl;
+ *   fo.n_labels = 1;
+ *   xtc_metric_family_create(&fo, &fam);
+ *   ...
+ *   const char *v[] = { "200" };
+ *   xtc_counter_t *c;
+ *   if (xtc_metric_family_counter(fam, v, &c) == XTC_OK)
+ *       xtc_counter_inc(c);
+ *
+ * opts:
+ *   kind          XTC_METRIC_COUNTER, _GAUGE or _HIST.
+ *   name, help    the family's name (made a Prometheus name as for a
+ *                 plain metric) and help text (NULL: none); copied.  A
+ *                 name that renders the same as a registered metric is
+ *                 XTC_E_EXIST (a second # TYPE line breaks the page).
+ *   label_names   n_labels (1..XTC_METRIC_FAMILY_LABELS_MAX) names, each
+ *                 [a-zA-Z_][a-zA-Z0-9_]*, not starting with "__",
+ *                 distinct, and for a histogram not "le"; copied.
+ *   max_children  the cardinality bound (0: 1024, or 64 for a
+ *                 log-linear histogram; at most 65536).  Each child is
+ *                 one metric of the kind, sharded per CPU: about 70 B
+ *                 per CPU for a counter, 600 B for a fixed-bound
+ *                 histogram and 5 KiB for a log-linear one (48 CPUs:
+ *                 3.3 KiB, 28 KiB and 245 KiB per child).  Size the
+ *                 bound with that.
+ *   hist_bounds   for a histogram: n_hist_bounds fixed bucket bounds as
+ *                 for xtc_hist_create_bounds; NULL: log-linear buckets.
+ *   hist_scale    for a histogram: the exposition factor of
+ *                 xtc_hist_set_scale (0: 1.0).
+ * XTC_E_INVAL for a bad field.
+ *
+ * xtc_metric_family_counter / _gauge / _hist return the child for the
+ * n_labels values (well-formed UTF-8; copied), creating it on first
+ * use.  The child belongs to the family: do not destroy it, and keep
+ * the pointer for the hot path (the lookup renders the values and takes
+ * the family's lock for a hash probe, a few hundred ns; a label list
+ * longer than 256 bytes also allocates).  XTC_E_INVAL for a NULL
+ * argument, a value that is not UTF-8 (one would make the whole page
+ * invalid), or the wrong kind.  At the bound a NEW tuple gets
+ * XTC_E_RESOURCE and no child (existing children keep working, and the
+ * family's refusals are counted by xtc_metric_family_refused): the bound
+ * keeps a label fed from client input (a path, a user id) from growing
+ * the page and the heap without limit.
+ *
+ * xtc_metrics_write_prometheus renders the family as one block: # HELP,
+ * # TYPE, then each child's samples with its labels (a histogram's
+ * le label after them), children in creation order.  A family with no
+ * children renders its HELP and TYPE only.  xtc_metrics_iterate visits
+ * it once, kind XTC_METRIC_FAMILY.  xtc_metric_family_destroy frees
+ * the family and every child.
+ */
+#define XTC_METRIC_FAMILY_LABELS_MAX 8
+
+typedef struct xtc_metric_family xtc_metric_family_t;
+
+typedef struct xtc_metric_family_opts {
+	size_t size; /* sizeof(xtc_metric_family_opts_t) */
+	int kind;    /* XTC_METRIC_COUNTER, _GAUGE or _HIST */
+	const char *name;
+	const char *help;
+	const char *const *label_names;
+	int n_labels;
+	int max_children;
+	const double *hist_bounds;
+	int n_hist_bounds;
+	double hist_scale;
+} xtc_metric_family_opts_t;
+
+#define XTC_METRIC_FAMILY_OPTS_INIT \
+	{ .size = sizeof(xtc_metric_family_opts_t) }
+
+/*
+ * PUBLIC: int xtc_metric_family_create __P((const xtc_metric_family_opts_t *, xtc_metric_family_t **));
+ * PUBLIC: void xtc_metric_family_destroy __P((xtc_metric_family_t *));
+ * PUBLIC: int xtc_metric_family_counter __P((xtc_metric_family_t *, const char *const *, xtc_counter_t **));
+ * PUBLIC: int xtc_metric_family_gauge __P((xtc_metric_family_t *, const char *const *, xtc_gauge_t **));
+ * PUBLIC: int xtc_metric_family_hist __P((xtc_metric_family_t *, const char *const *, xtc_hist_t **));
+ * PUBLIC: uint64_t xtc_metric_family_refused __P((const xtc_metric_family_t *));
+ */
+XTC_API int xtc_metric_family_create(const xtc_metric_family_opts_t *opts,
+    xtc_metric_family_t **out);
+XTC_API void xtc_metric_family_destroy(xtc_metric_family_t *f);
+XTC_API int xtc_metric_family_counter(xtc_metric_family_t *f,
+    const char *const *values, xtc_counter_t **out);
+XTC_API int xtc_metric_family_gauge(xtc_metric_family_t *f,
+    const char *const *values, xtc_gauge_t **out);
+XTC_API int xtc_metric_family_hist(xtc_metric_family_t *f,
+    const char *const *values, xtc_hist_t **out);
+XTC_API uint64_t xtc_metric_family_refused(const xtc_metric_family_t *f);
 
 /*
  * Run libxtc's host-tuning advisor: a battery of cheap, read-only

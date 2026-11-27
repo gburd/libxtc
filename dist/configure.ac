@@ -65,6 +65,45 @@ AC_DEFINE_UNQUOTED([XTC_VERSION_PATCH],
 # -------------------------------------------------------------------------
 # Toolchain.
 # -------------------------------------------------------------------------
+
+# A ThreadSanitizer build whose runtime cannot link or run fails inside
+# AC_PROG_CC with "cannot run C compiled programs", which names neither
+# cause.  Two are common, so test for them first and say which:
+#   - the compiler's TSan runtime is not installed (Fedora ships gcc's as
+#     the separate libtsan package; the link fails on libtsan.so);
+#   - gcc's libtsan aborts at start with "unexpected memory mapping" on a
+#     kernel with more mmap randomization than it supports
+#     (vm.mmap_rnd_bits).  It fails at random, so try a few runs.
+# A cross build cannot run the program, so it only links.
+case " $CFLAGS $LDFLAGS " in
+  *-fsanitize=thread*|*-fsanitize=*,thread*)
+    AC_MSG_CHECKING([whether the ThreadSanitizer runtime links and runs])
+    xtc_tsan_cc=${CC:-cc}
+    printf 'int main(void) { return 0; }\n' > conftest_tsan.c
+    AS_IF([$xtc_tsan_cc $CFLAGS $LDFLAGS -o conftest_tsan conftest_tsan.c \
+            > conftest_tsan.err 2>&1],
+      [:],
+      [AC_MSG_RESULT([no])
+       xtc_tsan_why=`grep tsan conftest_tsan.err | head -n 1`
+       AS_IF([test -n "$xtc_tsan_why"],
+         [AC_MSG_ERROR([$xtc_tsan_cc cannot link -fsanitize=thread because its ThreadSanitizer runtime (libtsan) is not installed: $xtc_tsan_why.  Install it (Fedora: dnf install libtsan) or use clang.])],
+         [xtc_tsan_why=`head -n 1 conftest_tsan.err`
+          AC_MSG_ERROR([$xtc_tsan_cc cannot link -fsanitize=thread: $xtc_tsan_why])])])
+    AS_IF([test "x$host_alias" = x || test "x$host_alias" = "x$build_alias"],
+      [for xtc_tsan_i in 1 2 3 4 5 6 7 8; do
+         (./conftest_tsan) > conftest_tsan.err 2>&1 && continue
+         AC_MSG_RESULT([no])
+         AS_IF([grep -q 'unexpected memory mapping' conftest_tsan.err ||
+                (setarch `uname -m` -R ./conftest_tsan) > /dev/null 2>&1],
+           [AC_MSG_ERROR([the ThreadSanitizer runtime of $xtc_tsan_cc fails at start ("unexpected memory mapping", or a crash that address randomization off avoids): it does not support this kernel's mmap randomization (vm.mmap_rnd_bits).  Run configure and the tests under "setarch `uname -m` -R", lower vm.mmap_rnd_bits, or use clang.])],
+           [xtc_tsan_why=`head -n 1 conftest_tsan.err`
+            AC_MSG_ERROR([a -fsanitize=thread program built by $xtc_tsan_cc fails to run: $xtc_tsan_why])])
+       done])
+    rm -f conftest_tsan conftest_tsan.c conftest_tsan.err
+    AC_MSG_RESULT([yes])
+    ;;
+esac
+
 AC_PROG_CC
 AC_PROG_INSTALL
 AC_PROG_RANLIB
@@ -604,15 +643,45 @@ case "$xtc_tls" in
   openssl|libressl)
     # Explicit request -- fail loudly if not present.  The two share
     # an ABI; we keep both names so users can document which they
-    # actually built against.
+    # actually built against.  When the header is not on the default
+    # include path (Nix keeps it in a separate -dev output, a custom
+    # prefix), take the flags from pkg-config's openssl module, as the
+    # boringssl branch does.
+    AC_CHECK_HEADER([openssl/ssl.h], [ac_have_ssl_hdr=yes],
+      [ac_have_ssl_hdr=no])
+    AS_IF([test "x$ac_have_ssl_hdr" = xno && test "x$PKG_CONFIG" != xno &&
+           $PKG_CONFIG --exists openssl 2>/dev/null],
+      [XTC_TLS_CFLAGS=`$PKG_CONFIG --cflags openssl`
+       XTC_TLS_LIBS=`$PKG_CONFIG --libs openssl`
+       ac_save_CPPFLAGS=$CPPFLAGS
+       CPPFLAGS="$CPPFLAGS $XTC_TLS_CFLAGS"
+       AS_UNSET([ac_cv_header_openssl_ssl_h])
+       AC_CHECK_HEADER([openssl/ssl.h], [ac_have_ssl_hdr=yes], [])
+       CPPFLAGS=$ac_save_CPPFLAGS])
+    AS_IF([test "x$ac_have_ssl_hdr" = xno],
+      [AC_MSG_ERROR([--with-tls=$xtc_tls: openssl/ssl.h not found (nor through pkg-config openssl)])])
+    AS_IF([test -z "$XTC_TLS_LIBS"], [XTC_TLS_LIBS="-lssl -lcrypto"])
     ac_save_LIBS=$LIBS
-    AC_CHECK_LIB([ssl], [SSL_CTX_new], [],
-      [AC_MSG_ERROR([--with-tls=$xtc_tls: libssl not found])], [-lcrypto])
+    LIBS="$XTC_TLS_LIBS $LIBS"
+    AC_MSG_CHECKING([for SSL_CTX_new with $XTC_TLS_LIBS])
+    AC_LINK_IFELSE([AC_LANG_CALL([], [SSL_CTX_new])],
+      [AC_MSG_RESULT([yes]); ac_have_ssl_lib=yes],
+      [AC_MSG_RESULT([no]); ac_have_ssl_lib=no])
     LIBS=$ac_save_LIBS
-    AC_CHECK_HEADER([openssl/ssl.h], [],
-      [AC_MSG_ERROR([--with-tls=$xtc_tls: openssl/ssl.h not found])])
+    # The header was on the default path but the library is not (a
+    # libdir only pkg-config knows): take pkg-config's libs.
+    AS_IF([test "x$ac_have_ssl_lib" = xno && test "x$PKG_CONFIG" != xno &&
+           $PKG_CONFIG --exists openssl 2>/dev/null],
+      [XTC_TLS_LIBS=`$PKG_CONFIG --libs openssl`
+       LIBS="$XTC_TLS_LIBS $LIBS"
+       AC_MSG_CHECKING([for SSL_CTX_new with $XTC_TLS_LIBS])
+       AC_LINK_IFELSE([AC_LANG_CALL([], [SSL_CTX_new])],
+         [AC_MSG_RESULT([yes]); ac_have_ssl_lib=yes],
+         [AC_MSG_RESULT([no])])
+       LIBS=$ac_save_LIBS])
+    AS_IF([test "x$ac_have_ssl_lib" = xno],
+      [AC_MSG_ERROR([--with-tls=$xtc_tls: libssl not found (nor through pkg-config openssl)])])
     xtc_tls_backend=openssl
-    XTC_TLS_LIBS="-lssl -lcrypto"
     AS_IF([test "x$xtc_tls" = xlibressl],
       [xtc_tls_flavor=libressl], [xtc_tls_flavor=openssl])
     ;;

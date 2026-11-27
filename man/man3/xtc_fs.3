@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd June 7, 2026
+.Dd November 24, 2026
 .Dt XTC_FS 3
 .Os
 .Sh NAME
@@ -13,6 +13,8 @@
 .Nm xtc_fs_ftruncate ,
 .Nm xtc_fs_fsize ,
 .Nm xtc_fs_stat ,
+.Nm xtc_fs_lstat ,
+.Nm xtc_fs_fstat ,
 .Nm xtc_fs_exists ,
 .Nm xtc_fs_unlink ,
 .Nm xtc_fs_rename ,
@@ -22,7 +24,10 @@
 .Nm xtc_fs_mkstemp ,
 .Nm xtc_fs_dir_open ,
 .Nm xtc_fs_dir_next ,
-.Nm xtc_fs_dir_close
+.Nm xtc_fs_dir_close ,
+.Nm xtc_fs_watch_open ,
+.Nm xtc_fs_watch_wait ,
+.Nm xtc_fs_watch_close
 .Nd portable synchronous filesystem helpers
 .Sh SYNOPSIS
 .In xtc.h
@@ -46,6 +51,10 @@
 .Ft int
 .Fn xtc_fs_stat "const char *path" "xtc_fs_stat_t *out"
 .Ft int
+.Fn xtc_fs_lstat "const char *path" "xtc_fs_stat_t *out"
+.Ft int
+.Fn xtc_fs_fstat "int fd" "xtc_fs_stat_t *out"
+.Ft int
 .Fn xtc_fs_exists "const char *path"
 .Ft int
 .Fn xtc_fs_unlink "const char *path"
@@ -65,6 +74,12 @@
 .Fn xtc_fs_dir_next "xtc_fs_dir_t *d" "const char **out_name"
 .Ft void
 .Fn xtc_fs_dir_close "xtc_fs_dir_t *d"
+.Ft int
+.Fn xtc_fs_watch_open "const char *path" "xtc_fs_watch_t **out"
+.Ft int
+.Fn xtc_fs_watch_wait "xtc_fs_watch_t *w" "int64_t timeout_ns"
+.Ft void
+.Fn xtc_fs_watch_close "xtc_fs_watch_t *w"
 .Sh DESCRIPTION
 These functions are a small, uniform surface over the platform's file
 API (POSIX file descriptors and directories, or the Win32 equivalents),
@@ -108,10 +123,47 @@ a bitwise OR of
 .Dv XTC_FS_CREATE ,
 .Dv XTC_FS_TRUNC ,
 .Dv XTC_FS_APPEND ,
-and
 .Dv XTC_FS_EXCL ,
+.Dv XTC_FS_DIRECT ,
+.Dv XTC_FS_NOFOLLOW ,
+and
+.Dv XTC_FS_NONBLOCK ,
 returning the descriptor in
 .Fa *out_fd .
+.Dv XTC_FS_NOFOLLOW
+refuses a symbolic link as the last component of
+.Fa path
+with
+.Dv XTC_E_INVAL
+instead of opening its target.
+.Dv XTC_FS_NONBLOCK
+makes the open itself not wait, so opening a FIFO that has no writer,
+or a device that would block, cannot hang the caller (a file under
+another process's conflicting lease fails with
+.Dv XTC_E_AGAIN
+instead of waiting for the lease break); the flag is
+cleared on the returned descriptor, so its reads and writes block as
+usual, with one exception: a FIFO opened for reading with no writer
+returns end of file from a read until a writer opens it.
+To refuse anything but a regular file, open with both flags and check
+.Fn xtc_fs_fstat
+of the descriptor: checking a path first and opening it second leaves a
+window in which the name can change.
+On Windows a FIFO does not block an open, and
+.Dv XTC_FS_NOFOLLOW
+refuses a reparse point (a symbolic link or junction): the open takes
+the name itself
+.Pq Dv FILE_FLAG_OPEN_REPARSE_POINT
+and checks the handle it got, so a reparse point swapped in during the
+open is refused, not followed.
+On every platform
+.Dv XTC_FS_NOFOLLOW
+covers the last component only: a symbolic link among the directories
+of
+.Fa path
+is followed (there is no
+.Dv RESOLVE_NO_SYMLINKS
+form); open a directory you trust and name the file under it.
 .Fn xtc_fs_pread
 and
 .Fn xtc_fs_pwrite
@@ -137,8 +189,35 @@ with the file size
 .Pq Va bytes ,
 last-modified time
 .Pq Va mtime_ns ,
-nanoseconds since the epoch, and a directory flag
-.Pq Va is_dir .
+nanoseconds since the epoch, a directory flag
+.Pq Va is_dir ,
+and, since 2.4, the file's kind
+.Pq Va kind :
+.Dv XTC_FS_KIND_REGULAR ,
+.Dv XTC_FS_KIND_DIR ,
+.Dv XTC_FS_KIND_SYMLINK ,
+or
+.Dv XTC_FS_KIND_OTHER
+(a FIFO, socket or device).
+A library older than 2.4 leaves
+.Va kind
+0
+.Pq Dv XTC_FS_KIND_UNKNOWN .
+.Fn xtc_fs_stat
+follows a symbolic link;
+.Fn xtc_fs_lstat
+describes the link itself
+.Pq Va kind No is Dv XTC_FS_KIND_SYMLINK ;
+.Fn xtc_fs_fstat
+describes the open descriptor
+.Fa fd .
+On Windows
+.Fn xtc_fs_lstat
+reports a reparse point as a symbolic link with
+.Va bytes
+and
+.Va mtime_ns
+0.
 Initialize
 .Fa out
 with
@@ -194,6 +273,55 @@ sets
 to
 .Dv NULL
 at the end of the directory.
+.Ss Directory change watch
+.Fn xtc_fs_watch_open
+(2.4) watches the directory
+.Fa path
+for changes to its entries: one created, removed, renamed, written, or
+with its attributes changed.
+.Fn xtc_fs_watch_wait
+returns
+.Dv XTC_OK
+when something changed since the last wait (or the open), and
+.Dv XTC_E_AGAIN
+when
+.Fa timeout_ns
+.Pq negative: no limit
+passed first.
+Once the watched directory is removed or renamed away, the wait returns
+.Dv XTC_E_NOTFOUND ,
+on every platform, and so does every later wait on that watch; a
+directory made again under the same name needs a new watch.
+It says that something changed, not what: every change since the last
+wait is one wake, so a burst of renames costs one wait, and the caller
+rescans the directory after each.
+On a proc it parks the fiber and the loop keeps running; off a proc it
+blocks the thread.
+A kill ends a parked wait as it ends
+.Xr xtc_proc_wait_fd 3 .
+.Fn xtc_fs_watch_close
+releases the watch; do not call it while a wait on the watch is in
+flight.
+Any proc or thread may close a watch.
+A watch opened on a proc and still open when that proc exits or is
+killed is released then, so a killed watcher leaks no descriptor, and it
+must not be used after that, by any proc: a watch handed to another proc
+must be closed before its opener exits.
+A watch takes none of the proc's recovery slots
+.Pq Fn xtc_proc_recovery_track ;
+a proc may hold any number, limited only by its descriptors (one or two
+per watch) and memory.
+.Pp
+The watch is inotify on Linux and
+.Dv EVFILT_VNODE
+on FreeBSD, the other BSDs and macOS, where it sees the directory's
+entries change but not a write inside a file that keeps its name.
+On illumos, AIX and Windows, and on every platform under the simulator,
+the wait compares a signature of the directory (each entry's name, size
+and modification time) every 100 ms.
+On Windows a modification time has one-second resolution on some file
+systems, so two writes to one name in the same second can look like one;
+a rename, create or remove always changes the signature.
 .Pp
 These are blocking calls.
 On a fiber loop, prefer
@@ -215,9 +343,21 @@ on allocation failure, or
 .Dv XTC_E_IO
 for an underlying I/O error.
 .Fn xtc_fs_exists
-returns 1 or 0 and
+returns 1 or 0, and
 .Fn xtc_fs_dir_close
-returns nothing.
+and
+.Fn xtc_fs_watch_close
+return nothing.
+.Fn xtc_fs_watch_wait
+returns
+.Dv XTC_E_AGAIN
+on its timeout, and
+.Fn xtc_fs_watch_open
+returns
+.Dv XTC_E_INVAL
+when
+.Fa path
+is not a directory.
 .Sh SEE ALSO
 .Xr xtc_aio 3 ,
 .Xr xtc_strerror 3

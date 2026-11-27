@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd May 28, 2026
+.Dd November 24, 2026
 .Dt XTC_TLS 3
 .Os
 .Sh NAME
@@ -12,6 +12,8 @@
 .Nm xtc_tls_set_hostname ,
 .Nm xtc_tls_destroy ,
 .Nm xtc_tls_handshake ,
+.Nm xtc_tls_handshake_deadline ,
+.Nm xtc_tls_by_fd ,
 .Nm xtc_tls_read ,
 .Nm xtc_tls_write ,
 .Nm xtc_tls_shutdown ,
@@ -37,6 +39,10 @@
 .Sh SYNOPSIS
 .In xtc.h
 .In xtc_tls.h
+.Ft int
+.Fn xtc_tls_handshake_deadline "xtc_tls_t *tls" "int64_t deadline_ns"
+.Ft "xtc_tls_t *"
+.Fn xtc_tls_by_fd "int fd"
 .Sh DESCRIPTION
 .Nm xtc_tls
 provides TLS 1.2 / 1.3 over xtc_io sockets.  The implementation
@@ -73,6 +79,30 @@ follows the same rule
 Per-connection state.  Wraps a single fd.  Created via
 .Fn xtc_tls_create "ctx" "fd" "&out" .
 .El
+.Pp
+.Fn xtc_tls_by_fd
+(2.4) returns the session
+.Fn xtc_tls_create
+made for
+.Fa fd ,
+or
+.Dv NULL
+when there is none (never created, destroyed, a custom-transport
+session, or no TLS compiled in).
+It is for code that holds a connection's fd and needs its session, so
+a server need not keep its own fd-to-session table.
+It takes no lock (two atomic loads), so calling it on every write costs
+the same at any thread count.
+.Fn xtc_tls_create
+on an fd of 16777216 or more returns
+.Dv XTC_E_RANGE .
+It is safe from any thread, but the session's lifetime stays the
+caller's: a lookup that races
+.Fn xtc_tls_destroy
+of the same session can return a pointer freed a moment later.
+Destroy a session only when no writer can still look it up, and close
+the fd after the destroy, so a reused fd number cannot name the old
+session.
 .Pp
 .Sy Non-blocking handshake :
 .Bd -literal -offset indent
@@ -136,11 +166,40 @@ This also holds in custom-transport mode when the callbacks yield the
 fiber in the middle of a call (see
 .Sx SNI AND CUSTOM TRANSPORT ) .
 .Sh DEADLINES
-The library applies no handshake or idle timeout of its own: the
-caller drives every step, so it owns the clock.  Bound the handshake
-with an absolute deadline and pass the time remaining to each wait;
-the same shape bounds an idle read.  A peer that stalls mid-handshake
-(slowloris) then costs at most the deadline:
+.Fn xtc_tls_handshake_deadline
+(2.4) drives the whole handshake, waiting on the fd in the direction
+the backend asks for, until it completes or the absolute deadline
+.Fa deadline_ns
+.Pq Fn xtc_clock_mono ; negative: none
+passes.
+On a proc the fiber parks, mail-blind (queued messages stay queued);
+off a proc the thread blocks in
+.Xr poll 2
+.Pq POSIX; Dv XTC_E_NOSYS No on Windows .
+It returns
+.Dv XTC_OK ,
+.Dv XTC_E_AGAIN
+when the deadline passed first,
+.Dv XTC_E_NOSYS
+for a custom-transport session (there is no fd to wait on) or with no
+TLS compiled in,
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa tls ,
+or the handshake's own error.
+A peer that stalls mid-handshake (slowloris) then costs at most the
+deadline:
+.Bd -literal -offset indent
+if (xtc_tls_handshake_deadline(tls,
+        xtc_clock_mono() + 5000000000LL) != XTC_OK)   /* 5 s */
+    goto drop;
+.Ed
+.Pp
+The other calls apply no timeout of their own.
+Bound an idle read the same way by hand: keep an absolute deadline and
+pass the time remaining to each wait.
+For the handshake that loop is:
 .Bd -literal -offset indent
 int64_t deadline = xtc_clock_mono() + 5000000000LL;   /* 5 s */
 for (;;) {

@@ -350,6 +350,8 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  *	  XTC_E_INVAL   if ctx or out is NULL, or fd < 0
  *	  XTC_E_NOMEM   on allocation failure
  *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *	  XTC_E_RANGE   if fd >= 16777216 (the bound of xtc_tls_by_fd's
+ *	                table; 2.4)
  */
 XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
 
@@ -560,8 +562,8 @@ XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
  *	                reset, send/recv error); tear the connection down
  *	  (other)       backend-specific hard error; connection must be torn down
  *
- *	There is no built-in handshake deadline: pass the time left before
- *	your own deadline as the xtc_proc_wait_fd timeout (xtc_tls(3)).
+ *	For a fiber that wants the whole handshake under a deadline, see
+ *	xtc_tls_handshake_deadline below.
  *
  *	Errors are per connection.  Each backend clears its per-thread error
  *	state before every handshake / read / write / shutdown call and after
@@ -569,6 +571,38 @@ XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
  *	connection that shares the thread.
  */
 XTC_API int  xtc_tls_handshake(xtc_tls_t *tls);
+
+/*
+ * PUBLIC: int  xtc_tls_handshake_deadline __P((xtc_tls_t *, int64_t));
+ *
+ * xtc_tls_handshake_deadline -- (2.4)
+ *	Drive the whole handshake, waiting on the fd in the direction the
+ *	backend asks for, until it completes or the absolute deadline
+ *	deadline_ns (xtc_clock_mono; < 0 = none) passes.  On a proc the
+ *	fiber parks (mail-blind: queued messages stay queued); off a proc
+ *	the thread blocks in poll(2) (POSIX; XTC_E_NOSYS on Windows).
+ *
+ *	Returns XTC_OK, XTC_E_AGAIN when the deadline passed first (tear
+ *	the connection down), XTC_E_NOSYS for a custom-transport session
+ *	(no fd to wait on) or with no TLS compiled in, or the handshake's
+ *	own error, as xtc_tls_handshake.
+ */
+XTC_API int  xtc_tls_handshake_deadline(xtc_tls_t *tls, int64_t deadline_ns);
+
+/*
+ * PUBLIC: xtc_tls_t *xtc_tls_by_fd __P((int));
+ *
+ * xtc_tls_by_fd -- (2.4)
+ *	The session xtc_tls_create made for fd, or NULL when there is none
+ *	(never created, destroyed, a custom transport, or no TLS compiled
+ *	in).  For code that holds a connection's fd and needs its session,
+ *	so a server does not keep its own fd -> session table.  Safe from
+ *	any thread; the session's lifetime stays the caller's: a lookup
+ *	racing the xtc_tls_destroy of the same session can return a
+ *	pointer that is freed a moment later, so destroy only what no other
+ *	writer can still reach (close the fd last, as before).
+ */
+XTC_API xtc_tls_t *xtc_tls_by_fd(int fd);
 
 /* -------------------------------------------------------------------------
  * Encrypted I/O.

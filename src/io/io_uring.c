@@ -26,6 +26,7 @@
 #include "aio_int.h"      /* __xtc_aio_done_set: cross-thread completion flag */
 #include "xtc_inject.h"   /* io.uring.sq_full / sqe_reserved test hooks */
 #include "preempt_int.h"  /* __xtc_unsafe_*, __xtc_mtx_* (preemption) */
+#include "fs_int.h"       /* __xtc_fs_ns: the xtc_aio namespace ops */
 
 #include <errno.h>
 #include <limits.h>
@@ -1446,6 +1447,133 @@ __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	return XTC_OK;
 }
 
+/*
+ * Whether this kernel runs IORING_OP_OPENAT, STATX, RENAMEAT and
+ * UNLINKAT (5.6, 5.6, 5.11, 5.11): probed once per process, since every
+ * ring runs on the same kernel.  0 = unknown, 1 = all four, -1 = not.
+ */
+static int __uring_ns_ok;
+
+static int
+__uring_ns_supported(xtc_io_t *io)
+{
+	struct io_uring_probe *pr;
+	int v = xtc_atomic_load_i32(&__uring_ns_ok, xtc_mo_relaxed);
+
+	if (v != 0)
+		return v > 0;
+	v = -1;
+	if ((pr = io_uring_get_probe_ring(&io->ring)) != NULL) {
+		if (io_uring_opcode_supported(pr, IORING_OP_OPENAT) &&
+		    io_uring_opcode_supported(pr, IORING_OP_STATX) &&
+		    io_uring_opcode_supported(pr, IORING_OP_RENAMEAT) &&
+		    io_uring_opcode_supported(pr, IORING_OP_UNLINKAT))
+			v = 1;
+		io_uring_free_probe(pr);
+	}
+	xtc_atomic_store_i32(&__uring_ns_ok, v, xtc_mo_relaxed);
+	return v > 0;
+}
+
+/*
+ * A native namespace op.  The kernel runs these on its io-wq threads (a
+ * path walk can block), so they cost a punt each, as the blocking pool
+ * costs a hand-off; what they save is the pool's thread and its queue.
+ * Stat and open need work after the CQE (the statx -> xtc_fs_stat_t
+ * conversion, xtc_fs_open's post-open fixups), which the waking fiber
+ * does: its __xtc_fs_ns carries the statx buffer.
+ */
+static int
+__aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
+{
+	struct __xtc_fs_ns *ns = a->buf;
+	struct io_uring_sqe *sqe;
+
+	if (ns == NULL || ns->op == __XTC_FS_NS_DIRREAD ||
+	    !__uring_ns_supported(io))
+		return XTC_E_NOSYS;
+	if ((sqe = __get_sqe(io)) == NULL)
+		return XTC_E_AGAIN;
+	switch (ns->op) {
+	case __XTC_FS_NS_OPEN:
+		io_uring_prep_openat(sqe, AT_FDCWD, ns->path,
+		    __xtc_fs_oflags(ns->flags), 0644);
+		break;
+	case __XTC_FS_NS_STAT:
+		io_uring_prep_statx(sqe, AT_FDCWD, ns->path,
+		    (ns->flags & XTC_FS_NOFOLLOW) != 0 ?
+		        AT_SYMLINK_NOFOLLOW : 0,
+		    STATX_TYPE | STATX_MODE | STATX_SIZE | STATX_MTIME,
+		    (struct statx *)ns->stx);
+		break;
+	case __XTC_FS_NS_RENAME:
+		io_uring_prep_renameat(sqe, AT_FDCWD, ns->path, AT_FDCWD,
+		    ns->path2, 0);
+		break;
+	default:   /* __XTC_FS_NS_UNLINK */
+		io_uring_prep_unlinkat(sqe, AT_FDCWD, ns->path, 0);
+		break;
+	}
+	a->done = 0;
+	a->res = 0;
+	io->n_aio++;
+	io->n_aio_queued++;
+	io_uring_sqe_set_data(sqe, (void *)((uintptr_t)a | 1u));
+	if (io->n_aio == io->n_aio_queued)
+		(void)__ring_submit(io);
+	return XTC_OK;
+}
+
+/*
+ * The reaper's half of a native namespace op, before it publishes done:
+ * a stat's statx becomes the caller's xtc_fs_stat_t, an opened fd gets
+ * xtc_fs_open's post-open fixups.  The fiber is parked until done, so
+ * its __xtc_fs_ns and *out are ours to write.
+ */
+static void
+__aio_ns_complete(xtc_aio_t *a, int res)
+{
+	struct __xtc_fs_ns *ns = a->buf;
+	const struct statx *x = (const struct statx *)ns->stx;
+	xtc_fs_stat_t full;
+	unsigned m;
+
+	if (res < 0)
+		return;
+	if (ns->op == __XTC_FS_NS_OPEN) {
+		__xtc_fs_opened(res, ns->flags);
+		return;
+	}
+	if (ns->op != __XTC_FS_NS_STAT)
+		return;
+	memset(&full, 0, sizeof full);
+	full.size = sizeof full;
+	full.bytes = (int64_t)x->stx_size;
+	full.mtime_ns = (int64_t)x->stx_mtime.tv_sec * 1000000000LL +
+	    x->stx_mtime.tv_nsec;
+	m = x->stx_mode;
+	full.is_dir = S_ISDIR(m) ? 1 : 0;
+	full.kind = S_ISREG(m) ? XTC_FS_KIND_REGULAR :
+	    S_ISDIR(m)         ? XTC_FS_KIND_DIR :
+	    S_ISLNK(m)         ? XTC_FS_KIND_SYMLINK :
+	                         XTC_FS_KIND_OTHER;
+	(void)__xtc_sized_out(ns->out, &full, sizeof full);
+}
+
+/* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */
+int
+__xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
+{
+	int rc;
+	if (io == NULL || a == NULL)
+		return XTC_E_INVAL;
+	__xtc_unsafe_enter();
+	if ((rc = __own(io, 0)) == XTC_OK)
+		rc = __aio_submit_ns(io, a);
+	__xtc_unsafe_leave();
+	return rc;
+}
+
 static int
 __mod_fd(xtc_io_t *io, int fd, uint32_t interest, void *tag)
 {
@@ -1882,6 +2010,8 @@ __poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 			 * store is the last access to a. */
 			void *tag = a->tag;
 			io->n_aio--;
+			if (a->op >= __XTC_FS_NS_OPEN)
+				__aio_ns_complete(a, cqe->res);
 			a->res = cqe->res;
 			/* Release: publish res BEFORE the done flag the parked
 			 * fiber acquires, so a fiber that sees done sees res.

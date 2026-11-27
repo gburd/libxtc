@@ -202,6 +202,45 @@ XTC_API void     xtc_sim_io_wb_enable(int on);
 XTC_API uint64_t xtc_sim_io_durable_end(int fd);
 
 /*
+ * Namespace crash model (2.4), the directory counterpart of the one
+ * above: a create, rename or unlink is durable only once the directory
+ * holding the name is fsynced.  While armed, each one made through
+ * xtc_aio_open / xtc_aio_rename / xtc_aio_unlink is journalled; an
+ * xtc_aio_fsync or xtc_aio_fdatasync of a directory fd makes the
+ * changes in that directory durable; xtc_sim_io_ns_crash undoes the
+ * rest, newest first (a created file is removed, a renamed one moved
+ * back and the file it replaced restored, an unlinked one restored), as
+ * a power cut would leave the file system.  Call it after the run,
+ * before the recovery half of the test.  It returns XTC_OK, XTC_E_IO if
+ * an undo failed, or XTC_E_RANGE if a change was past the model's bounds
+ * (64 changes, 1 MiB per saved file, 511-byte paths) and could not be
+ * undone.  Arming or crashing resets the journal.  With the write-back
+ * model armed too, the crash first truncates every file opened through
+ * xtc_aio_open to what its last fsync covered, under the name it has
+ * then (a file renamed into place without a data fsync comes back
+ * short, as ext4 or XFS can leave it).  POSIX sim builds only
+ * (Windows: a no-op that returns XTC_OK).
+ *
+ * PUBLIC: void     xtc_sim_io_ns_enable __P((int));
+ * PUBLIC: int      xtc_sim_io_ns_crash __P((void));
+ */
+XTC_API void     xtc_sim_io_ns_enable(int on);
+XTC_API int      xtc_sim_io_ns_crash(void);
+
+/*
+ * With xtc_sim_io_faults_enable on, a failed namespace op changes
+ * nothing by default.  xtc_sim_io_ns_eio_applied_enable(pct) makes
+ * pct_per_1000 of the failed ones take effect first and then report
+ * EIO, as a journal write error can (POSIX leaves the state after an
+ * EIO from rename or unlink unspecified), so a caller that treats EIO
+ * as "nothing happened" can be caught.  An opened fd of such an open is
+ * closed.  0 turns it off, and so does xtc_sim_io_faults_disable.  2.4.
+ *
+ * PUBLIC: void     xtc_sim_io_ns_eio_applied_enable __P((unsigned));
+ */
+XTC_API void     xtc_sim_io_ns_eio_applied_enable(unsigned pct_per_1000);
+
+/*
  * Simulated network partition + message latency (DST).  A seeded,
  * deterministic model of a partitioned / lossy / delayed network at the
  * cross-LOOP message granularity xtc's sim models: xtc_send between

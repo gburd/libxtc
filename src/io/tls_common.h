@@ -34,6 +34,16 @@
 #include "xtc_tls.h"
 
 /*
+ * The fd -> session table behind xtc_tls_by_fd (tls_fd.c).  Every
+ * backend binds the fd at the end of a successful xtc_tls_create and
+ * unbinds it first thing in xtc_tls_destroy; __xtc_tls_fd is the
+ * backend's own answer to "which fd", -1 for a custom transport.
+ */
+int __xtc_tls_fd_bind(int fd, xtc_tls_t *tls);
+void __xtc_tls_fd_unbind(int fd, const xtc_tls_t *tls);
+int __xtc_tls_fd(const xtc_tls_t *tls);
+
+/*
  * xtc_tls_opts_t.alpn_protos is the ALPN list in wire form: a length
  * byte (1..255), then that many bytes, repeated, ending at the string's
  * NUL.  1 if `wire` is exactly that, 0 otherwise.  Every backend checks

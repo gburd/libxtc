@@ -113,7 +113,7 @@ XTC_PROBES_D        = $(srcdir)/../src/xtc_probes.d
 # tls_<backend>.c is compiled per build; that source provides the
 # public xtc_tls_* symbols.  For --with-tls=none the NOSYS stubs in
 # tls_none.c are compiled instead.
-TLS_OBJS = tls_@XTC_TLS_BACKEND@.o
+TLS_OBJS = tls_@XTC_TLS_BACKEND@.o tls_fd.o
 
 LIB_SRCS	= \
 	$(srcdir)/../src/xtc_version.c \
@@ -183,6 +183,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/ptc/iosched.c \
 	$(srcdir)/../src/ptc/dump.c \
 	$(srcdir)/../src/ptc/aio.c \
+	$(srcdir)/../src/ptc/fswatch.c \
 	$(srcdir)/../src/orc/sup.c \
 	$(srcdir)/../src/orc/reg.c \
 	$(srcdir)/../src/orc/svr.c \
@@ -282,6 +283,7 @@ LIB_OBJS	= \
 	iosched.o \
 	dump.o \
 	aio.o \
+	fswatch.o \
 	sup.o \
 	reg.o \
 	svr.o \
@@ -663,6 +665,9 @@ tls_wolfssl.o: $(srcdir)/../src/io/tls_wolfssl.c $(srcdir)/../src/inc/xtc_tls.h 
 tls_schannel.o: $(srcdir)/../src/io/tls_schannel.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_schannel.c
 
+tls_fd.o: $(srcdir)/../src/io/tls_fd.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_fd.c
+
 tls_none.o: $(srcdir)/../src/io/tls_none.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_none.c
 
@@ -794,6 +799,8 @@ dump.o: $(srcdir)/../src/ptc/dump.c xtc_config.h
 
 aio.o: $(srcdir)/../src/ptc/aio.c xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/aio.c
+fswatch.o: $(srcdir)/../src/ptc/fswatch.c xtc_config.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/fswatch.c
 
 sync.o: $(srcdir)/../src/ptc/sync.c xtc_config.h
 	$(CC) $(CFLAGS) $(XTC_ALIGN_CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/sync.c
