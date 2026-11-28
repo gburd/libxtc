@@ -2535,10 +2535,16 @@ in 28,000.
     next clean close.
 * **The WAL frame checksum is now CRC32C.**  1.59 reads logs written by
   1.58 (FNV-1a frames) and mixed logs, but 1.58 cannot read a 1.59 log.
-  That is expected: downgrades are supported only between LTS releases,
-  to the previous LTS, and there are no LTS releases yet (see
+  That is expected: a downgrade is supported only between LTS releases,
+  and only to the immediately previous LTS.  2.1 is the first LTS line
+  (`lts/2.1`, 2.1.8 at the time of writing), so within it every 2.1.x
+  reads what every other 2.1.x writes, in both directions, except where
+  a release's notes name a case.  There is no supported downgrade from a
+  development release (a 2.4 tree, or any vYYYY.MM.DD) to 2.1.x, and
+  none from any 1.x to an earlier 1.x: 1.x predates the LTS lines
+  entirely.  See
   [ABI stability]({{ '/reference/abi-stability/' | relative_url }}),
-  "Long-term support").
+  "Long-term support and release lines" and "Downgrades".
 
 ## OPEN (1.58): sqlxtc buffer-pool sizing and the hot-row hold
 
@@ -2793,12 +2799,14 @@ and no existing public struct changed size.  See `xtc_batch(3)`, the
 scheduling guide, and `examples/13_gpu_batching` (OpenCL Mandelbrot) and
 `examples/14_hetero_batching` (GPU + NPU capstone).
 
-**Limitation through 2.1: the FENCE exec kind was native-only.**  The
+**The FENCE exec kind reached the simulator in 2.2.**  Through 2.1 the
 simulation backend had no hook to make a registered fd ready at a
-virtual time, so a FENCE group (which parks on a device fd) was not
-sim-reachable.  2.2 adds that hook, `xtc_sim_fd_ready_at` (below); the
-FENCE kind and `xtc_accel_wait_fence` now run under DST with a
-simulated device's fd (test_sim_fd_ready).
+virtual time, so a FENCE group, which parks on a device fd, was not
+sim-reachable.  2.2 added that hook, `xtc_sim_fd_ready_at` (below), and
+the FENCE kind and `xtc_accel_wait_fence` have run under DST with a
+simulated device's fd since (`test/sim/test_sim_fd_ready.c`).  2.4
+extends the kind to FreeBSD and illumos as well (see the
+`xtc_accel_wait_fence` entry at the top of this document).
 
 **Limitation (NOT a libxtc bug): Intel compute-runtime 26.18 GPU
 readback segfault.**  On a Lunar-Lake Arc iGPU with Intel
@@ -3521,43 +3529,59 @@ ptrace LSan needs, so LSan silently no-ops there.  The lost-wakeup
 guarantee the reproducer checks is covered leak-clean under DST by
 test/sim/test_sim_wake_park.c.
 
-## Platform runtime-verification status (1.x readiness, B2)
+## Platform runtime-verification status (2.4)
 
-For an honest 1.x stance, here is exactly which platforms run at
-RUNTIME (the full test suite executes) versus which only COMPILE:
+Which platforms run the test suite at RUNTIME versus which only compile,
+with the date each was last verified.  A platform in per-commit CI
+carries no date: every push is its verification.
 
 - Linux (epoll + io_uring), macOS (kqueue): runtime-verified on every
-  commit in CI.
-- FreeBSD 15 (clang, kqueue): NOW in per-commit CI via a FreeBSD VM
-  on the Linux runner (vmactions/freebsd-vm) -- full gmake check.  Also
-  re-verified by hand on the FreeBSD host (nuc, 2026-07, gmake check
-  passes).
-- RISC-V 64 (Linux, gcc): NOW in per-commit CI via QEMU user-mode
-  emulation (riscv64-qemu job: cross-arch build + C unit + property
-  suites) -- catches width/endian/atomics bugs.  Also re-verified on a
-  native RISC-V host (rv, 2026-07, full make check passes).
-- illumos (SunOS 5.11, UltraSPARC v9 / sparcv9 big-endian, gcc, event
-  ports): re-verified against the tree (2026-07 host was unreachable
-  this round; last full gmake check passed 2026-07, including the
-  property suites on big-endian SPARC, OpenSSL 3, and the native
-  event-port file-AIO path (SIGEV_PORT -> PORT_SOURCE_AIO) incl.
-  /aio/roundtrip).  NOT in per-commit CI -- deliberately: there is no
-  GitHub illumos runner, and running OmniOS/OpenIndiana in a nested
-  QEMU VM on the Linux runner is slow and flaky enough that it is not
-  worth the per-commit cost (unlike FreeBSD's mature vmactions VM or
-  RISC-V's fast qemu-user).  illumos stays a periodic manual
-  re-verification (an x86_64 illumos-in-CI experiment is a possible
-  future item, but not "easy").
-- Windows: the IOCP runtime (AFD socket poll, cross-thread wakeup,
-  file AIO) was RUNTIME-verified on a Windows host with MinGW (2026-06
-  -- see "IOCP backend status" below; three bugs found and fixed).
-  Per-commit Windows CI remains an MSVC xtc.lib + smoke build.
-- AIX (pollset): compiles, code-reviewed, no test host.
+  commit in CI.  macOS also had its first NATIVE run (outside the CI
+  runner) on 2026-11-27, on an Apple M1 under macOS 15.8.3: 144 C tests
+  and 48 shell tests pass, and `make check-dst` is green there (80 OK,
+  0 FAIL) for the first time, since the determinism guard did not
+  compile on Darwin until 2.4.
+- FreeBSD 15 (clang, kqueue): in per-commit CI via a FreeBSD VM on the
+  Linux runner (vmactions/freebsd-vm), full `gmake check` plus the USDT
+  probe checks under the real DTrace.  Also verified by hand on a
+  FreeBSD 15.1 host, 2026-11-26: build with 0 warnings, `gmake -k check`
+  all tests passed, 45 shell tests, `check-dst` 87 OK.
+- RISC-V 64 (Linux, gcc): in per-commit CI via QEMU user-mode emulation
+  (the riscv64-qemu job: cross-arch build plus the C unit and property
+  suites), which catches width, endian and atomics bugs.  Also verified
+  on a native RISC-V host, 2026-11-26: build with 0 warnings,
+  `make -k check` all tests passed, 45 shell tests.
+- illumos (SunOS 5.11, gcc, event ports): verified by hand on an x86-64
+  illumos host, 2026-11-26, as part of the 2.1.8 qualification: build
+  with 0 warnings, `gmake -k check` all tests passed (140 C tests, 45
+  shell tests).  The 2.1.7 and 2.1.8 rounds found and fixed four shell
+  test portability defects there, which no other platform had surfaced,
+  because the check loop stops at the first failure and the earlier
+  releases never reached the later scripts.  A big-endian sparcv9 host
+  ran the suite in 2026-07, including the property suites, OpenSSL 3 and
+  the native event-port file AIO (`SIGEV_PORT` to `PORT_SOURCE_AIO`);
+  that host is the byte-order coverage and is not run every round.
+  illumos is NOT in per-commit CI, deliberately: there is no GitHub
+  illumos runner, and running OmniOS or OpenIndiana in a nested QEMU VM
+  on the Linux runner is slow and flaky enough not to be worth the
+  per-commit cost (unlike FreeBSD's mature VM action or RISC-V's fast
+  qemu-user).  It stays a periodic manual re-verification; an x86-64
+  illumos CI experiment is a possible future item, not an easy one.
+- Windows (IOCP): the backend is runtime-verified, most recently on
+  2026-11-27 on Windows Server 2025 x64 under MSVC 19.44, where the
+  `dist/build_msvc.bat` gate was green with 0 failures.  See "IOCP
+  backend status" below for the full verification history and the one
+  open AFD driver defect.  Per-commit Windows CI stays an MSVC
+  `xtc.lib` plus smoke build; the hard gate runs on a host by hand, by
+  decision.
+- AIX (pollset): compiles only, never built or run in CI, and not a
+  supported target.  See "AIX: not a supported target" below for the
+  reasons; it is a decision, not a gap to file.
 
-## RESOLVED (partial): native stack backtrace beyond execinfo
+## RESOLVED: native stack backtrace beyond execinfo
 
-**Status:** real backends added; one (Windows) remains compiled-but-not-
-runtime-verified for lack of a Windows host.
+**Status:** real backends added, and every one of them has run on its
+platform.
 
 **Previous issue:** `src/os/os_backtrace.c` had only the execinfo backend
 (glibc/macOS/BSD) and a no-op stub everywhere else, so musl and Windows
@@ -3589,13 +3613,20 @@ got an empty C backtrace in `xtc_dump` / the panic+crash handler.
     passes on frame count alone.
   - All three Unix variants compile `-Wall -Wextra -Wpedantic` clean.
 
-**NOT runtime-verified (honest gaps):**
-  - The Windows DbgHelp path is COMPILED-NOT-RUNTIME-VERIFIED: it
-    cross-compiles clean with mingw-w64 and links with `-ldbghelp`, but
-    no Windows machine in the CI matrix exercises it.  Reviewed against
-    the Win32 DbgHelp API docs; same status as `src/io/io_aix.c`.
-  - Platforms with neither execinfo nor libunwind still get the honest
-    no-op stub (`__os_backtrace_supported()` returns 0).
+**Verified on Windows (2026-08, cloud Windows Server 2022, MSVC 2022):**
+the DbgHelp path ran on the host.  `test/m12/test_backtrace_win.c`, a
+plain exit-0/1 driver written for this (munit needs `<sys/wait.h>`),
+captured 5 frames from a known call nest and `SymFromAddr` resolved a
+function name in the symbolized output.  `m12/test_backtrace` itself is
+in the `dist/build_msvc.bat` gate, which has been all-pass on every host
+run since.  The source comment in `os_backtrace.c`'s `_WIN32` arm still
+reads "COMPILED BUT NOT RUNTIME-VERIFIED"; the comment is stale, the
+backend is verified.
+
+**The honest remaining gap:** a platform with neither execinfo nor
+libunwind still gets the no-op stub, and says so
+(`__os_backtrace_supported()` returns 0) rather than pretending to walk
+a stack.
 
 See `docs/guide/debugging.md` for the per-platform symbolization matrix.
 
@@ -3801,33 +3832,68 @@ unchanged and still passes the full scenario.
 
 ## IOCP backend status (Windows)
 
-**Status:** round-2 native rewrite; the smoke test now runtime-verifies
-more of it on santorini (VS18, ARM64).  As of 2026-07 the MSVC smoke
-gate passes: version, strerror, clocks, slab, lwlock, SEH fault
-containment, xtc_fs, selective_receive (IOCP wakeup ordering),
-single-op AND multi-op native file AIO (overlapped pwrite/pread reaped
-from the port), and cross-thread wakeup coalescing (256 foreign
-xtc_send via PostQueuedCompletionStatus) all pass on the real host.
+**Current status: the Windows IOCP backend is runtime-verified.**  Every
+part of it has executed on a real Windows host: the AFD socket poll and
+its level-triggered re-arm, the cancel and registration lifetime under
+churn, the cross-thread `PostQueuedCompletionStatus` wakeup and its
+coalescing, the native file AIO reaped from the completion port, and the
+AFD repoll sweep's idle cost.  The `dist/build_msvc.bat` munit subset is
+a hard gate (all-pass, 0 warnings under `/WX`) and runs on a Windows
+host by hand; per-commit CI builds `xtc.lib` plus the smoke test.  One
+open platform defect remains, and it is the AFD driver's, not libxtc's:
+an asynchronous AFD poll never completes on a later readiness, which
+item 4 below works around and measures.
 
-ONE scenario was a SKIP through v1.20.1 and is now FIXED (with a
-documented workaround, not a root-cause fix in the AFD driver itself --
-see item 4 below): the loopback-socket connect/accept/echo over the AFD
-poll path (smoke_sock_server / smoke_sock_client) now passes on a cloud
-Windows Server 2022 host, verified across 5+ consecutive smoke runs, a
-ASan build (7/8 clean; the 1/8 failure is a pre-existing, unrelated
-flake documented separately below), and a dedicated CPU-scale test at
-1,000/2,000/5,000/10,000 idle pending sockets (0.00% measured CPU at
-every size).
+The verification runs behind that, newest first:
 
-**Status note (2026-07):** substantial progress on an MSVC Windows host
-(Windows Server 2022, cloud VM); SEVEN real bugs found and fixed across two
-work sessions (three in the IOCP round below, plus four more --
-poll-timeout, pthread retval, thread affinity, slab mmap zero-fill --
-in the full test-surface sweep; see the sweep update further down and
-docs/windows-matrix.md); the one then-remaining item (tnt/test_tnt)
-turned out not to be a bug at all -- see the tnt entry above -- and a
-EIGHTH real bug (the raw EXCEPTION_* DOWN reason) was found in 2026-09
-by getting m8/test_proc to run on the host:
+* 2026-11-27, Windows Server 2025 x64, MSVC 19.44: the whole gate green,
+  rc 0, 0 failures, with the one POSIX-only driver skipping
+  (`tnt/test_tnt`).  Every leg ran: the ml64 fcontext assembly, the
+  library, the smoke test, the deprecated-name bridges, C++ coexistence
+  for each installed header alone and all of them linked together, the
+  munit subset, and the standalone driver.
+* 2026-11-27, santorini, MSVC 19.4x native ARM64 and emulated x64, plus
+  clang64: `m8/test_proc_wait_fd` ported and added to the gate, 4 cases
+  passing and 1 Linux-only case skipping on each toolchain.
+* 2026-09-09, cloud Windows Server 2022 x86-64, MSVC 19.44: the full
+  munit `m8/test_proc` runs on the host, 18 of 18 cases passing and 1
+  skipping (`/fault_escalate`, which needs `fork()`), including the
+  historically suspect `/selective_receive`.  This run found the eighth
+  real Windows bug (a contained fault's DOWN reason carried a raw
+  `EXCEPTION_*` code).
+* 2026-08, cloud Windows Server 2022 VM, 8 vCPUs, MSVC 2022 Build Tools:
+  the four IOCP-runtime smoke scenarios all pass on real Windows, which
+  is the run that closed the round-2 "not yet executed on Windows"
+  gap.  Native IOCP file AIO (8 overlapped pwrite/pread at distinct
+  offsets reaped from the port), cross-thread wakeup (256 foreign
+  `xtc_send` coalesced through `PostQueuedCompletionStatus`), loopback
+  socket echo through the AFD poll with its level-triggered re-arm, and
+  the AFD repoll sweep at 256 idle pending sockets (batched, not one
+  syscall per socket).  The DbgHelp backtrace backend was
+  runtime-verified in the same run (`test/m12/test_backtrace_win.c`: 5
+  frames captured, `SymFromAddr` resolved a known function name).
+* 2026-07, cloud Windows Server 2022, full MSVC test-surface sweep:
+  every `TESTS_C` test built and run individually, and the gate grew
+  from a curated 16 tests to the all-pass hard gate it is now.  Seven
+  real bugs were found and fixed across two sessions, three of them in
+  the IOCP work below and four in the sweep (the poll timeout, the
+  pthread return value, thread affinity, and the slab mmap zero-fill);
+  the one then-remaining item (`tnt/test_tnt`) turned out not to be a
+  bug at all, since `xtc_tnt` is compiled out on Windows (see the tnt
+  entry above).
+* 2026-07, the same host: the loopback-socket connect/accept/echo over
+  the AFD poll path (`smoke_sock_server` / `smoke_sock_client`), a SKIP
+  through v1.20.1, passes.  Verified across 5 or more consecutive smoke
+  runs, an ASan build (7 of 8 runs clean; the eighth hits the unrelated
+  pre-existing flake documented below), and a CPU-scale test at 1,000,
+  2,000, 5,000 and 10,000 idle pending sockets (0.00% measured CPU at
+  every size).  It is a workaround, not a root-cause fix in the AFD
+  driver: see item 4.
+* 2026-06, a Windows host with MinGW: the first runtime verification of
+  the IOCP runtime (AFD socket poll, cross-thread wakeup, file AIO),
+  which found and fixed the first three bugs below.
+
+The four bugs the 2026-07 IOCP round found, and what each fix was:
 1. FIXED -- the AFD poll IOCTL code was wrong.  It was built as
    CTL_CODE(0x12, 9, METHOD_BUFFERED, FILE_ANY_ACCESS) = 0x00120024;
    the AFD driver rejected every poll with STATUS_INVALID_DEVICE_REQUEST
@@ -3909,11 +3975,9 @@ by getting m8/test_proc to run on the host:
    .agent/AFD_ASYNC_COMPLETION_2026-07.md.
 
 **Update (2026-07, full MSVC test-surface sweep, cloud Windows Server
-2022):** every `TESTS_C` test was built + run individually under
-cl.exe 2022 and the Windows gate grew from 16 to a 100-test HARD GATE
-(`build_msvc.bat` step 5, all-pass, 0 warnings under `/WX`; per-test
-matrix in docs/windows-matrix.md).  Four more real bugs were found
-and fixed on the host, plus the poll-timeout bug below:
+2022):** the sweep in the history above found four more real bugs on the
+host, besides the poll-timeout bug it shares with the IOCP round (the
+per-test matrix is in docs/windows-matrix.md):
 
 5. FIXED -- `xtc_io_poll` ignored its caller timeout across AFD repoll
    slices.  It capped the wait to the 8 ms sweep interval and returned
@@ -3968,7 +4032,7 @@ MSVC builds (the `/WX` zero-warning gate) and the plain smoke run never
 exhibit it.  Tracked as a documented flake, not a release blocker;
 re-running the smoke binary passes.
 
-### Round 2 (current source): native completion port + AFD poll
+### Round 2 (the current source): native completion port + AFD poll
 
 `src/io/io_iocp.c` was rewritten from the round-1 readiness emulation
 to a native completion-port design (details in
@@ -3989,77 +4053,45 @@ to a native completion-port design (details in
     never dangles.  `dist/configure.ac` adds `-lntdll`;
     `dist/build_msvc.bat` links `ntdll.lib`.
 
-**What is verified (Linux dev host this round):** cross-compiles clean
-with mingw-w64 gcc 14.3.0 `-std=c11 -Wall -Wextra`, links into a
-PE32+ binary against `-lntdll -lws2_32`, and leaves the Linux build
-untouched (`io_iocp.c` is `XTC_IO_BACKEND_IOCP`-only -- an empty TU on
-Linux; the full C munit suite stays green on epoll/uring).
+The rewrite also cross-compiles clean with mingw-w64 gcc 14.3.0
+`-std=c11 -Wall -Wextra`, links into a PE32+ binary against `-lntdll
+-lws2_32`, and leaves the Linux build untouched (`io_iocp.c` is
+`XTC_IO_BACKEND_IOCP`-only, an empty translation unit on Linux).
 
-**What is NOT verified:** the backend has NOT executed on Windows.
-The AFD poll correctness, the level-triggered re-arm (no busy-loop, no
-dropped edges), the cancel/lifetime under churn (no double-free, no
-freeing a kernel-owned OVERLAPPED), the wakeup coalescing/ordering,
-and the file-AIO port round-trip must all be validated on santorini
-before this is production quality.  Same reviewed-but-untested status
-as `src/io/io_aix.c`.  This rewrite is the suspected fix territory for
-the `test_proc::selective_receive` flake (the wakeup ordering changed),
-but that cannot be confirmed without the host.
+Its own runtime verification arrived in the 2026-08 run in the history
+above, which is also where `test_proc`'s `/selective_receive` stopped
+being a suspected wakeup-ordering flake: the case passes on the host
+(2026-09) and is in the gate.  `test/msvc/smoke.c`'s four IOCP-runtime
+scenarios are the Windows regression guard for the design:
 
-**RUNTIME-VERIFIED (2026-08, cloud Windows Server 2022 VM, 8 vCPUs, MSVC
-2022 Build Tools):** the four IOCP-runtime smoke scenarios below ALL
-PASS on real Windows -- native IOCP file AIO (8 overlapped pwrite/pread
-at distinct offsets), cross-thread wakeup (256 foreign xtc_send via
-PostQueuedCompletionStatus coalescing), loopback socket echo via AFD
-poll (level-triggered re-arm), and the AFD repoll-sweep scale (256 idle
-pending sockets, batched probe, not O(n)/socket).  Additionally the
-MSVC munit subset (16 tests across m0/m1/m10/m11/m14) builds and passes
-16/16 (after fixing the per-milestone munit git-symlink checkout on
-Windows -- see dist/build_msvc.bat), and the DbgHelp backtrace backend
-is runtime-verified (test/m12/test_backtrace_win.c: 5 frames captured,
-SymFromAddr resolved a known function name).  The historical
-"awaiting a santorini run" text is kept below for provenance.
-
-**(historical) Smoke coverage WRITTEN, awaiting a santorini run (NOT yet verified):**
-`test/msvc/smoke.c` now drives four IOCP-runtime scenarios beyond the
-already-verified strerror/clocks/slab/lwlock/fault-containment set.
-They COMPILE (cross-checked with mingw-w64 gcc 14.3.0 `-std=c11 -Wall
--Wextra -fsyntax-only` against the real Windows headers, with the MSVC
-pthread shim forced into its `_MSC_VER` path) but have NOT been built
-or run under cl.exe on a Windows host:
-
-  - `smoke_aio_proc` (pre-existing): a single overlapped pwrite+pread
-    round-trip at offset 0 -- the file-AIO port round-trip.
-  - `smoke_aio_multi_proc` (new): several positioned overlapped
-    pwrite/pread ops at distinct offsets in one loop run, so more than
-    one AIO completion is reaped from the port per run (the reap loop,
-    not just a single completion).
-  - `smoke_xt_worker` + `smoke_xt_sender` (new): a foreign OS thread
-    bursts `xtc_send` at a batch of parked worker procs, exercising the
+  - `smoke_aio_proc`: a single overlapped pwrite+pread round-trip at
+    offset 0, the file-AIO port round-trip.
+  - `smoke_aio_multi_proc`: several positioned overlapped pwrite/pread
+    ops at distinct offsets in one loop run, so more than one AIO
+    completion is reaped from the port per run (the reap loop, not just
+    a single completion).
+  - `smoke_xt_worker` + `smoke_xt_sender`: a foreign OS thread bursts
+    `xtc_send` at a batch of parked worker procs, exercising the
     cross-thread `PostQueuedCompletionStatus` wakeup and its coalescing
     (`__xtc_io_iocp_wakeup_post`); the loop must reap every delivery and
     return once all workers exit.
-  - `smoke_sock_server` + `smoke_sock_client` (new): a 127.0.0.1
+  - `smoke_sock_server` + `smoke_sock_client`: a 127.0.0.1
     connect/accept/echo driven entirely by `xtc_proc_wait_fd` on the
-    raw Winsock socket fds -- the AFD poll fast path and its
+    raw Winsock socket fds, which is the AFD poll fast path and its
     level-triggered re-arm (WRITABLE for connect completion, READABLE
-    for accept, then READABLE/WRITABLE for the echo).  Send/recv is raw
-    Winsock in the test so its error handling does not depend on any
-    errno mapping in the library net helpers; if a listen port cannot
-    be bound on the runner the scenario SKIPS rather than fails.
+    for accept, then READABLE and WRITABLE for the echo).  Send and recv
+    are raw Winsock in the test so its error handling does not depend on
+    any errno mapping in the library net helpers; if a listen port
+    cannot be bound on the runner the scenario SKIPS rather than fails.
 
-These are the runtime scenarios the "What is NOT verified" list above
-names; the smoke test is the intended Windows regression guard for
-them once santorini runs `dist/build_msvc.bat` and reports the `ok`
-lines.  Until that run they remain COMPILED-NOT-RUNTIME-VERIFIED.
-
-### Round 1 (historical): WSAEventSelect emulation -- SUPERSEDED
+### Round 1 (historical): WSAEventSelect emulation, SUPERSEDED
 
 The round-1 backend (WSAEventSelect + WaitForMultipleObjects,
-hard-capped at 64 handles, ~60% of native IOCP throughput) passed the
-full suite on the reference Windows toolchain (MinGW64: 233/233).
-Those results describe the SUPERSEDED source, not the round-2 rewrite
-above; they are retained here only as the baseline the round-2 code
-must re-establish on santorini.  Round-1 notes that still stand:
+hard-capped at 64 handles, about 60% of native IOCP throughput) passed
+the full suite on the reference Windows toolchain (MinGW64: 233 of 233).
+Those results describe the superseded source, not the round-2 rewrite
+above; they are retained here as the baseline the round-2 code had to
+re-establish, which it has.  Round-1 notes that still stand:
 
   - **Clang64 POSIX-only test ports.**  `test_net_udp` used a bare
     `nanosleep` (absent in the Clang64/MinGW runtime) -- now portable
@@ -4070,10 +4102,6 @@ must re-establish on santorini.  Round-1 notes that still stand:
     x64) and clang64 before landing: 4/4 pass, with the Linux-only
     `/no_probe_per_park` fcntl-interposer case skipping.  It is now in
     the `build_msvc.bat` gate.
-  - **`test_proc::selective_receive` flake** (above): the cooperative
-    equivalent (`test/otp/test_otp_proc_lib.c`) passes on every
-    platform, so selective receive itself is correct; the flake is in
-    test_proc's exact IOCP-wakeup timing and needs the host to chase.
 
 **Native file AIO (mechanism):** `xtc_io_aio_submit` issues overlapped
 `ReadFile`/`WriteFile`; `fsync`/`fdatasync` have no async form on
@@ -4081,12 +4109,26 @@ Windows (FlushFileBuffers is synchronous) and are offloaded.  Round 1
 joined the OVERLAPPED.hEvent to the WaitForMultipleObjects set and was
 verified on santorini under VS2022 (17) and VS2026 (18) by the smoke
 test (an overlapped pwrite+pread round-trip).  Round 2 instead reaps
-the AIO completion from the port (no hEvent); that variant is
-COMPILED-NOT-RUNTIME-VERIFIED and the smoke test must be re-run.
+the AIO completion from the port (no hEvent), which the 2026-08 run
+verified with 8 overlapped operations at distinct offsets.
 
-Driving the santorini host non-interactively from CI/automation is not
-yet wired (it is configured for an interactive PowerShell session); the
-Windows matrix is run by hand via `dist/santorini-matrix.sh`.
+### The Windows test host runs by hand, by decision
+
+The full Windows matrix runs on a Windows host that an operator drives,
+not from CI: `dist/santorini-matrix.sh` on santorini, or
+`dist/build_msvc.bat` on a cloud Windows host over ssh.  Per-commit
+Windows CI is deliberately the smaller thing, an MSVC `xtc.lib` plus the
+smoke build on `windows-latest`.
+
+That is a decision rather than an open task, and its cost is the gap
+between a push and a Windows result: a Windows regression surfaces at the
+next host run, not in the pipeline.  Closing it means a self-hosted
+Windows runner (a machine to own, patch and trust with a repository
+token) or a cloud Windows runner per push, and the project has not
+judged the Windows change rate high enough to pay either.  Note that the
+host gate is not a lesser test for being manual: it is the all-pass hard
+gate over the munit subset, while CI's Windows job only builds and
+smoke-tests.
 
 ## Async file I/O: backend coverage
 
@@ -4266,17 +4308,24 @@ Two honest findings:
 
 2. **A high-volume ceiling was found AND fixed.**  At per_loop=50000 x
    16 loops (800 K short-lived procs) only ~422 K children ran
-   (deterministic), because completed coros are not freed until
-   loop_fini (see __xtc_coro_step / loop.c -- true on all platforms)
-   and each accumulated Win32 fiber COMMITTED its full 64 KiB working
-   stack, exhausting the process commit charge (~27 GiB on a 30 GiB
-   box).  Fixed in coro_winfiber.c: CreateFiberEx now commits only a
+   (deterministic), because every accumulated Win32 fiber COMMITTED its
+   full 64 KiB working stack, exhausting the process commit charge
+   (~27 GiB on a 30 GiB box).  The fibers accumulated because the Win32
+   substrate, alone among the three, does not release a finished coro's
+   stack early: `coro_winfiber.c`'s DONE path marks the task for reclaim
+   but destroys nothing itself, since a Win32 fiber's stack and its
+   `DeleteFiber` belong to the task cleanup that runs at
+   `xtc_loop_destroy` (destroying both places double-freed the fiber).
+   On the fcontext and ucontext substrates `__xtc_coro_step` calls
+   `__coro_release_stack` on the spot, so a finished coroutine's two
+   mappings go back to the thread's stack pool at once and only its task
+   and coro structs wait for the loop.  Fixed in coro_winfiber.c:
+   CreateFiberEx now commits only a
    small initial 16 KiB and lets the OS grow the stack up to a >= 1 MiB
    reserve, so the commit charge is proportional to actual stack use;
-   800 K x 16 loops now completes done==total.  The deeper item --
-   eagerly freeing completed coros instead of accumulating them until
-   loop_fini -- remains a cross-platform improvement (Windows just hit
-   the wall first because of the fiber commit).
+   800 K x 16 loops now completes done==total.  Giving Windows the early
+   release the other two substrates have would still be an improvement,
+   and it needs the fiber's lifetime moved off the task cleanup first.
 
 A Seastar/Tokio comparison on Windows is now UNBLOCKED but not yet run:
 it wants (a) the FlsAlloc magazine so the fast path is measured, and
@@ -4659,8 +4708,14 @@ and re-schedules instead of parking (see src/evt/loop.c).
 epoll, now passes 130/130 consecutive runs on the epoll backend with
 zero hangs, and the reproducer test/concurrency/repro_blocking_epoll.c
 (which hung 8/8 at its worst) passes 10/10.  test_bufmgr_mt is no longer
-gated off epoll: it runs on the Codeberg (epoll) CI as well as the
-io_uring CI.  Kept in this document (rather than deleted) so the
+gated off epoll: the project runs it on both backends.  Note that no CI
+job runs it on epoll today: the epoll run of the examples lived on
+Codeberg's Forgejo Actions, which Codeberg disabled for this repository
+on 2026-10-30, and the GitHub examples job builds with io_uring.  The
+library's own epoll coverage is per-commit on GitHub (the sched-policy,
+tsan-fibers, valgrind and riscv64-qemu jobs each configure
+`--with-io-backend=epoll`); this example's epoll runs are by hand.  Kept
+in this document (rather than deleted) so the
 long investigation and the several rejected approaches below stay on
 record; if any epoll wake-miss recurs, this is the history to read
 first.
@@ -4743,8 +4798,9 @@ correct on their own): `bm_fix` yields on a contended `try_pin` retry
 so the loop regains control, and a CLOCK second-chance reference bit on
 frames spares a recently touched COOL page one eviction sweep.
 
-test_bufmgr_mt is no longer gated: it runs on BOTH the io_uring CI
-(GitHub) and the epoll CI (Codeberg).
+test_bufmgr_mt is no longer gated: it runs on both backends, io_uring in
+CI and epoll by hand (see the status above for why CI no longer carries
+the epoll run of the examples).
 
 ### (B) FIXED -- buffer-manager load/publish pin-ordering race
 
@@ -4766,9 +4822,9 @@ offloaded load completes fast; it surfaces when completion is slow.
 The buffer-manager multi-threaded stress test (`examples/06_sqlxtc`,
 `test_bufmgr_mt`) hangs intermittently when libxtc is built with the
 epoll I/O backend (`--with-io-backend=epoll`); the same test passes
-reliably under io_uring (130+ runs).  It is therefore run only on the
-io_uring CI (GitHub) and skipped on the epoll CI (Codeberg containers,
-whose seccomp profile blocks io_uring).
+reliably under io_uring (130+ runs).  It was therefore run only on the
+io_uring CI (GitHub) and skipped on the epoll CI, whose container's
+seccomp profile blocked io_uring.
 
 Diagnosis (post-mortem core, non-instrumented timing):
 
