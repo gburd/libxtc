@@ -1280,6 +1280,108 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 #endif
 }
 
+/*
+ * Wait for fd to become writable, until the absolute deadline
+ * deadline_ns (xtc_clock_mono; < 0 = forever).  XTC_OK when it is,
+ * XTC_E_AGAIN at the deadline, XTC_E_IO if the wait itself failed.
+ *
+ * Separate from __net_wait_fd above, which folds the deadline and a
+ * failed wait into one -1: a connect caller must tell "your deadline
+ * passed" from "the wait broke", because the first is the answer it
+ * asked for and the second is a bug.
+ */
+static int
+__net_wait_writable(int fd, int64_t deadline_ns)
+{
+	int64_t now = 0, to = -1;
+	uint32_t revents = 0;
+	int r;
+
+	if (deadline_ns >= 0) {
+		(void)__os_clock_mono(&now);
+		if ((to = deadline_ns - now) <= 0)
+			return XTC_E_AGAIN;
+	}
+	if (!xtc_pid_is_none(xtc_self())) {
+		/* Mail-blind: a queued message of the caller's own must not
+		 * end a wait for the socket (see __net_wait_fd). */
+		r = xtc_proc_wait_fd(fd, XTC_IO_WRITABLE | XTC_WAIT_FD_ONLY,
+		    to, &revents);
+		if (r == XTC_E_AGAIN)
+			return XTC_E_AGAIN;
+		return r == XTC_OK ? XTC_OK : XTC_E_IO;
+	}
+	{
+		struct pollfd p;
+		/* Round the timeout UP to whole milliseconds, so a sub-ms
+		 * remainder waits a tick instead of returning at once, and
+		 * clamp it to int (poll's type). */
+		int64_t ms = to < 0 ? -1 : (to + 999999) / 1000000;
+
+		if (ms > 0x7fffffff)
+			ms = 0x7fffffff;
+		p.fd = fd;
+		p.events = POLLOUT;
+		p.revents = 0;
+#if defined(_WIN32)
+		do {
+			r = WSAPoll(&p, 1, (int)ms);
+		} while (r < 0 && WSAGetLastError() == WSAEINTR);
+#else
+		do {
+			r = poll(&p, 1, (int)ms); /* XTC_BLOCKING_OK: off a proc */
+		} while (r < 0 && errno == EINTR);
+#endif
+		if (r < 0)
+			return XTC_E_IO;
+		return r == 0 ? XTC_E_AGAIN : XTC_OK;
+	}
+}
+
+/*
+ * PUBLIC: int xtc_net_dial_deadline __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int64_t, int *));
+ *
+ * Connect to host:port and wait for the connect to finish, or for the
+ * absolute deadline to pass.  See xtc_net(3).
+ *
+ * It lives beside the wait helpers rather than with the other creating
+ * calls because it is the only one of them that waits.
+ */
+int
+xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
+    const xtc_tcp_opts_t *opts, int64_t deadline_ns, int *out_fd)
+{
+	int fd = -1, rc, err = 0;
+	socklen_t elen = sizeof err;
+
+	if (out_fd == NULL)
+		return XTC_E_INVAL;
+	*out_fd = -1;
+	if ((rc = xtc_net_dial(fam, host, port, opts, &fd)) != XTC_OK)
+		return rc;
+	/*
+	 * A non-blocking connect reports completion, success or failure,
+	 * by making the socket writable; SO_ERROR then holds the verdict.
+	 * The kernel's own connect timeout arrives the same way, as
+	 * ETIMEDOUT in SO_ERROR, so a caller can tell it from this
+	 * function's deadline (XTC_E_AGAIN).
+	 */
+	if ((rc = __net_wait_writable(fd, deadline_ns)) != XTC_OK) {
+		xtc_net_close(fd);
+		return rc;
+	}
+	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &elen) != 0) {
+		xtc_net_close(fd);
+		return XTC_E_IO;
+	}
+	if (err != 0) {
+		xtc_net_close(fd);
+		return xtc_err_from_errno(err);
+	}
+	*out_fd = fd;
+	return XTC_OK;
+}
+
 #if !defined(_WIN32)
 #include <sys/uio.h>     /* struct iovec, sendmsg */
 /* Payload pieces per frame: the prefix + 63 fit one 1 KiB on-stack

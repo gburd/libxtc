@@ -85,6 +85,7 @@ typedef struct xtc_tcp_opts {
  * PUBLIC: int xtc_net_listen __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int *));
  * PUBLIC: int xtc_net_listen_backlog __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int, int *));
  * PUBLIC: int xtc_net_dial __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int *));
+ * PUBLIC: int xtc_net_dial_deadline __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int64_t, int *));
  * PUBLIC: int xtc_net_accept __P((int, int *));
  * PUBLIC: int xtc_net_apply_tcp_opts __P((int, const xtc_tcp_opts_t *));
  * PUBLIC: int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
@@ -132,6 +133,18 @@ XTC_API int xtc_net_listen_backlog(xtc_net_family_t fam, const char *host,
 XTC_API int xtc_net_accept(int listen_fd, int *out_fd);
 XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
                          const xtc_tcp_opts_t *opts, int *out_fd);
+
+/* xtc_net_dial, then wait for the connect to finish or for the absolute
+ * deadline deadline_ns (xtc_clock_mono; < 0 = no deadline) to pass.  On
+ * a fiber it parks; off one the OS thread blocks in poll(2) (WSAPoll on
+ * Windows).  XTC_OK with a connected fd in *out_fd; XTC_E_AGAIN when the
+ * deadline passed first; the connect's own failure as XTC_E_SYS(errno),
+ * so the kernel's connect timeout is XTC_E_SYS(ETIMEDOUT) and stays
+ * distinguishable from the caller's deadline.  On every failure the fd
+ * is closed and *out_fd is -1.  (2.4) */
+XTC_API int xtc_net_dial_deadline(xtc_net_family_t fam, const char *host,
+                                  int port, const xtc_tcp_opts_t *opts,
+                                  int64_t deadline_ns, int *out_fd);
 
 /* Apply TCP knobs to an already-open socket. */
 XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts);

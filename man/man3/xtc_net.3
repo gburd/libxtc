@@ -7,6 +7,7 @@
 .Nm xtc_net_listen ,
 .Nm xtc_net_listen_backlog ,
 .Nm xtc_net_dial ,
+.Nm xtc_net_dial_deadline ,
 .Nm xtc_net_accept ,
 .Nm xtc_net_apply_tcp_opts ,
 .Nm xtc_net_apply_tcp_opts_ex ,
@@ -34,6 +35,8 @@
 .Fn xtc_net_listen_backlog "xtc_net_family_t fam" "const char *host" "int port" "const xtc_tcp_opts_t *opts" "int backlog" "int *out_fd"
 .Ft int
 .Fn xtc_net_dial "xtc_net_family_t fam" "const char *host" "int port" "const xtc_tcp_opts_t *opts" "int *out_fd"
+.Ft int
+.Fn xtc_net_dial_deadline "xtc_net_family_t fam" "const char *host" "int port" "const xtc_tcp_opts_t *opts" "int64_t deadline_ns" "int *out_fd"
 .Ft int
 .Fn xtc_net_accept "int listen_fd" "int *out_fd"
 .Ft int
@@ -238,6 +241,44 @@ opens a non-blocking TCP connection.  The connect is in flight
 when the call returns; caller polls for
 .Dv XTC_IO_WRITABLE
 to detect completion.
+.Pp
+.Fn xtc_net_dial_deadline
+does that and then waits for the connect to finish, which is what a
+client with a "connect within N seconds" requirement wants.
+.Fa deadline_ns
+is an absolute
+.Xr xtc_clock_mono 3
+time; a negative value means no deadline.
+On a fiber the call parks, so the loop keeps running other work; off a
+fiber the OS thread blocks in
+.Xr poll 2
+.Pq Fn WSAPoll No on Windows .
+It returns
+.Dv XTC_OK
+with a connected descriptor in
+.Fa out_fd ,
+.Er XTC_E_AGAIN
+when the deadline passed first, or the connect's own failure in the
+system-error band,
+.Fn XTC_E_SYS errno
+.Pq for example Er XTC_E_SYS ECONNREFUSED .
+The two are deliberately distinct: a connect the KERNEL gave up on
+arrives as
+.Fn XTC_E_SYS ETIMEDOUT ,
+while
+.Er XTC_E_AGAIN
+means only that the caller's own deadline came first -- the same
+spelling every other deadline in this API uses
+.Pq Xr xtc_tls_handshake_deadline 3 , Xr xtc_net_recv_frame 3 .
+On every failure the descriptor is closed and
+.Fa out_fd
+is set to -1, so there is nothing for the caller to clean up.
+.Pp
+Before 2.4 a caller wrote this loop itself:
+.Xr poll 2
+for writability, then
+.Dv SO_ERROR
+to learn the verdict, with a second hand-written version for Windows.
 .Pp
 .Fn xtc_net_accept
 accepts one pending connection on a listening socket as a non-blocking,
@@ -473,5 +514,6 @@ Use
 .Sh HISTORY
 Appeared in xtc 0.1.
 .Fn xtc_net_apply_tcp_opts_ex ,
+.Fn xtc_net_dial_deadline ,
 the per-platform keepalive map, and non-inheritable Windows sockets
 arrived in 2.4.
