@@ -80,7 +80,7 @@ rem        this standalone test exercises the Win32 paths directly). ---
 echo [4/5] cl smoke.exe
 cl %CFLAGS% /Fe:smoke.exe ^
    "%XTC_SRC%\test\msvc\smoke.c" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib
 if errorlevel 1 goto :fail
 
 echo.
@@ -96,7 +96,7 @@ rem         __declspec(deprecated) marks reported as C4996 warnings. ---
 echo [4a/5] cl test_deprecated_bridge.exe
 cl %CFLAGS% /DXTC_NO_DEPRECATION_WARNINGS /Fe:test_deprecated_bridge.exe ^
    "%XTC_SRC%\test\abi\test_deprecated_bridge.c" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib
 if errorlevel 1 goto :fail
 test_deprecated_bridge.exe
 if errorlevel 1 goto :fail
@@ -129,7 +129,7 @@ for /f "tokens=2 delims=<>" %%H in ('findstr /b /c:"#include <xtc" "%XTC_SRC%\te
 if not "!CXX_HDR_FAIL!"=="0" goto :fail
 cl %CXXFLAGS% /Fe:cxx_coexist.exe ^
    /Tp"%XTC_SRC%\test\msvc\cxx_coexist.cpp" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib
 if errorlevel 1 goto :fail
 cxx_coexist.exe
 if errorlevel 1 goto :fail
@@ -241,7 +241,7 @@ rem     test\msvc; appends to MSVC_DRV_FAIL on a build or run failure) ---
 set TN=%~1
 cl %CFLAGS% /Fe:%TN%.exe ^
    "%XTC_SRC%\test\msvc\%TN%.c" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib > "%TN%.buildlog" 2>&1
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib > "%TN%.buildlog" 2>&1
 if errorlevel 1 (
   echo   [msvc] %TN% BUILD FAILED
   call :dump_log "%TN%.buildlog"
@@ -287,7 +287,7 @@ cl %CFLAGS% /Fe:%TN%.exe ^
    /I"%XTC_SRC%\test\%MS%" ^
    "%XTC_SRC%\test\%MS%\%TN%.c" ^
    "%XTC_SRC%\test\%MS%\munit.c" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib > "%TN%.buildlog" 2>&1
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib > "%TN%.buildlog" 2>&1
 if errorlevel 1 (
   echo   [munit] %MS%\%TN% BUILD FAILED
   rem  PRINT THE COMPILER OUTPUT.  This was discarded to >nul, so a break
@@ -351,7 +351,7 @@ set TN=%~2
 cl %CFLAGS% /Fe:%TN%.exe ^
    /I"%XTC_SRC%\test\%MS%" ^
    "%XTC_SRC%\test\%MS%\%TN%.c" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib > "%TN%.buildlog" 2>&1
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib > "%TN%.buildlog" 2>&1
 if errorlevel 1 (
   echo   [munit] %MS%\%TN% BUILD FAILED
   rem  PRINT THE COMPILER OUTPUT.  This was discarded to >nul, so a break
@@ -416,7 +416,7 @@ cl %CFLAGS% /Fe:%TN%.exe ^
    /I"%XTC_SRC%\test\%MS%" ^
    "%XTC_SRC%\test\%MS%\%TN%.c" ^
    "%XTC_SRC%\test\%MS%\munit.c" ^
-   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib > "%TN%.buildlog" 2>&1
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib > "%TN%.buildlog" 2>&1
 if errorlevel 1 (
   echo   [munit] %MS%\%TN% ADVISORY BUILD FAILED ^(not gated^)
   echo   ---- cl output: %MS%\%TN% ----

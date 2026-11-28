@@ -311,21 +311,35 @@ stat_out(const struct __stat64 *st, int64_t mtime_ns, xtc_fs_stat_t *uout)
 	return __xtc_sized_out(uout, &full, sizeof full);
 }
 
-/* The 100 ns modification time of a path, or -1 if it has none.
- * GetFileAttributesEx does not follow a reparse point, so this is the
- * time of the name itself -- right for lstat, and for stat the CRT
- * stat has already followed the link, so only a link's own time would
- * differ (a reparse point xtc_fs_stat resolved reports the link's
- * time, which the kernel keeps in step with the target's on the only
- * reparse points a file open follows). */
+/*
+ * The 100 ns modification time of a path, or -1 if it has none.  The
+ * attributes alone would be the time of the NAME, not of what it points
+ * at, so a reparse point is followed through a read-attributes handle
+ * instead, keeping the time in step with the size and kind _stat64
+ * reports (it follows the link too).  BACKUP_SEMANTICS so a directory
+ * also opens.
+ */
 static int64_t
 win_path_mtime_ns(const char *path)
 {
 	WIN32_FILE_ATTRIBUTE_DATA ad;
+	BY_HANDLE_FILE_INFORMATION bi;
+	int64_t ns;
+	HANDLE h;
 
 	if (!GetFileAttributesExA(path, GetFileExInfoStandard, &ad))
 		return -1;
-	return win_ft_ns(&ad.ftLastWriteTime);
+	if ((ad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+		return win_ft_ns(&ad.ftLastWriteTime);
+	h = CreateFileA(path, FILE_READ_ATTRIBUTES,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+	ns = GetFileInformationByHandle(h, &bi) ?
+	    win_ft_ns(&bi.ftLastWriteTime) : -1;
+	(void)CloseHandle(h);
+	return ns;
 }
 
 int
