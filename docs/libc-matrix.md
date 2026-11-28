@@ -88,6 +88,41 @@ Estimated effort: 1-2 days.  Tracked in
 blocking any user shipping libxtc on glibc / FreeBSD / illumos
 hosts (the entire production target set so far).
 
+## Thread-local storage in a thread-exit destructor
+
+This one is a trap for a consumer writing its own per-thread cleanup,
+and it is not a libxtc API rule but a platform one.  **A pthread key
+destructor must not touch `_Thread_local` (or `__thread`) storage of
+the thread it is running for.**  POSIX leaves the order undefined, and
+the platforms disagree in a way that bites only at run time:
+
+  * **macOS.**  dyld frees a thread's `_Thread_local` block in a key
+    destructor of its own, and that destructor can run before the
+    consumer's.  So a destructor that reads a thread-local reads freed
+    memory: a use-after-free that reports as a stale value (a plausible
+    one, since the block is often not yet reused) rather than as a
+    crash.  A destructor that writes one corrupts whatever took the
+    block.  `src/ptc/lock_lr.c`'s `__slot_release` carries the comment
+    that records this: it takes the slot from the destructor's own
+    `pthread_setspecific` value, not from the thread-local, because
+    reading the thread-local reclaimed a stale slot and exhausted the
+    reader slots.
+  * **glibc, musl, FreeBSD, illumos.**  The thread-local block outlives
+    the destructors, so the same code works, which is exactly why this
+    class of bug ships: it passes every test on the usual CI hosts.
+  * **Windows.**  `src/inc/compat/pthread.h` maps `pthread_key_create`
+    onto `FlsAlloc`, so a key destructor is an FLS callback.  It runs on
+    the exiting thread, before that thread's `__declspec(thread)`
+    storage goes away.
+
+The portable shape is the one the platforms agree on: **carry the
+cleanup's state in the key's own value**, through
+`pthread_setspecific`, and read it from the destructor's `void *`
+argument.  Encode a zero-valid value with a bias (lrlock stores
+`slot + 1`, so 0 means unset), since a NULL value means "no destructor
+run" to pthreads.  Where the state is a block, hand the destructor the
+block's pointer and free it there.
+
 ## Reproducing
 
 glibc (default):

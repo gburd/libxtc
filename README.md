@@ -62,12 +62,16 @@ start with libxtc, it's exqusite!"** -everyone who uses it.
   channels are bounded, so backpressure is built in.
 
 * **You want portable source.**  The same source builds and passes
-  its tests on Linux (glibc and musl), FreeBSD, illumos, and Windows.
+  its tests on Linux (glibc and musl), macOS, FreeBSD, illumos, and
+  Windows.
   Linux is exercised on every commit by CI (gcc and clang, plus
   AddressSanitizer, UBSan, and the forced-fcontext substrate that
   musl uses), as are macOS (Apple Silicon, the kqueue backend +
   fcontext substrate, full C munit suite) and Windows/MSVC (xtc.lib,
-  a smoke test, and a munit subset on IOCP).  FreeBSD 15 (clang, kqueue) was re-verified against the
+  a smoke test, and a munit subset on IOCP).  macOS was also
+  runtime-verified on a native Apple Silicon host for the first time in
+  2026-11 (an `-O2 -Werror` build with no warnings, the full C and
+  shell tiers, the doc snippets, and `make check-dst`).  FreeBSD 15 (clang, kqueue) was re-verified against the
   current tree (full gmake check passes, including the native kqueue
   file-AIO path).  illumos (SunOS 5.11, UltraSPARC v9 / big-endian
   sparcv9, gcc, the event-ports backend) was re-verified against the
@@ -77,8 +81,8 @@ start with libxtc, it's exqusite!"** -everyone who uses it.
   socket poll, cross-thread wakeup, file AIO) was runtime-verified on a
   Windows host with MinGW (loop/task/timer/waker/net + file-AIO); the
   per-commit Windows CI builds xtc.lib with MSVC and runs a smoke test
-  and about a hundred munit tests on IOCP.  macOS
-  has an OS-layer port.  (An AIX/ppc64 OS-layer port exists in-tree and
+  and about a hundred munit tests on IOCP.
+  (An AIX/ppc64 OS-layer port exists in-tree and
   compiles, but AIX is NOT a supported or maintained target -- it is
   unverified and off the roadmap; see docs/KNOWN_ISSUES.md.)  See
   `docs/windows-matrix.md`,
@@ -267,21 +271,22 @@ What's working today:
 
 | Layer | Status |
 |---|---|
-| L0 OS substrate | Linux, FreeBSD, illumos runtime-verified; Windows (MinGW/Clang64/MSVC) and macOS OS-layer ports build.  (An AIX/ppc64 OS-layer port compiles in-tree but AIX is NOT supported/maintained -- unverified, off the roadmap.) |
+| L0 OS substrate | Linux, macOS, FreeBSD, illumos runtime-verified (macOS natively on Apple Silicon since 2026-11); Windows (MinGW/Clang64/MSVC) runtime-verified on IOCP.  (An AIX/ppc64 OS-layer port compiles in-tree but AIX is NOT supported/maintained -- unverified, off the roadmap.) |
 | L1 I/O | io_uring, epoll, kqueue, poll, select, and illumos event-ports (port_*) runtime-verified (the last on big-endian sparcv9, including its native SIGEV_PORT file-AIO path).  IOCP (Windows) runtime-verified on real hosts: first with MinGW in 2026-06 (loop/task/timer/wakeup/socket-poll/file-AIO), then under MSVC on Windows Server 2022 through 2026-07 to 2026-09, on santorini for native ARM64 and emulated x64 in 2026-11, and on Windows Server 2025 x64 in 2026-11; `docs/KNOWN_ISSUES.md` carries the per-run detail.  AIX pollset COMPILES and is code-reviewed but not yet runtime-verified.  Per-commit CI runs Linux, macOS, FreeBSD, and riscv64 at runtime; Windows CI runs an MSVC smoke test and a munit subset on IOCP. |
 | L2 event runtime | Done.  Single + multi-loop, work stealing, hand-written `fcontext` asm for 7 CPU families (x86_64, aarch64, arm, ppc64le, riscv64, s390x, sparc64; 10 `.S` + 2 MASM variants covering the SysV / MS-PE / Mach-O ABIs) + the ucontext substrate (the default on targets without a selected `fcontext`) + Win32 fibers.  The bare `__xtc_jump_fcontext` swap is ~4.4 ns on x86_64; a full `xtc_yield` -- the consumer-visible cost, including run-queue turn and per-fiber TLS -- measures ~93 ns/op in `bench_micro` (both on a two-socket x86-64 host, libxtc 2.1.1-37). |
-| L3 primitives | Done.  Channels, processes, sync, RCU, lwlock, lrlock, lockmgr, slab, resource caps, observability. |
-| L4 orchestration | Done.  Supervisors (4 strategies), gen_server, registry, app bringup, hierarchical mctx. |
+| L3 primitives | Done.  Channels, processes, sync, RCU (with `xtc_rcu_retire_async`, reclaim without a later synchronize), lwlock, lrlock, lockmgr, slab, resource caps, observability (including labelled metric families), a data-parallel fork-join compute pool (`xtc_par`), CPU topology and thread pinning (`xtc_topology`, `xtc_thread_set_cpus`), and async path operations (`xtc_aio_open` and the rest) with a directory watch (`xtc_fs_watch_open`). |
+| L4 orchestration | Done.  Supervisors (4 strategies, with a per-child restart backoff), gen_server, registry, app bringup, hierarchical mctx. |
 | Process groups | Done.  `xtc_pg` (Erlang `:pg`): named, single-node pid groups with join/leave/broadcast; tested in `test/m10/test_pg.c` and under DST.  Cross-node groups await the unbuilt distributed module. |
-| TLS | OpenSSL, GnuTLS, wolfSSL, Mbed TLS, and BoringSSL backends build and pass the m18 suite in CI (`docs/tls-matrix.md`); SChannel (Windows) is compile-only.  Since 1.50 a CLIENT verifies the server certificate AND host name by default on the four non-Windows backends, a write to a dead peer is an error rather than a process-killing `SIGPIPE`, and a zeroed `xtc_tls_opts_t` is secure.  SChannel applies the same verify default since 1.51 but does not yet check the host name. |
+| TLS | OpenSSL, GnuTLS, wolfSSL, Mbed TLS, and BoringSSL backends build and pass the m18 suite in CI (`docs/tls-matrix.md`); SChannel (Windows) is compile-only.  Since 1.50 a CLIENT verifies the server certificate AND host name by default on the four non-Windows backends, a write to a dead peer is an error rather than a process-killing `SIGPIPE`, and a zeroed `xtc_tls_opts_t` is secure.  SChannel applies the same verify default since 1.51 but does not yet check the host name.  2.4 adds `xtc_tls_by_fd` (the session a connection fd names) and `xtc_tls_handshake_deadline` (the whole handshake under one absolute deadline). |
 
-Test coverage today, measured against the 2.3.0 tree on Linux
-(2026-11-22, examples submodule checked out): **989 munit test cases
-across 126 munit binaries**, of which 3 skipped on the measuring host (a
-macOS-only preemption-timer case and two kernel-TLS cases the kernel
-declined), clean under AddressSanitizer and UBSan in CI, plus 19
-standalone C harnesses (145 C tests in all), 47 shell gates, the
-92-test deterministic-simulation tier (a separate
+Test coverage today, measured against the 2.4.0 tree on Linux
+(2026-11-28, examples submodule checked out): **1089 munit test cases
+across 128 munit binaries**, of which 12 skipped on the measuring host
+(seven accelerator-fence cases that need a GPU, an RCU thread-key case,
+a macOS-only preemption-timer case, and three kernel-TLS cases the
+kernel declined), clean under AddressSanitizer and UBSan in CI, plus 19
+standalone C harnesses (147 C tests in all), 50 shell gates, the
+98-test deterministic-simulation tier (a separate
 `--with-io-backend=sim` build, `make check-dst`), and **39 hegel
 properties across 18 suites** that all pass when the tier is enabled
 with `--with-hegel` (3 of them, `pbt_qsel`, need the examples).
@@ -382,12 +387,12 @@ The meson build (`meson.build` + `meson_options.txt`) is at parity with
 the autotools build: it compiles the full static (and, with
 `-Dshared=true`, shared) library from the same source list, with the
 same io-backend / coroutine / TLS selection, and `meson test` registers
-127 of the same C test binaries (measured: `meson test --list | wc -l`)
-against `make check`'s 145-entry C tier (144 without the examples).
+129 of the same C test binaries (measured: `meson test --list | wc -l`)
+against `make check`'s 147-entry C tier (146 without the examples).
 The exported
 `xtc_*` / `__xtc_*` symbol set is identical to the autotools
-`libxtc.a` at the same optimization level (measured 2026-11-22 with
-`nm -g --defined-only`: 1029 defined symbols each, zero difference).  Its options mirror
+`libxtc.a` at the same optimization level (measured 2026-11-28 with
+`nm -g --defined-only`: 1191 defined symbols each, zero difference).  Its options mirror
 the `./configure` flags:  `-Dio-backend=` (auto/poll/epoll/uring/kqueue/
 iocp/solaris/aix/select/sim), `-Dtls=` (auto/openssl/libressl/boringssl/
 mbedtls/gnutls/wolfssl/schannel/none), `-Daccel=` (auto/yes/no),

@@ -370,7 +370,37 @@ pointer (for example `xtc_atomic_store_ptr`), then hands the old one to
 epoch, waits out readers of the previous one, and frees (with `fn`)
 what was retired two epochs earlier, so a writer must call it for
 retired versions to be freed.  `xtc_rcu_retire_async` needs no such
-call: a libxtc thread frees the version once its grace period ends.
+call: a libxtc reclaimer thread, started on first use, waits out the
+grace period and runs `fn` there, never on a reader's thread.  It is
+bounded at 65,536 pending retirements and returns `XTC_E_AGAIN` at once
+above that, never waiting, so it may be called with a lock a reader
+waits on; fall back to `xtc_rcu_retire` then.
+
+Three 2.4 behaviours are worth knowing before you build on this:
+
+  * **A thread's `xtc_rcu_synchronize` sleeps rather than spins.**  It
+    spins 50 us, then waits on a condition variable the leaving reader
+    signals, so a writer behind a 5 ms reader no longer burns a core for
+    5 ms.  The cost is on the outermost `xtc_rcu_read_unlock`, about
+    6 ns per lock and unlock pair on x86-64.  A fiber still yields to
+    its loop.
+  * **A fiber that dies inside a read side no longer holds the grace
+    period open.**  A proc killed, exited, or faulted inside
+    `xtc_rcu_read_lock` ends its read side when the fiber finishes, and
+    `xtc_loop_destroy` ends the read sides of the fibers parked on that
+    loop.  A loop that has STOPPED but still exists keeps them, since it
+    may run those fibers again: stop those readers, or destroy the loop,
+    before you synchronize.
+  * **`fork` is handled, with a contract.**  The child's handler runs
+    before `fork` returns and makes no call at all (it has to: on
+    FreeBSD `pthread_cond_init` allocates with the public `calloc`).  It
+    keeps the read sides of the forking thread and of every fiber whose
+    slot was first registered on it, and drops the rest; inherited
+    retirements are leaked, running no callback.  A child thread that
+    synchronizes while it still holds an inherited read side waits
+    forever, as it would in the parent: unlock first.  A callback the
+    reclaimer runs must not `fork` (`xtc_rcu_fini`'s may: it runs them
+    on its caller's thread).  See `xtc_rcu(3)`.
 
 Use `xtc_rcu` for graph data structures whose updates produce
 new versions and whose old versions can be freed once no reader

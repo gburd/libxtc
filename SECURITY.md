@@ -12,7 +12,8 @@ and what happens after you do.
 | Version | Status | Security fixes |
 |---|---|---|
 | 2.1.x (the LTS line, `lts/2.1`) | Long-term support | Yes, until at least 18 months after the next LTS line's first release (see the LTS contract) |
-| Development releases from `main` (vYYYY.MM.DD, pre-releases) | Development | Yes, in the next development release; a fix that qualifies for the LTS also ships as a 2.1.x |
+| The newest development release from `main` (vYYYY.MM.DD, a pre-release) | Development | Yes, in the next development release; a fix that qualifies for the LTS also ships as a 2.1.x |
+| An older development release from `main` | Superseded by the newest one | No: move to the newest development release, or to 2.1.x |
 | 2.2.0 (the last SemVer release from `main`) | Superseded | No: move to 2.1.x or to a development release |
 | 2.0.x (2.0.0) | Superseded by 2.1.x | No: upgrade to 2.1.x (ABI-compatible, no rebuild) |
 | 1.x (1.0.0 to 1.59.x) | End of life | No |

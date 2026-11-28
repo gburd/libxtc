@@ -163,6 +163,54 @@ change -- it is still spawn / send / recv -- it just runs on more cores.
 > the only threads are the N loop threads plus the blocking pool. Fewer
 > threads, no cross-subsystem lock graph.
 
+## One computation across cores: the fork-join pool
+
+The executor scales *independent* work. A single computation that must
+finish before the caller goes on (a matmul's rows, a set of attention
+heads, a million-element pass) wants the opposite shape: split it, run
+the pieces at once, and return when the last one is done. That is
+`xtc_par` (2.4,
+[`xtc_par(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_par.3)):
+`n_workers` participants, of which the thread that calls `xtc_par_run`
+is worker 0 and the pool owns the other `n_workers - 1`. Worker `w`
+gets the same slice every dispatch, so per-worker scratch indexed by `w`
+needs no lock; two calls with one worker index never overlap.
+
+{% include snippet.html file="28_par_sum.c" region="full" %}
+
+It prints:
+
+{% include output.html file="28_par_sum.out" %}
+
+It is built for dispatches of a few microseconds, where starting the
+workers and noticing the last one finishing are the whole cost. Between
+dispatches a pool thread polls for `spin_ns` (100 us by default) before
+it sleeps, and the join waits only for the workers that took part: one
+that has not woken when the work runs out is not waited for, and the
+others steal its chunks. So a worker whose core another process holds
+costs its share of the step, not the step.
+
+**`xtc_par_run` blocks its caller**, which is the one sharp edge: on a
+loop thread it stalls every fiber of that loop for the dispatch, and
+`xtc_par_stats` counts those dispatches as `loop_dispatches`. Dispatch
+from a plain thread, or accept the stall deliberately. One dispatch at a
+time per pool; a second while one runs is `XTC_E_STATE`. Under the
+simulator there are no threads at all: the caller steps itself and
+`n_workers - 1` virtual workers through the same join, claim and steal
+code in an order drawn from the seed, so a DST test of your partitioning
+replays.
+
+To decide where the workers run, `xtc_topology` describes the usable
+CPUs (`core`, `package`, `l2`, `l3`, `node`, and a `capacity` and
+`perf_class` for a big.LITTLE host), and `opts.cpus` pins each pool
+thread to one; `xtc_thread_set_cpus` does the same for any thread the
+caller owns ([`xtc_thread(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_thread.3)).
+A topology call costs milliseconds and its answer can change under CPU
+hotplug, so make it at start-up and cache it. Neither is available
+everywhere: `xtc_topology` is `XTC_E_NOSYS` on macOS, which exposes no
+per-CPU topology, and `xtc_thread_set_cpus` is `XTC_E_NOSYS` where the
+platform has no hard affinity (macOS) or takes only one CPU (illumos).
+
 ## The other direction: bridging INTO the runtime
 
 The blocking pool sends work *out* of a loop. Sometimes you need the
@@ -203,6 +251,18 @@ cancellation path.
 > packaged with the cancellation core so the common bridge is one call
 > that falls into the pit of success.
 
+The embedder's thread sometimes has to wait, too, on a mix of its own
+fds and a signal from a fiber. On a fiber that is `xtc_proc_wait_fd` and
+`xtc_notify_wait`, but a plain thread cannot use the loop's poller.
+`xtc_thrd_wait(items, n, timeout_ns, &ready)` (2.4) is the plain-thread
+form: a vector of `XTC_WAIT_FD` and `XTC_WAIT_NOTIFY` items, and it
+returns when one of them fires, so a device worker waits on its own
+descriptor and on `xtc_notify_signal` from a fiber in one call instead
+of a poll loop with a self-pipe. Each signal goes to one waiter, a
+parked fiber before a waiting thread. It refuses from a fiber
+(`XTC_E_STATE`), and the timeout is real time even while a simulation
+runs on another thread.
+
 ## Determinism: testing the whole thing
 
 Because all concurrency flows through the loop, libxtc can replace the
@@ -216,10 +276,11 @@ the `test/sim/` suite and the deterministic-testing notes.
 ## What you have learned
 
 - Never block the loop thread; suspend instead.
-- Sockets/timers/fds suspend via the OS poller; files via `xtc_aio_*`;
-  everything else via the explicit `xtc_blocking_run` pool.
+- Sockets/timers/fds suspend via the OS poller; files and path
+  operations via `xtc_aio_*`; everything else via the explicit
+  `xtc_blocking_run` pool.
 - The executor scales the same process code across cores with
-  work-stealing.
+  work-stealing; `xtc_par` splits one computation across them and joins.
 - Deterministic simulation replays the whole concurrent system from a
   seed.
 
