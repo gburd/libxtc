@@ -261,6 +261,17 @@ __rcu_tp_key(void)
 	return p;
 }
 #elif defined(__x86_64__) && defined(__APPLE__)
+/*
+ * x86-64 Darwin.  %gs:0 is the TLS base, where arm64 Darwin keeps the
+ * CPU number in TPIDRRO_EL0 (see above), so the builtin's trap does not
+ * apply here -- but the rule above asks for measurement, not for an
+ * argument.  Measured on 15.8.3 under Rosetta on qmac1: call-free (one
+ * `movq %gs:0` at -O0 through -O3 with RCU_ALWAYS_INLINE, and at -O1
+ * and up without it), distinct across 8 live threads, unchanged over
+ * 2,000,000 reads each with the low 4 bits 0, and equal to the forking
+ * thread's value inside a real pthread_atfork child handler across 50
+ * forks.
+ */
 #define XTC_RCU_TP_KEY 1
 static RCU_ALWAYS_INLINE void *
 __rcu_tp_key(void)
