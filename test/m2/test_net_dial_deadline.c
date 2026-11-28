@@ -35,7 +35,12 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+/* Winsock names the length type int, not socklen_t. */
+#define socklen_t int
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>

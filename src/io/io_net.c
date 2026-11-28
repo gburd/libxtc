@@ -55,6 +55,7 @@ __net_io_chunk(size_t remaining)
 #if defined(_WIN32)
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
+#  include <mstcpip.h>     /* SIO_KEEPALIVE_VALS, struct tcp_keepalive */
 #  include <afunix.h>      /* AF_UNIX / struct sockaddr_un (Windows 10+) */
 #  include <io.h>
    /* Map errno-style codes to WSA. */
@@ -668,14 +669,16 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 }
 
 /*
- * The raw dial.  out_errno (may be NULL) receives the connect's errno
+ * The raw dial.  out_errno (may be NULL) receives the connect's error
  * when the connect failed SYNCHRONOUSLY, which is not the usual case but
  * is what illumos does for a loopback connect to a closed port
  * (ECONNREFUSED at once, where Linux defers the refusal to the poll).
+ * The value is an errno on POSIX and a Winsock code on Windows, the two
+ * things __net_connect_err takes; this function does not map it, so a
+ * caller must not put it in the system-error band itself.
  * xtc_net_dial_deadline promises to report the connect's own error, so
- * it needs the errno rather than this function's flattened
- * XTC_E_INTERNAL; xtc_net_dial keeps returning XTC_E_INTERNAL, as it has
- * since 0.1.
+ * it needs this rather than the flattened XTC_E_INTERNAL below;
+ * xtc_net_dial keeps returning XTC_E_INTERNAL, as it has since 0.1.
  */
 static int
 __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
@@ -710,8 +713,10 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 		int we = WSAGetLastError();
 		if (we != WSAEWOULDBLOCK && we != WSAEINPROGRESS) {
 			(void)close(fd);
-			/* No errno to report: Winsock keeps its codes in its
-			 * own space, which xtc_err_from_errno does not map. */
+			/* A Winsock code, which __net_connect_err maps; the
+			 * caller passes NULL when it does not want it. */
+			if (out_errno != NULL)
+				*out_errno = we;
 			return XTC_E_INTERNAL;
 		}
 #else
@@ -1356,6 +1361,39 @@ __net_wait_writable(int fd, int64_t deadline_ns)
 }
 
 /*
+ * The connect verdict as an xtc error.
+ *
+ * On POSIX SO_ERROR holds an errno and goes straight into the
+ * system-error band.  Winsock keeps its own numbering, in which
+ * WSAECONNREFUSED is 10061 while the CRT's ECONNREFUSED is 107, so
+ * handing that value to xtc_err_from_errno would put a number in the
+ * band that means something else on every other platform -- the one
+ * thing the band must not do.  Map the codes a connect can actually
+ * report, and fold anything else to XTC_E_IO rather than invent an
+ * errno for it.
+ */
+static int
+__net_connect_err(int err)
+{
+#if defined(_WIN32)
+	switch (err) {
+	case WSAECONNREFUSED: return XTC_E_SYS(ECONNREFUSED);
+	case WSAETIMEDOUT:    return XTC_E_SYS(ETIMEDOUT);
+	case WSAEHOSTUNREACH: return XTC_E_SYS(EHOSTUNREACH);
+	case WSAENETUNREACH:  return XTC_E_SYS(ENETUNREACH);
+	case WSAENETDOWN:     return XTC_E_SYS(ENETDOWN);
+	case WSAECONNRESET:   return XTC_E_SYS(ECONNRESET);
+	case WSAECONNABORTED: return XTC_E_SYS(ECONNABORTED);
+	case WSAEACCES:       return XTC_E_SYS(EACCES);
+	case WSAEADDRINUSE:   return XTC_E_SYS(EADDRINUSE);
+	default:              return XTC_E_IO;
+	}
+#else
+	return xtc_err_from_errno(err);
+#endif
+}
+
+/*
  * PUBLIC: int xtc_net_dial_deadline __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int64_t, int *));
  *
  * Connect to host:port and wait for the connect to finish, or for the
@@ -1383,7 +1421,7 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	rc = __net_settle(r, __net_dial_raw(fam, host, port, opts, &fd,
 	    &cerr), &fd);
 	if (rc != XTC_OK)
-		return cerr != 0 ? xtc_err_from_errno(cerr) : rc;
+		return cerr != 0 ? __net_connect_err(cerr) : rc;
 	/*
 	 * A non-blocking connect reports completion, success or failure,
 	 * by making the socket writable; SO_ERROR then holds the verdict.
@@ -1401,7 +1439,7 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	}
 	if (err != 0) {
 		xtc_net_close(fd);
-		return xtc_err_from_errno(err);
+		return __net_connect_err(err);
 	}
 	*out_fd = fd;
 	return XTC_OK;
