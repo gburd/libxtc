@@ -624,6 +624,9 @@ __rcu_warn_cold_fork(void)
  * keeping none, so the eager path is disabled for the whole process.
  * That is the runtime backstop for a key whose per-thread distinctness
  * is an unarchitected OS detail (arm64 Darwin's TPIDRRO_EL0).
+ *
+ * The one thing it does on EVERY call is re-stamp the claimed entry's
+ * generation, which has to follow the owner list's.
  */
 #if !defined(_WIN32)
 static void __rcu_owner_release(void *arg);
@@ -641,7 +644,24 @@ __rcu_owner_claim(uint32_t gen)
 	 */
 	if (__rcu_forked_cold && !__rcu_owners_warned)
 		__rcu_warn_cold_fork();
-	if (__rcu_self.owner_claimed || __rcu_owners_off)
+	if (__rcu_self.owner_claimed) {
+		/*
+		 * The entry's generation must stay in step with the owner
+		 * list's: the handler trusts an entry only when both equal
+		 * the current one, and the list's is reset here on every
+		 * registration (__rcu_own_link) while the entry is claimed
+		 * once and for all.  Leaving the entry behind meant that
+		 * after ANY generation bump this thread could not reach its
+		 * own list from a fork child, so the child kept nothing and
+		 * dropped the forking thread's open read side.  Note that
+		 * xtc_rcu_fini on ANOTHER thread bumps the generation, so
+		 * fini's own re-stamp cannot cover this.
+		 */
+		if (__rcu_self.owner_slot < XTC_RCU_OWNERS)
+			__rcu_owners[__rcu_self.owner_slot].gen = gen;
+		return;
+	}
+	if (__rcu_owners_off)
 		return;
 	if (key == NULL) {
 		__rcu_owners_off = 1; /* no verified key on this target */
@@ -1128,6 +1148,19 @@ xtc_rcu_fini(void)
 	 * next registration, which sees the bumped generation.
 	 */
 	__rcu_self.owned = NULL;
+#if !defined(_WIN32)
+	/*
+	 * The owner entry follows the generation too (see
+	 * __rcu_owner_claim): this thread keeps its entry across a fini by
+	 * design, so an entry left at the old generation would make every
+	 * later fork on this thread keep nothing.  Another thread's entry
+	 * is re-stamped by that thread's next registration, which is also
+	 * when its dangling owner list is dropped.
+	 */
+	if (__rcu_self.owner_claimed && __rcu_self.owner_slot < XTC_RCU_OWNERS)
+		__rcu_owners[__rcu_self.owner_slot].gen =
+		    xtc_atomic_load_u32(&__rcu_gen, xtc_mo_relaxed);
+#endif
 	__rcu.inited = 0;
 	xtc_atomic_store_u64(&__rcu.epoch, XTC_RCU_EPOCH_START, xtc_mo_relaxed);
 	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
@@ -1827,6 +1860,19 @@ __rcu_atfork_child(void)
 	if (me != NULL) {
 		me->owned = keep;
 		me->owned_gen = new_gen;
+		/*
+		 * And the entry the handler itself read to get here: without
+		 * this every LATER fork in the child would find it a
+		 * generation behind, reject it, and keep nothing -- dropping
+		 * the forking thread's open read side, the use-after-free the
+		 * eager rebuild exists to close.  The other entries stay
+		 * stale, which is right: they belong to threads the child
+		 * does not have, so a later fork must not match them either,
+		 * and a thread the CHILD creates claims a fresh entry at the
+		 * generation of its own first registration.
+		 */
+		if (me->owner_claimed && me->owner_slot < XTC_RCU_OWNERS)
+			__rcu_owners[me->owner_slot].gen = new_gen;
 		if (me->slot != NULL && me->gen == old_gen)
 			me->gen = new_gen;
 		me->noslot = 0; /* its slotless count is dropped above */

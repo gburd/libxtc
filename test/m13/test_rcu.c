@@ -2905,6 +2905,212 @@ test_fork_freed_task(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * B2: the owner entry's generation must follow the owner list's, or
+ * every fork after the first bump of the generation keeps nothing.
+ *
+ * A thread claims its owner-table entry once, and the handler trusts it
+ * only when its generation AND the owner list's equal the current one.
+ * The list's generation is reset on every registration, so the entry's
+ * is the one that can fall behind, and three things bump the generation
+ * without it: the handler itself, xtc_rcu_fini on this thread, and
+ * xtc_rcu_fini on ANOTHER thread.  After any of them the child kept
+ * nothing and dropped the forking thread's own open read side, which is
+ * the use-after-free the eager rebuild exists to close.  It takes the
+ * silent branch too (the eager path is still ON, so nothing warns).
+ *
+ * The three routes, as the three parameter values:
+ *   "fini"   -- N xtc_rcu_init/read/fini cycles on this thread, then one
+ *               fork.  The cheapest and the most important: one fork.
+ *   "other"  -- another thread calls fini while this one is registered,
+ *               then this one re-registers and forks.  fini's own
+ *               re-stamp cannot cover this; only the registration's can.
+ *   "grand"  -- fork, then fork again in the child: the handler's bump
+ *               is the one that leaves the entry behind.
+ *
+ * Each child retires an object and runs grace periods ON ANOTHER THREAD
+ * while still inside the read side it inherited (synchronizing on the
+ * forking thread would be the documented self-deadlock).  The object
+ * must not be freed until the inherited read side is unlocked.
+ */
+static int *g_fa_freed; /* MAP_SHARED: the grandchild's store must reach us */
+static int g_fa_go, g_fa_other_in, g_fa_fini_done;
+
+static void
+fa_free(void *p)
+{
+	free(p);
+	if (g_fa_freed != NULL)
+		xtc_atomic_store_i32(g_fa_freed, 1, xtc_mo_seq_cst);
+}
+
+static void *
+fa_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize();
+	xtc_rcu_synchronize();
+	xtc_rcu_synchronize();
+	return NULL;
+}
+
+/* A second registered thread, so the parent's state is not one slot. */
+static void *
+fa_other(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_fa_other_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_fa_go, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+/*
+ * The child's part, inside the read side it inherited: 0 when the read
+ * side was kept, 9 when it was dropped (the object was freed under it),
+ * 8 when no grace period ever completed.
+ */
+static int
+fa_child(void)
+{
+	int64_t deadline;
+	pthread_t s;
+	void *q;
+
+	alarm(10);
+	if ((q = malloc(16)) == NULL)
+		return 2;
+	xtc_rcu_retire(q, fa_free);
+	if (pthread_create(&s, NULL, fa_syncer, NULL) != 0)
+		return 3;
+	deadline = xtc_clock_mono() + 400LL * 1000 * 1000;
+	while (xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(g_fa_freed, xtc_mo_seq_cst))
+		return 9; /* freed under the inherited read side */
+	xtc_rcu_read_unlock();
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(g_fa_freed, xtc_mo_seq_cst) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(g_fa_freed, xtc_mo_seq_cst))
+		return 8;
+	pthread_join(s, NULL);
+	return 0;
+}
+
+/* The "other" route's forking thread: register, wait out main's fini on
+ * another thread, register again in the new generation, then fork. */
+static int g_fa_rc;
+
+static void *
+fa_forker(void *arg)
+{
+	pid_t pid;
+	(void)arg;
+
+	xtc_rcu_read_lock(); /* claims this thread's owner entry */
+	xtc_rcu_read_unlock();
+	xtc_atomic_store_i32(&g_fa_other_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_fa_fini_done, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_lock(); /* registers again, in the new generation */
+	pid = fork();
+	if (pid == 0)
+		_exit(fa_child());
+	xtc_atomic_store_i32(&g_fa_rc, pid > 0 ? fk_wait_child(pid) : -1,
+	    xtc_mo_seq_cst);
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static MunitResult
+test_fork_after_gen_bump(const MunitParameter p[], void *d)
+{
+	const char *route = munit_parameters_get(p, "route");
+	pthread_t other, fk;
+	int cycles, i;
+	pid_t pid;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	g_fa_freed = mmap(NULL, sizeof *g_fa_freed, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	munit_assert_ptr_not_equal(g_fa_freed, MAP_FAILED);
+	xtc_atomic_store_i32(g_fa_freed, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_go, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_other_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_fini_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_rc, -1, xtc_mo_seq_cst);
+
+	if (strcmp(route, "other") == 0) {
+		/*
+		 * fini runs HERE, on main, while the forking thread sits
+		 * registered: its entry is the one left behind.
+		 */
+		munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+		xtc_rcu_read_lock(); /* main claims an entry too */
+		xtc_rcu_read_unlock();
+		munit_assert_int(pthread_create(&fk, NULL, fa_forker, NULL),
+		    ==, 0);
+		while (!xtc_atomic_load_i32(&g_fa_other_in, xtc_mo_seq_cst))
+			sched_yield();
+		xtc_rcu_fini();
+		munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+		xtc_atomic_store_i32(&g_fa_fini_done, 1, xtc_mo_seq_cst);
+		munit_assert_int(pthread_join(fk, NULL), ==, 0);
+		munit_assert_int(xtc_atomic_load_i32(&g_fa_rc, xtc_mo_seq_cst),
+		    ==, 0);
+		xtc_rcu_fini();
+		munit_assert_int(munmap(g_fa_freed, sizeof *g_fa_freed), ==, 0);
+		g_fa_freed = NULL;
+		return MUNIT_OK;
+	}
+
+	/* The entry is claimed in the first cycle; each later fini bumps
+	 * the generation past it.  0 cycles is the control: it passed
+	 * before this fix too, so a run of all four values is an A/B. */
+	cycles = strcmp(route, "grand") == 0 ? 0 : atoi(route);
+	for (i = 0; i < cycles; i++) {
+		munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+		xtc_rcu_read_lock();
+		xtc_rcu_read_unlock();
+		xtc_rcu_fini();
+	}
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(pthread_create(&other, NULL, fa_other, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_fa_other_in, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_lock(); /* held across every fork below */
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		if (strcmp(route, "grand") != 0)
+			_exit(fa_child());
+		/* The grandchild is what must still hold the read side; the
+		 * child only forks again and reports what it got. */
+		pid = fork();
+		if (pid == 0)
+			_exit(fa_child());
+		_exit(pid > 0 ? fk_wait_child(pid) : 7);
+	}
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_fa_go, 1, xtc_mo_seq_cst);
+	xtc_rcu_read_unlock();
+	munit_assert_int(pthread_join(other, NULL), ==, 0);
+	xtc_rcu_fini();
+	munit_assert_int(munmap(g_fa_freed, sizeof *g_fa_freed), ==, 0);
+	g_fa_freed = NULL;
+	return MUNIT_OK;
+}
+
+static char *fa_routes[] = { "0", "1", "2", "3", "other", "grand", NULL };
+static MunitParameterEnum fa_params[] = { { "route", fa_routes },
+	{ NULL, NULL } };
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -2967,6 +3173,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_freed_task", test_fork_freed_task, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_after_gen_bump", test_fork_after_gen_bump, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, fa_params },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
