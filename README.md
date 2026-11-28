@@ -244,7 +244,7 @@ the *what*.
 xtc ships two release lines.  The LTS line, 2.1.x on `lts/2.1`, gets
 fixes only and is the release marked Latest.  Development releases
 from `main`, named by date (vYYYY.MM.DD) and published as
-pre-releases, carry the new API; `main` is at ABI level **2.3**
+pre-releases, carry the new API; `main` is at ABI level **2.4**
 (`xtc_version_components()`, SONAME libxtc.so.2), and
 `xtc_version_string()` gives the release name.  The compatibility
 promise for 2.x is in `docs/abi-stability.md`; the names renamed in 2.2 keep working as
@@ -268,7 +268,7 @@ What's working today:
 | Layer | Status |
 |---|---|
 | L0 OS substrate | Linux, FreeBSD, illumos runtime-verified; Windows (MinGW/Clang64/MSVC) and macOS OS-layer ports build.  (An AIX/ppc64 OS-layer port compiles in-tree but AIX is NOT supported/maintained -- unverified, off the roadmap.) |
-| L1 I/O | io_uring, epoll, kqueue, poll, select, and illumos event-ports (port_*) runtime-verified (the last on big-endian sparcv9, including its native SIGEV_PORT file-AIO path).  IOCP (Windows) runtime-verified on a host with MinGW (loop/task/timer/wakeup/socket-poll/file-AIO); AIX pollset COMPILES and is code-reviewed but not yet runtime-verified.  Per-commit CI runs Linux, macOS, FreeBSD, and riscv64 at runtime; Windows CI runs an MSVC smoke test and a munit subset on IOCP. |
+| L1 I/O | io_uring, epoll, kqueue, poll, select, and illumos event-ports (port_*) runtime-verified (the last on big-endian sparcv9, including its native SIGEV_PORT file-AIO path).  IOCP (Windows) runtime-verified on real hosts: first with MinGW in 2026-06 (loop/task/timer/wakeup/socket-poll/file-AIO), then under MSVC on Windows Server 2022 through 2026-07 to 2026-09, on santorini for native ARM64 and emulated x64 in 2026-11, and on Windows Server 2025 x64 in 2026-11; `docs/KNOWN_ISSUES.md` carries the per-run detail.  AIX pollset COMPILES and is code-reviewed but not yet runtime-verified.  Per-commit CI runs Linux, macOS, FreeBSD, and riscv64 at runtime; Windows CI runs an MSVC smoke test and a munit subset on IOCP. |
 | L2 event runtime | Done.  Single + multi-loop, work stealing, hand-written `fcontext` asm for 7 CPU families (x86_64, aarch64, arm, ppc64le, riscv64, s390x, sparc64; 10 `.S` + 2 MASM variants covering the SysV / MS-PE / Mach-O ABIs) + the ucontext substrate (the default on targets without a selected `fcontext`) + Win32 fibers.  The bare `__xtc_jump_fcontext` swap is ~4.4 ns on x86_64; a full `xtc_yield` -- the consumer-visible cost, including run-queue turn and per-fiber TLS -- measures ~93 ns/op in `bench_micro` (both on a two-socket x86-64 host, libxtc 2.1.1-37). |
 | L3 primitives | Done.  Channels, processes, sync, RCU, lwlock, lrlock, lockmgr, slab, resource caps, observability. |
 | L4 orchestration | Done.  Supervisors (4 strategies), gen_server, registry, app bringup, hierarchical mctx. |

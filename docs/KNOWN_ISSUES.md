@@ -2478,7 +2478,12 @@ in 28,000.
   `test_preempt_p2 /red_zone_flags` and the forced-tick guards below are the
   sensitive checks, in `make check`.
 
-## OPEN (1.59): known costs of the 1.59 performance work
+## BY DESIGN: what the sqlxtc store costs on disk, and the log's format
+
+Deliberate trade-offs, each with the measurement behind it.  Nothing
+here is an unfixed defect: a reader deciding whether the sqlxtc example
+suits a workload wants these numbers, and several entries name the
+alternative that was measured and declined.
 
 * **The store is larger than SQLite's on disk.**  Measured on stores
   each engine built from the same load (allocated blocks, XFS):
@@ -2489,12 +2494,14 @@ in 28,000.
   | TPROC-C, 10 warehouses | 899 MB | 1,216 MB (1.35x) | 2,303 MB (2.56x) |
   | TPROC-C, 50 warehouses | 4,498 MB | 6,040 MB (1.34x) | 11,413 MB (2.54x) |
 
-  (2.0 for the ledger and 10 warehouses; 1.60: 460 MB and 1,222 MB.
-  1.58: 2.56x and 3.61x for the page file; 1.59: 488 MB, 1.83x, for the
-  ledger.  The 50-warehouse row is 1.59's, not re-measured.)  Where the
-  rest goes:
+  Every row of that table is stale by a release or more, and the storage
+  rewrite below changes the log column outright, so read it as the shape
+  rather than today's number: the ledger and 10-warehouse rows are 2.0's
+  (1.60: 460 MB and 1,222 MB; 1.58: 2.56x and 3.61x for the page file;
+  1.59: 488 MB, 1.83x, for the ledger), and the 50-warehouse row is
+  1.59's.  Where the rest goes:
   * **The log.**  SQLite in WAL mode checkpoints its log back into the
-    database and truncates it.  sqlxtc 2.3 flushes its row log's
+    database and truncates it.  sqlxtc 2.4 flushes its row log's
     nursery into run files once the log written since the last flush
     passes `--checkpoint-mb` (default 64 MiB) and deletes the log
     segments below the flush boundary, so the log segments stay about
@@ -2504,7 +2511,7 @@ in 28,000.
     redesign, so the directory grows with the write volume, not with
     the live data (89 runs and 1.45 GiB after a 10-minute mixed
     write load; 41 runs and 203 MiB for 140 MB of live rows).
-    (Through 2.2 sqlxtc kept a compacted log of the live rows, about
+    (Through 2.3 sqlxtc kept a compacted log of the live rows, about
     the size of the live data.)
     The measurements in the table are 2.0's.
   * **Per-entry overhead.**  Every table row carries a 20-byte version
@@ -2514,15 +2521,16 @@ in 28,000.
     was measured for 2.0 (23 MB less on the ledger) and not adopted: its
     shorter key head made the range reads 2.3-2.8% slower.
   * **Index fill.**  Index leaves split at about 70% full (SQLite's
-    redistribute-before-split keeps about 90%).  2.0 has redistribution
-    as a build option (`-DBT_SHIFT_PCT=80`: 81-83% fill, the ledger page
+    redistribute-before-split keeps about 90%).  Redistribution is a
+    build option (`-DBT_SHIFT_PCT=80`: 81-83% fill, the ledger page
     file 9.6% smaller), off by default because it cost the 16- and
-    64-connection write shapes 7-10%.
+    64-connection write shapes 7-10%.  The default trades disk for write
+    throughput; a build that wants the other side asks for it by name.
   * **Old versions.**  Versions no snapshot can see are reclaimed by
     autovacuum while the server runs, and the rest at a clean close,
-    which leaves none in the page file (2.3: every current version is in
+    which leaves none in the page file (2.4: every current version is in
     the row log, and the page file holds only superseded ones).  Through
-    2.2 a load left about 5 per updated row (the ledger's accounts
+    2.3 a load left about 5 per updated row (the ledger's accounts
     table: 512k versions for 100k rows, 31 MB).  A crash open starts a
     fresh page file, so none survive a crash either.  The pages freed
     are holes on the saved freelist: allocated size drops, the file's apparent
@@ -2533,14 +2541,26 @@ in 28,000.
     a file runs on an io-wq worker).  A clean close trims the unused
     tail; a store that crashes keeps it (at most one step) until its
     next clean close.
-* **The WAL frame checksum is now CRC32C.**  1.59 reads logs written by
+* **The WAL frame checksum is CRC32C, which 1.58 cannot read.**  1.59
+  reads logs written by
   1.58 (FNV-1a frames) and mixed logs, but 1.58 cannot read a 1.59 log.
-  That is expected: downgrades are supported only between LTS releases,
-  to the previous LTS, and there are no LTS releases yet (see
+  That is the downgrade rule working as written, not a compatibility
+  break: a downgrade is supported only between LTS releases,
+  and only to the immediately previous LTS.  2.1 is the first LTS line
+  (`lts/2.1`, 2.1.8 at the time of writing), so within it every 2.1.x
+  reads what every other 2.1.x writes, in both directions, except where
+  a release's notes name a case.  There is no supported downgrade from a
+  development release (a 2.4 tree, or any vYYYY.MM.DD) to 2.1.x, and
+  none from any 1.x to an earlier 1.x: 1.x predates the LTS lines
+  entirely.  See
   [ABI stability]({{ '/reference/abi-stability/' | relative_url }}),
-  "Long-term support").
+  "Long-term support and release lines" and "Downgrades".
 
-## OPEN (1.58): sqlxtc buffer-pool sizing and the hot-row hold
+## BY DESIGN: sqlxtc pool sizing, restart cost, and the hot-row hold
+
+Four deliberate behaviours of the sqlxtc example's storage, each
+measured, plus the one cost a later release removes (the index rebuild,
+which phase (f) of the storage redesign replaces with index redo).
 
 * **The buffer pool is sized from the store and from memory;
   `--storage-frames` pins
@@ -2549,7 +2569,7 @@ in 28,000.
   TPROC-C at 10 warehouses (about 7 GB) on a 128-vCPU host, 262144 pages
   (1 GiB) measured best (49.8k tpmC at 8 connections) and smaller pools
   spent most of their CPU in the CLOCK sweep (65536 pages: `evict_one`
-  78% of the server at 8 connections, 8.4k tpmC).  Since 2.3 a server
+  78% of the server at 8 connections, 8.4k tpmC).  Since 2.4 a server
   given no `--storage-frames` sizes the pool itself: a quarter of the
   bytes of the page file and the run files, but no more than a quarter
   of `xtc_mem_max()` (the cgroup v2 `memory.max` of its own cgroup, else
@@ -2571,10 +2591,10 @@ in 28,000.
 * **A checkpoint costs CPU and write bandwidth while it runs.**  When
   the log written since the last flush passes `--checkpoint-mb`
   (default 64 MiB), or the nursery passes 65536 rows, the nursery is
-  written into a run file (2.3; through 2.2 every live row was dumped
+  written into a run file (2.4; through 2.3 every live row was dumped
   into a new log).  Commits keep running during the flush.
 * **Restart after an unclean stop rebuilds the indexes.**  The row
-  log's recovery replays one nursery of log (2.3); after a clean
+  log's recovery replays one nursery of log (2.4); after a clean
   shutdown, which flushes a nursery past a sixteenth of its bound,
   almost nothing.  After a crash the
   page file starts empty (it holds only the indexes and the superseded
@@ -2585,32 +2605,35 @@ in 28,000.
   1,511-1,582 ms with two (one single-column, one composite), so about
   0.2 s per million rows plus about 0.65 s per million per secondary
   index.  A crash open of a 200k-row table with
-  no secondary index took 25-27 ms with a cold page cache (2.3 phase b;
-  478-482 ms before the row log).  Through 2.2 it
+  no secondary index took 25-27 ms with a cold page cache (2.4 phase b;
+  478-482 ms before the row log).  Through 2.3 it
   replayed the whole log: a 10-warehouse TPROC-C store killed after
   150 s of load at 8 connections took 47 s to reopen (1.58: 71 s).  After
   a clean SIGTERM drain it reopens in a fraction of a second, because
-  the page file and its indexes are trusted.  Phase (f) of the storage
-  redesign replaces the rebuild with index redo.
+  the page file and its indexes are trusted.  The rebuild is the one
+  item here that a later release removes rather than accepts: phase (f)
+  of the storage redesign gives the indexes their own redo.  Since 1.59
+  the engine keeps no double-write ring either (it protected nothing in
+  this mode and cost about 1,000 fdatasyncs a second under TPROC-C).
 * **TPROC-C scaling is bounded by hot rows.**  A Payment holds its
   warehouse row from its first UPDATE to COMMIT (about 9 ms at 32
   connections), so throughput per warehouse levels off; connections
-  beyond a few per warehouse wait on row intents.
+  beyond a few per warehouse wait on row intents.  That is TPC-C's own
+  contention on a small warehouse count, not a limit of the engine: the
+  workload names the hot row, and no storage layer can let two
+  transactions hold one row's write intent at once.
 * **Conflicts are reported, not hidden.**  SNAPSHOT and stronger fail a
   conflicting write at the statement with "could not serialize"; the
   transaction is then aborted (later statements fail until ROLLBACK).
   READ COMMITTED, autocommit, and a transaction's first statement re-run
   on a fresh snapshot (at most 8 times), waiting for the row's holder
-  first.
+  first.  Reporting the conflict is the correct behaviour for snapshot
+  isolation, and the retry rules above are the contract, not a defect to
+  work around.
 * **Rows over about 1,000 bytes go out of line.**  Since 1.59 an inline
   entry on 4 KiB pages holds up to 1,010 bytes (1.58: 506), so TPROC-C's
   662-byte customer row stays inline; a larger value goes out of line on
   its own pages.
-* **A crash rebuilds the indexes.**  After an unclean stop the store
-  replays its (compacted) log and rebuilds every secondary index (see
-  above).  Since 1.59 the engine keeps no double-write ring (it protected
-  nothing in this mode and cost about 1,000 fdatasyncs a second under
-  TPROC-C).
 
 ## RESOLVED (1.58): sqlxtc SQL compatibility and TPROC-C, and a bare-coroutine UAF
 
@@ -2793,12 +2816,14 @@ and no existing public struct changed size.  See `xtc_batch(3)`, the
 scheduling guide, and `examples/13_gpu_batching` (OpenCL Mandelbrot) and
 `examples/14_hetero_batching` (GPU + NPU capstone).
 
-**Limitation through 2.1: the FENCE exec kind was native-only.**  The
+**The FENCE exec kind reached the simulator in 2.2.**  Through 2.1 the
 simulation backend had no hook to make a registered fd ready at a
-virtual time, so a FENCE group (which parks on a device fd) was not
-sim-reachable.  2.2 adds that hook, `xtc_sim_fd_ready_at` (below); the
-FENCE kind and `xtc_accel_wait_fence` now run under DST with a
-simulated device's fd (test_sim_fd_ready).
+virtual time, so a FENCE group, which parks on a device fd, was not
+sim-reachable.  2.2 added that hook, `xtc_sim_fd_ready_at` (below), and
+the FENCE kind and `xtc_accel_wait_fence` have run under DST with a
+simulated device's fd since (`test/sim/test_sim_fd_ready.c`).  2.4
+extends the kind to FreeBSD and illumos as well (see the
+`xtc_accel_wait_fence` entry at the top of this document).
 
 **Limitation (NOT a libxtc bug): Intel compute-runtime 26.18 GPU
 readback segfault.**  On a Lunar-Lake Arc iGPU with Intel
@@ -3124,11 +3149,14 @@ Symbol versions (`XTC_2.0`) and stability tiers complete the contract;
 see `docs/abi-stability.md`.
 
 ---
-## OPEN (1.56): sqlxtc recovery, kaka scope, and other example limits
+## BY DESIGN: the limits of the example programs
 
 The example programs are teaching code built on libxtc's public API.
 After the 1.55.0 production-readiness review their durability and
-isolation defects were fixed (1.56); what remains is recorded here.
+isolation defects were fixed (1.56); what follows is the scope each one
+was written to, not a list of unfinished work.  Where an entry names
+later work (the index redo, the per-sector torn-write marker) it says
+which storage phase does it.
 
 * **sqlxtc row and key limits.**  A row (all its columns, encoded) is at
   most 4096 bytes in sqlxtc's native SQL engine (`XS_VMAX` in xstore.c,
@@ -3140,23 +3168,28 @@ isolation defects were fixed (1.56); what remains is recorded here.
   out of line), which the SQL layer does not reach yet.  A key is at most
   `bt_max_key()` bytes (498 on the default 4 KiB page), so an indexed
   TEXT/BLOB value longer than about 470 bytes cannot be indexed; the
-  index insert is refused.
+  index insert is refused.  The 4096-byte bound is the example's choice:
+  every record path in vexec.c uses a stack buffer of that size, and
+  raising it means heap-allocating them all in code written to be read.
+  `test_btree_limits` pins both bounds.
 * **sqlxtc crash recovery rebuilds every index.**  It does not yet
   trust the on-disk pages, their double-write buffer, or page LSNs
   (`xstore_recover_inplace` is exercised by tests only).  The row log's
   own recovery replays the log from the last flush boundary (one
-  nursery), and the rows are no longer in the page file (2.3), but the
-  index rebuild is proportional to the table until a later release
-  gives the indexes their own redo.
+  nursery), and the rows are no longer in the page file (2.4), but the
+  index rebuild is proportional to the table until phase (f) of the
+  storage redesign gives the indexes their own redo.
 * **sqlxtc fail-stops on a log I/O error.**  Any write-ahead-log write or
   fsync error (ENOSPC, EIO, EFBIG) fails the transactions in that batch
   and every later write with an I/O error until the server restarts;
   acknowledged commits are durable.  A nursery flush that keeps failing
-  does the same once the nursery is at twice its bound (2.3).  The
+  does the same once the nursery is at twice its bound (2.4).  The
   superblock (clean flag) is a single pwrite at offset 0, not
-  double-written.  Damage in an older log segment, a missing segment, or
+  double-written: it is one 4 KiB sector holding a clean flag, and a torn
+  one reads as unclean, which is the safe answer and the reason it needs
+  no second copy.  Damage in an older log segment, a missing segment, or
   a log that ends short of where a clean close left it refuses the
-  start, naming it (2.3); only the newest segment's torn tail is cut.
+  start, naming it (2.4); only the newest segment's torn tail is cut.
   The torn-tail test is "some 512-byte file-aligned sector of the
   failing frame's extent is all zero" (a sector the write never
   reached), so a frame whose row LEGITIMATELY holds an all-zero sector
@@ -3170,26 +3203,32 @@ isolation defects were fixed (1.56); what remains is recorded here.
   one-file log of v2026.11.23 and earlier does for every payload; after
   a clean close this format refuses the store instead, and the open logs
   at WARN the frames and bytes it discarded.  Closing it needs
-  per-sector evidence in the frame -- a frame-header checksum cannot,
+  per-sector evidence in the frame (a frame-header checksum cannot,
   since the torn image and the flipped-bit image have byte-identical
-  valid headers -- so storage phase (c)/(d) gives the writer a
+  valid headers), so storage phase (c)/(d) gives the writer a
   guaranteed non-zero marker byte in every 512-byte sector a frame
   covers.
-* **sqlxtc serialization failures.**  SNAPSHOT, REPEATABLE READ and
+* **sqlxtc serialization failures are reported to the client.**
+  SNAPSHOT, REPEATABLE READ and
   SERIALIZABLE fail a write-write conflict at the conflicting statement
   (1.58: row write intents; before 1.58, at COMMIT) with "could not
-  serialize access due to concurrent update".  Clients must retry.
+  serialize access due to concurrent update".  Clients must retry, which
+  is snapshot isolation's contract rather than a gap in the engine.
   Autocommit statements re-run on a stale conflict instead (2.3.0: a
   multi-row INSERT too, which then reports a lost key race as UNIQUE);
   a deadlock still fails one of them.
 * **kaka is not Kafka.**  It spawns one proc per connection, has no
   consumer-group membership/rebalancing, no time-based retention, and no
   METADATA request.  Produces are acknowledged only after a group-commit
-  fdatasync (`--fsync-interval-ms` relaxes this).
+  fdatasync (`--fsync-interval-ms` relaxes this).  Those absences are
+  the example's scope line: it demonstrates a durable log over libxtc's
+  API, and a broker's cluster protocol would bury that.
 * **rexis `--cores` pins; it does not add threads.**  The server runs one
   event loop unless `--loops=N` is given; with N > 1 the connections
   spread over N loops but every command still takes one keyspace latch,
-  so writes do not run in parallel.  `--max-memory` bounds the keyspace
+  so writes do not run in parallel.  Sharding the keyspace would be a
+  redesign of an example, not a library gap.  `--max-memory` bounds the
+  keyspace
   and every client's query/output buffers; a client over its output
   limit is disconnected.  A value of 4 KiB or more that a GET reply is
   still sending stays allocated (and charged to the client's budget)
@@ -3198,31 +3237,51 @@ isolation defects were fixed (1.56); what remains is recorded here.
   process is reaped, the kernel can still accept a connection on its
   listening socket and then reset it.  Nothing is acknowledged on such a
   connection; a client retries.  A graceful SIGTERM closes the listener
-  first and is unaffected.
+  first and is unaffected.  The window is the kernel's: a listening
+  socket's backlog lives until its last descriptor closes, and nothing
+  in the example can close one faster than SIGKILL already did.
 
-## OPEN (1.56): late or deferred kills, and poll/select scaling
+## BY DESIGN: deferred kills, handle lifetimes, and poll/select scaling
 
-* `xtc_exit_pid` reaching a proc in an `xtc_aio_*` operation or an
+Four library contracts a caller has to know, each deliberate.
+
+* **A kill into a kernel-owned or pool-owned operation is deferred.**
+  `xtc_exit_pid` reaching a proc in an `xtc_aio_*` operation or an
   `xtc_blocking_run` offload is delivered when that operation returns
-  (the kernel, or the pool worker, owns the frame until then); see
+  (the kernel, or the pool worker, owns the frame until then) and
+  reports `XTC_KILL_DEFERRED`; see
   "CHANGED (2.0): late kills" for the measured delays.  `xtc_await` and
-  every other park deliver at once.
-* `xtc_timer_set` with a non-NULL `out_timer`: a handle that is never
+  every other park deliver at once.  2.4 extends the same contract to
+  the new path operations (`xtc_aio_open`, `_stat`, `_rename`, `_unlink`
+  and `_dir_read`).  Real cancellation would mean an
+  `IORING_OP_ASYNC_CANCEL` plus a per-operation cancel path and a
+  cancellation story for a pool thread that is already inside a blocking
+  call; delivering on return, and saying so in the return value, was
+  chosen over that.
+* **An `xtc_timer_set` handle is the caller's to release.**  With a
+  non-NULL `out_timer`, a handle that is never
   passed to `xtc_timer_detach` stays allocated (~128 B) until
   `xtc_loop_destroy`.  Pass NULL when no handle is needed.  The leak is
   bounded but used to be silent; since 2.4 the loop counts the handles
   it has handed out and not taken back, `xtc_loop_destroy` logs a
   non-zero count at `XTC_LOG_DEBUG`, and `xtc_inspect_loops` publishes
   the live count as `xtc_loop_info`'s `timers_held`.  A non-zero count is
-  not an error on its own -- a live timer's handle is legitimately held
-  until it fires or is cancelled -- but one that only grows is a caller
-  forgetting to detach.
-* The poll and select backends do O(registered fds) work per wait,
-  inherent to poll(2)/select(2): measured 216k round-trips/s with no idle
-  connections, 57k at 10k idle and 7.5k at 30k idle.  Use epoll or
-  io_uring for many mostly-idle connections.
-* There is no built-in TLS handshake or idle timeout.  Bound them with
+  not an error on its own, since a live timer's handle is legitimately
+  held until it fires or is cancelled, but one that only grows is a
+  caller forgetting to detach.
+* **The poll and select backends do O(registered fds) work per wait.**
+  That is poll(2) and select(2)'s own interface: the kernel takes the
+  whole set on every call, so no implementation can do better.  Measured
+  216k round-trips/s with no idle
+  connections, 57k at 10k idle and 7.5k at 30k idle.  Use epoll,
+  io_uring, kqueue or event ports for many mostly-idle connections;
+  these two backends exist for portability, not for scale.
+* **There is no built-in TLS idle timeout.**  Bound one with
   `xtc_proc_wait_fd` timeouts; `xtc_tls(3)` DEADLINES shows the pattern.
+  How long an idle connection may live is application policy, and the
+  mechanism to enforce it is already public.  The handshake is no longer
+  in this bullet: 2.4 added `xtc_tls_handshake_deadline`, which runs the
+  whole handshake under one absolute `xtc_clock_mono` deadline.
 
 ## RESOLVED (2.0): valgrind memcheck reported libxtc fiber stacks as invalid
 
@@ -3521,43 +3580,65 @@ ptrace LSan needs, so LSan silently no-ops there.  The lost-wakeup
 guarantee the reproducer checks is covered leak-clean under DST by
 test/sim/test_sim_wake_park.c.
 
-## Platform runtime-verification status (1.x readiness, B2)
+## Platform runtime-verification status (2.4)
 
-For an honest 1.x stance, here is exactly which platforms run at
-RUNTIME (the full test suite executes) versus which only COMPILE:
+Which platforms run the test suite at RUNTIME versus which only compile,
+with the date each was last verified.  A platform in per-commit CI
+carries no date: every push is its verification.
 
 - Linux (epoll + io_uring), macOS (kqueue): runtime-verified on every
-  commit in CI.
-- FreeBSD 15 (clang, kqueue): NOW in per-commit CI via a FreeBSD VM
-  on the Linux runner (vmactions/freebsd-vm) -- full gmake check.  Also
-  re-verified by hand on the FreeBSD host (nuc, 2026-07, gmake check
-  passes).
-- RISC-V 64 (Linux, gcc): NOW in per-commit CI via QEMU user-mode
-  emulation (riscv64-qemu job: cross-arch build + C unit + property
-  suites) -- catches width/endian/atomics bugs.  Also re-verified on a
-  native RISC-V host (rv, 2026-07, full make check passes).
-- illumos (SunOS 5.11, UltraSPARC v9 / sparcv9 big-endian, gcc, event
-  ports): re-verified against the tree (2026-07 host was unreachable
-  this round; last full gmake check passed 2026-07, including the
-  property suites on big-endian SPARC, OpenSSL 3, and the native
-  event-port file-AIO path (SIGEV_PORT -> PORT_SOURCE_AIO) incl.
-  /aio/roundtrip).  NOT in per-commit CI -- deliberately: there is no
-  GitHub illumos runner, and running OmniOS/OpenIndiana in a nested
-  QEMU VM on the Linux runner is slow and flaky enough that it is not
-  worth the per-commit cost (unlike FreeBSD's mature vmactions VM or
-  RISC-V's fast qemu-user).  illumos stays a periodic manual
-  re-verification (an x86_64 illumos-in-CI experiment is a possible
-  future item, but not "easy").
-- Windows: the IOCP runtime (AFD socket poll, cross-thread wakeup,
-  file AIO) was RUNTIME-verified on a Windows host with MinGW (2026-06
-  -- see "IOCP backend status" below; three bugs found and fixed).
-  Per-commit Windows CI remains an MSVC xtc.lib + smoke build.
-- AIX (pollset): compiles, code-reviewed, no test host.
+  commit in CI.  macOS also had its first NATIVE run (outside the CI
+  runner) on 2026-11-27, on an Apple M1 under macOS 15.8.3: 144 C tests
+  and 48 shell tests pass, and `make check-dst` is green there (80 OK,
+  0 FAIL) for the first time, since the determinism guard did not
+  compile on Darwin until 2.4.
+- FreeBSD 15 (clang, kqueue): in per-commit CI via a FreeBSD VM on the
+  Linux runner (vmactions/freebsd-vm), full `gmake check` plus the USDT
+  probe checks under the real DTrace.  Also verified by hand on a
+  FreeBSD 15.1 host, 2026-11-26: build with 0 warnings, `gmake -k check`
+  all tests passed, 45 shell tests, `check-dst` 87 OK.
+- RISC-V 64 (Linux, gcc): in per-commit CI via QEMU user-mode emulation
+  (the riscv64-qemu job: cross-arch build plus the C unit and property
+  suites), which catches width, endian and atomics bugs.  Also verified
+  on a native RISC-V host, 2026-11-26: build with 0 warnings,
+  `make -k check` all tests passed, 45 shell tests.
+- illumos (SunOS 5.11, gcc, event ports): verified by hand on an x86-64
+  illumos host, 2026-11-26, as part of the 2.1.8 qualification: build
+  with 0 warnings, `gmake -k check` all tests passed (140 C tests, 45
+  shell tests).  The 2.1.7 and 2.1.8 rounds found and fixed four shell
+  test portability defects there, which no other platform had surfaced,
+  because the check loop stops at the first failure and the earlier
+  releases never reached the later scripts.  A big-endian sparcv9 host
+  ran the suite in 2026-07, including the property suites, OpenSSL 3 and
+  the native event-port file AIO (`SIGEV_PORT` to `PORT_SOURCE_AIO`);
+  that host is the byte-order coverage and is not run every round.
+  illumos is NOT in per-commit CI, deliberately: there is no GitHub
+  illumos runner, and running OmniOS or OpenIndiana in a nested QEMU VM
+  on the Linux runner is slow and flaky enough not to be worth the
+  per-commit cost (unlike FreeBSD's mature VM action or RISC-V's fast
+  qemu-user).  It stays a periodic manual re-verification; an x86-64
+  illumos CI experiment is a possible future item, not an easy one.
+- Windows (IOCP): the backend is runtime-verified, most recently on
+  2026-11-27 on Windows Server 2025 x64 under MSVC 19.44, where the
+  `dist/build_msvc.bat` gate was green with 0 failures.  See "IOCP
+  backend status" below for the full verification history and the one
+  open AFD driver defect.  Per-commit Windows CI stays an MSVC
+  `xtc.lib` plus smoke build; the hard gate runs on a host by hand, by
+  decision.  A handful of tests do not run there and cannot: they use
+  `socketpair(AF_UNIX)`, `fork()`, `getrusage` or POSIX signals, which
+  Win32 has no clean equivalent for, and `xtc_osproc_*` is
+  `XTC_E_NOSYS` on Windows by design.  One of them, `test_pgmock_smoke`,
+  is a mechanical Winsock port rather than a design limit, and is
+  wanted; it waits on host time, not on a decision.
+  `docs/windows-matrix.md` carries the per-test status.
+- AIX (pollset): compiles only, never built or run in CI, and not a
+  supported target.  See "AIX: not a supported target" below for the
+  reasons; it is a decision, not a gap to file.
 
-## RESOLVED (partial): native stack backtrace beyond execinfo
+## RESOLVED: native stack backtrace beyond execinfo
 
-**Status:** real backends added; one (Windows) remains compiled-but-not-
-runtime-verified for lack of a Windows host.
+**Status:** real backends added, and every one of them has run on its
+platform.
 
 **Previous issue:** `src/os/os_backtrace.c` had only the execinfo backend
 (glibc/macOS/BSD) and a no-op stub everywhere else, so musl and Windows
@@ -3589,13 +3670,20 @@ got an empty C backtrace in `xtc_dump` / the panic+crash handler.
     passes on frame count alone.
   - All three Unix variants compile `-Wall -Wextra -Wpedantic` clean.
 
-**NOT runtime-verified (honest gaps):**
-  - The Windows DbgHelp path is COMPILED-NOT-RUNTIME-VERIFIED: it
-    cross-compiles clean with mingw-w64 and links with `-ldbghelp`, but
-    no Windows machine in the CI matrix exercises it.  Reviewed against
-    the Win32 DbgHelp API docs; same status as `src/io/io_aix.c`.
-  - Platforms with neither execinfo nor libunwind still get the honest
-    no-op stub (`__os_backtrace_supported()` returns 0).
+**Verified on Windows (2026-08, cloud Windows Server 2022, MSVC 2022):**
+the DbgHelp path ran on the host.  `test/m12/test_backtrace_win.c`, a
+plain exit-0/1 driver written for this (munit needs `<sys/wait.h>`),
+captured 5 frames from a known call nest and `SymFromAddr` resolved a
+function name in the symbolized output.  `m12/test_backtrace` itself is
+in the `dist/build_msvc.bat` gate, which has been all-pass on every host
+run since.  The source comment in `os_backtrace.c`'s `_WIN32` arm still
+reads "COMPILED BUT NOT RUNTIME-VERIFIED"; the comment is stale, the
+backend is verified.
+
+**The honest remaining gap:** a platform with neither execinfo nor
+libunwind still gets the no-op stub, and says so
+(`__os_backtrace_supported()` returns 0) rather than pretending to walk
+a stack.
 
 See `docs/guide/debugging.md` for the per-platform symbolization matrix.
 
@@ -3801,33 +3889,68 @@ unchanged and still passes the full scenario.
 
 ## IOCP backend status (Windows)
 
-**Status:** round-2 native rewrite; the smoke test now runtime-verifies
-more of it on santorini (VS18, ARM64).  As of 2026-07 the MSVC smoke
-gate passes: version, strerror, clocks, slab, lwlock, SEH fault
-containment, xtc_fs, selective_receive (IOCP wakeup ordering),
-single-op AND multi-op native file AIO (overlapped pwrite/pread reaped
-from the port), and cross-thread wakeup coalescing (256 foreign
-xtc_send via PostQueuedCompletionStatus) all pass on the real host.
+**Current status: the Windows IOCP backend is runtime-verified.**  Every
+part of it has executed on a real Windows host: the AFD socket poll and
+its level-triggered re-arm, the cancel and registration lifetime under
+churn, the cross-thread `PostQueuedCompletionStatus` wakeup and its
+coalescing, the native file AIO reaped from the completion port, and the
+AFD repoll sweep's idle cost.  The `dist/build_msvc.bat` munit subset is
+a hard gate (all-pass, 0 warnings under `/WX`) and runs on a Windows
+host by hand; per-commit CI builds `xtc.lib` plus the smoke test.  One
+open platform defect remains, and it is the AFD driver's, not libxtc's:
+an asynchronous AFD poll never completes on a later readiness, which
+item 4 below works around and measures.
 
-ONE scenario was a SKIP through v1.20.1 and is now FIXED (with a
-documented workaround, not a root-cause fix in the AFD driver itself --
-see item 4 below): the loopback-socket connect/accept/echo over the AFD
-poll path (smoke_sock_server / smoke_sock_client) now passes on a cloud
-Windows Server 2022 host, verified across 5+ consecutive smoke runs, a
-ASan build (7/8 clean; the 1/8 failure is a pre-existing, unrelated
-flake documented separately below), and a dedicated CPU-scale test at
-1,000/2,000/5,000/10,000 idle pending sockets (0.00% measured CPU at
-every size).
+The verification runs behind that, newest first:
 
-**Status note (2026-07):** substantial progress on an MSVC Windows host
-(Windows Server 2022, cloud VM); SEVEN real bugs found and fixed across two
-work sessions (three in the IOCP round below, plus four more --
-poll-timeout, pthread retval, thread affinity, slab mmap zero-fill --
-in the full test-surface sweep; see the sweep update further down and
-docs/windows-matrix.md); the one then-remaining item (tnt/test_tnt)
-turned out not to be a bug at all -- see the tnt entry above -- and a
-EIGHTH real bug (the raw EXCEPTION_* DOWN reason) was found in 2026-09
-by getting m8/test_proc to run on the host:
+* 2026-11-27, Windows Server 2025 x64, MSVC 19.44: the whole gate green,
+  rc 0, 0 failures, with the one POSIX-only driver skipping
+  (`tnt/test_tnt`).  Every leg ran: the ml64 fcontext assembly, the
+  library, the smoke test, the deprecated-name bridges, C++ coexistence
+  for each installed header alone and all of them linked together, the
+  munit subset, and the standalone driver.
+* 2026-11-27, santorini, MSVC 19.4x native ARM64 and emulated x64, plus
+  clang64: `m8/test_proc_wait_fd` ported and added to the gate, 4 cases
+  passing and 1 Linux-only case skipping on each toolchain.
+* 2026-09-09, cloud Windows Server 2022 x86-64, MSVC 19.44: the full
+  munit `m8/test_proc` runs on the host, 18 of 18 cases passing and 1
+  skipping (`/fault_escalate`, which needs `fork()`), including the
+  historically suspect `/selective_receive`.  This run found the eighth
+  real Windows bug (a contained fault's DOWN reason carried a raw
+  `EXCEPTION_*` code).
+* 2026-08, cloud Windows Server 2022 VM, 8 vCPUs, MSVC 2022 Build Tools:
+  the four IOCP-runtime smoke scenarios all pass on real Windows, which
+  is the run that closed the round-2 "not yet executed on Windows"
+  gap.  Native IOCP file AIO (8 overlapped pwrite/pread at distinct
+  offsets reaped from the port), cross-thread wakeup (256 foreign
+  `xtc_send` coalesced through `PostQueuedCompletionStatus`), loopback
+  socket echo through the AFD poll with its level-triggered re-arm, and
+  the AFD repoll sweep at 256 idle pending sockets (batched, not one
+  syscall per socket).  The DbgHelp backtrace backend was
+  runtime-verified in the same run (`test/m12/test_backtrace_win.c`: 5
+  frames captured, `SymFromAddr` resolved a known function name).
+* 2026-07, cloud Windows Server 2022, full MSVC test-surface sweep:
+  every `TESTS_C` test built and run individually, and the gate grew
+  from a curated 16 tests to the all-pass hard gate it is now.  Seven
+  real bugs were found and fixed across two sessions, three of them in
+  the IOCP work below and four in the sweep (the poll timeout, the
+  pthread return value, thread affinity, and the slab mmap zero-fill);
+  the one then-remaining item (`tnt/test_tnt`) turned out not to be a
+  bug at all, since `xtc_tnt` is compiled out on Windows (see the tnt
+  entry above).
+* 2026-07, the same host: the loopback-socket connect/accept/echo over
+  the AFD poll path (`smoke_sock_server` / `smoke_sock_client`), a SKIP
+  through v1.20.1, passes.  Verified across 5 or more consecutive smoke
+  runs, an ASan build (7 of 8 runs clean; the eighth hits the unrelated
+  pre-existing flake documented below), and a CPU-scale test at 1,000,
+  2,000, 5,000 and 10,000 idle pending sockets (0.00% measured CPU at
+  every size).  It is a workaround, not a root-cause fix in the AFD
+  driver: see item 4.
+* 2026-06, a Windows host with MinGW: the first runtime verification of
+  the IOCP runtime (AFD socket poll, cross-thread wakeup, file AIO),
+  which found and fixed the first three bugs below.
+
+The four bugs the 2026-07 IOCP round found, and what each fix was:
 1. FIXED -- the AFD poll IOCTL code was wrong.  It was built as
    CTL_CODE(0x12, 9, METHOD_BUFFERED, FILE_ANY_ACCESS) = 0x00120024;
    the AFD driver rejected every poll with STATUS_INVALID_DEVICE_REQUEST
@@ -3886,19 +4009,22 @@ by getting m8/test_proc to run on the host:
    measured 0.00% CPU at 1,000/2,000/5,000/10,000 idle pending sockets
    (one cheap syscall per up-to-64 sockets when nothing is ready).
 
-   Latency caveat (measured, not theoretical): GetQueuedCompletionStatusEx's
+   Latency caveat, and a deliberate decision (measured, not
+   theoretical): GetQueuedCompletionStatusEx's
    millisecond timeout is quantized to the process's current Windows
    timer resolution, which defaults to ~15.6 ms (the classic 64 Hz
    system tick) unless something has raised it.  On the cloud host used
    for this work the observed worst-case echo latency was ~15.6 ms
    regardless of the 8 ms constant; calling timeBeginPeriod(1) (from
    ANY process on the system, not necessarily this one) measured
-   ~3-5 ms instead.  libxtc does not call timeBeginPeriod itself -- it
+   ~3-5 ms instead.  libxtc does not call timeBeginPeriod itself, and
+   will not: it
    would raise the SYSTEM's timer resolution for as long as this
    process runs, a global side effect this project does not impose on
    an embedder's behalf (the same reasoning as not pinning threads to
    cores).  An application that wants tighter Windows socket-readiness
-   latency than the default tick can call timeBeginPeriod(1) itself.
+   latency than the default tick can call timeBeginPeriod(1) itself, and
+   then owns the side effect.
 
    This is a workaround, not a fix to the AFD driver's own behavior --
    if a future Windows version or driver starts posting the completion
@@ -3909,11 +4035,9 @@ by getting m8/test_proc to run on the host:
    .agent/AFD_ASYNC_COMPLETION_2026-07.md.
 
 **Update (2026-07, full MSVC test-surface sweep, cloud Windows Server
-2022):** every `TESTS_C` test was built + run individually under
-cl.exe 2022 and the Windows gate grew from 16 to a 100-test HARD GATE
-(`build_msvc.bat` step 5, all-pass, 0 warnings under `/WX`; per-test
-matrix in docs/windows-matrix.md).  Four more real bugs were found
-and fixed on the host, plus the poll-timeout bug below:
+2022):** the sweep in the history above found four more real bugs on the
+host, besides the poll-timeout bug it shares with the IOCP round (the
+per-test matrix is in docs/windows-matrix.md):
 
 5. FIXED -- `xtc_io_poll` ignored its caller timeout across AFD repoll
    slices.  It capped the wait to the 8 ms sweep interval and returned
@@ -3968,7 +4092,7 @@ MSVC builds (the `/WX` zero-warning gate) and the plain smoke run never
 exhibit it.  Tracked as a documented flake, not a release blocker;
 re-running the smoke binary passes.
 
-### Round 2 (current source): native completion port + AFD poll
+### Round 2 (the current source): native completion port + AFD poll
 
 `src/io/io_iocp.c` was rewritten from the round-1 readiness emulation
 to a native completion-port design (details in
@@ -3989,77 +4113,45 @@ to a native completion-port design (details in
     never dangles.  `dist/configure.ac` adds `-lntdll`;
     `dist/build_msvc.bat` links `ntdll.lib`.
 
-**What is verified (Linux dev host this round):** cross-compiles clean
-with mingw-w64 gcc 14.3.0 `-std=c11 -Wall -Wextra`, links into a
-PE32+ binary against `-lntdll -lws2_32`, and leaves the Linux build
-untouched (`io_iocp.c` is `XTC_IO_BACKEND_IOCP`-only -- an empty TU on
-Linux; the full C munit suite stays green on epoll/uring).
+The rewrite also cross-compiles clean with mingw-w64 gcc 14.3.0
+`-std=c11 -Wall -Wextra`, links into a PE32+ binary against `-lntdll
+-lws2_32`, and leaves the Linux build untouched (`io_iocp.c` is
+`XTC_IO_BACKEND_IOCP`-only, an empty translation unit on Linux).
 
-**What is NOT verified:** the backend has NOT executed on Windows.
-The AFD poll correctness, the level-triggered re-arm (no busy-loop, no
-dropped edges), the cancel/lifetime under churn (no double-free, no
-freeing a kernel-owned OVERLAPPED), the wakeup coalescing/ordering,
-and the file-AIO port round-trip must all be validated on santorini
-before this is production quality.  Same reviewed-but-untested status
-as `src/io/io_aix.c`.  This rewrite is the suspected fix territory for
-the `test_proc::selective_receive` flake (the wakeup ordering changed),
-but that cannot be confirmed without the host.
+Its own runtime verification arrived in the 2026-08 run in the history
+above, which is also where `test_proc`'s `/selective_receive` stopped
+being a suspected wakeup-ordering flake: the case passes on the host
+(2026-09) and is in the gate.  `test/msvc/smoke.c`'s four IOCP-runtime
+scenarios are the Windows regression guard for the design:
 
-**RUNTIME-VERIFIED (2026-08, cloud Windows Server 2022 VM, 8 vCPUs, MSVC
-2022 Build Tools):** the four IOCP-runtime smoke scenarios below ALL
-PASS on real Windows -- native IOCP file AIO (8 overlapped pwrite/pread
-at distinct offsets), cross-thread wakeup (256 foreign xtc_send via
-PostQueuedCompletionStatus coalescing), loopback socket echo via AFD
-poll (level-triggered re-arm), and the AFD repoll-sweep scale (256 idle
-pending sockets, batched probe, not O(n)/socket).  Additionally the
-MSVC munit subset (16 tests across m0/m1/m10/m11/m14) builds and passes
-16/16 (after fixing the per-milestone munit git-symlink checkout on
-Windows -- see dist/build_msvc.bat), and the DbgHelp backtrace backend
-is runtime-verified (test/m12/test_backtrace_win.c: 5 frames captured,
-SymFromAddr resolved a known function name).  The historical
-"awaiting a santorini run" text is kept below for provenance.
-
-**(historical) Smoke coverage WRITTEN, awaiting a santorini run (NOT yet verified):**
-`test/msvc/smoke.c` now drives four IOCP-runtime scenarios beyond the
-already-verified strerror/clocks/slab/lwlock/fault-containment set.
-They COMPILE (cross-checked with mingw-w64 gcc 14.3.0 `-std=c11 -Wall
--Wextra -fsyntax-only` against the real Windows headers, with the MSVC
-pthread shim forced into its `_MSC_VER` path) but have NOT been built
-or run under cl.exe on a Windows host:
-
-  - `smoke_aio_proc` (pre-existing): a single overlapped pwrite+pread
-    round-trip at offset 0 -- the file-AIO port round-trip.
-  - `smoke_aio_multi_proc` (new): several positioned overlapped
-    pwrite/pread ops at distinct offsets in one loop run, so more than
-    one AIO completion is reaped from the port per run (the reap loop,
-    not just a single completion).
-  - `smoke_xt_worker` + `smoke_xt_sender` (new): a foreign OS thread
-    bursts `xtc_send` at a batch of parked worker procs, exercising the
+  - `smoke_aio_proc`: a single overlapped pwrite+pread round-trip at
+    offset 0, the file-AIO port round-trip.
+  - `smoke_aio_multi_proc`: several positioned overlapped pwrite/pread
+    ops at distinct offsets in one loop run, so more than one AIO
+    completion is reaped from the port per run (the reap loop, not just
+    a single completion).
+  - `smoke_xt_worker` + `smoke_xt_sender`: a foreign OS thread bursts
+    `xtc_send` at a batch of parked worker procs, exercising the
     cross-thread `PostQueuedCompletionStatus` wakeup and its coalescing
     (`__xtc_io_iocp_wakeup_post`); the loop must reap every delivery and
     return once all workers exit.
-  - `smoke_sock_server` + `smoke_sock_client` (new): a 127.0.0.1
+  - `smoke_sock_server` + `smoke_sock_client`: a 127.0.0.1
     connect/accept/echo driven entirely by `xtc_proc_wait_fd` on the
-    raw Winsock socket fds -- the AFD poll fast path and its
+    raw Winsock socket fds, which is the AFD poll fast path and its
     level-triggered re-arm (WRITABLE for connect completion, READABLE
-    for accept, then READABLE/WRITABLE for the echo).  Send/recv is raw
-    Winsock in the test so its error handling does not depend on any
-    errno mapping in the library net helpers; if a listen port cannot
-    be bound on the runner the scenario SKIPS rather than fails.
+    for accept, then READABLE and WRITABLE for the echo).  Send and recv
+    are raw Winsock in the test so its error handling does not depend on
+    any errno mapping in the library net helpers; if a listen port
+    cannot be bound on the runner the scenario SKIPS rather than fails.
 
-These are the runtime scenarios the "What is NOT verified" list above
-names; the smoke test is the intended Windows regression guard for
-them once santorini runs `dist/build_msvc.bat` and reports the `ok`
-lines.  Until that run they remain COMPILED-NOT-RUNTIME-VERIFIED.
-
-### Round 1 (historical): WSAEventSelect emulation -- SUPERSEDED
+### Round 1 (historical): WSAEventSelect emulation, SUPERSEDED
 
 The round-1 backend (WSAEventSelect + WaitForMultipleObjects,
-hard-capped at 64 handles, ~60% of native IOCP throughput) passed the
-full suite on the reference Windows toolchain (MinGW64: 233/233).
-Those results describe the SUPERSEDED source, not the round-2 rewrite
-above; they are retained here only as the baseline the round-2 code
-must re-establish on santorini.  Round-1 notes that still stand:
+hard-capped at 64 handles, about 60% of native IOCP throughput) passed
+the full suite on the reference Windows toolchain (MinGW64: 233 of 233).
+Those results describe the superseded source, not the round-2 rewrite
+above; they are retained here as the baseline the round-2 code had to
+re-establish, which it has.  Round-1 notes that still stand:
 
   - **Clang64 POSIX-only test ports.**  `test_net_udp` used a bare
     `nanosleep` (absent in the Clang64/MinGW runtime) -- now portable
@@ -4070,10 +4162,6 @@ must re-establish on santorini.  Round-1 notes that still stand:
     x64) and clang64 before landing: 4/4 pass, with the Linux-only
     `/no_probe_per_park` fcntl-interposer case skipping.  It is now in
     the `build_msvc.bat` gate.
-  - **`test_proc::selective_receive` flake** (above): the cooperative
-    equivalent (`test/otp/test_otp_proc_lib.c`) passes on every
-    platform, so selective receive itself is correct; the flake is in
-    test_proc's exact IOCP-wakeup timing and needs the host to chase.
 
 **Native file AIO (mechanism):** `xtc_io_aio_submit` issues overlapped
 `ReadFile`/`WriteFile`; `fsync`/`fdatasync` have no async form on
@@ -4081,12 +4169,26 @@ Windows (FlushFileBuffers is synchronous) and are offloaded.  Round 1
 joined the OVERLAPPED.hEvent to the WaitForMultipleObjects set and was
 verified on santorini under VS2022 (17) and VS2026 (18) by the smoke
 test (an overlapped pwrite+pread round-trip).  Round 2 instead reaps
-the AIO completion from the port (no hEvent); that variant is
-COMPILED-NOT-RUNTIME-VERIFIED and the smoke test must be re-run.
+the AIO completion from the port (no hEvent), which the 2026-08 run
+verified with 8 overlapped operations at distinct offsets.
 
-Driving the santorini host non-interactively from CI/automation is not
-yet wired (it is configured for an interactive PowerShell session); the
-Windows matrix is run by hand via `dist/santorini-matrix.sh`.
+### The Windows test host runs by hand, by decision
+
+The full Windows matrix runs on a Windows host that an operator drives,
+not from CI: `dist/santorini-matrix.sh` on santorini, or
+`dist/build_msvc.bat` on a cloud Windows host over ssh.  Per-commit
+Windows CI is deliberately the smaller thing, an MSVC `xtc.lib` plus the
+smoke build on `windows-latest`.
+
+That is a decision rather than an open task, and its cost is the gap
+between a push and a Windows result: a Windows regression surfaces at the
+next host run, not in the pipeline.  Closing it means a self-hosted
+Windows runner (a machine to own, patch and trust with a repository
+token) or a cloud Windows runner per push, and the project has not
+judged the Windows change rate high enough to pay either.  Note that the
+host gate is not a lesser test for being manual: it is the all-pass hard
+gate over the munit subset, while CI's Windows job only builds and
+smoke-tests.
 
 ## Async file I/O: backend coverage
 
@@ -4112,38 +4214,32 @@ completion is implemented and validated on:
     illumos/OpenIndiana host (sun) -- full `gmake check` passes,
     including the native `/aio/roundtrip` case.
 
-Still offloaded to the blocking pool (native AIO is a follow-up with
-platform-specific completion plumbing -- they are DIFFERENT mechanisms,
-not one shared path):
+Offloaded to the blocking pool, by decision (native AIO there is a
+thread-hop removal, not a correctness gap):
 
   - **epoll / poll / select** (Linux without io_uring, generic POSIX):
-    would need POSIX AIO with `SIGEV_SIGNAL` delivered to a self-pipe /
-    signalfd the loop already watches (epoll has no AIO filter).  A new
-    shared `io_posixaio.c` submodule.
-  - **AIX**: AIX `aio_*` (or the legacy LIO interface).
+    the only zero-thread clean form is libaio (`io_submit` plus an
+    eventfd via `IOCB_FLAG_RESFD`), which adds a dependency; POSIX AIO
+    with `SIGEV_SIGNAL` is signal-safety-hazardous, and `SIGEV_THREAD`
+    reintroduces the very thread hop it would remove.  On Linux the
+    zero-thread answer already exists and is native: io_uring.  So this
+    target has near-zero value and stays offloaded.
+  - **AIX**: AIX `aio_*` (or the legacy LIO interface) would work, and
+    there is no test host to verify it on, which is the same reason AIX
+    is not a supported target at all (see below).
 
 The offload fallback makes "write storage code once as if AIO is always
-available" hold on all of these today; the follow-ups only remove the
-thread hop.
+available" hold on all of these today; it is correct and complete, and
+native completion would only remove the thread hop.
 
-**Decision (updated 2026-07): illumos native AIO is now DONE and
-verified; epoll/poll/select and AIX stay offload-backed deliberately.**
-Assessment of the remaining targets:
-- Linux without io_uring (epoll/poll/select): the only ZERO-THREAD
-  clean form is libaio (io_submit + an eventfd via IOCB_FLAG_RESFD),
-  which adds a dependency; POSIX AIO with SIGEV_SIGNAL is
-  signal-safety-hazardous and SIGEV_THREAD reintroduces the very thread
-  hop this would remove.  On Linux the zero-thread answer already exists
-  and is native: io_uring.  So this target has near-zero value.
-- illumos event ports (SIGEV_PORT -> PORT_SOURCE_AIO on the existing
-  port): DONE.  It was implemented WITH the illumos host in the loop
-  (the bring-up did surface an EINVAL from a stack-local port_notify_t;
-  fixed by heap-allocating the notify+aiocb in struct sol_aio so they
-  outlive the async call) and now passes the full suite on sun.
-- AIX aio_*: no test host at all; remains offload-backed.
-The offload path is CORRECT and COMPLETE on the still-offloaded targets
-(native AIO is a pure performance optimisation that removes a thread
-hop, not a correctness gap).
+**Decision (updated 2026-07): illumos native AIO is DONE and verified;
+epoll/poll/select and AIX stay offload-backed deliberately.**
+The reasoning per target is above.  illumos's event-port path
+(`SIGEV_PORT` to `PORT_SOURCE_AIO` on the loop's existing port) was
+implemented with the illumos host in the loop (the bring-up surfaced an
+EINVAL from a stack-local `port_notify_t`, fixed by heap-allocating the
+notify and aiocb in `struct sol_aio` so they outlive the async call) and
+passes the full suite there.
 
 ## Portable block-device I/O layer -- DONE (v1.4.0)
 
@@ -4266,24 +4362,33 @@ Two honest findings:
 
 2. **A high-volume ceiling was found AND fixed.**  At per_loop=50000 x
    16 loops (800 K short-lived procs) only ~422 K children ran
-   (deterministic), because completed coros are not freed until
-   loop_fini (see __xtc_coro_step / loop.c -- true on all platforms)
-   and each accumulated Win32 fiber COMMITTED its full 64 KiB working
-   stack, exhausting the process commit charge (~27 GiB on a 30 GiB
-   box).  Fixed in coro_winfiber.c: CreateFiberEx now commits only a
+   (deterministic), because every accumulated Win32 fiber COMMITTED its
+   full 64 KiB working stack, exhausting the process commit charge
+   (~27 GiB on a 30 GiB box).  The fibers accumulated because the Win32
+   substrate, alone among the three, does not release a finished coro's
+   stack early: `coro_winfiber.c`'s DONE path marks the task for reclaim
+   but destroys nothing itself, since a Win32 fiber's stack and its
+   `DeleteFiber` belong to the task cleanup that runs at
+   `xtc_loop_destroy` (destroying both places double-freed the fiber).
+   On the fcontext and ucontext substrates `__xtc_coro_step` calls
+   `__coro_release_stack` on the spot, so a finished coroutine's two
+   mappings go back to the thread's stack pool at once and only its task
+   and coro structs wait for the loop.  Fixed in coro_winfiber.c:
+   CreateFiberEx now commits only a
    small initial 16 KiB and lets the OS grow the stack up to a >= 1 MiB
    reserve, so the commit charge is proportional to actual stack use;
-   800 K x 16 loops now completes done==total.  The deeper item --
-   eagerly freeing completed coros instead of accumulating them until
-   loop_fini -- remains a cross-platform improvement (Windows just hit
-   the wall first because of the fiber commit).
+   800 K x 16 loops now completes done==total.  Giving Windows the early
+   release the other two substrates have would still be an improvement,
+   and it needs the fiber's lifetime moved off the task cleanup first.
 
-A Seastar/Tokio comparison on Windows is now UNBLOCKED but not yet run:
-it wants (a) the FlsAlloc magazine so the fast path is measured, and
-(b) message-throughput + tasks/sec workloads added to
-bench_win_scale.c.  POSIX scalability was measured at scale (cloud Phase
-B, 192 vCPU); the Windows curve above is the first cross-platform
-datapoint.
+A Seastar/Tokio comparison on Windows is unblocked and deliberately not
+run: it is a benchmark the project would like to have, not a defect.  It
+wants message-throughput and tasks-per-second workloads added to
+bench_win_scale.c plus host time, and the spawn curve above already
+answers the question that blocked the Windows work (whether the
+substrate scales at all).  POSIX scalability was measured at scale
+(cloud Phase B, 192 vCPU); the Windows curve above is the first
+cross-platform datapoint.
 
 ## xtc_xproc end-to-end spawn+monitor on Windows -- RESOLVED
 
@@ -4543,10 +4648,15 @@ Linux-only: it needs a per-thread `SIGVTALRM`-class timer
 yield point will not be involuntarily interrupted.  See
 `man/man3/xtc_preempt.3` for the per-platform statement.
 
-**Remaining:** a macOS x86-64 Mach-O fcontext variant (low priority --
-Apple has moved to arm64), and a GCD dispatch-timer or kqueue
-`EVFILT_TIMER` per-worker tick to give Phase-2 preemption a real signal
-source on macOS (tracked in PLAN.md).  Neither changes correctness.
+**Deliberately not done.**  A macOS x86-64 Mach-O fcontext variant: the
+ucontext path there is correct, only slower per switch, and Apple has
+moved to arm64, so the assembly would be written for a shrinking
+platform (CI's `macos-latest` is arm64, so it would also need a host to
+verify on).  A GCD dispatch-timer or kqueue `EVFILT_TIMER` per-worker
+tick to give Phase-2 preemption a signal source on macOS: possible, and
+tracked in PLAN.md, but it is a substitute for a primitive the OS does
+not offer rather than a fix to something broken.  Neither changes
+correctness, and the cooperative fallback is honest about what it does.
 
 
 ## sqlxtc multi-thread load test flakes on the macOS CI runner
@@ -4659,8 +4769,14 @@ and re-schedules instead of parking (see src/evt/loop.c).
 epoll, now passes 130/130 consecutive runs on the epoll backend with
 zero hangs, and the reproducer test/concurrency/repro_blocking_epoll.c
 (which hung 8/8 at its worst) passes 10/10.  test_bufmgr_mt is no longer
-gated off epoll: it runs on the Codeberg (epoll) CI as well as the
-io_uring CI.  Kept in this document (rather than deleted) so the
+gated off epoll: the project runs it on both backends.  Note that no CI
+job runs it on epoll today: the epoll run of the examples lived on
+Codeberg's Forgejo Actions, which Codeberg disabled for this repository
+on 2026-10-30, and the GitHub examples job builds with io_uring.  The
+library's own epoll coverage is per-commit on GitHub (the sched-policy,
+tsan-fibers, valgrind and riscv64-qemu jobs each configure
+`--with-io-backend=epoll`); this example's epoll runs are by hand.  Kept
+in this document (rather than deleted) so the
 long investigation and the several rejected approaches below stay on
 record; if any epoll wake-miss recurs, this is the history to read
 first.
@@ -4743,8 +4859,9 @@ correct on their own): `bm_fix` yields on a contended `try_pin` retry
 so the loop regains control, and a CLOCK second-chance reference bit on
 frames spares a recently touched COOL page one eviction sweep.
 
-test_bufmgr_mt is no longer gated: it runs on BOTH the io_uring CI
-(GitHub) and the epoll CI (Codeberg).
+test_bufmgr_mt is no longer gated: it runs on both backends, io_uring in
+CI and epoll by hand (see the status above for why CI no longer carries
+the epoll run of the examples).
 
 ### (B) FIXED -- buffer-manager load/publish pin-ordering race
 
@@ -4766,9 +4883,9 @@ offloaded load completes fast; it surfaces when completion is slow.
 The buffer-manager multi-threaded stress test (`examples/06_sqlxtc`,
 `test_bufmgr_mt`) hangs intermittently when libxtc is built with the
 epoll I/O backend (`--with-io-backend=epoll`); the same test passes
-reliably under io_uring (130+ runs).  It is therefore run only on the
-io_uring CI (GitHub) and skipped on the epoll CI (Codeberg containers,
-whose seccomp profile blocks io_uring).
+reliably under io_uring (130+ runs).  It was therefore run only on the
+io_uring CI (GitHub) and skipped on the epoll CI, whose container's
+seccomp profile blocked io_uring.
 
 Diagnosis (post-mortem core, non-instrumented timing):
 
