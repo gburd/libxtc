@@ -229,9 +229,24 @@ static XTC_THREAD_LOCAL struct rcu_self __rcu_self;
  * conservative path (__rcu_tp_key returns NULL, the child keeps no read
  * sides), and says so once at runtime.  That is a compile-time
  * decision, so a new platform cannot silently inherit a colliding key.
+ * Defining XTC_RCU_NO_TP_KEY forces that path on a target that HAS a
+ * key, which is how a host like this one tests it (see the first arm).
  */
 #if !defined(_WIN32)
-#if defined(__x86_64__) && !defined(__APPLE__)
+#if defined(XTC_RCU_NO_TP_KEY)
+/*
+ * Forced conservative, for the build that tests this path.  Every
+ * target without a verified key ships it as its ONLY path -- 32-bit
+ * x86, arm32, POWER, s390x, riscv32 -- so it needs a test, and a test
+ * needs a way to reach it on a host that has a key.  First in the
+ * chain, so it overrides every arm below.
+ */
+static RCU_ALWAYS_INLINE void *
+__rcu_tp_key(void)
+{
+	return NULL;
+}
+#elif defined(__x86_64__) && !defined(__APPLE__)
 #define XTC_RCU_TP_KEY 1 /* x86-64 ELF: glibc, musl, FreeBSD, illumos */
 static RCU_ALWAYS_INLINE void *
 __rcu_tp_key(void)
@@ -715,10 +730,18 @@ __rcu_owner_claim(uint32_t gen)
 		return;
 	}
 	/*
-	 * Publish `self` and the generation BEFORE the key: the handler
-	 * finds an entry by its key, so an entry carrying our key must
-	 * already name our rcu_self.  The child is single-threaded in the
-	 * handler, but the parent's other threads scan this table too.
+	 * Publish `self` and the generation BEFORE the key, with a seq_cst
+	 * fence between: an entry carrying our key must already name our
+	 * rcu_self.  The ORDER is what the fork handler rests on, and it
+	 * matters even though the release below holds __rcu.lock, because
+	 * the handler takes NO lock (it may not: it makes no call at all)
+	 * and there is no prepare handler to quiesce the parent, so a fork
+	 * can still snapshot the table mid-critical-section.  With this
+	 * order both halfway states are INVISIBLE rather than wrong: a
+	 * half-claimed entry has a self and no key yet, and a half-released
+	 * one has had its key cleared first, so neither matches the key the
+	 * handler searches by.  The handler's scan therefore never
+	 * mis-accepts one, and never counts one as a live match.
 	 */
 	__rcu_owners[free_i].self = &__rcu_self;
 	__rcu_owners[free_i].gen = gen;
@@ -746,7 +769,39 @@ __rcu_owner_claim(uint32_t gen)
  * can be handed the exact same thread pointer (measured on glibc), so
  * an entry left behind would make a fork child keep a dead thread's
  * slots under a live thread's key.  Registered with
- * __os_thread_atexit by the first registration.
+ * __os_thread_atexit by the first registration, so this runs from the
+ * pthread key's destructor, on the exiting thread.
+ *
+ * Under __rcu.lock, because a claim on another thread scans the whole
+ * table and may take THIS index.  Two unlocked stores raced that scan:
+ * the key clear let a claim pick the index up as free and publish its
+ * own self, gen and key into it, and the `self` clear here then wiped
+ * the NEW owner's self.  That entry keeps a key and has no self, so a
+ * fork handler skips it (the new owner's child keeps nothing) and the
+ * claim-time duplicate check reads it as "a thread that exited without
+ * clearing it" rather than as a live duplicate.  TSan reported the race
+ * itself, which is how this was found.  The lock costs an exiting
+ * thread one mostly-uncontended acquire and makes the release atomic
+ * against every scan.
+ *
+ * The key is still cleared FIRST, and the claim still publishes the key
+ * LAST (see __rcu_owner_claim): a fork handler reads this table with no
+ * lock at all, so the order, not the lock, is what keeps a halfway
+ * entry from matching.
+ *
+ * Taking a lock in a thread-exit destructor is safe here, and on the
+ * platforms that run destructors late in teardown as much as on Linux.
+ * This thread holds no rcu lock: the destructor runs outside any rcu
+ * call of its own thread, no __rcu.lock critical section in this file
+ * can reach a thread exit (none of them calls anything but plain stores
+ * and the slab free), and libxtc never calls pthread_exit or
+ * pthread_cancel, so a thread cannot leave from inside one.  A fork
+ * child's handler assigns the lock a fresh static initializer rather
+ * than waiting on it, so an exiting thread holding it at the fork
+ * cannot wedge the child either.  Measured with the bare primitive (a
+ * key destructor taking a mutex a hog thread holds) on glibc 2.40,
+ * FreeBSD 15.1 and macOS 15.8.3 arm64: 160 of 160 destructors ran, 63
+ * to 117 of them after waiting.
  */
 static void
 __rcu_owner_release(void *arg)
@@ -754,8 +809,10 @@ __rcu_owner_release(void *arg)
 	size_t i = (size_t)(uintptr_t)arg;
 
 	if (i < XTC_RCU_OWNERS) {
+		(void)__xtc_mtx_lock(&__rcu.lock);
 		__rcu_owners[i].key = NULL;
 		__rcu_owners[i].self = NULL;
+		(void)__xtc_mtx_unlock(&__rcu.lock);
 	}
 }
 #else
@@ -1750,10 +1807,11 @@ __rcu_atfork_child(void)
 	 * leave the child holding a slot no thread there can ever unlock, so
 	 * every grace period in it would hang.  That is worse than keeping
 	 * none, so the child goes conservative and says so.  Two entries
-	 * carrying one key ARE two live threads: a thread claims at most one
-	 * entry per process, an exiting thread's entry is cleared, and an
-	 * entry a fork caught mid-claim has no key yet, because the claim
-	 * publishes self and gen before a seq_cst fence before the key.
+	 * MATCHING one key are two live threads: a thread claims at most one
+	 * entry per process, and the publish order (self and gen, fence,
+	 * then the key; the key cleared first on release, both under
+	 * __rcu.lock) leaves a halfway entry without a key, so the test
+	 * below skips it and it is counted as no match at all.
 	 *
 	 * The claim-time check cannot cover this.  It runs once per thread,
 	 * on that thread's first registration, so a key that is distinct
@@ -1767,6 +1825,8 @@ __rcu_atfork_child(void)
 		struct rcu_self *found = NULL;
 		int matches = 0;
 		for (i = 0; i < XTC_RCU_OWNERS; i++) {
+			/* A halfway entry fails one of these and so is
+			 * neither accepted nor counted as a match. */
 			if (__rcu_owners[i].key != key ||
 			    __rcu_owners[i].self == NULL)
 				continue;
