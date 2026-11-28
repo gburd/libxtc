@@ -33,8 +33,7 @@
 returns the number of logical CPUs usable by the process.
 On Linux it first consults the cgroup v2
 .Pa cpu.max
-control file
-.Pq Pa /sys/fs/cgroup/cpu.max :
+control file:
 when it holds a numeric
 .Sq quota
 and
@@ -53,8 +52,8 @@ A missing or unreadable
 .Pa cpu.max ,
 or a
 .Sq max
-(unlimited) quota, falls back to the uncapped host count on every
-platform.
+(unlimited) quota at every level of the chain, falls back to the
+uncapped host count on every platform.
 .Pp
 .Fn __os_ncpus_perf
 and
@@ -72,29 +71,70 @@ report NUMA topology on Linux (single-node elsewhere).
 .Fn __os_mem_max
 returns the usable memory cap in bytes.
 On Linux it consults cgroup v2's
-.Pa memory.max
-.Pq Pa /sys/fs/cgroup/memory.max :
+.Pa memory.max :
 a numeric value is returned directly; a
 .Sq max
-(unlimited) value, or a missing/unreadable file, falls back to the
+(unlimited) value, or a missing/unreadable file, at every level of the
+chain falls back to the
 host's total physical memory
 .Pf ( Fn sysconf _SC_PHYS_PAGES
 times
 .Fn sysconf _SC_PAGESIZE ) .
 Other platforms always report the host total.
+It is the body of the public
+.Xr xtc_mem_max 3 .
 .Pp
-Both cgroup file paths may be redirected to a fixture file with the
+Neither limit sits at
+.Pa /sys/fs/cgroup/ Ns Ar file ,
+the cgroup v2 root, which cannot be limited and so holds neither
+.Pa cpu.max
+nor
+.Pa memory.max
+on an ordinary host.
+The kernel enforces the MINIMUM over the chain from the process's own
+cgroup, named by
+.Pa /proc/self/cgroup ,
+up to the root, because an ancestor's cap binds a descendant that sets
+a larger one; a level that says
+.Sq max ,
+or has no file, contributes nothing.
+So both functions walk that chain and take its minimum.
+Inside a container the cgroup namespace makes the container's own
+cgroup appear as the root and
+.Pa /proc/self/cgroup
+reads
+.Sq 0::/ ,
+which is the one-level case.
+Neither result is cached: a call costs about 21 microseconds
+.Pq Fn __os_ncpus
+or 18
+.Pq Fn __os_mem_max
+on Linux with 48 CPUs, so a caller reads it at start-up and keeps it.
+.Pp
+The cgroup file paths and the chain itself may be redirected with the
 internal test-only hooks
-.Fn __xtc_os_cgroup_cpu_path_override
-and
+.Fn __xtc_os_cgroup_cpu_path_override ,
 .Fn __xtc_os_cgroup_mem_path_override
+and
+.Fn __xtc_os_cgroup_self_override
 (Linux only; declared in
 .In os_cpu.h ) ,
-so the cgroup-parsing logic is unit-testable without root or a real
+so the cgroup handling is unit-testable without root or a real
 cgroup.
+The first two name ONE fixture file, read instead of the chain, which
+exercises the parsing of a
+.Pa cpu.max
+or
+.Pa memory.max
+line; the third stands in for
+.Pa /proc/self/cgroup
+and the
+.Pa /sys/fs/cgroup
+mount, so a test builds a fake tree and checks the minimum along it.
+A per-file override takes precedence.
 Pass NULL to restore the real
 .Pa /sys/fs/cgroup
-path.
+chain.
 Not part of the stable API.
 .Sh RETURN VALUES
 .Fn __os_ncpus ,
@@ -125,6 +165,7 @@ printf("usable: %d cpus, %lld bytes\en", ncpu, (long long)mem);
 .Ed
 .Sh SEE ALSO
 .Xr __os_time 3 ,
+.Xr xtc_free 3 Pq Fn xtc_ncpus , Fn xtc_mem_max ,
 .Xr xtc_res 3 ,
 .Xr xtc 7
 .Sh HISTORY
@@ -133,3 +174,5 @@ and the NUMA probes first appeared in xtc 0.0.1 (M1).
 Cgroup v2 awareness and
 .Fn __os_mem_max
 were added under PLAN.md 19.15 (M0).
+Before 2.4 both read the cgroup v2 root alone, which reports no limit
+on an ordinary host; they walk the process's own chain since 2.4.

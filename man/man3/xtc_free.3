@@ -149,7 +149,20 @@ case.
 is the node the CALLING thread is running on at that instant; a thread
 can migrate, so treat it as a placement hint rather than a stable
 identity.
-All four are cheap cached queries and safe to call from any thread.
+All four are safe to call from any thread.
+Nothing is cached, and the answer can change while the process runs
+(CPU hotplug, a new affinity mask, a rewritten cgroup limit), so each
+call reads the platform again:
+.Fn xtc_numa_nnodes ,
+.Fn xtc_numa_node_of_cpu
+and
+.Fn xtc_numa_current_node
+cost a couple of microseconds, and
+.Fn xtc_ncpus
+about 20 (measured on Linux, 48 CPUs: 1.6, 1.5, 1.6 and 21
+microseconds, median of 201 calls).
+Call them at start-up, or when the host reconfigures, and keep the
+result; they are not per-request calls.
 .Pp
 .Fn xtc_mem_max
 is the memory cap in BYTES that this process may use: on Linux the
@@ -163,7 +176,9 @@ kernel will then OOM-kill it for.
 Note that it is a CEILING, not free memory: nothing is subtracted for
 what this process or its neighbours already hold, so a caller takes a
 fraction of it rather than all of it.
-It is also a cheap query, safe from any thread.
+It is safe from any thread and is not cached either: a call reads the
+cgroup chain, about 18 microseconds on the host above.
+Size the budget once at start-up.
 .Sh RETURN VALUES
 .Fn xtc_free
 and
