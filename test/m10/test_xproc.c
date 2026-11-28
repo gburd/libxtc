@@ -868,6 +868,105 @@ test_xproc_parent_send_backpressure(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A child that sends and then dies AT ONCE must not lose its message.
+ * Its frames sit unread in the socket buffer at the instant the child
+ * dies, so the parent's relay sees a readable channel and a dead child
+ * together; a relay that reported the exit first would discard them and
+ * the ordering promised above (every message before the DOWN) would be
+ * false.  This is the shape a crashing worker has, and the shape the
+ * supervised child body produces, so it is the case that matters.
+ *
+ * It is a RACE, which one platform's timing hides: before the relay
+ * drained the channel on seeing the exit, FreeBSD 15.1 lost 20 of 20 of
+ * these messages and Linux lost none.  Hence the 20 rounds -- one would
+ * pass on Linux either way.
+ */
+#define DR_ROUNDS  20
+
+static void
+dr_child_root(void *arg)
+{
+	int tag = 1;
+	(void)arg;
+	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	signal(SIGSEGV, SIG_DFL);
+	(void)raise(SIGSEGV);          /* die with the frame unread */
+}
+
+struct dr_ctx { xtc_loop_t *loop; int rc; int rounds; int msgs; int downs; };
+
+static void
+dr_fiber(void *a)
+{
+	struct dr_ctx *c = a;
+	int i;
+
+	for (i = 0; i < DR_ROUNDS; i++) {
+		xtc_xproc_t *child = NULL;
+		uint64_t ref = 0;
+
+		c->rc = xtc_xproc_spawn_entry(c->loop, "dr", "dr_root", NULL, 0,
+		    &child);
+		if (c->rc != XTC_OK)
+			return;
+		if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK ||
+		    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+			c->rc = XTC_E_STATE;
+			xtc_xproc_destroy(child);
+			return;
+		}
+		c->rounds++;
+		for (;;) {
+			void *m = NULL;
+			size_t n = 0;
+			xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+			if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+				break;
+			if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+				c->downs++;
+				xtc_free(m);
+				break;          /* the DOWN ends the round */
+			}
+			if (n == sizeof(int))
+				c->msgs++;
+			xtc_free(m);
+		}
+		xtc_xproc_destroy(child);
+	}
+}
+
+static MunitResult
+test_xproc_parent_send_then_die(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct dr_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("dr_root", dr_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, dr_fiber, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "send-then-die: %d of %d messages, %d downs",
+	    c.msgs, c.rounds, c.downs);
+	munit_assert_int(c.rounds, ==, DR_ROUNDS);
+	/* THE property: not one message lost to the child's own death, and
+	 * every one of them seen BEFORE that round's DOWN (the loop above
+	 * stops counting at the DOWN, so a late message is not counted). */
+	munit_assert_int(c.msgs, ==, DR_ROUNDS);
+	munit_assert_int(c.downs, ==, DR_ROUNDS);
+	return MUNIT_OK;
+}
+
 /* The contract's edges: the size cap, a child-only call made in the
  * parent, and recv_from's ordering requirement against monitor. */
 static void
@@ -1000,7 +1099,26 @@ struct supk_ctx {
 	int      n;
 	int64_t  at[4];
 	int64_t  run_ns;    /* how long to keep counting */
+	/* Each incarnation's fate, for the diagnosis a bare count cannot
+	 * give: a child whose own send failed exits 90, which looks the
+	 * same in the count as a child that never ran. */
+	int      n_down;
+	int      dk[6];
+	int      dr[6];
 };
+
+static void
+supk_on_down(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
+    const xtc_down_info_t *info, void *user)
+{
+	struct supk_ctx *c = user;
+	(void)sup; (void)spec;
+	if (c->n_down < 6) {
+		c->dk[c->n_down] = (int)info->kind;
+		c->dr[c->n_down] = info->reason;
+	}
+	c->n_down++;
+}
 
 static void
 supk_counter(void *a)
@@ -1055,6 +1173,8 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	xs.recv_to = counter;
 
 	opts.max_restarts = 2;
+	opts.on_child_down = supk_on_down;
+	opts.on_child_down_user = &c;
 	k.name = "supk";
 	k.fn = xtc_xproc_child_body;
 	k.arg = &xs;
@@ -1066,8 +1186,14 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	 * the counter killed below) the loop. */
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 
-	munit_logf(MUNIT_LOG_INFO, "incarnations=%d restarts=%d", c.n,
-	    xtc_sup_n_restarts(sup));
+	{
+		int i;
+		for (i = 0; i < c.n_down && i < 6; i++)
+			munit_logf(MUNIT_LOG_INFO, "down[%d]: kind=%d reason=%d",
+			    i, c.dk[i], c.dr[i]);
+	}
+	munit_logf(MUNIT_LOG_INFO, "incarnations=%d restarts=%d downs=%d", c.n,
+	    xtc_sup_n_restarts(sup), c.n_down);
 	if (c.n == 0)
 		return MUNIT_SKIP;   /* no process spawn on this build */
 	/* Three processes ran: the first start and two restarts. */
@@ -1187,6 +1313,8 @@ static MunitTest tests[] = {
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_backpressure", test_xproc_parent_send_backpressure,
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/parent_send_then_die", test_xproc_parent_send_then_die, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_edges", test_xproc_parent_send_edges, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_live_child", test_xproc_destroy_live_child, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/down_kind",          test_xproc_down_kind,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1213,6 +1341,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
 	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
 	(void)xtc_xproc_register_entry("supk_root", supk_child_root);
+	(void)xtc_xproc_register_entry("dr_root", dr_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);

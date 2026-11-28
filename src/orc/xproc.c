@@ -494,6 +494,47 @@ struct shadow_ctx {
 };
 
 /*
+ * Deliver one frame to the inbox, or stop relaying if it cannot be
+ * delivered.  Returns 1 if a frame was taken from the channel, 0 if
+ * there was none (and sets *eof when the channel has ended).
+ *
+ * Waiting for room rather than dropping is deliberate: a child's result
+ * is not a datagram.  Parking here stops this shadow reading the
+ * channel, so the channel fills and the child's own parent_send blocks
+ * in turn -- the back-pressure reaches the producer instead of being
+ * absorbed by an unbounded parent-side queue.  A receiver that has
+ * exited, a frame past the cap, or a channel that ended all stop the
+ * relay; the shadow still owes its DOWN, so its caller keeps waiting.
+ */
+static int
+__shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
+{
+	void *frame = NULL;
+	size_t flen = 0;
+	int rc;
+
+	rc = xtc_net_recv_frame(s->ctrl_fd, &frame, &flen,
+	    XTC_XPROC_MSG_MAX, timeout_ns);
+	if (rc == XTC_OK && frame != NULL && flen > 0) {
+		if (xtc_send_wait(s->inbox_to, frame, flen, -1) != XTC_OK)
+			s->inbox_to = XTC_PID_NONE;
+		__os_free(frame);
+		return 1;
+	}
+	if (frame != NULL)
+		__os_free(frame);
+	/* XTC_E_INVAL is end-of-channel (the peer closed, or closed
+	 * mid-frame); XTC_E_RANGE means the peer is out of step.  Either way
+	 * there is nothing more to relay. */
+	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE) {
+		s->inbox_to = XTC_PID_NONE;
+		if (eof != NULL)
+			*eof = 1;
+	}
+	return rc == XTC_OK;   /* an empty frame still counts as progress */
+}
+
+/*
  * Relay what the child has sent, then report whether it has exited.
  * Returns 1 once the wait is done (status in *status, its rc in *wrc), 0
  * to be called again.
@@ -502,43 +543,48 @@ struct shadow_ctx {
  * child a slice to exit in.  The slice bounds each side's wait on the
  * other, so neither starves.  Without an inbox the caller parks in
  * xtc_osproc_wait forever instead, as it always did.
+ *
+ * NB: once the child HAS exited, the channel is drained before the step
+ * reports done.  A child that sends and then dies at once -- the shape a
+ * crashing worker has, and the shape a supervised child body produces --
+ * leaves its last frames sitting unread in the socket buffer, and the
+ * exit is then observable at the same instant they are.  Reporting the
+ * exit first would discard them, and the ordering this relay promises
+ * (every message before the DOWN) would be false.  Measured: without the
+ * drain, FreeBSD 15.1 lost 20 of 20 such messages while Linux lost none,
+ * so it is a race that one platform's timing merely hides.  The drain
+ * terminates because the child is dead and held the only other end: the
+ * reads run to end-of-channel, with no timeout to wait out.
  */
 static int
 __shadow_relay_step(struct shadow_ctx *s, int *status, int *wrc)
 {
-	void *frame = NULL;
-	size_t flen = 0;
-	int rc;
+	int eof = 0;
 
-	rc = xtc_net_recv_frame(s->ctrl_fd, &frame, &flen,
-	    XTC_XPROC_MSG_MAX, XPROC_INBOX_SLICE_NS);
-	if (rc == XTC_OK && frame != NULL && flen > 0) {
-		/*
-		 * Wait for room rather than drop: a child's result is not a
-		 * datagram.  Parking here stops this shadow reading the
-		 * channel, so the channel fills and the child's own
-		 * parent_send blocks in turn -- the back-pressure reaches
-		 * the producer instead of being absorbed by an unbounded
-		 * parent-side queue.  A receiver that has exited
-		 * (XTC_E_INVAL) ends the relay; the shadow still owes its
-		 * DOWN, so it keeps waiting below.
-		 */
-		if (xtc_send_wait(s->inbox_to, frame, flen, -1) != XTC_OK)
-			s->inbox_to = XTC_PID_NONE;
-		__os_free(frame);
+	if (__shadow_relay_one(s, XPROC_INBOX_SLICE_NS, &eof)) {
 		*wrc = xtc_osproc_try_wait(s->hold->os, status);
-		return *wrc == XTC_OK;
+		if (*wrc != XTC_OK)
+			return 0;            /* still running: keep relaying */
+	} else {
+		/* Nothing to relay this slice: give the child a slice to
+		 * exit in. */
+		*wrc = xtc_osproc_wait(s->hold->os, status,
+		    XPROC_INBOX_SLICE_NS);
+		if (*wrc != XTC_OK)
+			return 0;
 	}
-	if (frame != NULL)
-		__os_free(frame);
-	/* A frame past the cap (XTC_E_RANGE), or a channel that closed
-	 * mid-frame (XTC_E_INVAL), means the peer is out of step: stop
-	 * relaying, but still report its exit. */
-	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL)
-		s->inbox_to = XTC_PID_NONE;
-	/* Nothing to relay this slice: give the child a slice to exit in. */
-	*wrc = xtc_osproc_wait(s->hold->os, status, XPROC_INBOX_SLICE_NS);
-	return *wrc == XTC_OK;
+	/*
+	 * The child has exited.  Take everything it left behind before
+	 * saying so.  The loop ends on the first read that yields no frame:
+	 * end-of-channel (XTC_E_INVAL, the usual case, since the dead child
+	 * held the only other end) or an empty buffer (XTC_E_AGAIN at a zero
+	 * timeout).  Either way nothing more can arrive -- nobody is left to
+	 * write -- so one non-delivering read is the end of the data.
+	 */
+	while (!eof && !xtc_pid_is_none(s->inbox_to) &&
+	    __shadow_relay_one(s, 0, &eof))
+		continue;
+	return 1;
 }
 
 static void
@@ -1100,6 +1146,34 @@ __xproc_exit_cb(PVOID ctx, BOOLEAN timedout)
  * (see KNOWN_ISSUES), so the read is a bounded wait, not a park.
  */
 struct win_shadow_ctx { struct xtc_xproc *p; };
+
+/* Deliver one child frame to the inbox; 1 if one was taken, 0 if there
+ * was none.  The Windows half of __shadow_relay_one, with the same
+ * wait-for-room and stop-relaying rules. */
+static int
+__win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
+{
+	void *frame = NULL;
+	size_t flen = 0;
+	int rc;
+
+	rc = xtc_net_recv_frame(p->ctrl_fd, &frame, &flen,
+	    XTC_XPROC_MSG_MAX, timeout_ns);
+	if (rc == XTC_OK && frame != NULL && flen > 0) {
+		if (xtc_send_wait(p->inbox_to, frame, flen, -1) != XTC_OK)
+			p->inbox_to = XTC_PID_NONE;
+		__os_free(frame);
+		return 1;
+	}
+	if (frame != NULL)
+		__os_free(frame);
+	/* Out of step, or the channel has ended: stop relaying.  The exit is
+	 * still reported by the caller. */
+	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL)
+		p->inbox_to = XTC_PID_NONE;
+	return rc == XTC_OK;
+}
+
 static void
 win_shadow_proc(void *a)
 {
@@ -1114,29 +1188,19 @@ win_shadow_proc(void *a)
 #endif
 	while (!xtc_atomic_load_i32(&p->exited, xtc_mo_seq_cst)) {
 		if (!xtc_pid_is_none(p->inbox_to)) {
-			void *frame = NULL;
-			size_t flen = 0;
-			int rc = xtc_net_recv_frame(p->ctrl_fd, &frame, &flen,
-			    XTC_XPROC_MSG_MAX, XPROC_INBOX_SLICE_NS);
-			if (rc == XTC_OK && frame != NULL && flen > 0) {
-				if (xtc_send_wait(p->inbox_to, frame, flen,
-				    -1) != XTC_OK)
-					p->inbox_to = XTC_PID_NONE;
-				__os_free(frame);
-				continue;
-			}
-			if (frame != NULL)
-				__os_free(frame);
-			/* Out of step, or the channel is gone: stop
-			 * relaying, but still report the exit. */
-			if (rc == XTC_E_RANGE || rc == XTC_E_INVAL)
-				p->inbox_to = XTC_PID_NONE;
+			(void)__win_relay_one(p, XPROC_INBOX_SLICE_NS);
 			continue;
 		}
 		if (xtc_recv(&m, &n, 20LL * 1000 * 1000) == XTC_OK && m) {
 			__os_free(m); m = NULL;
 		}
 	}
+	/* Exited: take what the child left in the channel before reporting
+	 * it, for the reason __shadow_relay_step drains on POSIX -- a child
+	 * that sends and dies at once must not lose its last messages, or
+	 * the ordering this relay promises is false. */
+	while (!xtc_pid_is_none(p->inbox_to) && __win_relay_one(p, 0))
+		continue;
 	__os_free(s);
 	if (p->wait_failed || xtc_inject_check("xproc.shadow.wait_fail")) {
 		/* As shadow_proc: the child's fate is unknowable. */
