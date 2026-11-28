@@ -112,7 +112,11 @@ chan_wsa_init(void)
 }
 
 /* Two connected loopback UDP sockets: a datagram on wr makes rd
- * readable for WSAPoll. */
+ * readable for WSAPoll.  WSASocketW, not socket(), for
+ * WSA_FLAG_NO_HANDLE_INHERIT: the POSIX side of this function sets
+ * CLOEXEC on both ends (EFD_CLOEXEC, FD_CLOEXEC), and a child that
+ * inherited a thread's wake channel would hold it open past the thread's
+ * exit.  WSA_FLAG_OVERLAPPED is what plain socket() implies. */
 static int
 chan_open_os(struct wake_chan *c)
 {
@@ -121,8 +125,10 @@ chan_open_os(struct wake_chan *c)
 	u_long nb = 1;
 
 	(void)__os_call_once(&g_wsa_once, chan_wsa_init);
-	c->rd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	c->wr = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	c->rd = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+	    WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+	c->wr = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+	    WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 	if (c->rd == INVALID_SOCKET || c->wr == INVALID_SOCKET)
 		goto fail;
 	memset(&a, 0, sizeof a);

@@ -129,6 +129,55 @@ __win_wsa_init(void)
 #  define WSA_INIT_ONCE() ((void)0)
 #endif
 
+/*
+ * ----- handle inheritance: the Windows FD_CLOEXEC -----
+ *
+ * A Windows socket handle made by socket(2) is INHERITABLE, so any
+ * CreateProcess with bInheritHandles TRUE hands the child every socket
+ * this process holds.  A listening socket so captured stays alive for
+ * the child's whole lifetime: the server that exits cannot rebind its
+ * port, and a client's connect is completed by the kernel and then hangs
+ * with nobody to accept it.  POSIX never had this because
+ * xtc_net_setnonblock sets FD_CLOEXEC, so the two sides differed
+ * (davros, whose update check runs curl.exe, hit the hang).
+ *
+ * __net_socket is the only place this file creates a socket.  On Windows
+ * it is WSASocketW with WSA_FLAG_NO_HANDLE_INHERIT, which clears
+ * inheritance as part of the creating call, leaving no window in which a
+ * concurrent CreateProcess on another thread could capture the handle --
+ * the window a socket() followed by SetHandleInformation would have.
+ * WSA_FLAG_OVERLAPPED is what plain socket() implies, and the IOCP
+ * backend's AFD poll needs it, so passing it keeps every socket here
+ * registrable.
+ *
+ * accept(2) takes no flags and returns a fresh inheritable handle
+ * (inheritance belongs to the handle, not to the listener's options), so
+ * an accepted socket needs __net_noinherit and does carry that small
+ * race.  AcceptEx would close it, but it fills a socket the caller
+ * created and belongs to a different I/O model than this file's.
+ */
+#if defined(_WIN32)
+static int
+__net_socket(int af, int type, int proto)
+{
+	SOCKET s;
+
+	s = WSASocketW(af, type, proto, NULL, 0,
+	    WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+	return s == INVALID_SOCKET ? -1 : (int)s;
+}
+
+static void
+__net_noinherit(int fd)
+{
+	(void)SetHandleInformation((HANDLE)(uintptr_t)fd,
+	    HANDLE_FLAG_INHERIT, 0);
+}
+#else
+#  define __net_socket(af, type, proto)  socket((af), (type), (proto))
+#  define __net_noinherit(fd)            ((void)(fd))
+#endif
+
 int
 xtc_net_setnonblock(int fd)
 {
@@ -479,7 +528,7 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 		return XTC_E_INVAL;
 
 	af = (fam == XTC_NET_INET6) ? AF_INET6 : AF_INET;
-	fd = (int)socket(af, SOCK_STREAM, 0);
+	fd = __net_socket(af, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 
@@ -530,7 +579,7 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 		return rc;
 
 	af = (fam == XTC_NET_INET6) ? AF_INET6 : AF_INET;
-	fd = (int)socket(af, SOCK_STREAM, 0);
+	fd = __net_socket(af, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
@@ -565,7 +614,7 @@ __net_unix_listen_raw(const char *path, int *out_fd)
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
 
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
@@ -592,7 +641,7 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	struct sockaddr_un sa;
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
@@ -688,7 +737,7 @@ __net_unix_listen_raw(const char *path, int *out_fd)
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
 
-	fd = (int)socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
@@ -715,7 +764,7 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	WSA_INIT_ONCE();
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
-	fd = (int)socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
@@ -781,7 +830,7 @@ __net_udp_socket_raw(xtc_net_family_t fam, const char *host, int port,
 	case XTC_NET_INET6: af = AF_INET6; break;
 	default:            return XTC_E_NOSYS;
 	}
-	fd = (int)socket(af, SOCK_DGRAM, 0);
+	fd = __net_socket(af, SOCK_DGRAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
@@ -954,6 +1003,9 @@ __net_accept_raw(int listen_fd, int *out_fd)
 #endif
 		return XTC_E_INTERNAL;
 	}
+	/* accept(2) hands back an inheritable handle on Windows whatever the
+	 * listener's flags; clear it here (see __net_noinherit). */
+	__net_noinherit(fd);
 	__net_nosigpipe(fd);
 	*out_fd = fd;
 	return XTC_OK;

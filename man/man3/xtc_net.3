@@ -317,6 +317,35 @@ event ports backend.
 .It Windows
 Winsock2; UDS not supported.  TCP only.
 .El
+.Ss Handle inheritance
+Every socket these functions create or accept is closed in a child
+process: the POSIX paths set
+.Dv FD_CLOEXEC ,
+and on Windows the creating call is
+.Fn WSASocketW
+with
+.Dv WSA_FLAG_NO_HANDLE_INHERIT
+and
+.Dv WSA_FLAG_OVERLAPPED ,
+the second of which the IOCP backend needs.
+An accepted socket has its
+.Dv HANDLE_FLAG_INHERIT
+cleared afterwards instead, because
+.Xr accept 2
+takes no flags.
+So a
+.Fn CreateProcess
+with
+.Fa bInheritHandles
+TRUE, or a
+.Xr fork 2
+and
+.Xr exec 3 ,
+is safe to run while a server listens.
+Through 2.3 the Windows sockets were inheritable: a spawned child held
+the listening socket for its own lifetime, so the server could not
+rebind its port after exiting, and a client's connect completed with
+nothing left to accept it.
 .Ss SIGPIPE
 A send to a peer that has closed never raises
 .Dv SIGPIPE ,

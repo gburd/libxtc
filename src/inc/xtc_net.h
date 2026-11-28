@@ -86,7 +86,12 @@ typedef struct xtc_tcp_opts {
  * the listening fd; caller registers it with xtc_io_reg_fd for accept
  * readiness.  The accept-queue depth is the default: SOMAXCONN, or 4096
  * if that is smaller, clamped by the kernel to its own limit
- * (net.core.somaxconn on Linux).  It was a fixed 128 through 1.55.0. */
+ * (net.core.somaxconn on Linux).  It was a fixed 128 through 1.55.0.
+ *
+ * Every socket this file creates or accepts is closed in a child
+ * process: FD_CLOEXEC on POSIX, WSA_FLAG_NO_HANDLE_INHERIT (and a
+ * cleared HANDLE_FLAG_INHERIT after accept) on Windows, where they were
+ * inheritable through 2.3. */
 XTC_API int xtc_net_listen(xtc_net_family_t fam, const char *host, int port,
                            const xtc_tcp_opts_t *opts, int *out_fd);
 
