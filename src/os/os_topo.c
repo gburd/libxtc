@@ -76,6 +76,11 @@
 #elif defined(_WIN32)
 #include <windows.h>
 #endif
+#if defined(__APPLE__)
+#include <pthread.h>
+#include <sys/qos.h>       /* pthread_set_qos_class_self_np */
+#include <unistd.h>
+#endif
 
 /* The library's full view of one CPU (the public struct, all fields). */
 typedef xtc_topo_cpu_t topo_cpu;
@@ -862,6 +867,21 @@ xtc_thread_set_cpus(const int *cpus, int n)
 	return XTC_OK;
 }
 
+/*
+ * PUBLIC: int xtc_thread_set_qos __P((int));
+ */
+int
+xtc_thread_set_qos(int cls)
+{
+	/* Under the simulator: validate and do nothing, as
+	 * xtc_thread_set_cpus does.  A real class would make the host's
+	 * scheduler part of a seeded run. */
+	if (topo_simulated())
+		return (cls == XTC_QOS_DEFAULT || cls == XTC_QOS_EFFICIENT ||
+		    cls == XTC_QOS_PERFORMANCE) ? XTC_OK : XTC_E_INVAL;
+	return __os_thread_set_qos(cls);
+}
+
 #if defined(__linux__) || defined(__FreeBSD__)
 #if defined(__linux__)
 typedef cpu_set_t topo_cpuset;
@@ -904,6 +924,89 @@ pthread_set_cpus(const int *cpus, int n)
 	return XTC_OK;
 }
 #endif
+
+/*
+ * Apply a power/performance class to the CALLING thread.  XTC_OK,
+ * XTC_E_INVAL for an unknown class, XTC_E_NOSYS where the platform has
+ * no per-thread class to set.
+ *
+ * Two platforms have one, and they are not the same mechanism:
+ *
+ *   Windows  SetThreadInformation(ThreadPowerThrottling).  The default
+ *            lets the system decide, which on a hybrid part means EcoQoS
+ *            (parked on E-cores, clocked down) whenever the process is
+ *            not in the foreground -- including every process run over
+ *            ssh, which has no window at all.  EFFICIENT asks for
+ *            throttling, PERFORMANCE asks the system not to throttle,
+ *            and DEFAULT clears the override.
+ *   macOS    pthread_set_qos_class_self_np.  USER_INITIATED is
+ *            latency-sensitive work the user waits on, which biases the
+ *            Apple Silicon scheduler onto the P-cores; BACKGROUND lands
+ *            on the E-cores.  macOS does not pin, so the QoS class is
+ *            the only placement lever there.
+ *
+ * Elsewhere XTC_E_NOSYS: Linux has no per-thread power class (its knobs,
+ * nice and the schedutil governor, are a different thing with a
+ * different scope), and inventing a mapping onto nice would make the
+ * call mean something else on the platform most consumers run on.
+ *
+ * PUBLIC: int __os_thread_set_qos __P((int));
+ */
+int
+__os_thread_set_qos(int cls)
+{
+	if (cls != XTC_QOS_DEFAULT && cls != XTC_QOS_EFFICIENT &&
+	    cls != XTC_QOS_PERFORMANCE)
+		return XTC_E_INVAL;
+#if defined(_WIN32)
+	{
+		/* MinGW's headers predate these, so the struct and the enum
+		 * value are spelled out rather than #ifdef'd away; the layout
+		 * is fixed ABI (THREAD_POWER_THROTTLING_STATE, version 1). */
+		struct {
+			ULONG Version;
+			ULONG ControlMask;
+			ULONG StateMask;
+		} st;
+		const ULONG version = 1;             /* _V1 */
+		const ULONG exec_speed = 0x1;        /* _EXECUTION_SPEED */
+
+		st.Version = version;
+		switch (cls) {
+		case XTC_QOS_EFFICIENT:
+			st.ControlMask = exec_speed;
+			st.StateMask = exec_speed;   /* throttle me */
+			break;
+		case XTC_QOS_PERFORMANCE:
+			st.ControlMask = exec_speed;
+			st.StateMask = 0;            /* do not throttle me */
+			break;
+		default:
+			/* Both masks clear: back to "the system decides". */
+			st.ControlMask = 0;
+			st.StateMask = 0;
+			break;
+		}
+		return SetThreadInformation(GetCurrentThread(),
+		    ThreadPowerThrottling, &st, (ULONG)sizeof st) ?
+		    XTC_OK : XTC_E_NOSYS;
+	}
+#elif defined(__APPLE__)
+	{
+		qos_class_t q;
+
+		switch (cls) {
+		case XTC_QOS_EFFICIENT:   q = QOS_CLASS_BACKGROUND; break;
+		case XTC_QOS_PERFORMANCE: q = QOS_CLASS_USER_INITIATED; break;
+		default:                  q = QOS_CLASS_DEFAULT; break;
+		}
+		return pthread_set_qos_class_self_np(q, 0) == 0 ?
+		    XTC_OK : XTC_E_NOSYS;
+	}
+#else
+	return XTC_E_NOSYS;
+#endif
+}
 
 /*
  * Pin the calling thread to cpus[0..n).  XTC_E_INVAL for a bad

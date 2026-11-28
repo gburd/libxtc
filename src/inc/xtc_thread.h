@@ -81,6 +81,51 @@ XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
 XTC_API int xtc_thread_set_cpus(const int *cpus, int n);
 
 /*
+ * A thread's power/performance class, for xtc_thread_set_qos and the
+ * opts fields that apply one to the threads libxtc starts.
+ */
+typedef enum xtc_qos_class {
+	XTC_QOS_DEFAULT     = 0,  /* let the system decide (the default) */
+	XTC_QOS_EFFICIENT   = 1,  /* prefer efficiency over speed */
+	XTC_QOS_PERFORMANCE = 2   /* ask not to be throttled or demoted */
+} xtc_qos_class_t;
+
+/*
+ * xtc_thread_set_qos --
+ *	Put the CALLING OS thread in power/performance class `cls`.
+ *	XTC_OK; XTC_E_INVAL for an unknown class; XTC_E_NOSYS where the
+ *	platform has no per-thread class, which is everywhere except
+ *	Windows (SetThreadInformation(ThreadPowerThrottling)) and macOS
+ *	(pthread_set_qos_class_self_np).
+ *
+ *	What it buys, on the two platforms that have it: Windows applies
+ *	EcoQoS -- E-cores, clocked down -- to a process that is not in the
+ *	foreground, which includes anything run over ssh, and a compute
+ *	thread so throttled runs at a fraction of its speed (a davros
+ *	decode loop measured 14.4 tok/s against 34.3 on a Core Ultra 7
+ *	258V).  XTC_QOS_PERFORMANCE asks the system not to do that.  On
+ *	Apple Silicon the QoS class is the ONLY placement lever, since
+ *	macOS does not pin (xtc_thread_set_cpus is XTC_E_NOSYS there):
+ *	PERFORMANCE biases onto the P-cores, EFFICIENT onto the E-cores.
+ *
+ *	This is per THREAD, deliberately: a server wants its compute
+ *	threads fast and its housekeeping threads efficient, which a
+ *	process-wide call cannot express.  For the threads libxtc itself
+ *	starts, set the class in the owner's options (xtc_exec_opts_t.qos,
+ *	xtc_par_opts_t.qos) rather than calling this from a fiber, which
+ *	would class the loop thread the fiber happens to be running on.
+ *
+ *	XTC_QOS_EFFICIENT is a REQUEST, not a cap: nothing stops the
+ *	scheduler from running the thread fast anyway, and nothing here
+ *	bounds CPU time.  Under the simulator the class is validated and
+ *	not applied, so a seeded run does not depend on the host's
+ *	scheduler.  (2.4)
+ *
+ * PUBLIC: int xtc_thread_set_qos __P((int));
+ */
+XTC_API int xtc_thread_set_qos(int cls);
+
+/*
  * xtc_thrd_wait: block the calling OS thread until an fd is ready, an
  * xtc_notify is signalled, or the timeout passes.
  */
