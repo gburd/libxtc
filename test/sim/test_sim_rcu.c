@@ -553,6 +553,64 @@ check_oom(uint64_t seed)
 	return 0;
 }
 
+/*
+ * A reader parked on a TIMED wait inside its read side (xtc_proc_sleep:
+ * only the virtual clock wakes it) while a writer on another loop
+ * synchronizes.  The writer's drain must let virtual time advance, or
+ * the reader never wakes and the run spins to its step budget (sqlxtc
+ * hit it: a run-page read inside a read side, under seeded sim I/O
+ * latency, while a nursery flush synchronized).
+ */
+static int g_tr_in, g_tr_done;
+
+static void
+tr_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_atomic_store_i32(&g_tr_in, 1, xtc_mo_seq_cst);
+	(void)xtc_proc_sleep(5LL * 1000 * 1000);
+	xtc_rcu_read_unlock();
+	xtc_atomic_fetch_add_i32(&g_tr_done, 1, xtc_mo_seq_cst);
+}
+
+static void
+tr_writer(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_tr_in, xtc_mo_seq_cst))
+		xtc_yield();
+	xtc_rcu_synchronize();
+	xtc_atomic_fetch_add_i32(&g_tr_done, 1, xtc_mo_seq_cst);
+}
+
+static int
+check_timed_reader(uint64_t seed)
+{
+	xtc_exec_t *e = NULL;
+	int rc;
+
+	xtc_atomic_store_i32(&g_tr_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_tr_done, 0, xtc_mo_seq_cst);
+	if (xtc_rcu_init() != XTC_OK ||
+	    xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
+		return 1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), tr_reader, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), tr_writer, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 1000000);
+	xtc_exec_destroy(e);
+	xtc_rcu_fini();
+	if (rc != XTC_OK || xtc_atomic_load_i32(&g_tr_done, xtc_mo_seq_cst) != 2) {
+		printf("FAIL: timed reader: synchronize never let a reader "
+		    "parked on a timed wait inside its read side wake (rc=%d, "
+		    "%d of 2 done)\n", rc,
+		    xtc_atomic_load_i32(&g_tr_done, xtc_mo_seq_cst));
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_rcu(uint64_t seed, int *out_rd, int *out_wr, int *out_uaf,
     int *out_alloc, int *out_freed, long *out_hash, uint64_t *out_state)
@@ -707,13 +765,16 @@ main(void)
 		return 1;
 	if (check_oom(0x5C0FF) != 0 || check_oom(0xB1DE7) != 0)
 		return 1;
+	if (check_timed_reader(0x5C0FF) != 0 ||
+	    check_timed_reader(0xB1DE7) != 0)
+		return 1;
 
 	printf(
 	    "OK: rcu under DST -- per-fiber reader slot keeps read-sides "
 	    "isolated (no reader saw a freed node), cooperative-yield "
 	    "synchronize drains without hanging, every retired node "
 	    "reclaimed, fibers that live through xtc_rcu_fini stay "
-	    "visible, nothing freed under a reader out of memory; replayed byte-identically and a different seed "
+	    "visible, nothing freed under a reader out of memory, a reader on a timed wait in its read side wakes; replayed byte-identically and a different seed "
 	    "reorders but stays consistent\n");
 	return 0;
 }

@@ -87,11 +87,10 @@ write_cases() {
 		"16;test_sim_batch;0;1;mt accepted hand-in never completed" \
 		"17;test_sim_wal_kill;0;1;FAIL LIVENESS" \
 		"18;test_sim_sqlxtc_reopen;1;1;after crash recovery: INDEX: " \
-		"19;test_sim_sqlxtc_evict;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|INDEX: |page checksum mismatch at pid)" \
-		"20;test_sim_sqlxtc_ckpt;1;1;after crash recovery: (DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|ATOMICITY)" \
+		"19;test_sim_sqlxtc_evict;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|INDEX: |page checksum mismatch at pid|sx_storage_close failed \\([1-9][0-9]* page-file read errors)" \
 		"21;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"22;test_sim_btree_scan;0;1;FAIL: seed 0x[0-9a-f]+ \\((benign|adversarial)\\): .* skipped=[1-9]" \
-		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing)" \
+		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing|AS OF a snapshot after GC)" \
 		"24;test_sim_scope;0;1;a recovery record ran twice or not at all" \
 		"25;test_sim_scope;0;1;a scope finalizer was skipped after a kill inside xtc_scope_leave" \
 		"26;test_sim_sup_strategy;0;1;a fiber yielded holding an internal lock" \
@@ -150,6 +149,18 @@ write_cases() {
 		"108;test_sim_aiofs;0;1;FAIL DURABLE: w[0-9]+\\.[0-9]+ holds 0" \
 		"109;test_sim_aiofs;0;1;FAIL DURABLE: (w[0-9]+\\.[0-9]+ holds 0|writer [0-9]+ acked)" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
+		"91;test_sim_sqlxtc_reopen;1;1;RENAMEGAP: after a crash in ALTER TABLE r RENAME" \
+		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
+		"89;test_sim_sqlxtc_ckpt;1;1;the WAL segment holding the flush boundary 0x[0-9a-f]+ is missing" \
+		"90;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle)" \
+		"112;test_sim_sqlxtc_flush2;1;1;(after crash recovery: sx_storage_open failed|DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g)" \
+		"113;test_sim_sqlxtc_flush2;1;1;FLUSH: sx_storage_checkpoint failed" \
+		"114;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"115;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"116;test_sim_sqlxtc_ckpt;1;1;(INDEX: [0-9]+ rows missing|row k=[0-9]+ twice)" \
+		"117;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"118;test_sim_sqlxtc_gc;1;1;REAPCUR: the UNIQUE entry of a value row 1 went back to was reaped" \
+		"144;test_sim_sqlxtc_gc;1;1;(INDEX: [0-9]+ rows missing|SNAPSHOT: )" \
 		"100;test_sim_par;0;1;a dispatch returned before every item ran" \
 		"101;test_sim_par;0;1;(a dispatch or destroy would hang on threads|a dispatch returned before every item ran)" \
 		"102;test_sim_par;0;1;a dispatch or destroy would hang on threads" \
@@ -181,7 +192,12 @@ write_cases() {
 # 19 EVICTNOWB  bufmgr.c evicts dirty unwritten -> acked rows exact across eviction
 #               (with page checksums the stale reload is refused -- "page checksum
 #               mismatch" -- before it can lose a row; both reasons are the catch)
-# 20 OCKDROP    wal.c ckpt copy drops last frame -> acked commit survives an online checkpoint
+# 20 OCKDROP    RETIRED (2026-11-24): planted into the one-file log's online
+#               compaction (wal_ockpt_*), which the row log's nursery flush
+#               replaced and which is deleted.  Its guarantee (no acked commit
+#               lost across a checkpoint and a crash) is guarded on the new
+#               path by 88 FLUSHBND, 89 MFSWITCH and 90 REPLAY.  The id is
+#               never reused.
 # 21 PRUNEHZN   xstore.c prunes AT the horizon   -> a snapshot reads exactly its versions
 # 22 SHIFTLO    btree.c resume skips lo-fence chk -> a scan skips no live key across a left shift
 #               (test_sim_btree_scan #includes btree.c, so no engine objects are needed)
@@ -300,6 +316,40 @@ write_cases() {
 #               reads "not reused" -> a live UNIQUE entry is never reaped
 # 87 STMTATOMIC xstore.c a multi-row autocommit statement commits each
 #               row on its own -> a statement that fails leaves no row
+# 88 FLUSHBND   xstore.c the flush boundary ignores the commits in flight
+#               -> no acked commit lost across a flush and a crash
+# 89 MFSWITCH   xstore.c the WAL is released before the manifest naming the
+#               run is durable -> recovery always finds the boundary's segment
+# 90 REPLAY     xstore.c the nursery replay starts at the segment after the
+#               boundary's -> every acked commit past the boundary replayed
+# 112 RELEASEEND xstore.c the WAL release after a flush is the WAL end, not
+#               the flush boundary -> no commit acked during a flush is lost
+# 113 FLUSHLOCK xstore.c two nursery flushes may run at once -> one flush
+#               at a time (a second never works on the first's frozen delta)
+# 114 SUPERSEDE xstore.c the MVCC interim's apply does not move the
+#               superseded version into the tree -> a held snapshot reads
+#               exactly its versions
+# 115 GCCUR     xstore.c the interim GC keeps the row log's current version
+#               as the survivor above the horizon -> a held snapshot reads
+#               exactly its versions
+# 116 ITERDUP   rowlog.c the scan iterator leaves a run's cursor on a
+#               rowid a newer source won -> a scan returns every row once
+#               (the index counts agree with the scan's)
+# 117 TOMBCOPY xstore.c the interim GC deletes the tree copy of a current
+#               tombstone (a racing re-INSERT's) -> a held snapshot reads
+#               exactly its versions (no deleted row shows through)
+# 118 REUSECUR xstore.c the index reap's reuse check ignores the row's
+#               current version (row log only) -> the entry of a value a
+#               row went back to is kept (REAPCUR)
+# 144 FORGETRACE rowlog.c GC's forget acts on the tombstone it saw before
+#               its run read (made with no stripe lock held), skipping the
+#               recheck -> a rowid inserted again in that window is never
+#               forgotten with the tombstone (its index entry stays: INDEX)
+# 21 PRUNEHZN   (moved with the interim) the prune deletes the version at
+#               the horizon in xs_gc_dies, the interim's keep rule
+# 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog
+#               row before its indexes' rows -> a crash in a RENAME leaves
+#               the table and its indexes under one name
 #
 # Bug 13 fires before slot reuse: setup cancel(handle4) incorrectly finds
 # slot0/handle1. Its terminal callback expects OK but receives ABORTED.
@@ -372,7 +422,7 @@ build_engine() {
 	_def=$2
 	_objs=""
 	for _s in bufmgr engine db quack metrics vexec vxfunc sql_parse \
-		sql_parse_drv sql_ast sql_parse_gen xstore xlog wal \
+		sql_parse_drv sql_ast sql_parse_gen xstore xstore_legacy rowlog keydir manifest run ef xlog wal \
 		btree btnode mvcc sqlrec mem; do
 		# shellcheck disable=SC2086
 		if $CC $_def -g -O1 -std=c11 -D_GNU_SOURCE \
@@ -544,6 +594,8 @@ if [ "$total" -eq 0 ]; then
 	exit 1
 fi
 
+# The target: every planted bug in the table caught.  Retired ids (20)
+# have no row, so $total counts the non-retired plants only.
 echo "dst-bug-inject: $caught/$total planted bugs caught by DST" \
 	"(each verified to pass CLEAN and to fail for its intended reason," \
 	"within a $BUDGET-seed budget)"

@@ -323,10 +323,12 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
 
 /*
  * xtc_ncpus / xtc_numa_nnodes / xtc_numa_node_of_cpu /
- * xtc_numa_current_node --
- *	CPU and NUMA topology.  Use these when sharding state per core or
- *	per NUMA node (a buffer pool, a partitioned index, a per-core free
- *	list) instead of hard-coding a width or reading sysfs directly.
+ * xtc_numa_current_node / xtc_mem_max --
+ *	CPU, NUMA and memory capacity.  Use these when sharding state per
+ *	core or per NUMA node (a buffer pool, a partitioned index, a
+ *	per-core free list), or when sizing a cache against the memory the
+ *	process may actually use, instead of hard-coding a width or a
+ *	budget and instead of reading sysfs directly.
  *
  *	xtc_ncpus() is the number of usable CPUs (honoring the cgroup quota
  *	and affinity mask where the platform reports them), always >= 1.
@@ -336,12 +338,25 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
  *	the node the CALLING thread is running on right now, which can
  *	change if the thread migrates; treat it as a placement hint.
  *
+ *	xtc_mem_max() is the memory cap in BYTES: on Linux the cgroup v2
+ *	`memory.max` of the process's cgroup when one is set, otherwise the
+ *	host's total physical memory; on other platforms always the host
+ *	total.  It is the container-aware number to size a cache or pool
+ *	against, since the host total alone makes a process in a small
+ *	cgroup choose a budget the kernel will OOM-kill it for.  It is a
+ *	CEILING, not free memory: nothing is subtracted for what the
+ *	process or its neighbours already hold, so take a fraction of it.
+ *	Returns 0 when the platform reports nothing usable, so a caller
+ *	must treat 0 as "unknown" and fall back rather than compute a
+ *	budget of 0.
+ *
  *	All are cheap cached queries, safe from any thread.
  */
 XTC_API int xtc_ncpus(void);
 XTC_API int xtc_numa_nnodes(void);
 XTC_API int xtc_numa_node_of_cpu(int cpu);
 XTC_API int xtc_numa_current_node(void);
+XTC_API int64_t xtc_mem_max(void);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.

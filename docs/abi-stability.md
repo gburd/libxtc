@@ -179,7 +179,8 @@ covers every exported `xtc_*` symbol (`nm -D` shows `xtc_foo@@XTC_2.0`),
 and whose later nodes name the functions each minor release added
 (`XTC_2.2`: `xtc_tnt_send_from` and the rest of 2.2's additions;
 `XTC_2.3`: `xtc_recv_mark`, `xtc_recv_match_since`,
-`xtc_recv_match_ex`).  A consumer linked against 2.x records the node it
+`xtc_recv_match_ex`; `XTC_2.4`: `xtc_mem_max`).  A consumer linked
+against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.
 

@@ -201,6 +201,7 @@ XTC_2.4 {
 		xtc_fs_watch_open;
 		xtc_fs_watch_wait;
 		xtc_inspect_pars;
+		xtc_mem_max;
 		xtc_metric_family_counter;
 		xtc_metric_family_create;
 		xtc_metric_family_destroy;

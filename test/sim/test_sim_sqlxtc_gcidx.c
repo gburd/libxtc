@@ -28,6 +28,11 @@
  *	xstore_index_check must report 0 missing entries.  The same seed
  *	run twice must give the same result text (and the run must return
  *	XTC_OK: no determinism guard tripped).
+ *	After each round's check a snapshot S is pinned and every rowid
+ *	deleted at S is inserted again; the count at S must not move
+ *	(as_of_check): a version the GC left under a removed tombstone is
+ *	read there as a live row.  (The tree holds superseded versions only,
+ *	so a pinned read is the one reader that reaches them.)
  *	The GC runs in seed-chosen batches of 2-17 keys, so a batch often
  *	ends right after a deleted row's tombstone with its older versions
  *	in the next one (a GC that forgot the row there resurrected it, its
@@ -52,7 +57,9 @@
 #include "sim_int.h"
 
 #include "bufmgr.h"
+#include "btnode.h"
 #include "btree.h"
+#include "wal.h"
 #include "engine.h"
 #include "xstore.h"
 
@@ -128,6 +135,56 @@ check(sx_db *h, int round)
 	return 0;
 }
 
+static bm_opts_t g_bo;
+static bm_t     *g_bm;
+
+/*
+ * The pinned-snapshot check of a round, after its GC.  Pin a snapshot S
+ * (xstore_as_of) and count the rows at S, then INSERT every rowid of
+ * g_rid that is absent (deleted) at S, and count again at S: it must
+ * not change.  A re-inserted row has a version newer than S, so the
+ * read at S goes below it, to the versions the GC left; a deleted row's
+ * older version that the GC kept while removing its tombstone (plant 23)
+ * is then read as live at S.  Without a pin no reader goes there.  The
+ * re-inserted rows stay for the next round.  0, or -1 with g_why set.
+ */
+static int
+as_of_check(sx_db *h, int round)
+{
+	char sql[200];
+	int64_t s, before, after;
+	int i, n = 0;
+
+	s = xstore_clock_now();
+	(void)xstore_as_of((struct xsql *)h, s);
+	before = q1(h, "SELECT count(*) FROM t");
+	(void)xstore_as_of((struct xsql *)h, 0);
+	for (i = 0; i < NROW; i++) {
+		snprintf(sql, sizeof sql, "SELECT count(*) FROM t WHERE k = %lld",
+		    (long long)g_rid[i]);
+		if (q1(h, sql) != 0)
+			continue;
+		snprintf(sql, sizeof sql, "INSERT INTO t VALUES(%lld, 'v000', "
+		    "%lld)", (long long)g_rid[i], 1LL << 40);
+		if (sx_exec(h, sql, NULL) != SX_OK) {
+			snprintf(g_why, sizeof g_why, "round %d: re-insert failed",
+			    round);
+			return -1;
+		}
+		n++;
+	}
+	(void)xstore_as_of((struct xsql *)h, s);
+	after = q1(h, "SELECT count(*) FROM t");
+	(void)xstore_as_of((struct xsql *)h, 0);
+	if (after != before) {
+		snprintf(g_why, sizeof g_why, "round %d: AS OF a snapshot after "
+		    "GC: %lld rows, %lld once %d deleted rows were inserted again",
+		    round, (long long)before, (long long)after, n);
+		return -1;
+	}
+	return 0;
+}
+
 static void
 worker(void *arg)
 {
@@ -190,7 +247,7 @@ worker(void *arg)
 			snprintf(g_why, sizeof g_why, "xstore_gc_run failed");
 			goto out;
 		}
-		if (check(h, r) != 0)
+		if (check(h, r) != 0 || as_of_check(h, r) != 0)
 			goto out;
 	}
 	g_ok = 1;
@@ -223,18 +280,18 @@ run_one(uint64_t seed, char *out)
 /* A fresh, empty tree in the same page file, and the commit clock back
  * at its start (xstore_clock_reset: no store open, nothing in flight). */
 static int
-fresh(bm_t **bm, bm_opts_t *bo)
+fresh(void)
 {
 	if (g_bt != NULL)
 		bt_close(g_bt);
-	if (*bm != NULL)
-		bm_destroy(*bm);
+	if (g_bm != NULL)
+		bm_destroy(g_bm);
 	g_bt = NULL;
-	*bm = NULL;
+	g_bm = NULL;
 	xstore_clock_reset();
-	bo->reopen = 0;
-	if (truncate(bo->path, 0) != 0 || bm_create(bo, bm) != XTC_OK ||
-	    bt_open(*bm, &g_bt) != XTC_OK)
+	g_bo.reopen = 0;
+	if (truncate(g_bo.path, 0) != 0 || bm_create(&g_bo, &g_bm) != XTC_OK ||
+	    bt_open(g_bm, &g_bt) != XTC_OK)
 		return -1;
 	return 0;
 }
@@ -243,7 +300,6 @@ int
 main(int argc, char **argv)
 {
 	bm_opts_t bo = BM_OPTS_DEFAULT;
-	bm_t *bm = NULL;
 	char btf[] = "/tmp/xtc-gcidx-bt-XXXXXX";
 	static char a[OUTCAP], b[OUTCAP];
 	uint64_t base = argc > 1 ? strtoull(argv[1], NULL, 0) : 1;
@@ -261,6 +317,11 @@ main(int argc, char **argv)
 	bo.path = btf;
 	bo.page_size = 4096;
 	bo.n_frames = 512;
+	/* Page checksums, as the engine opens it. */
+	bo.lsn_off = 0;
+	bo.cksum_off = BTNODE_CKSUM_OFF;
+	bo.cksum = wal_crc32c;
+	g_bo = bo;
 	for (s = base; s < base + count; s++) {
 		uint64_t seed = 0x9E3779B97F4A7C15ull * (s + 1);
 		int ra, rb;
@@ -269,8 +330,8 @@ main(int argc, char **argv)
 		 * and the clock never runs backwards, so a second run in this
 		 * process would otherwise continue from the first one's last
 		 * stamp (and its versions would sit under the older ones). */
-		ra = fresh(&bm, &bo) != 0 ? -1 : run_one(seed, a);
-		rb = ra != 0 || fresh(&bm, &bo) != 0 ? -1 : run_one(seed, b);
+		ra = fresh() != 0 ? -1 : run_one(seed, a);
+		rb = ra != 0 || fresh() != 0 ? -1 : run_one(seed, b);
 		if (ra != 0 || rb != 0) {
 			printf("  FAIL: seed=%llu (0x%016llx): %s\n",
 			    (unsigned long long)s, (unsigned long long)seed,
@@ -288,8 +349,8 @@ main(int argc, char **argv)
 	}
 	if (g_bt != NULL)
 		bt_close(g_bt);
-	if (bm != NULL)
-		bm_destroy(bm);
+	if (g_bm != NULL)
+		bm_destroy(g_bm);
 	unlink(btf);
 	if (fails) {
 		printf("FAIL: %d of %llu seeds\n", fails, (unsigned long long)count);

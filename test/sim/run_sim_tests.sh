@@ -89,7 +89,7 @@ bmobj="$work/bufmgr.o"
 # Without it, the tests that drive the engine are SKIPPED, by name, and
 # the rest of the tier still runs: a checkout made without
 # --recurse-submodules must not fail obscurely.
-SQLXTC_TESTS="test_sim_bufmgr test_sim_crash_recover test_sim_compose test_sim_compose_crash test_sim_btree_merge test_sim_btree_scan test_sim_sql_now test_sim_wal_kill test_sim_sqlxtc_reopen test_sim_sqlxtc_evict test_sim_sqlxtc_ckpt test_sim_sqlxtc_gc test_sim_sqlxtc_gcidx test_sim_sqlxtc_uniq"
+SQLXTC_TESTS="test_sim_bufmgr test_sim_crash_recover test_sim_compose test_sim_compose_crash test_sim_btree_merge test_sim_btree_scan test_sim_sql_now test_sim_wal_kill test_sim_sqlxtc_reopen test_sim_sqlxtc_evict test_sim_sqlxtc_ckpt test_sim_sqlxtc_flush2 test_sim_sqlxtc_gc test_sim_sqlxtc_gcidx test_sim_sqlxtc_uniq"
 have_sqlxtc=1
 [ -f "$bmdir/bufmgr.c" ] || have_sqlxtc=0
 if [ "$have_sqlxtc" -eq 0 ]; then
@@ -111,10 +111,13 @@ fi
 # non-sim test_wal_recover links).  These depend only on the library
 # (which the sim lib provides) + the SQLXTC_HAVE_LIME parser, so compile
 # each against the sim lib into per-test objects (bufmgr.o is reused).
+# xstore_legacy is the one-file-WAL recovery test_sim_crash_recover and
+# test_sim_compose_crash still use (tests only until phase (f)); the
+# examples' test_legacy_reach.sh proves the engine itself never links it.
 engobjs="$bmobj"
 [ "$have_sqlxtc" -eq 1 ] || engobjs=""
 for s in engine db quack metrics vexec vxfunc sql_parse sql_parse_drv sql_ast \
-	sql_parse_gen xstore xlog wal btree btnode; do
+	sql_parse_gen xstore xstore_legacy rowlog keydir manifest run ef xlog wal btree btnode; do
 	[ "$have_sqlxtc" -eq 1 ] || break
 	o="$work/$s.o"
 	# shellcheck disable=SC2086
@@ -128,7 +131,7 @@ for s in engine db quack metrics vexec vxfunc sql_parse sql_parse_drv sql_ast \
 done
 
 fail=0
-for t in test_sim_sched test_sim_sched_policy test_sim_batch test_sim_cross_loop_owner test_sim_sched_shares test_sim_pingpong test_sim_wake_park test_sim_fault test_sim_soak test_sim_critsec test_sim_latch test_sim_lockmgr test_sim_lwlock test_sim_lrlock test_sim_rcu test_sim_iofault test_sim_torn test_sim_stale test_sim_buggify test_sim_buggify2 test_sim_buggify3 test_sim_buggify4 test_sim_partition test_sim_machine_death test_sim_svr test_sim_fsm test_sim_credit test_sim_pool test_sim_pg test_sim_proc_teardown test_sim_xproc test_sim_chan test_sim_sync test_sim_reg test_sim_atomic_pid test_sim_pid_xexec test_sim_mctx test_sim_slab test_sim_pdict test_sim_chash test_sim_cskip test_sim_stats test_sim_tnt test_sim_exit_teardown test_sim_spawn_rel test_sim_down_kind test_sim_determinism test_sim_launch test_sim_aiov test_sim_aiofs test_sim_sup_strategy test_sim_app test_sim_demonitor test_sim_recv_mark test_sim_forged_down test_sim_sup_name test_sim_send_wait test_sim_sup_child test_sim_blocking test_sim_osproc test_sim_res test_sim_stream test_sim_swarm test_sim_bufmgr test_sim_crash_recover test_sim_compose test_sim_compose_crash test_sim_composition test_sim_migratable test_sim_eager_rebalance test_sim_scope test_sim_trace_causal test_sim_dispatch test_sim_determinism_guard test_sim_saga test_sim_btree_merge test_sim_btree_scan test_sim_sql_now test_sim_rand test_sim_io_reg test_sim_aio_migrate test_sim_wal_kill test_sim_stop_tls test_sim_sqlxtc_reopen test_sim_sqlxtc_evict test_sim_sqlxtc_ckpt test_sim_sqlxtc_gc test_sim_sqlxtc_gcidx test_sim_sqlxtc_uniq test_sim_wait_fd_only test_sim_fd_ready test_sim_external test_sim_outside_run test_sim_par test_sim_svr_stop_race; do
+for t in test_sim_sched test_sim_sched_policy test_sim_batch test_sim_cross_loop_owner test_sim_sched_shares test_sim_pingpong test_sim_wake_park test_sim_fault test_sim_soak test_sim_critsec test_sim_latch test_sim_lockmgr test_sim_lwlock test_sim_lrlock test_sim_rcu test_sim_iofault test_sim_torn test_sim_stale test_sim_buggify test_sim_buggify2 test_sim_buggify3 test_sim_buggify4 test_sim_partition test_sim_machine_death test_sim_svr test_sim_fsm test_sim_credit test_sim_pool test_sim_pg test_sim_proc_teardown test_sim_xproc test_sim_chan test_sim_sync test_sim_reg test_sim_atomic_pid test_sim_pid_xexec test_sim_mctx test_sim_slab test_sim_pdict test_sim_chash test_sim_cskip test_sim_stats test_sim_tnt test_sim_exit_teardown test_sim_spawn_rel test_sim_down_kind test_sim_determinism test_sim_launch test_sim_aiov test_sim_aiofs test_sim_sup_strategy test_sim_app test_sim_demonitor test_sim_recv_mark test_sim_forged_down test_sim_sup_name test_sim_send_wait test_sim_sup_child test_sim_blocking test_sim_osproc test_sim_res test_sim_stream test_sim_swarm test_sim_bufmgr test_sim_crash_recover test_sim_compose test_sim_compose_crash test_sim_composition test_sim_migratable test_sim_eager_rebalance test_sim_scope test_sim_trace_causal test_sim_dispatch test_sim_determinism_guard test_sim_saga test_sim_btree_merge test_sim_btree_scan test_sim_sql_now test_sim_rand test_sim_io_reg test_sim_aio_migrate test_sim_wal_kill test_sim_stop_tls test_sim_sqlxtc_reopen test_sim_sqlxtc_evict test_sim_sqlxtc_ckpt test_sim_sqlxtc_flush2 test_sim_sqlxtc_gc test_sim_sqlxtc_gcidx test_sim_sqlxtc_uniq test_sim_wait_fd_only test_sim_fd_ready test_sim_external test_sim_outside_run test_sim_par test_sim_svr_stop_race; do
 	exe="$work/$t"
 	# test_sim_bufmgr additionally needs the bufmgr object + its include;
 	# test_sim_crash_recover needs the whole native engine object set.
@@ -143,7 +146,7 @@ for t in test_sim_sched test_sim_sched_policy test_sim_batch test_sim_cross_loop
 	if [ "$t" = test_sim_bufmgr ]; then
 		extra_obj="$bmobj"
 		extra_inc="-I$bmdir"
-	elif [ "$t" = test_sim_crash_recover ] || [ "$t" = test_sim_compose ] || [ "$t" = test_sim_compose_crash ] || [ "$t" = test_sim_btree_merge ] || [ "$t" = test_sim_sql_now ] || [ "$t" = test_sim_sqlxtc_reopen ] || [ "$t" = test_sim_sqlxtc_evict ] || [ "$t" = test_sim_sqlxtc_ckpt ] || [ "$t" = test_sim_sqlxtc_gc ] || [ "$t" = test_sim_sqlxtc_gcidx ] || [ "$t" = test_sim_sqlxtc_uniq ]; then
+	elif [ "$t" = test_sim_crash_recover ] || [ "$t" = test_sim_compose ] || [ "$t" = test_sim_compose_crash ] || [ "$t" = test_sim_btree_merge ] || [ "$t" = test_sim_sql_now ] || [ "$t" = test_sim_sqlxtc_reopen ] || [ "$t" = test_sim_sqlxtc_evict ] || [ "$t" = test_sim_sqlxtc_ckpt ] || [ "$t" = test_sim_sqlxtc_flush2 ] || [ "$t" = test_sim_sqlxtc_gc ] || [ "$t" = test_sim_sqlxtc_gcidx ] || [ "$t" = test_sim_sqlxtc_uniq ]; then
 		extra_obj="$engobjs"
 		extra_inc="-I$bmdir -DSQLXTC_HAVE_LIME=1"
 	fi

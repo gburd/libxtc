@@ -2296,11 +2296,19 @@ in 28,000.
   ledger.  The 50-warehouse row is 1.59's, not re-measured.)  Where the
   rest goes:
   * **The log.**  SQLite in WAL mode checkpoints its log back into the
-    database and truncates it; sqlxtc keeps a compacted log of the live
-    rows next to the page file (crash recovery replays it).  It is
-    rewritten, not grown, once it passes `--checkpoint-mb` (default
-    64 MiB) and twice its size after the last checkpoint, so the
-    steady-state log is about the size of the live data.
+    database and truncates it.  sqlxtc 2.3 flushes its row log's
+    nursery into run files once the log written since the last flush
+    passes `--checkpoint-mb` (default 64 MiB) and deletes the log
+    segments below the flush boundary, so the log segments stay about
+    `--checkpoint-mb` plus a segment.  The run files sit in the same
+    `NAME-wal` directory and hold every row version flushed since the
+    store was made: nothing merges them until phase (d) of the storage
+    redesign, so the directory grows with the write volume, not with
+    the live data (89 runs and 1.45 GiB after a 10-minute mixed
+    write load; 41 runs and 203 MiB for 140 MB of live rows).
+    (Through 2.2 sqlxtc kept a compacted log of the live rows, about
+    the size of the live data.)
+    The measurements in the table are 2.0's.
   * **Per-entry overhead.**  Every table row carries a 20-byte version
     key (table id, rowid, inverted commit timestamp; about 9 bytes
     stored after prefix compression) and every entry a 10-byte slot,
@@ -2313,12 +2321,13 @@ in 28,000.
     file 9.6% smaller), off by default because it cost the 16- and
     64-connection write shapes 7-10%.
   * **Old versions.**  Versions no snapshot can see are reclaimed by
-    autovacuum while the server runs, and the rest at a clean close (it
-    leaves one version per live row): a load used to leave about 5 per
-    updated row (the ledger's accounts table: 512k versions for 100k
-    rows, 31 MB).  A store that crashes keeps them until the rows are
-    written again or the next clean close.  The pages freed are holes
-    on the saved freelist: allocated size drops, the file's apparent
+    autovacuum while the server runs, and the rest at a clean close,
+    which leaves none in the page file (2.3: every current version is in
+    the row log, and the page file holds only superseded ones).  Through
+    2.2 a load left about 5 per updated row (the ledger's accounts
+    table: 512k versions for 100k rows, 31 MB).  A crash open starts a
+    fresh page file, so none survive a crash either.  The pages freed
+    are holes on the saved freelist: allocated size drops, the file's apparent
     size does not until they are reused.
   * **Growth steps.**  An open store's page file is grown ahead of its
     pages, an eighth of its size at a time (1 to 8 MiB), so a page
@@ -2335,28 +2344,56 @@ in 28,000.
 
 ## OPEN (1.58): sqlxtc buffer-pool sizing and the hot-row hold
 
-* **The default buffer pool is 256 pages (1 MiB); size it.**  Pass
-  `--storage-frames`.  For TPROC-C at 10 warehouses (about 7 GB) on a
-  128-vCPU host, 262144 pages (1 GiB) measured best (49.8k tpmC at 8
-  connections).  Smaller pools spend most of their CPU in the CLOCK
-  sweep (65536 pages: `evict_one` 78% of the server at 8 connections,
-  8.4k tpmC).  Since 1.59 the trickler visits at most 16384 frames a
-  pass, so a large pool no longer costs a full-pool walk every 5 ms; in
-  process, TPROC-C at 10 warehouses runs best with a pool that holds the
-  store (1048576 pages, 4 GiB).
-* **A log checkpoint costs CPU and write bandwidth while it runs.**
-  When the log passes `--checkpoint-mb` (default 64 MiB, then twice its
-  last post-checkpoint size) the live rows are dumped into a new log.
-  Since 1.59 commits keep running during the dump (they used to wait
-  for all of it: about 16 s on a 10-warehouse TPROC-C store); they are
-  held only to take its start point and to swap the files.  The dump
-  itself runs on a blocking-pool thread and reads every live row.
-* **Restart after an unclean stop replays the whole log.**  A 10-warehouse
-  TPROC-C store killed after 150 s of load at 8 connections takes 47 s to
-  reopen (1.58: 71 s; 1.59 scans the log once instead of twice and builds
-  the indexes in parallel); after a clean SIGTERM drain it reopens in
-  0.12 s (1.58: 24.7 s), because the page file and its indexes are
-  trusted.
+* **The buffer pool is sized from the store and from memory;
+  `--storage-frames` pins
+  it.**  The buffer manager's own default is 256 pages (1 MiB), which
+  costs a store of any real size several times its throughput: for
+  TPROC-C at 10 warehouses (about 7 GB) on a 128-vCPU host, 262144 pages
+  (1 GiB) measured best (49.8k tpmC at 8 connections) and smaller pools
+  spent most of their CPU in the CLOCK sweep (65536 pages: `evict_one`
+  78% of the server at 8 connections, 8.4k tpmC).  Since 2.3 a server
+  given no `--storage-frames` sizes the pool itself: a quarter of the
+  bytes of the page file and the run files, but no more than a quarter
+  of `xtc_mem_max()` (the cgroup v2 `memory.max` of its own cgroup, else
+  the host's memory) nor 1 GiB of frames, floored at 256 pages, with the
+  bound that decided logged at the start.  The memory bound is not
+  cosmetic: sized from the store alone, a 275 MiB store chose a 68 MiB
+  pool on any host, and under `MemoryMax=64M` the start SUCCEEDED and
+  the first table scan was OOM-killed, because the pool is allocated but
+  untouched until a read needs a frame (the same store runs with a 16
+  MiB pool there now).  An explicit
+  `--storage-frames` is used as given and is NOT bounded by memory, with
+  a warning naming the value to pass when it is below
+  the store's pages and runs.  The size does not change while the store
+  runs; a restart re-sizes.  Since 1.59 the trickler visits at most
+  16384 frames a pass, so a large pool no longer costs a full-pool walk
+  every 5 ms; in process, TPROC-C at 10 warehouses runs best with a pool
+  that holds the store (1048576 pages, 4 GiB), which an operator asks
+  for by name.
+* **A checkpoint costs CPU and write bandwidth while it runs.**  When
+  the log written since the last flush passes `--checkpoint-mb`
+  (default 64 MiB), or the nursery passes 65536 rows, the nursery is
+  written into a run file (2.3; through 2.2 every live row was dumped
+  into a new log).  Commits keep running during the flush.
+* **Restart after an unclean stop rebuilds the indexes.**  The row
+  log's recovery replays one nursery of log (2.3); after a clean
+  shutdown, which flushes a nursery past a sixteenth of its bound,
+  almost nothing.  After a crash the
+  page file starts empty (it holds only the indexes and the superseded
+  versions old snapshots read, and no snapshot survives a crash), and
+  every index is rebuilt from the row log, which takes time proportional
+  to the table and its indexes.  Measured at 1,000,000 rows of about 230
+  bytes with a 4096-frame pool: 200-205 ms with no secondary index and
+  1,511-1,582 ms with two (one single-column, one composite), so about
+  0.2 s per million rows plus about 0.65 s per million per secondary
+  index.  A crash open of a 200k-row table with
+  no secondary index took 25-27 ms with a cold page cache (2.3 phase b;
+  478-482 ms before the row log).  Through 2.2 it
+  replayed the whole log: a 10-warehouse TPROC-C store killed after
+  150 s of load at 8 connections took 47 s to reopen (1.58: 71 s).  After
+  a clean SIGTERM drain it reopens in a fraction of a second, because
+  the page file and its indexes are trusted.  Phase (f) of the storage
+  redesign replaces the rebuild with index redo.
 * **TPROC-C scaling is bounded by hot rows.**  A Payment holds its
   warehouse row from its first UPDATE to COMMIT (about 9 ms at 32
   connections), so throughput per warehouse levels off; connections
@@ -2906,19 +2943,40 @@ isolation defects were fixed (1.56); what remains is recorded here.
   `bt_max_key()` bytes (498 on the default 4 KiB page), so an indexed
   TEXT/BLOB value longer than about 470 bytes cannot be indexed; the
   index insert is refused.
-* **sqlxtc crash recovery rebuilds from the log.**  Recovery replays the
-  write-ahead log onto a fresh page file; it does not yet trust the
-  on-disk pages, their double-write buffer, or page LSNs
-  (`xstore_recover_inplace` is exercised by tests only).  The log is
-  compacted periodically (`--checkpoint-mb`, default 64 MiB, and at 2x
-  the last post-checkpoint size), so restart time is proportional to the
-  live data plus the writes since the last checkpoint.
+* **sqlxtc crash recovery rebuilds every index.**  It does not yet
+  trust the on-disk pages, their double-write buffer, or page LSNs
+  (`xstore_recover_inplace` is exercised by tests only).  The row log's
+  own recovery replays the log from the last flush boundary (one
+  nursery), and the rows are no longer in the page file (2.3), but the
+  index rebuild is proportional to the table until a later release
+  gives the indexes their own redo.
 * **sqlxtc fail-stops on a log I/O error.**  Any write-ahead-log write or
   fsync error (ENOSPC, EIO, EFBIG) fails the transactions in that batch
   and every later write with an I/O error until the server restarts;
-  acknowledged commits are durable.  The superblock (clean flag) is a
-  single pwrite at offset 0, not double-written.  Mid-log corruption is
-  treated as end-of-log and truncated on reopen without a diagnostic.
+  acknowledged commits are durable.  A nursery flush that keeps failing
+  does the same once the nursery is at twice its bound (2.3).  The
+  superblock (clean flag) is a single pwrite at offset 0, not
+  double-written.  Damage in an older log segment, a missing segment, or
+  a log that ends short of where a clean close left it refuses the
+  start, naming it (2.3); only the newest segment's torn tail is cut.
+  The torn-tail test is "some 512-byte file-aligned sector of the
+  failing frame's extent is all zero" (a sector the write never
+  reached), so a frame whose row LEGITIMATELY holds an all-zero sector
+  reads as torn however it was damaged: one flipped bit there, after a
+  crash, ends the log at that frame and drops the acknowledged commits
+  after it.  That covers 0 of 115,268 frames of text and short-row logs
+  and 81 to 99.5% of frames on rows holding a zero-padded fixed-width
+  binary value or an all-zero BLOB over about a kilobyte, where one
+  flipped bit a quarter, half or three quarters into a 200-commit log
+  serves 49, 99 or 149 of the 200 acknowledged rows.  That is what the
+  one-file log of v2026.11.23 and earlier does for every payload; after
+  a clean close this format refuses the store instead, and the open logs
+  at WARN the frames and bytes it discarded.  Closing it needs
+  per-sector evidence in the frame -- a frame-header checksum cannot,
+  since the torn image and the flipped-bit image have byte-identical
+  valid headers -- so storage phase (c)/(d) gives the writer a
+  guaranteed non-zero marker byte in every 512-byte sector a frame
+  covers.
 * **sqlxtc serialization failures.**  SNAPSHOT, REPEATABLE READ and
   SERIALIZABLE fail a write-write conflict at the conflicting statement
   (1.58: row write intents; before 1.58, at COMMIT) with "could not

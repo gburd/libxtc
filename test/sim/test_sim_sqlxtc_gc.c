@@ -12,9 +12,13 @@
  *	write (autovacuum is on in every sx_storage_open).  Each snapshot
  *	reads the table, waits while UPDATEs and DELETEs commit and the
  *	horizon moves, and reads it again by scan and through the index:
- *	it must read exactly its versions.  Crash cuts and clean closes are
- *	the reopen tier's, so pruned / collected state also survives
- *	recovery and reopen against the oracle.
+ *	it must read exactly its versions.  The lanes also re-INSERT the
+ *	rows they deleted, so an apply copies a current tombstone into the
+ *	tree, and the buggify sites xstore.apply.copied and xstore.gc.delete
+ *	park a fiber inside the apply's and the GC's windows, so the GC runs
+ *	between a copy and its install (plant 117).  Crash cuts and clean
+ *	closes are the reopen tier's, so pruned / collected state also
+ *	survives recovery and reopen against the oracle.
  *
  *	usage: test_sim_sqlxtc_gc [base [count]]   (default 1 6)
  */

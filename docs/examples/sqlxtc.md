@@ -303,9 +303,32 @@ cannot be made durable blocks the page's home write, and a clean
 shutdown whose flush fails does not mark the store clean, so the next
 start replays the log.
 
+The page file can fill first.  With the default pool (256 pages) the
+buffer manager writes dirty pages back to make room long before the log
+segment is full.  The first page write-back that fails (ENOSPC, EIO)
+fail-stops the log in the same way: the server writes `sqlxtc: a page
+write-back failed (page N of file F): the store is read-only until
+restart, which replays the log` to stderr, every later write gets the
+`I/O error` reply, reads keep working, and the shutdown does not mark the
+store clean.  No dirty page is written back again (a retry cannot make
+an earlier failed write durable, and a full disk does not drain by
+retrying), so a statement that needs a page the pool cannot free fails
+with the error instead of waiting.  A restart replays the log and has
+every acknowledged row; it needs no space to start (its page file starts
+empty after the unclean close), and writes fail again once the disk is
+full again.
+
+A commit whose log record is durable has happened, even if writing its
+superseded version into the page file then fails.  The client is told
+the commit succeeded, the server fail-stops as above, and every later
+write, and any read of an older snapshot that needs that page file,
+gets `I/O error: a committed change could not be written to the page
+file; the change is committed (a restart recovers it) and the database
+is read-only until restart`.  The restart replays the commit.
+
 **Page checksums (1.60).**  After a clean shutdown the next start trusts
-the page file and does not replay the log, so the page file must not
-lie.  Every page carries a CRC32C of its bytes and the low 32 bits of
+the page file's indexes rather than rebuild them, so the page file must
+not lie.  Every page carries a CRC32C of its bytes and the low 32 bits of
 its own page id, in 8 bytes of the node header (PostgreSQL's
 `data_checksums`, InnoDB's page checksum).  The buffer manager writes
 them into the image it writes out and checks them on every read from
@@ -315,13 +338,17 @@ page's offset (a misdirected write) is refused, never served.  The
 statement gets an error, `page checksum mismatch at pid N`, never the
 data, and the engine fail-stops its log exactly as for a failed log
 write: later writes are refused, no checkpoint replaces the log, and the
-shutdown does not mark the store clean.  The next start rebuilds the
-page file from the log.  After a clean shutdown the log holds the whole
-live tree plus every commit since, so the restart repairs the damage.
+shutdown does not mark the store clean.  The page file holds only the
+indexes and superseded versions: every start replays the log from the
+flush boundary, and the start after the damage discards the page file
+and rebuilds the indexes from the row log, so the restart repairs it.
 A commit is logged before it is applied, so a commit whose apply reached
 the damaged page reports the error but is in the log, and it is there
 after the restart (an error that is not a "not committed" answer, as
-with a failed log fsync).
+with a failed log fsync).  Run files carry the same checksum, but a run
+is the only copy of its rows, so a damaged run page is not repaired by
+a restart: its message names the run file (see the refusals under
+"On-disk format").
 The CRC32C is the log's (hardware-accelerated on x86-64 SSE4.2 and
 ARMv8).  A header checksum does not catch a *lost* write, a page that
 still holds an older, intact image of itself.  That would take a
@@ -331,23 +358,198 @@ tree pays for with a parent write on every page write-back.
 torn write, a misdirected write, a damaged fence and right link, a
 damaged superblock, the restart that repairs it, and a 1.59 store.
 
-The log is compacted while the server runs: a background checkpoint
-replaces it with a checkpoint record plus the live rows whenever it
-passes `max(--checkpoint-mb, 2 x its size after the last checkpoint)`
-(default 64 MiB). Commits pause for the duration of the dump; reads do
-not. Crash recovery replays the compacted log onto a fresh page file,
-so restart time is proportional to the live data plus the writes since
-the last checkpoint. (The in-place recovery path that would trust the
-page file and its double-write buffer exists and is tested, but the
-server does not use it yet.)
+The row log keeps its newest rows (the nursery) in memory and in the
+write-ahead log, and a background checkpoint flushes them into a run
+file once the log written since the last flush passes `--checkpoint-mb`
+(default 64 MiB) or the nursery passes 65536 rows.  Commits keep
+running during a flush; the log segments below the flush boundary are
+deleted afterwards.  A restart opens the runs and replays the nursery
+from the log, so the row log's recovery reads one nursery of log, not
+the whole database.  A clean shutdown keeps that replay short: when the
+nursery holds a sixteenth of its bound or the replay would read 4 MiB
+of log or more, the shutdown flushes it first, so the next start
+replays almost nothing.  A smaller nursery stays in the log (a flush at
+every shutdown would add a run file per restart).  The page file holds the secondary indexes and,
+until phase (c) of the storage redesign replaces them with
+before-images in the log, the superseded versions of rows that older
+snapshots read; every current version is in the row log.  After a
+crash the page file starts empty (no snapshot survives a crash) and
+the indexes are rebuilt from the row log, which takes time
+proportional to the table and to the number of indexes on it; a clean
+close lets the next start trust them instead.
+
+Measured on a 48-CPU x86-64 host at 1-minute load average 9.7-11.0
+(shared with other work, so these are not best-case figures), with a
+4096-frame pool and a store of 1,000,000 rows of about 230 bytes:
+
+| indexes on the table | crash open |
+| ---: | --- |
+| none (the primary key only) | 200-205 ms |
+| two secondary (one single-column, one composite) | 1,511-1,582 ms |
+
+So the start's fixed work (opening the runs and replaying the nursery)
+is about 0.2 s per million rows, and each secondary index adds about
+0.65 s per million rows on top.  Both scale with the table: a 250,000-row
+store of the same shape took 249 ms with no index and 585 ms with the
+same two.  Budget a crash restart of a 10-million-row table with two
+indexes at about 15 s, and size the supervisor's start timeout for it.
+Phase (f) of the storage redesign replaces the rebuild with index redo,
+which makes the restart O(nursery) like the rows.
+
+A clean close drops every superseded version too, so no snapshot
+survives a restart of either kind: an `AS OF` read at a time from
+before the restart reads the rows as they are now (a deleted row as
+absent), with no error.
+(The in-place recovery path that would trust the page file and its
+double-write buffer exists and is tested, but the server does not use
+it.)
+
+## Stopping the server
+
+SIGTERM or SIGINT starts a clean stop.  The server stops accepting
+connections, then closes every open one before it touches the store:
+
+- A statement that is running finishes, and its reply is sent.
+- Every request the connection has not started yet, including one the
+  client already sent, gets `{"err":"server shutting down"}`, and then
+  the connection is closed.
+- An open transaction is rolled back, as when a client disconnects.  A
+  `COMMIT` sent after the signal is refused like any other request, so
+  its transaction did not commit.  A `COMMIT` or an autocommit write
+  whose reply the client never got may or may not have committed, as
+  after any lost connection: check after reconnecting.
+- An idle connection closes at once.
+
+A connection still running a statement 5 s after the signal is
+cancelled.  A statement runs with cancellation deferred, but its scans
+and joins check for a pending cancel every few hundred rows, so a long
+SELECT stops within a few milliseconds and the client gets `{"err":
+"statement cancelled: the connection was killed"}`.  A write that has
+not reached its commit by then commits nothing.  A statement that does
+no row work for that long (sorting rows it already has) finishes before
+the cancel takes effect.  Once every connection is closed the storage procs
+stop, the store is flushed and closed, and the process exits 0.  If any
+connection is still running 10 s after the signal (a statement that runs
+that long), the server writes `sqlxtc: the drain timed out: N
+connection(s) still running; exiting without closing the store` to
+stderr and exits 1 without closing the store.  The next start recovers it as after a crash:
+every acknowledged commit is in the log, and the indexes are rebuilt
+from the row log.  A supervisor should allow a stop 15 s before it
+escalates to SIGKILL, which has the same outcome.
+
+A storage proc that exits while the server runs stops it the same way
+(see "How libxtc concepts are applied"), and the exit status is 1.
 
 ## On-disk format (2.0)
 
-A store is two files: the page file (`NAME.xstore`, or the path given)
-and the log (`NAME-wal`).  This is the format 2.0 writes and reads.
-It is frozen: a change to anything below bumps the version field named
-with it, and an older store is rebuilt from its log rather than read in
-a format it was not written in.  All integers are little-endian unless
+A store is a page file (`NAME.xstore`, or the path given) and a
+directory beside it, `NAME-wal`, that holds the write-ahead log's
+segments (`wal-NNNNNNNN.log`), the row log's `MANIFEST` and its run files
+(`rl-N.run`).  The rows live in the directory: never delete or move it
+apart from the page file.  It holds the log segments (64 MiB each) back
+to the flush boundary, plus the one that holds it, and every run file:
+the runs hold every row version flushed since the store was made, and
+this release never merges them (phase (d) of the storage redesign
+does), so the directory grows with the write volume rather than the
+live data.  Size the disk for it.  A start refuses a page file that has been
+written beside a directory with no `MANIFEST` or no log segment, and
+refuses it again at every later start; it does not open an empty store
+over it.  A store from before the row log (sqlxtc as shipped in libxtc
+v2026.11.23, 2.1.x, and earlier: a page file and a one-file log at
+`NAME-wal`) is refused by name and not converted; see "Upgrading from
+an older store" below.
+
+A refused start changes no file, so each of these steps can be tried
+and undone:
+
+- **`NAME-wal` missing, or without a `MANIFEST`.**  Put the directory
+  back, from wherever it went or from a backup, and the store opens
+  with every row.  To accept the loss instead, remove the page file:
+  an absent page file starts a new, empty store.
+- **The log ends short of the clean close's tail** (below).  Restore
+  the missing segments.  To accept losing the commits they held,
+  truncate the page file to 0 bytes: the start then rebuilds it from
+  the row log that is left and runs with what that log holds.
+- **The segment that holds the flush boundary is missing** (after a
+  crash, or with every segment gone and the `MANIFEST` kept).  Only
+  restoring that segment opens the store; removing or truncating the
+  page file does not.  The run files cannot be opened without it, so
+  the alternative is to move the store aside and start a new one.
+- **A run file the `MANIFEST` names cannot be opened**: `sqlxtc row
+  log: DIR/rl-N.run, named by the MANIFEST, cannot be opened (REASON)`.
+  A run holds the only copy of the rows flushed into it, so restore
+  that file from a backup.  There is no salvage without it, as for a
+  lost boundary segment.
+- **A run page fails its checksum.**  If the page holds catalog rows,
+  the start is refused: `sqlxtc row log: page P of DIR/rl-N.run fails
+  its checksum or cannot be read`.  Otherwise the store opens, and the
+  first read of a row on that page gets `page checksum mismatch at page
+  P of DIR/rl-N.run: the row log is damaged ... a restart does not
+  repair it`, also written to stderr.  From then on every read fails
+  and the store is read-only until restart, and every start fails the
+  same way.  Restore `rl-N.run` from a backup.
+- **A frame in the middle of the newest segment does not check**:
+  `sqlxtc wal: DIR/wal-N.log: a frame that does not check with whole
+  frames of the log after it: the damage is inside the log, not a torn
+  tail`.  A crash, a `SIGKILL` or a power cut leaves a partly written
+  frame, which the start cuts the log at: the frame's own bytes hold a
+  512-byte sector of zeros, so the write never reached it and nothing
+  past it was acknowledged.  This refusal is the other case, a frame
+  whose bytes were all written and then changed (a bad block, a flipped
+  bit) with whole frames behind it, whose commits the store
+  acknowledged, so the start refuses rather than drop them.  Restore the
+  segment from a backup.  To accept losing every commit from the damaged
+  frame on, there is no supported step: move the store aside and start a
+  new one.
+
+  When the start CUTS the log instead (the first case), and whole frames
+  follow the cut, it says so at `WARN`:
+
+  ```
+  sqlxtc wal: DIR/wal-N.log ends at 0x1e00c: 99 whole frames (117513
+  bytes) past it were discarded as an interrupted write
+  ```
+
+  An operator can then compare that count with what the application
+  believes it committed, which matters for the limit described under
+  **Log** below: after an ordinary crash those frames were never
+  acknowledged, but for a row carrying sector-aligned runs of zeros they
+  may have been.  Nothing follows the cut after a plain crash or a clean
+  close (the log ends in the preallocated zeros), so that case is silent
+  and the line does not appear at every start.
+- **A page file of the older format beside a row-log directory**
+  (`NAME.xstore was written by an older sqlxtc`): the page file and the
+  directory are from different stores.  Put back the page file that
+  belongs to the directory, or remove it, and the start rebuilds the
+  indexes from the row log.
+
+### Upgrading from an older store
+
+There is no migration.  A store written by sqlxtc as shipped in libxtc
+v2026.11.23, 2.1.x, or earlier keeps its rows in the page file and its
+log in one file at `NAME-wal`.  This build refuses it by name and
+leaves both files as they were.  To move the data, run the older
+server on the old store, read every table out, and load it into a new
+store with this server:
+
+1. Start the older server on the old store, read-only in practice (send
+   it no writes).
+2. List the tables.  The older server cannot: it has no `sqlite_master`,
+   `sqlite_schema` or `PRAGMA table_list`.  Take the names from the
+   application's own schema (its `CREATE TABLE` statements).
+3. For each table, `PRAGMA table_info(NAME)` gives the columns and the
+   primary key, and `SELECT * FROM NAME` gives the rows.
+4. Start this server on a new path, run the application's `CREATE TABLE`
+   and `CREATE INDEX` statements, and insert the rows (in transactions
+   of a few thousand rows; a request carries at most 32 parameters).
+
+Keep the old store until the new one has every row (`SELECT count(*)`
+per table on both).
+
+The page file's format below is the one 2.0 writes and reads.  It is
+frozen: a change to anything below bumps the version field named with
+it, and an older page file is rebuilt from the row log rather than read
+in a format it was not written in.  All integers are little-endian unless
 marked BE; keys compare as unsigned bytes (`memcmp`).
 
 **Page file.**  Fixed-size pages, 4096 bytes by default (`page_size`
@@ -365,14 +567,16 @@ page ids are 32 bits.
 | 16 | 8 | height (levels; 1 = the root is a leaf) |
 | 24 | 8 | clean: 1 if the page file was flushed and closed cleanly |
 | 32 | 8 | commit clock at the clean close |
-| 40 | 64 | 8 engine words: index trust tag (`XS_IDX_FORMAT`, **the index-entry version**), log tail (end, last frame, max LSN, valid), stale index entries |
+| 40 | 64 | 8 engine words: index trust tag (`XS_IDX_FORMAT`, **the index-entry version**), the log's end at the clean close (a log address: segment number and offset), two unused, stale index entries |
 | size - 40 | 8 | page checksum: CRC32C of the page with these 4 bytes as zero, then the page id (0) |
 | size - 32 | 32 | freelist trailer (a clean close only): magic `XFL1` (4), page size (4), first chain page (8), free page ids (8), chain pages (8) |
 
 A start trusts the page file only if the magic is `XBT3`, the checksum
 holds and *clean* is 1; anything else (a crash, a 1.59 `XBT1` or 1.60
 `XBT2` store, a damaged page 0) discards the page file and rebuilds it
-from the log.
+from the row log.  After a clean close the log must end where the close
+recorded; a log that ends anywhere else has lost segments, and the start
+is refused (see above for what to do).
 
 *B-tree node* (every other page that is not out-of-line value data):
 a 48-byte header, a slot array growing up, and cells growing down from
@@ -428,11 +632,85 @@ only at a trusted start, after the trailer named them): LSN slot (all
 ones, 8), magic `XFL1` (4), count (4), next chain page (8), page ids (8
 bytes each).  A malformed chain loads nothing (the pages stay unused).
 
-**Log.**  A sequence of frames `[LSN:8][length:4][body][checksum:8]`;
+**Log.**  A run of segment files `wal-NNNNNNNN.log` (64 MiB each by
+default), numbered consecutively.  Each begins with a 4096-byte header
+block: magic `SXWALSEG` (8), version (4), segment number (4), the first
+LSN its frames carry (8), its offset in the log (8), CRC32C of those 32
+bytes (4), zeros.  A log address is the segment number (32 bits) and the
+byte offset in it (32 bits).  The frames follow the header, each
+`[LSN:8][length:4][body][checksum:8]`;
 the checksum is `0x43524332` ("2CRC") in the high 32 bits and the
 CRC32C of the LSN, length and body in the low 32 (a frame whose
 checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame, still
-read).  The first frame that does not check ends the log.  A body is a
+read).  The first frame that does not check ends the newest segment,
+but only when nothing acknowledged follows it.  The frame carrying the
+next LSN is searched for past that point; with none, nothing whole
+follows and the log ends there.  With one at offset `h`, the failing
+frame's extent is the bytes from its start to `h`, and the start asks
+whether some 512-byte sector of the FILE has its bytes inside that
+extent all zero.  One such sector means the write that should have put
+the frame there did not reach it, which is a torn write: the log ends
+there, and none of the frames after the hole was acknowledged, because
+the write they belong to never returned.  **So a power cut does not
+cause this refusal**, even though it can leave a later sector of one
+group-commit write durable and an earlier one not.  With no zeroed
+sector the frame's bytes were written and then changed, which is damage
+at rest (a flipped bit, a bad block), so the start is refused (`the
+damage is inside the log, not a torn tail`) rather than drop the
+acknowledged commits behind it.  The rule holds because a device
+persists a sector all or nothing, no byte past the log's durable end is
+ever non-zero (the zero fill ahead of the end, and a segment file
+zero-filled before its first frame), and at most one write is in flight
+over that end.
+
+**The rule's limit, and how often it applies.**  The test asks whether
+the frame's extent holds an all-zero sector, so a frame that
+legitimately holds one -- because the row it carries does -- answers
+"torn" however it was damaged.  For such a frame, a single flipped bit
+after a crash ends the log there and drops every commit after it,
+silently.  How often that happens depends entirely on what the rows
+hold, and the spread is wide.  Measured by walking every frame of real
+logs and counting the frames whose extent has an all-zero sector:
+
+| the store's rows | frames | frames the limit covers |
+| --- | ---: | ---: |
+| text and integers, 20-300 bytes a row (130 crash cycles' logs) | 59,105 | 0 (0.000%) |
+| the same, 190 clean-close cycles' logs | 56,163 | 0 (0.000%) |
+| 24 mostly-zero INTEGER columns a row | 151 | 0 (0.0%) |
+| an all-zero BLOB of 700-1300 bytes a row | 201 | 162 (80.6%) |
+| a 1024-byte zero-padded binary record a row | 201 | 176 (87.6%) |
+| a 1600, 2048 or 3000-byte zero-padded record a row | 201 | 200 (99.5%) |
+
+So on text or short rows the limit never fires, and on a row holding a
+zero-padded fixed-width binary value or an all-zero BLOB longer than
+about a kilobyte it fires on 81 to 99.5% of frames.  For those frames,
+one flipped bit a quarter, half or three quarters of the way through a
+200-commit log, after a crash, opens the store serving 49, 99 or 149 of
+the 200 acknowledged rows.
+
+That is exactly what the one-file log of libxtc v2026.11.23, 2.1.x and
+earlier does for EVERY payload, not only this one: it ends the log at
+the first frame that does not check, so the same flip loses the same
+rows on plain text.  After a clean close the row-log format refuses the
+store instead, because the close records the log's tail and the open
+checks it (`the log ends at 0x... but the clean close left it at
+0x...`); the older format opened it and served every row.  The open
+also logs at `WARN` how many frames and bytes it discarded whenever
+whole frames follow the stop, so a truncated history is visible rather
+than looking like a clean start.
+
+Closing it needs per-sector evidence in the frame, which a frame-header
+checksum cannot give: the two images the open must separate (a later
+sector of the write unwritten, and a flipped bit in the body) have
+byte-identical, valid headers.  The planned fix, for storage phase (c)
+or (d), is a writer-guaranteed non-zero marker byte in every 512-byte
+sector a frame covers, which makes "an all-zero sector" mean
+"unwritten" by construction and so restores the premise this rule
+already assumes.
+
+A frame that does not check in an
+older segment is damage too, and so is a missing segment or a header
+that does not check.  A body is a
 run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
 
 | type | record | after the header |
@@ -440,15 +718,28 @@ run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
 | 1, 3, 4, 7 | begin, commit, abort, end | nothing |
 | 2 | update | page id (4), table id (4), rowid (8), commit stamp (8), flags (1), redo length (2), redo, undo length (2), undo |
 | 5 | compensation | undo-next LSN (8), then as update without the undo |
-| 6 | checkpoint | commit clock (8), start LSN (8); the live rows follow as updates |
+| 6 | checkpoint | commit clock (8), start LSN (8) (a flush logs one so the clock survives the segments it deletes) |
 | 8 | page image | page id (4), image length (2), the page (in the page-file format) |
 
 The log carries rows, not pages (page images are written only by the
 in-place recovery path, which the server does not use), so it is
-independent of the page format: an `XBT2` store's log rebuilds an
-`XBT3` page file.  The record types and their layouts are the log
-format; a new type or field is a log-format change and has no version
-field today -- add one (a first frame naming the version) with it.
+independent of the page format.  The record types and their layouts are
+the log format; a new type or field is a log-format change and needs a
+new segment-header version with it.
+
+**Row log.**  `MANIFEST` is a short text file: `sqlxtc-manifest 1`, then
+`next <next run id>`, `boundary <flush boundary, a log address, hex>`,
+one `run <id> <level> <slot> <rows> <header crc>` line per run, and
+`crc <CRC32C of every byte before it, hex>`.  It is replaced whole:
+`MANIFEST.tmp` written and fsynced, renamed over it, the directory
+fsynced.  A start opens every run it names, deletes run files it does
+not name, and replays every committed frame of the log from the
+boundary.  A run file holds the current versions of a set of rows,
+sorted by table id and rowid, in pages of the page file's size, each
+sealed with the same page checksum (`run.h`): a header page (magic
+`XRUN`, version 1), data pages of one table each, and a footer with the
+table directory and the Elias-Fano rowid index.  A run is written once
+and never changed.
 
 **Keys.**  A row version is `[table id:4 BE][rowid:8 BE, sign bit
 flipped][~commit stamp:8 BE]`, value `[flags:1][record]` (the record in
@@ -481,9 +772,87 @@ the same element encoding with the same keyed SipHash-1-3.
 What to bump: the superblock magic for anything in the page file
 (header, slot, cells, fences, separators, child ids, the out-of-line
 and freelist pages); `XS_IDX_FORMAT` for the index-entry encoding,
-the truncation rule, or the hash; the log has none yet (see above).
+the truncation rule, or the hash; the segment header's version for the
+log, `MANIFEST`'s first line for the manifest, `RUN_VERSION` for a run.
 
 ## Buffer replacement: HOT/COOL and CLOCK
+
+### Sizing the pool
+
+The pool's size decides whether reads come from memory or from disk, so
+it is the one setting worth getting right first.  The buffer manager's
+own default is 256 pages (1 MiB), which is far too small for a store of
+any real size: a 10-warehouse TPROC-C run (about 7 GB) measured six
+times the throughput on a pool that held its working set, and spent most
+of its CPU in the CLOCK sweep at the default because every allocation
+had to evict first.
+
+So a server given no `--storage-frames` sizes the pool from the store it
+opens AND from the memory it may use: a quarter of the bytes of the page
+file and the run files, but never more than a quarter of the process's
+memory cap nor 1 GiB of frames, and never below 256 pages.  Those files
+are every
+byte a read can touch (the nursery is in memory, and the log segments
+are read only by the start's replay, once, in order), so a pool holding
+all of them never evicts.  A quarter, not all of it, because a server
+must not claim memory in proportion to a disk that may be much larger
+than RAM; an operator who wants the whole store resident passes
+`--storage-frames` and is told the number to pass.
+
+The memory bound matters because the store is not the only limit.  The
+cap comes from `xtc_mem_max()`, which is the cgroup v2 `memory.max` of
+the server's own cgroup when one is set and the host's physical memory
+otherwise, so a container or a systemd unit with `MemoryMax=` is
+honoured.  Without it a 275 MiB store chose a 68 MiB pool on every host,
+and under `MemoryMax=64M` the start SUCCEEDED and the first table scan
+was killed by the OOM killer: the pool is allocated but not touched until
+a read needs a frame, so the server reports itself ready, accepts
+connections, and dies under the first query that scans.  A quarter again,
+because the nursery, the connections' buffers and the statements' arenas
+are not in the pool.  Measured on that store, scanning 600,000 rows:
+
+| `MemoryMax` | sized from the store alone | sized from both |
+| --- | --- | --- |
+| unconstrained | 68 MiB pool, scan completes | 68 MiB pool, scan completes |
+| 512 MiB | 65 MiB pool, scan completes | 65 MiB pool, scan completes |
+| 128 MiB | 68 MiB pool, scan completes | 32 MiB pool, scan completes |
+| 64 MiB | 68 MiB pool, **OOM-killed on the scan** | 16 MiB pool, scan completes |
+| 48 MiB | **OOM-killed** | 12 MiB pool, scan completes |
+
+The 256-page floor is applied last, so a cgroup too small for even a
+quarter of 1 MiB still gets a working store rather than a pool of no
+frames.
+
+The server logs what it chose, what the store needs, and which bound
+decided:
+
+```
+xstore buffer pool: 662 pages (2 MiB), a quarter of the store; store pages and runs 10 MiB
+xstore buffer pool: 4096 pages (16 MiB), a quarter of this host's memory; store pages and runs 275 MiB
+```
+
+The other two bounds read `the 1 GiB cap` and `the 256-page floor`.
+
+An explicit `--storage-frames` is used exactly as given, with one
+warning line when it is below the store, which names the value to pass:
+
+```
+sqlxtc: --storage-frames=256 (1024 KiB) is below this store's 2650 pages
+of rows and indexes (10600 KiB): reads will evict; pass
+--storage-frames=2650 to hold the store
+```
+
+Note that an explicit value is NOT bounded by memory: it is the
+operator's deliberate choice, and the server does not second-guess it.
+
+The size is chosen once, at the start, and does not change while the
+store runs: the pool and its page table are one allocation, and growing
+them would mean re-hashing the table under every reader and moving every
+resident page, for a store that grows by a few MiB per nursery flush.  A
+store that outgrows its pool by a lot does so over a session long enough
+that a restart is reasonable, and a restart re-sizes.
+
+### Replacement policy
 
 The default replacement policy combines a CLOCK hand, HOT/COOL retention
 states, and a separate one-bit reference flag. These are complementary:
@@ -550,7 +919,10 @@ amplification. The benchmark's sweep maximum includes warm-up.
 
 ### Checkpoint LSN continuity
 
-Compacting the WAL must not restart its log sequence numbers. Data-page
+This applies to the one-file log's compaction (`wal_checkpoint`), which
+the in-place recovery path and its tests use; the server's segmented log
+is never compacted, and its segment headers carry the LSN on (see the
+on-disk format).  Compacting the WAL must not restart its log sequence numbers. Data-page
 LSNs survive compaction, and in-place recovery compares each image's
 record LSN against the page LSN before applying it. Restarting at one
 can incorrectly suppress newer images. The compaction emitter continues
@@ -630,8 +1002,9 @@ flowchart TD
   are not restarted -- one that died mid-flight cannot be trusted to
   resume -- so their exit, like a provider or trickler past its budget,
   stops the server: it logs `storage proc <name> exited` and drains
-  exactly as on SIGTERM (stop accepting, quiesce the storage procs in
-  order, close the store), then exits 1. This is not an `xtc_sup` tree:
+  exactly as on SIGTERM (stop accepting, close every connection,
+  quiesce the storage procs in order, close the store; see "Stopping
+  the server"), then exits 1. This is not an `xtc_sup` tree:
   exhausting its restart intensity exits with nothing to escalate from,
   and its stop kills children that need their graceful stop. Shutdown
   stops the watcher first, so nothing is restarted mid-drain.
@@ -923,8 +1296,10 @@ At 32 and 64 connections a sqlxtc run that catches a checkpoint shows a
 1.4 s p99 for that interval (see [Known
 issues]({{ '/reference/known-issues/' | relative_url }})).
 
-Configuration mattered as much as code.  sqlxtc's buffer pool defaults
-to 1 MiB, and these runs pass `--storage-frames=65536` (256 MiB).  The
+Configuration mattered as much as code.  These runs pass
+`--storage-frames=65536` (256 MiB); since 2.3 a server given no
+`--storage-frames` sizes the pool from the store instead (below), so a
+run like this needs the flag only to pin the pool at a stated size.  The
 1.58 server also bounds the CLOCK sweep by default (`--storage-claim=128`;
 without it the 8-connection run spent 78% of the server in `evict_one`
 and did 8.4k), and the page provider walks a bounded slice per tick
@@ -1423,7 +1798,7 @@ primary key (`EXPLAIN QUERY PLAN` on the same file).
 cd examples/06_sqlxtc && make XTC_BUILD=../../build sqlxtc-server
 ./sqlxtc-server -d /var/tmp/demo.db &    # durable store /var/tmp/demo.db.xstore
 # then talk the Quack JSON protocol, or run the in-process test suite:
-make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-wal-recover test-btree
+make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-clean-restart test-flush-fail test-close-kill
 ```
 
 ---

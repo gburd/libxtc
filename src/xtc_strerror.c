@@ -267,15 +267,20 @@ xtc_strlcat(char *dst, const char *src, size_t dstsize)
 }
 
 /*
- * CPU / NUMA topology.
+ * CPU / NUMA topology, and the memory cap.
  *
- * Public names for the topology queries a consumer needs when it wants to
- * shard state per core or per NUMA node (a buffer pool, a partitioned
- * index, a per-core free list).  These exist because AGENTS.md rule 3
- * says a consumer must use only the public xtc_* surface: before this,
+ * Public names for the queries a consumer needs when it wants to shard
+ * state per core or per NUMA node (a buffer pool, a partitioned index, a
+ * per-core free list), or to size a cache against the memory it may
+ * actually use.  These exist because AGENTS.md rule 3 says a consumer
+ * must use only the public xtc_* surface: before this,
  * examples/06_sqlxtc reached into the internal __os_ncpus /
  * __os_numa_node_of_cpu, which is exactly the "if a consumer needs a
- * primitive, add the public xtc_* for it" case.
+ * primitive, add the public xtc_* for it" case.  xtc_mem_max joined them
+ * for the same reason: the example's buffer pool was sized from the
+ * store alone and so could choose a pool larger than the cgroup it runs
+ * in, and __os_mem_max -- which already consults cgroup v2's memory.max
+ * -- was not reachable from a consumer.
  *
  * All are cheap, cached queries and safe to call from any thread.
  * xtc_numa_nnodes() returns 1 on a non-NUMA (or unqueryable) system, and
@@ -304,4 +309,10 @@ int
 xtc_numa_current_node(void)
 {
 	return __os_numa_current_node();
+}
+
+int64_t
+xtc_mem_max(void)
+{
+	return __os_mem_max();
 }

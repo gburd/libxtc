@@ -169,3 +169,67 @@ test_sim_sqlxtc_evict   4          1   rngseed: a setup-time RAND draw took the 
 # outcomes (a served call and a refused one), so it proves the race
 # happened rather than that the stop landed clear of every call.
 test_sim_svr_stop_race  1          1   bug160 SVR_STOP_LOSTREPLY: a call racing xtc_svr_stop must either reply or error, never apply its update and lose its reply
+# p168/sbconv2 (the row log's durability, phase b).  Each seed FAILS on its
+# planted build and passes clean (seeds 1..8 pass clean on every tier):
+#   bug88 FLUSHBND (the flush boundary ignores commits in flight): seed 7,
+#     "after a clean reopen: row 145 present, oracle says absent";
+#   bug89 MFSWITCH (WAL released before the manifest is durable): seed 3,
+#     "after crash recovery: sx_storage_open failed" (the boundary's
+#     segment deleted);
+#   bug90 REPLAY (the replay starts at the segment after the boundary's):
+#     seed 1, "row 180 is (g 5, w 188), want (g 1, w 192)";
+#   bug91 RENAME2 (RENAME's catalog rows in two commits): seed 1,
+#     "RENAMEGAP: ... table r is not whole with index ri, r2 is not whole".
+# Fixed (that is, built right) in libxtc-examples "06_sqlxtc: the row log is
+# durable: segmented WAL, MANIFEST, nursery flush and replay" and
+# "06_sqlxtc: ALTER TABLE RENAME is one commit".
+test_sim_sqlxtc_ckpt    7          1   bug88 FLUSHBND: a commit in flight across a flush lost after a crash
+# bug89 re-pinned from seed 3 to seed 2 by sbfinal: libxtc-examples "06_sqlxtc:
+# a clean close flushes the nursery when the replay would be long" moved the
+# ckpt tier's schedule, and seed 3 no longer reaches the window.  Seed 2
+# fails with the plant before that commit and after it ("the WAL segment
+# holding the flush boundary ... is missing"), and passes clean.
+test_sim_sqlxtc_ckpt    2          1   bug89 MFSWITCH: WAL released before the manifest naming the run is durable
+test_sim_sqlxtc_ckpt    1          1   bug90 REPLAY: the nursery replay skips the boundary's segment
+test_sim_sqlxtc_reopen  1          1   bug91 RENAME2: a crash in RENAME splits a table from its index
+# Planted bugs 112 and 113 (REVIEW-sbconv2 B2, mutants m06 and m11), caught
+# by test_sim_sqlxtc_flush2 (two flushers, a frozen flush parked 2-10 ms,
+# 8 KiB segments); each row fails under its plant and passes clean:
+#   bug112 RELEASEEND: seed 2, "after crash recovery: sx_storage_open
+#     failed" (the boundary's segment deleted by a release past it);
+#   bug113 FLUSHLOCK: seed 1, "FLUSH: sx_storage_checkpoint failed".
+# Built right in libxtc-examples "06_sqlxtc: tests and plants for the
+# flush's release boundary and its one-flush-at-a-time lock".
+# Moved from seed 2 to seed 4 by step7fix: examples 6ee6258's buggify parks
+# (xstore.apply.copied, xstore.gc.delete) move flush2's schedule, and seed 2
+# no longer fails under 112; seed 4 fails under 112 both before and after
+# that commit ("the WAL segment holding the flush boundary ... is missing")
+# and passes clean.  Of seeds 1..32 after it, 112 fails 4, 5, 7, 11, 13, 17,
+# 21, 23, 25, 26, 30 and 32.
+test_sim_sqlxtc_flush2  4          1   bug112 RELEASEEND: WAL released to the WAL end, a commit made during a flush lost
+test_sim_sqlxtc_flush2  1          1   bug113 FLUSHLOCK: two flushes at once on one frozen delta
+# Phase (b) step 7, the MVCC interim (libxtc-examples "06_sqlxtc: the MVCC
+# interim: the tree holds superseded versions only"): pinned for
+# bug114 SUPERSEDE and bug115 GCCUR, both failing seed 1 with "SNAPSHOT: a
+# snapshot read 6 rows ..., then 0", and passing clean.
+test_sim_sqlxtc_gc      1          1   bug114 SUPERSEDE / bug115 GCCUR: the interim's apply skips the superseded copy; the interim GC keeps the current version as survivor
+# REVIEW-step7 B1 (libxtc-examples "06_sqlxtc: the interim GC keeps a
+# current tombstone's tree copy"): the gc tier's lanes re-INSERT the rows
+# they deleted and two buggify sites park the apply and the GC inside their
+# windows.  bug117 TOMBCOPY fails seed 10 with "SNAPSHOT: a snapshot read
+# 96 rows ..., then 97" (seeds 10, 21, 28, 30, 51 of 1..64, run singly),
+# and passes clean.  bug118 REUSECUR (examples "06_sqlxtc: test the index
+# reap's check of the current version") fails seed 1 with "REAPCUR".
+test_sim_sqlxtc_gc      10         1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row
+test_sim_sqlxtc_gc      1          1   bug118 REUSECUR: the index reap ignored the row-log current version, the entry of a value the row went back to was reaped
+# The row log's scan iterator (libxtc-examples "06_sqlxtc: scan the row log
+# with one merge iterator"): pinned for bug116 ITERDUP, which fails seed 1
+# with "INDEX: 30 rows missing from an index", and passes clean.
+test_sim_sqlxtc_ckpt    1          1   bug116 ITERDUP: a run's cursor keeps a rowid a newer source won, so the scan returns it twice
+# No row-log stripe lock across a run-page read (libxtc-examples "06_sqlxtc:
+# hold no row-log stripe lock across a run-page read"): GC's forget reads
+# whether a run holds the row with the stripe released, then rechecks its
+# tombstone.  bug144 FORGETRACE (no recheck) fails seed 55 with "after a
+# clean reopen: INDEX: 1 rows missing" (55, 142, 183 of 1..232, singly)
+# and passes clean.
+test_sim_sqlxtc_gc      55         1   bug144 FORGETRACE: GC's forget dropped a rowid inserted again during its unlocked run read
