@@ -82,6 +82,11 @@
  * write out one by one; a byte copy through volatile is the portable
  * equivalent.  Volatile accesses must be performed exactly as written,
  * so no compiler may turn this back into a call.
+ *
+ * The _Static_assert restores the check the macro took away.  A plain
+ * `dst = src` does not compile on mismatched types, where a byte copy
+ * of sizeof(dst) silently truncates or overruns instead.  Every call
+ * site passes matching types; this keeps it so.
  */
 #define RCU_ASSIGN_NOCALL(dst, src)                                            \
 	do {                                                                   \
@@ -89,6 +94,8 @@
 		    (const volatile unsigned char *)&(src);                    \
 		volatile unsigned char *d_ = (volatile unsigned char *)&(dst); \
 		size_t n_ = sizeof(dst);                                       \
+		_Static_assert(sizeof(dst) == sizeof(src),                     \
+		    "RCU_ASSIGN_NOCALL: dst and src differ in size");          \
 		while (n_-- > 0)                                               \
 			*d_++ = *s_++;                                         \
 	} while (0)
@@ -1758,6 +1765,16 @@ __rcu_reclaimer_fiber(void *arg)
  * since a thread can hold an rcu lock across an allocation (__chunk_new
  * under a slab's chunk lock).  Both failures were measured; see
  * .agent/p169/REREVIEW-lts218.md.
+ *
+ * "No call" means in every SHIPPED build, and test/dist/
+ * test_rcu_nocall.sh holds the line by disassembling this function out
+ * of the built library.  A SANITIZER build does instrument it, so the
+ * handler there calls into the sanitizer runtime: that is why the gate
+ * skips an instrumented build and why test_rcu skips the fork cases
+ * under TSan (which refuses a fork in a multi-threaded process
+ * anyway).  Neither configuration ships, and a sanitizer runtime is
+ * loaded before libxtc rather than interposed after it, so it is not
+ * the hazard the rule exists for.
  *
  * What the child keeps, and what it drops, is the contract in
  * xtc_rcu(3): the read sides of the forking thread and of every fiber
