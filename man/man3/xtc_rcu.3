@@ -67,9 +67,11 @@ the pointer loads that follow cannot be reordered ahead of the publish
 (about 9 ns on x86-64; nested calls take none).
 The outermost
 .Fn xtc_rcu_read_unlock
-clears it with a sequentially consistent store and checks whether a
-writer is parked (about 6 ns more per pair on x86-64, about 21 ns on a
-riscv64 core, where those two accesses take four fences).
+clears it with a release store and checks whether a writer is parked
+with two relaxed loads, so the clear costs no barrier.
+That check can lose a wake, and the grace period does not depend on it:
+a wake lost costs a parked writer at most the 1 ms sleep below, after
+which it rescans the slots.
 .Pp
 .Fn xtc_rcu_synchronize
 on a thread waits for slow readers without burning a core: it spins

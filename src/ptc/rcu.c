@@ -437,20 +437,41 @@ static int __rcu_noslot_thr;
  * Parking (a thread's synchronize behind a long reader).  A thread that
  * has spun RCU_SPIN_NS without the readers draining sets __rcu_waiters
  * and sleeps on __rcu_park_cv; the outermost read_unlock, and a slotless
- * reader's leave, wake it when they see the flag.  The flag and a
- * reader's active_epoch are a store-buffer (Dekker) pair: the waiter
+ * reader's leave, wake it when they see the flag.
+ *
+ * THE WAKE IS AN OPTIMISATION, NOT A SAFETY PROPERTY, and that is what
+ * lets the read side's fast path be cheap.  A waiter's sleep is TIMED
+ * (RCU_PARK_NS, then a rescan of the slots), so a wake this code never
+ * delivers costs that waiter at most RCU_PARK_NS of extra latency and
+ * nothing else: the rescan finds the slot clear and the grace period
+ * completes.  No reader's correctness, and no record's lifetime, depends
+ * on a wake arriving.  The grace period rests on the slots themselves
+ * and on the F_R / F_U / F_W argument above xtc_rcu_synchronize.
+ *
+ * So xtc_rcu_read_unlock's fast path pays nothing for the wake: it
+ * clears its slot with a RELEASE store and reads the flag RELAXED, which
+ * leaves the clear and the flag load free to reorder against each other.
+ * The reordering a relaxed pair allows is exactly the lost wake above,
+ * priced at RCU_PARK_NS.  Buying the wake instead with a store-buffer
+ * (Dekker) pair cost 3.72 ns of 7.49 on bench_micro's chash_get cell,
+ * i.e. half of the whole read-side regression that pair introduced, for
+ * 256-268 us of a synchronize's worst-case tail (measured on a 96-thread
+ * x86-64 host, .agent/p170/REPORT-qual-metal.md section 4).  The relaxed
+ * form lost no wake in 27 runs over 16,173 long read sides.
+ *
+ * The leave paths that are NOT the fast path keep the pair, because
+ * their own clear is a seq_cst store or RMW anyway and the load is then
+ * free: the slotless leave (a seq_cst decrement) and __xtc_rcu_task_gone
+ * (a seq_cst store).  The pair's argument, for those: the waiter
  * increments the flag (seq_cst RMW) and runs a seq_cst fence, then
- * rescans the slots; the reader clears its slot with a seq_cst store (a
- * slotless reader: its seq_cst decrement) and then loads the flag with a
- * seq_cst load.  If the reader's load misses the increment, the load
- * precedes the increment in the seq_cst order S (P0668), so the
- * reader's clear precedes the waiter's fence in S, and the rescan after
- * that fence reads the clear: either the reader wakes the waiter or the
- * waiter sees the slot clear.  The unlock side needs no fence because
- * the load that must stay after the clear is itself seq_cst (on x86 the
- * store is an xchg; the load a plain mov).  The sleep is still TIMED
- * (RCU_PARK_NS, then a rescan): a wakeup lost to a bug costs that much
- * latency, never a hang.
+ * rescans the slots; the reader clears, then loads the flag seq_cst.  If
+ * the reader's load misses the increment, the load precedes the
+ * increment in the seq_cst order S (P0668), so the reader's clear
+ * precedes the waiter's fence in S, and the rescan after that fence
+ * reads the clear: either the reader wakes the waiter or the waiter sees
+ * the slot clear.  Those paths need no fence of their own because the
+ * load that must stay after the clear is itself seq_cst (on x86 the
+ * clear is a locked instruction; the load a plain mov).
  *
  * A reader wakes only a waiter that can be waiting for it.  A waiter
  * waits for the readers in an epoch <= its old, so before it increments
@@ -1130,17 +1151,29 @@ __rcu_wake(void)
 	(void)__xtc_mtx_unlock(&__rcu_park_lock);
 }
 
-/* A reader in epoch a (0: slotless) has just left its outermost read
- * side with a seq_cst store or RMW: wake a parked writer that can be
- * waiting for it.  The seq_cst load is the reader's half of the
- * store-buffer pair (see above). */
+/*
+ * Wake a parked writer that can be waiting for a reader in epoch a (0:
+ * slotless) which has just left its outermost read side.  waiters_mo is
+ * the order of the flag load, and it is the caller's whole decision
+ * about the wake: seq_cst completes the store-buffer pair above, so no
+ * wake is ever lost; relaxed allows one, bounded by RCU_PARK_NS.  Both
+ * read __rcu_wait_epoch relaxed, which only grows.
+ */
+static inline void
+__rcu_wake_if_waiting(uint64_t a, xtc_mo_t waiters_mo)
+{
+	if (XTC_UNLIKELY(
+	        xtc_atomic_load_i32(&__rcu_waiters, waiters_mo) != 0) &&
+	    a <= xtc_atomic_load_u64(&__rcu_wait_epoch, xtc_mo_relaxed))
+		__rcu_wake();
+}
+
+/* The leave paths whose own clear is already a seq_cst store or RMW, so
+ * the pair's seq_cst load is free: see above. */
 static inline void
 __rcu_reader_left(uint64_t a)
 {
-	if (XTC_UNLIKELY(
-	        xtc_atomic_load_i32(&__rcu_waiters, xtc_mo_seq_cst) != 0) &&
-	    a <= xtc_atomic_load_u64(&__rcu_wait_epoch, xtc_mo_relaxed))
-		__rcu_wake();
+	__rcu_wake_if_waiting(a, xtc_mo_seq_cst);
 }
 
 /*
@@ -1390,8 +1423,16 @@ xtc_rcu_read_unlock(void)
 	if (--t->nest == 0) {
 		uint64_t a =
 		    xtc_atomic_load_u64(&t->active_epoch, xtc_mo_relaxed);
-		xtc_atomic_store_u64(&t->active_epoch, 0, xtc_mo_seq_cst);
-		__rcu_reader_left(a);
+		/*
+		 * A release store, and the wake check's loads relaxed.  The
+		 * grace period does not need this clear ordered against the
+		 * flag load: a wake lost to that reordering costs a parked
+		 * writer at most RCU_PARK_NS, after which its timed rescan
+		 * sees the clear.  See "Parking" above for the price of the
+		 * alternative.
+		 */
+		xtc_atomic_store_u64(&t->active_epoch, 0, xtc_mo_release);
+		__rcu_wake_if_waiting(a, xtc_mo_relaxed);
 	}
 }
 
