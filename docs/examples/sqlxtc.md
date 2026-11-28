@@ -1297,7 +1297,7 @@ At 32 and 64 connections a sqlxtc run that catches a checkpoint shows a
 issues]({{ '/reference/known-issues/' | relative_url }})).
 
 Configuration mattered as much as code.  These runs pass
-`--storage-frames=65536` (256 MiB); since 2.3 a server given no
+`--storage-frames=65536` (256 MiB); since 2.4 a server given no
 `--storage-frames` sizes the pool from the store instead (below), so a
 run like this needs the flag only to pin the pool at a stated size.  The
 1.58 server also bounds the CLOCK sweep by default (`--storage-claim=128`;
