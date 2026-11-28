@@ -1682,6 +1682,7 @@ wrun(uint64_t seed)
  * A's last charge plus B's ("the group's reservation at a FENCE collect
  * differs from the model"); A ends XTC_OK after its steps, B XTC_OK or,
  * after a cancel, XTC_E_ABORTED. */
+#if defined(XTC_HAVE_ACCEL)
 #define FSINGLES 9
 #define FBOUND 1000
 struct ffix {
@@ -1939,6 +1940,17 @@ frun(uint64_t seed, struct trace *trace)
 	fevent(&f, 504, (uint64_t)f.ops, (uint64_t)f.cancelled, 0);
 	return f.cancelled;
 }
+#else
+/* No fence support on this platform (macOS): a FENCE op fails with
+ * XTC_E_NOSYS, so there is nothing for the FENCE planner to run. */
+static int
+frun(uint64_t seed, struct trace *trace)
+{
+	(void)seed;
+	trace->used = 0;
+	return 0;
+}
+#endif
 
 static uint64_t
 number(const char *text)
@@ -1965,6 +1977,11 @@ main(int argc, char **argv)
 	static struct trace ffirst, freplay;
 	uint64_t base = 1, count = 64, i, epreempts = 0, erestarts = 0;
 	uint64_t cpreempts = 0, fcancels = 0;
+#if defined(XTC_HAVE_ACCEL)
+	const int have_fence = 1;
+#else
+	const int have_fence = 0;
+#endif
 	int ep, er = 0, cp, fc;
 	if (argc > 3) {
 		fprintf(stderr, "usage: %s [base-seed [count]]\n", argv[0]);
@@ -2046,10 +2063,11 @@ main(int argc, char **argv)
 		}
 		fcancels += (uint64_t)fc;
 	}
-	/* The sweep must reach both paths it is there to check. */
+	/* The sweep must reach every path it is there to check (no fence
+	 * cancels without fence support: see frun). */
 	if (count >= 8 &&
 	    (epreempts == 0 || erestarts == 0 || cpreempts == 0 ||
-	        fcancels == 0)) {
+	        (have_fence && fcancels == 0))) {
 		fprintf(stderr,
 		    "FAIL: ebatch sweep reached preempts=%" PRIu64
 		    " restarts=%" PRIu64 " cross-loop preempts=%" PRIu64
