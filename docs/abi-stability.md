@@ -158,14 +158,16 @@ entry of the same kind, `xtc_chan_broadcast_create`, through
 offsets, as in `xtc_lwlock_t`.  `scripts/compat-check.sh v2.1.2` runs
 2.1.2's consumer against 2.2.0's `libxtc.a` and `libxtc.so`.
 
-2.3 to 2.4 grows three stable-tier structs, so abidiff reports each
-against the functions that take it:
+2.3 to 2.4 grows three stable-tier structs.  abidiff reports a growth
+once, against one function that takes the struct, and filters the other
+callers as redundant (its "64 filtered out"), so the function column
+below names the one it reports and the others in parentheses:
 
 | function | struct (bytes, x86-64) | change |
 |---|---|---|
 | `xtc_inspect_loops` | `xtc_loop_info_t` 40 -> 48 | appended `timers_held` |
-| `xtc_fs_stat` (and the new `xtc_fs_lstat`, `xtc_fs_fstat`, `xtc_aio_stat`) | `xtc_fs_stat_t` 32 -> 40 | appended `kind` |
-| `xtc_app_create`, `xtc_sup_start` (through the down hook) | `xtc_child_spec_t` 104 -> 128 | appended `restart_delay_ns`, `restart_delay_max_ns`, `restart_reset_ns` |
+| `xtc_fs_stat` (also taken by the new `xtc_fs_lstat`, `xtc_fs_fstat`, `xtc_aio_stat`) | `xtc_fs_stat_t` 32 -> 40 | appended `kind` |
+| `xtc_app_create` (through `xtc_sup_opts_t.on_child_down`; also taken by `xtc_sup_start`, `xtc_sup_add_child`, `xtc_app_start`) | `xtc_child_spec_t` 104 -> 128 | appended `restart_delay_ns`, `restart_delay_max_ns`, `restart_reset_ns` |
 
 Each is an append to a size-first struct, which a minor may make, and
 each direction is safe.  `xtc_inspect_loops` hands its struct to a
@@ -179,7 +181,11 @@ so a 2.3-sized spec reads the three new fields as 0, which restarts at
 once, as 2.3 did.  The `on_child_down` hook gets the library's own copy
 of the spec, a 128-byte struct whose `size` says so, so a 2.3 hook reads
 a prefix of it, as an `xtc_inspect_loops` callback does.  (2.4's other ABI changes are in the experimental
-tier: `xtc_batch_async_opts_t` above, and the new experimental headers.)
+tier: `xtc_batch_async_opts_t` above, reported against
+`xtc_batch_create_async`, and the new experimental headers `xtc_par.h`
+and `xtc_thread.h`.)  Measured at this change: v2026.11.23 to the 2.4
+tree reports status 4, with 0 functions and 0 variables removed, 36
+added (the `XTC_2.4` node), and those 4 changed.
 
 ## Symbol versions and the export set (ENFORCED)
 
@@ -514,10 +520,10 @@ two versions live in two files, and `dist/release_name.sh` is the one
 rule every reader applies:
 
 - `dist/version.in` holds the ABI level, MAJOR.MINOR.PATCH (2.3.0 for
-  the first CalVer release).  It gives XTC_VERSION_MAJOR, _MINOR and
+  the first CalVer release, 2.4.0 for the second).  It gives XTC_VERSION_MAJOR, _MINOR and
   _PATCH, `xtc_version_components()`, the SONAME (libxtc.so.MAJOR,
-  so libxtc.so.2), the shared library's file name (libxtc.so.2.3.0),
-  and the newest symbol node (XTC_2.3).  It moves by the rules under
+  so libxtc.so.2), the shared library's file name (libxtc.so.2.4.0),
+  and the newest symbol node (XTC_2.4).  It moves by the rules under
   "Version numbering" above, as a minor did before.
 - dist/release.in, committed only on a development release, holds
   its name, YYYY.MM.DD or YYYY.MM.DD.N.  It gives XTC_VERSION_STRING,
@@ -526,7 +532,7 @@ rule every reader applies:
   the release name is the ABI level.
 
 pkg-config compares a CalVer name as a version, so 2026.11.24 sorts
-above every 2.x: `xtc >= 2.1` and `xtc >= 2.3` accept a development
+above every 2.x: `xtc >= 2.1` and `xtc >= 2.4` accept a development
 release, and `xtc < 3` rejects it.  A consumer that needs an ABI level
 tests XTC_VERSION_MAJOR/_MINOR at compile time or
 `xtc_version_components()` at run time, not the pkg-config version.
