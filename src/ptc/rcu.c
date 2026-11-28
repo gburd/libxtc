@@ -120,6 +120,18 @@ struct rcu_tls {
 	 */
 	int inherited;
 	int heap;                         /* from the heap, not the slab */
+	/*
+	 * The fiber this slot was registered for can never run again, so
+	 * `owner` names a task struct the event layer may already have
+	 * freed: xtc_loop_destroy frees every task still on all_tasks, and
+	 * __xtc_task_free frees one outright when its loop is gone or the
+	 * free list is at its cap.  Set by __xtc_rcu_task_gone, which the
+	 * loop calls on every route out of a fiber, and cleared when a
+	 * recycled task struct takes the slot over (__rcu_fiber_slot).  A
+	 * fork child's rebuild must neither dereference `owner` nor keep
+	 * the slot: its read side ended when the fiber did.
+	 */
+	int owner_gone;
 };
 
 struct retired {
@@ -774,6 +786,13 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 	(void)__xtc_mtx_lock(&__rcu.lock);
 	for (t = __rcu_ftbl[h]; t != NULL; t = t->tbl_next)
 		if (t->owner == cur) {
+			/*
+			 * `cur` is live and about to read through this slot,
+			 * so the owner_gone the previous fiber on this struct
+			 * left behind no longer holds: clear it, or a fork
+			 * would drop this fiber's read side.
+			 */
+			t->owner_gone = 0;
 			(void)__xtc_mtx_unlock(&__rcu.lock);
 			return t;
 		}
@@ -798,6 +817,7 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 		struct rcu_tls *e;
 		for (e = __rcu_ftbl[h]; e != NULL; e = e->tbl_next)
 			if (e->owner == cur) {
+				e->owner_gone = 0;   /* as above */
 				(void)__xtc_mtx_unlock(&__rcu.lock);
 				__rcu_rec_free(
 				    xtc_atomic_load_ptr(&__rcu_tls_slab,
@@ -970,6 +990,14 @@ __rcu_noslot_leave(void)
  * or destroying the loop, never concurrently with the fiber itself.
  * The slot pointer is taken only if it is from the current registry
  * generation: an older one names a slot xtc_rcu_fini freed.
+ *
+ * The slot is also marked owner_gone and dropped from the task's cache,
+ * because the task struct itself is about to go while the slot keeps
+ * naming it as the fiber-table key: every route out of a fiber reaches
+ * a free or a recycle of that struct (xtc_loop_destroy's all_tasks walk
+ * and its free-list drain, __xtc_task_free when the loop is gone or the
+ * free list is at its cap, and __task_alloc handing the struct on).
+ * See the mark's readers at struct rcu_tls.
  */
 void
 __xtc_rcu_task_gone(xtc_task_t *t)
@@ -981,12 +1009,31 @@ __xtc_rcu_task_gone(xtc_task_t *t)
 		return;
 	slot = t->rcu_slot;
 	if (slot != NULL &&
-	    t->rcu_gen == xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire) &&
-	    slot->nest > 0) {
-		a = xtc_atomic_load_u64(&slot->active_epoch, xtc_mo_relaxed);
-		slot->nest = 0;
-		xtc_atomic_store_u64(&slot->active_epoch, 0, xtc_mo_seq_cst);
-		__rcu_reader_left(a);
+	    t->rcu_gen == xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire)) {
+		if (slot->nest > 0) {
+			a = xtc_atomic_load_u64(&slot->active_epoch,
+			    xtc_mo_relaxed);
+			slot->nest = 0;
+			xtc_atomic_store_u64(&slot->active_epoch, 0,
+			    xtc_mo_seq_cst);
+			__rcu_reader_left(a);
+		}
+		/*
+		 * A plain store, like `inherited`: its only reader is a fork
+		 * child's handler, which is single-threaded, so fork() orders
+		 * every parent thread's store before that read.  The writer
+		 * here need not be the thread whose owner list holds the slot
+		 * (the loop being destroyed need not be the loop the fiber
+		 * first read on), which is why no lock buys anything.
+		 */
+		slot->owner_gone = 1;
+		/*
+		 * Decache it, so a fiber on a recycled struct looks the slot
+		 * up again (__rcu_fiber_slot finds this same slot under the
+		 * task key and clears the mark) rather than reading through
+		 * the cached pointer with the mark still set.
+		 */
+		t->rcu_slot = NULL;
 	}
 	if (t->rcu_noslot > 0) {
 		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, t->rcu_noslot,
@@ -1735,9 +1782,19 @@ __rcu_atfork_child(void)
 	 * Leaving it stale silently broke the loop-destroy route in the
 	 * child: task_gone skipped the release, so the kept read side was
 	 * never ended and every later grace period hung.
+	 *
+	 * A slot whose fiber is gone is NOT kept, and its `owner` is never
+	 * dereferenced: the task struct may already be freed (that read and
+	 * write were a use-after-free inside fork(), silent on an
+	 * uninstrumented build), and the read side ended with the fiber, so
+	 * there is nothing to keep.  The slot stays out of the child's
+	 * registry and fiber table altogether; the child registers afresh
+	 * if that task pointer ever comes back.
 	 */
 	for (t = keep; t != NULL; t = next) {
 		next = t->own_next;
+		if (t->owner_gone)
+			continue;
 		t->inherited = 1;
 		t->next = __rcu.registry;
 		__rcu.registry = t;

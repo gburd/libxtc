@@ -2815,6 +2815,96 @@ test_fork_many_syncers(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * B1: the handler must not touch a kept slot whose task struct is gone.
+ *
+ * A fiber's reader slot carries its task pointer as the fiber-table key
+ * for the life of the process, and the slot stays on the owner list of
+ * the thread the fiber first read on.  The task struct, by contrast, is
+ * freed as soon as the fiber is done with it: xtc_loop_destroy frees
+ * every task still on all_tasks and drains the free lists,
+ * __xtc_task_free frees one outright when its loop is gone or the free
+ * list is at its cap, and __task_alloc hands a recycled one to the next
+ * fiber.  A handler that dereferenced the pointer therefore read and
+ * WROTE freed memory inside fork(), in the default build, after a
+ * sequence an application does routinely: serve on a loop, tear the loop
+ * down, fork a worker.
+ *
+ * The write is silent without a sanitizer, so this checks it two ways
+ * and either one fails on its own.  Under ASan the dereference is a
+ * heap-use-after-free report, which fails the run.  On any build, the
+ * test reclaims the freed struct with plain mallocs of the same size,
+ * takes a byte image of each WITHOUT writing to it (so the stale
+ * rcu_slot field the handler compares against survives), forks, and has
+ * the child prove no byte moved.  The child then synchronizes, which
+ * must complete: the dead fiber's read side ended with the fiber, so
+ * nothing holds the grace period.
+ */
+#define FT_BLOCKS 8
+static unsigned char *g_ft_blk[FT_BLOCKS];
+static unsigned char g_ft_img[FT_BLOCKS][sizeof(struct xtc_task)];
+
+static intptr_t
+ft_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	return 0;
+}
+
+/* 0 when the child passes.  Runs under an alarm, so a hang is a failure. */
+static int
+ft_child(void)
+{
+	int i;
+
+	alarm(10);
+	for (i = 0; i < FT_BLOCKS; i++)
+		if (memcmp(g_ft_blk[i], g_ft_img[i],
+		        sizeof(struct xtc_task)) != 0)
+			return 2; /* the handler wrote through a freed task */
+	xtc_rcu_synchronize();
+	return 0;
+}
+
+static MunitResult
+test_fork_freed_task(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *l = NULL;
+	pid_t pid;
+	int i;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	/* This thread's own slot, so the owner list is not just the fiber's. */
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(l, ft_reader, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	/* Frees every task struct: the fiber's slot now names freed memory. */
+	xtc_loop_destroy(l);
+
+	for (i = 0; i < FT_BLOCKS; i++) {
+		munit_assert_not_null(
+		    (g_ft_blk[i] = malloc(sizeof(struct xtc_task))));
+		memcpy(g_ft_img[i], g_ft_blk[i], sizeof(struct xtc_task));
+	}
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(ft_child());
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	for (i = 0; i < FT_BLOCKS; i++)
+		free(g_ft_blk[i]);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -2874,6 +2964,8 @@ static MunitTest tests[] = {
 	{ "/fork_from_fiber", test_fork_from_fiber, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_many_syncers", test_fork_many_syncers, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_freed_task", test_fork_freed_task, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
