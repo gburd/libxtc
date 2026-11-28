@@ -117,6 +117,9 @@ topo_unknown(topo_cpu *t, int n, const int *ids)
 	}
 }
 
+/* The helpers below serve only the platforms with a probe of their own. */
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun) || \
+    defined(__illumos__) || defined(_WIN32)
 /* Index of logical CPU `cpu` in t[0..n), or -1. */
 static int
 topo_find(const topo_cpu *t, int n, int cpu)
@@ -148,6 +151,7 @@ topo_scale_capacity(topo_cpu *t, int n, const long long *raw)
 		if (raw[i] > 0)
 			t[i].capacity = (int)((raw[i] * 1024 + top / 2) / top);
 }
+#endif
 
 #if defined(__linux__)
 /* Read a file's first line into buf; 0 on success. */
