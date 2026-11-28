@@ -461,6 +461,10 @@ win_run(const char *cmdline, int *status)
 static MunitResult
 test_win_exec(const MunitParameter p[], void *d)
 {
+	char *const argv[] = { WIN_CMD, "/c", "exit 3", NULL };
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	HANDLE ph;
 	int st = -1;
 	(void)p; (void)d;
 
@@ -468,6 +472,28 @@ test_win_exec(const MunitParameter p[], void *d)
 	munit_assert_true(WIFEXITED(st));
 	munit_assert_int(WEXITSTATUS(st), ==, 0);
 	munit_assert_int(win_run("exit 3", &st), ==, XTC_OK);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 3);
+
+	/* A signal to a child that has already exited, but has not been
+	 * reaped, must leave its own status alone.  TerminateProcess
+	 * succeeds on an exited process without doing anything, so a signal
+	 * that claimed the kill would relabel this clean exit 3 as killed.
+	 * The exit is waited for on a SECOND handle to the same process, so
+	 * nothing is reaped before the signal lands (the pid stays valid
+	 * while the spawn's own handle is open, which is what lets this
+	 * open it again). */
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+	ph = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)xtc_osproc_pid(h));
+	munit_assert_ptr_not_null(ph);
+	munit_assert_uint32(WaitForSingleObject(ph, 10000), ==, WAIT_OBJECT_0);
+	(void)CloseHandle(ph);
+	munit_assert_int(xtc_osproc_signal(h, SIGTERM), ==, XTC_OK);
+	munit_assert_int(xtc_osproc_try_wait(h, &st), ==, XTC_OK);
+	xtc_osproc_destroy(h);
 	munit_assert_true(WIFEXITED(st));
 	munit_assert_int(WEXITSTATUS(st), ==, 3);
 	return MUNIT_OK;

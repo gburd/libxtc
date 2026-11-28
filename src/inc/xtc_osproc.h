@@ -144,7 +144,9 @@ XTC_API int  xtc_osproc_ctrl_fd(const xtc_osproc_t *p);
  * SIGINT) is TerminateProcess, which the child cannot handle, catch or
  * delay, and every other signal returns XTC_E_NOSYS rather than
  * pretending to deliver.  A child terminated that way reports the
- * signal in its status, as a POSIX kill of the same signal would.
+ * signal in its status, as a POSIX kill of the same signal would; a
+ * child that had already exited keeps its own status, as an unreaped
+ * POSIX zombie does.
  * PUBLIC: int  xtc_osproc_signal __P((const xtc_osproc_t *, int)); */
 XTC_API int  xtc_osproc_signal(const xtc_osproc_t *p, int sig);
 

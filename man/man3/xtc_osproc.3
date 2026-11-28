@@ -247,6 +247,12 @@ there is as abrupt as a
 .Dv SIGKILL ;
 every other signal returns
 .Dv XTC_E_NOSYS .
+A child that had already exited keeps its own status, as an unreaped
+POSIX zombie does under a
+.Xr kill 2 :
+.Fn TerminateProcess
+succeeds on an exited process without doing anything, so claiming the
+kill would relabel a clean exit as a signalled one.
 .Pp
 The status
 .Fn xtc_osproc_try_wait

@@ -1005,10 +1005,18 @@ xtc_osproc_ctrl_fd(const xtc_osproc_t *p)
 /*
  * Windows has no signals to send another process.  What a caller sends
  * one for is to end it, so a terminating signal is TerminateProcess and
- * everything else declines rather than pretending.  The exit code it
- * leaves is not read: xtc_osproc_try_wait reports the process as killed
- * by the signal named here, so the status matches what a POSIX kill of
- * the same signal would give.
+ * everything else declines rather than pretending.  The exit code
+ * TerminateProcess leaves is not read: xtc_osproc_try_wait reports the
+ * process as killed by the signal named here, so the status matches what
+ * a POSIX kill of the same signal would give.
+ *
+ * NB: a child that has ALREADY exited keeps its own status.  POSIX
+ * accepts a kill of an unreaped zombie and waitpid still reports the
+ * real exit, and TerminateProcess on an exited process succeeds without
+ * doing anything, so claiming the kill here would relabel a clean exit
+ * as a signalled one.  A child that exits between the check and the
+ * terminate is reported as killed, which is the same race POSIX has in
+ * the other direction.
  */
 int
 xtc_osproc_signal(const xtc_osproc_t *p, int sig)
@@ -1021,18 +1029,12 @@ xtc_osproc_signal(const xtc_osproc_t *p, int sig)
 		return XTC_E_INVAL;             /* already exited */
 	if (sig != 9 /*SIGKILL*/ && sig != 15 /*SIGTERM*/ && sig != 2 /*SIGINT*/)
 		return XTC_E_NOSYS;
+	if (WaitForSingleObject(p->h, 0) == WAIT_OBJECT_0)
+		return XTC_OK;                  /* gone; its status still stands */
 	m->killsig = sig;
 	if (!TerminateProcess(p->h, (UINT)(128 + sig))) {
-		DWORD e = GetLastError();
-		/* The process has already gone; its real status still
-		 * reaches the next try_wait. */
-		if (e == ERROR_ACCESS_DENIED &&
-		    WaitForSingleObject(p->h, 0) == WAIT_OBJECT_0) {
-			m->killsig = 0;
-			return XTC_OK;
-		}
 		m->killsig = 0;
-		return win_err(e);
+		return win_err(GetLastError());
 	}
 	return XTC_OK;
 }
