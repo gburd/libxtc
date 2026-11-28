@@ -119,7 +119,13 @@ constructs an executor with
 loops; a non-positive count, or a
 .Dv NULL
 .Fa opts ,
-gives one loop per online CPU.
+gives one loop per usable CPU, which is
+.Fn xtc_ncpus
+.Pq Xr xtc_free 3 :
+the cgroup v2 CPU quota and the thread's affinity mask where the
+platform reports them, not the host's core count, so a process in a
+container with a one-CPU quota gets one loop and not one per core of
+the machine.
 .Fa opts
 is size-first: set its
 .Va size ,
@@ -491,9 +497,9 @@ Use
 .Sh SEE ALSO
 .Xr xtc_loop 3 ,
 .Xr xtc_async 3 ,
+.Xr xtc_free 3 Pq Fn xtc_ncpus ,
 .Xr xtc_io 3 ,
 .Xr xtc 7
 .Sh HISTORY
 First appeared in xtc 0.0.1 (M5).  M5.5 will add NUMA-aware steal
-ordering and configure-time auto-detect of CPU count via
-.Sy __os_ncpus .
+ordering.

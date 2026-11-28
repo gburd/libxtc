@@ -74,7 +74,9 @@ typedef struct xtc_exec_opts {
 
 /*
  * Lifecycle.  xtc_exec_create makes an executor of opts->n_loops loops
- * (<= 0, or a NULL opts: one per online CPU).  It returns XTC_E_INVAL
+ * (<= 0, or a NULL opts: one per USABLE CPU, xtc_ncpus, which honours
+ * the cgroup quota and affinity mask, not the host's core count).  It
+ * returns XTC_E_INVAL
  * for a NULL out or an opts whose .size is 0, XTC_E_VERSION for an opts
  * from a newer header that sets a field this library lacks.
  * xtc_exec_destroy joins nothing (call it after xtc_exec_run returns),
