@@ -11,13 +11,20 @@
  *	and __os_mem_max first consult cgroup v2's cpu.max / memory.max so
  *	a process confined by Kubernetes/Docker/systemd sees the cap it is
  *	actually limited to, not the raw host's hardware -- the number a
- *	default reactor/memory-cap sizing decision needs.  Falls back to
+ *	default reactor/memory-cap sizing decision needs.  Each limit is
+ *	the MINIMUM over the chain from the process's own cgroup (named by
+ *	/proc/self/cgroup) up to the root, which is what the kernel
+ *	enforces; see "the cgroup v2 chain" below for why the root's own
+ *	files are not the answer.  Falls back to
  *	the uncapped host probe (/proc/cpuinfo via sysconf, or
  *	sysconf(_SC_PHYS_PAGES)) when cgroup v2 is absent, unreadable, or
- *	reports "max" (unlimited).  Both file paths are overridable via a
+ *	reports "max" (unlimited) at every level.  The file paths and the
+ *	chain itself are overridable via a
  *	test-only seam (__xtc_os_cgroup_cpu_path_override /
- *	__xtc_os_cgroup_mem_path_override) so a unit test can point them
- *	at a fixture file instead of the real /sys -- no root or real
+ *	__xtc_os_cgroup_mem_path_override / __xtc_os_cgroup_self_override)
+ *	so a unit test can point them
+ *	at a fixture file or a fake tree instead of the real /sys -- no root
+ *	or real
  *	cgroup required.  This is a one-time host probe, not a hot path
  *	and not called from any DST sim-reachable code path (every
  *	xtc_res_init / xtc_exec_create / xtc_loop_create call site runs before
@@ -28,6 +35,7 @@
 
 #include "xtc_int.h"
 
+#include <limits.h>   /* PATH_MAX: the cgroup chain's directory names */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -63,6 +71,8 @@ __darwin_sysctl_int(const char *name)
  * "use the real /sys/fs/cgroup path". */
 static const char *__cgroup_cpu_path_override;
 static const char *__cgroup_mem_path_override;
+static const char *__cgroup_self_path_override;
+static const char *__cgroup_root_override;
 
 void
 __xtc_os_cgroup_cpu_path_override(const char *path)
@@ -74,6 +84,13 @@ void
 __xtc_os_cgroup_mem_path_override(const char *path)
 {
 	__cgroup_mem_path_override = path;
+}
+
+void
+__xtc_os_cgroup_self_override(const char *self_path, const char *root)
+{
+	__cgroup_self_path_override = self_path;
+	__cgroup_root_override = root;
 }
 
 /* Read the first line of "path" into buf (NUL-terminated, trailing
@@ -100,48 +117,173 @@ __read_first_line(const char *path, char *buf, size_t bufsize)
 }
 
 /*
- * cgroup v2 cpu.max: "<quota> <period>" in microseconds, or
- * "max <period>" for no limit.  Effective CPU count is
- * ceil(quota/period), clamped to [1, hw_ncpus].  Returns -1 if the
- * file is absent/unreadable/unlimited so the caller falls back.
+ * ---- the cgroup v2 chain ----
+ *
+ * A process's effective limit is NOT at /sys/fs/cgroup/<file>.  That is
+ * the cgroup v2 ROOT, which has neither memory.max nor cpu.max (the
+ * root cannot be limited), so reading only that path reports "no limit"
+ * on every ordinary host: under `systemd-run --scope -p MemoryMax=64M`
+ * the scope's own memory.max holds 67108864 while
+ * /sys/fs/cgroup/memory.max does not exist at all.  Reading the root
+ * happened to work inside a container because the cgroup NAMESPACE makes
+ * the container's own cgroup appear as the root, and /proc/self/cgroup
+ * then reads "0::/" -- which the walk below handles as the one-level
+ * case, so containers see exactly what they saw before.
+ *
+ * The kernel enforces the MINIMUM over the chain from the process's own
+ * cgroup up to the root: an ancestor's cap binds a descendant that sets
+ * a larger one.  So each limit is the minimum of what every level sets,
+ * and a level that says "max" (or has no file) simply contributes
+ * nothing.
+ *
+ * __cgroup_self_dir writes the process's own cgroup directory into `out`
+ * and returns 0, or returns -1 when there is no cgroup v2 path to walk
+ * (a v1 line, an unreadable /proc/self/cgroup, a path that does not
+ * fit).  cgroup v1 keeps its limits elsewhere and is not handled.
  */
 static int
-__cgroup_cpu_quota_ncpus(int hw_ncpus)
+__cgroup_self_dir(char *out, size_t cap)
 {
-	const char *path = __cgroup_cpu_path_override != NULL ?
-	    __cgroup_cpu_path_override : "/sys/fs/cgroup/cpu.max";
-	char buf[128];
+	const char *self = __cgroup_self_path_override != NULL ?
+	    __cgroup_self_path_override : "/proc/self/cgroup";
+	const char *root = __cgroup_root_override != NULL ?
+	    __cgroup_root_override : "/sys/fs/cgroup";
+	char line[PATH_MAX];
+
+	if (__read_first_line(self, line, sizeof line) != 0)
+		return -1;
+	/* A cgroup v2 line is "0::<path>"; a v1 line names controllers. */
+	if (strncmp(line, "0::", 3) != 0 || line[3] != '/')
+		return -1;
+	if ((size_t)snprintf(out, cap, "%s%s", root, line + 3) >= cap)
+		return -1;
+	/* "0::/" leaves a trailing slash, which would make the walk's first
+	 * candidate "<root>//<file>": harmless, but trim it so the loop's
+	 * stop test below is the only place that knows about the root. */
+	if (out[0] != '\0' && out[strlen(out) - 1] == '/')
+		out[strlen(out) - 1] = '\0';
+	return 0;
+}
+
+/*
+ * Call `fn` with the contents of `file` in each cgroup of this process's
+ * chain, deepest first, and return the number of levels at which `fn`
+ * reported a limit.  `fn` returns 0 when the line sets no limit ("max",
+ * unparseable) and non-zero when it does, having folded it into `acc`.
+ *
+ * The per-file test override means "read exactly this one file and
+ * nothing else", so an existing fixture test still exercises the parsing
+ * with no cgroup at all.
+ */
+static int
+__cgroup_walk(const char *file, const char *override,
+    int (*fn)(const char *line, void *acc), void *acc)
+{
+	char dir[PATH_MAX], f[PATH_MAX], line[128];
+	const char *root = __cgroup_root_override != NULL ?
+	    __cgroup_root_override : "/sys/fs/cgroup";
+	size_t rootlen = strlen(root);
+	int found = 0;
+	char *slash;
+
+	if (override != NULL)
+		return __read_first_line(override, line, sizeof line) == 0 &&
+		    fn(line, acc) ? 1 : 0;
+	if (__cgroup_self_dir(dir, sizeof dir) != 0)
+		return 0;
+	for (;;) {
+		if ((size_t)snprintf(f, sizeof f, "%s/%s", dir, file) <
+		    sizeof f &&
+		    __read_first_line(f, line, sizeof line) == 0 &&
+		    fn(line, acc))
+			found++;
+		/* Up one level, stopping once `dir` IS the root (whose own
+		 * directory holds no limit file anyway). */
+		if (strlen(dir) <= rootlen ||
+		    (slash = strrchr(dir + rootlen, '/')) == NULL)
+			break;
+		*slash = '\0';
+	}
+	return found;
+}
+
+/* One level's memory.max, folded into a running minimum. */
+static int
+__cgroup_mem_fold(const char *line, void *acc)
+{
+	int64_t *best = acc;
+	long long lim;
 	char *end;
+
+	if (strncmp(line, "max", 3) == 0)
+		return 0;
+	lim = strtoll(line, &end, 10);
+	if (end == line || lim <= 0)
+		return 0;
+	if (*best < 0 || (int64_t)lim < *best)
+		*best = (int64_t)lim;
+	return 1;
+}
+
+/*
+ * cgroup v2 cpu.max: "<quota> <period>" in microseconds, or
+ * "max <period>" for no limit.  Effective CPU count is
+ * ceil(quota/period), clamped to [1, hw_ncpus].  Returns -1 if no
+ * cgroup in the chain limits this process, so the caller falls back to
+ * the hardware count.
+ */
+struct cpu_fold {
+	int hw;        /* the hardware count, the clamp's ceiling */
+	int best;      /* the smallest count any level allows; -1 none yet */
+};
+
+static int
+__cgroup_cpu_fold(const char *line, void *acc)
+{
+	struct cpu_fold *c = acc;
 	long long quota, period;
+	char *end;
 	int n;
 
-	if (__read_first_line(path, buf, sizeof buf) != 0)
-		return -1;
-	if (strncmp(buf, "max", 3) == 0)
-		return -1;   /* unlimited: fall back to the hw count */
-
-	quota = strtoll(buf, &end, 10);
-	if (end == buf || quota <= 0)
-		return -1;
+	if (strncmp(line, "max", 3) == 0)
+		return 0;   /* unlimited at this level */
+	quota = strtoll(line, &end, 10);
+	if (end == line || quota <= 0)
+		return 0;
 	while (*end == ' ') end++;
 	period = strtoll(end, &end, 10);
 	if (period <= 0)
-		return -1;
+		return 0;
 
 	/* Guard the ceil() arithmetic against a maliciously-huge quota
 	 * (a local user who can write the cgroup file): quota+period-1
 	 * could overflow long long (signed overflow is UB).  The result is
-	 * only ever a CPU count clamped to [1, hw_ncpus], so if quota/period
-	 * already meets or exceeds hw_ncpus, just return hw_ncpus.  The
-	 * comparison uses division (never multiplication or addition) so it
-	 * cannot itself overflow. */
-	if (quota / period >= (long long)hw_ncpus)
-		return hw_ncpus;
+	 * only ever a CPU count clamped to [1, hw], so if quota/period
+	 * already meets or exceeds hw, use hw.  The comparison uses
+	 * division (never multiplication or addition) so it cannot itself
+	 * overflow. */
+	if (quota / period >= (long long)c->hw)
+		n = c->hw;
+	else {
+		n = (int)((quota + period - 1) / period); /* ceil(quota/period) */
+		if (n < 1) n = 1;
+		if (n > c->hw) n = c->hw;
+	}
+	if (c->best < 0 || n < c->best)
+		c->best = n;
+	return 1;
+}
 
-	n = (int)((quota + period - 1) / period);   /* ceil(quota/period) */
-	if (n < 1) n = 1;
-	if (n > hw_ncpus) n = hw_ncpus;
-	return n;
+static int
+__cgroup_cpu_quota_ncpus(int hw_ncpus)
+{
+	struct cpu_fold c;
+
+	c.hw = hw_ncpus;
+	c.best = -1;
+	(void)__cgroup_walk("cpu.max", __cgroup_cpu_path_override,
+	    __cgroup_cpu_fold, &c);
+	return c.best;
 }
 #endif /* __linux__ */
 
@@ -180,11 +322,12 @@ __os_ncpus(void)
 /*
  * PUBLIC: int64_t __os_mem_max __P((void));
  *
- * Usable memory cap in bytes.  Linux: cgroup v2 memory.max when set;
- * "max" (unlimited) or an absent/unreadable file falls back to
- * sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE), the host's total
- * physical memory.  Other platforms always report the host total
- * (no cgroup concept).
+ * Usable memory cap in bytes.  Linux: the effective cgroup v2
+ * memory.max, the smallest one set anywhere between the process's own
+ * cgroup and the root (see "the cgroup v2 chain" above); no limit at any
+ * level falls back to sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE),
+ * the host's total physical memory.  Other platforms always report the
+ * host total (no cgroup concept).
  */
 int64_t
 __os_mem_max(void)
@@ -201,18 +344,12 @@ __os_mem_max(void)
 	int64_t host_total = (pages > 0 && pagesize > 0) ?
 	    (int64_t)pages * (int64_t)pagesize : 0;
 # if defined(__linux__)
-	{
-		const char *path = __cgroup_mem_path_override != NULL ?
-		    __cgroup_mem_path_override : "/sys/fs/cgroup/memory.max";
-		char buf[64];
-		if (__read_first_line(path, buf, sizeof buf) == 0 &&
-		    strncmp(buf, "max", 3) != 0) {
-			char *end;
-			long long lim = strtoll(buf, &end, 10);
-			if (end != buf && lim > 0)
-				return (int64_t)lim;
-		}
-	}
+	int64_t best = -1;
+
+	(void)__cgroup_walk("memory.max", __cgroup_mem_path_override,
+	    __cgroup_mem_fold, &best);
+	if (best > 0)
+		return best;
 # endif
 	return host_total;
 #endif

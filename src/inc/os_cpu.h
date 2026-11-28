@@ -31,15 +31,26 @@ XTC_API int __os_numa_current_node(void);
 XTC_API int64_t __os_mem_max(void);
 
 /*
- * Internal / test hooks (Linux only): point __os_ncpus / __os_mem_max
- * at a fixture file instead of the real /sys/fs/cgroup/cpu.max or
- * memory.max, so cgroup v2 parsing is unit-testable without root or a
- * real cgroup.  NULL restores the real path.  Not part of the stable
+ * Internal / test hooks (Linux only), so cgroup v2 handling is
+ * unit-testable without root or a real cgroup.  Not part of the stable
  * API.  Linux-only: there is no cgroup path to override elsewhere.
+ *
+ * __xtc_os_cgroup_cpu_path_override / _mem_path_override point
+ * __os_ncpus / __os_mem_max at ONE fixture file, read instead of the
+ * cgroup chain, which exercises the parsing of a cpu.max or memory.max
+ * line.  NULL restores the real chain.
+ *
+ * __xtc_os_cgroup_self_override redirects the CHAIN itself: `self_path`
+ * stands in for /proc/self/cgroup and `root` for the /sys/fs/cgroup
+ * mount, so a test builds a fake tree of cgroup directories and checks
+ * that the effective limit is the minimum along it.  Either may be NULL
+ * to restore the real one.  A per-file override takes precedence (it
+ * means "this file and nothing else").
  */
 #if defined(__linux__)
 void __xtc_os_cgroup_cpu_path_override(const char *path);
 void __xtc_os_cgroup_mem_path_override(const char *path);
+void __xtc_os_cgroup_self_override(const char *self_path, const char *root);
 #endif
 
 /*

@@ -10,6 +10,14 @@
  *	runs without root or a real cgroup.  On non-Linux platforms the
  *	seam does not exist (no cgroup concept), so this whole suite is
  *	a no-op there -- see the guard around main().
+ *
+ *	The chain cases use the other half of the seam
+ *	(__xtc_os_cgroup_self_override) to stand a FAKE tree of cgroup
+ *	directories in for /sys/fs/cgroup and /proc/self/cgroup, because
+ *	the limit a process runs under is not in the cgroup root's own
+ *	files: it is the minimum over the chain from the process's own
+ *	cgroup up to the root, and a test must be able to put a limit at a
+ *	middle level.
  */
 
 #ifndef _GNU_SOURCE
@@ -24,6 +32,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>   /* mkdir: the fake cgroup tree */
 #include <unistd.h>
 
 /* Write "contents" to a fresh temp file, return its path in "path"
@@ -198,6 +207,224 @@ test_mem_max_cgroup_missing(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* --- the cgroup CHAIN (a fake tree, not one fixture file) ----------- */
+
+/*
+ * Build a fake cgroup v2 tree under a fresh directory and point the seam
+ * at it: a root, a middle level, and a leaf that the fake
+ * /proc/self/cgroup names.  Each level's cpu.max and memory.max is
+ * whatever the caller passes, with NULL meaning "no file at all" (which
+ * is what the real root has).  Returns the tree's directory in `root`
+ * (caller-sized), so the caller can take it down again.
+ *
+ * The leaf path is "/a/b", so the chain the walk must follow is
+ * <root>/a/b, <root>/a, <root>.
+ */
+static void
+make_tree(char *root, size_t rootsize, char *self, size_t selfsize,
+    const char *root_cpu, const char *root_mem,
+    const char *mid_cpu, const char *mid_mem,
+    const char *leaf_cpu, const char *leaf_mem)
+{
+	char tmpl[] = "/tmp/xtc_cgroup_tree_XXXXXX";
+	const char *dirs[3];
+	const char *cpu[3], *mem[3];
+	char dir[256], f[320];
+	FILE *fp;
+	int i;
+
+	munit_assert_not_null(mkdtemp(tmpl));
+	munit_assert_size(strlen(tmpl) + 1, <=, rootsize);
+	memcpy(root, tmpl, strlen(tmpl) + 1);
+
+	dirs[0] = ""; dirs[1] = "/a"; dirs[2] = "/a/b";
+	cpu[0] = root_cpu; cpu[1] = mid_cpu; cpu[2] = leaf_cpu;
+	mem[0] = root_mem; mem[1] = mid_mem; mem[2] = leaf_mem;
+	for (i = 0; i < 3; i++) {
+		snprintf(dir, sizeof dir, "%s%s", root, dirs[i]);
+		if (i > 0)
+			munit_assert_int(mkdir(dir, 0700), ==, 0);
+		if (cpu[i] != NULL) {
+			snprintf(f, sizeof f, "%s/cpu.max", dir);
+			munit_assert_not_null(fp = fopen(f, "w"));
+			munit_assert_true(fputs(cpu[i], fp) >= 0);
+			munit_assert_int(fclose(fp), ==, 0);
+		}
+		if (mem[i] != NULL) {
+			snprintf(f, sizeof f, "%s/memory.max", dir);
+			munit_assert_not_null(fp = fopen(f, "w"));
+			munit_assert_true(fputs(mem[i], fp) >= 0);
+			munit_assert_int(fclose(fp), ==, 0);
+		}
+	}
+	/* The fake /proc/self/cgroup, in the kernel's v2 one-line form. */
+	snprintf(f, sizeof f, "%s/self", root);
+	munit_assert_size(strlen(f) + 1, <=, selfsize);
+	memcpy(self, f, strlen(f) + 1);
+	munit_assert_not_null(fp = fopen(f, "w"));
+	munit_assert_true(fputs("0::/a/b\n", fp) >= 0);
+	munit_assert_int(fclose(fp), ==, 0);
+}
+
+/* Remove what make_tree built. */
+static void
+kill_tree(const char *root)
+{
+	char p[320];
+	const char *rel[] = { "/a/b/cpu.max", "/a/b/memory.max",
+	    "/a/cpu.max", "/a/memory.max", "/cpu.max", "/memory.max",
+	    "/self" };
+	size_t i;
+
+	for (i = 0; i < sizeof rel / sizeof rel[0]; i++) {
+		snprintf(p, sizeof p, "%s%s", root, rel[i]);
+		(void)unlink(p);
+	}
+	snprintf(p, sizeof p, "%s/a/b", root);
+	(void)rmdir(p);
+	snprintf(p, sizeof p, "%s/a", root);
+	(void)rmdir(p);
+	(void)rmdir(root);
+}
+
+/*
+ * The limit set at a MIDDLE level binds, with the leaf and the root
+ * unlimited.  This is the shape a systemd scope leaves (the slice caps,
+ * the scope does not) and the one the old code could not see at all: it
+ * read the root's own memory.max, which does not exist.
+ */
+static MunitResult
+test_chain_middle_binds(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int uncapped = uncapped_ncpus();
+	(void)p; (void)d;
+
+	make_tree(root, sizeof root, self, sizeof self,
+	    NULL, NULL,                      /* the root: no files */
+	    "200000 100000", "67108864",     /* the middle: 2 CPUs, 64 MiB */
+	    "max 100000", "max");            /* the leaf: unlimited */
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int64(__os_mem_max(), ==, 67108864);
+	if (uncapped >= 2)
+		munit_assert_int(__os_ncpus(), ==, 2);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/* Limits at two levels: the SMALLER one binds, whichever level it is on,
+ * because an ancestor's cap binds a descendant that sets a larger one. */
+static MunitResult
+test_chain_minimum(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int uncapped = uncapped_ncpus();
+	(void)p; (void)d;
+
+	/* The leaf is the smaller one. */
+	make_tree(root, sizeof root, self, sizeof self,
+	    NULL, NULL,
+	    "800000 100000", "268435456",     /* middle: 8 CPUs, 256 MiB */
+	    "200000 100000", "67108864");     /* leaf:   2 CPUs,  64 MiB */
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int64(__os_mem_max(), ==, 67108864);
+	if (uncapped >= 8)
+		munit_assert_int(__os_ncpus(), ==, 2);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+
+	/* The middle is the smaller one. */
+	make_tree(root, sizeof root, self, sizeof self,
+	    NULL, NULL,
+	    "200000 100000", "67108864",      /* middle: 2 CPUs,  64 MiB */
+	    "800000 100000", "268435456");    /* leaf:   8 CPUs, 256 MiB */
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int64(__os_mem_max(), ==, 67108864);
+	if (uncapped >= 8)
+		munit_assert_int(__os_ncpus(), ==, 2);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/*
+ * "0::/", which is what /proc/self/cgroup reads inside a container's
+ * cgroup namespace: the chain is one level, the root, and its own files
+ * are the limit.  That is the behaviour before the chain walk, so a
+ * container must see exactly what it saw.
+ */
+static MunitResult
+test_chain_namespace_root(const MunitParameter p[], void *d)
+{
+	char root[256], self[320], f[320];
+	int uncapped = uncapped_ncpus();
+	FILE *fp;
+	(void)p; (void)d;
+
+	make_tree(root, sizeof root, self, sizeof self,
+	    "200000 100000", "67108864",      /* the root HAS the limit */
+	    "max 100000", "max",
+	    "max 100000", "max");
+	/* Rewrite the fake /proc/self/cgroup as a namespaced process sees
+	 * it: its own cgroup IS the root. */
+	snprintf(f, sizeof f, "%s/self", root);
+	munit_assert_not_null(fp = fopen(f, "w"));
+	munit_assert_true(fputs("0::/\n", fp) >= 0);
+	munit_assert_int(fclose(fp), ==, 0);
+
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int64(__os_mem_max(), ==, 67108864);
+	if (uncapped >= 2)
+		munit_assert_int(__os_ncpus(), ==, 2);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/* No limit anywhere in the chain -> the uncapped host numbers. */
+static MunitResult
+test_chain_unlimited(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int64_t host = uncapped_mem_max();
+	int uncapped = uncapped_ncpus();
+	(void)p; (void)d;
+
+	make_tree(root, sizeof root, self, sizeof self,
+	    NULL, NULL, "max 100000", "max", "max 100000", "max");
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int64(__os_mem_max(), ==, host);
+	munit_assert_int(__os_ncpus(), ==, uncapped);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/* A cgroup v1 /proc/self/cgroup (controller names, not "0::") has its
+ * limits elsewhere, so the walk gives up and the host numbers stand. */
+static MunitResult
+test_chain_v1_ignored(const MunitParameter p[], void *d)
+{
+	char root[256], self[320], f[320];
+	int64_t host = uncapped_mem_max();
+	FILE *fp;
+	(void)p; (void)d;
+
+	make_tree(root, sizeof root, self, sizeof self,
+	    NULL, NULL, "200000 100000", "67108864", "max 100000", "max");
+	snprintf(f, sizeof f, "%s/self", root);
+	munit_assert_not_null(fp = fopen(f, "w"));
+	munit_assert_true(fputs("11:memory:/a/b\n", fp) >= 0);
+	munit_assert_int(fclose(fp), ==, 0);
+
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int64(__os_mem_max(), ==, host);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/ncpus_cgroup_one",     test_ncpus_cgroup_one,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ncpus_cgroup_max",     test_ncpus_cgroup_max,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -206,6 +433,11 @@ static MunitTest tests[] = {
 	{ "/mem_max_cgroup_numeric", test_mem_max_cgroup_numeric, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_max",     test_mem_max_cgroup_max,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_missing", test_mem_max_cgroup_missing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/chain_middle_binds",     test_chain_middle_binds,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/chain_minimum",          test_chain_minimum,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/chain_namespace_root",   test_chain_namespace_root,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/chain_unlimited",        test_chain_unlimited,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/chain_v1_ignored",       test_chain_v1_ignored,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m1/cpu_cgroup", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
