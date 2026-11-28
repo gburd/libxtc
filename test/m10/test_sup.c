@@ -2406,6 +2406,59 @@ test_sup_nested_drain(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * 2.4: restart backoff on the real clock.  A child that exits at once,
+ * delay 20 ms doubling to 40 ms, budget 2: the supervisor restarts it
+ * after 20 ms and then 40 ms, and gives up on the third death.  A
+ * negative delay is XTC_E_INVAL.  (test_sim_sup_backoff covers the
+ * reset, the group strategies and a stop during a delay under DST.)
+ */
+static int64_t g_bo_at[4];
+static int g_bo_n;
+
+static void
+bo_kid(void *arg)
+{
+	(void)arg;
+	if (g_bo_n < 4)
+		g_bo_at[g_bo_n] = xtc_clock_mono();
+	g_bo_n++;
+	(void)xtc_exit_self(1);
+}
+
+static MunitResult
+test_restart_backoff(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	xtc_supervisor_t *sup = NULL;
+	xtc_sup_opts_t opts = XTC_SUP_OPTS_INIT;
+	xtc_child_spec_t k = XTC_CHILD_SPEC_INIT;
+	int64_t ms = 1000LL * 1000;
+	(void)p;
+	(void)d;
+
+	g_bo_n = 0;
+	opts.max_restarts = 2;
+	k.name = "bo";
+	k.fn = bo_kid;
+	k.policy = XTC_RESTART_PERMANENT;
+	k.restart_delay_ns = -1;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_sup_start(loop, &opts, &k, 1, &sup), ==,
+	    XTC_E_INVAL);
+	k.restart_delay_ns = 20 * ms;
+	k.restart_delay_max_ns = 40 * ms;
+	munit_assert_int(xtc_sup_start(loop, &opts, &k, 1, &sup), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(g_bo_n, ==, 3);
+	munit_assert_int64(g_bo_at[1] - g_bo_at[0], >=, 20 * ms);
+	munit_assert_int64(g_bo_at[2] - g_bo_at[1], >=, 40 * ms);
+	munit_assert_int(xtc_sup_n_restarts(sup), ==, 2);
+	munit_assert_int(xtc_sup_join(sup, 1000 * ms), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/add_child_other_loop", test_add_child_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervisor_restarts",   test_supervisor_restarts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -2433,6 +2486,8 @@ static MunitTest tests[] = {
 	{ "/down_hook_old_opts", test_down_hook_old_opts, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/down_hook_group_nofault", test_down_hook_group_nofault, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/restart_backoff", test_restart_backoff, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/spec_proc_opts", test_spec_proc_opts, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

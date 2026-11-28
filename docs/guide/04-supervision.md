@@ -141,6 +141,21 @@ until its budget is gone; the root restarts the pool once, and when the
 second run spends its budget too, the root's own budget is gone and it
 stops.
 
+A child that fails on every start (a server whose `init` cannot reach
+its backend, a config that no longer parses) would spend a budget in
+milliseconds. Since 2.4 its spec can slow that down: `restart_delay_ns`
+makes each restart wait, doubling up to `restart_delay_max_ns`, and an
+incarnation that stays up `restart_reset_ns` starts the delay over. The
+supervisor goes on serving its mailbox meanwhile, and the budget still
+counts each death when it happens. So the period decides what a crash
+loop does: shorter than the first `max_restarts` delays added up, the
+side service crashes slowly for as long as it fails without taking its
+parent down; longer, the supervisor gives up after `max_restarts + 1`
+deaths, spread over that sum. With 0.1 s doubling to 10 s and 10
+restarts the sum is 42.7 s. See *Restart
+backoff* in
+[`xtc_supervisor(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_supervisor.3).
+
 {: .not_chosen }
 > **A keeper process per server.** Before 2.2 a supervised gen_server
 > needed a plain child that started the server, linked to it and

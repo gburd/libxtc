@@ -213,6 +213,7 @@ XTC_2.4 {
 		xtc_par_destroy;
 		xtc_par_run;
 		xtc_par_stats;
+		xtc_rcu_retire_async;
 		xtc_sim_io_ns_crash;
 		xtc_sim_io_ns_eio_applied_enable;
 		xtc_sim_io_ns_enable;

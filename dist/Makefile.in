@@ -436,6 +436,8 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/dist/test_s_include_inline_comment.sh \
 	$(abs_top_srcdir)/../test/dist/test_shellcheck.sh \
 	$(abs_top_srcdir)/../test/dist/test_api_discipline.sh \
+	$(abs_top_srcdir)/../test/dist/test_rcu_conservative.sh \
+	$(abs_top_srcdir)/../test/dist/test_rcu_nocall.sh \
 	$(abs_top_srcdir)/../test/cbmc/check_drift.sh \
 	$(abs_top_srcdir)/../test/dist/test_abi_layout.sh \
 	$(abs_top_srcdir)/../test/dist/test_deprecated.sh \

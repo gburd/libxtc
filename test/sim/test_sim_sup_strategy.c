@@ -437,6 +437,13 @@ main(int argc, char **argv)
 		    &st);
 		if (rc != XTC_OK) pass = 0;
 		else if (alive != 0) pass = 0;  /* must have exited */
+		else if (restarts != 2) {
+			/* The restarts that ran, not the refused third. */
+			printf("  seed 0x%016llx: a give-up counted %d restarts, "
+			       "want 2\n",
+			    (unsigned long long)seed, restarts);
+			pass = 0;
+		}
 
 		/* --- SUPERVISOR KILLED at a seeded step: it takes its
 		 * children with it, reports !alive, and the run quiesces. */

@@ -243,6 +243,204 @@ run behind them, made on a native x86-64 musl toolchain (nixpkgs
   musl build still selects the builtin `_Unwind_Backtrace` tier, which
   also passes there.
 
+## FIXED (2.4.0, 2.1.8): a fiber that died inside an RCU read side held every grace period
+
+A proc that was killed (`xtc_exit_pid`), exited (`xtc_exit_self`) or
+took a contained fault inside `xtc_rcu_read_lock` unwound past its
+`xtc_rcu_read_unlock`, and `xtc_loop_destroy` freed the fibers parked on
+a loop without their reader slots.  Either way the slot stayed in its
+read side for good, and every later `xtc_rcu_synchronize` in the process
+waited forever; a recycled task struct inherited the open read side too.
+A server whose clean shutdown killed or abandoned a connection fiber
+inside a read side hung in its store's close.  Every release with
+fiber reader slots is affected (1.x through 2.1.7 and 2026.11.23).  The
+loop now ends such a fiber's read side when the fiber finishes (however
+it ends) and when its loop is destroyed.  A loop that has stopped but
+still exists keeps its parked fibers' read sides, since it may run them
+again: stop those readers, or destroy the loop, before synchronizing.
+`test/m13/test_rcu` `/dead_fiber_read_side` (exit, kill, destroy and
+recycle) hung on each route before and passes after; `test_sim_rcu`'s
+dead phase catches planted bug 141.
+
+## CHANGED (2.4): `xtc_rcu_retire_async`, reclaim without a later synchronize
+
+`xtc_rcu_retire` frees an object only in a later `xtc_rcu_synchronize`,
+so an object whose last reader leaves after the writer's last
+synchronize stays allocated until someone calls it again (davros report
+21.8: a multi-gigabyte model mapping).  `xtc_rcu_retire_async(p, fn)`
+(new in the XTC_2.4 node) hands `p` to one libxtc thread that waits out
+the grace period and runs `fn` there, about 12 us after the last reader
+leaves; `fn` never runs on a reader's thread (except for what
+`xtc_rcu_fini` frees, on its caller's thread).  `xtc_rcu_fini` frees
+what is pending before it returns, a fork child starts its own thread,
+and a simulator build reclaims with a fiber of the run instead of a
+thread (the tests of the simulator see the reclaimer's logic, which a
+native build runs on its thread).
+At most 65,536 retirements are pending; above that it returns
+`XTC_E_AGAIN` at once, never waiting (so a caller may hold a lock its
+readers wait on), and the caller falls back to `xtc_rcu_retire` as for
+`XTC_E_NOMEM`.  Unbounded, four threads retiring as fast as they could
+grew the list to 1.2 million records and 164 MiB in 10 s and `xtc_rcu_fini`
+then took 4 s; with the bound the process stays at 13 MiB and fini takes
+under 10 ms.  `test/m13/test_rcu` `/retire_async_bound` holds a lock a
+reader waits on while it fills the list and checks the refusal is
+immediate.
+`xtc_rcu`'s fork handler is registered when the library loads, runs in
+the child only, and makes no call at all: it assigns static initializers
+to the locks and condition variables and rebuilds the child's state with
+plain stores, before `fork` returns.  It has to, because on FreeBSD
+`pthread_cond_init` allocates with the public `calloc` and child handlers
+run in registration order, so a handler that allocated would hang every
+fork child of every program linked against libxtc; and a *prepare*
+handler that took an rcu lock would deadlock the parent inside `fork`.
+In the child, the read sides of the forking thread and of every fiber
+whose slot was first registered on it are kept; every other slot is
+dropped, since its thread does not exist there.  A kept but unresumed
+reader holds the grace period open just as a stopped loop's does, and
+`xtc_loop_fini` in the child releases it; a fiber whose slot was first
+registered on another thread is not kept and must not be resumed, even
+if it later ran on the forking thread; inherited
+retirements are leaked without running a callback.  Where the thread-key
+table is unavailable (an unverified target, over 4096 threads holding
+reader slots at one time, or a key collision -- checked both when a
+thread claims its entry and again in the handler, which keeps nothing if
+two live entries hold the forking thread's key) the child keeps no read
+sides and says so once in the
+log.  A thread that finds its own key has MOVED since it registered says
+so in that call rather than at the next fork, naming the key; the drift
+cannot happen on any target libxtc has a key for.  A child thread that
+synchronizes while still holding an inherited
+read side waits forever, as it would in the parent.  See `xtc_rcu(3)`.
+`test/m13/test_rcu` `/retire_async` (4 reader threads, 8,016 retirements,
+some of whose callbacks retire again), `/retire_async_fork`,
+`/concurrent_registration` and the
+`/fork_*` cases test it.
+
+## CHANGED (2.4): `xtc_rcu_synchronize` sleeps behind a slow reader
+
+On a thread, `xtc_rcu_synchronize` used to spin (`sched_yield`) for as
+long as a reader held its read side, so a writer behind a reader in a
+5 ms step burned a whole core for 5 ms (5.02 ms of CPU per call,
+measured on a 48-core x86-64 host).  It now spins for 50 us and then
+sleeps on a condition variable that the leaving reader signals, waking
+every 1 ms to rescan in case a wakeup was missed: 0.08 ms of CPU per
+call, and it returns 12 us (median) after the reader leaves, against
+0.6 us when it spun.  The outermost `xtc_rcu_read_unlock` pays for the
+handshake: a sequentially consistent store and two loads, about 6 ns per
+lock and unlock pair on x86-64 (16 to 22 ns on one thread, 22 to 31 ns
+on each of 32) and about 21 ns on a riscv64 core.  Only a reader the
+writer waits for wakes it, so read sides that start during the grace
+period cost nothing extra: with 16 threads running short read sides
+beside one 5 ms reader, each kept 1.2 to 1.3 million sections a second
+(1.3 to 1.4 million with no writer) and the writer used 6% of a core.
+Fibers yield to their loop as before.  `test/m13/test_rcu`
+`/synchronize_parks` (a 100 ms reader beside 8 threads of short read
+sides; the writer must use less than a tenth of a core) uses about
+0.4 ms of CPU; spinning used 99 ms.
+
+## CHANGED (2.4): a restart backoff for a supervised child
+
+`xtc_child_spec_t` gains `restart_delay_ns`, `restart_delay_max_ns` and
+`restart_reset_ns` (appended; a spec built with the 2.2 size reads them
+as 0, restart at once, as before).  A restart waits the delay, doubling
+to the cap, and an incarnation that stayed up the reset time (default
+the supervisor's period) starts over.  The wait is the timeout of the
+supervisor's own mailbox receive, so it keeps serving the mailbox.  The
+restart intensity counts the death when it happens; `one_for_all` and
+`rest_for_one` take the group down at once and bring it back together
+after the dead child's delay; a stop, a give-up or a drain cancels a
+waiting restart, which is then not counted (a restart that waits for its
+group's waiting member counts when it runs too, even for a child with no
+delay of its own).  See *Restart backoff* in
+`xtc_supervisor(3)`.  `test_sim_sup_backoff` runs it under DST (planted
+bugs 94, no delay, and 95, no reset, caught on the first seed), and
+`test/m10/test_sup` `/restart_backoff` on the real clock.
+
+## CHANGED (2.4): a supervisor's restart counts leave out the restart it refuses
+
+`xtc_sup_n_restarts` and `xtc_sup_child_restarts` counted every restart
+decision, including the one that exceeded the restart intensity, so
+after a give-up they read one more than the restarts that ran
+(`max_restarts + 1` within the window).  A `*_restarts_total` metric
+built on them read one high after every give-up.  They now count the
+restarts the supervisor performs: a child that died 4 times in the
+window under `max_restarts = 3` reads 3.  When a supervisor gives up is
+unchanged, and matches OTP's `add_restart`.  2.1.x keeps the old count; its man
+page says so.  `test/m10/test_app` `/hook_spec` (2 to 1),
+`test/otp/test_otp_supervisor` `/hanging_restart_loop` (6 to 5, and the
+bound tightened from at most `max_restarts + 2` to exactly
+`max_restarts`), and `test_sim_sup_strategy`'s intensity scenario
+("a give-up counted 3 restarts, want 2" on every seed before) fail on
+the old count and pass on the new.
+
+## FIXED (2.4.0, 2.1.7): `xtc_rcu_synchronize` freed objects under readers
+
+**What it was.**  `xtc_rcu_synchronize` advanced the global epoch with a
+load and then a store.  Two threads calling it at once could both store
+E+1, so an advance was lost, and a thread preempted between the load and
+the store moved the epoch backwards.  Each grace period then waited on
+the wrong epoch, and an object retired since was freed while a reader
+still held it.  A second defect hid behind the first: the reclaim emptied
+the whole retirement bucket (epoch % 4).  While one caller waited out a
+long reader, others could advance the epoch four or more, and an object
+retired into that same bucket, still held by a newer reader, was freed
+with the bucket.  So a fetch-add alone does not fix it.  A third, in
+the memory ordering, affects even one writer: a reader published its
+epoch with a release store and then loaded the protected pointer, and a
+release store may be reordered after a later load (x86 does it, through
+its store buffer).  The writer's scan could miss a reader whose pointer
+load had already found the object the writer just retired.
+
+Every release since 0.1 is affected.  The first two need two or more
+`xtc_rcu_synchronize` calls in flight at once: from two or more
+threads, or from two or more fibers, on one loop or several (a fiber's
+call yields while it waits, so another fiber can call it meanwhile).
+A program that makes every call from one thread or one fiber, or that
+serializes its calls with its own mutex, is not exposed to them.  The
+third needs only a reader and a writer on different OS threads, even
+with a single writer, so every multi-threaded use is exposed, though
+the window is a few instructions wide.  libxtc
+itself never calls `xtc_rcu_synchronize` (`xtc_chash` and `xtc_cskip`
+leave it to the caller).
+
+**What to do.**  Upgrade (2.4.0, or 2.1.7 on the LTS line).
+Serializing every `xtc_rcu_synchronize` call behind one mutex avoids
+the first two defects on older releases, but no workaround covers the
+third.
+
+**Fix.**  The epoch advances with a fetch-add, so each caller gets its
+own grace period, and every retirement is stamped with the epoch it was
+retired in.  A caller frees only the records two or more epochs older
+than its own advance, and leaves newer ones in the bucket for the caller
+whose grace period covers them.  A reader runs a sequentially
+consistent fence after it publishes its epoch, `xtc_rcu_retire` one
+before it reads the epoch, and `xtc_rcu_synchronize` one between its
+advance and its scan; the comment above `xtc_rcu_synchronize` gives the
+argument under the C11 model.  The fence costs the read side about 9 ns
+on x86-64 (a lock+unlock pair, measured on a 48-core host: 7.0 ns
+before, 16.0 ns after on one thread; 13.4 and 21.3 ns on each of 32),
+and about 1.4 ns on aarch64 (12.4 to 13.8 ns).
+`test/m13/test_rcu`
+`/concurrent_synchronize` (8 threads, 20,000 calls each) rose by
+156,883 to 156,985 instead of 160,000 before and rises by exactly
+160,000 after.  `/concurrent_stress` (6 reader threads, 4 writer threads,
+3,000 swaps each, a poisoned free) saw 3,436 to 4,792 reads of a freed
+node per run before, 483 to 774 with a fetch-add but the old bucket
+reclaim, and 0 after.  At one writer, or four writers behind a mutex, it
+passed 40 of 40 runs before the fix.  `/publish_order` (a writer and a
+reader thread on two cores, 10,000,000 grace periods, a reader that saw
+the writer's old flag must not see the writer's done mark inside its read
+side) failed in 10 of 20 runs with only the reader's fence removed, and
+passes with it; with one writer on the old code (no fetch-add involved)
+a litmus of the same shape failed in 9 of 10 runs.  It is
+probabilistic and x86 evidence alone: the test does not catch the
+missing fence on aarch64 (ARMv8 orders a release store before a later
+acquire load), and on riscv64 only rarely (1 run in 20 with a 100x
+longer reader window); the argument is the guarantee.  The simulator,
+which runs one fiber at a time, cannot see this class.  `test_sim_rcu` runs the first two under
+DST: planted bugs 92 (load and store) and 93 (whole-bucket reclaim) are
+caught on both built-in seeds.
+
 ## FIXED (2.3.0, 2.1.4): a user message shaped like a DOWN was taken for a death
 
 **What it was.**  A DOWN, a link EXIT and a start acknowledgement are

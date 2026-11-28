@@ -94,6 +94,26 @@ typedef struct xtc_child_spec {
 	 * xtc_proc_opts_t.stack_size (0 = xtc_runtime_get_stack_size()); a size below
 	 * 16 KiB fails the spawn with XTC_E_INVAL. */
 	size_t stack_size;
+	/*
+	 * 2.4: restart backoff.  0 = restart at once (as before).  A child
+	 * that dies and is to be restarted waits restart_delay_ns first;
+	 * each later restart waits twice the one before, up to
+	 * restart_delay_max_ns (a cap at or below restart_delay_ns keeps the
+	 * delay constant).  An incarnation that stayed up restart_reset_ns
+	 * (0 = the supervisor's period_ns) starts over at restart_delay_ns.
+	 * The supervisor keeps serving its mailbox while a restart waits.
+	 * The restart intensity counts the death when it happens, not when
+	 * the restart runs; one_for_all and rest_for_one take their group
+	 * down at once and bring it back together after the dead child's
+	 * delay.  A restart that waits (for its own delay or its group's)
+	 * is counted in xtc_sup_n_restarts when it runs, so one a stop
+	 * cancels is never counted.  See xtc_supervisor(3), RESTART
+	 * BACKOFF.  Negative values
+	 * are XTC_E_INVAL.
+	 */
+	int64_t restart_delay_ns;
+	int64_t restart_delay_max_ns;
+	int64_t restart_reset_ns;
 } xtc_child_spec_t;
 
 /* Every spec, including each element of an xtc_sup_start / xtc_app_start
@@ -229,9 +249,12 @@ XTC_API int  xtc_sup_alive(const xtc_supervisor_t *sup);
 /*
  * Restarts of one static child (2.2): the child at `index` in the array
  * given to xtc_sup_start (or xtc_app_start), counted the way
- * xtc_sup_n_restarts counts them all (one per restart decision; a
- * one_for_all or rest_for_one restart counts for the child that died,
- * not for the siblings restarted with it).  Any thread, any time while
+ * xtc_sup_n_restarts counts them all (one per restart the supervisor
+ * performs; a one_for_all or rest_for_one restart counts for the child
+ * that died, not for the siblings restarted with it).  Since 2.4 the
+ * restart refused because the budget is spent is not counted, so after
+ * a give-up the count is opts.max_restarts within the window, not one
+ * more.  Any thread, any time while
  * the handle is valid.  XTC_E_INVAL for a NULL sup or out, XTC_E_NOTFOUND
  * for an index outside the static array.
  */

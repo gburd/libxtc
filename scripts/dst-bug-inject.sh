@@ -116,10 +116,16 @@ write_cases() {
 		"54;test_sim_rcu;0;0;fiber that lived through xtc_rcu_fini was invisible" \
 		"63;test_sim_rcu;0;0;a slotless reader saw a freed node" \
 		"64;test_sim_rcu;0;0;an unrecorded retire freed a node under a reader" \
+		"92;test_sim_rcu;0;0;the epoch lost an advance" \
+		"93;test_sim_rcu;0;0;an aliased bucket freed a node a reader held" \
+		"140;test_sim_rcu;0;0;(RCU|the reclaimer) freed a node a reader held" \
+		"141;test_sim_rcu;0;0;a killed reader held a grace period open" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
 		"62;test_sim_sup_child;0;1;a drain did not reach a nested supervisor's child" \
+		"94;test_sim_sup_backoff;0;1;a restart came before its backoff" \
+		"95;test_sim_sup_backoff;0;1;the backoff did not reset after a healthy run" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
 		"68;test_sim_external;0;0;a delivery fn's wait did not return at once" \
 		"69;test_sim_batch;0;1;a dead owner's group was not closed" \
@@ -248,6 +254,12 @@ write_cases() {
 # 64 RCU_RETIRE_FREE rcu.c frees an unrecordable retirement at once
 #               -> out of memory, a retired object is leaked, never freed
 #               under a reader
+# 140 RCU_RECL_EPOCH rcu.c's retire_async reclaimer trusts the epoch's value
+#               -> it frees a batch only after a grace period of its own
+#               (the main phase's async writer and the reclaim phase both
+#               see the freed node)
+# 141 RCU_DEAD_KEEP rcu.c keeps the slot of a fiber killed in a read side
+#               -> a fiber that can never run again holds no grace period
 # 65 LRLOCK_OPLOG_DROP lock_lr.c drops an op the oplog cannot grow to hold
 #               -> out of memory, an applied op reaches both copies
 # 60 SUP_WAIT_SKIP sup.c wait_children does not wait for a server/sup child

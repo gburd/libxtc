@@ -126,6 +126,23 @@
  *	160  SVR_STOP_LOSTREPLY -- svr.c drops a reply once a stop has been
  *	                   requested, after the handler applied its update
  *	                   (test_sim_svr_stop_race).
+ *	 92  RCU_EPOCH_STORE -- rcu.c advances the epoch with a load and
+ *	                   a store, so concurrent writers lose advances
+ *	                   (test_sim_rcu).
+ *	 93  RCU_RECLAIM_ALIAS -- rcu.c empties a whole epoch bucket, so a
+ *	                   writer that waited frees a newer retirement
+ *	                   under its reader (test_sim_rcu).
+ *	141  RCU_DEAD_KEEP -- rcu.c keeps the reader slot of a fiber
+ *	                   killed inside its read side, so synchronize waits
+ *	                   for it forever (test_sim_rcu).
+ *	140  RCU_RECL_EPOCH -- rcu.c's retire_async reclaimer trusts the
+ *	                   epoch's value, not its own synchronize, and frees
+ *	                   under a reader other writers wait for
+ *	                   (test_sim_rcu).
+ *	 94  SUP_BACKOFF_NODELAY -- sup.c ignores a child's restart delay
+ *	                   (test_sim_sup_backoff).
+ *	 95  SUP_BACKOFF_NORESET -- sup.c never resets a child's backoff
+ *	                   (test_sim_sup_backoff).
  *
  *	NOT plantable under DST (an honest gap, recorded so it is not
  *	mistaken for missing coverage): the xtc_amutex mutual-exclusion and
@@ -588,5 +605,54 @@
  * applied its update and lost its reply").
  */
 #define XTC_DST_BUG_SVR_STOP_LOSTREPLY 160
+
+/*
+ * 92 RCU_EPOCH_STORE: xtc_rcu_synchronize advances the epoch with a load
+ * and a store, not a fetch-add, and (on the simulator) yields between
+ * them, the preemption a thread can take there.  Two writers' advances
+ * collapse into one (test_sim_rcu: "the epoch lost an advance").
+ */
+#define XTC_DST_BUG_RCU_EPOCH_STORE 92
+
+/*
+ * 93 RCU_RECLAIM_ALIAS: xtc_rcu_synchronize empties the whole bucket
+ * (epoch % 4) instead of the records two or more epochs old, so while
+ * one writer waits for a long reader, others advance the epoch four past
+ * it and an object retired then, still held by a newer reader, is freed
+ * with the bucket (test_sim_rcu: "an aliased bucket freed a node").
+ */
+#define XTC_DST_BUG_RCU_RECLAIM_ALIAS 93
+
+/*
+ * 140 RCU_RECL_EPOCH: the xtc_rcu_retire_async reclaimer synchronizes
+ * until the global epoch reads two past its batch, instead of until one
+ * of its own calls returns that new_e.  Other writers advance the epoch
+ * before they drain, so the reclaimer frees the batch under a reader
+ * they still wait for (test_sim_rcu: "the reclaimer freed a node a
+ * reader held").
+ */
+#define XTC_DST_BUG_RCU_RECL_EPOCH 140
+
+/*
+ * 141 RCU_DEAD_KEEP: a fiber that ends inside an RCU read side (a kill
+ * or an exit unwinds past its read_unlock) keeps its reader slot, so
+ * every later synchronize waits for a reader that can never leave
+ * (test_sim_rcu: "a killed reader held a grace period open").
+ */
+#define XTC_DST_BUG_RCU_DEAD_KEEP 141
+
+/*
+ * 94 SUP_BACKOFF_NODELAY: a supervisor restarts a child with a restart
+ * backoff at once, ignoring spec.restart_delay_ns (test_sim_sup_backoff:
+ * "a restart came before its backoff").
+ */
+#define XTC_DST_BUG_SUP_BACKOFF_NODELAY 94
+
+/*
+ * 95 SUP_BACKOFF_NORESET: the backoff never starts over, however long an
+ * incarnation stayed up (test_sim_sup_backoff: "the backoff did not
+ * reset after a healthy run").
+ */
+#define XTC_DST_BUG_SUP_BACKOFF_NORESET 95
 
 #endif /* XTC_DST_INJECT_H */

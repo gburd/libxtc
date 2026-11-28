@@ -351,6 +351,11 @@ A supervisor is restarting after
 exited with
 .Fa reason
 .Pq Xr xtc_sup 3 .
+It fires once for each restart
+.Fn xtc_sup_n_restarts
+counts: not for the death that exceeds the restart intensity, and for a
+restart that waits a backoff when it runs, not when the child died
+(since 2.4).
 .It Sy preempt-tick Ns Pq Fa involuntary
 A preemption timer tick arrived
 .Pq Xr xtc_preempt 3 :
