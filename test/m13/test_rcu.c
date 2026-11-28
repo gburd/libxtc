@@ -3272,6 +3272,105 @@ static char *cw_routes[] = { "quiet", "stale", NULL };
 static MunitParameterEnum cw_params[] = { { "route", cw_routes },
 	{ NULL, NULL } };
 
+/*
+ * S2: two live owner entries under one key, seen by the HANDLER.
+ *
+ * The claim-time check catches a key that already collides when a
+ * thread first registers, which is the arm64 Darwin
+ * __builtin_thread_pointer trap.  It cannot catch a key that is
+ * distinct at the claim and ambiguous later, because it runs once per
+ * thread and no thread ever looks again; the handler then matched
+ * whichever entry the drifted key reached and kept ANOTHER thread's
+ * read sides.  That thread does not exist in the child, so nothing
+ * there can unlock its slot and every grace period in the child hangs
+ * forever -- the "worse than keeping none" outcome the check is
+ * documented to prevent.
+ *
+ * So the handler counts the live entries under the key and keeps
+ * nothing when there is more than one.  The test plants the second
+ * entry through a test-only hook, because a real ambiguous key needs a
+ * platform whose thread pointer is not per-thread and no host can be
+ * asked to produce one.  The child must then complete a grace period at
+ * once (it kept nothing, including its own read side) and report the
+ * conservative path exactly once.
+ */
+#if !defined(_WIN32)
+extern int __xtc_rcu_owner_collide(int on);
+#endif
+
+static int
+kc_child(xtc_log_t *log)
+{
+	alarm(10);
+	g_cw_n = 0;
+	g_cw_table = 0;
+	/* Kept nothing, so this completes even though the forking thread
+	 * held a read side at the fork. */
+	xtc_rcu_synchronize();
+	/* The first registration after the fork: where the warning comes
+	 * from.  It must name the table, not a stale entry. */
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	(void)xtc_log_drain(log);
+	if (g_cw_n != 1)
+		return 2;
+	if (!g_cw_table)
+		return 3;
+	return 0;
+}
+
+static MunitResult
+test_fork_key_collision(const MunitParameter p[], void *d)
+{
+	xtc_log_opts_t opts = XTC_LOG_OPTS_INIT;
+	xtc_log_t *saved;
+	pthread_t other;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	if (__xtc_rcu_tp_key() == NULL)
+		return MUNIT_SKIP; /* conservative target: no table at all */
+	saved = xtc_log_default();
+	opts.sink = cw_sink;
+	opts.sink_fd = -1;
+	opts.floor = XTC_LOG_WARN;
+	munit_assert_int(xtc_log_create(&opts, &g_cw_log), ==, XTC_OK);
+	munit_assert_int(xtc_log_set_default(g_cw_log), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_fa_go, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_other_in, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	/* A second registered thread, so the table is not one entry. */
+	munit_assert_int(pthread_create(&other, NULL, fa_other, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_fa_other_in, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_lock(); /* the read side the child must NOT keep */
+	munit_assert_int(__xtc_rcu_owner_collide(1), ==, XTC_OK);
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(kc_child(g_cw_log));
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	/*
+	 * Only the CHILD went conservative: the handler runs there, so the
+	 * parent's own table is untouched and its later forks are eager.
+	 */
+	munit_assert_int(__xtc_rcu_owner_collide(0), ==, XTC_OK);
+	xtc_rcu_read_unlock();
+	xtc_atomic_store_i32(&g_fa_go, 1, xtc_mo_seq_cst);
+	munit_assert_int(pthread_join(other, NULL), ==, 0);
+	xtc_rcu_fini();
+	if (saved != NULL)
+		munit_assert_int(xtc_log_set_default(saved), ==, XTC_OK);
+	else
+		(void)xtc_log_swap_default(g_cw_log, &saved);
+	xtc_log_destroy(g_cw_log);
+	g_cw_log = NULL;
+	return MUNIT_OK;
+}
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -3338,6 +3437,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, fa_params },
 	{ "/fork_cold_warning", test_fork_cold_warning, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, cw_params },
+	{ "/fork_key_collision", test_fork_key_collision, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

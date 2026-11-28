@@ -1741,22 +1741,44 @@ __rcu_atfork_child(void)
 
 	/*
 	 * Find the forking thread's owner list through the table, keyed on
-	 * its thread pointer (one register read).  A duplicate key can
-	 * only come from an entry another thread was writing when the fork
-	 * caught it, so the highest generation wins; an entry whose key
-	 * does not match cannot belong to this thread.
+	 * its thread pointer (one register read).  An entry whose key does
+	 * not match cannot belong to this thread.
+	 *
+	 * TWO live entries under one key mean the key does not identify a
+	 * thread on this host, and the handler cannot tell which of them is
+	 * the forking thread's: keeping the wrong one's read sides would
+	 * leave the child holding a slot no thread there can ever unlock, so
+	 * every grace period in it would hang.  That is worse than keeping
+	 * none, so the child goes conservative and says so.  Two entries
+	 * carrying one key ARE two live threads: a thread claims at most one
+	 * entry per process, an exiting thread's entry is cleared, and an
+	 * entry a fork caught mid-claim has no key yet, because the claim
+	 * publishes self and gen before a seq_cst fence before the key.
+	 *
+	 * The claim-time check cannot cover this.  It runs once per thread,
+	 * on that thread's first registration, so a key that is distinct
+	 * then and AMBIGUOUS later -- the Darwin hazard the key comment
+	 * names, where the low bits could move with the CPU -- is never
+	 * looked at again.  This is the check that protects the child, and
+	 * it reads the key as it stands at the fork.
 	 */
 	if (!__rcu_owners_off && (key = __rcu_tp_key()) != NULL) {
 		uint32_t best = 0;
 		struct rcu_self *found = NULL;
+		int matches = 0;
 		for (i = 0; i < XTC_RCU_OWNERS; i++) {
 			if (__rcu_owners[i].key != key ||
 			    __rcu_owners[i].self == NULL)
 				continue;
+			matches++;
 			if (found == NULL || __rcu_owners[i].gen >= best) {
 				found = __rcu_owners[i].self;
 				best = __rcu_owners[i].gen;
 			}
+		}
+		if (matches > 1) {
+			__rcu_owners_off = 1;
+			found = NULL;
 		}
 		/*
 		 * The list was written by this thread, before the fork, so
@@ -2124,3 +2146,60 @@ __xtc_rcu_tp_key(void)
 	return __rcu_tp_key();
 #endif
 }
+
+#if !defined(_WIN32)
+/*
+ * Test-only (not PUBLIC): plant a second live owner entry under this
+ * thread's key, or take it away again.  `on` != 0 plants, 0 removes;
+ * XTC_E_RESOURCE when there is no key on this target or no free entry.
+ *
+ * This models "two live threads presented one key", which the handler
+ * must survive by keeping nothing: it cannot tell which entry is the
+ * forking thread's, and keeping the wrong thread's read sides leaves
+ * the child holding a slot nothing there can unlock.  A test cannot
+ * reach that branch any other way -- a genuinely colliding key needs a
+ * platform whose thread pointer is not per-thread, which is the hazard
+ * the branch exists for and not something a host can be asked to do.
+ * The planted entry's `self` names a static object rather than a live
+ * thread, so the handler's rejection is the only correct answer and a
+ * mistake would be loud rather than a wild pointer.
+ */
+static struct rcu_self __rcu_collide_self;
+static size_t __rcu_collide_slot = XTC_RCU_OWNERS;
+
+int
+__xtc_rcu_owner_collide(int on)
+{
+	void *key = __rcu_tp_key();
+	int rc = XTC_E_RESOURCE;
+	size_t i;
+
+	if (key == NULL)
+		return rc;
+	(void)__xtc_mtx_lock(&__rcu.lock);
+	if (!on) {
+		if (__rcu_collide_slot < XTC_RCU_OWNERS) {
+			__rcu_owners[__rcu_collide_slot].key = NULL;
+			__rcu_owners[__rcu_collide_slot].self = NULL;
+			__rcu_collide_slot = XTC_RCU_OWNERS;
+			rc = XTC_OK;
+		}
+		(void)__xtc_mtx_unlock(&__rcu.lock);
+		return rc;
+	}
+	for (i = 0; i < XTC_RCU_OWNERS; i++) {
+		if (__rcu_owners[i].key != NULL)
+			continue;
+		__rcu_owners[i].self = &__rcu_collide_self;
+		__rcu_owners[i].gen = xtc_atomic_load_u32(&__rcu_gen,
+		    xtc_mo_relaxed);
+		xtc_atomic_thread_fence(xtc_mo_seq_cst);
+		__rcu_owners[i].key = key;
+		__rcu_collide_slot = i;
+		rc = XTC_OK;
+		break;
+	}
+	(void)__xtc_mtx_unlock(&__rcu.lock);
+	return rc;
+}
+#endif

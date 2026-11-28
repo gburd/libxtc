@@ -287,9 +287,19 @@ collision).  See xtc_rcu(3) 'fork'.
 Those are its three causes: the target has no verified key, more than
 4096 threads have registered reader slots, or two live threads presented
 the same key.
-libxtc checks for the last and disables the table for the process when
-it happens, because keeping the wrong thread's read sides would be worse
-than keeping none.
+The last is checked twice, and the two checks cover different windows.
+When a thread first registers a reader slot, libxtc compares its key
+against the keys of the threads already holding entries, which catches a
+key that is not per-thread on this host at all.
+And in the fork handler, where the key the child was found by is read as
+it stands at the
+.Xr fork 2 ,
+libxtc counts the live entries holding it and keeps nothing when more
+than one does, which catches a key that was distinct at the claim and
+has since become ambiguous.
+Keeping the wrong thread's read sides would be worse than keeping none:
+nothing in the child could unlock them, so every grace period there
+would wait forever.
 .Pp
 One other fork keeps nothing, and reports a different line: one taken by
 a thread that had registered no reader slot since the last
