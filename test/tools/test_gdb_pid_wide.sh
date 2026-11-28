@@ -201,8 +201,11 @@ st=
 while [ "$i" -lt 300 ]; do
 	# ps, not /proc/PID/stat: FreeBSD and macOS have no procfs stat.
 	# illumos ps has no "stat" keyword; its "s" is the same letter.
+	# Both fail once the probe has exited and been reaped: st is then
+	# empty, which the checks below handle (set -e must not end the
+	# script first).
 	st=$(ps -o stat= -p "$PROG_PID" 2>/dev/null ||
-	    ps -o s= -p "$PROG_PID" 2>/dev/null)
+	    ps -o s= -p "$PROG_PID" 2>/dev/null) || st=
 	st=$(printf '%s' "$st" | cut -c1)
 	[ "$st" = "T" ] && break
 	[ -z "$st" ] && break
