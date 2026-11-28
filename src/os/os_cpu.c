@@ -47,9 +47,17 @@
 # if defined(__linux__)
 #  include <sched.h>
 # endif
+# if defined(__FreeBSD__) || defined(__DragonFly__)
+#  include <sys/sysctl.h>     /* sysctlbyname: the vm.stats page counts */
+# endif
+# if defined(__sun) || defined(__illumos__)
+#  include <kstat.h>           /* freemem, via unix:0:system_pages */
+# endif
 #endif
 
 #if defined(__APPLE__)
+# include <mach/mach.h>
+# include <mach/mach_host.h>
 # include <sys/sysctl.h>
 
 /* Read an integer hw.* sysctl by name; returns -1 if unavailable. */
@@ -226,6 +234,92 @@ __cgroup_mem_fold(const char *line, void *acc)
 }
 
 /*
+ * One level's memory.current, folded into a running MAXIMUM.
+ *
+ * Headroom at a level is that level's memory.max minus its
+ * memory.current, and the binding level is whichever leaves the least.
+ * Pairing a max with its own current means walking the two files
+ * together, which __cgroup_walk does not do (it reads one named file per
+ * level), so __cgroup_headroom below walks the chain itself.
+ */
+
+/* The chain's tightest headroom: min over levels of (max - current).
+ * Returns -1 when no level in the chain sets a limit. */
+static int64_t
+__cgroup_headroom(void)
+{
+	char dir[PATH_MAX], f[PATH_MAX], line[128];
+	const char *root = __cgroup_root_override != NULL ?
+	    __cgroup_root_override : "/sys/fs/cgroup";
+	size_t rootlen = strlen(root);
+	int64_t best = -1, lim, used;
+	char *end, *slash;
+
+	if (__cgroup_self_dir(dir, sizeof dir) != 0)
+		return -1;
+	for (;;) {
+		lim = -1;
+		used = 0;
+		if ((size_t)snprintf(f, sizeof f, "%s/memory.max", dir) <
+		    sizeof f &&
+		    __read_first_line(f, line, sizeof line) == 0 &&
+		    strncmp(line, "max", 3) != 0) {
+			lim = strtoll(line, &end, 10);
+			if (end == line || lim <= 0)
+				lim = -1;
+		}
+		if (lim > 0) {
+			if ((size_t)snprintf(f, sizeof f, "%s/memory.current",
+			    dir) < sizeof f &&
+			    __read_first_line(f, line, sizeof line) == 0) {
+				used = strtoll(line, &end, 10);
+				if (end == line || used < 0)
+					used = 0;
+			}
+			/* A cgroup over its own limit (reclaim pending) has no
+			 * headroom, not negative headroom. */
+			lim = lim > used ? lim - used : 0;
+			if (best < 0 || lim < best)
+				best = lim;
+		}
+		if (strlen(dir) <= rootlen ||
+		    (slash = strrchr(dir + rootlen, '/')) == NULL)
+			break;
+		*slash = '\0';
+	}
+	return best;
+}
+
+/*
+ * /proc/meminfo's MemAvailable in bytes, or -1.  It is the kernel's own
+ * estimate of what a new allocation can get without swapping, which is
+ * the number this question wants; summing free and cached would
+ * overcount, since much of the page cache cannot be dropped cheaply.
+ */
+static int64_t
+__linux_mem_available(void)
+{
+	char line[256];
+	FILE *f;
+	long long kb;
+
+	f = fopen("/proc/meminfo", "r"); /* XTC_BLOCKING_OK: one-shot probe */
+	if (f == NULL)
+		return -1;
+	while (fgets(line, (int)sizeof line, f) != NULL) { /* XTC_BLOCKING_OK: one-shot probe */
+		if (strncmp(line, "MemAvailable:", 13) != 0)
+			continue;
+		if (sscanf(line + 13, "%lld", &kb) == 1 && kb >= 0) {
+			(void)fclose(f);
+			return (int64_t)kb * 1024;
+		}
+		break;
+	}
+	(void)fclose(f);
+	return -1;
+}
+
+/*
  * cgroup v2 cpu.max: "<quota> <period>" in microseconds, or
  * "max <period>" for no limit.  Effective CPU count is
  * ceil(quota/period), clamped to [1, hw_ncpus].  Returns -1 if no
@@ -369,6 +463,133 @@ __os_mem_max(void)
 		return best;
 # endif
 	return host_total;
+#endif
+}
+
+/*
+ * PUBLIC: int64_t __os_mem_avail __P((int64_t *));
+ *
+ * How much more memory the process can take, in bytes, written to *out.
+ * XTC_OK, XTC_E_INVAL for a NULL out, or XTC_E_NOSYS where the platform
+ * has no answer -- never a guess, since a caller sizes a cache from this
+ * and a wrong number is worse than no number (a consumer that took the
+ * host's total RAM for "available" allocated into swap on FreeBSD and
+ * macOS; report 25.10).
+ *
+ * Distinct from __os_mem_max, which is a CEILING: this one subtracts
+ * what is already in use.  Both are one-shot probes, not hot paths, and
+ * neither is sim-reachable (see the file header).
+ *
+ * Linux: /proc/meminfo's MemAvailable, the kernel's own estimate of what
+ * an allocation can get without swapping, capped by the tightest
+ * (memory.max - memory.current) along the process's cgroup chain -- the
+ * same chain __os_mem_max walks, since an ancestor's limit binds a
+ * descendant.  Inside a container both halves matter: the host may have
+ * memory the cgroup may not use, and the cgroup may have headroom the
+ * host cannot supply.
+ */
+int64_t
+__os_mem_avail(int64_t *out)
+{
+	if (out == NULL)
+		return XTC_E_INVAL;
+	*out = 0;
+#if defined(_WIN32)
+	{
+		MEMORYSTATUSEX st;
+		st.dwLength = sizeof st;
+		if (!GlobalMemoryStatusEx(&st))
+			return XTC_E_NOSYS;
+		*out = (int64_t)st.ullAvailPhys;
+		return XTC_OK;
+	}
+#elif defined(__linux__)
+	{
+		int64_t avail = __linux_mem_available();
+		int64_t room = __cgroup_headroom();
+
+		if (avail < 0 && room < 0)
+			return XTC_E_NOSYS;
+		if (avail < 0)
+			avail = room;
+		else if (room >= 0 && room < avail)
+			avail = room;
+		*out = avail;
+		return XTC_OK;
+	}
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+	{
+		/* Free plus the pages the pager can take back without
+		 * writing anything out: inactive (clean, reclaimable) and
+		 * laundry (dirty but queued for laundering).  v_cache_count
+		 * is folded into free on FreeBSD 12 and later, and reads 0,
+		 * so adding it is harmless and keeps older kernels right. */
+		static const char *const names[] = {
+			"vm.stats.vm.v_free_count",
+			"vm.stats.vm.v_inactive_count",
+			"vm.stats.vm.v_laundry_count",
+			"vm.stats.vm.v_cache_count"
+		};
+		int64_t pages = 0, pagesize = sysconf(_SC_PAGESIZE);
+		unsigned int v;
+		size_t len, i;
+		int got = 0;
+
+		if (pagesize <= 0)
+			return XTC_E_NOSYS;
+		for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+			len = sizeof v;
+			if (sysctlbyname(names[i], &v, &len, NULL, 0) == 0) {
+				pages += (int64_t)v;
+				got = 1;
+			}
+		}
+		if (!got)
+			return XTC_E_NOSYS;
+		*out = pages * (int64_t)pagesize;
+		return XTC_OK;
+	}
+#elif defined(__APPLE__)
+	{
+		/* Free, inactive and purgeable, the three the kernel can
+		 * hand over without swapping.  Speculative pages are already
+		 * counted inside free_count (vm_statistics.h), so they are
+		 * NOT added again. */
+		vm_statistics64_data_t vm;
+		mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
+		vm_size_t pagesize = 0;
+
+		if (host_page_size(mach_host_self(), &pagesize) != KERN_SUCCESS)
+			return XTC_E_NOSYS;
+		if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
+		    (host_info64_t)&vm, &cnt) != KERN_SUCCESS)
+			return XTC_E_NOSYS;
+		*out = ((int64_t)vm.free_count + (int64_t)vm.inactive_count +
+		    (int64_t)vm.purgeable_count) * (int64_t)pagesize;
+		return XTC_OK;
+	}
+#elif defined(__sun) || defined(__illumos__)
+	{
+		/* kstat unix:0:system_pages:freemem, in pages. */
+		kstat_ctl_t *kc;
+		kstat_t *ks;
+		kstat_named_t *kn;
+		long pagesize = sysconf(_SC_PAGESIZE);
+		int rc = XTC_E_NOSYS;
+
+		if (pagesize <= 0 || (kc = kstat_open()) == NULL)
+			return XTC_E_NOSYS;
+		if ((ks = kstat_lookup(kc, "unix", 0, "system_pages")) != NULL &&
+		    kstat_read(kc, ks, NULL) != -1 &&
+		    (kn = kstat_data_lookup(ks, "freemem")) != NULL) {
+			*out = (int64_t)kn->value.ui64 * (int64_t)pagesize;
+			rc = XTC_OK;
+		}
+		(void)kstat_close(kc);
+		return rc;
+	}
+#else
+	return XTC_E_NOSYS;
 #endif
 }
 

@@ -212,23 +212,19 @@ test_mem_max_cgroup_missing(const MunitParameter p[], void *d)
 /*
  * Build a fake cgroup v2 tree under a fresh directory and point the seam
  * at it: a root, a middle level, and a leaf that the fake
- * /proc/self/cgroup names.  Each level's cpu.max and memory.max is
- * whatever the caller passes, with NULL meaning "no file at all" (which
- * is what the real root has).  Returns the tree's directory in `root`
- * (caller-sized), so the caller can take it down again.
+ * /proc/self/cgroup names.  Returns the tree's directory in `root`
+ * (caller-sized) and the fake /proc/self/cgroup in `self`, so the caller
+ * can point the seam at them and take the tree down again.
  *
  * The leaf path is "/a/b", so the chain the walk must follow is
  * <root>/a/b, <root>/a, <root>.
  */
+static const char *const tree_levels[3] = { "", "/a", "/a/b" };
+
 static void
-make_tree(char *root, size_t rootsize, char *self, size_t selfsize,
-    const char *root_cpu, const char *root_mem,
-    const char *mid_cpu, const char *mid_mem,
-    const char *leaf_cpu, const char *leaf_mem)
+tree_begin(char *root, size_t rootsize, char *self, size_t selfsize)
 {
 	char tmpl[] = "/tmp/xtc_cgroup_tree_XXXXXX";
-	const char *dirs[3];
-	const char *cpu[3], *mem[3];
 	char dir[256], f[320];
 	FILE *fp;
 	int i;
@@ -236,26 +232,9 @@ make_tree(char *root, size_t rootsize, char *self, size_t selfsize,
 	munit_assert_not_null(mkdtemp(tmpl));
 	munit_assert_size(strlen(tmpl) + 1, <=, rootsize);
 	memcpy(root, tmpl, strlen(tmpl) + 1);
-
-	dirs[0] = ""; dirs[1] = "/a"; dirs[2] = "/a/b";
-	cpu[0] = root_cpu; cpu[1] = mid_cpu; cpu[2] = leaf_cpu;
-	mem[0] = root_mem; mem[1] = mid_mem; mem[2] = leaf_mem;
-	for (i = 0; i < 3; i++) {
-		snprintf(dir, sizeof dir, "%s%s", root, dirs[i]);
-		if (i > 0)
-			munit_assert_int(mkdir(dir, 0700), ==, 0);
-		if (cpu[i] != NULL) {
-			snprintf(f, sizeof f, "%s/cpu.max", dir);
-			munit_assert_not_null(fp = fopen(f, "w"));
-			munit_assert_true(fputs(cpu[i], fp) >= 0);
-			munit_assert_int(fclose(fp), ==, 0);
-		}
-		if (mem[i] != NULL) {
-			snprintf(f, sizeof f, "%s/memory.max", dir);
-			munit_assert_not_null(fp = fopen(f, "w"));
-			munit_assert_true(fputs(mem[i], fp) >= 0);
-			munit_assert_int(fclose(fp), ==, 0);
-		}
+	for (i = 1; i < 3; i++) {
+		snprintf(dir, sizeof dir, "%s%s", root, tree_levels[i]);
+		munit_assert_int(mkdir(dir, 0700), ==, 0);
 	}
 	/* The fake /proc/self/cgroup, in the kernel's v2 one-line form. */
 	snprintf(f, sizeof f, "%s/self", root);
@@ -266,25 +245,191 @@ make_tree(char *root, size_t rootsize, char *self, size_t selfsize,
 	munit_assert_int(fclose(fp), ==, 0);
 }
 
-/* Remove what make_tree built. */
+/* Write one cgroup file at level `lvl` (0 root, 1 middle, 2 leaf).
+ * NULL contents means "no file at all", which is what the real root
+ * has for memory.max. */
+static void
+tree_put(const char *root, int lvl, const char *name, const char *contents)
+{
+	char f[384];
+	FILE *fp;
+
+	if (contents == NULL)
+		return;
+	snprintf(f, sizeof f, "%s%s/%s", root, tree_levels[lvl], name);
+	munit_assert_not_null(fp = fopen(f, "w"));
+	munit_assert_true(fputs(contents, fp) >= 0);
+	munit_assert_int(fclose(fp), ==, 0);
+}
+
+/* A tree whose levels carry cpu.max and memory.max: the cap cases. */
+static void
+make_tree(char *root, size_t rootsize, char *self, size_t selfsize,
+    const char *root_cpu, const char *root_mem,
+    const char *mid_cpu, const char *mid_mem,
+    const char *leaf_cpu, const char *leaf_mem)
+{
+	tree_begin(root, rootsize, self, selfsize);
+	tree_put(root, 0, "cpu.max", root_cpu);
+	tree_put(root, 0, "memory.max", root_mem);
+	tree_put(root, 1, "cpu.max", mid_cpu);
+	tree_put(root, 1, "memory.max", mid_mem);
+	tree_put(root, 2, "cpu.max", leaf_cpu);
+	tree_put(root, 2, "memory.max", leaf_mem);
+}
+
+/* A tree whose levels carry memory.max and memory.current: the
+ * headroom cases, which need the two files side by side. */
+static void
+make_tree_mem(char *root, size_t rootsize, char *self, size_t selfsize,
+    const char *root_max, const char *root_cur,
+    const char *mid_max, const char *mid_cur,
+    const char *leaf_max, const char *leaf_cur)
+{
+	tree_begin(root, rootsize, self, selfsize);
+	tree_put(root, 0, "memory.max", root_max);
+	tree_put(root, 0, "memory.current", root_cur);
+	tree_put(root, 1, "memory.max", mid_max);
+	tree_put(root, 1, "memory.current", mid_cur);
+	tree_put(root, 2, "memory.max", leaf_max);
+	tree_put(root, 2, "memory.current", leaf_cur);
+}
+
+/* Remove what either builder made. */
 static void
 kill_tree(const char *root)
 {
-	char p[320];
-	const char *rel[] = { "/a/b/cpu.max", "/a/b/memory.max",
-	    "/a/cpu.max", "/a/memory.max", "/cpu.max", "/memory.max",
-	    "/self" };
+	char p[384];
+	const char *names[] = { "cpu.max", "memory.max", "memory.current" };
 	size_t i;
+	int lvl;
 
-	for (i = 0; i < sizeof rel / sizeof rel[0]; i++) {
-		snprintf(p, sizeof p, "%s%s", root, rel[i]);
-		(void)unlink(p);
+	for (lvl = 2; lvl >= 0; lvl--) {
+		for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+			snprintf(p, sizeof p, "%s%s/%s", root,
+			    tree_levels[lvl], names[i]);
+			(void)unlink(p);
+		}
 	}
+	snprintf(p, sizeof p, "%s/self", root);
+	(void)unlink(p);
 	snprintf(p, sizeof p, "%s/a/b", root);
 	(void)rmdir(p);
 	snprintf(p, sizeof p, "%s/a", root);
 	(void)rmdir(p);
 	(void)rmdir(root);
+}
+
+/* --- __os_mem_avail() -------------------------------------------- */
+
+/*
+ * The host answer, with no cgroup headroom in play: the real chain is
+ * whatever this machine has, so these cases compare against it rather
+ * than against a constant.
+ */
+static MunitResult
+test_mem_avail_host(const MunitParameter p[], void *d)
+{
+	int64_t avail = -1;
+	(void)p; (void)d;
+
+	munit_assert_int(__os_mem_avail(NULL), ==, XTC_E_INVAL);
+	munit_assert_int((int)__os_mem_avail(&avail), ==, XTC_OK);
+	/* Available is a real quantity on a running Linux host, and it
+	 * cannot exceed the cap -- the relation that makes the pair of
+	 * calls meaningful to a caller sizing a cache. */
+	munit_assert_int64(avail, >, 0);
+	munit_assert_int64(avail, <=, __os_mem_max());
+	return MUNIT_OK;
+}
+
+/*
+ * A cgroup's headroom caps it.  The fake tree puts a small memory.max
+ * and a memory.current at a middle level, so the answer must be their
+ * difference and not the host's MemAvailable, which on any real machine
+ * is far larger.  This is the container case davros hit: the host had
+ * memory the cgroup could not use.
+ */
+static MunitResult
+test_mem_avail_cgroup_headroom(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int64_t avail = -1;
+	(void)p; (void)d;
+
+	/* 64 MiB limit, 24 MiB in use: 40 MiB of headroom. */
+	make_tree_mem(root, sizeof root, self, sizeof self,
+	    NULL, NULL, "67108864", "25165824", "max", NULL);
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int((int)__os_mem_avail(&avail), ==, XTC_OK);
+	munit_assert_int64(avail, ==, 67108864 - 25165824);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/* A cgroup at or over its limit has NO headroom, not negative. */
+static MunitResult
+test_mem_avail_cgroup_full(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int64_t avail = -1;
+	(void)p; (void)d;
+
+	make_tree_mem(root, sizeof root, self, sizeof self,
+	    NULL, NULL, "67108864", "70000000", "max", NULL);
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int((int)__os_mem_avail(&avail), ==, XTC_OK);
+	munit_assert_int64(avail, ==, 0);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/*
+ * The TIGHTEST headroom along the chain binds, as it does for the cap:
+ * the leaf has a bigger limit than the middle, and the middle's
+ * remaining room is what the kernel would enforce.
+ */
+static MunitResult
+test_mem_avail_chain_minimum(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int64_t avail = -1;
+	(void)p; (void)d;
+
+	make_tree_mem(root, sizeof root, self, sizeof self,
+	    NULL, NULL,
+	    "67108864", "58000000",         /* middle: ~8.7 MiB left */
+	    "268435456", "25165824");       /* leaf:  ~232 MiB left */
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int((int)__os_mem_avail(&avail), ==, XTC_OK);
+	munit_assert_int64(avail, ==, 67108864 - 58000000);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
+}
+
+/*
+ * A limit with no memory.current beside it (an unreadable or absent
+ * file) treats usage as 0, so the whole limit is the headroom: an
+ * over-estimate bounded by the limit, never the host's larger number.
+ */
+static MunitResult
+test_mem_avail_no_current(const MunitParameter p[], void *d)
+{
+	char root[256], self[320];
+	int64_t avail = -1;
+	(void)p; (void)d;
+
+	make_tree_mem(root, sizeof root, self, sizeof self,
+	    NULL, NULL, "67108864", NULL, "max", NULL);
+	__xtc_os_cgroup_self_override(self, root);
+	munit_assert_int((int)__os_mem_avail(&avail), ==, XTC_OK);
+	munit_assert_int64(avail, ==, 67108864);
+	__xtc_os_cgroup_self_override(NULL, NULL);
+	kill_tree(root);
+	return MUNIT_OK;
 }
 
 /*
@@ -433,6 +578,11 @@ static MunitTest tests[] = {
 	{ "/mem_max_cgroup_numeric", test_mem_max_cgroup_numeric, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_max",     test_mem_max_cgroup_max,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_missing", test_mem_max_cgroup_missing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mem_avail_host",         test_mem_avail_host,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mem_avail_cgroup_headroom", test_mem_avail_cgroup_headroom, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mem_avail_cgroup_full",  test_mem_avail_cgroup_full,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mem_avail_chain_minimum", test_mem_avail_chain_minimum, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mem_avail_no_current",   test_mem_avail_no_current,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/chain_middle_binds",     test_chain_middle_binds,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/chain_minimum",          test_chain_minimum,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/chain_namespace_root",   test_chain_namespace_root,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

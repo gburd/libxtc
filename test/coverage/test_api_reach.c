@@ -366,6 +366,22 @@ test_topology(const MunitParameter p[], void *d)
 			/* Cached: two calls agree. */
 			munit_assert_int64(xtc_mem_max(), ==, cap);
 		}
+
+		/* What is still available cannot exceed the ceiling, and a
+		 * NULL out is refused rather than ignored.  XTC_E_NOSYS is
+		 * a legitimate answer on a platform with no probe. */
+		{
+			int64_t avail = -1;
+			int rc = xtc_mem_avail(&avail);
+
+			munit_assert_int(xtc_mem_avail(NULL), ==, XTC_E_INVAL);
+			munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+			if (rc == XTC_OK) {
+				munit_assert_int64(avail, >=, 0);
+				if (cap > 0)
+					munit_assert_int64(avail, <=, cap);
+			}
+		}
 	}
 	return MUNIT_OK;
 }
