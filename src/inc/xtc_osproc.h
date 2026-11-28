@@ -17,9 +17,30 @@
  *	run in a loop thread (no in-thread forcible unwind exists), and
  *	for the classic one-backend-per-connection isolation model.
  *
- *	PLATFORM: POSIX only (fork/exec + pidfd).  On Windows every entry
- *	point is present but returns XTC_E_NOSYS (CreateProcess + a
- *	control pipe is a future port); callers must handle the decline.
+ *	PLATFORM: POSIX, and since 2.4 Windows for the exec (argv) path.
+ *	Two things Windows does not have, both of which decline with
+ *	XTC_E_NOSYS rather than approximate:
+ *
+ *	  opts.fn, the fork-a-callback child.  Its whole point is that
+ *	  the child starts as a copy of this process's address space,
+ *	  which no Windows primitive gives; the nearest thing would be
+ *	  to re-run the program with a flag, which only the program
+ *	  itself can arrange.  A caller that wants a child on both
+ *	  platforms uses opts.argv.
+ *
+ *	  opts.ctrl_socket, which exists to talk to such a child: the
+ *	  POSIX socketpair is inherited by the fork, and an exec'd
+ *	  program finds it in XTC_CTRL_FD.  So xtc_osproc_ctrl_fd is -1
+ *	  on Windows, xtc_osproc_isolated_spawn and xtc_osproc_call
+ *	  decline, and a Windows parent that needs a channel to an
+ *	  exec'd child connects to it over xtc_net.
+ *
+ *	Everything else behaves the same, including the status encoding
+ *	(see xtc_osproc_try_wait) and the handle hygiene: the POSIX child
+ *	closes every descriptor at or above 3 before the exec, and the
+ *	Windows child gets a PROC_THREAD_ATTRIBUTE_HANDLE_LIST holding
+ *	nothing but the three standard handles, so neither inherits the
+ *	loop's descriptors, a listening socket or a TLS connection.
  *
  *	Control socket
  *	  When opts.ctrl_socket is set, spawn creates an AF_UNIX
@@ -35,7 +56,10 @@
  *	Exit notification
  *	  On Linux (>= 5.3) spawn opens a pidfd, so xtc_osproc_wait parks
  *	  the caller on a readable fd and reaps in O(1) with no SIGCHLD
- *	  handler.  On platforms without pidfd, wait falls back to a
+ *	  handler.  On Windows it registers the process handle with the
+ *	  thread pool (RegisterWaitForSingleObject), whose callback
+ *	  signals a notify the waiter parks on, so the loop keeps running
+ *	  there too.  On platforms without either, wait falls back to a
  *	  cooperative waitpid(WNOHANG) poll (it yields/sleeps between
  *	  probes, so it never blocks the loop) -- a kqueue EVFILT_PROC
  *	  fast path is a future optimisation.  Either way the library
@@ -93,8 +117,11 @@ typedef struct xtc_osproc_opts {
 /*
  * Spawn an OS process.  Callable from a loop fiber; never blocks the
  * loop.  Returns XTC_OK and *out on success; XTC_E_INVAL (bad opts:
- * neither or both of argv/fn), XTC_E_NOMEM, or XTC_E_INTERNAL
- * (fork/socketpair/exec setup failed).
+ * neither or both of argv/fn), XTC_E_NOMEM, XTC_E_NOTFOUND (no such
+ * program, on Windows, where the parent resolves the name), XTC_E_NOSYS
+ * (on Windows: opts.fn or opts.ctrl_socket; under the simulator:
+ * opts.argv or opts.ctrl_socket), or XTC_E_INTERNAL (fork/socketpair/
+ * exec setup failed).
  *
  * PUBLIC: int  xtc_osproc_spawn __P((const xtc_osproc_opts_t *, xtc_osproc_t **));
  */
@@ -105,19 +132,31 @@ XTC_API int  xtc_osproc_spawn(const xtc_osproc_opts_t *opts, xtc_osproc_t **out)
 XTC_API long xtc_osproc_pid(const xtc_osproc_t *p);
 
 /* The parent end of the control socket (O_NONBLOCK, O_CLOEXEC), or -1
- * if no control socket was requested.  Owned by the handle; do not
- * close it directly -- xtc_osproc_destroy does.
+ * if no control socket was requested (and always on Windows).  Owned by
+ * the handle; do not close it directly -- xtc_osproc_destroy does.
  * PUBLIC: int  xtc_osproc_ctrl_fd __P((const xtc_osproc_t *)); */
 XTC_API int  xtc_osproc_ctrl_fd(const xtc_osproc_t *p);
 
 /* Send signal `sig` to the child (e.g. SIGTERM graceful, SIGKILL hard,
- * SIGINT cancel).  Returns XTC_OK, XTC_E_INVAL, or XTC_E_INTERNAL.
+ * SIGINT cancel).  Returns XTC_OK, XTC_E_INVAL (no child, or it has
+ * already been reaped), or XTC_E_INTERNAL.  Windows has no signals to
+ * send another process: a terminating signal (SIGKILL, SIGTERM,
+ * SIGINT) is TerminateProcess, which the child cannot handle, catch or
+ * delay, and every other signal returns XTC_E_NOSYS rather than
+ * pretending to deliver.  A child terminated that way reports the
+ * signal in its status, as a POSIX kill of the same signal would.
  * PUBLIC: int  xtc_osproc_signal __P((const xtc_osproc_t *, int)); */
 XTC_API int  xtc_osproc_signal(const xtc_osproc_t *p, int sig);
 
 /* Non-blocking reap.  If the child has exited, returns XTC_OK and (when
  * status != NULL) stores the raw waitpid status; if still running,
  * returns XTC_E_AGAIN.  After XTC_OK the child is reaped (no zombie).
+ * On Windows the status is built to the same encoding, so the POSIX
+ * WIFEXITED / WEXITSTATUS / WIFSIGNALED / WTERMSIG reading of it holds:
+ * a child this library terminated for a signal reports that signal, and
+ * any other exit reports the low 8 bits of its exit code (an exit code
+ * above 255, including an unhandled exception's NTSTATUS, is truncated
+ * the way POSIX truncates one).
  * PUBLIC: int  xtc_osproc_try_wait __P((xtc_osproc_t *, int *)); */
 XTC_API int  xtc_osproc_try_wait(xtc_osproc_t *p, int *status);
 
@@ -148,7 +187,8 @@ XTC_API void xtc_osproc_destroy(xtc_osproc_t *p);
 
 /* Spawn a forked isolated worker running fn(ctrl_fd, arg), with a
  * control socket always created.  Equivalent to xtc_osproc_spawn with
- * opts{.name, .fn, .arg, .ctrl_socket=1}.
+ * opts{.name, .fn, .arg, .ctrl_socket=1}, so it is XTC_E_NOSYS on
+ * Windows and under the simulator.
  *
  * PUBLIC: int xtc_osproc_isolated_spawn __P((const char *, int (*)(int, void *), void *, xtc_osproc_t **));
  */

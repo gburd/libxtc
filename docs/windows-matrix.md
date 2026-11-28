@@ -166,18 +166,50 @@ same CFLAGS/`/WX` as the gate).  The curated 16-test subset grew to a
   (C4244 SOCKET->int), `(uintptr_t)` a 32-bit sentinel (C4312),
   `(void *)` casts dropping `_Atomic` qualifiers (C4090).
 
-### Legitimately POSIX-only -- cannot run on Windows (8)
+### Legitimately POSIX-only -- cannot run on Windows (7)
 
 | Test | Blocker |
 |------|---------|
 | `m2/test_net_frame` | `socketpair(AF_UNIX)` -- Winsock has no `socketpair` |
 | `m3/test_task` | `getrusage(RUSAGE_SELF)` -- no clean Win32 equivalent for the stats checked |
 | `m12/test_dump` | `fork()` |
-| `m10/test_osproc` | `xtc_osproc_*` is `XTC_E_NOSYS` on Windows (fork/exec + pidfd; launches `/bin/sh`) |
 | `m1/test_thread_sigmask` | `sigaction`/`SIGUSR1`/`pthread_sigmask` -- POSIX signals |
 | `m16/test_pgmock_smoke` | raw sockets + `MSG_NOSIGNAL` + `errno`/`EINTR`; a Winsock port (WSAStartup/closesocket/WSAGetLastError) is future work |
 | `m18/test_tls_basic` | references TLS symbols the MSVC build wires no backend for |
 | `concurrency/test_proc_wake_crossthread` | intentionally exits 77 (SKIP) on Windows; its wake path is covered by `test/msvc` |
+
+### Resolved 2026-11-28 (`xtc_osproc`, the `alarm` shim, and three `xtc_fs` gaps)
+
+From davros's port (report 25).  `xtc_osproc`'s exec path is implemented
+on Windows: `CreateProcess` with a
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` holding nothing but the three
+standard handles (so the child inherits no socket of the parent's, the
+Windows counterpart of the POSIX pre-exec descriptor sweep), the argv
+joined into a command line `CommandLineToArgvW` parses back, the
+program resolved in the parent (`SearchPath`, so `CreateProcess` never
+splits an unquoted path at a space), `RegisterWaitForSingleObject` on
+the process handle for a wait that parks instead of polling, and
+`TerminateProcess` for a terminating signal.  `opts.fn` and
+`opts.ctrl_socket` decline with `XTC_E_NOSYS`: a child that starts as a
+copy of this address space has no Windows form, and the control socket
+exists to talk to one.  `m10/test_osproc` now runs six Windows cases
+instead of asserting the decline.
+
+`src/inc/compat/unistd.h`'s `alarm` shim is a real hang guard: one
+waitable timer that `alarm(0)` cancels and `alarm(n)` re-arms, watched
+by one thread.  It used to start a thread per call that `_exit(3)`d
+after its own sleep, so `alarm(0)` cancelled nothing and a test that
+armed a guard, finished the guarded part and disarmed it died anyway.
+`test/msvc/test_alarm_shim.c` (in the gate) checks the cancel, the
+re-arm and that an undisarmed guard still fires.
+
+`xtc_fs` on Windows: `xtc_fs_rename` replaces a destination another
+process holds open (`SetFileInformationByHandle(FileRenameInfoEx)` with
+POSIX semantics, `MoveFileEx` before Windows 10 1607), every open takes
+`FILE_SHARE_DELETE`, and a modification time has 100 ns resolution
+(`FILETIME`) rather than the CRT's whole seconds.  `m1/test_fs` gains
+`/rename_open` and `/mtime_res`, both of which failed on Windows
+before.
 
 ### Resolved 2026-11-27 (santorini, MSVC 19.4x native ARM64 + emulated x64, and clang64)
 

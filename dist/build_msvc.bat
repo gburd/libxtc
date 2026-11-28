@@ -134,6 +134,18 @@ if errorlevel 1 goto :fail
 cxx_coexist.exe
 if errorlevel 1 goto :fail
 
+rem --- 4c. MSVC-only standalone drivers: the compat shims and the
+rem         Windows-specific paths the munit set cannot reach (munit
+rem         needs <sys/wait.h>).  Each has its own main() and exits 0
+rem         on pass. ---
+echo [4c/5] cl msvc standalone drivers
+set MSVC_DRV_FAIL=
+for %%T in (test_alarm_shim) do call :run_msvc_drv %%T
+if not "!MSVC_DRV_FAIL!"=="" (
+  echo   [msvc] FAILING:!MSVC_DRV_FAIL!
+  goto :fail
+)
+
 rem --- 5. Build + run a curated set of REAL munit-suite tests under
 rem        cl.exe, now that MUNIT_ARRAY_PARAM no longer expands to a
 rem        VLA-typed array parameter (test/m0/munit.h) -- that was the
@@ -161,9 +173,14 @@ rem  This list is the full set proven to build+run green on a real cloud
 rem  Windows Server 2022 / MSVC 2022 host by the per-test sweep
 rem  (dist/probe_all.bat) -- 102 of the TESTS_C.  The rest are
 rem  legitimately POSIX-only (fork / socketpair / AF_UNIX / getrusage /
-rem  signals / raw-socket MSG_NOSIGNAL / xtc_osproc which is XTC_E_NOSYS
-rem  on Windows) or need a TLS backend the MSVC build does not wire
-rem  (test_tls_basic).  2026-09 additions, verified interactively on an
+rem  signals / raw-socket MSG_NOSIGNAL) or need a TLS backend the MSVC
+rem  build does not wire (test_tls_basic).  2.4 additions:
+rem    * m10:test_osproc -- xtc_osproc's exec path is implemented on
+rem      Windows (CreateProcess + a wait registration), so the test
+rem      runs its Windows cases: the exec and its status, argv
+rem      quoting, no handle leak into the child, the terminating
+rem      signal, the parked wait's CPU, and the two declines
+rem      (opts.fn and the control socket).  2026-09 additions, verified interactively on an
 rem  cloud Windows Server 2022 / MSVC 19.44 host:
 rem    * m8:test_proc -- 18/18 pass + 1 SKIP (only /fault_escalate, which
 rem      needs fork; /selective_receive, the historically-suspect case,
@@ -186,7 +203,7 @@ rem  (test_proc_wake_crossthread exits 77/SKIP on Windows; the gate now
 rem  honors exit 77 as SKIP, so a legitimately-skipping test -- including
 rem  the timing path of concurrency/test_wake_after_migration -- is not a
 rem  false failure.)
-set MUNIT_TESTS=m0:test_version m0:test_header m0:test_errors m1:test_atomic m1:test_alloc m1:test_time m1:test_errno m1:test_sharp_edges m1:test_cpu m1:test_cpu_cgroup m1:test_tuning m1:test_crypto m1:test_thread m1:test_tls m1:test_mutex m1:test_fs m1:test_dio m1:test_pkey m2:test_io_lifecycle m2:test_io_register m2:test_io_wakeup m2:test_io_fault_inject m2:test_io_common_edge m2:test_net m2:test_net_udp m2:test_bdev m3:test_loop m3:test_waker m3:test_timer m3:test_io_integration m4:test_async m4:test_aio m4:test_fctx m4:test_stack_guard m5:test_exec m5:test_cross_wake m5:test_deque m5:test_steal sim:test_sim_rng m7:test_chan m7:test_chan_mpmc_bcast m7:test_res m7:test_res_meter m7:test_future concurrency:test_proc_table_stress concurrency:test_eager_rebalance concurrency:test_wake_after_migration m8:test_proc m8:test_proc_wait_fd m8:test_proc_link_race m8:test_recv_correlate m9:test_sync m9:test_par m9:test_thrd_wait m9:test_amutex_xloop m9:test_dio_sched m9:test_iosched m9:test_blocking m9:test_alloc_audit m10:test_sup m10:test_reg m10:test_svr m10:test_svr_edge m10:test_fsm m10:test_saga m10:test_pg m10:test_pool m10:test_stream m10:test_credit m12:test_tail m10:test_xproc m10:test_app m10:test_isolated m11:test_mctx m11:test_slab m11:test_slab_shm m13:test_rcu m13:test_chash m13:test_cskip m13:test_prob m13:test_accel m13:test_lrlock m13:test_lwlock m13:test_lockmgr m14:test_preempt m14:test_preempt_p1 m14:test_preempt_p2 m14:test_launch m14:test_cfg m14:test_stack_reclaim m14:test_unsafe_depth coverage:test_coverage_pump coverage:test_fault_inject otp:test_otp_proc_lib otp:test_otp_gen_server otp:test_otp_gen_server_phase2 otp:test_otp_supervisor m12:test_observability m12:test_runtime m12:test_stats m12:test_backtrace m18:test_tls_server m18:test_tls_client concurrency:test_inject_races
+set MUNIT_TESTS=m0:test_version m0:test_header m0:test_errors m1:test_atomic m1:test_alloc m1:test_time m1:test_errno m1:test_sharp_edges m1:test_cpu m1:test_cpu_cgroup m1:test_tuning m1:test_crypto m1:test_thread m1:test_tls m1:test_mutex m1:test_fs m1:test_dio m1:test_pkey m2:test_io_lifecycle m2:test_io_register m2:test_io_wakeup m2:test_io_fault_inject m2:test_io_common_edge m2:test_net m2:test_net_udp m2:test_bdev m3:test_loop m3:test_waker m3:test_timer m3:test_io_integration m4:test_async m4:test_aio m4:test_fctx m4:test_stack_guard m5:test_exec m5:test_cross_wake m5:test_deque m5:test_steal sim:test_sim_rng m7:test_chan m7:test_chan_mpmc_bcast m7:test_res m7:test_res_meter m7:test_future concurrency:test_proc_table_stress concurrency:test_eager_rebalance concurrency:test_wake_after_migration m8:test_proc m8:test_proc_wait_fd m8:test_proc_link_race m8:test_recv_correlate m9:test_sync m9:test_par m9:test_thrd_wait m9:test_amutex_xloop m9:test_dio_sched m9:test_iosched m9:test_blocking m9:test_alloc_audit m10:test_sup m10:test_reg m10:test_svr m10:test_svr_edge m10:test_fsm m10:test_saga m10:test_pg m10:test_pool m10:test_stream m10:test_credit m12:test_tail m10:test_xproc m10:test_app m10:test_isolated m10:test_osproc m11:test_mctx m11:test_slab m11:test_slab_shm m13:test_rcu m13:test_chash m13:test_cskip m13:test_prob m13:test_accel m13:test_lrlock m13:test_lwlock m13:test_lockmgr m14:test_preempt m14:test_preempt_p1 m14:test_preempt_p2 m14:test_launch m14:test_cfg m14:test_stack_reclaim m14:test_unsafe_depth coverage:test_coverage_pump coverage:test_fault_inject otp:test_otp_proc_lib otp:test_otp_gen_server otp:test_otp_gen_server_phase2 otp:test_otp_supervisor m12:test_observability m12:test_runtime m12:test_stats m12:test_backtrace m18:test_tls_server m18:test_tls_client concurrency:test_inject_races
 for %%P in (%MUNIT_TESTS%) do (
   for /f "tokens=1,2 delims=:" %%a in ("%%P") do call :run_munit %%a %%b
 )
@@ -217,6 +234,30 @@ echo [5/5] MSVC munit subset OK -- !MUNIT_PASS! POSIX-clean munit tests
 
 rem  Explicit success so control never falls into :fail below.
 exit /b 0
+
+rem --- :run_msvc_drv <testname>  (build+run one standalone driver from
+rem     test\msvc; appends to MSVC_DRV_FAIL on a build or run failure) ---
+:run_msvc_drv
+set TN=%~1
+cl %CFLAGS% /Fe:%TN%.exe ^
+   "%XTC_SRC%\test\msvc\%TN%.c" ^
+   xtc.lib ws2_32.lib ntdll.lib dbghelp.lib > "%TN%.buildlog" 2>&1
+if errorlevel 1 (
+  echo   [msvc] %TN% BUILD FAILED
+  call :dump_log "%TN%.buildlog"
+  set MSVC_DRV_FAIL=!MSVC_DRV_FAIL! %TN%
+  goto :eof
+)
+%TN%.exe > "%TN%.runlog" 2>&1
+set RC=!ERRORLEVEL!
+if not "!RC!"=="0" (
+  echo   [msvc] %TN% exit code !RC!
+  call :dump_log "%TN%.runlog"
+  set MSVC_DRV_FAIL=!MSVC_DRV_FAIL! %TN%
+  goto :eof
+)
+echo   [msvc] %TN% OK
+goto :eof
 
 rem --- :run_munit <milestone> <testname>  (best-effort build+run of
 rem     one munit test; bumps MUNIT_PASS / MUNIT_FAIL; always returns) ---

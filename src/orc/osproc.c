@@ -6,17 +6,25 @@
  *
  * src/orc/osproc.c
  *	OS-process spawn + control socket + lifecycle (R3).
- *	See src/inc/xtc_osproc.h for the contract.
+ *	Three implementations: POSIX (fork/exec, a pidfd or a WNOHANG
+ *	poll, a socketpair), the simulator's model of the fn-callback
+ *	child as a fiber, and Windows (CreateProcess, a wait
+ *	registration on the process handle, no fn child and no control
+ *	socket).  See src/inc/xtc_osproc.h for the contract and the one
+ *	place the three differ.
  */
 
 #include "xtc_int.h"
 #include "xtc_osproc.h"
+#include "xtc_net.h"    /* the framed call/serve, shared by both platforms */
+
+#include <stdlib.h>     /* free: the user handler's reply (xtc_osproc_serve) */
+#include <string.h>
 
 #if !defined(_WIN32)
 
 #include "xtc_proc.h"
 #include "xtc_io.h"
-#include "xtc_net.h"
 #include "sim_int.h"
 #include "loop_int.h"   /* __xtc_current_loop: place the sim child fiber */
 #include "os_sharp.h"   /* __os_env_get / __os_strlcpy */
@@ -26,8 +34,6 @@
 #include <signal.h>
 #include <pthread.h>   /* pthread_sigmask: reset the child's mask post-fork */
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -617,6 +623,523 @@ xtc_osproc_destroy(xtc_osproc_t *p)
 	__os_free(p);
 }
 
+#else  /* _WIN32 */
+
+/*
+ * The Windows port.  CreateProcess gives the exec (argv) path the same
+ * contract as fork+execve does on POSIX; the fork-a-callback (fn) path
+ * has no Windows form and declines, and so does the control socket,
+ * which exists for it (see xtc_osproc.h for the two differences and
+ * why).  The ANSI entry points, as everywhere else in the library: an
+ * xtc_osproc_opts_t carries char argv, so a wide CreateProcessW would
+ * widen through the ANSI code page and gain nothing.  What is shared
+ * with POSIX -- xtc_osproc_isolated_spawn, _call, _serve -- sits below
+ * the #endif.
+ */
+
+#include "xtc_proc.h"
+#include "xtc_sync.h"
+#include "os_time.h"   /* __os_clock_mono: xtc_osproc_wait's deadline */
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+struct xtc_osproc {
+	HANDLE         h;        /* the process, or INVALID_HANDLE_VALUE */
+	HANDLE         wait;     /* RegisterWaitForSingleObject, or NULL */
+	DWORD          pid;
+	xtc_notify_t  *exited;    /* signalled by the wait callback */
+	int            reaped;    /* 1 once the status has been collected */
+	int            status;    /* waitpid-style status, valid when reaped */
+	int            killsig;   /* the signal TerminateProcess stood in for */
+};
+
+/*
+ * The XTC_E_* code of a Win32 error.  The POSIX side returns only
+ * XTC_E_INVAL, XTC_E_NOMEM and XTC_E_INTERNAL from its spawn, plus
+ * XTC_E_NOTFOUND for a program that is not there (what the POSIX child
+ * reports as exit 127 after every execve failed); this keeps to those.
+ */
+static int
+win_err(DWORD e)
+{
+	switch (e) {
+	case ERROR_FILE_NOT_FOUND:
+	case ERROR_PATH_NOT_FOUND:		return XTC_E_NOTFOUND;
+	case ERROR_NOT_ENOUGH_MEMORY:
+	case ERROR_OUTOFMEMORY:			return XTC_E_NOMEM;
+	default:				return XTC_E_INTERNAL;
+	}
+}
+
+/*
+ * One argument, appended to *w in the form CommandLineToArgvW (and the
+ * C run-time's own startup code) parses back to it: quoted if it holds
+ * a space, a tab, a quote or nothing at all, with the backslashes that
+ * precede a quote doubled and the quote itself escaped.  Advances *w.
+ * Returns the number of characters it wrote, so a first pass with w ==
+ * NULL sizes the buffer.
+ */
+static size_t
+win_quote_arg(const char *a, char **w)
+{
+	size_t n = 0, slashes, i;
+	int quote;
+
+#define PUT(c) do { if (*w != NULL) *(*w)++ = (c); n++; } while (0)
+	quote = a[0] == '\0' || strpbrk(a, " \t\"") != NULL;
+	if (quote)
+		PUT('"');
+	for (i = 0; a[i] != '\0'; i++) {
+		if (a[i] == '\\') {
+			for (slashes = 0; a[i] == '\\'; i++)
+				slashes++;
+			/* Backslashes are literal unless a quote (or, inside
+			 * quotes, the closing one) follows them. */
+			if (a[i] == '\0') {
+				slashes *= quote ? 2 : 1;
+				while (slashes-- > 0)
+					PUT('\\');
+				break;
+			}
+			if (a[i] == '"')
+				slashes *= 2;
+			while (slashes-- > 0)
+				PUT('\\');
+		}
+		if (a[i] == '"')
+			PUT('\\');
+		PUT(a[i]);
+	}
+	if (quote)
+		PUT('"');
+#undef PUT
+	return n;
+}
+
+/*
+ * The command line of an argv, allocated into *out (the caller frees it
+ * with __os_free).  Sized by a first pass, so the join cannot overrun.
+ */
+static int
+win_cmdline(char *const argv[], char **out)
+{
+	size_t n = 1;            /* the terminator */
+	char *buf, *w;
+	int i, rc;
+
+	for (i = 0; argv[i] != NULL; i++)
+		n += win_quote_arg(argv[i], NULL) + 1;   /* + a separator */
+	if ((rc = __os_malloc(n, (void **)&buf)) != XTC_OK)
+		return rc;
+	w = buf;
+	for (i = 0; argv[i] != NULL; i++) {
+		if (i > 0)
+			*w++ = ' ';
+		(void)win_quote_arg(argv[i], &w);
+	}
+	*w = '\0';
+	*out = buf;
+	return XTC_OK;
+}
+
+/*
+ * The program argv[0] names, resolved to a path, in prog (cap bytes).
+ * CreateProcess resolves a bare name itself, but only when handed a
+ * command line with no application name -- and then it also splits an
+ * unquoted path at each space and tries every prefix, so a command line
+ * naming C:\Program Files\x\y.exe can run C:\Program.exe.  Resolving
+ * here closes that and mirrors what the POSIX side does in the parent
+ * before the fork.
+ *
+ * A name holding a path separator is used as it stands, as execvp does
+ * not search one.  A bare name goes through SearchPath, whose order is
+ * the Windows one (this program's directory, the current directory, the
+ * system directories, then PATH) rather than execvp's PATH alone; that
+ * is the platform's convention for what a command name means, and it is
+ * the order CreateProcess would have used.  SearchPath appends .exe to
+ * a name with no extension.
+ */
+static int
+win_resolve_prog(const char *arg0, char *prog, DWORD cap)
+{
+	const char *ext;
+	DWORD n;
+
+	if (arg0 == NULL || arg0[0] == '\0')
+		return XTC_E_INVAL;
+	if (strpbrk(arg0, "\\/") != NULL) {
+		n = GetFullPathNameA(arg0, cap, prog, NULL);
+		if (n == 0)
+			return win_err(GetLastError());
+		return n >= cap ? XTC_E_RANGE : XTC_OK;
+	}
+	ext = strrchr(arg0, '.');
+	n = SearchPathA(NULL, arg0, ext != NULL ? NULL : ".exe", cap, prog,
+	    NULL);
+	if (n == 0)
+		return win_err(GetLastError());
+	return n >= cap ? XTC_E_RANGE : XTC_OK;
+}
+
+/*
+ * The three standard handles the child gets, as inheritable duplicates
+ * of this process's own (or of NUL where it has none, so the child
+ * always has all three and a write to its stdout cannot fail for want
+ * of a handle).  Duplicates rather than the originals because the
+ * handle list below requires every handle in it to be inheritable, and
+ * marking the parent's own std handles inheritable would change them
+ * for every other CreateProcess in the process.  The caller closes
+ * what this wrote on both the success and the failure path.
+ */
+static int
+win_std_handles(HANDLE out[3])
+{
+	static const DWORD which[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+		STD_ERROR_HANDLE };
+	HANDLE nul = INVALID_HANDLE_VALUE, src;
+	int i, rc = XTC_OK;
+
+	for (i = 0; i < 3; i++)
+		out[i] = INVALID_HANDLE_VALUE;
+	for (i = 0; i < 3; i++) {
+		src = GetStdHandle(which[i]);
+		if (src == NULL || src == INVALID_HANDLE_VALUE) {
+			if (nul == INVALID_HANDLE_VALUE) {
+				nul = CreateFileA("NUL",
+				    GENERIC_READ | GENERIC_WRITE,
+				    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+				    OPEN_EXISTING, 0, NULL);
+				if (nul == INVALID_HANDLE_VALUE) {
+					rc = win_err(GetLastError());
+					break;
+				}
+			}
+			src = nul;
+		}
+		if (!DuplicateHandle(GetCurrentProcess(), src,
+		    GetCurrentProcess(), &out[i], 0, TRUE,
+		    DUPLICATE_SAME_ACCESS)) {
+			rc = win_err(GetLastError());
+			break;
+		}
+	}
+	if (nul != INVALID_HANDLE_VALUE)
+		(void)CloseHandle(nul);
+	return rc;
+}
+
+static void
+win_close_handles(HANDLE h[3])
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (h[i] != INVALID_HANDLE_VALUE) {
+			(void)CloseHandle(h[i]);
+			h[i] = INVALID_HANDLE_VALUE;
+		}
+}
+
+/*
+ * CreateProcess with bInheritHandles TRUE hands the child EVERY
+ * inheritable handle this process holds -- the loop's sockets, a TLS
+ * connection, whatever the embedder left inheritable (and a Windows
+ * socket is inheritable unless its creator said otherwise).  A child
+ * that holds a listening socket keeps the port open after the parent
+ * exits, so the next server cannot bind.  The POSIX side closes every
+ * descriptor at or above 3 before the exec; the Windows equivalent is
+ * PROC_THREAD_ATTRIBUTE_HANDLE_LIST, which makes inheritance an
+ * allow-list of exactly the three standard handles.
+ *
+ * Builds the list into *out_list (freed with __os_free after
+ * DeleteProcThreadAttributeList).
+ */
+static int
+win_handle_list(HANDLE std[3], LPPROC_THREAD_ATTRIBUTE_LIST *out_list)
+{
+	LPPROC_THREAD_ATTRIBUTE_LIST list = NULL;
+	SIZE_T sz = 0;
+	int rc;
+
+	*out_list = NULL;
+	if (InitializeProcThreadAttributeList(NULL, 1, 0, &sz) ||
+	    GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+		return XTC_E_INTERNAL;
+	if ((rc = __os_calloc(1, sz, (void **)&list)) != XTC_OK)
+		return rc;
+	if (!InitializeProcThreadAttributeList(list, 1, 0, &sz)) {
+		rc = win_err(GetLastError());
+		__os_free(list);
+		return rc;
+	}
+	if (!UpdateProcThreadAttribute(list, 0,
+	    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, std, 3 * sizeof(HANDLE), NULL,
+	    NULL)) {
+		rc = win_err(GetLastError());
+		DeleteProcThreadAttributeList(list);
+		__os_free(list);
+		return rc;
+	}
+	*out_list = list;
+	return XTC_OK;
+}
+
+/*
+ * The wait registration's callback, run on a thread-pool thread when
+ * the process handle signals.  It only signals the notify the waiting
+ * fiber or thread is parked on; the status is collected by the waiter,
+ * so this does no allocation and takes no lock but the notify's own.
+ * xtc_notify_signal is safe from a thread libxtc does not manage (it is
+ * the same cross-thread wake xtc_proc_wake uses).
+ */
+static void CALLBACK
+win_exit_cb(void *arg, BOOLEAN timed_out)
+{
+	struct xtc_osproc *p = arg;
+
+	(void)timed_out;
+	(void)xtc_notify_signal(p->exited);
+}
+
+int
+xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
+{
+	LPPROC_THREAD_ATTRIBUTE_LIST list = NULL;
+	HANDLE std[3] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE,
+		INVALID_HANDLE_VALUE };
+	PROCESS_INFORMATION pi;
+	xtc_osproc_opts_t o;
+	struct xtc_osproc *p = NULL;
+	STARTUPINFOEXA si;
+	char prog[MAX_PATH];
+	char *cmd = NULL;
+	int rc;
+
+	if (out == NULL || uopts == NULL)
+		return XTC_E_INVAL;
+	*out = NULL;
+	if ((rc = __xtc_sized_in(&o, NULL, sizeof o, uopts, 0)) != XTC_OK)
+		return rc;
+	/* Exactly one of argv / fn, as on POSIX. */
+	if ((o.argv == NULL) == (o.fn == NULL))
+		return XTC_E_INVAL;
+	/* The fork-a-callback child, and the control socket that exists to
+	 * talk to one, have no Windows form: see xtc_osproc.h. */
+	if (o.fn != NULL || o.ctrl_socket)
+		return XTC_E_NOSYS;
+	if (o.argv[0] == NULL)
+		return XTC_E_INVAL;
+
+	if ((rc = win_resolve_prog(o.argv[0], prog, (DWORD)sizeof prog)) !=
+	    XTC_OK)
+		return rc;
+	if ((rc = win_cmdline(o.argv, &cmd)) != XTC_OK)
+		return rc;
+	if ((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK)
+		goto out;
+	p->h = INVALID_HANDLE_VALUE;
+	if ((rc = xtc_notify_create(&p->exited)) != XTC_OK)
+		goto out;
+	if ((rc = win_std_handles(std)) != XTC_OK)
+		goto out;
+	if ((rc = win_handle_list(std, &list)) != XTC_OK)
+		goto out;
+
+	memset(&si, 0, sizeof si);
+	si.StartupInfo.cb = sizeof si;
+	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+	si.StartupInfo.hStdInput = std[0];
+	si.StartupInfo.hStdOutput = std[1];
+	si.StartupInfo.hStdError = std[2];
+	si.lpAttributeList = list;
+	memset(&pi, 0, sizeof pi);
+	if (!CreateProcessA(prog, cmd, NULL, NULL, TRUE,
+	    EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi)) {
+		rc = win_err(GetLastError());
+		goto out;
+	}
+	(void)CloseHandle(pi.hThread);
+	p->h = pi.hProcess;
+	p->pid = pi.dwProcessId;
+	/* Park on the exit instead of polling for it, the way the Linux
+	 * pidfd path does.  WT_EXECUTEONLYONCE: the handle signals once and
+	 * stays signalled. */
+	if (!RegisterWaitForSingleObject(&p->wait, p->h, win_exit_cb, p,
+	    INFINITE, WT_EXECUTEONLYONCE))
+		p->wait = NULL;   /* the wait falls back to try_wait + sleep */
+	*out = p;
+	p = NULL;
+	rc = XTC_OK;
+out:
+	if (list != NULL) {
+		DeleteProcThreadAttributeList(list);
+		__os_free(list);
+	}
+	win_close_handles(std);
+	if (p != NULL) {
+		if (p->exited != NULL)
+			xtc_notify_destroy(p->exited);
+		__os_free(p);
+	}
+	__os_free(cmd);
+	return rc;
+}
+
+long
+xtc_osproc_pid(const xtc_osproc_t *p)
+{
+	return (p != NULL && p->h != INVALID_HANDLE_VALUE) ? (long)p->pid : -1;
+}
+
+/* No control socket on Windows (see xtc_osproc_spawn). */
+int
+xtc_osproc_ctrl_fd(const xtc_osproc_t *p)
+{
+	(void)p;
+	return -1;
+}
+
+/*
+ * Windows has no signals to send another process.  What a caller sends
+ * one for is to end it, so a terminating signal is TerminateProcess and
+ * everything else declines rather than pretending.  The exit code it
+ * leaves is not read: xtc_osproc_try_wait reports the process as killed
+ * by the signal named here, so the status matches what a POSIX kill of
+ * the same signal would give.
+ */
+int
+xtc_osproc_signal(const xtc_osproc_t *p, int sig)
+{
+	xtc_osproc_t *m = (xtc_osproc_t *)p;   /* killsig is mutable state */
+
+	if (p == NULL || p->h == INVALID_HANDLE_VALUE)
+		return XTC_E_INVAL;
+	if (p->reaped)
+		return XTC_E_INVAL;             /* already exited */
+	if (sig != 9 /*SIGKILL*/ && sig != 15 /*SIGTERM*/ && sig != 2 /*SIGINT*/)
+		return XTC_E_NOSYS;
+	m->killsig = sig;
+	if (!TerminateProcess(p->h, (UINT)(128 + sig))) {
+		DWORD e = GetLastError();
+		/* The process has already gone; its real status still
+		 * reaches the next try_wait. */
+		if (e == ERROR_ACCESS_DENIED &&
+		    WaitForSingleObject(p->h, 0) == WAIT_OBJECT_0) {
+			m->killsig = 0;
+			return XTC_OK;
+		}
+		m->killsig = 0;
+		return win_err(e);
+	}
+	return XTC_OK;
+}
+
+int
+xtc_osproc_try_wait(xtc_osproc_t *p, int *status)
+{
+	DWORD code = 0;
+
+	if (p == NULL || p->h == INVALID_HANDLE_VALUE)
+		return XTC_E_INVAL;
+	if (p->reaped) {
+		if (status != NULL) *status = p->status;
+		return XTC_OK;
+	}
+	if (WaitForSingleObject(p->h, 0) != WAIT_OBJECT_0)
+		return XTC_E_AGAIN;             /* still running */
+	if (!GetExitCodeProcess(p->h, &code))
+		return XTC_E_INTERNAL;
+	/* The waitpid-style encoding xtc_osproc(3) documents: a process
+	 * this library terminated for a signal reports that signal, and
+	 * anything else reports a normal exit with the low 8 bits of its
+	 * exit code (Windows exit codes are 32 bits wide, so an unhandled
+	 * exception's NTSTATUS is truncated the same way a POSIX exit code
+	 * above 255 is). */
+	p->status = p->killsig != 0 ? (p->killsig & 0x7f) :
+	    (int)((code & 0xffu) << 8);
+	p->reaped = 1;
+	if (status != NULL) *status = p->status;
+	return XTC_OK;
+}
+
+int
+xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
+{
+	const int64_t slice = 10LL * 1000 * 1000;   /* 10 ms poll fallback */
+	int64_t left = timeout_ns, now = 0, prev = 0;
+	int rc;
+
+	if (p == NULL || p->h == INVALID_HANDLE_VALUE)
+		return XTC_E_INVAL;
+	if (timeout_ns >= 0)
+		(void)__os_clock_mono(&prev);
+	for (;;) {
+		rc = xtc_osproc_try_wait(p, status);
+		if (rc != XTC_E_AGAIN)
+			return rc;              /* exited (OK) or error */
+		if (timeout_ns >= 0) {
+			/* Charge the time the last park took, so a spurious
+			 * wake does not start the caller's deadline again. */
+			(void)__os_clock_mono(&now);
+			left -= now - prev;
+			prev = now;
+			if (left <= 0)
+				return XTC_E_AGAIN;
+		}
+		if (p->wait != NULL) {
+			/* Park on the registration's notify: on a fiber it
+			 * parks and the loop keeps running, off one it blocks
+			 * this thread.  A spurious wake re-checks and re-parks,
+			 * so the loop is correct either way. */
+			rc = xtc_notify_wait(p->exited, left);
+			if (rc == XTC_E_AGAIN)
+				return XTC_E_AGAIN;     /* timeout */
+			if (rc != XTC_OK)
+				return rc;              /* killed while parked */
+			continue;
+		}
+		/* The registration could not be made: poll, sleeping a slice
+		 * bounded by the deadline, as the POSIX platforms without a
+		 * pidfd do. */
+		if (xtc_proc_sleep(left >= 0 && left < slice ? left : slice) !=
+		    XTC_OK)
+			Sleep(10);   /* off a loop: no fiber to park */
+	}
+}
+
+void
+xtc_osproc_destroy(xtc_osproc_t *p)
+{
+	if (p == NULL)
+		return;
+	/* INVALID_HANDLE_VALUE waits for a callback already running to
+	 * return, so the notify below cannot be freed under it.  The
+	 * callback itself never waits, so this does not deadlock. */
+	if (p->wait != NULL)
+		(void)UnregisterWaitEx(p->wait, INVALID_HANDLE_VALUE);
+	if (p->exited != NULL)
+		xtc_notify_destroy(p->exited);
+	/* Closing the process handle releases the kernel's record of an
+	 * exited child, the Windows counterpart of the POSIX reap; a
+	 * still-running child is left to the caller, as on POSIX. */
+	if (p->h != INVALID_HANDLE_VALUE)
+		(void)CloseHandle(p->h);
+	__os_free(p);
+}
+
+#endif /* _WIN32 */
+
+/* ---- the same on every platform ------------------------------------
+ *
+ * The request/reply convenience over the control socket, and the
+ * isolated worker it talks to.  On Windows the spawn declines, so
+ * xtc_osproc_isolated_spawn is XTC_E_NOSYS there and xtc_osproc_call
+ * has no control socket to use; xtc_osproc_serve is the CHILD side and
+ * works wherever xtc_net does. */
+
 int
 xtc_osproc_isolated_spawn(const char *name, int (*fn)(int, void *),
                           void *arg, xtc_osproc_t **out)
@@ -668,27 +1191,3 @@ xtc_osproc_serve(int ctrl_fd, xtc_osproc_handler_fn handler, void *arg)
 			return rc;
 	}
 }
-
-#else  /* _WIN32 -- fork/exec + pidfd have no Windows equivalent yet */
-
-int  xtc_osproc_spawn(const xtc_osproc_opts_t *opts, xtc_osproc_t **out)
-{
-	if (out) *out = NULL;
-	if (opts == NULL || opts->size < sizeof(size_t)) return XTC_E_INVAL;
-	return XTC_E_NOSYS;
-}
-long xtc_osproc_pid(const xtc_osproc_t *p) { (void)p; return -1; }
-int  xtc_osproc_ctrl_fd(const xtc_osproc_t *p) { (void)p; return -1; }
-int  xtc_osproc_signal(const xtc_osproc_t *p, int sig) { (void)p; (void)sig; return XTC_E_NOSYS; }
-int  xtc_osproc_try_wait(xtc_osproc_t *p, int *status) { (void)p; (void)status; return XTC_E_NOSYS; }
-int  xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t t) { (void)p; (void)status; (void)t; return XTC_E_NOSYS; }
-void xtc_osproc_destroy(xtc_osproc_t *p) { (void)p; }
-
-int xtc_osproc_isolated_spawn(const char *n, int (*f)(int, void *), void *a, xtc_osproc_t **o)
-{ (void)n; (void)f; (void)a; (void)o; return XTC_E_NOSYS; }
-int xtc_osproc_call(xtc_osproc_t *p, const void *r, size_t rl, void **rp, size_t *rpl, size_t m, int64_t t)
-{ (void)p; (void)r; (void)rl; (void)rp; (void)rpl; (void)m; (void)t; return XTC_E_NOSYS; }
-int xtc_osproc_serve(int fd, xtc_osproc_handler_fn h, void *a)
-{ (void)fd; (void)h; (void)a; return XTC_E_NOSYS; }
-
-#endif /* _WIN32 */
