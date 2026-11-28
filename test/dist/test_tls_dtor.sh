@@ -53,7 +53,7 @@ for f in $(find "$ROOT/src" \( -name '*.c' -o -name '*.h' \) | \
 		[ -n "$body" ] || continue
 		checked=$((checked + 1))
 		for v in $tls; do
-			if printf '%s\n' "$body" | grep -v '^[[:space:]]*/\?\*' |
+			if printf '%s\n' "$body" | grep -Ev '^[[:space:]]*/?[*]' |
 			    grep -qE "(^|[^A-Za-z0-9_])$v([^A-Za-z0-9_]|$)"; then
 				echo "  [tls_dtor] FAIL: ${f#"$ROOT"/}: $d names" \
 				    "thread-local $v"
