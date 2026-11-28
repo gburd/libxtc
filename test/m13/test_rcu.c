@@ -30,6 +30,7 @@
 #include "xtc_async.h"
 #include "xtc_tail.h"
 #include "xtc_inject.h"
+#include "xtc_log.h"
 #include "coro_int.h" /* __xtc_current_task (test-internal) */
 
 /* Counter incremented by the free function. */
@@ -3111,6 +3112,166 @@ static char *fa_routes[] = { "0", "1", "2", "3", "other", "grand", NULL };
 static MunitParameterEnum fa_params[] = { { "route", fa_routes },
 	{ NULL, NULL } };
 
+/*
+ * S1: a fork child that keeps nothing says WHICH nothing it kept.
+ *
+ * The handler distinguishes three things and the warning used to cover
+ * only two of them: the common case (the forking thread had registered
+ * no slot at all, which is not worth a word), the conservative path (the
+ * owner table is unusable for the process), and -- the one that was
+ * silent -- an entry naming the forking thread that the handler found
+ * and then REJECTED.  A rejection means the child kept nothing where
+ * xtc_rcu(3) says it would have kept something, so it has to be
+ * reportable; the missing generation re-stamp that cost every later fork
+ * its read sides took exactly that branch, and nothing said so.
+ *
+ * Two halves, and the first is the one that would have caught B2:
+ *   "quiet" -- a well-formed SECOND fork.  The child's own fork keeps
+ *              the read side and must warn about nothing.
+ *   "stale" -- the forking thread's last registration was before another
+ *              thread's xtc_rcu_fini, so its entry is from an older
+ *              generation and the handler rejects it.  Exactly one
+ *              warning, and it names the stale entry rather than the
+ *              table.
+ * The warning goes to a sink the test installs as the process default,
+ * so this also checks it reaches an embedder's logger at all.
+ */
+static int g_cw_n, g_cw_table;
+static char g_cw_buf[512];
+
+static int
+cw_sink(void *user, xtc_log_level_t lvl, const char *buf, size_t len)
+{
+	(void)user;
+	(void)lvl;
+	if (strstr(buf, "xtc_rcu: fork child kept no inherited") == NULL)
+		return (int)len;
+	g_cw_n++;
+	if (strstr(buf, "owner table") != NULL)
+		g_cw_table = 1;
+	if (len >= sizeof g_cw_buf)
+		len = sizeof g_cw_buf - 1;
+	memcpy(g_cw_buf, buf, len);
+	g_cw_buf[len] = '\0';
+	return (int)len;
+}
+
+/*
+ * The child's part: take the first rcu slow path after the fork, which
+ * is where the warning is emitted, and drain.  The counters live in the
+ * child's own copy of the globals, so it reports through its exit code:
+ * 0 = the expected number of warnings, 2 = too few, 3 = too many,
+ * 4 = the wrong text.
+ */
+static int
+cw_child(xtc_log_t *log, int want, int want_table)
+{
+	alarm(10);
+	g_cw_n = 0;
+	g_cw_table = 0;
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	(void)xtc_log_drain(log);
+	if (g_cw_n < want)
+		return 2;
+	if (g_cw_n > want)
+		return 3;
+	if (want > 0 && g_cw_table != want_table)
+		return 4;
+	return 0;
+}
+
+/* The "stale" route's forking thread: register, wait out main's fini,
+ * and fork WITHOUT registering again, so its entry stays behind. */
+static xtc_log_t *g_cw_log;
+
+static void *
+cw_staleforker(void *arg)
+{
+	pid_t pid;
+	(void)arg;
+
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	xtc_atomic_store_i32(&g_fa_other_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_fa_fini_done, xtc_mo_seq_cst))
+		sched_yield();
+	pid = fork();
+	if (pid == 0)
+		_exit(cw_child(g_cw_log, 1, 0));
+	xtc_atomic_store_i32(&g_fa_rc, pid > 0 ? fk_wait_child(pid) : -1,
+	    xtc_mo_seq_cst);
+	return NULL;
+}
+
+static MunitResult
+test_fork_cold_warning(const MunitParameter p[], void *d)
+{
+	const char *route = munit_parameters_get(p, "route");
+	xtc_log_opts_t opts = XTC_LOG_OPTS_INIT;
+	xtc_log_t *saved;
+	pthread_t fk;
+	pid_t pid;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	if (__xtc_rcu_tp_key() == NULL)
+		return MUNIT_SKIP; /* conservative target: always warns */
+	saved = xtc_log_default();
+	opts.sink = cw_sink;
+	opts.sink_fd = -1;
+	opts.floor = XTC_LOG_WARN;
+	munit_assert_int(xtc_log_create(&opts, &g_cw_log), ==, XTC_OK);
+	munit_assert_int(xtc_log_set_default(g_cw_log), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_fa_other_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_fini_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_rc, -1, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_rcu_read_lock(); /* main registers and claims its entry */
+	xtc_rcu_read_unlock();
+
+	if (strcmp(route, "quiet") == 0) {
+		xtc_rcu_read_lock(); /* held across both forks */
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			/* The child forks again: the grandchild keeps the read
+			 * side and must say nothing about it. */
+			pid = fork();
+			if (pid == 0)
+				_exit(cw_child(g_cw_log, 0, 0));
+			_exit(pid > 0 ? fk_wait_child(pid) : 7);
+		}
+		munit_assert_int(fk_wait_child(pid), ==, 0);
+		xtc_rcu_read_unlock();
+	} else {
+		munit_assert_int(pthread_create(&fk, NULL, cw_staleforker,
+		                     NULL),
+		    ==, 0);
+		while (!xtc_atomic_load_i32(&g_fa_other_in, xtc_mo_seq_cst))
+			sched_yield();
+		xtc_rcu_fini();
+		munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+		xtc_atomic_store_i32(&g_fa_fini_done, 1, xtc_mo_seq_cst);
+		munit_assert_int(pthread_join(fk, NULL), ==, 0);
+		munit_assert_int(xtc_atomic_load_i32(&g_fa_rc, xtc_mo_seq_cst),
+		    ==, 0);
+	}
+	xtc_rcu_fini();
+	if (saved != NULL)
+		munit_assert_int(xtc_log_set_default(saved), ==, XTC_OK);
+	else
+		(void)xtc_log_swap_default(g_cw_log, &saved);
+	xtc_log_destroy(g_cw_log);
+	g_cw_log = NULL;
+	return MUNIT_OK;
+}
+
+static char *cw_routes[] = { "quiet", "stale", NULL };
+static MunitParameterEnum cw_params[] = { { "route", cw_routes },
+	{ NULL, NULL } };
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -3175,6 +3336,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_after_gen_bump", test_fork_after_gen_bump, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, fa_params },
+	{ "/fork_cold_warning", test_fork_cold_warning, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, cw_params },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

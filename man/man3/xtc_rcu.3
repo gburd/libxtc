@@ -290,6 +290,20 @@ the same key.
 libxtc checks for the last and disables the table for the process when
 it happens, because keeping the wrong thread's read sides would be worse
 than keeping none.
+.Pp
+One other fork keeps nothing, and reports a different line: one taken by
+a thread that had registered no reader slot since the last
+.Fn xtc_rcu_fini
+freed them, whose own read sides are therefore all from before that
+point and no longer exist.
+.Bd -literal -offset indent
+xtc_rcu: fork child kept no inherited read sides (the forking
+thread had registered none since the registry generation
+moved).  See xtc_rcu(3) 'fork'.
+.Ed
+.Pp
+That one is about this fork only, not about the process: a later fork
+from a thread that has registered since keeps its read sides normally.
 .Fn xtc_rcu_fini
 runs pending free functions with no lock held; one may retire again,
 call

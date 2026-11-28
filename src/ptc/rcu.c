@@ -337,11 +337,13 @@ static struct rcu_owner __rcu_owners[XTC_RCU_OWNERS];
  * conservative path) and reports it once.
  *
  * __rcu_forked_cold says a fork child took that path, so the first rcu
- * slow path after it can warn.  The handler sets it (a plain store, no
- * call); the warning itself happens outside fork(), where logging is
- * allowed.
+ * slow path after it can warn, and which of the two reasons it was.
+ * The handler sets it (a plain store, no call); the warning itself
+ * happens outside fork(), where logging is allowed.
  */
 static int __rcu_owners_off;
+#define XTC_RCU_COLD_TABLE 1  /* the table is unusable for this process */
+#define XTC_RCU_COLD_STALE 2  /* an entry was found, from an older gen */
 static int __rcu_forked_cold;
 static int __rcu_owners_warned;
 #endif /* !_WIN32 */
@@ -596,12 +598,33 @@ __rcu_rec_free(xtc_slab_t *slab, void *r, int heap)
  * dropped read sides are explainable rather than mysterious.  Called
  * from the registration slow path, never from the handler: this logs,
  * and a fork handler may not.
+ *
+ * The two reasons are told apart because they mean different things to
+ * an embedder.  COLD_TABLE says the eager path is off for this whole
+ * process and every later fork keeps nothing either; COLD_STALE says
+ * this one fork found the forking thread's owner entry but from an
+ * earlier registry generation, so that thread had registered no slot
+ * since xtc_rcu_fini last freed them and there was nothing current to
+ * keep.  The second is benign today (fini's contract makes it so), and
+ * it is reported anyway because it is the only tell if a future change
+ * makes the handler reject an entry it should have trusted -- which is
+ * exactly how the owner entry's missing generation re-stamp stayed
+ * invisible through a full test run.
  */
 #if !defined(_WIN32)
 RCU_SLOW static void
 __rcu_warn_cold_fork(void)
 {
+	int why = __rcu_forked_cold;
+
 	__rcu_owners_warned = 1;
+	if (why == XTC_RCU_COLD_STALE) {
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_rcu: fork child kept no inherited read sides (the "
+		    "forking thread had registered none since the registry "
+		    "generation moved).  See xtc_rcu(3) 'fork'.");
+		return;
+	}
 	xtc_logf(XTC_LOG_WARN,
 	    "xtc_rcu: fork child kept no inherited read sides (owner table "
 	    "unavailable: unverified thread key, >{} threads, or a "
@@ -1725,12 +1748,13 @@ __rcu_atfork_child(void)
 	 */
 	if (!__rcu_owners_off && (key = __rcu_tp_key()) != NULL) {
 		uint32_t best = 0;
+		struct rcu_self *found = NULL;
 		for (i = 0; i < XTC_RCU_OWNERS; i++) {
 			if (__rcu_owners[i].key != key ||
 			    __rcu_owners[i].self == NULL)
 				continue;
-			if (me == NULL || __rcu_owners[i].gen >= best) {
-				me = __rcu_owners[i].self;
+			if (found == NULL || __rcu_owners[i].gen >= best) {
+				found = __rcu_owners[i].self;
 				best = __rcu_owners[i].gen;
 			}
 		}
@@ -1740,19 +1764,31 @@ __rcu_atfork_child(void)
 		 * current registry generation; an older one names slots
 		 * xtc_rcu_fini freed.
 		 */
-		if (me != NULL && best == old_gen && me->owned_gen == old_gen)
+		if (found != NULL && best == old_gen &&
+		    found->owned_gen == old_gen) {
+			me = found;
 			keep = me->owned;
-		else
-			me = NULL;
+		} else if (found != NULL) {
+			/*
+			 * An entry naming this thread that the handler does
+			 * not trust.  Keeping nothing is the right answer (an
+			 * older generation's list names slots xtc_rcu_fini
+			 * freed), but it is NOT the same event as having
+			 * nothing to keep, so report it rather than let a
+			 * rejection pass in silence.
+			 */
+			__rcu_forked_cold = XTC_RCU_COLD_STALE;
+		}
 	}
 	/*
 	 * No owner entry for the forking thread: it had registered no slot
 	 * (nothing to keep, which is the common case and not worth a word),
 	 * or the eager path is off for this process.  Only the second is
-	 * worth reporting, and the report happens outside fork().
+	 * worth reporting; so is the rejected entry above.  Either way the
+	 * report happens outside fork(), where logging is allowed.
 	 */
 	if (__rcu_owners_off)
-		__rcu_forked_cold = 1;
+		__rcu_forked_cold = XTC_RCU_COLD_TABLE;
 
 	/*
 	 * Everything the child does not keep, dropped without a free.
