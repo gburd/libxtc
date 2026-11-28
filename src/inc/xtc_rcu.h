@@ -59,7 +59,11 @@ XTC_API int  xtc_rcu_init(void);
  * Safe to call only when no readers are active and no xtc_rcu_retire
  * or xtc_rcu_synchronize is in flight (fini resets the epoch).  The
  * callbacks run with no lock held and may retire again, retire_async,
- * or fork; fini returns when nothing is pending and no reclaimer runs.
+ * or fork -- fini runs them on ITS CALLER's thread, which is the thread
+ * the child is rebuilt around, so the fork's contract is the ordinary
+ * one.  A callback the reclaimer runs must NOT fork (see
+ * xtc_rcu_retire_async).  fini returns when nothing is pending and no
+ * reclaimer runs.
  *
  * fork(): the child's handler rebuilds this state before fork returns.
  * It keeps the read sides of the forking thread and of every fiber
@@ -106,7 +110,11 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * child's next xtc_rcu_retire_async starts its own thread, which frees
  * only what the child itself retires: what it inherited is leaked, and
  * no inherited fn runs there.  fn must not fork() except to exec or
- * _exit.  At most 65,536 retirements are pending (fixed); above that it
+ * _exit: the child's only thread would be the reclaimer, so the child's
+ * rcu state is rebuilt around a thread the caller never sees and the
+ * read sides it keeps are the reclaimer's.  (xtc_rcu_fini's callbacks
+ * may fork; it runs them on its caller's thread.)  At most 65,536
+ * retirements are pending (fixed); above that it
  * returns XTC_E_AGAIN at once and never waits, so it may be called with
  * a lock held that a reader waits on.  XTC_OK; XTC_E_INVAL for a NULL p
  * or fn; XTC_E_AGAIN above the bound; XTC_E_NOMEM (or the thread's start

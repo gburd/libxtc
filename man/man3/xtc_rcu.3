@@ -149,7 +149,12 @@ before it returns.
 must not call
 .Xr fork 2
 except to exec or exit at once: the child's only thread would be the
-reclaimer.
+reclaimer, so its rcu state is rebuilt around a thread the caller never
+sees and the read sides it keeps are the reclaimer's, not the ones the
+fork section below describes.
+.Fn xtc_rcu_fini
+is the exception, because it runs what is pending on its OWN caller's
+thread.
 It returns
 .Er XTC_OK ,
 .Er XTC_E_INVAL
@@ -321,6 +326,15 @@ call
 or fork, and
 .Fn xtc_rcu_fini
 returns only when nothing is pending and no reclaimer runs.
+A free function may fork here precisely because
+.Fn xtc_rcu_fini
+runs it on the thread that called
+.Fn xtc_rcu_fini ,
+so the child is rebuilt around that thread and everything above applies
+unchanged.
+The same callback run by the reclaimer must not fork, and
+.Fn xtc_rcu_retire_async
+says so.
 .Pp
 The implementation tracks per-reader epoch counters in a registered
 linked list: one per OS thread, and one per fiber when the reader runs
