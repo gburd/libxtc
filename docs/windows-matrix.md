@@ -187,8 +187,8 @@ standard handles (so the child inherits no socket of the parent's, the
 Windows counterpart of the POSIX pre-exec descriptor sweep), the argv
 joined into a command line `CommandLineToArgvW` parses back, the
 program resolved in the parent (PATH only, so `CreateProcess` never
-splits an unquoted path at a space and the current directory is never
-searched), `RegisterWaitForSingleObject` on
+splits an unquoted path at a space and the current directory is searched
+only when PATH asks for it), `RegisterWaitForSingleObject` on
 the process handle for a wait that parks instead of polling, and
 `TerminateProcess` for a terminating signal.  `opts.fn` and
 `opts.ctrl_socket` decline with `XTC_E_NOSYS`: a child that starts as a

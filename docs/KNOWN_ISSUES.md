@@ -110,7 +110,8 @@ with the same contract as POSIX: `CreateProcess`, the argv joined into a
 command line `CommandLineToArgvW` parses back, the program resolved in
 the parent (`SearchPath` over PATH alone, so `CreateProcess` is never
 left to split an unquoted path at a space and run `C:\Program.exe`, and
-the current directory is never searched),
+the current directory is not searched unless PATH asks for it -- an
+empty PATH element, which means the current directory in `execvp` too),
 `RegisterWaitForSingleObject` on the process handle for a wait that
 parks a fiber instead of polling (the counterpart of the Linux pidfd
 path), `TerminateProcess` for `SIGKILL`, `SIGTERM` or `SIGINT`, and the

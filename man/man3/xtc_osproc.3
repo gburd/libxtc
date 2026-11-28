@@ -211,6 +211,16 @@ explicitly to keep that from happening.
 With no
 .Ev PATH
 in the environment the search covers the system directory alone.
+An empty element of
+.Ev PATH
+means the current directory, on Windows and in
+.Xr execvp 3
+alike, so a
+.Ev PATH
+that asks for the current directory gets it on either platform; what
+the explicit list prevents is the current directory being searched when
+.Ev PATH
+does not ask for it.
 .Pp
 Two things decline with
 .Dv XTC_E_NOSYS

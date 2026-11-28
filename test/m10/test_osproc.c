@@ -431,23 +431,47 @@ test_win_opts(const MunitParameter p[], void *d)
  * directory would run in place of the command the caller named.  Copy
  * cmd.exe to a name no PATH directory has, chdir to its directory, and
  * check the spawn does not find it.
+ *
+ * PATH is set to the system directory alone for the duration, for two
+ * reasons.  An inherited PATH may already hold the bait's directory
+ * (TEMP is on some hosts' PATH), which would make the search's
+ * finding it correct rather than a defect.  It may also hold an EMPTY
+ * element, which means the current directory in SearchPath and in
+ * execvp alike -- the gate host's own PATH has one -- so honoring it is
+ * the documented behaviour of both, and a test that forbade it would be
+ * asserting something neither platform promises.  What the fix actually
+ * buys is that the current directory is not searched when PATH does not
+ * ask for it, which is what this checks.
  */
 static MunitResult
 test_win_no_cwd_search(const MunitParameter p[], void *d)
 {
-	char dir[512], bait[700], prev[512];
+	char dir[512], bait[700], prev[512], sys[512], saved[4096];
+	const char *old_path;
 	xtc_osproc_opts_t o;
 	xtc_osproc_t *h = NULL;
 	char *argv[2];
-	int rc;
+	int rc, had_path;
 	(void)p; (void)d;
 
 	munit_assert_int(GetCurrentDirectoryA((DWORD)sizeof prev, prev), >, 0);
+	munit_assert_int(GetSystemDirectoryA(sys, (UINT)sizeof sys), >, 0);
 	munit_assert_int(GetTempPathA((DWORD)sizeof dir, dir), >, 0);
 	(void)snprintf(bait, sizeof bait, "%sxtc-bait-%lu.exe", dir,
 	    (unsigned long)GetCurrentProcessId());
 	if (!CopyFileA("C:\\Windows\\System32\\cmd.exe", bait, FALSE))
 		return MUNIT_SKIP;        /* no cmd.exe to copy, or no room */
+	old_path = xtc_env_get("PATH");
+	had_path = old_path != NULL;
+	if (had_path) {
+		if (strlen(old_path) >= sizeof saved) {
+			(void)DeleteFileA(bait);
+			return MUNIT_SKIP;
+		}
+		(void)snprintf(saved, sizeof saved, "%s", old_path);
+	}
+	munit_assert_int(xtc_env_set("PATH", sys, 1), ==, XTC_OK);
+
 	argv[0] = strrchr(bait, '\\') + 1;   /* the bare name, no separator */
 	argv[1] = NULL;
 	memset(&o, 0, sizeof o);
@@ -456,12 +480,30 @@ test_win_no_cwd_search(const MunitParameter p[], void *d)
 	munit_assert_int(SetCurrentDirectoryA(dir), !=, 0);
 	rc = xtc_osproc_spawn(&o, &h);
 	munit_assert_int(SetCurrentDirectoryA(prev), !=, 0);
+	if (had_path)
+		(void)xtc_env_set("PATH", saved, 1);
 	(void)DeleteFileA(bait);
 	if (rc == XTC_OK) {
 		(void)xtc_osproc_signal(h, SIGKILL);
 		xtc_osproc_destroy(h);
 	}
 	munit_assert_int(rc, ==, XTC_E_NOTFOUND);
+
+	/* The other half of the contract: a PATH that DOES name the
+	 * directory finds it, so the refusal above is the current directory
+	 * being ignored and not the search being broken. */
+	if (!CopyFileA("C:\\Windows\\System32\\cmd.exe", bait, FALSE))
+		return MUNIT_OK;
+	munit_assert_int(xtc_env_set("PATH", dir, 1), ==, XTC_OK);
+	rc = xtc_osproc_spawn(&o, &h);
+	if (had_path)
+		(void)xtc_env_set("PATH", saved, 1);
+	if (rc == XTC_OK) {
+		(void)xtc_osproc_signal(h, SIGKILL);
+		xtc_osproc_destroy(h);
+	}
+	(void)DeleteFileA(bait);
+	munit_assert_int(rc, ==, XTC_OK);
 	return MUNIT_OK;
 }
 

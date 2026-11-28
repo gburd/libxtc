@@ -764,6 +764,12 @@ win_cmdline(char *const argv[], char **out)
  * the path list explicitly is also what makes this the same search
  * execvp does, which is what xtc_osproc(3) promises.  SearchPath
  * appends .exe to a name with no extension.
+ *
+ * NB: an EMPTY element of PATH still means the current directory, in
+ * SearchPath and in execvp alike (__exec_prep writes "." for one), so a
+ * PATH that asks for the current directory gets it on both platforms.
+ * The point here is that the current directory is not searched when
+ * PATH does not ask.
  */
 static int
 win_resolve_prog(const char *arg0, char *prog, DWORD cap)
