@@ -34,13 +34,18 @@ headers. This section is the prose contract for each function.
 - [Processes and messaging (L3)]({{ '/reference/api/proc/' | relative_url }}) --
   spawn, send, receive, gen_server, OS-process bridge.
 - [Synchronization and locks (L3)]({{ '/reference/api/sync/' | relative_url }}) --
-  sync primitives, lwlock, lrlock, the lock manager, RCU.
+  sync primitives, lwlock, lrlock, the lock manager, RCU, the fork-join
+  compute pool, CPU topology and thread placement.
 - [Orchestration (L4)]({{ '/reference/api/orc/' | relative_url }}) --
   supervisors, app bring-up, registry, launch, the Isolate layer.
 - [I/O, files, and network (L1)]({{ '/reference/api/io/' | relative_url }}) --
   the reactor, async file I/O, sockets, TLS, block devices, schedulers.
 - [Memory and resources]({{ '/reference/api/mem/' | relative_url }}) --
   slabs, memory contexts, resource caps, the blocking-pool contract.
+- [Concurrent data structures]({{ '/reference/api/ds/' | relative_url }}) --
+  the RCU-protected hash table and ordered map, Bloom filter, HyperLogLog.
+- [Attached compute (GPU/NPU)]({{ '/reference/api/accel/' | relative_url }}) --
+  parking a fiber on a device fence, enumerating accelerators.
 - [Observability and debugging]({{ '/reference/api/obs/' | relative_url }}) --
   live inspection, causal trace, dumps, proc dictionary, alloc audit.
 - [Testing and fault injection]({{ '/reference/api/test/' | relative_url }}) --
