@@ -3161,6 +3161,160 @@ test_fork_freed_task(const MunitParameter p[], void *d)
 }
 
 /*
+ * B1's other half: a fiber on a RECYCLED task struct, parked inside a
+ * read side, forked over.  Its read side must be KEPT.
+ *
+ * /fork_freed_task above covers the SET side of the owner_gone mark: a
+ * slot whose fiber is gone must be skipped, or the handler writes through
+ * a freed task struct.  This is the CLEAR side, and getting it wrong is
+ * the opposite failure and the worse one.  A dead fiber's task struct is
+ * handed to the next fiber by design, slot and all (__rcu_fiber_slot's
+ * fiber-table hit), so a mark left set would make the handler skip a
+ * slot whose read side is OPEN: the child's grace period completes at
+ * once and frees the object the parked fiber is reading, which is the
+ * use-after-free the eager rebuild exists to close.
+ *
+ * The recycle has to be driven from INSIDE the loop, and that is the
+ * trap this case documents.  __task_freelist_pop takes the loop's free
+ * list only when the spawning thread is running that loop
+ * (__xtc_current_loop == loop), so a spawn from off the loop always
+ * mallocs a fresh struct: an instrumented run of the off-loop shape (the
+ * reviewer's q1) got 64 fibers on 64 DISTINCT structs and the recycle
+ * route was never entered, which is why /fork_parked_fiber and
+ * /fork_kept_loop_fini do not reach it.  So each short fiber here spawns
+ * the next from inside itself, on the loop's thread.
+ *
+ * And the case REFUSES rather than passes if the recycle did not happen:
+ * it records every struct it saw and requires the parked fiber's to be
+ * one a dead fiber used.  A setup that proves nothing must fail, not
+ * pass.
+ */
+#define RS_ROUNDS 200
+static xtc_task_t *g_rs_seen[RS_ROUNDS];
+static int g_rs_nseen, g_rs_done, g_rs_spawn_failed;
+static int g_rs_parked, g_rs_release;
+static xtc_task_t *g_rs_parked_task;
+static xtc_loop_t *g_rs_loop;
+
+static void rs_short(void *arg);
+static void rs_parked(void *arg);
+
+/* A balanced read side, then the next spawn from this fiber's own
+ * context, so the struct this one is about to give back is the one the
+ * next takes. */
+static void
+rs_short(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	if (g_rs_nseen < RS_ROUNDS)
+		g_rs_seen[g_rs_nseen++] = __xtc_current_task();
+	if (++g_rs_done < RS_ROUNDS) {
+		if (xtc_proc_spawn(g_rs_loop, rs_short, NULL, NULL, NULL) !=
+		    XTC_OK)
+			g_rs_spawn_failed = 1;
+	} else if (xtc_proc_spawn(g_rs_loop, rs_parked, NULL, NULL, NULL) !=
+	    XTC_OK) {
+		g_rs_spawn_failed = 1;
+	}
+}
+
+/* Parks inside a read side and halts the loop, so the fork is taken with
+ * this fiber inside it on the forking thread. */
+static void
+rs_parked(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock();
+	g_rs_parked_task = __xtc_current_task();
+	xtc_atomic_store_i32(&g_rs_parked, 1, xtc_mo_release);
+	(void)xtc_loop_stop(g_rs_loop);
+	while (!xtc_atomic_load_i32(&g_rs_release, xtc_mo_acquire))
+		(void)xtc_proc_sleep(1000LL * 1000);
+	xtc_rcu_read_unlock();
+}
+
+/*
+ * The child's part: 0 when the recycled fiber's read side was kept.
+ * A synchronize on a plain thread must NOT finish inside the 400 ms
+ * budget, because the parked fiber still holds the grace period.
+ */
+static int
+rs_child(void)
+{
+	int64_t deadline;
+	pthread_t th;
+
+	alarm(10);
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	if (pthread_create(&th, NULL, h1_syncer, NULL) != 0)
+		return 2;
+	deadline = xtc_clock_mono() + 400LL * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire))
+		return 3; /* a LIVE parked read side was DROPPED */
+	return 0;
+}
+
+static MunitResult
+test_fork_recycled_slot(const MunitParameter p[], void *d)
+{
+	pid_t pid;
+	int i, j, uniq = 0, reuse_of_parked = 0;
+	static xtc_task_t *u[RS_ROUNDS];
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	/* This thread's own slot, so the owner list is not just a fiber's. */
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	g_rs_nseen = g_rs_done = g_rs_spawn_failed = 0;
+	g_rs_parked_task = NULL;
+	xtc_atomic_store_i32(&g_rs_parked, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_rs_release, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&g_rs_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_rs_loop, rs_short, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	/* The chain spawns itself from inside, and rs_parked halts the loop
+	 * once it is parked inside its read side. */
+	munit_assert_int(xtc_loop_run(g_rs_loop), ==, XTC_OK);
+	munit_assert_false(g_rs_spawn_failed);
+	munit_assert_true(xtc_atomic_load_i32(&g_rs_parked, xtc_mo_acquire));
+
+	for (i = 0; i < g_rs_nseen; i++) {
+		int dup = 0;
+		for (j = 0; j < uniq; j++)
+			if (u[j] == g_rs_seen[i])
+				dup = 1;
+		if (!dup)
+			u[uniq++] = g_rs_seen[i];
+		if (g_rs_seen[i] == g_rs_parked_task)
+			reuse_of_parked = 1;
+	}
+	/* No recycle, no test: refuse rather than pass. */
+	munit_assert_int(uniq, <, g_rs_nseen);
+	munit_assert_true(reuse_of_parked);
+
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(rs_child());
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_rs_release, 1, xtc_mo_release);
+	munit_assert_int(xtc_loop_run(g_rs_loop), ==, XTC_OK);
+	xtc_loop_destroy(g_rs_loop);
+	g_rs_loop = NULL;
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
  * B2: the owner entry's generation must follow the owner list's, or
  * every fork after the first bump of the generation keeps nothing.
  *
@@ -3879,6 +4033,8 @@ static MunitTest tests[] = {
 	{ "/fork_many_syncers", test_fork_many_syncers, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_freed_task", test_fork_freed_task, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_recycled_slot", test_fork_recycled_slot, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_after_gen_bump", test_fork_after_gen_bump, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, fa_params },
