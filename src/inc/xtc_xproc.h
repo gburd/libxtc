@@ -75,6 +75,7 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * PUBLIC: int  xtc_xproc_monitor __P((xtc_xproc_t *, uint64_t *));
  * PUBLIC: int  xtc_xproc_link __P((xtc_xproc_t *));
  * PUBLIC: int  xtc_xproc_child_main __P((int, xtc_xproc_root_fn, void *));
+ * PUBLIC: void xtc_xproc_child_body __P((void *));
  * PUBLIC: int  xtc_xproc_win_child_maybe __P((int, char **));
  */
 
@@ -234,6 +235,60 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * is public so a re-exec'd child (a future extension) can re-enter.
  */
 XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg);
+
+/*
+ * An xtc_xproc child as a SUPERVISED child (2.4).
+ *
+ * Name xtc_xproc_child_body as an xtc_child_spec_t's fn and a const
+ * xtc_xproc_sup_t * as its arg, and the supervised child IS a child
+ * PROCESS running `entry`.  The supervisor's whole policy then applies
+ * unchanged -- XTC_RESTART_PERMANENT or _TRANSIENT, the restart
+ * intensity (opts.max_restarts in opts.period_ns), and the restart
+ * backoff (spec.restart_delay_ns / _max_ns) -- because the spec is an
+ * ORDINARY one: this is a proc body, not a new spec kind, so nothing
+ * about the spec's layout changes and the supervisor needs to know
+ * nothing about processes.
+ *
+ *   - The body spawns the process with xtc_xproc_spawn_entry, monitors
+ *     it, and exits with the SAME reason and kind the child did.  So a
+ *     child process killed by a signal reaches the supervisor as
+ *     XTC_DOWN_KIND_SIGNAL, a nonzero exit as _EXIT with that code, and a
+ *     clean exit as _CLEAN -- which is what a TRANSIENT spec needs in
+ *     order to leave a child that finished alone and restart one that
+ *     crashed.  Each restart spawns a FRESH process.
+ *   - A spawn that fails ends the incarnation with that error, so the
+ *     supervisor's intensity and backoff govern the retry rather than a
+ *     loop inside the body.
+ *   - XTC_APP_SHUTDOWN_MSG (an xtc_app drain) is forwarded to the child
+ *     process, and the body then waits for it to end, so the drain covers
+ *     the process; xtc_xproc_destroy's bounded SIGTERM/SIGKILL is the
+ *     backstop for a child that ignores it.
+ *   - recv_to (optional) is the proc the child's xtc_xproc_parent_send
+ *     messages are delivered to, exactly as xtc_xproc_recv_from would.
+ *     It must be a proc that outlives the restarts, since each
+ *     incarnation re-arms it; XTC_PID_NONE = the child's messages are not
+ *     relayed.
+ *   - A supervisor started with wait_children waits for this child: it is
+ *     up once its process exists and is monitored.
+ *
+ * The xtc_xproc_sup_t, its entry name and its arg bytes must outlive the
+ * supervisor.  `entry` must be registered with xtc_xproc_register_entry
+ * in code that runs in both the parent and the child image, and the
+ * binary must call xtc_xproc_win_child_maybe first thing in main(), as
+ * xtc_xproc_spawn_entry always requires.
+ */
+typedef struct xtc_xproc_sup {
+	size_t      size;      /* sizeof(xtc_xproc_sup_t) */
+	const char *entry;     /* xtc_xproc_register_entry name (required) */
+	const char *name;      /* optional, for logs */
+	const void *arg;       /* copied to each incarnation (or NULL) */
+	size_t      arg_len;
+	xtc_pid_t   recv_to;   /* child messages go here (NONE = nowhere) */
+} xtc_xproc_sup_t;
+
+#define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }
+
+XTC_API void xtc_xproc_child_body(void *arg);
 
 /*
  * The re-exec'd child image's entry point, on every platform (the name

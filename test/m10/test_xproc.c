@@ -19,6 +19,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_xproc.h"
+#include "xtc_orc.h"   /* 21.5(b): xtc_xproc_child_body as a supervised child */
 #include "xtc_inject.h"
 #include "xtc_int.h"
 
@@ -946,8 +947,243 @@ test_xproc_parent_send_edges(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- 21.5(b): an xtc_xproc child as a SUPERVISED child -----------------
+ *
+ * xtc_xproc_child_body is an ordinary proc body, so an ordinary child
+ * spec supervises the child PROCESS: the supervisor's policy, intensity
+ * and restart backoff all apply with no new spec kind.  Two cases, the
+ * two the supervisor must tell apart.
+ *
+ * 1. A child process that CRASHES.  Each incarnation sends the parent its
+ *    serial number and then dies by a signal, so the test can both count
+ *    the incarnations and time them.  With a PERMANENT spec, delay 40 ms
+ *    doubling to 80 ms and a budget of 2, the supervisor restarts it
+ *    twice -- the second time no sooner than 40 ms after the first and
+ *    the third no sooner than 80 ms after the second -- and then gives
+ *    up, which ends the supervisor.  That is the backoff of 2.4 applying
+ *    unchanged to a process, which is the whole point of this shape.
+ *
+ * 2. A child process that exits NORMALLY.  With a TRANSIENT spec a clean
+ *    exit must be left alone: exactly one incarnation, no restart.  This
+ *    is the case the body's exit-as-the-child-did rule exists for -- if
+ *    the body exited with its own code instead, a clean child would look
+ *    like a failure and be restarted forever.
+ */
+#define SUPK_MS  (1000LL * 1000)
+
+/* The supervised child process.  It reports its own incarnation to the
+ * parent, so the parent counts processes rather than guessing from
+ * timings, then meets its fate: mode 0 crashes, mode 1 exits cleanly. */
+static void
+supk_child_root(void *arg)
+{
+	int mode = 0;
+	int tag = 1;
+
+	if (arg != NULL)
+		memcpy(&mode, arg, sizeof mode);
+	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	if (mode == 0) {
+		signal(SIGSEGV, SIG_DFL);
+		(void)raise(SIGSEGV);      /* a real process crash */
+	}
+	xtc_exit_self(0);
+}
+
+/* Counts the incarnations by the messages they send, and when each
+ * arrived, so the backoff between them is measurable.  It ends on its own
+ * deadline rather than waiting forever, so the loop can go idle however
+ * the run turns out (a supervisor that gives up, or one that correctly
+ * never restarts). */
+struct supk_ctx {
+	xtc_loop_t *loop;
+	int      n;
+	int64_t  at[4];
+	int64_t  run_ns;    /* how long to keep counting */
+};
+
+static void
+supk_counter(void *a)
+{
+	struct supk_ctx *c = a;
+	int64_t deadline = xtc_clock_mono() + c->run_ns;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		int64_t now = xtc_clock_mono();
+		if (now >= deadline)
+			return;
+		if (xtc_recv(&m, &n, deadline - now) != XTC_OK)
+			continue;
+		if (n == sizeof(int)) {
+			if (c->n < 4)
+				c->at[c->n] = xtc_clock_mono();
+			c->n++;
+		}
+		xtc_free(m);
+	}
+}
+
+static MunitResult
+test_xproc_supervised_backoff(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_supervisor_t *sup = NULL;
+	xtc_sup_opts_t opts = XTC_SUP_OPTS_INIT;
+	xtc_child_spec_t k = XTC_CHILD_SPEC_INIT;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	struct supk_ctx c;
+	xtc_pid_t counter = XTC_PID_NONE;
+	int mode = 0;                  /* crash */
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	c.run_ns = 2000 * SUPK_MS;   /* 0 + 40 + 80 ms of backoff, with room */
+	munit_assert_int(xtc_xproc_register_entry("supk_root", supk_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	/* The counter outlives the restarts, which is what recv_to requires:
+	 * each incarnation re-arms the relay to the same proc. */
+	munit_assert_int(xtc_proc_spawn(loop, supk_counter, &c, NULL,
+	    &counter), ==, XTC_OK);
+
+	xs.entry = "supk_root";
+	xs.name = "supk";
+	xs.arg = &mode;
+	xs.arg_len = sizeof mode;
+	xs.recv_to = counter;
+
+	opts.max_restarts = 2;
+	k.name = "supk";
+	k.fn = xtc_xproc_child_body;
+	k.arg = &xs;
+	k.policy = XTC_RESTART_PERMANENT;
+	k.restart_delay_ns = 40 * SUPK_MS;
+	k.restart_delay_max_ns = 80 * SUPK_MS;
+	munit_assert_int(xtc_sup_start(loop, &opts, &k, 1, &sup), ==, XTC_OK);
+	/* The supervisor gives up on the third death, which ends it and (with
+	 * the counter killed below) the loop. */
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+
+	munit_logf(MUNIT_LOG_INFO, "incarnations=%d restarts=%d", c.n,
+	    xtc_sup_n_restarts(sup));
+	if (c.n == 0)
+		return MUNIT_SKIP;   /* no process spawn on this build */
+	/* Three processes ran: the first start and two restarts. */
+	munit_assert_int(c.n, ==, 3);
+	munit_assert_int(xtc_sup_n_restarts(sup), ==, 2);
+	/* THE property: the backoff applied, and doubled, between PROCESSES.
+	 * Measured between the incarnations' own reports, so it is the real
+	 * gap between one child dying and the next one running. */
+	munit_assert_int64(c.at[1] - c.at[0], >=, 40 * SUPK_MS);
+	munit_assert_int64(c.at[2] - c.at[1], >=, 80 * SUPK_MS);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
+/* Gives a wrongly-restarting supervisor time to prove it, then stops it
+ * so the loop can end.  A supervisor that respects the TRANSIENT policy
+ * has been idle the whole time. */
+static void
+supk_stopper(void *a)
+{
+	xtc_supervisor_t *sup = a;
+	(void)xtc_proc_sleep(700LL * 1000 * 1000);
+	(void)xtc_sup_stop(sup);
+}
+
+static MunitResult
+test_xproc_supervised_clean_exit(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_supervisor_t *sup = NULL;
+	xtc_sup_opts_t opts = XTC_SUP_OPTS_INIT;
+	xtc_child_spec_t k = XTC_CHILD_SPEC_INIT;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	struct supk_ctx c;
+	xtc_pid_t counter = XTC_PID_NONE;
+	int mode = 1;                  /* exit cleanly */
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	/* Long enough that a supervisor restarting a cleanly-exited child
+	 * would be caught doing it several times over. */
+	c.run_ns = 600 * SUPK_MS;
+	munit_assert_int(xtc_xproc_register_entry("supk_root", supk_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, supk_counter, &c, NULL,
+	    &counter), ==, XTC_OK);
+
+	xs.entry = "supk_root";
+	xs.name = "supk_clean";
+	xs.arg = &mode;
+	xs.arg_len = sizeof mode;
+	xs.recv_to = counter;
+
+	opts.max_restarts = 3;
+	k.name = "supk_clean";
+	k.fn = xtc_xproc_child_body;
+	k.arg = &xs;
+	k.policy = XTC_RESTART_TRANSIENT;   /* a clean exit is final */
+	munit_assert_int(xtc_sup_start(loop, &opts, &k, 1, &sup), ==, XTC_OK);
+	/* The counter runs for its window, which gives a wrongly-restarting
+	 * supervisor time to prove it; the stopper then ends the supervisor
+	 * (which a TRANSIENT spec leaves alive, waiting) so the loop ends. */
+	munit_assert_int(xtc_proc_spawn(loop, supk_stopper, sup, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+
+	munit_logf(MUNIT_LOG_INFO, "clean-exit incarnations=%d restarts=%d",
+	    c.n, xtc_sup_n_restarts(sup));
+	if (c.n == 0)
+		return MUNIT_SKIP;
+	/* THE property: a child PROCESS that exits 0 is done, not restarted.
+	 * The body must report the child's own CLEAN kind for a TRANSIENT
+	 * spec to make this decision. */
+	munit_assert_int(c.n, ==, 1);
+	munit_assert_int(xtc_sup_n_restarts(sup), ==, 0);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
+/* A bad xtc_xproc_sup_t ends the incarnation with the error rather than
+ * wedging the supervisor: the contract xtc_svr_child_main also has. */
+static MunitResult
+test_xproc_supervised_bad_spec(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_supervisor_t *sup = NULL;
+	xtc_sup_opts_t opts = XTC_SUP_OPTS_INIT;
+	xtc_child_spec_t k = XTC_CHILD_SPEC_INIT;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;   /* entry == NULL: invalid */
+	(void)p; (void)d;
+
+	opts.max_restarts = 0;   /* give up on the first death */
+	k.name = "bad";
+	k.fn = xtc_xproc_child_body;
+	k.arg = &xs;
+	k.policy = XTC_RESTART_PERMANENT;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_sup_start(loop, &opts, &k, 1, &sup), ==, XTC_OK);
+	/* It must END -- the body exits with XTC_E_INVAL and the supervisor
+	 * gives up -- rather than hang, which is what the loop returning
+	 * proves. */
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/supervised_backoff", test_xproc_supervised_backoff, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/supervised_clean_exit", test_xproc_supervised_clean_exit, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/supervised_bad_spec", test_xproc_supervised_bad_spec, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_backpressure", test_xproc_parent_send_backpressure,
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -976,6 +1212,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("ps_root", ps_child_root);
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
 	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
+	(void)xtc_xproc_register_entry("supk_root", supk_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);

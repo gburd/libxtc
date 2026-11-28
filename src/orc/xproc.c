@@ -32,6 +32,7 @@
 #include "xtc_inject.h"    /* xproc.shadow.wait_fail: the shadow's NOCONNECTION path */
 #include "xtc_sync.h"      /* xtc_amutex: the child's send serialization */
 #include "os_thread.h"     /* __os_call_once: lazy creation of that mutex */
+#include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
 
 #include <string.h>
 #include <pthread.h>
@@ -1541,3 +1542,105 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 }
 
 #endif /* _WIN32 */
+
+/* ---- an xtc_xproc child as a supervised child (2.4) ----------------
+ *
+ * xtc_xproc_child_body is an ordinary proc body, so an ordinary
+ * xtc_child_spec_t supervises it: name it as spec.fn with an
+ * xtc_xproc_sup_t as spec.arg and the supervisor's whole policy applies
+ * unchanged -- PERMANENT or TRANSIENT, the restart intensity
+ * (max_restarts in period_ns), and the restart backoff
+ * (spec.restart_delay_ns, 2.4).  No new spec kind and no change to the
+ * spec's layout, which is why this shape was chosen over adding one: the
+ * supervisor needs to know nothing about processes.
+ *
+ * The body is the child process's local proxy.  It spawns the OS child,
+ * links its own fate to it, and exits with the SAME reason, so a crash of
+ * the child process reaches the supervisor exactly as a crashing fiber
+ * would, and the restart spawns a fresh process.  It is built entirely on
+ * the public surface above (spawn_entry, recv_from, monitor, destroy), so
+ * it needs no platform code of its own and works wherever
+ * xtc_xproc_spawn_entry does.
+ */
+
+/* Declared in xtc_xproc.h, like the rest of the xtc_xproc surface; no
+ * PUBLIC marker here so s_include does not also emit it into orc_ext.h. */
+void
+xtc_xproc_child_body(void *arg)
+{
+	xtc_xproc_sup_t sc = XTC_XPROC_SUP_INIT;
+	xtc_xproc_t *child = NULL;
+	xtc_loop_t *loop;
+	xtc_pid_t to;
+	uint64_t ref = 0;
+	int rc;
+
+	/* A bad spec arg ends this incarnation with the error, which its
+	 * supervisor sees and a TRANSIENT spec retries until its budget --
+	 * the same contract xtc_svr_child_main has for a bad arg. */
+	rc = arg == NULL ? XTC_E_INVAL :
+	                   __xtc_sized_in(&sc, NULL, sizeof sc, arg, 0);
+	if (rc == XTC_OK && sc.entry == NULL)
+		rc = XTC_E_INVAL;
+	if (rc != XTC_OK) {
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	if ((loop = __xtc_proc_self_loop(NULL)) == NULL) {
+		(void)xtc_exit_self(XTC_E_STATE);
+		return;
+	}
+	rc = xtc_xproc_spawn_entry(loop, sc.name, sc.entry, sc.arg,
+	    sc.arg_len, &child);
+	if (rc != XTC_OK) {
+		/* The process would not start.  Exiting with the failure makes
+		 * it the supervisor's decision, with its intensity and
+		 * backoff, rather than a silent retry loop here. */
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	/* Child messages go wherever the spec asked, or to this body, which
+	 * then forwards nothing -- a caller that wants them names a
+	 * receiver.  Armed BEFORE the monitor, as recv_from requires. */
+	to = xtc_pid_is_none(sc.recv_to) ? xtc_self() : sc.recv_to;
+	if (!xtc_pid_is_none(sc.recv_to))
+		(void)xtc_xproc_recv_from(child, to, NULL);
+	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
+		xtc_xproc_destroy(child);
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	/* Up: tell a supervisor started with wait_children that this child
+	 * has started, now that its process exists and is monitored. */
+	if (__xtc_proc_start_ack_wanted())
+		__xtc_proc_start_ack();
+
+	/*
+	 * Wait for the child's fate, forwarding what reaches us meanwhile.
+	 * An xtc_app drain (XTC_APP_SHUTDOWN_MSG) is passed to the child so
+	 * the drain covers the process too, and then we keep waiting for it
+	 * to end -- xtc_xproc_destroy's bounded SIGTERM/SIGKILL is the
+	 * backstop if it does not.
+	 */
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			continue;             /* a spurious wake: keep waiting */
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			__os_free(m);
+			/* Exit AS the child did, so the supervisor's policy
+			 * reads the process's fate: a clean exit is clean (a
+			 * TRANSIENT spec leaves it alone), a nonzero code or a
+			 * signal is a failure it restarts. */
+			xtc_xproc_destroy(child);
+			(void)__xtc_exit_self_kind(di.reason, (int)di.kind);
+			return;
+		}
+		if (xtc_app_is_shutdown_msg(m, n))
+			(void)xtc_xproc_send(child, m, n);
+		__os_free(m);
+	}
+}

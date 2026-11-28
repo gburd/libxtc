@@ -15,6 +15,7 @@
 .Nm xtc_xproc_monitor ,
 .Nm xtc_xproc_link ,
 .Nm xtc_xproc_child_main ,
+.Nm xtc_xproc_child_body ,
 .Nm xtc_xproc_win_child_maybe ,
 .Nm xtc_xspawn ,
 .Nm xtc_xspawn_entry ,
@@ -48,6 +49,8 @@
 .Fn xtc_xproc_link "xtc_xproc_t *p"
 .Ft int
 .Fn xtc_xproc_child_main "int ctrl_fd" "xtc_xproc_root_fn root_fn" "void *arg"
+.Ft void
+.Fn xtc_xproc_child_body "void *arg"
 .Ft int
 .Fn xtc_xproc_win_child_maybe "int argc" "char **argv"
 .Sh DESCRIPTION
@@ -252,6 +255,76 @@ is the child-side entry that
 .Fn xtc_xproc_spawn
 arranges automatically; it is public so a re-exec'd child can re-enter
 its runtime.
+.Ss A child process as a supervised child
+Name
+.Fn xtc_xproc_child_body
+as an
+.Vt xtc_child_spec_t Ns 's
+.Va fn ,
+with a
+.Vt const xtc_xproc_sup_t *
+as its
+.Va arg ,
+and the supervised child IS a child PROCESS running the registered
+.Va entry .
+The supervisor's whole policy then applies with nothing added to it:
+.Dv XTC_RESTART_PERMANENT
+or
+.Dv XTC_RESTART_TRANSIENT ,
+the restart intensity
+.Pq Va max_restarts No in Va period_ns ,
+and the restart backoff
+.Pq Va restart_delay_ns , Va restart_delay_max_ns .
+The spec is an ORDINARY one, because this is a process body and not a new
+spec kind, so the supervisor needs to know nothing about processes.
+.Pp
+The body spawns the process with
+.Fn xtc_xproc_spawn_entry ,
+monitors it, and exits with the SAME reason and kind the child did.  So a
+child process killed by a signal reaches the supervisor as
+.Dv XTC_DOWN_KIND_SIGNAL ,
+a nonzero exit as
+.Dv XTC_DOWN_KIND_EXIT
+with that code, and a clean exit as
+.Dv XTC_DOWN_KIND_CLEAN
+-- which is what a TRANSIENT spec needs in order to leave a child that
+finished alone and restart one that crashed.  Each restart spawns a FRESH
+process.  A spawn that fails, or a malformed
+.Vt xtc_xproc_sup_t ,
+ends the incarnation with that error, so the supervisor's intensity and
+backoff govern the retry rather than a loop inside the body.
+.Pp
+.Dv XTC_APP_SHUTDOWN_MSG
+(an
+.Xr xtc_app 3
+drain) is forwarded to the child process and the body then waits for it
+to end, so a drain covers the process;
+.Fn xtc_xproc_destroy Ns 's
+bounded
+.Dv SIGTERM / Dv SIGKILL
+is the backstop for a child that ignores it.
+.Va recv_to ,
+if set, is the process that receives this child's
+.Fn xtc_xproc_parent_send
+messages, exactly as
+.Fn xtc_xproc_recv_from
+would arrange; it must outlive the restarts, since each incarnation
+re-arms the relay to it.  A supervisor started with
+.Va wait_children
+waits for this child, which is up once its process exists and is
+monitored.
+.Pp
+The
+.Vt xtc_xproc_sup_t ,
+its
+.Va entry
+name and its
+.Va arg
+bytes must outlive the supervisor, and
+.Va entry
+must be registered with
+.Fn xtc_xproc_register_entry
+in code that runs in both the parent and the child image.
 .Pp
 .Fn xtc_xproc_win_child_maybe
 is wired as the first statement of
