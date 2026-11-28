@@ -1745,7 +1745,7 @@ test_retire_async_fork(const MunitParameter p[], void *d)
  * enough first registrations overlap.
  *
  * So: N threads whose FIRST rcu call is a read side, released from a
- * barrier so the claims collide, repeated so the window is hit more
+ * rendezvous so the claims collide, repeated so the window is hit more
  * than once.  Each round also forces a fresh claim by taking the
  * threads away and bringing new ones (a thread's entry is cleared at
  * exit, and the claim is once per thread).  No fork, so TSan runs it.
@@ -1756,8 +1756,22 @@ test_retire_async_fork(const MunitParameter p[], void *d)
  */
 #define CR_THREADS 16
 #define CR_ROUNDS 8
-static pthread_barrier_t g_cr_gate;
-static int g_cr_in, g_cr_go, g_cr_bad, g_cr_synced;
+static int g_cr_at_gate, g_cr_open, g_cr_in, g_cr_go, g_cr_bad, g_cr_synced;
+
+/* A rendezvous for CR_THREADS, spelled out rather than taken from
+ * pthread_barrier_t, which is an optional POSIX feature macOS does not
+ * have.  Each arrival counts itself in and spins until the last one
+ * opens the gate, so every thread's first rcu call lands in the same
+ * window. */
+static void
+cr_gate_wait(void)
+{
+	if (xtc_atomic_fetch_add_i32(&g_cr_at_gate, 1, xtc_mo_seq_cst) ==
+	    CR_THREADS - 1)
+		xtc_atomic_store_i32(&g_cr_open, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_cr_open, xtc_mo_seq_cst))
+		sched_yield();
+}
 
 static void *
 cr_syncer(void *arg)
@@ -1772,7 +1786,7 @@ static void *
 cr_reader(void *arg)
 {
 	(void)arg;
-	(void)pthread_barrier_wait(&g_cr_gate);
+	cr_gate_wait();
 	xtc_rcu_read_lock(); /* this thread's first rcu call: claims */
 	(void)xtc_atomic_fetch_add_i32(&g_cr_in, 1, xtc_mo_seq_cst);
 	while (!xtc_atomic_load_i32(&g_cr_go, xtc_mo_seq_cst))
@@ -1796,9 +1810,8 @@ test_concurrent_registration(const MunitParameter p[], void *d)
 
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	for (r = 0; r < CR_ROUNDS; r++) {
-		munit_assert_int(pthread_barrier_init(&g_cr_gate, NULL,
-		                     CR_THREADS),
-		    ==, 0);
+		xtc_atomic_store_i32(&g_cr_at_gate, 0, xtc_mo_seq_cst);
+		xtc_atomic_store_i32(&g_cr_open, 0, xtc_mo_seq_cst);
 		xtc_atomic_store_i32(&g_cr_in, 0, xtc_mo_seq_cst);
 		xtc_atomic_store_i32(&g_cr_go, 0, xtc_mo_seq_cst);
 		for (i = 0; i < CR_THREADS; i++)
@@ -1826,7 +1839,6 @@ test_concurrent_registration(const MunitParameter p[], void *d)
 		munit_assert_int(pthread_join(sy, NULL), ==, 0);
 		munit_assert_true(xtc_atomic_load_i32(&g_cr_synced,
 		    xtc_mo_acquire));
-		munit_assert_int(pthread_barrier_destroy(&g_cr_gate), ==, 0);
 	}
 	if (g_cr_bad)
 		munit_error("a grace period completed while 16 concurrently "
