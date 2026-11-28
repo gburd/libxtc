@@ -501,6 +501,22 @@ and undone:
   segment from a backup.  To accept losing every commit from the damaged
   frame on, there is no supported step: move the store aside and start a
   new one.
+
+  When the start CUTS the log instead (the first case), and whole frames
+  follow the cut, it says so at `WARN`:
+
+  ```
+  sqlxtc wal: DIR/wal-N.log ends at 0x1e00c: 99 whole frames (117513
+  bytes) past it were discarded as an interrupted write
+  ```
+
+  An operator can then compare that count with what the application
+  believes it committed, which matters for the limit described under
+  **Log** below: after an ordinary crash those frames were never
+  acknowledged, but for a row carrying sector-aligned runs of zeros they
+  may have been.  Nothing follows the cut after a plain crash or a clean
+  close (the log ends in the preallocated zeros), so that case is silent
+  and the line does not appear at every start.
 - **A page file of the older format beside a row-log directory**
   (`NAME.xstore was written by an older sqlxtc`): the page file and the
   directory are from different stores.  Put back the page file that
@@ -645,10 +661,54 @@ acknowledged commits behind it.  The rule holds because a device
 persists a sector all or nothing, no byte past the log's durable end is
 ever non-zero (the zero fill ahead of the end, and a segment file
 zero-filled before its first frame), and at most one write is in flight
-over that end.  Its limit: damage that happens to zero a whole sector,
-or to flip a byte inside a sector-aligned run of zeros in a record,
-reads as a torn write, so the log ends there and the commits after it
-are dropped silently.  A frame that does not check in an
+over that end.
+
+**The rule's limit, and how often it applies.**  The test asks whether
+the frame's extent holds an all-zero sector, so a frame that
+legitimately holds one -- because the row it carries does -- answers
+"torn" however it was damaged.  For such a frame, a single flipped bit
+after a crash ends the log there and drops every commit after it,
+silently.  How often that happens depends entirely on what the rows
+hold, and the spread is wide.  Measured by walking every frame of real
+logs and counting the frames whose extent has an all-zero sector:
+
+| the store's rows | frames | frames the limit covers |
+| --- | ---: | ---: |
+| text and integers, 20-300 bytes a row (130 crash cycles' logs) | 59,105 | 0 (0.000%) |
+| the same, 190 clean-close cycles' logs | 56,163 | 0 (0.000%) |
+| 24 mostly-zero INTEGER columns a row | 151 | 0 (0.0%) |
+| an all-zero BLOB of 700-1300 bytes a row | 201 | 162 (80.6%) |
+| a 1024-byte zero-padded binary record a row | 201 | 176 (87.6%) |
+| a 1600, 2048 or 3000-byte zero-padded record a row | 201 | 200 (99.5%) |
+
+So on text or short rows the limit never fires, and on a row holding a
+zero-padded fixed-width binary value or an all-zero BLOB longer than
+about a kilobyte it fires on 81 to 99.5% of frames.  For those frames,
+one flipped bit a quarter, half or three quarters of the way through a
+200-commit log, after a crash, opens the store serving 49, 99 or 149 of
+the 200 acknowledged rows.
+
+That is exactly what the one-file log of libxtc v2026.11.23, 2.1.x and
+earlier does for EVERY payload, not only this one: it ends the log at
+the first frame that does not check, so the same flip loses the same
+rows on plain text.  After a clean close the row-log format refuses the
+store instead, because the close records the log's tail and the open
+checks it (`the log ends at 0x... but the clean close left it at
+0x...`); the older format opened it and served every row.  The open
+also logs at `WARN` how many frames and bytes it discarded whenever
+whole frames follow the stop, so a truncated history is visible rather
+than looking like a clean start.
+
+Closing it needs per-sector evidence in the frame, which a frame-header
+checksum cannot give: the two images the open must separate (a later
+sector of the write unwritten, and a flipped bit in the body) have
+byte-identical, valid headers.  The planned fix, for storage phase (c)
+or (d), is a writer-guaranteed non-zero marker byte in every 512-byte
+sector a frame covers, which makes "an all-zero sector" mean
+"unwritten" by construction and so restores the premise this rule
+already assumes.
+
+A frame that does not check in an
 older segment is damage too, and so is a missing segment or a header
 that does not check.  A body is a
 run of records, each `[type:1][txn id:8][previous LSN:8]` and then:
@@ -728,8 +788,10 @@ of its CPU in the CLOCK sweep at the default because every allocation
 had to evict first.
 
 So a server given no `--storage-frames` sizes the pool from the store it
-opens: a quarter of the bytes of the page file and the run files, never
-below 256 pages and never above 1 GiB of them.  Those files are every
+opens AND from the memory it may use: a quarter of the bytes of the page
+file and the run files, but never more than a quarter of the process's
+memory cap nor 1 GiB of frames, and never below 256 pages.  Those files
+are every
 byte a read can touch (the nursery is in memory, and the log segments
 are read only by the start's replay, once, in order), so a pool holding
 all of them never evicts.  A quarter, not all of it, because a server
@@ -737,19 +799,51 @@ must not claim memory in proportion to a disk that may be much larger
 than RAM; an operator who wants the whole store resident passes
 `--storage-frames` and is told the number to pass.
 
-The server logs what it chose and what the store needs:
+The memory bound matters because the store is not the only limit.  The
+cap comes from `xtc_mem_max()`, which is the cgroup v2 `memory.max` of
+the server's own cgroup when one is set and the host's physical memory
+otherwise, so a container or a systemd unit with `MemoryMax=` is
+honoured.  Without it a 275 MiB store chose a 68 MiB pool on every host,
+and under `MemoryMax=64M` the start SUCCEEDED and the first table scan
+was killed by the OOM killer: the pool is allocated but not touched until
+a read needs a frame, so the server reports itself ready, accepts
+connections, and dies under the first query that scans.  A quarter again,
+because the nursery, the connections' buffers and the statements' arenas
+are not in the pool.  Measured on that store, scanning 600,000 rows:
+
+| `MemoryMax` | sized from the store alone | sized from both |
+| --- | --- | --- |
+| unconstrained | 68 MiB pool, scan completes | 68 MiB pool, scan completes |
+| 512 MiB | 65 MiB pool, scan completes | 65 MiB pool, scan completes |
+| 128 MiB | 68 MiB pool, scan completes | 32 MiB pool, scan completes |
+| 64 MiB | 68 MiB pool, **OOM-killed on the scan** | 16 MiB pool, scan completes |
+| 48 MiB | **OOM-killed** | 12 MiB pool, scan completes |
+
+The 256-page floor is applied last, so a cgroup too small for even a
+quarter of 1 MiB still gets a working store rather than a pool of no
+frames.
+
+The server logs what it chose, what the store needs, and which bound
+decided:
 
 ```
-xstore buffer pool: 662 pages (2 MiB), sized from the store; store pages and runs 10 MiB
+xstore buffer pool: 662 pages (2 MiB), a quarter of the store; store pages and runs 10 MiB
+xstore buffer pool: 4096 pages (16 MiB), a quarter of this host's memory; store pages and runs 275 MiB
 ```
+
+The other two bounds read `the 1 GiB cap` and `the 256-page floor`.
 
 An explicit `--storage-frames` is used exactly as given, with one
-warning line when it is below the store:
+warning line when it is below the store, which names the value to pass:
 
 ```
 sqlxtc: --storage-frames=256 (1024 KiB) is below this store's 2650 pages
-of rows and indexes (10600 KiB): reads will evict
+of rows and indexes (10600 KiB): reads will evict; pass
+--storage-frames=2650 to hold the store
 ```
+
+Note that an explicit value is NOT bounded by memory: it is the
+operator's deliberate choice, and the server does not second-guess it.
 
 The size is chosen once, at the start, and does not change while the
 store runs: the pool and its page table are one allocation, and growing

@@ -2073,7 +2073,8 @@ in 28,000.
 
 ## OPEN (1.58): sqlxtc buffer-pool sizing and the hot-row hold
 
-* **The buffer pool is sized from the store; `--storage-frames` pins
+* **The buffer pool is sized from the store and from memory;
+  `--storage-frames` pins
   it.**  The buffer manager's own default is 256 pages (1 MiB), which
   costs a store of any real size several times its throughput: for
   TPROC-C at 10 warehouses (about 7 GB) on a 128-vCPU host, 262144 pages
@@ -2081,9 +2082,17 @@ in 28,000.
   spent most of their CPU in the CLOCK sweep (65536 pages: `evict_one`
   78% of the server at 8 connections, 8.4k tpmC).  Since 2.3 a server
   given no `--storage-frames` sizes the pool itself: a quarter of the
-  bytes of the page file and the run files, floored at 256 pages and
-  capped at 1 GiB of them, logged at the start.  An explicit
-  `--storage-frames` is used as given, with a warning when it is below
+  bytes of the page file and the run files, but no more than a quarter
+  of `xtc_mem_max()` (the cgroup v2 `memory.max` of its own cgroup, else
+  the host's memory) nor 1 GiB of frames, floored at 256 pages, with the
+  bound that decided logged at the start.  The memory bound is not
+  cosmetic: sized from the store alone, a 275 MiB store chose a 68 MiB
+  pool on any host, and under `MemoryMax=64M` the start SUCCEEDED and
+  the first table scan was OOM-killed, because the pool is allocated but
+  untouched until a read needs a frame (the same store runs with a 16
+  MiB pool there now).  An explicit
+  `--storage-frames` is used as given and is NOT bounded by memory, with
+  a warning naming the value to pass when it is below
   the store's pages and runs.  The size does not change while the store
   runs; a restart re-sizes.  Since 1.59 the trickler visits at most
   16384 frames a pass, so a large pool no longer costs a full-pool walk
@@ -2679,6 +2688,24 @@ isolation defects were fixed (1.56); what remains is recorded here.
   double-written.  Damage in an older log segment, a missing segment, or
   a log that ends short of where a clean close left it refuses the
   start, naming it (2.3); only the newest segment's torn tail is cut.
+  The torn-tail test is "some 512-byte file-aligned sector of the
+  failing frame's extent is all zero" (a sector the write never
+  reached), so a frame whose row LEGITIMATELY holds an all-zero sector
+  reads as torn however it was damaged: one flipped bit there, after a
+  crash, ends the log at that frame and drops the acknowledged commits
+  after it.  That covers 0 of 115,268 frames of text and short-row logs
+  and 81 to 99.5% of frames on rows holding a zero-padded fixed-width
+  binary value or an all-zero BLOB over about a kilobyte, where one
+  flipped bit a quarter, half or three quarters into a 200-commit log
+  serves 49, 99 or 149 of the 200 acknowledged rows.  That is what the
+  one-file log of v2026.11.23 and earlier does for every payload; after
+  a clean close this format refuses the store instead, and the open logs
+  at WARN the frames and bytes it discarded.  Closing it needs
+  per-sector evidence in the frame -- a frame-header checksum cannot,
+  since the torn image and the flipped-bit image have byte-identical
+  valid headers -- so storage phase (c)/(d) gives the writer a
+  guaranteed non-zero marker byte in every 512-byte sector a frame
+  covers.
 * **sqlxtc serialization failures.**  SNAPSHOT, REPEATABLE READ and
   SERIALIZABLE fail a write-write conflict at the conflicting statement
   (1.58: row write intents; before 1.58, at COMMIT) with "could not
