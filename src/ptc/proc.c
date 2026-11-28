@@ -58,10 +58,11 @@ void __xtc_blocking_loop_fini(xtc_loop_t *loop);
  * 0 arrives as 1 and so cannot carry every int.  aarch64 clang has no
  * __builtin_longjmp and keeps the libc pair.
  */
-#if defined(__has_feature)
+#if !defined(__has_feature)
+#  define __has_feature(x) 0     /* non-clang: the sanitizer probes are 0 */
+#endif
 #if __has_feature(thread_sanitizer) && defined(__x86_64__)
 #define XTC_EXIT_BUILTIN_JMP 1
-#endif
 #endif
 #if !defined(XTC_EXIT_BUILTIN_JMP) && defined(__SANITIZE_THREAD__) &&          \
     defined(__x86_64__)
@@ -5040,6 +5041,74 @@ __xtc_exit_self_kind(int reason, int kind)
 /* ---------- R1: per-fiber fault containment ---------- */
 
 static XTC_THREAD_LOCAL xtc_recovery_buf_t __recovery_dummy;
+
+/*
+ * ASan redzone cleanup after a contained fault (ASan builds only).
+ *
+ * A contained fault returns to the recovery frame by siglongjmp (POSIX)
+ * or a CONTEXT restore (Windows), which skips every frame between the
+ * faulting one and the landing one.  Those frames never ran their
+ * epilogues, so ASan's shadow still marks their locals' redzones
+ * poisoned, and the stack below the landing frame is handed to the next
+ * call with that poison on it.  A later write ASan checks through a
+ * pointer it has no frame description for -- an intercepted
+ * memcpy/memset, a write through a pointer the proc kept -- then reports
+ * a stack-buffer-overflow that is not one.  Measured on Linux (clang 18,
+ * -O1): 25 stale poisoned bytes and a false report; reported by davros on
+ * FreeBSD 15.1 with clang 19.
+ *
+ * ASan's own siglongjmp interceptor calls __asan_handle_no_return, but on
+ * POSIX that unpoisons the sigaltstack and the THREAD's default stack
+ * (PlatformUnpoisonStacks -> GetThreadStackAndTls); a fiber runs on an
+ * mmap'd stack of ours, which is neither, so the call leaves the fiber's
+ * shadow untouched.  We know the bounds, so we clear them here.
+ *
+ * It unpoisons [the fiber stack's low bound, this function's own frame
+ * base), which is exactly the window the skipped frames occupied; the
+ * landing frame itself and everything above it keep their shadow.
+ * __attribute__((noinline)) keeps the frame base below the caller's
+ * locals, and no_sanitize("address") stops this function from poisoning
+ * the very window it is clearing.
+ */
+#if __has_feature(address_sanitizer) || defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+__attribute__((noinline, no_sanitize("address")))
+static void
+__fault_unpoison_stack(void)
+{
+	const struct xtc_coro *c = __xtc_current_coro;
+	char *base = (char *)__builtin_frame_address(0);
+	long pg = sysconf(_SC_PAGESIZE);
+	char *lo;
+
+	if (c == NULL || c->stack == NULL)
+		return;   /* not on a fiber stack: nothing of ours to clear */
+	/* c->stack points at the guard page; the usable stack is the
+	 * stack_sz bytes above it (see __coro_release_stack). */
+	lo = (char *)c->stack + (pg > 0 ? (size_t)pg : 4096u);
+	if (base <= lo || (size_t)(base - lo) > c->stack_sz)
+		return;   /* the frame is not on this fiber's stack */
+	__asan_unpoison_memory_region(lo, (size_t)(base - lo));
+}
+#else
+#define __fault_unpoison_stack() ((void)0)
+#endif
+
+/*
+ * The xtc_proc_recovery_arm() macro's landing hook (see xtc_proc.h): it
+ * passes the arm result through, and on the recovered path clears the
+ * ASan shadow of the stack the fault unwound past.  Exported because the
+ * macro expands in consumer code; XTC_API, but not public API.
+ * (Declared in xtc_proc.h with the rest of the recovery seam; no PUBLIC
+ * marker here so s_include does not also emit it into ptc_ext.h.)
+ */
+int
+__xtc_recovery_landed(int sig)
+{
+	if (sig != 0)
+		__fault_unpoison_stack();
+	return sig;
+}
 
 #if !defined(_WIN32)
 static volatile sig_atomic_t __fault_guard_installed;

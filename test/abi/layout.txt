@@ -608,3 +608,10 @@ xtc_waker_t.task off=8 size=8
 xtc_xpid_t size=24 align=8
 xtc_xpid_t.child off=0 size=8
 xtc_xpid_t.local_pid off=8 size=16
+xtc_xproc_sup_t size=56 align=8
+xtc_xproc_sup_t.size off=0 size=8
+xtc_xproc_sup_t.entry off=8 size=8
+xtc_xproc_sup_t.name off=16 size=8
+xtc_xproc_sup_t.arg off=24 size=8
+xtc_xproc_sup_t.arg_len off=32 size=8
+xtc_xproc_sup_t.recv_to off=40 size=16

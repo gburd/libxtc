@@ -10,9 +10,12 @@
 .Nm xtc_xproc_destroy ,
 .Nm xtc_xproc_os_pid ,
 .Nm xtc_xproc_send ,
+.Nm xtc_xproc_recv_from ,
+.Nm xtc_xproc_parent_send ,
 .Nm xtc_xproc_monitor ,
 .Nm xtc_xproc_link ,
 .Nm xtc_xproc_child_main ,
+.Nm xtc_xproc_child_body ,
 .Nm xtc_xproc_win_child_maybe ,
 .Nm xtc_xspawn ,
 .Nm xtc_xspawn_entry ,
@@ -37,11 +40,17 @@
 .Ft int
 .Fn xtc_xproc_send "xtc_xproc_t *p" "const void *msg" "size_t len"
 .Ft int
+.Fn xtc_xproc_recv_from "xtc_xproc_t *p" "xtc_pid_t to" "xtc_pid_t *out_from"
+.Ft int
+.Fn xtc_xproc_parent_send "const void *msg" "size_t len"
+.Ft int
 .Fn xtc_xproc_monitor "xtc_xproc_t *p" "uint64_t *out_ref"
 .Ft int
 .Fn xtc_xproc_link "xtc_xproc_t *p"
 .Ft int
 .Fn xtc_xproc_child_main "int ctrl_fd" "xtc_xproc_root_fn root_fn" "void *arg"
+.Ft void
+.Fn xtc_xproc_child_body "void *arg"
 .Ft int
 .Fn xtc_xproc_win_child_maybe "int argc" "char **argv"
 .Sh DESCRIPTION
@@ -106,6 +115,68 @@ sends a byte payload (copied) to the child's root proc; it arrives in
 that proc's mailbox as an ordinary
 .Fn xtc_recv
 message.
+A payload larger than
+.Dv XTC_XPROC_MSG_MAX
+is refused with
+.Dv XTC_E_RANGE :
+the channel is a control path, and bulk data belongs in shared memory
+.Pq Xr xtc_slab 3 No with Dv XTC_SLAB_SHARED_MEMORY
+with a message naming the offset.
+.Ss Child-to-parent messages
+.Fn xtc_xproc_parent_send ,
+called in the CHILD, sends a byte payload (copied) back to the parent.
+Any proc in the child may call it (its senders are serialized), and from
+a fiber it yields rather than blocking the child's loop thread.
+.Fn xtc_xproc_recv_from ,
+called in the PARENT, names the proc
+.Fa to
+that receives this child's messages
+.Pq Dv XTC_PID_NONE No = the calling proc ,
+and in
+.Fa *out_from
+(may be
+.Dv NULL )
+the pid they will arrive FROM.  Each message arrives as an ordinary
+.Fn xtc_recv
+message, so the receiver needs nothing new to read them.
+.Pp
+That pid is the same one the child's DOWN comes from, which is what makes
+the two ordered: internally one shadow process reports both, so the
+messages and the DOWN sit in one mailbox from one sender, every delivered
+message is queued before that process exits, and the DOWN is therefore
+LAST.  A receiver that has seen the DOWN has already seen every message
+the child sent.  Tell them apart the usual way:
+.Fn xtc_down_decode_ex
+accepts the DOWN and rejects a child message, and only the DOWN carries
+.Dv XTC_MSG_SYS
+.Pq Fn xtc_recv_match_ex Ns 's Vt xtc_msg_info_t .
+A child message is never confused with another process's, because no
+other process has that pid.
+.Pp
+Back-pressure reaches the CHILD.  A delivery into a full mailbox waits
+for room instead of dropping the message, which stops the parent reading
+the channel, so the channel fills and the child's next
+.Fn xtc_xproc_parent_send
+blocks in turn: nothing is queued without bound on the parent, and
+nothing is silently lost.  A receiver that exits ends the relay and the
+remaining messages are discarded; the child's DOWN still reaches its
+monitors.
+.Pp
+Call
+.Fn xtc_xproc_recv_from
+BEFORE
+.Fn xtc_xproc_monitor
+or
+.Fn xtc_xproc_link :
+the shadow process reads the channel, so its target is fixed when it
+starts.  Afterwards, and on a second call, it returns
+.Dv XTC_E_STATE .
+After the PARENT dies the channel closes, so
+.Fn xtc_xproc_parent_send
+returns
+.Dv XTC_E_INVAL
+and the child's own pump shuts the child down, which is the existing
+contract for a parent that goes away.
 .Pp
 .Fn xtc_xproc_monitor
 monitors the child from the calling fiber.  When the child exits,
@@ -184,6 +255,76 @@ is the child-side entry that
 .Fn xtc_xproc_spawn
 arranges automatically; it is public so a re-exec'd child can re-enter
 its runtime.
+.Ss A child process as a supervised child
+Name
+.Fn xtc_xproc_child_body
+as an
+.Vt xtc_child_spec_t Ns 's
+.Va fn ,
+with a
+.Vt const xtc_xproc_sup_t *
+as its
+.Va arg ,
+and the supervised child IS a child PROCESS running the registered
+.Va entry .
+The supervisor's whole policy then applies with nothing added to it:
+.Dv XTC_RESTART_PERMANENT
+or
+.Dv XTC_RESTART_TRANSIENT ,
+the restart intensity
+.Pq Va max_restarts No in Va period_ns ,
+and the restart backoff
+.Pq Va restart_delay_ns , Va restart_delay_max_ns .
+The spec is an ORDINARY one, because this is a process body and not a new
+spec kind, so the supervisor needs to know nothing about processes.
+.Pp
+The body spawns the process with
+.Fn xtc_xproc_spawn_entry ,
+monitors it, and exits with the SAME reason and kind the child did.  So a
+child process killed by a signal reaches the supervisor as
+.Dv XTC_DOWN_KIND_SIGNAL ,
+a nonzero exit as
+.Dv XTC_DOWN_KIND_EXIT
+with that code, and a clean exit as
+.Dv XTC_DOWN_KIND_CLEAN
+-- which is what a TRANSIENT spec needs in order to leave a child that
+finished alone and restart one that crashed.  Each restart spawns a FRESH
+process.  A spawn that fails, or a malformed
+.Vt xtc_xproc_sup_t ,
+ends the incarnation with that error, so the supervisor's intensity and
+backoff govern the retry rather than a loop inside the body.
+.Pp
+.Dv XTC_APP_SHUTDOWN_MSG
+(an
+.Xr xtc_app 3
+drain) is forwarded to the child process and the body then waits for it
+to end, so a drain covers the process;
+.Fn xtc_xproc_destroy Ns 's
+bounded
+.Dv SIGTERM / Dv SIGKILL
+is the backstop for a child that ignores it.
+.Va recv_to ,
+if set, is the process that receives this child's
+.Fn xtc_xproc_parent_send
+messages, exactly as
+.Fn xtc_xproc_recv_from
+would arrange; it must outlive the restarts, since each incarnation
+re-arms the relay to it.  A supervisor started with
+.Va wait_children
+waits for this child, which is up once its process exists and is
+monitored.
+.Pp
+The
+.Vt xtc_xproc_sup_t ,
+its
+.Va entry
+name and its
+.Va arg
+bytes must outlive the supervisor, and
+.Va entry
+must be registered with
+.Fn xtc_xproc_register_entry
+in code that runs in both the parent and the child image.
 .Pp
 .Fn xtc_xproc_win_child_maybe
 is wired as the first statement of
@@ -229,6 +370,35 @@ code (notably
 where
 .Xr fork 2
 is unavailable).
+.Fn xtc_xproc_recv_from
+returns
+.Dv XTC_OK ,
+.Dv XTC_E_INVAL
+for a NULL or destroyed handle,
+or
+.Dv XTC_E_STATE
+when a monitor or link already owns the channel's reader side, on a
+second call, or off a process with
+.Fa to
+set to
+.Dv XTC_PID_NONE .
+.Fn xtc_xproc_parent_send
+returns
+.Dv XTC_OK ,
+.Dv XTC_E_STATE
+in a process that is not an
+.Nm xtc_xproc
+child,
+.Dv XTC_E_RANGE
+above
+.Dv XTC_XPROC_MSG_MAX ,
+or
+.Dv XTC_E_INVAL
+for a NULL
+.Fa msg
+with a nonzero
+.Fa len
+or once the parent has gone.
 .Fn xtc_xproc_os_pid
 returns the OS pid or -1.
 .Fn xtc_xproc_child_main
@@ -255,8 +425,12 @@ to another one.
 .Fn xtc_xproc_destroy
 returns no value.
 .Sh NOTES
-POSIX only; the Windows build declines every entry point with
-.Dv XTC_E_NOSYS .
+.Fn xtc_xproc_spawn
+is POSIX only (a raw function pointer cannot cross process creation); the
+portable
+.Fn xtc_xproc_spawn_entry
+and everything built on it -- send, receive, monitor, link, destroy --
+work on Windows too.
 .Pp
 Because cross-fork spawn uses a real
 .Xr fork 2
@@ -264,7 +438,12 @@ and
 .Xr waitpid 2 ,
 it is deliberately NOT reachable by the deterministic simulator (the sim
 is single-process and cannot observe a real child's schedule) -- the same
-boundary that keeps native AIO and the thread pool out of the sim.  It is
+boundary that keeps native AIO and the thread pool out of the sim.  The child-to-parent
+direction is the same: the frames cross a real socket between real
+processes.  What IS sim-reachable is the portable child-entry registry
+that both platforms resolve a child body through
+.Pq test/sim/test_sim_xproc.c .
+The rest is
 covered by the unit test tier
 .Pq test/m10/test_xproc.c ;
 a future DST model would run both sides as loops over a simulated

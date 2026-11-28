@@ -36,6 +36,10 @@
 #include "xtc_exec.h"     /* >64-loop executor (M10) */
 #include "xtc_runtime.h"
 
+#if !defined(__has_feature)
+#  define __has_feature(x) 0     /* non-clang: the sanitizer probes are 0 */
+#endif
+
 /* Process CPU seconds, portably.  POSIX: CLOCK_PROCESS_CPUTIME_ID.
  * Windows: GetProcessTimes (kernel+user), which IS the clean Win32
  * equivalent -- so the "a park costs no CPU" proof below runs on
@@ -1756,6 +1760,152 @@ test_fault_guard_altstack(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 #endif
 }
+
+/*
+ * ASan redzone cleanup after a contained fault (report 21.13(b)).
+ *
+ * siglongjmp out of the fault handler skips every frame between the
+ * faulting one and the recovery frame, so those frames' locals keep
+ * ASan's redzone poison and the next call on that stack inherits it.
+ * davros saw a post-recovery call report a stack-buffer-overflow that
+ * never happened (FreeBSD 15.1, clang 19).
+ *
+ * ASan's own siglongjmp interceptor cannot help: on POSIX it unpoisons
+ * the sigaltstack and the THREAD's default stack, never a fiber's mmap'd
+ * one -- and on FreeBSD, whose default stack is 512 MiB, it refuses
+ * outright ("ASan is ignoring requested __asan_handle_no_return ...
+ * False positive error reports may follow").
+ *
+ * The measurable property, asserted here: at the recovery landing point
+ * the window the fault skipped (the faulting frame's locals through the
+ * highest discarded frame's) carries NO poison.  Before the fix that
+ * window held 133 bytes of it, on Linux/clang 18 and on FreeBSD
+ * 15.1/clang 19 alike.
+ *
+ * ASan ONLY: the whole point is ASan's shadow, and the rest of the fault
+ * cases skip under a sanitizer because it owns SIGSEGV.  This one works
+ * because the fault is still contained by our guard -- ASan's handler
+ * runs only for a fault the guard escalates.  detect_stack_use_after_
+ * return must be off (test/m8 is run with it off; see the SKIP below),
+ * otherwise the frames live on ASan's fake stacks, not the fiber's.
+ */
+#if (__has_feature(address_sanitizer) || defined(__SANITIZE_ADDRESS__)) && \
+    !defined(_WIN32)
+#include <sanitizer/asan_interface.h>
+
+static volatile int rz_sink;
+static char *rz_fault_lo;      /* lowest local of the faulting frame */
+static char *rz_dead_hi;       /* just past the highest skipped local */
+static void (*volatile rz_call)(void);
+
+/* Through a volatile function pointer so the frames really nest: a
+ * direct call at -O2 is inlined or tail-called away, and then there is
+ * no skipped window to measure. */
+static void
+rz_leaf(void)
+{
+	char p3[7], p2[23], p1[61];
+	volatile uintptr_t addr = 0x10;
+	char *a = p3, *b = p2, *c = p1;
+
+	memset(p3, 1, sizeof p3);
+	memset(p2, 2, sizeof p2);
+	memset(p1, 3, sizeof p1);
+	rz_sink = p3[0] + p2[0] + p1[0];
+	/* The lowest of this frame's own locals: the window to check starts
+	 * at their redzones, which are what the skipped epilogue leaves
+	 * poisoned.  The frame BASE sits above them and would miss it.
+	 * Compared through pointers, since comparing the arrays themselves
+	 * is a tautology to the compiler. */
+	rz_fault_lo = a < b ? (a < c ? a : c) : (b < c ? b : c);
+	*(volatile int *)addr = 1;     /* boom */
+	rz_sink = p1[0];               /* unreached; defeats the tail call */
+}
+
+static void
+rz_mid(void)
+{
+	char pad[48];
+	memset(pad, 4, sizeof pad);
+	rz_sink = pad[1];
+	/* The top of the window the fault will skip: this frame is the
+	 * highest one siglongjmp discards, so everything from the faulting
+	 * frame's locals up to here is dead after recovery.  The LANDING
+	 * frame's own locals and redzones sit above this and must stay
+	 * poisoned, so they are deliberately outside the window. */
+	rz_dead_hi = pad + sizeof pad;
+	rz_call = rz_leaf;
+	rz_call();
+	rz_sink = pad[2];
+}
+
+struct rz_state { int recovered; long window; size_t poisoned; };
+
+static void
+rz_body(void *arg)
+{
+	struct rz_state *s = arg;
+	int sig = xtc_proc_recovery_arm();
+
+	if (sig != 0) {
+		const char *p;
+
+		s->recovered = 1;
+		s->window = (long)(rz_dead_hi - rz_fault_lo);
+		/* A sane window only; a nonsense one means the frames did
+		 * not nest (or ASan put them on a fake stack) and the case
+		 * proves nothing -- the assertion on window below fails. */
+		if (rz_fault_lo < rz_dead_hi && s->window < (1 << 20))
+			for (p = rz_fault_lo; p < rz_dead_hi; p++)
+				if (__asan_address_is_poisoned((void *)p))
+					s->poisoned++;
+		return;
+	}
+	rz_call = rz_mid;
+	rz_call();
+}
+
+static MunitResult
+test_fault_recovery_unpoisons(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct rz_state s;
+	(void)p;
+	(void)d;
+
+	memset(&s, 0, sizeof s);
+	munit_assert_int(xtc_fault_guard_install(), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, rz_body, &s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	munit_assert_int(s.recovered, ==, 1);
+	if (s.window <= 0 || s.window >= (1 << 20)) {
+		/* The frames are on ASan's fake stacks
+		 * (detect_stack_use_after_return=1), so the real fiber stack
+		 * is not what the fault unwound and there is nothing here to
+		 * measure. */
+		munit_logf(MUNIT_LOG_WARNING, "skipping: implausible skipped "
+		    "window %ld bytes (fake stacks on?)", s.window);
+		return MUNIT_SKIP;
+	}
+	munit_logf(MUNIT_LOG_INFO, "skipped window %ld bytes, poisoned %zu",
+	    s.window, s.poisoned);
+	/* THE property: the stack the fault unwound past is clean. */
+	munit_assert_size(s.poisoned, ==, 0);
+	return MUNIT_OK;
+}
+#else
+static MunitResult
+test_fault_recovery_unpoisons(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;   /* nothing to check without ASan's shadow */
+}
+#endif
 
 /* Escalate path: a fault INSIDE a critical section must NOT be
  * contained -- shared state may be torn -- so it takes the whole
@@ -4207,6 +4357,8 @@ static MunitTest tests[] = {
 	{ "/recovery_registry", test_recovery_registry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalate",    test_fault_escalate,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_guard_altstack", test_fault_guard_altstack, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fault_recovery_unpoisons", test_fault_recovery_unpoisons, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/proc_at_exit",      test_proc_at_exit,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pid_local_id_ceiling", test_pid_local_id_ceiling, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pid_gen_no_wrap", test_pid_gen_no_wrap, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

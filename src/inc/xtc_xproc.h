@@ -70,9 +70,12 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * PUBLIC: void xtc_xproc_destroy __P((xtc_xproc_t *));
  * PUBLIC: long xtc_xproc_os_pid __P((const xtc_xproc_t *));
  * PUBLIC: int  xtc_xproc_send __P((xtc_xproc_t *, const void *, size_t));
+ * PUBLIC: int  xtc_xproc_recv_from __P((xtc_xproc_t *, xtc_pid_t, xtc_pid_t *));
+ * PUBLIC: int  xtc_xproc_parent_send __P((const void *, size_t));
  * PUBLIC: int  xtc_xproc_monitor __P((xtc_xproc_t *, uint64_t *));
  * PUBLIC: int  xtc_xproc_link __P((xtc_xproc_t *));
  * PUBLIC: int  xtc_xproc_child_main __P((int, xtc_xproc_root_fn, void *));
+ * PUBLIC: void xtc_xproc_child_body __P((void *));
  * PUBLIC: int  xtc_xproc_win_child_maybe __P((int, char **));
  */
 
@@ -133,8 +136,70 @@ XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
 
 /* Send a byte payload (copied) to the child's root proc.  It arrives in
  * the child root's mailbox as an ordinary xtc_recv message.  Returns
- * XTC_E_INVAL if the channel is closed. */
+ * XTC_E_INVAL if the channel is closed, or XTC_E_RANGE above
+ * XTC_XPROC_MSG_MAX. */
 XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
+
+/*
+ * The largest message either direction carries (2.4).  A frame bigger
+ * than this is refused with XTC_E_RANGE at the sender, and a received
+ * one ends the relay rather than allocating it: the channel is a control
+ * path, and bulk data belongs in shared memory (xtc_slab with
+ * XTC_SLAB_SHARED_MEMORY) with a message naming the offset.
+ */
+#define XTC_XPROC_MSG_MAX  (1u * 1024 * 1024)
+
+/*
+ * Child-to-parent messages (2.4).
+ *
+ * xtc_xproc_parent_send, called in the CHILD, sends a byte payload
+ * (copied) to the parent.  It is addressed to whichever proc the parent
+ * named with xtc_xproc_recv_from; until the parent calls that, the
+ * message waits in the channel.  Any proc in the child may call it (its
+ * senders are serialized), and from a fiber it parks rather than blocking
+ * the child's loop thread.  Returns XTC_OK; XTC_E_STATE in a process
+ * that is not an xtc_xproc child; XTC_E_RANGE above XTC_XPROC_MSG_MAX;
+ * XTC_E_INVAL for a NULL msg with a nonzero len.
+ *
+ * xtc_xproc_recv_from, called in the PARENT, names the proc `to` that
+ * receives this child's messages (XTC_PID_NONE = the calling proc), and
+ * in *out_from (may be NULL) the pid they will arrive FROM.  Each
+ * message arrives as an ordinary xtc_recv message, so the receiver needs
+ * nothing new to read them.
+ *
+ * That pid is the same one the child's DOWN comes from (the internal
+ * shadow proc reports both), which is what makes the two ordered: the
+ * messages and the DOWN sit in one mailbox from one sender, every
+ * delivered message is queued before the shadow exits, so the DOWN is
+ * necessarily LAST -- a receiver that sees the DOWN has already seen
+ * every message the child sent.  Tell them apart the usual way:
+ * xtc_down_decode_ex accepts the DOWN and rejects a child message, and
+ * only the DOWN carries XTC_MSG_SYS (xtc_recv_match_ex's msg_info).  A
+ * child message is never confused with one from another proc, because no
+ * other proc has that pid.
+ *
+ * Back-pressure reaches the CHILD.  A delivery into a full mailbox waits
+ * for room instead of dropping the message, which stops the parent
+ * reading the channel, so the channel fills and the child's next
+ * xtc_xproc_parent_send blocks in turn.  Nothing is queued without bound
+ * on the parent, and nothing is silently lost.  A receiver that exits
+ * ends the relay (the remaining messages are discarded); the child's DOWN
+ * is still delivered to its monitors.
+ *
+ * Call xtc_xproc_recv_from BEFORE xtc_xproc_monitor or xtc_xproc_link:
+ * the shadow reads the channel, so its target is fixed when it starts.
+ * Afterwards it returns XTC_E_STATE, as it does for a second call.  It
+ * returns XTC_E_STATE off a proc with `to` NONE, and XTC_E_INVAL for a
+ * NULL or destroyed handle.
+ *
+ * After the PARENT dies the child's send fails: the channel closes, so
+ * xtc_xproc_parent_send returns XTC_E_INVAL, and the child's own pump
+ * sees the close and shuts the child down -- the existing contract for a
+ * parent that goes away.
+ */
+XTC_API int  xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to,
+                                 xtc_pid_t *out_from);
+XTC_API int  xtc_xproc_parent_send(const void *msg, size_t len);
 
 /*
  * Monitor the child from the calling fiber: when the child exits or
@@ -170,6 +235,60 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * is public so a re-exec'd child (a future extension) can re-enter.
  */
 XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg);
+
+/*
+ * An xtc_xproc child as a SUPERVISED child (2.4).
+ *
+ * Name xtc_xproc_child_body as an xtc_child_spec_t's fn and a const
+ * xtc_xproc_sup_t * as its arg, and the supervised child IS a child
+ * PROCESS running `entry`.  The supervisor's whole policy then applies
+ * unchanged -- XTC_RESTART_PERMANENT or _TRANSIENT, the restart
+ * intensity (opts.max_restarts in opts.period_ns), and the restart
+ * backoff (spec.restart_delay_ns / _max_ns) -- because the spec is an
+ * ORDINARY one: this is a proc body, not a new spec kind, so nothing
+ * about the spec's layout changes and the supervisor needs to know
+ * nothing about processes.
+ *
+ *   - The body spawns the process with xtc_xproc_spawn_entry, monitors
+ *     it, and exits with the SAME reason and kind the child did.  So a
+ *     child process killed by a signal reaches the supervisor as
+ *     XTC_DOWN_KIND_SIGNAL, a nonzero exit as _EXIT with that code, and a
+ *     clean exit as _CLEAN -- which is what a TRANSIENT spec needs in
+ *     order to leave a child that finished alone and restart one that
+ *     crashed.  Each restart spawns a FRESH process.
+ *   - A spawn that fails ends the incarnation with that error, so the
+ *     supervisor's intensity and backoff govern the retry rather than a
+ *     loop inside the body.
+ *   - XTC_APP_SHUTDOWN_MSG (an xtc_app drain) is forwarded to the child
+ *     process, and the body then waits for it to end, so the drain covers
+ *     the process; xtc_xproc_destroy's bounded SIGTERM/SIGKILL is the
+ *     backstop for a child that ignores it.
+ *   - recv_to (optional) is the proc the child's xtc_xproc_parent_send
+ *     messages are delivered to, exactly as xtc_xproc_recv_from would.
+ *     It must be a proc that outlives the restarts, since each
+ *     incarnation re-arms it; XTC_PID_NONE = the child's messages are not
+ *     relayed.
+ *   - A supervisor started with wait_children waits for this child: it is
+ *     up once its process exists and is monitored.
+ *
+ * The xtc_xproc_sup_t, its entry name and its arg bytes must outlive the
+ * supervisor.  `entry` must be registered with xtc_xproc_register_entry
+ * in code that runs in both the parent and the child image, and the
+ * binary must call xtc_xproc_win_child_maybe first thing in main(), as
+ * xtc_xproc_spawn_entry always requires.
+ */
+typedef struct xtc_xproc_sup {
+	size_t      size;      /* sizeof(xtc_xproc_sup_t) */
+	const char *entry;     /* xtc_xproc_register_entry name (required) */
+	const char *name;      /* optional, for logs */
+	const void *arg;       /* copied to each incarnation (or NULL) */
+	size_t      arg_len;
+	xtc_pid_t   recv_to;   /* child messages go here (NONE = nowhere) */
+} xtc_xproc_sup_t;
+
+#define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }
+
+XTC_API void xtc_xproc_child_body(void *arg);
 
 /*
  * The re-exec'd child image's entry point, on every platform (the name

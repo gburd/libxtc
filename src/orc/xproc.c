@@ -30,6 +30,9 @@
 #include "os_sharp.h"      /* __os_env_get */
 #include "os_time.h"       /* __os_sleep_ns: child start-up retry */
 #include "xtc_inject.h"    /* xproc.shadow.wait_fail: the shadow's NOCONNECTION path */
+#include "xtc_sync.h"      /* xtc_amutex: the child's send serialization */
+#include "os_thread.h"     /* __os_call_once: lazy creation of that mutex */
+#include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
 
 #include <string.h>
 #include <pthread.h>
@@ -98,6 +101,37 @@ struct child_root_ctx {
 	xtc_xproc_root_fn root_fn;
 	void             *arg;      /* copy of the parent's arg bytes */
 };
+
+/*
+ * The child's end of the control channel, published by
+ * xtc_xproc_child_main for xtc_xproc_parent_send (2.4).  A child process
+ * has exactly one, and only its own runtime writes this, so a plain
+ * atomic is enough; -1 means "this process is not an xtc_xproc child".
+ */
+static int64_t __xproc_child_ctrl = -1;
+
+/*
+ * Serializes the child's writes to the control channel.  The parent's
+ * reader takes whole frames, so two procs calling
+ * xtc_xproc_parent_send() at once must not interleave their bytes in
+ * one.  The parent needs no such lock: its sends come from the one proc
+ * that owns the handle.
+ *
+ * An xtc_amutex, not a pthread mutex: xtc_net_send_frame PARKS the
+ * calling fiber when the channel is not writable, and a plain mutex held
+ * across that park blocks the whole OS thread, so a second sender fiber
+ * on the same loop could never run to drain it -- a self-deadlock.  The
+ * amutex parks the waiter instead.  Created once, lazily, and never
+ * destroyed, which is right for a process-global.
+ */
+static xtc_amutex_t *__xproc_child_send_lock;
+static __os_once_t   __xproc_child_send_once = XTC_OS_ONCE_INIT;
+
+static void
+__xproc_child_send_lock_init(void)
+{
+	(void)xtc_amutex_create(&__xproc_child_send_lock);
+}
 
 /* The child's root proc: run the user's root_fn with its arg.  Messages
  * the parent sends with xtc_xproc_send are delivered to THIS proc's
@@ -185,6 +219,53 @@ child_pump_proc(void *a)
 	}
 }
 
+/* ---- child-to-parent messages (2.4) --------------------------------
+ *
+ * A socketpair (POSIX) and a loopback TCP pair (Windows) are both
+ * bidirectional, so the child answers on the SAME channel the parent's
+ * xtc_xproc_send uses.  Each direction has one reader and one writer, so
+ * the two never interleave with each other; only the child's own
+ * concurrent senders need the lock above.
+ *
+ * On the parent, xtc_xproc_recv_from arms the SHADOW proc to read those
+ * frames and deliver each into a receiver's mailbox.  Having the shadow
+ * -- the proc whose exit IS the child's DOWN -- do the relaying is what
+ * makes the ordering a fact rather than a hope: the messages and the
+ * DOWN come from one pid, into one mailbox, and the shadow exits only
+ * after its last delivery, so the DOWN is necessarily last.
+ */
+
+int
+xtc_xproc_parent_send(const void *msg, size_t len)
+{
+	int64_t fd;
+	int rc;
+
+	if (len > 0 && msg == NULL)
+		return XTC_E_INVAL;
+	if (len > XTC_XPROC_MSG_MAX)
+		return XTC_E_RANGE;
+	fd = xtc_atomic_load_i64(&__xproc_child_ctrl, xtc_mo_acquire);
+	if (fd < 0)
+		return XTC_E_STATE;   /* not an xtc_xproc child */
+	(void)__os_call_once(&__xproc_child_send_once,
+	    __xproc_child_send_lock_init);
+	if (__xproc_child_send_lock == NULL)
+		return XTC_E_NOMEM;
+	if ((rc = xtc_amutex_lock(__xproc_child_send_lock, -1)) != XTC_OK)
+		return rc;
+	rc = xtc_net_send_frame((int)fd, msg, len);
+	(void)xtc_amutex_unlock(__xproc_child_send_lock);
+	return rc;
+}
+
+/*
+ * How long the parent's shadow spends on one side of its alternation
+ * before checking the other: it bounds how long a relayed message waits
+ * behind an exit check, and how long an exit waits behind a read.
+ */
+#define XPROC_INBOX_SLICE_NS  (20LL * 1000 * 1000)
+
 #if !defined(_WIN32)
 
 #include <sys/wait.h>
@@ -234,6 +315,9 @@ struct xtc_xproc {
 	int                ctrl_fd;  /* parent end (owned by os) */
 	xtc_pid_t          shadow;   /* local proc mirroring the child's fate */
 	int                have_shadow;
+	/* xtc_xproc_recv_from: the proc the shadow relays child messages to
+	 * (XTC_PID_NONE = none, the shadow only waits for the exit). */
+	xtc_pid_t          inbox_to;
 };
 
 
@@ -278,6 +362,12 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	/* The control fd must be non-blocking so recv_frame parks the pump
 	 * fiber instead of blocking the child's loop thread. */
 	(void)xtc_net_setnonblock(ctrl_fd);
+	/* Publish the channel for xtc_xproc_parent_send (2.4): from here on
+	 * any proc in this child can answer the parent.  The pump below owns
+	 * the inbound direction; a socketpair is bidirectional, so the two
+	 * do not contend. */
+	xtc_atomic_store_i64(&__xproc_child_ctrl, (int64_t)ctrl_fd,
+	    xtc_mo_release);
 
 	rctx.root_fn = root_fn;
 	rctx.arg = arg;
@@ -393,11 +483,109 @@ child_fn(int ctrl_fd, void *a)
 /* ---- parent side --------------------------------------------------- */
 
 /* The shadow proc: wait for the child, decode its status, and exit with
- * the matching reason so a monitor of THIS proc sees the child's fate. */
+ * the matching reason so a monitor of THIS proc sees the child's fate.
+ * With an inbox target (xtc_xproc_recv_from) it ALSO relays the child's
+ * xtc_xproc_parent_send frames into that proc's mailbox while it waits.
+ */
 struct shadow_ctx {
 	struct __xproc_os *hold;   /* the shadow's OWN reference */
 	int                ctrl_fd;
+	xtc_pid_t          inbox_to;  /* NONE = relay nothing */
 };
+
+/*
+ * Deliver one frame to the inbox, or stop relaying if it cannot be
+ * delivered.  Returns 1 if a frame was taken from the channel, 0 if
+ * there was none (and sets *eof when the channel has ended).
+ *
+ * Waiting for room rather than dropping is deliberate: a child's result
+ * is not a datagram.  Parking here stops this shadow reading the
+ * channel, so the channel fills and the child's own parent_send blocks
+ * in turn -- the back-pressure reaches the producer instead of being
+ * absorbed by an unbounded parent-side queue.  A receiver that has
+ * exited, a frame past the cap, or a channel that ended all stop the
+ * relay; the shadow still owes its DOWN, so its caller keeps waiting.
+ */
+static int
+__shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
+{
+	void *frame = NULL;
+	size_t flen = 0;
+	int rc;
+
+	rc = xtc_net_recv_frame(s->ctrl_fd, &frame, &flen,
+	    XTC_XPROC_MSG_MAX, timeout_ns);
+	if (rc == XTC_OK && frame != NULL && flen > 0) {
+		if (xtc_send_wait(s->inbox_to, frame, flen, -1) != XTC_OK)
+			s->inbox_to = XTC_PID_NONE;
+		__os_free(frame);
+		return 1;
+	}
+	if (frame != NULL)
+		__os_free(frame);
+	/* XTC_E_INVAL is end-of-channel (the peer closed, or closed
+	 * mid-frame); XTC_E_RANGE means the peer is out of step.  Either way
+	 * there is nothing more to relay. */
+	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE) {
+		s->inbox_to = XTC_PID_NONE;
+		if (eof != NULL)
+			*eof = 1;
+	}
+	return rc == XTC_OK;   /* an empty frame still counts as progress */
+}
+
+/*
+ * Relay what the child has sent, then report whether it has exited.
+ * Returns 1 once the wait is done (status in *status, its rc in *wrc), 0
+ * to be called again.
+ *
+ * The shadow alternates: take a frame if one is there, else give the
+ * child a slice to exit in.  The slice bounds each side's wait on the
+ * other, so neither starves.  Without an inbox the caller parks in
+ * xtc_osproc_wait forever instead, as it always did.
+ *
+ * NB: once the child HAS exited, the channel is drained before the step
+ * reports done.  A child that sends and then dies at once -- the shape a
+ * crashing worker has, and the shape a supervised child body produces --
+ * leaves its last frames sitting unread in the socket buffer, and the
+ * exit is then observable at the same instant they are.  Reporting the
+ * exit first would discard them, and the ordering this relay promises
+ * (every message before the DOWN) would be false.  Measured: without the
+ * drain, FreeBSD 15.1 lost 20 of 20 such messages while Linux lost none,
+ * so it is a race that one platform's timing merely hides.  The drain
+ * terminates because the child is dead and held the only other end: the
+ * reads run to end-of-channel, with no timeout to wait out.
+ */
+static int
+__shadow_relay_step(struct shadow_ctx *s, int *status, int *wrc)
+{
+	int eof = 0;
+
+	if (__shadow_relay_one(s, XPROC_INBOX_SLICE_NS, &eof)) {
+		*wrc = xtc_osproc_try_wait(s->hold->os, status);
+		if (*wrc != XTC_OK)
+			return 0;            /* still running: keep relaying */
+	} else {
+		/* Nothing to relay this slice: give the child a slice to
+		 * exit in. */
+		*wrc = xtc_osproc_wait(s->hold->os, status,
+		    XPROC_INBOX_SLICE_NS);
+		if (*wrc != XTC_OK)
+			return 0;
+	}
+	/*
+	 * The child has exited.  Take everything it left behind before
+	 * saying so.  The loop ends on the first read that yields no frame:
+	 * end-of-channel (XTC_E_INVAL, the usual case, since the dead child
+	 * held the only other end) or an empty buffer (XTC_E_AGAIN at a zero
+	 * timeout).  Either way nothing more can arrive -- nobody is left to
+	 * write -- so one non-delivering read is the end of the data.
+	 */
+	while (!eof && !xtc_pid_is_none(s->inbox_to) &&
+	    __shadow_relay_one(s, 0, &eof))
+		continue;
+	return 1;
+}
 
 static void
 shadow_proc(void *a)
@@ -406,6 +594,7 @@ shadow_proc(void *a)
 	struct __xproc_os *hold = s->hold;
 	xtc_osproc_t *os = hold->os;
 	int status = 0;
+	int wrc;
 	int reason;
 	int kind;
 
@@ -417,8 +606,20 @@ shadow_proc(void *a)
 	/* Park until the child exits (never blocks the loop thread).  `os`
 	 * stays valid for the whole wait: this proc holds its own reference
 	 * and drops it only below, after the last access. */
-	if (xtc_inject_check("xproc.shadow.wait_fail") ||
-	    xtc_osproc_wait(os, &status, -1) != XTC_OK) {
+	if (xtc_inject_check("xproc.shadow.wait_fail")) {
+		wrc = XTC_E_INTERNAL;
+	} else if (xtc_pid_is_none(s->inbox_to)) {
+		wrc = xtc_osproc_wait(os, &status, -1);
+	} else {
+		/* Relaying: alternate reading the channel with checking the
+		 * child, until its exit is in hand.  Every message delivered
+		 * here is queued in the receiver's mailbox BEFORE this proc
+		 * exits, so the DOWN its exit sends necessarily arrives after
+		 * all of them. */
+		while (!__shadow_relay_step(s, &status, &wrc))
+			continue;
+	}
+	if (wrc != XTC_OK) {
 		/* The child's fate is unknowable: report NOCONNECTION as a
 		 * kind, not as exit code 4. */
 		__os_free(s);
@@ -694,6 +895,7 @@ xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len)
 {
 	if (p == NULL || p->ctrl_fd < 0) return XTC_E_INVAL;
 	if (len > 0 && msg == NULL) return XTC_E_INVAL;
+	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
 	return xtc_net_send_frame(p->ctrl_fd, msg, len);
 }
 
@@ -710,6 +912,7 @@ __xproc_ensure_shadow(xtc_xproc_t *p)
 	xtc_atomic_fetch_add_i32(&p->hold->refs, 1, xtc_mo_relaxed);
 	s->hold = p->hold;
 	s->ctrl_fd = p->ctrl_fd;
+	s->inbox_to = p->inbox_to;
 	/* Spawn the shadow; the caller binds to it BEFORE it can run
 	 * (spawn-then-monitor/link on the same loop is race-free: the shadow
 	 * cannot execute until the caller yields).  The shadow frees `s`
@@ -721,6 +924,31 @@ __xproc_ensure_shadow(xtc_xproc_t *p)
 		return rc;
 	}
 	p->have_shadow = 1;
+	return XTC_OK;
+}
+
+int
+xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to, xtc_pid_t *out_from)
+{
+	int rc;
+
+	if (p == NULL || p->os == NULL || p->ctrl_fd < 0)
+		return XTC_E_INVAL;
+	if (xtc_pid_is_none(to))
+		to = xtc_self();
+	if (xtc_pid_is_none(to))
+		return XTC_E_STATE;   /* no target given, and not on a proc */
+	/* The shadow reads the channel, so its target is fixed when it
+	 * starts: a monitor or link already armed owns the reader side. */
+	if (p->have_shadow)
+		return XTC_E_STATE;
+	p->inbox_to = to;
+	if ((rc = __xproc_ensure_shadow(p)) != XTC_OK) {
+		p->inbox_to = XTC_PID_NONE;
+		return rc;
+	}
+	if (out_from != NULL)
+		*out_from = p->shadow;
 	return XTC_OK;
 }
 
@@ -794,6 +1022,9 @@ struct xtc_xproc {
 	int           wait_failed; /* exit code unknowable: NOCONNECTION */
 	xtc_pid_t     shadow;
 	int           have_shadow;
+	/* xtc_xproc_recv_from: the proc the shadow relays child messages to
+	 * (XTC_PID_NONE = none, the shadow only waits for the exit). */
+	xtc_pid_t     inbox_to;
 };
 
 /* NTSTATUS unhandled-exception exit code -> POSIX signal number
@@ -905,8 +1136,44 @@ __xproc_exit_cb(PVOID ctx, BOOLEAN timedout)
  * latch; the exit callback's loop wakeup cuts the wait short.  No
  * cross-thread proc touch and no busy spin.  The bounded recv cap also
  * covers the case where the child exited before the shadow first
- * parked. */
+ * parked.
+ *
+ * With an inbox target (xtc_xproc_recv_from) it also relays the child's
+ * xtc_xproc_parent_send frames into that proc's mailbox between latch
+ * checks, exactly as the POSIX shadow does -- and, as there, every
+ * delivery is queued before this proc exits, so the DOWN comes last.
+ * The IOCP loop cannot park a fiber on an arbitrary socket's readability
+ * (see KNOWN_ISSUES), so the read is a bounded wait, not a park.
+ */
 struct win_shadow_ctx { struct xtc_xproc *p; };
+
+/* Deliver one child frame to the inbox; 1 if one was taken, 0 if there
+ * was none.  The Windows half of __shadow_relay_one, with the same
+ * wait-for-room and stop-relaying rules. */
+static int
+__win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
+{
+	void *frame = NULL;
+	size_t flen = 0;
+	int rc;
+
+	rc = xtc_net_recv_frame(p->ctrl_fd, &frame, &flen,
+	    XTC_XPROC_MSG_MAX, timeout_ns);
+	if (rc == XTC_OK && frame != NULL && flen > 0) {
+		if (xtc_send_wait(p->inbox_to, frame, flen, -1) != XTC_OK)
+			p->inbox_to = XTC_PID_NONE;
+		__os_free(frame);
+		return 1;
+	}
+	if (frame != NULL)
+		__os_free(frame);
+	/* Out of step, or the channel has ended: stop relaying.  The exit is
+	 * still reported by the caller. */
+	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL)
+		p->inbox_to = XTC_PID_NONE;
+	return rc == XTC_OK;
+}
+
 static void
 win_shadow_proc(void *a)
 {
@@ -920,10 +1187,20 @@ win_shadow_proc(void *a)
 	(void)xtc_proc_trap_exit(1);
 #endif
 	while (!xtc_atomic_load_i32(&p->exited, xtc_mo_seq_cst)) {
+		if (!xtc_pid_is_none(p->inbox_to)) {
+			(void)__win_relay_one(p, XPROC_INBOX_SLICE_NS);
+			continue;
+		}
 		if (xtc_recv(&m, &n, 20LL * 1000 * 1000) == XTC_OK && m) {
 			__os_free(m); m = NULL;
 		}
 	}
+	/* Exited: take what the child left in the channel before reporting
+	 * it, for the reason __shadow_relay_step drains on POSIX -- a child
+	 * that sends and dies at once must not lose its last messages, or
+	 * the ordering this relay promises is false. */
+	while (!xtc_pid_is_none(p->inbox_to) && __win_relay_one(p, 0))
+		continue;
 	__os_free(s);
 	if (p->wait_failed || xtc_inject_check("xproc.shadow.wait_fail")) {
 		/* As shadow_proc: the child's fate is unknowable. */
@@ -1043,6 +1320,7 @@ xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len)
 {
 	if (p == NULL || p->ctrl_fd < 0) return XTC_E_INVAL;
 	if (len > 0 && msg == NULL) return XTC_E_INVAL;
+	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
 	return xtc_net_send_frame(p->ctrl_fd, msg, len);
 }
 
@@ -1074,6 +1352,31 @@ __xproc_ensure_shadow_win(xtc_xproc_t *p)
 		}
 	}
 	p->have_shadow = 1;
+	return XTC_OK;
+}
+
+int
+xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to, xtc_pid_t *out_from)
+{
+	int rc;
+
+	if (p == NULL || p->proc == NULL || p->ctrl_fd < 0)
+		return XTC_E_INVAL;
+	if (xtc_pid_is_none(to))
+		to = xtc_self();
+	if (xtc_pid_is_none(to))
+		return XTC_E_STATE;   /* no target given, and not on a proc */
+	/* The shadow reads the channel, so its target is fixed when it
+	 * starts: a monitor or link already armed owns the reader side. */
+	if (p->have_shadow)
+		return XTC_E_STATE;
+	p->inbox_to = to;
+	if ((rc = __xproc_ensure_shadow_win(p)) != XTC_OK) {
+		p->inbox_to = XTC_PID_NONE;
+		return rc;
+	}
+	if (out_from != NULL)
+		*out_from = p->shadow;
 	return XTC_OK;
 }
 
@@ -1260,6 +1563,13 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	if (rc != XTC_OK)
 		return (rc < 0 && rc > -10) ? 240 - rc : 3;
 
+	/* Publish the channel for xtc_xproc_parent_send (2.4): from here on
+	 * any proc in this child can answer the parent.  The reader thread
+	 * below owns the inbound direction; a socket is bidirectional, so
+	 * the two do not contend. */
+	xtc_atomic_store_i64(&__xproc_child_ctrl, (int64_t)ctrl_fd,
+	    xtc_mo_release);
+
 	rctx.root_fn = root_fn;
 	rctx.arg = arg;
 	if (xtc_proc_spawn(loop, child_root_proc, &rctx, NULL, &root) != XTC_OK) {
@@ -1296,3 +1606,105 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 }
 
 #endif /* _WIN32 */
+
+/* ---- an xtc_xproc child as a supervised child (2.4) ----------------
+ *
+ * xtc_xproc_child_body is an ordinary proc body, so an ordinary
+ * xtc_child_spec_t supervises it: name it as spec.fn with an
+ * xtc_xproc_sup_t as spec.arg and the supervisor's whole policy applies
+ * unchanged -- PERMANENT or TRANSIENT, the restart intensity
+ * (max_restarts in period_ns), and the restart backoff
+ * (spec.restart_delay_ns, 2.4).  No new spec kind and no change to the
+ * spec's layout, which is why this shape was chosen over adding one: the
+ * supervisor needs to know nothing about processes.
+ *
+ * The body is the child process's local proxy.  It spawns the OS child,
+ * links its own fate to it, and exits with the SAME reason, so a crash of
+ * the child process reaches the supervisor exactly as a crashing fiber
+ * would, and the restart spawns a fresh process.  It is built entirely on
+ * the public surface above (spawn_entry, recv_from, monitor, destroy), so
+ * it needs no platform code of its own and works wherever
+ * xtc_xproc_spawn_entry does.
+ */
+
+/* Declared in xtc_xproc.h, like the rest of the xtc_xproc surface; no
+ * PUBLIC marker here so s_include does not also emit it into orc_ext.h. */
+void
+xtc_xproc_child_body(void *arg)
+{
+	xtc_xproc_sup_t sc = XTC_XPROC_SUP_INIT;
+	xtc_xproc_t *child = NULL;
+	xtc_loop_t *loop;
+	xtc_pid_t to;
+	uint64_t ref = 0;
+	int rc;
+
+	/* A bad spec arg ends this incarnation with the error, which its
+	 * supervisor sees and a TRANSIENT spec retries until its budget --
+	 * the same contract xtc_svr_child_main has for a bad arg. */
+	rc = arg == NULL ? XTC_E_INVAL :
+	                   __xtc_sized_in(&sc, NULL, sizeof sc, arg, 0);
+	if (rc == XTC_OK && sc.entry == NULL)
+		rc = XTC_E_INVAL;
+	if (rc != XTC_OK) {
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	if ((loop = __xtc_proc_self_loop(NULL)) == NULL) {
+		(void)xtc_exit_self(XTC_E_STATE);
+		return;
+	}
+	rc = xtc_xproc_spawn_entry(loop, sc.name, sc.entry, sc.arg,
+	    sc.arg_len, &child);
+	if (rc != XTC_OK) {
+		/* The process would not start.  Exiting with the failure makes
+		 * it the supervisor's decision, with its intensity and
+		 * backoff, rather than a silent retry loop here. */
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	/* Child messages go wherever the spec asked, or to this body, which
+	 * then forwards nothing -- a caller that wants them names a
+	 * receiver.  Armed BEFORE the monitor, as recv_from requires. */
+	to = xtc_pid_is_none(sc.recv_to) ? xtc_self() : sc.recv_to;
+	if (!xtc_pid_is_none(sc.recv_to))
+		(void)xtc_xproc_recv_from(child, to, NULL);
+	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
+		xtc_xproc_destroy(child);
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	/* Up: tell a supervisor started with wait_children that this child
+	 * has started, now that its process exists and is monitored. */
+	if (__xtc_proc_start_ack_wanted())
+		__xtc_proc_start_ack();
+
+	/*
+	 * Wait for the child's fate, forwarding what reaches us meanwhile.
+	 * An xtc_app drain (XTC_APP_SHUTDOWN_MSG) is passed to the child so
+	 * the drain covers the process too, and then we keep waiting for it
+	 * to end -- xtc_xproc_destroy's bounded SIGTERM/SIGKILL is the
+	 * backstop if it does not.
+	 */
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			continue;             /* a spurious wake: keep waiting */
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			__os_free(m);
+			/* Exit AS the child did, so the supervisor's policy
+			 * reads the process's fate: a clean exit is clean (a
+			 * TRANSIENT spec leaves it alone), a nonzero code or a
+			 * signal is a failure it restarts. */
+			xtc_xproc_destroy(child);
+			(void)__xtc_exit_self_kind(di.reason, (int)di.kind);
+			return;
+		}
+		if (xtc_app_is_shutdown_msg(m, n))
+			(void)xtc_xproc_send(child, m, n);
+		__os_free(m);
+	}
+}
