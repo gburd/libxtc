@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd June 3, 2026
+.Dd November 28, 2026
 .Dt XTC_OSPROC 3
 .Os
 .Sh NAME
@@ -130,7 +130,10 @@ backs
 .Fn xtc_osproc_wait
 so the caller parks on a readable descriptor with no process-wide
 .Dv SIGCHLD
-handler; elsewhere
+handler; on Windows the process handle is registered with the thread
+pool
+.Pq Fn RegisterWaitForSingleObject ,
+whose callback signals a notify the waiter parks on; elsewhere
 .Fn xtc_osproc_wait
 falls back to a cooperative
 .Xr waitpid 2
@@ -163,6 +166,127 @@ A
 (fork-only) callback runs in a half-initialised child and must
 restrict itself to async-signal-safe work until it re-initialises its
 own runtime.
+Neither the POSIX child nor the Windows one inherits the parent's
+descriptors: the POSIX child closes every descriptor at or above 3
+before the exec, and the Windows child is given a
+.Dv PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+holding nothing but the three standard handles, so the loop's sockets,
+a listening socket and a TLS connection stay behind.
+Without that list a Windows child inherits every inheritable handle of
+the parent, and a child holding a listening socket keeps its port open
+after the parent exits.
+.Ss Windows
+.Fn xtc_osproc_spawn
+runs the
+.Va argv
+program with
+.Fn CreateProcess .
+Windows takes one command line rather than an argument vector, so the
+spawn joins
+.Va argv
+the way
+.Fn CommandLineToArgvW
+(and the C run-time's own startup code) parses it back: an argument
+holding a space, a tab, a quote, or nothing at all is quoted, with the
+backslashes before a quote doubled.
+The program is resolved in the parent
+.Pq Fn SearchPath , No appending Pa .exe No to a name with no extension ,
+so
+.Fn CreateProcess
+is never left to split an unquoted path at a space and try each prefix
+.Pq it would run Pa C:/Program.exe No for Pa "C:/Program Files/x/y.exe" ,
+reading each separator here as a backslash.
+A name holding a path separator is used as it stands, as
+.Xr execvp 3
+does not search one; a bare name is looked for in
+.Ev PATH
+and nowhere else, which is the search
+.Xr execvp 3
+makes.
+.Fn SearchPath Ns 's
+default order would try this program's directory and the current
+directory first, so a file dropped in the working directory would run in
+place of the command the caller named; the path list is named
+explicitly to keep that from happening.
+With no
+.Ev PATH
+in the environment the search covers the system directory alone.
+An empty element of
+.Ev PATH
+means the current directory, on Windows and in
+.Xr execvp 3
+alike, so a
+.Ev PATH
+that asks for the current directory gets it on either platform; what
+the explicit list prevents is the current directory being searched when
+.Ev PATH
+does not ask for it.
+.Pp
+Two things decline with
+.Dv XTC_E_NOSYS
+rather than approximate.
+.Va opts->fn ,
+the fork-a-callback child, exists so the child starts as a copy of this
+process's address space, which no Windows primitive gives; the nearest
+thing is to re-run the program with a flag, which only the program
+itself can arrange.
+.Va opts->ctrl_socket
+exists to talk to such a child (the socketpair is inherited by the
+fork, and an exec'd program finds it in
+.Ev XTC_CTRL_FD ) ,
+so
+.Fn xtc_osproc_ctrl_fd
+is always -1 there,
+.Fn xtc_osproc_isolated_spawn
+and
+.Fn xtc_osproc_call
+decline, and a Windows parent that needs a channel to an exec'd child
+connects to it over
+.Xr xtc_net 3 .
+.Fn xtc_osproc_serve ,
+the child side, works wherever
+.Xr xtc_net 3
+does.
+.Pp
+Windows has no signals to send another process.
+.Fn xtc_osproc_signal
+maps
+.Dv SIGKILL ,
+.Dv SIGTERM
+and
+.Dv SIGINT
+to
+.Fn TerminateProcess ,
+which the child cannot handle, catch or delay, so a
+.Dv SIGTERM
+there is as abrupt as a
+.Dv SIGKILL ;
+every other signal returns
+.Dv XTC_E_NOSYS .
+A child that had already exited keeps its own status, as an unreaped
+POSIX zombie does under a
+.Xr kill 2 :
+.Fn TerminateProcess
+succeeds on an exited process without doing anything, so claiming the
+kill would relabel a clean exit as a signalled one.
+.Pp
+The status
+.Fn xtc_osproc_try_wait
+reports carries the
+.Xr waitpid 2
+encoding on Windows as well, so the
+.Fn WIFEXITED ,
+.Fn WEXITSTATUS ,
+.Fn WIFSIGNALED
+and
+.Fn WTERMSIG
+reading of it holds: a child this library terminated for a signal
+reports that signal, and any other exit reports the low 8 bits of its
+exit code.
+A Windows exit code is 32 bits wide, so one above 255 (including an
+unhandled exception's
+.Vt NTSTATUS )
+is truncated the way POSIX truncates one.
 .Sh RETURN VALUES
 .Fn xtc_osproc_spawn
 returns
@@ -170,20 +294,36 @@ returns
 on success, or
 .Dv XTC_E_INVAL ,
 .Dv XTC_E_NOMEM ,
-or
+.Dv XTC_E_NOTFOUND
+(no such program, where the parent resolves the name),
+.Dv XTC_E_NOSYS
+(an option this platform does not have: see
+.Sx Windows
+above, and
+.Xr xtc_sim 3
+for the simulator's model), or
 .Dv XTC_E_INTERNAL .
 The wait functions return
 .Dv XTC_OK
 (exited),
 .Dv XTC_E_AGAIN
 (running or timed out), or a negative error.
-On a platform without
-.Xr fork 2
-(Windows) every function returns
-.Dv XTC_E_NOSYS .
 .Sh SEE ALSO
 .Xr xtc_proc 3 ,
 .Xr xtc_net 3 ,
 .Xr xtc_sync 3
+.Sh HISTORY
+.Fn xtc_osproc_spawn
+and its lifecycle appeared in libxtc 1.x, POSIX-only.
+The Windows implementation of the
+.Va argv
+path, with
+.Fn xtc_osproc_wait ,
+.Fn xtc_osproc_try_wait
+and
+.Fn xtc_osproc_signal ,
+appeared in 2.4; before it every function returned
+.Dv XTC_E_NOSYS
+there.
 .Sh AUTHORS
 The XTC Project.

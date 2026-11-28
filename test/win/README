@@ -11,7 +11,7 @@ Build libxtc.a with MinGW (IOCP backend), then:
 
     gcc -std=c11 -O2 -g -D_WIN32_WINNT=0x0A00 -I <src>/src/inc \
         -o veh_contain.exe veh_contain.c libxtc.a \
-        -lntdll -lws2_32 -lmswsock -ldbghelp -lpthread
+        -lntdll -lws2_32 -lmswsock -ldbghelp -ladvapi32 -lpthread
 
     gcc ... -o veh_escalate.exe veh_escalate.c libxtc.a ...
 

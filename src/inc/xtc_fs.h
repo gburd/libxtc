@@ -119,10 +119,33 @@ XTC_API int xtc_fs_lstat(const char *path, xtc_fs_stat_t *out);
 XTC_API int xtc_fs_fstat(int fd, xtc_fs_stat_t *out);
 XTC_API int xtc_fs_exists(const char *path); /* returns 1 (yes) or 0 (no) */
 XTC_API int xtc_fs_unlink(const char *path);
-XTC_API int
-xtc_fs_rename(const char *from, const char *to); /* atomic replace */
+/* Replace `to` with `from` atomically.  On Windows the replace carries
+ * POSIX semantics (SetFileInformationByHandle, Windows 10 1607 and
+ * later), so it succeeds while another process holds `to` open; before
+ * that, or on a file system without the operation, it falls back to
+ * MoveFileEx, which fails with XTC_E_IO against an open `to`. */
+XTC_API int xtc_fs_rename(const char *from, const char *to);
 XTC_API int xtc_fs_mkdir(const char *path);
+/* mkdir with the mode the caller names (POSIX: masked by the umask, as
+ * mkdir(2) masks it).  Windows has no mode bits: a mode with no group
+ * and no other bits (0700) gets an explicit DACL naming the owner,
+ * SYSTEM and Administrators, so a directory of secrets is not readable
+ * by other users of the machine; any other mode takes the directory's
+ * inherited default.  The read, write and execute bits have no Windows
+ * meaning and are not mapped.  2.4. */
+XTC_API int xtc_fs_mkdir_mode(const char *path, unsigned mode);
 XTC_API int xtc_fs_rmdir(const char *path);
+
+/* Make the directory's own content durable: the entries a rename,
+ * create or unlink in it changed, not the data of the files in it.
+ * A crash after a rename whose directory was never synced can leave the
+ * directory without the new name although the renamed file's own
+ * xtc_fs_fsync returned.  POSIX opens the directory and fsyncs it; on
+ * Windows NTFS journals a directory entry before the rename returns and
+ * refuses a flush of a directory handle, so there XTC_OK means the
+ * entry needed no further forcing.  XTC_E_INVAL if path is not a
+ * directory.  2.4. */
+XTC_API int xtc_fs_sync_dir(const char *path);
 
 /* ---- directory change watch (2.4) ---- */
 /*

@@ -201,7 +201,7 @@ endif
 
 # Windows / Solaris extra platform libs (mirrors XTC_PLATFORM_LIBS).
 if host_sys == 'windows'
-  foreach l : ['ws2_32', 'ntdll', 'dbghelp', 'synchronization']
+  foreach l : ['ws2_32', 'ntdll', 'dbghelp', 'synchronization', 'advapi32']
     lib_deps += cc.find_library(l, required : false)
   endforeach
 elif host_sys == 'sunos'

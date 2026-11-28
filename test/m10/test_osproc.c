@@ -19,8 +19,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#if defined(_WIN32)
+#include <winsock2.h>    /* must precede windows.h */
+#include <ws2tcpip.h>
+#include <windows.h>
+#ifndef SIGKILL
+#define SIGKILL 9        /* not in the MSVC CRT's <signal.h>; the number
+                          * xtc_osproc_signal maps to TerminateProcess */
+#endif
+#ifndef SIGUSR1
+#define SIGUSR1 10       /* nor is this one, the signal it must refuse */
+#endif
+#else
 #include <unistd.h>
 #include <sys/wait.h>
+#endif
 
 #if !defined(_WIN32)
 
@@ -340,24 +353,492 @@ static MunitTest tests[] = {
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
-#else  /* _WIN32: xtc_osproc is XTC_E_NOSYS; smoke that the stubs link */
+#else  /* _WIN32 */
+
+/*
+ * Windows (2.4): the exec path, the wait, the status encoding and the
+ * terminating signal.  What is NOT here is what Windows does not have:
+ * opts.fn, the control socket, and the pre-exec descriptor sweep
+ * (whose Windows counterpart is the handle list, checked below by a
+ * child that cannot see the parent's socket).  Each decline is
+ * asserted, so a port that half-implements one is caught.
+ *
+ * The child is always cmd.exe, which every Windows host has, through
+ * the COMSPEC the parent resolves; a test must not depend on a shell
+ * from a developer tool being installed.
+ */
+#define WIN_CMD "cmd.exe"
+
+/* waitpid's WIFEXITED / WEXITSTATUS / WIFSIGNALED / WTERMSIG, which
+ * <sys/wait.h> would give: the Windows status carries the same
+ * encoding (see xtc_osproc.h), so the reading of it is the same. */
+#define WIFEXITED(st)    (((st) & 0x7f) == 0)
+#define WEXITSTATUS(st)  (((st) >> 8) & 0xff)
+#define WIFSIGNALED(st)  (((st) & 0x7f) != 0)
+#define WTERMSIG(st)     ((st) & 0x7f)
+
+/* ---- bad opts, and the two declines ---- */
+static int
+win_child_fn(int ctrl_fd, void *arg)
+{
+	(void)ctrl_fd; (void)arg;
+	return 0;
+}
 
 static MunitResult
-test_nosys(const MunitParameter p[], void *d)
+test_win_opts(const MunitParameter p[], void *d)
 {
+	char *const argv[] = { WIN_CMD, "/c", "exit 0", NULL };
+	char *const nosuch[] = { "xtc-no-such-program-42.exe", NULL };
+	char *const empty[] = { NULL };
 	xtc_osproc_t *h = NULL;
 	xtc_osproc_opts_t o;
-	char *const argv[] = { "cmd", NULL };
 	(void)p; (void)d;
+
+	munit_assert_int(xtc_osproc_spawn(NULL, &h), ==, XTC_E_INVAL);
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_INVAL);
+	o.argv = argv;
+	o.fn = win_child_fn;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_INVAL);
+
+	/* The fork-a-callback child declines, and so does the control
+	 * socket that exists to talk to one. */
+	o.argv = NULL;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_NOSYS);
+	o.fn = NULL;
+	o.argv = argv;
+	o.ctrl_socket = 1;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_NOSYS);
+	munit_assert_int(xtc_osproc_isolated_spawn("w", win_child_fn, NULL, &h),
+	    ==, XTC_E_NOSYS);
+
+	/* An empty argv, and a program that is not there. */
+	o.ctrl_socket = 0;
+	o.argv = empty;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_INVAL);
+	o.argv = nosuch;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_NOTFOUND);
+	return MUNIT_OK;
+}
+
+/*
+ * ---- a bare name is searched for in PATH, not in the current
+ * directory ----
+ * SearchPath's default order tries this program's directory and the
+ * current directory before PATH, so a file dropped in the working
+ * directory would run in place of the command the caller named.  Copy
+ * cmd.exe to a name no PATH directory has, chdir to its directory, and
+ * check the spawn does not find it.
+ *
+ * PATH is set to the system directory alone for the duration, for two
+ * reasons.  An inherited PATH may already hold the bait's directory
+ * (TEMP is on some hosts' PATH), which would make the search's
+ * finding it correct rather than a defect.  It may also hold an EMPTY
+ * element, which means the current directory in SearchPath and in
+ * execvp alike -- the gate host's own PATH has one -- so honoring it is
+ * the documented behaviour of both, and a test that forbade it would be
+ * asserting something neither platform promises.  What the fix actually
+ * buys is that the current directory is not searched when PATH does not
+ * ask for it, which is what this checks.
+ */
+static MunitResult
+test_win_no_cwd_search(const MunitParameter p[], void *d)
+{
+	char dir[512], bait[700], prev[512], sys[512], saved[4096];
+	const char *old_path;
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	char *argv[2];
+	int rc, had_path;
+	(void)p; (void)d;
+
+	munit_assert_int(GetCurrentDirectoryA((DWORD)sizeof prev, prev), >, 0);
+	munit_assert_int(GetSystemDirectoryA(sys, (UINT)sizeof sys), >, 0);
+	munit_assert_int(GetTempPathA((DWORD)sizeof dir, dir), >, 0);
+	(void)snprintf(bait, sizeof bait, "%sxtc-bait-%lu.exe", dir,
+	    (unsigned long)GetCurrentProcessId());
+	if (!CopyFileA("C:\\Windows\\System32\\cmd.exe", bait, FALSE))
+		return MUNIT_SKIP;        /* no cmd.exe to copy, or no room */
+	old_path = xtc_env_get("PATH");
+	had_path = old_path != NULL;
+	if (had_path) {
+		if (strlen(old_path) >= sizeof saved) {
+			(void)DeleteFileA(bait);
+			return MUNIT_SKIP;
+		}
+		(void)snprintf(saved, sizeof saved, "%s", old_path);
+	}
+	munit_assert_int(xtc_env_set("PATH", sys, 1), ==, XTC_OK);
+
+	argv[0] = strrchr(bait, '\\') + 1;   /* the bare name, no separator */
+	argv[1] = NULL;
 	memset(&o, 0, sizeof o);
 	o.size = sizeof o;
 	o.argv = argv;
-	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_E_NOSYS);
+	munit_assert_int(SetCurrentDirectoryA(dir), !=, 0);
+	rc = xtc_osproc_spawn(&o, &h);
+	munit_assert_int(SetCurrentDirectoryA(prev), !=, 0);
+	if (had_path)
+		(void)xtc_env_set("PATH", saved, 1);
+	(void)DeleteFileA(bait);
+	if (rc == XTC_OK) {
+		(void)xtc_osproc_signal(h, SIGKILL);
+		xtc_osproc_destroy(h);
+	}
+	munit_assert_int(rc, ==, XTC_E_NOTFOUND);
+
+	/* The other half of the contract: a PATH that DOES name the
+	 * directory finds it, so the refusal above is the current directory
+	 * being ignored and not the search being broken. */
+	if (!CopyFileA("C:\\Windows\\System32\\cmd.exe", bait, FALSE))
+		return MUNIT_OK;
+	munit_assert_int(xtc_env_set("PATH", dir, 1), ==, XTC_OK);
+	rc = xtc_osproc_spawn(&o, &h);
+	if (had_path)
+		(void)xtc_env_set("PATH", saved, 1);
+	if (rc == XTC_OK) {
+		(void)xtc_osproc_signal(h, SIGKILL);
+		xtc_osproc_destroy(h);
+	}
+	(void)DeleteFileA(bait);
+	munit_assert_int(rc, ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+/* Run cmd.exe /c `cmdline`, off a loop, and report its status. */
+static int
+win_run(const char *cmdline, int *status)
+{
+	char *const argv[] = { WIN_CMD, "/c", (char *)cmdline, NULL };
+	xtc_osproc_t *h = NULL;
+	xtc_osproc_opts_t o;
+	int spins, rc;
+
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	if ((rc = xtc_osproc_spawn(&o, &h)) != XTC_OK)
+		return rc;
+	munit_assert_int(xtc_osproc_pid(h), >, 0);
+	for (spins = 0; spins < 10000; spins++) {
+		rc = xtc_osproc_try_wait(h, status);
+		if (rc == XTC_OK)
+			break;
+		munit_assert_int(rc, ==, XTC_E_AGAIN);
+		Sleep(1);
+	}
+	/* The status is remembered, so a second reap gives the same one. */
+	if (rc == XTC_OK) {
+		int again = -1;
+		munit_assert_int(xtc_osproc_try_wait(h, &again), ==, XTC_OK);
+		munit_assert_int(again, ==, *status);
+		/* And a signal to a reaped child is refused, not sent. */
+		munit_assert_int(xtc_osproc_signal(h, SIGKILL), ==, XTC_E_INVAL);
+	}
+	xtc_osproc_destroy(h);
+	return rc;
+}
+
+/* ---- exec: the exit code reaches the status ---- */
+static MunitResult
+test_win_exec(const MunitParameter p[], void *d)
+{
+	char *const argv[] = { WIN_CMD, "/c", "exit 3", NULL };
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	HANDLE ph;
+	int st = -1;
+	(void)p; (void)d;
+
+	munit_assert_int(win_run("exit 0", &st), ==, XTC_OK);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 0);
+	munit_assert_int(win_run("exit 3", &st), ==, XTC_OK);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 3);
+
+	/* A signal to a child that has already exited, but has not been
+	 * reaped, must leave its own status alone.  TerminateProcess
+	 * succeeds on an exited process without doing anything, so a signal
+	 * that claimed the kill would relabel this clean exit 3 as killed.
+	 * The exit is waited for on a SECOND handle to the same process, so
+	 * nothing is reaped before the signal lands (the pid stays valid
+	 * while the spawn's own handle is open, which is what lets this
+	 * open it again). */
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+	ph = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)xtc_osproc_pid(h));
+	munit_assert_ptr_not_null(ph);
+	munit_assert_uint32(WaitForSingleObject(ph, 10000), ==, WAIT_OBJECT_0);
+	(void)CloseHandle(ph);
+	munit_assert_int(xtc_osproc_signal(h, SIGTERM), ==, XTC_OK);
+	munit_assert_int(xtc_osproc_try_wait(h, &st), ==, XTC_OK);
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 3);
+	return MUNIT_OK;
+}
+
+/*
+ * ---- an argument with a space survives the join ----
+ * Windows takes one command line, not an argument vector, so the spawn
+ * quotes each argument the way CommandLineToArgvW and the C run-time's
+ * startup code parse it back.  The child is this test binary again,
+ * which compares the argv its own run-time handed it against what the
+ * parent passed and exits 0 or 1: that puts both halves of the
+ * round-trip under test, with no shell's quoting rules in between.
+ */
+static const char *const g_quoting[] = {
+	"plain",
+	"one two three",
+	"",
+	"say \"hi\"",
+	"C:\\dir\\file",
+	"C:\\my dir\\",
+	"tab\there",
+	NULL
+};
+
+static MunitResult
+test_win_argv_quoting(const MunitParameter p[], void *d)
+{
+	char self[MAX_PATH];
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	char *argv[16];
+	int st = -1, i, spins;
+	(void)p; (void)d;
+
+	munit_assert_int(GetModuleFileNameA(NULL, self, MAX_PATH), >, 0);
+	argv[0] = self;
+	argv[1] = (char *)"--echo-argv";
+	for (i = 0; g_quoting[i] != NULL; i++)
+		argv[2 + i] = (char *)g_quoting[i];
+	argv[2 + i] = NULL;
+
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+	for (spins = 0; spins < 10000; spins++) {
+		if (xtc_osproc_try_wait(h, &st) == XTC_OK)
+			break;
+		Sleep(1);
+	}
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFEXITED(st));
+	/* 0: every argument arrived byte for byte.  1: one did not, and
+	 * the child named it on the inherited stderr. */
+	munit_assert_int(WEXITSTATUS(st), ==, 0);
+	return MUNIT_OK;
+}
+
+/* The --echo-argv child: 0 if argv[2..] is g_quoting, else 1. */
+static int
+win_echo_argv_child(int argc, char **argv)
+{
+	int i;
+
+	for (i = 0; g_quoting[i] != NULL; i++) {
+		if (2 + i >= argc) {
+			(void)fprintf(stderr, "argv[%d] missing, want [%s]\n",
+			    2 + i, g_quoting[i]);
+			return 1;
+		}
+		if (strcmp(argv[2 + i], g_quoting[i]) != 0) {
+			(void)fprintf(stderr, "argv[%d] is [%s], want [%s]\n",
+			    2 + i, argv[2 + i], g_quoting[i]);
+			return 1;
+		}
+	}
+	if (argc != 2 + i) {
+		(void)fprintf(stderr, "argc %d, want %d\n", argc, 2 + i);
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * ---- no handle leak into the child (25.1's other half) ----
+ * A listening socket the parent holds must not reach the child: with
+ * bInheritHandles TRUE and no handle list it would, and the child
+ * would keep the port open after the parent closed it.  So: listen,
+ * spawn a child that outlives the parent's close, close the listener,
+ * and bind the same port again.  A leaked handle makes the second bind
+ * fail.
+ */
+static MunitResult
+test_win_no_handle_leak(const MunitParameter p[], void *d)
+{
+	struct sockaddr_in a;
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	char *const argv[] = { WIN_CMD, "/c", "ping -n 3 127.0.0.1 >NUL",
+		NULL };
+	SOCKET s, s2;
+	WSADATA wsa;
+	int len = sizeof a, st = 0, spins;
+	(void)p; (void)d;
+
+	(void)WSAStartup(MAKEWORD(2, 2), &wsa);
+	s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	munit_assert_int(s == INVALID_SOCKET, ==, 0);
+	memset(&a, 0, sizeof a);
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	munit_assert_int(bind(s, (struct sockaddr *)&a, sizeof a), ==, 0);
+	munit_assert_int(getsockname(s, (struct sockaddr *)&a, &len), ==, 0);
+	munit_assert_int(listen(s, 1), ==, 0);
+
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+	munit_assert_int(closesocket(s), ==, 0);
+
+	/* The child is still running; the port must be free anyway. */
+	munit_assert_int(xtc_osproc_try_wait(h, &st), ==, XTC_E_AGAIN);
+	s2 = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	munit_assert_int(s2 == INVALID_SOCKET, ==, 0);
+	munit_assert_int(bind(s2, (struct sockaddr *)&a, sizeof a), ==, 0);
+	(void)closesocket(s2);
+
+	munit_assert_int(xtc_osproc_signal(h, SIGKILL), ==, XTC_OK);
+	for (spins = 0; spins < 10000; spins++) {
+		if (xtc_osproc_try_wait(h, &st) == XTC_OK)
+			break;
+		Sleep(1);
+	}
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFSIGNALED(st));
+	return MUNIT_OK;
+}
+
+/*
+ * ---- signal, and the wait on a loop ----
+ * A terminating signal ends a long-lived child and its status names
+ * that signal; a non-terminating one declines rather than pretending.
+ * The wait runs on a loop fiber, so it parks on the process handle's
+ * wait registration instead of spinning: the process CPU it costs is
+ * the proof (as in the POSIX /wait_with_mail case).
+ */
+static int    g_win_sig_ok;
+static double g_win_cpu;
+
+static double
+win_cpu_secs(void)
+{
+	FILETIME cr, ex, kt, ut;
+	ULARGE_INTEGER k, u;
+
+	if (!GetProcessTimes(GetCurrentProcess(), &cr, &ex, &kt, &ut))
+		return 0;
+	k.LowPart = kt.dwLowDateTime; k.HighPart = kt.dwHighDateTime;
+	u.LowPart = ut.dwLowDateTime; u.HighPart = ut.dwHighDateTime;
+	return (double)(k.QuadPart + u.QuadPart) / 1e7;
+}
+
+static void
+win_signal_proc(void *arg)
+{
+	char *const argv[] = { WIN_CMD, "/c", "ping -n 30 127.0.0.1 >NUL",
+		NULL };
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	int st = 0;
+	double c0;
+	(void)arg;
+
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	if (xtc_osproc_spawn(&o, &h) != XTC_OK)
+		return;
+	/* A signal Windows cannot deliver is refused, and the child lives. */
+	if (xtc_osproc_signal(h, SIGUSR1) != XTC_E_NOSYS ||
+	    xtc_osproc_try_wait(h, &st) != XTC_E_AGAIN) {
+		xtc_osproc_destroy(h);
+		return;
+	}
+	/* A wait that times out leaves the child running and reaps nothing. */
+	c0 = win_cpu_secs();
+	if (xtc_osproc_wait(h, &st, 300LL * 1000 * 1000) != XTC_E_AGAIN) {
+		xtc_osproc_destroy(h);
+		return;
+	}
+	g_win_cpu = win_cpu_secs() - c0;
+	if (xtc_osproc_signal(h, SIGTERM) == XTC_OK &&
+	    xtc_osproc_wait(h, &st, 5000LL * 1000 * 1000) == XTC_OK &&
+	    WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM)
+		xtc_atomic_store_i32(&g_win_sig_ok, 1, xtc_mo_seq_cst);
+	xtc_osproc_destroy(h);
+}
+
+static MunitResult
+test_win_signal_wait(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	(void)p; (void)d;
+
+	xtc_atomic_store_i32(&g_win_sig_ok, 0, xtc_mo_seq_cst);
+	g_win_cpu = 1e9;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, win_signal_proc, NULL, NULL,
+	    &pid), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(xtc_atomic_load_i32(&g_win_sig_ok, xtc_mo_seq_cst),
+	    ==, 1);
+	/* 300 ms parked must not cost 300 ms of CPU. */
+	munit_assert_double(g_win_cpu, <, 0.1);
+	return MUNIT_OK;
+}
+
+/* A handle destroyed while its child still runs leaves the child
+ * alone, as on POSIX, and the destroy itself must not hang on the
+ * wait registration its callback may be running. */
+static MunitResult
+test_win_destroy_running(const MunitParameter p[], void *d)
+{
+	char *const argv[] = { WIN_CMD, "/c", "exit 0", NULL };
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	int i;
+	(void)p; (void)d;
+
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	/* Race the destroy against the child's exit, so some iterations
+	 * destroy while the wait callback is in flight. */
+	for (i = 0; i < 20; i++) {
+		munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+		if (i % 2 == 0)
+			Sleep(1);
+		xtc_osproc_destroy(h);
+	}
+	xtc_osproc_destroy(NULL);
+	munit_assert_long(xtc_osproc_pid(NULL), ==, -1);
+	munit_assert_int(xtc_osproc_ctrl_fd(NULL), ==, -1);
+	munit_assert_int(xtc_osproc_try_wait(NULL, NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_osproc_wait(NULL, NULL, 0), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_osproc_signal(NULL, SIGKILL), ==, XTC_E_INVAL);
 	return MUNIT_OK;
 }
 
 static MunitTest tests[] = {
-	{ "/nosys", test_nosys, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_opts",    test_win_opts,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_no_cwd_search", test_win_no_cwd_search, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_exec",    test_win_exec,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_quoting", test_win_argv_quoting, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_no_handle_leak", test_win_no_handle_leak, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_signal_wait", test_win_signal_wait, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_destroy", test_win_destroy_running, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -370,5 +851,12 @@ static const MunitSuite suite = {
 int
 main(int argc, char *argv[])
 {
+#if defined(_WIN32)
+	/* The /win_quoting case re-execs this binary to check that the
+	 * argv it passed arrives byte for byte; the child answers here,
+	 * before munit sees an argument it does not know. */
+	if (argc > 1 && strcmp(argv[1], "--echo-argv") == 0)
+		return win_echo_argv_child(argc, argv);
+#endif
 	return munit_suite_main(&suite, NULL, argc, argv);
 }

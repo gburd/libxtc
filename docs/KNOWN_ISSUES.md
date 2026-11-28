@@ -99,6 +99,100 @@ error loses the data in the crash.
 that leaks its fd, a file fsync that does nothing, an fsync's EIO
 reported as done) are each caught within the first six seeds.
 
+## CHANGED (2.4): `xtc_osproc` runs a program on Windows, and the `alarm` shim can be cancelled
+
+From davros's port (report 25, items 25.6 and 25.7).
+
+**`xtc_osproc` was `XTC_E_NOSYS` on Windows**, so davros runs its update
+check's `curl` with its own `posix_spawnp` on POSIX and its own
+`CreateProcess` on Windows.  2.4 implements the `opts.argv` path there,
+with the same contract as POSIX: `CreateProcess`, the argv joined into a
+command line `CommandLineToArgvW` parses back, the program resolved in
+the parent (`SearchPath` over PATH alone, so `CreateProcess` is never
+left to split an unquoted path at a space and run `C:\Program.exe`, and
+the current directory is not searched unless PATH asks for it -- an
+empty PATH element, which means the current directory in `execvp` too),
+`RegisterWaitForSingleObject` on the process handle for a wait that
+parks a fiber instead of polling (the counterpart of the Linux pidfd
+path), `TerminateProcess` for `SIGKILL`, `SIGTERM` or `SIGINT`, and the
+same waitpid-style status encoding, so `WIFEXITED`, `WEXITSTATUS`,
+`WIFSIGNALED` and `WTERMSIG` read it as on POSIX.
+
+The child inherits none of the parent's handles: it gets a
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` holding nothing but the three
+standard handles, which is the Windows counterpart of the POSIX child's
+pre-exec descriptor sweep.  That also closes the other half of report
+25.1 for this path: with `bInheritHandles` TRUE and no handle list, a
+child inherits every inheritable handle of the parent, and davros saw
+exactly that -- a `curl.exe` holding the server's listening socket kept
+the port open after the server exited.
+
+Two options still decline with `XTC_E_NOSYS` rather than approximate.
+`opts.fn`, the fork-a-callback child, exists so the child starts as a
+copy of this address space, which no Windows primitive gives; the
+nearest thing is to re-run the program with a flag, which only the
+program itself can arrange.  `opts.ctrl_socket` exists to talk to such a
+child, so `xtc_osproc_ctrl_fd` is -1 there, `xtc_osproc_isolated_spawn`
+and `xtc_osproc_call` decline, and a Windows parent that needs a channel
+to an exec'd child connects to it over `xtc_net`.  A signal other than
+the three terminating ones declines too: `TerminateProcess` is the only
+thing to map it to, and it cannot be handled, caught or delayed.
+
+**The `alarm()` shim could not be cancelled.**
+`src/inc/compat/unistd.h` started a thread per call that `_exit(3)`d
+after its own sleep, so `alarm(0)` cancelled nothing and a second
+`alarm()` added a second timer.  A test that armed a guard, finished the
+guarded part, disarmed it and carried on died on Windows when the first
+timer fired.  It is now one waitable timer that `alarm(0)` cancels and
+`alarm(n)` re-arms (`SetWaitableTimer` replaces the due time), watched
+by one thread; an undisarmed guard still ends the process, which is what
+the callers arm it for.  The shim is an internal header, but a program
+that includes it gets the shim, so this is a correctness fix, not a test
+fix.
+
+## CHANGED (2.4): a directory sync, a directory mode, and three Windows `xtc_fs` gaps
+
+From davros's port to Windows, macOS and FreeBSD (report 25, items 25.3
+to 25.5, and report 21.12).  Four of the five are Windows-only; the
+directory sync and the mode are new on every platform.
+
+* **`xtc_fs_sync_dir(path)`** makes a rename, create or unlink in a
+  directory durable, which nothing in `xtc_fs` could do: a caller had to
+  `open(2)` the directory itself, since `xtc_fs_open` has no
+  `O_DIRECTORY`.  The durable sequence for an atomic replace is write,
+  `xtc_fs_fsync`, `xtc_fs_rename`, `xtc_fs_sync_dir`.  POSIX opens the
+  directory read-only and fsyncs it.  On Windows NTFS journals the entry
+  before the rename returns and refuses a flush of a directory handle,
+  so `XTC_OK` there means the entry needed no further forcing; a path
+  that is not a directory is `XTC_E_INVAL` everywhere.  An
+  `XTC_FS_DIRECTORY` open flag was the alternative and lost: a
+  directory fd is good for nothing else in this API (no `xtc_fs_pread`,
+  no `fdopendir`), so the flag would have added a kind of descriptor
+  every other call has to refuse.
+* **`xtc_fs_mkdir_mode(path, mode)`**: `xtc_fs_mkdir` hard-coded 0755,
+  so a directory of secrets had to be made with `mkdir(2)` instead.
+  Windows has no mode bits; a mode with no group and no other bits
+  (0700) becomes an explicit inheritable DACL naming the owner, SYSTEM
+  and Administrators, and any other mode takes the inherited default.
+* **`xtc_fs_rename` replaces a file another process holds open** on
+  Windows.  It was `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`, which fails
+  with a sharing violation while any process has the destination open
+  without `FILE_SHARE_DELETE` -- every C run-time `fopen` reader.  It
+  now asks for the POSIX rename
+  (`SetFileInformationByHandle(FileRenameInfoEx)` with
+  `REPLACE_IF_EXISTS | POSIX_SEMANTICS`, Windows 10 1607 and later) and
+  falls back to `MoveFileEx` only where the kernel or the file-system
+  driver refuses the class.  Every file `xtc_fs_open` opens on Windows
+  now takes `FILE_SHARE_DELETE` too, so one libxtc reader never holds
+  off another's rename or unlink; this needed the open to go through
+  `CreateFile` rather than the CRT's `_open`, whose share modes do not
+  include it.
+* **A modification time has 100 ns resolution on Windows.**
+  `xtc_fs_stat` read the CRT's whole-second `st_mtime`, so a cache keyed
+  on (size, mtime) saw two writes in one second as one.  `xtc_fs_stat`
+  and `xtc_fs_lstat` take the `FILETIME` from the path's attributes and
+  `xtc_fs_fstat` from the handle.
+
 ## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
 
 `xtc_fs_open` had no way to refuse a symlink, and opening a FIFO with no
@@ -3626,8 +3720,7 @@ carries no date: every push is its verification.
   `xtc.lib` plus smoke build; the hard gate runs on a host by hand, by
   decision.  A handful of tests do not run there and cannot: they use
   `socketpair(AF_UNIX)`, `fork()`, `getrusage` or POSIX signals, which
-  Win32 has no clean equivalent for, and `xtc_osproc_*` is
-  `XTC_E_NOSYS` on Windows by design.  One of them, `test_pgmock_smoke`,
+  Win32 has no clean equivalent for.  One of them, `test_pgmock_smoke`,
   is a mechanical Winsock port rather than a design limit, and is
   wanted; it waits on host time, not on a decision.
   `docs/windows-matrix.md` carries the per-test status.
