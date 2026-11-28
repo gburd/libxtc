@@ -83,8 +83,10 @@ you are *approaching* a limit before you hit it. See
   (since 2.0; 1.x stopped at 65,536 per loop). The [Isolate layer]({{ '/tnt/' | relative_url }})
   exists precisely for populations larger than a fiber-per-entity model
   fits in memory.
-- **Cores** -- libxtc runs one loop per core via the executor; the only
-  ceiling is the 1,024-loop registry, far beyond any real core count.
+- **Cores** -- the executor's default is one loop per usable CPU
+  (`xtc_ncpus`: the cgroup CPU quota and the thread's affinity, where
+  the platform reports them); the only ceiling is the 1,024-loop
+  registry, far beyond any real core count.
 
 ## Changing a structural limit
 
