@@ -575,8 +575,383 @@ test_xproc_entry_mt_parent(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- 21.5(a): child-to-parent messages --------------------------------
+ *
+ * The child answers with xtc_xproc_parent_send; the parent names a
+ * receiver with xtc_xproc_recv_from and takes the messages with a plain
+ * xtc_recv.  The properties under test, in one run:
+ *
+ *   - every message the child sent arrives, in order;
+ *   - they arrive FROM the pid xtc_xproc_recv_from reported, which is
+ *     also the pid the child's DOWN comes from;
+ *   - the DOWN arrives LAST, after every message -- the ordering a
+ *     result-collecting parent depends on (see the child's results below:
+ *     if the DOWN could overtake them, a parent that stops at the DOWN
+ *     would lose results the child did send);
+ *   - the DOWN is still correctly classified (the child exits with a
+ *     code, and the monitor sees EXIT with it);
+ *   - a child message is NOT mistaken for a DOWN (xtc_down_decode_ex
+ *     rejects it) and does not carry XTC_MSG_SYS.
+ */
+#define PS_N  16          /* messages the child sends before exiting */
+#define PS_EXIT_CODE  23
+
+static void
+ps_child_root(void *arg)
+{
+	int i;
+	(void)arg;
+	/* Wait for the parent's go, so the parent has armed its receiver
+	 * and we are not merely filling the socket buffer. */
+	{
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+			xtc_free(m);
+	}
+	for (i = 0; i < PS_N; i++)
+		if (xtc_xproc_parent_send(&i, sizeof i) != XTC_OK)
+			xtc_exit_self(90);    /* a send failed: fail loudly */
+	xtc_exit_self(PS_EXIT_CODE);
+}
+
+/* A child message is a payload of ours; nothing else may claim it. */
+static int
+ps_is_down(const void *m, size_t n)
+{
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	return xtc_down_decode_ex(m, n, &di) == XTC_OK;
+}
+
+struct ps_ctx {
+	xtc_loop_t *loop;
+	int rc;                 /* the spawn's */
+	int n_msgs;             /* child messages received */
+	int in_order;           /* 1 = payloads arrived 0..PS_N-1 in order */
+	int from_matches;       /* 1 = every message came from out_from */
+	int msgs_before_down;   /* how many arrived before the DOWN */
+	int down_seen;
+	int down_kind;
+	int down_code;
+	int down_from_matches;  /* the DOWN came from out_from too */
+	int msg_looked_like_down;
+};
+
+static void
+ps_parent_fiber(void *a)
+{
+	struct ps_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_pid_t from = XTC_PID_NONE;
+	uint64_t ref = 0;
+	int go = 1;
+	int want = 0;
+
+	c->in_order = 1;
+	c->from_matches = 1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "ps", "ps_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	/* Arm the receiver BEFORE monitoring: the shadow reads the channel,
+	 * so its target is fixed when it starts. */
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, &from) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	if (xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	(void)xtc_xproc_send(child, &go, sizeof go);
+
+	/* Read until the DOWN.  Everything before it must be a child
+	 * message; the DOWN must be the last thing we see. */
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		    10000LL * 1000 * 1000) != XTC_OK)
+			break;                  /* timed out: counts below */
+		if (ps_is_down(m, n)) {
+			xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+			(void)xtc_down_decode_ex(m, n, &di);
+			c->down_seen = 1;
+			c->down_kind = (int)di.kind;
+			c->down_code = di.exit_code;
+			c->down_from_matches =
+			    xtc_pid_eq(mi.from, from) ? 1 : 0;
+			c->msgs_before_down = c->n_msgs;
+			xtc_free(m);
+			break;
+		}
+		/* A child message: in order, from the right pid, and not
+		 * flagged as the library's own. */
+		if (n == sizeof(int)) {
+			int got = 0;
+			memcpy(&got, m, sizeof got);
+			if (got != want)
+				c->in_order = 0;
+			want++;
+		} else {
+			c->in_order = 0;
+		}
+		if (!xtc_pid_eq(mi.from, from))
+			c->from_matches = 0;
+		if ((mi.flags & XTC_MSG_SYS) != 0)
+			c->msg_looked_like_down = 1;
+		c->n_msgs++;
+		xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_parent_send(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct ps_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("ps_root", ps_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, ps_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "child messages: %d (before DOWN: %d)",
+	    c.n_msgs, c.msgs_before_down);
+	/* Every message arrived, in order, from the reported pid. */
+	munit_assert_int(c.n_msgs, ==, PS_N);
+	munit_assert_int(c.in_order, ==, 1);
+	munit_assert_int(c.from_matches, ==, 1);
+	munit_assert_int(c.msg_looked_like_down, ==, 0);
+	/* The DOWN came last, from the same pid, correctly classified. */
+	munit_assert_int(c.down_seen, ==, 1);
+	munit_assert_int(c.msgs_before_down, ==, PS_N);
+	munit_assert_int(c.down_from_matches, ==, 1);
+	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_EXIT);
+	munit_assert_int(c.down_code, ==, PS_EXIT_CODE);
+	return MUNIT_OK;
+}
+
+/* Back-pressure: the receiver has a mailbox of 4 and does not read for a
+ * while, while the child sends far more than that.  Nothing may be lost
+ * and nothing may be queued without bound -- the child blocks in its own
+ * send until the parent drains.  Before this existed there was no child
+ * send at all; the regression this guards is a future "drop when full",
+ * which would make n_msgs < PS_BP_N. */
+#define PS_BP_N  64
+
+static void
+bp_child_root(void *arg)
+{
+	int i;
+	(void)arg;
+	{
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+			xtc_free(m);
+	}
+	for (i = 0; i < PS_BP_N; i++)
+		if (xtc_xproc_parent_send(&i, sizeof i) != XTC_OK)
+			xtc_exit_self(91);
+	xtc_exit_self(0);
+}
+
+struct bp_ctx { xtc_loop_t *loop; int rc; int n_msgs; int in_order; };
+
+static void
+bp_reader(void *a)
+{
+	struct bp_ctx *c = a;
+	int want = 0;
+
+	c->in_order = 1;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, 10000LL * 1000 * 1000) != XTC_OK)
+			return;
+		if (n == sizeof(int)) {
+			int got = 0;
+			memcpy(&got, m, sizeof got);
+			if (got != want)
+				c->in_order = 0;
+			want++;
+			c->n_msgs++;
+		}
+		xtc_free(m);
+		if (c->n_msgs == PS_BP_N) {
+			xtc_free(NULL);
+			return;
+		}
+	}
+}
+
+static void
+bp_parent_fiber(void *a)
+{
+	struct bp_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_proc_opts_t po;
+	xtc_pid_t reader = XTC_PID_NONE;
+	int go = 1;
+	uint64_t ref = 0;
+	void *m = NULL;
+	size_t n = 0;
+
+	/* A deliberately tiny mailbox, so the relay must wait for room. */
+	memset(&po, 0, sizeof po);
+	po.size = sizeof po;
+	po.mailbox_cap = 4;
+	if (xtc_proc_spawn(c->loop, bp_reader, c, &po, &reader) != XTC_OK)
+		return;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "bp", "bp_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, reader, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	(void)xtc_xproc_send(child, &go, sizeof go);
+	/* Let the child fill the channel while the reader is idle, so the
+	 * wait-for-room path is the one exercised. */
+	(void)xtc_proc_sleep(100LL * 1000 * 1000);
+	(void)xtc_proc_wake(reader);
+	if (xtc_recv(&m, &n, 10000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);                 /* the child's DOWN */
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_parent_send_backpressure(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct bp_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("bp_root", bp_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, bp_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "backpressure: %d of %d through a cap-4 "
+	    "mailbox", c.n_msgs, PS_BP_N);
+	/* Not one message lost through a mailbox 16x smaller than the run. */
+	munit_assert_int(c.n_msgs, ==, PS_BP_N);
+	munit_assert_int(c.in_order, ==, 1);
+	return MUNIT_OK;
+}
+
+/* The contract's edges: the size cap, a child-only call made in the
+ * parent, and recv_from's ordering requirement against monitor. */
+static void
+edge_noop_root(void *arg)
+{
+	(void)arg;
+	xtc_exit_self(0);
+}
+
+struct edge_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int parent_send_off_child;   /* XTC_E_STATE in the parent */
+	int oversize;                /* XTC_E_RANGE above the cap */
+	int after_monitor;           /* XTC_E_STATE once the shadow runs */
+	int twice;                   /* XTC_E_STATE on a second call */
+};
+
+static void
+edge_fiber(void *a)
+{
+	struct edge_ctx *e = a;
+	xtc_xproc_t *child = NULL;
+	char one = 'x';
+	uint64_t ref = 0;
+	void *m = NULL;
+	size_t n = 0;
+
+	/* The parent is not an xtc_xproc child, so it cannot parent_send. */
+	e->parent_send_off_child = xtc_xproc_parent_send(&one, 1);
+
+	e->rc = xtc_xproc_spawn_entry(e->loop, "edge", "edge_root", NULL, 0,
+	    &child);
+	if (e->rc != XTC_OK)
+		return;
+	/* A payload past the cap is refused at the sender, not truncated or
+	 * allocated: the receiver must not be made to hold it. */
+	e->oversize = xtc_xproc_send(child, &one, (size_t)XTC_XPROC_MSG_MAX + 1);
+	e->twice = xtc_xproc_recv_from(child, XTC_PID_NONE, NULL);   /* first:
+	                                     * expected to SUCCEED */
+	if (e->twice == XTC_OK)
+		e->twice = xtc_xproc_recv_from(child, XTC_PID_NONE, NULL);
+	(void)xtc_xproc_monitor(child, &ref);
+	e->after_monitor = xtc_xproc_recv_from(child, XTC_PID_NONE, NULL);
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_parent_send_edges(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct edge_ctx e;
+	(void)p; (void)d;
+
+	memset(&e, 0, sizeof e);
+	munit_assert_int(xtc_xproc_register_entry("edge_root", edge_noop_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	e.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, edge_fiber, &e, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (e.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(e.rc, ==, XTC_OK);
+	munit_assert_int(e.parent_send_off_child, ==, XTC_E_STATE);
+	munit_assert_int(e.oversize, ==, XTC_E_RANGE);
+	munit_assert_int(e.twice, ==, XTC_E_STATE);
+	munit_assert_int(e.after_monitor, ==, XTC_E_STATE);
+	/* A NULL handle is caught before anything else. */
+	munit_assert_int(xtc_xproc_recv_from(NULL, XTC_PID_NONE, NULL), ==,
+	    XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/parent_send_backpressure", test_xproc_parent_send_backpressure,
+	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/parent_send_edges", test_xproc_parent_send_edges, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_live_child", test_xproc_destroy_live_child, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/down_kind",          test_xproc_down_kind,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fail_noconnection", test_xproc_wait_fail_noconnection, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -598,6 +973,9 @@ main(int argc, char *argv[])
 	 * entry and _exit()s when this is a child launch. */
 	(void)xtc_xproc_register_entry("root", child_root);
 	(void)xtc_xproc_register_entry("fh_root", fh_root);
+	(void)xtc_xproc_register_entry("ps_root", ps_child_root);
+	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
+	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);
