@@ -423,12 +423,19 @@ struct sim_tw {
 	int64_t el;
 };
 
-/* Host time in ns, past the simulator's virtual clock. */
+/* Host time in ns, past the simulator's virtual clock.  On Windows this
+ * is QueryPerformanceCounter, as the library's own host clock is:
+ * GetTickCount64 steps by 15-16 ms, so a correct 50 ms wait can read as
+ * 47 ms. */
 static int64_t
 host_ns(void)
 {
 #if defined(_WIN32)
-	return (int64_t)GetTickCount64() * MS;
+	LARGE_INTEGER c, f;
+	(void)QueryPerformanceCounter(&c);
+	(void)QueryPerformanceFrequency(&f);
+	return (int64_t)(c.QuadPart / f.QuadPart) * 1000000000LL +
+	    (int64_t)(c.QuadPart % f.QuadPart) * 1000000000LL / f.QuadPart;
 #else
 	struct timespec t;
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
