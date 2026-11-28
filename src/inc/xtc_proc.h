@@ -951,6 +951,18 @@ XTC_API int xtc_fault_guard_install(void);
 /* Internal arm-slot for the xtc_proc_recovery_arm() macro (POSIX). */
 XTC_API xtc_recovery_buf_t *__xtc_proc_recovery_slot(void);
 
+/*
+ * Internal landing hook for the xtc_proc_recovery_arm() macro, on every
+ * platform: returns `sig` unchanged, and when `sig` is nonzero (a
+ * contained fault just resumed here) clears the ASan shadow of the stack
+ * the skipped frames occupied.  A no-op outside an ASan build.
+ *
+ * NB: it must be CALLED from the landing frame, not inlined into it: it
+ * reads its own frame base to find the boundary below which the stack is
+ * dead.
+ */
+XTC_API int __xtc_recovery_landed(int sig);
+
 #if defined(_WIN32)
 /* Windows recovery-arm helpers (used by the macro below).
  * __xtc_recovery_prep arms the frame and clears the fired flag;
@@ -1002,9 +1014,10 @@ XTC_API int __xtc_recovery_result(void);
 #define xtc_proc_recovery_arm() \
 	(__xtc_recovery_prep(), \
 	 RtlCaptureContext(__xtc_recovery_ctx()), \
-	 __xtc_recovery_result())
+	 __xtc_recovery_landed(__xtc_recovery_result()))
 #else
-#define xtc_proc_recovery_arm() (sigsetjmp(*__xtc_proc_recovery_slot(), 1))
+#define xtc_proc_recovery_arm() \
+	__xtc_recovery_landed(sigsetjmp(*__xtc_proc_recovery_slot(), 1))
 #endif
 
 /* Disarm the calling process's recovery frame. */

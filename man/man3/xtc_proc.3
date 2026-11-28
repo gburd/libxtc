@@ -1244,6 +1244,17 @@ held at fault time are the recovery block's responsibility to
 release.  Containment is POSIX-only; on Windows the calls compile but
 a fault keeps its process-wide disposition.
 .Pp
+Under AddressSanitizer the arm also clears ASan's shadow for the stack
+the fault unwound past, so a call made after recovery does not inherit
+the skipped frames' redzones and report a stack-buffer-overflow that did
+not happen.  ASan's own
+.Fn siglongjmp
+interceptor cannot do this: it unpoisons the alternate signal stack and
+the THREAD's stack, never a fiber's, and where the thread stack is larger
+than its 64 MiB cleanup bound (FreeBSD's 512 MiB default) it declines and
+warns that false reports may follow.  Builds without ASan are unaffected,
+byte for byte.
+.Pp
 .Fn xtc_proc_at_exit
 registers a callback to run when the calling process exits -- on a
 normal return or a contained-fault recovery -- LIFO, outside signal
