@@ -14,9 +14,10 @@ lede: >-
 
 Source:
 [`examples/06_sqlxtc/`](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc)
-(~45,000 lines of C, including a large test suite). This is the most
-demanding use of the library and the one that drove much of its
-hardening.
+(about 122,000 lines of C: 59,000 of engine and server, 45,000 of
+tests, 13,000 of generated parser tables, and the benchmarks). This is
+the most demanding use of the library and the one that drove much of
+its hardening.
 
 ## The software that inspired it
 
@@ -94,16 +95,22 @@ textbook ones SQLite also uses.
   index nested-loop joins) shared by SELECT, aggregates, ORDER BY,
   UPDATE and DELETE, and a per-statement plan cache. `vxfunc.c` holds
   the date/time, printf, math and random()/randomblob() functions.
-- **`bufmgr.c`** -- the buffer pool: pinning, eviction (CLOCK with a
-  double-write buffer), and the pin-accounting that DST and ASan hardened
-  (see [Known issues]({{ '/reference/known-issues/' | relative_url }}) for
+- **`bufmgr.c`** -- the buffer pool: pinning, eviction (CLOCK with
+  HOT/COOL retention), per-page checksums, and the pin-accounting that
+  DST and ASan hardened (see
+  [Known issues]({{ '/reference/known-issues/' | relative_url }}) for
   the pin-race history).
 - **`btree.c` / `btnode.c` / `btovf.h`** -- a B-link tree with
   latch-free optimistic reads, leaf-only write latching, page-bounded
   entries and out-of-line large values (see below).
-- **`wal.c` / `xlog.c`** -- write-ahead logging, group commit, and
-  crash recovery (redo/undo), validated under the deterministic
-  simulator and by kill -9 torture of the server.
+- **`rowlog.c` / `keydir.c` / `run.c` / `ef.c` / `manifest.c`** -- the
+  row log, which holds every row's current version: its in-memory
+  nursery over a key directory, the sorted run files it flushes them
+  into with their Elias-Fano rowid index, and the manifest that names
+  the runs and the log's flush boundary.
+- **`wal.c` / `xlog.c`** -- write-ahead logging in 64 MiB segments,
+  group commit, and crash recovery (redo/undo), validated under the
+  deterministic simulator and by kill -9 torture of the server.
 - **`xstore.c`** -- the catalog and MVCC record store: per-connection
   transactions, snapshot reads, row write intents with deadlock
   detection, composite primary keys and UNIQUE constraints as
@@ -298,15 +305,15 @@ log **fail-stops**: the server refuses every later write with the same
 error (reads still work) until it is restarted. After a failed fsync the
 kernel may have dropped the dirty pages it could not write, so retrying
 cannot make the earlier writes durable; restarting replays the log,
-which holds exactly the acknowledged commits. A double-write slot that
-cannot be made durable blocks the page's home write, and a clean
-shutdown whose flush fails does not mark the store clean, so the next
-start replays the log.
+which holds exactly the acknowledged commits.  A clean shutdown whose
+flush fails does not mark the store clean, so the next start rebuilds
+the page file rather than trust it.
 
-The page file can fill first.  With the default pool (256 pages) the
-buffer manager writes dirty pages back to make room long before the log
-segment is full.  The first page write-back that fails (ENOSPC, EIO)
-fail-stops the log in the same way: the server writes `sqlxtc: a page
+The page file can fill first.  The buffer manager writes dirty pages
+back to make room long before the log segment is full, so a disk that
+fills shows up there first.  The first page write-back that fails
+(ENOSPC, EIO) fail-stops the log in the same way: the server writes
+`sqlxtc: a page
 write-back failed (page N of file F): the store is read-only until
 restart, which replays the log` to stderr, every later write gets the
 `I/O error` reply, reads keep working, and the shutdown does not mark the
@@ -361,15 +368,24 @@ damaged superblock, the restart that repairs it, and a 1.59 store.
 The row log keeps its newest rows (the nursery) in memory and in the
 write-ahead log, and a background checkpoint flushes them into a run
 file once the log written since the last flush passes `--checkpoint-mb`
-(default 64 MiB) or the nursery passes 65536 rows.  Commits keep
-running during a flush; the log segments below the flush boundary are
-deleted afterwards.  A restart opens the runs and replays the nursery
-from the log, so the row log's recovery reads one nursery of log, not
-the whole database.  A clean shutdown keeps that replay short: when the
-nursery holds a sixteenth of its bound or the replay would read 4 MiB
-of log or more, the shutdown flushes it first, so the next start
-replays almost nothing.  A smaller nursery stays in the log (a flush at
-every shutdown would add a run file per restart).  The page file holds the secondary indexes and,
+(default 64 MiB) or the nursery passes 65536 rows or 32 MiB of records.
+Commits keep running during a flush, and the log segments below the new
+flush boundary are unlinked at the next segment roll.
+
+**Every start replays the log from the flush boundary**, after a clean
+close as after a crash, so nothing the start does rests on what the
+close managed to write: a close whose flush failed leaves a store that
+is still clean, and the start reads the nursery back out of the log.
+That replay is one nursery of log, not the whole database.  A clean
+close keeps it short rather than skips it: when the nursery holds a
+sixteenth of its bound (4096 rows or 2 MiB by default) or the replay
+would read 4 MiB of log or more, the close flushes the nursery first,
+rolling the log first in the second case so the boundary lands at a
+fresh segment's start.  The next start then replays one checkpoint
+frame and no row.  Below both thresholds the nursery stays in the log,
+where the replay is already short, because a flush at every shutdown
+would add a run file per restart and every lookup probes each run until
+phase (d) merges them.  The page file holds the secondary indexes and,
 until phase (c) of the storage redesign replaces them with
 before-images in the log, the superseded versions of rows that older
 snapshots read; every current version is in the row log.  After a
@@ -403,6 +419,60 @@ absent), with no error.
 (The in-place recovery path that would trust the page file and its
 double-write buffer exists and is tested, but the server does not use
 it.)
+
+### Seeing the row log's shape: SHOW STORAGE
+
+A number from this store means one thing when the rows it touched are
+in the nursery and another when they are in a run file, so the server
+answers one request about the store itself.  `SHOW STORAGE` (like `SHOW
+PROCESSES`, answered by the connection before the SQL engine sees it,
+and matched without regard to case) returns a single row:
+
+| column | what it is |
+| --- | --- |
+| `nursery_rows` | the rows in the row log's nursery now |
+| `runs` | the run files on disk |
+| `flushes` | the nursery flushes since this start |
+
+All three read 0 while no store is open.  The concurrency bench
+(`bench/run_concurrency.sh`) prints the row before and after every
+shape it times, so no measurement is read without the store's shape
+beside it.
+
+### What this release's store is slower at
+
+Phase (b) moved every current version out of the B-tree into the row
+log, and two costs of that are left for the phases after it.  Measured
+against the last release's store on a dedicated 32-vCPU x86-64 host
+(nothing else running, performance governor, transparent hugepages and
+NUMA balancing off), 5 interleaved rounds, 8 loops and 64 connections,
+a fresh 200,000-row store per round, 20 s per shape; medians:
+
+| shape | median change |
+| --- | ---: |
+| point read | -4.2% |
+| 100-row range scan | **-27.8%** |
+| UPDATE, fsync each | -5.9% |
+| INSERT, fsync each | -0.9% |
+| DELETE, fsync each | -5.8% |
+| the mixed shape's five parts | -3.6 to -4.8% |
+
+The mixed shape's p99 is better, not worse (9.4 ms against 17.8-18.3
+ms), and each shape's run-to-run spread is tighter.  Over a 10-minute
+mixed run the whole throughput settles about 17% below the old store's
+and stays there, on less than half the disk (3.5 GiB against 7.8 GiB).
+
+The range scan is the one shape well outside the rest, and the two
+reasons are known.  Every lookup probes every run file, and this release
+merges none of them, so the cost grows with the run count (the
+10-minute run ends at 191 runs); phase (d) of the storage redesign
+merges runs.  And a row read from the nursery costs about twice the
+instructions of a row read from a run, because the scan takes a stripe
+lock per nursery row; phase (c)/(d) changes those frames' lifetime so a
+scan takes none.  Both are deliberate for this release, and the only
+shapes they slow are read shapes: a commit costs what it did before
+(measured separately, with the same wall time per commit and fewer
+instructions).
 
 ## Stopping the server
 
@@ -464,8 +534,13 @@ and undone:
 
 - **`NAME-wal` missing, or without a `MANIFEST`.**  Put the directory
   back, from wherever it went or from a backup, and the store opens
-  with every row.  To accept the loss instead, remove the page file:
-  an absent page file starts a new, empty store.
+  with every row.  To accept the loss instead, move the page file AND
+  the directory aside together and start a new store.  Removing the
+  page file alone is enough only when the directory is gone: one left
+  holding run files its `MANIFEST` no longer names is refused in its own
+  right (`sqlxtc row log: DIR/MANIFEST is missing but the directory
+  holds N run files`), since those runs hold rows nothing can reach
+  without it.
 - **The log ends short of the clean close's tail** (below).  Restore
   the missing segments.  To accept losing the commits they held,
   truncate the page file to 0 bytes: the start then rebuilds it from
@@ -567,7 +642,7 @@ page ids are 32 bits.
 | 16 | 8 | height (levels; 1 = the root is a leaf) |
 | 24 | 8 | clean: 1 if the page file was flushed and closed cleanly |
 | 32 | 8 | commit clock at the clean close |
-| 40 | 64 | 8 engine words: index trust tag (`XS_IDX_FORMAT`, **the index-entry version**), the log's end at the clean close (a log address: segment number and offset), two unused, stale index entries |
+| 40 | 64 | 8 engine words: index trust tag (`XS_IDX_FORMAT`, **the index-entry version**) at word 0, the log's end at the clean close (a log address: segment number and offset) at word 1, words 2 to 4 unused (they held the one-file log's tail through 2.2, and word 4 set is how an older page file is told apart), stale index entries at word 5 |
 | size - 40 | 8 | page checksum: CRC32C of the page with these 4 bytes as zero, then the page id (0) |
 | size - 32 | 32 | freelist trailer (a clean close only): magic `XFL1` (4), page size (4), first chain page (8), free page ids (8), chain pages (8) |
 
@@ -1083,11 +1158,12 @@ flowchart TD
 
 ## Challenges (warts and all)
 
-- **It is a lot of code.** Rebuilding a storage engine is ~45k lines;
-  embedding SQLite would have been a fraction of that. The payoff is
-  fiber-awareness and testability an off-the-shelf engine with its own
-  threading cannot give -- but the cost is real and worth stating
-  plainly.
+- **It is a lot of code.** The engine and server are about 59,000 lines
+  (35,000 of them the storage layer alone), with another 45,000 of
+  tests; embedding SQLite would have been a fraction of that.  The
+  payoff is fiber-awareness and testability an off-the-shelf engine
+  with its own threading cannot give, but the cost is real and worth
+  stating plainly.
 - **Buffer-manager pin accounting is genuinely hard.** The concurrent
   demand-load / eviction path had real races (a stale swip clobbering a
   fresh pin, a load publishing a frame before pinning it) that only the
@@ -1298,9 +1374,10 @@ issues]({{ '/reference/known-issues/' | relative_url }})).
 
 Configuration mattered as much as code.  These runs pass
 `--storage-frames=65536` (256 MiB); since 2.4 a server given no
-`--storage-frames` sizes the pool from the store instead (below), so a
-run like this needs the flag only to pin the pool at a stated size.  The
-1.58 server also bounds the CLOCK sweep by default (`--storage-claim=128`;
+`--storage-frames` sizes the pool from the store and from the memory it
+may use (below), so a run like this needs the flag only to pin the pool
+at a stated size.  The 1.58 server also bounds the CLOCK sweep by
+default (`--storage-claim=128`;
 without it the 8-connection run spent 78% of the server in `evict_one`
 and did 8.4k), and the page provider walks a bounded slice per tick
 (the full-pool walk halved one-connection throughput at a 1 GiB pool).
@@ -1796,7 +1873,9 @@ primary key (`EXPLAIN QUERY PLAN` on the same file).
 
 ```sh
 cd examples/06_sqlxtc && make XTC_BUILD=../../build sqlxtc-server
-./sqlxtc-server -d /var/tmp/demo.db &    # durable store /var/tmp/demo.db.xstore
+# the store is /var/tmp/demo.db.xstore (the page file) and
+# /var/tmp/demo.db.xstore-wal (the log, the manifest and the rows)
+./sqlxtc-server -d /var/tmp/demo.db &
 # then talk the Quack JSON protocol, or run the in-process test suite:
 make XTC_BUILD=../../build test-wal-fail test-ww-conflict test-clean-restart test-flush-fail test-close-kill
 ```
