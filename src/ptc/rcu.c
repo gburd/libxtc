@@ -182,8 +182,13 @@ struct rcu_self {
 	 * __rcu_gen, so an older generation names freed memory and the
 	 * list starts over.  One slot is on at most one thread's list,
 	 * because __rcu_fiber_slot hands out an existing slot without
-	 * moving it: a fiber that migrated and is then forked over is not
-	 * kept (xtc_rcu(3) says so).
+	 * moving it: the list is "first registered here", not "running here
+	 * now".  So a fiber that migrated AWAY from the forking thread is
+	 * still kept (its slot is on this list, and this thread exists in
+	 * the child to unlock it), while one that migrated TO it is not
+	 * (xtc_rcu(3) says so).  Keeping the migrated-away fiber is the
+	 * safe direction: a slot kept that could have been dropped only
+	 * delays grace periods, where the reverse is a use-after-free.
 	 */
 	struct rcu_tls *owned;
 	uint32_t owned_gen;

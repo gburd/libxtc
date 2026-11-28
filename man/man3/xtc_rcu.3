@@ -207,8 +207,12 @@ Every other slot is dropped, because the thread it belongs to does not
 exist in the child and would never unlock it, so the child's
 .Fn xtc_rcu_synchronize
 does not wait for it.
-A fiber that migrated away from the forking thread is not kept, and the
-child must not resume it: its read side ended with the fork.
+A fiber whose slot was first registered on ANOTHER thread is not kept,
+even if it later ran on the forking thread, and the child must not
+resume it: its read side ended with the fork.
+A fiber first registered on the forking thread IS kept, whichever thread
+it was last running on, because its slot is on the forking thread's list
+and that thread exists in the child to unlock it.
 So a child may run new loops of its own and the loops of the forking
 thread, and nothing else.
 .Pp
@@ -260,7 +264,8 @@ so the handler never outlives a dlclosed copy of it.
 To find the forking thread's slots the handler may not read a
 thread-local, which in a shared library compiles to a call.
 Instead each thread claims an entry in a fixed table of 4096, keyed on
-its thread pointer, when it first registers a reader slot.
+its thread pointer, when it first registers a reader slot, and gives it
+back when it exits.
 The key is read with one instruction, and its spelling is chosen per
 target and verified there:
 .Bl -tag -width "x86-64 Darwin" -compact -offset indent
@@ -290,8 +295,13 @@ collision).  See xtc_rcu(3) 'fork'.
 .Ed
 .Pp
 Those are its three causes: the target has no verified key, more than
-4096 threads have registered reader slots, or two live threads presented
-the same key.
+4096 threads held reader slots at one time, or two live threads
+presented the same key.
+The cap is on threads alive at once, not on threads that ever
+registered, because a thread gives its entry back when it exits: a
+server that registered and retired 6000 reader threads two at a time
+stays on the eager path, while 4200 alive together move it to the
+conservative one.
 The last is checked twice, and the two checks cover different windows.
 When a thread first registers a reader slot, libxtc compares its key
 against the keys of the threads already holding entries, which catches a

@@ -70,8 +70,9 @@ XTC_API int  xtc_rcu_init(void);
  * whose slot was first registered on it (the child may run those), and
  * drops every other slot, since its thread does not exist there.  A
  * kept reader the child never resumes holds the grace period open, as a
- * stopped loop's does; xtc_loop_fini releases it.  A fiber that had
- * migrated away is not kept and must not be resumed.  Inherited
+ * stopped loop's does; xtc_loop_fini releases it.  A fiber whose slot
+ * was first registered on another thread is not kept and must not be
+ * resumed, even if it later ran on the forking thread.  Inherited
  * retirements are leaked, running no callback.  A child thread that
  * synchronizes while still holding an inherited read side waits
  * forever, as in the parent: unlock first.  xtc_rcu(3). */

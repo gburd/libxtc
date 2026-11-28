@@ -60,11 +60,13 @@ In the child, the read sides of the forking thread and of every fiber
 whose slot was first registered on it are kept; every other slot is
 dropped, since its thread does not exist there.  A kept but unresumed
 reader holds the grace period open just as a stopped loop's does, and
-`xtc_loop_fini` in the child releases it; a fiber that had migrated away
-from the forking thread is not kept and must not be resumed; inherited
+`xtc_loop_fini` in the child releases it; a fiber whose slot was first
+registered on another thread is not kept and must not be resumed, even
+if it later ran on the forking thread; inherited
 retirements are leaked without running a callback.  Where the thread-key
-table is unavailable (an unverified target, over 4096 registered threads,
-or a key collision) the child keeps no read sides and says so once in the
+table is unavailable (an unverified target, over 4096 threads holding
+reader slots at one time, or a key collision) the child keeps no read
+sides and says so once in the
 log.  A child thread that synchronizes while still holding an inherited
 read side waits forever, as it would in the parent.  See `xtc_rcu(3)`.
 `test/m13/test_rcu` `/retire_async` (4 reader threads, 8,016 retirements,
