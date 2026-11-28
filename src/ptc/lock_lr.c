@@ -98,7 +98,8 @@ __slot_release(void *value)
 	if (__slot_free_n < XTC_LRLOCK_MAX_GLOBAL_SLOTS)
 		__slot_free_list[__slot_free_n++] = slot;
 	(void)__xtc_mtx_unlock(&__slot_free_lock);
-	__my_global_slot = -1;
+	/* No write to __my_global_slot either: on macOS that block may be
+	 * freed already, and the thread is exiting, so nothing reads it. */
 }
 
 static void
