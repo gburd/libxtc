@@ -1733,6 +1733,109 @@ test_retire_async_fork(const MunitParameter p[], void *d)
 }
 
 /*
+ * S4b: the owner table's only concurrent write, under TSan.
+ *
+ * __rcu_owner_claim publishes a thread's entry as self and gen, then a
+ * seq_cst fence, then the key, because the fork handler finds an entry
+ * BY its key and so must never see one carrying a key before it names
+ * the right rcu_self.  Every other thread's first registration scans
+ * the same table under __rcu.lock at the same time.  That ordering is
+ * exactly what TSan is for, it needs no fork at all -- and TSan saw
+ * none of it, because it skips every fork case and no other case made
+ * enough first registrations overlap.
+ *
+ * So: N threads whose FIRST rcu call is a read side, released from a
+ * barrier so the claims collide, repeated so the window is hit more
+ * than once.  Each round also forces a fresh claim by taking the
+ * threads away and bringing new ones (a thread's entry is cleared at
+ * exit, and the claim is once per thread).  No fork, so TSan runs it.
+ *
+ * It asserts behaviour too, not just the absence of a report: every
+ * thread must come away with a working read side, and a synchronize
+ * taken while they are all inside must wait for all of them.
+ */
+#define CR_THREADS 16
+#define CR_ROUNDS 8
+static pthread_barrier_t g_cr_gate;
+static int g_cr_in, g_cr_go, g_cr_bad, g_cr_synced;
+
+static void *
+cr_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize();
+	xtc_atomic_store_i32(&g_cr_synced, 1, xtc_mo_release);
+	return NULL;
+}
+
+static void *
+cr_reader(void *arg)
+{
+	(void)arg;
+	(void)pthread_barrier_wait(&g_cr_gate);
+	xtc_rcu_read_lock(); /* this thread's first rcu call: claims */
+	(void)xtc_atomic_fetch_add_i32(&g_cr_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_cr_go, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_unlock();
+	/* A second bracket, so a slot left unusable by a torn claim shows
+	 * up here rather than in the next round's noise. */
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+static MunitResult
+test_concurrent_registration(const MunitParameter p[], void *d)
+{
+	pthread_t th[CR_THREADS], sy;
+	int64_t deadline;
+	int r, i;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	for (r = 0; r < CR_ROUNDS; r++) {
+		munit_assert_int(pthread_barrier_init(&g_cr_gate, NULL,
+		                     CR_THREADS),
+		    ==, 0);
+		xtc_atomic_store_i32(&g_cr_in, 0, xtc_mo_seq_cst);
+		xtc_atomic_store_i32(&g_cr_go, 0, xtc_mo_seq_cst);
+		for (i = 0; i < CR_THREADS; i++)
+			munit_assert_int(pthread_create(&th[i], NULL, cr_reader,
+			                     NULL),
+			    ==, 0);
+		while (xtc_atomic_load_i32(&g_cr_in, xtc_mo_seq_cst) <
+		    CR_THREADS)
+			sched_yield();
+		/* All CR_THREADS are inside a read side: a grace period must
+		 * wait for every one of them, so a claim that lost a slot
+		 * (or published a slot nobody scans) fails here. */
+		xtc_atomic_store_i32(&g_cr_synced, 0, xtc_mo_seq_cst);
+		munit_assert_int(pthread_create(&sy, NULL, cr_syncer, NULL),
+		    ==, 0);
+		deadline = xtc_clock_mono() + 150LL * 1000 * 1000;
+		while (!xtc_atomic_load_i32(&g_cr_synced, xtc_mo_acquire) &&
+		    xtc_clock_mono() < deadline)
+			sched_yield();
+		if (xtc_atomic_load_i32(&g_cr_synced, xtc_mo_acquire))
+			g_cr_bad = 1;
+		xtc_atomic_store_i32(&g_cr_go, 1, xtc_mo_seq_cst);
+		for (i = 0; i < CR_THREADS; i++)
+			munit_assert_int(pthread_join(th[i], NULL), ==, 0);
+		munit_assert_int(pthread_join(sy, NULL), ==, 0);
+		munit_assert_true(xtc_atomic_load_i32(&g_cr_synced,
+		    xtc_mo_acquire));
+		munit_assert_int(pthread_barrier_destroy(&g_cr_gate), ==, 0);
+	}
+	if (g_cr_bad)
+		munit_error("a grace period completed while 16 concurrently "
+		            "registered readers were inside their read sides");
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
  * fork() and rcu's locks and slots.  Each child runs its part under a
  * 3 s alarm, so a child that hangs dies of SIGALRM and the parent sees
  * it.  fk_wait_child returns the child's exit code, or 100 + the signal
@@ -1766,6 +1869,145 @@ fk_tsan(void)
 	return 0;
 #endif
 }
+
+/* ASan cannot survive a fork taken while other threads allocate or
+ * start: its quarantine and thread-registry locks are inherited held,
+ * so the child wedges in them.  It reproduces with no libxtc at all
+ * (REVIEW-rcufork 4c and its p8_asan_control.c), so a case whose parent
+ * churns threads across the fork skips under ASan rather than chasing
+ * it.  The B1 write such a case guards against is caught on the plain
+ * build (see /fork_freed_task). */
+static int
+fk_asan(void)
+{
+#if defined(__SANITIZE_ADDRESS__)
+	return 1;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+	return 1;
+#else
+	return 0;
+#endif
+#else
+	return 0;
+#endif
+}
+
+/*
+ * Finding 13 (found by the case above): the owner-table entry's release
+ * at thread exit raced every other thread's claim.
+ *
+ * __rcu_owner_release runs from the pthread key's destructor and wrote
+ * the entry's key and self with no lock, while __rcu_owner_claim scans
+ * the whole table under __rcu.lock.  TSan reports the race; the damage
+ * it does is to lose an entry.  The release clears the key first, so a
+ * claim can take that index as free and publish its own self, gen and
+ * key into it, and then the release's second store wipes the NEW
+ * owner's self.  The entry keeps a key and has no self, so a fork
+ * handler skips it (that thread's child keeps nothing where it should
+ * have kept its read sides) and the claim-time duplicate check reads it
+ * as a dead thread's leftover rather than as a live duplicate.
+ *
+ * This forks while threads are exiting and claiming at once, so the
+ * window is open at the instant of each fork, and asserts what a child
+ * taken there must still do: keep the forking thread's read side (so a
+ * grace period waits until it unlocks, and then completes).  The race
+ * itself is what TSan sees on the probe; this is the behaviour.  It
+ * runs on the plain build, where a lost entry costs the child its read
+ * side and this case fails; ASan cannot run it (fk_asan above).
+ */
+#define FC_THREADS 12
+#define FC_FORKS 12
+static int g_fc_stop;
+
+static void *
+fc_churn(void *arg)
+{
+	(void)arg;
+	/* One bracket then exit, so the claim and the destructor's release
+	 * are most of what this thread does. */
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	return NULL;
+}
+
+/* Keep FC_THREADS short-lived registering threads in flight until the
+ * forks are done, each detached so its exit overlaps the next claim. */
+static void *
+fc_feeder(void *arg)
+{
+	pthread_t t;
+	(void)arg;
+
+	while (!xtc_atomic_load_i32(&g_fc_stop, xtc_mo_acquire)) {
+		if (pthread_create(&t, NULL, fc_churn, NULL) != 0)
+			break;
+		(void)pthread_detach(t);
+		sched_yield();
+	}
+	return NULL;
+}
+
+/* 0 when the child kept the read side it inherited. */
+static int
+fc_child(void)
+{
+	int64_t deadline;
+	pthread_t s;
+
+	alarm(20);
+	xtc_atomic_store_i32(&g_cr_synced, 0, xtc_mo_seq_cst);
+	if (pthread_create(&s, NULL, cr_syncer, NULL) != 0)
+		return 2;
+	deadline = xtc_clock_mono() + 200LL * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_cr_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(&g_cr_synced, xtc_mo_acquire))
+		return 3; /* the inherited read side was dropped */
+	xtc_rcu_read_unlock();
+	deadline = xtc_clock_mono() + 5LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(&g_cr_synced, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(&g_cr_synced, xtc_mo_acquire))
+		return 4; /* nothing released it */
+	pthread_join(s, NULL);
+	return 0;
+}
+
+static MunitResult
+test_fork_during_churn(const MunitParameter p[], void *d)
+{
+	pthread_t fd[FC_THREADS];
+	pid_t pid;
+	int i;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan() || fk_asan())
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_fc_stop, 0, xtc_mo_seq_cst);
+	for (i = 0; i < FC_THREADS; i++)
+		munit_assert_int(pthread_create(&fd[i], NULL, fc_feeder, NULL),
+		    ==, 0);
+	for (i = 0; i < FC_FORKS; i++) {
+		xtc_rcu_read_lock(); /* the read side the child must keep */
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0)
+			_exit(fc_child());
+		munit_assert_int(fk_wait_child(pid), ==, 0);
+		xtc_rcu_read_unlock();
+	}
+	xtc_atomic_store_i32(&g_fc_stop, 1, xtc_mo_release);
+	for (i = 0; i < FC_THREADS; i++)
+		munit_assert_int(pthread_join(fd[i], NULL), ==, 0);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 
 /*
  * A process that never calls xtc_rcu_retire_async forks while a writer
@@ -3371,6 +3613,107 @@ test_fork_key_collision(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * S4a: the conservative path's documented behaviour, on a build that
+ * takes it.
+ *
+ * A target with no verified thread-pointer key ships the conservative
+ * path as its ONLY path -- 32-bit x86, arm32, POWER, s390x, riscv32 --
+ * and nothing in make check exercised it, because every host the
+ * project gates on has a key.  XTC_RCU_NO_TP_KEY forces it, and
+ * test/dist/test_rcu_conservative.sh builds the library that way and
+ * runs this case; on an ordinary build it skips.
+ *
+ * What xtc_rcu(3) promises there, and what this asserts: the child
+ * keeps NO read sides, so a grace period in it completes at once even
+ * though the forking thread held one at the fork; it is never unsafe,
+ * only less live; and the child's first rcu call reports it exactly
+ * once, naming the table.  The parent is unaffected, so its own grace
+ * periods still wait for its readers.
+ */
+static int
+nk_child(xtc_log_t *log)
+{
+	alarm(10);
+	g_cw_n = 0;
+	g_cw_table = 0;
+	xtc_rcu_synchronize(); /* nothing was kept, so this returns */
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	(void)xtc_log_drain(log);
+	if (g_cw_n != 1)
+		return 2;
+	if (!g_cw_table)
+		return 3;
+	/* And only once per process, however many slow paths follow. */
+	xtc_rcu_synchronize();
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	(void)xtc_log_drain(log);
+	if (g_cw_n != 1)
+		return 4;
+	return 0;
+}
+
+static MunitResult
+test_fork_no_key(const MunitParameter p[], void *d)
+{
+	xtc_log_opts_t opts = XTC_LOG_OPTS_INIT;
+	xtc_log_t *saved;
+	pthread_t other, sy;
+	pid_t pid;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	if (__xtc_rcu_tp_key() != NULL)
+		return MUNIT_SKIP; /* a build with a key: not this path */
+	saved = xtc_log_default();
+	opts.sink = cw_sink;
+	opts.sink_fd = -1;
+	opts.floor = XTC_LOG_WARN;
+	munit_assert_int(xtc_log_create(&opts, &g_cw_log), ==, XTC_OK);
+	munit_assert_int(xtc_log_set_default(g_cw_log), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_fa_go, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fa_other_in, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(pthread_create(&other, NULL, fa_other, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_fa_other_in, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_lock(); /* the read side the child must NOT keep */
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0)
+		_exit(nk_child(g_cw_log));
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	/* The parent still waits for its own readers: this thread's read
+	 * side and the other thread's are both open. */
+	xtc_atomic_store_i32(&g_h1_synced, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&sy, NULL, h1_syncer, NULL), ==, 0);
+	{
+		int64_t deadline = xtc_clock_mono() + 200LL * 1000 * 1000;
+		while (!xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire) &&
+		    xtc_clock_mono() < deadline)
+			sched_yield();
+		munit_assert_false(xtc_atomic_load_i32(&g_h1_synced,
+		    xtc_mo_acquire));
+	}
+	xtc_rcu_read_unlock();
+	xtc_atomic_store_i32(&g_fa_go, 1, xtc_mo_seq_cst);
+	munit_assert_int(pthread_join(other, NULL), ==, 0);
+	munit_assert_int(pthread_join(sy, NULL), ==, 0);
+	munit_assert_true(xtc_atomic_load_i32(&g_h1_synced, xtc_mo_acquire));
+	xtc_rcu_fini();
+	if (saved != NULL)
+		munit_assert_int(xtc_log_set_default(saved), ==, XTC_OK);
+	else
+		(void)xtc_log_swap_default(g_cw_log, &saved);
+	xtc_log_destroy(g_cw_log);
+	g_cw_log = NULL;
+	return MUNIT_OK;
+}
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -3407,6 +3750,10 @@ static MunitTest tests[] = {
 #if !defined(_WIN32)
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/concurrent_registration", test_concurrent_registration, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_during_churn", test_fork_during_churn, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_parked_writer", test_fork_parked_writer, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_other_reader", test_fork_other_reader, NULL, NULL,
@@ -3438,6 +3785,8 @@ static MunitTest tests[] = {
 	{ "/fork_cold_warning", test_fork_cold_warning, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, cw_params },
 	{ "/fork_key_collision", test_fork_key_collision, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_no_key", test_fork_no_key, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
