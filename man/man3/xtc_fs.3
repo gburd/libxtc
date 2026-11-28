@@ -358,6 +358,13 @@ returns
 when
 .Fa path
 is not a directory.
+.Fn xtc_fs_open
+with
+.Dv XTC_FS_NONBLOCK
+returns
+.Dv XTC_E_AGAIN
+for a file under another process's conflicting lease, where the open
+would otherwise have waited for the lease break.
 .Sh SEE ALSO
 .Xr xtc_aio 3 ,
 .Xr xtc_strerror 3

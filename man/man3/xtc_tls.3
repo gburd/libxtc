@@ -482,6 +482,16 @@ set to the bytes sent (possibly fewer than
 like
 .Fn xtc_tls_write ;
 loop on it),
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa tls
+or
+.Fa out_n ,
+or a negative
+.Fa fd
+or
+.Fa off ,
 .Dv XTC_E_AGAIN
 with
 .Fn xtc_tls_wants_write
@@ -495,6 +505,11 @@ or
 .Dv XTC_E_INTERNAL
 like
 .Fn xtc_tls_write .
+Both calls check their arguments before the feature gate, so a build
+or backend without kernel TLS answers a bad argument with
+.Dv XTC_E_INVAL
+rather than
+.Dv XTC_E_NOSYS .
 .Pp
 A kernel-TLS connection keeps fd mode's no-SIGPIPE guarantee: the
 socket gets
