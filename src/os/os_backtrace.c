@@ -405,10 +405,8 @@ __os_backtrace_supported(void)
 #elif defined(_WIN32)
 
 /*
- * Windows DbgHelp backend.  COMPILED BUT NOT RUNTIME-VERIFIED on the
- * porting host (no Windows machine exercises it in the build/CI matrix).
- * Reviewed against the Win32 DbgHelp API docs; matches the untested-but-
- * reviewed status documented for src/io/io_aix.c.
+ * Windows DbgHelp backend.  The MSVC gate (dist/build_msvc.bat) runs
+ * m12:test_backtrace against it, on x64 and ARM64.
  *
  * CaptureStackBackTrace captures return addresses without symbol info;
  * SymFromAddr resolves each against the loaded modules.  The Sym* family
