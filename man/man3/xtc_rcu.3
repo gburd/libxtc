@@ -62,9 +62,11 @@ what its own grace period covers.
 .Pp
 The read side's first
 .Fn xtc_rcu_read_lock
-publishes its epoch and then runs a sequentially consistent fence, so
-the pointer loads that follow cannot be reordered ahead of the publish
-(about 9 ns on x86-64; nested calls take none).
+publishes its epoch with a barrier, so the pointer loads that follow
+cannot be reordered ahead of the publish; nested calls take none.
+On x86-64 the publish is one locked exchange, which the architecture
+defines to order every load and store around it; on every other target
+it is a release store and a sequentially consistent fence.
 The outermost
 .Fn xtc_rcu_read_unlock
 clears it with a release store and checks whether a writer is parked

@@ -1390,10 +1390,40 @@ xtc_rcu_read_lock(void)
 	}
 	if (t->nest++ == 0) {
 		uint64_t e = xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_acquire);
+#if defined(__x86_64__)
+		/*
+		 * The publish, and F_R, in one locked instruction.  The
+		 * ordering F_R exists for is StoreLoad: this publish before
+		 * every later pointer load (see xtc_rcu_synchronize).  A
+		 * seq_cst exchange compiles to a bare xchg on gcc and clang at
+		 * -O2, where the store plus the fence compile to a mov plus
+		 * `lock orq $0,(%rsp)` (gcc) or a mov plus mfence (clang); and
+		 * a locked instruction on x86 has the same ordering effect as
+		 * a fence (Intel SDM vol. 3, 8.2.2: locked instructions are
+		 * not reordered with any load or store, and they drain the
+		 * store buffer).  So the one instruction gives what the store
+		 * and the fence give, for one bus lock instead of two: 11.1 ns
+		 * per lock/unlock pair against 16.0
+		 * (.agent/p169/REVIEW-rcusup.md A.5).
+		 *
+		 * NB: THE HARDWARE JUSTIFIES THIS, NOT C11.  Under C11 an
+		 * exchange is not a fence -- it orders nothing it does not
+		 * itself touch, so a conforming weakly-ordered implementation
+		 * may hoist the pointer load above it -- which is why this is
+		 * the x86-64 arm alone (x86 Darwin included).  Every other
+		 * target keeps the release store and the fence that the proof
+		 * above xtc_rcu_synchronize is written against, and so does a
+		 * new target, until someone makes the same hardware argument
+		 * for it.
+		 */
+		(void)xtc_atomic_exchange_u64(&t->active_epoch, e,
+		    xtc_mo_seq_cst);
+#else
 		xtc_atomic_store_u64(&t->active_epoch, e, xtc_mo_release);
 		/* F_R: the publish before any pointer load (the store-buffer
 		 * case; see xtc_rcu_synchronize). */
 		xtc_atomic_thread_fence(xtc_mo_seq_cst);
+#endif
 	}
 }
 
@@ -1628,6 +1658,11 @@ __rcu_drain(uint64_t old)
  * slots.  All three are seq_cst fences, so they are totally ordered.
  * Suppose a reader reached X (its pointer load missed the unlink) and W
  * frees X (r <= old - 1).
+ *
+ * (On x86-64 the publish and F_R are one seq_cst exchange rather than a
+ * release store and a fence.  That substitution rests on the hardware,
+ * not on this argument; read_lock says why.  Everywhere else F_R is the
+ * fence this argument names.)
  *
  *   1. F_R precedes F_U: otherwise the unlink, before F_U, is visible to
  *      the reader's pointer load, after F_R, and it cannot reach X.
