@@ -36,7 +36,7 @@ release that day).
 components into the caller's integers and returns `XTC_OK`.  Any
 `NULL` argument returns `XTC_E_INVAL` without modifying outputs.  The
 ABI level gives the SONAME (`libxtc.so.2`) and the newest symbol node
-(`XTC_2.3`).
+(`XTC_2.4`).
 
 For an LTS release the string and the components agree on the
 leading `MAJOR.MINOR.PATCH` triple; a development release's string is
@@ -91,7 +91,7 @@ See `xtc_strerror(3)`.
 ```c
 XTC_VERSION_STRING   /* the release name, e.g. "2026.11.24" or "2.1.6" */
 XTC_VERSION_MAJOR    /* the ABI level, e.g. 2 */
-XTC_VERSION_MINOR    /* 3 */
+XTC_VERSION_MINOR    /* 4 */
 XTC_VERSION_PATCH    /* 0 */
 ```
 

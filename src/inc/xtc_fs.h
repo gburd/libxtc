@@ -152,7 +152,8 @@ XTC_API int xtc_fs_rmdir(const char *path);
  * the directory's entries change, not a write inside a file that keeps
  * its name); elsewhere (illumos, AIX, Windows) and under the simulator
  * the wait compares the directory's names, sizes and modification times
- * every 100 ms.  One watch per waiting proc.  See xtc_fs(3).
+ * every 100 ms.  A proc may hold any number of watches, limited only by
+ * its descriptors (one or two each) and memory.  See xtc_fs(3).
  */
 typedef struct xtc_fs_watch xtc_fs_watch_t;
 XTC_API int xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out);

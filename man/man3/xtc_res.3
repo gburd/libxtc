@@ -94,6 +94,21 @@ A
 cap of zero means
 .Sq no cap
 .Pq unbounded; debug only .
+.Pp
+The default
+.Dv XTC_RES_MEM_BYTES
+cap, and only the default, is clamped to
+.Fn xtc_mem_max
+.Pq Xr xtc_free 3
+when that is smaller: a process in a cgroup with a 256 MiB
+.Pa memory.max
+gets a 256 MiB default rather than the workstation's 1 GiB, so the cap
+cannot sit above what the kernel will OOM-kill it for.
+An explicit
+.Vt xtc_res_caps_t
+is the caller's deliberate choice and is never clamped, whatever the
+cgroup says.
+.Pp
 The current cap is not readable back through an accessor: it is the
 value the caller supplied, and
 .Fn xtc_res_set_cap
@@ -343,6 +358,7 @@ Use
 .Dv XTC_RES_CAPS_INIT .
 .El
 .Sh SEE ALSO
+.Xr xtc_free 3 Pq Fn xtc_mem_max ,
 .Xr xtc_log 3 ,
 .Xr xtc_mctx 3 ,
 .Xr xtc_net 3 ,

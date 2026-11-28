@@ -63,7 +63,9 @@ typedef struct xtc_res_caps {
 	int64_t channels;         /* default 4096 */
 	int64_t chan_slots;       /* default 1000000 */
 	int64_t fds;              /* default 65536 */
-	int64_t mem_bytes;        /* default 1 GiB */
+	int64_t mem_bytes;        /* default 1 GiB, or xtc_mem_max when that
+	                           * is smaller (the DEFAULT only; an explicit
+	                           * caps struct is never clamped) */
 	int64_t inbox_msgs;       /* default 65536 (per loop, not global) */
 } xtc_res_caps_t;
 

@@ -206,10 +206,10 @@ A library older than 2.4 leaves
 .Fn xtc_fs_stat
 follows a symbolic link;
 .Fn xtc_fs_lstat
-describes the link itself
+(2.4) describes the link itself
 .Pq Va kind No is Dv XTC_FS_KIND_SYMLINK ;
 .Fn xtc_fs_fstat
-describes the open descriptor
+(2.4) describes the open descriptor
 .Fa fd .
 On Windows
 .Fn xtc_fs_lstat
@@ -358,9 +358,25 @@ returns
 when
 .Fa path
 is not a directory.
+.Fn xtc_fs_open
+with
+.Dv XTC_FS_NONBLOCK
+returns
+.Dv XTC_E_AGAIN
+for a file under another process's conflicting lease, where the open
+would otherwise have waited for the lease break.
 .Sh SEE ALSO
 .Xr xtc_aio 3 ,
 .Xr xtc_strerror 3
+.Sh HISTORY
+.Dv XTC_FS_NOFOLLOW ,
+.Dv XTC_FS_NONBLOCK ,
+.Va kind ,
+.Fn xtc_fs_lstat ,
+.Fn xtc_fs_fstat
+and the directory watch
+.Pq Fn xtc_fs_watch_open , Fn xtc_fs_watch_wait , Fn xtc_fs_watch_close
+appeared in libxtc 2.4.
 .Sh AUTHORS
 .An The XTC Project
 .Sh CAVEATS

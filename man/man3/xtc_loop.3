@@ -154,6 +154,20 @@ and allowed to finish before the loop is finalized.
 Messages sent to such a process after
 .Fn xtc_loop_destroy
 are dropped.
+.Pp
+Before it frees anything,
+.Fn xtc_loop_destroy
+waits out the work that still writes a parked fiber's stack: file AIO
+the kernel owns, and a
+.Fn xtc_par_run
+dispatch a fiber of this loop is parked inside
+.Pq Xr xtc_par 3 ,
+which it drains (dropping the unclaimed chunks and waiting until every
+pool thread has left the dispatch's function).
+So a destroy can take as long as the dispatch's remaining chunks, and a
+fiber's read side of
+.Xr xtc_rcu 3
+ends here rather than holding every later grace period open.
 .Sh TASKS
 .Fn xtc_task_spawn
 creates a new task in
@@ -255,12 +269,24 @@ The handle must not be used after the release.
 A second
 .Fn xtc_timer_detach
 of the same handle releases nothing and returns
-.Dv XTC_E_INVAL .
+.Dv XTC_E_INVAL
+(2.4; before, it released the timer a second time).
+Note that this holds for calls that do not overlap: serializing a
+handle's own detach is the caller's, as for any other use of it.
 Every handle should be released or cancelled-and-released: a handle
 that is never released keeps its timer (about 128 bytes) allocated
 until
 .Fn xtc_loop_destroy ,
 which on a long-running loop is unbounded growth.
+.Fn xtc_inspect_loops
+publishes the loop's undetached count as
+.Va timers_held
+.Pq Xr xtc_inspect 3 ,
+and
+.Fn xtc_loop_destroy
+logs a non-zero one at
+.Dv XTC_LOG_DEBUG ,
+naming the loop by its process-wide id.
 .Fn xtc_timer_detach
 was added in 1.55.1; before it, every
 .Fn xtc_timer_set
@@ -330,7 +356,10 @@ Use
 .Fn xtc_timer_detach .
 .El
 .Sh SEE ALSO
+.Xr xtc_inspect 3 ,
 .Xr xtc_io 3 ,
+.Xr xtc_par 3 ,
+.Xr xtc_rcu 3 ,
 .Xr xtc 7
 .Sh HISTORY
 First appeared in xtc 0.0.1 (M3).

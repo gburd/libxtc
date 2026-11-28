@@ -509,11 +509,14 @@ XTC_API int  xtc_tls_set_hostname(xtc_tls_t *tls, const char *name);
  * xtc_tls_sendfile sends up to len bytes of file fd starting at off over
  * the connection, encrypted by the kernel, the file pages never copied
  * to user space.  Returns XTC_OK with *out_n = bytes sent (may be < len,
- * like xtc_tls_write), XTC_E_AGAIN (wants_write set) when the socket is
+ * like xtc_tls_write), XTC_E_INVAL for a NULL tls or out_n or a negative
+ * fd or off, XTC_E_AGAIN (wants_write set) when the socket is
  * full, XTC_E_NOSYS when kernel TX is not active (fall back to reading
  * the file and xtc_tls_write), XTC_E_IO / XTC_E_INTERNAL like
  * xtc_tls_write.  The socket is non-blocking in fd mode, so a large len
- * returns short; loop on it.
+ * returns short; loop on it.  Both calls validate their arguments BEFORE
+ * the feature gate, so a build or backend without kernel TLS answers a
+ * bad argument with XTC_E_INVAL rather than XTC_E_NOSYS.
  *
  * PUBLIC: int  xtc_tls_enable_ktls __P((xtc_tls_t *));
  * PUBLIC: int  xtc_tls_ktls_active __P((const xtc_tls_t *));
