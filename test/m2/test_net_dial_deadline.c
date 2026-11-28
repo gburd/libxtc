@@ -203,9 +203,18 @@ test_refused_is_not_timeout(const MunitParameter p[], void *d)
 	munit_assert_int(fd, ==, -1);
 	/* ECONNREFUSED, in the system-error band -- NOT XTC_E_AGAIN, which
 	 * is reserved for the caller's own deadline.  A kernel connect
-	 * timeout would likewise arrive as XTC_E_SYS(ETIMEDOUT). */
+	 * timeout would likewise arrive as XTC_E_SYS(ETIMEDOUT).
+	 *
+	 * The refusal reaches the caller by one of two routes, and the
+	 * errno must survive BOTH: Linux defers it to the readiness wait,
+	 * where SO_ERROR carries it, while illumos fails the connect(2)
+	 * synchronously (measured: errno 146, not EINPROGRESS), where only
+	 * the dial path can carry it.  Asserting the errno unconditionally
+	 * is what makes a platform that takes the other route fail here
+	 * rather than silently flatten the code to XTC_E_INTERNAL. */
 	munit_assert_int(rc, !=, XTC_OK);
 	munit_assert_int(rc, !=, XTC_E_AGAIN);
+	munit_assert_int(rc, !=, XTC_E_INTERNAL);
 	munit_assert_int(xtc_err_errno(rc), ==, ECONNREFUSED);
 	return MUNIT_OK;
 }

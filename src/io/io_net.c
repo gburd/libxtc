@@ -667,9 +667,19 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 	return XTC_OK;
 }
 
+/*
+ * The raw dial.  out_errno (may be NULL) receives the connect's errno
+ * when the connect failed SYNCHRONOUSLY, which is not the usual case but
+ * is what illumos does for a loopback connect to a closed port
+ * (ECONNREFUSED at once, where Linux defers the refusal to the poll).
+ * xtc_net_dial_deadline promises to report the connect's own error, so
+ * it needs the errno rather than this function's flattened
+ * XTC_E_INTERNAL; xtc_net_dial keeps returning XTC_E_INTERNAL, as it has
+ * since 0.1.
+ */
 static int
 __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
-             const xtc_tcp_opts_t *opts, int *out_fd)
+             const xtc_tcp_opts_t *opts, int *out_fd, int *out_errno)
 {
 	int fd, rc;
 	struct sockaddr_storage sa;
@@ -699,11 +709,18 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 #if defined(_WIN32)
 		int we = WSAGetLastError();
 		if (we != WSAEWOULDBLOCK && we != WSAEINPROGRESS) {
-			(void)close(fd); return XTC_E_INTERNAL;
+			(void)close(fd);
+			/* No errno to report: Winsock keeps its codes in its
+			 * own space, which xtc_err_from_errno does not map. */
+			return XTC_E_INTERNAL;
 		}
 #else
 		if (errno != EINPROGRESS && errno != EAGAIN) {
-			(void)close(fd); return XTC_E_INTERNAL;
+			int ce = errno;
+			(void)close(fd);
+			if (out_errno != NULL)
+				*out_errno = ce;
+			return XTC_E_INTERNAL;
 		}
 #endif
 	}
@@ -1152,7 +1169,7 @@ xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
 	if (out_fd == NULL) return XTC_E_INVAL;
 	if ((rc = __net_charge(&r)) != XTC_OK) return rc;
 	return __net_settle(r,
-	    __net_dial_raw(fam, host, port, opts, out_fd), out_fd);
+	    __net_dial_raw(fam, host, port, opts, out_fd, NULL), out_fd);
 }
 
 int
@@ -1351,14 +1368,22 @@ int
 xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
     const xtc_tcp_opts_t *opts, int64_t deadline_ns, int *out_fd)
 {
-	int fd = -1, rc, err = 0;
+	int fd = -1, rc, err = 0, cerr = 0;
 	socklen_t elen = sizeof err;
+	xtc_res_t *r;
 
 	if (out_fd == NULL)
 		return XTC_E_INVAL;
 	*out_fd = -1;
-	if ((rc = xtc_net_dial(fam, host, port, opts, &fd)) != XTC_OK)
+	/* xtc_net_dial's own body, so a synchronous connect failure keeps
+	 * its errno (see __net_dial_raw) instead of arriving as a flat
+	 * XTC_E_INTERNAL; the XTC_RES_FDS charge works the same way. */
+	if ((rc = __net_charge(&r)) != XTC_OK)
 		return rc;
+	rc = __net_settle(r, __net_dial_raw(fam, host, port, opts, &fd,
+	    &cerr), &fd);
+	if (rc != XTC_OK)
+		return cerr != 0 ? xtc_err_from_errno(cerr) : rc;
 	/*
 	 * A non-blocking connect reports completion, success or failure,
 	 * by making the socket writable; SO_ERROR then holds the verdict.

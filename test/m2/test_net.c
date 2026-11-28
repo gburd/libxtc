@@ -345,10 +345,10 @@ test_tcp_applied_mask(const MunitParameter p[], void *d)
 /*
  * A knob whose setsockopt FAILS must stay out of the mask.  A UDP socket
  * refuses the whole IPPROTO_TCP level (EOPNOTSUPP / ENOPROTOOPT) while
- * accepting the SOL_SOCKET ones, so it separates the two halves without
- * any injection machinery: a mask that reported a knob it had not set
- * would be worse than no mask, since a caller trusts it to decide
- * whether it must bound the connection itself.
+ * still taking SO_REUSEADDR, so it separates the two halves without any
+ * injection machinery: a mask that reported a knob it had not set would
+ * be worse than no mask, since a caller trusts it to decide whether it
+ * must bound the connection itself.
  */
 static MunitResult
 test_tcp_applied_failure(const MunitParameter p[], void *d)
@@ -372,9 +372,12 @@ test_tcp_applied_failure(const MunitParameter p[], void *d)
 	munit_assert_uint32(applied & (XTC_TCP_APPLIED_NODELAY |
 	    XTC_TCP_APPLIED_KEEPIDLE | XTC_TCP_APPLIED_KEEPINTVL |
 	    XTC_TCP_APPLIED_KEEPCNT | XTC_TCP_APPLIED_USER_TIMEOUT), ==, 0);
-	/* The socket-level ones still do, so this is not a blanket zero. */
+	/* SO_REUSEADDR still applies, so this is not a blanket zero.
+	 * SO_KEEPALIVE is deliberately NOT asserted either way: Linux
+	 * accepts it on a UDP socket and illumos refuses it, and both are
+	 * correct -- what matters is that the mask follows whichever the
+	 * platform did. */
 	munit_assert_uint32(applied & XTC_TCP_APPLIED_REUSEADDR, !=, 0);
-	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPALIVE, !=, 0);
 
 #if defined(_WIN32)
 	closesocket((SOCKET)fd);
