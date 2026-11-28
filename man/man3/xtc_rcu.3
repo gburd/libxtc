@@ -304,19 +304,39 @@ registered, because a thread gives its entry back when it exits: a
 server that registered and retired 6000 reader threads two at a time
 stays on the eager path, while 4200 alive together move it to the
 conservative one.
-The last is checked twice, and the two checks cover different windows.
+The last is checked three times, and the three cover different windows.
 When a thread first registers a reader slot, libxtc compares its key
 against the keys of the threads already holding entries, which catches a
 key that is not per-thread on this host at all.
-And in the fork handler, where the key the child was found by is read as
-it stands at the
+On each later registration it checks that the thread's own key has not
+moved since.
+And in the fork handler, where the key is read as it stands at the
 .Xr fork 2 ,
 libxtc counts the live entries holding it and keeps nothing when more
-than one does, which catches a key that was distinct at the claim and
-has since become ambiguous.
+than one does.
 Keeping the wrong thread's read sides would be worse than keeping none:
 nothing in the child could unlock them, so every grace period there
 would wait forever.
+.Pp
+One shape is not detectable: a live thread's key becoming exactly
+another live thread's, with its own former value gone, after that
+thread's last registration.
+No check can see it, because only one entry then holds the key and it
+looks like the right one.
+It cannot arise on any of the targets above, and that is measured rather
+than assumed: on each of them the key is the register the platform's own
+libc uses for thread identity, standing in a fixed relation to
+.Fn pthread_self
+(equal on x86-64 glibc and x86-64 Darwin, a constant offset on aarch64
+and riscv64, and a fixed word of the structure the key names on
+.Fx ,
+illumos and aarch64 Darwin) on every live thread, for each thread's
+whole life, and across a
+.Xr fork 2 .
+A key that moved would therefore break
+.Fn pthread_self
+and every thread-local access in the process before it reached
+.Nm xtc_rcu .
 .Pp
 One other fork keeps nothing, and reports a different line: one taken by
 a thread that had registered no reader slot since the last

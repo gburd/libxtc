@@ -237,6 +237,26 @@ static XTC_THREAD_LOCAL struct rcu_self __rcu_self;
  * builtin if it compiles"; the measurements are in
  * .agent/p169/NOTES-rcusup.md.
  *
+ * A FOURTH property, measured for the same reason, is what rules out a
+ * key that drifts onto another live thread's value -- the one shape no
+ * runtime check can catch (see __rcu_owner_claim and the handler's
+ * live-match count for the three it does).  On every target below the
+ * key IS the platform libc's own thread-identity register, in a FIXED
+ * relation to pthread_self() across every live thread, for each
+ * thread's whole life, and across a fork:
+ *   x86-64 glibc      the key IS pthread_self()
+ *   x86-64 FreeBSD    word 2 of the TCB the key names IS pthread_self()
+ *   x86-64 illumos    pthread_self() is an id; 32-bit word 49 of the
+ *                     key's ulwp_t holds it
+ *   x86-64 Darwin     the key IS pthread_self()
+ *   aarch64 ELF       key - pthread_self() == +1824, constant
+ *   aarch64 Darwin    +224 constant, and TSD slot 0 (__TSD_THREAD_SELF)
+ *                     IS pthread_self()
+ *   riscv64 ELF       key - pthread_self() == +1856, constant
+ * So a key that moved would break pthread_self() and every TLS access
+ * for the whole process before it reached rcu: the drift is a shape
+ * these platforms cannot produce without breaking themselves first.
+ *
  * A target with no verified key gets no definition, takes the
  * conservative path (__rcu_tp_key returns NULL, the child keeps no read
  * sides), and says so once at runtime.  That is a compile-time
@@ -679,15 +699,18 @@ __rcu_warn_cold_fork(void)
  * `claimed` flag short-circuits it after the first.
  *
  * This also runs the collision self-check the table's correctness rests
- * on.  If the scan finds a DIFFERENT live entry already holding this
- * thread's key, the key does not identify a thread on this host, and
- * keeping the wrong thread's read sides in a child would be worse than
- * keeping none, so the eager path is disabled for the whole process.
- * That is the runtime backstop for a key whose per-thread distinctness
- * is an unarchitected OS detail (arm64 Darwin's TPIDRRO_EL0).
+ * on, in two halves.  On a thread's FIRST registration the scan below
+ * looks for a different live entry already holding this thread's key:
+ * such a key does not identify a thread on this host at all (arm64
+ * Darwin's TPIDRRO_EL0 returns one constant for every thread), so the
+ * eager path is disabled for the whole process.  On EVERY later
+ * registration it checks that this thread's own key has not moved since
+ * the claim.  Keeping the wrong thread's read sides in a child would be
+ * worse than keeping none, which is what both halves prevent, and the
+ * handler runs a third check of its own (see __rcu_atfork_child).
  *
- * The one thing it does on EVERY call is re-stamp the claimed entry's
- * generation, which has to follow the owner list's.
+ * It also re-stamps the claimed entry's generation on every call, which
+ * has to follow the owner list's.
  */
 #if !defined(_WIN32)
 static void __rcu_owner_release(void *arg);
@@ -706,20 +729,40 @@ __rcu_owner_claim(uint32_t gen)
 	if (__rcu_forked_cold && !__rcu_owners_warned)
 		__rcu_warn_cold_fork();
 	if (__rcu_self.owner_claimed) {
-		/*
-		 * The entry's generation must stay in step with the owner
-		 * list's: the handler trusts an entry only when both equal
-		 * the current one, and the list's is reset here on every
-		 * registration (__rcu_own_link) while the entry is claimed
-		 * once and for all.  Leaving the entry behind meant that
-		 * after ANY generation bump this thread could not reach its
-		 * own list from a fork child, so the child kept nothing and
-		 * dropped the forking thread's open read side.  Note that
-		 * xtc_rcu_fini on ANOTHER thread bumps the generation, so
-		 * fini's own re-stamp cannot cover this.
-		 */
-		if (__rcu_self.owner_slot < XTC_RCU_OWNERS)
+		if (__rcu_self.owner_slot < XTC_RCU_OWNERS) {
+			/*
+			 * The entry's generation must stay in step with the
+			 * owner list's: the handler trusts an entry only when
+			 * both equal the current one, and the list's is reset
+			 * here on every registration (__rcu_own_link) while
+			 * the entry is claimed once and for all.  Leaving the
+			 * entry behind meant that after ANY generation bump
+			 * this thread could not reach its own list from a fork
+			 * child, so the child kept nothing and dropped the
+			 * forking thread's open read side.  Note that
+			 * xtc_rcu_fini on ANOTHER thread bumps the generation,
+			 * so fini's own re-stamp cannot cover this.
+			 */
 			__rcu_owners[__rcu_self.owner_slot].gen = gen;
+			/*
+			 * And check the key has not MOVED since the claim.
+			 * The claim-time scan below proves a key is distinct
+			 * once; this turns that into "and has not changed",
+			 * for a key whose per-thread distinctness is an
+			 * unarchitected OS detail.  One load and one compare
+			 * on a path that already holds __rcu.lock.
+			 *
+			 * It narrows the window rather than closing it: a key
+			 * that moves after this thread's LAST registration and
+			 * before a fork is still unseen here, and if it lands
+			 * exactly on another live thread's key with its own
+			 * old value gone, the handler's live-match count sees
+			 * one match and cannot tell either.  xtc_rcu(3) says
+			 * which shape each check catches.
+			 */
+			if (__rcu_owners[__rcu_self.owner_slot].key != key)
+				__rcu_owners_off = 1;
+		}
 		return;
 	}
 	if (__rcu_owners_off)
