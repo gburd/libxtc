@@ -422,7 +422,15 @@ post-mortem:
   * `xtc_inspect` -- `xtc_inspect_procs(cb, user)` and
     `xtc_proc_info(pid, &info)`: the in-process form of the debugger's
     `xtc-procs`, snapshotting every live proc (or one by pid) without
-    a debugger attached.
+    a debugger attached.  `xtc_inspect_loops(cb, user)` does the same
+    for the loops; since 2.4 each `xtc_loop_info_t` also carries
+    `timers_held`, the `xtc_timer_set` handles the loop has handed out
+    and not had back through `xtc_timer_detach` (read it behind
+    `XTC_FIELD_OK`).  A count that only grows is a caller forgetting to
+    detach.
+  * `xtc_inspect_pars(cb, user)` (2.4): one `xtc_par_info_t` per
+    worker of every live `xtc_par` fork-join pool: its pinned CPU, its
+    state, and its chunk, steal and park counts.
   * `xtc_exec_loop_stats(exec, i, &st)` -- per-loop tasks_run / steals
     (scheduler utilization).
   * `xtc_reg` -- a name registry to enumerate well-known procs.
