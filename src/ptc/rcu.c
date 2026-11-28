@@ -1206,6 +1206,16 @@ __rcu_noslot_leave(void)
 		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot_thr, 1,
 		    xtc_mo_relaxed);
 	(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
+	/*
+	 * The plant gives the count back twice, which is how a decrement and
+	 * a leave are mixed up when one call takes an argument the other does
+	 * not (__rcu_reader_left against __rcu_wake_if_waiting).  __rcu_noslot
+	 * then falls below the live slotless readers, so synchronize stops
+	 * waiting for one and frees a node under it.
+	 */
+	if (XTC_DST_BUG(XTC_DST_BUG_RCU_NOSLOT_DOUBLE))
+		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1,
+		    xtc_mo_seq_cst);
 	__rcu_reader_left(0);
 }
 
@@ -1416,9 +1426,19 @@ xtc_rcu_read_lock(void)
 		 * new target, until someone makes the same hardware argument
 		 * for it.
 		 */
+		/* The plant publishes what the exchange RETURNS (an idle
+		 * slot's 0) instead of the epoch, the way an exchange is
+		 * mis-written when it replaces a store. */
+		if (XTC_DST_BUG(XTC_DST_BUG_RCU_PUBLISH_STALE))
+			e = xtc_atomic_exchange_u64(&t->active_epoch, e,
+			    xtc_mo_seq_cst);
 		(void)xtc_atomic_exchange_u64(&t->active_epoch, e,
 		    xtc_mo_seq_cst);
 #else
+		/* The same plant, so it does not depend on the target. */
+		if (XTC_DST_BUG(XTC_DST_BUG_RCU_PUBLISH_STALE))
+			e = xtc_atomic_exchange_u64(&t->active_epoch, e,
+			    xtc_mo_seq_cst);
 		xtc_atomic_store_u64(&t->active_epoch, e, xtc_mo_release);
 		/* F_R: the publish before any pointer load (the store-buffer
 		 * case; see xtc_rcu_synchronize). */
