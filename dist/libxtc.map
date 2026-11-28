@@ -182,3 +182,8 @@ XTC_2.3 {
 		xtc_recv_match_ex;
 		xtc_recv_match_since;
 } XTC_2.2;
+
+XTC_2.4 {
+	global:
+		xtc_mem_max;
+} XTC_2.3;

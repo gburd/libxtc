@@ -19,8 +19,9 @@
 .Nm xtc_numa_nnodes ,
 .Nm xtc_numa_node_of_cpu ,
 .Nm xtc_numa_current_node ,
+.Nm xtc_mem_max ,
 .Nm xtc_sleep_ns
-.Nd public allocation, clock, sleep, and atomic helpers
+.Nd public allocation, clock, sleep, atomic, and capacity helpers
 .Sh SYNOPSIS
 .In xtc.h
 .Ft void
@@ -53,6 +54,8 @@
 .Fn xtc_numa_node_of_cpu "int cpu"
 .Ft int
 .Fn xtc_numa_current_node "void"
+.Ft int64_t
+.Fn xtc_mem_max "void"
 .Sh DESCRIPTION
 These are the public complement to the library's internal portability
 layer: a CONSUMER of libxtc uses only these
@@ -147,6 +150,20 @@ is the node the CALLING thread is running on at that instant; a thread
 can migrate, so treat it as a placement hint rather than a stable
 identity.
 All four are cheap cached queries and safe to call from any thread.
+.Pp
+.Fn xtc_mem_max
+is the memory cap in BYTES that this process may use: on Linux the
+cgroup v2
+.Pa memory.max
+of the process's cgroup when one is set, otherwise the host's total
+physical memory; on every other platform the host total.
+It is the number to size a cache or a buffer pool against, because the
+host total alone makes a process in a small cgroup choose a budget the
+kernel will then OOM-kill it for.
+Note that it is a CEILING, not free memory: nothing is subtracted for
+what this process or its neighbours already hold, so a caller takes a
+fraction of it rather than all of it.
+It is also a cheap query, safe from any thread.
 .Sh RETURN VALUES
 .Fn xtc_free
 and
@@ -194,6 +211,11 @@ or 0 when the topology is unavailable.
 .Fn xtc_numa_current_node
 returns the calling thread's current node, or 0.
 None of these fail.
+.Pp
+.Fn xtc_mem_max
+returns the cap in bytes, or 0 when the platform reports nothing usable.
+A caller must treat 0 as "unknown" and fall back to a budget of its own
+rather than compute one from it.
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
 removed in 3.0; see

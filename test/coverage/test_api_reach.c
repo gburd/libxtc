@@ -308,7 +308,7 @@ test_io_aio_submit(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-/* ---- topology: ncpus + numa ---------------------------------------- */
+/* ---- topology: ncpus + numa + the memory cap ------------------------ */
 
 static MunitResult
 test_topology(const MunitParameter p[], void *d)
@@ -347,6 +347,26 @@ test_topology(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_numa_current_node(), ==,
 	    xtc_numa_node_of_cpu(first));
 #endif
+	/* The memory cap: a ceiling in bytes, or 0 when the platform
+	 * reports nothing.  A real figure must be at least one page and
+	 * must not exceed the host total, which is the fallback when no
+	 * cgroup limit is set -- so under a cgroup cap it is smaller and
+	 * without one it is equal. */
+	{
+		int64_t cap = xtc_mem_max();
+		long pages = sysconf(_SC_PHYS_PAGES);
+		long pgsz = sysconf(_SC_PAGESIZE);
+
+		munit_assert_int64(cap, >=, 0);
+		if (cap > 0) {
+			munit_assert_int64(cap, >=, 4096);
+			if (pages > 0 && pgsz > 0)
+				munit_assert_int64(cap, <=,
+				    (int64_t)pages * (int64_t)pgsz);
+			/* Cached: two calls agree. */
+			munit_assert_int64(xtc_mem_max(), ==, cap);
+		}
+	}
 	return MUNIT_OK;
 }
 
