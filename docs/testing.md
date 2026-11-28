@@ -42,7 +42,7 @@ out and [TigerBeetle](https://tigerbeetle.com/) made a headline feature;
 stackless runtime. libxtc treats it as the primary defense, not an
 extra:
 
-- **92 simulation tests** (`test/sim/`) run on every CI push over the
+- **98 simulation tests** (`test/sim/`) run on every CI push over the
   sim I/O backend, plus a nightly 100,000-seed swarm across the combined
   fault set. Run the full DST suite locally with `make check-dst` (a
   separate `--with-io-backend=sim` build; not part of plain `make check`
@@ -52,7 +52,7 @@ extra:
   `scripts/dst-corpus.sh` replays the whole corpus on every CI push.
 - **The right metric is bug-detection latency, not coverage.** A
   bug-injection harness (`scripts/dst-bug-inject.sh`) plants each of
-  the known safety bugs (65 today: the library's in
+  the known safety bugs (106 today: the library's in
   `src/inc/xtc_dst_inject.h`, the sqlxtc engine's in
   `examples/06_sqlxtc/sx_dst.h`; a dropped wakeup, a skipped fsync, a
   conflicting lock grant, and the rest) and asserts that the simulator *catches* each one, for
