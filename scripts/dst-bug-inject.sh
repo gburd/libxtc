@@ -120,6 +120,8 @@ write_cases() {
 		"93;test_sim_rcu;0;0;an aliased bucket freed a node a reader held" \
 		"140;test_sim_rcu;0;0;(RCU|the reclaimer) freed a node a reader held" \
 		"141;test_sim_rcu;0;0;a killed reader held a grace period open" \
+		"178;test_sim_rcu;0;0;reader observed a FREED/TORN node" \
+		"179;test_sim_rcu;0;0;oom: (a slotless reader saw a freed node|did not replay)" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
@@ -260,6 +262,11 @@ write_cases() {
 #               see the freed node)
 # 141 RCU_DEAD_KEEP rcu.c keeps the slot of a fiber killed in a read side
 #               -> a fiber that can never run again holds no grace period
+# 178 RCU_PUBLISH_STALE rcu.c's read_lock publishes what its exchange returned
+#               (the idle slot's 0) instead of the epoch it loaded
+#               -> a reader inside a read side is visible to synchronize
+# 179 RCU_NOSLOT_DOUBLE rcu.c's slotless leave gives __rcu_noslot back twice
+#               -> the slotless count never falls below the readers inside
 # 65 LRLOCK_OPLOG_DROP lock_lr.c drops an op the oplog cannot grow to hold
 #               -> out of memory, an applied op reaches both copies
 # 60 SUP_WAIT_SKIP sup.c wait_children does not wait for a server/sup child

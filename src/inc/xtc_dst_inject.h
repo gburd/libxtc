@@ -642,6 +642,29 @@
 #define XTC_DST_BUG_RCU_DEAD_KEEP 141
 
 /*
+ * 178 RCU_PUBLISH_STALE: xtc_rcu_read_lock's x86-64 publish keeps the
+ * value its exchange RETURNED (the slot's previous content, 0 for an
+ * idle slot) instead of the epoch it loaded, the way an exchange is
+ * mis-written when it replaces a store.  The reader then publishes 0,
+ * which synchronize reads as "not inside", so it frees a node the
+ * reader holds (test_sim_rcu: "reader observed a FREED/TORN node").
+ */
+#define XTC_DST_BUG_RCU_PUBLISH_STALE 178
+
+/*
+ * 179 RCU_NOSLOT_DOUBLE: a slotless read-side's leave gives __rcu_noslot
+ * back twice, the way a decrement and a wake are mixed up when one call
+ * takes an argument the other does not.  The count then falls below the
+ * slotless readers that are still inside, so synchronize stops waiting
+ * for one and frees a node under it.  test_sim_rcu's oom phase names it
+ * either way: the lost count frees a node under a slotless reader, and
+ * the extra decrement also makes the run diverge from its own replay, so
+ * whichever the seed reaches first is a catch ("oom: a slotless reader
+ * saw a freed node", or "oom: did not replay").
+ */
+#define XTC_DST_BUG_RCU_NOSLOT_DOUBLE 179
+
+/*
  * 94 SUP_BACKOFF_NODELAY: a supervisor restarts a child with a restart
  * backoff at once, ignoring spec.restart_delay_ns (test_sim_sup_backoff:
  * "a restart came before its backoff").
