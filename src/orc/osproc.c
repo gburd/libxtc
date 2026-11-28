@@ -639,6 +639,7 @@ xtc_osproc_destroy(xtc_osproc_t *p)
 
 #include "xtc_proc.h"
 #include "xtc_sync.h"
+#include "os_sharp.h"   /* __os_env_get: the guarded PATH read */
 #include "os_time.h"   /* __os_clock_mono: xtc_osproc_wait's deadline */
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -755,16 +756,19 @@ win_cmdline(char *const argv[], char **out)
  * before the fork.
  *
  * A name holding a path separator is used as it stands, as execvp does
- * not search one.  A bare name goes through SearchPath, whose order is
- * the Windows one (this program's directory, the current directory, the
- * system directories, then PATH) rather than execvp's PATH alone; that
- * is the platform's convention for what a command name means, and it is
- * the order CreateProcess would have used.  SearchPath appends .exe to
- * a name with no extension.
+ * not search one.  A bare name is searched for in PATH and nowhere
+ * else: SearchPath's default order would try this program's directory
+ * and THE CURRENT DIRECTORY first, so a file dropped in the working
+ * directory would be run in place of the command the caller named, and
+ * a library's spawn primitive must not do that to its embedder.  Naming
+ * the path list explicitly is also what makes this the same search
+ * execvp does, which is what xtc_osproc(3) promises.  SearchPath
+ * appends .exe to a name with no extension.
  */
 static int
 win_resolve_prog(const char *arg0, char *prog, DWORD cap)
 {
+	char path[4096];
 	const char *ext;
 	DWORD n;
 
@@ -776,8 +780,17 @@ win_resolve_prog(const char *arg0, char *prog, DWORD cap)
 			return win_err(GetLastError());
 		return n >= cap ? XTC_E_RANGE : XTC_OK;
 	}
+	/* Through the guarded wrapper, never raw getenv: the environment is
+	 * ambient host state (and the POSIX side reads PATH the same way).
+	 * With no PATH, the system directory alone, which is where the
+	 * programs a spawn without a PATH could still mean live. */
+	if (__os_env_get("PATH", path, sizeof path) != XTC_OK ||
+	    path[0] == '\0') {
+		if (GetSystemDirectoryA(path, (UINT)sizeof path) == 0)
+			return XTC_E_INTERNAL;
+	}
 	ext = strrchr(arg0, '.');
-	n = SearchPathA(NULL, arg0, ext != NULL ? NULL : ".exe", cap, prog,
+	n = SearchPathA(path, arg0, ext != NULL ? NULL : ".exe", cap, prog,
 	    NULL);
 	if (n == 0)
 		return win_err(GetLastError());

@@ -198,13 +198,19 @@ is never left to split an unquoted path at a space and try each prefix
 reading each separator here as a backslash.
 A name holding a path separator is used as it stands, as
 .Xr execvp 3
-does not search one; a bare name goes through the Windows search order
-(this program's directory, the current directory, the system
-directories, then
-.Ev PATH ) ,
-which is what
-.Fn CreateProcess
-would have used.
+does not search one; a bare name is looked for in
+.Ev PATH
+and nowhere else, which is the search
+.Xr execvp 3
+makes.
+.Fn SearchPath Ns 's
+default order would try this program's directory and the current
+directory first, so a file dropped in the working directory would run in
+place of the command the caller named; the path list is named
+explicitly to keep that from happening.
+With no
+.Ev PATH
+in the environment the search covers the system directory alone.
 .Pp
 Two things decline with
 .Dv XTC_E_NOSYS

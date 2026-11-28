@@ -423,6 +423,48 @@ test_win_opts(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * ---- a bare name is searched for in PATH, not in the current
+ * directory ----
+ * SearchPath's default order tries this program's directory and the
+ * current directory before PATH, so a file dropped in the working
+ * directory would run in place of the command the caller named.  Copy
+ * cmd.exe to a name no PATH directory has, chdir to its directory, and
+ * check the spawn does not find it.
+ */
+static MunitResult
+test_win_no_cwd_search(const MunitParameter p[], void *d)
+{
+	char dir[512], bait[700], prev[512];
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	char *argv[2];
+	int rc;
+	(void)p; (void)d;
+
+	munit_assert_int(GetCurrentDirectoryA((DWORD)sizeof prev, prev), >, 0);
+	munit_assert_int(GetTempPathA((DWORD)sizeof dir, dir), >, 0);
+	(void)snprintf(bait, sizeof bait, "%sxtc-bait-%lu.exe", dir,
+	    (unsigned long)GetCurrentProcessId());
+	if (!CopyFileA("C:\\Windows\\System32\\cmd.exe", bait, FALSE))
+		return MUNIT_SKIP;        /* no cmd.exe to copy, or no room */
+	argv[0] = strrchr(bait, '\\') + 1;   /* the bare name, no separator */
+	argv[1] = NULL;
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	munit_assert_int(SetCurrentDirectoryA(dir), !=, 0);
+	rc = xtc_osproc_spawn(&o, &h);
+	munit_assert_int(SetCurrentDirectoryA(prev), !=, 0);
+	(void)DeleteFileA(bait);
+	if (rc == XTC_OK) {
+		(void)xtc_osproc_signal(h, SIGKILL);
+		xtc_osproc_destroy(h);
+	}
+	munit_assert_int(rc, ==, XTC_E_NOTFOUND);
+	return MUNIT_OK;
+}
+
 /* Run cmd.exe /c `cmdline`, off a loop, and report its status. */
 static int
 win_run(const char *cmdline, int *status)
@@ -749,6 +791,7 @@ test_win_destroy_running(const MunitParameter p[], void *d)
 
 static MunitTest tests[] = {
 	{ "/win_opts",    test_win_opts,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_no_cwd_search", test_win_no_cwd_search, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_exec",    test_win_exec,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_quoting", test_win_argv_quoting, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_no_handle_leak", test_win_no_handle_leak, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -186,13 +186,14 @@ on Windows: `CreateProcess` with a
 standard handles (so the child inherits no socket of the parent's, the
 Windows counterpart of the POSIX pre-exec descriptor sweep), the argv
 joined into a command line `CommandLineToArgvW` parses back, the
-program resolved in the parent (`SearchPath`, so `CreateProcess` never
-splits an unquoted path at a space), `RegisterWaitForSingleObject` on
+program resolved in the parent (PATH only, so `CreateProcess` never
+splits an unquoted path at a space and the current directory is never
+searched), `RegisterWaitForSingleObject` on
 the process handle for a wait that parks instead of polling, and
 `TerminateProcess` for a terminating signal.  `opts.fn` and
 `opts.ctrl_socket` decline with `XTC_E_NOSYS`: a child that starts as a
 copy of this address space has no Windows form, and the control socket
-exists to talk to one.  `m10/test_osproc` now runs six Windows cases
+exists to talk to one.  `m10/test_osproc` now runs seven Windows cases
 instead of asserting the decline.
 
 `src/inc/compat/unistd.h`'s `alarm` shim is a real hang guard: one
