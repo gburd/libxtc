@@ -25,8 +25,12 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <io.h>          /* _unlink */
+#ifndef SIGKILL
+#define SIGKILL 9        /* not in the MSVC CRT's <signal.h>; the number
+                          * xtc_osproc_signal maps to TerminateProcess */
+#endif
 #ifndef SIGUSR1
-#define SIGUSR1 10       /* not in the MSVC CRT's <signal.h> */
+#define SIGUSR1 10       /* nor is this one, the signal it must refuse */
 #endif
 #else
 #include <unistd.h>
