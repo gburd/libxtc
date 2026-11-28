@@ -2306,6 +2306,16 @@ __xtc_rcu_leaked(void)
  * thread pointer was reused after a thread exited, which is the case
  * the table's clear-at-exit exists for; exported so the test does not
  * carry its own copy of the per-target asm.
+ *
+ * NB: this and the two hooks below are the only external-linkage
+ * test-only symbols in rcu.c, and what keeps them out of the ABI is
+ * dist/libxtc.map, not their linkage: the version script exports only
+ * what it names, so the shared library has none of them (test_symbols.sh
+ * [C8] gates that).  libxtc.a does carry them as T, where a static
+ * consumer defining a function of the same name would collide.  The
+ * __xtc_ prefix is what makes that acceptable rather than a hazard; a
+ * new hook here inherits the same bargain, and must not be added to the
+ * map.
  */
 void *
 __xtc_rcu_tp_key(void)
