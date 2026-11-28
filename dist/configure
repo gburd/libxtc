@@ -5394,8 +5394,10 @@ case "$host_os" in
     # (NtCreateFile / NtDeviceIoControlFile / NtCancelIoFileEx) in the
     # IOCP backend, and dbghelp for the DbgHelp backtrace backend
     # (CaptureStackBackTrace + SymFromAddr).
-    # synchronization for WaitOnAddress (src/os/os_futex.c).
-    xtc_extra_libs="-lws2_32 -lntdll -ldbghelp -lsynchronization"
+    # synchronization for WaitOnAddress (src/os/os_futex.c), and
+    # advapi32 for the security descriptor xtc_fs_mkdir_mode builds
+    # (ConvertStringSecurityDescriptorToSecurityDescriptorW).
+    xtc_extra_libs="-lws2_32 -lntdll -ldbghelp -lsynchronization -ladvapi32"
     ;;
   *solaris*|*illumos*)
     # kstat and lgrp for xtc_topology (src/os/os_topo.c).
