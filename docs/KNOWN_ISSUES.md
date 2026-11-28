@@ -69,11 +69,14 @@ reader slots at one time, or a key collision -- checked both when a
 thread claims its entry and again in the handler, which keeps nothing if
 two live entries hold the forking thread's key) the child keeps no read
 sides and says so once in the
-log.  A child thread that synchronizes while still holding an inherited
+log.  A thread that finds its own key has MOVED since it registered says
+so in that call rather than at the next fork, naming the key; the drift
+cannot happen on any target libxtc has a key for.  A child thread that
+synchronizes while still holding an inherited
 read side waits forever, as it would in the parent.  See `xtc_rcu(3)`.
 `test/m13/test_rcu` `/retire_async` (4 reader threads, 8,016 retirements,
 some of whose callbacks retire again), `/retire_async_fork`,
-`/concurrent_registration` and the sixteen
+`/concurrent_registration` and the
 `/fork_*` cases test it.
 
 ## CHANGED (2.4): `xtc_rcu_synchronize` sleeps behind a slow reader

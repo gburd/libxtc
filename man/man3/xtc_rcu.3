@@ -309,7 +309,18 @@ When a thread first registers a reader slot, libxtc compares its key
 against the keys of the threads already holding entries, which catches a
 key that is not per-thread on this host at all.
 On each later registration it checks that the thread's own key has not
-moved since.
+moved since, and reports it at once if it has, in that very call:
+.Bd -literal -offset indent
+xtc_rcu: this thread's thread-pointer key changed since it
+registered, so fork children keep no inherited read sides from
+now on.  See xtc_rcu(3) 'fork'.
+.Ed
+.Pp
+That line names a cause rather than an effect, because the effect would
+otherwise be told only at the next
+.Xr fork 2 ,
+as an unavailable owner table, and a process that never forks again
+would go conservative in silence.
 And in the fork handler, where the key is read as it stands at the
 .Xr fork 2 ,
 libxtc counts the live entries holding it and keeps nothing when more

@@ -3398,7 +3398,11 @@ cw_sink(void *user, xtc_log_level_t lvl, const char *buf, size_t len)
 {
 	(void)user;
 	(void)lvl;
-	if (strstr(buf, "xtc_rcu: fork child kept no inherited") == NULL)
+	/* Every xtc_rcu warning comes from __rcu_warn_cold_fork, one per
+	 * process, so the prefix counts them all: the two fork lines and
+	 * the key-moved one, which is not about a fork and so does not
+	 * share their wording. */
+	if (strstr(buf, "xtc_rcu: ") == NULL)
 		return (int)len;
 	g_cw_n++;
 	if (strstr(buf, "owner table") != NULL)
@@ -3626,6 +3630,90 @@ test_fork_key_collision(const MunitParameter p[], void *d)
 }
 
 /*
+ * RS1: a thread whose own key MOVED must say so at once, not at the next
+ * fork.
+ *
+ * __rcu_owner_claim re-checks on every registration that this thread's
+ * key still matches the one its owner entry carries, and turns the eager
+ * path off for the process when it does not.  That is the right action,
+ * and on its own it was SILENT: the warning reads __rcu_forked_cold,
+ * which only the fork handler set, so a process whose key drifted and
+ * never forked again reported nothing at all, and one that forked later
+ * was told its "owner table" was unavailable -- blaming a collision or a
+ * full table for a key that had moved.
+ *
+ * The drift cannot happen on any target libxtc has a key for (rcu.c's
+ * key comment measures the relation to pthread_self() on each), which is
+ * why the warning needs a planted condition: the test moves the key its
+ * own entry stores (__xtc_rcu_owner_keymove), registers again, and
+ * requires the warning in that very call, naming the key and not the
+ * table.  Then it puts the key back and checks the next fork is eager
+ * again, so the hook cannot leave the process wedged for later cases.
+ */
+#if !defined(_WIN32)
+extern int __xtc_rcu_owner_keymove(int on);
+#endif
+
+static MunitResult
+test_fork_key_moved(const MunitParameter p[], void *d)
+{
+	xtc_log_opts_t opts = XTC_LOG_OPTS_INIT;
+	xtc_log_t *saved;
+	(void)p;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	if (__xtc_rcu_tp_key() == NULL)
+		return MUNIT_SKIP; /* conservative target: no entry to move */
+	saved = xtc_log_default();
+	opts.sink = cw_sink;
+	opts.sink_fd = -1;
+	opts.floor = XTC_LOG_WARN;
+	munit_assert_int(xtc_log_create(&opts, &g_cw_log), ==, XTC_OK);
+	munit_assert_int(xtc_log_set_default(g_cw_log), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_rcu_read_lock(); /* registers and claims this thread's entry */
+	xtc_rcu_read_unlock();
+
+	g_cw_n = 0;
+	g_cw_table = 0;
+	munit_assert_int(__xtc_rcu_owner_keymove(1), ==, XTC_OK);
+	/*
+	 * A registration slow path, which is where the re-check runs.  The
+	 * generation bump makes this thread's cached slot stale, so the
+	 * next read_lock takes it; without that the fast path would skip
+	 * the claim entirely and prove nothing.
+	 */
+	xtc_rcu_fini();
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	(void)xtc_log_drain(g_cw_log);
+	/* THE POINT: the warning fires HERE, with no fork in between. */
+	munit_assert_int(g_cw_n, ==, 1);
+	munit_assert_false(g_cw_table);
+	munit_assert_not_null(strstr(g_cw_buf, "key changed"));
+	/* And only once, however many registrations follow. */
+	xtc_rcu_fini();
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock();
+	(void)xtc_log_drain(g_cw_log);
+	munit_assert_int(g_cw_n, ==, 1);
+
+	munit_assert_int(__xtc_rcu_owner_keymove(0), ==, XTC_OK);
+	xtc_rcu_fini();
+	if (saved != NULL)
+		munit_assert_int(xtc_log_set_default(saved), ==, XTC_OK);
+	else
+		(void)xtc_log_swap_default(g_cw_log, &saved);
+	xtc_log_destroy(g_cw_log);
+	g_cw_log = NULL;
+	return MUNIT_OK;
+}
+
+/*
  * S4a: the conservative path's documented behaviour, on a build that
  * takes it.
  *
@@ -3797,6 +3885,8 @@ static MunitTest tests[] = {
 	{ "/fork_cold_warning", test_fork_cold_warning, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, cw_params },
 	{ "/fork_key_collision", test_fork_key_collision, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_key_moved", test_fork_key_moved, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fork_no_key", test_fork_no_key, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

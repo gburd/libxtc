@@ -395,13 +395,16 @@ static struct rcu_owner __rcu_owners[XTC_RCU_OWNERS];
  * conservative path) and reports it once.
  *
  * __rcu_forked_cold says a fork child took that path, so the first rcu
- * slow path after it can warn, and which of the two reasons it was.
- * The handler sets it (a plain store, no call); the warning itself
- * happens outside fork(), where logging is allowed.
+ * slow path after it can warn, and which of the reasons it was.  The
+ * handler sets it (a plain store, no call) for the two fork-time
+ * reasons; __rcu_owner_claim sets KEYMOVED, which is not about a fork at
+ * all.  The warning itself happens outside fork(), where logging is
+ * allowed.
  */
 static int __rcu_owners_off;
 #define XTC_RCU_COLD_TABLE 1  /* the table is unusable for this process */
 #define XTC_RCU_COLD_STALE 2  /* an entry was found, from an older gen */
+#define XTC_RCU_COLD_KEYMOVED 3 /* this thread's own key changed */
 static int __rcu_forked_cold;
 static int __rcu_owners_warned;
 #endif /* !_WIN32 */
@@ -652,12 +655,12 @@ __rcu_rec_free(xtc_slab_t *slab, void *r, int heap)
 #endif
 
 /*
- * Report once that a fork child took the conservative path, so its
- * dropped read sides are explainable rather than mysterious.  Called
- * from the registration slow path, never from the handler: this logs,
- * and a fork handler may not.
+ * Report once that this process cannot keep a fork child's inherited
+ * read sides, so its dropped read sides are explainable rather than
+ * mysterious.  Called from the registration slow path, never from the
+ * handler: this logs, and a fork handler may not.
  *
- * The two reasons are told apart because they mean different things to
+ * The three reasons are told apart because they mean different things to
  * an embedder.  COLD_TABLE says the eager path is off for this whole
  * process and every later fork keeps nothing either; COLD_STALE says
  * this one fork found the forking thread's owner entry but from an
@@ -668,6 +671,14 @@ __rcu_rec_free(xtc_slab_t *slab, void *r, int heap)
  * makes the handler reject an entry it should have trusted -- which is
  * exactly how the owner entry's missing generation re-stamp stayed
  * invisible through a full test run.
+ *
+ * COLD_KEYMOVED is the one that is NOT about a fork: a thread found its
+ * own key changed since it claimed its entry, which breaks the relation
+ * the whole owner table rests on.  It is reported at once, from the
+ * registration that noticed, rather than waiting for a fork to say
+ * "owner table unavailable" -- a process that drifts and never forks
+ * again would otherwise go conservative in silence, and one that forks
+ * later would learn the effect with no hint of the cause.
  */
 #if !defined(_WIN32)
 RCU_SLOW static void
@@ -676,6 +687,13 @@ __rcu_warn_cold_fork(void)
 	int why = __rcu_forked_cold;
 
 	__rcu_owners_warned = 1;
+	if (why == XTC_RCU_COLD_KEYMOVED) {
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_rcu: this thread's thread-pointer key changed since "
+		    "it registered, so fork children keep no inherited read "
+		    "sides from now on.  See xtc_rcu(3) 'fork'.");
+		return;
+	}
 	if (why == XTC_RCU_COLD_STALE) {
 		xtc_logf(XTC_LOG_WARN,
 		    "xtc_rcu: fork child kept no inherited read sides (the "
@@ -759,9 +777,25 @@ __rcu_owner_claim(uint32_t gen)
 			 * old value gone, the handler's live-match count sees
 			 * one match and cannot tell either.  xtc_rcu(3) says
 			 * which shape each check catches.
+			 *
+			 * Saying so is half the fix.  Turning the eager path
+			 * off is the right action, but on its own it is a
+			 * SILENT downgrade: __rcu_forked_cold is what the
+			 * warning reads, and only the handler used to set it,
+			 * so a process whose key drifted and never forked
+			 * again said nothing at all, and one that forked later
+			 * blamed the table.  Report it from here instead,
+			 * which is a registration slow path and so may log --
+			 * the caller is __rcu_own_link, not the handler.
 			 */
-			if (__rcu_owners[__rcu_self.owner_slot].key != key)
+			if (__rcu_owners[__rcu_self.owner_slot].key != key) {
 				__rcu_owners_off = 1;
+				if (!__rcu_owners_warned) {
+					__rcu_forked_cold =
+					    XTC_RCU_COLD_KEYMOVED;
+					__rcu_warn_cold_fork();
+				}
+			}
 		}
 		return;
 	}
@@ -2337,5 +2371,60 @@ __xtc_rcu_owner_collide(int on)
 	}
 	(void)__xtc_mtx_unlock(&__rcu.lock);
 	return rc;
+}
+
+/*
+ * Test-only (not PUBLIC): make this thread's claimed owner entry carry a
+ * key that is NOT the one __rcu_tp_key() now returns, as a thread whose
+ * key MOVED after it registered would, and put it back again.  `on` != 0
+ * moves it, 0 restores the real key and the process's conservative-path
+ * state with it; XTC_E_RESOURCE when there is no key on this target or
+ * this thread holds no entry.
+ *
+ * The check it exercises compares the STORED key against the live one
+ * (__rcu_owner_claim), so changing either side models the same event.
+ * Changing the stored one is what a test can do: the live key is a
+ * register the platform owns, and a build able to override it would be a
+ * different library from the one that ships.  No target can actually
+ * produce the drift (the key comment above measures why on each), which
+ * is precisely why the REPORTING path needs a test -- the condition is
+ * unreachable, so only a planted one ever exercises the warning.
+ */
+static size_t __rcu_keymoved_slot = XTC_RCU_OWNERS;
+static void *__rcu_keymoved_was;
+
+int
+__xtc_rcu_owner_keymove(int on)
+{
+	if (__rcu_tp_key() == NULL)
+		return XTC_E_RESOURCE;
+	(void)__xtc_mtx_lock(&__rcu.lock);
+	if (!on) {
+		if (__rcu_keymoved_slot >= XTC_RCU_OWNERS) {
+			(void)__xtc_mtx_unlock(&__rcu.lock);
+			return XTC_E_RESOURCE;
+		}
+		__rcu_owners[__rcu_keymoved_slot].key = __rcu_keymoved_was;
+		__rcu_keymoved_slot = XTC_RCU_OWNERS;
+		/* The downgrade is per-process and permanent in a real one;
+		 * a test must hand the next case an undrifted process. */
+		__rcu_owners_off = 0;
+		__rcu_owners_warned = 0;
+		__rcu_forked_cold = 0;
+		(void)__xtc_mtx_unlock(&__rcu.lock);
+		return XTC_OK;
+	}
+	if (!__rcu_self.owner_claimed ||
+	    __rcu_self.owner_slot >= XTC_RCU_OWNERS) {
+		(void)__xtc_mtx_unlock(&__rcu.lock);
+		return XTC_E_RESOURCE;
+	}
+	__rcu_keymoved_slot = __rcu_self.owner_slot;
+	__rcu_keymoved_was = __rcu_owners[__rcu_keymoved_slot].key;
+	/* A value this thread's key cannot hold, and not NULL: a NULL key
+	 * marks a FREE entry, which the claim scan would hand to someone. */
+	__rcu_owners[__rcu_keymoved_slot].key = (void *)&__rcu_keymoved_slot;
+	(void)__xtc_mtx_unlock(&__rcu.lock);
+	return XTC_OK;
 }
 #endif
