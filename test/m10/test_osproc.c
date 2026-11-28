@@ -20,11 +20,9 @@
 #include <string.h>
 #include <time.h>
 #if defined(_WIN32)
-#include "xtc_fs.h"      /* xtc_fs_tmpdir: where the quoting case writes */
 #include <winsock2.h>    /* must precede windows.h */
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <io.h>          /* _unlink */
 #ifndef SIGKILL
 #define SIGKILL 9        /* not in the MSVC CRT's <signal.h>; the number
                           * xtc_osproc_signal maps to TerminateProcess */
@@ -477,32 +475,41 @@ test_win_exec(const MunitParameter p[], void *d)
 
 /*
  * ---- an argument with a space survives the join ----
- * The command line is one string on Windows, so the spawn quotes each
- * argument the way CommandLineToArgvW parses it back.  cmd /c echo
- * writes the argument it got; comparing it against what was passed
- * proves the quoting round-trips.
+ * Windows takes one command line, not an argument vector, so the spawn
+ * quotes each argument the way CommandLineToArgvW and the C run-time's
+ * startup code parse it back.  The child is this test binary again,
+ * which compares the argv its own run-time handed it against what the
+ * parent passed and exits 0 or 1: that puts both halves of the
+ * round-trip under test, with no shell's quoting rules in between.
  */
+static const char *const g_quoting[] = {
+	"plain",
+	"one two three",
+	"",
+	"say \"hi\"",
+	"C:\\dir\\file",
+	"C:\\my dir\\",
+	"tab\there",
+	NULL
+};
+
 static MunitResult
 test_win_argv_quoting(const MunitParameter p[], void *d)
 {
-	char out[600], cmd[700], line[256];
+	char self[MAX_PATH];
 	xtc_osproc_opts_t o;
 	xtc_osproc_t *h = NULL;
-	char *argv[5];
-	FILE *f;
-	int st = -1, spins;
+	char *argv[16];
+	int st = -1, i, spins;
 	(void)p; (void)d;
 
-	munit_assert_int(xtc_fs_tmpdir(out, sizeof out), ==, XTC_OK);
-	(void)snprintf(cmd, sizeof cmd, "%s\\xtc-osp-%lu.txt", out,
-	    (unsigned long)GetCurrentProcessId());
-	/* cmd /c "echo <arg> > <file>": the argument holds a space, so the
-	 * spawn must quote it, and cmd must see it as one word. */
-	(void)snprintf(out, sizeof out, "echo one two three> %s", cmd);
-	argv[0] = WIN_CMD;
-	argv[1] = "/c";
-	argv[2] = out;
-	argv[3] = NULL;
+	munit_assert_int(GetModuleFileNameA(NULL, self, MAX_PATH), >, 0);
+	argv[0] = self;
+	argv[1] = (char *)"--echo-argv";
+	for (i = 0; g_quoting[i] != NULL; i++)
+		argv[2 + i] = (char *)g_quoting[i];
+	argv[2 + i] = NULL;
+
 	memset(&o, 0, sizeof o);
 	o.size = sizeof o;
 	o.argv = argv;
@@ -514,16 +521,35 @@ test_win_argv_quoting(const MunitParameter p[], void *d)
 	}
 	xtc_osproc_destroy(h);
 	munit_assert_true(WIFEXITED(st));
+	/* 0: every argument arrived byte for byte.  1: one did not, and
+	 * the child named it on the inherited stderr. */
 	munit_assert_int(WEXITSTATUS(st), ==, 0);
-
-	f = fopen(cmd, "rb");
-	munit_assert_ptr_not_null(f);
-	munit_assert_ptr_not_null(fgets(line, sizeof line, f));
-	(void)fclose(f);
-	(void)_unlink(cmd);
-	line[strcspn(line, "\r\n")] = '\0';
-	munit_assert_string_equal(line, "one two three");
 	return MUNIT_OK;
+}
+
+/* The --echo-argv child: 0 if argv[2..] is g_quoting, else 1. */
+static int
+win_echo_argv_child(int argc, char **argv)
+{
+	int i;
+
+	for (i = 0; g_quoting[i] != NULL; i++) {
+		if (2 + i >= argc) {
+			(void)fprintf(stderr, "argv[%d] missing, want [%s]\n",
+			    2 + i, g_quoting[i]);
+			return 1;
+		}
+		if (strcmp(argv[2 + i], g_quoting[i]) != 0) {
+			(void)fprintf(stderr, "argv[%d] is [%s], want [%s]\n",
+			    2 + i, argv[2 + i], g_quoting[i]);
+			return 1;
+		}
+	}
+	if (argc != 2 + i) {
+		(void)fprintf(stderr, "argc %d, want %d\n", argc, 2 + i);
+		return 1;
+	}
+	return 0;
 }
 
 /*
@@ -714,5 +740,12 @@ static const MunitSuite suite = {
 int
 main(int argc, char *argv[])
 {
+#if defined(_WIN32)
+	/* The /win_quoting case re-execs this binary to check that the
+	 * argv it passed arrives byte for byte; the child answers here,
+	 * before munit sees an argument it does not know. */
+	if (argc > 1 && strcmp(argv[1], "--echo-argv") == 0)
+		return win_echo_argv_child(argc, argv);
+#endif
 	return munit_suite_main(&suite, NULL, argc, argv);
 }

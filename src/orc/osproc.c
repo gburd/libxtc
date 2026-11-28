@@ -688,7 +688,7 @@ win_quote_arg(const char *a, char **w)
 	size_t n = 0, slashes, i;
 	int quote;
 
-#define PUT(c) do { if (*w != NULL) *(*w)++ = (c); n++; } while (0)
+#define PUT(c) do { if (w != NULL) *(*w)++ = (c); n++; } while (0)
 	quote = a[0] == '\0' || strpbrk(a, " \t\"") != NULL;
 	if (quote)
 		PUT('"');
