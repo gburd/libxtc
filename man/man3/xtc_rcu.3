@@ -294,9 +294,11 @@ unavailable: unverified thread key, >4096 threads, or a
 collision).  See xtc_rcu(3) 'fork'.
 .Ed
 .Pp
-Those are its three causes: the target has no verified key, more than
-4096 threads held reader slots at one time, or two live threads
-presented the same key.
+Those are its causes: the target has no verified key, more than
+4096 threads held reader slots at one time, two live threads
+presented the same key, or libxtc could not arrange to clear a thread's
+entry when that thread exits (the warning's text names the first three,
+which are the ones an application can reach).
 The cap is on threads alive at once, not on threads that ever
 registered, because a thread gives its entry back when it exits: a
 server that registered and retired 6000 reader threads two at a time
