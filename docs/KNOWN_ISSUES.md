@@ -3676,9 +3676,7 @@ plain exit-0/1 driver written for this (munit needs `<sys/wait.h>`),
 captured 5 frames from a known call nest and `SymFromAddr` resolved a
 function name in the symbolized output.  `m12/test_backtrace` itself is
 in the `dist/build_msvc.bat` gate, which has been all-pass on every host
-run since.  The source comment in `os_backtrace.c`'s `_WIN32` arm still
-reads "COMPILED BUT NOT RUNTIME-VERIFIED"; the comment is stale, the
-backend is verified.
+run since.
 
 **The honest remaining gap:** a platform with neither execinfo nor
 libunwind still gets the no-op stub, and says so
