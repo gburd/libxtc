@@ -154,6 +154,20 @@ and allowed to finish before the loop is finalized.
 Messages sent to such a process after
 .Fn xtc_loop_destroy
 are dropped.
+.Pp
+Before it frees anything,
+.Fn xtc_loop_destroy
+waits out the work that still writes a parked fiber's stack: file AIO
+the kernel owns, and a
+.Fn xtc_par_run
+dispatch a fiber of this loop is parked inside
+.Pq Xr xtc_par 3 ,
+which it drains (dropping the unclaimed chunks and waiting until every
+pool thread has left the dispatch's function).
+So a destroy can take as long as the dispatch's remaining chunks, and a
+fiber's read side of
+.Xr xtc_rcu 3
+ends here rather than holding every later grace period open.
 .Sh TASKS
 .Fn xtc_task_spawn
 creates a new task in
@@ -331,6 +345,8 @@ Use
 .El
 .Sh SEE ALSO
 .Xr xtc_io 3 ,
+.Xr xtc_par 3 ,
+.Xr xtc_rcu 3 ,
 .Xr xtc 7
 .Sh HISTORY
 First appeared in xtc 0.0.1 (M3).
