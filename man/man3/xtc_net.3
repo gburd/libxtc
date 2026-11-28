@@ -9,6 +9,7 @@
 .Nm xtc_net_dial ,
 .Nm xtc_net_accept ,
 .Nm xtc_net_apply_tcp_opts ,
+.Nm xtc_net_apply_tcp_opts_ex ,
 .Nm xtc_net_setnonblock ,
 .Nm xtc_net_close ,
 .Nm xtc_net_unix_listen ,
@@ -37,6 +38,8 @@
 .Fn xtc_net_accept "int listen_fd" "int *out_fd"
 .Ft int
 .Fn xtc_net_apply_tcp_opts "int fd" "const xtc_tcp_opts_t *opts"
+.Ft int
+.Fn xtc_net_apply_tcp_opts_ex "int fd" "const xtc_tcp_opts_t *opts" "uint32_t *out_applied"
 .Ft int
 .Fn xtc_net_setnonblock "int fd"
 .Ft void
@@ -181,14 +184,16 @@ disable Nagle's algorithm.  Default 1.
 on Linux/BSD; no-op elsewhere.
 .It Fa keepalive
 .Dv SO_KEEPALIVE
-plus optional
+plus the optional
 .Fa keepidle_s ,
-.Fa keepintvl_s ,
-.Fa keepcnt
-on Linux.
+.Fa keepintvl_s
+and
+.Fa keepcnt ,
+mapped per platform; see
+.Sx Keepalive across platforms .
 .It Fa user_timeout_ms
-.Dv TCP_USER_TIMEOUT
-on Linux.
+.Dv TCP_USER_TIMEOUT ,
+Linux only.
 .El
 .Pp
 .Fn xtc_net_listen
@@ -265,6 +270,28 @@ applies the knobs to an already-open socket.  Useful for sockets
 returned by
 .Xr accept 2 .
 .Pp
+.Fn xtc_net_apply_tcp_opts_ex
+does the same and writes to
+.Fa out_applied
+a mask of
+.Dv XTC_TCP_APPLIED_ Ns *
+bits naming the knobs it set, so a caller can tell an applied option
+from a silent per-platform no-op.
+A knob the caller left at its default, one the platform does not have,
+and one whose
+.Xr setsockopt 2
+failed are all absent from the mask; a bit that IS set means the kernel
+took the value.
+A NULL
+.Fa out_applied
+returns
+.Er XTC_E_INVAL .
+Every knob here is idempotent, so to learn the mask for a socket
+.Fn xtc_net_dial
+or
+.Fn xtc_net_accept
+already configured, call this on it with the same options.
+.Pp
 .Fn xtc_net_setnonblock
 sets
 .Dv O_NONBLOCK + Dv FD_CLOEXEC
@@ -317,6 +344,49 @@ event ports backend.
 .It Windows
 Winsock2; UDS not supported.  TCP only.
 .El
+.Ss Keepalive across platforms
+The keepalive knobs are spelled differently on each OS, and through 2.3
+this API set only the Linux names, so on macOS and Windows -- and, for
+.Fa user_timeout_ms ,
+on the BSDs -- the fields were accepted and silently ignored.  A peer
+that vanished without a FIN was then found after the OS default, about
+two hours, rather than after the tens of seconds the caller asked for.
+.Bl -tag -width "FreeBSD, NetBSD, OpenBSD" -offset indent
+.It Linux
+All four:
+.Dv TCP_KEEPIDLE ,
+.Dv TCP_KEEPINTVL ,
+.Dv TCP_KEEPCNT ,
+.Dv TCP_USER_TIMEOUT .
+.It FreeBSD, NetBSD, OpenBSD
+The keepalive three; no
+.Dv TCP_USER_TIMEOUT .
+.It macOS
+The keepalive three, but the idle knob is
+.Dv TCP_KEEPALIVE ,
+not
+.Dv TCP_KEEPIDLE ;
+no
+.Dv TCP_USER_TIMEOUT .
+.It illumos
+The keepalive three, under the Linux-compatible names.
+.It Windows
+Idle and interval through the
+.Dv SIO_KEEPALIVE_VALS
+ioctl, which takes both at once in milliseconds; a caller who sets only
+one of them keeps the socket's current value for the other.  There is no
+probe count
+.Pq the stack uses its own
+and no
+.Dv TCP_USER_TIMEOUT .
+.El
+.Pp
+Where
+.Fa user_timeout_ms
+has no equivalent, the comparable bound is the keepalive triple, whose
+idle plus interval times count is how long a dead peer goes unnoticed.
+.Fn xtc_net_apply_tcp_opts_ex
+reports which of the four this platform took.
 .Ss Handle inheritance
 Every socket these functions create or accept is closed in a child
 process: the POSIX paths set
@@ -402,3 +472,6 @@ Use
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_net_apply_tcp_opts_ex ,
+the per-platform keepalive map, and non-inheritable Windows sockets
+arrived in 2.4.

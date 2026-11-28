@@ -365,87 +365,195 @@ __xtc_net_close_charged(int fd)
 
 /* ----- TCP knobs ----------------------------------------- */
 
-int
-xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *uopts)
+/*
+ * The keepalive and timeout knobs are spelled differently on every
+ * platform, and through 2.3 io_net.c set them only under the LINUX
+ * names, so on macOS, Windows and (for user_timeout_ms) the BSDs the
+ * fields were silently ignored: a peer that vanished without a FIN was
+ * found after the OS default, about two hours, instead of the tens of
+ * seconds the caller asked for (davros sets them on every accepted HTTP
+ * connection and on its RPC-worker connection, report 25.8).
+ *
+ * What each platform has:
+ *   Linux, illumos  TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT.  illumos
+ *                   carries those Linux-compatible aliases (and its own
+ *                   older TCP_KEEPALIVE_THRESHOLD / _ABORT_THRESHOLD in
+ *                   milliseconds, which the aliases cover).
+ *   FreeBSD etc.    the same three, no TCP_USER_TIMEOUT.
+ *   macOS           idle is TCP_KEEPALIVE, not TCP_KEEPIDLE; it has
+ *                   TCP_KEEPINTVL and TCP_KEEPCNT under their own names.
+ *                   NB: all three sit behind _DARWIN_C_SOURCE, which
+ *                   xtc_int.h defines.
+ *   Windows         SIO_KEEPALIVE_VALS sets idle and interval TOGETHER,
+ *                   in milliseconds, and has no count (the stack uses
+ *                   its own); 1709 and later also accept TCP_KEEPIDLE,
+ *                   TCP_KEEPINTVL and TCP_KEEPCNT in seconds.  We take
+ *                   the ioctl, which every supported Windows has, and
+ *                   fill whichever of idle and interval the caller gave
+ *                   from the socket's current values for the other.
+ *
+ * __net_apply_opts reports what it actually set through a bitmask of
+ * XTC_TCP_APPLIED_*, so a caller can tell a set option from a silent
+ * no-op (xtc_net_apply_tcp_opts_ex).  A knob the caller left at 0 is
+ * never counted as applied; a knob the platform lacks, or whose
+ * setsockopt failed, is left out of the mask.
+ */
+
+/* Set one int-valued socket option, and record it in *mask on success. */
+static void
+__net_set_int(int fd, int level, int optname, int value, uint32_t bit,
+    uint32_t *mask)
+{
+	if (setsockopt(fd, level, optname, (const char *)&value,
+	    sizeof value) == 0)
+		*mask |= bit;
+}
+
+#if defined(_WIN32)
+/*
+ * Windows idle/interval through SIO_KEEPALIVE_VALS, which is all-or-
+ * nothing: it takes both values at once, so a caller who set only one of
+ * them needs a value for the other.  Read the live ones where the SDK
+ * exposes them (TCP_KEEPIDLE / TCP_KEEPINTVL, Windows 10 1709), else use
+ * the stack's documented defaults, 2 h and 1 s.
+ */
+static void
+__net_win_keepalive(int fd, int idle_s, int intvl_s, uint32_t *mask)
+{
+	struct tcp_keepalive ka;
+	DWORD out = 0;
+	int cur, len;
+
+	ka.onoff = 1;
+	ka.keepalivetime = 2 * 60 * 60 * 1000;
+	ka.keepaliveinterval = 1000;
+#  if defined(TCP_KEEPIDLE)
+	len = sizeof cur;
+	if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&cur, &len) == 0
+	    && cur > 0)
+		ka.keepalivetime = (ULONG)cur * 1000;
+#  endif
+#  if defined(TCP_KEEPINTVL)
+	len = sizeof cur;
+	if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&cur, &len) == 0
+	    && cur > 0)
+		ka.keepaliveinterval = (ULONG)cur * 1000;
+#  endif
+	if (idle_s > 0)
+		ka.keepalivetime = (ULONG)idle_s * 1000;
+	if (intvl_s > 0)
+		ka.keepaliveinterval = (ULONG)intvl_s * 1000;
+	if (WSAIoctl((SOCKET)fd, SIO_KEEPALIVE_VALS, &ka, sizeof ka, NULL, 0,
+	    &out, NULL, NULL) != 0)
+		return;
+	if (idle_s > 0)
+		*mask |= XTC_TCP_APPLIED_KEEPIDLE;
+	if (intvl_s > 0)
+		*mask |= XTC_TCP_APPLIED_KEEPINTVL;
+}
+#endif /* _WIN32 */
+
+/* The keepalive family, once SO_KEEPALIVE itself is on. */
+static void
+__net_apply_keepalive(int fd, const xtc_tcp_opts_t *opts, uint32_t *mask)
+{
+#if defined(_WIN32)
+	if (opts->keepidle_s > 0 || opts->keepintvl_s > 0)
+		__net_win_keepalive(fd, opts->keepidle_s, opts->keepintvl_s,
+		    mask);
+	/* No count: the Windows stack uses its own (10 probes). */
+#else
+	/* macOS spells the idle knob TCP_KEEPALIVE; everyone else
+	 * TCP_KEEPIDLE. */
+#  if defined(__APPLE__) && defined(TCP_KEEPALIVE)
+#    define __NET_KEEPIDLE_OPT TCP_KEEPALIVE
+#  elif defined(TCP_KEEPIDLE)
+#    define __NET_KEEPIDLE_OPT TCP_KEEPIDLE
+#  endif
+#  if defined(__NET_KEEPIDLE_OPT)
+	if (opts->keepidle_s > 0)
+		__net_set_int(fd, IPPROTO_TCP, __NET_KEEPIDLE_OPT,
+		    opts->keepidle_s, XTC_TCP_APPLIED_KEEPIDLE, mask);
+#  endif
+#  if defined(TCP_KEEPINTVL)
+	if (opts->keepintvl_s > 0)
+		__net_set_int(fd, IPPROTO_TCP, TCP_KEEPINTVL,
+		    opts->keepintvl_s, XTC_TCP_APPLIED_KEEPINTVL, mask);
+#  endif
+#  if defined(TCP_KEEPCNT)
+	if (opts->keepcnt > 0)
+		__net_set_int(fd, IPPROTO_TCP, TCP_KEEPCNT, opts->keepcnt,
+		    XTC_TCP_APPLIED_KEEPCNT, mask);
+#  endif
+#endif
+}
+
+static int
+__net_apply_opts(int fd, const xtc_tcp_opts_t *uopts, uint32_t *out_applied)
 {
 	xtc_tcp_opts_t full;
 	const xtc_tcp_opts_t *opts = &full;
-	int v, rc;
-	if (uopts == NULL) return XTC_OK;
+	uint32_t mask = 0;
+	int rc;
+
+	if (out_applied != NULL)
+		*out_applied = 0;
+	if (uopts == NULL)
+		return XTC_OK;
 	/* Fields past the caller's .size are 0: that knob is left alone. */
 	if ((rc = __xtc_sized_in(&full, NULL, sizeof full, uopts, 0)) != XTC_OK)
 		return rc;
 
-#if !defined(_WIN32)
-	if (opts->nodelay) {
-		v = 1;
-		(void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
-		    (const char *)&v, sizeof v);
-	}
-	if (opts->reuseaddr) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-		    (const char *)&v, sizeof v);
-	}
-#  if SO_REUSEPORT
-	if (opts->reuseport) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_REUSEPORT,
-		    (const char *)&v, sizeof v);
-	}
-#  endif
-	if (opts->keepalive) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
-		    (const char *)&v, sizeof v);
-#    ifdef TCP_KEEPIDLE
-		if (opts->keepidle_s > 0) {
-			v = opts->keepidle_s;
-			(void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE,
-			    &v, sizeof v);
-		}
-#    endif
-#    ifdef TCP_KEEPINTVL
-		if (opts->keepintvl_s > 0) {
-			v = opts->keepintvl_s;
-			(void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL,
-			    &v, sizeof v);
-		}
-#    endif
-#    ifdef TCP_KEEPCNT
-		if (opts->keepcnt > 0) {
-			v = opts->keepcnt;
-			(void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,
-			    &v, sizeof v);
-		}
-#    endif
-	}
-#    ifdef TCP_USER_TIMEOUT
-	if (opts->user_timeout_ms > 0) {
-		v = opts->user_timeout_ms;
-		(void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT,
-		    &v, sizeof v);
-	}
-#    endif
-#else
-	/* Windows: BSD-style with CHAR* casts; SO_REUSEPORT not portable. */
-	if (opts->nodelay) {
-		v = 1;
-		(void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
-		    (const char *)&v, sizeof v);
-	}
-	if (opts->reuseaddr) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-		    (const char *)&v, sizeof v);
-	}
-	if (opts->keepalive) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
-		    (const char *)&v, sizeof v);
-	}
+	if (opts->nodelay)
+		__net_set_int(fd, IPPROTO_TCP, TCP_NODELAY, 1,
+		    XTC_TCP_APPLIED_NODELAY, &mask);
+	if (opts->reuseaddr)
+		__net_set_int(fd, SOL_SOCKET, SO_REUSEADDR, 1,
+		    XTC_TCP_APPLIED_REUSEADDR, &mask);
+#if SO_REUSEPORT
+	if (opts->reuseport)
+		__net_set_int(fd, SOL_SOCKET, SO_REUSEPORT, 1,
+		    XTC_TCP_APPLIED_REUSEPORT, &mask);
 #endif
+	if (opts->keepalive) {
+		__net_set_int(fd, SOL_SOCKET, SO_KEEPALIVE, 1,
+		    XTC_TCP_APPLIED_KEEPALIVE, &mask);
+		__net_apply_keepalive(fd, opts, &mask);
+	}
+	/* Linux only: the BSDs, macOS, illumos and Windows have no
+	 * equivalent of "drop the connection after N ms of unacknowledged
+	 * data".  A caller that needs the bound elsewhere sets the
+	 * keepalive triple, whose product is the comparable guarantee. */
+#if defined(TCP_USER_TIMEOUT)
+	if (opts->user_timeout_ms > 0)
+		__net_set_int(fd, IPPROTO_TCP, TCP_USER_TIMEOUT,
+		    opts->user_timeout_ms, XTC_TCP_APPLIED_USER_TIMEOUT,
+		    &mask);
+#endif
+	if (out_applied != NULL)
+		*out_applied = mask;
 	return XTC_OK;
+}
+
+int
+xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts)
+{
+	return __net_apply_opts(fd, opts, NULL);
+}
+
+/*
+ * PUBLIC: int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
+ *
+ * xtc_net_apply_tcp_opts, reporting which knobs it set in *out_applied
+ * as XTC_TCP_APPLIED_* bits.  See xtc_net(3).
+ */
+int
+xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
+    uint32_t *out_applied)
+{
+	if (out_applied == NULL)
+		return XTC_E_INVAL;
+	return __net_apply_opts(fd, opts, out_applied);
 }
 
 /* ----- TCP listen / dial ---------------------------------- */

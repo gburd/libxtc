@@ -212,6 +212,7 @@ XTC_2.4 {
 		xtc_metric_family_gauge;
 		xtc_metric_family_hist;
 		xtc_metric_family_refused;
+		xtc_net_apply_tcp_opts_ex;
 		xtc_notify_create_opts;
 		xtc_par_create;
 		xtc_par_destroy;

@@ -241,6 +241,149 @@ test_tcp_knobs(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ----- the applied-knob mask (report 25.8) -------------------- */
+
+/*
+ * xtc_net_apply_tcp_opts_ex must report exactly the knobs the platform
+ * took, and the ones it reports must really be set: for each keepalive
+ * knob in the mask, read the value back and check it is what we asked
+ * for.  That is what makes the mask worth having -- a caller uses it to
+ * tell "the OS took my 30 s idle" from "this platform ignored it".
+ */
+static MunitResult
+test_tcp_applied_mask(const MunitParameter p[], void *d)
+{
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	uint32_t applied = 0xFFFFFFFFu;
+	int fd, v;
+	socklen_t l;
+	(void)p; (void)d;
+
+	fd = (int)socket(AF_INET, SOCK_STREAM, 0);
+	munit_assert_int(fd, >=, 0);
+
+	/* A NULL mask is a caller error, not a silent success. */
+	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, NULL), ==,
+	    XTC_E_INVAL);
+
+	/* Defaults only: nodelay and reuseaddr, and nothing keepalive --
+	 * a knob left at 0 is never reported as applied. */
+	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	    XTC_OK);
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_NODELAY, !=, 0);
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_REUSEADDR, !=, 0);
+	munit_assert_uint32(applied & (XTC_TCP_APPLIED_KEEPALIVE |
+	    XTC_TCP_APPLIED_KEEPIDLE | XTC_TCP_APPLIED_KEEPINTVL |
+	    XTC_TCP_APPLIED_KEEPCNT), ==, 0);
+
+	opts.keepalive = 1;
+	opts.keepidle_s = 37;
+	opts.keepintvl_s = 11;
+	opts.keepcnt = 4;
+	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	    XTC_OK);
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPALIVE, !=, 0);
+
+	/* Every platform libxtc targets maps idle and interval; only the
+	 * count is genuinely absent anywhere (Windows). */
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPIDLE, !=, 0);
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPINTVL, !=, 0);
+#if !defined(_WIN32)
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPCNT, !=, 0);
+#endif
+
+	/* What the mask claims, the kernel must hold.  Windows has no
+	 * getsockopt for the SIO_KEEPALIVE_VALS values on every version,
+	 * so read back only where the option names exist. */
+#if defined(TCP_KEEPIDLE) || (defined(__APPLE__) && defined(TCP_KEEPALIVE))
+#  if defined(__APPLE__) && defined(TCP_KEEPALIVE)
+	v = 0; l = sizeof v;
+	munit_assert_int(getsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE,
+	    (void *)&v, &l), ==, 0);
+#  else
+	v = 0; l = sizeof v;
+	munit_assert_int(getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE,
+	    (void *)&v, &l), ==, 0);
+#  endif
+	munit_assert_int(v, ==, 37);
+#endif
+#if defined(TCP_KEEPINTVL) && !defined(_WIN32)
+	v = 0; l = sizeof v;
+	munit_assert_int(getsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL,
+	    (void *)&v, &l), ==, 0);
+	munit_assert_int(v, ==, 11);
+#endif
+#if defined(TCP_KEEPCNT) && !defined(_WIN32)
+	v = 0; l = sizeof v;
+	munit_assert_int(getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,
+	    (void *)&v, &l), ==, 0);
+	munit_assert_int(v, ==, 4);
+#endif
+
+	/* user_timeout_ms is Linux-only, and the mask says so either way. */
+	opts.user_timeout_ms = 9000;
+	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	    XTC_OK);
+#if defined(TCP_USER_TIMEOUT)
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_USER_TIMEOUT, !=, 0);
+	v = 0; l = sizeof v;
+	munit_assert_int(getsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT,
+	    (void *)&v, &l), ==, 0);
+	munit_assert_int(v, ==, 9000);
+#else
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_USER_TIMEOUT, ==, 0);
+#endif
+
+#if defined(_WIN32)
+	closesocket((SOCKET)fd);
+#else
+	close(fd);
+#endif
+	return MUNIT_OK;
+}
+
+/*
+ * A knob whose setsockopt FAILS must stay out of the mask.  A UDP socket
+ * refuses the whole IPPROTO_TCP level (EOPNOTSUPP / ENOPROTOOPT) while
+ * accepting the SOL_SOCKET ones, so it separates the two halves without
+ * any injection machinery: a mask that reported a knob it had not set
+ * would be worse than no mask, since a caller trusts it to decide
+ * whether it must bound the connection itself.
+ */
+static MunitResult
+test_tcp_applied_failure(const MunitParameter p[], void *d)
+{
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	uint32_t applied = 0;
+	int fd;
+	(void)p; (void)d;
+
+	fd = (int)socket(AF_INET, SOCK_DGRAM, 0);
+	munit_assert_int(fd, >=, 0);
+	opts.keepalive = 1;
+	opts.keepidle_s = 37;
+	opts.keepintvl_s = 11;
+	opts.keepcnt = 4;
+	opts.user_timeout_ms = 9000;
+	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	    XTC_OK);
+
+	/* The TCP-level knobs cannot apply to a datagram socket. */
+	munit_assert_uint32(applied & (XTC_TCP_APPLIED_NODELAY |
+	    XTC_TCP_APPLIED_KEEPIDLE | XTC_TCP_APPLIED_KEEPINTVL |
+	    XTC_TCP_APPLIED_KEEPCNT | XTC_TCP_APPLIED_USER_TIMEOUT), ==, 0);
+	/* The socket-level ones still do, so this is not a blanket zero. */
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_REUSEADDR, !=, 0);
+	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPALIVE, !=, 0);
+
+#if defined(_WIN32)
+	closesocket((SOCKET)fd);
+#else
+	close(fd);
+#endif
+	return MUNIT_OK;
+}
+
 /* ----- UDS listen + dial pair --------------------------------- */
 
 #if !defined(_WIN32)
@@ -305,6 +448,8 @@ test_setnonblock(const MunitParameter p[], void *d)
 static MunitTest tests[] = {
 	{ "/tcp_listen_dial", test_tcp_listen_dial, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tcp_knobs",       test_tcp_knobs,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/tcp_applied_mask", test_tcp_applied_mask, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/tcp_applied_failure", test_tcp_applied_failure, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/uds_listen_dial", test_uds_listen_dial, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif

@@ -41,17 +41,22 @@ typedef enum xtc_net_family {
 } xtc_net_family_t;
 
 /* TCP-level knobs.  Defaults pick reasonable server-side values:
- * TCP_NODELAY=1, SO_REUSEADDR=1, KEEPALIVE off (caller opts in). */
+ * TCP_NODELAY=1, SO_REUSEADDR=1, KEEPALIVE off (caller opts in).
+ *
+ * The keepalive fields are mapped per platform (macOS spells the idle
+ * knob TCP_KEEPALIVE, Windows takes SIO_KEEPALIVE_VALS); only
+ * user_timeout_ms is Linux-only.  xtc_net_apply_tcp_opts_ex reports
+ * which ones the platform took. */
 typedef struct xtc_tcp_opts {
 	size_t size;           /* sizeof(xtc_tcp_opts_t): XTC_TCP_OPTS_INIT */
 	int  nodelay;          /* TCP_NODELAY: 1 = disable Nagle */
 	int  reuseaddr;        /* SO_REUSEADDR */
 	int  reuseport;        /* SO_REUSEPORT (Linux/BSD; falls back to no-op) */
 	int  keepalive;        /* SO_KEEPALIVE */
-	int  keepidle_s;       /* TCP_KEEPIDLE in seconds (Linux); 0 = OS default */
-	int  keepintvl_s;      /* TCP_KEEPINTVL in seconds (Linux); 0 = OS default */
-	int  keepcnt;          /* TCP_KEEPCNT (Linux); 0 = OS default */
-	int  user_timeout_ms;  /* TCP_USER_TIMEOUT in ms (Linux); 0 = OS default */
+	int  keepidle_s;       /* idle before the first probe, seconds; 0 = OS default */
+	int  keepintvl_s;      /* between probes, seconds; 0 = OS default */
+	int  keepcnt;          /* probes before the connection dies (not Windows) */
+	int  user_timeout_ms;  /* TCP_USER_TIMEOUT in ms (Linux only); 0 = OS default */
 } xtc_tcp_opts_t;
 
 #define XTC_TCP_OPTS_INIT { \
@@ -61,11 +66,28 @@ typedef struct xtc_tcp_opts {
 }
 
 /*
+ * Which knobs xtc_net_apply_tcp_opts_ex actually set, one bit each.  A
+ * knob the caller left at its default is never reported; nor is one the
+ * platform does not have, or whose setsockopt failed.  So a caller can
+ * tell "the OS took my 30 s keepalive" from "this platform ignored it",
+ * which through 2.3 looked identical (report 25.8).
+ */
+#define XTC_TCP_APPLIED_NODELAY       0x0001u
+#define XTC_TCP_APPLIED_REUSEADDR     0x0002u
+#define XTC_TCP_APPLIED_REUSEPORT     0x0004u
+#define XTC_TCP_APPLIED_KEEPALIVE     0x0008u
+#define XTC_TCP_APPLIED_KEEPIDLE      0x0010u
+#define XTC_TCP_APPLIED_KEEPINTVL     0x0020u
+#define XTC_TCP_APPLIED_KEEPCNT       0x0040u
+#define XTC_TCP_APPLIED_USER_TIMEOUT  0x0080u
+
+/*
  * PUBLIC: int xtc_net_listen __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int *));
  * PUBLIC: int xtc_net_listen_backlog __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int, int *));
  * PUBLIC: int xtc_net_dial __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int *));
  * PUBLIC: int xtc_net_accept __P((int, int *));
  * PUBLIC: int xtc_net_apply_tcp_opts __P((int, const xtc_tcp_opts_t *));
+ * PUBLIC: int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
  * PUBLIC: int xtc_net_setnonblock __P((int));
  * PUBLIC: void xtc_net_close __P((int));
  *
@@ -113,6 +135,15 @@ XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
 
 /* Apply TCP knobs to an already-open socket. */
 XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts);
+
+/* xtc_net_apply_tcp_opts, reporting which knobs it set in *out_applied
+ * as XTC_TCP_APPLIED_* bits, so a caller can tell an applied option from
+ * a silent per-platform no-op.  Call it on a socket xtc_net_dial or
+ * xtc_net_accept already configured to learn the same mask: applying the
+ * knobs twice is harmless, every one is idempotent.  XTC_E_INVAL for a
+ * NULL out_applied.  (2.4) */
+XTC_API int xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
+                                      uint32_t *out_applied);
 
 /* Set O_NONBLOCK + FD_CLOEXEC. */
 XTC_API int xtc_net_setnonblock(int fd);
