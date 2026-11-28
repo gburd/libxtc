@@ -197,6 +197,8 @@ XTC_2.4 {
 		xtc_batch_recharge_mt;
 		xtc_fs_fstat;
 		xtc_fs_lstat;
+		xtc_fs_mkdir_mode;
+		xtc_fs_sync_dir;
 		xtc_fs_watch_close;
 		xtc_fs_watch_open;
 		xtc_fs_watch_wait;

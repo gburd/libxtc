@@ -19,7 +19,9 @@
 .Nm xtc_fs_unlink ,
 .Nm xtc_fs_rename ,
 .Nm xtc_fs_mkdir ,
+.Nm xtc_fs_mkdir_mode ,
 .Nm xtc_fs_rmdir ,
+.Nm xtc_fs_sync_dir ,
 .Nm xtc_fs_tmpdir ,
 .Nm xtc_fs_mkstemp ,
 .Nm xtc_fs_dir_open ,
@@ -63,7 +65,11 @@
 .Ft int
 .Fn xtc_fs_mkdir "const char *path"
 .Ft int
+.Fn xtc_fs_mkdir_mode "const char *path" "unsigned mode"
+.Ft int
 .Fn xtc_fs_rmdir "const char *path"
+.Ft int
+.Fn xtc_fs_sync_dir "const char *path"
 .Ft int
 .Fn xtc_fs_tmpdir "char *buf" "size_t cap"
 .Ft int
@@ -215,9 +221,17 @@ On Windows
 .Fn xtc_fs_lstat
 reports a reparse point as a symbolic link with
 .Va bytes
-and
-.Va mtime_ns
 0.
+.Va mtime_ns
+has the file system's own resolution: a nanosecond timestamp on Linux
+and the BSDs, and 100 nanoseconds on Windows
+.Pq a Vt FILETIME ,
+read from the handle for
+.Fn xtc_fs_fstat
+and from the path's attributes otherwise.
+It is not whole seconds on any supported platform, so a cache keyed on
+.Pq Va bytes , Va mtime_ns
+tells two writes one second apart apart.
 Initialize
 .Fa out
 with
@@ -239,6 +253,61 @@ replaces
 with
 .Fa from
 atomically.
+On Windows the replace carries POSIX semantics
+.Pq Fn SetFileInformationByHandle Dv FileRenameInfoEx ,
+Windows 10 1607 and later
+so it succeeds while another process holds
+.Fa to
+open: the destination's directory entry is detached from the open
+handle, the holders keep reading the file they opened, and the name
+points at the new file at once.
+Before that release, or on a file system whose driver does not
+implement the operation, it falls back to
+.Fn MoveFileEx ,
+which fails with
+.Dv XTC_E_IO
+against an open destination.
+Every file this interface opens on Windows takes
+.Dv FILE_SHARE_DELETE ,
+so one libxtc reader never holds off another's rename or unlink; a
+reader that opened the file with the C run-time's
+.Xr fopen 3
+still does.
+.Pp
+.Fn xtc_fs_mkdir
+creates a directory with mode 0755, and
+.Fn xtc_fs_mkdir_mode
+(2.4) with the mode the caller names, masked by the process umask
+exactly as
+.Xr mkdir 2
+masks it.
+Windows has no mode bits: a mode with no group and no other bits
+.Pq 0700
+gets an explicit discretionary ACL naming the object's owner, SYSTEM
+and the local Administrators group and nobody else, inheritable by what
+is created in the directory, so a directory of secrets is not readable
+by the machine's other users; any other mode takes the directory's
+inherited default.
+The read, write and execute bits themselves have no Windows meaning and
+are not mapped.
+.Pp
+.Fn xtc_fs_sync_dir
+(2.4) makes the directory's own content durable: the entries a rename,
+create or unlink in it changed, not the data of the files in it.
+A crash after a rename whose directory was never synced can leave the
+directory without the new name although the renamed file's own
+.Fn xtc_fs_fsync
+returned, so the durable sequence for an atomic replace is write, sync
+the file, rename, then sync the directory.
+It opens the directory
+.Pq Dv O_RDONLY | Dv O_DIRECTORY
+and fsyncs it.
+On Windows NTFS journals a directory entry before the rename returns
+and refuses a flush of a directory handle, so there
+.Dv XTC_OK
+means the entry needed no further forcing;
+.Dv XTC_E_INVAL
+for a path that is not a directory is reported on every platform.
 .Pp
 .Fn xtc_fs_tmpdir
 writes the temporary directory into
@@ -319,9 +388,9 @@ entries change but not a write inside a file that keeps its name.
 On illumos, AIX and Windows, and on every platform under the simulator,
 the wait compares a signature of the directory (each entry's name, size
 and modification time) every 100 ms.
-On Windows a modification time has one-second resolution on some file
-systems, so two writes to one name in the same second can look like one;
-a rename, create or remove always changes the signature.
+A rename, create or remove always changes the signature, and since 2.4
+so does a second write to one name in the same second: every platform's
+modification time is finer than a second.
 .Pp
 These are blocking calls.
 On a fiber loop, prefer
@@ -373,10 +442,16 @@ would otherwise have waited for the lease break.
 .Dv XTC_FS_NONBLOCK ,
 .Va kind ,
 .Fn xtc_fs_lstat ,
-.Fn xtc_fs_fstat
+.Fn xtc_fs_fstat ,
+.Fn xtc_fs_mkdir_mode ,
+.Fn xtc_fs_sync_dir
 and the directory watch
 .Pq Fn xtc_fs_watch_open , Fn xtc_fs_watch_wait , Fn xtc_fs_watch_close
 appeared in libxtc 2.4.
+The Windows
+.Fn xtc_fs_rename
+replaced an open destination, and a modification time gained 100 ns
+resolution there, in 2.4 as well.
 .Sh AUTHORS
 .An The XTC Project
 .Sh CAVEATS

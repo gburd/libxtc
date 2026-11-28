@@ -99,6 +99,49 @@ error loses the data in the crash.
 that leaks its fd, a file fsync that does nothing, an fsync's EIO
 reported as done) are each caught within the first six seeds.
 
+## CHANGED (2.4): a directory sync, a directory mode, and three Windows `xtc_fs` gaps
+
+From davros's port to Windows, macOS and FreeBSD (report 25, items 25.3
+to 25.5, and report 21.12).  Four of the five are Windows-only; the
+directory sync and the mode are new on every platform.
+
+* **`xtc_fs_sync_dir(path)`** makes a rename, create or unlink in a
+  directory durable, which nothing in `xtc_fs` could do: a caller had to
+  `open(2)` the directory itself, since `xtc_fs_open` has no
+  `O_DIRECTORY`.  The durable sequence for an atomic replace is write,
+  `xtc_fs_fsync`, `xtc_fs_rename`, `xtc_fs_sync_dir`.  POSIX opens the
+  directory read-only and fsyncs it.  On Windows NTFS journals the entry
+  before the rename returns and refuses a flush of a directory handle,
+  so `XTC_OK` there means the entry needed no further forcing; a path
+  that is not a directory is `XTC_E_INVAL` everywhere.  An
+  `XTC_FS_DIRECTORY` open flag was the alternative and lost: a
+  directory fd is good for nothing else in this API (no `xtc_fs_pread`,
+  no `fdopendir`), so the flag would have added a kind of descriptor
+  every other call has to refuse.
+* **`xtc_fs_mkdir_mode(path, mode)`**: `xtc_fs_mkdir` hard-coded 0755,
+  so a directory of secrets had to be made with `mkdir(2)` instead.
+  Windows has no mode bits; a mode with no group and no other bits
+  (0700) becomes an explicit inheritable DACL naming the owner, SYSTEM
+  and Administrators, and any other mode takes the inherited default.
+* **`xtc_fs_rename` replaces a file another process holds open** on
+  Windows.  It was `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`, which fails
+  with a sharing violation while any process has the destination open
+  without `FILE_SHARE_DELETE` -- every C run-time `fopen` reader.  It
+  now asks for the POSIX rename
+  (`SetFileInformationByHandle(FileRenameInfoEx)` with
+  `REPLACE_IF_EXISTS | POSIX_SEMANTICS`, Windows 10 1607 and later) and
+  falls back to `MoveFileEx` only where the kernel or the file-system
+  driver refuses the class.  Every file `xtc_fs_open` opens on Windows
+  now takes `FILE_SHARE_DELETE` too, so one libxtc reader never holds
+  off another's rename or unlink; this needed the open to go through
+  `CreateFile` rather than the CRT's `_open`, whose share modes do not
+  include it.
+* **A modification time has 100 ns resolution on Windows.**
+  `xtc_fs_stat` read the CRT's whole-second `st_mtime`, so a cache keyed
+  on (size, mtime) saw two writes in one second as one.  `xtc_fs_stat`
+  and `xtc_fs_lstat` take the `FILETIME` from the path's attributes and
+  `xtc_fs_fstat` from the handle.
+
 ## CHANGED (2.4): `xtc_fs` can refuse a FIFO or a symlink before it reads it
 
 `xtc_fs_open` had no way to refuse a symlink, and opening a FIFO with no

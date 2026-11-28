@@ -181,6 +181,187 @@ test_einval(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_fs_open("x", XTC_FS_READ, NULL), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_fs_stat("/no/such/xtc/path", NULL), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_fs_exists("/no/such/xtc/path/zzz"), ==, 0);
+	munit_assert_int(xtc_fs_mkdir_mode(NULL, 0700), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_sync_dir(NULL), ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
+/* A unique scratch directory of the temporary directory, named after
+ * `tag` and this process, with nothing in it.  Written into dir (cap
+ * bytes); the caller removes it. */
+static void
+scratch_dir(const char *tag, char *dir, size_t cap)
+{
+	char tmp[512];
+
+	munit_assert_int(xtc_fs_tmpdir(tmp, sizeof tmp), ==, XTC_OK);
+	snprintf(dir, cap, "%s/xtcfs-%s-%u", tmp, tag,
+	    (unsigned)xtc_rand_u64());
+	munit_assert_int(xtc_fs_mkdir(dir), ==, XTC_OK);
+}
+
+/*
+ * A mode of 0700 makes the directory private, and a file created in it
+ * is usable.  POSIX checks the bits the kernel kept; Windows has no
+ * mode bits (the mode becomes a DACL), so there the check is that the
+ * directory exists and holds a file.
+ */
+static MunitResult
+test_mkdir_mode(const MunitParameter p[], void *d)
+{
+	char dir[600], sub[700], f[800];
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	int fd = -1;
+	(void)p; (void)d;
+
+	scratch_dir("mode", dir, sizeof dir);
+	snprintf(sub, sizeof sub, "%s/secrets", dir);
+	munit_assert_int(xtc_fs_mkdir_mode(sub, 0700), ==, XTC_OK);
+	munit_assert_int(xtc_fs_stat(sub, &st), ==, XTC_OK);
+	munit_assert_int64(st.kind, ==, XTC_FS_KIND_DIR);
+#if !defined(_WIN32)
+	{
+		struct stat ps;
+		munit_assert_int(stat(sub, &ps), ==, 0);
+		munit_assert_int(ps.st_mode & 0777, ==, 0700);
+	}
+#endif
+	snprintf(f, sizeof f, "%s/k", sub);
+	munit_assert_int(xtc_fs_open(f, XTC_FS_WRITE | XTC_FS_CREATE, &fd), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+
+	/* A second mkdir of the same name fails, whichever mode. */
+	munit_assert_int(xtc_fs_mkdir_mode(sub, 0700), !=, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(f), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(sub), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(dir), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+/* A directory sync after a rename reports success, and refuses a path
+ * that is not a directory. */
+static MunitResult
+test_sync_dir(const MunitParameter p[], void *d)
+{
+	char dir[600], tmp[700], final[700];
+	int fd = -1;
+	(void)p; (void)d;
+
+	scratch_dir("syncd", dir, sizeof dir);
+	snprintf(tmp, sizeof tmp, "%s/cfg.tmp", dir);
+	snprintf(final, sizeof final, "%s/cfg", dir);
+	munit_assert_int(xtc_fs_open(tmp, XTC_FS_WRITE | XTC_FS_CREATE, &fd), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_fs_pwrite(fd, "v2", 2, 0, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_fs_fsync(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rename(tmp, final), ==, XTC_OK);
+	munit_assert_int(xtc_fs_sync_dir(dir), ==, XTC_OK);
+
+	munit_assert_int(xtc_fs_sync_dir(final), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_sync_dir("/no/such/xtc/dir"), !=, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(final), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(dir), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+/*
+ * A modification time is finer than a second, so a cache keyed on
+ * (size, mtime) sees two writes one second apart as two.  The whole
+ * second is a legal value of a sub-second clock, so the check is over a
+ * run of files: every one landing exactly on a second means the
+ * resolution IS a second (Windows before this release, where the CRT's
+ * st_mtime was the only source).
+ */
+static MunitResult
+test_mtime_resolution(const MunitParameter p[], void *d)
+{
+	char dir[600], f[700];
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	int fd = -1, i, sub = 0;
+	(void)p; (void)d;
+
+	scratch_dir("mtime", dir, sizeof dir);
+	for (i = 0; i < 16; i++) {
+		snprintf(f, sizeof f, "%s/t%d", dir, i);
+		munit_assert_int(xtc_fs_open(f, XTC_FS_WRITE | XTC_FS_CREATE,
+		    &fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_pwrite(fd, "x", 1, 0, NULL), ==, XTC_OK);
+		/* fstat of the open descriptor and stat of the path must
+		 * report the same time, to the same resolution. */
+		munit_assert_int(xtc_fs_fstat(fd, &st), ==, XTC_OK);
+		munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+		if (st.mtime_ns % 1000000000LL != 0)
+			sub++;
+		munit_assert_int(xtc_fs_stat(f, &st), ==, XTC_OK);
+		if (st.mtime_ns % 1000000000LL != 0)
+			sub++;
+		munit_assert_int(xtc_fs_lstat(f, &st), ==, XTC_OK);
+		if (st.mtime_ns % 1000000000LL != 0)
+			sub++;
+		munit_assert_int64(st.mtime_ns, >, 1700000000000000000LL);
+		munit_assert_int(xtc_fs_unlink(f), ==, XTC_OK);
+	}
+	munit_assert_int(sub, >, 0);
+	munit_assert_int(xtc_fs_rmdir(dir), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+/*
+ * An atomic config write: rename the new file over the live one while
+ * another reader holds the live one open.  POSIX detaches the name from
+ * the open file; Windows needed the POSIX-semantics rename to do the
+ * same (MoveFileEx fails with a sharing violation against any CRT
+ * reader).  The holder keeps reading what it opened.
+ */
+static MunitResult
+test_rename_while_open(const MunitParameter p[], void *d)
+{
+	char dir[600], live[700], next[700], buf[8];
+	int held = -1, fd = -1;
+	size_t got = 0;
+	(void)p; (void)d;
+
+	scratch_dir("ropen", dir, sizeof dir);
+	snprintf(live, sizeof live, "%s/cfg", dir);
+	snprintf(next, sizeof next, "%s/cfg.new", dir);
+	munit_assert_int(xtc_fs_open(live, XTC_FS_WRITE | XTC_FS_CREATE, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_pwrite(fd, "old", 3, 0, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_open(next, XTC_FS_WRITE | XTC_FS_CREATE, &fd),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_fs_pwrite(fd, "new", 3, 0, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+
+	/* A reader holds the destination open across the rename. */
+	munit_assert_int(xtc_fs_open(live, XTC_FS_READ, &held), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rename(next, live), ==, XTC_OK);
+
+	memset(buf, 0, sizeof buf);
+	munit_assert_int(xtc_fs_pread(held, buf, 3, 0, &got), ==, XTC_OK);
+	munit_assert_size(got, ==, 3);
+	munit_assert_memory_equal(3, buf, "old");
+	munit_assert_int(xtc_fs_close(held), ==, XTC_OK);
+
+	/* The name now resolves to the new file, and the old name is gone. */
+	memset(buf, 0, sizeof buf);
+	munit_assert_int(xtc_fs_open(live, XTC_FS_READ, &fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_pread(fd, buf, 3, 0, &got), ==, XTC_OK);
+	munit_assert_memory_equal(3, buf, "new");
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+	munit_assert_int(xtc_fs_exists(next), ==, 0);
+
+	/* An unlink of a file somebody holds open succeeds too, and the
+	 * holder keeps reading it. */
+	munit_assert_int(xtc_fs_open(live, XTC_FS_READ, &held), ==, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(live), ==, XTC_OK);
+	memset(buf, 0, sizeof buf);
+	munit_assert_int(xtc_fs_pread(held, buf, 3, 0, &got), ==, XTC_OK);
+	munit_assert_memory_equal(3, buf, "new");
+	munit_assert_int(xtc_fs_close(held), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(dir), ==, XTC_OK);
 	return MUNIT_OK;
 }
 
@@ -321,6 +502,10 @@ static MunitTest tests[] = {
 	{ "/dir",         test_dir,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tmpdir_env",  test_tmpdir_env,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/einval",      test_einval,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mkdir_mode",  test_mkdir_mode,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sync_dir",    test_sync_dir,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mtime_res",   test_mtime_resolution, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/rename_open", test_rename_while_open, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/kind_nofollow", test_kind_nofollow, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #else
