@@ -153,7 +153,34 @@ XTC_API void xtc_rcu_synchronize(void);
 XTC_API uint64_t xtc_rcu_current_epoch(void);
 
 /*
- * The domain-taking siblings of the six calls above.  Each behaves exactly as
+ * Create a reclamation domain.  XTC_OK, or XTC_E_INVAL on a NULL out, or
+ * XTC_E_AGAIN when 64 domains already exist (the default one included).  It
+ * allocates nothing and cannot fail for memory.  2.4.
+ */
+XTC_API int  xtc_rcu_domain_create(xtc_rcu_domain_t **out);
+
+/*
+ * Destroy one.  Every read side on d must have ENDED; retirements on d need
+ * not have been reclaimed, because this call drains them: it runs grace
+ * periods of its own and the free functions they release, until d has
+ * nothing pending, and only then returns.  So a caller may retire
+ * asynchronously and destroy immediately, and the memory is gone when this
+ * returns.
+ *
+ * XTC_OK; XTC_E_INVAL for NULL, for the default domain (which only
+ * xtc_rcu_fini ends) or for a domain already destroyed; XTC_E_STATE when a
+ * read side on d is still open after the drain, which is the caller's error
+ * and the one thing the call will not wait for -- a reader it cannot reach
+ * would hang the teardown.  On XTC_E_STATE the domain stays live and the
+ * handle stays valid.
+ *
+ * A destroyed domain's storage is reused by a later create, so a stale
+ * handle names a domain that exists but is not the caller's.  2.4.
+ */
+XTC_API int  xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
+
+/*
+ * The domain-taking siblings of the calls above.  Each behaves exactly as
  * its global counterpart, on the domain `d` names instead of the default one;
  * a NULL `d` IS the default domain, so a caller with one code path may pass a
  * pointer that is sometimes NULL rather than branch.

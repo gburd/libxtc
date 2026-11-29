@@ -2053,6 +2053,161 @@ xtc_rcu_synchronize(void)
 }
 
 /*
+ * Create a reclamation domain, out of the fixed array: the first element
+ * no caller holds.  Returns XTC_OK; XTC_E_INVAL on a NULL out; XTC_E_AGAIN
+ * at the cap (XTC_RCU_DOMAINS, the default domain included), which is the
+ * shape of every other caller-visible resource limit in the library.
+ *
+ * It allocates nothing, which is the point of the array of structs, so it
+ * cannot fail for memory and has nothing to answer for under the simulator.
+ * A recycled element carries the state its last destroy left (the epoch
+ * where that domain stopped, and its registry of idle slots), and that is
+ * deliberate: resetting the epoch to XTC_RCU_EPOCH_START here would hand a
+ * fresh domain an epoch a record retired in the PREVIOUS domain on this
+ * element was stamped with, so a grace period of the new domain could free
+ * that record without having waited for anything.  Starting from where the
+ * last one stopped means every stamp the element ever issues rises.
+ *
+ * The park lock and condvar are assigned their static initializers rather
+ * than pthread_mutex_init'd, so the objects in a recycled element are valid
+ * whether or not it was ever used, and so the FORK CHILD's handler, which
+ * may make no call, can reset them the same way (see __rcu_atfork_child).
+ */
+int
+xtc_rcu_domain_create(xtc_rcu_domain_t **out)
+{
+	static const pthread_mutex_t mtx0 = PTHREAD_MUTEX_INITIALIZER;
+	static const pthread_cond_t cv0 = PTHREAD_COND_INITIALIZER;
+	struct rcu_state *d = NULL;
+	int i;
+
+	if (out == NULL)
+		return XTC_E_INVAL;
+	*out = NULL;
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	for (i = 1; i < XTC_RCU_DOMAINS; i++)
+		if (!__rcu_domains[i].live) {
+			d = &__rcu_domains[i];
+			break;
+		}
+	if (d != NULL) {
+		if (d->epoch < XTC_RCU_EPOCH_START)
+			xtc_atomic_store_u64(&d->epoch, XTC_RCU_EPOCH_START,
+			    xtc_mo_relaxed);
+		d->waiters = 0;
+		d->wait_epoch = 0;
+		d->park_gen = 0;
+		d->noslot = 0;
+		d->noslot_thr = 0;
+		d->park_lock = mtx0;
+		d->park_cv = cv0;
+		d->inited = 1;
+		/*
+		 * Published last, under the lock: a reader naming this
+		 * domain can only have the pointer this call is about to
+		 * return, so nothing reaches it before the stores above.
+		 */
+		d->live = 1;
+	}
+	(void)__xtc_mtx_unlock(&__rcu_lock);
+	if (d == NULL)
+		return XTC_E_AGAIN;
+	*out = d;
+	return XTC_OK;
+}
+
+/*
+ * Destroy a domain: DRAIN rather than refuse.
+ *
+ * THE RULE AND WHY IT IS THIS ONE.  The caller's contract is that no read
+ * side on d is open and no writer of d is in flight, exactly as
+ * xtc_rcu_fini's is for the default domain.  What destroy does about
+ * retirements, though, is drain them: it runs a grace period of its own and
+ * frees what that period released, repeatedly, until d has nothing pending.
+ * It does not refuse while retirements are outstanding.
+ *
+ * Refusing would be the easier contract to implement and the worse one to
+ * use.  A caller gets the pending state from xtc_rcu_retire_async, which is
+ * asynchronous by construction: the reclaimer frees a batch some time after
+ * the retire returns, so a caller who wants to destroy a domain would have
+ * to poll an error code with no event to wait on, and the obvious loop
+ * (`while (destroy(d) == XTC_E_AGAIN) ;`) is a spin whose exit depends on a
+ * thread the caller cannot see.  Draining puts that wait where it belongs,
+ * inside the call, and matches what xtc_rcu_fini already does for the
+ * process.  davros's use is exactly this: unload a model, destroy its
+ * domain, and the mapping must be gone when the call returns.
+ *
+ * What it CANNOT do is wait out a reader.  A read side still open on d
+ * belongs to a thread or fiber this call cannot reach, and whose next
+ * read_unlock will write into a slot on d's registry; draining would hang
+ * instead of returning, and a hang in a teardown path is worse than an
+ * error.  So a reader still inside after the drain is XTC_E_STATE and the
+ * domain stays live, which is the one case the caller broke the contract.
+ * Note that the drain's own grace period is what makes that check sharp: a
+ * reader that merely overlapped the start of destroy has left by then, so
+ * XTC_E_STATE means a read side the caller really did leave open.
+ *
+ * The element goes back to the array for xtc_rcu_domain_create to hand out
+ * again (live = 0), never to the heap: see __rcu_domains.  d's registry of
+ * IDLE slot records stays on the element, because those records belong to
+ * the process's slab and to the readers that registered them, which may
+ * read this element again if create hands it back; xtc_rcu_fini frees them,
+ * as it frees the default domain's.
+ */
+int
+xtc_rcu_domain_destroy(xtc_rcu_domain_t *d)
+{
+	uint64_t newest;
+	struct retired *r;
+	int b, pending;
+
+	if (d == NULL || d == &__rcu || !d->live)
+		return XTC_E_INVAL;
+	/*
+	 * Drain: a grace period of this call's own, then the records it
+	 * released.  __rcu_synchronize frees what it proved safe itself, so
+	 * the loop is "synchronize until nothing is left".  It terminates
+	 * because nothing new is retired on d (the caller's contract) and
+	 * each pass advances the epoch by one, so every bucket index is
+	 * visited within XTC_RCU_NBUCKETS passes.
+	 *
+	 * Note that d's buckets are the whole story here only because
+	 * xtc_rcu_retire_async cannot yet name a domain; when it can, its
+	 * pending list is drained first, since those records are not in a
+	 * bucket and a synchronize would not see them.
+	 */
+	for (;;) {
+		newest = 0;
+		pending = 0;
+		(void)__xtc_mtx_lock(&__rcu_lock);
+		for (b = 0; b < XTC_RCU_NBUCKETS; b++)
+			for (r = d->buckets[b]; r != NULL; r = r->next) {
+				pending = 1;
+				if (r->epoch > newest)
+					newest = r->epoch;
+			}
+		(void)__xtc_mtx_unlock(&__rcu_lock);
+		if (!pending)
+			break;
+		while (__rcu_synchronize(d) < newest + 2)
+			;
+	}
+	/*
+	 * A reader still inside is the caller's error, and the one thing
+	 * this call must not wait for: see the block comment.  The epoch
+	 * read is the current one, so a reader in ANY epoch counts.
+	 */
+	if (__rcu_readers_in(d, xtc_atomic_load_u64(&d->epoch,
+	        xtc_mo_acquire)))
+		return XTC_E_STATE;
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	d->live = 0;
+	d->inited = 0;
+	(void)__xtc_mtx_unlock(&__rcu_lock);
+	return XTC_OK;
+}
+
+/*
  * Take the pending list as the reclaimer's batch (NULL when there is
  * nothing pending).  __rcu_async.lock held.
  */

@@ -1670,6 +1670,371 @@ test_retire_async_bound(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * Domains (davros report 21.8 point 3).  Each of these fails on a build
+ * where the epoch, the registry or the retire buckets are shared: the
+ * isolation case hangs instead of returning, the retire case frees on the
+ * wrong domain's grace period, and the slot case corrupts the two read
+ * sides' nesting.
+ */
+
+static int g_dom_freed;
+static void
+dom_free(void *p)
+{
+	(void)p;
+	xtc_atomic_fetch_add_i32(&g_dom_freed, 1, xtc_mo_relaxed);
+}
+
+/* A thread that synchronizes one domain once, and says when it returned. */
+struct dom_sync {
+	xtc_rcu_domain_t *d;
+	int done;
+};
+
+static void *
+dom_syncer(void *arg)
+{
+	struct dom_sync *s = arg;
+	xtc_rcu_synchronize_d(s->d);
+	xtc_atomic_store_i32(&s->done, 1, xtc_mo_release);
+	return NULL;
+}
+
+/* Wait up to ns for s->done; returns what it ended up as. */
+static int
+dom_wait_done(struct dom_sync *s, int64_t ns)
+{
+	int64_t deadline = xtc_clock_mono() + ns;
+	while (!xtc_atomic_load_i32(&s->done, xtc_mo_acquire) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	return xtc_atomic_load_i32(&s->done, xtc_mo_acquire);
+}
+
+/*
+ * THE FEATURE: a reader of domain B does not hold up a grace period of
+ * domain A, and A's own reader does.  Both halves matter -- the first is
+ * what davros asked for, and the second is what makes the first safe.
+ */
+static MunitResult
+test_domain_isolation(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *b = NULL;
+	struct dom_sync s;
+	pthread_t th;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
+	munit_assert_not_null(a);
+	munit_assert_not_null(b);
+	munit_assert_ptr_not_equal(a, b);
+
+	/* A long read side on B.  A's grace period must not wait for it. */
+	xtc_rcu_read_lock_d(b);
+	s.d = a;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+
+	/* And A's grace period DOES wait for A's own reader. */
+	xtc_rcu_read_lock_d(a);
+	s.d = a;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
+	xtc_rcu_read_unlock_d(a);
+	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+
+	xtc_rcu_read_unlock_d(b);
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * A record retired on A is freed by A's grace periods, and a reader of B
+ * does not hold it; a record retired on B is not freed by A's.
+ */
+static MunitResult
+test_domain_retire(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *b = NULL;
+	static int obj_a, obj_b;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
+
+	xtc_rcu_retire_d(a, &obj_a, dom_free);
+	xtc_rcu_retire_d(b, &obj_b, dom_free);
+	/* A's grace periods free A's record and leave B's alone. */
+	for (i = 0; i < 4; i++)
+		xtc_rcu_synchronize_d(a);
+	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
+	    ==, 1);
+	for (i = 0; i < 4; i++)
+		xtc_rcu_synchronize_d(b);
+	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
+	    ==, 2);
+
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * Two read sides on two domains OVERLAP on one thread, which is the case
+ * the per-(reader, domain) slot exists for.  With one slot shared between
+ * the domains, the inner read_lock finds the outer's slot -- which is on
+ * the OUTER domain's registry and carries the outer domain's epoch -- so
+ * the inner domain's grace period never sees a reader at all and returns
+ * while that read side is open.  That is a use-after-free, so the test
+ * asserts BOTH domains hold their own period while their own read side is
+ * open, with the inner one checked first.
+ */
+static MunitResult
+test_domain_overlap(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *b = NULL;
+	struct dom_sync s;
+	pthread_t th;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
+
+	xtc_rcu_read_lock_d(a);  /* outer */
+	xtc_rcu_read_lock_d(b);  /* inner, on the other domain */
+
+	/* The INNER domain's period must wait: this is the one a shared
+	 * slot loses, because the slot it would find is on A's registry. */
+	s.d = b;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
+	xtc_rcu_read_unlock_d(b);
+	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+
+	/* And the outer one still does, after the inner read side ended:
+	 * a shared slot's nesting would have been cleared by that unlock. */
+	s.d = a;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
+	xtc_rcu_read_unlock_d(a);
+	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * One thread reading many domains at once: more than the 4 the design
+ * keeps inline, so the slot lookup walks the thread's own list.  Every
+ * domain's grace period must wait for its own read side and no other's.
+ */
+#define DOM_MANY 8
+static MunitResult
+test_domain_many_per_reader(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *dm[DOM_MANY];
+	struct dom_sync s;
+	pthread_t th;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	for (i = 0; i < DOM_MANY; i++) {
+		dm[i] = NULL;
+		munit_assert_int(xtc_rcu_domain_create(&dm[i]), ==, XTC_OK);
+	}
+	for (i = 0; i < DOM_MANY; i++)
+		xtc_rcu_read_lock_d(dm[i]);
+	/* Release them one at a time; each release lets exactly that
+	 * domain's grace period through, and no earlier one's. */
+	for (i = 0; i < DOM_MANY; i++) {
+		s.d = dm[i];
+		xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+		munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s),
+		    ==, 0);
+		munit_assert_false(dom_wait_done(&s, 100LL * 1000 * 1000));
+		xtc_rcu_read_unlock_d(dm[i]);
+		munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
+		munit_assert_int(pthread_join(th, NULL), ==, 0);
+	}
+	for (i = 0; i < DOM_MANY; i++)
+		munit_assert_int(xtc_rcu_domain_destroy(dm[i]), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* The cap: XTC_E_AGAIN at 64 (the default domain included), and a slot
+ * reused after a destroy. */
+static MunitResult
+test_domain_cap(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *dm[64], *extra = NULL;
+	int i, n = 0;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(NULL), ==, XTC_E_INVAL);
+	for (i = 0; i < 64; i++) {
+		dm[i] = NULL;
+		if (xtc_rcu_domain_create(&dm[i]) != XTC_OK)
+			break;
+		n++;
+	}
+	/* 64 elements, one of them the default domain. */
+	munit_assert_int(n, ==, 63);
+	munit_assert_int(xtc_rcu_domain_create(&extra), ==, XTC_E_AGAIN);
+	munit_assert_null(extra);
+	/* Give one back; the next create takes that element. */
+	munit_assert_int(xtc_rcu_domain_destroy(dm[7]), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&extra), ==, XTC_OK);
+	munit_assert_ptr_equal(extra, dm[7]);
+	dm[7] = extra;
+	/* A second destroy of the same handle is refused, as is the
+	 * default domain's. */
+	munit_assert_int(xtc_rcu_domain_destroy(dm[3]), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(dm[3]), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_rcu_domain_destroy(NULL), ==, XTC_E_INVAL);
+	for (i = 0; i < n; i++)
+		if (i != 3)
+			munit_assert_int(xtc_rcu_domain_destroy(dm[i]), ==,
+			    XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * A recycled element must not free a record of the domain that held it
+ * before.  The epoch therefore carries over rather than restarting:
+ * retire on A, destroy A without draining that record (which destroy does
+ * drain, so the record is gone), then create B on A's element and check
+ * that B's first grace periods free nothing of A's.  What this really
+ * pins is the carry-over, by retiring on A, letting destroy drain it, and
+ * asserting the new domain's epoch did not go back to the start.
+ */
+static MunitResult
+test_domain_recycle_epoch(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *b = NULL;
+	static int obj;
+	uint64_t e_a, e_b;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
+	for (i = 0; i < 8; i++)
+		xtc_rcu_synchronize_d(a);
+	xtc_rcu_retire_d(a, &obj, dom_free);
+	e_a = xtc_rcu_current_epoch_d(a);
+	munit_assert_uint64(e_a, >, 8);
+	/* destroy drains it, so the record is freed by A's own period. */
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
+	    ==, 1);
+	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
+	munit_assert_ptr_equal(b, a); /* the same element */
+	e_b = xtc_rcu_current_epoch_d(b);
+	munit_assert_uint64(e_b, >=, e_a);
+	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* destroy DRAINS a retirement rather than refusing: the free function has
+ * run by the time it returns. */
+static MunitResult
+test_domain_destroy_drains(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL;
+	static int obj1, obj2;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
+	xtc_rcu_retire_d(a, &obj1, dom_free);
+	xtc_rcu_retire_d(a, &obj2, dom_free);
+	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
+	    ==, 2);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* The one thing destroy refuses: a read side still open on the domain.
+ * It must not wait for a reader it cannot reach. */
+static MunitResult
+test_domain_destroy_reader(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	xtc_rcu_read_lock_d(a);
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_E_STATE);
+	/* The handle is still valid and the domain still works. */
+	xtc_rcu_read_unlock_d(a);
+	xtc_rcu_synchronize_d(a);
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* A NULL domain is the default domain, so the _d calls and the global
+ * ones are interchangeable on it. */
+static MunitResult
+test_domain_null_is_default(const MunitParameter p[], void *d)
+{
+	static int obj;
+	uint64_t e;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	e = xtc_rcu_current_epoch();
+	munit_assert_uint64(xtc_rcu_current_epoch_d(NULL), ==, e);
+	/* Lock with one spelling, unlock with the other. */
+	xtc_rcu_read_lock_d(NULL);
+	xtc_rcu_read_unlock();
+	xtc_rcu_read_lock();
+	xtc_rcu_read_unlock_d(NULL);
+	/* Retire through _d(NULL), reclaim with the global synchronize. */
+	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
+	xtc_rcu_retire_d(NULL, &obj, dom_free);
+	for (i = 0; i < 4; i++)
+		xtc_rcu_synchronize();
+	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
+	    ==, 1);
+	xtc_rcu_synchronize_d(NULL);
+	munit_assert_uint64(xtc_rcu_current_epoch(), >, e);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 #if !defined(_WIN32)
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
@@ -4000,6 +4365,24 @@ static MunitTest tests[] = {
 	{ "/dead_fiber_read_side", dg_route, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    dg_params },
 	{ "/retire_async_bound", test_retire_async_bound, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_isolation", test_domain_isolation, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_retire", test_domain_retire, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_overlap", test_domain_overlap, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_many_per_reader", test_domain_many_per_reader, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_cap", test_domain_cap, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_recycle_epoch", test_domain_recycle_epoch, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_destroy_drains", test_domain_destroy_drains, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_destroy_reader", test_domain_destroy_reader, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_null_is_default", test_domain_null_is_default, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
