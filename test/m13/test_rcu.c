@@ -2776,6 +2776,13 @@ test_fork_during_churn(const MunitParameter p[], void *d)
 
 	if (fk_tsan() || fk_asan())
 		return MUNIT_SKIP;
+#if defined(__linux__) && !defined(__GLIBC__)
+	/* musl 1.2.5's fork() deadlocks against threads that are being
+	 * created and exiting at the same moment (its thread-list lock),
+	 * with no libxtc in the process: a plain-pthreads reproducer of this
+	 * case's shape hangs every run.  Nothing here is the library's. */
+	return MUNIT_SKIP;
+#endif
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_fc_stop, 0, xtc_mo_seq_cst);
 	for (i = 0; i < FC_THREADS; i++)
