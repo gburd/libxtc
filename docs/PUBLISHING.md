@@ -236,7 +236,10 @@ how the two versions reach the build.
 5. Remove dist/release.in and dist/release-notes.md in the next commit
    on `main`, and set the MSVC header's XTC_VERSION_STRING back to the
    ABI level, so a tree between releases is named by its ABI level and
-   cannot be mistaken for the release.
+   cannot be mistaken for the release.  In the same commit, copy
+   `test/abi/layout.txt` over `test/abi/layout-released.txt`: the layout
+   gate refuses a new field inside a struct's last released size, and
+   the released size is now this release's.
 6. Check CI on the tag, as for an LTS release, and check that the
    newest v2.1.N is still "Latest" on both forges.
 
