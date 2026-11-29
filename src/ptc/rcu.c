@@ -2503,6 +2503,16 @@ __rcu_async_other_pending(const struct rcu_state *self)
  * call into xtc_rcu.  The thread and, under the simulator, the reclaimer
  * fiber both run it.
  *
+ * d->async_batch stays set until the free functions have RUN, not just until
+ * the list is detached, and xtc_rcu_domain_destroy depends on that: it waits
+ * for async_batch to clear before it decides the domain has nothing pending.
+ * Clearing the field before the frees let destroy return while the reclaimer
+ * was still running callbacks, so a caller that destroyed a domain right
+ * after retiring asynchronously could see a record not yet freed -- which is
+ * exactly what destroy promises not to do.  Found by test_rcu
+ * /domain_async_destroy_drains under TSan, 1 run in 25 (it reported "1 == 2":
+ * one of two records freed).
+ *
  * THE GRACE-PERIOD RULE, which is per domain and is the thing to get right.
  * A record stamped r is safe to free only when a synchronize OF ITS OWN
  * DOMAIN that THIS pass made returned new_e >= r + 2.  Neither half is
@@ -2595,7 +2605,6 @@ __rcu_reclaim_pass(struct rcu_state *d, struct retired *batch)
 		}
 	}
 	(void)__xtc_mtx_lock(&__rcu_async.lock);
-	d->async_batch = NULL;
 	if (!ok) {
 		/* Back on the pending list, at the end, so records that
 		 * arrived during the pass are not starved behind it. */
@@ -2603,11 +2612,20 @@ __rcu_reclaim_pass(struct rcu_state *d, struct retired *batch)
 			;
 		last->next = d->async_head;
 		d->async_head = batch;
+		d->async_batch = NULL;
 	}
 	(void)__xtc_mtx_unlock(&__rcu_async.lock);
 	if (!ok)
 		return 0;
+	/*
+	 * The frees run with async_batch STILL SET (see above), and it is
+	 * cleared after them.  A free function may call into xtc_rcu, so the
+	 * lock cannot be held across them.
+	 */
 	__rcu_async_freed(__rcu_free_list(batch));
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	d->async_batch = NULL;
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
 	return 1;
 }
 
@@ -3152,9 +3170,12 @@ __rcu_async_busy(void)
  * It waits for a batch the reclaimer is in the middle of (d->async_batch) to
  * settle rather than taking it: that batch belongs to that pass, which will
  * free it or put it back on d->async_head, and two threads freeing one list
- * is a double free.  The wait is bounded in practice by the pass's own
- * bounded drain, and destroy's contract (no reader of d) is what makes that
- * pass succeed.
+ * is a double free.  The wait covers the pass's FREE FUNCTIONS too, because
+ * the pass clears async_batch only after they have run (see
+ * __rcu_reclaim_pass) -- without that, destroy returned while callbacks were
+ * still running and a caller saw a record it had retired not yet freed.  The
+ * wait is bounded in practice by the pass's own give-up test, and destroy's
+ * contract (no reader of d) is what makes that pass succeed.
  *
  * Each record keeps the epoch stamp retire_async gave it, which is a stamp
  * from d's epoch, so putting it in d's bucket by that stamp is exactly what
