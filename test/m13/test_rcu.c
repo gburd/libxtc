@@ -2035,6 +2035,213 @@ test_domain_null_is_default(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * RECYCLING, against a reader that cached the OLD domain's (domain, slot)
+ * pair.  This is the one thing a fixed array of reused structs has to get
+ * right.  Thread T reads domain A, so its cache names A's element; A is
+ * destroyed; a create hands the SAME element back as A'; T reads A' again.
+ * The cache hits, because the element address and the registry generation
+ * both match, and that is correct: the slot is still on this element's
+ * registry with active_epoch 0.  So A' must honour T's read side exactly as
+ * A did.
+ *
+ * Three arms: a plain thread; a thread with xtc_rcu_fini between the two
+ * reads, which frees every slot and bumps the generation, so the cache MUST
+ * miss rather than reuse a freed record (a use-after-free under ASan); and
+ * a fiber, whose cache lives on its task struct rather than in a
+ * thread-local, and whose task struct is recycled too.
+ */
+static int g_rc_reading, g_rc_release, g_rc_fiber_done;
+static xtc_rcu_domain_t *g_rc_dom;
+
+/* Hold a read side on g_rc_dom until the test releases it. */
+static void
+rc_fiber_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock_d(g_rc_dom);
+	xtc_atomic_store_i32(&g_rc_reading, 1, xtc_mo_release);
+	while (!xtc_atomic_load_i32(&g_rc_release, xtc_mo_acquire))
+		(void)xtc_proc_sleep(1000LL * 1000);
+	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_atomic_store_i32(&g_rc_fiber_done, 1, xtc_mo_release);
+}
+
+/* Warm the fiber's cache on g_rc_dom's element, then stop the loop. */
+static void
+rc_fiber_warm(void *arg)
+{
+	xtc_rcu_read_lock_d(g_rc_dom);
+	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_atomic_store_i32(&g_rc_reading, 1, xtc_mo_release);
+	(void)xtc_loop_stop(arg);
+}
+
+/* One (create, read, destroy, create, read-while-a-writer-waits) cycle on
+ * the calling thread. */
+static void
+rc_thread_arm(void)
+{
+	xtc_rcu_domain_t *a = NULL, *a2 = NULL;
+	struct dom_sync s;
+	pthread_t th;
+
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	xtc_rcu_read_lock_d(a);   /* caches (a, slot) on this thread */
+	xtc_rcu_read_unlock_d(a);
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a2), ==, XTC_OK);
+	munit_assert_ptr_equal(a2, a); /* the same element, recycled */
+	/* The cached pair now names A', and A' must honour the read side. */
+	xtc_rcu_read_lock_d(a2);
+	s.d = a2;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
+	xtc_rcu_read_unlock_d(a2);
+	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(xtc_rcu_domain_destroy(a2), ==, XTC_OK);
+}
+
+/*
+ * The generation arm's reader thread: read the domain g_rc_dom names, so
+ * this thread's cache holds that element's slot; wait for the main thread
+ * to run xtc_rcu_fini and recycle the domain; then read again and hold it.
+ *
+ * It has to be ANOTHER thread, and that is the point of this arm.  fini
+ * clears __rcu_self.slot on ITS OWN thread, so a same-thread sequence is
+ * caught by the NULL check and never reaches the generation compare.  Here
+ * the slot pointer in this thread's cache survives the fini that FREED the
+ * record, so the registry generation is the only thing standing between the
+ * cache and a freed slot.
+ */
+static void *
+rc_gen_reader(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock_d(g_rc_dom);          /* caches (dom, slot) */
+	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_atomic_store_i32(&g_rc_reading, 1, xtc_mo_release);
+	while (!xtc_atomic_load_i32(&g_rc_release, xtc_mo_acquire))
+		sched_yield();
+	/* g_rc_dom now names the RECYCLED element, and this thread's cached
+	 * slot pointer names a record fini freed. */
+	xtc_rcu_read_lock_d(g_rc_dom);
+	xtc_atomic_store_i32(&g_rc_reading, 2, xtc_mo_release);
+	while (xtc_atomic_load_i32(&g_rc_release, xtc_mo_acquire) < 2)
+		sched_yield();
+	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_atomic_store_i32(&g_rc_fiber_done, 1, xtc_mo_release);
+	return NULL;
+}
+
+static MunitResult
+test_domain_recycle_cached_slot(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *a2 = NULL;
+	struct dom_sync s;
+	pthread_t th, lt, rt;
+	xtc_loop_t *l = NULL;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	rc_thread_arm();
+
+	/*
+	 * The generation arm: xtc_rcu_fini on ANOTHER thread between the
+	 * reader's two reads.  fini frees every slot and bumps the registry
+	 * generation, so the reader's cached pair names a FREED record; the
+	 * generation compare is what makes the fast path miss it and
+	 * register afresh.  If it did not, the reader's read side would sit
+	 * in a record that is on no registry, so the recycled domain's
+	 * writer would not wait for it -- which is what this arm checks,
+	 * behaviourally, rather than relying on a sanitizer seeing into the
+	 * rcu slab.
+	 */
+	a = NULL;
+	a2 = NULL;
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	g_rc_dom = a;
+	xtc_atomic_store_i32(&g_rc_reading, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_rc_release, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_rc_fiber_done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&rt, NULL, rc_gen_reader, NULL), ==, 0);
+	while (xtc_atomic_load_i32(&g_rc_reading, xtc_mo_acquire) < 1)
+		sched_yield();
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	xtc_rcu_fini();           /* frees the reader's slot, bumps the gen */
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a2), ==, XTC_OK);
+	munit_assert_ptr_equal(a2, a);
+	g_rc_dom = a2;
+	xtc_atomic_store_i32(&g_rc_release, 1, xtc_mo_release);
+	while (xtc_atomic_load_i32(&g_rc_reading, xtc_mo_acquire) < 2)
+		sched_yield();
+	/* The reader holds a read side on A'.  A' 's writer must wait. */
+	s.d = a2;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_false(dom_wait_done(&s, 300LL * 1000 * 1000));
+	xtc_atomic_store_i32(&g_rc_release, 2, xtc_mo_release);
+	munit_assert_true(dom_wait_done(&s, 3000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(pthread_join(rt, NULL), ==, 0);
+	munit_assert_int(xtc_rcu_domain_destroy(a2), ==, XTC_OK);
+
+	/*
+	 * The fiber arm, whose cache lives on its task struct rather than in
+	 * a thread-local.  One loop run warms the cache on the domain, the
+	 * domain is recycled between the runs, and the second run's fiber
+	 * holds a read side on the recycled element while a writer waits.
+	 * The task struct is recycled too, so the second fiber may well be
+	 * handed the first one's.
+	 */
+	a = NULL;
+	a2 = NULL;
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	g_rc_dom = a;
+	xtc_atomic_store_i32(&g_rc_reading, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, rc_fiber_warm, l, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+	munit_assert_true(xtc_atomic_load_i32(&g_rc_reading, xtc_mo_acquire));
+	xtc_loop_destroy(l);
+
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a2), ==, XTC_OK);
+	munit_assert_ptr_equal(a2, a);
+	g_rc_dom = a2;
+	xtc_atomic_store_i32(&g_rc_reading, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_rc_release, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_rc_fiber_done, 0, xtc_mo_seq_cst);
+	l = NULL;
+	munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(l, rc_fiber_reader, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	/* The reader fiber sleeps inside its read side, so the loop run
+	 * returns only once the test releases it: drive the loop from one
+	 * thread while this one checks that A' 's writer waits. */
+	munit_assert_int(pthread_create(&lt, NULL, dg_loop_runner, l), ==, 0);
+	while (!xtc_atomic_load_i32(&g_rc_reading, xtc_mo_acquire))
+		sched_yield();
+	s.d = a2;
+	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
+	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
+	xtc_atomic_store_i32(&g_rc_release, 1, xtc_mo_release);
+	munit_assert_true(dom_wait_done(&s, 3000LL * 1000 * 1000));
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(pthread_join(lt, NULL), ==, 0);
+	munit_assert_true(xtc_atomic_load_i32(&g_rc_fiber_done,
+	    xtc_mo_acquire));
+	xtc_loop_destroy(l);
+	munit_assert_int(xtc_rcu_domain_destroy(a2), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 #if !defined(_WIN32)
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
@@ -4384,6 +4591,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/domain_null_is_default", test_domain_null_is_default, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_recycle_cached_slot", test_domain_recycle_cached_slot,
+	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

@@ -174,8 +174,16 @@ XTC_API int  xtc_rcu_domain_create(xtc_rcu_domain_t **out);
  * would hang the teardown.  On XTC_E_STATE the domain stays live and the
  * handle stays valid.
  *
- * A destroyed domain's storage is reused by a later create, so a stale
- * handle names a domain that exists but is not the caller's.  2.4.
+ * NB: AFTER THIS RETURNS XTC_OK THE HANDLE IS DEAD, and using it is
+ * undefined -- treat it exactly as a pointer you have freed.  It fails
+ * SILENTLY, not loudly: the storage is reused, so a later
+ * xtc_rcu_domain_create may hand the same handle value to another part of
+ * the program, and a read_lock_d or retire_d through the stale handle then
+ * joins THAT domain.  A record retired that way is freed on an unrelated
+ * subsystem's grace period, and a read side taken that way holds up an
+ * unrelated subsystem's writers.  Nothing diagnoses it, because the handle
+ * is the domain's address and checking a generation would put an
+ * indirection on the read side's fast path.  2.4.
  */
 XTC_API int  xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
 
@@ -203,6 +211,8 @@ XTC_API void     xtc_rcu_read_lock_d(xtc_rcu_domain_t *d);
 XTC_API void     xtc_rcu_read_unlock_d(xtc_rcu_domain_t *d);
 XTC_API void     xtc_rcu_synchronize_d(xtc_rcu_domain_t *d);
 XTC_API void     xtc_rcu_retire_d(xtc_rcu_domain_t *d, void *p,
+                     xtc_rcu_free_fn fn);
+XTC_API int      xtc_rcu_retire_async_d(xtc_rcu_domain_t *d, void *p,
                      xtc_rcu_free_fn fn);
 XTC_API uint64_t xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d);
 
