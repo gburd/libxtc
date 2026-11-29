@@ -80,8 +80,16 @@ if [ ! -f "$A" ]; then
 	echo "  [rcu_nocall] SKIP: no $A"
 	exit 0
 fi
-if ! command -v objdump >/dev/null 2>&1; then
-	echo "  [rcu_nocall] SKIP: no objdump"
+# GNU binutils on illumos installs only gobjdump.
+OBJDUMP=
+for o in objdump gobjdump; do
+	if command -v "$o" >/dev/null 2>&1; then
+		OBJDUMP=$o
+		break
+	fi
+done
+if [ -z "$OBJDUMP" ]; then
+	echo "  [rcu_nocall] SKIP: no objdump (nor gobjdump)"
 	exit 0
 fi
 
@@ -117,7 +125,7 @@ trap 'rm -rf "$W"' EXIT INT TERM
 # last.
 leaves_in() {
 	: > "$W/bad"
-	objdump -dr --no-show-raw-insn "$1" > "$W/dis" 2>/dev/null || {
+	"$OBJDUMP" -dr --no-show-raw-insn "$1" > "$W/dis" 2>/dev/null || {
 		echo nosym; return; }
 	awk -v sym="$SYM" -v member="${2:-}" -v addrs="${3:-}" '
 		function bare(n) { sub(/^_+/, "", n); return n }
@@ -331,7 +339,7 @@ done
 #    Anything else is a property the gate could not read, which is the
 #    vacuous pass this arm exists to refuse.
 if [ "$nchecked" = 0 ]; then
-	if objdump -h "$A" 2>/dev/null | grep -q 'gnu\.lto'; then
+	if "$OBJDUMP" -h "$A" 2>/dev/null | grep -q 'gnu\.lto'; then
 		echo "  [rcu_nocall] SKIP: $A is an LTO archive (IR, no" \
 		    "machine code) and no shared object was built"
 		exit 0
