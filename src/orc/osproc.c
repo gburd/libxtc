@@ -774,9 +774,15 @@ win_cmdline(char *const argv[], char **out)
 static int
 win_resolve_prog(const char *arg0, char *prog, DWORD cap)
 {
-	char path[4096];
+	/* 32767 characters is the most an environment variable holds, so
+	 * a PATH is never cut short here: a cut one lost its tail, and a
+	 * program in a directory there could no longer be found.  On the
+	 * heap, as a spawn may run on any thread. */
+	enum { PATH_CAP = 32768 };
+	char *path = NULL;
 	const char *ext;
 	DWORD n;
+	int rc;
 
 	if (arg0 == NULL || arg0[0] == '\0')
 		return XTC_E_INVAL;
@@ -786,21 +792,26 @@ win_resolve_prog(const char *arg0, char *prog, DWORD cap)
 			return win_err(GetLastError());
 		return n >= cap ? XTC_E_RANGE : XTC_OK;
 	}
+	if ((rc = __os_malloc(PATH_CAP, (void **)&path)) != XTC_OK)
+		return rc;
 	/* Through the guarded wrapper, never raw getenv: the environment is
 	 * ambient host state (and the POSIX side reads PATH the same way).
 	 * With no PATH, the system directory alone, which is where the
 	 * programs a spawn without a PATH could still mean live. */
-	if (__os_env_get("PATH", path, sizeof path) != XTC_OK ||
+	if (__os_env_get("PATH", path, PATH_CAP) != XTC_OK ||
 	    path[0] == '\0') {
-		if (GetSystemDirectoryA(path, (UINT)sizeof path) == 0)
+		if (GetSystemDirectoryA(path, (UINT)PATH_CAP) == 0) {
+			__os_free(path);
 			return XTC_E_INTERNAL;
+		}
 	}
 	ext = strrchr(arg0, '.');
 	n = SearchPathA(path, arg0, ext != NULL ? NULL : ".exe", cap, prog,
 	    NULL);
-	if (n == 0)
-		return win_err(GetLastError());
-	return n >= cap ? XTC_E_RANGE : XTC_OK;
+	rc = n == 0 ? win_err(GetLastError()) :
+	    n >= cap ? XTC_E_RANGE : XTC_OK;
+	__os_free(path);
+	return rc;
 }
 
 /*
