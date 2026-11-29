@@ -53,6 +53,16 @@ typedef void (*xtc_rcu_free_fn)(void *p);
 /* Initialise the RCU subsystem.  Idempotent.  Called automatically by
  * the first read_lock or retire; explicit init lets callers fail
  * early if storage allocation fails. */
+/*
+ * A reclamation domain: an epoch of its own, so a writer waiting out one
+ * domain's readers never waits for another's.  Create one per independent set
+ * of objects (davros report 21.8: one per model, so swapping model A does not
+ * wait for model B's forward step).  Opaque; NULL means the default domain
+ * everywhere a domain is taken, so the global functions below and the _d ones
+ * are interchangeable on it.  2.4.
+ */
+typedef struct rcu_state xtc_rcu_domain_t;
+
 XTC_API int  xtc_rcu_init(void);
 
 /* Finalise: drain all pending callbacks and free per-thread state.
@@ -141,6 +151,33 @@ XTC_API void xtc_rcu_synchronize(void);
 /* The global epoch, for diagnostics and tests.  Not proof that a grace
  * period has ended: xtc_rcu_synchronize advances it before it waits. */
 XTC_API uint64_t xtc_rcu_current_epoch(void);
+
+/*
+ * The domain-taking siblings of the six calls above.  Each behaves exactly as
+ * its global counterpart, on the domain `d` names instead of the default one;
+ * a NULL `d` IS the default domain, so a caller with one code path may pass a
+ * pointer that is sometimes NULL rather than branch.
+ *
+ * What a domain costs a reader: a read side finds its slot for the domain
+ * named, which is one pointer compare and a not-taken branch when the caller
+ * stays on one domain (every read side of one domain in a row hits a cached
+ * (domain, slot) pair).  Measured at +0.15 ns per lock/unlock pair on a
+ * 96-thread x86-64 host, inside that host's noise.  A reader ALTERNATING
+ * between domains misses the cache and walks its own slots, which costs more;
+ * a reader that holds read sides on several domains at once needs a slot in
+ * each (one slab record per (reader, domain) pair it enters).
+ *
+ * At most 64 domains exist at once, the default one included;
+ * xtc_rcu_domain_create returns XTC_E_AGAIN above that.  The cap is fixed
+ * because a fork child's handler must reach every domain without allocating.
+ * 2.4.
+ */
+XTC_API void     xtc_rcu_read_lock_d(xtc_rcu_domain_t *d);
+XTC_API void     xtc_rcu_read_unlock_d(xtc_rcu_domain_t *d);
+XTC_API void     xtc_rcu_synchronize_d(xtc_rcu_domain_t *d);
+XTC_API void     xtc_rcu_retire_d(xtc_rcu_domain_t *d, void *p,
+                     xtc_rcu_free_fn fn);
+XTC_API uint64_t xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d);
 
 #ifdef __cplusplus
 }

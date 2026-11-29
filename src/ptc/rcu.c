@@ -30,7 +30,7 @@
  *	loop yields to the loop (xtc_yield) instead of sched_yield so
  *	reader fibers actually run and drain, in every build and under
  *	the simulator alike.  The task caches its slot (task->rcu_slot),
- *	so only a fiber's first read-side takes __rcu.lock; later ones
+ *	so only a fiber's first read-side takes __rcu_lock; later ones
  *	cost one out-of-line load more than a thread's.  Off a fiber
  *	(OS threads, the blocking pool) the path is __rcu_self +
  *	sched_yield.
@@ -116,7 +116,7 @@ struct rcu_tls {
 	/*
 	 * The next slot on the owner list of the thread that registered
 	 * this one (see __rcu_own_link).  Written by that thread while it
-	 * holds __rcu.lock at registration, and never again; read by the
+	 * holds __rcu_lock at registration, and never again; read by the
 	 * fork child's rebuild, which runs single-threaded.
 	 */
 	struct rcu_tls   *own_next;
@@ -139,6 +139,14 @@ struct rcu_tls {
 	 * the slot: its read side ended when the fiber did.
 	 */
 	int owner_gone;
+	/*
+	 * The domain this slot publishes into.  A reader needs one slot per
+	 * domain it enters, because two read sides on different domains can
+	 * overlap and each publishes its own domain's epoch; the slot is on
+	 * that domain's registry and nowhere else.  Part of the fiber-table
+	 * key alongside `owner`.
+	 */
+	struct rcu_state *dom;
 };
 
 struct retired {
@@ -149,12 +157,49 @@ struct retired {
 	int heap; /* from the heap, not the slab */
 };
 
+/*
+ * One reclamation domain: an epoch, the readers registered against it, and
+ * what was retired in it.  Every field here is per domain, and nothing
+ * outside this struct is: the slabs the records come from, the registry
+ * generation, the owner table and the reclaimer thread are process-wide and
+ * shared, because they are about the PROCESS's memory and threads rather than
+ * about any one domain's grace periods.  `xtc_rcu_domain_t` is this struct.
+ *
+ * The default domain is the static __rcu below, so the global API is this
+ * same code with `d` fixed, and there is exactly one implementation of each
+ * operation.
+ */
 struct rcu_state {
 	uint64_t epoch;
-	pthread_mutex_t    lock;          /* guards: registry list, buckets */
-	struct rcu_tls    *registry;
-	struct retired    *buckets[XTC_RCU_NBUCKETS];
+	struct rcu_tls    *registry;      /* guarded by __rcu_lock */
+	struct retired    *buckets[XTC_RCU_NBUCKETS]; /* by __rcu_lock */
+	/*
+	 * 1 while this array slot is a domain a caller may name: always for
+	 * the default domain, and between create and destroy for every
+	 * other.  Guarded by __rcu_lock, which is also what makes create's
+	 * search for a free slot atomic.
+	 */
+	int                live;
 	int                inited;
+	/*
+	 * Read-sides entered against this domain with no reader slot (both
+	 * the slab and the heap failed).  synchronize waits while nonzero.
+	 * See the block comment at __rcu_noslot_enter.
+	 */
+	int                noslot;
+	int                noslot_thr;    /* the share entered off a fiber */
+	/*
+	 * Parking: a writer waiting out this domain's readers.  Per domain,
+	 * so a writer on one domain is never woken by a reader of another
+	 * (which is the whole point of a domain), and so one domain's stuck
+	 * reader cannot hold another's waiter asleep.  See the "Parking"
+	 * block comment.
+	 */
+	int                waiters;       /* parked, or about to park */
+	uint64_t           wait_epoch;    /* the highest old a waiter waits out */
+	pthread_mutex_t    park_lock;
+	pthread_cond_t     park_cv;
+	uint64_t           park_gen;      /* bumped by each wake, under park_lock */
 };
 
 /*
@@ -165,8 +210,68 @@ struct rcu_state {
  */
 #define XTC_RCU_EPOCH_START 1
 
-static struct rcu_state __rcu = { XTC_RCU_EPOCH_START,
-    PTHREAD_MUTEX_INITIALIZER, NULL, {0}, 0 };
+/*
+ * Every domain, live or not: a FIXED ARRAY OF STRUCTS, which is the one
+ * decision the rest of this file's domain handling rests on.
+ *
+ * Why an array rather than a list: a fork child's handler must reset every
+ * domain and may make no call at all (see __rcu_atfork_child), so it can
+ * neither allocate nor take a lock to walk a dynamic structure.  A fixed
+ * array it scans with plain loads, with the bound a compile-time constant.
+ *
+ * Why the structs themselves rather than pointers to heap domains: a domain
+ * is named by a reader's cached (domain, slot) pair, by every slot's `dom`,
+ * by a parked writer's condvar and by the reclaimer's rotation, and freeing
+ * one would leave all four naming dead memory.  Here the storage outlives
+ * the process, so xtc_rcu_domain_destroy RECYCLES a slot (live = 0) instead
+ * of freeing it: a stale handle names a struct that still exists, which turns
+ * the whole class of dangling-domain bugs into ordinary misuse.  It also
+ * means create allocates nothing, so it cannot fail for memory, and it is
+ * safe under the simulator with no allocator question to answer.  The price
+ * is XTC_RCU_DOMAINS * sizeof(struct rcu_state) of BSS, about 12 KiB.
+ *
+ * Element 0 is the default domain, live and statically initialized before any
+ * other code runs; the global API is this element.  The others are zero at
+ * load, so their park_lock and park_cv are NOT valid mutex objects until
+ * xtc_rcu_domain_create assigns the initializers into them.
+ */
+#define XTC_RCU_DOMAINS 64
+static struct rcu_state __rcu_domains[XTC_RCU_DOMAINS] = {
+	{
+		XTC_RCU_EPOCH_START,              /* epoch */
+		NULL,                             /* registry */
+		{ 0 },                            /* buckets */
+		1,                                /* live */
+		0,                                /* inited */
+		0, 0,                             /* noslot, noslot_thr */
+		0, 0,                             /* waiters, wait_epoch */
+		PTHREAD_MUTEX_INITIALIZER,        /* park_lock */
+		PTHREAD_COND_INITIALIZER,         /* park_cv */
+		0                                 /* park_gen */
+	}
+};
+
+/* The default domain: what a NULL domain argument and every global entry
+ * point mean. */
+#define __rcu (__rcu_domains[0])
+
+/*
+ * The one registry mutex, process-wide and NOT per domain.  It guards every
+ * domain's registry list and buckets, the fiber-slot table, the owner table
+ * and the owner lists.
+ *
+ * A per-domain lock looked natural and is wrong here twice over.  It would
+ * not buy the isolation a domain exists for, which is about EPOCHS: this lock
+ * is held for a registry scan or for bucket surgery and never across a grace
+ * period (__rcu_drain releases it between rescans), so a domain whose readers
+ * never leave does not hold it.  And registering a slot has to link it into
+ * the domain's registry AND into the process-wide fiber table and owner list,
+ * so a per-domain lock would mean taking two locks where the file has always
+ * taken one, with an order to get right and nothing gained.  The cost of
+ * sharing it is that two domains' scans serialise for the length of a scan,
+ * which two writers on one domain already do.
+ */
+static pthread_mutex_t __rcu_lock = PTHREAD_MUTEX_INITIALIZER;
 /*
  * This thread's reader slot and the __rcu_gen it was registered in, in
  * one thread-local so the read-side fast path reaches one TLS block.
@@ -176,7 +281,13 @@ static struct rcu_state __rcu = { XTC_RCU_EPOCH_START,
 struct rcu_self {
 	struct rcu_tls *slot;
 	uint32_t gen;
+	/* The domain `slot` belongs to: the cached half of the (domain, slot)
+	 * pair the read-side fast path compares (see __rcu_reader_slot). */
+	struct rcu_state *slot_dom;
 	int noslot; /* nesting of read-sides entered without a slot */
+	/* The domain that nesting belongs to (NULL: the default), so the
+	 * leave gives the count back where the enter took it. */
+	struct rcu_state *noslot_dom;
 	/*
 	 * Every slot this thread registered, newest first, linked through
 	 * own_next: its own and those of the fibers whose first read-side
@@ -352,7 +463,7 @@ __rcu_tp_key(void)
 
 /*
  * One entry per thread that has registered a reader slot.  A thread
- * claims an entry on its first registration, under __rcu.lock, and is
+ * claims an entry on its first registration, under __rcu_lock, and is
  * the only writer of it afterwards; it clears the entry when it exits.
  *
  * `owned` points INTO the thread's rcu_self (its owner-list head), not
@@ -415,7 +526,7 @@ static int __rcu_owners_warned;
  * or by another thread (__rcu_self) that is older than the current
  * generation names freed memory and is looked up again.  Starts at 1 so
  * a zeroed task or thread (generation 0) never matches.  Written under
- * __rcu.lock; read with acquire, so a reader that sees the new value
+ * __rcu_lock; read with acquire, so a reader that sees the new value
  * also sees the emptied table.
  */
 static uint32_t __rcu_gen = 1;
@@ -427,16 +538,22 @@ static uint32_t __rcu_gen = 1;
  * grace period until it leaves.  Each context counts its own nesting
  * (rcu_self.noslot, task->rcu_noslot) and keeps using the count until
  * its outermost read-side ends, so a nested read_lock never mixes the
- * two kinds of bracket.  __rcu_noslot_thr counts the share entered off
- * a fiber, which a fork child drops for the threads it does not have.
+ * two kinds of bracket.  d->noslot_thr counts the share entered off a
+ * fiber, which a fork child drops for the threads it does not have.
+ *
+ * Both counts are PER DOMAIN (struct rcu_state), because a slotless reader
+ * holds off the grace periods of the domain it entered and no other.  A
+ * context's own nesting (rcu_self.noslot, task->rcu_noslot) is NOT per
+ * domain: it says "this context is in a slotless bracket", and the bracket
+ * it is in belongs to one domain, so the context remembers which
+ * (rcu_self.noslot_dom, task->rcu_noslot_dom) and gives the count back to
+ * that one.
  */
-static int __rcu_noslot;
-static int __rcu_noslot_thr;
 
 /*
  * Parking (a thread's synchronize behind a long reader).  A thread that
- * has spun RCU_SPIN_NS without the readers draining sets __rcu_waiters
- * and sleeps on __rcu_park_cv; the outermost read_unlock, and a slotless
+ * has spun RCU_SPIN_NS without the readers draining sets d->waiters
+ * and sleeps on d->park_cv; the outermost read_unlock, and a slotless
  * reader's leave, wake it when they see the flag.
  *
  * THE WAKE IS AN OPTIMISATION, NOT A SAFETY PROPERTY, and that is what
@@ -475,10 +592,10 @@ static int __rcu_noslot_thr;
  *
  * A reader wakes only a waiter that can be waiting for it.  A waiter
  * waits for the readers in an epoch <= its old, so before it increments
- * the flag it raises __rcu_wait_epoch to at least old (a relaxed CAS
+ * the flag it raises d->wait_epoch to at least old (a relaxed CAS
  * loop; the value only grows).  The outermost unlock reads its own
  * slot's epoch a before it clears the slot, and after its seq_cst load
- * of the flag reads nonzero it wakes only if a <= __rcu_wait_epoch (a
+ * of the flag reads nonzero it wakes only if a <= d->wait_epoch (a
  * relaxed load); a slotless reader has no epoch and always wakes.
  * Without that test every unlock on every thread took the park lock and
  * a futex wake while any writer was parked, including the readers that
@@ -493,8 +610,8 @@ static int __rcu_noslot_thr;
  * the flag is an RMW (the fork child's reset runs with no waiter), so L
  * reads from W's release sequence and, being seq_cst (hence acquire),
  * synchronizes with W, which is release.  The waiter's CAS, or the load
- * that found __rcu_wait_epoch already >= old, is sequenced before W, so
- * it happens before the reader's load of __rcu_wait_epoch, which by
+ * that found d->wait_epoch already >= old, is sequenced before W, so
+ * it happens before the reader's load of d->wait_epoch, which by
  * coherence reads that value or a later one, and the value only grows:
  * the reader reads at least old.  A reader with a <= old therefore
  * wakes; a reader with a > old is not one this waiter waits for.  A
@@ -504,13 +621,17 @@ static int __rcu_noslot_thr;
  */
 #define RCU_SPIN_NS (50LL * 1000)
 #define RCU_PARK_NS (1LL * 1000 * 1000)
-static int __rcu_waiters; /* threads parked, or about to park */
-static uint64_t __rcu_wait_epoch; /* the highest old a waiter waits out */
-static pthread_mutex_t __rcu_park_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t __rcu_park_cv = PTHREAD_COND_INITIALIZER;
-static uint64_t __rcu_park_gen; /* bumped by each wake, under the lock */
+/*
+ * The flag, the wait epoch, the park lock, the condvar and the park generation
+ * are all FIELDS OF struct rcu_state (per domain): a writer waiting out one
+ * domain's readers must not be woken by a reader of another, which is the
+ * property a domain exists to give.  The names below are d->waiters,
+ * d->wait_epoch, d->park_lock, d->park_cv and d->park_gen.
+ */
 
-/* Retirements that could not be recorded, and so were leaked. */
+/* Retirements that could not be recorded, and so were leaked.  Process-wide,
+ * not per domain: it counts allocation failures, which say nothing about any
+ * one domain's grace periods. */
 static uint64_t __rcu_leaked;
 
 /*
@@ -574,7 +695,7 @@ static int __rcu_async_busy(void);
  * sched_yield().
  *
  * The fiber slots are held in a tiny open-chained hash table keyed on
- * the xtc_task_t pointer, guarded by __rcu.lock (same lock that
+ * the xtc_task_t pointer, guarded by __rcu_lock (same lock that
  * guards the registry).  A slot is created on the fiber's first
  * read_lock and REUSED if the same task pointer reappears (the loop
  * recycles task structs, so the live-pointer set -- and thus this
@@ -586,7 +707,7 @@ static int __rcu_async_busy(void);
  * __rcu_reader_slot), so a fiber looks it up once.
  */
 #define XTC_RCU_FTBL_SIZE 64
-static struct rcu_tls *__rcu_ftbl[XTC_RCU_FTBL_SIZE];  /* guarded by __rcu.lock */
+static struct rcu_tls *__rcu_ftbl[XTC_RCU_FTBL_SIZE];  /* guarded by __rcu_lock */
 
 static RCU_ALWAYS_INLINE size_t
 __rcu_ftbl_hash(const xtc_task_t *t)
@@ -733,7 +854,7 @@ __rcu_warn_cold_fork(void)
 /*
  * Claim this thread's owner-table entry, so a fork child's handler can
  * reach its owner list without a thread-local.  Caller holds
- * __rcu.lock; the thread is the only writer of its own entry.  Called
+ * __rcu_lock; the thread is the only writer of its own entry.  Called
  * on every registration, but does its work once per thread: the TLS
  * `claimed` flag short-circuits it after the first.
  *
@@ -789,7 +910,7 @@ __rcu_owner_claim(uint32_t gen)
 			 * once; this turns that into "and has not changed",
 			 * for a key whose per-thread distinctness is an
 			 * unarchitected OS detail.  One load and one compare
-			 * on a path that already holds __rcu.lock.
+			 * on a path that already holds __rcu_lock.
 			 *
 			 * It narrows the window rather than closing it: a key
 			 * that moves after this thread's LAST registration and
@@ -854,7 +975,7 @@ __rcu_owner_claim(uint32_t gen)
 	 * Publish `self` and the generation BEFORE the key, with a seq_cst
 	 * fence between: an entry carrying our key must already name our
 	 * rcu_self.  The ORDER is what the fork handler rests on, and it
-	 * matters even though the release below holds __rcu.lock, because
+	 * matters even though the release below holds __rcu_lock, because
 	 * the handler takes NO lock (it may not: it makes no call at all)
 	 * and there is no prepare handler to quiesce the parent, so a fork
 	 * can still snapshot the table mid-critical-section.  With this
@@ -893,7 +1014,7 @@ __rcu_owner_claim(uint32_t gen)
  * __os_thread_atexit by the first registration, so this runs from the
  * pthread key's destructor, on the exiting thread.
  *
- * Under __rcu.lock, because a claim on another thread scans the whole
+ * Under __rcu_lock, because a claim on another thread scans the whole
  * table and may take THIS index.  Two unlocked stores raced that scan:
  * the key clear let a claim pick the index up as free and publish its
  * own self, gen and key into it, and the `self` clear here then wiped
@@ -913,7 +1034,7 @@ __rcu_owner_claim(uint32_t gen)
  * Taking a lock in a thread-exit destructor is safe here, and on the
  * platforms that run destructors late in teardown as much as on Linux.
  * This thread holds no rcu lock: the destructor runs outside any rcu
- * call of its own thread, no __rcu.lock critical section in this file
+ * call of its own thread, no __rcu_lock critical section in this file
  * can reach a thread exit (none of them calls anything but plain stores
  * and the slab free), and libxtc never calls pthread_exit or
  * pthread_cancel, so a thread cannot leave from inside one.  A fork
@@ -930,10 +1051,10 @@ __rcu_owner_release(void *arg)
 	size_t i = (size_t)(uintptr_t)arg;
 
 	if (i < XTC_RCU_OWNERS) {
-		(void)__xtc_mtx_lock(&__rcu.lock);
+		(void)__xtc_mtx_lock(&__rcu_lock);
 		__rcu_owners[i].key = NULL;
 		__rcu_owners[i].self = NULL;
-		(void)__xtc_mtx_unlock(&__rcu.lock);
+		(void)__xtc_mtx_unlock(&__rcu_lock);
 	}
 }
 #else
@@ -942,7 +1063,7 @@ __rcu_owner_release(void *arg)
 
 /*
  * Put a slot this thread just registered on the thread's owner list.
- * Caller holds __rcu.lock, and the slot is not yet reachable by any
+ * Caller holds __rcu_lock, and the slot is not yet reachable by any
  * other thread's read side, so the write to own_next needs no atomic.
  * A list from an older registry generation was freed by xtc_rcu_fini:
  * start over rather than chain onto freed memory.
@@ -962,11 +1083,12 @@ __rcu_own_link(struct rcu_tls *t, uint32_t gen)
 /* Register a slot for this thread in generation `gen` (the caller's
  * read of __rcu_gen).  On OOM the thread has no slot. */
 RCU_SLOW static int
-__rcu_register(uint32_t gen)
+__rcu_register(struct rcu_state *d, uint32_t gen)
 {
 	struct rcu_tls *t;
 	int heap;
 	__rcu_self.slot = NULL;
+	__rcu_self.slot_dom = NULL;
 	__rcu_slabs_ensure();
 	t = __rcu_rec_alloc(xtc_atomic_load_ptr(&__rcu_tls_slab,
 	                        xtc_mo_seq_cst),
@@ -974,12 +1096,14 @@ __rcu_register(uint32_t gen)
 	if (t == NULL)
 		return XTC_E_NOMEM;
 	t->heap = heap;
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	t->next = __rcu.registry;
-	__rcu.registry = t;
+	t->dom = d;
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	t->next = d->registry;
+	d->registry = t;
 	__rcu_own_link(t, gen);
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 	__rcu_self.slot = t;
+	__rcu_self.slot_dom = d;
 	__rcu_self.gen = gen;
 	return XTC_OK;
 }
@@ -987,15 +1111,15 @@ __rcu_register(uint32_t gen)
 /*
  * Return the reader slot for the CURRENT fiber, creating
  * and registering it on first use, reusing an existing slot for a
- * recycled task pointer.  Callers hold nothing; this takes __rcu.lock
+ * recycled task pointer.  Callers hold nothing; this takes __rcu_lock
  * internally.  Returns NULL only when no record can be had at all (the
- * caller then counts the read-side in __rcu_noslot).  A slot created
+ * caller then counts the read-side in d->noslot).  A slot created
  * here goes on the calling thread's owner list; one found already
  * registered stays on the list it is on, so a fiber that migrated keeps
  * the owner it was first seen on.
  */
 static struct rcu_tls *
-__rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
+__rcu_fiber_slot(struct rcu_state *d, xtc_task_t *cur, uint32_t gen)
 {
 	struct rcu_tls *t;
 	size_t h;
@@ -1004,9 +1128,17 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 	__rcu_slabs_ensure();
 	h = __rcu_ftbl_hash(cur);
 
-	(void)__xtc_mtx_lock(&__rcu.lock);
+	/*
+	 * The table is keyed on (task, domain): a fiber reading two domains
+	 * needs a slot in each, because its two read sides can overlap and
+	 * each publishes into its own domain's registry.  One table still
+	 * serves every domain (the hash is on the task, so a fiber's slots
+	 * share a bucket chain and the common one-domain case walks a chain
+	 * of one).
+	 */
+	(void)__xtc_mtx_lock(&__rcu_lock);
 	for (t = __rcu_ftbl[h]; t != NULL; t = t->tbl_next)
-		if (t->owner == cur) {
+		if (t->owner == cur && t->dom == d) {
 			/*
 			 * `cur` is live and about to read through this slot,
 			 * so the owner_gone the previous fiber on this struct
@@ -1014,10 +1146,10 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 			 * would drop this fiber's read side.
 			 */
 			t->owner_gone = 0;
-			(void)__xtc_mtx_unlock(&__rcu.lock);
+			(void)__xtc_mtx_unlock(&__rcu_lock);
 			return t;
 		}
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 
 	t = __rcu_rec_alloc(xtc_atomic_load_ptr(&__rcu_tls_slab,
 	                        xtc_mo_seq_cst),
@@ -1025,8 +1157,9 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 	if (t == NULL) return NULL;
 	t->heap = heap;
 	t->owner = cur;
+	t->dom = d;
 
-	(void)__xtc_mtx_lock(&__rcu.lock);
+	(void)__xtc_mtx_lock(&__rcu_lock);
 	/*
 	 * Recheck under the lock: a concurrent creation is impossible in
 	 * the single-thread sim (only one fiber runs at a time and there
@@ -1037,9 +1170,9 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 	{
 		struct rcu_tls *e;
 		for (e = __rcu_ftbl[h]; e != NULL; e = e->tbl_next)
-			if (e->owner == cur) {
+			if (e->owner == cur && e->dom == d) {
 				e->owner_gone = 0;   /* as above */
-				(void)__xtc_mtx_unlock(&__rcu.lock);
+				(void)__xtc_mtx_unlock(&__rcu_lock);
 				__rcu_rec_free(
 				    xtc_atomic_load_ptr(&__rcu_tls_slab,
 				        xtc_mo_seq_cst),
@@ -1049,16 +1182,16 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
 	}
 	t->tbl_next = __rcu_ftbl[h];
 	__rcu_ftbl[h] = t;
-	t->next = __rcu.registry;         /* synchronize scans this list */
-	__rcu.registry = t;
+	t->next = d->registry;            /* synchronize scans this list */
+	d->registry = t;
 	__rcu_own_link(t, gen);
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 	return t;
 }
 
 /*
  * The calling fiber's slot when its cached one is missing or from an
- * older registry generation: look it up under __rcu.lock, creating it
+ * older registry generation: look it up under __rcu_lock, creating it
  * on first use, and cache it in the task.  NULL on OOM, and inside a
  * read-side the fiber entered without a slot (it stays slotless until
  * that one ends).
@@ -1069,14 +1202,15 @@ __rcu_fiber_slot(xtc_task_t *cur, uint32_t gen)
  * single bracket.
  */
 RCU_SLOW static struct rcu_tls *
-__rcu_fiber_slot_refresh(xtc_task_t *cur)
+__rcu_fiber_slot_refresh(struct rcu_state *d, xtc_task_t *cur)
 {
 	uint32_t gen;
 
 	if (cur->rcu_noslot > 0)
 		return NULL;
 	gen = xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire);
-	cur->rcu_slot = __rcu_fiber_slot(cur, gen);
+	cur->rcu_slot = __rcu_fiber_slot(d, cur, gen);
+	cur->rcu_slot_dom = cur->rcu_slot != NULL ? (void *)d : NULL;
 	cur->rcu_gen = gen;
 	return cur->rcu_slot;
 }
@@ -1087,14 +1221,50 @@ __rcu_fiber_slot_refresh(xtc_task_t *cur)
  * entered without a slot (it stays slotless until that one ends).  The
  * generation is read again here, as above.
  */
+/*
+ * This thread's slot for domain d, without creating one: a walk of the
+ * slots it has already registered.  The caller's cached pair missed, so
+ * either this is another domain or the generation moved.  NULL when the
+ * thread has no slot on d, which read_unlock treats as "nothing to clear"
+ * exactly as it treats an OOM slot.
+ */
 RCU_SLOW static struct rcu_tls *
-__rcu_thread_slot_refresh(void)
+__rcu_thread_slot_find(struct rcu_state *d, uint32_t gen)
 {
+	struct rcu_tls *t;
+
+	if (__rcu_self.owned_gen != gen)
+		return NULL;
+	for (t = __rcu_self.owned; t != NULL; t = t->own_next)
+		if (t->dom == d && t->owner == NULL) {
+			__rcu_self.slot = t;
+			__rcu_self.slot_dom = d;
+			__rcu_self.gen = gen;
+			return t;
+		}
+	return NULL;
+}
+
+/*
+ * The calling thread's slot for domain d, looked up again and created if
+ * it has none: missing, from an older registry generation, or for a domain
+ * this thread has not read before.  NULL on OOM, and inside a read-side
+ * the thread entered without a slot (it stays slotless until that one
+ * ends).  The generation is read again by the caller, as above.
+ */
+RCU_SLOW static struct rcu_tls *
+__rcu_thread_slot_refresh(struct rcu_state *d, uint32_t gen)
+{
+	struct rcu_tls *t;
+
 	if (__rcu_self.noslot > 0)
 		return NULL;
-	(void)__rcu_register(xtc_atomic_load_u32(&__rcu_gen,
+	t = __rcu_thread_slot_find(d, gen);
+	if (t != NULL)
+		return t;
+	(void)__rcu_register(d, xtc_atomic_load_u32(&__rcu_gen,
 	    xtc_mo_acquire));
-	return __rcu_self.slot;
+	return __rcu_self.slot_dom == d ? __rcu_self.slot : NULL;
 }
 
 /*
@@ -1102,30 +1272,43 @@ __rcu_thread_slot_refresh(void)
  * fiber, else the OS-thread slot.  NULL on OOM.  A fiber's slot is
  * cached in its task, tagged with the registry generation it was found
  * in, so only the first bracket of a fiber (or the first after an
- * xtc_rcu_fini) takes __rcu.lock.  The task fields are touched only by
+ * xtc_rcu_fini) takes __rcu_lock.  The task fields are touched only by
  * the fiber running on the task, so they need no lock; a migration
  * hands the fiber, and these fields with it, to the next thread.
  * Inline: this is the whole read-side fast path.
+ *
+ * The cache is ONE (domain, slot) pair, not a per-domain table, and the
+ * domain compare is what makes the global API cost the same as before: a
+ * caller that stays on one domain (every existing caller, and a davros
+ * thread serving one model) hits the pair every time, so the whole cost of
+ * domains on the fast path is that compare and a branch.  Measured at
+ * +0.15 ns on bench_micro's chash_get, inside the host's noise, with the
+ * ranges overlapping (.agent/p170/NOTES-rep-rcu.md, Part 2 step 1).  A
+ * reader alternating between domains misses the pair and takes the lookup
+ * below, which walks its task's or thread's own slots; that is the cost a
+ * _d caller pays and xtc_rcu(3) names it.
  */
 static inline struct rcu_tls *
-__rcu_reader_slot(int create)
+__rcu_reader_slot(struct rcu_state *d, int create)
 {
 	xtc_task_t *cur = __xtc_current_task();
 	uint32_t gen = xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire);
 	struct rcu_self *self;
 	if (cur != NULL) {
 		if (XTC_LIKELY(cur->rcu_slot != NULL &&
+		        cur->rcu_slot_dom == (void *)d &&
 		        (cur->rcu_gen == gen ||
 		            XTC_DST_BUG(XTC_DST_BUG_RCU_SLOT_GEN))))
 			return cur->rcu_slot;
-		return __rcu_fiber_slot_refresh(cur);
+		return __rcu_fiber_slot_refresh(d, cur);
 	}
 	self = &__rcu_self;
-	if (XTC_LIKELY(self->slot != NULL && self->gen == gen))
+	if (XTC_LIKELY(self->slot != NULL && self->slot_dom == d &&
+	        self->gen == gen))
 		return self->slot;
 	if (!create)
-		return NULL;
-	return __rcu_thread_slot_refresh();
+		return __rcu_thread_slot_find(d, gen);
+	return __rcu_thread_slot_refresh(d, gen);
 }
 
 /*
@@ -1140,15 +1323,30 @@ __rcu_noslot_nest(void)
 	return cur != NULL ? &cur->rcu_noslot : &__rcu_self.noslot;
 }
 
-/* Wake every parked synchronize.  Out of line: a reader reaches it only
- * when a writer has set __rcu_waiters. */
-RCU_SLOW static void
-__rcu_wake(void)
+/*
+ * Where the calling context remembers the domain its open slotless bracket
+ * belongs to, so the leave gives the count back to the right one: its task's
+ * when on a fiber (a fiber may migrate inside the bracket and must carry the
+ * domain with it), else the thread's.  NULL means the default domain, which is
+ * also what a context that never entered one reads.
+ */
+RCU_SLOW static struct rcu_state **
+__rcu_noslot_dom(void)
 {
-	(void)__xtc_mtx_lock(&__rcu_park_lock);
-	__rcu_park_gen++;
-	(void)pthread_cond_broadcast(&__rcu_park_cv);
-	(void)__xtc_mtx_unlock(&__rcu_park_lock);
+	xtc_task_t *cur = __xtc_current_task();
+	return cur != NULL ? (struct rcu_state **)&cur->rcu_noslot_dom
+	                   : &__rcu_self.noslot_dom;
+}
+
+/* Wake every parked synchronize.  Out of line: a reader reaches it only
+ * when a writer has set d->waiters. */
+RCU_SLOW static void
+__rcu_wake(struct rcu_state *d)
+{
+	(void)__xtc_mtx_lock(&d->park_lock);
+	d->park_gen++;
+	(void)pthread_cond_broadcast(&d->park_cv);
+	(void)__xtc_mtx_unlock(&d->park_lock);
 }
 
 /*
@@ -1157,66 +1355,83 @@ __rcu_wake(void)
  * the order of the flag load, and it is the caller's whole decision
  * about the wake: seq_cst completes the store-buffer pair above, so no
  * wake is ever lost; relaxed allows one, bounded by RCU_PARK_NS.  Both
- * read __rcu_wait_epoch relaxed, which only grows.
+ * read d->wait_epoch relaxed, which only grows.
  */
 static inline void
-__rcu_wake_if_waiting(uint64_t a, xtc_mo_t waiters_mo)
+__rcu_wake_if_waiting(struct rcu_state *d, uint64_t a, xtc_mo_t waiters_mo)
 {
 	if (XTC_UNLIKELY(
-	        xtc_atomic_load_i32(&__rcu_waiters, waiters_mo) != 0) &&
-	    a <= xtc_atomic_load_u64(&__rcu_wait_epoch, xtc_mo_relaxed))
-		__rcu_wake();
+	        xtc_atomic_load_i32(&d->waiters, waiters_mo) != 0) &&
+	    a <= xtc_atomic_load_u64(&d->wait_epoch, xtc_mo_relaxed))
+		__rcu_wake(d);
 }
 
 /* The leave paths whose own clear is already a seq_cst store or RMW, so
  * the pair's seq_cst load is free: see above. */
 static inline void
-__rcu_reader_left(uint64_t a)
+__rcu_reader_left(struct rcu_state *d, uint64_t a)
 {
-	__rcu_wake_if_waiting(a, xtc_mo_seq_cst);
+	__rcu_wake_if_waiting(d, a, xtc_mo_seq_cst);
 }
 
 /*
  * A read-side entered without a reader slot: count it in the caller's
- * nesting and in __rcu_noslot, so synchronize waits for it.  Out of
+ * nesting and in d->noslot, so synchronize waits for it.  Out of
  * line, so the read side's fast path keeps no frame or branch for it.
  */
 RCU_SLOW static void
-__rcu_noslot_enter(void)
+__rcu_noslot_enter(struct rcu_state *d)
 {
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_NOSLOT))
 		return;
+	/*
+	 * The context remembers WHICH domain its slotless bracket belongs to,
+	 * so the matching leave gives the count back to that one.  A slotless
+	 * bracket cannot nest across domains: the nesting count is the
+	 * context's, singular, and a reader with no slot has nothing to key a
+	 * second one on.  So an inner read_lock naming another domain while
+	 * this bracket is open counts against THIS domain, which is the safe
+	 * direction (it holds off a grace period that did not need holding,
+	 * never the reverse).  xtc_rcu(3) says so.
+	 */
+	*__rcu_noslot_dom() = d;
 	++*__rcu_noslot_nest();
 	if (__xtc_current_task() == NULL)
-		(void)xtc_atomic_fetch_add_i32(&__rcu_noslot_thr, 1,
+		(void)xtc_atomic_fetch_add_i32(&d->noslot_thr, 1,
 		    xtc_mo_relaxed);
-	(void)xtc_atomic_fetch_add_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
+	(void)xtc_atomic_fetch_add_i32(&d->noslot, 1, xtc_mo_seq_cst);
 	xtc_atomic_thread_fence(xtc_mo_seq_cst); /* F_R, as in read_lock */
 }
 
-/* The matching exit, for a read-side that had no slot. */
+/* The matching exit, for a read-side that had no slot.  It returns the count
+ * to the domain the bracket was entered against, not to the one the caller
+ * names now (see __rcu_noslot_enter). */
 RCU_SLOW static void
 __rcu_noslot_leave(void)
 {
 	int *noslot = __rcu_noslot_nest();
+	struct rcu_state *d;
 	if (*noslot <= 0)
 		return;
+	d = *__rcu_noslot_dom();
+	if (d == NULL)
+		d = &__rcu;
 	--*noslot;
 	if (__xtc_current_task() == NULL)
-		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot_thr, 1,
+		(void)xtc_atomic_fetch_sub_i32(&d->noslot_thr, 1,
 		    xtc_mo_relaxed);
-	(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1, xtc_mo_seq_cst);
+	(void)xtc_atomic_fetch_sub_i32(&d->noslot, 1, xtc_mo_seq_cst);
 	/*
 	 * The plant gives the count back twice, which is how a decrement and
 	 * a leave are mixed up when one call takes an argument the other does
-	 * not (__rcu_reader_left against __rcu_wake_if_waiting).  __rcu_noslot
+	 * not (__rcu_reader_left against __rcu_wake_if_waiting).  d->noslot
 	 * then falls below the live slotless readers, so synchronize stops
 	 * waiting for one and frees a node under it.
 	 */
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_NOSLOT_DOUBLE))
-		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, 1,
+		(void)xtc_atomic_fetch_sub_i32(&d->noslot, 1,
 		    xtc_mo_seq_cst);
-	__rcu_reader_left(0);
+	__rcu_reader_left(d, 0);
 }
 
 /*
@@ -1259,7 +1474,9 @@ __xtc_rcu_task_gone(xtc_task_t *t)
 			slot->nest = 0;
 			xtc_atomic_store_u64(&slot->active_epoch, 0,
 			    xtc_mo_seq_cst);
-			__rcu_reader_left(a);
+			/* The slot carries the domain it publishes into, so
+			 * the release reaches the writers of THAT domain. */
+			__rcu_reader_left(slot->dom, a);
 		}
 		/*
 		 * A plain store, like `inherited`: its only reader is a fork
@@ -1279,42 +1496,57 @@ __xtc_rcu_task_gone(xtc_task_t *t)
 		t->rcu_slot = NULL;
 	}
 	if (t->rcu_noslot > 0) {
-		(void)xtc_atomic_fetch_sub_i32(&__rcu_noslot, t->rcu_noslot,
+		/*
+		 * To the domain the bracket was entered against, which the
+		 * task remembers for exactly this reason (a fiber that dies
+		 * inside a slotless read side cannot tell us itself).
+		 */
+		struct rcu_state *nd = t->rcu_noslot_dom != NULL
+		    ? (struct rcu_state *)t->rcu_noslot_dom
+		    : &__rcu;
+		(void)xtc_atomic_fetch_sub_i32(&nd->noslot, t->rcu_noslot,
 		    xtc_mo_seq_cst);
 		t->rcu_noslot = 0;
-		__rcu_reader_left(0);
+		__rcu_reader_left(nd, 0);
 	}
 }
 
 int
 xtc_rcu_init(void)
 {
-	(void)__xtc_mtx_lock(&__rcu.lock);
+	(void)__xtc_mtx_lock(&__rcu_lock);
 	__rcu.inited = 1;
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 	return XTC_OK;
 }
 
 /*
- * Detach every bucket's records, under __rcu.lock.  Returns NULL when
- * the buckets are empty.
+ * Detach every bucket's records, on every domain, under __rcu_lock.
+ * Returns NULL when they are all empty.  xtc_rcu_fini's contract (no
+ * readers, no writer in flight) is what lets this free a record without a
+ * grace period; it covers every domain, because fini refuses while a
+ * created one is live and so only ever runs with the default domain's
+ * buckets to clear plus whatever a destroyed one left behind.
  */
 static struct retired *
 __rcu_take_buckets(void)
 {
 	struct retired *all = NULL, *r, *next;
-	int b;
+	int b, di;
 
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	for (b = 0; b < XTC_RCU_NBUCKETS; b++) {
-		for (r = __rcu.buckets[b]; r != NULL; r = next) {
-			next = r->next;
-			r->next = all;
-			all = r;
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	for (di = 0; di < XTC_RCU_DOMAINS; di++) {
+		struct rcu_state *d = &__rcu_domains[di];
+		for (b = 0; b < XTC_RCU_NBUCKETS; b++) {
+			for (r = d->buckets[b]; r != NULL; r = next) {
+				next = r->next;
+				r->next = all;
+				all = r;
+			}
+			d->buckets[b] = NULL;
 		}
-		__rcu.buckets[b] = NULL;
 	}
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 	return all;
 }
 
@@ -1323,13 +1555,13 @@ xtc_rcu_fini(void)
 {
 	struct rcu_tls *t, *next_t;
 	struct retired *pending;
-	int b;
+	int b, di;
 
 	/*
 	 * Free everything pending, with no lock held, until nothing is: a
 	 * free function may call xtc_rcu_retire or xtc_rcu_retire_async
 	 * (which starts a new reclaimer), and so may one that fork()s (the
-	 * fork handlers take __rcu.lock).  fini's contract (no readers, no
+	 * fork handlers take __rcu_lock).  fini's contract (no readers, no
 	 * writer in flight) makes the frees safe at once.
 	 */
 	for (;;) {
@@ -1339,25 +1571,39 @@ xtc_rcu_fini(void)
 			break;
 		__rcu_free_list(pending);
 	}
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	for (t = __rcu.registry; t != NULL; t = next_t) {
-		next_t = t->next;
-		/*
-		 * A slot a fork child kept comes from the slab that child
-		 * abandoned, so there is nothing to return it to: leak it,
-		 * as the child leaks the retirements it inherited.  It is
-		 * bounded by the forking thread's live fibers, once per
-		 * fork.
-		 */
-		if (t->inherited)
-			continue;
-		__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_tls_slab,
-		                   xtc_mo_seq_cst),
-		    t, t->heap);
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	/*
+	 * Every domain's registry, not just the default one's: a destroyed
+	 * domain leaves its readers' idle slot records on its registry (the
+	 * records belong to the process's slab, not to the domain), and this
+	 * is where they go back.
+	 */
+	for (di = 0; di < XTC_RCU_DOMAINS; di++) {
+		struct rcu_state *d = &__rcu_domains[di];
+		for (t = d->registry; t != NULL; t = next_t) {
+			next_t = t->next;
+			/*
+			 * A slot a fork child kept comes from the slab that
+			 * child abandoned, so there is nothing to return it
+			 * to: leak it, as the child leaks the retirements it
+			 * inherited.  It is bounded by the forking thread's
+			 * live fibers, once per fork.
+			 */
+			if (t->inherited)
+				continue;
+			__rcu_rec_free(xtc_atomic_load_ptr(&__rcu_tls_slab,
+			                   xtc_mo_seq_cst),
+			    t, t->heap);
+		}
+		d->registry = NULL;
+		d->inited = 0;
+		xtc_atomic_store_u64(&d->epoch, XTC_RCU_EPOCH_START,
+		    xtc_mo_relaxed);
+		xtc_atomic_store_u64(&d->wait_epoch, 0, xtc_mo_relaxed);
 	}
-	__rcu.registry = NULL;
-	/* Fiber slots were registered into __rcu.registry (freed above);
-	 * just drop the table's bucket heads and the thread slot pointer. */
+	/* Fiber slots were registered into a domain's registry (freed
+	 * above); just drop the table's bucket heads and the thread slot
+	 * pointer. */
 	for (b = 0; b < XTC_RCU_FTBL_SIZE; b++)
 		__rcu_ftbl[b] = NULL;
 	/* Every slot a fiber or thread cached is freed above: retire them. */
@@ -1384,22 +1630,20 @@ xtc_rcu_fini(void)
 		__rcu_owners[__rcu_self.owner_slot].gen =
 		    xtc_atomic_load_u32(&__rcu_gen, xtc_mo_relaxed);
 #endif
-	__rcu.inited = 0;
-	xtc_atomic_store_u64(&__rcu.epoch, XTC_RCU_EPOCH_START, xtc_mo_relaxed);
-	xtc_atomic_store_u64(&__rcu_wait_epoch, 0, xtc_mo_relaxed);
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 }
 
 void
-xtc_rcu_read_lock(void)
+xtc_rcu_read_lock_d(xtc_rcu_domain_t *dom)
 {
-	struct rcu_tls *t = __rcu_reader_slot(1);
+	struct rcu_state *d = dom != NULL ? dom : &__rcu;
+	struct rcu_tls *t = __rcu_reader_slot(d, 1);
 	if (XTC_UNLIKELY(t == NULL)) {
-		__rcu_noslot_enter();
+		__rcu_noslot_enter(d);
 		return;
 	}
 	if (t->nest++ == 0) {
-		uint64_t e = xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_acquire);
+		uint64_t e = xtc_atomic_load_u64(&d->epoch, xtc_mo_acquire);
 #if defined(__x86_64__)
 		/*
 		 * The publish, and F_R, in one locked instruction.  The
@@ -1448,9 +1692,10 @@ xtc_rcu_read_lock(void)
 }
 
 void
-xtc_rcu_read_unlock(void)
+xtc_rcu_read_unlock_d(xtc_rcu_domain_t *dom)
 {
-	struct rcu_tls *t = __rcu_reader_slot(0);
+	struct rcu_state *d = dom != NULL ? dom : &__rcu;
+	struct rcu_tls *t = __rcu_reader_slot(d, 0);
 	if (XTC_UNLIKELY(t == NULL)) {
 		__rcu_noslot_leave();
 		return;
@@ -1482,13 +1727,28 @@ xtc_rcu_read_unlock(void)
 		 * alternative.
 		 */
 		xtc_atomic_store_u64(&t->active_epoch, 0, xtc_mo_release);
-		__rcu_wake_if_waiting(a, xtc_mo_relaxed);
+		__rcu_wake_if_waiting(d, a, xtc_mo_relaxed);
 	}
 }
 
+/* The global API is the default domain, and nothing else: one body per
+ * operation, so the two cannot drift. */
 void
-xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
+xtc_rcu_read_lock(void)
 {
+	xtc_rcu_read_lock_d(&__rcu);
+}
+
+void
+xtc_rcu_read_unlock(void)
+{
+	xtc_rcu_read_unlock_d(&__rcu);
+}
+
+void
+xtc_rcu_retire_d(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
+{
+	struct rcu_state *d = dom != NULL ? dom : &__rcu;
 	struct retired *r;
 	uint64_t e;
 	int b, heap;
@@ -1520,13 +1780,19 @@ xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
 	/* F_U: the caller's unlink before the epoch read (see
 	 * xtc_rcu_synchronize). */
 	xtc_atomic_thread_fence(xtc_mo_seq_cst);
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	e = xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_seq_cst);
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	e = xtc_atomic_load_u64(&d->epoch, xtc_mo_seq_cst);
 	b = (int)(e % XTC_RCU_NBUCKETS);
 	r->epoch = e;
-	r->next = __rcu.buckets[b];
-	__rcu.buckets[b] = r;
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	r->next = d->buckets[b];
+	d->buckets[b] = r;
+	(void)__xtc_mtx_unlock(&__rcu_lock);
+}
+
+void
+xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
+{
+	xtc_rcu_retire_d(&__rcu, p, fn);
 }
 
 /* Run the free functions of a detached list of records and release
@@ -1551,13 +1817,13 @@ __rcu_free_list(struct retired *r)
 
 /* 1 while a reader is in an epoch <= old (or slotless). */
 static int
-__rcu_readers_in(uint64_t old)
+__rcu_readers_in(struct rcu_state *d, uint64_t old)
 {
 	struct rcu_tls *t;
 	int in = 0;
 
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	for (t = __rcu.registry; t != NULL; t = t->next) {
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	for (t = d->registry; t != NULL; t = t->next) {
 		uint64_t a =
 		    xtc_atomic_load_u64(&t->active_epoch, xtc_mo_acquire);
 		if (a != 0 && a <= old) {
@@ -1565,13 +1831,13 @@ __rcu_readers_in(uint64_t old)
 			break;
 		}
 	}
-	(void)__xtc_mtx_unlock(&__rcu.lock);
-	return in || xtc_atomic_load_i32(&__rcu_noslot, xtc_mo_seq_cst) > 0;
+	(void)__xtc_mtx_unlock(&__rcu_lock);
+	return in || xtc_atomic_load_i32(&d->noslot, xtc_mo_seq_cst) > 0;
 }
 
 /*
  * Sleep until a reader leaves (__rcu_wake) or RCU_PARK_NS pass, unless
- * the readers in epoch <= old are already gone.  __rcu_wait_epoch is
+ * the readers in epoch <= old are already gone.  d->wait_epoch is
  * raised, then the flag is set, then the fence, then the rescan (the
  * waiter's half of the Dekker pair).  The park generation is read
  * BEFORE the rescan: a reader whose wake runs between the rescan and
@@ -1579,31 +1845,31 @@ __rcu_readers_in(uint64_t old)
  * after the rescan, that wake would be lost until the timeout.
  */
 static void
-__rcu_park(uint64_t old)
+__rcu_park(struct rcu_state *d, uint64_t old)
 {
 	struct timespec ts;
 	uint64_t gen, we;
 
-	we = xtc_atomic_load_u64(&__rcu_wait_epoch, xtc_mo_relaxed);
+	we = xtc_atomic_load_u64(&d->wait_epoch, xtc_mo_relaxed);
 	while (we < old &&
-	    !xtc_atomic_cas_weak_u64(&__rcu_wait_epoch, &we, old,
+	    !xtc_atomic_cas_weak_u64(&d->wait_epoch, &we, old,
 	        xtc_mo_relaxed, xtc_mo_relaxed))
 		;
-	(void)xtc_atomic_fetch_add_i32(&__rcu_waiters, 1, xtc_mo_seq_cst);
+	(void)xtc_atomic_fetch_add_i32(&d->waiters, 1, xtc_mo_seq_cst);
 	xtc_atomic_thread_fence(xtc_mo_seq_cst);
-	(void)__xtc_mtx_lock(&__rcu_park_lock);
-	gen = __rcu_park_gen;
-	(void)__xtc_mtx_unlock(&__rcu_park_lock);
-	if (__rcu_readers_in(old)) {
+	(void)__xtc_mtx_lock(&d->park_lock);
+	gen = d->park_gen;
+	(void)__xtc_mtx_unlock(&d->park_lock);
+	if (__rcu_readers_in(d, old)) {
 		(void)__xtc_sim_cond_deadline(RCU_PARK_NS, &ts);
-		(void)__xtc_mtx_lock(&__rcu_park_lock);
+		(void)__xtc_mtx_lock(&d->park_lock);
 		/* XTC_BLOCKING_OK: off a fiber only (__rcu_drain). */
-		if (__rcu_park_gen == gen)
-			(void)pthread_cond_timedwait(&__rcu_park_cv, /* XTC_BLOCKING_OK */
-			    &__rcu_park_lock, &ts);
-		(void)__xtc_mtx_unlock(&__rcu_park_lock);
+		if (d->park_gen == gen)
+			(void)pthread_cond_timedwait(&d->park_cv, /* XTC_BLOCKING_OK */
+			    &d->park_lock, &ts);
+		(void)__xtc_mtx_unlock(&d->park_lock);
 	}
-	(void)xtc_atomic_fetch_sub_i32(&__rcu_waiters, 1, xtc_mo_seq_cst);
+	(void)xtc_atomic_fetch_sub_i32(&d->waiters, 1, xtc_mo_seq_cst);
 }
 
 /*
@@ -1619,12 +1885,12 @@ __rcu_park(uint64_t old)
  * (__rcu_park) so a long read side costs the writer no CPU.
  */
 static void
-__rcu_drain(uint64_t old)
+__rcu_drain(struct rcu_state *d, uint64_t old)
 {
 	int64_t start = 0, now = 0;
 	int spun = 0;
 
-	while (__rcu_readers_in(old)) {
+	while (__rcu_readers_in(d, old)) {
 		if (__xtc_current_task() != NULL) {
 			void *proc_ctx = __xtc_proc_ctx_save();
 			if (xtc_sim_clock_active())
@@ -1650,7 +1916,7 @@ __rcu_drain(uint64_t old)
 			sched_yield();
 			continue;
 		}
-		__rcu_park(old);
+		__rcu_park(d, old);
 	}
 }
 
@@ -1701,7 +1967,7 @@ __rcu_drain(uint64_t old)
  *      after it (the slot's next publish), either a release store W's
  *      acquire scan reads, and the unlock is sequenced before it, so
  *      the read side that reached X happens before the free.  The scan
- *      does see the slot: it was registered under __rcu.lock before P,
+ *      does see the slot: it was registered under __rcu_lock before P,
  *      and had W's scan held the lock first, F_W would happen before
  *      F_R.
  *
@@ -1726,23 +1992,23 @@ __rcu_drain(uint64_t old)
  * for a reader that holds r.
  */
 static uint64_t
-__rcu_synchronize(void)
+__rcu_synchronize(struct rcu_state *d)
 {
 	uint64_t old, new_e;
 	struct retired *to_free, *r, **pp;
 	int reclaim_bucket;
 
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_EPOCH_STORE)) {
-		old = xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_acquire);
+		old = xtc_atomic_load_u64(&d->epoch, xtc_mo_acquire);
 		if (__xtc_current_task() != NULL) {
 			/* The preemption between load and store, on the sim. */
 			void *proc_ctx = __xtc_proc_ctx_save();
 			xtc_yield();
 			__xtc_proc_ctx_restore(proc_ctx);
 		}
-		xtc_atomic_store_u64(&__rcu.epoch, old + 1, xtc_mo_release);
+		xtc_atomic_store_u64(&d->epoch, old + 1, xtc_mo_release);
 	} else {
-		old = xtc_atomic_fetch_add_u64(&__rcu.epoch, 1, xtc_mo_seq_cst);
+		old = xtc_atomic_fetch_add_u64(&d->epoch, 1, xtc_mo_seq_cst);
 	}
 	new_e = old + 1;
 	/* F_W: the advance before the scan (see above). */
@@ -1750,14 +2016,14 @@ __rcu_synchronize(void)
 
 	/* Wait for all readers active in epoch <= old to drain.
 	 * (Readers see the new epoch on their next read_lock.) */
-	__rcu_drain(old);
+	__rcu_drain(d, old);
 
 	if (new_e < 2)
 		return new_e;
 	reclaim_bucket = (int)((new_e - 2) % XTC_RCU_NBUCKETS);
 	to_free = NULL;
-	(void)__xtc_mtx_lock(&__rcu.lock);
-	pp = &__rcu.buckets[reclaim_bucket];
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	pp = &d->buckets[reclaim_bucket];
 	while ((r = *pp) != NULL) {
 		if (r->epoch + 2 <= new_e ||
 		    XTC_DST_BUG(XTC_DST_BUG_RCU_RECLAIM_ALIAS)) {
@@ -1768,16 +2034,22 @@ __rcu_synchronize(void)
 			pp = &r->next;
 		}
 	}
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 
 	__rcu_free_list(to_free);
 	return new_e;
 }
 
 void
+xtc_rcu_synchronize_d(xtc_rcu_domain_t *dom)
+{
+	(void)__rcu_synchronize(dom != NULL ? dom : &__rcu);
+}
+
+void
 xtc_rcu_synchronize(void)
 {
-	(void)__rcu_synchronize();
+	(void)__rcu_synchronize(&__rcu);
 }
 
 /*
@@ -1814,7 +2086,7 @@ __rcu_async_take(void)
  * fiber both run it.
  */
 static void
-__rcu_reclaim(struct retired *batch)
+__rcu_reclaim(struct rcu_state *d, struct retired *batch)
 {
 	struct retired *r;
 	uint64_t newest = 0;
@@ -1823,10 +2095,10 @@ __rcu_reclaim(struct retired *batch)
 		if (r->epoch > newest)
 			newest = r->epoch;
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_RECL_EPOCH)) {
-		while (xtc_rcu_current_epoch() < newest + 2)
-			xtc_rcu_synchronize();
+		while (xtc_rcu_current_epoch_d(d) < newest + 2)
+			xtc_rcu_synchronize_d(d);
 	} else {
-		while (__rcu_synchronize() < newest + 2)
+		while (__rcu_synchronize(d) < newest + 2)
 			;
 	}
 	(void)__xtc_mtx_lock(&__rcu_async.lock);
@@ -1861,7 +2133,7 @@ __rcu_reclaimer(void *arg)
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		if (batch == NULL)
 			return NULL; /* stop, nothing left */
-		__rcu_reclaim(batch);
+		__rcu_reclaim(&__rcu, batch);
 	}
 }
 #else
@@ -1889,7 +2161,7 @@ __rcu_reclaimer_fiber(void *arg)
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		if (batch == NULL)
 			return 0;
-		__rcu_reclaim(batch);
+		__rcu_reclaim(&__rcu, batch);
 	}
 }
 #endif
@@ -1897,7 +2169,7 @@ __rcu_reclaimer_fiber(void *arg)
 /*
  * fork.  Only the forking thread survives in the child, and rcu's state
  * crosses the fork as a fuzzy snapshot: any other thread may have held
- * one of rcu's locks (the reclaimer rescans under __rcu.lock every
+ * one of rcu's locks (the reclaimer rescans under __rcu_lock every
  * millisecond while it waits, a reader wakes a writer under the park
  * lock, a retire or a free holds a slab's chunk lock), may have been
  * half way through linking a slot into the registry or a record into a
@@ -1984,7 +2256,7 @@ __rcu_atfork_child(void)
 	void *key;
 	uint32_t old_gen, new_gen;
 	size_t i, h;
-	int b;
+	int b, di;
 
 	/*
 	 * The locks and condition variables first: a condvar's waiters are
@@ -1992,9 +2264,9 @@ __rcu_atfork_child(void)
 	 * fresh object is the only correct state.  Assignment of the
 	 * static initializer calls nothing.
 	 */
-	RCU_ASSIGN_NOCALL(__rcu.lock, mtx0);
-	RCU_ASSIGN_NOCALL(__rcu_park_lock, mtx0);
-	RCU_ASSIGN_NOCALL(__rcu_park_cv, cv0);
+	/* The one registry lock; each domain's park lock and condvar go
+	 * through the per-domain loop below. */
+	RCU_ASSIGN_NOCALL(__rcu_lock, mtx0);
 	RCU_ASSIGN_NOCALL(__rcu_async.lock, mtx0);
 	RCU_ASSIGN_NOCALL(__rcu_async.cv, cv0);
 	RCU_ASSIGN_NOCALL(__rcu_slab_init_lock, mtx0);
@@ -2016,7 +2288,7 @@ __rcu_atfork_child(void)
 	 * MATCHING one key are two live threads: a thread claims at most one
 	 * entry per process, and the publish order (self and gen, fence,
 	 * then the key; the key cleared first on release, both under
-	 * __rcu.lock) leaves a halfway entry without a key, so the test
+	 * __rcu_lock) leaves a halfway entry without a key, so the test
 	 * below skips it and it is counted as no match at all.
 	 *
 	 * The claim-time check cannot cover this.  It runs once per thread,
@@ -2088,20 +2360,52 @@ __rcu_atfork_child(void)
 	 * the one thing this handler may not make.  Volatile forbids the
 	 * rewrite without forbidding the stores.
 	 */
-	__rcu.registry = NULL;
 	for (b = 0; b < XTC_RCU_FTBL_SIZE; b++)
 		*(struct rcu_tls *volatile *)&__rcu_ftbl[b] = NULL;
-	for (b = 0; b < XTC_RCU_NBUCKETS; b++)
-		*(struct retired *volatile *)&__rcu.buckets[b] = NULL;
 	__rcu_async.head = NULL;
 	__rcu_async.batch = NULL;
 	__rcu_async.running = 0;
 	__rcu_async.stop = 0;
 	__rcu_async.sleeping = 0;
 	__rcu_async.pending = 0;
-	__rcu_waiters = 0;
-	__rcu_wait_epoch = 0;
-	__rcu_park_gen = 0;
+	/*
+	 * EVERY DOMAIN, not just the default: a child that keeps a read side
+	 * on domain 1 and finds domain 1's registry still naming the parent's
+	 * threads would wait forever on its first synchronize there.  The
+	 * fixed array of STRUCTS is what makes this reachable from a handler
+	 * that may not call: the loop is plain loads and stores over storage
+	 * that always exists, with no pointer to test, no count to read
+	 * without the lock it may not take, and nothing to allocate.  Every
+	 * element is reset, live or not, because resetting an idle one costs
+	 * a handful of stores and removes the question of whether a create
+	 * raced the fork (it cannot: fork() is a serialisation point for the
+	 * forking thread, but another thread's create may have published
+	 * `live` without the stores that filled the struct in, which the
+	 * blanket reset makes harmless).
+	 *
+	 * Each domain's park lock and condvar go through the same
+	 * RCU_ASSIGN_NOCALL byte copy as the one registry lock above, for the
+	 * same reason: pthread_mutex_init is a call.
+	 */
+	for (di = 0; di < XTC_RCU_DOMAINS; di++) {
+		struct rcu_state *d = &__rcu_domains[di];
+		d->registry = NULL;
+		for (b = 0; b < XTC_RCU_NBUCKETS; b++)
+			*(struct retired *volatile *)&d->buckets[b] = NULL;
+		RCU_ASSIGN_NOCALL(d->park_lock, mtx0);
+		RCU_ASSIGN_NOCALL(d->park_cv, cv0);
+		d->waiters = 0;
+		d->wait_epoch = 0;
+		d->park_gen = 0;
+		/*
+		 * The slotless counts: the forking thread's own count lives in
+		 * a thread-local the handler cannot read, so every domain
+		 * starts from zero and a slotless reader on this thread is
+		 * released early.  Precision, never safety.
+		 */
+		d->noslot = 0;
+		d->noslot_thr = 0;
+	}
 
 	/*
 	 * The slabs are abandoned rather than destroyed: a chunk lock may
@@ -2125,9 +2429,6 @@ __rcu_atfork_child(void)
 	 * grace period's precision in a path that only runs when both the
 	 * slab and the heap failed, never safety.
 	 */
-	__rcu_noslot = 0;
-	__rcu_noslot_thr = 0;
-
 	/*
 	 * Re-link the kept slots into a fresh registry and fiber table.
 	 *
@@ -2153,8 +2454,14 @@ __rcu_atfork_child(void)
 		if (t->owner_gone)
 			continue;
 		t->inherited = 1;
-		t->next = __rcu.registry;
-		__rcu.registry = t;
+		/*
+		 * Back onto ITS OWN domain's registry.  The owner list spans
+		 * domains (it is per thread), which is exactly why each slot
+		 * carries the domain it belongs to: the handler sorts the kept
+		 * slots back by `dom` with no lookup and no allocation.
+		 */
+		t->next = t->dom->registry;
+		t->dom->registry = t;
 		if (t->owner != NULL) {
 			h = __rcu_ftbl_hash(t->owner);
 			t->tbl_next = __rcu_ftbl[h];
@@ -2383,9 +2690,16 @@ xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 }
 
 uint64_t
+xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *dom)
+{
+	const struct rcu_state *d = dom != NULL ? dom : &__rcu;
+	return xtc_atomic_load_u64(&d->epoch, xtc_mo_acquire);
+}
+
+uint64_t
 xtc_rcu_current_epoch(void)
 {
-	return xtc_atomic_load_u64(&__rcu.epoch, xtc_mo_acquire);
+	return xtc_rcu_current_epoch_d(&__rcu);
 }
 
 /* Test-only (not PUBLIC): retirements leaked because they could not be
@@ -2452,7 +2766,7 @@ __xtc_rcu_owner_collide(int on)
 
 	if (key == NULL)
 		return rc;
-	(void)__xtc_mtx_lock(&__rcu.lock);
+	(void)__xtc_mtx_lock(&__rcu_lock);
 	if (!on) {
 		if (__rcu_collide_slot < XTC_RCU_OWNERS) {
 			__rcu_owners[__rcu_collide_slot].key = NULL;
@@ -2460,7 +2774,7 @@ __xtc_rcu_owner_collide(int on)
 			__rcu_collide_slot = XTC_RCU_OWNERS;
 			rc = XTC_OK;
 		}
-		(void)__xtc_mtx_unlock(&__rcu.lock);
+		(void)__xtc_mtx_unlock(&__rcu_lock);
 		return rc;
 	}
 	for (i = 0; i < XTC_RCU_OWNERS; i++) {
@@ -2475,7 +2789,7 @@ __xtc_rcu_owner_collide(int on)
 		rc = XTC_OK;
 		break;
 	}
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 	return rc;
 }
 
@@ -2504,10 +2818,10 @@ __xtc_rcu_owner_keymove(int on)
 {
 	if (__rcu_tp_key() == NULL)
 		return XTC_E_RESOURCE;
-	(void)__xtc_mtx_lock(&__rcu.lock);
+	(void)__xtc_mtx_lock(&__rcu_lock);
 	if (!on) {
 		if (__rcu_keymoved_slot >= XTC_RCU_OWNERS) {
-			(void)__xtc_mtx_unlock(&__rcu.lock);
+			(void)__xtc_mtx_unlock(&__rcu_lock);
 			return XTC_E_RESOURCE;
 		}
 		__rcu_owners[__rcu_keymoved_slot].key = __rcu_keymoved_was;
@@ -2517,12 +2831,12 @@ __xtc_rcu_owner_keymove(int on)
 		__rcu_owners_off = 0;
 		__rcu_owners_warned = 0;
 		__rcu_forked_cold = 0;
-		(void)__xtc_mtx_unlock(&__rcu.lock);
+		(void)__xtc_mtx_unlock(&__rcu_lock);
 		return XTC_OK;
 	}
 	if (!__rcu_self.owner_claimed ||
 	    __rcu_self.owner_slot >= XTC_RCU_OWNERS) {
-		(void)__xtc_mtx_unlock(&__rcu.lock);
+		(void)__xtc_mtx_unlock(&__rcu_lock);
 		return XTC_E_RESOURCE;
 	}
 	__rcu_keymoved_slot = __rcu_self.owner_slot;
@@ -2530,7 +2844,7 @@ __xtc_rcu_owner_keymove(int on)
 	/* A value this thread's key cannot hold, and not NULL: a NULL key
 	 * marks a FREE entry, which the claim scan would hand to someone. */
 	__rcu_owners[__rcu_keymoved_slot].key = (void *)&__rcu_keymoved_slot;
-	(void)__xtc_mtx_unlock(&__rcu.lock);
+	(void)__xtc_mtx_unlock(&__rcu_lock);
 	return XTC_OK;
 }
 #endif
