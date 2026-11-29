@@ -34,10 +34,20 @@
 #include <limits.h>
 
 #if defined(__linux__)
-#include <linux/futex.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+/*
+ * The two futex(2) operations, by their kernel ABI values, rather than
+ * from <linux/futex.h>: a musl toolchain without kernel headers (the
+ * musl-gcc wrapper) has no such header, and these values are fixed.
+ */
+#ifndef FUTEX_WAIT_PRIVATE
+#define FUTEX_WAIT_PRIVATE (0 | 128)
+#endif
+#ifndef FUTEX_WAKE_PRIVATE
+#define FUTEX_WAKE_PRIVATE (1 | 128)
+#endif
 #elif defined(__FreeBSD__)
 #include <sys/types.h>
 #include <sys/umtx.h>
