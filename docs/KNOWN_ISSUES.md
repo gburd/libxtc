@@ -150,6 +150,350 @@ the callers arm it for.  The shim is an internal header, but a program
 that includes it gets the shim, so this is a correctness fix, not a test
 fix.
 
+The program search reads a `PATH` of any length (up to the 32,767
+characters a Windows environment variable holds), rather than the 4096
+this path first copied it into: a truncated copy lost its tail silently,
+so a program in a directory past that point was not found.
+
+## CHANGED (2.4): every socket is non-inheritable on Windows
+
+A Windows socket handle that `socket(2)` makes is INHERITABLE, so any
+`CreateProcess` with `bInheritHandles` TRUE handed the child every socket
+the process held, where the POSIX paths have always set `FD_CLOEXEC`
+(davros, report 25.1: its update check runs `curl.exe`, which inherited
+the server's listening socket and kept the port open after the server
+exited, so a new server could not bind and a client's connect was
+completed by the kernel and then hung).  2.4 creates every socket with
+`WSASocketW(..., WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT)`.
+The flag is part of the creating call, so unlike `socket()` followed by
+`SetHandleInformation` there is no window in which a `CreateProcess` on
+another thread captures the handle; `WSA_FLAG_OVERLAPPED` is what plain
+`socket()` implies and what the IOCP backend's AFD poll needs, so every
+socket stays registrable.  `accept(2)` takes no flags and returns a
+fresh inheritable handle whatever the listener carries, so an accepted
+socket has its `HANDLE_FLAG_INHERIT` cleared afterwards and does keep
+that small race; `AcceptEx` would close it but belongs to a different
+I/O model than this backend's.  One adjacent leak went with it:
+`xtc_thrd_wait`'s per-thread wake channel is a loopback socket pair whose
+POSIX side set CLOEXEC on both ends while the Windows side did not, so a
+child could hold a thread's wake channel open past the thread's exit.
+`test_net_inherit` spawns the test binary as a child that inherits
+everything it can and has the child report whether the handle still names
+a socket, on POSIX through `fork` and `exec` and on Windows through
+`CreateProcess` with `bInheritHandles` TRUE; it ran on Linux, FreeBSD,
+illumos and Windows (ARM64 and x64).
+
+## CHANGED (2.4): the TCP keepalive knobs are mapped on every platform
+
+`xtc_tcp_opts_t` has had `keepidle_s`, `keepintvl_s`, `keepcnt` and
+`user_timeout_ms` since 0.1, but the code set only the Linux names, so on
+macOS and Windows (and, for `user_timeout_ms`, on the BSDs) the fields
+were accepted and silently ignored and a peer that vanished without a FIN
+was found after the OS default of about two hours rather than after the
+tens of seconds the caller asked for (davros, report 25.8).  2.4 maps
+them: Linux takes all four; FreeBSD, NetBSD, OpenBSD and illumos take the
+keepalive three (illumos under the Linux-compatible names); macOS takes
+the three but spells the idle knob `TCP_KEEPALIVE`; Windows takes idle
+and interval together through the `SIO_KEEPALIVE_VALS` ioctl, in
+milliseconds, so a caller who sets only one of them keeps the socket's
+current value for the other, and has no probe count.  `user_timeout_ms`
+stays Linux-only, because nothing else has "drop the connection after N
+ms of unacknowledged data"; where it has no equivalent the comparable
+bound is the keepalive triple.
+
+`xtc_net_apply_tcp_opts_ex(fd, opts, &applied)` reports which knobs were
+set, one `XTC_TCP_APPLIED_*` bit each, so a caller can tell an applied
+option from a silent per-platform no-op, which through 2.3 looked
+identical.  A bit is set only when the `setsockopt` itself succeeded, so
+the mask cannot claim a knob the kernel refused; a knob left at its
+default and one the platform does not have are likewise absent.  A NULL
+`out_applied` is `XTC_E_INVAL`.  It is a sibling function rather than an
+out field in `xtc_tcp_opts_t` because every existing signature takes a
+`const xtc_tcp_opts_t *`, which a caller may legitimately hold in
+read-only storage; every knob is idempotent, so calling it on a socket
+`xtc_net_dial` or `xtc_net_accept` already configured learns the same
+mask.  The macOS arm is written against the platform's headers and
+compiles, but no macOS host was available: no macOS behaviour is claimed
+for it.
+
+## CHANGED (2.4): `xtc_net_dial_deadline`, a connect with a deadline
+
+`xtc_net_dial` starts a non-blocking connect and returns, leaving the
+caller to poll for writability and read `SO_ERROR`, so a client with a
+"connect within N seconds" requirement wrote that loop itself, twice over
+where it also ships on Windows (davros, report 25.9).
+`xtc_net_dial_deadline(fam, host, port, opts, deadline_ns, &fd)` does it:
+`deadline_ns` is an absolute `xtc_clock_mono` time (negative for no
+deadline), on a fiber the call parks mail-blind so the loop keeps
+running, and off a fiber the OS thread blocks in `poll(2)` (`WSAPoll` on
+Windows), which a connect caller needs because a client's start-up code
+runs off a loop.
+
+The caller's deadline is `XTC_E_AGAIN`, not a new error code: every 2.4
+deadline sibling spells "the time you gave me passed" that way
+(`xtc_tls_handshake_deadline`, `xtc_thrd_wait`, `xtc_net_recv_frame`,
+`xtc_accel_wait_fence`), and nothing is lost, because the connect's own
+failure comes back in the system-error band: a kernel connect timeout is
+`XTC_E_SYS(ETIMEDOUT)` and a refusal is `XTC_E_SYS(ECONNREFUSED)`, both
+distinct from the caller's deadline.  On every failure path the
+descriptor is closed and `*out_fd` is -1.  Two platform details are in
+it.  On illumos a non-blocking loopback connect to a closed port fails
+SYNCHRONOUSLY with `ECONNREFUSED` instead of reporting `EINPROGRESS` and
+deferring the refusal to the poll as Linux does, so the connect's errno
+is threaded out of the raw dial rather than flattened to
+`XTC_E_INTERNAL`, which `xtc_net_dial` still returns as it has since 0.1.
+On Windows `SO_ERROR` holds a Winsock code (10061 for a refusal, where
+the CRT's `ECONNREFUSED` is 107), so the codes a connect can report are
+mapped before they enter the band and anything else folds to `XTC_E_IO`:
+one band value must not mean different things per platform.  The net
+layer is not reachable by the simulator (its transport is raw sockets,
+which the single-threaded simulator cannot run), so this has no planted
+bug and no DST tier; `test_net_dial_deadline` bounds each deadline case
+from both sides, so a build that ignored the deadline hangs and one that
+treated it as already past fails the lower bound.
+
+## CHANGED (2.4): `xtc_mem_avail`, how much more memory the process can take
+
+Sizing a cache against free memory meant keeping a per-OS probe, and a
+probe that errs optimistically is worse than none: the consumer that
+asked for this had two arms reading the host's TOTAL memory as
+"available" and sized its cache into swap (davros, report 25.10).
+`xtc_mem_avail(int64_t *out_bytes)` answers it, or declines: `XTC_OK`,
+`XTC_E_INVAL` for a NULL out, or `XTC_E_NOSYS` where the platform gives
+no usable answer, never a guess.  Where `xtc_mem_max` is the CEILING,
+this subtracts what is already in use.  What each platform reads: Linux,
+`/proc/meminfo` `MemAvailable` capped by the tightest (`memory.max` minus
+`memory.current`) along the process's cgroup v2 chain, so a container
+sees its own headroom and a cgroup already over its limit reports 0
+rather than a negative number; FreeBSD and DragonFly, the free, inactive
+and laundry page counts; macOS, `host_statistics64`'s free, inactive and
+purgeable pages (speculative pages are already counted inside the free
+count, so they are not added twice); illumos, the `freemem` kstat;
+Windows, `GlobalMemoryStatusEx`'s `ullAvailPhys`.  It is an ESTIMATE of a
+moving quantity, so leave a margin rather than allocating the whole
+figure, and it is a one-shot probe of tens of microseconds: read it at
+start-up or on reconfiguration, not per request.  Verified by running on
+Linux, FreeBSD and illumos against each platform's own arithmetic; the
+macOS arm is read-verified only, no host having been available.
+
+The memory cap itself is new to the public surface in this release.
+`xtc_mem_max()` is the number to size a cache or a pool against, on Linux
+the cgroup v2 `memory.max` of the process's cgroup when one is set and
+otherwise the host's total physical memory, on every other platform the
+host total; it returns 0 where the platform reports nothing usable, which
+a caller must treat as "unknown" rather than as a budget.  **The cgroup
+limit it reads is now the process's own.**  Through 2.3 the internal
+reader opened `/sys/fs/cgroup/memory.max` and `cpu.max`, which is the
+cgroup v2 ROOT and holds neither file, because the root cannot be
+limited, so on an ordinary systemd host both fell back to the raw
+hardware whatever the process was confined to: under a scope capped at 64
+MiB of memory and 200% CPU on a 48-CPU, 190 GiB host they reported 48
+CPUs and 190176 MiB.  Reading the root happened to work inside a
+container, which is where the feature was exercised, because a cgroup
+namespace makes the container's own cgroup appear as the root.  2.4
+resolves the cgroup from `/proc/self/cgroup` and takes the limit the
+kernel actually enforces, the minimum over the chain from that cgroup up
+to the root, since an ancestor's cap binds a descendant that sets a larger
+one; a level reading "max", or with no file, contributes nothing, a
+container's "0::/" makes the chain one level and so behaves exactly as
+before, and a cgroup v1 line makes the walk give up so the host numbers
+stand.  What that changes for callers, each of which asked for the
+confined number and was handed the host's: `xtc_res`'s default
+tracked-allocation cap, `xtc_exec_create`'s default loop count under a CPU
+quota (2 rather than 48 in the scope above; a caller that passes
+`n_loops` is unaffected), the blocking pool's steady-state size, the
+adaptive spin cap, `xtc_runtime_info`'s `n_cpus_online`, and the tuning
+advisor's thresholds.  Neither call is cached: each reads the platform
+again, since hotplug, a new affinity mask and a rewritten cgroup limit all
+move the answer, and on a 48-CPU Linux host `xtc_mem_max` costs about 18
+us and `xtc_ncpus` about 21.  New symbols: `xtc_mem_avail`, `xtc_mem_max`
+(`XTC_2.4`).  See `xtc_free(3)`.
+
+## CHANGED (2.4): `xtc_thread_set_qos`, a power class for a thread and for libxtc's own
+
+Windows applies EcoQoS, meaning the E-cores and a lower clock, to any
+process that is not in the foreground, which includes everything run over
+ssh, and a compute thread so throttled runs at a fraction of its speed: a
+consumer measured a decode loop at 14.4 tok/s against 34.3, and prefill
+at 44 against 119, on one hybrid laptop part (davros, report 25.2).  Its
+workaround was a process-wide `SetProcessInformation`, which is too coarse
+for a server that wants its compute threads fast and its housekeeping
+threads efficient, and it could not reach the threads libxtc starts at
+all.
+
+`xtc_thread_set_qos(cls)` puts the CALLING OS thread in
+`XTC_QOS_DEFAULT`, `_EFFICIENT` or `_PERFORMANCE`, and
+`xtc_exec_opts_t.qos` and `xtc_par_opts_t.qos` (both appended) name the
+class for the threads libxtc starts.  Each such thread applies the class
+to ITSELF as it comes up, because both platform mechanisms act on the
+calling thread: there is no way to set it from outside, and a fiber
+calling the function directly would class whichever loop thread it
+happens to be running on.  Windows is
+`SetThreadInformation(ThreadPowerThrottling)`; macOS is
+`pthread_set_qos_class_self_np`, with `QOS_CLASS_USER_INITIATED` for
+PERFORMANCE and `QOS_CLASS_BACKGROUND` for EFFICIENT.  Everywhere else,
+Linux included, the call is `XTC_E_NOSYS`: Linux has no per-thread power
+class, and mapping onto `nice` would make one call mean a different thing
+on the platform most consumers run.  An undefined class is `XTC_E_INVAL`
+BEFORE any platform call, so a typo never reads as "this platform has no
+classes", and `xtc_exec_create` and `xtc_par_create` refuse one before
+starting a thread.  `XTC_QOS_EFFICIENT` is a REQUEST, not a cap: nothing
+stops the scheduler from running the thread fast anyway, and nothing here
+bounds CPU time.  Under the simulator the class is validated and not
+applied, as `xtc_thread_set_cpus` already does for a CPU set, so a seeded
+run does not depend on the host's scheduler.  On macOS the class is the
+only placement lever there is, since that platform does not pin
+(`xtc_thread_set_cpus` is `XTC_E_NOSYS`): PERFORMANCE biases onto the
+P-cores and EFFICIENT onto the E-cores.  The loop threads' DEFAULT is
+unchanged from 2.3, which already asked macOS for
+`QOS_CLASS_USER_INITIATED`; an explicit `qos` overrides it.
+
+Measured on one Windows 11 host over ssh with the window not in the
+foreground, 7 samples per class with the classes interleaved:
+`XTC_QOS_EFFICIENT` cost 16% of throughput reproducibly on both ARM64
+native and emulated x64, which is the scheduler acting on the class, and
+PERFORMANCE was within noise of the default (0.995 to 1.031) because that
+host's default was not being throttled in the first place.  So the
+mechanism is verified and the large win the report describes is NOT
+reproduced here: a consumer on a hybrid laptop should expect it, one on a
+host Windows does not throttle should expect none.  The macOS arm is
+read-verified only, no host having been available.  The blocking pool is
+deliberately NOT given a class knob: it has no public options struct, so
+adding one is a larger API change than this needs, and a consumer that
+wants those threads classed calls `xtc_thread_set_qos` from the work it
+submits.  New symbol: `xtc_thread_set_qos` (`XTC_2.4`).  See
+`xtc_thread(3)`.
+
+## CHANGED (2.4): `xtc_par`, a fork-join pool for compute, and where its threads run
+
+A fiber that ran a multi-millisecond compute step tripped the loop's
+stall budget and blocked every other fiber on that loop, so compute had
+to leave the loop threads, and nothing here fitted: `xtc_barrier` parks
+fibers and sleeps a thread on a condition variable at once (a consumer
+measured its own pool 10 times slower with the barrier in it),
+`xtc_blocking` is request/response rather than fork-join, and
+`xtc_notify`'s poll shares one process-wide cap of a quarter of the CPUs,
+which a pool of 8 workers on a smaller host exceeds (davros, report 21.1).
+There was also no way to ask which CPUs are SMT siblings or which cores
+are the fast ones (21.2), and a plain thread could not wait for an fd
+and an `xtc_notify` together, so each GPU module carried its own eventfd
+and poll loop (21.7).  2.4 adds three pieces, in two new experimental
+headers, `xtc_par.h` and `xtc_thread.h`.
+
+* **`xtc_par`**: `xtc_par_create`, `_run`, `_destroy`, `_stats` and
+  `xtc_inspect_pars`.  A pool of `n_workers` participants, the
+  `xtc_par_run` caller being worker 0 and the pool owning the other
+  `n_workers - 1` OS threads.  `xtc_par_run(p, fn, arg, n, chunk)` splits
+  [0, n) into chunks (`chunk` 0 picks `n / (n_workers *
+  chunks_per_worker)`, the latter 8 by default), gives each worker the
+  same slice every dispatch so its rows stay in one core's cache, and
+  returns when every item has run.  Two calls with one worker index never
+  overlap, so per-worker scratch indexed by it needs no lock.  The join
+  waits only for the workers that took part: an idle worker steals from
+  the end of a busy worker's slice, and a worker that has not woken when
+  the work runs out is not waited for, so a worker whose core another
+  process holds costs its share of the step rather than the step.
+  Between dispatches a pool thread polls for `spin_ns` (100 us by
+  default) and then sleeps on one futex word, so a dispatch that wakes
+  seven sleepers costs one wake system call: `futex(2)` on Linux,
+  `_umtx_op` on FreeBSD, `WaitOnAddress` on Windows, and a table of 64
+  hashed mutex and condition-variable buckets on macOS, illumos, the
+  other BSDs and AIX.  One dispatch runs at a time (`XTC_E_STATE` for a
+  second, including from inside `fn`), and the caller blocks: on a loop
+  thread that stalls every fiber of that loop, which `xtc_par_stats`
+  counts as `loop_dispatches` so the cost is visible.  On a proc a
+  dispatch masks kills, and an exit inside `fn`, or a destroy of the
+  parked fiber's loop, drains the dispatch before the stack unwinds, so
+  `arg` may live on the dispatching proc's stack.  A fault inside `fn` is
+  never contained: the pool threads are using the faulting fiber's
+  frames, so it ends the process, as a fault in
+  `xtc_proc_critical_enter` does.  Threads are named `name/i` and
+  register with `xtc_thread_register`, so their sends carry a pid;
+  `xtc_inspect_pars` reports one `xtc_par_info_t` per worker and
+  `xtc_dump` prints a `par` line for each.  Under the simulator a pool
+  has no threads: `xtc_par_run` steps the caller and `n_workers - 1`
+  virtual workers through the same join, claim, steal and leave code on
+  the calling thread in a seeded order, one in eight sleeping past the
+  dispatch, so a consumer's DST covers its partitioning and replays from
+  the seed (RNG stream `XTC_SIM_RNG_PAR`, appended, so
+  `XTC_SIM_RNG_NSTREAMS` goes from 10 to 11).  Planted bug 100
+  (`PAR_LEAVE_EARLY`, a worker that leaves the join gate before its
+  chunks have run) is caught from the first seed.  Pinning is the
+  caller's decision and not the default: on a 20-CPU host with 8 workers
+  and a busy loop on one worker's CPU, an unpinned pool kept 88 to 93% of
+  its quiet throughput and a pinned one 54 to 63%, since a pinned worker
+  cannot leave its core and its chunks wait for the others to steal them.
+* **`xtc_topology` and `xtc_thread_set_cpus`**.  `xtc_topology` fills one
+  size-first `xtc_topo_cpu_t` per usable CPU, the CPUs `xtc_ncpus`
+  counts: its logical id, the lowest CPU of its SMT sibling set, its
+  package, the lowest CPU sharing its L2 and its last-level cache, its
+  NUMA node, a capacity relative to the fastest CPU (1 to 1024), and a
+  performance class (0 the fastest).  Every group id is the lowest CPU of
+  the group, so two CPUs share a core or a cache exactly when the ids
+  match; a field the platform does not report is -1, capacity 0, and
+  nothing is guessed from a model string.  A call reads several files per
+  CPU (about 2.7 ms for 48 CPUs on Linux) and nothing is cached, because
+  hotplug, turbo and ITMT change the answer while the process runs: read
+  it at start-up and keep the result.  `xtc_thread_set_cpus` pins the
+  CALLING thread, which is the form that fits, since libxtc has no public
+  thread handle and both platform mechanisms act on the calling thread;
+  on a loop thread it moves every fiber of the loop.  Per platform:
+  Linux reports everything; FreeBSD has no package or performance class;
+  illumos has no L2 or performance class and `processor_bind` binds to one
+  CPU, so a longer list is `XTC_E_NOSYS`; Windows covers processor group
+  0 (CPUs 0 to 63) and reports no frequency, so capacity is 0; macOS
+  returns `XTC_E_NOSYS` from both, having neither a per-CPU core id nor
+  hard affinity.  Under the simulator `xtc_topology` describes a fixed
+  synthetic 8-CPU host (two SMT P-cores on CPUs 0 to 3, four E-cores on 4
+  to 7) and `xtc_thread_set_cpus` checks its set against that host and
+  pins nothing, so a seeded run that sizes a pool from the topology
+  replays on any machine.
+* **`xtc_thrd_wait`**: a plain OS thread waits on fds and `xtc_notify`
+  objects together, with a timeout.  Each item is an fd with its events
+  or a notify; on return each item's `revents` says whether it fired and
+  `*out_ready` counts them.  An fd is level-checked and left as it is; a
+  notify's signal is consumed exactly once, and `xtc_notify_signal` now
+  serves a parked fiber first, then the oldest thread in `xtc_thrd_wait`,
+  and otherwise stores the signal.  POSIX is `poll(2)` over the fds plus
+  a per-thread eventfd (a pipe off Linux), one path under every io
+  backend; Windows is `WSAPoll` over SOCKETs plus a per-thread loopback
+  socket pair, so an item's fd must be a SOCKET there and an arbitrary
+  HANDLE is not supported.  The timeout keeps its nanoseconds on Linux
+  and FreeBSD, sleeps to the next 1 ms tick on illumos, and rounds up to
+  whole milliseconds elsewhere.  A fiber gets `XTC_E_STATE` (use
+  `xtc_proc_wait_fd` and `xtc_notify_wait`), and so does the simulator's
+  own thread while a simulation is active, in any build, since nothing
+  could end the wait.  The wait blocks in the kernel, so it is not
+  simulated: hand a device's completions to a run with
+  `xtc_sim_external_begin`.  Completing an `xtc_future` from a foreign
+  thread needed nothing new; `xtc_promise_set` always allowed it, and
+  `test_thrd_wait` `/foreign_promise` now shows it.
+* **A spin budget per `xtc_notify` and per `xtc_barrier`**, asked for in
+  21.1.  `xtc_notify_create_opts` and `xtc_barrier_create_opts` take a
+  `spin_ns`: for a notify, negative keeps today's behaviour (an untimed
+  wait polls about 45 us under the shared cap, a timed wait does not
+  poll), 0 never polls, and a positive budget polls that long outside the
+  shared cap, timed waits included; for a barrier, 0 is the default and
+  sleeps at once.  The cost is in the contract: with no budget a wake
+  pays a futex wake plus the scheduler's wake-to-run, 2 to 3 us on a busy
+  core and 80 to 130 us from a deep C-state, and a budget holds a CPU for
+  that long on every wait that finds no signal.  Nothing polls on a
+  one-CPU host or under the simulator, whatever the setting.  The barrier
+  does NOT gain "wait only for the parties that joined": a barrier's
+  contract is that all N arrive, and `xtc_par` is the object that waits
+  for fewer.
+
+The threads libxtc starts can also be given a power class; see *a power
+class for a thread* below.  New symbols (`XTC_2.4`):
+`xtc_par_create`, `xtc_par_run`, `xtc_par_destroy`, `xtc_par_stats`,
+`xtc_inspect_pars`, `xtc_topology`, `xtc_thread_set_cpus`,
+`xtc_thrd_wait`, `xtc_notify_create_opts`, `xtc_barrier_create_opts`.
+Both new headers are the experimental tier, so their structs may still
+grow mid-struct; see `docs/abi-stability.md`.  Not measured: a host with
+fewer than 20 CPUs, aarch64 or Windows timings (the tests pass on both),
+and there is one spin default of 100 us rather than a per-platform one.
+See `xtc_par(3)`, `xtc_thread(3)`, and `xtc_sync(3)`.
+
 ## CHANGED (2.4): a directory sync, a directory mode, and three Windows `xtc_fs` gaps
 
 From davros's port to Windows, macOS and FreeBSD (report 25, items 25.3
@@ -528,6 +872,198 @@ bound tightened from at most `max_restarts + 2` to exactly
 `max_restarts`), and `test_sim_sup_strategy`'s intensity scenario
 ("a give-up counted 3 restarts, want 2" on every seed before) fail on
 the old count and pass on the new.
+
+## CHANGED (2.4): an `xtc_xproc` child answers its parent, and a supervisor restarts it
+
+`xtc_xproc` gave the parent a send and a monitor, so a consumer that
+wanted to run a device driver in a child process (a driver crash or a GPU
+hang then kills the child, not the server) had no way for the child to
+send results or step completions back, and the child was not a supervised
+child at all: no restart policy, no backoff (davros, report 21.5).  2.4
+closes both halves, and nothing in `xtc_child_spec_t` changes shape for
+it.
+
+**Child-to-parent messages.**  `xtc_xproc_parent_send(msg, len)`, called
+in the CHILD, sends a copied byte payload to the parent; any proc in the
+child may call it (its senders take an `xtc_amutex`, so a sender that
+parks on a full channel does not block the child's loop thread), and a
+process that is not an xproc child gets `XTC_E_STATE`.
+`xtc_xproc_recv_from(p, to, &from)`, called in the PARENT, names the proc
+that receives this child's messages (`XTC_PID_NONE` is the calling proc)
+and reports the pid they arrive FROM.  Each message arrives as an
+ordinary `xtc_recv` message, so the receiver needs nothing new.  The
+channel is the same socketpair (POSIX) or loopback pair (Windows) the
+parent's `xtc_xproc_send` already uses: both are bidirectional and each
+direction has one reader and one writer, so the two never interleave.
+
+That `from` pid is the same one the child's DOWN comes from, and the
+ordering follows from it rather than being hoped for: the internal shadow
+proc whose exit already IS the child's DOWN does the relaying, so the
+messages and the DOWN sit in one mailbox from one sender, every delivered
+message is queued before the shadow exits, and **the DOWN is necessarily
+last**.  A collector may stop at the DOWN without losing a result.  Tell
+them apart the usual way: `xtc_down_decode_ex` accepts the DOWN and
+rejects a child payload, and only the DOWN carries `XTC_MSG_SYS`
+(`xtc_recv_match_ex`'s `xtc_msg_info_t`); no other proc has that pid, so
+a child message is never confused with a third party's.  Back-pressure
+reaches the CHILD: a delivery into a full mailbox WAITS for room rather
+than dropping, which stops the shadow reading the channel, so the channel
+fills and the child's next `parent_send` blocks in turn, nothing queues
+without bound on the parent, and nothing is silently lost.  A receiver
+that exits ends the relay and the rest is discarded; the child's DOWN
+still reaches its monitors.  Call `xtc_xproc_recv_from` BEFORE
+`xtc_xproc_monitor` or `_link`, since the shadow reads the channel and
+its target must be fixed before it starts; afterwards, and on a second
+call, it is `XTC_E_STATE`.  After the parent dies the channel closes, so
+`xtc_xproc_parent_send` returns `XTC_E_INVAL` and the child's own pump
+shuts the child down, which is the existing contract for a parent that
+goes away.  `XTC_XPROC_MSG_MAX`, 1 MiB, bounds both directions: the
+sender refuses a larger frame with `XTC_E_RANGE` (which
+`xtc_xproc_send`, having had no cap before, now also answers) and the
+reader ends the relay rather than allocating it.  The channel is a
+control path; bulk data belongs in an `XTC_SLAB_SHARED_MEMORY` slab with
+a message naming the offset.
+
+**A child process as a supervised child.**  Name `xtc_xproc_child_body`
+as an ordinary `xtc_child_spec_t`'s `fn` with an `xtc_xproc_sup_t`
+(`entry`, an optional `name`, `arg` and `arg_len`, and a `recv_to`) as
+its `arg`, and the supervised child IS a child process running that
+registered entry.  The supervisor's whole policy then applies with
+nothing added: PERMANENT or TRANSIENT, the restart intensity, and 2.4's
+restart backoff.  A proc body rather than a new spec kind was the choice:
+a kind would have meant a field in `xtc_child_spec_t`, which every
+consumer already builds, a branch in the spawn path, and the supervisor
+knowing what a process is, where the body needs none of that and the
+backoff needed no work at all, since the thing it restarts is still a
+proc.  The cost is one fiber per supervised process, standing in for it.
+The body spawns the process, monitors it, and exits with the SAME reason
+and kind the child did, so a child killed by a signal reaches the
+supervisor as `XTC_DOWN_KIND_SIGNAL`, a nonzero exit as `_EXIT` with its
+code, and a clean exit as `_CLEAN`, which is what a TRANSIENT spec needs
+to leave a finished child alone and restart a crashed one (a body exiting
+with its own status would make every clean child look like a failure).
+Each restart spawns a fresh process.  A spawn that fails, or a malformed
+`xtc_xproc_sup_t`, ends the incarnation with that error, so the retry
+stays the supervisor's decision with its intensity and backoff, the same
+contract `xtc_svr_child_main` has.  An `xtc_app` drain
+(`XTC_APP_SHUTDOWN_MSG`) is forwarded to the process and the body keeps
+waiting, so the drain crosses the process boundary, with
+`xtc_xproc_destroy`'s bounded SIGTERM and SIGKILL as the backstop;
+`recv_to` points the child's messages at a proc that outlives the
+restarts, since each incarnation re-arms the relay.  A supervisor started
+with `wait_children` waits for this child, which is up once its process
+exists and is monitored.
+
+One defect in the first cut of this work shows what the ordering above is
+worth, and it is why the relay drains the channel before it reports the
+exit.  Frames a child sent just before dying sit unread in the socket
+buffer at the instant it dies, so the relay saw a readable channel and a
+dead child together, reported the exit, and the frames went with the
+channel: a 20-child probe lost 20 of 20 on FreeBSD 15.1 and 0 of 20 on
+Linux, which is exactly the shape that matters (a worker that reports and
+then crashes).  The drain terminates because the dead child held the only
+other end.
+
+`xtc_xproc_spawn` stays POSIX-only, as the pointer form must, but
+everything built on `xtc_xproc_spawn_entry`, including both of these,
+works on Windows too; the Windows shadow already woke on a 20 ms timeout
+to re-check the child's exit latch, so its relay reads with a bounded
+wait rather than parking, because the IOCP backend cannot yet park a
+fiber on an arbitrary socket's readability.  The Windows halves are
+compiled by the MSVC targets of the header gate but were NOT run on a
+Windows host this round.  None of this surface is reachable by the
+simulator, measured rather than assumed: under a simulator build
+`xtc_xproc_spawn` is `XTC_E_NOSYS` (`xtc_osproc_spawn` refuses a control
+socket there, the channel needing a real kernel socketpair), so the
+relay, the drain, the back-pressure wait and the body's exit rule all sit
+behind that refusal and there is no sim invariant a planted bug could
+violate; the portable child-entry registry both platforms resolve a child
+body through IS sim-reachable and unchanged.  Each behaviour is guarded
+by a `test/m10/test_xproc` case instead, with a measured fail-before.
+New symbols: `xtc_xproc_parent_send`, `xtc_xproc_recv_from`,
+`xtc_xproc_child_body` (`XTC_2.4`); new struct `xtc_xproc_sup_t`.  See
+`xtc_xproc(3)`.
+
+## FIXED (2.4.0): ASan's poison outlived a contained fault, so the next call reported
+
+After the fault guard returned control to a recovery frame, the fiber's
+stack kept AddressSanitizer's redzone poison for every frame the
+`siglongjmp` skipped, because those frames never ran their epilogues.  A
+later write that ASan checks through a pointer it has no frame
+description for (an intercepted `memcpy` or `memset`, a write through a
+pointer the proc kept) then reported a stack-buffer-overflow that had not
+happened, and a consumer skipped its three fault-recovery test cases
+under ASan (davros, report 21.13, second bullet).
+
+The report asked for `__asan_handle_no_return()` before the
+`siglongjmp`, which cannot fix it: **ASan already calls it**, from its
+own `siglongjmp` interceptor.  The problem is what it unpoisons.  On
+POSIX it clears the alternate signal stack and the THREAD's stack, and a
+fiber runs on an mmap'd stack of ours, which is neither, so the fiber's
+shadow is left untouched.  On FreeBSD it does not even get that far: the
+default thread stack is 512 MiB, past ASan's 64 MiB cleanup bound, so the
+runtime declines and prints "ASan is ignoring requested
+__asan_handle_no_return ... False positive error reports may follow".
+That warning, from the runtime itself, is the defect.  It is not
+FreeBSD-only either: the same 133 stale poisoned bytes are left on Linux,
+which hides them only because an ordinary instrumented prologue rewrites
+its own shadow.
+
+`xtc_proc_recovery_arm()` now passes its result through an internal
+landing function that, on the recovered path, unpoisons the fiber stack
+from its low bound up to its own frame base: exactly the span the fault
+skipped, leaving the landing frame's own live locals poisoned as they
+should be.  It has to be a real call rather than inlined, since it reads
+its own frame base as that boundary, and it is built without the
+sanitizer so it does not re-poison what it clears.  Not in the signal
+handler, which also knows the coroutine: `__asan_unpoison_memory_region`
+takes ASan's locks and is not async-signal-safe, and the handler's
+contract is that it does nothing but `siglongjmp`.  In a build without
+ASan the function returns its argument, so a release binary is unchanged
+byte for byte.  The new symbol lands under the existing
+`__xtc_recovery_*` pattern in `dist/libxtc.map`, so no released version
+node is edited; it has to be exported because the arm is a macro that
+expands in consumer code.  `test/m8/test_proc`
+`/fault_recovery_unpoisons` asserts no byte of the skipped window is
+poisoned; it fails with 133 bytes on the pre-fix library and passes after
+on both Linux (clang 18, -O0 through -O2) and FreeBSD 15.1 (clang 19).
+It is an ASan-only case, and it SKIPs rather than lie when
+`detect_stack_use_after_return` puts the frames on ASan's fake stacks.
+See `xtc_proc(3)`.
+
+## FIXED (2.4.0): a thread-exit destructor read its own thread's thread-local, which macOS frees first
+
+Three of libxtc's thread-exit destructors read or wrote a `_Thread_local`
+of the thread they were running for: the fiber stack pool's drain read
+the pool and unmapped the addresses it found there, the slab's magazine
+cleanup read the magazine array and freed the pointers it found there,
+and the lock-manager's slot release, already fixed to READ its slot from
+the key's value, still wrote the thread-local.  On macOS each was a
+use-after-free at thread exit, because dyld frees a thread's
+`_Thread_local` block in a pthread key destructor of its own, which can
+run before libxtc's.  POSIX leaves the order undefined, and the platforms
+disagree: glibc, musl, the BSDs and illumos keep the block until the
+destructors finish, which is exactly why this class of bug ships, and on
+Windows the keys map onto `FlsAlloc`, whose callback runs before the
+thread's storage goes away.  A read gets a stale value rather than
+crashing (the block is often not yet reused), so the symptom is a
+plausible wrong answer: the lock-manager site, before its own earlier
+fix, reclaimed a stale slot and exhausted the reader slots.
+
+The stack pool and the magazine array now live on the heap, the
+thread-local holding only their address, and each destructor gets that
+address as its argument (the atexit record's arg, or the key's value) and
+frees it.  The hot paths read one more pointer, and allocate on a
+thread's first use.  The lock-manager write is simply gone; the thread is
+exiting, so nothing read it.  No Linux test can show the fault, so
+`test/dist/test_tls_dtor.sh` (in `make check`) is the guard instead: it
+finds every destructor libxtc registers and fails when its body names a
+thread-local declared in its file, which it does on the three sites
+before this change and not after.  An LSan run of 160 threads that each
+pool stacks and arm a magazine array before exiting reports no leak.
+Found while checking report 25's closing note, which records the same
+trap in the consumer's own code; the portable shape is in
+`docs/libc-matrix.md`.  2.1.x carries the same three destructors.
 
 ## FIXED (2.4.0, 2.1.7): `xtc_rcu_synchronize` freed objects under readers
 
