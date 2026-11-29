@@ -158,7 +158,7 @@ entry of the same kind, `xtc_chan_broadcast_create`, through
 offsets, as in `xtc_lwlock_t`.  `scripts/compat-check.sh v2.1.2` runs
 2.1.2's consumer against 2.2.0's `libxtc.a` and `libxtc.so`.
 
-2.3 to 2.4 grows three stable-tier structs.  abidiff reports a growth
+2.3 to 2.4 grows four stable-tier structs.  abidiff reports a growth
 once, against one function that takes the struct, and filters the other
 callers as redundant (its "64 filtered out"), so the function column
 below names the one it reports and the others in parentheses:
@@ -168,6 +168,7 @@ below names the one it reports and the others in parentheses:
 | `xtc_inspect_loops` | `xtc_loop_info_t` 40 -> 48 | appended `timers_held` |
 | `xtc_fs_stat` (also taken by the new `xtc_fs_lstat`, `xtc_fs_fstat`, `xtc_aio_stat`) | `xtc_fs_stat_t` 32 -> 40 | appended `kind` |
 | `xtc_app_create` (through `xtc_sup_opts_t.on_child_down`; also taken by `xtc_sup_start`, `xtc_sup_add_child`, `xtc_app_start`) | `xtc_child_spec_t` 104 -> 128 | appended `restart_delay_ns`, `restart_delay_max_ns`, `restart_reset_ns` |
+| `xtc_exec_create` | `xtc_exec_opts_t` 16 -> 24 | appended `qos` (64 bits, at offset 16) |
 
 Each is an append to a size-first struct, which a minor may make, and
 each direction is safe.  `xtc_inspect_loops` hands its struct to a
@@ -180,7 +181,15 @@ the `size` bytes it carries (an array is strided by `children[0].size`),
 so a 2.3-sized spec reads the three new fields as 0, which restarts at
 once, as 2.3 did.  The `on_child_down` hook gets the library's own copy
 of the spec, a 128-byte struct whose `size` says so, so a 2.3 hook reads
-a prefix of it, as an `xtc_inspect_loops` callback does.  (2.4's other ABI changes are in the experimental
+a prefix of it, as an `xtc_inspect_loops` callback does.  An
+`xtc_exec_opts_t` is the caller's input too, and `qos` starts at offset
+16, past the 2.3 struct's 16 bytes, for the same reason
+`xtc_fs_stat_t.kind` is 64 bits: the 2.3 struct ends in 4 bytes of tail
+padding, which a 2.3 caller passes with `.size` 16 and leaves unset, so
+a field there would read whatever the caller's stack held.  A first cut
+put `qos` there and compat-check failed it; the layout gate now refuses
+any new field inside a struct's last released size
+(test/abi/layout-released.txt).  (2.4's other ABI changes are in the experimental
 tier: `xtc_batch_async_opts_t` above, reported against
 `xtc_batch_create_async`, and the new experimental headers `xtc_par.h`
 and `xtc_thread.h`.)  Measured at this change: v2026.11.23 to the 2.4

@@ -452,7 +452,7 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 		    xtc_mo_relaxed);
 	xtc_atomic_store_i32(&e->stop_flag, 0, xtc_mo_relaxed);
 	e->n_loops = n_loops;
-	e->qos = o.qos;
+	e->qos = (int)o.qos;   /* one of the three, checked above */
 	e->started = 0;
 
 	for (i = 0; i < n_loops; i++) {

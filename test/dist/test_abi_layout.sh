@@ -89,4 +89,41 @@ if ! diff -u "$TABLE" "$work/layout.txt" > "$work/diff"; then
 	echo "  XTC_ABI_LAYOUT_UPDATE=1, commit the table, and record it." >&2
 	exit 1
 fi
+
+# The append rule, checked against the last RELEASED layout
+# (test/abi/layout-released.txt, the table the newest release tag
+# shipped; replace it with the new table when a release is cut).  A field
+# a struct gained since then must start at or past that struct's released
+# size.  One that starts inside it lies in the released struct's tail
+# padding, which a caller built against that release passes UNSET: a
+# 2.3 caller of xtc_exec_create sent .size 16 with bytes 12-15 holding
+# stack garbage, and a 2.4 qos field there read it (compat-check caught
+# it; this check catches the class before a consumer does).
+RELEASED="$SRC/test/abi/layout-released.txt"
+if [ -f "$RELEASED" ]; then
+	bad=$(awk '
+	    NR == FNR {
+		if ($2 ~ /^size=/ && $3 ~ /^align=/) {
+			sub(/^size=/, "", $2); rsize[$1] = $2
+		} else if ($1 ~ /\./) {
+			rfield[$1] = 1
+		}
+		next
+	    }
+	    $1 ~ /\./ && $2 ~ /^off=/ {
+		split($1, tf, "."); t = tf[1]
+		off = $2; sub(/^off=/, "", off)
+		if ((t in rsize) && !($1 in rfield) && off + 0 < rsize[t] + 0)
+			printf "%s at offset %s, inside the released %s bytes\n",
+			    $1, off, rsize[t]
+	    }' "$RELEASED" "$TABLE")
+	if [ -n "$bad" ]; then
+		echo "  [abi-layout] FAIL: a field added since the last release" \
+		    "lies inside that release's struct:" >&2
+		printf '    %s\n' "$bad" >&2
+		echo "  Put it past the released size (a 64-bit type," \
+		    "as xtc_fs_stat_t.kind is)." >&2
+		exit 1
+	fi
+fi
 echo "  [abi-layout] OK: $n public structs match test/abi/layout.txt"
