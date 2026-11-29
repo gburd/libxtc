@@ -4745,6 +4745,52 @@ test_fork_no_key(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_rcu_fini REFUSES while a created domain is live, by panicking: it
+ * frees every slot record in the process and resets every domain's epoch,
+ * which a live domain cannot survive, and the function returns void so
+ * there is no code to hand back (the same bargain xtc_par_destroy makes
+ * for a pool destroyed mid-dispatch).
+ *
+ * A panic aborts, so the check runs in a forked child and the parent reads
+ * the signal.  fk_wait_child reports 100 + the signal, so SIGABRT is 106.
+ */
+static MunitResult
+test_domain_fini_refuses(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL;
+	pid_t pid;
+	int rc;
+	(void)p; (void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP; /* TSan refuses fork in a threaded process */
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+
+	/* With a live domain: the child dies on the panic. */
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		xtc_rcu_fini();  /* must not return */
+		_exit(0);
+	}
+	rc = fk_wait_child(pid);
+	munit_assert_int(rc, ==, 100 + SIGABRT);
+
+	/* Destroyed first: fini is fine, in a child and then here. */
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		xtc_rcu_fini();
+		_exit(0);
+	}
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 #endif /* !_WIN32 */
 
 static MunitTest tests[] = {
@@ -4809,6 +4855,8 @@ static MunitTest tests[] = {
 	{ "/domain_async_null_is_default", test_domain_async_null_is_default,
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
+	{ "/domain_fini_refuses", test_domain_fini_refuses, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_registration", test_concurrent_registration, NULL, NULL,

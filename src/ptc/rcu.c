@@ -52,6 +52,7 @@
 #include "xtc_tail.h"   /* XTC_TAIL_LIFECYCLE_DROP */
 #include "tail_int.h"   /* __xtc_tail_emit */
 #include "sim_int.h"    /* __xtc_sim_cond_deadline: the park deadline */
+#include "xtc_dump.h"   /* XTC_PANIC: xtc_rcu_fini with a live domain */
 
 #include <pthread.h>
 #include <sched.h>
@@ -1590,12 +1591,48 @@ __rcu_take_buckets(void)
 	return all;
 }
 
+/*
+ * How many domains xtc_rcu_domain_create handed out and destroy has not
+ * taken back.  Only xtc_rcu_fini reads it, to refuse while one is live.
+ * Guarded by __rcu_lock, as `live` is.
+ */
+static int __rcu_domains_live;
+
 void
 xtc_rcu_fini(void)
 {
 	struct rcu_tls *t, *next_t;
 	struct retired *pending;
-	int b, di;
+	int b, di, live;
+
+	/*
+	 * A DOMAIN STILL LIVE IS A CALLER ERROR, and this call cannot
+	 * proceed past it.  fini frees every slot record in the process,
+	 * bumps the registry generation and resets every domain's epoch, so
+	 * running it while a created domain is in use leaves that domain's
+	 * readers holding freed slots: the next read_unlock on it writes
+	 * into a record the slab has taken back.  Finalising the process's
+	 * RCU state is not something a domain can survive.
+	 *
+	 * It PANICS rather than returning, for the reason xtc_par_destroy
+	 * does the same thing (par.c: a pool destroyed mid-dispatch): the
+	 * function returns void, so there is no code to hand back, and the
+	 * alternative -- returning silently with the state half torn down,
+	 * or quietly finalising anyway -- turns a caller's teardown-order
+	 * bug into a use-after-free somewhere else entirely.  The message
+	 * names the count, which is the thing the caller forgot.
+	 *
+	 * Note that this is NOT the same as a destroyed domain's leftovers:
+	 * those are counted out of __rcu_domains_live by destroy, and fini
+	 * is expected to clean up after them (that is why the loops below
+	 * walk every element rather than only the default one).
+	 */
+	(void)__xtc_mtx_lock(&__rcu_lock);
+	live = __rcu_domains_live;
+	(void)__xtc_mtx_unlock(&__rcu_lock);
+	if (live != 0)
+		XTC_PANIC("xtc_rcu_fini: %d RCU domain(s) still live; "
+		    "xtc_rcu_domain_destroy them first", live);
 
 	/*
 	 * Free everything pending, with no lock held, until nothing is: a
@@ -2253,6 +2290,7 @@ xtc_rcu_domain_create(xtc_rcu_domain_t **out)
 		 * return, so nothing reaches it before the stores above.
 		 */
 		d->live = 1;
+		__rcu_domains_live++;
 	}
 	(void)__xtc_mtx_unlock(&__rcu_lock);
 	if (d == NULL)
@@ -2364,6 +2402,7 @@ xtc_rcu_domain_destroy(xtc_rcu_domain_t *d)
 	(void)__xtc_mtx_lock(&__rcu_lock);
 	d->live = 0;
 	d->inited = 0;
+	__rcu_domains_live--;
 	(void)__xtc_mtx_unlock(&__rcu_lock);
 	return XTC_OK;
 }
@@ -2878,6 +2917,17 @@ __rcu_atfork_child(void)
 		d->noslot = 0;
 		d->noslot_thr = 0;
 	}
+	/*
+	 * `live` and __rcu_domains_live are NOT reset: a domain the parent
+	 * created is still a domain in the child, holding the same objects,
+	 * and the child may go on using it (that is what plant 183's case
+	 * and /fork_domain_reader check).  So the child inherits the count
+	 * as it inherits the memory, and xtc_rcu_fini in the child refuses
+	 * for the same reason it would in the parent.  Nothing to do here,
+	 * which is worth saying explicitly: the reset loop above deals with
+	 * what the FORK invalidated (locks, registries, parking), and a
+	 * domain's existence is not that.
+	 */
 
 	/*
 	 * The slabs are abandoned rather than destroyed: a chunk lock may
