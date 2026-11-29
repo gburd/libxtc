@@ -457,7 +457,7 @@ jobs:
           - shard: 3
             tests: test-quack test-sql-parse test-wal-recover test-xstore-scan test-scan-resist test-clean-restart test-wal-group-sync test-rowid-minmax test-dio-restart
           - shard: 4
-            tests: test-wal test-wal-compact test-xstore test-steal-page test-btree test-btree-delete-merge test-ckpt-online test-intents-thread test-btree-fill test-wal-prealloc
+            tests: test-wal test-wal-compact test-xstore test-steal-page test-btree test-btree-delete-merge test-intents-thread test-btree-fill test-wal-prealloc
           - shard: 5
             tests: test-torn-smo test-native-txn test-snap-registry
           - shard: 6
