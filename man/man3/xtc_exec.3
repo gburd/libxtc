@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd May 25, 2026
+.Dd November 29, 2026
 .Dt XTC_EXEC 3
 .Os
 .Sh NAME
@@ -131,6 +131,19 @@ is size-first: set its
 .Va size ,
 or start from
 .Dv XTC_EXEC_OPTS_INIT .
+.Va opts->qos
+(2.4) is an
+.Vt xtc_qos_class_t
+for the worker threads, which each apply to themselves as they come up
+.Pq Xr xtc_thread 3 :
+.Dv XTC_QOS_PERFORMANCE
+is how a caller keeps these threads off Windows's EcoQoS, and
+.Dv XTC_QOS_DEFAULT
+(0) keeps the library's own choice, which asks macOS for the
+performance cores and is a no-op elsewhere.
+An undefined class returns
+.Er XTC_E_INVAL
+before any thread starts.
 .Fn xtc_exec_destroy
 frees every loop (call it after
 .Fn xtc_exec_run
@@ -499,7 +512,10 @@ Use
 .Xr xtc_async 3 ,
 .Xr xtc_free 3 Pq Fn xtc_ncpus ,
 .Xr xtc_io 3 ,
+.Xr xtc_thread 3 Pq Fn xtc_thread_set_qos ,
 .Xr xtc 7
 .Sh HISTORY
-First appeared in xtc 0.0.1 (M5).  M5.5 will add NUMA-aware steal
+First appeared in xtc 0.0.1 (M5).
+.Va xtc_exec_opts_t.qos
+was appended in 2.4.  M5.5 will add NUMA-aware steal
 ordering.
