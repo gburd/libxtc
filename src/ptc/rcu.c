@@ -2895,6 +2895,15 @@ __rcu_atfork_child(void)
 	 */
 	for (di = 0; di < XTC_RCU_DOMAINS; di++) {
 		struct rcu_state *d = &__rcu_domains[di];
+		/*
+		 * The plant stops after domain 0, so every other domain's
+		 * registry still names the parent's threads and its parking
+		 * state is the parent's.  The child's first grace period on
+		 * such a domain waits for a thread it does not have.
+		 */
+		if (di > 0 &&
+		    XTC_DST_BUG(XTC_DST_BUG_RCU_DOMAIN_FORK_FIRST_ONLY))
+			break;
 		d->registry = NULL;
 		/* The inherited retirements, pending and in a pass alike,
 		 * dropped without a free: their callbacks may need threads,

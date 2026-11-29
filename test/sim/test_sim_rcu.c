@@ -1241,6 +1241,395 @@ check_thread(uint64_t seed)
 	return 0;
 }
 
+/*
+ * DOMAIN phase: the feature itself, under DST (davros report 21.8 point 3).
+ * Two domains, A and B, each with its own protected pointer, its own reader
+ * and its own writer, and the two invariants a domain exists for:
+ *
+ *   COST (what davros asked for): a grace period of B must not wait for a
+ *   reader of A.  B's writer synchronizes while A's reader holds a LONG read
+ *   side -- long in virtual time, DM_HOLD sleeps of a virtual millisecond --
+ *   and the cost is measured as the VIRTUAL TIME B's slowest synchronize
+ *   took (g_dm_b_wait_ns, from xtc_clock_mono, which the simulator
+ *   virtualizes).  With domains it is a fraction of a millisecond; sharing
+ *   one epoch it is the remainder of A's hold, milliseconds.
+ *
+ *   Counting B's completed ROUNDS does not measure this, and the first
+ *   version of this phase made that mistake: under the cooperative
+ *   scheduler a writer that waits for the wrong domain's reader still
+ *   finishes every round, just later in virtual time, so the count read 6
+ *   of 6 with plant 180 active and the cost check never fired.  Virtual
+ *   time is the quantity that actually moves, and it is deterministic and
+ *   replayable, which wall-clock time would not be.
+ *
+ *   SAFETY: a grace period of A must still wait for A's own reader, and a
+ *   record retired in a domain must be freed only by that domain's periods.
+ *   Both show up as the usual g_uaf: A's reader re-reads its node's sentinel
+ *   after every yield, so anything freed under it is seen.
+ *
+ * The plants this phase is the catcher for: 180 (synchronize scans the
+ * default domain's registry -- breaks COST one way and SAFETY the other),
+ * 181 (the reclaimer frees a batch on another domain's period), 182 (the
+ * slot lookup ignores the domain, so the two overlapping read sides share a
+ * slot).  183 is the fork handler's and is caught by test_rcu /fork_domain,
+ * which forks; a sim run does not.
+ *
+ * Both domains' writers use retire_async as well as retire, so the
+ * reclaimer fiber's ROTATION is on the path the replay check covers: its
+ * order is by domain array index, so two runs of one seed must reclaim
+ * identically.
+ */
+#define DM_RD_ITERS 6
+#define DM_WR_ITERS 6
+#define DM_HOLD     8
+
+static xtc_rcu_domain_t *g_dm_a, *g_dm_b;
+static struct node *g_dm_ptr_a, *g_dm_ptr_b;
+static int g_dm_a_in;      /* A's reader is inside its long read side */
+static int g_dm_b_rounds;  /* grace periods B's writer completed */
+/* The longest VIRTUAL time one of B's synchronizes took, in ns: the cost
+ * invariant.  Only B's writer touches it, so a plain store is enough. */
+static int64_t g_dm_b_wait_ns;
+static int g_dm_rd_done, g_dm_wr_done;
+
+/* A's reader: a LONG read side, held across DM_HOLD virtual milliseconds,
+ * re-reading its node so anything freed under it is seen. */
+static void
+dm_reader_a(void *arg)
+{
+	int it, i;
+
+	(void)arg;
+	for (it = 0; it < DM_RD_ITERS; it++) {
+		struct node *n;
+		uint64_t s0, g0;
+
+		xtc_rcu_read_lock_d(g_dm_a);
+		n = xtc_atomic_load_ptr(&g_dm_ptr_a, xtc_mo_acquire);
+		if (n == NULL) {
+			xtc_rcu_read_unlock_d(g_dm_a);
+			xtc_yield();
+			continue;
+		}
+		s0 = xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire);
+		g0 = n->gen;
+		if (s0 != NODE_LIVE_MAGIC)
+			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+		xtc_atomic_store_i32(&g_dm_a_in, 1, xtc_mo_seq_cst);
+		/* The long hold: B's writer must get through its work while
+		 * this is open, and A's must not. */
+		for (i = 0; i < DM_HOLD; i++) {
+			(void)xtc_proc_sleep(1000LL * 1000);
+			if (xtc_atomic_load_u64(&n->sentinel,
+			        xtc_mo_acquire) != NODE_LIVE_MAGIC ||
+			    n->gen != g0)
+				xtc_atomic_fetch_add_i32(&g_uaf, 1,
+				    xtc_mo_relaxed);
+		}
+		rcu_fold((long)g0);
+		xtc_rcu_read_unlock_d(g_dm_a);
+		xtc_atomic_store_i32(&g_dm_a_in, 0, xtc_mo_seq_cst);
+		xtc_yield();
+	}
+	xtc_atomic_fetch_add_i32(&g_dm_rd_done, 1, xtc_mo_relaxed);
+}
+
+/* B's reader: ordinary short read sides on B. */
+static void
+dm_reader_b(void *arg)
+{
+	int it;
+
+	(void)arg;
+	for (it = 0; it < DM_RD_ITERS; it++) {
+		struct node *n;
+		uint64_t s0, g0;
+
+		xtc_rcu_read_lock_d(g_dm_b);
+		n = xtc_atomic_load_ptr(&g_dm_ptr_b, xtc_mo_acquire);
+		if (n == NULL) {
+			xtc_rcu_read_unlock_d(g_dm_b);
+			xtc_yield();
+			continue;
+		}
+		s0 = xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire);
+		g0 = n->gen;
+		if (s0 != NODE_LIVE_MAGIC)
+			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+		xtc_yield();
+		if (xtc_atomic_load_u64(&n->sentinel, xtc_mo_acquire) !=
+		        NODE_LIVE_MAGIC || n->gen != g0)
+			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+		rcu_fold((long)(g0 * 3));
+		xtc_rcu_read_unlock_d(g_dm_b);
+		xtc_yield();
+	}
+	xtc_atomic_fetch_add_i32(&g_dm_rd_done, 1, xtc_mo_relaxed);
+}
+
+/*
+ * The OVERLAP reader: one fiber inside read sides on BOTH domains at once,
+ * which is what the per-(reader, domain) slot exists for.  With one slot
+ * shared between the domains (plant 182) the inner read side publishes into
+ * a slot on the OUTER domain's registry, so the inner domain's grace period
+ * sees no reader and frees under it, and the inner unlock clears a nesting
+ * that is not its own.
+ *
+ * It takes A as the outer and B as the inner, holds both across a yield and
+ * a virtual millisecond, then checks BOTH nodes are still live -- so either
+ * domain freeing under it is caught.
+ */
+static void
+dm_reader_both(void *arg)
+{
+	int it;
+
+	(void)arg;
+	for (it = 0; it < DM_RD_ITERS; it++) {
+		struct node *na, *nb;
+		uint64_t sa, sb, ga, gb;
+
+		xtc_rcu_read_lock_d(g_dm_a);          /* outer */
+		na = xtc_atomic_load_ptr(&g_dm_ptr_a, xtc_mo_acquire);
+		xtc_rcu_read_lock_d(g_dm_b);          /* inner, other domain */
+		nb = xtc_atomic_load_ptr(&g_dm_ptr_b, xtc_mo_acquire);
+		if (na == NULL || nb == NULL) {
+			xtc_rcu_read_unlock_d(g_dm_b);
+			xtc_rcu_read_unlock_d(g_dm_a);
+			xtc_yield();
+			continue;
+		}
+		sa = xtc_atomic_load_u64(&na->sentinel, xtc_mo_acquire);
+		sb = xtc_atomic_load_u64(&nb->sentinel, xtc_mo_acquire);
+		ga = na->gen;
+		gb = nb->gen;
+		if (sa != NODE_LIVE_MAGIC || sb != NODE_LIVE_MAGIC)
+			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+		/* Hold both across a yield AND a virtual millisecond, so a
+		 * writer on either domain runs a whole grace period here. */
+		xtc_yield();
+		(void)xtc_proc_sleep(1000LL * 1000);
+		if (xtc_atomic_load_u64(&na->sentinel, xtc_mo_acquire) !=
+		        NODE_LIVE_MAGIC || na->gen != ga ||
+		    xtc_atomic_load_u64(&nb->sentinel, xtc_mo_acquire) !=
+		        NODE_LIVE_MAGIC || nb->gen != gb)
+			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+		rcu_fold((long)(ga * 5 + gb));
+		/* The INNER one first: a shared slot's damage shows here,
+		 * because this unlock would clear the outer read side too. */
+		xtc_rcu_read_unlock_d(g_dm_b);
+		/* With the outer read side still open, A's writer must not
+		 * free na.  One more yield to give it the chance. */
+		xtc_yield();
+		if (xtc_atomic_load_u64(&na->sentinel, xtc_mo_acquire) !=
+		        NODE_LIVE_MAGIC || na->gen != ga)
+			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
+		xtc_rcu_read_unlock_d(g_dm_a);
+		xtc_yield();
+	}
+	xtc_atomic_fetch_add_i32(&g_dm_rd_done, 1, xtc_mo_relaxed);
+}
+
+/* A writer on one domain: swap, retire (half of them asynchronously, so the
+ * reclaimer's rotation is covered), synchronize THAT domain. */
+static void
+dm_writer(void *arg)
+{
+	int which = (int)(intptr_t)arg;
+	xtc_rcu_domain_t *d = which ? g_dm_b : g_dm_a;
+	struct node **slot = which ? &g_dm_ptr_b : &g_dm_ptr_a;
+	int it;
+
+	/* B's writer waits until A's reader is inside its long read side,
+	 * so the COST invariant is measured against a real overlap. */
+	if (which)
+		while (!xtc_atomic_load_i32(&g_dm_a_in, xtc_mo_seq_cst))
+			xtc_yield();
+
+	for (it = 0; it < DM_WR_ITERS; it++) {
+		struct node *old, *nu;
+		uint64_t g;
+		int64_t t0, dt;
+
+		old = xtc_atomic_load_ptr(slot, xtc_mo_acquire);
+		g = (old ? old->gen : 0) + 1;
+		if ((nu = node_new(g)) == NULL)
+			break;
+		old = xtc_atomic_exchange_ptr(slot, nu, xtc_mo_acq_rel);
+		if (old != NULL && (it & 1) != 0)
+			(void)xtc_rcu_retire_async_d(d, old, node_free);
+		else if (old != NULL)
+			xtc_rcu_retire_d(d, old, node_free);
+		/* The virtual time THIS domain's grace period took.  For B
+		 * that is the cost invariant; A's is expected to be long. */
+		t0 = xtc_clock_mono();
+		xtc_rcu_synchronize_d(d);
+		dt = xtc_clock_mono() - t0;
+		if (which) {
+			if (dt > g_dm_b_wait_ns)
+				g_dm_b_wait_ns = dt;
+			xtc_atomic_fetch_add_i32(&g_dm_b_rounds, 1,
+			    xtc_mo_relaxed);
+		}
+		rcu_fold((long)(g * 11 + which));
+		xtc_yield();
+	}
+	xtc_atomic_fetch_add_i32(&g_dm_wr_done, 1, xtc_mo_relaxed);
+}
+
+static int
+run_domain(uint64_t seed, int *out_b_rounds, int64_t *out_b_wait,
+    int *out_uaf, int *out_rd, int *out_wr, long *out_hash,
+    uint64_t *out_state)
+{
+	xtc_exec_opts_t eo = { 0 };
+	xtc_exec_t *e = NULL;
+	struct node *last;
+	int i, rc;
+
+	xtc_atomic_store_ptr(&g_dm_ptr_a, NULL, xtc_mo_seq_cst);
+	xtc_atomic_store_ptr(&g_dm_ptr_b, NULL, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_alloc, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_freed, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_uaf, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_dm_a_in, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_dm_b_rounds, 0, xtc_mo_seq_cst);
+	g_dm_b_wait_ns = 0;
+	xtc_atomic_store_i32(&g_dm_rd_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_dm_wr_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_long(&g_hash, 0, xtc_mo_seq_cst);
+
+	if (xtc_rcu_init() != XTC_OK)
+		return -1;
+	g_dm_a = g_dm_b = NULL;
+	if (xtc_rcu_domain_create(&g_dm_a) != XTC_OK ||
+	    xtc_rcu_domain_create(&g_dm_b) != XTC_OK) {
+		xtc_rcu_fini();
+		return -1;
+	}
+	xtc_atomic_store_ptr(&g_dm_ptr_a, node_new(1), xtc_mo_release);
+	xtc_atomic_store_ptr(&g_dm_ptr_b, node_new(1), xtc_mo_release);
+	eo.size = sizeof eo;
+	eo.n_loops = N_LOOPS;
+	if (xtc_exec_create(&eo, &e) != XTC_OK) {
+		(void)xtc_rcu_domain_destroy(g_dm_a);
+		(void)xtc_rcu_domain_destroy(g_dm_b);
+		xtc_rcu_fini();
+		return -1;
+	}
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), dm_reader_a, NULL, NULL,
+	    NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), dm_reader_b, NULL, NULL,
+	    NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), dm_reader_both, NULL, NULL,
+	    NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 2), dm_writer,
+	    (void *)(intptr_t)0, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 3), dm_writer,
+	    (void *)(intptr_t)1, NULL, NULL);
+
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+
+	/* Drain both domains off the fiber, as the other phases do. */
+	last = xtc_atomic_exchange_ptr(&g_dm_ptr_a, NULL, xtc_mo_acq_rel);
+	if (last != NULL)
+		xtc_rcu_retire_d(g_dm_a, last, node_free);
+	last = xtc_atomic_exchange_ptr(&g_dm_ptr_b, NULL, xtc_mo_acq_rel);
+	if (last != NULL)
+		xtc_rcu_retire_d(g_dm_b, last, node_free);
+	for (i = 0; i < 4; i++) {
+		xtc_rcu_synchronize_d(g_dm_a);
+		xtc_rcu_synchronize_d(g_dm_b);
+	}
+	*out_b_rounds = xtc_atomic_load_i32(&g_dm_b_rounds, xtc_mo_seq_cst);
+	*out_b_wait = g_dm_b_wait_ns;
+	*out_uaf = xtc_atomic_load_i32(&g_uaf, xtc_mo_seq_cst);
+	*out_rd = xtc_atomic_load_i32(&g_dm_rd_done, xtc_mo_seq_cst);
+	*out_wr = xtc_atomic_load_i32(&g_dm_wr_done, xtc_mo_seq_cst);
+	*out_hash = xtc_atomic_load_long(&g_hash, xtc_mo_seq_cst);
+	*out_state = xtc_sim_state_hash(e);
+	/* Every node retired in either domain must have been reclaimed. */
+	if (xtc_atomic_load_i32(&g_freed, xtc_mo_seq_cst) !=
+	    xtc_atomic_load_i32(&g_alloc, xtc_mo_seq_cst))
+		*out_uaf += 1000;
+	xtc_exec_destroy(e);
+	/* destroy drains, so it must succeed: nothing is left pending and
+	 * no read side is open by now. */
+	if (xtc_rcu_domain_destroy(g_dm_a) != XTC_OK ||
+	    xtc_rcu_domain_destroy(g_dm_b) != XTC_OK)
+		*out_uaf += 2000;
+	g_dm_a = g_dm_b = NULL;
+	xtc_rcu_fini();
+	return rc;
+}
+
+static int
+check_domain(uint64_t seed)
+{
+	int b1 = 0, b2 = 0, u1 = 0, u2 = 0, rd1 = 0, rd2 = 0, wr1 = 0, wr2 = 0;
+	int64_t w1 = 0, w2 = 0;
+	long h1 = 0, h2 = 0;
+	uint64_t s1 = 0, s2 = 0;
+	int rc;
+
+	rc = run_domain(seed, &b1, &w1, &u1, &rd1, &wr1, &h1, &s1);
+	printf("rcu domain seed %llx: rc=%d b_rounds=%d b_wait=%lldus uaf=%d "
+	    "rd=%d wr=%d\n", (unsigned long long)seed, rc, b1,
+	    (long long)(w1 / 1000), u1, rd1, wr1);
+	if (rc != XTC_OK) {
+		printf("FAIL: domain: did not reach quiescence (rc %d) -- a "
+		       "grace period waited for a reader of another domain, or "
+		       "a fork child dropped a domain's kept slot\n", rc);
+		return 1;
+	}
+	/* SAFETY. */
+	if (u1 != 0) {
+		printf("FAIL: domain: reader observed a FREED/TORN node %d "
+		       "time(s)%s\n", u1,
+		    u1 >= 1000 ? " (or a retired node was never reclaimed)" : "");
+		return 1;
+	}
+	/*
+	 * COST, the invariant the feature IS: B's worst grace period, in
+	 * VIRTUAL time, is not the remainder of A's hold.  A's reader holds
+	 * DM_HOLD virtual milliseconds, so sharing one epoch puts B's
+	 * synchronize into the milliseconds; with its own domain B waits only
+	 * for its own short readers.  The bar is a quarter of A's hold, which
+	 * is far above what B needs (measured: 1-2 ms of its own readers'
+	 * yields against A's 8 ms hold) and far below what sharing costs.
+	 */
+	if (w1 > (int64_t)DM_HOLD * 1000 * 1000 / 4) {
+		printf("FAIL: domain: domain B's grace period waited for "
+		       "domain A's reader (%lldus, bar %lldus)\n",
+		    (long long)(w1 / 1000),
+		    (long long)((int64_t)DM_HOLD * 1000 / 4));
+		return 1;
+	}
+	if (b1 != DM_WR_ITERS) {
+		printf("FAIL: domain: domain B's writer did not finish "
+		       "(%d of %d rounds)\n", b1, DM_WR_ITERS);
+		return 1;
+	}
+	if (rd1 != 3 || wr1 != 2) {
+		printf("FAIL: domain: not all fibers finished (rd=%d/3 "
+		       "wr=%d/2)\n", rd1, wr1);
+		return 1;
+	}
+	/* And it replays: the reclaimer's rotation is by domain index, not
+	 * by pointer value, so one seed reclaims identically twice -- and
+	 * B's measured wait is virtual time, so it replays exactly too. */
+	(void)run_domain(seed, &b2, &w2, &u2, &rd2, &wr2, &h2, &s2);
+	if (b1 != b2 || w1 != w2 || u1 != u2 || h1 != h2 || s1 != s2) {
+		printf("FAIL: domain: did not replay (b_rounds %d/%d, "
+		       "b_wait %lld/%lld, hash %ld/%ld, "
+		       "state %016llx/%016llx)\n", b1, b2,
+		    (long long)w1, (long long)w2, h1, h2,
+		    (unsigned long long)s1, (unsigned long long)s2);
+		return 1;
+	}
+	return 0;
+}
+
 static int
 run_rcu(uint64_t seed, int *out_rd, int *out_wr, int *out_uaf,
     int *out_alloc, int *out_freed, long *out_hash, uint64_t *out_state)
@@ -1411,6 +1800,8 @@ main(void)
 		return 1;
 	if (check_thread(0x5C0FF) != 0 || check_thread(0xB1DE7) != 0)
 		return 1;
+	if (check_domain(0x5C0FF) != 0 || check_domain(0xB1DE7) != 0)
+		return 1;
 
 	printf(
 	    "OK: rcu under DST -- per-fiber reader slot keeps read-sides "
@@ -1422,8 +1813,9 @@ main(void)
 	    "reader asleep in its read side wakes, the retire_async reclaimer "
 	    "waits out its own grace period, a reader killed inside its read "
 	    "side holds nothing open, a plain thread's synchronize during a "
-	    "run stays off the wall clock; replayed byte-identically and a "
-	    "different seed "
+	    "run stays off the wall clock, a grace period of one domain "
+	    "neither waits for nor frees under another domain's reader; "
+	    "replayed byte-identically and a different seed "
 	    "reorders but stays consistent\n");
 	return 0;
 }
