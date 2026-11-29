@@ -46,6 +46,14 @@ BUDGET="${XTC_DST_BUDGET:-64}"
 RUN_TIMEOUT="${XTC_DST_TIMEOUT:-300}"
 
 INC="-I$ROOT/src/inc"
+# The feature macros for the compiles below: _GNU_SOURCE everywhere, and
+# on illumos __EXTENSIONS__ as well, which it needs for strdup and the
+# other POSIX extensions _GNU_SOURCE does not unlock there (configure
+# adds it for the library build the same way).
+XTC_FEATURE_CFLAGS="-D_GNU_SOURCE"
+case "$(uname -s)" in
+SunOS) XTC_FEATURE_CFLAGS="$XTC_FEATURE_CFLAGS -D__EXTENSIONS__" ;;
+esac
 # The libraries configure found a build's libxtc.a needs (FreeBSD: -lrt).
 cfg_libs() { sed -n 's/^LIBS[[:space:]]*=[[:space:]]*//p' "$1/Makefile"; }
 BMDIR="$ROOT/examples/06_sqlxtc"
@@ -480,7 +488,7 @@ build_engine() {
 		sql_parse_drv sql_ast sql_parse_gen xstore xstore_legacy rowlog keydir manifest run ef xlog wal \
 		btree btnode mvcc sqlrec mem; do
 		# shellcheck disable=SC2086
-		if $CC $_def -g -O1 -std=c11 -D_GNU_SOURCE \
+		if $CC $_def -g -O1 -std=c11 $XTC_FEATURE_CFLAGS \
 			-DSQLXTC_HAVE_LIME=1 -I"$_dir" $INC -I"$BMDIR" \
 			-c "$BMDIR/$_s.c" -o "$_dir/$_s.o" 2>/dev/null; then
 			_objs="$_objs $_dir/$_s.o"
@@ -495,7 +503,7 @@ build_engine() {
 # not build, cannot be credited as catching anything.
 clean="$work/clean"
 mkdir -p "$clean"
-( cd "$clean" && CFLAGS="-g -O1 -D_GNU_SOURCE" \
+( cd "$clean" && CFLAGS="-g -O1 $XTC_FEATURE_CFLAGS" \
 	"$ROOT/dist/configure" --with-io-backend=sim --with-tls=none --enable-sched-policy \
 	--without-liburing >/dev/null 2>&1 && "${MAKE:-make}" -j4 libxtc.a \
 	>/dev/null 2>&1 ) || {
@@ -535,7 +543,7 @@ while IFS=';' read -r bug test_c need_eng seeded expect; do
 		eng=""
 		[ "$need_eng" = 1 ] && eng="$clean_eng"
 		# shellcheck disable=SC2086
-		if ! $CC -g -O1 -std=c11 -D_GNU_SOURCE -I"$clean" $INC $extra_inc \
+		if ! $CC -g -O1 -std=c11 $XTC_FEATURE_CFLAGS -I"$clean" $INC $extra_inc \
 			"$ROOT/test/sim/$test_c.c" $eng "$clean/libxtc.a" \
 			-pthread -ldl -lm $(cfg_libs "$clean") -o "$ctl" 2>/dev/null; then
 			echo "  [bug $bug] FAIL: $test_c did not build CLEAN (control)"
@@ -552,7 +560,7 @@ while IFS=';' read -r bug test_c need_eng seeded expect; do
 	# ---- the planted-bug build ----
 	bdir="$work/bug$bug"
 	mkdir -p "$bdir"
-	( cd "$bdir" && CFLAGS="-DXTC_DST_INJECT_BUG=$bug -g -O1 -D_GNU_SOURCE" \
+	( cd "$bdir" && CFLAGS="-DXTC_DST_INJECT_BUG=$bug -g -O1 $XTC_FEATURE_CFLAGS" \
 		"$ROOT/dist/configure" --with-io-backend=sim --with-tls=none --enable-sched-policy \
 		--without-liburing >/dev/null 2>&1 && "${MAKE:-make}" -j4 libxtc.a \
 		>/dev/null 2>&1 ) || {
@@ -567,7 +575,7 @@ while IFS=';' read -r bug test_c need_eng seeded expect; do
 	extra_inc=""
 	[ "$need_eng" = 1 ] && extra_inc="-I$BMDIR -DSQLXTC_HAVE_LIME=1"
 	# shellcheck disable=SC2086
-	if ! $CC -g -O1 -std=c11 -D_GNU_SOURCE -DXTC_DST_INJECT_BUG=$bug \
+	if ! $CC -g -O1 -std=c11 $XTC_FEATURE_CFLAGS -DXTC_DST_INJECT_BUG=$bug \
 		-I"$bdir" $INC $extra_inc "$ROOT/test/sim/$test_c.c" $engobjs \
 		"$bdir/libxtc.a" -pthread -ldl -lm $(cfg_libs "$bdir") -o "$exe" 2>/dev/null; then
 		echo "  [bug $bug] FAIL: $test_c did not build"
