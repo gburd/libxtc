@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.3.0
+Version:        2.4.0
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,24 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Sun Nov 29 2026 Greg Burd <greg@burd.me> - 2.4.0-1
+- MINOR on 2.x; SONAME libxtc.so.2, 53 new exports in XTC_2.4, none
+  removed.  New: file-system and file-AIO namespace calls and a
+  directory watch; xtc_par, a fork-join compute pool, with topology,
+  thread pinning and a thread power class; xtc_thrd_wait; RCU
+  retire_async and per-domain epochs; a connect with a deadline and
+  per-platform TCP keepalive; TLS by fd and a handshake deadline;
+  xtc_xproc child-to-parent messages and a supervised child body; a
+  restart backoff; xtc_mem_max and xtc_mem_avail; labelled metric
+  families.  Fixed: thread-exit destructors on macOS; ASan poison
+  after a contained fault; Windows socket inheritance, rename over an
+  open file, mtime resolution and xtc_osproc; the cgroup limits read
+  from the process's own cgroup.  sqlxtc: storage phase (b), a
+  log-structured row store with a segmented WAL.  This ABI level
+  ships first as a development release from main (CalVer
+  vYYYY.MM.DD, a pre-release); no RPM is built for a development
+  release.
+
 * Fri Nov 20 2026 Greg Burd <greg@burd.me> - 2.3.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, three new exports in XTC_2.3, none
   removed.  New: xtc_recv_mark and xtc_recv_match_since (a reply wait

@@ -1,3 +1,50 @@
+libxtc (2.4.0-1) unstable; urgency=medium
+
+  * MINOR release on 2.x: new API, storage phase (b) of the sqlxtc
+    example, and fixes.  SONAME stays libxtc.so.2.  The library exports
+    2.3.0's functions, each at its old version node, plus 53 new ones
+    in a new XTC_2.4 node; none was removed (abidiff against
+    v2026.11.23: status 4, 0 removed, 54 added, 5 changed, each an
+    append to a size-first struct).
+  * New API (XTC_2.4):
+    - File system: xtc_fs_lstat, xtc_fs_fstat, xtc_fs_sync_dir,
+      xtc_fs_mkdir_mode, XTC_FS_NOFOLLOW and XTC_FS_NONBLOCK, and
+      xtc_fs_stat_t.kind; xtc_fs_watch_open, _wait and _close.
+    - File AIO: xtc_aio_open, _stat, _rename, _unlink and _dir_read.
+    - Compute: xtc_par_create, _run, _stats and _destroy, a fork-join
+      pool, with xtc_inspect_pars; xtc_topology, xtc_thread_set_cpus,
+      xtc_thread_set_qos, and qos fields in xtc_exec_opts_t and
+      xtc_par_opts_t; xtc_thrd_wait; xtc_notify_create_opts and
+      xtc_barrier_create_opts.
+    - RCU: xtc_rcu_retire_async, and domains (xtc_rcu_domain_create,
+      _destroy, and the _d forms of the read side, retire, retire_async,
+      synchronize and current_epoch).
+    - Network: xtc_net_dial_deadline and xtc_net_apply_tcp_opts_ex;
+      TLS: xtc_tls_by_fd and xtc_tls_handshake_deadline.
+    - xtc_xproc_parent_send, xtc_xproc_recv_from and
+      xtc_xproc_child_body; a restart backoff in xtc_child_spec_t.
+    - xtc_mem_max and xtc_mem_avail; labelled metric families;
+      xtc_batch_change_mt, _recharge_mt and _preempt_mt; and the
+      simulator's namespace-durability model.
+  * Fixes:
+    - xtc_exec_opts_t.qos is 64 bits past the 2.3 struct's size, so a
+      2.3 caller's tail padding is never read as a class; a new gate
+      fails a field inside a struct's released size.
+    - Thread-exit destructors no longer touch their own thread's
+      thread-locals (a use-after-free at thread exit on macOS).
+    - AddressSanitizer's poison no longer outlives a contained fault.
+    - Windows: sockets are non-inheritable, the TCP keepalive fields
+      apply on every platform, rename replaces an open file, mtime has
+      100 ns resolution, xtc_osproc runs a program, and the alarm shim
+      can be cancelled.
+    - The CPU and memory limits come from the process's own cgroup
+      chain.
+  * This ABI level ships first as a development release from main
+    (CalVer vYYYY.MM.DD, a pre-release); no package is built for a
+    development release.
+
+ -- Greg Burd <greg@burd.me>  Sun, 29 Nov 2026 09:00:00 -0500
+
 libxtc (2.3.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x: new API and the fixes 2.1.4 ships plus later
