@@ -101,8 +101,19 @@ for _wdir in "$SELF_DIR"/w[0-9]_*/; do
 
         printf 'run.sh: running %s\n' "$_bin" >&2
 
-        # Run; skip this pair if the binary exits non-zero.
-        if ! "$_bin" >"$_tmpfile" 2>/dev/null; then
+        # Run; skip this pair if the binary exits non-zero.  Each gets
+        # XTC_CONF_TIMEOUT seconds (default 300) where the host has
+        # timeout(1): the Tokio and Erlang wrappers build and run their
+        # own runtime, and one wedged in its own event loop once held a
+        # smoke test (which runs this script) for 26 minutes.  A run cut
+        # short exits non-zero and is skipped like any other failure.
+        if command -v timeout >/dev/null 2>&1; then
+            _run="timeout ${XTC_CONF_TIMEOUT:-300}"
+        else
+            _run=""
+        fi
+        # shellcheck disable=SC2086  # _run is a word list, or empty
+        if ! $_run "$_bin" >"$_tmpfile" 2>/dev/null; then
             printf 'run.sh: %s exited non-zero -- skipped\n' "$_bin" >&2
             continue
         fi
