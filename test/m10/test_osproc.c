@@ -446,11 +446,12 @@ test_win_opts(const MunitParameter p[], void *d)
 static MunitResult
 test_win_no_cwd_search(const MunitParameter p[], void *d)
 {
-	char dir[512], bait[700], prev[512], sys[512], saved[4096];
-	const char *old_path;
+	char dir[512], bait[700], prev[512], sys[512], saved[32768];
+	const char *cur;
 	xtc_osproc_opts_t o;
 	xtc_osproc_t *h = NULL;
 	char *argv[2];
+	DWORD n;
 	int rc, had_path;
 	(void)p; (void)d;
 
@@ -461,15 +462,20 @@ test_win_no_cwd_search(const MunitParameter p[], void *d)
 	    (unsigned long)GetCurrentProcessId());
 	if (!CopyFileA("C:\\Windows\\System32\\cmd.exe", bait, FALSE))
 		return MUNIT_SKIP;        /* no cmd.exe to copy, or no room */
-	old_path = xtc_env_get("PATH");
-	had_path = old_path != NULL;
-	if (had_path) {
-		if (strlen(old_path) >= sizeof saved) {
-			(void)DeleteFileA(bait);
-			return MUNIT_SKIP;
-		}
-		(void)snprintf(saved, sizeof saved, "%s", old_path);
+	/* Saved whole, not through xtc_env_get, whose per-thread buffer is
+	 * 1024 bytes: a developer prompt's PATH is longer, and restoring a
+	 * truncated copy dropped System32 from it, so every later cmd.exe
+	 * spawn in this process failed XTC_E_NOTFOUND.  getenv is the CRT's
+	 * copy, the one the library reads and _putenv_s writes. */
+	cur = getenv("PATH");
+	had_path = cur != NULL;
+	n = had_path ? (DWORD)strlen(cur) : 0;
+	if (n >= sizeof saved) {
+		(void)DeleteFileA(bait);
+		return MUNIT_SKIP;        /* a PATH longer than we can keep */
 	}
+	if (had_path)
+		memcpy(saved, cur, (size_t)n + 1);
 	munit_assert_int(xtc_env_set("PATH", sys, 1), ==, XTC_OK);
 
 	argv[0] = strrchr(bait, '\\') + 1;   /* the bare name, no separator */
@@ -480,8 +486,7 @@ test_win_no_cwd_search(const MunitParameter p[], void *d)
 	munit_assert_int(SetCurrentDirectoryA(dir), !=, 0);
 	rc = xtc_osproc_spawn(&o, &h);
 	munit_assert_int(SetCurrentDirectoryA(prev), !=, 0);
-	if (had_path)
-		(void)xtc_env_set("PATH", saved, 1);
+	(void)_putenv_s("PATH", had_path ? saved : "");
 	(void)DeleteFileA(bait);
 	if (rc == XTC_OK) {
 		(void)xtc_osproc_signal(h, SIGKILL);
@@ -496,8 +501,7 @@ test_win_no_cwd_search(const MunitParameter p[], void *d)
 		return MUNIT_OK;
 	munit_assert_int(xtc_env_set("PATH", dir, 1), ==, XTC_OK);
 	rc = xtc_osproc_spawn(&o, &h);
-	if (had_path)
-		(void)xtc_env_set("PATH", saved, 1);
+	(void)_putenv_s("PATH", had_path ? saved : "");
 	if (rc == XTC_OK) {
 		(void)xtc_osproc_signal(h, SIGKILL);
 		xtc_osproc_destroy(h);
