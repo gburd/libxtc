@@ -41,7 +41,7 @@ orchestration, I/O, storage, observability):
 - [`xtc_dump(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_dump.3) -- crash diagnostics: runtime-state dump, panic, fatal-signal handler
 - [`xtc_env(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_env.3) -- thread-safe environment access, per-thread PRNG, and bounded string copy
 - [`xtc_exec(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_exec.3) -- L2 multi-loop work-stealing executor
-- [`xtc_free(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_free.3) -- public allocation, clock, sleep, and atomic helpers
+- [`xtc_free(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_free.3) -- public allocation, clock, sleep, atomic, and capacity helpers
 - [`xtc_fs(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_fs.3) -- portable synchronous filesystem helpers
 - [`xtc_fsm(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_fsm.3) -- gen_statem-style finite state machine as a process
 - [`xtc_future(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_future.3) -- one-shot awaitable values (futures and promises)
@@ -84,7 +84,7 @@ orchestration, I/O, storage, observability):
 - [`xtc_svr(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_svr.3) -- gen_server-style request/reply server abstraction
 - [`xtc_sync(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_sync.3) -- async synchronisation primitives
 - [`xtc_tail(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_tail.3) -- runtime microscope (individual scheduler-event recording)
-- [`xtc_thread(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_thread.3) -- CPU topology, thread placement, and a plain-thread wait
+- [`xtc_thread(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_thread.3) -- CPU topology, thread placement, power class, and a plain-thread wait
 - [`xtc_tls(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_tls.3) -- TLS over async sockets
 - [`xtc_tnt(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_tnt.3) -- Tina-faithful stackless Isolate layer
 - [`xtc_trace(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_trace.3) -- causal message tracing (libxtc's seq_trace)
