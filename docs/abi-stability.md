@@ -184,7 +184,7 @@ a prefix of it, as an `xtc_inspect_loops` callback does.  (2.4's other ABI chang
 tier: `xtc_batch_async_opts_t` above, reported against
 `xtc_batch_create_async`, and the new experimental headers `xtc_par.h`
 and `xtc_thread.h`.)  Measured at this change: v2026.11.23 to the 2.4
-tree reports status 4, with 0 functions and 0 variables removed, 36
+tree reports status 4, with 0 functions and 0 variables removed, 49
 added (the `XTC_2.4` node), and those 4 changed.
 
 ## Symbol versions and the export set (ENFORCED)
@@ -194,8 +194,8 @@ covers every exported `xtc_*` symbol (`nm -D` shows `xtc_foo@@XTC_2.0`),
 and whose later nodes name the functions each minor release added
 (`XTC_2.2`: `xtc_tnt_send_from` and the rest of 2.2's additions;
 `XTC_2.3`: `xtc_recv_mark`, `xtc_recv_match_since`,
-`xtc_recv_match_ex`; `XTC_2.4`: the 36 functions 2.4 adds, from
-`xtc_aio_dir_read` to `xtc_topology`).  A consumer linked
+`xtc_recv_match_ex`; `XTC_2.4`: the 49 functions 2.4 adds, from
+`xtc_aio_dir_read` to `xtc_xproc_recv_from`).  A consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.
