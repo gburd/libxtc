@@ -139,6 +139,18 @@
  *	                   epoch's value, not its own synchronize, and frees
  *	                   under a reader other writers wait for
  *	                   (test_sim_rcu).
+ *	180  RCU_DOMAIN_CROSS -- rcu.c's synchronize scans the default
+ *	                   domain's readers whatever domain it was asked
+ *	                   about (test_sim_rcu).
+ *	181  RCU_DOMAIN_RECLAIM_CROSS -- rcu.c's reclaimer frees a domain's
+ *	                   batch on another domain's grace period
+ *	                   (test_sim_rcu).
+ *	182  RCU_DOMAIN_SLOT_SHARED -- rcu.c's slot lookup ignores the
+ *	                   domain, so two overlapping read sides on two
+ *	                   domains share one slot (test_sim_rcu).
+ *	183  RCU_DOMAIN_FORK_FIRST_ONLY -- rcu.c's fork child fixes up only
+ *	                   domain 0, so a kept read side on another domain
+ *	                   hangs the child's grace period (test_sim_rcu).
  *	 94  SUP_BACKOFF_NODELAY -- sup.c ignores a child's restart delay
  *	                   (test_sim_sup_backoff).
  *	 95  SUP_BACKOFF_NORESET -- sup.c never resets a child's backoff
@@ -663,6 +675,50 @@
  * saw a freed node", or "oom: did not replay").
  */
 #define XTC_DST_BUG_RCU_NOSLOT_DOUBLE 179
+
+/*
+ * 180 RCU_DOMAIN_CROSS: xtc_rcu_synchronize_d scans the DEFAULT domain's
+ * reader registry rather than the one it was asked about, so a domain's
+ * grace period waits for the wrong set of readers.  Both directions are
+ * wrong: a synchronize of B then waits out A's readers, which is the COST
+ * bug the feature exists to remove, and a synchronize of A ignores A's own
+ * readers, which is a use-after-free (test_sim_rcu's domain phase: "domain
+ * B's grace period waited for domain A's reader", or "reader observed a
+ * FREED/TORN node").
+ */
+#define XTC_DST_BUG_RCU_DOMAIN_CROSS 180
+
+/*
+ * 181 RCU_DOMAIN_RECLAIM_CROSS: the xtc_rcu_retire_async reclaimer proves
+ * a batch safe with a grace period of the DEFAULT domain instead of the
+ * domain the batch was retired in.  Another domain's readers are not this
+ * domain's, so that period waited for nobody who could hold the record:
+ * the reclaimer frees it under a reader (test_sim_rcu's domain phase:
+ * "reader observed a FREED/TORN node").  It is the per-domain form of the
+ * blocker 140 covers for one domain.
+ */
+#define XTC_DST_BUG_RCU_DOMAIN_RECLAIM_CROSS 181
+
+/*
+ * 182 RCU_DOMAIN_SLOT_SHARED: the read side's slot lookup ignores the
+ * domain and returns whatever slot this reader already has, so two
+ * overlapping read sides on different domains share one slot.  The inner
+ * read side then publishes into a slot on the OUTER domain's registry, so
+ * the inner domain's grace period sees no reader and frees under it, and
+ * the inner unlock clears a nesting that is not its own (test_sim_rcu's
+ * domain phase: "reader observed a FREED/TORN node").
+ */
+#define XTC_DST_BUG_RCU_DOMAIN_SLOT_SHARED 182
+
+/*
+ * 183 RCU_DOMAIN_FORK_FIRST_ONLY: a fork child's handler fixes up only
+ * domain 0, leaving every other domain's registry naming the parent's
+ * threads and its parking state as the parent left it.  The child's first
+ * grace period on such a domain then waits for a thread the child does not
+ * have, so it never returns (test_sim_rcu's domain phase, by the run's own
+ * step budget: "did not reach quiescence").
+ */
+#define XTC_DST_BUG_RCU_DOMAIN_FORK_FIRST_ONLY 183
 
 /*
  * 94 SUP_BACKOFF_NODELAY: a supervisor restarts a child with a restart

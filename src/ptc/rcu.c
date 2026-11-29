@@ -701,6 +701,7 @@ static void __rcu_async_stop(void);
 static int __rcu_free_list(struct retired *r);
 static int __rcu_async_busy(void);
 static void __rcu_async_reclaim_domain(struct rcu_state *d);
+static int __rcu_async_other_pending(const struct rcu_state *self);
 
 /*
  * Fiber reader slots.  All fibers of a loop share one OS thread, hence
@@ -1317,6 +1318,22 @@ __rcu_reader_slot(struct rcu_state *d, int create)
 	xtc_task_t *cur = __xtc_current_task();
 	uint32_t gen = xtc_atomic_load_u32(&__rcu_gen, xtc_mo_acquire);
 	struct rcu_self *self;
+	/*
+	 * The plant takes whatever slot this reader already has, ignoring
+	 * the domain, which is the whole point of the per-(reader, domain)
+	 * slot.  Two overlapping read sides on different domains then share
+	 * one slot: the inner one publishes into a slot on the OUTER
+	 * domain's registry, so the inner domain's grace period sees no
+	 * reader and frees under it.
+	 */
+	if (XTC_DST_BUG(XTC_DST_BUG_RCU_DOMAIN_SLOT_SHARED)) {
+		if (cur != NULL && cur->rcu_slot != NULL &&
+		    cur->rcu_gen == gen)
+			return cur->rcu_slot;
+		if (cur == NULL && __rcu_self.slot != NULL &&
+		    __rcu_self.gen == gen)
+			return __rcu_self.slot;
+	}
 	if (cur != NULL) {
 		if (XTC_LIKELY(cur->rcu_slot != NULL &&
 		        cur->rcu_slot_dom == (void *)d &&
@@ -1845,6 +1862,15 @@ __rcu_readers_in(struct rcu_state *d, uint64_t old)
 	struct rcu_tls *t;
 	int in = 0;
 
+	/*
+	 * The plant scans the DEFAULT domain's registry whatever domain it
+	 * was asked about, which is how a per-domain refactor goes wrong in
+	 * one character.  It breaks the feature in both directions at once:
+	 * a period of B waits out A's readers (the cost davros reported) and
+	 * a period of A ignores A's own readers (a use-after-free).
+	 */
+	if (XTC_DST_BUG(XTC_DST_BUG_RCU_DOMAIN_CROSS))
+		d = &__rcu;
 	(void)__xtc_mtx_lock(&__rcu_lock);
 	for (t = d->registry; t != NULL; t = t->next) {
 		uint64_t a =
@@ -1907,23 +1933,36 @@ __rcu_park(struct rcu_state *d, uint64_t old)
  * sched_yield for RCU_SPIN_NS, which covers a short read side, then park
  * (__rcu_park) so a long read side costs the writer no CPU.
  *
- * Returns 1 when the readers drained.  With `bounded` it may instead GIVE
- * UP and return 0, which is what lets the reclaimer rotate over the
- * domains without one domain's stuck reader starving the rest (see
- * __rcu_reclaim_pass).  The bound is one drain ATTEMPT: off a fiber the
- * spin phase and at most one park, so at most RCU_SPIN_NS + RCU_PARK_NS;
- * on a fiber, and on a plain thread beside a simulation run (which does
- * not park), RCU_DRAIN_TURNS turns of the loop.  Both are far more than a
- * drain that is going to succeed needs, so the common case pays nothing
- * for the bound; both are finite, which is the whole point.  An unbounded
- * caller passes 0 and the loop is exactly what it was.
+ * Returns 1 when the readers drained.  With `yield_to_others` it may
+ * instead GIVE UP and return 0, which is what lets the reclaimer rotate
+ * over the domains: it gives up only when ANOTHER domain has retirements
+ * waiting, re-checked after each park (or every RCU_DRAIN_TURNS turns on a
+ * fiber), never on a timer alone.
+ *
+ * Why the test is a re-check and not a bound measured from the start.  A
+ * bound decided when the pass began cannot work: the reclaimer takes
+ * domain A's batch while A is the only domain with work, commits to A's
+ * drain, and only THEN does a retire arrive on B.  A snapshot says
+ * "nothing else is waiting", so the pass waits out A's reader for ever and
+ * B starves -- which is the very hazard the rotation exists to prevent,
+ * reintroduced.  Measured, not reasoned: a probe with a read side held
+ * open on A showed B's epoch never advancing past 1 for 5 s.
+ *
+ * Re-checking also keeps the cost right, which a plain timeout would not.
+ * A writer behind a long reader must not burn CPU: that is what the park
+ * is for, and it is what davros's 5 ms forward step needs (a pass that
+ * gave up every RCU_PARK_NS would re-run the RCU_SPIN_NS spin phase each
+ * time, several percent of a core for the whole read side).  Here a pass
+ * with no other domain waiting parks exactly as it did before domains
+ * existed, and one with another domain waiting gives up after at most one
+ * park, so the other domain waits about RCU_PARK_NS.
  */
 #define RCU_DRAIN_TURNS 64
 static int
-__rcu_drain(struct rcu_state *d, uint64_t old, int bounded)
+__rcu_drain(struct rcu_state *d, uint64_t old, int yield_to_others)
 {
 	int64_t start = 0, now = 0;
-	int spun = 0, turns = 0, parked = 0;
+	int spun = 0, turns = 0;
 
 	while (__rcu_readers_in(d, old)) {
 		if (__xtc_current_task() != NULL) {
@@ -1932,8 +1971,11 @@ __rcu_drain(struct rcu_state *d, uint64_t old, int bounded)
 				xtc_sim_clock_advance(1000);
 			xtc_yield();
 			__xtc_proc_ctx_restore(proc_ctx);
-			if (bounded && ++turns >= RCU_DRAIN_TURNS)
-				return 0;
+			if (yield_to_others && ++turns >= RCU_DRAIN_TURNS) {
+				turns = 0;
+				if (__rcu_async_other_pending(d))
+					return 0;
+			}
 			continue;
 		}
 		/* A plain thread during a simulation run (a device worker
@@ -1943,8 +1985,11 @@ __rcu_drain(struct rcu_state *d, uint64_t old, int bounded)
 		 * dependent point.  It spins, as before the park existed. */
 		if (__xtc_sim_active()) {
 			sched_yield();
-			if (bounded && ++turns >= RCU_DRAIN_TURNS)
-				return 0;
+			if (yield_to_others && ++turns >= RCU_DRAIN_TURNS) {
+				turns = 0;
+				if (__rcu_async_other_pending(d))
+					return 0;
+			}
 			continue;
 		}
 		if (!spun) {
@@ -1955,10 +2000,9 @@ __rcu_drain(struct rcu_state *d, uint64_t old, int bounded)
 			sched_yield();
 			continue;
 		}
-		if (bounded && parked)
-			return 0;
 		__rcu_park(d, old);
-		parked = 1;
+		if (yield_to_others && __rcu_async_other_pending(d))
+			return 0;
 	}
 	return 1;
 }
@@ -2034,16 +2078,17 @@ __rcu_drain(struct rcu_state *d, uint64_t old, int bounded)
  * can read r + 2 while both of the calls that advanced it still wait
  * for a reader that holds r.
  *
- * `bounded` passes the bound through to __rcu_drain: the call may then
- * return WITHOUT having drained, which it reports by returning 0 rather
- * than its new_e.  Only the reclaimer's rotation uses it, and a 0 return
- * is what makes it move on to another domain rather than block here.  A 0
- * return proves nothing and must free nothing, which is why the reclaim
- * below is skipped as well: the epoch was advanced (that is harmless and
- * never undone, the epoch only rises), but this call waited out no reader.
+ * `yield_to_others` passes the give-up test through to __rcu_drain: the
+ * call may then return WITHOUT having drained, which it reports by
+ * returning 0 rather than its new_e.  Only the reclaimer's rotation uses
+ * it, and a 0 return is what makes the reclaimer move on to another domain
+ * rather than block here.  A 0 return proves nothing and must free nothing,
+ * which is why the reclaim below is skipped as well: the epoch was advanced
+ * (that is harmless and never undone, the epoch only rises), but this call
+ * waited out no reader.
  */
 static uint64_t
-__rcu_synchronize_b(struct rcu_state *d, int bounded)
+__rcu_synchronize_b(struct rcu_state *d, int yield_to_others)
 {
 	uint64_t old, new_e;
 	struct retired *to_free, *r, **pp;
@@ -2067,7 +2112,7 @@ __rcu_synchronize_b(struct rcu_state *d, int bounded)
 
 	/* Wait for all readers active in epoch <= old to drain.
 	 * (Readers see the new epoch on their next read_lock.) */
-	if (!__rcu_drain(d, old, bounded))
+	if (!__rcu_drain(d, old, yield_to_others))
 		return 0;
 
 	if (new_e < 2)
@@ -2339,13 +2384,11 @@ __rcu_async_freed(int n)
  * Take one domain's pending list as the reclaimer's batch for that domain,
  * scanning the domains in ROTATION from __rcu_async.next_dom.  Returns the
  * batch and names its domain through *out_d, or NULL when no domain has
- * anything pending.  *out_more says whether ANOTHER domain also has work,
- * which is what decides whether the pass bounds its drain (see
- * __rcu_reclaim_pass).  __rcu_async.lock held.
+ * anything pending.  __rcu_async.lock held.
  *
  * The rotation starts one PAST the domain taken, so the next pass reaches a
  * different domain first.  That is half of the starvation argument in
- * __rcu_reclaim_pass; the bounded drain is the other half.
+ * __rcu_reclaim_pass; the drain's give-up test is the other half.
  *
  * The order is by ARRAY INDEX, never by pointer value, so two runs of one
  * seed under the simulator reclaim in the same order (the replay check in
@@ -2353,30 +2396,24 @@ __rcu_async_freed(int n)
  * bug this avoids).
  */
 static struct retired *
-__rcu_async_take(struct rcu_state **out_d, int *out_more)
+__rcu_async_take(struct rcu_state **out_d)
 {
-	struct rcu_state *d = NULL;
-	struct retired *batch = NULL;
 	int i, di;
 
-	*out_more = 0;
 	for (i = 0; i < XTC_RCU_DOMAINS; i++) {
 		di = (__rcu_async.next_dom + i) % XTC_RCU_DOMAINS;
-		if (__rcu_domains[di].async_head == NULL)
-			continue;
-		if (d == NULL) {
-			d = &__rcu_domains[di];
-			batch = d->async_head;
+		if (__rcu_domains[di].async_head != NULL) {
+			struct rcu_state *d = &__rcu_domains[di];
+			struct retired *batch = d->async_head;
 			d->async_head = NULL;
 			d->async_batch = batch;
 			__rcu_async.next_dom = (di + 1) % XTC_RCU_DOMAINS;
-		} else {
-			*out_more = 1;
-			break;
+			*out_d = d;
+			return batch;
 		}
 	}
-	*out_d = d;
-	return batch;
+	*out_d = NULL;
+	return NULL;
 }
 
 /* 1 while any domain has a record pending or a batch in a pass.
@@ -2391,6 +2428,32 @@ __rcu_async_any_pending(void)
 		    __rcu_domains[di].async_batch != NULL)
 			return 1;
 	return 0;
+}
+
+/*
+ * 1 while a domain OTHER than `self` has retirements waiting for the
+ * reclaimer.  This is what a drain inside a reclaimer pass re-checks to
+ * decide whether to give up and let the rotation move on, so it is called
+ * from the drain loop and takes __rcu_async.lock itself.
+ *
+ * It is re-read rather than passed in from the start of the pass, because
+ * the work it asks about can ARRIVE during the pass: see the argument in
+ * __rcu_drain.
+ */
+static int
+__rcu_async_other_pending(const struct rcu_state *self)
+{
+	int di, other = 0;
+
+	(void)__xtc_mtx_lock(&__rcu_async.lock);
+	for (di = 0; di < XTC_RCU_DOMAINS; di++)
+		if (&__rcu_domains[di] != self &&
+		    __rcu_domains[di].async_head != NULL) {
+			other = 1;
+			break;
+		}
+	(void)__xtc_mtx_unlock(&__rcu_async.lock);
+	return other;
 }
 
 /*
@@ -2429,37 +2492,40 @@ __rcu_async_any_pending(void)
  * domain would leak every other model's memory.  Three things together
  * bound it:
  *
- * - `other_work` says another domain also has records pending.  Only then
- *   is the drain BOUNDED (__rcu_synchronize_b with bounded = 1), so a pass
- *   that cannot drain gives up after the spin phase and one park, about
- *   RCU_SPIN_NS + RCU_PARK_NS, and returns 0.  With nothing else waiting
- *   the drain is UNBOUNDED, exactly as it was before domains existed, so
- *   the one-domain case keeps parking rather than spinning on a retry loop
- *   and costs no CPU behind a long reader.
+ * - the drain GIVES UP when another domain has retirements waiting, which
+ *   it RE-CHECKS as it waits (__rcu_async_other_pending, after each park)
+ *   rather than deciding once at the start.  That is the correction a probe
+ *   forced: with the test taken as a snapshot when the batch was taken, the
+ *   reclaimer commits to A's drain while A is the only domain with work,
+ *   and a retire that arrives on B afterwards waits for ever -- measured,
+ *   B's epoch never left 1 for 5 s with a read side held on A.  Re-checking
+ *   also keeps the common case cheap: with nothing else waiting the drain
+ *   parks exactly as it did before domains existed, so a writer behind a
+ *   long reader still costs no CPU;
  * - __rcu_async_take rotates, so the next pass starts at the domain AFTER
- *   this one and reaches every other domain before coming back.
+ *   this one and reaches every other domain before coming back;
  * - a 0 return puts the batch back on the domain's pending list rather than
  *   dropping it, so nothing is lost: the records are tried again, once per
  *   trip round the rotation.
  *
  * So a domain with a stuck reader delays only its OWN reclamation, and
- * costs the others one bounded drain attempt per trip.  The alternative the
+ * costs the others about one RCU_PARK_NS per trip.  The alternative the
  * design named -- parking on the union of the domains' condvars -- needs one
  * shared condvar, which would undo the per-domain parking that makes a
- * domain's writer deaf to another domain's readers, so the timed park is the
- * right one.
+ * domain's writer deaf to another domain's readers, so the timed park plus
+ * the re-check is the right one.
  *
- * Progress, since a bounded drain can fail: a pass that returns 0 leaves the
- * epoch advanced (harmless, the epoch only rises) and the batch pending, and
- * the reclaimer loop does not sleep while anything is pending, so it keeps
- * trying.  A trip round the rotation costs at most one bounded attempt per
- * domain with work, so the retry loop is paced by RCU_PARK_NS rather than
- * spinning.  The one thing that does not finish is a domain whose reader
- * never leaves, which is the application's doing and which no reclaimer can
- * fix.
+ * Progress, since a drain can now return without draining: a pass that
+ * returns 0 leaves the epoch advanced (harmless, the epoch only rises) and
+ * the batch pending, and the reclaimer loop does not sleep while anything is
+ * pending, so it keeps trying.  A give-up happens only when another domain
+ * has work, i.e. only when there is something else to make progress on, so
+ * the loop cannot spin between two stuck domains without each park.  The one
+ * thing that does not finish is a domain whose reader never leaves, which is
+ * the application's doing and which no reclaimer can fix.
  */
 static int
-__rcu_reclaim_pass(struct rcu_state *d, struct retired *batch, int other_work)
+__rcu_reclaim_pass(struct rcu_state *d, struct retired *batch)
 {
 	struct retired *r, *last;
 	uint64_t newest = 0, new_e;
@@ -2482,7 +2548,7 @@ __rcu_reclaim_pass(struct rcu_state *d, struct retired *batch, int other_work)
 		struct rcu_state *sd =
 		    XTC_DST_BUG(XTC_DST_BUG_RCU_DOMAIN_RECLAIM_CROSS)
 		    ? &__rcu : d;
-		while ((new_e = __rcu_synchronize_b(sd, other_work)) != 0) {
+		while ((new_e = __rcu_synchronize_b(sd, 1)) != 0) {
 			if (new_e >= newest + 2) {
 				ok = 1;
 				break;
@@ -2518,7 +2584,6 @@ __rcu_reclaimer(void *arg)
 {
 	struct rcu_state *d;
 	struct retired *batch;
-	int more;
 
 	(void)arg;
 	(void)__os_thread_setname("xtc-rcu-reclaim");
@@ -2531,11 +2596,11 @@ __rcu_reclaimer(void *arg)
 			    &__rcu_async.lock);
 			__rcu_async.sleeping = 0;
 		}
-		batch = __rcu_async_take(&d, &more);
+		batch = __rcu_async_take(&d);
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		if (batch == NULL)
 			return NULL; /* stop, nothing left */
-		(void)__rcu_reclaim_pass(d, batch, more);
+		(void)__rcu_reclaim_pass(d, batch);
 	}
 }
 #else
@@ -2554,18 +2619,17 @@ __rcu_reclaimer_fiber(void *arg)
 {
 	struct rcu_state *d;
 	struct retired *batch;
-	int more;
 
 	(void)arg;
 	for (;;) {
 		(void)__xtc_mtx_lock(&__rcu_async.lock);
-		batch = __rcu_async_take(&d, &more);
+		batch = __rcu_async_take(&d);
 		if (batch == NULL)
 			__rcu_async.running = 0;
 		(void)__xtc_mtx_unlock(&__rcu_async.lock);
 		if (batch == NULL)
 			return 0;
-		(void)__rcu_reclaim_pass(d, batch, more);
+		(void)__rcu_reclaim_pass(d, batch);
 	}
 }
 #endif

@@ -2242,6 +2242,211 @@ test_domain_recycle_cached_slot(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The reclaimer, per domain.  Three properties, each its own case:
+ * a batch is freed on its OWN domain's grace period; a domain whose reader
+ * never leaves does not starve another domain's reclamation; and the
+ * records of several domains all get freed.
+ */
+static int g_ra_freed_a, g_ra_freed_b;
+static void
+ra_free_a(void *p)
+{
+	(void)p;
+	xtc_atomic_fetch_add_i32(&g_ra_freed_a, 1, xtc_mo_relaxed);
+}
+static void
+ra_free_b(void *p)
+{
+	(void)p;
+	xtc_atomic_fetch_add_i32(&g_ra_freed_b, 1, xtc_mo_relaxed);
+}
+
+/* Wait up to ns for *flag to reach want; returns what it reached. */
+static int
+ra_wait_count(int *flag, int want, int64_t ns)
+{
+	int64_t deadline = xtc_clock_mono() + ns;
+	while (xtc_atomic_load_i32(flag, xtc_mo_seq_cst) < want &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	return xtc_atomic_load_i32(flag, xtc_mo_seq_cst);
+}
+
+/*
+ * THE STARVATION PROPERTY, which is what the rotation and the bounded
+ * drain exist for.  A read side on domain A is held open for the whole
+ * test, with a record retired on A behind it; a record retired on B must
+ * still be freed.  Without the rotation the reclaimer blocks in A's drain
+ * for ever and B's record leaks; with it, B's reclamation is independent.
+ *
+ * It also checks the other half: A's record is NOT freed while A's reader
+ * is inside (that would be the use-after-free), and IS freed once it
+ * leaves.
+ */
+static MunitResult
+test_domain_async_no_starve(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *b = NULL;
+	static int obj_a, obj_b, obj_b2;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ra_freed_b, 0, xtc_mo_seq_cst);
+
+	/* A's reader, held open: this is the domain that cannot drain. */
+	xtc_rcu_read_lock_d(a);
+	munit_assert_int(xtc_rcu_retire_async_d(a, &obj_a, ra_free_a), ==,
+	    XTC_OK);
+	/* B's records must be freed anyway, and more than once, so a single
+	 * lucky pass before A's reader arrived cannot explain it. */
+	munit_assert_int(xtc_rcu_retire_async_d(b, &obj_b, ra_free_b), ==,
+	    XTC_OK);
+	munit_assert_int(ra_wait_count(&g_ra_freed_b, 1,
+	    5000LL * 1000 * 1000), ==, 1);
+	munit_assert_int(xtc_rcu_retire_async_d(b, &obj_b2, ra_free_b), ==,
+	    XTC_OK);
+	munit_assert_int(ra_wait_count(&g_ra_freed_b, 2,
+	    5000LL * 1000 * 1000), ==, 2);
+	/* And A's record is still held, because A's reader is inside. */
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed_a, xtc_mo_seq_cst),
+	    ==, 0);
+
+	/* Let A's reader go: A's record is freed too. */
+	xtc_rcu_read_unlock_d(a);
+	munit_assert_int(ra_wait_count(&g_ra_freed_a, 1,
+	    5000LL * 1000 * 1000), ==, 1);
+
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/*
+ * A batch retired on A must be freed by a grace period of A.  The shape
+ * that catches the wrong domain: a reader of A is inside when the record
+ * is retired, so a reclaimer that proved its batch safe on ANY other
+ * domain's period would free it under that reader.  Here B's periods are
+ * made to run (a retire on B, repeatedly) while A's reader holds on.
+ */
+static MunitResult
+test_domain_async_own_period(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL, *b = NULL;
+	static int obj_a, obj_b[8];
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ra_freed_b, 0, xtc_mo_seq_cst);
+
+	xtc_rcu_read_lock_d(a);
+	munit_assert_int(xtc_rcu_retire_async_d(a, &obj_a, ra_free_a), ==,
+	    XTC_OK);
+	/* Drive B hard: its grace periods come and go, and A's record must
+	 * not ride on any of them. */
+	for (i = 0; i < 8; i++) {
+		munit_assert_int(xtc_rcu_retire_async_d(b, &obj_b[i],
+		    ra_free_b), ==, XTC_OK);
+		xtc_rcu_synchronize_d(b);
+		xtc_rcu_synchronize_d(b);
+	}
+	munit_assert_int(ra_wait_count(&g_ra_freed_b, 8,
+	    5000LL * 1000 * 1000), ==, 8);
+	/* B's eight are gone; A's one is not, because A's reader is in. */
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed_a, xtc_mo_seq_cst),
+	    ==, 0);
+	xtc_rcu_read_unlock_d(a);
+	munit_assert_int(ra_wait_count(&g_ra_freed_a, 1,
+	    5000LL * 1000 * 1000), ==, 1);
+
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* Records spread over many domains are all reclaimed: the rotation reaches
+ * every domain, not just the first few. */
+static MunitResult
+test_domain_async_many(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *dm[DOM_MANY];
+	static int obj[DOM_MANY];
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
+	for (i = 0; i < DOM_MANY; i++) {
+		dm[i] = NULL;
+		munit_assert_int(xtc_rcu_domain_create(&dm[i]), ==, XTC_OK);
+	}
+	for (i = 0; i < DOM_MANY; i++)
+		munit_assert_int(xtc_rcu_retire_async_d(dm[i], &obj[i],
+		    ra_free_a), ==, XTC_OK);
+	munit_assert_int(ra_wait_count(&g_ra_freed_a, DOM_MANY,
+	    10000LL * 1000 * 1000), ==, DOM_MANY);
+	for (i = 0; i < DOM_MANY; i++)
+		munit_assert_int(xtc_rcu_domain_destroy(dm[i]), ==, XTC_OK);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* destroy drains what retire_async left pending on that domain, so the
+ * memory is gone when it returns (the davros sequence: unload, destroy). */
+static MunitResult
+test_domain_async_destroy_drains(const MunitParameter p[], void *d)
+{
+	xtc_rcu_domain_t *a = NULL;
+	static int obj1, obj2;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_retire_async_d(a, &obj1, ra_free_a), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_rcu_retire_async_d(a, &obj2, ra_free_a), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
+	/* Not "eventually": by the time destroy returned. */
+	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed_a, xtc_mo_seq_cst),
+	    ==, 2);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
+/* A NULL domain is the default domain here too, and the global
+ * xtc_rcu_retire_async is the same list. */
+static MunitResult
+test_domain_async_null_is_default(const MunitParameter p[], void *d)
+{
+	static int obj1, obj2;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_retire_async_d(NULL, &obj1, ra_free_a), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_rcu_retire_async(&obj2, ra_free_a), ==, XTC_OK);
+	munit_assert_int(ra_wait_count(&g_ra_freed_a, 2,
+	    5000LL * 1000 * 1000), ==, 2);
+	munit_assert_int(xtc_rcu_retire_async_d(NULL, NULL, ra_free_a), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_rcu_retire_async_d(NULL, &obj1, NULL), ==,
+	    XTC_E_INVAL);
+	xtc_rcu_fini();
+	return MUNIT_OK;
+}
+
 #if !defined(_WIN32)
 /* After fork() the child's retire_async starts its own reclaimer, which
  * also frees what was pending in the parent's copy. */
@@ -4592,6 +4797,16 @@ static MunitTest tests[] = {
 	{ "/domain_null_is_default", test_domain_null_is_default, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/domain_recycle_cached_slot", test_domain_recycle_cached_slot,
+	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_async_no_starve", test_domain_async_no_starve, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_async_own_period", test_domain_async_own_period, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_async_many", test_domain_async_many, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_async_destroy_drains", test_domain_async_destroy_drains,
+	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/domain_async_null_is_default", test_domain_async_null_is_default,
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
