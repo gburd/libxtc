@@ -237,7 +237,9 @@ XTC_API void __os_futex_wake(uint32_t *addr, int n);
  * Pin the CALLING thread to the n CPUs in cpus[].
  *
  * PUBLIC: int __os_thread_set_cpus __P((const int *, int));
+ * PUBLIC: int __os_thread_set_qos __P((int));
  */
 XTC_API int __os_thread_set_cpus(const int *cpus, int n);
+XTC_API int __os_thread_set_qos(int cls);
 
 #endif /* XTC_OS_THREAD_H */

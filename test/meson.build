@@ -33,6 +33,7 @@ munit_tests = [
   # M2
   ['bdev', 'm2'], ['io_lifecycle', 'm2'], ['io_uring_setup', 'm2'], ['io_uring_poll', 'm2'], ['io_fault_inject', 'm2'], ['io_common_edge', 'm2'],
   ['net', 'm2'], ['net_frame', 'm2'], ['net_udp', 'm2'], ['net_sigpipe', 'm2'],
+  ['net_inherit', 'm2'], ['net_dial_deadline', 'm2'],
   # M3
   ['loop', 'm3'], ['task', 'm3'], ['waker', 'm3'], ['timer', 'm3'],
   # M4

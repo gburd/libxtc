@@ -316,3 +316,9 @@ xtc_mem_max(void)
 {
 	return __os_mem_max();
 }
+
+int
+xtc_mem_avail(int64_t *out_bytes)
+{
+	return (int)__os_mem_avail(out_bytes);
+}

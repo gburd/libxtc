@@ -61,6 +61,10 @@ typedef struct xtc_par_opts {
 	int         chunks_per_worker; /* chunk count per worker when xtc_par_run's
 	                                * chunk is 0; default 8 */
 	const char *name;              /* thread names, xtc_inspect; default "par" */
+	int         qos;               /* xtc_qos_class_t for the pool threads;
+	                                * 0 (XTC_QOS_DEFAULT) leaves them as the
+	                                * system decides.  See xtc_thread_set_qos
+	                                * (xtc_thread.h). */
 } xtc_par_opts_t;
 
 #define XTC_PAR_OPTS_INIT { .size = sizeof(xtc_par_opts_t), .spin_ns = -1 }

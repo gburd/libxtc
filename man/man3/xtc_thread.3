@@ -6,14 +6,17 @@
 .Sh NAME
 .Nm xtc_topology ,
 .Nm xtc_thread_set_cpus ,
+.Nm xtc_thread_set_qos ,
 .Nm xtc_thrd_wait
-.Nd CPU topology, thread placement, and a plain-thread wait
+.Nd CPU topology, thread placement, power class, and a plain-thread wait
 .Sh SYNOPSIS
 .In xtc_thread.h
 .Ft int
 .Fn xtc_topology "xtc_topo_cpu_t *out" "int max"
 .Ft int
 .Fn xtc_thread_set_cpus "const int *cpus" "int n"
+.Ft int
+.Fn xtc_thread_set_qos "int cls"
 .Ft int
 .Fn xtc_thrd_wait "xtc_wait_item_t *items" "int n" "int64_t timeout_ns" "int *out_ready"
 .Sh DESCRIPTION
@@ -90,6 +93,61 @@ lets the
 OS thread run only on
 .Fa cpus Ns [0.. Ns Fa n ) .
 Called on a loop thread, it moves every fiber of the loop.
+.Pp
+.Fn xtc_thread_set_qos
+puts the
+.Em calling
+OS thread in power/performance class
+.Fa cls :
+.Dv XTC_QOS_PERFORMANCE
+asks not to be throttled or demoted,
+.Dv XTC_QOS_EFFICIENT
+asks for the opposite, and
+.Dv XTC_QOS_DEFAULT
+leaves the decision to the system.
+Only two platforms have a per-thread class, and the mechanisms differ:
+Windows
+.Pq Fn SetThreadInformation ThreadPowerThrottling
+and macOS
+.Pq Fn pthread_set_qos_class_self_np .
+Everywhere else, Linux included, the call is
+.Er XTC_E_NOSYS :
+Linux has no per-thread power class, and mapping onto
+.Xr nice 2
+would make the call mean a different thing on the platform most
+consumers run.
+.Pp
+It is worth setting where it exists.  Windows applies EcoQoS -- E-cores,
+clocked down -- to any process that is not in the foreground, which
+includes everything run over ssh, and a compute thread so throttled runs
+at a fraction of its speed: a davros decode loop measured 14.4 tok/s
+against 34.3, and prefill 44 against 119, on a Core Ultra 7 258V.
+On Apple Silicon the class is the only placement lever at all, since
+macOS does not pin
+.Pq Fn xtc_thread_set_cpus No is Er XTC_E_NOSYS No there :
+.Dv XTC_QOS_PERFORMANCE
+biases onto the P-cores and
+.Dv XTC_QOS_EFFICIENT
+onto the E-cores.
+.Pp
+The class is per THREAD on purpose, so a server can keep its compute
+threads fast and its housekeeping threads efficient; a process-wide
+setting cannot say that.
+For the threads libxtc itself starts, set the class in the owner's
+options --
+.Va xtc_exec_opts_t.qos
+for the loop threads,
+.Va xtc_par_opts_t.qos
+for a
+.Xr xtc_par 3
+pool -- and each thread applies it to itself as it starts.  Calling
+.Fn xtc_thread_set_qos
+from a fiber instead would class whichever loop thread the fiber happens
+to be running on, which is not the same thing.
+.Pp
+.Dv XTC_QOS_EFFICIENT
+is a request, not a cap: nothing stops the scheduler from running the
+thread at full speed anyway, and nothing here bounds CPU time.
 .Pp
 .Fn xtc_thrd_wait
 blocks the calling OS thread, one that runs no loop (a device's waiter
@@ -209,6 +267,25 @@ run on (offline, outside the process's cpuset, or 1024 and above on
 Linux and FreeBSD), and the thread's mask is then unchanged; or
 .Er XTC_E_NOSYS
 where the platform cannot pin to that set.
+.Pp
+.Fn xtc_thread_set_qos
+returns
+.Er XTC_OK ;
+.Er XTC_E_INVAL
+for a class that is not one of the three, which it answers before
+touching the platform, so a typo never reads as
+.Er XTC_E_NOSYS ;
+or
+.Er XTC_E_NOSYS
+where the platform has no per-thread class.
+.Fn xtc_exec_create
+and
+.Fn xtc_par_create
+return
+.Er XTC_E_INVAL
+for an undefined
+.Va qos ,
+before starting any thread.
 .Sh EXAMPLES
 One pool thread per performance core, skipping SMT siblings:
 .Bd -literal -offset indent
@@ -259,6 +336,8 @@ return
 .Er XTC_E_NOSYS :
 macOS names no core or performance level per logical CPU and has no
 hard affinity.
+.Fn xtc_thread_set_qos
+is the placement lever there.
 .El
 .Sh SIMULATION
 The topology differs between hosts and changes at runtime, so under the
@@ -293,6 +372,9 @@ sharing one L2
 then checks its set against that host
 .Pq Er XTC_E_INVAL No for a CPU outside 0 to 7
 and pins nothing.
+.Fn xtc_thread_set_qos
+likewise validates its class and applies none, so a seeded run does not
+depend on the host's scheduler.
 .Fn xtc_thrd_wait
 waits in the kernel, so it is not simulated: under a simulation run a
 device thread that calls it blocks for real, outside the seed, like any

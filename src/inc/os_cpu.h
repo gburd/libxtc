@@ -22,6 +22,7 @@
  * PUBLIC: int __os_numa_node_of_cpu __P((int));
  * PUBLIC: int __os_numa_current_node __P((void));
  * PUBLIC: int64_t __os_mem_max __P((void));
+ * PUBLIC: int64_t __os_mem_avail __P((int64_t *));
  */
 XTC_API int __os_ncpus(void);
 XTC_API int __os_ncpus_perf(void);
@@ -31,6 +32,7 @@ XTC_API int __os_numa_nnodes(void);
 XTC_API int __os_numa_node_of_cpu(int cpu);
 XTC_API int __os_numa_current_node(void);
 XTC_API int64_t __os_mem_max(void);
+XTC_API int64_t __os_mem_avail(int64_t *out);
 
 /*
  * Internal / test hooks (Linux only), so cgroup v2 handling is

@@ -20,6 +20,7 @@
 .Nm xtc_numa_node_of_cpu ,
 .Nm xtc_numa_current_node ,
 .Nm xtc_mem_max ,
+.Nm xtc_mem_avail ,
 .Nm xtc_sleep_ns
 .Nd public allocation, clock, sleep, atomic, and capacity helpers
 .Sh SYNOPSIS
@@ -56,6 +57,8 @@
 .Fn xtc_numa_current_node "void"
 .Ft int64_t
 .Fn xtc_mem_max "void"
+.Ft int
+.Fn xtc_mem_avail "int64_t *out_bytes"
 .Sh DESCRIPTION
 These are the public complement to the library's internal portability
 layer: a CONSUMER of libxtc uses only these
@@ -178,6 +181,52 @@ what this process or its neighbours already hold, so a caller takes a
 fraction of it rather than all of it.
 It is safe from any thread and is not cached either: a call reads the
 cgroup chain, about 18 microseconds on the host above.
+.Pp
+.Fn xtc_mem_avail
+writes to
+.Fa out_bytes
+how much more memory the process can take right now.
+Where
+.Fn xtc_mem_max
+is the ceiling, this subtracts what is already in use, so it is the
+number to size a cache, a batch or a buffer pool against when the answer
+must hold on a machine that is already busy.
+What each platform reads:
+.Bl -tag -width "FreeBSD, DragonFly" -offset indent
+.It Linux
+.Pa /proc/meminfo
+.Va MemAvailable
+-- the kernel's own estimate of what an allocation can get without
+swapping -- capped by the tightest
+.Pq Va memory.max No minus Va memory.current
+along the process's cgroup v2 chain, the same chain
+.Fn xtc_mem_max
+walks.
+Both halves matter inside a container: the host may have memory the
+cgroup may not use, and the cgroup may have headroom the host cannot
+supply.  A cgroup already over its limit reports 0, not a negative
+number.
+.It FreeBSD, DragonFly
+The free, inactive and laundry page counts
+.Pq Va vm.stats.vm ,
+the pages the pager can take back without writing anything out.
+.It macOS
+.Fn host_statistics64 Ns 's
+free, inactive and purgeable pages.  Speculative pages are already
+counted inside the free count, so they are not added twice.
+.It illumos
+The
+.Va freemem
+kstat.
+.It Windows
+.Fn GlobalMemoryStatusEx Ns 's
+.Va ullAvailPhys .
+.El
+.Pp
+It is an ESTIMATE of a moving quantity: another process can take the
+memory between the call and the allocation, so leave a margin instead of
+allocating the whole figure.
+Same cost class as the calls above.
 Size the budget once at start-up.
 .Sh RETURN VALUES
 .Fn xtc_free
@@ -231,6 +280,23 @@ None of these fail.
 returns the cap in bytes, or 0 when the platform reports nothing usable.
 A caller must treat 0 as "unknown" and fall back to a budget of its own
 rather than compute one from it.
+.Pp
+.Fn xtc_mem_avail
+returns
+.Dv XTC_OK ,
+.Er XTC_E_INVAL
+for a NULL
+.Fa out_bytes ,
+or
+.Er XTC_E_NOSYS
+where the platform gives no usable answer.
+It never guesses: a figure that errs on the optimistic side is worse
+than none, since a consumer that read the host's TOTAL memory as
+"available" sized its cache into swap.  Treat
+.Er XTC_E_NOSYS
+as "decide without this" and leave
+.Fa out_bytes
+unused.
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
 removed in 3.0; see
@@ -250,4 +316,6 @@ same arguments; blocks the OS thread (in a fiber use xtc_proc_sleep).
 .Xr xtc_thread 3 Pq Fn xtc_topology
 .Sh HISTORY
 .Fn xtc_mem_max
+and
+.Fn xtc_mem_avail
 appeared in xtc 2.4.

@@ -45,6 +45,9 @@ typedef struct xtc_run_class *xtc_exec_class_t;
 typedef struct xtc_exec_opts {
 	size_t size;    /* sizeof(xtc_exec_opts_t): XTC_EXEC_OPTS_INIT */
 	int    n_loops; /* loops (one OS thread each); <= 0: one per CPU */
+	int    qos;     /* xtc_qos_class_t for the loop threads; 0
+	                 * (XTC_QOS_DEFAULT) keeps the library's own choice.
+	                 * See xtc_thread_set_qos (xtc_thread.h). */
 } xtc_exec_opts_t;
 
 #define XTC_EXEC_OPTS_INIT { .size = sizeof(xtc_exec_opts_t) }

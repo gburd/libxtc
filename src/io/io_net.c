@@ -55,6 +55,7 @@ __net_io_chunk(size_t remaining)
 #if defined(_WIN32)
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
+#  include <mstcpip.h>     /* SIO_KEEPALIVE_VALS, struct tcp_keepalive */
 #  include <afunix.h>      /* AF_UNIX / struct sockaddr_un (Windows 10+) */
 #  include <io.h>
    /* Map errno-style codes to WSA. */
@@ -127,6 +128,55 @@ __win_wsa_init(void)
 #  define WSA_INIT_ONCE() __win_wsa_init()
 #else
 #  define WSA_INIT_ONCE() ((void)0)
+#endif
+
+/*
+ * ----- handle inheritance: the Windows FD_CLOEXEC -----
+ *
+ * A Windows socket handle made by socket(2) is INHERITABLE, so any
+ * CreateProcess with bInheritHandles TRUE hands the child every socket
+ * this process holds.  A listening socket so captured stays alive for
+ * the child's whole lifetime: the server that exits cannot rebind its
+ * port, and a client's connect is completed by the kernel and then hangs
+ * with nobody to accept it.  POSIX never had this because
+ * xtc_net_setnonblock sets FD_CLOEXEC, so the two sides differed
+ * (davros, whose update check runs curl.exe, hit the hang).
+ *
+ * __net_socket is the only place this file creates a socket.  On Windows
+ * it is WSASocketW with WSA_FLAG_NO_HANDLE_INHERIT, which clears
+ * inheritance as part of the creating call, leaving no window in which a
+ * concurrent CreateProcess on another thread could capture the handle --
+ * the window a socket() followed by SetHandleInformation would have.
+ * WSA_FLAG_OVERLAPPED is what plain socket() implies, and the IOCP
+ * backend's AFD poll needs it, so passing it keeps every socket here
+ * registrable.
+ *
+ * accept(2) takes no flags and returns a fresh inheritable handle
+ * (inheritance belongs to the handle, not to the listener's options), so
+ * an accepted socket needs __net_noinherit and does carry that small
+ * race.  AcceptEx would close it, but it fills a socket the caller
+ * created and belongs to a different I/O model than this file's.
+ */
+#if defined(_WIN32)
+static int
+__net_socket(int af, int type, int proto)
+{
+	SOCKET s;
+
+	s = WSASocketW(af, type, proto, NULL, 0,
+	    WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+	return s == INVALID_SOCKET ? -1 : (int)s;
+}
+
+static void
+__net_noinherit(int fd)
+{
+	(void)SetHandleInformation((HANDLE)(uintptr_t)fd,
+	    HANDLE_FLAG_INHERIT, 0);
+}
+#else
+#  define __net_socket(af, type, proto)  socket((af), (type), (proto))
+#  define __net_noinherit(fd)            ((void)(fd))
 #endif
 
 int
@@ -316,87 +366,195 @@ __xtc_net_close_charged(int fd)
 
 /* ----- TCP knobs ----------------------------------------- */
 
-int
-xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *uopts)
+/*
+ * The keepalive and timeout knobs are spelled differently on every
+ * platform, and through 2.3 io_net.c set them only under the LINUX
+ * names, so on macOS, Windows and (for user_timeout_ms) the BSDs the
+ * fields were silently ignored: a peer that vanished without a FIN was
+ * found after the OS default, about two hours, instead of the tens of
+ * seconds the caller asked for (davros sets them on every accepted HTTP
+ * connection and on its RPC-worker connection, report 25.8).
+ *
+ * What each platform has:
+ *   Linux, illumos  TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT.  illumos
+ *                   carries those Linux-compatible aliases (and its own
+ *                   older TCP_KEEPALIVE_THRESHOLD / _ABORT_THRESHOLD in
+ *                   milliseconds, which the aliases cover).
+ *   FreeBSD etc.    the same three, no TCP_USER_TIMEOUT.
+ *   macOS           idle is TCP_KEEPALIVE, not TCP_KEEPIDLE; it has
+ *                   TCP_KEEPINTVL and TCP_KEEPCNT under their own names.
+ *                   NB: all three sit behind _DARWIN_C_SOURCE, which
+ *                   xtc_int.h defines.
+ *   Windows         SIO_KEEPALIVE_VALS sets idle and interval TOGETHER,
+ *                   in milliseconds, and has no count (the stack uses
+ *                   its own); 1709 and later also accept TCP_KEEPIDLE,
+ *                   TCP_KEEPINTVL and TCP_KEEPCNT in seconds.  We take
+ *                   the ioctl, which every supported Windows has, and
+ *                   fill whichever of idle and interval the caller gave
+ *                   from the socket's current values for the other.
+ *
+ * __net_apply_opts reports what it actually set through a bitmask of
+ * XTC_TCP_APPLIED_*, so a caller can tell a set option from a silent
+ * no-op (xtc_net_apply_tcp_opts_ex).  A knob the caller left at 0 is
+ * never counted as applied; a knob the platform lacks, or whose
+ * setsockopt failed, is left out of the mask.
+ */
+
+/* Set one int-valued socket option, and record it in *mask on success. */
+static void
+__net_set_int(int fd, int level, int optname, int value, uint32_t bit,
+    uint32_t *mask)
+{
+	if (setsockopt(fd, level, optname, (const char *)&value,
+	    sizeof value) == 0)
+		*mask |= bit;
+}
+
+#if defined(_WIN32)
+/*
+ * Windows idle/interval through SIO_KEEPALIVE_VALS, which is all-or-
+ * nothing: it takes both values at once, so a caller who set only one of
+ * them needs a value for the other.  Read the live ones where the SDK
+ * exposes them (TCP_KEEPIDLE / TCP_KEEPINTVL, Windows 10 1709), else use
+ * the stack's documented defaults, 2 h and 1 s.
+ */
+static void
+__net_win_keepalive(int fd, int idle_s, int intvl_s, uint32_t *mask)
+{
+	struct tcp_keepalive ka;
+	DWORD out = 0;
+	int cur, len;
+
+	ka.onoff = 1;
+	ka.keepalivetime = 2 * 60 * 60 * 1000;
+	ka.keepaliveinterval = 1000;
+#  if defined(TCP_KEEPIDLE)
+	len = sizeof cur;
+	if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&cur, &len) == 0
+	    && cur > 0)
+		ka.keepalivetime = (ULONG)cur * 1000;
+#  endif
+#  if defined(TCP_KEEPINTVL)
+	len = sizeof cur;
+	if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&cur, &len) == 0
+	    && cur > 0)
+		ka.keepaliveinterval = (ULONG)cur * 1000;
+#  endif
+	if (idle_s > 0)
+		ka.keepalivetime = (ULONG)idle_s * 1000;
+	if (intvl_s > 0)
+		ka.keepaliveinterval = (ULONG)intvl_s * 1000;
+	if (WSAIoctl((SOCKET)fd, SIO_KEEPALIVE_VALS, &ka, sizeof ka, NULL, 0,
+	    &out, NULL, NULL) != 0)
+		return;
+	if (idle_s > 0)
+		*mask |= XTC_TCP_APPLIED_KEEPIDLE;
+	if (intvl_s > 0)
+		*mask |= XTC_TCP_APPLIED_KEEPINTVL;
+}
+#endif /* _WIN32 */
+
+/* The keepalive family, once SO_KEEPALIVE itself is on. */
+static void
+__net_apply_keepalive(int fd, const xtc_tcp_opts_t *opts, uint32_t *mask)
+{
+#if defined(_WIN32)
+	if (opts->keepidle_s > 0 || opts->keepintvl_s > 0)
+		__net_win_keepalive(fd, opts->keepidle_s, opts->keepintvl_s,
+		    mask);
+	/* No count: the Windows stack uses its own (10 probes). */
+#else
+	/* macOS spells the idle knob TCP_KEEPALIVE; everyone else
+	 * TCP_KEEPIDLE. */
+#  if defined(__APPLE__) && defined(TCP_KEEPALIVE)
+#    define __NET_KEEPIDLE_OPT TCP_KEEPALIVE
+#  elif defined(TCP_KEEPIDLE)
+#    define __NET_KEEPIDLE_OPT TCP_KEEPIDLE
+#  endif
+#  if defined(__NET_KEEPIDLE_OPT)
+	if (opts->keepidle_s > 0)
+		__net_set_int(fd, IPPROTO_TCP, __NET_KEEPIDLE_OPT,
+		    opts->keepidle_s, XTC_TCP_APPLIED_KEEPIDLE, mask);
+#  endif
+#  if defined(TCP_KEEPINTVL)
+	if (opts->keepintvl_s > 0)
+		__net_set_int(fd, IPPROTO_TCP, TCP_KEEPINTVL,
+		    opts->keepintvl_s, XTC_TCP_APPLIED_KEEPINTVL, mask);
+#  endif
+#  if defined(TCP_KEEPCNT)
+	if (opts->keepcnt > 0)
+		__net_set_int(fd, IPPROTO_TCP, TCP_KEEPCNT, opts->keepcnt,
+		    XTC_TCP_APPLIED_KEEPCNT, mask);
+#  endif
+#endif
+}
+
+static int
+__net_apply_opts(int fd, const xtc_tcp_opts_t *uopts, uint32_t *out_applied)
 {
 	xtc_tcp_opts_t full;
 	const xtc_tcp_opts_t *opts = &full;
-	int v, rc;
-	if (uopts == NULL) return XTC_OK;
+	uint32_t mask = 0;
+	int rc;
+
+	if (out_applied != NULL)
+		*out_applied = 0;
+	if (uopts == NULL)
+		return XTC_OK;
 	/* Fields past the caller's .size are 0: that knob is left alone. */
 	if ((rc = __xtc_sized_in(&full, NULL, sizeof full, uopts, 0)) != XTC_OK)
 		return rc;
 
-#if !defined(_WIN32)
-	if (opts->nodelay) {
-		v = 1;
-		(void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
-		    (const char *)&v, sizeof v);
-	}
-	if (opts->reuseaddr) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-		    (const char *)&v, sizeof v);
-	}
-#  if SO_REUSEPORT
-	if (opts->reuseport) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_REUSEPORT,
-		    (const char *)&v, sizeof v);
-	}
-#  endif
-	if (opts->keepalive) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
-		    (const char *)&v, sizeof v);
-#    ifdef TCP_KEEPIDLE
-		if (opts->keepidle_s > 0) {
-			v = opts->keepidle_s;
-			(void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE,
-			    &v, sizeof v);
-		}
-#    endif
-#    ifdef TCP_KEEPINTVL
-		if (opts->keepintvl_s > 0) {
-			v = opts->keepintvl_s;
-			(void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL,
-			    &v, sizeof v);
-		}
-#    endif
-#    ifdef TCP_KEEPCNT
-		if (opts->keepcnt > 0) {
-			v = opts->keepcnt;
-			(void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,
-			    &v, sizeof v);
-		}
-#    endif
-	}
-#    ifdef TCP_USER_TIMEOUT
-	if (opts->user_timeout_ms > 0) {
-		v = opts->user_timeout_ms;
-		(void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT,
-		    &v, sizeof v);
-	}
-#    endif
-#else
-	/* Windows: BSD-style with CHAR* casts; SO_REUSEPORT not portable. */
-	if (opts->nodelay) {
-		v = 1;
-		(void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
-		    (const char *)&v, sizeof v);
-	}
-	if (opts->reuseaddr) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-		    (const char *)&v, sizeof v);
-	}
-	if (opts->keepalive) {
-		v = 1;
-		(void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
-		    (const char *)&v, sizeof v);
-	}
+	if (opts->nodelay)
+		__net_set_int(fd, IPPROTO_TCP, TCP_NODELAY, 1,
+		    XTC_TCP_APPLIED_NODELAY, &mask);
+	if (opts->reuseaddr)
+		__net_set_int(fd, SOL_SOCKET, SO_REUSEADDR, 1,
+		    XTC_TCP_APPLIED_REUSEADDR, &mask);
+#if SO_REUSEPORT
+	if (opts->reuseport)
+		__net_set_int(fd, SOL_SOCKET, SO_REUSEPORT, 1,
+		    XTC_TCP_APPLIED_REUSEPORT, &mask);
 #endif
+	if (opts->keepalive) {
+		__net_set_int(fd, SOL_SOCKET, SO_KEEPALIVE, 1,
+		    XTC_TCP_APPLIED_KEEPALIVE, &mask);
+		__net_apply_keepalive(fd, opts, &mask);
+	}
+	/* Linux only: the BSDs, macOS, illumos and Windows have no
+	 * equivalent of "drop the connection after N ms of unacknowledged
+	 * data".  A caller that needs the bound elsewhere sets the
+	 * keepalive triple, whose product is the comparable guarantee. */
+#if defined(TCP_USER_TIMEOUT)
+	if (opts->user_timeout_ms > 0)
+		__net_set_int(fd, IPPROTO_TCP, TCP_USER_TIMEOUT,
+		    opts->user_timeout_ms, XTC_TCP_APPLIED_USER_TIMEOUT,
+		    &mask);
+#endif
+	if (out_applied != NULL)
+		*out_applied = mask;
 	return XTC_OK;
+}
+
+int
+xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts)
+{
+	return __net_apply_opts(fd, opts, NULL);
+}
+
+/*
+ * PUBLIC: int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
+ *
+ * xtc_net_apply_tcp_opts, reporting which knobs it set in *out_applied
+ * as XTC_TCP_APPLIED_* bits.  See xtc_net(3).
+ */
+int
+xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
+    uint32_t *out_applied)
+{
+	if (out_applied == NULL)
+		return XTC_E_INVAL;
+	return __net_apply_opts(fd, opts, out_applied);
 }
 
 /* ----- TCP listen / dial ---------------------------------- */
@@ -479,7 +637,7 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 		return XTC_E_INVAL;
 
 	af = (fam == XTC_NET_INET6) ? AF_INET6 : AF_INET;
-	fd = (int)socket(af, SOCK_STREAM, 0);
+	fd = __net_socket(af, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 
@@ -510,9 +668,21 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 	return XTC_OK;
 }
 
+/*
+ * The raw dial.  out_errno (may be NULL) receives the connect's error
+ * when the connect failed SYNCHRONOUSLY, which is not the usual case but
+ * is what illumos does for a loopback connect to a closed port
+ * (ECONNREFUSED at once, where Linux defers the refusal to the poll).
+ * The value is an errno on POSIX and a Winsock code on Windows, the two
+ * things __net_connect_err takes; this function does not map it, so a
+ * caller must not put it in the system-error band itself.
+ * xtc_net_dial_deadline promises to report the connect's own error, so
+ * it needs this rather than the flattened XTC_E_INTERNAL below;
+ * xtc_net_dial keeps returning XTC_E_INTERNAL, as it has since 0.1.
+ */
 static int
 __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
-             const xtc_tcp_opts_t *opts, int *out_fd)
+             const xtc_tcp_opts_t *opts, int *out_fd, int *out_errno)
 {
 	int fd, rc;
 	struct sockaddr_storage sa;
@@ -530,7 +700,7 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 		return rc;
 
 	af = (fam == XTC_NET_INET6) ? AF_INET6 : AF_INET;
-	fd = (int)socket(af, SOCK_STREAM, 0);
+	fd = __net_socket(af, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
@@ -542,11 +712,20 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 #if defined(_WIN32)
 		int we = WSAGetLastError();
 		if (we != WSAEWOULDBLOCK && we != WSAEINPROGRESS) {
-			(void)close(fd); return XTC_E_INTERNAL;
+			(void)close(fd);
+			/* A Winsock code, which __net_connect_err maps; the
+			 * caller passes NULL when it does not want it. */
+			if (out_errno != NULL)
+				*out_errno = we;
+			return XTC_E_INTERNAL;
 		}
 #else
 		if (errno != EINPROGRESS && errno != EAGAIN) {
-			(void)close(fd); return XTC_E_INTERNAL;
+			int ce = errno;
+			(void)close(fd);
+			if (out_errno != NULL)
+				*out_errno = ce;
+			return XTC_E_INTERNAL;
 		}
 #endif
 	}
@@ -565,7 +744,7 @@ __net_unix_listen_raw(const char *path, int *out_fd)
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
 
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
@@ -592,7 +771,7 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	struct sockaddr_un sa;
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	__net_nosigpipe(fd);
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
@@ -688,7 +867,7 @@ __net_unix_listen_raw(const char *path, int *out_fd)
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
 
-	fd = (int)socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
@@ -715,7 +894,7 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	WSA_INIT_ONCE();
 	if (out_fd == NULL || path == NULL) return XTC_E_INVAL;
 	if (strlen(path) >= sizeof sa.sun_path) return XTC_E_INVAL;
-	fd = (int)socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = __net_socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
@@ -781,7 +960,7 @@ __net_udp_socket_raw(xtc_net_family_t fam, const char *host, int port,
 	case XTC_NET_INET6: af = AF_INET6; break;
 	default:            return XTC_E_NOSYS;
 	}
-	fd = (int)socket(af, SOCK_DGRAM, 0);
+	fd = __net_socket(af, SOCK_DGRAM, 0);
 	if (fd < 0) return XTC_E_INTERNAL;
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
@@ -954,6 +1133,9 @@ __net_accept_raw(int listen_fd, int *out_fd)
 #endif
 		return XTC_E_INTERNAL;
 	}
+	/* accept(2) hands back an inheritable handle on Windows whatever the
+	 * listener's flags; clear it here (see __net_noinherit). */
+	__net_noinherit(fd);
 	__net_nosigpipe(fd);
 	*out_fd = fd;
 	return XTC_OK;
@@ -992,7 +1174,7 @@ xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
 	if (out_fd == NULL) return XTC_E_INVAL;
 	if ((rc = __net_charge(&r)) != XTC_OK) return rc;
 	return __net_settle(r,
-	    __net_dial_raw(fam, host, port, opts, out_fd), out_fd);
+	    __net_dial_raw(fam, host, port, opts, out_fd, NULL), out_fd);
 }
 
 int
@@ -1118,6 +1300,149 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 #else
 	return -1;   /* off-loop wait on a non-blocking fd: unsupported */
 #endif
+}
+
+/*
+ * Wait for fd to become writable, until the absolute deadline
+ * deadline_ns (xtc_clock_mono; < 0 = forever).  XTC_OK when it is,
+ * XTC_E_AGAIN at the deadline, XTC_E_IO if the wait itself failed.
+ *
+ * Separate from __net_wait_fd above, which folds the deadline and a
+ * failed wait into one -1: a connect caller must tell "your deadline
+ * passed" from "the wait broke", because the first is the answer it
+ * asked for and the second is a bug.
+ */
+static int
+__net_wait_writable(int fd, int64_t deadline_ns)
+{
+	int64_t now = 0, to = -1;
+	uint32_t revents = 0;
+	int r;
+
+	if (deadline_ns >= 0) {
+		(void)__os_clock_mono(&now);
+		if ((to = deadline_ns - now) <= 0)
+			return XTC_E_AGAIN;
+	}
+	if (!xtc_pid_is_none(xtc_self())) {
+		/* Mail-blind: a queued message of the caller's own must not
+		 * end a wait for the socket (see __net_wait_fd). */
+		r = xtc_proc_wait_fd(fd, XTC_IO_WRITABLE | XTC_WAIT_FD_ONLY,
+		    to, &revents);
+		if (r == XTC_E_AGAIN)
+			return XTC_E_AGAIN;
+		return r == XTC_OK ? XTC_OK : XTC_E_IO;
+	}
+	{
+		struct pollfd p;
+		/* Round the timeout UP to whole milliseconds, so a sub-ms
+		 * remainder waits a tick instead of returning at once, and
+		 * clamp it to int (poll's type). */
+		int64_t ms = to < 0 ? -1 : (to + 999999) / 1000000;
+
+		if (ms > 0x7fffffff)
+			ms = 0x7fffffff;
+		p.fd = fd;
+		p.events = POLLOUT;
+		p.revents = 0;
+#if defined(_WIN32)
+		do {
+			r = WSAPoll(&p, 1, (int)ms);
+		} while (r < 0 && WSAGetLastError() == WSAEINTR);
+#else
+		do {
+			r = poll(&p, 1, (int)ms); /* XTC_BLOCKING_OK: off a proc */
+		} while (r < 0 && errno == EINTR);
+#endif
+		if (r < 0)
+			return XTC_E_IO;
+		return r == 0 ? XTC_E_AGAIN : XTC_OK;
+	}
+}
+
+/*
+ * The connect verdict as an xtc error.
+ *
+ * On POSIX SO_ERROR holds an errno and goes straight into the
+ * system-error band.  Winsock keeps its own numbering, in which
+ * WSAECONNREFUSED is 10061 while the CRT's ECONNREFUSED is 107, so
+ * handing that value to xtc_err_from_errno would put a number in the
+ * band that means something else on every other platform -- the one
+ * thing the band must not do.  Map the codes a connect can actually
+ * report, and fold anything else to XTC_E_IO rather than invent an
+ * errno for it.
+ */
+static int
+__net_connect_err(int err)
+{
+#if defined(_WIN32)
+	switch (err) {
+	case WSAECONNREFUSED: return XTC_E_SYS(ECONNREFUSED);
+	case WSAETIMEDOUT:    return XTC_E_SYS(ETIMEDOUT);
+	case WSAEHOSTUNREACH: return XTC_E_SYS(EHOSTUNREACH);
+	case WSAENETUNREACH:  return XTC_E_SYS(ENETUNREACH);
+	case WSAENETDOWN:     return XTC_E_SYS(ENETDOWN);
+	case WSAECONNRESET:   return XTC_E_SYS(ECONNRESET);
+	case WSAECONNABORTED: return XTC_E_SYS(ECONNABORTED);
+	case WSAEACCES:       return XTC_E_SYS(EACCES);
+	case WSAEADDRINUSE:   return XTC_E_SYS(EADDRINUSE);
+	default:              return XTC_E_IO;
+	}
+#else
+	return xtc_err_from_errno(err);
+#endif
+}
+
+/*
+ * PUBLIC: int xtc_net_dial_deadline __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int64_t, int *));
+ *
+ * Connect to host:port and wait for the connect to finish, or for the
+ * absolute deadline to pass.  See xtc_net(3).
+ *
+ * It lives beside the wait helpers rather than with the other creating
+ * calls because it is the only one of them that waits.
+ */
+int
+xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
+    const xtc_tcp_opts_t *opts, int64_t deadline_ns, int *out_fd)
+{
+	int fd = -1, rc, err = 0, cerr = 0;
+	socklen_t elen = sizeof err;
+	xtc_res_t *r;
+
+	if (out_fd == NULL)
+		return XTC_E_INVAL;
+	*out_fd = -1;
+	/* xtc_net_dial's own body, so a synchronous connect failure keeps
+	 * its errno (see __net_dial_raw) instead of arriving as a flat
+	 * XTC_E_INTERNAL; the XTC_RES_FDS charge works the same way. */
+	if ((rc = __net_charge(&r)) != XTC_OK)
+		return rc;
+	rc = __net_settle(r, __net_dial_raw(fam, host, port, opts, &fd,
+	    &cerr), &fd);
+	if (rc != XTC_OK)
+		return cerr != 0 ? __net_connect_err(cerr) : rc;
+	/*
+	 * A non-blocking connect reports completion, success or failure,
+	 * by making the socket writable; SO_ERROR then holds the verdict.
+	 * The kernel's own connect timeout arrives the same way, as
+	 * ETIMEDOUT in SO_ERROR, so a caller can tell it from this
+	 * function's deadline (XTC_E_AGAIN).
+	 */
+	if ((rc = __net_wait_writable(fd, deadline_ns)) != XTC_OK) {
+		xtc_net_close(fd);
+		return rc;
+	}
+	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &elen) != 0) {
+		xtc_net_close(fd);
+		return XTC_E_IO;
+	}
+	if (err != 0) {
+		xtc_net_close(fd);
+		return __net_connect_err(err);
+	}
+	*out_fd = fd;
+	return XTC_OK;
 }
 
 #if !defined(_WIN32)

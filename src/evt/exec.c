@@ -14,6 +14,7 @@
 #include "xtc_probes.h"
 #include "loop_int.h"
 #include "xtc_exec.h"
+#include "xtc_thread.h"   /* XTC_LAYER_OK: xtc_thread_set_qos for the worker threads */
 #include "xtc_async.h"
 #include "xtc_preempt.h"
 #include "preempt_int.h"
@@ -39,6 +40,9 @@ static inline int64_t __xtc_io_sim_next_due(xtc_io_t *io)
 
 struct xtc_exec {
 	int           n_loops;
+	int           qos;             /* xtc_qos_class_t for the worker
+	                                * threads, applied by each worker to
+	                                * itself at start-up */
 	xtc_loop_t  **loops;
 	int          *loop_node;       /* NUMA node per loop (M5.5).  Plain
 	                                * int storage; accessed as _Atomic (see
@@ -216,9 +220,18 @@ __xtc_exec_worker(void *arg)
 	loop->owner_set = 1;
 #endif
 	xtc_atomic_store_i32(&loop->running, 1, xtc_mo_release);
-	/* Bias this reactor thread onto the performance (P) cores on
-	 * asymmetric hardware (Apple Silicon); no-op elsewhere. */
-	__os_thread_apply_default_qos();
+	/*
+	 * Class this reactor thread.  The default biases onto the
+	 * performance (P) cores on asymmetric hardware (Apple Silicon) and
+	 * is a no-op elsewhere; an explicit xtc_exec_opts_t.qos overrides
+	 * it, which is how a caller keeps these threads off Windows's
+	 * EcoQoS (see xtc_thread_set_qos).  Applied by the worker to
+	 * ITSELF, since both platform calls act on the calling thread.
+	 */
+	if (exec != NULL && exec->qos != XTC_QOS_DEFAULT)
+		(void)xtc_thread_set_qos(exec->qos);
+	else
+		__os_thread_apply_default_qos();
 	/* Record NUMA placement so the steal pass-1 can prefer same-node. */
 	if (exec->loop_node != NULL)
 		xtc_atomic_store_i32((int *)&exec->loop_node[loop->exec_id],
@@ -408,6 +421,9 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 	    (rc = __xtc_sized_in(&o, NULL, sizeof o, opts, 0)) != XTC_OK)
 		return rc;
 	n_loops = o.n_loops;
+	if (o.qos != XTC_QOS_DEFAULT && o.qos != XTC_QOS_EFFICIENT &&
+	    o.qos != XTC_QOS_PERFORMANCE)
+		return XTC_E_INVAL;
 
 	if (n_loops <= 0) {
 		n_loops = __os_ncpus();
@@ -436,6 +452,7 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 		    xtc_mo_relaxed);
 	xtc_atomic_store_i32(&e->stop_flag, 0, xtc_mo_relaxed);
 	e->n_loops = n_loops;
+	e->qos = o.qos;
 	e->started = 0;
 
 	for (i = 0; i < n_loops; i++) {

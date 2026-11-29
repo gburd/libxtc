@@ -365,6 +365,36 @@ XTC_API int xtc_numa_current_node(void);
 XTC_API int64_t xtc_mem_max(void);
 
 /*
+ * xtc_mem_avail --
+ *	How much more memory this process can take right now, in bytes,
+ *	written to *out_bytes.  Where xtc_mem_max is the CEILING, this
+ *	subtracts what is already in use, so it is the number to size a
+ *	cache, a batch or a buffer pool against when the answer must hold
+ *	on a machine that is already busy.
+ *
+ *	Returns XTC_OK, XTC_E_INVAL for a NULL out_bytes, or XTC_E_NOSYS
+ *	where the platform gives no usable answer -- never a guess, since
+ *	a number that is wrong in the optimistic direction is worse than
+ *	none: a consumer that read the host's TOTAL memory as "available"
+ *	sized its cache into swap.  Treat XTC_E_NOSYS as "decide without
+ *	this" and leave *out_bytes unused.
+ *
+ *	What it reads: Linux, /proc/meminfo MemAvailable capped by the
+ *	tightest (memory.max - memory.current) along the process's cgroup
+ *	v2 chain, so a container sees its own headroom and not the host's;
+ *	FreeBSD, the free, inactive and laundry page counts; macOS,
+ *	host_statistics64's free, inactive and purgeable pages; illumos,
+ *	the kstat freemem; Windows, GlobalMemoryStatusEx's ullAvailPhys.
+ *
+ *	It is an ESTIMATE of a moving quantity: another process can take
+ *	the memory between this call and the allocation, so leave a margin
+ *	rather than allocating the whole figure.  Same cost class as the
+ *	calls above (one-shot probe, tens of microseconds), so read it at
+ *	start-up or on reconfiguration, not per request.  (2.4)
+ */
+XTC_API int xtc_mem_avail(int64_t *out_bytes);
+
+/*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
  */
 XTC_DEPRECATED("use xtc_thrd_sleep_ns")

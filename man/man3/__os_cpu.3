@@ -10,7 +10,8 @@
 .Nm __os_numa_nnodes ,
 .Nm __os_numa_node_of_cpu ,
 .Nm __os_numa_current_node ,
-.Nm __os_mem_max
+.Nm __os_mem_max ,
+.Nm __os_mem_avail
 .Nd CPU/NUMA topology and container-aware resource probes
 .Sh SYNOPSIS
 .In os_cpu.h
@@ -28,6 +29,8 @@
 .Fn __os_numa_current_node "void"
 .Ft int64_t
 .Fn __os_mem_max "void"
+.Ft int64_t
+.Fn __os_mem_avail "int64_t *out"
 .Sh DESCRIPTION
 .Fn __os_ncpus
 returns the number of logical CPUs usable by the process.
@@ -153,6 +156,17 @@ return a NUMA node index (0 if indeterminate).
 .Fn __os_mem_max
 returns a positive byte count, or 0 if even the host-total fallback
 could not be determined.
+.Fn __os_mem_avail
+returns
+.Dv XTC_OK
+having written
+.Fa out ,
+.Er XTC_E_INVAL
+for a NULL
+.Fa out ,
+or
+.Er XTC_E_NOSYS
+where the platform has no answer.
 .Sh THREAD SAFETY
 All functions are safe to call concurrently from any thread.
 The test-only path-override hooks are not: they are for single-
@@ -165,7 +179,7 @@ printf("usable: %d cpus, %lld bytes\en", ncpu, (long long)mem);
 .Ed
 .Sh SEE ALSO
 .Xr __os_time 3 ,
-.Xr xtc_free 3 Pq Fn xtc_ncpus , Fn xtc_mem_max ,
+.Xr xtc_free 3 Pq Fn xtc_ncpus , Fn xtc_mem_max , Fn xtc_mem_avail ,
 .Xr xtc_res 3 ,
 .Xr xtc 7
 .Sh HISTORY
@@ -176,3 +190,7 @@ Cgroup v2 awareness and
 were added under PLAN.md 19.15 (M0).
 Before 2.4 both read the cgroup v2 root alone, which reports no limit
 on an ordinary host; they walk the process's own chain since 2.4.
+.Fn __os_mem_avail ,
+which backs
+.Fn xtc_mem_avail ,
+appeared in 2.4.

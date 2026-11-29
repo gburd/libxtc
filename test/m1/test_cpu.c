@@ -26,6 +26,8 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_thread.h"
+#include "xtc_exec.h"
+#include "xtc_par.h"
 
 /* ncpus is always at least 1. */
 static MunitResult
@@ -374,6 +376,92 @@ test_set_cpus(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_thread_set_qos: every defined class is accepted or reported
+ * XTC_E_NOSYS, an undefined one is always XTC_E_INVAL, and the call
+ * leaves the thread able to keep running.  The EFFECT (which core the
+ * scheduler picks) is not assertable from inside the process on either
+ * platform that has one, so this pins the CONTRACT; the measured effect
+ * is in the notes for report 25.2.
+ */
+static MunitResult
+test_set_qos(const MunitParameter p[], void *d)
+{
+	static const int classes[] = { XTC_QOS_DEFAULT, XTC_QOS_EFFICIENT,
+		XTC_QOS_PERFORMANCE };
+	size_t i;
+	int rc, nosys = 0;
+
+	(void)p;
+	(void)d;
+	/* An unknown class is refused BEFORE any platform call, so the
+	 * answer is XTC_E_INVAL even where the platform has no classes --
+	 * never XTC_E_NOSYS, which would hide a caller's typo. */
+	munit_assert_int(xtc_thread_set_qos(-1), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_thread_set_qos(3), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_thread_set_qos(1 << 20), ==, XTC_E_INVAL);
+
+	for (i = 0; i < sizeof classes / sizeof classes[0]; i++) {
+		rc = xtc_thread_set_qos(classes[i]);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+		if (rc == XTC_E_NOSYS)
+			nosys++;
+	}
+	/* Whatever the platform does, it does consistently: all three
+	 * classes work or none does. */
+	munit_assert_true(nosys == 0 || nosys == 3);
+#if defined(__linux__)
+	/* Linux has no per-thread power class, and must say so rather than
+	 * pretend by mapping onto nice. */
+	munit_assert_int(nosys, ==, 3);
+#endif
+	/* Back to the default, and the thread still runs. */
+	munit_assert_true(xtc_thread_set_qos(XTC_QOS_DEFAULT) == XTC_OK ||
+	    nosys == 3);
+	munit_assert_int(xtc_ncpus(), >=, 1);
+	return MUNIT_OK;
+}
+
+/*
+ * An executor and a par pool take the class in their options: a defined
+ * one is accepted (the threads apply it to themselves, and a platform
+ * without classes simply ignores it), an undefined one is refused
+ * BEFORE any thread starts.
+ */
+static MunitResult
+test_qos_opts(const MunitParameter p[], void *d)
+{
+	xtc_exec_opts_t eo = XTC_EXEC_OPTS_INIT;
+	xtc_par_opts_t po = XTC_PAR_OPTS_INIT;
+	xtc_exec_t *e = NULL;
+	xtc_par_t *pl = NULL;
+
+	(void)p;
+	(void)d;
+	eo.n_loops = 1;
+	eo.qos = XTC_QOS_EFFICIENT;
+	munit_assert_int(xtc_exec_create(&eo, &e), ==, XTC_OK);
+	munit_assert_not_null(e);
+	xtc_exec_destroy(e);
+
+	eo.qos = 99;
+	e = NULL;
+	munit_assert_int(xtc_exec_create(&eo, &e), ==, XTC_E_INVAL);
+	munit_assert_null(e);
+
+	po.n_workers = 2;
+	po.qos = XTC_QOS_PERFORMANCE;
+	munit_assert_int(xtc_par_create(&po, &pl), ==, XTC_OK);
+	munit_assert_not_null(pl);
+	xtc_par_destroy(pl);
+
+	po.qos = -7;
+	pl = NULL;
+	munit_assert_int(xtc_par_create(&po, &pl), ==, XTC_E_INVAL);
+	munit_assert_null(pl);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = { { "/ncpus", test_ncpus, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/perf_effic", test_perf_effic, NULL, NULL, MUNIT_TEST_OPTION_NONE,
@@ -389,6 +477,10 @@ static MunitTest tests[] = { { "/ncpus", test_ncpus, NULL, NULL,
 	{ "/topology_fiber", test_topology_fiber, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/set_cpus", test_set_cpus, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/set_qos", test_set_qos, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/qos_opts", test_qos_opts, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m1/cpu", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

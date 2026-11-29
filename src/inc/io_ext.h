@@ -46,6 +46,8 @@ int xtc_io_poll __P((xtc_io_t *, xtc_io_event_t *, int, int64_t, int *));
 int xtc_io_reg_fd __P((xtc_io_t *, int, uint32_t, void *));
 int xtc_io_wakeup __P((xtc_io_t *));
 int xtc_net_accept __P((int, int *));
+int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
+int xtc_net_dial_deadline __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int64_t, int *));
 int xtc_net_listen_backlog __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int, int *));
 int xtc_net_recv_frame __P((int, void **, size_t *, size_t, int64_t));
 int xtc_net_send_frame __P((int, const void *, size_t));

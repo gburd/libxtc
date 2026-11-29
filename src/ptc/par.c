@@ -75,6 +75,7 @@
 
 #include "xtc_int.h"
 #include "xtc_par.h"
+#include "xtc_thread.h" /* XTC_LAYER_OK: xtc_thread_set_qos for the pool threads */
 #include "xtc_proc.h" /* xtc_thread_register */
 #include "proc_int.h" /* __xtc_proc_recovery_untrack */
 #include "sim_int.h"
@@ -150,6 +151,7 @@ struct xtc_par {
 	xtc_loop_t *home; /* a fiber's dispatch: the fiber's loop (atomic) */
 	int n_workers;
 	int cpw;
+	int qos;          /* xtc_qos_class_t for the pool threads */
 	int virt;         /* no threads (simulator) */
 	int caller_phase; /* PC_* (par_caller_step) */
 	int64_t t_own;    /* the caller ran out of chunks (join_ns) */
@@ -671,6 +673,10 @@ par_thread(void *arg)
 	(void)__os_thread_setname(nm);
 	(void)xtc_thread_register(nm, NULL);
 	me->pin_rc = me->cpu >= 0 ? __os_thread_set_cpus(&me->cpu, 1) : XTC_OK;
+	/* Each worker classes ITSELF: both platform calls act on the
+	 * calling thread (see xtc_thread_set_qos). */
+	if (p->qos != XTC_QOS_DEFAULT)
+		(void)xtc_thread_set_qos(p->qos);
 	(void)xtc_atomic_fetch_add_u32(&p->started, 1, xtc_mo_seq_cst);
 	__os_futex_wake(&p->started, INT_MAX);
 	while (me->phase != PW_EXIT) {
@@ -968,6 +974,9 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	if (o.n_workers < 1 || o.n_workers > PAR_MAX_WORKERS ||
 	    o.chunks_per_worker < 0)
 		return XTC_E_INVAL;
+	if (o.qos != XTC_QOS_DEFAULT && o.qos != XTC_QOS_EFFICIENT &&
+	    o.qos != XTC_QOS_PERFORMANCE)
+		return XTC_E_INVAL;
 	if ((rc = __os_aligned_alloc(XTC_CACHE_LINE, sizeof *p, (void **)&p)) !=
 	    XTC_OK)
 		return rc;
@@ -982,6 +991,7 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	p->n_workers = o.n_workers;
 	p->cpw = o.chunks_per_worker > 0 ? o.chunks_per_worker : PAR_DFLT_CPW;
 	p->spin_ns = o.spin_ns < 0 ? PAR_DFLT_SPIN_NS : o.spin_ns;
+	p->qos = o.qos;
 	p->owner_pid = par_pid();
 	p->caller_phase = PC_DONE;
 	(void)xtc_strlcpy(p->name, o.name != NULL ? o.name : "par",
