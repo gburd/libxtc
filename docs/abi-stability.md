@@ -192,9 +192,13 @@ any new field inside a struct's last released size
 (test/abi/layout-released.txt).  (2.4's other ABI changes are in the experimental
 tier: `xtc_batch_async_opts_t` above, reported against
 `xtc_batch_create_async`, and the new experimental headers `xtc_par.h`
-and `xtc_thread.h`.)  Measured at this change: v2026.11.23 to the 2.4
-tree reports status 4, with 0 functions and 0 variables removed, 49
-added (the `XTC_2.4` node), and those 4 changed.
+and `xtc_thread.h`.)
+Measured at this change: v2026.11.23 to the 2.4
+tree reports status 4, with 0 functions and 0 variables removed, 54
+added, and those 5 changed.  The 54 are the `XTC_2.4` node's 53 plus
+`__xtc_recovery_landed`, which the fault-recovery macro expands into
+consumer code and which therefore sits under the `XTC_2.0` node's
+existing `__xtc_recovery_*` pattern, editing no released node.
 
 ## Symbol versions and the export set (ENFORCED)
 

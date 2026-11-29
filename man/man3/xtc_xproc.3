@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd July 10, 2026
+.Dd November 29, 2026
 .Dt XTC_XPROC 3
 .Os
 .Sh NAME
@@ -161,6 +161,12 @@ blocks in turn: nothing is queued without bound on the parent, and
 nothing is silently lost.  A receiver that exits ends the relay and the
 remaining messages are discarded; the child's DOWN still reaches its
 monitors.
+.Pp
+The ordering holds for a child that sends and then dies at once, the
+shape a crashing worker has: its last frames sit unread in the socket
+buffer at the instant the exit becomes observable, so the relay drains
+the channel before it reports the exit.
+The drain terminates because the dead child held the only other end.
 .Pp
 Call
 .Fn xtc_xproc_recv_from
@@ -475,3 +481,18 @@ Use
 .Xr xtc_proc 3 ,
 .Xr xtc_net 3 ,
 .Xr xtc 7
+.Sh HISTORY
+.Fn xtc_xproc_spawn
+and its lifecycle appeared in libxtc 1.x.
+.Fn xtc_xproc_parent_send ,
+.Fn xtc_xproc_recv_from ,
+.Fn xtc_xproc_child_body ,
+.Vt xtc_xproc_sup_t
+and
+.Dv XTC_XPROC_MSG_MAX
+appeared in 2.4; before it a child could not send to its parent and was
+not a supervised child.
+.Fn xtc_xproc_send
+answers
+.Dv XTC_E_RANGE
+above the cap since 2.4, having had none before.

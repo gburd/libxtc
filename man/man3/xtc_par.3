@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd November 24, 2026
+.Dd November 29, 2026
 .Dt XTC_PAR 3
 .Os
 .Sh NAME
@@ -104,6 +104,19 @@ default
 .Dq par .
 Each thread registers itself
 .Pq Fn xtc_thread_register , Xr xtc_proc 3 .
+.It Va qos
+an
+.Vt xtc_qos_class_t
+for the pool threads, which each apply it to themselves as they start
+.Pq Xr xtc_thread 3 ;
+0
+.Pq Dv XTC_QOS_DEFAULT
+leaves them as the system decides.
+.Dv XTC_QOS_PERFORMANCE
+is what keeps a compute pool off Windows's EcoQoS, and on Apple Silicon
+it is the only way to bias onto the performance cores, since
+.Fa cpus
+cannot pin there.
 .El
 .Pp
 One dispatch runs at a time: a second
@@ -284,6 +297,11 @@ cannot be used
 .Pq Xr xtc_thread 3 ;
 or
 .Er XTC_E_NOMEM .
+An undefined
+.Va qos
+is
+.Er XTC_E_INVAL ,
+answered before any thread starts.
 .Fn xtc_par_run
 returns
 .Er XTC_OK ,
