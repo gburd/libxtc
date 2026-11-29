@@ -4746,6 +4746,228 @@ test_fork_no_key(const MunitParameter p[], void *d)
 }
 
 /*
+ * DOMAINS ACROSS fork().  The handler resets every element of the fixed
+ * array, so a read side kept on a NON-DEFAULT domain must stand in the
+ * child exactly as one on the default domain does, and the child's grace
+ * periods on that domain must work.  These are the cases the fork half of
+ * the design is answerable for, in the shapes p169's review history
+ * settled on (REVIEW-rcufork B1 and B2).
+ *
+ * Each child retires on the domain and synchronizes it ON ANOTHER THREAD
+ * while still inside the read side it inherited, because synchronizing on
+ * the forking thread would be the documented self-deadlock.  The object
+ * must not be freed until that inherited read side is unlocked.
+ */
+static int *g_fd_freed;    /* MAP_SHARED: a grandchild's store must reach us */
+static xtc_rcu_domain_t *g_fd_dom;
+
+static void
+fd_free(void *p)
+{
+	free(p);
+	if (g_fd_freed != NULL)
+		xtc_atomic_store_i32(g_fd_freed, 1, xtc_mo_seq_cst);
+}
+
+static void *
+fd_syncer(void *arg)
+{
+	(void)arg;
+	xtc_rcu_synchronize_d(g_fd_dom);
+	xtc_rcu_synchronize_d(g_fd_dom);
+	xtc_rcu_synchronize_d(g_fd_dom);
+	return NULL;
+}
+
+/*
+ * In the child: the inherited read side on g_fd_dom still holds off that
+ * domain's grace period, and releasing it lets the retirement go.
+ */
+static int
+fd_child(void)
+{
+	int64_t deadline;
+	pthread_t s;
+	void *q;
+
+	alarm(10);
+	if ((q = malloc(16)) == NULL)
+		return 2;
+	xtc_rcu_retire_d(g_fd_dom, q, fd_free);
+	if (pthread_create(&s, NULL, fd_syncer, NULL) != 0)
+		return 3;
+	deadline = xtc_clock_mono() + 400LL * 1000 * 1000;
+	while (xtc_clock_mono() < deadline)
+		sched_yield();
+	if (xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst))
+		return 9; /* freed under the inherited read side */
+	xtc_rcu_read_unlock_d(g_fd_dom);
+	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
+	while (!xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst) &&
+	    xtc_clock_mono() < deadline)
+		sched_yield();
+	if (!xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst))
+		return 8; /* the read side ended but the period never completed */
+	pthread_join(s, NULL);
+	return 0;
+}
+
+/*
+ * The routes:
+ *   "plain" -- a read side on a non-default domain, kept across one fork.
+ *              Plant 183's case: a handler that fixes up only domain 0
+ *              leaves this domain's registry naming the parent's threads,
+ *              so the child's first period there never returns.
+ *   "grand" -- fork, then fork again (REVIEW-rcufork B2): the handler's
+ *              own generation bump is the one that leaves the owner entry
+ *              behind, and the GRANDCHILD is what must still hold the
+ *              read side.
+ *   "freed" -- B1's shape with a non-default domain: a fiber reads the
+ *              domain, its loop is destroyed (so the slot names a freed
+ *              task struct), and then the process forks.  The handler must
+ *              neither dereference nor keep that slot.
+ *   "after" -- a domain created AFTER a fork, in the child, works: the
+ *              child's array is its own and a create there is ordinary.
+ */
+static int g_fd_go, g_fd_other_in;
+
+/* Another thread, registered on the domain and inside a read side, so the
+ * child has a slot it must DROP (its thread does not exist there). */
+static void *
+fd_other(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock_d(g_fd_dom);
+	xtc_atomic_store_i32(&g_fd_other_in, 1, xtc_mo_seq_cst);
+	while (!xtc_atomic_load_i32(&g_fd_go, xtc_mo_seq_cst))
+		sched_yield();
+	xtc_rcu_read_unlock_d(g_fd_dom);
+	return NULL;
+}
+
+/* A fiber that takes and releases a read side on g_fd_dom, so its slot
+ * stays in the fiber table keyed on a task struct the loop then frees. */
+static void
+fd_fiber(void *arg)
+{
+	(void)arg;
+	xtc_rcu_read_lock_d(g_fd_dom);
+	xtc_rcu_read_unlock_d(g_fd_dom);
+}
+
+/* In a child forked before any domain existed: create one here and use it. */
+static int
+fd_after_child(void)
+{
+	xtc_rcu_domain_t *c = NULL;
+	void *q;
+	int i;
+
+	alarm(10);
+	if (xtc_rcu_domain_create(&c) != XTC_OK || c == NULL)
+		return 2;
+	g_fd_dom = c;
+	if ((q = malloc(16)) == NULL)
+		return 3;
+	/* A full bracket and a retirement the child's own periods reclaim. */
+	xtc_rcu_read_lock_d(c);
+	xtc_rcu_read_unlock_d(c);
+	xtc_rcu_retire_d(c, q, fd_free);
+	for (i = 0; i < 4; i++)
+		xtc_rcu_synchronize_d(c);
+	if (!xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst))
+		return 4;
+	if (xtc_rcu_domain_destroy(c) != XTC_OK)
+		return 5;
+	return 0;
+}
+
+static MunitResult
+test_fork_domain(const MunitParameter p[], void *d)
+{
+	const char *route = munit_parameters_get(p, "route");
+	xtc_rcu_domain_t *dom = NULL;
+	xtc_loop_t *l = NULL;
+	pthread_t other;
+	pid_t pid;
+	(void)d;
+
+	if (fk_tsan())
+		return MUNIT_SKIP;
+	g_fd_freed = mmap(NULL, sizeof *g_fd_freed, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	munit_assert_ptr_not_equal(g_fd_freed, MAP_FAILED);
+	xtc_atomic_store_i32(g_fd_freed, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fd_go, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fd_other_in, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
+
+	/* A domain created after a fork: no domain exists before it. */
+	if (strcmp(route, "after") == 0) {
+		xtc_rcu_read_lock();   /* the default domain, kept as always */
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0)
+			_exit(fd_after_child());
+		munit_assert_int(fk_wait_child(pid), ==, 0);
+		xtc_rcu_read_unlock();
+		xtc_rcu_fini();
+		munit_assert_int(munmap(g_fd_freed, sizeof *g_fd_freed), ==, 0);
+		g_fd_freed = NULL;
+		return MUNIT_OK;
+	}
+
+	munit_assert_int(xtc_rcu_domain_create(&dom), ==, XTC_OK);
+	g_fd_dom = dom;
+
+	/*
+	 * B1's shape: a fiber reads the domain and its loop is destroyed, so
+	 * the slot in the fiber table names a task struct that is gone.  The
+	 * handler must not touch it, and must not keep it.
+	 */
+	if (strcmp(route, "freed") == 0) {
+		munit_assert_int(xtc_loop_create(&l), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(l, fd_fiber, NULL, NULL, NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(l), ==, XTC_OK);
+		xtc_loop_destroy(l); /* frees the task the slot names */
+	}
+
+	/* Another thread inside a read side on the domain: the child must
+	 * drop its slot, or every period in the child would wait for it. */
+	munit_assert_int(pthread_create(&other, NULL, fd_other, NULL), ==, 0);
+	while (!xtc_atomic_load_i32(&g_fd_other_in, xtc_mo_seq_cst))
+		sched_yield();
+
+	xtc_rcu_read_lock_d(dom); /* THE read side the child must keep */
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		if (strcmp(route, "grand") != 0)
+			_exit(fd_child());
+		/* The grandchild must still hold it; the child only forks
+		 * again and reports what it got. */
+		pid = fork();
+		if (pid == 0)
+			_exit(fd_child());
+		_exit(pid > 0 ? fk_wait_child(pid) : 7);
+	}
+	munit_assert_int(fk_wait_child(pid), ==, 0);
+	xtc_atomic_store_i32(&g_fd_go, 1, xtc_mo_seq_cst);
+	xtc_rcu_read_unlock_d(dom);
+	munit_assert_int(pthread_join(other, NULL), ==, 0);
+	munit_assert_int(xtc_rcu_domain_destroy(dom), ==, XTC_OK);
+	xtc_rcu_fini();
+	munit_assert_int(munmap(g_fd_freed, sizeof *g_fd_freed), ==, 0);
+	g_fd_freed = NULL;
+	return MUNIT_OK;
+}
+
+static char *fd_routes[] = { "plain", "grand", "freed", "after", NULL };
+static MunitParameterEnum fd_params[] = { { "route", fd_routes },
+	{ NULL, NULL } };
+
+/*
  * xtc_rcu_fini REFUSES while a created domain is live, by panicking: it
  * frees every slot record in the process and resets every domain's epoch,
  * which a live domain cannot survive, and the function returns void so
@@ -4857,6 +5079,8 @@ static MunitTest tests[] = {
 #if !defined(_WIN32)
 	{ "/domain_fini_refuses", test_domain_fini_refuses, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_domain", test_fork_domain, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, fd_params },
 	{ "/retire_async_fork", test_retire_async_fork, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_registration", test_concurrent_registration, NULL, NULL,
