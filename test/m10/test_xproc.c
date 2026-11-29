@@ -1153,6 +1153,7 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	struct supk_ctx c;
 	xtc_pid_t counter = XTC_PID_NONE;
 	int mode = 0;                  /* crash */
+	int i, nrs;
 	(void)p; (void)d;
 
 	memset(&c, 0, sizeof c);
@@ -1186,19 +1187,22 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	 * the counter killed below) the loop. */
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 
-	{
-		int i;
-		for (i = 0; i < c.n_down && i < 6; i++)
-			munit_logf(MUNIT_LOG_INFO, "down[%d]: kind=%d reason=%d",
-			    i, c.dk[i], c.dr[i]);
-	}
+	for (i = 0; i < c.n_down && i < 6; i++)
+		munit_logf(MUNIT_LOG_INFO, "down[%d]: kind=%d reason=%d", i,
+		    c.dk[i], c.dr[i]);
+	nrs = xtc_sup_n_restarts(sup);
 	munit_logf(MUNIT_LOG_INFO, "incarnations=%d restarts=%d downs=%d", c.n,
-	    xtc_sup_n_restarts(sup), c.n_down);
-	if (c.n == 0)
+	    nrs, c.n_down);
+	/* The supervisor has exited (it gave up); the join frees it. */
+	munit_assert_int(xtc_sup_join(sup, 1LL * 1000 * 1000 * 1000), ==,
+	    XTC_OK);
+	if (c.n == 0) {
+		xtc_loop_destroy(loop);
 		return MUNIT_SKIP;   /* no process spawn on this build */
+	}
 	/* Three processes ran: the first start and two restarts. */
 	munit_assert_int(c.n, ==, 3);
-	munit_assert_int(xtc_sup_n_restarts(sup), ==, 2);
+	munit_assert_int(nrs, ==, 2);
 	/* THE property: the backoff applied, and doubled, between PROCESSES.
 	 * Measured between the incarnations' own reports, so it is the real
 	 * gap between one child dying and the next one running. */
@@ -1230,6 +1234,7 @@ test_xproc_supervised_clean_exit(const MunitParameter p[], void *d)
 	struct supk_ctx c;
 	xtc_pid_t counter = XTC_PID_NONE;
 	int mode = 1;                  /* exit cleanly */
+	int nrs;
 	(void)p; (void)d;
 
 	memset(&c, 0, sizeof c);
@@ -1262,15 +1267,21 @@ test_xproc_supervised_clean_exit(const MunitParameter p[], void *d)
 	    ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 
+	nrs = xtc_sup_n_restarts(sup);
 	munit_logf(MUNIT_LOG_INFO, "clean-exit incarnations=%d restarts=%d",
-	    c.n, xtc_sup_n_restarts(sup));
-	if (c.n == 0)
+	    c.n, nrs);
+	/* The stopper ended the supervisor; the join frees it. */
+	munit_assert_int(xtc_sup_join(sup, 1LL * 1000 * 1000 * 1000), ==,
+	    XTC_OK);
+	if (c.n == 0) {
+		xtc_loop_destroy(loop);
 		return MUNIT_SKIP;
+	}
 	/* THE property: a child PROCESS that exits 0 is done, not restarted.
 	 * The body must report the child's own CLEAN kind for a TRANSIENT
 	 * spec to make this decision. */
 	munit_assert_int(c.n, ==, 1);
-	munit_assert_int(xtc_sup_n_restarts(sup), ==, 0);
+	munit_assert_int(nrs, ==, 0);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
@@ -1298,6 +1309,8 @@ test_xproc_supervised_bad_spec(const MunitParameter p[], void *d)
 	 * gives up -- rather than hang, which is what the loop returning
 	 * proves. */
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_sup_join(sup, 1LL * 1000 * 1000 * 1000), ==,
+	    XTC_OK);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
