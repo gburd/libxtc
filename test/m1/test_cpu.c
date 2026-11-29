@@ -208,6 +208,12 @@ test_topology(const MunitParameter p[], void *d)
 	(void)d;
 	n = xtc_topology(NULL, 0);
 #if defined(__APPLE__)
+	(void)t;
+	(void)one;
+	(void)m;
+	(void)i;
+	(void)j;
+	(void)top;
 	munit_assert_int(n, ==, XTC_E_NOSYS);
 	return MUNIT_SKIP;
 #else
