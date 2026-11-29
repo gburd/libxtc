@@ -220,7 +220,15 @@ XTC_2.4 {
 		xtc_par_destroy;
 		xtc_par_run;
 		xtc_par_stats;
+		xtc_rcu_current_epoch_d;
+		xtc_rcu_domain_create;
+		xtc_rcu_domain_destroy;
+		xtc_rcu_read_lock_d;
+		xtc_rcu_read_unlock_d;
 		xtc_rcu_retire_async;
+		xtc_rcu_retire_async_d;
+		xtc_rcu_retire_d;
+		xtc_rcu_synchronize_d;
 		xtc_sim_io_ns_crash;
 		xtc_sim_io_ns_eio_applied_enable;
 		xtc_sim_io_ns_enable;

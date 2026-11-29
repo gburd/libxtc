@@ -352,8 +352,9 @@ with either family works with either family's calls).
 ### `xtc_rcu`: read-copy-update with epoch reclamation
 
 Wait-free reads, copy-on-write for updates, deferred reclamation
-through epochs.  There is one process-wide RCU domain, not a handle:
-one global epoch and a reader slot per thread (per fiber on a fiber).
+through epochs.  The global API works on one process-wide domain -- one
+epoch and a reader slot per thread (per fiber on a fiber) -- and 2.4
+adds a handle for callers that want more than one.
 
     int      xtc_rcu_init         (void);
     void     xtc_rcu_fini         (void);
@@ -363,6 +364,18 @@ one global epoch and a reader slot per thread (per fiber on a fiber).
     int      xtc_rcu_retire_async (void *p, xtc_rcu_free_fn fn); /* 2.4 */
     void     xtc_rcu_synchronize  (void);
     uint64_t xtc_rcu_current_epoch(void);
+
+    /* 2.4: a domain of its own, and the same six calls on one. */
+    int      xtc_rcu_domain_create (xtc_rcu_domain_t **out);
+    int      xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
+    void     xtc_rcu_read_lock_d   (xtc_rcu_domain_t *d);
+    void     xtc_rcu_read_unlock_d (xtc_rcu_domain_t *d);
+    void     xtc_rcu_retire_d      (xtc_rcu_domain_t *d, void *p,
+                                    xtc_rcu_free_fn fn);
+    int      xtc_rcu_retire_async_d(xtc_rcu_domain_t *d, void *p,
+                                    xtc_rcu_free_fn fn);
+    void     xtc_rcu_synchronize_d (xtc_rcu_domain_t *d);
+    uint64_t xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d);
 
 A writer publishes a new version with an ordinary release store of the
 pointer (for example `xtc_atomic_store_ptr`), then hands the old one to
@@ -376,8 +389,27 @@ bounded at 65,536 pending retirements and returns `XTC_E_AGAIN` at once
 above that, never waiting, so it may be called with a lock a reader
 waits on; fall back to `xtc_rcu_retire` then.
 
-Three 2.4 behaviours are worth knowing before you build on this:
+Four 2.4 behaviours are worth knowing before you build on this:
 
+  * **A domain per independent structure, if you want one.**  With one
+    epoch, a writer waiting out a grace period waits for *every* reader
+    in the process, so swapping one structure waits out a read side held
+    against an unrelated one.  `xtc_rcu_domain_create` gives a domain
+    with its own epoch, readers and retirements, and a writer on one
+    never waits for a reader of another.  A NULL domain *is* the default
+    domain, so the global calls and the `_d` calls are interchangeable on
+    it and nothing already written changes.  A reader that stays on one
+    domain pays one pointer compare (+0.15 ns per lock/unlock pair, inside
+    the noise of the host it was measured on); one alternating between
+    domains pays a lookup, and one holding read sides on several at once
+    needs a slot in each.  At most 64 exist at once, because a `fork`
+    child's handler must reach them all without allocating.
+    `xtc_rcu_domain_destroy` drains what is pending rather than refusing,
+    so the memory is gone when it returns; **the handle is dead
+    afterwards, and reusing it silently joins whatever domain later took
+    that storage.**  One reclaimer thread serves every domain in
+    rotation, and a domain whose readers never leave delays only its own
+    reclamation.
   * **A thread's `xtc_rcu_synchronize` sleeps rather than spins.**  It
     spins 50 us, then waits on a condition variable the leaving reader
     signals, so a writer behind a 5 ms reader no longer burns a core for
@@ -400,7 +432,9 @@ Three 2.4 behaviours are worth knowing before you build on this:
     synchronizes while it still holds an inherited read side waits
     forever, as it would in the parent: unlock first.  A callback the
     reclaimer runs must not `fork` (`xtc_rcu_fini`'s may: it runs them
-    on its caller's thread).  See `xtc_rcu(3)`.
+    on its caller's thread).  A child rebuilds every domain by the same
+    rules, and a domain the parent created is still a domain in the
+    child.  See `xtc_rcu(3)`.
 
 Use `xtc_rcu` for graph data structures whose updates produce
 new versions and whose old versions can be freed once no reader

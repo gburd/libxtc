@@ -32,7 +32,9 @@
 # Usage: scripts/dst-bug-inject.sh        (run from the repo root)
 # Env:   CC (default cc), TMPDIR (default /tmp),
 #        XTC_DST_BUDGET (seed budget, default 64),
-#        XTC_DST_TIMEOUT (per-run seconds, default 300)
+#        XTC_DST_TIMEOUT (per-run seconds, default 300),
+#        XTC_DST_IDS ("180 181": only those plants, for developing one;
+#        the release gate runs them all)
 
 set -u
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -122,6 +124,9 @@ write_cases() {
 		"141;test_sim_rcu;0;0;a killed reader held a grace period open" \
 		"178;test_sim_rcu;0;0;reader observed a FREED/TORN node" \
 		"179;test_sim_rcu;0;0;oom: (a slotless reader saw a freed node|did not replay)" \
+		"180;test_sim_rcu;0;0;domain: (domain B's grace period waited for domain A's reader|reader observed a FREED/TORN node|did not reach quiescence)" \
+		"181;test_sim_rcu;0;0;domain: reader observed a FREED/TORN node" \
+		"182;test_sim_rcu;0;0;domain: (reader observed a FREED/TORN node|did not reach quiescence)" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
@@ -267,6 +272,37 @@ write_cases() {
 #               -> a reader inside a read side is visible to synchronize
 # 179 RCU_NOSLOT_DOUBLE rcu.c's slotless leave gives __rcu_noslot back twice
 #               -> the slotless count never falls below the readers inside
+# 180 RCU_DOMAIN_CROSS rcu.c's synchronize scans the default domain's readers
+#               whatever domain it was asked about
+#               -> a domain's grace period waits for ITS OWN readers and no
+#               others (the domain phase's cost check sees B waiting for A;
+#               its safety check sees A ignoring A's own reader)
+# 181 RCU_DOMAIN_RECLAIM_CROSS rcu.c's retire_async reclaimer proves a batch
+#               with a grace period of the default domain, not the batch's own
+#               -> a batch is freed only after a period of the domain it was
+#               retired in
+# 182 RCU_DOMAIN_SLOT_SHARED rcu.c's slot lookup ignores the domain, so two
+#               overlapping read sides on two domains share one slot
+#               -> a reader needs one slot per domain it enters
+#
+# 183 RCU_DOMAIN_FORK_FIRST_ONLY is DELIBERATELY NOT IN THE CASE LIST, and
+# the reason is structural rather than effort: it plants into the fork
+# child's handler, and A SIM RUN NEVER FORKS.  Under the simulator
+# xtc_osproc_spawn declines with XTC_E_NOSYS (test_sim_osproc documents
+# that), so no DST test reaches __rcu_atfork_child at all; the plant
+# compiles in and is never executed, which the harness would report as a
+# HOLE -- correctly, since DST did not catch it.  Listing it would be
+# coverage theater.
+#
+# It IS planted in the source and IS caught, by test/m13/test_rcu
+# /fork_domain, which forks for real: three of its four routes fail with
+# the handler's domain loop cut to domain 0 (exit 9 from the child, "freed
+# under the inherited read side").  So the invariant has a guard; the guard
+# is a native test, as it is for the rest of the fork contract (the twelve
+# /fork_* cases, test_rcu_nocall.sh, test_rcu_conservative.sh).  The honest
+# statement is that the fork handler is covered by the native tier and not
+# by DST, for the same reason the thread pool and the real TLS wire are
+# (AGENTS.md's DST yardsticks say which tier owns what).
 # 65 LRLOCK_OPLOG_DROP lock_lr.c drops an op the oplog cannot grow to hold
 #               -> out of memory, an applied op reaches both copies
 # 60 SUP_WAIT_SKIP sup.c wait_children does not wait for a server/sup child
@@ -480,6 +516,14 @@ while IFS=';' read -r bug test_c need_eng seeded expect; do
 	if [ -z "$test_c" ] || [ -z "$expect" ]; then
 		echo "  [bug $bug] FAIL: malformed case row (missing test/EXPECT)"
 		fails=$((fails + 1)); continue
+	fi
+	# XTC_DST_IDS="180 181" runs only those plants.  For DEVELOPMENT of a
+	# new plant: a full sweep rebuilds a sim library per id, so iterating
+	# on one costs minutes either way.  The release gate runs the whole
+	# set (leave it unset), and the per-id runs are never a substitute --
+	# a plant that passes alone can still be broken by another's build.
+	if [ -n "${XTC_DST_IDS:-}" ]; then
+		case " $XTC_DST_IDS " in *" $bug "*) ;; *) continue ;; esac
 	fi
 	total=$((total + 1))
 

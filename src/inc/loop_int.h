@@ -230,8 +230,15 @@ struct xtc_task {
 	 * running on the task touches them; they survive recycling, as the
 	 * slot is keyed on the task pointer anyway. */
 	void *rcu_slot;
+	/* The RCU domain rcu_slot belongs to: the cached half of the
+	 * (domain, slot) pair the read-side fast path compares. */
+	void *rcu_slot_dom;
 	uint32_t rcu_gen;
 	int rcu_noslot; /* read-sides entered without a slot (rcu.c) */
+	/* The RCU domain that slotless nesting belongs to (NULL: the
+	 * default), carried on the task so a fiber that migrates inside a
+	 * slotless bracket gives the count back to the right domain. */
+	void *rcu_noslot_dom;
 };
 
 /*

@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd May 28, 2026
+.Dd November 29, 2026
 .Dt XTC_RCU 3
 .Os
 .Sh NAME
@@ -11,7 +11,15 @@
 .Nm xtc_rcu_retire ,
 .Nm xtc_rcu_retire_async ,
 .Nm xtc_rcu_synchronize ,
-.Nm xtc_rcu_current_epoch
+.Nm xtc_rcu_current_epoch ,
+.Nm xtc_rcu_domain_create ,
+.Nm xtc_rcu_domain_destroy ,
+.Nm xtc_rcu_read_lock_d ,
+.Nm xtc_rcu_read_unlock_d ,
+.Nm xtc_rcu_retire_d ,
+.Nm xtc_rcu_retire_async_d ,
+.Nm xtc_rcu_synchronize_d ,
+.Nm xtc_rcu_current_epoch_d
 .Nd epoch-based read-copy-update
 .Sh SYNOPSIS
 .In xtc.h
@@ -32,6 +40,22 @@
 .Fn xtc_rcu_synchronize "void"
 .Ft uint64_t
 .Fn xtc_rcu_current_epoch "void"
+.Ft int
+.Fn xtc_rcu_domain_create "xtc_rcu_domain_t **out"
+.Ft int
+.Fn xtc_rcu_domain_destroy "xtc_rcu_domain_t *d"
+.Ft void
+.Fn xtc_rcu_read_lock_d "xtc_rcu_domain_t *d"
+.Ft void
+.Fn xtc_rcu_read_unlock_d "xtc_rcu_domain_t *d"
+.Ft void
+.Fn xtc_rcu_retire_d "xtc_rcu_domain_t *d" "void *p" "xtc_rcu_free_fn fn"
+.Ft int
+.Fn xtc_rcu_retire_async_d "xtc_rcu_domain_t *d" "void *p" "xtc_rcu_free_fn fn"
+.Ft void
+.Fn xtc_rcu_synchronize_d "xtc_rcu_domain_t *d"
+.Ft uint64_t
+.Fn xtc_rcu_current_epoch_d "const xtc_rcu_domain_t *d"
 .Sh DESCRIPTION
 .Nm xtc_rcu
 is an epoch-based read-copy-update primitive for read-mostly data
@@ -449,6 +473,140 @@ advances it by one when it starts, before it waits for readers, so its
 value is not proof that a grace period has ended: it can read two past
 an object's retirement while both calls that advanced it still wait for
 a reader that holds the object.
+.Sh DOMAINS
+Every call above works on one global epoch, so a writer waiting out a
+grace period waits for
+.Em every
+reader in the process, including readers of data it has nothing to do
+with.
+With several independent structures that matters: swapping one waits out
+a read side held against another.
+A
+.Em domain
+is an epoch of its own, with its own registered readers and its own
+retirements, so a writer on one domain never waits for a reader of
+another.
+.Pp
+.Fn xtc_rcu_domain_create
+returns a domain through
+.Fa out .
+It allocates nothing and cannot fail for memory; it returns
+.Dv XTC_E_INVAL
+for a NULL
+.Fa out ,
+and
+.Dv XTC_E_AGAIN
+when 64 domains already exist, the default one included.
+The cap is fixed because a
+.Xr fork 2
+child's handler has to reach every domain without allocating.
+.Pp
+The ten
+.Fn _d
+calls behave exactly as their global counterparts, on the domain
+.Fa d
+names.
+A NULL
+.Fa d
+.Em is
+the default domain, so a caller with one code path may pass a pointer
+that is sometimes NULL rather than branch, and the global calls and the
+.Fn _d
+calls are interchangeable on it:
+.Fn xtc_rcu_read_lock_d Qq NULL
+and
+.Fn xtc_rcu_read_lock
+open the same read side, and either may close it.
+.Pp
+.Fn xtc_rcu_domain_destroy
+ends a domain.
+Every read side on it must have ended; retirements need
+.Em not
+have been reclaimed, because this call drains them, running grace
+periods of its own and the free functions they release until the domain
+has nothing pending.
+So a caller may retire asynchronously and destroy at once, and the
+memory is gone when the call returns, which is what an unload path
+wants.
+It returns
+.Dv XTC_OK ;
+.Dv XTC_E_INVAL
+for NULL, for the default domain (which only
+.Fn xtc_rcu_fini
+ends) or for a domain already destroyed; and
+.Dv XTC_E_STATE
+when a read side is still open after the drain, which is the caller's
+error and the one thing the call will not wait for, since a reader it
+cannot reach would hang the teardown.
+On
+.Dv XTC_E_STATE
+the domain stays live and the handle stays valid.
+.Pp
+After
+.Fn xtc_rcu_domain_destroy
+returns
+.Dv XTC_OK ,
+USING THE HANDLE IS UNDEFINED: treat it exactly as a pointer you have
+freed.
+It fails silently rather than loudly, which is worth stating plainly.
+A domain's storage is reused, so a later
+.Fn xtc_rcu_domain_create
+may hand the same handle value to another part of the program, and a
+.Fn xtc_rcu_read_lock_d
+or
+.Fn xtc_rcu_retire_d
+through the stale handle then joins
+.Em that
+domain: a record retired that way is freed on an unrelated subsystem's
+grace period, and a read side taken that way holds up an unrelated
+subsystem's writers.
+Nothing diagnoses it, because the handle is the domain's address and
+checking a generation would put an indirection on the read side's fast
+path.
+.Pp
+.Fn xtc_rcu_fini
+refuses while a created domain is live: it frees every reader slot in
+the process and resets every domain's epoch, which a live domain cannot
+survive, and it has no return value to refuse with, so it aborts the
+process naming the count.
+Destroy the domains first.
+.Ss What a domain costs a reader
+A read side finds its slot for the domain named, which is one pointer
+compare and a not-taken branch when the caller stays on one domain,
+because every read side of one domain in a row hits a cached
+(domain, slot) pair.
+Measured at +0.15 ns per lock/unlock pair on a 96-thread x86-64 host,
+with the two builds' ranges overlapping, i.e. inside that host's noise.
+So the global read side does not get slower.
+.Pp
+A reader that ALTERNATES between domains misses the cache and walks the
+slots it has registered, which costs more; and a reader holding read
+sides on several domains at once needs a slot in each, one slab record
+per (reader, domain) pair it enters.
+The write side is per domain and does not interact: each domain has its
+own epoch, retire ring, registry and parked writers.
+.Ss The reclaimer across domains
+One reclaimer thread serves every domain, taking their pending lists in
+rotation, not one thread per domain.
+A batch retired on a domain is freed only after a grace period
+.Em of that domain
+that the reclaimer waited out itself.
+.Pp
+A domain whose readers never leave delays only its own reclamation.
+The reclaimer gives up on a domain that will not drain once another
+domain has retirements waiting, puts the batch back, and moves on, so a
+stuck reader on one domain cannot hold another domain's memory.
+With nothing else waiting it keeps waiting, so a writer behind a long
+reader still costs no CPU.
+.Ss Domains and fork
+A
+.Xr fork 2
+child rebuilds every domain, not just the default one, by the same rules
+the fork section above gives: it keeps the read sides of the forking
+thread and of fibers first registered on it, on every domain each held
+one, and drops every other slot on every domain.
+A domain the parent created is still a domain in the child, holding the
+same objects, and the child may go on using it or create more.
 .Sh CHOOSING vs. xtc_lrlock
 Both give wait-free reads.  Trade-offs:
 .Bl -tag -width "xtc_lrlock" -offset indent
@@ -471,6 +629,11 @@ Memory is 2x; reclamation is immediate via the publish-drain.
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_rcu_domain_create ,
+.Fn xtc_rcu_domain_destroy
+and the eight
+.Fn _d
+calls appeared in 2.4.
 Releases before 2.4.0 and 2.1.8 kept the read side of a fiber killed
 or exited inside one, or freed with its loop, open for good: every
 later

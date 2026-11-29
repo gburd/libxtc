@@ -410,6 +410,68 @@ some of whose callbacks retire again), `/retire_async_fork`,
 `/concurrent_registration` and the
 `/fork_*` cases test it.
 
+## CHANGED (2.4): `xtc_rcu_domain_t`, a reclamation epoch per subsystem
+
+One global epoch meant a writer waiting out a grace period waited for
+*every* reader in the process: swapping one structure waited out a read
+side held against an unrelated one, so with several live structures a
+synchronous swap cost roughly the longest read side in flight anywhere
+(davros report 21.8 point 3: swapping model A waited out model B's 5 ms
+forward step).  `xtc_rcu_domain_create` and `xtc_rcu_domain_destroy`
+(new in the XTC_2.4 node) make a domain with its own epoch, readers and
+retirements, and the eight `_d` calls -- `xtc_rcu_read_lock_d`,
+`_read_unlock_d`, `_retire_d`, `_retire_async_d`, `_synchronize_d` and
+`_current_epoch_d` -- take one.  A writer on one domain never waits for
+a reader of another.
+
+Nothing already written changes: the global API is the default domain,
+and a NULL domain *is* the default domain, so the global calls and the
+`_d` calls are interchangeable on it.  The global read side does not get
+slower either, which was the condition for building this: a reader that
+stays on one domain hits a cached (domain, slot) pair, which is one
+pointer compare and a not-taken branch, measured at +0.15 ns per
+lock/unlock pair on a 96-thread x86-64 host with the two builds' ranges
+overlapping.  A reader alternating between domains misses that cache and
+walks its own slots; one holding read sides on several domains at once
+needs a slot in each.
+
+At most 64 domains exist at once, the default one included;
+`xtc_rcu_domain_create` returns `XTC_E_AGAIN` above that.  The cap is
+fixed because a `fork` child's handler has to reach every domain without
+allocating, and it makes no call at all.
+
+`xtc_rcu_domain_destroy` DRAINS rather than refusing: it runs grace
+periods of its own and the free functions they release until the domain
+has nothing pending, so a caller may `xtc_rcu_retire_async_d` and destroy
+at once and the memory is gone when the call returns.  It refuses only
+for a reader still inside (`XTC_E_STATE`), which it will not wait for
+because that thread is unreachable and waiting would hang a teardown
+path.  **After it returns `XTC_OK` the handle is dead and using it is
+undefined**, and it fails silently: the storage is reused, so a later
+create may hand the same value to another part of the program, and a read
+side or retirement through the stale handle joins *that* domain.  Nothing
+can diagnose it without an indirection on the read side's fast path.
+`xtc_rcu_fini` refuses while a created domain is live -- it frees every
+reader slot in the process -- and since it returns void it aborts naming
+the count; destroy the domains first.
+
+One reclaimer thread serves every domain in rotation.  A batch is freed
+only after a grace period *of its own domain* that the reclaimer waited
+out itself, and a domain whose readers never leave delays only its own
+reclamation: the reclaimer gives up on a domain that will not drain once
+another has work waiting, puts the batch back and moves on.  With nothing
+else waiting it keeps waiting, so a writer behind a long reader still
+costs no CPU.
+
+`test/m13/test_rcu`'s sixteen `/domain_*` and `/fork_domain` cases cover
+it (isolation, overlapping read sides on one thread, the 64-cap and
+storage reuse, the reclaimer's rotation and starvation bound, destroy's
+drain and refusal, and a kept read side on a non-default domain across
+fork, a second fork and a destroyed loop); `test_sim_rcu`'s domain phase
+proves both halves under DST -- a grace period of one domain neither
+waits for nor frees under another's reader -- and catches planted bugs
+180, 181 and 182.  See `xtc_rcu(3)`.
+
 ## CHANGED (2.4): `xtc_rcu_synchronize` sleeps behind a slow reader
 
 On a thread, `xtc_rcu_synchronize` used to spin (`sched_yield`) for as
