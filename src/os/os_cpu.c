@@ -413,9 +413,45 @@ __os_ncpus(void)
 #endif
 }
 
+#if defined(__linux__)
+/*
+ * The number of CPUs in a kernel CPU list ("0-3,8,10-11"), or -1 if
+ * the text is not one.
+ */
+static long
+cpulist_count(const char *s)
+{
+	long a, b, n = 0;
+	char *end;
+
+	while (*s != '\0') {
+		a = strtol(s, &end, 10);
+		if (end == s || a < 0)
+			return -1;
+		b = a;
+		s = end;
+		if (*s == '-') {
+			b = strtol(s + 1, &end, 10);
+			if (end == s + 1 || b < a)
+				return -1;
+			s = end;
+		}
+		n += b - a + 1;
+		if (*s == ',')
+			s++;
+		else if (*s != '\0')
+			return -1;
+	}
+	return n;
+}
+#endif
+
 /*
  * The host's online CPUs, at least 1: not clamped to the calling
- * thread's affinity mask or a cgroup quota, as __os_ncpus is.
+ * thread's affinity mask or a cgroup quota, as __os_ncpus is.  Linux
+ * reads the kernel's online list first, because musl's
+ * sysconf(_SC_NPROCESSORS_ONLN) counts the calling thread's affinity
+ * mask, so a pinned caller would read 1 there.
  */
 int
 __os_ncpus_online(void)
@@ -425,7 +461,18 @@ __os_ncpus_online(void)
 	GetSystemInfo(&si);
 	return (int)si.dwNumberOfProcessors;
 #else
-	long n = sysconf(_SC_NPROCESSORS_ONLN);
+	long n;
+# if defined(__linux__)
+	char buf[1024];
+
+	if (__read_first_line("/sys/devices/system/cpu/online", buf,
+	    sizeof buf) == 0) {
+		n = cpulist_count(buf);
+		if (n > 0)
+			return n > INT_MAX ? INT_MAX : (int)n;
+	}
+# endif
+	n = sysconf(_SC_NPROCESSORS_ONLN);
 	return n < 1 ? 1 : (int)n;
 #endif
 }
