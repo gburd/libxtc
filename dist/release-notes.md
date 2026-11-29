@@ -162,6 +162,10 @@ reason.
   stack.
 - `xtc_osproc` and `test_osproc` on Windows handle a PATH of any
   length, up to the OS limit of 32,767 characters.
+- musl: the host's online CPU count is read from the kernel, because
+  musl's sysconf counts the calling thread's affinity mask, so an own
+  spin budget no longer vanishes when the first thread to size one is
+  pinned; and the futex wait builds without kernel headers.
 
 - `xtc_rcu_synchronize` freed objects under readers when writers ran
   concurrently (davros report 22): the epoch now advances with a
@@ -292,13 +296,15 @@ On 7dbe1a52 and again on 9ada2358, on other platforms: Windows Server
 2025 x64, and Windows 11 ARM64 and x64 (MSVC, IOCP), passed the
 build_msvc.bat gate and its munit subset with 0 warnings; FreeBSD 15.1
 (kqueue) passed a -Werror build and make check, and on 7dbe1a52 a
-shared build and check-dst.  On 7dbe1a52: illumos passed make check and,
-once its DST scripts were given __EXTENSIONS__ (a fix this release
-carries), check-dst; riscv64 passed make check and, for the first
-time, check-dst; aarch64 Linux passed make check and check-dst.  macOS
-was not run on this candidate.  Its last native run, on bac1b927 (an
-earlier candidate of this release, before the RCU domains, the report
-25 work, and the xproc messages), passed make check and check-dst.
+shared build and check-dst.  On 7dbe1a52: illumos passed make check
+and, once its DST scripts were given __EXTENSIONS__ (a fix this
+release carries), check-dst; riscv64 passed make check and, for the
+first time, check-dst; aarch64 Linux passed make check and check-dst.
+No macOS host ran these candidates.  The last native qualification
+run on macOS (arm64), on bac1b927, an earlier candidate of this
+release before the RCU domains, the report 25 work, and the xproc
+messages, passed make check and check-dst; CI's macOS job (below)
+covers the final tree.
 
 On a one-socket x86-64 bare-metal host: perf-gate against v2026.11.23
 passed twice on 7dbe1a52 and once on 9ada2358, with 0 regressions in
@@ -306,8 +312,21 @@ passed twice on 7dbe1a52 and once on 9ada2358, with 0 regressions in
 -9.0, and -8.0%, the read side's share of waking a parked writer
 (see `xtc_rcu_synchronize` under Behaviour changes), and
 `micro_slab_alloc_free` -6.8%, the cost of the thread-exit fix, both
-inside their thresholds.  The io_uring release gate passed
-its plain and hazard passes, with 0 hazards.
+inside their thresholds.  The io_uring release gate passed its plain
+and hazard passes, with 0 hazards.
+
+CI on the first release commit failed in five jobs that the runs above
+did not cover: the musl build and its aarch64 test run, macOS's
+-Werror build of one test, the examples job (a stale sqlxtc target,
+then a test that read the log directory as a file, which only ext4
+exposes), and the informational style job.  This release carries the
+fixes, and skips one RCU fork test on musl, whose fork() deadlocks
+against threads that are starting and exiting at the same moment with
+no libxtc in the process.  On the fixed tree: a musl build's C tests,
+a glibc make check, and CI's full list of sqlxtc tests on ext4 passed,
+and CI's macOS job passed a -Werror build, make check, the shared
+library, and the sqlxtc load test.
 
 On the release commit itself: make check (autotools) and meson test,
-abidiff and compat-check against v2026.11.23, and the amalgamation.
+abidiff and compat-check against v2026.11.23, the amalgamation, and
+CI.
