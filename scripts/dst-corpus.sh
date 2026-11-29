@@ -43,13 +43,21 @@ work=$(mktemp -d "$TMPDIR/dstcorpus.XXXXXX") || exit 1
 # shellcheck disable=SC2329  # invoked indirectly via trap
 cleanup() { find "$work" -mindepth 1 -delete 2>/dev/null; rmdir "$work" 2>/dev/null; }
 trap cleanup EXIT INT TERM
+# The feature macros for the compiles below: _GNU_SOURCE everywhere, and
+# on illumos __EXTENSIONS__ as well, which it needs for strdup and the
+# other POSIX extensions _GNU_SOURCE does not unlock there (configure
+# adds it for the library build the same way).
+XTC_FEATURE_CFLAGS="-D_GNU_SOURCE"
+case "$(uname -s)" in
+SunOS) XTC_FEATURE_CFLAGS="$XTC_FEATURE_CFLAGS -D__EXTENSIONS__" ;;
+esac
 
 # Build the clean sim-backend library once (no planted bug, no TLS, no
 # liburing -- the sim backend has no platform deps).
 build="$work/build"
 mkdir -p "$build"
 (
-	cd "$build" && CFLAGS="-g -O1 -D_GNU_SOURCE" \
+	cd "$build" && CFLAGS="-g -O1 $XTC_FEATURE_CFLAGS" \
 		"$ROOT/dist/configure" --with-io-backend=sim --with-tls=none \
 		--without-liburing --enable-sched-policy >/dev/null 2>&1 &&
 		make -j"$(nproc 2>/dev/null || echo 2)" libxtc.a >/dev/null 2>&1
@@ -74,7 +82,7 @@ build_engine() {
 	for _s in bufmgr engine db quack metrics vexec vxfunc sql_parse \
 		sql_parse_drv sql_ast sql_parse_gen xstore xlog wal btree btnode; do
 		# shellcheck disable=SC2086
-		$CC -g -O1 -std=c11 -D_GNU_SOURCE -DSQLXTC_HAVE_LIME=1 \
+		$CC -g -O1 -std=c11 $XTC_FEATURE_CFLAGS -DSQLXTC_HAVE_LIME=1 \
 			-I"$build" $INC -I"$BMDIR" -c "$BMDIR/$_s.c" \
 			-o "$work/eng-$_s.o" 2>/dev/null || return 1
 		engobjs="$engobjs $work/eng-$_s.o"
@@ -91,14 +99,14 @@ compile_test() {
 	[ -x "$_exe" ] && { echo "$_exe"; return 0; }
 	# inc/libs intentionally word-split (each holds several flags).
 	# shellcheck disable=SC2086
-	if $CC -g -O1 -std=c11 -D_GNU_SOURCE -I"$build" $INC \
+	if $CC -g -O1 -std=c11 $XTC_FEATURE_CFLAGS -I"$build" $INC \
 		"$ROOT/test/sim/$_t.c" "$lib" $libs -o "$_exe" 2>/dev/null; then
 		echo "$_exe"
 		return 0
 	fi
 	build_engine || return 0
 	# shellcheck disable=SC2086
-	if $CC -g -O1 -std=c11 -D_GNU_SOURCE -DSQLXTC_HAVE_LIME=1 -I"$build" \
+	if $CC -g -O1 -std=c11 $XTC_FEATURE_CFLAGS -DSQLXTC_HAVE_LIME=1 -I"$build" \
 		$INC -I"$BMDIR" "$ROOT/test/sim/$_t.c" $engobjs "$lib" $libs \
 		-o "$_exe" 2>/dev/null; then
 		echo "$_exe"

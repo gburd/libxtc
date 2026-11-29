@@ -68,6 +68,14 @@ mkdir -p "$build"
 ) || { echo "  [sim] FAIL: sim-backend build errored"; exit 1; }
 
 inc="-I$build -I$XTC_SRC_DIR/src/inc"
+# The feature macros for the compiles below: _GNU_SOURCE everywhere, and
+# on illumos __EXTENSIONS__ as well, which it needs for strdup and the
+# other POSIX extensions _GNU_SOURCE does not unlock there (configure
+# adds it for the library build the same way).
+XTC_FEATURE_CFLAGS="-D_GNU_SOURCE"
+case "$(uname -s)" in
+SunOS) XTC_FEATURE_CFLAGS="$XTC_FEATURE_CFLAGS -D__EXTENSIONS__" ;;
+esac
 lib="$build/libxtc.a"
 case "$(uname -s)" in
 Darwin) libs="-pthread -lm" ;;
@@ -86,7 +94,7 @@ libs="$libs $(sed -n 's/^LIBS[[:space:]]*=[[:space:]]*//p' "$build/Makefile")"
 bmdir="$XTC_SRC_DIR/examples/06_sqlxtc"
 bmobj="$work/bufmgr.o"
 # shellcheck disable=SC2086
-if ! $CC -std=c11 -D_GNU_SOURCE $inc -I"$bmdir" \
+if ! $CC -std=c11 $XTC_FEATURE_CFLAGS $inc -I"$bmdir" \
 	-c "$bmdir/bufmgr.c" -o "$bmobj" 2> "$work/cc.err"; then
 	echo "  [sim] FAIL: bufmgr.c (for test_sim_bufmgr) did not compile"
 	head -20 "$work/cc.err" >&2
@@ -104,7 +112,7 @@ for s in engine db quack metrics vexec vxfunc sql_parse sql_parse_drv sql_ast \
 	sql_parse_gen xstore xlog wal btree btnode; do
 	o="$work/$s.o"
 	# shellcheck disable=SC2086
-	if ! $CC -std=c11 -D_GNU_SOURCE -DSQLXTC_HAVE_LIME=1 $inc -I"$bmdir" \
+	if ! $CC -std=c11 $XTC_FEATURE_CFLAGS -DSQLXTC_HAVE_LIME=1 $inc -I"$bmdir" \
 		-c "$bmdir/$s.c" -o "$o" 2> "$work/cc.err"; then
 		echo "  [sim] FAIL: $s.c (for test_sim_crash_recover) did not compile"
 		head -20 "$work/cc.err" >&2
@@ -132,7 +140,7 @@ for t in test_sim_sched test_sim_sched_policy test_sim_batch test_sim_cross_loop
 	fi
 	# inc/libs intentionally word-split (each holds several flags).
 	# shellcheck disable=SC2086
-	if ! $CC -std=c11 -D_GNU_SOURCE $inc $extra_inc \
+	if ! $CC -std=c11 $XTC_FEATURE_CFLAGS $inc $extra_inc \
 		"$XTC_SRC_DIR/test/sim/$t.c" $extra_obj "$lib" $libs -o "$exe" \
 		2> "$work/cc.err"; then
 		echo "  [sim] FAIL: $t did not compile"
