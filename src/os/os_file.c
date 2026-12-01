@@ -192,17 +192,71 @@ xtc_fs_fsize(int fd, int64_t *out_size)
 	return XTC_OK;
 }
 
+/*
+ * The nanoseconds since the Unix epoch of a FILETIME, which counts
+ * 100 ns ticks from 1601-01-01.  A file system that records no time
+ * leaves the FILETIME zero; report 0 rather than a negative time.
+ */
+#define WIN_FT_EPOCH_DELTA 116444736000000000ULL
+static int64_t
+win_ft_ns(const FILETIME *ft)
+{
+	uint64_t t = ((uint64_t)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
+
+	if (t <= WIN_FT_EPOCH_DELTA)
+		return 0;
+	return (int64_t)(t - WIN_FT_EPOCH_DELTA) * 100;
+}
+
+/*
+ * The 100 ns modification time of a path, or -1 if it has none.  The
+ * attributes alone would be the time of the NAME, not of what it points
+ * at, so a reparse point is followed through a read-attributes handle
+ * instead, keeping the time in step with the size and kind _stat64
+ * reports (it follows the link too).  BACKUP_SEMANTICS so a directory
+ * also opens.
+ */
+static int64_t
+win_path_mtime_ns(const char *path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA ad;
+	BY_HANDLE_FILE_INFORMATION bi;
+	int64_t ns;
+	HANDLE h;
+
+	if (!GetFileAttributesExA(path, GetFileExInfoStandard, &ad))
+		return -1;
+	if ((ad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+		return win_ft_ns(&ad.ftLastWriteTime);
+	h = CreateFileA(path, FILE_READ_ATTRIBUTES,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+	ns = GetFileInformationByHandle(h, &bi) ?
+	    win_ft_ns(&bi.ftLastWriteTime) : -1;
+	(void)CloseHandle(h);
+	return ns;
+}
+
 int
 xtc_fs_stat(const char *path, xtc_fs_stat_t *uout)
 {
 	xtc_fs_stat_t full, *out = &full;
 	struct __stat64 st;
+	int64_t mtime_ns;
 	if (path == NULL || !__XTC_SIZED_OUT_OK(uout)) return XTC_E_INVAL;
 	full.size = sizeof full;
 	if (_stat64(path, &st) != 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND : XTC_E_IO;
 	out->bytes = (int64_t)st.st_size;
-	out->mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
+	/* The CRT's st_mtime is whole seconds, which is too coarse for a
+	 * cache keyed on (size, mtime): two writes one second apart look
+	 * alike.  Prefer the FILETIME, which is 100 ns; only a path with
+	 * none falls back to st_mtime. */
+	mtime_ns = win_path_mtime_ns(path);
+	out->mtime_ns = mtime_ns >= 0 ? mtime_ns :
+	    (int64_t)st.st_mtime * 1000000000LL;
 	out->is_dir = (st.st_mode & _S_IFDIR) ? 1 : 0;
 	return __xtc_sized_out(uout, &full, sizeof full);
 }

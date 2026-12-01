@@ -177,12 +177,50 @@ test_einval(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A modification time has sub-second resolution.
+ *
+ * Every platform's file system records better than whole seconds, so a
+ * cache keyed on (size, mtime_ns) can tell two writes a second apart
+ * apart.  Windows reported whole seconds through 2.1.8, because
+ * xtc_fs_stat read the C run-time's st_mtime; it now takes the FILETIME,
+ * which is 100 ns (report 25.4).  Sixteen files, because a single write
+ * can legitimately land on a whole second.
+ */
+static MunitResult
+test_mtime_resolution(const MunitParameter p[], void *d)
+{
+	char dir[512], f[700];
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	int fd = -1, i, sub = 0;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(dir, sizeof dir), ==, XTC_OK);
+	for (i = 0; i < 16; i++) {
+		snprintf(f, sizeof f, "%s/xtcfs-mtime-%d", dir, i);
+		munit_assert_int(xtc_fs_open(f, XTC_FS_WRITE | XTC_FS_CREATE,
+		    &fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_pwrite(fd, "x", 1, 0, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_stat(f, &st), ==, XTC_OK);
+		if (st.mtime_ns % 1000000000LL != 0)
+			sub++;
+		/* A plausible time, so a zero or epoch value cannot pass. */
+		munit_assert_int64(st.mtime_ns, >, 1700000000000000000LL);
+		munit_assert_int(xtc_fs_unlink(f), ==, XTC_OK);
+	}
+	munit_assert_int(sub, >, 0);
+	return MUNIT_OK;
+}
+
+
 static MunitTest tests[] = {
 	{ "/file_io",     test_file_io,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/namespace",   test_namespace,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dir",         test_dir,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tmpdir_env",  test_tmpdir_env,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/einval",      test_einval,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mtime_res",   test_mtime_resolution, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m1/fs", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

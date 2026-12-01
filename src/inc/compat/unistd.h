@@ -96,29 +96,92 @@ static __inline int xtc__mkstemp(char *tmpl)
 #define mkstemp(tmpl)      xtc__mkstemp((tmpl))
 #define getpid()           _getpid()
 
-/* alarm(sec): POSIX SIGALRM-after-sec has no Win32 analogue, but every
- * caller that reaches this shim uses it purely as a hang-guard watchdog
- * ("abort the process if the test runs longer than sec seconds").
- * Emulate exactly that: a one-shot background thread that waits sec
- * seconds then aborts.  A healthy test exits normally long before the
- * guard fires (the thread just dies with the process).  alarm(0) is a
- * no-op cancel -- no shim caller re-arms or inspects the remaining
- * time, matching how the tests use it. */
+/* alarm(sec): POSIX arms SIGALRM for sec seconds from now, and sec == 0
+ * cancels a pending one.  Win32 has no SIGALRM, but every caller that
+ * reaches this shim uses alarm purely as a hang guard ("abort the
+ * process if the guarded part runs longer than sec seconds") and then
+ * disarms it, so emulate exactly that: ONE waitable timer, which
+ * alarm(n) re-arms (SetWaitableTimer REPLACES the due time, so a second
+ * call resets the guard rather than adding a second one) and alarm(0)
+ * cancels, watched by one thread that terminates the process when it
+ * fires.  A healthy guarded part disarms the timer and the thread goes
+ * back to waiting; it dies with the process.
+ *
+ * NB: the timer is one per translation unit that calls alarm, the shim
+ * being a header, and the return value is always 0 rather than POSIX's
+ * "seconds left on the previous alarm".  Neither matters to a hang
+ * guard, and no caller that reaches this shim arms it from two
+ * translation units or reads the value. */
+static HANDLE xtc__alarm_timer;   /* the one timer, valid once state == 2 */
+static long   xtc__alarm_state;   /* 0 unstarted, 1 starting, 2 ready */
+static long   xtc__alarm_armed;   /* 1 while a due time is set */
+
 static __inline unsigned long __stdcall xtc__alarm_thread(void *arg)
 {
-	unsigned sec = (unsigned)(uintptr_t)arg;
-	Sleep(sec * 1000UL);
-	_exit(3);   /* SIGALRM default action is terminate */
-	return 0;
+	(void)arg;
+	for (;;) {
+		if (WaitForSingleObject(xtc__alarm_timer, INFINITE) !=
+		    WAIT_OBJECT_0)
+			return 0;
+		/* The fire and a concurrent alarm(0) both take the armed
+		 * flag, so exactly one of them acts: a timer cancelled after
+		 * it signalled but before this ran does not kill the process,
+		 * and the thread goes back to waiting for the next arm. */
+		if (InterlockedExchange(&xtc__alarm_armed, 0) == 1)
+			_exit(3);   /* SIGALRM's default action is terminate */
+	}
 }
+
+/* Create the timer and its thread, once per process.  0 on success, -1
+ * if either could not be created (the caller then arms nothing, as a
+ * POSIX alarm that the kernel refused would). */
+static __inline int xtc__alarm_start(void)
+{
+	HANDLE h;
+	for (;;) {
+		long st = InterlockedCompareExchange(&xtc__alarm_state, 1, 0);
+		if (st == 2)
+			return 0;
+		if (st == 1) {
+			Sleep(0);   /* another caller is creating them */
+			continue;
+		}
+		xtc__alarm_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+		if (xtc__alarm_timer == NULL) {
+			(void)InterlockedExchange(&xtc__alarm_state, 0);
+			return -1;
+		}
+		h = CreateThread(NULL, 0,
+		    (LPTHREAD_START_ROUTINE)xtc__alarm_thread, NULL, 0, NULL);
+		if (h == NULL) {
+			(void)CloseHandle(xtc__alarm_timer);
+			xtc__alarm_timer = NULL;
+			(void)InterlockedExchange(&xtc__alarm_state, 0);
+			return -1;
+		}
+		(void)CloseHandle(h);   /* the thread runs to process exit */
+		(void)InterlockedExchange(&xtc__alarm_state, 2);
+		return 0;
+	}
+}
+
 static __inline unsigned xtc__alarm(unsigned sec)
 {
-	if (sec != 0) {
-		HANDLE h = CreateThread(NULL, 0,
-		    (LPTHREAD_START_ROUTINE)xtc__alarm_thread,
-		    (void *)(uintptr_t)sec, 0, NULL);
-		if (h != NULL) CloseHandle(h);
+	LARGE_INTEGER due;
+
+	if (sec == 0) {
+		(void)InterlockedExchange(&xtc__alarm_armed, 0);
+		if (InterlockedCompareExchange(&xtc__alarm_state, 2, 2) == 2)
+			(void)CancelWaitableTimer(xtc__alarm_timer);
+		return 0;
 	}
+	if (xtc__alarm_start() != 0)
+		return 0;
+	/* A negative due time is relative, in 100 ns ticks. */
+	due.QuadPart = -((LONGLONG)sec * 10000000);
+	(void)InterlockedExchange(&xtc__alarm_armed, 1);
+	if (!SetWaitableTimer(xtc__alarm_timer, &due, 0, NULL, NULL, FALSE))
+		(void)InterlockedExchange(&xtc__alarm_armed, 0);
 	return 0;
 }
 #define alarm(sec)         xtc__alarm((sec))
