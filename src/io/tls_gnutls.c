@@ -431,6 +431,34 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
  * support").
  * ----------------------------------------------------------------------- */
 
+/*
+ * GnuTLS's own ticket-key size, learned at run time.  Its key is an
+ * opaque master secret whose length GnuTLS chooses (64 bytes on 3.8.9,
+ * measured on Debian 13), not this API's 80-byte name-plus-two-keys
+ * unit, and gnutls_session_ticket_enable_server rejects a datum of any
+ * other size: handing it 80 bytes made every handshake fail with
+ * XTC_E_INTERNAL.  So ask the library rather than assume, and cap what
+ * we can satisfy at the 64 key bytes a caller's unit carries.
+ */
+#define GNUTLS_TICKET_KEY_MAX  64
+
+static unsigned int
+gnutls_ticket_key_size(void)
+{
+	static unsigned int cached;   /* 0 until learned; a size, so benign */
+	gnutls_datum_t probe;
+	unsigned int n;
+
+	if ((n = xtc_atomic_load_u32(&cached, xtc_mo_acquire)) != 0)
+		return n;
+	if (gnutls_session_ticket_key_generate(&probe) != GNUTLS_E_SUCCESS)
+		return 0;
+	n = probe.size;
+	gnutls_free(probe.data);
+	xtc_atomic_store_u32(&cached, n, xtc_mo_release);
+	return n;
+}
+
 /* Make sure ctx->ticket_key holds a key.  Idempotent. */
 static int
 gnutls_ticket_key_ready(xtc_tls_ctx_t *ctx)
@@ -450,38 +478,50 @@ int
 xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 {
 	gnutls_datum_t k;
+	unsigned int need;
 	void *copy;
 
-	if (ctx == NULL || keys == NULL || len == 0 ||
-	    len % XTC_TLS_TICKET_KEY_LEN != 0 ||
-	    len > 2 * XTC_TLS_TICKET_KEY_LEN)
+	if (ctx == NULL || keys == NULL)
+		return XTC_E_INVAL;
+	if (len != XTC_TLS_TICKET_KEY_LEN &&
+	    len != 2 * XTC_TLS_TICKET_KEY_LEN)
 		return XTC_E_INVAL;
 	if (ctx->role != XTC_TLS_SERVER)
 		return XTC_E_INVAL;
+	if (ctx->ticket_life <= 0)
+		return XTC_E_INVAL;   /* opts.session_tickets was 0 */
 	/*
-	 * GnuTLS has one key slot, so only the CURRENT key (keys[0]) can be
-	 * honoured; a caller that passed a previous key as well gets the
-	 * rotation it asked for, minus the grace period for tickets already
-	 * issued.  Taking keys[0] and ignoring keys[1] silently would be the
-	 * wrong half of the contract, so refuse the two-key form here and
-	 * let the caller rotate with one key at a time.
+	 * GnuTLS has one key slot, so only the CURRENT key can be honoured.
+	 * Taking keys[0] and ignoring keys[1] would promise a grace period
+	 * for tickets already issued that this backend cannot give, so the
+	 * pair form is refused and a caller rotates one key at a time (and
+	 * loses the outgoing key's tickets, as xtc_tls(3) says).
 	 */
 	if (len != XTC_TLS_TICKET_KEY_LEN)
 		return XTC_E_NOSYS;
-	/* The datum must outlive every session that uses it, and GnuTLS
-	 * does not copy it, so the ctx owns a copy. */
-	if ((copy = gnutls_malloc(len)) == NULL)
+	/*
+	 * Present exactly as many bytes as GnuTLS wants, taken from the key
+	 * material of the caller's unit: the 64 bytes after the 16-byte key
+	 * name, which are this API's encryption and MAC keys.  Two processes
+	 * given the same 80 bytes derive the same GnuTLS key, which is what
+	 * the shared-key case needs.  A GnuTLS that wanted more key than the
+	 * unit carries could not be served deterministically, so say so.
+	 */
+	if ((need = gnutls_ticket_key_size()) == 0)
+		return XTC_E_INTERNAL;
+	if (need > GNUTLS_TICKET_KEY_MAX)
+		return XTC_E_NOSYS;
+	if ((copy = gnutls_malloc(need)) == NULL)
 		return XTC_E_NOMEM;
-	memcpy(copy, keys, len);
+	memcpy(copy, (const unsigned char *)keys + 16, need);
 	k.data = copy;
-	k.size = (unsigned int)len;
+	k.size = need;
 	(void)__xtc_mtx_lock(&ctx->ticket_lock);
 	/*
-	 * A session already created keeps the key it was given (GnuTLS read
-	 * it at enable time), so freeing the old datum here is safe only
-	 * because gnutls_session_ticket_enable_server COPIES the key into
-	 * the session.  It does (lib/session_ticket.c), which is what makes
-	 * a rotation on a live context safe.
+	 * A session already created keeps the key it was given, because
+	 * gnutls_session_ticket_enable_server COPIES the key into the
+	 * session (lib/session_ticket.c), which is what makes freeing the
+	 * old datum here safe on a live context.
 	 */
 	if (ctx->ticket_key.data != NULL)
 		gnutls_free(ctx->ticket_key.data);

@@ -603,7 +603,24 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 		return XTC_E_NOSYS;
 	{
 		const unsigned char *k = keys;
-		if (mbedtls_ssl_ticket_rotate(&ctx->ticket, k, 16, k + 16, 32,
+		/*
+		 * mbedTLS's key NAME is its own size, and
+		 * mbedtls_ssl_ticket_rotate's documented contract is that
+		 * nlength must MATCH sizeof(ctx->name) --
+		 * MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, which is 4 on mbedTLS
+		 * 3.6, not this API's 16.  Passing 16 made the rotation fail,
+		 * so two contexts given one shared key did not resume each
+		 * other (caught on qb1).  Take the first
+		 * MBEDTLS_SSL_TICKET_KEY_NAME_BYTES of the unit's 16-byte name
+		 * and the 32-byte encryption key after it, which is what
+		 * AES-256-GCM (mbed_apply_resumption's cipher) needs; the
+		 * unit's trailing MAC key belongs to OpenSSL's layout, which
+		 * an AEAD does not use.  Two processes given the same 80 bytes
+		 * derive the same mbedTLS key, which is what the shared-key
+		 * case needs.
+		 */
+		if (mbedtls_ssl_ticket_rotate(&ctx->ticket, k,
+		    MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, k + 16, 32,
 		    ctx->ticket_life) != 0)
 			return XTC_E_INTERNAL;
 	}

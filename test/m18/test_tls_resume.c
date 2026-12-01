@@ -72,6 +72,20 @@ static char KEY_PATH[256];
 #define MSG_LEN  6
 #define POLL_MS  5000
 
+/*
+ * Whether this backend can say "that handshake resumed".  mbedTLS has no
+ * such predicate and SChannel exposes none, so there xtc_tls_session_reused
+ * is documented as always 0, meaning "cannot tell" -- a case that needs the
+ * answer reports instead of asserting.  This is a property of the backend,
+ * not of a run, so it is decided here rather than probed.
+ */
+#if defined(XTC_TLS_BACKEND_MBEDTLS) || defined(XTC_TLS_BACKEND_SCHANNEL)
+#define REUSE_REPORTED 0
+#else
+#define REUSE_REPORTED 1
+#endif
+
+
 /* Two 48-byte ticket keys, fixed so the shared-key and rotation cases
  * are deterministic.  Test-only material: it is not a secret, and a
  * server would derive or distribute real keys (xtc_tls(3)). */
@@ -276,6 +290,32 @@ struct conn_result {
 };
 
 /*
+ * Assert that a connection resumed, on a backend that can tell us.  Where
+ * it cannot (REUSE_REPORTED 0) the value carries no information, so
+ * asserting on it would fail a backend that is working correctly.
+ */
+static void
+assert_resumed(const struct conn_result *r, const char *what)
+{
+	if (REUSE_REPORTED)
+		munit_assert_int(r->reused, ==, 1);
+	else
+		munit_logf(MUNIT_LOG_INFO,
+		    "%s: this backend does not report session reuse", what);
+}
+
+/* The mirror: assert that a connection did NOT resume. */
+static void
+assert_not_resumed(const struct conn_result *r, const char *what)
+{
+	if (REUSE_REPORTED)
+		munit_assert_int(r->reused, ==, 0);
+	else
+		munit_logf(MUNIT_LOG_INFO,
+		    "%s: this backend does not report session reuse", what);
+}
+
+/*
  * Run one connection: server_ctx accepts on one end, client_ctx dials
  * the other.  When `offer` is non-NULL it is handed to
  * xtc_tls_session_set before the handshake, so the handshake tries to
@@ -398,7 +438,7 @@ test_default_does_not_resume(const MunitParameter p[], void *d)
 
 	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r1);
 	munit_assert_int(r1.rc, ==, XTC_OK);
-	munit_assert_int(r1.reused, ==, 0);
+	assert_not_resumed(&r1, "default, first connection");
 
 	/* Either there is no session to save (the usual outcome with the
 	 * cache off) or there is one and it does not resume.  Both are
@@ -406,7 +446,7 @@ test_default_does_not_resume(const MunitParameter p[], void *d)
 	if (r1.saved_rc == XTC_OK && r1.saved_len > 0) {
 		one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r2);
 		if (r2.rc == XTC_OK)
-			munit_assert_int(r2.reused, ==, 0);
+			assert_not_resumed(&r2, "default, reconnect");
 	}
 
 	xtc_tls_ctx_destroy(cc);
@@ -440,7 +480,7 @@ test_resumes_with_tickets(const MunitParameter p[], void *d)
 
 	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r1);
 	munit_assert_int(r1.rc, ==, XTC_OK);
-	munit_assert_int(r1.reused, ==, 0);   /* nothing to resume yet */
+	assert_not_resumed(&r1, "tickets on, first connection");
 	if (r1.saved_rc == XTC_E_NOSYS) {
 		xtc_tls_ctx_destroy(cc);
 		xtc_tls_ctx_destroy(sc);
@@ -456,13 +496,7 @@ test_resumes_with_tickets(const MunitParameter p[], void *d)
 		return MUNIT_SKIP;   /* no session_set on this backend */
 	}
 	munit_assert_int(r2.rc, ==, XTC_OK);
-	/* A backend that cannot report reuse says 0 and is not a failure
-	 * here; one that can must say 1. */
-	if (xtc_tls_session_reused(NULL) == 0 && r2.reused == 0)
-		munit_logf(MUNIT_LOG_INFO, "%s",
-		    "resumed or not: this backend does not report reuse");
-	else
-		munit_assert_int(r2.reused, ==, 1);
+	assert_resumed(&r2, "tickets on, reconnect with the saved session");
 
 	xtc_tls_ctx_destroy(cc);
 	xtc_tls_ctx_destroy(sc);
@@ -507,7 +541,7 @@ test_shared_key_cross_context(const MunitParameter p[], void *d)
 	if (r2.rc == XTC_E_NOSYS)
 		goto skip;
 	munit_assert_int(r2.rc, ==, XTC_OK);
-	munit_assert_int(r2.reused, ==, 1);
+	assert_resumed(&r2, "a second server context with the same key");
 
 	xtc_tls_ctx_destroy(cc);
 	xtc_tls_ctx_destroy(s2);
@@ -567,14 +601,14 @@ test_rotation_keeps_previous(const MunitParameter p[], void *d)
 	if (r2.rc == XTC_E_NOSYS)
 		goto skip;
 	munit_assert_int(r2.rc, ==, XTC_OK);
-	munit_assert_int(r2.reused, ==, 1);
+	assert_resumed(&r2, "a ticket under the outgoing key");
 
 	/* Rotate again, KEY_A gone: the same ticket no longer resumes. */
 	munit_assert_int(xtc_tls_ctx_set_ticket_keys(sc, KEY_B,
 	    sizeof KEY_B), ==, XTC_OK);
 	one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r3);
 	munit_assert_int(r3.rc, ==, XTC_OK);
-	munit_assert_int(r3.reused, ==, 0);
+	assert_not_resumed(&r3, "a ticket under a dropped key");
 
 	xtc_tls_ctx_destroy(cc);
 	xtc_tls_ctx_destroy(sc);

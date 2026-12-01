@@ -249,8 +249,24 @@ wolf_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 
 	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
 		return rc;
-	if (opts == NULL || opts->session_tickets == 0)
-		return XTC_OK;                 /* the default: off */
+	if (opts == NULL || opts->session_tickets == 0) {
+		/*
+		 * The default: no resumption.  wolfSSL does NOT need asking --
+		 * it keeps a session cache and resumes from it on its own
+		 * (measured on qb1, wolfSSL 5.7.2: a second connection through
+		 * one ctx reported reused with every knob at 0, where the
+		 * other backends did not).  So the hardening posture the other
+		 * four get for free has to be asked for here: turn the cache
+		 * off, and refuse to issue 1.3 tickets.
+		 */
+		(void)wolfSSL_CTX_set_session_cache_mode(c->ctx,
+		    WOLFSSL_SESS_CACHE_OFF);
+#if defined(HAVE_SESSION_TICKET) && defined(WOLFSSL_TLS13)
+		if (c->role == XTC_TLS_SERVER)
+			(void)wolfSSL_CTX_no_ticket_TLSv13(c->ctx);
+#endif
+		return XTC_OK;
+	}
 	if (opts->session_tickets < 0 || opts->session_tickets > 0x7FFFFFFFLL)
 		return XTC_E_INVAL;
 #if !defined(HAVE_SESSION_TICKET)
