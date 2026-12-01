@@ -1647,6 +1647,47 @@ __xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd)
 			continue;
 		}
 		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			/*
+			 * EAGAIN on an fd-carrying sendmsg, and why this does
+			 * NOT wait for writability the way every other send
+			 * loop in this file does.
+			 *
+			 * An AF_UNIX socket caps how many SCM_RIGHTS
+			 * descriptors may be IN FLIGHT -- sent but not yet
+			 * received -- separately from its byte buffer.
+			 * Measured on Linux 6.12 with a plain socketpair and
+			 * no libxtc: the 279th in-flight descriptor fails with
+			 * EAGAIN WHILE THE SOCKET IS WRITABLE.  So waiting for
+			 * writability answers a question that is already
+			 * "yes": the wait returns at once, the send fails
+			 * again, and only the receiver TAKING descriptors ever
+			 * clears it.
+			 *
+			 * Worse, the wait is actively harmful on the xproc
+			 * channel.  The reader of that channel is parked on
+			 * the SAME fd for readability (the child's pump, the
+			 * parent's relay), and the loop keeps one registration
+			 * per fd, so a second park for writability collides
+			 * with it: the park fails and this returned
+			 * XTC_E_INTERNAL, which reached the caller as "a bug
+			 * in libxtc" for what is ordinary back-pressure.  That
+			 * is what the 1000-descriptor test caught under ASan,
+			 * failing at message 610 to 914 of 1000 depending on
+			 * timing.
+			 *
+			 * So report XTC_E_AGAIN and let the caller pace
+			 * itself.  Safe only while NOTHING of the frame has
+			 * gone out -- which is the case here, since the
+			 * descriptor rides with the first byte, so an EAGAIN
+			 * before any progress means the whole frame was
+			 * refused.  Once bytes ARE on the wire, abandoning the
+			 * frame would desync the stream, so from then on this
+			 * waits for writability as the plain path does (and by
+			 * then the fd is already across, so the in-flight cap
+			 * is no longer the reason it would block).
+			 */
+			if (!sent_fd)
+				return XTC_E_AGAIN;
 			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
 				return XTC_E_INTERNAL;
 			continue;

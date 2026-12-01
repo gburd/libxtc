@@ -162,8 +162,22 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
  * xtc_xproc_parent_send, each with ONE descriptor carried alongside the
  * bytes.  `len` may be 0 (a descriptor on its own) and is capped at
  * XTC_XPROC_MSG_MAX as the plain calls are.  Codes are theirs, plus
- * XTC_E_INVAL for a negative fd and XTC_E_IO when the platform would not
- * duplicate it (a Windows handle whose type refuses duplication).
+ * XTC_E_INVAL for a negative fd, XTC_E_IO when the platform would not
+ * duplicate it (a Windows handle whose type refuses duplication), and
+ * XTC_E_AGAIN when TOO MANY DESCRIPTORS ARE ALREADY IN FLIGHT.
+ *
+ * That last code is a real limit, not a theoretical one: an AF_UNIX
+ * socket caps how many SCM_RIGHTS descriptors may be sent but not yet
+ * received, and the cap is small (measured on Linux 6.12 with a plain
+ * socketpair and no libxtc: the 279th in-flight descriptor is refused).
+ * It does NOT clear with time, nor with the socket becoming writable --
+ * the socket is writable throughout -- and only the receiver TAKING
+ * descriptors clears it.  So a caller that gets XTC_E_AGAIN must let the
+ * receiver catch up before retrying.  Nothing was sent, so the caller
+ * still owns its fd and may retry with the same arguments.  A consumer
+ * sending one descriptor per unit of work (a fence per step) never
+ * approaches the cap; one sending thousands while the receiver does not
+ * read must pace itself.
  *
  * THE CALLER KEEPS ITS DESCRIPTOR.  The receiver gets a duplicate of its
  * own, referring to the same open file, socket, pipe or mapping; closing

@@ -2017,8 +2017,18 @@ static void edge_noop_root(void *arg);   /* defined with the 2.4 edges */
 
 enum fd_own_mode { FD_OWN_PLAIN, FD_OWN_UNREAD, FD_OWN_MANY };
 
-/* The child: send `n` pipe read ends, then exit.  It closes its own copy
- * of each, so a descriptor still open at the end is the PARENT's. */
+/*
+ * The child: send `n` pipe read ends, then exit.  It closes its own copy
+ * of each, so a descriptor still open at the end is the PARENT's.
+ *
+ * XTC_E_AGAIN is the DOCUMENTED answer when too many descriptors are in
+ * flight (an AF_UNIX socket caps that at a few hundred, and only the
+ * receiver taking them clears it), so a sender in a loop has to pace
+ * itself: yield and retry rather than treat it as a failure.  The 1000
+ * message case hits this on a host where the parent's relay falls behind
+ * -- it did, under ASan, at message 687 of 1000 -- and a child that
+ * exited 92 there would have made a real contract into a flaky test.
+ */
 static void
 fo_child_send(int n)
 {
@@ -2026,13 +2036,21 @@ fo_child_send(int n)
 
 	for (i = 0; i < n; i++) {
 		int pfd[2];
+		int rc, tries = 0;
+
 		if (pipe(pfd) != 0)
 			xtc_exit_self(91);
-		if (xtc_xproc_parent_send_fd(FD_MARK, FD_MARK_N, pfd[0]) !=
-		    XTC_OK) {
+		while ((rc = xtc_xproc_parent_send_fd(FD_MARK, FD_MARK_N,
+		    pfd[0])) == XTC_E_AGAIN && ++tries < 10000)
+			(void)xtc_proc_sleep(1000LL * 1000);
+		if (rc != XTC_OK) {
 			(void)xtc_fs_close(pfd[0]);
 			(void)xtc_fs_close(pfd[1]);
-			xtc_exit_self(92);
+			/* Report WHICH code, so a failure here names the
+			 * contract that was broken rather than just "92". */
+			/* 100 - rc names WHICH code failed, so a regression
+			 * here says which contract broke, not just "92". */
+			xtc_exit_self(100 - rc);
 		}
 		(void)xtc_fs_close(pfd[0]);
 		(void)xtc_fs_close(pfd[1]);
@@ -2065,6 +2083,7 @@ struct fo_ctx {
 	int rc;
 	int msgs;          /* messages the parent took */
 	int fd_after_take; /* FD_OWN_PLAIN: the fd was NOT left live */
+	int child_code;    /* the child's exit reason, or -1 if unseen */
 };
 
 static void
@@ -2120,6 +2139,7 @@ fo_parent_fiber(void *a)
 				(void)xtc_fs_close(mi.fd);   /* ours */
 		}
 		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			c->child_code = di.reason;
 			if (m) xtc_free(m);
 			break;
 		}
@@ -2141,6 +2161,7 @@ fo_run(enum fd_own_mode mode, int want_msgs)
 	    ==, XTC_OK);
 	memset(&c, 0, sizeof c);
 	c.mode = mode;
+	c.child_code = -1;
 	/* Count across the WHOLE round trip, loop included: a message the
 	 * parent never read is freed with its mailbox, which happens during
 	 * teardown, so a count taken before xtc_loop_destroy would not see
@@ -2157,8 +2178,8 @@ fo_run(enum fd_own_mode mode, int want_msgs)
 	if (c.rc == XTC_E_NOSYS)
 		return MUNIT_SKIP;
 	munit_assert_int(c.rc, ==, XTC_OK);
-	munit_logf(MUNIT_LOG_INFO, "fd count %d -> %d after %d message(s)",
-	    before, after, c.msgs);
+	munit_logf(MUNIT_LOG_INFO, "fd count %d -> %d after %d message(s), "
+	    "child exit %d", before, after, c.msgs, c.child_code);
 	if (want_msgs >= 0)
 		munit_assert_int(c.msgs, ==, want_msgs);
 	/* THE property: every descriptor the exchange produced is gone.  A

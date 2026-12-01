@@ -155,10 +155,27 @@ may be 0 (a descriptor on its own) and is capped at
 as for the plain calls.  They return those calls' codes, plus
 .Dv XTC_E_INVAL
 for a negative
-.Fa fd
-and
+.Fa fd ,
 .Dv XTC_E_IO
-when the platform would not duplicate it.
+when the platform would not duplicate it, and
+.Dv XTC_E_AGAIN
+when too many descriptors are already in flight.
+.Pp
+That last code is a real limit rather than a theoretical one.  An
+.Dv AF_UNIX
+socket caps how many
+.Dv SCM_RIGHTS
+descriptors may be sent but not yet received, and the cap is small:
+measured on Linux 6.12 with a plain socketpair and no libxtc, the 279th
+in-flight descriptor is refused.  It does NOT clear with time, nor with
+the socket becoming writable -- the socket is writable throughout -- and
+only the receiver TAKING descriptors clears it.  So a caller that gets
+.Dv XTC_E_AGAIN
+must let the receiver catch up before retrying; nothing was sent, so the
+caller still owns its descriptor and may retry with the same arguments.
+A consumer that sends one descriptor per unit of work (a fence per step)
+never approaches the cap; one that sends thousands without the receiver
+reading must pace itself.
 .Pp
 THE CALLER KEEPS ITS DESCRIPTOR.  The receiver gets a duplicate of its
 own, referring to the same open file, socket, pipe, or mapping; closing
