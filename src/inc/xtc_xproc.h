@@ -70,8 +70,10 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * PUBLIC: void xtc_xproc_destroy __P((xtc_xproc_t *));
  * PUBLIC: long xtc_xproc_os_pid __P((const xtc_xproc_t *));
  * PUBLIC: int  xtc_xproc_send __P((xtc_xproc_t *, const void *, size_t));
+ * PUBLIC: int  xtc_xproc_send_fd __P((xtc_xproc_t *, const void *, size_t, int));
  * PUBLIC: int  xtc_xproc_recv_from __P((xtc_xproc_t *, xtc_pid_t, xtc_pid_t *));
  * PUBLIC: int  xtc_xproc_parent_send __P((const void *, size_t));
+ * PUBLIC: int  xtc_xproc_parent_send_fd __P((const void *, size_t, int));
  * PUBLIC: int  xtc_xproc_monitor __P((xtc_xproc_t *, uint64_t *));
  * PUBLIC: int  xtc_xproc_link __P((xtc_xproc_t *));
  * PUBLIC: int  xtc_xproc_child_main __P((int, xtc_xproc_root_fn, void *));
@@ -144,10 +146,60 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
  * The largest message either direction carries (2.4).  A frame bigger
  * than this is refused with XTC_E_RANGE at the sender, and a received
  * one ends the relay rather than allocating it: the channel is a control
- * path, and bulk data belongs in shared memory (xtc_slab with
- * XTC_SLAB_SHARED_MEMORY) with a message naming the offset.
+ * path, and bulk data belongs in shared memory with a message naming the
+ * offset.  Two ways to arrange that: pass the memory's descriptor with
+ * xtc_xproc_send_fd (a Linux memfd, a FreeBSD SHM_ANON object, a Windows
+ * section handle), so nothing is ever named and nothing can be left
+ * behind; or an xtc_slab with XTC_SLAB_SHARED_MEMORY, which both sides
+ * open by name.
  */
 #define XTC_XPROC_MSG_MAX  (1u * 1024 * 1024)
+
+/*
+ * Sending a file descriptor with a message (2.5).
+ *
+ * xtc_xproc_send_fd is xtc_xproc_send and xtc_xproc_parent_send_fd is
+ * xtc_xproc_parent_send, each with ONE descriptor carried alongside the
+ * bytes.  `len` may be 0 (a descriptor on its own) and is capped at
+ * XTC_XPROC_MSG_MAX as the plain calls are.  Codes are theirs, plus
+ * XTC_E_INVAL for a negative fd and XTC_E_IO when the platform would not
+ * duplicate it (a Windows handle whose type refuses duplication).
+ *
+ * THE CALLER KEEPS ITS DESCRIPTOR.  The receiver gets a duplicate of its
+ * own, referring to the same open file, socket, pipe or mapping; closing
+ * either leaves the other usable.  The duplicate is close-on-exec on
+ * POSIX and non-inheritable on Windows, so it does not leak into a
+ * further child.
+ *
+ * THE RECEIVER OWNS IT ONLY IF IT ASKS.  The descriptor arrives WITH its
+ * message, in xtc_msg_info_t.fd, and only a receive through
+ * xtc_recv_match_ex with an out_info whose size covers that field takes
+ * ownership (close it with xtc_fs_close, or closesocket on Windows for a
+ * socket).  A message taken by xtc_recv, xtc_recv_match or an older
+ * out_info -- or freed unread because the receiver died or its mailbox
+ * was torn down -- has its descriptor closed by the library.  So a
+ * receiver that knows nothing about descriptors leaks none.
+ *
+ * TYPE.  The fd is an int, the type every libxtc descriptor has
+ * (xtc_fs.h, xtc_io.h, xtc_net.h).  On Windows it is a SOCKET or a
+ * HANDLE cast to int, the same cast the channel's own control socket
+ * uses; handle values are 32-bit-safe by documented guarantee.  It is
+ * NOT a CRT file descriptor: a caller holding one (xtc_fs_open returns a
+ * CRT fd there) passes _get_osfhandle(fd), and a receiver that wants a
+ * CRT fd wraps the value with _open_osfhandle.  A small integer is legal
+ * in both namespaces, so the library cannot guess which one it was given
+ * and does not try.
+ *
+ * MECHANISM, per platform (xtc_xproc(3) has the detail):
+ *   - POSIX: sendmsg/recvmsg with SCM_RIGHTS on the channel's AF_UNIX
+ *     socketpair, received with MSG_CMSG_CLOEXEC where it exists.
+ *   - Windows: DuplicateHandle into (or out of) the child, through the
+ *     child process handle the parent already holds; a socket goes by
+ *     WSADuplicateSocketW + WSASocketW instead, which is the documented
+ *     path and the only one that works for a layered provider.
+ */
+XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
+                               int fd);
 
 /*
  * Child-to-parent messages (2.4).
@@ -200,6 +252,7 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
 XTC_API int  xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to,
                                  xtc_pid_t *out_from);
 XTC_API int  xtc_xproc_parent_send(const void *msg, size_t len);
+XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
 
 /*
  * Monitor the child from the calling fiber: when the child exits or

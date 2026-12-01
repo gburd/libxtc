@@ -120,14 +120,46 @@ struct envelope {
 	uint64_t         hlc;        /* sender's HLC stamp (causal tracing) */
 	void            *ext;        /* payload handed to the receiver, or NULL */
 	uint32_t         flags;      /* ENV_F_* */
-	uint32_t         pad_;
+	int              fd;         /* ENV_F_FD: the carried descriptor */
 	unsigned char    data[];     /* inline payload (ext == NULL) */
 };
 #define ENV_F_SLAB  1u           /* header came from __env_slab */
 #define ENV_F_OWNED 2u           /* ext is the xtc_send_owned caller's buffer */
 #define ENV_F_TRAIL 4u           /* header lives inside the ext block */
 #define ENV_F_SYS 8u             /* a DOWN / link EXIT the library sent */
+#define ENV_F_FD 16u             /* fd is a live descriptor this envelope owns */
+#define ENV_F_FDSOCK 32u         /* that descriptor is a socket (Windows close) */
 #define ENV_TRAIL_OFF(n)  (((n) + 15) & ~(size_t)15)
+
+/*
+ * Close the descriptor an undelivered envelope carries (2.5, report 27).
+ *
+ * An fd-carrying message is the library's until a receiver takes
+ * ownership of it, which only xtc_recv_match_ex with a big enough
+ * out_info does (see xtc_msg_info_t.fd).  Every other way a message
+ * leaves the system -- a plain xtc_recv, a refusal, a dying mailbox, a
+ * torn-down table -- goes through __env_free, so closing here is what
+ * makes "code that does not know about fds leaks nothing" true.
+ *
+ * The close itself is __xtc_fdpass_close (src/orc/xproc.c), because on
+ * Windows a socket needs closesocket() and a handle CloseHandle(), and
+ * that is where the Win32 headers are.  The flag is cleared first so a
+ * second call cannot close the same descriptor twice.
+ */
+static void
+__env_fd_close(struct envelope *e)
+{
+	int fd, sock;
+
+	if ((e->flags & ENV_F_FD) == 0)
+		return;
+	sock = (e->flags & ENV_F_FDSOCK) != 0;
+	e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
+	fd = e->fd;
+	e->fd = -1;
+	if (fd >= 0)
+		__xtc_fdpass_close(fd, sock);
+}
 
 /* ---------- proc ---------- */
 
@@ -240,6 +272,7 @@ __env_alloc(size_t inline_size)
 		         xtc_mo_seq_cst))) != NULL) {
 			e->flags = ENV_F_SLAB;
 			e->ext = NULL;
+			e->fd = -1;
 			return e;
 		}
 	}
@@ -248,6 +281,7 @@ __env_alloc(size_t inline_size)
 	e = p;
 	e->flags = 0;
 	e->ext = NULL;
+	e->fd = -1;
 	return e;
 }
 
@@ -264,14 +298,17 @@ __env_alloc_trail(const void *data, size_t size)
 	e = (struct envelope *)((unsigned char *)p + ENV_TRAIL_OFF(size));
 	e->flags = ENV_F_TRAIL;
 	e->ext = p;
+	e->fd = -1;
 	return e;
 }
 
-/* Free an envelope and the payload it still owns (ext). */
+/* Free an envelope and the payload it still owns (ext).  A descriptor no
+ * receiver took ownership of is closed with it (__env_fd_close). */
 static void
 __env_free(struct envelope *e)
 {
 	if (e == NULL) return;
+	__env_fd_close(e);
 	if ((e->flags & ENV_F_TRAIL) != 0) {
 		/* The header is inside ext; once a receiver took ext it is
 		 * the receiver's, header and all. */
@@ -290,12 +327,15 @@ __env_free(struct envelope *e)
 
 /* Free an envelope the mailbox refused (dead target, full, partition).
  * An xtc_send_owned buffer goes back to its caller, who still owns it on
- * any error, so it is detached rather than freed. */
+ * any error, so it is detached rather than freed -- and so is a carried
+ * descriptor, for the same reason: xtc_xproc_send_fd's duplicate is
+ * still the sender's to close or to retry with (see __xtc_send_fd). */
 static void
 __env_reject(struct envelope *e)
 {
 	if ((e->flags & ENV_F_OWNED) != 0)
 		e->ext = NULL;
+	e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
 	__env_free(e);
 }
 
@@ -1540,8 +1580,9 @@ __room_unlink_locked(struct xtc_proc *p, struct room_waiter *w)
 	w->linked = 0;
 }
 
+struct env_fd;
 static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *,
-    int, struct mon_entry *);
+    int, struct mon_entry *, const struct env_fd *);
 
 /*
  * Wake the senders waiting on p's mailbox: all of them when the proc
@@ -1594,7 +1635,8 @@ __room_fire(struct xtc_proc *p, int gone)
 		rm.pid = p->pid;
 		rm.gone = (uint8_t)w->gone;
 		/* sys: bypasses the CALLER's cap (it asked for this). */
-		(void)__send_ex(NULL, w->from, &rm, sizeof rm, NULL, 1, NULL);
+		(void)__send_ex(NULL, w->from, &rm, sizeof rm, NULL, 1, NULL,
+		    NULL);
 		__os_free(w);
 	}
 }
@@ -3176,10 +3218,22 @@ __xtc_proc_self_loop(xtc_pid_t *out_pid)
 	return self != NULL ? self->loop : NULL;
 }
 
+/*
+ * A descriptor an xtc_xproc relay attaches to a message (2.5, report
+ * 27): the fd the receiver will own, and whether closing it needs
+ * closesocket() rather than CloseHandle() on Windows.  Passed by
+ * pointer, NULL on every ordinary send, so the hot path stores one NULL
+ * rather than two more arguments.
+ */
+struct env_fd {
+	int fd;
+	int sock;
+};
+
 static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *, int,
-    struct mon_entry *);
-#define __send_on(o, t, d, n) __send_ex((o), (t), (d), (n), NULL, 0, NULL)
-#define __send_sys(t, d, n) __send_ex(NULL, (t), (d), (n), NULL, 1, NULL)
+    struct mon_entry *, const struct env_fd *);
+#define __send_on(o, t, d, n) __send_ex((o), (t), (d), (n), NULL, 0, NULL, NULL)
+#define __send_sys(t, d, n) __send_ex(NULL, (t), (d), (n), NULL, 1, NULL, NULL)
 
 /* PUBLIC: int xtc_send __P((xtc_pid_t, const void *, size_t)); */
 int
@@ -3194,7 +3248,34 @@ xtc_send_owned(xtc_pid_t to, void *buf, size_t size)
 {
 	if (buf == NULL)
 		return size == 0 ? __send_on(NULL, to, NULL, 0) : XTC_E_INVAL;
-	return __send_ex(NULL, to, buf, size, buf, 0, NULL);
+	return __send_ex(NULL, to, buf, size, buf, 0, NULL, NULL);
+}
+
+/*
+ * xtc_send_owned that also hands the receiver a descriptor (2.5, report
+ * 27): the xtc_xproc relays' delivery call, not a public one.
+ *
+ * `buf` moves in as the payload exactly as xtc_send_owned's does, and
+ * `fd` becomes the envelope's.  On XTC_OK the message is queued and the
+ * fd is the library's: the receiver takes it through xtc_recv_match_ex
+ * (with an out_info that covers fd), or every other path closes it.  On
+ * any error NEITHER is taken: the caller still owns buf and fd, so a
+ * relay can close the fd or retry.  NB: a retry must go through this
+ * call again -- the refused envelope detached the fd (__env_reject)
+ * rather than closing it.
+ */
+int
+__xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock)
+{
+	struct env_fd a;
+
+	if (buf == NULL && size > 0)
+		return XTC_E_INVAL;
+	if (fd < 0)
+		return XTC_E_INVAL;
+	a.fd = fd;
+	a.sock = fd_sock;
+	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
 }
 
 /* ---------- waiting for mailbox room (2.2) ---------- */
@@ -3457,10 +3538,12 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
  * for a DOWN / link EXIT (bypasses mailbox_cap, see __mbox_deliver_locked).
  * owned != NULL (== data): xtc_send_owned -- the buffer itself becomes the
  * payload; it is the library's only if the message is queued.  mon: a
- * monitor DOWN's watcher entry (the caller holds a ref), else NULL. */
+ * monitor DOWN's watcher entry (the caller holds a ref), else NULL.
+ * efd (2.5): a descriptor the message carries, taken on the same "only if
+ * queued" terms as owned (see __xtc_send_owned_fd). */
 static int
 __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
-    void *owned, int sys, struct mon_entry *mon)
+    void *owned, int sys, struct mon_entry *mon, const struct env_fd *efd)
 {
 	struct xtc_proc *p;
 	xtc_loop_t *target;
@@ -3508,6 +3591,12 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	e->size = size;
 	if (sys)
 		e->flags |= ENV_F_SYS;
+	if (efd != NULL) {
+		e->fd = efd->fd;
+		e->flags |= ENV_F_FD;
+		if (efd->sock)
+			e->flags |= ENV_F_FDSOCK;
+	}
 
 	/* Causal tracing: stamp the envelope with the sender's HLC and
 	 * record the send.  Off the hot path entirely when tracing is
@@ -3530,8 +3619,10 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	__proc_release(p);
 	/* xtc_send_owned reports the ownership outcome: XTC_OK iff queued.
 	 * (Both wake paths behind a queued message are infallible today, so
-	 * this differs from xtc_send only in a case that cannot occur.) */
-	if (owned != NULL && queued)
+	 * this differs from xtc_send only in a case that cannot occur.)
+	 * __xtc_send_owned_fd needs the same answer for the same reason: its
+	 * caller must know whether the fd became the library's. */
+	if ((owned != NULL || efd != NULL) && queued)
 		return XTC_OK;
 	return rc;
 }
@@ -3913,6 +4004,12 @@ struct __recv_opt {
 	int *out_sys;               /* the delivered envelope's sys flag */
 	xtc_pid_t *out_from;        /* the delivered envelope's sender */
 	const struct envelope **testing; /* set to what fmatch is shown */
+	/* 2.5: set only by a receive that can GIVE the caller a carried
+	 * descriptor (xtc_recv_match_ex with an out_info covering fd).  The
+	 * take then detaches the fd into *out_fd instead of closing it, which
+	 * is the whole of the ownership rule: a receive that leaves this NULL
+	 * closes it.  -1 when the message carried none. */
+	int *out_fd;
 };
 
 /*
@@ -4231,6 +4328,16 @@ deliver:
 			*o->out_sys = (e->flags & ENV_F_SYS) != 0;
 		if (o != NULL && o->out_from != NULL)
 			*o->out_from = e->from;
+		/* Hand a carried descriptor to a receive that can own it, by
+		 * detaching it from the envelope so the __env_free below does
+		 * NOT close it.  Any other receive leaves out_fd NULL and the
+		 * fd attached, and __env_free closes it. */
+		if (o != NULL && o->out_fd != NULL &&
+		    (e->flags & ENV_F_FD) != 0) {
+			*o->out_fd = e->fd;
+			e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
+			e->fd = -1;
+		}
 		/* Causal tracing: advance past the sender's stamp and record
 		 * the receive, linking back to the send via `cause`. */
 		if (XTC_UNLIKELY(__trace_active())) {
@@ -4346,7 +4453,10 @@ struct __ex_match {
 };
 
 /* xtc_recv_match_ex's adapter: the caller's predicate, shown the
- * envelope as an xtc_msg_info_t.  A NULL fn takes the first message. */
+ * envelope as an xtc_msg_info_t.  A NULL fn takes the first message.
+ * The fd is reported as -1 here even for a message that carries one: a
+ * predicate may decline the message, so it never owns the fd, and the
+ * take reports the real value through out_info (see xtc_msg_info_t.fd). */
 static int
 __match_ex(const void *data, size_t size, int sys, void *u)
 {
@@ -4360,6 +4470,7 @@ __match_ex(const void *data, size_t size, int sys, void *u)
 	mi.flags = sys ? XTC_MSG_SYS : 0;
 	mi.data = data;
 	mi.data_size = size;
+	mi.fd = -1;
 	return x->fn(&mi, x->u);
 }
 
@@ -4371,7 +4482,7 @@ xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
 	struct __ex_match x;
 	xtc_msg_info_t mi;
 	xtc_pid_t from = XTC_PID_NONE;
-	int sys = 0, rc;
+	int sys = 0, fd = -1, rc;
 	struct __recv_opt o = { .fmatch = __match_ex,
 		.rmark = mark,
 		.out_sys = &sys,
@@ -4382,6 +4493,15 @@ xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
 		return XTC_E_STATE;
 	if (out_info != NULL && !__XTC_SIZED_OUT_OK(out_info))
 		return XTC_E_INVAL;
+	/*
+	 * The ownership rule (2.5, report 27): this receive takes over a
+	 * carried descriptor only when the caller gave an out_info big enough
+	 * to be TOLD about it.  An older caller's 48-byte out_info, or none
+	 * at all, leaves out_fd NULL, and the take closes the fd instead of
+	 * handing it to a caller that cannot see it.
+	 */
+	if (out_info != NULL && XTC_FIELD_OK(out_info, fd))
+		o.out_fd = &fd;
 	x.fn = fn;
 	x.u = u;
 	rc = __do_recv(NULL, &x, &o, out, out_size, timeout_ns);
@@ -4390,6 +4510,7 @@ xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
 		mi.size = sizeof mi;
 		mi.from = from;
 		mi.flags = sys ? XTC_MSG_SYS : 0;
+		mi.fd = fd;
 		(void)__xtc_sized_out(out_info, &mi, sizeof mi);
 	}
 	return rc;
@@ -6908,7 +7029,7 @@ __notify_links_and_monitors(struct xtc_proc *p)
 		 * What can still fail is a watcher already gone, or an
 		 * allocation; record it rather than lose it silently. */
 		if (__send_ex(NULL, me->watcher, &down_signal,
-		        sizeof down_signal, NULL, 1, me->peer) != XTC_OK)
+		        sizeof down_signal, NULL, 1, me->peer, NULL) != XTC_OK)
 			__xtc_tail_emit(XTC_TAIL_SCHED,
 			    XTC_TAIL_LIFECYCLE_DROP, p->pid, 0);
 		/* The DOWN is sent: release the watcher's entry so the

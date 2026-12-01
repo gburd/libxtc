@@ -25,7 +25,7 @@
 #include "xtc_osproc.h"
 #include "xtc_net.h"
 #include "xtc_proc.h"
-#include "proc_int.h"       /* __xtc_exit_self_kind */
+#include "proc_int.h"       /* __xtc_exit_self_kind, __xtc_send_owned_fd */
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "os_sharp.h"      /* __os_env_get */
 #include "os_time.h"       /* __os_sleep_ns: child start-up retry */
@@ -33,6 +33,8 @@
 #include "xtc_sync.h"      /* xtc_amutex: the child's send serialization */
 #include "os_thread.h"     /* __os_call_once: lazy creation of that mutex */
 #include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
+#include "xtc_fs.h"        /* xtc_fs_close: the portable fd close */
+#include "xtc_dst_inject.h" /* the planted fd-passing bugs (192-195) */
 
 #include <string.h>
 #include <pthread.h>
@@ -87,6 +89,85 @@ __xproc_lookup_entry(const char *name)
 		}
 	(void)__xtc_mtx_unlock(&__xproc_entry_lock);
 	return fn;
+}
+
+/* ---- fd passing over the channel (2.5, report 27) ------------------
+ *
+ * One descriptor rides with one message.  The mechanisms have nothing in
+ * common between the platforms -- SCM_RIGHTS on the POSIX socketpair;
+ * DuplicateHandle or WSADuplicateSocketW through the child's process
+ * handle on Windows -- so each branch of the platform #if below defines
+ * the same three operations, and all the code that is NOT
+ * platform-specific (the child's sender here, the relays' delivery) uses
+ * only those:
+ *
+ *   __xproc_fd_send(ch, msg, len, fd, peer)
+ *	Send one fd-marked frame.  The caller keeps `fd`.  `peer` is the
+ *	process to duplicate INTO (the parent sending to its child) or
+ *	NULL, and POSIX ignores it: there the kernel duplicates.
+ *
+ *   __xproc_fd_recv(ch, &msg, &len, max, timeout, &fd, &sock, peer)
+ *	xtc_net_recv_frame that also yields a descriptor: *fd is the
+ *	receiver's own (-1 for a plain frame) and *sock says closing it
+ *	needs closesocket().  `peer` is the process to duplicate OUT OF
+ *	(the parent receiving from its child), NULL in the child.
+ *
+ *   __xtc_fdpass_close(fd, sock)
+ *	Close one nobody took ownership of.  Declared in proc_int.h
+ *	because proc.c's envelope teardown calls it (that is where a
+ *	message freed unread closes its descriptor), and defined in each
+ *	platform branch below, where that platform's headers are: a
+ *	Windows socket needs closesocket() and a handle CloseHandle(),
+ *	while POSIX closes every descriptor kind with close(2).
+ */
+
+static int __xproc_fd_send(int ch, const void *msg, size_t len, int fd,
+    void *peer);
+static int __xproc_fd_recv(int ch, void **msg, size_t *len, size_t max_len,
+    int64_t timeout_ns, int *out_fd, int *out_sock, void *peer);
+
+/*
+ * Deliver one received frame, and the descriptor it brought if any, into
+ * a receiver's mailbox.  Shared by the child's pump and both shadows, so
+ * the fd ownership rule has ONE implementation.
+ *
+ * *frame is set to NULL when the mailbox took the buffer, so the caller
+ * frees it exactly when it still owns it (xtc_send_wait copies, the owned
+ * sends move).  `fd` is taken on the same terms: on XTC_OK it is the
+ * library's, and the receiver gets it through xtc_recv_match_ex or a free
+ * path closes it; on an error this closes it here, so a receiver that has
+ * gone away costs a descriptor rather than leaking one.
+ *
+ * `wait` asks for xtc_send_wait's back-pressure, which is what the
+ * parent's relay wants: parking there stops it reading the channel, so
+ * the channel fills and the child's next send blocks in turn.  An
+ * fd-carrying message does NOT wait, because xtc_send_wait retries by
+ * re-sending the payload and an ancillary descriptor cannot be re-sent;
+ * it is offered once, and a full mailbox refuses it and loses the
+ * descriptor.  That is the one case where an fd message is dropped where
+ * a plain one would have waited, and xtc_xproc(3) says so.
+ */
+static int
+__xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
+    int fd_sock, int wait)
+{
+	int rc;
+
+	if (fd >= 0) {
+		rc = __xtc_send_owned_fd(to, *frame, flen, fd, fd_sock);
+		if (rc == XTC_OK)
+			*frame = NULL;
+		else
+			__xtc_fdpass_close(fd, fd_sock);
+		return rc;
+	}
+	if (*frame == NULL || flen == 0)
+		return XTC_OK;        /* nothing to deliver */
+	if (wait)
+		return xtc_send_wait(to, *frame, flen, -1);
+	if ((rc = xtc_send_owned(to, *frame, flen)) == XTC_OK)
+		*frame = NULL;
+	return rc;
 }
 
 /* ---- child side (shared by both platforms) -------------------------
@@ -182,19 +263,20 @@ child_pump_proc(void *a)
 	for (;;) {
 		void *frame = NULL;
 		size_t flen = 0;
+		int ffd = -1, fsock = 0;
 		int frc;
 
 		/* Wait up to a short slice for a parent frame; a timeout lets
 		 * us re-check whether the root proc has exited (its DOWN also
 		 * lands in our mailbox, but recv_frame only reads the fd). */
-		frc = xtc_net_recv_frame(pp->ctrl_fd, &frame, &flen, 0,
-		    50LL * 1000 * 1000);
+		frc = __xproc_fd_recv(pp->ctrl_fd, &frame, &flen, 0,
+		    50LL * 1000 * 1000, &ffd, &fsock, NULL);
 		if (frc == XTC_OK) {
 			/* The frame is an xtc_free-able block: move it into the
-			 * root's mailbox rather than copying it there. */
-			if (frame != NULL && flen > 0 &&
-			    xtc_send_owned(pp->root, frame, flen) == XTC_OK)
-				frame = NULL;
+			 * root's mailbox rather than copying it there, with the
+			 * descriptor it carried if any. */
+			(void)__xproc_relay_deliver(pp->root, &frame, flen,
+			    ffd, fsock, 0);
 			if (frame != NULL)
 				__os_free(frame);
 			continue;
@@ -235,18 +317,27 @@ child_pump_proc(void *a)
  * after its last delivery, so the DOWN is necessarily last.
  */
 
-int
-xtc_xproc_parent_send(const void *msg, size_t len)
+/*
+ * The child's send, with or without a descriptor: the body both
+ * xtc_xproc_parent_send and xtc_xproc_parent_send_fd share.  fd < 0 is
+ * the plain frame.
+ *
+ * The amutex serializes the child's senders for the same reason it
+ * always did (the parent's reader takes whole frames), and that now also
+ * keeps one frame's ancillary descriptor with its own header.
+ */
+static int
+__xproc_child_send(const void *msg, size_t len, int fd)
 {
-	int64_t fd;
+	int64_t ch;
 	int rc;
 
 	if (len > 0 && msg == NULL)
 		return XTC_E_INVAL;
 	if (len > XTC_XPROC_MSG_MAX)
 		return XTC_E_RANGE;
-	fd = xtc_atomic_load_i64(&__xproc_child_ctrl, xtc_mo_acquire);
-	if (fd < 0)
+	ch = xtc_atomic_load_i64(&__xproc_child_ctrl, xtc_mo_acquire);
+	if (ch < 0)
 		return XTC_E_STATE;   /* not an xtc_xproc child */
 	(void)__os_call_once(&__xproc_child_send_once,
 	    __xproc_child_send_lock_init);
@@ -254,9 +345,24 @@ xtc_xproc_parent_send(const void *msg, size_t len)
 		return XTC_E_NOMEM;
 	if ((rc = xtc_amutex_lock(__xproc_child_send_lock, -1)) != XTC_OK)
 		return rc;
-	rc = xtc_net_send_frame((int)fd, msg, len);
+	rc = fd < 0 ? xtc_net_send_frame((int)ch, msg, len)
+	            : __xproc_fd_send((int)ch, msg, len, fd, NULL);
 	(void)xtc_amutex_unlock(__xproc_child_send_lock);
 	return rc;
+}
+
+int
+xtc_xproc_parent_send(const void *msg, size_t len)
+{
+	return __xproc_child_send(msg, len, -1);
+}
+
+int
+xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd)
+{
+	if (fd < 0)
+		return XTC_E_INVAL;
+	return __xproc_child_send(msg, len, fd);
 }
 
 /*
@@ -279,6 +385,48 @@ xtc_xproc_parent_send(const void *msg, size_t len)
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>   /* _NSGetExecutablePath */
 #endif
+
+/*
+ * POSIX fd passing: the kernel does the duplicating, in SCM_RIGHTS
+ * ancillary data on the channel's AF_UNIX socketpair.  So there is no
+ * peer process to name (the `peer` argument is unused here), the
+ * receiver's descriptor IS what recvmsg installed, and every descriptor
+ * kind closes with close(2) (so *out_sock is always 0).
+ *
+ * __xtc_net_send_frame_fd / __xtc_net_recv_frame_fd (src/io/io_net.c)
+ * hold the wire format and the hazards: the fd attached to the frame's
+ * HEADER so a short read cannot separate them, MSG_CMSG_CLOEXEC where it
+ * exists, a truncated cmsg refused, and a descriptor on an unmarked frame
+ * (or an unmarked frame with one) refused as a protocol violation.
+ */
+int __xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd);
+int __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len,
+    size_t max_len, int64_t timeout_ns, int *out_fd);
+
+static int
+__xproc_fd_send(int ch, const void *msg, size_t len, int fd, void *peer)
+{
+	(void)peer;
+	return __xtc_net_send_frame_fd(ch, msg, len, fd);
+}
+
+static int
+__xproc_fd_recv(int ch, void **msg, size_t *len, size_t max_len,
+    int64_t timeout_ns, int *out_fd, int *out_sock, void *peer)
+{
+	(void)peer;
+	*out_sock = 0;
+	return __xtc_net_recv_frame_fd(ch, msg, len, max_len, timeout_ns,
+	    out_fd);
+}
+
+void
+__xtc_fdpass_close(int fd, int fd_sock)
+{
+	(void)fd_sock;   /* one close(2) for every descriptor kind */
+	if (fd >= 0)
+		(void)xtc_fs_close(fd);
+}
 
 /*
  * The fork'd child's osproc handle, shared by the xtc_xproc handle and
@@ -511,22 +659,29 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
 {
 	void *frame = NULL;
 	size_t flen = 0;
+	int ffd = -1, fsock = 0;
 	int rc;
 
-	rc = xtc_net_recv_frame(s->ctrl_fd, &frame, &flen,
-	    XTC_XPROC_MSG_MAX, timeout_ns);
-	if (rc == XTC_OK && frame != NULL && flen > 0) {
-		if (xtc_send_wait(s->inbox_to, frame, flen, -1) != XTC_OK)
+	rc = __xproc_fd_recv(s->ctrl_fd, &frame, &flen, XTC_XPROC_MSG_MAX,
+	    timeout_ns, &ffd, &fsock, NULL);
+	if (rc == XTC_OK && (ffd >= 0 || (frame != NULL && flen > 0))) {
+		/* An fd-carrying message is offered once, not waited for:
+		 * see __xproc_relay_deliver. */
+		if (__xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
+		    fsock, ffd < 0) != XTC_OK)
 			s->inbox_to = XTC_PID_NONE;
-		__os_free(frame);
+		if (frame != NULL)
+			__os_free(frame);
 		return 1;
 	}
 	if (frame != NULL)
 		__os_free(frame);
 	/* XTC_E_INVAL is end-of-channel (the peer closed, or closed
-	 * mid-frame); XTC_E_RANGE means the peer is out of step.  Either way
-	 * there is nothing more to relay. */
-	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE) {
+	 * mid-frame); XTC_E_RANGE means the peer is out of step; XTC_E_IO is
+	 * an fd frame that could not be completed (a truncated cmsg, a
+	 * descriptor on an unmarked frame).  None of them leaves anything
+	 * more to relay. */
+	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE || rc == XTC_E_IO) {
 		s->inbox_to = XTC_PID_NONE;
 		if (eof != NULL)
 			*eof = 1;
@@ -897,6 +1052,17 @@ xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len)
 	if (len > 0 && msg == NULL) return XTC_E_INVAL;
 	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
 	return xtc_net_send_frame(p->ctrl_fd, msg, len);
+}
+
+int
+xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len, int fd)
+{
+	if (p == NULL || p->ctrl_fd < 0 || fd < 0) return XTC_E_INVAL;
+	if (len > 0 && msg == NULL) return XTC_E_INVAL;
+	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
+	/* One sender here (the proc that owns the handle), so no lock: the
+	 * child's side needs one because any of its procs may send. */
+	return __xproc_fd_send(p->ctrl_fd, msg, len, fd, NULL);
 }
 
 /* Ensure the local shadow proc (mirroring the child's fate) is spawned.
