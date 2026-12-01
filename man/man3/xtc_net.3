@@ -24,6 +24,7 @@
 .Nm xtc_net_udp_sendto ,
 .Nm xtc_net_udp_recvfrom ,
 .Nm xtc_dns_resolve ,
+.Nm xtc_dns_resolve_deadline ,
 .Nm XTC_TCP_OPTS_DEFAULT
 .Nd networking helpers
 .Sh SYNOPSIS
@@ -69,6 +70,8 @@
 .Fn xtc_net_udp_recvfrom "int fd" "void *buf" "size_t buflen" "char *out_host" "size_t out_host_size" "int *out_port" "size_t *out_n"
 .Ft int
 .Fn xtc_dns_resolve "const char *hostname" "int port" "xtc_net_family_t fam" "char *out_addr" "size_t out_addr_size"
+.Ft int
+.Fn xtc_dns_resolve_deadline "const char *hostname" "int port" "xtc_net_family_t fam" "int64_t deadline_ns" "char *out_addr" "size_t out_addr_size"
 .Sh DESCRIPTION
 .Nm xtc_net
 provides convenience wrappers around the standard networking
@@ -154,10 +157,16 @@ for family
 to a printable address string in
 .Fa out_addr
 .Pq of Fa out_addr_size No bytes .
-It uses
-.Xr getaddrinfo 3
-on a blocking thread, so run it from a proc whose thread is
-allowed to block.
+.Fn xtc_dns_resolve_deadline
+is the same call with the lookup bounded by the absolute
+.Fa deadline_ns
+.Pq Xr xtc_clock_mono 3 ; negative = no deadline ,
+returning
+.Dv XTC_E_AGAIN
+when the deadline passes first.
+See
+.Sx The host lookup
+for where the lookup runs.
 .Pp
 .Sy TCP knobs
 controlled by
@@ -369,6 +378,65 @@ or
 .Pq BSD .
 On platforms where neither is available, UID/GID return as 0
 without error.
+.Ss The host lookup
+Five calls here resolve a host name:
+.Fn xtc_net_listen ,
+.Fn xtc_net_dial ,
+.Fn xtc_net_dial_deadline ,
+.Fn xtc_net_udp_sendto ,
+and the
+.Fn xtc_dns_resolve
+pair.
+.Xr getaddrinfo 3
+blocks, cannot be cancelled, and on a misconfigured resolver takes
+seconds, so since 2.5 where it runs depends on the caller:
+.Bl -bullet -offset indent
+.It
+A
+.Em numeric
+host (an address literal, or NULL / "" for the wildcard) needs no
+resolver: it is parsed in place and costs nothing extra.  This is the
+common case.
+.It
+A
+.Em name on a fiber
+is resolved on the blocking pool and the fiber parks, so the loop
+thread keeps serving its other fibers.
+.It
+A
+.Em name off a fiber
+(a plain OS thread) is resolved on that thread, which stalls nothing
+else.
+.It
+A
+.Em deadline
+bounds the lookup, on a fiber and on a plain thread alike:
+.Fn xtc_net_dial_deadline
+and
+.Fn xtc_dns_resolve_deadline
+return
+.Dv XTC_E_AGAIN
+when their deadline passes before the lookup finishes.
+What the deadline bounds is the CALLER's wait; the pool thread runs its
+.Xr getaddrinfo 3
+to the end and its result is discarded.
+.El
+.Pp
+Without a deadline the lookup is not bounded on either kind of caller,
+because a
+.Xr getaddrinfo 3
+already in flight cannot be cancelled: a caller that needs a bound must
+give one.
+Through 2.4 every one of these calls ran the lookup on the calling
+thread, before anything else, so on a fiber it stalled every fiber
+sharing the loop, and
+.Fn xtc_net_dial_deadline Ns 's
+deadline did not start until the lookup had finished.
+The consumer that reported it lost 3.4 to 3.7 s per exported batch to a
+collector name its resolver took 3.9 s to reject, with a 2 s deadline
+set.
+A fully asynchronous resolver (c-ares-style, with its own sockets on the
+loop) would bound the pool thread as well; it is not implemented.
 .Sh PLATFORM-SPECIFIC NOTES
 .Bl -tag -width "Windows" -offset indent
 .It Linux
@@ -530,3 +598,9 @@ Appeared in xtc 0.1.
 .Fn xtc_net_dial_deadline ,
 the per-platform keepalive map, and non-inheritable Windows sockets
 arrived in 2.4.
+.Fn xtc_dns_resolve_deadline ,
+the host lookup's move off the loop thread, and
+.Fn xtc_net_dial_deadline Ns 's
+deadline covering that lookup arrived in 2.5, which is also when
+.Fn xtc_dns_resolve
+started Winsock itself.

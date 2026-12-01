@@ -681,6 +681,59 @@ run behind them, made on a native x86-64 musl toolchain (nixpkgs
   musl build still selects the builtin `_Unwind_Backtrace` tier, which
   also passes there.
 
+## CHANGED (2.5): the host lookup runs off the loop thread, and a deadline covers it
+
+Five calls in `xtc_net.h` resolve a host name: `xtc_net_listen`,
+`xtc_net_dial`, `xtc_net_dial_deadline`, `xtc_net_udp_sendto` and
+`xtc_dns_resolve`.  Through 2.4 each ran `getaddrinfo(3)` on the calling
+thread before anything else, so on a fiber it stalled every fiber
+sharing that loop for as long as the resolver took, and
+`xtc_net_dial_deadline`'s deadline did not start until the lookup had
+finished.  The header and `xtc_net(3)` said the call parks "so the loop
+keeps running other work", which read as if the deadline bounded the
+whole connect.  The consumer that reported it (davros, report 29.1) ran
+its OTLP exporter as a proc on the server's loop and posted each batch
+with a 2 s deadline; the collector's Kubernetes service name took the
+resolver 3.9 s to reject, so every batch stalled the loop for 3.4 to
+3.7 s, a chat took 3.42 s instead of 0.11 s, and it moved the exporter
+to a thread of its own.
+
+Where the lookup now runs depends on the caller.  A numeric host (an
+address literal, or NULL / `""` for the wildcard) needs no resolver, so
+it is parsed in place and the common case pays nothing.  A name on a
+fiber is resolved on the blocking pool while the fiber parks, so the
+loop keeps serving its other fibers.  A name off a fiber is resolved on
+that plain thread, which stalls nothing else.  And a deadline bounds the
+lookup from either kind of caller: `xtc_net_dial_deadline` and the new
+`xtc_dns_resolve_deadline(hostname, port, fam, deadline_ns, out_addr,
+out_addr_size)` return `XTC_E_AGAIN` when the deadline passes first,
+the same code every 2.4 deadline sibling uses for "the time you gave me
+passed".
+
+What a deadline bounds is the CALLER's wait, not the lookup: a
+`getaddrinfo` already in flight cannot be cancelled, so the pool thread
+runs it to the end and its result is discarded.  The job is owned by the
+pool and reference-counted for exactly that reason -- a caller that gave
+up at its deadline has dropped its reference and returned, and the pool
+thread frees both the job and the `addrinfo` nobody took.  Nothing the
+pool writes points into the caller's frame after the caller moved on.
+Without a deadline the lookup is not bounded on either kind of caller;
+a caller that needs a bound must give one.  A fully asynchronous
+resolver (c-ares-style, with its own sockets on the loop) would bound
+the pool thread too; it is not implemented, and the header's TODO saying
+one was coming is now a description of this split instead.
+
+The net layer is not reachable by the simulator (its transport is raw
+sockets, which the single-threaded simulator cannot run), so this has no
+planted bug and no DST tier.  `test/m2/test_net_resolve.c` guards it
+natively, making the resolver slow with the `net.lookup.getaddrinfo`
+injection point rather than a nameserver, so it runs in CI with no
+network: a dial whose lookup cannot meet the deadline returns
+`XTC_E_AGAIN` at the deadline, a second fiber on the same loop runs
+while that lookup is stuck, `xtc_dns_resolve_deadline` holds its
+deadline on a fiber and off one, and a numeric host completes with the
+pause armed.  Restoring the pre-2.5 inline lookup hangs the first case.
+
 ## FIXED (2.5.0, 2.1.9): `xtc_dns_resolve` did not start Winsock
 
 Every other Winsock-using entry in `src/io/io_net.c` starts Winsock on
