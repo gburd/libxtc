@@ -110,31 +110,37 @@ struct stack_pool {
 	void   *slots[XTC_STACK_POOL_MAX];
 	size_t  size;                 /* stack_sz these were allocated at */
 	int     n;
-	int     atexit_armed;         /* thread-exit drain registered */
 };
-static XTC_THREAD_LOCAL struct stack_pool __stack_pool;
+/* The pool is on the heap and the thread-local holds only its address.
+ * The thread-exit drain gets that address as its argument and frees the
+ * pool, so it never reads thread-local storage: on macOS dyld frees a
+ * thread's _Thread_local block in a key destructor of its own, which
+ * may run first (docs/M_LIBC_MATRIX.md). */
+static XTC_THREAD_LOCAL struct stack_pool *__stack_pool;
 
-/* Thread exit: unmap the stacks still pooled.  Finished fibers now feed
- * the pool while a loop runs (not only at loop_fini), so an executor
- * worker would otherwise strand up to XTC_STACK_POOL_MAX stacks -- two
- * mappings each -- every time it exits. */
+/* Thread exit: unmap the stacks still pooled, then free the pool.
+ * Finished fibers now feed the pool while a loop runs (not only at
+ * loop_fini), so an executor worker would otherwise strand up to
+ * XTC_STACK_POOL_MAX stacks -- two mappings each -- every time it
+ * exits. */
 static void
 __stack_pool_drain(void *arg)
 {
-	struct stack_pool *p = &__stack_pool;
+	struct stack_pool *p = arg;
 	long pg = sysconf(_SC_PAGESIZE);
 	size_t guard = pg > 0 ? (size_t)pg : 4096u;
-	(void)arg;
 	while (p->n > 0)
 		(void)munmap(p->slots[--p->n], p->size + guard);
-	p->atexit_armed = 0;
+	__os_free(p);
 }
 
 /* Pop a cached stack of `stack_sz` (guard already installed), or NULL. */
 static void *
 __stack_pool_get(size_t stack_sz)
 {
-	struct stack_pool *p = &__stack_pool;
+	struct stack_pool *p = __stack_pool;
+	if (p == NULL)
+		return NULL;
 	if (p->n > 0 && p->size == stack_sz)
 		return p->slots[--p->n];
 	return NULL;
@@ -145,11 +151,15 @@ __stack_pool_get(size_t stack_sz)
 static int
 __stack_pool_put(void *base, size_t stack_sz)
 {
-	struct stack_pool *p = &__stack_pool;
-	if (!p->atexit_armed) {
-		if (__os_thread_atexit(__stack_pool_drain, NULL) != XTC_OK)
+	struct stack_pool *p = __stack_pool;
+	if (p == NULL) {
+		if (__os_calloc(1, sizeof *p, (void **)&p) != XTC_OK)
+			return 0;     /* no pool: the caller munmaps */
+		if (__os_thread_atexit(__stack_pool_drain, p) != XTC_OK) {
+			__os_free(p);
 			return 0;     /* cannot drain at exit: do not pool */
-		p->atexit_armed = 1;
+		}
+		__stack_pool = p;
 	}
 	if (p->n == 0) p->size = stack_sz;   /* first entry sets the pool size */
 	if (p->size != stack_sz || p->n == XTC_STACK_POOL_MAX)

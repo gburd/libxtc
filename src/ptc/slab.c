@@ -249,7 +249,7 @@ __win_fiber_mags(void)
 	return mags;
 }
 #else
-static XTC_THREAD_LOCAL struct tls_mag __tls_mags[TLS_MAGS];
+static XTC_THREAD_LOCAL struct tls_mag *__tls_mags;
 #endif
 
 /*
@@ -263,27 +263,30 @@ static XTC_THREAD_LOCAL struct tls_mag __tls_mags[TLS_MAGS];
  * released wholesale by xtc_slab_destroy, so there is no object leak
  * and the destructor never touches a possibly-already-destroyed
  * cache.
+ *
+ * The array itself is on the heap and the key's value IS the array, so
+ * the destructor takes it as its argument and never reads thread-local
+ * storage: on macOS dyld frees a thread's _Thread_local block in a key
+ * destructor of its own, which may run before this one
+ * (docs/M_LIBC_MATRIX.md).
  */
 static pthread_key_t  __slab_tls_key;
 static pthread_once_t __slab_tls_once = PTHREAD_ONCE_INIT;
 
 static void
-__slab_tls_cleanup(void *unused)
+__slab_tls_cleanup(void *arg)
 {
 #if !defined(_WIN32)
+	struct tls_mag *mags = arg;
 	int i;
-	(void)unused;
-	for (i = 0; i < TLS_MAGS; i++) {
-		if (__tls_mags[i].mag.slots != NULL) {
-			__os_free(__tls_mags[i].mag.slots);
-			__tls_mags[i].mag.slots = NULL;
-		}
-		__tls_mags[i].cache = NULL;
-	}
+	for (i = 0; i < TLS_MAGS; i++)
+		if (mags[i].mag.slots != NULL)
+			__os_free(mags[i].mag.slots);
+	__os_free(mags);
 #else
 	/* Windows frees per-fiber magazines via the FlsAlloc callback
 	 * (__slab_fls_free); this pthread-key destructor is a no-op. */
-	(void)unused;
+	(void)arg;
 #endif
 }
 
@@ -293,15 +296,28 @@ __slab_tls_key_init(void)
 	(void)pthread_key_create(&__slab_tls_key, __slab_tls_cleanup);
 }
 
-/* Arm the thread-exit destructor for the calling thread.  Cheap and
- * idempotent: pthread_once guards the key, and setspecific to a
- * non-NULL sentinel makes the destructor fire on thread exit. */
-static void
-__slab_tls_arm(void)
+#if !defined(_WIN32)
+/* This thread's magazine array, allocated on first use with its
+ * thread-exit destructor armed (the key's value is the array), or NULL
+ * when either fails (the caller takes the locked slow path). */
+static struct tls_mag *
+__posix_thread_mags(void)
 {
+	struct tls_mag *mags = __tls_mags;
+
+	if (XTC_LIKELY(mags != NULL))
+		return mags;
 	(void)pthread_once(&__slab_tls_once, __slab_tls_key_init);
-	(void)pthread_setspecific(__slab_tls_key, (void *)1);
+	if (__os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags) != XTC_OK)
+		return NULL;
+	if (pthread_setspecific(__slab_tls_key, mags) != 0) {
+		__os_free(mags);
+		return NULL;
+	}
+	__tls_mags = mags;
+	return mags;
 }
+#endif
 
 static struct magazine *
 __tls_mag_for(xtc_slab_t *cache)
@@ -322,14 +338,16 @@ __tls_mag_for(xtc_slab_t *cache)
 	mags[free_slot].cache = cache;
 	return &mags[free_slot].mag;
 #else
+	struct tls_mag *mags = __posix_thread_mags();
+	if (mags == NULL) return NULL;   /* no memory: slow path */
 	for (i = 0; i < TLS_MAGS; i++) {
-		if (__tls_mags[i].cache == cache) return &__tls_mags[i].mag;
-		if (__tls_mags[i].cache == NULL && free_slot == -1)
+		if (mags[i].cache == cache) return &mags[i].mag;
+		if (mags[i].cache == NULL && free_slot == -1)
 			free_slot = i;
 	}
 	if (free_slot < 0) return NULL;     /* fall back to slow path */
-	__tls_mags[free_slot].cache = cache;
-	return &__tls_mags[free_slot].mag;
+	mags[free_slot].cache = cache;
+	return &mags[free_slot].mag;
 #endif
 }
 
@@ -919,21 +937,24 @@ xtc_slab_destroy(xtc_slab_t *s)
 				}
 	}
 #else
-	for (i = 0; i < TLS_MAGS; i++) {
-		if (__tls_mags[i].cache == s) {
-			struct magazine *mag = &__tls_mags[i].mag;
-			(void)__xtc_mtx_lock(&s->lock);
-			while (mag->n > 0) {
-				void *sl = mag->slots[--mag->n];
-				if (!__slot_on_free_list_locked(s, sl))
-					__push_slot_locked(s, sl);
+	/* NULL when this thread never froze into a slab: the array is
+	 * allocated on first use (__posix_thread_mags). */
+	if (__tls_mags != NULL)
+		for (i = 0; i < TLS_MAGS; i++) {
+			if (__tls_mags[i].cache == s) {
+				struct magazine *mag = &__tls_mags[i].mag;
+				(void)__xtc_mtx_lock(&s->lock);
+				while (mag->n > 0) {
+					void *sl = mag->slots[--mag->n];
+					if (!__slot_on_free_list_locked(s, sl))
+						__push_slot_locked(s, sl);
+				}
+				(void)__xtc_mtx_unlock(&s->lock);
+				__os_free(mag->slots);
+				__tls_mags[i].cache = NULL;
+				memset(mag, 0, sizeof *mag);
 			}
-			(void)__xtc_mtx_unlock(&s->lock);
-			__os_free(mag->slots);
-			__tls_mags[i].cache = NULL;
-			memset(mag, 0, sizeof *mag);
 		}
-	}
 #endif
 
 	/* Run dtors on every still-live object?  We don't track which
@@ -1203,15 +1224,14 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 		mag = __tls_mag_for(s);
 		if (XTC_LIKELY(mag != NULL)) {
 			if (XTC_UNLIKELY(mag->slots == NULL)) {
+				/* The array's destructor is armed by
+				 * __posix_thread_mags when it allocates it. */
 				if (__os_calloc((size_t)s->opts.magazine_size,
 				    sizeof(void *), (void **)&mag->slots) != XTC_OK) {
 					__xtc_unsafe_leave();
 					goto slow;
 				}
 				mag->cap = s->opts.magazine_size;
-				/* First magazine buffer on this thread: arm the
-				 * thread-exit destructor that frees it. */
-				__slab_tls_arm();
 			}
 			if (XTC_LIKELY(mag->n < mag->cap)) {
 				mag->slots[mag->n++] = slot;
@@ -1257,18 +1277,20 @@ xtc_slab_reap(xtc_slab_t *s)
 				}
 	}
 #else
-	for (i = 0; i < TLS_MAGS; i++) {
-		if (__tls_mags[i].cache == s) {
-			struct magazine *mag = &__tls_mags[i].mag;
-			(void)__xtc_mtx_lock(&s->lock);
-			while (mag->n > 0) {
-				__push_slot_locked(s, mag->slots[--mag->n]);
-				atomic_fetch_add_explicit(&s->s_n_free, 1,
-				    memory_order_relaxed);
-				reaped++;
+	if (__tls_mags != NULL)
+		for (i = 0; i < TLS_MAGS; i++) {
+			if (__tls_mags[i].cache == s) {
+				struct magazine *mag = &__tls_mags[i].mag;
+				(void)__xtc_mtx_lock(&s->lock);
+				while (mag->n > 0) {
+					__push_slot_locked(s,
+					    mag->slots[--mag->n]);
+					atomic_fetch_add_explicit(&s->s_n_free,
+					    1, memory_order_relaxed);
+					reaped++;
+				}
+				(void)__xtc_mtx_unlock(&s->lock);
 			}
-			(void)__xtc_mtx_unlock(&s->lock);
-		}
 	}
 #endif
 
