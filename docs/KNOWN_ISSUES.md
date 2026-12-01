@@ -6,6 +6,56 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.5): a file descriptor can travel with an `xtc_xproc` message
+
+The `xtc_xproc` channel carried bytes only, so a consumer that runs part
+of itself in a child process could not hand the child anything the kernel
+names by descriptor (davros, report 27).  Two things it wanted to:  the
+per-step GPU fence its modules return, which its in-process path parks on
+with `xtc_accel_wait_fence`, and the shared memory holding each step's
+rows.  Without fd passing it gave up CPU/GPU overlap in its isolated mode
+(5 to 9% of serving throughput, measured) and had to name every shared
+buffer in `/dev/shm`, which leaves an object behind when the server is
+killed between creating one and the child opening it.
+
+2.5 adds `xtc_xproc_send_fd` and `xtc_xproc_parent_send_fd`: one
+descriptor alongside a message, `len` may be 0 (a descriptor on its own),
+capped at `XTC_XPROC_MSG_MAX` as the plain calls are.  The caller keeps
+its descriptor; the receiver gets a duplicate of its own, close-on-exec
+on POSIX and non-inheritable on Windows.  POSIX passes it in `SCM_RIGHTS`
+ancillary data on the channel's socketpair; Windows duplicates it
+directly between the process tables through the child process handle the
+parent already holds (`DuplicateHandle`, or `WSADuplicateSocketW` plus
+`WSASocketW` for a socket, which is the documented path and the only one
+that works for a layered provider).
+
+**Ownership is explicit, and it is the one thing to read before using
+these.**  The descriptor arrives with its message in the new
+`xtc_msg_info_t.fd`, and the receiver owns it ONLY if it took the message
+through `xtc_recv_match_ex` with an `out_info` whose size covers that
+field.  Taken any other way -- `xtc_recv`, `xtc_recv_match`, an
+`out_info` sized as 2.4's struct was -- or freed unread because the
+receiver died or its mailbox was torn down, the library closes it.  So
+code that knows nothing about descriptors leaks none, and a receiver that
+wants one asks for it.  The field is -1 on every other message, and -1
+inside an `xtc_match_ex_fn` predicate even for a message that carries
+one, because a predicate may decline the message and so never owns the
+descriptor.
+
+Two caveats.  A message carrying a descriptor is offered to the mailbox
+ONCE rather than waiting for room, because waiting retries by re-sending
+the payload and an ancillary descriptor cannot be re-sent: a full mailbox
+refuses it and the library closes the descriptor, where a plain message
+would have blocked the relay and pushed back on the sender.  And on macOS
+there is no `MSG_CMSG_CLOEXEC`, so the close-on-exec is set with `fcntl`
+immediately after the `recvmsg`; a `fork` by another thread in that
+window would inherit the descriptor.  Both are stated in `xtc_xproc(3)`.
+
+On Windows the value in `xtc_msg_info_t.fd` is a `SOCKET` or a `HANDLE`
+cast to `int`, the same cast the rest of the library uses, and NOT a CRT
+file descriptor: convert with `_get_osfhandle` before sending and
+`_open_osfhandle` after receiving if a CRT fd is what you hold or want.
+
 ## CHANGED (2.4): labelled metric families
 
 `xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer

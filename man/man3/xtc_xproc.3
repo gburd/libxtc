@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd November 29, 2026
+.Dd December 1, 2026
 .Dt XTC_XPROC 3
 .Os
 .Sh NAME
@@ -10,8 +10,10 @@
 .Nm xtc_xproc_destroy ,
 .Nm xtc_xproc_os_pid ,
 .Nm xtc_xproc_send ,
+.Nm xtc_xproc_send_fd ,
 .Nm xtc_xproc_recv_from ,
 .Nm xtc_xproc_parent_send ,
+.Nm xtc_xproc_parent_send_fd ,
 .Nm xtc_xproc_monitor ,
 .Nm xtc_xproc_link ,
 .Nm xtc_xproc_child_main ,
@@ -40,9 +42,13 @@
 .Ft int
 .Fn xtc_xproc_send "xtc_xproc_t *p" "const void *msg" "size_t len"
 .Ft int
+.Fn xtc_xproc_send_fd "xtc_xproc_t *p" "const void *msg" "size_t len" "int fd"
+.Ft int
 .Fn xtc_xproc_recv_from "xtc_xproc_t *p" "xtc_pid_t to" "xtc_pid_t *out_from"
 .Ft int
 .Fn xtc_xproc_parent_send "const void *msg" "size_t len"
+.Ft int
+.Fn xtc_xproc_parent_send_fd "const void *msg" "size_t len" "int fd"
 .Ft int
 .Fn xtc_xproc_monitor "xtc_xproc_t *p" "uint64_t *out_ref"
 .Ft int
@@ -119,12 +125,157 @@ A payload larger than
 .Dv XTC_XPROC_MSG_MAX
 is refused with
 .Dv XTC_E_RANGE :
-the channel is a control path, and bulk data belongs in shared memory
-.Pq Xr xtc_slab 3 No with Dv XTC_SLAB_SHARED_MEMORY
-with a message naming the offset.
+the channel is a control path, and bulk data belongs in shared memory with
+a message naming the offset.  There are two ways to arrange that.  Pass
+the memory's descriptor with
+.Fn xtc_xproc_send_fd
+(a Linux
+.Xr memfd_create 2
+object, a FreeBSD
+.Dv SHM_ANON
+object, a Windows section handle), so the memory has no name anywhere and
+nothing can be left behind by a process that dies at the wrong moment; or
+use an
+.Xr xtc_slab 3
+with
+.Dv XTC_SLAB_SHARED_MEMORY ,
+which both sides open by name.
+.Ss Passing a file descriptor
+.Fn xtc_xproc_send_fd
+is
+.Fn xtc_xproc_send
+and
+.Fn xtc_xproc_parent_send_fd
+is
+.Fn xtc_xproc_parent_send ,
+each with ONE file descriptor carried alongside the bytes.
+.Fa len
+may be 0 (a descriptor on its own) and is capped at
+.Dv XTC_XPROC_MSG_MAX
+as for the plain calls.  They return those calls' codes, plus
+.Dv XTC_E_INVAL
+for a negative
+.Fa fd
+and
+.Dv XTC_E_IO
+when the platform would not duplicate it.
+.Pp
+THE CALLER KEEPS ITS DESCRIPTOR.  The receiver gets a duplicate of its
+own, referring to the same open file, socket, pipe, or mapping; closing
+either leaves the other usable.  The duplicate is close-on-exec on POSIX
+and non-inheritable on Windows, so it does not leak into a further child.
+.Pp
+THE RECEIVER OWNS IT ONLY IF IT ASKS.  The descriptor arrives WITH its
+message, in
+.Fn xtc_recv_match_ex Ns 's
+.Vt xtc_msg_info_t.fd ,
+and only a receive through that call with an
+.Fa out_info
+whose
+.Va size
+covers the field takes ownership of it; the receiver then closes it with
+.Fn xtc_fs_close
+(or
+.Fn closesocket
+on Windows for a socket, see below).  A message taken by
+.Fn xtc_recv ,
+.Fn xtc_recv_match ,
+or an
+.Fa out_info
+sized as the 2.4 struct was, and a message freed unread because its
+receiver died or its mailbox was torn down, all have their descriptor
+closed by the library.  So a receiver that knows nothing about descriptors
+leaks none, and one that wants a descriptor asks for it explicitly.  The
+field is -1 on every other message, and inside an
+.Vt xtc_match_ex_fn
+predicate: a predicate may decline the message it is shown, so it never
+owns the descriptor.  Read the descriptor from the
+.Fa out_info
+the receive filled, not from the predicate's view.
+.Pp
+ONE DIFFERENCE FROM THE PLAIN CALLS.  A message carrying a descriptor is
+offered to the receiver's mailbox once rather than waiting for room,
+because the retry that waiting needs would have to re-send the payload and
+a descriptor cannot be re-sent that way.  A full mailbox therefore refuses
+an fd-carrying message and the library closes its descriptor, where a
+plain message would have blocked the relay and pushed back on the sender
+(see the back-pressure paragraph below).  A sender that must not lose one
+should keep the receiver's mailbox clear, or send the descriptor to a proc
+that does nothing else.
+.Pp
+THE TYPE.  The descriptor is an
+.Vt int ,
+as every libxtc descriptor is
+.Pq Xr xtc_fs 3 , Xr xtc_io 3 , Xr xtc_net 3 .
+On Windows it is a
+.Vt SOCKET
+or a
+.Vt HANDLE
+cast to
+.Vt int ,
+the same cast the channel's own control socket uses; handle values are
+32-bit-safe by documented guarantee.  It is NOT a CRT file descriptor: a
+caller holding one (on Windows
+.Fn xtc_fs_open
+returns a CRT fd) passes
+.Fn _get_osfhandle fd ,
+and a receiver that wants a CRT fd wraps the received value with
+.Fn _open_osfhandle .
+A small integer is legal in both namespaces, so the library cannot tell
+which one it was given and does not try.
+.Pp
+THE MECHANISM, per platform, because the two have nothing in common:
+.Bl -bullet
+.It
+POSIX:
+.Xr sendmsg 2
+and
+.Xr recvmsg 2
+with
+.Dv SCM_RIGHTS
+on the channel's
+.Dv AF_UNIX
+socketpair.  The descriptor is attached to the frame's header, so a
+receiver that has read the header has the descriptor and a short read
+cannot separate them.  The receive asks for
+.Dv MSG_CMSG_CLOEXEC
+where it exists (Linux, the BSDs, illumos); macOS has no such flag, so
+there the close-on-exec is set with
+.Xr fcntl 2
+immediately after the
+.Xr recvmsg 2 ,
+and a
+.Xr fork 2
+by another thread in that window would inherit the descriptor.
+.It
+Windows: the parent does the duplicating in both directions, because it
+holds the child's process handle and the child holds none to the parent.
+Parent to child is a
+.Fn DuplicateHandle
+into the child; child to parent is the child duplicating its own handle
+into a local temporary, which the parent takes out with
+.Dv DUPLICATE_CLOSE_SOURCE ,
+so the child needs no acknowledgement and keeps its own handle.  A SOCKET
+goes by
+.Fn WSADuplicateSocketW
+and
+.Fn WSASocketW
+instead, which is the documented mechanism and the only one that works
+for a layered service provider;
+.Fn DuplicateHandle
+appears to work on a socket but Microsoft does not document it to.  Which
+kind a descriptor is comes from
+.Fn getsockopt
+.Dv SO_TYPE ,
+and the receiving side is told, because closing a socket needs
+.Fn closesocket
+and closing a handle
+.Fn CloseHandle .
+.El
 .Ss Child-to-parent messages
 .Fn xtc_xproc_parent_send ,
-called in the CHILD, sends a byte payload (copied) back to the parent.
+called in the CHILD, sends a byte payload (copied) back to the parent
+.Pq Fn xtc_xproc_parent_send_fd No with a descriptor, above .
 Any proc in the child may call it (its senders are serialized), and from
 a fiber it yields rather than blocking the child's loop thread.
 .Fn xtc_xproc_recv_from ,
@@ -496,3 +647,12 @@ not a supervised child.
 answers
 .Dv XTC_E_RANGE
 above the cap since 2.4, having had none before.
+.Fn xtc_xproc_send_fd
+and
+.Fn xtc_xproc_parent_send_fd
+appeared in 2.5, with
+.Vt xtc_msg_info_t.fd
+.Pq Xr xtc_proc 3 ;
+before them the channel carried bytes only, so a descriptor could not
+cross it (a number sent as bytes names an unrelated object, or nothing,
+in the receiver).
