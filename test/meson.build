@@ -53,7 +53,7 @@ munit_tests = [
   ['iosched', 'm9'], ['blocking', 'm9'], ['alloc_audit', 'm9'],
   # M10
   ['sup', 'm10'], ['reg', 'm10'], ['svr', 'm10'], ['svr_edge', 'm10'], ['svr_copies', 'm10'],
-  ['fsm', 'm10'], ['saga', 'm10'], ['pg', 'm10'], ['pool', 'm10'],
+  ['fsm', 'm10'], ['saga', 'm10'], ['pool', 'm10'],
   ['stream', 'm10'], ['credit', 'm10'], ['xproc', 'm10'], ['app', 'm10'],
   ['osproc', 'm10'], ['isolated', 'm10'],
   # M11
@@ -87,6 +87,7 @@ io_include_tests = {
   'exec'           : 'm5',
   'proc'           : 'm8',
   'proc_wait_fd'   : 'm8',
+  'pg'             : 'm10',
 }
 
 foreach spec : munit_tests
