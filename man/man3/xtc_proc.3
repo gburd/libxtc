@@ -38,6 +38,7 @@
 .Nm xtc_proc_mailbox_stats ,
 .Nm xtc_fault_guard_install ,
 .Nm xtc_proc_recovery_arm ,
+.Nm xtc_proc_recovery_untrack ,
 .Nm xtc_proc_critical_enter ,
 .Nm xtc_proc_at_exit ,
 .Nm xtc_down_decode ,
@@ -112,6 +113,8 @@
 .Fn xtc_proc_recovery_arm "void"
 .Ft void
 .Fn xtc_proc_recovery_disarm "void"
+.Ft int
+.Fn xtc_proc_recovery_untrack "void (*fn)(void *)" "void *arg"
 .Ft void
 .Fn xtc_proc_critical_enter "void"
 .Ft void
@@ -1285,6 +1288,47 @@ unwinds the call stack; locks, fds, allocations and other resources
 held at fault time are the recovery block's responsibility to
 release.  Containment is POSIX-only; on Windows the calls compile but
 a fault keeps its process-wide disposition.
+.Pp
+The recovery REGISTRY is how that responsibility is usually met: a
+process registers each resource as it acquires it
+.Pq Fn xtc_proc_recovery_track_fd , Fn xtc_proc_recovery_track_mctx , Fn xtc_proc_recovery_track_locks , Fn xtc_proc_recovery_track
+and the runtime releases them, newest first, both on a contained fault
+and on a normal exit.  A resource the process releases ITSELF must be
+withdrawn from the registry first, or the exit releases it a second
+time:
+.Fn xtc_proc_recovery_untrack_fd
+for an fd and
+.Fn xtc_proc_recovery_untrack
+.Pq 2.5
+for the generic callback form.  An untrack drops the NEWEST matching
+record, so nested regions withdraw in the order they unwind, and acts
+on the CALLING process only.
+.Pp
+That pair makes a plain
+.Vt pthread_mutex_t
+releasable on a contained fault with no allocation -- track the unlock
+on acquire, untrack it on release:
+.Bd -literal -offset indent
+pthread_mutex_lock(&hub->lock);
+xtc_proc_recovery_track(unlock_hub, hub);
+/* work the fault might interrupt */
+xtc_proc_recovery_untrack(unlock_hub, hub);
+pthread_mutex_unlock(&hub->lock);
+.Ed
+.Pp
+The alternatives both cost more: a scope per locked region
+.Pq Fn xtc_scope_enter
+is a heap allocation and a recovery record for every lock taken, and a
+critical section turns any fault in the region into a process abort,
+which discards the containment.
+.Pp
+Note that releasing a lock does NOT undo a half-finished mutation.  The
+fault interrupted the critical section somewhere, and the next reader
+sees whatever state that left.  This fits a lock around state a reader
+can validate or rebuild; it does NOT fit a lock held across a
+multi-step invariant repair, where letting the fault take the process is
+the safer trade.  The same caveat applies to a process killed
+mid-mutation.
 .Pp
 Under AddressSanitizer the arm also clears ASan's shadow for the stack
 the fault unwound past, so a call made after recovery does not inherit

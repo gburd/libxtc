@@ -77,7 +77,7 @@
 #include "xtc_par.h"
 #include "xtc_thread.h" /* XTC_LAYER_OK: xtc_thread_set_qos for the pool threads */
 #include "xtc_proc.h" /* xtc_thread_register */
-#include "proc_int.h" /* __xtc_proc_recovery_untrack */
+#include "proc_int.h" /* __xtc_proc_recovery_track_pre, __xtc_proc_not_proc */
 #include "sim_int.h"
 #include "xtc_dst_inject.h"
 #include "os_thread.h"
@@ -1325,7 +1325,7 @@ xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 	rc = par_dispatch(p, fn, arg, n, chunk);
 	xtc_atomic_store_ptr(&p->home, NULL, xtc_mo_relaxed);
 	if (tracked)
-		(void)__xtc_proc_recovery_untrack(par_abandon, p);
+		(void)xtc_proc_recovery_untrack(par_abandon, p);
 	xtc_atomic_store_i32(&p->running, 0, xtc_mo_release);
 	if (masked)
 		(void)xtc_mask_leave(); /* a kill that waited fires here */

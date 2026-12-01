@@ -6000,19 +6000,29 @@ __xtc_proc_not_proc(int enter)
 }
 
 /*
+ * PUBLIC: int xtc_proc_recovery_untrack __P((void (*)(void *), void *));
+ *
  * Drop the most recent callback record of (fn, arg), registered with
  * xtc_proc_recovery_track or __xtc_proc_recovery_track_pre, once the
- * resource it guarded was released normally.  XTC_E_NOTFOUND if there
- * is none (or off a proc).  Internal (proc_int.h).
+ * resource it guarded was released normally.  The NEWEST match goes, so
+ * nested acquisitions of one lock untrack in the order they unwind.
+ * XTC_E_INVAL off a proc (as xtc_proc_recovery_untrack_fd reports it),
+ * XTC_E_NOTFOUND when the calling proc holds no such record.
+ *
+ * Callable only on the owning proc's own fiber: the registry is
+ * owner-only state, read and written with no lock, and every other call
+ * in this family has the same contract.
  */
 int
-__xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
+xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
 {
 	struct xtc_proc *p = __current_proc;
 	int i, j;
 
 	if (p == NULL)
-		return XTC_E_NOTFOUND;
+		return XTC_E_INVAL;
+	if (fn == NULL)
+		return XTC_E_INVAL;
 	for (i = p->n_recov - 1; i >= 0; i--)
 		if ((p->recov[i].kind == XTC_RECOV_CB ||
 		        p->recov[i].kind == XTC_RECOV_PRE) &&

@@ -43,6 +43,47 @@ same result whichever side of the race it landed on.  The return-code
 rule is unchanged: `XTC_E_AGAIN` still requires `*out_revents ==
 XTC_WAIT_TIMEOUT` exactly.
 
+## CHANGED (2.5): releasing a plain mutex when a contained fault interrupts it
+
+Fault containment unwinds the faulting fiber and releases nothing the
+process held, so a `pthread_mutex_t` it was holding stayed locked
+(davros, report 29.4).  That is worse than the failed request it came
+from: the next contender is usually an OS thread rather than a fiber, so
+it blocks for good and one contained fault becomes a hung service.  The
+recovery registry could already hold an unlock through
+`xtc_proc_recovery_track`, but its records also run on a NORMAL exit and
+the call that withdraws one after a normal unlock was internal -- only
+fds had a public untrack.  So an embedder's choices were a scope per
+locked region (a heap allocation and a recovery record for every lock
+taken) or a critical section, which turns any fault in the region into a
+process abort and discards the containment.
+
+2.5 publishes `xtc_proc_recovery_untrack(fn, arg)`, so the pattern needs
+no allocation:
+
+```c
+pthread_mutex_lock(&hub->lock);
+xtc_proc_recovery_track(unlock_hub, hub);
+/* work the fault might interrupt */
+xtc_proc_recovery_untrack(unlock_hub, hub);
+pthread_mutex_unlock(&hub->lock);
+```
+
+It drops the NEWEST matching record, so nested regions withdraw in the
+order they unwind, is O(records held) with a 16-record per-process
+registry, and acts on the calling process only.  XTC_OK, XTC_E_NOTFOUND
+when no such record is held, XTC_E_INVAL off a process or for a NULL
+callback.  The untrack before the normal unlock is not optional: left
+tracked, the record runs again at exit and releases a mutex the process
+no longer holds.
+
+**Releasing a lock does not undo a half-finished mutation.**  The fault
+interrupted the critical section somewhere, and the next reader sees
+whatever state that left.  This fits a lock around state a reader can
+validate or rebuild; it does not fit a lock held across a multi-step
+invariant repair, where letting the fault take the process is the safer
+trade.  The same caveat applies to a process killed mid-mutation.
+
 ## CHANGED (2.5): a member count and a payload-free wake for a process group
 
 A group's member count needed a do-nothing `xtc_pg_members` visitor,

@@ -247,4 +247,5 @@ XTC_2.5 {
 	global:
 		xtc_pg_count;
 		xtc_pg_wake;
+		xtc_proc_recovery_untrack;
 } XTC_2.4;

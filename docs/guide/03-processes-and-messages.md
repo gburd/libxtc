@@ -169,6 +169,41 @@ the release then runs on every exit path of the use step:
 > the release is wired to the unwind, so there is no exit path that
 > skips it.
 
+### A plain mutex a contained fault would otherwise leave locked
+
+Fault containment unwinds the faulting fiber and releases nothing the
+process held, so a `pthread_mutex_t` it was holding stays locked. That
+is worse than the failed request it came from: the next contender is
+usually an OS thread rather than a fiber, so it blocks for good, and one
+contained fault becomes a hung service. A scope per locked region fixes
+it but costs a heap allocation and a recovery record for every lock
+taken, and a critical section (`xtc_proc_critical_enter`) fixes it by
+turning any fault there into a process abort -- which throws away the
+containment you wanted.
+
+The cheap form is to track the unlock when you take the lock and untrack
+it when you release it. No allocation, two calls:
+
+{% include snippet.html file="29_recovery_untrack.c" %}
+
+{% include output.html file="29_recovery_untrack.out" %}
+
+The `xtc_proc_recovery_untrack` before the normal unlock is not
+optional. Recovery records also run on a *normal* process exit, so a
+record left tracked would unlock a second time, releasing a mutex this
+process no longer holds -- and if another thread has taken it since,
+releasing someone else's.
+
+{: .warning }
+> **Releasing a lock does not undo a half-finished mutation.** The fault
+> interrupted the critical section *somewhere*, and the next reader sees
+> whatever state that left. This pattern fits a lock around state a
+> reader can validate or rebuild (a cache, a generation counter, a
+> subscriber list). It does not fit a lock held across a multi-step
+> invariant repair: there, let the fault take the process and come back
+> from a known state. The same caveat applies to a process killed
+> mid-mutation.
+
 ## Cancellation masking
 
 Cancellation in libxtc is *cooperative*: a running fiber observes an

@@ -11,6 +11,7 @@
  *	same guarantee lives in test/sim/test_sim_scope.c.
  */
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -659,6 +660,206 @@ test_scope_close_fin_exits(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---------- the tracked-unlock pattern (2.5, davros report 29.4) ----
+ *
+ * A contained fault releases nothing the proc held, so a plain mutex it
+ * was holding stays locked and the next contender -- an OS thread, not
+ * a fiber -- blocks for good.  davros wrapped every locked region in
+ * xtc_proc_critical_enter instead, which turns any fault there into a
+ * process abort: correct, but it throws away the containment libxtc
+ * otherwise gives every request.
+ *
+ * With xtc_proc_recovery_untrack (2.5) the pattern needs no allocation
+ * and no scope: track the unlock on acquire, untrack it on release.
+ * These three cases are the whole contract.
+ */
+static pthread_mutex_t g_tu_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_tu_unlocks;      /* times the tracked unlock ran */
+
+static void
+tu_unlock(void *arg)
+{
+	(void)arg;
+	g_tu_unlocks++;
+	(void)pthread_mutex_unlock(&g_tu_lock);
+}
+
+/* 1 iff the mutex is free, and leaves it free. */
+static int
+tu_lock_is_free(void)
+{
+	if (pthread_mutex_trylock(&g_tu_lock) != 0)
+		return 0;
+	(void)pthread_mutex_unlock(&g_tu_lock);
+	return 1;
+}
+
+/* Faults while holding the lock, WITH the pattern: the recovery
+ * registry runs the tracked unlock, so the lock comes back. */
+static void
+tu_fault_tracked(void *arg)
+{
+	(void)arg;
+	xtc_proc_recovery_arm_clean();
+	(void)pthread_mutex_lock(&g_tu_lock);
+	(void)xtc_proc_recovery_track(tu_unlock, NULL);
+	{
+		volatile uintptr_t addr = 0x10;
+		*(volatile int *)addr = 1;   /* boom, inside the locked region */
+	}
+	(void)xtc_proc_recovery_untrack(tu_unlock, NULL);   /* NOTREACHED */
+	(void)pthread_mutex_unlock(&g_tu_lock);
+}
+
+/* The same fault WITHOUT the pattern: the fault is contained, and the
+ * lock stays held -- the behaviour the report is about. */
+static void
+tu_fault_untracked(void *arg)
+{
+	(void)arg;
+	xtc_proc_recovery_arm_clean();
+	(void)pthread_mutex_lock(&g_tu_lock);
+	{
+		volatile uintptr_t addr = 0x10;
+		*(volatile int *)addr = 1;
+	}
+	(void)pthread_mutex_unlock(&g_tu_lock);   /* NOTREACHED */
+}
+
+/* Takes and releases the lock normally, untracking as it goes, then
+ * returns: the proc's exit must NOT unlock a second time. */
+static void
+tu_normal(void *arg)
+{
+	(void)arg;
+	(void)pthread_mutex_lock(&g_tu_lock);
+	(void)xtc_proc_recovery_track(tu_unlock, NULL);
+	(void)xtc_proc_recovery_untrack(tu_unlock, NULL);
+	(void)pthread_mutex_unlock(&g_tu_lock);
+}
+
+/* Nested regions: the untrack must drop the NEWEST matching record, so
+ * two tracked unlocks of the same (fn, arg) unwind one at a time. */
+static void
+tu_nested(void *arg)
+{
+	(void)arg;
+	munit_assert_int(xtc_proc_recovery_track(tu_unlock, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_recovery_track(tu_unlock, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_recovery_untrack(tu_unlock, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_recovery_untrack(tu_unlock, NULL), ==,
+	    XTC_OK);
+	/* Both gone: a third must say so rather than removing something
+	 * else. */
+	munit_assert_int(xtc_proc_recovery_untrack(tu_unlock, NULL), ==,
+	    XTC_E_NOTFOUND);
+}
+
+static int
+tu_skip_sanitizer(void)
+{
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+	return 1;   /* sanitizer owns SIGSEGV / flags recovery alloc */
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+	return 1;
+#  endif
+	return 0;
+#else
+	return 0;
+#endif
+}
+
+/* THE REGRESSION (29.4): with the pattern the fault leaves the mutex
+ * free; without it the mutex stays locked.  The second half is the
+ * fail-before -- it is what davros measured and worked around. */
+static MunitResult
+test_recovery_untrack_lock(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	(void)p; (void)d;
+	if (tu_skip_sanitizer())
+		return MUNIT_SKIP;
+
+	g_tu_unlocks = 0;
+	munit_assert_int(xtc_fault_guard_install(), ==, XTC_OK);
+	munit_assert_int(tu_lock_is_free(), ==, 1);
+
+	/* With the pattern: the contained fault releases the lock. */
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, tu_fault_tracked, NULL, NULL,
+	    &pid), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_tu_unlocks, ==, 1);
+	munit_assert_int(tu_lock_is_free(), ==, 1);
+
+	/* Without it: the same contained fault leaves the lock held.  This
+	 * is the state that wedges the next contender, so assert it rather
+	 * than assume it. */
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, tu_fault_untracked, NULL, NULL,
+	    &pid), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(tu_lock_is_free(), ==, 0);
+	/* Leave it free for whatever runs next. */
+	(void)pthread_mutex_unlock(&g_tu_lock);
+	munit_assert_int(tu_lock_is_free(), ==, 1);
+	return MUNIT_OK;
+}
+
+/* A normal unlock untracks, so the proc's exit does not unlock again.
+ * Without the untrack the record would run at exit and release a mutex
+ * the proc no longer holds -- undefined for a normal pthread mutex, and
+ * on a lock another thread had since taken, a release of someone
+ * else's. */
+static MunitResult
+test_recovery_untrack_no_double(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	(void)p; (void)d;
+
+	g_tu_unlocks = 0;
+	munit_assert_int(tu_lock_is_free(), ==, 1);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, tu_normal, NULL, NULL, &pid),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	/* The tracked unlock never ran: the proc released the lock itself
+	 * and withdrew the record first. */
+	munit_assert_int(g_tu_unlocks, ==, 0);
+	munit_assert_int(tu_lock_is_free(), ==, 1);
+	return MUNIT_OK;
+}
+
+/* LIFO and the error cases. */
+static MunitResult
+test_recovery_untrack_nested(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, tu_nested, NULL, NULL, &pid),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	/* Off a proc it is XTC_E_INVAL, as xtc_proc_recovery_untrack_fd
+	 * reports there; a NULL callback is XTC_E_INVAL too. */
+	munit_assert_int(xtc_proc_recovery_untrack(tu_unlock, NULL), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_proc_recovery_untrack(NULL, NULL), ==,
+	    XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/scope_normal_lifo",     test_scope_normal_lifo,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/scope_exit_self",       test_scope_exit_self,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -676,6 +877,12 @@ static MunitTest tests[] = {
 	{ "/scope_close_kill_masked", test_scope_close_kill_masked, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/scope_close_fin_exits", test_scope_close_fin_exits, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/recovery_untrack_lock", test_recovery_untrack_lock, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/recovery_untrack_no_double", test_recovery_untrack_no_double, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/recovery_untrack_nested", test_recovery_untrack_nested, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

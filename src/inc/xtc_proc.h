@@ -1114,10 +1114,36 @@ XTC_API struct xtc_mctx *xtc_proc_mctx(void);
  * proc exit (before the at-exit hooks), so a proc that simply returns
  * without explicitly releasing still cleans up.  Use
  * xtc_proc_recovery_untrack_fd() when the proc releases an fd itself,
- * to avoid a double close on a later recovery.
+ * to avoid a double close on a later recovery, and
+ * xtc_proc_recovery_untrack(fn, arg) (2.5) for the generic form.
+ *
+ * That pair is what makes a plain mutex releasable on a contained
+ * fault, with no allocation: track the unlock when the lock is taken,
+ * untrack it when the lock is released normally.
+ *
+ *   pthread_mutex_lock(&hub->lock);
+ *   xtc_proc_recovery_track(unlock_hub, hub);
+ *   ... work the fault might interrupt ...
+ *   xtc_proc_recovery_untrack(unlock_hub, hub);
+ *   pthread_mutex_unlock(&hub->lock);
+ *
+ * Without the untrack the record would also run on the proc's NORMAL
+ * exit and unlock a mutex the proc no longer holds.  The untrack drops
+ * the NEWEST matching record, so nested regions unwind in order.
+ *
+ * NB: releasing a lock does not undo a half-finished mutation.  The
+ * fault interrupted the critical section somewhere, and the next
+ * reader sees whatever state that left.  This fits a lock around state
+ * a reader can validate (or rebuild), and does NOT fit a lock held
+ * across a multi-step invariant repair -- there, let the fault take the
+ * process (xtc_proc_critical_enter) rather than hand a peer a
+ * half-updated structure.  The same caveat applies to a killed proc
+ * (see the note on xtc_exit_pid).
  *
  * Each registration returns XTC_OK, XTC_E_RESOURCE past the per-proc
- * limit, or XTC_E_INVAL off a proc / on a bad argument.
+ * limit, or XTC_E_INVAL off a proc / on a bad argument.  An untrack
+ * returns XTC_OK, XTC_E_NOTFOUND when no such record is held, or
+ * XTC_E_INVAL off a proc.  All of these act on the CALLING proc only.
  */
 XTC_API int xtc_proc_recovery_track_fd(int fd);
 XTC_API int xtc_proc_recovery_track_mctx(struct xtc_mctx *mctx);
@@ -1125,6 +1151,7 @@ XTC_API int xtc_proc_recovery_track_locks(void *mgr, uint64_t locker,
     void (*release_all)(void *, uint64_t));
 XTC_API int xtc_proc_recovery_track(void (*fn)(void *), void *arg);
 XTC_API int xtc_proc_recovery_untrack_fd(int fd);
+XTC_API int xtc_proc_recovery_untrack(void (*fn)(void *), void *arg);
 XTC_API void xtc_proc_recovery_cleanup(void);
 
 /*
