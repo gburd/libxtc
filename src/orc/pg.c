@@ -12,6 +12,10 @@
 #include "xtc_int.h"
 #include "xtc_pg.h"
 
+/* reg.c: the member count under one key, with no visitor to run under
+ * the registry lock (declared here as sup.c declares __xtc_reg_set). */
+int __xtc_reg_key_count(xtc_reg_t *r, const char *key);
+
 int
 xtc_pg_subscribe(xtc_reg_t *reg, const char *group, xtc_pid_t pid)
 {
@@ -32,6 +36,13 @@ xtc_pg_members(xtc_reg_t *reg, const char *group,
 {
 	if (reg == NULL || group == NULL || fn == NULL) return 0;
 	return xtc_reg_members(reg, group, fn, user);
+}
+
+int
+xtc_pg_count(xtc_reg_t *reg, const char *group)
+{
+	if (reg == NULL || group == NULL) return XTC_E_INVAL;
+	return __xtc_reg_key_count(reg, group);
 }
 
 /* Broadcast: collect the member pids under the registry lock (via
@@ -126,4 +137,45 @@ xtc_pg_send_owned(xtc_reg_t *reg, const char *group, void *buf, size_t size)
 	if (!taken)
 		__os_free(buf);
 	return sent;
+}
+
+/*
+ * Wake every member, no message.  Collects the pids under the registry
+ * lock and wakes OUTSIDE it, for the same reason pg_send does:
+ * xtc_proc_wake takes the target's mbox_lock, and taking that under the
+ * registry lock would order the two locks one way here while any
+ * registry call made from a proc holding its own mailbox orders them
+ * the other.  Collecting first keeps the registry lock a leaf.
+ *
+ * A wake needs no payload, so unlike pg_send there is nothing to copy
+ * and no last-member move to get right; on an allocation failure the
+ * collect stops early and we wake the members we have, which is the
+ * same partial-fan-out outcome a group whose member exits mid-walk
+ * already produces.
+ *
+ * NB: the count includes a member that had already exited, because
+ * xtc_proc_wake deliberately reports XTC_OK for a gone target (a wake
+ * is a harmless no-op there) and so cannot be asked to distinguish
+ * one.  Treat the return as "members this reached", not as proof that
+ * that many procs will run.
+ */
+int
+xtc_pg_wake(xtc_reg_t *reg, const char *group)
+{
+	struct pg_collect c;
+	int i, woken = 0;
+
+	if (reg == NULL || group == NULL) return XTC_E_INVAL;
+	c.pids = NULL;
+	c.n = 0;
+	c.cap = 0;
+	c.oom = 0;
+	(void)xtc_reg_members(reg, group, pg_collect_cb, &c);
+
+	for (i = 0; i < c.n; i++)
+		if (xtc_proc_wake(c.pids[i]) == XTC_OK)
+			woken++;
+	if (c.pids != NULL)
+		__os_free(c.pids);
+	return woken;
 }

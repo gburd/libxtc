@@ -2361,7 +2361,7 @@ test_saga: $(srcdir)/../test/m10/test_saga.c \
 
 test_pg: $(srcdir)/../test/m10/test_pg.c \
 		$(srcdir)/../test/m10/munit.c $(STATIC_LIB)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m10 \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m10 -I$(srcdir)/../test/include \
 		-o $@ $(srcdir)/../test/m10/test_pg.c \
 		$(srcdir)/../test/m10/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
