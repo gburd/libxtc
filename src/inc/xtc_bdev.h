@@ -24,7 +24,10 @@
  *	xtc_aio_pread / xtc_aio_pwrite: on a fiber loop the call parks the
  *	fiber and the loop keeps running other work.  The offset and the
  *	length must both be multiples of the logical sector size, else the
- *	call returns XTC_E_INVAL.  xtc_bdev_flush issues xtc_aio_fsync.
+ *	call returns XTC_E_INVAL.  On a real device, where the open took
+ *	direct I/O, the buffer ADDRESS must also meet the memory alignment
+ *	xtc_fs_dio_align(3) reports for the descriptor; xtc_fs_dio_alloc
+ *	gives you a buffer that does.  xtc_bdev_flush issues xtc_aio_fsync.
  *
  *	See xtc_bdev(3).
  */
@@ -105,9 +108,16 @@ XTC_API uint64_t xtc_bdev_capacity(const xtc_bdev_t *b);
  * Read n bytes into buf / write n bytes from buf at absolute byte offset
  * off, routed through xtc_aio so the fiber parks and the loop stays live.
  * off and n must each be a multiple of the logical sector size, else the
- * call returns XTC_E_INVAL.  On success returns the byte count
- * transferred (>= 0); a short read at end of device returns the partial
- * count.  On failure returns a negative XTC_E_* code.
+ * call returns XTC_E_INVAL.  On a real block device, which xtc_bdev_open
+ * opens for direct I/O, buf's address must additionally be a multiple of
+ * the memory alignment xtc_fs_dio_align reports for the open descriptor
+ * (a buffer from xtc_fs_dio_alloc always is); a misaligned one returns
+ * XTC_E_INVAL rather than reaching the kernel, which would answer
+ * EINVAL.  The buffered path a regular file takes screens off and n
+ * only, so a malloc'd buffer is fine there.  2.5.  On success returns
+ * the byte count transferred (>= 0); a short read at end of device
+ * returns the partial count.  On failure returns a negative XTC_E_*
+ * code.
  */
 XTC_API ssize_t xtc_bdev_pread(xtc_bdev_t *b, void *buf, size_t n, uint64_t off);
 XTC_API ssize_t xtc_bdev_pwrite(xtc_bdev_t *b, const void *buf, size_t n, uint64_t off);

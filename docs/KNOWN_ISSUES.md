@@ -990,6 +990,32 @@ floor; `/aio_direct_read` performs a direct read through `xtc_aio` at
 the reported alignment, which is the path a consumer uses.  Run on ext4
 and on XFS.
 
+**A `xtc_bdev` buffer on a real device must be aligned too, and the
+library now says so before the kernel does.** Reviving `O_DIRECT` also
+revived `xtc_bdev_open`'s reopen of a real block device, which binds
+the caller's buffer ADDRESS to the device's DMA alignment
+(`/sys/block/<d>/queue/dma_alignment`) on top of the offset and length
+rules `xtc_bdev.h` already stated.  A `malloc` buffer need not meet it:
+on a loop device and an md RAID here, whose alignment is 511, a
+4096-byte `xtc_bdev_pread` through one failed `EINVAL` where 2.4 (whose
+reopen never compiled) read the bytes through the page cache.  On an
+NVMe reporting 3 every buffer passes, so the failure depends on the
+host's device and no CI runner sees it.  `xtc_bdev_open` therefore asks
+`xtc_fs_dio_align` once, when the direct reopen succeeds, and
+`xtc_bdev_pread` / `xtc_bdev_pwrite` screen the buffer address against
+it, returning `XTC_E_INVAL` -- the code the two existing rules use --
+rather than letting the kernel answer `EINVAL` for a length it happens
+not to tolerate (Linux 6.12 accepts a misaligned 512-byte read on a
+loop device and refuses a 4096-byte one).  `xtc_fs_dio_alloc` gives a
+buffer that passes.  The buffered path a regular file takes is
+unchanged: nothing was reopened, so a `malloc` buffer at any address
+still works.  `test/m2/test_bdev` gained `/dev_buffer_alignment`, which
+runs against the device `XTC_BDEV_TEST_DEV` names and skips otherwise,
+and `/file_buffer_any_address`, which pins the buffered path.
+2.1.9 carries the screening with the reopen, so the rule and the code
+that enforces it arrive together on both lines; it needs no new symbol,
+because `xtc_fs_dio_align` is already public on 2.1.
+
 The Windows gap is unchanged and is not a regression: `XTC_FS_DIRECT`
 is accepted and ignored there, because `FILE_FLAG_NO_BUFFERING`
 requires `CreateFile` and does not compose with the C run-time

@@ -123,6 +123,26 @@ must be multiples of the logical sector size; a misaligned request
 returns
 .Er XTC_E_INVAL
 before any I/O is issued.
+On a real block device, which
+.Fn xtc_bdev_open
+opens for direct I/O, the address of
+.Fa buf
+must also be a multiple of the memory alignment
+.Xr xtc_fs_dio_align 3
+reports for the open descriptor; a buffer from
+.Fn xtc_fs_dio_alloc
+always is, while a
+.Fn malloc
+buffer need not be.
+A misaligned buffer returns
+.Er XTC_E_INVAL
+rather than reaching the kernel, which would answer
+.Er EINVAL .
+The buffered path a regular file takes screens
+.Fa off
+and
+.Fa n
+only.
 .Fn xtc_bdev_flush
 flushes the device's data and metadata durably.
 .Sh RETURN VALUES
