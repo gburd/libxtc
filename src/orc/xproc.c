@@ -35,6 +35,7 @@
 #include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
 
 #include <string.h>
+#include <stdlib.h>        /* _Exit: the parent-gone bound's abrupt exit */
 #include <pthread.h>
 
 /* ---- portable child-entry registry (both platforms) ----------------
@@ -143,6 +144,29 @@ child_root_proc(void *a)
 	c->root_fn(c->arg);
 }
 
+/*
+ * How long the child gives its root proc to finish after the parent has
+ * gone, before the process leaves anyway.  The same bound
+ * xtc_xproc_destroy gives SIGTERM before SIGKILL, for the same reason:
+ * a shutdown that cannot be relied on to finish is not a shutdown.
+ */
+#define XPROC_TERM_WAIT_NS  (2LL * 1000 * 1000 * 1000)
+
+/*
+ * Exit status of a child whose parent died and whose root proc did not
+ * finish within XPROC_TERM_WAIT_NS.  It extends the XPROC_CHILD_E_*
+ * start-up block (250..253, defined with the re-exec child below) and is
+ * distinct from every code already in use: the loop-create failure path
+ * returns 240 - XTC_E_*, i.e. 241..249, so 254 is the next free value
+ * above the block and below 255.  A monitor that sees exit code 254
+ * knows the child was abandoned by its parent AND outstayed the grace
+ * period, which no other path reports.  Nothing receives it in the usual
+ * case -- the parent that would have is dead -- but it reaches a process
+ * supervisor (systemd, an init container) and a wait()ing shell, which
+ * is the point.
+ */
+#define XPROC_CHILD_E_PARENT_GONE  254
+
 /* Child pump proc: forward each parent frame into the root proc's
  * mailbox, and stop when the root proc goes DOWN (so the child can
  * exit).  Runs as a fiber, so recv_frame parks rather than blocking the
@@ -155,6 +179,59 @@ struct child_pump_ctx {
 	xtc_loop_t           *loop;      /* the child runtime's one loop */
 	int                   spawn_rc;   /* != XTC_OK if that spawn failed */
 };
+
+/*
+ * The hard bound on a child whose parent has gone (report 28, item 3).
+ *
+ * Runs on its OWN OS thread, detached, and calls only __os_sleep_ns and
+ * _exit.  That is deliberate: the cases this exists for include a
+ * WEDGED loop -- a root blocked in a C call off the fiber, which a link
+ * cannot kill, or a loop thread stuck so that no fiber ever runs again
+ * -- so a timer, an alarm or the pump fiber itself could all be starved
+ * by exactly the condition being bounded.  A plain thread sleeping on
+ * the real clock cannot be.
+ *
+ * _Exit, not exit: no atexit handler, no stdio flush, nothing that
+ * takes a lock another (possibly wedged) thread may hold.  C11's
+ * _Exit rather than POSIX _exit, because this sits above the platform
+ * split and the two are the same thing here (neither runs atexit
+ * handlers; _Exit leaves stream flushing implementation-defined, which
+ * is exactly the latitude wanted).  By the time this fires the parent
+ * is already gone, so there is nobody to report to and nothing worth
+ * flushing.
+ *
+ * NB: the thread is armed only AFTER the channel closes, so a healthy
+ * child never has it running, and it is never cancelled -- once the
+ * parent is gone, the process is going to end either way.  The race
+ * where the root finishes first is benign: xtc_xproc_child_main
+ * returns, the normal exit path runs, and this thread dies with the
+ * process.
+ */
+static void *
+child_parent_gone_thread(void *a)
+{
+	(void)a;
+	(void)__os_sleep_ns(XPROC_TERM_WAIT_NS);
+	_Exit(XPROC_CHILD_E_PARENT_GONE);
+	return NULL;   /* unreached */
+}
+
+/*
+ * Arm that bound.  Best effort by design: if the thread cannot be
+ * created, the pump's exit and the root's link are still in play, and
+ * the kernel backstop (PDEATHSIG / PROC_PDEATHSIG_CTL) still covers the
+ * platforms that have one.  A missing watchdog must not stop the
+ * orderly path from running.
+ */
+static void
+child_arm_parent_gone_bound(void)
+{
+	__os_thread_t thr;
+
+	memset(&thr, 0, sizeof thr);
+	if (__os_thread_create(&thr, child_parent_gone_thread, NULL) == XTC_OK)
+		(void)__os_thread_detach(&thr);
+}
 
 static void
 child_pump_proc(void *a)
@@ -178,6 +255,24 @@ child_pump_proc(void *a)
 	    child_root_proc, pp->rctx, NULL, &pp->root, &ref);
 	if (pp->spawn_rc != XTC_OK)
 		return;
+
+	/*
+	 * LINK the root to this pump as well (report 28), so the root's fate
+	 * follows the pump's when the parent goes away.  The monitor above
+	 * stays: it is what reads the root's real exit reason for the normal
+	 * case, and a link EXIT to a trapping peer does not carry the kind.
+	 *
+	 * Trapping exits here is what makes the pair work.  A link is
+	 * bidirectional, so without the trap the ROOT's own abnormal exit
+	 * would kill this pump before it could read the monitor's DOWN, and
+	 * the child would lose the exit status it exists to report.  With the
+	 * trap, the root's exit arrives as an ordinary message (the
+	 * DOWN-decoding below already handles it) and the link's force acts
+	 * only in the direction wanted here: the pump dies, the root is
+	 * killed with it.
+	 */
+	(void)xtc_proc_trap_exit(1);
+	(void)xtc_link(pp->root);
 
 	for (;;) {
 		void *frame = NULL;
@@ -213,8 +308,42 @@ child_pump_proc(void *a)
 			}
 			continue;
 		}
-		/* Channel closed (parent went away): stop. */
+		/*
+		 * The channel closed: the PARENT is gone (it crashed, was
+		 * SIGKILLed, or exited without destroying the handle).  Shut
+		 * the child down, which is what xtc_xproc.h has always
+		 * promised and what until now did not happen -- a root parked
+		 * in xtc_recv(-1) kept the loop alive, so the process was
+		 * reparented to init still holding whatever it held (davros
+		 * report 28: a device child kept the GPU).
+		 *
+		 * Three mechanisms, weakest assumption last:
+		 *   1. Arm the hard bound FIRST, so nothing after it can
+		 *      hang: a root that traps exits and never finishes, or
+		 *      one blocked in a C call off the fiber where no link
+		 *      can reach it, still sees the process leave within
+		 *      XPROC_TERM_WAIT_NS.  It goes before the exit below
+		 *      because that exit kills the root through the link and
+		 *      then runs this proc's exit path, neither of which is
+		 *      guaranteed to complete.
+		 *   2. Exit with NOCONNECTION as both reason and kind, the
+		 *      pair the parent's shadow uses for "the child's fate is
+		 *      unknowable".  In the child it states the converse: the
+		 *      parent is unreachable.  The link then kills a root
+		 *      that does not trap exits, the loop goes idle, and the
+		 *      process exits; a root that called
+		 *      xtc_proc_trap_exit(1) receives the EXIT as a message
+		 *      and may clean up, inside the bound from 1.
+		 *   3. The kernel backstop armed at spawn (PDEATHSIG on
+		 *      Linux, PROC_PDEATHSIG_CTL on FreeBSD) covers the case
+		 *      where none of this code runs at all.
+		 */
 		if (frame != NULL) __os_free(frame);
+		child_arm_parent_gone_bound();
+		if (pp->exit_code != NULL)
+			*pp->exit_code = XTC_DOWN_KIND_NOCONNECTION;
+		(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
+		    XTC_DOWN_KIND_NOCONNECTION);
 		return;
 	}
 }
@@ -272,8 +401,12 @@ xtc_xproc_parent_send(const void *msg, size_t len)
 #include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>          /* PR_SET_PDEATHSIG: the parent-death backstop */
+#endif
 #if defined(__FreeBSD__)
 #include <sys/types.h>
+#include <sys/procctl.h>        /* PROC_PDEATHSIG_CTL: the same backstop */
 #include <sys/sysctl.h>
 #endif
 #if defined(__APPLE__)
@@ -321,6 +454,53 @@ struct xtc_xproc {
 };
 
 
+/*
+ * Ask the kernel to kill this process when its PARENT dies (report 28,
+ * item 4): the backstop for a child whose whole runtime is wedged, where
+ * neither the pump's exit nor the root's link can run.
+ *
+ * Called in the CHILD, after fork (and, on the spawn_entry path, after
+ * exec: the setting survives execve, measured -- PR_GET_PDEATHSIG reads
+ * back 9 in the exec'd image and the child is killed on the parent's
+ * death).  Calling it here rather than between fork and exec keeps it on
+ * the one path both spawn forms share, and is the only place the
+ * re-exec'd child can arm it for itself.
+ *
+ * The getppid() re-check is the standard pattern's second half: if the
+ * parent died between the fork and this call, the kernel has already
+ * reparented this process and the setting it just accepted will never
+ * fire, so the orphan it was meant to prevent is exactly what we would
+ * become.  Report that, so the caller can leave immediately.  Returns 1
+ * if the parent was already gone, 0 otherwise.
+ *
+ * Scope of the mechanism, documented in xtc_xproc.h: Linux and FreeBSD
+ * only.  macOS and illumos have no equivalent, so there the pump's
+ * NOCONNECTION exit and the 2 s bound ARE the mechanism.  Note that the
+ * setting is cleared in the child of a fork (measured), so a grandchild
+ * this child spawns is unaffected.
+ *
+ * NB: the Linux manual page describes the signal as firing when the
+ * creating THREAD exits rather than the parent process.  Measured on
+ * 6.12 and 6.18 it does not: a child outlives the exit of the thread
+ * that forked it, with its getppid() unchanged.  The design does not
+ * depend on which holds -- an early kill would merely take a child whose
+ * parent cannot talk to it any more -- but a reader comparing the code
+ * with the manual page should know the measurement was made.
+ */
+static int
+__xproc_child_arm_parent_death(void)
+{
+#if defined(__linux__)
+	(void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+#elif defined(__FreeBSD__)
+	{
+		int sig = SIGKILL;
+		(void)procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig);
+	}
+#endif
+	return getppid() == 1;
+}
+
 /* Runs in the fork'd child (from the osproc fn trampoline).  Stands up a
  * child runtime, spawns the root proc + a pump proc that forwards parent
  * frames into the root's mailbox and watches for the root's exit, then
@@ -337,6 +517,15 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	int64_t slept = 0;
 
 	if (root_fn == NULL) return 2;
+	/*
+	 * Arm the kernel parent-death backstop before anything else can
+	 * block: a child that cannot even stand up its runtime must still go
+	 * when its parent does.  A parent that died already (getppid() == 1)
+	 * means the setting can never fire, so leave now rather than stand up
+	 * a whole runtime for nobody.
+	 */
+	if (__xproc_child_arm_parent_death())
+		return XPROC_CHILD_E_PARENT_GONE;
 	/*
 	 * Start the child runtime.  Creating the loop's I/O ring can fail
 	 * TRANSIENTLY: on a small host with many rings being created and torn
@@ -845,7 +1034,6 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
  * shadow that is also waiting sees the cached status rather than calling
  * waitpid on an already-reaped pid.
  */
-#define XPROC_TERM_WAIT_NS  (2LL * 1000 * 1000 * 1000)
 
 static void
 __xproc_terminate_and_reap(xtc_osproc_t *os)
