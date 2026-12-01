@@ -14,6 +14,9 @@
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
 #endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE        /* glibc hides O_DIRECT behind __USE_GNU */
+#endif
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #ifndef _DEFAULT_SOURCE
