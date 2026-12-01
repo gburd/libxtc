@@ -88,6 +88,7 @@ int xtc_proc_recovery_track __P((void (*)(void *), void *));
 int xtc_proc_recovery_track_fd __P((int));
 int xtc_proc_recovery_track_locks __P((void *, uint64_t, void (*)(void *, uint64_t)));
 int xtc_proc_recovery_track_mctx __P((struct xtc_mctx *));
+int xtc_proc_recovery_untrack __P((void (*)(void *), void *));
 int xtc_proc_recovery_untrack_fd __P((int));
 int xtc_proc_sleep __P((int64_t));
 int xtc_proc_spawn __P((xtc_loop_t *, xtc_proc_fn, void *, const xtc_proc_opts_t *, xtc_pid_t *));

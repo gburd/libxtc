@@ -777,4 +777,21 @@
  */
 #define XTC_DST_BUG_FDPASS_NARROW_OWNS 195
 
+/*
+ * 200 WAKE_NOSTORE: xtc_proc_wake stores nothing when its target is not
+ * parked, so a wake that lands between a proc's condition check and its
+ * park fires no waker and is lost -- the pre-2.5 behaviour (davros
+ * report 29.6).  The victim then sleeps to its deadline
+ * (test_sim_proc_wake: "a wake stored before the park was lost").
+ */
+#define XTC_DST_BUG_WAKE_NOSTORE 200
+
+/*
+ * 201 WAKE_NOCONSUME: a stored wake is reported but never cleared, so
+ * every later park of that proc returns at once forever -- the busy loop
+ * a latched-and-never-consumed flag makes (test_sim_proc_wake: "a park
+ * after a consumed wake returned at once").
+ */
+#define XTC_DST_BUG_WAKE_NOCONSUME 201
+
 #endif /* XTC_DST_INJECT_H */

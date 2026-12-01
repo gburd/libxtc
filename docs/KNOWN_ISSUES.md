@@ -56,6 +56,113 @@ cast to `int`, the same cast the rest of the library uses, and NOT a CRT
 file descriptor: convert with `_get_osfhandle` before sending and
 `_open_osfhandle` after receiving if a CRT fd is what you hold or want.
 
+## FIXED (2.5.0): an `xtc_proc_wake` that landed before the park was lost
+
+`xtc_proc_wake` fired the target's receive waker only while the target
+was already parked, and recorded nothing otherwise (davros, report
+29.6).  A wake landing between a process's condition check and its park
+was therefore dropped, and a foreign thread cannot know which side of
+that window it is on, so the call could not be used as a wake-up at
+all: a consumer had to send a payload-free message instead and pay a
+copy and a mailbox entry per member per event.  The report's probe
+measured it as a full 2 s timeout (`XTC_E_AGAIN`) where the same test
+with a 1-byte `xtc_send` returned in 0 ms.
+
+2.5 stores a wake the target has not parked for, and the next park
+point that arms the receive waker consumes it.  The two such park
+points consume it differently, because their conditions differ:
+
+* `xtc_proc_wait_fd` returns at once with the new `XTC_WAIT_WAKE` bit in
+  `*out_revents`.  Its condition is an fd plus whatever the waker made
+  true, neither of which libxtc can re-check for the caller.
+* `xtc_recv` clears it and keeps waiting.  Its condition IS the mailbox,
+  and it arms its waker in the same lock hold that found the mailbox
+  empty, so a wake seen there was stored before that check and has
+  already been answered.  It never returns a message or an error for
+  one.
+
+N wakes before one park coalesce into one, so a stored wake costs at
+most one spurious return and the "a spurious wake is always safe" rule
+still holds.
+
+**A behaviour change for a caller that tested `*out_revents` for zero.**
+Through 2.4 an explicit wake set no bit at all, which a caller could not
+tell from a readiness it had already consumed; `XTC_WAIT_WAKE` is now
+set for a delivered wake as well as a stored one, so a waker gets the
+same result whichever side of the race it landed on.  The return-code
+rule is unchanged: `XTC_E_AGAIN` still requires `*out_revents ==
+XTC_WAIT_TIMEOUT` exactly.
+
+## CHANGED (2.5): releasing a plain mutex when a contained fault interrupts it
+
+Fault containment unwinds the faulting fiber and releases nothing the
+process held, so a `pthread_mutex_t` it was holding stayed locked
+(davros, report 29.4).  That is worse than the failed request it came
+from: the next contender is usually an OS thread rather than a fiber, so
+it blocks for good and one contained fault becomes a hung service.  The
+recovery registry could already hold an unlock through
+`xtc_proc_recovery_track`, but its records also run on a NORMAL exit and
+the call that withdraws one after a normal unlock was internal -- only
+fds had a public untrack.  So an embedder's choices were a scope per
+locked region (a heap allocation and a recovery record for every lock
+taken) or a critical section, which turns any fault in the region into a
+process abort and discards the containment.
+
+2.5 publishes `xtc_proc_recovery_untrack(fn, arg)`, so the pattern needs
+no allocation:
+
+<!-- fragment -->
+```c
+pthread_mutex_lock(&hub->lock);
+xtc_proc_recovery_track(unlock_hub, hub);
+/* work the fault might interrupt */
+xtc_proc_recovery_untrack(unlock_hub, hub);
+pthread_mutex_unlock(&hub->lock);
+```
+
+It drops the NEWEST matching record, so nested regions withdraw in the
+order they unwind, is O(records held) with a 16-record per-process
+registry, and acts on the calling process only.  XTC_OK, XTC_E_NOTFOUND
+when no such record is held, XTC_E_INVAL off a process or for a NULL
+callback.  The untrack before the normal unlock is not optional: left
+tracked, the record runs again at exit and releases a mutex the process
+no longer holds.
+
+**Releasing a lock does not undo a half-finished mutation.**  The fault
+interrupted the critical section somewhere, and the next reader sees
+whatever state that left.  This fits a lock around state a reader can
+validate or rebuild; it does not fit a lock held across a multi-step
+invariant repair, where letting the fault take the process is the safer
+trade.  The same caveat applies to a process killed mid-mutation.
+
+## CHANGED (2.5): a member count and a payload-free wake for a process group
+
+A group's member count needed a do-nothing `xtc_pg_members` visitor,
+which the registry then invoked under its own lock once per member
+(davros, report 29.3), and waking a group without a message was not
+possible at all: a group form of the pre-2.5 `xtc_proc_wake` would have
+dropped the wake for every member that had not parked yet (report
+29.6).  2.5 adds:
+
+* `xtc_pg_count(reg, group)`: the member count, the same walk with no
+  callback.  A group with no members counts 0 rather than reporting an
+  error, because `xtc_pg_subscribe` is idempotent and leaves no other
+  trace, so a group never subscribed to and one whose members have all
+  left are the same state.  (`xtc_reg_count` counts the whole registry,
+  not one key.)
+* `xtc_pg_wake(reg, group)`: an `xtc_proc_wake` per member, race-free
+  now that each one stores.  Returns the number of members it reached,
+  which includes a member that had already exited: `xtc_proc_wake`
+  reports success for a gone target by design, so the number is
+  "members reached", not a promise that that many processes will run.
+
+A member that exits stays in the group, and so stays counted, until
+something removes it (`xtc_pg_unsubscribe`, `xtc_reg_drop_pid`, or the
+registry reaper for a pid registered with `XTC_REG_MONITOR`) -- the
+same caveat `xtc_pg_send` already carries.  A wake carries no
+indication of what changed, so members must be able to re-derive that
+themselves; when they cannot, send them the change.
+
 ## CHANGED (2.4): labelled metric families
 
 `xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer

@@ -37,8 +37,10 @@ extern "C" {
  * PUBLIC: int xtc_pg_subscribe __P((xtc_reg_t *, const char *, xtc_pid_t));
  * PUBLIC: int xtc_pg_unsubscribe __P((xtc_reg_t *, const char *, xtc_pid_t));
  * PUBLIC: int xtc_pg_members __P((xtc_reg_t *, const char *, int (*)(xtc_pid_t, void *), void *));
+ * PUBLIC: int xtc_pg_count __P((xtc_reg_t *, const char *));
  * PUBLIC: int xtc_pg_send __P((xtc_reg_t *, const char *, const void *, size_t));
  * PUBLIC: int xtc_pg_send_owned __P((xtc_reg_t *, const char *, void *, size_t));
+ * PUBLIC: int xtc_pg_wake __P((xtc_reg_t *, const char *));
  */
 
 /* Add `pid` to group `group` (idempotent).  Typically the caller joins
@@ -53,6 +55,18 @@ XTC_API int xtc_pg_unsubscribe(xtc_reg_t *reg, const char *group, xtc_pid_t pid)
  * callback return stops the walk.  Returns the member count. */
 XTC_API int xtc_pg_members(xtc_reg_t *reg, const char *group,
                            int (*fn)(xtc_pid_t pid, void *user), void *user);
+
+/* The member count of `group` (2.5), without a callback: the same walk
+ * xtc_pg_members does, with nothing to run under the registry lock.
+ * For a cap on group size, which otherwise needs a do-nothing visitor.
+ * Returns the count (0 for a group with no members, which is
+ * indistinguishable from a group that was never subscribed to -- join
+ * is idempotent and leaves no other trace), or XTC_E_INVAL for a NULL
+ * argument.  A member that exits stays counted until something removes
+ * it (xtc_pg_unsubscribe, xtc_reg_drop_pid, or the registry reaper for
+ * a pid put with XTC_REG_MONITOR), exactly as xtc_pg_members reports
+ * it. */
+XTC_API int xtc_pg_count(xtc_reg_t *reg, const char *group);
 
 /* Broadcast `msg` (a copy) to every current member of `group`.  Returns
  * the number of members the message was sent to.  A send to an
@@ -69,6 +83,27 @@ XTC_API int xtc_pg_send(xtc_reg_t *reg, const char *group,
  * call.  Returns the number of members the message was sent to. */
 XTC_API int xtc_pg_send_owned(xtc_reg_t *reg, const char *group,
                               void *buf, size_t size);
+
+/* Wake every current member of `group` (2.5) with no message: an
+ * xtc_proc_wake per member, so each one's next (or current) xtc_recv or
+ * xtc_proc_wait_fd returns and re-checks its own condition.  For a
+ * "something changed, look again" nudge that would otherwise cost a
+ * payload-free xtc_pg_send: a copy and a mailbox entry per member per
+ * event, and a message kind that carries nothing.
+ *
+ * Race-free whether or not a member has parked yet, because
+ * xtc_proc_wake stores a wake it cannot deliver (see xtc_proc_wake);
+ * a group form built on the pre-2.5 wake would have dropped the wake
+ * for every member that was still running.  Returns the number of
+ * members it reached, or XTC_E_INVAL for a NULL argument.  That count
+ * includes a member that had already exited: xtc_proc_wake reports
+ * XTC_OK for a gone target by design, so it is "members reached", not
+ * a promise that that many procs will run.
+ *
+ * Note that a wake carries no indication of WHAT changed, so members
+ * must be able to re-derive that themselves; when they cannot, send
+ * them the change. */
+XTC_API int xtc_pg_wake(xtc_reg_t *reg, const char *group);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.

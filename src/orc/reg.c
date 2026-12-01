@@ -336,6 +336,33 @@ xtc_reg_members(xtc_reg_t *r, const char *key,
 	return count;
 }
 
+/*
+ * The member count under `key`, with no callback to run (2.5).  The
+ * same walk xtc_reg_members does; it refuses a NULL fn, and a caller
+ * that only wants the number should not have to supply a do-nothing
+ * visitor and have it called under the registry lock once per member.
+ * xtc_pg_count is the public form.
+ *
+ * PUBLIC: int __xtc_reg_key_count __P((xtc_reg_t *, const char *));
+ */
+int
+__xtc_reg_key_count(xtc_reg_t *r, const char *key)
+{
+	struct reg_node *node;
+	uint32_t h;
+	int count = 0;
+
+	if (r == NULL || key == NULL)
+		return XTC_E_INVAL;
+	h = __reg_hash(key);
+	(void)__xtc_mtx_lock(&r->lock);
+	for (node = *__reg_bucket(r, h); node != NULL; node = node->next)
+		if (node->hash == h && strcmp(node->name, key) == 0)
+			count++;
+	(void)__xtc_mtx_unlock(&r->lock);
+	return count;
+}
+
 /* ===== crash-aware registry: reaper proc + monitored registration ===== */
 
 /*

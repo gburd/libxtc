@@ -1,13 +1,15 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd October 27, 2026
+.Dd December 1, 2026
 .Dt XTC_PG 3
 .Os
 .Sh NAME
 .Nm xtc_pg_subscribe ,
 .Nm xtc_pg_unsubscribe ,
 .Nm xtc_pg_members ,
+.Nm xtc_pg_count ,
 .Nm xtc_pg_send ,
+.Nm xtc_pg_wake ,
 .Nm xtc_pg_send_owned ,
 .Nm xtc_pg_join ,
 .Nm xtc_pg_leave
@@ -23,9 +25,13 @@
 .Ft int
 .Fn xtc_pg_members "xtc_reg_t *reg" "const char *group" "int (*fn)(xtc_pid_t, void *)" "void *user"
 .Ft int
+.Fn xtc_pg_count "xtc_reg_t *reg" "const char *group"
+.Ft int
 .Fn xtc_pg_send "xtc_reg_t *reg" "const char *group" "const void *msg" "size_t size"
 .Ft int
 .Fn xtc_pg_send_owned "xtc_reg_t *reg" "const char *group" "void *buf" "size_t size"
+.Ft int
+.Fn xtc_pg_wake "xtc_reg_t *reg" "const char *group"
 .Sh DESCRIPTION
 A process group is a named membership set of pids -- the Erlang
 .Ql pg ,
@@ -60,6 +66,18 @@ visits every member pid.  The callback runs UNDER the registry lock, so
 it must be brief and must not re-enter the registry; copy pids out if
 more work is needed.  A nonzero callback return stops the walk.
 .Pp
+.Fn xtc_pg_count
+returns the member count, the same walk without a callback
+.Pq 2.5 .
+Every group cap needs it, and before it a caller had to pass a
+do-nothing visitor that the registry then invoked under its own lock
+once per member.
+A group with no members counts 0 rather than reporting an error: because
+.Fn xtc_pg_subscribe
+is idempotent and leaves no other trace, a group that was never
+subscribed to and one whose members have all left are the same state.
+.Pq Fn xtc_reg_count No counts the whole registry, not one key.
+.Pp
 .Fn xtc_pg_send
 broadcasts
 .Fa msg
@@ -80,6 +98,37 @@ of N costs N - 1.
 .Fa buf
 belongs to the library on return, whatever happened: it was moved, or
 it was freed because no member took it.
+.Pp
+.Fn xtc_pg_wake
+wakes every current member with no message
+.Pq 2.5 :
+an
+.Fn xtc_proc_wake
+per member, so each one's next or current
+.Fn xtc_recv
+or
+.Fn xtc_proc_wait_fd
+returns and re-checks its own condition.  Use it for a
+.Dq something changed, look again
+nudge that would otherwise cost a payload-free
+.Fn xtc_pg_send :
+a copy and a mailbox entry per member per event, and a message kind
+that carries nothing.
+It collects the member pids under the registry lock and wakes outside
+it, as
+.Fn xtc_pg_send
+does, so the registry lock stays a leaf.
+.Pp
+It is race-free whether or not a member has parked yet, because
+.Fn xtc_proc_wake
+stores a wake it cannot deliver
+.Pq see Xr xtc_proc 3 ;
+a group form built on the pre-2.5 wake would have dropped the wake for
+every member that was still running, which is why this call did not
+exist before.
+Note that a wake carries no indication of WHAT changed, so members must
+be able to re-derive that themselves; when they cannot, send them the
+change.
 .Sh RETURN VALUES
 .Fn xtc_pg_subscribe
 and
@@ -91,10 +140,23 @@ on success or a negative
 code.
 .Fn xtc_pg_members
 returns the number of members visited.
+.Fn xtc_pg_count
+returns the member count, or
+.Dv XTC_E_INVAL
+for a NULL argument.
 .Fn xtc_pg_send
 and
 .Fn xtc_pg_send_owned
 return the number of members the message was successfully sent to.
+.Fn xtc_pg_wake
+returns the number of members it reached, or
+.Dv XTC_E_INVAL
+for a NULL argument.  That count includes a member that had already
+exited:
+.Fn xtc_proc_wake
+reports success for a gone target by design, so the number is
+.Dq members reached ,
+not a promise that that many processes will run.
 .Sh NOTES
 Single node only.  Cross-node process groups need the distributed
 module, which is not built.  Until the registry gains a monitor that
@@ -114,6 +176,14 @@ xtc_pg_subscribe(r, "chat:lobby", xtc_self());
 /* A publisher fans a message out to all subscribers. */
 int n = xtc_pg_send(r, "chat:lobby", line, len);
 /* n = number of subscribers that received it */
+
+/* Cap the group without walking it with a do-nothing callback. */
+if (xtc_pg_count(r, "chat:lobby") >= MAX_SUBSCRIBERS)
+	return XTC_E_RESOURCE;
+
+/* Published state the subscribers read for themselves: nudge them
+ * instead of copying the change into every mailbox. */
+xtc_pg_wake(r, "chat:lobby");
 .Ed
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
@@ -129,6 +199,11 @@ Use
 .Fn xtc_pg_unsubscribe ;
 a non-member is XTC_E_NOTFOUND (the old name: XTC_E_INVAL).
 .El
+.Sh HISTORY
+.Fn xtc_pg_count
+and
+.Fn xtc_pg_wake
+first appeared in libxtc 2.5.
 .Sh SEE ALSO
 .Xr xtc_reg 3 ,
 .Xr xtc_proc 3 ,

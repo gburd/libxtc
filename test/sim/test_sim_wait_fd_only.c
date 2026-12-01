@@ -18,15 +18,29 @@
  *           sends it mail, checks it is still parked on the fd, and
  *           kills it: the DOWN must read KILLED with the kill's code.
  *   WAKE    a third proc waits mail-blind for 1 s and a peer
- *           xtc_proc_wakes it at a seeded time: XTC_OK, no bits, long
- *           before the deadline.
+ *           xtc_proc_wakes it at a seeded time: XTC_OK, XTC_WAIT_WAKE,
+ *           long before the deadline.
+ *   STORED  a fourth proc is woken while parked on a TIMER, which arms
+ *           no receive waker, so the wake has no park to fire and must
+ *           be STORED.  Its following wait_fd (on a pipe nobody writes,
+ *           with a long deadline) must return at once with
+ *           XTC_WAIT_WAKE, and the wait AFTER that -- nothing stored
+ *           any more -- must run to its own timeout.  That pair is the
+ *           deterministic form of the window davros measured on a real
+ *           thread (report 29.6): a wake between a proc's condition
+ *           check and its park.  N wakes in the window are one wake.
  *
  * Every seed runs twice and must replay byte-identically (the counters,
  * the observed virtual times and the scheduler state hash).
  *
- * Planted bug (src/inc/xtc_dst_inject.h) this test must catch:
- *   50 FDONLY_STALE  xtc_recv arms its waker without clearing the
- *                    mail-blind bit, so LATE is never woken.
+ * Planted bugs (src/inc/xtc_dst_inject.h) this test must catch:
+ *   50 FDONLY_STALE   xtc_recv arms its waker without clearing the
+ *                     mail-blind bit, so LATE is never woken.
+ *  200 WAKE_NOSTORE   xtc_proc_wake stores nothing when the target is
+ *                     not parked, so STORED's wake is lost and its
+ *                     wait_fd runs to the deadline.
+ *  201 WAKE_NOCONSUME a stored wake is never cleared, so STORED's
+ *                     SECOND wait returns at once too, forever.
  *
  * Usage: test_sim_wait_fd_only [base [count]]
  */
@@ -53,13 +67,15 @@
 /* One seed's plan (drawn before the run) and its observations. */
 struct run {
 	xtc_exec_t *e;
-	int pipe_a[2], pipe_k[2], pipe_w[2];
+	int pipe_a[2], pipe_k[2], pipe_w[2], pipe_s[2];
 	int64_t t_ns;      /* BLIND timeout */
 	int burst[2];      /* messages per sender */
 	int64_t gap_ns[2]; /* sender spacing */
 	int64_t late_ns;   /* when sender 0 sends the late message */
 	int64_t kill_ns, wake_ns;
-	xtc_pid_t waiter, victim, sleeper;
+	int64_t store_sleep_ns, store_wake_ns;
+	int store_nwakes;  /* wakes fired into the stored-wake window */
+	xtc_pid_t waiter, victim, sleeper, storer;
 
 	/* observed */
 	int blind_returns, blind_rc, blind_rev, blind_depth, drained;
@@ -68,6 +84,8 @@ struct run {
 	int kill_parked, kill_kind, kill_code, kill_returned;
 	int wake_rc, wake_rev;
 	int64_t wake_elapsed;
+	int store_rc, store_rev, store_second_rc, store_second_rev;
+	int64_t store_elapsed;
 	int done;
 };
 
@@ -196,6 +214,46 @@ waker(void *arg)
 	r->done++;
 }
 
+/* STORED: park on a TIMER (which arms no receive waker), so the wakes
+ * the storer_waker fires during that sleep have no park to fire and are
+ * stored.  Then two waits: the first must be ended by the stored wake,
+ * the second must run to its own timeout. */
+static void
+storer(void *arg)
+{
+	struct run *r = arg;
+	uint32_t rev = 0;
+	int64_t t0;
+
+	(void)xtc_proc_sleep(r->store_sleep_ns);
+	t0 = xtc_clock_mono();
+	r->store_rc = xtc_proc_wait_fd(r->pipe_s[0],
+	    XTC_IO_READABLE | XTC_WAIT_FD_ONLY, 1000 * MS, &rev);
+	r->store_elapsed = xtc_clock_mono() - t0;
+	r->store_rev = (int)rev;
+
+	rev = 0;
+	r->store_second_rc = xtc_proc_wait_fd(r->pipe_s[0],
+	    XTC_IO_READABLE | XTC_WAIT_FD_ONLY, 20 * MS, &rev);
+	r->store_second_rev = (int)rev;
+	r->done++;
+}
+
+/* Fire store_nwakes wakes while the storer is parked on its timer: the
+ * window is deterministic because the sleep's end is a seeded virtual
+ * time and these all land before it. */
+static void
+storer_waker(void *arg)
+{
+	struct run *r = arg;
+	int i;
+
+	(void)xtc_proc_sleep(r->store_wake_ns);
+	for (i = 0; i < r->store_nwakes; i++)
+		(void)xtc_proc_wake(r->storer);
+	r->done++;
+}
+
 /* The plan.  Drawn from the APP stream inside the run, so the scheduler
  * streams never see these draws. */
 static void
@@ -212,6 +270,12 @@ plan(void *arg)
 	r->late_ns = r->t_ns + (1 + (int64_t)xtc_sim_rand(8)) * MS;
 	r->kill_ns = (3 + (int64_t)xtc_sim_rand(10)) * MS;
 	r->wake_ns = (1 + (int64_t)xtc_sim_rand(20)) * MS;
+	/* The stored-wake window: the wakes land strictly inside the
+	 * storer's timer park, which ends after them. */
+	r->store_wake_ns = (1 + (int64_t)xtc_sim_rand(10)) * MS;
+	r->store_sleep_ns =
+	    r->store_wake_ns + (1 + (int64_t)xtc_sim_rand(10)) * MS;
+	r->store_nwakes = 1 + (int)xtc_sim_rand(4);
 	(void)xtc_proc_spawn(xtc_exec_loop(r->e, pick_loop()), waiter, r, NULL,
 	    &r->waiter);
 	(void)xtc_proc_spawn(xtc_exec_loop(r->e, pick_loop()), sender,
@@ -224,13 +288,17 @@ plan(void *arg)
 	    &r->sleeper);
 	(void)xtc_proc_spawn(xtc_exec_loop(r->e, pick_loop()), waker, r, NULL,
 	    NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(r->e, pick_loop()), storer, r, NULL,
+	    &r->storer);
+	(void)xtc_proc_spawn(xtc_exec_loop(r->e, pick_loop()), storer_waker, r,
+	    NULL, NULL);
 }
 
 /* Fold every observation into one value for the replay comparison. */
 static uint64_t
 digest(const struct run *r, uint64_t state)
 {
-	int64_t v[16];
+	int64_t v[21];
 	uint64_t h = 0xcbf29ce484222325ull;
 	size_t i;
 	v[0] = r->blind_returns;
@@ -248,7 +316,12 @@ digest(const struct run *r, uint64_t state)
 	v[12] = r->t_ns;
 	v[13] = r->kill_returned;
 	v[14] = r->done;
-	v[15] = (int64_t)state;
+	v[15] = r->store_rc;
+	v[16] = r->store_rev;
+	v[17] = r->store_elapsed;
+	v[18] = r->store_second_rc;
+	v[19] = r->store_second_rev;
+	v[20] = (int64_t)state;
 	for (i = 0; i < sizeof v / sizeof v[0]; i++) {
 		h ^= (uint64_t)v[i];
 		h *= 0x100000001B3ull;
@@ -277,18 +350,29 @@ verdict(const struct run *r, uint64_t seed)
 	else if (!r->kill_parked || r->kill_returned ||
 	    r->kill_kind != XTC_DOWN_KIND_KILLED || r->kill_code != 7)
 		why = "a kill did not end a mail-blind wait";
-	else if (r->wake_rc != XTC_OK || r->wake_rev != 0 ||
+	else if (r->wake_rc != XTC_OK ||
+	    r->wake_rev != (int)XTC_WAIT_WAKE ||
 	    r->wake_elapsed >= 1000 * MS)
 		why = "xtc_proc_wake did not end a mail-blind wait";
-	else if (r->done != 6)
+	else if (r->store_rc != XTC_OK ||
+	    r->store_rev != (int)XTC_WAIT_WAKE ||
+	    r->store_elapsed >= 1000 * MS)
+		why = "a wake stored before the park was lost";
+	else if (r->store_second_rc != XTC_E_AGAIN ||
+	    r->store_second_rev != (int)XTC_WAIT_TIMEOUT)
+		why = "a park after a consumed wake returned at once";
+	else if (r->done != 8)
 		why = "a proc did not finish";
 	if (why == NULL)
 		return 0;
 	printf("  seed 0x%016llx: FAIL %s (returns=%d rc=%d rev=0x%x "
-	       "depth=%d/%d late=%d kill=%d/%d/%d wake=%d/%d done=%d)\n",
+	       "depth=%d/%d late=%d kill=%d/%d/%d wake=%d/%d "
+	       "store=%d/0x%x,%d/0x%x done=%d)\n",
 	    (unsigned long long)seed, why, r->blind_returns, r->blind_rc,
 	    r->blind_rev, r->blind_depth, 1 + sent, r->late_got, r->kill_parked,
-	    r->kill_kind, r->kill_code, r->wake_rc, r->wake_rev, r->done);
+	    r->kill_kind, r->kill_code, r->wake_rc, r->wake_rev, r->store_rc,
+	    (unsigned)r->store_rev, r->store_second_rc,
+	    (unsigned)r->store_second_rev, r->done);
 	return 1;
 }
 
@@ -300,7 +384,8 @@ run_one(uint64_t seed, uint64_t *out_digest)
 
 	memset(r, 0, sizeof *r);
 	if (pipe(r->pipe_a) != 0 || pipe(r->pipe_k) != 0 ||
-	    pipe(r->pipe_w) != 0 || xtc_exec_create(&(xtc_exec_opts_t){
+	    pipe(r->pipe_w) != 0 || pipe(r->pipe_s) != 0 ||
+	    xtc_exec_create(&(xtc_exec_opts_t){
 	        .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &r->e) != XTC_OK)
 		return -1;
 	(void)xtc_proc_spawn(xtc_exec_loop(r->e, 0), plan, r, NULL, NULL);
@@ -313,6 +398,8 @@ run_one(uint64_t seed, uint64_t *out_digest)
 	(void)close(r->pipe_k[1]);
 	(void)close(r->pipe_w[0]);
 	(void)close(r->pipe_w[1]);
+	(void)close(r->pipe_s[0]);
+	(void)close(r->pipe_s[1]);
 	if (verdict(r, seed) != 0)
 		return 1;
 	if (rc != XTC_OK) {
@@ -355,7 +442,8 @@ main(int argc, char **argv)
 	if (fails == 0) {
 		printf("OK: mail-blind wait_fd DST -- %d seeds: one return at "
 		       "the timeout while mail flows, mail kept, a later recv "
-		       "woken, kill and xtc_proc_wake still end it, all "
+		       "woken, kill and xtc_proc_wake still end it, a wake "
+		       "stored before the park is kept and consumed once, all "
 		       "replay\n",
 		    n);
 		return 0;

@@ -562,6 +562,12 @@ struct xtc_proc {
 	int               waker_armed;
 	int waker_no_mail; /* armed by an XTC_WAIT_FD_ONLY wait: mail does
 	                    * not fire it (under mbox_lock) */
+	/* An xtc_proc_wake that found no park to fire (under mbox_lock).
+	 * The next park point that arms recv_waker consumes it and returns
+	 * at once, so a wake that lands between a proc's condition check
+	 * and its park is not lost.  A flag, not a count: N wakes before
+	 * one park are one wake. */
+	int wake_stored;
 
 	/* Senders waiting for room in this mailbox (xtc_send_wait,
 	 * xtc_send_notify), FIFO, under mbox_lock.  The owner reads `room`
@@ -3875,12 +3881,23 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
  * (its wait_fd re-checks fd readiness, its recv re-checks the mailbox).
  * Spurious wakes are therefore always safe.
  *
+ * A target that is NOT parked gets a STORED wake instead (2.5): the
+ * next park point that arms recv_waker (xtc_recv's mailbox park,
+ * xtc_proc_wait_fd) consumes it and returns at once.  Without that, a
+ * wake landing between the target's condition check and its park fired
+ * nothing and was lost -- so a foreign thread that could not know
+ * whether the target had parked yet could not use this call at all, and
+ * had to send a payload-free message instead (davros report 29.6; the
+ * probe measured the lost wake as a full 2 s timeout).  The store
+ * coalesces: N wakes before one park are one wake, and a park consumes
+ * at most one spurious return.
+ *
  * Relying on fd readiness alone to wake a loop is correct for a
  * condition libxtc itself produces, but when the readiness is produced
  * by a fully foreign thread an embedder should pair it with
  * xtc_proc_wake for a guaranteed, race-free resume.  Returns XTC_OK
- * (including the no-op cases: target not parked, already runnable, or
- * gone), XTC_E_INVAL for XTC_PID_NONE.
+ * (including the no-op cases: already runnable, or gone), XTC_E_INVAL
+ * for XTC_PID_NONE.
  */
 int
 xtc_proc_wake(xtc_pid_t target)
@@ -3898,12 +3915,23 @@ xtc_proc_wake(xtc_pid_t target)
 
 	(void) __proc_mtx_lock(&p->mbox_lock);
 	if (p->waker_armed) {
-		/* Fire the waker without asserting a specific cause: the woken
-		 * proc re-evaluates its own condition on resume (wait_fd
-		 * re-checks fd readiness + the mailbox; recv re-checks the
-		 * mailbox), so a spurious wake simply re-parks.  Setting a false
-		 * MAILBOX/fd bit here would mislead out_revents. */
+		/* Fire the waker without asserting a readiness cause: the
+		 * woken proc re-evaluates its own condition on resume
+		 * (wait_fd re-checks fd readiness + the mailbox; recv
+		 * re-checks the mailbox), so a spurious wake simply re-parks.
+		 * Setting a false MAILBOX/fd bit here would mislead
+		 * out_revents.  XTC_WAIT_WAKE is not false: it names this
+		 * call, which is what happened. */
+		if (p->task != NULL)
+			xtc_atomic_fetch_or_u32(&p->task->wake_revents,
+			    XTC_WAIT_WAKE, xtc_mo_relaxed);
 		rc = xtc_waker_wake(&p->recv_waker);
+	} else if (!XTC_DST_BUG(XTC_DST_BUG_WAKE_NOSTORE)) {
+		/* Not parked (running, or between its check and its park):
+		 * store the wake for its next park.  Storing on top of a
+		 * FIRED wake would only cost that proc's following park a
+		 * second spurious return, so the two arms are exclusive. */
+		p->wake_stored = 1;
 	}
 	(void) __proc_mtx_unlock(&p->mbox_lock);
 	__proc_release(p);
@@ -4187,6 +4215,25 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 					self->waker_armed = 1;
 #if !XTC_DST_BUG(XTC_DST_BUG_FDONLY_STALE)
 					self->waker_no_mail = 0;
+#endif
+					/* Consume a stored xtc_proc_wake
+					 * and park anyway: a wake means
+					 * "re-check your condition", and
+					 * this call's condition is the
+					 * mailbox, which the pop above
+					 * just found empty UNDER THIS
+					 * LOCK.  So a wake visible here
+					 * was stored before that check
+					 * and has already been answered.
+					 * Returning for it would have to
+					 * invent either a message (there
+					 * is none) or XTC_E_AGAIN (which
+					 * means the caller's deadline
+					 * passed); both would lie.  The
+					 * clear is what keeps it from
+					 * waking every later park. */
+#if !XTC_DST_BUG(XTC_DST_BUG_WAKE_NOCONSUME)
+					self->wake_stored = 0;
 #endif
 				}
 				(void) __proc_mtx_unlock(&self->mbox_lock);
@@ -4718,6 +4765,18 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	(void) __proc_mtx_lock(&self->mbox_lock);
 	if (!fd_only && (self->mbox_n > 0 || self->save_head != NULL)) {
 		*out_revents |= XTC_WAIT_MAILBOX;
+	} else if (self->wake_stored) {
+		/* A stored xtc_proc_wake: consume it and report it, WITHOUT
+		 * parking.  Unlike recv, this call cannot re-check the
+		 * caller's condition for them -- it is an fd plus whatever
+		 * embedder latch the waker just made true -- so swallowing
+		 * the wake here would reintroduce exactly the lost wake the
+		 * store exists to prevent.  A mail-blind wait consumes it
+		 * too: the contract already says xtc_proc_wake ends one. */
+#if !XTC_DST_BUG(XTC_DST_BUG_WAKE_NOCONSUME)
+		self->wake_stored = 0;
+#endif
+		*out_revents |= XTC_WAIT_WAKE;
 	} else {
 		/* Populate recv_waker + set waker_armed together under
 		 * mbox_lock so the cross-thread wake (which reads waker_armed
@@ -4747,7 +4806,11 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	 * atomic load); see xtc_inject.h.
 	 */
 	XTC_INJECTION_POINT("proc.wait_fd.armed");
-	if (*out_revents & XTC_WAIT_MAILBOX) return XTC_OK;
+	/* Either fast path returns WITHOUT parking, so neither armed the
+	 * waker and neither needs the disarm.  A kill latched meanwhile is
+	 * not lost: it is delivered at the caller's next delivery point,
+	 * exactly as the mailbox fast path has always left it. */
+	if (*out_revents & (XTC_WAIT_MAILBOX | XTC_WAIT_WAKE)) return XTC_OK;
 
 	/*
 	 * A kill latched in the window above (or just before it) -- act on it
@@ -6075,19 +6138,29 @@ __xtc_proc_not_proc(int enter)
 }
 
 /*
+ * PUBLIC: int xtc_proc_recovery_untrack __P((void (*)(void *), void *));
+ *
  * Drop the most recent callback record of (fn, arg), registered with
  * xtc_proc_recovery_track or __xtc_proc_recovery_track_pre, once the
- * resource it guarded was released normally.  XTC_E_NOTFOUND if there
- * is none (or off a proc).  Internal (proc_int.h).
+ * resource it guarded was released normally.  The NEWEST match goes, so
+ * nested acquisitions of one lock untrack in the order they unwind.
+ * XTC_E_INVAL off a proc (as xtc_proc_recovery_untrack_fd reports it),
+ * XTC_E_NOTFOUND when the calling proc holds no such record.
+ *
+ * Callable only on the owning proc's own fiber: the registry is
+ * owner-only state, read and written with no lock, and every other call
+ * in this family has the same contract.
  */
 int
-__xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
+xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
 {
 	struct xtc_proc *p = __current_proc;
 	int i, j;
 
 	if (p == NULL)
-		return XTC_E_NOTFOUND;
+		return XTC_E_INVAL;
+	if (fn == NULL)
+		return XTC_E_INVAL;
 	for (i = p->n_recov - 1; i >= 0; i--)
 		if ((p->recov[i].kind == XTC_RECOV_CB ||
 		        p->recov[i].kind == XTC_RECOV_PRE) &&
