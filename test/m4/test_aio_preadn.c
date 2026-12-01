@@ -20,6 +20,11 @@
  *                      every request is done, so no buffer is written
  *                      after the call returned (the point of the mask)
  *   /one_fiber_vs_n    the batch's result equals what n fibers produce
+ *   /mid_batch_refusal a ring that refuses a submit part way through,
+ *                      with nothing in flight to free a slot, must not
+ *                      leave the rest of the batch with res == 0: the
+ *                      remainder goes to the blocking pool and every
+ *                      request still reports its own bytes
  */
 
 #define _GNU_SOURCE
@@ -37,6 +42,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "aio_int.h"      /* __xtc_aio_force_offload (internal test hook) */
+#include "xtc_inject.h"   /* aio.preadn.submit_hard_fail */
 
 #define BLK   4096
 #define NBLK  64          /* blocks in the test file */
@@ -479,6 +485,44 @@ test_one_fiber_vs_n(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A ring refusal part way through a batch, for a reason a free SQ slot
+ * will not cure.  The first version of preadn_native broke out of its
+ * fill loop there and published nothing for the requests it had not
+ * submitted, leaving their res at 0 -- a zero-byte read of a non-zero
+ * length, which is exactly the "the call returned before I finished"
+ * signal plant 204 models.  The remainder must go to the pool instead,
+ * so every request still reports its own bytes.
+ */
+/* xtc_inject_attach needs a callback; arming the point is the whole
+ * effect we want, so the body is empty (as test_io_register.c does). */
+static void
+refuse_inj(const char *name, void *user)
+{
+	(void)name;
+	(void)user;
+}
+
+static MunitResult
+test_mid_batch_refusal(const MunitParameter p[], void *d)
+{
+	struct bytes_ctx c;
+	(void)p;
+	(void)d;
+
+	make_file();
+	munit_assert_int(xtc_inject_attach("aio.preadn.submit_hard_fail",
+	    refuse_inj, NULL), ==, XTC_OK);
+	memset(&c, 0, sizeof c);
+	c.n = 16;
+	run_on_loop(bytes_proc, &c);
+	(void)xtc_inject_detach("aio.preadn.submit_hard_fail");
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.ok, ==, 1);
+	drop_file();
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/bytes", test_bytes, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/chunked", test_chunked, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -492,6 +536,8 @@ static MunitTest tests[] = {
 	{ "/kill_mid_batch", test_kill_mid_batch, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/one_fiber_vs_n", test_one_fiber_vs_n, NULL, NULL,
+	  MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mid_batch_refusal", test_mid_batch_refusal, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

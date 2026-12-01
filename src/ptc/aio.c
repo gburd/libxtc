@@ -33,6 +33,7 @@
 #include "os_sharp.h" /* __os_env_get */
 #include "sim_int.h"  /* __xtc_sim_active */
 #include "xtc_dst_inject.h" /* planted bug 107 (no-op in prod) */
+#include "xtc_inject.h"   /* aio.preadn.submit_hard_fail (tests) */
 
 #include <errno.h>
 #include <string.h>
@@ -848,7 +849,7 @@ preadn_job_fn(void *arg)
 }
 
 static int
-preadn_offload(xtc_aio_req_t *reqs, int n, struct preadn_job *jobs)
+preadn_offload(xtc_aio_req_t *reqs, int from, int n, struct preadn_job *jobs)
 {
 	int i, left = 0;
 
@@ -860,12 +861,12 @@ preadn_offload(xtc_aio_req_t *reqs, int n, struct preadn_job *jobs)
 	 * which the production path below uses, has no such gate of its own.
 	 */
 	if (__xtc_sim_active()) {
-		for (i = 0; i < n; i++)
+		for (i = from; i < n; i++)
 			jobs[i].rc = aio_offload_raw(XTC_AIO_PREAD, reqs[i].fd,
 			    reqs[i].buf, reqs[i].len, reqs[i].off);
 		goto publish;
 	}
-	for (i = 0; i < n; i++) {
+	for (i = from; i < n; i++) {
 		memset(&jobs[i], 0, sizeof jobs[i]);
 		jobs[i].blk.fd = reqs[i].fd;
 		jobs[i].blk.op = XTC_AIO_PREAD;
@@ -873,7 +874,7 @@ preadn_offload(xtc_aio_req_t *reqs, int n, struct preadn_job *jobs)
 		jobs[i].blk.len = reqs[i].len;
 		jobs[i].blk.off = reqs[i].off;
 	}
-	for (i = 0; i < n; i++) {
+	for (i = from; i < n; i++) {
 		int brc = xtc_blocking_submit(preadn_job_fn, &jobs[i]);
 		if (brc != XTC_OK) {
 			aio_blk_refused(brc, &jobs[i].rc);
@@ -888,7 +889,7 @@ preadn_offload(xtc_aio_req_t *reqs, int n, struct preadn_job *jobs)
 	 */
 	while (left > 0) {
 		left = 0;
-		for (i = 0; i < n; i++)
+		for (i = from; i < n; i++)
 			if (!xtc_atomic_load_i32(&jobs[i].done, xtc_mo_acquire))
 				left++;
 		if (left > 0)
@@ -901,9 +902,10 @@ publish:
 	 * completion leaves behind -- the untouched slot's zero. */
 	jobs[n - 1].rc = 0;
 #endif
-	for (i = 0; i < n; i++)
+	for (i = from; i < n; i++)
 #if XTC_DST_BUG(XTC_DST_BUG_AIO_PREADN_RES_SHIFT)
-		reqs[i].res = aio_result(jobs[(i + 1) % n].rc);  /* planted */
+		reqs[i].res = aio_result(jobs[from + (i + 1 - from) %
+		    (n - from)].rc);                             /* planted */
 #else
 		reqs[i].res = aio_result(jobs[i].rc);
 #endif
@@ -917,9 +919,19 @@ publish:
  * batch at XTC_AIO_PREADN_MAX can genuinely not fit at once; chunking
  * keeps that one park rather than failing the call.
  *
- * A submit that fails for a reason other than a full ring (XTC_E_NOSYS:
- * the backend has no native file AIO) falls the WHOLE batch back to the
- * pool, so the caller never gets a mix of engines in one call.
+ * Returns the number of requests it SUBMITTED and published a result
+ * for; the caller finishes any remainder on the pool.  0 means the ring
+ * took nothing at all (XTC_E_NOSYS: no native file AIO here), so the
+ * whole batch goes to the pool and a caller never sees a partial result.
+ *
+ * NB: the remainder is not only the no-native case.  A ring that refuses
+ * a submit for a reason OTHER than a full SQ, part way through a batch
+ * and with nothing in flight to free a slot, cannot make progress on the
+ * rest -- and the first version of this function broke out of the loop
+ * there, leaving those requests' res at 0.  A zero-byte read of a
+ * non-zero length is exactly the "the call returned before I finished"
+ * signal plant 204 models, so the batch must not produce one.  The
+ * remainder is handed to the pool instead.
  */
 static int
 preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
@@ -943,7 +955,13 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 		 * (XTC_E_AGAIN) just means the rest wait for a free slot. */
 		while (next < n) {
 			as[next].done = 0;
-			rc = xtc_io_aio_submit(loop->io, &as[next]);
+			/* aio.preadn.submit_hard_fail: a mid-batch refusal the
+			 * ring cannot recover from, which no native backend
+			 * produces on demand.  It is the only way to reach the
+			 * remainder-to-the-pool path from a test. */
+			rc = xtc_inject_check("aio.preadn.submit_hard_fail") &&
+			    next > 0 ? XTC_E_INVAL
+			    : xtc_io_aio_submit(loop->io, &as[next]);
 			if (rc == XTC_OK) {
 				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[next],
 				    XTC_AIO_PREAD, as[next].fd, as[next].len);
@@ -951,11 +969,15 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 				live++;
 				continue;
 			}
+			/*
+			 * A full SQ (XTC_E_AGAIN) is temporary: an in-flight
+			 * completion frees a slot, so stop filling and go wait
+			 * for one.  Any other refusal is not, and with nothing
+			 * in flight nothing will free a slot either -- so the
+			 * `live == 0` exit below ends the loop and `next` names
+			 * the remainder the caller finishes on the pool.
+			 */
 			as[next].done = 1;
-			/* Nothing in flight and the ring refuses the first
-			 * one: no native path here, take the pool for all. */
-			if (rc != XTC_E_AGAIN && live == 0 && next == 0)
-				return XTC_E_NOSYS;
 			break;
 		}
 		if (live == 0)
@@ -986,17 +1008,17 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 		if (live > 0 && __xtc_current_loop_get() != loop)
 			(void)xtc_loop_wake(loop);
 	}
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < next; i++) {
 		XTC_PROBE_AIO_DONE((uintptr_t)&as[i], XTC_AIO_PREAD,
 		    as[i].res);
 		AIO_SIM_RELEASE(loop, &as[i]);
 #if XTC_DST_BUG(XTC_DST_BUG_AIO_PREADN_RES_SHIFT)
-		reqs[i].res = aio_result(as[(i + 1) % n].res);  /* planted */
+		reqs[i].res = aio_result(as[(i + 1) % next].res); /* planted */
 #else
 		reqs[i].res = aio_result(as[i].res);
 #endif
 	}
-	return XTC_OK;
+	return next;
 }
 
 /* PUBLIC: int xtc_aio_preadn __P((xtc_aio_req_t *, int)); */
@@ -1007,7 +1029,7 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 	xtc_loop_t  *loop = __xtc_current_loop;
 	xtc_aio_t    as[XTC_AIO_PREADN_MAX];
 	struct preadn_job jobs[XTC_AIO_PREADN_MAX];
-	int          rc, i, killed;
+	int          rc, i, done, killed;
 
 	if ((rc = preadn_check(reqs, n)) != XTC_OK)
 		return rc;
@@ -1051,11 +1073,8 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 	 * first moment the frame is ours again.
 	 */
 	(void)xtc_mask_enter();
-	rc = XTC_E_NOSYS;
-	if (!aio_pool_wanted(loop))
-		rc = preadn_native(reqs, n, as, loop, t);
-	if (rc == XTC_E_NOSYS)
-		rc = preadn_offload(reqs, n, jobs);
+	done = aio_pool_wanted(loop) ? 0 : preadn_native(reqs, n, as, loop, t);
+	rc = done >= n ? XTC_OK : preadn_offload(reqs, done, n, jobs);
 	killed = __xtc_mask_will_unwind();
 	(void)xtc_mask_leave();
 	if (killed)
