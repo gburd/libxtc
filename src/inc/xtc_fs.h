@@ -42,10 +42,13 @@ extern "C" {
 #define XTC_FS_EXCL    0x20u   /* with CREATE: fail if the file exists */
 #define XTC_FS_DIRECT  0x40u   /* bypass the OS page cache (direct I/O):
                                 * O_DIRECT (Linux and BSD), F_NOCACHE (macOS),
-                                * directio() (illumos),
-                                * FILE_FLAG_NO_BUFFERING (Windows).
+                                * directio() (illumos); accepted and ignored
+                                * on Windows, where the flag would need
+                                * CreateFile.
                                 * Buffer address, file offset and transfer
-                                * length must satisfy xtc_fs_dio_align(). */
+                                * length must satisfy xtc_fs_dio_align().
+                                * Took effect on Linux with glibc in 2.1.9;
+                                * before that the open was buffered there. */
 
 /* Metadata returned by xtc_fs_stat. */
 typedef struct xtc_fs_stat {
@@ -80,6 +83,14 @@ XTC_API int xtc_fs_fsize(int fd, int64_t *out_size);
  * byte count.  Any out-param may be NULL.  The values describe what a
  * direct op on fd requires whether or not fd is currently in direct
  * mode, so callers can align proactively.  Returns XTC_OK.
+ *
+ * On Linux 6.1 and later these come from the kernel per file
+ * (statx STATX_DIOALIGN); elsewhere, and where the file system reports
+ * no alignment, they are 4096.  *mem is never below sizeof(void *),
+ * which xtc_fs_dio_alloc needs and the kernel can report under.  Ask
+ * rather than assume: widening a read to 4096 where the device wants
+ * 512 reads bytes the caller does not need.  2.1.9 on Linux; before
+ * that the answer was always 4096 there.
  */
 XTC_API int xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len);
 
