@@ -20,6 +20,8 @@
 #include "xtc_proc.h"
 #include "xtc_xproc.h"
 #include "xtc_orc.h"   /* 21.5(b): xtc_xproc_child_body as a supervised child */
+#include "xtc_reg.h"   /* reports 26/28: the body's pid by its reg_name */
+#include "xtc_sync.h"  /* report 28: the notify a blocked-thread root waits on */
 #include "xtc_inject.h"
 #include "xtc_int.h"
 
@@ -514,8 +516,11 @@ static MunitTest tests[] = {
 
 #else /* POSIX */
 
+#include <dirent.h>    /* report 26.2: counting the child processes in /proc */
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <errno.h>
@@ -2734,6 +2739,578 @@ test_xproc_supervised_bad_spec(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- report 28: a child must not outlive its dead parent -------------
+ *
+ * xtc_xproc.h promises a child "exits when the parent closes the
+ * channel".  The pump did stop on the close, but nothing then ended the
+ * root or the process: a root parked in xtc_recv(-1) -- every
+ * request/response child -- kept the loop alive, so the process was
+ * reparented to init and ran on (davros report 28: a device child kept
+ * the GPU).  Each case forks a "server" that spawns a child and then
+ * _exit()s without destroying the handle, which is what a crash or a
+ * SIGKILL looks like from the child's side, then checks the child is gone.
+ *
+ * The child is a GRANDchild of this process (the dead server forked it),
+ * so nothing here can reap it; after the server dies init does.
+ * kill(pid, 0) is therefore the question available, asked after the
+ * server has been reaped so the channel has certainly closed.
+ *
+ * FAIL BEFORE: the child was alive 4 s later in both shapes.
+ */
+
+/* A root parked in xtc_recv(-1): woken by nothing, the common shape. */
+static void
+orphan_recv_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, -1) == XTC_OK)
+			xtc_free(m);
+	}
+}
+
+/* A root waiting on a plain OS thread that never answers (a device
+ * thread inside a driver call).  A link cannot reach a root blocked off
+ * the fiber, so the hard bound is what ends this one. */
+static void *
+orphan_blocked_thread(void *a)
+{
+	(void)a;
+	for (;;)
+		(void)pause();
+	return NULL;
+}
+
+static void
+orphan_thread_root(void *arg)
+{
+	pthread_t t;
+	xtc_notify_t *done = NULL;
+
+	(void)arg;
+	if (xtc_notify_create(&done) != XTC_OK)
+		return;
+	(void)pthread_create(&t, NULL, orphan_blocked_thread, NULL);
+	(void)xtc_notify_wait(done, -1);
+}
+
+/* A root that TRAPS exits: it must receive the pump's NOCONNECTION EXIT
+ * and run its cleanup before the process ends.  It writes a marker file
+ * naming what it received -- the only channel left once the parent is
+ * gone -- whose path arrives as the spawn arg. */
+static void
+orphan_trap_root(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	const char *path = arg;
+	FILE *f;
+
+	if (path == NULL || path[0] == '\0')
+		return;
+#ifdef XTC_HAVE_PROC_TRAP_EXIT
+	(void)xtc_proc_trap_exit(1);
+#endif
+	if (xtc_recv(&m, &n, -1) != XTC_OK)
+		return;
+	if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+	    (f = fopen(path, "w")) != NULL) {
+		(void)fprintf(f, "%d %d\n", (int)di.kind, di.reason);
+		(void)fclose(f);
+	}
+	xtc_free(m);
+}
+
+/* Traps exits and then IGNORES the EXIT forever: nothing cooperative can
+ * end it, so the 2 s bound must. */
+static void
+orphan_stubborn_root(void *arg)
+{
+	(void)arg;
+#ifdef XTC_HAVE_PROC_TRAP_EXIT
+	(void)xtc_proc_trap_exit(1);
+#endif
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, -1) == XTC_OK)
+			xtc_free(m);   /* the EXIT included: never leave */
+	}
+}
+
+/* The dying server: spawn the named entry, publish the child's pid down
+ * a pipe, then _exit without destroying the handle. */
+struct orphan_server {
+	xtc_loop_t *loop;
+	const char *entry;
+	const void *arg;
+	size_t      arg_len;
+	int         wfd;
+};
+
+static void
+orphan_server_fiber(void *a)
+{
+	struct orphan_server *s = a;
+	xtc_xproc_t *child = NULL;
+	long pid = -1;
+
+	if (xtc_xproc_spawn_entry(s->loop, "orph", s->entry, s->arg,
+	    s->arg_len, &child) == XTC_OK)
+		pid = xtc_xproc_os_pid(child);
+	(void)xtc_proc_sleep(300LL * 1000 * 1000);   /* the child is up */
+	if (write(s->wfd, &pid, sizeof pid) != (ssize_t)sizeof pid)
+		_exit(3);   /* the reader treats a short write as a skip */
+	_exit(0);   /* the parent dies WITHOUT xtc_xproc_destroy */
+}
+
+/* Fork a server that spawns `entry`, wait for it to die, and return the
+ * child's pid (-1 if the spawn failed, so the caller can SKIP). */
+static long
+orphan_spawn_via_dying_parent(const char *entry, const void *arg,
+    size_t arg_len)
+{
+	int fds[2];
+	long pid = -1;
+	pid_t server;
+	ssize_t got;
+
+	if (pipe(fds) != 0)
+		return -1;
+	server = fork();
+	if (server == 0) {
+		struct orphan_server s;
+		xtc_loop_t *loop = NULL;
+		(void)close(fds[0]);
+		if (xtc_loop_create(&loop) != XTC_OK)
+			_exit(2);
+		memset(&s, 0, sizeof s);
+		s.loop = loop;
+		s.entry = entry;
+		s.arg = arg;
+		s.arg_len = arg_len;
+		s.wfd = fds[1];
+		(void)xtc_proc_spawn(loop, orphan_server_fiber, &s, NULL, NULL);
+		(void)xtc_loop_run(loop);
+		_exit(0);
+	}
+	(void)close(fds[1]);
+	if (server < 0) {
+		(void)close(fds[0]);
+		return -1;
+	}
+	got = read(fds[0], &pid, sizeof pid);
+	(void)close(fds[0]);
+	(void)waitpid(server, NULL, 0);   /* the parent is now certainly dead */
+	return got == (ssize_t)sizeof pid ? pid : -1;
+}
+
+/* Is `pid` still live?  It is a reparented grandchild, so this process
+ * can never reap it and kill(pid, 0) is the only question available.
+ * Polls up to budget_ns for it to go, and logs how long it actually
+ * took, so a budget raised for a slow build still shows the real figure
+ * rather than hiding it.
+ *
+ * The budgets its callers pass are generous on purpose.  What is under
+ * test is that the child DIES, not how fast: a sanitizer build runs the
+ * whole child runtime instrumented, and measured under ThreadSanitizer
+ * the orderly path needs about 1.2 s where a native build takes 50 ms.
+ * A tight budget there would fail a working fix. */
+static int
+orphan_gone_within(long pid, int64_t budget_ns)
+{
+	int64_t waited = 0;
+
+	while (kill((pid_t)pid, 0) == 0) {
+		if (waited >= budget_ns) {
+			munit_logf(MUNIT_LOG_INFO,
+			    "orphan %ld STILL ALIVE after %lld ms", pid,
+			    (long long)(waited / (1000 * 1000)));
+			return 0;
+		}
+		(void)usleep(50 * 1000);
+		waited += 50LL * 1000 * 1000;
+	}
+	munit_logf(MUNIT_LOG_INFO, "orphan %ld gone after ~%lld ms", pid,
+	    (long long)(waited / (1000 * 1000)));
+	return 1;   /* ESRCH: gone */
+}
+
+static MunitResult
+test_xproc_orphan_recv(const MunitParameter p[], void *d)
+{
+	long pid;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("orph_recv",
+	    orphan_recv_root), ==, XTC_OK);
+	pid = orphan_spawn_via_dying_parent("orph_recv", NULL, 0);
+	if (pid <= 0)
+		return MUNIT_SKIP;   /* no process spawn on this build */
+	/* THE property: a root parked in xtc_recv(-1) does not keep the
+	 * child alive once its parent is gone.  The report's bar is 1 s and
+	 * a native build clears it in about 50 ms; the budget is 4 s so a
+	 * sanitizer build, which needs about 1.2 s, does not fail a working
+	 * fix.  The logged figure is the one to read. */
+	munit_assert_int(orphan_gone_within(pid, 4000LL * 1000 * 1000), ==, 1);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_xproc_orphan_blocked_thread(const MunitParameter p[], void *d)
+{
+	long pid;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("orph_thr",
+	    orphan_thread_root), ==, XTC_OK);
+	pid = orphan_spawn_via_dying_parent("orph_thr", NULL, 0);
+	if (pid <= 0)
+		return MUNIT_SKIP;
+	/* A root waiting on a thread blocked in pause() cannot be killed by
+	 * the link, so this is the hard bound's case: allow the bound (2 s)
+	 * plus slack. */
+	munit_assert_int(orphan_gone_within(pid, 4000LL * 1000 * 1000), ==, 1);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_xproc_orphan_trap_cleanup(const MunitParameter p[], void *d)
+{
+	const char *td = getenv("TMPDIR");
+	char path[256];
+	char buf[64];
+	long pid;
+	FILE *f;
+	int kind = -1, reason = -1;
+	(void)p; (void)d;
+
+	if (td == NULL || td[0] == '\0')
+		td = "/tmp";
+	(void)snprintf(path, sizeof path, "%s/xtc-xproc-trap-%ld.marker", td,
+	    (long)getpid());
+	(void)unlink(path);
+	munit_assert_int(xtc_xproc_register_entry("orph_trap",
+	    orphan_trap_root), ==, XTC_OK);
+	pid = orphan_spawn_via_dying_parent("orph_trap", path,
+	    strlen(path) + 1);
+	if (pid <= 0)
+		return MUNIT_SKIP;
+	munit_assert_int(orphan_gone_within(pid, 4000LL * 1000 * 1000), ==, 1);
+	/* THE property: a root that traps exits RAN ITS CLEANUP, and what it
+	 * received names the parent's death and not some other exit. */
+	f = fopen(path, "r");
+	munit_assert_ptr_not_null(f);
+	munit_assert_ptr_not_null(fgets(buf, sizeof buf, f));
+	(void)fclose(f);
+	(void)unlink(path);
+	munit_assert_int(sscanf(buf, "%d %d", &kind, &reason), ==, 2);
+	munit_assert_int(kind, ==, XTC_DOWN_KIND_NOCONNECTION);
+	munit_assert_int(reason, ==, XTC_DOWN_KIND_NOCONNECTION);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_xproc_orphan_stubborn_root(const MunitParameter p[], void *d)
+{
+	long pid;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("orph_stub",
+	    orphan_stubborn_root), ==, XTC_OK);
+	pid = orphan_spawn_via_dying_parent("orph_stub", NULL, 0);
+	if (pid <= 0)
+		return MUNIT_SKIP;
+	/* THE property: a root that traps exits and never leaves does not
+	 * keep the process alive indefinitely -- the bound ends it. */
+	munit_assert_int(orphan_gone_within(pid, 4000LL * 1000 * 1000), ==, 1);
+	return MUNIT_OK;
+}
+
+/* ---- report 26: the body forwards work, and dies with its process ----
+ *
+ * 1. forward.  A supervised child process could be sent nothing: the
+ *    parent's only handle is the body's pid, and the body freed every
+ *    message but the drain.  With xtc_xproc_sup_t.forward the request
+ *    reaches the child and its answer returns on recv_to.
+ * 2. the exit hook.  Killing the body left its process running, and the
+ *    restart started a second one beside it.
+ */
+
+/* Echoes every message back, prefixed, so the driver can tell a real
+ * round trip from a coincidence. */
+static void
+fwd_child_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		char buf[64];
+		int k;
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			continue;
+		k = snprintf(buf, sizeof buf, "echo:%.*s", (int)n,
+		    (const char *)m);
+		xtc_free(m);
+		if (k > 0)
+			(void)xtc_xproc_parent_send(buf, (size_t)k);
+	}
+}
+
+struct fwd_ctx {
+	xtc_loop_t       *loop;
+	xtc_reg_t        *reg;
+	xtc_supervisor_t *sup;
+	xtc_xproc_sup_t  *xs;
+	int               answered;
+	int               sup_rc;
+	char              answer[64];
+};
+
+static void
+fwd_driver(void *a)
+{
+	struct fwd_ctx *c = a;
+	xtc_child_spec_t spec = XTC_CHILD_SPEC_INIT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
+	xtc_pid_t body = XTC_PID_NONE;
+	void *m = NULL;
+	size_t n = 0;
+
+	c->xs->recv_to = xtc_self();
+	spec.name = "device";
+	spec.fn = xtc_xproc_child_body;
+	spec.arg = c->xs;
+	spec.policy = XTC_RESTART_TRANSIENT;
+	spec.reg_name = "device";
+	so.registry = c->reg;
+	c->sup_rc = xtc_sup_start(c->loop, &so, &spec, 1, &c->sup);
+	if (c->sup_rc != XTC_OK)
+		return;
+	/* The body's pid by its reg_name: the only handle a supervised
+	 * child process exposes. */
+	if (xtc_reg_whereis_wait(c->reg, "device", XTC_PID_NONE,
+	    5LL * 1000 * 1000 * 1000, &body) != XTC_OK)
+		goto out;
+	(void)xtc_proc_sleep(500LL * 1000 * 1000);   /* the process is up */
+	(void)xtc_send(body, "ping", 4);
+	if (xtc_recv(&m, &n, 2LL * 1000 * 1000 * 1000) == XTC_OK) {
+		if (n > 0 && n < sizeof c->answer) {
+			memcpy(c->answer, m, n);
+			c->answer[n] = '\0';
+			c->answered = 1;
+		}
+		xtc_free(m);
+	}
+out:
+	(void)xtc_sup_stop(c->sup);
+	(void)xtc_proc_sleep(500LL * 1000 * 1000);
+}
+
+/* Run fwd_driver with the given xtc_xproc_sup_t and report the outcome. */
+static MunitResult
+fwd_run(xtc_xproc_sup_t *xs, struct fwd_ctx *c)
+{
+	xtc_loop_t *loop = NULL;
+
+	memset(c, 0, sizeof *c);
+	munit_assert_int(xtc_xproc_register_entry("fwd_root", fwd_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_reg_create(&c->reg), ==, XTC_OK);
+	xs->entry = "fwd_root";
+	c->loop = loop;
+	c->xs = xs;
+	munit_assert_int(xtc_proc_spawn(loop, fwd_driver, c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	/* The driver stopped the supervisor; the join frees it, as every
+	 * other supervised case here does. */
+	if (c->sup != NULL)
+		(void)xtc_sup_join(c->sup, 1LL * 1000 * 1000 * 1000);
+	xtc_loop_destroy(loop);
+	xtc_reg_destroy(c->reg);
+	if (c->sup_rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c->sup_rc, ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_xproc_body_forward(const MunitParameter p[], void *d)
+{
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	struct fwd_ctx c;
+	MunitResult r;
+	(void)p; (void)d;
+
+	xs.forward = 1;             /* 2.5: pass our messages to the child */
+	if ((r = fwd_run(&xs, &c)) != MUNIT_OK)
+		return r;
+	/* THE property: the message reached the child PROCESS and its answer
+	 * came back.  Without forward the body freed it and this timed out. */
+	munit_assert_int(c.answered, ==, 1);
+	munit_assert_string_equal(c.answer, "echo:ping");
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_xproc_body_no_forward_default(const MunitParameter p[], void *d)
+{
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;   /* forward LEFT UNSET */
+	struct fwd_ctx c;
+	MunitResult r;
+	(void)p; (void)d;
+
+	if ((r = fwd_run(&xs, &c)) != MUNIT_OK)
+		return r;
+	/* The opt-in holds: an embedder that did not ask for forwarding sees
+	 * exactly the 2.4 behaviour, so this change breaks nobody. */
+	munit_assert_int(c.answered, ==, 0);
+	return MUNIT_OK;
+}
+
+/* The supervised child process for the kill case: it only waits, so
+ * nothing but the body's exit hook can end it. */
+static void
+bodykill_child_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, -1) == XTC_OK)
+			xtc_free(m);
+	}
+}
+
+/* Live processes whose command line holds "--xtc-xproc-exec <entry> ".
+ * They are grandchildren of this process (the body's loop spawned them),
+ * so /proc is the way to count them. */
+static int
+bodykill_count(const char *entry)
+{
+#if defined(__linux__)
+	char want[64];
+	DIR *dir = opendir("/proc");
+	struct dirent *e;
+	int n = 0;
+
+	if (dir == NULL)
+		return -1;
+	(void)snprintf(want, sizeof want, "--xtc-xproc-exec %s ", entry);
+	while ((e = readdir(dir)) != NULL) {
+		char path[300], buf[512];
+		FILE *f;
+		size_t k, i;
+		if (e->d_name[0] < '0' || e->d_name[0] > '9')
+			continue;
+		(void)snprintf(path, sizeof path, "/proc/%s/cmdline",
+		    e->d_name);
+		if ((f = fopen(path, "r")) == NULL)
+			continue;
+		k = fread(buf, 1, sizeof buf - 1, f);
+		(void)fclose(f);
+		for (i = 0; i < k; i++)
+			if (buf[i] == '\0')
+				buf[i] = ' ';
+		buf[k] = '\0';
+		if (strstr(buf, want) != NULL)
+			n++;
+	}
+	(void)closedir(dir);
+	return n;
+#else
+	(void)entry;
+	return -1;   /* no /proc: the case SKIPs */
+#endif
+}
+
+struct bodykill_ctx {
+	xtc_loop_t       *loop;
+	xtc_reg_t        *reg;
+	xtc_supervisor_t *sup;
+	xtc_xproc_sup_t  *xs;
+	int               sup_rc;
+	int               before;
+	int               after_kill;
+	int               after_stop;
+};
+
+static void
+bodykill_driver(void *a)
+{
+	struct bodykill_ctx *c = a;
+	xtc_child_spec_t spec = XTC_CHILD_SPEC_INIT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
+	xtc_pid_t body = XTC_PID_NONE, next = XTC_PID_NONE;
+
+	spec.name = "device";
+	spec.fn = xtc_xproc_child_body;
+	spec.arg = c->xs;
+	spec.policy = XTC_RESTART_TRANSIENT;
+	spec.reg_name = "device";
+	so.registry = c->reg;
+	c->sup_rc = xtc_sup_start(c->loop, &so, &spec, 1, &c->sup);
+	if (c->sup_rc != XTC_OK)
+		return;
+	if (xtc_reg_whereis_wait(c->reg, "device", XTC_PID_NONE,
+	    5LL * 1000 * 1000 * 1000, &body) != XTC_OK)
+		return;
+	(void)xtc_proc_sleep(500LL * 1000 * 1000);
+	c->before = bodykill_count("bk_root");
+	/* What a hang watchdog would do: it can only reach the body's pid. */
+	(void)xtc_exit_pid(body, 1);
+	(void)xtc_reg_whereis_wait(c->reg, "device", body,
+	    5LL * 1000 * 1000 * 1000, &next);
+	(void)xtc_proc_sleep(1000LL * 1000 * 1000);
+	c->after_kill = bodykill_count("bk_root");
+	(void)xtc_sup_stop(c->sup);
+	(void)xtc_proc_sleep(3000LL * 1000 * 1000);
+	c->after_stop = bodykill_count("bk_root");
+}
+
+static MunitResult
+test_xproc_body_kill_ends_process(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	struct bodykill_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("bk_root",
+	    bodykill_child_root), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_reg_create(&c.reg), ==, XTC_OK);
+	xs.entry = "bk_root";
+	c.loop = loop;
+	c.xs = &xs;
+	munit_assert_int(xtc_proc_spawn(loop, bodykill_driver, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	if (c.sup != NULL)
+		(void)xtc_sup_join(c.sup, 1LL * 1000 * 1000 * 1000);
+	xtc_loop_destroy(loop);
+	xtc_reg_destroy(c.reg);
+	if (c.sup_rc == XTC_E_NOSYS || c.before < 0)
+		return MUNIT_SKIP;   /* no process spawn, or no /proc */
+	munit_assert_int(c.sup_rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "child processes: %d before, %d after the "
+	    "kill, %d after stop", c.before, c.after_kill, c.after_stop);
+	/* THE properties, exactly report 26.2's expected 1, 1, 0: the kill
+	 * took the process with it (so the restart's is the only one), and
+	 * stopping the supervisor left none. */
+	munit_assert_int(c.before, ==, 1);
+	munit_assert_int(c.after_kill, ==, 1);
+	munit_assert_int(c.after_stop, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_backoff", test_xproc_supervised_backoff, NULL, NULL,
@@ -2771,6 +3348,19 @@ static MunitTest tests[] = {
 	{ "/entry_mt_parent",    test_xproc_entry_mt_parent,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/entry",        test_xproc_entry,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/link",         test_xproc_link,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/orphan_recv",  test_xproc_orphan_recv,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/orphan_blocked_thread", test_xproc_orphan_blocked_thread, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/orphan_trap_cleanup", test_xproc_orphan_trap_cleanup, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/orphan_stubborn_root", test_xproc_orphan_stubborn_root, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/body_forward", test_xproc_body_forward, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/body_no_forward_default", test_xproc_body_no_forward_default,
+	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/body_kill_ends_process", test_xproc_body_kill_ends_process, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -2797,6 +3387,13 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("fm_root", fm_child_root);
 	(void)xtc_xproc_register_entry("fo_root", fo_child_root);
 	(void)xtc_xproc_register_entry("fq_root", fq_child_root);
+	/* reports 26 and 28: the re-exec'd child must resolve these too. */
+	(void)xtc_xproc_register_entry("orph_recv", orphan_recv_root);
+	(void)xtc_xproc_register_entry("orph_thr", orphan_thread_root);
+	(void)xtc_xproc_register_entry("orph_trap", orphan_trap_root);
+	(void)xtc_xproc_register_entry("orph_stub", orphan_stubborn_root);
+	(void)xtc_xproc_register_entry("fwd_root", fwd_child_root);
+	(void)xtc_xproc_register_entry("bk_root", bodykill_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #else
 	/* Report 27's cases spawn children here too (fd passing must work on

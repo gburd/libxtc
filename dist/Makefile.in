@@ -651,6 +651,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_tail \
 		  test_tail_dial9 \
 		  test_xproc \
+		  test_xproc_win_parent \
 		  test_app \
 		  test_tnt \
 		  test_tnt_zcopy \
@@ -2387,6 +2388,12 @@ test_xproc: $(srcdir)/../test/m10/test_xproc.c \
 		$(srcdir)/../test/m10/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m10 \
 		-o $@ $(srcdir)/../test/m10/test_xproc.c \
+		$(srcdir)/../test/m10/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_xproc_win_parent: $(srcdir)/../test/m10/test_xproc_win_parent.c \
+		$(srcdir)/../test/m10/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m10 \
+		-o $@ $(srcdir)/../test/m10/test_xproc_win_parent.c \
 		$(srcdir)/../test/m10/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_svr_edge: $(srcdir)/../test/m10/test_svr_edge.c \

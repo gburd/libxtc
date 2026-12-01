@@ -23,8 +23,12 @@
  *
  *	The child side runs xtc_xproc_child_main(ctrl_fd, root_fn, arg): it
  *	stands up a relay that receives xtc_xproc_send payloads and delivers
- *	them to root_fn's proc, and it exits when the parent closes the
- *	channel or the child's own runtime finishes.
+ *	them to root_fn's proc, and it ENDS THE CHILD PROCESS when the
+ *	parent closes the channel or the child's own runtime finishes.  How
+ *	a dying parent takes its child with it is spelled out at
+ *	xtc_xproc_child_main below; in short, the child does not outlive its
+ *	parent, and a root that wants to clean up first asks with
+ *	xtc_proc_trap_exit(1) and has two seconds to do it.
  *
  *	PLATFORM: POSIX only (fork + socketpair + waitpid); the Windows
  *	xtc_osproc entry points decline, and so do these.
@@ -260,8 +264,8 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  *
  * After the PARENT dies the child's send fails: the channel closes, so
  * xtc_xproc_parent_send returns XTC_E_INVAL, and the child's own pump
- * sees the close and shuts the child down -- the existing contract for a
- * parent that goes away.
+ * sees the close and SHUTS THE CHILD PROCESS DOWN (xtc_xproc_child_main
+ * states exactly how, and what a root that traps exits gets instead).
  */
 XTC_API int  xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to,
                                  xtc_pid_t *out_from);
@@ -281,7 +285,9 @@ XTC_API int  xtc_xproc_monitor(xtc_xproc_t *p, uint64_t *out_ref);
 /*
  * Bidirectionally LINK the calling fiber to the child (like xtc_link,
  * across the fork boundary), and if the linking fiber / parent process
- * dies the child observes its control channel close and shuts down.
+ * dies the child observes its control channel close and shuts down (see
+ * xtc_xproc_child_main for the child's side of that, including the
+ * bounded cleanup window a trapping root gets).
  * Link semantics are xtc_link's (BEAM, since 1.55.1): an abnormal child
  * exit (nonzero code, signal) KILLS the linking fiber unless it traps
  * exits; a clean exit is silent.  Call xtc_proc_trap_exit(1) first to
@@ -300,6 +306,54 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * when the channel closes or root_fn's proc finishes.  Most embedders do
  * not call this directly -- xtc_xproc_spawn arranges the child side -- but it
  * is public so a re-exec'd child (a future extension) can re-enter.
+ *
+ * WHEN THE PARENT DIES (2.5), the child does not outlive it.  The parent
+ * going away -- a crash, a SIGKILL, an OOM kill, or simply exiting
+ * without xtc_xproc_destroy -- closes the control channel, and the
+ * child's pump then:
+ *
+ *   - exits with XTC_DOWN_KIND_NOCONNECTION as its reason and kind, the
+ *     same pair the parent side reports when a child's fate is
+ *     unknowable; and
+ *   - because the root proc is LINKED to that pump, the root goes with
+ *     it.  A root that does not trap exits is killed by the link, the
+ *     loop goes idle, and the process exits normally.  A root that
+ *     called xtc_proc_trap_exit(1) receives the exit as an ordinary
+ *     message instead (decode it with xtc_down_decode_ex: kind
+ *     XTC_DOWN_KIND_NOCONNECTION) and MAY RUN CLEANUP before returning.
+ *
+ * Backing both of those is a hard bound: two seconds after the parent's
+ * death the process _exit()s with status 254 whatever the runtime is
+ * doing.  That covers a root that traps exits and never returns, and a
+ * root blocked in a C call off the fiber, which no link can reach.  Two
+ * seconds is the same grace period xtc_xproc_destroy gives SIGTERM
+ * before SIGKILL.
+ *
+ * A thread libxtc starts in every child, at the top of this function and
+ * before anything can block, enforces it: it polls getppid() every
+ * 100 ms and, once the parent has gone, waits out the two seconds and
+ * exits.  On a thread and on the real clock rather than a timer or the
+ * loop, because the cases it exists for include a WEDGED loop, which
+ * would starve any of those; started here rather than when the channel
+ * closes, because a loop that seizes up BEFORE the parent dies would
+ * never arm anything; and comparing getppid() with the value recorded at
+ * start-up rather than with 1, because under a PID namespace, or beneath
+ * an ancestor holding PR_SET_CHILD_SUBREAPER, a reparented child is
+ * given the subreaper's pid.
+ *
+ * No kernel parent-death signal is used.  PR_SET_PDEATHSIG and
+ * PROC_PDEATHSIG_CTL fire the instant the parent dies, before the pump
+ * can report and before a trapping root can clean up, and SIGKILL
+ * cannot be caught, so neither can coexist with the grace period.  The
+ * thread needs no kernel support, so macOS and illumos -- which have no
+ * such primitive -- get the same guarantee as Linux and FreeBSD.
+ *
+ * So a root that holds a resource the parent cares about (a GPU, a
+ * device handle, a lock in shared memory) gets a bounded, documented
+ * window to release it, and an embedder that needs none of that need do
+ * nothing at all.  Status 254 is distinct from every start-up failure
+ * code this entry can return, so a process supervisor can tell "my
+ * parent died and I overstayed" from "I could not start".
  */
 XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg);
 
@@ -335,8 +389,35 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     It must be a proc that outlives the restarts, since each
  *     incarnation re-arms it; XTC_PID_NONE = the child's messages are not
  *     relayed.
+ *   - forward (optional, 2.5): when nonzero, every message the body
+ *     receives that is not its child's DOWN is passed to the child
+ *     process with xtc_xproc_send, in arrival order.  The body is the
+ *     only sender on that channel, so arrival order IS send order.  This
+ *     is what lets a supervised child process be SENT WORK: the parent's
+ *     only handle on it is the body's pid (by spec.reg_name, or
+ *     xtc_app_registry), and without this nothing sent to that pid
+ *     reaches the child.  XTC_APP_SHUTDOWN_MSG is forwarded either way.
+ *
+ *     A send that fails is DROPPED, and the message with it: the only
+ *     reason it fails is that the child is already dying, and its DOWN
+ *     is already on its way to the supervisor.  There is deliberately no
+ *     delivery report -- a caller cannot learn that its message reached
+ *     no child, because between a death and the restart there is no body
+ *     to reach: xtc_send to the old pid fails with XTC_E_INVAL, and a
+ *     caller that needs the next incarnation waits for it with
+ *     xtc_reg_whereis_wait(reg, name, old_pid, ...).  Treat the channel
+ *     as what it is, a pipe to a process that can die, and make the
+ *     request idempotent or re-issue it after the restart.
  *   - A supervisor started with wait_children waits for this child: it is
  *     up once its process exists and is monitored.
+ *
+ * The body registers an exit hook (xtc_proc_at_exit) that destroys its
+ * child process, so ANY end of the body ends the process with it: a
+ * clean stop, an xtc_exit_pid from a watchdog, xtc_sup_stop (which kills
+ * its children with xtc_exit_pid), or a contained fault.  Until 2.5 only
+ * the child's own DOWN and the drain path did that, so a killed body
+ * left its process running and the supervisor's restart started a
+ * second one beside it.
  *
  * The xtc_xproc_sup_t, its entry name and its arg bytes must outlive the
  * supervisor.  `entry` must be registered with xtc_xproc_register_entry
@@ -351,6 +432,11 @@ typedef struct xtc_xproc_sup {
 	const void *arg;       /* copied to each incarnation (or NULL) */
 	size_t      arg_len;
 	xtc_pid_t   recv_to;   /* child messages go here (NONE = nowhere) */
+	/* Pass messages the body receives on to the child process (2.5).
+	 * int64_t, not int: the released struct is 56 bytes with no tail
+	 * padding to reuse, so a 32-bit field would leave 4 bytes of
+	 * padding that a later field could not portably claim. */
+	int64_t     forward;
 } xtc_xproc_sup_t;
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }

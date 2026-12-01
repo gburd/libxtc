@@ -163,6 +163,99 @@ same caveat `xtc_pg_send` already carries.  A wake carries no
 indication of what changed, so members must be able to re-derive that
 themselves; when they cannot, send them the change.
 
+## FIXED (2.5.0): an `xtc_xproc` child no longer outlives its dead parent
+
+`xtc_xproc.h` promised that a child "exits when the parent closes the
+channel", and the child's pump did stop on the close, but nothing then
+ended the root proc or the process.  A root parked in `xtc_recv` with no
+deadline -- which is every request/response child -- kept the loop alive,
+so when the parent crashed, was `SIGKILL`ed or exited without
+`xtc_xproc_destroy`, the child ran on reparented to init, still holding
+whatever it held.  The consumer that reported it (davros, report 28) had
+a GPU device child that kept the GPU and its memory, so a restarted
+server could not get them back, and had worked around it by polling
+`getppid()` in the child's own request loop.
+
+Now the pump exits with `XTC_DOWN_KIND_NOCONNECTION` as reason and kind,
+and the root is LINKED to it: a root that does not trap exits is killed
+by the link, the loop goes idle, and the process exits.  A root that
+calls `xtc_proc_trap_exit(1)` receives that exit as a message instead and
+may run cleanup -- the hook for releasing a device or a lock in shared
+memory -- within a bound of two seconds from the parent's death, after
+which the process `_exit`s with status 254 whatever the runtime is doing.
+
+The bound is enforced by a thread the library starts in every child, at
+the top of `xtc_xproc_child_main`, before anything can block.  It polls
+`getppid()` every 100 ms and, once the parent is gone, waits the two
+seconds and then `_Exit`s.  Three details are deliberate.  It runs on a
+thread and on the real clock, because the cases it exists for include a
+wedged loop, where a timer, an alarm or a fiber would be starved by the
+very condition being bounded.  It starts at `child_main` rather than
+when the channel closes, because a loop that seizes up BEFORE the parent
+dies would never arm anything, which is exactly the orphan to prevent.
+And it compares `getppid()` against the value recorded at start-up
+rather than against 1: under a PID namespace, or beneath an ancestor
+that has claimed `PR_SET_CHILD_SUBREAPER`, a reparented child is given
+the subreaper's pid, so a test against 1 would wait for ever.  Status
+254 is distinct from every start-up failure code the child can return
+(250-253, and 241-249 for a failed loop create), so a process supervisor
+can tell "my parent died and I overstayed" from "I could not start".
+
+Between them the pump's exit and that bound cover the two cases a link
+cannot reach: a root that traps exits and never returns, and a root
+blocked in a C call off the fiber.
+
+A consumer polling `getppid()` can stop.  Nothing else changes: a child
+whose root simply returns behaves as it always did.
+
+The first cut of this fix armed the kernel's parent-death signal
+(`PR_SET_PDEATHSIG` on Linux, `PROC_PDEATHSIG_CTL` on FreeBSD) as the
+backstop, and that is why it is worth recording what is NOT used here.
+The kernel delivers that signal the instant the parent dies, which is
+before the pump can report and before a trapping root can clean up, and
+`SIGKILL` cannot be caught, so there is no arming of it that preserves
+the window above: measured, a trapping root got no cleanup at all with it
+armed and a full `kind=4` cleanup with it disarmed.  A catchable signal
+would land on an arbitrary thread, which the runtime masks, and its
+handler would have to hand the event to the loop -- the one mechanism
+that cannot be trusted when the loop is wedged.  The watch thread needs
+no kernel support, so macOS and illumos, which have no equivalent
+primitive, get the same guarantee as Linux and FreeBSD rather than a
+documented gap.
+
+## CHANGED (2.5): a supervised child process can be sent work, and dies with its body
+
+Two gaps in `xtc_xproc_child_body`, both reported by a consumer that had
+built on it (davros, report 26).
+
+`xtc_xproc_sup_t.forward`, when nonzero, passes every message the body
+receives that is not its child's DOWN on to the child process with
+`xtc_xproc_send`, in arrival order.  Without it a supervised child
+process could be sent nothing at all: the only handle a parent has on one
+is the body's pid (by `spec.reg_name`, or the `xtc_app` registry), the
+`xtc_xproc_t *` never leaves the body, and the body freed everything but
+the drain -- so a device process, a sandboxed worker pool or any
+request/response child was unreachable.  The body is the only sender on
+that channel, so arrival order is send order.  A forward that fails drops
+the message, because the only reason it fails is a child already dying
+whose DOWN is on its way; a caller cannot learn that a message reached no
+child, since between a death and the restart there is no body to reach,
+and the way to follow a restart is `xtc_reg_whereis_wait(reg, name,
+old_pid, ...)` with idempotent or re-issued requests.  With `forward`
+unset the body behaves exactly as it did in 2.4.
+
+The body also now registers an exit hook that destroys its child process,
+so any end of the body ends the process with it.  Before, the body
+destroyed its child only after the child's own DOWN, so an `xtc_exit_pid`
+from a watchdog, a contained fault, or `xtc_sup_stop` -- which kills its
+children with `xtc_exit_pid` -- left the process running, and the
+supervisor's restart started a second one beside it.  The reporter
+measured 1, 2 and 2 child processes across a kill and a stop where 1, 1
+and 0 were right; it is now 1, 1, 0.  An embedder that wrote its own body
+to work around either gap (about 150 lines, in davros's case, plus the
+dead-child-to-next-child hand-off that the library's body owns) can go
+back to `xtc_xproc_child_body`.
+
 ## CHANGED (2.4): labelled metric families
 
 `xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer
@@ -1172,7 +1265,8 @@ contract `xtc_svr_child_main` has.  An `xtc_app` drain
 waiting, so the drain crosses the process boundary, with
 `xtc_xproc_destroy`'s bounded SIGTERM and SIGKILL as the backstop;
 `recv_to` points the child's messages at a proc that outlives the
-restarts, since each incarnation re-arms the relay.  A supervisor started
+restarts, since each incarnation re-arms the relay, and `forward` (2.5,
+above) passes the body's other messages on to the child.  A supervisor started
 with `wait_children` waits for this child, which is up once its process
 exists and is monitored.
 
