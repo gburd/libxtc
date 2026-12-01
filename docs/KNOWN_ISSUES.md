@@ -61,6 +61,7 @@ process abort and discards the containment.
 2.5 publishes `xtc_proc_recovery_untrack(fn, arg)`, so the pattern needs
 no allocation:
 
+<!-- fragment -->
 ```c
 pthread_mutex_lock(&hub->lock);
 xtc_proc_recovery_track(unlock_hub, hub);
