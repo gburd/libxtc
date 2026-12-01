@@ -1694,7 +1694,12 @@ fwd_run(xtc_xproc_sup_t *xs, struct fwd_ctx *c)
 	munit_assert_int(xtc_proc_spawn(loop, fwd_driver, c, NULL, NULL), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	/* The driver stopped the supervisor; the join frees it, as every
+	 * other supervised case here does. */
+	if (c->sup != NULL)
+		(void)xtc_sup_join(c->sup, 1LL * 1000 * 1000 * 1000);
 	xtc_loop_destroy(loop);
+	xtc_reg_destroy(c->reg);
 	if (c->sup_rc == XTC_E_NOSYS)
 		return MUNIT_SKIP;
 	munit_assert_int(c->sup_rc, ==, XTC_OK);
@@ -1854,7 +1859,10 @@ test_xproc_body_kill_ends_process(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_proc_spawn(loop, bodykill_driver, &c, NULL, NULL),
 	    ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	if (c.sup != NULL)
+		(void)xtc_sup_join(c.sup, 1LL * 1000 * 1000 * 1000);
 	xtc_loop_destroy(loop);
+	xtc_reg_destroy(c.reg);
 	if (c.sup_rc == XTC_E_NOSYS || c.before < 0)
 		return MUNIT_SKIP;   /* no process spawn, or no /proc */
 	munit_assert_int(c.sup_rc, ==, XTC_OK);
