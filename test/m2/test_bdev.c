@@ -165,6 +165,7 @@ struct bufctx {
 	uint32_t logical;
 	size_t   dio_mem;
 	ssize_t  odd;         /* a buffer off the device's alignment */
+	ssize_t  odd_zero;    /* the same buffer, zero length */
 	ssize_t  dio;         /* an xtc_fs_dio_alloc buffer */
 	int      direct_rc;   /* the XTC_FS_DIRECT open of the device */
 	int      dio_rc;
@@ -200,12 +201,16 @@ devbuf_proc(void *arg)
 	(void)xtc_fs_dio_align(fd, &c->dio_mem, NULL, NULL);
 
 	/* An address one past an aligned one misses every alignment above
-	 * 1, which is what a real device asks for. */
+	 * 1, which is what a real device asks for.  The zero-length call
+	 * uses the same address: the screening happens before the
+	 * zero-length shortcut, so that one answers XTC_E_INVAL without the
+	 * kernel having an opinion at all. */
 	raw = malloc((size_t)c->logical + c->dio_mem + 1);
 	if (raw != NULL && c->dio_mem > 1) {
 		unsigned char *p = raw +
 		    (c->dio_mem - ((uintptr_t)raw % c->dio_mem)) + 1;
 		c->odd = xtc_bdev_pread(b, p, c->logical, 0);
+		c->odd_zero = xtc_bdev_pread(b, p, 0, 0);
 	}
 
 	c->dio_rc = xtc_fs_dio_alloc(fd, c->logical, &dio);
@@ -246,13 +251,17 @@ test_dev_buffer_alignment(const MunitParameter p[], void *d)
 	if (c.dio_mem <= 1)
 		return MUNIT_SKIP;        /* every address is aligned here */
 
-	/* The library screens the address, so the answer is XTC_E_INVAL --
-	 * the code the offset and length rules already return -- and does
-	 * not depend on whether the kernel happens to tolerate this length
-	 * (Linux 6.12 accepts a misaligned 512-byte direct read on a loop
-	 * device and refuses a 4096-byte one, so without the screening a
-	 * caller's result varies with the transfer size). */
+	/* The library screens the address, so a misaligned buffer is
+	 * XTC_E_INVAL -- the code the offset and length rules already
+	 * return -- whatever the kernel would have made of the transfer.
+	 * The zero-length call is what makes this case discriminating on
+	 * every host: a kernel that would refuse the real read anyway gives
+	 * the same XTC_E_INVAL either way (Linux 6.12 refuses a misaligned
+	 * direct read of any length on a loop device, 6.18 accepts 512 and
+	 * refuses 4096), but no kernel sees a zero-length one, so only the
+	 * library's own screening can reject it. */
 	munit_assert_int((int)c.odd, ==, XTC_E_INVAL);
+	munit_assert_int((int)c.odd_zero, ==, XTC_E_INVAL);
 	munit_assert_int(c.dio_rc, ==, XTC_OK);
 	munit_assert_int((int)c.dio, ==, (int)c.logical);
 	return MUNIT_OK;
