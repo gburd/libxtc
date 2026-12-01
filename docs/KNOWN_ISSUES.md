@@ -57,6 +57,35 @@ allocation failure for every Linux caller.  `xtc_fs_dio_align` now
 reports a memory alignment of at least `sizeof(void *)`: a stricter
 alignment always satisfies a looser one.
 
+**A `xtc_bdev` buffer on a real device must be aligned too, and the
+library now says so before the kernel does.**  Reviving `O_DIRECT` also
+revived `xtc_bdev_open`'s reopen of a real block device, which binds the
+caller's buffer ADDRESS to the device's DMA alignment
+(`/sys/block/<d>/queue/dma_alignment`) on top of the offset and length
+rules `xtc_bdev.h` already stated.  A `malloc` buffer need not meet it:
+on a loop device whose alignment is 511, a `xtc_bdev_pread` through one
+failed `EINVAL` where 2.1.8 (whose reopen never compiled) read the bytes
+through the page cache.  On an NVMe reporting 3 every buffer passes, so
+the failure depends on the host's device and no CI runner sees it.
+`xtc_bdev_open` therefore asks `xtc_fs_dio_align` once, when the direct
+reopen succeeds, and `xtc_bdev_pread` / `xtc_bdev_pwrite` screen the
+buffer address against it, returning `XTC_E_INVAL` -- the code the two
+existing rules use -- rather than letting the kernel answer `EINVAL` for
+a length it happens not to tolerate (Linux 6.12 refuses a misaligned
+direct read of any length on a loop device; 6.18 accepts 512 bytes and
+refuses 4096).  `xtc_fs_dio_alloc` gives a buffer that passes.  The
+buffered path a regular file takes is unchanged: nothing was reopened,
+so a `malloc` buffer at any address still works.  `test/m2/test_bdev`
+gained `/dev_buffer_alignment`, which runs against the device
+`XTC_BDEV_TEST_DEV` names and skips otherwise, and
+`/file_buffer_any_address`, which pins the buffered path.
+
+This is the second deliberate behaviour change in the patch release, and
+it arrives with the reopen rather than after it: shipping a reopen that
+makes a documented buffer fail, and documenting the rule in a later
+release, would leave 2.1.9 with a failure mode and no rule.  It needs no
+new symbol, because `xtc_fs_dio_align` is already public on 2.1.
+
 No new symbol, no layout change and no new error code: 2.1.9 stays ABI
 identical to 2.1.8.
 
@@ -1007,6 +1036,39 @@ Ubuntu 24.04 (clang 18.1.3, glibc 2.39).  Not covered: aarch64 clang
 has no `__builtin_longjmp`, so aarch64 keeps the libc pair (TSan on
 aarch64 with glibc 2.44 was not tested), and an application's own
 `longjmp` under TSan on glibc 2.44 still hits the upstream bug.
+
+## 2.1.x under ASan: a false stack-buffer-overflow after a recovered fault
+
+An application that arms its own `xtc_proc_recovery_arm()` and runs
+under AddressSanitizer can see a spurious `stack-buffer-overflow` on a
+local variable after a contained fault.  The fault unwinds the fiber's
+stack without running ASan's frame cleanup, so the shadow memory for the
+skipped frames stays poisoned; the recovered branch then reads a local
+that sits in that window and ASan reports an overflow that never
+happened.  Measured on this line: 133 poisoned bytes of a 400-byte
+skipped window, the same figure `main` reports.
+
+This cannot be fixed inside the library on 2.1.x, and the obvious fix
+was tried and measured.  The frame that reads the stale poison is the
+APPLICATION's landing frame, so unpoisoning from the library's own
+default landing in `__proc_entry` leaves the report exactly as it was
+(built both ways with clang and ASan, identical failure).  `main` fixes
+it by making the `xtc_proc_recovery_arm()` macro call an exported hook,
+so the cleanup runs in the consumer's frame where the locals are -- and
+that needs a new exported symbol, which a patch release of an LTS line
+cannot add without breaking its ABI promise.  libxtc 2.4 and later carry
+that fix.
+
+An application that must have it on 2.1.x calls
+`__asan_unpoison_memory_region` itself at the top of its recovered
+branch, over the locals it reads there, under
+`#if defined(__SANITIZE_ADDRESS__)` so a normal build is unaffected.
+Only ASan builds are involved: nothing is actually corrupted, and a
+release build of the same code is correct.  The library's own default
+landing path is clean (a proc that faults without arming its own
+recovery runs the whole at-exit and monitor walk on that stack with no
+report), and `test_proc` under ASan is 42 of 42 with no ASan report, so
+this affects only consumer-armed recovery.
 
 ## Linux/XFS: io_uring WAL writes go to io-wq unless the filesystem has `lazytime`
 
