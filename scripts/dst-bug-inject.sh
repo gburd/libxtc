@@ -120,6 +120,8 @@ write_cases() {
 		"48;test_sim_send_wait;0;1;a sender waited with room in the mailbox" \
 		"49;test_sim_send_wait;0;1;a message sent with XTC_OK was lost" \
 		"50;test_sim_wait_fd_only;0;1;a receive after a mail-blind wait was never woken" \
+		"200;test_sim_wait_fd_only;0;1;a wake stored before the park was lost" \
+		"201;test_sim_wait_fd_only;0;1;a park after a consumed wake returned at once" \
 		"51;test_sim_fd_ready;0;1;a waiter after the due time never saw the readiness" \
 		"52;test_sim_external;0;1;an external completion was not delivered" \
 		"53;test_sim_external;0;1;a lane delivered out of order" \
@@ -258,6 +260,11 @@ write_cases() {
 #               full at delivery -> a send told XTC_OK under net latency arrives
 # 50 FDONLY_STALE proc.c recv keeps a mail-blind wait's waker bit
 #               -> a receive after an XTC_WAIT_FD_ONLY wait is woken by mail
+# 200 WAKE_NOSTORE proc.c: xtc_proc_wake records nothing for a target that
+#               is not parked -> a wake between a proc's condition check and
+#               its park is kept and its next park consumes it (davros 29.6)
+# 201 WAKE_NOCONSUME proc.c: a stored wake is reported but never cleared
+#               -> a stored wake ends exactly one park, not every later one
 # 51 FDREADY_EDGE io_sim.c reports a scheduled readiness once -> the readiness is a level
 # 52 EXT_NOWAIT  sim.c delivers without waiting for the producer -> every external completion arrives
 # 53 EXT_LANE    sim.c ignores the lane -> a lane delivers in begin order
