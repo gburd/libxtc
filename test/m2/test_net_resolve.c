@@ -255,6 +255,39 @@ test_numeric_host_skips_lookup(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A deadline that has ALREADY passed must return at once, not wait out
+ * the lookup.  The pool path computes its wait as deadline minus now,
+ * and a negative timeout means "forever" to the notify it waits on, so
+ * an unclamped subtraction turns a spent deadline into an unbounded
+ * wait -- the exact opposite of what the caller asked for.  With the
+ * pause armed the lookup never finishes, so an unclamped build hangs
+ * here.
+ */
+static MunitResult
+test_deadline_already_passed(const MunitParameter p[], void *d)
+{
+	struct res_state s;
+	int64_t t0, t1;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_inject_attach_wait(POINT), ==, XTC_OK);
+	memset(s.addr, 0, sizeof s.addr);
+	t0 = xtc_clock_mono();
+	/* A deadline one second in the PAST. */
+	s.rc = xtc_dns_resolve_deadline(SLOW_HOST, 0, XTC_NET_INET,
+	    t0 - 1000000000LL, s.addr, sizeof s.addr);
+	t1 = xtc_clock_mono();
+	munit_assert_int(xtc_inject_wakeup(POINT), ==, XTC_OK);
+	munit_assert_int(xtc_inject_detach(POINT), ==, XTC_OK);
+
+	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	/* "At once": well under the 5 s a real resolver would take, and
+	 * nowhere near forever. */
+	munit_assert_int64((t1 - t0) / 1000000, <, 1000);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/dial_deadline_covers_lookup", test_dial_deadline_covers_lookup,
 	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -263,6 +296,8 @@ static MunitTest tests[] = {
 	{ "/resolve_deadline_off_fiber", test_resolve_deadline_off_fiber, NULL,
 	  NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/numeric_host_skips_lookup", test_numeric_host_skips_lookup, NULL,
+	  NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deadline_already_passed", test_deadline_already_passed, NULL,
 	  NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

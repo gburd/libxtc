@@ -725,7 +725,16 @@ __net_getaddrinfo_pool(const char *host, const char *serv,
 		return XTC_E_NOSYS;
 	}
 	(void)__os_clock_mono(&now);
-	rc = xtc_notify_wait(j->done, deadline_ns - now);
+	/*
+	 * A deadline that has ALREADY passed must poll, not block: a
+	 * negative timeout means "forever" to xtc_notify_wait, so passing
+	 * deadline_ns - now straight through would wait out the whole lookup
+	 * for a caller whose deadline was already spent.  Clamp to 0, which
+	 * returns XTC_E_AGAIN at once unless the pool thread has somehow
+	 * already finished.
+	 */
+	rc = xtc_notify_wait(j->done,
+	    deadline_ns > now ? deadline_ns - now : 0);
 	if (rc != XTC_OK) {
 		/* The deadline won.  The pool thread still owns j and its
 		 * result; dropping our reference hands both to it. */
