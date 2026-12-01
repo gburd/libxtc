@@ -1366,9 +1366,23 @@ __xproc_fd_send(int ch, const void *msg, size_t len, int fd, void *peer)
 	    &dup)) != XTC_OK)
 		return rc;
 	fh.blob_len = (uint32_t)blen;
-	/* One frame: prelude, blob, payload.  Built in a buffer because the
+	/*
+	 * One frame: prelude, blob, payload.  Built in a buffer because the
 	 * Windows send path has no scatter-gather frame call (POSIX's
-	 * sendmsg does it in place). */
+	 * sendmsg does it in place).
+	 *
+	 * The size is a sum of three, so it is guarded against wrapping
+	 * before the allocation: a wrapped total would allocate a small
+	 * block and the memcpy below would run off it.  `len` is already
+	 * capped at XTC_XPROC_MSG_MAX by both callers and blen is at most a
+	 * WSAPROTOCOL_INFOW, so this cannot trigger today; it is here
+	 * because the guard must not depend on a caller two layers up
+	 * keeping its cap.
+	 */
+	if (len > SIZE_MAX - sizeof fh - blen) {
+		rc = XTC_E_INVAL;
+		goto out;
+	}
 	if ((rc = __os_malloc(sizeof fh + blen + len, &frame)) != XTC_OK)
 		goto out;
 	memcpy(frame, &fh, sizeof fh);
