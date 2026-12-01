@@ -387,30 +387,46 @@ done:
 
 /* ---- context builders ---- */
 
-/* A SERVER context, with tickets on for `life` seconds (0 = off). */
+/* A CLIENT context that keeps sessions when `life` is non-zero. */
+/* A SERVER context, with tickets on for `life` seconds (0 = off).
+ * max caps the version offered (0 = the backend's default). */
 static int
-server_ctx(int64_t life, int64_t cache, xtc_tls_ctx_t **out)
+server_ctx_max(int64_t life, int64_t cache, int max, xtc_tls_ctx_t **out)
 {
 	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
 
 	o.cert_file = CERT_PATH;
 	o.key_file = KEY_PATH;
 	o.min_version = XTC_TLS_VER_12;
+	o.max_version = max;
 	o.session_tickets = life;
 	o.session_cache_size = cache;
 	return xtc_tls_ctx_create(XTC_TLS_SERVER, &o, out);
 }
 
+static int
+server_ctx(int64_t life, int64_t cache, xtc_tls_ctx_t **out)
+{
+	return server_ctx_max(life, cache, 0, out);
+}
+
 /* A CLIENT context that keeps sessions when `life` is non-zero. */
 static int
-client_ctx(int64_t life, xtc_tls_ctx_t **out)
+client_ctx_max(int64_t life, int max, xtc_tls_ctx_t **out)
 {
 	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
 
 	o.verify_peer_mode = XTC_TLS_VERIFY_NONE;
 	o.min_version = XTC_TLS_VER_12;
+	o.max_version = max;
 	o.session_tickets = life;
 	return xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, out);
+}
+
+static int
+client_ctx(int64_t life, xtc_tls_ctx_t **out)
+{
+	return client_ctx_max(life, 0, out);
 }
 
 /* =========================================================================
@@ -455,50 +471,98 @@ test_default_does_not_resume(const MunitParameter p[], void *d)
 /*
  * Tickets on: the second connection, offered the session the first
  * saved, resumes.  The heart of report 29.5.
+ *
+ * A backend whose TLS 1.3 server issues no NewSessionTicket cannot pass
+ * this at 1.3 and is not broken: its 1.2 server resumes fine.  LibreSSL
+ * 4.2 is one -- its tls13_server.c does not mention tickets at all, and
+ * SSL_CTX_set_num_tickets stores a value its own header calls "Unused,
+ * for OpenSSL compatibility" -- and so is BoringSSL, which has no
+ * ticket-key callback either.  Measured with a plain-library probe (no
+ * libxtc) on the postures this test builds: at TLS 1.3 OpenSSL 3.3.3
+ * saves a session carrying a ticket and resumes, while LibreSSL 4.2.1
+ * and BoringSSL 0.20261020 save one without a ticket and run a full
+ * handshake; capped at TLS 1.2 all three resume.
+ *
+ * So a failure to resume at 1.3 is re-tried at 1.2 before it is
+ * believed.  Resuming there proves libxtc's opt-in works on this
+ * backend and leaves only the 1.3 leg unverified, which is the backend's
+ * gap, so the case reports SKIP; not resuming at either is a real
+ * failure and fails.  The retry is a public-API one (opts.max_version),
+ * so this stays backend-neutral rather than naming libraries.
  */
-static MunitResult
-test_resumes_with_tickets(const MunitParameter p[], void *d)
+/*
+ * One ticket round-trip at a given version cap: connect, save the
+ * session, reconnect offering it.  Returns 1 if the reconnect resumed,
+ * 0 if it ran a full handshake, and a negative XTC_E_* if the backend
+ * cannot do this at all (the caller skips on that).
+ */
+static int
+ticket_round_trip(int max)
 {
 	xtc_tls_ctx_t *sc = NULL, *cc = NULL;
 	struct conn_result r1, r2;
 	unsigned char sess[8192];
-	int rc;
+	int rc, resumed;
 
-	(void)p; (void)d;
-	rc = server_ctx(3600, 0, &sc);
-	if (rc == XTC_E_NOSYS)
-		return MUNIT_SKIP;   /* this backend has no tickets */
-	munit_assert_int(rc, ==, XTC_OK);
-	rc = client_ctx(3600, &cc);
-	if (rc == XTC_E_NOSYS) {
+	if ((rc = server_ctx_max(3600, 0, max, &sc)) != XTC_OK)
+		return rc;           /* XTC_E_NOSYS: no tickets here */
+	if ((rc = client_ctx_max(3600, max, &cc)) != XTC_OK) {
 		xtc_tls_ctx_destroy(sc);
-		return MUNIT_SKIP;
+		return rc;
 	}
-	munit_assert_int(rc, ==, XTC_OK);
 
 	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r1);
 	munit_assert_int(r1.rc, ==, XTC_OK);
 	assert_not_resumed(&r1, "tickets on, first connection");
-	if (r1.saved_rc == XTC_E_NOSYS) {
-		xtc_tls_ctx_destroy(cc);
-		xtc_tls_ctx_destroy(sc);
-		return MUNIT_SKIP;   /* no session_get on this backend */
+	if (r1.saved_rc != XTC_OK) {
+		rc = r1.saved_rc;    /* XTC_E_NOSYS: no session_get */
+		goto out;
 	}
-	munit_assert_int(r1.saved_rc, ==, XTC_OK);
 	munit_assert_size(r1.saved_len, >, 0);
 
 	one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r2);
 	if (r2.rc == XTC_E_NOSYS) {
-		xtc_tls_ctx_destroy(cc);
-		xtc_tls_ctx_destroy(sc);
-		return MUNIT_SKIP;   /* no session_set on this backend */
+		rc = r2.rc;          /* no session_set */
+		goto out;
 	}
 	munit_assert_int(r2.rc, ==, XTC_OK);
-	assert_resumed(&r2, "tickets on, reconnect with the saved session");
-
+	/* A backend that cannot report reuse says nothing either way, so
+	 * treat its silence as success: assert_resumed does the same. */
+	resumed = REUSE_REPORTED ? r2.reused : 1;
+	rc = resumed;
+out:
 	xtc_tls_ctx_destroy(cc);
 	xtc_tls_ctx_destroy(sc);
-	return MUNIT_OK;
+	return rc;
+}
+
+static MunitResult
+test_resumes_with_tickets(const MunitParameter p[], void *d)
+{
+	int rc;
+
+	(void)p; (void)d;
+	rc = ticket_round_trip(0);        /* the backend's own best version */
+	if (rc < 0)
+		return MUNIT_SKIP;            /* no tickets or no session API */
+	if (rc == 1)
+		return MUNIT_OK;
+
+	/* It did not resume.  Retry capped at TLS 1.2 before believing it:
+	 * resuming there means libxtc's opt-in works and only this
+	 * backend's 1.3 ticket issuance is missing. */
+	rc = ticket_round_trip(XTC_TLS_VER_12);
+	if (rc < 0)
+		return MUNIT_SKIP;
+	if (rc == 1) {
+		munit_logf(MUNIT_LOG_INFO, "%s",
+		    "resumed at TLS 1.2 but not at the default version: this "
+		    "backend's 1.3 server issues no NewSessionTicket");
+		return MUNIT_SKIP;
+	}
+	munit_error("tickets on: the reconnect resumed at neither the "
+	    "default version nor TLS 1.2");
+	return MUNIT_FAIL;
 }
 
 /*
