@@ -269,6 +269,14 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		return rc;
 
 	c->role        = role;
+	/* Session resumption (2.5): SChannel runs its own session cache and
+	 * offers neither a cache-size knob nor a loadable ticket key, so
+	 * either knob is XTC_E_NOSYS here rather than silently ignored
+	 * (report 29.5's rule). */
+	if ((rc = xtc_tls_resumption_nosys(opts, 1, 1)) != XTC_OK) {
+		__os_free(c);
+		return rc;
+	}
 	/* The same resolution as every other backend (see resolve_verify):
 	 * verify_peer_mode wins, then legacy verify_peer, then the ROLE
 	 * default -- a CLIENT verifies.  Before 1.51 SChannel read only the
@@ -788,5 +796,19 @@ xtc_tls_shutdown(xtc_tls_t *tls)
 
 XTC_TLS_DEFINE_INTROSPECT_STUBS   /* introspection not yet ported to SChannel */
 XTC_TLS_DEFINE_KTLS_STUBS         /* kernel TLS: OpenSSL backend only */
+/*
+ * Session resumption (2.5, report 29.5).  SChannel resumes on its own:
+ * it keeps a per-process (and, for the machine store, per-logon)
+ * session cache and reconnects through it without the application
+ * asking, so a client that connects twice to the same server may well
+ * get a resumed handshake here without any of these calls.  What it
+ * does NOT offer is control: no settable cache size, no ticket key to
+ * load or rotate, and no way to hand one process's session to another.
+ * The knobs are therefore refused in xtc_tls_ctx_create (below) rather
+ * than pretended, and xtc_tls_session_reused reports 0 because
+ * SChannel exposes no predicate for it: a 0 here means "cannot tell",
+ * not "did not resume".  See "Backend support" in xtc_tls(3).
+ */
+XTC_TLS_DEFINE_RESUMPTION_STUBS
 
 #endif /* XTC_TLS_BACKEND_SCHANNEL */

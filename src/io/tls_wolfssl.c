@@ -73,6 +73,7 @@ struct xtc_tls_ctx {
 	xtc_tls_role_t   role;
 	WOLFSSL_CTX     *ctx;
 	char            *alpn;   /* comma-joined protocol names; NULL if unset */
+	int              ticket_life;  /* session_tickets, seconds; 0 = off (2.5) */
 };
 
 
@@ -232,6 +233,39 @@ resolve_verify(xtc_tls_role_t role, const xtc_tls_opts_t *opts)
 }
 
 /* -------------------------------------------------------------------------
+ * Session resumption (2.5, report 29.5).
+ *
+ * wolfSSL's ticket support is a build option (HAVE_SESSION_TICKET).
+ * With it, a server issues tickets under wolfSSL's own default
+ * encryption callback and wolfSSL_CTX_set_TicketHint carries the
+ * lifetime; a client asks per session with wolfSSL_UseSessionTicket.
+ * The server's session cache has no settable entry count in the public
+ * API, so opts.session_cache_size is refused rather than ignored.
+ * ----------------------------------------------------------------------- */
+static int
+wolf_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
+{
+	int rc;
+
+	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
+		return rc;
+	if (opts == NULL || opts->session_tickets == 0)
+		return XTC_OK;                 /* the default: off */
+	if (opts->session_tickets < 0 || opts->session_tickets > 0x7FFFFFFFLL)
+		return XTC_E_INVAL;
+#if !defined(HAVE_SESSION_TICKET)
+	return XTC_E_NOSYS;   /* this wolfSSL build has no ticket support */
+#else
+	c->ticket_life = (int)opts->session_tickets;
+	if (c->role == XTC_TLS_SERVER &&
+	    wolfSSL_CTX_set_TicketHint(c->ctx, c->ticket_life) !=
+	    WOLFSSL_SUCCESS)
+		return XTC_E_INTERNAL;
+	return XTC_OK;
+#endif
+}
+
+/* -------------------------------------------------------------------------
  * PUBLIC: int  xtc_tls_ctx_create __P((xtc_tls_role_t,
  * PUBLIC:                              const xtc_tls_opts_t *,
  * PUBLIC:                              xtc_tls_ctx_t **));
@@ -364,6 +398,11 @@ done:
 #endif
 	}
 
+	/* Session resumption (2.5, report 29.5).  Off unless asked; after
+	 * `done:` so a NULL opts lands here too. */
+	if ((rc = wolf_apply_resumption(c, opts)) != XTC_OK)
+		goto fail;
+
 	*out = c;
 	return XTC_OK;
 
@@ -374,7 +413,6 @@ fail:
 	__os_free(c);
 	return rc;
 }
-
 void
 xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 {
@@ -455,12 +493,119 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 	else
 		wolfSSL_set_connect_state(t->ssl);
 
+#if defined(HAVE_SESSION_TICKET)
+	/* Session resumption (2.5): wolfSSL asks for tickets per session on
+	 * the client side (the server's ticket issuing is on the ctx). */
+	if (ctx->ticket_life > 0 && ctx->role == XTC_TLS_CLIENT &&
+	    wolfSSL_UseSessionTicket(t->ssl) != WOLFSSL_SUCCESS) {
+		wolfSSL_free(t->ssl);
+		__os_free(t);
+		return XTC_E_INTERNAL;
+	}
+#endif
+
 	if ((rc = __xtc_tls_fd_bind(fd, t)) != XTC_OK) {
 		xtc_tls_destroy(t);
 		return rc;
 	}
 	*out = t;
 	return XTC_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * PUBLIC: int  xtc_tls_ctx_set_ticket_keys __P((xtc_tls_ctx_t *, const void *, size_t));
+ * PUBLIC: int  xtc_tls_session_reused __P((const xtc_tls_t *));
+ * PUBLIC: int  xtc_tls_session_get __P((const xtc_tls_t *, void *, size_t, size_t *));
+ * PUBLIC: int  xtc_tls_session_set __P((xtc_tls_t *, const void *, size_t));
+ * ----------------------------------------------------------------------- */
+
+int
+xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
+{
+	if (ctx == NULL || keys == NULL || len == 0 ||
+	    len % XTC_TLS_TICKET_KEY_LEN != 0 ||
+	    len > 2 * XTC_TLS_TICKET_KEY_LEN)
+		return XTC_E_INVAL;
+	if (ctx->role != XTC_TLS_SERVER)
+		return XTC_E_INVAL;
+	/*
+	 * wolfSSL's shared-key hook is wolfSSL_CTX_set_TicketEncCb, a
+	 * CALLBACK the embedder implements: it hands the callback a key name
+	 * and expects it to encrypt or decrypt the ticket itself, so the key
+	 * material, the AEAD and the key-name matching are all the
+	 * embedder's.  Loading keys into wolfSSL's own default callback is
+	 * not something the public API offers.  Implementing the AEAD inside
+	 * libxtc to fake this call would mean libxtc choosing the ticket
+	 * cipher for one backend only, with a format no other backend
+	 * reads; that is a worse answer than saying the call is not
+	 * available here.
+	 */
+	return XTC_E_NOSYS;
+}
+
+int
+xtc_tls_session_reused(const xtc_tls_t *tls)
+{
+	if (tls == NULL || tls->ssl == NULL)
+		return 0;
+	return wolfSSL_session_reused(tls->ssl) ? 1 : 0;
+}
+
+int
+xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
+    size_t *out_len)
+{
+	WOLFSSL_SESSION *sess;
+	unsigned char *p;
+	int n;
+
+	if (tls == NULL || buf == NULL || out_len == NULL)
+		return XTC_E_INVAL;
+	*out_len = 0;
+	if (tls->ssl == NULL || tls->ctx == NULL)
+		return XTC_E_INVAL;
+	if (tls->ctx->role != XTC_TLS_CLIENT)
+		return XTC_E_NOTFOUND;
+	if ((sess = wolfSSL_get1_session(tls->ssl)) == NULL)
+		return XTC_E_NOTFOUND;
+	n = wolfSSL_i2d_SSL_SESSION(sess, NULL);
+	if (n <= 0) {
+		wolfSSL_SESSION_free(sess);
+		return XTC_E_NOTFOUND;
+	}
+	*out_len = (size_t)n;
+	if ((size_t)n > buflen) {
+		wolfSSL_SESSION_free(sess);
+		return XTC_E_RANGE;
+	}
+	p = buf;
+	n = wolfSSL_i2d_SSL_SESSION(sess, &p);
+	wolfSSL_SESSION_free(sess);
+	if (n <= 0) {
+		*out_len = 0;
+		return XTC_E_NOTFOUND;
+	}
+	*out_len = (size_t)n;
+	return XTC_OK;
+}
+
+int
+xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
+{
+	const unsigned char *p = session;
+	WOLFSSL_SESSION *sess;
+	int ok;
+
+	if (tls == NULL || session == NULL || len == 0 || len > INT_MAX)
+		return XTC_E_INVAL;
+	if (tls->ssl == NULL || tls->ctx == NULL ||
+	    tls->ctx->role != XTC_TLS_CLIENT)
+		return XTC_E_INVAL;
+	if ((sess = wolfSSL_d2i_SSL_SESSION(NULL, &p, (long)len)) == NULL)
+		return XTC_E_INVAL;
+	ok = wolfSSL_set_session(tls->ssl, sess) == WOLFSSL_SUCCESS;
+	wolfSSL_SESSION_free(sess);
+	return ok ? XTC_OK : XTC_E_INVAL;
 }
 
 /* SNI context-selection callback + custom transport + client SNI host:

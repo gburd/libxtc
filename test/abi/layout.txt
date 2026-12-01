@@ -526,7 +526,7 @@ xtc_tcp_opts_t.keepidle_s off=24 size=4
 xtc_tcp_opts_t.keepintvl_s off=28 size=4
 xtc_tcp_opts_t.keepcnt off=32 size=4
 xtc_tcp_opts_t.user_timeout_ms off=36 size=4
-xtc_tls_opts_t size=120 align=8
+xtc_tls_opts_t size=136 align=8
 xtc_tls_opts_t.size off=0 size=8
 xtc_tls_opts_t.cert_file off=8 size=8
 xtc_tls_opts_t.key_file off=16 size=8
@@ -544,6 +544,8 @@ xtc_tls_opts_t.crl_dir off=88 size=8
 xtc_tls_opts_t.prefer_server_ciphers off=96 size=4
 xtc_tls_opts_t.passphrase_cb off=104 size=8
 xtc_tls_opts_t.passphrase_userdata off=112 size=8
+xtc_tls_opts_t.session_tickets off=120 size=8
+xtc_tls_opts_t.session_cache_size off=128 size=8
 xtc_tls_transport_t size=32 align=8
 xtc_tls_transport_t.size off=0 size=8
 xtc_tls_transport_t.read_cb off=8 size=8

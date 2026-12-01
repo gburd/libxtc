@@ -33,6 +33,10 @@
 .Nm xtc_tls_enable_ktls ,
 .Nm xtc_tls_ktls_active ,
 .Nm xtc_tls_sendfile ,
+.Nm xtc_tls_ctx_set_ticket_keys ,
+.Nm xtc_tls_session_reused ,
+.Nm xtc_tls_session_get ,
+.Nm xtc_tls_session_set ,
 .Nm xtc_tls_passphrase_cb_t ,
 .Nm xtc_tls_sni_cb_t
 .Nd TLS over async sockets
@@ -43,6 +47,14 @@
 .Fn xtc_tls_handshake_deadline "xtc_tls_t *tls" "int64_t deadline_ns"
 .Ft "xtc_tls_t *"
 .Fn xtc_tls_by_fd "int fd"
+.Ft int
+.Fn xtc_tls_ctx_set_ticket_keys "xtc_tls_ctx_t *ctx" "const void *keys" "size_t len"
+.Ft int
+.Fn xtc_tls_session_reused "const xtc_tls_t *tls"
+.Ft int
+.Fn xtc_tls_session_get "const xtc_tls_t *tls" "void *buf" "size_t buflen" "size_t *out_len"
+.Ft int
+.Fn xtc_tls_session_set "xtc_tls_t *tls" "const void *session" "size_t len"
 .Sh DESCRIPTION
 .Nm xtc_tls
 provides TLS 1.2 / 1.3 over xtc_io sockets.  The implementation
@@ -296,12 +308,168 @@ Honor the server's cipher order over the client's.
 Supply the passphrase for an encrypted
 .Va key_file
 without an interactive prompt.
+.It Va session_tickets
+Ticket lifetime in seconds; 0 (the default) keeps resumption off.
+See
+.Sx SESSION RESUMPTION .
+.It Va session_cache_size
+Entries in a server's session-ID cache; 0 (the default) keeps it off.
+See
+.Sx SESSION RESUMPTION .
 .El
 .Pp
 A server context is hardened by default (documented defaults, not knobs):
-TLS renegotiation and compression are disabled, session tickets and the
-session cache are off, and the moving-write-buffer mode required for
-correct non-blocking sends is enabled.
+TLS renegotiation and compression are disabled, and the
+moving-write-buffer mode required for correct non-blocking sends is
+enabled.
+Session tickets and the session cache are likewise off, until
+.Va session_tickets
+or
+.Va session_cache_size
+turns one on; through 2.4 they were off with no way to opt in.
+.Sh SESSION RESUMPTION
+A full TLS handshake costs a round trip and an asymmetric operation on
+both ends.
+Resumption lets a client that has connected before skip most of that:
+the server either hands the client an encrypted
+.Em ticket
+holding the session state, or keeps that state in its own cache under a
+session ID.
+Both are off by default.
+.Va session_tickets
+(a lifetime in seconds) turns tickets on, for a server and for the
+client side that keeps what a server sends;
+.Va session_cache_size
+turns on a server's session-ID cache, which is per process and matters
+mainly for a TLS 1.2 peer, since TLS 1.3 resumes only through tickets.
+.Pp
+A client saves the session it ends a connection with
+.Pq Fn xtc_tls_session_get
+and offers it on the next one
+.Pq Fn xtc_tls_session_set ,
+called after
+.Fn xtc_tls_create
+and before the handshake.
+The bytes are the backend's own serialization: opaque, not portable
+between backends, and holding the session's resumption secret, so a
+caller that stores them protects them as it would a credential.
+With TLS 1.3 the server may send its ticket just after the handshake
+completes, so fetch the session after the first read rather than
+immediately.
+Whether a given handshake resumed is
+.Fn xtc_tls_session_reused ,
+which a caller should check rather than assume.
+.Pp
+.Fn xtc_tls_ctx_set_ticket_keys "ctx" "keys" "len"
+loads the keys a server encrypts and decrypts tickets with.
+A key is
+.Dv XTC_TLS_TICKET_KEY_LEN
+(80) bytes: 16 of key
+.Em name ,
+which is what a server matches an arriving ticket against, then a
+32-byte encryption key and a 32-byte MAC key.
+.Fa len
+is 80 (one key) or 160 (two).
+The first key is the current one, used to issue new tickets; a second is
+accepted for
+.Em decrypt
+only.
+That pair is what makes a rotation seamless: call again with the new key
+first and the outgoing key second, and a ticket already in a client's
+hands still resumes while everything issued from now on uses the new
+key.
+The call after that drops the outgoing key, and its tickets stop
+resuming.
+Rotate at least as often as
+.Va session_tickets ,
+so a ticket's life and its key's roughly agree.
+The call is safe on a live context.
+.Pp
+Loading the same keys into several server processes behind one address
+is how they resume each other's tickets.
+Without that, each process generates its own key and a client that lands
+on a different process cannot resume.
+.Ss Security
+A ticket key encrypts session state that the client holds and replays,
+so it is as sensitive as the private key for the sessions it covers:
+whoever learns a ticket key can decrypt the resumption secrets of every
+session ticketed under it, including sessions already recorded off the
+wire.
+That is the forward-secrecy cost of tickets, and it is why the key must
+be secret, must be rotated, and why the default is off.
+Derive or distribute ticket keys the way you would a private key, never
+log them, and treat a saved client session the same.
+.Va session_tickets
+bounds a ticket's useful life; rotating bounds the key's.
+.Ss Backend support
+A knob a backend cannot honour is
+.Dv XTC_E_NOSYS
+from
+.Fn xtc_tls_ctx_create ,
+never silently ignored, and a call it cannot implement is
+.Dv XTC_E_NOSYS
+too.
+.Bl -tag -width "OpenSSL" -offset indent
+.It OpenSSL
+Everything: tickets, the session cache, the current-plus-previous key
+pair, reuse reporting, and the client session calls.
+The ticket crypto is libxtc's own (AES-256-CBC with HMAC-SHA-256,
+through
+.Fn SSL_CTX_set_tlsext_ticket_key_evp_cb ) ,
+because OpenSSL's simple key loader holds only one key and so cannot
+keep an outgoing key decrypting.
+BoringSSL lacks that callback, so
+.Fn xtc_tls_ctx_set_ticket_keys
+is
+.Dv XTC_E_NOSYS
+there.
+.It GnuTLS
+Tickets, reuse reporting, the client session calls, and a SINGLE ticket
+key.
+GnuTLS has one key slot, so a pair is
+.Dv XTC_E_NOSYS
+and a rotation does invalidate the outgoing key's tickets.
+Its server session cache is a set of database callbacks with no entry
+limit, so
+.Va session_cache_size
+is
+.Dv XTC_E_NOSYS .
+.It mbedTLS
+Tickets and the client session calls, with a single ticket key
+(mbedTLS keeps the key it replaces for its own grace period, not one
+the caller names).
+It reports no reuse predicate, so
+.Fn xtc_tls_session_reused
+is always 0 there, meaning
+.Dq cannot tell ;
+and
+.Va session_cache_size
+is
+.Dv XTC_E_NOSYS .
+.It wolfSSL
+Tickets, reuse reporting, and the client session calls.
+Its shared-key hook is a callback that implements the ticket AEAD
+itself, so
+.Fn xtc_tls_ctx_set_ticket_keys
+is
+.Dv XTC_E_NOSYS :
+two wolfSSL servers cannot be made to resume each other's tickets
+through this API.
+.Va session_cache_size
+is
+.Dv XTC_E_NOSYS .
+.It SChannel
+SChannel resumes on its own, through a session cache it manages, so a
+reconnect may well be resumed without any of these calls.
+What it does not offer is control: no settable cache size, no loadable
+or rotatable ticket key, and no way to hand one process's session to
+another.
+Both knobs and all four calls are
+.Dv XTC_E_NOSYS ,
+and
+.Fn xtc_tls_session_reused
+reports 0 because SChannel exposes no predicate for it.
+.El
 .Sh SNI AND CUSTOM TRANSPORT
 .Fn xtc_tls_ctx_set_sni_cb "ctx" "cb" "userdata"
 installs a Server Name Indication selection callback on a
@@ -557,3 +725,12 @@ and
 appeared in xtc 2.4, as did
 .Fn xtc_tls_create Ns 's
 .Dv XTC_E_RANGE .
+.Fn xtc_tls_ctx_set_ticket_keys ,
+.Fn xtc_tls_session_reused ,
+.Fn xtc_tls_session_get ,
+.Fn xtc_tls_session_set ,
+and the
+.Va session_tickets
+and
+.Va session_cache_size
+options appeared in xtc 2.5.

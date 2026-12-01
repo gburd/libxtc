@@ -681,6 +681,82 @@ run behind them, made on a native x86-64 musl toolchain (nixpkgs
   musl build still selects the builtin `_Unwind_Backtrace` tier, which
   also passes there.
 
+## CHANGED (2.5): TLS session resumption, opt-in, with a shared ticket key
+
+Every backend turned session tickets and the session cache off with no
+way to opt in (`tls_openssl.c` set `SSL_SESS_CACHE_OFF` and
+`SSL_OP_NO_TICKET`; the other four never set resumption up at all),
+documented as a hardening default.  So a client that reconnects paid a
+full handshake every time: a round trip and an asymmetric operation on
+both ends.  That falls on any client that does not pool its connections,
+any load balancer that closes idle ones, and any client behind NAT
+(davros, report 29.5, whose ROADMAP kept this open on libxtc).
+
+The default is unchanged.  `xtc_tls_opts_t.session_tickets` (a ticket
+lifetime in seconds) turns tickets on, for a server and for the client
+side that keeps what a server sends, and `.session_cache_size` (entries)
+turns on a server's session-ID cache, which is per process and matters
+mainly for a TLS 1.2 peer, since TLS 1.3 resumes only through tickets.
+A client saves its session with `xtc_tls_session_get` and offers it on
+the next connection with `xtc_tls_session_set`;
+`xtc_tls_session_reused` says whether a handshake actually resumed, so a
+caller can check instead of assuming.
+`xtc_tls_ctx_set_ticket_keys(ctx, keys, len)` loads the keys a server
+tickets under, which is how several server processes behind one address
+resume each other's tickets: give them the same keys.
+
+A key is `XTC_TLS_TICKET_KEY_LEN` (80) bytes, 16 of key name plus a
+32-byte encryption key and a 32-byte MAC key, and `len` is 80 (one key)
+or 160 (two).  The first key issues new tickets; a second is accepted
+for decrypt only, which is what makes a rotation seamless: call again
+with the new key first and the outgoing key second, and a ticket already
+in a client's hands still resumes while new ones use the new key.
+
+Getting that pair took more than the report assumed.  OpenSSL's simple
+key loader, `SSL_CTX_set_tlsext_ticket_keys`, holds exactly ONE key
+(measured against OpenSSL 3.5.9: it takes 80 bytes and rejects 160), so
+a rotation through it invalidates every ticket already issued.  The
+OpenSSL backend therefore does the ticket crypto itself through
+`SSL_CTX_set_tlsext_ticket_key_evp_cb` (AES-256-CBC with HMAC-SHA-256,
+what OpenSSL's own default callback does), which is the only way to
+decide per arriving ticket which of two keys its name selects.  A ticket
+that arrives under the previous key resumes AND gets a fresh ticket
+under the current one, so a rotation converges rather than lingering.
+
+Backends differ, and a knob a backend cannot honour is `XTC_E_NOSYS`
+from `xtc_tls_ctx_create` rather than silently ignored.  OpenSSL does
+everything (BoringSSL lacks the callback, so the key loader is NOSYS
+there).  GnuTLS and mbedTLS do tickets with a SINGLE key, so a key pair
+is NOSYS and a rotation there does invalidate the outgoing key's
+tickets; mbedTLS also reports no reuse predicate, so
+`xtc_tls_session_reused` is 0 there, meaning "cannot tell".  wolfSSL
+does tickets and the session calls, but its shared-key hook is a
+callback that implements the ticket AEAD itself, so the key loader is
+NOSYS and two wolfSSL servers cannot be made to resume each other's
+tickets through this API.  SChannel resumes on its own through a cache
+it manages and offers no control over it, so both knobs and all four
+calls are NOSYS.  `session_cache_size` is OpenSSL-only; the other four
+refuse it.  The per-backend table is in `xtc_tls(3)`, "Backend support".
+
+Security, stated in the header and the man page: a ticket key encrypts
+session state the client holds and replays, so whoever learns one can
+decrypt the resumption secrets of every session ticketed under it,
+including sessions already recorded off the wire.  That forward-secrecy
+cost is why the key must be secret, must be rotated, and why the default
+stays off.
+
+Measured on werk over loopback (OpenSSL 3.5, the TLS 1.3 default, 100
+connections each): a full handshake costs 1134 us per connection with
+tickets on and 1124 us with resumption off, and a RESUMED reconnect
+costs 599 us, so resumption saves 47% of a reconnect.  The net and TLS
+layers are not reachable by the simulator, so this has no planted bug
+and no DST tier; `test/m18/test_tls_resume.c` guards it natively on
+whichever backend is configured, SKIPping a case whose backend answers
+`XTC_E_NOSYS`: the default does not resume, tickets on plus a saved
+session does, two server contexts with the same key resume each other's
+tickets, and after a rotation the previous key still decrypts while the
+one before it does not.
+
 ## CHANGED (2.5): the host lookup runs off the loop thread, and a deadline covers it
 
 Five calls in `xtc_net.h` resolve a host name: `xtc_net_listen`,

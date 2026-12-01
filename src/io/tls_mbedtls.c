@@ -80,6 +80,9 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
+#if defined(MBEDTLS_SSL_TICKET_C)
+#include <mbedtls/ssl_ticket.h>   /* session resumption (2.5) */
+#endif
 
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
@@ -97,6 +100,14 @@ struct xtc_tls_ctx {
 	int                       have_ca;
 	char                    **alpn;
 	xtc_tls_verify_mode_t     verify;   /* resolved; never DEFAULT */
+#if defined(MBEDTLS_SSL_TICKET_C)
+	/* Session resumption (2.5).  The ticket context holds the key the
+	 * server encrypts tickets with; mbedtls_ssl_conf_session_tickets_cb
+	 * points the config at it, so it must live as long as the ctx. */
+	mbedtls_ssl_ticket_context ticket;
+	int                       have_ticket;   /* ticket ctx set up */
+	uint32_t                  ticket_life;   /* seconds, for a rotation */
+#endif
 };
 
 
@@ -300,6 +311,58 @@ resolve_verify(xtc_tls_role_t role, const xtc_tls_opts_t *opts)
 }
 
 /* -------------------------------------------------------------------------
+ * Session resumption (2.5, report 29.5).
+ *
+ * mbedTLS has tickets through mbedtls_ssl_ticket, a context that owns
+ * the key and the write/parse callbacks the config points at.  Its
+ * server session CACHE (mbedtls_ssl_cache) is a separate module with an
+ * entry limit, but mbedTLS in a libxtc build is the one backend with no
+ * platform trust store and the smallest footprint, and wiring a second
+ * optional module for the TLS 1.2 half of resumption is more surface
+ * than the ask needs: opts.session_cache_size is refused here, as the
+ * rule requires, rather than ignored.
+ * ----------------------------------------------------------------------- */
+static int
+mbed_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
+{
+	int64_t life;
+	int rc;
+
+	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
+		return rc;
+	if (opts == NULL || opts->session_tickets == 0)
+		return XTC_OK;                 /* the default: off */
+	life = opts->session_tickets;
+	if (life < 0 || life > 0xFFFFFFFFLL)
+		return XTC_E_INVAL;
+#if !defined(MBEDTLS_SSL_TICKET_C)
+	return XTC_E_NOSYS;   /* this mbedTLS build has no ticket module */
+#else
+	if (c->role == XTC_TLS_CLIENT) {
+		/* A client only has to ask for tickets and keep what comes;
+		 * the session itself travels through xtc_tls_session_get. */
+		mbedtls_ssl_conf_session_tickets(&c->conf,
+		    MBEDTLS_SSL_SESSION_TICKETS_ENABLED);
+		return XTC_OK;
+	}
+	mbedtls_ssl_ticket_init(&c->ticket);
+	/* AES-256-GCM: the strongest AEAD mbedtls_ssl_ticket_setup suggests,
+	 * and at least as strong as any ciphersuite the handshake can pick,
+	 * which is the requirement on a ticket key. */
+	if (mbedtls_ssl_ticket_setup(&c->ticket, mbedtls_ctr_drbg_random,
+	    &c->drbg, MBEDTLS_CIPHER_AES_256_GCM, (uint32_t)life) != 0) {
+		mbedtls_ssl_ticket_free(&c->ticket);
+		return XTC_E_INTERNAL;
+	}
+	c->have_ticket = 1;
+	c->ticket_life = (uint32_t)life;
+	mbedtls_ssl_conf_session_tickets_cb(&c->conf, mbedtls_ssl_ticket_write,
+	    mbedtls_ssl_ticket_parse, &c->ticket);
+	return XTC_OK;
+#endif
+}
+
+/* -------------------------------------------------------------------------
  * PUBLIC: int  xtc_tls_ctx_create __P((xtc_tls_role_t,
  * PUBLIC:                              const xtc_tls_opts_t *,
  * PUBLIC:                              xtc_tls_ctx_t **));
@@ -459,10 +522,18 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 done:
+	/* Session resumption (2.5, report 29.5).  Off unless asked; after
+	 * `done:` so a NULL opts lands here too. */
+	if ((rc = mbed_apply_resumption(c, opts)) != XTC_OK)
+		goto fail;
 	*out = c;
 	return XTC_OK;
 
 fail:
+#if defined(MBEDTLS_SSL_TICKET_C)
+	if (c->have_ticket)
+		mbedtls_ssl_ticket_free(&c->ticket);
+#endif
 	mbedtls_entropy_free(&c->entropy);
 	mbedtls_ctr_drbg_free(&c->drbg);
 	mbedtls_x509_crt_free(&c->ca);
@@ -480,6 +551,10 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 	if (ctx == NULL)
 		return;
 	alpn_free(ctx->alpn);
+#if defined(MBEDTLS_SSL_TICKET_C)
+	if (ctx->have_ticket)
+		mbedtls_ssl_ticket_free(&ctx->ticket);
+#endif
 	mbedtls_entropy_free(&ctx->entropy);
 	mbedtls_ctr_drbg_free(&ctx->drbg);
 	mbedtls_x509_crt_free(&ctx->ca);
@@ -487,6 +562,123 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 	mbedtls_x509_crt_free(&ctx->cert);
 	mbedtls_ssl_config_free(&ctx->conf);
 	__os_free(ctx);
+}
+
+/* -------------------------------------------------------------------------
+ * PUBLIC: int  xtc_tls_ctx_set_ticket_keys __P((xtc_tls_ctx_t *, const void *, size_t));
+ * PUBLIC: int  xtc_tls_session_reused __P((const xtc_tls_t *));
+ * PUBLIC: int  xtc_tls_session_get __P((const xtc_tls_t *, void *, size_t, size_t *));
+ * PUBLIC: int  xtc_tls_session_set __P((xtc_tls_t *, const void *, size_t));
+ * ----------------------------------------------------------------------- */
+
+int
+xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
+{
+	if (ctx == NULL || keys == NULL || len == 0 ||
+	    len % XTC_TLS_TICKET_KEY_LEN != 0 ||
+	    len > 2 * XTC_TLS_TICKET_KEY_LEN)
+		return XTC_E_INVAL;
+	if (ctx->role != XTC_TLS_SERVER)
+		return XTC_E_INVAL;
+#if !defined(MBEDTLS_SSL_TICKET_C)
+	return XTC_E_NOSYS;
+#else
+	if (!ctx->have_ticket)
+		return XTC_E_INVAL;   /* opts.session_tickets was 0 */
+	/*
+	 * mbedtls_ssl_ticket_rotate takes ONE key (a name and the key
+	 * bytes), with no previous-key slot: it keeps the key it is
+	 * replacing internally for the remainder of its lifetime, which is
+	 * mbedTLS's own grace period rather than one the caller names.  So
+	 * only the single-key form is honoured; the two-key form would
+	 * promise a caller-controlled previous key this backend cannot give.
+	 *
+	 * The 48-byte unit splits as this API documents: 16 bytes of key
+	 * name, then the 32-byte key, which is exactly what AES-256-GCM (the
+	 * cipher mbed_apply_resumption set up) needs.  The trailing 16 bytes
+	 * are the HMAC key of OpenSSL's layout, which mbedTLS's AEAD does
+	 * not use.
+	 */
+	if (len != XTC_TLS_TICKET_KEY_LEN)
+		return XTC_E_NOSYS;
+	{
+		const unsigned char *k = keys;
+		if (mbedtls_ssl_ticket_rotate(&ctx->ticket, k, 16, k + 16, 32,
+		    ctx->ticket_life) != 0)
+			return XTC_E_INTERNAL;
+	}
+	return XTC_OK;
+#endif
+}
+
+int
+xtc_tls_session_reused(const xtc_tls_t *tls)
+{
+	if (tls == NULL)
+		return 0;
+	/*
+	 * mbedTLS exposes no "was this resumed" predicate.  The honest
+	 * answer is "cannot tell", and 0 is what the header documents for a
+	 * backend that cannot report it; the alternative, guessing from the
+	 * handshake's shape, would be worse than saying nothing.
+	 */
+	return 0;
+}
+
+int
+xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
+    size_t *out_len)
+{
+	mbedtls_ssl_session sess;
+	size_t need = 0;
+	int rc;
+
+	if (tls == NULL || buf == NULL || out_len == NULL)
+		return XTC_E_INVAL;
+	*out_len = 0;
+	if (tls->ctx == NULL)
+		return XTC_E_INVAL;
+	if (tls->ctx->role != XTC_TLS_CLIENT)
+		return XTC_E_NOTFOUND;
+	mbedtls_ssl_session_init(&sess);
+	if (mbedtls_ssl_get_session(&tls->ssl, &sess) != 0) {
+		mbedtls_ssl_session_free(&sess);
+		return XTC_E_NOTFOUND;
+	}
+	/* A NULL buffer asks for the size; mbedTLS reports it through
+	 * BUFFER_TOO_SMALL with *need set. */
+	rc = mbedtls_ssl_session_save(&sess, buf, buflen, &need);
+	*out_len = need;
+	mbedtls_ssl_session_free(&sess);
+	if (rc == MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL)
+		return XTC_E_RANGE;
+	if (rc != 0) {
+		*out_len = 0;
+		return XTC_E_NOTFOUND;
+	}
+	return XTC_OK;
+}
+
+int
+xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
+{
+	mbedtls_ssl_session sess;
+	int rc;
+
+	if (tls == NULL || session == NULL || len == 0)
+		return XTC_E_INVAL;
+	if (tls->ctx == NULL || tls->ctx->role != XTC_TLS_CLIENT)
+		return XTC_E_INVAL;
+	mbedtls_ssl_session_init(&sess);
+	if (mbedtls_ssl_session_load(&sess, session, len) != 0) {
+		mbedtls_ssl_session_free(&sess);
+		return XTC_E_INVAL;
+	}
+	/* mbedtls_ssl_set_session copies what it needs, so the local
+	 * session is ours to free either way. */
+	rc = mbedtls_ssl_set_session(&tls->ssl, &sess);
+	mbedtls_ssl_session_free(&sess);
+	return rc == 0 ? XTC_OK : XTC_E_INVAL;
 }
 
 /* -------------------------------------------------------------------------

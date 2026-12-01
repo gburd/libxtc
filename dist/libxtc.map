@@ -246,4 +246,8 @@ XTC_2.4 {
 XTC_2.5 {
 	global:
 		xtc_dns_resolve_deadline;
+		xtc_tls_ctx_set_ticket_keys;
+		xtc_tls_session_get;
+		xtc_tls_session_reused;
+		xtc_tls_session_set;
 } XTC_2.4;

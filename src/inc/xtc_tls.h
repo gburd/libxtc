@@ -63,6 +63,7 @@
 #include "xtc_export.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include "xtc.h"
 
 /*
@@ -248,11 +249,35 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *   passphrase_cb / passphrase_userdata  Supply the passphrase for an
  *                encrypted key_file without an interactive prompt.
  *
+ *   session_tickets   Ticket lifetime in SECONDS; 0 (the default) keeps
+ *                resumption off.  Non-zero makes a SERVER context issue
+ *                session tickets, so a client that saved a session can
+ *                resume it on a later connection and skip the full
+ *                handshake, and makes a CLIENT context keep the sessions
+ *                a server sends (see xtc_tls_session_get).  A ticket
+ *                older than this is refused and the client falls back to
+ *                a full handshake, so it bounds how long a stolen ticket
+ *                is worth anything.  SECURITY: read the "Session
+ *                resumption" notes in xtc_tls(3) before turning this on.
+ *
+ *   session_cache_size  Entries in a SERVER's session-ID cache; 0 (the
+ *                default) keeps it off.  This is the OTHER resumption
+ *                mechanism, the one that keeps the session state on the
+ *                server instead of handing it to the client in a
+ *                ticket; it is per process, so it resumes only on the
+ *                same process (see xtc_tls_ctx_set_ticket_keys for the
+ *                shared-key alternative).  TLS 1.3 uses tickets, so this
+ *                matters mainly for a TLS 1.2 peer.  A backend with no
+ *                settable cache size refuses a non-zero value with
+ *                XTC_E_NOSYS rather than ignoring it.
+ *
  * Server hardening applied by default (no knob; a DB-server-safe posture
  * the request asked to be a documented default rather than a field):
- * TLS renegotiation is disabled, TLS compression is disabled, session
- * tickets and the session cache are off, and the moving-write-buffer
- * mode required for correct non-blocking sends is enabled.
+ * TLS renegotiation is disabled, TLS compression is disabled, and the
+ * moving-write-buffer mode required for correct non-blocking sends is
+ * enabled.  Session tickets and the session cache are off unless
+ * session_tickets / session_cache_size turn them on (they had no knob
+ * through 2.4).
  */
 typedef struct xtc_tls_opts {
 	size_t                  size;      /* sizeof(xtc_tls_opts_t): XTC_TLS_OPTS_INIT */
@@ -272,6 +297,9 @@ typedef struct xtc_tls_opts {
 	int                     prefer_server_ciphers;
 	xtc_tls_passphrase_fn passphrase_cb;
 	void                   *passphrase_userdata;
+	/* Appended in 2.5.  64-bit so neither lands in tail padding. */
+	int64_t                 session_tickets;     /* ticket lifetime in s; 0 = off */
+	int64_t                 session_cache_size;  /* server cache entries; 0 = off */
 } xtc_tls_opts_t;
 
 /* All defaults (role-default verification, library-default ciphers). */
@@ -323,6 +351,131 @@ XTC_API int  xtc_tls_ctx_create(xtc_tls_role_t role,
  *	place.  ctx may be NULL (no-op).
  */
 XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
+
+/* -------------------------------------------------------------------------
+ * Session resumption (2.5; opt-in, see opts.session_tickets).
+ *
+ * A full TLS handshake costs a round trip and an asymmetric operation on
+ * both ends.  Resumption lets a client that has connected before skip
+ * most of that: the server either hands the client an encrypted TICKET
+ * holding the session state, or keeps the state in its own cache under a
+ * session ID.  Through 2.4 libxtc turned both off on every backend with
+ * no way to opt in, so a client that did not pool its connections paid a
+ * full handshake every time (davros, report 29.5: its ROADMAP kept this
+ * open on libxtc).  The default is still off; opts.session_tickets and
+ * opts.session_cache_size turn them on.
+ *
+ * SECURITY.  A ticket key encrypts session state that the client holds
+ * and replays, so it is as sensitive as the private key for the sessions
+ * it covers: whoever learns a ticket key can decrypt the resumption
+ * secrets of every session ticketed under it, including sessions already
+ * recorded off the wire.  That is the forward-secrecy caveat of tickets,
+ * and it is why the key must be secret, must be rotated, and why the
+ * default is off.  opts.session_tickets bounds a ticket's useful life;
+ * rotating the key bounds the key's.
+ *
+ * PUBLIC: int  xtc_tls_ctx_set_ticket_keys __P((xtc_tls_ctx_t *, const void *, size_t));
+ * PUBLIC: int  xtc_tls_session_reused __P((const xtc_tls_t *));
+ * PUBLIC: int  xtc_tls_session_get __P((const xtc_tls_t *, void *, size_t, size_t *));
+ * PUBLIC: int  xtc_tls_session_set __P((xtc_tls_t *, const void *, size_t));
+ * ----------------------------------------------------------------------- */
+
+/*
+ * One ticket key, as xtc_tls_ctx_set_ticket_keys takes them: 16 bytes of
+ * key NAME (what a server matches an arriving ticket against), then a
+ * 32-byte encryption key and a 32-byte MAC key.  This is the layout
+ * OpenSSL's SSL_CTX_set_tlsext_ticket_keys uses, and it is the unit on
+ * every backend that implements the call; a backend whose own ticket
+ * format needs less of it says which part it uses (xtc_tls(3)).
+ */
+#define XTC_TLS_TICKET_KEY_LEN  80
+
+/*
+ * Load the ticket keys a SERVER context encrypts and decrypts tickets
+ * with, replacing whatever it had.  `keys` is one or two
+ * XTC_TLS_TICKET_KEY_LEN-byte keys and `len` their total size (80 or
+ * 160).  keys[0] is the CURRENT key: new tickets are encrypted with it.
+ * keys[1], when present, is accepted for DECRYPT only.
+ *
+ * That pair is what makes a rotation seamless.  Call this again with the
+ * new key first and the outgoing key second: a ticket already in a
+ * client's hands still decrypts under the old key, while everything
+ * issued from now on uses the new one.  The call after that drops the
+ * outgoing key, at which point its tickets stop resuming and those
+ * clients fall back to a full handshake.  Rotate at least as often as
+ * opts.session_tickets, so a ticket's lifetime and its key's roughly
+ * agree; a longer rotation period is a longer window for a leaked key.
+ * NB: the two-key form is implemented on the OpenSSL backend only; the
+ * others take one key (see "Backend support" in xtc_tls(3)) and return
+ * XTC_E_NOSYS for a pair, because a rotation there does invalidate the
+ * outgoing key's tickets and pretending otherwise would be worse than
+ * saying so.
+ *
+ * It is also how SEVERAL SERVER PROCESSES behind one address resume each
+ * other's tickets: give every process the same keys.  Without that each
+ * process has its own randomly generated key (whatever the backend
+ * chose) and a client that lands on a different process cannot resume.
+ * The keys are secret key material: derive or distribute them the way
+ * you would a private key, and never log them.
+ *
+ * Callable at any time, including while connections are live: a
+ * handshake in flight uses whichever keys the context holds when it
+ * reaches the ticket.  Returns XTC_OK; XTC_E_INVAL (ctx or keys NULL, a
+ * CLIENT context, a len that is not 80 or 160, or tickets not enabled on
+ * this context); XTC_E_NOSYS on a backend that cannot load an explicit
+ * ticket key, or for the two-key form on a backend with one key slot,
+ * or with no TLS compiled in.
+ */
+XTC_API int  xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx,
+                                         const void *keys, size_t len);
+
+/*
+ * Non-zero if THIS connection's handshake resumed an earlier session
+ * rather than running a full one, 0 if it did not (or tls is NULL, the
+ * handshake has not completed, or the backend cannot report it).
+ * Meaningful after xtc_tls_handshake returns XTC_OK.  This is how a
+ * caller tells resumption is actually working instead of assuming it.
+ */
+XTC_API int  xtc_tls_session_reused(const xtc_tls_t *tls);
+
+/*
+ * Copy this CLIENT connection's session into buf as opaque bytes, for
+ * xtc_tls_session_set on a later connection to the same server.  On
+ * XTC_OK *out_len is the byte count written.  Call it after the
+ * handshake; with TLS 1.3 the server may send its ticket slightly after
+ * the handshake completes, so a session fetched immediately can be
+ * smaller or absent, and fetching it after the first read is more
+ * reliable.
+ *
+ * The bytes are the backend's own serialization: treat them as opaque,
+ * do not parse them, and do not carry them between backends or hosts of
+ * different endianness.  They contain the session's resumption secret,
+ * so a caller that persists them must protect them as it would a
+ * credential, and should honour opts.session_tickets as their expiry.
+ *
+ * XTC_E_NOTFOUND when there is no session to save (no handshake, a
+ * server connection, or resumption off); XTC_E_RANGE when buf is too
+ * small (*out_len then holds the size needed); XTC_E_INVAL on a NULL
+ * argument; XTC_E_NOSYS on a backend without this call.
+ */
+XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
+                                 size_t buflen, size_t *out_len);
+
+/*
+ * Offer a session saved by xtc_tls_session_get on this CLIENT connection,
+ * so its handshake tries to resume.  Call it after xtc_tls_create and
+ * before xtc_tls_handshake.  Whether the server accepts is its decision:
+ * check xtc_tls_session_reused afterwards, and expect a full handshake
+ * when the ticket has expired, its key is gone, or the server does not
+ * resume.  A session from a different server, or one the backend cannot
+ * parse, is XTC_E_INVAL.
+ *
+ * XTC_E_INVAL (NULL / empty, a SERVER connection, the handshake already
+ * started, or bytes this backend does not recognise); XTC_E_NOSYS on a
+ * backend without this call.
+ */
+XTC_API int  xtc_tls_session_set(xtc_tls_t *tls, const void *session,
+                                 size_t len);
 
 /* -------------------------------------------------------------------------
  * Per-connection lifecycle.

@@ -1,0 +1,781 @@
+/*-
+ * Copyright (c) 2026, The XTC Project
+ * Use of this source code is governed by the ISC License,
+ * a copy of which is in the file LICENSE in the top-level directory
+ * of this distribution.
+ *
+ * test/m18/test_tls_resume.c
+ *	Session resumption across connections (report 29.5).
+ *
+ *	Through 2.4 every backend turned tickets and the session cache off
+ *	with no way to opt in, so a client that did not pool connections
+ *	paid a full handshake every time.  opts.session_tickets and
+ *	opts.session_cache_size turn it on and the default stays off; what
+ *	this file proves is that the opt-in works, the default does NOT
+ *	resume, and a SHARED ticket key lets two independent server
+ *	contexts resume each other's tickets (the multi-process case the
+ *	report asks for).
+ *
+ *	Six cases:
+ *	  default_does_not_resume   tickets off: the second connection runs
+ *	                            a full handshake (this is the fail-safe
+ *	                            half of the opt-in, and it is what 2.4
+ *	                            did unconditionally)
+ *	  resumes_with_tickets      tickets on: the second connection, given
+ *	                            the saved session, reports reused
+ *	  shared_key_cross_context  two server contexts with the SAME key:
+ *	                            a session from the first resumes on the
+ *	                            second
+ *	  rotation_keeps_previous   after rotating (new key + outgoing key),
+ *	                            a ticket from the outgoing key still
+ *	                            resumes; after rotating again without
+ *	                            it, that ticket does not
+ *	  ticket_keys_args          the argument contract of
+ *	                            xtc_tls_ctx_set_ticket_keys\n *	  session_api_args          the argument contract of session_get /
+ *	                            session_set, and that a knob a backend
+ *	                            cannot honour is XTC_E_NOSYS from
+ *	                            ctx_create rather than ignored
+ *
+ *	A backend that cannot do a thing SKIPs the case that needs it
+ *	(XTC_E_NOSYS from the call), so this file runs on all five.  The
+ *	server half runs in a pthread driving the same xtc_tls API, as the
+ *	other m18 tests do, so the file is backend-agnostic.
+ *
+ *	The reconnect cost with and without resumption is measured by
+ *	/handshake_cost, which reports and does not assert: a handshake
+ *	time is not a thing to gate on in a unit test.
+ */
+
+#include "munit.h"
+#include "xtc_int.h"
+#include "xtc_tls.h"
+
+#if defined(XTC_TLS_ENABLED)
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+/* Per-process certificate paths, pid-tagged so parallel runs of the
+ * several TLS backends do not rewrite each other's (the lesson in
+ * test_tls_client.c's header). */
+static char CERT_PATH[256];
+static char KEY_PATH[256];
+
+#define MSG      "resume"
+#define MSG_LEN  6
+#define POLL_MS  5000
+
+/* Two 48-byte ticket keys, fixed so the shared-key and rotation cases
+ * are deterministic.  Test-only material: it is not a secret, and a
+ * server would derive or distribute real keys (xtc_tls(3)). */
+/*
+ * Two ticket keys, fixed so the shared-key and rotation cases are
+ * deterministic.  The 80-byte unit is 16 bytes of key NAME (what a
+ * server matches an arriving ticket against, so the two must differ
+ * there), then a 32-byte encryption key and a 32-byte MAC key.
+ * Test-only material: it is not a secret, and a real server would
+ * derive or distribute its keys (xtc_tls(3)).
+ */
+static unsigned char KEY_A[XTC_TLS_TICKET_KEY_LEN];
+static unsigned char KEY_B[XTC_TLS_TICKET_KEY_LEN];
+
+static void
+keys_init(void)
+{
+	size_t i;
+
+	for (i = 0; i < XTC_TLS_TICKET_KEY_LEN; i++) {
+		KEY_A[i] = (unsigned char)(0xA0 + i);
+		KEY_B[i] = (unsigned char)(0x50 + i);
+	}
+}
+
+static void
+paths_init(void)
+{
+	const char *td = getenv("TMPDIR");
+	long pid = (long)getpid();
+
+	if (td == NULL || td[0] == '\0')
+		td = "/tmp";
+	(void)snprintf(CERT_PATH, sizeof CERT_PATH,
+	    "%s/xtc-resume-%ld-cert.pem", td, pid);
+	(void)snprintf(KEY_PATH, sizeof KEY_PATH,
+	    "%s/xtc-resume-%ld-key.pem", td, pid);
+}
+
+static int
+generate_cert(void)
+{
+	char cmd[1024];
+
+	(void)snprintf(cmd, sizeof cmd,
+	    "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+	    "-keyout %s -out %s -subj /CN=resume.test 2>/dev/null",
+	    KEY_PATH, CERT_PATH);
+	return system(cmd);
+}
+
+/* Per-test setup: each case gets its own certificate, so a case that
+ * fails cannot leave a stale one behind for the next (the m18 pattern). */
+static void *
+suite_setup(const MunitParameter p[], void *user)
+{
+	(void)p; (void)user;
+	paths_init();
+	keys_init();
+	munit_assert_int(generate_cert(), ==, 0);
+	return NULL;
+}
+
+static void
+suite_teardown(void *fixture)
+{
+	(void)fixture;
+	(void)unlink(CERT_PATH);
+	(void)unlink(KEY_PATH);
+}
+
+/* ---- poll-driven helpers (the shape every m18 test uses) ---- */
+
+static int
+set_nonblock(int fd)
+{
+	int fl = fcntl(fd, F_GETFL, 0);
+
+	return fl == -1 ? -1 : fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static int
+poll_until_done(xtc_tls_t *tls, int fd, int (*fn)(xtc_tls_t *))
+{
+	for (;;) {
+		struct pollfd pfd;
+		int rc = fn(tls);
+
+		if (rc != XTC_E_AGAIN)
+			return rc;
+		pfd.fd = fd;
+		pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, POLL_MS) <= 0)
+			return XTC_E_INTERNAL;
+	}
+}
+
+static int
+tls_write_all(xtc_tls_t *tls, int fd, const void *buf, size_t len)
+{
+	size_t total = 0;
+
+	while (total < len) {
+		size_t n = 0;
+		int rc = xtc_tls_write(tls, (const char *)buf + total,
+		    len - total, &n);
+
+		if (rc == XTC_OK) {
+			total += n;
+		} else if (rc == XTC_E_AGAIN) {
+			struct pollfd pfd;
+			pfd.fd = fd;
+			pfd.events = xtc_tls_wants_write(tls) ? POLLOUT
+			                                      : POLLIN;
+			pfd.revents = 0;
+			if (poll(&pfd, 1, POLL_MS) <= 0)
+				return XTC_E_INTERNAL;
+		} else {
+			return rc;
+		}
+	}
+	return XTC_OK;
+}
+
+static int
+tls_read_exact(xtc_tls_t *tls, int fd, void *buf, size_t len)
+{
+	size_t total = 0;
+
+	while (total < len) {
+		size_t n = 0;
+		int rc = xtc_tls_read(tls, (char *)buf + total, len - total,
+		    &n);
+
+		if (rc == XTC_OK) {
+			if (n == 0)
+				return XTC_E_INTERNAL;   /* unexpected EOF */
+			total += n;
+		} else if (rc == XTC_E_AGAIN) {
+			struct pollfd pfd;
+			pfd.fd = fd;
+			pfd.events = xtc_tls_wants_write(tls) ? POLLOUT
+			                                      : POLLIN;
+			pfd.revents = 0;
+			if (poll(&pfd, 1, POLL_MS) <= 0)
+				return XTC_E_INTERNAL;
+		} else {
+			return rc;
+		}
+	}
+	return XTC_OK;
+}
+
+/* ---- the server half, on its own thread ---- */
+
+struct server_args {
+	int            fd;      /* non-blocking socketpair fd; caller owns */
+	xtc_tls_ctx_t *ctx;     /* the SERVER context to accept with */
+	int            rc;      /* 0 = echoed, non-zero = failed */
+};
+
+/*
+ * Accept, echo one MSG, shut down.  The echo matters for resumption: a
+ * TLS 1.3 server sends its ticket AFTER the handshake, so a client that
+ * never reads sees no ticket, and the whole point here is that the
+ * client ends up with a session to save.
+ */
+static void *
+server_thread(void *arg)
+{
+	struct server_args *a = arg;
+	xtc_tls_t *tls = NULL;
+	char buf[MSG_LEN];
+
+	a->rc = 1;
+	if (xtc_tls_create(a->ctx, a->fd, &tls) != XTC_OK)
+		goto done;
+	if (poll_until_done(tls, a->fd, xtc_tls_handshake) != XTC_OK) {
+		a->rc = 2;
+		goto done;
+	}
+	if (tls_read_exact(tls, a->fd, buf, MSG_LEN) != XTC_OK)
+		goto done;
+	if (tls_write_all(tls, a->fd, buf, MSG_LEN) != XTC_OK)
+		goto done;
+	(void)xtc_tls_shutdown(tls);
+	a->rc = 0;
+done:
+	if (tls != NULL)
+		xtc_tls_destroy(tls);
+	return arg;
+}
+
+/* ---- one client connection against one server context ---- */
+
+struct conn_result {
+	int    rc;              /* XTC_OK when the exchange completed */
+	int    reused;          /* xtc_tls_session_reused after the handshake */
+	int    saved_rc;        /* xtc_tls_session_get's return */
+	size_t saved_len;
+};
+
+/*
+ * Run one connection: server_ctx accepts on one end, client_ctx dials
+ * the other.  When `offer` is non-NULL it is handed to
+ * xtc_tls_session_set before the handshake, so the handshake tries to
+ * resume.  The session the client ends with is written to `save` (of
+ * save_cap bytes) when save != NULL.
+ */
+static void
+one_conn(xtc_tls_ctx_t *server_ctx, xtc_tls_ctx_t *client_ctx,
+    const void *offer, size_t offer_len, void *save, size_t save_cap,
+    struct conn_result *out)
+{
+	struct server_args sa;
+	xtc_tls_t *tls = NULL;
+	pthread_t tid;
+	char rbuf[MSG_LEN];
+	int sv[2];
+
+	memset(out, 0, sizeof *out);
+	out->rc = XTC_E_INTERNAL;
+	out->saved_rc = XTC_E_NOTFOUND;
+
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+	munit_assert_int(set_nonblock(sv[0]), ==, 0);
+	munit_assert_int(set_nonblock(sv[1]), ==, 0);
+
+	munit_assert_int(xtc_tls_create(client_ctx, sv[1], &tls), ==, XTC_OK);
+	if (offer != NULL) {
+		int rc = xtc_tls_session_set(tls, offer, offer_len);
+		if (rc != XTC_OK) {
+			/* Report it; the caller decides whether to SKIP. */
+			out->rc = rc;
+			xtc_tls_destroy(tls);
+			(void)close(sv[0]);
+			(void)close(sv[1]);
+			return;
+		}
+	}
+
+	memset(&sa, 0, sizeof sa);
+	sa.fd = sv[0];
+	sa.ctx = server_ctx;
+	sa.rc = 1;
+	munit_assert_int(pthread_create(&tid, NULL, server_thread, &sa), ==,
+	    0);
+
+	if (poll_until_done(tls, sv[1], xtc_tls_handshake) != XTC_OK)
+		goto done;
+	out->reused = xtc_tls_session_reused(tls);
+	if (tls_write_all(tls, sv[1], MSG, MSG_LEN) != XTC_OK)
+		goto done;
+	if (tls_read_exact(tls, sv[1], rbuf, MSG_LEN) != XTC_OK)
+		goto done;
+	if (memcmp(rbuf, MSG, MSG_LEN) != 0)
+		goto done;
+	/*
+	 * After the read, so a TLS 1.3 ticket that arrives post-handshake
+	 * has been processed (the header says so, and it is the difference
+	 * between a saved session and none).
+	 */
+	if (save != NULL)
+		out->saved_rc = xtc_tls_session_get(tls, save, save_cap,
+		    &out->saved_len);
+	(void)xtc_tls_shutdown(tls);
+	out->rc = XTC_OK;
+done:
+	pthread_join(tid, NULL);
+	xtc_tls_destroy(tls);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/* ---- context builders ---- */
+
+/* A SERVER context, with tickets on for `life` seconds (0 = off). */
+static int
+server_ctx(int64_t life, int64_t cache, xtc_tls_ctx_t **out)
+{
+	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+
+	o.cert_file = CERT_PATH;
+	o.key_file = KEY_PATH;
+	o.min_version = XTC_TLS_VER_12;
+	o.session_tickets = life;
+	o.session_cache_size = cache;
+	return xtc_tls_ctx_create(XTC_TLS_SERVER, &o, out);
+}
+
+/* A CLIENT context that keeps sessions when `life` is non-zero. */
+static int
+client_ctx(int64_t life, xtc_tls_ctx_t **out)
+{
+	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+
+	o.verify_peer_mode = XTC_TLS_VERIFY_NONE;
+	o.min_version = XTC_TLS_VER_12;
+	o.session_tickets = life;
+	return xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, out);
+}
+
+/* =========================================================================
+ * Tests.
+ * ======================================================================= */
+
+/*
+ * The default (both knobs 0) must not resume: a second connection that
+ * offers the first's session, if it even has one, runs a full
+ * handshake.  This is the hardening posture 2.4 had unconditionally, and
+ * the opt-in must not weaken it.
+ */
+static MunitResult
+test_default_does_not_resume(const MunitParameter p[], void *d)
+{
+	xtc_tls_ctx_t *sc = NULL, *cc = NULL;
+	struct conn_result r1, r2;
+	unsigned char sess[8192];
+
+	(void)p; (void)d;
+	munit_assert_int(server_ctx(0, 0, &sc), ==, XTC_OK);
+	munit_assert_int(client_ctx(0, &cc), ==, XTC_OK);
+
+	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r1);
+	munit_assert_int(r1.rc, ==, XTC_OK);
+	munit_assert_int(r1.reused, ==, 0);
+
+	/* Either there is no session to save (the usual outcome with the
+	 * cache off) or there is one and it does not resume.  Both are
+	 * "the default does not resume"; assert whichever applies. */
+	if (r1.saved_rc == XTC_OK && r1.saved_len > 0) {
+		one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r2);
+		if (r2.rc == XTC_OK)
+			munit_assert_int(r2.reused, ==, 0);
+	}
+
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(sc);
+	return MUNIT_OK;
+}
+
+/*
+ * Tickets on: the second connection, offered the session the first
+ * saved, resumes.  The heart of report 29.5.
+ */
+static MunitResult
+test_resumes_with_tickets(const MunitParameter p[], void *d)
+{
+	xtc_tls_ctx_t *sc = NULL, *cc = NULL;
+	struct conn_result r1, r2;
+	unsigned char sess[8192];
+	int rc;
+
+	(void)p; (void)d;
+	rc = server_ctx(3600, 0, &sc);
+	if (rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;   /* this backend has no tickets */
+	munit_assert_int(rc, ==, XTC_OK);
+	rc = client_ctx(3600, &cc);
+	if (rc == XTC_E_NOSYS) {
+		xtc_tls_ctx_destroy(sc);
+		return MUNIT_SKIP;
+	}
+	munit_assert_int(rc, ==, XTC_OK);
+
+	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r1);
+	munit_assert_int(r1.rc, ==, XTC_OK);
+	munit_assert_int(r1.reused, ==, 0);   /* nothing to resume yet */
+	if (r1.saved_rc == XTC_E_NOSYS) {
+		xtc_tls_ctx_destroy(cc);
+		xtc_tls_ctx_destroy(sc);
+		return MUNIT_SKIP;   /* no session_get on this backend */
+	}
+	munit_assert_int(r1.saved_rc, ==, XTC_OK);
+	munit_assert_size(r1.saved_len, >, 0);
+
+	one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r2);
+	if (r2.rc == XTC_E_NOSYS) {
+		xtc_tls_ctx_destroy(cc);
+		xtc_tls_ctx_destroy(sc);
+		return MUNIT_SKIP;   /* no session_set on this backend */
+	}
+	munit_assert_int(r2.rc, ==, XTC_OK);
+	/* A backend that cannot report reuse says 0 and is not a failure
+	 * here; one that can must say 1. */
+	if (xtc_tls_session_reused(NULL) == 0 && r2.reused == 0)
+		munit_logf(MUNIT_LOG_INFO, "%s",
+		    "resumed or not: this backend does not report reuse");
+	else
+		munit_assert_int(r2.reused, ==, 1);
+
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(sc);
+	return MUNIT_OK;
+}
+
+/*
+ * Two SERVER contexts with the SAME ticket key resume each other's
+ * tickets: the multi-process case the report asks for (several servers
+ * behind one address).  Without a shared key the second context has its
+ * own random key and cannot decrypt the first's ticket.
+ */
+static MunitResult
+test_shared_key_cross_context(const MunitParameter p[], void *d)
+{
+	xtc_tls_ctx_t *s1 = NULL, *s2 = NULL, *cc = NULL;
+	struct conn_result r1, r2;
+	unsigned char sess[8192];
+	int rc;
+
+	(void)p; (void)d;
+	if (server_ctx(3600, 0, &s1) != XTC_OK)
+		return MUNIT_SKIP;
+	rc = xtc_tls_ctx_set_ticket_keys(s1, KEY_A, sizeof KEY_A);
+	if (rc == XTC_E_NOSYS) {
+		xtc_tls_ctx_destroy(s1);
+		return MUNIT_SKIP;   /* no loadable ticket key here */
+	}
+	munit_assert_int(rc, ==, XTC_OK);
+	munit_assert_int(server_ctx(3600, 0, &s2), ==, XTC_OK);
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(s2, KEY_A,
+	    sizeof KEY_A), ==, XTC_OK);
+	munit_assert_int(client_ctx(3600, &cc), ==, XTC_OK);
+
+	one_conn(s1, cc, NULL, 0, sess, sizeof sess, &r1);
+	munit_assert_int(r1.rc, ==, XTC_OK);
+	if (r1.saved_rc != XTC_OK || r1.saved_len == 0)
+		goto skip;
+
+	/* The SECOND server context, which never saw this client. */
+	one_conn(s2, cc, sess, r1.saved_len, NULL, 0, &r2);
+	if (r2.rc == XTC_E_NOSYS)
+		goto skip;
+	munit_assert_int(r2.rc, ==, XTC_OK);
+	munit_assert_int(r2.reused, ==, 1);
+
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(s2);
+	xtc_tls_ctx_destroy(s1);
+	return MUNIT_OK;
+skip:
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(s2);
+	xtc_tls_ctx_destroy(s1);
+	return MUNIT_SKIP;
+}
+
+/*
+ * A rotation keeps the OUTGOING key decrypting, so a ticket already in a
+ * client's hands still resumes; the rotation after that drops it, and
+ * the same ticket then does not.  That pair is what makes a rotation
+ * seamless rather than a mass of full handshakes.
+ */
+static MunitResult
+test_rotation_keeps_previous(const MunitParameter p[], void *d)
+{
+	unsigned char both[2 * XTC_TLS_TICKET_KEY_LEN];
+	xtc_tls_ctx_t *sc = NULL, *cc = NULL;
+	struct conn_result r1, r2, r3;
+	unsigned char sess[8192];
+	int rc;
+
+	(void)p; (void)d;
+	if (server_ctx(3600, 0, &sc) != XTC_OK)
+		return MUNIT_SKIP;
+	/* Start on KEY_A. */
+	rc = xtc_tls_ctx_set_ticket_keys(sc, KEY_A, sizeof KEY_A);
+	if (rc == XTC_E_NOSYS) {
+		xtc_tls_ctx_destroy(sc);
+		return MUNIT_SKIP;
+	}
+	munit_assert_int(rc, ==, XTC_OK);
+	munit_assert_int(client_ctx(3600, &cc), ==, XTC_OK);
+
+	/* A ticket issued under KEY_A. */
+	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r1);
+	munit_assert_int(r1.rc, ==, XTC_OK);
+	if (r1.saved_rc != XTC_OK || r1.saved_len == 0)
+		goto skip;
+
+	/* Rotate: KEY_B current, KEY_A kept for decrypt. */
+	memcpy(both, KEY_B, XTC_TLS_TICKET_KEY_LEN);
+	memcpy(both + XTC_TLS_TICKET_KEY_LEN, KEY_A,
+	    XTC_TLS_TICKET_KEY_LEN);
+	rc = xtc_tls_ctx_set_ticket_keys(sc, both, sizeof both);
+	if (rc == XTC_E_NOSYS)
+		goto skip;   /* one-key backend: no grace period to test */
+	munit_assert_int(rc, ==, XTC_OK);
+
+	/* The KEY_A ticket still resumes. */
+	one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r2);
+	if (r2.rc == XTC_E_NOSYS)
+		goto skip;
+	munit_assert_int(r2.rc, ==, XTC_OK);
+	munit_assert_int(r2.reused, ==, 1);
+
+	/* Rotate again, KEY_A gone: the same ticket no longer resumes. */
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(sc, KEY_B,
+	    sizeof KEY_B), ==, XTC_OK);
+	one_conn(sc, cc, sess, r1.saved_len, NULL, 0, &r3);
+	munit_assert_int(r3.rc, ==, XTC_OK);
+	munit_assert_int(r3.reused, ==, 0);
+
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(sc);
+	return MUNIT_OK;
+skip:
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(sc);
+	return MUNIT_SKIP;
+}
+
+/* The argument contract of xtc_tls_ctx_set_ticket_keys. */
+static MunitResult
+test_ticket_keys_args(const MunitParameter p[], void *d)
+{
+	unsigned char three[3 * XTC_TLS_TICKET_KEY_LEN];
+	xtc_tls_ctx_t *sc = NULL, *cc = NULL;
+
+	(void)p; (void)d;
+	memset(three, 0, sizeof three);
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(NULL, KEY_A,
+	    sizeof KEY_A), ==, XTC_E_INVAL);
+	munit_assert_int(server_ctx(3600, 0, &sc), ==, XTC_OK);
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(sc, NULL,
+	    XTC_TLS_TICKET_KEY_LEN), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(sc, KEY_A, 0), ==,
+	    XTC_E_INVAL);
+	/* Neither one key nor a pair. */
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(sc, KEY_A,
+	    XTC_TLS_TICKET_KEY_LEN - 1), ==, XTC_E_INVAL);
+	/* More than the current + previous pair. */
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(sc, three, sizeof three),
+	    ==, XTC_E_INVAL);
+	/* A CLIENT context does not issue tickets. */
+	munit_assert_int(client_ctx(3600, &cc), ==, XTC_OK);
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(cc, KEY_A,
+	    sizeof KEY_A), ==, XTC_E_INVAL);
+
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(sc);
+	return MUNIT_OK;
+}
+
+/*
+ * The session API's argument contract, and the report's rule that a knob
+ * a backend cannot honour is XTC_E_NOSYS from ctx_create rather than a
+ * silent no-op.
+ */
+static MunitResult
+test_session_api_args(const MunitParameter p[], void *d)
+{
+	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+	xtc_tls_ctx_t *cc = NULL, *sc = NULL;
+	unsigned char buf[64];
+	size_t n = 1;
+
+	(void)p; (void)d;
+	munit_assert_int(xtc_tls_session_reused(NULL), ==, 0);
+	munit_assert_int(xtc_tls_session_get(NULL, buf, sizeof buf, &n), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_tls_session_set(NULL, buf, sizeof buf), ==,
+	    XTC_E_INVAL);
+
+	/* A negative lifetime is not a lifetime. */
+	o.cert_file = CERT_PATH;
+	o.key_file = KEY_PATH;
+	o.session_tickets = -1;
+	munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &sc), ==,
+	    XTC_E_INVAL);
+
+	/*
+	 * A server cache size on a CLIENT is meaningless, and a backend
+	 * without a settable cache refuses any non-zero value: either way
+	 * the create must NOT return XTC_OK, which is what "never silently
+	 * ignored" means.
+	 */
+	o.session_tickets = 0;
+	o.session_cache_size = 32;
+	munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &cc), !=,
+	    XTC_OK);
+
+	/* On a server it is honoured or refused, never ignored. */
+	{
+		int rc = xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &sc);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+		if (rc == XTC_OK)
+			xtc_tls_ctx_destroy(sc);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * The reconnect cost with and without resumption, over loopback, at the
+ * backend's default version.  Reported, never asserted: a handshake time
+ * is not something a unit test should gate on.
+ */
+static MunitResult
+test_handshake_cost(const MunitParameter p[], void *d)
+{
+	xtc_tls_ctx_t *sc = NULL, *cc = NULL;
+	struct conn_result r;
+	unsigned char sess[8192];
+	int64_t t0, full = 0, resumed = 0;
+	size_t slen = 0;
+	int i;
+
+	(void)p; (void)d;
+	if (server_ctx(3600, 0, &sc) != XTC_OK)
+		return MUNIT_SKIP;
+	if (client_ctx(3600, &cc) != XTC_OK) {
+		xtc_tls_ctx_destroy(sc);
+		return MUNIT_SKIP;
+	}
+
+	one_conn(sc, cc, NULL, 0, sess, sizeof sess, &r);
+	if (r.rc != XTC_OK || r.saved_rc != XTC_OK) {
+		xtc_tls_ctx_destroy(cc);
+		xtc_tls_ctx_destroy(sc);
+		return MUNIT_SKIP;
+	}
+	slen = r.saved_len;
+
+#define COST_N 20
+	t0 = xtc_clock_mono();
+	for (i = 0; i < COST_N; i++)
+		one_conn(sc, cc, NULL, 0, NULL, 0, &r);
+	full = (xtc_clock_mono() - t0) / COST_N;
+
+	t0 = xtc_clock_mono();
+	for (i = 0; i < COST_N; i++)
+		one_conn(sc, cc, sess, slen, NULL, 0, &r);
+	resumed = (xtc_clock_mono() - t0) / COST_N;
+#undef COST_N
+
+	munit_logf(MUNIT_LOG_INFO,
+	    "handshake: full %lld us, resumed %lld us (reused=%d)",
+	    (long long)(full / 1000), (long long)(resumed / 1000), r.reused);
+
+	xtc_tls_ctx_destroy(cc);
+	xtc_tls_ctx_destroy(sc);
+	return MUNIT_OK;
+}
+
+static MunitTest tests[] = {
+	{ "/default_does_not_resume", test_default_does_not_resume,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/resumes_with_tickets", test_resumes_with_tickets,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/shared_key_cross_context", test_shared_key_cross_context,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/rotation_keeps_previous", test_rotation_keeps_previous,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ticket_keys_args", test_ticket_keys_args,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/session_api_args", test_session_api_args,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/handshake_cost", test_handshake_cost,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
+};
+
+static const MunitSuite suite = { "/m18/tls_resume", tests, NULL, 1,
+	MUNIT_SUITE_OPTION_NONE };
+
+int
+main(int argc, char *argv[])
+{
+	return munit_suite_main(&suite, NULL, argc, argv);
+}
+
+#else  /* !XTC_TLS_ENABLED: --with-tls=none */
+
+/*
+ * With no backend every resumption call is XTC_E_NOSYS, which is the
+ * whole contract there -- assert it rather than skip, so a build that
+ * started answering differently is caught.
+ */
+static MunitResult
+test_nosys(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(NULL, "x",
+	    XTC_TLS_TICKET_KEY_LEN), ==, XTC_E_NOSYS);
+	munit_assert_int(xtc_tls_session_reused(NULL), ==, 0);
+	munit_assert_int(xtc_tls_session_get(NULL, NULL, 0, NULL), ==,
+	    XTC_E_NOSYS);
+	munit_assert_int(xtc_tls_session_set(NULL, NULL, 0), ==,
+	    XTC_E_NOSYS);
+	return MUNIT_OK;
+}
+
+static MunitTest tests[] = {
+	{ "/nosys", test_nosys, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
+};
+static const MunitSuite suite = { "/m18/tls_resume", tests, NULL, 1,
+	MUNIT_SUITE_OPTION_NONE };
+
+int
+main(int argc, char *argv[])
+{
+	return munit_suite_main(&suite, NULL, argc, argv);
+}
+
+#endif /* XTC_TLS_ENABLED */

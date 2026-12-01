@@ -698,6 +698,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_tls_server \
 		  test_tls_ktls \
 		  test_tls_client \
+		  test_tls_resume \
 		  test_inject_races \
 		  $(XTC_EXAMPLE_TESTS_C)
 
@@ -2718,6 +2719,12 @@ test_tls_client: $(srcdir)/../test/m18/test_tls_client.c \
 		$(srcdir)/../test/m18/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m18 \
 		-o $@ $(srcdir)/../test/m18/test_tls_client.c \
+		$(srcdir)/../test/m18/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_tls_resume: $(srcdir)/../test/m18/test_tls_resume.c \
+		$(srcdir)/../test/m18/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m18 \
+		-o $@ $(srcdir)/../test/m18/test_tls_resume.c \
 		$(srcdir)/../test/m18/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 # PBT tests.  Build against the optional hegel-c library when

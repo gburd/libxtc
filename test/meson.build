@@ -74,6 +74,7 @@ munit_tests = [
   ['otp_gen_server_phase2', 'otp'], ['otp_supervisor', 'otp'],
   # M18 TLS
   ['tls_basic', 'm18'], ['tls_server', 'm18'], ['tls_ktls', 'm18'], ['tls_client', 'm18'],
+  ['tls_resume', 'm18'],
 ]
 
 # Tests that additionally need -I test/include (io backends' pipe compat,

@@ -70,6 +70,8 @@
 
 #if defined(XTC_TLS_BACKEND_GNUTLS)
 
+#include "preempt_int.h"   /* __xtc_mtx_*: preemption-safe raw mutex */
+
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -88,6 +90,17 @@ struct xtc_tls_ctx {
 	gnutls_datum_t                   *alpn;         /* NULL if unset */
 	unsigned int                      alpn_count;
 	xtc_tls_verify_mode_t             verify;       /* resolved; never DEFAULT */
+	/*
+	 * Session resumption (2.5).  GnuTLS arms tickets per SESSION, not
+	 * per credentials object, so the ctx holds what xtc_tls_create
+	 * applies.  ticket_key is the key the server encrypts tickets with:
+	 * generated on first use, or replaced wholesale by
+	 * xtc_tls_ctx_set_ticket_keys.  ticket_lock guards it, because a
+	 * rotation may land while another thread is in xtc_tls_create.
+	 */
+	int64_t                           ticket_life;  /* seconds; 0 = off */
+	gnutls_datum_t                    ticket_key;   /* .data NULL = none */
+	pthread_mutex_t                   ticket_lock;
 };
 
 
@@ -297,8 +310,30 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
+	(void)pthread_mutex_init(&c->ticket_lock, NULL);
+	/*
+	 * Session resumption (2.5, report 29.5).  GnuTLS has tickets (armed
+	 * per session in xtc_tls_create) but its server session CACHE is a
+	 * set of database callbacks the caller must implement, with no
+	 * "cache N entries" knob, so opts.session_cache_size is refused
+	 * rather than ignored.
+	 */
+	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK) {
+		(void)pthread_mutex_destroy(&c->ticket_lock);
+		__os_free(c);
+		return rc;
+	}
+	if (opts != NULL) {
+		if (opts->session_tickets < 0) {
+			(void)pthread_mutex_destroy(&c->ticket_lock);
+			__os_free(c);
+			return XTC_E_INVAL;
+		}
+		c->ticket_life = opts->session_tickets;
+	}
 
 	if (gnutls_certificate_allocate_credentials(&c->cred) != 0) {
+		(void)pthread_mutex_destroy(&c->ticket_lock);
 		__os_free(c);
 		return XTC_E_NOMEM;
 	}
@@ -358,6 +393,7 @@ fail:
 	if (c->priority != NULL)
 		__os_free(c->priority);
 	alpn_free(c->alpn, c->alpn_count);
+	(void)pthread_mutex_destroy(&c->ticket_lock);
 	__os_free(c);
 	return rc;
 }
@@ -370,9 +406,135 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 	alpn_free(ctx->alpn, ctx->alpn_count);
 	if (ctx->priority != NULL)
 		__os_free(ctx->priority);
+	if (ctx->ticket_key.data != NULL)
+		gnutls_free(ctx->ticket_key.data);
+	(void)pthread_mutex_destroy(&ctx->ticket_lock);
 	if (ctx->cred != NULL)
 		gnutls_certificate_free_credentials(ctx->cred);
 	__os_free(ctx);
+}
+
+/* -------------------------------------------------------------------------
+ * Session resumption (2.5, report 29.5).
+ *
+ * GnuTLS does tickets per SESSION: a server hands
+ * gnutls_session_ticket_enable_server the key it encrypts tickets with,
+ * which is why the key lives on the ctx and xtc_tls_create applies it.
+ * The key is generated on first use rather than at ctx_create, so a
+ * caller that sets its own with xtc_tls_ctx_set_ticket_keys before the
+ * first connection never pays for one it discards.
+ *
+ * Unlike OpenSSL, GnuTLS takes ONE key: it has no previous-key slot, so
+ * a rotation here does invalidate the tickets issued under the outgoing
+ * key, and those clients fall back to a full handshake.  That is a
+ * documented difference, not a silent one (xtc_tls(3), "Backend
+ * support").
+ * ----------------------------------------------------------------------- */
+
+/* Make sure ctx->ticket_key holds a key.  Idempotent. */
+static int
+gnutls_ticket_key_ready(xtc_tls_ctx_t *ctx)
+{
+	int rc = XTC_OK;
+
+	(void)__xtc_mtx_lock(&ctx->ticket_lock);
+	if (ctx->ticket_key.data == NULL &&
+	    gnutls_session_ticket_key_generate(&ctx->ticket_key) !=
+	    GNUTLS_E_SUCCESS)
+		rc = XTC_E_INTERNAL;
+	(void)__xtc_mtx_unlock(&ctx->ticket_lock);
+	return rc;
+}
+
+int
+xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
+{
+	gnutls_datum_t k;
+	void *copy;
+
+	if (ctx == NULL || keys == NULL || len == 0 ||
+	    len % XTC_TLS_TICKET_KEY_LEN != 0 ||
+	    len > 2 * XTC_TLS_TICKET_KEY_LEN)
+		return XTC_E_INVAL;
+	if (ctx->role != XTC_TLS_SERVER)
+		return XTC_E_INVAL;
+	/*
+	 * GnuTLS has one key slot, so only the CURRENT key (keys[0]) can be
+	 * honoured; a caller that passed a previous key as well gets the
+	 * rotation it asked for, minus the grace period for tickets already
+	 * issued.  Taking keys[0] and ignoring keys[1] silently would be the
+	 * wrong half of the contract, so refuse the two-key form here and
+	 * let the caller rotate with one key at a time.
+	 */
+	if (len != XTC_TLS_TICKET_KEY_LEN)
+		return XTC_E_NOSYS;
+	/* The datum must outlive every session that uses it, and GnuTLS
+	 * does not copy it, so the ctx owns a copy. */
+	if ((copy = gnutls_malloc(len)) == NULL)
+		return XTC_E_NOMEM;
+	memcpy(copy, keys, len);
+	k.data = copy;
+	k.size = (unsigned int)len;
+	(void)__xtc_mtx_lock(&ctx->ticket_lock);
+	/*
+	 * A session already created keeps the key it was given (GnuTLS read
+	 * it at enable time), so freeing the old datum here is safe only
+	 * because gnutls_session_ticket_enable_server COPIES the key into
+	 * the session.  It does (lib/session_ticket.c), which is what makes
+	 * a rotation on a live context safe.
+	 */
+	if (ctx->ticket_key.data != NULL)
+		gnutls_free(ctx->ticket_key.data);
+	ctx->ticket_key = k;
+	(void)__xtc_mtx_unlock(&ctx->ticket_lock);
+	return XTC_OK;
+}
+
+int
+xtc_tls_session_reused(const xtc_tls_t *tls)
+{
+	if (tls == NULL || tls->session == NULL)
+		return 0;
+	return gnutls_session_is_resumed(tls->session) != 0 ? 1 : 0;
+}
+
+int
+xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
+    size_t *out_len)
+{
+	gnutls_datum_t d;
+
+	if (tls == NULL || buf == NULL || out_len == NULL)
+		return XTC_E_INVAL;
+	*out_len = 0;
+	if (tls->session == NULL || tls->ctx == NULL)
+		return XTC_E_INVAL;
+	if (tls->ctx->role != XTC_TLS_CLIENT)
+		return XTC_E_NOTFOUND;
+	if (gnutls_session_get_data2(tls->session, &d) != GNUTLS_E_SUCCESS)
+		return XTC_E_NOTFOUND;
+	*out_len = d.size;
+	if (d.size > buflen) {
+		gnutls_free(d.data);
+		return XTC_E_RANGE;
+	}
+	memcpy(buf, d.data, d.size);
+	gnutls_free(d.data);
+	return XTC_OK;
+}
+
+int
+xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
+{
+	if (tls == NULL || session == NULL || len == 0)
+		return XTC_E_INVAL;
+	if (tls->session == NULL || tls->ctx == NULL ||
+	    tls->ctx->role != XTC_TLS_CLIENT || tls->handshake_done)
+		return XTC_E_INVAL;
+	if (gnutls_session_set_data(tls->session, session, len) !=
+	    GNUTLS_E_SUCCESS)
+		return XTC_E_INVAL;
+	return XTC_OK;
 }
 
 /* -------------------------------------------------------------------------
@@ -450,6 +612,33 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 		gnutls_certificate_server_set_request(t->session,
 		    ctx->verify == XTC_TLS_VERIFY_REQUEST ? GNUTLS_CERT_REQUEST
 		                                          : GNUTLS_CERT_REQUIRE);
+
+	/* Session resumption (2.5): GnuTLS arms tickets per session.  A
+	 * server needs the ticket key, generated on first use under the
+	 * lock so concurrent creates share one; a client only asks for
+	 * tickets and keeps what arrives. */
+	if (ctx->ticket_life > 0) {
+		if (ctx->role == XTC_TLS_SERVER) {
+			if ((rc = gnutls_ticket_key_ready(ctx)) != XTC_OK) {
+				gnutls_deinit(t->session);
+				__os_free(t);
+				return rc;
+			}
+			(void)__xtc_mtx_lock(&ctx->ticket_lock);
+			rc = gnutls_session_ticket_enable_server(t->session,
+			    &ctx->ticket_key);
+			(void)__xtc_mtx_unlock(&ctx->ticket_lock);
+			if (rc != GNUTLS_E_SUCCESS)
+				goto fail;
+			/* The lifetime GnuTLS puts in the ticket and ages a
+			 * resumed session out at. */
+			gnutls_db_set_cache_expiration(t->session,
+			    (int)ctx->ticket_life);
+		} else if (gnutls_session_ticket_enable_client(t->session) !=
+		    GNUTLS_E_SUCCESS) {
+			goto fail;
+		}
+	}
 
 	if ((rc = __xtc_tls_fd_bind(fd, t)) != XTC_OK) {
 		xtc_tls_destroy(t);
