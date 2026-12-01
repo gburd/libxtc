@@ -1683,6 +1683,7 @@ struct win_reader_ctx {
 	SOCKET     sock;
 	xtc_pid_t  root;
 	int stop;
+	int       *parent_gone;   /* win_pdeath_ctx.parent_gone */
 };
 
 static DWORD WINAPI
@@ -1724,31 +1725,37 @@ done:
 	 * Windows half of the same defect.
 	 *
 	 * The root is killed with NOCONNECTION as reason and kind, which
-	 * ends the loop and the process.  A root that traps exits receives
-	 * it as a message and may clean up inside the bound that
-	 * child_watch_parent has been enforcing since start-up.
-	 *
-	 * xtc_exit_pid rather than a link: this is an OS thread, not a proc,
-	 * so it has no fate of its own to link and cannot call
-	 * __xtc_exit_self_kind.  xtc_exit_pid is the cross-thread way to end
-	 * a proc, and the reason it carries is what the root's monitors see
-	 * -- so win_rootmon_proc decodes NOCONNECTION from the root's DOWN
-	 * and the process exits with it, without this thread touching
-	 * child_main's stack.  The wake stays after it, for a root parked
-	 * somewhere the kill cannot unwind.
+	 * This thread only RAISES A FLAG; win_pdeath_proc, on the loop
+	 * thread, is what exits with NOCONNECTION so the link carries the
+	 * reason to the root.  A kill from here would not: xtc_exit_pid
+	 * ignores xtc_proc_trap_exit, so a root that wants to clean up
+	 * would be unwound without the chance (measured; see
+	 * win_pdeath_proc).  The wake after it cuts short the slice that
+	 * proc is sleeping in.  child_watch_parent has been enforcing the
+	 * 2 s bound since start-up, so this path cannot hang either.
 	 */
 	if (!xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst)) {
 		/* Tell the watch thread the parent has gone, so its bound
-		 * starts running now. */
+		 * starts running now, and the monitor proc, which performs
+		 * the linked NOCONNECTION exit on the loop thread. */
 		xtc_atomic_store_i32(&__xproc_win_parent_gone, 1,
 		    xtc_mo_release);
-		(void)xtc_exit_pid(r->root, XTC_DOWN_KIND_NOCONNECTION);
+		if (r->parent_gone != NULL)
+			xtc_atomic_store_i32(r->parent_gone, 1,
+			    xtc_mo_release);
 	}
+	/* Nudge the loop so the monitor proc's slice ends at once rather
+	 * than after its timeout. */
 	(void)xtc_proc_wake(r->root);
 	return 0;
 }
 
-/* Monitor proc: watch the root, stop the loop when it exits. */
+/*
+ * Monitor proc: watch the root, record its exit reason, stop the loop.
+ * It does NOT link the root: it has to outlive the root's exit in order
+ * to report it, and a link would kill it (or, trapping, complicate the
+ * one job it has).
+ */
 struct win_rootmon_ctx { xtc_pid_t root; xtc_loop_t *loop; int *exit_code; };
 static void
 win_rootmon_proc(void *a)
@@ -1766,12 +1773,71 @@ win_rootmon_proc(void *a)
 	(void)xtc_loop_stop(m->loop);
 }
 
+/*
+ * Parent-death proc: the Windows counterpart of the POSIX pump's exit
+ * path (report 28).  It LINKS the root and, when the reader thread says
+ * the parent has gone, exits with XTC_DOWN_KIND_NOCONNECTION as reason
+ * and kind.  The link then does exactly what it does on POSIX: a root
+ * that does not trap exits is killed with that reason, and one that
+ * called xtc_proc_trap_exit(1) receives an 'E' it can decode and clean
+ * up from.
+ *
+ * It exists as its own proc because the two jobs have incompatible
+ * lifetimes.  The monitor above must OUTLIVE the root to report its exit
+ * code; this one must DIE to deliver the parent's death through the
+ * link.  One proc cannot do both, and the alternatives are worse:
+ *
+ *   - A kill from the reader thread (xtc_exit_pid) ignores
+ *     xtc_proc_trap_exit, which governs a linked peer's exit only (see
+ *     proc.c's link walk).  Measured on Windows: the child died
+ *     promptly but its root never received NOCONNECTION, and the kill's
+ *     reason became the process's exit code -- 4 whatever the root did,
+ *     on x64 every run and on ARM64 only sometimes, so a
+ *     timing-dependent wrong answer.
+ *   - Having the monitor proc exit instead loses the root's exit code,
+ *     since nothing is then left to read its DOWN.
+ *
+ * Trapping exits here keeps the link one-directional in effect: the
+ * root's own exit arrives as a message this proc ignores on its way
+ * out, rather than killing it early.
+ */
+struct win_pdeath_ctx { xtc_pid_t root; int parent_gone; };
+
+static void
+win_pdeath_proc(void *a)
+{
+	struct win_pdeath_ctx *m = a;
+
+#ifdef XTC_HAVE_PROC_TRAP_EXIT
+	(void)xtc_proc_trap_exit(1);
+#endif
+	(void)xtc_link(m->root);
+	/* Short slices: the flag is set by a thread, not a message, so
+	 * there is nothing to park on.  20 ms matches the slice the POSIX
+	 * pump uses for the same purpose. */
+	while (!xtc_atomic_load_i32(&m->parent_gone, xtc_mo_acquire)) {
+		void *msg = NULL;
+		size_t n = 0;
+		if (xtc_recv(&msg, &n, 20LL * 1000 * 1000) == XTC_OK) {
+			/* The root exited first (the ordinary case): its 'E'
+			 * lands here because of the link.  Nothing to do --
+			 * the monitor proc reports the status and stops the
+			 * loop, and this proc simply leaves. */
+			if (msg) __os_free(msg);
+			return;
+		}
+	}
+	(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
+	    XTC_DOWN_KIND_NOCONNECTION);
+}
+
 int
 xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 {
 	xtc_loop_t *loop = NULL;
 	struct child_root_ctx rctx;
 	struct win_rootmon_ctx mctx;
+	struct win_pdeath_ctx pctx;
 	struct win_reader_ctx *rctxp = NULL;
 	xtc_pid_t root;
 	HANDLE reader = NULL;
@@ -1822,10 +1888,19 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 		return 4;
 	}
 	/* Monitor the root so the loop stops when it exits. */
+	memset(&mctx, 0, sizeof mctx);
 	mctx.root = root; mctx.loop = loop; mctx.exit_code = &exit_code;
 	if (xtc_proc_spawn(loop, win_rootmon_proc, &mctx, NULL, NULL) != XTC_OK) {
 		xtc_loop_destroy(loop);
 		return 5;
+	}
+	/* The parent-death side (report 28): links the root and exits with
+	 * NOCONNECTION when the reader thread reports the parent gone. */
+	memset(&pctx, 0, sizeof pctx);
+	pctx.root = root;
+	if (xtc_proc_spawn(loop, win_pdeath_proc, &pctx, NULL, NULL) != XTC_OK) {
+		xtc_loop_destroy(loop);
+		return 7;
 	}
 	/* Start the blocking control-socket reader on its own OS thread. */
 	if (__os_calloc(1, sizeof *rctxp, (void **)&rctxp) != XTC_OK) {
@@ -1834,6 +1909,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	}
 	rctxp->sock = (SOCKET)ctrl_fd;
 	rctxp->root = root;
+	rctxp->parent_gone = &pctx.parent_gone;
 	reader = CreateThread(NULL, 0, win_reader_thread, rctxp, 0, NULL);
 
 	(void)xtc_loop_run(loop);
