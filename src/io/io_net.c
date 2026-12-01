@@ -1008,6 +1008,10 @@ xtc_net_udp_sendto(int fd, const void *buf, size_t len,
 	char portbuf[16];
 	int rc;
 	ssize_t n;
+	/* fd came from a creating call, so Winsock is up by the time a
+	 * caller can reach this; the macro is here for symmetry so the
+	 * lookup below never depends on that (report 29.2). */
+	WSA_INIT_ONCE();
 	if (buf == NULL || host == NULL) return XTC_E_INVAL;
 	memset(&hints, 0, sizeof hints);
 	hints.ai_socktype = SOCK_DGRAM;
@@ -1220,6 +1224,13 @@ xtc_dns_resolve(const char *hostname, int port,
 	char portbuf[16];
 	int rc;
 	int af;
+	/* The one public entry here that takes no fd, so it can be a
+	 * process's FIRST network call.  Without this, Windows answered the
+	 * getaddrinfo below with WSANOTINITIALISED, which arrived as
+	 * XTC_E_INVAL -- the same code as an unknown name (report 29.2:
+	 * davros resolves --host before it binds, so its check fell back to
+	 * judging the text). */
+	WSA_INIT_ONCE();
 	if (hostname == NULL || out_addr == NULL || out_addr_size == 0)
 		return XTC_E_INVAL;
 	switch (fam) {

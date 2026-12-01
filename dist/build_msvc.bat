@@ -140,7 +140,7 @@ rem         needs <sys/wait.h>).  Each has its own main() and exits 0
 rem         on pass. ---
 echo [4c/5] cl msvc standalone drivers
 set MSVC_DRV_FAIL=
-for %%T in (test_alarm_shim) do call :run_msvc_drv %%T
+for %%T in (test_alarm_shim test_dns_winsock) do call :run_msvc_drv %%T
 if not "!MSVC_DRV_FAIL!"=="" (
   echo   [msvc] FAILING:!MSVC_DRV_FAIL!
   goto :fail

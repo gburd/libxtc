@@ -681,6 +681,27 @@ run behind them, made on a native x86-64 musl toolchain (nixpkgs
   musl build still selects the builtin `_Unwind_Backtrace` tier, which
   also passes there.
 
+## FIXED (2.5.0, 2.1.9): `xtc_dns_resolve` did not start Winsock
+
+Every other Winsock-using entry in `src/io/io_net.c` starts Winsock on
+its first call, so a program linked against libxtc never calls
+`WSAStartup` itself.  `xtc_dns_resolve` went straight to `getaddrinfo`,
+so a process whose FIRST network call it was got `WSANOTINITIALISED`
+and saw `XTC_E_INVAL` -- the code an unknown name returns, which left
+the caller unable to tell a resolver failure from an un-started
+library.  The consumer that found it (davros, report 29.2) resolves its
+`--host` argument before it binds, to decide whether the address is
+loopback, and on Windows fell back to judging the configured text.
+Every release through 2026.11.29 and 2.1.8 is affected.
+`xtc_dns_resolve` now calls the same once-only start-up as its
+neighbours, and `xtc_net_udp_sendto` does too for symmetry (its `fd`
+argument meant Winsock was already up there).  Only Windows was
+affected; on POSIX the start-up is a no-op.
+`test/msvc/test_dns_winsock.c` is a standalone MSVC driver that
+resolves `localhost` as a fresh process's first network call, which
+Winsock's process-wide one-shot start-up requires: it fails before the
+fix and passes after.
+
 ## FIXED (2.4.0, 2.1.8): a fiber that died inside an RCU read side held every grace period
 
 A proc that was killed (`xtc_exit_pid`), exited (`xtc_exit_self`) or

@@ -384,6 +384,19 @@ emulated via
 event ports backend.
 .It Windows
 Winsock2; UDS not supported.  TCP only.
+Winsock is started by the first call in this API that needs it, so a
+program never calls
+.Fn WSAStartup
+itself.
+Through 2.4
+.Fn xtc_dns_resolve
+was the exception: a process whose first network call it was got
+.Dv WSANOTINITIALISED
+from
+.Xr getaddrinfo 3 ,
+reported as
+.Dv XTC_E_INVAL ,
+the same code an unknown name returns.
 .El
 .Ss Keepalive across platforms
 The keepalive knobs are spelled differently on each OS, and through 2.3
