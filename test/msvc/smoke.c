@@ -196,6 +196,73 @@ smoke_aio_multi_proc(void *arg)
 	(void)xtc_exit_self(0);
 }
 
+/* ---- scenario 1c: batched positioned reads (xtc_aio_preadn) ---------
+ *
+ * xtc_aio_preadn is declared on every platform, so it must work here
+ * too: on Windows it takes the blocking-pool path (the IOCP backend's
+ * native submit is per op), and that path is the one this checks.  One
+ * call reads SMOKE_AIO_N blocks written at distinct offsets, in a
+ * scrambled request order and with a distinct length per request, so a
+ * result landing on the wrong request shows as a wrong count and wrong
+ * bytes rather than passing silently. */
+static volatile int s_preadn_ok;
+static int s_preadn_fd;
+static void
+smoke_preadn_proc(void *arg)
+{
+	xtc_aio_req_t req[SMOKE_AIO_N];
+	char bufs[SMOKE_AIO_N][SMOKE_AIO_BLK];
+	char want[SMOKE_AIO_BLK];
+	int i, b, n;
+	(void)arg;
+
+	for (i = 0; i < SMOKE_AIO_N; i++) {
+		memset(want, (int)(0x61 + i), sizeof want);
+		n = xtc_aio_pwrite(s_preadn_fd, want, (uint32_t)sizeof want,
+		    (int64_t)i * SMOKE_AIO_BLK);
+		if (n != (int)sizeof want) { (void)xtc_exit_self(1); return; }
+	}
+	(void)xtc_aio_fdatasync(s_preadn_fd);
+
+	for (i = 0; i < SMOKE_AIO_N; i++) {
+		b = (i * 3 + 1) % SMOKE_AIO_N;
+		memset(&req[i], 0, sizeof req[i]);
+		req[i].size = sizeof req[i];
+		req[i].fd = s_preadn_fd;
+		req[i].buf = bufs[i];
+		req[i].len = (uint32_t)(SMOKE_AIO_BLK - i * 8);
+		req[i].off = (int64_t)b * SMOKE_AIO_BLK;
+		memset(bufs[i], 0, sizeof bufs[i]);
+	}
+	if (xtc_aio_preadn(req, SMOKE_AIO_N) != XTC_OK) {
+		(void)xtc_exit_self(2);
+		return;
+	}
+	for (i = 0; i < SMOKE_AIO_N; i++) {
+		b = (i * 3 + 1) % SMOKE_AIO_N;
+		if (req[i].res != (int64_t)req[i].len) {
+			(void)xtc_exit_self(3);
+			return;
+		}
+		memset(want, (int)(0x61 + b), sizeof want);
+		if (memcmp(bufs[i], want, (size_t)req[i].len) != 0) {
+			(void)xtc_exit_self(4);
+			return;
+		}
+	}
+	/* An invalid request must fail the whole call with nothing
+	 * submitted, which the untouched res of a good one shows. */
+	req[2].fd = -1;
+	req[0].res = -4242;
+	if (xtc_aio_preadn(req, SMOKE_AIO_N) != XTC_E_INVAL ||
+	    req[0].res != -4242) {
+		(void)xtc_exit_self(5);
+		return;
+	}
+	s_preadn_ok = 1;
+	(void)xtc_exit_self(0);
+}
+
 /* ---- scenario 2: cross-thread wakeup coalescing ---------------------
  *
  * N worker procs each block in xtc_recv(-1) on their own mailbox; a
@@ -651,6 +718,38 @@ main(int argc, char **argv)
 		(void)DeleteFileA(path);
 		printf("  ok   native IOCP file AIO: %d overlapped pwrite/pread"
 		    " ops at distinct offsets\n", SMOKE_AIO_N);
+	}
+
+	/* --- xtc_aio_preadn: n positioned reads in one call.  On Windows
+	 * this takes the blocking-pool path, which is what it checks. --- */
+	{
+		xtc_loop_t *loop = NULL;
+		xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
+		xtc_pid_t pid;
+		char path[MAX_PATH], dir[MAX_PATH];
+		HANDLE fh;
+		DWORD dn = GetTempPathA(sizeof dir, dir);
+		CHECK(dn > 0 && dn < sizeof dir);
+		CHECK(GetTempFileNameA(dir, "xtp", 0, path) != 0);
+		fh = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+		    CREATE_ALWAYS,
+		    FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OVERLAPPED, NULL);
+		CHECK(fh != INVALID_HANDLE_VALUE);
+		s_preadn_fd = _open_osfhandle((intptr_t)fh, _O_BINARY);
+		CHECK(s_preadn_fd >= 0);
+		s_preadn_ok = 0;
+		CHECK(xtc_loop_create(&loop) == XTC_OK);
+		po.name = "preadn";
+		CHECK(xtc_proc_spawn(loop, smoke_preadn_proc, NULL, &po, &pid)
+		    == XTC_OK);
+		CHECK(xtc_loop_run(loop) == XTC_OK);
+		CHECK(s_preadn_ok == 1);
+		xtc_loop_destroy(loop);
+		(void)_close(s_preadn_fd);          /* closes fh */
+		(void)DeleteFileA(path);
+		printf("  ok   xtc_aio_preadn: %d positioned reads in one call,"
+		    " each its own result; an invalid request submits nothing\n",
+		    SMOKE_AIO_N);
 	}
 
 	/* --- cross-thread wakeup coalescing: a foreign thread bursts
