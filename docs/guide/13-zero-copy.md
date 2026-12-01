@@ -164,6 +164,12 @@ simulator's inline call): no bounce buffer.  For `O_DIRECT`, the rules
 for your buffer's address, file offset and length come from
 `xtc_fs_dio_align(fd, &mem, &off, &len)`, and `xtc_fs_dio_alloc` gives
 you a buffer that meets them.  `xtc_bdev_pread / pwrite` likewise.
+Ask `xtc_fs_dio_align` rather than assuming 4096: on Linux 6.1 and
+later it reports what the kernel says for that file, which on ext4 and
+XFS over a 512-byte-logical device is a 512-byte offset and length
+granularity, and widening every read to 4096 reads bytes you do not
+need.  It falls back to 4096 where the kernel does not report an
+alignment.  See `xtc_fs(3)` for the per-platform detail.
 
 libxtc does not (yet) expose io_uring registered buffers or
 `SEND_ZC`; the payload is never copied by libxtc either way.

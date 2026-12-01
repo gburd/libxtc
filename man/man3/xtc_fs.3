@@ -27,6 +27,9 @@
 .Nm xtc_fs_dir_open ,
 .Nm xtc_fs_dir_next ,
 .Nm xtc_fs_dir_close ,
+.Nm xtc_fs_dio_align ,
+.Nm xtc_fs_dio_alloc ,
+.Nm xtc_fs_dio_free ,
 .Nm xtc_fs_watch_open ,
 .Nm xtc_fs_watch_wait ,
 .Nm xtc_fs_watch_close
@@ -80,6 +83,12 @@
 .Fn xtc_fs_dir_next "xtc_fs_dir_t *d" "const char **out_name"
 .Ft void
 .Fn xtc_fs_dir_close "xtc_fs_dir_t *d"
+.Ft int
+.Fn xtc_fs_dio_align "int fd" "size_t *mem" "size_t *off" "size_t *len"
+.Ft int
+.Fn xtc_fs_dio_alloc "int fd" "size_t size" "void **out"
+.Ft void
+.Fn xtc_fs_dio_free "void *p"
 .Ft int
 .Fn xtc_fs_watch_open "const char *path" "xtc_fs_watch_t **out"
 .Ft int
@@ -342,6 +351,96 @@ sets
 to
 .Dv NULL
 at the end of the directory.
+.Ss Direct I/O
+.Dv XTC_FS_DIRECT
+asks the platform to transfer between the device and the caller's
+buffer without going through the operating system's page cache, which
+is what a program that keeps its own cache wants: a buffered read of a
+cold page costs a second copy of every byte, held in the memory the
+caller's cache was sized to fit in.
+The flag maps to
+.Dv O_DIRECT
+on Linux, the BSDs and illumos,
+.Fn fcntl Dv F_NOCACHE
+on macOS (which has no
+.Dv O_DIRECT ) ,
+and
+.Fn directio
+on an illumos release without
+.Dv O_DIRECT .
+On Windows it is accepted and ignored: the flag needs
+.Dv FILE_FLAG_NO_BUFFERING ,
+which requires
+.Fn CreateFile
+and does not compose with the C run-time descriptors this interface
+returns, so the open is buffered there.
+.Pp
+Direct mode constrains every transfer on the descriptor.
+The buffer address, the file offset and the transfer length must each
+meet an alignment the device and file system impose, and a transfer
+that misses it fails with
+.Er EINVAL
+rather than falling back to a buffered one.
+.Fn xtc_fs_dio_align
+reports those three in
+.Fa *mem ,
+.Fa *off
+and
+.Fa *len ,
+each a power-of-two byte count; any out parameter may be
+.Dv NULL .
+The values describe what a direct transfer on
+.Fa fd
+would require whether or not
+.Fa fd
+is currently in direct mode, so a caller can align before it opens.
+.Pp
+On Linux 6.1 and later the values come from the kernel, per file
+.Pq Fn statx Dv STATX_DIOALIGN .
+Where the kernel is older, the file system reports no alignment, or the
+C library's header predates the constant, the answer is 4096 on every
+axis, which every common device accepts.
+A fallback can only ask for more alignment than the device needs, never
+less, with one exception: a device whose own requirement exceeds 4096
+(some NVMe namespaces formatted with a larger block, some device-mapper
+targets), where the kernel refuses the transfer rather than corrupting
+it.
+The reported memory alignment is never smaller than
+.Vt sizeof(void *) ,
+because an alignment below that is no use to a caller and
+.Fn xtc_fs_dio_alloc
+and
+.Xr xtc_aligned_alloc 3
+both refuse it, as C11
+.Fn aligned_alloc
+does; the kernel does report 4 for ext4 and XFS over a 512-byte-logical
+device, and a stricter alignment always satisfies a looser one.
+.Pp
+.Fn xtc_fs_dio_alloc
+allocates a buffer that satisfies the requirement for
+.Fa fd :
+address-aligned to the memory alignment with the size rounded up to the
+length granularity, so a caller need not compute either.
+Release it with
+.Fn xtc_fs_dio_free ,
+not
+.Xr xtc_free 3 .
+A direct read of the tail of a file reads the whole final block,
+because the length granularity applies to the last transfer too; the
+bytes past end of file are whatever the block holds.
+.Pp
+Whether a given file system honours the flag at all is its decision.
+Linux
+.Xr tmpfs 5
+refuses the open outright with
+.Er EINVAL ,
+and an overlay or network file system may accept the open and then
+refuse an aligned transfer, so a caller that can work either way should
+treat a failure as "not available here" rather than an error.
+A worked example of the pair is in the
+.Sx EXAMPLES
+section of
+.Xr xtc_aio 3 .
 .Ss Directory change watch
 .Fn xtc_fs_watch_open
 (2.4) watches the directory
@@ -413,10 +512,24 @@ on allocation failure, or
 for an underlying I/O error.
 .Fn xtc_fs_exists
 returns 1 or 0, and
-.Fn xtc_fs_dir_close
+.Fn xtc_fs_dir_close ,
+.Fn xtc_fs_dio_free
 and
 .Fn xtc_fs_watch_close
 return nothing.
+.Fn xtc_fs_dio_align
+always returns
+.Dv XTC_OK :
+where it cannot query the device it reports the fallback alignment
+rather than failing.
+.Fn xtc_fs_dio_alloc
+returns
+.Dv XTC_E_NOMEM
+if the allocation fails and
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa out .
 .Fn xtc_fs_watch_wait
 returns
 .Dv XTC_E_AGAIN
@@ -452,6 +565,19 @@ The Windows
 .Fn xtc_fs_rename
 replaced an open destination, and a modification time gained 100 ns
 resolution there, in 2.4 as well.
+.Pp
+In 2.5
+.Dv XTC_FS_DIRECT
+began to take effect on Linux with the GNU C Library, and
+.Fn xtc_fs_dio_align
+began to report the kernel's own alignment there
+.Pq Fn statx Dv STATX_DIOALIGN , No Linux 6.1 and later .
+Before that release the flag opened a buffered descriptor on that
+platform and the alignment was 4096 on every axis.
+A caller that honours what
+.Fn xtc_fs_dio_align
+returns needs no change; one that assumed 4096 still works, since 4096
+satisfies a smaller requirement.
 .Sh AUTHORS
 .An The XTC Project
 .Sh CAVEATS

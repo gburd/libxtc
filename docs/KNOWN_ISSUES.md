@@ -681,6 +681,71 @@ run behind them, made on a native x86-64 musl toolchain (nixpkgs
   musl build still selects the builtin `_Unwind_Backtrace` tier, which
   also passes there.
 
+## FIXED (2.5.0, 2.1.9): `XTC_FS_DIRECT` opened a buffered file on Linux, and the alignment was a constant
+
+From davros report 30.  On Linux with the GNU C Library, an
+`xtc_fs_open(XTC_FS_DIRECT)` returned a descriptor with no `O_DIRECT`,
+and `xtc_fs_dio_align` answered 4096 on every axis without asking the
+kernel.  Both had one cause: glibc declares `O_DIRECT`, `statx()` and
+`STATX_DIOALIGN` only under `__USE_GNU`, and libxtc's internal umbrella
+header asks for `_XOPEN_SOURCE 700` plus `_DEFAULT_SOURCE`, neither of
+which sets it.  So every `#if defined(O_DIRECT)` in `os_file.c`
+compiled to nothing, `__xtc_dio_is_direct` reported 0 for every
+descriptor (which also disarmed the `XTC_DIAGNOSTIC` alignment assert
+in `xtc_aio`), and the alignment query tested `STATX_DIO_ALIGN`, a name
+no header defines, so the `statx` branch never compiled either.
+
+Nothing failed.  Reads and writes worked, through the page cache, while
+the API said they bypassed it.  davros measured the cost on an LLM
+expert-streaming decode at 13% to 29% of throughput, plus a second copy
+of every byte read held in the page cache its own cache was sized to
+avoid.  `xtc_bdev_open` never reopened a real block device `O_DIRECT`
+for the same reason (`io_bdev.c` carries the same prologue).  Affected:
+every release before 2.5.0 and 2.1.9, on Linux with glibc only.  musl
+defines `O_DIRECT` unconditionally and was always getting direct I/O;
+the BSDs, macOS and illumos expose their own spelling by default.
+
+Both files now define `_GNU_SOURCE` on Linux ahead of every system
+header, and the query uses `STATX_DIOALIGN`.
+
+**The alignment values a Linux caller sees change.** They were
+4096/4096/4096 and are now what the kernel reports for that file: on
+ext4 and XFS over a 512-byte-logical NVMe, a memory alignment of 8 and
+an offset and length granularity of 512.  A caller that honours what
+`xtc_fs_dio_align` returns needs no change, and one that hardcoded 4096
+still works, because 4096 satisfies a 512-byte requirement; a caller
+that widens every read to 4096 can now read less.  The 4096 fallback
+remains for kernels before 6.1, for file systems that report no
+alignment, and for a C library whose header predates the constant (musl
+1.2.5 defines neither `STATX_DIOALIGN` nor the `stx_dio_*` members).
+
+Asking the kernel exposed a second defect, fixed in the same change.
+ext4 and XFS report `stx_dio_mem_align` 4, which is below
+`sizeof(void *)`; `xtc_fs_dio_alloc` rejected it with `XTC_E_INVAL`,
+where `xtc_fs.h` promises only `XTC_OK` or `XTC_E_NOMEM`, because C11
+`aligned_alloc` requires at least that much. Setting `O_DIRECT` without
+this would have turned a silently-buffered open into a hard allocation
+failure for every Linux caller.  `xtc_fs_dio_align` now reports a
+memory alignment of at least `sizeof(void *)`: a stricter alignment
+always satisfies a looser one.
+
+`test/m1/test_dio` gained four cases, each of which defines
+`_GNU_SOURCE` for itself, since inheriting the omission is what left
+this untested: a translation unit that cannot name `O_DIRECT` has
+nothing to assert.  `/odirect_set` checks `fcntl(F_GETFL)` after the
+open and failed before (`0 == 16384`); `/align_matches_statx` asks
+`statx` itself and failed before (`4096 == 512`); `/align_usable`
+guards the `dio_align` and `dio_alloc` pair against the alignment
+floor; `/aio_direct_read` performs a direct read through `xtc_aio` at
+the reported alignment, which is the path a consumer uses.  Run on ext4
+and on XFS.
+
+The Windows gap is unchanged and is not a regression: `XTC_FS_DIRECT`
+is accepted and ignored there, because `FILE_FLAG_NO_BUFFERING`
+requires `CreateFile` and does not compose with the C run-time
+descriptors this interface returns.  `xtc_fs.h` claimed otherwise and
+now says so.
+
 ## FIXED (2.4.0, 2.1.8): a fiber that died inside an RCU read side held every grace period
 
 A proc that was killed (`xtc_exit_pid`), exited (`xtc_exit_self`) or
