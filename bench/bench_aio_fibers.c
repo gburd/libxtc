@@ -41,8 +41,30 @@
  *
  *	Usage:
  *	  bench_aio_fibers <file> [fibers] [ops_each] [bytes] [op] [iowq_cap]
+ *	                   [direct] [loops=N] [batch]
  *	    op: read | write | fsync | fdatasync   (default read)
  *	    iowq_cap: 0 = leave the shipped default, N = xtc_runtime_set_iowq_workers(N,0)
+ *	    direct:  open the file O_DIRECT, so the reads bypass the page
+ *	             cache -- the shape a consumer streaming a model file off
+ *	             an SSD uses, and the one a file system can refuse to
+ *	             complete inline.
+ *	    loops=N: run the executor on N loops (default: one per CPU, capped
+ *	             at 16).  The io-wq cap is PER RING and a loop owns one
+ *	             ring, so the loop count decides how many kernel workers
+ *	             the whole run may use: loops=1 is the shape of a consumer
+ *	             that gives file reads their own private loop.
+ *	    batch:   each fiber issues its reads through xtc_aio_preadn, all
+ *	             of its in-flight reads in one call, instead of one read
+ *	             per fiber -- so the batched submit can be measured
+ *	             against the fiber-per-read shape it replaces.  With it,
+ *	             `fibers` is the BATCH SIZE and one fiber runs the batch.
+ *	    The blocking-pool path is selected with XTC_AIO_FORCE_OFFLOAD=1 in
+ *	    the environment, so a native-engine build can be A/B'd against the
+ *	    pool without rebuilding on another backend.
+ *
+ *	The keywords come after iowq_cap, in any order.  The header line
+ *	reports the fd's F_GETFL, so a run that asked for direct I/O and did
+ *	not get it is visible rather than silently buffered.
  *
  *	MUST run against a real block device (AGENTS.md: durable benchmarks on
  *	real NVMe, never tmpfs) or the numbers measure page cache.
@@ -75,6 +97,8 @@
 
 #include "xtc.h"
 #include "xtc_aio.h"
+#include "xtc_fs.h"
+#include "xtc_aio.h"
 #include "xtc_exec.h"
 #include "xtc_io.h"
 #include "xtc_loop.h"
@@ -86,6 +110,9 @@
 enum { OP_READ, OP_WRITE, OP_FSYNC, OP_FDATASYNC };
 
 static int      g_fd;
+static int      g_direct;
+static int      g_batch;
+static size_t   g_align = 4096;  /* the device's offset alignment */
 static int      g_op;
 static int      g_ops_each;
 static int      g_bytes;
@@ -94,6 +121,8 @@ static int      g_nfibers;
 
 static uint64_t g_done;
 static uint64_t g_errs;
+static uint64_t g_bytes_moved;   /* summed op results: a short read is visible */
+static uint64_t g_shorts;
 static int64_t         *g_lat;          /* nfibers * ops_each */
 static int g_lat_idx;
 
@@ -143,6 +172,139 @@ count_iowq_threads(void)
 
 static int g_peak_iowq;
 
+/*
+ * The aligned offset op (id, i) reads from, spread over the WHOLE file.
+ *
+ * The mix this replaced (id * 2654435761 + i * 40503, modulo the span)
+ * put every op of one fiber within 1.6 MB of the file's start, so the
+ * device served them from its own cache and the bench reported 30 GB/s --
+ * a number no NVMe on this host can produce.  A splitmix64 of (id, i)
+ * over the file's aligned blocks gives each op an independent block,
+ * which is what a cache-miss read stream looks like.
+ */
+static off_t
+rand_off(int id, int i)
+{
+	off_t span = g_file_size > g_bytes ? (g_file_size - g_bytes) : 0;
+	uint64_t blocks, x;
+
+	if (span <= 0)
+		return 0;
+	blocks = (uint64_t)span / g_align;
+	x = (uint64_t)id << 32 | (uint32_t)i;
+	x += 0x9E3779B97F4A7C15ULL;
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+	x ^= x >> 31;
+	return (off_t)((x % blocks) * (uint64_t)g_align);
+}
+
+/*
+ * The batched counterpart of aio_fiber: ONE fiber issues g_nfibers reads
+ * per xtc_aio_preadn call, which is the shape xtc_aio_preadn exists to
+ * replace a fiber per read with.  Same offsets, same count of reads, so
+ * the two arms are comparable op for op.
+ */
+static void
+batch_fiber(void *arg)
+{
+	int id = (int)(intptr_t)arg;
+	xtc_aio_req_t *req = calloc((size_t)g_nfibers, sizeof *req);
+	unsigned char **bufs = calloc((size_t)g_nfibers, sizeof *bufs);
+	int i, k;
+
+	if (req == NULL || bufs == NULL) {
+		free(req);
+		free(bufs);
+		xtc_atomic_fetch_add_u64(&g_errs, 1, xtc_mo_seq_cst);
+		return;
+	}
+	for (i = 0; i < g_nfibers; i++)
+		if (posix_memalign((void **)&bufs[i], g_align,
+		    (size_t)g_bytes) != 0) {
+			xtc_atomic_fetch_add_u64(&g_errs, 1, xtc_mo_seq_cst);
+			goto out;
+		}
+
+	for (k = 0; k < g_ops_each; k++) {
+		int64_t s, e;
+
+		for (i = 0; i < g_nfibers; i++) {
+			memset(&req[i], 0, sizeof req[i]);
+			req[i].size = sizeof req[i];
+			req[i].fd = g_fd;
+			req[i].buf = bufs[i];
+			req[i].len = (uint32_t)g_bytes;
+			req[i].off = rand_off(i, k);
+		}
+		s = now_ns();
+		if (xtc_aio_preadn(req, g_nfibers) != XTC_OK) {
+			xtc_atomic_fetch_add_u64(&g_errs, 1, xtc_mo_relaxed);
+			continue;
+		}
+		e = now_ns();
+		/* One latency sample per BATCH, and the batch's bytes: a
+		 * per-read latency is not defined for a batched submit. */
+		{
+			int idx = xtc_atomic_fetch_add_i32(&g_lat_idx, 1,
+			    xtc_mo_relaxed);
+			if (idx < g_nfibers * g_ops_each)
+				g_lat[idx] = (e - s) / g_nfibers;
+		}
+		for (i = 0; i < g_nfibers; i++) {
+			if (req[i].res < 0) {
+				xtc_atomic_fetch_add_u64(&g_errs, 1,
+				    xtc_mo_relaxed);
+				continue;
+			}
+			xtc_atomic_fetch_add_u64(&g_bytes_moved,
+			    (uint64_t)req[i].res, xtc_mo_relaxed);
+			if (req[i].res != g_bytes)
+				xtc_atomic_fetch_add_u64(&g_shorts, 1,
+				    xtc_mo_relaxed);
+			xtc_atomic_fetch_add_u64(&g_done, 1, xtc_mo_relaxed);
+		}
+		if ((k & 63) == 0) {
+			int nt = count_iowq_threads();
+			int prev =
+			    xtc_atomic_load_i32(&g_peak_iowq, xtc_mo_relaxed);
+			while (nt > prev &&
+			    !xtc_atomic_cas_weak_i32(&g_peak_iowq, &prev, nt,
+			        xtc_mo_relaxed, xtc_mo_relaxed))
+				;
+		}
+	}
+	(void)id;
+out:
+	for (i = 0; i < g_nfibers; i++)
+		free(bufs[i]);
+	free(bufs);
+	free(req);
+}
+
+/*
+ * Bytes this process has fetched through the block layer, from
+ * /proc/self/io.  Reported as a delta over the run: it answers whether a
+ * path moves MORE bytes than the reads asked for (readahead on a punted
+ * buffered read), which is one of the things a native-vs-pool comparison
+ * has to rule out before blaming latency on the engine.
+ */
+static unsigned long long
+read_bytes(void)
+{
+	FILE *f = fopen("/proc/self/io", "r");
+	char line[128];
+	unsigned long long v = 0;
+
+	if (f == NULL)
+		return 0;
+	while (fgets(line, sizeof line, f) != NULL)
+		if (sscanf(line, "read_bytes: %llu", &v) == 1)
+			break;
+	(void)fclose(f);
+	return v;
+}
+
 static void
 aio_fiber(void *arg)
 {
@@ -152,7 +314,7 @@ aio_fiber(void *arg)
 
 	if (g_op == OP_READ || g_op == OP_WRITE) {
 		/* Aligned for a possible O_DIRECT fd; harmless otherwise. */
-		if (posix_memalign(&buf, 4096, (size_t)g_bytes) != 0) {
+		if (posix_memalign(&buf, g_align, (size_t)g_bytes) != 0) {
 			xtc_atomic_fetch_add_u64(&g_errs, 1, xtc_mo_seq_cst);
 			return;
 		}
@@ -164,17 +326,8 @@ aio_fiber(void *arg)
 		int rc = 0;
 		off_t off = 0;
 
-		if (g_op == OP_READ || g_op == OP_WRITE) {
-			/* Spread offsets so fibers do not all hit one block;
-			 * aligned to the transfer size for O_DIRECT. */
-			off_t span = g_file_size > g_bytes
-			    ? (g_file_size - g_bytes) : 0;
-			if (span > 0) {
-				off = (off_t)(((uint64_t)id * 2654435761u +
-				    (uint64_t)i * 40503u) % (uint64_t)span);
-				off -= off % g_bytes;
-			}
-		}
+		if (g_op == OP_READ || g_op == OP_WRITE)
+			off = rand_off(id, i);
 		s = now_ns();
 		switch (g_op) {
 		case OP_READ:
@@ -193,6 +346,14 @@ aio_fiber(void *arg)
 		e = now_ns();
 		if (rc < 0)
 			xtc_atomic_fetch_add_u64(&g_errs, 1, xtc_mo_relaxed);
+		else {
+			xtc_atomic_fetch_add_u64(&g_bytes_moved, (uint64_t)rc,
+			    xtc_mo_relaxed);
+			if ((g_op == OP_READ || g_op == OP_WRITE) &&
+			    rc != g_bytes)
+				xtc_atomic_fetch_add_u64(&g_shorts, 1,
+				    xtc_mo_relaxed);
+		}
 		{
 			int idx = xtc_atomic_fetch_add_i32(&g_lat_idx, 1,
 			    xtc_mo_relaxed);
@@ -229,14 +390,16 @@ main(int argc, char **argv)
 	xtc_exec_t *e = NULL;
 	const char *path;
 	const char *opname = "read";
-	int nloops, i, iowq_cap = 0;
+	int nloops, i, iowq_cap = 0, want_loops = 0;
+	unsigned long long rb0 = 0, rb1 = 0;
 	int64_t t0, t1;
 	struct stat st;
 
 	if (argc < 2) {
 		fprintf(stderr,
 		    "usage: %s <file> [fibers] [ops_each] [bytes] "
-		    "[read|write|fsync|fdatasync] [iowq_cap]\n"
+		    "[read|write|fsync|fdatasync] [iowq_cap] [direct] [loops=N]"
+		    " [batch]\n"
 		    "\n"
 		    "Drives libxtc's xtc_aio path -- the only path that reaches\n"
 		    "io_uring's io-wq.  Use a file on a REAL block device; on\n"
@@ -251,6 +414,18 @@ main(int argc, char **argv)
 		opname = argv[5];
 	if (argc > 6)
 		iowq_cap = atoi(argv[6]);
+	for (i = 7; i < argc; i++) {
+		if (strcmp(argv[i], "direct") == 0)
+			g_direct = 1;
+		else if (strncmp(argv[i], "loops=", 6) == 0)
+			want_loops = atoi(argv[i] + 6);
+		else if (strcmp(argv[i], "batch") == 0)
+			g_batch = 1;
+		else {
+			fprintf(stderr, "unknown keyword %s\n", argv[i]);
+			return 2;
+		}
+	}
 
 	if (g_nfibers < 1 || g_nfibers > MAX_FIBERS) {
 		fprintf(stderr, "fibers must be 1..%d\n", MAX_FIBERS);
@@ -271,11 +446,22 @@ main(int argc, char **argv)
 	if (iowq_cap > 0)
 		xtc_runtime_set_iowq_workers((unsigned)iowq_cap, 0);
 
-	g_fd = open(path, (g_op == OP_READ ? O_RDONLY : O_RDWR) | O_CREAT,
-	    0644);
-	if (g_fd < 0) {
-		perror("open");
+	/* xtc_fs_open, not open(2): XTC_FS_DIRECT is what a consumer uses, so
+	 * the bench exercises the same path (and the same alignment query). */
+	if (xtc_fs_open(path, (g_op == OP_READ ? XTC_FS_READ :
+	    (XTC_FS_READ | XTC_FS_WRITE)) |
+	    XTC_FS_CREATE | (g_direct ? XTC_FS_DIRECT : 0u), &g_fd) != XTC_OK) {
+		perror("xtc_fs_open");
 		return 1;
+	}
+	{
+		size_t ma = 4096, oa = 4096, la = 4096;
+		(void)xtc_fs_dio_align(g_fd, &ma, &oa, &la);
+		g_align = ma > oa ? ma : oa;
+		if (g_align < la)
+			g_align = la;
+		if (g_align == 0)
+			g_align = 4096;
 	}
 	if (fstat(g_fd, &st) != 0) {
 		perror("fstat");
@@ -301,11 +487,15 @@ main(int argc, char **argv)
 		return 1;
 	}
 
-	nloops = xtc_ncpus();
-	if (nloops < 1)
-		nloops = 4;
-	if (nloops > 16)
-		nloops = 16;
+	if (want_loops > 0)
+		nloops = want_loops;
+	else {
+		nloops = xtc_ncpus();
+		if (nloops < 1)
+			nloops = 4;
+		if (nloops > 16)
+			nloops = 16;
+	}
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = nloops }, &e) != XTC_OK) {
 		fprintf(stderr, "xtc_exec_create failed\n");
@@ -313,13 +503,16 @@ main(int argc, char **argv)
 		(void)close(g_fd);
 		return 1;
 	}
-	for (i = 0; i < g_nfibers; i++) {
+	/* With `batch` ONE fiber runs all g_nfibers reads per call, which is
+	 * the point of the comparison. */
+	for (i = 0; i < (g_batch ? 1 : g_nfibers); i++) {
 		xtc_proc_opts_t o;
 		memset(&o, 0, sizeof o);
 		o.size = sizeof o;
 		o.name = "aio";
 		o.migratable = 1;
-		if (xtc_proc_spawn(xtc_exec_loop(e, i % nloops), aio_fiber,
+		if (xtc_proc_spawn(xtc_exec_loop(e, i % nloops),
+		    g_batch ? batch_fiber : aio_fiber,
 		    (void *)(intptr_t)i, &o, NULL) != XTC_OK) {
 			fprintf(stderr, "spawn failed at %d\n", i);
 			xtc_exec_destroy(e);
@@ -330,13 +523,17 @@ main(int argc, char **argv)
 	}
 
 	fprintf(stderr, "[aio] backend=%s loops=%d fibers=%d ops_each=%d "
-	    "bytes=%d op=%s iowq_cap=%s\n",
+	    "bytes=%d op=%s iowq_cap=%s direct=%d o_direct=%d align=%zu "
+	    "batch=%d\n",
 	    xtc_io_backend_name(), nloops, g_nfibers, g_ops_each, g_bytes,
-	    opname, iowq_cap > 0 ? argv[6] : "default");
+	    opname, iowq_cap > 0 ? argv[6] : "default", g_direct,
+	    (fcntl(g_fd, F_GETFL) & O_DIRECT) != 0, g_align, g_batch);
 
+	rb0 = read_bytes();
 	t0 = now_ns();
 	(void)xtc_exec_run(e);
 	t1 = now_ns();
+	rb1 = read_bytes();
 
 	{
 		uint64_t done = xtc_atomic_load_u64(&g_done, xtc_mo_seq_cst);
@@ -352,9 +549,17 @@ main(int argc, char **argv)
 			cpu_s = (double)cpu.tv_sec +
 			    (double)cpu.tv_nsec / 1e9;
 
-		printf("ops=%llu errors=%llu elapsed=%.3fs iops=%.0f\n",
-		    (unsigned long long)done, (unsigned long long)errs, secs,
-		    secs > 0 ? (double)done / secs : 0.0);
+		uint64_t moved = xtc_atomic_load_u64(&g_bytes_moved,
+		    xtc_mo_seq_cst);
+		uint64_t shorts = xtc_atomic_load_u64(&g_shorts,
+		    xtc_mo_seq_cst);
+
+		printf("ops=%llu errors=%llu short=%llu moved=%llu "
+		    "elapsed=%.3fs iops=%.0f mibps=%.1f\n",
+		    (unsigned long long)done, (unsigned long long)errs,
+		    (unsigned long long)shorts, (unsigned long long)moved, secs,
+		    secs > 0 ? (double)done / secs : 0.0,
+		    secs > 0 ? (double)moved / secs / 1048576.0 : 0.0);
 		if (nlat > 0) {
 			qsort(g_lat, (size_t)nlat, sizeof *g_lat, cmp_i64);
 			printf("p50=%.1fus p99=%.1fus\n",
@@ -374,6 +579,12 @@ main(int argc, char **argv)
 		 */
 		printf("peak_iowq_threads=%d\n",
 		    xtc_atomic_load_i32(&g_peak_iowq, xtc_mo_seq_cst));
+		printf("block_read_bytes=%llu", rb1 - rb0);
+		if (done > 0)
+			printf(" amplification=%.3f",
+			    (double)(rb1 - rb0) /
+			    ((double)done * (double)g_bytes));
+		printf("\n");
 	}
 
 	xtc_exec_destroy(e);

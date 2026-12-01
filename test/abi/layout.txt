@@ -3,6 +3,13 @@ xtc_accel_dev_t.kind off=0 size=4
 xtc_accel_dev_t.name off=4 size=32
 xtc_accel_dev_t.node off=36 size=64
 xtc_accel_dev_t.driver off=100 size=32
+xtc_aio_req_t size=40 align=8
+xtc_aio_req_t.size off=0 size=8
+xtc_aio_req_t.fd off=8 size=4
+xtc_aio_req_t.len off=12 size=4
+xtc_aio_req_t.buf off=16 size=8
+xtc_aio_req_t.off off=24 size=8
+xtc_aio_req_t.res off=32 size=8
 xtc_aio_t size=64 align=8
 xtc_aio_t.size off=0 size=8
 xtc_aio_t.fd off=8 size=4

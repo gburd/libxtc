@@ -756,18 +756,39 @@ __ring_setup(struct io_uring *ring, unsigned cq_entries, int retries,
 	}
 }
 
+/*
+ * This io's io-wq caps: its own (xtc_loop_set_iowq_workers) when it has
+ * them, else the process default.  A per-io override of 0 is meaningful
+ * ("leave the kernel's default for that class"), which is why iowq_set
+ * exists rather than treating 0 as unset.
+ */
+static void
+__iowq_vals(const xtc_io_t *io, unsigned vals[2])
+{
+	if (io != NULL &&
+	    xtc_atomic_load_i32((int *)&io->iowq_set, xtc_mo_acquire)) {
+		vals[0] = xtc_atomic_load_u32((unsigned *)&io->iowq_bound,
+		    xtc_mo_relaxed);
+		vals[1] = xtc_atomic_load_u32((unsigned *)&io->iowq_unbound,
+		    xtc_mo_relaxed);
+		return;
+	}
+	vals[0] = xtc_atomic_load_u32(&__xtc_iowq_bound, xtc_mo_relaxed);
+	vals[1] = xtc_atomic_load_u32(&__xtc_iowq_unbound, xtc_mo_relaxed);
+}
+
 /* Cap a ring's io-wq pool; see XTC_IOWQ_BOUND_DEFAULT.  Best-effort: a
  * kernel without the register op (< 5.15) returns -ENOSYS. */
 static void
-__ring_cap_iowq(struct io_uring *ring)
+__ring_cap_iowq(const xtc_io_t *io, struct io_uring *ring)
 {
 	unsigned vals[2];
 
-	vals[0] = xtc_atomic_load_u32(&__xtc_iowq_bound, xtc_mo_relaxed);
-	vals[1] = xtc_atomic_load_u32(&__xtc_iowq_unbound, xtc_mo_relaxed);
+	__iowq_vals(io, vals);
 	if (vals[0] != 0u || vals[1] != 0u)
 		(void)io_uring_register_iowq_max_workers(ring, vals);
 }
+
 
 /*
  * A per-thread owner token: unique for the life of the process, so a
@@ -842,6 +863,64 @@ __own(xtc_io_t *io, int run)
 	return XTC_OK;
 }
 
+/* PUBLIC: int __xtc_io_iowq_kernel __P((xtc_io_t *, unsigned *, unsigned *)); */
+int
+__xtc_io_iowq_kernel(xtc_io_t *io, unsigned *bound, unsigned *unbound)
+{
+	unsigned vals[2];
+	int rc;
+
+	if (io == NULL)
+		return XTC_E_INVAL;
+	/* A register with 0 for a class leaves that class alone and fills in
+	 * its current value, so {0, 0} is a pure query. */
+	vals[0] = vals[1] = 0u;
+	__xtc_unsafe_enter();
+	rc = __own(io, 0);
+	if (rc == XTC_OK) {
+		rc = io_uring_register_iowq_max_workers(&io->ring, vals);
+		rc = (rc == -ENOSYS || rc == -EINVAL) ? XTC_E_NOSYS
+		    : rc < 0 ? XTC_E_SYS(-rc) : XTC_OK;
+	}
+	__xtc_unsafe_leave();
+	if (rc == XTC_OK) {
+		if (bound != NULL)
+			*bound = vals[0];
+		if (unbound != NULL)
+			*unbound = vals[1];
+	}
+	return rc;
+}
+
+/* PUBLIC: int __xtc_io_apply_iowq __P((xtc_io_t *)); */
+/*
+ * Register this io's caps on its ring and report what the kernel said.
+ * Unlike __ring_cap_iowq (best-effort at ring setup) the result matters:
+ * a caller that asked for a specific cap wants to know it did not take.
+ * The ring is single-producer, so the caller must own it -- which is why
+ * xtc_loop_set_iowq_workers only calls this while the loop is not
+ * running, leaving this thread free to take the io over (__own).
+ */
+int
+__xtc_io_apply_iowq(xtc_io_t *io)
+{
+	unsigned vals[2];
+	int rc;
+
+	if (io == NULL)
+		return XTC_E_INVAL;
+	__xtc_unsafe_enter();
+	rc = __own(io, 0);
+	if (rc == XTC_OK) {
+		__iowq_vals(io, vals);
+		rc = io_uring_register_iowq_max_workers(&io->ring, vals);
+		rc = (rc == -ENOSYS || rc == -EINVAL) ? XTC_E_NOSYS
+		    : rc < 0 ? XTC_E_SYS(-rc) : XTC_OK;
+	}
+	__xtc_unsafe_leave();
+	return rc;
+}
+
 /*
  * Rebuild the ring on the calling thread (see __own): as DEFER if
  * want_defer (falling back to the current flags if the kernel refuses
@@ -890,7 +969,7 @@ __ring_rebind(xtc_io_t *io, int want_defer)
 	if (want_defer && got != XTC_URING_DEFER &&
 	    !__tier_injected(XTC_URING_DEFER))
 		xtc_atomic_store_i32(&__xtc_uring_no_defer, 1, xtc_mo_relaxed);
-	__ring_cap_iowq(&nr);
+	__ring_cap_iowq(io, &nr);
 	io->ring = nr;
 	io->ring_flags = got;
 	io->ring_single = (got & IORING_SETUP_SINGLE_ISSUER) != 0;
@@ -924,6 +1003,16 @@ __xtc_io_uring_poll_stats(xtc_io_t *io, unsigned long *cancels,
 		*cancels = io->n_cancels;
 	if (adopted != NULL)
 		*adopted = io->n_adopted;
+	return XTC_OK;
+}
+
+/* PUBLIC: int __xtc_io_aio_submits __P((xtc_io_t *, unsigned long *)); */
+int
+__xtc_io_aio_submits(xtc_io_t *io, unsigned long *out)
+{
+	if (io == NULL || out == NULL)
+		return XTC_E_INVAL;
+	*out = io->n_aio_total;
 	return XTC_OK;
 }
 
@@ -988,7 +1077,7 @@ __xtc_io_backend_init(xtc_io_t *io)
 	 * XTC_IOWQ_BOUND_DEFAULT comment).  The register op works on a
 	 * disabled ring (no submitter bound yet).
 	 */
-	__ring_cap_iowq(&io->ring);
+	__ring_cap_iowq(io, &io->ring);
 	io->tab = NULL;
 	io->ltab = NULL;
 	io->idle = NULL;
@@ -1000,6 +1089,7 @@ __xtc_io_backend_init(xtc_io_t *io)
 	io->n_lingers = 0;
 	io->n_adopted = io->n_cancels = 0;
 	io->n_aio = io->n_aio_queued = 0;
+	io->n_aio_total = 0;
 	io->ring_dead = 0;
 	io->carry = NULL;
 	io->n_carry = io->cap_carry = 0;
@@ -1427,6 +1517,7 @@ __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	a->res = 0;
 	io->n_aio++;   /* until its CQE is reaped; see __ring_rebind */
 	io->n_aio_queued++;   /* until a submit hands it over */
+	io->n_aio_total++;
 	/* Low-bit tag distinguishes this completion from a poll-add CQE. */
 	io_uring_sqe_set_data(sqe, (void *)((uintptr_t)a | 1u));
 	/* Record the ASK, keyed by the task, so a later "no REAP" can be told
@@ -1518,6 +1609,7 @@ __aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
 	a->res = 0;
 	io->n_aio++;
 	io->n_aio_queued++;
+	io->n_aio_total++;
 	io_uring_sqe_set_data(sqe, (void *)((uintptr_t)a | 1u));
 	if (io->n_aio == io->n_aio_queued)
 		(void)__ring_submit(io);
@@ -2324,17 +2416,8 @@ __xtc_io_uring_preempt_arm(xtc_io_t *io, int64_t interval_ns)
 		rc = io_uring_queue_init_params(8, &io->preempt_ring, &p);
 		if (rc < 0) {
 			rc = io_uring_queue_init(8, &io->preempt_ring, 0);
-			if (rc >= 0) {
-				unsigned vals[2];
-				vals[0] = xtc_atomic_load_u32(&__xtc_iowq_bound,
-				    xtc_mo_relaxed);
-				vals[1] =
-				    xtc_atomic_load_u32(&__xtc_iowq_unbound,
-				        xtc_mo_relaxed);
-				if (vals[0] != 0u || vals[1] != 0u)
-					(void)io_uring_register_iowq_max_workers(
-					    &io->preempt_ring, vals);
-			}
+			if (rc >= 0)
+				__ring_cap_iowq(io, &io->preempt_ring);
 		}
 	}
 	if (rc < 0) {

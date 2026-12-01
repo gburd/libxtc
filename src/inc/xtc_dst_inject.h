@@ -555,6 +555,24 @@
 #define XTC_DST_BUG_AIO_FSYNC_EIO_LOST 109
 
 /*
+ * 204 AIO_PREADN_EARLY: xtc_aio_preadn returns while its last request is
+ * still in flight (the park loop stops when ONE completion has landed),
+ * so the caller reads a buffer the kernel has not filled and -- worse --
+ * a frame the kernel still owns (test_sim_preadn: "FAIL BYTES: request i
+ * of seed s holds the wrong bytes").
+ */
+#define XTC_DST_BUG_AIO_PREADN_EARLY 204
+
+/*
+ * 205 AIO_PREADN_RES_SHIFT: xtc_aio_preadn publishes each completion's
+ * result on the NEXT request's res, so every caller reads a result that
+ * belongs to a different read -- the batched form of a lost result, and
+ * the class a per-request out field exists to make impossible
+ * (test_sim_preadn: "FAIL RES: request i reports N for a read of M").
+ */
+#define XTC_DST_BUG_AIO_PREADN_RES_SHIFT 205
+
+/*
  * 100 PAR_LEAVE_EARLY: an xtc_par worker leaves the join gate when it
  * claims the last chunk of its own slice, before it runs it, so
  * xtc_par_run can return with that chunk not yet run (test_sim_par:

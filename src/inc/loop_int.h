@@ -543,6 +543,16 @@ struct xtc_loop {
 	xtc_res_t *res;
 	int        owns_res;
 
+	/*
+	 * Per-loop file-I/O offload policy (2.5).  1 = this loop's xtc_aio
+	 * file ops take the blocking pool even where the backend has a native
+	 * completion engine; 0 (the default) = native where available.  An
+	 * atomic int: set from any thread at any time, read on the aio submit
+	 * path.  See xtc_loop_set_aio_offload for why it is a knob and not a
+	 * rule the library infers.
+	 */
+	int        aio_offload;
+
 #if defined(XTC_DIAGNOSTIC)
 	/*
 	 * DIAGNOSTIC owner-thread guard.  A loop's owner-only structures

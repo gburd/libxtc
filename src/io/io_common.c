@@ -333,6 +333,38 @@ xtc_runtime_get_iowq_workers(unsigned *out_bound, unsigned *out_unbound)
 }
 #endif
 
+#if !defined(XTC_IO_BACKEND_URING)
+/* PUBLIC: int __xtc_io_aio_submits __P((xtc_io_t *, unsigned long *)); */
+/* No native file-AIO submit path outside io_uring. */
+int
+__xtc_io_aio_submits(xtc_io_t *io, unsigned long *out)
+{
+	return (io == NULL || out == NULL) ? XTC_E_INVAL : XTC_E_NOSYS;
+}
+
+/* PUBLIC: int __xtc_io_iowq_kernel __P((xtc_io_t *, unsigned *, unsigned *)); */
+/* No kernel io-wq outside io_uring. */
+int
+__xtc_io_iowq_kernel(xtc_io_t *io, unsigned *bound, unsigned *unbound)
+{
+	(void)bound;
+	(void)unbound;
+	return io == NULL ? XTC_E_INVAL : XTC_E_NOSYS;
+}
+
+/* PUBLIC: int __xtc_io_apply_iowq __P((xtc_io_t *)); */
+/*
+ * No io-wq to cap on any backend but io_uring, so the values a loop set
+ * are recorded (the getter reads them back) and this reports that they
+ * had no effect.
+ */
+int
+__xtc_io_apply_iowq(xtc_io_t *io)
+{
+	return io == NULL ? XTC_E_INVAL : XTC_E_NOSYS;
+}
+#endif
+
 /*
  * Publish the owning loop's process-wide id on its io, as a LABEL for
  * XTC_TAIL_REAP.  REAP is emitted inside xtc_io_poll, which can see the reap

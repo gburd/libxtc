@@ -155,6 +155,20 @@ struct xtc_io {
 	int wakeup_rfd;
 	int wakeup_wfd;
 
+	/*
+	 * Per-io io-wq worker caps (2.5), overriding the process default
+	 * (xtc_runtime_set_iowq_workers) for this io's ring.  iowq_set
+	 * records that an override exists, because 0 is itself a meaningful
+	 * value ("leave the kernel's default for that class").  Written by
+	 * xtc_loop_set_iowq_workers from any thread and read when the ring
+	 * takes the cap, so atomic; kept in the common part of the struct so
+	 * the setter needs no backend #ifdef, and ignored by every backend
+	 * that has no io-wq.
+	 */
+	int      iowq_set;
+	unsigned iowq_bound;
+	unsigned iowq_unbound;
+
 #if defined(XTC_IO_BACKEND_EPOLL)
 	int epfd;
 #elif defined(XTC_IO_BACKEND_KQUEUE)
@@ -275,6 +289,7 @@ struct xtc_io {
 	int              ring_try_defer;  /* a loop run may upgrade to DEFER */
 	int              n_aio;
 	int              n_aio_queued;    /* of n_aio: prepared, not yet submitted */
+	unsigned long    n_aio_total;     /* file AIOs ever submitted (tests) */
 	int              ring_dead;
 	xtc_io_event_t  *carry;
 	int              n_carry;
@@ -381,6 +396,17 @@ void __xtc_io_set_tail_loop_id(xtc_io_t *io, uint32_t id);
 int __xtc_io_reg_stats(xtc_io_t *io, int *live, int *zombies, int *pending);
 
 /*
+ * Apply this io's per-io io-wq caps (iowq_set/iowq_bound/iowq_unbound,
+ * set by xtc_loop_set_iowq_workers) to its ring, and return whether the
+ * backend and kernel took them: XTC_OK, or XTC_E_NOSYS where there is no
+ * io-wq to cap (every backend but io_uring) or the kernel lacks the
+ * register operation (before 5.15).  Must run on a thread that may touch
+ * the ring, which is why the caller decides when: the loop's own thread,
+ * or any thread while the loop is not running.
+ */
+int __xtc_io_apply_iowq(xtc_io_t *io);
+
+/*
  * io_uring (XTC_E_NOSYS elsewhere): the IORING_SETUP_* flags the main ring
  * has now (after any fallback for an older kernel), how many SQEs the
  * kernel has consumed from the current ring, and how many times the ring
@@ -389,6 +415,26 @@ int __xtc_io_reg_stats(xtc_io_t *io, int *live, int *zombies, int *pending);
  */
 int __xtc_io_uring_info(xtc_io_t *io, unsigned *flags, unsigned *sq_consumed,
     unsigned *rebinds);
+
+/*
+ * File AIOs this io has ever submitted NATIVELY (io_uring; XTC_E_NOSYS
+ * elsewhere).  It is the observable that tells the native engine from
+ * the blocking pool for one loop, which the per-loop offload knob
+ * (xtc_loop_set_aio_offload) switches between; the ring's SQE count
+ * cannot, because the loop's own wakeup poll consumes SQEs too.  Tests.
+ */
+int __xtc_io_aio_submits(xtc_io_t *io, unsigned long *out);
+
+/*
+ * The io-wq caps the KERNEL currently holds for this io's ring
+ * (io_uring; XTC_E_NOSYS elsewhere, and on a kernel without the
+ * register operation).  Distinct from xtc_loop_get_iowq_workers, which
+ * reports what the loop asked for: this is what the ring got, so a test
+ * can prove a cap survived a ring rebuild rather than reading back the
+ * library's own variable.  Must run where the ring may be touched (the
+ * loop's thread, or the loop not running).  Tests.
+ */
+int __xtc_io_iowq_kernel(xtc_io_t *io, unsigned *bound, unsigned *unbound);
 
 /*
  * The calling thread stops running this io's loop (an executor worker

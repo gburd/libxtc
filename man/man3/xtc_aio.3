@@ -1,12 +1,13 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd November 24, 2026
+.Dd December 1, 2026
 .Dt XTC_AIO 3
 .Os
 .Sh NAME
 .Nm xtc_aio_pread ,
 .Nm xtc_aio_pwrite ,
 .Nm xtc_aio_preadv ,
+.Nm xtc_aio_preadn ,
 .Nm xtc_aio_pwritev ,
 .Nm xtc_aio_fsync ,
 .Nm xtc_aio_fdatasync ,
@@ -25,6 +26,8 @@
 .Fn xtc_aio_pwrite "int fd" "const void *buf" "uint32_t len" "int64_t off"
 .Ft int
 .Fn xtc_aio_preadv "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off"
+.Ft int
+.Fn xtc_aio_preadn "xtc_aio_req_t *reqs" "int n"
 .Ft int
 .Fn xtc_aio_pwritev "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off"
 .Ft int
@@ -152,6 +155,94 @@ On macOS, which has no
 the data-only call falls back to
 .Fn fsync .
 None of them moves the file's seek pointer.
+.Ss Batched positioned reads
+.Fn xtc_aio_preadn
+issues
+.Fa n
+reads together and parks the calling fiber until all of them have
+finished, leaving each one's outcome in its own
+.Va res :
+.Bd -literal -offset indent
+typedef struct xtc_aio_req {
+        size_t    size;   /* sizeof(xtc_aio_req_t): XTC_AIO_REQ_INIT */
+        int       fd;
+        uint32_t  len;    /* bytes to read into buf */
+        void     *buf;
+        int64_t   off;    /* file offset */
+        int64_t   res;    /* OUT: bytes read, or XTC_E_SYS(errno) */
+} xtc_aio_req_t;
+.Ed
+.Pp
+.Va res
+takes the same values the scalar calls return: the byte count
+.Pq possibly short
+or
+.Fn XTC_E_SYS errno .
+The library writes only
+.Va res ;
+the rest of each request is the caller's.
+.Pp
+It exists so a caller with several reads to make at once does not need a
+fiber per read.
+Without it the shape is one
+.Xr xtc_proc_spawn 3
+per read -- a fiber stack and an allocation each -- purely to get them in
+flight together.
+.Pp
+It returns
+.Dv XTC_OK
+once every request has completed, including when some of them failed,
+because their results are per request.
+The call itself fails, having submitted nothing, with
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa reqs ,
+an
+.Fa n
+outside
+.Bq 1 , Dv XTC_AIO_PREADN_MAX ,
+or a request with a
+.Va size
+that does not cover
+.Va res ,
+a negative
+.Va fd ,
+a
+.Dv NULL
+.Va buf
+with a non-zero
+.Va len ,
+or a negative
+.Va off .
+Every request is validated before any is submitted, so a bad one never
+leaves the caller with a partial batch in flight.
+.Pp
+The reads complete in whatever order the device and the kernel choose;
+there is no ordering between them, and two requests whose ranges overlap
+in one call have no defined outcome.
+Where the host has io_uring the batch is one submit for all
+.Fa n ,
+and a ring that cannot take them all at once takes them in chunks, still
+as one park; elsewhere, and on a loop told to offload
+.Pq Xr xtc_loop 3 ,
+they are
+.Fa n
+blocking-pool jobs, all queued before the first wait.
+Off a loop every read runs synchronously in turn, as the scalar calls do
+there.
+.Pp
+A kill
+.Pq Xr xtc_exit_pid 3
+that arrives while the batch is in flight is held until every request has
+completed or been cancelled, and delivered when the call would have
+returned, because the buffers and the array are the caller's and the
+kernel writes them.
+So a frame that has returned from
+.Fn xtc_aio_preadn
+is never written again, which is the guarantee
+.Fn xtc_aio_pread
+gives for one read.
 .Ss Vectored (scatter/gather) I/O
 .Fn xtc_aio_preadv
 and
@@ -463,6 +554,10 @@ if (xtc_aio_dir_read("kv", &names, &count) == XTC_OK) {
 The namespace operations
 .Pq Fn xtc_aio_open , Fn xtc_aio_stat , Fn xtc_aio_rename , Fn xtc_aio_unlink , Fn xtc_aio_dir_read
 appeared in libxtc 2.4.
+.Fn xtc_aio_preadn
+and
+.Vt xtc_aio_req_t
+appeared in libxtc 2.5.
 .Sh AUTHORS
 The
 .Nm xtc

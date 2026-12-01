@@ -13,6 +13,8 @@
 #include "tail_int.h"     /* __xtc_tail_emit / __xtc_tail_on */
 #include "xtc_probes.h"
 #include "loop_int.h"
+#include "io_int.h"      /* __xtc_io_apply_iowq: the per-loop io-wq cap */
+#include "xtc_runtime.h"  /* xtc_runtime_get_iowq_workers: the process default */
 #include "xtc_slab.h"
 #include "coro_int.h"
 #include "xtc_async.h"
@@ -523,6 +525,90 @@ xtc_loop_destroy(xtc_loop_t *loop)
 	if (loop->owns_res) __os_free(loop->res);
 	__os_free(loop);
 	__xtc_loop_id_put();
+}
+
+/*
+ * Per-loop file-I/O policy (2.5).  See xtc_loop.h for what each knob
+ * does and why it is a knob rather than a rule the library infers.
+ */
+
+/* PUBLIC: int xtc_loop_set_aio_offload __P((xtc_loop_t *, int)); */
+int
+xtc_loop_set_aio_offload(xtc_loop_t *loop, int on)
+{
+	if (loop == NULL)
+		return XTC_E_INVAL;
+	/* Release so a fiber that submits after seeing this sees nothing
+	 * stale; the aio path loads it with acquire. */
+	xtc_atomic_store_i32(&loop->aio_offload, on ? 1 : 0, xtc_mo_release);
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_loop_get_aio_offload __P((xtc_loop_t *, int *)); */
+int
+xtc_loop_get_aio_offload(xtc_loop_t *loop, int *out_on)
+{
+	if (loop == NULL || out_on == NULL)
+		return XTC_E_INVAL;
+	*out_on = xtc_atomic_load_i32(&loop->aio_offload, xtc_mo_acquire);
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_loop_set_iowq_workers __P((xtc_loop_t *, unsigned, unsigned)); */
+int
+xtc_loop_set_iowq_workers(xtc_loop_t *loop, unsigned bound, unsigned unbound)
+{
+	if (loop == NULL || loop->io == NULL)
+		return XTC_E_INVAL;
+	/*
+	 * Record on the io, where the ring-setup path reads it, so a loop
+	 * whose ring is rebuilt later (a new owner thread, the DEFER
+	 * upgrade: __ring_rebind) keeps this cap instead of reverting to the
+	 * process default.  The values go down first and iowq_set last, with
+	 * release ordering, so a concurrent reader never sees the flag set
+	 * over a half-written pair.
+	 */
+	xtc_atomic_store_u32(&loop->io->iowq_bound, bound, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&loop->io->iowq_unbound, unbound, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&loop->io->iowq_set, 1, xtc_mo_release);
+	/*
+	 * Apply it to the ring that exists now.  The ring is single-producer,
+	 * so only its owner may touch it: do that when this thread is the
+	 * owner (a fiber on this loop) or no thread is running the loop (the
+	 * ordinary call site, before xtc_loop_run / xtc_exec_run).  A caller
+	 * on another thread while the loop runs has the value recorded and
+	 * applied by the loop's next ring rebuild; a running ring is not
+	 * re-registered behind its owner's back.
+	 */
+	if (__xtc_current_loop == loop ||
+	    !xtc_atomic_load_i32(&loop->running, xtc_mo_acquire))
+		return __xtc_io_apply_iowq(loop->io);
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_loop_get_iowq_workers __P((xtc_loop_t *, unsigned *, unsigned *)); */
+int
+xtc_loop_get_iowq_workers(xtc_loop_t *loop, unsigned *out_bound,
+    unsigned *out_unbound)
+{
+	unsigned b = 0, u = 0;
+
+	if (loop == NULL || loop->io == NULL ||
+	    (out_bound == NULL && out_unbound == NULL))
+		return XTC_E_INVAL;
+	/* No per-loop override: report the process default, which is what
+	 * this loop's ring actually got. */
+	if (xtc_atomic_load_i32(&loop->io->iowq_set, xtc_mo_acquire))
+		b = xtc_atomic_load_u32(&loop->io->iowq_bound, xtc_mo_relaxed),
+		u = xtc_atomic_load_u32(&loop->io->iowq_unbound,
+		    xtc_mo_relaxed);
+	else
+		xtc_runtime_get_iowq_workers(&b, &u);
+	if (out_bound != NULL)
+		*out_bound = b;
+	if (out_unbound != NULL)
+		*out_unbound = u;
+	return XTC_OK;
 }
 
 /* PUBLIC: struct xtc_res *xtc_loop_res __P((xtc_loop_t *)); */

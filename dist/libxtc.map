@@ -245,7 +245,12 @@ XTC_2.4 {
 
 XTC_2.5 {
 	global:
+		xtc_aio_preadn;
 		xtc_dns_resolve_deadline;
+		xtc_loop_get_aio_offload;
+		xtc_loop_get_iowq_workers;
+		xtc_loop_set_aio_offload;
+		xtc_loop_set_iowq_workers;
 		xtc_pg_count;
 		xtc_pg_wake;
 		xtc_proc_recovery_untrack;
