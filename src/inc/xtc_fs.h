@@ -111,6 +111,17 @@ XTC_API int xtc_fs_fsize(int fd, int64_t *out_size);
  * rather than assume: widening a read to 4096 where the device wants
  * 512 reads bytes the caller does not need.  2.5 on Linux; before that
  * the answer was always 4096 there.
+ *
+ * NB: the answer is per-FD, and a raw-device fd and a file ON that
+ * device legitimately differ.  The kernel reports what the fd's own
+ * path requires: a file system that bounces a misaligned buffer answers
+ * with its own looser requirement (ext4 and XFS over a 512-byte-logical
+ * device report a memory alignment of 4, raised to sizeof(void *)
+ * here), while the device node answers with the device's DMA alignment
+ * (512 on the same host).  Both answers are right for their fd.  So ask
+ * on the descriptor the transfer will use, and do not carry an answer
+ * from one fd to another -- a buffer sized for a file on the device may
+ * be too loosely aligned for the device itself.
  */
 XTC_API int xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len);
 
