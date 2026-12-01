@@ -1690,8 +1690,30 @@ win_reader_thread(LPVOID a)
 			__os_free(buf);
 	}
 done:
-	/* Socket closed: nudge the root so it can observe end-of-input if it
-	 * is waiting (a zero-length poke is a harmless spurious wake). */
+	/*
+	 * The socket closed: the PARENT is gone.  Do what POSIX's pump does
+	 * (report 28), not the old bare xtc_proc_wake, which ended nothing
+	 * unless the root itself thought to check for a dead parent -- the
+	 * Windows half of the same defect.
+	 *
+	 * The hard bound goes on FIRST, so nothing after it can hang; then
+	 * the root is killed with NOCONNECTION as reason and kind, which
+	 * ends the loop and the process.  A root that traps exits receives
+	 * it as a message and may clean up inside the bound.
+	 *
+	 * xtc_exit_pid rather than a link: this is an OS thread, not a proc,
+	 * so it has no fate of its own to link and cannot call
+	 * __xtc_exit_self_kind.  xtc_exit_pid is the cross-thread way to end
+	 * a proc, and the reason it carries is what the root's monitors see
+	 * -- so win_rootmon_proc decodes NOCONNECTION from the root's DOWN
+	 * and the process exits with it, without this thread touching
+	 * child_main's stack.  The wake stays after it, for a root parked
+	 * somewhere the kill cannot unwind.
+	 */
+	if (!xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst)) {
+		child_arm_parent_gone_bound();
+		(void)xtc_exit_pid(r->root, XTC_DOWN_KIND_NOCONNECTION);
+	}
 	(void)xtc_proc_wake(r->root);
 	return 0;
 }
@@ -1815,12 +1837,53 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
  * xtc_xproc_spawn_entry does.
  */
 
+/*
+ * The body's handle on its child process, reached from two places: the
+ * body itself, and the exit hook below.  Heap-allocated and owned by the
+ * hook, which runs exactly once on every exit path of the body proc.
+ */
+struct body_child {
+	xtc_xproc_t *child;
+};
+
+/*
+ * Destroy the body's child process (report 26.2).  Registered with
+ * xtc_proc_at_exit, so it runs on EVERY end of the body proc: the recv
+ * loop ending, an xtc_exit_pid from a watchdog, xtc_sup_stop (which
+ * kills its children with xtc_exit_pid), or a contained fault.  Until
+ * 2.5 the body destroyed its child only after the child's own DOWN, so a
+ * killed body left its process running -- holding, in davros's case, a
+ * GPU -- and the supervisor's restart started a second one beside it.
+ *
+ * It is the SOLE destroy path, which is what keeps it from running
+ * twice: the DOWN path no longer destroys the child itself, it just
+ * exits, and this hook then reaps an already-dead child cheaply
+ * (xtc_xproc_destroy's try_wait sees it has exited and skips the
+ * signals).  So there is no pointer to clear and no hook to cancel.
+ *
+ * Hooks run with the proc still current, outside signal context, with
+ * any pending kill consumed and further kills masked (proc.c,
+ * __run_proc_at_exit), which is what makes it legal for
+ * xtc_xproc_destroy to PARK here on the child's pidfd: the same
+ * guarantee sup.c's bounded __wait_children_gone already depends on.
+ */
+static void
+body_destroy_child(void *a)
+{
+	struct body_child *h = a;
+
+	if (h->child != NULL)
+		xtc_xproc_destroy(h->child);
+	__os_free(h);
+}
+
 /* Declared in xtc_xproc.h, like the rest of the xtc_xproc surface; no
  * PUBLIC marker here so s_include does not also emit it into orc_ext.h. */
 void
 xtc_xproc_child_body(void *arg)
 {
 	xtc_xproc_sup_t sc = XTC_XPROC_SUP_INIT;
+	struct body_child *hold = NULL;
 	xtc_xproc_t *child = NULL;
 	xtc_loop_t *loop;
 	xtc_pid_t to;
@@ -1851,6 +1914,26 @@ xtc_xproc_child_body(void *arg)
 		(void)xtc_exit_self(rc);
 		return;
 	}
+	/*
+	 * Hand the child to the exit hook straight away, so every path out
+	 * of this body from here on ends the process too.  A fresh proc has
+	 * an empty hook table, so this only fails if something already
+	 * filled it; without the hook the child could outlive a kill, which
+	 * is the defect being fixed, so refuse the incarnation rather than
+	 * run one that can leak a process.
+	 */
+	if (__os_calloc(1, sizeof *hold, (void **)&hold) != XTC_OK) {
+		xtc_xproc_destroy(child);
+		(void)xtc_exit_self(XTC_E_NOMEM);
+		return;
+	}
+	hold->child = child;
+	if (xtc_proc_at_exit(body_destroy_child, hold) != XTC_OK) {
+		__os_free(hold);
+		xtc_xproc_destroy(child);
+		(void)xtc_exit_self(XTC_E_RESOURCE);
+		return;
+	}
 	/* Child messages go wherever the spec asked, or to this body, which
 	 * then forwards nothing -- a caller that wants them names a
 	 * receiver.  Armed BEFORE the monitor, as recv_from requires. */
@@ -1858,7 +1941,7 @@ xtc_xproc_child_body(void *arg)
 	if (!xtc_pid_is_none(sc.recv_to))
 		(void)xtc_xproc_recv_from(child, to, NULL);
 	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
-		xtc_xproc_destroy(child);
+		/* The hook destroys the child on the way out. */
 		(void)xtc_exit_self(rc);
 		return;
 	}
@@ -1872,26 +1955,59 @@ xtc_xproc_child_body(void *arg)
 	 * An xtc_app drain (XTC_APP_SHUTDOWN_MSG) is passed to the child so
 	 * the drain covers the process too, and then we keep waiting for it
 	 * to end -- xtc_xproc_destroy's bounded SIGTERM/SIGKILL is the
-	 * backstop if it does not.
+	 * backstop if it does not.  With sc.forward set, every other
+	 * ordinary message is passed on as well (report 26.1), which is what
+	 * makes a supervised child process reachable at all: the parent's
+	 * only handle on it is this body's pid.
+	 *
+	 * Messages are taken with xtc_recv_match_ex for its msg_info, not
+	 * with xtc_recv, because forwarding makes the difference between a
+	 * library signal and an application message load-bearing.  The DOWN,
+	 * EXIT and ROOM layouts are public, so xtc_down_decode_ex accepts
+	 * any payload of the right shape: a caller that forwarded such bytes
+	 * would otherwise end the incarnation, and this body would report a
+	 * fate its child never had.  XTC_MSG_SYS is the discriminator the
+	 * library guarantees (no xtc_send can set it), and the header says so
+	 * already for every other DOWN reader.
+	 *
+	 * So: a SYS message that decodes as a DOWN is the child's fate; any
+	 * other SYS message (a ROOM notification, a start ack) is dropped
+	 * rather than forwarded, since it is addressed to this body's own
+	 * runtime and would be meaningless in the child; everything else is
+	 * an application message to pass on.
 	 */
 	for (;;) {
 		void *m = NULL;
 		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv(&m, &n, -1) != XTC_OK)
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
 			continue;             /* a spurious wake: keep waiting */
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if ((mi.flags & XTC_MSG_SYS) != 0) {
+			if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+				__os_free(m);
+				/* Exit AS the child did, so the supervisor's
+				 * policy reads the process's fate: a clean exit
+				 * is clean (a TRANSIENT spec leaves it alone), a
+				 * nonzero code or a signal is a failure it
+				 * restarts.  The exit hook destroys the child.
+				 */
+				(void)__xtc_exit_self_kind(di.reason,
+				    (int)di.kind);
+				return;
+			}
 			__os_free(m);
-			/* Exit AS the child did, so the supervisor's policy
-			 * reads the process's fate: a clean exit is clean (a
-			 * TRANSIENT spec leaves it alone), a nonzero code or a
-			 * signal is a failure it restarts. */
-			xtc_xproc_destroy(child);
-			(void)__xtc_exit_self_kind(di.reason, (int)di.kind);
-			return;
+			continue;
 		}
-		if (xtc_app_is_shutdown_msg(m, n))
+		/*
+		 * A send that fails is dropped with its message: the only
+		 * reason it fails is a child already dying, whose DOWN is
+		 * already on its way here.  Nothing reports the drop, because
+		 * between a death and the restart there is no body to reach --
+		 * see the forward note in xtc_xproc.h.
+		 */
+		if (sc.forward != 0 || xtc_app_is_shutdown_msg(m, n))
 			(void)xtc_xproc_send(child, m, n);
 		__os_free(m);
 	}

@@ -268,8 +268,35 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     It must be a proc that outlives the restarts, since each
  *     incarnation re-arms it; XTC_PID_NONE = the child's messages are not
  *     relayed.
+ *   - forward (optional, 2.5): when nonzero, every message the body
+ *     receives that is not its child's DOWN is passed to the child
+ *     process with xtc_xproc_send, in arrival order.  The body is the
+ *     only sender on that channel, so arrival order IS send order.  This
+ *     is what lets a supervised child process be SENT WORK: the parent's
+ *     only handle on it is the body's pid (by spec.reg_name, or
+ *     xtc_app_registry), and without this nothing sent to that pid
+ *     reaches the child.  XTC_APP_SHUTDOWN_MSG is forwarded either way.
+ *
+ *     A send that fails is DROPPED, and the message with it: the only
+ *     reason it fails is that the child is already dying, and its DOWN
+ *     is already on its way to the supervisor.  There is deliberately no
+ *     delivery report -- a caller cannot learn that its message reached
+ *     no child, because between a death and the restart there is no body
+ *     to reach: xtc_send to the old pid fails with XTC_E_INVAL, and a
+ *     caller that needs the next incarnation waits for it with
+ *     xtc_reg_whereis_wait(reg, name, old_pid, ...).  Treat the channel
+ *     as what it is, a pipe to a process that can die, and make the
+ *     request idempotent or re-issue it after the restart.
  *   - A supervisor started with wait_children waits for this child: it is
  *     up once its process exists and is monitored.
+ *
+ * The body registers an exit hook (xtc_proc_at_exit) that destroys its
+ * child process, so ANY end of the body ends the process with it: a
+ * clean stop, an xtc_exit_pid from a watchdog, xtc_sup_stop (which kills
+ * its children with xtc_exit_pid), or a contained fault.  Until 2.5 only
+ * the child's own DOWN and the drain path did that, so a killed body
+ * left its process running and the supervisor's restart started a
+ * second one beside it.
  *
  * The xtc_xproc_sup_t, its entry name and its arg bytes must outlive the
  * supervisor.  `entry` must be registered with xtc_xproc_register_entry
@@ -284,6 +311,11 @@ typedef struct xtc_xproc_sup {
 	const void *arg;       /* copied to each incarnation (or NULL) */
 	size_t      arg_len;
 	xtc_pid_t   recv_to;   /* child messages go here (NONE = nowhere) */
+	/* Pass messages the body receives on to the child process (2.5).
+	 * int64_t, not int: the released struct is 56 bytes with no tail
+	 * padding to reuse, so a 32-bit field would leave 4 bytes of
+	 * padding that a later field could not portably claim. */
+	int64_t     forward;
 } xtc_xproc_sup_t;
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }
