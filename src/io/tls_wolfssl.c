@@ -429,6 +429,7 @@ fail:
 	__os_free(c);
 	return rc;
 }
+
 void
 xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 {

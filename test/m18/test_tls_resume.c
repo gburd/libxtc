@@ -16,7 +16,7 @@
  *	contexts resume each other's tickets (the multi-process case the
  *	report asks for).
  *
- *	Six cases:
+ *	Seven cases:
  *	  default_does_not_resume   tickets off: the second connection runs
  *	                            a full handshake (this is the fail-safe
  *	                            half of the opt-in, and it is what 2.4
@@ -31,7 +31,8 @@
  *	                            resumes; after rotating again without
  *	                            it, that ticket does not
  *	  ticket_keys_args          the argument contract of
- *	                            xtc_tls_ctx_set_ticket_keys\n *	  session_api_args          the argument contract of session_get /
+ *	                            xtc_tls_ctx_set_ticket_keys
+ *	  session_api_args          the argument contract of session_get /
  *	                            session_set, and that a knob a backend
  *	                            cannot honour is XTC_E_NOSYS from
  *	                            ctx_create rather than ignored
@@ -86,9 +87,6 @@ static char KEY_PATH[256];
 #endif
 
 
-/* Two 48-byte ticket keys, fixed so the shared-key and rotation cases
- * are deterministic.  Test-only material: it is not a secret, and a
- * server would derive or distribute real keys (xtc_tls(3)). */
 /*
  * Two ticket keys, fixed so the shared-key and rotation cases are
  * deterministic.  The 80-byte unit is 16 bytes of key NAME (what a
