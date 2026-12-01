@@ -153,6 +153,9 @@ __env_fd_close(struct envelope *e)
 
 	if ((e->flags & ENV_F_FD) == 0)
 		return;
+	/* Planted bug 192 (FDPASS_PLAIN_RECV_LEAK): drop it instead. */
+	if (XTC_DST_BUG(XTC_DST_BUG_FDPASS_PLAIN_RECV_LEAK))
+		return;
 	sock = (e->flags & ENV_F_FDSOCK) != 0;
 	e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
 	fd = e->fd;
@@ -335,7 +338,10 @@ __env_reject(struct envelope *e)
 {
 	if ((e->flags & ENV_F_OWNED) != 0)
 		e->ext = NULL;
-	e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
+	/* Planted bug 194 (FDPASS_REJECT_CLOSES): keep the flag, so
+	 * __env_free closes a descriptor that is still the sender's. */
+	if (!XTC_DST_BUG(XTC_DST_BUG_FDPASS_REJECT_CLOSES))
+		e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
 	__env_free(e);
 }
 
@@ -1207,6 +1213,11 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 		p->waker_armed = 0;
 		for (e = p->mbox_head; e != NULL; e = n) {
 			n = e->next;
+			/* Planted bug 193 (FDPASS_MBOX_DRAIN_LEAK): a dying
+			 * mailbox frees its messages but not their
+			 * descriptors. */
+			if (XTC_DST_BUG(XTC_DST_BUG_FDPASS_MBOX_DRAIN_LEAK))
+				e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
 			__env_free(e);
 		}
 		p->mbox_head = p->mbox_tail = NULL;
@@ -4500,7 +4511,10 @@ xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
 	 * at all, leaves out_fd NULL, and the take closes the fd instead of
 	 * handing it to a caller that cannot see it.
 	 */
-	if (out_info != NULL && XTC_FIELD_OK(out_info, fd))
+	if (out_info != NULL && (XTC_FIELD_OK(out_info, fd) ||
+	    /* Planted bug 195 (FDPASS_NARROW_OWNS): hand the descriptor to a
+	     * caller whose out_info has no field to report it in. */
+	    XTC_DST_BUG(XTC_DST_BUG_FDPASS_NARROW_OWNS)))
 		o.out_fd = &fd;
 	x.fn = fn;
 	x.u = u;
@@ -7061,7 +7075,13 @@ __proc_free(struct xtc_proc *p)
 {
 	struct envelope *e, *n;
 	(void) __proc_mtx_lock(&p->mbox_lock);
-	for (e = p->mbox_head; e != NULL; e = n) { n = e->next; __env_free(e); }
+	for (e = p->mbox_head; e != NULL; e = n) {
+		n = e->next;
+		/* Planted bug 193, the other drain of a dead mailbox. */
+		if (XTC_DST_BUG(XTC_DST_BUG_FDPASS_MBOX_DRAIN_LEAK))
+			e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
+		__env_free(e);
+	}
 	p->mbox_head = p->mbox_tail = NULL;
 	(void) __proc_mtx_unlock(&p->mbox_lock);
 	for (e = p->save_head; e != NULL; e = n) { n = e->next; __env_free(e); }
