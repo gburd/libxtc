@@ -124,12 +124,19 @@ __xproc_lookup_entry(const char *name)
  *	platform branch below, where that platform's headers are: a
  *	Windows socket needs closesocket() and a handle CloseHandle(),
  *	while POSIX closes every descriptor kind with close(2).
+ *
+ *   __xproc_fd_sock(fd)
+ *	Is `fd` a descriptor kind whose close differs?  A receiver is
+ *	handed a bare int (xtc_msg_info_t.fd), not the kind, so library
+ *	code that must release one asks here.  Always 0 on POSIX, where
+ *	the question does not arise.
  */
 
 static int __xproc_fd_send(int ch, const void *msg, size_t len, int fd,
     void *peer);
 static int __xproc_fd_recv(int ch, void **msg, size_t *len, size_t max_len,
     int64_t timeout_ns, int *out_fd, int *out_sock, void *peer);
+static int __xproc_fd_sock(int fd);
 
 /*
  * Deliver one received frame, and the descriptor it brought if any, into
@@ -659,6 +666,13 @@ __xtc_fdpass_close(int fd, int fd_sock)
 	(void)fd_sock;   /* one close(2) for every descriptor kind */
 	if (fd >= 0)
 		(void)xtc_fs_close(fd);
+}
+
+static int
+__xproc_fd_sock(int fd)
+{
+	(void)fd;
+	return 0;        /* close(2) does not care what it is */
 }
 
 /*
@@ -1822,6 +1836,12 @@ __xtc_fdpass_close(int fd, int fd_sock)
 		(void)CloseHandle((HANDLE)(intptr_t)fd);
 }
 
+static int
+__xproc_fd_sock(int fd)
+{
+	return fd >= 0 && __xproc_is_socket(fd);
+}
+
 /* NTSTATUS unhandled-exception exit code -> POSIX signal number
  * (Cygwin winsup/cygwin/exceptions.cc mapping; the de-facto reference). */
 static int
@@ -2745,6 +2765,8 @@ xtc_xproc_child_body(void *arg)
 		if ((mi.flags & XTC_MSG_SYS) != 0) {
 			if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
 				__os_free(m);
+				/* A library signal never carries a descriptor,
+				 * so there is none to release here. */
 				/* Exit AS the child did, so the supervisor's
 				 * policy reads the process's fate: a clean exit
 				 * is clean (a TRANSIENT spec leaves it alone), a
@@ -2764,9 +2786,29 @@ xtc_xproc_child_body(void *arg)
 		 * already on its way here.  Nothing reports the drop, because
 		 * between a death and the restart there is no body to reach --
 		 * see the forward note in xtc_xproc.h.
+		 *
+		 * A DESCRIPTOR GOES WITH ITS MESSAGE (2.5).  The receive above
+		 * uses a full-size out_info, so by the ownership rule this body
+		 * owns any descriptor the message carried, and the two features
+		 * davros asked for in this round are meant to combine: forward
+		 * carries requests, and a request names a fence or a step
+		 * buffer by descriptor.  So the forward is
+		 * xtc_xproc_send_fd, which duplicates the descriptor into the
+		 * child and leaves this process its own copy -- which is then
+		 * ours to close, whether the send succeeded, failed, or was
+		 * never made because forward is unset.  Closing it in every
+		 * case is what keeps a long-lived body (one per supervised
+		 * child, re-created per restart) from costing a descriptor per
+		 * message.
 		 */
-		if (sc.forward != 0 || xtc_app_is_shutdown_msg(m, n))
-			(void)xtc_xproc_send(child, m, n);
+		if (sc.forward != 0 || xtc_app_is_shutdown_msg(m, n)) {
+			if (mi.fd >= 0)
+				(void)xtc_xproc_send_fd(child, m, n, mi.fd);
+			else
+				(void)xtc_xproc_send(child, m, n);
+		}
+		if (mi.fd >= 0)
+			__xtc_fdpass_close(mi.fd, __xproc_fd_sock(mi.fd));
 		__os_free(m);
 	}
 }

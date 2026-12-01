@@ -567,6 +567,18 @@ or
 registry), and the body used to free everything but the drain.  The body
 is the only sender on that channel, so arrival order is send order.
 .Pp
+A DESCRIPTOR GOES WITH ITS MESSAGE.  A forwarded message carrying one
+.Pq Va xtc_msg_info_t.fd
+is sent with
+.Fn xtc_xproc_send_fd ,
+so a request may name a fence, a step buffer or any other object by
+descriptor and the child receives a duplicate of its own.  The body then
+closes ITS copy: the body is a receiver like any other, it took the
+message with a full-size
+.Vt xtc_msg_info_t ,
+and so the descriptor was its to pass on and to release.  Nothing the
+forwarding caller holds is touched.
+.Pp
 A forward that fails drops the message: the only reason it fails is a
 child already dying, whose DOWN is already on its way to the supervisor.
 Nothing reports the drop, and a caller cannot learn that a message
@@ -579,7 +591,10 @@ A caller that must follow the restart waits for the next incarnation
 with
 .Fn xtc_reg_whereis_wait "reg" "name" "old_pid" "timeout" "&next" ,
 and makes its requests idempotent or re-issues them.  Treat the channel
-as what it is: a pipe to a process that can die.
+as what it is: a pipe to a process that can die.  A dropped send takes
+its descriptor with it, since the body closes its copy either way, so a
+caller that must know the object arrived asks the child and not the
+body.
 .Pp
 With
 .Va forward

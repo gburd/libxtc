@@ -3192,21 +3192,36 @@ bodykill_child_root(void *arg)
 
 /* Live processes whose command line holds "--xtc-xproc-exec <entry> ".
  * They are grandchildren of this process (the body's loop spawned them),
- * so /proc is the way to count them. */
+ * so /proc is the way to count them.
+ *
+ * The match includes THIS BINARY'S PATH, not the entry name alone: a
+ * re-exec'd child's argv[0] is the path of the image that spawned it, and
+ * several checkouts of libxtc are routinely built and tested on one host
+ * at the same time.  Matching the name alone counted another tree's
+ * test_xproc children as this test's own, which failed the case with
+ * "3 before" where it asserts 1 -- a real failure in the test, not in the
+ * library. */
 static int
 bodykill_count(const char *entry)
 {
 #if defined(__linux__)
-	char want[64];
-	DIR *dir = opendir("/proc");
+	char self[512];
+	char want[640];
+	DIR *dir;
 	struct dirent *e;
+	ssize_t sn;
 	int n = 0;
 
-	if (dir == NULL)
+	sn = readlink("/proc/self/exe", self, sizeof self - 1);
+	if (sn <= 0)
 		return -1;
-	(void)snprintf(want, sizeof want, "--xtc-xproc-exec %s ", entry);
+	self[sn] = '\0';
+	if ((dir = opendir("/proc")) == NULL)
+		return -1;
+	(void)snprintf(want, sizeof want, "%s --xtc-xproc-exec %s ", self,
+	    entry);
 	while ((e = readdir(dir)) != NULL) {
-		char path[300], buf[512];
+		char path[300], buf[1024];
 		FILE *f;
 		size_t k, i;
 		if (e->d_name[0] < '0' || e->d_name[0] > '9')
@@ -3767,6 +3782,182 @@ test_xproc_frame_io_relay(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The two features davros asked for in this round, combined (review F2):
+ * a supervised child process sent an fd-CARRYING request.  forward's
+ * paragraph said nothing about descriptors, and the body dropped them:
+ * its receive uses a full-size out_info, which by the ownership rule
+ * takes the descriptor, and it then forwarded the bytes alone with
+ * xtc_xproc_send and freed the buffer.  So the descriptor was detached
+ * from its envelope (no free path would close it), never forwarded, and
+ * never closed -- one descriptor leaked per such message, in a body that
+ * lives as long as its child.
+ *
+ * Now forward carries it: xtc_xproc_send_fd duplicates it into the child
+ * and the body closes its own copy.  The child reads through it and
+ * answers on recv_to, so the test's property is DATA crossing two
+ * process boundaries, which a descriptor naming anything else could not
+ * deliver.
+ *
+ * The message is delivered with the relays' own internal call
+ * (__xtc_send_owned_fd, as test/sim/test_sim_fdpass.c does): a local
+ * xtc_send cannot attach a descriptor, and the public way in -- a child
+ * of THIS process relaying to the body -- cannot name the body's pid,
+ * which the supervisor mints per incarnation.
+ *
+ * FAIL BEFORE (measured, this tree, library change reverted):
+ * `answered=1 answer=nofd leaked=1` -- the child was reached but got NO
+ * descriptor (so it answered "nofd"), and this process's copy was still
+ * open afterwards.  Both halves of the reviewer's finding, in one run.
+ */
+int __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd,
+    int fd_sock);
+
+/* Reads what the descriptor names and answers with it, so the parent
+ * learns the child really had the object and not just a number. */
+static void
+ffwd_child_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		char got[FD_MARK_N];
+		char out[64];
+		size_t off = 0;
+		int k;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
+			continue;
+		xtc_free(m);
+		if (mi.fd < 0) {
+			/* A plain forward: say so, so a test that gets this
+			 * answer knows the fd was dropped on the way. */
+			(void)xtc_xproc_parent_send("nofd", 4);
+			continue;
+		}
+		while (off < sizeof got) {
+			ssize_t r = read(mi.fd, got + off, sizeof got - off);
+			if (r > 0) { off += (size_t)r; continue; }
+			if (r < 0 && errno == EINTR) continue;
+			break;
+		}
+		(void)xtc_fs_close(mi.fd);
+		k = snprintf(out, sizeof out, "read:%.*s", (int)off, got);
+		if (k > 0)
+			(void)xtc_xproc_parent_send(out, (size_t)k);
+	}
+}
+
+struct ffwd_ctx {
+	xtc_loop_t       *loop;
+	xtc_reg_t        *reg;
+	xtc_supervisor_t *sup;
+	xtc_xproc_sup_t  *xs;
+	int               sup_rc;
+	int               answered;
+	int               fd_leaked;   /* our copy outlived the forward */
+	char              answer[64];
+};
+
+static void
+ffwd_driver(void *a)
+{
+	struct ffwd_ctx *c = a;
+	xtc_child_spec_t spec = XTC_CHILD_SPEC_INIT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
+	xtc_pid_t body = XTC_PID_NONE;
+	void *m = NULL, *payload = NULL;
+	size_t n = 0;
+	int pfd[2];
+
+	c->xs->recv_to = xtc_self();
+	c->xs->forward = 1;
+	spec.name = "device";
+	spec.fn = xtc_xproc_child_body;
+	spec.arg = c->xs;
+	spec.policy = XTC_RESTART_TRANSIENT;
+	spec.reg_name = "device";
+	so.registry = c->reg;
+	c->sup_rc = xtc_sup_start(c->loop, &so, &spec, 1, &c->sup);
+	if (c->sup_rc != XTC_OK)
+		return;
+	if (xtc_reg_whereis_wait(c->reg, "device", XTC_PID_NONE,
+	    5LL * 1000 * 1000 * 1000, &body) != XTC_OK)
+		goto out;
+	(void)xtc_proc_sleep(500LL * 1000 * 1000);   /* the process is up */
+	if (pipe(pfd) != 0)
+		goto out;
+	if (write(pfd[1], FD_MARK, FD_MARK_N) != (ssize_t)FD_MARK_N)
+		goto out;
+	(void)xtc_fs_close(pfd[1]);
+	/* The request, with the pipe's read end attached.  __xtc_send_owned_fd
+	 * takes the buffer and the descriptor on delivery, which is the shape
+	 * the relays produce, so the payload is an owned block. */
+	if ((payload = xtc_malloc(4)) == NULL)
+		goto out;
+	memcpy(payload, "ping", 4);
+	if (__xtc_send_owned_fd(body, payload, 4, pfd[0], 0) != XTC_OK) {
+		(void)xtc_fs_close(pfd[0]);
+		goto out;
+	}
+	if (xtc_recv(&m, &n, 5LL * 1000 * 1000 * 1000) == XTC_OK) {
+		if (n > 0 && n < sizeof c->answer) {
+			memcpy(c->answer, m, n);
+			c->answer[n] = '\0';
+			c->answered = 1;
+		}
+		xtc_free(m);
+	}
+	/* The body owned the descriptor and must have closed its copy; ours
+	 * went with the delivery, so the value must name nothing here. */
+	c->fd_leaked = fd_live(pfd[0]);
+out:
+	(void)xtc_sup_stop(c->sup);
+	(void)xtc_proc_sleep(500LL * 1000 * 1000);
+}
+
+static MunitResult
+test_xproc_body_forward_fd(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	struct ffwd_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("ffwd_root",
+	    ffwd_child_root), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_reg_create(&c.reg), ==, XTC_OK);
+	xs.entry = "ffwd_root";
+	c.loop = loop;
+	c.xs = &xs;
+	munit_assert_int(xtc_proc_spawn(loop, ffwd_driver, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	if (c.sup != NULL)
+		(void)xtc_sup_join(c.sup, 1LL * 1000 * 1000 * 1000);
+	xtc_loop_destroy(loop);
+	xtc_reg_destroy(c.reg);
+
+	if (c.sup_rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.sup_rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "forward+fd: answered=%d answer=%s "
+	    "leaked=%d", c.answered, c.answer, c.fd_leaked);
+	/* THE property: the descriptor went WITH its message, so the child
+	 * read the bytes this process wrote into the pipe before sending.
+	 * "nofd" is the answer a dropped descriptor produces. */
+	munit_assert_int(c.answered, ==, 1);
+	munit_assert_string_equal(c.answer, "read:" FD_MARK);
+	/* And the body closed its own copy rather than holding it for the
+	 * life of the incarnation. */
+	munit_assert_int(c.fd_leaked, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_backoff", test_xproc_supervised_backoff, NULL, NULL,
@@ -3823,6 +4014,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/frame_io_relay", test_xproc_frame_io_relay, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/body_forward_fd", test_xproc_body_forward_fd, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -3861,6 +4054,7 @@ main(int argc, char *argv[])
 	 * over xtc_osproc, with a direct function pointer.) */
 	(void)xtc_xproc_register_entry("fl_root", fl_child_root);
 	(void)xtc_xproc_register_entry("fr_root", fr_child_root);
+	(void)xtc_xproc_register_entry("ffwd_root", ffwd_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #else
 	/* Report 27's cases spawn children here too (fd passing must work on

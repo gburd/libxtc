@@ -398,6 +398,15 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     xtc_app_registry), and without this nothing sent to that pid
  *     reaches the child.  XTC_APP_SHUTDOWN_MSG is forwarded either way.
  *
+ *     A DESCRIPTOR GOES WITH ITS MESSAGE.  A forwarded message that
+ *     carries one (xtc_msg_info_t.fd) is sent with xtc_xproc_send_fd, so
+ *     a request may name a fence, a step buffer or any other object by
+ *     descriptor and the child receives its own duplicate.  The body then
+ *     closes ITS copy, which is the ownership rule applied to the body
+ *     like any other receiver: it took the message with a full-size
+ *     out_info, so the descriptor was its to pass on and to release.
+ *     Nothing the forwarding caller holds is touched.
+ *
  *     A send that fails is DROPPED, and the message with it: the only
  *     reason it fails is that the child is already dying, and its DOWN
  *     is already on its way to the supervisor.  There is deliberately no
@@ -407,7 +416,10 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     caller that needs the next incarnation waits for it with
  *     xtc_reg_whereis_wait(reg, name, old_pid, ...).  Treat the channel
  *     as what it is, a pipe to a process that can die, and make the
- *     request idempotent or re-issue it after the restart.
+ *     request idempotent or re-issue it after the restart.  A dropped
+ *     send takes its descriptor with it (the body closes its copy
+ *     either way), so a caller that must know the object arrived asks
+ *     the child, not the body.
  *   - A supervisor started with wait_children waits for this child: it is
  *     up once its process exists and is monitored.
  *

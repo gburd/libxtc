@@ -591,6 +591,24 @@ Through any other receive, or with a smaller
 the library closes it instead, as it does for a message freed unread
 because its receiver died or its mailbox was torn down.  So a receiver
 that knows nothing about descriptors leaks none.
+.Pp
+That rule is a TRAP worth stating plainly, because
+.Dv XTC_MSG_INFO_INIT
+sets
+.Va size
+to the full
+.Fn sizeof ,
+which is the documented way to initialize the struct: a receive written
+that way opts IN to owning any descriptor its messages carry, whether or
+not it looks at the field.  So CLOSE
+.Va mi.fd
+IF YOU DO NOT WANT IT.  A receiver that handles descriptors on some
+messages and not others still owns the ones it ignores, and a long-lived
+receiver that ignores them costs one descriptor per message until it
+runs out.  A receiver that wants none of them takes its messages with
+.Fn xtc_recv ,
+which leaves the closing to the library.
+.Pp
 The field is -1 inside the predicate even for a message that carries one,
 because a predicate may decline the message it is shown and so never owns
 the descriptor; read it from the
