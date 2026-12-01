@@ -1193,6 +1193,334 @@ struct xtc_xproc {
 	xtc_pid_t     inbox_to;
 };
 
+/* ---- Windows fd passing (2.5, report 27) ---------------------------
+ *
+ * There is no SCM_RIGHTS, so a descriptor is not carried BY the channel:
+ * it is duplicated directly between the two process tables and only its
+ * VALUE travels, in the frame's payload.  The parent does the
+ * duplicating in both directions, because it already holds the child's
+ * process handle (p->proc, from CreateProcessW, which gives the creator
+ * PROCESS_ALL_ACCESS and therefore PROCESS_DUP_HANDLE) while the child
+ * holds no handle to the parent.
+ *
+ *   parent -> child	DuplicateHandle(self, h, child, &h2, ...) and send
+ *			h2, a value valid in the CHILD's table.  If the
+ *			frame never gets there, the parent closes h2
+ *			remotely with DUPLICATE_CLOSE_SOURCE, so a failed
+ *			send leaves nothing in the child's table.
+ *
+ *   child -> parent	the child cannot duplicate into the parent, so it
+ *			duplicates its own handle into a child-local
+ *			TEMPORARY, sends that value, and keeps its own (the
+ *			contract: the caller keeps its fd).  The parent
+ *			duplicates the temporary OUT with
+ *			DUPLICATE_CLOSE_SOURCE, which closes it in the
+ *			child -- so no acknowledgement is needed and the
+ *			child leaks nothing even if the parent never reads.
+ *
+ * SOCKETS go a different way.  A SOCKET is a kernel handle and
+ * DuplicateHandle appears to work on it, but Microsoft documents that it
+ * may not for a layered service provider; the documented mechanism is
+ * WSADuplicateSocketW into a WSAPROTOCOL_INFOW for a NAMED TARGET PID,
+ * which the receiver passes to WSASocketW.  So the payload carries either
+ * a handle value or a protocol-info blob, and the receiver is told which.
+ * The child needs the parent's pid for its direction, which it gets on
+ * its command line at spawn (see the sentinel in xtc_xproc_spawn_entry).
+ *
+ * The receiving side is told whether what it got is a socket, because
+ * closing one needs closesocket() and a handle CloseHandle(); that
+ * reaches the envelope as ENV_F_FDSOCK.
+ */
+
+/* The framing layer's Windows fd-frame primitives (src/io/io_net.c):
+ * the marker bit set on send, reported on receive, and decoded from a
+ * raw header for the reader thread that does its own header read. */
+int __xtc_net_send_frame_marked(int fd, const void *buf, size_t len);
+int __xtc_net_recv_frame_mark(int fd, void **out, size_t *out_len,
+    size_t max_len, int64_t timeout_ns, int *out_marked);
+int __xtc_net_frame_marked(const uint8_t *hdr, size_t *out_len);
+
+/* The payload prelude of an fd-carrying frame: this, then the descriptor
+ * blob, then the user's bytes.  Fixed 8 bytes so the user payload stays
+ * 8-aligned, and little-endian by fiat -- both ends are the same binary
+ * on the same machine (the channel is loopback), so this never crosses an
+ * endianness boundary; it is a local IPC marshalling, not a protocol. */
+#define XPROC_FD_KIND_HANDLE  1u   /* blob: a 4-byte handle value */
+#define XPROC_FD_KIND_SOCKET  2u   /* blob: a WSAPROTOCOL_INFOW */
+
+struct xproc_fd_hdr {
+	uint32_t kind;      /* XPROC_FD_KIND_* */
+	uint32_t blob_len;  /* bytes of descriptor blob after this */
+};
+
+/* The parent's pid, told to a child on its command line so it can name a
+ * WSADuplicateSocketW target.  0 in a parent (which needs no such thing:
+ * it knows its child's pid from CreateProcessW). */
+static long __xproc_parent_pid;
+
+/* Is this descriptor value a socket?  getsockopt(SO_TYPE) succeeds only
+ * on one, and a non-socket HANDLE passed to it fails with ENOTSOCK rather
+ * than doing anything, so this is the cheap and documented test. */
+static int
+__xproc_is_socket(int fd)
+{
+	int type = 0;
+	int len = (int)sizeof type;
+
+	return getsockopt((SOCKET)fd, SOL_SOCKET, SO_TYPE, (char *)&type,
+	    &len) == 0;
+}
+
+/*
+ * Marshal `fd` for `peer` (the process that will own the duplicate; NULL
+ * means the peer is the parent and we are the child, so the duplicate
+ * stays here as a temporary it will take out).  *out_blob gets
+ * __os_malloc'd bytes the caller frees, *out_dup the handle this call
+ * created -- which the caller must close remotely (parent side) or
+ * locally if the send fails.
+ */
+static int
+__xproc_fd_marshal(int fd, HANDLE peer, void **out_blob, size_t *out_blen,
+    uint32_t *out_kind, HANDLE *out_dup)
+{
+	void *blob = NULL;
+	int rc;
+
+	*out_blob = NULL; *out_blen = 0; *out_dup = NULL;
+	if (__xproc_is_socket(fd)) {
+		WSAPROTOCOL_INFOW *pi;
+		DWORD target;
+
+		/* The target pid: the child's when the parent sends, the
+		 * parent's (from the command line) when the child does. */
+		target = peer != NULL ? GetProcessId(peer)
+		                      : (DWORD)__xproc_parent_pid;
+		if (target == 0)
+			return XTC_E_STATE;   /* no pid to duplicate for */
+		if ((rc = __os_malloc(sizeof *pi, &blob)) != XTC_OK)
+			return rc;
+		pi = blob;
+		if (WSADuplicateSocketW((SOCKET)fd, target, pi) != 0) {
+			__os_free(blob);
+			return XTC_E_IO;
+		}
+		*out_blob = blob;
+		*out_blen = sizeof *pi;
+		*out_kind = XPROC_FD_KIND_SOCKET;
+		return XTC_OK;
+	}
+	{
+		HANDLE dup = NULL;
+		HANDLE into = peer != NULL ? peer : GetCurrentProcess();
+		uint32_t val;
+
+		/* Not inheritable: the duplicate must not leak into a further
+		 * child of the receiver (the POSIX half's close-on-exec). */
+		if (!DuplicateHandle(GetCurrentProcess(),
+		    (HANDLE)(intptr_t)fd, into, &dup, 0, FALSE,
+		    DUPLICATE_SAME_ACCESS))
+			return XTC_E_IO;
+		if ((rc = __os_malloc(sizeof val, &blob)) != XTC_OK) {
+			/* Only closable here when the duplicate landed in OUR
+			 * table; a parent's duplicate into the child is
+			 * cleaned up by its caller, which knows the peer. */
+			if (peer == NULL)
+				(void)CloseHandle(dup);
+			return rc;
+		}
+		val = (uint32_t)(uintptr_t)dup;
+		memcpy(blob, &val, sizeof val);
+		*out_blob = blob;
+		*out_blen = sizeof val;
+		*out_kind = XPROC_FD_KIND_HANDLE;
+		*out_dup = dup;
+		return XTC_OK;
+	}
+}
+
+/* Close a handle this process created in ANOTHER process's table. */
+static void
+__xproc_close_remote(HANDLE peer, HANDLE h)
+{
+	HANDLE sink = NULL;
+
+	if (peer == NULL || h == NULL)
+		return;
+	(void)DuplicateHandle(peer, h, GetCurrentProcess(), &sink, 0, FALSE,
+	    DUPLICATE_CLOSE_SOURCE);
+	if (sink != NULL)
+		(void)CloseHandle(sink);
+}
+
+static int
+__xproc_fd_send(int ch, const void *msg, size_t len, int fd, void *peer)
+{
+	struct xproc_fd_hdr fh;
+	HANDLE hpeer = peer;
+	HANDLE dup = NULL;
+	void *blob = NULL, *frame = NULL;
+	size_t blen = 0;
+	int rc;
+
+	if ((rc = __xproc_fd_marshal(fd, hpeer, &blob, &blen, &fh.kind,
+	    &dup)) != XTC_OK)
+		return rc;
+	fh.blob_len = (uint32_t)blen;
+	/* One frame: prelude, blob, payload.  Built in a buffer because the
+	 * Windows send path has no scatter-gather frame call (POSIX's
+	 * sendmsg does it in place). */
+	if ((rc = __os_malloc(sizeof fh + blen + len, &frame)) != XTC_OK)
+		goto out;
+	memcpy(frame, &fh, sizeof fh);
+	memcpy((char *)frame + sizeof fh, blob, blen);
+	if (len > 0)
+		memcpy((char *)frame + sizeof fh + blen, msg, len);
+	rc = __xtc_net_send_frame_marked(ch, frame, sizeof fh + blen + len);
+out:
+	if (frame != NULL)
+		__os_free(frame);
+	__os_free(blob);
+	if (rc != XTC_OK && dup != NULL) {
+		/* The value never reached the peer, so nothing there will ever
+		 * close it: undo the duplicate rather than leave it in the
+		 * receiver's table until that process exits. */
+		if (hpeer != NULL)
+			__xproc_close_remote(hpeer, dup);
+		else
+			(void)CloseHandle(dup);
+	}
+	return rc;
+}
+
+/*
+ * Turn a received frame's descriptor blob into a descriptor of OURS.
+ * `peer` is the process to duplicate out of (the parent reading from its
+ * child); NULL in the child, whose blob already names a handle the
+ * parent put in its own table.
+ */
+static int
+__xproc_fd_adopt(const void *blob, size_t blen, uint32_t kind, HANDLE peer,
+    int *out_fd, int *out_sock)
+{
+	*out_fd = -1;
+	*out_sock = 0;
+	if (kind == XPROC_FD_KIND_SOCKET) {
+		WSAPROTOCOL_INFOW pi;
+		SOCKET s;
+
+		if (blen != sizeof pi)
+			return XTC_E_IO;
+		memcpy(&pi, blob, sizeof pi);
+		/* WSA_FLAG_NO_HANDLE_INHERIT is the socket half of "the
+		 * duplicate does not leak into a further child". */
+		s = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO,
+		    FROM_PROTOCOL_INFO, &pi, 0,
+		    WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+		if (s == INVALID_SOCKET)
+			return XTC_E_IO;
+		*out_fd = (int)s;
+		*out_sock = 1;
+		return XTC_OK;
+	}
+	if (kind != XPROC_FD_KIND_HANDLE || blen != sizeof(uint32_t))
+		return XTC_E_IO;
+	{
+		uint32_t val;
+		HANDLE h;
+
+		memcpy(&val, blob, sizeof val);
+		h = (HANDLE)(uintptr_t)val;
+		if (peer == NULL) {
+			/* The child: the parent duplicated INTO our table, so
+			 * the value is already ours. */
+			*out_fd = (int)(intptr_t)h;
+			return XTC_OK;
+		}
+		/* The parent: take the child's temporary out of its table and
+		 * CLOSE THE SOURCE, which is what frees the child of having to
+		 * wait for an acknowledgement. */
+		{
+			HANDLE mine = NULL;
+			if (!DuplicateHandle(peer, h, GetCurrentProcess(),
+			    &mine, 0, FALSE,
+			    DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
+				return XTC_E_IO;
+			*out_fd = (int)(intptr_t)mine;
+			return XTC_OK;
+		}
+	}
+}
+
+/*
+ * Split a received fd-marked frame into its descriptor and the user's
+ * bytes.  *msg is rewritten to a block holding just the payload (the
+ * receive contract hands the receiver a payload, not our marshalling),
+ * so the caller frees exactly one block either way.
+ */
+static int
+__xproc_fd_unframe(void **msg, size_t *len, HANDLE peer, int *out_fd,
+    int *out_sock)
+{
+	struct xproc_fd_hdr fh;
+	const char *p = *msg;
+	void *payload = NULL;
+	size_t plen;
+	int rc;
+
+	if (*msg == NULL || *len < sizeof fh)
+		return XTC_E_IO;
+	memcpy(&fh, p, sizeof fh);
+	if (fh.blob_len > *len - sizeof fh)
+		return XTC_E_IO;
+	plen = *len - sizeof fh - fh.blob_len;
+	if ((rc = __xproc_fd_adopt(p + sizeof fh, fh.blob_len, fh.kind, peer,
+	    out_fd, out_sock)) != XTC_OK)
+		return rc;
+	if (plen > 0) {
+		if ((rc = __os_malloc(plen, &payload)) != XTC_OK) {
+			__xtc_fdpass_close(*out_fd, *out_sock);
+			*out_fd = -1;
+			return rc;
+		}
+		memcpy(payload, p + sizeof fh + fh.blob_len, plen);
+	}
+	__os_free(*msg);
+	*msg = payload;
+	*len = plen;
+	return XTC_OK;
+}
+
+static int
+__xproc_fd_recv(int ch, void **msg, size_t *len, size_t max_len,
+    int64_t timeout_ns, int *out_fd, int *out_sock, void *peer)
+{
+	int marked = 0, rc;
+
+	*out_fd = -1;
+	*out_sock = 0;
+	/* The cap applies to the USER payload, and a marked frame also
+	 * carries the prelude and the descriptor blob, so allow for those
+	 * here: a message at exactly the cap must not be refused for the
+	 * marshalling we added to it. */
+	rc = __xtc_net_recv_frame_mark(ch, msg, len,
+	    max_len > 0 ? max_len + sizeof(struct xproc_fd_hdr) +
+	        sizeof(WSAPROTOCOL_INFOW) : 0, timeout_ns, &marked);
+	if (rc != XTC_OK || !marked)
+		return rc;
+	return __xproc_fd_unframe(msg, len, (HANDLE)peer, out_fd, out_sock);
+}
+
+void
+__xtc_fdpass_close(int fd, int fd_sock)
+{
+	if (fd < 0)
+		return;
+	if (fd_sock)
+		(void)closesocket((SOCKET)fd);
+	else
+		(void)CloseHandle((HANDLE)(intptr_t)fd);
+}
+
 /* NTSTATUS unhandled-exception exit code -> POSIX signal number
  * (Cygwin winsup/cygwin/exceptions.cc mapping; the de-facto reference). */
 static int
@@ -1321,21 +1649,29 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 {
 	void *frame = NULL;
 	size_t flen = 0;
+	int ffd = -1, fsock = 0;
 	int rc;
 
-	rc = xtc_net_recv_frame(p->ctrl_fd, &frame, &flen,
-	    XTC_XPROC_MSG_MAX, timeout_ns);
-	if (rc == XTC_OK && frame != NULL && flen > 0) {
-		if (xtc_send_wait(p->inbox_to, frame, flen, -1) != XTC_OK)
+	/* The peer to duplicate a descriptor OUT of is the child: its blob
+	 * names a temporary in ITS table (see the fd-passing comment). */
+	rc = __xproc_fd_recv(p->ctrl_fd, &frame, &flen, XTC_XPROC_MSG_MAX,
+	    timeout_ns, &ffd, &fsock, p->proc);
+	if (rc == XTC_OK && (ffd >= 0 || (frame != NULL && flen > 0))) {
+		/* An fd-carrying message is offered once, not waited for:
+		 * see __xproc_relay_deliver. */
+		if (__xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
+		    fsock, ffd < 0) != XTC_OK)
 			p->inbox_to = XTC_PID_NONE;
-		__os_free(frame);
+		if (frame != NULL)
+			__os_free(frame);
 		return 1;
 	}
 	if (frame != NULL)
 		__os_free(frame);
-	/* Out of step, or the channel has ended: stop relaying.  The exit is
-	 * still reported by the caller. */
-	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL)
+	/* Out of step, the channel has ended, or an fd frame that could not
+	 * be completed: stop relaying.  The exit is still reported by the
+	 * caller. */
+	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_IO)
 		p->inbox_to = XTC_PID_NONE;
 	return rc == XTC_OK;
 }
@@ -1423,9 +1759,17 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 	if (GetModuleFileNameW(NULL, exe, MAX_PATH) == 0) {
 		closesocket(listener); __os_free(p); return XTC_E_IO;
 	}
+	/* The parent's pid goes on the command line for report 27: a child
+	 * sending a SOCKET needs WSADuplicateSocketW's target pid, and the
+	 * command line is the one channel that is in place before any frame
+	 * and carries no handle, so it raises no inheritance question.  An
+	 * older child image that does not parse it simply ignores a trailing
+	 * token -- but both ends are always the same binary, so that case
+	 * does not arise either. */
 	_snwprintf(cmd, sizeof cmd / sizeof cmd[0],
-	    L"\"%s\" --xtc-xproc-child %hs %u %u", exe, entry,
-	    (unsigned)port, (unsigned)nonce);
+	    L"\"%s\" --xtc-xproc-child %hs %u %u %lu", exe, entry,
+	    (unsigned)port, (unsigned)nonce,
+	    (unsigned long)GetCurrentProcessId());
 	memset(&si, 0, sizeof si); si.cb = sizeof si;
 	memset(&pi, 0, sizeof pi);
 	if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL,
@@ -1488,6 +1832,17 @@ xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len)
 	if (len > 0 && msg == NULL) return XTC_E_INVAL;
 	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
 	return xtc_net_send_frame(p->ctrl_fd, msg, len);
+}
+
+int
+xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len, int fd)
+{
+	if (p == NULL || p->ctrl_fd < 0 || fd < 0) return XTC_E_INVAL;
+	if (len > 0 && msg == NULL) return XTC_E_INVAL;
+	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
+	/* The peer is the child: we duplicate INTO its table, which we can
+	 * because CreateProcessW gave us PROCESS_DUP_HANDLE on it. */
+	return __xproc_fd_send(p->ctrl_fd, msg, len, fd, p->proc);
 }
 
 /* Ensure the exit-wait + shadow proc are armed (Windows).  Idempotent. */
@@ -1587,7 +1942,11 @@ xtc_xproc_win_child_maybe(int argc, char **argv)
 	size_t alen = 0;
 	int i, r;
 
-	/* Find the child sentinel: --xtc-xproc-child <entry> <port> <nonce>. */
+	/* Find the child sentinel:
+	 *   --xtc-xproc-child <entry> <port> <nonce> [parent_pid]
+	 * The pid is 2.5 (report 27): a child that sends a SOCKET needs it
+	 * as WSADuplicateSocketW's target.  Optional in the parse so the
+	 * sentinel's older four-token form still starts a child. */
 	for (i = 1; i < argc; i++)
 		if (strcmp(argv[i], "--xtc-xproc-child") == 0)
 			break;
@@ -1596,6 +1955,8 @@ xtc_xproc_win_child_maybe(int argc, char **argv)
 	entry = argv[i + 1];
 	port = (unsigned)strtoul(argv[i + 2], NULL, 10);
 	nonce = (unsigned)strtoul(argv[i + 3], NULL, 10);
+	if ((argc - i) > 4)
+		__xproc_parent_pid = (long)strtoul(argv[i + 4], NULL, 10);
 
 	__xproc_wsa_init();
 	c = socket(AF_INET, SOCK_STREAM, 0);
@@ -1644,15 +2005,20 @@ win_reader_thread(LPVOID a)
 		uint32_t be = 0;
 		size_t off = 0, len;
 		char *buf;
+		int marked;
 		if (xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst))
 			break;
-		/* 4-byte big-endian length prefix (the xtc_net_frame layout). */
+		/* 4-byte big-endian length prefix (the xtc_net_frame layout),
+		 * whose top bit marks a frame carrying a descriptor (2.5,
+		 * report 27).  Decoded by __xtc_net_frame_marked so this
+		 * hand-rolled header read cannot drift from the framing
+		 * layer's own. */
 		while (off < 4) {
 			int n = recv(r->sock, (char *)&be + off, (int)(4 - off), 0); /* XTC_BLOCKING_OK: dedicated reader thread */
 			if (n <= 0) goto done;
 			off += (size_t)n;
 		}
-		len = (size_t)ntohl(be);
+		marked = __xtc_net_frame_marked((const uint8_t *)&be, &len);
 		if (len == 0) continue;             /* keepalive / zero frame */
 		if (len > (16u * 1024 * 1024)) break;  /* sanity cap */
 		if (__os_malloc(len, (void **)&buf) != XTC_OK) break;
@@ -1661,6 +2027,24 @@ win_reader_thread(LPVOID a)
 			int n = recv(r->sock, buf + off, (int)(len - off), 0); /* XTC_BLOCKING_OK */
 			if (n <= 0) { __os_free(buf); goto done; }
 			off += (size_t)n;
+		}
+		if (marked) {
+			/* The parent duplicated the handle into OUR table
+			 * already, so there is no peer to duplicate out of
+			 * (NULL) and the blob names something of ours. */
+			void *payload = buf;
+			int ffd = -1, fsock = 0;
+			size_t plen = len;
+			if (__xproc_fd_unframe(&payload, &plen, NULL, &ffd,
+			    &fsock) != XTC_OK) {
+				__os_free(buf);
+				continue;
+			}
+			(void)__xproc_relay_deliver(r->root, &payload, plen,
+			    ffd, fsock, 0);
+			if (payload != NULL)
+				__os_free(payload);
+			continue;
 		}
 		/* Deliver to the root proc (cross-thread; wakes its loop),
 		 * moving the frame rather than copying it. */

@@ -25,14 +25,490 @@
 
 #if defined(_WIN32)
 
+/*
+ * Windows.  Most of this suite exercises fork/socketpair behaviour that
+ * has no Windows equivalent and SKIPs, as it always has.  Report 27's fd
+ * passing is NOT in that class: the maintainer's decision is that it must
+ * work here, by a different mechanism (DuplicateHandle, and
+ * WSADuplicateSocketW for a socket), so the cases that prove a descriptor
+ * crossed run on this platform too -- over xtc_xproc_spawn_entry, which
+ * is the spawn Windows supports.
+ *
+ * As on POSIX each case proves the crossing by DATA: one side writes
+ * through its end of the object and the other reads what was written, so
+ * a value that named something else in the receiver's table could not
+ * pass.  Two kinds are covered because the two take different code
+ * paths: a PIPE (a plain handle, DuplicateHandle) and a SOCKET (the
+ * WSAPROTOCOL_INFOW path, which exists because DuplicateHandle is not
+ * documented to work for a layered provider).
+ */
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include "xtc_fs.h"
+
+#define FD_MARK  "r27"
+#define FD_MARK_N  3
+
+/* Does this process still hold `fd` as a handle? */
+static int
+win_handle_live(int fd)
+{
+	DWORD flags = 0;
+	return GetHandleInformation((HANDLE)(intptr_t)fd, &flags) != 0;
+}
+
+/* -- child to parent, an anonymous pipe. */
+static void
+wfp_child_root(void *arg)
+{
+	HANDLE rd = NULL, wr = NULL;
+	void *m = NULL;
+	size_t n = 0;
+	DWORD done = 0;
+	(void)arg;
+
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);
+	if (!CreatePipe(&rd, &wr, NULL, 0))
+		xtc_exit_self(91);
+	/* Send the READ end and keep our own, as the contract says. */
+	if (xtc_xproc_parent_send_fd(FD_MARK, FD_MARK_N,
+	    (int)(intptr_t)rd) != XTC_OK)
+		xtc_exit_self(92);
+	(void)CloseHandle(rd);
+	if (!WriteFile(wr, FD_MARK, FD_MARK_N, &done, NULL) ||
+	    done != FD_MARK_N)
+		xtc_exit_self(93);
+	(void)CloseHandle(wr);
+	xtc_exit_self(0);
+}
+
+/* -- child to parent, a connected TCP socket on loopback. */
+static void
+wfs_child_root(void *arg)
+{
+	SOCKET ls = INVALID_SOCKET, c = INVALID_SOCKET, a = INVALID_SOCKET;
+	struct sockaddr_in sa;
+	int slen = (int)sizeof sa;
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);
+	/* A connected pair the short way: listen on an ephemeral loopback
+	 * port, connect to it, accept.  Winsock has no socketpair. */
+	memset(&sa, 0, sizeof sa);
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	ls = socket(AF_INET, SOCK_STREAM, 0);
+	c = socket(AF_INET, SOCK_STREAM, 0);
+	if (ls == INVALID_SOCKET || c == INVALID_SOCKET)
+		xtc_exit_self(91);
+	if (bind(ls, (struct sockaddr *)&sa, sizeof sa) != 0 ||
+	    listen(ls, 1) != 0 ||
+	    getsockname(ls, (struct sockaddr *)&sa, &slen) != 0 ||
+	    connect(c, (struct sockaddr *)&sa, sizeof sa) != 0 ||
+	    (a = accept(ls, NULL, NULL)) == INVALID_SOCKET)
+		xtc_exit_self(91);
+	(void)closesocket(ls);
+	/* Send the accepted end, keep the connected one and write to it. */
+	if (xtc_xproc_parent_send_fd(NULL, 0, (int)a) != XTC_OK)
+		xtc_exit_self(92);
+	(void)closesocket(a);
+	if (send(c, FD_MARK, FD_MARK_N, 0) != FD_MARK_N)
+		xtc_exit_self(93);
+	(void)closesocket(c);
+	xtc_exit_self(0);
+}
+
+/* -- parent to child, an anonymous pipe: the child reads and reports in
+ * its exit code, which is what makes the parent-to-child direction (a
+ * DuplicateHandle INTO the child) observable. */
+static void
+wfc_child_root(void *arg)
+{
+	char buf[FD_MARK_N];
+	DWORD off = 0;
+	(void)arg;
+
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		    5000LL * 1000 * 1000) != XTC_OK)
+			xtc_exit_self(90);
+		if (m) xtc_free(m);
+		if (mi.fd < 0)
+			continue;
+		while (off < FD_MARK_N) {
+			DWORD got = 0;
+			if (!ReadFile((HANDLE)(intptr_t)mi.fd, buf + off,
+			    FD_MARK_N - off, &got, NULL) || got == 0)
+				break;
+			off += got;
+		}
+		(void)CloseHandle((HANDLE)(intptr_t)mi.fd);
+		xtc_exit_self(off == FD_MARK_N &&
+		    memcmp(buf, FD_MARK, FD_MARK_N) == 0 ? 0 : 94);
+	}
+}
+
+/* The child-to-parent driver: spawn, arm the receiver, go, take the
+ * message with an out_info that covers fd, and read through what came. */
+typedef int (*win_read_fn)(int fd);
+
+struct wf_ctx {
+	xtc_loop_t *loop;
+	const char *entry;
+	win_read_fn reader;
+	int rc;
+	int got_fd;
+	int read_ok;
+	int child_code;
+};
+
+static void
+wf_parent_fiber(void *a)
+{
+	struct wf_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_pid_t from = XTC_PID_NONE;
+	uint64_t ref = 0;
+	int go = 1;
+
+	c->child_code = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wf", c->entry, NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, &from) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	(void)xtc_xproc_send(child, &go, sizeof go);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		    15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (mi.fd >= 0) {
+			c->got_fd = 1;
+			c->read_ok = c->reader(mi.fd);
+			if (m) xtc_free(m);
+			continue;
+		}
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			c->child_code = di.reason;
+			if (m) xtc_free(m);
+			break;
+		}
+		if (m) xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+}
+
+/* Read the mark out of a received pipe handle, then close it (ours). */
+static int
+win_read_pipe(int fd)
+{
+	char buf[FD_MARK_N];
+	DWORD off = 0;
+	int ok;
+
+	while (off < FD_MARK_N) {
+		DWORD got = 0;
+		if (!ReadFile((HANDLE)(intptr_t)fd, buf + off,
+		    FD_MARK_N - off, &got, NULL) || got == 0)
+			break;
+		off += got;
+	}
+	ok = off == FD_MARK_N && memcmp(buf, FD_MARK, FD_MARK_N) == 0;
+	(void)CloseHandle((HANDLE)(intptr_t)fd);
+	return ok;
+}
+
+/* Likewise for a received socket -- closesocket, not CloseHandle. */
+static int
+win_read_socket(int fd)
+{
+	char buf[FD_MARK_N];
+	int off = 0, ok;
+
+	while (off < FD_MARK_N) {
+		int r = recv((SOCKET)fd, buf + off, FD_MARK_N - off, 0);
+		if (r <= 0) break;
+		off += r;
+	}
+	ok = off == FD_MARK_N && memcmp(buf, FD_MARK, FD_MARK_N) == 0;
+	(void)closesocket((SOCKET)fd);
+	return ok;
+}
+
+static MunitResult
+wf_run(const char *entry, win_read_fn reader)
+{
+	xtc_loop_t *loop = NULL;
+	struct wf_ctx c;
+
+	memset(&c, 0, sizeof c);
+	c.entry = entry;
+	c.reader = reader;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, wf_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	/* THE property: the descriptor crossed, and it names the child's
+	 * object -- proved by reading the bytes the child wrote into it. */
+	munit_assert_int(c.got_fd, ==, 1);
+	munit_assert_int(c.read_ok, ==, 1);
+	munit_assert_int(c.child_code, ==, 0);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_xproc_win_send_fd(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	munit_assert_int(xtc_xproc_register_entry("wfp_root", wfp_child_root),
+	    ==, XTC_OK);
+	return wf_run("wfp_root", win_read_pipe);
+}
+
+static MunitResult
+test_xproc_win_send_fd_socket(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	munit_assert_int(xtc_xproc_register_entry("wfs_root", wfs_child_root),
+	    ==, XTC_OK);
+	return wf_run("wfs_root", win_read_socket);
+}
+
+/* The parent-to-child driver, separate because the parent writes rather
+ * than reads and the verdict arrives as the child's exit code. */
+static void
+wfc_parent_fiber(void *a)
+{
+	struct wf_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	uint64_t ref = 0;
+	HANDLE rd = NULL, wr = NULL;
+	DWORD done = 0;
+
+	c->child_code = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wfc", c->entry, NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	if (!CreatePipe(&rd, &wr, NULL, 0)) {
+		c->rc = XTC_E_IO;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	if (xtc_xproc_send_fd(child, FD_MARK, FD_MARK_N,
+	    (int)(intptr_t)rd) != XTC_OK)
+		c->rc = XTC_E_IO;
+	/* The caller keeps its own handle: ours must still be live. */
+	c->got_fd = win_handle_live((int)(intptr_t)rd);
+	(void)CloseHandle(rd);
+	if (!WriteFile(wr, FD_MARK, FD_MARK_N, &done, NULL))
+		c->rc = XTC_E_IO;
+	(void)CloseHandle(wr);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			c->child_code = di.reason;
+			if (m) xtc_free(m);
+			break;
+		}
+		if (m) xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_win_send_fd_to_child(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct wf_ctx c;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wfc_root", wfc_child_root),
+	    ==, XTC_OK);
+	memset(&c, 0, sizeof c);
+	c.entry = "wfc_root";
+	c.reader = NULL;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, wfc_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.got_fd, ==, 1);   /* our handle survived the send */
+	/* The child exits 0 only if it read, through the handle we
+	 * duplicated into it, the bytes we wrote after sending. */
+	munit_assert_int(c.child_code, ==, 0);
+	return MUNIT_OK;
+}
+
+/* A plain xtc_recv of an fd message closes the descriptor: the parent
+ * takes the child's pipe handle with a receive that cannot be told about
+ * it, and the handle must not be live afterwards.  The handle VALUE is
+ * reported by the child so the parent can test it (a value, not a
+ * descriptor: testing it is all the parent does with it). */
+struct wfo_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int msgs;
+	int leaked;     /* the value still names a handle of ours: a leak */
+};
+
+static void
+wfo_child_root(void *arg)
+{
+	HANDLE rd = NULL, wr = NULL;
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);
+	if (!CreatePipe(&rd, &wr, NULL, 0))
+		xtc_exit_self(91);
+	/* The payload is what the parent will test: the value the handle
+	 * will have in the PARENT's table is not knowable here, so the
+	 * parent instead counts its own handles -- see the assertion. */
+	if (xtc_xproc_parent_send_fd(FD_MARK, FD_MARK_N,
+	    (int)(intptr_t)rd) != XTC_OK)
+		xtc_exit_self(92);
+	(void)CloseHandle(rd);
+	(void)CloseHandle(wr);
+	xtc_exit_self(0);
+}
+
+static void
+wfo_parent_fiber(void *a)
+{
+	struct wfo_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_pid_t from = XTC_PID_NONE;
+	uint64_t ref = 0;
+	int go = 1;
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wfo", "wfo_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, &from) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	(void)xtc_xproc_send(child, &go, sizeof go);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		/* xtc_recv: no out_info, so the library owns the descriptor
+		 * and must close it. */
+		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			if (m) xtc_free(m);
+			break;
+		}
+		if (n == FD_MARK_N && memcmp(m, FD_MARK, FD_MARK_N) == 0)
+			c->msgs++;
+		if (m) xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_win_send_fd_plain_recv(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct wfo_ctx c;
+	DWORD before = 0, after = 0;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wfo_root", wfo_child_root),
+	    ==, XTC_OK);
+	memset(&c, 0, sizeof c);
+	/* GetProcessHandleCount is the Windows analogue of counting
+	 * /proc/self/fd: a handle the library forgot to close shows up as a
+	 * higher count after the exchange. */
+	(void)GetProcessHandleCount(GetCurrentProcess(), &before);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, wfo_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)GetProcessHandleCount(GetCurrentProcess(), &after);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "handles %lu -> %lu after %d message(s)",
+	    (unsigned long)before, (unsigned long)after, c.msgs);
+	/* The message arrives even though the receive cannot see the
+	 * descriptor, and the descriptor does not survive it. */
+	munit_assert_int(c.msgs, ==, 1);
+	munit_assert_uint32((uint32_t)after, <=, (uint32_t)before);
+	return MUNIT_OK;
+}
+
+/* The rest of this suite is POSIX behaviour with no Windows analogue. */
 static MunitResult
 test_xproc_skip(const MunitParameter p[], void *d)
 {
 	(void)p; (void)d;
 	return MUNIT_SKIP;   /* fork/socketpair have no Windows equivalent */
 }
+
 static MunitTest tests[] = {
 	{ "/skip", test_xproc_skip, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_fd", test_xproc_win_send_fd, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_fd_socket", test_xproc_win_send_fd_socket, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_fd_to_child", test_xproc_win_send_fd_to_child, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_fd_plain_recv", test_xproc_win_send_fd_plain_recv, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -2300,6 +2776,14 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("fm_root", fm_child_root);
 	(void)xtc_xproc_register_entry("fo_root", fo_child_root);
 	(void)xtc_xproc_register_entry("fq_root", fq_child_root);
+	(void)xtc_xproc_win_child_maybe(argc, argv);
+#else
+	/* Report 27's cases spawn children here too (fd passing must work on
+	 * Windows), so the same register-then-hook order applies. */
+	(void)xtc_xproc_register_entry("wfp_root", wfp_child_root);
+	(void)xtc_xproc_register_entry("wfs_root", wfs_child_root);
+	(void)xtc_xproc_register_entry("wfc_root", wfc_child_root);
+	(void)xtc_xproc_register_entry("wfo_root", wfo_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);

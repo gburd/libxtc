@@ -52,6 +52,30 @@ __net_io_chunk(size_t remaining)
 	    ? XTC_NET_IO_CHUNK : (int)remaining;
 }
 
+/* ---- frames that carry a file descriptor (2.5, report 27) ----------
+ *
+ * The xtc_xproc channel's frame is the 4-byte big-endian length prefix
+ * above.  A frame that carries a descriptor sets BIT 31 of that length
+ * word, which no ordinary frame can: xtc_xproc_send and
+ * xtc_xproc_parent_send refuse anything past XTC_XPROC_MSG_MAX (1 MiB),
+ * so the length never approaches 2^31.  An old reader that does not know
+ * the marker sees a length of about 2 GiB and, because both xproc
+ * readers pass max_len = XTC_XPROC_MSG_MAX, answers XTC_E_RANGE -- which
+ * they already treat as "the peer is out of step" -- rather than
+ * mis-parsing the payload.  (In practice the two ends of a channel are
+ * always the same binary, so that case does not arise; the marker is
+ * chosen this way so that if it ever did, it fails loudly.)
+ *
+ * What follows the header differs by platform.  On POSIX the descriptor
+ * travels in SCM_RIGHTS ancillary data attached to the sendmsg that
+ * carries the HEADER, so a receiver that has read the header has the
+ * descriptor and a short read cannot separate them.  Winsock has no
+ * ancillary data, so there the handle (or a socket's WSAPROTOCOL_INFOW)
+ * is marshalled into the payload by src/orc/xproc.c and this layer only
+ * sets and reports the marker.
+ */
+#define XTC_NET_FRAME_FD_BIT  0x80000000u
+
 #if defined(_WIN32)
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
@@ -1517,25 +1541,7 @@ xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
 	return XTC_OK;
 }
 
-/* ---- frames that carry a file descriptor (2.5, report 27) ----------
- *
- * The xtc_xproc channel's frame is the 4-byte big-endian length prefix
- * above.  A frame that carries a descriptor sets BIT 31 of that length
- * word, which no ordinary frame can: xtc_xproc_send and
- * xtc_xproc_parent_send refuse anything past XTC_XPROC_MSG_MAX (1 MiB),
- * so the length never approaches 2^31.  An old reader that does not know
- * the marker sees a length of about 2 GiB and, because both xproc
- * readers pass max_len = XTC_XPROC_MSG_MAX, answers XTC_E_RANGE -- which
- * they already treat as "the peer is out of step" -- rather than
- * mis-parsing the payload.  (In practice the two ends of a channel are
- * always the same binary, so that case does not arise; the marker is
- * chosen this way so that if it ever did, it fails loudly.)
- *
- * On POSIX the descriptor travels in SCM_RIGHTS ancillary data attached
- * to the sendmsg that carries the HEADER, so a receiver that has read the
- * header has the descriptor: the two cannot be separated by a short read.
- */
-#define XTC_NET_FRAME_FD_BIT  0x80000000u
+/* ---- frames that carry a file descriptor (2.5, report 27) --------- */
 
 /*
  * Receive a descriptor close-on-exec.
@@ -1848,6 +1854,149 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 	return XTC_OK;
 #endif
 }
+
+/* PUBLIC: int __xtc_net_frame_marked __P((const uint8_t *, size_t *)); */
+/*
+ * Split a received 4-byte frame header into the marker and the length:
+ * 1 if the frame carries a descriptor, 0 if it is an ordinary one.  The
+ * one place the marker's position is decoded, so a reader that does its
+ * own header read (the Windows control-socket reader thread, which must
+ * block on recv rather than park) agrees with xtc_net_recv_frame by
+ * construction rather than by a copied constant.
+ */
+int
+__xtc_net_frame_marked(const uint8_t *hdr, size_t *out_len)
+{
+	uint32_t word = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
+	                ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
+
+	*out_len = (size_t)(word & ~XTC_NET_FRAME_FD_BIT);
+	return (word & XTC_NET_FRAME_FD_BIT) != 0;
+}
+
+#if defined(_WIN32)
+/*
+ * The Windows half of the fd-carrying frame (2.5, report 27).
+ *
+ * Winsock has no ancillary data, so there is nothing to attach a
+ * descriptor to: the handle (or the WSAPROTOCOL_INFOW a socket needs)
+ * travels in the PAYLOAD, marshalled by src/orc/xproc.c, and all this
+ * layer does is set and report the marker bit so the two frame kinds are
+ * told apart before the payload is parsed.  Same marker as POSIX, so the
+ * wire's shape is one rule on both platforms even though what follows the
+ * header is not.
+ */
+
+/* PUBLIC: int __xtc_net_send_frame_marked __P((int, const void *, size_t)); */
+int
+__xtc_net_send_frame_marked(int fd, const void *buf, size_t len)
+{
+	uint8_t hdr[4];
+	uint32_t word;
+	const uint8_t *p = (const uint8_t *)buf;
+	size_t off;
+
+	if (fd < 0 || (len > 0 && buf == NULL) || len >= XTC_NET_FRAME_FD_BIT)
+		return XTC_E_INVAL;
+	word = XTC_NET_FRAME_FD_BIT | (uint32_t)len;
+	hdr[0] = (uint8_t)(word >> 24); hdr[1] = (uint8_t)(word >> 16);
+	hdr[2] = (uint8_t)(word >> 8);  hdr[3] = (uint8_t)(word);
+	for (off = 0; off < 4; ) {
+		ssize_t w = send(fd, (const char *)hdr + off, (int)(4 - off),
+		    __NET_NOSIG);
+		if (w > 0) { off += (size_t)w; continue; }
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
+				return XTC_E_INTERNAL;
+			continue;
+		}
+		if (w < 0 && errno == EINTR) continue;
+		return XTC_E_INTERNAL;
+	}
+	for (off = 0; off < len; ) {
+		ssize_t w = send(fd, (const char *)p + off,
+		    __net_io_chunk(len - off), __NET_NOSIG);
+		if (w > 0) { off += (size_t)w; continue; }
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
+				return XTC_E_INTERNAL;
+			continue;
+		}
+		if (w < 0 && errno == EINTR) continue;
+		return XTC_E_INTERNAL;
+	}
+	return XTC_OK;
+}
+#endif /* _WIN32 */
+
+#if defined(_WIN32)
+/* PUBLIC: int __xtc_net_recv_frame_mark __P((int, void **, size_t *, size_t, int64_t, int *)); */
+/*
+ * xtc_net_recv_frame that also reports the marker: *out_marked is 1 when
+ * the frame carried a descriptor's marshalling (the Windows shape -- see
+ * the marker comment above).  Needed because xtc_net_recv_frame's own
+ * length check would refuse a marked frame outright: the marker makes the
+ * length word look like ~2 GiB, which is deliberate for a reader that
+ * does NOT know about descriptors, and useless for one that does.
+ *
+ * Implemented as a header read here rather than a flag threaded through
+ * xtc_net_recv_frame, so the plain path keeps the shape (and the
+ * published behaviour) it has always had.
+ */
+int
+__xtc_net_recv_frame_mark(int fd, void **out, size_t *out_len, size_t max_len,
+                          int64_t timeout_ns, int *out_marked)
+{
+	uint8_t hdr[4];
+	uint8_t *frame;
+	size_t off, len;
+	int64_t deadline = -1;
+
+	if (fd < 0 || out == NULL || out_len == NULL || out_marked == NULL)
+		return XTC_E_INVAL;
+	*out = NULL; *out_len = 0; *out_marked = 0;
+	if (timeout_ns >= 0) {
+		int64_t now = 0;
+		(void)__os_clock_mono(&now);
+		deadline = now + timeout_ns;
+	}
+	for (off = 0; off < 4; ) {
+		ssize_t r = recv(fd, (char *)hdr + off, (int)(4 - off), 0);
+		if (r > 0) { off += (size_t)r; continue; }
+		if (r == 0) return XTC_E_INVAL;        /* peer closed */
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0)
+				return XTC_E_AGAIN;
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		return XTC_E_INTERNAL;
+	}
+	*out_marked = __xtc_net_frame_marked(hdr, &len);
+	if (max_len > 0 && len > max_len) return XTC_E_RANGE;
+	if (len == 0) return XTC_OK;
+	if (__os_malloc(len, (void **)&frame) != XTC_OK) return XTC_E_NOMEM;
+	for (off = 0; off < len; ) {
+		ssize_t r = recv(fd, (char *)frame + off,
+		    __net_io_chunk(len - off), 0);
+		if (r > 0) { off += (size_t)r; continue; }
+		if (r == 0) { __os_free(frame); return XTC_E_INVAL; }
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+				__os_free(frame);
+				return XTC_E_AGAIN;
+			}
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		__os_free(frame);
+		return XTC_E_INTERNAL;
+	}
+	*out = frame;
+	*out_len = len;
+	return XTC_OK;
+}
+#endif /* _WIN32 */
 
 /* PUBLIC: int xtc_net_recv_frame __P((int, void **, size_t *, size_t, int64_t)); */
 int
