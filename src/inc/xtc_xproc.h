@@ -348,6 +348,27 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * thread needs no kernel support, so macOS and illumos -- which have no
  * such primitive -- get the same guarantee as Linux and FreeBSD.
  *
+ * IF THAT THREAD CANNOT START (pthread_create at the thread limit, say)
+ * the child goes on without it and LOGS the failure to the default
+ * logger.  What is lost is only the wedged-loop backstop: the pump still
+ * ends the child when the channel closes, and the link still carries
+ * NOCONNECTION to the root, so everything above holds for every case but
+ * a loop that stops running fibers.  Refusing to start the child
+ * instead would trade a rare degraded guarantee for a certain failure,
+ * which is the worse bargain for a child that may hold the resource the
+ * parent is waiting on.
+ *
+ * NB: on the xtc_xproc_spawn (fork-without-exec) path this runs in the
+ * child of a multithreaded fork, where only async-signal-safe calls are
+ * strictly legal, and starting a thread allocates.  If another thread
+ * held the allocator lock at the moment of fork, such a child can
+ * deadlock.  The exposure is not new or specific to this thread --
+ * xtc_loop_create, a few lines later, allocates too, and so does any
+ * root that does -- and libxtc has shipped one bug of exactly that shape
+ * before (the 2.1.8 blocking-pool atfork fix).  An embedder that cannot
+ * accept it uses xtc_xproc_spawn_entry, whose child is a fresh exec'd
+ * image with one thread and no inherited locks.
+ *
  * So a root that holds a resource the parent cares about (a GPU, a
  * device handle, a lock in shared memory) gets a bounded, documented
  * window to release it, and an embedder that needs none of that need do

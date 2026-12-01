@@ -359,6 +359,13 @@ child_parent_gone_thread(void *a)
  * The thread is detached and never cancelled: a child process exists to
  * serve one parent, so there is no state in which watching for that
  * parent's death stops being the right thing to do.
+ *
+ * A caller that cannot start it keeps a child that works but has lost
+ * its backstop, which is why the failure is LOGGED by the caller rather
+ * than swallowed: without it a thread-limit EAGAIN would silently drop a
+ * documented guarantee.  It is not fatal, because the orderly path (the
+ * pump's NOCONNECTION exit on channel close) is independent of this
+ * thread and covers every case but a wedged loop.
  */
 static int
 child_watch_parent(void)
@@ -767,8 +774,18 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	 * its runtime (the loop-create retry below can take 2 s) must still
 	 * leave when its parent does, and because the watch must already be
 	 * running if the loop is going to wedge.
+	 *
+	 * A failure here is not fatal but must not be silent: the child goes
+	 * on without its backstop, so the orderly path still ends it when the
+	 * channel closes and only the WEDGED-loop case is lost.  Ending the
+	 * child instead would trade a rare degraded guarantee for a certain
+	 * failure to start.
 	 */
-	(void)child_watch_parent();
+	if ((rc = child_watch_parent()) != XTC_OK)
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc child: could not start the parent-death watch "
+		    "({}); this child still exits when the channel closes, but "
+		    "a wedged loop will not be bounded", rc);
 	/*
 	 * Start the child runtime.  Creating the loop's I/O ring can fail
 	 * TRANSIENTLY: on a small host with many rings being created and torn
@@ -2327,7 +2344,6 @@ struct win_reader_ctx {
 	SOCKET     sock;
 	xtc_pid_t  root;
 	int stop;
-	int       *parent_gone;   /* win_pdeath_ctx.parent_gone */
 };
 
 static DWORD WINAPI
@@ -2391,27 +2407,27 @@ done:
 	 * unless the root itself thought to check for a dead parent -- the
 	 * Windows half of the same defect.
 	 *
-	 * The root is killed with NOCONNECTION as reason and kind, which
-	 * This thread only RAISES A FLAG; win_pdeath_proc, on the loop
-	 * thread, is what exits with NOCONNECTION so the link carries the
-	 * reason to the root.  A kill from here would not: xtc_exit_pid
-	 * ignores xtc_proc_trap_exit, so a root that wants to clean up
-	 * would be unwound without the chance (measured; see
-	 * win_pdeath_proc).  The wake after it cuts short the slice that
-	 * proc is sleeping in.  child_watch_parent has been enforcing the
-	 * 2 s bound since start-up, so this path cannot hang either.
+	 * This thread only RAISES A FLAG.  win_pdeath_proc, on the loop
+	 * thread, is what exits with NOCONNECTION as reason and kind, so the
+	 * link carries that reason to the root.  A kill from here would not:
+	 * xtc_exit_pid ignores xtc_proc_trap_exit, so a root that wants to
+	 * clean up would be unwound without the chance (measured; see
+	 * win_pdeath_proc).  The wake below cuts short the slice that proc is
+	 * sleeping in, so it acts at once rather than up to one slice later.
+	 * child_watch_parent has been enforcing the 2 s bound since
+	 * start-up, so this path cannot hang either.
+	 *
+	 * The flag is file-scope rather than a pointer into
+	 * xtc_xproc_child_main's frame: this thread can still be inside recv
+	 * when that function returns, and a pointer into a frame the caller's
+	 * exit path is already reusing would be written through here.  The
+	 * same reasoning applies to `r`, which child_main now waits for this
+	 * thread to finish before freeing.
 	 */
-	if (!xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst)) {
-		/* Tell the watch thread the parent has gone, so its bound
-		 * starts running now, and the monitor proc, which performs
-		 * the linked NOCONNECTION exit on the loop thread. */
+	if (!xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst))
 		xtc_atomic_store_i32(&__xproc_win_parent_gone, 1,
 		    xtc_mo_release);
-		if (r->parent_gone != NULL)
-			xtc_atomic_store_i32(r->parent_gone, 1,
-			    xtc_mo_release);
-	}
-	/* Nudge the loop so the monitor proc's slice ends at once rather
+	/* Nudge the loop so the parent-death proc's slice ends at once rather
 	 * than after its timeout. */
 	(void)xtc_proc_wake(r->root);
 	return 0;
@@ -2468,7 +2484,7 @@ win_rootmon_proc(void *a)
  * root's own exit arrives as a message this proc ignores on its way
  * out, rather than killing it early.
  */
-struct win_pdeath_ctx { xtc_pid_t root; int parent_gone; };
+struct win_pdeath_ctx { xtc_pid_t root; };
 
 static void
 win_pdeath_proc(void *a)
@@ -2479,20 +2495,47 @@ win_pdeath_proc(void *a)
 	(void)xtc_proc_trap_exit(1);
 #endif
 	(void)xtc_link(m->root);
-	/* Short slices: the flag is set by a thread, not a message, so
-	 * there is nothing to park on.  20 ms matches the slice the POSIX
-	 * pump uses for the same purpose. */
-	while (!xtc_atomic_load_i32(&m->parent_gone, xtc_mo_acquire)) {
+	/*
+	 * Short slices: the flag is set by a thread, not a message, so there
+	 * is nothing to park on.  The slice matches the POSIX watch thread's
+	 * XPROC_PARENT_POLL_NS rather than the pump's 20 ms, because this
+	 * proc does NOTHING until the flag flips -- the pump spends its slice
+	 * reading the channel, which is work, while waking this one 50 times
+	 * a second for the whole life of the child buys nothing.  The reader
+	 * thread's xtc_proc_wake ends the current slice as soon as the flag
+	 * IS set, so the slice length does not delay the response.
+	 */
+	while (!xtc_atomic_load_i32(&__xproc_win_parent_gone,
+	    xtc_mo_acquire)) {
 		void *msg = NULL;
 		size_t n = 0;
-		if (xtc_recv(&msg, &n, 20LL * 1000 * 1000) == XTC_OK) {
-			/* The root exited first (the ordinary case): its 'E'
-			 * lands here because of the link.  Nothing to do --
-			 * the monitor proc reports the status and stops the
-			 * loop, and this proc simply leaves. */
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &msg, &n, &mi,
+		    XPROC_PARENT_POLL_NS) != XTC_OK)
+			continue;
+		/*
+		 * The root exited first (the ordinary case): its 'E' lands
+		 * here because of the link.  Nothing to do -- the monitor
+		 * proc reports the status and stops the loop, and this proc
+		 * simply leaves.
+		 *
+		 * It must BE that 'E', though, and not merely any message:
+		 * this proc has a pid, so an application message addressed to
+		 * it would otherwise retire the parent-death delivery for the
+		 * rest of the process's life.  XTC_MSG_SYS is the
+		 * discriminator no xtc_send can set, and the pid must be the
+		 * root's, since another proc's DOWN says nothing about this
+		 * one's job.
+		 */
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_decode_ex(msg, n, &di) == XTC_OK &&
+		    xtc_pid_eq(di.pid, m->root)) {
 			if (msg) __os_free(msg);
 			return;
 		}
+		if (msg) __os_free(msg);
 	}
 	(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
 	    XTC_DOWN_KIND_NOCONNECTION);
@@ -2517,8 +2560,13 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	/* As the POSIX child: start the bound before anything can block, so
 	 * a wedged runtime cannot leave an orphan.  Windows has no
 	 * getppid(), so the reader thread below is what tells this watch the
-	 * parent has gone. */
-	(void)child_watch_parent();
+	 * parent has gone.  A failure is logged and survivable for the same
+	 * reason it is on POSIX. */
+	if ((rc = child_watch_parent()) != XTC_OK)
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc child: could not start the parent-death watch "
+		    "({}); this child still exits when the channel closes, but "
+		    "a wedged loop will not be bounded", rc);
 	/*
 	 * Start the child runtime.  Creating the loop's I/O ring can fail
 	 * TRANSIENTLY: on a small host with many rings being created and torn
@@ -2576,16 +2624,28 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	}
 	rctxp->sock = (SOCKET)ctrl_fd;
 	rctxp->root = root;
-	rctxp->parent_gone = &pctx.parent_gone;
 	reader = CreateThread(NULL, 0, win_reader_thread, rctxp, 0, NULL);
 
 	(void)xtc_loop_run(loop);
 
-	/* Root exited: stop the reader (close the socket unblocks its recv). */
-	if (rctxp)
+	/*
+	 * The root has exited.  Stop the reader and WAIT FOR IT TO FINISH
+	 * before freeing what it reads through.
+	 *
+	 * The stop flag alone does not reach a thread parked in recv, so the
+	 * socket is shut down first: that is what returns the blocked recv,
+	 * and it is done HERE rather than left to the caller's closesocket
+	 * because the wait below must not depend on the caller.  The wait is
+	 * then untimed.  A bounded wait whose result was discarded -- what
+	 * this did -- let a reader still inside recv outlive the free of
+	 * `rctxp`, so the thread wrote r->stop and r->root through a dangling
+	 * pointer once the caller's closesocket finally woke it.
+	 */
+	if (rctxp != NULL)
 		xtc_atomic_store_i32(&rctxp->stop, 1, xtc_mo_seq_cst);
 	if (reader != NULL) {
-		(void)WaitForSingleObject(reader, 1000);
+		(void)shutdown((SOCKET)ctrl_fd, SD_BOTH);
+		(void)WaitForSingleObject(reader, INFINITE);
 		CloseHandle(reader);
 	}
 	if (rctxp) __os_free(rctxp);

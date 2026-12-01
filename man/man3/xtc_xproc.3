@@ -482,6 +482,33 @@ PID namespace, or beneath an ancestor holding
 a reparented child is given the subreaper's pid and a test against 1
 would wait for ever.
 .Pp
+If that thread CANNOT START, the child goes on without it and logs the
+failure to the default logger
+.Pq Xr xtc_log 3 .
+What is lost is only the wedged-loop backstop: the pump still ends the
+child when the channel closes, and the link still carries
+.Dv XTC_DOWN_KIND_NOCONNECTION
+to the root, so every case above holds but a loop that stops running
+fibers.  Refusing to start the child instead would trade a rare degraded
+guarantee for a certain failure, which is the worse bargain for a child
+that may hold the resource its parent is waiting on.
+.Pp
+On the
+.Fn xtc_xproc_spawn
+(fork-without-exec) path that thread is started in the child of a
+multithreaded
+.Xr fork 2 ,
+where only async-signal-safe calls are strictly legal, and starting a
+thread allocates; a child whose parent held the allocator lock at the
+moment of the fork can deadlock.  The exposure is neither new nor
+particular to this thread --
+.Fn xtc_loop_create
+allocates a few lines later, as does any root that allocates -- and an
+embedder that cannot accept it uses
+.Fn xtc_xproc_spawn_entry ,
+whose child is a fresh exec'd image with one thread and no inherited
+locks.
+.Pp
 No kernel parent-death signal is used.
 .Dv PR_SET_PDEATHSIG
 and
