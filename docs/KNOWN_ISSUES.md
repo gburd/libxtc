@@ -6,6 +6,84 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.5): a per-loop io-wq cap and a per-loop file-I/O offload choice
+
+davros (report 29.7) read a model file through `xtc_aio_pread` on a
+private loop and found the io_uring build slower than the epoll one, with
+no way to act on it: the only switch to the blocking pool is
+`XTC_AIO_FORCE_OFFLOAD`, which is process-wide and documented as a test
+hook, and the io-wq worker cap (`xtc_runtime_set_iowq_workers`) is
+process-global and read when a ring is created, so setting it around one
+`xtc_loop_create` and putting it back also changes any ring another
+thread creates meanwhile.  2.5 adds `xtc_loop_set_aio_offload` /
+`_get_aio_offload` and `xtc_loop_set_iowq_workers` /
+`_get_iowq_workers`, all per loop, effective immediately, callable from
+any thread, and reaching an executor's loops through
+`xtc_exec_loop(exec, i)`.
+
+The measurement behind them is in the man page and in
+`.agent/p171/REPORT-aio-measure.md`; the short form, on a c6id.8xlarge
+with local NVMe (Linux 6.12) across btrfs over dm-crypt, raw btrfs, ext4
+and XFS: the gap is on BUFFERED reads and only with few rings, because
+io_uring issues a file read inline on the submitting thread and punts to
+io-wq only when it cannot finish it there.  A buffered read that misses
+the page cache sleeps in the block layer in the loop thread's context,
+so the loop runs nothing else and the reads behind it are not even
+submitted.  One loop, 24 reads of 2.9 MiB in flight, cold: 2269 MiB/s
+native against 3392 on the pool.  A direct read is always punted, so it
+has no such problem (3341 against 3387, inside the A/A spread), which
+means the 2.5 fix that makes `XTC_FS_DIRECT` actually set `O_DIRECT`
+already removes davros's headline symptom.  Raising the cap changes
+neither case (4 against 64 workers: 3341 against 3338 MiB/s).
+
+The offload choice is NOT automatic, and will not become automatic: the
+right engine depends on whether the bytes are in the page cache, which
+nothing knows before issuing the read.  On the same fd and size a warm
+buffered read is 412k iops native against 10k on the pool (one fiber,
+4 KiB), where the pool's thread hop costs more than the whole read.  So
+give a cold-read workload its own loop and set the knob there; leave the
+loops serving cached reads and sockets alone.  It is per loop rather than
+per fd because the value is a property of the workload, and a workload
+lives on a loop; an fd is shared between loops and its number is reused.
+
+`xtc_loop_set_iowq_workers` returns `XTC_E_NOSYS` where there is no io-wq
+(every backend but io_uring, and a kernel before 5.15) and records the
+value anyway, so the getter reads it back.  A cap set while the loop runs
+on another thread is recorded and applied by the loop's next ring
+rebuild; a running ring is not re-registered behind its owner's back.
+
+## CHANGED (2.5): `xtc_aio_preadn`, n positioned reads in one call
+
+`xtc_aio_pread` submits one op per call and `xtc_aio_preadv` reads
+several buffers at ONE offset, so a caller with several reads at several
+offsets had to spawn a fiber per read to get them in flight together --
+davros does exactly that, 24 to 48 `xtc_proc_spawn`s per layer, each a
+fiber stack and an allocation (report 29.8).  2.5 adds
+`xtc_aio_preadn(xtc_aio_req_t *reqs, int n)`: n positioned reads issued
+together, the calling fiber parked until all of them finish, each
+request's own outcome in its own `res` (a byte count, possibly short, or
+`XTC_E_SYS(errno)`).  `XTC_AIO_PREADN_MAX` is 256.
+
+It returns `XTC_OK` once every request has completed, including when
+some failed, because the results are per request.  The call fails with
+`XTC_E_INVAL`, having submitted nothing, for a NULL array, an n outside
+[1, `XTC_AIO_PREADN_MAX`], or any request with a `size` that does not
+cover `res`, a negative fd, a NULL buf with a non-zero len, or a
+negative off: every request is validated before any is submitted, so a
+bad one never leaves a partial batch in flight.  On io_uring the batch is
+one submit for all n, chunked if the ring cannot take them at once,
+still one park; elsewhere (and on a loop told to offload) they are n
+blocking-pool jobs queued before the first wait.  Off a loop they run in
+turn, as the scalar calls do there.
+
+There is no ordering between the reads, and two requests whose ranges
+overlap in one call have no defined outcome.  A kill that arrives while
+the batch is in flight is held until every request has completed or been
+cancelled, so a frame that has returned from `xtc_aio_preadn` is never
+written again.  There is no `xtc_aio_pwriten`: nothing has asked for one,
+and writes at several offsets in one park would need their own durability
+story.
+
 ## CHANGED (2.4): labelled metric families
 
 `xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer

@@ -25,6 +25,7 @@ int xtc_aio_fdatasync __P((int));
 int xtc_aio_fsync __P((int));
 int xtc_aio_open __P((const char *, uint32_t));
 int xtc_aio_pread __P((int, void *, uint32_t, int64_t));
+int xtc_aio_preadn __P((xtc_aio_req_t *, int));
 int xtc_aio_preadv __P((int, const struct iovec *, int, int64_t));
 int xtc_aio_pwrite __P((int, const void *, uint32_t, int64_t));
 int xtc_aio_pwritev __P((int, const struct iovec *, int, int64_t));

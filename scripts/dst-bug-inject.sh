@@ -167,6 +167,8 @@ write_cases() {
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
 		"106;test_sim_aiofs;0;1;FAIL RENAMED: a rename reported done but its target is missing" \
 		"107;test_sim_aiofs;0;1;FAIL NOLEAK: killed opens leaked fds" \
+		"204;test_sim_preadn;0;1;FAIL DONE: [0-9]+ request\\(s\\) of a returned xtc_aio_preadn were still unfinished" \
+		"205;test_sim_preadn;0;1;FAIL BYTES: [0-9]+ request\\(s\\) hold the bytes of another request.s block" \
 		"108;test_sim_aiofs;0;1;FAIL DURABLE: w[0-9]+\\.[0-9]+ holds 0" \
 		"109;test_sim_aiofs;0;1;FAIL DURABLE: (w[0-9]+\\.[0-9]+ holds 0|writer [0-9]+ acked)" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \

@@ -216,15 +216,26 @@ aio_blk_refused(int brc, int *rc)
 	    : (brc == XTC_E_INVAL) ? -EINVAL : -ENOMEM;
 }
 
+/* The op's RAW result (a byte count, or a negative errno), run on the
+ * pool (or inline where xtc_blocking_run runs it inline: off a loop and
+ * under the simulator).  aio_offload wraps it for a caller that returns
+ * the xtc_* form; xtc_aio_preadn keeps the raw value, because its
+ * per-request publication applies aio_result itself. */
 static int
-aio_offload(int op, int fd, void *buf, uint32_t len, int64_t off)
+aio_offload_raw(int op, int fd, void *buf, uint32_t len, int64_t off)
 {
 	struct aio_blk b;
 	int rc;
 	memset(&b, 0, sizeof b);
 	b.fd = fd; b.op = op; b.buf = buf; b.len = len; b.off = off;
 	aio_blk_refused(xtc_blocking_run(aio_blk_fn, &b, &rc), &rc);
-	return aio_result(rc);
+	return rc;
+}
+
+static int
+aio_offload(int op, int fd, void *buf, uint32_t len, int64_t off)
+{
+	return aio_result(aio_offload_raw(op, fd, buf, len, off));
 }
 
 #if !defined(_WIN32)
@@ -771,4 +782,283 @@ xtc_aio_dir_read(const char *path, char **out_names, int *out_n)
 	*out_names = ns.names;
 	*out_n = ns.n_names;
 	return XTC_OK;
+}
+
+/* ---- batched positioned reads: xtc_aio_preadn ---- */
+
+/*
+ * Reject the whole batch before anything is submitted.  The caller's
+ * buffers and the reqs array are written by the kernel until every
+ * request completes, so a half-submitted batch whose call returned an
+ * error would leave the caller no way to know which frames are still
+ * live -- hence validate-all-then-submit rather than per request.
+ */
+static int
+preadn_check(const xtc_aio_req_t *reqs, int n)
+{
+	int i;
+
+	if (reqs == NULL || n < 1 || n > XTC_AIO_PREADN_MAX)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++) {
+		if (reqs[i].size < sizeof(xtc_aio_req_t) ||
+		    reqs[i].fd < 0 || reqs[i].off < 0 ||
+		    (reqs[i].buf == NULL && reqs[i].len != 0))
+			return XTC_E_INVAL;
+	}
+	return XTC_OK;
+}
+
+/*
+ * One request's read on the blocking pool, run as its own pool job so
+ * the n reads of a batch are in flight together.  The job's memory is
+ * the caller's xtc_aio_t-shaped slot in the batch's array, which lives
+ * on the parked fiber's frame; the fiber does not leave the frame until
+ * every job has published its result, as xtc_blocking_run guarantees for
+ * the scalar path.
+ */
+struct preadn_job {
+	struct aio_blk blk;
+	int            rc;     /* the syscall's raw result */
+	int            done;   /* published under the pool's completion lock */
+};
+
+/*
+ * The offload path: n pool jobs, all queued before the first wait.  A
+ * pool job that the pool REFUSES (its queue is full, no thread could
+ * start) is reported on that request, as the scalar path does, and the
+ * rest still run.
+ *
+ * xtc_blocking_run parks the caller for ONE job, so n of them would
+ * serialize.  xtc_blocking_submit is the fire-and-forget form, which is
+ * what lets all n run at once -- at the cost of doing the completion
+ * handshake here: each job stores its result and then its done flag with
+ * release, and the fiber yields until every flag is set, which is the
+ * same shape as the native park below.
+ */
+static int
+preadn_job_fn(void *arg)
+{
+	struct preadn_job *j = arg;
+
+	j->rc = aio_blk_fn(&j->blk);
+	/* Release: the result must be visible to the fiber that sees done. */
+	xtc_atomic_store_i32(&j->done, 1, xtc_mo_release);
+	return 0;
+}
+
+static int
+preadn_offload(xtc_aio_req_t *reqs, int n, struct preadn_job *jobs)
+{
+	int i, left = 0;
+
+	/*
+	 * Under deterministic simulation there is no pool to submit to (a
+	 * worker runs on a real OS thread outside the sim's control), so run
+	 * the reads in turn on this fiber -- the same thing xtc_blocking_run
+	 * does there, and a pure function of the seed.  xtc_blocking_submit,
+	 * which the production path below uses, has no such gate of its own.
+	 */
+	if (__xtc_sim_active()) {
+		for (i = 0; i < n; i++)
+			jobs[i].rc = aio_offload_raw(XTC_AIO_PREAD, reqs[i].fd,
+			    reqs[i].buf, reqs[i].len, reqs[i].off);
+		goto publish;
+	}
+	for (i = 0; i < n; i++) {
+		memset(&jobs[i], 0, sizeof jobs[i]);
+		jobs[i].blk.fd = reqs[i].fd;
+		jobs[i].blk.op = XTC_AIO_PREAD;
+		jobs[i].blk.buf = reqs[i].buf;
+		jobs[i].blk.len = reqs[i].len;
+		jobs[i].blk.off = reqs[i].off;
+	}
+	for (i = 0; i < n; i++) {
+		int brc = xtc_blocking_submit(preadn_job_fn, &jobs[i]);
+		if (brc != XTC_OK) {
+			aio_blk_refused(brc, &jobs[i].rc);
+			xtc_atomic_store_i32(&jobs[i].done, 1, xtc_mo_release);
+		} else
+			left++;
+	}
+	/*
+	 * Wait for every job.  The pool writes jobs[i] (on this frame) until
+	 * it sets done, so this loop must not exit while one is outstanding
+	 * even under a kill -- the caller holds the mask around it.
+	 */
+	while (left > 0) {
+		left = 0;
+		for (i = 0; i < n; i++)
+			if (!xtc_atomic_load_i32(&jobs[i].done, xtc_mo_acquire))
+				left++;
+		if (left > 0)
+			xtc_yield();
+	}
+publish:
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_PREADN_EARLY)
+	/* Planted: publish before the last request's read has produced its
+	 * result, which is what a park loop that stops on the first
+	 * completion leaves behind -- the untouched slot's zero. */
+	jobs[n - 1].rc = 0;
+#endif
+	for (i = 0; i < n; i++)
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_PREADN_RES_SHIFT)
+		reqs[i].res = aio_result(jobs[(i + 1) % n].rc);  /* planted */
+#else
+		reqs[i].res = aio_result(jobs[i].rc);
+#endif
+	return XTC_OK;
+}
+
+/*
+ * The native path: submit as many of the n as the ring takes, then park
+ * until all of them are done, submitting the rest as slots free up.  The
+ * SQ holds 256 entries and shares them with this loop's polls, so a
+ * batch at XTC_AIO_PREADN_MAX can genuinely not fit at once; chunking
+ * keeps that one park rather than failing the call.
+ *
+ * A submit that fails for a reason other than a full ring (XTC_E_NOSYS:
+ * the backend has no native file AIO) falls the WHOLE batch back to the
+ * pool, so the caller never gets a mix of engines in one call.
+ */
+static int
+preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
+    xtc_task_t *t)
+{
+	int i, next = 0, live = 0, rc;
+
+	for (i = 0; i < n; i++) {
+		memset(&as[i], 0, sizeof as[i]);
+		as[i].size = sizeof as[i];
+		as[i].fd = reqs[i].fd;
+		as[i].op = XTC_AIO_PREAD;
+		as[i].buf = reqs[i].buf;
+		as[i].len = reqs[i].len;
+		as[i].off = reqs[i].off;
+		as[i].tag = t;
+		as[i].done = 1;   /* not submitted yet: see the wait below */
+	}
+	while (next < n || live > 0) {
+		/* Fill the ring with whatever is left.  A full SQ
+		 * (XTC_E_AGAIN) just means the rest wait for a free slot. */
+		while (next < n) {
+			as[next].done = 0;
+			rc = xtc_io_aio_submit(loop->io, &as[next]);
+			if (rc == XTC_OK) {
+				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[next],
+				    XTC_AIO_PREAD, as[next].fd, as[next].len);
+				next++;
+				live++;
+				continue;
+			}
+			as[next].done = 1;
+			/* Nothing in flight and the ring refuses the first
+			 * one: no native path here, take the pool for all. */
+			if (rc != XTC_E_AGAIN && live == 0 && next == 0)
+				return XTC_E_NOSYS;
+			break;
+		}
+		if (live == 0)
+			break;
+		/*
+		 * Park until something completes.  Each completion sets its
+		 * own done; count them rather than tracking which, since the
+		 * array is small and the loop runs once per wake.
+		 */
+		t->park_requested = 1;
+		xtc_atomic_store_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+		XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)as);
+		xtc_yield();
+		XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)as);
+		live = 0;
+		for (i = 0; i < next; i++)
+			if (!__xtc_aio_done_get(&as[i]))
+				live++;
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_PREADN_EARLY)
+		live = 0;   /* planted: one wake is taken for all done */
+		next = n;
+#endif
+		/* Nudge the loop that owns these completions when a migratable
+		 * fiber resumed elsewhere -- see the identical guard in
+		 * aio_do, and the same reason: only that loop can reap them. */
+		if (live > 0 && __xtc_current_loop_get() != loop)
+			(void)xtc_loop_wake(loop);
+	}
+	for (i = 0; i < n; i++) {
+		XTC_PROBE_AIO_DONE((uintptr_t)&as[i], XTC_AIO_PREAD,
+		    as[i].res);
+		AIO_SIM_RELEASE(loop, &as[i]);
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_PREADN_RES_SHIFT)
+		reqs[i].res = aio_result(as[(i + 1) % n].res);  /* planted */
+#else
+		reqs[i].res = aio_result(as[i].res);
+#endif
+	}
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_aio_preadn __P((xtc_aio_req_t *, int)); */
+int
+xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
+{
+	xtc_task_t  *t = __xtc_current_task();
+	xtc_loop_t  *loop = __xtc_current_loop;
+	xtc_aio_t    as[XTC_AIO_PREADN_MAX];
+	struct preadn_job jobs[XTC_AIO_PREADN_MAX];
+	int          rc, i, killed;
+
+	if ((rc = preadn_check(reqs, n)) != XTC_OK)
+		return rc;
+
+#if defined(XTC_DIAGNOSTIC)
+	for (i = 0; i < n; i++)
+		if (__xtc_dio_is_direct(reqs[i].fd)) {
+			size_t ma = 4096, oa = 4096, la = 4096;
+			(void)xtc_fs_dio_align(reqs[i].fd, &ma, &oa, &la);
+			if ((ma && ((uintptr_t)reqs[i].buf & (ma - 1))) ||
+			    (oa && ((uint64_t)reqs[i].off & (oa - 1))) ||
+			    (la && ((uint64_t)reqs[i].len & (la - 1)))) {
+				fprintf(stderr, "XTC DIAGNOSTIC: unaligned "
+				    "direct I/O in xtc_aio_preadn request %d: "
+				    "fd %d buf=%p off=%lld len=%u "
+				    "(require mem%%%zu off%%%zu len%%%zu)\n",
+				    i, reqs[i].fd, reqs[i].buf,
+				    (long long)reqs[i].off,
+				    (unsigned)reqs[i].len, ma, oa, la);
+				abort();
+			}
+		}
+#endif
+
+	/* Off a loop there is nothing to park: run them in turn, as the
+	 * scalar calls do there. */
+	if (t == NULL || loop == NULL || loop->io == NULL) {
+		for (i = 0; i < n; i++)
+			reqs[i].res = aio_offload(XTC_AIO_PREAD,
+			    reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
+		return XTC_OK;
+	}
+
+	/*
+	 * CANCELLATION: the whole flight is masked, for the reason the
+	 * scalar path masks its offload -- the kernel (or a pool thread)
+	 * writes the caller's buffers AND this frame's as[]/jobs[] until
+	 * every request completes, so an unmasked kill delivered during the
+	 * park would unwind a frame that is still being written.  A kill
+	 * that arrives is latched and delivered at the leave, which is the
+	 * first moment the frame is ours again.
+	 */
+	(void)xtc_mask_enter();
+	rc = XTC_E_NOSYS;
+	if (!aio_pool_wanted(loop))
+		rc = preadn_native(reqs, n, as, loop, t);
+	if (rc == XTC_E_NOSYS)
+		rc = preadn_offload(reqs, n, jobs);
+	killed = __xtc_mask_will_unwind();
+	(void)xtc_mask_leave();
+	if (killed)
+		__xtc_proc_kill_poll();   /* does not return */
+	return rc;
 }

@@ -606,6 +606,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_async \
 		  test_aio \
 		  test_aio_loop_policy \
+		  test_aio_preadn \
 		  test_uring_batch \
 		  test_fctx \
 		  test_stack_guard \
@@ -2067,6 +2068,12 @@ test_aio: $(srcdir)/../test/m4/test_aio.c \
 		$(srcdir)/../test/m4/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m4 \
 		-o $@ $(srcdir)/../test/m4/test_aio.c \
+		$(srcdir)/../test/m4/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_aio_preadn: $(srcdir)/../test/m4/test_aio_preadn.c \
+		$(srcdir)/../test/m4/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m4 \
+		-o $@ $(srcdir)/../test/m4/test_aio_preadn.c \
 		$(srcdir)/../test/m4/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_aio_loop_policy: $(srcdir)/../test/m4/test_aio_loop_policy.c \

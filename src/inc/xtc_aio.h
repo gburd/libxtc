@@ -86,6 +86,79 @@ XTC_API int xtc_aio_fsync(int fd);       /* full sync: data + metadata */
 XTC_API int xtc_aio_fdatasync(int fd);   /* data only (the page/WAL flush hot path) */
 
 /*
+ * BATCHED POSITIONED READS (2.5).  One request: a read of len bytes into
+ * buf at file offset off, with the result left in res.  Size-first, as
+ * every public struct here is: set .size, or start from
+ * XTC_AIO_REQ_INIT.
+ *
+ * res carries each read's own outcome in the same form the scalar calls
+ * return: the byte count (>= 0, possibly short) or XTC_E_SYS(errno).
+ * The library writes only res; fd, buf, len and off are the caller's.
+ *
+ * res is 64 bits so a field appended in a later minor starts at an
+ * 8-aligned offset rather than in this struct's tail padding, where a
+ * caller built against 2.5 would never have set it.
+ */
+typedef struct xtc_aio_req {
+	size_t    size;     /* sizeof(xtc_aio_req_t): XTC_AIO_REQ_INIT */
+	int       fd;
+	uint32_t  len;      /* bytes to read into buf */
+	void     *buf;
+	int64_t   off;      /* file offset */
+	int64_t   res;      /* OUT: bytes read, or XTC_E_SYS(errno) */
+} xtc_aio_req_t;
+
+#define XTC_AIO_REQ_INIT { .size = sizeof(xtc_aio_req_t) }
+
+/* The most requests one xtc_aio_preadn call takes. */
+#define XTC_AIO_PREADN_MAX 256
+
+/*
+ * PUBLIC: int xtc_aio_preadn __P((xtc_aio_req_t *, int));
+ *
+ * Issue n positioned reads together and park the calling fiber until ALL
+ * of them have finished, leaving each one's outcome in its own res.  It
+ * exists so a caller with several reads to make at once does not need a
+ * fiber per read: davros spawns one xtc_proc per expert matrix it is
+ * about to read (24 to 48 per layer, each an xtc_proc_spawn, a fiber
+ * stack and an allocation) purely to get them in flight together.
+ *
+ * Returns XTC_OK once every request has completed -- including when some
+ * of them failed, because their results are per request.  The call
+ * itself fails, having submitted NOTHING, for:
+ *   XTC_E_INVAL  reqs is NULL, n is not in [1, XTC_AIO_PREADN_MAX], or
+ *                some request has a .size that does not cover res, a
+ *                negative fd, a NULL buf with a non-zero len, or a
+ *                negative off.
+ * Every request is validated before any is submitted, so a bad one never
+ * leaves the caller with a partial batch in flight.
+ *
+ * ORDER.  The reads are issued together and complete in whatever order
+ * the device and the kernel choose; there is no ordering between them,
+ * and two requests whose ranges overlap in one call have no defined
+ * outcome.  Where the host has io_uring the batch is one submit for all
+ * n; elsewhere (and on a loop told to offload, xtc_loop_set_aio_offload)
+ * they are n blocking-pool jobs, all queued before the first wait.  A
+ * ring that cannot take all n at once takes them in chunks, still as one
+ * park.  Off a loop every read runs synchronously in turn, as the scalar
+ * calls do there.
+ *
+ * KILL.  A kill (xtc_exit_pid) that arrives while the batch is in flight
+ * is held until every request has completed or been cancelled, and
+ * delivered when the call would have returned, because the buffers and
+ * the array are the caller's and the kernel writes them.  So a frame that
+ * has returned from xtc_aio_preadn, by a kill or otherwise, is never
+ * written again -- the same guarantee xtc_aio_pread gives.  Inside an
+ * enclosing cancellation mask (xtc_mask_enter, xtc_uncancelable,
+ * xtc_bracket's acquire) the kill waits for that mask instead.
+ *
+ * DIRECT I/O.  Each request is subject to the device's alignment, as the
+ * scalar calls are; a DIAGNOSTIC build aborts on a violation naming the
+ * offending request.
+ */
+XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
+
+/*
  * Namespace operations (2.4): open, stat, rename, unlink and a directory
  * read, for a fiber that must not block its loop on a path lookup.  Each
  * parks the calling fiber like the data ops above.  On io_uring the
