@@ -54,7 +54,21 @@
 #include <openssl/err.h>
 #include <openssl/tls1.h>
 #include <openssl/rand.h>     /* ticket IVs (session resumption, 2.5) */
-#if !defined(OPENSSL_IS_BORINGSSL)
+/*
+ * The ticket-key callback uses SSL_CTX_set_tlsext_ticket_key_evp_cb and
+ * does the ticket crypto through the OpenSSL 3 provider API: an
+ * EVP_MAC_CTX parameterised with OSSL_MAC_PARAM_* from <core_names.h>
+ * and <params.h>.  Neither header, nor the EVP_MAC_CTX_set_params they
+ * feed, exists outside OpenSSL 3 proper: LibreSSL ships neither (it
+ * defines LIBRESSL_VERSION_NUMBER and not OPENSSL_IS_BORINGSSL, so a
+ * "not BoringSSL" guard let it through and stopped the compile at the
+ * first include), and BoringSSL has no evp_cb at all.  Gate the whole
+ * two-key path on the API being present; a backend without it takes the
+ * XTC_E_NOSYS xtc_tls_ctx_set_ticket_keys returns for BoringSSL.
+ */
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)
+#define XTC_TLS_HAVE_TICKET_KEY_EVP_CB 1
 #include <openssl/core_names.h>  /* OSSL_MAC_PARAM_* for the ticket MAC */
 #include <openssl/params.h>
 #endif
@@ -241,13 +255,19 @@ static int s_ssl_appdata_idx = -1;
 /*
  * The ClientHello context-selection callback uses SSL_CTX_set_client_
  * hello_cb + SSL_client_hello_get0_ext, an OpenSSL 1.1.1+ API that
- * BoringSSL does not provide (BoringSSL spells this
+ * neither BoringSSL nor LibreSSL provides (BoringSSL spells this
  * SSL_CTX_set_select_certificate_cb over a different early-callback
- * struct).  Compile the SNI selector only for the OpenSSL family; on
- * BoringSSL xtc_tls_ctx_set_sni_cb returns XTC_E_NOSYS, matching the
- * other backends.
+ * struct; LibreSSL 4.2 has no equivalent at all).  Compile the SNI
+ * selector only where the API exists; elsewhere
+ * xtc_tls_ctx_set_sni_cb returns XTC_E_NOSYS, matching the other
+ * backends.
+ *
+ * NB: LibreSSL was omitted from this guard when the selector landed in
+ * 1.34.0 (a25af46f), which left --with-tls=libressl unbuildable from
+ * that release through 2.4 -- no CI job builds LibreSSL, so nothing
+ * caught it.
  */
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if !defined(OPENSSL_IS_BORINGSSL) && !defined(LIBRESSL_VERSION_NUMBER)
 #define XTC_TLS_HAVE_CLIENT_HELLO_CB 1
 
 static pthread_once_t s_appdata_once = PTHREAD_ONCE_INIT;
@@ -331,7 +351,7 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	}
 	return SSL_CLIENT_HELLO_SUCCESS;
 }
-#endif /* !OPENSSL_IS_BORINGSSL */
+#endif /* XTC_TLS_HAVE_CLIENT_HELLO_CB */
 
 /* -------------------------------------------------------------------------
  * Custom transport BIO (xtc_tls_create_transport).
@@ -621,7 +641,7 @@ resolve_verify(xtc_tls_role_t role, const xtc_tls_opts_t *opts)
  *            client's next ticket is under the current key), 0 for "I do
  *            not know this key" (a full handshake), < 0 for an error.
  * ----------------------------------------------------------------------- */
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
 
 #define TK_NAME_LEN  16
 #define TK_AES_OFF   16
@@ -692,7 +712,7 @@ ticket_key_cb(SSL *ssl, unsigned char key_name[16], unsigned char *iv,
 	}
 	return 0;   /* an unknown key: a full handshake, not an error */
 }
-#endif /* !OPENSSL_IS_BORINGSSL */
+#endif /* XTC_TLS_HAVE_TICKET_KEY_EVP_CB */
 
 /* -------------------------------------------------------------------------
  * Session resumption (report 29.5).  Off unless the caller opts in.
@@ -1220,9 +1240,11 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 		return XTC_E_INVAL;   /* only a server encrypts tickets */
 	if (!ctx->tickets_on)
 		return XTC_E_INVAL;   /* opts.session_tickets was 0 */
-#if defined(OPENSSL_IS_BORINGSSL)
-	/* BoringSSL has no SSL_CTX_set_tlsext_ticket_key_evp_cb, so the
-	 * current+previous pair cannot be implemented there. */
+#if !defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
+	/* No SSL_CTX_set_tlsext_ticket_key_evp_cb (BoringSSL has no such
+	 * callback; LibreSSL has no provider API to key it with), so the
+	 * current+previous pair cannot be implemented here. */
+	(void)n;
 	return XTC_E_NOSYS;
 #else
 	n = (int)(len / XTC_TLS_TICKET_KEY_LEN);
