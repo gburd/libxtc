@@ -273,7 +273,8 @@ plan(void *arg)
 	/* The stored-wake window: the wakes land strictly inside the
 	 * storer's timer park, which ends after them. */
 	r->store_wake_ns = (1 + (int64_t)xtc_sim_rand(10)) * MS;
-	r->store_sleep_ns = r->store_wake_ns + (1 + (int64_t)xtc_sim_rand(10)) * MS;
+	r->store_sleep_ns =
+	    r->store_wake_ns + (1 + (int64_t)xtc_sim_rand(10)) * MS;
 	r->store_nwakes = 1 + (int)xtc_sim_rand(4);
 	(void)xtc_proc_spawn(xtc_exec_loop(r->e, pick_loop()), waiter, r, NULL,
 	    &r->waiter);

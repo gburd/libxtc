@@ -4108,19 +4108,22 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 #if !XTC_DST_BUG(XTC_DST_BUG_FDONLY_STALE)
 					self->waker_no_mail = 0;
 #endif
-					/* Consume a stored xtc_proc_wake and park
-					 * anyway: a wake means "re-check your
-					 * condition", and this call's condition is
-					 * the mailbox, which the pop above just
-					 * found empty UNDER THIS LOCK.  So a wake
-					 * visible here was stored before that
-					 * check and has already been answered.
-					 * Returning for it would have to invent
-					 * either a message (there is none) or
-					 * XTC_E_AGAIN (which means the caller's
-					 * deadline passed); both would lie.  The
-					 * clear is what keeps it from waking
-					 * every later park forever. */
+					/* Consume a stored xtc_proc_wake
+					 * and park anyway: a wake means
+					 * "re-check your condition", and
+					 * this call's condition is the
+					 * mailbox, which the pop above
+					 * just found empty UNDER THIS
+					 * LOCK.  So a wake visible here
+					 * was stored before that check
+					 * and has already been answered.
+					 * Returning for it would have to
+					 * invent either a message (there
+					 * is none) or XTC_E_AGAIN (which
+					 * means the caller's deadline
+					 * passed); both would lie.  The
+					 * clear is what keeps it from
+					 * waking every later park. */
 #if !XTC_DST_BUG(XTC_DST_BUG_WAKE_NOCONSUME)
 					self->wake_stored = 0;
 #endif

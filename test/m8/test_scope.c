@@ -705,7 +705,8 @@ tu_fault_tracked(void *arg)
 	(void)xtc_proc_recovery_track(tu_unlock, NULL);
 	{
 		volatile uintptr_t addr = 0x10;
-		*(volatile int *)addr = 1;   /* boom, inside the locked region */
+		/* boom, inside the locked region */
+		*(volatile int *)addr = 1;
 	}
 	(void)xtc_proc_recovery_untrack(tu_unlock, NULL);   /* NOTREACHED */
 	(void)pthread_mutex_unlock(&g_tu_lock);
