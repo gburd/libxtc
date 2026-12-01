@@ -158,6 +158,30 @@ xtc_tls_clear_wants(struct xtc_tls *tls)
 	  return XTC_E_NOSYS; }
 
 /*
+ * Session-resumption stubs for a backend that does not implement the
+ * 2.5 resumption calls.  The knobs themselves are refused in that
+ * backend's xtc_tls_ctx_create (report 29.5's rule: a knob a backend
+ * cannot honour is XTC_E_NOSYS from the create, never silently
+ * ignored), so these four only have to answer honestly: nothing was
+ * resumed, and there is no session to save or offer.  No struct
+ * dependency, so tls_none.c and tls_schannel.c can use it too.
+ */
+#define XTC_TLS_DEFINE_RESUMPTION_STUBS                                   \
+	int xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *c,                \
+	    const void *k, size_t n)                                     \
+	{ (void)c; (void)k; (void)n; return XTC_E_NOSYS; }               \
+	int xtc_tls_session_reused(const xtc_tls_t *t)                   \
+	{ (void)t; return 0; }                                           \
+	int xtc_tls_session_get(const xtc_tls_t *t, void *b, size_t n,   \
+	    size_t *ol)                                                  \
+	{ (void)t; (void)b; (void)n;                                     \
+	  if (ol != NULL)                                                \
+	          *ol = 0;                                               \
+	  return XTC_E_NOSYS; }                                          \
+	int xtc_tls_session_set(xtc_tls_t *t, const void *s, size_t n)   \
+	{ (void)t; (void)s; (void)n; return XTC_E_NOSYS; }
+
+/*
  * Read a caller's xtc_tls_opts_t only up to its .size (2.0 sized-struct
  * contract): copy it into the backend's full-size `*full` and repoint
  * `*opts` at the copy, so every later opts->field read is in bounds and a
@@ -175,6 +199,26 @@ __xtc_tls_opts_in(const xtc_tls_opts_t **opts, xtc_tls_opts_t *full)
 	    XTC_OK)
 		return rc;
 	*opts = full;
+	return XTC_OK;
+}
+
+/*
+ * The 2.5 resumption knobs a backend cannot honour.  Report 29.5's
+ * rule: xtc_tls_ctx_create refuses such a knob with XTC_E_NOSYS rather
+ * than ignoring it, so a caller that asked for resumption and got
+ * XTC_OK really has it.  Zero (the default) is always honoured, since
+ * "off" is what every backend does anyway.  `tickets` and `cache` are
+ * the two fields; pass 0 for a knob the backend DOES implement.
+ */
+static inline int
+xtc_tls_resumption_nosys(const xtc_tls_opts_t *opts, int tickets, int cache)
+{
+	if (opts == NULL)
+		return XTC_OK;
+	if (tickets && opts->session_tickets != 0)
+		return XTC_E_NOSYS;
+	if (cache && opts->session_cache_size != 0)
+		return XTC_E_NOSYS;
 	return XTC_OK;
 }
 

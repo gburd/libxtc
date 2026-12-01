@@ -245,9 +245,14 @@ XTC_2.4 {
 
 XTC_2.5 {
 	global:
+		xtc_dns_resolve_deadline;
 		xtc_pg_count;
 		xtc_pg_wake;
 		xtc_proc_recovery_untrack;
+		xtc_tls_ctx_set_ticket_keys;
+		xtc_tls_session_get;
+		xtc_tls_session_reused;
+		xtc_tls_session_set;
 		xtc_xproc_parent_send_fd;
 		xtc_xproc_send_fd;
 } XTC_2.4;

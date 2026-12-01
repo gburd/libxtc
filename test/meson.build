@@ -33,7 +33,7 @@ munit_tests = [
   # M2
   ['bdev', 'm2'], ['io_lifecycle', 'm2'], ['io_uring_setup', 'm2'], ['io_uring_poll', 'm2'], ['io_fault_inject', 'm2'], ['io_common_edge', 'm2'],
   ['net', 'm2'], ['net_frame', 'm2'], ['net_udp', 'm2'], ['net_sigpipe', 'm2'],
-  ['net_inherit', 'm2'], ['net_dial_deadline', 'm2'],
+  ['net_inherit', 'm2'], ['net_dial_deadline', 'm2'], ['net_resolve', 'm2'],
   # M3
   ['loop', 'm3'], ['task', 'm3'], ['waker', 'm3'], ['timer', 'm3'],
   # M4
@@ -74,6 +74,7 @@ munit_tests = [
   ['otp_gen_server_phase2', 'otp'], ['otp_supervisor', 'otp'],
   # M18 TLS
   ['tls_basic', 'm18'], ['tls_server', 'm18'], ['tls_ktls', 'm18'], ['tls_client', 'm18'],
+  ['tls_resume', 'm18'],
 ]
 
 # Tests that additionally need -I test/include (io backends' pipe compat,

@@ -153,5 +153,6 @@ xtc_tls_shutdown(xtc_tls_t *tls)
 
 XTC_TLS_DEFINE_INTROSPECT_STUBS
 XTC_TLS_DEFINE_KTLS_STUBS         /* kernel TLS: OpenSSL backend only */
+XTC_TLS_DEFINE_RESUMPTION_STUBS   /* no TLS at all: nothing to resume */
 
 #endif /* XTC_TLS_BACKEND_NONE */

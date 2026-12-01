@@ -102,6 +102,7 @@ typedef struct xtc_tcp_opts {
  * PUBLIC: int xtc_net_udp_recvfrom __P((int, void *, size_t, char *, size_t, int *, size_t *));
  *
  * PUBLIC: int xtc_dns_resolve __P((const char *, int, xtc_net_family_t, char *, size_t));
+ * PUBLIC: int xtc_dns_resolve_deadline __P((const char *, int, xtc_net_family_t, int64_t, char *, size_t));
  */
 
 /* TCP listen socket.  `host` may be NULL/"" for any-address; `port` 0
@@ -141,7 +142,17 @@ XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
  * deadline passed first; the connect's own failure as XTC_E_SYS(errno),
  * so the kernel's connect timeout is XTC_E_SYS(ETIMEDOUT) and stays
  * distinguishable from the caller's deadline.  On every failure the fd
- * is closed and *out_fd is -1.  (2.4) */
+ * is closed and *out_fd is -1.  (2.4)
+ *
+ * Since 2.5 the deadline also covers the HOST LOOKUP this call makes
+ * first: a name that is not a numeric address is resolved on the
+ * blocking pool, so the loop thread keeps running, and a lookup still
+ * unfinished at the deadline returns XTC_E_AGAIN (the pool thread runs
+ * its getaddrinfo to the end and discards the result).  Through 2.4 the
+ * deadline started after the lookup, which blocked the loop for as long
+ * as the resolver took -- 3.4 to 3.7 s per call for a consumer whose
+ * collector name the resolver took 3.9 s to reject (report 29.1).  A
+ * numeric host skips the pool entirely. */
 XTC_API int xtc_net_dial_deadline(xtc_net_family_t fam, const char *host,
                                   int port, const xtc_tcp_opts_t *opts,
                                   int64_t deadline_ns, int *out_fd);
@@ -201,17 +212,52 @@ XTC_API int xtc_net_udp_recvfrom(int fd, void *buf, size_t buflen,
 
 /* ---- DNS resolution ------------------------------------------
  *
- * xtc_dns_resolve resolves a hostname to a printable address
- * string.  The current implementation uses getaddrinfo(3) on a
- * blocking thread; the calling proc / fiber blocks during the
- * lookup.  For genuine async resolution -- and to avoid blocking
- * the loop -- run the call from a dedicated lookup proc whose
- * thread is allowed to block.  A future revision will integrate
- * a c-ares-style fully async resolver.
+ * xtc_dns_resolve resolves a hostname to a printable address string.
+ * Where the lookup runs depends on the caller, and since 2.5 these are
+ * the rules for every call in this header that resolves a name
+ * (xtc_net_dial, xtc_net_dial_deadline, xtc_net_listen,
+ * xtc_net_udp_sendto and this pair):
+ *
+ *   A NUMERIC host (an address literal, or NULL / "" for the wildcard)
+ *   needs no resolver, so it is parsed inline and costs nothing extra.
+ *
+ *   A NAME on a fiber is resolved on the blocking pool and the fiber
+ *   parks, so the loop thread keeps serving its other work.  Through 2.4
+ *   every one of these calls ran getaddrinfo(3) on the calling thread,
+ *   which on a loop stalled every fiber sharing it for the resolver's
+ *   whole latency (report 29.1).
+ *
+ *   A NAME off a fiber (a plain OS thread) is resolved synchronously on
+ *   that thread, which stalls nothing else.
+ *
+ *   A DEADLINE bounds the lookup, on a fiber and on a plain thread
+ *   alike: xtc_dns_resolve_deadline and xtc_net_dial_deadline return
+ *   XTC_E_AGAIN when their deadline passes first.  Without a deadline
+ *   the lookup is NOT bounded, on either -- a getaddrinfo in flight
+ *   cannot be cancelled, so a caller that needs a bound must give one.
+ *   What the deadline bounds is the CALLER's wait: the pool thread
+ *   finishes its getaddrinfo and its result is discarded.
+ *
+ * So a resolver that hangs costs a parked fiber (and one pool thread)
+ * rather than the loop, and with a deadline it costs the caller only
+ * until the deadline.  A fully asynchronous resolver (c-ares-style, with
+ * its own sockets on the loop) would also bound the pool thread; it is
+ * not implemented.
  */
 XTC_API int xtc_dns_resolve(const char *hostname, int port,
                             xtc_net_family_t fam,
                             char *out_addr, size_t out_addr_size);
+
+/* xtc_dns_resolve with the lookup bounded by the absolute deadline
+ * deadline_ns (xtc_clock_mono; < 0 = no deadline, identical to
+ * xtc_dns_resolve).  XTC_E_AGAIN when the deadline passed before the
+ * lookup finished, XTC_E_INVAL for a bad argument or a name that does
+ * not resolve.  (2.5) */
+XTC_API int xtc_dns_resolve_deadline(const char *hostname, int port,
+                                     xtc_net_family_t fam,
+                                     int64_t deadline_ns,
+                                     char *out_addr,
+                                     size_t out_addr_size);
 
 /* ---- length-framed transport --------------------------------
  *

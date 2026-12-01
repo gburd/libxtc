@@ -996,6 +996,156 @@ requires `CreateFile` and does not compose with the C run-time
 descriptors this interface returns.  `xtc_fs.h` claimed otherwise and
 now says so.
 
+## CHANGED (2.5): TLS session resumption, opt-in, with a shared ticket key
+
+Every backend turned session tickets and the session cache off with no
+way to opt in (`tls_openssl.c` set `SSL_SESS_CACHE_OFF` and
+`SSL_OP_NO_TICKET`; the other four never set resumption up at all),
+documented as a hardening default.  So a client that reconnects paid a
+full handshake every time: a round trip and an asymmetric operation on
+both ends.  That falls on any client that does not pool its connections,
+any load balancer that closes idle ones, and any client behind NAT
+(davros, report 29.5, whose ROADMAP kept this open on libxtc).
+
+The default is unchanged.  `xtc_tls_opts_t.session_tickets` (a ticket
+lifetime in seconds) turns tickets on, for a server and for the client
+side that keeps what a server sends, and `.session_cache_size` (entries)
+turns on a server's session-ID cache, which is per process and matters
+mainly for a TLS 1.2 peer, since TLS 1.3 resumes only through tickets.
+A client saves its session with `xtc_tls_session_get` and offers it on
+the next connection with `xtc_tls_session_set`;
+`xtc_tls_session_reused` says whether a handshake actually resumed, so a
+caller can check instead of assuming.
+`xtc_tls_ctx_set_ticket_keys(ctx, keys, len)` loads the keys a server
+tickets under, which is how several server processes behind one address
+resume each other's tickets: give them the same keys.
+
+A key is `XTC_TLS_TICKET_KEY_LEN` (80) bytes, 16 of key name plus a
+32-byte encryption key and a 32-byte MAC key, and `len` is 80 (one key)
+or 160 (two).  The first key issues new tickets; a second is accepted
+for decrypt only, which is what makes a rotation seamless: call again
+with the new key first and the outgoing key second, and a ticket already
+in a client's hands still resumes while new ones use the new key.
+
+Getting that pair took more than the report assumed.  OpenSSL's simple
+key loader, `SSL_CTX_set_tlsext_ticket_keys`, holds exactly ONE key
+(measured against OpenSSL 3.5.9: it takes 80 bytes and rejects 160), so
+a rotation through it invalidates every ticket already issued.  The
+OpenSSL backend therefore does the ticket crypto itself through
+`SSL_CTX_set_tlsext_ticket_key_evp_cb` (AES-256-CBC with HMAC-SHA-256,
+what OpenSSL's own default callback does), which is the only way to
+decide per arriving ticket which of two keys its name selects.  A ticket
+that arrives under the previous key resumes AND gets a fresh ticket
+under the current one, so a rotation converges rather than lingering.
+
+Backends differ, and a knob a backend cannot honour is `XTC_E_NOSYS`
+from `xtc_tls_ctx_create` rather than silently ignored.  OpenSSL does
+everything (BoringSSL lacks the callback, so the key loader is NOSYS
+there).  GnuTLS and mbedTLS do tickets with a SINGLE key, so a key pair
+is NOSYS and a rotation there does invalidate the outgoing key's
+tickets; mbedTLS also reports no reuse predicate, so
+`xtc_tls_session_reused` is 0 there, meaning "cannot tell".  wolfSSL
+does tickets and the session calls, but its shared-key hook is a
+callback that implements the ticket AEAD itself, so the key loader is
+NOSYS and two wolfSSL servers cannot be made to resume each other's
+tickets through this API.  SChannel resumes on its own through a cache
+it manages and offers no control over it, so both knobs and all four
+calls are NOSYS.  `session_cache_size` is OpenSSL-only; the other four
+refuse it.  The per-backend table is in `xtc_tls(3)`, "Backend support".
+
+Security, stated in the header and the man page: a ticket key encrypts
+session state the client holds and replays, so whoever learns one can
+decrypt the resumption secrets of every session ticketed under it,
+including sessions already recorded off the wire.  That forward-secrecy
+cost is why the key must be secret, must be rotated, and why the default
+stays off.
+
+Measured on werk over loopback (OpenSSL 3.5, the TLS 1.3 default, 100
+connections each): a full handshake costs 1134 us per connection with
+tickets on and 1124 us with resumption off, and a RESUMED reconnect
+costs 599 us, so resumption saves 47% of a reconnect.  The net and TLS
+layers are not reachable by the simulator, so this has no planted bug
+and no DST tier; `test/m18/test_tls_resume.c` guards it natively on
+whichever backend is configured, SKIPping a case whose backend answers
+`XTC_E_NOSYS`: the default does not resume, tickets on plus a saved
+session does, two server contexts with the same key resume each other's
+tickets, and after a rotation the previous key still decrypts while the
+one before it does not.
+
+## CHANGED (2.5): the host lookup runs off the loop thread, and a deadline covers it
+
+Five calls in `xtc_net.h` resolve a host name: `xtc_net_listen`,
+`xtc_net_dial`, `xtc_net_dial_deadline`, `xtc_net_udp_sendto` and
+`xtc_dns_resolve`.  Through 2.4 each ran `getaddrinfo(3)` on the calling
+thread before anything else, so on a fiber it stalled every fiber
+sharing that loop for as long as the resolver took, and
+`xtc_net_dial_deadline`'s deadline did not start until the lookup had
+finished.  The header and `xtc_net(3)` said the call parks "so the loop
+keeps running other work", which read as if the deadline bounded the
+whole connect.  The consumer that reported it (davros, report 29.1) ran
+its OTLP exporter as a proc on the server's loop and posted each batch
+with a 2 s deadline; the collector's Kubernetes service name took the
+resolver 3.9 s to reject, so every batch stalled the loop for 3.4 to
+3.7 s, a chat took 3.42 s instead of 0.11 s, and it moved the exporter
+to a thread of its own.
+
+Where the lookup now runs depends on the caller.  A numeric host (an
+address literal, or NULL / `""` for the wildcard) needs no resolver, so
+it is parsed in place and the common case pays nothing.  A name on a
+fiber is resolved on the blocking pool while the fiber parks, so the
+loop keeps serving its other fibers.  A name off a fiber is resolved on
+that plain thread, which stalls nothing else.  And a deadline bounds the
+lookup from either kind of caller: `xtc_net_dial_deadline` and the new
+`xtc_dns_resolve_deadline(hostname, port, fam, deadline_ns, out_addr,
+out_addr_size)` return `XTC_E_AGAIN` when the deadline passes first,
+the same code every 2.4 deadline sibling uses for "the time you gave me
+passed".
+
+What a deadline bounds is the CALLER's wait, not the lookup: a
+`getaddrinfo` already in flight cannot be cancelled, so the pool thread
+runs it to the end and its result is discarded.  The job is owned by the
+pool and reference-counted for exactly that reason -- a caller that gave
+up at its deadline has dropped its reference and returned, and the pool
+thread frees both the job and the `addrinfo` nobody took.  Nothing the
+pool writes points into the caller's frame after the caller moved on.
+Without a deadline the lookup is not bounded on either kind of caller;
+a caller that needs a bound must give one.  A fully asynchronous
+resolver (c-ares-style, with its own sockets on the loop) would bound
+the pool thread too; it is not implemented, and the header's TODO saying
+one was coming is now a description of this split instead.
+
+The net layer is not reachable by the simulator (its transport is raw
+sockets, which the single-threaded simulator cannot run), so this has no
+planted bug and no DST tier.  `test/m2/test_net_resolve.c` guards it
+natively, making the resolver slow with the `net.lookup.getaddrinfo`
+injection point rather than a nameserver, so it runs in CI with no
+network: a dial whose lookup cannot meet the deadline returns
+`XTC_E_AGAIN` at the deadline, a second fiber on the same loop runs
+while that lookup is stuck, `xtc_dns_resolve_deadline` holds its
+deadline on a fiber and off one, and a numeric host completes with the
+pause armed.  Restoring the pre-2.5 inline lookup hangs the first case.
+
+## FIXED (2.5.0, 2.1.9): `xtc_dns_resolve` did not start Winsock
+
+Every other Winsock-using entry in `src/io/io_net.c` starts Winsock on
+its first call, so a program linked against libxtc never calls
+`WSAStartup` itself.  `xtc_dns_resolve` went straight to `getaddrinfo`,
+so a process whose FIRST network call it was got `WSANOTINITIALISED`
+and saw `XTC_E_INVAL` -- the code an unknown name returns, which left
+the caller unable to tell a resolver failure from an un-started
+library.  The consumer that found it (davros, report 29.2) resolves its
+`--host` argument before it binds, to decide whether the address is
+loopback, and on Windows fell back to judging the configured text.
+Every release through 2026.11.29 and 2.1.8 is affected.
+`xtc_dns_resolve` now calls the same once-only start-up as its
+neighbours, and `xtc_net_udp_sendto` does too for symmetry (its `fd`
+argument meant Winsock was already up there).  Only Windows was
+affected; on POSIX the start-up is a no-op.
+`test/msvc/test_dns_winsock.c` is a standalone MSVC driver that
+resolves `localhost` as a fresh process's first network call, which
+Winsock's process-wide one-shot start-up requires: it fails before the
+fix and passes after.
+
 ## FIXED (2.4.0, 2.1.8): a fiber that died inside an RCU read side held every grace period
 
 A proc that was killed (`xtc_exit_pid`), exited (`xtc_exit_self`) or

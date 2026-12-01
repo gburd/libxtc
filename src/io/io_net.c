@@ -24,6 +24,23 @@
 #include "xtc_net.h"
 #include "xtc_res.h"   /* XTC_LAYER_OK: optional XTC_RES_FDS metering (xtc_res_attach_net) */
 #include "preempt_int.h"   /* __xtc_mtx_*: preemption-safe raw mutex */
+/*
+ * Layering note.  These three headers belong to layers above src/io,
+ * and this file uses them deliberately (the s_layer exception marker on
+ * each include says so).  The net module is where a consumer looks for
+ * these calls, so the API lives here, but three things it must do are
+ * implemented a layer up: the cooperative wait the frame helpers and the
+ * dial deadline use (off a loop they fall back to poll(2)), the blocking
+ * pool the host lookup offloads to, and the notify that lookup waits on.
+ * See "the host lookup" before __net_getaddrinfo, and the frame helpers
+ * near the end of the file.
+ */
+#include "xtc_proc.h"       /* XTC_LAYER_OK: cooperative waits; poll(2) off-loop */
+#include "xtc_blocking.h"   /* XTC_LAYER_OK: the host lookup runs on the blocking pool */
+#include "xtc_sync.h"       /* XTC_LAYER_OK: the lookup's completion notify */
+#include "xtc_inject.h"
+#include "os_sharp.h"       /* __os_strlcpy */
+#include "os_time.h"
 
 #include <pthread.h>
 
@@ -581,14 +598,249 @@ xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
 	return __net_apply_opts(fd, opts, out_applied);
 }
 
+/* ----- the host lookup ------------------------------------------
+ *
+ * getaddrinfo(3) blocks, cannot be cancelled, and on a misconfigured
+ * resolver takes seconds: a name whose nameserver was unreachable took
+ * 3.9 s to reject, which stalled the whole loop thread of the consumer
+ * that reported it, once per exported batch (davros, report 29.1).  So
+ * every lookup in this file goes through __net_getaddrinfo, which picks
+ * one of four paths:
+ *
+ *   numeric host    the lookup is pure parsing, so run it inline.  This
+ *                   is the common case (a dial to an address, a listen
+ *                   with a NULL or wildcard host) and it pays nothing.
+ *   a deadline      run it on the blocking pool as a job the POOL owns
+ *                   and wait on the job's notify until the deadline.  A
+ *                   caller whose deadline passes first returns
+ *                   XTC_E_AGAIN and drops its reference; the pool
+ *                   thread runs its getaddrinfo to completion and the
+ *                   last reference frees the job AND its addrinfo.  So
+ *                   nothing the pool owns points into the caller's
+ *                   frame after the caller moved on.
+ *   on a fiber,     xtc_blocking_run: the fiber parks and the loop keeps
+ *   no deadline     running other work, which is the whole point.
+ *   off a fiber,    inline, as before.  A plain thread blocking in its
+ *   no deadline     own lookup stalls nothing else.
+ *
+ * A deadline is bounded on a fiber AND on a plain thread, because the
+ * notify waits on both.  The pool refusing the work (its queue is full,
+ * or no thread could start) falls back to the inline lookup rather than
+ * failing the call: a lookup that runs is better than one that does not,
+ * and the refusal is itself a sign the process is past its limits.
+ */
+
+/* 1 if `host` needs no resolver: NULL/empty (the wildcard), or a numeric
+ * address literal.  AI_NUMERICHOST would answer the same question inside
+ * getaddrinfo, but only after the call, and the point is not to make the
+ * call. */
+static int
+__net_host_numeric(const char *host)
+{
+	struct in_addr a4;
+	struct in6_addr a6;
+
+	if (host == NULL || host[0] == '\0')
+		return 1;
+	return inet_pton(AF_INET, host, &a4) == 1 ||
+	    inet_pton(AF_INET6, host, &a6) == 1;
+}
+
+/*
+ * One offloaded lookup.  Reference-counted because the caller and the
+ * pool thread release it independently: refs starts at 2 and whoever
+ * drops the last one frees the job and the addrinfo nobody took.
+ */
+struct net_lookup {
+	char             host[256];     /* NI_MAXHOST; copied, so the caller's may go */
+	char             serv[16];
+	struct addrinfo  hints;
+	struct addrinfo *res;           /* the pool thread's result */
+	int              rc;            /* getaddrinfo's return */
+	int              named;         /* 1: a name, so the resolver is involved */
+	int              refs;
+	xtc_notify_t    *done;
+};
+
+static void
+__net_lookup_release(struct net_lookup *j)
+{
+	if (xtc_atomic_fetch_sub_i32(&j->refs, 1, xtc_mo_acq_rel) != 1)
+		return;
+	/* Last out: the result is nobody's, so it is ours to free. */
+	if (j->res != NULL)
+		freeaddrinfo(j->res);
+	xtc_notify_destroy(j->done);
+	__os_free(j);
+}
+
+/* The lookup itself, on whichever thread runs it.  The injection point
+ * is how a test makes the resolver slow without a nameserver: it sits
+ * where a real getaddrinfo's latency is, so a test that pauses here
+ * reproduces exactly the stall report 29.1 measured, in CI, with no
+ * network.  Only a NAME can be paused: a numeric host does not reach
+ * the resolver, and a test needs that case to keep working with the
+ * pause armed. */
+static void
+__net_lookup_do(struct net_lookup *j)
+{
+	if (j->named)
+		XTC_INJECTION_POINT("net.lookup.getaddrinfo");
+	j->rc = getaddrinfo(j->host[0] != '\0' ? j->host : NULL, j->serv,
+	    &j->hints, &j->res); /* XTC_BLOCKING_OK: a pool thread, or an off-loop caller */
+}
+
+/* The POOL thread's body for the deadline path: resolve, signal, let go.
+ * Only this path's job is heap-owned and refcounted, so only this path
+ * releases. */
+static int
+__net_lookup_fn(void *arg)
+{
+	struct net_lookup *j = arg;
+
+	__net_lookup_do(j);
+	/* The signal must precede the release: after it this thread must not
+	 * touch j, and the waiter frees it when it is the last reference. */
+	(void)xtc_notify_signal(j->done);
+	__net_lookup_release(j);
+	return 0;
+}
+
+/* The pool thread's body for the UNBOUNDED fiber path: the job is the
+ * caller's frame and xtc_blocking_run does not return until this has,
+ * so there is nothing to signal and nothing to free. */
+static int
+__net_lookup_sync_fn(void *arg)
+{
+	__net_lookup_do(arg);
+	return 0;
+}
+
+/*
+ * The deadline path.  XTC_OK with *out set, XTC_E_AGAIN at the deadline,
+ * XTC_E_INVAL for a lookup that failed, or XTC_E_NOSYS when the pool
+ * could not take the work (the caller then resolves inline).
+ */
+static int
+__net_getaddrinfo_pool(const char *host, const char *serv,
+    const struct addrinfo *hints, int64_t deadline_ns,
+    struct addrinfo **out)
+{
+	struct net_lookup *j;
+	int64_t now = 0;
+	int rc;
+
+	if ((rc = __os_calloc(1, sizeof *j, (void **)&j)) != XTC_OK)
+		return XTC_E_NOSYS;        /* resolve inline instead */
+	if (host != NULL)
+		(void)__os_strlcpy(j->host, host, sizeof j->host);
+	(void)__os_strlcpy(j->serv, serv, sizeof j->serv);
+	j->hints = *hints;
+	j->named = 1;
+	j->refs = 2;                       /* this frame + the pool thread */
+	if ((rc = xtc_notify_create(&j->done)) != XTC_OK) {
+		__os_free(j);
+		return XTC_E_NOSYS;
+	}
+	if ((rc = xtc_blocking_submit(__net_lookup_fn, j)) != XTC_OK) {
+		/* fn never ran, so its reference is ours to drop too. */
+		j->refs = 1;
+		__net_lookup_release(j);
+		return XTC_E_NOSYS;
+	}
+	(void)__os_clock_mono(&now);
+	/*
+	 * A deadline that has ALREADY passed must poll, not block: a
+	 * negative timeout means "forever" to xtc_notify_wait, so passing
+	 * deadline_ns - now straight through would wait out the whole lookup
+	 * for a caller whose deadline was already spent.  Clamp to 0, which
+	 * returns XTC_E_AGAIN at once unless the pool thread has somehow
+	 * already finished.
+	 */
+	rc = xtc_notify_wait(j->done,
+	    deadline_ns > now ? deadline_ns - now : 0);
+	if (rc != XTC_OK) {
+		/* The deadline won.  The pool thread still owns j and its
+		 * result; dropping our reference hands both to it. */
+		__net_lookup_release(j);
+		return XTC_E_AGAIN;
+	}
+	if (j->rc != 0 || j->res == NULL) {
+		__net_lookup_release(j);
+		return XTC_E_INVAL;
+	}
+	*out = j->res;
+	j->res = NULL;                     /* the caller frees it now */
+	__net_lookup_release(j);
+	return XTC_OK;
+}
+
+/*
+ * Resolve host:serv under the hints, bounded by deadline_ns when it is
+ * not negative.  XTC_OK (the caller freeaddrinfo's *out), XTC_E_AGAIN
+ * when the deadline passed before the lookup finished, XTC_E_INVAL when
+ * the lookup failed or answered nothing.
+ */
+static int
+__net_getaddrinfo(const char *host, const char *serv,
+    const struct addrinfo *hints, int64_t deadline_ns,
+    struct addrinfo **out)
+{
+	struct net_lookup j;
+	int named, rc;
+
+	*out = NULL;
+	named = !__net_host_numeric(host);
+	if (!named)
+		goto inline_lookup;
+	if (deadline_ns >= 0) {
+		rc = __net_getaddrinfo_pool(host, serv, hints, deadline_ns,
+		    out);
+		if (rc != XTC_E_NOSYS)
+			return rc;
+		goto inline_lookup;        /* the pool refused the work */
+	}
+	if (xtc_pid_is_none(xtc_self()))
+		goto inline_lookup;        /* a plain thread blocks itself */
+	/*
+	 * On a fiber with no deadline: the job is THIS frame, and
+	 * xtc_blocking_run masks cancellation from enqueue to completion, so
+	 * the pool thread is done with the frame before this returns.  No
+	 * notify, no refcount, nothing to free.  A pool refusal falls
+	 * through to the inline lookup.
+	 */
+	memset(&j, 0, sizeof j);
+	(void)__os_strlcpy(j.host, host, sizeof j.host);
+	(void)__os_strlcpy(j.serv, serv, sizeof j.serv);
+	j.hints = *hints;
+	j.named = 1;
+	if (xtc_blocking_run(__net_lookup_sync_fn, &j, NULL) == XTC_OK) {
+		*out = j.res;
+		return (j.rc != 0 || j.res == NULL) ? XTC_E_INVAL : XTC_OK;
+	}
+
+inline_lookup:
+	memset(&j, 0, sizeof j);
+	if (host != NULL)
+		(void)__os_strlcpy(j.host, host, sizeof j.host);
+	(void)__os_strlcpy(j.serv, serv, sizeof j.serv);
+	j.hints = *hints;
+	j.named = named;
+	__net_lookup_do(&j);
+	*out = j.res;
+	return (j.rc != 0 || j.res == NULL) ? XTC_E_INVAL : XTC_OK;
+}
+
 /* ----- TCP listen / dial ---------------------------------- */
 
-/* Resolve hostname/port to sockaddr using getaddrinfo.
+/* Resolve hostname/port to sockaddr through __net_getaddrinfo above.
  * Returns the first matching address for the requested family.
- * For listen, host=NULL binds to all interfaces. */
+ * For listen, host=NULL binds to all interfaces.  deadline_ns bounds the
+ * lookup (< 0 = unbounded); see "the host lookup". */
 static int
 __resolve_addr(xtc_net_family_t fam, const char *host, int port,
-               struct sockaddr_storage *out, socklen_t *outlen)
+               int64_t deadline_ns, struct sockaddr_storage *out,
+               socklen_t *outlen)
 {
 	struct addrinfo hints, *res, *rp;
 	char portbuf[8];
@@ -606,9 +858,9 @@ __resolve_addr(xtc_net_family_t fam, const char *host, int port,
 		return XTC_E_INVAL;
 
 	snprintf(portbuf, sizeof portbuf, "%d", port);
-	rc = getaddrinfo(host, portbuf, &hints, &res);
-	if (rc != 0 || res == NULL)
-		return XTC_E_INVAL;
+	if ((rc = __net_getaddrinfo(host, portbuf, &hints, deadline_ns,
+	    &res)) != XTC_OK)
+		return rc;
 
 	/* Use first result that matches. */
 	for (rp = res; rp != NULL; rp = rp->ai_next) {
@@ -679,7 +931,8 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 		    (const char *)&v, sizeof v);
 	}
 
-	if ((rc = __resolve_addr(fam, host, port, &sa, &salen)) != XTC_OK) {
+	if ((rc = __resolve_addr(fam, host, port, -1, &sa, &salen)) !=
+	    XTC_OK) {
 		(void)close(fd); return rc;
 	}
 	if (bind(fd, (struct sockaddr *)&sa, salen) != 0) {
@@ -703,10 +956,14 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
  * xtc_net_dial_deadline promises to report the connect's own error, so
  * it needs this rather than the flattened XTC_E_INTERNAL below;
  * xtc_net_dial keeps returning XTC_E_INTERNAL, as it has since 0.1.
+ *
+ * deadline_ns bounds the host lookup as well as nothing else here (the
+ * connect itself is non-blocking); < 0 leaves it unbounded.
  */
 static int
 __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
-             const xtc_tcp_opts_t *opts, int *out_fd, int *out_errno)
+             const xtc_tcp_opts_t *opts, int64_t deadline_ns, int *out_fd,
+             int *out_errno)
 {
 	int fd, rc;
 	struct sockaddr_storage sa;
@@ -720,7 +977,8 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 	if (fam != XTC_NET_INET && fam != XTC_NET_INET6)
 		return XTC_E_INVAL;
 
-	if ((rc = __resolve_addr(fam, host, port, &sa, &salen)) != XTC_OK)
+	if ((rc = __resolve_addr(fam, host, port, deadline_ns, &sa,
+	    &salen)) != XTC_OK)
 		return rc;
 
 	af = (fam == XTC_NET_INET6) ? AF_INET6 : AF_INET;
@@ -1032,13 +1290,21 @@ xtc_net_udp_sendto(int fd, const void *buf, size_t len,
 	char portbuf[16];
 	int rc;
 	ssize_t n;
+	/* fd came from a creating call, so Winsock is up by the time a
+	 * caller can reach this; the macro is here for symmetry so the
+	 * lookup below never depends on that (report 29.2). */
+	WSA_INIT_ONCE();
 	if (buf == NULL || host == NULL) return XTC_E_INVAL;
 	memset(&hints, 0, sizeof hints);
 	hints.ai_socktype = SOCK_DGRAM;
 	hints.ai_family   = AF_UNSPEC;
 	snprintf(portbuf, sizeof portbuf, "%d", port);
-	rc = getaddrinfo(host, portbuf, &hints, &res);
-	if (rc != 0 || res == NULL) return XTC_E_INVAL;
+	/* Unbounded: this call takes no deadline, so on a fiber the lookup
+	 * parks instead of blocking the loop, and off one it is synchronous
+	 * as before (see "the host lookup"). */
+	if ((rc = __net_getaddrinfo(host, portbuf, &hints, -1, &res)) !=
+	    XTC_OK)
+		return rc;
 	n = sendto(fd, buf, (int)len, __NET_NOSIG, res->ai_addr,
 	    (int)res->ai_addrlen);
 	freeaddrinfo(res);
@@ -1198,7 +1464,7 @@ xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
 	if (out_fd == NULL) return XTC_E_INVAL;
 	if ((rc = __net_charge(&r)) != XTC_OK) return rc;
 	return __net_settle(r,
-	    __net_dial_raw(fam, host, port, opts, out_fd, NULL), out_fd);
+	    __net_dial_raw(fam, host, port, opts, -1, out_fd, NULL), out_fd);
 }
 
 int
@@ -1235,15 +1501,27 @@ xtc_net_udp_socket(xtc_net_family_t fam, const char *host, int port,
 
 /* ---- DNS -------------------------------------------------------- */
 
+/*
+ * PUBLIC: int xtc_dns_resolve_deadline __P((const char *, int, xtc_net_family_t, int64_t, char *, size_t));
+ *
+ * xtc_dns_resolve with a bound on the lookup.  See xtc_net(3).
+ */
 int
-xtc_dns_resolve(const char *hostname, int port,
-                xtc_net_family_t fam,
+xtc_dns_resolve_deadline(const char *hostname, int port,
+                xtc_net_family_t fam, int64_t deadline_ns,
                 char *out_addr, size_t out_addr_size)
 {
 	struct addrinfo hints, *res = NULL;
 	char portbuf[16];
 	int rc;
 	int af;
+	/* The one public entry here that takes no fd, so it can be a
+	 * process's FIRST network call.  Without this, Windows answered the
+	 * lookup below with WSANOTINITIALISED, which arrived as
+	 * XTC_E_INVAL -- the same code as an unknown name (report 29.2:
+	 * davros resolves --host before it binds, so its check fell back to
+	 * judging the text). */
+	WSA_INIT_ONCE();
 	if (hostname == NULL || out_addr == NULL || out_addr_size == 0)
 		return XTC_E_INVAL;
 	switch (fam) {
@@ -1255,8 +1533,9 @@ xtc_dns_resolve(const char *hostname, int port,
 	hints.ai_family   = af;
 	hints.ai_socktype = SOCK_STREAM;
 	snprintf(portbuf, sizeof portbuf, "%d", port);
-	rc = getaddrinfo(hostname, portbuf, &hints, &res);
-	if (rc != 0 || res == NULL) return XTC_E_INVAL;
+	if ((rc = __net_getaddrinfo(hostname, portbuf, &hints, deadline_ns,
+	    &res)) != XTC_OK)
+		return rc;
 	out_addr[0] = '\0';
 	if (res->ai_family == AF_INET) {
 		struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
@@ -1271,6 +1550,15 @@ xtc_dns_resolve(const char *hostname, int port,
 	return XTC_OK;
 }
 
+int
+xtc_dns_resolve(const char *hostname, int port,
+                xtc_net_family_t fam,
+                char *out_addr, size_t out_addr_size)
+{
+	return xtc_dns_resolve_deadline(hostname, port, fam, -1, out_addr,
+	    out_addr_size);
+}
+
 /* ---- length-framed transport (R2) -------------------------------
  *
  * A 4-byte big-endian length prefix + payload, loop-aware: on a
@@ -1281,12 +1569,11 @@ xtc_dns_resolve(const char *hostname, int port,
  * kaka, sqlxtc) previously hand-rolled this.
  *
  * Layering note: these live in the net module for API discoverability
- * but call up into the proc layer for the cooperative wait.  Off a
- * loop they fall back to poll(2) (POSIX).
+ * but call up into the proc layer for the cooperative wait (the include
+ * is at the top of the file).  Off a loop they fall back to poll(2)
+ * (POSIX).
  */
-#include "xtc_proc.h"   /* XTC_LAYER_OK: cooperative-wait frame helpers; poll(2) off-loop (see Layering note above) */
 #include "xtc_io.h"
-#include "os_time.h"
 #if !defined(_WIN32)
 #include <poll.h>
 #endif
@@ -1442,8 +1729,8 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	 * XTC_E_INTERNAL; the XTC_RES_FDS charge works the same way. */
 	if ((rc = __net_charge(&r)) != XTC_OK)
 		return rc;
-	rc = __net_settle(r, __net_dial_raw(fam, host, port, opts, &fd,
-	    &cerr), &fd);
+	rc = __net_settle(r, __net_dial_raw(fam, host, port, opts,
+	    deadline_ns, &fd, &cerr), &fd);
 	if (rc != XTC_OK)
 		return cerr != 0 ? __net_connect_err(cerr) : rc;
 	/*
