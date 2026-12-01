@@ -401,6 +401,16 @@ Derive or distribute ticket keys the way you would a private key, never
 log them, and treat a saved client session the same.
 .Va session_tickets
 bounds a ticket's useful life; rotating bounds the key's.
+.Pp
+Bytes 0..15 of a key unit, the key
+.Em name ,
+are the exception: a server puts them in the clear in every ticket it
+issues, so they are public the moment the context serves one
+connection, and a key name on its own discloses nothing.
+Bytes 16..79, the encryption and MAC keys, are the secret.
+A consumer deriving keys should know which part it may not reuse; libxtc
+compares an arriving ticket's name in constant time regardless, as
+OpenSSL's own default callback does.
 .Ss Backend support
 A knob a backend cannot honour is
 .Dv XTC_E_NOSYS

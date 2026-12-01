@@ -252,6 +252,26 @@ passphrase_shim(char *buf, int size, int rwflag, void *userdata)
 /* App-data index for the owning xtc_tls_t on each SSL. */
 static int s_ssl_appdata_idx = -1;
 
+#if defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
+/*
+ * App-data index for the owning xtc_tls_ctx on each SSL_CTX, which the
+ * ticket-key callback reads.  SSL_CTX_set_app_data is ex_data index
+ * ZERO -- the slot an embedder is most likely to claim for itself, and
+ * a collision either way leaves one side dereferencing the other's
+ * pointer, which a null check cannot catch -- so ask for a private
+ * index instead, as the SSL-side pointer above already does.  The SSL
+ * and SSL_CTX ex_data namespaces are separate, hence a second index.
+ */
+static int s_ctx_appdata_idx = -1;
+static pthread_once_t s_ctx_appdata_once = PTHREAD_ONCE_INIT;
+
+static void
+ctx_appdata_idx_init(void)
+{
+	s_ctx_appdata_idx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+}
+#endif
+
 /*
  * The ClientHello context-selection callback uses SSL_CTX_set_client_
  * hello_cb + SSL_client_hello_get0_ext, an OpenSSL 1.1.1+ API that
@@ -676,10 +696,12 @@ ticket_key_cb(SSL *ssl, unsigned char key_name[16], unsigned char *iv,
 {
 	struct xtc_tls_ctx *c;
 	unsigned char keys[2][XTC_TLS_TICKET_KEY_LEN];
-	int n, i, rc;
+	int n, i, rc, ivlen;
 
-	if ((c = (struct xtc_tls_ctx *)SSL_CTX_get_app_data(
-	    SSL_get_SSL_CTX(ssl))) == NULL)
+	if (s_ctx_appdata_idx < 0)
+		return -1;
+	if ((c = (struct xtc_tls_ctx *)SSL_CTX_get_ex_data(
+	    SSL_get_SSL_CTX(ssl), s_ctx_appdata_idx)) == NULL)
 		return -1;
 	/* Copy the keys out under the lock, so a rotation never races a
 	 * cipher init that is still reading them. */
@@ -691,16 +713,27 @@ ticket_key_cb(SSL *ssl, unsigned char key_name[16], unsigned char *iv,
 		return enc ? 0 : 0;   /* no key: issue none, resume none */
 
 	if (enc) {
-		/* Always the CURRENT key. */
-		if (RAND_bytes(iv, EVP_CIPHER_get_iv_length(
-		    EVP_aes_256_cbc())) <= 0)
+		/* Always the CURRENT key.  AES-256-CBC's IV is 16 bytes and
+		 * OpenSSL's buffer is EVP_MAX_IV_LENGTH, so the write fits --
+		 * but say so in the code: EVP_CIPHER_get_iv_length returns a
+		 * negative on a provider that cannot resolve the cipher, and
+		 * RAND_bytes takes the length as an int. */
+		ivlen = EVP_CIPHER_get_iv_length(EVP_aes_256_cbc());
+		if (ivlen <= 0 || ivlen > EVP_MAX_IV_LENGTH)
+			return -1;
+		if (RAND_bytes(iv, ivlen) <= 0)
 			return -1;
 		memcpy(key_name, keys[0], TK_NAME_LEN);
 		return ticket_key_use(keys[0], iv, cctx, mctx, 1);
 	}
-	/* Decrypting: whichever loaded key this ticket names. */
+	/* Decrypting: whichever loaded key this ticket names.  key_name is
+	 * the client's bytes, so compare in constant time, as OpenSSL's own
+	 * default callback does: the name is public (the server puts it in
+	 * every ticket it issues) but it is the first 16 bytes of an 80-byte
+	 * unit xtc_tls.h documents as one secret blob, and a consumer may
+	 * well draw all 80 from one CSPRNG. */
 	for (i = 0; i < n; i++) {
-		if (memcmp(key_name, keys[i], TK_NAME_LEN) != 0)
+		if (CRYPTO_memcmp(key_name, keys[i], TK_NAME_LEN) != 0)
 			continue;
 		if ((rc = ticket_key_use(keys[i], iv, cctx, mctx, 0)) != 1)
 			return rc;
@@ -861,8 +894,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		__os_free(c);
 		return XTC_E_NOMEM;
 	}
-	/* The ticket-key callback reaches the libxtc ctx through this. */
-	SSL_CTX_set_app_data(c->ssl_ctx, c);
+	/* The ticket-key callback reaches the libxtc ctx through a private
+	 * ex_data index; nothing else on the SSL_CTX needs one. */
+#if defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
+	pthread_once(&s_ctx_appdata_once, ctx_appdata_idx_init); /* XTC_BLOCKING_OK */
+	if (s_ctx_appdata_idx >= 0)
+		(void)SSL_CTX_set_ex_data(c->ssl_ctx, s_ctx_appdata_idx, c);
+#endif
 
 	if (opts == NULL)
 		goto done;
