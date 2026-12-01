@@ -121,6 +121,10 @@ write_cases() {
 		"49;test_sim_send_wait;0;1;a message sent with XTC_OK was lost" \
 		"50;test_sim_wait_fd_only;0;1;a receive after a mail-blind wait was never woken" \
 		"51;test_sim_fd_ready;0;1;a waiter after the due time never saw the readiness" \
+		"192;test_sim_fdpass;0;8;leaked [0-9]+ descriptor" \
+		"193;test_sim_fdpass;0;8;leaked [0-9]+ descriptor" \
+		"194;test_sim_fdpass;0;8;case FULL did not hold" \
+		"195;test_sim_fdpass;0;8;leaked [0-9]+ descriptor" \
 		"52;test_sim_external;0;1;an external completion was not delivered" \
 		"53;test_sim_external;0;1;a lane delivered out of order" \
 		"54;test_sim_rcu;0;0;fiber that lived through xtc_rcu_fini was invisible" \
@@ -292,6 +296,31 @@ write_cases() {
 # 182 RCU_DOMAIN_SLOT_SHARED rcu.c's slot lookup ignores the domain, so two
 #               overlapping read sides on two domains share one slot
 #               -> a reader needs one slot per domain it enters
+#
+# 192-195 are the fd-passing (report 27) ownership plants.  The xtc_xproc
+# CHANNEL is not sim-reachable -- xtc_osproc_spawn declines a control
+# socket under the simulator, for the same real-kernel reason 183 above is
+# not listed -- but the thing that decides whether a passed descriptor
+# LEAKS is not in the channel.  It is in the envelope (src/ptc/proc.c),
+# which is ordinary in-process code the simulator drives completely, so
+# test_sim_fdpass puts fd-carrying messages into mailboxes the way the
+# relays do (__xtc_send_owned_fd) and counts the process's descriptors
+# across the run.  The invariant: a descriptor survives a run only where a
+# receiver took ownership of it.
+#
+# 192 FDPASS_PLAIN_RECV_LEAK proc.c's envelope free drops the descriptor
+#               -> a message whose fd nobody took must close it
+# 193 FDPASS_MBOX_DRAIN_LEAK a dying mailbox frees messages, not their fds
+#               -> a message queued at a receiver's death must close it
+# 194 FDPASS_REJECT_CLOSES a refused delivery closes instead of detaching
+#               -> a refused message's fd stays the SENDER's.  Caught by
+#               the FULL case asserting the fd is still live when it comes
+#               back, NOT by the count: a double close leaves the number
+#               free either way, so a count check cannot see it (and did
+#               not, until the case was changed to test liveness).
+# 195 FDPASS_NARROW_OWNS the take hands the fd to an out_info too small to
+#               report it -> a 2.4-sized caller cannot own what it cannot
+#               see
 #
 # 183 RCU_DOMAIN_FORK_FIRST_ONLY is DELIBERATELY NOT IN THE CASE LIST, and
 # the reason is structural rather than effort: it plants into the fork

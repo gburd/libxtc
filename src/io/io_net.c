@@ -52,6 +52,30 @@ __net_io_chunk(size_t remaining)
 	    ? XTC_NET_IO_CHUNK : (int)remaining;
 }
 
+/* ---- frames that carry a file descriptor (2.5, report 27) ----------
+ *
+ * The xtc_xproc channel's frame is the 4-byte big-endian length prefix
+ * above.  A frame that carries a descriptor sets BIT 31 of that length
+ * word, which no ordinary frame can: xtc_xproc_send and
+ * xtc_xproc_parent_send refuse anything past XTC_XPROC_MSG_MAX (1 MiB),
+ * so the length never approaches 2^31.  An old reader that does not know
+ * the marker sees a length of about 2 GiB and, because both xproc
+ * readers pass max_len = XTC_XPROC_MSG_MAX, answers XTC_E_RANGE -- which
+ * they already treat as "the peer is out of step" -- rather than
+ * mis-parsing the payload.  (In practice the two ends of a channel are
+ * always the same binary, so that case does not arise; the marker is
+ * chosen this way so that if it ever did, it fails loudly.)
+ *
+ * What follows the header differs by platform.  On POSIX the descriptor
+ * travels in SCM_RIGHTS ancillary data attached to the sendmsg that
+ * carries the HEADER, so a receiver that has read the header has the
+ * descriptor and a short read cannot separate them.  Winsock has no
+ * ancillary data, so there the handle (or a socket's WSAPROTOCOL_INFOW)
+ * is marshalled into the payload by src/orc/xproc.c and this layer only
+ * sets and reports the marker.
+ */
+#define XTC_NET_FRAME_FD_BIT  0x80000000u
+
 #if defined(_WIN32)
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
@@ -1516,6 +1540,313 @@ xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
 	}
 	return XTC_OK;
 }
+
+/* ---- frames that carry a file descriptor (2.5, report 27) --------- */
+
+/*
+ * Receive a descriptor close-on-exec.
+ *
+ * MSG_CMSG_CLOEXEC does it in the kernel, which is the only race-free
+ * way: between a plain recvmsg and an fcntl another thread can fork and
+ * exec, and the child inherits the descriptor.  Linux, FreeBSD, NetBSD,
+ * OpenBSD and illumos have the flag; macOS does not, so there the fcntl
+ * below is the best available and the window is real but small (and the
+ * xproc channel's readers -- the child pump and the parent shadow -- do
+ * not themselves fork).  Stated plainly rather than papered over.
+ */
+#if defined(MSG_CMSG_CLOEXEC)
+#  define __NET_CMSG_CLOEXEC MSG_CMSG_CLOEXEC
+#else
+#  define __NET_CMSG_CLOEXEC 0
+#endif
+
+static inline void
+__net_fd_cloexec(int fd)
+{
+#if !defined(MSG_CMSG_CLOEXEC)
+	int fl = fcntl(fd, F_GETFD);   /* XTC_RAW_OK: fd flag, no allocation */
+	if (fl >= 0)
+		(void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+#else
+	(void)fd;   /* the kernel already did it */
+#endif
+}
+
+/* PUBLIC: int __xtc_net_send_frame_fd __P((int, const void *, size_t, int)); */
+/*
+ * One fd-marked frame: `len` payload bytes with `fd` attached to the
+ * header.  The caller keeps fd (the kernel duplicates it into the
+ * receiver).  XTC_E_INVAL for a bad argument, XTC_E_INTERNAL on a socket
+ * error, XTC_OK when the whole frame has gone out.
+ *
+ * NB: the first sendmsg carries the ancillary data and must transfer at
+ * least one byte for the kernel to pass the fd; the loop then sends the
+ * rest plainly.  SCM_RIGHTS is not re-sent on a continuation, or the
+ * receiver would get the descriptor twice.
+ */
+int
+__xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd)
+{
+	union {
+		struct cmsghdr align;
+		unsigned char buf[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct msghdr mh;
+	struct iovec v[2];
+	uint8_t hdr[4];
+	uint32_t word;
+	size_t left, at = 0;
+	int n = 1, sent_fd = 0;
+
+	/* Bit 31 is the marker, so the length must fit the low 31. */
+	if (fd < 0 || pass_fd < 0 || (len > 0 && buf == NULL) ||
+	    len >= XTC_NET_FRAME_FD_BIT)
+		return XTC_E_INVAL;
+	word = XTC_NET_FRAME_FD_BIT | (uint32_t)len;
+	hdr[0] = (uint8_t)(word >> 24); hdr[1] = (uint8_t)(word >> 16);
+	hdr[2] = (uint8_t)(word >> 8);  hdr[3] = (uint8_t)(word);
+	v[0].iov_base = hdr;
+	v[0].iov_len = 4;
+	if (len > 0) {
+		v[1].iov_base = (void *)(uintptr_t)buf;
+		v[1].iov_len = len;
+		n = 2;
+	}
+	for (left = len + 4; left > 0; ) {
+		ssize_t r;
+		memset(&mh, 0, sizeof mh);
+		mh.msg_iov = v + at;
+		mh.msg_iovlen = (size_t)(n - (int)at);
+		if (!sent_fd) {
+			struct cmsghdr *c;
+			memset(&cm, 0, sizeof cm);
+			mh.msg_control = cm.buf;
+			mh.msg_controllen = sizeof cm.buf;
+			c = CMSG_FIRSTHDR(&mh);
+			c->cmsg_level = SOL_SOCKET;
+			c->cmsg_type = SCM_RIGHTS;
+			c->cmsg_len = CMSG_LEN(sizeof(int));
+			memcpy(CMSG_DATA(c), &pass_fd, sizeof(int));
+			mh.msg_controllen = c->cmsg_len;
+		}
+		r = sendmsg(fd, &mh, __NET_NOSIG);
+		if (r > 0) {
+			size_t done = (size_t)r;
+			sent_fd = 1;   /* the descriptor has gone with it */
+			left -= done;
+			while (done > 0) {
+				if (done >= v[at].iov_len) {
+					done -= v[at++].iov_len;
+				} else {
+					v[at].iov_base =
+					    (char *)v[at].iov_base + done;
+					v[at].iov_len -= done;
+					done = 0;
+				}
+			}
+			continue;
+		}
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			/*
+			 * EAGAIN on an fd-carrying sendmsg, and why this does
+			 * NOT wait for writability the way every other send
+			 * loop in this file does.
+			 *
+			 * An AF_UNIX socket caps how many SCM_RIGHTS
+			 * descriptors may be IN FLIGHT -- sent but not yet
+			 * received -- separately from its byte buffer.
+			 * Measured on Linux 6.12 with a plain socketpair and
+			 * no libxtc: the 279th in-flight descriptor fails with
+			 * EAGAIN WHILE THE SOCKET IS WRITABLE.  So waiting for
+			 * writability answers a question that is already
+			 * "yes": the wait returns at once, the send fails
+			 * again, and only the receiver TAKING descriptors ever
+			 * clears it.
+			 *
+			 * Worse, the wait is actively harmful on the xproc
+			 * channel.  The reader of that channel is parked on
+			 * the SAME fd for readability (the child's pump, the
+			 * parent's relay), and the loop keeps one registration
+			 * per fd, so a second park for writability collides
+			 * with it: the park fails and this returned
+			 * XTC_E_INTERNAL, which reached the caller as "a bug
+			 * in libxtc" for what is ordinary back-pressure.  That
+			 * is what the 1000-descriptor test caught under ASan,
+			 * failing at message 610 to 914 of 1000 depending on
+			 * timing.
+			 *
+			 * So report XTC_E_AGAIN and let the caller pace
+			 * itself.  Safe only while NOTHING of the frame has
+			 * gone out -- which is the case here, since the
+			 * descriptor rides with the first byte, so an EAGAIN
+			 * before any progress means the whole frame was
+			 * refused.  Once bytes ARE on the wire, abandoning the
+			 * frame would desync the stream, so from then on this
+			 * waits for writability as the plain path does (and by
+			 * then the fd is already across, so the in-flight cap
+			 * is no longer the reason it would block).
+			 */
+			if (!sent_fd)
+				return XTC_E_AGAIN;
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
+				return XTC_E_INTERNAL;
+			continue;
+		}
+		if (r < 0 && errno == EINTR)
+			continue;
+		return XTC_E_INTERNAL;
+	}
+	return XTC_OK;
+}
+
+/* PUBLIC: int __xtc_net_recv_frame_fd __P((int, void **, size_t *, size_t, int64_t, int *)); */
+/*
+ * xtc_net_recv_frame that also collects an SCM_RIGHTS descriptor.
+ * *out_fd is the received descriptor, or -1 for a plain frame; it is
+ * close-on-exec.  Codes are xtc_net_recv_frame's, plus XTC_E_IO when the
+ * ancillary data was truncated (MSG_CTRUNC: the descriptor is lost, and
+ * whatever did arrive is closed before returning).
+ *
+ * Three protocol hazards, all handled here rather than by the callers:
+ *   - a descriptor on a frame NOT marked as carrying one is a protocol
+ *     violation; it is closed and the frame is refused (XTC_E_IO).
+ *   - a marked frame with no descriptor is likewise refused, so a caller
+ *     never sees a message whose fd silently became -1.
+ *   - the header read may be short.  recvmsg collects the ancillary data
+ *     with the FIRST segment, so the fd is kept across the rest of the
+ *     header loop; the payload is read with plain recv, which cannot
+ *     carry ancillary data at all.
+ */
+int
+__xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
+                        int64_t timeout_ns, int *out_fd)
+{
+	union {
+		struct cmsghdr align;
+		unsigned char buf[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct msghdr mh;
+	struct iovec v;
+	uint8_t hdr[4];
+	uint8_t *frame;
+	size_t off, len;
+	uint32_t word;
+	int64_t deadline = -1;
+	int got = -1, marked;
+
+	if (fd < 0 || out == NULL || out_len == NULL || out_fd == NULL)
+		return XTC_E_INVAL;
+	*out = NULL; *out_len = 0; *out_fd = -1;
+	if (timeout_ns >= 0) {
+		int64_t now = 0;
+		(void)__os_clock_mono(&now);
+		deadline = now + timeout_ns;
+	}
+	for (off = 0; off < 4; ) {
+		struct cmsghdr *c;
+		ssize_t r;
+
+		v.iov_base = hdr + off;
+		v.iov_len = 4 - off;
+		memset(&mh, 0, sizeof mh);
+		mh.msg_iov = &v;
+		mh.msg_iovlen = 1;
+		mh.msg_control = cm.buf;
+		mh.msg_controllen = sizeof cm.buf;
+		r = recvmsg(fd, &mh, __NET_CMSG_CLOEXEC);
+		if (r > 0) {
+			if ((mh.msg_flags & MSG_CTRUNC) != 0) {
+				/* The kernel dropped ancillary data (no room,
+				 * or a descriptor it could not install).  The
+				 * descriptor is gone; fail rather than deliver
+				 * a message missing the fd it promised. */
+				if (got >= 0) (void)close(got);
+				return XTC_E_IO;
+			}
+			for (c = CMSG_FIRSTHDR(&mh); c != NULL;
+			     c = CMSG_NXTHDR(&mh, c)) {
+				int extra;
+				if (c->cmsg_level != SOL_SOCKET ||
+				    c->cmsg_type != SCM_RIGHTS ||
+				    c->cmsg_len != CMSG_LEN(sizeof(int)))
+					continue;
+				memcpy(&extra, CMSG_DATA(c), sizeof extra);
+				/* One descriptor per message; a second is the
+				 * peer out of step.  Keep the first. */
+				if (got < 0) {
+					got = extra;
+					__net_fd_cloexec(got);
+				} else if (extra >= 0) {
+					(void)close(extra);
+				}
+			}
+			off += (size_t)r;
+			continue;
+		}
+		if (r == 0) {                          /* peer closed */
+			if (got >= 0) (void)close(got);
+			return XTC_E_INVAL;
+		}
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+				if (got >= 0) (void)close(got);
+				return XTC_E_AGAIN;
+			}
+			continue;
+		}
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (got >= 0) (void)close(got);
+		return XTC_E_INTERNAL;
+	}
+	word = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
+	       ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
+	marked = (word & XTC_NET_FRAME_FD_BIT) != 0;
+	len = (size_t)(word & ~XTC_NET_FRAME_FD_BIT);
+	/* A descriptor and the marker must agree: either both or neither. */
+	if (marked != (got >= 0)) {
+		if (got >= 0) (void)close(got);
+		return XTC_E_IO;
+	}
+	if (max_len > 0 && len > max_len) {
+		if (got >= 0) (void)close(got);
+		return XTC_E_RANGE;
+	}
+	if (len == 0) {
+		*out_fd = got;
+		return XTC_OK;                   /* a descriptor on its own */
+	}
+	if (__os_malloc(len, (void **)&frame) != XTC_OK) {
+		if (got >= 0) (void)close(got);
+		return XTC_E_NOMEM;
+	}
+	for (off = 0; off < len; ) {
+		ssize_t r = recv(fd, (char *)frame + off,
+		    __net_io_chunk(len - off), 0);
+		if (r > 0) { off += (size_t)r; continue; }
+		if (r == 0) {
+			__os_free(frame);
+			if (got >= 0) (void)close(got);
+			return XTC_E_INVAL;
+		}
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+				__os_free(frame);
+				if (got >= 0) (void)close(got);
+				return XTC_E_AGAIN;
+			}
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		__os_free(frame);
+		if (got >= 0) (void)close(got);
+		return XTC_E_INTERNAL;
+	}
+	*out = frame;
+	*out_len = len;
+	*out_fd = got;
+	return XTC_OK;
+}
 #endif /* !_WIN32 */
 
 /* PUBLIC: int xtc_net_send_frame __P((int, const void *, size_t)); */
@@ -1564,6 +1895,149 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 	return XTC_OK;
 #endif
 }
+
+/* PUBLIC: int __xtc_net_frame_marked __P((const uint8_t *, size_t *)); */
+/*
+ * Split a received 4-byte frame header into the marker and the length:
+ * 1 if the frame carries a descriptor, 0 if it is an ordinary one.  The
+ * one place the marker's position is decoded, so a reader that does its
+ * own header read (the Windows control-socket reader thread, which must
+ * block on recv rather than park) agrees with xtc_net_recv_frame by
+ * construction rather than by a copied constant.
+ */
+int
+__xtc_net_frame_marked(const uint8_t *hdr, size_t *out_len)
+{
+	uint32_t word = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
+	                ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
+
+	*out_len = (size_t)(word & ~XTC_NET_FRAME_FD_BIT);
+	return (word & XTC_NET_FRAME_FD_BIT) != 0;
+}
+
+#if defined(_WIN32)
+/*
+ * The Windows half of the fd-carrying frame (2.5, report 27).
+ *
+ * Winsock has no ancillary data, so there is nothing to attach a
+ * descriptor to: the handle (or the WSAPROTOCOL_INFOW a socket needs)
+ * travels in the PAYLOAD, marshalled by src/orc/xproc.c, and all this
+ * layer does is set and report the marker bit so the two frame kinds are
+ * told apart before the payload is parsed.  Same marker as POSIX, so the
+ * wire's shape is one rule on both platforms even though what follows the
+ * header is not.
+ */
+
+/* PUBLIC: int __xtc_net_send_frame_marked __P((int, const void *, size_t)); */
+int
+__xtc_net_send_frame_marked(int fd, const void *buf, size_t len)
+{
+	uint8_t hdr[4];
+	uint32_t word;
+	const uint8_t *p = (const uint8_t *)buf;
+	size_t off;
+
+	if (fd < 0 || (len > 0 && buf == NULL) || len >= XTC_NET_FRAME_FD_BIT)
+		return XTC_E_INVAL;
+	word = XTC_NET_FRAME_FD_BIT | (uint32_t)len;
+	hdr[0] = (uint8_t)(word >> 24); hdr[1] = (uint8_t)(word >> 16);
+	hdr[2] = (uint8_t)(word >> 8);  hdr[3] = (uint8_t)(word);
+	for (off = 0; off < 4; ) {
+		ssize_t w = send(fd, (const char *)hdr + off, (int)(4 - off),
+		    __NET_NOSIG);
+		if (w > 0) { off += (size_t)w; continue; }
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
+				return XTC_E_INTERNAL;
+			continue;
+		}
+		if (w < 0 && errno == EINTR) continue;
+		return XTC_E_INTERNAL;
+	}
+	for (off = 0; off < len; ) {
+		ssize_t w = send(fd, (const char *)p + off,
+		    __net_io_chunk(len - off), __NET_NOSIG);
+		if (w > 0) { off += (size_t)w; continue; }
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
+				return XTC_E_INTERNAL;
+			continue;
+		}
+		if (w < 0 && errno == EINTR) continue;
+		return XTC_E_INTERNAL;
+	}
+	return XTC_OK;
+}
+#endif /* _WIN32 */
+
+#if defined(_WIN32)
+/* PUBLIC: int __xtc_net_recv_frame_mark __P((int, void **, size_t *, size_t, int64_t, int *)); */
+/*
+ * xtc_net_recv_frame that also reports the marker: *out_marked is 1 when
+ * the frame carried a descriptor's marshalling (the Windows shape -- see
+ * the marker comment above).  Needed because xtc_net_recv_frame's own
+ * length check would refuse a marked frame outright: the marker makes the
+ * length word look like ~2 GiB, which is deliberate for a reader that
+ * does NOT know about descriptors, and useless for one that does.
+ *
+ * Implemented as a header read here rather than a flag threaded through
+ * xtc_net_recv_frame, so the plain path keeps the shape (and the
+ * published behaviour) it has always had.
+ */
+int
+__xtc_net_recv_frame_mark(int fd, void **out, size_t *out_len, size_t max_len,
+                          int64_t timeout_ns, int *out_marked)
+{
+	uint8_t hdr[4];
+	uint8_t *frame;
+	size_t off, len;
+	int64_t deadline = -1;
+
+	if (fd < 0 || out == NULL || out_len == NULL || out_marked == NULL)
+		return XTC_E_INVAL;
+	*out = NULL; *out_len = 0; *out_marked = 0;
+	if (timeout_ns >= 0) {
+		int64_t now = 0;
+		(void)__os_clock_mono(&now);
+		deadline = now + timeout_ns;
+	}
+	for (off = 0; off < 4; ) {
+		ssize_t r = recv(fd, (char *)hdr + off, (int)(4 - off), 0);
+		if (r > 0) { off += (size_t)r; continue; }
+		if (r == 0) return XTC_E_INVAL;        /* peer closed */
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0)
+				return XTC_E_AGAIN;
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		return XTC_E_INTERNAL;
+	}
+	*out_marked = __xtc_net_frame_marked(hdr, &len);
+	if (max_len > 0 && len > max_len) return XTC_E_RANGE;
+	if (len == 0) return XTC_OK;
+	if (__os_malloc(len, (void **)&frame) != XTC_OK) return XTC_E_NOMEM;
+	for (off = 0; off < len; ) {
+		ssize_t r = recv(fd, (char *)frame + off,
+		    __net_io_chunk(len - off), 0);
+		if (r > 0) { off += (size_t)r; continue; }
+		if (r == 0) { __os_free(frame); return XTC_E_INVAL; }
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+				__os_free(frame);
+				return XTC_E_AGAIN;
+			}
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		__os_free(frame);
+		return XTC_E_INTERNAL;
+	}
+	*out = frame;
+	*out_len = len;
+	return XTC_OK;
+}
+#endif /* _WIN32 */
 
 /* PUBLIC: int xtc_net_recv_frame __P((int, void **, size_t *, size_t, int64_t)); */
 int

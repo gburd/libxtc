@@ -734,4 +734,47 @@
  */
 #define XTC_DST_BUG_SUP_BACKOFF_NORESET 95
 
+/*
+ * 192 FDPASS_PLAIN_RECV_LEAK: __env_free drops an envelope without
+ * closing the descriptor it carried, so every message whose fd no
+ * receiver took ownership of leaks one -- the exact failure the
+ * ownership rule exists to prevent, and the one a consumer never sees
+ * until it runs out of descriptors (test_sim_fdpass: "leaked N
+ * descriptor(s)", on the PLAIN and NARROW cases).
+ */
+#define XTC_DST_BUG_FDPASS_PLAIN_RECV_LEAK 192
+
+/*
+ * 193 FDPASS_MBOX_DRAIN_LEAK: a dying proc's mailbox drain frees its
+ * queued envelopes without closing their descriptors.  So a message that
+ * arrived but was never read -- the shape a crashed or exiting receiver
+ * leaves -- loses its fd, while a message taken normally does not: the
+ * leak appears only on the failure path, which is where nobody looks
+ * (test_sim_fdpass: "leaked N descriptor(s)", on the ABANDON case).
+ */
+#define XTC_DST_BUG_FDPASS_MBOX_DRAIN_LEAK 193
+
+/*
+ * 194 FDPASS_REJECT_CLOSES: a refused delivery CLOSES the carried
+ * descriptor instead of detaching it, although the contract leaves a
+ * refused message's fd with the sender.  The sender then closes a
+ * descriptor the library already closed: harmless in isolation, but a
+ * double close of a number the kernel has since REUSED closes an
+ * unrelated descriptor of the same process, which is how this class of
+ * bug corrupts something far away from itself (test_sim_fdpass: the FULL
+ * case does not hold, and the count moves).
+ */
+#define XTC_DST_BUG_FDPASS_REJECT_CLOSES 194
+
+/*
+ * 195 FDPASS_NARROW_OWNS: the take hands the descriptor to a receiver
+ * whose out_info is too small to hold the fd field (a caller built
+ * against 2.4, where xtc_msg_info_t ended at 48 bytes).  That caller has
+ * no field to read it from and no way to know it owns anything, so the
+ * descriptor is lost for good -- an ABI-compatibility leak that an
+ * up-to-date caller's tests cannot see (test_sim_fdpass: "leaked N
+ * descriptor(s)", on the NARROW case).
+ */
+#define XTC_DST_BUG_FDPASS_NARROW_OWNS 195
+
 #endif /* XTC_DST_INJECT_H */

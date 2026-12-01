@@ -182,4 +182,22 @@ void __xtc_fswatch_proc_exit(xtc_pid_t pid);
  * xtc_coro_join), so a park site re-checks promptly and can deliver the kill. */
 #define XTC_HAVE_PROC_KILL_WAKE 1
 
+/*
+ * Cross-process fd passing, the library side (2.5, report 27).
+ *
+ * __xtc_send_owned_fd is xtc_send_owned with a descriptor attached: the
+ * xtc_xproc relays' delivery call (src/orc/xproc.c).  On XTC_OK the
+ * message is queued and both the buffer and the fd are the library's; on
+ * any error the caller still owns both.  A receiver takes the fd through
+ * xtc_recv_match_ex with an out_info covering xtc_msg_info_t.fd, and
+ * every other path closes it.  fd_sock: closing needs closesocket()
+ * rather than CloseHandle() on Windows (no difference on POSIX).
+ *
+ * __xtc_fdpass_close is that close, where the Win32 headers are
+ * (src/orc/xproc.c), so proc.c's envelope teardown needs none.
+ */
+int __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd,
+    int fd_sock);
+void __xtc_fdpass_close(int fd, int fd_sock);
+
 #endif /* XTC_PROC_INT_H */

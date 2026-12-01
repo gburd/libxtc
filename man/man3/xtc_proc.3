@@ -543,6 +543,7 @@ typedef struct xtc_msg_info {
     uint32_t    flags;     /* XTC_MSG_SYS: the library sent it */
     const void *data;      /* the payload (predicate only) */
     size_t      data_size;
+    int         fd;        /* 2.5: a carried descriptor, or -1 */
 } xtc_msg_info_t;
 .Ed
 .Pp
@@ -569,6 +570,32 @@ you support only if
 .Fn XTC_FIELD_OK msg field ,
 and do not keep the pointer past the call.
 .Pp
+.Va fd ,
+added in 2.5, is a file descriptor the message carries, or -1.  Only
+.Xr xtc_xproc 3 Ns 's
+.Fn xtc_xproc_send_fd
+and
+.Fn xtc_xproc_parent_send_fd
+produce one, and TAKING THE MESSAGE HERE IS WHAT TAKES OWNERSHIP of it:
+this call hands the descriptor over only when
+.Fa out_info
+is non-NULL and its
+.Va size
+covers the field, and the receiver then closes it
+.Pq Fn xtc_fs_close , No or Fn closesocket No on Windows for a socket .
+Through any other receive, or with a smaller
+.Fa out_info ,
+the library closes it instead, as it does for a message freed unread
+because its receiver died or its mailbox was torn down.  So a receiver
+that knows nothing about descriptors leaks none.
+The field is -1 inside the predicate even for a message that carries one,
+because a predicate may decline the message it is shown and so never owns
+the descriptor; read it from the
+.Fa out_info
+the call filled.
+.Xr xtc_xproc 3
+has the per-platform mechanism and the ownership rule in full.
+.Pp
 .Fn xtc_recv_match_ex
 is
 .Fn xtc_recv_match
@@ -587,9 +614,10 @@ does.
 if not
 .Dv NULL ,
 gets the taken message's
-.Va from
-and
+.Va from ,
 .Va flags
+and
+.Va fd
 (its
 .Va data
 is
@@ -1588,3 +1616,11 @@ appeared in xtc 2.2; before it a proc's name was accepted and dropped.
 and
 .Fn xtc_recv_match_ex
 appeared in xtc 2.3.
+.Vt xtc_msg_info_t.fd
+appeared in xtc 2.5, with
+.Xr xtc_xproc 3 Ns 's
+.Fn xtc_xproc_send_fd ;
+a message carried no descriptor before it, and an
+.Fa out_info
+sized as the 2.3 or 2.4 struct was behaves as it always did (the library
+closes any descriptor such a receive would otherwise have been given).

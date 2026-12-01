@@ -289,12 +289,13 @@ xtc_metric_family_opts_t.max_children off=44 size=4
 xtc_metric_family_opts_t.hist_bounds off=48 size=8
 xtc_metric_family_opts_t.n_hist_bounds off=56 size=4
 xtc_metric_family_opts_t.hist_scale off=64 size=8
-xtc_msg_info_t size=48 align=8
+xtc_msg_info_t size=56 align=8
 xtc_msg_info_t.size off=0 size=8
 xtc_msg_info_t.from off=8 size=16
 xtc_msg_info_t.flags off=24 size=4
 xtc_msg_info_t.data off=32 size=8
 xtc_msg_info_t.data_size off=40 size=8
+xtc_msg_info_t.fd off=48 size=4
 xtc_msg_t size=16 align=8
 xtc_msg_t.data off=0 size=8
 xtc_msg_t.size off=8 size=8

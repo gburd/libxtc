@@ -649,6 +649,9 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  *   flags      XTC_MSG_SYS: the library sent it (a DOWN, link EXIT,
  *              ROOM or start ack).  No xtc_send can set it.
  *   data, data_size  the payload, as an xtc_match_fn sees it.
+ *   fd         a file descriptor the message carries (2.5), or -1.  Only
+ *              xtc_xproc_send_fd / xtc_xproc_parent_send_fd produce one;
+ *              see the ownership rule below.
  *
  * The struct is the library's and sized by it: read a field newer than
  * the oldest library you support only if XTC_FIELD_OK(msg, field).
@@ -670,15 +673,44 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  */
 #define XTC_MSG_SYS 0x1u /* the library sent it (DOWN, EXIT, ROOM, ack) */
 
+/*
+ * The fd a cross-process message carried, and who owns it (2.5).
+ *
+ * A message that crossed an xtc_xproc channel with xtc_xproc_send_fd or
+ * xtc_xproc_parent_send_fd arrives with a file descriptor of its own,
+ * duplicated out of the sender (the sender keeps its copy).  The
+ * RECEIVER OWNS IT only if it took the message through
+ * xtc_recv_match_ex with an out_info whose size covers `fd`; it then
+ * closes it with xtc_fs_close (closesocket, on Windows, for a socket --
+ * xtc_xproc(3) says which).
+ *
+ * Taken any other way, the library closes the fd instead: through
+ * xtc_recv, xtc_recv_match, xtc_recv_match_since, xtc_recv_correlate, an
+ * out_info too small to hold `fd`, a message freed unread because the
+ * receiver died, or a mailbox torn down.  So a receiver that knows
+ * nothing about fds leaks none, and a receiver that wants one asks for it
+ * explicitly.
+ *
+ * The field is -1 on every other message, and inside an
+ * xtc_match_ex_fn predicate: a predicate may be shown a message it does
+ * not take, so handing it the fd would hand it to code that never owns
+ * it.  Read the fd from the out_info the receive filled, not from the
+ * predicate's view.
+ *
+ * On Windows the value is a HANDLE or SOCKET cast to int, the same cast
+ * the rest of the library uses for a descriptor (see xtc_xproc(3)); it is
+ * not a CRT file descriptor.
+ */
 typedef struct xtc_msg_info {
 	size_t      size;      /* sizeof(xtc_msg_info_t): XTC_MSG_INFO_INIT */
 	xtc_pid_t   from;      /* the sender (see above) */
 	uint32_t    flags;     /* XTC_MSG_* */
 	const void *data;      /* the payload (predicate only) */
 	size_t      data_size; /* its size in bytes */
+	int         fd;        /* 2.5: a carried fd the receive gives you, or -1 */
 } xtc_msg_info_t;
 
-#define XTC_MSG_INFO_INIT { .size = sizeof(xtc_msg_info_t) }
+#define XTC_MSG_INFO_INIT { .size = sizeof(xtc_msg_info_t), .fd = -1 }
 
 typedef int (*xtc_match_ex_fn)(const xtc_msg_info_t *msg, void *user);
 
