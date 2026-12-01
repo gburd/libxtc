@@ -181,8 +181,9 @@ After the PARENT dies the channel closes, so
 .Fn xtc_xproc_parent_send
 returns
 .Dv XTC_E_INVAL
-and the child's own pump shuts the child down, which is the existing
-contract for a parent that goes away.
+and the child's own pump shuts the child PROCESS down; see
+.Sx When the parent dies
+below.
 .Pp
 .Fn xtc_xproc_monitor
 monitors the child from the calling fiber.  When the child exits,
@@ -261,6 +262,54 @@ is the child-side entry that
 .Fn xtc_xproc_spawn
 arranges automatically; it is public so a re-exec'd child can re-enter
 its runtime.
+.Ss When the parent dies
+Since 2.5 a child does not outlive its parent.  Whatever ends the parent
+-- a crash, a
+.Dv SIGKILL ,
+an OOM kill, or simply exiting without
+.Fn xtc_xproc_destroy
+-- closes the control channel, and the child's pump then exits with
+.Dv XTC_DOWN_KIND_NOCONNECTION
+as both its reason and its kind.  The root proc is LINKED to that pump,
+so the root goes with it: a root that does not trap exits is killed by
+the link, the loop goes idle, and the process exits normally.
+.Pp
+A root that calls
+.Fn xtc_proc_trap_exit 1
+receives that exit as an ordinary message instead (decode it with
+.Fn xtc_down_decode_ex ;
+the kind is
+.Dv XTC_DOWN_KIND_NOCONNECTION )
+and MAY RUN CLEANUP before it returns.  That is the hook for a root
+holding something the parent cares about: a GPU, a device handle, a lock
+in shared memory.
+.Pp
+Backing both paths is a hard bound: two seconds after the parent's death
+the process
+.Fn _exit Ns s
+with status 254 whatever the runtime is doing.  That covers a root that
+traps exits and never returns, and a root blocked in a C call off the
+fiber, which no link can reach.  A thread of the library's own enforces
+it on the real clock, not the loop, so a wedged loop cannot outlast it;
+two seconds is the same grace period
+.Fn xtc_xproc_destroy
+gives
+.Dv SIGTERM
+before
+.Dv SIGKILL .
+Status 254 is distinct from every start-up failure code
+.Fn xtc_xproc_child_main
+can return, so a process supervisor can tell
+.Qq my parent died and I overstayed
+from
+.Qq I could not start .
+.Pp
+Before 2.5 the pump stopped on the close but ended nothing else, so a
+root parked in
+.Fn xtc_recv
+with no deadline -- every request/response child -- kept the loop alive
+and the process ran on, reparented to init, still holding whatever it
+held.
 .Ss A child process as a supervised child
 Name
 .Fn xtc_xproc_child_body
@@ -309,6 +358,37 @@ to end, so a drain covers the process;
 bounded
 .Dv SIGTERM / Dv SIGKILL
 is the backstop for a child that ignores it.
+.Pp
+.Va forward
+(2.5), when nonzero, passes every OTHER message the body receives on to
+the child process with
+.Fn xtc_xproc_send ,
+in arrival order.  Without it a supervised child process can be sent
+nothing: the only handle a parent has on it is the body's pid (by
+.Va spec.reg_name ,
+or
+.Xr xtc_app 3 Ns 's
+registry), and the body used to free everything but the drain.  The body
+is the only sender on that channel, so arrival order is send order.
+.Pp
+A forward that fails drops the message: the only reason it fails is a
+child already dying, whose DOWN is already on its way to the supervisor.
+Nothing reports the drop, and a caller cannot learn that a message
+reached no child, because between a death and the restart there is no
+body to reach --
+.Fn xtc_send
+to the dead pid fails with
+.Dv XTC_E_INVAL .
+A caller that must follow the restart waits for the next incarnation
+with
+.Fn xtc_reg_whereis_wait "reg" "name" "old_pid" "timeout" "&next" ,
+and makes its requests idempotent or re-issues them.  Treat the channel
+as what it is: a pipe to a process that can die.
+.Pp
+With
+.Va forward
+unset the body behaves exactly as it did in 2.4, so the field changes
+nothing for an existing embedder.
 .Va recv_to ,
 if set, is the process that receives this child's
 .Fn xtc_xproc_parent_send
@@ -496,3 +576,17 @@ not a supervised child.
 answers
 .Dv XTC_E_RANGE
 above the cap since 2.4, having had none before.
+.Pp
+In 2.5 a child stopped outliving its parent: the pump's
+.Dv XTC_DOWN_KIND_NOCONNECTION
+exit, the link that carries it to the root, the cleanup window a root
+that traps exits gets, and the two-second bound behind them all
+(see
+.Sx When the parent dies )
+are new, and before them a child whose root was parked kept running as
+an orphan.
+.Va xtc_xproc_sup_t.forward
+also appeared in 2.5; before it a supervised child process could receive
+only the
+.Xr xtc_app 3
+drain, and killing its body left the process running.
