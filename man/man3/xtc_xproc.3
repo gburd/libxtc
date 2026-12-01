@@ -289,14 +289,42 @@ the process
 .Fn _exit Ns s
 with status 254 whatever the runtime is doing.  That covers a root that
 traps exits and never returns, and a root blocked in a C call off the
-fiber, which no link can reach.  A thread of the library's own enforces
-it on the real clock, not the loop, so a wedged loop cannot outlast it;
-two seconds is the same grace period
+fiber, which no link can reach.  Two seconds is the same grace period
 .Fn xtc_xproc_destroy
 gives
 .Dv SIGTERM
 before
 .Dv SIGKILL .
+.Pp
+A thread the library starts in every child, at the top of
+.Fn xtc_xproc_child_main
+and before anything can block, enforces that bound.  It polls
+.Xr getppid 2
+every 100 ms and, once the parent has gone, waits out the two seconds
+and then exits.  It runs on a thread and on the real clock rather than
+on a timer or the loop, because the cases it exists for include a wedged
+loop, which would starve any of those.  It starts at
+.Fn xtc_xproc_child_main
+rather than when the channel closes, because a loop that seizes up
+BEFORE the parent dies would never arm anything.  And it compares
+.Xr getppid 2
+with the value recorded at start-up rather than with 1, because under a
+PID namespace, or beneath an ancestor holding
+.Dv PR_SET_CHILD_SUBREAPER ,
+a reparented child is given the subreaper's pid and a test against 1
+would wait for ever.
+.Pp
+No kernel parent-death signal is used.
+.Dv PR_SET_PDEATHSIG
+and
+.Dv PROC_PDEATHSIG_CTL
+fire the instant the parent dies, which is before the pump can report
+and before a trapping root can clean up, and
+.Dv SIGKILL
+cannot be caught, so neither can coexist with the grace period above.
+The thread needs no kernel support, so macOS and illumos, which have no
+such primitive, get the same guarantee as Linux and
+.Fx .
 Status 254 is distinct from every start-up failure code
 .Fn xtc_xproc_child_main
 can return, so a process supervisor can tell

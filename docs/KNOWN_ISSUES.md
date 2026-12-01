@@ -26,10 +26,27 @@ calls `xtc_proc_trap_exit(1)` receives that exit as a message instead and
 may run cleanup -- the hook for releasing a device or a lock in shared
 memory -- within a bound of two seconds from the parent's death, after
 which the process `_exit`s with status 254 whatever the runtime is doing.
-A thread of the library's own enforces the bound on the real clock, so a
-wedged loop cannot outlast it, and it covers the two cases a link cannot
-reach: a root that traps exits and never returns, and a root blocked in a
-C call off the fiber.
+
+The bound is enforced by a thread the library starts in every child, at
+the top of `xtc_xproc_child_main`, before anything can block.  It polls
+`getppid()` every 100 ms and, once the parent is gone, waits the two
+seconds and then `_Exit`s.  Three details are deliberate.  It runs on a
+thread and on the real clock, because the cases it exists for include a
+wedged loop, where a timer, an alarm or a fiber would be starved by the
+very condition being bounded.  It starts at `child_main` rather than
+when the channel closes, because a loop that seizes up BEFORE the parent
+dies would never arm anything, which is exactly the orphan to prevent.
+And it compares `getppid()` against the value recorded at start-up
+rather than against 1: under a PID namespace, or beneath an ancestor
+that has claimed `PR_SET_CHILD_SUBREAPER`, a reparented child is given
+the subreaper's pid, so a test against 1 would wait for ever.  Status
+254 is distinct from every start-up failure code the child can return
+(250-253, and 241-249 for a failed loop create), so a process supervisor
+can tell "my parent died and I overstayed" from "I could not start".
+
+Between them the pump's exit and that bound cover the two cases a link
+cannot reach: a root that traps exits and never returns, and a root
+blocked in a C call off the fiber.
 
 A consumer polling `getppid()` can stop.  Nothing else changes: a child
 whose root simply returns behaves as it always did.

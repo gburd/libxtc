@@ -258,10 +258,28 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * Backing both of those is a hard bound: two seconds after the parent's
  * death the process _exit()s with status 254 whatever the runtime is
  * doing.  That covers a root that traps exits and never returns, and a
- * root blocked in a C call off the fiber, which no link can reach.  The
- * bound is enforced by a thread of libxtc's own on the real clock, not
- * by the loop, so a wedged loop cannot outlast it; two seconds is the
- * same grace period xtc_xproc_destroy gives SIGTERM before SIGKILL.
+ * root blocked in a C call off the fiber, which no link can reach.  Two
+ * seconds is the same grace period xtc_xproc_destroy gives SIGTERM
+ * before SIGKILL.
+ *
+ * A thread libxtc starts in every child, at the top of this function and
+ * before anything can block, enforces it: it polls getppid() every
+ * 100 ms and, once the parent has gone, waits out the two seconds and
+ * exits.  On a thread and on the real clock rather than a timer or the
+ * loop, because the cases it exists for include a WEDGED loop, which
+ * would starve any of those; started here rather than when the channel
+ * closes, because a loop that seizes up BEFORE the parent dies would
+ * never arm anything; and comparing getppid() with the value recorded at
+ * start-up rather than with 1, because under a PID namespace, or beneath
+ * an ancestor holding PR_SET_CHILD_SUBREAPER, a reparented child is
+ * given the subreaper's pid.
+ *
+ * No kernel parent-death signal is used.  PR_SET_PDEATHSIG and
+ * PROC_PDEATHSIG_CTL fire the instant the parent dies, before the pump
+ * can report and before a trapping root can clean up, and SIGKILL
+ * cannot be caught, so neither can coexist with the grace period.  The
+ * thread needs no kernel support, so macOS and illumos -- which have no
+ * such primitive -- get the same guarantee as Linux and FreeBSD.
  *
  * So a root that holds a resource the parent cares about (a GPU, a
  * device handle, a lock in shared memory) gets a bounded, documented
