@@ -10,6 +10,17 @@
  *	async xtc_aio_* ops.
  */
 
+/*
+ * Direct I/O lives behind each platform's extension visibility.  glibc
+ * declares O_DIRECT, statx() and STATX_DIOALIGN only under __USE_GNU, and
+ * xtc_int.h asks for _XOPEN_SOURCE 700 plus _DEFAULT_SOURCE, neither of
+ * which sets it: without this every `#if defined(O_DIRECT)` below is false
+ * and XTC_FS_DIRECT silently opens a buffered descriptor.  NB: this must
+ * precede every system header, so it precedes xtc_int.h too.
+ */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE   /* expose fcntl(F_NOCACHE) for direct I/O */
 #endif
@@ -691,18 +702,36 @@ __xtc_dio_is_direct(int fd)
 #endif
 }
 
+/*
+ * The alignment a direct transfer on fd must meet.
+ *
+ * Linux 6.1 and later report it per file through statx(STATX_DIOALIGN);
+ * where the kernel is older, the file system does not report it, or the
+ * libc header predates the constant (musl 1.2.5 has neither STATX_DIOALIGN
+ * nor the stx_dio_* members), fall back to 4096, which every common device
+ * accepts.  A fallback can only over-align, never under-align, except on a
+ * device whose own requirement exceeds 4096 -- there the kernel refuses the
+ * transfer with EINVAL rather than corrupting it.
+ *
+ * NB: the kernel's memory alignment can be smaller than a pointer (ext4 and
+ * XFS on a 512-byte-logical NVMe report 4), and an alignment that small is
+ * no use to a caller: both xtc_fs_dio_alloc and xtc_aligned_alloc refuse
+ * anything under sizeof(void *), as C11 aligned_alloc does.  Report at
+ * least that, since a stricter alignment always satisfies a looser one.
+ */
 int
 xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len)
 {
 	size_t a = 4096;   /* conservative; accepted by every common device */
-#if defined(__linux__) && defined(STATX_DIO_ALIGN)
+#if defined(__linux__) && defined(STATX_DIOALIGN)
 	struct statx stx;
-	if (statx(fd, "", AT_EMPTY_PATH, STATX_DIO_ALIGN, &stx) == 0 &&
-	    (stx.stx_mask & STATX_DIO_ALIGN) != 0 &&
+	if (statx(fd, "", AT_EMPTY_PATH, STATX_DIOALIGN, &stx) == 0 &&
+	    (stx.stx_mask & STATX_DIOALIGN) != 0 &&
 	    stx.stx_dio_offset_align != 0) {
 		size_t o = (size_t)stx.stx_dio_offset_align;
 		size_t m = (size_t)stx.stx_dio_mem_align;
-		if (mem) *mem = m ? m : o;
+		if (m < sizeof(void *)) m = sizeof(void *);
+		if (mem) *mem = m;
 		if (off) *off = o;
 		if (len) *len = o;
 		return XTC_OK;
