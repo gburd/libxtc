@@ -182,7 +182,22 @@ test_notify(const MunitParameter p[], void *d)
 }
 
 /* N waiter threads on one notify, N signals: every waiter wakes, and no
- * signal is left over or lost. */
+ * signal is left over or lost.
+ *
+ * NB: the signals go out ONE AT A TIME, each after the previous waiter
+ * woke.  A notify's stored signal is one flag, not a count, and
+ * xtc_sync.h says so: a signal that finds no registered waiter sets the
+ * flag, and a later signal before any wait collapses into it.  Waiters
+ * register inside xtc_thrd_wait, after pthread_create has returned, so a
+ * burst of N signals sent on a sleep's say-so reaches only the waiters
+ * that happened to arrive, plus one from the flag.  One late waiter still
+ * wakes, which is why that shape passed; two or more lose a wakeup, which
+ * a loaded CI runner duly produced (g_woke 7 of 8).  Keeping one signal
+ * outstanding at a time makes the case independent of when the waiters
+ * register rather than merely sleeping longer, and still proves what it
+ * set out to: each signal wakes exactly one waiter, and none is left
+ * over.
+ */
 #define NW 8
 static xtc_notify_t *g_n;
 static int g_woke;
@@ -204,7 +219,7 @@ static MunitResult
 test_exactly_once(const MunitParameter p[], void *d)
 {
 	pthread_t th[NW];
-	int i, r;
+	int i, r, spins;
 
 	(void)p;
 	(void)d;
@@ -215,9 +230,18 @@ test_exactly_once(const MunitParameter p[], void *d)
 			munit_assert_int(pthread_create(&th[i], NULL, waiter,
 			                     NULL),
 			    ==, 0);
-		sleep_ms(5);
-		for (i = 0; i < NW; i++)
+		/* One signal, one wakeup, in step: with at most one signal
+		 * outstanding the stored flag cannot swallow a second. */
+		for (i = 0; i < NW; i++) {
 			(void)xtc_notify_signal(g_n);
+			for (spins = 0;
+			     xtc_atomic_load_i32(&g_woke, xtc_mo_seq_cst) <= i;
+			     spins++) {
+				/* 10 s, the waiters' own timeout. */
+				munit_assert_int(spins, <, 10000);
+				sleep_ms(1);
+			}
+		}
 		for (i = 0; i < NW; i++)
 			(void)pthread_join(th[i], NULL);
 		munit_assert_int(g_woke, ==, NW);
