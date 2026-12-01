@@ -1986,6 +1986,71 @@ __xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd)
 	return XTC_OK;
 }
 
+/*
+ * The deadline for finishing a frame already in flight, as against
+ * waiting for a new one to start.  A caller's receive timeout answers
+ * "how long do I wait for a message"; once part of a frame has been
+ * read, abandoning the rest leaves the stream mid frame with no way to
+ * put the bytes back, so the two need separate budgets.  One second is
+ * far longer than any real socket needs for a frame of
+ * XTC_XPROC_MSG_MAX, and only an error path asks for it.
+ */
+#define XTC_NET_DRAIN_NS  (1000LL * 1000 * 1000)
+
+static int64_t
+__net_frame_deadline(void)
+{
+	int64_t now = 0;
+
+	(void)__os_clock_mono(&now);
+	return now + XTC_NET_DRAIN_NS;
+}
+
+/*
+ * Read and discard the `len` payload bytes of a frame whose header has
+ * already been taken, so the stream is left positioned at the NEXT
+ * frame's header.  Returns 0 when the whole payload is gone, non-zero
+ * when it is not, in which case the caller must report the channel as
+ * out of step rather than claim it recovered.
+ */
+static int
+__net_drain_frame(int fd, size_t len)
+{
+	char sink[512];
+	int64_t deadline = __net_frame_deadline();
+
+	while (len > 0) {
+		ssize_t r = recv(fd, sink,
+		    len > sizeof sink ? sizeof sink : len, 0);
+		if (r > 0) { len -= (size_t)r; continue; }
+		if (r == 0) return -1;                   /* peer closed */
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0)
+				return -1;
+			continue;
+		}
+		if (r < 0 && errno == EINTR) continue;
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Give up on one frame whose header has been taken, leaving the stream
+ * at the next frame's header: close the descriptor nobody will receive,
+ * drain the payload, and report `rc`.  A drain that cannot finish
+ * downgrades the answer to XTC_E_RANGE, since the caller must then stop
+ * reading rather than trust the next header.
+ */
+static int
+__net_frame_lose(int fd, size_t len, int got, int rc)
+{
+	if (got >= 0) (void)close(got);
+	if (len > 0 && __net_drain_frame(fd, len) != 0)
+		return XTC_E_RANGE;
+	return rc;
+}
+
 /* PUBLIC: int __xtc_net_recv_frame_fd __P((int, void **, size_t *, size_t, int64_t, int *)); */
 /*
  * xtc_net_recv_frame that also collects an SCM_RIGHTS descriptor.
@@ -2003,6 +2068,22 @@ __xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd)
  *     with the FIRST segment, so the fd is kept across the rest of the
  *     header loop; the payload is read with plain recv, which cannot
  *     carry ancillary data at all.
+ *
+ * WHICH CODES LEAVE THE STREAM USABLE.  XTC_E_IO and XTC_E_NOMEM are
+ * RECOVERABLE: the frame is lost but the channel is left at the next
+ * frame's header, so a caller may go on reading.  That matters because
+ * the header is consumed before either can be decided, and the kernel
+ * does not take the payload with it: measured on Linux 6.12 against a
+ * receiver at RLIMIT_NOFILE, recvmsg reports MSG_CTRUNC and still
+ * returns the data segment it was asked for, leaving the rest of the
+ * frame queued.  So both paths DRAIN the payload before returning, and
+ * if the drain cannot finish they return XTC_E_RANGE instead -- the
+ * channel really is out of step then, and XTC_E_RANGE is the code every
+ * reader here treats as fatal.
+ *
+ * XTC_E_RANGE (a length past max_len) and XTC_E_INTERNAL are terminal
+ * and drain nothing: an over-cap length came from a peer already out of
+ * step, so reading that many bytes would be obeying it.
  */
 int
 __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
@@ -2019,7 +2100,7 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 	size_t off, len;
 	uint32_t word;
 	int64_t deadline = -1;
-	int got = -1, marked;
+	int got = -1, marked, ctrunc = 0;
 
 	if (fd < 0 || out == NULL || out_len == NULL || out_fd == NULL)
 		return XTC_E_INVAL;
@@ -2045,10 +2126,17 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 			if ((mh.msg_flags & MSG_CTRUNC) != 0) {
 				/* The kernel dropped ancillary data (no room,
 				 * or a descriptor it could not install).  The
-				 * descriptor is gone; fail rather than deliver
-				 * a message missing the fd it promised. */
+				 * descriptor is gone, so this frame cannot be
+				 * delivered -- but finish the header first, so
+				 * its length is known and the payload can be
+				 * drained below.  Ancillary data arrives with a
+				 * datagram boundary of its own, so continuing
+				 * the header read cannot pull in a later
+				 * frame's descriptor unnoticed: the flag stays
+				 * set and any further descriptor is closed. */
 				if (got >= 0) (void)close(got);
-				return XTC_E_IO;
+				got = -1;
+				ctrunc = 1;
 			}
 			for (c = CMSG_FIRSTHDR(&mh); c != NULL;
 			     c = CMSG_NXTHDR(&mh, c)) {
@@ -2060,7 +2148,7 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 				memcpy(&extra, CMSG_DATA(c), sizeof extra);
 				/* One descriptor per message; a second is the
 				 * peer out of step.  Keep the first. */
-				if (got < 0) {
+				if (got < 0 && !ctrunc) {
 					got = extra;
 					__net_fd_cloexec(got);
 				} else if (extra >= 0) {
@@ -2075,9 +2163,16 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 			return XTC_E_INVAL;
 		}
 		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+			/* Nothing read yet: the caller's timeout governs, and
+			 * XTC_E_AGAIN leaves the channel exactly as it was.
+			 * Part way through the header there is no such
+			 * position to return to, so finish it on the frame
+			 * deadline instead of handing back a stream a retry
+			 * would misparse. */
+			if (__net_wait_fd(fd, XTC_IO_READABLE,
+			    off == 0 ? deadline : __net_frame_deadline()) != 0) {
 				if (got >= 0) (void)close(got);
-				return XTC_E_AGAIN;
+				return off == 0 ? XTC_E_AGAIN : XTC_E_RANGE;
 			}
 			continue;
 		}
@@ -2090,23 +2185,24 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 	       ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
 	marked = (word & XTC_NET_FRAME_FD_BIT) != 0;
 	len = (size_t)(word & ~XTC_NET_FRAME_FD_BIT);
-	/* A descriptor and the marker must agree: either both or neither. */
-	if (marked != (got >= 0)) {
-		if (got >= 0) (void)close(got);
-		return XTC_E_IO;
-	}
+	/* An over-cap length is terminal and drains nothing: it came from a
+	 * peer already out of step, so reading that many bytes would be
+	 * obeying it. */
 	if (max_len > 0 && len > max_len) {
 		if (got >= 0) (void)close(got);
 		return XTC_E_RANGE;
 	}
+	if (ctrunc)
+		return __net_frame_lose(fd, len, got, XTC_E_IO);
+	/* A descriptor and the marker must agree: either both or neither. */
+	if (marked != (got >= 0))
+		return __net_frame_lose(fd, len, got, XTC_E_IO);
 	if (len == 0) {
 		*out_fd = got;
 		return XTC_OK;                   /* a descriptor on its own */
 	}
-	if (__os_malloc(len, (void **)&frame) != XTC_OK) {
-		if (got >= 0) (void)close(got);
-		return XTC_E_NOMEM;
-	}
+	if (__os_malloc(len, (void **)&frame) != XTC_OK)
+		return __net_frame_lose(fd, len, got, XTC_E_NOMEM);
 	for (off = 0; off < len; ) {
 		ssize_t r = recv(fd, (char *)frame + off,
 		    __net_io_chunk(len - off), 0);
@@ -2117,10 +2213,16 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 			return XTC_E_INVAL;
 		}
 		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+			/* The header is already consumed, so the caller's
+			 * timeout is no longer the right budget: giving up
+			 * here would leave the stream mid frame.  Finish the
+			 * payload on the frame deadline, and report the
+			 * channel out of step if even that is not enough. */
+			if (__net_wait_fd(fd, XTC_IO_READABLE,
+			    __net_frame_deadline()) != 0) {
 				__os_free(frame);
 				if (got >= 0) (void)close(got);
-				return XTC_E_AGAIN;
+				return XTC_E_RANGE;
 			}
 			continue;
 		}

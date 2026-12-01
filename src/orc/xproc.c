@@ -34,6 +34,7 @@
 #include "os_thread.h"     /* __os_call_once: lazy creation of that mutex */
 #include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
 #include "xtc_fs.h"        /* xtc_fs_close: the portable fd close */
+#include "xtc_log.h"       /* xtc_logf: a lost frame's only trace */
 #include "xtc_dst_inject.h" /* the planted fd-passing bugs (192-195) */
 
 #include <string.h>
@@ -419,9 +420,12 @@ child_pump_proc(void *a)
 
 		/* Wait up to a short slice for a parent frame; a timeout lets
 		 * us re-check whether the root proc has exited (its DOWN also
-		 * lands in our mailbox, but recv_frame only reads the fd). */
-		frc = __xproc_fd_recv(pp->ctrl_fd, &frame, &flen, 0,
-		    50LL * 1000 * 1000, &ffd, &fsock, NULL);
+		 * lands in our mailbox, but recv_frame only reads the fd).
+		 * Capped at XTC_XPROC_MSG_MAX, as the parent's own reader is:
+		 * without the cap an out-of-step or hostile parent could make
+		 * this allocate up to the 31-bit maximum. */
+		frc = __xproc_fd_recv(pp->ctrl_fd, &frame, &flen,
+		    XTC_XPROC_MSG_MAX, 50LL * 1000 * 1000, &ffd, &fsock, NULL);
 		if (frc == XTC_OK) {
 			/* The frame is an xtc_free-able block: move it into the
 			 * root's mailbox rather than copying it there, with the
@@ -446,14 +450,61 @@ child_pump_proc(void *a)
 			}
 			continue;
 		}
+		if (frame != NULL) __os_free(frame);
 		/*
-		 * The channel closed: the PARENT is gone (it crashed, was
-		 * SIGKILLed, or exited without destroying the handle).  Shut
-		 * the child down, which is what xtc_xproc.h has always
-		 * promised and what until now did not happen -- a root parked
-		 * in xtc_recv(-1) kept the loop alive, so the process was
-		 * reparented to init still holding whatever it held (davros
-		 * report 28: a device child kept the GPU).
+		 * One frame could not be received, but the channel is still
+		 * there: lose the frame and keep the child.
+		 *
+		 * These two codes are LOCAL and RECOVERABLE.  XTC_E_IO is a
+		 * descriptor the kernel would not install -- ordinary once
+		 * this process is near RLIMIT_NOFILE, since recvmsg then
+		 * reports MSG_CTRUNC (measured on Linux 6.12) -- or a frame
+		 * whose marker and descriptor disagree.  XTC_E_NOMEM is a
+		 * payload this process could not allocate.  Neither says
+		 * anything about the parent, which is holding the other end
+		 * throughout, so ending the process here and reporting
+		 * NOCONNECTION would both destroy a working child and tell its
+		 * supervisor a falsehood.  __xtc_net_recv_frame_fd leaves the
+		 * stream at the next frame's header for exactly these two, so
+		 * reading on is sound; when it cannot it reports XTC_E_RANGE
+		 * instead, which falls through below.
+		 *
+		 * This cannot spin.  Each pass through here consumed a whole
+		 * frame, so the loop is paced by what the parent sends just as
+		 * the success path is, and a peer sending nothing but bad
+		 * frames costs one frame's work per frame rather than an
+		 * unbounded run of retries on the same bytes.
+		 *
+		 * The log is the only trace a lost frame leaves: the root sees
+		 * no message and the parent gets no error, so without it a
+		 * descriptor that vanished at the fd limit would be invisible.
+		 */
+		if (frc == XTC_E_IO || frc == XTC_E_NOMEM) {
+			xtc_logf(XTC_LOG_WARN,
+			    "xtc_xproc child: lost one inbound frame ({}); the "
+			    "channel is intact and the child continues", frc);
+			continue;
+		}
+		/*
+		 * The channel is finished: the PARENT is gone (it crashed, was
+		 * SIGKILLed, or exited without destroying the handle), the peer
+		 * is out of step, or the socket failed in a way that leaves the
+		 * stream's position unknown.  Shut the child down, which is
+		 * what xtc_xproc.h has always promised and what until now did
+		 * not happen -- a root parked in xtc_recv(-1) kept the loop
+		 * alive, so the process was reparented to init still holding
+		 * whatever it held (davros report 28: a device child kept the
+		 * GPU).
+		 *
+		 * The codes that reach here: XTC_E_INVAL is end-of-channel,
+		 * XTC_E_RANGE is a peer out of step (a length past the cap, or
+		 * a frame that could not be drained), and XTC_E_INTERNAL is an
+		 * unexpected socket errno.  The last is the least precise and
+		 * is terminal deliberately: its dominant cause on this channel
+		 * is ECONNRESET, which IS the parent's death, and after it the
+		 * stream's position is unknown, so there is no reading on from
+		 * it.  A transient errno would end the child under a label it
+		 * does not quite deserve, which is why it is logged.
 		 *
 		 * Three mechanisms, weakest assumption last:
 		 *   1. The bound, already running since child_main,
@@ -471,7 +522,10 @@ child_pump_proc(void *a)
 		 *      xtc_proc_trap_exit(1) receives the EXIT as a message
 		 *      and may clean up, inside that bound.
 		 */
-		if (frame != NULL) __os_free(frame);
+		if (frc == XTC_E_INTERNAL)
+			xtc_logf(XTC_LOG_WARN,
+			    "xtc_xproc child: the control channel failed ({}); "
+			    "ending this child as unreachable", frc);
 		if (pp->exit_code != NULL)
 			*pp->exit_code = XTC_DOWN_KIND_NOCONNECTION;
 		(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
@@ -869,6 +923,16 @@ struct shadow_ctx {
  * absorbed by an unbounded parent-side queue.  A receiver that has
  * exited, a frame past the cap, or a channel that ended all stop the
  * relay; the shadow still owes its DOWN, so its caller keeps waiting.
+ *
+ * One frame the parent could not receive does NOT stop it, for the same
+ * reason it does not stop the child's pump: XTC_E_IO is most often a
+ * descriptor the kernel would not install, which is what this process
+ * being near RLIMIT_NOFILE looks like, and XTC_E_NOMEM is a payload this
+ * process could not allocate.  Neither says the child has stopped
+ * sending, the reader leaves the stream at the next frame's header for
+ * both, and dropping the rest of a live child's messages for one such
+ * frame would break the ordering guarantee recv_from documents (every
+ * message before the DOWN) over a condition local to the parent.
  */
 static int
 __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
@@ -892,12 +956,20 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
 	}
 	if (frame != NULL)
 		__os_free(frame);
+	/* One frame lost, the channel intact: a whole frame was consumed, so
+	 * this counts as progress and the caller comes back for the next. */
+	if (rc == XTC_E_IO || rc == XTC_E_NOMEM) {
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc parent: lost one frame from a child ({}); the "
+		    "channel is intact and the relay continues", rc);
+		return 1;
+	}
 	/* XTC_E_INVAL is end-of-channel (the peer closed, or closed
-	 * mid-frame); XTC_E_RANGE means the peer is out of step; XTC_E_IO is
-	 * an fd frame that could not be completed (a truncated cmsg, a
-	 * descriptor on an unmarked frame).  None of them leaves anything
-	 * more to relay. */
-	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE || rc == XTC_E_IO) {
+	 * mid-frame); XTC_E_RANGE means the peer is out of step (a length
+	 * past the cap, or a frame that could not be drained); XTC_E_INTERNAL
+	 * is a socket error that leaves the stream's position unknown.  None
+	 * of them leaves anything more to relay. */
+	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE || rc == XTC_E_INTERNAL) {
 		s->inbox_to = XTC_PID_NONE;
 		if (eof != NULL)
 			*eof = 1;
@@ -1897,10 +1969,21 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 	}
 	if (frame != NULL)
 		__os_free(frame);
-	/* Out of step, the channel has ended, or an fd frame that could not
-	 * be completed: stop relaying.  The exit is still reported by the
-	 * caller. */
-	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_IO)
+	/* One frame lost, the channel intact, as on POSIX: a descriptor this
+	 * process could not adopt (DuplicateHandle or WSASocketW refused it)
+	 * or a payload it could not allocate.  The whole frame was read
+	 * before either could be decided -- __xtc_net_recv_frame_mark takes
+	 * it, and only then does __xproc_fd_unframe look inside -- so the
+	 * stream is at the next header and this counts as progress. */
+	if (rc == XTC_E_IO || rc == XTC_E_NOMEM) {
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc parent: lost one frame from a child ({}); the "
+		    "channel is intact and the relay continues", rc);
+		return 1;
+	}
+	/* Out of step or the channel has ended: stop relaying.  The exit is
+	 * still reported by the caller. */
+	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_INTERNAL)
 		p->inbox_to = XTC_PID_NONE;
 	return rc == XTC_OK;
 }

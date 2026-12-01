@@ -20,6 +20,7 @@
 #include "xtc_proc.h"
 #include "xtc_xproc.h"
 #include "xtc_orc.h"   /* 21.5(b): xtc_xproc_child_body as a supervised child */
+#include "xtc_osproc.h" /* review F7: a channel the test itself writes to */
 #include "xtc_reg.h"   /* reports 26/28: the body's pid by its reg_name */
 #include "xtc_sync.h"  /* report 28: the notify a blocked-thread root waits on */
 #include "xtc_inject.h"
@@ -528,6 +529,7 @@ static MunitTest tests[] = {
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/resource.h>   /* review F1: a child at RLIMIT_NOFILE */
 #include <sys/socket.h>
 #if defined(__linux__)
 #include <sys/syscall.h>   /* SYS_memfd_create: an unnamed shared object */
@@ -3311,6 +3313,460 @@ test_xproc_body_kill_ends_process(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- a bad inbound frame must not end the child (review F1, F7) ------
+ *
+ * The pump used to treat EVERY receive error but XTC_E_AGAIN as "the
+ * parent is gone": it ended the child process and labelled the cause
+ * NOCONNECTION.  Two of those codes are local and recoverable, and one
+ * is reachable with neither side misbehaving at all:
+ *
+ *   /frame_io_survived  a child AT RLIMIT_NOFILE is sent one descriptor.
+ *                       The kernel cannot install it, so recvmsg reports
+ *                       MSG_CTRUNC and the reader returns XTC_E_IO.  The
+ *                       child must lose that one frame, stay alive, and
+ *                       receive the NEXT plain message -- which also
+ *                       proves the stream was left in step, since
+ *                       MSG_CTRUNC delivers the header and leaves the
+ *                       payload queued (measured on Linux 6.12:
+ *                       .agent/p171/probe/fix-xproc/ctrunc.c).
+ *   /frame_over_cap     a frame whose length exceeds XTC_XPROC_MSG_MAX IS
+ *                       the peer out of step, so the child does end.
+ *                       That cap is F7: the pump read with no cap, so
+ *                       such a header made it allocate what the header
+ *                       asked for, up to the 31-bit maximum.
+ *
+ * FAIL BEFORE (measured, this tree, with only the library change
+ * reverted): /frame_io_survived reported kind=1 code=4, that is
+ * XTC_DOWN_KIND_EXIT with exit code 4 -- the pump's NOCONNECTION
+ * (XTC_DOWN_KIND_NOCONNECTION == 4) arriving as the child process's exit
+ * status, where the child's own clean exit belonged.  /frame_over_cap
+ * left its child STILL RUNNING after 10 s (try_wait -5 = XTC_E_AGAIN),
+ * since the uncapped pump sat waiting for a 1 MiB payload that never
+ * came.
+ */
+
+/* What the fd-limit child reports in its exit code. */
+#define FL_SURVIVED      0    /* lost the fd frame, got the next message */
+#define FL_NO_LIMIT     90    /* could not fill the table: SKIP */
+#define FL_NO_SECOND    91    /* the second message never arrived */
+#define FL_WRONG_SECOND 92    /* it arrived with the wrong bytes */
+
+#define FL_GO     "go"
+#define FL_SECOND "second"
+
+/*
+ * Fill this process's descriptor table, so the next SCM_RIGHTS the
+ * kernel tries to install has nowhere to go.  Returns 0 once the table
+ * is genuinely full.
+ *
+ * RLIMIT_NOFILE is lowered first, so the loop is short rather than
+ * running to a default limit in the thousands.  It must stay above what
+ * the child runtime already holds, or the first open would fail for that
+ * reason instead and the test would prove nothing -- which is why EMFILE
+ * plus at least one descriptor taken is the success condition.
+ */
+static int
+fl_fill_fd_table(void)
+{
+	struct rlimit rl;
+	int taken = 0;
+
+	if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+		return -1;
+	if (rl.rlim_max < 64)
+		return -1;
+	rl.rlim_cur = 64;
+	if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+		return -1;
+	errno = 0;
+	for (;;) {
+		int fd = open("/dev/null", O_RDONLY);
+		if (fd < 0)
+			break;
+		taken++;
+	}
+	return (errno == EMFILE && taken > 0) ? 0 : -1;
+}
+
+static void
+fl_child_root(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+
+	/* Wait for the parent's go, so no part of start-up is still opening
+	 * descriptors when the table is filled. */
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);
+	if (fl_fill_fd_table() != 0)
+		xtc_exit_self(FL_NO_LIMIT);
+	/* The parent now sends an fd-carrying message, which cannot be
+	 * received here, and then a plain one.  Reading the plain one is the
+	 * whole property. */
+	m = NULL; n = 0;
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+		xtc_exit_self(FL_NO_SECOND);
+	if (n != strlen(FL_SECOND) || memcmp(m, FL_SECOND, n) != 0) {
+		xtc_free(m);
+		xtc_exit_self(FL_WRONG_SECOND);
+	}
+	xtc_free(m);
+	xtc_exit_self(FL_SURVIVED);
+}
+
+struct fl_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int send_fd_rc;
+	int down_seen;
+	int down_kind;
+	int down_code;
+};
+
+static void
+fl_parent_fiber(void *a)
+{
+	struct fl_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	uint64_t ref = 0;
+	int pfd[2];
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "fl", "fl_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	if (pipe(pfd) != 0) {
+		c->rc = XTC_E_IO;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	(void)xtc_xproc_send(child, FL_GO, strlen(FL_GO));
+	/* Let the child fill its table before the descriptor goes. */
+	(void)xtc_proc_sleep(500LL * 1000 * 1000);
+	c->send_fd_rc = xtc_xproc_send_fd(child, FD_MARK, FD_MARK_N, pfd[0]);
+	(void)xtc_fs_close(pfd[0]);
+	(void)xtc_fs_close(pfd[1]);
+	/* The frame the child must still be able to receive. */
+	(void)xtc_xproc_send(child, FL_SECOND, strlen(FL_SECOND));
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			c->down_seen = 1;
+			c->down_kind = (int)di.kind;
+			c->down_code = di.exit_code;
+			xtc_free(m);
+			break;
+		}
+		xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_frame_io_survived(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct fl_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("fl_root", fl_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, fl_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.send_fd_rc, ==, XTC_OK);   /* the SEND is fine */
+	munit_assert_int(c.down_seen, ==, 1);
+	munit_logf(MUNIT_LOG_INFO, "fd-limit child: kind=%d code=%d",
+	    c.down_kind, c.down_code);
+	if (c.down_kind == XTC_DOWN_KIND_EXIT && c.down_code == FL_NO_LIMIT)
+		return MUNIT_SKIP;   /* the table could not be filled here */
+	/* THE property: a descriptor the kernel would not install costs that
+	 * one message and nothing else.  Before the fix the child killed
+	 * itself and blamed a parent that was alive and holding the other end
+	 * throughout: the pump's NOCONNECTION became the process's exit
+	 * status, so this read kind=EXIT code=4. */
+	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_CLEAN);
+	return MUNIT_OK;
+}
+
+/*
+ * An over-cap frame IS the peer out of step.
+ *
+ * The pump now reads with the same XTC_XPROC_MSG_MAX cap the parent's
+ * relay uses.  A length past it cannot be honoured and cannot be
+ * skipped (the bytes behind it may never arrive), so the child ends
+ * with NOCONNECTION: the channel is no longer usable.
+ *
+ * This case cannot go through xtc_xproc_send, which refuses an over-cap
+ * length at the sender; what is under test is the receiver's half of
+ * that rule, so the harness owns the channel itself.  xtc_osproc with
+ * ctrl_socket + fn gives exactly the child xtc_xproc_spawn builds (it
+ * calls xtc_xproc_child_main the same way) while leaving the parent end
+ * in the test's hands.
+ */
+static void
+fcap_child_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, -1) == XTC_OK)
+			xtc_free(m);
+	}
+}
+
+static int
+fcap_child_fn(int ctrl_fd, void *arg)
+{
+	(void)arg;
+	return xtc_xproc_child_main(ctrl_fd, fcap_child_root, NULL);
+}
+
+static MunitResult
+test_xproc_frame_over_cap(const MunitParameter p[], void *d)
+{
+	xtc_osproc_opts_t oo;
+	xtc_osproc_t *os = NULL;
+	uint8_t hdr[4];
+	size_t over = (size_t)XTC_XPROC_MSG_MAX + 1;
+	int64_t waited = 0;
+	int fd, rc, status = 0, wrc;
+	(void)p; (void)d;
+
+	memset(&oo, 0, sizeof oo);
+	oo.size = sizeof oo;
+	oo.name = "fcap";
+	oo.fn = fcap_child_fn;
+	oo.ctrl_socket = 1;
+	rc = xtc_osproc_spawn(&oo, &os);
+	if (rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;   /* no fork-a-callback child here */
+	munit_assert_int(rc, ==, XTC_OK);
+	fd = xtc_osproc_ctrl_fd(os);
+	munit_assert_int(fd >= 0, ==, 1);
+	(void)usleep(300 * 1000);   /* the child's pump is reading */
+	/* A bare over-cap header, in the frame layout's own 4-byte
+	 * big-endian length.  NO payload follows: the child must refuse on
+	 * the length alone rather than wait for bytes nobody will send. */
+	hdr[0] = (uint8_t)(over >> 24); hdr[1] = (uint8_t)(over >> 16);
+	hdr[2] = (uint8_t)(over >> 8);  hdr[3] = (uint8_t)over;
+	munit_assert_int((int)write(fd, hdr, sizeof hdr), ==,
+	    (int)sizeof hdr);
+	/* THE property: the child ENDS, promptly, rather than allocating
+	 * what the header asked for and waiting for it.  Before the cap the
+	 * pump passed max_len = 0, so this was an __os_malloc of 1 MiB + 1
+	 * and then an indefinite wait for a payload. */
+	while ((wrc = xtc_osproc_try_wait(os, &status)) != XTC_OK) {
+		if (waited >= 10000LL * 1000 * 1000) {
+			munit_log(MUNIT_LOG_INFO,
+			    "the over-cap child is STILL RUNNING");
+			break;
+		}
+		(void)usleep(50 * 1000);
+		waited += 50LL * 1000 * 1000;
+	}
+	munit_logf(MUNIT_LOG_INFO, "over-cap child: wrc=%d status=0x%x after "
+	    "~%lld ms", wrc, (unsigned)status,
+	    (long long)(waited / (1000 * 1000)));
+	munit_assert_int(wrc, ==, XTC_OK);
+	/* The pump's NOCONNECTION exit reaches the status as the process's
+	 * exit code, which xtc_xproc_child_main returns from the pump's
+	 * recorded reason. */
+	munit_assert_int(WIFEXITED(status), !=, 0);
+	munit_assert_int(WEXITSTATUS(status), ==,
+	    XTC_DOWN_KIND_NOCONNECTION);
+	xtc_osproc_destroy(os);
+	return MUNIT_OK;
+}
+
+/*
+ * The parent's side of the same condition (the lead's steer on F1): a
+ * PARENT at RLIMIT_NOFILE receiving a descriptor from its child.  The
+ * shadow relay reads the same frames the pump does, so XTC_E_IO must
+ * cost that one message and nothing else here either -- before this it
+ * set inbox_to to NONE, which silently dropped every LATER message the
+ * child sent and so broke the ordering guarantee xtc_xproc_recv_from
+ * documents (every message before the DOWN) over a condition local to
+ * the parent.
+ *
+ * The parent cannot fill its table the way the child does: it must keep
+ * the descriptors that run its loop and read the channel.  So it lowers
+ * RLIMIT_NOFILE to just above what it already holds, which is what makes
+ * the kernel refuse to install one more, and restores it afterwards.
+ *
+ * FAIL BEFORE (measured, this tree, with only the library change
+ * reverted): tail_seen 0 -- the message the child sent AFTER the
+ * descriptor never arrived.
+ */
+#define FR_TAIL  "tail"
+
+static void
+fr_child_root(void *arg)
+{
+	int pfd[2];
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK && m)
+		xtc_free(m);
+	if (pipe(pfd) != 0)
+		xtc_exit_self(91);
+	/* The descriptor the parent cannot install ... */
+	if (xtc_xproc_parent_send_fd(FD_MARK, FD_MARK_N, pfd[0]) != XTC_OK)
+		xtc_exit_self(92);
+	(void)xtc_fs_close(pfd[0]);
+	(void)xtc_fs_close(pfd[1]);
+	/* ... and the message that must still get through after it. */
+	if (xtc_xproc_parent_send(FR_TAIL, strlen(FR_TAIL)) != XTC_OK)
+		xtc_exit_self(93);
+	xtc_exit_self(0);
+}
+
+struct fr_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int limited;      /* the parent's table really was full */
+	int tail_seen;    /* the message after the descriptor arrived */
+	int down_seen;
+};
+
+/* Take every descriptor this process can still open, leaving the ones it
+ * already holds alone.  *out_n is how many were taken, so the caller can
+ * give them back. */
+static int
+fr_fill_own_table(int *fds, int cap, int *out_n)
+{
+	int n = 0;
+
+	*out_n = 0;
+	errno = 0;
+	while (n < cap) {
+		int fd = open("/dev/null", O_RDONLY);
+		if (fd < 0)
+			break;
+		fds[n++] = fd;
+	}
+	*out_n = n;
+	/* Full only if open ran out of descriptors rather than of room in
+	 * `fds`; otherwise the case cannot prove anything and SKIPs. */
+	return (n < cap && errno == EMFILE) ? 0 : -1;
+}
+
+static void
+fr_parent_fiber(void *a)
+{
+	struct fr_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_pid_t from = XTC_PID_NONE;
+	struct rlimit rl, low;
+	static int held[256];
+	uint64_t ref = 0;
+	int nheld = 0, go = 1, i;
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "fr", "fr_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, &from) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	/* Squeeze this process's own table: the limit comes down to a little
+	 * above what the runtime already holds, then the rest is taken.  The
+	 * channel and the loop keep working, since their descriptors are
+	 * already open; only a NEW one fails, which is the condition. */
+	if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_max >= 96) {
+		low = rl;
+		low.rlim_cur = 96;
+		if (setrlimit(RLIMIT_NOFILE, &low) == 0)
+			c->limited = fr_fill_own_table(held,
+			    (int)(sizeof held / sizeof held[0]), &nheld) == 0;
+	}
+	(void)xtc_xproc_send(child, &go, sizeof go);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		    15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			c->down_seen = 1;
+			xtc_free(m);
+			break;
+		}
+		if (mi.fd >= 0)
+			(void)xtc_fs_close(mi.fd);
+		if (n == strlen(FR_TAIL) && memcmp(m, FR_TAIL, n) == 0)
+			c->tail_seen = 1;
+		xtc_free(m);
+	}
+	/* Give the descriptors and the limit back before the harness runs
+	 * anything else in this process. */
+	for (i = 0; i < nheld; i++)
+		(void)xtc_fs_close(held[i]);
+	(void)setrlimit(RLIMIT_NOFILE, &rl);
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_frame_io_relay(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct fr_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("fr_root", fr_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, fr_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	if (!c.limited)
+		return MUNIT_SKIP;   /* could not fill the parent's own table */
+	munit_logf(MUNIT_LOG_INFO, "parent at its fd limit: tail_seen=%d "
+	    "down_seen=%d", c.tail_seen, c.down_seen);
+	/* THE property: the relay lost the descriptor's message and kept
+	 * going, so the child's NEXT message still arrived, and the DOWN
+	 * still came last. */
+	munit_assert_int(c.tail_seen, ==, 1);
+	munit_assert_int(c.down_seen, ==, 1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_backoff", test_xproc_supervised_backoff, NULL, NULL,
@@ -3361,6 +3817,12 @@ static MunitTest tests[] = {
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/body_kill_ends_process", test_xproc_body_kill_ends_process, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/frame_io_survived", test_xproc_frame_io_survived, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/frame_over_cap", test_xproc_frame_over_cap, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/frame_io_relay", test_xproc_frame_io_relay, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -3394,6 +3856,11 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("orph_stub", orphan_stubborn_root);
 	(void)xtc_xproc_register_entry("fwd_root", fwd_child_root);
 	(void)xtc_xproc_register_entry("bk_root", bodykill_child_root);
+	/* The review's F1 case: a frame the child cannot receive must not
+	 * end it.  (/frame_over_cap needs no entry: it spawns its child
+	 * over xtc_osproc, with a direct function pointer.) */
+	(void)xtc_xproc_register_entry("fl_root", fl_child_root);
+	(void)xtc_xproc_register_entry("fr_root", fr_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #else
 	/* Report 27's cases spawn children here too (fd passing must work on
