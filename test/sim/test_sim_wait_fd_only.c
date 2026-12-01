@@ -18,8 +18,8 @@
  *           sends it mail, checks it is still parked on the fd, and
  *           kills it: the DOWN must read KILLED with the kill's code.
  *   WAKE    a third proc waits mail-blind for 1 s and a peer
- *           xtc_proc_wakes it at a seeded time: XTC_OK, no bits, long
- *           before the deadline.
+ *           xtc_proc_wakes it at a seeded time: XTC_OK, XTC_WAIT_WAKE,
+ *           long before the deadline.
  *
  * Every seed runs twice and must replay byte-identically (the counters,
  * the observed virtual times and the scheduler state hash).
@@ -277,7 +277,8 @@ verdict(const struct run *r, uint64_t seed)
 	else if (!r->kill_parked || r->kill_returned ||
 	    r->kill_kind != XTC_DOWN_KIND_KILLED || r->kill_code != 7)
 		why = "a kill did not end a mail-blind wait";
-	else if (r->wake_rc != XTC_OK || r->wake_rev != 0 ||
+	else if (r->wake_rc != XTC_OK ||
+	    r->wake_rev != (int)XTC_WAIT_WAKE ||
 	    r->wake_elapsed >= 1000 * MS)
 		why = "xtc_proc_wake did not end a mail-blind wait";
 	else if (r->done != 6)

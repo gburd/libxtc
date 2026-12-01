@@ -333,12 +333,238 @@ test_wait_fd_no_probe_per_park(const MunitParameter p[], void *d)
 }
 #endif
 
+/* ---- the stored wake (2.5, davros report 29.6) ------------------------
+ *
+ * xtc_proc_wake used to fire the target's waker only while the target
+ * was ALREADY parked, and record nothing otherwise, so a wake that
+ * landed between a proc's condition check and its park was dropped.  A
+ * foreign thread cannot know which side of that window it is on, which
+ * made the call unusable as a wake-up and pushed consumers onto a
+ * payload-free message instead (davros's /v1/kv_events subscribers).
+ *
+ * The window is reproduced the way the report's probe does it: the proc
+ * publishes its pid, then spins for WAKE_WINDOW_NS WITHOUT yielding --
+ * standing for the code between a real check and its park -- while a
+ * plain OS thread wakes it.  The fd is a pipe nobody writes and the
+ * timeout is long, so the wake is the ONLY thing that can end the wait
+ * early: a lost wake shows up as the full timeout.
+ */
+#define WAKE_WINDOW_NS (200LL * 1000 * 1000)
+#define WAKE_TIMEOUT_NS (2000LL * 1000 * 1000)
+
+static int g_wbp_in_window;   /* the proc is between its check and its park */
+static int g_wbp_rc, g_wbp_revents;
+static int64_t g_wbp_elapsed_ns;
+static int g_wbp_second_rc, g_wbp_second_revents;
+static int g_wbp_nwakes = 1;  /* how many wakes the thread fires */
+static xtc_atomic_pid_t g_wbp_pid;
+static int g_wbp_pipe[2];
+
+/* The foreign waker: a plain OS thread, no libxtc fiber involved. */
+static void *
+wbp_waker(void *arg)
+{
+	xtc_pid_t pid;
+	int i;
+
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_wbp_in_window, xtc_mo_seq_cst))
+		(void)__os_sleep_ns(1000LL * 1000);
+	pid = xtc_atomic_pid_load(&g_wbp_pid);
+	for (i = 0; i < g_wbp_nwakes; i++)
+		(void)xtc_proc_wake(pid);
+	return NULL;
+}
+
+/* Two parks in one run.  The first must be ended by the wake stored
+ * during the window; the SECOND, with nothing stored, must run to its
+ * own (short) deadline -- which is what proves the store was consumed
+ * and that N wakes coalesced into exactly one. */
+static void
+wbp_waiter(void *arg)
+{
+	uint32_t revents = 0;
+	int64_t t0, spun;
+
+	(void)arg;
+	xtc_atomic_pid_store(&g_wbp_pid, xtc_self());
+	xtc_atomic_store_i32(&g_wbp_in_window, 1, xtc_mo_seq_cst);
+	/* The window: busy, NOT parked, so every wake must be stored. */
+	spun = wf_wall_us();
+	while ((wf_wall_us() - spun) * 1000 < WAKE_WINDOW_NS)
+		;
+	t0 = wf_wall_us();
+	g_wbp_rc = xtc_proc_wait_fd(g_wbp_pipe[0], XTC_IO_READABLE,
+	    WAKE_TIMEOUT_NS, &revents);
+	g_wbp_elapsed_ns = (wf_wall_us() - t0) * 1000;
+	g_wbp_revents = (int)revents;
+
+	revents = 0;
+	g_wbp_second_rc = xtc_proc_wait_fd(g_wbp_pipe[0], XTC_IO_READABLE,
+	    100LL * 1000 * 1000, &revents);
+	g_wbp_second_revents = (int)revents;
+}
+
+/* Drive one wbp_waiter run with `nwakes` wakes fired into the window. */
+static void
+wbp_run(int nwakes)
+{
+	xtc_loop_t *loop = NULL;
+	__os_thread_t waker;
+
+	g_wbp_nwakes = nwakes;
+	g_wbp_rc = 12345;
+	g_wbp_revents = -1;
+	g_wbp_elapsed_ns = -1;
+	g_wbp_second_rc = 12345;
+	g_wbp_second_revents = -1;
+	xtc_atomic_store_i32(&g_wbp_in_window, 0, xtc_mo_seq_cst);
+
+	munit_assert_int(xtc_test_make_pipe(&g_wbp_pipe[0], &g_wbp_pipe[1]),
+	    ==, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wbp_waiter, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(__os_thread_create(&waker, wbp_waker, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(__os_thread_join(&waker, NULL), ==, XTC_OK);
+	xtc_test_close_pipe(g_wbp_pipe[0], g_wbp_pipe[1]);
+	xtc_loop_destroy(loop);
+}
+
+/* [wake_before_park_kept] THE REGRESSION (29.6).  A wake fired while the
+ * target is still running is consumed by its next park, which returns at
+ * once with XTC_WAIT_WAKE.  Pre-fix this returned XTC_E_AGAIN after the
+ * full 2 s timeout with no bits -- measured at rc=-5 after 2001 ms by
+ * the report's probe and at 2000 ms here. */
+static MunitResult
+test_wake_before_park_kept(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	wbp_run(1);
+	munit_logf(MUNIT_LOG_INFO, "rc=%d revents=0x%x after %lld ms",
+	    g_wbp_rc, (unsigned)g_wbp_revents,
+	    (long long)(g_wbp_elapsed_ns / 1000000));
+	munit_assert_int(g_wbp_rc, ==, XTC_OK);
+	munit_assert_int(g_wbp_revents & XTC_WAIT_WAKE, ==,
+	    (int)XTC_WAIT_WAKE);
+	munit_assert_int(g_wbp_revents & XTC_WAIT_TIMEOUT, ==, 0);
+	/* It was the wake, not the deadline: well under the 2 s timeout. */
+	munit_assert_int64(g_wbp_elapsed_ns, <, WAKE_TIMEOUT_NS / 2);
+	return MUNIT_OK;
+}
+
+/* [wake_coalesces] N wakes before one park are ONE wake: the park they
+ * were stored for returns at once, and the next park has nothing stored
+ * and ends on its own deadline.  A counter instead of a flag would make
+ * the second park return at once too; never clearing the flag would
+ * make every later park return at once forever (planted bug 201). */
+static MunitResult
+test_wake_coalesces(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	wbp_run(5);
+	munit_assert_int(g_wbp_rc, ==, XTC_OK);
+	munit_assert_int(g_wbp_revents & XTC_WAIT_WAKE, ==,
+	    (int)XTC_WAIT_WAKE);
+	munit_assert_int64(g_wbp_elapsed_ns, <, WAKE_TIMEOUT_NS / 2);
+	/* Five wakes, one consumed return: the second park times out. */
+	munit_assert_int(g_wbp_second_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_wbp_second_revents, ==, (int)XTC_WAIT_TIMEOUT);
+	return MUNIT_OK;
+}
+
+/* [wake_recv_no_message] A stored wake must not turn xtc_recv into a
+ * liar: recv's condition IS the mailbox, which it re-checks under the
+ * lock that would park it, so it consumes the wake, reports no message,
+ * and ends on its own deadline (XTC_E_AGAIN).  A synthesised XTC_OK
+ * would hand the caller a message that does not exist, and a
+ * synthesised XTC_E_AGAIN before the deadline would claim an expiry
+ * that did not happen.  Consuming it is also load-bearing: the trailing
+ * wait_fd proves recv CLEARED the flag rather than leaving it to fire a
+ * later, unrelated park (planted bug 201). */
+static int g_wrn_rc, g_wrn_got_msg, g_wrn_second_rc;
+static int g_wrn_after_rc, g_wrn_after_revents;
+
+static void
+wrn_waiter(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	uint32_t revents = 0;
+
+	(void)arg;
+	xtc_atomic_pid_store(&g_wbp_pid, xtc_self());
+	xtc_atomic_store_i32(&g_wbp_in_window, 1, xtc_mo_seq_cst);
+	/* Park on a TIMER, which arms no recv waker, so the thread's wakes
+	 * land with nothing to fire and are stored. */
+	(void)xtc_proc_sleep(50LL * 1000 * 1000);
+	g_wrn_rc = xtc_recv(&m, &n, 100LL * 1000 * 1000);
+	g_wrn_got_msg = (g_wrn_rc == XTC_OK);
+	if (g_wrn_got_msg && m != NULL)
+		xtc_free(m);
+	/* The stored wake was consumed, not latched: this receive must
+	 * also run to its own deadline. */
+	m = NULL;
+	n = 0;
+	g_wrn_second_rc = xtc_recv(&m, &n, 50LL * 1000 * 1000);
+	if (g_wrn_second_rc == XTC_OK && m != NULL)
+		xtc_free(m);
+	/* And no wake is left over for an fd park either. */
+	g_wrn_after_rc = xtc_proc_wait_fd(g_wbp_pipe[0], XTC_IO_READABLE,
+	    50LL * 1000 * 1000, &revents);
+	g_wrn_after_revents = (int)revents;
+}
+
+static MunitResult
+test_wake_recv_no_message(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	__os_thread_t waker;
+	(void)p; (void)d;
+
+	g_wbp_nwakes = 3;
+	g_wrn_rc = 12345;
+	g_wrn_got_msg = -1;
+	g_wrn_second_rc = 12345;
+	g_wrn_after_rc = 12345;
+	g_wrn_after_revents = -1;
+	xtc_atomic_store_i32(&g_wbp_in_window, 0, xtc_mo_seq_cst);
+
+	munit_assert_int(xtc_test_make_pipe(&g_wbp_pipe[0], &g_wbp_pipe[1]),
+	    ==, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wrn_waiter, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(__os_thread_create(&waker, wbp_waker, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(__os_thread_join(&waker, NULL), ==, XTC_OK);
+	xtc_test_close_pipe(g_wbp_pipe[0], g_wbp_pipe[1]);
+	xtc_loop_destroy(loop);
+
+	/* No message was sent, so neither receive may report one, and
+	 * neither may report anything but its deadline. */
+	munit_assert_int(g_wrn_got_msg, ==, 0);
+	munit_assert_int(g_wrn_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_wrn_second_rc, ==, XTC_E_AGAIN);
+	/* The receive consumed the wake: nothing is left to end this park
+	 * early, so its own timeout owns it. */
+	munit_assert_int(g_wrn_after_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_wrn_after_revents, ==, (int)XTC_WAIT_TIMEOUT);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/wait_fd_readable",     test_wait_fd_readable,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fd_timeout",      test_wait_fd_timeout,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fd_idle_low_cpu", test_wait_fd_idle_low_cpu, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fd_bad_args",     test_wait_fd_bad_args,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fd_no_probe_per_park", test_wait_fd_no_probe_per_park, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wake_before_park_kept", test_wake_before_park_kept, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wake_coalesces",       test_wake_coalesces,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wake_recv_no_message", test_wake_recv_no_message, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

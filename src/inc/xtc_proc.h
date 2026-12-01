@@ -399,9 +399,23 @@ XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
  * an embedder latch, completes an async read), xtc_proc_wake(pid)
  * nudges the target loop out of its I/O wait so the parked proc
  * re-checks its condition.  It delivers no message; the woken proc just
- * re-evaluates, so a spurious wake is always safe.  Returns XTC_OK
- * (including when the target is not parked, already runnable, or gone),
- * XTC_E_INVAL for XTC_PID_NONE.
+ * re-evaluates, so a spurious wake is always safe.
+ *
+ * A target that has NOT parked yet gets a STORED wake (2.5), consumed
+ * by its next xtc_recv or xtc_proc_wait_fd: so a wake landing between
+ * the target's condition check and its park is kept, not lost, and this
+ * call is usable by a waker that cannot know which side of that window
+ * it is on.  N wakes before one park coalesce into one.  The two park
+ * points consume it differently, because their conditions differ:
+ * xtc_proc_wait_fd RETURNS AT ONCE with XTC_WAIT_WAKE in *out_revents
+ * (its condition is the caller's to re-check), while xtc_recv clears it
+ * and keeps waiting (its condition IS the mailbox, which it re-checks
+ * under the lock that would park it, so the wake is already answered;
+ * it never returns a message or an error for one).  Through 2.4 nothing
+ * was stored and such a wake was dropped.
+ *
+ * Returns XTC_OK (including when the target is already runnable or
+ * gone), XTC_E_INVAL for XTC_PID_NONE.
  */
 XTC_API int xtc_proc_wake(xtc_pid_t target);
 
@@ -696,9 +710,12 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
  *
  * Returns:
  *   XTC_OK       on a non-timeout wakeup.  *out_revents has the
- *                XTC_IO_* bits that fired plus XTC_WAIT_MAILBOX if
- *                a message is queued.  Multiple bits can be set if
- *                more than one source raced to wake.
+ *                XTC_IO_* bits that fired, plus XTC_WAIT_MAILBOX if
+ *                a message is queued and XTC_WAIT_WAKE if an
+ *                xtc_proc_wake ended the wait.  Multiple bits can be
+ *                set if more than one source raced to wake.
+ *   XTC_E_AGAIN  timeout fired with nothing else.  *out_revents has
+ *                XTC_WAIT_TIMEOUT.
  *   XTC_E_AGAIN  timeout fired with nothing else.  *out_revents has
  *                XTC_WAIT_TIMEOUT.
  *   XTC_E_INVAL  bad args (NULL out_revents, fd<0, interest == 0, an
@@ -746,10 +763,22 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
  * afterwards: without the flag that wait returns at once on every
  * pass and the proc spins.  The flag is not an fd interest; at least
  * one XTC_IO_* bit is still required.
+ *
+ * XTC_WAIT_WAKE (2.5) says an xtc_proc_wake ended the wait.  It is set
+ * both for a wake that found this park and for one STORED before the
+ * park began (see xtc_proc_wake), so a waker that cannot know whether
+ * its target had parked yet gets the same result either way -- which is
+ * the point of the bit.  Through 2.4 an explicit wake set NO bit, so
+ * *out_revents was 0 and a caller could not tell a wake from a
+ * readiness it had already consumed; code that tested for zero there
+ * must test for XTC_WAIT_WAKE instead.  A stored wake returns at once,
+ * so it ends at most one park and the "a spurious wake is always safe"
+ * rule below still holds.
  */
 #define XTC_WAIT_MAILBOX  0x10000u   /* in out_revents only */
 #define XTC_WAIT_TIMEOUT  0x20000u   /* in out_revents only */
 #define XTC_WAIT_FD_ONLY 0x40000u    /* in interest only: ignore mail */
+#define XTC_WAIT_WAKE 0x80000u       /* in out_revents only (2.5) */
 
 XTC_API int       xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
                                     uint32_t *out_revents);

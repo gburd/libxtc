@@ -3121,6 +3121,12 @@ test_wait_fd_wake_is_not_timeout(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_atomic_load_i32(&g_wnt_revents, xtc_mo_seq_cst) &
 	        XTC_WAIT_TIMEOUT,
 	    ==, 0);
+	/* The wake names itself (2.5): through 2.4 this wake set no bit at
+	 * all, which a caller could not tell from a readiness it had
+	 * already consumed. */
+	munit_assert_int(xtc_atomic_load_i32(&g_wnt_revents, xtc_mo_seq_cst) &
+	        XTC_WAIT_WAKE,
+	    ==, (int)XTC_WAIT_WAKE);
 	/* THE REGRESSION: a non-timeout wake returns XTC_OK (xtc_proc.h). */
 	munit_assert_int(xtc_atomic_load_i32(&g_wnt_rc, xtc_mo_seq_cst), ==,
 	    XTC_OK);
