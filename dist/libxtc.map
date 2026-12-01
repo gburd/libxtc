@@ -242,3 +242,11 @@ XTC_2.4 {
 		xtc_xproc_parent_send;
 		xtc_xproc_recv_from;
 } XTC_2.3;
+
+XTC_2.5 {
+	global:
+		xtc_loop_get_aio_offload;
+		xtc_loop_get_iowq_workers;
+		xtc_loop_set_aio_offload;
+		xtc_loop_set_iowq_workers;
+} XTC_2.4;

@@ -107,6 +107,85 @@ XTC_API int  xtc_loop_stop(xtc_loop_t *loop);
 XTC_API int  xtc_loop_wake(xtc_loop_t *loop);
 
 /*
+ * PER-LOOP FILE-I/O POLICY (2.5).  Both knobs follow the xtc_exec policy
+ * convention (xtc_exec.h): set/get pairs, effective immediately, safe to
+ * call from any thread at any time.  They cover a bare xtc_loop_create
+ * loop and an executor's loops alike -- for an executor, pass
+ * xtc_exec_loop(exec, i).
+ *
+ * xtc_loop_set_aio_offload --
+ *	Choose, for THIS loop, whether xtc_aio's file ops take the
+ *	blocking thread pool instead of the backend's native completion
+ *	engine.  on = 1 selects the pool, 0 (the default) the native engine
+ *	where there is one.  The observable behavior is identical either
+ *	way (the fiber parks, the loop keeps running, the call returns the
+ *	byte count); only who waits for the device differs.
+ *
+ *	WHY A CONSUMER WOULD SET IT.  On Linux, io_uring issues a file read
+ *	INLINE on the submitting thread and only hands it to an io-wq
+ *	worker when it cannot finish it there.  A BUFFERED read that misses
+ *	the page cache gets as far as submitting its bio and then sleeps in
+ *	the block layer -- in the loop thread's own context, so the loop
+ *	runs nothing else until it returns, and the reads queued behind it
+ *	are not even submitted.  Measured on btrfs over dm-crypt (c6id NVMe,
+ *	Linux 6.12, one loop, 24 reads in flight, 2.9 MiB each, cold cache):
+ *	2269 MiB/s native against 3392 MiB/s on the pool, p50 33 ms against
+ *	20 ms.  A DIRECT read is always handed to a worker, so it does not
+ *	have the problem (3341 against 3387 MiB/s, within noise).
+ *
+ *	WHY IT IS NOT AUTOMATIC.  The right choice depends on whether the
+ *	bytes are in the page cache, which nothing can know before issuing
+ *	the read.  On the same fd and size, a WARM buffered read is 412k
+ *	iops native against 10k on the pool (one fiber, 4 KiB): the pool's
+ *	thread hop costs more than the whole read.  So this is a knob the
+ *	consumer sets from what it knows about its own file, not a rule the
+ *	library can infer.  Give a cold-read workload its own loop and set
+ *	it there; leave the loops that serve cached reads and sockets alone.
+ *
+ *	The process-wide XTC_AIO_FORCE_OFFLOAD=1 (a test switch) still
+ *	forces the pool everywhere, whatever a loop says.
+ *
+ * xtc_loop_set_iowq_workers --
+ *	Cap THIS loop's io_uring io-wq worker pool, overriding the process
+ *	default (xtc_runtime_set_iowq_workers, xtc_runtime.h): bound =
+ *	bounded-work workers (file I/O; the class that scales with nr_cpus),
+ *	unbound = unbounded-work workers, 0 for either leaving the kernel's
+ *	default for that class.  A loop owns one ring, so this is the cap on
+ *	the workers that loop's file I/O may use.
+ *
+ *	It exists so a consumer can give a file-read loop a different cap
+ *	from its socket loops WITHOUT the process-wide knob's race: that one
+ *	is read when a ring is created, so setting it around one
+ *	xtc_loop_create and putting it back also changes any ring another
+ *	thread creates meanwhile.  Note that on a device that a few workers
+ *	already saturate the cap buys no throughput (measured: 4 against 64
+ *	workers, 2.9 MiB direct reads, 3341 against 3338 MiB/s); it is about
+ *	placement and thread count, not speed.
+ *
+ *	It applies to the loop's ring at once when the caller is the
+ *	loop's own thread or the loop is not running, and otherwise is
+ *	recorded and applied by the loop's next poll -- so the natural
+ *	call sites (before xtc_loop_run / xtc_exec_run, or from a fiber
+ *	on that loop) both work.  XTC_E_NOSYS where the backend has no
+ *	io-wq (every backend but io_uring, and a kernel before 5.15); the
+ *	value is still recorded, so the getter reads it back.
+ *
+ * Both return XTC_OK, or XTC_E_INVAL for a NULL loop (or, for the
+ * getters, no out pointer at all; either out pointer may be NULL).
+ *
+ * PUBLIC: int  xtc_loop_set_aio_offload __P((xtc_loop_t *, int));
+ * PUBLIC: int  xtc_loop_get_aio_offload __P((xtc_loop_t *, int *));
+ * PUBLIC: int  xtc_loop_set_iowq_workers __P((xtc_loop_t *, unsigned, unsigned));
+ * PUBLIC: int  xtc_loop_get_iowq_workers __P((xtc_loop_t *, unsigned *, unsigned *));
+ */
+XTC_API int  xtc_loop_set_aio_offload(xtc_loop_t *loop, int on);
+XTC_API int  xtc_loop_get_aio_offload(xtc_loop_t *loop, int *out_on);
+XTC_API int  xtc_loop_set_iowq_workers(xtc_loop_t *loop, unsigned bound,
+                                       unsigned unbound);
+XTC_API int  xtc_loop_get_iowq_workers(xtc_loop_t *loop, unsigned *out_bound,
+                                       unsigned *out_unbound);
+
+/*
  * Borrow the loop's resource accountant.  Non-NULL after init.
  * The pointer is owned by the loop and must not be freed by the
  * caller; it is reset on xtc_loop_destroy.

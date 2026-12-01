@@ -25,7 +25,7 @@
 #include "xtc_fs.h"
 #include "fs_int.h"      /* __xtc_fs_ns: the namespace ops */
 #include "xtc_blocking.h"
-#include "loop_int.h"
+#include "loop_int.h"    /* struct xtc_loop: aio_offload */
 #include "coro_int.h"
 #include "xtc_tail.h"     /* SCHED source: the aio park/resume pair */
 #include "tail_int.h"     /* __xtc_tail_emit / __xtc_tail_on (internal) */
@@ -71,11 +71,33 @@ extern int __xtc_dio_is_direct(int fd);
 static int g_force_offload = -1; /* -1 = not set: use the environment */
 static int g_force_env = -1;     /* XTC_AIO_FORCE_OFFLOAD; -1 = unread */
 
+static int aio_offload_forced(void);
+
 /* PUBLIC (internal): set by tests / tuning to force the offload path. */
 void
 __xtc_aio_force_offload(int on)
 {
 	xtc_atomic_store_i32(&g_force_offload, on ? 1 : 0, xtc_mo_relaxed);
+}
+
+/*
+ * Whether this op takes the blocking pool: the process-wide force switch
+ * (below) or the submitting loop's own policy
+ * (xtc_loop_set_aio_offload).  The loop's value is a property of the
+ * WORKLOAD on it, which is why it is read here, per op, rather than
+ * decided once per fd: a loop whose reads miss the page cache wants the
+ * pool, and the same process's socket and cached-read loops do not.
+ *
+ * NULL loop (off a loop) is not a case: the caller has already taken the
+ * off-loop inline path by then.
+ */
+static int
+aio_pool_wanted(const xtc_loop_t *loop)
+{
+	if (aio_offload_forced())
+		return 1;
+	return loop != NULL &&
+	    xtc_atomic_load_i32((int *)&loop->aio_offload, xtc_mo_acquire);
 }
 
 static int
@@ -283,10 +305,10 @@ aio_do(int op, int fd, void *buf, uint32_t len, int64_t off)
 	if (t == NULL || loop == NULL || loop->io == NULL)
 		return aio_offload(op, fd, buf, len, off);
 
-	/* Forced offload (test / tuning): take the portable thread-pool path
-	 * even though a native engine is present.  Still parks the fiber and
-	 * keeps the loop live -- same observable behavior as native AIO. */
-	if (aio_offload_forced())
+	/* The pool instead of the native engine: either the process-wide test
+	 * switch or this loop's own policy.  Still parks the fiber and keeps
+	 * the loop live -- same observable behavior as native AIO. */
+	if (aio_pool_wanted(loop))
 		return aio_offload(op, fd, buf, len, off);
 
 	memset(&a, 0, sizeof a);
@@ -482,7 +504,7 @@ aio_do_v(int op, int fd, const struct iovec *iov, int iovcnt, int64_t off)
 
 	if (t == NULL || loop == NULL || loop->io == NULL)
 		return aio_offload_v(op, fd, iov, iovcnt, off);
-	if (aio_offload_forced())
+	if (aio_pool_wanted(loop))
 		return aio_offload_v(op, fd, iov, iovcnt, off);
 
 	memset(&a, 0, sizeof a);
@@ -568,7 +590,7 @@ aio_ns_run(struct __xtc_fs_ns *ns)
 	xtc_aio_t    a;
 
 	if (t == NULL || loop == NULL || loop->io == NULL ||
-	    ns->op == __XTC_FS_NS_DIRREAD || aio_offload_forced())
+	    ns->op == __XTC_FS_NS_DIRREAD || aio_pool_wanted(loop))
 		return aio_ns_offload(ns);
 	memset(&a, 0, sizeof a);
 	a.size = sizeof a;
