@@ -1,3 +1,43 @@
+libxtc (2.5.0-1) unstable; urgency=medium
+
+  * MINOR release on 2.x: new API and fixes.  SONAME stays
+    libxtc.so.2.  The library exports 2.4.0's functions, each at its old
+    version node, plus 15 new ones in a new XTC_2.5 node; none was
+    removed (abidiff against v2026.11.29: status 4, 0 removed, 15
+    added, 3 changed, each an append to a size-first struct or a
+    private struct behind a pointer).
+  * New API (XTC_2.5):
+    - xtc_xproc_send_fd and xtc_xproc_parent_send_fd: a descriptor with
+      an xproc message (SCM_RIGHTS on POSIX, DuplicateHandle or
+      WSADuplicateSocketW on Windows), delivered in xtc_msg_info_t.fd.
+    - xtc_xproc_sup_t.forward: a supervised child body passes its
+      messages on to the child.
+    - xtc_pg_count and xtc_pg_wake; xtc_proc_recovery_untrack.
+    - xtc_loop_set_aio_offload, _get_aio_offload, _set_iowq_workers and
+      _get_iowq_workers; xtc_aio_preadn.
+    - xtc_dns_resolve_deadline.
+    - TLS session resumption, opt-in: xtc_tls_opts_t.session_tickets and
+      .session_cache_size, xtc_tls_session_get, _set and _reused, and
+      xtc_tls_ctx_set_ticket_keys.
+  * Behaviour changes:
+    - An xtc_xproc child no longer outlives its dead parent: its root is
+      linked to the control pump, and the process exits 2 s after the
+      parent dies (status 254) or when the channel ends (status 240).
+    - xtc_proc_wake stores a wake its target has not parked for;
+      xtc_proc_wait_fd reports it with XTC_WAIT_WAKE.
+    - A host lookup runs off the loop thread, and a dial deadline
+      covers it.
+    - XTC_FS_DIRECT sets O_DIRECT on Linux with glibc, and
+      xtc_fs_dio_align reports the kernel's alignment.
+  * Fixes: xtc_dns_resolve starts Winsock; --with-tls=libressl compiles
+    again; xtc_bdev screens a direct-I/O buffer against the device's
+    alignment; the amalgamation compiles on illumos.
+  * This ABI level ships first as a development release from main
+    (CalVer vYYYY.MM.DD, a pre-release); no package is built for a
+    development release.
+
+ -- Greg Burd <greg@burd.me>  Wed, 02 Dec 2026 12:00:00 -0500
+
 libxtc (2.4.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x: new API, storage phase (b) of the sqlxtc

@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.4.0
+Version:        2.5.0
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,20 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Wed Dec 02 2026 Greg Burd <greg@burd.me> - 2.5.0-1
+- MINOR on 2.x; SONAME libxtc.so.2, 15 new exports in XTC_2.5, none
+  removed.  New: a descriptor with an xproc message, and forwarding
+  through a supervised child body; xtc_pg_count and xtc_pg_wake;
+  xtc_proc_recovery_untrack; a per-loop file-I/O offload choice and
+  io-wq cap; xtc_aio_preadn; xtc_dns_resolve_deadline; opt-in TLS
+  session resumption with a shared ticket key.  Changed: an xproc
+  child exits when its parent dies; xtc_proc_wake stores a wake; host
+  lookups run off the loop thread; XTC_FS_DIRECT sets O_DIRECT on
+  glibc.  Fixed: xtc_dns_resolve starts Winsock; the LibreSSL backend
+  builds; xtc_bdev screens direct-I/O buffers.  This ABI level ships
+  first as a development release from main (CalVer vYYYY.MM.DD, a
+  pre-release); no RPM is built for a development release.
+
 * Sun Nov 29 2026 Greg Burd <greg@burd.me> - 2.4.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, 53 new exports in XTC_2.4, none
   removed.  New: file-system and file-AIO namespace calls and a
