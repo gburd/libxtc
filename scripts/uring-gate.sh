@@ -88,6 +88,14 @@ dd if=/dev/zero of="$dat" bs=1M count=256 status=none
 # The allowances are the documented, understood cases (each measured with
 # plain liburing as a control, on Linux 6.12 / XFS):
 #   aio_fsync: FSYNC always runs on io-wq (an io_uring property).
+#   aio_read_direct: the aio_read workload through XTC_FS_DIRECT, the
+#     path report 30 fixed (no other row opens a file direct: the WAL
+#     sets O_DIRECT with fcntl).  On XFS a direct read completes inline
+#     but now and then goes to io-wq (0.15% of reads; 63 distinct
+#     workers over the run with 16 rings), hence WORKERS.  On ext4 a
+#     direct read punts much more (17.6% measured), hence PUNT, so the
+#     row passes on either file system.  The bench reports the fd's
+#     F_GETFL, so a run that got a buffered fd says so.
 #   aio_write: buffered writes to ONE file from several rings punt when
 #     they contend on the inode lock.  One ring writing an existing file
 #     punts 0.4%; 4 threads with a ring each 36%; 16 threads 97% -- and
@@ -188,6 +196,7 @@ dd if=/dev/zero of="$dat" bs=1M count=256 status=none
 workloads() {
 	cat <<EOF
 aio_read||$build/bench_aio_fibers $dat 64 4000 4096
+aio_read_direct|PUNT,WORKERS|$build/bench_aio_fibers $dat 64 4000 4096 read 0 direct
 aio_write|PUNT,WORKERS|$build/bench_aio_fibers $dat 64 4000 4096 write
 aio_fsync|PUNT|$build/bench_aio_fibers $dat 16 200 4096 fdatasync
 exec_scale||$build/bench_exec_scale 8 2000000 spawn
