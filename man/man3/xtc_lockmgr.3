@@ -340,6 +340,18 @@ index in
 See
 .Pa examples/04_lockmgr_demo.c
 for a deck-shuffled randomised picker.
+.Pp
+The picker runs on whichever thread drives detection: the manager's own
+detector thread under
+.Dv XTC_LOCK_DETECT_PERIODIC ,
+the default, and the calling thread of
+.Fn xtc_lockmgr_check_deadlocks
+under the other two modes.
+Since 2.6 the detector thread opens the synchronous fault signals, so a
+fault inside the picker reaches
+.Fn xtc_crash_handler_install Ns 's
+dump there as it would on a caller's own thread; before 2.6 it killed
+the process with no dump at all.
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
 removed in 3.0; see
@@ -359,3 +371,7 @@ frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LOCKMGR_OPTS_INIT.
 Modeled on Berkeley DB's
 .Pa lock_*.c
 subsystem.  Appeared in xtc 0.1.
+Since 2.6 the detector thread opens the synchronous fault signals, so a
+fault in a
+.Va victim_pick_fn
+it calls is reported by the crash handler.

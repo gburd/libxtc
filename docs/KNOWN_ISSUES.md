@@ -103,20 +103,25 @@ ones left blocked are left blocked for a stated reason:
 | `xtc_par` workers | yes (`fn`) | OPENED here |
 | blocking-pool workers | yes (`fn`) | OPENED here |
 | RCU reclaimer (`rcu.c`) | yes: it calls the retiring caller's `xtc_rcu_free_fn` | OPENED here |
+| lock-manager deadlock detector | yes: in the DEFAULT detect mode (`XTC_LOCK_DETECT_PERIODIC`) this thread is itself the caller of `xtc_lockmgr_check_deadlocks`, so a consumer's `victim_pick_fn` runs here | OPENED here |
+| slab PSI listener | yes: it calls the caller's pressure `fn` after a reap | OPENED here |
 | `xtc_app` signal drainer | no: runs `xtc_app_shutdown`, library code only | left blocked |
 | `xtc_xproc` parent-gone watcher | no: polls `getppid` and `_Exit`s | left blocked |
-| lock-manager deadlock detector | no: walks the wait-for graph; a `victim_pick_fn` runs on the CALLER's thread inside `xtc_lockmgr_check_deadlocks`, not here | left blocked |
-| slab PSI listener | no: `poll` plus `xtc_slab_reap_all`; it does call the caller's pressure `fn`, but that thread exists only on Linux cgroup hosts and a fault in a pressure callback is not a davros-reachable path | left blocked |
 | kqueue preempt timer helper (macOS) | no: `kevent` plus `pthread_kill` | left blocked |
 
+The criterion is "does consumer code run on this thread", nothing
+narrower: a thread that can reach a caller's callback opens the signals
+whether or not any one consumer takes that path today.
+
 `test_dump`'s `/pool_thread_crash_handler` case forks a child that faults
-inside an `xtc_par` fn and another that faults inside an
-`xtc_blocking_run_off_loop` fn, and requires the dump in each child's
-stderr; it fails on the parent commit (no dump, `strstr` NULL).
+inside an `xtc_par` fn, one that faults inside an
+`xtc_blocking_run_off_loop` fn, and one that faults inside a
+`victim_pick_fn` the lock manager's detector calls, and requires the dump
+in each child's stderr; each fails without its fix (no dump, `strstr`
+NULL).
 
 ---
 ## CHANGED (2.6, 2.1.10): every file descriptor libxtc returns is close-on-exec
-
 
 A descriptor from `xtc_fs_open`, `xtc_fs_mkstemp`, `xtc_aio_open` or
 `xtc_bdev_open` had no `FD_CLOEXEC`, so a child spawned while one was
@@ -136,9 +141,13 @@ the open: `O_CLOEXEC` in `__xtc_fs_oflags`, which `xtc_fs_open`, the
 `mkostemp(tmpl, O_CLOEXEC)` for `xtc_fs_mkstemp` and `O_CLOEXEC` on
 `xtc_fs_sync_dir`'s directory and `xtc_bdev_open`'s device.  On Windows
 the `CreateFile` handle `xtc_fs_open` wraps was already non-inheritable
-(no `SECURITY_ATTRIBUTES` means `bInheritHandle` FALSE); `xtc_bdev_open`
-and the `mkstemp` shim go through the CRT's `_open`, whose handle IS
-inheritable, and they now pass `_O_NOINHERIT`.  `mkostemp` is declared
+(no `SECURITY_ATTRIBUTES` means `bInheritHandle` FALSE), so
+`xtc_bdev_open` was the one leak there: it goes through the CRT's
+`_open`, whose handle IS inheritable, and it now passes `_O_NOINHERIT`.
+The `mkstemp` shim in `compat/unistd.h` takes the flag too, though no
+libxtc descriptor-handing path uses it (`xtc_fs_mkstemp` on Windows is
+`_mktemp_s` plus `xtc_fs_open`; the shim serves `dump.c` and the MSVC
+test drivers).  `mkostemp` is declared
 under the feature macros `xtc_int.h` sets on every platform measured here
 -- glibc 2.40, musl, FreeBSD 15.1 and illumos -- so none of them takes
 the fallback that sets the flag after the open; `configure` and `meson`

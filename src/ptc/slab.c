@@ -1496,6 +1496,15 @@ __psi_thread(void *arg)
 {
 	struct psi_listener *l = arg;
 	struct pollfd        pfds[2];
+
+	/*
+	 * This thread calls the caller's pressure fn below, so it needs the
+	 * fault signals open for the same reason the compute pools do: a
+	 * fault in consumer code on a thread created by
+	 * __os_pthread_create_masked would die with no dump.  0: no
+	 * SIGVTALRM, as this thread runs no fiber.
+	 */
+	__os_thread_open_fault_signals(0);
 	for (;;) {
 		pfds[0].fd = l->psi_fd;     pfds[0].events = POLLPRI;
 		pfds[1].fd = l->stop_fd;    pfds[1].events = POLLIN;

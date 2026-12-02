@@ -191,8 +191,12 @@ dump and without a fault guard getting the chance to contain it.
 Every thread that runs the caller's code therefore calls this at the top
 of its body: the loop workers, the
 .Xr xtc_par 3
-and blocking-pool workers, and the RCU reclaimer (which runs the
-retiring caller's free function).
+and blocking-pool workers, the RCU reclaimer (which runs the retiring
+caller's free function), the lock manager's deadlock detector (which in
+the default detect mode calls the consumer's
+.Fa victim_pick_fn ) ,
+and the slab PSI listener (which calls the consumer's pressure
+function).
 Process-directed signals stay blocked.
 .Pp
 A non-zero

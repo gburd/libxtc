@@ -229,7 +229,9 @@ XTC_API void          *xtc_slab_resolve(const xtc_slab_t *slab, xtc_slab_off_t o
  * the shortest window an unprivileged process may use) and polls it on a
  * thread of its own.  When pressure fires, all registered slab caches
  * are reaped, then fn(2, user) runs ON THAT THREAD (never on a loop): it
- * may block briefly, must not park.  `psi_path` NULL tries the calling
+ * may block briefly, must not park.  Since 2.6 that thread has the
+ * synchronous fault signals open, so a fault inside fn reaches
+ * xtc_crash_handler_install's dump.  `psi_path` NULL tries the calling
  * process's cgroup v2 memory.pressure, then /proc/pressure/memory; a path
  * is used alone.  xtc_slab_pressure_destroy stops the listener; a
  * listener meant to run until exit simply keeps its handle.
