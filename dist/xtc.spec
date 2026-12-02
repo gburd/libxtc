@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.8
+Version:        2.1.9
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,18 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Wed Dec 02 2026 Greg Burd <greg@burd.me> - 2.1.9-1
+  XTC_FS_DIRECT sets O_DIRECT on Linux with glibc, and
+  xtc_fs_dio_align reports the kernel's alignment instead of a
+  constant 4096; xtc_bdev reopens a real device with O_DIRECT and
+  screens each buffer against its alignment (XTC_E_INVAL for a
+  buffer that misses it).  The cgroup v2 limits come from the
+  process's own cgroup.  macOS: no thread-exit destructor uses its
+  own thread's thread-locals.  Windows: sockets are created
+  non-inheritable, xtc_fs_stat has a 100 ns mtime, the alarm shim
+  cancels, and xtc_dns_resolve starts Winsock.  --with-tls=libressl
+  compiles again and checks peer names.  The kTLS calls validate
+  their arguments on an OpenSSL without kTLS.
 * Wed Nov 25 2026 Greg Burd <greg@burd.me> - 2.1.8-1
   xtc_rcu: a fiber that died inside a read side (killed, exited,
   faulted, or parked when its loop was finalized) held every later

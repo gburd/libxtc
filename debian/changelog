@@ -1,3 +1,47 @@
+libxtc (2.1.9-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: fixes only.  ABI-compatible with
+    2.0.0 and 2.1.0 to 2.1.8 (abidiff against 2.1.8: no change; the
+    same exported symbols; SONAME libxtc.so.2).
+  * XTC_FS_DIRECT opened a buffered file on Linux with glibc, and
+    xtc_fs_dio_align answered a constant 4096.  glibc declares O_DIRECT,
+    statx and STATX_DIOALIGN only under _GNU_SOURCE, which the library
+    did not ask for, and the alignment query tested a constant no
+    header defines.  Both now work: XTC_FS_DIRECT sets O_DIRECT, and
+    the alignment is the kernel's (8, 512, 512 on ext4 and XFS), with
+    the memory alignment raised to at least sizeof(void *).  A program
+    that relied on the page cache behind XTC_FS_DIRECT now gets direct
+    I/O.
+  * xtc_bdev on a real block device reopens it with O_DIRECT, which the
+    same glibc cause had disabled, and screens each buffer against the
+    device's memory alignment: a buffer that misses it returns
+    XTC_E_INVAL, where the kernel would answer EINVAL.  A caller that
+    passed a malloc'd buffer needs xtc_fs_dio_alloc now.
+  * Linux: the memory and CPU limits come from the process's own cgroup
+    v2 (the minimum over its chain to the root), not the root's, which
+    has neither file; an ordinary systemd host saw the raw hardware.
+  * macOS: three thread-exit destructors used their own thread's
+    thread-locals, which macOS frees first: a use-after-free at thread
+    exit in the fiber stack pool, the slab magazines, and the lock
+    manager's slot.
+  * Windows: every socket is created non-inheritable, so a child
+    process no longer captures a listening socket; xtc_fs_stat reports a
+    100 ns modification time instead of whole seconds; the alarm shim
+    can be cancelled and re-armed; and xtc_dns_resolve starts Winsock,
+    so a process whose first network call it is no longer gets
+    XTC_E_INVAL.
+  * --with-tls=libressl compiles again (it had not since 1.30), and
+    xtc_tls_set_hostname works there: it had returned XTC_E_NOMEM for
+    every name and left the connection unable to verify.
+  * xtc_tls_enable_ktls and xtc_tls_sendfile return XTC_E_INVAL for a
+    NULL argument on an OpenSSL without kernel TLS, as documented,
+    instead of XTC_E_NOSYS.
+  * docs/KNOWN_ISSUES.md: a new limitation, a spurious ASan report
+    after a contained fault in an application's own recovery landing,
+    which 2.1.x cannot fix.
+
+ -- Greg Burd <greg@burd.me>  Wed, 02 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.8-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: fixes only.  ABI-compatible with
