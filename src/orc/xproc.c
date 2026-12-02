@@ -2699,26 +2699,43 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	(void)xtc_loop_run(loop);
 
 	/*
-	 * The root has exited.  Stop the reader and WAIT FOR IT TO FINISH
-	 * before freeing what it reads through.
+	 * The root has exited.  Stop the reader, and do not free what it
+	 * reads through until it has certainly finished with it.
 	 *
-	 * The stop flag alone does not reach a thread parked in recv, so the
-	 * socket is shut down first: that is what returns the blocked recv,
-	 * and it is done HERE rather than left to the caller's closesocket
-	 * because the wait below must not depend on the caller.  The wait is
-	 * then untimed.  A bounded wait whose result was discarded -- what
-	 * this did -- let a reader still inside recv outlive the free of
-	 * `rctxp`, so the thread wrote r->stop and r->root through a dangling
-	 * pointer once the caller's closesocket finally woke it.
+	 * The stop flag alone does not reach a thread parked in recv, and on
+	 * Windows nothing short of closesocket reliably returns one: shutdown
+	 * is not documented to unblock a recv already in progress, and an
+	 * untimed wait on that promise DEADLOCKS (measured on santorini: the
+	 * smoke gate's xproc case hung for over an hour).  The socket cannot
+	 * be closed here either, because the caller owns it and closes it
+	 * after this returns.
+	 *
+	 * So the wait stays bounded, and the context is LEAKED if it expires.
+	 * That is the trade the original code got backwards: it waited one
+	 * second, discarded the result, and freed anyway, so a reader still
+	 * inside recv wrote through a dangling pointer once the caller's
+	 * closesocket woke it.  One abandoned 40-byte block in a process
+	 * that is about to _exit costs nothing; a write into freed memory is
+	 * a bug.  The parent-gone flag it also wrote through is file-scope
+	 * now (see win_reader_thread), so no pointer into this frame escapes
+	 * either way.
 	 */
 	if (rctxp != NULL)
 		xtc_atomic_store_i32(&rctxp->stop, 1, xtc_mo_seq_cst);
 	if (reader != NULL) {
 		(void)shutdown((SOCKET)ctrl_fd, SD_BOTH);
-		(void)WaitForSingleObject(reader, INFINITE);
+		if (WaitForSingleObject(reader, 5000) == WAIT_OBJECT_0) {
+			if (rctxp != NULL) __os_free(rctxp);
+		} else {
+			xtc_logf(XTC_LOG_WARN,
+			    "xtc_xproc child: the control reader did not stop; "
+			    "abandoning its context rather than freeing memory "
+			    "it may still write");
+		}
 		CloseHandle(reader);
+	} else if (rctxp != NULL) {
+		__os_free(rctxp);   /* the thread never started */
 	}
-	if (rctxp) __os_free(rctxp);
 	xtc_loop_destroy(loop);
 	return exit_code;
 }
