@@ -1228,13 +1228,12 @@ xtc_fs_mkstemp(char *tmpl, int *out_fd)
 #if defined(XTC_HAVE_MKOSTEMP)
 	fd = mkostemp(tmpl, O_CLOEXEC);            /* XTC_BLOCKING_OK */
 #else
-	/* No mkostemp under this platform's headers (FreeBSD hides it
-	 * behind __BSD_VISIBLE, which _XOPEN_SOURCE 700 turns off).  The
-	 * flag goes on afterwards, so a concurrent fork+exec in the window
-	 * between the two calls inherits the descriptor.  Short of
-	 * generating the name ourselves and opening O_EXCL | O_CLOEXEC,
-	 * which duplicates mkstemp's name generation, that window cannot be
-	 * closed from here. */
+	/* No mkostemp under this platform's headers.  The flag goes on
+	 * afterwards, so a concurrent fork+exec in the window between the
+	 * two calls inherits the descriptor.  Short of generating the name
+	 * ourselves and opening O_EXCL | O_CLOEXEC, which duplicates
+	 * mkstemp's name generation, that window cannot be closed from
+	 * here.  No libc libxtc targets takes this path today. */
 	fd = mkstemp(tmpl);                        /* XTC_BLOCKING_OK */
 	if (fd >= 0)
 		(void)fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);

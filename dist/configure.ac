@@ -319,13 +319,17 @@ AC_CHECK_HEADER([execinfo.h],
   [xtc_have_execinfo=no])
 
 # mkostemp(template, O_CLOEXEC): mkstemp with open(2) flags, so a
-# temporary file is close-on-exec from the moment it exists.  Present in
-# glibc, musl and illumos libc under the feature macros xtc_int.h sets,
-# but NOT on FreeBSD, which hides it behind __BSD_VISIBLE and so behind
-# _XOPEN_SOURCE 700.  Without it xtc_fs_mkstemp sets FD_CLOEXEC after
-# the open, leaving a window a concurrent exec can inherit through.
-# The test compiles under the same macros os_file.c does, so a libc that
-# has the symbol but does not DECLARE it there counts as absent.
+# temporary file is close-on-exec from the moment it exists.  Every libc
+# libxtc targets declares it under the feature macros xtc_int.h sets (it
+# is behind __BSD_VISIBLE on the BSDs and __EXTENSIONS__ on illumos, both
+# of which xtc_int.h defines), but it is not in POSIX, so probe rather
+# than assume; without it xtc_fs_mkstemp sets FD_CLOEXEC after the open
+# and leaves a window a concurrent exec can inherit through.
+#
+# NB: the test takes the function's ADDRESS.  A plain call would only
+# WARN about a missing declaration under clang and under gcc before 14,
+# so the link would succeed against the libc symbol and the probe would
+# answer yes on a platform where os_file.c cannot see the prototype.
 AC_MSG_CHECKING([for mkostemp under the libxtc feature macros])
 AC_LINK_IFELSE([AC_LANG_PROGRAM(
   [[#ifndef _XOPEN_SOURCE
@@ -334,18 +338,26 @@ AC_LINK_IFELSE([AC_LANG_PROGRAM(
     #ifndef _DEFAULT_SOURCE
     # define _DEFAULT_SOURCE 1
     #endif
+    #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+    # define _DARWIN_C_SOURCE 1
+    #endif
+    #if defined(__FreeBSD__) || defined(__DragonFly__) || \
+        defined(__NetBSD__) || defined(__OpenBSD__)
+    # ifndef __BSD_VISIBLE
+    #  define __BSD_VISIBLE 1
+    # endif
+    #endif
     #if (defined(__sun) || defined(__illumos__)) && !defined(__EXTENSIONS__)
     # define __EXTENSIONS__ 1
     #endif
     #if defined(__linux__) && !defined(_GNU_SOURCE)
     # define _GNU_SOURCE
     #endif
-    #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
-    # define _DARWIN_C_SOURCE
-    #endif
     #include <stdlib.h>
     #include <fcntl.h>]],
-  [[char t[] = "/tmp/xtcXXXXXX"; return mkostemp(t, O_CLOEXEC) < 0;]])],
+  [[char t[] = "/tmp/xtcXXXXXX";
+    int (*fp)(char *, int) = mkostemp;
+    return fp(t, O_CLOEXEC) < 0;]])],
   [AC_DEFINE([XTC_HAVE_MKOSTEMP], 1,
      [Define to 1 if mkostemp() is declared under the libxtc feature macros])
    AC_MSG_RESULT([yes])],

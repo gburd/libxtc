@@ -620,15 +620,6 @@ A program that relied on a child inheriting one of them must now clear
 .Dv FD_CLOEXEC
 itself after the open, or the child's reads of the descriptor fail with
 .Er EBADF .
-On FreeBSD, which has no
-.Xr mkostemp 3
-under the feature macros libxtc compiles with, the flag goes onto an
-.Fn xtc_fs_mkstemp
-descriptor just after the
-.Xr mkstemp 3
-rather than in it, so a concurrent
-.Xr exec 3
-on another thread can still inherit a temporary file.
 .Sh AUTHORS
 .An The XTC Project
 .Sh CAVEATS
