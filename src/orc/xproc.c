@@ -2702,35 +2702,41 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	 * The root has exited.  Stop the reader, and do not free what it
 	 * reads through until it has certainly finished with it.
 	 *
-	 * The stop flag alone does not reach a thread parked in recv, and on
-	 * Windows nothing short of closesocket reliably returns one: shutdown
-	 * is not documented to unblock a recv already in progress, and an
-	 * untimed wait on that promise DEADLOCKS (measured on santorini: the
-	 * smoke gate's xproc case hung for over an hour).  The socket cannot
-	 * be closed here either, because the caller owns it and closes it
-	 * after this returns.
+	 * The wait is bounded at one second, as it always was, and NOTHING
+	 * here tries to cut short a recv the reader is already blocked in.
+	 * Two attempts at that were both worse, measured on santorini:
 	 *
-	 * So the wait stays bounded, and the context is LEAKED if it expires.
-	 * That is the trade the original code got backwards: it waited one
-	 * second, discarded the result, and freed anyway, so a reader still
-	 * inside recv wrote through a dangling pointer once the caller's
-	 * closesocket woke it.  One abandoned 40-byte block in a process
-	 * that is about to _exit costs nothing; a write into freed memory is
-	 * a bug.  The parent-gone flag it also wrote through is file-scope
-	 * now (see win_reader_thread), so no pointer into this frame escapes
-	 * either way.
+	 *   - shutdown(SD_BOTH) plus an untimed wait DEADLOCKS.  Windows
+	 *     documents shutdown as ending further transmission, not as
+	 *     returning a recv already in progress; only closesocket reliably
+	 *     does that, and the socket belongs to the caller, which closes
+	 *     it after this returns.  The smoke gate's xproc case hung for
+	 *     over an hour.
+	 *   - Even bounded, a LONGER wait changes behaviour: with the reader
+	 *     still in recv the wait always runs to its limit, so the bound is
+	 *     added to every child's exit latency.  Five seconds pushed the
+	 *     smoke gate's own five-second wait for a DOWN past its deadline.
+	 *
+	 * So the wait is left alone and what changes is the FREE: the context
+	 * is abandoned when the wait expires.  That is the trade the original
+	 * had backwards -- it waited, discarded the result, and freed anyway,
+	 * so a reader still inside recv wrote through a dangling pointer once
+	 * the caller's closesocket woke it.  One abandoned 40-byte block in a
+	 * process about to _exit costs nothing; a write into freed memory is
+	 * a bug.  The parent-gone flag the thread also writes is file-scope
+	 * now (see win_reader_thread), so no pointer into this frame reaches
+	 * it either way.
 	 */
 	if (rctxp != NULL)
 		xtc_atomic_store_i32(&rctxp->stop, 1, xtc_mo_seq_cst);
 	if (reader != NULL) {
-		(void)shutdown((SOCKET)ctrl_fd, SD_BOTH);
-		if (WaitForSingleObject(reader, 5000) == WAIT_OBJECT_0) {
+		if (WaitForSingleObject(reader, 1000) == WAIT_OBJECT_0) {
 			if (rctxp != NULL) __os_free(rctxp);
 		} else {
 			xtc_logf(XTC_LOG_WARN,
-			    "xtc_xproc child: the control reader did not stop; "
-			    "abandoning its context rather than freeing memory "
-			    "it may still write");
+			    "xtc_xproc child: the control reader is still "
+			    "blocked; abandoning its context rather than "
+			    "freeing memory it may still write");
 		}
 		CloseHandle(reader);
 	} else if (rctxp != NULL) {
