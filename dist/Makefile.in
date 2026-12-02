@@ -1207,6 +1207,11 @@ bench_par: $(srcdir)/../bench/bench_par.c $(STATIC_LIB)
 		-o $@ $(srcdir)/../bench/bench_par.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
+bench_par_contended: $(srcdir)/../bench/bench_par_contended.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DHAVE_CONTENDED \
+		-o $@ $(srcdir)/../bench/bench_par_contended.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
 bench_sync_offloop: $(srcdir)/../bench/bench_sync_offloop.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../bench/bench_sync_offloop.c \

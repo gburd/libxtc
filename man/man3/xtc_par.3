@@ -117,6 +117,9 @@ is what keeps a compute pool off Windows's EcoQoS, and on Apple Silicon
 it is the only way to bias onto the performance cores, since
 .Fa cpus
 cannot pin there.
+.It Va contended_ns , Va spin_contended_ns
+the contended window (2.6):
+.Sx THE CONTENDED WINDOW .
 .El
 .Pp
 One dispatch runs at a time: a second
@@ -224,8 +227,9 @@ chunks, steals, pool-thread joins, late wakes (a thread that woke after
 the work ran out), spin hits, sleeps, the caller's sleeps, and the time
 inside
 .Fn xtc_par_run ,
-of it after the caller's last chunk, the pool threads' busy time, and
-the dispatches made on a loop thread.
+of it after the caller's last chunk, the pool threads' busy time, the
+dispatches made on a loop thread, and the preemptions a poller saw
+.Pq Sx THE CONTENDED WINDOW .
 .Pp
 .Fn xtc_inspect_pars
 calls
@@ -236,6 +240,61 @@ the pool's name and id, the worker, its CPU, its state (idle, parked,
 running) and counters.
 .Xr xtc_dump 3
 lists the same workers.
+.Sh THE CONTENDED WINDOW
+A thread that polls for
+.Va spin_ns
+on a core another process wants competes with that process for the core
+and loses the scheduler's wake credit, so on a shared core a SHORT poll
+is faster; on a quiet one the long poll is what catches the next
+dispatch without a futex round trip.
+The pool tells the two apart at run time.
+When a poller sees a gap of 200 us between two clock reads it lost its
+core, and it marks the POOL contended for
+.Va contended_ns
+.Pq negative: 1 s, the default; 0: the window off, as in 2.5 ;
+for that long EVERY thread of the pool, not only the one that saw the
+gap, polls
+.Va spin_contended_ns
+.Pq negative: Va spin_ns No / 6; 0: sleep at once
+before it sleeps.
+A pool with
+.Va spin_ns
+at or below 0 does not poll, so its window is off whatever
+.Va contended_ns
+says.
+.Va preempts
+of
+.Fn xtc_par_stats
+counts the gaps seen, with the window on or off, so a caller can see
+whether its cores are shared at all.
+.Pp
+The window pays only above about 50 us of work per dispatch, and it is
+measured, not asserted.
+On a 32-vCPU c7i (Xeon, Linux 6.12), 8 pinned workers, dispatches split
+into 8 chunks per worker, gaps between dispatches of 4 us with one in
+three drawn from [32, 256] us, a busy loop pinned to one pool CPU, and
+.Va spin_ns
+at 300 us, against the same pool without the window (medians of 8
+interleaved rounds, dispatches per second):
+.Bl -column "work/dispatch" "shared" "quiet" -offset indent
+.It Em work/dispatch Ta Em shared Ta Em quiet
+.It 20 us Ta -12.4% Ta -0.1%
+.It 50 us Ta +11.6% Ta -0.2%
+.It 100 us Ta +22.0% Ta -0.1%
+.It 200 us Ta +48.6% Ta -0.2%
+.El
+.Pp
+Below the crossover between 40 and 50 us a short poll loses on a shared
+core AND on a quiet one (at 20 us, a fixed 50 us poll measures -10.9%
+shared and -31.0% quiet against a fixed 300 us one), so there is nothing
+there for the window to switch to and it should be turned off
+.Pq Va contended_ns No 0 .
+At the default
+.Va spin_ns
+the window is a no-op in both directions, since
+.Va spin_ns
+/ 6 is already a short poll: it matters to a caller that asked for a
+long one.
 .Sh PINNING
 Pinning a pool thread to a core means it cannot leave that core when
 another process wants it.
@@ -347,4 +406,7 @@ xtc_par_destroy(pool);
 .Xr xtc_sync 3 ,
 .Xr xtc_thread 3
 .Sh HISTORY
-Added in libxtc 2.4.
+Appeared in libxtc 2.4.
+The contended window
+.Pq Va contended_ns , Va spin_contended_ns , No and Va preempts
+appeared in libxtc 2.6.

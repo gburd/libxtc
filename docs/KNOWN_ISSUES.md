@@ -497,6 +497,70 @@ written again.  There is no `xtc_aio_pwriten`: nothing has asked for one,
 and writes at several offsets in one park would need their own durability
 story.
 
+## CHANGED (2.6): a contended poll window for `xtc_par`
+
+`xtc_par`'s poll before a pool thread sleeps was a fixed `spin_ns`, so
+one value had to serve two cases that want opposite answers.  A thread
+polling on a core another process wants competes with that process for
+the core and loses the scheduler's wake credit, so on a shared core a
+short poll is faster; on a quiet core the long poll is what catches the
+next dispatch without a futex round trip.  A consumer that moved its own
+pool onto `xtc_par` measured about 5% slower decode on a shared core as
+a result (davros, report 33).
+
+2.6 makes the pool tell the two apart at run time.  When a poller sees a
+200 ns-scale gap (`PAR_PREEMPT_NS`, 200 us) between two clock reads it
+lost its core, and it marks the POOL contended for `opts.contended_ns`
+(negative: 1 s, the default; 0: the window off and every poll `spin_ns`,
+exactly 2.5's behaviour).  While that window is open every thread of the
+pool, not only the one that saw the gap, polls `opts.spin_contended_ns`
+(negative: `spin_ns / 6`; 0: sleep at once).  `xtc_par_stats_t.preempts`
+counts the gaps seen, window on or off, so a caller can see whether its
+cores are shared at all.
+
+**The window pays only above about 50 us of work per dispatch, and a
+caller below that should turn it off.**  Measured on a 32-vCPU c7i
+(Linux 6.12), 8 pinned workers, 8 chunks per worker, gaps of 4 us with
+one in three drawn from [32, 256] us, a busy loop pinned to one pool
+CPU, `spin_ns` 300 us, against the same pool without the window
+(medians of 8 interleaved rounds, dispatches per second):
+
+| work per dispatch | shared core | quiet cores |
+|---|---|---|
+| 20 us | **-12.4%** | -0.1% |
+| 50 us | +11.6% | -0.2% |
+| 100 us | +22.0% | -0.1% |
+| 200 us | +48.6% | -0.2% |
+
+The crossover is between 40 and 50 us.  Below it a short poll loses on a
+shared core as well as a quiet one (at 20 us a fixed 50 us poll measures
+-10.9% shared and -31.0% quiet against a fixed 300 us one), so there is
+nothing for the window to switch to and `contended_ns = 0` is the right
+setting.  Above it the gain is well past the 5% the report asked for.
+
+The window is ON by default, and that cannot regress an existing caller:
+it needs a long poll to have anything to shorten, and at the default
+`spin_ns` (100 us) `spin_ns / 6` is already short, so base and window
+measure the same in both directions (quiet -1.1%/+0.3%, shared
++2.9%/-0.8% at 20 and 200 us, every range overlapping).  A 2.5-sized
+`xtc_par_opts_t` gets the default.
+
+One thing inside `par_spin` changed to make the signal exist at all.
+The clock was read only on the poll's timeout path, and the thread that
+loses its core is precisely the one whose next readiness check succeeds
+(it comes back to a dispatch published while it was off the CPU), so it
+returned before measuring the gap it had just suffered: `preempts` was 0
+to 4 per 2000 dispatches where the gaps themselves happened hundreds of
+times.  The clock is now read on the way OUT of a poll that lasted
+longer than its first batch of 64 checks.  That costs one clock read per
+such poll, and it is what the measured 0-to-16 difference in `preempts`
+(quiet against shared) rests on.
+
+`xtc_par_set_spin`, the report's alternative, is NOT added: the window
+meets the case without it, and a setter would hand the caller a knob it
+would have to drive from the same signal the pool already has, on a
+cadence it cannot know, with its write racing every poller's read.
+
 ## CHANGED (2.6): an exposition scale for counters and gauges
 
 `xtc_hist_set_scale` gave a histogram an exposition factor, but a

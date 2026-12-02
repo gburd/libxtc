@@ -60,6 +60,12 @@
  *	  128 PAR_LOOP_FINI     a loop's destroy does not end the dispatches
  *	                        of its procs parked in fn, so the pool stays
  *	                        "running" for good.
+ *	  215 PAR_CONTENDED_STICKY a pool marked contended never leaves the
+ *	                        window, so one lost core pins every later
+ *	                        wait to the short poll.
+ *	  216 PAR_CONTENDED_NOSET a poller that sees the gap counts it but
+ *	                        never marks the pool, so the window never
+ *	                        opens for the other threads.
  *
  *	Known blind spots (mutants that pass this test, and why that is
  *	acceptable).  A worker that parks without the Dekker re-check, or
@@ -92,6 +98,7 @@
 
 int __xtc_par_sim_violations(void); /* par.c, test-only */
 uint64_t __xtc_par_sim_straddles(void);
+int64_t __xtc_par_sim_window(xtc_par_t *p, int64_t now, int preempt);
 #define ROUNDS 40
 #define MAXN 600
 
@@ -367,6 +374,110 @@ run_kill_seed(uint64_t seed, int teardown)
 	    -1;
 }
 
+/*
+ * The contended window (2.6), seed-driven.  par_spin reads the POOL
+ * clock, which is the host's by design, so the window cannot be reached
+ * by running a sim dispatch; the test drives its state machine through
+ * __xtc_par_sim_window with times drawn from the seed instead.  Three
+ * properties, each one plant's target:
+ *
+ *   (1) a pool with no preemption polls spin_ns;
+ *   (2) a preemption at t opens the window: a wait in [t, t + contended_ns)
+ *       polls spin_contended_ns;
+ *   (3) and the window CLOSES: a wait at or after t + contended_ns polls
+ *       spin_ns again (215 makes the mark stick), while a preemption
+ *       inside the window extends it (216 never opens one at all).
+ *
+ * Returns 0, or -1 after printing which property failed.
+ */
+static int
+window_seed(uint64_t seed)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	xtc_par_t *p = NULL;
+	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	int64_t spin = 300 * 1000, win = 1000 * 1000 * 1000;
+	int64_t shrt = spin / 6, t, b;
+	int rc = 0;
+
+	xtc_sim_activate(seed);
+	o.n_workers = 2 + (int)xtc_sim_rand(7);
+	o.spin_ns = spin;
+	o.contended_ns = win;
+	/* Draw the time the first preemption lands at, and the offsets the
+	 * waits start at, from the seed. */
+	t = (int64_t)xtc_sim_rand(1000000) * 1000 + 1;
+	xtc_sim_deactivate();
+	if (xtc_par_create(&o, &p) != XTC_OK) {
+		printf("  window: FAIL (xtc_par_create)\n");
+		return -1;
+	}
+
+	/* (1) quiet: the full poll. */
+	if ((b = __xtc_par_sim_window(p, t, 0)) != spin) {
+		printf("  window: FAIL (a quiet pool polls %lld, want %lld)\n",
+		    (long long)b, (long long)spin);
+		rc = -1;
+	}
+	/* (2) a preemption opens the window, for every thread. */
+	if ((b = __xtc_par_sim_window(p, t, 1)) != shrt) {
+		printf("  window: FAIL (a preemption opened no contended "
+		       "window: the poll is %lld, want %lld)\n",
+		    (long long)b, (long long)shrt);
+		rc = -1;
+	}
+	if ((b = __xtc_par_sim_window(p, t + win - 1, 0)) != shrt) {
+		printf("  window: FAIL (the window closed early: the poll "
+		       "%lld ns before its end is %lld, want %lld)\n",
+		    (long long)1, (long long)b, (long long)shrt);
+		rc = -1;
+	}
+	/* (3) and it closes. */
+	if ((b = __xtc_par_sim_window(p, t + win, 0)) != spin) {
+		printf("  window: FAIL (the contended window never cleared: "
+		       "the poll at its end is %lld, want %lld)\n",
+		    (long long)b, (long long)spin);
+		rc = -1;
+	}
+	/* A preemption inside a window extends it from the new time. */
+	(void)__xtc_par_sim_window(p, t + win + 1, 1);
+	if ((b = __xtc_par_sim_window(p, t + 2 * win, 0)) != shrt) {
+		printf("  window: FAIL (a preemption did not extend the "
+		       "window: the poll is %lld, want %lld)\n",
+		    (long long)b, (long long)shrt);
+		rc = -1;
+	}
+	if ((b = __xtc_par_sim_window(p, t + 2 * win + 2, 0)) != spin) {
+		printf("  window: FAIL (the contended window never cleared "
+		       "after the second preemption: the poll is %lld, want "
+		       "%lld)\n", (long long)b, (long long)spin);
+		rc = -1;
+	}
+	/* Every gap is counted whether or not the window is on. */
+	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 2) {
+		printf("  window: FAIL (preempts=%llu, want 2)\n",
+		    (unsigned long long)st.preempts);
+		rc = -1;
+	}
+	xtc_par_destroy(p);
+
+	/* contended_ns 0 turns it off: every poll is spin_ns, as in 2.5. */
+	o.contended_ns = 0;
+	if (xtc_par_create(&o, &p) != XTC_OK) {
+		printf("  window: FAIL (xtc_par_create, window off)\n");
+		return -1;
+	}
+	(void)__xtc_par_sim_window(p, t, 1);
+	if ((b = __xtc_par_sim_window(p, t, 0)) != spin) {
+		printf("  window: FAIL (contended_ns 0 still shortened the "
+		       "poll to %lld, want %lld)\n",
+		    (long long)b, (long long)spin);
+		rc = -1;
+	}
+	xtc_par_destroy(p);
+	return rc;
+}
+
 /* Noise fibers that run while a dispatch yields. */
 static void
 noise(void *arg)
@@ -449,6 +560,13 @@ main(int argc, char **argv)
 		}
 	}
 	strad0 = __xtc_par_sim_straddles() - strad0;
+	for (s = base; s < base + count; s++)
+		if (window_seed(0x9E3779B97F4A7C15ull * (s + 1)) != 0) {
+			printf("  seed %llu: FAIL (the contended window)\n",
+			    (unsigned long long)(s + 1));
+			fails++;
+			break;
+		}
 	for (s = base; s < base + count; s++) {
 		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1), 1);
 		if (rc != 0) {
@@ -496,7 +614,8 @@ main(int argc, char **argv)
 	}
 	printf("OK: xtc_par under DST -- %llu seeds x %d dispatches, every "
 	       "item ran once, %llu late joins, %llu steals, %llu "
-	       "straddles, every seed replays\n",
+	       "straddles, the contended window opens and closes, every "
+	       "seed replays\n",
 	    (unsigned long long)count, ROUNDS, (unsigned long long)late,
 	    (unsigned long long)steals, (unsigned long long)strad0);
 	return 0;

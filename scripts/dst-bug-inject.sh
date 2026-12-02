@@ -200,6 +200,8 @@ write_cases() {
 		"104;test_sim_par;0;1;(a dispatching fiber that died in fn|a worker ran fn on a dead dispatch's arg)" \
 		"105;test_sim_par;0;1;a worker ran fn on a dead dispatch's arg" \
 		"128;test_sim_par;0;1;parked in fn" \
+		"215;test_sim_par;0;1;the contended window never cleared" \
+		"216;test_sim_par;0;1;a preemption opened no contended window" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		> "$1"
 }
@@ -274,6 +276,16 @@ write_cases() {
 #               its park is kept and its next park consumes it (davros 29.6)
 # 201 WAKE_NOCONSUME proc.c: a stored wake is reported but never cleared
 #               -> a stored wake ends exactly one park, not every later one
+# 215 PAR_CONTENDED_STICKY par.c reads the contended mark as a flag, not a
+#               deadline -> a window a preemption opened closes again
+# 216 PAR_CONTENDED_NOSET a poller that sees the gap counts it but marks no
+#               window -> a preemption shortens every thread's poll, not
+#               only the poller's.  The window is driven by the POOL clock,
+#               which par_now reads from the host by design, so a sim
+#               dispatch cannot advance it (and a sim pool has no threads to
+#               poll at all): the state machine is a pure function of (the
+#               last preemption, now), and test_sim_par drives it through
+#               __xtc_par_sim_window with seeded times.
 # 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
 #               gauge's raw integer, ignoring xtc_metrics_set_scale's
 #               factor -> a scrape reads what the metric's unit says

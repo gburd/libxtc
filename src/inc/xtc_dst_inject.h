@@ -842,4 +842,24 @@
  */
 #define XTC_DST_BUG_METRICS_SCALE_LOSSY 214
 
+/*
+ * 215 PAR_CONTENDED_STICKY: an xtc_par pool marked contended never
+ * leaves the window -- the state machine reads the mark as a flag
+ * instead of comparing its deadline to now -- so one lost core at any
+ * point in the process's life pins every later wait of that pool to the
+ * SHORT poll, and a quiet host silently runs the shared-core policy
+ * (test_sim_par: "the contended window never cleared").
+ */
+#define XTC_DST_BUG_PAR_CONTENDED_STICKY 215
+
+/*
+ * 216 PAR_CONTENDED_NOSET: a poller that sees the gap counts the
+ * preemption but never marks the pool, so the window never opens and
+ * only the thread that lost its core shortens anything -- 2.5's
+ * behaviour with a counter bolted on, which is exactly the half of the
+ * report that a per-thread reaction does not fix (test_sim_par: "a
+ * preemption opened no contended window").
+ */
+#define XTC_DST_BUG_PAR_CONTENDED_NOSET 216
+
 #endif /* XTC_DST_INJECT_H */

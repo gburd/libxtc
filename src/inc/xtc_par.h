@@ -65,9 +65,32 @@ typedef struct xtc_par_opts {
 	                                * 0 (XTC_QOS_DEFAULT) leaves them as the
 	                                * system decides.  See xtc_thread_set_qos
 	                                * (xtc_thread.h). */
+	/*
+	 * The contended window (2.6).  A thread that polls for spin_ns on a
+	 * core another process wants competes with it for that core and
+	 * loses the scheduler's wake credit, so on a shared core a SHORT
+	 * poll is faster, while on a quiet one a long poll is what catches
+	 * the next dispatch without a futex round trip.  The pool tells the
+	 * two apart at run time: when a poller sees a gap between two clock
+	 * reads that means it lost its core, it marks the POOL contended for
+	 * contended_ns, and for that long every thread polls
+	 * spin_contended_ns instead of spin_ns.
+	 *
+	 *   contended_ns         < 0: 1 s (the default); 0: the window off,
+	 *                        and every poll is spin_ns as it was in 2.5.
+	 *   spin_contended_ns    < 0: spin_ns / 6; 0: sleep at once while
+	 *                        contended.
+	 * A pool with spin_ns <= 0 does not poll at all, so its window is
+	 * off whatever contended_ns says.  xtc_par_stats_t.preempts counts
+	 * the gaps seen, with the window on or off.
+	 */
+	int64_t     contended_ns;
+	int64_t     spin_contended_ns;
 } xtc_par_opts_t;
 
-#define XTC_PAR_OPTS_INIT { .size = sizeof(xtc_par_opts_t), .spin_ns = -1 }
+#define XTC_PAR_OPTS_INIT \
+	{ .size = sizeof(xtc_par_opts_t), .spin_ns = -1, .contended_ns = -1, \
+	  .spin_contended_ns = -1 }
 
 /*
  * PUBLIC: int  xtc_par_create __P((const xtc_par_opts_t *, xtc_par_t **));
@@ -135,6 +158,9 @@ typedef struct xtc_par_stats {
 	int64_t  busy_ns;       /* pool threads' time inside dispatches */
 	uint64_t loop_dispatches; /* of dispatches, made on a loop thread
 	                           * (each stalled that loop's fibers) */
+	uint64_t preempts;      /* 2.6: gaps a poller saw that mean it lost
+	                         * its core (the contended window's trigger,
+	                         * counted whether or not it is on) */
 } xtc_par_stats_t;
 
 #define XTC_PAR_STATS_INIT { .size = sizeof(xtc_par_stats_t) }

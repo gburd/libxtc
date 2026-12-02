@@ -229,13 +229,115 @@ test_steal_busy_core(const MunitParameter p[], void *d)
 	free(c);
 	return MUNIT_OK;
 }
+/*
+ * The contended window, end to end on real threads (the DST side drives
+ * its state machine directly; this is the half that proves a pool
+ * running on a shared core actually reaches it).  Two pools of the same
+ * shape, one with a busy loop pinned to a CPU it holds and one without,
+ * each polling 2 ms with a gap between dispatches so its threads poll
+ * there.  The property: the trigger DISCRIMINATES -- the shared pool
+ * sees preemptions the quiet one does not.
+ *
+ * It is asserted as a comparison, not as two absolutes, because neither
+ * absolute is a property of the code.  This host is shared (CI runs
+ * tests in parallel), so a quiet pool can legitimately lose a core to
+ * something else, and a hog the kernel never runs opposite a pool thread
+ * produces no gap at all.  A round where neither pool saw one is no
+ * evidence either way, so the test asks for more rounds instead of
+ * failing, and skips if the host never produces the observation.
+ */
+static uint64_t
+preempts_of(const int *cpus, int hog_cpu, struct cover *c)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_t *pool;
+	pthread_t th;
+	int r, i;
+
+	o.n_workers = 4;
+	o.cpus = cpus;
+	o.spin_ns = 2 * 1000 * 1000;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
+	if (hog_cpu >= 0) {
+		cpu_set_t s;
+		xtc_atomic_store_i32(&g_hog_stop, 0, xtc_mo_relaxed);
+		munit_assert_int(pthread_create(&th, NULL, hog, NULL), ==, 0);
+		CPU_ZERO(&s);
+		CPU_SET(hog_cpu, &s);
+		(void)pthread_setaffinity_np(th, sizeof s, &s);
+	}
+	for (r = 0; r < 300; r++) {
+		for (i = 0; i < 256; i++)
+			c->hits[i] = 0;
+		munit_assert_int(xtc_par_run(pool, cover_fn, c, 256, 4), ==,
+		    XTC_OK);
+		for (i = 0; i < 256; i++)
+			munit_assert_int(c->hits[i], ==, 1);
+		/* A gap, so the threads poll between dispatches. */
+		(void)xtc_thrd_sleep_ns(200 * 1000);
+	}
+	if (hog_cpu >= 0) {
+		xtc_atomic_store_i32(&g_hog_stop, 1, xtc_mo_relaxed);
+		(void)pthread_join(th, NULL);
+	}
+	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
+	xtc_par_destroy(pool);
+	return st.preempts;
+}
+
+static MunitResult
+test_contended_window(const MunitParameter p[], void *d)
+{
+	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
+	struct cover *c = calloc(1, sizeof *c);
+	uint64_t hogged, quiet;
+	int cpus[3], i, n, try;
+
+	(void)p;
+	(void)d;
+	n = xtc_topology(t, 64);
+	if (n < 4 || xtc_thread_set_cpus(&t[0].cpu, 1) != XTC_OK) {
+		free(c);
+		return MUNIT_SKIP;
+	}
+	for (i = 0; i < 3; i++)
+		cpus[i] = t[i + 1].cpu;
+	c->spin_ns = 2000;
+	for (try = 0; try < 4; try++) {
+		hogged = preempts_of(cpus, cpus[2], c);
+		quiet = preempts_of(cpus, -1, c);
+		if (hogged > quiet) {
+			free(c);
+			return MUNIT_OK;
+		}
+	}
+	free(c);
+	/* Four rounds and the shared pool never out-saw the quiet one: the
+	 * host did not produce the observation (a hog the kernel never ran
+	 * opposite a pool thread, or a host so busy both pools lose cores
+	 * equally).  Not a verdict on the code. */
+	munit_logf(MUNIT_LOG_INFO,
+	    "no preemption difference on this host (shared %llu, quiet %llu)",
+	    (unsigned long long)hogged, (unsigned long long)quiet);
+	return MUNIT_SKIP;
+}
 #else
+/* Both of the above pin the hog with pthread_setaffinity_np. */
 static MunitResult
 test_steal_busy_core(const MunitParameter p[], void *d)
 {
 	(void)p;
 	(void)d;
-	return MUNIT_SKIP; /* pins the hog with pthread_setaffinity_np */
+	return MUNIT_SKIP;
+}
+
+static MunitResult
+test_contended_window(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
 }
 #endif
 
@@ -882,6 +984,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/many", test_many, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/steal_busy_core", test_steal_busy_core, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/contended_window", test_contended_window, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/api", test_api, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fiber_exit", test_fiber_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE,
