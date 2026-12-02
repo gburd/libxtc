@@ -3375,6 +3375,41 @@ test_xproc_body_kill_ends_process(const MunitParameter p[], void *d)
  * came.
  */
 
+/*
+ * WHERE THESE TWO CASES RUN, and why they are not portable.
+ *
+ * Both fill a process's descriptor table and then send that process a
+ * descriptor, which is the only way to reach the MSG_CTRUNC path from
+ * the public API.  That is a kernel behaviour, and it is not the same
+ * everywhere:
+ *
+ *   Linux 6.12: recvmsg reports MSG_CTRUNC, returns the data segment it
+ *     was asked for, and leaves the rest of the frame queued.  Measured
+ *     with a plain socketpair and no libxtc
+ *     (.agent/p171/probe/fix-xproc/ctrunc.c).  This is the condition the
+ *     fix is about.
+ *
+ *   FreeBSD 15.1: the receiving process WEDGES IN THE KERNEL.  Measured
+ *     on nuc: one thread spinning in soreceive <- sys_recvmsg in R state
+ *     for 88 minutes, a second thread stuck in exit1/sigexit waiting to
+ *     single-thread, and SIGKILL pending but never delivered because the
+ *     recvmsg thread reaches no suspension point.  The process cannot be
+ *     reaped without a reboot.  Evidence (procstat -kk / -f, the
+ *     sysctls, the run log): .agent/p171/fbsd-hang/evidence.txt.
+ *
+ * So these run only where the Linux behaviour has been MEASURED.  A new
+ * platform is opted in deliberately, by measuring it first, rather than
+ * by default -- a test that can leave an unkillable process behind is
+ * not one to run speculatively on a host nobody is watching.  The
+ * library fix itself is portable and unconditional; what is
+ * platform-specific is only the ability to provoke the condition.
+ */
+#if defined(__linux__)
+#  define XPROC_CAN_TEST_FD_LIMIT 1
+#else
+#  define XPROC_CAN_TEST_FD_LIMIT 0
+#endif
+
 /* What the fd-limit child reports in its exit code. */
 #define FL_SURVIVED      0    /* lost the fd frame, got the next message */
 #define FL_NO_LIMIT     90    /* could not fill the table: SKIP */
@@ -3510,6 +3545,12 @@ test_xproc_frame_io_survived(const MunitParameter p[], void *d)
 	struct fl_ctx c;
 	(void)p; (void)d;
 
+	if (!XPROC_CAN_TEST_FD_LIMIT) {
+		/* Provoking this needs a receiver at RLIMIT_NOFILE, which
+		 * wedges the kernel on FreeBSD 15.1 (unkillable process; see
+		 * the comment above this case).  SKIP rather than risk it. */
+		return MUNIT_SKIP;
+	}
 	memset(&c, 0, sizeof c);
 	munit_assert_int(xtc_xproc_register_entry("fl_root", fl_child_root),
 	    ==, XTC_OK);
@@ -3771,6 +3812,8 @@ test_xproc_frame_io_relay(const MunitParameter p[], void *d)
 	struct fr_ctx c;
 	(void)p; (void)d;
 
+	if (!XPROC_CAN_TEST_FD_LIMIT)
+		return MUNIT_SKIP;   /* as /frame_io_survived: the kernel */
 	memset(&c, 0, sizeof c);
 	munit_assert_int(xtc_xproc_register_entry("fr_root", fr_child_root),
 	    ==, XTC_OK);

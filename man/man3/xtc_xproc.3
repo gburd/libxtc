@@ -230,6 +230,32 @@ is delivered as usual.  Only a delivery that fails for some other reason,
 which means the receiver is really gone, retires the relay for the rest
 of the child's life.
 .Pp
+KEEP FD HEADROOM IN A PROCESS THAT RECEIVES DESCRIPTORS.  Sending a
+descriptor to a process whose fd table is FULL is a bad idea everywhere
+and is unsurvivable on one platform.  On Linux the kernel reports
+.Dv MSG_CTRUNC ,
+the library loses that one message, logs it, and the receiver carries on.
+On
+.Fx
+15.1 the RECEIVING PROCESS WEDGES IN THE KERNEL: measured on
+15.1-RELEASE-p2, one thread spinning in
+.Fn soreceive
+below
+.Fn sys_recvmsg
+in R state for 88 minutes, a second thread stuck in
+.Fn exit1 Ns / Ns Fn sigexit
+waiting to single-thread, and
+.Dv SIGKILL
+pending but never delivered, because the
+.Fn recvmsg
+thread reaches no suspension point.  The process cannot be killed or
+reaped without a reboot.  No library code can defend against it: it
+happens inside the receiving
+.Fn recvmsg ,
+before anything of libxtc runs.  So the rule belongs to the caller -- a
+process that receives descriptors must not run its descriptor table to
+the limit.
+.Pp
 THE TYPE.  The descriptor is an
 .Vt int ,
 as every libxtc descriptor is

@@ -74,6 +74,23 @@ a frame that cannot be drained) and an unrecoverable socket error end a
 child now.  Both lost-frame cases are logged, since neither end sees an
 error otherwise.
 
+**Keep fd headroom in any process that receives descriptors.** Sending a
+descriptor to a process whose fd table is FULL is a bad idea on every
+platform and is unsurvivable on one.  On Linux the message is lost and
+the receiver carries on, which is what the paragraph above describes.  On
+FreeBSD 15.1 the receiving process WEDGES IN THE KERNEL: measured on a
+15.1-RELEASE-p2 host, one thread spinning in `soreceive` <- `sys_recvmsg`
+in R state for 88 minutes, a second thread stuck in `exit1`/`sigexit`
+waiting to single-thread, and `SIGKILL` pending but never delivered
+because the `recvmsg` thread reaches no suspension point -- the process
+cannot be killed or reaped without a reboot.  Nothing in libxtc can
+defend against that, since it happens inside the receiving `recvmsg`
+before any library code runs, so the rule is the caller's: a process that
+receives descriptors must not run its fd table to the limit.  The tests
+that provoke it (`/frame_io_survived`, `/frame_io_relay`) therefore run
+only where the recoverable behaviour has been measured, which today means
+Linux; the library fix itself is portable and unconditional.
+
 On Windows a receiver that takes ownership must also know WHICH kind of
 descriptor it has, because a socket needs `closesocket` and a handle
 `CloseHandle`, and `xtc_msg_info_t` carries no field saying so.  Derive
