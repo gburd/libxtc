@@ -91,6 +91,20 @@ that provoke it (`/frame_io_survived`, `/frame_io_relay`) therefore run
 only where the recoverable behaviour has been measured, which today means
 Linux; the library fix itself is portable and unconditional.
 
+**On macOS, a passed socket's data must be written after the receiver
+has it.**  Measured with a plain-socket probe (no libxtc) on macOS 15
+(Darwin 24.6, x86-64 and arm64): a process that passes one end of a
+socketpair with `SCM_RIGHTS`, writes into the other end and closes it,
+then exits, leaves the receiver reading end-of-file in 50 of 50 runs
+when the receiver takes the descriptor after that close; the same
+sequence delivers the bytes on Linux and FreeBSD.  Writing after the
+receiver has the descriptor works on every platform (50 of 50).  So a
+sender that writes into a socket it has just passed must wait for the
+receiver to take it, or must keep its own end open until the receiver
+has read; a pipe, a file and shared memory are not affected.
+`test_xproc /send_fd_socket` now waits for that acknowledgement; without
+it the case failed on CI's macOS runner every time.
+
 On Windows a receiver that takes ownership must also know WHICH kind of
 descriptor it has, because a socket needs `closesocket` and a handle
 `CloseHandle`, and `xtc_msg_info_t` carries no field saying so.  Derive

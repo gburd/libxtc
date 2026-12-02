@@ -256,6 +256,16 @@ before anything of libxtc runs.  So the rule belongs to the caller -- a
 process that receives descriptors must not run its descriptor table to
 the limit.
 .Pp
+ON MACOS, WRITE INTO A PASSED SOCKET ONLY AFTER THE RECEIVER HAS IT.
+A sender that passes one end of a socket pair, writes into the other
+end, and closes it before the receiver has taken the descriptor leaves
+the receiver reading end-of-file on macOS (measured on macOS 15 with no
+libxtc involved), where Linux and
+.Fx
+deliver the bytes.  Wait for the receiver to acknowledge the descriptor,
+or keep the writing end open until it has read.  Pipes, files, and
+shared memory are not affected.
+.Pp
 THE TYPE.  The descriptor is an
 .Vt int ,
 as every libxtc descriptor is

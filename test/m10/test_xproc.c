@@ -1825,6 +1825,14 @@ fs_child_root(void *arg)
 	if (xtc_xproc_parent_send_fd(NULL, 0, sv[0]) != XTC_OK)
 		xtc_exit_self(92);          /* len 0: a descriptor alone */
 	(void)xtc_fs_close(sv[0]);
+	/* Write only once the parent HAS the socket: macOS drops bytes
+	 * written into a socket whose peer end is still in flight once
+	 * the writer closes, so writing first would test the kernel, not
+	 * libxtc.  fg_parent_fiber sends the ack when the fd arrives. */
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+		xtc_exit_self(94);
+	if (m)
+		xtc_free(m);
 	if (send(sv[1], FD_MARK, FD_MARK_N, 0) != (ssize_t)FD_MARK_N)
 		xtc_exit_self(93);
 	(void)xtc_fs_close(sv[1]);
@@ -1910,6 +1918,10 @@ fg_parent_fiber(void *a)
 			break;
 		if (mi.fd >= 0) {
 			c->got_fd = 1;
+			/* The socket child writes only after this ack (see
+			 * fs_child_root); the shared-memory child may have
+			 * exited, so a failed send is expected there. */
+			(void)xtc_xproc_send(child, &go, sizeof go);
 			c->read_ok = c->reader(mi.fd);
 			(void)xtc_fs_close(mi.fd);
 			if (m) xtc_free(m);
