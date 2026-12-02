@@ -97,6 +97,24 @@ operations and with raw
 .Xr read 2 /
 .Xr write 2 .
 .Pp
+Every descriptor these functions return is close-on-exec, as every
+.Xr xtc_net 3
+socket is:
+.Dv FD_CLOEXEC
+on POSIX, a non-inheritable handle on Windows.
+A child this process spawns while files are open therefore does not
+inherit them.
+This changed in 2.1.10; before that release a child inherited every open
+one, and a program that relied on that must now clear
+.Dv FD_CLOEXEC
+itself after the open, or the child's reads of the descriptor fail with
+.Er EBADF .
+A caller that wants inheritance uses
+.Fn fcntl Fa fd Dv F_SETFD
+or
+.Fn SetHandleInformation ;
+there is no open flag for it.
+.Pp
 .Fn xtc_fs_open
 opens
 .Fa path

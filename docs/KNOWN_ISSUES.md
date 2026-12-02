@@ -6,6 +6,43 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.1.10): every file descriptor libxtc returns is close-on-exec
+
+Backported from 2.6.0 (davros, report 32).  A descriptor from
+`xtc_fs_open`, `xtc_fs_mkstemp` or `xtc_bdev_open` carried no
+`FD_CLOEXEC`, so a child this process spawned while one was open
+inherited it.  Sockets have had the flag since 0.1, so files were the one
+kind of libxtc descriptor that crossed an exec: a `posix_spawn` of
+`curl` from a server holding open config, store and cache files handed
+`curl` every one of them for the length of the call, which kept a deleted
+file's blocks allocated until the child exited.
+
+On POSIX the flag is part of the open: `O_CLOEXEC` in `xtc_fs_open`'s
+flags and on `xtc_bdev_open`'s device, `mkostemp(tmpl, O_CLOEXEC)` for
+`xtc_fs_mkstemp`, plus the slab's PSI descriptors.  On Windows all three
+go through the CRT's `_open`, whose handle IS inheritable, so they now
+pass `_O_NOINHERIT` -- measured on Windows ARM64, where `xtc_bdev_open`'s
+descriptor was the one that leaked.  `configure` and `meson` probe for
+`mkostemp` rather than assume it (it is not in POSIX); every libc
+measured -- glibc, musl, FreeBSD, illumos -- declares it under the
+feature macros `xtc_int.h` sets, and the fallback sets the flag just
+after the `mkstemp`, which leaves a window a concurrent `exec` on another
+thread can inherit through.
+
+**THIS IS A BEHAVIOUR CHANGE, in a patch release.**  A program that
+relied on a child inheriting a descriptor from one of these calls now
+finds it closed in the child (its reads fail `EBADF`).  It is here rather
+than held for a feature release because the old behaviour hands a child
+process read and write access it was never meant to have, which is a
+security property, not a convenience.  A caller that WANTS a child to
+inherit a descriptor clears the flag itself after the open:
+`fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) & ~FD_CLOEXEC)`, or
+`SetHandleInformation` on Windows.  There is no flag to opt out.
+
+`test_fs`'s `/cloexec` case asserts it on each kind of descriptor
+(through `GetHandleInformation` on Windows, where `FD_CLOEXEC` has no
+meaning).
+
 ## FIXED (2.1.9): `XTC_FS_DIRECT` opened a buffered file on Linux, and the alignment was a constant
 
 From davros report 30.  On Linux with the GNU C Library, an

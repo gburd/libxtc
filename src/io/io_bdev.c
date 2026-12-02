@@ -195,6 +195,7 @@ xtc_bdev_open(const char *path, int flags, xtc_bdev_t **out)
 		return XTC_E_INVAL;
 
 	oflags = (flags & XTC_BDEV_WRITE) ? O_RDWR : O_RDONLY;
+	oflags |= O_CLOEXEC;   /* as xtc_fs_open: not inherited by a child */
 
 	/* First open buffered so the geometry probe works even on a plain
 	 * file; if it is a real device, reopen with O_DIRECT. */
@@ -271,6 +272,7 @@ xtc_bdev_open(const char *path, int flags, xtc_bdev_t **out)
 		return XTC_E_INVAL;
 
 	oflags |= (flags & XTC_BDEV_WRITE) ? _O_RDWR : _O_RDONLY;
+	oflags |= _O_NOINHERIT;   /* as xtc_fs_open: not inherited by a child */
 	fd = _open(path, oflags, _S_IREAD | _S_IWRITE);
 	if (fd < 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND : XTC_E_IO;

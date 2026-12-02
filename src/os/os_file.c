@@ -109,6 +109,12 @@ xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 	if (flags & XTC_FS_TRUNC)  oflags |= _O_TRUNC;
 	if (flags & XTC_FS_APPEND) oflags |= _O_APPEND;
 	if (flags & XTC_FS_EXCL)   oflags |= _O_EXCL;
+	/* Not inherited by a spawned child, as every socket already is: a
+	 * CRT _open handle IS inheritable unless asked otherwise, so a
+	 * CreateProcess with bInheritHandles TRUE handed the child every
+	 * open file.  A caller that wants inheritance clears the flag with
+	 * SetHandleInformation after the open. */
+	oflags |= _O_NOINHERIT;
 	fd = _open(path, oflags, _S_IREAD | _S_IWRITE);
 	if (fd < 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND :
@@ -291,7 +297,8 @@ xtc_fs_mkstemp(char *tmpl, int *out_fd)
 	int fd;
 	if (tmpl == NULL || out_fd == NULL) return XTC_E_INVAL;
 	if (_mktemp_s(tmpl, strlen(tmpl) + 1) != 0) return XTC_E_IO;
-	fd = _open(tmpl, _O_BINARY | _O_RDWR | _O_CREAT | _O_EXCL, _S_IREAD | _S_IWRITE);
+	fd = _open(tmpl, _O_BINARY | _O_RDWR | _O_CREAT | _O_EXCL |
+	    _O_NOINHERIT, _S_IREAD | _S_IWRITE);   /* not inherited: see xtc_fs_open */
 	if (fd < 0) return XTC_E_IO;
 	*out_fd = fd;
 	return XTC_OK;
@@ -407,7 +414,14 @@ err_map(int e)
 int
 xtc_fs_open(const char *path, uint32_t flags, int *out_fd)
 {
-	int oflags = 0, fd;
+	/* Every descriptor is close-on-exec, as every socket already is
+	 * (xtc_net_setnonblock): a caller that spawns a child while a file
+	 * is open otherwise hands that child a read or write descriptor it
+	 * has no business holding, and keeps an unlinked file's blocks
+	 * allocated for as long as the child lives.  There is no flag to
+	 * opt out; a caller that wants a child to inherit a descriptor
+	 * clears FD_CLOEXEC with fcntl(2) after the open. */
+	int oflags = O_CLOEXEC, fd;
 	if (path == NULL || out_fd == NULL)
 		return XTC_E_INVAL;
 	if ((flags & XTC_FS_READ) && (flags & XTC_FS_WRITE))
@@ -626,7 +640,27 @@ xtc_fs_mkstemp(char *tmpl, int *out_fd)
 {
 	int fd;
 	if (tmpl == NULL || out_fd == NULL) return XTC_E_INVAL;
+#if defined(XTC_HAVE_MKOSTEMP)
+	fd = mkostemp(tmpl, O_CLOEXEC);            /* XTC_BLOCKING_OK */
+#else
+	/*
+	 * No mkostemp under this platform's headers.  Measured on glibc,
+	 * musl, FreeBSD and illumos, every one of them declares it, so this
+	 * branch exists for macOS, the one supported target not measured
+	 * here (it has had mkostemp since 10.12, and configure answers for
+	 * the host rather than trusting that).
+	 *
+	 * NB: the flag goes on AFTER the open, so a fork+exec on another
+	 * thread in the window between the two calls inherits the
+	 * descriptor.  Closing that window means generating the name here
+	 * and opening it O_EXCL | O_CLOEXEC, which duplicates mkstemp's name
+	 * generation and its retry-on-collision; not worth it for a branch
+	 * no measured platform takes.
+	 */
 	fd = mkstemp(tmpl);                        /* XTC_BLOCKING_OK */
+	if (fd >= 0)
+		(void)fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+#endif
 	if (fd < 0) return err_map(errno);
 	*out_fd = fd;
 	return XTC_OK;

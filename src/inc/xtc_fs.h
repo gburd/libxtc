@@ -19,6 +19,15 @@
  *	These are blocking calls -- on a fiber loop, prefer xtc_aio_* for
  *	the read/write hot path and use these for open/stat/rename/dir
  *	management.  See xtc_fs(3).
+ *
+ *	Every descriptor these calls return is CLOSE-ON-EXEC (FD_CLOEXEC,
+ *	and a non-inheritable handle on Windows), as every xtc_net socket
+ *	already is: a child this process spawns while files are open does
+ *	not inherit them.  Since 2.1.10; before it, a posix_spawn or a
+ *	fork+exec handed the child every open xtc_fs descriptor.  A caller
+ *	that WANTS a child to inherit one clears the flag itself after the
+ *	open, with fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) & ~FD_CLOEXEC) or
+ *	SetHandleInformation; there is no open flag for it.
  */
 
 #ifndef XTC_FS_H

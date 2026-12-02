@@ -10,12 +10,20 @@
 #endif
 
 #include "munit.h"
+#include "xtc.h"
 #include "xtc_int.h"
 #include "xtc_fs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <fcntl.h>    /* fcntl(F_GETFD): the close-on-exec check */
+#include <unistd.h>
+#else
+#include <io.h>       /* _get_osfhandle */
+#include <windows.h>  /* GetHandleInformation */
+#endif
 
 /* open -> pwrite -> pread round-trip, size, fsync, truncate. */
 static MunitResult
@@ -214,12 +222,71 @@ test_mtime_resolution(const MunitParameter p[], void *d)
 }
 
 
+/*
+ * Every descriptor libxtc hands out is close-on-exec, so a child this
+ * process spawns while files are open does not inherit them (report 32).
+ * POSIX asks the descriptor for FD_CLOEXEC; Windows asks the underlying
+ * handle whether it is inheritable, which is the same guarantee under a
+ * different name (CreateProcess with bInheritHandles, or a CRT spawn).
+ */
+static void
+assert_not_inherited(const char *what, int fd)
+{
+#if defined(_WIN32)
+	HANDLE h = (HANDLE)_get_osfhandle(fd);
+	DWORD fl = 0;
+
+	munit_assert_int(h != INVALID_HANDLE_VALUE, ==, 1);
+	munit_assert_int(GetHandleInformation(h, &fl) != 0, ==, 1);
+	if ((fl & HANDLE_FLAG_INHERIT) != 0)
+		munit_errorf("%s: handle is inheritable", what);
+#else
+	int fl = fcntl(fd, F_GETFD);
+
+	munit_assert_int(fl, !=, -1);
+	if ((fl & FD_CLOEXEC) == 0)
+		munit_errorf("%s: fd %d has no FD_CLOEXEC", what, fd);
+#endif
+}
+
+static MunitResult
+test_cloexec(const MunitParameter p[], void *d)
+{
+	char dir[512], f[700], tmpl[700];
+	int fd = -1, t = -1;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(dir, sizeof dir), ==, XTC_OK);
+	snprintf(f, sizeof f, "%s/xtcfs-cloex-%u.dat", dir,
+	    (unsigned)xtc_rand_u64());
+	snprintf(tmpl, sizeof tmpl, "%s/xtcfs-cloex-XXXXXX", dir);
+
+	munit_assert_int(xtc_fs_open(f, XTC_FS_WRITE | XTC_FS_CREATE, &fd), ==,
+	    XTC_OK);
+	assert_not_inherited("xtc_fs_open", fd);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+
+	munit_assert_int(xtc_fs_open(f, XTC_FS_READ, &fd), ==, XTC_OK);
+	assert_not_inherited("xtc_fs_open(READ)", fd);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+
+	munit_assert_int(xtc_fs_mkstemp(tmpl, &t), ==, XTC_OK);
+	assert_not_inherited("xtc_fs_mkstemp", t);
+	munit_assert_int(xtc_fs_close(t), ==, XTC_OK);
+	munit_assert_int(xtc_fs_unlink(tmpl), ==, XTC_OK);
+
+	munit_assert_int(xtc_fs_unlink(f), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+
 static MunitTest tests[] = {
 	{ "/file_io",     test_file_io,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/namespace",   test_namespace,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dir",         test_dir,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tmpdir_env",  test_tmpdir_env,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/einval",      test_einval,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cloexec",     test_cloexec,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mtime_res",   test_mtime_resolution, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

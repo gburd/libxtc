@@ -80,8 +80,11 @@ static __inline int xtc__mkstemp(char *tmpl)
 {
 	if (_mktemp_s(tmpl, strlen(tmpl) + 1) != 0)
 		return -1;
-	return _open(tmpl, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY,
-	    _S_IREAD | _S_IWRITE);
+	/* _O_NOINHERIT keeps the descriptor out of a spawned child, as
+	 * O_CLOEXEC does on POSIX: a CRT _open handle is inheritable
+	 * otherwise. */
+	return _open(tmpl, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY |
+	    _O_NOINHERIT, _S_IREAD | _S_IWRITE);
 }
 
 #define read(fd, buf, n)   xtc__read((fd), (buf), (n))
