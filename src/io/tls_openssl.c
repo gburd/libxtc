@@ -50,6 +50,7 @@
 #include <limits.h>
 #include <sys/types.h>
 #include <sys/socket.h>   /* send/recv MSG_NOSIGNAL in the fd BIO */
+#include <arpa/inet.h>    /* inet_pton: is a peer name an address literal */
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/tls1.h>
@@ -128,6 +129,7 @@ struct xtc_tls {
 	xtc_tls_transport_t transport;
 	int              have_transport;   /* 1 = transport, 0 = fd */
 	int              host_set;         /* xtc_tls_set_hostname armed a name */
+	int              host_is_ip;       /* ... and it went to the IP list */
 	int              ktls;             /* xtc_tls_enable_ktls: socket BIO */
 	int              ktls_sigpipe;     /* ktls on a socket without
 	                                    * SO_NOSIGPIPE: bracket the calls */
@@ -223,13 +225,18 @@ static int s_ssl_appdata_idx = -1;
 /*
  * The ClientHello context-selection callback uses SSL_CTX_set_client_
  * hello_cb + SSL_client_hello_get0_ext, an OpenSSL 1.1.1+ API that
- * BoringSSL does not provide (BoringSSL spells this
+ * neither BoringSSL nor LibreSSL provides (BoringSSL spells this
  * SSL_CTX_set_select_certificate_cb over a different early-callback
- * struct).  Compile the SNI selector only for the OpenSSL family; on
- * BoringSSL xtc_tls_ctx_set_sni_cb returns XTC_E_NOSYS, matching the
- * other backends.
+ * struct; LibreSSL 4.2 has no equivalent at all).  Compile the SNI
+ * selector only where the API exists; elsewhere
+ * xtc_tls_ctx_set_sni_cb returns XTC_E_NOSYS, matching the other
+ * backends.
+ *
+ * NB: LibreSSL was omitted from this guard when the selector landed in
+ * 1.34.0, which left --with-tls=libressl unbuildable from that release
+ * onward -- no CI job builds LibreSSL, so nothing caught it.
  */
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if !defined(OPENSSL_IS_BORINGSSL) && !defined(LIBRESSL_VERSION_NUMBER)
 #define XTC_TLS_HAVE_CLIENT_HELLO_CB 1
 
 static pthread_once_t s_appdata_once = PTHREAD_ONCE_INIT;
@@ -313,7 +320,7 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	}
 	return SSL_CLIENT_HELLO_SUCCESS;
 }
-#endif /* !OPENSSL_IS_BORINGSSL */
+#endif /* XTC_TLS_HAVE_CLIENT_HELLO_CB */
 
 /* -------------------------------------------------------------------------
  * Custom transport BIO (xtc_tls_create_transport).
@@ -1042,9 +1049,51 @@ xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
  * the other.  An IP literal goes to the address list, anything else to
  * the DNS list.
  */
+/*
+ * Which spelling of "check the peer's name" this backend has.
+ *
+ * OpenSSL 4.0 split the one list into SSL_set1_dnsname and
+ * SSL_set1_ipaddr, each clearing only its own, so a caller can set
+ * either without disturbing the other.  Before that -- and in LibreSSL,
+ * which has neither -- SSL_set1_host writes ONE of two lists depending
+ * on whether the name parses as an address literal, and leaves the
+ * other standing, so a stale entry keeps being demanded alongside the
+ * new one.  XTC_TLS_PEERNAME_ONE_LIST marks that shape, where
+ * tls_set1_peername has to clear the lists itself and therefore has to
+ * remember which it last wrote.  BoringSSL is excluded because it
+ * supports no clear at all (see xtc_tls_set_hostname).
+ */
+#if !(OPENSSL_VERSION_NUMBER >= 0x40000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)) && \
+    !defined(OPENSSL_IS_BORINGSSL)
+#define XTC_TLS_PEERNAME_ONE_LIST 1
+#endif
+
+/*
+ * Is name an address literal, the thing SSL_set1_host routes to the IP
+ * list rather than the DNS names?  inet_pton is the same test LibreSSL's
+ * own SSL_set1_host makes.
+ */
+#if defined(XTC_TLS_PEERNAME_ONE_LIST)
 static int
-tls_set1_peername(SSL *ssl, const char *name)
+tls_name_is_ip(const char *name)
 {
+	struct in6_addr a6;
+	struct in_addr a4;
+
+	if (name == NULL || name[0] == '\0')
+		return 0;
+	return inet_pton(AF_INET, name, &a4) == 1 ||
+	    inet_pton(AF_INET6, name, &a6) == 1;
+}
+#endif
+
+static int
+tls_set1_peername(SSL *ssl, const char *name, int *ip_armed)
+{
+#if !defined(XTC_TLS_PEERNAME_ONE_LIST)
+	(void)ip_armed;   /* no single-list IP leak to track here */
+#endif
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L && \
     !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)
 	/* SSL_set1_ipaddr fails (0) on anything not an address literal, so
@@ -1055,20 +1104,42 @@ tls_set1_peername(SSL *ssl, const char *name)
 		return 0;
 	return SSL_set1_dnsname(ssl, name);
 #else
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if defined(XTC_TLS_PEERNAME_ONE_LIST)
 	/* Before 4.0 (and in LibreSSL) SSL_set1_host sets ONE list -- an
 	 * address literal the IP, anything else the names -- and leaves the
 	 * other, so a name set after an address (or the reverse, or a clear
 	 * after an address) still had to match the old one too: the right
-	 * address after a wrong name failed the handshake.  Clear both. */
+	 * address after a wrong name failed the handshake.  Clear both.
+	 *
+	 * NB: clear the IP list only when one is armed.  LibreSSL's
+	 * X509_VERIFY_PARAM_set1_ip rejects a NULL address outright (its
+	 * x509_param_set1_internal returns 0 for a NULL src, and it also
+	 * demands iplen 4 or 16) AND sets param->poisoned, which makes
+	 * X509_verify_cert fail every later call with X509_V_ERR_INVALID_CALL.
+	 * So the unconditional clear turned xtc_tls_set_hostname into
+	 * XTC_E_NOMEM on LibreSSL and poisoned the connection's parameters on
+	 * the way out.  OpenSSL returns 1 for the same call, so asking
+	 * get0_peername-style whether anything is armed is not an option; the
+	 * tracking flag is.  Skipping a clear that has nothing to clear is
+	 * equivalent on every backend, which is why the guard is not
+	 * LibreSSL-specific. */
 	X509_VERIFY_PARAM *vp = SSL_get0_param(ssl);
-	if (X509_VERIFY_PARAM_set1_host(vp, NULL, 0) != 1 ||
-	    X509_VERIFY_PARAM_set1_ip(vp, NULL, 0) != 1)
+	if (X509_VERIFY_PARAM_set1_host(vp, NULL, 0) != 1)
 		return 0;
+	if (*ip_armed && X509_VERIFY_PARAM_set1_ip(vp, NULL, 0) != 1)
+		return 0;
+	*ip_armed = 0;
 	if (name == NULL)
 		return 1;
 #endif
-	return SSL_set1_host(ssl, name);
+	if (SSL_set1_host(ssl, name) != 1)
+		return 0;
+#if defined(XTC_TLS_PEERNAME_ONE_LIST)
+	/* SSL_set1_host routed an address literal to the IP list, which the
+	 * next call has to clear. */
+	*ip_armed = tls_name_is_ip(name);
+#endif
+	return 1;
 #endif
 }
 
@@ -1099,7 +1170,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		if (tls->host_set)
 			return XTC_E_NOSYS;
 #else
-		(void)tls_set1_peername(tls->ssl, NULL);
+		(void)tls_set1_peername(tls->ssl, NULL, &tls->host_is_ip);
 		tls->host_set = 0;
 #endif
 		return XTC_OK;
@@ -1111,7 +1182,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	 * Enforced by the chain verify, so it only bites when the context
 	 * verifies peers (SSL_VERIFY_PEER).  A failure here (OOM) must not
 	 * be swallowed: it would silently drop the name check. */
-	if (tls_set1_peername(tls->ssl, name) != 1)
+	if (tls_set1_peername(tls->ssl, name, &tls->host_is_ip) != 1)
 		return XTC_E_NOMEM;
 	tls->host_set = 1;
 	return XTC_OK;

@@ -1620,6 +1620,7 @@ static int g_ya_write_yield;   /* attacker write_cb yields until V is done */
 static int g_yv_in_read;
 static int g_ya_in_write;
 static int g_yv_done;
+static int g_ya_wrote;         /* bytes the stack handed the attacker's write_cb */
 
 static void
 yield_until(const int *flag)
@@ -1653,9 +1654,12 @@ ywrite(void *ud, const void *buf, size_t len)
     struct ysess *s = ud;
     ssize_t n;
 
-    if (s->attacker && g_ya_write_yield) {
-        g_ya_in_write = 1;
-        yield_until(&g_yv_done);
+    if (s->attacker) {
+        g_ya_wrote += (int)len;
+        if (g_ya_write_yield) {
+            g_ya_in_write = 1;
+            yield_until(&g_yv_done);
+        }
     }
     n = write(s->fd, buf, len);
     if (n > 0)
@@ -1783,10 +1787,26 @@ test_server_transport_yield_isolation(const MunitParameter params[],
         return MUNIT_SKIP;   /* backend has no custom transport */
     }
     munit_assert_int(rc, ==, XTC_OK);
+    g_ya_wrote = 0;
     munit_assert_int(yattacker_run(&a), ==, rc_ctrl);
     xtc_tls_destroy(a.tls);
     close(av[0]);
     close(av[1]);
+    /*
+     * The interleaving below hinges on the attacker SUSPENDING inside
+     * its write callback, which needs the backend to write something --
+     * the fatal alert for the garbage it was fed.  LibreSSL 4.2 writes
+     * nothing at all for this input (measured: 7 bytes out of OpenSSL
+     * 3.3's stack through an identical BIO, 0 out of LibreSSL's), so
+     * write_cb is never entered and there is no suspension to isolate.
+     * Detect that from the control run rather than naming the library:
+     * a backend that answers the same way is equally untestable here,
+     * and one that starts writing an alert is covered automatically.
+     */
+    if (g_ya_wrote == 0) {
+        xtc_tls_ctx_destroy(ctx);
+        return MUNIT_SKIP;
+    }
 
     /* The healthy victim session, established before the loop runs. */
     munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
