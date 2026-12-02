@@ -497,6 +497,79 @@ written again.  There is no `xtc_aio_pwriten`: nothing has asked for one,
 and writes at several offsets in one park would need their own durability
 story.
 
+## CHANGED (2.6): an exposition scale for counters and gauges
+
+`xtc_hist_set_scale` gave a histogram an exposition factor, but a
+counter and a gauge rendered their `int64_t` as is, so a counter of
+fractional seconds kept in nanoseconds (the cheap thing to keep on a hot
+path) could not render as Prometheus seconds, and a family of them had
+to stay hand-written outside `xtc_metrics_write_prometheus` (davros,
+report 31).  2.6 adds `xtc_metrics_set_scale(metric, scale)` for a
+registered counter or gauge and a `scale` field in
+`xtc_metric_family_opts_t`, which applies to every child of a counter or
+gauge family.  `xtc_counter_read` and `xtc_gauge_read` are unaffected:
+the hot path keeps its integer and only the exposition multiplies.
+
+A scaled sample renders as the shortest decimal that reads back as the
+same double, so a 1 ns step survives a 1e-9 factor (1 ns reads
+`1e-09`, 1.5 s `1.5`, 2^53 ns `9007199.254740993`).  An UNSCALED
+counter or gauge still renders as the integer it always did, byte for
+byte, so an existing scrape is unchanged.
+
+**Setting a scale changes what a scrape of that metric reads.**  Set it
+once at setup, before the first scrape; changing it under a live
+dashboard reinterprets the series without renaming it.  A histogram
+keeps its own setter (`xtc_metrics_set_scale` refuses one, as it refuses
+a dist, an unregistered handle, and a factor that is not positive and
+finite), and so does a histogram family (`hist_scale`; `scale` on one is
+`XTC_E_INVAL`).  A family's children have no setter of their own: the
+family's factor is theirs.
+
+The optional second half of report 31, a counter whose value a scrape
+callback provides (a "collector" in other Prometheus clients), is NOT in
+2.6.  See *A counter cannot be set, and no callback provides its value*
+below for why and what to do instead.
+
+## A counter cannot be set, and no callback provides its value
+
+**Status:** DEFERRED to 3.x, deliberately, as of 2.6.
+
+Every libxtc counter accumulates: `xtc_counter_inc` and `_add`, never a
+set.  A consumer whose count lives in ANOTHER object (a device worker's
+job total, a backend module that links no libxtc) therefore cannot put
+that object's value on the page as a counter.  It must either add the
+delta since its last scrape and keep the previous value, or register the
+series as a gauge, which gives up the `_total` counter type that
+`rate()` needs.  Report 31 asks for the third option other clients have:
+a callback the scrape calls, which returns the value.
+
+2.6 does not add it, for two reasons that are about the contract rather
+than the code:
+
+- **The threading rule is the hard part, and it is not a small one.**
+  The page is rendered under the registry lock, which every
+  `xtc_counter_create`, `_destroy`, `xtc_metrics_set_help` and
+  `_set_scale` takes.  A callback invoked there runs on the scraping
+  thread with that lock held, so it may not create or destroy a metric,
+  set help or a scale, or block on anything that would (a deadlock the
+  caller cannot see from the signature).  Rendering it outside the lock
+  instead means a snapshot pass over the registry before the render,
+  which changes when every OTHER metric is read and makes the page no
+  longer one consistent instant.
+- **The lifetime rule needs a quiesce the registry does not have.**  "The
+  callback is never called after the child is removed or the family
+  destroyed" has to hold against a scrape already inside the callback on
+  another thread, which is a reference count and a wait on the child, not
+  a field.
+
+Both are answerable, and the shape that answers them (a scrape-time
+collector pass, with its own lock discipline) is a 3.x design, not a
+field appended to a 2.x struct.  Meanwhile the per-scrape delta works and
+costs one subtraction: read the owning object, `xtc_counter_add` the
+difference from the value last scraped, keep the new value.  That is
+exactly what the callback would compute, with the bookkeeping in the
+consumer where the ownership already is.
+
 ## CHANGED (2.4): labelled metric families
 
 `xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer

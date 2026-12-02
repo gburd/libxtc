@@ -812,4 +812,34 @@
  */
 #define XTC_DST_BUG_WAKE_NOCONSUME 201
 
+/*
+ * 212 METRICS_SCALE_DROP: the Prometheus exposition renders a counter's
+ * or gauge's raw integer and ignores the exposition factor
+ * xtc_metrics_set_scale gave it, so a counter of nanoseconds named
+ * *_seconds_total scrapes as nanoseconds -- a silent unit error, which
+ * is worse than no scale at all because every dashboard reads it as
+ * seconds (test_sim_stats: "the scrape dropped an exposition scale").
+ */
+#define XTC_DST_BUG_METRICS_SCALE_DROP 212
+
+/*
+ * 213 METRICS_SCALE_NOCHILD: a counter or gauge family's scale does not
+ * reach the children it makes, so the family's own factor is silently
+ * 1.0 for every labelled series while a plain metric's works -- the half
+ * of the contract a consumer that moved its hand-written blocks onto
+ * families depends on (test_sim_stats: the same check, on the family's
+ * children).
+ */
+#define XTC_DST_BUG_METRICS_SCALE_NOCHILD 213
+
+/*
+ * 214 METRICS_SCALE_LOSSY: a scaled sample renders through a form that
+ * keeps six significant digits instead of the shortest round-trip one,
+ * so a 1 ns step on a seconds-scaled counter disappears and the series
+ * stops moving while the counter does -- the precision half of the
+ * scale's contract (test_sim_stats: the scrape check, whose counter
+ * carries a nanosecond tail no 6-digit form can show).
+ */
+#define XTC_DST_BUG_METRICS_SCALE_LOSSY 214
+
 #endif /* XTC_DST_INJECT_H */

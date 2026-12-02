@@ -37,6 +37,7 @@
 .Nm xtc_metrics_dump_prometheus ,
 .Nm xtc_metrics_write_prometheus ,
 .Nm xtc_metrics_set_help ,
+.Nm xtc_metrics_set_scale ,
 .Nm xtc_metric_family_create ,
 .Nm xtc_metric_family_counter ,
 .Nm xtc_metric_family_gauge ,
@@ -114,6 +115,8 @@
 .Fn xtc_metrics_write_prometheus "xtc_metrics_write_fn fn" "void *user"
 .Ft int
 .Fn xtc_metrics_set_help "const void *metric" "const char *help"
+.Ft int
+.Fn xtc_metrics_set_scale "const void *metric" "double scale"
 .Ft int
 .Fn xtc_metric_family_create "const xtc_metric_family_opts_t *opts" "xtc_metric_family_t **out"
 .Ft int
@@ -367,6 +370,39 @@ line, with backslash and newline escaped.
 It returns
 .Dv XTC_E_NOTFOUND
 for a handle that is not registered.
+.Pp
+.Fn xtc_metrics_set_scale
+sets the factor the Prometheus exposition multiplies a registered
+counter's or gauge's value by
+.Pq default 1.0 ,
+as
+.Fn xtc_hist_set_scale
+does for a histogram: 1e-9 exposes a counter of nanoseconds in seconds,
+the Prometheus base unit, so a counter kept in nanoseconds on the hot
+path can carry a
+.Li _seconds_total
+name.
+.Fn xtc_counter_read
+and
+.Fn xtc_gauge_read
+are unaffected.
+A scaled sample renders as the shortest decimal that reads back as the
+same double, so a 1 ns step survives a 1e-9 factor; an unscaled one
+renders as the integer it always did.
+Setting a scale therefore changes what a scrape of that metric reads:
+set it once at setup, before the first scrape, not while a dashboard is
+keyed on it.
+It returns
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+metric, a handle that is not a registered counter or gauge (a histogram
+has
+.Fn xtc_hist_set_scale ;
+a family's children take the family's
+.Va scale
+and have no setter of their own), or a factor that is not a positive
+finite number.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 static const double ttft_bounds[] = {
@@ -451,6 +487,14 @@ For a histogram: fixed bucket bounds as for
 and the exposition factor of
 .Fn xtc_hist_set_scale
 (0 is 1.0).
+.It Va scale
+For a counter or gauge family (2.6): the exposition factor of
+.Fn xtc_metrics_set_scale ,
+applied to every child the family makes (0 is 1.0).
+.Dv XTC_E_INVAL
+on a histogram family, which has
+.Va hist_scale ,
+and for a factor that is not a positive finite number.
 .El
 .Pp
 .Fn xtc_metric_family_counter ,
@@ -534,6 +578,11 @@ The counter suffix
 and the unit
 .Pq Li _seconds
 are the registered name's job.
+A counter's and a gauge's value is the integer it holds, unless
+.Fn xtc_metrics_set_scale
+or a family's
+.Va scale
+gave it an exposition factor, and then the product as a decimal.
 A histogram writes cumulative
 .Li _bucket{le="..."}
 samples ending in
@@ -709,3 +758,7 @@ and
 .Fn xtc_metrics_set_help
 appeared in xtc 2.2, as did the valid Prometheus exposition.
 The labelled families appeared in xtc 2.4.
+.Fn xtc_metrics_set_scale ,
+and the counter and gauge family's
+.Va scale ,
+appeared in xtc 2.6.

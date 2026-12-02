@@ -173,6 +173,9 @@ write_cases() {
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
 		"106;test_sim_aiofs;0;1;FAIL RENAMED: a rename reported done but its target is missing" \
 		"107;test_sim_aiofs;0;1;FAIL NOLEAK: killed opens leaked fds" \
+		"212;test_sim_stats;0;0;the scrape reads dst_busy_seconds_total 12000000280, want dst_busy_seconds_total 12\\.00000028" \
+		"213;test_sim_stats;0;0;the scrape reads dst_device_busy_seconds_total.device=.d0.. 6000000140, want" \
+		"214;test_sim_stats;0;0;the scrape reads dst_busy_seconds_total 12\\.0, want dst_busy_seconds_total 12\\.00000028" \
 		"204;test_sim_preadn;0;1;FAIL DONE: [0-9]+ request\\(s\\) of a returned xtc_aio_preadn were still unfinished" \
 		"205;test_sim_preadn;0;1;FAIL BYTES: [0-9]+ request\\(s\\) hold the bytes of another request.s block" \
 		"108;test_sim_aiofs;0;1;FAIL DURABLE: w[0-9]+\\.[0-9]+ holds 0" \
@@ -271,6 +274,16 @@ write_cases() {
 #               its park is kept and its next park consumes it (davros 29.6)
 # 201 WAKE_NOCONSUME proc.c: a stored wake is reported but never cleared
 #               -> a stored wake ends exactly one park, not every later one
+# 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
+#               gauge's raw integer, ignoring xtc_metrics_set_scale's
+#               factor -> a scrape reads what the metric's unit says
+# 213 METRICS_SCALE_NOCHILD a counter/gauge family's scale does not reach
+#               its children -> a family's factor applies to every child
+# 214 METRICS_SCALE_LOSSY a scaled sample renders in six significant
+#               digits -> a 1 ns step on a seconds-scaled counter survives
+#               the exposition (212 and 214 share the SERIES and differ in
+#               the value, which is why the EXPECTs quote it: 212 leaves
+#               the raw integer, 214 a rounded decimal)
 # 51 FDREADY_EDGE io_sim.c reports a scheduled readiness once -> the readiness is a level
 # 52 EXT_NOWAIT  sim.c delivers without waiting for the producer -> every external completion arrives
 # 53 EXT_LANE    sim.c ignores the lane -> a lane delivers in begin order

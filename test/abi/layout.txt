@@ -285,7 +285,7 @@ xtc_mailbox_stats_t.peak off=24 size=8
 xtc_mailbox_stats_t.cap off=32 size=8
 xtc_mailbox_stats_t.recv_total off=40 size=8
 xtc_mailbox_stats_t.drop_total off=48 size=8
-xtc_metric_family_opts_t size=72 align=8
+xtc_metric_family_opts_t size=80 align=8
 xtc_metric_family_opts_t.size off=0 size=8
 xtc_metric_family_opts_t.kind off=8 size=4
 xtc_metric_family_opts_t.name off=16 size=8
@@ -296,6 +296,7 @@ xtc_metric_family_opts_t.max_children off=44 size=4
 xtc_metric_family_opts_t.hist_bounds off=48 size=8
 xtc_metric_family_opts_t.n_hist_bounds off=56 size=4
 xtc_metric_family_opts_t.hist_scale off=64 size=8
+xtc_metric_family_opts_t.scale off=72 size=8
 xtc_msg_info_t size=56 align=8
 xtc_msg_info_t.size off=0 size=8
 xtc_msg_info_t.from off=8 size=16

@@ -133,6 +133,7 @@ typedef int (*xtc_tuning_fn)(const xtc_tuning_finding_t *f, void *user);
  * PUBLIC: int       xtc_metrics_dump_prometheus __P((int));
  * PUBLIC: int       xtc_metrics_write_prometheus __P((xtc_metrics_write_fn, void *));
  * PUBLIC: int       xtc_metrics_set_help __P((const void *, const char *));
+ * PUBLIC: int       xtc_metrics_set_scale __P((const void *, double));
  *
  * PUBLIC: void      xtc_runtime_tuning_check __P((void));
  * PUBLIC: int       xtc_runtime_tuning_check_ex __P((xtc_tuning_fn, void *));
@@ -234,6 +235,9 @@ XTC_API int       xtc_metrics_iterate(xtc_metric_visit_fn fn, void *user);
  * one (xtc_metrics_set_help):
  *   counter    # TYPE counter, one sample
  *   gauge      # TYPE gauge, one sample
+ *              A counter's and a gauge's value is its integer, unless
+ *              xtc_metrics_set_scale (or a family's scale) gave it an
+ *              exposition factor, and then the product as a decimal.
  *   hist       # TYPE histogram: cumulative _bucket{le="..."} through
  *              le="+Inf", _sum, _count.  A fixed-bound histogram writes
  *              every bound; a log-linear one the upper bound of each
@@ -264,6 +268,26 @@ XTC_API int       xtc_metrics_dump_prometheus(int fd);
  * XTC_E_NOMEM.
  */
 XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
+
+/*
+ * The factor the Prometheus exposition multiplies this counter's or
+ * gauge's value by (default 1.0), as xtc_hist_set_scale does for a
+ * histogram: 1e-9 exposes a counter of nanoseconds in seconds, the
+ * Prometheus base unit (name it *_seconds_total).  xtc_counter_read and
+ * xtc_gauge_read are unaffected, so the hot path keeps its integer.
+ *
+ * A scaled sample renders as the shortest decimal that reads back as
+ * the same double, so a 1 ns step survives a 1e-9 scale; an UNSCALED
+ * one renders as the integer it always did.  Setting a scale therefore
+ * changes what a scrape of that metric reads: do it once at setup,
+ * before the first scrape, not while a dashboard is keyed on it.
+ *
+ * XTC_E_INVAL for a NULL metric, a metric that is not a registered
+ * counter or gauge (a histogram has xtc_hist_set_scale; a family's
+ * children take the family's scale and have no setter of their own), or
+ * a scale that is not a positive finite number.
+ */
+XTC_API int       xtc_metrics_set_scale(const void *metric, double scale);
 
 /*
  * Labelled metric families (2.4).  A family is one Prometheus family --
@@ -305,6 +329,11 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  *                 for xtc_hist_create_bounds; NULL: log-linear buckets.
  *   hist_scale    for a histogram: the exposition factor of
  *                 xtc_hist_set_scale (0: 1.0).
+ *   scale         for a COUNTER or GAUGE family (2.6): the exposition
+ *                 factor of xtc_metrics_set_scale, applied to every
+ *                 child (0: 1.0).  XTC_E_INVAL on a histogram family,
+ *                 which has hist_scale, and for a factor that is not a
+ *                 positive finite number.
  * XTC_E_INVAL for a bad field.
  *
  * xtc_metric_family_counter / _gauge / _hist return the child for the
@@ -342,6 +371,7 @@ typedef struct xtc_metric_family_opts {
 	const double *hist_bounds;
 	int n_hist_bounds;
 	double hist_scale;
+	double scale;   /* 2.6: a counter or gauge family's factor */
 } xtc_metric_family_opts_t;
 
 #define XTC_METRIC_FAMILY_OPTS_INIT \
