@@ -112,14 +112,24 @@ bytes.  See docs/abi-stability.md.
 - The amalgamation compiles on illumos, which needs the X/Open level set
   before the first system header.
 - Tests: `test_thrd_wait`'s exactly-once case no longer counts on signals
-  that the kernel may merge, and `test_rcu`'s `retire_async` no longer
-  compares joined thread ids, which failed once on Windows x64.
+  that the kernel may merge, `test_rcu`'s `retire_async` no longer
+  compares joined thread ids, which failed once on Windows x64,
+  `test_abi_sized` expects mbedTLS to refuse a client with no CA file,
+  and `test_xproc`'s `send_fd_socket` writes only after the parent has
+  the socket (see the macOS limitation below).
 
-## Known limitation
+## Known limitations
 
 A process that receives descriptors should keep fd headroom.  On
 FreeBSD 15.1, sending a descriptor to a process at its `RLIMIT_NOFILE`
 wedges the receiver in the kernel (docs/KNOWN_ISSUES.md).
+
+On macOS, bytes written into a socket whose other end is in flight to
+another process, by a writer that then closes, are lost: the receiver
+reads end-of-file.  Write into a passed socket only after the receiver
+has it, or keep the writing end open until it has read.  This is the
+kernel's behaviour, measured with no libxtc involved; Linux and FreeBSD
+deliver the bytes.
 
 ## Qualification
 
@@ -164,4 +174,6 @@ reports none.
 
 On the release commit itself: make check (autotools) and meson test,
 abidiff and compat-check against v2026.11.29, the amalgamation, and
-CI.
+CI.  CI's macOS job failed `test_xproc`'s `send_fd_socket` there (the
+limitation above, which the test had hit); the tag is on the commit
+that fixes the test, and CI passed on it.
