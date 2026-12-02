@@ -117,6 +117,15 @@
 #define PAR_PREEMPT_NS (200 * 1000) /* a gap this long: lost the core */
 #define PAR_DFLT_CONTENDED_NS (1000 * 1000 * 1000) /* the window: 1 s */
 #define PAR_CONTENDED_SPIN_DIV 6    /* spin_ns / this, while contended */
+/*
+ * The bound xtc_par_create puts on the window's two options: one hour,
+ * far past any poll or window a compute pool can use, and small enough
+ * that `now + ns` cannot overflow on a monotonic clock of any plausible
+ * uptime.  spin_ns is NOT bounded (2.4 accepted any value and refusing
+ * one now would break a caller); par_deadline saturates instead, so no
+ * value of it can overflow either.
+ */
+#define PAR_MAX_NS (INT64_C(3600) * 1000 * 1000 * 1000)
 
 #define GATE_CLOSED (UINT64_C(1) << 31)
 #define GATE_COUNT (GATE_CLOSED - 1)
@@ -204,6 +213,18 @@ static uint64_t g_par_ids;
 /* The process that last registered a pool (0: none yet).  A forked
  * child that has made no pool of its own sees its parent's pid here. */
 static long g_par_reg_pid;
+
+/*
+ * now + ns as a deadline on the pool clock, saturating at INT64_MAX.
+ * NB: both arguments must be non-negative (par_now returns a monotonic
+ * value or 0, and xtc_par_create refuses an ns over PAR_MAX_NS), so the
+ * subtraction cannot overflow either.
+ */
+static int64_t
+par_deadline(int64_t now, int64_t ns)
+{
+	return ns > INT64_MAX - now ? INT64_MAX : now + ns;
+}
 
 /* Count one on a counter only its owner writes (readers: stats). */
 static void
@@ -403,8 +424,8 @@ par_preempted(struct xtc_par *p, int64_t now)
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_NOSET)
 	return; /* planted bug: the gap is counted, the window never opens */
 #endif
-	xtc_atomic_store_i64(&p->contended_to, now + p->contended_ns,
-	    xtc_mo_relaxed);
+	xtc_atomic_store_i64(&p->contended_to,
+	    par_deadline(now, p->contended_ns), xtc_mo_relaxed);
 }
 
 /*
@@ -442,7 +463,7 @@ par_spin(struct xtc_par *p, int (*done)(struct xtc_par *, uint32_t),
 	budget = par_budget(p, now);
 	if (budget <= 0)
 		return 0;
-	end = now + budget;
+	end = par_deadline(now, budget);
 	for (;;) {
 		for (i = 0; i < PAR_POLLS; i++) {
 			if (done(p, arg)) {
@@ -1085,6 +1106,11 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 		return rc;
 	if (o.n_workers < 1 || o.n_workers > PAR_MAX_WORKERS ||
 	    o.chunks_per_worker < 0)
+		return XTC_E_INVAL;
+	/* The window's two options become deadlines on the pool clock: a
+	 * value over PAR_MAX_NS is nonsense a caller should hear about,
+	 * and unbounded it would overflow the addition. */
+	if (o.contended_ns > PAR_MAX_NS || o.spin_contended_ns > PAR_MAX_NS)
 		return XTC_E_INVAL;
 	if (o.qos != XTC_QOS_DEFAULT && o.qos != XTC_QOS_EFFICIENT &&
 	    o.qos != XTC_QOS_PERFORMANCE)

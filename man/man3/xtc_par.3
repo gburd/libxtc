@@ -251,12 +251,15 @@ The pool tells the two apart at run time.
 When a poller sees a gap of 200 us between two clock reads it lost its
 core, and it marks the POOL contended for
 .Va contended_ns
-.Pq negative: 1 s, the default; 0: the window off, as in 2.5 ;
+.Pq negative: 1 s, the default; 0: the window off, the same poll budget as 2.5 ;
 for that long EVERY thread of the pool, not only the one that saw the
 gap, polls
 .Va spin_contended_ns
 .Pq negative: Va spin_ns No / 6; 0: sleep at once
 before it sleeps.
+Either over an hour is
+.Er XTC_E_INVAL :
+both become deadlines on the pool clock.
 A pool with
 .Va spin_ns
 at or below 0 does not poll, so its window is off whatever

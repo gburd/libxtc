@@ -980,12 +980,68 @@ test_fork(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * Every option that becomes a deadline on the pool clock, at its
+ * extremes.  The window's two are bounded at an hour, because unbounded
+ * `now + contended_ns` was signed overflow (UB) that a UBSan build
+ * reports out of par_spin as soon as a poller sees a gap.  spin_ns is
+ * NOT bounded (2.4 accepted any value), so the addition saturates
+ * instead -- which is also why spin_ns = INT64_MAX, which overflowed
+ * the same way since 2.4, is run here and not merely created.
+ */
+static MunitResult
+test_window_bounds(const MunitParameter p[], void *d)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_par_t *pool = NULL;
+	int64_t hour = INT64_C(3600) * 1000 * 1000 * 1000;
+	int i;
+
+	(void)p;
+	(void)d;
+	o.n_workers = 4;
+	o.spin_ns = 300 * 1000;
+	o.name = "tpar";
+	o.contended_ns = INT64_MAX;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+	o.contended_ns = hour + 1;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+	o.contended_ns = -1;
+	o.spin_contended_ns = INT64_MAX;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+
+	/* The bound itself is accepted, and a run at it computes the
+	 * deadline every gap a poller sees opens. */
+	o.contended_ns = hour;
+	o.spin_contended_ns = 50 * 1000;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
+	for (i = 0; i < 2000; i++)
+		munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==,
+		    XTC_OK);
+	xtc_par_destroy(pool);
+
+	/* An unbounded spin_ns: the poll's own end saturates. */
+	o.spin_ns = INT64_MAX;
+	o.contended_ns = 0;
+	o.spin_contended_ns = -1;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
+	for (i = 0; i < 200; i++)
+		munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==,
+		    XTC_OK);
+	xtc_par_destroy(pool);
+	free(c);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/many", test_many, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/steal_busy_core", test_steal_busy_core, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/contended_window", test_contended_window, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/window_bounds", test_window_bounds, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/api", test_api, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fiber_exit", test_fiber_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE,

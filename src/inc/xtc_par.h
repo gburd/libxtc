@@ -77,12 +77,15 @@ typedef struct xtc_par_opts {
 	 * spin_contended_ns instead of spin_ns.
 	 *
 	 *   contended_ns         < 0: 1 s (the default); 0: the window off,
-	 *                        and every poll is spin_ns as it was in 2.5.
+	 *                        and every poll is spin_ns, the same poll
+	 *                        budget as 2.5.
 	 *   spin_contended_ns    < 0: spin_ns / 6; 0: sleep at once while
 	 *                        contended.
-	 * A pool with spin_ns <= 0 does not poll at all, so its window is
-	 * off whatever contended_ns says.  xtc_par_stats_t.preempts counts
-	 * the gaps seen, with the window on or off.
+	 * Either over an hour is XTC_E_INVAL: both become deadlines on the
+	 * pool clock.  A pool with spin_ns <= 0 does not poll at all, so its
+	 * window is off whatever contended_ns says.
+	 * xtc_par_stats_t.preempts counts the gaps seen, with the window on
+	 * or off.
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
@@ -101,8 +104,9 @@ typedef struct xtc_par_opts {
 /*
  * Start n_workers - 1 threads (pinned to cpus[i] when given) and return
  * the pool.  XTC_OK; XTC_E_INVAL for a bad option (n_workers < 1 or over
- * 1024, chunks_per_worker < 0); XTC_E_INVAL or XTC_E_NOSYS from pinning
- * (xtc_thread_set_cpus) when a CPU cannot be used; XTC_E_NOMEM.
+ * 1024, chunks_per_worker < 0, contended_ns or spin_contended_ns over an
+ * hour); XTC_E_INVAL or XTC_E_NOSYS from pinning (xtc_thread_set_cpus)
+ * when a CPU cannot be used; XTC_E_NOMEM.
  */
 XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
 
