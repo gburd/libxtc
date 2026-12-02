@@ -171,9 +171,10 @@ XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
  *
  * Results are those of the data ops: XTC_E_SYS(errno) on failure.
  *
- *   xtc_aio_open     opens path with XTC_FS_* flags (as xtc_fs_open)
- *                    and returns the fd (>= 0).  XTC_FS_NOFOLLOW on a
- *                    symlink is XTC_E_SYS(ELOOP) on every platform.
+ *   xtc_aio_open     opens path with XTC_FS_* flags (as xtc_fs_open,
+ *                    close-on-exec included) and returns the fd (>= 0).
+ *                    XTC_FS_NOFOLLOW on a symlink is XTC_E_SYS(ELOOP)
+ *                    on every platform.
  *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
  *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.
  *   xtc_aio_rename   atomically replaces to with from (as xtc_fs_rename); 0.

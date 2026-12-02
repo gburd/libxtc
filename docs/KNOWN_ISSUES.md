@@ -6,6 +6,52 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.6, 2.1.10): every file descriptor libxtc returns is close-on-exec
+
+A descriptor from `xtc_fs_open`, `xtc_fs_mkstemp`, `xtc_aio_open` or
+`xtc_bdev_open` had no `FD_CLOEXEC`, so a child spawned while one was
+open inherited it (davros, report 32).  Sockets have carried the flag
+since 0.1 and 2.4 made Windows sockets non-inheritable (report 25.1), so
+files were the one kind of libxtc descriptor that leaked across an exec.
+davros spawns `curl` from its update check while its request procs, its
+config writer, its KV store and its expert-stream cache all hold libxtc
+file descriptors; each one was open in `curl` for the length of the
+check, which kept a deleted KV checkpoint's blocks allocated until `curl`
+exited and gave whatever `curl` is on the PATH a read or write descriptor
+it should not have.
+
+2.6 opens every one of them close-on-exec.  On POSIX the flag is part of
+the open: `O_CLOEXEC` in `__xtc_fs_oflags`, which `xtc_fs_open`, the
+`xtc_aio` namespace offload and `IORING_OP_OPENAT` all use, plus
+`mkostemp(tmpl, O_CLOEXEC)` for `xtc_fs_mkstemp` and `O_CLOEXEC` on
+`xtc_fs_sync_dir`'s directory and `xtc_bdev_open`'s device.  On Windows
+the `CreateFile` handle `xtc_fs_open` wraps was already non-inheritable
+(no `SECURITY_ATTRIBUTES` means `bInheritHandle` FALSE); `xtc_bdev_open`
+and the `mkstemp` shim go through the CRT's `_open`, whose handle IS
+inheritable, and they now pass `_O_NOINHERIT`.  FreeBSD is the one
+platform without `mkostemp` under the feature macros libxtc compiles with
+(it is behind `__BSD_VISIBLE`, which `_XOPEN_SOURCE 700` turns off), so
+there `xtc_fs_mkstemp` sets the flag with `fcntl` right after the
+`mkstemp`, leaving a window a concurrent `exec` on another thread can
+inherit the temporary file through.  `configure` and `meson` probe for
+the declaration rather than assuming a platform list.
+
+**THIS IS A BEHAVIOUR CHANGE.**  A program that relied on a child
+inheriting a descriptor from one of these calls now finds it closed in
+the child (its reads fail `EBADF`).  There is no flag to opt out, because
+a flag means every caller has to remember it, which is how davros's own
+`open(2)` calls ended up carrying `O_CLOEXEC` by hand.  A caller that
+wants a child to inherit a descriptor clears the flag itself after the
+open:  `fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) & ~FD_CLOEXEC)`, or
+`SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)` on
+Windows.
+
+`test_fs`'s `/cloexec` case asserts the flag on each kind of descriptor,
+and a probe that re-execs itself with the descriptors open shows a child
+inheriting four of them before the change and none after.  Measured on
+Linux (glibc and musl), FreeBSD, illumos and Windows.
+
+---
 ## CHANGED (2.5): a file descriptor can travel with an `xtc_xproc` message
 
 The `xtc_xproc` channel carried bytes only, so a consumer that runs part

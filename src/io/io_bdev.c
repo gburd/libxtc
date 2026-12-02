@@ -195,6 +195,7 @@ xtc_bdev_open(const char *path, int flags, xtc_bdev_t **out)
 		return XTC_E_INVAL;
 
 	oflags = (flags & XTC_BDEV_WRITE) ? O_RDWR : O_RDONLY;
+	oflags |= O_CLOEXEC;   /* as xtc_fs_open: see __xtc_fs_oflags */
 
 	/* First open buffered so the geometry probe works even on a plain
 	 * file; if it is a real device, reopen with O_DIRECT. */
@@ -271,6 +272,10 @@ xtc_bdev_open(const char *path, int flags, xtc_bdev_t **out)
 		return XTC_E_INVAL;
 
 	oflags |= (flags & XTC_BDEV_WRITE) ? _O_RDWR : _O_RDONLY;
+	/* Not inherited by a child, as the CreateFile handle xtc_fs_open
+	 * wraps is not (no SECURITY_ATTRIBUTES): a CRT _open handle IS
+	 * inheritable unless asked otherwise. */
+	oflags |= _O_NOINHERIT;
 	fd = _open(path, oflags, _S_IREAD | _S_IWRITE);
 	if (fd < 0)
 		return errno == ENOENT ? XTC_E_NOTFOUND : XTC_E_IO;

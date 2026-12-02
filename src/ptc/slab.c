@@ -1565,7 +1565,7 @@ __psi_open(const char *path)
 	static const char trigger[] = "some 150000 2000000\n";
 	int fd, e;
 
-	fd = open(path, O_RDWR);
+	fd = open(path, O_RDWR | O_CLOEXEC);
 	if (fd < 0 && (errno == ENOENT || errno == ENOTDIR))
 		return XTC_E_NOSYS;
 	if (fd < 0)
@@ -1610,6 +1610,13 @@ xtc_slab_pressure_create(const char *psi_path,
 	if (pipe(pipefd) != 0) {
 		__os_free(l); (void)close(fd); return XTC_E_INTERNAL;
 	}
+	/* Close-on-exec as every other libxtc descriptor.  The flag goes on
+	 * after the pipe rather than in it (pipe2 needs _GNU_SOURCE, which
+	 * this translation unit does not ask for); the window is harmless
+	 * here, since the pipe is internal to the listener and a child that
+	 * inherited it would only hold the stop channel open. */
+	(void)fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);  /* XTC_BLOCKING_OK: fd flag set */
+	(void)fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);  /* XTC_BLOCKING_OK: fd flag set */
 	l->psi_fd = fd;
 	l->stop_fd = pipefd[0];
 	l->stop_wfd = pipefd[1];   /* write a byte + close to signal stop */

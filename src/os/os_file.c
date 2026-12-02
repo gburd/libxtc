@@ -879,11 +879,19 @@ open_err(int e, uint32_t flags)
  *
  * The open(2) flags of a set of XTC_FS_* flags.  Shared with xtc_aio_open,
  * which hands them to IORING_OP_OPENAT.
+ *
+ * Every descriptor is close-on-exec, as every socket already is
+ * (xtc_net_setnonblock): a caller that spawns a child while a file is
+ * open otherwise hands that child a read or write descriptor it has no
+ * business holding, and keeps an unlinked file's blocks allocated for as
+ * long as the child lives.  There is no flag to opt out; a caller that
+ * wants a child to inherit a descriptor clears FD_CLOEXEC on it with
+ * fcntl(2) after the open.
  */
 int
 __xtc_fs_oflags(uint32_t flags)
 {
-	int oflags = 0;
+	int oflags = O_CLOEXEC;
 
 	if ((flags & XTC_FS_READ) && (flags & XTC_FS_WRITE))
 		oflags |= O_RDWR;
@@ -1159,7 +1167,7 @@ xtc_fs_sync_dir(const char *path)
 
 	if (path == NULL)
 		return XTC_E_INVAL;
-	FS_OPEN_RETRY(open(path, O_RDONLY | dflag), fd);   /* XTC_BLOCKING_OK: blocking fs helper */
+	FS_OPEN_RETRY(open(path, O_RDONLY | O_CLOEXEC | dflag), fd);   /* XTC_BLOCKING_OK: blocking fs helper */
 	if (fd < 0)
 		return errno == ENOTDIR ? XTC_E_INVAL : err_map(errno);
 	if (dflag == 0 && (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode))) {
@@ -1217,7 +1225,20 @@ xtc_fs_mkstemp(char *tmpl, int *out_fd)
 {
 	int fd;
 	if (tmpl == NULL || out_fd == NULL) return XTC_E_INVAL;
+#if defined(XTC_HAVE_MKOSTEMP)
+	fd = mkostemp(tmpl, O_CLOEXEC);            /* XTC_BLOCKING_OK */
+#else
+	/* No mkostemp under this platform's headers (FreeBSD hides it
+	 * behind __BSD_VISIBLE, which _XOPEN_SOURCE 700 turns off).  The
+	 * flag goes on afterwards, so a concurrent fork+exec in the window
+	 * between the two calls inherits the descriptor.  Short of
+	 * generating the name ourselves and opening O_EXCL | O_CLOEXEC,
+	 * which duplicates mkstemp's name generation, that window cannot be
+	 * closed from here. */
 	fd = mkstemp(tmpl);                        /* XTC_BLOCKING_OK */
+	if (fd >= 0)
+		(void)fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+#endif
 	if (fd < 0) return err_map(errno);
 	*out_fd = fd;
 	return XTC_OK;
