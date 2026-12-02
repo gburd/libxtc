@@ -96,8 +96,19 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * exits inside fn drains the dispatch before its stack unwinds (the
  * unclaimed chunks do not run; no fn call outlives the frame), so arg
  * may be on its stack, and the pool stays usable.  So does destroying
- * the loop of a fiber (a proc or a coroutine) parked inside fn.  A fault
- * inside fn during a dispatch is never contained: it ends the process.
+ * the loop of a fiber (a proc or a coroutine) parked inside fn.
+ *
+ * A FAULT INSIDE fn (a bad pointer, a divide, an illegal instruction)
+ * IS NEVER CONTAINED: it ends the process.  Containment is a proc
+ * construct (xtc_fault_guard_install turns a fault on a proc's fiber
+ * into that proc's death), and a pool thread runs no proc even when the
+ * dispatching fiber is one -- the fault happens on a thread the guard
+ * has nothing to unwind on.  What it DOES do, since 2.6, is reach
+ * xtc_crash_handler_install's handler: the pool threads open the
+ * synchronous fault signals, so a fault in fn prints the "xtc fatal
+ * signal" dump and its backtrace before the process dies.  Before 2.6
+ * the signal stayed blocked and the kernel's default action killed the
+ * process with no dump at all.
  * NB: fn on a pool thread must not wait on anything the dispatching
  * fiber releases (a recovery record, a lock it holds, a message): the
  * drain of a destroy, which runs no record, waits for it forever.

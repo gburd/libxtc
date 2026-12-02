@@ -17,6 +17,17 @@
  *
  *	The pool thread wakes the parked process through its task waker.
  *	No file descriptor is used per call.
+ *
+ *	A FAULT INSIDE fn IS NEVER CONTAINED: it ends the process.
+ *	Containment is a proc construct (xtc_fault_guard_install turns a
+ *	fault on a proc's fiber into that proc's death), and fn runs on a
+ *	pool thread that holds no proc even though the parked caller is
+ *	one -- the guard has nothing to unwind there.  Since 2.6 the fault
+ *	does reach xtc_crash_handler_install's handler: the pool threads
+ *	open the synchronous fault signals, so the "xtc fatal signal" dump
+ *	and its backtrace are written before the process dies.  Before 2.6
+ *	the signal stayed blocked and the kernel's default action killed
+ *	the process with no dump.
  */
 
 #ifndef XTC_BLOCKING_H

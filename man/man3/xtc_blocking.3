@@ -186,6 +186,29 @@ On glibc and illumos,
 .Fn dlclose
 removes the handlers with the library.
 There is no fork on Windows.
+.Pp
+A fault inside
+.Fa fn
+.Pq Dv SIGSEGV , SIGBUS , SIGFPE , SIGILL
+is not contained: it ends the process.
+Containment is a
+.Em proc
+construct
+.Pq Xr xtc_proc 3 ,
+and
+.Fa fn
+runs on a pool thread that holds no proc even though the parked caller
+is one, so
+.Fn xtc_fault_guard_install
+has nothing to unwind there and makes no difference, armed or not.
+Since 2.6 the fault does reach
+.Fn xtc_crash_handler_install Ns 's
+handler:
+the pool threads unblock the synchronous fault signals, so the
+.Dq xtc fatal signal
+dump and its backtrace are written before the process dies.
+Before 2.6 the signal stayed blocked on a pool thread and the kernel's
+default action killed the process with no dump at all.
 .Sh RETURN VALUES
 .Fn xtc_blocking_run
 and
@@ -241,5 +264,9 @@ if called after the pool has started.
 .Xr xtc_proc 3 ,
 .Xr xtc_aio 3 ,
 .Xr xtc_async 3
+.Sh HISTORY
+In libxtc 2.6 a fault inside
+.Fa fn
+on a pool thread began to reach the crash handler.
 .Sh AUTHORS
 .An The XTC Project .

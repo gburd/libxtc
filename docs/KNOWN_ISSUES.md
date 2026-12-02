@@ -6,7 +6,69 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.6.0, 2.1.10): a fault on a compute-pool thread writes its crash dump
+
+libxtc creates every thread of its own with all signals blocked
+(`__os_pthread_create_masked`), which is right for process-directed
+signals: a `SIGCHLD` or a `SIGTERM` must land on the embedder's chosen
+thread, not on a scheduler.  But a SYNCHRONOUS fault whose signal is
+blocked is force-delivered with the DEFAULT action, so on a thread that
+never unblocked them a `SIGSEGV` killed the process outright:
+`xtc_crash_handler_install`'s handler never ran, and no "xtc fatal
+signal" dump or backtrace was written.  The loop threads have opened
+them since 2.2 (`__coro_open_sync_signals`, added because a contained
+fault on an `xtc_exec` worker killed the process instead of the proc),
+but `xtc_par`'s workers and the blocking pool's workers never did
+(davros, report 34).  That is where davros's faults happen: it moved its
+SIMD pool onto `xtc_par` and its GPU step waits onto the blocking pool,
+so most of a forward pass's kernel work runs on `n - 1` of `n` pool
+threads, and a bad weight, a crafted file the loader missed, an
+out-of-range index or a driver fault during a GPU wait all land there.
+
+2.6 opens `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and `SIGABRT` at the
+top of both worker bodies, through one internal helper
+(`__os_thread_open_fault_signals`) the loop threads now use as well, so
+the set cannot drift between them.  **The fault is still not contained**:
+containment is a proc construct (`xtc_fault_guard_install` turns a fault
+on a proc's fiber into that proc's death) and a pool thread carries no
+proc even when the dispatching fiber is one, so the guard has nothing to
+unwind and makes no difference there, armed or not.  What changes is that
+the dump gets written before the process dies.  `xtc_par(3)`,
+`xtc_blocking(3)` and both headers say so.
+
+The pools do NOT open the preemption signal (`SIGVTALRM`), and that is
+deliberate: its handler redirects the interrupted FIBER's context, and a
+pool thread runs no fiber, so a tick delivered there has nothing to
+redirect.  Measured rather than assumed: with the signal left blocked by
+the worker's own mask, a worker that calls `xtc_preempt_arm` for itself
+still gets `XTC_OK` and 59 ticks over 60 ms of CPU, because
+`xtc_preempt_arm` unblocks the signal on the arming thread as its own
+step.  So a thread that explicitly asks for preemption still gets it, and
+one that does not is not interrupted.
+
+The other threads libxtc creates were checked for the same gap, and the
+ones left blocked are left blocked for a stated reason:
+
+| thread | runs caller code? | fault signals |
+|---|---|---|
+| `xtc_exec` loop workers | yes (every fiber) | already open since 2.2 |
+| `xtc_par` workers | yes (`fn`) | OPENED here |
+| blocking-pool workers | yes (`fn`) | OPENED here |
+| RCU reclaimer (`rcu.c`) | yes: it calls the retiring caller's `xtc_rcu_free_fn` | OPENED here |
+| `xtc_app` signal drainer | no: runs `xtc_app_shutdown`, library code only | left blocked |
+| `xtc_xproc` parent-gone watcher | no: polls `getppid` and `_Exit`s | left blocked |
+| lock-manager deadlock detector | no: walks the wait-for graph; a `victim_pick_fn` runs on the CALLER's thread inside `xtc_lockmgr_check_deadlocks`, not here | left blocked |
+| slab PSI listener | no: `poll` plus `xtc_slab_reap_all`; it does call the caller's pressure `fn`, but that thread exists only on Linux cgroup hosts and a fault in a pressure callback is not a davros-reachable path | left blocked |
+| kqueue preempt timer helper (macOS) | no: `kevent` plus `pthread_kill` | left blocked |
+
+`test_dump`'s `/pool_thread_crash_handler` case forks a child that faults
+inside an `xtc_par` fn and another that faults inside an
+`xtc_blocking_run_off_loop` fn, and requires the dump in each child's
+stderr; it fails on the parent commit (no dump, `strstr` NULL).
+
+---
 ## CHANGED (2.6, 2.1.10): every file descriptor libxtc returns is close-on-exec
+
 
 A descriptor from `xtc_fs_open`, `xtc_fs_mkstemp`, `xtc_aio_open` or
 `xtc_bdev_open` had no `FD_CLOEXEC`, so a child spawned while one was

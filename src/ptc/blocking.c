@@ -234,6 +234,14 @@ static void *
 blk_worker(void *unused)
 {
 	(void)unused;
+	/*
+	 * The caller's blocking fn runs HERE, on a thread that starts with
+	 * every signal blocked, and a blocked synchronous fault is
+	 * force-delivered with the default action: the process died without
+	 * xtc_crash_handler_install's dump (davros, report 34).  Not the
+	 * preemption signal: a pool worker runs no fibers.
+	 */
+	__os_thread_open_fault_signals(0);
 	for (;;) {
 		struct blk_work *w;
 		int r;

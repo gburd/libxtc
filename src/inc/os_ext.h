@@ -121,6 +121,7 @@ void __os_free __P((void *));
 void __os_futex_wake __P((uint32_t *, int));
 void __os_rand_seed __P((uint64_t));
 void __os_thread_apply_default_qos __P((void));
+void __os_thread_open_fault_signals __P((int));
 void __os_thread_yield __P((void));
 void __xtc_fs_opened __P((int, uint32_t));
 void xtc_fs_dio_free __P((void *));

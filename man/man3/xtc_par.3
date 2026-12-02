@@ -171,6 +171,19 @@ does
 .Pq Xr xtc_proc 3 .
 Containing it would unwind the proc's stack while the pool threads
 still use it.
+Since 2.6 it does reach
+.Fn xtc_crash_handler_install Ns 's
+handler:
+the pool threads unblock the synchronous fault signals, so the
+.Dq xtc fatal signal
+dump and its backtrace are written before the process dies.
+Before 2.6 the signal stayed blocked on a pool thread and the kernel's
+default action killed the process with no dump.
+.Fn xtc_fault_guard_install
+makes no difference on a pool thread, armed or not: the guard turns a
+fault on a
+.Em proc Ns 's
+fiber into that proc's death, and a pool thread carries no proc.
 If the loop of the dispatching fiber, a proc or a coroutine, is destroyed
 .Pq Fn xtc_loop_destroy , xtc_exec_destroy , xtc_app_destroy
 while the fiber is parked inside
@@ -348,3 +361,6 @@ xtc_par_destroy(pool);
 .Xr xtc_thread 3
 .Sh HISTORY
 Added in libxtc 2.4.
+In 2.6 a fault inside
+.Fa fn
+on a pool thread began to reach the crash handler.
