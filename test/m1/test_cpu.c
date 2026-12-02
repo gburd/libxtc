@@ -35,6 +35,15 @@ test_ncpus(const MunitParameter p[], void *d)
 {
 	(void)p; (void)d;
 	munit_assert_int(__os_ncpus(), >=, 1);
+	/*
+	 * xtc_ncpus counts the usable CPUs, and xtc_topology lists them, so
+	 * the two must agree.  They did not on FreeBSD or illumos under a
+	 * cpuset or a processor set (report 35): xtc_ncpus counted every
+	 * online CPU while the list was (wrongly) the same length, so this
+	 * also guards against fixing one of the pair and not the other.
+	 */
+	if (xtc_topology(NULL, 0) != XTC_E_NOSYS)   /* macOS has no topology */
+		munit_assert_int(xtc_topology(NULL, 0), ==, xtc_ncpus());
 	return MUNIT_OK;
 }
 
@@ -261,6 +270,37 @@ test_topology(const MunitParameter p[], void *d)
 			munit_assert_true(CPU_ISSET(t[i].cpu, &mask));
 	}
 #endif
+	/*
+	 * The header promises "the usable CPUs", and what a caller does with
+	 * the list is plan threads onto it (davros's --engines plan), so
+	 * every CPU reported must be one the kernel accepts a pin to.  This
+	 * is the invariant report 35 broke on FreeBSD, where the probe
+	 * listed every online CPU and numbered them 0..n-1, and on illumos,
+	 * where it listed every cpu_info kstat including CPUs in a processor
+	 * set this process is not in.  Asserted on every platform, since the
+	 * restriction can come from a cpuset, a taskset, a processor set or
+	 * a jail, and no test can arrange all of those.
+	 */
+	for (i = 0; i < m; i++) {
+		int one_cpu = t[i].cpu;
+		int prc = xtc_thread_set_cpus(&one_cpu, 1);
+
+		if (prc == XTC_E_NOSYS)
+			break;          /* no pinning here: nothing to check */
+		if (prc != XTC_OK)
+			munit_errorf("xtc_topology reported CPU %d, which "
+			    "xtc_thread_set_cpus refuses (%d)", t[i].cpu, prc);
+	}
+	/* Put the thread back on everything it was allowed, so a later case
+	 * is not left pinned to one CPU. */
+	{
+		int all[256];
+		int k = 0;
+		for (i = 0; i < m && k < 256; i++)
+			all[k++] = t[i].cpu;
+		if (k > 0)
+			(void)xtc_thread_set_cpus(all, k);
+	}
 	/* A two-element array strides by its own size and gets the prefix. */
 	memset(one, 0x5a, sizeof one);
 	one[0].size = sizeof one[0];

@@ -330,8 +330,17 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
  *	process may actually use, instead of hard-coding a width or a
  *	budget and instead of reading sysfs directly.
  *
- *	xtc_ncpus() is the number of usable CPUs (honoring the cgroup quota
- *	and affinity mask where the platform reports them), always >= 1.
+ *	xtc_ncpus() is the number of usable CPUs, always >= 1: the online
+ *	CPUs minus the ones this process may not run on, and on Linux
+ *	capped by the cgroup CPU quota as well.  What "may not run on"
+ *	means is the platform's own restriction: the thread's affinity mask
+ *	on Linux (sched_getaffinity, so a taskset or a cgroup cpuset), the
+ *	process's cpuset on FreeBSD (cpuset_getaffinity, since 2.6), the
+ *	process's processor set on illumos (pset_bind, since 2.6; a CPU in
+ *	someone ELSE's set is not usable either), and every online CPU on
+ *	the platforms with no such concept.  xtc_topology (xtc_thread.h)
+ *	lists exactly the CPUs this counts, and every one of them is a CPU
+ *	xtc_thread_set_cpus accepts.
  *	xtc_numa_nnodes() returns 1 on a non-NUMA or unqueryable system, and
  *	xtc_numa_node_of_cpu() then returns 0 -- so a caller can shard by
  *	the returned node with no special case.  xtc_numa_current_node() is

@@ -6,7 +6,55 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
+
+On Linux both count only the CPUs the caller may actually run on
+(`sched_getaffinity`), but on FreeBSD and illumos they reported every
+ONLINE CPU: `sysconf(_SC_NPROCESSORS_ONLN)` for the count, and for the
+list either CPUs numbered 0..n-1 (FreeBSD, so both the count AND the
+identities were wrong) or every `cpu_info` kstat (illumos).  A process
+in a cpuset then planned threads onto CPUs it may not use, and
+`xtc_thread_set_cpus` rightly refused them, so `xtc_par_create` with
+those `cpus` failed.  davros's `--engines N` plan did exactly that: in
+`cpuset -c -l 1,3,5,7` it named CPUs 0 and 4 and the server did not start
+(davros, report 35).
+
+2.6 intersects both with the platform's restriction.  On FreeBSD that is
+`cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1)`, and the LEVEL
+matters: measured on FreeBSD 15.1 against what the kernel accepts for a
+pin, under `cpuset -c -l 1,3,5,7` (a process cpuset) `CPU_LEVEL_CPUSET`
+and `CPU_LEVEL_WHICH` both report {1,3,5,7}, but under a plain `cpuset -l
+1,3,5,7` (a thread mask, which the kernel re-expands inside the
+process's set, so a pin outside it still succeeds) `CPU_LEVEL_CPUSET`
+reports all 8 and `CPU_LEVEL_WHICH` reports 4.  Reporting 4 matches
+Linux, where `sched_getaffinity` under `taskset` reports the 4 of the
+thread mask while a `sched_setaffinity` outside it also succeeds: both
+platforms describe where the caller's threads WILL run, not the widest
+set the kernel would tolerate.
+
+illumos had the same defect and one more direction of it, which report 35
+only guessed at.  A CPU is usable there when its processor set is the one
+the process is in, so BOTH of these were wrong: a process bound into a
+set (`psrset -e`) saw every CPU on the machine, and a process in NO set
+saw CPUs that belong to someone else's set, which it may not use either.
+Measured on illumos over every CPU against what `processor_bind` accepts,
+in both states: the `pset_bind(PS_QUERY)` / `pset_assign(PS_QUERY)`
+equality predicate the fix uses matches the kernel exactly, 0 mismatches
+of 28 CPU ids each way (20 online, 2 of them in a foreign set).
+
+`test_cpu` grew the invariant that actually matters to a caller, on every
+platform rather than per-platform: every CPU `xtc_topology` reports must
+be one `xtc_thread_set_cpus` accepts, and `xtc_ncpus` must equal the
+list's length.  The restriction can come from a cpuset, a taskset, a
+processor set or a jail, and no single test host can arrange them all, so
+the assertion is unconditional and whichever host runs under a
+restriction exercises it.  Verified failing before the change and passing
+after on FreeBSD under `cpuset -c -l 1,3,5,7` and on illumos under
+`psrset -e`.
+
+---
 ## FIXED (2.6.0, 2.1.10): a fault on a compute-pool thread writes its crash dump
+
 
 libxtc creates every thread of its own with all signals blocked
 (`__os_pthread_create_masked`), which is right for process-directed

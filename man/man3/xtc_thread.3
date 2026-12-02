@@ -25,9 +25,19 @@ describes each usable CPU into
 .Fa out Ns [0.. Ns Fa max ) :
 the CPUs
 .Fn xtc_ncpus
-counts, which on Linux are the online CPUs in the calling thread's
-affinity mask (a cpuset, taskset, or a SoC whose extra cores no process
-may use leaves the others out) and elsewhere every online CPU.
+counts: the online CPUs minus the ones this process may not run on.
+What that means is each platform's own restriction -- the calling
+thread's affinity mask on Linux
+.Pq Xr sched_getaffinity 2 : No a cpuset, a taskset, or a SoC whose extra cores no process may use ,
+the process's cpuset on
+.Fx
+.Pq Xr cpuset_getaffinity 2 ,
+its processor set on illumos
+.Pq Xr pset_bind 2 , No where a CPU in another set is not usable either ,
+and every online CPU on a platform with no such concept.
+Every CPU it reports is one
+.Fn xtc_thread_set_cpus
+accepts, so a plan built over the list can be pinned.
 Set
 .Fa out Ns [0].size
 to
@@ -395,3 +405,15 @@ instead.
 .Xr xtc_sync 3
 .Sh HISTORY
 Added in libxtc 2.4.
+Before 2.6
+.Fn xtc_topology
+and
+.Fn xtc_ncpus
+reported every ONLINE CPU on
+.Fx
+and illumos, ignoring the process's cpuset or processor set, and on
+.Fx
+the reported CPU ids were 0..n-1 rather than the set's own ids.
+A plan built from either then named CPUs
+.Fn xtc_thread_set_cpus
+refused.

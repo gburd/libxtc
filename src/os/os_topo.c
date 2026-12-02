@@ -70,6 +70,7 @@
 #include <sys/types.h>
 #include <sys/processor.h>
 #include <sys/procset.h>
+#include <sys/pset.h>     /* pset_bind, pset_assign: the usable CPUs */
 #include <kstat.h>
 #include <sys/lgrp_user.h>
 #include <unistd.h>
@@ -484,6 +485,42 @@ fbsd_groups(topo_cpu *t, int n, const char *xml, int *ids)
 	}
 }
 
+/*
+ * The CPUs of this process's cpuset, into ids[0..max), as the Linux
+ * branch's linux_usable does with sched_getaffinity: a CPU outside it
+ * cannot take a thread, and xtc_thread_set_cpus refuses it, so a plan
+ * built over every online CPU named CPUs the caller could not use
+ * (davros, report 35).  Returns the count, or -1 when the mask cannot be
+ * read, in which case the caller falls back to the online count.
+ *
+ * CPU_LEVEL_WHICH is the level that answers "what may run now", measured
+ * on FreeBSD 15.1 against what the kernel actually accepts for a pin:
+ * under `cpuset -c -l 1,3,5,7` all of CPU_LEVEL_CPUSET, CPU_LEVEL_WHICH
+ * and a pin agree on {1,3,5,7}, but under a plain `cpuset -l 1,3,5,7`
+ * (a THREAD mask, which the kernel re-expands inside the process's set,
+ * so a pin outside it still succeeds) CPU_LEVEL_CPUSET reports all 8 and
+ * CPU_LEVEL_WHICH reports 4.  Reporting 4 there matches Linux, where
+ * sched_getaffinity under taskset reports the 4 of the thread mask while
+ * a sched_setaffinity outside it also succeeds: both platforms describe
+ * where the caller's threads WILL run, not the widest set the kernel
+ * would tolerate.  CPU_LEVEL_ROOT is the whole machine and is never it.
+ */
+static int
+fbsd_usable(int *ids, int max)
+{
+	cpuset_t set;
+	int i, n = 0;
+
+	CPU_ZERO(&set);
+	if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, sizeof set,
+	        &set) != 0)
+		return -1;
+	for (i = 0; i < CPU_SETSIZE && n < max; i++)
+		if (CPU_ISSET(i, &set))
+			ids[n++] = i;
+	return n > 0 ? n : -1;
+}
+
 static int
 topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
@@ -491,17 +528,29 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 	char *xml;
 	size_t len = 0;
 	long long *raw = s->a;
+	int *ids = s->ids;
 	int n, i, nd = 0;
 	size_t ndlen = sizeof nd;
 
-	n = (int)sysconf(_SC_NPROCESSORS_ONLN);
-	if (n < 1)
-		return XTC_E_NOSYS;
-	if (n > max)
-		n = max;
-	if (n > TOPO_MAX_CPUS)
-		n = TOPO_MAX_CPUS;
-	topo_unknown(t, n, NULL);
+	/*
+	 * The cpuset's CPUs, by id.  Not 0..n-1: a cpuset of {1,3,5,7}
+	 * made topo_unknown(t, n, NULL) report CPUs 0,1,2,3 -- the count
+	 * AND the identities wrong -- and every id below feeds a
+	 * dev.cpu.<i> sysctl and the topology XML's own numbering.
+	 */
+	n = fbsd_usable(ids, TOPO_MAX_CPUS < max ? TOPO_MAX_CPUS : max);
+	if (n < 1) {
+		n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+		if (n < 1)
+			return XTC_E_NOSYS;
+		if (n > max)
+			n = max;
+		if (n > TOPO_MAX_CPUS)
+			n = TOPO_MAX_CPUS;
+		for (i = 0; i < n; i++)
+			ids[i] = i;
+	}
+	topo_unknown(t, n, ids);
 	if (sysctlbyname("kern.sched.topology_spec", NULL, &len, NULL, 0) ==
 	        0 &&
 	    len > 0 && len < SIZE_MAX &&
@@ -509,6 +558,8 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 		if (sysctlbyname("kern.sched.topology_spec", xml, &len, NULL,
 		        0) == 0) {
 			xml[len] = '\0';
+			/* s->ids doubles as fbsd_groups' scratch, so every read
+			 * of a CPU id below is t[i].cpu, not ids[i]. */
 			fbsd_groups(t, n, xml, s->ids);
 		}
 		__os_free(xml);
@@ -520,7 +571,8 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 		t[i].package = -1;
 		raw[i] = -1;
 		len = sizeof lv;
-		(void)snprintf(name, sizeof name, "dev.cpu.%d.freq_levels", i);
+		(void)snprintf(name, sizeof name, "dev.cpu.%d.freq_levels",
+		    t[i].cpu);
 		if (sysctlbyname(name, lv, &len, NULL, 0) == 0)
 			raw[i] = strtoll(lv, NULL, 10); /* "3100/-1 ..." */
 	}
@@ -532,6 +584,45 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 }
 
 #elif defined(__sun) || defined(__illumos__)
+
+/*
+ * Keep the CPUs of ids[0..n) this process can be bound to: those in the
+ * SAME processor set the process itself is in.  A processor set takes
+ * its CPUs out of the default set, so the restriction cuts both ways and
+ * neither direction was handled before (davros, report 35 guessed it,
+ * and it is worse here than on FreeBSD):
+ *
+ *   a process bound into a set (psrset -e) may use only that set's
+ *   CPUs, yet every cpu_info kstat was reported, and
+ *
+ *   a process NOT in any set may not use a CPU that belongs to someone
+ *   ELSE's set, which no count based on the online CPUs can see.
+ *
+ * So the predicate is equality of (CPU's set, my set), not membership of
+ * a set.  Measured on illumos against what processor_bind actually
+ * accepts, over every CPU, in both states: 0 mismatches of 28 either way
+ * (20 online CPUs, 2 of them in a foreign set).
+ *
+ * Returns the new count; all of them when neither query works, so an
+ * illumos variant without processor sets keeps the old behaviour.
+ */
+static int
+solaris_usable(int *ids, int n)
+{
+	psetid_t mine = PS_NONE, of;
+	int i, k = 0;
+
+	if (pset_bind(PS_QUERY, P_PID, P_MYID, &mine) != 0)
+		return n;
+	for (i = 0; i < n; i++) {
+		of = PS_NONE;
+		if (pset_assign(PS_QUERY, (processorid_t)ids[i], &of) != 0)
+			continue;         /* gone offline under us */
+		if (of == mine)
+			ids[k++] = ids[i];
+	}
+	return k > 0 ? k : n;
+}
 
 static long long
 ks_num(kstat_t *ks, const char *name)
@@ -623,6 +714,7 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 			ids[j] = ids[j - 1];
 			ids[j - 1] = x;
 		}
+	n = solaris_usable(ids, n);
 	topo_unknown(t, n, ids);
 	for (i = 0; i < n; i++) {
 		raw[i] = -1;
