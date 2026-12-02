@@ -34,6 +34,7 @@
 #include "os_thread.h"     /* __os_call_once: lazy creation of that mutex */
 #include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
 #include "xtc_fs.h"        /* xtc_fs_close: the portable fd close */
+#include "xtc_log.h"       /* xtc_logf: a lost frame's only trace */
 #include "xtc_dst_inject.h" /* the planted fd-passing bugs (192-195) */
 
 #include <string.h>
@@ -123,12 +124,19 @@ __xproc_lookup_entry(const char *name)
  *	platform branch below, where that platform's headers are: a
  *	Windows socket needs closesocket() and a handle CloseHandle(),
  *	while POSIX closes every descriptor kind with close(2).
+ *
+ *   __xproc_fd_sock(fd)
+ *	Is `fd` a descriptor kind whose close differs?  A receiver is
+ *	handed a bare int (xtc_msg_info_t.fd), not the kind, so library
+ *	code that must release one asks here.  Always 0 on POSIX, where
+ *	the question does not arise.
  */
 
 static int __xproc_fd_send(int ch, const void *msg, size_t len, int fd,
     void *peer);
 static int __xproc_fd_recv(int ch, void **msg, size_t *len, size_t max_len,
     int64_t timeout_ns, int *out_fd, int *out_sock, void *peer);
+static int __xproc_fd_sock(int fd);
 
 /*
  * Deliver one received frame, and the descriptor it brought if any, into
@@ -251,6 +259,36 @@ child_root_proc(void *a)
  */
 #define XPROC_CHILD_E_PARENT_GONE  254
 
+/*
+ * Exit status of a child that ended because its control channel did,
+ * ORDERLY: the pump reported it, the link carried NOCONNECTION to the
+ * root, and the loop drained.  The companion of 254 above, which means
+ * the same cause but a root that had to be cut off.
+ *
+ * It needs a value of its own because the pump used to store
+ * XTC_DOWN_KIND_NOCONNECTION here, which is a KIND constant (4) and not
+ * an exit status, so the child reported "exited 4" -- a plausible
+ * application code, and the one thing a reader could not tell it from.
+ * The kind belongs in the DOWN, where __xtc_exit_self_kind already puts
+ * it, and a status is for whoever can only see a status.
+ *
+ * 240 is the last free value below the loop-create block (241..249 =
+ * 240 - XTC_E_*, which cannot yield 240 itself since that path runs only
+ * when the rc is an error), so the four causes stay grouped and distinct:
+ * 240 the channel ended, 241..249 the loop would not start, 250..253 the
+ * re-exec child could not reach its entry, 254 the parent died and the
+ * root overstayed.
+ *
+ * WHO SEES WHICH.  A parent that is alive reads its child's fate from
+ * the DOWN its shadow reports, where this path arrives as kind=EXIT with
+ * exit_code 240.  It is not kind=NOCONNECTION, because the only channel
+ * a shadow has for the kind is the waitpid status, and a process that
+ * exits has exited; NOCONNECTION on the parent side means the parent
+ * could not learn the fate at all.  A parent that is DEAD reads nothing,
+ * and the status is then for the process supervisor above it.
+ */
+#define XPROC_CHILD_E_CHANNEL_GONE  240
+
 /* Child pump proc: forward each parent frame into the root proc's
  * mailbox, and stop when the root proc goes DOWN (so the child can
  * exit).  Runs as a fiber, so recv_frame parks rather than blocking the
@@ -351,6 +389,13 @@ child_parent_gone_thread(void *a)
  * The thread is detached and never cancelled: a child process exists to
  * serve one parent, so there is no state in which watching for that
  * parent's death stops being the right thing to do.
+ *
+ * A caller that cannot start it keeps a child that works but has lost
+ * its backstop, which is why the failure is LOGGED by the caller rather
+ * than swallowed: without it a thread-limit EAGAIN would silently drop a
+ * documented guarantee.  It is not fatal, because the orderly path (the
+ * pump's NOCONNECTION exit on channel close) is independent of this
+ * thread and covers every case but a wedged loop.
  */
 static int
 child_watch_parent(void)
@@ -419,9 +464,12 @@ child_pump_proc(void *a)
 
 		/* Wait up to a short slice for a parent frame; a timeout lets
 		 * us re-check whether the root proc has exited (its DOWN also
-		 * lands in our mailbox, but recv_frame only reads the fd). */
-		frc = __xproc_fd_recv(pp->ctrl_fd, &frame, &flen, 0,
-		    50LL * 1000 * 1000, &ffd, &fsock, NULL);
+		 * lands in our mailbox, but recv_frame only reads the fd).
+		 * Capped at XTC_XPROC_MSG_MAX, as the parent's own reader is:
+		 * without the cap an out-of-step or hostile parent could make
+		 * this allocate up to the 31-bit maximum. */
+		frc = __xproc_fd_recv(pp->ctrl_fd, &frame, &flen,
+		    XTC_XPROC_MSG_MAX, 50LL * 1000 * 1000, &ffd, &fsock, NULL);
 		if (frc == XTC_OK) {
 			/* The frame is an xtc_free-able block: move it into the
 			 * root's mailbox rather than copying it there, with the
@@ -446,14 +494,61 @@ child_pump_proc(void *a)
 			}
 			continue;
 		}
+		if (frame != NULL) __os_free(frame);
 		/*
-		 * The channel closed: the PARENT is gone (it crashed, was
-		 * SIGKILLed, or exited without destroying the handle).  Shut
-		 * the child down, which is what xtc_xproc.h has always
-		 * promised and what until now did not happen -- a root parked
-		 * in xtc_recv(-1) kept the loop alive, so the process was
-		 * reparented to init still holding whatever it held (davros
-		 * report 28: a device child kept the GPU).
+		 * One frame could not be received, but the channel is still
+		 * there: lose the frame and keep the child.
+		 *
+		 * These two codes are LOCAL and RECOVERABLE.  XTC_E_IO is a
+		 * descriptor the kernel would not install -- ordinary once
+		 * this process is near RLIMIT_NOFILE, since recvmsg then
+		 * reports MSG_CTRUNC (measured on Linux 6.12) -- or a frame
+		 * whose marker and descriptor disagree.  XTC_E_NOMEM is a
+		 * payload this process could not allocate.  Neither says
+		 * anything about the parent, which is holding the other end
+		 * throughout, so ending the process here and reporting
+		 * NOCONNECTION would both destroy a working child and tell its
+		 * supervisor a falsehood.  __xtc_net_recv_frame_fd leaves the
+		 * stream at the next frame's header for exactly these two, so
+		 * reading on is sound; when it cannot it reports XTC_E_RANGE
+		 * instead, which falls through below.
+		 *
+		 * This cannot spin.  Each pass through here consumed a whole
+		 * frame, so the loop is paced by what the parent sends just as
+		 * the success path is, and a peer sending nothing but bad
+		 * frames costs one frame's work per frame rather than an
+		 * unbounded run of retries on the same bytes.
+		 *
+		 * The log is the only trace a lost frame leaves: the root sees
+		 * no message and the parent gets no error, so without it a
+		 * descriptor that vanished at the fd limit would be invisible.
+		 */
+		if (frc == XTC_E_IO || frc == XTC_E_NOMEM) {
+			xtc_logf(XTC_LOG_WARN,
+			    "xtc_xproc child: lost one inbound frame ({}); the "
+			    "channel is intact and the child continues", frc);
+			continue;
+		}
+		/*
+		 * The channel is finished: the PARENT is gone (it crashed, was
+		 * SIGKILLed, or exited without destroying the handle), the peer
+		 * is out of step, or the socket failed in a way that leaves the
+		 * stream's position unknown.  Shut the child down, which is
+		 * what xtc_xproc.h has always promised and what until now did
+		 * not happen -- a root parked in xtc_recv(-1) kept the loop
+		 * alive, so the process was reparented to init still holding
+		 * whatever it held (davros report 28: a device child kept the
+		 * GPU).
+		 *
+		 * The codes that reach here: XTC_E_INVAL is end-of-channel,
+		 * XTC_E_RANGE is a peer out of step (a length past the cap, or
+		 * a frame that could not be drained), and XTC_E_INTERNAL is an
+		 * unexpected socket errno.  The last is the least precise and
+		 * is terminal deliberately: its dominant cause on this channel
+		 * is ECONNRESET, which IS the parent's death, and after it the
+		 * stream's position is unknown, so there is no reading on from
+		 * it.  A transient errno would end the child under a label it
+		 * does not quite deserve, which is why it is logged.
 		 *
 		 * Three mechanisms, weakest assumption last:
 		 *   1. The bound, already running since child_main,
@@ -471,9 +566,12 @@ child_pump_proc(void *a)
 		 *      xtc_proc_trap_exit(1) receives the EXIT as a message
 		 *      and may clean up, inside that bound.
 		 */
-		if (frame != NULL) __os_free(frame);
+		if (frc == XTC_E_INTERNAL)
+			xtc_logf(XTC_LOG_WARN,
+			    "xtc_xproc child: the control channel failed ({}); "
+			    "ending this child as unreachable", frc);
 		if (pp->exit_code != NULL)
-			*pp->exit_code = XTC_DOWN_KIND_NOCONNECTION;
+			*pp->exit_code = XPROC_CHILD_E_CHANNEL_GONE;
 		(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
 		    XTC_DOWN_KIND_NOCONNECTION);
 		return;
@@ -607,6 +705,13 @@ __xtc_fdpass_close(int fd, int fd_sock)
 		(void)xtc_fs_close(fd);
 }
 
+static int
+__xproc_fd_sock(int fd)
+{
+	(void)fd;
+	return 0;        /* close(2) does not care what it is */
+}
+
 /*
  * The fork'd child's osproc handle, shared by the xtc_xproc handle and
  * (once xtc_xproc_monitor / xtc_xproc_link creates one) the SHADOW proc that parks
@@ -699,8 +804,18 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	 * its runtime (the loop-create retry below can take 2 s) must still
 	 * leave when its parent does, and because the watch must already be
 	 * running if the loop is going to wedge.
+	 *
+	 * A failure here is not fatal but must not be silent: the child goes
+	 * on without its backstop, so the orderly path still ends it when the
+	 * channel closes and only the WEDGED-loop case is lost.  Ending the
+	 * child instead would trade a rare degraded guarantee for a certain
+	 * failure to start.
 	 */
-	(void)child_watch_parent();
+	if ((rc = child_watch_parent()) != XTC_OK)
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc child: could not start the parent-death watch "
+		    "({}); this child still exits when the channel closes, but "
+		    "a wedged loop will not be bounded", rc);
 	/*
 	 * Start the child runtime.  Creating the loop's I/O ring can fail
 	 * TRANSIENTLY: on a small host with many rings being created and torn
@@ -869,6 +984,26 @@ struct shadow_ctx {
  * absorbed by an unbounded parent-side queue.  A receiver that has
  * exited, a frame past the cap, or a channel that ended all stop the
  * relay; the shadow still owes its DOWN, so its caller keeps waiting.
+ *
+ * A delivery that merely found the mailbox FULL does not.  Before 2.5 a
+ * failed delivery had one meaning -- the receiver is gone -- because
+ * xtc_send_wait waits out a full mailbox and fails only for a dead
+ * target.  An fd-carrying message cannot wait (it is offered once; see
+ * __xproc_relay_deliver), so XTC_E_AGAIN became a routine answer from a
+ * live, healthy receiver, and retiring the relay on it loses every LATER
+ * message from that child, plain ones included.  Losing the refused
+ * message is documented; losing the twenty unrelated messages behind it
+ * is not, and nothing reports either -- the child's parent_send keeps
+ * returning XTC_OK, because the frames do reach this process, where the
+ * shadow would read them and throw them away.
+ *
+ * One frame the parent could not RECEIVE does not stop it either, for
+ * the same reason it does not stop the child's pump: XTC_E_IO is most
+ * often a descriptor the kernel would not install, which is what this
+ * process being near RLIMIT_NOFILE looks like, and XTC_E_NOMEM is a
+ * payload this process could not allocate.  Neither says the child has
+ * stopped sending, and the reader leaves the stream at the next frame's
+ * header for both.
  */
 static int
 __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
@@ -881,23 +1016,34 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
 	rc = __xproc_fd_recv(s->ctrl_fd, &frame, &flen, XTC_XPROC_MSG_MAX,
 	    timeout_ns, &ffd, &fsock, NULL);
 	if (rc == XTC_OK && (ffd >= 0 || (frame != NULL && flen > 0))) {
+		int drc;
+
 		/* An fd-carrying message is offered once, not waited for:
 		 * see __xproc_relay_deliver. */
-		if (__xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
-		    fsock, ffd < 0) != XTC_OK)
-			s->inbox_to = XTC_PID_NONE;
+		drc = __xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
+		    fsock, ffd < 0);
+		if (drc != XTC_OK && drc != XTC_E_AGAIN)
+			s->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
 			__os_free(frame);
 		return 1;
 	}
 	if (frame != NULL)
 		__os_free(frame);
+	/* One frame lost, the channel intact: a whole frame was consumed, so
+	 * this counts as progress and the caller comes back for the next. */
+	if (rc == XTC_E_IO || rc == XTC_E_NOMEM) {
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc parent: lost one frame from a child ({}); the "
+		    "channel is intact and the relay continues", rc);
+		return 1;
+	}
 	/* XTC_E_INVAL is end-of-channel (the peer closed, or closed
-	 * mid-frame); XTC_E_RANGE means the peer is out of step; XTC_E_IO is
-	 * an fd frame that could not be completed (a truncated cmsg, a
-	 * descriptor on an unmarked frame).  None of them leaves anything
-	 * more to relay. */
-	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE || rc == XTC_E_IO) {
+	 * mid-frame); XTC_E_RANGE means the peer is out of step (a length
+	 * past the cap, or a frame that could not be drained); XTC_E_INTERNAL
+	 * is a socket error that leaves the stream's position unknown.  None
+	 * of them leaves anything more to relay. */
+	if (rc == XTC_E_INVAL || rc == XTC_E_RANGE || rc == XTC_E_INTERNAL) {
 		s->inbox_to = XTC_PID_NONE;
 		if (eof != NULL)
 			*eof = 1;
@@ -1750,6 +1896,12 @@ __xtc_fdpass_close(int fd, int fd_sock)
 		(void)CloseHandle((HANDLE)(intptr_t)fd);
 }
 
+static int
+__xproc_fd_sock(int fd)
+{
+	return fd >= 0 && __xproc_is_socket(fd);
+}
+
 /* NTSTATUS unhandled-exception exit code -> POSIX signal number
  * (Cygwin winsup/cygwin/exceptions.cc mapping; the de-facto reference). */
 static int
@@ -1886,21 +2038,37 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 	rc = __xproc_fd_recv(p->ctrl_fd, &frame, &flen, XTC_XPROC_MSG_MAX,
 	    timeout_ns, &ffd, &fsock, p->proc);
 	if (rc == XTC_OK && (ffd >= 0 || (frame != NULL && flen > 0))) {
+		int drc;
+
 		/* An fd-carrying message is offered once, not waited for:
-		 * see __xproc_relay_deliver. */
-		if (__xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
-		    fsock, ffd < 0) != XTC_OK)
-			p->inbox_to = XTC_PID_NONE;
+		 * see __xproc_relay_deliver.  A full mailbox (XTC_E_AGAIN)
+		 * costs that message and no more -- see __shadow_relay_one,
+		 * which carries the reasoning. */
+		drc = __xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
+		    fsock, ffd < 0);
+		if (drc != XTC_OK && drc != XTC_E_AGAIN)
+			p->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
 			__os_free(frame);
 		return 1;
 	}
 	if (frame != NULL)
 		__os_free(frame);
-	/* Out of step, the channel has ended, or an fd frame that could not
-	 * be completed: stop relaying.  The exit is still reported by the
-	 * caller. */
-	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_IO)
+	/* One frame lost, the channel intact, as on POSIX: a descriptor this
+	 * process could not adopt (DuplicateHandle or WSASocketW refused it)
+	 * or a payload it could not allocate.  The whole frame was read
+	 * before either could be decided -- __xtc_net_recv_frame_mark takes
+	 * it, and only then does __xproc_fd_unframe look inside -- so the
+	 * stream is at the next header and this counts as progress. */
+	if (rc == XTC_E_IO || rc == XTC_E_NOMEM) {
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc parent: lost one frame from a child ({}); the "
+		    "channel is intact and the relay continues", rc);
+		return 1;
+	}
+	/* Out of step or the channel has ended: stop relaying.  The exit is
+	 * still reported by the caller. */
+	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_INTERNAL)
 		p->inbox_to = XTC_PID_NONE;
 	return rc == XTC_OK;
 }
@@ -2224,7 +2392,6 @@ struct win_reader_ctx {
 	SOCKET     sock;
 	xtc_pid_t  root;
 	int stop;
-	int       *parent_gone;   /* win_pdeath_ctx.parent_gone */
 };
 
 static DWORD WINAPI
@@ -2249,7 +2416,16 @@ win_reader_thread(LPVOID a)
 			off += (size_t)n;
 		}
 		marked = __xtc_net_frame_marked((const uint8_t *)&be, &len);
-		if (len == 0) continue;             /* keepalive / zero frame */
+		/* A zero length is a keepalive -- but only on an UNMARKED
+		 * frame.  Marked means the frame carries a descriptor's
+		 * marshalling, which is never empty (a prelude plus a blob at
+		 * minimum), so a marked zero length is corrupt and is refused
+		 * like every other malformed case rather than quietly
+		 * skipped. */
+		if (len == 0) {
+			if (marked) break;
+			continue;
+		}
 		if (len > (16u * 1024 * 1024)) break;  /* sanity cap */
 		if (__os_malloc(len, (void **)&buf) != XTC_OK) break;
 		off = 0;
@@ -2288,27 +2464,27 @@ done:
 	 * unless the root itself thought to check for a dead parent -- the
 	 * Windows half of the same defect.
 	 *
-	 * The root is killed with NOCONNECTION as reason and kind, which
-	 * This thread only RAISES A FLAG; win_pdeath_proc, on the loop
-	 * thread, is what exits with NOCONNECTION so the link carries the
-	 * reason to the root.  A kill from here would not: xtc_exit_pid
-	 * ignores xtc_proc_trap_exit, so a root that wants to clean up
-	 * would be unwound without the chance (measured; see
-	 * win_pdeath_proc).  The wake after it cuts short the slice that
-	 * proc is sleeping in.  child_watch_parent has been enforcing the
-	 * 2 s bound since start-up, so this path cannot hang either.
+	 * This thread only RAISES A FLAG.  win_pdeath_proc, on the loop
+	 * thread, is what exits with NOCONNECTION as reason and kind, so the
+	 * link carries that reason to the root.  A kill from here would not:
+	 * xtc_exit_pid ignores xtc_proc_trap_exit, so a root that wants to
+	 * clean up would be unwound without the chance (measured; see
+	 * win_pdeath_proc).  The wake below cuts short the slice that proc is
+	 * sleeping in, so it acts at once rather than up to one slice later.
+	 * child_watch_parent has been enforcing the 2 s bound since
+	 * start-up, so this path cannot hang either.
+	 *
+	 * The flag is file-scope rather than a pointer into
+	 * xtc_xproc_child_main's frame: this thread can still be inside recv
+	 * when that function returns, and a pointer into a frame the caller's
+	 * exit path is already reusing would be written through here.  The
+	 * same reasoning applies to `r`, which child_main now waits for this
+	 * thread to finish before freeing.
 	 */
-	if (!xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst)) {
-		/* Tell the watch thread the parent has gone, so its bound
-		 * starts running now, and the monitor proc, which performs
-		 * the linked NOCONNECTION exit on the loop thread. */
+	if (!xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst))
 		xtc_atomic_store_i32(&__xproc_win_parent_gone, 1,
 		    xtc_mo_release);
-		if (r->parent_gone != NULL)
-			xtc_atomic_store_i32(r->parent_gone, 1,
-			    xtc_mo_release);
-	}
-	/* Nudge the loop so the monitor proc's slice ends at once rather
+	/* Nudge the loop so the parent-death proc's slice ends at once rather
 	 * than after its timeout. */
 	(void)xtc_proc_wake(r->root);
 	return 0;
@@ -2330,8 +2506,21 @@ win_rootmon_proc(void *a)
 	(void)xtc_monitor(m->root, &ref);
 	if (xtc_recv(&msg, &n, -1) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK && m->exit_code)
-			*m->exit_code = di.reason;
+		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK && m->exit_code) {
+			/*
+			 * The root's own reason IS the process's status, with
+			 * one substitution: when the root died because the
+			 * CHANNEL did, its reason is the kind constant
+			 * XTC_DOWN_KIND_NOCONNECTION that win_pdeath_proc sent
+			 * down the link, and a kind is not a status.  Report
+			 * the same code the POSIX pump does, so one cause
+			 * reads the same on both platforms instead of as a
+			 * plausible application exit 4.
+			 */
+			*m->exit_code =
+			    di.reason == XTC_DOWN_KIND_NOCONNECTION ?
+			    XPROC_CHILD_E_CHANNEL_GONE : di.reason;
+		}
 	}
 	if (msg) __os_free(msg);
 	(void)xtc_loop_stop(m->loop);
@@ -2365,7 +2554,7 @@ win_rootmon_proc(void *a)
  * root's own exit arrives as a message this proc ignores on its way
  * out, rather than killing it early.
  */
-struct win_pdeath_ctx { xtc_pid_t root; int parent_gone; };
+struct win_pdeath_ctx { xtc_pid_t root; };
 
 static void
 win_pdeath_proc(void *a)
@@ -2376,20 +2565,47 @@ win_pdeath_proc(void *a)
 	(void)xtc_proc_trap_exit(1);
 #endif
 	(void)xtc_link(m->root);
-	/* Short slices: the flag is set by a thread, not a message, so
-	 * there is nothing to park on.  20 ms matches the slice the POSIX
-	 * pump uses for the same purpose. */
-	while (!xtc_atomic_load_i32(&m->parent_gone, xtc_mo_acquire)) {
+	/*
+	 * Short slices: the flag is set by a thread, not a message, so there
+	 * is nothing to park on.  The slice matches the POSIX watch thread's
+	 * XPROC_PARENT_POLL_NS rather than the pump's 20 ms, because this
+	 * proc does NOTHING until the flag flips -- the pump spends its slice
+	 * reading the channel, which is work, while waking this one 50 times
+	 * a second for the whole life of the child buys nothing.  The reader
+	 * thread's xtc_proc_wake ends the current slice as soon as the flag
+	 * IS set, so the slice length does not delay the response.
+	 */
+	while (!xtc_atomic_load_i32(&__xproc_win_parent_gone,
+	    xtc_mo_acquire)) {
 		void *msg = NULL;
 		size_t n = 0;
-		if (xtc_recv(&msg, &n, 20LL * 1000 * 1000) == XTC_OK) {
-			/* The root exited first (the ordinary case): its 'E'
-			 * lands here because of the link.  Nothing to do --
-			 * the monitor proc reports the status and stops the
-			 * loop, and this proc simply leaves. */
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &msg, &n, &mi,
+		    XPROC_PARENT_POLL_NS) != XTC_OK)
+			continue;
+		/*
+		 * The root exited first (the ordinary case): its 'E' lands
+		 * here because of the link.  Nothing to do -- the monitor
+		 * proc reports the status and stops the loop, and this proc
+		 * simply leaves.
+		 *
+		 * It must BE that 'E', though, and not merely any message:
+		 * this proc has a pid, so an application message addressed to
+		 * it would otherwise retire the parent-death delivery for the
+		 * rest of the process's life.  XTC_MSG_SYS is the
+		 * discriminator no xtc_send can set, and the pid must be the
+		 * root's, since another proc's DOWN says nothing about this
+		 * one's job.
+		 */
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_decode_ex(msg, n, &di) == XTC_OK &&
+		    xtc_pid_eq(di.pid, m->root)) {
 			if (msg) __os_free(msg);
 			return;
 		}
+		if (msg) __os_free(msg);
 	}
 	(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
 	    XTC_DOWN_KIND_NOCONNECTION);
@@ -2414,8 +2630,13 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	/* As the POSIX child: start the bound before anything can block, so
 	 * a wedged runtime cannot leave an orphan.  Windows has no
 	 * getppid(), so the reader thread below is what tells this watch the
-	 * parent has gone. */
-	(void)child_watch_parent();
+	 * parent has gone.  A failure is logged and survivable for the same
+	 * reason it is on POSIX. */
+	if ((rc = child_watch_parent()) != XTC_OK)
+		xtc_logf(XTC_LOG_WARN,
+		    "xtc_xproc child: could not start the parent-death watch "
+		    "({}); this child still exits when the channel closes, but "
+		    "a wedged loop will not be bounded", rc);
 	/*
 	 * Start the child runtime.  Creating the loop's I/O ring can fail
 	 * TRANSIENTLY: on a small host with many rings being created and torn
@@ -2473,19 +2694,54 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	}
 	rctxp->sock = (SOCKET)ctrl_fd;
 	rctxp->root = root;
-	rctxp->parent_gone = &pctx.parent_gone;
 	reader = CreateThread(NULL, 0, win_reader_thread, rctxp, 0, NULL);
 
 	(void)xtc_loop_run(loop);
 
-	/* Root exited: stop the reader (close the socket unblocks its recv). */
-	if (rctxp)
+	/*
+	 * The root has exited.  Stop the reader, and do not free what it
+	 * reads through until it has certainly finished with it.
+	 *
+	 * The wait is bounded at one second, as it always was, and NOTHING
+	 * here tries to cut short a recv the reader is already blocked in.
+	 * Two attempts at that were both worse, measured on santorini:
+	 *
+	 *   - shutdown(SD_BOTH) plus an untimed wait DEADLOCKS.  Windows
+	 *     documents shutdown as ending further transmission, not as
+	 *     returning a recv already in progress; only closesocket reliably
+	 *     does that, and the socket belongs to the caller, which closes
+	 *     it after this returns.  The smoke gate's xproc case hung for
+	 *     over an hour.
+	 *   - Even bounded, a LONGER wait changes behaviour: with the reader
+	 *     still in recv the wait always runs to its limit, so the bound is
+	 *     added to every child's exit latency.  Five seconds pushed the
+	 *     smoke gate's own five-second wait for a DOWN past its deadline.
+	 *
+	 * So the wait is left alone and what changes is the FREE: the context
+	 * is abandoned when the wait expires.  That is the trade the original
+	 * had backwards -- it waited, discarded the result, and freed anyway,
+	 * so a reader still inside recv wrote through a dangling pointer once
+	 * the caller's closesocket woke it.  One abandoned 40-byte block in a
+	 * process about to _exit costs nothing; a write into freed memory is
+	 * a bug.  The parent-gone flag the thread also writes is file-scope
+	 * now (see win_reader_thread), so no pointer into this frame reaches
+	 * it either way.
+	 */
+	if (rctxp != NULL)
 		xtc_atomic_store_i32(&rctxp->stop, 1, xtc_mo_seq_cst);
 	if (reader != NULL) {
-		(void)WaitForSingleObject(reader, 1000);
+		if (WaitForSingleObject(reader, 1000) == WAIT_OBJECT_0) {
+			if (rctxp != NULL) __os_free(rctxp);
+		} else {
+			xtc_logf(XTC_LOG_WARN,
+			    "xtc_xproc child: the control reader is still "
+			    "blocked; abandoning its context rather than "
+			    "freeing memory it may still write");
+		}
 		CloseHandle(reader);
+	} else if (rctxp != NULL) {
+		__os_free(rctxp);   /* the thread never started */
 	}
-	if (rctxp) __os_free(rctxp);
 	xtc_loop_destroy(loop);
 	return exit_code;
 }
@@ -2662,6 +2918,8 @@ xtc_xproc_child_body(void *arg)
 		if ((mi.flags & XTC_MSG_SYS) != 0) {
 			if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
 				__os_free(m);
+				/* A library signal never carries a descriptor,
+				 * so there is none to release here. */
 				/* Exit AS the child did, so the supervisor's
 				 * policy reads the process's fate: a clean exit
 				 * is clean (a TRANSIENT spec leaves it alone), a
@@ -2681,9 +2939,29 @@ xtc_xproc_child_body(void *arg)
 		 * already on its way here.  Nothing reports the drop, because
 		 * between a death and the restart there is no body to reach --
 		 * see the forward note in xtc_xproc.h.
+		 *
+		 * A DESCRIPTOR GOES WITH ITS MESSAGE (2.5).  The receive above
+		 * uses a full-size out_info, so by the ownership rule this body
+		 * owns any descriptor the message carried, and the two features
+		 * davros asked for in this round are meant to combine: forward
+		 * carries requests, and a request names a fence or a step
+		 * buffer by descriptor.  So the forward is
+		 * xtc_xproc_send_fd, which duplicates the descriptor into the
+		 * child and leaves this process its own copy -- which is then
+		 * ours to close, whether the send succeeded, failed, or was
+		 * never made because forward is unset.  Closing it in every
+		 * case is what keeps a long-lived body (one per supervised
+		 * child, re-created per restart) from costing a descriptor per
+		 * message.
 		 */
-		if (sc.forward != 0 || xtc_app_is_shutdown_msg(m, n))
-			(void)xtc_xproc_send(child, m, n);
+		if (sc.forward != 0 || xtc_app_is_shutdown_msg(m, n)) {
+			if (mi.fd >= 0)
+				(void)xtc_xproc_send_fd(child, m, n, mi.fd);
+			else
+				(void)xtc_xproc_send(child, m, n);
+		}
+		if (mi.fd >= 0)
+			__xtc_fdpass_close(mi.fd, __xproc_fd_sock(mi.fd));
 		__os_free(m);
 	}
 }
