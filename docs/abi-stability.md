@@ -200,6 +200,31 @@ added, and those 5 changed.  The 54 are the `XTC_2.4` node's 53 plus
 consumer code and which therefore sits under the `XTC_2.0` node's
 existing `__xtc_recovery_*` pattern, editing no released node.
 
+2.4 to 2.5 grows three stable-tier structs, each by appending at or
+past its 2.4 size, which the layout gate checks against
+test/abi/layout-released.txt:
+
+| function abidiff names | struct (bytes, x86-64) | change |
+|---|---|---|
+| `xtc_recv_match_ex` (through `xtc_match_ex_fn`) | `xtc_msg_info_t` 48 -> 56 | appended `fd` at 48 |
+| `xtc_tls_ctx_create` | `xtc_tls_opts_t` 120 -> 136 | appended `session_tickets` (120) and `session_cache_size` (128) |
+| (not reported: not a function parameter) | `xtc_xproc_sup_t` 56 -> 64 | appended `forward` at 56 |
+
+`xtc_msg_info_t` is the caller's buffer for `xtc_recv_match_ex`, and the
+library writes only the `size` bytes it carries, so a 2.4-sized struct
+never gets `fd`; that is also what keeps descriptor ownership safe, since
+a receiver that cannot see the field is never handed a descriptor (the
+library closes it).  `xtc_tls_opts_t` and `xtc_xproc_sup_t` are the
+caller's input, read up to their `size`, so a 2.4-sized one reads the
+new fields as 0, which is 2.4's behaviour (no resumption; no
+forwarding).  abidiff's third changed function, `xtc_app_create`, is a
+private struct reached through a pointer (`struct xtc_loop` gained
+`aio_offload`); its size is unchanged and no consumer sees its layout.
+The new `xtc_aio_req_t` (40 bytes) is a 2.5 struct with no prior size.
+Measured at this change: v2026.11.29 to the 2.5 tree reports status 4,
+with 0 functions and 0 variables removed, 15 added (the `XTC_2.5`
+node), and 3 changed.
+
 ## Symbol versions and the export set (ENFORCED)
 
 `dist/libxtc.map` is an ELF version script whose base node, `XTC_2.0`,
@@ -208,7 +233,8 @@ and whose later nodes name the functions each minor release added
 (`XTC_2.2`: `xtc_tnt_send_from` and the rest of 2.2's additions;
 `XTC_2.3`: `xtc_recv_mark`, `xtc_recv_match_since`,
 `xtc_recv_match_ex`; `XTC_2.4`: the 53 functions 2.4 adds, from
-`xtc_aio_dir_read` to `xtc_xproc_recv_from`).  A consumer linked
+`xtc_aio_dir_read` to `xtc_xproc_recv_from`; `XTC_2.5`: the 15 functions
+2.5 adds, from `xtc_aio_preadn` to `xtc_xproc_send_fd`).  A consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.
