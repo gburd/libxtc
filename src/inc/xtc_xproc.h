@@ -372,9 +372,28 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * So a root that holds a resource the parent cares about (a GPU, a
  * device handle, a lock in shared memory) gets a bounded, documented
  * window to release it, and an embedder that needs none of that need do
- * nothing at all.  Status 254 is distinct from every start-up failure
- * code this entry can return, so a process supervisor can tell "my
- * parent died and I overstayed" from "I could not start".
+ * nothing at all.
+ *
+ * WHAT A SUPERVISOR SEES.  A parent that is alive learns its child's
+ * fate from the DOWN its shadow reports, and the channel-closed case
+ * arrives there as kind XTC_DOWN_KIND_EXIT with exit_code 240, not as
+ * kind NOCONNECTION: the only channel a shadow has for the kind is the
+ * waitpid status, and a process that exits has exited.  (NOCONNECTION on
+ * the PARENT side means the parent could not learn the fate at all.)
+ * Nothing receives it in the usual case, since the parent that would
+ * have is the one that died, so the status is really for the process
+ * supervisor above -- systemd, an init container, a wait()ing shell.
+ * The four causes are distinct values, so that supervisor can tell them
+ * apart:
+ *
+ *   240  the control channel ended; the child shut down in order
+ *   241..249  the child's loop would not start (240 - XTC_E_*)
+ *   250..253  a re-exec'd child could not reach its entry
+ *   254  the parent died AND the root outstayed the grace period
+ *
+ * Before 2.5 the channel-closed path stored the KIND CONSTANT (4) as its
+ * status and so reported "exited 4", which a reader could not tell from
+ * an application exit code 4.
  */
 XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg);
 
@@ -437,10 +456,19 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     caller that needs the next incarnation waits for it with
  *     xtc_reg_whereis_wait(reg, name, old_pid, ...).  Treat the channel
  *     as what it is, a pipe to a process that can die, and make the
- *     request idempotent or re-issue it after the restart.  A dropped
- *     send takes its descriptor with it (the body closes its copy
- *     either way), so a caller that must know the object arrived asks
- *     the child, not the body.
+ *     request idempotent or re-issue it after the restart.
+ *
+ *     A DROPPED SEND TAKES ITS DESCRIPTOR WITH IT.  The body closes its
+ *     copy either way, so a forward that fails leaves the child with no
+ *     handle on the object and tells nobody.  Besides a dying child
+ *     there is one other way to get here: xtc_xproc_send_fd answers
+ *     XTC_E_AGAIN when too many descriptors are already in flight on the
+ *     channel (see xtc_xproc_send_fd below), which a sender pacing
+ *     itself would retry and the body does not -- it has one message in
+ *     hand and no queue to defer it to.  A consumer sending one
+ *     descriptor per unit of work never approaches that cap; one that
+ *     might, and that must know the object arrived, asks the child
+ *     rather than the body.
  *   - A supervisor started with wait_children waits for this child: it is
  *     up once its process exists and is monitored.
  *

@@ -3274,10 +3274,10 @@ bodykill_driver(void *a)
 	so.registry = c->reg;
 	c->sup_rc = xtc_sup_start(c->loop, &so, &spec, 1, &c->sup);
 	if (c->sup_rc != XTC_OK)
-		return;
+		goto done;
 	if (xtc_reg_whereis_wait(c->reg, "device", XTC_PID_NONE,
 	    5LL * 1000 * 1000 * 1000, &body) != XTC_OK)
-		return;
+		goto done;
 	(void)xtc_proc_sleep(500LL * 1000 * 1000);
 	c->before = bodykill_count("bk_root");
 	/* What a hang watchdog would do: it can only reach the body's pid. */
@@ -3289,6 +3289,21 @@ bodykill_driver(void *a)
 	(void)xtc_sup_stop(c->sup);
 	(void)xtc_proc_sleep(3000LL * 1000 * 1000);
 	c->after_stop = bodykill_count("bk_root");
+done:
+	/*
+	 * Stop the loop rather than leaving it to go idle on its own.
+	 *
+	 * Without the exit hook this case exists to check, the body's child
+	 * PROCESS outlives the body, so the shadow proc that waits on that
+	 * process never exits and the loop never goes idle -- the case then
+	 * detected its defect by HANGING until CI killed the job, which
+	 * reports a timeout instead of naming the property (and munit's
+	 * per-test fork leaves the leaked children holding the pipe).
+	 * Stopping here means xtc_loop_run returns either way and the
+	 * counts below decide the verdict.
+	 */
+	if (c->loop != NULL)
+		(void)xtc_loop_stop(c->loop);
 }
 
 static MunitResult
@@ -3604,12 +3619,11 @@ test_xproc_frame_over_cap(const MunitParameter p[], void *d)
 	    "~%lld ms", wrc, (unsigned)status,
 	    (long long)(waited / (1000 * 1000)));
 	munit_assert_int(wrc, ==, XTC_OK);
-	/* The pump's NOCONNECTION exit reaches the status as the process's
-	 * exit code, which xtc_xproc_child_main returns from the pump's
-	 * recorded reason. */
+	/* The pump's channel-gone status, 240: a value of its own rather
+	 * than the kind constant 4 the pump used to store, which a reader
+	 * could not tell from an application exit code 4. */
 	munit_assert_int(WIFEXITED(status), !=, 0);
-	munit_assert_int(WEXITSTATUS(status), ==,
-	    XTC_DOWN_KIND_NOCONNECTION);
+	munit_assert_int(WEXITSTATUS(status), ==, 240);
 	xtc_osproc_destroy(os);
 	return MUNIT_OK;
 }
@@ -3958,6 +3972,141 @@ test_xproc_body_forward_fd(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * One refused fd message must not tear down the whole relay (review F8).
+ *
+ * An fd-carrying message is offered to the mailbox ONCE rather than
+ * waiting for room, because xtc_send_wait retries by re-sending the
+ * payload and an ancillary descriptor cannot be re-sent.  So a full
+ * mailbox answers XTC_E_AGAIN, which 2.5 made a routine outcome from a
+ * live, healthy receiver.  Both relays treated ANY failed delivery as
+ * "the receiver is gone" and set inbox_to to XTC_PID_NONE, which is
+ * irreversible: one descriptor arriving at a momentarily-full mailbox
+ * then dropped every LATER message from that child, plain ones
+ * included, with nothing reported at either end -- the child's
+ * xtc_xproc_parent_send kept returning XTC_OK, because the frames did
+ * reach the parent, where the shadow read them and threw them away.
+ *
+ * The shape is the reviewer's probe (.agent/p171/rv-xproc-probes/f8.c):
+ * a receiver with mailbox_cap 2 that does not read for a while, and a
+ * child that sends plain messages to fill it, then ONE fd message, then
+ * 20 more plain ones.  The cap is small only to make the refusal quick;
+ * the default is 4096, so any receiver that falls that far behind while
+ * a descriptor is in flight hits the same thing.
+ *
+ * FAIL BEFORE (measured, this tree, library change reverted): 0 of 20
+ * "after" messages, against 20 of 20 here.  The reviewer's control --
+ * the same traffic with the middle message PLAIN -- keeps the relay
+ * alive either way, which is what identifies the descriptor as the
+ * trigger.
+ */
+#define F8_AFTER_N  20
+
+static void
+f8_child_root(void *arg)
+{
+	char msg[16];
+	int i, fd;
+	(void)arg;
+
+	/* Fill the receiver's small mailbox. */
+	for (i = 0; i < 64; i++) {
+		(void)snprintf(msg, sizeof msg, "plain%d", i);
+		(void)xtc_xproc_parent_send(msg, strlen(msg) + 1);
+	}
+	/* One fd message, refused with XTC_E_AGAIN by the full mailbox. */
+	if ((fd = open("/dev/null", O_RDONLY)) >= 0) {
+		(void)xtc_xproc_parent_send_fd("FD", 3, fd);
+		(void)xtc_fs_close(fd);
+	}
+	(void)xtc_proc_sleep(100LL * 1000 * 1000);
+	/* These have nothing to do with descriptors and must arrive. */
+	for (i = 0; i < F8_AFTER_N; i++) {
+		(void)snprintf(msg, sizeof msg, "after%d", i);
+		(void)xtc_xproc_parent_send(msg, strlen(msg) + 1);
+		(void)xtc_proc_sleep(20LL * 1000 * 1000);
+	}
+	(void)xtc_proc_sleep(1500LL * 1000 * 1000);
+	xtc_exit_self(0);
+}
+
+struct f8_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int n_plain;
+	int n_after;
+};
+
+static void
+f8_receiver(void *a)
+{
+	struct f8_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	int i;
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "f8", "f8_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, xtc_self(), NULL) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	/* Do not read for a while: the mailbox fills and the fd message is
+	 * offered into a full one. */
+	(void)xtc_proc_sleep(1200LL * 1000 * 1000);
+	for (i = 0; i < 200; i++) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		    1000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (mi.fd >= 0)
+			(void)xtc_fs_close(mi.fd);
+		if (m != NULL) {
+			if (strncmp((char *)m, "plain", 5) == 0)
+				c->n_plain++;
+			else if (strncmp((char *)m, "after", 5) == 0)
+				c->n_after++;
+			xtc_free(m);
+		}
+	}
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_relay_full_mailbox(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
+	struct f8_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("f8_root", f8_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	po.mailbox_cap = 2;          /* small, so one refusal is easy */
+	munit_assert_int(xtc_proc_spawn(loop, f8_receiver, &c, &po, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "after one refused fd message: %d plain, "
+	    "%d of %d later messages", c.n_plain, c.n_after, F8_AFTER_N);
+	/* THE property: the refusal cost that one message and nothing else,
+	 * so every later plain message still arrived. */
+	munit_assert_int(c.n_after, ==, F8_AFTER_N);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_backoff", test_xproc_supervised_backoff, NULL, NULL,
@@ -4016,6 +4165,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/body_forward_fd", test_xproc_body_forward_fd, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/relay_full_mailbox", test_xproc_relay_full_mailbox, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -4055,6 +4206,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("fl_root", fl_child_root);
 	(void)xtc_xproc_register_entry("fr_root", fr_child_root);
 	(void)xtc_xproc_register_entry("ffwd_root", ffwd_child_root);
+	(void)xtc_xproc_register_entry("f8_root", f8_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #else
 	/* Report 27's cases spawn children here too (fd passing must work on

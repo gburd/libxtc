@@ -192,9 +192,12 @@ whose
 .Va size
 covers the field takes ownership of it; the receiver then closes it with
 .Fn xtc_fs_close
-(or
+(or, on Windows,
 .Fn closesocket
-on Windows for a socket, see below).  A message taken by
+for a socket and
+.Fn CloseHandle
+for a handle; the fd-passing section below gives the test that tells
+them apart).  A message taken by
 .Fn xtc_recv ,
 .Fn xtc_recv_match ,
 or an
@@ -219,6 +222,13 @@ plain message would have blocked the relay and pushed back on the sender
 (see the back-pressure paragraph below).  A sender that must not lose one
 should keep the receiver's mailbox clear, or send the descriptor to a proc
 that does nothing else.
+.Pp
+THE LOSS IS CONFINED TO THAT ONE MESSAGE.  A refusal is ordinary
+back-pressure from a live receiver, not a dead one, so the relay stays
+armed and every later message from that child -- plain or fd-carrying --
+is delivered as usual.  Only a delivery that fails for some other reason,
+which means the receiver is really gone, retires the relay for the rest
+of the child's life.
 .Pp
 THE TYPE.  The descriptor is an
 .Vt int ,
@@ -280,15 +290,37 @@ and
 instead, which is the documented mechanism and the only one that works
 for a layered service provider;
 .Fn DuplicateHandle
-appears to work on a socket but Microsoft does not document it to.  Which
-kind a descriptor is comes from
-.Fn getsockopt
-.Dv SO_TYPE ,
-and the receiving side is told, because closing a socket needs
+appears to work on a socket but Microsoft does not document it to.
+.El
+.Pp
+ON WINDOWS, ASK WHAT YOU WERE GIVEN.  Closing a socket needs
 .Fn closesocket
 and closing a handle
-.Fn CloseHandle .
-.El
+.Fn CloseHandle ,
+and
+.Vt xtc_msg_info_t
+carries no field saying which a received descriptor is: the library
+knows, and does not pass it on.  So a Windows receiver that takes
+ownership derives it the way the library's own send path does, with
+.Fn getsockopt
+.Dv SO_TYPE ,
+which succeeds only on a socket and fails with
+.Dv WSAENOTSOCK
+on anything else:
+.Bd -literal -offset indent
+int type = 0, len = (int)sizeof type;
+if (getsockopt((SOCKET)mi.fd, SOL_SOCKET, SO_TYPE,
+    (char *)&type, &len) == 0)
+	(void)closesocket((SOCKET)mi.fd);
+else
+	(void)CloseHandle((HANDLE)(intptr_t)mi.fd);
+.Ed
+.Pp
+A receiver that knows what it asked for does not need the test: a
+consumer that sends only section handles, or only sockets, closes them
+the one way.  POSIX needs none of this, where
+.Fn xtc_fs_close
+closes every kind.
 .Ss Child-to-parent messages
 .Fn xtc_xproc_parent_send ,
 called in the CHILD, sends a byte payload (copied) back to the parent
@@ -520,12 +552,42 @@ cannot be caught, so neither can coexist with the grace period above.
 The thread needs no kernel support, so macOS and illumos, which have no
 such primitive, get the same guarantee as Linux and
 .Fx .
-Status 254 is distinct from every start-up failure code
-.Fn xtc_xproc_child_main
-can return, so a process supervisor can tell
-.Qq my parent died and I overstayed
-from
-.Qq I could not start .
+.Pp
+WHAT A SUPERVISOR SEES.  A parent that is alive learns its child's fate
+from the DOWN its shadow reports, and the channel-closed case arrives
+there as kind
+.Dv XTC_DOWN_KIND_EXIT
+with
+.Va exit_code
+240, not as kind
+.Dv XTC_DOWN_KIND_NOCONNECTION :
+the only channel a shadow has for the kind is the
+.Xr waitpid 2
+status, and a process that exits has exited.  NOCONNECTION on the PARENT
+side means the parent could not learn the fate at all.  In the usual case
+nothing receives that DOWN, since the parent that would have is the one
+that died, so the status is really for the process supervisor above --
+.Xr systemd 1 ,
+an init container, a
+.Xr wait 2 Ns ing
+shell.  The four causes are distinct values, so that supervisor can tell
+them apart:
+.Bl -tag -width 10n -offset indent -compact
+.It 240
+the control channel ended; the child shut down in order
+.It 241-249
+the child's loop would not start
+.Pq 240 - Dv XTC_E_*
+.It 250-253
+a re-exec'd child could not reach its entry
+.It 254
+the parent died AND the root outstayed the grace period
+.El
+.Pp
+Before 2.5 the channel-closed path stored the KIND CONSTANT (4) as its
+exit status and so reported
+.Qq exited 4 ,
+which a reader could not tell from an application exit code 4.
 .Pp
 Before 2.5 the pump stopped on the close but ended nothing else, so a
 root parked in

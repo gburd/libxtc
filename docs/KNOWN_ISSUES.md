@@ -46,10 +46,39 @@ Two caveats.  A message carrying a descriptor is offered to the mailbox
 ONCE rather than waiting for room, because waiting retries by re-sending
 the payload and an ancillary descriptor cannot be re-sent: a full mailbox
 refuses it and the library closes the descriptor, where a plain message
-would have blocked the relay and pushed back on the sender.  And on macOS
-there is no `MSG_CMSG_CLOEXEC`, so the close-on-exec is set with `fcntl`
-immediately after the `recvmsg`; a `fork` by another thread in that
-window would inherit the descriptor.  Both are stated in `xtc_xproc(3)`.
+would have blocked the relay and pushed back on the sender.  THE LOSS IS
+CONFINED TO THAT MESSAGE: a refusal is back-pressure from a live
+receiver, so the relay stays armed and every later message from that
+child arrives as usual.  The first cut retired the relay on any failed
+delivery, which was right when a failure could only mean a dead receiver
+and wrong once a refusal became routine -- measured on the review's
+probe, one refused descriptor then lost all 20 following plain messages,
+silently, with the child's `xtc_xproc_parent_send` still returning
+`XTC_OK`.  And on macOS there is no `MSG_CMSG_CLOEXEC`, so the
+close-on-exec is set with `fcntl` immediately after the `recvmsg`; a
+`fork` by another thread in that window would inherit the descriptor.
+Both are stated in `xtc_xproc(3)`.
+
+A frame the RECEIVER could not take costs that frame and nothing more
+either.  `MSG_CTRUNC` -- which is how Linux reports a descriptor it could
+not install, and so what a process at `RLIMIT_NOFILE` sees -- and a
+payload allocation failure both lose their message and leave the channel
+in step: the reader drains the frame's payload before reporting, since
+the kernel delivers the header and leaves the rest queued, so a caller
+that reads on is not parsing the payload as the next header.  The child's
+pump used to end the CHILD PROCESS for these and report that its parent
+had died, while the parent was alive and holding the other end; measured,
+a child at its fd limit sent one descriptor reported "exited 4".  Only
+end-of-channel, a peer out of step (a length past `XTC_XPROC_MSG_MAX`, or
+a frame that cannot be drained) and an unrecoverable socket error end a
+child now.  Both lost-frame cases are logged, since neither end sees an
+error otherwise.
+
+On Windows a receiver that takes ownership must also know WHICH kind of
+descriptor it has, because a socket needs `closesocket` and a handle
+`CloseHandle`, and `xtc_msg_info_t` carries no field saying so.  Derive
+it with `getsockopt(SO_TYPE)`, as the library's own send path does;
+`xtc_xproc(3)` has the snippet.  POSIX needs none of this.
 
 On Windows the value in `xtc_msg_info_t.fd` is a `SOCKET` or a `HANDLE`
 cast to `int`, the same cast the rest of the library uses, and NOT a CRT
@@ -196,10 +225,33 @@ dies would never arm anything, which is exactly the orphan to prevent.
 And it compares `getppid()` against the value recorded at start-up
 rather than against 1: under a PID namespace, or beneath an ancestor
 that has claimed `PR_SET_CHILD_SUBREAPER`, a reparented child is given
-the subreaper's pid, so a test against 1 would wait for ever.  Status
-254 is distinct from every start-up failure code the child can return
-(250-253, and 241-249 for a failed loop create), so a process supervisor
-can tell "my parent died and I overstayed" from "I could not start".
+the subreaper's pid, so a test against 1 would wait for ever.
+
+Status 254 is distinct from every start-up failure code the child can
+return, so a process supervisor can tell "my parent died and I
+overstayed" from everything else.  All four causes have values of their
+own: 240 the control channel ended and the child shut down in order,
+241-249 the loop would not start (`240 - XTC_E_*`), 250-253 a re-exec'd
+child could not reach its entry, 254 the parent died and the root
+outstayed the grace period.  240 is new in the review round: the pump
+first stored `XTC_DOWN_KIND_NOCONNECTION` as its exit status, which is a
+KIND constant (4) and not a status, so the orderly channel-closed path
+reported "exited 4" -- indistinguishable from an application exit code 4,
+and reported that way even on the genuine parent-death path.  A parent
+that is alive reads the fate from its shadow's DOWN, where this arrives
+as kind `XTC_DOWN_KIND_EXIT` with `exit_code` 240; a parent that is dead
+reads nothing, and the status is for the supervisor above it.
+
+If the watch thread cannot START (`pthread_create` at the thread limit),
+the child logs that and continues rather than failing to start: the
+pump's exit on channel close is independent of the thread, so only the
+wedged-loop backstop is lost.  The return value used to be discarded, so
+that loss was silent.  Note that on the `xtc_xproc_spawn`
+(fork-without-exec) path the thread starts in the child of a
+multithreaded `fork`, where starting a thread allocates and a parent
+thread holding the allocator lock at fork time can deadlock the child;
+the exposure is pre-existing on that path (`xtc_loop_create` allocates
+there too) and absent from the exec path, and `xtc_xproc(3)` says so.
 
 Between them the pump's exit and that bound cover the two cases a link
 cannot reach: a root that traps exits and never returns, and a root
@@ -243,6 +295,16 @@ child, since between a death and the restart there is no body to reach,
 and the way to follow a restart is `xtc_reg_whereis_wait(reg, name,
 old_pid, ...)` with idempotent or re-issued requests.  With `forward`
 unset the body behaves exactly as it did in 2.4.
+
+A forwarded message's DESCRIPTOR goes with it, which is what lets the two
+features davros asked for in this round combine: `forward` carries the
+requests, and a request names a fence or a step buffer by descriptor.
+The body sends such a message with `xtc_xproc_send_fd` and then closes
+its own copy, the ownership rule applied to the body like any other
+receiver.  The first cut forwarded the bytes alone, so the descriptor was
+neither passed on nor closed: the child got a request naming an object it
+had no handle on, and the parent lost one descriptor per such message for
+the life of the body.  A dropped forward takes its descriptor with it.
 
 The body also now registers an exit hook that destroys its child process,
 so any end of the body ends the process with it.  Before, the body

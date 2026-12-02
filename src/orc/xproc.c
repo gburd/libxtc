@@ -259,6 +259,36 @@ child_root_proc(void *a)
  */
 #define XPROC_CHILD_E_PARENT_GONE  254
 
+/*
+ * Exit status of a child that ended because its control channel did,
+ * ORDERLY: the pump reported it, the link carried NOCONNECTION to the
+ * root, and the loop drained.  The companion of 254 above, which means
+ * the same cause but a root that had to be cut off.
+ *
+ * It needs a value of its own because the pump used to store
+ * XTC_DOWN_KIND_NOCONNECTION here, which is a KIND constant (4) and not
+ * an exit status, so the child reported "exited 4" -- a plausible
+ * application code, and the one thing a reader could not tell it from.
+ * The kind belongs in the DOWN, where __xtc_exit_self_kind already puts
+ * it, and a status is for whoever can only see a status.
+ *
+ * 240 is the last free value below the loop-create block (241..249 =
+ * 240 - XTC_E_*, which cannot yield 240 itself since that path runs only
+ * when the rc is an error), so the four causes stay grouped and distinct:
+ * 240 the channel ended, 241..249 the loop would not start, 250..253 the
+ * re-exec child could not reach its entry, 254 the parent died and the
+ * root overstayed.
+ *
+ * WHO SEES WHICH.  A parent that is alive reads its child's fate from
+ * the DOWN its shadow reports, where this path arrives as kind=EXIT with
+ * exit_code 240.  It is not kind=NOCONNECTION, because the only channel
+ * a shadow has for the kind is the waitpid status, and a process that
+ * exits has exited; NOCONNECTION on the parent side means the parent
+ * could not learn the fate at all.  A parent that is DEAD reads nothing,
+ * and the status is then for the process supervisor above it.
+ */
+#define XPROC_CHILD_E_CHANNEL_GONE  240
+
 /* Child pump proc: forward each parent frame into the root proc's
  * mailbox, and stop when the root proc goes DOWN (so the child can
  * exit).  Runs as a fiber, so recv_frame parks rather than blocking the
@@ -541,7 +571,7 @@ child_pump_proc(void *a)
 			    "xtc_xproc child: the control channel failed ({}); "
 			    "ending this child as unreachable", frc);
 		if (pp->exit_code != NULL)
-			*pp->exit_code = XTC_DOWN_KIND_NOCONNECTION;
+			*pp->exit_code = XPROC_CHILD_E_CHANNEL_GONE;
 		(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
 		    XTC_DOWN_KIND_NOCONNECTION);
 		return;
@@ -955,15 +985,25 @@ struct shadow_ctx {
  * exited, a frame past the cap, or a channel that ended all stop the
  * relay; the shadow still owes its DOWN, so its caller keeps waiting.
  *
- * One frame the parent could not receive does NOT stop it, for the same
- * reason it does not stop the child's pump: XTC_E_IO is most often a
- * descriptor the kernel would not install, which is what this process
- * being near RLIMIT_NOFILE looks like, and XTC_E_NOMEM is a payload this
- * process could not allocate.  Neither says the child has stopped
- * sending, the reader leaves the stream at the next frame's header for
- * both, and dropping the rest of a live child's messages for one such
- * frame would break the ordering guarantee recv_from documents (every
- * message before the DOWN) over a condition local to the parent.
+ * A delivery that merely found the mailbox FULL does not.  Before 2.5 a
+ * failed delivery had one meaning -- the receiver is gone -- because
+ * xtc_send_wait waits out a full mailbox and fails only for a dead
+ * target.  An fd-carrying message cannot wait (it is offered once; see
+ * __xproc_relay_deliver), so XTC_E_AGAIN became a routine answer from a
+ * live, healthy receiver, and retiring the relay on it loses every LATER
+ * message from that child, plain ones included.  Losing the refused
+ * message is documented; losing the twenty unrelated messages behind it
+ * is not, and nothing reports either -- the child's parent_send keeps
+ * returning XTC_OK, because the frames do reach this process, where the
+ * shadow would read them and throw them away.
+ *
+ * One frame the parent could not RECEIVE does not stop it either, for
+ * the same reason it does not stop the child's pump: XTC_E_IO is most
+ * often a descriptor the kernel would not install, which is what this
+ * process being near RLIMIT_NOFILE looks like, and XTC_E_NOMEM is a
+ * payload this process could not allocate.  Neither says the child has
+ * stopped sending, and the reader leaves the stream at the next frame's
+ * header for both.
  */
 static int
 __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
@@ -976,11 +1016,14 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
 	rc = __xproc_fd_recv(s->ctrl_fd, &frame, &flen, XTC_XPROC_MSG_MAX,
 	    timeout_ns, &ffd, &fsock, NULL);
 	if (rc == XTC_OK && (ffd >= 0 || (frame != NULL && flen > 0))) {
+		int drc;
+
 		/* An fd-carrying message is offered once, not waited for:
 		 * see __xproc_relay_deliver. */
-		if (__xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
-		    fsock, ffd < 0) != XTC_OK)
-			s->inbox_to = XTC_PID_NONE;
+		drc = __xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
+		    fsock, ffd < 0);
+		if (drc != XTC_OK && drc != XTC_E_AGAIN)
+			s->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
 			__os_free(frame);
 		return 1;
@@ -1995,11 +2038,16 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 	rc = __xproc_fd_recv(p->ctrl_fd, &frame, &flen, XTC_XPROC_MSG_MAX,
 	    timeout_ns, &ffd, &fsock, p->proc);
 	if (rc == XTC_OK && (ffd >= 0 || (frame != NULL && flen > 0))) {
+		int drc;
+
 		/* An fd-carrying message is offered once, not waited for:
-		 * see __xproc_relay_deliver. */
-		if (__xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
-		    fsock, ffd < 0) != XTC_OK)
-			p->inbox_to = XTC_PID_NONE;
+		 * see __xproc_relay_deliver.  A full mailbox (XTC_E_AGAIN)
+		 * costs that message and no more -- see __shadow_relay_one,
+		 * which carries the reasoning. */
+		drc = __xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
+		    fsock, ffd < 0);
+		if (drc != XTC_OK && drc != XTC_E_AGAIN)
+			p->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
 			__os_free(frame);
 		return 1;
@@ -2368,7 +2416,16 @@ win_reader_thread(LPVOID a)
 			off += (size_t)n;
 		}
 		marked = __xtc_net_frame_marked((const uint8_t *)&be, &len);
-		if (len == 0) continue;             /* keepalive / zero frame */
+		/* A zero length is a keepalive -- but only on an UNMARKED
+		 * frame.  Marked means the frame carries a descriptor's
+		 * marshalling, which is never empty (a prelude plus a blob at
+		 * minimum), so a marked zero length is corrupt and is refused
+		 * like every other malformed case rather than quietly
+		 * skipped. */
+		if (len == 0) {
+			if (marked) break;
+			continue;
+		}
 		if (len > (16u * 1024 * 1024)) break;  /* sanity cap */
 		if (__os_malloc(len, (void **)&buf) != XTC_OK) break;
 		off = 0;
@@ -2449,8 +2506,21 @@ win_rootmon_proc(void *a)
 	(void)xtc_monitor(m->root, &ref);
 	if (xtc_recv(&msg, &n, -1) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK && m->exit_code)
-			*m->exit_code = di.reason;
+		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK && m->exit_code) {
+			/*
+			 * The root's own reason IS the process's status, with
+			 * one substitution: when the root died because the
+			 * CHANNEL did, its reason is the kind constant
+			 * XTC_DOWN_KIND_NOCONNECTION that win_pdeath_proc sent
+			 * down the link, and a kind is not a status.  Report
+			 * the same code the POSIX pump does, so one cause
+			 * reads the same on both platforms instead of as a
+			 * plausible application exit 4.
+			 */
+			*m->exit_code =
+			    di.reason == XTC_DOWN_KIND_NOCONNECTION ?
+			    XPROC_CHILD_E_CHANNEL_GONE : di.reason;
+		}
 	}
 	if (msg) __os_free(msg);
 	(void)xtc_loop_stop(m->loop);
