@@ -55,10 +55,10 @@ Each backend builds the library and runs the m18 TLS suite
 All certs are generated at runtime with an explicit `-config`, so the
 suite is backend-agnostic.
 
-| Backend             | Build | tls_server (5) | tls_client (2) | Notes |
+| Backend             | Build | tls_server     | tls_client     | Notes |
 |---------------------|:-----:|:--------------:|:--------------:|-------|
 | OpenSSL 3.x         |  OK   |      5/5       |     2/2        | Linux Nix; default |
-| LibreSSL 4.x        |  OK   |      5/5       |     2/2        | OpenSSL-API; re-verified against LibreSSL 4.2.1 (2026-07-06) -- full client<->server handshake + verify + bad-CA reject all pass |
+| LibreSSL 4.2.1      |  OK   |     12/12      |      4/4       | OpenSSL-API.  The build was BROKEN from 1.30 through 2.1.8 and works again in 2.1.9 (see KNOWN_ISSUES); re-verified 2026-12-01: tls_basic 10/10, tls_client 4/4, tls_server 12/12 with 3 skipped for behaviour LibreSSL does not implement (no ClientHello callback, no X509_get_signature_info, no fatal alert on a rejected handshake) |
 | BoringSSL (2026-05) |  OK   |      5/5       |     2/2        | OpenSSL-API; SSL_read_ex shim; static libssl.a + -lstdc++ |
 | mbedTLS 3.x         |  OK   |      5/5       |     2/2        | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
 | GnuTLS 3.x          |  OK   |      5/5       |     2/2        | native backend |

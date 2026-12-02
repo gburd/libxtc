@@ -1037,6 +1037,54 @@ has no `__builtin_longjmp`, so aarch64 keeps the libc pair (TSan on
 aarch64 with glibc 2.44 was not tested), and an application's own
 `longjmp` under TSan on glibc 2.44 still hits the upstream bug.
 
+## FIXED (2.1.9): `--with-tls=libressl` had not compiled since 1.30
+
+The LibreSSL backend did not BUILD on this line either, and
+docs/tls.md called it verified the whole time.  `configure` accepts
+`--with-tls=libressl` by name and no CI job builds it, so nothing
+caught it.  Two independent causes, both guards that asked "is this
+BoringSSL?" where they meant "does this API exist?".  LibreSSL is
+neither OpenSSL 3 nor BoringSSL, so each guard chose the arm it cannot
+compile:
+
+* `src/os/os_crypto.c`, from 1.30 (the release that added HKDF): the
+  `EVP_KDF` / `OSSL_PARAM` provider arm, including
+  `<openssl/core_names.h>`.  LibreSSL ships `<kdf.h>` with no `EVP_KDF`
+  in it and no `core_names.h` at all.  HKDF now selects on
+  `XTC_CRYPTO_HAVE_EVP_KDF`, and the other arm needed no change:
+  LibreSSL provides the same one-shot `HKDF` / `HKDF_extract` /
+  `HKDF_expand` from `<openssl/hkdf.h>` that BoringSSL does.
+* `src/io/tls_openssl.c`, from 1.34.0: the ClientHello SNI selector
+  (`SSL_CTX_set_client_hello_cb`, `SSL_client_hello_get0_ext`,
+  `SSL_CLIENT_HELLO_SUCCESS`), none of which LibreSSL 4.2 has.
+  `xtc_tls_ctx_set_sni_cb` now answers `XTC_E_NOSYS` there, as it does
+  on BoringSSL.
+
+Building it exposed a run-time defect of the same vintage:
+`xtc_tls_set_hostname` returned `XTC_E_NOMEM` for every name, so a
+client on this backend got no peer-name check at all.
+`tls_set1_peername` clears both verify lists before setting one, and
+LibreSSL's `X509_VERIFY_PARAM_set1_ip(vp, NULL, 0)` rejects a NULL
+address where OpenSSL accepts it, then sets the parameters' `poisoned`
+flag -- which `X509_verify_cert` tests first and fails with
+`X509_V_ERR_INVALID_CALL`, so nothing could have verified afterwards
+even had the caller ignored the error.  The IP list is now cleared only
+when a previous call armed one, which is equivalent on every backend.
+
+**What 2.1.9 ran**, against a from-source LibreSSL 4.2.1: the library
+builds with no warnings, `test_tls_basic` 10/10, `test_tls_client` 4/4
+(including the name check, which could not pass before), and
+`test_tls_server` 12/12 with 3 skipped.  The skips are behaviours
+LibreSSL does not implement, each measured against the plain library:
+no ClientHello callback, no `X509_get_signature_info` for a PSS
+certificate's digest, and no fatal alert written for a rejected
+handshake (so the transport-yield case has no suspension to isolate and
+detects that from its own control run).
+
+No new symbol, no layout change and no new error code: these are guard
+changes plus one field in an internal, library-allocated struct, so
+2.1.9 stays ABI identical to 2.1.8.
+
 ## 2.1.x under ASan: a false stack-buffer-overflow after a recovered fault
 
 An application that arms its own `xtc_proc_recovery_arm()` and runs
