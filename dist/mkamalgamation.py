@@ -168,6 +168,14 @@ REMAP_PROLOGUE = """\
 #if (defined(__sun) || defined(__illumos__)) && !defined(__EXTENSIONS__)
 # define __EXTENSIONS__ 1
 #endif
+/* And the standard level xtc_int.h asks for, here too: illumos latches it
+ * in <sys/feature_tests.h> at the FIRST system header, so a later
+ * _POSIX_C_SOURCE (os_time.c's, inlined below) comes too late, and without
+ * _XPG4_2 struct msghdr has no msg_control and CMSG_* are undeclared,
+ * which the fd-passing frame code needs. */
+#if (defined(__sun) || defined(__illumos__)) && !defined(_XOPEN_SOURCE)
+# define _XOPEN_SOURCE 700
+#endif
 
 /* Debug #line remapping (see dist/mkamalgamation.py header comment).
  * Build with -DDEBUG -DXTC_RELATIVE_LOC=<rel-path-to-libxtc-root> to
