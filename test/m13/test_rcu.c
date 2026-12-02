@@ -1009,6 +1009,11 @@ static pthread_t g_ra_readers[RA_READERS];
 static pthread_t g_ra_cb_thread;
 static int g_ra_cb_set, g_ra_cb_varies;
 static XTC_THREAD_LOCAL int g_ra_in_read;
+/* Set by each reader for itself.  The callback tests this rather than
+ * pthread_equal against g_ra_readers, because most callbacks run after
+ * the readers are joined, and a joined thread's id may be reused (the
+ * Windows shim also frees the pthread_t at join). */
+static XTC_THREAD_LOCAL int g_ra_is_reader;
 
 struct ra_node {
 	uint64_t sentinel;
@@ -1020,12 +1025,9 @@ ra_free(void *p)
 {
 	struct ra_node *n = p;
 	pthread_t self = pthread_self();
-	int i;
 
-	for (i = 0; i < RA_READERS; i++)
-		if (pthread_equal(self, g_ra_readers[i]))
-			xtc_atomic_fetch_add_i32(&g_ra_bad_thread, 1,
-			    xtc_mo_relaxed);
+	if (g_ra_is_reader)
+		xtc_atomic_fetch_add_i32(&g_ra_bad_thread, 1, xtc_mo_relaxed);
 	if (g_ra_in_read)
 		xtc_atomic_fetch_add_i32(&g_ra_bad_thread, 1, xtc_mo_relaxed);
 	if (!xtc_atomic_load_i32(&g_ra_cb_set, xtc_mo_acquire)) {
@@ -1054,6 +1056,7 @@ ra_reader(void *arg)
 	struct ra_node *n;
 	int i, k;
 	(void)arg;
+	g_ra_is_reader = 1;
 	for (i = 0; i < RA_EACH; i++) {
 		n = malloc(sizeof *n);
 		munit_assert_not_null(n);
