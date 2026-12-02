@@ -21,6 +21,7 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_blocking.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_dump.h"
@@ -240,6 +241,20 @@ gc_app_handler(int sig)
 	(void)sig;
 }
 
+/*
+ * The blocking pool.  libxtc creates every thread with all signals
+ * blocked, and a blocked synchronous fault is force-delivered with the
+ * DEFAULT action, so through 2.1.9 a fault in a caller's xtc_blocking fn
+ * killed the process with no dump at all (davros, report 34).
+ */
+static int
+gc_blk_fn(void *arg)
+{
+	(void)arg;
+	gc_fault();
+	return 0;
+}
+
 /* Child bodies, chosen by `which`. */
 static void
 gc_child(int which)
@@ -273,6 +288,11 @@ gc_child(int which)
 		(void)signal(SIGSEGV, gc_app_handler);
 		(void)xtc_fault_guard_install();
 		break;
+	case 3:
+		/* A fault in an xtc_blocking fn, on a pool thread. */
+		(void)xtc_crash_handler_install();
+		(void)xtc_blocking_run_off_loop(gc_blk_fn, NULL, NULL);
+		_exit(95);   /* unreached: the fault kills the process */
 	}
 	(void)pthread_create(&t, NULL, gc_thread_fault, NULL);
 	(void)pthread_join(t, NULL);
@@ -334,12 +354,36 @@ test_guard_and_crash_handler(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A fault on a blocking-pool thread reaches the crash handler too.  Its
+ * own case, because it is about the POOL THREADS' signal mask rather
+ * than about which installer ran last.
+ */
+static MunitResult
+test_pool_thread_crash_handler(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	st = gc_run(3, buf, sizeof buf);          /* blocking-pool worker */
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/dump/basic",    test_dump_basic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_handler", test_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/assert/pass",   test_assert_pass,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/panic/aborts",  test_panic_aborts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/guard_and_crash_handler", test_guard_and_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

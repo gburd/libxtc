@@ -43,6 +43,36 @@ inherit a descriptor clears the flag itself after the open:
 (through `GetHandleInformation` on Windows, where `FD_CLOEXEC` has no
 meaning).
 
+## FIXED (2.1.10): a fault on a blocking-pool thread writes its crash dump
+
+Backported from 2.6.0 (davros, report 34).  libxtc creates every thread
+of its own with all signals blocked, which is right for process-directed
+signals, but a SYNCHRONOUS fault whose signal is blocked is
+force-delivered with the DEFAULT action: on a thread that never unblocked
+them a `SIGSEGV` killed the process outright and
+`xtc_crash_handler_install`'s handler never ran, so no "xtc fatal signal"
+dump or backtrace was written.  The loop threads have opened them since
+2.2; the blocking pool's workers never did, and a consumer that offloads
+its real work there (a GPU wait, a decode, a third-party library) got no
+diagnosis at all when that work faulted.
+
+`blk_worker` now opens `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and
+`SIGABRT` at the top of its body, through a new internal helper
+(`__os_thread_open_fault_signals`) that the loop threads use as well so
+the set cannot drift between them.  **The fault is still not contained**:
+containment is a proc construct (`xtc_fault_guard_install` turns a fault
+on a proc's fiber into that proc's death) and a pool thread carries no
+proc even when the parked caller is one, so the guard has nothing to
+unwind there, armed or not.  What changes is that the dump gets written
+before the process dies.  The pool does NOT open the preemption signal
+(`SIGVTALRM`): its handler redirects the interrupted FIBER's context and
+a pool thread runs no fiber, and a thread that explicitly arms its own
+timer gets the signal unblocked by `xtc_preempt_arm` itself.
+
+`test_dump`'s `/pool_thread_crash_handler` forks a child that faults
+inside an `xtc_blocking_run_off_loop` fn and requires the dump in its
+stderr.
+
 ## FIXED (2.1.9): `XTC_FS_DIRECT` opened a buffered file on Linux, and the alignment was a constant
 
 From davros report 30.  On Linux with the GNU C Library, an

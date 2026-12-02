@@ -74,6 +74,48 @@ __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg)
 }
 
 /*
+ * PUBLIC: void __os_thread_open_fault_signals __P((int));
+ *
+ * Unblock the SYNCHRONOUS fault signals on the calling thread, which a
+ * runtime thread starts with blocked (__os_pthread_create_masked blocks
+ * every signal).  A fault raised while its signal is blocked is
+ * force-delivered with the DEFAULT action, so the process dies without
+ * xtc_crash_handler_install's handler ever running and without a fault
+ * guard getting the chance to contain it.  Any thread that runs the
+ * caller's code must therefore open these; process-directed signals stay
+ * blocked, which is the point of the full mask.
+ *
+ * with_preempt also opens the preemption signal (SIGVTALRM).  Only a
+ * thread that RUNS FIBERS wants it: the handler redirects the
+ * interrupted fiber's context, so a tick delivered to a thread with no
+ * fiber on it is at best wasted and at worst a redirect of the wrong
+ * stack.  The scheduler threads pass 1; the compute pools pass 0.
+ *
+ * Idempotent and cheap (one pthread_sigmask), so a caller may invoke it
+ * unconditionally at the top of a thread body.  A no-op on Windows,
+ * which has no signal mask.
+ */
+void
+__os_thread_open_fault_signals(int with_preempt)
+{
+#if defined(_WIN32)
+	(void)with_preempt;
+#else
+	sigset_t s;
+
+	(void)sigemptyset(&s);
+	(void)sigaddset(&s, SIGSEGV);
+	(void)sigaddset(&s, SIGBUS);
+	(void)sigaddset(&s, SIGFPE);
+	(void)sigaddset(&s, SIGILL);
+	(void)sigaddset(&s, SIGABRT);
+	if (with_preempt)
+		(void)sigaddset(&s, SIGVTALRM);
+	(void)pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+#endif
+}
+
+/*
  * PUBLIC: int __os_pthread_create_masked __P((pthread_t *, void *(*)(void *), void *));
  *
  * Create a pthread with ALL signals blocked, restoring the caller's mask

@@ -327,22 +327,18 @@ __coro_entry(void *transfer)
  * process instead of the proc.  The set is exactly the ucontext fiber
  * mask's exemptions: the synchronous faults, SIGABRT, and the
  * preemption signal.  Process-directed signals stay blocked.
+ *
+ * __os_thread_open_fault_signals holds the set, shared with the blocking
+ * pool, which opens the same signals minus the preemption one because it
+ * runs no fibers.
  */
 static XTC_THREAD_LOCAL int g_sync_sigs_open;
 
 static void
 __coro_open_sync_signals(void)
 {
-	sigset_t s;
 	g_sync_sigs_open = 1;
-	(void)sigemptyset(&s);
-	(void)sigaddset(&s, SIGSEGV);
-	(void)sigaddset(&s, SIGBUS);
-	(void)sigaddset(&s, SIGFPE);
-	(void)sigaddset(&s, SIGILL);
-	(void)sigaddset(&s, SIGABRT);
-	(void)sigaddset(&s, SIGVTALRM);
-	(void)pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+	__os_thread_open_fault_signals(1);   /* a fiber thread: + SIGVTALRM */
 }
 
 static void __coro_release_stack(struct xtc_coro *c); /* below */

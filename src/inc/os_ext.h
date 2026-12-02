@@ -107,6 +107,7 @@ void __os_errno_set_hook __P((int (*)(int)));
 void __os_free __P((void *));
 void __os_rand_seed __P((uint64_t));
 void __os_thread_apply_default_qos __P((void));
+void __os_thread_open_fault_signals __P((int));
 void __os_thread_yield __P((void));
 void xtc_fs_dio_free __P((void *));
 void xtc_fs_dir_close __P((xtc_fs_dir_t *));
