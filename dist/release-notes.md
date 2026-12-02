@@ -115,8 +115,9 @@ bytes.  See docs/abi-stability.md.
   that the kernel may merge, `test_rcu`'s `retire_async` no longer
   compares joined thread ids, which failed once on Windows x64,
   `test_abi_sized` expects mbedTLS to refuse a client with no CA file,
-  and `test_xproc`'s `send_fd_socket` writes only after the parent has
-  the socket (see the macOS limitation below).
+  `test_xproc`'s `send_fd_socket` writes only after the parent has the
+  socket (see the macOS limitation below), and the sqlxtc example's
+  `test_ckpt_bound` runs long enough for the checkpoints it counts.
 
 ## Known limitations
 
@@ -174,6 +175,8 @@ reports none.
 
 On the release commit itself: make check (autotools) and meson test,
 abidiff and compat-check against v2026.11.29, the amalgamation, and
-CI.  CI's macOS job failed `test_xproc`'s `send_fd_socket` there (the
-limitation above, which the test had hit); the tag is on the commit
-that fixes the test, and CI passed on it.
+CI.  On that commit CI failed in two tests: `test_xproc`'s
+`send_fd_socket` on macOS (the limitation above, which the test had
+hit) and the sqlxtc example's `test_ckpt_bound`, whose run was too
+short on a fast runner for the checkpoint count it asserts.  The tag is
+on the commit that carries both test fixes, and CI passed on it.
