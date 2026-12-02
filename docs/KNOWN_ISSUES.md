@@ -138,11 +138,15 @@ the open: `O_CLOEXEC` in `__xtc_fs_oflags`, which `xtc_fs_open`, the
 the `CreateFile` handle `xtc_fs_open` wraps was already non-inheritable
 (no `SECURITY_ATTRIBUTES` means `bInheritHandle` FALSE); `xtc_bdev_open`
 and the `mkstemp` shim go through the CRT's `_open`, whose handle IS
-inheritable, and they now pass `_O_NOINHERIT`.  Every libc libxtc targets
-declares `mkostemp` under the feature macros `xtc_int.h` sets, verified
-on glibc, musl, FreeBSD and illumos, so no platform takes the fallback
-path that would set the flag after the open; `configure` and `meson`
-probe for it anyway, since it is not in POSIX.
+inheritable, and they now pass `_O_NOINHERIT`.  `mkostemp` is declared
+under the feature macros `xtc_int.h` sets on every platform measured here
+-- glibc 2.40, musl, FreeBSD 15.1 and illumos -- so none of them takes
+the fallback that sets the flag after the open; `configure` and `meson`
+probe for it rather than assume, both because it is not in POSIX and
+because macOS is a supported target with no host here to measure (it has
+had `mkostemp` since 10.12).  The fallback's window is stated where it
+lives: a `fork` + `exec` on another thread between the `mkstemp` and the
+`fcntl` inherits the temporary file.
 
 **THIS IS A BEHAVIOUR CHANGE.**  A program that relied on a child
 inheriting a descriptor from one of these calls now finds it closed in

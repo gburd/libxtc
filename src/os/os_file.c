@@ -1228,12 +1228,20 @@ xtc_fs_mkstemp(char *tmpl, int *out_fd)
 #if defined(XTC_HAVE_MKOSTEMP)
 	fd = mkostemp(tmpl, O_CLOEXEC);            /* XTC_BLOCKING_OK */
 #else
-	/* No mkostemp under this platform's headers.  The flag goes on
-	 * afterwards, so a concurrent fork+exec in the window between the
-	 * two calls inherits the descriptor.  Short of generating the name
-	 * ourselves and opening O_EXCL | O_CLOEXEC, which duplicates
-	 * mkstemp's name generation, that window cannot be closed from
-	 * here.  No libc libxtc targets takes this path today. */
+	/*
+	 * No mkostemp under this platform's headers.  Measured on glibc,
+	 * musl, FreeBSD and illumos, every one of them declares it, so this
+	 * branch exists for macOS, the one supported target not measured
+	 * here (it has had mkostemp since 10.12, and configure answers for
+	 * the host rather than trusting that).
+	 *
+	 * NB: the flag goes on AFTER the open, so a fork+exec on another
+	 * thread in the window between the two calls inherits the
+	 * descriptor.  Closing that window means generating the name here
+	 * and opening it O_EXCL | O_CLOEXEC, which duplicates mkstemp's name
+	 * generation and its retry-on-collision; not worth it for a branch
+	 * no measured platform takes.
+	 */
 	fd = mkstemp(tmpl);                        /* XTC_BLOCKING_OK */
 	if (fd >= 0)
 		(void)fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
