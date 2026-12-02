@@ -50,6 +50,7 @@
 #include <limits.h>
 #include <sys/types.h>
 #include <sys/socket.h>   /* send/recv MSG_NOSIGNAL in the fd BIO */
+#include <netinet/in.h>   /* struct in_addr, in6_addr: FreeBSD needs it */
 #include <arpa/inet.h>    /* inet_pton: is a peer name an address literal */
 #include <openssl/ssl.h>
 #include <openssl/err.h>
