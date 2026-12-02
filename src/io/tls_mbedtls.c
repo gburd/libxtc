@@ -610,7 +610,7 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 		 * MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, which is 4 on mbedTLS
 		 * 3.6, not this API's 16.  Passing 16 made the rotation fail,
 		 * so two contexts given one shared key did not resume each
-		 * other (caught on qb1).  Take the first
+		 * other (caught in testing).  Take the first
 		 * MBEDTLS_SSL_TICKET_KEY_NAME_BYTES of the unit's 16-byte name
 		 * and the 32-byte encryption key after it, which is what
 		 * AES-256-GCM (mbed_apply_resumption's cipher) needs; the

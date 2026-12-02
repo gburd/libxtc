@@ -253,7 +253,7 @@ wolf_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 		/*
 		 * The default: no resumption.  wolfSSL does NOT need asking --
 		 * it keeps a session cache and resumes from it on its own
-		 * (measured on qb1, wolfSSL 5.7.2: a second connection through
+		 * (measured with wolfSSL 5.7.2: a second connection through
 		 * one ctx reported reused with every knob at 0, where the
 		 * other backends did not).  So the hardening posture the other
 		 * four get for free has to be asked for here: turn the cache

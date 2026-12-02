@@ -420,11 +420,10 @@ thread creates meanwhile.  2.5 adds `xtc_loop_set_aio_offload` /
 any thread, and reaching an executor's loops through
 `xtc_exec_loop(exec, i)`.
 
-The measurement behind them is in the man page and in
-`.agent/p171/REPORT-aio-measure.md`; the short form, on a c6id.8xlarge
-with local NVMe (Linux 6.12) across btrfs over dm-crypt, raw btrfs, ext4
-and XFS: the gap is on BUFFERED reads and only with few rings, because
-io_uring issues a file read inline on the submitting thread and punts to
+The measurement behind them is in the man page; the short form, on a
+32-vCPU x86-64 host with local NVMe (Linux 6.12) across btrfs over
+dm-crypt, raw btrfs, ext4 and XFS: the gap is on BUFFERED reads and
+only with few rings, because io_uring issues a file read inline on the submitting thread and punts to
 io-wq only when it cannot finish it there.  A buffered read that misses
 the page cache sleeps in the block layer in the loop thread's context,
 so the loop runs nothing else and the reads behind it are not even

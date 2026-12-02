@@ -127,7 +127,7 @@ XTC_API int  xtc_loop_wake(xtc_loop_t *loop);
  *	the page cache gets as far as submitting its bio and then sleeps in
  *	the block layer -- in the loop thread's own context, so the loop
  *	runs nothing else until it returns, and the reads queued behind it
- *	are not even submitted.  Measured on btrfs over dm-crypt (c6id NVMe,
+ *	are not even submitted.  Measured on btrfs over dm-crypt (local NVMe,
  *	Linux 6.12, one loop, 24 reads in flight, 2.9 MiB each, cold cache):
  *	2269 MiB/s native against 3392 MiB/s on the pool, p50 33 ms against
  *	20 ms.  A DIRECT read is always handed to a worker, so it does not
