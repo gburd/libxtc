@@ -386,20 +386,35 @@ __os_crypto_blake3(const void *data, size_t len,
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
-#if defined(OPENSSL_IS_BORINGSSL)
 /*
- * BoringSSL does not implement OpenSSL 3.x's EVP_KDF / OSSL_PARAM
- * provider API (no <openssl/kdf.h> EVP_KDF, no core_names.h); it
- * exposes HKDF through the older, simpler <openssl/hkdf.h> one-shot
- * functions instead.  The HKDF implementation below branches on
- * OPENSSL_IS_BORINGSSL to use whichever the backend actually provides.
+ * HKDF has two spellings across the OpenSSL-API family.  OpenSSL 3
+ * exposes it only through the EVP_KDF / OSSL_PARAM provider API
+ * (<kdf.h> plus <core_names.h>); BoringSSL and LibreSSL both omit that
+ * API entirely and ship the older one-shot <hkdf.h> functions instead,
+ * with identical signatures.  hkdf_run below branches on this macro, so
+ * neither caller names a backend.
+ *
+ * NB: LibreSSL used to fall in the provider arm, which made
+ * --with-tls=libressl unbuildable from 1.30 (3b563770, where this file
+ * grew HKDF) through 2.4: it has <kdf.h> but no EVP_KDF in it and no
+ * <core_names.h> at all, and no CI job builds LibreSSL.
  */
-#include <openssl/hkdf.h>
-#include <openssl/digest.h>
-#include <openssl/aead.h>   /* EVP_aead_chacha20_poly1305 (BoringSSL) */
-#else
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)
+#define XTC_CRYPTO_HAVE_EVP_KDF 1
 #include <openssl/kdf.h>
 #include <openssl/core_names.h>
+#else
+#include <openssl/hkdf.h>
+#endif
+#if defined(OPENSSL_IS_BORINGSSL)
+/*
+ * BoringSSL also lacks SHA-3 and reaches ChaCha20-Poly1305 only through
+ * EVP_AEAD rather than EVP_CIPHER, so those arms stay keyed to it; the
+ * LibreSSL build takes the OpenSSL spelling of both.
+ */
+#include <openssl/digest.h>
+#include <openssl/aead.h>   /* EVP_aead_chacha20_poly1305 (BoringSSL) */
 #endif
 
 struct __os_csprng {
@@ -857,14 +872,15 @@ __os_crypto_chacha20_poly1305_decrypt(
 }
 
 /*
- * HKDF-SHA256 (RFC 5869) via OpenSSL 3.x's EVP_KDF "HKDF" provider.
- * hkdf_run drives one EVP_KDF_derive in the requested mode; the three
- * public entry points below (extract, expand, combined) are thin
+ * HKDF-SHA256 (RFC 5869).  hkdf_run drives one derivation in the
+ * requested mode -- through OpenSSL 3's EVP_KDF provider where it
+ * exists, otherwise through the one-shot <hkdf.h> functions BoringSSL
+ * and LibreSSL ship -- and the three public entry points below are thin
  * wrappers over it.
  */
 
-/* Backend-neutral HKDF mode selector (the OpenSSL-3.x EVP_KDF_HKDF_MODE_*
- * and BoringSSL paths both key off these, so callers never name a
+/* Backend-neutral HKDF mode selector (the EVP_KDF_HKDF_MODE_* and
+ * one-shot paths both key off these, so callers never name a
  * backend-specific constant). */
 #define XTC_HKDF_MODE_EXTRACT_AND_EXPAND  0
 #define XTC_HKDF_MODE_EXTRACT_ONLY        1
@@ -875,9 +891,9 @@ hkdf_run(int mode, const void *ikm, size_t ikmlen,
     const void *salt, size_t saltlen, const void *info, size_t infolen,
     unsigned char *out, size_t outlen)
 {
-#if defined(OPENSSL_IS_BORINGSSL)
+#if !defined(XTC_CRYPTO_HAVE_EVP_KDF)
 	/*
-	 * BoringSSL: use the one-shot <openssl/hkdf.h> functions.
+	 * The one-shot <hkdf.h> functions (BoringSSL, LibreSSL).
 	 * EXTRACT_ONLY -> HKDF_extract (out is the PRK, outlen == HashLen);
 	 * EXPAND_ONLY  -> HKDF_expand (ikm is the PRK);
 	 * EXTRACT_AND_EXPAND -> HKDF (the full one-shot).

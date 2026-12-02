@@ -416,6 +416,24 @@ both refuse it, as C11
 does; the kernel does report 4 for ext4 and XFS over a 512-byte-logical
 device, and a stricter alignment always satisfies a looser one.
 .Pp
+The answer is per-descriptor, and a raw-device fd and a file
+.Em on
+that device legitimately differ.
+The kernel reports what the descriptor's own path requires: a file
+system that bounces a misaligned buffer answers with its own looser
+requirement, while the device node answers with the device's DMA
+alignment.
+On one host here, a file on XFS over an md RAID reports a memory
+alignment of 4 while
+.Pa /dev/md127
+itself reports 512.
+Both are right for their descriptor.
+So ask on the descriptor the transfer will use, and do not carry an
+answer from one to another: a buffer aligned for a file on a device may
+be too loosely aligned for the device itself, which is why
+.Xr xtc_bdev 3
+asks again on the descriptor it opened.
+.Pp
 .Fn xtc_fs_dio_alloc
 allocates a buffer that satisfies the requirement for
 .Fa fd :

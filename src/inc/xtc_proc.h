@@ -748,8 +748,6 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
  *                set if more than one source raced to wake.
  *   XTC_E_AGAIN  timeout fired with nothing else.  *out_revents has
  *                XTC_WAIT_TIMEOUT.
- *   XTC_E_AGAIN  timeout fired with nothing else.  *out_revents has
- *                XTC_WAIT_TIMEOUT.
  *   XTC_E_INVAL  bad args (NULL out_revents, fd<0, interest == 0, an
  *                fd that is not open -- POSIX), called from
  *                outside a process, OR the fd could not be registered

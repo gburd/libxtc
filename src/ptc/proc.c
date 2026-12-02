@@ -1217,6 +1217,10 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 		xtc_atomic_store_i32(&p->alive, 0, xtc_mo_relaxed);
 		xtc_atomic_store_ptr(&p->run_task, NULL, xtc_mo_relaxed);
 		p->waker_armed = 0;
+		/* The proc is gone; nothing will consume a stored wake.  The
+		 * two flags are written together everywhere else, so leaving
+		 * one set here would invite a later reader to trust it. */
+		p->wake_stored = 0;
 		for (e = p->mbox_head; e != NULL; e = n) {
 			n = e->next;
 			/* Planted bug 193 (FDPASS_MBOX_DRAIN_LEAK): a dying
@@ -4081,6 +4085,19 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  * EXIT, a ROOM or a start ack), so a user message whose bytes look like
  * one can be told from it; o->sys_only tests only such envelopes.  o may
  * be NULL (see struct __recv_opt).
+ *
+ * A STORED xtc_proc_wake (wake_stored, set when a wake found no armed
+ * waker) is consumed at the park point below and the park happens
+ * anyway, which deserves its reason stated once here rather than four
+ * levels in.  A wake means "re-check your condition", and this call's
+ * condition is the mailbox -- which the pop just found empty under the
+ * very lock that clears the flag.  So a wake visible there was stored
+ * before that check and has already been answered.  Returning for it
+ * would have to invent either a message (there is none) or XTC_E_AGAIN
+ * (which means the caller's deadline passed); both would lie.  Clearing
+ * it is what keeps one stored wake from ending every later park.
+ * xtc_proc_wait_fd differs, and must: it cannot re-check a caller's
+ * condition, so it reports the wake instead of swallowing it.
  */
 static int
 __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
@@ -4216,22 +4233,9 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 #if !XTC_DST_BUG(XTC_DST_BUG_FDONLY_STALE)
 					self->waker_no_mail = 0;
 #endif
-					/* Consume a stored xtc_proc_wake
-					 * and park anyway: a wake means
-					 * "re-check your condition", and
-					 * this call's condition is the
-					 * mailbox, which the pop above
-					 * just found empty UNDER THIS
-					 * LOCK.  So a wake visible here
-					 * was stored before that check
-					 * and has already been answered.
-					 * Returning for it would have to
-					 * invent either a message (there
-					 * is none) or XTC_E_AGAIN (which
-					 * means the caller's deadline
-					 * passed); both would lie.  The
-					 * clear is what keeps it from
-					 * waking every later park. */
+					/* A stored wake has already been
+					 * answered by the empty-mailbox check
+					 * above; see the function header. */
 #if !XTC_DST_BUG(XTC_DST_BUG_WAKE_NOCONSUME)
 					self->wake_stored = 0;
 #endif
@@ -4650,12 +4654,16 @@ xtc_recv_correlate(const void *corr_value, size_t corr_size,
 /* Disarm the recv waker wait_fd armed before its fd/timer registration.
  * Used by the registration-failure paths, which return WITHOUT parking:
  * leaving waker_armed set there would advertise a park the proc is not
- * in, so a later send would fire a waker for a fiber that is running. */
+ * in, so a later send would fire a waker for a fiber that is running.
+ * A wake that landed in the window was DELIVERED rather than stored (the
+ * waker was armed), so wake_stored cannot be set here -- clear it with
+ * its partner anyway, so the pair stays written together. */
 static void
 __wait_fd_disarm_waker(struct xtc_proc *self)
 {
 	(void) __proc_mtx_lock(&self->mbox_lock);
 	self->waker_armed = 0;
+	self->wake_stored = 0;
 	(void) __proc_mtx_unlock(&self->mbox_lock);
 }
 

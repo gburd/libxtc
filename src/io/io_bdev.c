@@ -50,6 +50,7 @@ struct xtc_bdev {
 	uint32_t logical;    /* logical sector size (I/O alignment unit) */
 	uint32_t physical;   /* physical sector size (informational) */
 	uint64_t capacity;   /* total size in bytes */
+	size_t   dio_mem;    /* buffer-address alignment; 0 if buffered */
 };
 
 #define BDEV_DEFAULT_LOGICAL   512u
@@ -212,8 +213,22 @@ xtc_bdev_open(const char *path, int flags, xtc_bdev_t **out)
 	if (is_device) {
 		int dfd = open(path, oflags | O_DIRECT);
 		if (dfd >= 0) {
+			size_t mem = 0;
+
 			(void)close(fd);
 			fd = dfd;
+			/*
+			 * Direct I/O binds the caller's BUFFER ADDRESS to the
+			 * device's DMA alignment, on top of the offset and the
+			 * length, and the kernel answers EINVAL rather than
+			 * bouncing a buffer that misses it.  The requirement
+			 * belongs to the descriptor, not to a transfer, so ask
+			 * once here and screen every pread/pwrite against it.
+			 * A descriptor that stayed buffered keeps dio_mem 0 and
+			 * is screened on offset and length alone.
+			 */
+			if (xtc_fs_dio_align(fd, &mem, NULL, NULL) == XTC_OK)
+				b->dio_mem = mem;
 		}
 		/* If O_DIRECT open failed, keep the buffered fd. */
 	}
@@ -309,12 +324,22 @@ xtc_bdev_capacity(const xtc_bdev_t *b)
 	return b != NULL ? b->capacity : 0;
 }
 
-/* offset and length must both be multiples of the logical sector. */
+/*
+ * Offset and length must both be multiples of the logical sector, and on
+ * a descriptor the open reopened for direct I/O the buffer address must
+ * meet the device's memory alignment too (dio_mem, asked of
+ * xtc_fs_dio_align at open).  dio_mem is a power of two, so the mask
+ * test is exact.
+ */
 static int
-aligned(const xtc_bdev_t *b, size_t n, uint64_t off)
+aligned(const xtc_bdev_t *b, const void *buf, size_t n, uint64_t off)
 {
 	uint32_t s = b->logical;
-	return s != 0 && (off % s) == 0 && (n % s) == 0;
+	size_t m = b->dio_mem;
+
+	if (s == 0 || (off % s) != 0 || (n % s) != 0)
+		return 0;
+	return m == 0 || ((uintptr_t)buf & (uintptr_t)(m - 1)) == 0;
 }
 
 ssize_t
@@ -324,7 +349,7 @@ xtc_bdev_pread(xtc_bdev_t *b, void *buf, size_t n, uint64_t off)
 
 	if (b == NULL || buf == NULL)
 		return XTC_E_INVAL;
-	if (!aligned(b, n, off))
+	if (!aligned(b, buf, n, off))
 		return XTC_E_INVAL;
 	if (n == 0)
 		return 0;
@@ -344,7 +369,7 @@ xtc_bdev_pwrite(xtc_bdev_t *b, const void *buf, size_t n, uint64_t off)
 
 	if (b == NULL || buf == NULL)
 		return XTC_E_INVAL;
-	if (!aligned(b, n, off))
+	if (!aligned(b, buf, n, off))
 		return XTC_E_INVAL;
 	if (n == 0)
 		return 0;

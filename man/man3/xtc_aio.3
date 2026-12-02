@@ -544,6 +544,40 @@ if (xtc_aio_dir_read("kv", &names, &count) == XTC_OK) {
         xtc_free(names);
 }
 .Ed
+.Pp
+Read a 4 KiB block with direct I/O, at the alignment the descriptor
+reports rather than a guessed 4096:
+.Bd -literal -offset indent
+size_t mem, len;
+void *buf;
+int fd, n;
+
+if ((n = xtc_fs_open(path, XTC_FS_READ | XTC_FS_DIRECT, &fd)) != XTC_OK)
+        return n;                    /* no direct I/O on this file system */
+(void)xtc_fs_dio_align(fd, &mem, NULL, &len);   /* len is the granularity */
+if ((n = xtc_fs_dio_alloc(fd, len, &buf)) != XTC_OK) {
+        xtc_fs_close(fd);
+        return n;
+}
+n = xtc_aio_pread(fd, buf, (unsigned)len, 0);   /* parks the fiber */
+xtc_fs_dio_free(buf);
+xtc_fs_close(fd);
+.Ed
+.Pp
+The offset, the length and
+.Fa buf Ns 's
+address must all meet what
+.Fn xtc_fs_dio_align
+reported for
+.Fa fd ,
+or the kernel refuses the transfer with
+.Er EINVAL
+rather than falling back to a buffered read;
+.Fn xtc_fs_dio_alloc
+satisfies the address and the length, and offset 0 satisfies any
+alignment.
+See
+.Xr xtc_fs 3 .
 .Sh SEE ALSO
 .Xr xtc_io 3 ,
 .Xr xtc_blocking 3 ,

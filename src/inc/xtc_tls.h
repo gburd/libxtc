@@ -416,7 +416,12 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  * process has its own randomly generated key (whatever the backend
  * chose) and a client that lands on a different process cannot resume.
  * The keys are secret key material: derive or distribute them the way
- * you would a private key, and never log them.
+ * you would a private key, and never log them.  NB: bytes 0..15, the
+ * key NAME, are the exception -- a server puts them in the clear in
+ * every ticket it issues, so they are public the moment the context
+ * serves one connection, and a key name alone discloses nothing.  Bytes
+ * 16..79 (the encryption and MAC keys) are the secret, and must come
+ * from a CSPRNG and never be reused across unrelated keys.
  *
  * Callable at any time, including while connections are live: a
  * handshake in flight uses whichever keys the context holds when it

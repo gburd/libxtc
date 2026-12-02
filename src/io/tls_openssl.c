@@ -50,11 +50,26 @@
 #include <limits.h>
 #include <sys/types.h>
 #include <sys/socket.h>   /* send/recv MSG_NOSIGNAL in the fd BIO */
+#include <arpa/inet.h>    /* inet_pton: is a peer name an address literal */
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/tls1.h>
 #include <openssl/rand.h>     /* ticket IVs (session resumption, 2.5) */
-#if !defined(OPENSSL_IS_BORINGSSL)
+/*
+ * The ticket-key callback uses SSL_CTX_set_tlsext_ticket_key_evp_cb and
+ * does the ticket crypto through the OpenSSL 3 provider API: an
+ * EVP_MAC_CTX parameterised with OSSL_MAC_PARAM_* from <core_names.h>
+ * and <params.h>.  Neither header, nor the EVP_MAC_CTX_set_params they
+ * feed, exists outside OpenSSL 3 proper: LibreSSL ships neither (it
+ * defines LIBRESSL_VERSION_NUMBER and not OPENSSL_IS_BORINGSSL, so a
+ * "not BoringSSL" guard let it through and stopped the compile at the
+ * first include), and BoringSSL has no evp_cb at all.  Gate the whole
+ * two-key path on the API being present; a backend without it takes the
+ * XTC_E_NOSYS xtc_tls_ctx_set_ticket_keys returns for BoringSSL.
+ */
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)
+#define XTC_TLS_HAVE_TICKET_KEY_EVP_CB 1
 #include <openssl/core_names.h>  /* OSSL_MAC_PARAM_* for the ticket MAC */
 #include <openssl/params.h>
 #endif
@@ -146,6 +161,7 @@ struct xtc_tls {
 	xtc_tls_transport_t transport;
 	int              have_transport;   /* 1 = transport, 0 = fd */
 	int              host_set;         /* xtc_tls_set_hostname armed a name */
+	int              host_is_ip;       /* ... and it went to the IP list */
 	int              ktls;             /* xtc_tls_enable_ktls: socket BIO */
 	int              ktls_sigpipe;     /* ktls on a socket without
 	                                    * SO_NOSIGPIPE: bracket the calls */
@@ -238,16 +254,42 @@ passphrase_shim(char *buf, int size, int rwflag, void *userdata)
 /* App-data index for the owning xtc_tls_t on each SSL. */
 static int s_ssl_appdata_idx = -1;
 
+#if defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
+/*
+ * App-data index for the owning xtc_tls_ctx on each SSL_CTX, which the
+ * ticket-key callback reads.  SSL_CTX_set_app_data is ex_data index
+ * ZERO -- the slot an embedder is most likely to claim for itself, and
+ * a collision either way leaves one side dereferencing the other's
+ * pointer, which a null check cannot catch -- so ask for a private
+ * index instead, as the SSL-side pointer above already does.  The SSL
+ * and SSL_CTX ex_data namespaces are separate, hence a second index.
+ */
+static int s_ctx_appdata_idx = -1;
+static pthread_once_t s_ctx_appdata_once = PTHREAD_ONCE_INIT;
+
+static void
+ctx_appdata_idx_init(void)
+{
+	s_ctx_appdata_idx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+}
+#endif
+
 /*
  * The ClientHello context-selection callback uses SSL_CTX_set_client_
  * hello_cb + SSL_client_hello_get0_ext, an OpenSSL 1.1.1+ API that
- * BoringSSL does not provide (BoringSSL spells this
+ * neither BoringSSL nor LibreSSL provides (BoringSSL spells this
  * SSL_CTX_set_select_certificate_cb over a different early-callback
- * struct).  Compile the SNI selector only for the OpenSSL family; on
- * BoringSSL xtc_tls_ctx_set_sni_cb returns XTC_E_NOSYS, matching the
- * other backends.
+ * struct; LibreSSL 4.2 has no equivalent at all).  Compile the SNI
+ * selector only where the API exists; elsewhere
+ * xtc_tls_ctx_set_sni_cb returns XTC_E_NOSYS, matching the other
+ * backends.
+ *
+ * NB: LibreSSL was omitted from this guard when the selector landed in
+ * 1.34.0 (a25af46f), which left --with-tls=libressl unbuildable from
+ * that release through 2.4 -- no CI job builds LibreSSL, so nothing
+ * caught it.
  */
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if !defined(OPENSSL_IS_BORINGSSL) && !defined(LIBRESSL_VERSION_NUMBER)
 #define XTC_TLS_HAVE_CLIENT_HELLO_CB 1
 
 static pthread_once_t s_appdata_once = PTHREAD_ONCE_INIT;
@@ -331,7 +373,7 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	}
 	return SSL_CLIENT_HELLO_SUCCESS;
 }
-#endif /* !OPENSSL_IS_BORINGSSL */
+#endif /* XTC_TLS_HAVE_CLIENT_HELLO_CB */
 
 /* -------------------------------------------------------------------------
  * Custom transport BIO (xtc_tls_create_transport).
@@ -621,7 +663,7 @@ resolve_verify(xtc_tls_role_t role, const xtc_tls_opts_t *opts)
  *            client's next ticket is under the current key), 0 for "I do
  *            not know this key" (a full handshake), < 0 for an error.
  * ----------------------------------------------------------------------- */
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
 
 #define TK_NAME_LEN  16
 #define TK_AES_OFF   16
@@ -656,10 +698,12 @@ ticket_key_cb(SSL *ssl, unsigned char key_name[16], unsigned char *iv,
 {
 	struct xtc_tls_ctx *c;
 	unsigned char keys[2][XTC_TLS_TICKET_KEY_LEN];
-	int n, i, rc;
+	int n, i, rc, ivlen;
 
-	if ((c = (struct xtc_tls_ctx *)SSL_CTX_get_app_data(
-	    SSL_get_SSL_CTX(ssl))) == NULL)
+	if (s_ctx_appdata_idx < 0)
+		return -1;
+	if ((c = (struct xtc_tls_ctx *)SSL_CTX_get_ex_data(
+	    SSL_get_SSL_CTX(ssl), s_ctx_appdata_idx)) == NULL)
 		return -1;
 	/* Copy the keys out under the lock, so a rotation never races a
 	 * cipher init that is still reading them. */
@@ -671,16 +715,27 @@ ticket_key_cb(SSL *ssl, unsigned char key_name[16], unsigned char *iv,
 		return enc ? 0 : 0;   /* no key: issue none, resume none */
 
 	if (enc) {
-		/* Always the CURRENT key. */
-		if (RAND_bytes(iv, EVP_CIPHER_get_iv_length(
-		    EVP_aes_256_cbc())) <= 0)
+		/* Always the CURRENT key.  AES-256-CBC's IV is 16 bytes and
+		 * OpenSSL's buffer is EVP_MAX_IV_LENGTH, so the write fits --
+		 * but say so in the code: EVP_CIPHER_get_iv_length returns a
+		 * negative on a provider that cannot resolve the cipher, and
+		 * RAND_bytes takes the length as an int. */
+		ivlen = EVP_CIPHER_get_iv_length(EVP_aes_256_cbc());
+		if (ivlen <= 0 || ivlen > EVP_MAX_IV_LENGTH)
+			return -1;
+		if (RAND_bytes(iv, ivlen) <= 0)
 			return -1;
 		memcpy(key_name, keys[0], TK_NAME_LEN);
 		return ticket_key_use(keys[0], iv, cctx, mctx, 1);
 	}
-	/* Decrypting: whichever loaded key this ticket names. */
+	/* Decrypting: whichever loaded key this ticket names.  key_name is
+	 * the client's bytes, so compare in constant time, as OpenSSL's own
+	 * default callback does: the name is public (the server puts it in
+	 * every ticket it issues) but it is the first 16 bytes of an 80-byte
+	 * unit xtc_tls.h documents as one secret blob, and a consumer may
+	 * well draw all 80 from one CSPRNG. */
 	for (i = 0; i < n; i++) {
-		if (memcmp(key_name, keys[i], TK_NAME_LEN) != 0)
+		if (CRYPTO_memcmp(key_name, keys[i], TK_NAME_LEN) != 0)
 			continue;
 		if ((rc = ticket_key_use(keys[i], iv, cctx, mctx, 0)) != 1)
 			return rc;
@@ -692,7 +747,7 @@ ticket_key_cb(SSL *ssl, unsigned char key_name[16], unsigned char *iv,
 	}
 	return 0;   /* an unknown key: a full handshake, not an error */
 }
-#endif /* !OPENSSL_IS_BORINGSSL */
+#endif /* XTC_TLS_HAVE_TICKET_KEY_EVP_CB */
 
 /* -------------------------------------------------------------------------
  * Session resumption (report 29.5).  Off unless the caller opts in.
@@ -841,8 +896,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		__os_free(c);
 		return XTC_E_NOMEM;
 	}
-	/* The ticket-key callback reaches the libxtc ctx through this. */
-	SSL_CTX_set_app_data(c->ssl_ctx, c);
+	/* The ticket-key callback reaches the libxtc ctx through a private
+	 * ex_data index; nothing else on the SSL_CTX needs one. */
+#if defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
+	pthread_once(&s_ctx_appdata_once, ctx_appdata_idx_init); /* XTC_BLOCKING_OK */
+	if (s_ctx_appdata_idx >= 0)
+		(void)SSL_CTX_set_ex_data(c->ssl_ctx, s_ctx_appdata_idx, c);
+#endif
 
 	if (opts == NULL)
 		goto done;
@@ -1220,9 +1280,11 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 		return XTC_E_INVAL;   /* only a server encrypts tickets */
 	if (!ctx->tickets_on)
 		return XTC_E_INVAL;   /* opts.session_tickets was 0 */
-#if defined(OPENSSL_IS_BORINGSSL)
-	/* BoringSSL has no SSL_CTX_set_tlsext_ticket_key_evp_cb, so the
-	 * current+previous pair cannot be implemented there. */
+#if !defined(XTC_TLS_HAVE_TICKET_KEY_EVP_CB)
+	/* No SSL_CTX_set_tlsext_ticket_key_evp_cb (BoringSSL has no such
+	 * callback; LibreSSL has no provider API to key it with), so the
+	 * current+previous pair cannot be implemented here. */
+	(void)n;
 	return XTC_E_NOSYS;
 #else
 	n = (int)(len / XTC_TLS_TICKET_KEY_LEN);
@@ -1389,9 +1451,51 @@ xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
  * the other.  An IP literal goes to the address list, anything else to
  * the DNS list.
  */
+/*
+ * Which spelling of "check the peer's name" this backend has.
+ *
+ * OpenSSL 4.0 split the one list into SSL_set1_dnsname and
+ * SSL_set1_ipaddr, each clearing only its own, so a caller can set
+ * either without disturbing the other.  Before that -- and in LibreSSL,
+ * which has neither -- SSL_set1_host writes ONE of two lists depending
+ * on whether the name parses as an address literal, and leaves the
+ * other standing, so a stale entry keeps being demanded alongside the
+ * new one.  XTC_TLS_PEERNAME_ONE_LIST marks that shape, where
+ * tls_set1_peername has to clear the lists itself and therefore has to
+ * remember which it last wrote.  BoringSSL is excluded because it
+ * supports no clear at all (see xtc_tls_set_hostname).
+ */
+#if !(OPENSSL_VERSION_NUMBER >= 0x40000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)) && \
+    !defined(OPENSSL_IS_BORINGSSL)
+#define XTC_TLS_PEERNAME_ONE_LIST 1
+#endif
+
+/*
+ * Is name an address literal, the thing SSL_set1_host routes to the IP
+ * list rather than the DNS names?  inet_pton is the same test LibreSSL's
+ * own SSL_set1_host makes.
+ */
+#if defined(XTC_TLS_PEERNAME_ONE_LIST)
 static int
-tls_set1_peername(SSL *ssl, const char *name)
+tls_name_is_ip(const char *name)
 {
+	struct in6_addr a6;
+	struct in_addr a4;
+
+	if (name == NULL || name[0] == '\0')
+		return 0;
+	return inet_pton(AF_INET, name, &a4) == 1 ||
+	    inet_pton(AF_INET6, name, &a6) == 1;
+}
+#endif
+
+static int
+tls_set1_peername(SSL *ssl, const char *name, int *ip_armed)
+{
+#if !defined(XTC_TLS_PEERNAME_ONE_LIST)
+	(void)ip_armed;   /* no single-list IP leak to track here */
+#endif
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L && \
     !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL)
 	/* SSL_set1_ipaddr fails (0) on anything not an address literal, so
@@ -1402,20 +1506,42 @@ tls_set1_peername(SSL *ssl, const char *name)
 		return 0;
 	return SSL_set1_dnsname(ssl, name);
 #else
-#if !defined(OPENSSL_IS_BORINGSSL)
+#if defined(XTC_TLS_PEERNAME_ONE_LIST)
 	/* Before 4.0 (and in LibreSSL) SSL_set1_host sets ONE list -- an
 	 * address literal the IP, anything else the names -- and leaves the
 	 * other, so a name set after an address (or the reverse, or a clear
 	 * after an address) still had to match the old one too: the right
-	 * address after a wrong name failed the handshake.  Clear both. */
+	 * address after a wrong name failed the handshake.  Clear both.
+	 *
+	 * NB: clear the IP list only when one is armed.  LibreSSL's
+	 * X509_VERIFY_PARAM_set1_ip rejects a NULL address outright (its
+	 * x509_param_set1_internal returns 0 for a NULL src, and it also
+	 * demands iplen 4 or 16) AND sets param->poisoned, which makes
+	 * X509_verify_cert fail every later call with X509_V_ERR_INVALID_CALL.
+	 * So the unconditional clear turned xtc_tls_set_hostname into
+	 * XTC_E_NOMEM on LibreSSL and poisoned the connection's parameters on
+	 * the way out.  OpenSSL returns 1 for the same call, so asking
+	 * get0_peername-style whether anything is armed is not an option; the
+	 * tracking flag is.  Skipping a clear that has nothing to clear is
+	 * equivalent on every backend, which is why the guard is not
+	 * LibreSSL-specific. */
 	X509_VERIFY_PARAM *vp = SSL_get0_param(ssl);
-	if (X509_VERIFY_PARAM_set1_host(vp, NULL, 0) != 1 ||
-	    X509_VERIFY_PARAM_set1_ip(vp, NULL, 0) != 1)
+	if (X509_VERIFY_PARAM_set1_host(vp, NULL, 0) != 1)
 		return 0;
+	if (*ip_armed && X509_VERIFY_PARAM_set1_ip(vp, NULL, 0) != 1)
+		return 0;
+	*ip_armed = 0;
 	if (name == NULL)
 		return 1;
 #endif
-	return SSL_set1_host(ssl, name);
+	if (SSL_set1_host(ssl, name) != 1)
+		return 0;
+#if defined(XTC_TLS_PEERNAME_ONE_LIST)
+	/* SSL_set1_host routed an address literal to the IP list, which the
+	 * next call has to clear. */
+	*ip_armed = tls_name_is_ip(name);
+#endif
+	return 1;
 #endif
 }
 
@@ -1446,7 +1572,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		if (tls->host_set)
 			return XTC_E_NOSYS;
 #else
-		(void)tls_set1_peername(tls->ssl, NULL);
+		(void)tls_set1_peername(tls->ssl, NULL, &tls->host_is_ip);
 		tls->host_set = 0;
 #endif
 		return XTC_OK;
@@ -1458,7 +1584,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	 * Enforced by the chain verify, so it only bites when the context
 	 * verifies peers (SSL_VERIFY_PEER).  A failure here (OOM) must not
 	 * be swallowed: it would silently drop the name check. */
-	if (tls_set1_peername(tls->ssl, name) != 1)
+	if (tls_set1_peername(tls->ssl, name, &tls->host_is_ip) != 1)
 		return XTC_E_NOMEM;
 	tls->host_set = 1;
 	return XTC_OK;
