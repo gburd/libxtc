@@ -423,8 +423,9 @@ any thread, and reaching an executor's loops through
 The measurement behind them is in the man page; the short form, on a
 32-vCPU x86-64 host with local NVMe (Linux 6.12) across btrfs over
 dm-crypt, raw btrfs, ext4 and XFS: the gap is on BUFFERED reads and
-only with few rings, because io_uring issues a file read inline on the submitting thread and punts to
-io-wq only when it cannot finish it there.  A buffered read that misses
+only with few rings, because io_uring issues a file read inline on the
+submitting thread and punts to io-wq only when it cannot finish it
+there.  A buffered read that misses
 the page cache sleeps in the block layer in the loop thread's context,
 so the loop runs nothing else and the reads behind it are not even
 submitted.  One loop, 24 reads of 2.9 MiB in flight, cold: 2269 MiB/s
