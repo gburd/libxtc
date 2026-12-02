@@ -47,6 +47,15 @@
 # if defined(__linux__)
 #  include <sched.h>
 # endif
+# if defined(__FreeBSD__)
+#  include <sys/param.h>
+#  include <sys/cpuset.h>     /* cpuset_getaffinity: the usable CPU count */
+# endif
+# if defined(__sun) || defined(__illumos__)
+#  include <sys/processor.h>   /* p_online: an online CPU's id range */
+#  include <sys/procset.h>
+#  include <sys/pset.h>       /* pset_bind, pset_assign: the usable CPUs */
+# endif
 #endif
 
 #if defined(__APPLE__)
@@ -313,6 +322,54 @@ __os_ncpus(void)
 		capped = __cgroup_cpu_quota_ncpus(hw);
 		if (capped > 0)
 			return capped;
+	}
+# elif defined(__FreeBSD__)
+	{
+		/* The same clamp, through the cpuset API.  sysconf counts
+		 * every ONLINE CPU here, so a process in a cpuset planned
+		 * threads onto CPUs it may not use and xtc_thread_set_cpus
+		 * rightly refused them (davros, report 35).  CPU_LEVEL_WHICH
+		 * is the level that answers "what may run now":
+		 * CPU_LEVEL_CPUSET reports the numbered set, which a plain
+		 * `cpuset -l` (a thread mask, no -c) does not change, and
+		 * CPU_LEVEL_ROOT reports the whole machine either way.
+		 * CPU_WHICH_PID with id -1 is this process. */
+		cpuset_t set;
+		CPU_ZERO(&set);
+		if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+		        sizeof set, &set) == 0 &&
+		    CPU_COUNT(&set) > 0 && CPU_COUNT(&set) < hw)
+			hw = CPU_COUNT(&set);
+	}
+# elif defined(__sun) || defined(__illumos__)
+	{
+		/* The same clamp, through processor sets.  sysconf counts
+		 * every online CPU, including CPUs in a set this process is
+		 * not in, which it may not run on -- so this gets BOTH
+		 * directions wrong without the check: a process bound into a
+		 * set saw the whole machine, and a process in NO set saw CPUs
+		 * belonging to someone else's set.  A CPU is usable when its
+		 * set is the one this process is in; PS_NONE, the default
+		 * set, included.  Verified against what processor_bind
+		 * accepts, over every CPU, in both states. */
+		psetid_t mine = PS_NONE, of;
+		int id, seen = 0, usable = 0;
+
+		if (pset_bind(PS_QUERY, P_PID, P_MYID, &mine) == 0) {
+			/* CPU ids are not dense, so walk until the online ones
+			 * are accounted for rather than to a fixed bound. */
+			for (id = 0; seen < hw && id < hw * 4 + 64; id++) {
+				if (p_online((processorid_t)id, P_STATUS) < 0)
+					continue;
+				seen++;
+				of = PS_NONE;
+				if (pset_assign(PS_QUERY, (processorid_t)id,
+				        &of) == 0 && of == mine)
+					usable++;
+			}
+			if (usable > 0 && usable < hw)
+				hw = usable;
+		}
 	}
 # endif
 	return hw;

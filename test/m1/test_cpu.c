@@ -31,6 +31,54 @@ test_ncpus(const MunitParameter p[], void *d)
 }
 
 /*
+ * xtc_ncpus counts the USABLE CPUs, so it must not exceed the number the
+ * kernel actually lets this thread run on.  It did on FreeBSD inside a
+ * cpuset and on illumos inside (or outside) a processor set, where it
+ * counted every ONLINE CPU, so a caller that sized a pool by it and then
+ * pinned the threads had the pin refused (davros, report 35).
+ *
+ * The count is the assertion, not the identities: 2.1 has no
+ * xtc_topology to list them.  Unconditional rather than per-platform,
+ * since the restriction can come from a cpuset, a taskset, a processor
+ * set or a jail and no one host can arrange them all; whichever host
+ * runs under a restriction exercises it.
+ */
+static MunitResult
+test_ncpus_usable(const MunitParameter p[], void *d)
+{
+	int n = xtc_ncpus(), usable = 0, nosys = 0, cpu, probed = 0;
+	int restore = -1;
+	(void)p; (void)d;
+
+	munit_assert_int(n, >=, 1);
+	/* CPU ids are not dense, so probe a generous range and count the
+	 * ones the kernel takes. */
+	for (cpu = 0; cpu < 1024 && probed < n * 4 + 64; cpu++, probed++) {
+		int rc = __os_thread_set_affinity(cpu);
+		if (rc == XTC_E_NOSYS) {
+			nosys = 1;
+			break;
+		}
+		if (rc == XTC_OK) {
+			usable++;
+			if (restore < 0)
+				restore = cpu;
+		}
+	}
+	if (nosys)
+		return MUNIT_SKIP;   /* no pinning here: nothing to compare */
+	munit_assert_int(usable, >=, 1);
+	if (n > usable)
+		munit_errorf("xtc_ncpus reports %d CPUs but the kernel "
+		    "accepts a pin to only %d", n, usable);
+	/* Leave the thread on a CPU it may use, not pinned to the last one
+	 * the loop happened to try. */
+	if (restore >= 0)
+		(void)__os_thread_set_affinity(restore);
+	return MUNIT_OK;
+}
+
+/*
  * Perf/efficiency split is internally consistent:
  *   1 <= perf <= total
  *   effic == 0  (symmetric hardware), or
@@ -186,6 +234,7 @@ test_affinity_enforced(const MunitParameter p[], void *d)
 
 static MunitTest tests[] = {
 	{ "/ncpus",       test_ncpus,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/ncpus_usable", test_ncpus_usable, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/perf_effic",  test_perf_effic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/qos_hint",    test_qos_hint,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/affinity",    test_affinity_hint, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -73,6 +73,31 @@ timer gets the signal unblocked by `xtc_preempt_arm` itself.
 inside an `xtc_blocking_run_off_loop` fn and requires the dump in its
 stderr.
 
+## FIXED (2.1.10): `xtc_ncpus` honours a FreeBSD cpuset and an illumos processor set
+
+Backported from 2.6.0 (davros, report 35).  On Linux `xtc_ncpus` counts
+only the CPUs the caller may run on, but on FreeBSD and illumos it
+returned `sysconf(_SC_NPROCESSORS_ONLN)`, every ONLINE CPU.  A process in
+a cpuset then sized a pool by a number larger than the CPUs it could use,
+and pinning those threads failed.
+
+FreeBSD intersects with `cpuset_getaffinity(CPU_LEVEL_WHICH,
+CPU_WHICH_PID, -1)`; the level is the one that answers "what may run
+now", measured against what the kernel accepts for a pin (under a plain
+`cpuset -l` thread mask, `CPU_LEVEL_CPUSET` reports the whole machine and
+`CPU_LEVEL_WHICH` reports the mask, which is what Linux's
+`sched_getaffinity` does under `taskset`).  illumos had the same defect
+with a second direction: a CPU is usable when its processor set is the
+one the process is in, so both a process bound into a set (which saw
+every CPU) and a process in NO set (which saw CPUs belonging to someone
+else's set) were wrong.  The predicate was verified against
+`processor_bind` over every CPU id in both states.
+
+`test_cpu`'s `/ncpus_usable` case asserts that `xtc_ncpus` never exceeds
+the number of CPUs the kernel accepts a pin to.  2.1 has no
+`xtc_topology`, so the count is the assertion; 2.6 also checks the
+reported CPU identities.
+
 ## FIXED (2.1.9): `XTC_FS_DIRECT` opened a buffered file on Linux, and the alignment was a constant
 
 From davros report 30.  On Linux with the GNU C Library, an
