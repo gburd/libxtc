@@ -23,7 +23,11 @@ single-threaded event-loop discipline as the rest of xtc.  The API
 works identically across the backends below:
 
 - **OpenSSL** (default on Linux/BSD) -- implemented, verified.
-- **LibreSSL** (OpenSSL-API compatible, same backend) -- verified.
+- **LibreSSL** (OpenSSL-API compatible, same backend) -- verified
+  against 4.2.1, with three resumption cases and one transport case
+  skipped for behaviour LibreSSL does not implement (see
+  docs/tls-matrix.md).  NB: the build was BROKEN from 1.30 through 2.4
+  and works again in 2.5.0; see the KNOWN_ISSUES entry.
 - **mbedTLS** -- implemented, verified.
 - **GnuTLS** -- implemented, verified.
 - **wolfSSL** -- implemented, verified.

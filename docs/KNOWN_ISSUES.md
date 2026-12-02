@@ -56,6 +56,76 @@ cast to `int`, the same cast the rest of the library uses, and NOT a CRT
 file descriptor: convert with `_get_osfhandle` before sending and
 `_open_osfhandle` after receiving if a CRT fd is what you hold or want.
 
+## FIXED (2.5.0): `--with-tls=libressl` had not compiled since 1.30
+
+The LibreSSL backend did not BUILD for four releases, and
+docs/tls.md called it verified the whole time.  `configure` accepts
+`--with-tls=libressl` by name, no CI job built it, and nobody tried: so
+the matrix row claiming "re-verified against LibreSSL 4.2.1, 5/5 + 2/2"
+could not have been produced by any build of 1.30 through 2.4.
+
+Three separate places chose an OpenSSL-3-only API with a guard that
+asked "is this BoringSSL?" instead of "does this API exist?".  LibreSSL
+is neither OpenSSL 3 nor BoringSSL: it defines
+`LIBRESSL_VERSION_NUMBER`, leaves `OPENSSL_IS_BORINGSSL` undefined, and
+provides neither API, so each guard chose the arm it cannot compile.
+
+* `src/os/os_crypto.c`, from 1.30 (the release that added HKDF): the
+  `EVP_KDF` / `OSSL_PARAM` provider arm, including
+  `<openssl/core_names.h>`.  LibreSSL ships `<kdf.h>` with no `EVP_KDF`
+  in it and no `core_names.h` at all; removing only the include leaves
+  22 distinct errors.  HKDF now selects on `XTC_CRYPTO_HAVE_EVP_KDF`,
+  and the other arm needed no change, because LibreSSL ships the same
+  one-shot `HKDF` / `HKDF_extract` / `HKDF_expand` from
+  `<openssl/hkdf.h>` that BoringSSL does, with identical signatures.
+  SHA-3 and ChaCha20-Poly1305 stay keyed to `OPENSSL_IS_BORINGSSL`,
+  because those gaps really are BoringSSL's.
+* `src/io/tls_openssl.c`, from 1.34.0: the ClientHello SNI selector
+  (`SSL_CTX_set_client_hello_cb`, `SSL_client_hello_get0_ext`,
+  `SSL_CLIENT_HELLO_SUCCESS`), none of which LibreSSL 4.2 has.
+  `XTC_TLS_HAVE_CLIENT_HELLO_CB` now excludes it, and
+  `xtc_tls_ctx_set_sni_cb` answers `XTC_E_NOSYS` there as it does on
+  BoringSSL.  Compiling that commit and its parent against LibreSSL
+  pins the regression to it exactly: the parent is clean.
+* `src/io/tls_openssl.c` again, new in 2.5: the session-resumption
+  ticket-key work added `<core_names.h>` and `<params.h>` under the same
+  "not BoringSSL" guard.  Found in review before release; it is the
+  instance that prompted the audit which found the other two.  Gated on
+  `XTC_TLS_HAVE_TICKET_KEY_EVP_CB`, with LibreSSL taking the
+  `XTC_E_NOSYS` from `xtc_tls_ctx_set_ticket_keys` that BoringSSL takes.
+
+Building it then exposed a run-time defect of the same vintage.
+`xtc_tls_set_hostname` returned `XTC_E_NOMEM` for every name on
+LibreSSL, so a client got no peer-name check at all -- the one failure
+mode the hostname test's own comment says must never be tolerated.
+`tls_set1_peername` cleared both verify lists before setting one, and
+LibreSSL's `X509_VERIFY_PARAM_set1_ip(vp, NULL, 0)` rejects a NULL
+address (its internal setter refuses a NULL source, and the function
+separately demands an address length of 4 or 16) where OpenSSL returns
+success.  Worse than the return value, it sets the parameters'
+`poisoned` flag, which `X509_verify_cert` tests first and answers
+`X509_V_ERR_INVALID_CALL` for, so the connection could not have
+verified anything afterwards even if the caller ignored the error.  The
+IP list is now cleared only when a previous call put something in it,
+which is equivalent on every backend.
+
+**What 2.5.0 actually ran**, against nixpkgs LibreSSL 4.2.1: the
+library builds with no warnings, and `test_tls` 3/3, `test_tls_basic`
+12/12, `test_tls_client` 4/4, `test_tls_server` 13/13 with 3 skipped,
+`test_tls_resume` 4/4 with 3 skipped, `test_tls_ktls` 1/1 with 3
+skipped.  Every skip is a behaviour LibreSSL does not implement, each
+measured against the plain library rather than inferred, and listed
+with its reason in docs/tls-matrix.md: no TLS 1.3 NewSessionTicket (so
+the resumption cases retry at TLS 1.2, which does resume, and skip only
+then), no ticket-key callback, no ClientHello callback, no
+`X509_get_signature_info`, and no fatal alert written for a rejected
+handshake.  Two of those cases previously FAILED on BoringSSL too, for
+the same reasons, and now skip there.
+
+The gap that let this live is closed: `tls-backends` in CI gains a
+LibreSSL leg that builds the library and runs the m18 suites, so the
+next such guard fails a pipeline instead of a user's build.
+
 ## FIXED (2.5.0): an `xtc_proc_wake` that landed before the park was lost
 
 `xtc_proc_wake` fired the target's receive waker only while the target

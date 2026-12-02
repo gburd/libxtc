@@ -1441,7 +1441,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [openssl, mbedtls, gnutls, wolfssl, boringssl]
+        backend: [openssl, libressl, mbedtls, gnutls, wolfssl, boringssl]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1457,6 +1457,23 @@ jobs:
             openssl)   sudo apt-get install -y libssl-dev ;;
             gnutls)    sudo apt-get install -y libgnutls28-dev ;;
             wolfssl)   sudo apt-get install -y libwolfssl-dev ;;
+            libressl)
+              # No runner-image package (ubuntu-24.04 ships libtls28t64
+              # but no libressl -dev), so build the release tarball,
+              # which carries its own configure.  That CI gap is why
+              # --with-tls=libressl silently stopped compiling at 1.30
+              # and stayed broken through 2.4; see the KNOWN_ISSUES
+              # entry.  Static only, and no tests or apps: this job
+              # tests libxtc, not LibreSSL.
+              V=4.2.1
+              curl -fsSLo /tmp/libressl.tar.gz \
+                "https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-$V.tar.gz"
+              mkdir -p /tmp/lrsrc
+              tar xzf /tmp/libressl.tar.gz -C /tmp/lrsrc --strip-components=1
+              ( cd /tmp/lrsrc && ./configure --prefix=/tmp/lr \
+                  --disable-shared --disable-tests >/dev/null &&
+                make -j"$(nproc)" install >/dev/null )
+              ;;
             mbedtls)
               # The Ubuntu libmbedtls-dev is 2.x; tls_mbedtls.c uses the
               # 3.x API (mbedtls_ssl_protocol_version, 3-arg
@@ -1512,13 +1529,20 @@ jobs:
               LIB=$(dirname "$(find /tmp/mbed/build -name libmbedtls.a | head -1)")
               CPPFLAGS="-I/tmp/mbed/include" LDFLAGS="-L$LIB" \
                 ../dist/configure --with-tls=mbedtls ;;
+            libressl)
+              # configure's pkg-config fallback finds the headers and
+              # the libdir from the installed .pc files.
+              PKG_CONFIG_PATH=/tmp/lr/lib/pkgconfig \
+                ../dist/configure --with-tls=libressl ;;
             *)
               ../dist/configure --with-tls=${{ matrix.backend }} ;;
           esac
       - name: Build + run the m18 TLS suite (incl. per-backend ALPN validation)
         run: |
-          make -C build_tls -j"$(nproc)" test_tls_basic test_tls_server test_tls_client
-          ( cd build_tls && ./test_tls_basic && ./test_tls_server && ./test_tls_client )
+          make -C build_tls -j"$(nproc)" test_tls_basic test_tls_server \
+            test_tls_client test_tls_resume
+          ( cd build_tls && ./test_tls_basic && ./test_tls_server &&
+            ./test_tls_client && ./test_tls_resume )
 
   macos:
     # macOS runtime coverage: kqueue I/O backend + the fcontext coroutine

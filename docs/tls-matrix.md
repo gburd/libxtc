@@ -51,26 +51,77 @@ same 1-on-success/size_t-out contract, gated on the
 ## Tested matrix
 
 Each backend builds the library and runs the m18 TLS suite
-(`test_tls_server`, `test_tls_client`; `test_tls_basic` where present).
+(`test_tls_basic`, `test_tls_client`, `test_tls_server`,
+`test_tls_resume`; `test_tls_ktls` where the backend has kernel TLS).
 All certs are generated at runtime with an explicit `-config`, so the
-suite is backend-agnostic.
+suite is backend-agnostic.  The case counts below are the suites' sizes
+as of 2.5.0, and a SKIP is named rather than counted as a pass.
 
-| Backend             | Build | tls_server (5) | tls_client (2) | Notes |
-|---------------------|:-----:|:--------------:|:--------------:|-------|
-| OpenSSL 3.x         |  OK   |      5/5       |     2/2        | Linux Nix; default |
-| LibreSSL 4.x        |  OK   |      5/5       |     2/2        | OpenSSL-API; re-verified against LibreSSL 4.2.1 (2026-07-06) -- full client<->server handshake + verify + bad-CA reject all pass |
-| BoringSSL (2026-05) |  OK   |      5/5       |     2/2        | OpenSSL-API; SSL_read_ex shim; static libssl.a + -lstdc++ |
-| mbedTLS 3.x         |  OK   |      5/5       |     2/2        | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
-| GnuTLS 3.x          |  OK   |      5/5       |     2/2        | native backend |
-| wolfSSL 5.x         |  OK   |      5/5       |     2/2        | native backend |
-| SChannel (Windows)  | compile-only | -- | -- | written to the seam; not runtime-verified (no Windows host) |
+| Backend             | Build | basic (12) | client (4) | server (16) | resume (7) | Notes |
+|---------------------|:-----:|:----------:|:----------:|:-----------:|:----------:|-------|
+| OpenSSL 3.3.3       |  OK   |   12/12    |    4/4     |    16/16    |    7/7     | Linux Nix; default; the reference backend |
+| LibreSSL 4.2.1      |  OK   |   12/12    |    4/4     | 13/13 +3 skip | 4/4 +3 skip | OpenSSL-API.  Re-verified 2026-12-01, after the 2.5.0 build fix; see the skip list below |
+| BoringSSL 0.20261020 |  OK  |   12/12    |    4/4     | 14/14 +2 skip | 4/4 +3 skip | OpenSSL-API; SSL_read_ex shim; no ticket-key callback |
+| mbedTLS 3.x         |  OK   |     --     |     --     |  as of 2.4  |  as of 2.4 | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
+| GnuTLS 3.x          |  OK   |     --     |     --     |  as of 2.4  |  as of 2.4 | native backend |
+| wolfSSL 5.7.2       |  OK   |     --     |     --     |  as of 2.4  |  as of 2.4 | native backend; its session cache is ON by default and 2.5.0 turns it off explicitly |
+| SChannel (Windows)  | compile-only | -- | -- | -- | -- | written to the seam; not runtime-verified (no Windows host) |
+
+The three OpenSSL-API rows were run on 2026-12-01 against the versions
+named.  mbedTLS, GnuTLS and wolfSSL were last run in full at 2.4; their
+2.5.0 numbers belong to the release qualification, not to this page.
+
+### What LibreSSL and BoringSSL skip, and why
+
+Each of these is a behaviour the library in question does not implement.
+Every reason below was measured with a plain-library probe (no libxtc)
+rather than inferred, and each case detects the condition rather than
+naming the library, so a backend that gains the behaviour is covered
+without an edit here.
+
+| Case | LibreSSL | BoringSSL | Measured reason |
+|---|:---:|:---:|---|
+| `tls_resume/resumes_with_tickets` | skip | skip | Neither TLS 1.3 server issues a NewSessionTicket.  LibreSSL's `ssl/tls13_server.c` does not mention tickets at all, and its `SSL_CTX_set_num_tickets` writes a field its own `ssl_local.h` annotates "Unused, for OpenSSL compatibility".  Through an identical client/server pair: at TLS 1.3, OpenSSL 3.3.3 saves a ticketed session and resumes, while these two save an unticketed one and run a full handshake; capped at TLS 1.2, all three resume.  The case retries at 1.2 and skips only when that succeeds, so 1.2 resumption stays verified and a failure at both versions still fails |
+| `tls_resume/shared_key_cross_context` | skip | skip | `xtc_tls_ctx_set_ticket_keys` answers `XTC_E_NOSYS`: neither has `SSL_CTX_set_tlsext_ticket_key_evp_cb` (BoringSSL has no such callback; LibreSSL has no provider API to key one with) |
+| `tls_resume/rotation_keeps_previous` | skip | skip | The same `XTC_E_NOSYS`: a current-plus-previous key pair needs that callback |
+| `tls_server/transport_yield_isolation` | skip | runs | LibreSSL writes no fatal alert for the rejected handshake this case feeds it.  Through an identical custom BIO, OpenSSL 3.3's stack hands the write callback 7 bytes and LibreSSL's hands it 0, so the attacker never enters its write callback and there is no suspension to isolate |
+| `tls_server/pss_channel_binding` | skip | skip | `X509_get_signature_info` is absent, so a PSS certificate's real digest cannot be resolved; tls_openssl.c documents the fallback |
+| `tls_server/sni_select` | skip | skip | `xtc_tls_ctx_set_sni_cb` answers `XTC_E_NOSYS`: neither has `SSL_CTX_set_client_hello_cb` / `SSL_client_hello_get0_ext` |
+
+### LibreSSL did not build at all from 1.30 through 2.4
+
+`--with-tls=libressl` failed to COMPILE for four releases, so the
+"re-verified against LibreSSL 4.2.1" row this page carried from
+2026-07 through 2.4 was false: nothing could have been built there, let
+alone run.  Two independent causes, both found by building it rather
+than reading it, both fixed in 2.5.0 (see KNOWN_ISSUES):
+
+* `src/os/os_crypto.c` selected the OpenSSL-3 `EVP_KDF` provider API for
+  HKDF under a "not BoringSSL" guard.  LibreSSL ships `<kdf.h>` without
+  `EVP_KDF` in it, and no `<core_names.h>` at all.  From 1.30.
+* `src/io/tls_openssl.c` compiled the ClientHello SNI selector under the
+  same "not BoringSSL" guard, and LibreSSL has none of
+  `SSL_CTX_set_client_hello_cb`, `SSL_client_hello_get0_ext` or
+  `SSL_CLIENT_HELLO_SUCCESS`.  From 1.34.0.  The 2.5 ticket-key work
+  added a third instance of the same mistake, which is what prompted
+  the audit that found the other two.
+
+Building it also exposed a run-time defect: `xtc_tls_set_hostname`
+returned `XTC_E_NOMEM` for every name on LibreSSL, so a client got no
+peer-name check.  `X509_VERIFY_PARAM_set1_ip(vp, NULL, 0)` returns 0
+there where OpenSSL returns 1, and it sets the parameters' `poisoned`
+flag, which fails every later `X509_verify_cert` with
+`X509_V_ERR_INVALID_CALL`.  Also fixed in 2.5.0.
 
 All listed backends except SChannel are runtime-verified on Linux/Nix.
 Dedicated CI jobs (`tls-backends`) re-build and re-run the suite on
 every push: the GitHub mirror covers openssl, gnutls, wolfssl,
-mbedtls (built 3.x from source -- apt ships an incompatible 2.x), and
-boringssl (built from source -- no distro packages it); the Codeberg
-/ Forgejo side covers openssl, gnutls, and wolfssl from apt.
+mbedtls (built 3.x from source -- apt ships an incompatible 2.x),
+boringssl (built from source -- no distro packages it), and, from
+2.5.0, libressl (built from source: no runner image packages it, and
+that CI gap is precisely why the build break above survived four
+releases).  The Codeberg / Forgejo side covers openssl, gnutls, and
+wolfssl from apt.
 
 ## Reproducing
 
@@ -83,18 +134,30 @@ OpenSSL (default):
     ./test_tls_client
     ./test_tls_server
 
-LibreSSL (drop-in replacement, same source):
+LibreSSL (drop-in replacement, same source).  nixpkgs keeps LibreSSL's
+headers in a separate -dev output, and configure's pkg-config fallback
+finds them, so pointing PKG_CONFIG_PATH at it is enough:
 
-    mkdir -p /tmp/xtc_libressl_build && cd /tmp/xtc_libressl_build
-    nix-shell -p libressl pkg-config liburing --command \
-        'CFLAGS="-I$(pkg-config --variable=prefix libssl)/include" \
-         LDFLAGS="-L$(pkg-config --variable=prefix libssl)/lib \
-                  -Wl,-rpath,$(pkg-config --variable=prefix libssl)/lib" \
-         /home/gburd/ws/xtc/dist/configure --with-tls=libressl \
-            --with-liburing=/nix/store/ydz5gvanzqmy8cnfyp0y0sy4ypfx4fss-liburing-2.14-dev && \
-         make -j4 test_tls_basic test_tls_server'
-    ./test_tls_basic    # 9/9
-    ./test_tls_server   # 5/5
+    mkdir -p /scratch/libxtc/lr && cd /scratch/libxtc/lr
+    LRD=$(nix-build --no-out-link '<nixpkgs>' -A libressl.dev)
+    PKG_CONFIG_PATH=$LRD/lib/pkgconfig \
+        .../dist/configure --with-tls=libressl --without-liburing
+    make -j8 test_tls test_tls_basic test_tls_client test_tls_server \
+             test_tls_resume test_tls_ktls
+    ./test_tls           # 3/3
+    ./test_tls_basic     # 12/12
+    ./test_tls_client    # 4/4
+    ./test_tls_server    # 13/13 + 3 skip
+    ./test_tls_resume    # 4/4 + 3 skip
+    ./test_tls_ktls      # 1/1 + 3 skip
+
+NB: a nixpkgs LibreSSL and the liburing configure picks up can be built
+against different glibc versions in the store, and the test binary then
+refuses to start with a `GLIBC_ABI_DT_X86_64_PLT' not found` message
+from the dynamic loader.  That is a store mismatch, not a libxtc or
+LibreSSL fault: either configure `--without-liburing` as above, or run
+the binary under the newer glibc's loader
+(`$GLIBC/lib/ld-linux-x86-64.so.2 --library-path $GLIBC/lib:$LRLIB ./test_x`).
 
 BoringSSL (OpenSSL-API; ships static libssl.a/libcrypto.a and is part
 C++, so name the lib dir and add -lstdc++):
@@ -105,8 +168,8 @@ C++, so name the lib dir and add -lstdc++):
         CPPFLAGS="-I$DEV/include" LDFLAGS="-L$LIB" LIBS="-lstdc++" \
           /home/gburd/ws/xtc/dist/configure --with-tls=boringssl && \
         make -j4 test_tls_server test_tls_client'
-    ./test_tls_server   # 5/5
-    ./test_tls_client   # 2/2
+    ./test_tls_server   # 14/14 + 2 skip
+    ./test_tls_client   # 4/4
 
 ## Cert generation
 
