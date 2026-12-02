@@ -186,7 +186,6 @@ resolves `localhost` as a fresh process's first network call, which
 Winsock's process-wide one-shot start-up requires: it fails before the
 fix and passes after.
 
-
 ## FIXED (2.1.7): `xtc_rcu_synchronize` freed objects under readers
 
 **What it was.**  `xtc_rcu_synchronize` advanced the global epoch with a
