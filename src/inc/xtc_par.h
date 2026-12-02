@@ -72,9 +72,16 @@ typedef struct xtc_par_opts {
 	 * poll is faster, while on a quiet one a long poll is what catches
 	 * the next dispatch without a futex round trip.  The pool tells the
 	 * two apart at run time: when a poller sees a gap between two clock
-	 * reads that means it lost its core, it marks the POOL contended for
+	 * reads that means it lost its core, and a SECOND such gap lands
+	 * within contended_ns of it, the pool is marked contended for
 	 * contended_ns, and for that long every thread polls
 	 * spin_contended_ns instead of spin_ns.
+	 *
+	 * Two gaps and not one: an idle host produces stray gaps (an
+	 * interrupt, a kernel thread), and a window opened for one of those
+	 * is a second of short polls bought with nothing.  A core another
+	 * process really wants is lost over and over, so the pair tells the
+	 * cases apart by their rate.
 	 *
 	 *   contended_ns         < 0: 1 s (the default); 0: the window off,
 	 *                        and every poll is spin_ns, the same poll
@@ -84,8 +91,8 @@ typedef struct xtc_par_opts {
 	 * Either over an hour is XTC_E_INVAL: both become deadlines on the
 	 * pool clock.  A pool with spin_ns <= 0 does not poll at all, so its
 	 * window is off whatever contended_ns says.
-	 * xtc_par_stats_t.preempts counts the gaps seen, with the window on
-	 * or off.
+	 * xtc_par_stats_t.windows and .preempts report it; see there, and
+	 * xtc_par(3) for the measurement that sets the default.
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
@@ -162,9 +169,27 @@ typedef struct xtc_par_stats {
 	int64_t  busy_ns;       /* pool threads' time inside dispatches */
 	uint64_t loop_dispatches; /* of dispatches, made on a loop thread
 	                           * (each stalled that loop's fibers) */
-	uint64_t preempts;      /* 2.6: gaps a poller saw that mean it lost
-	                         * its core (the contended window's trigger,
-	                         * counted whether or not it is on) */
+	/*
+	 * The contended window (2.6), both counted with the window on or
+	 * off, so a caller can read them either way.
+	 *
+	 * `windows` is the one that answers "are my cores shared": the
+	 * number of times a second gap arrived soon enough after the first
+	 * to open the window from a closed state (a gap that only extends
+	 * an open window is not another opening).  Nonzero means the pool
+	 * lost a core repeatedly; the rate (windows per second of run time)
+	 * is how hard.
+	 *
+	 * `preempts` is the raw count of gaps a poller OBSERVED, which is
+	 * the trigger's input and not a rate of lost cores: a poll measures
+	 * only the gaps that land inside it, so a pool whose window is open
+	 * (polling spin_ns / 6) observes far fewer than one polling the
+	 * full spin_ns -- measured at a 28-to-50x difference on one hog
+	 * workload.  Read it to see the trigger working, not to size the
+	 * contention.
+	 */
+	uint64_t preempts;
+	uint64_t windows;
 } xtc_par_stats_t;
 
 #define XTC_PAR_STATS_INIT { .size = sizeof(xtc_par_stats_t) }

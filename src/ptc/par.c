@@ -191,7 +191,11 @@ struct xtc_par {
 	_Alignas(XTC_CACHE_LINE) int64_t contended_to; /* the window's end,
 	                            * on the pool clock; every thread reads it
 	                            * on each wait, so it has its own line */
+	int64_t last_gap;          /* the last gap a poller saw (the window's
+	                            * arming strike); written with contended_to,
+	                            * so it shares its line */
 	uint64_t preempts;         /* gaps a poller saw (stats) */
+	uint64_t windows;          /* contended windows opened or extended */
 	uint32_t started; /* futex: threads up */
 	char name[XTC_PAR_NAME_MAX];
 	uint64_t id;
@@ -232,6 +236,13 @@ par_inc(uint64_t *c)
 {
 	xtc_atomic_store_u64(c, xtc_atomic_load_u64(c, xtc_mo_relaxed) + 1,
 	    xtc_mo_relaxed);
+}
+
+/* Count one on a counter SEVERAL threads write (readers: stats). */
+static void
+par_inc_shared(uint64_t *c)
+{
+	(void)xtc_atomic_fetch_add_u64(c, 1, xtc_mo_relaxed);
 }
 
 /* ---- the protocol: join, claim, leave ---- */
@@ -410,22 +421,53 @@ par_budget(const struct xtc_par *p, int64_t now)
 }
 
 /*
- * A poller saw a gap that means it lost its core: count it and mark the
- * POOL contended until now + contended_ns, so every thread of the pool
- * shortens its poll, not only this one.  A plain store of a deadline:
- * see the header comment on why no CAS is needed.
+ * A poller saw a gap that means it lost its core.  Count it, and when a
+ * SECOND gap lands within one window's length of the previous one, mark
+ * the POOL contended until now + contended_ns, so every thread of the
+ * pool shortens its poll, not only this one.  A plain store of a
+ * deadline: see the header comment on why no CAS is needed.
+ *
+ * Two gaps, not one, because a lone gap does not mean the core is
+ * shared.  An idle host produces strays (an interrupt, a kernel
+ * thread, a page fault): on an idle 32-vCPU c7i one run in seven saw
+ * one, and a single-gap trigger spent the whole window on each, which
+ * cost those runs 16% for nothing.  A core another process really
+ * wants is lost over and over, so the pair separates the two cases by
+ * their RATE: on that host a shared core produced a gap every 35-45 ms
+ * against an idle one's one per ten seconds.
+ *
+ * `windows` counts the windows OPENED from a closed state (a gap that
+ * extends an open window is not another opening).  The deadline is
+ * maintained even with the window off, where it serves only this
+ * counter, so `windows` counts the same event in both modes and a
+ * caller can still ask "are my cores shared" with the window on --
+ * which `preempts` alone cannot answer, since a short poll observes
+ * far fewer gaps than a long one (see xtc_par.h).
  */
 static void
 par_preempted(struct xtc_par *p, int64_t now)
 {
-	par_inc(&p->preempts);
-	if (p->contended_ns == 0)
+	int64_t prev, to, win;
+
+	/* Several threads lose their cores at once on a shared core, which
+	 * is the case this counter exists to report, so it is a fetch-add
+	 * and not par_inc's load-modify-store. */
+	par_inc_shared(&p->preempts);
+	prev = xtc_atomic_exchange_i64(&p->last_gap, now, xtc_mo_relaxed);
+	win = p->contended_ns != 0 ? p->contended_ns : PAR_DFLT_CONTENDED_NS;
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER)
+	prev = now; /* planted bug: one gap is enough to open the window */
+#endif
+	if (prev <= 0 || now - prev > win)
 		return;
+	to = xtc_atomic_load_i64(&p->contended_to, xtc_mo_relaxed);
+	if (now >= to)
+		par_inc_shared(&p->windows);
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_NOSET)
 	return; /* planted bug: the gap is counted, the window never opens */
 #endif
-	xtc_atomic_store_i64(&p->contended_to,
-	    par_deadline(now, p->contended_ns), xtc_mo_relaxed);
+	xtc_atomic_store_i64(&p->contended_to, par_deadline(now, win),
+	    xtc_mo_relaxed);
 }
 
 /*
@@ -1494,6 +1536,7 @@ xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out)
 	    xtc_atomic_load_u64(&p->loop_dispatches, xtc_mo_relaxed);
 	s.caller_parks = xtc_atomic_load_u64(&p->caller_parks, xtc_mo_relaxed);
 	s.preempts = xtc_atomic_load_u64(&p->preempts, xtc_mo_relaxed);
+	s.windows = xtc_atomic_load_u64(&p->windows, xtc_mo_relaxed);
 	s.run_ns = xtc_atomic_load_i64(&p->run_ns, xtc_mo_relaxed);
 	s.join_ns = xtc_atomic_load_i64(&p->join_ns, xtc_mo_relaxed);
 	for (i = 0; i < p->n_workers; i++) {

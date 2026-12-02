@@ -378,15 +378,19 @@ run_kill_seed(uint64_t seed, int teardown)
  * The contended window (2.6), seed-driven.  par_spin reads the POOL
  * clock, which is the host's by design, so the window cannot be reached
  * by running a sim dispatch; the test drives its state machine through
- * __xtc_par_sim_window with times drawn from the seed instead.  Three
+ * __xtc_par_sim_window with times drawn from the seed instead.  Four
  * properties, each one plant's target:
  *
  *   (1) a pool with no preemption polls spin_ns;
- *   (2) a preemption at t opens the window: a wait in [t, t + contended_ns)
- *       polls spin_contended_ns;
- *   (3) and the window CLOSES: a wait at or after t + contended_ns polls
- *       spin_ns again (215 makes the mark stick), while a preemption
- *       inside the window extends it (216 never opens one at all).
+ *   (2) ONE gap opens nothing -- the poll stays spin_ns (217 opens the
+ *       window on the first gap, which is what cost an idle host 16% of
+ *       throughput on one run in seven);
+ *   (3) a SECOND gap within contended_ns of the first opens the window:
+ *       a wait in [t2, t2 + contended_ns) polls spin_contended_ns (216
+ *       never opens one at all), and a further gap inside the window
+ *       extends it from the new time;
+ *   (4) and the window CLOSES: a wait at or after the last gap's
+ *       deadline polls spin_ns again (215 makes the mark stick).
  *
  * Returns 0, or -1 after printing which property failed.
  */
@@ -397,81 +401,101 @@ window_seed(uint64_t seed)
 	xtc_par_t *p = NULL;
 	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
 	int64_t spin = 300 * 1000, win = 1000 * 1000 * 1000;
-	int64_t shrt = spin / 6, t, b;
+	int64_t shrt = spin / 6, t1, t2, t3, b, gap;
 	int rc = 0;
 
 	xtc_sim_activate(seed);
 	o.n_workers = 2 + (int)xtc_sim_rand(7);
 	o.spin_ns = spin;
 	o.contended_ns = win;
-	/* Draw the time the first preemption lands at, and the offsets the
-	 * waits start at, from the seed. */
-	t = (int64_t)xtc_sim_rand(1000000) * 1000 + 1;
+	/* Draw the time the first gap lands at, and how long after it the
+	 * arming second one does (inside the window either way). */
+	t1 = (int64_t)xtc_sim_rand(1000000) * 1000 + 1;
+	gap = 1 + (int64_t)xtc_sim_rand((uint64_t)win);
 	xtc_sim_deactivate();
+	t2 = t1 + gap;
+	t3 = t2 + win / 2; /* inside the window t2 opened */
 	if (xtc_par_create(&o, &p) != XTC_OK) {
 		printf("  window: FAIL (xtc_par_create)\n");
 		return -1;
 	}
 
 	/* (1) quiet: the full poll. */
-	if ((b = __xtc_par_sim_window(p, t, 0)) != spin) {
+	if ((b = __xtc_par_sim_window(p, t1, 0)) != spin) {
 		printf("  window: FAIL (a quiet pool polls %lld, want %lld)\n",
 		    (long long)b, (long long)spin);
 		rc = -1;
 	}
-	/* (2) a preemption opens the window, for every thread. */
-	if ((b = __xtc_par_sim_window(p, t, 1)) != shrt) {
+	/* (2) one gap is a stray: it opens nothing. */
+	if ((b = __xtc_par_sim_window(p, t1, 1)) != spin) {
+		printf("  window: FAIL (one gap opened a window: the poll is "
+		       "%lld, want %lld)\n",
+		    (long long)b, (long long)spin);
+		rc = -1;
+	}
+	/* (3) the second gap, soon enough after it, opens the window for
+	 * every thread. */
+	if ((b = __xtc_par_sim_window(p, t2, 1)) != shrt) {
 		printf("  window: FAIL (a preemption opened no contended "
 		       "window: the poll is %lld, want %lld)\n",
 		    (long long)b, (long long)shrt);
 		rc = -1;
 	}
-	if ((b = __xtc_par_sim_window(p, t + win - 1, 0)) != shrt) {
+	if ((b = __xtc_par_sim_window(p, t2 + win - 1, 0)) != shrt) {
 		printf("  window: FAIL (the window closed early: the poll "
-		       "%lld ns before its end is %lld, want %lld)\n",
-		    (long long)1, (long long)b, (long long)shrt);
+		       "1 ns before its end is %lld, want %lld)\n",
+		    (long long)b, (long long)shrt);
 		rc = -1;
 	}
-	/* (3) and it closes. */
-	if ((b = __xtc_par_sim_window(p, t + win, 0)) != spin) {
-		printf("  window: FAIL (the contended window never cleared: "
-		       "the poll at its end is %lld, want %lld)\n",
-		    (long long)b, (long long)spin);
-		rc = -1;
-	}
-	/* A preemption inside a window extends it from the new time. */
-	(void)__xtc_par_sim_window(p, t + win + 1, 1);
-	if ((b = __xtc_par_sim_window(p, t + 2 * win, 0)) != shrt) {
+	/* A gap inside the window extends it from the new time. */
+	(void)__xtc_par_sim_window(p, t3, 1);
+	if ((b = __xtc_par_sim_window(p, t2 + win, 0)) != shrt) {
 		printf("  window: FAIL (a preemption did not extend the "
 		       "window: the poll is %lld, want %lld)\n",
 		    (long long)b, (long long)shrt);
 		rc = -1;
 	}
-	if ((b = __xtc_par_sim_window(p, t + 2 * win + 2, 0)) != spin) {
-		printf("  window: FAIL (the contended window never cleared "
-		       "after the second preemption: the poll is %lld, want "
-		       "%lld)\n", (long long)b, (long long)spin);
+	/* (4) and it closes, at the LAST gap's deadline. */
+	if ((b = __xtc_par_sim_window(p, t3 + win, 0)) != spin) {
+		printf("  window: FAIL (the contended window never cleared: "
+		       "the poll at its end is %lld, want %lld)\n",
+		    (long long)b, (long long)spin);
 		rc = -1;
 	}
-	/* Every gap is counted whether or not the window is on. */
-	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 2) {
-		printf("  window: FAIL (preempts=%llu, want 2)\n",
-		    (unsigned long long)st.preempts);
+	/* Three gaps seen, of which one OPENED a window: the first was a
+	 * stray and the third only extended the open one. */
+	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 3 ||
+	    st.windows != 1) {
+		printf("  window: FAIL (preempts=%llu windows=%llu, want 3 "
+		       "and 1)\n",
+		    (unsigned long long)st.preempts,
+		    (unsigned long long)st.windows);
 		rc = -1;
 	}
 	xtc_par_destroy(p);
 
-	/* contended_ns 0 turns it off: every poll is spin_ns, as in 2.5. */
+	/* contended_ns 0 turns it off: every poll is spin_ns, the same poll
+	 * budget as 2.5, and both counters still count, so a caller can
+	 * read them with the window either way. */
 	o.contended_ns = 0;
 	if (xtc_par_create(&o, &p) != XTC_OK) {
 		printf("  window: FAIL (xtc_par_create, window off)\n");
 		return -1;
 	}
-	(void)__xtc_par_sim_window(p, t, 1);
-	if ((b = __xtc_par_sim_window(p, t, 0)) != spin) {
+	(void)__xtc_par_sim_window(p, t1, 1);
+	(void)__xtc_par_sim_window(p, t2, 1);
+	if ((b = __xtc_par_sim_window(p, t2, 0)) != spin) {
 		printf("  window: FAIL (contended_ns 0 still shortened the "
 		       "poll to %lld, want %lld)\n",
 		    (long long)b, (long long)spin);
+		rc = -1;
+	}
+	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 2 ||
+	    st.windows != 1) {
+		printf("  window: FAIL (window off: preempts=%llu "
+		       "windows=%llu, want 2 and 1)\n",
+		    (unsigned long long)st.preempts,
+		    (unsigned long long)st.windows);
 		rc = -1;
 	}
 	xtc_par_destroy(p);

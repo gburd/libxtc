@@ -202,6 +202,7 @@ write_cases() {
 		"128;test_sim_par;0;1;parked in fn" \
 		"215;test_sim_par;0;1;the contended window never cleared" \
 		"216;test_sim_par;0;1;a preemption opened no contended window" \
+		"217;test_sim_par;0;1;one gap opened a window" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		> "$1"
 }
@@ -286,6 +287,10 @@ write_cases() {
 #               poll at all): the state machine is a pure function of (the
 #               last preemption, now), and test_sim_par drives it through
 #               __xtc_par_sim_window with seeded times.
+# 217 PAR_CONTENDED_HAIRTRIGGER the window opens on the FIRST gap, with no
+#               second one to confirm -> a window costs its whole length of
+#               short polls, so one stray gap on an idle host must not buy
+#               one (it cost 14% of idle runs 16% of their throughput)
 # 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
 #               gauge's raw integer, ignoring xtc_metrics_set_scale's
 #               factor -> a scrape reads what the metric's unit says

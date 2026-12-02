@@ -853,7 +853,7 @@
 #define XTC_DST_BUG_PAR_CONTENDED_STICKY 215
 
 /*
- * 216 PAR_CONTENDED_NOSET: a poller that sees the gap counts the
+ * 216 PAR_CONTENDED_NOSET: a poller that sees the arming gap counts the
  * preemption but never marks the pool, so the window never opens and
  * only the thread that lost its core shortens anything -- 2.5's
  * behaviour with a counter bolted on, which is exactly the half of the
@@ -861,5 +861,15 @@
  * preemption opened no contended window").
  */
 #define XTC_DST_BUG_PAR_CONTENDED_NOSET 216
+
+/*
+ * 217 PAR_CONTENDED_HAIRTRIGGER: the window opens on the FIRST gap a
+ * poller sees, with no second one to confirm the core is really shared.
+ * An idle host's stray gaps (an interrupt, a kernel thread) then buy a
+ * whole window of short polls each: measured on an idle 32-vCPU c7i,
+ * one run in seven opened a window for nothing and lost 16% of its
+ * throughput (test_sim_par: "one gap opened a window").
+ */
+#define XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER 217
 
 #endif /* XTC_DST_INJECT_H */

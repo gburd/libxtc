@@ -240,7 +240,7 @@ main(int argc, char **argv)
 		printf("  stats: joins=%llu late=%llu steals=%llu "
 		    "spin_hits=%llu parks=%llu caller_parks=%llu"
 #if defined(HAVE_CONTENDED)
-		    " preempts=%llu"
+		    " preempts=%llu windows=%llu"
 #endif
 		    "\n",
 		    (unsigned long long)st.joins, (unsigned long long)st.late,
@@ -249,7 +249,8 @@ main(int argc, char **argv)
 		    (unsigned long long)st.parks,
 #if defined(HAVE_CONTENDED)
 		    (unsigned long long)st.caller_parks,
-		    (unsigned long long)st.preempts);
+		    (unsigned long long)st.preempts,
+		    (unsigned long long)st.windows);
 #else
 		    (unsigned long long)st.caller_parks);
 #endif

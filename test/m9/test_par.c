@@ -232,13 +232,20 @@ test_steal_busy_core(const MunitParameter p[], void *d)
 /*
  * The contended window, end to end on real threads (the DST side drives
  * its state machine directly; this is the half that proves a pool
- * running on a shared core actually reaches it).  Two pools of the same
+ * running on a shared core actually reaches it).  Pools of the same
  * shape, one with a busy loop pinned to a CPU it holds and one without,
  * each polling 2 ms with a gap between dispatches so its threads poll
- * there.  The property: the trigger DISCRIMINATES -- the shared pool
- * sees preemptions the quiet one does not.
+ * there.  Two properties:
  *
- * It is asserted as a comparison, not as two absolutes, because neither
+ *   - the trigger DISCRIMINATES: the shared pool opens windows the quiet
+ *     one does not;
+ *   - and `windows` means the same thing with the window on as with it
+ *     off, which is what lets a caller read it to ask whether its cores
+ *     are shared.  `preempts` cannot do that: an open window polls
+ *     spin_ns / 6, and a short poll simply observes fewer of the gaps
+ *     that happen, so the ON count is a fraction of the OFF one.
+ *
+ * Both are asserted as comparisons, not as absolutes, because neither
  * absolute is a property of the code.  This host is shared (CI runs
  * tests in parallel), so a quiet pool can legitimately lose a core to
  * something else, and a hog the kernel never runs opposite a pool thread
@@ -246,11 +253,18 @@ test_steal_busy_core(const MunitParameter p[], void *d)
  * evidence either way, so the test asks for more rounds instead of
  * failing, and skips if the host never produces the observation.
  */
-static uint64_t
-preempts_of(const int *cpus, int hog_cpu, struct cover *c)
+struct win_counts {
+	uint64_t preempts;
+	uint64_t windows;
+};
+
+static struct win_counts
+win_counts_of(const int *cpus, int hog_cpu, int64_t contended_ns,
+    struct cover *c)
 {
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
 	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	struct win_counts out;
 	xtc_par_t *pool;
 	pthread_t th;
 	int r, i;
@@ -258,6 +272,7 @@ preempts_of(const int *cpus, int hog_cpu, struct cover *c)
 	o.n_workers = 4;
 	o.cpus = cpus;
 	o.spin_ns = 2 * 1000 * 1000;
+	o.contended_ns = contended_ns;
 	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
 	if (hog_cpu >= 0) {
 		cpu_set_t s;
@@ -283,7 +298,9 @@ preempts_of(const int *cpus, int hog_cpu, struct cover *c)
 	}
 	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
 	xtc_par_destroy(pool);
-	return st.preempts;
+	out.preempts = st.preempts;
+	out.windows = st.windows;
+	return out;
 }
 
 static MunitResult
@@ -291,7 +308,7 @@ test_contended_window(const MunitParameter p[], void *d)
 {
 	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
 	struct cover *c = calloc(1, sizeof *c);
-	uint64_t hogged, quiet;
+	struct win_counts hogged, quiet, hog_off;
 	int cpus[3], i, n, try;
 
 	(void)p;
@@ -305,12 +322,31 @@ test_contended_window(const MunitParameter p[], void *d)
 		cpus[i] = t[i + 1].cpu;
 	c->spin_ns = 2000;
 	for (try = 0; try < 4; try++) {
-		hogged = preempts_of(cpus, cpus[2], c);
-		quiet = preempts_of(cpus, -1, c);
-		if (hogged > quiet) {
-			free(c);
-			return MUNIT_OK;
-		}
+		hogged = win_counts_of(cpus, cpus[2], -1, c);
+		quiet = win_counts_of(cpus, -1, -1, c);
+		if (hogged.windows <= quiet.windows)
+			continue;
+		/* The same hog with the window OFF.  `windows` must agree
+		 * within an order of magnitude (it counts an event the
+		 * window's short poll does not suppress); `preempts` need
+		 * not, and usually does not. */
+		hog_off = win_counts_of(cpus, cpus[2], 0, c);
+		if (hog_off.windows == 0)
+			continue;
+		munit_logf(MUNIT_LOG_INFO,
+		    "hog: windows ON %llu OFF %llu; preempts ON %llu OFF "
+		    "%llu; quiet windows %llu",
+		    (unsigned long long)hogged.windows,
+		    (unsigned long long)hog_off.windows,
+		    (unsigned long long)hogged.preempts,
+		    (unsigned long long)hog_off.preempts,
+		    (unsigned long long)quiet.windows);
+		munit_assert_llong((long long)(hogged.windows * 10), >=,
+		    (long long)hog_off.windows);
+		munit_assert_llong((long long)(hog_off.windows * 10), >=,
+		    (long long)hogged.windows);
+		free(c);
+		return MUNIT_OK;
 	}
 	free(c);
 	/* Four rounds and the shared pool never out-saw the quiet one: the
@@ -318,8 +354,9 @@ test_contended_window(const MunitParameter p[], void *d)
 	 * opposite a pool thread, or a host so busy both pools lose cores
 	 * equally).  Not a verdict on the code. */
 	munit_logf(MUNIT_LOG_INFO,
-	    "no preemption difference on this host (shared %llu, quiet %llu)",
-	    (unsigned long long)hogged, (unsigned long long)quiet);
+	    "no window difference on this host (shared %llu, quiet %llu)",
+	    (unsigned long long)hogged.windows,
+	    (unsigned long long)quiet.windows);
 	return MUNIT_SKIP;
 }
 #else
