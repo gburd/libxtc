@@ -436,13 +436,19 @@ g3_io(void)
 
 	/* TLS opts cut after ca_file: verify mode, ciphers, CRLs and the
 	 * passphrase callback lie past it and must read as defaults.  A
-	 * client ctx with no cert needs no files. */
+	 * client ctx with no cert needs no files, except on mbedTLS: it has
+	 * no platform trust store, so the default (verifying) client with no
+	 * ca_file is refused with XTC_E_INVAL, as xtc_tls(3) says. */
 	lo = xalloc(sizeof *lo);
 	memset(lo, 0, sizeof *lo);
 	lo->size = sizeof *lo;
 	rc = xtc_tls_ctx_create(XTC_TLS_CLIENT,
 	    (const xtc_tls_opts_t *)(void *)lo, &ctx);
+#if defined(XTC_TLS_BACKEND_MBEDTLS)
+	CHECK(rc == XTC_E_INVAL);
+#else
 	CHECK(rc == XTC_OK || rc == XTC_E_NOSYS);
+#endif
 	free(lo);
 	if (ctx != NULL)
 		xtc_tls_ctx_destroy(ctx);
