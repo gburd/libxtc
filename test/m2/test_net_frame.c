@@ -258,7 +258,7 @@ fv_sender(void *arg)
 	(void)xtc_net_send_framev(s->sv0, v, 3);
 	(void)xtc_net_send_framev(s->sv0, NULL, 0);     /* empty frame */
 	v[0].iov_base = "<";       v[0].iov_len = 1;
-	v[1].iov_base = g_fv_big;  v[1].iov_len = FV_BIG;
+	v[1].iov_base = (void *)g_fv_big; v[1].iov_len = FV_BIG;
 	v[2].iov_base = ">";       v[2].iov_len = 1;
 	(void)xtc_net_send_framev(s->sv0, v, 3);
 }
