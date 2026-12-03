@@ -1288,6 +1288,17 @@ test_aio_large_cached_reads(const MunitParameter p[], void *d)
 	    (long long)(one / 1000), LCR_FIBERS, (long long)(many / 1000));
 	if (one < copies / 2)
 		return MUNIT_SKIP;   /* this file system does not read inline */
+	/* Under TSan the loop thread's instrumented scheduling alone costs
+	 * 0.66 of the copies (0.17 uninstrumented), so the bound would
+	 * measure TSan: the reads ran, for its race checks; the bound does
+	 * not apply. */
+#if defined(__SANITIZE_THREAD__)
+	return MUNIT_SKIP;
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;
+#  endif
+#endif
 	munit_assert_llong(many, <, copies / 2);
 	return MUNIT_OK;
 }
