@@ -55,7 +55,6 @@ after on FreeBSD under `cpuset -c -l 1,3,5,7` and on illumos under
 ---
 ## FIXED (2.6.0, 2.1.10): a fault on a compute-pool thread writes its crash dump
 
-
 libxtc creates every thread of its own with all signals blocked
 (`__os_pthread_create_masked`), which is right for process-directed
 signals: a `SIGCHLD` or a `SIGTERM` must land on the embedder's chosen
