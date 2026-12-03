@@ -6,6 +6,28 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0, 2.1.11): `xtc_ncpus` costs about 1 us on illumos, not 130
+
+On illumos `xtc_ncpus` and `xtc_topology` found the usable CPUs by asking
+the kernel about every CPU id up to `_SC_CPUID_MAX` (256 on a 20-CPU
+host): `p_online` for whether it is online and `pset_assign` for its
+processor set, two system calls per id, about 130 us a call.  The answer
+is the calling thread's CPU partition, which `pset_info(PS_MYID)` returns
+in one call: the CPUs of the set the thread is bound to, or of the
+default partition when it is bound to none, without the offline ones,
+which the kernel takes out of the list.  `xtc_ncpus` is now that one
+call, about 1 us; `xtc_topology` sorts the list by id.
+
+Measured on a 20-CPU illumos host in six states, against what
+`processor_bind` accepts over every id: no set; a CPU offline; a foreign
+set besides; bound into the set; bound into a set with a CPU offline in
+it; and unbound with two CPUs offline and a foreign set.  The old and new
+code report the same CPUs in each, and `test_cpu` (count equals list,
+every listed CPU pins) passes in each.  Nothing is cached, so a CPU going
+offline or a set binding made at run time shows at the next call, as
+before.
+
+---
 ## FIXED (2.7.0, 2.1.11): `--enable-shared` links on illumos
 
 `configure --enable-shared` built `libxtc.a` on illumos and then failed
