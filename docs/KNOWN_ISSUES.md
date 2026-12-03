@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.11): `xtc_fs_mkstemp` is close-on-exec from the moment it exists on macOS
+
+Backported from 2.7.0.  2.1.10 made every libxtc descriptor
+close-on-exec, and `xtc_fs_mkstemp` takes the flag from `mkostemp(tmpl,
+O_CLOEXEC)`.  macOS's SDK declares no `mkostemp` under any feature macro
+(macOS 15, arm64 and x86-64), so `configure` answers no there, and the
+fallback called `mkstemp` and then set `FD_CLOEXEC`: a `fork` + `exec` on
+another thread between the two calls inherited the temporary file.
+
+Where the headers have no `mkostemp`, `xtc_fs_mkstemp` now generates the
+name itself and opens it `O_CREAT | O_EXCL | O_CLOEXEC`, mode 0600,
+retrying with a new name while one exists, with `mkstemp`'s template
+rules (at least six trailing `X`s, rewritten in place).  The flag is part
+of the open, as with `mkostemp`.
+
+`test_fs /mkstemp_fork_race` forks in a loop on one thread while another
+creates temporary files, and fails if any child holds a new descriptor
+an exec would keep.
+
 ## FIXED (2.1.11): `xtc_osproc_spawn` of a program from a fiber crashed the child on macOS x86-64
 
 Backported from 2.7.0.  A program spawned with `xtc_osproc_spawn`
@@ -64,9 +83,8 @@ pass `_O_NOINHERIT` -- measured on Windows ARM64, where `xtc_bdev_open`'s
 descriptor was the one that leaked.  `configure` and `meson` probe for
 `mkostemp` rather than assume it (it is not in POSIX); every libc
 measured -- glibc, musl, FreeBSD, illumos -- declares it under the
-feature macros `xtc_int.h` sets, and the fallback sets the flag just
-after the `mkstemp`, which leaves a window a concurrent `exec` on another
-thread can inherit through.
+feature macros `xtc_int.h` sets.  macOS does not, and the fallback there
+left a window, closed in 2.1.11 (FIXED (2.1.11) above).
 
 **THIS IS A BEHAVIOUR CHANGE, in a patch release.**  A program that
 relied on a child inheriting a descriptor from one of these calls now
