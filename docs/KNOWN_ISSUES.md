@@ -497,7 +497,7 @@ written again.  There is no `xtc_aio_pwriten`: nothing has asked for one,
 and writes at several offsets in one park would need their own durability
 story.
 
-## CHANGED (2.6): a contended poll window for `xtc_par`
+## CHANGED (2.6): an opt-in contended poll window for `xtc_par`
 
 `xtc_par`'s poll before a pool thread sleeps was a fixed `spin_ns`, so
 one value had to serve two cases that want opposite answers.  A thread
@@ -508,42 +508,80 @@ next dispatch without a futex round trip.  A consumer that moved its own
 pool onto `xtc_par` measured about 5% slower decode on a shared core as
 a result (davros, report 33).
 
-2.6 makes the pool tell the two apart at run time.  When a poller sees a
-200 ns-scale gap (`PAR_PREEMPT_NS`, 200 us) between two clock reads it
-lost its core, and it marks the POOL contended for `opts.contended_ns`
-(negative: 1 s, the default; 0: the window off and every poll `spin_ns`,
-exactly 2.5's behaviour).  While that window is open every thread of the
+2.6 adds a window that lets the pool switch between the two at run time,
+**off by default**.  A caller that knows its cores are shared sets
+`opts.contended_ns` to the window's length; 0 or negative (the default,
+and what a 2.5-sized `xtc_par_opts_t` gets) leaves every poll at
+`spin_ns`, the same poll budget as 2.5.  With it on, a poller that sees
+a 200 us gap (`PAR_PREEMPT_NS`) between two clock reads has lost its
+core, and when a second such gap lands 5 to 50 ms after it the pool is
+marked contended for `contended_ns`; for that long every thread of the
 pool, not only the one that saw the gap, polls `opts.spin_contended_ns`
-(negative: `spin_ns / 6`; 0: sleep at once).  `xtc_par_stats_t.preempts`
-counts the gaps seen, window on or off, so a caller can see whether its
-cores are shared at all.
+(negative: `spin_ns / 6`; 0: sleep at once).
 
-**The window pays only above about 50 us of work per dispatch, and a
-caller below that should turn it off.**  Measured on a 32-vCPU c7i
-(Linux 6.12), 8 pinned workers, 8 chunks per worker, gaps of 4 us with
-one in three drawn from [32, 256] us, a busy loop pinned to one pool
-CPU, `spin_ns` 300 us, against the same pool without the window
-(medians of 8 interleaved rounds, dispatches per second):
+### Why it is off by default
 
-| work per dispatch | shared core | quiet cores |
-|---|---|---|
-| 20 us | **-12.4%** | -0.1% |
-| 50 us | +11.6% | -0.2% |
-| 100 us | +22.0% | -0.1% |
-| 200 us | +48.6% | -0.2% |
+The trigger cannot tell a shared core from a stray gap well enough for
+the window to be free, and the cost of being wrong is the window's whole
+length of short polls.
 
-The crossover is between 40 and 50 us.  Below it a short poll loses on a
-shared core as well as a quiet one (at 20 us a fixed 50 us poll measures
--10.9% shared and -31.0% quiet against a fixed 300 us one), so there is
-nothing for the window to switch to and `contended_ns = 0` is the right
-setting.  Above it the gain is well past the 5% the report asked for.
+Measured on a 32-vCPU c7i (Linux 6.12), 8 pinned workers, 8 chunks per
+worker, gaps of 4 us with one in three drawn from [32, 256] us, `spin_ns`
+300 us, in an ABBA block design against the same pool with the window
+off (medians, dispatches per second; `bench/bench_par_contended.c`,
+`bench/stray.c`, `scripts/par-window-ab.sh`).  The shared columns pin a
+busy loop to one pool CPU.  The stray column runs `stray`, which burns
+2 ms on one pool CPU every 1.1 s, so every gap it causes is an isolated
+one -- exactly what the trigger must not react to:
 
-The window is ON by default, and that cannot regress an existing caller:
-it needs a long poll to have anything to shorten, and at the default
-`spin_ns` (100 us) `spin_ns / 6` is already short, so base and window
-measure the same in both directions (quiet -1.1%/+0.3%, shared
-+2.9%/-0.8% at 20 and 200 us, every range overlapping).  A 2.5-sized
-`xtc_par_opts_t` gets the default.
+| window | shared, 100 us | shared, 200 us | an injected stray |
+|---|---|---|---|
+| 1 s | +24.7% | +35.9% | **-12.2%**, on 19 of 50 runs |
+| 100 ms | +17.6% | +22.2% | -2.8%, on 21 of 50 |
+| 20 ms | +11.8% | +11.3% | -0.3%, on 16 of 50 |
+
+A long window keeps the whole shared-core gain and pays 12% on every run
+a stray opens it for; a short one bounds the stray to noise and gives up
+more than half the gain.  Neither is free, and on a pool whose cores are
+not shared the window has nothing to win and exactly this to lose, so
+the default cannot be a bet that every host is contended.
+
+This replaces the ON-by-default window and the quiet column published in
+an earlier draft of this item (-0.1 to -0.5%, "no loss anywhere").  That
+column was a median, and it hid the tail: review (rv-api) reproduced the
+shared-core gain at every size but found that on a verifiably idle host
+14% of runs opened a window for nothing and lost 16% each, in a 100-run
+ABBA design whose window-off arm saw the same stray gaps and lost
+nothing.  Two fixes narrowed the trigger -- a confirming second gap, then
+a minimum interval as well as a maximum, since one stray burst is
+observed as several gaps -- and both are in the shipped code, but neither
+made a long window's quiet tail disappear.  Hence the default.
+
+The 50 us crossover that draft published as +11.6% is +3.2% in the
+reviewer's run and about +4% in this one; the honest statement is that
+the crossover is between 50 and 100 us, not between 40 and 50.
+
+### Deciding whether to turn it on
+
+`xtc_par_stats_t.windows` is the counter to read, and it counts whether
+or not the window is on: the number of times the trigger armed and
+opened a window.  On the host above, a pool sharing one core with a busy
+process reached about 25 openings a second; an idle one with the
+injected stray reached 0.03.  So a pool can measure its own contention
+with the window off and turn it on if the number says so.
+
+`xtc_par_stats_t.preempts` is the trigger's raw input, the gaps a poller
+observed, and is NOT a rate of lost cores: a poll sees only the gaps
+inside it, so an open window (polling `spin_ns / 6`) observes 28 to 50
+times fewer of them than a full `spin_ns` poll on the same workload.
+Read it to see the trigger working, not to size the contention.
+
+Below about 50 us of work per dispatch the window has nothing to switch
+to even on a shared core: a short poll loses there in both cases (at
+20 us a fixed 50 us poll measures -10.9% shared and -31.0% quiet against
+a fixed 300 us one).  At the default `spin_ns` (100 us) the window is a
+no-op in both directions, since `spin_ns / 6` is already short, so it
+matters only to a caller that asked for a long poll.
 
 One thing inside `par_spin` changed to make the signal exist at all.
 The clock was read only on the poll's timeout path, and the thread that
@@ -553,8 +591,10 @@ returned before measuring the gap it had just suffered: `preempts` was 0
 to 4 per 2000 dispatches where the gaps themselves happened hundreds of
 times.  The clock is now read on the way OUT of a poll that lasted
 longer than its first batch of 64 checks.  That costs one clock read per
-such poll, and it is what the measured 0-to-16 difference in `preempts`
-(quiet against shared) rests on.
+such poll, and it is what the trigger rests on; priced against 2bf700bc
+in the same ABBA design it is not detectable (window off against the
+base library: -0.08% and -0.01% quiet, +0.41% and +0.29% shared, at 20
+and 200 us, every range overlapping).
 
 `xtc_par_set_spin`, the report's alternative, is NOT added: the window
 meets the case without it, and a setter would hand the caller a knob it

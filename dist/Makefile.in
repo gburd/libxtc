@@ -1212,6 +1212,14 @@ bench_par_contended: $(srcdir)/../bench/bench_par_contended.c $(STATIC_LIB)
 		-o $@ $(srcdir)/../bench/bench_par_contended.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
+# The interferer scripts/par-window-ab.sh runs beside bench_par_contended:
+# it makes ISOLATED gaps on a pool CPU, which is the input the contended
+# window's trigger must not react to.  See bench/stray.c.
+stray: $(srcdir)/../bench/stray.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../bench/stray.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
 bench_sync_offloop: $(srcdir)/../bench/bench_sync_offloop.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../bench/bench_sync_offloop.c \

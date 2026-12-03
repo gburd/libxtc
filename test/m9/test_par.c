@@ -309,6 +309,7 @@ test_contended_window(const MunitParameter p[], void *d)
 	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
 	struct cover *c = calloc(1, sizeof *c);
 	struct win_counts hogged, quiet, hog_off;
+	int64_t win = 1000 * 1000 * 1000; /* the window is opt-in now */
 	int cpus[3], i, n, try;
 
 	(void)p;
@@ -322,8 +323,8 @@ test_contended_window(const MunitParameter p[], void *d)
 		cpus[i] = t[i + 1].cpu;
 	c->spin_ns = 2000;
 	for (try = 0; try < 4; try++) {
-		hogged = win_counts_of(cpus, cpus[2], -1, c);
-		quiet = win_counts_of(cpus, -1, -1, c);
+		hogged = win_counts_of(cpus, cpus[2], win, c);
+		quiet = win_counts_of(cpus, -1, win, c);
 		if (hogged.windows <= quiet.windows)
 			continue;
 		/* The same hog with the window OFF.  `windows` must agree

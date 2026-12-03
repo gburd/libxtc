@@ -115,7 +115,12 @@
 #define PAR_DFLT_CPW 8
 #define PAR_POLLS 64                /* polls between clock reads */
 #define PAR_PREEMPT_NS (200 * 1000) /* a gap this long: lost the core */
-#define PAR_DFLT_CONTENDED_NS (1000 * 1000 * 1000) /* the window: 1 s */
+/*
+ * The window's length when `windows` has to count an opening with the
+ * window OFF: the counter needs a span to decide whether one opening
+ * has ended before the next begins, and with no window there is none.
+ */
+#define PAR_OFF_WINDOW_NS (1000 * 1000 * 1000)
 #define PAR_CONTENDED_SPIN_DIV 6    /* spin_ns / this, while contended */
 /*
  * The arming pair's interval, a BAND: two gaps arm the window only when
@@ -490,7 +495,7 @@ par_preempted(struct xtc_par *p, int64_t now)
 	xtc_atomic_store_i64(&p->last_gap, now, mo);
 	if (prev <= 0 || now - prev > PAR_CONTENDED_ARM_NS)
 		return;
-	win = p->contended_ns != 0 ? p->contended_ns : PAR_DFLT_CONTENDED_NS;
+	win = p->contended_ns != 0 ? p->contended_ns : PAR_OFF_WINDOW_NS;
 	to = xtc_atomic_load_i64(&p->contended_to, mo);
 	if (now >= to)
 		par_inc_shared(&p->windows);
@@ -1201,8 +1206,7 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	p->n_workers = o.n_workers;
 	p->cpw = o.chunks_per_worker > 0 ? o.chunks_per_worker : PAR_DFLT_CPW;
 	p->spin_ns = o.spin_ns < 0 ? PAR_DFLT_SPIN_NS : o.spin_ns;
-	p->contended_ns =
-	    o.contended_ns < 0 ? PAR_DFLT_CONTENDED_NS : o.contended_ns;
+	p->contended_ns = o.contended_ns > 0 ? o.contended_ns : 0;
 	p->spin_contended_ns = o.spin_contended_ns < 0 ?
 	    p->spin_ns / PAR_CONTENDED_SPIN_DIV :
 	    o.spin_contended_ns;

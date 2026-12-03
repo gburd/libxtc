@@ -496,10 +496,11 @@ window_seed(uint64_t seed)
 	}
 	xtc_par_destroy(p);
 
-	/* contended_ns 0 turns it off: every poll is spin_ns, the same poll
-	 * budget as 2.5, and both counters still count, so a caller can
-	 * read them with the window either way. */
-	o.contended_ns = 0;
+	/* The DEFAULT is off, and so is an explicit 0: every poll is
+	 * spin_ns, the same poll budget as 2.5, and both counters still
+	 * count, which is what a caller measures to decide whether to turn
+	 * the window on. */
+	o.contended_ns = (seed & 1) ? 0 : -1;
 	if (xtc_par_create(&o, &p) != XTC_OK) {
 		printf("  window: FAIL (xtc_par_create, window off)\n");
 		return -1;
