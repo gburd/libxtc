@@ -645,6 +645,7 @@ ac_subst_vars='LTLIBOBJS
 LIBOBJS
 XTC_PC_LIBS_PRIVATE
 XTC_INSTR_LDFLAGS
+XTC_FRAME_GATE
 XTC_ALIGN_CFLAGS
 XTC_PROBES_OBJ
 XTC_PROBES_HDR
@@ -6428,6 +6429,72 @@ esac
 fi
 rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
 CFLAGS=$saved_CFLAGS
+
+
+# No library function may have a stack frame over 4 KiB (XTC_FRAME_GATE
+# in dist/Makefile.in, on the library's objects only).  Library code runs
+# on fiber stacks, 64 KiB by default, and on macOS x86-64 the compiler's
+# stack probe for a frame of N bytes (___chkstk_darwin) touches memory
+# about 2N below the stack pointer, so a 30 KB frame faulted in the
+# guard page of a stack it fitted.  gcc spells the error
+# -Werror=frame-larger-than=N; clang wants -Wframe-larger-than=N plus
+# -Werror=frame-larger-than, and each rejects the other's spelling, so
+# both are tried.  A flag is kept only if it also FAILS a 5000-byte
+# frame: a compiler that accepts it and checks nothing is no gate.
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for a 4 KiB stack-frame limit on the library" >&5
+printf %s "checking for a 4 KiB stack-frame limit on the library... " >&6; }
+XTC_FRAME_GATE=
+saved_CFLAGS=$CFLAGS
+for xtc_fg in "-Wframe-larger-than=4096 -Werror=frame-larger-than=4096" \
+    "-Wframe-larger-than=4096 -Werror=frame-larger-than"; do
+  CFLAGS="$saved_CFLAGS -Werror $xtc_fg"
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+int
+main (void)
+{
+
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+  CFLAGS="$saved_CFLAGS $xtc_fg"
+     cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+void xtc_fg_use(char *);
+int
+main (void)
+{
+char b[5000]; xtc_fg_use(b); return b[0];
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+
+else case e in #(
+  e) XTC_FRAME_GATE=$xtc_fg ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+  test -n "$XTC_FRAME_GATE" && break
+done
+CFLAGS=$saved_CFLAGS
+if test -n "$XTC_FRAME_GATE"
+then :
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $XTC_FRAME_GATE" >&5
+printf "%s\n" "$XTC_FRAME_GATE" >&6; }
+else case e in #(
+  e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no (not checked by this compiler)" >&5
+printf "%s\n" "no (not checked by this compiler)" >&6; } ;;
+esac
+fi
 
 
 # Under -std=c11 the libc exposes only the ISO C namespace by default;

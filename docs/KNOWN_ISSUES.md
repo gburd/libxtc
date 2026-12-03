@@ -27,6 +27,16 @@ made before anything is submitted and freed when the last request is
 done, on the kill path too.  A failed allocation fails the call with
 `XTC_E_NOMEM`, having submitted nothing.
 
+The same sweep moved four smaller frames off the stack, each 4 to 8 KB
+and reachable from a fiber: the cgroup walk behind `xtc_ncpus`,
+`xtc_mem_max` and `xtc_mem_avail` on Linux (8 KB), the program path of
+`xtc_osproc_spawn` (4 KB), `xtc_xproc_spawn_entry`'s executable path
+(4 KB), and `xtc_fs_watch_wait`'s inotify read buffer (4 KB, now 1 KB).
+No library function's frame exceeds 4 KiB now, with gcc or clang at any
+optimization level or under ASan, and the build fails if one does
+(`-Wframe-larger-than=4096 -Werror` on the library, where the compiler
+supports it).
+
 ---
 ## FIXED (2.7.0, 2.1.11): `xtc_osproc_spawn` of a program from a fiber crashed the child on macOS x86-64
 

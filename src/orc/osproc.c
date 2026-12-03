@@ -178,11 +178,15 @@ __exec_prep_free(struct exec_prep *xp)
 	memset(xp, 0, sizeof *xp);
 }
 
+/* The PATH value __exec_prep searches, bounded like any environment
+ * read here. */
+#define XTC_EXEC_PATH_MAX 4096
+
 static int
 __exec_prep(const char *prog, int ctrl_fd, struct exec_prep *xp)
 {
 	size_t i, plen, n_dirs, blen;
-	char pathval[4096];
+	char *pathval = NULL;
 	const char *d, *e;
 	char *w;
 	int rc;
@@ -199,6 +203,9 @@ __exec_prep(const char *prog, int ctrl_fd, struct exec_prep *xp)
 	if ((rc = __os_calloc(XTC_EXEC_ENV_MAX + 2, sizeof(char *),
 	    (void **)&xp->envp)) != XTC_OK)
 		return rc;
+	if ((rc = __os_malloc(XTC_EXEC_PATH_MAX, (void **)&pathval)) !=
+	    XTC_OK)
+		goto fail;
 
 	/* ---- control fd: passed via a fixed-size string, not setenv ----
 	 * The child used to setenv("XTC_CTRL_FD") after fork, which takes
@@ -224,14 +231,16 @@ __exec_prep(const char *prog, int ctrl_fd, struct exec_prep *xp)
 		pathval[0] = '\0';
 	} else {
 		/* PATH lookup the way execvp does it; default like glibc. */
-		if (__os_env_get("PATH", pathval, sizeof pathval) != XTC_OK ||
-		    pathval[0] == '\0')
-			(void)__os_strlcpy(pathval, "/bin:/usr/bin", sizeof pathval);
+		if (__os_env_get("PATH", pathval, XTC_EXEC_PATH_MAX) !=
+		    XTC_OK || pathval[0] == '\0')
+			(void)__os_strlcpy(pathval, "/bin:/usr/bin",
+			    XTC_EXEC_PATH_MAX);
 		for (n_dirs = 1, d = pathval; *d != '\0'; d++)
 			if (*d == ':')
 				n_dirs++;
 	}
-	/* n_dirs <= sizeof pathval, so bounding plen bounds the product. */
+	/* n_dirs <= XTC_EXEC_PATH_MAX, so bounding plen bounds the
+	 * product. */
 	if (plen > 65536) {
 		rc = XTC_E_RANGE;
 		goto fail;
@@ -264,8 +273,11 @@ __exec_prep(const char *prog, int ctrl_fd, struct exec_prep *xp)
 			d = (e != NULL) ? e + 1 : d + dl;
 		}
 	}
+	__os_free(pathval);
 	return XTC_OK;
 fail:
+	if (pathval != NULL)
+		__os_free(pathval);
 	__exec_prep_free(xp);
 	return rc;
 }
