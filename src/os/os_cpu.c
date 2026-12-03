@@ -462,9 +462,9 @@ __os_cpu_usable(int *ids, int max)
 	 * size passed, which happens when the kernel's MAXCPU exceeds the
 	 * CPU_SETSIZE this was compiled against, so the buffer grows
 	 * instead of silently reporting the whole machine.  No host here
-	 * can produce that (CPU_SETSIZE and kern.smp.maxcpus are both 1024
-	 * on the FreeBSD host measured), so the growth path is reasoned
-	 * from cpuset_getaffinity(2), not measured.
+	 * has a kernel MAXCPU above CPU_SETSIZE (both 1024 on the FreeBSD
+	 * host measured); the growth was exercised with a preloaded
+	 * cpuset_getaffinity that fails ERANGE below a fake CPU 2047.
 	 */
 	cpuset_t one;
 	void *buf = NULL;
@@ -487,7 +487,12 @@ __os_cpu_usable(int *ids, int max)
 		memset(buf, 0, sz);
 		set = buf;
 	}
-	lim = (int)(sz * 8);
+	/* Only CPUs a pin can name: xtc_thread_set_cpus takes a cpuset_t,
+	 * which holds CPU_SETSIZE (1024), so a CPU above it in a grown
+	 * mask is neither listed nor counted, as on Linux, where the mask
+	 * read is a cpu_set_t of the same size.  The growth above is still
+	 * needed to read the set at all. */
+	lim = (int)(sz * 8) < CPU_SETSIZE ? (int)(sz * 8) : CPU_SETSIZE;
 	for (i = 0; i < lim; i++)
 		if (CPU_ISSET_S(i, sz, set)) {
 			if (ids != NULL && n < max)

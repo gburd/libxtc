@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): `xtc_topology` listed a FreeBSD CPU numbered 1024 or above
+
+On FreeBSD `xtc_topology` and `xtc_ncpus` read the process's cpuset
+with a buffer that grows until the kernel's whole set fits, so a kernel
+built with more than 1024 CPUs (`MAXCPU` above userland's `CPU_SETSIZE`)
+and a CPU numbered 1024 or above had that CPU listed and counted.
+`xtc_thread_set_cpus` takes a 1024-CPU `cpuset_t` and refuses it, so
+`xtc_topology`'s promise that every CPU it lists can be pinned was false
+there, and a plan built over the list failed to pin.
+
+Both now stop at CPU 1023, as Linux's `xtc_ncpus` and `xtc_topology`
+always have (their mask is a `cpu_set_t` of the same size), so the count
+and the list still agree.  Pinning a CPU above 1023 would need sized CPU
+sets throughout, for kernels this was never run on.
+Shown with a preloaded `cpuset_getaffinity` that reports a usable CPU
+2047 (a stock FreeBSD 15.1 kernel cannot): `test_cpu`'s `/topology` and
+`/affinity` fail before the change and pass after.
+
+---
 ## FIXED (2.7.0, 2.1.11): `xtc_fs_mkstemp` is close-on-exec from the moment it exists on macOS
 
 2.6 made every libxtc descriptor close-on-exec, and `xtc_fs_mkstemp`

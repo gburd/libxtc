@@ -35,6 +35,13 @@ the process's cpuset on
 its processor set on illumos
 .Pq Xr pset_bind 2 , No where a CPU in another set is not usable either ,
 and every online CPU on a platform with no such concept.
+On
+.Fx
+it lists only CPUs numbered below 1024, the ones
+.Fn xtc_thread_set_cpus
+can name, and
+.Fn xtc_ncpus
+counts the same CPUs.
 Every CPU it reports is one
 .Fn xtc_thread_set_cpus
 accepts, so a plan built over the list can be pinned.

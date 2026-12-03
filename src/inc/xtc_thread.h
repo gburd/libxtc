@@ -53,9 +53,10 @@ typedef struct xtc_topo_cpu {
  *	the CPUs xtc_ncpus counts, which is the online CPUs minus the ones
  *	this process may not run on -- the thread's affinity mask on Linux,
  *	the process's cpuset on FreeBSD, its processor set on illumos (both
- *	since 2.6), every online CPU elsewhere.  Every CPU it reports is
- *	one xtc_thread_set_cpus accepts, so a plan built over this list can
- *	be pinned.  Returns that count, which may be larger than max
+ *	since 2.6), every online CPU elsewhere; on FreeBSD only CPUs below
+ *	1024 (CPU_SETSIZE), the ones a pin can name.  Every CPU it reports
+ *	is one xtc_thread_set_cpus accepts, so a plan built over this list
+ *	can be pinned.  Returns that count, which may be larger than max
  *	(call with max 0 and out NULL to size the array), XTC_E_NOSYS where
  *	the platform has no per-CPU topology (macOS), or XTC_E_INVAL.
  *	The answer can change while the process runs (CPU hotplug, turbo,
