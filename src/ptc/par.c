@@ -117,8 +117,14 @@
 #define PAR_PREEMPT_NS (200 * 1000) /* a gap this long: lost the core */
 #define PAR_DFLT_CONTENDED_NS (1000 * 1000 * 1000) /* the window: 1 s */
 #define PAR_CONTENDED_SPIN_DIV 6    /* spin_ns / this, while contended */
-#define PAR_CONTENDED_ARM_NS (50 * 1000 * 1000) /* two gaps this close arm
-                                     * the window: see par_preempted */
+/*
+ * The arming pair's interval, a BAND: two gaps arm the window only when
+ * they are at least PAR_CONTENDED_ARM_MIN_NS and at most
+ * PAR_CONTENDED_ARM_NS apart.  par_preempted says why a band and not a
+ * ceiling.
+ */
+#define PAR_CONTENDED_ARM_NS (50 * 1000 * 1000)
+#define PAR_CONTENDED_ARM_MIN_NS (5 * 1000 * 1000)
 /*
  * The bound xtc_par_create puts on the window's two options: one hour,
  * far past any poll or window a compute pool can use, and small enough
@@ -433,15 +439,26 @@ par_budget(const struct xtc_par *p, int64_t now)
  * polls, so an isolated gap must not buy one: an idle host produces
  * them (an interrupt, a kernel thread, another process waking once),
  * and on one idle 32-vCPU c7i that cost 14% of runs 16% of their
- * throughput.  The pair is NOT a reliable discriminator by itself,
- * though, and the measurement says why: a single 2 ms burst on a pool
- * CPU is OBSERVED as two gaps, because the displaced thread polls again
- * inside the same burst.  The pair halves the false openings; the
- * window's LENGTH is what bounds what each one costs.
+ * throughput.
  *
- * The arming interval is a fixed constant, not contended_ns, so the two
- * are independent: shortening the window must not also make the trigger
- * harder to arm.
+ * The pair's interval is a BAND, not a ceiling, and the measurement is
+ * what forced that.  A single 2 ms stray burst on a pool CPU is
+ * OBSERVED as two or more gaps, because the thread it displaced polls
+ * again inside the same burst, so a pure ceiling arms on one stray
+ * event: with a 50 ms ceiling alone, an injected stray still opened a
+ * window in 19 of 50 runs and cost each 14%.  The two cases separate on
+ * the gaps' SPREAD rather than their count -- one burst is milliseconds
+ * wide, a shared core loses its cores over and over for as long as the
+ * competitor runs -- so the second gap must also be at least
+ * PAR_CONTENDED_ARM_MIN_NS after the first.  A gap inside that minimum
+ * is the same contention observed twice, and it REPLACES the strike
+ * rather than arming on it, so a continuous burst cannot creep past the
+ * minimum one observation at a time.
+ *
+ * The band is independent of contended_ns: the rate that distinguishes
+ * a shared core is a property of the scheduler, not of how long the
+ * pool chooses to react, and tying them would mean a shorter window
+ * also made the trigger harder to arm.
  *
  * `windows` counts the windows OPENED from a closed state (a gap that
  * extends an open window is not another opening).  The deadline is
@@ -454,27 +471,33 @@ par_budget(const struct xtc_par *p, int64_t now)
 static void
 par_preempted(struct xtc_par *p, int64_t now)
 {
+	const xtc_mo_t mo = xtc_mo_relaxed;
 	int64_t prev, to, win;
 
 	/* Several threads lose their cores at once on a shared core, which
 	 * is the case this counter exists to report, so it is a fetch-add
 	 * and not par_inc's load-modify-store. */
 	par_inc_shared(&p->preempts);
-	prev = xtc_atomic_exchange_i64(&p->last_gap, now, xtc_mo_relaxed);
+	prev = xtc_atomic_load_i64(&p->last_gap, mo);
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER)
-	prev = now; /* planted bug: one gap is enough to open the window */
+	prev = now - PAR_CONTENDED_ARM_MIN_NS; /* planted bug: one gap arms */
 #endif
+	/* Inside the minimum this is the same contention seen twice: keep
+	 * the OLDER strike, so a burst cannot creep past the minimum one
+	 * observation at a time. */
+	if (prev > 0 && now - prev < PAR_CONTENDED_ARM_MIN_NS)
+		return;
+	xtc_atomic_store_i64(&p->last_gap, now, mo);
 	if (prev <= 0 || now - prev > PAR_CONTENDED_ARM_NS)
 		return;
 	win = p->contended_ns != 0 ? p->contended_ns : PAR_DFLT_CONTENDED_NS;
-	to = xtc_atomic_load_i64(&p->contended_to, xtc_mo_relaxed);
+	to = xtc_atomic_load_i64(&p->contended_to, mo);
 	if (now >= to)
 		par_inc_shared(&p->windows);
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_NOSET)
 	return; /* planted bug: the gap is counted, the window never opens */
 #endif
-	xtc_atomic_store_i64(&p->contended_to, par_deadline(now, win),
-	    xtc_mo_relaxed);
+	xtc_atomic_store_i64(&p->contended_to, par_deadline(now, win), mo);
 }
 
 /*
