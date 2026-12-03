@@ -189,14 +189,18 @@ typedef struct xtc_par_stats {
 	 * turn it on.
 	 *
 	 * `windows` is the one that answers "are my cores shared": the
-	 * number of times the trigger armed and opened a window from a
-	 * closed state (a gap that only extends an open one is not another
-	 * opening; with the window off, the same span of one second
-	 * separates one opening from the next).  Nonzero means the pool
-	 * lost a core repeatedly, and the rate (windows per second of run
-	 * time) is how hard: on a 32-vCPU c7i a pool sharing one core with
-	 * a busy process reached about 25 a second, while an idle one with
-	 * an injected stray burst every 1.1 s reached 0.03.
+	 * number of times the trigger ARMED, i.e. saw two gaps close
+	 * enough together to mean a competitor rather than a stray.
+	 * Nonzero means the pool lost a core repeatedly, and the rate
+	 * (windows per second of run time) is how hard: on a 32-vCPU c7i a
+	 * pool sharing one core with a busy process reached about 24 a
+	 * second, against 0.3 on an idle one with a stray burst injected
+	 * every 1.1 s.  Note that it counts armings and not windows opened
+	 * from a closed state, which would saturate at one per window's
+	 * length (0.5 a second against 0.3 on those same two runs) and
+	 * could not tell the cases apart.  So the number does not depend
+	 * on contended_ns, and means the same thing with the window on,
+	 * off, long or short.
 	 *
 	 * `preempts` is the raw count of gaps a poller OBSERVED, which is
 	 * the trigger's input and not a rate of lost cores: a poll measures

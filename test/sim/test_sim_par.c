@@ -484,12 +484,14 @@ window_seed(uint64_t seed)
 		    (long long)b, (long long)spin);
 		rc = -1;
 	}
-	/* Five gaps seen, of which one OPENED a window: of the first three
-	 * no pair is inside the band, and the fifth only extended it. */
+	/* Five gaps seen, of which two ARMED the window: of the first three
+	 * no pair is inside the band, then t2 armed and t3 armed again
+	 * (extending it).  `windows` counts armings, not openings from a
+	 * closed state, so t3 counts too. */
 	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 5 ||
-	    st.windows != 1) {
+	    st.windows != 2) {
 		printf("  window: FAIL (preempts=%llu windows=%llu, want 5 "
-		       "and 1)\n",
+		       "and 2)\n",
 		    (unsigned long long)st.preempts,
 		    (unsigned long long)st.windows);
 		rc = -1;

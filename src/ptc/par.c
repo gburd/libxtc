@@ -472,19 +472,23 @@ par_budget(const struct xtc_par *p, int64_t now)
  * pool chooses to react, and tying them would mean a shorter window
  * also made the trigger harder to arm.
  *
- * `windows` counts the windows OPENED from a closed state (a gap that
- * extends an open window is not another opening).  The deadline is
- * maintained even with the window off, where it serves only this
- * counter, so `windows` counts the same event in both modes and a
- * caller can still ask "are my cores shared" with the window on --
- * which `preempts` alone cannot answer, since a short poll observes
- * far fewer gaps than a long one (see xtc_par.h).
+ * `windows` counts every ARMING, not every opening from a closed state.
+ * A window merges the armings inside it, so counting openings would
+ * saturate at one per window's length and could not tell a badly shared
+ * core from an occasional stray: measured on one host, openings came to
+ * 0.5 a second sharing a core with a busy process against 0.3 with an
+ * isolated stray injected, where armings came to 24 against 0.3.  The
+ * arming is the event with the dynamic range, and it does not depend on
+ * the window's length, so the number means the same thing with the
+ * window on, off, long or short -- which `preempts` cannot manage,
+ * since a short poll observes far fewer gaps than a long one (see
+ * xtc_par.h).
  */
 static void
 par_preempted(struct xtc_par *p, int64_t now)
 {
 	const xtc_mo_t mo = xtc_mo_relaxed;
-	int64_t prev, to, win;
+	int64_t prev, win;
 
 	/* Several threads lose their cores at once on a shared core, which
 	 * is the case this counter exists to report, so it is a fetch-add
@@ -502,10 +506,8 @@ par_preempted(struct xtc_par *p, int64_t now)
 	xtc_atomic_store_i64(&p->last_gap, now, mo);
 	if (prev <= 0 || now - prev > PAR_CONTENDED_ARM_NS)
 		return;
+	par_inc_shared(&p->windows);
 	win = p->contended_ns != 0 ? p->contended_ns : PAR_OFF_WINDOW_NS;
-	to = xtc_atomic_load_i64(&p->contended_to, mo);
-	if (now >= to)
-		par_inc_shared(&p->windows);
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_NOSET)
 	return; /* planted bug: the gap is counted, the window never opens */
 #endif

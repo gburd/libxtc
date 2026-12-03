@@ -536,15 +536,25 @@ one -- exactly what the trigger must not react to:
 
 | window | shared, 100 us | shared, 200 us | an injected stray |
 |---|---|---|---|
-| 1 s | +24.7% | +35.9% | **-12.2%**, on 19 of 50 runs |
-| 100 ms | +17.6% | +22.2% | -2.8%, on 21 of 50 |
-| 20 ms | +11.8% | +11.3% | -0.3%, on 16 of 50 |
+| 1 s | +23.7% | +38.7% | **-14.6%**, on 19 of 50 runs |
+| 100 ms | +17.5% | +22.4% | -2.7%, on 22 of 50 |
+| 20 ms | +11.1% | +10.1% | -0.4%, on 20 of 50 |
+| one gap, 1 s | +24.4% | +41.5% | -21.0%, on 46 of 50 |
 
-A long window keeps the whole shared-core gain and pays 12% on every run
-a stray opens it for; a short one bounds the stray to noise and gives up
-more than half the gain.  Neither is free, and on a pool whose cores are
-not shared the window has nothing to win and exactly this to lose, so
-the default cannot be a bet that every host is contended.
+The last row is the trigger as it was first written, which survives as
+planted bug 217, so one source builds every policy and the comparison is
+the policy alone.  The OFF arm is the control that makes the stray
+column attributable: it saw the same stray gaps in 15 of its 50 runs and
+lost nothing (13631 against 13631 disp/s).
+
+The rule the default had to clear was: ON only if a shape puts the
+stray-fired runs back inside the OFF arm's band AND keeps the gain at
+100 and 200 us.  The 20 ms window is the only one whose fired runs land
+in the band (18 of 20, against 3 of 19 at 1 s), and it keeps under half
+the gain.  A long window keeps all the gain and pays 15% on every run a
+stray opens it for.  Neither clears both halves, and on a pool whose
+cores are not shared the window has nothing to win and exactly this to
+lose, so the default cannot be a bet that every host is contended.
 
 This replaces the ON-by-default window and the quiet column published in
 an earlier draft of this item (-0.1 to -0.5%, "no loss anywhere").  That
@@ -564,11 +574,19 @@ the crossover is between 50 and 100 us, not between 40 and 50.
 ### Deciding whether to turn it on
 
 `xtc_par_stats_t.windows` is the counter to read, and it counts whether
-or not the window is on: the number of times the trigger armed and
-opened a window.  On the host above, a pool sharing one core with a busy
-process reached about 25 openings a second; an idle one with the
-injected stray reached 0.03.  So a pool can measure its own contention
-with the window off and turn it on if the number says so.
+or not the window is on: the number of times the trigger ARMED, i.e. saw
+two gaps close enough together to mean a competitor rather than a stray.
+On the host above, a pool sharing one core with a busy process armed
+about 24 times a second, against 0.3 on an idle one with the stray
+injected.  So a pool can measure its own contention with the window off
+and turn it on if the number says so.
+
+It counts armings and not windows opened from a closed state, because a
+window merges the armings inside it: counting openings saturates at one
+per window's length, which on those same two runs was 0.5 a second
+against 0.3 -- no separation at all.  The arming is the event with the
+dynamic range, and it does not depend on `contended_ns`, so the number
+means the same thing with the window on, off, long or short.
 
 `xtc_par_stats_t.preempts` is the trigger's raw input, the gaps a poller
 observed, and is NOT a rate of lost cores: a poll sees only the gaps
