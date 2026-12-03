@@ -169,7 +169,10 @@ __xtc_preempt_trampoline:
 1:	call    __xtc_preempt_errno_get
 	movl    %eax, %ebx
 
-	call    xtc_yield                 /* cooperative switch to scheduler */
+	/* @PLT: xtc_yield is exported, so a bare call is a PC32 text
+	 * relocation in a shared libxtc, which the illumos link-editor's
+	 * -z text refuses (Linux's gas quietly emits PLT32 for it). */
+	call    xtc_yield@PLT             /* cooperative switch to scheduler */
 
 	movl    %ebx, %edi
 	call    __xtc_preempt_errno_set
@@ -198,7 +201,7 @@ __xtc_preempt_trampoline:
 	fninit                            /* empty x87 stack; see above */
 	call    __xtc_preempt_errno_get   /* (no AVX without XSAVE) */
 	movl    %eax, %ebx
-	call    xtc_yield                 /* cooperative switch to scheduler */
+	call    xtc_yield@PLT             /* cooperative switch to scheduler */
 	movl    %ebx, %edi
 	call    __xtc_preempt_errno_set
 	fxrstor (%rsp)

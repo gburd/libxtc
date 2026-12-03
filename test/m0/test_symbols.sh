@@ -18,9 +18,22 @@ if ! command -v nm >/dev/null 2>&1; then
 	echo "  [C5] SKIP: nm not on PATH"
 	exit 0
 fi
+# The illumos nm takes none of the GNU options used below and illumos
+# has no readelf, so there [C5] read no symbols and skipped, and [C8]
+# and [C9] never ran.  GNU binutils installs both as gnm and greadelf.
+NM="nm"
+if ! nm --defined-only "$LIB" >/dev/null 2>&1 &&
+    command -v gnm >/dev/null 2>&1; then
+	NM=gnm
+fi
+READELF="readelf"
+if ! command -v readelf >/dev/null 2>&1 &&
+    command -v greadelf >/dev/null 2>&1; then
+	READELF=greadelf
+fi
 
 # Defined external (T/D/B/R) symbols only.
-defined=$(nm --defined-only "$LIB" 2>/dev/null \
+defined=$($NM --defined-only "$LIB" 2>/dev/null \
 		| awk '$2 ~ /^[TDRBC]$/ {print $3}' \
 		| sort -u || true)
 
@@ -197,7 +210,7 @@ else
 	# ELF nm -D shows __xtc_...; Mach-O prepends one underscore so it
 	# shows ___xtc_... (and _xtc_ for public).  Match a __ or ___ prefix
 	# and normalize a Mach-O triple-underscore back to the source __.
-	exported=$(nm -D --defined-only "$SO" 2>/dev/null \
+	exported=$($NM -D --defined-only "$SO" 2>/dev/null \
 		| awk '$2 ~ /^[TWDBR]$/ {print $3}' \
 		| sed -E 's/@.*$//' \
 		| grep -E '^(__|___)[a-z]' \
@@ -226,9 +239,9 @@ fi
 # PE have no symbol versions.
 if [ -z "$SO" ] || [ -z "${XTC_SRC_DIR:-}" ]; then
 	echo "  [C9] SKIP: no shared library (or XTC_SRC_DIR) to check"
-elif ! readelf -V "$SO" >/dev/null 2>&1 || \
-     ! readelf -V "$SO" 2>/dev/null | grep -q 'Version definition'; then
-	if readelf -h "$SO" >/dev/null 2>&1; then
+elif ! $READELF -V "$SO" >/dev/null 2>&1 || \
+     ! $READELF -V "$SO" 2>/dev/null | grep -q 'Version definition'; then
+	if $READELF -h "$SO" >/dev/null 2>&1; then
 		echo "  [C9] FAIL: $SO has no version definitions" >&2
 		echo "        (dist/libxtc.map must name a version node)" >&2
 		exit 1
@@ -242,16 +255,21 @@ else
 	    /^}[[:space:]]*;/ && n != "" { print n; n = "" }
 	    /^}[[:space:]]*XTC_/ { n = "" }' "$XTC_SRC_DIR/dist/libxtc.map" |
 	    head -1)
-	defs=$(readelf -V "$SO" | sed -n 's/.*Name: \(XTC_[0-9.]*\).*/\1/p' |
+	defs=$($READELF -V "$SO" | sed -n 's/.*Name: \(XTC_[0-9.]*\).*/\1/p' |
 		sort -u)
-	# every exported, defined dynamic symbol must have a version suffix
-	unver=$(nm -D --defined-only --with-symbol-versions "$SO" 2>/dev/null |
-		awk '$2 ~ /^[TWDBR]$/ && $3 !~ /@/ {print $3}' | head -5 || true)
+	# every exported, defined dynamic symbol must have a version suffix,
+	# except the names the illumos link-editor reserves and always adds
+	# to the dynamic symbol table at the BASE version (ld(1)); they are
+	# the linker's, not libxtc's ABI, and GNU ld exports none of them.
+	unver=$($NM -D --defined-only --with-symbol-versions "$SO" 2>/dev/null |
+		awk '$2 ~ /^[TWDBR]$/ && $3 !~ /@/ &&
+		    $3 !~ /^(_DYNAMIC|_edata|_end|_etext|_GLOBAL_OFFSET_TABLE_|_PROCEDURE_LINKAGE_TABLE_)$/ {print $3}' |
+		head -5 || true)
 	if [ -n "$unver" ]; then
 		echo "  [C9] FAIL: unversioned exported symbols (e.g. $(echo $unver))" >&2
 		exit 1
 	fi
-	foreign=$(nm -D --defined-only --with-symbol-versions "$SO" 2>/dev/null |
+	foreign=$($NM -D --defined-only --with-symbol-versions "$SO" 2>/dev/null |
 		awk '$2 ~ /^[TWDBR]$/ {print $3}' | sed -n 's/.*@@*//p' |
 		sort -u | grep -v '^XTC_[0-9]' || true)
 	if [ -n "$foreign" ]; then

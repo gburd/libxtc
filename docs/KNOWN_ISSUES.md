@@ -6,6 +6,37 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0, 2.1.11): `--enable-shared` links on illumos
+
+`configure --enable-shared` built `libxtc.a` on illumos and then failed
+to link `libxtc.so`, for two reasons.  The link line handed the illumos
+link-editor (what gcc drives there) GNU ld's `--version-script`, which it
+rejects ("unrecognized option").  And with that removed, the link still
+failed under the `-z text` the gcc driver passes: the x86-64 preemption
+trampoline called the exported `xtc_yield` with a bare `call`, which the
+illumos assembler turns into a PC32 text relocation (Linux's assembler
+quietly emits a PLT32 for the same source, so the Linux link never saw
+one).
+
+The call now names the PLT (`call xtc_yield@PLT`), which assembles to the
+same bytes and relocation on Linux.  A hidden alias of `xtc_yield` would
+have bound the call locally as well, but it would also have made the
+trampoline the one caller an interposed `xtc_yield` cannot catch, and the
+PLT call costs nothing a preemption would notice.  On illumos configure
+now links with `-h` and a version 2 mapfile (`-M`), the link-editor's
+form of a version script.  A mapfile has no glob, so the build writes it
+from `dist/libxtc.map` and the objects' symbols
+(`dist/libxtc_mapfile.awk`), and the map stays the one list.  The shared
+library exports the same 935 symbols on the same version nodes as the
+Linux build (compared name by name).
+
+`test/m0/test_symbols.sh` now uses GNU binutils' `gnm` and `greadelf`
+where the system `nm` takes no GNU options and there is no `readelf`, as
+on illumos, where its [C8] and [C9] checks of the shared library had
+never run.  It passes there now, and `make check` passes with a shared
+build.
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
