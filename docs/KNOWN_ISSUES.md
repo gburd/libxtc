@@ -255,6 +255,32 @@ has it" in the 2.5 entry on descriptors traveling with `xtc_xproc`
 messages, which says what a sender does instead.  **Upstream status:**
 not yet reported to Apple.
 
+### Apple libpthread, macOS x86-64: a large frame on a fiber stack probes past the guard page
+
+**Affects** macOS on x86-64 (the code is the same in libpthread-519 and
+libpthread-539.100.4, the newest published); arm64 is correct.
+**Symptom:** a function whose frame is 4 KiB or more, called on a fiber
+stack, dies with `SIGBUS` in `____chkstk_darwin` although the stack has
+room for the frame.  **Cause:** the compiler calls `____chkstk_darwin`
+to probe a frame of a page or more.  On a stack that is not the thread's
+own (a fiber stack, a `sigaltstack`), the x86-64 version probes it a
+page at a time, then restores the ORIGINAL frame size before its last
+probe and subtracts it again, so the last probe lands about twice the
+frame size below the stack pointer.  The arm64 version subtracts what is
+left after the loop, which is right.  **Evidence:** on a 64 KiB fiber
+stack a 30,808-byte frame faulted at 59,480 bytes below the caller's
+stack pointer (7 pages plus the frame), on the final probe
+instruction; 48 KiB stacks happened to land the probe in the
+neighbouring fiber's stack rather than the guard page, and 80 KiB stacks
+have the room.  **What libxtc does:** the two library frames that hit it
+(`xtc_aio_preadn`, about 30 KB, and the fork child's exec preparation,
+about 32 KB) are being made small, so no library frame on a fiber path
+is large enough for the over-probe to reach the guard page.  **What you do:** on macOS x86-64,
+keep any frame of 4 KiB or more off a fiber (put large buffers on the
+heap or in the proc's own allocation), or give the fiber a stack with
+at least twice that frame's size free below the call.  **Upstream
+status:** not yet reported upstream.
+
 ### LLVM AddressSanitizer: stale poison on a fiber stack after a recovered fault
 
 **Affects** libxtc 2.1.x built with `-fsanitize=address` (clang or gcc)
