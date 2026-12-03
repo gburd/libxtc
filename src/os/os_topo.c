@@ -669,6 +669,10 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 	 * is the fallback, for an illumos without processor sets.
 	 */
 	n = solaris_usable(ids, TOPO_MAX_CPUS < max ? TOPO_MAX_CPUS : max);
+	/* solaris_usable returns -1 when it cannot ask (no _SC_CPUID_MAX):
+	 * start the fallback at 0, or ids[-1] is written. */
+	if (n < 0)
+		n = 0;
 	if (n < 1) {
 		for (ks = kc->kc_chain; ks != NULL; ks = ks->ks_next)
 			if (strcmp(ks->ks_module, "cpu_info") == 0 && n < max &&
