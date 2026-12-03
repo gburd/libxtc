@@ -1675,8 +1675,9 @@ xtc_sim_io_sector_crash_enable(int on, unsigned survive_per_1000)
 	(void)pthread_mutex_lock(&g_sect_lock);
 	sect_clear_locked();
 	g_sect_last_n = 0;
-	/* Sector-aligned, so a pre-image read through an O_DIRECT fd's dup
-	 * meets the device's alignment. */
+	/* Each pre-image is 512-byte aligned, which a read through the dup
+	 * of an O_DIRECT fd on a 512-byte-sector device needs.  A device
+	 * with larger sectors refuses that read (counted, XTC_E_RANGE). */
 	if (on && g_sect_pre == NULL)
 		rc = __os_aligned_alloc(4096,
 		    (size_t)XTC_SIM_SECT_MAX * XTC_SIM_SECT,
