@@ -31,6 +31,11 @@
 #   BUILD_DIR: a configured, built libxtc tree (dist/configure; io_uring
 #   backend).  The examples (sqlxtc, kaka) are built against it here.  Needs root (or CAP_BPF + CAP_PERFMON) and a BTF kernel.
 #   CHECK=1 also runs each workload under --check (buffer hazards; slower).
+#   BDEV=/dev/... names a spare raw block device for the bdev_* rows, which
+#   WRITE to it (its contents are destroyed).  It must be a block device
+#   with nothing mounted on it or its partitions and no holder; unset, the
+#   rows print SKIP with the reason, so the gate runs on a host without
+#   one.
 # exit: 0 clean, 1 a FAIL, 2 setup error.
 
 set -eu
@@ -83,11 +88,35 @@ sx="$src/examples/06_sqlxtc"
 dat="$scratch/aio.dat"
 dd if=/dev/zero of="$dat" bs=1M count=256 status=none
 
+# The bdev_* rows overwrite $BDEV: refuse anything that is not a spare
+# block device before any row runs.
+bdev_skip="BDEV unset (a spare raw block device; its contents are destroyed)"
+if [ -n "${BDEV:-}" ]; then
+	[ -b "$BDEV" ] || { echo "uring-gate: BDEV=$BDEV is not a block device" >&2; exit 2; }
+	dev=$(basename "$(readlink -f "$BDEV")")
+	if grep -q "^/dev/${dev}[p0-9]* " /proc/mounts /proc/swaps ||
+	    [ -n "$(ls "/sys/class/block/$dev/holders" 2>/dev/null)" ]; then
+		echo "uring-gate: BDEV=$BDEV (or a partition of it) is mounted," \
+		    "swap, or held" >&2
+		exit 2
+	fi
+	bdev_skip=
+fi
+
 # ---- workloads -------------------------------------------------------
 # name | allowed findings (tags, comma-separated) | command
 # The allowances are the documented, understood cases (each measured with
 # plain liburing as a control, on Linux 6.12 / XFS):
-#   aio_fsync: FSYNC always runs on io-wq (an io_uring property).
+#   aio_fsync: FSYNC always runs on io-wq (an io_uring property), hence
+#     PUNT.  WORKERS: the row's 16 migratable fibers start on 16 loops, and
+#     when work-stealing stacks two or more on one loop, that ring has
+#     several fdatasyncs in flight and its io-wq grows toward its cap of 4.
+#     Usually 16-29 distinct workers; 33 and 38 in 2 of about 80 runs (32
+#     CPUs), past uringscope's threshold, and the 2.6 release has the same
+#     spread.  Control, plain liburing, Linux 6.12, 16 rings capped at 4
+#     bounded workers, 200 fdatasyncs each: one in flight per ring made
+#     16-17 workers in 40 of 40 runs, two or more made 64 and WORKERS in
+#     15 of 15.
 #   aio_read_direct: the aio_read workload through XTC_FS_DIRECT, the
 #     path report 30 fixed (no other row opens a file direct: the WAL
 #     sets O_DIRECT with fcntl).  On XFS a direct read completes inline
@@ -122,6 +151,27 @@ dd if=/dev/zero of="$dat" bs=1M count=256 status=none
 #     Linux 6.12 (HZ=250), the same control: 493-503 of 600 at 2 ms,
 #     159-181 back to back, lazytime the same.  Linux 6.12 had shown <1%
 #     for the WAL's own commits.
+#   bdev_*: xtc_bdev on the raw device BDEV names (O_DIRECT, the buffer
+#     check of 2.1.9), 64 fibers on 16 loops, 4 KiB and 128 KiB ops at
+#     random aligned offsets.  Measured on Linux 6.12.  Direct reads do not
+#     punt (0 of 128000 measured, plain liburing 0 of 2000 at depth 16).
+#     A direct write punts when the range has a page in the DEVICE's page
+#     cache (kiocb_invalidate_pages refuses under IOCB_NOWAIT), and udev
+#     puts some there: its blkid probe reads the device after every close
+#     of a writable descriptor (8 pages at the start and end; cachestat).
+#     0 to 2 of 128000 writes landed on one, under the PUNT threshold, so
+#     bdev_write allows nothing.  Two more causes, both plain liburing,
+#     neither reached by these rows: an op larger than the device's
+#     max_sectors_kb punts every time (512 KiB and 1 MiB on a 256 KiB
+#     device: 2000 of 2000), and so does a NOWAIT submit that finds the
+#     device's request tags exhausted (63 tags: 0 of 20000 at depth 63,
+#     648 at 64, 12942 at 128 on one ring; libxtc spreads the 64 fibers
+#     over 16 rings).  So a device whose max_sectors_kb is under 128 fails
+#     the *128k rows: that names the device, not libxtc.  bdev_flush: FSYNC
+#     always runs on io-wq (plain liburing: 800 of 800), hence PUNT.  It is
+#     aio_fsync's shape (16 migratable fibers on 16 loops, one fdatasync
+#     each at a time), so WORKERS for aio_fsync's reason: 16-17 distinct
+#     workers in 3 gate runs, 34 with 64 fibers.
 #   kaka_soak, sqlxtc_iosoak: the concurrent network + storage soaks.  A
 #     command starting with "@wrap " is a test script that runs its
 #     SERVER under $SOAK_WRAP, so uringscope traces the server only (the
@@ -202,7 +252,7 @@ workloads() {
 aio_read||$build/bench_aio_fibers $dat 64 4000 4096
 aio_read_direct|PUNT,WORKERS|$build/bench_aio_fibers $dat 64 4000 4096 read 0 direct
 aio_write|PUNT,WORKERS|$build/bench_aio_fibers $dat 64 4000 4096 write
-aio_fsync|PUNT|$build/bench_aio_fibers $dat 16 200 4096 fdatasync
+aio_fsync|PUNT,WORKERS|$build/bench_aio_fibers $dat 16 200 4096 fdatasync
 exec_scale||$build/bench_exec_scale 8 2000000 spawn
 wal_kill_exit||$sx/test_wal_kill exit
 wal_kill_any||$sx/test_wal_kill any
@@ -214,6 +264,11 @@ crash_oracle|PUNT,WORKERS|$sx/test_crash_oracle 4 1
 rexis|OVERFLOW,LEAK|make -C $build check-rexis
 kaka_soak|PUNT,WORKERS|@wrap env KAKA_BROKER=$src/examples/07_kaka/kaka-broker KAKA_SOAK=$src/examples/07_kaka/kaka_soak SECS=15 bash $src/examples/07_kaka/test_kaka_soak.sh
 sqlxtc_iosoak|PUNT,WORKERS,LEAK|@wrap env SQLXTC_SERVER=$sx/sqlxtc-server SECS=20 CLIENTS=32 bash $sx/test/test_sqlxtc_iosoak.sh
+bdev_read||@bdev $build/bench_aio_fibers ${BDEV:-} 64 2000 4096 read 0 bdev
+bdev_read128k||@bdev $build/bench_aio_fibers ${BDEV:-} 64 500 131072 read 0 bdev
+bdev_write||@bdev $build/bench_aio_fibers ${BDEV:-} 64 2000 4096 write 0 bdev
+bdev_write128k||@bdev $build/bench_aio_fibers ${BDEV:-} 64 500 131072 write 0 bdev
+bdev_flush|PUNT,WORKERS|@bdev $build/bench_aio_fibers ${BDEV:-} 16 200 4096 fdatasync 0 bdev
 EOF
 }
 
@@ -222,6 +277,15 @@ printf '%-14s %-9s %10s %10s %8s %7s  %s\n' workload verdict sqes enters \
     sqe/enter punt% findings
 workloads | while IFS='|' read -r name allow cmd; do
 	j="$out/$name.json"
+	case $cmd in
+	"@bdev "*)
+		if [ -n "$bdev_skip" ]; then
+			printf '%-14s %-9s (%s)\n' "$name" SKIP "$bdev_skip"
+			continue
+		fi
+		cmd=${cmd#@bdev }
+		;;
+	esac
 	case $cmd in
 	"@wrap "*)
 		# the script wraps its own server: trace that process tree only;
