@@ -225,6 +225,24 @@ Measured at this change: v2026.11.29 to the 2.5 tree reports status 4,
 with 0 functions and 0 variables removed, 15 added (the `XTC_2.5`
 node), and 3 changed.
 
+2.5 to 2.6 grows three stable-tier structs, each by appending at or
+past its 2.5 size:
+
+| function abidiff names | struct (bytes, x86-64) | change |
+|---|---|---|
+| `xtc_metric_family_create` | `xtc_metric_family_opts_t` 72 -> 80 | appended `scale` at 72 |
+| `xtc_par_create` | `xtc_par_opts_t` 56 -> 72 | appended `contended_ns` (56) and `spin_contended_ns` (64) |
+| `xtc_par_stats` | `xtc_par_stats_t` 112 -> 128 | appended `preempts` (112) and `windows` (120) |
+
+The two opts structs are the caller's input, read up to their `size`,
+so a 2.5-sized one reads the new fields as 0: a scale of 1.0 (the
+integer rendering 2.5 had) and the contended window off (2.5's poll).
+`xtc_par_stats_t` is the caller's buffer, filled only to its `size`, so
+a 2.5-sized one never gets the two counters.  Measured at this change:
+v2026.12.02 to the 2.6 tree reports status 4, with 0 functions and 0
+variables removed, 1 added (the `XTC_2.6` node's
+`xtc_metrics_set_scale`), and 3 changed.
+
 ## Symbol versions and the export set (ENFORCED)
 
 `dist/libxtc.map` is an ELF version script whose base node, `XTC_2.0`,
@@ -234,7 +252,8 @@ and whose later nodes name the functions each minor release added
 `XTC_2.3`: `xtc_recv_mark`, `xtc_recv_match_since`,
 `xtc_recv_match_ex`; `XTC_2.4`: the 53 functions 2.4 adds, from
 `xtc_aio_dir_read` to `xtc_xproc_recv_from`; `XTC_2.5`: the 15 functions
-2.5 adds, from `xtc_aio_preadn` to `xtc_xproc_send_fd`).  A consumer linked
+2.5 adds, from `xtc_aio_preadn` to `xtc_xproc_send_fd`; `XTC_2.6`:
+`xtc_metrics_set_scale`).  A consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.
