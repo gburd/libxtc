@@ -1533,6 +1533,17 @@ __detector_thread(void *arg)
 {
 	xtc_lockmgr_t *m = arg;
 	int64_t  iv = m->opts.detect_interval_ns;
+
+	/*
+	 * This thread runs the caller's victim_pick_fn.  In the DEFAULT
+	 * detect mode (XTC_LOCK_DETECT_PERIODIC) it is itself the caller of
+	 * xtc_lockmgr_check_deadlocks, so a picker supplied through
+	 * opts.victim_pick_fn runs here, with every signal blocked by
+	 * __os_pthread_create_masked -- and a fault in it would be
+	 * force-delivered with the default action, past the crash handler.
+	 * 0: no SIGVTALRM, as this thread runs no fiber.
+	 */
+	__os_thread_open_fault_signals(0);
 	while (!atomic_load_explicit(&m->detector_stop, memory_order_acquire)) {
 		(void)__os_sleep_ns(iv);   /* portable; Windows uses Sleep() */
 		(void)xtc_lockmgr_check_deadlocks(m, NULL);
