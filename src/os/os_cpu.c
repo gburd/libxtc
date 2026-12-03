@@ -516,6 +516,36 @@ __os_cpu_usable(int *ids, int max)
 }
 
 /*
+ * PUBLIC: int __os_cpu_quota_ncpus __P((void));
+ *
+ * The CPU count a cgroup v2 CPU QUOTA caps this process to -- the
+ * ceil(quota/period) of cpu.max, minimised over the cgroup chain -- or
+ * -1 where no quota applies (every level says "max", there is no cgroup
+ * v2, or the platform has no such mechanism).
+ *
+ * A quota is NOT a CPU set: it is a share of time over whatever CPUs
+ * the process may run on, so it caps __os_ncpus while leaving
+ * xtc_topology's list the full set, and the two legitimately differ by
+ * it.  Exposed so a caller that compares the pair (test_cpu does) asks
+ * the same code __os_ncpus asks instead of reading cpu.max a second
+ * time, which is how two derivations drift apart -- the illumos defect
+ * this release fixes.
+ */
+int
+__os_cpu_quota_ncpus(void)
+{
+#if defined(__linux__)
+	/* INT_MAX as the ceiling: the quota alone, unclamped by the CPU
+	 * count, so __os_ncpus can take the minimum itself and a caller
+	 * comparing the pair sees the quota and not an already-folded
+	 * number. */
+	return __cgroup_cpu_quota_ncpus(INT_MAX);
+#else
+	return -1;
+#endif
+}
+
+/*
  * PUBLIC: int __os_ncpus __P((void));
  */
 int
@@ -538,9 +568,12 @@ __os_ncpus(void)
 		if (sched_getaffinity(0, sizeof set, &set) == 0 &&
 		    CPU_COUNT(&set) > 0 && CPU_COUNT(&set) < hw)
 			hw = CPU_COUNT(&set);
-		capped = __cgroup_cpu_quota_ncpus(hw);
-		if (capped > 0)
-			return capped;
+		/* A quota caps the count, so the answer is the smaller of
+		 * the two: the quota is a share of time over the mask's CPUs,
+		 * not a set of its own. */
+		capped = __os_cpu_quota_ncpus();
+		if (capped > 0 && capped < hw)
+			hw = capped;
 	}
 # elif defined(__FreeBSD__) || defined(__sun) || defined(__illumos__)
 	{

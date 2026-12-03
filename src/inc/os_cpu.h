@@ -19,6 +19,7 @@
  * PUBLIC: int __os_ncpus_effic __P((void));
  * PUBLIC: int __os_ncpus_online __P((void));
  * PUBLIC: int __os_cpu_usable __P((int *, int));
+ * PUBLIC: int __os_cpu_quota_ncpus __P((void));
  * PUBLIC: int __os_numa_nnodes __P((void));
  * PUBLIC: int __os_numa_node_of_cpu __P((int));
  * PUBLIC: int __os_numa_current_node __P((void));
@@ -30,6 +31,7 @@ XTC_API int __os_ncpus_perf(void);
 XTC_API int __os_ncpus_effic(void);
 XTC_API int __os_ncpus_online(void);
 XTC_API int __os_cpu_usable(int *ids, int max);
+XTC_API int __os_cpu_quota_ncpus(void);
 XTC_API int __os_numa_nnodes(void);
 XTC_API int __os_numa_node_of_cpu(int cpu);
 XTC_API int __os_numa_current_node(void);

@@ -33,17 +33,45 @@
 static MunitResult
 test_ncpus(const MunitParameter p[], void *d)
 {
+	int n, quota;
+
 	(void)p; (void)d;
 	munit_assert_int(__os_ncpus(), >=, 1);
 	/*
-	 * xtc_ncpus counts the usable CPUs, and xtc_topology lists them, so
-	 * the two must agree.  They did not on FreeBSD or illumos under a
-	 * cpuset or a processor set (report 35): xtc_ncpus counted every
-	 * online CPU while the list was (wrongly) the same length, so this
-	 * also guards against fixing one of the pair and not the other.
+	 * xtc_ncpus counts the usable CPUs and xtc_topology lists them, so
+	 * the two must AGREE.  Both directions matter and each caught a real
+	 * defect: an OVERCOUNT breaks a caller outright, since it sizes a
+	 * pool by the count and then pins the threads onto the list (report
+	 * 35: FreeBSD inside a cpuset and illumos inside or outside a
+	 * processor set counted every online CPU), and an UNDERCOUNT loses
+	 * parallelism silently (the illumos count walked p_online() under a
+	 * bound taken from the ONLINE count while counting offline CPUs
+	 * against it, so it reported 17 where the list held 18).  A
+	 * one-sided assertion would have missed the second, which is why
+	 * this is equality.
+	 *
+	 * The one legitimate difference is a cgroup v2 CPU QUOTA, which is a
+	 * share of TIME over whatever CPUs the process may run on and not a
+	 * set of its own: it caps xtc_ncpus while xtc_topology still lists
+	 * every CPU the threads run on, because there is no shorter list to
+	 * give.  Measured on a 48-CPU host under `systemd-run --user --scope
+	 * -p CPUQuota=200%`: xtc_ncpus 2, xtc_topology 48, both right.  Any
+	 * container with a CPU limit is in that state, CI included.  So
+	 * under a quota the assertion is that xtc_ncpus equals the QUOTA's
+	 * count (clamped by the list, since the quota may exceed it), which
+	 * is still an equality and still catches a drift in either
+	 * direction.  __os_cpu_quota_ncpus is the same code xtc_ncpus asks,
+	 * not a second reading of cpu.max.
 	 */
-	if (xtc_topology(NULL, 0) != XTC_E_NOSYS)   /* macOS has no topology */
-		munit_assert_int(xtc_topology(NULL, 0), ==, xtc_ncpus());
+	n = xtc_topology(NULL, 0);
+	if (n != XTC_E_NOSYS) {               /* macOS has no topology */
+		quota = __os_cpu_quota_ncpus();
+		if (quota > 0)
+			munit_assert_int(xtc_ncpus(), ==,
+			    quota < n ? quota : n);
+		else
+			munit_assert_int(n, ==, xtc_ncpus());
+	}
 	return MUNIT_OK;
 }
 
