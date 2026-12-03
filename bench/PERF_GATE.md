@@ -83,6 +83,61 @@ qualification those changes moved the same binary's results by up to
 5x on one host.  Building and running both sides on the same host
 cancels them.
 
+## Layout artefact or code regression?
+
+A cell can move with no change to the code on its path.  A
+function's address decides which L1 instruction-cache set its lines
+use, and growth anywhere earlier in the image moves every function
+after it; when more hot lines share one set than the cache has ways,
+they evict each other on every iteration.  2.5's
+micro_proc_send_recv step (709 to 738 ns, 0.5% more instructions)
+was exactly that, and XTC_HOT (src/inc/xtc_int.h) is the fix: it keeps
+the message round trip in one contiguous block.  Before blaming a
+commit for a failing cell, three checks tell the two apart in minutes.
+
+1. Count instructions, then misses.  Run the cell under
+   `perf stat -e instructions,cycles,L1-icache-load-misses` on both
+   sides (or under callgrind for an exact count).  A code regression
+   moves instructions per operation; a layout effect leaves them flat
+   and moves L1i misses per 1000 instructions instead (0.02 to 3.9 in
+   the 2.5 case).
+
+2. Look for one hot set.  Sample the misses precisely and fold the
+   addresses onto the set index (bits 6-11 for a 32 KiB, 8-way, 64-set
+   L1i):
+
+   ```sh
+   perf record -e frontend_retired.l1i_miss:pp -c 503 -- ./bench_micro 1
+   perf script -F ip,sym | awk '{s = int(strtonum("0x" $1) / 64) % 64;
+       n[s]++} END {for (k in n) print n[k], "set", k}' | sort -rn | head
+   ```
+
+   A layout conflict puts most misses in one or two sets (70% in one
+   set in the 2.5 case); a healthy build has none above the noise of
+   the kernel's timer interrupt.  The event name is Intel's; on another
+   core use its precise L1i-miss event.
+
+3. Sweep the layout.  Relink the same library objects with padding:
+   N bytes of never-run code appended to a cold object in the middle
+   of the image (it moves the functions after it relative to those
+   before it), at about eight values of N between 0 and 4 KiB, and
+   measure the cell at each.  A layout effect makes the cell wander
+   across the sweep on BOTH sides, and the base's own range is the
+   comparison that counts: in 2.5 the base ranged 706-734 ns and the
+   candidate 708-733 ns, so the "regression" was one lucky and one
+   unlucky layout.  A code regression shifts the candidate's whole
+   range.
+
+A cross-loop cell can also move by layout through a second route:
+when a loop's iteration slows, two threads contending on one mutex
+fall into its futex slow path more often, and every slow-path wait
+and wake costs a kernel round trip.  Count it with
+`perf stat -e syscalls:sys_enter_futex` per operation.  In 2.5's
+hop_cross_2x64 step the fast and slow builds ran the same instructions
+and differed by 2x in futex calls per hop, all on the receiving
+proc's mailbox lock; an adaptive mailbox lock (src/ptc/proc.c,
+__mbox_lock_init) took those calls to almost none.
+
 ## A measurement-grade host
 
 The gate refuses to run (exit 3) unless:
