@@ -736,6 +736,14 @@ __xproc_fd_sock(int fd)
  * descriptor, which discards the queued message.  Linux and FreeBSD walk
  * every file and need none of this, so elsewhere this returns -1.
  *
+ * What must be anchored is the end whose RECEIVE queue holds the passed
+ * descriptor; anchoring the passer's own end instead does nothing
+ * (measured: 0 of 50 delivered, .agent/p173/upstream/
+ * macos-scm-rights-inflight/fdsock_gc.c mode J).  Each process anchors
+ * the end it holds, because each end receives in one direction: the
+ * parent's for xtc_xproc_parent_send_fd, the child's for
+ * xtc_xproc_send_fd.
+ *
  * A failure is not fatal: the channel works without it and only an
  * early-closed passed socket is at risk, so it is logged and skipped.
  */
@@ -745,8 +753,12 @@ __xproc_gc_anchor(int ch)
 #if defined(__APPLE__)
 	int sv[2];
 
-	if (xtc_inject_check("xproc.gc_anchor.fail") ||
-	    socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+	if (xtc_inject_check("xproc.gc_anchor.fail")) {
+		xtc_logf(XTC_LOG_WARN, "xtc_xproc: no gc anchor for the "
+		    "channel (refused by an injection point)");
+		return -1;
+	}
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
 		xtc_logf(XTC_LOG_WARN, "xtc_xproc: no gc anchor for the "
 		    "channel (socketpair errno {})", errno);
 		return -1;
