@@ -30,12 +30,73 @@ test_ncpus(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(__linux__)
 /*
- * xtc_ncpus counts the USABLE CPUs, so it must not exceed the number the
- * kernel actually lets this thread run on.  It did on FreeBSD inside a
- * cpuset and on illumos inside (or outside) a processor set, where it
- * counted every ONLINE CPU, so a caller that sized a pool by it and then
- * pinned the threads had the pin refused (davros, report 35).
+ * The lowest (which == 0) or highest (which == 1) CPU this process may
+ * run on, or -1 where the platform does not pin.  2.1 has no
+ * xtc_topology to list the usable CPUs, so this asks the kernel one id
+ * at a time, which is the same question.  The cases below pin to it
+ * rather than to CPU 0: CPU 0 is not usable inside a FreeBSD cpuset of
+ * {1,3,5,7} or an illumos processor set of {1,3}, and hardcoding it made
+ * them fail there for the platform's reason rather than the code's.
+ * Linux reads the thread's affinity mask directly instead.
+ */
+static int
+usable_cpu(int which)
+{
+	int cpu, lo = -1, hi = -1, restore = -1;
+
+	for (cpu = 0; cpu < 1024; cpu++) {
+		int rc = __os_thread_set_affinity(cpu);
+
+		if (rc == XTC_E_NOSYS)
+			return -1;
+		if (rc == XTC_OK) {
+			if (lo < 0) {
+				lo = cpu;
+				restore = cpu;
+			}
+			hi = cpu;
+		}
+	}
+	/* Leave the thread where it may run, not on the last id tried. */
+	if (restore >= 0)
+		(void)__os_thread_set_affinity(restore);
+	return which == 0 ? lo : hi;
+}
+#endif
+
+/*
+ * xtc_ncpus counts the USABLE CPUs, so it must EQUAL the number the
+ * kernel actually lets this thread run on.  Both directions matter and
+ * each is a real defect:
+ *
+ *   an OVERCOUNT breaks a caller outright -- it sizes a pool by the
+ *   count and then pins the threads, and the pin is refused.  That was
+ *   report 35: FreeBSD inside a cpuset and illumos inside (or outside)
+ *   a processor set counted every ONLINE CPU.
+ *
+ *   an UNDERCOUNT loses parallelism silently.  The first version of this
+ *   case asserted only `n > usable` and so could not see it, and the
+ *   illumos count did undercount: it walked p_online() under a bound
+ *   taken from the ONLINE cpu count while counting offline CPUs against
+ *   it (P_OFFLINE is 0x0001, a non-negative value, so a ">= 0" test
+ *   passed for one), losing one CPU per offline CPU -- 17 where 18 were
+ *   pinnable, measured on a 20-CPU illumos host with one CPU offline.
+ *
+ * The one legitimate difference is a cgroup v2 CPU QUOTA, which is a
+ * share of TIME over whatever CPUs the process may run on and not a set
+ * of its own: it caps xtc_ncpus while every CPU of the mask stays
+ * pinnable.  Measured on a 48-CPU Linux host under
+ * `systemd-run --user --scope -p CPUQuota=200%`: xtc_ncpus 2, pinnable
+ * 48, both right.  Every container with a CPU limit is in that state,
+ * CI included.  So under a quota the assertion is that xtc_ncpus equals
+ * the QUOTA's count (clamped by what is pinnable, for a quota wider
+ * than the CPUs available), which is still an equality in both
+ * directions.  __os_cpu_quota_ncpus is the same code xtc_ncpus asks,
+ * not a second reading of cpu.max: two derivations of one number
+ * drifting apart is the illumos defect above, and a test that
+ * reimplements what it checks is blind to that whole class.
  *
  * The count is the assertion, not the identities: 2.1 has no
  * xtc_topology to list them.  Unconditional rather than per-platform,
@@ -47,13 +108,17 @@ static MunitResult
 test_ncpus_usable(const MunitParameter p[], void *d)
 {
 	int n = xtc_ncpus(), usable = 0, nosys = 0, cpu, probed = 0;
-	int restore = -1;
+	int restore = -1, quota, want;
 	(void)p; (void)d;
 
 	munit_assert_int(n, >=, 1);
-	/* CPU ids are not dense, so probe a generous range and count the
-	 * ones the kernel takes. */
-	for (cpu = 0; cpu < 1024 && probed < n * 4 + 64; cpu++, probed++) {
+	/*
+	 * Every CPU id the kernel might have, not a multiple of the count:
+	 * the count is what is under test, so bounding the probe by it
+	 * would make an undercount shorten its own check.  1024 is
+	 * CPU_SETSIZE, the widest mask the pin APIs take.
+	 */
+	for (cpu = 0; cpu < 1024; cpu++, probed++) {
 		int rc = __os_thread_set_affinity(cpu);
 		if (rc == XTC_E_NOSYS) {
 			nosys = 1;
@@ -65,16 +130,22 @@ test_ncpus_usable(const MunitParameter p[], void *d)
 				restore = cpu;
 		}
 	}
+	(void)probed;
 	if (nosys)
 		return MUNIT_SKIP;   /* no pinning here: nothing to compare */
 	munit_assert_int(usable, >=, 1);
-	if (n > usable)
-		munit_errorf("xtc_ncpus reports %d CPUs but the kernel "
-		    "accepts a pin to only %d", n, usable);
-	/* Leave the thread on a CPU it may use, not pinned to the last one
-	 * the loop happened to try. */
+	/* Put the thread back before asserting, so a failure does not also
+	 * leave it pinned to the last CPU the loop tried. */
 	if (restore >= 0)
 		(void)__os_thread_set_affinity(restore);
+	quota = __os_cpu_quota_ncpus();
+	want = usable;
+	if (quota > 0 && quota < usable)
+		want = quota;
+	if (n != want)
+		munit_errorf("xtc_ncpus reports %d CPUs but the kernel "
+		    "accepts a pin to %d%s", n, usable,
+		    quota > 0 ? " (and a cgroup quota caps it)" : "");
 	return MUNIT_OK;
 }
 
@@ -152,12 +223,20 @@ test_affinity_hint(const MunitParameter p[], void *d)
 		(void)rc;
 	}
 #else
-	rc = __os_thread_set_affinity(0);
-	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	{
+		int lo = usable_cpu(0), hi = usable_cpu(1);
 
-	/* A CPU index within the machine's count behaves the same. */
-	rc = __os_thread_set_affinity(__os_ncpus() - 1);
-	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+		/* Where nothing pins, CPU 0 is as good a probe as any. */
+		if (lo < 0) {
+			lo = 0;
+			hi = 0;
+		}
+		rc = __os_thread_set_affinity(lo);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+
+		rc = __os_thread_set_affinity(hi);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	}
 #endif
 	return MUNIT_OK;
 }
@@ -227,7 +306,12 @@ test_affinity_enforced(const MunitParameter p[], void *d)
 	return MUNIT_OK;        /* Intel macOS: advisory tag accepted */
 #  endif
 #else
-	munit_assert_int(__os_thread_set_affinity(0), ==, XTC_OK);
+	{
+		int cpu = usable_cpu(0);
+
+		munit_assert_int(__os_thread_set_affinity(cpu < 0 ? 0 : cpu),
+		    ==, XTC_OK);
+	}
 	return MUNIT_SKIP;
 #endif
 }

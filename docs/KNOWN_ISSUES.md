@@ -43,7 +43,7 @@ inherit a descriptor clears the flag itself after the open:
 (through `GetHandleInformation` on Windows, where `FD_CLOEXEC` has no
 meaning).
 
-## FIXED (2.1.10): a fault on a blocking-pool thread writes its crash dump
+## FIXED (2.1.10): a fault on a thread that runs caller code writes its crash dump
 
 Backported from 2.6.0 (davros, report 34).  libxtc creates every thread
 of its own with all signals blocked, which is right for process-directed
@@ -52,12 +52,23 @@ force-delivered with the DEFAULT action: on a thread that never unblocked
 them a `SIGSEGV` killed the process outright and
 `xtc_crash_handler_install`'s handler never ran, so no "xtc fatal signal"
 dump or backtrace was written.  The loop threads have opened them since
-2.2; the blocking pool's workers never did, and a consumer that offloads
-its real work there (a GPU wait, a decode, a third-party library) got no
-diagnosis at all when that work faulted.
+2.2.  Three threads that run the CONSUMER's own code never did, and a
+consumer whose code faults there got no diagnosis at all:
 
-`blk_worker` now opens `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and
-`SIGABRT` at the top of its body, through a new internal helper
+| thread | the caller code it runs |
+|---|---|
+| blocking-pool workers | the `fn` of `xtc_blocking_run` / `_off_loop` (a GPU wait, a decode, a third-party library) |
+| lock-manager deadlock detector | `opts.victim_pick_fn`: in the DEFAULT detect mode (`XTC_LOCK_DETECT_PERIODIC`, what `XTC_LOCKMGR_OPTS_DEFAULT` sets) this thread is itself the caller of `xtc_lockmgr_check_deadlocks`, so the picker runs here |
+| slab PSI listener | the pressure `fn`, after a reap |
+
+The criterion is "does consumer code run on this thread", nothing
+narrower.  The other threads libxtc creates stay blocked because they
+run library code only: the `xtc_app` signal drainer (`xtc_app_shutdown`),
+the `xtc_xproc` parent-gone watcher (`getppid` plus `_Exit`), and the
+macOS kqueue preempt helper (`kevent` plus `pthread_kill`).
+
+All three now open `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and
+`SIGABRT` at the top of their bodies, through a new internal helper
 (`__os_thread_open_fault_signals`) that the loop threads use as well so
 the set cannot drift between them.  **The fault is still not contained**:
 containment is a proc construct (`xtc_fault_guard_install` turns a fault
@@ -70,8 +81,12 @@ a pool thread runs no fiber, and a thread that explicitly arms its own
 timer gets the signal unblocked by `xtc_preempt_arm` itself.
 
 `test_dump`'s `/pool_thread_crash_handler` forks a child that faults
-inside an `xtc_blocking_run_off_loop` fn and requires the dump in its
-stderr.
+inside an `xtc_blocking_run_off_loop` fn and another that faults inside
+a `victim_pick_fn` the detector calls, and requires the dump in each
+child's stderr.  The PSI listener has no in-suite case: real cgroup
+memory pressure cannot be produced on demand from inside the process, so
+the listener thread's own signal mask was measured instead (SIGSEGV
+blocked before the fix, open after, SIGTERM blocked in both).
 
 ## FIXED (2.1.10): `xtc_ncpus` honours a FreeBSD cpuset and an illumos processor set
 
@@ -93,10 +108,43 @@ every CPU) and a process in NO set (which saw CPUs belonging to someone
 else's set) were wrong.  The predicate was verified against
 `processor_bind` over every CPU id in both states.
 
-`test_cpu`'s `/ncpus_usable` case asserts that `xtc_ncpus` never exceeds
-the number of CPUs the kernel accepts a pin to.  2.1 has no
-`xtc_topology`, so the count is the assertion; 2.6 also checks the
-reported CPU identities.
+Two further defects in the same code, found while reviewing the first
+version of this backport:
+
+- The illumos count UNDERCOUNTED whenever a CPU was offline.  It walked
+  `p_online(id, P_STATUS)` and bounded the walk by
+  `sysconf(_SC_NPROCESSORS_ONLN)` -- the ONLINE count -- while counting
+  an offline CPU against that bound, because `P_OFFLINE` is `0x0001`, a
+  non-negative value, and the test was `>= 0`.  So each offline CPU cost
+  one usable CPU: 17 reported where 18 were pinnable, measured on a
+  20-CPU host.  The predicate is now the STATE (`P_ONLINE` or
+  `P_NOINTR`) and the walk's bound is `sysconf(_SC_CPUID_MAX)`, the
+  kernel's own largest CPU id (255 on that host), which also replaces an
+  `n * 4 + 64` guess that would have undercount silently on a host with
+  sparse ids.
+- FreeBSD treated an `ERANGE` from `cpuset_getaffinity` as "no cpuset"
+  and fell back to the whole machine.  `ERANGE` means the mask did not
+  fit the size passed, which happens when the running kernel's `MAXCPU`
+  exceeds the `CPU_SETSIZE` libxtc compiled against; the buffer now
+  doubles until it fits (to at most 1 MiB of mask) and reports failure
+  beyond that rather than a wrong number.  No host here can produce the
+  case, so that path is reasoned from the man page, not measured.
+
+`test_cpu`'s `/ncpus_usable` case asserts that `xtc_ncpus` EQUALS the
+number of CPUs the kernel accepts a pin to.  Equality, not an upper
+bound: the first version asserted only `n > usable` and so could not see
+the undercount above.  The exception is a cgroup v2 CPU quota, which is
+a share of time rather than a set of CPUs and legitimately caps the
+count while every CPU of the mask stays pinnable; under one the
+assertion is against the quota's own figure, read through
+`__os_cpu_quota_ncpus` -- the same code `xtc_ncpus` uses, so the test
+cannot drift from what it checks.  2.1 has no `xtc_topology`, so the
+count is the assertion; 2.6 also checks the reported CPU identities.
+
+`test_cpu`'s `/affinity` and `/affinity_enforced` pinned to CPU 0 on
+every non-Linux platform, which a FreeBSD cpuset of {1,3,5,7} or an
+illumos processor set of {1,3} refuses; they now pin to a CPU the kernel
+accepts.
 
 ## FIXED (2.1.9): `XTC_FS_DIRECT` opened a buffered file on Linux, and the alignment was a constant
 

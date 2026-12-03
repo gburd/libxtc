@@ -36,6 +36,7 @@
 #include "xtc_int.h"
 
 #include <limits.h>   /* PATH_MAX: the cgroup chain's directory names */
+#include <errno.h>    /* ERANGE: a cpuset wider than cpuset_t (FreeBSD) */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -297,6 +298,160 @@ __cgroup_cpu_quota_ncpus(int hw_ncpus)
 #endif /* __linux__ */
 
 /*
+ * PUBLIC: int __os_cpu_usable __P((int *, int));
+ *
+ * The CPUs the calling process may actually run on, as both a COUNT and
+ * an id list.  Returns the count and writes the ids (ascending) into
+ * ids[0..min(count, max)) when ids is non-NULL, so a caller that uses
+ * the list must clamp its loop to max.  Returns -1 where the platform
+ * has no such mechanism, which means "keep your own answer".
+ *
+ * 2.1 has no xtc_topology, so there is only one caller here; the list
+ * half exists so the backport stays identical in behaviour to 2.6's,
+ * where both __os_ncpus and xtc_topology go through this and two
+ * separate derivations of "usable" had drifted apart (2.6's illumos
+ * count walked p_online() and bounded the walk by the ONLINE cpu count
+ * while counting offline CPUs against it, so one offline CPU cost one
+ * usable CPU).  2.1 had the same undercount in __os_ncpus.
+ *
+ * Linux and Windows are not here and keep their own derivations: Linux
+ * intersects the thread's affinity mask with a cgroup quota, and
+ * Windows asks GetSystemInfo.
+ */
+int
+__os_cpu_usable(int *ids, int max)
+{
+#if defined(__FreeBSD__)
+	/*
+	 * CPU_LEVEL_WHICH is the level that answers "what may run now":
+	 * CPU_LEVEL_CPUSET reports the numbered set, which a plain
+	 * `cpuset -l` (a thread mask, no -c) does not change, and
+	 * CPU_LEVEL_ROOT reports the whole machine either way.
+	 * CPU_WHICH_PID with id -1 is this process.
+	 *
+	 * cpuset_getaffinity fails ERANGE when the set does not fit the
+	 * size passed, which happens when the kernel's MAXCPU exceeds the
+	 * CPU_SETSIZE this was compiled against, so the buffer grows
+	 * instead of silently reporting the whole machine.
+	 */
+	cpuset_t one;
+	void *buf = NULL;
+	size_t sz = sizeof one;
+	cpuset_t *set = &one;
+	int i, lim, n = 0;
+
+	CPU_ZERO(&one);
+	while (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, sz,
+	    set) != 0) {
+		if (buf != NULL)
+			__os_free(buf);
+		/* 1 MiB of mask is 8,388,608 CPUs: a kernel that needs more
+		 * is not a host this answer is for. */
+		if (errno != ERANGE || sz >= (1u << 20))
+			return -1;
+		sz *= 2;
+		if (__os_malloc(sz, &buf) != XTC_OK)
+			return -1;
+		memset(buf, 0, sz);
+		set = buf;
+	}
+	lim = (int)(sz * 8);
+	for (i = 0; i < lim; i++)
+		if (CPU_ISSET_S(i, sz, set)) {
+			if (ids != NULL && n < max)
+				ids[n] = i;
+			n++;
+		}
+	if (buf != NULL)
+		__os_free(buf);
+	return n > 0 ? n : -1;
+#elif defined(__sun) || defined(__illumos__)
+	/*
+	 * A CPU is usable when it is ONLINE and in the processor set this
+	 * process is in.  A processor set takes its CPUs out of the default
+	 * set, so the restriction cuts both ways and neither direction was
+	 * handled before (davros, report 35 guessed one of them):
+	 *
+	 *   a process bound into a set (psrset -e) may use only that set's
+	 *   CPUs, yet every online CPU was reported, and
+	 *
+	 *   a process NOT in any set may not use a CPU that belongs to
+	 *   someone ELSE's set, which no count over the online CPUs sees.
+	 *
+	 * So the set predicate is equality of (CPU's set, my set), not
+	 * membership of a set.  Measured against what processor_bind
+	 * accepts, over every CPU, in both states: 0 mismatches of 28
+	 * either way (20 online CPUs, 2 of them in a foreign set).
+	 *
+	 * The online test is the STATE, not ">= 0": P_OFFLINE is 0x0001, a
+	 * non-negative value, so a ">= 0" test counted an offline CPU as
+	 * usable.  The walk's bound is sysconf(_SC_CPUID_MAX), the kernel's
+	 * own largest CPU id (255 on the illumos host measured here), since
+	 * CPU ids are not dense and the count of online CPUs says nothing
+	 * about how high they go.
+	 */
+	psetid_t mine = PS_NONE, of;
+	long idmax = sysconf(_SC_CPUID_MAX);
+	int id, st, n = 0, have_pset;
+
+	if (idmax < 1 || idmax > (1L << 20))
+		return -1;
+	have_pset = pset_bind(PS_QUERY, P_PID, P_MYID, &mine) == 0;
+	for (id = 0; id <= (int)idmax; id++) {
+		st = p_online((processorid_t)id, P_STATUS);
+		if (st != P_ONLINE && st != P_NOINTR)
+			continue;    /* absent, offline, faulted, spare */
+		if (have_pset) {
+			of = PS_NONE;
+			/* A set this process cannot even query is one it
+			 * cannot prove a pin to, so the CPU is dropped. */
+			if (pset_assign(PS_QUERY, (processorid_t)id, &of) != 0 ||
+			    of != mine)
+				continue;
+		}
+		if (ids != NULL && n < max)
+			ids[n] = id;
+		n++;
+	}
+	return n > 0 ? n : -1;
+#else
+	(void)ids;
+	(void)max;
+	return -1;
+#endif
+}
+
+/*
+ * PUBLIC: int __os_cpu_quota_ncpus __P((void));
+ *
+ * The CPU count a cgroup v2 CPU QUOTA caps this process to -- the
+ * ceil(quota/period) of cpu.max, minimised over the cgroup chain -- or
+ * -1 where no quota applies (every level says "max", there is no cgroup
+ * v2, or the platform has no such mechanism).
+ *
+ * A quota is NOT a CPU set: it is a share of time over whatever CPUs
+ * the process may run on, so it caps __os_ncpus while leaving the set of
+ * CPUs the threads run on unchanged, and the two legitimately differ by
+ * it.  Exposed so a caller that compares the pair (test_cpu does) asks
+ * the same code __os_ncpus asks instead of reading cpu.max a second
+ * time, which is how two derivations drift apart -- the defect this
+ * release fixes on illumos.
+ */
+int
+__os_cpu_quota_ncpus(void)
+{
+#if defined(__linux__)
+	/* INT_MAX as the ceiling: the quota alone, unclamped by the CPU
+	 * count, so __os_ncpus can take the minimum itself and a caller
+	 * comparing the pair sees the quota and not an already-folded
+	 * number. */
+	return __cgroup_cpu_quota_ncpus(INT_MAX);
+#else
+	return -1;
+#endif
+}
+
+/*
  * PUBLIC: int __os_ncpus __P((void));
  */
 int
@@ -319,57 +474,25 @@ __os_ncpus(void)
 		if (sched_getaffinity(0, sizeof set, &set) == 0 &&
 		    CPU_COUNT(&set) > 0 && CPU_COUNT(&set) < hw)
 			hw = CPU_COUNT(&set);
-		capped = __cgroup_cpu_quota_ncpus(hw);
-		if (capped > 0)
-			return capped;
+		/* A quota caps the count, so the answer is the smaller of
+		 * the two: the quota is a share of time over the mask's CPUs,
+		 * not a set of its own. */
+		capped = __os_cpu_quota_ncpus();
+		if (capped > 0 && capped < hw)
+			hw = capped;
 	}
-# elif defined(__FreeBSD__)
+# elif defined(__FreeBSD__) || defined(__sun) || defined(__illumos__)
 	{
-		/* The same clamp, through the cpuset API.  sysconf counts
-		 * every ONLINE CPU here, so a process in a cpuset planned
-		 * threads onto CPUs it may not use and xtc_thread_set_cpus
-		 * rightly refused them (davros, report 35).  CPU_LEVEL_WHICH
-		 * is the level that answers "what may run now":
-		 * CPU_LEVEL_CPUSET reports the numbered set, which a plain
-		 * `cpuset -l` (a thread mask, no -c) does not change, and
-		 * CPU_LEVEL_ROOT reports the whole machine either way.
-		 * CPU_WHICH_PID with id -1 is this process. */
-		cpuset_t set;
-		CPU_ZERO(&set);
-		if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
-		        sizeof set, &set) == 0 &&
-		    CPU_COUNT(&set) > 0 && CPU_COUNT(&set) < hw)
-			hw = CPU_COUNT(&set);
-	}
-# elif defined(__sun) || defined(__illumos__)
-	{
-		/* The same clamp, through processor sets.  sysconf counts
-		 * every online CPU, including CPUs in a set this process is
-		 * not in, which it may not run on -- so this gets BOTH
-		 * directions wrong without the check: a process bound into a
-		 * set saw the whole machine, and a process in NO set saw CPUs
-		 * belonging to someone else's set.  A CPU is usable when its
-		 * set is the one this process is in; PS_NONE, the default
-		 * set, included.  Verified against what processor_bind
-		 * accepts, over every CPU, in both states. */
-		psetid_t mine = PS_NONE, of;
-		int id, seen = 0, usable = 0;
-
-		if (pset_bind(PS_QUERY, P_PID, P_MYID, &mine) == 0) {
-			/* CPU ids are not dense, so walk until the online ones
-			 * are accounted for rather than to a fixed bound. */
-			for (id = 0; seen < hw && id < hw * 4 + 64; id++) {
-				if (p_online((processorid_t)id, P_STATUS) < 0)
-					continue;
-				seen++;
-				of = PS_NONE;
-				if (pset_assign(PS_QUERY, (processorid_t)id,
-				        &of) == 0 && of == mine)
-					usable++;
-			}
-			if (usable > 0 && usable < hw)
-				hw = usable;
-		}
+		/* The cpuset (FreeBSD) or processor set (illumos) this
+		 * process is in: sysconf counts every ONLINE CPU, so a
+		 * confined process sized a pool by a number larger than the
+		 * CPUs it could use and pinning those threads failed (davros,
+		 * report 35).  The count can exceed the online count on
+		 * neither platform, so it replaces hw outright rather than
+		 * clamping: a clamp would hide a disagreement. */
+		int usable = __os_cpu_usable(NULL, 0);
+		if (usable > 0)
+			hw = usable;
 	}
 # endif
 	return hw;

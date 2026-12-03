@@ -5,6 +5,8 @@
 .Os
 .Sh NAME
 .Nm __os_ncpus ,
+.Nm __os_cpu_usable ,
+.Nm __os_cpu_quota_ncpus ,
 .Nm __os_ncpus_perf ,
 .Nm __os_ncpus_effic ,
 .Nm __os_numa_nnodes ,
@@ -16,6 +18,10 @@
 .In os_cpu.h
 .Ft int
 .Fn __os_ncpus "void"
+.Ft int
+.Fn __os_cpu_usable "int *ids" "int max"
+.Ft int
+.Fn __os_cpu_quota_ncpus "void"
 .Ft int
 .Fn __os_ncpus_perf "void"
 .Ft int
@@ -55,6 +61,39 @@ or a
 .Sq max
 (unlimited) quota, falls back to the uncapped host count on every
 platform.
+.Pp
+.Fn __os_cpu_usable
+is the derivation of "which CPUs may this process run on" behind
+.Fn __os_ncpus
+on FreeBSD, where it reads the process's cpuset at
+.Dv CPU_LEVEL_WHICH
+and grows the mask on
+.Er ERANGE ,
+and on illumos, where a CPU is usable when it is online
+.Pq Dv P_ONLINE No or Dv P_NOINTR
+and in the processor set the process itself is in.
+It returns the count and, with a non-NULL
+.Fa ids ,
+writes up to
+.Fa max
+ids there in ascending order, so a caller using the list clamps its loop
+to
+.Fa max .
+-1 means the platform has no such mechanism and the caller keeps its own
+answer.
+.Pp
+.Fn __os_cpu_quota_ncpus
+returns the CPU count a cgroup v2 CPU quota caps this process to, or -1
+where no quota applies.
+A quota is a share of TIME over whatever CPUs the process may run on and
+not a set of its own, so it caps
+.Fn __os_ncpus
+while every CPU of the process's mask stays pinnable; it is exposed so a
+caller comparing the two asks the same code
+.Fn __os_ncpus
+asks, rather than reading
+.Pa cpu.max
+a second time.
 .Pp
 .Fn __os_ncpus_perf
 and

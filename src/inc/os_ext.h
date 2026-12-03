@@ -19,6 +19,8 @@ int __os_cond_destroy __P((__os_cond_t *));
 int __os_cond_init __P((__os_cond_t *));
 int __os_cond_signal __P((__os_cond_t *));
 int __os_cond_wait __P((__os_cond_t *, __os_mutex_t *));
+int __os_cpu_quota_ncpus __P((void));
+int __os_cpu_usable __P((int *, int));
 int __os_crypto_aes_gcm_decrypt __P((const uint8_t *, const uint8_t *, const void *, size_t, const void *, size_t, const uint8_t *, void *));
 int __os_crypto_aes_gcm_encrypt __P((const uint8_t *, const uint8_t *, const void *, size_t, const void *, size_t, void *, uint8_t *));
 int __os_crypto_blake3 __P((const void *, size_t, uint8_t *));
