@@ -67,9 +67,9 @@ usable_cpu(int which)
 #endif
 
 /*
- * xtc_ncpus counts the USABLE CPUs, so it must EQUAL the number the
- * kernel actually lets this thread run on.  Both directions matter and
- * each is a real defect:
+ * xtc_ncpus counts the USABLE CPUs, so it must agree with the number the
+ * kernel actually lets this thread run on.  Both directions are real
+ * defects and each has happened:
  *
  *   an OVERCOUNT breaks a caller outright -- it sizes a pool by the
  *   count and then pins the threads, and the pin is refused.  That was
@@ -84,19 +84,33 @@ usable_cpu(int which)
  *   passed for one), losing one CPU per offline CPU -- 17 where 18 were
  *   pinnable, measured on a 20-CPU illumos host with one CPU offline.
  *
- * The one legitimate difference is a cgroup v2 CPU QUOTA, which is a
- * share of TIME over whatever CPUs the process may run on and not a set
- * of its own: it caps xtc_ncpus while every CPU of the mask stays
- * pinnable.  Measured on a 48-CPU Linux host under
- * `systemd-run --user --scope -p CPUQuota=200%`: xtc_ncpus 2, pinnable
- * 48, both right.  Every container with a CPU limit is in that state,
- * CI included.  So under a quota the assertion is that xtc_ncpus equals
- * the QUOTA's count (clamped by what is pinnable, for a quota wider
- * than the CPUs available), which is still an equality in both
- * directions.  __os_cpu_quota_ncpus is the same code xtc_ncpus asks,
- * not a second reading of cpu.max: two derivations of one number
- * drifting apart is the illumos defect above, and a test that
- * reimplements what it checks is blind to that whole class.
+ * How strong the assertion can be depends on whether a pin OUTSIDE the
+ * process's set is refused, which differs by platform and was measured
+ * rather than assumed:
+ *
+ *   illumos refuses it.  processor_bind to a CPU in a foreign processor
+ *   set fails, so the pin probe below is exactly the usable set and the
+ *   assertion is an EQUALITY.  That is also the platform the undercount
+ *   was on, so the guard sits where the bug is.
+ *
+ *   FreeBSD and Linux refuse it only for a process cpuset, not for a
+ *   thread mask.  Under `cpuset -l 1,3,5,7` (no -c) on FreeBSD 15.1 the
+ *   kernel reports 4 CPUs at CPU_LEVEL_WHICH and still accepts a pin to
+ *   all 8, and Linux does the same under taskset.  Both numbers are
+ *   right -- the mask says where the threads WILL run, the pin says what
+ *   the kernel TOLERATES -- so the probe is only an upper bound there
+ *   and the assertion is `n <= pinnable`, the direction that breaks a
+ *   caller.
+ *
+ * A cgroup v2 CPU QUOTA is the remaining wrinkle: it is a share of TIME
+ * over whatever CPUs the process may run on, not a set, so it caps
+ * xtc_ncpus while every CPU of the mask stays pinnable.  Measured on a
+ * 48-CPU Linux host under `systemd-run --user --scope -p CPUQuota=200%`:
+ * xtc_ncpus 2, pinnable 48, both right.  Every container with a CPU
+ * limit is in that state, CI included.  __os_cpu_quota_ncpus is the same
+ * code xtc_ncpus asks, not a second reading of cpu.max: two derivations
+ * of one number drifting apart is the illumos defect above, and a test
+ * that reimplements what it checks is blind to that whole class.
  *
  * The count is the assertion, not the identities: 2.1 has no
  * xtc_topology to list them.  Unconditional rather than per-platform,
@@ -107,7 +121,7 @@ usable_cpu(int which)
 static MunitResult
 test_ncpus_usable(const MunitParameter p[], void *d)
 {
-	int n = xtc_ncpus(), usable = 0, nosys = 0, cpu, probed = 0;
+	int n = xtc_ncpus(), usable = 0, nosys = 0, cpu;
 	int restore = -1, quota, want;
 	(void)p; (void)d;
 
@@ -115,10 +129,10 @@ test_ncpus_usable(const MunitParameter p[], void *d)
 	/*
 	 * Every CPU id the kernel might have, not a multiple of the count:
 	 * the count is what is under test, so bounding the probe by it
-	 * would make an undercount shorten its own check.  1024 is
+	 * would let an undercount shorten its own check.  1024 is
 	 * CPU_SETSIZE, the widest mask the pin APIs take.
 	 */
-	for (cpu = 0; cpu < 1024; cpu++, probed++) {
+	for (cpu = 0; cpu < 1024; cpu++) {
 		int rc = __os_thread_set_affinity(cpu);
 		if (rc == XTC_E_NOSYS) {
 			nosys = 1;
@@ -130,7 +144,6 @@ test_ncpus_usable(const MunitParameter p[], void *d)
 				restore = cpu;
 		}
 	}
-	(void)probed;
 	if (nosys)
 		return MUNIT_SKIP;   /* no pinning here: nothing to compare */
 	munit_assert_int(usable, >=, 1);
@@ -142,19 +155,24 @@ test_ncpus_usable(const MunitParameter p[], void *d)
 	want = usable;
 	if (quota > 0 && quota < usable)
 		want = quota;
+#if defined(__sun) || defined(__illumos__)
+	/* A pin outside the processor set is refused here, so the probe is
+	 * the usable set exactly: both directions. */
 	if (n != want)
 		munit_errorf("xtc_ncpus reports %d CPUs but the kernel "
 		    "accepts a pin to %d%s", n, usable,
 		    quota > 0 ? " (and a cgroup quota caps it)" : "");
+#else
+	/* A thread mask still tolerates a pin outside it, so the probe is
+	 * an upper bound: assert the direction that breaks a caller. */
+	if (n > want)
+		munit_errorf("xtc_ncpus reports %d CPUs but the kernel "
+		    "accepts a pin to only %d%s", n, usable,
+		    quota > 0 ? " (and a cgroup quota caps it)" : "");
+#endif
 	return MUNIT_OK;
 }
 
-/*
- * Perf/efficiency split is internally consistent:
- *   1 <= perf <= total
- *   effic == 0  (symmetric hardware), or
- *   perf + effic == total  (asymmetric: P + E partition the CPUs).
- */
 static MunitResult
 test_perf_effic(const MunitParameter p[], void *d)
 {
