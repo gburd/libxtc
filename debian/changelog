@@ -1,3 +1,29 @@
+libxtc (2.1.10-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: fixes, and one behaviour change.
+    ABI-compatible with 2.0.0 and 2.1.0 to 2.1.9 (abidiff against
+    2.1.9: no change; the same exported symbols; SONAME libxtc.so.2).
+  * Behaviour change: every file descriptor libxtc returns is
+    close-on-exec (xtc_fs_open, xtc_fs_mkstemp, xtc_bdev_open;
+    _O_NOINHERIT on Windows), as sockets always were.  A child process
+    no longer inherits an open file.  A program that relied on a child
+    inheriting one now finds it closed there; clear FD_CLOEXEC with
+    fcntl after the open to keep the old behaviour.  This is in a patch
+    release because an inherited descriptor gives a child read and
+    write access it was never meant to have.
+  * A fault inside caller code on a blocking-pool worker, the lock
+    manager's deadlock detector (it runs the caller's victim picker),
+    or the slab's PSI listener now reaches the crash handler and writes
+    its dump.  Those threads started with every signal blocked, so the
+    kernel killed the process with no dump.
+  * xtc_ncpus honours a FreeBSD cpuset and an illumos processor set:
+    a confined process planned threads onto CPUs it may not use.  A huge
+    CPU quota in a cgroup's cpu.max no longer overflows the count.
+  * Tests: test_cpu passes inside a cpuset and under a cgroup CPU quota;
+    the DST scripts build on illumos.
+
+ -- Greg Burd <greg@burd.me>  Thu, 03 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.9-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: fixes only.  ABI-compatible with

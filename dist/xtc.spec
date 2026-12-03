@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.9
+Version:        2.1.10
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,14 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Thu Dec 03 2026 Greg Burd <greg@burd.me> - 2.1.10-1
+  Every file descriptor libxtc returns is close-on-exec, as sockets
+  always were (a behaviour change: clear FD_CLOEXEC to let a child
+  inherit one).  A fault in caller code on a blocking-pool worker, the
+  lock manager's detector or the PSI listener writes its crash dump.
+  xtc_ncpus honours a FreeBSD cpuset and an illumos processor set, and
+  a huge cgroup CPU quota no longer overflows it.
+
 * Wed Dec 02 2026 Greg Burd <greg@burd.me> - 2.1.9-1
   XTC_FS_DIRECT sets O_DIRECT on Linux with glibc, and
   xtc_fs_dio_align reports the kernel's alignment instead of a
