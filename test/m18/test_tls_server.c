@@ -935,6 +935,57 @@ test_server_bad_cert_path(const MunitParameter params[], void *data)
 }
 
 /* -------------------------------------------------------------------------
+ * test_server_no_cert: a SERVER context with no certificate is accepted
+ * by xtc_tls_ctx_create and xtc_tls_create on every backend, and the
+ * missing certificate fails the HANDSHAKE, with XTC_E_INTERNAL, as any
+ * other hard TLS error does.  wolfSSL refused the xtc_tls_create instead,
+ * with XTC_E_NOMEM, in every build without PSK; the others always
+ * deferred.  The client (which verifies nothing, so only the missing
+ * certificate can fail it) must fail too.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_no_cert(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t  opts;
+    xtc_tls_ctx_t  *ctx = NULL;
+    xtc_tls_t      *tls = NULL;
+    struct client_args ca;
+    pthread_t       tid;
+    int             sv[2];
+    int             rc;
+
+    (void)params;
+    (void)data;
+
+    memset(&opts, 0, sizeof(opts));
+    opts.size = sizeof opts;
+    opts.min_version = XTC_TLS_VER_12;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &opts, &ctx), ==,
+                     XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
+    munit_assert_ptr(xtc_tls_by_fd(sv[0]), ==, tls);
+
+    memset(&ca, 0, sizeof(ca));
+    ca.fd = sv[1];
+    ca.rc = 1;
+    munit_assert_int(pthread_create(&tid, NULL, client_thread, &ca), ==, 0);
+    rc = poll_until_done(tls, sv[0], xtc_tls_handshake, 5000);
+    munit_assert_int(rc, ==, XTC_E_INTERNAL);
+    /* The client's handshake fails once the server end closes. */
+    xtc_tls_destroy(tls);
+    close(sv[0]);
+    pthread_join(tid, NULL);
+    munit_assert_int(ca.rc, !=, 0);
+
+    xtc_tls_ctx_destroy(ctx);
+    close(sv[1]);
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
  * test_server_peer_cert: mutual TLS.  A client that presents a cert with a
  * known CN lets the server read the peer-cert introspection accessors
  * (common name, subject DN, issuer DN, serial).  On a non-OpenSSL backend
@@ -2119,6 +2170,8 @@ static MunitTest tests[] = {
     { "/tls_create_bad_args",  test_server_tls_create_bad_args, suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/bad_cert_path",        test_server_bad_cert_path,       NULL, NULL,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/no_cert",              test_server_no_cert,             suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/pss_channel_binding",  test_server_pss_channel_binding, NULL, NULL,
       MUNIT_TEST_OPTION_NONE, NULL },

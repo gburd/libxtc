@@ -501,7 +501,9 @@ XTC_API int  xtc_tls_session_set(xtc_tls_t *tls, const void *session,
  *	out     On XTC_OK, *out points to the new xtc_tls_t.
  *
  *	After this call the handshake has not yet run; call
- *	xtc_tls_handshake to drive it.
+ *	xtc_tls_handshake to drive it.  A SERVER context with no
+ *	certificate still gets its connection here, and the handshake is
+ *	what fails (XTC_E_INTERNAL), on every backend.
  *
  *	Returns:
  *	  XTC_OK        on success
