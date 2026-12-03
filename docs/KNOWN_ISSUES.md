@@ -812,8 +812,8 @@ byte, so an existing scrape is unchanged.
 once at setup, before the first scrape; changing it under a live
 dashboard reinterprets the series without renaming it.  A histogram
 keeps its own setter (`xtc_metrics_set_scale` refuses one, as it refuses
-a dist, an unregistered handle, and a factor that is not positive and
-finite), and so does a histogram family (`hist_scale`; `scale` on one is
+a dist, an unregistered handle, and a factor outside [1e-300, 1e300]),
+and so does a histogram family (`hist_scale`; `scale` on one is
 `XTC_E_INVAL`).  A family's children have no setter of their own: the
 family's factor is theirs.
 
