@@ -302,6 +302,7 @@ static int dump_waiters;
  * full stderr pipe) still ends in a core. */
 #define DUMP_WAIT_NS (10LL * 1000 * 1000 * 1000)
 
+/* The monotonic clock in ns, or -1 if it cannot be read. */
 static int64_t
 dump_now_ns(void)
 {
@@ -310,7 +311,7 @@ dump_now_ns(void)
 	/* Not __os_clock_mono: that one calls into the simulator, and
 	 * clock_gettime is on the async-signal-safe list. */
 	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)   /* XTC_RAW_OK: signal handler */
-		return 0;
+		return -1;
 	return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
@@ -319,19 +320,19 @@ dump_now_ns(void)
  * thread's re-raise ends the process.  poll() with no descriptors is an
  * async-signal-safe sleep that does not spin a CPU, and the deadline is
  * read from the clock so that an EINTR cannot cut the wait short or
- * stretch it.  If the deadline passes, re-raise this thread's own
- * signal.  The caller returns from the handler only if that raise did
+ * stretch it.  If the deadline passes, or the clock cannot be read,
+ * re-raise this thread's own signal.  The caller returns from the handler only if that raise did
  * (as crash_handler always has): the faulting instruction then runs
  * again under the default action.
  */
 static void
 dump_wait_for_owner(int sig)
 {
-	int64_t deadline;
+	int64_t deadline, now;
 
 	xtc_atomic_fetch_add_i32(&dump_waiters, 1, xtc_mo_relaxed);
 	deadline = dump_now_ns() + DUMP_WAIT_NS;
-	while (dump_now_ns() < deadline)
+	while ((now = dump_now_ns()) >= 0 && now < deadline)
 		(void)poll(NULL, 0, 100);
 	signal(sig, SIG_DFL);
 	raise(sig);
