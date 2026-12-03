@@ -813,12 +813,13 @@ host_wide(const char *host, WCHAR **out)
  * validation, so SChannel checked nothing).  The chain is built from the
  * certificate and the intermediates the server sent (the certificate's
  * own store), for server authentication, against ca_file's certificates
- * when the context has them and the system trust store when not, and the SSL policy then requires a trusted root, every
- * certificate in date, and the server-auth usage; and, when
- * xtc_tls_set_hostname gave a name, that the certificate names it.  With
- * no name the policy is told to skip the name, which is the chain-only
- * check the other backends make.  Revocation is not checked, as on the
- * other backends without crl_file.
+ * when the context has them and the system trust store when not, and
+ * the SSL policy then requires a trusted root, every certificate in
+ * date, and the server-auth usage; and, when xtc_tls_set_hostname gave
+ * a name, that the certificate names it.  With no name the policy is
+ * told to skip the name, which is the chain-only check the other
+ * backends make.  Revocation is not checked, as on the other backends
+ * without crl_file.
  *
  * Note that the chain engine may fetch a missing intermediate or a root
  * the store has not cached yet over the network, synchronously, as
