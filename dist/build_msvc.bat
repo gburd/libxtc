@@ -141,6 +141,18 @@ rem         on pass. ---
 echo [4c/5] cl msvc standalone drivers
 set MSVC_DRV_FAIL=
 for %%T in (test_alarm_shim test_dns_winsock) do call :run_msvc_drv %%T
+rem  test_schannel_sni needs the SChannel backend, which xtc.lib does not
+rem  carry (no TLS backend is wired into this build): build tls_schannel.c
+rem  into the driver.
+cl %CFLAGS% /DXTC_TLS_BACKEND_SCHANNEL /c /Fo:tls_schannel_sni.obj ^
+   "%XTC_SRC%\src\io\tls_schannel.c" > test_schannel_sni.buildlog 2>&1
+if errorlevel 1 (
+  echo   [msvc] test_schannel_sni BUILD FAILED
+  call :dump_log test_schannel_sni.buildlog
+  set MSVC_DRV_FAIL=!MSVC_DRV_FAIL! test_schannel_sni
+) else (
+  call :run_msvc_drv test_schannel_sni "/DXTC_TLS_BACKEND_SCHANNEL tls_schannel_sni.obj secur32.lib"
+)
 if not "!MSVC_DRV_FAIL!"=="" (
   echo   [msvc] FAILING:!MSVC_DRV_FAIL!
   goto :fail
@@ -248,7 +260,8 @@ rem --- :run_msvc_drv <testname>  (build+run one standalone driver from
 rem     test\msvc; appends to MSVC_DRV_FAIL on a build or run failure) ---
 :run_msvc_drv
 set TN=%~1
-cl %CFLAGS% /Fe:%TN%.exe ^
+rem  %~2: extra cl arguments for this driver (defines, objects, libraries).
+cl %CFLAGS% %~2 /Fe:%TN%.exe ^
    "%XTC_SRC%\test\msvc\%TN%.c" ^
    xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib > "%TN%.buildlog" 2>&1
 if errorlevel 1 (

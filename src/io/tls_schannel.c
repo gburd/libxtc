@@ -110,6 +110,8 @@ struct xtc_tls {
 
 	int                       wants_read;
 	int                       wants_write;
+
+	char                     *host;      /* xtc_tls_set_hostname; NULL = none */
 };
 
 /* -------------------------------------------------------------------------
@@ -357,10 +359,9 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 	return XTC_OK;
 }
 
-/* SNI context-selection callback + custom transport + client SNI host:
- * not supported on this backend (see the OpenSSL backend for the full
- * implementation).  Uniform API -> XTC_E_NOSYS, matching the accessor
- * stubs. */
+/* SNI context-selection callback + custom transport: not supported on
+ * this backend (see the OpenSSL backend for the full implementation).
+ * Uniform API -> XTC_E_NOSYS, matching the accessor stubs. */
 int
 xtc_tls_ctx_set_sni_cb(xtc_tls_ctx_t *ctx, xtc_tls_sni_fn cb, void *userdata)
 {
@@ -379,11 +380,41 @@ xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
 	return XTC_E_NOSYS;
 }
 
+/*
+ * Client SNI and the RFC 6125 name check.  SChannel takes both from one
+ * argument, the pszTargetName of InitializeSecurityContext: it sends the
+ * name in the ClientHello's server_name extension and, when it validates
+ * the server's certificate (SCH_CRED_AUTO_CRED_VALIDATION, which a
+ * verifying context sets), it requires the certificate to name that
+ * host.  With no name it sends no SNI and checks the chain only.  So the
+ * name is kept here and handed to every InitializeSecurityContext call
+ * of the handshake.  Like the other backends the name is enforced only
+ * when the context verifies peers, and it must be set before the
+ * handshake starts: SChannel reads it on the first call.
+ */
 int
 xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 {
-	(void)tls; (void)name;
-	return XTC_E_NOSYS;
+	char   *copy = NULL;
+	size_t  len;
+	int     rc;
+
+	if (tls == NULL)
+		return XTC_E_INVAL;
+	if (tls->ctx->role != XTC_TLS_CLIENT)
+		return XTC_OK;   /* no-op on the server side */
+	if (tls->have_sctx)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
+	len = name != NULL ? strlen(name) : 0;
+	if (len != 0) {
+		if ((rc = __os_malloc(len + 1, (void **)&copy)) != XTC_OK)
+			return rc;
+		memcpy(copy, name, len + 1);
+	}
+	if (tls->host != NULL)
+		__os_free(tls->host);
+	tls->host = copy;
+	return XTC_OK;
 }
 
 /* PUBLIC: int __xtc_tls_fd __P((const xtc_tls_t *)); */
@@ -406,6 +437,8 @@ xtc_tls_destroy(xtc_tls_t *tls)
 		__os_free(tls->enc);
 	if (tls->dec != NULL)
 		__os_free(tls->dec);
+	if (tls->host != NULL)
+		__os_free(tls->host);
 	__os_free(tls);
 }
 
@@ -481,7 +514,7 @@ xtc_tls_handshake(xtc_tls_t *tls)
 		} else {
 			ss = InitializeSecurityContextA(&tls->ctx->cred,
 			    tls->have_sctx ? &tls->sctx : NULL,
-			    NULL, req, 0, SECURITY_NATIVE_DREP,
+			    tls->host, req, 0, SECURITY_NATIVE_DREP,
 			    (first ? NULL : &in_desc), 0, &tls->sctx,
 			    &out_desc, &attr, &ts);
 		}
@@ -776,8 +809,8 @@ xtc_tls_shutdown(xtc_tls_t *tls)
 		    &ts);
 	else
 		ss = InitializeSecurityContextA(&tls->ctx->cred, &tls->sctx,
-		    NULL, req, 0, SECURITY_NATIVE_DREP, NULL, 0, &tls->sctx,
-		    &out_desc, &attr, &ts);
+		    tls->host, req, 0, SECURITY_NATIVE_DREP, NULL, 0,
+		    &tls->sctx, &out_desc, &attr, &ts);
 
 	if (ss != SEC_E_OK && ss != SEC_I_CONTINUE_NEEDED &&
 	    ss != SEC_I_CONTEXT_EXPIRED) {
