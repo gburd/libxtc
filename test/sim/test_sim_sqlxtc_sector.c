@@ -23,6 +23,12 @@
  *	the log reader's torn-tail rule cannot tell from a write that never
  *	reached the disk (docs/examples/sqlxtc.md, "The rule's limit").
  *
+ *	The executable defines fsync and fdatasync itself (the real call
+ *	through dlsym, then a report to the model), because the engine syncs
+ *	some files outside xtc_aio (the WAL segment header, the compaction
+ *	file) and the model must see every sync, or its crash would revert
+ *	bytes a device kept (test_sim_sqlxtc_reopen.c, SIM_SECTOR).
+ *
  *	A failing seed prints, before its corpus row, what the last crash
  *	did: each file it decided sectors of, reverted/dirty.
  *
@@ -30,6 +36,8 @@
  */
 #define SIM_SECTOR 1
 #define SIM_PAD    1024
+#ifndef SIM_NAME
 #define SIM_NAME   "crash recovery under the sector crash model"
 #define SIM_TEST   "test_sim_sqlxtc_sector"
+#endif
 #include "test_sim_sqlxtc_reopen.c"
