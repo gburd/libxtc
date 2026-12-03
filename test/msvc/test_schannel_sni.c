@@ -8,11 +8,10 @@
  *	xtc_tls_set_hostname on the SChannel backend sends the name in the
  *	ClientHello's server_name extension, a cleared name sends none, and
  *	the call is refused once the handshake has started.  SChannel takes
- *	the name as InitializeSecurityContext's pszTargetName, which is also
- *	the name it checks the server's certificate against, so this proves
- *	the name reaches the call that enforces it.  The check itself needs
- *	a server certificate SChannel can be given, which this backend does
- *	not load from files yet, so it is not exercised here.
+ *	the name as InitializeSecurityContext's pszTargetName.  The
+ *	certificate's name check needs a server certificate SChannel can be
+ *	given, which this backend does not load from files yet, so it is
+ *	not exercised here.
  *
  *	The peer is a plain loopback socket that reads the client's first
  *	TLS record and parses the ClientHello by hand, so no server side is

@@ -522,10 +522,12 @@ that already has one returns
 .Dv XTC_E_NOSYS
 and the old name stays enforced (use a fresh connection); clearing one
 that never had a name succeeds.  Implemented on the OpenSSL, GnuTLS, wolfSSL and
-mbedTLS backends; before 1.50 only OpenSSL checked the name and the
-others returned
+mbedTLS backends, and since 2.7 on SChannel; before 1.50 only OpenSSL
+checked the name and the others returned
+.Dv XTC_E_NOSYS .
+On SChannel before 2.7 the call returned
 .Dv XTC_E_NOSYS ,
-which SChannel still does.
+and a verifying client failed every handshake.
 .Pp
 .Fn xtc_tls_create_transport "ctx" "transport" "&out"
 wraps the TLS state machine around caller-supplied

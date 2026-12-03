@@ -151,7 +151,7 @@ if errorlevel 1 (
   call :dump_log test_schannel_sni.buildlog
   set MSVC_DRV_FAIL=!MSVC_DRV_FAIL! test_schannel_sni
 ) else (
-  call :run_msvc_drv test_schannel_sni "/DXTC_TLS_BACKEND_SCHANNEL tls_schannel_sni.obj secur32.lib"
+  call :run_msvc_drv test_schannel_sni "/DXTC_TLS_BACKEND_SCHANNEL tls_schannel_sni.obj secur32.lib crypt32.lib"
 )
 if not "!MSVC_DRV_FAIL!"=="" (
   echo   [msvc] FAILING:!MSVC_DRV_FAIL!

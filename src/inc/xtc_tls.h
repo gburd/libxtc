@@ -623,8 +623,8 @@ XTC_API int  xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
  * (chain-only verification).  Must be called before xtc_tls_handshake.
  * Ignored (harmless) on a SERVER connection.  Implemented on the
  * OpenSSL, GnuTLS, wolfSSL and mbedTLS backends (before 1.50 only
- * OpenSSL checked the name; the others returned XTC_E_NOSYS); still
- * XTC_E_NOSYS on SChannel and --with-tls=none.
+ * OpenSSL checked the name; the others returned XTC_E_NOSYS) and since
+ * 2.7 on SChannel; XTC_E_NOSYS with --with-tls=none.
  * ----------------------------------------------------------------------- */
 
 /*

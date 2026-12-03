@@ -23,7 +23,7 @@ records the tested combinations.
 | mbedtls    | tls_mbedtls.c | native mbedTLS API |
 | gnutls     | tls_gnutls.c  | native GnuTLS API |
 | wolfssl    | tls_wolfssl.c | native wolfSSL API |
-| schannel   | tls_schannel.c | Windows SSPI; compile-only |
+| schannel   | tls_schannel.c | Windows SSPI; client run by hand, not in CI |
 | none       | tls_none.c    | XTC_E_NOSYS stubs |
 
 ## OpenSSL-API source compatibility
@@ -65,7 +65,7 @@ as of 2.5.0, and a SKIP is named rather than counted as a pass.
 | mbedTLS 3.x         |  OK   |     --     |     --     |  as of 2.4  |  as of 2.4 | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
 | GnuTLS 3.x          |  OK   |     --     |     --     |  as of 2.4  |  as of 2.4 | native backend |
 | wolfSSL 5.7.2       |  OK   |     --     |     --     |  as of 2.4  |  as of 2.4 | native backend; its session cache is ON by default and 2.5.0 turns it off explicitly |
-| SChannel (Windows)  | compile-only | -- | -- | -- | -- | written to the seam; not runtime-verified (no Windows host) |
+| SChannel (Windows)  |  OK   | -- | -- | -- | -- | the m18 suites do not run (below) |
 
 The three OpenSSL-API rows were run on 2026-12-01 against the versions
 named.  mbedTLS, GnuTLS and wolfSSL were last run in full at 2.4; their
@@ -112,6 +112,20 @@ peer-name check.  `X509_VERIFY_PARAM_set1_ip(vp, NULL, 0)` returns 0
 there where OpenSSL returns 1, and it sets the parameters' `poisoned`
 flag, which fails every later `X509_verify_cert` with
 `X509_V_ERR_INVALID_CALL`.  Also fixed in 2.5.0.
+
+### SChannel
+
+The MSVC gate (`dist/build_msvc.bat`) builds `tls_schannel.c` into one
+driver, `test/msvc/test_schannel_sni.c`, which checks that
+`xtc_tls_set_hostname` puts the name in the ClientHello.  Its library
+has no TLS backend, so the m18 suites do not run on Windows.  The
+client's handshake, its record layer, and its certificate check were
+run by hand for 2.7 on Windows Server 2025 against public HTTPS servers:
+the right name connects, a wrong name is refused, no name checks the
+chain only, and expired, wrong-host, self-signed and untrusted-root
+certificates are refused (KNOWN_ISSUES, "a verifying SChannel client
+failed every handshake").  The server side has never run: it does not
+load `cert_file` / `key_file`, and `ca_file` is ignored.
 
 All listed backends except SChannel are runtime-verified on Linux/Nix.
 Dedicated CI jobs (`tls-backends`) re-build and re-run the suite on

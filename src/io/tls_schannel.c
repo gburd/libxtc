@@ -17,13 +17,10 @@
  *	XTC_E_*.
  *
  *	NOTE: This file builds on Windows (MSVC or mingw with
- *	-lsecur32 -lcrypt32) but has NOT been run on a live Windows host
- *	from this project's CI; it is COMPILE-VERIFIED ONLY, the same
- *	posture as src/io/io_aix.c and src/io/io_iocp.c.  Structural
- *	correctness was reviewed against Microsoft's SSPI / SChannel
- *	documentation (AcquireCredentialsHandle, InitializeSecurityContext,
- *	AcceptSecurityContext, EncryptMessage, DecryptMessage).  See
- *	docs/tls-matrix.md for the verification status.
+ *	-lsecur32 -lcrypt32).  The client handshake and its certificate
+ *	check have been run by hand against public servers on Windows
+ *	Server 2025; no CI job runs this backend, and the server side has
+ *	not run.  See docs/tls-matrix.md for the verification status.
  *
  *	Non-blocking discipline:
  *
@@ -76,10 +73,17 @@
 #include <sspi.h>
 #include <schannel.h>
 #include <security.h>
+#include <wincrypt.h>
 
 #include <string.h>
 
 #define XTC_SCH_IO_BUFSZ  (16 * 1024 + 512)   /* one TLS record + headroom */
+
+/* The SSL chain policy's "do not check the name" flag lives in
+ * wininet.h and winhttp.h, which this file has no other use for. */
+#ifndef SECURITY_FLAG_IGNORE_CERT_CN_INVALID
+#define SECURITY_FLAG_IGNORE_CERT_CN_INVALID 0x00001000
+#endif
 
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
@@ -112,6 +116,7 @@ struct xtc_tls {
 	int                       wants_write;
 
 	char                     *host;      /* xtc_tls_set_hostname; NULL = none */
+	int                       refused;   /* the server's certificate failed */
 };
 
 /* -------------------------------------------------------------------------
@@ -297,12 +302,20 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	 * normally configured by enumerating the Windows certificate
 	 * store; the file-based cert_file/key_file/ca_file inputs would
 	 * be imported via CertCreateCertificateContext on a real run.
-	 * The flags below reproduce the OpenSSL backend's verify policy:
-	 * with verify_peer off, suppress automatic credential validation.
+	 *
+	 * A verifying client does not let SChannel validate the server:
+	 * it checks the chain itself once the handshake completes
+	 * (verify_server_chain).  SChannel's own validation
+	 * (SCH_CRED_AUTO_CRED_VALIDATION) cannot check the chain alone:
+	 * with no target name it fails every handshake with
+	 * SEC_E_WRONG_PRINCIPAL, so it cannot give the chain-only check a
+	 * client with no xtc_tls_set_hostname name asks for.
 	 */
 	if (!c->verify_peer)
 		sc.dwFlags |= SCH_CRED_MANUAL_CRED_VALIDATION |
 		              SCH_CRED_NO_DEFAULT_CREDS;
+	else if (role == XTC_TLS_CLIENT)
+		sc.dwFlags |= SCH_CRED_MANUAL_CRED_VALIDATION;
 	else
 		sc.dwFlags |= SCH_CRED_AUTO_CRED_VALIDATION;
 
@@ -381,16 +394,15 @@ xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
 }
 
 /*
- * Client SNI and the RFC 6125 name check.  SChannel takes both from one
- * argument, the pszTargetName of InitializeSecurityContext: it sends the
- * name in the ClientHello's server_name extension and, when it validates
- * the server's certificate (SCH_CRED_AUTO_CRED_VALIDATION, which a
- * verifying context sets), it requires the certificate to name that
- * host.  With no name it sends no SNI and checks the chain only.  So the
- * name is kept here and handed to every InitializeSecurityContext call
- * of the handshake.  Like the other backends the name is enforced only
- * when the context verifies peers, and it must be set before the
- * handshake starts: SChannel reads it on the first call.
+ * Client SNI and the RFC 6125 name check.  The name is kept here and
+ * handed to every InitializeSecurityContext call of the handshake as
+ * its pszTargetName, which SChannel sends in the ClientHello's
+ * server_name extension; with no name it sends none.  The name check
+ * itself is verify_server_chain's, after the handshake: the certificate
+ * must name this host, or with no name only the chain is checked.  Like
+ * the other backends the name is enforced only when the context
+ * verifies peers, and it must be set before the handshake starts:
+ * SChannel reads it on the first call.
  */
 int
 xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
@@ -442,6 +454,107 @@ xtc_tls_destroy(xtc_tls_t *tls)
 	__os_free(tls);
 }
 
+/*
+ * The host name as the UTF-16 string the chain policy takes.  *out is
+ * NULL when no name is set.
+ */
+static int
+host_wide(const char *host, WCHAR **out)
+{
+	WCHAR *w;
+	int    n, rc;
+
+	*out = NULL;
+	if (host == NULL)
+		return XTC_OK;
+	n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, host, -1,
+	    NULL, 0);
+	if (n <= 0)
+		return XTC_E_INVAL;
+	if ((rc = __os_malloc((size_t)n * sizeof(WCHAR), (void **)&w)) !=
+	    XTC_OK)
+		return rc;
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, host, -1, w,
+	    n) != n) {
+		__os_free(w);
+		return XTC_E_INVAL;
+	}
+	*out = w;
+	return XTC_OK;
+}
+
+/*
+ * A verifying client's check of the server's certificate, run once
+ * SChannel has completed the handshake (the credential asks for manual
+ * validation, so SChannel checked nothing).  The chain is built from the
+ * certificate and the intermediates the server sent (the certificate's
+ * own store), against the default trust store, for server
+ * authentication, and the SSL policy then requires a trusted root, every
+ * certificate in date, and the server-auth usage; and, when
+ * xtc_tls_set_hostname gave a name, that the certificate names it.  With
+ * no name the policy is told to skip the name, which is the chain-only
+ * check the other backends make.  Revocation is not checked, as on the
+ * other backends without crl_file.
+ *
+ * Note that the chain engine may fetch a missing intermediate or a root
+ * the store has not cached yet over the network, synchronously, as
+ * SChannel's own validation would have.
+ *
+ * Returns XTC_OK when the certificate passes.  Any other code refuses
+ * it, and the handshake then fails with XTC_E_INTERNAL, the code every
+ * backend gives a failed verification.
+ */
+static int
+verify_server_chain(struct xtc_tls *t)
+{
+	PCCERT_CONTEXT                   cert = NULL;
+	PCCERT_CHAIN_CONTEXT             chain = NULL;
+	CERT_CHAIN_PARA                  cp;
+	CERT_CHAIN_POLICY_PARA           pp;
+	CERT_CHAIN_POLICY_STATUS         ps;
+	SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl;
+	LPSTR                            usage = szOID_PKIX_KP_SERVER_AUTH;
+	WCHAR                           *wname = NULL;
+	int                              rc;
+
+	if (QueryContextAttributes(&t->sctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT,
+	    (void *)&cert) != SEC_E_OK || cert == NULL)
+		return XTC_E_INTERNAL;   /* no certificate: refuse */
+	if ((rc = host_wide(t->host, &wname)) != XTC_OK)
+		goto done;
+
+	memset(&cp, 0, sizeof(cp));
+	cp.cbSize = sizeof(cp);
+	cp.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+	cp.RequestedUsage.Usage.cUsageIdentifier = 1;
+	cp.RequestedUsage.Usage.rgpszUsageIdentifier = &usage;
+	rc = XTC_E_INTERNAL;
+	if (!CertGetCertificateChain(NULL, cert, NULL, cert->hCertStore, &cp,
+	    0, NULL, &chain))
+		goto done;
+
+	memset(&ssl, 0, sizeof(ssl));
+	ssl.cbStruct = sizeof(ssl);
+	ssl.dwAuthType = AUTHTYPE_SERVER;
+	ssl.fdwChecks = wname != NULL ? 0 : SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+	ssl.pwszServerName = wname;
+	memset(&pp, 0, sizeof(pp));
+	pp.cbSize = sizeof(pp);
+	pp.pvExtraPolicyPara = &ssl;
+	memset(&ps, 0, sizeof(ps));
+	ps.cbSize = sizeof(ps);
+	if (CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain,
+	    &pp, &ps) && ps.dwError == 0)
+		rc = XTC_OK;
+done:
+	if (chain != NULL)
+		CertFreeCertificateChain(chain);
+	if (wname != NULL)
+		__os_free(wname);
+	CertFreeCertificateContext(cert);
+	return rc;
+}
+
 /* -------------------------------------------------------------------------
  * Handshake state machine.
  *
@@ -471,11 +584,13 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	if (tls->established)
 		return XTC_OK;
+	if (tls->refused)
+		return XTC_E_INTERNAL;
 
 	req = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT |
 	      ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY |
 	      ISC_REQ_STREAM;
-	if (!tls->ctx->verify_peer)
+	if (tls->ctx->role == XTC_TLS_CLIENT || !tls->ctx->verify_peer)
 		req |= ISC_REQ_MANUAL_CRED_VALIDATION;
 
 	first = !tls->have_sctx;
@@ -540,6 +655,12 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 		switch (ss) {
 		case SEC_E_OK:
+			if (tls->ctx->role == XTC_TLS_CLIENT &&
+			    tls->ctx->verify_peer &&
+			    verify_server_chain(tls) != XTC_OK) {
+				tls->refused = 1;
+				return XTC_E_INTERNAL;
+			}
 			if (QueryContextAttributes(&tls->sctx,
 			    SECPKG_ATTR_STREAM_SIZES, &tls->sizes) != SEC_E_OK)
 				return XTC_E_INTERNAL;
@@ -576,6 +697,10 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 	*out_n           = 0;
 	tls->wants_read  = 0;
 	tls->wants_write = 0;
+	/* No data moves before the handshake completes, nor after a
+	 * refused certificate, whose SChannel context is complete. */
+	if (!tls->established)
+		return XTC_E_INTERNAL;
 
 	/* Serve any leftover plaintext from a prior DecryptMessage first. */
 	if (tls->dec_len > tls->dec_off) {
@@ -684,6 +809,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 	*out_n           = 0;
 	tls->wants_read  = 0;
 	tls->wants_write = 0;
+	if (!tls->established)
+		return XTC_E_INTERNAL;   /* as in xtc_tls_read */
 
 	/* Cap one EncryptMessage to the negotiated maximum record body. */
 	plain = (unsigned long)buflen;

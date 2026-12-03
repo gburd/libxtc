@@ -6,6 +6,40 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0, 2.1.11): a verifying SChannel client failed every handshake
+
+Since 1.51 an SChannel (Windows) CLIENT verifies the server by default,
+as on the other backends, and since then every such client failed every
+handshake with `XTC_E_INTERNAL`, against every server.  The backend let
+SChannel validate the server's certificate itself
+(`SCH_CRED_AUTO_CRED_VALIDATION`), and that validation refuses a
+connection made with no target name (`SEC_E_WRONG_PRINCIPAL`), while
+the backend passed none: it had no `xtc_tls_set_hostname` until 2.7.
+Only a client that turned verification off could connect.
+
+A verifying client now asks SChannel not to validate and checks the
+certificate itself once the handshake completes: it builds the chain
+against the Windows trust store and applies the SSL policy, which
+requires a trusted root, certificates in date, and the server-auth
+usage, and that the certificate names the host given to
+`xtc_tls_set_hostname`; with no name it checks the chain only, as the
+other backends do.  A refused certificate fails the handshake with
+`XTC_E_INTERNAL`, and the connection's later reads, writes and
+handshakes return the same.
+
+Measured on Windows Server 2025 against public HTTPS servers: with no
+name, a connection to each of four well-known servers failed before and
+succeeds after; with the right name it succeeds, and with a wrong name
+it is refused, before and after; and an expired certificate, a
+certificate for a different host, a self-signed certificate and one from
+an untrusted root are refused with and without a name.  Two things
+behave as the platform does rather than as OpenSSL does: a server that
+leaves out an intermediate certificate still verifies, because the
+Windows chain engine fetches the missing one from the address in the
+certificate, and a revoked certificate is not refused, because no
+backend checks revocation without `crl_file`.
+
+---
 ## FIXED (2.7.0, 2.1.11): a wolfSSL server with no certificate fails at the handshake, like the others
 
 A SERVER context created without `cert_file` and `key_file` cannot
@@ -4748,8 +4782,9 @@ Fixed in 1.50 (PLAN.md 19.27.6-19.27.8):
   sends (2711c82).
 
 SChannel (Windows) applies the same client verify default since 1.51
-(in 1.50 a zeroed opts there still verified nothing).  Still open:
-SChannel does not implement `xtc_tls_set_hostname` (`XTC_E_NOSYS`).
+(in 1.50 a zeroed opts there still verified nothing), but until 2.7.0
+and 2.1.11 such a client failed every handshake (see the FIXED (2.7.0,
+2.1.11) entry).  Since 2.7 SChannel implements `xtc_tls_set_hostname`.
 wolfSSL refuses to create a SERVER connection from a context with no
 certificate (`xtc_tls_create` returns `XTC_E_NOMEM`); the other backends
 defer that error to the handshake.

@@ -11,8 +11,9 @@ same async, single-threaded event-loop discipline as the rest of xtc.
 A single internal `xtc_tls` seam fronts several configure-time-selected
 backends.  Verified backends (test/m18 tls_server + tls_client pass):
 OpenSSL, LibreSSL, mbedTLS, GnuTLS, and wolfSSL.  An SChannel (Windows
-SSPI) backend is written to the same seam but is compile-only -- not
-yet runtime-verified, awaiting a Windows host.  Select with
+SSPI) backend is written to the same seam; its client has been run by
+hand against public servers, its server side has not run, and no m18
+suite runs on it (docs/tls-matrix.md).  Select with
 `configure --with-tls=openssl|libressl|mbedtls|gnutls|wolfssl|schannel|auto|none`.
 See docs/tls-matrix.md for the per-backend / per-version matrix.
 
@@ -31,7 +32,8 @@ works identically across the backends below:
 - **mbedTLS** -- implemented, verified.
 - **GnuTLS** -- implemented, verified.
 - **wolfSSL** -- implemented, verified.
-- **SChannel** (Windows native) -- implemented, compile-only.
+- **SChannel** (Windows native): implemented; the client run by
+  hand, the server never run.
 
 BoringSSL builds through the OpenSSL-API backend; a macOS Network
 framework backend is not implemented.
