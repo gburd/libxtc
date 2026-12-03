@@ -1,3 +1,32 @@
+libxtc (2.6.0-1) unstable; urgency=medium
+
+  * MINOR release on 2.x: new API, fixes, and one behaviour change.
+    SONAME stays libxtc.so.2.  The library exports 2.5.0's functions,
+    each at its old version node, plus 1 new one in a new XTC_2.6 node;
+    none was removed (abidiff against v2026.12.02: status 4, 0 removed,
+    1 added, 3 changed, each an append to a size-first struct).
+  * New API (XTC_2.6): xtc_metrics_set_scale and
+    xtc_metric_family_opts_t.scale, an exposition factor for counters
+    and gauges (a counter kept in ns renders as Prometheus seconds).
+  * xtc_par: an opt-in contended poll window (xtc_par_opts_t.contended_ns
+    and .spin_contended_ns, off by default) and two counters in
+    xtc_par_stats_t (preempts, windows) that say whether a pool's cores
+    are shared.
+  * Behaviour change: every file descriptor libxtc returns is
+    close-on-exec (xtc_fs_open, xtc_fs_mkstemp, xtc_aio_open,
+    xtc_bdev_open; _O_NOINHERIT on Windows).  A caller that wants a
+    child to inherit one clears FD_CLOEXEC itself.
+  * Fixes: a fault on an xtc_par, blocking-pool, RCU reclaimer, lock
+    manager detector, or PSI listener thread now reaches the crash
+    handler and writes its dump; xtc_ncpus and xtc_topology honour a
+    FreeBSD cpuset and an illumos processor set, and agree on illumos
+    with a CPU offline.
+  * This ABI level ships first as a development release from main
+    (CalVer vYYYY.MM.DD, a pre-release); no package is built for a
+    development release.
+
+ -- Greg Burd <greg@burd.me>  Thu, 03 Dec 2026 12:00:00 -0500
+
 libxtc (2.5.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x: new API and fixes.  SONAME stays

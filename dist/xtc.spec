@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.5.0
+Version:        2.6.0
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,18 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Thu Dec 03 2026 Greg Burd <greg@burd.me> - 2.6.0-1
+- MINOR on 2.x; SONAME libxtc.so.2, 1 new export in XTC_2.6, none
+  removed.  New: xtc_metrics_set_scale and a family scale, an
+  exposition factor for counters and gauges; an opt-in contended poll
+  window for xtc_par, with counters that say whether its cores are
+  shared.  Changed: every file descriptor libxtc returns is
+  close-on-exec.  Fixed: a fault on a library thread that runs caller
+  code writes its crash dump; xtc_ncpus and xtc_topology honour a
+  FreeBSD cpuset and an illumos processor set.  This ABI level ships
+  first as a development release from main (CalVer vYYYY.MM.DD, a
+  pre-release); no RPM is built for a development release.
+
 * Wed Dec 02 2026 Greg Burd <greg@burd.me> - 2.5.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, 15 new exports in XTC_2.5, none
   removed.  New: a descriptor with an xproc message, and forwarding
