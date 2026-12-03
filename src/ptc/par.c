@@ -444,8 +444,8 @@ par_budget(const struct xtc_par *p, int64_t now)
  * Two gaps and not one because a window costs its whole length of short
  * polls, so an isolated gap must not buy one: an idle host produces
  * them (an interrupt, a kernel thread, another process waking once),
- * and on one idle 32-vCPU c7i that cost 14% of runs 16% of their
- * throughput.
+ * and on one idle 32-vCPU x86-64 host that cost 14% of runs 16% of
+ * their throughput.
  *
  * The pair's interval is a BAND, not a ceiling, and the measurement is
  * what forced that.  A single 2 ms stray burst on a pool CPU is
@@ -521,7 +521,7 @@ par_preempted(struct xtc_par *p, int64_t now)
  * something else, and the thread that lost it is usually the one whose
  * next done() check succeeds (it comes back to a dispatch that was
  * published while it was off the core), so a check only on the timeout
- * path sees almost none of them -- measured on a 32-vCPU c7i with a busy
+ * path sees almost none of them -- measured on a 32-vCPU x86-64 host with a busy
  * loop pinned to a pool CPU, 0 of 2000 dispatches, where the gaps
  * themselves happen hundreds of times.  Reading it on the way out costs
  * one clock read per poll that lasted longer than PAR_POLLS, which is

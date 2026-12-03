@@ -204,8 +204,8 @@ typedef struct xtc_par_stats {
 	 * number of times the trigger ARMED, i.e. saw two gaps close
 	 * enough together to mean a competitor rather than a stray.
 	 * Nonzero means the pool lost a core repeatedly, and the rate
-	 * (windows per second of run time) is how hard: on a 32-vCPU c7i a
-	 * pool sharing one core with a busy process reached about 24 a
+	 * (windows per second of run time) is how hard: on a 32-vCPU
+	 * x86-64 host a pool sharing one core with a busy process reached about 24 a
 	 * second, against 0.3 on an idle one with a stray burst injected
 	 * every 1.1 s.  Note that it counts armings and not windows opened
 	 * from a closed state, which would saturate at one per window's

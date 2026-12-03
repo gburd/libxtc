@@ -691,7 +691,7 @@ The trigger cannot tell a shared core from a stray gap well enough for
 the window to be free, and the cost of being wrong is the window's whole
 length of short polls.
 
-Measured on a 32-vCPU c7i (Linux 6.12), 8 pinned workers, 8 chunks per
+Measured on a 32-vCPU x86-64 host (Linux 6.12), 8 pinned workers, 8 chunks per
 worker, gaps of 4 us with one in three drawn from [32, 256] us, `spin_ns`
 300 us, in an ABBA block design against the same pool with the window
 off (medians, dispatches per second; `bench/bench_par_contended.c`,

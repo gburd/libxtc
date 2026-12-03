@@ -866,7 +866,7 @@
  * 217 PAR_CONTENDED_HAIRTRIGGER: the window opens on the FIRST gap a
  * poller sees, with no second one to confirm the core is really shared.
  * An idle host's stray gaps (an interrupt, a kernel thread) then buy a
- * whole window of short polls each: measured on an idle 32-vCPU c7i,
+ * whole window of short polls each: measured on an idle 32-vCPU x86-64 host,
  * one run in seven opened a window for nothing and lost 16% of its
  * throughput (test_sim_par: "one gap opened a window").
  */

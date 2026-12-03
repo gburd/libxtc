@@ -330,7 +330,7 @@ with
 .Pa bench/stray.c
 and
 .Pa scripts/par-window-ab.sh .
-On a 32-vCPU c7i (Xeon, Linux 6.12), 8 pinned workers, dispatches split
+On a 32-vCPU x86-64 host (Linux 6.12), 8 pinned workers, dispatches split
 into 8 chunks per worker, gaps between dispatches of 4 us with one in
 three drawn from [32, 256] us, and
 .Va spin_ns
