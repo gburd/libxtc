@@ -850,23 +850,35 @@ xtc_sim_io_stale_enable(unsigned pct_per_1000)
 	xtc_atomic_store_i32(&g_stale_pct, (int)pct_per_1000, xtc_mo_release);
 }
 
-/* PUBLIC: void __xtc_sim_io_stale_record __P((int, uint64_t, const void *, int)); */
+/*
+ * PUBLIC: void __xtc_sim_io_stale_record __P((int, uint64_t, int));
+ *
+ * Before a write of len bytes at off on fd, record the bytes it is about
+ * to overwrite (up to XTC_SIM_STALE_MAXLEN), so a later stale read can
+ * return them.  They are read from fd straight into the ring's slot,
+ * under its lock: a caller-side copy needed a 4 KiB buffer on the
+ * writing fiber's stack.  Nothing is read or recorded unless stale
+ * injection is armed, or when the read gets nothing.
+ */
 void
-__xtc_sim_io_stale_record(int fd, uint64_t off, const void *buf, int len)
+__xtc_sim_io_stale_record(int fd, uint64_t off, int len)
 {
+	ssize_t n;
 	int h, cp;
 	if (xtc_atomic_load_i32(&g_stale_pct, xtc_mo_acquire) <= 0 ||
-	    !__xtc_sim_active() || buf == NULL || len <= 0)
+	    !__xtc_sim_active() || len <= 0)
 		return;
 	cp = len < XTC_SIM_STALE_MAXLEN ? len : XTC_SIM_STALE_MAXLEN;
 	(void)pthread_mutex_lock(&g_stale_lock);
 	h = xtc_atomic_load_i32(&g_stale_head, xtc_mo_relaxed);
-	g_stale[h].fd = fd;
-	g_stale[h].off = off;
-	g_stale[h].len = cp;
-	memcpy(g_stale[h].buf, buf, (size_t)cp);
-	xtc_atomic_store_i32(&g_stale_head, (h + 1) % XTC_SIM_STALE_RING,
-	    xtc_mo_relaxed);
+	n = pread(fd, g_stale[h].buf, (size_t)cp, (off_t)off); /* XTC_BLOCKING_OK: sim snapshot */
+	if (n > 0) {
+		g_stale[h].fd = fd;
+		g_stale[h].off = off;
+		g_stale[h].len = (int)n;
+		xtc_atomic_store_i32(&g_stale_head,
+		    (h + 1) % XTC_SIM_STALE_RING, xtc_mo_relaxed);
+	}
 	(void)pthread_mutex_unlock(&g_stale_lock);
 }
 

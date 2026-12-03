@@ -63,8 +63,7 @@ XTC_API int      __xtc_sim_io_corrupt_active(void);
 XTC_API int      __xtc_sim_io_torn_prefix(int full_len);
 XTC_API int      __xtc_sim_io_flip_byte(int len);
 XTC_API int      __xtc_sim_io_enospc(void);
-XTC_API void     __xtc_sim_io_stale_record(int fd, uint64_t off,
-                     const void *buf, int len);
+XTC_API void     __xtc_sim_io_stale_record(int fd, uint64_t off, int len);
 XTC_API int      __xtc_sim_io_stale_read(int fd, uint64_t off, void *buf,
                      int len);
 XTC_API void     __xtc_sim_io_wb_wrote(int fd, uint64_t end_off);

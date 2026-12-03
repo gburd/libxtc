@@ -578,16 +578,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		 * (about-to-be-superseded) bytes at this offset into the ring,
 		 * so a later seeded stale read can return this now-prior
 		 * version.  Cheap no-op unless stale injection is armed. */
-		{
-			unsigned char old[4096];
-			int want = (int)a->len < (int)sizeof old ?
-			    (int)a->len : (int)sizeof old;
-			ssize_t on = pread(a->fd, old, (size_t)want,
-			    (off_t)a->off);  /* XTC_BLOCKING_OK: sim snapshot */
-			if (on > 0)
-				__xtc_sim_io_stale_record(a->fd, a->off, old,
-				    (int)on);
-		}
+		__xtc_sim_io_stale_record(a->fd, a->off, (int)a->len);
 		/* Torn write: persist only a seeded prefix of the buffer but
 		 * still report FULL success -- exactly a torn page.  Untorn
 		 * (the default) writes the whole buffer.  Reporting a->len
