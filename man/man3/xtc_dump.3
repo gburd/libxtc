@@ -145,6 +145,22 @@ primitives -- but the proc/loop walk is attempted best-effort and may
 block if the fault happened while a loop lock was held.  A hung
 handler still leaves the banner and backtrace, and the re-raised
 signal still yields a core.
+.Pp
+When several threads fault at once (a bad index in a data-parallel
+kernel faults on every
+.Xr xtc_par 3
+worker), the first one writes the dump and the others wait in the
+handler for its re-raise to end the process; the dump ends with a line
+counting the threads that were waiting by then.  The wait is bounded:
+a thread that has waited 10 seconds re-raises its own signal, so a
+dump that hangs still ends in a core whenever a second thread
+faulted.  A second fatal signal on the thread that is writing the
+dump (a fault inside the dump, an
+.Xr abort 3 )
+ends the process at once.  A fault on a thread that blocks the fault
+signals never reaches the handler: the kernel's default action kills
+the process at once and cuts a dump another thread is writing
+.Pq libxtc's own threads keep them open .
 .Sh PORTABILITY
 The C backtrace uses the
 .Fn __os_backtrace
@@ -191,6 +207,10 @@ XTC_ASSERT_F(pin > 0, "unfix underflow: frame=%ld", (long)idx);
 .Xr xtc_proc 3 ,
 .Xr xtc_loop 3 ,
 .Xr xtc_slab 3
+.Sh HISTORY
+In 2.7 and 2.1.11 a thread that faults while another writes the dump
+began to wait for it; before, it ended the process with the default
+action and the dump stopped after its banner.
 .Sh AUTHORS
 The
 .Nm xtc

@@ -5336,7 +5336,10 @@ static const int __fault_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
  */
 static struct sigaction __fault_prev[XTC_NFAULT_SIGNALS];
 static pthread_mutex_t __fault_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile sig_atomic_t __fault_escalating;
+/* Per thread: only a fault inside the displaced handler on the SAME
+ * thread must skip it.  Another thread's fault reaches it as well (the
+ * crash handler makes it wait for the first thread's dump). */
+static XTC_THREAD_LOCAL volatile sig_atomic_t __fault_escalating;
 
 static int
 __fault_sig_index(int sig)
@@ -5353,8 +5356,8 @@ __fault_sig_index(int sig)
  * with the default action (so a core is produced) if that returns or
  * there is none.  The displaced handler is called directly with the
  * fault's siginfo and context, so a sanitizer or crash reporter sees the
- * real faulting address.  A fault inside that handler goes straight to
- * the default action.
+ * real faulting address.  A fault inside that handler, on the same
+ * thread, goes straight to the default action.
  */
 static void
 __fault_escalate(int sig, siginfo_t *si, void *uctx)

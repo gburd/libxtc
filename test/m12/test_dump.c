@@ -15,7 +15,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
+#include <time.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 #include "munit.h"
@@ -26,6 +28,7 @@
 #include "xtc_par.h"
 #include "xtc_proc.h"
 #include "xtc_dump.h"
+#include "os_backtrace.h"
 
 /* ---------- /dump/basic: dump shows loops, procs, mailbox ---------- */
 
@@ -262,6 +265,76 @@ gc_par_fn(void *arg, int worker, int start, int end)
 		(void)usleep(200000);
 }
 
+/*
+ * Every worker of the pool faults at once, which is what a bad index in
+ * a data-parallel kernel does (davros, report 37).  Each worker checks
+ * in and spins until all have, so the faults land within microseconds
+ * of each other, as they do in a real kernel; then the first one claims
+ * the dump and the rest arrive while it writes.
+ */
+#define GC_ALL_WORKERS 8
+
+static int gc_all_in;
+
+static void
+gc_par_all_fn(void *arg, int worker, int start, int end)
+{
+	(void)arg;
+	(void)worker;
+	(void)start;
+	(void)end;
+	xtc_atomic_fetch_add_i32(&gc_all_in, 1, xtc_mo_seq_cst);
+	while (xtc_atomic_load_i32(&gc_all_in, xtc_mo_seq_cst) <
+	    GC_ALL_WORKERS)
+		;
+	gc_fault();
+}
+
+static void
+gc_par_all(void)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	xtc_par_t *par;
+
+	o.n_workers = GC_ALL_WORKERS;
+	o.spin_ns = 0;
+	o.name = "gcall";
+	if (xtc_par_create(&o, &par) != XTC_OK)
+		_exit(97);
+	(void)xtc_par_run(par, gc_par_all_fn, NULL, GC_ALL_WORKERS, 1);
+	_exit(95);   /* unreached: the fault kills the process */
+}
+
+/*
+ * Make the dump's first write block for good: point stderr at a fresh
+ * pipe that nobody reads, and fill it before the fault.  (Not the
+ * harness's pipe: gc_run's parent drains that one.)  The thread that
+ * owns the dump then never finishes it, so how the process ends shows
+ * what the OTHER faulting threads do.
+ */
+static void
+gc_fill_stderr(void)
+{
+	static const char junk[512] = { 0 };
+	int q[2], fl;
+
+	if (pipe(q) != 0 || dup2(q[1], STDERR_FILENO) < 0)
+		_exit(97);
+	fl = fcntl(STDERR_FILENO, F_GETFL);
+	(void)fcntl(STDERR_FILENO, F_SETFL, fl | O_NONBLOCK);
+	while (write(STDERR_FILENO, junk, sizeof junk) > 0)
+		;
+	(void)fcntl(STDERR_FILENO, F_SETFL, fl);
+}
+
+static void *
+gc_abort_later(void *arg)
+{
+	(void)usleep(300000);
+	(void)pthread_kill(*(pthread_t *)arg, SIGABRT);
+	return NULL;
+}
+
 static int
 gc_blk_fn(void *arg)
 {
@@ -384,6 +457,37 @@ gc_child(int which)
 		(void)xtc_crash_handler_install();
 		gc_deadlock();
 		_exit(95);   /* unreached */
+	case 6:
+		/* Every xtc_par worker faults at once. */
+		(void)xtc_crash_handler_install();
+		gc_par_all();
+		break;
+	case 7:
+		/* The same, reaching the crash handler through the fault
+		 * guard's escalation. */
+		(void)xtc_fault_guard_install();
+		(void)xtc_crash_handler_install();
+		gc_par_all();
+		break;
+	case 8:
+		/* Every worker faults and the dump cannot be written: the
+		 * waiters' bound must end the process. */
+		(void)xtc_crash_handler_install();
+		gc_fill_stderr();
+		gc_par_all();
+		break;
+	case 9: {
+		/* One thread faults, its dump blocks, and then it gets a
+		 * SIGABRT: a signal on the thread that owns the dump must end
+		 * the process at once, not wait for its own dump. */
+		pthread_t self = pthread_self();
+
+		(void)xtc_crash_handler_install();
+		gc_fill_stderr();
+		(void)pthread_create(&t, NULL, gc_abort_later, &self);
+		gc_fault();
+		_exit(95);   /* unreached */
+	}
 	}
 	(void)pthread_create(&t, NULL, gc_thread_fault, NULL);
 	(void)pthread_join(t, NULL);
@@ -402,6 +506,11 @@ gc_run(int which, char *buf, size_t cap)
 	pid = fork();
 	munit_assert_int(pid, >=, 0);
 	if (pid == 0) {
+		/* Every child dies by a signal: no core files.  And none may
+		 * hang the suite: SIGALRM ends one that would. */
+		struct rlimit nocore = { 0, 0 };
+		(void)setrlimit(RLIMIT_CORE, &nocore);
+		(void)alarm(60);
 		close(pipefd[0]);
 		dup2(pipefd[1], STDERR_FILENO);
 		gc_child(which);
@@ -479,6 +588,104 @@ test_pool_thread_crash_handler(const MunitParameter p[], void *d)
 #endif
 }
 
+/* How many times `needle` occurs in `hay`. */
+static int
+gc_count(const char *hay, const char *needle)
+{
+	int n = 0;
+
+	while ((hay = strstr(hay, needle)) != NULL) {
+		n++;
+		hay += strlen(needle);
+	}
+	return n;
+}
+
+static int64_t
+gc_now_ms(void)
+{
+	struct timespec ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/*
+ * When several threads fault at once, the first writes the whole dump
+ * and the others wait for it.  Through 2.6 the guard against a fault
+ * inside the dump was one process-wide flag, so the second faulting
+ * thread re-raised with the default action while the first was still
+ * in its backtrace, and the dump stopped after its banner (davros,
+ * report 37).  Twenty runs each, without and with the fault guard (its
+ * escalation had the same process-wide flag).
+ */
+static MunitResult
+test_concurrent_faults(const MunitParameter p[], void *d)
+{
+	static char buf[65536];
+	int st, run, which, counted = 0;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	for (which = 6; which <= 7; which++) {
+		for (run = 0; run < 20; run++) {
+			st = gc_run(which, buf, sizeof buf);
+			if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGSEGV ||
+			    gc_count(buf, "*** xtc fatal signal") != 1 ||
+			    (__os_backtrace_supported() &&
+			    strstr(buf, "thread backtrace (") == NULL) ||
+			    strstr(buf, "procs:") == NULL)
+				munit_errorf("case %d run %d: status %#x, dump:\n%s",
+				    which, run, st, buf);
+			if (strstr(buf, "more thread(s) faulted") != NULL)
+				counted++;
+		}
+	}
+	/* The rendezvous makes the faults overlap the dump, so the line
+	 * naming the waiters shows up in some of the 40. */
+	munit_assert_int(counted, >, 0);
+	return MUNIT_OK;
+#endif
+}
+
+/*
+ * The waiting is bounded.  A dump that cannot finish (a lock a faulted
+ * thread holds, or here a stderr nobody reads) still ends in a core:
+ * the waiters give up after 10 s and re-raise.  And a second fatal
+ * signal on the thread that owns the dump ends the process at once, as
+ * before: a thread never waits for its own dump.
+ */
+static MunitResult
+test_stalled_dump(const MunitParameter p[], void *d)
+{
+	static char buf[16384];
+	int64_t t0, ms;
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	t0 = gc_now_ms();
+	st = gc_run(8, buf, sizeof buf);
+	ms = gc_now_ms() - t0;
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_int64(ms, >=, 9000);
+	munit_assert_int64(ms, <, 50000);
+
+	t0 = gc_now_ms();
+	st = gc_run(9, buf, sizeof buf);
+	ms = gc_now_ms() - t0;
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGABRT);
+	munit_assert_int64(ms, <, 5000);
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/dump/basic",    test_dump_basic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_handler", test_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -486,6 +693,8 @@ static MunitTest tests[] = {
 	{ "/panic/aborts",  test_panic_aborts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/guard_and_crash_handler", test_guard_and_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

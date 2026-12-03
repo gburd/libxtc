@@ -1286,6 +1286,10 @@ when it was installed (an application's handler, a sanitizer's, or
 .Xr xtc_crash_handler_install 3 ,
 which may also be installed after the guard), then to the default
 action, so the process still dies with a core.
+Every faulting thread reaches that action, not only the first: through
+2.6 a second thread's uncontained fault went straight to the default
+action while the first was still in it, which cut the crash handler's
+dump short.
 .Pp
 Fault containment is PER-OS-THREAD:
 .Fn xtc_fault_guard_install

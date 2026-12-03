@@ -279,13 +279,70 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 
 #if !defined(_WIN32)
 
-static volatile sig_atomic_t in_handler;
+#include <poll.h>
+#include <time.h>
+
+/*
+ * Who is in the handler.  `in_handler` is per thread: a second fatal
+ * signal on a thread that is already in it (a fault inside the dump, an
+ * abort() under it) must not loop, so it re-raises with the default
+ * action at once.  `dump_owner` is process-wide: the first faulting
+ * thread claims it with one compare-and-swap of the address of its own
+ * `in_handler` (unique per live thread) and writes the dump; every other
+ * thread that faults meanwhile counts itself in `dump_waiters` and waits
+ * for that thread's re-raise to end the process.  Lock-free atomics are
+ * async-signal-safe.
+ */
+static XTC_THREAD_LOCAL volatile sig_atomic_t in_handler;
+static void *dump_owner;
+static int dump_waiters;
+
+/* How long a waiter waits for the owner before it re-raises its own
+ * signal, so a dump that hangs (a loop lock a faulted thread holds, a
+ * full stderr pipe) still ends in a core. */
+#define DUMP_WAIT_NS (10LL * 1000 * 1000 * 1000)
+
+static int64_t
+dump_now_ns(void)
+{
+	struct timespec ts;
+
+	/* Not __os_clock_mono: that one calls into the simulator, and
+	 * clock_gettime is on the async-signal-safe list. */
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)   /* XTC_RAW_OK: signal handler */
+		return 0;
+	return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+/*
+ * A thread that faulted while another writes the dump: sleep until that
+ * thread's re-raise ends the process.  poll() with no descriptors is an
+ * async-signal-safe sleep that does not spin a CPU, and the deadline is
+ * read from the clock so that an EINTR cannot cut the wait short or
+ * stretch it.  If the deadline passes, re-raise this thread's own
+ * signal.  The caller returns from the handler only if that raise did
+ * (as crash_handler always has): the faulting instruction then runs
+ * again under the default action.
+ */
+static void
+dump_wait_for_owner(int sig)
+{
+	int64_t deadline;
+
+	xtc_atomic_fetch_add_i32(&dump_waiters, 1, xtc_mo_relaxed);
+	deadline = dump_now_ns() + DUMP_WAIT_NS;
+	while (dump_now_ns() < deadline)
+		(void)poll(NULL, 0, 100);
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
 
 static void
 crash_handler(int sig)
 {
 	void *frames[64];
-	int n;
+	void *none = NULL;
+	int n, waiters;
 
 	/* Re-entrancy guard: a fault inside the dump must not loop. */
 	if (in_handler) {
@@ -294,6 +351,11 @@ crash_handler(int sig)
 		return;
 	}
 	in_handler = 1;
+	if (!xtc_atomic_cas_ptr(&dump_owner, &none, (void *)&in_handler,
+	    xtc_mo_acq_rel, xtc_mo_acquire)) {
+		dump_wait_for_owner(sig);
+		return;
+	}
 
 	/* Always emit the banner + backtrace: async-signal-safe. */
 	dump_fmt(STDERR_FILENO, "\n*** xtc fatal signal %d ***\n", sig);
@@ -317,6 +379,10 @@ crash_handler(int sig)
 		dump_str(STDERR_FILENO, "procs:\n");
 		(void)xtc_inspect_procs(dump_proc_cb, &fd);
 	}
+	waiters = xtc_atomic_load_i32(&dump_waiters, xtc_mo_relaxed);
+	if (waiters > 0)
+		dump_fmt(STDERR_FILENO, "*** %d more thread(s) faulted while "
+		    "this dump was written ***\n", waiters);
 
 	/* Re-raise with the default disposition so a core is produced. */
 	signal(sig, SIG_DFL);
