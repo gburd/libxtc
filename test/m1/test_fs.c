@@ -328,20 +328,19 @@ test_cloexec(const MunitParameter p[], void *d)
 	 * every libc this library runs on opens a directory stream
 	 * close-on-exec, and this is where a libc that did not would show. */
 	{
+		/* One byte per descriptor below FD_SCAN, so the snapshot holds
+		 * every descriptor the process already had, however many: a
+		 * capped list made the 60th inherited fd look new. */
+		enum { FD_SCAN = 1024 };
+		static unsigned char before[FD_SCAN];
 		xtc_fs_dir_t *it = NULL;
-		int before[64], n = 0, k, i, found = 0;
+		int k, found = 0;
 
-		for (k = 0; k < 1024 && n < 64; k++)
-			if (fcntl(k, F_GETFD) != -1)
-				before[n++] = k;
+		for (k = 0; k < FD_SCAN; k++)
+			before[k] = fcntl(k, F_GETFD) != -1;
 		munit_assert_int(xtc_fs_dir_open(dir, &it), ==, XTC_OK);
-		for (k = 0; k < 1024; k++) {
-			int seen = 0;
-			if (fcntl(k, F_GETFD) == -1)
-				continue;
-			for (i = 0; i < n; i++)
-				seen |= before[i] == k;
-			if (seen)
+		for (k = 0; k < FD_SCAN; k++) {
+			if (before[k] || fcntl(k, F_GETFD) == -1)
 				continue;
 			assert_not_inherited("xtc_fs_dir_open", k);
 			found++;
