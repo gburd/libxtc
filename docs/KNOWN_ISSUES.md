@@ -6,6 +6,42 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.11): the crash dump survives several threads faulting at once
+
+Backported from 2.7.0 (davros, report 37).  `xtc_crash_handler_install`'s
+handler guarded against a fault inside the dump with one process-wide
+flag.  When two threads faulted together the first set it and started
+writing, and the second found it set and re-raised with the default
+action, which killed the process while the first was still in its
+backtrace: the dump stopped after its banner, with no backtrace and no
+`loops:` or `procs:`.  That is the common case for a data-parallel
+kernel, where a bad index or weight faults on every worker thread within
+microseconds.  The fault guard's escalation (`xtc_fault_guard_install`)
+had the same process-wide flag, so with the guard installed a second
+thread's fault skipped the crash handler altogether.
+
+The re-entry flag is now per thread in both places.  The first faulting
+thread claims the dump with one compare-and-swap; any other thread that
+faults while it writes sleeps in the handler (an async-signal-safe
+`poll` with no descriptors) until the first thread's re-raise ends the
+process, and the dump's last line counts them: `*** 6 more thread(s)
+faulted while this dump was written ***`.  The wait is bounded at 10
+seconds, after which the waiting thread re-raises its own signal, so a
+dump that hangs (a loop lock a faulted thread held, a stderr nobody
+reads) still ends in a core.  A second fatal signal on the thread that is
+writing the dump still ends the process at once, as before.
+
+Measured on 2.7.0 with davros's probe (8 `xtc_par` workers, every one
+faulting), 20 runs each: a full dump (one banner, the backtrace and
+`procs:`) in 0 of 20 before and 20 of 20 after, both without and with
+the fault guard.  2.1 has no `xtc_par`, so its `test_dump` gained
+`/concurrent_faults` with 8 plain threads faulting together (20 runs
+without the guard and 20 with it, each must show the whole dump) and
+`/stalled_dump` (with stderr blocked, the process must still die by its
+signal after the 10-second bound, and a `SIGABRT` to the writing thread
+must end it at once); both fail before the change.
+
+---
 ## CHANGED (2.1.10): every file descriptor libxtc returns is close-on-exec
 
 Backported from 2.6.0 (davros, report 32).  A descriptor from

@@ -71,7 +71,10 @@ XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NOR
  * Idempotent.  Does NOT install SIGCHLD/SIGTERM/etc. -- only faults.
  * Composes with xtc_fault_guard_install in either order: the guard keeps
  * SIGSEGV/SIGBUS/SIGFPE/SIGILL and contains proc faults, and a fault it
- * cannot contain is dumped by this handler. */
+ * cannot contain is dumped by this handler.  When several threads fault
+ * at once the first writes the dump and the others wait (at most 10 s)
+ * for its re-raise; a second fatal signal on the writing thread itself
+ * ends the process at once. */
 XTC_API int xtc_crash_handler_install(void);
 
 /* Log `fmt`/..., dump runtime state, and abort. */
