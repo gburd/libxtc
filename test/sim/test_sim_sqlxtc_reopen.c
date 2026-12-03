@@ -27,7 +27,8 @@
  *	  run     NW lane fibers over N_LOOPS loops with the background
  *	          storage procs (WAL writer, checkpoint proc, page provider,
  *	          trickler: sx_storage_run) commit a seeded number of ops
- *	          (INSERT; BEGIN INSERT+UPDATE COMMIT; UPDATE; DELETE; and
+ *	          (INSERT; BEGIN INSERT, UPDATE, UPDATE, UPDATE COMMIT, which
+ *	          writes each of its two rows twice; UPDATE; DELETE; and
  *	          under SIM_GC a re-INSERT of the deleted row) under
  *	          xtc_sim_exec_run with seeded I/O latency;
  *	  end     clean: the in-run index check, then sx_storage_close (must
@@ -280,7 +281,7 @@ model_apply(int64_t id)
 		r->present = 1; r->g = (int32_t)(id % NG); r->w = 0;
 		break;
 	case K_TXN:
-		r->present = 1; r->g = (int32_t)(id % NG); r->w = 0;
+		r->present = 1; r->g = (int32_t)((id + 1) % NG); r->w = 0;
 		if (g_sh->row[t].present)
 			g_sh->row[t].w = (int32_t)id;
 		break;
@@ -315,12 +316,26 @@ run_op(sx_db *h, int kind, int64_t id, int64_t tgt)
 		    (long long)(id % NG), g_pad);
 		return sx_exec(h, sql, NULL);
 	case K_TXN:
+		/* Each of its two rows written twice, interleaved: the new
+		 * row's INSERT and then its g, the older row's w to -1 and
+		 * then to id.  The commit applies each row's last write, and
+		 * the open after it must find that one (plant 238). */
 		if ((rc = sx_exec(h, "BEGIN", NULL)) != SX_OK)
 			return rc;
 		snprintf(sql, sizeof sql, "INSERT INTO t(k, u, g, w, p) VALUES(%lld, "
 		    "'u%lld', %lld, 0, '%s')", (long long)id, (long long)id,
 		    (long long)(id % NG), g_pad);
 		if ((rc = sx_exec(h, sql, NULL)) == SX_OK) {
+			snprintf(sql, sizeof sql, "UPDATE t SET w = -1 WHERE k = %lld",
+			    (long long)tgt);
+			rc = sx_exec(h, sql, NULL);
+		}
+		if (rc == SX_OK) {
+			snprintf(sql, sizeof sql, "UPDATE t SET g = %lld WHERE k = %lld",
+			    (long long)((id + 1) % NG), (long long)id);
+			rc = sx_exec(h, sql, NULL);
+		}
+		if (rc == SX_OK) {
 			snprintf(sql, sizeof sql, "UPDATE t SET w = %lld WHERE k = %lld",
 			    (long long)id, (long long)tgt);
 			rc = sx_exec(h, sql, NULL);

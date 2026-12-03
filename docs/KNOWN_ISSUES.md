@@ -6,6 +6,48 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): sqlxtc reopened a row written twice in one transaction with its first write
+
+A transaction that wrote one row more than once (two UPDATEs of it, an
+INSERT and then an UPDATE, an UPDATE and then a DELETE, a DELETE and
+then an INSERT of the same rowid) committed the row's last write, and
+queries saw that write until the store closed.  Every open after it,
+after a clean close and after a crash alike, brought back the
+transaction's FIRST write of the row instead: `BEGIN`, five `UPDATE a
+SET v = v + 1 WHERE id = 1`, `COMMIT` reopened with `v = 1`, a row
+updated and then deleted in one transaction came back, and a ledger
+loaded in 1000-transfer transactions failed its audit after every
+reopen.  After a clean close the kept indexes held the last write while
+the row held the first, so a query through an index and a scan
+disagreed as well.  A row written once in its transaction, and a
+single-row autocommit statement, were never affected.
+
+The commit logged every write it had buffered, all under its one commit
+timestamp, and applied only the newest of each row.  The open replays
+the log into the row log, and an install of a version no newer than the
+one held is refused, so the first of the row's records went in and the
+rest were refused.  2.7.0 logs each row once, its last write, and the
+open installs a commit's records last first, so a log written by an
+earlier release reopens with the last write too: a store from v2026.11.29
+through v2026.12.03 needs nothing done to it, and the first open by
+2.7.0 reads it correctly.  The one case the fix cannot repair is a
+store that an affected release already reopened and then flushed: that
+flush wrote the first write into a run file, below the log the open
+replays, and the row keeps it.  A row written again by any later
+transaction is right from then on.
+
+The defect shipped with the row log, in the sqlxtc example of
+v2026.11.29, v2026.12.02 and v2026.12.03.  v2026.11.23 and earlier, and
+every 2.1.x, have the one-file log, whose recovery takes the last
+record, and are not affected.  `examples/06_sqlxtc/test_txn_twice`
+fails on v2026.12.03 and passes on 2.7.0, including on a log written
+in the old shape.  No DST workload wrote a row twice in one transaction,
+which is why the simulator missed it: the transaction op of
+`test_sim_sqlxtc_reopen` (and the four tiers built on it) now writes
+each of its two rows twice, fails each of seeds 1 to 16 on v2026.12.03,
+and catches planted bug 238, which puts the defect back.
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
