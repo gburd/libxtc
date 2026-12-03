@@ -848,14 +848,14 @@ case "$xtc_tls" in
     ;;
   schannel)
     # Windows-native SSPI/SChannel.  Only valid on a Windows host; the
-    # backend is compile-verified there and links against secur32 +
-    # crypt32.  Reject on non-Windows so the misconfiguration is loud.
+    # backend links against secur32, crypt32, ncrypt, and bcrypt.  Reject
+    # on non-Windows so the misconfiguration is loud.
     case "$host_os" in
       *mingw*|*cygwin*|*msys*|*windows*) ;;
       *) AC_MSG_ERROR([--with-tls=schannel is Windows-only (host_os=$host_os)]) ;;
     esac
     xtc_tls_backend=schannel
-    XTC_TLS_LIBS="-lsecur32 -lcrypt32"
+    XTC_TLS_LIBS="-lsecur32 -lcrypt32 -lncrypt -lbcrypt"
     ;;
   none)
     xtc_tls_backend=none

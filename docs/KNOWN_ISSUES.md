@@ -40,6 +40,53 @@ certificate, and a revoked certificate is not refused, because no
 backend checks revocation without `crl_file`.
 
 ---
+## CHANGED (2.7): an SChannel server loads cert_file and key_file, and a client ca_file
+
+Until 2.7 the SChannel backend ignored `cert_file`, `key_file` and
+`ca_file`, so an SChannel server had no certificate and could complete
+no handshake, and a client with `ca_file` trusted the Windows store
+instead.  Its server side had never run, and it had two more defects
+that running it found: the first call of a server's handshake did not
+wait for the ClientHello, and it passed the client's request flags to
+`AcceptSecurityContext`, where the same bits mean other things.
+
+A server now reads `cert_file` (the leaf certificate and any chain after
+it) and `key_file`, which must be an unencrypted PKCS#8 key (what
+OpenSSL 1.1 and later write; another form is `XTC_E_NOSYS`).  SChannel
+signs in a system process, which cannot use a key that lives only in
+the caller, so the key is imported into the machine key store under a
+random name and deleted when the context is destroyed.  NB: a process
+that dies with a server context alive leaves that key behind, a file
+under `%ProgramData%\Microsoft\Crypto\Keys`.  The user key store
+would avoid that, but it protects keys with the user's DPAPI secret,
+which a logon without a password (ssh with a key, most services) does
+not have, and there it stored nothing.  A key that does not match the
+certificate is found at the handshake, where OpenSSL finds it at
+`xtc_tls_ctx_create`.
+
+A client with `ca_file` trusts only that file's certificates, through a
+chain engine whose roots are exactly them.  A server context that asks
+to verify clients (`XTC_TLS_VERIFY_REQUEST` or `REQUIRE`) is now
+`XTC_E_NOSYS`: the backend never checked client certificates, and
+before it accepted any client, silently.
+
+`test/msvc/test_schannel_loopback.c` runs in the MSVC gate (the
+default build, with the backend compiled into the driver): a server
+from PEM files, clients that trust it through `ca_file`, by name and by
+address, and that refuse it with the wrong name, the wrong `ca_file`,
+and the system store; 64 KiB each way.  Built against the backend
+without these changes it fails every case, and with the name, the
+`ca_file` engine, or the policy result taken out of the check it fails
+the cases that need each.
+
+SChannel still negotiates only TLS 1.2: the backend asks for its
+credential with the legacy `SCHANNEL_CRED`, and TLS 1.3 needs
+`SCH_CREDENTIALS`.  A client with `min_version` 1.3 fails
+`xtc_tls_ctx_create` with `XTC_E_INTERNAL`.  The m18 suites do not run
+on SChannel yet: the MSVC build has no option that links a TLS backend
+into its library.
+
+---
 ## FIXED (2.7.0, 2.1.11): a wolfSSL server with no certificate fails at the handshake, like the others
 
 A SERVER context created without `cert_file` and `key_file` cannot

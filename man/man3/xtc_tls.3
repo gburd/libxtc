@@ -244,6 +244,21 @@ on every backend (since 2.7; wolfSSL had refused the
 .Fn xtc_tls_create
 with
 .Dv XTC_E_NOMEM ) .
+On SChannel (since 2.7; before, both were ignored)
+.Va key_file
+must be an unencrypted PKCS#8
+.Dq PRIVATE KEY ,
+as OpenSSL 1.1 and later write it; another key form is
+.Dv XTC_E_NOSYS
+(convert it with
+.Ql openssl pkcs8 -topk8 -nocrypt ) .
+SChannel signs in a system process that cannot use a key held only by
+the caller, so the context stores the key in the machine key store
+under a random name and deletes it when it is destroyed; a process that
+dies first leaves that key file behind.
+A key that does not match the certificate is found at the handshake,
+not by
+.Fn xtc_tls_ctx_create .
 .It Va ca_file
 PEM CA bundle for verifying the peer.
 When
@@ -258,7 +273,21 @@ fails
 .Fn xtc_tls_ctx_create
 with
 .Dv XTC_E_INVAL .
+SChannel uses the Windows certificate store, and with
+.Va ca_file
+(since 2.7; before, it was ignored) only the file's certificates.
 A server never trusts the platform store for client certificates.
+An SChannel server does not check client certificates: a
+.Dv XTC_TLS_SERVER
+context with
+.Dv XTC_TLS_VERIFY_REQUEST
+or
+.Dv XTC_TLS_VERIFY_REQUIRE
+fails
+.Fn xtc_tls_ctx_create
+with
+.Dv XTC_E_NOSYS
+(since 2.7; before, it accepted any client).
 .It Va verify_peer
 Legacy: non-zero means
 .Dv XTC_TLS_VERIFY_REQUIRE ;

@@ -141,17 +141,19 @@ rem         on pass. ---
 echo [4c/5] cl msvc standalone drivers
 set MSVC_DRV_FAIL=
 for %%T in (test_alarm_shim test_dns_winsock) do call :run_msvc_drv %%T
-rem  test_schannel_sni needs the SChannel backend, which xtc.lib does not
-rem  carry (no TLS backend is wired into this build): build tls_schannel.c
-rem  into the driver.
+rem  test_schannel_sni and test_schannel_loopback need the SChannel
+rem  backend, which xtc.lib does not carry (no TLS backend is wired into
+rem  this build): build tls_schannel.c into the drivers.  It names its
+rem  system libraries itself (#pragma comment).
 cl %CFLAGS% /DXTC_TLS_BACKEND_SCHANNEL /c /Fo:tls_schannel_sni.obj ^
    "%XTC_SRC%\src\io\tls_schannel.c" > test_schannel_sni.buildlog 2>&1
 if errorlevel 1 (
   echo   [msvc] test_schannel_sni BUILD FAILED
   call :dump_log test_schannel_sni.buildlog
-  set MSVC_DRV_FAIL=!MSVC_DRV_FAIL! test_schannel_sni
+  set MSVC_DRV_FAIL=!MSVC_DRV_FAIL! test_schannel_sni test_schannel_loopback
 ) else (
-  call :run_msvc_drv test_schannel_sni "/DXTC_TLS_BACKEND_SCHANNEL tls_schannel_sni.obj secur32.lib crypt32.lib"
+  call :run_msvc_drv test_schannel_sni "/DXTC_TLS_BACKEND_SCHANNEL tls_schannel_sni.obj"
+  call :run_msvc_drv test_schannel_loopback "/DXTC_TLS_BACKEND_SCHANNEL tls_schannel_sni.obj"
 )
 if not "!MSVC_DRV_FAIL!"=="" (
   echo   [msvc] FAILING:!MSVC_DRV_FAIL!
