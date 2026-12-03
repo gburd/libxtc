@@ -18,6 +18,10 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/stat.h>     /* mkfifo */
+#if defined(__linux__)
+#include <sys/syscall.h>  /* SYS_cachestat */
+#include <time.h>         /* CLOCK_THREAD_CPUTIME_ID */
+#endif
 
 #include "munit.h"
 #include "xtc.h"
@@ -25,6 +29,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_aio.h"
+#include "xtc_io.h"        /* xtc_io_backend_name */
 #include "aio_int.h"        /* __xtc_aio_force_offload (internal test hook) */
 
 #define AIO_LEN 8192
@@ -1147,6 +1152,147 @@ test_fs_watch_kill(const MunitParameter p[], void *d)
 }
 #endif
 
+#if defined(__linux__) && defined(SYS_cachestat)
+/*
+ * Large cached reads do not run on the loop thread.  On io_uring a
+ * buffered read of page-cached data completes inside the submitting
+ * enter, so with many of them in flight the loop thread did every copy
+ * in turn and ran nothing else meanwhile (32 readers of 1 MiB moved a
+ * third of what the blocking pool moves).  The loop now hands such a
+ * read to io-wq when other file AIO is in flight on its ring.
+ *
+ * The test calibrates itself.  The cost of the copies on this host is
+ * the thread CPU time of plain pread(2)s of the same bytes.  One fiber
+ * then reads them one at a time (a lone read stays inline by design): if
+ * that does not cost the loop thread at least half the copies, this file
+ * system does not complete reads inline and the test skips.  Last,
+ * LCR_FIBERS fibers read them with all their reads in flight together,
+ * and the loop thread must spend under half the copies' cost.  Before
+ * the change it spent about all of it.
+ */
+#define LCR_FIBERS 16
+#define LCR_ROUNDS 16
+#define LCR_LEN    (1 << 20)
+
+static int g_lcr_fd, g_lcr_bad;
+
+static void
+lcr_reader(void *arg)
+{
+	int first = (int)(intptr_t)arg, n = first < 0 ? LCR_FIBERS : 1;
+	char *buf = malloc(LCR_LEN);
+	int r, i;
+
+	if (first < 0)
+		first = 0;
+	if (buf == NULL) {
+		g_lcr_bad++;
+		return;
+	}
+	for (r = 0; r < LCR_ROUNDS; r++)
+		for (i = first; i < first + n; i++)
+			if (xtc_aio_pread(g_lcr_fd, buf, LCR_LEN,
+			    (int64_t)i * LCR_LEN) != LCR_LEN ||
+			    buf[LCR_LEN - 1] != (char)('a' + i))
+				g_lcr_bad++;
+	free(buf);
+}
+
+static int64_t
+lcr_cpu_ns(void)
+{
+	struct timespec t;
+
+	munit_assert_int(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t), ==, 0);
+	return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+/* The thread CPU time (ns) of plain preads of every region, every round. */
+static int64_t
+lcr_copies(void)
+{
+	char *buf = malloc(LCR_LEN);
+	int64_t t;
+	int r, i;
+
+	munit_assert_not_null(buf);
+	t = lcr_cpu_ns();
+	for (r = 0; r < LCR_ROUNDS; r++)
+		for (i = 0; i < LCR_FIBERS; i++)
+			munit_assert_int(pread(g_lcr_fd, buf, LCR_LEN,
+			    (off_t)i * LCR_LEN), ==, LCR_LEN);
+	t = lcr_cpu_ns() - t;
+	free(buf);
+	return t;
+}
+
+/* The loop thread's CPU time (ns) to run `fibers` lcr_readers. */
+static int64_t
+lcr_phase(int fibers)
+{
+	xtc_loop_t *loop = NULL;
+	int64_t t;
+	int i;
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < fibers; i++)
+		munit_assert_int(xtc_proc_spawn(loop, lcr_reader,
+		    (void *)(intptr_t)(fibers == 1 ? -1 : i), NULL, NULL),
+		    ==, XTC_OK);
+	t = lcr_cpu_ns();
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	t = lcr_cpu_ns() - t;
+	xtc_loop_destroy(loop);
+	return t;
+}
+
+static MunitResult
+test_aio_large_cached_reads(const MunitParameter p[], void *d)
+{
+	struct { uint64_t off, len; } range = { 0, 0 };
+	uint64_t cs[5];
+	char tmpdir[512], tmpl[600], *chunk;
+	int64_t copies, one, many;
+	int i;
+	(void)p; (void)d;
+
+	if (strcmp(xtc_io_backend_name(), "uring") != 0)
+		return MUNIT_SKIP;   /* the inline completion is io_uring's */
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_aiolcr_XXXXXX", tmpdir);
+	g_lcr_fd = mkstemp(tmpl);
+	munit_assert_int(g_lcr_fd, >=, 0);
+	unlink(tmpl);
+	chunk = malloc(LCR_LEN);
+	munit_assert_not_null(chunk);
+	for (i = 0; i < LCR_FIBERS; i++) {
+		memset(chunk, 'a' + i, LCR_LEN);
+		munit_assert_int(pwrite(g_lcr_fd, chunk, LCR_LEN,
+		    (off_t)i * LCR_LEN), ==, LCR_LEN);
+	}
+	free(chunk);
+	/* The change needs cachestat(2); where the kernel has none, or a
+	 * filter refuses it, reads stay inline and there is nothing to test. */
+	if (syscall(SYS_cachestat, (unsigned)g_lcr_fd, &range, cs, 0u) != 0) {
+		close(g_lcr_fd);
+		return MUNIT_SKIP;
+	}
+	g_lcr_bad = 0;
+	copies = lcr_copies();
+	one = lcr_phase(1);
+	many = lcr_phase(LCR_FIBERS);
+	close(g_lcr_fd);
+	munit_assert_int(g_lcr_bad, ==, 0);
+	munit_logf(MUNIT_LOG_INFO, "CPU: pread %lld us; loop thread, one at "
+	    "a time %lld us, %d in flight %lld us", (long long)(copies / 1000),
+	    (long long)(one / 1000), LCR_FIBERS, (long long)(many / 1000));
+	if (one < copies / 2)
+		return MUNIT_SKIP;   /* this file system does not read inline */
+	munit_assert_llong(many, <, copies / 2);
+	return MUNIT_OK;
+}
+#endif
+
 #if !defined(_WIN32)
 /*
  * A watch takes no recovery slot of its opener: one proc holds
@@ -1245,6 +1391,9 @@ static MunitTest tests[] = {
 	{ "/fs_watch",          test_fs_watch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch_kill",     test_fs_watch_kill,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fs_watch_many",     test_fs_watch_many,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
+#if defined(__linux__) && defined(SYS_cachestat)
+	{ "/large_cached_reads", test_aio_large_cached_reads, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

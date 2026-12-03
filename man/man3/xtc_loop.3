@@ -214,11 +214,15 @@ A direct read
 .Pq Dv XTC_FS_DIRECT , Xr xtc_fs 3
 is always handed to a worker, so it does not have the problem
 .Pq 3341 against 3387 MiB/s, within noise .
+A read that HITS the page cache completes inline too, and the loop
+thread does the copy; since 2.7 a large cached read is sent to io-wq
+when the ring is busy
+.Pq Xr xtc_aio 3 ,
+so that case needs no knob.
 .Pp
 It is deliberately not automatic.
-The right choice depends on whether the bytes are in the page cache,
-which nothing can know before issuing the read: on the same fd and size,
-a warm buffered read is 412k iops native against 10k on the pool
+The right choice depends on whether the bytes are in the page cache:
+on the same fd and size, a warm buffered read is 412k iops native against 10k on the pool
 .Pq one fiber, 4 KiB ,
 because the pool's thread hop costs more than the whole read.
 So give a cold-read workload its own loop and set this there, and leave
@@ -472,3 +476,6 @@ First appeared in xtc 0.0.1 (M3).
 and
 .Fn xtc_loop_get_iowq_workers
 appeared in libxtc 2.5.
+In 2.7 io_uring started sending large cached reads to io-wq when its
+ring is busy
+.Pq Xr xtc_aio 3 .

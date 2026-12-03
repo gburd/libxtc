@@ -6,6 +6,47 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.7): io_uring sends large cached reads to io-wq when the ring is busy
+
+On io_uring a buffered read of page-cached data completes inside the
+submitting thread's `io_uring_enter`: the kernel copies the bytes there.
+With many such reads in flight on one loop, the loop thread did every
+copy in turn and ran nothing else meanwhile.  On a 32-vCPU x86-64 host
+(Linux 6.12, XFS), 32 fibers on one loop each reading 1 MiB of cached
+data moved 15 GiB/s, p50 1.9 ms per read, where the blocking pool moved
+54 GiB/s, p50 0.22 ms, and a 1 ms timer on that loop fired 1 ms late at
+p99.  With one reader io_uring was 6x faster than the pool (0.034
+against 0.20 ms), and with a cold cache it was never slower, so the fix
+had to keep both.
+
+Since 2.7 a buffered `xtc_aio_pread` of at least 64 KiB is submitted
+with `IOSQE_ASYNC`, which hands it to the ring's io-wq workers, when at
+least three other file operations are in flight on that ring and
+`cachestat(2)` reports every page of the range cached.  The same 32
+readers now move 56 GiB/s (p50 0.50 ms, the timer 0.26 ms late at p99);
+8 readers 48 against 17 before and 34 on the pool; 32 readers of 64 KiB
+36 against 13 before and 14 on the pool.  One reader, two or
+three readers, reads under 64 KiB, direct reads and uncached reads are
+unchanged: each condition is there because a measurement lost without
+it.  An uncached buffered read is already asynchronous inline (the kernel
+waits for the page without a thread), and under `IOSQE_ASYNC` it would
+block one of the ring's 4 io-wq workers on the device: 32 cold 1 MiB
+reads took 37-40 ms that way against 6-32 ms inline.  Each check costs
+about 1 us per read (`fcntl` plus `cachestat` over 1 MiB) against a 40 us
+copy, and only reads of 64 KiB or more on a busy ring pay it.
+
+Where `cachestat(2)` is missing (Linux before 6.5, or a seccomp filter
+that answers ENOSYS) or refused (Linux 6.12.12 and later answer only
+for a file the caller could open for writing), reads stay inline, as in
+2.6.  The ring's io-wq cap stays at 4 bounded workers: with it the
+32-reader case already matches the pool, and a loop that serves only
+large reads can raise its own cap with `xtc_loop_set_iowq_workers` (8
+workers took the same case to 92-96 GiB/s; 32 workers did worse, 74-78).
+An `IOSQE_ASYNC` read IS an io-wq read, so `scripts/uring-gate.sh` shows
+those reads as punts; its rows say which workloads have them.
+`test_aio /aio/large_cached_reads` checks that the loop thread spends
+under half the plain copies' CPU time on 16 large cached reads in
+flight; before the change it spent all of it.
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -616,8 +657,10 @@ already removes davros's headline symptom.  Raising the cap changes
 neither case (4 against 64 workers: 3341 against 3338 MiB/s).
 
 The offload choice is NOT automatic, and will not become automatic: the
-right engine depends on whether the bytes are in the page cache, which
-nothing knows before issuing the read.  On the same fd and size a warm
+right engine depends on whether the bytes are in the page cache.  (2.7
+asks `cachestat(2)` exactly that, but only to choose between inline and
+io-wq for a large read on a busy ring: see its CHANGED entry.)  On the
+same fd and size a warm
 buffered read is 412k iops native against 10k on the pool (one fiber,
 4 KiB), where the pool's thread hop costs more than the whole read.  So
 give a cold-read workload its own loop and set the knob there; leave the

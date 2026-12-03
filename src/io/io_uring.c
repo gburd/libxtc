@@ -29,9 +29,11 @@
 #include "fs_int.h"       /* __xtc_fs_ns: the xtc_aio namespace ops */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <liburing.h>
 #include <poll.h>
@@ -1470,10 +1472,121 @@ __reg_fd(xtc_io_t *io, int fd, uint32_t interest, void *tag)
 	return __add_fd(io, fd, interest, tag, 0);
 }
 
+/*
+ * Large cached reads: run them on io-wq when the ring is busy.
+ *
+ * A buffered read of page-cached data completes INLINE in io_uring_enter,
+ * on the submitting thread: the kernel copies the bytes to the caller's
+ * buffer there, and a loop's copies run one after another on the loop
+ * thread.  Measured (32-vCPU x86-64 host, Linux 6.12, XFS): 32 fibers on
+ * one loop each reading 1 MiB of cached data moved 15 GiB/s, p50 1.9 ms,
+ * while the blocking pool moved 54 GiB/s, and a 1 ms timer on that loop
+ * fired 1 ms late at p99.  IOSQE_ASYNC hands such a read to the ring's
+ * io-wq workers, which copy in parallel: 56 GiB/s, p50 0.50 ms, the timer
+ * 0.26 ms late at p99.
+ *
+ * Three conditions, each measured:
+ *
+ *   - A buffered read of at least ASYNC_READ_MIN bytes.  Below 64 KiB the
+ *     hand-off costs more than the copy (4 KiB reads lost 2x).  A direct
+ *     read never completes inline, so there is nothing to gain.
+ *   - At least ASYNC_READ_BUSY other file AIO in flight on this ring: a
+ *     lone read is faster inline (0.03 ms against 0.05 for 1 MiB), and
+ *     with 1 or 2 others the hand-off still lost (2 or 3 readers: down to
+ *     half the throughput with 64 KiB reads).  With 3 or more it never
+ *     lost by more than the run-to-run spread.
+ *   - Every page of the range in the page cache, asked with cachestat(2)
+ *     (Linux 6.5; ~0.4 us for 256 KiB, ~1.2 us for 1 MiB).  An uncached
+ *     buffered read inline is already asynchronous: the kernel starts the
+ *     device read and completes the request from the page-unlock wait,
+ *     with no worker.  Under IOSQE_ASYNC it blocks an io-wq worker on the
+ *     device instead, and with the 4 workers a ring has (see
+ *     XTC_IOWQ_BOUND_DEFAULT) 32 cold 1 MiB reads took 37-40 ms against
+ *     6-32 ms inline.
+ *
+ * Where cachestat is missing (ENOSYS: an older kernel or a seccomp
+ * filter) or refused (EPERM: Linux 6.12.12 and later answer only for a
+ * file the caller may write), the read stays inline, as before.  The
+ * ring's io-wq cap is unchanged: at 4 workers the 32-reader case matches
+ * the pool, and a loop that serves only large reads can raise its own
+ * (xtc_loop_set_iowq_workers).
+ */
+#define ASYNC_READ_MIN   (64u * 1024u)
+#define ASYNC_READ_BUSY  3
+
+#if defined(SYS_cachestat)
+/* What cachestat(2) takes and fills (<linux/mman.h>, Linux 6.5), spelled
+ * out so a build against older kernel headers still compiles. */
+struct __xtc_cs_range {
+	uint64_t off;
+	uint64_t len;
+};
+struct __xtc_cs {
+	uint64_t nr_cache;
+	uint64_t nr_dirty;
+	uint64_t nr_writeback;
+	uint64_t nr_evicted;
+	uint64_t nr_recently_evicted;
+};
+
+/* Set once the kernel answered ENOSYS: it is not asked again. */
+static int __xtc_no_cachestat;
+
+/* Whether every page of [off, off + len) is in fd's page cache.  len > 0. */
+static int
+__range_cached(int fd, int64_t off, uint32_t len)
+{
+	struct __xtc_cs_range r;
+	struct __xtc_cs cs;
+	long pg = sysconf(_SC_PAGESIZE);
+	uint64_t first, last;
+
+	if (xtc_atomic_load_i32(&__xtc_no_cachestat, xtc_mo_relaxed) ||
+	    pg <= 0)
+		return 0;
+	r.off = (uint64_t)off;
+	r.len = len;
+	memset(&cs, 0, sizeof cs);
+	if (syscall(SYS_cachestat, (unsigned)fd, &r, &cs, 0u) != 0) {
+		if (errno == ENOSYS)
+			xtc_atomic_store_i32(&__xtc_no_cachestat, 1,
+			    xtc_mo_relaxed);
+		return 0;
+	}
+	first = (uint64_t)off / (uint64_t)pg;
+	last = ((uint64_t)off + len - 1) / (uint64_t)pg;
+	return cs.nr_cache >= last - first + 1;
+}
+#else
+static int
+__range_cached(int fd, int64_t off, uint32_t len)
+{
+	(void)fd; (void)off; (void)len;
+	return 0;
+}
+#endif
+
+/* Should this read go to io-wq rather than complete inline?  See above. */
+static int
+__read_wants_async(const xtc_io_t *io, const xtc_aio_t *a)
+{
+	int fl;
+
+	if (a->op != XTC_AIO_PREAD || a->len < ASYNC_READ_MIN ||
+	    io->n_aio < ASYNC_READ_BUSY)
+		return 0;
+	fl = fcntl(a->fd, F_GETFL);
+	if (fl < 0 || (fl & O_DIRECT) != 0)
+		return 0;
+	return __range_cached(a->fd, a->off, a->len);
+}
+
 static int
 __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 {
 	struct io_uring_sqe *sqe;
+	int async;
+
 	if (io == NULL || a == NULL || a->fd < 0)
 		return XTC_E_INVAL;
 	/* Reject an unknown op BEFORE reserving a slot: io_uring_get_sqe
@@ -1481,12 +1594,17 @@ __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	 * published, with its stale contents, by the next submit. */
 	if (a->op < XTC_AIO_PREAD || a->op > XTC_AIO_PWRITEV)
 		return XTC_E_INVAL;
+	/* Decided before the slot is reserved, so the reserve-to-fill window
+	 * (see __get_sqe) holds no system call. */
+	async = __read_wants_async(io, a);
 	if ((sqe = __get_sqe(io)) == NULL)
 		return XTC_E_AGAIN;
 	switch (a->op) {
 	case XTC_AIO_PREAD:
 		io_uring_prep_read(sqe, a->fd, a->buf, a->len,
 		    (unsigned long long)a->off);
+		if (async)
+			io_uring_sqe_set_flags(sqe, IOSQE_ASYNC);
 		break;
 	case XTC_AIO_PWRITE:
 		io_uring_prep_write(sqe, a->fd, a->buf, a->len,
