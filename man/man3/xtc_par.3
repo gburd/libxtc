@@ -310,9 +310,11 @@ It counts armings and not windows opened from a closed state, since a
 window merges the armings inside it and counting openings saturates at
 one per window's length (0.5 a second against 0.3 on those two runs, no
 separation at all).
-So the number does not depend on
-.Va contended_ns ,
-and means the same thing with the window on, off, long or short.
+Read it with the window off to decide whether to turn the window on:
+an open window shortens the polls that observe the gaps, so one
+workload reports fewer armings with the window on (about 14 times fewer
+at a 1 s window), and counts taken under different settings do not
+compare.
 .Va preempts
 is the trigger's raw input, the gaps a poller OBSERVED, and is not a
 rate of lost cores: a poll sees only the gaps inside it, so an open

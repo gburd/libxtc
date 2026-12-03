@@ -85,12 +85,13 @@ typedef struct xtc_par_opts {
 	 * from a stray gap reliably enough to be free.  An idle host
 	 * produces stray gaps (an interrupt, a kernel thread, another
 	 * process waking once), and measured against an injected stray of
-	 * one 2 ms burst per 1.1 s, a 1 s window opened for one in 38 of
-	 * them and the runs it opened on lost 12%.  Shortening the window
+	 * one 2 ms burst per 1.1 s, a 1 s window opened in 19 of 50 runs
+	 * and the runs it opened on lost 14.6%.  Shortening the window
 	 * bounds that, and gives up most of the gain with it (a 20 ms
-	 * window costs a stray 0.3% and keeps +11% of a shared core's +25%).
-	 * On a pool that really does share its cores the gain is large
-	 * (+25% at 100 us of work per dispatch, +36% at 200 us), so the
+	 * window costs a stray 0.4% and keeps +11.1% of a shared core's
+	 * +23.7%).  On a pool that really does share its cores the gain is
+	 * large (+23.7% at 100 us of work per dispatch, +38.7% at 200 us),
+	 * so the
 	 * window is worth having -- as a setting, made by a caller who
 	 * knows its cores are shared, not as a default every quiet pool
 	 * pays for.
@@ -209,9 +210,12 @@ typedef struct xtc_par_stats {
 	 * every 1.1 s.  Note that it counts armings and not windows opened
 	 * from a closed state, which would saturate at one per window's
 	 * length (0.5 a second against 0.3 on those same two runs) and
-	 * could not tell the cases apart.  So the number does not depend
-	 * on contended_ns, and means the same thing with the window on,
-	 * off, long or short.
+	 * could not tell the cases apart.  Read it with the window OFF to
+	 * decide whether to turn the window on: an open window shortens the
+	 * polls that observe the gaps, so the same workload reports fewer
+	 * armings with a window on (about 14 times fewer at 1 s in one
+	 * measurement), and a count taken with one setting does not compare
+	 * with a count taken under another.
 	 *
 	 * `preempts` is the raw count of gaps a poller OBSERVED, which is
 	 * the trigger's input and not a rate of lost cores: a poll measures

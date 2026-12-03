@@ -122,12 +122,6 @@
 #define PAR_DFLT_CPW 8
 #define PAR_POLLS 64                /* polls between clock reads */
 #define PAR_PREEMPT_NS (200 * 1000) /* a gap this long: lost the core */
-/*
- * The window's length when `windows` has to count an opening with the
- * window OFF: the counter needs a span to decide whether one opening
- * has ended before the next begins, and with no window there is none.
- */
-#define PAR_OFF_WINDOW_NS (1000 * 1000 * 1000)
 #define PAR_CONTENDED_SPIN_DIV 6    /* spin_ns / this, while contended */
 /*
  * The arming pair's interval, a BAND: two gaps arm the window only when
@@ -463,9 +457,10 @@ par_budget(const struct xtc_par *p, int64_t now)
  * wide, a shared core loses its cores over and over for as long as the
  * competitor runs -- so the second gap must also be at least
  * PAR_CONTENDED_ARM_MIN_NS after the first.  A gap inside that minimum
- * is the same contention observed twice, and it REPLACES the strike
- * rather than arming on it, so a continuous burst cannot creep past the
- * minimum one observation at a time.
+ * is the same contention observed twice, and it does not move the
+ * strike, so a burst that keeps producing gaps arms only once its own
+ * span passes the minimum (at +5 ms for any burst longer than that),
+ * not by creeping forward one observation at a time.
  *
  * The band is independent of contended_ns: the rate that distinguishes
  * a shared core is a property of the scheduler, not of how long the
@@ -478,10 +473,10 @@ par_budget(const struct xtc_par *p, int64_t now)
  * core from an occasional stray: measured on one host, openings came to
  * 0.5 a second sharing a core with a busy process against 0.3 with an
  * isolated stray injected, where armings came to 24 against 0.3.  The
- * arming is the event with the dynamic range, and it does not depend on
- * the window's length, so the number means the same thing with the
- * window on, off, long or short -- which `preempts` cannot manage,
- * since a short poll observes far fewer gaps than a long one (see
+ * arming is the event with the dynamic range.  It is read with the
+ * window off: an open window shortens the polls that observe the gaps,
+ * so the same workload reports far fewer armings with it on (14 times
+ * fewer at 1 s, measured in review), as `preempts` does (see
  * xtc_par.h).
  */
 static void
@@ -499,15 +494,18 @@ par_preempted(struct xtc_par *p, int64_t now)
 	prev = now - PAR_CONTENDED_ARM_MIN_NS; /* planted bug: one gap arms */
 #endif
 	/* Inside the minimum this is the same contention seen twice: keep
-	 * the OLDER strike, so a burst cannot creep past the minimum one
-	 * observation at a time. */
+	 * the OLDER strike, so a burst arms once its span passes the
+	 * minimum, not by creeping forward one observation at a time. */
 	if (prev > 0 && now - prev < PAR_CONTENDED_ARM_MIN_NS)
 		return;
 	xtc_atomic_store_i64(&p->last_gap, now, mo);
 	if (prev <= 0 || now - prev > PAR_CONTENDED_ARM_NS)
 		return;
 	par_inc_shared(&p->windows);
-	win = p->contended_ns != 0 ? p->contended_ns : PAR_OFF_WINDOW_NS;
+	/* With the window off only the count matters: par_budget never
+	 * reads contended_to then. */
+	if ((win = p->contended_ns) == 0)
+		return;
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_NOSET)
 	return; /* planted bug: the gap is counted, the window never opens */
 #endif

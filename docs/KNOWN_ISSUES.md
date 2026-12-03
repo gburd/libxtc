@@ -752,8 +752,11 @@ It counts armings and not windows opened from a closed state, because a
 window merges the armings inside it: counting openings saturates at one
 per window's length, which on those same two runs was 0.5 a second
 against 0.3 -- no separation at all.  The arming is the event with the
-dynamic range, and it does not depend on `contended_ns`, so the number
-means the same thing with the window on, off, long or short.
+dynamic range.  Read it with the window off to decide whether to turn
+the window on: an open window shortens the polls that observe the gaps,
+so one workload reports fewer armings with the window on (about 14
+times fewer at a 1 s window, measured in review), and counts taken under
+different settings do not compare.
 
 `xtc_par_stats_t.preempts` is the trigger's raw input, the gaps a poller
 observed, and is NOT a rate of lost cores: a poll sees only the gaps
