@@ -251,7 +251,7 @@ static int
 __cgroup_cpu_fold(const char *line, void *acc)
 {
 	struct cpu_fold *c = acc;
-	long long quota, period;
+	long long quota, period, q;
 	char *end;
 	int n;
 
@@ -265,20 +265,16 @@ __cgroup_cpu_fold(const char *line, void *acc)
 	if (period <= 0)
 		return 0;
 
-	/* Guard the ceil() arithmetic against a maliciously-huge quota
-	 * (a local user who can write the cgroup file): quota+period-1
-	 * could overflow long long (signed overflow is UB).  The result is
-	 * only ever a CPU count clamped to [1, hw], so if quota/period
-	 * already meets or exceeds hw, use hw.  The comparison uses
-	 * division (never multiplication or addition) so it cannot itself
-	 * overflow. */
-	if (quota / period >= (long long)c->hw)
-		n = c->hw;
-	else {
-		n = (int)((quota + period - 1) / period); /* ceil(quota/period) */
-		if (n < 1) n = 1;
-		if (n > c->hw) n = c->hw;
-	}
+	/* ceil(quota / period) by division alone, so a maliciously-huge
+	 * quota (a local user who can write the cgroup file) cannot
+	 * overflow it: quota + period - 1 can, and signed overflow is UB.
+	 * The quotient is compared before it is narrowed to an int, because
+	 * the ceiling c->hw may be INT_MAX (__os_cpu_quota_ncpus asks for
+	 * the quota unclamped). */
+	q = quota / period + (quota % period != 0 ? 1 : 0);
+	if (q > (long long)c->hw)
+		q = c->hw;
+	n = q < 1 ? 1 : (int)q;
 	if (c->best < 0 || n < c->best)
 		c->best = n;
 	return 1;
