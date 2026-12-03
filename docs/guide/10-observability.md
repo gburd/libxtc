@@ -282,8 +282,13 @@ family; a histogram is the standard cumulative `_bucket{le="..."}` series with
 `_sum` and `_count`, and names are made legal (`rexis.requests` becomes
 `rexis_requests`). `xtc_metrics_set_help` gives a family its `# HELP` line, and
 `xtc_hist_set_scale(h, 1e-9)` exposes a nanosecond histogram in seconds, the
-Prometheus base unit. Through 2.1 the dump wrote `_p50`/`_p99` samples under a
-`histogram` type, which Prometheus rejects; the page below passes
+Prometheus base unit. `xtc_metrics_set_scale(c, 1e-9)` (2.6) does the same for
+a counter or a gauge, so a counter of fractional seconds can be kept in
+nanoseconds on the hot path (one atomic add) and still carry a
+`_seconds_total` name; a scaled sample renders as the shortest decimal that
+reads back as the same double, so a 1 ns step survives, and an unscaled one
+still renders as its integer. Through 2.1 the dump wrote `_p50`/`_p99` samples
+under a `histogram` type, which Prometheus rejects; the page below passes
 `promtool check metrics`.
 
 {% include snippet.html file="stats_prometheus.c" region="full" %}
@@ -300,7 +305,10 @@ The family is bounded (`max_children`, 1024 by default and 64 for a log-linear
 histogram, whose children hold about 5 KiB per CPU each): past it a new tuple
 is refused with `XTC_E_RESOURCE` and counted, so a label fed from client input
 cannot grow the page without limit. A label value must be UTF-8 and a family
-cannot take a name already on the page, so the page always parses.
+cannot take a name already on the page, so the page always parses. A counter
+or gauge family's `scale` (2.6) gives every child it makes the exposition
+factor `xtc_metrics_set_scale` gives a plain metric; a histogram family has
+`hist_scale`.
 
 {% include snippet.html file="stats_family.c" region="full" %}
 

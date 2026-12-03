@@ -75,6 +75,7 @@ int xtc_mask_leave __P((void));
 int xtc_metric_family_counter __P((xtc_metric_family_t *, int xtc_metric_family_gauge __P((xtc_metric_family_t *, int xtc_metric_family_hist __P((xtc_metric_family_t *, uint64_t xtc_metric_family_refused __P((const xtc_metric_family_t *));
 int xtc_metric_family_create __P((const xtc_metric_family_opts_t *, void xtc_metric_family_destroy __P((xtc_metric_family_t *));
 int xtc_metrics_set_help __P((const void *, const char *));
+int xtc_metrics_set_scale __P((const void *, double));
 int xtc_metrics_write_prometheus __P((xtc_metrics_write_fn, void *));
 int xtc_monitor __P((xtc_pid_t, uint64_t *));
 int xtc_preempt_arm __P((int64_t));

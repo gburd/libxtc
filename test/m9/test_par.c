@@ -229,13 +229,153 @@ test_steal_busy_core(const MunitParameter p[], void *d)
 	free(c);
 	return MUNIT_OK;
 }
+/*
+ * The contended window, end to end on real threads (the DST side drives
+ * its state machine directly; this is the half that proves a pool
+ * running on a shared core actually reaches it).  Pools of the same
+ * shape, one with a busy loop pinned to a CPU it holds and one without,
+ * each polling 2 ms with a gap between dispatches so its threads poll
+ * there.  Two properties:
+ *
+ *   - the trigger DISCRIMINATES: the shared pool opens windows the quiet
+ *     one does not;
+ *   - and `windows` means the same thing with the window on as with it
+ *     off, which is what lets a caller read it to ask whether its cores
+ *     are shared.  `preempts` cannot do that: an open window polls
+ *     spin_ns / 6, and a short poll simply observes fewer of the gaps
+ *     that happen, so the ON count is a fraction of the OFF one.
+ *
+ * Both are asserted as comparisons, not as absolutes, because neither
+ * absolute is a property of the code.  This host is shared (CI runs
+ * tests in parallel), so a quiet pool can legitimately lose a core to
+ * something else, and a hog the kernel never runs opposite a pool thread
+ * produces no gap at all.  A round where neither pool saw one is no
+ * evidence either way, so the test asks for more rounds instead of
+ * failing, and skips if the host never produces the observation.
+ */
+struct win_counts {
+	uint64_t preempts;
+	uint64_t windows;
+};
+
+static struct win_counts
+win_counts_of(const int *cpus, int hog_cpu, int64_t contended_ns,
+    struct cover *c)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	struct win_counts out;
+	xtc_par_t *pool;
+	pthread_t th;
+	int r, i;
+
+	o.n_workers = 4;
+	o.cpus = cpus;
+	o.spin_ns = 2 * 1000 * 1000;
+	o.contended_ns = contended_ns;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
+	if (hog_cpu >= 0) {
+		cpu_set_t s;
+		xtc_atomic_store_i32(&g_hog_stop, 0, xtc_mo_relaxed);
+		munit_assert_int(pthread_create(&th, NULL, hog, NULL), ==, 0);
+		CPU_ZERO(&s);
+		CPU_SET(hog_cpu, &s);
+		(void)pthread_setaffinity_np(th, sizeof s, &s);
+	}
+	for (r = 0; r < 300; r++) {
+		for (i = 0; i < 256; i++)
+			c->hits[i] = 0;
+		munit_assert_int(xtc_par_run(pool, cover_fn, c, 256, 4), ==,
+		    XTC_OK);
+		for (i = 0; i < 256; i++)
+			munit_assert_int(c->hits[i], ==, 1);
+		/* A gap, so the threads poll between dispatches. */
+		(void)xtc_thrd_sleep_ns(200 * 1000);
+	}
+	if (hog_cpu >= 0) {
+		xtc_atomic_store_i32(&g_hog_stop, 1, xtc_mo_relaxed);
+		(void)pthread_join(th, NULL);
+	}
+	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
+	xtc_par_destroy(pool);
+	out.preempts = st.preempts;
+	out.windows = st.windows;
+	return out;
+}
+
+static MunitResult
+test_contended_window(const MunitParameter p[], void *d)
+{
+	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
+	struct cover *c = calloc(1, sizeof *c);
+	struct win_counts hogged, quiet, hog_off;
+	int64_t win = 1000 * 1000 * 1000; /* the window is opt-in now */
+	int cpus[3], i, n, try;
+
+	(void)p;
+	(void)d;
+	n = xtc_topology(t, 64);
+	if (n < 4 || xtc_thread_set_cpus(&t[0].cpu, 1) != XTC_OK) {
+		free(c);
+		return MUNIT_SKIP;
+	}
+	for (i = 0; i < 3; i++)
+		cpus[i] = t[i + 1].cpu;
+	c->spin_ns = 2000;
+	for (try = 0; try < 4; try++) {
+		hogged = win_counts_of(cpus, cpus[2], win, c);
+		quiet = win_counts_of(cpus, -1, win, c);
+		if (hogged.windows <= quiet.windows)
+			continue;
+		/* The same hog with the window OFF.  `windows` must agree
+		 * within an order of magnitude (it counts an event the
+		 * window's short poll does not suppress); `preempts` need
+		 * not, and usually does not. */
+		hog_off = win_counts_of(cpus, cpus[2], 0, c);
+		if (hog_off.windows == 0)
+			continue;
+		munit_logf(MUNIT_LOG_INFO,
+		    "hog: windows ON %llu OFF %llu; preempts ON %llu OFF "
+		    "%llu; quiet windows %llu",
+		    (unsigned long long)hogged.windows,
+		    (unsigned long long)hog_off.windows,
+		    (unsigned long long)hogged.preempts,
+		    (unsigned long long)hog_off.preempts,
+		    (unsigned long long)quiet.windows);
+		munit_assert_llong((long long)(hogged.windows * 10), >=,
+		    (long long)hog_off.windows);
+		munit_assert_llong((long long)(hog_off.windows * 10), >=,
+		    (long long)hogged.windows);
+		free(c);
+		return MUNIT_OK;
+	}
+	free(c);
+	/* Four rounds and the shared pool never out-saw the quiet one: the
+	 * host did not produce the observation (a hog the kernel never ran
+	 * opposite a pool thread, or a host so busy both pools lose cores
+	 * equally).  Not a verdict on the code. */
+	munit_logf(MUNIT_LOG_INFO,
+	    "no window difference on this host (shared %llu, quiet %llu)",
+	    (unsigned long long)hogged.windows,
+	    (unsigned long long)quiet.windows);
+	return MUNIT_SKIP;
+}
 #else
+/* Both of the above pin the hog with pthread_setaffinity_np. */
 static MunitResult
 test_steal_busy_core(const MunitParameter p[], void *d)
 {
 	(void)p;
 	(void)d;
-	return MUNIT_SKIP; /* pins the hog with pthread_setaffinity_np */
+	return MUNIT_SKIP;
+}
+
+static MunitResult
+test_contended_window(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;
 }
 #endif
 
@@ -878,10 +1018,68 @@ test_fork(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * Every option that becomes a deadline on the pool clock, at its
+ * extremes.  The window's two are bounded at an hour, because unbounded
+ * `now + contended_ns` was signed overflow (UB) that a UBSan build
+ * reports out of par_spin as soon as a poller sees a gap.  spin_ns is
+ * NOT bounded (2.4 accepted any value), so the addition saturates
+ * instead -- which is also why spin_ns = INT64_MAX, which overflowed
+ * the same way since 2.4, is run here and not merely created.
+ */
+static MunitResult
+test_window_bounds(const MunitParameter p[], void *d)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_par_t *pool = NULL;
+	int64_t hour = INT64_C(3600) * 1000 * 1000 * 1000;
+	int i;
+
+	(void)p;
+	(void)d;
+	o.n_workers = 4;
+	o.spin_ns = 300 * 1000;
+	o.name = "tpar";
+	o.contended_ns = INT64_MAX;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+	o.contended_ns = hour + 1;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+	o.contended_ns = -1;
+	o.spin_contended_ns = INT64_MAX;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+
+	/* The bound itself is accepted, and a run at it computes the
+	 * deadline every gap a poller sees opens. */
+	o.contended_ns = hour;
+	o.spin_contended_ns = 50 * 1000;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
+	for (i = 0; i < 2000; i++)
+		munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==,
+		    XTC_OK);
+	xtc_par_destroy(pool);
+
+	/* An unbounded spin_ns: the poll's own end saturates. */
+	o.spin_ns = INT64_MAX;
+	o.contended_ns = 0;
+	o.spin_contended_ns = -1;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_OK);
+	for (i = 0; i < 200; i++)
+		munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==,
+		    XTC_OK);
+	xtc_par_destroy(pool);
+	free(c);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/many", test_many, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/steal_busy_core", test_steal_busy_core, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/contended_window", test_contended_window, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/window_bounds", test_window_bounds, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/api", test_api, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fiber_exit", test_fiber_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE,

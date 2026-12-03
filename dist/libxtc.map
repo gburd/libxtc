@@ -261,3 +261,8 @@ XTC_2.5 {
 		xtc_xproc_parent_send_fd;
 		xtc_xproc_send_fd;
 } XTC_2.4;
+
+XTC_2.6 {
+	global:
+		xtc_metrics_set_scale;
+} XTC_2.5;

@@ -664,6 +664,201 @@ written again.  There is no `xtc_aio_pwriten`: nothing has asked for one,
 and writes at several offsets in one park would need their own durability
 story.
 
+## CHANGED (2.6): an opt-in contended poll window for `xtc_par`
+
+`xtc_par`'s poll before a pool thread sleeps was a fixed `spin_ns`, so
+one value had to serve two cases that want opposite answers.  A thread
+polling on a core another process wants competes with that process for
+the core and loses the scheduler's wake credit, so on a shared core a
+short poll is faster; on a quiet core the long poll is what catches the
+next dispatch without a futex round trip.  A consumer that moved its own
+pool onto `xtc_par` measured about 5% slower decode on a shared core as
+a result (davros, report 33).
+
+2.6 adds a window that lets the pool switch between the two at run time,
+**off by default**.  A caller that knows its cores are shared sets
+`opts.contended_ns` to the window's length; 0 or negative (the default,
+and what a 2.5-sized `xtc_par_opts_t` gets) leaves every poll at
+`spin_ns`, the same poll budget as 2.5.  With it on, a poller that sees
+a 200 us gap (`PAR_PREEMPT_NS`) between two clock reads has lost its
+core, and when a second such gap lands 5 to 50 ms after it the pool is
+marked contended for `contended_ns`; for that long every thread of the
+pool, not only the one that saw the gap, polls `opts.spin_contended_ns`
+(negative: `spin_ns / 6`; 0: sleep at once).
+
+### Why it is off by default
+
+The trigger cannot tell a shared core from a stray gap well enough for
+the window to be free, and the cost of being wrong is the window's whole
+length of short polls.
+
+Measured on a 32-vCPU c7i (Linux 6.12), 8 pinned workers, 8 chunks per
+worker, gaps of 4 us with one in three drawn from [32, 256] us, `spin_ns`
+300 us, in an ABBA block design against the same pool with the window
+off (medians, dispatches per second; `bench/bench_par_contended.c`,
+`bench/stray.c`, `scripts/par-window-ab.sh`).  The shared columns pin a
+busy loop to one pool CPU.  The stray column runs `stray`, which burns
+2 ms on one pool CPU every 1.1 s, so every gap it causes is an isolated
+one -- exactly what the trigger must not react to:
+
+| window | shared, 100 us | shared, 200 us | an injected stray |
+|---|---|---|---|
+| 1 s | +23.7% | +38.7% | **-14.6%**, on 19 of 50 runs |
+| 100 ms | +17.5% | +22.4% | -2.7%, on 22 of 50 |
+| 20 ms | +11.1% | +10.1% | -0.4%, on 20 of 50 |
+| one gap, 1 s | +24.4% | +41.5% | -21.0%, on 46 of 50 |
+
+The last row is the trigger as it was first written, which survives as
+planted bug 217, so one source builds every policy and the comparison is
+the policy alone.  The OFF arm is the control that makes the stray
+column attributable: it saw the same stray gaps in 15 of its 50 runs and
+lost nothing (13631 against 13631 disp/s).
+
+The rule the default had to clear was: ON only if a shape puts the
+stray-fired runs back inside the OFF arm's band AND keeps the gain at
+100 and 200 us.  The 20 ms window is the only one whose fired runs land
+in the band (18 of 20, against 3 of 19 at 1 s), and it keeps under half
+the gain.  A long window keeps all the gain and pays 15% on every run a
+stray opens it for.  Neither clears both halves, and on a pool whose
+cores are not shared the window has nothing to win and exactly this to
+lose, so the default cannot be a bet that every host is contended.
+
+This replaces the ON-by-default window and the quiet column published in
+an earlier draft of this item (-0.1 to -0.5%, "no loss anywhere").  That
+column was a median, and it hid the tail: review (rv-api) reproduced the
+shared-core gain at every size but found that on a verifiably idle host
+14% of runs opened a window for nothing and lost 16% each, in a 100-run
+ABBA design whose window-off arm saw the same stray gaps and lost
+nothing.  Two fixes narrowed the trigger -- a confirming second gap, then
+a minimum interval as well as a maximum, since one stray burst is
+observed as several gaps -- and both are in the shipped code, but neither
+made a long window's quiet tail disappear.  Hence the default.
+
+The 50 us crossover that draft published as +11.6% is +3.2% in the
+reviewer's run and about +4% in this one; the honest statement is that
+the crossover is between 50 and 100 us, not between 40 and 50.
+
+### Deciding whether to turn it on
+
+`xtc_par_stats_t.windows` is the counter to read, and it counts whether
+or not the window is on: the number of times the trigger ARMED, i.e. saw
+two gaps close enough together to mean a competitor rather than a stray.
+On the host above, a pool sharing one core with a busy process armed
+about 24 times a second, against 0.3 on an idle one with the stray
+injected.  So a pool can measure its own contention with the window off
+and turn it on if the number says so.
+
+It counts armings and not windows opened from a closed state, because a
+window merges the armings inside it: counting openings saturates at one
+per window's length, which on those same two runs was 0.5 a second
+against 0.3 -- no separation at all.  The arming is the event with the
+dynamic range, and it does not depend on `contended_ns`, so the number
+means the same thing with the window on, off, long or short.
+
+`xtc_par_stats_t.preempts` is the trigger's raw input, the gaps a poller
+observed, and is NOT a rate of lost cores: a poll sees only the gaps
+inside it, so an open window (polling `spin_ns / 6`) observes 28 to 50
+times fewer of them than a full `spin_ns` poll on the same workload.
+Read it to see the trigger working, not to size the contention.
+
+Below about 50 us of work per dispatch the window has nothing to switch
+to even on a shared core: a short poll loses there in both cases (at
+20 us a fixed 50 us poll measures -10.9% shared and -31.0% quiet against
+a fixed 300 us one).  At the default `spin_ns` (100 us) the window is a
+no-op in both directions, since `spin_ns / 6` is already short, so it
+matters only to a caller that asked for a long poll.
+
+One thing inside `par_spin` changed to make the signal exist at all.
+The clock was read only on the poll's timeout path, and the thread that
+loses its core is precisely the one whose next readiness check succeeds
+(it comes back to a dispatch published while it was off the CPU), so it
+returned before measuring the gap it had just suffered: `preempts` was 0
+to 4 per 2000 dispatches where the gaps themselves happened hundreds of
+times.  The clock is now read on the way OUT of a poll that lasted
+longer than its first batch of 64 checks.  That costs one clock read per
+such poll, and it is what the trigger rests on; priced against 2bf700bc
+in the same ABBA design it is not detectable (window off against the
+base library: -0.08% and -0.01% quiet, +0.41% and +0.29% shared, at 20
+and 200 us, every range overlapping).
+
+`xtc_par_set_spin`, the report's alternative, is NOT added: the window
+meets the case without it, and a setter would hand the caller a knob it
+would have to drive from the same signal the pool already has, on a
+cadence it cannot know, with its write racing every poller's read.
+
+## CHANGED (2.6): an exposition scale for counters and gauges
+
+`xtc_hist_set_scale` gave a histogram an exposition factor, but a
+counter and a gauge rendered their `int64_t` as is, so a counter of
+fractional seconds kept in nanoseconds (the cheap thing to keep on a hot
+path) could not render as Prometheus seconds, and a family of them had
+to stay hand-written outside `xtc_metrics_write_prometheus` (davros,
+report 31).  2.6 adds `xtc_metrics_set_scale(metric, scale)` for a
+registered counter or gauge and a `scale` field in
+`xtc_metric_family_opts_t`, which applies to every child of a counter or
+gauge family.  `xtc_counter_read` and `xtc_gauge_read` are unaffected:
+the hot path keeps its integer and only the exposition multiplies.
+
+A scaled sample renders as the shortest decimal that reads back as the
+same double, so a 1 ns step survives a 1e-9 factor (1 ns reads
+`1e-09`, 1.5 s `1.5`, 2^53 ns `9007199.254740993`).  An UNSCALED
+counter or gauge still renders as the integer it always did, byte for
+byte, so an existing scrape is unchanged.
+
+**Setting a scale changes what a scrape of that metric reads.**  Set it
+once at setup, before the first scrape; changing it under a live
+dashboard reinterprets the series without renaming it.  A histogram
+keeps its own setter (`xtc_metrics_set_scale` refuses one, as it refuses
+a dist, an unregistered handle, and a factor that is not positive and
+finite), and so does a histogram family (`hist_scale`; `scale` on one is
+`XTC_E_INVAL`).  A family's children have no setter of their own: the
+family's factor is theirs.
+
+The optional second half of report 31, a counter whose value a scrape
+callback provides (a "collector" in other Prometheus clients), is NOT in
+2.6.  See *A counter cannot be set, and no callback provides its value*
+below for why and what to do instead.
+
+## A counter cannot be set, and no callback provides its value
+
+**Status:** DEFERRED to 3.x, deliberately, as of 2.6.
+
+Every libxtc counter accumulates: `xtc_counter_inc` and `_add`, never a
+set.  A consumer whose count lives in ANOTHER object (a device worker's
+job total, a backend module that links no libxtc) therefore cannot put
+that object's value on the page as a counter.  It must either add the
+delta since its last scrape and keep the previous value, or register the
+series as a gauge, which gives up the `_total` counter type that
+`rate()` needs.  Report 31 asks for the third option other clients have:
+a callback the scrape calls, which returns the value.
+
+2.6 does not add it, for two reasons that are about the contract rather
+than the code:
+
+- **The threading rule is the hard part, and it is not a small one.**
+  The page is rendered under the registry lock, which every
+  `xtc_counter_create`, `_destroy`, `xtc_metrics_set_help` and
+  `_set_scale` takes.  A callback invoked there runs on the scraping
+  thread with that lock held, so it may not create or destroy a metric,
+  set help or a scale, or block on anything that would (a deadlock the
+  caller cannot see from the signature).  Rendering it outside the lock
+  instead means a snapshot pass over the registry before the render,
+  which changes when every OTHER metric is read and makes the page no
+  longer one consistent instant.
+- **The lifetime rule needs a quiesce the registry does not have.**  "The
+  callback is never called after the child is removed or the family
+  destroyed" has to hold against a scrape already inside the callback on
+  another thread, which is a reference count and a wait on the child, not
+  a field.
+
+Both are answerable, and the shape that answers them (a scrape-time
+collector pass, with its own lock discipline) is a 3.x design, not a
+field appended to a 2.x struct.  Meanwhile the per-scrape delta works and
+costs one subtraction: read the owning object, `xtc_counter_add` the
+difference from the value last scraped, keep the new value.  That is
+exactly what the callback would compute, with the bookkeeping in the
+consumer where the ownership already is.
+
 ## CHANGED (2.4): labelled metric families
 
 `xtc_counter`, `xtc_gauge` and `xtc_hist` have no labels, so a consumer

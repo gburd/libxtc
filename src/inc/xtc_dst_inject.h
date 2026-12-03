@@ -812,4 +812,64 @@
  */
 #define XTC_DST_BUG_WAKE_NOCONSUME 201
 
+/*
+ * 212 METRICS_SCALE_DROP: the Prometheus exposition renders a counter's
+ * or gauge's raw integer and ignores the exposition factor
+ * xtc_metrics_set_scale gave it, so a counter of nanoseconds named
+ * *_seconds_total scrapes as nanoseconds -- a silent unit error, which
+ * is worse than no scale at all because every dashboard reads it as
+ * seconds (test_sim_stats: "the scrape dropped an exposition scale").
+ */
+#define XTC_DST_BUG_METRICS_SCALE_DROP 212
+
+/*
+ * 213 METRICS_SCALE_NOCHILD: a counter or gauge family's scale does not
+ * reach the children it makes, so the family's own factor is silently
+ * 1.0 for every labelled series while a plain metric's works -- the half
+ * of the contract a consumer that moved its hand-written blocks onto
+ * families depends on (test_sim_stats: the same check, on the family's
+ * children).
+ */
+#define XTC_DST_BUG_METRICS_SCALE_NOCHILD 213
+
+/*
+ * 214 METRICS_SCALE_LOSSY: a scaled sample renders through a form that
+ * keeps six significant digits instead of the shortest round-trip one,
+ * so a 1 ns step on a seconds-scaled counter disappears and the series
+ * stops moving while the counter does -- the precision half of the
+ * scale's contract (test_sim_stats: the scrape check, whose counter
+ * carries a nanosecond tail no 6-digit form can show).
+ */
+#define XTC_DST_BUG_METRICS_SCALE_LOSSY 214
+
+/*
+ * 215 PAR_CONTENDED_STICKY: an xtc_par pool marked contended never
+ * leaves the window -- the state machine reads the mark as a flag
+ * instead of comparing its deadline to now -- so one lost core at any
+ * point in the process's life pins every later wait of that pool to the
+ * SHORT poll, and a quiet host silently runs the shared-core policy
+ * (test_sim_par: "the contended window never cleared").
+ */
+#define XTC_DST_BUG_PAR_CONTENDED_STICKY 215
+
+/*
+ * 216 PAR_CONTENDED_NOSET: a poller that sees the arming gap counts the
+ * preemption but never marks the pool, so the window never opens and
+ * only the thread that lost its core shortens anything -- 2.5's
+ * behaviour with a counter bolted on, which is exactly the half of the
+ * report that a per-thread reaction does not fix (test_sim_par: "a
+ * preemption opened no contended window").
+ */
+#define XTC_DST_BUG_PAR_CONTENDED_NOSET 216
+
+/*
+ * 217 PAR_CONTENDED_HAIRTRIGGER: the window opens on the FIRST gap a
+ * poller sees, with no second one to confirm the core is really shared.
+ * An idle host's stray gaps (an interrupt, a kernel thread) then buy a
+ * whole window of short polls each: measured on an idle 32-vCPU c7i,
+ * one run in seven opened a window for nothing and lost 16% of its
+ * throughput (test_sim_par: "one gap opened a window").
+ */
+#define XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER 217
+
 #endif /* XTC_DST_INJECT_H */

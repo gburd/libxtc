@@ -47,6 +47,7 @@
 #include "xtc_stats.h"
 #include "xtc_runtime.h"
 #include "os_tuning.h"   /* __os_tuning_check: xtc_runtime_tuning_check wraps it */
+#include "xtc_dst_inject.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -143,6 +144,73 @@ __reg_remove(const void *handle)
 	(void)__xtc_mtx_unlock(&__stats_reg_lock);
 }
 
+/* ---- the exposition scale ----
+ * A counter, gauge or histogram carries the factor the Prometheus
+ * exposition multiplies its value by (xtc_metrics_set_scale,
+ * xtc_hist_set_scale, a family's scale).  It is kept as the BITS of a
+ * double so one relaxed atomic word holds it: a scrape on another
+ * thread reads a whole factor, never half of one.
+ */
+
+static uint64_t
+__scale_one_bits(void)
+{
+	double one = 1.0;
+	uint64_t bits;
+	memcpy(&bits, &one, sizeof bits);
+	return bits;
+}
+
+static double
+__scale_get(const uint64_t *bits)
+{
+	uint64_t b = xtc_atomic_load_u64(bits, xtc_mo_relaxed);
+	double scale;
+	memcpy(&scale, &b, sizeof scale);
+	return scale;
+}
+
+static void
+__scale_store(uint64_t *bits, double scale)
+{
+	uint64_t b;
+	memcpy(&b, &scale, sizeof b);
+	xtc_atomic_store_u64(bits, b, xtc_mo_relaxed);
+}
+
+/*
+ * 1 if scale is a factor a metric may carry.  The band is [1e-300,
+ * 1e300], not "positive and finite": a factor at either extreme makes
+ * the exposition useless rather than wrong, and a scrape cannot tell
+ * either case from a broken metric.  5e-324 renders every value as 0 or
+ * a denormal, which reads exactly like a dead series; 1e308 renders a
+ * one-count counter as inf.  The histogram's setter has accepted the
+ * upper half of this band since 2.2 and the lower edge is new with the
+ * counter and gauge setter, which is also the first place the contract
+ * is documented.
+ */
+static int
+__scale_ok(double scale)
+{
+	return scale >= 1e-300 && scale <= 1e300;
+}
+
+/* v * scale, computed as v / round(1 / scale) when scale is the
+ * reciprocal of a whole number (1e-9, 1e-6, ...): one correctly rounded
+ * division, so 3071 ns prints as 3.071e-06, where 3071 * 1e-9 prints
+ * 3.0710000000000003e-06. */
+static double
+__scaled(double v, double scale)
+{
+	double inv = 1.0 / scale, r;
+	if (scale < 1.0 && inv < 9e15) {
+		r = (double)(int64_t)(inv + 0.5);
+		if (1.0 / r == scale)
+			return v / r;
+	}
+	return v * scale;
+}
+
 /* ---- counter ---- */
 
 struct counter_shard {
@@ -154,6 +222,7 @@ struct xtc_counter {
 	char                  name[XTC_STATS_NAME_MAX];
 	int                   n_cpus;
 	struct counter_shard *shards;
+	uint64_t scale_bits;   /* a double: the exposition factor */
 };
 
 /* A counter; registered unless it is a family's child (reg 0). */
@@ -165,6 +234,7 @@ __counter_new(const char *name, int reg, xtc_counter_t **out)
 	if ((rc = __os_calloc(1, sizeof *c, (void **)&c)) != XTC_OK) return rc;
 	strncpy(c->name, name, XTC_STATS_NAME_MAX - 1);
 	c->n_cpus = __ncpus();
+	c->scale_bits = __scale_one_bits();
 	/* counter_shard is _Alignas(XTC_CACHE_LINE); the array base must
 	 * be cache-line aligned or shard[0] is misaligned.  calloc only
 	 * guarantees max_align_t, so allocate aligned and zero. */
@@ -236,6 +306,7 @@ xtc_counter_read(const xtc_counter_t *c)
 struct xtc_gauge {
 	char              name[XTC_STATS_NAME_MAX];
 	int64_t value;
+	uint64_t scale_bits;   /* a double: the exposition factor */
 };
 
 static int
@@ -245,6 +316,7 @@ __gauge_new(const char *name, int reg, xtc_gauge_t **out)
 	int rc;
 	if ((rc = __os_calloc(1, sizeof *g, (void **)&g)) != XTC_OK) return rc;
 	(void)snprintf(g->name, sizeof g->name, "%s", name);
+	g->scale_bits = __scale_one_bits();
 	if (reg)
 		__reg_add(g, XTC_METRIC_GAUGE, g->name);
 	*out = g;
@@ -378,15 +450,6 @@ __hist_bucket_upper_bound(int idx)
 	return ((int64_t)1 << base) | (sub >> (XTC_HIST_SUB_BITS - base));
 }
 
-static uint64_t
-__hist_one_bits(void)
-{
-	double one = 1.0;
-	uint64_t bits;
-	memcpy(&bits, &one, sizeof bits);
-	return bits;
-}
-
 static int
 __hist_new(const char *name, int reg, xtc_hist_t **out)
 {
@@ -395,7 +458,7 @@ __hist_new(const char *name, int reg, xtc_hist_t **out)
 	if ((rc = __os_calloc(1, sizeof *h, (void **)&h)) != XTC_OK) return rc;
 	strncpy(h->name, name, XTC_STATS_NAME_MAX - 1);
 	h->n_cpus = __ncpus();
-	h->scale_bits = __hist_one_bits();
+	h->scale_bits = __scale_one_bits();
 	/* hist_shard is _Alignas(XTC_CACHE_LINE); same as the counter
 	 * shards, the array base must be cache-line aligned. */
 	if ((rc = __os_aligned_alloc(XTC_CACHE_LINE,
@@ -447,7 +510,7 @@ __hist_new_bounds(const char *name, const double *upper_bounds, int n_bounds,
 		return rc;
 	strncpy(h->name, name, XTC_STATS_NAME_MAX - 1);
 	h->n_cpus = __ncpus();
-	h->scale_bits = __hist_one_bits();
+	h->scale_bits = __scale_one_bits();
 	h->n_bounds = n_bounds;
 	memcpy(h->bounds, upper_bounds, (size_t)n_bounds * sizeof h->bounds[0]);
 	/* bhist_shard is over-aligned: allocate the array aligned. */
@@ -784,37 +847,10 @@ xtc_hist_iterate(const xtc_hist_t *h, xtc_hist_bucket_fn fn, void *user)
 int
 xtc_hist_set_scale(xtc_hist_t *h, double scale)
 {
-	uint64_t bits;
-	if (h == NULL || !(scale > 0.0 && scale < 1e300))
+	if (h == NULL || !__scale_ok(scale))
 		return XTC_E_INVAL;
-	memcpy(&bits, &scale, sizeof bits);
-	xtc_atomic_store_u64(&h->scale_bits, bits, xtc_mo_relaxed);
+	__scale_store(&h->scale_bits, scale);
 	return XTC_OK;
-}
-
-static double
-__hist_scale(const xtc_hist_t *h)
-{
-	uint64_t bits = xtc_atomic_load_u64(&h->scale_bits, xtc_mo_relaxed);
-	double scale;
-	memcpy(&scale, &bits, sizeof scale);
-	return scale;
-}
-
-/* v * scale, computed as v / round(1 / scale) when scale is the
- * reciprocal of a whole number (1e-9, 1e-6, ...): one correctly rounded
- * division, so 3071 ns prints as 3.071e-06, where 3071 * 1e-9 prints
- * 3.0710000000000003e-06. */
-static double
-__hist_scaled(double v, double scale)
-{
-	double inv = 1.0 / scale, r;
-	if (scale < 1.0 && inv < 9e15) {
-		r = (double)(int64_t)(inv + 0.5);
-		if (1.0 / r == scale)
-			return v / r;
-	}
-	return v * scale;
 }
 
 /* ---- dist (mergeable online mean/variance) ----
@@ -1057,6 +1093,34 @@ xtc_metrics_set_help(const void *metric, const char *help)
 	return rc;
 }
 
+/* PUBLIC: int xtc_metrics_set_scale __P((const void *, double)); */
+int
+xtc_metrics_set_scale(const void *metric, double scale)
+{
+	struct stats_registry_entry *e;
+	int rc = XTC_E_INVAL;
+
+	if (metric == NULL || !__scale_ok(scale))
+		return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&__stats_reg_lock);
+	for (e = __reg_head; e != NULL; e = e->next) {
+		if (e->handle != metric)
+			continue;
+		if (e->kind == XTC_METRIC_COUNTER) {
+			__scale_store(&((xtc_counter_t *)metric)->scale_bits,
+			    scale);
+			rc = XTC_OK;
+		} else if (e->kind == XTC_METRIC_GAUGE) {
+			__scale_store(&((xtc_gauge_t *)metric)->scale_bits,
+			    scale);
+			rc = XTC_OK;
+		}
+		break;
+	}
+	(void)__xtc_mtx_unlock(&__stats_reg_lock);
+	return rc;
+}
+
 /*
  * A growable text buffer for the exposition.  On an allocation failure
  * it latches `nomem` and drops the rest; the caller reports XTC_E_NOMEM.
@@ -1133,6 +1197,11 @@ __pb_float(struct prom_buf *b, double v)
 		return;
 	}
 	for (prec = 15; prec <= 17; prec++) {
+#if XTC_DST_BUG(XTC_DST_BUG_METRICS_SCALE_LOSSY)
+		/* planted bug: six digits, so a 1 ns step is rounded away */
+		(void)snprintf(t, sizeof t, "%.6g", v);
+		break;
+#endif
 		(void)snprintf(t, sizeof t, "%.*g", prec, v);
 		if (strtod(t, NULL) == v)
 			break;
@@ -1141,6 +1210,39 @@ __pb_float(struct prom_buf *b, double v)
 		__pb_printf(b, "%s.0", t);
 	else
 		__pb_printf(b, "%s", t);
+}
+
+/* One counter sample's value: the integer it holds unscaled (what every
+ * scrape before 2.6 read, byte for byte), and the shortest round-trip
+ * float when a scale applies. */
+static void
+__pb_counter(struct prom_buf *b, const xtc_counter_t *c)
+{
+	double scale = __scale_get(&c->scale_bits);
+
+#if XTC_DST_BUG(XTC_DST_BUG_METRICS_SCALE_DROP)
+	scale = 1.0; /* planted bug: the exposition ignores the factor */
+#endif
+	if (scale == 1.0)
+		__pb_printf(b, "%llu",
+		    (unsigned long long)xtc_counter_read(c));
+	else
+		__pb_float(b, __scaled((double)xtc_counter_read(c), scale));
+}
+
+/* A gauge sample's value, as __pb_counter does for a counter. */
+static void
+__pb_gauge(struct prom_buf *b, const xtc_gauge_t *g)
+{
+	double scale = __scale_get(&g->scale_bits);
+
+#if XTC_DST_BUG(XTC_DST_BUG_METRICS_SCALE_DROP)
+	scale = 1.0; /* planted bug: the exposition ignores the factor */
+#endif
+	if (scale == 1.0)
+		__pb_printf(b, "%lld", (long long)xtc_gauge_read(g));
+	else
+		__pb_float(b, __scaled((double)xtc_gauge_read(g), scale));
 }
 
 /* The family name: every character outside [a-zA-Z0-9_:] becomes '_',
@@ -1259,7 +1361,7 @@ __prom_hist(struct prom_buf *b, const char *n, const char *lbl,
     const xtc_hist_t *h)
 {
 	uint64_t cum = 0, c;
-	double scale = __hist_scale(h);
+	double scale = __scale_get(&h->scale_bits);
 	int i;
 
 	/* One pass, so _count is exactly the +Inf bucket even while other
@@ -1269,7 +1371,7 @@ __prom_hist(struct prom_buf *b, const char *n, const char *lbl,
 			cum += __bhist_bucket_total(h, i);
 			if (i < h->n_bounds)
 				__prom_bucket(b, n, lbl,
-				    __hist_scaled(h->bounds[i], scale), cum);
+				    __scaled(h->bounds[i], scale), cum);
 		}
 	} else {
 		for (i = 0; i < XTC_HIST_BUCKETS; i++) {
@@ -1278,7 +1380,7 @@ __prom_hist(struct prom_buf *b, const char *n, const char *lbl,
 			cum += c;
 			if (i < XTC_HIST_BUCKETS - 1)
 				__prom_bucket(b, n, lbl,
-				    __hist_scaled((double)
+				    __scaled((double)
 				                      __hist_bucket_upper_bound(
 				                          i),
 				        scale),
@@ -1289,7 +1391,7 @@ __prom_hist(struct prom_buf *b, const char *n, const char *lbl,
 	__pb_printf(b, "%s_sum", n);
 	__prom_labels(b, lbl);
 	__pb_printf(b, " ");
-	__pb_float(b, __hist_scaled(xtc_hist_sum(h), scale));
+	__pb_float(b, __scaled(xtc_hist_sum(h), scale));
 	__pb_printf(b, "\n%s_count", n);
 	__prom_labels(b, lbl);
 	__pb_printf(b, " %llu\n", (unsigned long long)cum);
@@ -1310,14 +1412,15 @@ __prom_entry(struct prom_buf *b, const struct stats_registry_entry *e)
 	switch (e->kind) {
 	case XTC_METRIC_COUNTER:
 		__prom_header(b, n, e->help, "counter");
-		__pb_printf(b, "%s %llu\n", n,
-		    (unsigned long long)xtc_counter_read(
-		        (const xtc_counter_t *)e->handle));
+		__pb_printf(b, "%s ", n);
+		__pb_counter(b, (const xtc_counter_t *)e->handle);
+		__pb_printf(b, "\n");
 		break;
 	case XTC_METRIC_GAUGE:
 		__prom_header(b, n, e->help, "gauge");
-		__pb_printf(b, "%s %lld\n", n,
-		    (long long)xtc_gauge_read((const xtc_gauge_t *)e->handle));
+		__pb_printf(b, "%s ", n);
+		__pb_gauge(b, (const xtc_gauge_t *)e->handle);
+		__pb_printf(b, "\n");
 		break;
 	case XTC_METRIC_HIST:
 		__prom_header(b, n, e->help, "histogram");
@@ -1373,7 +1476,7 @@ struct xtc_metric_family {
 	int max;
 	int n_bounds;          /* histogram: fixed bounds, 0 = log-linear */
 	double bounds[XTC_HIST_BOUNDS_MAX];
-	double scale;          /* histogram: exposition factor */
+	double scale;          /* the exposition factor of every child */
 	pthread_mutex_t lock;  /* children; taken after __stats_reg_lock */
 	struct fam_child *kids; /* in creation order (the page's order) */
 	int n_kids, cap_kids;
@@ -1423,16 +1526,18 @@ __family_opts_ok(const xtc_metric_family_opts_t *o)
 	}
 	if (o->kind != XTC_METRIC_HIST)
 		return o->hist_bounds == NULL && o->n_hist_bounds == 0 &&
-		        o->hist_scale == 0.0 ?
+		        o->hist_scale == 0.0 &&
+		        (o->scale == 0.0 || __scale_ok(o->scale)) ?
 		    XTC_OK :
 		    XTC_E_INVAL;
+	if (o->scale != 0.0)
+		return XTC_E_INVAL;   /* a histogram's factor is hist_scale */
 	if (o->hist_bounds != NULL &&
 	    !__bounds_ok(o->hist_bounds, o->n_hist_bounds))
 		return XTC_E_INVAL;
 	if (o->hist_bounds == NULL && o->n_hist_bounds != 0)
 		return XTC_E_INVAL;
-	if (!(o->hist_scale == 0.0 ||
-	        (o->hist_scale > 0.0 && o->hist_scale < 1e300)))
+	if (!(o->hist_scale == 0.0 || __scale_ok(o->hist_scale)))
 		return XTC_E_INVAL;
 	return XTC_OK;
 }
@@ -1466,7 +1571,9 @@ xtc_metric_family_create(const xtc_metric_family_opts_t *uopts,
 	if (f->n_bounds > 0)
 		memcpy(f->bounds, o.hist_bounds,
 		    (size_t)f->n_bounds * sizeof f->bounds[0]);
-	f->scale = o.hist_scale != 0.0 ? o.hist_scale : 1.0;
+	f->scale = o.kind == XTC_METRIC_HIST ? o.hist_scale : o.scale;
+	if (f->scale == 0.0)
+		f->scale = 1.0;
 	(void)pthread_mutex_init(&f->lock, NULL);
 	for (i = 0; i < o.n_labels; i++) {
 		if ((rc = __os_strdup(o.label_names[i], &f->labels[i])) !=
@@ -1671,16 +1778,29 @@ __family_grow(xtc_metric_family_t *f)
 	return XTC_OK;
 }
 
-/* A new child metric of the family's kind, unregistered. */
+/* A new child metric of the family's kind, unregistered, carrying the
+ * family's exposition factor. */
 static int
 __family_child_new(const xtc_metric_family_t *f, void **out)
 {
 	int rc;
 
-	if (f->kind == XTC_METRIC_COUNTER)
-		return __counter_new(f->name, 0, (xtc_counter_t **)out);
-	if (f->kind == XTC_METRIC_GAUGE)
-		return __gauge_new(f->name, 0, (xtc_gauge_t **)out);
+	if (f->kind == XTC_METRIC_COUNTER) {
+		rc = __counter_new(f->name, 0, (xtc_counter_t **)out);
+		if (rc == XTC_OK &&
+		    !XTC_DST_BUG(XTC_DST_BUG_METRICS_SCALE_NOCHILD))
+			__scale_store(&(*(xtc_counter_t **)out)->scale_bits,
+			    f->scale);
+		return rc;
+	}
+	if (f->kind == XTC_METRIC_GAUGE) {
+		rc = __gauge_new(f->name, 0, (xtc_gauge_t **)out);
+		if (rc == XTC_OK &&
+		    !XTC_DST_BUG(XTC_DST_BUG_METRICS_SCALE_NOCHILD))
+			__scale_store(&(*(xtc_gauge_t **)out)->scale_bits,
+			    f->scale);
+		return rc;
+	}
 	rc = f->n_bounds > 0 ?
 	    __hist_new_bounds(f->name, f->bounds, f->n_bounds, 0,
 	        (xtc_hist_t **)out) :
@@ -1792,14 +1912,16 @@ __prom_family(struct prom_buf *b, const char *n, const char *help,
 	__prom_header(b, n, help, type[f->kind]);
 	(void)__xtc_mtx_lock((pthread_mutex_t *)&f->lock);
 	for (i = 0; i < f->n_kids; i++) {
-		if (f->kind == XTC_METRIC_COUNTER)
-			__pb_printf(b, "%s{%s} %llu\n", n, f->kids[i].lbl,
-			    (unsigned long long)xtc_counter_read(f->kids[i].m));
-		else if (f->kind == XTC_METRIC_GAUGE)
-			__pb_printf(b, "%s{%s} %lld\n", n, f->kids[i].lbl,
-			    (long long)xtc_gauge_read(f->kids[i].m));
-		else
+		if (f->kind == XTC_METRIC_HIST) {
 			__prom_hist(b, n, f->kids[i].lbl, f->kids[i].m);
+			continue;
+		}
+		__pb_printf(b, "%s{%s} ", n, f->kids[i].lbl);
+		if (f->kind == XTC_METRIC_COUNTER)
+			__pb_counter(b, f->kids[i].m);
+		else
+			__pb_gauge(b, f->kids[i].m);
+		__pb_printf(b, "\n");
 	}
 	(void)__xtc_mtx_unlock((pthread_mutex_t *)&f->lock);
 }

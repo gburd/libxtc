@@ -65,9 +65,55 @@ typedef struct xtc_par_opts {
 	                                * 0 (XTC_QOS_DEFAULT) leaves them as the
 	                                * system decides.  See xtc_thread_set_qos
 	                                * (xtc_thread.h). */
+	/*
+	 * The contended window (2.6), OFF by default: a caller asks for it
+	 * by setting contended_ns, and the measurement that says when to is
+	 * in xtc_par(3) and KNOWN_ISSUES.
+	 *
+	 * A thread that polls for spin_ns on a core another process wants
+	 * competes with it for that core and loses the scheduler's wake
+	 * credit, so on a shared core a SHORT poll is faster, while on a
+	 * quiet one a long poll is what catches the next dispatch without a
+	 * futex round trip.  With the window on, the pool tells the two
+	 * apart at run time: when a poller sees a gap between two clock
+	 * reads that means it lost its core, and a SECOND such gap lands
+	 * 5 to 50 ms after it, the pool is marked contended for
+	 * contended_ns, and for that long every thread polls
+	 * spin_contended_ns instead of spin_ns.
+	 *
+	 * Why it is off by default: the trigger cannot tell a shared core
+	 * from a stray gap reliably enough to be free.  An idle host
+	 * produces stray gaps (an interrupt, a kernel thread, another
+	 * process waking once), and measured against an injected stray of
+	 * one 2 ms burst per 1.1 s, a 1 s window opened for one in 38 of
+	 * them and the runs it opened on lost 12%.  Shortening the window
+	 * bounds that, and gives up most of the gain with it (a 20 ms
+	 * window costs a stray 0.3% and keeps +11% of a shared core's +25%).
+	 * On a pool that really does share its cores the gain is large
+	 * (+25% at 100 us of work per dispatch, +36% at 200 us), so the
+	 * window is worth having -- as a setting, made by a caller who
+	 * knows its cores are shared, not as a default every quiet pool
+	 * pays for.
+	 *
+	 *   contended_ns         0 or < 0: the window off (the default), and
+	 *                        every poll is spin_ns, the same poll budget
+	 *                        as 2.5.  > 0: the window's length.
+	 *   spin_contended_ns    < 0: spin_ns / 6; 0: sleep at once while
+	 *                        contended.
+	 * Either over an hour is XTC_E_INVAL: both become deadlines on the
+	 * pool clock.  A pool with spin_ns <= 0 does not poll at all, so its
+	 * window is off whatever contended_ns says.
+	 * xtc_par_stats_t.windows and .preempts report it -- and both count
+	 * with the window off, so a caller can measure whether its cores
+	 * are shared BEFORE turning it on.
+	 */
+	int64_t     contended_ns;
+	int64_t     spin_contended_ns;
 } xtc_par_opts_t;
 
-#define XTC_PAR_OPTS_INIT { .size = sizeof(xtc_par_opts_t), .spin_ns = -1 }
+#define XTC_PAR_OPTS_INIT \
+	{ .size = sizeof(xtc_par_opts_t), .spin_ns = -1, \
+	  .spin_contended_ns = -1 }
 
 /*
  * PUBLIC: int  xtc_par_create __P((const xtc_par_opts_t *, xtc_par_t **));
@@ -78,8 +124,9 @@ typedef struct xtc_par_opts {
 /*
  * Start n_workers - 1 threads (pinned to cpus[i] when given) and return
  * the pool.  XTC_OK; XTC_E_INVAL for a bad option (n_workers < 1 or over
- * 1024, chunks_per_worker < 0); XTC_E_INVAL or XTC_E_NOSYS from pinning
- * (xtc_thread_set_cpus) when a CPU cannot be used; XTC_E_NOMEM.
+ * 1024, chunks_per_worker < 0, contended_ns or spin_contended_ns over an
+ * hour); XTC_E_INVAL or XTC_E_NOSYS from pinning (xtc_thread_set_cpus)
+ * when a CPU cannot be used; XTC_E_NOMEM.
  */
 XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
 
@@ -146,6 +193,36 @@ typedef struct xtc_par_stats {
 	int64_t  busy_ns;       /* pool threads' time inside dispatches */
 	uint64_t loop_dispatches; /* of dispatches, made on a loop thread
 	                           * (each stalled that loop's fibers) */
+	/*
+	 * The contended window (2.6), both counted whether or not the
+	 * window is on -- which is the point, since the window is off by
+	 * default and these are what a caller measures to decide whether to
+	 * turn it on.
+	 *
+	 * `windows` is the one that answers "are my cores shared": the
+	 * number of times the trigger ARMED, i.e. saw two gaps close
+	 * enough together to mean a competitor rather than a stray.
+	 * Nonzero means the pool lost a core repeatedly, and the rate
+	 * (windows per second of run time) is how hard: on a 32-vCPU c7i a
+	 * pool sharing one core with a busy process reached about 24 a
+	 * second, against 0.3 on an idle one with a stray burst injected
+	 * every 1.1 s.  Note that it counts armings and not windows opened
+	 * from a closed state, which would saturate at one per window's
+	 * length (0.5 a second against 0.3 on those same two runs) and
+	 * could not tell the cases apart.  So the number does not depend
+	 * on contended_ns, and means the same thing with the window on,
+	 * off, long or short.
+	 *
+	 * `preempts` is the raw count of gaps a poller OBSERVED, which is
+	 * the trigger's input and not a rate of lost cores: a poll measures
+	 * only the gaps that land inside it, so a pool whose window is open
+	 * (polling spin_ns / 6) observes far fewer than one polling the
+	 * full spin_ns -- measured at a 28-to-50x difference on one hog
+	 * workload.  Read it to see the trigger working, not to size the
+	 * contention.
+	 */
+	uint64_t preempts;
+	uint64_t windows;
 } xtc_par_stats_t;
 
 #define XTC_PAR_STATS_INIT { .size = sizeof(xtc_par_stats_t) }

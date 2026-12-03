@@ -7,9 +7,9 @@
  * A server's serving metrics as Prometheus histograms with fixed bucket
  * bounds (the TTFT bounds vLLM publishes, so a dashboard written for it
  * keys on the same `le` labels), a nanosecond latency histogram exposed
- * in seconds, and a counter, rendered with xtc_metrics_write_prometheus
- * into the caller's buffer.  The snippet checks the lines a scraper
- * relies on are there.
+ * in seconds, a counter of nanoseconds exposed in seconds, and a plain
+ * counter, rendered with xtc_metrics_write_prometheus into the caller's
+ * buffer.  The snippet checks the lines a scraper relies on are there.
  *
  * Compiled AND run by test/docs/test_doc_snippets.sh (a release gate): it
  * must exit 0.
@@ -48,7 +48,7 @@ int
 main(void)
 {
 	xtc_hist_t *ttft, *step;
-	xtc_counter_t *reqs;
+	xtc_counter_t *reqs, *busy;
 	static struct page pg;
 
 	/* Fixed bounds, values in seconds. */
@@ -69,11 +69,19 @@ main(void)
 		return 1;
 	(void)xtc_metrics_set_help(reqs, "Requests finished.");
 
+	/* A counter kept in nanoseconds (one atomic add on the hot path),
+	 * exposed in seconds, which is what its name promises. */
+	if (xtc_counter_create("server_busy_seconds_total", &busy) != XTC_OK)
+		return 1;
+	(void)xtc_metrics_set_scale(busy, 1e-9);
+	(void)xtc_metrics_set_help(busy, "Time spent serving.");
+
 	/* The hot path: any thread, one or two atomic adds each. */
 	xtc_hist_record_value(ttft, 0.042);
 	xtc_hist_record_value(ttft, 0.3);
 	xtc_hist_record(step, 7500000);   /* 7.5 ms */
 	xtc_counter_add(reqs, 2);
+	xtc_counter_add(busy, 1500000000);   /* 1.5 s, in ns */
 
 	/* The scrape. */
 	if (xtc_metrics_write_prometheus(to_page, &pg) < 0)
@@ -89,10 +97,13 @@ main(void)
 	        NULL ||
 	    strstr(pg.text, "server_step_seconds_sum 0.0075\n") == NULL ||
 	    strstr(pg.text, "# TYPE server_requests_total counter\n"
-	        "server_requests_total 2\n") == NULL)
+	        "server_requests_total 2\n") == NULL ||
+	    strstr(pg.text, "# TYPE server_busy_seconds_total counter\n"
+	        "server_busy_seconds_total 1.5\n") == NULL)
 		return 1;
 	xtc_hist_destroy(ttft);
 	xtc_hist_destroy(step);
+	xtc_counter_destroy(busy);
 	xtc_counter_destroy(reqs);
 	return 0;
 }

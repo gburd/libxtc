@@ -998,6 +998,119 @@ test_dump_prometheus_long_name(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+static MunitResult
+test_counter_gauge_scale(const MunitParameter p[], void *d)
+{
+	static const char *const dl[] = { "device" };
+	static const double b1[] = { 1.0 };
+	xtc_metric_family_opts_t fo = XTC_METRIC_FAMILY_OPTS_INIT;
+	xtc_metric_family_t *fam = NULL, *bad = NULL;
+	xtc_counter_t *c, *plain, *kid = NULL;
+	xtc_gauge_t *g;
+	xtc_hist_t *h;
+	const char *vgpu[] = { "gpu0" };
+	char *page = NULL;
+	double nan = NAN;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_counter_create("sc.busy_seconds_total", &c), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_gauge_create("sc.depth_seconds", &g), ==, XTC_OK);
+	munit_assert_int(xtc_counter_create("sc.plain_total", &plain), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_hist_create("sc.lat_seconds", &h), ==, XTC_OK);
+
+	/* Only a registered counter or gauge takes a scale. */
+	munit_assert_int(xtc_metrics_set_scale(NULL, 1e-9), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 0.0), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, -1.0), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, nan), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, HUGE_VAL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(h, 1e-9), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(&page, 1e-9), ==, XTC_E_INVAL);
+	/* The band is closed at BOTH ends: a denormal factor renders every
+	 * value as 0, which a scrape cannot tell from a dead series, and a
+	 * huge one renders a single count as inf. */
+	munit_assert_int(xtc_metrics_set_scale(c, 5e-324), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-301), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e308), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e301), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-300), ==, XTC_OK);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e300), ==, XTC_OK);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-9), ==, XTC_OK);
+	munit_assert_int(xtc_metrics_set_scale(g, 1e-9), ==, XTC_OK);
+
+	/* A counter family's scale reaches every child; a histogram
+	 * family refuses it (hist_scale is its field). */
+	fo.kind = XTC_METRIC_HIST;
+	fo.name = "sc_bad_seconds";
+	fo.label_names = dl;
+	fo.n_labels = 1;
+	fo.hist_bounds = b1;
+	fo.n_hist_bounds = 1;
+	fo.scale = 1e-9;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	memset(&fo, 0, sizeof fo);
+	fo.size = sizeof fo;
+	fo.kind = XTC_METRIC_COUNTER;
+	fo.name = "sc_device_busy_seconds_total";
+	fo.label_names = dl;
+	fo.n_labels = 1;
+	fo.scale = -1.0;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.scale = 5e-324;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.scale = 1e308;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.scale = 1e-9;
+	munit_assert_int(xtc_metric_family_create(&fo, &fam), ==, XTC_OK);
+	munit_assert_int(xtc_metric_family_counter(fam, vgpu, &kid), ==,
+	    XTC_OK);
+
+	/* The read keeps the integer; only the exposition scales. */
+	xtc_counter_add(c, 1500000000);          /* 1.5 s in ns */
+	xtc_gauge_set(g, 1);                     /* 1 ns */
+	xtc_counter_add(plain, 1500000000);
+	xtc_counter_add(kid, 9007199254740992LL); /* 2^53 ns */
+	munit_assert_uint64(xtc_counter_read(c), ==, 1500000000);
+	munit_assert_int64(xtc_gauge_read(g), ==, 1);
+
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page), >,
+	    0);
+	prom_check(page);
+	/* 1.5 s, a 1 ns step, and 2^53 ns, each round-tripping. */
+	munit_assert_not_null(strstr(page,
+	    "# TYPE sc_busy_seconds_total counter\nsc_busy_seconds_total 1.5\n"));
+	munit_assert_not_null(strstr(page,
+	    "# TYPE sc_depth_seconds gauge\nsc_depth_seconds 1e-09\n"));
+	munit_assert_not_null(strstr(page,
+	    "# TYPE sc_device_busy_seconds_total counter\n"
+	    "sc_device_busy_seconds_total{device=\"gpu0\"} "
+	    "9007199.254740993\n"));
+	/* An unscaled counter renders the integer it always did. */
+	munit_assert_not_null(strstr(page,
+	    "# TYPE sc_plain_total counter\nsc_plain_total 1500000000\n"));
+	free(page);
+	page = NULL;
+
+	/* A second scale replaces the first. */
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-6), ==, XTC_OK);
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page), >,
+	    0);
+	munit_assert_not_null(strstr(page, "sc_busy_seconds_total 1500.0\n"));
+	free(page);
+
+	xtc_metric_family_destroy(fam);
+	xtc_hist_destroy(h);
+	xtc_counter_destroy(plain);
+	xtc_gauge_destroy(g);
+	xtc_counter_destroy(c);
+	/* A destroyed metric is gone from the registry: no scale for it. */
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-9), ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/counter_basic",      test_counter_basic,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/counter_concurrent", test_counter_concurrent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1016,6 +1129,7 @@ static MunitTest tests[] = {
 	{ "/dump_prom_long_name", test_dump_prometheus_long_name, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/hist_bounds",        test_hist_bounds,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/hist_sum_quantiles_scale", test_hist_sum_quantiles_scale, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/counter_gauge_scale", test_counter_gauge_scale, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

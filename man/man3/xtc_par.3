@@ -117,6 +117,9 @@ is what keeps a compute pool off Windows's EcoQoS, and on Apple Silicon
 it is the only way to bias onto the performance cores, since
 .Fa cpus
 cannot pin there.
+.It Va contended_ns , Va spin_contended_ns
+the contended window (2.6):
+.Sx THE CONTENDED WINDOW .
 .El
 .Pp
 One dispatch runs at a time: a second
@@ -237,8 +240,10 @@ chunks, steals, pool-thread joins, late wakes (a thread that woke after
 the work ran out), spin hits, sleeps, the caller's sleeps, and the time
 inside
 .Fn xtc_par_run ,
-of it after the caller's last chunk, the pool threads' busy time, and
-the dispatches made on a loop thread.
+of it after the caller's last chunk, the pool threads' busy time, the
+dispatches made on a loop thread, and the contended window's two
+counters
+.Pq Sx MEASURING THE WINDOW .
 .Pp
 .Fn xtc_inspect_pars
 calls
@@ -249,6 +254,118 @@ the pool's name and id, the worker, its CPU, its state (idle, parked,
 running) and counters.
 .Xr xtc_dump 3
 lists the same workers.
+.Sh THE CONTENDED WINDOW
+A thread that polls for
+.Va spin_ns
+on a core another process wants competes with that process for the core
+and loses the scheduler's wake credit, so on a shared core a SHORT poll
+is faster; on a quiet one the long poll is what catches the next
+dispatch without a futex round trip.
+The contended window lets the pool switch between the two at run time.
+It is OFF by default: a caller that knows its cores are shared turns it
+on, for the reason the measurement below gives.
+.Pp
+With the window on, a poller that sees a gap of 200 us between two clock
+reads has lost its core, and when a SECOND such gap lands 5 to 50 ms
+after it the pool is marked contended for
+.Va contended_ns
+.Pq 0 or negative: off, the default, and every poll is Va spin_ns , No the same poll budget as 2.5 ;
+for that long EVERY thread of the pool, not only the one that saw the
+gap, polls
+.Va spin_contended_ns
+.Pq negative: Va spin_ns No / 6; 0: sleep at once
+before it sleeps.
+Either over an hour is
+.Er XTC_E_INVAL :
+both become deadlines on the pool clock.
+A pool with
+.Va spin_ns
+at or below 0 does not poll, so its window is off whatever
+.Va contended_ns
+says.
+.Pp
+Two gaps and not one, and a minimum interval as well as a maximum,
+because the window costs its whole length of short polls and a stray
+gap must not buy one.
+An idle host produces stray gaps (an interrupt, a kernel thread,
+another process waking once), and one stray burst is OBSERVED as
+several gaps, since the thread it displaced polls again inside the same
+burst: a gap closer than the minimum is that same contention seen
+twice, and it replaces the arming strike instead of arming on it.
+What separates a shared core from a stray is the gaps' spread, not
+their count.
+.Sh MEASURING THE WINDOW
+.Va windows
+of
+.Fn xtc_par_stats
+is what a caller reads to decide whether to turn the window on: the
+number of times the trigger ARMED, i.e. saw two gaps close enough
+together to mean a competitor rather than a stray, counted whether or
+not the window is on.
+Nonzero means the pool lost a core repeatedly, and the rate (windows
+per second of run time) is how hard: on the host below, a pool sharing
+one core with a busy process armed about 24 times a second, against 0.3
+on an idle one with a stray injected.
+It counts armings and not windows opened from a closed state, since a
+window merges the armings inside it and counting openings saturates at
+one per window's length (0.5 a second against 0.3 on those two runs, no
+separation at all).
+So the number does not depend on
+.Va contended_ns ,
+and means the same thing with the window on, off, long or short.
+.Va preempts
+is the trigger's raw input, the gaps a poller OBSERVED, and is not a
+rate of lost cores: a poll sees only the gaps inside it, so an open
+window (polling
+.Va spin_ns
+/ 6) observes 28 to 50 times fewer of them than a full
+.Va spin_ns
+poll does on the same workload.
+.Pp
+The window is measured, not asserted, by
+.Pa bench/bench_par_contended.c
+with
+.Pa bench/stray.c
+and
+.Pa scripts/par-window-ab.sh .
+On a 32-vCPU c7i (Xeon, Linux 6.12), 8 pinned workers, dispatches split
+into 8 chunks per worker, gaps between dispatches of 4 us with one in
+three drawn from [32, 256] us, and
+.Va spin_ns
+at 300 us, in an ABBA block design against the same pool with the
+window off (medians, dispatches per second).
+The shared column pins a busy loop to one pool CPU; the stray column
+runs
+.Pa stray ,
+which burns 2 ms on one pool CPU every 1.1 s, so every gap it causes is
+an isolated one:
+.Bl -column "window length" "shared 100 us" "shared 200 us" "stray, runs that opened one" -offset indent
+.It Em window Ta Em shared 100 us Ta Em shared 200 us Ta Em a stray that opened a window
+.It 1 s Ta +23.7% Ta +38.7% Ta -14.6% , No 19 of 50 runs
+.It 100 ms Ta +17.5% Ta +22.4% Ta -2.7% , No 22 of 50
+.It 20 ms Ta +11.1% Ta +10.1% Ta -0.4% , No 20 of 50
+.El
+.Pp
+That trade is why the window is off by default.
+A long window keeps the whole shared-core gain and pays 15% on each
+run a stray opens it for; a short one bounds the stray to noise and
+gives up more than half the gain.
+Neither is free, and on a pool whose cores are NOT shared the window
+has nothing to win and exactly this to lose, so the default cannot be a
+bet that every host is contended.
+.Pp
+On a pool that really does share its cores, turn it on: a 1 s window is
++23.7% at 100 us of work per dispatch and +38.7% at 200 us.
+Below about 50 us per dispatch do not: a short poll loses there on a
+shared core as well as a quiet one (at 20 us a fixed 50 us poll
+measures -10.9% shared and -31.0% quiet against a fixed 300 us one), so
+there is nothing for the window to switch to.
+At the default
+.Va spin_ns
+the window is a no-op in both directions, since
+.Va spin_ns
+/ 6 is already a short poll: it matters only to a caller that asked for
+a long one.
 .Sh PINNING
 Pinning a pool thread to a core means it cannot leave that core when
 another process wants it.
@@ -363,4 +480,6 @@ xtc_par_destroy(pool);
 Added in libxtc 2.4.
 In 2.6 a fault inside
 .Fa fn
-on a pool thread began to reach the crash handler.
+on a pool thread began to reach the crash handler, and the contended window
+.Pq Va contended_ns , Va spin_contended_ns , Va windows No and Va preempts
+appeared, off by default.
