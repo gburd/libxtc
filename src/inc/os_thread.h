@@ -98,6 +98,7 @@ typedef pthread_once_t __os_once_t;
  * PUBLIC: int  __os_thread_setname __P((const char *));
  * PUBLIC: void __os_thread_apply_default_qos __P((void));
  * PUBLIC: int  __os_thread_set_affinity __P((int));
+ * PUBLIC: void __os_thread_open_fault_signals __P((int));
  */
 XTC_API int  __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg);
 
@@ -116,6 +117,15 @@ XTC_API void __os_thread_yield(void);
 XTC_API int  __os_thread_setname(const char *name);
 XTC_API void __os_thread_apply_default_qos(void);
 XTC_API int  __os_thread_set_affinity(int cpu);
+
+/*
+ * Unblock the synchronous fault signals (and, with with_preempt,
+ * SIGVTALRM) on the calling thread, so a fault there reaches the crash
+ * handler and the fault guard instead of killing the process outright.
+ * The implementation in src/os/os_thread.c says why each signal is in
+ * the set and why only a fiber-running thread wants the preemption one.
+ */
+XTC_API void __os_thread_open_fault_signals(int with_preempt);
 
 /*
  * --- TLS ---

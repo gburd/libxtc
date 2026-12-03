@@ -70,6 +70,7 @@
 #include <sys/types.h>
 #include <sys/processor.h>
 #include <sys/procset.h>
+#include <sys/pset.h>     /* pset_bind, pset_assign: the usable CPUs */
 #include <kstat.h>
 #include <sys/lgrp_user.h>
 #include <unistd.h>
@@ -484,6 +485,21 @@ fbsd_groups(topo_cpu *t, int n, const char *xml, int *ids)
 	}
 }
 
+/*
+ * The CPUs this process may run on, by id.  __os_cpu_usable is the one
+ * derivation of that, shared with __os_ncpus so the count and the list
+ * cannot disagree (os_cpu.c has the cpuset level, the ERANGE growth and
+ * the measurement).  Returns the count, or -1 when the mask cannot be
+ * read, in which case the caller falls back to the online count.
+ */
+static int
+fbsd_usable(int *ids, int max)
+{
+	int n = __os_cpu_usable(ids, max);
+
+	return n > max ? max : n;
+}
+
 static int
 topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 {
@@ -491,17 +507,29 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 	char *xml;
 	size_t len = 0;
 	long long *raw = s->a;
+	int *ids = s->ids;
 	int n, i, nd = 0;
 	size_t ndlen = sizeof nd;
 
-	n = (int)sysconf(_SC_NPROCESSORS_ONLN);
-	if (n < 1)
-		return XTC_E_NOSYS;
-	if (n > max)
-		n = max;
-	if (n > TOPO_MAX_CPUS)
-		n = TOPO_MAX_CPUS;
-	topo_unknown(t, n, NULL);
+	/*
+	 * The cpuset's CPUs, by id.  Not 0..n-1: a cpuset of {1,3,5,7}
+	 * made topo_unknown(t, n, NULL) report CPUs 0,1,2,3 -- the count
+	 * AND the identities wrong -- and every id below feeds a
+	 * dev.cpu.<i> sysctl and the topology XML's own numbering.
+	 */
+	n = fbsd_usable(ids, TOPO_MAX_CPUS < max ? TOPO_MAX_CPUS : max);
+	if (n < 1) {
+		n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+		if (n < 1)
+			return XTC_E_NOSYS;
+		if (n > max)
+			n = max;
+		if (n > TOPO_MAX_CPUS)
+			n = TOPO_MAX_CPUS;
+		for (i = 0; i < n; i++)
+			ids[i] = i;
+	}
+	topo_unknown(t, n, ids);
 	if (sysctlbyname("kern.sched.topology_spec", NULL, &len, NULL, 0) ==
 	        0 &&
 	    len > 0 && len < SIZE_MAX &&
@@ -509,6 +537,8 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 		if (sysctlbyname("kern.sched.topology_spec", xml, &len, NULL,
 		        0) == 0) {
 			xml[len] = '\0';
+			/* s->ids doubles as fbsd_groups' scratch, so every read
+			 * of a CPU id below is t[i].cpu, not ids[i]. */
 			fbsd_groups(t, n, xml, s->ids);
 		}
 		__os_free(xml);
@@ -520,7 +550,8 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 		t[i].package = -1;
 		raw[i] = -1;
 		len = sizeof lv;
-		(void)snprintf(name, sizeof name, "dev.cpu.%d.freq_levels", i);
+		(void)snprintf(name, sizeof name, "dev.cpu.%d.freq_levels",
+		    t[i].cpu);
 		if (sysctlbyname(name, lv, &len, NULL, 0) == 0)
 			raw[i] = strtoll(lv, NULL, 10); /* "3100/-1 ..." */
 	}
@@ -532,6 +563,24 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 }
 
 #elif defined(__sun) || defined(__illumos__)
+
+/*
+ * The CPUs this process may run on, by id.  __os_cpu_usable is the one
+ * derivation of that, shared with __os_ncpus so the count and the list
+ * cannot disagree (os_cpu.c has the predicate, the walk's bound and the
+ * measurement).  A cpu_info kstat exists for an OFFLINE CPU and a
+ * processor_bind to one is refused, which is why the list cannot come
+ * from the kstat chain alone.  Returns the count, or -1 where illumos
+ * has no processor sets, in which case the caller keeps the chain's own
+ * list.
+ */
+static int
+solaris_usable(int *ids, int max)
+{
+	int n = __os_cpu_usable(ids, max);
+
+	return n > max ? max : n;
+}
 
 static long long
 ks_num(kstat_t *ks, const char *name)
@@ -612,17 +661,27 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 
 	if ((kc = kstat_open()) == NULL)
 		return XTC_E_NOSYS;
-	for (ks = kc->kc_chain; ks != NULL; ks = ks->ks_next)
-		if (strcmp(ks->ks_module, "cpu_info") == 0 && n < max &&
-		    n < TOPO_MAX_CPUS)
-			ids[n++] = ks->ks_instance;
-	/* The chain is not sorted: order by CPU id. */
-	for (i = 1; i < n; i++)
-		for (j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
-			int x = ids[j];
-			ids[j] = ids[j - 1];
-			ids[j - 1] = x;
-		}
+	/*
+	 * The usable CPUs, by id.  Not the cpu_info kstat chain: a kstat
+	 * exists for an OFFLINE CPU and for a CPU in a processor set this
+	 * process is not in, and a pin to either is refused -- which the
+	 * header promises never happens for a CPU this reports.  The chain
+	 * is the fallback, for an illumos without processor sets.
+	 */
+	n = solaris_usable(ids, TOPO_MAX_CPUS < max ? TOPO_MAX_CPUS : max);
+	if (n < 1) {
+		for (ks = kc->kc_chain; ks != NULL; ks = ks->ks_next)
+			if (strcmp(ks->ks_module, "cpu_info") == 0 && n < max &&
+			    n < TOPO_MAX_CPUS)
+				ids[n++] = ks->ks_instance;
+		/* The chain is not sorted: order by CPU id. */
+		for (i = 1; i < n; i++)
+			for (j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
+				int x = ids[j];
+				ids[j] = ids[j - 1];
+				ids[j - 1] = x;
+			}
+	}
 	topo_unknown(t, n, ids);
 	for (i = 0; i < n; i++) {
 		raw[i] = -1;

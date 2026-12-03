@@ -90,6 +90,11 @@ physical 4096, capacity from
 buffered I/O.
 .El
 .Pp
+The descriptor is close-on-exec, as
+.Xr xtc_fs 3
+explains; before 2.6 a child spawned while a device was open inherited
+it.
+.Pp
 .Fn xtc_bdev_close
 closes the device and frees the handle;
 .Dv NULL

@@ -18,7 +18,8 @@
  *	Windows) and opens the descriptor with direct I/O (O_DIRECT) for a
  *	real device so transfers bypass the page cache.  A regular file or
  *	an unqueryable target falls back to logical=512, physical=4096, and
- *	the capacity reported by fstat, with buffered I/O.
+ *	the capacity reported by fstat, with buffered I/O.  The descriptor
+ *	is close-on-exec, as xtc_fs_open's is (2.6).
  *
  *	xtc_bdev_pread / xtc_bdev_pwrite route through
  *	xtc_aio_pread / xtc_aio_pwrite: on a fiber loop the call parks the

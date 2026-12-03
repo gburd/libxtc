@@ -16,6 +16,7 @@
 .Nm __os_futex_wait ,
 .Nm __os_futex_wake ,
 .Nm __os_thread_apply_default_qos ,
+.Nm __os_thread_open_fault_signals ,
 .Nm __os_thread_atexit ,
 .Nm __os_call_once
 .Nd OS-thread primitives
@@ -45,6 +46,8 @@
 .Fn __os_futex_wake "uint32_t *addr" "int n"
 .Ft void
 .Fn __os_thread_apply_default_qos "void"
+.Ft void
+.Fn __os_thread_open_fault_signals "int with_preempt"
 .Ft int
 .Fn __os_thread_atexit "void (*fn)(void *)" "void *arg"
 .Ft int
@@ -173,6 +176,43 @@ cores rather than the efficiency
 .Pq E
 cores; on platforms with no QoS concept it is a no-op.
 It never fails and returns no value.
+.Pp
+.Fn __os_thread_open_fault_signals
+unblocks the SYNCHRONOUS fault signals
+.Pq Dv SIGSEGV , SIGBUS , SIGFPE , SIGILL , SIGABRT
+on the calling thread.
+A runtime thread starts with every signal blocked
+.Pq Fn __os_pthread_create_masked ,
+which is right for process-directed signals but wrong for a fault: a
+fault whose signal is blocked is force-delivered with the DEFAULT
+action, so the process dies without
+.Fn xtc_crash_handler_install Ns 's
+dump and without a fault guard getting the chance to contain it.
+Every thread that runs the caller's code therefore calls this at the top
+of its body: the loop workers, the
+.Xr xtc_par 3
+and blocking-pool workers, the RCU reclaimer (which runs the retiring
+caller's free function), the lock manager's deadlock detector (which in
+the default detect mode calls the consumer's
+.Fa victim_pick_fn ) ,
+and the slab PSI listener (which calls the consumer's pressure
+function).
+Process-directed signals stay blocked.
+.Pp
+A non-zero
+.Fa with_preempt
+also opens the preemption signal
+.Pq Dv SIGVTALRM .
+Only a thread that RUNS FIBERS wants it, since the handler redirects the
+interrupted fiber's context and a thread with no fiber on it has nothing
+to redirect; the scheduler threads pass 1 and the compute pools pass 0.
+A thread that arms its own timer with
+.Xr xtc_preempt_arm 3
+gets the signal unblocked by that call regardless.
+Idempotent, one
+.Xr pthread_sigmask 3 ,
+and a no-op on Windows, which has no signal mask.
+It returns no value.
 .Pp
 .Fn __os_thread_atexit
 registers

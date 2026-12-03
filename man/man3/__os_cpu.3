@@ -7,6 +7,8 @@
 .Nm __os_ncpus ,
 .Nm __os_ncpus_perf ,
 .Nm __os_ncpus_effic ,
+.Nm __os_ncpus_online ,
+.Nm __os_cpu_usable ,
 .Nm __os_numa_nnodes ,
 .Nm __os_numa_node_of_cpu ,
 .Nm __os_numa_current_node ,
@@ -21,6 +23,10 @@
 .Fn __os_ncpus_perf "void"
 .Ft int
 .Fn __os_ncpus_effic "void"
+.Ft int
+.Fn __os_ncpus_online "void"
+.Ft int
+.Fn __os_cpu_usable "int *ids" "int max"
 .Ft int
 .Fn __os_numa_nnodes "void"
 .Ft int
@@ -64,6 +70,39 @@ and
 report the performance- and efficiency-core counts on asymmetric
 hardware (Apple Silicon); elsewhere every CPU is a "performance" CPU
 and the efficiency count is 0.
+.Pp
+.Fn __os_ncpus_online
+reports the host's online CPUs, with none of
+.Fn __os_ncpus Ns 's
+clamping: not the affinity mask, not a cgroup quota, not a cpuset.
+.Pp
+.Fn __os_cpu_usable
+is the single derivation of "which CPUs may this process run on" for
+the platforms whose count and list used to be computed separately:
+FreeBSD, where it reads the process's cpuset at
+.Dv CPU_LEVEL_WHICH
+and grows the mask on
+.Er ERANGE ,
+and illumos, where a CPU is usable when it is online
+.Pq Dv P_ONLINE No or Dv P_NOINTR
+and in the processor set the process itself is in.
+It returns the count and, with a non-NULL
+.Fa ids ,
+writes up to
+.Fa max
+ids there in ascending order, so a caller using the list clamps its
+loop to
+.Fa max .
+-1 means the platform has no such mechanism and the caller keeps its own
+answer.
+.Fn __os_ncpus
+and
+.Xr xtc_topology 3
+both go through it, which is what keeps the count equal to the length of
+the list: before 2.6 the illumos count walked
+.Xr p_online 2
+under a bound taken from the ONLINE cpu count while counting offline
+CPUs against it, so one offline CPU made the pair disagree.
 .Pp
 .Fn __os_numa_nnodes ,
 .Fn __os_numa_node_of_cpu ,
@@ -194,3 +233,10 @@ on an ordinary host; they walk the process's own chain since 2.4.
 which backs
 .Fn xtc_mem_avail ,
 appeared in 2.4.
+.Fn __os_cpu_usable
+appeared in 2.6, when the FreeBSD cpuset and illumos processor-set
+handling of
+.Fn __os_ncpus
+and
+.Xr xtc_topology 3
+became one derivation.

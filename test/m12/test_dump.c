@@ -20,7 +20,10 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_blocking.h"
+#include "xtc_lockmgr.h"
 #include "xtc_loop.h"
+#include "xtc_par.h"
 #include "xtc_proc.h"
 #include "xtc_dump.h"
 
@@ -239,6 +242,91 @@ gc_app_handler(int sig)
 	(void)sig;
 }
 
+/*
+ * The compute pools.  libxtc creates every thread with all signals
+ * blocked, and a blocked synchronous fault is force-delivered with the
+ * DEFAULT action, so through 2.5 a fault in a caller's xtc_par or
+ * xtc_blocking fn killed the process with no dump at all (davros, report
+ * 34): most of a davros forward pass's kernel work runs on those
+ * threads.  Both bodies below must reach the crash handler.
+ */
+static void
+gc_par_fn(void *arg, int worker, int start, int end)
+{
+	(void)arg;
+	(void)start;
+	(void)end;
+	if (worker == 1)
+		gc_fault();
+	else
+		(void)usleep(200000);
+}
+
+static int
+gc_blk_fn(void *arg)
+{
+	(void)arg;
+	gc_fault();
+	return 0;
+}
+
+/*
+ * The lock manager's deadlock detector.  In the DEFAULT detect mode the
+ * detector thread is itself the caller of xtc_lockmgr_check_deadlocks,
+ * so a consumer's victim_pick_fn runs THERE and not on any thread the
+ * consumer made -- and through 2.5 that thread had every signal blocked
+ * too (rv-fix, p172 round 2).  gc_pick faults on the detector thread;
+ * gc_deadlock builds the three-way cycle that calls it.
+ */
+static int
+gc_pick(const uint64_t *cand, int n, void *user)
+{
+	(void)cand;
+	(void)user;
+	gc_fault();
+	return n > 0 ? 0 : -1;
+}
+
+static xtc_lockmgr_t *gc_mgr;
+static xtc_locker_t   gc_locker[3];
+
+static void *
+gc_lock_waiter(void *vp)
+{
+	static const char *want[3] = { "b", "c", "a" };
+	int i = *(int *)vp;
+
+	(void)xtc_lock_get(gc_mgr, gc_locker[i], want[i], 1, XTC_LOCK_X, -1);
+	return NULL;
+}
+
+static void
+gc_deadlock(void)
+{
+	static const char *hold[3] = { "a", "b", "c" };
+	static int idx[3] = { 0, 1, 2 };
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
+	pthread_t th[3];
+	int i;
+
+	/* The defaults, with only the picker and the period changed. */
+	o.victim = XTC_LOCK_VICTIM_CUSTOM;
+	o.victim_pick_fn = gc_pick;
+	o.detect_interval_ns = 20LL * 1000 * 1000;
+	if (xtc_lockmgr_create(&o, &gc_mgr) != XTC_OK)
+		_exit(97);
+	for (i = 0; i < 3; i++) {
+		if (xtc_lockmgr_id(gc_mgr, &gc_locker[i]) != XTC_OK)
+			_exit(97);
+		if (xtc_lock_get(gc_mgr, gc_locker[i], hold[i], 1, XTC_LOCK_X,
+		        0) != XTC_OK)
+			_exit(97);
+	}
+	for (i = 0; i < 3; i++)
+		(void)pthread_create(&th[i], NULL, gc_lock_waiter, &idx[i]);
+	(void)usleep(3000000);   /* the fault kills the process first */
+}
+
 /* Child bodies, chosen by `which`. */
 static void
 gc_child(int which)
@@ -272,6 +360,30 @@ gc_child(int which)
 		(void)signal(SIGSEGV, gc_app_handler);
 		(void)xtc_fault_guard_install();
 		break;
+	case 3: {
+		/* A fault in an xtc_par fn, on a pool thread. */
+		xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+		xtc_par_t *par;
+
+		(void)xtc_crash_handler_install();
+		o.n_workers = 2;
+		o.spin_ns = 0;
+		o.name = "gcpar";
+		if (xtc_par_create(&o, &par) != XTC_OK)
+			_exit(97);
+		(void)xtc_par_run(par, gc_par_fn, NULL, 2, 1);
+		_exit(95);   /* unreached: the fault kills the process */
+	}
+	case 4:
+		/* A fault in an xtc_blocking fn, on a pool thread. */
+		(void)xtc_crash_handler_install();
+		(void)xtc_blocking_run_off_loop(gc_blk_fn, NULL, NULL);
+		_exit(95);   /* unreached */
+	case 5:
+		/* A fault in a victim_pick_fn, on the detector thread. */
+		(void)xtc_crash_handler_install();
+		gc_deadlock();
+		_exit(95);   /* unreached */
 	}
 	(void)pthread_create(&t, NULL, gc_thread_fault, NULL);
 	(void)pthread_join(t, NULL);
@@ -333,12 +445,47 @@ test_guard_and_crash_handler(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A fault on a compute-pool thread reaches the crash handler too.  Its
+ * own case, because it is about the POOL THREADS' signal mask rather
+ * than about which installer ran last.  The third child covers the lock
+ * manager's detector thread, which runs the consumer's victim_pick_fn.
+ */
+static MunitResult
+test_pool_thread_crash_handler(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	st = gc_run(3, buf, sizeof buf);          /* xtc_par worker */
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+
+	st = gc_run(4, buf, sizeof buf);          /* blocking-pool worker */
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+
+	st = gc_run(5, buf, sizeof buf);          /* lockmgr detector */
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/dump/basic",    test_dump_basic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_handler", test_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/assert/pass",   test_assert_pass,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/panic/aborts",  test_panic_aborts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/guard_and_crash_handler", test_guard_and_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

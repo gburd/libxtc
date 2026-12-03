@@ -85,6 +85,41 @@ if cc.has_header('valgrind/valgrind.h')
   cdata.set('XTC_HAVE_VALGRIND_H', 1)
 endif
 
+# mkostemp under the feature macros xtc_int.h sets (configure.ac says why
+# the test takes the function's address rather than calling it).
+if cc.links('''#ifndef _XOPEN_SOURCE
+# define _XOPEN_SOURCE 700
+#endif
+#ifndef _DEFAULT_SOURCE
+# define _DEFAULT_SOURCE 1
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+# define _DARWIN_C_SOURCE 1
+#endif
+#if defined(__FreeBSD__) || defined(__DragonFly__) || \
+    defined(__NetBSD__) || defined(__OpenBSD__)
+# ifndef __BSD_VISIBLE
+#  define __BSD_VISIBLE 1
+# endif
+#endif
+#if (defined(__sun) || defined(__illumos__)) && !defined(__EXTENSIONS__)
+# define __EXTENSIONS__ 1
+#endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+# define _GNU_SOURCE
+#endif
+#include <stdlib.h>
+#include <fcntl.h>
+int main(void)
+{
+	char t[] = "/tmp/xtcXXXXXX";
+	int (*fp)(char *, int) = mkostemp;
+	return fp(t, O_CLOEXEC) < 0;
+}''',
+  name : 'mkostemp')
+  cdata.set('XTC_HAVE_MKOSTEMP', 1)
+endif
+
 have_builtin_unwind = cc.links('''#include <unwind.h>
   static _Unwind_Reason_Code cb(struct _Unwind_Context *c, void *a)
   { (void)a; (void)_Unwind_GetIP(c); return _URC_NO_REASON; }

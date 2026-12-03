@@ -669,6 +669,15 @@ par_thread(void *arg)
 	struct xtc_par *p = me->pool;
 	char nm[XTC_PAR_NAME_MAX + 8];
 
+	/*
+	 * A fault in the caller's fn runs HERE, on a thread that starts with
+	 * every signal blocked, and a blocked synchronous fault is
+	 * force-delivered with the default action: the process died without
+	 * xtc_crash_handler_install's dump (davros, report 34).  Not the
+	 * preemption signal: a worker runs no fibers, so a tick directed
+	 * here has nothing to redirect.
+	 */
+	__os_thread_open_fault_signals(0);
 	(void)snprintf(nm, sizeof nm, "%s/%d", p->name, me->id);
 	(void)__os_thread_setname(nm);
 	(void)xtc_thread_register(nm, NULL);

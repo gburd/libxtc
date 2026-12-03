@@ -91,7 +91,13 @@ typedef enum xtc_lock_victim_policy {
  * cycle (length n_candidates >= 2) and must return an index in
  * [0, n_candidates).  May call into xtc_proc / xtc_send / xtc_recv
  * during the choice -- e.g. to consult an external decision oracle
- * or a randomness producer.  Must not block indefinitely. */
+ * or a randomness producer.  Must not block indefinitely.
+ *
+ * NB it runs on whichever thread drives detection: the manager's own
+ * detector thread in XTC_LOCK_DETECT_PERIODIC (the default), and the
+ * calling thread in the other two modes.  Since 2.6 the detector
+ * thread opens the fault signals, so a fault here reaches
+ * xtc_crash_handler_install's dump as it would on a caller's thread. */
 typedef int (*xtc_lock_victim_pick_fn)(const uint64_t *candidate_lockers,
                                        int n_candidates,
                                        void *user);

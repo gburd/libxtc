@@ -33,8 +33,45 @@
 static MunitResult
 test_ncpus(const MunitParameter p[], void *d)
 {
+	int n, quota;
+
 	(void)p; (void)d;
 	munit_assert_int(__os_ncpus(), >=, 1);
+	/*
+	 * xtc_ncpus counts the usable CPUs and xtc_topology lists them, so
+	 * the two must AGREE.  Both directions matter and each caught a real
+	 * defect: an OVERCOUNT breaks a caller outright, since it sizes a
+	 * pool by the count and then pins the threads onto the list (report
+	 * 35: FreeBSD inside a cpuset and illumos inside or outside a
+	 * processor set counted every online CPU), and an UNDERCOUNT loses
+	 * parallelism silently (the illumos count walked p_online() under a
+	 * bound taken from the ONLINE count while counting offline CPUs
+	 * against it, so it reported 17 where the list held 18).  A
+	 * one-sided assertion would have missed the second, which is why
+	 * this is equality.
+	 *
+	 * The one legitimate difference is a cgroup v2 CPU QUOTA, which is a
+	 * share of TIME over whatever CPUs the process may run on and not a
+	 * set of its own: it caps xtc_ncpus while xtc_topology still lists
+	 * every CPU the threads run on, because there is no shorter list to
+	 * give.  Measured on a 48-CPU host under `systemd-run --user --scope
+	 * -p CPUQuota=200%`: xtc_ncpus 2, xtc_topology 48, both right.  Any
+	 * container with a CPU limit is in that state, CI included.  So
+	 * under a quota the assertion is that xtc_ncpus equals the QUOTA's
+	 * count (clamped by the list, since the quota may exceed it), which
+	 * is still an equality and still catches a drift in either
+	 * direction.  __os_cpu_quota_ncpus is the same code xtc_ncpus asks,
+	 * not a second reading of cpu.max.
+	 */
+	n = xtc_topology(NULL, 0);
+	if (n != XTC_E_NOSYS) {               /* macOS has no topology */
+		quota = __os_cpu_quota_ncpus();
+		if (quota > 0)
+			munit_assert_int(xtc_ncpus(), ==,
+			    quota < n ? quota : n);
+		else
+			munit_assert_int(n, ==, xtc_ncpus());
+	}
 	return MUNIT_OK;
 }
 
@@ -77,6 +114,37 @@ test_qos_hint(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(__linux__)
+/*
+ * The lowest (which == 0) or highest (which == 1) CPU this process may
+ * run on, or -1 where the platform reports no topology (macOS).
+ * xtc_topology lists exactly the usable CPUs -- every one is a CPU
+ * xtc_thread_set_cpus accepts -- so this is what the cases below pin
+ * to: CPU 0 is not usable inside a FreeBSD cpuset of {1,3,5,7} or an
+ * illumos processor set of {1,3}, and hardcoding it made three cases
+ * fail there for the platform's reason rather than the code's.  Linux
+ * reads the thread's affinity mask directly instead, which is the same
+ * set and needs no topology call.
+ */
+static int
+usable_cpu(int which)
+{
+	xtc_topo_cpu_t t[256];
+	int n, i;
+
+	n = xtc_topology(NULL, 0);
+	if (n < 1)
+		return -1;
+	if (n > 256)
+		n = 256;
+	for (i = 0; i < n; i++)
+		t[i].size = sizeof t[i];
+	if (xtc_topology(t, n) < 1)
+		return -1;
+	return which == 0 ? t[0].cpu : t[n - 1].cpu;
+}
+#endif
+
 /*
  * The CPU-affinity hint: a negative CPU is rejected; a valid CPU on the
  * calling thread returns OK (Linux pin, macOS advisory tag) or NOSYS on
@@ -112,12 +180,21 @@ test_affinity_hint(const MunitParameter p[], void *d)
 		(void)rc;
 	}
 #else
-	rc = __os_thread_set_affinity(0);
-	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	{
+		int lo = usable_cpu(0), hi = usable_cpu(1);
 
-	/* A CPU index within the machine's count behaves the same. */
-	rc = __os_thread_set_affinity(__os_ncpus() - 1);
-	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+		/* Where there is no topology nothing is enforced either, so
+		 * CPU 0 is as good a probe as any. */
+		if (lo < 0) {
+			lo = 0;
+			hi = 0;
+		}
+		rc = __os_thread_set_affinity(lo);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+
+		rc = __os_thread_set_affinity(hi);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	}
 #endif
 	return MUNIT_OK;
 }
@@ -187,7 +264,12 @@ test_affinity_enforced(const MunitParameter p[], void *d)
 	return MUNIT_OK;        /* Intel macOS: advisory tag accepted */
 #  endif
 #else
-	munit_assert_int(__os_thread_set_affinity(0), ==, XTC_OK);
+	{
+		int cpu = usable_cpu(0);
+
+		munit_assert_int(__os_thread_set_affinity(cpu < 0 ? 0 : cpu),
+		    ==, XTC_OK);
+	}
 	return MUNIT_SKIP;
 #endif
 }
@@ -261,6 +343,37 @@ test_topology(const MunitParameter p[], void *d)
 			munit_assert_true(CPU_ISSET(t[i].cpu, &mask));
 	}
 #endif
+	/*
+	 * The header promises "the usable CPUs", and what a caller does with
+	 * the list is plan threads onto it (davros's --engines plan), so
+	 * every CPU reported must be one the kernel accepts a pin to.  This
+	 * is the invariant report 35 broke on FreeBSD, where the probe
+	 * listed every online CPU and numbered them 0..n-1, and on illumos,
+	 * where it listed every cpu_info kstat including CPUs in a processor
+	 * set this process is not in.  Asserted on every platform, since the
+	 * restriction can come from a cpuset, a taskset, a processor set or
+	 * a jail, and no test can arrange all of those.
+	 */
+	for (i = 0; i < m; i++) {
+		int one_cpu = t[i].cpu;
+		int prc = xtc_thread_set_cpus(&one_cpu, 1);
+
+		if (prc == XTC_E_NOSYS)
+			break;          /* no pinning here: nothing to check */
+		if (prc != XTC_OK)
+			munit_errorf("xtc_topology reported CPU %d, which "
+			    "xtc_thread_set_cpus refuses (%d)", t[i].cpu, prc);
+	}
+	/* Put the thread back on everything it was allowed, so a later case
+	 * is not left pinned to one CPU. */
+	{
+		int all[256];
+		int k = 0;
+		for (i = 0; i < m && k < 256; i++)
+			all[k++] = t[i].cpu;
+		if (k > 0)
+			(void)xtc_thread_set_cpus(all, k);
+	}
 	/* A two-element array strides by its own size and gets the prefix. */
 	memset(one, 0x5a, sizeof one);
 	one[0].size = sizeof one[0];
@@ -374,8 +487,11 @@ test_set_cpus(const MunitParameter p[], void *d)
 	(void)rc;
 #else
 	{
-		int zero = 0;
-		rc = xtc_thread_set_cpus(&zero, 1);
+		int cpu = usable_cpu(0);
+
+		if (cpu < 0)
+			cpu = 0;
+		rc = xtc_thread_set_cpus(&cpu, 1);
 		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
 	}
 #endif

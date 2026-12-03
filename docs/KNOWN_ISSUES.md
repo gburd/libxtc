@@ -6,6 +6,173 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
+
+On Linux both count only the CPUs the caller may actually run on
+(`sched_getaffinity`), but on FreeBSD and illumos they reported every
+ONLINE CPU: `sysconf(_SC_NPROCESSORS_ONLN)` for the count, and for the
+list either CPUs numbered 0..n-1 (FreeBSD, so both the count AND the
+identities were wrong) or every `cpu_info` kstat (illumos).  A process
+in a cpuset then planned threads onto CPUs it may not use, and
+`xtc_thread_set_cpus` rightly refused them, so `xtc_par_create` with
+those `cpus` failed.  davros's `--engines N` plan did exactly that: in
+`cpuset -c -l 1,3,5,7` it named CPUs 0 and 4 and the server did not start
+(davros, report 35).
+
+2.6 intersects both with the platform's restriction.  On FreeBSD that is
+`cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1)`, and the LEVEL
+matters: measured on FreeBSD 15.1 against what the kernel accepts for a
+pin, under `cpuset -c -l 1,3,5,7` (a process cpuset) `CPU_LEVEL_CPUSET`
+and `CPU_LEVEL_WHICH` both report {1,3,5,7}, but under a plain `cpuset -l
+1,3,5,7` (a thread mask, which the kernel re-expands inside the
+process's set, so a pin outside it still succeeds) `CPU_LEVEL_CPUSET`
+reports all 8 and `CPU_LEVEL_WHICH` reports 4.  Reporting 4 matches
+Linux, where `sched_getaffinity` under `taskset` reports the 4 of the
+thread mask while a `sched_setaffinity` outside it also succeeds: both
+platforms describe where the caller's threads WILL run, not the widest
+set the kernel would tolerate.
+
+illumos had the same defect and one more direction of it, which report 35
+only guessed at.  A CPU is usable there when its processor set is the one
+the process is in, so BOTH of these were wrong: a process bound into a
+set (`psrset -e`) saw every CPU on the machine, and a process in NO set
+saw CPUs that belong to someone else's set, which it may not use either.
+Measured on illumos over every CPU against what `processor_bind` accepts,
+in both states: the `pset_bind(PS_QUERY)` / `pset_assign(PS_QUERY)`
+equality predicate the fix uses matches the kernel exactly, 0 mismatches
+of 28 CPU ids each way (20 online, 2 of them in a foreign set).
+
+`test_cpu` grew the invariant that actually matters to a caller, on every
+platform rather than per-platform: every CPU `xtc_topology` reports must
+be one `xtc_thread_set_cpus` accepts, and `xtc_ncpus` must equal the
+list's length.  The restriction can come from a cpuset, a taskset, a
+processor set or a jail, and no single test host can arrange them all, so
+the assertion is unconditional and whichever host runs under a
+restriction exercises it.  Verified failing before the change and passing
+after on FreeBSD under `cpuset -c -l 1,3,5,7` and on illumos under
+`psrset -e`.
+
+---
+## FIXED (2.6.0, 2.1.10): a fault on a compute-pool thread writes its crash dump
+
+
+libxtc creates every thread of its own with all signals blocked
+(`__os_pthread_create_masked`), which is right for process-directed
+signals: a `SIGCHLD` or a `SIGTERM` must land on the embedder's chosen
+thread, not on a scheduler.  But a SYNCHRONOUS fault whose signal is
+blocked is force-delivered with the DEFAULT action, so on a thread that
+never unblocked them a `SIGSEGV` killed the process outright:
+`xtc_crash_handler_install`'s handler never ran, and no "xtc fatal
+signal" dump or backtrace was written.  The loop threads have opened
+them since 2.2 (`__coro_open_sync_signals`, added because a contained
+fault on an `xtc_exec` worker killed the process instead of the proc),
+but `xtc_par`'s workers and the blocking pool's workers never did
+(davros, report 34).  That is where davros's faults happen: it moved its
+SIMD pool onto `xtc_par` and its GPU step waits onto the blocking pool,
+so most of a forward pass's kernel work runs on `n - 1` of `n` pool
+threads, and a bad weight, a crafted file the loader missed, an
+out-of-range index or a driver fault during a GPU wait all land there.
+
+2.6 opens `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and `SIGABRT` at the
+top of both worker bodies, through one internal helper
+(`__os_thread_open_fault_signals`) the loop threads now use as well, so
+the set cannot drift between them.  **The fault is still not contained**:
+containment is a proc construct (`xtc_fault_guard_install` turns a fault
+on a proc's fiber into that proc's death) and a pool thread carries no
+proc even when the dispatching fiber is one, so the guard has nothing to
+unwind and makes no difference there, armed or not.  What changes is that
+the dump gets written before the process dies.  `xtc_par(3)`,
+`xtc_blocking(3)` and both headers say so.
+
+The pools do NOT open the preemption signal (`SIGVTALRM`), and that is
+deliberate: its handler redirects the interrupted FIBER's context, and a
+pool thread runs no fiber, so a tick delivered there has nothing to
+redirect.  Measured rather than assumed: with the signal left blocked by
+the worker's own mask, a worker that calls `xtc_preempt_arm` for itself
+still gets `XTC_OK` and 59 ticks over 60 ms of CPU, because
+`xtc_preempt_arm` unblocks the signal on the arming thread as its own
+step.  So a thread that explicitly asks for preemption still gets it, and
+one that does not is not interrupted.
+
+The other threads libxtc creates were checked for the same gap, and the
+ones left blocked are left blocked for a stated reason:
+
+| thread | runs caller code? | fault signals |
+|---|---|---|
+| `xtc_exec` loop workers | yes (every fiber) | already open since 2.2 |
+| `xtc_par` workers | yes (`fn`) | OPENED here |
+| blocking-pool workers | yes (`fn`) | OPENED here |
+| RCU reclaimer (`rcu.c`) | yes: it calls the retiring caller's `xtc_rcu_free_fn` | OPENED here |
+| lock-manager deadlock detector | yes: in the DEFAULT detect mode (`XTC_LOCK_DETECT_PERIODIC`) this thread is itself the caller of `xtc_lockmgr_check_deadlocks`, so a consumer's `victim_pick_fn` runs here | OPENED here |
+| slab PSI listener | yes: it calls the caller's pressure `fn` after a reap | OPENED here |
+| `xtc_app` signal drainer | no: runs `xtc_app_shutdown`, library code only | left blocked |
+| `xtc_xproc` parent-gone watcher | no: polls `getppid` and `_Exit`s | left blocked |
+| kqueue preempt timer helper (macOS) | no: `kevent` plus `pthread_kill` | left blocked |
+
+The criterion is "does consumer code run on this thread", nothing
+narrower: a thread that can reach a caller's callback opens the signals
+whether or not any one consumer takes that path today.
+
+`test_dump`'s `/pool_thread_crash_handler` case forks a child that faults
+inside an `xtc_par` fn, one that faults inside an
+`xtc_blocking_run_off_loop` fn, and one that faults inside a
+`victim_pick_fn` the lock manager's detector calls, and requires the dump
+in each child's stderr; each fails without its fix (no dump, `strstr`
+NULL).
+
+---
+## CHANGED (2.6, 2.1.10): every file descriptor libxtc returns is close-on-exec
+
+A descriptor from `xtc_fs_open`, `xtc_fs_mkstemp`, `xtc_aio_open` or
+`xtc_bdev_open` had no `FD_CLOEXEC`, so a child spawned while one was
+open inherited it (davros, report 32).  Sockets have carried the flag
+since 0.1 and 2.4 made Windows sockets non-inheritable (report 25.1), so
+files were the one kind of libxtc descriptor that leaked across an exec.
+davros spawns `curl` from its update check while its request procs, its
+config writer, its KV store and its expert-stream cache all hold libxtc
+file descriptors; each one was open in `curl` for the length of the
+check, which kept a deleted KV checkpoint's blocks allocated until `curl`
+exited and gave whatever `curl` is on the PATH a read or write descriptor
+it should not have.
+
+2.6 opens every one of them close-on-exec.  On POSIX the flag is part of
+the open: `O_CLOEXEC` in `__xtc_fs_oflags`, which `xtc_fs_open`, the
+`xtc_aio` namespace offload and `IORING_OP_OPENAT` all use, plus
+`mkostemp(tmpl, O_CLOEXEC)` for `xtc_fs_mkstemp` and `O_CLOEXEC` on
+`xtc_fs_sync_dir`'s directory and `xtc_bdev_open`'s device.  On Windows
+the `CreateFile` handle `xtc_fs_open` wraps was already non-inheritable
+(no `SECURITY_ATTRIBUTES` means `bInheritHandle` FALSE), so
+`xtc_bdev_open` was the one leak there: it goes through the CRT's
+`_open`, whose handle IS inheritable, and it now passes `_O_NOINHERIT`.
+The `mkstemp` shim in `compat/unistd.h` takes the flag too, though no
+libxtc descriptor-handing path uses it (`xtc_fs_mkstemp` on Windows is
+`_mktemp_s` plus `xtc_fs_open`; the shim serves `dump.c` and the MSVC
+test drivers).  `mkostemp` is declared
+under the feature macros `xtc_int.h` sets on every platform measured here
+-- glibc 2.40, musl, FreeBSD 15.1 and illumos -- so none of them takes
+the fallback that sets the flag after the open; `configure` and `meson`
+probe for it rather than assume, both because it is not in POSIX and
+because macOS is a supported target with no host here to measure (it has
+had `mkostemp` since 10.12).  The fallback's window is stated where it
+lives: a `fork` + `exec` on another thread between the `mkstemp` and the
+`fcntl` inherits the temporary file.
+
+**THIS IS A BEHAVIOUR CHANGE.**  A program that relied on a child
+inheriting a descriptor from one of these calls now finds it closed in
+the child (its reads fail `EBADF`).  There is no flag to opt out, because
+a flag means every caller has to remember it, which is how davros's own
+`open(2)` calls ended up carrying `O_CLOEXEC` by hand.  A caller that
+wants a child to inherit a descriptor clears the flag itself after the
+open:  `fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) & ~FD_CLOEXEC)`, or
+`SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)` on
+Windows.
+
+`test_fs`'s `/cloexec` case asserts the flag on each kind of descriptor,
+and a probe that re-execs itself with the descriptors open shows a child
+inheriting four of them before the change and none after.  Measured on
+Linux (glibc and musl), FreeBSD, illumos and Windows.
+
+---
 ## CHANGED (2.5): a file descriptor can travel with an `xtc_xproc` message
 
 The `xtc_xproc` channel carried bytes only, so a consumer that runs part

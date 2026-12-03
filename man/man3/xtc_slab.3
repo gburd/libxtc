@@ -174,6 +174,12 @@ detected, and returns its handle in
 .Fa fn Ns ( 2 , Fa user )
 runs on the listener's own thread, never on a loop: it may block
 briefly and must not park.
+Since 2.6 that thread has the synchronous fault signals open, so a fault
+inside
+.Fa fn
+reaches
+.Fn xtc_crash_handler_install Ns 's
+dump instead of killing the process silently.
 The trigger is
 .Ql some 150000 2000000 :
 150 ms of memory stall in a 2 s window, the shortest window the kernel
@@ -256,3 +262,5 @@ Use
 .Xr xtc 7
 .Sh HISTORY
 Modeled on libumem.  Appeared in xtc 0.1.
+Since 2.6 the listener thread opens the synchronous fault signals, so a
+fault in the pressure callback is reported by the crash handler.

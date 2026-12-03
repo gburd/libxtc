@@ -72,7 +72,9 @@ static __inline int xtc__usleep(unsigned usec)
 /* mkstemp: POSIX atomic temp-file create+open over Win32.  _mktemp_s
  * fills the trailing XXXXXX in place (mutating the caller's template,
  * as mkstemp does), then _open with _O_CREAT|_O_EXCL gives the same
- * create-if-not-exists semantics.  Returns an open fd or -1. */
+ * create-if-not-exists semantics.  _O_NOINHERIT keeps the descriptor out
+ * of a spawned child, as O_CLOEXEC does on POSIX.  Returns an open fd or
+ * -1. */
 #include <string.h>
 #include <sys/stat.h>
 #include <process.h>     /* _getpid */
@@ -80,8 +82,8 @@ static __inline int xtc__mkstemp(char *tmpl)
 {
 	if (_mktemp_s(tmpl, strlen(tmpl) + 1) != 0)
 		return -1;
-	return _open(tmpl, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY,
-	    _S_IREAD | _S_IWRITE);
+	return _open(tmpl, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY |
+	    _O_NOINHERIT, _S_IREAD | _S_IWRITE);
 }
 
 #define read(fd, buf, n)   xtc__read((fd), (buf), (n))

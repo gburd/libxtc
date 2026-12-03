@@ -1496,6 +1496,15 @@ __psi_thread(void *arg)
 {
 	struct psi_listener *l = arg;
 	struct pollfd        pfds[2];
+
+	/*
+	 * This thread calls the caller's pressure fn below, so it needs the
+	 * fault signals open for the same reason the compute pools do: a
+	 * fault in consumer code on a thread created by
+	 * __os_pthread_create_masked would die with no dump.  0: no
+	 * SIGVTALRM, as this thread runs no fiber.
+	 */
+	__os_thread_open_fault_signals(0);
 	for (;;) {
 		pfds[0].fd = l->psi_fd;     pfds[0].events = POLLPRI;
 		pfds[1].fd = l->stop_fd;    pfds[1].events = POLLIN;
@@ -1565,7 +1574,7 @@ __psi_open(const char *path)
 	static const char trigger[] = "some 150000 2000000\n";
 	int fd, e;
 
-	fd = open(path, O_RDWR);
+	fd = open(path, O_RDWR | O_CLOEXEC);
 	if (fd < 0 && (errno == ENOENT || errno == ENOTDIR))
 		return XTC_E_NOSYS;
 	if (fd < 0)
@@ -1610,6 +1619,13 @@ xtc_slab_pressure_create(const char *psi_path,
 	if (pipe(pipefd) != 0) {
 		__os_free(l); (void)close(fd); return XTC_E_INTERNAL;
 	}
+	/* Close-on-exec as every other libxtc descriptor.  The flag goes on
+	 * after the pipe rather than in it (pipe2 needs _GNU_SOURCE, which
+	 * this translation unit does not ask for); the window is harmless
+	 * here, since the pipe is internal to the listener and a child that
+	 * inherited it would only hold the stop channel open. */
+	(void)fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);  /* XTC_BLOCKING_OK: fd flag set */
+	(void)fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);  /* XTC_BLOCKING_OK: fd flag set */
 	l->psi_fd = fd;
 	l->stop_fd = pipefd[0];
 	l->stop_wfd = pipefd[1];   /* write a byte + close to signal stop */

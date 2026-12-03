@@ -127,6 +127,23 @@ operations and with raw
 .Xr read 2 /
 .Xr write 2 .
 .Pp
+Every descriptor these functions return is close-on-exec, as every
+.Xr xtc_net 3
+socket is:
+.Dv FD_CLOEXEC
+on POSIX, a non-inheritable handle on Windows.
+A child this process spawns while files are open therefore does not
+inherit them.
+A caller that wants a child to inherit a descriptor clears the flag
+itself after the open, with
+.Fn fcntl Fa fd Dv F_SETFD
+or
+.Fn SetHandleInformation ;
+there is no open flag for it.
+See
+.Sx HISTORY
+for what this changed.
+.Pp
 .Fn xtc_fs_open
 opens
 .Fa path
@@ -596,6 +613,13 @@ A caller that honours what
 .Fn xtc_fs_dio_align
 returns needs no change; one that assumed 4096 still works, since 4096
 satisfies a smaller requirement.
+.Pp
+In 2.6 every descriptor these functions return became close-on-exec;
+before that release a child inherited every open one.
+A program that relied on a child inheriting one of them must now clear
+.Dv FD_CLOEXEC
+itself after the open, or the child's reads of the descriptor fail with
+.Er EBADF .
 .Sh AUTHORS
 .An The XTC Project
 .Sh CAVEATS

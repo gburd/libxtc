@@ -141,8 +141,16 @@ and
 report CPU and NUMA topology, for a consumer that shards state per core
 or per node (a buffer pool, a partitioned index, a per-core free list).
 .Fn xtc_ncpus
-is the number of usable CPUs, honoring the cgroup quota and affinity mask
-where the platform reports them, and is always at least 1.
+is the number of usable CPUs, always at least 1: the online CPUs minus
+the ones this process may not run on, which is the calling thread's
+affinity mask on Linux (plus the cgroup CPU quota), the process's cpuset
+on
+.Fx
+and its processor set on illumos (both since 2.6), and every online CPU
+on a platform with no such concept.
+.Xr xtc_thread 3 Ns 's
+.Fn xtc_topology
+lists exactly those CPUs.
 .Fn xtc_numa_nnodes
 returns 1 on a non-NUMA or unqueryable system, in which case
 .Fn xtc_numa_node_of_cpu
@@ -319,3 +327,8 @@ same arguments; blocks the OS thread (in a fiber use xtc_proc_sleep).
 and
 .Fn xtc_mem_avail
 appeared in xtc 2.4.
+Before 2.6
+.Fn xtc_ncpus
+counted every ONLINE CPU on
+.Fx
+and illumos, ignoring the process's cpuset or processor set.

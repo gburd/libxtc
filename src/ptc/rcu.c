@@ -2644,6 +2644,14 @@ __rcu_reclaimer(void *arg)
 
 	(void)arg;
 	(void)__os_thread_setname("xtc-rcu-reclaim");
+	/*
+	 * The reclaimer calls the RETIRING CALLER's xtc_rcu_free_fn, so a
+	 * fault in that function happens here, on a thread that starts with
+	 * every signal blocked -- which the kernel force-kills with the
+	 * default action, leaving no crash dump (report 34's class).  No
+	 * preemption signal: this is a thread, never a fiber.
+	 */
+	__os_thread_open_fault_signals(0);
 	for (;;) {
 		(void)__xtc_mtx_lock(&__rcu_async.lock);
 		/* The reclaimer's own thread, never a fiber. */
