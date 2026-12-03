@@ -2034,8 +2034,17 @@ __rcu_drain(struct rcu_state *d, uint64_t old, int yield_to_others)
 			if (start == 0)
 				start = now;
 			spun = now - start >= RCU_SPIN_NS;
-			sched_yield();
-			continue;
+			/*
+			 * Once the budget is spent it parks at once.  One more
+			 * yield on a CPU busy with other runnable threads can
+			 * cost a whole scheduler quantum (94 ms under FreeBSD's
+			 * ULE), and the reader's wake cannot reach a writer that
+			 * is not parked.
+			 */
+			if (!spun) {
+				sched_yield();
+				continue;
+			}
 		}
 		__rcu_park(d, old);
 		if (yield_to_others && __rcu_async_other_pending(d))
