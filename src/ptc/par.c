@@ -42,30 +42,30 @@
  *	see par_moved), and the futex re-checks the word, so a wake is
  *	never lost.
  *
- *	The contended window, which a caller turns on (contended_ns) and a
- *	default pool does not use.  A poller that sees PAR_PREEMPT_NS
- *	between two clock reads lost its core to another process; when a
- *	second such gap lands inside the arming band after it, the pool is
- *	marked contended until now + contended_ns (`contended_to`, a
- *	deadline, one relaxed atomic word), and while that deadline is in
- *	the future every thread of the pool, not just the one that saw the
- *	gap, polls spin_contended_ns instead of spin_ns.  A thread that
- *	sleeps quickly costs the other process little and the kernel runs
- *	it soon after a wake, where one that polls long competes for the
- *	core and loses that credit (davros report 33); on a quiet core the
- *	long poll is what catches the next dispatch without a futex round
- *	trip, so the pool must be able to tell the two apart, and the
- *	window is how.  par_preempted says why the trigger needs two gaps
- *	and a band, and KNOWN_ISSUES why the window is off by default.
- *	A deadline, not a flag, is the whole state: it needs no timer and no
- *	clearing pass, since a read past it is already the uncontended
- *	answer.  Every write is a plain store of a later deadline, so two
- *	threads that see a gap at once cannot lose the window (the later
- *	deadline may be overwritten by an earlier one, which costs at most
- *	the difference).  What keeps those relaxed stores inside the pool's
- *	lifetime is the JOIN, not the access: xtc_par_destroy panics if a
- *	dispatch is live, and par_stop joins every worker before par_free
- *	runs, so no thread is inside par_spin when the memory goes away.
+ *	The contended window.  A thread that polls long on a core another
+ *	process wants competes with it for the core and loses the
+ *	scheduler's wake credit, where one that sleeps quickly costs the
+ *	other process little and runs soon after a wake (davros report
+ *	33); on a quiet core the long poll is what catches the next
+ *	dispatch without a futex round trip.  So each THREAD tells the two
+ *	apart for itself: a poller that sees PAR_PREEMPT_NS between two
+ *	clock reads lost its core, and when a second such gap of its own
+ *	lands inside the arming band after the first, its window opens
+ *	until now + contended_ns (a deadline in its par_worker, `win_to`),
+ *	and while that is in the future it polls spin_contended_ns instead
+ *	of spin_ns.  The window is a LEASE: while it is open the thread
+ *	reads its own run delay (time runnable but not running, from the
+ *	kernel) at most once per half lease, and renews the lease only
+ *	while that grew by PAR_CONTENDED_RENEW_PCT of the elapsed time.  A
+ *	false opening (an interrupt burst, a competitor that came and went)
+ *	therefore costs one thread one lease, not the pool a fixed window.
+ *	par_preempted says why the trigger needs two gaps and a band,
+ *	par_renew why run delay and not the gaps keeps the lease, and
+ *	KNOWN_ISSUES has the measurement behind each choice.  A deadline,
+ *	not a flag, is the state: a read past it is already the
+ *	uncontended answer, so nothing has to clear it.  Every field of it
+ *	is written only by the thread that is that worker (worker 0's by
+ *	the caller, one dispatch at a time), so none needs to be atomic.
  *
  *	The two machines.  A pool worker is par_worker_step (wait for a
  *	new epoch, read it, join, claim, run, leave) and the caller is
@@ -124,6 +124,22 @@
 #define PAR_PREEMPT_NS (200 * 1000) /* a gap this long: lost the core */
 #define PAR_CONTENDED_SPIN_DIV 6    /* spin_ns / this, while contended */
 /*
+ * The default lease, where the kernel reports run delay: long enough to
+ * be renewed at a half-lease check (a 20 ms lease kept only half the
+ * shared-core gain, measured), short enough that a false opening costs
+ * one thread 50 ms of short polls.
+ */
+#define PAR_DFLT_CONTENDED_NS (50 * 1000 * 1000)
+/*
+ * A lease is renewed when the thread's run delay grew by at least this
+ * share (percent) of the time since the last sample.  A thread pinned
+ * opposite a busy loop shows about 50%; a busy host whose competitors
+ * come and go shows 20-50% for a while and then stops, and a 10% bar
+ * kept leases alive through that tail (measured: 10% put 3 of 50 runs
+ * below the window-off band, 30% none, 40% started to lose the gain).
+ */
+#define PAR_CONTENDED_RENEW_PCT 30
+/*
  * The arming pair's interval, a BAND: two gaps arm the window only when
  * they are at least PAR_CONTENDED_ARM_MIN_NS and at most
  * PAR_CONTENDED_ARM_NS apart.  par_preempted says why a band and not a
@@ -173,6 +189,13 @@ struct par_worker {
 	int vdelay;    /* simulator: turns before it runs; -1 asleep on seq */
 	int vparked;   /* simulator: still counted in `sleepers` */
 	int64_t t0;    /* start of the joined dispatch (busy_ns) */
+	/* The contended window (par_preempted, par_renew), on the pool
+	 * clock: written only by the thread that is this worker. */
+	int64_t win_to;   /* the lease's end; at or past it: closed */
+	int64_t last_gap; /* the arming strike */
+	int64_t rd_at;    /* the last run-delay sample's time; 0: none */
+	int64_t rd;       /* ... and its value; -1: not reported */
+	int rd_fd;        /* the thread's run-delay counter; -1: none */
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_STRADDLE)
 	int snap_n, snap_chunk; /* plant 103 */
 #endif
@@ -200,16 +223,12 @@ struct xtc_par {
 	int64_t t_own;    /* the caller ran out of chunks (join_ns) */
 	long owner_pid;   /* the creating process (fork) */
 	int64_t spin_ns;
-	int64_t spin_contended_ns; /* the poll while the pool is contended */
-	int64_t contended_ns;      /* the window's length; 0: off */
-	_Alignas(XTC_CACHE_LINE) int64_t contended_to; /* the window's end,
-	                            * on the pool clock; every thread reads it
-	                            * on each wait, so it has its own line */
-	int64_t last_gap;          /* the last gap a poller saw (the window's
-	                            * arming strike); written with contended_to,
-	                            * so it shares its line */
-	uint64_t preempts;         /* gaps a poller saw (stats) */
-	uint64_t windows;          /* contended windows opened or extended */
+	int64_t spin_contended_ns; /* the poll while a thread is contended */
+	int64_t contended_ns;      /* the lease's length; 0: off */
+	_Alignas(XTC_CACHE_LINE) uint64_t preempts; /* gaps a poller saw
+	                            * (stats); every pool thread writes it */
+	uint64_t windows;          /* armings (stats), likewise */
+	int64_t sim_rd; /* a virtual pool's run delay (__xtc_par_sim_window) */
 	uint32_t started; /* futex: threads up */
 	char name[XTC_PAR_NAME_MAX];
 	uint64_t id;
@@ -415,101 +434,163 @@ par_drained(struct xtc_par *p, uint32_t unused)
 }
 
 /*
- * The poll budget for a wait starting now: spin_contended_ns while the
- * pool is marked contended (the deadline is in the future), spin_ns
- * otherwise.  `now` is the pool clock, already read by the caller.
+ * Sample the calling thread's run delay at `now` into worker me's
+ * window state; 0 when there is none to sample (the lease then simply
+ * expires).  A virtual pool has no threads and must not read the host
+ * scheduler: its run delay is the one __xtc_par_sim_window supplied.
  */
-static int64_t
-par_budget(const struct xtc_par *p, int64_t now)
+static int
+par_rd_sample(const struct xtc_par *p, struct par_worker *me, int64_t now)
 {
-	int64_t to;
+	int64_t rd = p->sim_rd;
 
-	if (p->contended_ns == 0)
-		return p->spin_ns;
-	to = xtc_atomic_load_i64(&p->contended_to, xtc_mo_relaxed);
-#if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_STICKY)
-	if (to != 0) /* planted bug: the window never expires */
-		return p->spin_contended_ns;
-#endif
-	return now < to ? p->spin_contended_ns : p->spin_ns;
+	if (!p->virt && __os_thread_run_delay(me->rd_fd, &rd) != XTC_OK)
+		rd = -1;
+	me->rd_at = now;
+	me->rd = rd;
+	return rd >= 0;
 }
 
 /*
- * A poller saw a gap that means it lost its core.  Count it, and when a
- * SECOND gap lands within PAR_CONTENDED_ARM_NS of the previous one,
- * mark the POOL contended until now + contended_ns, so every thread of
- * the pool shortens its poll, not only this one.  A plain store of a
- * deadline: see the header comment on why no CAS is needed.
+ * Keep worker w's open lease while its core is still shared.  Called at
+ * the start of each wait while the lease is open; at most once per half
+ * lease it reads the thread's run delay, and when the delay grew by at
+ * least PAR_CONTENDED_RENEW_PCT of the time since the last sample the
+ * lease runs to now + contended_ns again.  Otherwise it is left to
+ * expire.
  *
- * Two gaps and not one because a window costs its whole length of short
- * polls, so an isolated gap must not buy one: an idle host produces
- * them (an interrupt, a kernel thread, another process waking once),
- * and on one idle 32-vCPU x86-64 host that cost 14% of runs 16% of
- * their throughput.
- *
- * The pair's interval is a BAND, not a ceiling, and the measurement is
- * what forced that.  A single 2 ms stray burst on a pool CPU is
- * OBSERVED as two or more gaps, because the thread it displaced polls
- * again inside the same burst, so a pure ceiling arms on one stray
- * event: with a 50 ms ceiling alone, an injected stray still opened a
- * window in 19 of 50 runs and cost each 14%.  The two cases separate on
- * the gaps' SPREAD rather than their count -- one burst is milliseconds
- * wide, a shared core loses its cores over and over for as long as the
- * competitor runs -- so the second gap must also be at least
- * PAR_CONTENDED_ARM_MIN_NS after the first.  A gap inside that minimum
- * is the same contention observed twice, and it does not move the
- * strike, so a burst that keeps producing gaps arms only once its own
- * span passes the minimum (at +5 ms for any burst longer than that),
- * not by creeping forward one observation at a time.
- *
- * The band is independent of contended_ns: the rate that distinguishes
- * a shared core is a property of the scheduler, not of how long the
- * pool chooses to react, and tying them would mean a shorter window
- * also made the trigger harder to arm.
- *
- * `windows` counts every ARMING, not every opening from a closed state.
- * A window merges the armings inside it, so counting openings would
- * saturate at one per window's length and could not tell a badly shared
- * core from an occasional stray: measured on one host, openings came to
- * 0.5 a second sharing a core with a busy process against 0.3 with an
- * isolated stray injected, where armings came to 24 against 0.3.  The
- * arming is the event with the dynamic range.  It is read with the
- * window off: an open window shortens the polls that observe the gaps,
- * so the same workload reports far fewer armings with it on (14 times
- * fewer at 1 s, measured in review), as `preempts` does (see
- * xtc_par.h).
+ * Run delay, and not the gaps that opened the lease, because the lease
+ * suppresses the gaps: a thread polling spin_ns / 6 rarely sees one,
+ * so renewing on a gap kept about half the shared-core gain, measured.
+ * Run delay is the kernel's own count of the time the thread was
+ * runnable and not running, and a short poll does not hide it: a woken
+ * thread on a shared core still waits for its CPU.  An involuntary-
+ * switch count does not work either: a thread that sleeps quickly is
+ * not preempted, so the count falls with the lease open exactly as the
+ * gaps do (236 to 10 on one hogged thread, measured).
+ * Note that worker 0 is the CALLER, and its counter belongs to no
+ * thread of the pool: the caller may be any thread, so worker 0 has no
+ * descriptor (rd_fd -1), samples nothing, and a lease it opens simply
+ * expires.  The caller polls only to drain a dispatch, briefly.
  */
 static void
-par_preempted(struct xtc_par *p, int64_t now)
+par_renew(struct xtc_par *p, struct par_worker *me, int64_t now)
 {
-	const xtc_mo_t mo = xtc_mo_relaxed;
-	int64_t prev, win;
+	int64_t rd, dt = now - me->rd_at;
+
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_LEASE_STICKY)
+	me->win_to = par_deadline(now, p->contended_ns); /* planted bug */
+	return;
+#endif
+	if (dt < p->contended_ns / 2)
+		return;
+	rd = me->rd;
+	if (!par_rd_sample(p, me, now) || rd < 0)
+		return;
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_LEASE_NORENEW)
+	return; /* planted bug: a shared core's lease is never renewed */
+#endif
+	/* dt / 100 first: both are non-negative, so nothing overflows. */
+	if (me->rd - rd >= dt / 100 * PAR_CONTENDED_RENEW_PCT)
+		me->win_to = par_deadline(now, p->contended_ns);
+}
+
+/*
+ * The poll budget for worker w's wait starting now: spin_contended_ns
+ * while its lease is open (the deadline is in the future), spin_ns
+ * otherwise.  `now` is the pool clock, already read by the caller.
+ */
+static int64_t
+par_budget(struct xtc_par *p, struct par_worker *me, int64_t now)
+{
+	if (p->contended_ns == 0)
+		return p->spin_ns;
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_STICKY)
+	if (me->win_to != 0) /* planted bug: the window never expires */
+		return p->spin_contended_ns;
+#endif
+	if (now >= me->win_to)
+		return p->spin_ns;
+	par_renew(p, me, now);
+	return now < me->win_to ? p->spin_contended_ns : p->spin_ns;
+}
+
+/*
+ * Worker w's poller saw a gap that means it lost its core.  Count it,
+ * and when a SECOND gap of its own lands inside the arming band after
+ * the previous one, open its lease until now + contended_ns, so it
+ * shortens its own polls.
+ *
+ * Per thread, and not for the whole pool as davros's own pool did,
+ * because the pool's other threads are on cores nobody else wants: a
+ * pool-wide window parked all eight threads between dispatches (about
+ * ten times the futex sleeps of a per-thread one, measured) and so made
+ * every dispatch pay the wakes on seven quiet cores to help one shared
+ * one.  Per thread the shared-core gain doubled (+47% against +23% at
+ * 100 us of work per dispatch), a pool-wide window's LOSS below 50 us
+ * per dispatch became a gain (+16% against -15% at 20 us), and a false
+ * opening costs one thread's polls instead of every thread's.
+ *
+ * Two gaps and not one because an isolated gap must not buy a lease:
+ * an idle host produces them (an interrupt, a kernel thread, another
+ * process waking once).
+ *
+ * The pair's interval is a BAND, not a ceiling.  A single 2 ms stray
+ * burst on a pool CPU is OBSERVED as two or more gaps, because the
+ * thread it displaced polls again inside the same burst, so a pure
+ * ceiling arms on one stray event.  The second gap must also be at
+ * least PAR_CONTENDED_ARM_MIN_NS after the first.  A gap inside that
+ * minimum does not arm and does not move the strike, so a burst that
+ * keeps producing gaps arms once its own span passes the minimum (at
+ * +5 ms for any burst longer than that).  Neither the band nor any rate
+ * rule can tell a shared core from a burst train or a competitor that
+ * comes and goes, since both ARE a core lost over and over for a while
+ * (a 3-in-1-s rule still opened on a train of five 2 ms bursts, at
+ * -20%, measured); what differs is how long it lasts, and that is what
+ * the lease and par_renew decide.
+ *
+ * `windows` counts every ARMING, not every opening from a closed state:
+ * a lease merges the armings inside it, so counting openings saturates
+ * and cannot tell a badly shared core from an occasional stray.  An
+ * open lease shortens the polls that observe the gaps, so the count is
+ * read with the window off to size the contention (see xtc_par.h).
+ */
+static void
+par_preempted(struct xtc_par *p, struct par_worker *me, int64_t now)
+{
+	int64_t prev;
 
 	/* Several threads lose their cores at once on a shared core, which
-	 * is the case this counter exists to report, so it is a fetch-add
-	 * and not par_inc's load-modify-store. */
+	 * is the case these counters exist to report, so they are
+	 * fetch-adds and not par_inc's load-modify-store. */
 	par_inc_shared(&p->preempts);
-	prev = xtc_atomic_load_i64(&p->last_gap, mo);
+	prev = me->last_gap;
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER)
 	prev = now - PAR_CONTENDED_ARM_MIN_NS; /* planted bug: one gap arms */
 #endif
-	/* Inside the minimum this is the same contention seen twice: keep
-	 * the OLDER strike, so a burst arms once its span passes the
-	 * minimum, not by creeping forward one observation at a time. */
 	if (prev > 0 && now - prev < PAR_CONTENDED_ARM_MIN_NS)
 		return;
-	xtc_atomic_store_i64(&p->last_gap, now, mo);
+	me->last_gap = now;
 	if (prev <= 0 || now - prev > PAR_CONTENDED_ARM_NS)
 		return;
 	par_inc_shared(&p->windows);
-	/* With the window off only the count matters: par_budget never
-	 * reads contended_to then. */
-	if ((win = p->contended_ns) == 0)
+	if (p->contended_ns == 0)
 		return;
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_NOSET)
 	return; /* planted bug: the gap is counted, the window never opens */
 #endif
-	xtc_atomic_store_i64(&p->contended_to, par_deadline(now, win), mo);
+	/* An opening starts the run-delay clock, so the first renewal
+	 * measures the lease's own first half. */
+	if (now >= me->win_to)
+		(void)par_rd_sample(p, me, now);
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_POOLWIDE)
+	{ /* planted bug: one thread's gaps open every thread's lease */
+		int i;
+		for (i = 0; i < p->n_workers; i++)
+			p->w[i].win_to = par_deadline(now, p->contended_ns);
+	}
+#endif
+	me->win_to = par_deadline(now, p->contended_ns);
 }
 
 /*
@@ -528,13 +609,13 @@ par_preempted(struct xtc_par *p, int64_t now)
  * what buys the signal the contended window needs.
  *
  * A thread that saw the gap stops polling (one that sleeps quickly is
- * the one the kernel runs soon after a wake) and marks the pool
- * contended, which shortens every thread's poll for the window
- * (par_preempted).
+ * the one the kernel runs soon after a wake), and a second gap of its
+ * own in the arming band opens its lease, which shortens its later
+ * polls (par_preempted).
  */
 static int
-par_spin(struct xtc_par *p, int (*done)(struct xtc_par *, uint32_t),
-    uint32_t arg)
+par_spin(struct xtc_par *p, struct par_worker *me,
+    int (*done)(struct xtc_par *, uint32_t), uint32_t arg)
 {
 	int64_t now, end, budget, t;
 	int i;
@@ -544,7 +625,7 @@ par_spin(struct xtc_par *p, int (*done)(struct xtc_par *, uint32_t),
 	if (p->spin_ns <= 0)
 		return 0;
 	now = par_now();
-	budget = par_budget(p, now);
+	budget = par_budget(p, me, now);
 	if (budget <= 0)
 		return 0;
 	end = par_deadline(now, budget);
@@ -553,14 +634,14 @@ par_spin(struct xtc_par *p, int (*done)(struct xtc_par *, uint32_t),
 			if (done(p, arg)) {
 				t = par_now();
 				if (t - now > PAR_PREEMPT_NS)
-					par_preempted(p, t);
+					par_preempted(p, me, t);
 				return 1;
 			}
 			XTC_CPU_RELAX();
 		}
 		t = par_now();
 		if (t - now > PAR_PREEMPT_NS) {
-			par_preempted(p, t);
+			par_preempted(p, me, t);
 			return done(p, arg);
 		}
 		if (t >= end)
@@ -844,7 +925,7 @@ par_caller_step(struct xtc_par *p)
 static int
 par_wait_dispatch(struct xtc_par *p, struct par_worker *me)
 {
-	if (par_spin(p, par_moved, me->seen))
+	if (par_spin(p, me, par_moved, me->seen))
 		return 1;
 	xtc_atomic_store_i32(&me->state, XTC_PAR_PARKED, xtc_mo_relaxed);
 	while (!par_moved(p, me->seen)) {
@@ -880,6 +961,10 @@ par_thread(void *arg)
 	 * calling thread (see xtc_thread_set_qos). */
 	if (p->qos != XTC_QOS_DEFAULT)
 		(void)xtc_thread_set_qos(p->qos);
+	/* The thread's own run-delay counter, for its contended lease; a
+	 * kernel that has none leaves -1 and the lease simply expires. */
+	if (p->contended_ns > 0)
+		(void)__os_thread_run_delay_open(&me->rd_fd);
 	(void)xtc_atomic_fetch_add_u32(&p->started, 1, xtc_mo_seq_cst);
 	__os_futex_wake(&p->started, INT_MAX);
 	while (me->phase != PW_EXIT) {
@@ -888,6 +973,8 @@ par_thread(void *arg)
 		if (par_wait_dispatch(p, me))
 			par_inc(&me->spin_hits);
 	}
+	__os_thread_run_delay_close(me->rd_fd);
+	me->rd_fd = -1;
 	return NULL;
 }
 
@@ -963,23 +1050,31 @@ __xtc_par_sim_straddles(void)
  * The contended window's state machine, for DST.  The window is driven
  * by the POOL clock, which par_now deliberately reads from the host and
  * never from the simulator (the comment on par_now says why: a pool
- * thread may poll while a simulation runs on another thread), so a sim
- * run cannot advance it and par_spin does not run under the simulator
- * at all -- a pool there has no threads.  The machine itself is a pure
- * function of (the last preemption's time, now), so the test drives it
- * through this seam with times drawn from the run's seed: apply the
- * event (a preemption at `now` when preempt), then answer the poll
- * budget a wait starting at `now` would take.  Test-only (not PUBLIC):
- * test_sim_par is the only caller.
+ * thread may poll while a simulation runs on another thread), and by
+ * the thread's run delay, which is the host scheduler's; and par_spin
+ * does not run under the simulator at all -- a pool there has no
+ * threads.  The machine itself is a pure function of (worker w's last
+ * gap, its lease, its last run-delay sample, now, the run delay now),
+ * so the test drives it through this seam with values drawn from the
+ * run's seed: set the run delay a sample would read to `rd` (a virtual
+ * pool reads that and never the kernel; -1: not reported), apply the
+ * event (a gap at `now` on worker w when preempt), then answer the poll
+ * budget worker w's wait starting at `now` would take, renewal included.
+ * Test-only (not PUBLIC): test_sim_par is the only caller.
  */
-int64_t __xtc_par_sim_window(xtc_par_t *p, int64_t now, int preempt);
+int64_t __xtc_par_sim_window(xtc_par_t *p, int w, int64_t now, int64_t rd,
+    int preempt);
 
 int64_t
-__xtc_par_sim_window(xtc_par_t *p, int64_t now, int preempt)
+__xtc_par_sim_window(xtc_par_t *p, int w, int64_t now, int64_t rd,
+    int preempt)
 {
+	if (w < 0 || w >= p->n_workers)
+		return -1;
+	p->sim_rd = rd;
 	if (preempt)
-		par_preempted(p, now);
-	return par_budget(p, now);
+		par_preempted(p, &p->w[w], now);
+	return par_budget(p, &p->w[w], now);
 }
 
 static void
@@ -1183,6 +1278,42 @@ par_free(struct xtc_par *p)
 	__os_aligned_free(p);
 }
 
+/*
+ * The lease a pool gets when its caller did not choose (contended_ns
+ * 0, which is what XTC_PAR_OPTS_INIT and every opts struct from before
+ * the field leave there): PAR_DFLT_CONTENDED_NS where the window can
+ * tell a shared core from a stray, off where it cannot.  It can where
+ * the kernel reports a thread's run delay, which is what renews a
+ * lease: Linux, with /proc/thread-self/schedstat readable, probed here
+ * on the creating thread.  Elsewhere there is nothing to renew a lease
+ * with, and on FreeBSD the trigger did not arm even on a core shared
+ * with a busy loop (0 armings in 18 runs, measured), so a window would
+ * have nothing to do.  A virtual pool gets the answer a thread pool gets
+ * on the same platform, without the probe (it has no threads and reads
+ * its run delay from the seam), so a DST run takes the code path
+ * production does.
+ *
+ * Note that at the default spin_ns the window barely arms anywhere: a
+ * 100 us poll rarely contains a 200 us gap (no arming in 112 runs, a
+ * busy loop on a pool CPU included, measured).
+ */
+static int64_t
+par_lease_default(int virt)
+{
+#if defined(__linux__)
+	int fd;
+
+	if (virt)
+		return PAR_DFLT_CONTENDED_NS;
+	if (__os_thread_run_delay_open(&fd) == XTC_OK) {
+		__os_thread_run_delay_close(fd);
+		return PAR_DFLT_CONTENDED_NS;
+	}
+#endif
+	(void)virt;
+	return 0;
+}
+
 int
 xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 {
@@ -1222,7 +1353,6 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	p->n_workers = o.n_workers;
 	p->cpw = o.chunks_per_worker > 0 ? o.chunks_per_worker : PAR_DFLT_CPW;
 	p->spin_ns = o.spin_ns < 0 ? PAR_DFLT_SPIN_NS : o.spin_ns;
-	p->contended_ns = o.contended_ns > 0 ? o.contended_ns : 0;
 	p->spin_contended_ns = o.spin_contended_ns < 0 ?
 	    p->spin_ns / PAR_CONTENDED_SPIN_DIV :
 	    o.spin_contended_ns;
@@ -1236,11 +1366,15 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 #else
 	p->virt = __xtc_sim_active();
 #endif
+	/* contended_ns < 0 is OFF, as 2.6 documented it; 0 the default. */
+	p->contended_ns = o.contended_ns > 0 ? o.contended_ns :
+	    o.contended_ns < 0 ? 0 : par_lease_default(p->virt);
 	for (i = 0; i < p->n_workers; i++) {
 		p->w[i].pool = p;
 		p->w[i].id = i;
 		p->w[i].cpu = -1;
 		p->w[i].phase = PW_IDLE;
+		p->w[i].rd_fd = -1;
 	}
 	if (!p->virt && (rc = par_start(p, o.cpus)) != XTC_OK) {
 		par_free(p);
@@ -1293,7 +1427,9 @@ xtc_par_destroy(xtc_par_t *p)
 	if (!par_unregister(p, child))
 		return; /* a forked child that cannot unlink: leak it */
 	if (child) {
-		/* The threads are the parent's: free without joining. */
+		/* The threads are the parent's: free without joining.  Their
+		 * run-delay descriptors stay open in the child, which may have
+		 * closed those numbers and reused them for something else. */
 		par_free(p);
 		return;
 	}
@@ -1353,7 +1489,7 @@ par_run_threads(struct xtc_par *p)
 		if (par_caller_step(p))
 			continue;
 		/* Draining: poll, then sleep until the last leaver wakes us. */
-		if (par_spin(p, par_drained, 0))
+		if (par_spin(p, &p->w[0], par_drained, 0))
 			continue;
 		if (par_caller_park_enter(p, &d))
 			(void)__os_futex_wait(&p->done_seq, d, -1);
@@ -1408,7 +1544,7 @@ par_abandon(void *arg)
 		par_abandon_virtual(p);
 	} else {
 		while (!par_drained(p, 0))
-			if (!par_spin(p, par_drained, 0) &&
+			if (!par_spin(p, &p->w[0], par_drained, 0) &&
 			    par_caller_park_enter(p, &d))
 				(void)__os_futex_wait(&p->done_seq, d, -1);
 	}

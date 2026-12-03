@@ -872,4 +872,36 @@
  */
 #define XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER 217
 
+/*
+ * 232 PAR_POOLWIDE: one thread's arming opens EVERY thread's lease, the
+ * shape 2.6 shipped (as davros's own pool did), instead of only the
+ * thread that lost its core.  The pool's other threads are on cores
+ * nobody wants, and a short poll there costs a futex wake per dispatch:
+ * measured, a pool-wide window kept half the shared-core gain of a
+ * per-thread one and LOST 15% below 50 us of work per dispatch, where a
+ * per-thread one gains 16% (test_sim_par: "one thread's gaps opened
+ * another thread's window").
+ */
+#define XTC_DST_BUG_PAR_POOLWIDE 232
+
+/*
+ * 233 PAR_LEASE_STICKY: an open lease is renewed at every wait whatever
+ * the run delay says, so it never closes while the thread keeps
+ * polling: the fixed-length window again, with no end.  A false opening
+ * (an interrupt burst, a competitor that came and went) then costs the
+ * thread its long poll for as long as it runs, which is the tail the
+ * lease exists to bound (test_sim_par: "a lease with no run delay was
+ * renewed").
+ */
+#define XTC_DST_BUG_PAR_LEASE_STICKY 233
+
+/*
+ * 234 PAR_LEASE_NORENEW: a lease is never renewed, so on a core that IS
+ * shared the thread goes back to the long poll after one lease and must
+ * re-arm from two fresh gaps, which its own short polls rarely see:
+ * measured, a lease renewed on gaps alone kept about half the gain
+ * (test_sim_par: "a shared core's lease was not renewed").
+ */
+#define XTC_DST_BUG_PAR_LEASE_NORENEW 234
+
 #endif /* XTC_DST_INJECT_H */

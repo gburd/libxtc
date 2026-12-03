@@ -203,6 +203,9 @@ write_cases() {
 		"215;test_sim_par;0;1;the contended window never cleared" \
 		"216;test_sim_par;0;1;a preemption opened no contended window" \
 		"217;test_sim_par;0;1;one gap opened a window" \
+		"232;test_sim_par;0;1;one thread's gaps opened another thread's window" \
+		"233;test_sim_par;0;1;a lease with no run delay was renewed" \
+		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		> "$1"
 }
@@ -279,18 +282,26 @@ write_cases() {
 #               -> a stored wake ends exactly one park, not every later one
 # 215 PAR_CONTENDED_STICKY par.c reads the contended mark as a flag, not a
 #               deadline -> a window a preemption opened closes again
-# 216 PAR_CONTENDED_NOSET a poller that sees the gap counts it but marks no
-#               window -> a preemption shortens every thread's poll, not
-#               only the poller's.  The window is driven by the POOL clock,
-#               which par_now reads from the host by design, so a sim
-#               dispatch cannot advance it (and a sim pool has no threads to
-#               poll at all): the state machine is a pure function of (the
-#               last preemption, now), and test_sim_par drives it through
-#               __xtc_par_sim_window with seeded times.
+# 216 PAR_CONTENDED_NOSET a poller that sees the gap counts it but opens no
+#               lease -> an arming pair shortens the arming thread's poll.
+#               The window is driven by the POOL clock, which par_now reads
+#               from the host by design, and by the thread's run delay, the
+#               host scheduler's, so a sim dispatch cannot advance it (and a
+#               sim pool has no threads to poll at all): the state machine
+#               is a pure function of (a worker's last gap, lease, run-delay
+#               sample, now, run delay), and test_sim_par drives it through
+#               __xtc_par_sim_window with seeded values.
 # 217 PAR_CONTENDED_HAIRTRIGGER the window opens on the FIRST gap, with no
-#               second one to confirm -> a window costs its whole length of
-#               short polls, so one stray gap on an idle host must not buy
-#               one (it cost 14% of idle runs 16% of their throughput)
+#               second one to confirm -> one stray gap on an idle host must
+#               not buy a lease
+# 232 PAR_POOLWIDE one thread's arming opens every thread's lease (2.6's
+#               shape) -> only the thread that lost its core shortens its
+#               poll
+# 233 PAR_LEASE_STICKY a lease is renewed whatever the run delay says ->
+#               a lease ends one lease after the thread's core stops being
+#               shared
+# 234 PAR_LEASE_NORENEW a lease is never renewed -> a thread whose run delay
+#               says its core is still shared keeps its short poll
 # 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
 #               gauge's raw integer, ignoring xtc_metrics_set_scale's
 #               factor -> a scrape reads what the metric's unit says
