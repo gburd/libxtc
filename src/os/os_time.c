@@ -178,6 +178,7 @@ __os_clock_mono(int64_t *out)
 	return XTC_OK;
 }
 #else
+XTC_HOT
 int
 __os_clock_mono(int64_t *out)
 {

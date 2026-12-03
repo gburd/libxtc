@@ -1014,6 +1014,7 @@ xtc_preempt_tick_pending(void)
  */
 
 /* PUBLIC: void __xtc_unsafe_enter __P((void)); */
+XTC_HOT
 void
 __xtc_unsafe_enter(void)
 {
@@ -1021,6 +1022,7 @@ __xtc_unsafe_enter(void)
 }
 
 /* PUBLIC: void __xtc_unsafe_leave __P((void)); */
+XTC_HOT
 void
 __xtc_unsafe_leave(void)
 {
@@ -1051,6 +1053,7 @@ __xtc_unsafe_depth(void)
  * (a yield inside the bracket would strand the elevated unsafe depth on
  * a different fiber).
  */
+XTC_HOT
 int
 __xtc_mtx_lock(pthread_mutex_t *m)
 {
@@ -1066,6 +1069,7 @@ __xtc_mtx_lock(pthread_mutex_t *m)
  * __xtc_mtx_unlock: preemption-safe raw-pthread mutex release; balances
  * __xtc_mtx_lock.
  */
+XTC_HOT
 int
 __xtc_mtx_unlock(pthread_mutex_t *m)
 {

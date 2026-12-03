@@ -84,6 +84,7 @@ static XTC_THREAD_LOCAL volatile int g_in_preempt_tls;
  * post-swap `g_in_preempt = 0` then cleared the OLD thread's guard.
  * Same hazard and fix as __current_proc in src/ptc/proc.c.
  */
+XTC_HOT
 __attribute__((noinline))
 static volatile int *
 __in_preempt_slot(void)

@@ -77,6 +77,7 @@ splitmix64(uint64_t *s)
 }
 
 /* PUBLIC: int __xtc_sim_active __P((void)); */
+XTC_HOT
 int
 __xtc_sim_active(void)
 {
@@ -417,6 +418,7 @@ xtc_sim_fault_points_disable(void)
  * site only by the __xtc_sim_active() fast-out -- the call itself is a
  * single relaxed load in production.
  */
+XTC_HOT
 int
 xtc_sim_fault_point(const char *name)
 {
@@ -585,6 +587,7 @@ xtc_sim_buggify_disable(void)
  * decision is decided on first reach (seeded coin) and cached, so all
  * reaches of the same name in one run agree.
  */
+XTC_HOT
 int
 xtc_sim_buggify(const char *name)
 {

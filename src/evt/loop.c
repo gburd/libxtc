@@ -161,6 +161,7 @@ __inbox_stack_push(xtc_task_t **head, xtc_task_t *t)
  * or the WAKE of a waker that won t's PARKED->SCHEDULED transition.
  * The caller must not touch t afterwards (the loop may run and free it).
  */
+XTC_HOT
 int
 __xtc_inbox_push(xtc_loop_t *loop, enum xtc_inbox_kind k, xtc_task_t *t)
 {
@@ -253,6 +254,7 @@ __inbox_detach_last(xtc_task_t **list)
 /*
  * Owner-only.  Returns the number of tasks drained (>= 0).
  */
+XTC_HOT
 int
 __xtc_inbox_drain(xtc_loop_t *loop)
 {
@@ -663,6 +665,7 @@ xtc_loop_wake(xtc_loop_t *loop)
  *
  * If the deque overflows, fall through to the FIFO.
  */
+XTC_HOT
 int
 __xtc_loop_enqueue(xtc_loop_t *loop, xtc_task_t *t)
 {
@@ -765,6 +768,7 @@ __default_pop(xtc_loop_t *loop)
  * Owner-side pop: the class pick when classes exist, else (or when the
  * default lane wins it) __default_pop.
  */
+XTC_HOT
 static xtc_task_t *
 __queue_pop(xtc_loop_t *loop)
 {
@@ -1029,6 +1033,7 @@ static int __runq_nonempty(const xtc_loop_t *loop);
 
 
 
+XTC_HOT
 static int
 __xtc_loop_step(xtc_loop_t *loop)
 {
@@ -1524,6 +1529,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 }
 
 /* PUBLIC: int xtc_loop_run __P((xtc_loop_t *)); */
+XTC_HOT
 int
 xtc_loop_run(xtc_loop_t *loop)
 {
@@ -1650,6 +1656,7 @@ __runq_nonempty(const xtc_loop_t *loop)
 
 static int __loop_step_once(xtc_loop_t *loop);
 
+XTC_HOT
 int
 __xtc_loop_step_once(xtc_loop_t *loop)
 {
@@ -1659,6 +1666,7 @@ __xtc_loop_step_once(xtc_loop_t *loop)
 	return rc;
 }
 
+XTC_HOT
 static int
 __loop_step_once(xtc_loop_t *loop)
 {

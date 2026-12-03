@@ -403,6 +403,7 @@ __xtc_task_reclaim(xtc_loop_t *loop, xtc_task_t *t)
 
 /* Recycle the tasks other loops handed back.  Owner thread only; called
  * at the top of every loop step and by xtc_loop_destroy. */
+XTC_HOT
 void
 __xtc_task_reclaim_drain(xtc_loop_t *loop)
 {
@@ -529,6 +530,7 @@ xtc_task_spawn(xtc_loop_t *loop, xtc_task_fn fn, void *user,
 /*
  * PUBLIC: int xtc_task_waker __P((xtc_task_t *, xtc_waker_t *));
  */
+XTC_HOT
 int
 xtc_task_waker(xtc_task_t *task, xtc_waker_t *out)
 {
@@ -578,6 +580,7 @@ xtc_task_waker(xtc_task_t *task, xtc_waker_t *out)
  * again: if the task is PARKED now, race the verdict for the latch with
  * the same exchange; exactly one side takes it and does the CAS.
  */
+XTC_HOT
 static int
 __task_wake_claim(xtc_task_t *t)
 {
@@ -606,6 +609,7 @@ __task_wake_claim(xtc_task_t *t)
  * existing fast path.  Otherwise post to the inbox and ping the loop's
  * I/O backend so it wakes from io_poll.
  */
+XTC_HOT
 int
 xtc_waker_wake(const xtc_waker_t *w)
 {
@@ -696,6 +700,7 @@ xtc_task_park_on_timer(xtc_task_t *self, int64_t delay_ns)
  * hold a fresh `now` (they just checked the deadline), and re-reading
  * the clock here was one of three clock reads per timed park.
  */
+XTC_HOT
 int
 __xtc_task_park_on_timer_at(xtc_task_t *self, int64_t deadline_ns)
 {
@@ -769,6 +774,7 @@ __xtc_task_park_on_timer_at(xtc_task_t *self, int64_t deadline_ns)
  * acquire, proc.c recv) would otherwise repeat inline.  Declared in
  * loop_int.h (internal; park_timer is a task-struct internal).
  */
+XTC_HOT
 void
 __xtc_task_cancel_park_timer(xtc_task_t *self)
 {

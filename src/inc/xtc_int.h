@@ -86,6 +86,57 @@
 #endif
 
 /*
+ * XTC_HOT -- a function on the message round trip: the send, the receive,
+ * the loop step and the fiber switch between them, which run every few
+ * hundred nanoseconds on a busy loop.  gcc and clang put such a function
+ * in a .text.hot section and the GNU linkers place every .text.hot input
+ * section together near the start of .text, so the marked functions form
+ * one block of about 20 KiB instead of being spread over the whole
+ * library.
+ *
+ * Why: an L1 instruction cache of 32 KiB and 8 ways (every recent x86-64
+ * core) holds at most 8 lines whose addresses agree in bits 6-11.  Spread
+ * out, the round trip's hot lines land on those 64 sets by the accident
+ * of what precedes them, so growth anywhere earlier in the library moves
+ * them.  In 2.5 about 0x200 bytes of unrelated new text put more than 8
+ * of them in one set; micro_proc_send_recv went from 709 to 738 ns with
+ * 0.5% more instructions and 180 times the L1i misses.  Over eight link
+ * layouts that cell ranged 706-734 ns before 2.5, 708-733 ns after, and
+ * 689-700 ns with the round trip marked.
+ *
+ * The attribute is not placement alone: gcc also optimizes a hot
+ * function for speed and inlines more into it.  On the round trip that
+ * removes about 130 of 7,000 instructions a round, for about 1 KiB more
+ * text in total.  __proc_reanchor stays unmarked: inlined into __do_recv
+ * it draws a false -Wstringop-overflow from gcc 14.
+ *
+ * The list is the library functions with at least 0.1% of the retired
+ * instructions in either round-trip cell of bench/PERF_GATE.md
+ * (hop_cross_2x64 and micro_proc_send_recv), each of which therefore runs
+ * every round.  To regenerate it, sample both cells of a build:
+ *
+ *     perf record -e instructions:pp -- ./bench_hop 2 64 20000 0
+ *     perf record -e instructions:pp -- timeout -s INT 10 ./bench_micro 1
+ *     perf report --stdio --sort dso,sym --percent-limit 0.1
+ *
+ * (bench_micro's first case is proc_send_recv, which runs longer than 10
+ * seconds), and mark what is listed and not yet marked.  Nothing checks
+ * the list.
+ * bench/PERF_GATE.md says how to tell this kind of layout effect from a
+ * code regression.
+ *
+ * Empty off ELF (Mach-O and PE have no .text.hot convention) and off gcc
+ * and clang.  NB: lld gathers the block only with -z
+ * keep-text-section-prefix; without it the hot functions of each object
+ * stay together but the objects do not.
+ */
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__ELF__)
+#  define XTC_HOT  __attribute__((hot))
+#else
+#  define XTC_HOT
+#endif
+
+/*
  * Struct packing.  GCC and clang use a trailing
  * __attribute__((packed)); MSVC uses #pragma pack around the
  * declaration.  Wrap a packed struct as:

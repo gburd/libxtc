@@ -222,6 +222,7 @@ static pthread_mutex_t  __proc_slab_init_lock = PTHREAD_MUTEX_INITIALIZER;
 #define __proc_mtx_lock(m)    __xtc_mtx_lock(m)
 #define __proc_mtx_unlock(m)  __xtc_mtx_unlock(m)
 
+XTC_HOT
 static void
 __proc_slabs_ensure(void)
 {
@@ -262,6 +263,7 @@ __proc_slabs_ensure(void)
 
 /* Allocate an envelope with room for `inline_size` inline payload bytes,
  * from the pool when it fits, else from malloc.  ext is NULL. */
+XTC_HOT
 static struct envelope *
 __env_alloc(size_t inline_size)
 {
@@ -307,6 +309,7 @@ __env_alloc_trail(const void *data, size_t size)
 
 /* Free an envelope and the payload it still owns (ext).  A descriptor no
  * receiver took ownership of is closed with it (__env_fd_close). */
+XTC_HOT
 static void
 __env_free(struct envelope *e)
 {
@@ -922,6 +925,7 @@ __declspec(noinline)
 #else
 __attribute__((noinline))
 #endif
+XTC_HOT
 static struct xtc_proc **
 __current_proc_slot(void)
 {
@@ -1416,6 +1420,7 @@ __proc_free(struct xtc_proc *p);   /* final teardown; see __notify_links_and_mon
 
 /* Drop a reference; free the struct when the last one goes.  Safe to
  * call from any thread. */
+XTC_HOT
 static void
 __proc_release(struct xtc_proc *p)
 {
@@ -1424,6 +1429,7 @@ __proc_release(struct xtc_proc *p)
 		__proc_free(p);
 }
 
+XTC_HOT
 static struct xtc_proc *
 __table_lookup(struct xtc_proc_table *t, uint32_t local_id, uint64_t gen)
 {
@@ -1697,6 +1703,7 @@ __mbox_pop_locked(struct xtc_proc *p)
  * flight count against the cap), or the simulator's spurious-full
  * buggify fires.  Called with p->mbox_lock held.
  */
+XTC_HOT
 static int
 __mbox_refuses_locked(struct xtc_proc *p, int sys)
 {
@@ -2572,6 +2579,7 @@ __xtc_proc_spawn_monitor_ack(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 }
 
 /* PUBLIC: xtc_pid_t xtc_self __P((void)); */
+XTC_HOT
 xtc_pid_t
 xtc_self(void)
 {
@@ -2593,6 +2601,7 @@ static XTC_THREAD_LOCAL xtc_pid_t __foreign_self;
 /* The identity a send from this context carries: the proc's pid, a
  * registered thread's pseudo-pid, or XTC_PID_NONE.  tail.c's xtc_tail_app
  * uses it too. */
+XTC_HOT
 xtc_pid_t
 __xtc_sender_pid(void)
 {
@@ -2778,6 +2787,7 @@ xtc_proc_set_class(xtc_exec_class_t cls)
  * PUBLIC: void *__xtc_proc_ctx_save __P((void));
  * PUBLIC: void  __xtc_proc_ctx_restore __P((void *));
  */
+XTC_HOT
 void *
 __xtc_proc_ctx_save(void)
 {
@@ -2808,6 +2818,7 @@ __xtc_proc_ctx_save(void)
 	return __current_proc;
 }
 
+XTC_HOT
 void
 __xtc_proc_ctx_restore(void *ctx)
 {
@@ -2887,6 +2898,7 @@ __mask_deferred_set(struct xtc_proc *p, int64_t kw)
  *     to 0 (xtc_uncancelable / xtc_cancel_poll drain it).
  * Owner-only: called on self's own fiber.
  */
+XTC_HOT
 static void
 __xtc_proc_kill_deliver(struct xtc_proc *self)
 {
@@ -2915,6 +2927,7 @@ __xtc_proc_kill_deliver(struct xtc_proc *self)
  * sync layer -- or, for a site that does neither, at the proc's next
  * delivery point.  A masked kill is latched exactly as before.
  */
+XTC_HOT
 static void
 __xtc_proc_kill_check(void)
 {
@@ -2973,6 +2986,7 @@ xtc_trace_causal_enable(int on)
  * race a reader's snapshot in a way that misreports (a reader may see a
  * torn window, never a corrupt struct).
  */
+XTC_HOT
 void
 __xtc_trace_causal(int kind, const char *site)
 {
@@ -3160,6 +3174,7 @@ xtc_proc_mailbox_stats(xtc_pid_t pid, xtc_mailbox_stats_t *uout)
 
 /* ---------- send ---------- */
 
+XTC_HOT
 static struct xtc_proc *
 __resolve(xtc_pid_t pid, xtc_loop_t **out_loop_for_send)
 {
@@ -3209,6 +3224,7 @@ __resolve(xtc_pid_t pid, xtc_loop_t **out_loop_for_send)
  * two execs reused 1..n).  The caller keeps `owner` alive (not finalized).
  * owner == NULL is __resolve.
  */
+XTC_HOT
 static struct xtc_proc *
 __resolve_on(xtc_loop_t *owner, xtc_pid_t pid, xtc_loop_t **out_loop)
 {
@@ -3257,6 +3273,7 @@ static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *, int,
 #define __send_sys(t, d, n) __send_ex(NULL, (t), (d), (n), NULL, 1, NULL, NULL)
 
 /* PUBLIC: int xtc_send __P((xtc_pid_t, const void *, size_t)); */
+XTC_HOT
 int
 xtc_send(xtc_pid_t to, const void *data, size_t size)
 {
@@ -3562,6 +3579,7 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
  * monitor DOWN's watcher entry (the caller holds a ref), else NULL.
  * efd (2.5): a descriptor the message carries, taken on the same "only if
  * queued" terms as owned (see __xtc_send_owned_fd). */
+XTC_HOT
 static int
 __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
     void *owned, int sys, struct mon_entry *mon, const struct env_fd *efd)
@@ -3944,6 +3962,7 @@ xtc_proc_wake(xtc_pid_t target)
 
 /* ---------- receive ---------- */
 
+XTC_HOT
 static int
 __match_first(const void *data, size_t size, void *u)
 {
@@ -4099,6 +4118,7 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  * xtc_proc_wait_fd differs, and must: it cannot re-check a caller's
  * condition, so it reports the wake instead of swallowing it.
  */
+XTC_HOT
 static int
 __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
     size_t *out_size, int64_t timeout_ns)
@@ -4419,6 +4439,7 @@ deliver:
 }
 
 /* PUBLIC: int xtc_recv __P((void **, size_t *, int64_t)); */
+XTC_HOT
 int
 xtc_recv(void **out, size_t *out_size, int64_t timeout_ns)
 {
