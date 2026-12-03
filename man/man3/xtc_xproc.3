@@ -275,12 +275,13 @@ reads end-of-file.  It runs whenever any unix socket on the system is
 freed.  Earlier versions of this page told the sender to write into the
 socket only after the receiver had it, or to keep its other end open.
 That rule was wrong: with any unix socket freed while the passed socket
-is in flight, both deliver 0 of 50 (measured on macOS 15, arm64 and
+is in flight, both deliver 0 of 900 (measured on macOS 15, arm64 and
 x86-64, with no libxtc involved).  Since 2.7 the library keeps each
 channel end in flight on a private socket pair for the channel's life,
 which makes the collector scan its queue: a passed socket arrives with
-its data however early its sender closed it (20 of 20 in both
-directions, where 2.6 delivered 0 to 12 of 20).
+its data however early its sender closed it (child to parent, 180 of
+180 where 2.6 delivered 38 of 180; parent to a child that is up, 20 of
+20 where 2.6 delivered 12 of 20).
 .Pp
 ONE CASE REMAINS, PARENT TO CHILD: PASS A SOCKET ONLY AFTER THE CHILD HAS
 ANSWERED.  The child's end is anchored by

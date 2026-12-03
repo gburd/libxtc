@@ -53,25 +53,27 @@ The 2.5 entry gave the sender a rule (write only after the receiver has
 the socket, or keep the other end open until it has read).  **That rule
 was wrong, not just incomplete:** it held only while nothing freed a
 unix socket during the pass.  Measured with a plain-socket probe and no
-libxtc on macOS 15 (arm64 and x86-64, 50 runs each): with an unrelated
-socket pair freed while the passed socket was in flight, writing after
-the receiver had it delivered 0 of 50, and keeping the other end open
-delivered 0 of 50.  Even without that, the CI runners lost 1 to 4 of 50
-runs to whatever else they were doing.  A pipe, a file and shared memory
-are never affected (50 of 50).
+libxtc on macOS 15 (arm64 and x86-64, 900 runs of each case): with an
+unrelated socket pair freed while the passed socket was in flight,
+writing after the receiver had it delivered 0, and keeping the other end
+open delivered 0.  Even without that, the CI runners lost 1 to 4 runs in
+50 to whatever else they were doing.  A pipe is never affected (900 of
+900).
 
 **The fix.**  On macOS each process sends the channel end it holds over
 a private socket pair and leaves that message queued for the channel's
 life.  The end is then in flight while still held, which makes it a
 root of the collector's mark phase, so the queue on it, and every
 socket waiting there, is marked reachable.  The same probe with the
-receiving end anchored that way delivered 50 of 50, with or without a
-socket freed mid-flight; anchoring the passer's own end instead
-delivered 0 of 50, so it is the receiving end that matters, and each
+receiving end anchored that way delivered 1789 of 1800, with or without
+a socket freed mid-flight (the losses fit the probe's own race: it
+anchors after the other process has started); anchoring the passer's
+own end instead delivered 0 of 700, so it is the receiving end that
+matters, and each
 process anchors its own because each end receives in one direction.
 `test_xproc /send_fd_socket_early` (a child passes a socket it has
-already written into and closed) passed 20 of 20 with the fix and 0 to
-10 of 20 without it, on macOS arm64 and x86-64 across four CI runs;
+already written into and closed) passed 180 of 180 with the fix and 38
+of 180 without it, on macOS arm64 and x86-64 across nine CI jobs;
 `/send_fd_to_child_socket_early` (the parent does the same to a child
 that has said it is up) passed 20 of 20 with the fix and 12 of 20
 without it.
