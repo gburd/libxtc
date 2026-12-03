@@ -204,6 +204,10 @@ write_cases() {
 		"216;test_sim_par;0;1;a preemption opened no contended window" \
 		"217;test_sim_par;0;1;one gap opened a window" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
+		"224;test_sim_wal_stamp;0;1;FAIL TEAR: .* \\(the frame with an all-zero sector still checked\\)" \
+		"225;test_sim_wal_stamp;0;1;FAIL DURABILITY: acknowledged lsn [0-9]+ \\(2097229 bytes\\)" \
+		"226;test_sim_wal_stamp;0;1;FAIL DAMAGE: a flipped bit .* segment v2\\) with whole frames after it was read as a torn tail" \
+		"227;test_sim_wal_stamp;0;1;FAIL TEAR: .* segment v1\\) with an all-zero sector" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -481,6 +485,17 @@ write_cases() {
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog
 #               row before its indexes' rows -> a crash in a RENAME leaves
 #               the table and its indexes under one name
+# 224 STAMPSKIP wal.c the reader does not check a stamped frame's stamps
+#               -> a zero frame torn in a middle sector checks (TEAR)
+# 225 STAMPBIG  wal.c a big record's frame is written with zero stamps
+#               -> the acknowledged big record does not read back
+#               (DURABILITY)
+# 226 TORNPLAIN wal.c the torn-tail search looks for the next LSN at a
+#               plain frame's offset -> a flipped bit with whole frames
+#               after it reads as a tear (DAMAGE)
+# 227 V1APPEND  wal.c the open appends to a version 1 newest segment
+#               -> new frames are unstamped, a torn zero frame checks
+#               (TEAR in a v1 segment)
 #
 # Bug 13 fires before slot reuse: setup cancel(handle4) incorrectly finds
 # slot0/handle1. Its terminal callback expects OK but receives ABORTED.

@@ -6,6 +6,56 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): a flipped bit in a sqlxtc log frame of zeros no longer drops acknowledged commits
+
+The sqlxtc example's open ends the newest log segment at the first frame
+that does not check only when the frame shows a sector the interrupted
+write never reached: some 512-byte file sector whose share of the frame
+is all zero.  Otherwise the frame was damaged at rest and the open
+refuses the store.  The rule rests on every sector a written frame
+reaches holding a non-zero byte, and the frame did not guarantee it, in
+two ways:
+
+- a frame whose row holds 512 aligned bytes of zeros (an all-zero BLOB,
+  a zero-padded fixed-width value) read as torn however it was damaged.
+  Measured over 200-row stores: 81.6% of frames with a 700-1300 byte
+  zero BLOB a row, 99.5% with a 1024 or 2048-byte zero-padded record,
+  0% for text and integer rows;
+- a frame that started in the last 1 to 7 bytes of a sector, with the
+  low bytes of its LSN zero, did the same for any row.
+
+So one flipped bit in such a frame, after a crash, ended the log there
+and the open served the rows before it, silently dropping every
+acknowledged commit after it: a flip 25, 50 or 75% of the way through a
+200-commit log of zero-padded rows opened the store with 50, 100 or 151
+of the 200 rows.
+
+2.7's log writes a segment of header version 2, whose frames carry the
+stamp `0xA5` at every 512th byte counted from the frame's start and end
+in the high byte of their checksum tag (`0x43`, the checksum is written
+little-endian).  A sector's share of a frame is the frame's start, its
+end, or 512 bytes of its middle, and each holds one of those, so an
+all-zero share now means "never written".  The reader checks the stamps
+as well as the CRC32C: a frame of zeros whose middle sector a torn write
+never reached would otherwise check (the missing bytes were zeros
+anyway), stay in the log, and carry the old blind spot.  The same flips
+are now refused on every row shape measured, and a real torn tail is
+still cut.  The cost is one byte per frame plus one per 511 bytes (0.8%
+of the log at 100-byte bodies, 0.26% at 2 KiB), with commit throughput
+within the run-to-run spread.
+
+Logs from earlier builds open: a version 1 segment is read frame for
+frame, and the open starts a new version 2 segment before the first
+commit, so the old limit stays confined to frames an older build wrote.
+A build before 2.7 refuses a version 2 segment as damaged (`no valid
+segment header`) rather than misread it.  test_clean_restart (zeroblob
+flips), test_wal_seg (a version 1 segment reopened, appended to and
+read back) and the DST tier test_sim_wal_stamp (a torn zero frame is a
+tear, a flipped bit in one is damage, over version 1 and 2 segments,
+with planted bugs 224-227) guard it.  The one-file log of the legacy
+recovery path keeps the plain frame.  Not for 2.1.x: the LTS sqlxtc has
+the one-file log, whose open ends at the first bad frame for every row.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -4981,22 +5031,11 @@ which storage phase does it.
   start, naming it (2.4); only the newest segment's torn tail is cut.
   The torn-tail test is "some 512-byte file-aligned sector of the
   failing frame's extent is all zero" (a sector the write never
-  reached), so a frame whose row LEGITIMATELY holds an all-zero sector
-  reads as torn however it was damaged: one flipped bit there, after a
-  crash, ends the log at that frame and drops the acknowledged commits
-  after it.  That covers 0 of 115,268 frames of text and short-row logs
-  and 81 to 99.5% of frames on rows holding a zero-padded fixed-width
-  binary value or an all-zero BLOB over about a kilobyte, where one
-  flipped bit a quarter, half or three quarters into a 200-commit log
-  serves 49, 99 or 149 of the 200 acknowledged rows.  That is what the
-  one-file log of v2026.11.23 and earlier does for every payload; after
-  a clean close this format refuses the store instead, and the open logs
-  at WARN the frames and bytes it discarded.  Closing it needs
-  per-sector evidence in the frame (a frame-header checksum cannot,
-  since the torn image and the flipped-bit image have byte-identical
-  valid headers), so storage phase (c)/(d) gives the writer a
-  guaranteed non-zero marker byte in every 512-byte sector a frame
-  covers.
+  reached); since 2.7 every frame carries a non-zero stamp at every
+  512th byte and ends in a non-zero byte, so that holds for every row
+  (see FIXED (2.7.0) above).  The frames of a segment written before
+  2.7 are read with the old limit, and the open logs at WARN the frames
+  and bytes a cut discarded.
 * **sqlxtc serialization failures are reported to the client.**
   SNAPSHOT, REPEATABLE READ and
   SERIALIZABLE fail a write-write conflict at the conflicting statement
