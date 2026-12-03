@@ -1434,9 +1434,13 @@ jobs:
           bash test/test_sqlxtc_compat.sh
 
   tls-backends:
-    # Build the library against each TLS backend and run the m18 TLS
-    # suite, so every backend is exercised on every push -- not just
-    # the --with-tls=auto (OpenSSL) default the other jobs use.
+    # Build the library against each TLS backend and run the whole C
+    # suite on it, so every backend is exercised on every push -- not
+    # just the --with-tls=auto (OpenSSL) default the other jobs use.
+    # The whole suite rather than the m18 TLS tests: TLS reaches tests
+    # outside m18 (test_abi_sized builds an xtc_tls_opts_t), and that
+    # one failed on every mbedTLS build from 1.50 to 2.5 while this job
+    # ran only m18.  About 2.5 minutes per backend at -j4.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1537,12 +1541,10 @@ jobs:
             *)
               ../dist/configure --with-tls=${{ matrix.backend }} ;;
           esac
-      - name: Build + run the m18 TLS suite (incl. per-backend ALPN validation)
+      - name: Build + run the C suite (incl. m18 and per-backend ALPN validation)
         run: |
-          make -C build_tls -j"$(nproc)" test_tls_basic test_tls_server \
-            test_tls_client test_tls_resume
-          ( cd build_tls && ./test_tls_basic && ./test_tls_server &&
-            ./test_tls_client && ./test_tls_resume )
+          make -C build_tls -j"$(nproc)"
+          make -C build_tls -j"$(nproc)" tests-c
 
   macos:
     # macOS runtime coverage: kqueue I/O backend + the fcontext coroutine

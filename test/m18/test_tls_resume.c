@@ -16,7 +16,7 @@
  *	contexts resume each other's tickets (the multi-process case the
  *	report asks for).
  *
- *	Seven cases:
+ *	Eight cases:
  *	  default_does_not_resume   tickets off: the second connection runs
  *	                            a full handshake (this is the fail-safe
  *	                            half of the opt-in, and it is what 2.4
@@ -30,6 +30,10 @@
  *	                            a ticket from the outgoing key still
  *	                            resumes; after rotating again without
  *	                            it, that ticket does not
+ *	  forged_ticket_refused     a ticket that does not authenticate
+ *	                            under the key its name selects runs a
+ *	                            full handshake, not a resumption and
+ *	                            not an error
  *	  ticket_keys_args          the argument contract of
  *	                            xtc_tls_ctx_set_ticket_keys
  *	  session_api_args          the argument contract of session_get /
@@ -681,6 +685,116 @@ skip:
 	return MUNIT_SKIP;
 }
 
+/*
+ * One server offered a ticket from another whose key has the SAME name
+ * but different bytes at [lo, hi): the second server finds the name,
+ * tries the ticket under its own key, and must refuse it.  Returns 1 if
+ * the reconnect resumed, 0 if it ran a full handshake, or a negative
+ * XTC_E_* when the backend cannot run the case.
+ */
+static int
+forged_round_trip(size_t lo, size_t hi)
+{
+	unsigned char forged[XTC_TLS_TICKET_KEY_LEN];
+	xtc_tls_ctx_t *s1 = NULL, *s2 = NULL, *cc = NULL;
+	struct conn_result r1, r2;
+	unsigned char sess[8192];
+	size_t i;
+	int rc;
+
+	memcpy(forged, KEY_A, sizeof forged);
+	for (i = lo; i < hi; i++)
+		forged[i] ^= 0x5a;
+	if ((rc = server_ctx(3600, 0, &s1)) != XTC_OK)
+		return rc;
+	if ((rc = xtc_tls_ctx_set_ticket_keys(s1, KEY_A, sizeof KEY_A)) !=
+	    XTC_OK)
+		goto out;
+	munit_assert_int(server_ctx(3600, 0, &s2), ==, XTC_OK);
+	munit_assert_int(xtc_tls_ctx_set_ticket_keys(s2, forged,
+	    sizeof forged), ==, XTC_OK);
+	munit_assert_int(client_ctx(3600, &cc), ==, XTC_OK);
+
+	one_conn(s1, cc, NULL, 0, sess, sizeof sess, &r1);
+	munit_assert_int(r1.rc, ==, XTC_OK);
+	if (r1.saved_rc != XTC_OK || r1.saved_len == 0) {
+		rc = XTC_E_NOTFOUND;
+		goto out;
+	}
+	one_conn(s2, cc, sess, r1.saved_len, NULL, 0, &r2);
+	if (r2.rc == XTC_E_NOSYS) {
+		rc = r2.rc;
+		goto out;
+	}
+	/* Refusing the ticket is a full handshake, never a failed one. */
+	munit_assert_int(r2.rc, ==, XTC_OK);
+	rc = r2.reused;
+out:
+	if (cc != NULL)
+		xtc_tls_ctx_destroy(cc);
+	if (s2 != NULL)
+		xtc_tls_ctx_destroy(s2);
+	xtc_tls_ctx_destroy(s1);
+	return rc;
+}
+
+/*
+ * A ticket that does not authenticate must not resume.  The server
+ * selects the key by the name in the ticket, so a ticket a client
+ * altered, or one minted under a key that only shares the name, reaches
+ * the backend's integrity check, and that check is what this proves.
+ *
+ * The serialized session is opaque and its layout differs per backend,
+ * so the case forges the KEY instead of editing the ticket's bytes: a
+ * second server keeps KEY_A's 16-byte name and changes other bytes of
+ * the 80-byte unit.  Two forgeries, because the backends use different
+ * parts of the unit (xtc_tls.h):
+ *
+ *   bytes 40..47  inside the encryption key on OpenSSL (AES key at 16..47)
+ *                 and mbedTLS (GCM key at 16..47): the ticket does not
+ *                 decrypt, or does not pass GCM's tag;
+ *   bytes 64..79  the MAC key alone on OpenSSL (48..79), with the AES key
+ *                 unchanged, so the HMAC check is the only thing that
+ *                 can refuse it.  mbedTLS's AEAD does not read these
+ *                 bytes, so that forgery is not a forgery there and is
+ *                 not run.
+ *
+ * GnuTLS derives the name, cipher key and MAC key it puts in a ticket
+ * from the whole 64 bytes it is given (unit bytes 16..79), so either
+ * forgery also changes the name it derives: there the ticket is refused
+ * at the name lookup, before any integrity check.  The case still proves
+ * the property that matters on GnuTLS, that a different key does not
+ * resume, but not the MAC check itself.
+ *
+ * A backend that cannot load a ticket key skips, and one that cannot
+ * report reuse (mbedTLS) still has to complete the handshake.
+ */
+static MunitResult
+test_forged_ticket_refused(const MunitParameter p[], void *d)
+{
+	int rc;
+
+	(void)p; (void)d;
+	rc = forged_round_trip(40, 48);
+	if (rc < 0)
+		return MUNIT_SKIP;   /* no loadable key, or no session saved */
+	if (REUSE_REPORTED)
+		munit_assert_int(rc, ==, 0);
+#if !defined(XTC_TLS_BACKEND_MBEDTLS)
+	rc = forged_round_trip(64, 80);
+	munit_assert_int(rc, >=, 0);
+	if (REUSE_REPORTED)
+		munit_assert_int(rc, ==, 0);
+#endif
+	/* The control: the same key, unforged, does resume, so the refusals
+	 * above are the integrity check and not a broken round trip. */
+	rc = forged_round_trip(0, 0);
+	munit_assert_int(rc, >=, 0);
+	if (REUSE_REPORTED)
+		munit_assert_int(rc, ==, 1);
+	return MUNIT_OK;
+}
+
 /* The argument contract of xtc_tls_ctx_set_ticket_keys. */
 static MunitResult
 test_ticket_keys_args(const MunitParameter p[], void *d)
@@ -821,6 +935,8 @@ static MunitTest tests[] = {
 	{ "/shared_key_cross_context", test_shared_key_cross_context,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/rotation_keeps_previous", test_rotation_keeps_previous,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/forged_ticket_refused", test_forged_ticket_refused,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ticket_keys_args", test_ticket_keys_args,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
