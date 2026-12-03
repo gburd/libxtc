@@ -275,6 +275,35 @@ test_cloexec(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_fs_close(t), ==, XTC_OK);
 	munit_assert_int(xtc_fs_unlink(tmpl), ==, XTC_OK);
 
+#if !defined(_WIN32)
+	/* xtc_fs_dir_t is opaque and its descriptor comes from libc's
+	 * opendir, so find it as the one descriptor xtc_fs_dir_open added:
+	 * every libc this library runs on opens a directory stream
+	 * close-on-exec, and this is where a libc that did not would show. */
+	{
+		xtc_fs_dir_t *it = NULL;
+		int before[64], n = 0, k, i, found = 0;
+
+		for (k = 0; k < 1024 && n < 64; k++)
+			if (fcntl(k, F_GETFD) != -1)
+				before[n++] = k;
+		munit_assert_int(xtc_fs_dir_open(dir, &it), ==, XTC_OK);
+		for (k = 0; k < 1024; k++) {
+			int seen = 0;
+			if (fcntl(k, F_GETFD) == -1)
+				continue;
+			for (i = 0; i < n; i++)
+				seen |= before[i] == k;
+			if (seen)
+				continue;
+			assert_not_inherited("xtc_fs_dir_open", k);
+			found++;
+		}
+		munit_assert_int(found, ==, 1);
+		xtc_fs_dir_close(it);
+	}
+#endif
+
 	munit_assert_int(xtc_fs_unlink(f), ==, XTC_OK);
 	return MUNIT_OK;
 }
