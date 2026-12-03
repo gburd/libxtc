@@ -745,7 +745,8 @@ __xproc_gc_anchor(int ch)
 #if defined(__APPLE__)
 	int sv[2];
 
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+	if (xtc_inject_check("xproc.gc_anchor.fail") ||
+	    socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
 		xtc_logf(XTC_LOG_WARN, "xtc_xproc: no gc anchor for the "
 		    "channel (socketpair errno {})", errno);
 		return -1;
