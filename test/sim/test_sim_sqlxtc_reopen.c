@@ -99,6 +99,9 @@
 #include "xtc_proc.h"
 #include "xtc_runtime.h"
 #include "sim_int.h"
+#ifdef SIM_SECTOR
+#include <dlfcn.h>
+#endif
 
 #include "bufmgr.h"
 #include "btree.h"
@@ -169,6 +172,10 @@ struct shared {
 	uint64_t    ckpts, ckpt_again, crash_after_ckpt;
 	uint64_t    snaps, snaps_spanning, gc_runs, gc_reclaimed, prunes;
 	uint64_t    ikeys;            /* hash of every open's index SipHash keys */
+#ifdef SIM_SECTOR
+	char        sect_rep[2048];   /* the last crash: files it reverted */
+	uint64_t    sect_dirty, sect_reverted, sect_crashes, raw_syncs;
+#endif
 	int         failed;
 };
 
@@ -303,23 +310,49 @@ model_apply(int64_t id)
 
 static char g_pad[SIM_PAD + 1];
 
+/*
+ * Row id's p column as an SQL literal: g_pad quoted, or under SIM_SECTOR
+ * a SIM_PAD-byte BLOB, all zeros for an even id and an 8-byte number then
+ * zeros (a zero-padded fixed-width record) for an odd one: the payloads
+ * whose log frames hold an all-zero 512-byte sector.
+ */
+static const char *
+pad_lit(int64_t id)
+{
+	static char lit[2 * SIM_PAD + 8];
+#ifdef SIM_SECTOR
+	int i, n = 0;
+	lit[n++] = 'x';
+	lit[n++] = '\'';
+	for (i = 0; i < SIM_PAD; i++, n += 2)
+		snprintf(lit + n, 3, "%02x", (id & 1) && i < 8 ?
+		    (unsigned)((uint64_t)id >> (8 * i)) & 0xffu : 0u);
+	lit[n++] = '\'';
+	lit[n] = '\0';
+#else
+	(void)id;
+	snprintf(lit, sizeof lit, "'%s'", g_pad);
+#endif
+	return lit;
+}
+
 static int
 run_op(sx_db *h, int kind, int64_t id, int64_t tgt)
 {
-	char sql[200 + SIM_PAD];
+	char sql[200 + 2 * SIM_PAD + 8];
 	int rc;
 	switch (kind) {
 	case K_INS:
 		snprintf(sql, sizeof sql, "INSERT INTO t(k, u, g, w, p) VALUES(%lld, "
-		    "'u%lld', %lld, 0, '%s')", (long long)id, (long long)id,
-		    (long long)(id % NG), g_pad);
+		    "'u%lld', %lld, 0, %s)", (long long)id, (long long)id,
+		    (long long)(id % NG), pad_lit(id));
 		return sx_exec(h, sql, NULL);
 	case K_TXN:
 		if ((rc = sx_exec(h, "BEGIN", NULL)) != SX_OK)
 			return rc;
 		snprintf(sql, sizeof sql, "INSERT INTO t(k, u, g, w, p) VALUES(%lld, "
-		    "'u%lld', %lld, 0, '%s')", (long long)id, (long long)id,
-		    (long long)(id % NG), g_pad);
+		    "'u%lld', %lld, 0, %s)", (long long)id, (long long)id,
+		    (long long)(id % NG), pad_lit(id));
 		if ((rc = sx_exec(h, sql, NULL)) == SX_OK) {
 			snprintf(sql, sizeof sql, "UPDATE t SET w = %lld WHERE k = %lld",
 			    (long long)id, (long long)tgt);
@@ -336,8 +369,8 @@ run_op(sx_db *h, int kind, int64_t id, int64_t tgt)
 		return sx_exec(h, sql, NULL);
 	case K_REINS:
 		snprintf(sql, sizeof sql, "INSERT INTO t(k, u, g, w, p) VALUES(%lld, "
-		    "'u%lld', %lld, %lld, '%s')", (long long)tgt, (long long)tgt,
-		    (long long)((tgt + 1) % NG), (long long)id, g_pad);
+		    "'u%lld', %lld, %lld, %s)", (long long)tgt, (long long)tgt,
+		    (long long)((tgt + 1) % NG), (long long)id, pad_lit(tgt));
 		return sx_exec(h, sql, NULL);
 	default:
 		snprintf(sql, sizeof sql, "DELETE FROM t WHERE k = %lld",
@@ -831,6 +864,138 @@ wal_cut_durable(const char *dir, uint64_t durable_lsn)
 	return rc;
 }
 
+#ifdef SIM_SECTOR
+/*
+ * The engine makes some writes durable with a raw fsync or fdatasync
+ * (the WAL segment header, the compaction file), which the sector model
+ * cannot see; a raw sync of a file the model holds sectors of would let
+ * the crash revert bytes a device kept, a violation no device produces.
+ * So this tier defines both calls: the executable's definition is the
+ * one every object linked into it calls, the real call runs through
+ * dlsym(RTLD_NEXT), and a successful sync is reported to the model.
+ * g_sh->raw_syncs counts the syncs of regular files made while a
+ * segment is armed (libxtc's own calls pass through here too).
+ */
+static int g_sect_armed;
+
+static void
+raw_sync_note(int fd)
+{
+	struct stat sb;
+
+	if (!g_sect_armed || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode))
+		return;
+	g_sh->raw_syncs++;
+	__xtc_sim_io_sect_synced(fd);
+}
+
+int
+fsync(int fd)
+{
+	static int (*real)(int);
+	int rc;
+
+	if (real == NULL)
+		*(void **)&real = dlsym(RTLD_NEXT, "fsync");
+	if ((rc = real(fd)) == 0)
+		raw_sync_note(fd);
+	return rc;
+}
+
+int
+fdatasync(int fd)
+{
+	static int (*real)(int);
+	int rc;
+
+	if (real == NULL)
+		*(void **)&real = dlsym(RTLD_NEXT, "fdatasync");
+	if ((rc = real(fd)) == 0)
+		raw_sync_note(fd);
+	return rc;
+}
+
+/*
+ * The out-of-order sector crash (xtc_sim_io_sector_crash_enable) in place
+ * of wal_cut_durable's prefix cut.  Armed for one segment, after the open
+ * and its checks, with a survival rate drawn from the segment's seed; at
+ * the crash xtc_sim_io_ns_crash keeps a seeded subset of the 512-byte
+ * sectors each file was written since its last fsync and reverts the
+ * rest.  The namespace model stays off: the engine names its files with
+ * plain open, rename and unlink, so its journal would be empty.
+ */
+static int
+sect_arm(uint64_t rs)
+{
+	unsigned pct = (unsigned)(mix(rs ^ 0x736563ull) % 1001);
+
+	xtc_sim_io_wb_enable(1);
+	if (xtc_sim_io_sector_crash_enable(1, pct) != XTC_OK) {
+		FAILF("cannot arm the sector crash model");
+		return -1;
+	}
+	g_sect_armed = 1;
+	return 0;
+}
+
+static void
+sect_disarm(void)
+{
+	g_sect_armed = 0;
+	(void)xtc_sim_io_sector_crash_enable(0, 0);
+	xtc_sim_io_wb_enable(0);
+}
+
+/* Append path's line to the crash report if the crash touched it. */
+static void
+sect_rep_file(const char *path, const char *name)
+{
+	unsigned dirty = 0;
+	int rev = xtc_sim_io_sector_reverted(path, &dirty);
+	size_t n = strlen(g_sh->sect_rep);
+
+	if (dirty == 0)
+		return;
+	g_sh->sect_dirty += dirty;
+	g_sh->sect_reverted += (uint64_t)rev;
+	if (n + 64 < sizeof g_sh->sect_rep)
+		snprintf(g_sh->sect_rep + n, sizeof g_sh->sect_rep - n,
+		    " %s %d/%u", name, rev, dirty);
+}
+
+/* The crash; the report names each file the model decided sectors of,
+ * with how many it reverted of how many were dirty. */
+static int
+sect_crash(void)
+{
+	char d[1100], p[1400];
+	struct dirent *e;
+	DIR *dh;
+	int rc = xtc_sim_io_ns_crash();
+
+	snprintf(g_sh->sect_rep, sizeof g_sh->sect_rep, "round %d seg %d:",
+	    g_round, g_seg);
+	sect_rep_file(g_path, "pages");
+	snprintf(d, sizeof d, "%s-wal", g_path);
+	if ((dh = opendir(d)) != NULL) {
+		while ((e = readdir(dh)) != NULL) {
+			if (e->d_name[0] == '.')
+				continue;
+			snprintf(p, sizeof p, "%s/%s", d, e->d_name);
+			sect_rep_file(p, e->d_name);
+		}
+		closedir(dh);
+	}
+	sect_disarm();
+	g_sh->sect_crashes++;
+	if (rc != XTC_OK) {
+		FAILF("the sector crash model returned %d", rc);
+		return -1;
+	}
+	return 0;
+}
+#endif
+
 /* Remove the store at `path`: the page file, the WAL directory and what
  * it holds, and the files older formats left beside them. */
 static void
@@ -927,6 +1092,10 @@ segment(uint64_t rs, int crash)
 	}
 #endif
 #endif
+#ifdef SIM_SECTOR
+	if (sect_arm(rs) != 0)
+		return -1;
+#endif
 	xtc_sim_io_faults_enable(20 * 1000LL, 300 * 1000LL, 0);
 	xtc_sim_buggify_enable(500);
 #ifdef SIM_FLUSH2
@@ -949,6 +1118,10 @@ segment(uint64_t rs, int crash)
 		return -1;
 	}
 	if (xtc_atomic_load_i32(&g_crashed, xtc_mo_seq_cst)) {
+#ifdef SIM_SECTOR
+		if (sect_crash() != 0)
+			return -1;
+#else
 		char wp[1100];
 		uint64_t dlsn = wal_durable_lsn(sx_storage_wal());
 		snprintf(wp, sizeof wp, "%s", sx_storage_wal_path());
@@ -956,6 +1129,7 @@ segment(uint64_t rs, int crash)
 			FAILF("cannot cut the log");
 			return -1;
 		}
+#endif
 		g_sh->crashes++;
 #ifdef SIM_CKPT
 		if (g_seg_ckpts > 0)
@@ -983,6 +1157,9 @@ segment(uint64_t rs, int crash)
 		    (unsigned long long)(xstore_read_errors() - rderr));
 		return -1;
 	}
+#ifdef SIM_SECTOR
+	sect_disarm();      /* the close made everything durable */
+#endif
 	g_sh->cleans++;
 	g_sh->last_clean = 1;
 	return g_sh->failed ? -1 : 0;
@@ -1578,6 +1755,9 @@ main(int argc, char **argv)
 	uint64_t acked = 0, crashes = 0, cleans = 0, tr = 0, rec = 0, it = 0;
 	uint64_t ev = 0, ld = 0, ck = 0, cka = 0, cac = 0;
 	uint64_t sn = 0, sns = 0, gcr = 0, gcv = 0, pr = 0;
+#ifdef SIM_SECTOR
+	uint64_t sct = 0, sd = 0, sr = 0, rsy = 0;
+#endif
 
 	memset(g_pad, 'x', SIM_PAD);
 	g_sh = mmap(NULL, sizeof *g_sh, PROT_READ | PROT_WRITE,
@@ -1595,6 +1775,10 @@ main(int argc, char **argv)
 		if (sleep_ms > 0)
 			(void)usleep((useconds_t)sleep_ms * 1000u);
 		if (run_seed(seed, &f1) != 0) {
+#ifdef SIM_SECTOR
+			printf("sector crash before the failing open (file "
+			    "reverted/dirty):%s\n", g_sh->sect_rep);
+#endif
 			printf("corpus row: %s %llu 1 <fixing commit>: <what failed>\n",
 			    SIM_TEST, (unsigned long long)seed);
 			return 1;
@@ -1620,6 +1804,12 @@ main(int argc, char **argv)
 		gcr += g_sh->gc_runs;
 		gcv += g_sh->gc_reclaimed;
 		pr += g_sh->prunes;
+#ifdef SIM_SECTOR
+		sct += g_sh->sect_crashes;
+		sd += g_sh->sect_dirty;
+		sr += g_sh->sect_reverted;
+		rsy += g_sh->raw_syncs;
+#endif
 		memcpy(g_tr1, g_tr, sizeof *g_tr1);
 		if (sleep_ms > 0)
 			(void)usleep((useconds_t)sleep_ms * 1000u);
@@ -1661,6 +1851,17 @@ main(int argc, char **argv)
 	if (count >= 4 && (sns == 0 || gcr == 0 || pr == 0)) {
 		printf("FAIL: the sweep held no snapshot across commits, or ran "
 		    "no GC / prune\n");
+		return 1;
+	}
+#endif
+#ifdef SIM_SECTOR
+	printf("sector crashes: %llu, %llu dirty sectors decided, %llu "
+	    "reverted; %llu raw syncs reported to the model\n",
+	    (unsigned long long)sct, (unsigned long long)sd,
+	    (unsigned long long)sr, (unsigned long long)rsy);
+	if (count >= 4 && (sct == 0 || sr == 0 || sr == sd)) {
+		printf("FAIL: the sweep did not crash with sectors both kept "
+		    "and reverted\n");
 		return 1;
 	}
 #endif
