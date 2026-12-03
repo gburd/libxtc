@@ -266,15 +266,64 @@ base system.  The rule belongs to the caller on every platform: a
 process that receives descriptors must not run its descriptor table to
 the limit.
 .Pp
-ON MACOS, WRITE INTO A PASSED SOCKET ONLY AFTER THE RECEIVER HAS IT.
-A sender that passes one end of a socket pair, writes into the other
-end, and closes it before the receiver has taken the descriptor leaves
-the receiver reading end-of-file on macOS (measured on macOS 15 with no
-libxtc involved), where Linux and
-.Fx
-deliver the bytes.  Wait for the receiver to acknowledge the descriptor,
-or keep the writing end open until it has read.  Pipes, files, and
-shared memory are not affected.
+ON MACOS, EACH CHANNEL END COSTS ONE MORE DESCRIPTOR.  macOS's unix
+socket garbage collector looks only at descriptors that are themselves in
+flight, so a socket passed over the channel whose sender has already
+closed its copy looks unreachable while it waits in the receiver's
+queue, and the collector empties it: the receiver gets a descriptor that
+reads end-of-file.  It runs whenever any unix socket on the system is
+freed.  Earlier versions of this page told the sender to write into the
+socket only after the receiver had it, or to keep its other end open.
+That rule was wrong: with any unix socket freed while the passed socket
+is in flight, both deliver 0 of 50 (measured on macOS 15, arm64 and
+x86-64, with no libxtc involved).  Since 2.7 the library keeps each
+channel end in flight on a private socket pair for the channel's life,
+which makes the collector scan its queue: a passed socket arrives with
+its data however early its sender closed it (20 of 20 in both
+directions, where 2.6 delivered 0 to 12 of 20).
+.Pp
+ONE CASE REMAINS, PARENT TO CHILD: PASS A SOCKET ONLY AFTER THE CHILD HAS
+ANSWERED.  The child's end is anchored by
+.Fn xtc_xproc_child_main
+once the child's runtime is up, just before its root function runs.
+.Fn xtc_xproc_spawn
+and
+.Fn xtc_xproc_spawn_entry
+return before that (the re-exec'd child is still starting), and a
+socket the parent passes in that window, then closes, can still be
+emptied: measured 0 of 20 on macOS 15 with and without the anchor.  The
+window ends when the child has sent anything: once
+.Fn xtc_xproc_recv_from
+has delivered the child's first message (from
+.Fn xtc_xproc_parent_send
+in its root), sockets passed to it are safe.  Keeping the passed
+socket's other end open does not help.  Pipes, files, and shared memory
+are not affected.  On Linux there is no window (measured), and
+.Fx ,
+whose collector walks every unix socket, needs no anchor at all.
+  On macOS that holds one extra descriptor in the parent
+for every child and one in each child, which counts against
+.Dv RLIMIT_NOFILE
+and
+.Va kern.maxfilesperproc ,
+and keeps one more descriptor in flight for each end
+.Pq Va net.local.inflight .
+They are released with the channel (measured: 40 children ended three
+ways, descriptors and
+.Va net.local.inflight
+back to their starting values; 1000 anchors made and released, none
+left in flight).  A process that forks without
+.Fn exec
+inherits the extra descriptor, which keeps the channel open until the
+child exits or closes it; that is the same as the channel end itself,
+which the forked child inherits too, so the anchor adds no new hazard
+(measured: the peer sees end-of-file at the same moment with and without
+the anchor).  If the extra descriptor cannot be made, the
+library logs it and goes on without it, and only a passed socket that
+its sender closed early is then at risk.  Linux,
+.Fx ,
+and illumos need none of this, and nothing changes there.  Pipes, files,
+and shared memory are never affected.
 .Pp
 THE TYPE.  The descriptor is an
 .Vt int ,

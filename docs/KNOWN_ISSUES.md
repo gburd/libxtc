@@ -36,6 +36,83 @@ wedges the receiving process for good (see the next section and
 "Keep fd headroom" below).  2.1.x has no descriptor passing, so this is
 not an LTS change.
 
+## FIXED (2.7.0): on macOS a socket passed over an `xtc_xproc` channel could arrive empty
+
+**What it was.**  macOS's unix socket garbage collector marks reachable
+descriptors starting only from descriptors that are themselves in flight
+in a message, and scans a socket's receive queue only once that socket
+is marked.  An `xtc_xproc` channel end sits in a descriptor table and is
+not in flight, so it is never visited.  A socket passed over it with
+`xtc_xproc_send_fd` or `xtc_xproc_parent_send_fd`, whose sender had
+already closed its own copy, therefore looked unreachable while it
+waited in the receiver's queue, and the collector emptied it: the
+receiver got a working descriptor that read end-of-file.  The collector
+runs whenever any unix socket on the system is freed, by any process.
+
+The 2.5 entry gave the sender a rule (write only after the receiver has
+the socket, or keep the other end open until it has read).  **That rule
+was wrong, not just incomplete:** it held only while nothing freed a
+unix socket during the pass.  Measured with a plain-socket probe and no
+libxtc on macOS 15 (arm64 and x86-64, 50 runs each): with an unrelated
+socket pair freed while the passed socket was in flight, writing after
+the receiver had it delivered 0 of 50, and keeping the other end open
+delivered 0 of 50.  Even without that, the CI runners lost 1 to 4 of 50
+runs to whatever else they were doing.  A pipe, a file and shared memory
+are never affected (50 of 50).
+
+**The fix.**  On macOS each process sends the channel end it holds over
+a private socket pair and leaves that message queued for the channel's
+life.  The end is then in flight while still held, which makes it a
+root of the collector's mark phase, so the queue on it, and every
+socket waiting there, is marked reachable.  The same probe with the
+receiving end anchored that way delivered 50 of 50, with or without a
+socket freed mid-flight; anchoring the passer's own end instead
+delivered 0 of 50, so it is the receiving end that matters, and each
+process anchors its own because each end receives in one direction.
+`test_xproc /send_fd_socket_early` (a child passes a socket it has
+already written into and closed) passed 20 of 20 with the fix and 0 to
+10 of 20 without it, on macOS arm64 and x86-64 across four CI runs;
+`/send_fd_to_child_socket_early` (the parent does the same to a child
+that has said it is up) passed 20 of 20 with the fix and 12 of 20
+without it.
+
+**One case is still open: a socket passed to a child before the child
+is up.**  The child anchors its end in `xtc_xproc_child_main`, once its
+runtime is up and just before its root function runs.
+`xtc_xproc_spawn` and `xtc_xproc_spawn_entry` return before that (the
+re-exec'd child is still starting), and a socket the parent passes in
+that window and then closes can still arrive empty:
+`/send_fd_to_child_socket_at_spawn` delivered 0 of 20 with and without
+the fix on macOS; it passes on Linux.  The rule for a
+parent on macOS: pass a SOCKET to a child only after the child has
+answered, that is once `xtc_xproc_recv_from` has delivered the child's
+first message (an `xtc_xproc_parent_send` from its root).  Keeping the
+socket's other end open does not help.  A pipe, a file and shared memory
+are not affected, and nothing is needed for the child-to-parent
+direction.  On macOS that test reports SKIP with this measurement
+rather than failing.  Closing the window in the library would need the
+child's anchor to exist before the exec, which a fork child of a
+threaded process cannot safely build; it is not done.  Apart from that
+case, the whole `test_xproc` passes on both macOS architectures.
+
+**What it costs.**  On macOS, one extra descriptor in the parent for
+every child and one in each child, counted against `RLIMIT_NOFILE` and
+`kern.maxfilesperproc`, and one more descriptor in flight per end
+(`net.local.inflight`).  They are released with the channel:
+`/anchor_lifetime` ends 40 children three ways and requires the
+descriptor count and `net.local.inflight` to come back to where they
+started, and they do (10 to 10, 0 to 0).  A process that forks without
+`exec` inherits the extra descriptor and so keeps the channel open
+until it exits or closes it, which is what the channel end it also
+inherits already does: measured, the peer sees end-of-file at the same
+moment with and without the anchor.  If the anchor cannot be made, the
+library logs it and carries on, and only an early-closed passed socket
+is at risk again (`/anchor_refused`).  Linux and FreeBSD collect from
+every unix socket, not only from descriptors in flight, and need none of
+this, and neither does illumos, so nothing changes there.  2.1.x
+has no descriptor passing, so this is not an LTS change.  See
+`xtc_xproc(3)`.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -242,18 +319,23 @@ affected.  Not yet reported upstream.
 **Affects** macOS 15 (measured, x86-64 and arm64); the code involved is
 the same in the macOS 26 kernel sources.  **Symptom:** a process passes
 one end of a socket pair with `SCM_RIGHTS`, writes into the other end and
-closes it; the receiver takes the descriptor and reads end-of-file, in
-50 of 50 runs when the receiver took it after the sender had closed its
-copy.  Linux and FreeBSD deliver the bytes.  A pipe, a file and shared
-memory are not affected.  **Cause (from the kernel source):** the unix
-socket garbage collector starts from descriptors that are themselves in
-flight, so a socket that sits only in a message queued on the
-receiver's channel looks unreachable once the sender closes its copy,
-and the collector empties it.  **What libxtc does:** nothing yet; see
-"On macOS, a passed socket's data must be written after the receiver
-has it" in the 2.5 entry on descriptors traveling with `xtc_xproc`
-messages, which says what a sender does instead.  **Upstream status:**
-not yet reported to Apple.
+closes it; the receiver takes the descriptor and reads end-of-file.
+Linux and FreeBSD deliver the bytes.  A pipe, a file and shared memory
+are not affected.  **Cause (from the kernel source, confirmed by
+measurement):** the unix socket garbage collector starts from
+descriptors that are themselves in flight, so a socket that sits only in
+a message queued on the receiver's channel looks unreachable once the
+sender closes its copy, and the collector empties it.  It runs whenever
+any unix socket on the system is freed.  **What libxtc does:** since 2.7
+it keeps each `xtc_xproc` channel end in flight on a private socket pair,
+which makes the collector reach the queue (the FIXED (2.7.0) entry on the
+macOS socket collector).  **What you do:** over `xtc_xproc` on 2.7 or
+later, pass a socket to a child only after the child has sent its first
+message; child to parent needs nothing.  Over a unix socket of your own, the
+receiving end needs the same treatment: send it over a socket pair you
+keep and leave the message queued; writing after the receiver has the
+socket, or keeping its other end open, does not avoid the loss.
+**Upstream status:** not yet reported to Apple.
 
 ### Apple libpthread, macOS x86-64: a large frame on a fiber stack probes past the guard page
 
@@ -446,19 +528,16 @@ affected one and a wrong guess leaves an unkillable process behind.
 `XTC_TEST_FD_LIMIT_PASS=1` runs them anywhere; they pass on FreeBSD
 15.1-RELEASE-p8 and on illumos.
 
-**On macOS, a passed socket's data must be written after the receiver
-has it.**  Measured with a plain-socket probe (no libxtc) on macOS 15
-(Darwin 24.6, x86-64 and arm64): a process that passes one end of a
-socketpair with `SCM_RIGHTS`, writes into the other end and closes it,
-then exits, leaves the receiver reading end-of-file in 50 of 50 runs
-when the receiver takes the descriptor after that close; the same
-sequence delivers the bytes on Linux and FreeBSD.  Writing after the
-receiver has the descriptor works on every platform (50 of 50).  So a
-sender that writes into a socket it has just passed must wait for the
-receiver to take it, or must keep its own end open until the receiver
-has read; a pipe, a file and shared memory are not affected.
-`test_xproc /send_fd_socket` now waits for that acknowledgement; without
-it the case failed on CI's macOS runner every time.
+**On macOS, a passed socket's data could be lost; 2.7 fixes it.**  On
+macOS a socket passed over the channel whose sender closed its copy
+before the receiver took it could arrive empty, reading end-of-file.
+This entry used to give the sender a rule: write only after the receiver
+has the descriptor, or keep the other end open until it has read.  That
+rule was wrong.  It held only while no unix socket anywhere on the
+system was freed during the pass, and with one freed, both deliver 0 of
+50 (measured on macOS 15, arm64 and x86-64, with no libxtc involved).
+See the FIXED (2.7.0) entry on the macOS socket collector for the cause
+and the fix; on 2.7 the sender needs no rule.
 
 On Windows a receiver that takes ownership must also know WHICH kind of
 descriptor it has, because a socket needs `closesocket` and a handle

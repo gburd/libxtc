@@ -733,8 +733,9 @@ __xproc_fd_sock(int fd)
  * there, is then marked reachable.  It costs one descriptor (the pair's
  * receiving end, returned here) and one in-flight reference per channel
  * end, held for the channel's life and released by closing the returned
- * descriptor, which discards the queued message.  Linux and FreeBSD walk
- * every file and need none of this, so elsewhere this returns -1.
+ * descriptor, which discards the queued message.  Linux and FreeBSD
+ * start their collectors from every unix socket and need none of this,
+ * so elsewhere this returns -1.
  *
  * What must be anchored is the end whose RECEIVE queue holds the passed
  * descriptor; anchoring the passer's own end instead does nothing
