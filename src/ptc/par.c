@@ -521,9 +521,9 @@ par_preempted(struct xtc_par *p, int64_t now)
  * something else, and the thread that lost it is usually the one whose
  * next done() check succeeds (it comes back to a dispatch that was
  * published while it was off the core), so a check only on the timeout
- * path sees almost none of them -- measured on a 32-vCPU x86-64 host with a busy
- * loop pinned to a pool CPU, 0 of 2000 dispatches, where the gaps
- * themselves happen hundreds of times.  Reading it on the way out costs
+ * path sees almost none of them -- measured on a 32-vCPU x86-64 host
+ * with a busy loop pinned to a pool CPU, 0 of 2000 dispatches, where the
+ * gaps themselves happen hundreds of times.  Reading it on the way out costs
  * one clock read per poll that lasted longer than PAR_POLLS, which is
  * what buys the signal the contended window needs.
  *
