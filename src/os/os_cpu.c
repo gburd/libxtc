@@ -323,16 +323,32 @@ __os_cpu_usable(int *ids, int max)
 {
 #if defined(__FreeBSD__)
 	/*
-	 * CPU_LEVEL_WHICH is the level that answers "what may run now":
-	 * CPU_LEVEL_CPUSET reports the numbered set, which a plain
-	 * `cpuset -l` (a thread mask, no -c) does not change, and
-	 * CPU_LEVEL_ROOT reports the whole machine either way.
-	 * CPU_WHICH_PID with id -1 is this process.
+	 * CPU_LEVEL_WHICH is the level that answers "what may run now",
+	 * measured on FreeBSD 15.1 against what the kernel actually accepts
+	 * for a pin: under `cpuset -c -l 1,3,5,7` all of CPU_LEVEL_CPUSET,
+	 * CPU_LEVEL_WHICH and a pin agree on {1,3,5,7}, but under a plain
+	 * `cpuset -l 1,3,5,7` (a THREAD mask, which the kernel re-expands
+	 * inside the process's set, so a pin outside it still succeeds)
+	 * CPU_LEVEL_CPUSET reports all 8 and CPU_LEVEL_WHICH reports 4.
+	 * Reporting 4 there matches Linux, where sched_getaffinity under
+	 * taskset reports the 4 of the thread mask while a
+	 * sched_setaffinity outside it also succeeds: both platforms
+	 * describe where the caller's threads WILL run, not the widest set
+	 * the kernel would tolerate.  CPU_LEVEL_ROOT is the whole machine
+	 * and is never it.  CPU_WHICH_PID with id -1 is this process.
+	 *
+	 * NB a pin outside a THREAD mask succeeding is why a pin sweep is
+	 * not ground truth for this count on FreeBSD or Linux (it is on
+	 * illumos, where processor_bind refuses one); test_ncpus_usable,
+	 * which compares the two, says so where it asserts.
 	 *
 	 * cpuset_getaffinity fails ERANGE when the set does not fit the
 	 * size passed, which happens when the kernel's MAXCPU exceeds the
 	 * CPU_SETSIZE this was compiled against, so the buffer grows
-	 * instead of silently reporting the whole machine.
+	 * instead of silently reporting the whole machine.  No host here
+	 * can produce that (CPU_SETSIZE and kern.smp.maxcpus are both 1024
+	 * on the FreeBSD host measured), so the growth path is reasoned
+	 * from cpuset_getaffinity(2), not measured.
 	 */
 	cpuset_t one;
 	void *buf = NULL;
