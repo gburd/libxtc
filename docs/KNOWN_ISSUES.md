@@ -6,6 +6,36 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): a process at its fd limit that was sent a descriptor lost its channel on FreeBSD and illumos
+
+**What it was.**  When a process whose descriptor table is full is sent a
+descriptor over an `xtc_xproc` channel, the kernel cannot install it.
+Linux reports that as `MSG_CTRUNC` on a successful `recvmsg`, and 2.5
+handled it: the one message is lost, the channel is left in step, and
+the receiver carries on.  FreeBSD (15.0-RELEASE-p13, 15.1-RELEASE-p3 and
+later) and illumos report it as a FAILED `recvmsg`, `EMFILE`, which the
+frame reader took for an unexpected socket error.  So a child at its
+limit ended as if its parent had died (exit status 240, the channel-gone
+code), and a parent at its limit stopped relaying that child's messages.
+Measured on a FreeBSD 15.1-RELEASE-p8 VM and on illumos, with the two
+fd-limit tests forced on: `/frame_io_survived` reported kind=1 code=240
+and `/frame_io_relay` never saw the message sent after the descriptor.
+
+**The fix.**  `EMFILE`, and the `EMSGSIZE` that macOS's source returns in
+the same place, now mean what `MSG_CTRUNC` means: that one message is
+lost and the reader finishes its header and drains its payload.  The
+kernels differ in what the failed call leaves behind.  FreeBSD leaves
+every byte queued, so the reader simply reads the header again.  illumos
+has already consumed the bytes it was asked for, and the -1 carries no
+count, so on illumos the reader takes a frame's first header byte on its
+own: a failed call then consumed exactly that byte.  Both tests pass on
+the FreeBSD VM and on illumos with `XTC_TEST_FD_LIMIT_PASS=1`, and the
+FreeBSD fail-before is the base library on the same kernel.  The tests
+still run by default only on Linux, because an unpatched FreeBSD kernel
+wedges the receiving process for good (see the next section and
+"Keep fd headroom" below).  2.1.x has no descriptor passing, so this is
+not an LTS change.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -241,21 +271,30 @@ child now.  Both lost-frame cases are logged, since neither end sees an
 error otherwise.
 
 **Keep fd headroom in any process that receives descriptors.** Sending a
-descriptor to a process whose fd table is FULL is a bad idea on every
-platform and is unsurvivable on one.  On Linux the message is lost and
-the receiver carries on, which is what the paragraph above describes.  On
-FreeBSD 15.1 the receiving process WEDGES IN THE KERNEL: measured on a
-15.1-RELEASE-p2 host, one thread spinning in `soreceive` <- `sys_recvmsg`
-in R state for 88 minutes, a second thread stuck in `exit1`/`sigexit`
-waiting to single-thread, and `SIGKILL` pending but never delivered
-because the `recvmsg` thread reaches no suspension point -- the process
-cannot be killed or reaped without a reboot.  Nothing in libxtc can
-defend against that, since it happens inside the receiving `recvmsg`
-before any library code runs, so the rule is the caller's: a process that
-receives descriptors must not run its fd table to the limit.  The tests
-that provoke it (`/frame_io_survived`, `/frame_io_relay`) therefore run
-only where the recoverable behaviour has been measured, which today means
-Linux; the library fix itself is portable and unconditional.
+descriptor to a process whose fd table is FULL loses that message on
+every platform, and on an unpatched FreeBSD kernel it does worse.  How
+the kernel reports it differs: Linux returns the bytes with `MSG_CTRUNC`,
+while FreeBSD (15.0-RELEASE-p13, 15.1-RELEASE-p3 and later) and illumos
+fail the `recvmsg` with `EMFILE`, and macOS's source fails it with
+`EMSGSIZE` or `EMFILE`.  The reader treats all of them as the lost frame the paragraph above
+describes, and the receiver carries on.  It did not before 2.7: on
+FreeBSD and illumos it took `EMFILE` for a broken channel, so a child at
+its limit that was sent a descriptor ended as if its parent had died, and
+a parent at its limit stopped relaying the child's messages (measured on
+a FreeBSD 15.1-RELEASE-p8 VM and on illumos).  On FreeBSD 15.0 before
+-p13 and 15.1 before -p3 the receiving process WEDGES IN THE KERNEL: one
+thread spins in `soreceive` with a socket buffer lock held, and
+`SIGKILL` is never acted on, so only a reboot ends it.  That is the bug
+FreeBSD-SA-26:57.unix fixed: measured on 15.1-RELEASE-p2, and again on a
+15.1-RELEASE-p8 kernel built with that fix reverted.  Update the base
+system (`pkg upgrade -r FreeBSD-base` or `freebsd-update`, then reboot).
+The headroom rule stands on every platform, since a descriptor that
+arrives at a full table is lost either way.  The tests that provoke the
+condition (`/frame_io_survived`, `/frame_io_relay`) run by default only
+on Linux, since a test cannot tell a fixed FreeBSD kernel from an
+affected one and a wrong guess leaves an unkillable process behind.
+`XTC_TEST_FD_LIMIT_PASS=1` runs them anywhere; they pass on FreeBSD
+15.1-RELEASE-p8 and on illumos.
 
 **On macOS, a passed socket's data must be written after the receiver
 has it.**  Measured with a plain-socket probe (no libxtc) on macOS 15

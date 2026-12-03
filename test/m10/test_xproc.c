@@ -3391,36 +3391,56 @@ test_xproc_body_kill_ends_process(const MunitParameter p[], void *d)
  * WHERE THESE TWO CASES RUN, and why they are not portable.
  *
  * Both fill a process's descriptor table and then send that process a
- * descriptor, which is the only way to reach the MSG_CTRUNC path from
- * the public API.  That is a kernel behaviour, and it is not the same
- * everywhere:
+ * descriptor, which is the only way to reach this path from the public
+ * API.  What the kernel does then is not the same everywhere (measured
+ * with a plain socketpair and no libxtc,
+ * .agent/p173/upstream/freebsd-scm-rights-emfile/repro.c):
  *
  *   Linux 6.12: recvmsg reports MSG_CTRUNC, returns the data segment it
- *     was asked for, and leaves the rest of the frame queued.  Measured
- *     with a plain socketpair and no libxtc
- *     (.agent/p171/probe/fix-xproc/ctrunc.c).  This is the condition the
- *     fix is about.
+ *     was asked for, and leaves the rest of the frame queued.
  *
- *   FreeBSD 15.1: the receiving process WEDGES IN THE KERNEL.  Measured
- *     on nuc: one thread spinning in soreceive <- sys_recvmsg in R state
- *     for 88 minutes, a second thread stuck in exit1/sigexit waiting to
- *     single-thread, and SIGKILL pending but never delivered because the
- *     recvmsg thread reaches no suspension point.  The process cannot be
- *     reaped without a reboot.  Evidence (procstat -kk / -f, the
- *     sysctls, the run log): .agent/p171/fbsd-hang/evidence.txt.
+ *   FreeBSD 15.1-RELEASE-p3 and later (measured on p8), 15.0-RELEASE-p13
+ *     and later: recvmsg fails with EMFILE and leaves every byte queued.
+ *     The reader maps that to the same lost frame.  Before this, the
+ *     reader called EMFILE an unexpected socket error, so the child
+ *     ended as if its parent had gone (/frame_io_survived: kind=1
+ *     code=240) and the parent stopped relaying (/frame_io_relay:
+ *     tail_seen=0), measured on p8 with the gate below forced on.
  *
- * So these run only where the Linux behaviour has been MEASURED.  A new
- * platform is opted in deliberately, by measuring it first, rather than
- * by default -- a test that can leave an unkillable process behind is
- * not one to run speculatively on a host nobody is watching.  The
- * library fix itself is portable and unconditional; what is
- * platform-specific is only the ability to provoke the condition.
+ *   FreeBSD 15.1-RELEASE-p2 and earlier, 15.0-RELEASE-p12 and earlier:
+ *     the receiving process WEDGES IN THE KERNEL, unkillably, until a
+ *     reboot (FreeBSD-SA-26:57.unix; measured on p2, and on p8 with the
+ *     fix reverted: .agent/p171/fbsd-hang/evidence.txt and
+ *     .agent/p173/upstream/freebsd-scm-rights-emfile/).
+ *
+ *   illumos: recvmsg fails with EMFILE after consuming the bytes it was
+ *     asked for; the reader takes a frame's first byte alone there (see
+ *     __NET_RIGHTS_FAIL_CONSUMES in src/io/io_net.c).
+ *
+ * So these run by default only on Linux.  Nothing in a test can tell a
+ * fixed FreeBSD kernel from an affected one (a patch level is not a
+ * fact about the code: a custom kernel, -STABLE, or a backported fix
+ * all break that guess), and a wrong guess leaves an unkillable process
+ * on the test host.  Anywhere else they run only when asked, with
+ * XTC_TEST_FD_LIMIT_PASS=1 in the environment, on a host known to be
+ * safe: a FreeBSD 15.1 kernel at -p3 or later passes both.  The library
+ * fix itself is portable and unconditional.
  */
 #if defined(__linux__)
 #  define XPROC_CAN_TEST_FD_LIMIT 1
 #else
 #  define XPROC_CAN_TEST_FD_LIMIT 0
 #endif
+
+/* Whether to run the fd-limit cases: by default where the kernel cannot
+ * wedge, or wherever XTC_TEST_FD_LIMIT_PASS=1 asks. */
+static int
+xproc_fd_limit_runs(void)
+{
+	const char *v = getenv("XTC_TEST_FD_LIMIT_PASS");
+
+	return XPROC_CAN_TEST_FD_LIMIT || (v != NULL && strcmp(v, "1") == 0);
+}
 
 /* What the fd-limit child reports in its exit code. */
 #define FL_SURVIVED      0    /* lost the fd frame, got the next message */
@@ -3557,10 +3577,10 @@ test_xproc_frame_io_survived(const MunitParameter p[], void *d)
 	struct fl_ctx c;
 	(void)p; (void)d;
 
-	if (!XPROC_CAN_TEST_FD_LIMIT) {
+	if (!xproc_fd_limit_runs()) {
 		/* Provoking this needs a receiver at RLIMIT_NOFILE, which
-		 * wedges the kernel on FreeBSD 15.1 (unkillable process; see
-		 * the comment above this case).  SKIP rather than risk it. */
+		 * wedges an unpatched FreeBSD kernel (unkillable process; see
+		 * the comment above).  SKIP rather than risk it. */
 		return MUNIT_SKIP;
 	}
 	memset(&c, 0, sizeof c);
@@ -3824,7 +3844,7 @@ test_xproc_frame_io_relay(const MunitParameter p[], void *d)
 	struct fr_ctx c;
 	(void)p; (void)d;
 
-	if (!XPROC_CAN_TEST_FD_LIMIT)
+	if (!xproc_fd_limit_runs())
 		return MUNIT_SKIP;   /* as /frame_io_survived: the kernel */
 	memset(&c, 0, sizeof c);
 	munit_assert_int(xtc_xproc_register_entry("fr_root", fr_child_root),
