@@ -732,7 +732,6 @@ int
 xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 {
 	char   *copy = NULL;
-	size_t  len;
 	int     rc;
 
 	if (tls == NULL)
@@ -741,12 +740,9 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_OK;   /* no-op on the server side */
 	if (tls->have_sctx)
 		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
-	len = name != NULL ? strlen(name) : 0;
-	if (len != 0) {
-		if ((rc = __os_malloc(len + 1, (void **)&copy)) != XTC_OK)
-			return rc;
-		memcpy(copy, name, len + 1);
-	}
+	if (name != NULL && name[0] != '\0' &&
+	    (rc = __os_strdup(name, &copy)) != XTC_OK)
+		return rc;
 	if (tls->host != NULL)
 		__os_free(tls->host);
 	tls->host = copy;
