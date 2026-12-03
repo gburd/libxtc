@@ -9,6 +9,10 @@
  *	classic save-queue pattern.
  */
 
+/* glibc's adaptive mutex (__mbox_lock_init) is a GNU extension. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #include "xtc_int.h"
 #include "xtc_inject.h"
 #include "xtc_sync.h"       /* xtc_notify: senders waiting for room */
@@ -221,6 +225,49 @@ static pthread_mutex_t  __proc_slab_init_lock = PTHREAD_MUTEX_INITIALIZER;
  */
 #define __proc_mtx_lock(m)    __xtc_mtx_lock(m)
 #define __proc_mtx_unlock(m)  __xtc_mtx_unlock(m)
+
+/*
+ * Initialise a proc's mailbox lock.  Where glibc offers an adaptive
+ * mutex (PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP is its feature macro;
+ * musl defines neither) the lock is one: a thread that finds it held
+ * spins briefly before it sleeps.
+ *
+ * The lock is held for a few hundred nanoseconds at a time, but a
+ * cross-loop hop takes it from two threads at once: the owner's own
+ * receives and the deliveries from the other loop.  A default mutex
+ * sends every collision through a futex wait and wake, and how often
+ * they collide depends on how fast either loop runs, which code
+ * placement alone moves.  On a 96-vCPU x86-64 host hop_cross_2x64 made
+ * 0.3 to 0.5 futex calls a hop and lost 8% between two releases that
+ * ran the same instructions; adaptive, it makes 0.001 and runs 12%
+ * faster at every layout tried.
+ *
+ * The spin is glibc's, bounded, and happens inside __xtc_mtx_lock's
+ * unsafe bracket like any other wait for this lock, so a preemption
+ * tick during it defers to the next yield instead of redirecting the
+ * fiber.  The spin also replaces the futex round trips, so CPU per hop
+ * fell (by 7-10%) rather than rose there.  One cost: in a process with
+ * a single thread glibc's default mutex skips its atomics and this one
+ * does not (micro_proc_send_recv, 26 ns a round).  Elsewhere the lock is
+ * a default mutex, as it always was.
+ */
+static void
+__mbox_lock_init(pthread_mutex_t *m)
+{
+#if defined(PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP)
+	pthread_mutexattr_t a;
+
+	if (pthread_mutexattr_init(&a) == 0) {
+		if (pthread_mutexattr_settype(&a, PTHREAD_MUTEX_ADAPTIVE_NP) == 0 &&
+		    pthread_mutex_init(m, &a) == 0) {
+			(void)pthread_mutexattr_destroy(&a);
+			return;
+		}
+		(void)pthread_mutexattr_destroy(&a);
+	}
+#endif
+	(void)pthread_mutex_init(m, NULL);
+}
 
 XTC_HOT
 static void
@@ -2373,7 +2420,7 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 
 	if (XTC_UNLIKELY((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK))
 		return rc;
-	(void)pthread_mutex_init(&p->mbox_lock, NULL);
+	__mbox_lock_init(&p->mbox_lock);
 	p->loop = loop;
 	p->fn = fn;
 	p->arg = arg;
