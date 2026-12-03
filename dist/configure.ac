@@ -319,12 +319,12 @@ AC_CHECK_HEADER([execinfo.h],
   [xtc_have_execinfo=no])
 
 # mkostemp(template, O_CLOEXEC): mkstemp with open(2) flags, so a
-# temporary file is close-on-exec from the moment it exists.  Every libc
-# libxtc targets declares it under the feature macros xtc_int.h sets (it
-# is behind __BSD_VISIBLE on the BSDs and __EXTENSIONS__ on illumos, both
-# of which xtc_int.h defines), but it is not in POSIX, so probe rather
-# than assume; without it xtc_fs_mkstemp sets FD_CLOEXEC after the open
-# and leaves a window a concurrent exec can inherit through.
+# temporary file is close-on-exec from the moment it exists.  glibc, musl,
+# FreeBSD and illumos declare it under the feature macros xtc_int.h sets
+# (behind __BSD_VISIBLE on the BSDs and __EXTENSIONS__ on illumos, both of
+# which xtc_int.h defines); macOS's SDK declares it under none.  It is not
+# in POSIX, so probe rather than assume; without it xtc_fs_mkstemp opens a
+# name of its own O_CREAT | O_EXCL | O_CLOEXEC instead (os_file.c).
 #
 # NB: the test takes the function's ADDRESS.  A plain call would only
 # WARN about a missing declaration under clang and under gcc before 14,

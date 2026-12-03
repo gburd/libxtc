@@ -18,7 +18,9 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <fcntl.h>    /* fcntl(F_GETFD): the close-on-exec check */
+#include <pthread.h>  /* the forking thread of /mkstemp_fork_race */
 #include <sys/stat.h> /* mkfifo */
+#include <sys/wait.h> /* waitpid */
 #include <unistd.h>   /* symlink */
 #else
 #include <io.h>       /* _get_osfhandle */
@@ -355,6 +357,102 @@ test_cloexec(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(_WIN32)
+/*
+ * xtc_fs_mkstemp's descriptor is close-on-exec from the moment it exists,
+ * not one call later: a thread that forks and execs while another
+ * creates temporary files must never hand one to its child.  Where the
+ * headers have no mkostemp (macOS) the library used to call mkstemp and
+ * then set FD_CLOEXEC, and a fork between the two inherited the file.
+ *
+ * A second thread forks in a loop while this one creates and closes
+ * temporary files.  Each child looks, with async-signal-safe calls only,
+ * for a descriptor that an exec would keep (no FD_CLOEXEC) and that was
+ * not open when the case started, and reports it in its exit status.
+ * Descriptors the runner holds (munit's stderr capture is an inheritable
+ * tmpfile) are in the snapshot, so they do not count.
+ */
+enum { RACE_FDS = 256 };
+struct mkstemp_race {
+	int           stop;
+	int           leaked;     /* children that held a new descriptor */
+	int           forks;
+	unsigned char before[RACE_FDS];   /* open when the case started */
+};
+
+static int
+child_holds_new(const struct mkstemp_race *r)
+{
+	pid_t pid = fork();
+	int fd, fl, rc = 0;
+
+	if (pid == 0) {
+		for (fd = 3; fd < RACE_FDS; fd++) {
+			fl = fcntl(fd, F_GETFD);
+			if (fl != -1 && (fl & FD_CLOEXEC) == 0 &&
+			    !r->before[fd])
+				_exit(1);
+		}
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &rc, 0) != pid || !WIFEXITED(rc))
+		return -1;
+	return WEXITSTATUS(rc);
+}
+
+static void *
+mkstemp_forker(void *arg)
+{
+	struct mkstemp_race *r = arg;
+
+	while (!xtc_atomic_load_i32(&r->stop, xtc_mo_acquire)) {
+		if (child_holds_new(r) == 1)
+			xtc_atomic_fetch_add_i32(&r->leaked, 1, xtc_mo_relaxed);
+		xtc_atomic_fetch_add_i32(&r->forks, 1, xtc_mo_relaxed);
+	}
+	return NULL;
+}
+
+static MunitResult
+test_mkstemp_fork_race(const MunitParameter p[], void *d)
+{
+	char dir[600], tmpl[700];
+	struct mkstemp_race r;
+	pthread_t th;
+	int fd = -1, made = 0, k;
+	int64_t t0;
+	(void)p; (void)d;
+
+	scratch_dir("mkrace", dir, sizeof dir);
+	memset(&r, 0, sizeof r);
+	for (k = 0; k < RACE_FDS; k++)
+		r.before[k] = fcntl(k, F_GETFD) != -1;
+	munit_assert_int(child_holds_new(&r), ==, 0);
+	munit_assert_int(pthread_create(&th, NULL, mkstemp_forker, &r), ==, 0);
+	/* At least two seconds and 200 children (the old window is a few
+	 * instructions wide, so it needs the volume), at most 20 s. */
+	t0 = xtc_clock_mono();
+	while (xtc_clock_mono() - t0 < 20000LL * 1000 * 1000 &&
+	    (xtc_clock_mono() - t0 < 2000LL * 1000 * 1000 ||
+	    xtc_atomic_load_i32(&r.forks, xtc_mo_relaxed) < 200)) {
+		snprintf(tmpl, sizeof tmpl, "%s/r-XXXXXX", dir);
+		munit_assert_int(xtc_fs_mkstemp(tmpl, &fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+		munit_assert_int(xtc_fs_unlink(tmpl), ==, XTC_OK);
+		made++;
+	}
+	xtc_atomic_store_i32(&r.stop, 1, xtc_mo_release);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_logf(MUNIT_LOG_INFO, "%d temporary files, %d children, %d held "
+	    "one", made, xtc_atomic_load_i32(&r.forks, xtc_mo_relaxed),
+	    xtc_atomic_load_i32(&r.leaked, xtc_mo_relaxed));
+	munit_assert_int(xtc_atomic_load_i32(&r.leaked, xtc_mo_relaxed), ==,
+	    0);
+	munit_assert_int(xtc_fs_rmdir(dir), ==, XTC_OK);
+	return MUNIT_OK;
+}
+#endif
+
 /*
  * A modification time is finer than a second, so a cache keyed on
  * (size, mtime) sees two writes one second apart as two.  The whole
@@ -594,6 +692,10 @@ static MunitTest tests[] = {
 	{ "/mkdir_mode",  test_mkdir_mode,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/sync_dir",    test_sync_dir,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cloexec",     test_cloexec,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/mkstemp_fork_race", test_mkstemp_fork_race, NULL, NULL,
+	  MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/mtime_res",   test_mtime_resolution, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/rename_open", test_rename_while_open, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)

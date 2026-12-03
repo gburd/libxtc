@@ -6,6 +6,31 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0, 2.1.11): `xtc_fs_mkstemp` is close-on-exec from the moment it exists on macOS
+
+2.6 made every libxtc descriptor close-on-exec, and `xtc_fs_mkstemp`
+takes the flag from `mkostemp(tmpl, O_CLOEXEC)`.  macOS's SDK declares no
+`mkostemp` under any feature macro (macOS 15, arm64 and x86-64), so
+`configure` answers no there, and the fallback called `mkstemp` and then
+set `FD_CLOEXEC`: a `fork` + `exec` on another thread between the two
+calls inherited the temporary file.  The 2.6 entry below said macOS has
+had `mkostemp` since 10.12; its libc exports the symbol, but no header
+declares it.
+
+Where the headers have no `mkostemp`, `xtc_fs_mkstemp` now generates the
+name itself and opens it `O_CREAT | O_EXCL | O_CLOEXEC`, mode 0600,
+retrying with a new name while one exists, with `mkstemp`'s template
+rules (at least six trailing `X`s, rewritten in place).  The flag is part
+of the open, as with `mkostemp`.  Declaring `mkostemp` ourselves was the
+other choice; it depends on an export Apple does not document.
+
+`test_fs /mkstemp_fork_race` forks in a loop on one thread while another
+creates temporary files, and fails if any child holds a new descriptor
+an exec would keep.  With the fallback compiled on Linux, the old code
+leaked into about 5% of the children (366 to 455 of about 7,900, in each
+of 5 runs) and the new code into none of about 8,000 in 5 runs.
+
+---
 ## FIXED (2.7.0): `xtc_aio_preadn` crashed a fiber on macOS x86-64
 
 `xtc_aio_preadn` kept an `xtc_aio_t` and a pool job for each of
@@ -227,10 +252,9 @@ under the feature macros `xtc_int.h` sets on every platform measured here
 -- glibc 2.40, musl, FreeBSD 15.1 and illumos -- so none of them takes
 the fallback that sets the flag after the open; `configure` and `meson`
 probe for it rather than assume, both because it is not in POSIX and
-because macOS is a supported target with no host here to measure (it has
-had `mkostemp` since 10.12).  The fallback's window is stated where it
-lives: a `fork` + `exec` on another thread between the `mkstemp` and the
-`fcntl` inherits the temporary file.
+because macOS is a supported target with no host here to measure.  On
+macOS that fallback left a window, closed in 2.7 (FIXED (2.7.0, 2.1.11)
+above).
 
 **THIS IS A BEHAVIOUR CHANGE.**  A program that relied on a child
 inheriting a descriptor from one of these calls now finds it closed in
