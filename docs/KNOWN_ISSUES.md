@@ -31,6 +31,16 @@ dump that hangs (a loop lock a faulted thread held, a stderr nobody
 reads) still ends in a core.  A second fatal signal on the thread that is
 writing the dump still ends the process at once, as before.
 
+In a shared build the handler reads its per-thread flag through
+`__tls_get_addr`, as the fault guard's handler already does, and after a
+late `dlopen` of `libxtc.so` (on glibc, or any C library that allocates a
+module's TLS lazily) that call can allocate inside the handler when the
+fault is the thread's first use of libxtc; link `libxtc.a`, or link
+`libxtc.so` with the program, if the handler must be strictly
+async-signal-safe.  The initial-exec TLS model would remove the call but
+was measured and rejected: it moves libxtc's whole TLS block (about 66
+KiB) into static TLS, and `dlopen` of `libxtc.so` then fails.
+
 Measured with davros's probe (8 `xtc_par` workers, every one faulting),
 20 runs each: a full dump (one banner, the backtrace and `procs:`) in 0
 of 20 before and 20 of 20 after, both without and with the fault guard;

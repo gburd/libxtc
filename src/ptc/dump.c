@@ -292,6 +292,18 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
  * thread that faults meanwhile counts itself in `dump_waiters` and waits
  * for that thread's re-raise to end the process.  Lock-free atomics are
  * async-signal-safe.
+ *
+ * Note that in a shared build the read of `in_handler` goes through
+ * __tls_get_addr, as the fault guard's reads of __current_proc already
+ * do, and that is not on POSIX's async-signal-safe list.  glibc sets up
+ * a module's TLS at thread start when libxtc.so is loaded with the
+ * program, so the call does not allocate in the handler there; for a
+ * libxtc.so dlopen'd later glibc allocates a thread's block at that
+ * thread's first access, which is in the handler only on a thread that
+ * never ran libxtc code before it faulted.  The initial-exec TLS model
+ * would avoid the call, and was measured and rejected: it moves the
+ * whole module's TLS block (about 66 KiB, mostly the fault guard's
+ * alternate stack) into static TLS, and dlopen of libxtc.so then fails.
  */
 static XTC_THREAD_LOCAL volatile sig_atomic_t in_handler;
 static void *dump_owner;
