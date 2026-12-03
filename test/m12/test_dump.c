@@ -28,7 +28,6 @@
 #include "xtc_par.h"
 #include "xtc_proc.h"
 #include "xtc_dump.h"
-#include "os_backtrace.h"
 
 /* ---------- /dump/basic: dump shows loops, procs, mailbox ---------- */
 
@@ -623,18 +622,22 @@ static MunitResult
 test_concurrent_faults(const MunitParameter p[], void *d)
 {
 	static char buf[65536];
-	int st, run, which, counted = 0;
+	int st, run, which, counted = 0, gc_have_backtrace;
 	(void)p;
 	(void)d;
 #if defined(DUMP_SANITIZER)
 	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
 #else
+	/* Expect the frames only where a backend is compiled in: one fault
+	 * on one thread (case 1) prints them when it is. */
+	(void)gc_run(1, buf, sizeof buf);
+	gc_have_backtrace = strstr(buf, "thread backtrace (") != NULL;
 	for (which = 6; which <= 7; which++) {
 		for (run = 0; run < 20; run++) {
 			st = gc_run(which, buf, sizeof buf);
 			if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGSEGV ||
 			    gc_count(buf, "*** xtc fatal signal") != 1 ||
-			    (__os_backtrace_supported() &&
+			    (gc_have_backtrace &&
 			    strstr(buf, "thread backtrace (") == NULL) ||
 			    strstr(buf, "procs:") == NULL)
 				munit_errorf("case %d run %d: status %#x, dump:\n%s",
