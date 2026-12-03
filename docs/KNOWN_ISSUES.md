@@ -6,6 +6,28 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): `xtc_aio_preadn` crashed a fiber on macOS x86-64
+
+`xtc_aio_preadn` kept an `xtc_aio_t` and a pool job for each of
+`XTC_AIO_PREADN_MAX` (256) requests on the caller's stack on every call,
+30 KB whatever the batch size, and a 64 KiB fiber stack only just held it.
+On macOS x86-64 that frame faulted on every call (`test_sim_preadn` on
+every seed, `test_aio_preadn /short_at_eof`): the compiler probes a large
+frame through `___chkstk_darwin`, and Darwin's x86-64 probe on a stack
+that is not the thread's own touches a final word about the frame's size
+below the last page it probed, so a 30 KB frame reaches about 60 KB below
+the stack pointer, into the fiber stack's guard page.  The same probe
+explains why a 48 KiB stack passed and a 64 KiB one failed: at 48 KiB the
+stray probe lands past the guard, in the next fiber's stack, and reads
+it harmlessly.
+
+A batch of up to 8 requests now keeps its bookkeeping on the stack (about
+1 KB of frame); a larger one takes a single allocation for the call,
+made before anything is submitted and freed when the last request is
+done, on the kill path too.  A failed allocation fails the call with
+`XTC_E_NOMEM`, having submitted nothing.
+
+---
 ## FIXED (2.7.0, 2.1.11): `xtc_osproc_spawn` of a program from a fiber crashed the child on macOS x86-64
 
 A program spawned with `xtc_osproc_spawn` (`argv`, not `fn`) from a proc

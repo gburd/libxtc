@@ -813,10 +813,10 @@ preadn_check(const xtc_aio_req_t *reqs, int n)
 /*
  * One request's read on the blocking pool, run as its own pool job so
  * the n reads of a batch are in flight together.  The job's memory is
- * the caller's xtc_aio_t-shaped slot in the batch's array, which lives
- * on the parked fiber's frame; the fiber does not leave the frame until
- * every job has published its result, as xtc_blocking_run guarantees for
- * the scalar path.
+ * the batch's slot for it, on the parked fiber's frame or in the call's
+ * allocation (xtc_aio_preadn); the fiber does not leave the frame or
+ * free the block until every job has published its result, as
+ * xtc_blocking_run guarantees for the scalar path.
  */
 struct preadn_job {
 	struct aio_blk blk;
@@ -883,9 +883,9 @@ preadn_offload(xtc_aio_req_t *reqs, int from, int n, struct preadn_job *jobs)
 			left++;
 	}
 	/*
-	 * Wait for every job.  The pool writes jobs[i] (on this frame) until
-	 * it sets done, so this loop must not exit while one is outstanding
-	 * even under a kill -- the caller holds the mask around it.
+	 * Wait for every job.  The pool writes jobs[i] until it sets done,
+	 * so this loop must not exit while one is outstanding even under a
+	 * kill -- the caller holds the mask around it.
 	 */
 	while (left > 0) {
 		left = 0;
@@ -1021,14 +1021,30 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 	return next;
 }
 
+/*
+ * Up to this many requests keep their bookkeeping (an xtc_aio_t and a
+ * pool job each, about 120 bytes) on the caller's stack; a larger batch takes
+ * one allocation for the call.  Sizing the arrays for XTC_AIO_PREADN_MAX
+ * on every call made this frame 30 KB, which a 64 KiB fiber stack only
+ * just held, and on macOS x86-64 the stack probe for a frame that large
+ * reaches about twice its size below the stack pointer and faulted in
+ * the fiber's guard page on every call.
+ */
+#define PREADN_INLINE 8
+_Static_assert(_Alignof(xtc_aio_t) >= _Alignof(struct preadn_job),
+    "jobs[] follows as[] in one allocation");
+
 /* PUBLIC: int xtc_aio_preadn __P((xtc_aio_req_t *, int)); */
 int
 xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 {
 	xtc_task_t  *t = __xtc_current_task();
 	xtc_loop_t  *loop = __xtc_current_loop;
-	xtc_aio_t    as[XTC_AIO_PREADN_MAX];
-	struct preadn_job jobs[XTC_AIO_PREADN_MAX];
+	xtc_aio_t    as_inline[PREADN_INLINE];
+	struct preadn_job jobs_inline[PREADN_INLINE];
+	xtc_aio_t   *as = as_inline;
+	struct preadn_job *jobs = jobs_inline;
+	void        *heap = NULL;
 	int          rc, i, done, killed;
 
 	if ((rc = preadn_check(reqs, n)) != XTC_OK)
@@ -1063,18 +1079,31 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 		return XTC_OK;
 	}
 
+	/* Allocated before anything is submitted, so a failure leaves no
+	 * request in flight.  Both arrays in one block, jobs[] after as[]. */
+	if (n > PREADN_INLINE) {
+		if ((rc = __os_malloc((size_t)n * (sizeof *as + sizeof *jobs),
+		    &heap)) != XTC_OK)
+			return rc;
+		as = heap;
+		jobs = (struct preadn_job *)(void *)(as + n);
+	}
+
 	/*
 	 * CANCELLATION: the whole flight is masked, for the reason the
 	 * scalar path masks its offload -- the kernel (or a pool thread)
-	 * writes the caller's buffers AND this frame's as[]/jobs[] until
-	 * every request completes, so an unmasked kill delivered during the
-	 * park would unwind a frame that is still being written.  A kill
-	 * that arrives is latched and delivered at the leave, which is the
-	 * first moment the frame is ours again.
+	 * writes the caller's buffers AND as[]/jobs[] until every request
+	 * completes, so an unmasked kill delivered during the park would
+	 * unwind a frame that is still being written, or free the block
+	 * under it.  A kill that arrives is latched and delivered at the
+	 * leave, which is the first moment the memory is ours again: the
+	 * block is freed before it, because the leave may not return.
 	 */
 	(void)xtc_mask_enter();
 	done = aio_pool_wanted(loop) ? 0 : preadn_native(reqs, n, as, loop, t);
 	rc = done >= n ? XTC_OK : preadn_offload(reqs, done, n, jobs);
+	if (heap != NULL)
+		__os_free(heap);
 	killed = __xtc_mask_will_unwind();
 	(void)xtc_mask_leave();
 	if (killed)

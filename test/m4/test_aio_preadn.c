@@ -20,6 +20,9 @@
  *                      every request is done, so no buffer is written
  *                      after the call returned (the point of the mask)
  *   /one_fiber_vs_n    the batch's result equals what n fibers produce
+ *   /deep_caller       a call from 48 KiB down a default-size fiber
+ *                      stack fits (the 30 KB frame did not, and on
+ *                      macOS x86-64 faulted from 8 KB down)
  *   /mid_batch_refusal a ring that refuses a submit part way through,
  *                      with nothing in flight to free a slot, must not
  *                      leave the rest of the batch with res == 0: the
@@ -41,6 +44,7 @@
 #include "xtc_fs.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
+#include "xtc_runtime.h"   /* xtc_runtime_get_stack_size */
 #include "aio_int.h"      /* __xtc_aio_force_offload (internal test hook) */
 #include "xtc_inject.h"   /* aio.preadn.submit_hard_fail */
 
@@ -523,6 +527,112 @@ test_mid_batch_refusal(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The call fits what a deep caller has left.  It used to keep its
+ * bookkeeping for XTC_AIO_PREADN_MAX requests on the stack on every
+ * call, a 30 KB frame, and on macOS x86-64 a frame of N bytes costs about
+ * 2N: the compiler probes a large frame through ___chkstk_darwin, whose
+ * x86-64 version, on a stack that is not the thread's own, touches a
+ * final word about N bytes below the last page it probed.  A fiber 8 KB
+ * into its 64 KiB stack faulted there on every call.
+ *
+ * So the proc recurses about a KiB at a time from the top of a
+ * default-size stack down to DEPTH_LEFT bytes from its end, calling
+ * xtc_aio_preadn at each step, and makes a full XTC_AIO_PREADN_MAX batch
+ * at the bottom.  Depth is read from the frame address, which ASan's
+ * fake stack does not move.  Every step is a depth some caller has, so
+ * on macOS x86-64 one of them puts the old probe in the guard page; and
+ * 16 KiB left is less than the old frame alone, so it fails everywhere.
+ */
+#define DEPTH_LEFT (16 * 1024)
+
+struct depth_ctx {
+	uintptr_t top;     /* the proc's own frame */
+	size_t    deepest; /* bytes below top at the last good call */
+	int       calls;
+	int       ok;      /* the full batch at the bottom */
+};
+
+static unsigned char *g_dbuf;
+
+/* n reads of distinct blocks into g_dbuf; 1 when every one got its
+ * block's bytes. */
+static int
+read_n(int n)
+{
+	xtc_aio_req_t *r = calloc((size_t)n, sizeof *r);
+	int i, ok;
+
+	if (r == NULL)
+		return 0;
+	for (i = 0; i < n; i++) {
+		r[i].size = sizeof r[i];
+		r[i].fd = g_fd;
+		r[i].buf = g_dbuf + (size_t)i * BLK;
+		r[i].len = BLK;
+		r[i].off = (int64_t)((i * 37) % NBLK) * BLK;
+	}
+	ok = xtc_aio_preadn(r, n) == XTC_OK;
+	for (i = 0; ok && i < n; i++)
+		ok = r[i].res == BLK &&
+		    g_dbuf[(size_t)i * BLK] == blk_byte((i * 37) % NBLK);
+	free(r);
+	return ok;
+}
+
+/* About a KiB of frame per level, kept live across the recursion so it
+ * is not folded into a loop. */
+__attribute__((noinline)) static void
+read_at_depth(struct depth_ctx *c)
+{
+	volatile char pad[1024];
+	size_t used = c->top - (uintptr_t)__builtin_frame_address(0);
+
+	pad[0] = 1;
+	if (!read_n(2))
+		return;
+	c->calls++;
+	c->deepest = used;
+	if (used + sizeof pad < xtc_runtime_get_stack_size() - DEPTH_LEFT)
+		read_at_depth(c);
+	else
+		c->ok = read_n(XTC_AIO_PREADN_MAX);
+	pad[0] = 0;
+}
+
+static void
+depth_proc(void *arg)
+{
+	struct depth_ctx *c = arg;
+
+	c->top = (uintptr_t)__builtin_frame_address(0);
+	read_at_depth(c);
+}
+
+static MunitResult
+test_deep_caller(const MunitParameter p[], void *d)
+{
+	struct depth_ctx c;
+	(void)p;
+	(void)d;
+
+	make_file();
+	g_dbuf = malloc((size_t)XTC_AIO_PREADN_MAX * BLK);
+	munit_assert_ptr_not_null(g_dbuf);
+	memset(&c, 0, sizeof c);
+	run_on_loop(depth_proc, &c);
+	munit_logf(MUNIT_LOG_INFO, "%d calls, the deepest %zu bytes into a "
+	    "%zu-byte stack; full batch there %s", c.calls, c.deepest,
+	    xtc_runtime_get_stack_size(), c.ok ? "ok" : "FAILED");
+	munit_assert_size(c.deepest + DEPTH_LEFT + 1024, >=,
+	    xtc_runtime_get_stack_size());
+	munit_assert_int(c.ok, ==, 1);
+	free(g_dbuf);
+	g_dbuf = NULL;
+	drop_file();
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/bytes", test_bytes, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/chunked", test_chunked, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -536,6 +646,8 @@ static MunitTest tests[] = {
 	{ "/kill_mid_batch", test_kill_mid_batch, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/one_fiber_vs_n", test_one_fiber_vs_n, NULL, NULL,
+	  MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deep_caller", test_deep_caller, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mid_batch_refusal", test_mid_batch_refusal, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
