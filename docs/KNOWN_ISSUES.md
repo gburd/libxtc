@@ -6,6 +6,28 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0, 2.1.11): the floating-point environment is per fiber on macOS x86-64
+
+A fiber's rounding mode, flush-to-zero and denormals-are-zero settings,
+and the sticky exception flags it raised, leaked to whichever fiber ran
+next on the thread, and the fiber came back with that fiber's modes.  On
+macOS x86-64 libxtc runs fibers on `swapcontext` (there is no Mach-O
+x86-64 fcontext), and Darwin's x86-64 `swapcontext`, unlike glibc's,
+keeps neither MXCSR nor the x87 control word: a plain
+`getcontext`/`makecontext`/`swapcontext` program with no libxtc shows a
+fresh context starting with its resumer's modes.  So
+`xtc_preempt_involuntary(3)`'s "per fiber on both substrates" was false
+there, and `test_async /C10_fp_env_per_fiber` failed on every release
+that ran on it; CI's macOS job runs on arm64 only, where fibers use
+fcontext, which saves FPCR and FPSR.
+
+The ucontext substrate now saves MXCSR and the x87 control word on each
+side of every switch on macOS x86-64, and a new fiber starts from its
+creator's, as `fctx_x86_64_sysv.S` and glibc's `swapcontext` do.  FreeBSD
+and illumos keep both registers in `swapcontext` (measured the same way)
+and are unchanged.
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
