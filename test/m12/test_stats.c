@@ -1029,6 +1029,15 @@ test_counter_gauge_scale(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_metrics_set_scale(c, HUGE_VAL), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_metrics_set_scale(h, 1e-9), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_metrics_set_scale(&page, 1e-9), ==, XTC_E_INVAL);
+	/* The band is closed at BOTH ends: a denormal factor renders every
+	 * value as 0, which a scrape cannot tell from a dead series, and a
+	 * huge one renders a single count as inf. */
+	munit_assert_int(xtc_metrics_set_scale(c, 5e-324), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-301), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e308), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e301), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e-300), ==, XTC_OK);
+	munit_assert_int(xtc_metrics_set_scale(c, 1e300), ==, XTC_OK);
 	munit_assert_int(xtc_metrics_set_scale(c, 1e-9), ==, XTC_OK);
 	munit_assert_int(xtc_metrics_set_scale(g, 1e-9), ==, XTC_OK);
 
@@ -1049,6 +1058,10 @@ test_counter_gauge_scale(const MunitParameter p[], void *d)
 	fo.label_names = dl;
 	fo.n_labels = 1;
 	fo.scale = -1.0;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.scale = 5e-324;
+	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
+	fo.scale = 1e308;
 	munit_assert_int(xtc_metric_family_create(&fo, &bad), ==, XTC_E_INVAL);
 	fo.scale = 1e-9;
 	munit_assert_int(xtc_metric_family_create(&fo, &fam), ==, XTC_OK);

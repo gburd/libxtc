@@ -401,8 +401,11 @@ has
 .Fn xtc_hist_set_scale ;
 a family's children take the family's
 .Va scale
-and have no setter of their own), or a factor that is not a positive
-finite number.
+and have no setter of their own), or a factor outside [1e-300, 1e300]:
+a factor at either extreme makes the exposition useless rather than
+wrong, since 5e-324 renders every value as 0 or a denormal (which a
+scrape cannot tell from a dead series) and 1e308 renders a one-count
+counter as inf.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 static const double ttft_bounds[] = {
@@ -494,7 +497,7 @@ applied to every child the family makes (0 is 1.0).
 .Dv XTC_E_INVAL
 on a histogram family, which has
 .Va hist_scale ,
-and for a factor that is not a positive finite number.
+and for a factor outside [1e-300, 1e300].
 .El
 .Pp
 .Fn xtc_metric_family_counter ,

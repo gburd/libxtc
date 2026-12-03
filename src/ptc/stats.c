@@ -178,11 +178,21 @@ __scale_store(uint64_t *bits, double scale)
 	xtc_atomic_store_u64(bits, b, xtc_mo_relaxed);
 }
 
-/* 1 if scale is a factor a metric may carry: positive and finite. */
+/*
+ * 1 if scale is a factor a metric may carry.  The band is [1e-300,
+ * 1e300], not "positive and finite": a factor at either extreme makes
+ * the exposition useless rather than wrong, and a scrape cannot tell
+ * either case from a broken metric.  5e-324 renders every value as 0 or
+ * a denormal, which reads exactly like a dead series; 1e308 renders a
+ * one-count counter as inf.  The histogram's setter has accepted the
+ * upper half of this band since 2.2 and the lower edge is new with the
+ * counter and gauge setter, which is also the first place the contract
+ * is documented.
+ */
 static int
 __scale_ok(double scale)
 {
-	return scale > 0.0 && scale < 1e300;
+	return scale >= 1e-300 && scale <= 1e300;
 }
 
 /* v * scale, computed as v / round(1 / scale) when scale is the

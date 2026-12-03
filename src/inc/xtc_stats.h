@@ -213,7 +213,9 @@ XTC_API int       xtc_hist_iterate(const xtc_hist_t *h, xtc_hist_bucket_fn fn,
  * bucket bounds and sum by (default 1.0): 1e-9 exposes a nanosecond
  * histogram in seconds, the Prometheus base unit (name it *_seconds).
  * The recorded values and every other accessor are unaffected.
- * XTC_E_INVAL for a NULL h or a scale that is not a positive number.
+ * XTC_E_INVAL for a NULL h or a scale outside [1e-300, 1e300] (see
+ * xtc_metrics_set_scale for why the band is closed at both ends; this
+ * setter's lower edge is new in 2.6, where 2.2 accepted a denormal).
  */
 XTC_API int       xtc_hist_set_scale(xtc_hist_t *h, double scale);
 
@@ -285,7 +287,11 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  * XTC_E_INVAL for a NULL metric, a metric that is not a registered
  * counter or gauge (a histogram has xtc_hist_set_scale; a family's
  * children take the family's scale and have no setter of their own), or
- * a scale that is not a positive finite number.
+ * a scale outside [1e-300, 1e300].  The band is bounded at BOTH ends
+ * because a factor at either extreme makes the exposition useless
+ * rather than wrong, and a scrape cannot tell it from a broken metric:
+ * 5e-324 renders every value as 0 or a denormal, which reads like a
+ * dead series, and 1e308 renders a one-count counter as inf.
  */
 XTC_API int       xtc_metrics_set_scale(const void *metric, double scale);
 
@@ -332,8 +338,8 @@ XTC_API int       xtc_metrics_set_scale(const void *metric, double scale);
  *   scale         for a COUNTER or GAUGE family (2.6): the exposition
  *                 factor of xtc_metrics_set_scale, applied to every
  *                 child (0: 1.0).  XTC_E_INVAL on a histogram family,
- *                 which has hist_scale, and for a factor that is not a
- *                 positive finite number.
+ *                 which has hist_scale, and for a factor outside
+ *                 [1e-300, 1e300].
  * XTC_E_INVAL for a bad field.
  *
  * xtc_metric_family_counter / _gauge / _hist return the child for the
