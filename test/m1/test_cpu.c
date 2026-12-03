@@ -86,6 +86,37 @@ test_qos_hint(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(__linux__)
+/*
+ * The lowest (which == 0) or highest (which == 1) CPU this process may
+ * run on, or -1 where the platform reports no topology (macOS).
+ * xtc_topology lists exactly the usable CPUs -- every one is a CPU
+ * xtc_thread_set_cpus accepts -- so this is what the cases below pin
+ * to: CPU 0 is not usable inside a FreeBSD cpuset of {1,3,5,7} or an
+ * illumos processor set of {1,3}, and hardcoding it made three cases
+ * fail there for the platform's reason rather than the code's.  Linux
+ * reads the thread's affinity mask directly instead, which is the same
+ * set and needs no topology call.
+ */
+static int
+usable_cpu(int which)
+{
+	xtc_topo_cpu_t t[256];
+	int n, i;
+
+	n = xtc_topology(NULL, 0);
+	if (n < 1)
+		return -1;
+	if (n > 256)
+		n = 256;
+	for (i = 0; i < n; i++)
+		t[i].size = sizeof t[i];
+	if (xtc_topology(t, n) < 1)
+		return -1;
+	return which == 0 ? t[0].cpu : t[n - 1].cpu;
+}
+#endif
+
 /*
  * The CPU-affinity hint: a negative CPU is rejected; a valid CPU on the
  * calling thread returns OK (Linux pin, macOS advisory tag) or NOSYS on
@@ -121,12 +152,21 @@ test_affinity_hint(const MunitParameter p[], void *d)
 		(void)rc;
 	}
 #else
-	rc = __os_thread_set_affinity(0);
-	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	{
+		int lo = usable_cpu(0), hi = usable_cpu(1);
 
-	/* A CPU index within the machine's count behaves the same. */
-	rc = __os_thread_set_affinity(__os_ncpus() - 1);
-	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+		/* Where there is no topology nothing is enforced either, so
+		 * CPU 0 is as good a probe as any. */
+		if (lo < 0) {
+			lo = 0;
+			hi = 0;
+		}
+		rc = __os_thread_set_affinity(lo);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+
+		rc = __os_thread_set_affinity(hi);
+		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
+	}
 #endif
 	return MUNIT_OK;
 }
@@ -196,7 +236,12 @@ test_affinity_enforced(const MunitParameter p[], void *d)
 	return MUNIT_OK;        /* Intel macOS: advisory tag accepted */
 #  endif
 #else
-	munit_assert_int(__os_thread_set_affinity(0), ==, XTC_OK);
+	{
+		int cpu = usable_cpu(0);
+
+		munit_assert_int(__os_thread_set_affinity(cpu < 0 ? 0 : cpu),
+		    ==, XTC_OK);
+	}
 	return MUNIT_SKIP;
 #endif
 }
@@ -414,8 +459,11 @@ test_set_cpus(const MunitParameter p[], void *d)
 	(void)rc;
 #else
 	{
-		int zero = 0;
-		rc = xtc_thread_set_cpus(&zero, 1);
+		int cpu = usable_cpu(0);
+
+		if (cpu < 0)
+			cpu = 0;
+		rc = xtc_thread_set_cpus(&cpu, 1);
 		munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
 	}
 #endif

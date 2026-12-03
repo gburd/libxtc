@@ -486,39 +486,18 @@ fbsd_groups(topo_cpu *t, int n, const char *xml, int *ids)
 }
 
 /*
- * The CPUs of this process's cpuset, into ids[0..max), as the Linux
- * branch's linux_usable does with sched_getaffinity: a CPU outside it
- * cannot take a thread, and xtc_thread_set_cpus refuses it, so a plan
- * built over every online CPU named CPUs the caller could not use
- * (davros, report 35).  Returns the count, or -1 when the mask cannot be
+ * The CPUs this process may run on, by id.  __os_cpu_usable is the one
+ * derivation of that, shared with __os_ncpus so the count and the list
+ * cannot disagree (os_cpu.c has the cpuset level, the ERANGE growth and
+ * the measurement).  Returns the count, or -1 when the mask cannot be
  * read, in which case the caller falls back to the online count.
- *
- * CPU_LEVEL_WHICH is the level that answers "what may run now", measured
- * on FreeBSD 15.1 against what the kernel actually accepts for a pin:
- * under `cpuset -c -l 1,3,5,7` all of CPU_LEVEL_CPUSET, CPU_LEVEL_WHICH
- * and a pin agree on {1,3,5,7}, but under a plain `cpuset -l 1,3,5,7`
- * (a THREAD mask, which the kernel re-expands inside the process's set,
- * so a pin outside it still succeeds) CPU_LEVEL_CPUSET reports all 8 and
- * CPU_LEVEL_WHICH reports 4.  Reporting 4 there matches Linux, where
- * sched_getaffinity under taskset reports the 4 of the thread mask while
- * a sched_setaffinity outside it also succeeds: both platforms describe
- * where the caller's threads WILL run, not the widest set the kernel
- * would tolerate.  CPU_LEVEL_ROOT is the whole machine and is never it.
  */
 static int
 fbsd_usable(int *ids, int max)
 {
-	cpuset_t set;
-	int i, n = 0;
+	int n = __os_cpu_usable(ids, max);
 
-	CPU_ZERO(&set);
-	if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, sizeof set,
-	        &set) != 0)
-		return -1;
-	for (i = 0; i < CPU_SETSIZE && n < max; i++)
-		if (CPU_ISSET(i, &set))
-			ids[n++] = i;
-	return n > 0 ? n : -1;
+	return n > max ? max : n;
 }
 
 static int
@@ -586,42 +565,21 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 #elif defined(__sun) || defined(__illumos__)
 
 /*
- * Keep the CPUs of ids[0..n) this process can be bound to: those in the
- * SAME processor set the process itself is in.  A processor set takes
- * its CPUs out of the default set, so the restriction cuts both ways and
- * neither direction was handled before (davros, report 35 guessed it,
- * and it is worse here than on FreeBSD):
- *
- *   a process bound into a set (psrset -e) may use only that set's
- *   CPUs, yet every cpu_info kstat was reported, and
- *
- *   a process NOT in any set may not use a CPU that belongs to someone
- *   ELSE's set, which no count based on the online CPUs can see.
- *
- * So the predicate is equality of (CPU's set, my set), not membership of
- * a set.  Measured on illumos against what processor_bind actually
- * accepts, over every CPU, in both states: 0 mismatches of 28 either way
- * (20 online CPUs, 2 of them in a foreign set).
- *
- * Returns the new count; all of them when neither query works, so an
- * illumos variant without processor sets keeps the old behaviour.
+ * The CPUs this process may run on, by id.  __os_cpu_usable is the one
+ * derivation of that, shared with __os_ncpus so the count and the list
+ * cannot disagree (os_cpu.c has the predicate, the walk's bound and the
+ * measurement).  A cpu_info kstat exists for an OFFLINE CPU and a
+ * processor_bind to one is refused, which is why the list cannot come
+ * from the kstat chain alone.  Returns the count, or -1 where illumos
+ * has no processor sets, in which case the caller keeps the chain's own
+ * list.
  */
 static int
-solaris_usable(int *ids, int n)
+solaris_usable(int *ids, int max)
 {
-	psetid_t mine = PS_NONE, of;
-	int i, k = 0;
+	int n = __os_cpu_usable(ids, max);
 
-	if (pset_bind(PS_QUERY, P_PID, P_MYID, &mine) != 0)
-		return n;
-	for (i = 0; i < n; i++) {
-		of = PS_NONE;
-		if (pset_assign(PS_QUERY, (processorid_t)ids[i], &of) != 0)
-			continue;         /* gone offline under us */
-		if (of == mine)
-			ids[k++] = ids[i];
-	}
-	return k > 0 ? k : n;
+	return n > max ? max : n;
 }
 
 static long long
@@ -703,18 +661,27 @@ topo_probe(topo_cpu *t, int max, struct topo_scratch *s)
 
 	if ((kc = kstat_open()) == NULL)
 		return XTC_E_NOSYS;
-	for (ks = kc->kc_chain; ks != NULL; ks = ks->ks_next)
-		if (strcmp(ks->ks_module, "cpu_info") == 0 && n < max &&
-		    n < TOPO_MAX_CPUS)
-			ids[n++] = ks->ks_instance;
-	/* The chain is not sorted: order by CPU id. */
-	for (i = 1; i < n; i++)
-		for (j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
-			int x = ids[j];
-			ids[j] = ids[j - 1];
-			ids[j - 1] = x;
-		}
-	n = solaris_usable(ids, n);
+	/*
+	 * The usable CPUs, by id.  Not the cpu_info kstat chain: a kstat
+	 * exists for an OFFLINE CPU and for a CPU in a processor set this
+	 * process is not in, and a pin to either is refused -- which the
+	 * header promises never happens for a CPU this reports.  The chain
+	 * is the fallback, for an illumos without processor sets.
+	 */
+	n = solaris_usable(ids, TOPO_MAX_CPUS < max ? TOPO_MAX_CPUS : max);
+	if (n < 1) {
+		for (ks = kc->kc_chain; ks != NULL; ks = ks->ks_next)
+			if (strcmp(ks->ks_module, "cpu_info") == 0 && n < max &&
+			    n < TOPO_MAX_CPUS)
+				ids[n++] = ks->ks_instance;
+		/* The chain is not sorted: order by CPU id. */
+		for (i = 1; i < n; i++)
+			for (j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
+				int x = ids[j];
+				ids[j] = ids[j - 1];
+				ids[j - 1] = x;
+			}
+	}
 	topo_unknown(t, n, ids);
 	for (i = 0; i < n; i++) {
 		raw[i] = -1;
