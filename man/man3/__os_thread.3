@@ -8,6 +8,9 @@
 .Nm __os_thread_join ,
 .Nm __os_thread_detach ,
 .Nm __os_thread_self ,
+.Nm __os_thread_run_delay_open ,
+.Nm __os_thread_run_delay ,
+.Nm __os_thread_run_delay_close ,
 .Nm __os_thread_yield ,
 .Nm __os_thread_setname ,
 .Nm __os_thread_set_affinity ,
@@ -30,6 +33,12 @@
 .Fn __os_thread_detach "__os_thread_t *thr"
 .Ft int
 .Fn __os_thread_self "__os_thread_t *out"
+.Ft int
+.Fn __os_thread_run_delay_open "int *fd"
+.Ft int
+.Fn __os_thread_run_delay "int fd" "int64_t *out"
+.Ft void
+.Fn __os_thread_run_delay_close "int fd"
 .Ft void
 .Fn __os_thread_yield "void"
 .Ft int
@@ -91,6 +100,36 @@ The caller is responsible for releasing the underlying state via
 .Po currently a Fn __os_free No on Va out->opaque Pc .
 This is a slightly-leaky API today and is scheduled to be replaced by
 a value-typed handle in M1.5.
+.Pp
+.Fn __os_thread_run_delay_open
+opens the calling thread's run-delay counter into
+.Fa *fd :
+the total time the thread has spent runnable but waiting for a CPU.
+It returns
+.Er XTC_E_NOSYS ,
+with
+.Fa *fd
+set to \-1, where the kernel does not report one: everywhere but Linux,
+and on a Linux whose
+.Pa /proc/thread-self/schedstat
+is missing (no CONFIG_SCHED_INFO,
+.Pa /proc
+not mounted, a container that hides it).
+.Fn __os_thread_run_delay
+reads it into
+.Fa *out ,
+in nanoseconds
+.Pq Er XTC_E_NOSYS No for an fd of \-1 or a failed read ,
+and the descriptor names the thread that opened it, whichever thread
+reads it.
+.Fn __os_thread_run_delay_close
+closes it (a no-op on \-1).
+Two reads a known time apart give the share of that time the thread
+wanted its core and did not get it; the
+.Xr xtc_par 3
+contended window renews its lease on that.
+The value is the host scheduler's, so opening or reading one on the
+simulator's own thread trips the determinism guard.
 .Pp
 .Fn __os_thread_yield
 hints to the scheduler.
@@ -253,7 +292,9 @@ on success;
 .Dv XTC_E_INVAL
 on a bad argument;
 .Dv XTC_E_INTERNAL
-when the underlying platform call fails.
+when the underlying platform call fails;
+.Dv XTC_E_NOSYS
+from the run-delay functions where the kernel reports none.
 .Sh THREAD SAFETY
 All functions are safe to call from any thread.
 A given
@@ -262,6 +303,8 @@ handle must be acted on by exactly one thread at a time.
 .Sh SEE ALSO
 .Xr __os_mutex 3 ,
 .Xr __os_atomic 3 ,
+.Xr xtc_par 3 ,
 .Xr xtc 7
 .Sh HISTORY
 First appeared in xtc 0.0.1 (M1).
+The run-delay functions appeared in 2.7.
