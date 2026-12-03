@@ -652,6 +652,9 @@ xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd)
 #if !defined(_WIN32)
 
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -713,6 +716,57 @@ __xproc_fd_sock(int fd)
 }
 
 /*
+ * Keep a channel end visible to macOS's unix socket garbage collector.
+ *
+ * XNU's unp_gc() marks reachable files starting only from files that are
+ * themselves IN FLIGHT (its unp_msghead list), and scans a socket's
+ * receive queue only once that socket is marked.  A channel end that just
+ * sits in this process's descriptor table is never visited, so a
+ * descriptor queued on it whose sender has closed its own copy looks
+ * unreachable, and the collector flushes it: a passed socket arrives
+ * empty and reads end-of-file (measured on macOS 15, 50 of 50 runs; the
+ * collector runs whenever any unix socket on the system is freed).
+ *
+ * Sending the end over a private socketpair and leaving that message
+ * queued puts it in flight while this process still holds it, which makes
+ * it a root of the mark phase: its queue, and every descriptor waiting
+ * there, is then marked reachable.  It costs one descriptor (the pair's
+ * receiving end, returned here) and one in-flight reference per channel
+ * end, held for the channel's life and released by closing the returned
+ * descriptor, which discards the queued message.  Linux and FreeBSD walk
+ * every file and need none of this, so elsewhere this returns -1.
+ *
+ * A failure is not fatal: the channel works without it and only an
+ * early-closed passed socket is at risk, so it is logged and skipped.
+ */
+static int
+__xproc_gc_anchor(int ch)
+{
+#if defined(__APPLE__)
+	int sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+		xtc_logf(XTC_LOG_WARN, "xtc_xproc: no gc anchor for the "
+		    "channel (socketpair errno {})", errno);
+		return -1;
+	}
+	if (__xtc_net_send_frame_fd(sv[1], NULL, 0, ch) != XTC_OK) {
+		xtc_logf(XTC_LOG_WARN, "xtc_xproc: no gc anchor for the "
+		    "channel (send failed)");
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		return -1;
+	}
+	(void)close(sv[1]);
+	(void)fcntl(sv[0], F_SETFD, FD_CLOEXEC); /* XTC_BLOCKING_OK: fd flag */
+	return sv[0];
+#else
+	(void)ch;
+	return -1;
+#endif
+}
+
+/*
  * The fork'd child's osproc handle, shared by the xtc_xproc handle and
  * (once xtc_xproc_monitor / xtc_xproc_link creates one) the SHADOW proc that parks
  * in xtc_osproc_wait on it.  Refcounted, and freed by whichever releases
@@ -727,6 +781,7 @@ __xproc_fd_sock(int fd)
 struct __xproc_os {
 	xtc_osproc_t *os;
 	int refs;
+	int gc_anchor;   /* __xproc_gc_anchor of the channel, or -1 */
 };
 
 static void
@@ -736,6 +791,8 @@ __xproc_os_release(struct __xproc_os *h)
 		return;
 	if (xtc_atomic_fetch_sub_i32(&h->refs, 1, xtc_mo_acq_rel) == 1) {
 		xtc_osproc_destroy(h->os);
+		if (h->gc_anchor >= 0)
+			(void)close(h->gc_anchor);
 		__os_free(h);
 	}
 }
@@ -793,6 +850,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	struct child_root_ctx rctx;
 	struct child_pump_ctx pctx;
 	int exit_code = 0;
+	int gc_anchor;
 	int rc;
 	int64_t nap = 1000 * 1000LL;          /* start-up retry: 1 ms, doubling */
 	int64_t slept = 0;
@@ -841,6 +899,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	/* The control fd must be non-blocking so recv_frame parks the pump
 	 * fiber instead of blocking the child's loop thread. */
 	(void)xtc_net_setnonblock(ctrl_fd);
+	gc_anchor = __xproc_gc_anchor(ctrl_fd);
 	/* Publish the channel for xtc_xproc_parent_send (2.4): from here on
 	 * any proc in this child can answer the parent.  The pump below owns
 	 * the inbound direction; a socketpair is bidirectional, so the two
@@ -859,12 +918,16 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	 * child_pump_proc. */
 	if (xtc_proc_spawn(loop, child_pump_proc, &pctx, NULL, NULL) != XTC_OK) {
 		xtc_loop_destroy(loop);
+		if (gc_anchor >= 0)
+			(void)close(gc_anchor);
 		return 5;
 	}
 
 	/* Run until both the root and the pump finish (loop goes idle). */
 	(void)xtc_loop_run(loop);
 	xtc_loop_destroy(loop);
+	if (gc_anchor >= 0)
+		(void)close(gc_anchor);
 	if (pctx.spawn_rc != XTC_OK)
 		return 4;                     /* the root never started */
 	return exit_code;
@@ -1212,6 +1275,7 @@ xtc_xproc_spawn(xtc_loop_t *loop, const char *name, xtc_xproc_root_fn root_fn,
 	if ((rc = __os_calloc(1, sizeof *p->hold, (void **)&p->hold)) != XTC_OK)
 		goto fail_arg;
 	xtc_atomic_store_i32(&p->hold->refs, 1, xtc_mo_relaxed);
+	p->hold->gc_anchor = -1;
 
 	if ((rc = xtc_osproc_spawn(&oo, &p->os)) != XTC_OK) {
 		__os_free(p->hold);
@@ -1219,6 +1283,7 @@ xtc_xproc_spawn(xtc_loop_t *loop, const char *name, xtc_xproc_root_fn root_fn,
 		goto fail_arg;
 	}
 	p->hold->os = p->os;
+	p->hold->gc_anchor = __xproc_gc_anchor(xtc_osproc_ctrl_fd(p->os));
 
 	/* The child inherited its own copy of cctx/arg_copy via fork; the
 	 * parent no longer needs them. */
@@ -1323,6 +1388,7 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 		return rc;
 	}
 	xtc_atomic_store_i32(&p->hold->refs, 1, xtc_mo_relaxed);
+	p->hold->gc_anchor = -1;
 
 	/* The child finds its control fd in XTC_CTRL_FD, which osproc's
 	 * exec path sets in the pre-built envp. */
@@ -1342,6 +1408,7 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 		return rc;
 	}
 	p->hold->os = p->os;
+	p->hold->gc_anchor = __xproc_gc_anchor(xtc_osproc_ctrl_fd(p->os));
 	p->loop = loop;
 	p->ctrl_fd = xtc_osproc_ctrl_fd(p->os);
 
