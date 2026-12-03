@@ -155,7 +155,14 @@ struct exec_prep {
 	char  *ctrl_kv;   /* "XTC_CTRL_FD=<n>" or NULL (see __exec_prep) */
 	char **paths;     /* NULL-terminated candidate program paths */
 	char  *path_buf;  /* backing store for paths[] */
+	char **envp;      /* XTC_EXEC_ENV_MAX + 2 slots, filled by the child */
 };
+
+/*
+ * The most environment entries the exec child passes on; see
+ * __exec_child.
+ */
+#define XTC_EXEC_ENV_MAX 4096
 
 static void
 __exec_prep_free(struct exec_prep *xp)
@@ -163,6 +170,7 @@ __exec_prep_free(struct exec_prep *xp)
 	if (xp->ctrl_kv != NULL) __os_free(xp->ctrl_kv);
 	if (xp->paths != NULL) __os_free(xp->paths);
 	if (xp->path_buf != NULL) __os_free(xp->path_buf);
+	if (xp->envp != NULL) __os_free(xp->envp);
 	memset(xp, 0, sizeof *xp);
 }
 
@@ -178,6 +186,16 @@ __exec_prep(const char *prog, int ctrl_fd, struct exec_prep *xp)
 	if (prog == NULL || prog[0] == '\0')
 		return XTC_E_INVAL;
 
+	/* ---- the child's envp array, allocated here ----
+	 * The child fills it (__exec_child) and may not allocate.  Kept off
+	 * the child's stack too: the child runs on the forking fiber's stack,
+	 * and a 32 KB array there faulted on macOS x86-64, whose stack probe
+	 * for a frame that large touches about twice its size below the
+	 * stack pointer. */
+	if ((rc = __os_calloc(XTC_EXEC_ENV_MAX + 2, sizeof(char *),
+	    (void **)&xp->envp)) != XTC_OK)
+		return rc;
+
 	/* ---- control fd: passed via a fixed-size string, not setenv ----
 	 * The child used to setenv("XTC_CTRL_FD") after fork, which takes
 	 * libc's environment lock.  Instead the parent formats the value
@@ -191,7 +209,7 @@ __exec_prep(const char *prog, int ctrl_fd, struct exec_prep *xp)
 	 * other thread exists there), so it is read there, lock-free. */
 	if (ctrl_fd >= 0) {
 		if ((rc = __os_malloc(32, (void **)&xp->ctrl_kv)) != XTC_OK)
-			return rc;
+			goto fail;
 		(void)snprintf(xp->ctrl_kv, 32, "XTC_CTRL_FD=%d", ctrl_fd);
 	}
 
@@ -254,18 +272,17 @@ fail:
  * Async-signal-safe only: no allocation, no locks.  After fork the child
  * is single-threaded and its environ is a private copy, so reading it is
  * safe here (it is NOT safe in the parent, where any thread may setenv).
- * The envp is a bounded array on this (child) stack: the inherited
- * entries minus any old XTC_CTRL_FD, plus xp->ctrl_kv.  An environment
- * with more than XTC_EXEC_ENV_MAX entries is truncated rather than
- * allocated for -- far beyond any real environment, and the only
- * alternative (malloc) is exactly what must not happen here.
+ * The envp goes in the array the parent allocated (xp->envp): the
+ * inherited entries minus any old XTC_CTRL_FD, plus xp->ctrl_kv.  An
+ * environment with more than XTC_EXEC_ENV_MAX entries is truncated
+ * rather than allocated for -- far beyond any real environment, and the
+ * only alternative (malloc) is exactly what must not happen here.
  * Returns only if every candidate failed (the caller _exit(127)s).
  */
-#define XTC_EXEC_ENV_MAX 4096
 static void
 __exec_child(const struct exec_prep *xp, char *const argv[])
 {
-	char *envp[XTC_EXEC_ENV_MAX + 2];
+	char **envp = xp->envp;
 	char **ev = environ;
 	int i, j = 0;
 

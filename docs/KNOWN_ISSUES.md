@@ -6,6 +6,26 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.11): `xtc_osproc_spawn` of a program from a fiber crashed the child on macOS x86-64
+
+Backported from 2.7.0.  A program spawned with `xtc_osproc_spawn`
+(`argv`, not `fn`) from a proc died of `SIGBUS` before it ran, on every
+spawn, so the parent's `xtc_osproc_wait` reported a signalled child
+(`test_osproc /wait_with_mail` failed 8 runs in 8).  The fork child runs
+on the parent fiber's stack until it execs, and it built the new
+program's environment in a 32 KB array on that stack (4096 entries).  On
+macOS x86-64 the compiler probes a frame that large on entry through
+`___chkstk_darwin`, and Darwin's x86-64 probe, on any stack that is not
+the thread's own, touches one more word about the frame's size BELOW the
+last page it probed: about 61 KB below the stack pointer for this frame,
+which on a 64 KiB fiber stack is the stack's guard page.  arm64 macOS
+probes correctly and Linux does not probe at all, so only macOS x86-64
+saw it.
+
+The parent now allocates the array before the fork (the child still
+fills it from its own `environ`, and still allocates nothing), so the
+child's frame is a few dozen bytes.
+
 ## FIXED (2.1.11): the floating-point environment is per fiber on macOS x86-64
 
 Backported from 2.7.0.  A fiber's rounding mode, flush-to-zero and
