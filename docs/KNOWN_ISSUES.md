@@ -202,6 +202,130 @@ inheriting four of them before the change and none after.  Measured on
 Linux (glibc and musl), FreeBSD, illumos and Windows.
 
 ---
+## Upstream: bugs in other projects that libxtc users can hit
+
+Each entry here is a defect in an operating system, a compiler runtime
+or a library that libxtc depends on, and not in libxtc.  Each says what
+a libxtc user sees, what was measured, what libxtc does about it, what
+you do, and where the fix is.
+
+### FreeBSD 15.0 and 15.1: a process at its fd limit sent a descriptor wedges in the kernel
+
+**Affects** FreeBSD 15.0 before 15.0-RELEASE-p13 and 15.1 before
+15.1-RELEASE-p3.  **Symptom:** a process whose descriptor table is full
+and that is sent a descriptor over a unix socket (an `xtc_xproc` channel
+is one) hangs in `recvmsg` for good: one thread spins in `soreceive` in
+R state, `SIGKILL` stays pending, and only a reboot ends the process.
+**Evidence:** seen on a 15.1-RELEASE-p2 host (88 minutes in R state,
+SIGKILL never acted on), and reproduced on a 15.1-RELEASE-p8 VM with
+the upstream fix reverted.  A profile of the stuck thread puts every
+sample in the receive path's socket buffer recount loop, which the
+failed descriptor install had left circular, with the buffer's lock held.
+**libxtc cannot work around it:** it happens inside the kernel call,
+before any library code runs.  **What you do:** update the base system
+(`pkg upgrade -r FreeBSD-base` or `freebsd-update`, then reboot), and
+keep descriptor headroom in any process that receives descriptors (see
+the 2.5 entry on descriptors traveling with `xtc_xproc` messages).
+**Upstream status:** fixed by FreeBSD-SA-26:57.unix
+(CVE-2026-58090): releng/15.1 commit 0e4c26a82cb1, releng/15.0
+21de91422ca2, stable/15 06833c3e9813.  The advisory describes a
+use-after-free in the same code and does not mention the hang.  On a
+fixed kernel the same `recvmsg` fails with `EMFILE`, which libxtc 2.7
+handles (the FIXED (2.7.0) entry above).  A related problem remains on
+current kernels and main: a `recvmsg` with `MSG_WAITALL` that copies data
+and then reaches a descriptor it cannot install returns -1 and loses
+the copied bytes.  libxtc never passes `MSG_WAITALL`, so it is not
+affected.  Not yet reported upstream.
+
+### macOS: a socket passed while its sender has closed it can lose its data
+
+**Affects** macOS 15 (measured, x86-64 and arm64); the code involved is
+the same in the macOS 26 kernel sources.  **Symptom:** a process passes
+one end of a socket pair with `SCM_RIGHTS`, writes into the other end and
+closes it; the receiver takes the descriptor and reads end-of-file, in
+50 of 50 runs when the receiver took it after the sender had closed its
+copy.  Linux and FreeBSD deliver the bytes.  A pipe, a file and shared
+memory are not affected.  **Cause (from the kernel source):** the unix
+socket garbage collector starts from descriptors that are themselves in
+flight, so a socket that sits only in a message queued on the
+receiver's channel looks unreachable once the sender closes its copy,
+and the collector empties it.  **What libxtc does:** nothing yet; see
+"On macOS, a passed socket's data must be written after the receiver
+has it" in the 2.5 entry on descriptors traveling with `xtc_xproc`
+messages, which says what a sender does instead.  **Upstream status:**
+not yet reported to Apple.
+
+### LLVM AddressSanitizer: stale poison on a fiber stack after a recovered fault
+
+**Affects** libxtc 2.1.x built with `-fsanitize=address` (clang or gcc)
+when the application arms its own `xtc_proc_recovery_arm()`; libxtc
+2.4 and later are not affected.  **Symptom:** after a contained fault,
+ASan reports a `stack-buffer-overflow` on a local variable that was
+never overflowed.  On FreeBSD the runtime also prints "ASan is ignoring
+requested __asan_handle_no_return".  **Cause:** the fault's
+`siglongjmp` skips frames whose redzone poison is then never cleared.
+ASan's `siglongjmp` interceptor calls `__asan_handle_no_return()`, which
+clears only the signal stack and the thread's own stack, not the
+mmap'd stack a fiber runs on, and it refuses any stack over 64 MiB
+(FreeBSD's default thread stack is 512 MiB).  Measured: 133 poisoned
+bytes left in a 400-byte skipped window, on Linux and FreeBSD.
+**What libxtc does:** 2.4 and later clear the skipped window
+themselves with `__asan_unpoison_memory_region`, from the landing hook
+that `xtc_proc_recovery_arm()` calls (the FIXED (2.4.0) entry on ASan's
+poison).  2.1.x cannot, because the fix needs a new exported symbol.
+**What you do on 2.1.x:** call `__asan_unpoison_memory_region` over
+the locals your recovered branch reads, under
+`#if defined(__SANITIZE_ADDRESS__)`, or move to 2.4 or later.
+**Upstream status:** a limit of the runtime rather than a reported
+bug.  libxtc tells it each fiber's bounds through
+`__sanitizer_start_switch_fiber` on every switch, but on the
+`siglongjmp` path, which runs on the signal stack, the runtime asks the
+operating system for the thread's stack instead and never looks at the
+fiber's.  The warning's own text points at
+https://github.com/google/sanitizers/issues/189 (swapcontext support,
+closed in 2018), and the request to silence it is
+https://github.com/google/sanitizers/issues/980 (open since 2018).
+
+### OpenSSL 3.2 to 3.4: LeakSanitizer reports leaks when kernel TLS is declined
+
+**Affects** OpenSSL 3.2.0 to 3.2.4, 3.3.0 to 3.3.3, and 3.4.0 to 3.4.1
+(the code is not in 3.1 and earlier).  **Symptom:** a libxtc program that calls
+`xtc_tls_enable_ktls` before a TLS 1.3 handshake, on a host where the
+kernel declines kernel TLS (no `tls` module loaded, or a cipher the
+kernel cannot do), fails under LeakSanitizer with about 9 KiB leaked in
+14 allocations, every frame inside libssl and libcrypto (`BIO_new_ex`
+from `ssl_set_new_record_layer` from `tls13_change_cipher_state`, and
+`ssl_init_wbio_buffer`).  `test_tls_ktls /roundtrip` and `/declined` show
+it.  **Evidence:** one ASan build of `test_tls_ktls` run against each
+library: OpenSSL 3.3.3 and 3.4.1 leak, 3.4.3 and 3.5.9 do not.  Without
+a sanitizer nothing is visible; the leak is per connection that asked
+for kernel TLS and was declined.  **libxtc cannot work around it:**
+OpenSSL's kernel-TLS record layer frees its failed state with the wrong
+call, inside the handshake.  **What you do:** use OpenSSL 3.2.5, 3.3.4,
+3.4.2, 3.5.0 or later; or do not call `xtc_tls_enable_ktls` where the
+kernel cannot take the connection.  **Upstream status:** fixed by
+https://github.com/openssl/openssl/pull/27111 ("Memory leak fix
+ktls_meth.c", for https://github.com/openssl/openssl/issues/27028),
+merged 2025-03-25 to master and the 3.2, 3.3, 3.4 and 3.5 branches.
+
+### MSVC AddressSanitizer: a rare false stack-buffer-overflow at thread start
+
+**Affects** MSVC builds with `/fsanitize=address` (measured on Windows
+Server 2022, x64).  **Symptom:** about one run in six to eight of the
+smoke test reports `stack-buffer-overflow ... WRITE of size 360` in
+`_asan_wrap_memset` called from `RtlInitializeResource` during a new
+OS thread's startup (`BaseThreadInitThunk`, `RtlUserThreadStart`),
+before any libxtc code runs on that thread.  **Evidence:** the same
+rate and the same stack with every libxtc change of that round reverted.
+Builds without ASan, including the `/WX` gate, never show it, and a
+re-run passes.  **libxtc cannot work around it:** the write is in the
+Windows loader's thread initialization, under the ASan runtime's
+interceptor.  **What you do:** treat it as a flake in MSVC ASan runs
+only, and re-run.  **Upstream status:** no public report found on the
+Visual Studio Developer Community or GitHub; not yet reported upstream.
+The full measurement is in "MSVC ASan: pre-existing, rare
+thread-startup flake" below.
+
 ## CHANGED (2.5): a file descriptor can travel with an `xtc_xproc` message
 
 The `xtc_xproc` channel carried bytes only, so a consumer that runs part
