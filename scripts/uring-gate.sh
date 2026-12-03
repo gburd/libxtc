@@ -108,16 +108,20 @@ dd if=/dev/zero of="$dat" bs=1M count=256 status=none
 #     (the same probe shows 38 alive for 40 concurrent rings).  Control,
 #     plain liburing, Linux 7.2: 40 rings made one after another, one
 #     IOSQE_ASYNC write each, also report WORKERS (40, 1 alive).
-#   wal_kill_mid: on XFS mounted without lazytime, an in-place O_DIRECT
-#     write cannot update the file's c/mtime under IOCB_NOWAIT
-#     (xfs_vn_update_time returns -EAGAIN), so every write after the
-#     timestamp ticks (1 ms at HZ=1000) punts; the log's 1 MiB
-#     preallocation writes extend the file and punt for the allocation.
+#   wal_kill_mid: on XFS an in-place O_DIRECT write cannot update the
+#     file's c/mtime under IOCB_NOWAIT, so the first write after each
+#     timestamp tick punts: before Linux 7.0 the VFS refuses any such
+#     update (file_modified_flags), lazytime or not; from 7.0 XFS does
+#     unless mounted lazytime (xfs_vn_update_time returns -EAGAIN).  The
+#     log's 1 MiB preallocation writes extend the file and punt for the
+#     allocation.
 #     Control, plain liburing, Linux 7.2, XFS: O_DIRECT|O_DSYNC writes
 #     into a zero-filled file punt 599 of 600 at a 2 ms cadence (22 of
 #     600 back to back), 0 of 600 with lazytime; extending direct writes
 #     punt 2000 of 2000.  Under lazytime the WAL's WRITEV punts 5 of 536.
-#     Linux 6.12 had shown <1% for the same commits.
+#     Linux 6.12 (HZ=250), the same control: 493-503 of 600 at 2 ms,
+#     159-181 back to back, lazytime the same.  Linux 6.12 had shown <1%
+#     for the WAL's own commits.
 #   kaka_soak, sqlxtc_iosoak: the concurrent network + storage soaks.  A
 #     command starting with "@wrap " is a test script that runs its
 #     SERVER under $SOAK_WRAP, so uringscope traces the server only (the

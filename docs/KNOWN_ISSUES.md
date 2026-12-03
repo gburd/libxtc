@@ -3372,18 +3372,49 @@ one-call migration.  `test/m4/test_aio` `/badfd` and `/badfd_offload`
 (pread, pwrite and fdatasync of fd -1) failed before with `-9 == -4105`
 and pass after.
 
-## Linux/XFS: io_uring WAL writes go to io-wq unless the filesystem has `lazytime`
+## Linux/XFS: io_uring WAL writes go to io-wq once per timestamp tick
 
-On XFS mounted without `lazytime`, a write that must update the file's
-mtime cannot do it without blocking, so io_uring hands it to an io-wq
-worker thread.  sqlxtc's log writes in place into preallocated zeros
-with `O_DIRECT|O_DSYNC`; once per timestamp tick (1 ms at HZ=1000) the
-write punts.  Plain liburing on Linux 7.2 shows the same: 599 of 600
-in-place direct writes at a 2 ms cadence punt, 0 of 600 with
-`mount -o lazytime`.  The writes are correct either way; a punt costs
-a thread hand-off.  Mount the log's filesystem with `lazytime` to keep
-them inline.  `scripts/uring-gate.sh` allows PUNT for `wal_kill_mid`
-on this basis.
+On XFS an in-place `O_DIRECT` write that must update the file's mtime
+and ctime cannot do it without blocking, so io_uring's non-blocking
+first attempt fails with `EAGAIN` and the write is redone on an io-wq
+worker thread (a punt).  The update is needed once per timestamp tick
+(the kernel's coarse clock: 4 ms at HZ=250, 1 ms at HZ=1000), so a file
+written continuously punts its first write of every tick.  sqlxtc's log
+writes in place into preallocated zeros with `O_DIRECT|O_DSYNC`, so it
+does.  The writes are correct either way; a punt costs a thread
+hand-off.
+
+Measured with plain liburing (no libxtc) on Linux 6.12, HZ=250, XFS on a
+block device with about 1.1 ms per synchronous write: 600
+in-place 4 KiB `O_DIRECT|O_DSYNC` writes, one in flight, punt 493-503
+times at a 2 ms cadence and 159-181 times back to back, with or without
+`lazytime`; ext4 punts none (it updates the time inline instead).  A punt
+added 115 us to the median write at the 2 ms cadence and 35 us back to
+back, against the same file opened so that it takes no timestamp
+update.  On a device with 20 us writes the same hand-off is a larger
+share.
+
+Whether `lazytime` helps depends on the kernel.  Before Linux 7.0 the
+VFS returns `EAGAIN` for any non-blocking write whose timestamps need
+updating, before the file system is asked (`file_modified_flags` in
+fs/inode.c), so the mount option changes nothing.  Linux 7.0 passes the
+non-blocking flag down to the file system ("fs: add support for
+non-blocking timestamp updates", commit 85c871a02b03), and XFS then
+records a `lazytime` update in memory without blocking: plain liburing
+on Linux 7.2 punts 599 of 600 writes at a 2 ms cadence without
+`lazytime` and 0 of 600 with it.  Without `lazytime` XFS still punts on
+every kernel to date, because its timestamp update is a log transaction.
+So on Linux 7.0 and later, mount the log's file system with `lazytime`;
+before 7.0 there is no setting that avoids it.
+
+There is no library-side fix.  The only ways to skip the update are
+privileged (XFS's open-by-handle sets `FMODE_NOCMTIME` and needs
+`CAP_SYS_ADMIN`) or would stop mtime from changing at all.  Touching
+the timestamps with `futimens` on the loop thread at each tick removes
+the punts but logs the whole inode, so the next `O_DSYNC` write must
+force the log: its median doubled (1.27 to 2.43 ms).  Group commit
+already bounds the cost to one punt per tick per log file.
+`scripts/uring-gate.sh` allows PUNT for `wal_kill_mid` on this basis.
 
 ## CHANGED (2.1): an `xtc_amutex` release no longer hands the mutex to a parked fiber
 
