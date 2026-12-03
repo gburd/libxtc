@@ -117,6 +117,8 @@
 #define PAR_PREEMPT_NS (200 * 1000) /* a gap this long: lost the core */
 #define PAR_DFLT_CONTENDED_NS (1000 * 1000 * 1000) /* the window: 1 s */
 #define PAR_CONTENDED_SPIN_DIV 6    /* spin_ns / this, while contended */
+#define PAR_CONTENDED_ARM_NS (50 * 1000 * 1000) /* two gaps this close arm
+                                     * the window: see par_preempted */
 /*
  * The bound xtc_par_create puts on the window's two options: one hour,
  * far past any poll or window a compute pool can use, and small enough
@@ -422,19 +424,24 @@ par_budget(const struct xtc_par *p, int64_t now)
 
 /*
  * A poller saw a gap that means it lost its core.  Count it, and when a
- * SECOND gap lands within one window's length of the previous one, mark
- * the POOL contended until now + contended_ns, so every thread of the
- * pool shortens its poll, not only this one.  A plain store of a
+ * SECOND gap lands within PAR_CONTENDED_ARM_NS of the previous one,
+ * mark the POOL contended until now + contended_ns, so every thread of
+ * the pool shortens its poll, not only this one.  A plain store of a
  * deadline: see the header comment on why no CAS is needed.
  *
- * Two gaps, not one, because a lone gap does not mean the core is
- * shared.  An idle host produces strays (an interrupt, a kernel
- * thread, a page fault): on an idle 32-vCPU c7i one run in seven saw
- * one, and a single-gap trigger spent the whole window on each, which
- * cost those runs 16% for nothing.  A core another process really
- * wants is lost over and over, so the pair separates the two cases by
- * their RATE: on that host a shared core produced a gap every 35-45 ms
- * against an idle one's one per ten seconds.
+ * Two gaps and not one because a window costs its whole length of short
+ * polls, so an isolated gap must not buy one: an idle host produces
+ * them (an interrupt, a kernel thread, another process waking once),
+ * and on one idle 32-vCPU c7i that cost 14% of runs 16% of their
+ * throughput.  The pair is NOT a reliable discriminator by itself,
+ * though, and the measurement says why: a single 2 ms burst on a pool
+ * CPU is OBSERVED as two gaps, because the displaced thread polls again
+ * inside the same burst.  The pair halves the false openings; the
+ * window's LENGTH is what bounds what each one costs.
+ *
+ * The arming interval is a fixed constant, not contended_ns, so the two
+ * are independent: shortening the window must not also make the trigger
+ * harder to arm.
  *
  * `windows` counts the windows OPENED from a closed state (a gap that
  * extends an open window is not another opening).  The deadline is
@@ -454,12 +461,12 @@ par_preempted(struct xtc_par *p, int64_t now)
 	 * and not par_inc's load-modify-store. */
 	par_inc_shared(&p->preempts);
 	prev = xtc_atomic_exchange_i64(&p->last_gap, now, xtc_mo_relaxed);
-	win = p->contended_ns != 0 ? p->contended_ns : PAR_DFLT_CONTENDED_NS;
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER)
 	prev = now; /* planted bug: one gap is enough to open the window */
 #endif
-	if (prev <= 0 || now - prev > win)
+	if (prev <= 0 || now - prev > PAR_CONTENDED_ARM_NS)
 		return;
+	win = p->contended_ns != 0 ? p->contended_ns : PAR_DFLT_CONTENDED_NS;
 	to = xtc_atomic_load_i64(&p->contended_to, xtc_mo_relaxed);
 	if (now >= to)
 		par_inc_shared(&p->windows);

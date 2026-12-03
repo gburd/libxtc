@@ -401,6 +401,7 @@ window_seed(uint64_t seed)
 	xtc_par_t *p = NULL;
 	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
 	int64_t spin = 300 * 1000, win = 1000 * 1000 * 1000;
+	int64_t arm = 50 * 1000 * 1000; /* PAR_CONTENDED_ARM_NS */
 	int64_t shrt = spin / 6, t1, t2, t3, b, gap;
 	int rc = 0;
 
@@ -409,12 +410,15 @@ window_seed(uint64_t seed)
 	o.spin_ns = spin;
 	o.contended_ns = win;
 	/* Draw the time the first gap lands at, and how long after it the
-	 * arming second one does (inside the window either way). */
+	 * arming second one does (inside the arming interval either way). */
 	t1 = (int64_t)xtc_sim_rand(1000000) * 1000 + 1;
-	gap = 1 + (int64_t)xtc_sim_rand((uint64_t)win);
+	gap = 1 + (int64_t)xtc_sim_rand((uint64_t)arm);
 	xtc_sim_deactivate();
-	t2 = t1 + gap;
-	t3 = t2 + win / 2; /* inside the window t2 opened */
+	t2 = t1 + arm + 1 + gap; /* after the non-arming pair above */
+	/* A third gap inside the window t2 opened, and close enough behind
+	 * t2 to arm again (the arming interval is shorter than the
+	 * window, so "inside the window" is not enough by itself). */
+	t3 = t2 + arm / 2;
 	if (xtc_par_create(&o, &p) != XTC_OK) {
 		printf("  window: FAIL (xtc_par_create)\n");
 		return -1;
@@ -430,6 +434,13 @@ window_seed(uint64_t seed)
 	if ((b = __xtc_par_sim_window(p, t1, 1)) != spin) {
 		printf("  window: FAIL (one gap opened a window: the poll is "
 		       "%lld, want %lld)\n",
+		    (long long)b, (long long)spin);
+		rc = -1;
+	}
+	/* Nor do two gaps too far apart to be the same contention. */
+	if ((b = __xtc_par_sim_window(p, t1 + arm + 1, 1)) != spin) {
+		printf("  window: FAIL (two distant gaps opened a window: "
+		       "the poll is %lld, want %lld)\n",
 		    (long long)b, (long long)spin);
 		rc = -1;
 	}
@@ -462,11 +473,11 @@ window_seed(uint64_t seed)
 		    (long long)b, (long long)spin);
 		rc = -1;
 	}
-	/* Three gaps seen, of which one OPENED a window: the first was a
-	 * stray and the third only extended the open one. */
-	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 3 ||
+	/* Four gaps seen, of which one OPENED a window: the first two were
+	 * too far apart to arm it and the fourth only extended it. */
+	if (xtc_par_stats(p, &st) != XTC_OK || st.preempts != 4 ||
 	    st.windows != 1) {
-		printf("  window: FAIL (preempts=%llu windows=%llu, want 3 "
+		printf("  window: FAIL (preempts=%llu windows=%llu, want 4 "
 		       "and 1)\n",
 		    (unsigned long long)st.preempts,
 		    (unsigned long long)st.windows);
@@ -483,8 +494,8 @@ window_seed(uint64_t seed)
 		return -1;
 	}
 	(void)__xtc_par_sim_window(p, t1, 1);
-	(void)__xtc_par_sim_window(p, t2, 1);
-	if ((b = __xtc_par_sim_window(p, t2, 0)) != spin) {
+	(void)__xtc_par_sim_window(p, t1 + gap, 1);
+	if ((b = __xtc_par_sim_window(p, t1 + gap, 0)) != spin) {
 		printf("  window: FAIL (contended_ns 0 still shortened the "
 		       "poll to %lld, want %lld)\n",
 		    (long long)b, (long long)spin);
