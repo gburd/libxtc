@@ -27,12 +27,14 @@ int __xtc_sup_start_ex(xtc_loop_t *loop, const xtc_sup_opts_t *opts,
 void __xtc_reg_reaper_set(xtc_reg_t *r, xtc_pid_t pid);
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -356,14 +358,12 @@ xtc_app_run(xtc_app_t *a)
 	 * supervisor: that failure is the run's result. */
 	if (rc == XTC_OK && a->root != NULL && !xtc_sup_alive(a->root))
 		rc = __xtc_sup_start_rc(a->root);
-#if !defined(_WIN32)
 	/* A signal-triggered drain runs on its own thread (so an executor
 	 * stop cannot freeze it); its report is complete once joined. */
 	if (xtc_atomic_load_i32(&a->sig_thr_started, xtc_mo_acquire)) {
 		(void)__os_thread_join(&a->sig_thr, NULL);
 		xtc_atomic_store_i32(&a->sig_thr_started, 0, xtc_mo_relaxed);
 	}
-#endif
 	return rc;
 }
 
@@ -540,13 +540,114 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 }
 
 /* ---- opt-in SIGTERM/SIGINT trigger ---- */
-#if !defined(_WIN32)
+/*
+ * xtc_app_drain_on_signal: a trigger the platform fires (a POSIX signal,
+ * a Windows console control event or the CRT's SIGTERM) records a drain
+ * request; a watcher proc on the app's loop notices it and starts
+ * __drain_thread, which runs xtc_app_shutdown off every loop.  The
+ * trigger does no app work.  One app per process is armed at a time
+ * (g_sig_app, under g_sig_lock).
+ */
+static xtc_app_t       *g_sig_app;
+static pthread_mutex_t  g_sig_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#if defined(_WIN32)
+/*
+ * Windows.  The console control handler runs on a thread the system
+ * creates for it, and the CRT's SIGTERM handler on whichever thread
+ * called raise(), so both may take a lock: they set g_sig_req and send
+ * the watcher a one-byte message (a send wakes a parked receiver from
+ * any thread) under g_sig_lock, which xtc_app_destroy also takes, so a
+ * handler never touches a destroyed app and destroy waits out a
+ * handler that is in flight.  The watcher reads g_sig_req; the message
+ * only ends its wait early.  NB: nothing may call a console function
+ * while holding g_sig_lock (see __drain_arm).
+ */
+static int              g_sig_req;
+static xtc_pid_t        g_sig_watcher;
+static void (*g_sig_old_term)(int);
+static int              g_sig_console;     /* console handler installed */
+
+/* Request the drain.  1 if an app is armed, 0 if not (a handler call
+ * that raced xtc_app_destroy). */
+static int
+__drain_request(void)
+{
+	int armed;
+	(void)pthread_mutex_lock(&g_sig_lock);
+	armed = g_sig_app != NULL;
+	if (armed) {
+		xtc_atomic_store_i32(&g_sig_req, 1, xtc_mo_release);
+		(void)xtc_send(g_sig_watcher, "", 1);
+	}
+	(void)pthread_mutex_unlock(&g_sig_lock);
+	return armed;
+}
+
+/* raise(SIGTERM): the CRT resets the disposition to SIG_DFL before it
+ * calls a handler, so re-install while armed, or a second raise would
+ * end the process. */
+static void
+__drain_sigterm(int sig)
+{
+	(void)sig;
+	(void)__drain_request();
+	(void)pthread_mutex_lock(&g_sig_lock);
+	if (g_sig_app != NULL)
+		(void)signal(SIGTERM, __drain_sigterm);
+	(void)pthread_mutex_unlock(&g_sig_lock);
+}
+
+/*
+ * Ctrl-C and Ctrl-Break: request the drain and report the event handled,
+ * so the default handler does not end the process.  A console close or
+ * a system shutdown ends the process as soon as any handler RETURNS, or
+ * at the system's timeout (5 s for a close, SPI_GETHUNGAPPTIMEOUT); so
+ * for those this handler never returns: the drain and whatever the
+ * caller does after xtc_app_run run meanwhile, and the process ends
+ * when main returns or the timeout passes.  A logoff is not taken: only
+ * a service receives one, and a service must outlive a user's session.
+ * Not armed (destroy won the race): not handled, as if never installed.
+ */
+static BOOL WINAPI
+__drain_console(DWORD type)
+{
+	switch (type) {
+	case CTRL_C_EVENT:
+	case CTRL_BREAK_EVENT:
+		return __drain_request() ? TRUE : FALSE;
+	case CTRL_CLOSE_EVENT:
+	case CTRL_SHUTDOWN_EVENT:
+		if (!__drain_request())
+			return FALSE;
+		for (;;)
+			Sleep(INFINITE);
+	default:
+		return FALSE;
+	}
+}
+
+/* 1 (and the request consumed) if a trigger fired. */
+static int
+__drain_requested(void)
+{
+	return xtc_atomic_exchange_i32(&g_sig_req, 0, xtc_mo_acq_rel) != 0;
+}
+
+/* Wait up to 50 ms for a trigger: any message ends it. */
+static void
+__drain_wait(void)
+{
+	void *m;
+	size_t sz;
+	if (xtc_recv(&m, &sz, 50LL * 1000 * 1000) == XTC_OK)
+		__os_free(m);
+}
+#else
 /* Process-wide self-pipe, created once and never closed, so a handler
  * that fires late can never write into a closed or reused fd. */
 static int              g_sig_pipe[2] = { -1, -1 };
-static xtc_app_t       *g_sig_app;
 static struct sigaction g_sig_old_term, g_sig_old_int;
-static pthread_mutex_t  g_sig_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Async-signal-safe: one write(2), errno preserved, nothing else. */
 static void
@@ -561,42 +662,26 @@ __drain_sig_handler(int sig)
 	errno = saved;
 }
 
-/* Runs the drain off every loop; xtc_app_run joins it. */
-static void *
-__drain_thread(void *arg)
+/* 1 if a signal wrote the pipe; drains it. */
+static int
+__drain_requested(void)
 {
-	xtc_app_t *a = arg;
-	(void)xtc_app_shutdown(a, a->sig_drain_ns, a->sig_force_ns,
-	    a->sig_report);
-	return NULL;
+	char buf[16];
+	return read(g_sig_pipe[0], buf, sizeof buf) > 0;  /* XTC_BLOCKING_OK: O_NONBLOCK */
 }
 
+/* Wait up to 50 ms for the pipe (or a message, which is dropped). */
 static void
-__drain_watcher(void *arg)
+__drain_wait(void)
 {
-	xtc_app_t *a = arg;
-	uint32_t rev;
-	char buf[16];
+	uint32_t rev = 0;
 	void *m;
 	size_t sz;
-	for (;;) {
-		if (xtc_atomic_load_i32(&a->shutting_down, xtc_mo_acquire) ||
-		    !xtc_sup_alive(a->root))
-			return;                      /* app is ending some other way */
-		rev = 0;
-		if (xtc_proc_wait_fd(g_sig_pipe[0], XTC_IO_READABLE,
-		    50LL * 1000 * 1000, &rev) != XTC_OK && rev == 0)
-			(void)xtc_proc_sleep(50LL * 1000 * 1000);   /* not parked */
-		if ((rev & XTC_WAIT_MAILBOX) && xtc_recv(&m, &sz, 0) == XTC_OK)
-			__os_free(m);
-		if (read(g_sig_pipe[0], buf, sizeof buf) > 0) {  /* XTC_BLOCKING_OK: O_NONBLOCK */
-			if (__os_thread_create(&a->sig_thr, __drain_thread,
-			    a) == XTC_OK)
-				xtc_atomic_store_i32(&a->sig_thr_started, 1,
-				    xtc_mo_release);
-			return;
-		}
-	}
+	if (xtc_proc_wait_fd(g_sig_pipe[0], XTC_IO_READABLE,
+	    50LL * 1000 * 1000, &rev) != XTC_OK && rev == 0)
+		(void)xtc_proc_sleep(50LL * 1000 * 1000);   /* not parked */
+	if ((rev & XTC_WAIT_MAILBOX) && xtc_recv(&m, &sz, 0) == XTC_OK)
+		__os_free(m);
 }
 
 static int
@@ -612,16 +697,95 @@ __nonblock_cloexec(int fd)
 }
 #endif
 
+/* Runs the drain off every loop; xtc_app_run joins it. */
+static void *
+__drain_thread(void *arg)
+{
+	xtc_app_t *a = arg;
+	(void)xtc_app_shutdown(a, a->sig_drain_ns, a->sig_force_ns,
+	    a->sig_report);
+	return NULL;
+}
+
+static void
+__drain_watcher(void *arg)
+{
+	xtc_app_t *a = arg;
+	for (;;) {
+		if (xtc_atomic_load_i32(&a->shutting_down, xtc_mo_acquire) ||
+		    !xtc_sup_alive(a->root))
+			return;                      /* app is ending some other way */
+		__drain_wait();
+		if (__drain_requested()) {
+			if (__os_thread_create(&a->sig_thr, __drain_thread,
+			    a) == XTC_OK)
+				xtc_atomic_store_i32(&a->sig_thr_started, 1,
+				    xtc_mo_release);
+			return;
+		}
+	}
+}
+
+/*
+ * Arm the platform's triggers for `a`, under g_sig_lock.  XTC_OK, or
+ * XTC_E_INTERNAL (nothing armed).
+ */
+static int
+__drain_arm(xtc_app_t *a)
+{
+#if defined(_WIN32)
+	void (*old)(int);
+	/*
+	 * The console handler is installed by the first arm and never
+	 * removed.  Unarmed it returns FALSE, which passes every event on
+	 * as a removed handler would, and keeping it means destroy never
+	 * calls SetConsoleCtrlHandler while a handler may be running (a
+	 * close handler never returns, and the documentation does not say
+	 * whether removal waits for a running handler; if it did, a removal
+	 * under g_sig_lock would deadlock with a handler waiting for it).
+	 * No handler call can be in flight before the first install, so
+	 * installing under g_sig_lock is safe.
+	 */
+	if (!g_sig_console) {
+		if (!SetConsoleCtrlHandler(__drain_console, TRUE))
+			return XTC_E_INTERNAL;
+		g_sig_console = 1;
+	}
+	if ((old = signal(SIGTERM, __drain_sigterm)) == SIG_ERR)
+		return XTC_E_INTERNAL;
+	g_sig_old_term = old;
+	g_sig_app = a;
+#else
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = __drain_sig_handler;
+	(void)sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESTART;
+	(void)sigaction(SIGTERM, &sa, &g_sig_old_term);
+	(void)sigaction(SIGINT, &sa, &g_sig_old_int);
+	g_sig_app = a;
+#endif
+	return XTC_OK;
+}
+
+/* Undo __drain_arm, under g_sig_lock. */
+static void
+__drain_disarm(void)
+{
+#if defined(_WIN32)
+	(void)signal(SIGTERM, g_sig_old_term);
+	xtc_atomic_store_i32(&g_sig_req, 0, xtc_mo_relaxed);
+#else
+	(void)sigaction(SIGTERM, &g_sig_old_term, NULL);
+	(void)sigaction(SIGINT, &g_sig_old_int, NULL);
+#endif
+	g_sig_app = NULL;
+}
+
 int
 xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
                         xtc_app_drain_report_t *report)
 {
-#if defined(_WIN32)
-	(void)a; (void)drain_ns; (void)force_ns; (void)report;
-	return XTC_E_NOSYS;
-#else
-	struct sigaction sa;
-	char buf[16];
 	xtc_pid_t wpid;
 	int rc = XTC_OK;
 
@@ -633,6 +797,7 @@ xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 		return XTC_E_INVAL;
 	(void)pthread_mutex_lock(&g_sig_lock);
 	if (g_sig_app != NULL) { rc = XTC_E_INVAL; goto out; }
+#if !defined(_WIN32)
 	if (g_sig_pipe[0] < 0) {
 		if (pipe(g_sig_pipe) != 0) { rc = XTC_E_INTERNAL; goto out; }
 		if (__nonblock_cloexec(g_sig_pipe[0]) != XTC_OK ||
@@ -644,26 +809,29 @@ xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 			goto out;
 		}
 	}
-	while (read(g_sig_pipe[0], buf, sizeof buf) > 0)   /* XTC_BLOCKING_OK: O_NONBLOCK; drop stale bytes */
+#endif
+	while (__drain_requested())   /* drop a stale request */
 		;
 	a->sig_drain_ns = drain_ns;
 	a->sig_force_ns = force_ns;
 	a->sig_report = report;
-	if ((rc = xtc_proc_spawn(a->loop, __drain_watcher, a, NULL,
-	    &wpid)) != XTC_OK)
+	/* Arm, then spawn the watcher: a trigger in between waits for it (in
+	 * the pipe, or in g_sig_req), and no watcher exists for an app whose
+	 * arming failed, where it could take another app's request. */
+	if ((rc = __drain_arm(a)) != XTC_OK)
 		goto out;
-	memset(&sa, 0, sizeof sa);
-	sa.sa_handler = __drain_sig_handler;
-	(void)sigemptyset(&sa.sa_mask);
-	sa.sa_flags = SA_RESTART;
-	(void)sigaction(SIGTERM, &sa, &g_sig_old_term);
-	(void)sigaction(SIGINT, &sa, &g_sig_old_int);
-	g_sig_app = a;
+	if ((rc = xtc_proc_spawn(a->loop, __drain_watcher, a, NULL,
+	    &wpid)) != XTC_OK) {
+		__drain_disarm();
+		goto out;
+	}
+#if defined(_WIN32)
+	g_sig_watcher = wpid;   /* the handlers wait for g_sig_lock */
+#endif
 	a->sig_armed = 1;
 out:
 	(void)pthread_mutex_unlock(&g_sig_lock);
 	return rc;
-#endif
 }
 
 void
@@ -671,15 +839,11 @@ xtc_app_destroy(xtc_app_t *a)
 {
 	int joined = 1;
 	if (a == NULL) return;
-#if !defined(_WIN32)
 	if (a->sig_armed) {
 		(void)pthread_mutex_lock(&g_sig_lock);
-		(void)sigaction(SIGTERM, &g_sig_old_term, NULL);
-		(void)sigaction(SIGINT, &g_sig_old_int, NULL);
-		g_sig_app = NULL;
+		__drain_disarm();
 		(void)pthread_mutex_unlock(&g_sig_lock);
 	}
-#endif
 	/* Best-effort: if the supervisor is still alive we let the
 	 * caller handle that.  Join with a generous timeout. */
 	if (a->root != NULL &&

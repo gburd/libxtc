@@ -179,7 +179,16 @@ XTC_API int        xtc_app_shutdown(xtc_app_t *app, int64_t drain_ns,
  * is filled before that.  Call after xtc_app_start, before xtc_app_run.
  * xtc_app_destroy restores the previous dispositions.  One app per
  * process at a time: a second call while one is armed returns
- * XTC_E_INVAL.  XTC_E_NOSYS on Windows.
+ * XTC_E_INVAL.
+ *
+ * Windows (2.7; XTC_E_NOSYS before): the triggers are Ctrl-C, Ctrl-Break,
+ * a console close and a system shutdown (SetConsoleCtrlHandler), and the
+ * C runtime's SIGTERM, which only raise() delivers; so any thread, e.g.,
+ * a service's SERVICE_CONTROL_STOP handler, may start the drain with
+ * raise(SIGTERM).  A logoff is not taken.  Windows ends the process
+ * when the handler returns from a console close, or after 5 s: the
+ * handler does not return, so drain_ns + force_ns and the program's own
+ * teardown after xtc_app_run must fit in about 5 s for a close.
  */
 XTC_API int        xtc_app_drain_on_signal(xtc_app_t *app, int64_t drain_ns,
                                            int64_t force_ns,
