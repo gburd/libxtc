@@ -42,23 +42,30 @@
  *	see par_moved), and the futex re-checks the word, so a wake is
  *	never lost.
  *
- *	The contended window.  A poller that sees PAR_PREEMPT_NS between two
- *	clock reads lost its core to another process.  It stops polling, and
- *	it marks the POOL contended until now + contended_ns (`contended_to`,
- *	a deadline, one relaxed atomic word): while that deadline is in the
- *	future every thread of the pool, not just the one that saw the gap,
- *	polls spin_contended_ns instead of spin_ns.  A thread that sleeps
- *	quickly costs the other process little and the kernel runs it soon
- *	after a wake, where one that polls long competes for the core and
- *	loses that credit (davros report 33); on a quiet core the long poll
- *	is what catches the next dispatch without a futex round trip, so the
- *	pool must be able to tell the two apart, and the window is how.
+ *	The contended window, which a caller turns on (contended_ns) and a
+ *	default pool does not use.  A poller that sees PAR_PREEMPT_NS
+ *	between two clock reads lost its core to another process; when a
+ *	second such gap lands inside the arming band after it, the pool is
+ *	marked contended until now + contended_ns (`contended_to`, a
+ *	deadline, one relaxed atomic word), and while that deadline is in
+ *	the future every thread of the pool, not just the one that saw the
+ *	gap, polls spin_contended_ns instead of spin_ns.  A thread that
+ *	sleeps quickly costs the other process little and the kernel runs
+ *	it soon after a wake, where one that polls long competes for the
+ *	core and loses that credit (davros report 33); on a quiet core the
+ *	long poll is what catches the next dispatch without a futex round
+ *	trip, so the pool must be able to tell the two apart, and the
+ *	window is how.  par_preempted says why the trigger needs two gaps
+ *	and a band, and KNOWN_ISSUES why the window is off by default.
  *	A deadline, not a flag, is the whole state: it needs no timer and no
  *	clearing pass, since a read past it is already the uncontended
  *	answer.  Every write is a plain store of a later deadline, so two
  *	threads that see a gap at once cannot lose the window (the later
  *	deadline may be overwritten by an earlier one, which costs at most
- *	the difference).
+ *	the difference).  What keeps those relaxed stores inside the pool's
+ *	lifetime is the JOIN, not the access: xtc_par_destroy panics if a
+ *	dispatch is live, and par_stop joins every worker before par_free
+ *	runs, so no thread is inside par_spin when the memory goes away.
  *
  *	The two machines.  A pool worker is par_worker_step (wait for a
  *	new epoch, read it, join, claim, run, leave) and the caller is
