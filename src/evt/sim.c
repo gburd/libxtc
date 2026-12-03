@@ -26,6 +26,7 @@
 #include <errno.h>
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <fcntl.h>       /* F_DUPFD_CLOEXEC: the sector crash model */
 #include <unistd.h>      /* unlink: the namespace crash model */
 #endif
 #include <time.h>
@@ -1007,6 +1008,8 @@ __xtc_sim_io_wb_synced(int fd)
 #if !defined(_WIN32)
 static uint64_t file_durable(const struct stat *st);
 static int file_crash(void);
+static int sect_on(void);
+static int sect_crash(void);
 
 #define XTC_SIM_NS_MAX 64
 #define XTC_SIM_NS_SAVE_MAX (1u << 20)
@@ -1225,8 +1228,9 @@ xtc_sim_io_ns_crash(void)
 
 	/* Data first, under the names the run left: a file renamed into
 	 * place keeps only what its fsync covered, wherever the undo below
-	 * moves it. */
-	frc = file_crash();
+	 * moves it.  The sector model, when armed, replaces the prefix
+	 * truncation. */
+	frc = sect_on() ? sect_crash() : file_crash();
 	rc = frc == XTC_E_RANGE ? XTC_OK : frc;
 	(void)pthread_mutex_lock(&g_ns_lock);
 	for (k = g_ns_n - 1; k >= 0; k--) {
@@ -1561,10 +1565,425 @@ __xtc_sim_io_path_gen(const char *path)
 	(void)pthread_mutex_unlock(&g_file_lock);
 	return g;
 }
+
+/*
+ * Out-of-order sector crash model (2.7).  The prefix models above lose
+ * everything past a file's last fsync, which is what a log written in
+ * order would see if the device persisted in order.  A real device does
+ * not: of the sectors written since a file's last fsync, a power cut
+ * leaves an arbitrary SUBSET on the medium, each 512-byte sector whole
+ * or not at all, and the rest hold what was there before.  A log reader
+ * that takes the first bad frame for the end of the log can then drop
+ * frames after it that did reach the disk, or accept a hole of zeros.
+ *
+ * While armed (xtc_sim_io_sector_crash_enable, with the write-back model
+ * on), every xtc_aio_pwrite / pwritev and xtc_fs_pwrite records each
+ * 512-byte sector it touches (aligned to the file offset) that is not
+ * already dirty, with its pre-write bytes (zeros past the end of the
+ * file).  A sector written twice keeps its FIRST pre-image: the bytes
+ * the last fsync left.  An xtc_aio fsync / fdatasync of any fd of the
+ * file, or an xtc_fs_fsync / xtc_fs_fdatasync, makes the file's sectors
+ * durable and drops them.  The model keeps a dup of an fd of each dirty file, so
+ * the crash reaches the inode whatever its name and whether or not the
+ * writer still has it open.  The record lives from the arm to the
+ * crash, across simulator runs: a run that starts does not clear it,
+ * or the unsynced sectors of an earlier run would pass for durable.
+ *
+ * At xtc_sim_io_ns_crash each dirty sector (file by file, a file's
+ * sectors in the order they were first written) keeps its new bytes
+ * with probability survive/1000 (a coin from the IO stream) or gets its
+ * pre-image back.  The file's size
+ * becomes the larger of its size at the last fsync and the end of the
+ * last surviving sector (never past its size at the crash), so a
+ * reverted sector past that is cut off and one before it reads its
+ * pre-image (zeros where the file had none).  A real file system that
+ * journals the size can also keep a size past every surviving sector;
+ * this model does not produce that case.
+ *
+ * Bounded: XTC_SIM_SECT_FILES dirty files, XTC_SIM_SECT_MAX dirty
+ * sectors.  A write the model cannot record (a bound, a failed dup or
+ * read) is counted, and the crash applies the model to what it did
+ * record and returns XTC_E_RANGE: never a silent prefix.
+ *
+ * A write or sync made with a raw syscall is invisible to it.  A raw
+ * write is simply not reverted; a raw SYNC is a hazard, because the
+ * model would revert bytes a device kept.  xtc_fs_fsync and
+ * xtc_fs_fdatasync report theirs; xtc_sim_io_sector_reverted says, per
+ * file, how many sectors the last crash reverted, so a test can name the
+ * files a violation involves.
+ */
+#define XTC_SIM_SECT       512
+#define XTC_SIM_SECT_FILES 64
+#define XTC_SIM_SECT_MAX   65536
+
+struct sim_sect_file {
+	dev_t dev;
+	ino_t ino;
+	int used;           /* the slot holds a file */
+	int fd;             /* the model's dup of an fd of it */
+	uint64_t durable;   /* size at the last fsync (or the first write) */
+	uint32_t reverted;  /* the last crash: sectors put back */
+	uint32_t dirty;     /* the last crash: sectors it decided */
+};
+struct sim_sect {
+	uint64_t sec;       /* sector number in its file */
+	int file;           /* index in g_sect_file */
+};
+static struct sim_sect_file g_sect_file[XTC_SIM_SECT_FILES];
+static struct sim_sect g_sect[XTC_SIM_SECT_MAX];
+/* An open-addressed index of g_sect by (file, sector): entry + 1, 0 for
+ * an empty slot.  Twice the bound, so a probe ends soon. */
+#define XTC_SIM_SECT_HASH (2 * XTC_SIM_SECT_MAX)
+static int g_sect_hash[XTC_SIM_SECT_HASH];
+static unsigned char *g_sect_pre;   /* XTC_SIM_SECT_MAX pre-images */
+static int g_sect_n;
+static int g_sect_lost;             /* writes past a bound */
+static int g_sect_on;
+static unsigned g_sect_survive;     /* per 1000 */
+static struct sim_sect_file g_sect_last[XTC_SIM_SECT_FILES];
+static int g_sect_last_n;           /* files the last crash decided */
+static pthread_mutex_t g_sect_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int
+sect_on(void)
+{
+	return xtc_atomic_load_i32(&g_sect_on, xtc_mo_acquire) &&
+	    file_wb_on();
+}
+
+/* Drop every dirty sector and the dups (the lock held). */
+static void
+sect_clear_locked(void)
+{
+	int k;
+	for (k = 0; k < XTC_SIM_SECT_FILES; k++) {
+		if (g_sect_file[k].used)
+			(void)close(g_sect_file[k].fd);
+		memset(&g_sect_file[k], 0, sizeof g_sect_file[k]);
+	}
+	g_sect_n = 0;
+	g_sect_lost = 0;
+	memset(g_sect_hash, 0, sizeof g_sect_hash);
+}
+
+/* PUBLIC: int xtc_sim_io_sector_crash_enable __P((int, unsigned)); */
+int
+xtc_sim_io_sector_crash_enable(int on, unsigned survive_per_1000)
+{
+	int rc = XTC_OK;
+
+	(void)pthread_mutex_lock(&g_sect_lock);
+	sect_clear_locked();
+	g_sect_last_n = 0;
+	/* Sector-aligned, so a pre-image read through an O_DIRECT fd's dup
+	 * meets the device's alignment. */
+	if (on && g_sect_pre == NULL)
+		rc = __os_aligned_alloc(4096,
+		    (size_t)XTC_SIM_SECT_MAX * XTC_SIM_SECT,
+		    (void **)&g_sect_pre);
+	if (!on && g_sect_pre != NULL) {
+		__os_aligned_free(g_sect_pre);
+		g_sect_pre = NULL;
+	}
+	g_sect_survive = survive_per_1000 > 1000 ? 1000 : survive_per_1000;
+	xtc_atomic_store_i32(&g_sect_on, on && rc == XTC_OK ? 1 : 0,
+	    xtc_mo_release);
+	(void)pthread_mutex_unlock(&g_sect_lock);
+	return rc;
+}
+
+/* The slot of st's file, made (with a dup of fd) when add is set; -1
+ * when the file is not tracked or the table is full. */
+static int
+sect_file_locked(int fd, const struct stat *st, int add)
+{
+	int k, free_k = -1;
+	struct sim_sect_file *f;
+
+	for (k = 0; k < XTC_SIM_SECT_FILES; k++) {
+		f = &g_sect_file[k];
+		if (f->used && f->dev == st->st_dev && f->ino == st->st_ino)
+			return k;
+		if (free_k < 0 && !f->used)
+			free_k = k;
+	}
+	if (!add || free_k < 0)
+		return -1;
+	f = &g_sect_file[free_k];
+	if ((f->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0) /* XTC_BLOCKING_OK: dup */
+		return -1;
+	f->used = 1;
+	f->dev = st->st_dev;
+	f->ino = st->st_ino;
+	f->durable = (uint64_t)st->st_size;
+	return free_k;
+}
+
+static uint32_t
+sect_hash(int file, uint64_t sec)
+{
+	uint64_t h = (sec + (uint64_t)file * 0x100000001B3ull) *
+	    0x9E3779B97F4A7C15ull;
+	return (uint32_t)(h >> 40) & (XTC_SIM_SECT_HASH - 1);
+}
+
+/* The index of a dirty sector, or -1; *slot is where it is or would go
+ * in the index. */
+static int
+sect_find_locked(int file, uint64_t sec, uint32_t *slot)
+{
+	uint32_t h = sect_hash(file, sec);
+	int e;
+
+	while ((e = g_sect_hash[h]) != 0) {
+		if (g_sect[e - 1].file == file && g_sect[e - 1].sec == sec)
+			break;
+		h = (h + 1) & (XTC_SIM_SECT_HASH - 1);
+	}
+	*slot = h;
+	return e - 1;
+}
+
+static void
+sect_reindex_locked(void)
+{
+	uint32_t slot;
+	int k;
+
+	memset(g_sect_hash, 0, sizeof g_sect_hash);
+	for (k = 0; k < g_sect_n; k++) {
+		(void)sect_find_locked(g_sect[k].file, g_sect[k].sec, &slot);
+		g_sect_hash[slot] = k + 1;
+	}
+}
+
+/*
+ * PUBLIC: void __xtc_sim_io_sect_before __P((int, uint64_t, uint64_t));
+ *
+ * io_sim.c or xtc_fs_pwrite is about to write [off, off + len) of fd:
+ * record the sectors that write dirties, with their bytes now.
+ */
+void
+__xtc_sim_io_sect_before(int fd, uint64_t off, uint64_t len)
+{
+	struct stat st;
+	uint64_t sec, end;
+	unsigned char *pre;
+	ssize_t got;
+	uint32_t slot;
+	int file, k;
+
+	if (len == 0 || !sect_on() || fstat(fd, &st) != 0 ||
+	    !S_ISREG(st.st_mode))
+		return;
+	(void)pthread_mutex_lock(&g_sect_lock);
+	if ((file = sect_file_locked(fd, &st, 1)) < 0) {
+		g_sect_lost++;
+		(void)pthread_mutex_unlock(&g_sect_lock);
+		return;
+	}
+	end = (off + len + XTC_SIM_SECT - 1) / XTC_SIM_SECT;
+	for (sec = off / XTC_SIM_SECT; sec < end; sec++) {
+		if ((k = sect_find_locked(file, sec, &slot)) >= 0) {
+#if XTC_DST_BUG(XTC_DST_BUG_SECT_NEWEST_PRE)
+			(void)pread(g_sect_file[file].fd, g_sect_pre +
+			    (size_t)k * XTC_SIM_SECT, XTC_SIM_SECT,
+			    (off_t)(sec * XTC_SIM_SECT)); /* XTC_BLOCKING_OK: sim */
+#endif
+			continue;
+		}
+		if (g_sect_n >= XTC_SIM_SECT_MAX) {
+			g_sect_lost++;
+			break;
+		}
+		pre = g_sect_pre + (size_t)g_sect_n * XTC_SIM_SECT;
+		memset(pre, 0, XTC_SIM_SECT);
+		got = pread(g_sect_file[file].fd, pre, XTC_SIM_SECT,
+		    (off_t)(sec * XTC_SIM_SECT));  /* XTC_BLOCKING_OK: sim */
+		if (got < 0) {
+			g_sect_lost++;
+			continue;
+		}
+		g_sect[g_sect_n].sec = sec;
+		g_sect[g_sect_n].file = file;
+		g_sect_hash[slot] = ++g_sect_n;
+	}
+	(void)pthread_mutex_unlock(&g_sect_lock);
+}
+
+/*
+ * PUBLIC: void __xtc_sim_io_sect_synced __P((int));
+ *
+ * A successful fsync / fdatasync of fd: its file's dirty sectors are on
+ * the medium.
+ */
+void
+__xtc_sim_io_sect_synced(int fd)
+{
+	struct stat st;
+	int file, k, n;
+
+	if (!sect_on() || fstat(fd, &st) != 0)
+		return;
+	(void)pthread_mutex_lock(&g_sect_lock);
+	if ((file = sect_file_locked(fd, &st, 0)) >= 0) {
+		for (k = 0, n = 0; k < g_sect_n; k++) {
+			if (g_sect[k].file == file)
+				continue;
+			if (n != k) {
+				g_sect[n] = g_sect[k];
+				memcpy(g_sect_pre + (size_t)n * XTC_SIM_SECT,
+				    g_sect_pre + (size_t)k * XTC_SIM_SECT,
+				    XTC_SIM_SECT);
+			}
+			n++;
+		}
+		g_sect_n = n;
+		sect_reindex_locked();
+		(void)close(g_sect_file[file].fd);
+		memset(&g_sect_file[file], 0, sizeof g_sect_file[file]);
+	}
+	(void)pthread_mutex_unlock(&g_sect_lock);
+}
+
+/* Decide and apply one file's sectors (the lock held).  0, or -1 if a
+ * write or truncate failed. */
+static int
+sect_crash_file_locked(int file)
+{
+	struct sim_sect_file *f = &g_sect_file[file];
+	unsigned char *keep;
+	struct stat st;
+	uint64_t size, newsz, end;
+	int k, rc = 0;
+
+	if (fstat(f->fd, &st) != 0)
+		return -1;
+	size = (uint64_t)st.st_size;
+	newsz = f->durable < size ? f->durable : size;
+	for (k = 0; k < g_sect_n; k++) {
+		if (g_sect[k].file != file)
+			continue;
+		f->dirty++;
+		/* Survives: keep the new bytes, and mark the entry so the
+		 * revert pass below skips it. */
+		if (__xtc_sim_rng_range(XTC_SIM_RNG_IO, 1000) <
+		    (uint64_t)g_sect_survive) {
+			end = (g_sect[k].sec + 1) * XTC_SIM_SECT;
+			if (end > size)
+				end = size;
+			if (end > newsz)
+				newsz = end;
+			g_sect[k].file = -1 - file;     /* kept */
+			continue;
+		}
+		f->reverted++;
+	}
+	/* Put the reverted sectors back, then cut the size. */
+	for (k = 0; k < g_sect_n; k++) {
+		if (g_sect[k].file != file)
+			continue;
+		end = g_sect[k].sec * XTC_SIM_SECT;
+		if (end >= newsz)
+			continue;
+		keep = g_sect_pre + (size_t)k * XTC_SIM_SECT;
+		if (pwrite(f->fd, keep, (size_t)(newsz - end < XTC_SIM_SECT ?
+		    newsz - end : XTC_SIM_SECT), (off_t)end) < 0) /* XTC_BLOCKING_OK: sim */
+			rc = -1;
+	}
+	if (newsz < size && ftruncate(f->fd, (off_t)newsz) != 0)
+		rc = -1;
+	return rc;
+}
+
+/* The crash, for data, with the sector model armed: see above.  XTC_OK,
+ * XTC_E_IO if an undo failed, XTC_E_RANGE if a write went unrecorded. */
+static int
+sect_crash(void)
+{
+	int k, rc = XTC_OK;
+
+	(void)pthread_mutex_lock(&g_sect_lock);
+	g_sect_last_n = 0;
+	for (k = 0; k < XTC_SIM_SECT_FILES; k++) {
+		if (!g_sect_file[k].used)
+			continue;
+		if (sect_crash_file_locked(k) != 0)
+			rc = XTC_E_IO;
+		g_sect_last[g_sect_last_n++] = g_sect_file[k];
+	}
+	if (rc == XTC_OK && g_sect_lost != 0)
+		rc = XTC_E_RANGE;
+	sect_clear_locked();
+	(void)pthread_mutex_unlock(&g_sect_lock);
+	return rc;
+}
+
+/*
+ * PUBLIC: int xtc_sim_io_sector_reverted __P((const char *, unsigned *));
+ *
+ * What the last crash did to path's file: the sectors it reverted, and in
+ * *dirty (if not NULL) the dirty sectors it decided.  0 and *dirty 0 for
+ * a file it did not touch or a path that does not exist.
+ */
+int
+xtc_sim_io_sector_reverted(const char *path, unsigned *dirty)
+{
+	struct stat st;
+	int k, rev = 0;
+
+	if (dirty != NULL)
+		*dirty = 0;
+	if (path == NULL || lstat(path, &st) != 0)
+		return 0;
+	(void)pthread_mutex_lock(&g_sect_lock);
+	for (k = 0; k < g_sect_last_n; k++) {
+		if (g_sect_last[k].dev != st.st_dev ||
+		    g_sect_last[k].ino != st.st_ino)
+			continue;
+		rev = (int)g_sect_last[k].reverted;
+		if (dirty != NULL)
+			*dirty = g_sect_last[k].dirty;
+		break;
+	}
+	(void)pthread_mutex_unlock(&g_sect_lock);
+	return rev;
+}
 #else /* _WIN32: the sim I/O backend is POSIX-only */
 static void
 file_reset(void)
 {
+}
+
+int
+xtc_sim_io_sector_crash_enable(int on, unsigned survive_per_1000)
+{
+	(void)on;
+	(void)survive_per_1000;
+	return XTC_OK;
+}
+
+void
+__xtc_sim_io_sect_before(int fd, uint64_t off, uint64_t len)
+{
+	(void)fd;
+	(void)off;
+	(void)len;
+}
+
+void
+__xtc_sim_io_sect_synced(int fd)
+{
+	(void)fd;
+}
+
+int
+xtc_sim_io_sector_reverted(const char *path, unsigned *dirty)
+{
+	(void)path;
+	if (dirty != NULL)
+		*dirty = 0;
+	return 0;
 }
 
 void

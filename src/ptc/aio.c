@@ -171,13 +171,18 @@ aio_blk_fn(void *arg)
 		    (off_t)b->off);                               /* XTC_BLOCKING_OK: offloaded */
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_FSYNC:
-		return fsync(b->fd) == 0 ? 0 : -errno;
 	case XTC_AIO_FDATASYNC:
+		/* The sector crash model must see a sync made off a loop too,
+		 * or its crash reverts bytes this sync made durable. */
 #if defined(__APPLE__)
-		return fsync(b->fd) == 0 ? 0 : -errno;   /* macOS has no fdatasync */
+		n = fsync(b->fd);                         /* macOS has no fdatasync */
 #else
-		return fdatasync(b->fd) == 0 ? 0 : -errno;
+		n = b->op == XTC_AIO_FSYNC ? fsync(b->fd) : fdatasync(b->fd);
 #endif
+		if (n != 0)
+			return -errno;
+		__xtc_sim_io_sect_synced(b->fd);
+		return 0;
 	default:
 		return -EINVAL;
 	}

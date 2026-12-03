@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd November 24, 2026
+.Dd December 3, 2026
 .Dt XTC_SIM 3
 .Os
 .Sh NAME
@@ -41,6 +41,8 @@
 .Nm xtc_sim_io_ns_enable ,
 .Nm xtc_sim_io_ns_crash ,
 .Nm xtc_sim_io_ns_eio_applied_enable ,
+.Nm xtc_sim_io_sector_crash_enable ,
+.Nm xtc_sim_io_sector_reverted ,
 .Nm xtc_sim_partition_set ,
 .Nm xtc_sim_partition_isolate ,
 .Nm xtc_sim_partition_clear ,
@@ -142,6 +144,10 @@ pkg-config
 .Fn xtc_sim_io_ns_crash "void"
 .Ft void
 .Fn xtc_sim_io_ns_eio_applied_enable "unsigned pct_per_1000"
+.Ft int
+.Fn xtc_sim_io_sector_crash_enable "int on" "unsigned survive_per_1000"
+.Ft int
+.Fn xtc_sim_io_sector_reverted "const char *path" "unsigned *dirty"
 .Ft void
 .Fn xtc_sim_partition_set "int src_loop_id" "int dst_loop_id" "int blocked"
 .Ft void
@@ -451,6 +457,60 @@ also truncates every file opened through
 to what its last fsync covered, under whatever name it has then, so a
 file renamed into place without a data fsync comes back short.
 .Pp
+.Fn xtc_sim_io_sector_crash_enable
+(2.7) replaces that prefix with what a device can leave after a power
+cut: of the 512-byte sectors (aligned to the file offset) written since
+a file's last fsync, an arbitrary subset, each sector whole or not at
+all.
+It needs the write-back model armed
+.Pq Fn xtc_sim_io_wb_enable ;
+the namespace model is optional.
+While armed, every
+.Fn xtc_aio_pwrite ,
+.Fn xtc_aio_pwritev
+and
+.Fn xtc_fs_pwrite
+records the sectors it dirties with their old bytes (a sector written
+twice keeps the oldest, the bytes the last fsync left), and an
+.Fn xtc_aio_fsync ,
+.Fn xtc_aio_fdatasync ,
+.Fn xtc_fs_fsync
+or
+.Fn xtc_fs_fdatasync
+of the file drops its record.
+.Fn xtc_sim_io_ns_crash
+then keeps each recorded sector with probability
+.Fa survive_per_1000
+/ 1000, on a coin seeded from the run (the same seed gives the same
+image), and puts the old bytes of the others back, zeros where the file
+had none.
+The file's size becomes the larger of its size at the last fsync and the
+end of its last surviving sector.
+1000 keeps every sector, 0 reverts every one, and
+.Fa on
+0 disarms the model.
+Arming and crashing empty the record; a simulator run starting does not.
+It records at most 64 files and 65536 sectors; past that the crash
+still applies the model to what it recorded and returns
+.Dv XTC_E_RANGE .
+Arming allocates 32 MiB for the old bytes and returns
+.Dv XTC_OK
+or
+.Dv XTC_E_NOMEM .
+A write or sync made with a raw system call is not seen: a raw sync can
+make the crash revert bytes a device would have kept.
+.Fn xtc_sim_io_sector_reverted
+returns how many sectors of
+.Fa path Ns 's
+file the last crash reverted, and stores in
+.Fa dirty ,
+when it is not
+.Dv NULL ,
+how many it decided; both are 0 for a file it did not touch.
+POSIX sim builds only: on Windows both are no-ops that return
+.Dv XTC_OK
+and 0.
+.Pp
 .Fn xtc_sim_partition_set ,
 .Fn xtc_sim_partition_isolate
 and
@@ -607,3 +667,6 @@ were added, in xtc 2.2.
 The namespace fault model
 .Pq Fn xtc_sim_io_ns_enable , Fn xtc_sim_io_ns_crash , Fn xtc_sim_io_ns_eio_applied_enable
 appeared in xtc 2.4.
+The sector crash model
+.Pq Fn xtc_sim_io_sector_crash_enable , Fn xtc_sim_io_sector_reverted
+appeared in xtc 2.7.

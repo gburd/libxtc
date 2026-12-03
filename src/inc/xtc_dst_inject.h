@@ -872,4 +872,13 @@
  */
 #define XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER 217
 
+/*
+ * 220 SECT_NEWEST_PRE: the sector crash model re-reads a dirty sector's
+ * pre-image on every write instead of keeping the first, so a sector
+ * written twice since its last fsync reverts to the FIRST unsynced write
+ * rather than the durable bytes: a crash image no device produces
+ * (test_sim_sector_crash: "reverted to bytes that were never durable").
+ */
+#define XTC_DST_BUG_SECT_NEWEST_PRE 220
+
 #endif /* XTC_DST_INJECT_H */

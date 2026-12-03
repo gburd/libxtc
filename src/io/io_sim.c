@@ -595,6 +595,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		 * missing tail bytes as whatever was on disk (latent bad data
 		 * a checksum on read-back must catch). */
 		int persist = __xtc_sim_io_torn_prefix((int)a->len);
+		__xtc_sim_io_sect_before(a->fd, a->off, (uint64_t)persist);
 		n = pwrite(a->fd, a->buf, (size_t)persist, (off_t)a->off); /* XTC_BLOCKING_OK: sim inline file op */
 		if (n > 0)
 			__xtc_sim_io_wb_wrote(a->fd, a->off + (uint64_t)n);
@@ -629,6 +630,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 			__xtc_sim_io_wb_synced(a->fd);
 			__xtc_sim_io_file_synced(a->fd);
 			__xtc_sim_io_ns_synced(a->fd);
+			__xtc_sim_io_sect_synced(a->fd);
 		}
 		break;
 	case XTC_AIO_PREADV:
@@ -636,13 +638,20 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		    (off_t)a->off);  /* XTC_BLOCKING_OK: sim inline file op */
 		res = n < 0 ? -errno : (int)n;
 		break;
-	case XTC_AIO_PWRITEV:
+	case XTC_AIO_PWRITEV: {
+		const struct iovec *v = (const struct iovec *)a->iov;
+		uint64_t tot = 0;
+		int i;
+		for (i = 0; i < a->iovcnt; i++)
+			tot += (uint64_t)v[i].iov_len;
+		__xtc_sim_io_sect_before(a->fd, a->off, tot);
 		n = pwritev(a->fd, (const struct iovec *)a->iov, a->iovcnt,
 		    (off_t)a->off); /* XTC_BLOCKING_OK: sim inline file op */
 		res = n < 0 ? -errno : (int)n;
 		if (n > 0)
 			__xtc_sim_io_file_wrote(a->fd, a->off + (uint64_t)n);
 		break;
+	}
 	default:
 		return XTC_E_INVAL;
 	}

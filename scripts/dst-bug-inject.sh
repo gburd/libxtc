@@ -180,6 +180,7 @@ write_cases() {
 		"205;test_sim_preadn;0;1;FAIL BYTES: [0-9]+ request\\(s\\) hold the bytes of another request.s block" \
 		"108;test_sim_aiofs;0;1;FAIL DURABLE: w[0-9]+\\.[0-9]+ holds 0" \
 		"109;test_sim_aiofs;0;1;FAIL DURABLE: (w[0-9]+\\.[0-9]+ holds 0|writer [0-9]+ acked)" \
+		"220;test_sim_sector_crash;0;1;WHOLE: sector [0-9]+ reverted to bytes that were never durable" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		"91;test_sim_sqlxtc_reopen;1;1;RENAMEGAP: after a crash in ALTER TABLE r RENAME" \
 		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
@@ -291,6 +292,10 @@ write_cases() {
 #               second one to confirm -> a window costs its whole length of
 #               short polls, so one stray gap on an idle host must not buy
 #               one (it cost 14% of idle runs 16% of their throughput)
+# 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
+#               pre-image, not its first -> a sector written twice since
+#               its fsync reverts to the first unsynced write, bytes that
+#               were never durable (test_sim_sector_crash: WHOLE)
 # 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
 #               gauge's raw integer, ignoring xtc_metrics_set_scale's
 #               factor -> a scrape reads what the metric's unit says
