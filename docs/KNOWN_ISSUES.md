@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.11): `--enable-shared` links on illumos
+
+`configure --enable-shared` built `libxtc.a` on illumos and then failed
+to link `libxtc.so`.  The link line handed the illumos link-editor (what
+gcc drives there) GNU ld's `--version-script`, which it rejects, and the
+x86-64 preemption trampoline's bare `call xtc_yield` became a PC32 text
+relocation that the `-z text` link refuses.  The trampoline now calls
+`xtc_yield@PLT` (the same bytes and relocation on Linux), and on illumos
+configure links with `-h` and a version 2 mapfile (`-M`), which the
+build writes from `dist/libxtc.map` and the objects' symbols
+(`dist/libxtc_mapfile.awk`).  The shared library exports the same
+761 symbols on the same version node as the Linux build.
+`test/m0/test_symbols.sh` uses `gnm` and `greadelf` where the system
+tools take no GNU options, so its shared-library checks run on illumos
+too.
+
+---
 ## FIXED (2.1.11): the crash dump survives several threads faulting at once
 
 Backported from 2.7.0 (davros, report 37).  `xtc_crash_handler_install`'s

@@ -76,6 +76,7 @@ VERSION_SCRIPT      = $(srcdir)/libxtc.map
 SHLIB_LDFLAGS       = @XTC_SHLIB_LDFLAGS@
 SHARED_LIB_DEPS     = @XTC_SHLIB_DEPS@
 XTC_SHLIB_STYLE     = @XTC_SHLIB_STYLE@
+AWK                 = @AWK@
 
 # USDT probes (configure --enable-dtrace; see xtc_usdt(3)).  With
 # probes off all three are empty and no rule below runs.  XTC_PROBES_HDR
@@ -620,6 +621,13 @@ libxtc.exp: $(STATIC_LIB)
 	nm -gj $(STATIC_LIB) 2>/dev/null | \
 		grep -E '^_xtc_|^___xtc_(proc_recovery_slot|recovery_prep|recovery_ctx|recovery_result)$$' | \
 		sort -u > $@
+
+# illumos mapfile: dist/libxtc.map with each glob expanded into the names
+# the objects define, since the illumos link-editor takes no glob (see
+# dist/libxtc_mapfile.awk).  Only referenced when configure chose it.
+libxtc.mapfile: $(LIB_OBJS) $(XTC_PROBES_OBJ) $(VERSION_SCRIPT) $(srcdir)/libxtc_mapfile.awk
+	nm -P -g $(LIB_OBJS) $(XTC_PROBES_OBJ) > libxtc.syms
+	$(AWK) -f $(srcdir)/libxtc_mapfile.awk libxtc.syms $(VERSION_SCRIPT) > $@
 
 tls_openssl.o: $(srcdir)/../src/io/tls_openssl.c $(srcdir)/../src/inc/xtc_tls.h $(srcdir)/../src/io/tls_common.h xtc_config.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_openssl.c
@@ -2467,7 +2475,7 @@ clean:
 	$(RM) soak_mem_bound continuous_batching bench_continuous_batching mandel hetero usdt_convoy
 	$(RM) $(FUZZ_BINS)
 	$(RM) $(SHARED_LIB_REAL) $(SHARED_LIB_SONAME) $(SHARED_LIB_LINKNAME)
-	$(RM) libxtc.exp xtc_probes.o xtc_probes_dtrace.h
+	$(RM) libxtc.exp libxtc.mapfile libxtc.syms xtc_probes.o xtc_probes_dtrace.h
 	rm -rf *.dSYM
 
 distclean: clean

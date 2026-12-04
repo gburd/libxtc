@@ -539,6 +539,20 @@ case "$host_os" in
     xtc_shlib_ldflags='-dynamiclib -fPIC -install_name $(libdir)/libxtc.$(XTC_VERSION_MAJOR).dylib -compatibility_version $(XTC_VERSION_MAJOR).0 -current_version $(XTC_VERSION_FULL) -Wl,-exported_symbols_list,libxtc.exp'
     xtc_shlib_style='darwin'
     ;;
+  *solaris*|*illumos*)
+    # The illumos link-editor (what gcc drives there; it ignores
+    # -fuse-ld) rejects --version-script and reads a version 2 mapfile
+    # instead.  The mapfile cannot hold a glob, so libxtc.mapfile is
+    # generated from dist/libxtc.map and the objects' symbols at build
+    # time (dist/libxtc_mapfile.awk), and the exported set and its
+    # version nodes stay the ELF build's.
+    xtc_shlib_linkname='libxtc.so'
+    xtc_shlib_soname='libxtc.so.$(XTC_VERSION_MAJOR)'
+    xtc_shlib_real='libxtc.so.$(XTC_VERSION_FULL)'
+    xtc_shlib_deps='$(LIB_OBJS) libxtc.mapfile'
+    xtc_shlib_ldflags='-shared -fPIC -Wl,-h,libxtc.so.$(XTC_VERSION_MAJOR) -Wl,-M,libxtc.mapfile'
+    xtc_shlib_style='elf'
+    ;;
   *)
     xtc_shlib_linkname='libxtc.so'
     xtc_shlib_soname='libxtc.so.$(XTC_VERSION_MAJOR)'
