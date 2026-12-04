@@ -6,6 +6,24 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): `xtc_rcu_synchronize` sleeps as soon as its spin ends
+
+A thread's `xtc_rcu_synchronize` behind a slow reader spins for 50 us
+and then sleeps until the reader wakes it.  When the 50 us ran out it
+yielded the CPU once more before it slept, and on a CPU busy with other
+runnable threads that yield could last a whole scheduler quantum: 94 ms
+under FreeBSD's ULE.  A reader that left meanwhile found no sleeping
+writer to wake, so the call returned up to a quantum after the reader
+left.  2.7 sleeps as soon as the spin ends.  On FreeBSD 15.1 in a 2-CPU
+cpuset, with 8 threads running short read sides beside the writer, the
+call returned more than 50 ms (up to 128 ms) after the reader left in
+13 of 20 runs; with the fix it returned within 6 us in all 20.  A woken writer on a host
+with every CPU busy can still wait a time slice before it runs, which
+is the scheduler's doing, so `test/m13/test_rcu` `/synchronize_parks`
+no longer runs more threads than there are CPUs: it failed 42 of 60
+runs in that cpuset and 4 of 60 on all 8 CPUs, and now passes 60 of 60
+on each.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on

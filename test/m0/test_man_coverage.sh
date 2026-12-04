@@ -1,18 +1,38 @@
 #!/bin/sh
 # test/m0/test_man_coverage.sh -- D4
-# Every PUBLIC function across the installed public header set must be
-# documented (mentioned as an .Nm alias or .Fn entry) in some man3 page.
+# Every exported function has a man page: its own page, an alias page,
+# or an entry in some page's NAME section.
 #
-# This scans the FULL public surface, not just the umbrella xtc.h, so a
-# subsystem that has a page but omits some of its entry points is
-# caught.  Man pages are per-subsystem (named after their first
-# function) with .Nm aliases for the rest, so the contract is
-# "mentioned in some page", not "has its own <name>.3 file".
+# "Exported" is read mechanically, never from a hand-kept list: every
+# XTC_API function declared in the installed header set (LIB_HDRS_PUBLIC
+# in dist/Makefile.in), which is the set dist/libxtc.map's xtc_* glob
+# exports.  It is cross-checked against the names the map lists and,
+# when XTC_BUILD_DIR holds a libxtc.a, against the archive's exported
+# xtc_* text symbols, so a declaration this scan misses fails the gate
+# instead of going unchecked.  The scan once read only PUBLIC: markers,
+# and the headers that declare their surface with XTC_API alone
+# (xtc_fs.h, xtc_batch.h, xtc_sched.h, half of xtc_proc.h) went
+# unchecked: it saw 764 of the 933 exported functions.
+#
+# "A man page" means what man(1) and man -k find, so a .Fn mention in
+# another function's prose does not count.  Pages are per-subsystem
+# (named after their first function) with the rest of the subsystem in
+# NAME, so the contract is "named by some page", not "has its own .3".
+# The map also exports __xtc_recovery_* and __xtc_proc_recovery_slot;
+# they are left out on purpose: they exist only for the
+# xtc_proc_recovery_arm() macro to expand to and are not documented API.
 set -eu
+# sort and comm must agree on collation (see test/dist/test_api_reach.sh).
+LC_ALL=C
+export LC_ALL
 : "${XTC_SRC_DIR:?}"
 
 INC="$XTC_SRC_DIR/src/inc"
 MANDIR="$XTC_SRC_DIR/man/man3"
+MAP="$XTC_SRC_DIR/dist/libxtc.map"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/xtc-d4.XXXXXX")
+trap 'rm -f "$tmp"/*; rmdir "$tmp"' EXIT
 
 # The installed public header set, as enumerated by LIB_HDRS_PUBLIC in
 # the build.  Fall back to xtc.h + all xtc_*.h if the Makefile is
@@ -34,49 +54,102 @@ if [ -z "$hdrs" ]; then
 	hdrs="xtc.h $(cd "$INC" && ls xtc_*.h 2>/dev/null)"
 fi
 
-# Extract PUBLIC function names.  The umbrella xtc.h declares its
-# version/error functions with plain prototypes (no PUBLIC: marker), so
-# scan it for prototypes too; every other header uses PUBLIC: markers.
-funcs=""
+# Every XTC_API declaration, joined across lines up to its ';' or '{',
+# with comments stripped first (a comment may quote a prototype).  The
+# function is the first xtc_ identifier followed by '(': a return type
+# never has one, and a function-pointer parameter comes after the name.
 for h in $hdrs; do
 	[ -f "$INC/$h" ] || continue
-	m=$(grep -oE 'PUBLIC:[^;]*[ *]xtc_[A-Za-z0-9_]+ __P' "$INC/$h" 2>/dev/null |
-	    sed -E 's/.*[ *](xtc_[A-Za-z0-9_]+) __P/\1/')
-	if [ "$h" = "xtc.h" ]; then
-		m="$m $(grep -oE '^[A-Za-z_].*[ *]xtc_[A-Za-z0-9_]+\(' "$INC/$h" 2>/dev/null |
-		    grep -oE 'xtc_[A-Za-z0-9_]+\(' | sed 's/(//')"
-	fi
-	funcs="$funcs $m"
-done
-funcs=$(echo "$funcs" | tr ' ' '\n' | grep -E '^xtc_' | sort -u)
-
-if [ -z "$funcs" ]; then
-	echo "  [D4] FAIL: no PUBLIC functions extracted from headers" >&2
+	awk '
+		{ line = $0 }
+		inblock {
+			if (line ~ /\*\//) { sub(/.*\*\//, "", line); inblock = 0 }
+			else next
+		}
+		{
+			sub(/\/\/.*/, "", line)
+			while (line ~ /\/\*.*\*\//) sub(/\/\*.*\*\//, "", line)
+			if (line ~ /\/\*/) { sub(/\/\*.*/, "", line); inblock = 1 }
+		}
+		buf == "" && line !~ /^[ \t]*XTC_API[ \t]/ { next }
+		{ buf = buf " " line }
+		buf ~ /[;{]/ { print buf; buf = "" }
+	' "$INC/$h"
+done >"$tmp/decls"
+awk '{
+	if (match($0, /(^|[^A-Za-z0-9_])xtc_[A-Za-z0-9_]+[ \t]*\(/)) {
+		s = substr($0, RSTART, RLENGTH)
+		sub(/^[^x]*/, "", s)
+		sub(/[ \t]*\($/, "", s)
+		print s
+	}
+}' "$tmp/decls" | sort -u >"$tmp/funcs"
+n=$(grep -c . "$tmp/funcs" || true)
+if [ "$n" -eq 0 ]; then
+	echo "  [D4] FAIL: no XTC_API functions extracted from the headers" >&2
 	exit 1
 fi
 
-allman=$(cat "$MANDIR"/*.3 2>/dev/null)
-if [ -z "$allman" ]; then
+# Cross-check 1: every xtc_ name the version script lists by name (the
+# XTC_2.N nodes; XTC_2.0 is a glob) must be a function this scan found.
+awk '
+	/^XTC_[0-9.]+[ \t]*\{/ { node = 1 }
+	node && /global:/ { glob = 1; next }
+	node && /local:/ { glob = 0 }
+	/^\}/ { node = 0; glob = 0 }
+	glob { gsub(/[ \t;]/, ""); if ($0 ~ /^xtc_[A-Za-z0-9_]+$/) print }
+' "$MAP" | sort -u >"$tmp/map"
+bad=$(comm -23 "$tmp/map" "$tmp/funcs" | tr '\n' ' ')
+if [ -n "$bad" ]; then
+	echo "  [D4] FAIL: dist/libxtc.map names functions no installed" \
+	    "header declares with XTC_API: $bad" >&2
+	exit 1
+fi
+
+# Cross-check 2: the built archive's exported xtc_* text symbols, when
+# there is one (the gate also runs from a bare source tree).  nm -gP is
+# the portable form, and Mach-O prefixes '_' (see test_api_reach.sh).  A
+# function compiled out of this configuration is only in the headers,
+# which is fine; one in the archive that no header declares is not.
+lib=${XTC_BUILD_DIR:+$XTC_BUILD_DIR/libxtc.a}
+if [ -n "$lib" ] && [ -f "$lib" ] && command -v nm >/dev/null 2>&1; then
+	nm -gP "$lib" 2>/dev/null |
+	    awk '$2 == "T" { s = $1; sub(/^_/, "", s); if (s ~ /^xtc_/) print s }' |
+	    sort -u >"$tmp/nm"
+	bad=$(comm -23 "$tmp/nm" "$tmp/funcs" | tr '\n' ' ')
+	if [ -n "$bad" ]; then
+		echo "  [D4] FAIL: libxtc.a exports functions this scan did not" \
+		    "find declared with XTC_API: $bad" >&2
+		exit 1
+	fi
+	arch="checked against libxtc.a"
+else
+	arch="no libxtc.a to check against"
+fi
+
+# The names man(1) finds: each page's own name, and every name in a
+# NAME section (mdoc .Nm lines, or a man(7) page's NAME text).
+for m in "$MANDIR"/*.3; do
+	basename "$m" .3
+	awk '
+		/^\.S[Hh][ \t]+NAME/ { g = 1; next }
+		/^\.S[Hh][ \t]/ { g = 0 }
+		g && /^\.Nm[ \t]/ { print $2; next }
+		g && !/^\./ { sub(/\\-.*/, ""); gsub(/,/, " "); print }
+	' "$m"
+done | tr -s ' \t' '\n' | grep -E '^xtc_' | sort -u >"$tmp/named"
+if [ ! -s "$tmp/named" ]; then
 	echo "  [D4] FAIL: no man3 pages found in $MANDIR" >&2
 	exit 1
 fi
 
-missing=""
-n=0
-for f in $funcs; do
-	n=$((n + 1))
-	# Documented if it appears as a whole-word .Nm/.Fn token in a page.
-	if ! printf '%s\n' "$allman" |
-	    grep -qE "(\.Nm|\.Fn)[ 	]+$f( |,|\$|\")"; then
-		missing="$missing $f"
-	fi
-done
-
+missing=$(comm -23 "$tmp/funcs" "$tmp/named" | tr '\n' ' ')
 if [ -n "$missing" ]; then
-	echo "  [D4] FAIL: PUBLIC functions with no man3 mention:$missing" >&2
+	echo "  [D4] FAIL: exported functions no man3 page names (add each" \
+	    "to a page's NAME, or give it a page): $missing" >&2
 	exit 1
 fi
-echo "  [D4] OK: $n public functions across the installed headers, all mentioned in man3"
+echo "  [D4] OK: $n exported functions ($arch), each named by a man3 page"
 
 # [D4b] Every XTC_E_* code a man page cites must exist in xtc.h.  xtc_cfg.3
 # once documented XTC_E_EXIST, which never existed, so a caller switching on

@@ -38,9 +38,20 @@
 .Nm xtc_proc_mailbox_stats ,
 .Nm xtc_fault_guard_install ,
 .Nm xtc_proc_recovery_arm ,
+.Nm xtc_proc_recovery_disarm ,
+.Nm xtc_proc_recovery_track_fd ,
+.Nm xtc_proc_recovery_track_mctx ,
+.Nm xtc_proc_recovery_track_locks ,
+.Nm xtc_proc_recovery_track ,
+.Nm xtc_proc_recovery_untrack_fd ,
 .Nm xtc_proc_recovery_untrack ,
+.Nm xtc_proc_recovery_cleanup ,
 .Nm xtc_proc_critical_enter ,
+.Nm xtc_proc_critical_leave ,
 .Nm xtc_proc_at_exit ,
+.Nm xtc_proc_mctx ,
+.Nm xtc_mask_enter ,
+.Nm xtc_mask_leave ,
 .Nm xtc_down_decode ,
 .Nm xtc_down_decode_ex ,
 .Nm xtc_atomic_pid_load ,
@@ -114,7 +125,19 @@
 .Ft void
 .Fn xtc_proc_recovery_disarm "void"
 .Ft int
+.Fn xtc_proc_recovery_track_fd "int fd"
+.Ft int
+.Fn xtc_proc_recovery_track_mctx "struct xtc_mctx *mctx"
+.Ft int
+.Fn xtc_proc_recovery_track_locks "void *mgr" "uint64_t locker" "void (*release_all)(void *, uint64_t)"
+.Ft int
+.Fn xtc_proc_recovery_track "void (*fn)(void *)" "void *arg"
+.Ft int
+.Fn xtc_proc_recovery_untrack_fd "int fd"
+.Ft int
 .Fn xtc_proc_recovery_untrack "void (*fn)(void *)" "void *arg"
+.Ft void
+.Fn xtc_proc_recovery_cleanup "void"
 .Ft void
 .Fn xtc_proc_critical_enter "void"
 .Ft void
@@ -123,6 +146,10 @@
 .Fn xtc_proc_at_exit "void (*fn)(void *)" "void *arg"
 .Ft struct xtc_mctx *
 .Fn xtc_proc_mctx "void"
+.Ft int
+.Fn xtc_mask_enter "void"
+.Ft int
+.Fn xtc_mask_leave "void"
 .Ft int
 .Fn xtc_down_decode "const void *msg" "size_t len" "xtc_pid_t *out_pid" "int *out_reason"
 .Ft int
@@ -1339,7 +1366,13 @@ The recovery REGISTRY is how that responsibility is usually met: a
 process registers each resource as it acquires it
 .Pq Fn xtc_proc_recovery_track_fd , Fn xtc_proc_recovery_track_mctx , Fn xtc_proc_recovery_track_locks , Fn xtc_proc_recovery_track
 and the runtime releases them, newest first, both on a contained fault
-and on a normal exit.  A resource the process releases ITSELF must be
+and on a normal exit.
+.Fn xtc_proc_recovery_cleanup
+releases every registered resource now, newest first, as a contained
+fault's default recovery does; a custom recovery block calls it after
+its own unwinding and before
+.Fn xtc_exit_self .
+A resource the process releases ITSELF must be
 withdrawn from the registry first, or the exit releases it a second
 time:
 .Fn xtc_proc_recovery_untrack_fd

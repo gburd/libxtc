@@ -899,11 +899,21 @@ test_publish_order(const MunitParameter p[], void *d)
  * the reader holds its read side 100 ms, and the writer's thread must use
  * under a tenth of a core meanwhile (it used the whole core before 2.4)
  * and return soon after the reader leaves (the reader's unlock wakes it;
- * the 1 ms timed park bounds a missed wake).  PK_CHURN more threads run
- * short read sides back to back all the while: those enter after the
+ * the 1 ms timed park bounds a missed wake).  Up to PK_CHURN more threads
+ * run short read sides back to back all the while: those enter after the
  * writer's advance, so it does not wait for them, and their unlocks must
  * not wake it.  When every unlock woke it, it used 54-55 ms of CPU in
  * 100 ms; it uses about 0.4 ms (48-core x86-64 host).
+ *
+ * The churners leave two CPUs free (one for the writer, one for the
+ * rest of the host), and never fewer than one churner.  On a host with
+ * every CPU busy, a writer the reader has woken waits for a churner's
+ * time slice before it runs (FreeBSD's ULE lets a running timeshare
+ * thread finish its slice before a woken one of like priority): that
+ * wait is a scheduler quantum, 86 to 94 ms on an 8-CPU FreeBSD 15.1
+ * host, and says nothing about the wake.  The 50 ms bound is then 50
+ * times the 1 ms park, room for host noise and nothing else; the writer
+ * returns 6 to 20 us after the reader leaves.
  */
 #define PK_CHURN 8
 static int g_pk_in, g_pk_go, g_pk_stop;
@@ -953,7 +963,7 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 {
 	pthread_t th, ch[PK_CHURN];
 	int64_t t0, t1, cpu0, cpu1;
-	int i;
+	int i, nch;
 	(void)p;
 	(void)d;
 
@@ -961,7 +971,12 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&g_pk_in, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_pk_go, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_pk_stop, 0, xtc_mo_seq_cst);
-	for (i = 0; i < PK_CHURN; i++)
+	nch = xtc_ncpus() - 2;
+	if (nch < 1)
+		nch = 1;
+	if (nch > PK_CHURN)
+		nch = PK_CHURN;
+	for (i = 0; i < nch; i++)
 		munit_assert_int(pthread_create(&ch[i], NULL, pk_churner, NULL),
 		    ==, 0);
 	munit_assert_int(pthread_create(&th, NULL, pk_reader, NULL), ==, 0);
@@ -975,7 +990,7 @@ test_synchronize_parks(const MunitParameter p[], void *d)
 	cpu1 = pk_thread_cpu_ns();
 	pthread_join(th, NULL);
 	xtc_atomic_store_i32(&g_pk_stop, 1, xtc_mo_release);
-	for (i = 0; i < PK_CHURN; i++)
+	for (i = 0; i < nch; i++)
 		pthread_join(ch[i], NULL);
 	munit_assert_int64(t1 - t0, >=, 100 * 1000 * 1000);
 	/* Windows charges thread time by sampling at the scheduler tick
