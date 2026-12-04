@@ -3377,9 +3377,13 @@ and pass after.
 On XFS an in-place `O_DIRECT` write that must update the file's mtime
 and ctime cannot do it without blocking, so io_uring's non-blocking
 first attempt fails with `EAGAIN` and the write is redone on an io-wq
-worker thread (a punt).  The update is needed once per timestamp tick
-(the kernel's coarse clock: 4 ms at HZ=250, 1 ms at HZ=1000), so a file
-written continuously punts its first write of every tick.  sqlxtc's log
+worker thread (a punt).  On Linux 6.12 the update is needed once per
+timestamp tick (the kernel's coarse clock: 4 ms at HZ=250, 1 ms at
+HZ=1000), so a file written continuously punts its first write of every
+tick.  From Linux 6.13 XFS keeps multigrain timestamps: after anything
+reads the file's ctime (a `stat`), the next write takes a fine-grained
+time and so needs an update even within the tick, so once per tick
+holds only while nothing stats the file.  sqlxtc's log
 writes in place into preallocated zeros with `O_DIRECT|O_DSYNC`, so it
 does.  The writes are correct either way; a punt costs a thread
 hand-off.
@@ -3399,8 +3403,10 @@ VFS returns `EAGAIN` for any non-blocking write whose timestamps need
 updating, before the file system is asked (`file_modified_flags` in
 fs/inode.c), so the mount option changes nothing.  Linux 7.0 passes the
 non-blocking flag down to the file system ("fs: add support for
-non-blocking timestamp updates", commit 85c871a02b03), and XFS then
-records a `lazytime` update in memory without blocking: plain liburing
+non-blocking timestamp updates", commit 85c871a02b03, which at first
+made XFS refuse every such update), and XFS then records a `lazytime`
+update in memory without blocking ("xfs: enable non-blocking timestamp
+updates", commit 08489c4f4133, also in 7.0): plain liburing
 on Linux 7.2 punts 599 of 600 writes at a 2 ms cadence without
 `lazytime` and 0 of 600 with it.  Without `lazytime` XFS still punts on
 every kernel to date, because its timestamp update is a log transaction.

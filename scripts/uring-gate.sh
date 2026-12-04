@@ -263,8 +263,9 @@ fi
 #     the *128k rows: that names the device, not libxtc.  bdev_flush: FSYNC
 #     always runs on io-wq (plain liburing: 800 of 800), hence PUNT.  It is
 #     aio_fsync's shape (16 migratable fibers on 16 loops, one fdatasync
-#     each at a time), so WORKERS for aio_fsync's reason: 16-17 distinct
-#     workers in 3 gate runs, 34 with 64 fibers.
+#     each at a time), so WORKERS is allowed by analogy with aio_fsync,
+#     not from a WORKERS finding on this row: it made 16-17 distinct
+#     workers in 3 gate runs.
 #   kaka_soak, sqlxtc_iosoak: the concurrent network + storage soaks.  A
 #     command starting with "@wrap " is a test script that runs its
 #     SERVER under $SOAK_WRAP, so uringscope traces the server only (the

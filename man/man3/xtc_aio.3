@@ -88,7 +88,7 @@ is sent to io-wq
 when at least three other reads are in flight on the ring, so
 many large cached reads copy in parallel instead of one after another
 on the loop thread
-.Pq 32 readers of 1 MiB on one loop: 15 GiB/s before, 56 GiB/s after, against 54 on the blocking pool .
+.Pq 32 readers of 1 MiB on one loop: 15 GiB/s before, 56 after, 54 on the blocking pool .
 A lone read, a small read, a direct read and an uncached read still
 run inline, where they are fastest; so does every read on a kernel
 without
