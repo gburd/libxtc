@@ -120,6 +120,7 @@ static int      g_fd;
 static int      g_direct;
 static int      g_batch;
 static xtc_bdev_t *g_bdev;       /* the `bdev` keyword: NULL otherwise */
+static int      g_bdev_excl = -1; /* its O_EXCL claim on a block device */
 static int      g_bdev_direct;   /* its descriptor took direct I/O */
 static size_t   g_align = 4096;  /* the device's offset alignment */
 static int      g_op;
@@ -324,20 +325,39 @@ read_bytes(void)
  * descriptor a misaligned buffer is refused with XTC_E_INVAL before any
  * I/O, and on a buffered one the read just runs (off a loop, inline).
  * The header line reports it as o_direct.
+ *
+ * A block device is first claimed with O_EXCL, and the claim is held
+ * until close_target.  Linux refuses that open with EBUSY while the
+ * device, or for a whole disk any of its partitions, is mounted, swapped
+ * on, held by dm, md or LVM, or claimed by another O_EXCL opener, so a
+ * write op can never land on a file system in use, whatever name the
+ * device was given.  Holding it keeps a mount from starting mid-run.
  */
 static int
 open_bdev(const char *path)
 {
 	static char probe[2 * 65536];
+	struct stat st;
 	uint32_t ls;
 
 	if (g_batch || g_direct) {
 		fprintf(stderr, "bdev takes neither batch nor direct\n");
 		return -1;
 	}
+	if (stat(path, &st) == 0 && S_ISBLK(st.st_mode)) {
+		g_bdev_excl = open(path, O_RDONLY | O_EXCL | O_CLOEXEC);
+		if (g_bdev_excl < 0) {
+			fprintf(stderr, "bdev: %s: exclusive open: %s (mounted, "
+			    "swap, held by dm/md/LVM, or in use); refusing\n",
+			    path, strerror(errno));
+			return -1;
+		}
+	}
 	if (xtc_bdev_open(path, g_op == OP_READ ? XTC_BDEV_READ :
 	    XTC_BDEV_WRITE, &g_bdev) != XTC_OK) {
 		perror("xtc_bdev_open");
+		if (g_bdev_excl >= 0)
+			(void)close(g_bdev_excl);
 		return -1;
 	}
 	ls = xtc_bdev_logical_sector(g_bdev);
@@ -356,6 +376,8 @@ close_target(void)
 		xtc_bdev_close(g_bdev);
 	else
 		(void)close(g_fd);
+	if (g_bdev_excl >= 0)
+		(void)close(g_bdev_excl);
 }
 
 /* One op through xtc_bdev: a byte count, or a negative XTC_E_* code. */
