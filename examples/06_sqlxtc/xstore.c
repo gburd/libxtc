@@ -982,6 +982,7 @@ ssi_abort(ssi_txn_t *t)
 #define SNAP_FREE    0u
 #define SNAP_CLAIMED 1u    /* owned, no pin (pins are commit timestamps > 1) */
 #define SNAP_OVF     (-2)  /* slot: the pin lives on the overflow list */
+#define SNAP_OVF_FORCE UINT64_MAX /* snap_ovf.ts before the first pin: use the list */
 static _Atomic uint64_t g_holds[SNAP_MAX];
 static _Atomic uint64_t g_gc_horizon = 0;   /* newest reclaimed commit_ts */
 
@@ -1003,6 +1004,7 @@ static _Atomic uint64_t g_gc_horizon = 0;   /* newest reclaimed commit_ts */
 static pthread_mutex_t  g_snap_ovf_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct snap_ovf *g_snap_ovf;
 static _Atomic int      g_snap_ovf_n;   /* entries on the list */
+static _Atomic uint64_t g_snap_ovf_sim_n; /* connections opened (sim coin) */
 
 /* Set slot *slotp to pin `ts` (0 releases the pin; the slot, or the
  * overflow entry `ovf`, stays the owner's until snap_slot_free). */
@@ -1013,11 +1015,10 @@ snap_set(int *slotp, struct snap_ovf *ovf, uint64_t ts)
 	if (*slotp == -1) {
 		if (ts == 0)
 			return;                       /* nothing to release */
-		/* Under the simulator a seeded half of the claims takes the
-		 * overflow list, so the DST tiers read on it (they open far
-		 * fewer than SNAP_MAX connections). */
-		full = XTC_SIM_BUGGIFY("xstore.snap.full") &&
-		    xtc_sim_buggify_fault(500);
+		/* A connection the simulator marked (xs_ctx_init_and_map)
+		 * takes the overflow list, so the DST tiers read on it. */
+		full = atomic_load_explicit(&ovf->ts, memory_order_relaxed) ==
+		    SNAP_OVF_FORCE;
 		for (i = 0; i < SNAP_MAX && !full; i++) {
 			uint64_t want = SNAP_FREE;
 			if (atomic_compare_exchange_strong_explicit(&g_holds[i], &want,
@@ -9611,6 +9612,18 @@ xs_ctx_init_and_map(struct xsql *db, bt_t *bt, int native)
 	ctx->did_scan = 0;
 	ctx->ssi = NULL;
 	ctx->snap_slot = -1;
+	atomic_store_explicit(&ctx->snap_ovf.ts, 0, memory_order_relaxed);
+	/* Under the simulator one connection in two pins on the overflow
+	 * list even with slots free, so the DST tiers read on it: they open
+	 * far fewer than SNAP_MAX connections.  The coin is a hash of the
+	 * connection's open order, so it is a function of the seed's
+	 * schedule and draws from no simulator stream: a draw would shift
+	 * every later draw of that stream and move every pinned seed. */
+	if (__xtc_sim_active() &&
+	    (atomic_fetch_add_explicit(&g_snap_ovf_sim_n, 1,
+	    memory_order_relaxed) * 0x9E3779B97F4A7C15ull) >> 63)
+		atomic_store_explicit(&ctx->snap_ovf.ts, SNAP_OVF_FORCE,
+		    memory_order_relaxed);
 	ctx->autovacuum = atomic_load_explicit(&g_av_default, memory_order_relaxed);
 	ctx->steal_txn = 0;
 	ctx->wbuf_bytes = 0;
