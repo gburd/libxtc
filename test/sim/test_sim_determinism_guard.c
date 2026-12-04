@@ -307,8 +307,17 @@ check_host_clock(void)
 	return 0;
 }
 
-/* The plain side of check_sim_thread_spin: 50 barrier rounds, then 50
- * signals, each after a short sleep so the simulator's thread waits. */
+/* Waits main has finished in check_sim_thread_spin's notify phase. */
+static int g_spin_taken;
+
+/*
+ * The plain side of check_sim_thread_spin: 50 barrier rounds, then 50
+ * signals, each after a short sleep so the simulator's thread waits.
+ * A signal is sent only once main has taken the one before it: a notify
+ * stores one signal with no waiter and collapses the rest, so a main
+ * thread descheduled across two signals would wait for a 51st that
+ * never comes, as it did under a loaded host.
+ */
 static void *
 spin_peer(void *arg)
 {
@@ -321,6 +330,8 @@ spin_peer(void *arg)
 		(void)xtc_barrier_wait(o[0]);
 	}
 	for (i = 0; i < 50; i++) {
+		while (xtc_atomic_load_i32(&g_spin_taken, xtc_mo_acquire) < i)
+			sched_yield();
 		nanosleep(&ts, NULL);
 		xtc_notify_signal(o[1]);
 	}
@@ -351,12 +362,15 @@ check_sim_thread_spin(void)
 		return topo_fail("xtc_barrier/notify_create_opts failed");
 	xtc_sim_activate(0xD371E511u);
 	xtc_sim_strict(0);
+	xtc_atomic_store_i32(&g_spin_taken, 0, xtc_mo_release);
 	if (pthread_create(&th, NULL, spin_peer, o) != 0)
 		abort(); /* this thread would wait forever */
 	for (i = 0; i < 50; i++)
 		(void)xtc_barrier_wait(o[0]);
-	for (i = 0; i < 50; i++)
+	for (i = 0; i < 50; i++) {
 		(void)xtc_notify_wait(o[1], -1);
+		xtc_atomic_store_i32(&g_spin_taken, i + 1, xtc_mo_release);
+	}
 	(void)pthread_join(th, NULL);
 	n = xtc_sim_nondeterminism_count();
 	xtc_barrier_destroy(o[0]);
