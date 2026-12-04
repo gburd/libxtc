@@ -280,34 +280,70 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 #if !defined(_WIN32)
 
 #include <poll.h>
+#include <pthread.h>
 #include <time.h>
 
 /*
- * Who is in the handler.  `in_handler` is per thread: a second fatal
- * signal on a thread that is already in it (a fault inside the dump, an
- * abort() under it) must not loop, so it re-raises with the default
- * action at once.  `dump_owner` is process-wide: the first faulting
- * thread claims it with one compare-and-swap of the address of its own
- * `in_handler` (unique per live thread) and writes the dump; every other
- * thread that faults meanwhile counts itself in `dump_waiters` and waits
- * for that thread's re-raise to end the process.  Lock-free atomics are
- * async-signal-safe.
- *
- * Note that in a shared build the read of `in_handler` goes through
- * __tls_get_addr, as the fault guard's reads of __current_proc already
- * do, and that is not on POSIX's async-signal-safe list.  glibc sets up
- * a module's TLS at thread start when libxtc.so is loaded with the
- * program, so the call does not allocate in the handler there; for a
- * libxtc.so dlopen'd later glibc allocates a thread's block at that
- * thread's first access, which is in the handler only on a thread that
- * never ran libxtc code before it faulted.  The initial-exec TLS model
- * would avoid the call, and was measured and rejected: it moves the
- * whole module's TLS block (about 66 KiB, mostly the fault guard's
- * alternate stack) into static TLS, and dlopen of libxtc.so then fails.
+ * Who is in the handler, kept with no thread-local storage: in a shared
+ * build a thread-local read goes through __tls_get_addr, which can call
+ * realloc (glibc resizes a thread's DTV when TLS modules were dlopen'd
+ * after the thread started), and a crash with the heap lock held would
+ * then hang before the banner.  A thread marks itself instead by
+ * claiming a slot of `dump_slot` with a compare-and-swap and storing its
+ * pthread_self() there.  Slots are never freed: every way out of the
+ * handler ends the process.  `dump_owner` is the slot of the thread that
+ * writes the dump, claimed with one compare-and-swap; every other thread
+ * that faults meanwhile counts itself in `dump_waiters` and waits for the
+ * owner's re-raise to end the process.  A second fatal signal on the
+ * owner (a fault inside the dump, an abort() under it) re-raises with
+ * the default action at once, and on a waiter it waits again.  A full
+ * table re-raises at once: 64 threads faulting together is a process
+ * that is dying already.  Lock-free atomics are async-signal-safe.
  */
-static XTC_THREAD_LOCAL volatile sig_atomic_t in_handler;
-static void *dump_owner;
+#define DUMP_NSLOTS 64
+#define DUMP_SLOT_FREE 0
+#define DUMP_SLOT_CLAIMED 1
+#define DUMP_SLOT_SET 2
+static struct {
+	int state;	/* DUMP_SLOT_* */
+	pthread_t tid;	/* valid once DUMP_SLOT_SET */
+} dump_slot[DUMP_NSLOTS];
+static int dump_owner = -1;
 static int dump_waiters;
+
+/*
+ * The calling thread's slot, claiming a free one if it has none, or -1
+ * if the table is full.  *again is 1 if the thread had a slot already.
+ * The ids are compared with memcmp, which is on POSIX's async-signal-safe
+ * list where pthread_equal is not: a thread's own pthread_self() is the
+ * same value every time, and two live threads' values differ.
+ */
+static int
+dump_slot_of(int *again)
+{
+	pthread_t self = pthread_self();
+	int i, expect;
+
+	*again = 0;
+	for (i = 0; i < DUMP_NSLOTS; i++)
+		if (xtc_atomic_load_i32(&dump_slot[i].state, xtc_mo_acquire) ==
+		    DUMP_SLOT_SET &&
+		    memcmp(&dump_slot[i].tid, &self, sizeof self) == 0) {
+			*again = 1;
+			return i;
+		}
+	for (i = 0; i < DUMP_NSLOTS; i++) {
+		expect = DUMP_SLOT_FREE;
+		if (xtc_atomic_cas_i32(&dump_slot[i].state, &expect,
+		    DUMP_SLOT_CLAIMED, xtc_mo_acq_rel, xtc_mo_relaxed)) {
+			dump_slot[i].tid = self;
+			xtc_atomic_store_i32(&dump_slot[i].state, DUMP_SLOT_SET,
+			    xtc_mo_release);
+			return i;
+		}
+	}
+	return -1;
+}
 
 /* How long a waiter waits for the owner before it re-raises its own
  * signal, so a dump that hangs (a loop lock a faulted thread holds, a
@@ -333,16 +369,18 @@ dump_now_ns(void)
  * async-signal-safe sleep that does not spin a CPU, and the deadline is
  * read from the clock so that an EINTR cannot cut the wait short or
  * stretch it.  If the deadline passes, or the clock cannot be read,
- * re-raise this thread's own signal.  The caller returns from the handler only if that raise did
- * (as crash_handler always has): the faulting instruction then runs
- * again under the default action.
+ * re-raise this thread's own signal.  `count` is 0 when the thread waits
+ * again after a second signal, so it is counted once.  The caller returns
+ * from the handler only if that raise did (as crash_handler always has):
+ * the faulting instruction then runs again under the default action.
  */
 static void
-dump_wait_for_owner(int sig)
+dump_wait_for_owner(int sig, int count)
 {
 	int64_t deadline, now;
 
-	xtc_atomic_fetch_add_i32(&dump_waiters, 1, xtc_mo_relaxed);
+	if (count)
+		xtc_atomic_fetch_add_i32(&dump_waiters, 1, xtc_mo_relaxed);
 	deadline = dump_now_ns() + DUMP_WAIT_NS;
 	while ((now = dump_now_ns()) >= 0 && now < deadline)
 		(void)poll(NULL, 0, 100);
@@ -354,19 +392,23 @@ static void
 crash_handler(int sig)
 {
 	void *frames[64];
-	void *none = NULL;
-	int n, waiters;
+	int n, waiters, me, again, owner = -1;
 
 	/* Re-entrancy guard: a fault inside the dump must not loop. */
-	if (in_handler) {
+	me = dump_slot_of(&again);
+	if (me < 0) {
 		signal(sig, SIG_DFL);
 		raise(sig);
 		return;
 	}
-	in_handler = 1;
-	if (!xtc_atomic_cas_ptr(&dump_owner, &none, (void *)&in_handler,
-	    xtc_mo_acq_rel, xtc_mo_acquire)) {
-		dump_wait_for_owner(sig);
+	if (!xtc_atomic_cas_i32(&dump_owner, &owner, me, xtc_mo_acq_rel,
+	    xtc_mo_acquire)) {
+		if (owner == me) {
+			signal(sig, SIG_DFL);
+			raise(sig);
+			return;
+		}
+		dump_wait_for_owner(sig, !again);
 		return;
 	}
 
