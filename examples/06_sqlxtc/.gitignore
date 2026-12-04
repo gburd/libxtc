@@ -135,6 +135,7 @@ test_bulk_insert
 test_plan_cache
 test_prepare_concurrent
 test_prune_horizon
+test_snap_full
 test_dup_composite
 test_quack_range
 bench_btree_mixed

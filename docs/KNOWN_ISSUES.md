@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.12): sqlxtc readers past 256 connections read unpinned, and GC reclaimed versions under them
+
+The sqlxtc example's version GC frees a version once no live snapshot
+can reach it, and it learns the live snapshots from a registry of 256
+slots.  Since 1.59.0 a connection claims a slot at its first statement
+and keeps it until it closes, and the server admits up to 1000
+connections by default (`--max-clients`).  The connection that found all
+256 slots claimed read without a pin, so the GC and the inline
+autovacuum could reclaim a version the statement was about to read: a
+SELECT missed rows, and an autocommit UPDATE could find no row to change
+and report success.  Measured with 256 idle connections holding the
+slots: autocommit SELECTs on another connection missed rows in 393 to
+610 of their reads in 2 s, every run.  A store with fewer than 257
+connections open at once that had each run a statement was not affected.
+
+Such a connection now pins its snapshot on an overflow list that the
+horizon scan reads as well as the slots; the scan stays lock-free until
+the registry first fills.  `examples/06_sqlxtc/test_snap_full` covers
+it, and planted bug 221 (the scan skips the list) is caught by
+`test_sim_sqlxtc_gc`.
+
 ## FIXED (2.1.11): a wolfSSL server with no certificate fails at the handshake, like the others
 
 A SERVER context created without `cert_file` and `key_file` cannot

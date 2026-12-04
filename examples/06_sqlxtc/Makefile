@@ -184,7 +184,7 @@ clean:
 	rm -f test_xs_ctr test_bm_reuse_version test_kill_stmt test_cat_lock_shared test_conn_sup test_storage_sup
 	rm -f test_sql_results test_txn_fastpath test_wal_crc_once
 	rm -f test_btree_cursor_hop test_btree_smo_stress test_btree_bounded_descent test_btree_inner test_btree_shift test_page_bytes
-	rm -f test_tpcc_seek test_dup_composite test_bulk_insert test_plan_cache test_prepare_concurrent test_prune_horizon
+	rm -f test_tpcc_seek test_dup_composite test_bulk_insert test_plan_cache test_prepare_concurrent test_prune_horizon test_snap_full
 	rm -f test_wal_zero_step test_btree_delete_merge test_savepoint test_isolation test_ww_conflict test_row_intents test_commit_visibility test_ssi_skew test_ckpt_bound test_dup_insert test_recover_fast
 	rm -f test_vfs_loop test_vfs_loop.o
 	rm -rf $(AMALG_DIR)
@@ -407,6 +407,15 @@ test_prune_horizon: test_prune_horizon.c $(ENGINE_NATIVE)
 
 test-prune-horizon: test_prune_horizon
 	TMPDIR=$${TMPDIR:-/tmp} ./test_prune_horizon
+
+# ---- a connection with no snapshot-registry slot still pins ----
+# (xstore.c is #included for SNAP_MAX and the slot count)
+test: test-snap-full
+test_snap_full: test_snap_full.c $(ENGINE_NATIVE)
+	$(CC) $(CFLAGS) -o $@ test_snap_full.c $(filter-out xstore.c,$(ENGINE_NATIVE)) $(LDFLAGS)
+
+test-snap-full: test_snap_full
+	TMPDIR=$${TMPDIR:-/tmp} ./test_snap_full
 
 # ---- Lime SQL parser: differential AST oracle vs the reference engine ----
 

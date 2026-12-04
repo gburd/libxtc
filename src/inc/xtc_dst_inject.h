@@ -173,6 +173,7 @@
 #define XTC_DST_BUG_UNIQPROBE  72  /* xstore.c: a failed UNIQUE probe reads as "no duplicate" */
 #define XTC_DST_BUG_LONGKEY    73  /* xstore.c: a key longer than a B-tree key is not indexed */
 #define XTC_DST_BUG_IDREUSE    79  /* xstore.c: a new table / index takes a dropped one's id */
+#define XTC_DST_BUG_OVFSKIP    221 /* xstore.c: the GC horizon scan skips the snapshot overflow list */
 /*
  * 29 AIO_TAG_AFTER_DONE: src/io/io_sim.c's AIO reaper publishes done and
  * only then reads a->tag, the order every native reaper had until 2.1.2.

@@ -93,6 +93,7 @@ write_cases() {
 		"20;test_sim_sqlxtc_ckpt;1;1;after crash recovery: (DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|ATOMICITY)" \
 		"21;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"22;test_sim_btree_scan;0;1;FAIL: seed 0x[0-9a-f]+ \\((benign|adversarial)\\): .* skipped=[1-9]" \
+		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"23;test_sim_sqlxtc_gcidx;1;1;(index [0-9]+, scan [0-9]+|entries missing)" \
 		"24;test_sim_scope;0;1;a recovery record ran twice or not at all" \
 		"25;test_sim_scope;0;1;a scope finalizer was skipped after a kill inside xtc_scope_close" \
@@ -148,6 +149,9 @@ write_cases() {
 # 22 SHIFTLO    btree.c resume skips lo-fence chk -> a scan skips no live key across a left shift
 #               (test_sim_btree_scan #includes btree.c, so no engine objects are needed)
 # 23 GCBATCH    xstore.c GC restarts a row per batch -> no deleted row comes back
+# 221 OVFSKIP  xstore.c the horizon scan skips the snapshot overflow list
+#               -> a connection past the registry's 256 slots reads unpinned
+#               (a held snapshot reads exactly its versions: SNAPSHOT)
 # 24 RECOV_REWALK proc.c recovery walk unmasked, popped late -> each record runs once
 #               (test_sim_scope's fault+kill workers: a kill lands inside the walk)
 # 25 SCOPE_UNMASKED_FIN xtc_scope_close detaches + runs unmasked -> no finalizer skipped
