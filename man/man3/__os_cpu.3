@@ -71,7 +71,10 @@ and grows the mask on
 .Er ERANGE ,
 and on illumos, where a CPU is usable when it is online
 .Pq Dv P_ONLINE No or Dv P_NOINTR
-and in the processor set the process itself is in.
+and in the processor set the process itself is in, which is the list
+.Xr pset_info 2
+reports for
+.Dv PS_MYID .
 It returns the count and, with a non-NULL
 .Fa ids ,
 writes up to

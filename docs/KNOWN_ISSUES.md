@@ -6,6 +6,16 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.11): `xtc_ncpus` costs about 1 us on illumos, not 130
+
+On illumos `xtc_ncpus` found the usable CPUs by asking the kernel about
+every CPU id up to `_SC_CPUID_MAX` (`p_online` and `pset_assign`, two
+system calls per id, about 130 us a call on a 20-CPU host).  It now makes
+one `pset_info(PS_MYID)` call, which returns the calling thread's CPU
+partition without its offline CPUs, about 1 us, and it counts the same
+CPUs as before in every processor-set and offline state measured.
+
+---
 ## FIXED (2.1.11): `--enable-shared` links on illumos
 
 `configure --enable-shared` built `libxtc.a` on illumos and then failed
