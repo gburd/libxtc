@@ -21,6 +21,24 @@
 #include "loop_int.h"
 
 /*
+ * Darwin's x86-64 swapcontext keeps neither MXCSR nor the x87 control
+ * word per context: with plain getcontext/makecontext/swapcontext and no
+ * libxtc, a fresh context starts with its resumer's rounding mode and
+ * flush-to-zero, and the resumer comes back with the fresh one's modes
+ * and sticky flags.  glibc, FreeBSD and illumos keep both, measured the
+ * same way.  coro_uctx.c carries the two registers itself where this is
+ * defined.
+ */
+#if !defined(_WIN32) && !defined(XTC_CORO_FCTX) && defined(__APPLE__) && \
+    defined(__x86_64__)
+# define XTC_UCTX_FPENV 1
+struct xtc_uctx_fpenv {
+	uint32_t mxcsr;   /* control and status */
+	uint16_t x87cw;   /* control word */
+};
+#endif
+
+/*
  * The fiber context attached to an xtc_task_t when it was spawned
  * via xtc_async.  Lives in the per-task arena (currently malloc).
  */
@@ -31,6 +49,9 @@ struct xtc_coro {
 #elif !defined(XTC_CORO_FCTX)
 	ucontext_t   ctx;          /* the coroutine's own machine state */
 	ucontext_t   loop_ctx;     /* return-to-loop context (set on resume) */
+#if defined(XTC_UCTX_FPENV)
+	struct xtc_uctx_fpenv fp;  /* this fiber's FP control while away */
+#endif
 #else
 	/* fcontext substrate (coro_fctx.c): a single saved stack pointer.
 	 * On make_fcontext it is the fresh entry point; each yield/await

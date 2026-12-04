@@ -51,6 +51,64 @@ signal after the 10-second bound, and a `SIGABRT` to the writing thread
 must end it at once); both fail before the change.
 
 ---
+## FIXED (2.1.11): `xtc_fs_mkstemp` is close-on-exec from the moment it exists on macOS
+
+Backported from 2.7.0.  2.1.10 made every libxtc descriptor
+close-on-exec, and `xtc_fs_mkstemp` takes the flag from `mkostemp(tmpl,
+O_CLOEXEC)`.  macOS's SDK declares no `mkostemp` under any feature macro
+(macOS 15, arm64 and x86-64), so `configure` answers no there, and the
+fallback called `mkstemp` and then set `FD_CLOEXEC`: a `fork` + `exec` on
+another thread between the two calls inherited the temporary file.
+
+Where the headers have no `mkostemp`, `xtc_fs_mkstemp` now generates the
+name itself and opens it `O_CREAT | O_EXCL | O_CLOEXEC`, mode 0600,
+retrying with a new name while one exists, with `mkstemp`'s template
+rules (at least six trailing `X`s, rewritten in place).  The flag is part
+of the open, as with `mkostemp`.
+
+`test_fs /mkstemp_fork_race` forks in a loop on one thread while another
+creates temporary files, and fails if any child holds a new descriptor
+an exec would keep.
+
+## FIXED (2.1.11): `xtc_osproc_spawn` of a program from a fiber crashed the child on macOS x86-64
+
+Backported from 2.7.0.  A program spawned with `xtc_osproc_spawn`
+(`argv`, not `fn`) from a proc died of `SIGBUS` before it ran, on every
+spawn, so the parent's `xtc_osproc_wait` reported a signalled child
+(`test_osproc /wait_with_mail` failed 8 runs in 8).  The fork child runs
+on the parent fiber's stack until it execs, and it built the new
+program's environment in a 32 KB array on that stack (4096 entries).  On
+macOS x86-64 the compiler probes a frame that large on entry through
+`___chkstk_darwin`, and Darwin's x86-64 probe, on any stack that is not
+the thread's own, touches one more word about the frame's size BELOW the
+last page it probed: about 61 KB below the stack pointer for this frame,
+which on a 64 KiB fiber stack is the stack's guard page.  arm64 macOS
+probes correctly and Linux does not probe at all, so only macOS x86-64
+saw it.
+
+The parent now allocates the array before the fork (the child still
+fills it from its own `environ`, and still allocates nothing), so the
+child's frame is a few dozen bytes.
+
+## FIXED (2.1.11): the floating-point environment is per fiber on macOS x86-64
+
+Backported from 2.7.0.  A fiber's rounding mode, flush-to-zero and
+denormals-are-zero settings, and the sticky exception flags it raised,
+leaked to whichever fiber ran next on the thread, and the fiber came back
+with that fiber's modes.  On macOS x86-64 libxtc runs fibers on
+`swapcontext` (there is no Mach-O x86-64 fcontext), and Darwin's x86-64
+`swapcontext`, unlike glibc's, keeps neither MXCSR nor the x87 control
+word: a plain `getcontext`/`makecontext`/`swapcontext` program with no
+libxtc shows a fresh context starting with its resumer's modes.  So
+`test_async /C10_fp_env_per_fiber` failed there; CI's macOS job runs on
+arm64 only, where fibers use fcontext, which saves FPCR and FPSR.
+
+The ucontext substrate now saves MXCSR and the x87 control word on each
+side of every switch on macOS x86-64, and a new fiber starts from its
+creator's, as `fctx_x86_64_sysv.S` and glibc's `swapcontext` do.  FreeBSD
+and illumos keep both registers in `swapcontext` (measured the same way)
+and are unchanged.
+
 ## CHANGED (2.1.10): every file descriptor libxtc returns is close-on-exec
 
 Backported from 2.6.0 (davros, report 32).  A descriptor from
@@ -70,9 +128,8 @@ pass `_O_NOINHERIT` -- measured on Windows ARM64, where `xtc_bdev_open`'s
 descriptor was the one that leaked.  `configure` and `meson` probe for
 `mkostemp` rather than assume it (it is not in POSIX); every libc
 measured -- glibc, musl, FreeBSD, illumos -- declares it under the
-feature macros `xtc_int.h` sets, and the fallback sets the flag just
-after the `mkstemp`, which leaves a window a concurrent `exec` on another
-thread can inherit through.
+feature macros `xtc_int.h` sets.  macOS does not, and the fallback there
+left a window, closed in 2.1.11 (FIXED (2.1.11) above).
 
 **THIS IS A BEHAVIOUR CHANGE, in a patch release.**  A program that
 relied on a child inheriting a descriptor from one of these calls now

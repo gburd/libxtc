@@ -218,6 +218,37 @@ xtc_set_stack_size(size_t bytes)
  * the x86-64 redirect, shared with coro_fctx.c.  See coro_preempt.h. */
 #include "coro_preempt.h"
 
+/*
+ * Floating-point control state across a switch, where the libc's
+ * swapcontext does not keep it (XTC_UCTX_FPENV, coro_int.h).  Each side
+ * saves its MXCSR and x87 control word before the swapcontext and loads
+ * them when it returns: the scheduler in a local of __xtc_coro_step, a
+ * fiber in its coro (c->fp, which xtc_coro_spawn fills with the
+ * creator's state and __coro_entry loads, so a fresh fiber starts from
+ * it as getcontext + makecontext give on glibc).  So every context
+ * resumes with its own rounding mode, flush-to-zero and sticky flags, as
+ * on glibc and as the fcontext switch does (fctx_x86_64_sysv.S).
+ * Elsewhere both are no-ops.
+ */
+#if defined(XTC_UCTX_FPENV)
+static inline void
+fpenv_save(struct xtc_uctx_fpenv *fe)
+{
+	__asm__ volatile("stmxcsr %0" : "=m"(fe->mxcsr));
+	__asm__ volatile("fnstcw %0" : "=m"(fe->x87cw));
+}
+
+static inline void
+fpenv_load(const struct xtc_uctx_fpenv *fe)
+{
+	__asm__ volatile("ldmxcsr %0" : : "m"(fe->mxcsr));
+	__asm__ volatile("fldcw %0" : : "m"(fe->x87cw));
+}
+#else
+# define fpenv_save(fe) ((void)0)
+# define fpenv_load(fe) ((void)0)
+#endif
+
 /* A swapcontext that must not be interrupted-and-redirected: mark the
  * window on both entry and (post-return, either side) exit. */
 #define SAFE_SWAPCONTEXT(from, to) do {                                 \
@@ -255,6 +286,7 @@ __coro_entry(void)
 	 * names it, xtc_recv steals its mail, and once it is freed every
 	 * yield's kill check reads freed memory (review156 B1). */
 	if (__xtc_fiber_ctx_restore) __xtc_fiber_ctx_restore(NULL);
+	fpenv_load(&c->fp);
 	g_in_preempt = 0;
 	c->result = c->fn(c->arg);
 	c->done = 1;
@@ -355,6 +387,9 @@ __xtc_coro_step(xtc_task_t *self, void *user)
 {
 	struct xtc_coro *c = user;
 	struct xtc_coro *saved;
+#if defined(XTC_UCTX_FPENV)
+	struct xtc_uctx_fpenv fp;
+#endif
 
 	/* Bind the coro's task back-pointer here, on the running thread,
 	 * every step.  It is also set at creation, but under the multi-loop
@@ -375,7 +410,9 @@ __xtc_coro_step(xtc_task_t *self, void *user)
 
 	__san_switch_to(&__san_sched_fake, __san_coro_bottom(c), c->stack_sz);
 	__tsan_switch_into(c);
+	fpenv_save(&fp);
 	(void)swapcontext(&c->loop_ctx, &c->ctx);
+	fpenv_load(&fp);
 	__san_switch_done(__san_sched_fake);   /* back on the scheduler stack */
 
 	/* Restore the cursor BEFORE dropping the guard: with the guard down
@@ -564,6 +601,7 @@ __xtc_async_ex(xtc_loop_t *loop, xtc_coro_fn fn, void *arg, int pinned,
 	c->done = 0;
 	c->waiter = NULL;
 	c->detached = (out_task == NULL);
+	fpenv_save(&c->fp);
 
 	/* getcontext is returns_twice on illumos, so gcc -Wclobbered flags
 	 * any multiply-assigned local live across it; `base` would be one.
@@ -710,7 +748,9 @@ xtc_await(xtc_task_t *t, intptr_t *result)
 		__san_switch_to(&me->san_fake_stack, __san_sched_bottom,
 		    __san_sched_size);
 		__tsan_switch_out();
+		fpenv_save(&me->fp);
 		(void)swapcontext(&me->ctx, &me->loop_ctx);
+		fpenv_load(&me->fp);
 		__san_switch_done(me->san_fake_stack);   /* resumed on our stack */
 		if (__xtc_fiber_ctx_restore) __xtc_fiber_ctx_restore(pctx);
 		g_in_preempt = 0;
@@ -741,7 +781,9 @@ xtc_yield(void)
 	pctx = __xtc_fiber_ctx_save ? __xtc_fiber_ctx_save() : NULL;
 	__san_switch_to(&c->san_fake_stack, __san_sched_bottom, __san_sched_size);
 	__tsan_switch_out();
+	fpenv_save(&c->fp);
 	(void)swapcontext(&c->ctx, &c->loop_ctx);
+	fpenv_load(&c->fp);
 	__san_switch_done(c->san_fake_stack);   /* resumed on our stack */
 	if (__xtc_fiber_ctx_restore) __xtc_fiber_ctx_restore(pctx);
 	g_in_preempt = 0;
