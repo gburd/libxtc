@@ -26,12 +26,26 @@ least three other reads are in flight on that ring and
 readers now move 56 GiB/s (p50 0.50 ms, the timer 0.26 ms late at p99);
 8 readers 48 against 17 before and 34 on the pool; 32 readers of 64 KiB
 36 against 13 before and 14 on the pool.  One reader, two or
-three readers, reads under 64 KiB, direct reads and uncached reads are
-unchanged: each condition is there because a measurement lost without
-it.  An uncached buffered read is already asynchronous inline (the kernel
-waits for the page without a thread), and under `IOSQE_ASYNC` it would
-block one of the ring's 4 io-wq workers on the device: 32 cold 1 MiB
-reads took 37-40 ms that way against 6-32 ms inline.  Each check costs
+three readers, reads under 64 KiB, direct reads, and reads of a range
+not yet in the page cache are unchanged: each condition is there
+because a measurement lost without it.  An uncached buffered read is
+already asynchronous inline (the kernel waits for the page without a
+thread), and under `IOSQE_ASYNC` it would block one of the ring's 4
+io-wq workers on the device: 32 cold 1 MiB reads took 37-40 ms that
+way against 6-32 ms inline.
+
+Streaming cold reads can still lose.  `cachestat` counts a page that
+readahead is still reading as cached (it is in the page cache, locked
+until the device answers), so a sequential reader whose readahead runs
+ahead of it is sent to io-wq and waits there for the device.  8
+readers each streaming a cold 8 MiB in 64 KiB reads on one loop moved
+1.06 GiB/s against 1.27 before, and took 57 ms per 8 MiB against 45
+(Linux 6.12, XFS on a network-attached block device, the default
+128 KiB readahead).  With 256 KiB reads the same case did not lose
+(1.08 against 1.09 GiB/s), nor did 1 MiB reads with 1 MiB of
+readahead.  The kernel reports no count of pages whose read has
+finished, so a loop that streams cold files in 64 KiB reads should read
+in larger chunks.  Each check costs
 about 1 us per read (`fcntl` plus `cachestat` over 1 MiB) against a 40 us
 copy, and only reads of 64 KiB or more on a busy ring pay it.
 

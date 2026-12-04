@@ -1505,7 +1505,11 @@ __reg_fd(xtc_io_t *io, int fd, uint32_t interest, void *tag)
  *     with no worker.  Under IOSQE_ASYNC it blocks an io-wq worker on the
  *     device instead, and with the 4 workers a ring has (see
  *     XTC_IOWQ_BOUND_DEFAULT) 32 cold 1 MiB reads took 37-40 ms against
- *     6-32 ms inline.
+ *     6-32 ms inline.  Note that cachestat counts a page that readahead
+ *     is still reading as cached, so a sequential cold reader whose
+ *     readahead runs ahead of it still goes to io-wq and waits there: 8
+ *     readers streaming 64 KiB reads lost 17%; 256 KiB reads did not.
+ *     The kernel offers no count of pages whose read has finished.
  *
  * Where cachestat is missing (ENOSYS: an older kernel or a seccomp
  * filter) or refused (EPERM: Linux 6.12.12 and later answer only for a
