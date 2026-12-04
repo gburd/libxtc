@@ -865,6 +865,7 @@ xtc_sim_io_stale_enable(unsigned pct_per_1000)
  * writing fiber's stack.  Nothing is read or recorded unless stale
  * injection is armed, or when the read gets nothing.
  */
+#if !defined(_WIN32)
 void
 __xtc_sim_io_stale_record(int fd, uint64_t off, int len)
 {
@@ -886,6 +887,15 @@ __xtc_sim_io_stale_record(int fd, uint64_t off, int len)
 	}
 	(void)pthread_mutex_unlock(&g_stale_lock);
 }
+#else /* _WIN32: the sim I/O backend is POSIX-only, so nothing records */
+void
+__xtc_sim_io_stale_record(int fd, uint64_t off, int len)
+{
+	(void)fd;
+	(void)off;
+	(void)len;
+}
+#endif /* !_WIN32 */
 
 /* PUBLIC: int __xtc_sim_io_stale_read __P((int, uint64_t, void *, int)); */
 int
