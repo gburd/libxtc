@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.6.0
+Version:        2.7.0
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,19 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Fri Dec 04 2026 Greg Burd <greg@burd.me> - 2.7.0-1
+- MINOR on 2.x; SONAME libxtc.so.2, 2 new exports in XTC_2.7, none
+  removed.  New: a simulator crash model that keeps any subset of the
+  unsynced sectors.  Changed: the xtc_par contended window is on by
+  default on Linux; xtc_app_drain_on_signal works on Windows.
+  Security: a verifying SChannel client checks the chain and sends
+  SNI (it failed every handshake since 1.51).  Fixed: the crash dump
+  with several faulting threads; three macOS x86-64 crashes; the
+  illumos shared library; the sqlxtc example's lost writes of a row
+  written twice in a transaction.  This ABI level ships first as a
+  development release from main (CalVer vYYYY.MM.DD, a pre-release);
+  no RPM is built for a development release.
+
 * Thu Dec 03 2026 Greg Burd <greg@burd.me> - 2.6.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, 1 new export in XTC_2.6, none
   removed.  New: xtc_metrics_set_scale and a family scale, an

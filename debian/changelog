@@ -1,3 +1,40 @@
+libxtc (2.7.0-1) unstable; urgency=medium
+
+  * MINOR release on 2.x: new API, fixes, and two behaviour changes.
+    SONAME stays libxtc.so.2.  The library exports 2.6.0's functions,
+    each at its old version node, plus 2 new ones in a new XTC_2.7
+    node; none was removed (abidiff against v2026.12.03: status 4, 0
+    removed, 2 added, 1 changed, an internal struct reached through an
+    opaque pointer).
+  * New API (XTC_2.7): xtc_sim_io_sector_crash_enable and
+    xtc_sim_io_sector_reverted, a simulator crash model that keeps any
+    subset of a file's unsynced sectors.
+  * Behaviour changes: the xtc_par contended poll window is on by
+    default on Linux; xtc_app_drain_on_signal works on Windows (console
+    events and SIGTERM).
+  * Security: a verifying SChannel client checks the server's chain
+    itself and sends SNI; since 1.51 every verifying SChannel client
+    failed every handshake.  An SChannel server loads cert_file and
+    key_file, and a client honours ca_file.
+  * Fixes: the crash dump survives several threads faulting at once
+    and touches no thread-local storage; macOS x86-64 keeps MXCSR and
+    the x87 control word per fiber, and xtc_aio_preadn and
+    xtc_osproc_spawn no longer crash a fiber or the child there;
+    xtc_rcu_synchronize sleeps as soon as its spin ends; two 2.5 cross-loop
+    messaging slowdowns are gone; a process at its fd limit keeps its
+    xproc channel on FreeBSD and illumos; a socket passed over xproc on
+    macOS arrives whole; --enable-shared links on illumos; xtc_ncpus
+    costs about 1 us on illumos.
+  * The sqlxtc example lost the later writes of a row written twice in
+    one transaction (v2026.11.29 to v2026.12.03); fixed, with a
+    detector at open.  Its log frames carry a stamp that tells a torn
+    write from a flipped bit.
+  * This ABI level ships first as a development release from main
+    (CalVer vYYYY.MM.DD, a pre-release); no package is built for a
+    development release.
+
+ -- Greg Burd <greg@burd.me>  Fri, 04 Dec 2026 12:00:00 -0500
+
 libxtc (2.6.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x: new API, fixes, and one behaviour change.
