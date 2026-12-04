@@ -1369,7 +1369,7 @@ check: tests-c tests-pbt tests-sh check-examples
 	for f in c pbt sh; do \
 		[ -s check-skips-$$f.txt ] && sed "s/^/  [$$f] /" check-skips-$$f.txt; \
 	done; \
-	echo "== end SKIP SUMMARY =="; true
+	echo "== end SKIP SUMMARY =="
 	@echo "All tests passed."
 
 tests-c: $(TESTS_C)
