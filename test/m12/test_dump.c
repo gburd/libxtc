@@ -612,8 +612,13 @@ test_concurrent_faults(const MunitParameter p[], void *d)
 		}
 	}
 	/* The rendezvous makes the faults overlap the dump, so the line
-	 * naming the waiters shows up in some of the 40. */
-	munit_assert_int(counted, >, 0);
+	 * naming the waiters shows up in some of the 40.  On one CPU the
+	 * owner writes the whole dump before another thread runs. */
+	if (xtc_ncpus() >= 2)
+		munit_assert_int(counted, >, 0);
+	else
+		munit_logf(MUNIT_LOG_INFO, "1 CPU: %d of 40 runs counted "
+		    "waiters (not asserted)", counted);
 	return MUNIT_OK;
 #endif
 }
