@@ -291,9 +291,16 @@ Enforced by `test/m0/test_symbols.sh` in `make check` and CI:
 
 Per-platform link recipes (in `dist/configure.ac`):
 
-- **ELF (Linux, the BSDs, illumos)**: `-Wl,-soname,libxtc.so.MAJOR`
+- **ELF (Linux, the BSDs)**: `-Wl,-soname,libxtc.so.MAJOR`
   plus `-Wl,--version-script=dist/libxtc.map` (export restriction AND
   symbol versions).
+- **illumos**: `-Wl,-h,libxtc.so.MAJOR` plus `-Wl,-M,libxtc.mapfile`.
+  The illumos link-editor reads a version 2 mapfile, not a version
+  script, and a mapfile names every global symbol (it has no glob), so
+  `dist/libxtc_mapfile.awk` writes it at build time from
+  `dist/libxtc.map` and the objects' symbols.  The export set and the
+  version nodes are the Linux build's (935 symbols, the same node for
+  each, compared at this change).
 - **macOS**: `-install_name`, `-compatibility_version MAJOR.0`,
   `-current_version FULL`, and `-Wl,-exported_symbols_list,libxtc.exp`
   -- the same export SET, generated from the archive by

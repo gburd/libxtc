@@ -108,7 +108,9 @@ directly.  This CONFIRMS the headers are MSVC-clean on ARM64 (Task C).
 What is still NOT verified: `io_iocp.c` and `tls_schannel.c` have only
 been COMPILED, never RUN.  The AFD poll path, cancel/re-arm lifetime,
 wakeup ordering, and the SChannel handshake state machine all remain
-untested at runtime -- see the test plan below.
+untested at runtime -- see the test plan below.  (Since then, for 2.7,
+the SChannel client handshake was run by hand against public servers on
+Windows Server 2025; see docs/tls-matrix.md.)
 
 ## Earlier santorini matrix (x64 emulation layer)
 

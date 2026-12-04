@@ -336,7 +336,7 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
  *	means is the platform's own restriction: the thread's affinity mask
  *	on Linux (sched_getaffinity, so a taskset or a cgroup cpuset), the
  *	process's cpuset on FreeBSD (cpuset_getaffinity, since 2.6), the
- *	process's processor set on illumos (pset_bind, since 2.6; a CPU in
+ *	process's processor set on illumos (pset_info, since 2.6; a CPU in
  *	someone ELSE's set is not usable either), and every online CPU on
  *	the platforms with no such concept.  xtc_topology (xtc_thread.h)
  *	lists exactly the CPUs this counts, and every one of them is a CPU
@@ -363,11 +363,11 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
  *	the platform again, because the answer changes while the process
  *	runs (CPU hotplug, a new affinity mask, a rewritten cgroup limit).
  *	On Linux with 48 CPUs the numa calls cost about 1.5 us each,
- *	xtc_mem_max 18 us and xtc_ncpus 21 us; on illumos xtc_ncpus asks
- *	the kernel about every CPU id (p_online, pset_assign) and costs
- *	about 170 us on a 20-CPU host.  So call them at start-up (or when
- *	the host reconfigures) and keep the result; they are not
- *	per-request calls.
+ *	xtc_mem_max 18 us and xtc_ncpus 21 us; on illumos xtc_ncpus is one
+ *	pset_info call, about 1 us on a 20-CPU host (it was about 130 us
+ *	before 2.7, which asked the kernel about every CPU id).  So call
+ *	them at start-up (or when the host reconfigures) and keep the
+ *	result; they are not per-request calls.
  */
 XTC_API int xtc_ncpus(void);
 XTC_API int xtc_numa_nnodes(void);

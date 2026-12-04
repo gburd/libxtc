@@ -315,7 +315,8 @@ elif tls_opt == 'schannel'
     error('tls=schannel is Windows-only')
   endif
   tls_dep = declare_dependency(dependencies : [
-    cc.find_library('secur32'), cc.find_library('crypt32')])
+    cc.find_library('secur32'), cc.find_library('crypt32'),
+    cc.find_library('ncrypt'), cc.find_library('bcrypt')])
   tls_backend = 'schannel'
 endif
 

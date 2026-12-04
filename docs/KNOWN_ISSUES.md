@@ -432,6 +432,163 @@ at most once per half lease: at most 0.03% of one thread's time.
 `xtc_par_stats_t.windows` still counts armings whether or not the
 window is on; to size a pool's contention, read it with the window off.
 
+## FIXED (2.7.0, 2.1.11): a verifying SChannel client failed every handshake
+
+Since 1.51 an SChannel (Windows) CLIENT verifies the server by default,
+as on the other backends, and since then every such client failed every
+handshake with `XTC_E_INTERNAL`, against every server.  The backend let
+SChannel validate the server's certificate itself
+(`SCH_CRED_AUTO_CRED_VALIDATION`), and that validation refuses a
+connection made with no target name (`SEC_E_WRONG_PRINCIPAL`), while
+the backend passed none: it had no `xtc_tls_set_hostname` until 2.7.
+Only a client that turned verification off could connect.
+
+A verifying client now asks SChannel not to validate and checks the
+certificate itself once the handshake completes: it builds the chain
+against the Windows trust store and applies the SSL policy, which
+requires a trusted root, certificates in date, and the server-auth
+usage, and that the certificate names the host given to
+`xtc_tls_set_hostname`; with no name it checks the chain only, as the
+other backends do.  A refused certificate fails the handshake with
+`XTC_E_INTERNAL`, and the connection's later reads, writes and
+handshakes return the same.
+
+Measured on Windows Server 2025 against public HTTPS servers: with no
+name, a connection to each of four well-known servers failed before and
+succeeds after; with the right name it succeeds, and with a wrong name
+it is refused, before and after; and an expired certificate, a
+certificate for a different host, a self-signed certificate and one from
+an untrusted root are refused with and without a name.  Two things
+behave as the platform does rather than as OpenSSL does: a server that
+leaves out an intermediate certificate still verifies, because the
+Windows chain engine fetches the missing one from the address in the
+certificate, and a revoked certificate is not refused, because no
+backend checks revocation without `crl_file`.
+
+---
+## CHANGED (2.7): an SChannel server loads cert_file and key_file, and a client ca_file
+
+Until 2.7 the SChannel backend ignored `cert_file`, `key_file` and
+`ca_file`, so an SChannel server had no certificate and could complete
+no handshake, and a client with `ca_file` trusted the Windows store
+instead.  Its server side had never run, and it had two more defects
+that running it found: the first call of a server's handshake did not
+wait for the ClientHello, and it passed the client's request flags to
+`AcceptSecurityContext`, where the same bits mean other things.
+
+A server now reads `cert_file` (the leaf certificate and any chain after
+it) and `key_file`, which must be an unencrypted PKCS#8 key (what
+OpenSSL 1.1 and later write; another form is `XTC_E_NOSYS`).  SChannel
+signs in a system process, which cannot use a key that lives only in
+the caller, so the key is imported into the machine key store under a
+random name and deleted when the context is destroyed.  NB: a process
+that dies with a server context alive leaves that key behind, a file
+under `%ProgramData%\Microsoft\Crypto\Keys`.  The user key store
+would avoid that, but it protects keys with the user's DPAPI secret,
+which a logon without a password (ssh with a key, most services) does
+not have, and there it stored nothing.  A key that does not match the
+certificate is found at the handshake, where OpenSSL finds it at
+`xtc_tls_ctx_create`.
+
+A client with `ca_file` trusts only that file's certificates, through a
+chain engine whose roots are exactly them.  A server context that asks
+to verify clients (`XTC_TLS_VERIFY_REQUEST` or `REQUIRE`) is now
+`XTC_E_NOSYS`: the backend never checked client certificates, and
+before it accepted any client, silently.
+
+`test/msvc/test_schannel_loopback.c` runs in the MSVC gate (the
+default build, with the backend compiled into the driver): a server
+from PEM files, clients that trust it through `ca_file`, by name and by
+address, and that refuse it with the wrong name, the wrong `ca_file`,
+and the system store; 64 KiB each way.  Built against the backend
+without these changes it fails every case, and with the name, the
+`ca_file` engine, or the policy result taken out of the check it fails
+the cases that need each.
+
+SChannel still negotiates only TLS 1.2: the backend asks for its
+credential with the legacy `SCHANNEL_CRED`, and TLS 1.3 needs
+`SCH_CREDENTIALS`.  A client with `min_version` 1.3 fails
+`xtc_tls_ctx_create` with `XTC_E_INTERNAL`.  The m18 suites do not run
+on SChannel yet: the MSVC build has no option that links a TLS backend
+into its library.
+
+---
+## FIXED (2.7.0, 2.1.11): a wolfSSL server with no certificate fails at the handshake, like the others
+
+A SERVER context created without `cert_file` and `key_file` cannot
+complete a handshake.  OpenSSL, mbedTLS and GnuTLS create the context and
+its connections and fail the handshake with `XTC_E_INTERNAL`, the code
+every hard TLS error returns.  wolfSSL refused `xtc_tls_create` instead,
+with `XTC_E_NOMEM`, which is the wrong code for a configuration error,
+and only in some builds: `wolfSSL_new` refuses a server session with no
+certificate unless the library has PSK enabled, which Debian's wolfSSL
+(built with `--enable-distro`, which turns on the Qt compatibility layer
+and with it PSK) has and a plain `./configure` build does not.  The
+wolfSSL backend now makes no wolfSSL session for such a connection, and
+its handshake, read, write and shutdown return `XTC_E_INTERNAL`, so all
+four backends agree on every build.
+
+Measured on Linux with each backend and with a wolfSSL 5.7.2 built
+without PSK: `xtc_tls_create` returned `XTC_E_NOMEM` there before (the
+new `test_tls_server /no_cert` fails at that line) and passes after,
+and passes on OpenSSL, mbedTLS, GnuTLS and Debian's wolfSSL before and
+after.  `test_tls_basic` had allowed `XTC_E_NOMEM` on wolfSSL; it no
+longer does.
+
+---
+## FIXED (2.7.0, 2.1.11): `xtc_ncpus` costs about 1 us on illumos, not 130
+
+On illumos `xtc_ncpus` and `xtc_topology` found the usable CPUs by asking
+the kernel about every CPU id up to `_SC_CPUID_MAX` (256 on a 20-CPU
+host): `p_online` for whether it is online and `pset_assign` for its
+processor set, two system calls per id, about 130 us a call.  The answer
+is the calling thread's CPU partition, which `pset_info(PS_MYID)` returns
+in one call: the CPUs of the set the thread is bound to, or of the
+default partition when it is bound to none, without the offline ones,
+which the kernel takes out of the list.  `xtc_ncpus` is now that one
+call, about 1 us; `xtc_topology` sorts the list by id.
+
+Measured on a 20-CPU illumos host in six states, against what
+`processor_bind` accepts over every id: no set; a CPU offline; a foreign
+set besides; bound into the set; bound into a set with a CPU offline in
+it; and unbound with two CPUs offline and a foreign set.  The old and new
+code report the same CPUs in each, and `test_cpu` (count equals list,
+every listed CPU pins) passes in each.  Nothing is cached, so a CPU going
+offline or a set binding made at run time shows at the next call, as
+before.
+
+---
+## FIXED (2.7.0, 2.1.11): `--enable-shared` links on illumos
+
+`configure --enable-shared` built `libxtc.a` on illumos and then failed
+to link `libxtc.so`, for two reasons.  The link line handed the illumos
+link-editor (what gcc drives there) GNU ld's `--version-script`, which it
+rejects ("unrecognized option").  And with that removed, the link still
+failed under the `-z text` the gcc driver passes: the x86-64 preemption
+trampoline called the exported `xtc_yield` with a bare `call`, which the
+illumos assembler turns into a PC32 text relocation (Linux's assembler
+quietly emits a PLT32 for the same source, so the Linux link never saw
+one).
+
+The call now names the PLT (`call xtc_yield@PLT`), which assembles to the
+same bytes and relocation on Linux.  A hidden alias of `xtc_yield` would
+have bound the call locally as well, but it would also have made the
+trampoline the one caller an interposed `xtc_yield` cannot catch, and the
+PLT call costs nothing a preemption would notice.  On illumos configure
+now links with `-h` and a version 2 mapfile (`-M`), the link-editor's
+form of a version script.  A mapfile has no glob, so the build writes it
+from `dist/libxtc.map` and the objects' symbols
+(`dist/libxtc_mapfile.awk`), and the map stays the one list.  The shared
+library exports the same 935 symbols on the same version nodes as the
+Linux build (compared name by name).
+
+`test/m0/test_symbols.sh` now uses GNU binutils' `gnm` and `greadelf`
+where the system `nm` takes no GNU options and there is no `readelf`, as
+on illumos, where its [C8] and [C9] checks of the shared library had
+never run.  It passes there now, and `make check` passes with a shared
+build.
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -5302,8 +5459,9 @@ Fixed in 1.50 (PLAN.md 19.27.6-19.27.8):
   sends (2711c82).
 
 SChannel (Windows) applies the same client verify default since 1.51
-(in 1.50 a zeroed opts there still verified nothing).  Still open:
-SChannel does not implement `xtc_tls_set_hostname` (`XTC_E_NOSYS`).
+(in 1.50 a zeroed opts there still verified nothing), but until 2.7.0
+and 2.1.11 such a client failed every handshake (see the FIXED (2.7.0,
+2.1.11) entry).  Since 2.7 SChannel implements `xtc_tls_set_hostname`.
 wolfSSL refuses to create a SERVER connection from a context with no
 certificate (`xtc_tls_create` returns `XTC_E_NOMEM`); the other backends
 defer that error to the handshake.

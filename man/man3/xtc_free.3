@@ -171,7 +171,11 @@ and
 cost a couple of microseconds, and
 .Fn xtc_ncpus
 about 20 (measured on Linux, 48 CPUs: 1.6, 1.5, 1.6 and 21
-microseconds, median of 201 calls).
+microseconds, median of 201 calls); on illumos
+.Fn xtc_ncpus
+is one
+.Xr pset_info 2
+call, about 1 microsecond on a 20-CPU host.
 Call them at start-up, or when the host reconfigures, and keep the
 result; they are not per-request calls.
 .Pp
