@@ -991,6 +991,7 @@ xtc_fs_pwrite(int fd, const void *buf, size_t n, int64_t off, size_t *out_done)
 {
 	size_t done = 0;
 	if (out_done) *out_done = 0;
+	__xtc_sim_io_sect_before(fd, (uint64_t)off, (uint64_t)n);
 	while (done < n) {
 		ssize_t w = pwrite(fd, (const char *)buf + done, n - done,  /* XTC_BLOCKING_OK */
 		    (off_t)off + (off_t)done);
@@ -1016,7 +1017,10 @@ xtc_fs_fsync(int fd)
 #else
 	FS_RETRY(fsync(fd), rc);          /* XTC_BLOCKING_OK */
 #endif
-	return rc == 0 ? XTC_OK : err_map(errno);
+	if (rc != 0)
+		return err_map(errno);
+	__xtc_sim_io_sect_synced(fd);
+	return XTC_OK;
 }
 
 int
@@ -1028,7 +1032,10 @@ xtc_fs_fdatasync(int fd)
 #else
 	FS_RETRY(fdatasync(fd), rc);      /* XTC_BLOCKING_OK */
 #endif
-	return rc == 0 ? XTC_OK : err_map(errno);
+	if (rc != 0)
+		return err_map(errno);
+	__xtc_sim_io_sect_synced(fd);
+	return XTC_OK;
 }
 
 int

@@ -139,6 +139,21 @@ aio_offload_forced(void)
 struct aio_blk { int fd; int op; void *buf; uint32_t len; int64_t off;
                  const void *iov; int iovcnt; };
 
+#if !defined(_WIN32)
+/* The bytes an iovec array covers. */
+static uint64_t
+aio_iov_len(const void *iov, int iovcnt)
+{
+	const struct iovec *v = iov;
+	uint64_t n = 0;
+	int i;
+
+	for (i = 0; i < iovcnt; i++)
+		n += (uint64_t)v[i].iov_len;
+	return n;
+}
+#endif
+
 static int
 aio_blk_fn(void *arg)
 {
@@ -160,6 +175,7 @@ aio_blk_fn(void *arg)
 		n = pread(b->fd, b->buf, b->len, (off_t)b->off);  /* XTC_BLOCKING_OK: offloaded to the blocking pool */
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_PWRITE:
+		__xtc_sim_io_sect_before(b->fd, (uint64_t)b->off, b->len);
 		n = pwrite(b->fd, b->buf, b->len, (off_t)b->off); /* XTC_BLOCKING_OK: offloaded to the blocking pool */
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_PREADV:
@@ -167,17 +183,24 @@ aio_blk_fn(void *arg)
 		    (off_t)b->off);                               /* XTC_BLOCKING_OK: offloaded */
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_PWRITEV:
+		__xtc_sim_io_sect_before(b->fd, (uint64_t)b->off,
+		    aio_iov_len(b->iov, b->iovcnt));
 		n = pwritev(b->fd, (const struct iovec *)b->iov, b->iovcnt,
 		    (off_t)b->off);                               /* XTC_BLOCKING_OK: offloaded */
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_FSYNC:
-		return fsync(b->fd) == 0 ? 0 : -errno;
 	case XTC_AIO_FDATASYNC:
+		/* The sector crash model must see a sync made off a loop too,
+		 * or its crash reverts bytes this sync made durable. */
 #if defined(__APPLE__)
-		return fsync(b->fd) == 0 ? 0 : -errno;   /* macOS has no fdatasync */
+		n = fsync(b->fd);                         /* macOS has no fdatasync */
 #else
-		return fdatasync(b->fd) == 0 ? 0 : -errno;
+		n = b->op == XTC_AIO_FSYNC ? fsync(b->fd) : fdatasync(b->fd);
 #endif
+		if (n != 0)
+			return -errno;
+		__xtc_sim_io_sect_synced(b->fd);
+		return 0;
 	default:
 		return -EINVAL;
 	}

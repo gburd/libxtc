@@ -228,6 +228,41 @@ XTC_API void     xtc_sim_io_ns_enable(int on);
 XTC_API int      xtc_sim_io_ns_crash(void);
 
 /*
+ * Out-of-order sector crash model (2.7).  The models above lose what is past
+ * a file's last fsync as a PREFIX.  A real device keeps an arbitrary SUBSET
+ * of the sectors written since then, each 512-byte sector (aligned to the
+ * file offset) whole or not at all; the rest hold what was there
+ * before.  While armed, with the write-back model (xtc_sim_io_wb_enable) on
+ * too, every xtc_aio_pwrite / xtc_aio_pwritev and xtc_fs_pwrite records the
+ * sectors it dirties and their pre-write bytes (a sector written twice keeps
+ * the oldest), and an xtc_aio_fsync / xtc_aio_fdatasync, xtc_fs_fsync or
+ * xtc_fs_fdatasync of the file makes them durable.  xtc_sim_io_ns_crash then,
+ * INSTEAD of truncating each file to its fsynced extent, keeps each dirty
+ * sector with probability survive_per_1000 / 1000 (a seeded coin: the same
+ * seed gives the same image) and puts the others' old bytes back (zeros where
+ * the file had none).  A file's size becomes the larger of its size at the
+ * last fsync and the end of its last surviving sector.  1000 keeps every
+ * sector, 0 reverts every one; on 0 disarms the model.  Arming or crashing
+ * empties the record (a simulator run starting does not).  Bounds: 64 files,
+ * 65536 sectors; past them the crash applies the model to what it recorded
+ * and returns XTC_E_RANGE.  It works whether or not
+ * xtc_sim_io_ns_enable is armed (the crash call is the same).  XTC_OK, or
+ * XTC_E_NOMEM (32 MiB of pre-images are allocated at arm).  A write or sync
+ * made with a raw syscall is not seen: such a sync can make the crash revert
+ * bytes a device would have kept.  xtc_sim_io_sector_reverted(path, &dirty)
+ * returns how many sectors of path's file the last crash reverted (and in
+ * dirty how many it decided).  POSIX sim builds only (Windows: no-ops that
+ * return XTC_OK and 0).
+ *
+ * PUBLIC: int      xtc_sim_io_sector_crash_enable __P((int, unsigned));
+ * PUBLIC: int      xtc_sim_io_sector_reverted __P((const char *, unsigned *));
+ */
+XTC_API int      xtc_sim_io_sector_crash_enable(int on,
+                     unsigned survive_per_1000);
+XTC_API int      xtc_sim_io_sector_reverted(const char *path,
+                     unsigned *dirty);
+
+/*
  * With xtc_sim_io_faults_enable on, a failed namespace op changes
  * nothing by default.  xtc_sim_io_ns_eio_applied_enable(pct) makes
  * pct_per_1000 of the failed ones take effect first and then report

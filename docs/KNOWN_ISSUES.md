@@ -707,6 +707,39 @@ and illumos keep both registers in `swapcontext` (measured the same way)
 and are unchanged.
 
 ---
+## CHANGED (2.7): a crash model that keeps any subset of the unsynced sectors
+
+The simulator's crash models lost what was written past a file's last
+fsync as a prefix: the write-back model truncated each file to its
+fsynced extent, and the sqlxtc DST tiers cut each log segment after its
+last frame at or below the durable LSN.  A real device persists
+written-but-unsynced data in any order: after a power cut, of the
+512-byte sectors written since the last fsync, any subset is on the
+medium, each sector whole or not at all, and the rest hold their old
+bytes.  A log reader that takes the first bad frame for the end of the
+log can drop frames after it that did reach the disk, and none of the
+prefix models could show it.
+
+`xtc_sim_io_sector_crash_enable(on, survive_per_1000)` adds that model.
+With the write-back model armed, every `xtc_aio_pwrite`,
+`xtc_aio_pwritev` and `xtc_fs_pwrite` records the sectors it dirties and
+their old bytes (a sector written twice keeps the bytes its last fsync
+left), an fsync
+through `xtc_aio` or `xtc_fs` drops the record, and
+`xtc_sim_io_ns_crash` keeps each recorded sector on a seeded coin and
+puts the old bytes of the others back, instead of truncating.  The size
+becomes the larger of the fsynced size and the end of the last surviving
+sector; a file system that journals the size can also keep a larger
+one, which the model does not produce.  It records at most 64 files and
+65536 sectors, and past that the crash returns `XTC_E_RANGE`.
+`xtc_sim_io_sector_reverted(path, &dirty)` says how many sectors of a
+file the crash reverted.  A write or sync made with a raw system call is
+not seen; a raw sync can make the model revert bytes a device kept, so a
+test that writes some files that way must say which files a violation
+involves (the sqlxtc tier does).  `test_sim_sector_crash` checks the
+model, and planted bug 220 (a sector written twice reverts to its first
+unsynced write) must fail it.  POSIX sim builds only.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on

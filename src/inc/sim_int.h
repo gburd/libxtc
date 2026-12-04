@@ -97,6 +97,14 @@ XTC_API void     __xtc_sim_io_file_renamed(const char *from,
                      const char *to);
 XTC_API uint64_t __xtc_sim_io_path_gen(const char *path);
 
+/* The sector crash model (xtc_sim_io_sector_crash_enable): io_sim.c and
+ * xtc_fs_pwrite report each write before it lands, and io_sim.c, the
+ * aio offload and xtc_fs_fsync / xtc_fs_fdatasync each successful
+ * sync. */
+XTC_API void     __xtc_sim_io_sect_before(int fd, uint64_t off,
+                     uint64_t len);
+XTC_API void     __xtc_sim_io_sect_synced(int fd);
+
 /* The network model's draws (proc.c's cross-loop delivery). */
 XTC_API int      __xtc_sim_partition_blocked(int src_loop_id,
                      int dst_loop_id);

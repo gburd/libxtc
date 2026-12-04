@@ -871,7 +871,8 @@ jobs:
                    test_sim_determinism_guard test_sim_wake_park \
                    test_sim_cross_loop_owner test_sim_partition \
                    test_sim_machine_death test_sim_buggify \
-                   test_sim_iofault test_sim_torn test_sim_soak; do
+                   test_sim_iofault test_sim_torn test_sim_sector_crash \
+                   test_sim_soak; do
             # test_sim_determinism_guard, ASan arm ONLY: the test's main()
             # calls __os_thread_self(), whose 8-byte per-thread id cache
             # (src/os/os_thread.c) is intentionally never freed, so

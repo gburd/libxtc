@@ -266,3 +266,9 @@ XTC_2.6 {
 	global:
 		xtc_metrics_set_scale;
 } XTC_2.5;
+
+XTC_2.7 {
+	global:
+		xtc_sim_io_sector_crash_enable;
+		xtc_sim_io_sector_reverted;
+} XTC_2.6;
