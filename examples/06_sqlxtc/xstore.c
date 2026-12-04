@@ -9613,13 +9613,14 @@ xs_ctx_init_and_map(struct xsql *db, bt_t *bt, int native)
 	ctx->ssi = NULL;
 	ctx->snap_slot = -1;
 	atomic_store_explicit(&ctx->snap_ovf.ts, 0, memory_order_relaxed);
-	/* Under the simulator one connection in two pins on the overflow
-	 * list even with slots free, so the DST tiers read on it: they open
-	 * far fewer than SNAP_MAX connections.  The coin is a hash of the
+	/* Under the simulator (its virtual clock: 2.1 has no public
+	 * "simulation active" call) one connection in two pins on the
+	 * overflow list even with slots free, so the DST tiers read on it:
+	 * they open far fewer than SNAP_MAX connections.  The coin is a hash of the
 	 * connection's open order, so it is a function of the seed's
 	 * schedule and draws from no simulator stream: a draw would shift
 	 * every later draw of that stream and move every pinned seed. */
-	if (__xtc_sim_active() &&
+	if (xtc_sim_clock_active() &&
 	    (atomic_fetch_add_explicit(&g_snap_ovf_sim_n, 1,
 	    memory_order_relaxed) * 0x9E3779B97F4A7C15ull) >> 63)
 		atomic_store_explicit(&ctx->snap_ovf.ts, SNAP_OVF_FORCE,
