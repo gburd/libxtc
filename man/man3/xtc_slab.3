@@ -9,6 +9,7 @@
 .Nm xtc_slab_alloc ,
 .Nm xtc_slab_free ,
 .Nm xtc_slab_reap ,
+.Nm xtc_slab_reap_all ,
 .Nm xtc_slab_stat ,
 .Nm xtc_slab_offset ,
 .Nm xtc_slab_resolve ,
@@ -30,6 +31,8 @@
 .Fn xtc_slab_free "xtc_slab_t *slab" "void *obj"
 .Ft int
 .Fn xtc_slab_reap "xtc_slab_t *slab"
+.Ft int
+.Fn xtc_slab_reap_all "void"
 .Ft int
 .Fn xtc_slab_stat "const xtc_slab_t *slab" "xtc_slab_stats_t *out"
 .Ft xtc_slab_off_t
@@ -152,6 +155,9 @@ returns it to the cache.
 .Fn xtc_slab_reap
 drops magazines and returns empty chunks to the OS.  Useful under
 memory pressure.
+.Fn xtc_slab_reap_all
+reaps every cache in the process and returns the number of objects
+reaped in total.
 .Pp
 .Fn xtc_slab_stat
 fills

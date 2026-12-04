@@ -12,6 +12,9 @@
 .Nm xtc_fs_fdatasync ,
 .Nm xtc_fs_ftruncate ,
 .Nm xtc_fs_fsize ,
+.Nm xtc_fs_dio_align ,
+.Nm xtc_fs_dio_alloc ,
+.Nm xtc_fs_dio_free ,
 .Nm xtc_fs_stat ,
 .Nm xtc_fs_exists ,
 .Nm xtc_fs_unlink ,
@@ -43,6 +46,12 @@
 .Fn xtc_fs_ftruncate "int fd" "int64_t len"
 .Ft int
 .Fn xtc_fs_fsize "int fd" "int64_t *out_size"
+.Ft int
+.Fn xtc_fs_dio_align "int fd" "size_t *mem" "size_t *off" "size_t *len"
+.Ft int
+.Fn xtc_fs_dio_alloc "int fd" "size_t size" "void **out"
+.Ft void
+.Fn xtc_fs_dio_free "void *p"
 .Ft int
 .Fn xtc_fs_stat "const char *path" "xtc_fs_stat_t *out"
 .Ft int
@@ -126,8 +135,10 @@ a bitwise OR of
 .Dv XTC_FS_CREATE ,
 .Dv XTC_FS_TRUNC ,
 .Dv XTC_FS_APPEND ,
-and
 .Dv XTC_FS_EXCL ,
+and
+.Dv XTC_FS_DIRECT
+.Pq see Sx Direct I/O ,
 returning the descriptor in
 .Fa *out_fd .
 .Fn xtc_fs_pread
@@ -212,6 +223,53 @@ sets
 to
 .Dv NULL
 at the end of the directory.
+.Ss Direct I/O
+.Dv XTC_FS_DIRECT
+asks the platform to move data between the device and the caller's
+buffer without the operating system's page cache: it maps to
+.Dv O_DIRECT
+on Linux, the BSDs and illumos,
+.Fn fcntl Dv F_NOCACHE
+on macOS, and
+.Fn directio
+on an illumos release without
+.Dv O_DIRECT .
+On Windows it is accepted and ignored, and the open is buffered.
+Every transfer on such a descriptor must meet the device's and the file
+system's alignment for the buffer address, the file offset and the
+length, or it fails with
+.Er EINVAL
+instead of falling back to a buffered one.
+.Pp
+.Fn xtc_fs_dio_align
+reports those three in
+.Fa *mem ,
+.Fa *off
+and
+.Fa *len ,
+each a power-of-two byte count; any of them may be
+.Dv NULL .
+They describe what a direct transfer on
+.Fa fd
+requires whether or not
+.Fa fd
+is in direct mode.
+On Linux 6.1 and later they come from the kernel, per file
+.Pq Fn statx Dv STATX_DIOALIGN ;
+elsewhere, and where the file system reports none, they are 4096.
+.Fa *mem
+is never below
+.Vt sizeof(void *) .
+.Fn xtc_fs_dio_alloc
+allocates a buffer of at least
+.Fa size
+bytes in
+.Fa *out ,
+aligned to that memory alignment and rounded up to the length
+granularity; release it with
+.Fn xtc_fs_dio_free ,
+not
+.Xr xtc_free 3 .
 .Pp
 These are blocking calls.
 On a fiber loop, prefer
@@ -233,9 +291,23 @@ on allocation failure, or
 .Dv XTC_E_IO
 for an underlying I/O error.
 .Fn xtc_fs_exists
-returns 1 or 0 and
+returns 1 or 0, and
 .Fn xtc_fs_dir_close
-returns nothing.
+and
+.Fn xtc_fs_dio_free
+return nothing.
+.Fn xtc_fs_dio_align
+always returns
+.Dv XTC_OK .
+.Fn xtc_fs_dio_alloc
+returns
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa out
+and
+.Dv XTC_E_NOMEM
+if the allocation fails.
 .Sh SEE ALSO
 .Xr xtc_aio 3 ,
 .Xr xtc_strerror 3

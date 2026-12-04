@@ -264,8 +264,10 @@ stable.
 
 The documentation side of the contract is gated:
 
-- `test/m0/test_man_coverage.sh` -- every `PUBLIC:` function across the
-  installed header set is documented in some `man3` page.
+- `test/m0/test_man_coverage.sh` -- every exported function (each
+  `XTC_API` declaration in the installed header set, checked against
+  `dist/libxtc.map` and the built `libxtc.a`) is named by a `man3` page:
+  its own page, an alias page, or an entry in a page's NAME section.
 - `test/m0/test_man_signatures.sh` -- a function's page mentions every
   parameter name from its declaration and documents the return
   contract.
