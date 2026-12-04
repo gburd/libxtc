@@ -1,3 +1,31 @@
+libxtc (2.1.11-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: fixes only.  ABI-compatible with
+    2.0.0 and 2.1.0 to 2.1.10 (abidiff against 2.1.10: no change; the
+    same exported symbols; SONAME libxtc.so.2).
+  * The crash dump survives several threads faulting at once: a second
+    faulting thread waits for the first thread's dump instead of killing
+    the process while it is written, and the handler touches no
+    thread-local storage, so a fault with the heap lock held still
+    dumps.
+  * macOS x86-64: the floating-point environment (MXCSR and the x87
+    control word) is per fiber; xtc_osproc_spawn of a program from a
+    fiber no longer crashes the child; xtc_fs_mkstemp is close-on-exec
+    from the moment it exists where mkostemp is missing.
+  * illumos: --enable-shared links, and xtc_ncpus costs about 1 us
+    instead of 140.
+  * wolfSSL: a server with no certificate fails at the handshake, as the
+    other backends do.
+  * Docs: every exported function is documented in a man page (the
+    xtc_fs_dio_* calls gained theirs), and KNOWN_ISSUES has an Upstream
+    section for other projects' bugs a libxtc user can hit
+    (FreeBSD-SA-26:57.unix, macOS's unix socket collector and x86-64
+    stack probe, the AddressSanitizer, OpenSSL kTLS and MSVC
+    AddressSanitizer reports), and the XFS timestamp punt and lazytime
+    note before Linux 7.0.
+
+ -- Greg Burd <greg@burd.me>  Fri, 04 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.10-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: fixes, and one behaviour change.

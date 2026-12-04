@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.10
+Version:        2.1.11
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,14 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Fri Dec 04 2026 Greg Burd <greg@burd.me> - 2.1.11-1
+  The crash dump survives several threads faulting at once and touches
+  no thread-local storage.  macOS x86-64: the floating-point
+  environment is per fiber, xtc_osproc_spawn from a fiber no longer
+  crashes the child, xtc_fs_mkstemp is close-on-exec from the start.
+  illumos: --enable-shared links and xtc_ncpus costs about 1 us.  A
+  wolfSSL server with no certificate fails at the handshake.
+
 * Thu Dec 03 2026 Greg Burd <greg@burd.me> - 2.1.10-1
   Every file descriptor libxtc returns is close-on-exec, as sockets
   always were (a behaviour change: clear FD_CLOEXEC to let a child
