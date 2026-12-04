@@ -490,7 +490,7 @@ window_seed(uint64_t seed)
 	WIN_CHECK(b == spin, "the contended window never cleared: the poll "
 	    "long after it is %lld, want %lld", (long long)b,
 	    (long long)spin);
-	/* Five gaps seen, of which one ARMED. */
+	/* Four gaps seen, of which one ARMED. */
 	WIN_CHECK(xtc_par_stats(p, &st) == XTC_OK && st.preempts == 4 &&
 	        st.windows == 1,
 	    "preempts=%llu windows=%llu, want 4 and 1",

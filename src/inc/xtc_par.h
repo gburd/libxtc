@@ -206,8 +206,9 @@ typedef struct xtc_par_stats {
 	 * close enough together to mean a competitor rather than a stray.
 	 * Nonzero means a thread lost its core repeatedly, and the rate
 	 * (windows per second of run time) is how hard: on a 32-vCPU
-	 * x86-64 host a pool sharing one core with a busy process reached
-	 * about 24 a second, against 0.3 on an idle one with a stray burst
+	 * x86-64 host, with the window off, a pool sharing one core with a
+	 * busy process armed 17 to 40 times a second (200 and 100 us of work
+	 * per dispatch), against none on an idle one with a stray burst
 	 * injected every 1.1 s.  Note that it counts armings and not leases
 	 * opened from a closed state, which would saturate at one per
 	 * lease.  An open lease shortens the polls that observe the gaps,

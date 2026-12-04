@@ -340,9 +340,10 @@ counts the times a pool thread's trigger ARMED, i.e. saw two gaps close
 enough together to mean a competitor rather than a stray, whether or not
 the window is on.
 Nonzero means a thread lost its core repeatedly, and the rate (windows
-per second of run time) is how hard: on the host below, a pool sharing
-one core with a busy process armed about 24 times a second, against 0.3
-on an idle one with a stray injected.
+per second of run time) is how hard: on the host below, with the window
+off, a pool sharing one core with a busy process armed 17 to 40 times a
+second (200 and 100 us of work per dispatch), against none on an idle
+one with a stray injected.
 An open lease shortens the polls that observe the gaps, so one workload
 reports fewer armings with the window on than off: to size the
 contention, read it with the window off
