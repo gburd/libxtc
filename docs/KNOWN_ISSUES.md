@@ -112,6 +112,115 @@ those reads as punts; its rows say which workloads have them.
 `test_aio /aio/large_cached_reads` checks that the loop thread spends
 under half the plain copies' CPU time on 16 large cached reads in
 flight; before the change it spent all of it.
+## FIXED (2.7.0): a process at its fd limit that was sent a descriptor lost its channel on FreeBSD and illumos
+
+**What it was.**  When a process whose descriptor table is full is sent a
+descriptor over an `xtc_xproc` channel, the kernel cannot install it.
+Linux reports that as `MSG_CTRUNC` on a successful `recvmsg`, and 2.5
+handled it: the one message is lost, the channel is left in step, and
+the receiver carries on.  FreeBSD (15.0-RELEASE-p13, 15.1-RELEASE-p3 and
+later) and illumos report it as a FAILED `recvmsg`, `EMFILE`, which the
+frame reader took for an unexpected socket error.  So a child at its
+limit ended as if its parent had died (exit status 240, the channel-gone
+code), and a parent at its limit stopped relaying that child's messages.
+Measured on a FreeBSD 15.1-RELEASE-p8 VM and on illumos, with the two
+fd-limit tests forced on: `/frame_io_survived` reported kind=1 code=240
+and `/frame_io_relay` never saw the message sent after the descriptor.
+
+**The fix.**  `EMFILE`, and the `EMSGSIZE` that macOS's source returns in
+the same place, now mean what `MSG_CTRUNC` means: that one message is
+lost and the reader finishes its header and drains its payload.  The
+kernels differ in what the failed call leaves behind.  FreeBSD leaves
+every byte queued, so the reader simply reads the header again.  illumos
+has already consumed the bytes it was asked for, and the -1 carries no
+count, so on illumos the reader takes a frame's first header byte on its
+own: a failed call then consumed exactly that byte.  Both tests pass on
+the FreeBSD VM and on illumos with `XTC_TEST_FD_LIMIT_PASS=1`, and the
+FreeBSD fail-before is the base library on the same kernel.  The tests
+still run by default only on Linux, because an unpatched FreeBSD kernel
+wedges the receiving process for good (see the next section and
+"Keep fd headroom" below).  2.1.x has no descriptor passing, so this is
+not an LTS change.
+
+## FIXED (2.7.0): on macOS a socket passed over an `xtc_xproc` channel could arrive empty
+
+**What it was.**  macOS's unix socket garbage collector marks reachable
+descriptors starting only from descriptors that are themselves in flight
+in a message, and scans a socket's receive queue only once that socket
+is marked.  An `xtc_xproc` channel end sits in a descriptor table and is
+not in flight, so it is never visited.  A socket passed over it with
+`xtc_xproc_send_fd` or `xtc_xproc_parent_send_fd`, whose sender had
+already closed its own copy, therefore looked unreachable while it
+waited in the receiver's queue, and the collector emptied it: the
+receiver got a working descriptor that read end-of-file.  The collector
+runs whenever any unix socket on the system is freed, by any process.
+
+The 2.5 entry gave the sender a rule (write only after the receiver has
+the socket, or keep the other end open until it has read).  **That rule
+was wrong, not just incomplete:** it held only while nothing freed a
+unix socket during the pass.  Measured with a plain-socket probe and no
+libxtc on macOS 15 (arm64 and x86-64, 900 runs of each case): with an
+unrelated socket pair freed while the passed socket was in flight,
+writing after the receiver had it delivered 0, and keeping the other end
+open delivered 0.  Even without that, the CI runners lost 1 to 4 runs in
+50 to whatever else they were doing.  A pipe is never affected (900 of
+900).
+
+**The fix.**  On macOS each process sends the channel end it holds over
+a private socket pair and leaves that message queued for the channel's
+life.  The end is then in flight while still held, which makes it a
+root of the collector's mark phase, so the queue on it, and every
+socket waiting there, is marked reachable.  The same probe with the
+receiving end anchored that way delivered 1789 of 1800, with or without
+a socket freed mid-flight (the losses fit the probe's own race: it
+anchors after the other process has started); anchoring the passer's
+own end instead delivered 0 of 700, so it is the receiving end that
+matters, and each
+process anchors its own because each end receives in one direction.
+`test_xproc /send_fd_socket_early` (a child passes a socket it has
+already written into and closed) passed 180 of 180 with the fix and 38
+of 180 without it, on macOS arm64 and x86-64 across nine CI jobs;
+`/send_fd_to_child_socket_early` (the parent does the same to a child
+that has said it is up) passed 20 of 20 with the fix and 12 of 20
+without it.
+
+**One case is still open: a socket passed to a child before the child
+is up.**  The child anchors its end in `xtc_xproc_child_main`, once its
+runtime is up and just before its root function runs.
+`xtc_xproc_spawn` and `xtc_xproc_spawn_entry` return before that (the
+re-exec'd child is still starting), and a socket the parent passes in
+that window and then closes can still arrive empty:
+`/send_fd_to_child_socket_at_spawn` delivered 0 of 20 with and without
+the fix on macOS; it passes on Linux.  The rule for a
+parent on macOS: pass a SOCKET to a child only after the child has
+answered, that is once `xtc_xproc_recv_from` has delivered the child's
+first message (an `xtc_xproc_parent_send` from its root).  Keeping the
+socket's other end open does not help.  A pipe, a file and shared memory
+are not affected, and nothing is needed for the child-to-parent
+direction.  On macOS that test reports SKIP with this measurement
+rather than failing.  Closing the window in the library would need the
+child's anchor to exist before the exec, which a fork child of a
+threaded process cannot safely build; it is not done.  Apart from that
+case, the whole `test_xproc` passes on both macOS architectures.
+
+**What it costs.**  On macOS, one extra descriptor in the parent for
+every child and one in each child, counted against `RLIMIT_NOFILE` and
+`kern.maxfilesperproc`, and one more descriptor in flight per end
+(`net.local.inflight`).  They are released with the channel:
+`/anchor_lifetime` ends 40 children three ways and requires the
+descriptor count and `net.local.inflight` to come back to where they
+started, and they do (10 to 10, 0 to 0).  A process that forks without
+`exec` inherits the extra descriptor and so keeps the channel open
+until it exits or closes it, which is what the channel end it also
+inherits already does: measured, the peer sees end-of-file at the same
+moment with and without the anchor.  If the anchor cannot be made, the
+library logs it and carries on, and only an early-closed passed socket
+is at risk again (`/anchor_refused`).  Linux and FreeBSD collect from
+every unix socket, not only from descriptors in flight, and need none of
+this, and neither does illumos, so nothing changes there.  2.1.x
+has no descriptor passing, so this is not an LTS change.  See
+`xtc_xproc(3)`.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -278,6 +387,161 @@ inheriting four of them before the change and none after.  Measured on
 Linux (glibc and musl), FreeBSD, illumos and Windows.
 
 ---
+## Upstream: bugs in other projects that libxtc users can hit
+
+Each entry here is a defect in an operating system, a compiler runtime
+or a library that libxtc depends on, and not in libxtc.  Each says what
+a libxtc user sees, what was measured, what libxtc does about it, what
+you do, and where the fix is.
+
+### FreeBSD 15.0 and 15.1: a process at its fd limit sent a descriptor wedges in the kernel
+
+**Affects** FreeBSD 15.0 before 15.0-RELEASE-p13 and 15.1 before
+15.1-RELEASE-p3.  **Symptom:** a process whose descriptor table is full
+and that is sent a descriptor over a unix socket (an `xtc_xproc` channel
+is one) hangs in `recvmsg` for good: one thread spins in `soreceive` in
+R state, `SIGKILL` stays pending, and only a reboot ends the process.
+**Evidence:** seen on a 15.1-RELEASE-p2 host (88 minutes in R state,
+SIGKILL never acted on), and reproduced on a 15.1-RELEASE-p8 VM with
+the upstream fix reverted.  A profile of the stuck thread puts every
+sample in the receive path's socket buffer recount loop, which the
+failed descriptor install had left circular, with the buffer's lock held.
+**libxtc cannot work around it:** it happens inside the kernel call,
+before any library code runs.  **What you do:** update the base system
+(`pkg upgrade -r FreeBSD-base` or `freebsd-update`, then reboot), and
+keep descriptor headroom in any process that receives descriptors (see
+the 2.5 entry on descriptors traveling with `xtc_xproc` messages).
+**Upstream status:** fixed by FreeBSD-SA-26:57.unix
+(CVE-2026-58090): releng/15.1 commit 0e4c26a82cb1, releng/15.0
+21de91422ca2, stable/15 06833c3e9813.  The advisory describes a
+use-after-free in the same code and does not mention the hang.  On a
+fixed kernel the same `recvmsg` fails with `EMFILE`, which libxtc 2.7
+handles (the FIXED (2.7.0) entry above).  A related problem remains on
+current kernels and main: a `recvmsg` with `MSG_WAITALL` that copies data
+and then reaches a descriptor it cannot install returns -1 and loses
+the copied bytes.  libxtc never passes `MSG_WAITALL`, so it is not
+affected.  Not yet reported upstream.
+
+### macOS: a socket passed while its sender has closed it can lose its data
+
+**Affects** macOS 15 (measured, x86-64 and arm64); the code involved is
+the same in the macOS 26 kernel sources.  **Symptom:** a process passes
+one end of a socket pair with `SCM_RIGHTS`, writes into the other end and
+closes it; the receiver takes the descriptor and reads end-of-file.
+Linux and FreeBSD deliver the bytes.  A pipe, a file and shared memory
+are not affected.  **Cause (from the kernel source, confirmed by
+measurement):** the unix socket garbage collector starts from
+descriptors that are themselves in flight, so a socket that sits only in
+a message queued on the receiver's channel looks unreachable once the
+sender closes its copy, and the collector empties it.  It runs whenever
+any unix socket on the system is freed.  **What libxtc does:** since 2.7
+it keeps each `xtc_xproc` channel end in flight on a private socket pair,
+which makes the collector reach the queue (the FIXED (2.7.0) entry on the
+macOS socket collector).  **What you do:** over `xtc_xproc` on 2.7 or
+later, pass a socket to a child only after the child has sent its first
+message; child to parent needs nothing.  Over a unix socket of your own, the
+receiving end needs the same treatment: send it over a socket pair you
+keep and leave the message queued; writing after the receiver has the
+socket, or keeping its other end open, does not avoid the loss.
+**Upstream status:** not yet reported to Apple.
+
+### Apple libpthread, macOS x86-64: a large frame on a fiber stack probes past the guard page
+
+**Affects** macOS on x86-64 (the code is the same in libpthread-519 and
+libpthread-539.100.4, the newest published); arm64 is correct.
+**Symptom:** a function whose frame is 4 KiB or more, called on a fiber
+stack, dies with `SIGBUS` in `____chkstk_darwin` although the stack has
+room for the frame.  **Cause:** the compiler calls `____chkstk_darwin`
+to probe a frame of a page or more.  On a stack that is not the thread's
+own (a fiber stack, a `sigaltstack`), the x86-64 version probes it a
+page at a time, then restores the ORIGINAL frame size before its last
+probe and subtracts it again, so the last probe lands about twice the
+frame size below the stack pointer.  The arm64 version subtracts what is
+left after the loop, which is right.  **Evidence:** on a 64 KiB fiber
+stack a 30,808-byte frame faulted at 59,480 bytes below the caller's
+stack pointer (7 pages plus the frame), on the final probe
+instruction; 48 KiB stacks happened to land the probe in the
+neighbouring fiber's stack rather than the guard page, and 80 KiB stacks
+have the room.  **What libxtc does:** the two library frames that hit it
+(`xtc_aio_preadn`, about 30 KB, and the fork child's exec preparation,
+about 32 KB) are being made small, so no library frame on a fiber path
+is large enough for the over-probe to reach the guard page.  **What you do:** on macOS x86-64,
+keep any frame of 4 KiB or more off a fiber (put large buffers on the
+heap or in the proc's own allocation), or give the fiber a stack with
+at least twice that frame's size free below the call.  **Upstream
+status:** not yet reported upstream.
+
+### LLVM AddressSanitizer: stale poison on a fiber stack after a recovered fault
+
+**Affects** libxtc 2.1.x built with `-fsanitize=address` (clang or gcc)
+when the application arms its own `xtc_proc_recovery_arm()`; libxtc
+2.4 and later are not affected.  **Symptom:** after a contained fault,
+ASan reports a `stack-buffer-overflow` on a local variable that was
+never overflowed.  On FreeBSD the runtime also prints "ASan is ignoring
+requested __asan_handle_no_return".  **Cause:** the fault's
+`siglongjmp` skips frames whose redzone poison is then never cleared.
+ASan's `siglongjmp` interceptor calls `__asan_handle_no_return()`, which
+clears only the signal stack and the thread's own stack, not the
+mmap'd stack a fiber runs on, and it refuses any stack over 64 MiB
+(FreeBSD's default thread stack is 512 MiB).  Measured: 133 poisoned
+bytes left in a 400-byte skipped window, on Linux and FreeBSD.
+**What libxtc does:** 2.4 and later clear the skipped window
+themselves with `__asan_unpoison_memory_region`, from the landing hook
+that `xtc_proc_recovery_arm()` calls (the FIXED (2.4.0) entry on ASan's
+poison).  2.1.x cannot, because the fix needs a new exported symbol.
+**What you do on 2.1.x:** call `__asan_unpoison_memory_region` over
+the locals your recovered branch reads, under
+`#if defined(__SANITIZE_ADDRESS__)`, or move to 2.4 or later.
+**Upstream status:** a limit of the runtime rather than a reported
+bug.  libxtc tells it each fiber's bounds through
+`__sanitizer_start_switch_fiber` on every switch, but on the
+`siglongjmp` path, which runs on the signal stack, the runtime asks the
+operating system for the thread's stack instead and never looks at the
+fiber's.  The warning's own text points at
+https://github.com/google/sanitizers/issues/189 (swapcontext support,
+closed in 2018), and the request to silence it is
+https://github.com/google/sanitizers/issues/980 (open since 2018).
+
+### OpenSSL 3.2 to 3.4: LeakSanitizer reports leaks when kernel TLS is declined
+
+**Affects** OpenSSL 3.2.0 to 3.2.4, 3.3.0 to 3.3.3, and 3.4.0 to 3.4.1
+(the code is not in 3.1 and earlier).  **Symptom:** a libxtc program that calls
+`xtc_tls_enable_ktls` before a TLS 1.3 handshake, on a host where the
+kernel declines kernel TLS (no `tls` module loaded, or a cipher the
+kernel cannot do), fails under LeakSanitizer with about 9 KiB leaked in
+14 allocations, every frame inside libssl and libcrypto (`BIO_new_ex`
+from `ssl_set_new_record_layer` from `tls13_change_cipher_state`, and
+`ssl_init_wbio_buffer`).  `test_tls_ktls /roundtrip` and `/declined` show
+it.  **Evidence:** one ASan build of `test_tls_ktls` run against each
+library: OpenSSL 3.3.3 and 3.4.1 leak, 3.4.3 and 3.5.9 do not.  Without
+a sanitizer nothing is visible; the leak is per connection that asked
+for kernel TLS and was declined.  **libxtc cannot work around it:**
+OpenSSL's kernel-TLS record layer frees its failed state with the wrong
+call, inside the handshake.  **What you do:** use OpenSSL 3.2.5, 3.3.4,
+3.4.2, 3.5.0 or later; or do not call `xtc_tls_enable_ktls` where the
+kernel cannot take the connection.  **Upstream status:** fixed by
+https://github.com/openssl/openssl/pull/27111 ("Memory leak fix
+ktls_meth.c", for https://github.com/openssl/openssl/issues/27028),
+merged 2025-03-25 to master and the 3.2, 3.3, 3.4 and 3.5 branches.
+
+### MSVC AddressSanitizer: a rare false stack-buffer-overflow at thread start
+
+**Affects** MSVC builds with `/fsanitize=address` (measured on Windows
+Server 2022, x64).  **Symptom:** about one run in six to eight of the
+smoke test reports `stack-buffer-overflow ... WRITE of size 360` in
+`_asan_wrap_memset` called from `RtlInitializeResource` during a new
+OS thread's startup (`BaseThreadInitThunk`, `RtlUserThreadStart`),
+before any libxtc code runs on that thread.  **Evidence:** the same
+rate and the same stack with every libxtc change of that round reverted.
+Builds without ASan, including the `/WX` gate, never show it, and a
+re-run passes.  **libxtc cannot work around it:** the write is in the
+Windows loader's thread initialization, under the ASan runtime's
+interceptor.  **What you do:** treat it as a flake in MSVC ASan runs
+only, and re-run.  **Upstream status:** no public report found on the
+Visual Studio Developer Community or GitHub; not yet reported upstream.
+The full measurement is in "MSVC ASan: pre-existing, rare
+thread-startup flake" below.
+
 ## CHANGED (2.5): a file descriptor can travel with an `xtc_xproc` message
 
 The `xtc_xproc` channel carried bytes only, so a consumer that runs part
@@ -347,35 +611,41 @@ child now.  Both lost-frame cases are logged, since neither end sees an
 error otherwise.
 
 **Keep fd headroom in any process that receives descriptors.** Sending a
-descriptor to a process whose fd table is FULL is a bad idea on every
-platform and is unsurvivable on one.  On Linux the message is lost and
-the receiver carries on, which is what the paragraph above describes.  On
-FreeBSD 15.1 the receiving process WEDGES IN THE KERNEL: measured on a
-15.1-RELEASE-p2 host, one thread spinning in `soreceive` <- `sys_recvmsg`
-in R state for 88 minutes, a second thread stuck in `exit1`/`sigexit`
-waiting to single-thread, and `SIGKILL` pending but never delivered
-because the `recvmsg` thread reaches no suspension point -- the process
-cannot be killed or reaped without a reboot.  Nothing in libxtc can
-defend against that, since it happens inside the receiving `recvmsg`
-before any library code runs, so the rule is the caller's: a process that
-receives descriptors must not run its fd table to the limit.  The tests
-that provoke it (`/frame_io_survived`, `/frame_io_relay`) therefore run
-only where the recoverable behaviour has been measured, which today means
-Linux; the library fix itself is portable and unconditional.
+descriptor to a process whose fd table is FULL loses that message on
+every platform, and on an unpatched FreeBSD kernel it does worse.  How
+the kernel reports it differs: Linux returns the bytes with `MSG_CTRUNC`,
+while FreeBSD (15.0-RELEASE-p13, 15.1-RELEASE-p3 and later) and illumos
+fail the `recvmsg` with `EMFILE`, and macOS's source fails it with
+`EMSGSIZE` or `EMFILE`.  The reader treats all of them as the lost frame the paragraph above
+describes, and the receiver carries on.  It did not before 2.7: on
+FreeBSD and illumos it took `EMFILE` for a broken channel, so a child at
+its limit that was sent a descriptor ended as if its parent had died, and
+a parent at its limit stopped relaying the child's messages (measured on
+a FreeBSD 15.1-RELEASE-p8 VM and on illumos).  On FreeBSD 15.0 before
+-p13 and 15.1 before -p3 the receiving process WEDGES IN THE KERNEL: one
+thread spins in `soreceive` with a socket buffer lock held, and
+`SIGKILL` is never acted on, so only a reboot ends it.  That is the bug
+FreeBSD-SA-26:57.unix fixed: measured on 15.1-RELEASE-p2, and again on a
+15.1-RELEASE-p8 kernel built with that fix reverted.  Update the base
+system (`pkg upgrade -r FreeBSD-base` or `freebsd-update`, then reboot).
+The headroom rule stands on every platform, since a descriptor that
+arrives at a full table is lost either way.  The tests that provoke the
+condition (`/frame_io_survived`, `/frame_io_relay`) run by default only
+on Linux, since a test cannot tell a fixed FreeBSD kernel from an
+affected one and a wrong guess leaves an unkillable process behind.
+`XTC_TEST_FD_LIMIT_PASS=1` runs them anywhere; they pass on FreeBSD
+15.1-RELEASE-p8 and on illumos.
 
-**On macOS, a passed socket's data must be written after the receiver
-has it.**  Measured with a plain-socket probe (no libxtc) on macOS 15
-(Darwin 24.6, x86-64 and arm64): a process that passes one end of a
-socketpair with `SCM_RIGHTS`, writes into the other end and closes it,
-then exits, leaves the receiver reading end-of-file in 50 of 50 runs
-when the receiver takes the descriptor after that close; the same
-sequence delivers the bytes on Linux and FreeBSD.  Writing after the
-receiver has the descriptor works on every platform (50 of 50).  So a
-sender that writes into a socket it has just passed must wait for the
-receiver to take it, or must keep its own end open until the receiver
-has read; a pipe, a file and shared memory are not affected.
-`test_xproc /send_fd_socket` now waits for that acknowledgement; without
-it the case failed on CI's macOS runner every time.
+**On macOS, a passed socket's data could be lost; 2.7 fixes it.**  On
+macOS a socket passed over the channel whose sender closed its copy
+before the receiver took it could arrive empty, reading end-of-file.
+This entry used to give the sender a rule: write only after the receiver
+has the descriptor, or keep the other end open until it has read.  That
+rule was wrong.  It held only while no unix socket anywhere on the
+system was freed during the pass, and with one freed, both deliver 0 of
+50 (measured on macOS 15, arm64 and x86-64, with no libxtc involved).
+See the FIXED (2.7.0) entry on the macOS socket collector for the cause
+and the fix; on 2.7 the sender needs no rule.
 
 On Windows a receiver that takes ownership must also know WHICH kind of
 descriptor it has, because a socket needs `closesocket` and a handle

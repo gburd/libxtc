@@ -1847,6 +1847,38 @@ xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
 #  define __NET_CMSG_CLOEXEC 0
 #endif
 
+/*
+ * Did a recvmsg that failed because the kernel could not install a
+ * passed descriptor consume the bytes it was asked for?
+ *
+ * The kernels differ, and the frame reader has to know which it runs on,
+ * because the failed call returns -1 and so no byte count.  Measured with
+ * a plain socketpair and no libxtc, a receiver at RLIMIT_NOFILE, one
+ * descriptor on a 7-byte segment
+ * (.agent/p173/upstream/freebsd-scm-rights-emfile/repro.c):
+ *
+ *   Linux 6.12: no failure at all.  recvmsg returns the bytes with
+ *     MSG_CTRUNC set and drops the descriptor.
+ *   FreeBSD 15.1-RELEASE-p8: -1 EMFILE, the descriptor disposed of and
+ *     every byte left queued, so the next read sees the same bytes as
+ *     plain data.  (Before FreeBSD-SA-26:57.unix, 15.1-RELEASE-p2 and
+ *     15.0-RELEASE-p12, the same call never returned; see
+ *     xtc_xproc(3).)  XNU's soreceive_ctl() fails the same way, EMSGSIZE
+ *     or EMFILE before any data is copied.
+ *   illumos: -1 EMFILE, the descriptor freed, but sockfs had already
+ *     copied the data into the caller's buffer and consumed it from the
+ *     socket.  Asked for 1 byte it consumes exactly 1.
+ *
+ * So on illumos the reader takes a frame's first header byte on its own,
+ * which makes the count a failed call consumed known (one), and elsewhere
+ * it reads the same bytes again.
+ */
+#if defined(__sun) || defined(__illumos__)
+#  define __NET_RIGHTS_FAIL_CONSUMES 1
+#else
+#  define __NET_RIGHTS_FAIL_CONSUMES 0
+#endif
+
 static inline void
 __net_fd_cloexec(int fd)
 {
@@ -2084,6 +2116,12 @@ __net_frame_lose(int fd, size_t len, int got, int rc)
  * XTC_E_RANGE (a length past max_len) and XTC_E_INTERNAL are terminal
  * and drain nothing: an over-cap length came from a peer already out of
  * step, so reading that many bytes would be obeying it.
+ *
+ * A kernel that reports the descriptor it could not install as a FAILED
+ * recvmsg (EMFILE, or macOS's EMSGSIZE) rather than as MSG_CTRUNC is the
+ * same lost descriptor, and gets the same XTC_E_IO: the header read goes
+ * on and the payload is drained.  See __NET_RIGHTS_FAIL_CONSUMES for what
+ * each kernel leaves in the socket.
  */
 int
 __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
@@ -2115,7 +2153,10 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 		ssize_t r;
 
 		v.iov_base = hdr + off;
-		v.iov_len = 4 - off;
+		/* A descriptor rides on a frame's first byte (the sender
+		 * attaches it to the first segment), so that is the read
+		 * whose failure must have a known count. */
+		v.iov_len = (__NET_RIGHTS_FAIL_CONSUMES && off == 0) ? 1 : 4 - off;
 		memset(&mh, 0, sizeof mh);
 		mh.msg_iov = &v;
 		mh.msg_iovlen = 1;
@@ -2178,6 +2219,18 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 		}
 		if (r < 0 && errno == EINTR)
 			continue;
+		if (r < 0 && (errno == EMFILE || errno == EMSGSIZE)) {
+			/* The kernel could not install the descriptor and has
+			 * disposed of it: MSG_CTRUNC by another name.  On
+			 * illumos the one byte asked for was consumed into
+			 * hdr[off]; elsewhere nothing was, and the next read
+			 * returns the same bytes without the descriptor. */
+			if (got >= 0) (void)close(got);
+			got = -1;
+			ctrunc = 1;
+			off += __NET_RIGHTS_FAIL_CONSUMES;
+			continue;
+		}
 		if (got >= 0) (void)close(got);
 		return XTC_E_INTERNAL;
 	}
