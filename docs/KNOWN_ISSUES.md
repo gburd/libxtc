@@ -740,6 +740,73 @@ involves (the sqlxtc tier does).  `test_sim_sector_crash` checks the
 model, and planted bug 220 (a sector written twice reverts to its first
 unsynced write) must fail it.  POSIX sim builds only.
 
+## FIXED (2.7.0): sqlxtc lost the later writes of a row written twice in one transaction
+
+This is a data loss in the sqlxtc example engine of v2026.11.29,
+v2026.12.02 and v2026.12.03.  v2026.11.23, 2.2.0 and every 2.1.x use the
+one-file log, whose recovery keeps the last record, and are not
+affected.
+
+A transaction that wrote one row more than once (two UPDATEs of it, an
+INSERT and then an UPDATE, an UPDATE and then a DELETE, a DELETE and
+then an INSERT of the same rowid) committed the row's last write, and
+queries saw that write until the store closed.  The commit logged every
+write it had buffered, all under its one commit timestamp, and the open
+replayed them in order but installed only the first: an install of a
+version no newer than the one held is refused.  So an open by an
+affected release, after a clean close or after a crash, brought back
+the transaction's FIRST write of the row whenever it replayed that
+commit from the log (a commit already flushed into a run file read
+right).  `BEGIN`, five `UPDATE a SET v = v + 1 WHERE id = 1`, `COMMIT`
+reopened with `v = 1`, a row updated and then deleted in one
+transaction came back, and a ledger loaded in 1000-transfer
+transactions failed its audit after every reopen.  A row written once in
+its transaction, and a single-row autocommit statement, were never
+affected.
+
+The loss became permanent once the affected engine flushed after such
+an open: the checkpoint proc (each `--checkpoint-mb` of log, 64 MiB by
+default, or 65,536 rows in the nursery), `sx_storage_checkpoint`, a
+committing statement past the nursery's bound, or a clean close with a
+large nursery.  The flush wrote the first write into a run file and
+moved the log's flush boundary past the commit, and retention then
+deletes that log segment.  From then on the store no longer holds the
+transaction's later writes to the row, and no release can bring them
+back.  Transactions that read the reverted value and wrote from it (an
+increment, a transfer out of a balance) are wrong too, and they are
+newer commits, so nothing can tell them apart from correct ones.
+
+2.7.0 logs each row once, its last write, and replays a commit's
+records last first, so it also reads the old commits correctly.  A store
+in which every affected commit is still past the flush boundary (no
+affected open, or an affected open with no flush after it) is repaired
+by the first 2.7.0 open.  2.7.0 also rebuilds every index once (index
+format 4).  Before that rebuild, if a clean close of an affected release
+kept the indexes, it checks them against the rows: they still name the
+last write, so a reverted row has an entry missing or an extra stale
+one.  For each such index the open logs an ERROR naming the table and
+the index, and `sx_storage_index_mismatches()` returns the count.  The
+open does not refuse the store: its other rows are good, and you need
+it open to see what is left.  The check cannot see a reverted row that
+no index covers, or one in a store that crashed after the affected
+session, since its indexes were rebuilt from the reverted rows.  A count
+of 0 is therefore not proof that nothing was lost.
+
+What to do: for any store that one of v2026.11.29, v2026.12.02 or
+v2026.12.03 opened after a transaction wrote a row more than once,
+restore it from a backup taken before that release first opened it, or
+re-run those transactions.  An ERROR at the first 2.7.0 open names a
+table that certainly needs it.
+
+`examples/06_sqlxtc/test_txn_twice` covers the fix, a log in the old
+shape, and the check.  It fails on v2026.12.03.  No DST workload wrote a
+row twice in one transaction, which is why the simulator missed it.  The
+transaction op of `test_sim_sqlxtc_reopen` (and of the four tiers built
+on it) now writes each of its two rows twice.  It fails each of seeds 1
+to 16 on v2026.12.03, and it catches planted bug 238, which puts the
+defect back.
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on

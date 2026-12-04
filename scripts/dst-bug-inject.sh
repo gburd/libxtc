@@ -194,6 +194,7 @@ write_cases() {
 		"117;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"118;test_sim_sqlxtc_gc;1;1;REAPCUR: the UNIQUE entry of a value row 1 went back to was reaped" \
 		"144;test_sim_sqlxtc_gc;1;1;(INDEX: [0-9]+ rows missing|SNAPSHOT: )" \
+		"238;test_sim_sqlxtc_reopen;1;1;after (a clean reopen|crash recovery): row [0-9]+ is \\(g" \
 		"100;test_sim_par;0;1;a dispatch returned before every item ran" \
 		"101;test_sim_par;0;1;(a dispatch or destroy would hang on threads|a dispatch returned before every item ran)" \
 		"102;test_sim_par;0;1;a dispatch or destroy would hang on threads" \
@@ -492,6 +493,11 @@ write_cases() {
 #               its run read (made with no stripe lock held), skipping the
 #               recheck -> a rowid inserted again in that window is never
 #               forgotten with the tombstone (its index entry stays: INDEX)
+# 238 FIRSTWINS xstore.c a commit logs every buffered write of a row it
+#               wrote more than once, and the replay installs a frame's
+#               records first to last -> a reopen finds each row's LAST
+#               write in its transaction (the reopen tier's transaction op
+#               writes both of its rows twice)
 # 21 PRUNEHZN   (moved with the interim) the prune deletes the version at
 #               the horizon in xs_gc_dies, the interim's keep rule
 # 91 RENAME2    xstore.c ALTER TABLE RENAME commits the table's catalog

@@ -820,8 +820,12 @@ and never changed.
 flipped][~commit stamp:8 BE]`, value `[flags:1][record]` (the record in
 SQLite's record format).  An index entry is `[0xFE][index id:4
 BE][column elements][rowid:8]` with an empty value; its encoding is
-versioned by `XS_IDX_FORMAT` (3), stored in the superblock's trust tag:
+versioned by `XS_IDX_FORMAT` (4), stored in the superblock's trust tag:
 a different value rebuilds every index from the rows at the next start.
+Format 4 has format 3's entries.  It moved so that a store whose
+indexes a v2026.11.29 to v2026.12.03 close kept is checked against its
+rows once, then rebuilt (see the known issue on rows written twice in
+one transaction).
 
 The column elements are an order-preserving, self-delimiting encoding
 of the values (`xs_tup_elem`: SQLite's cross-class order, 3 and 3.0

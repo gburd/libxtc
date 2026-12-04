@@ -206,7 +206,12 @@ test_sim_sqlxtc_reopen  1          1   bug91 RENAME2: a crash in RENAME splits a
 # that commit ("the WAL segment holding the flush boundary ... is missing")
 # and passes clean.  Of seeds 1..32 after it, 112 fails 4, 5, 7, 11, 13, 17,
 # 21, 23, 25, 26, 30 and 32.
-test_sim_sqlxtc_flush2  4          1   bug112 RELEASEEND: WAL released to the WAL end, a commit made during a flush lost
+# Moved from seed 4 to seed 12 by p173/s1-dur: the reopen harness's
+# transaction op now writes each of its two rows twice, which moves every
+# includer's schedule, and seed 4 no longer fails under 112.  Of seeds 1..48
+# after it, 112 fails 12, 13, 19, 23, 38 and 42 (singly); seed 12 fails
+# with "after crash recovery: sx_storage_open failed" and passes clean.
+test_sim_sqlxtc_flush2  12         1   bug112 RELEASEEND: WAL released to the WAL end, a commit made during a flush lost
 test_sim_sqlxtc_flush2  1          1   bug113 FLUSHLOCK: two flushes at once on one frozen delta
 # Phase (b) step 7, the MVCC interim (libxtc-examples "06_sqlxtc: the MVCC
 # interim: the tree holds superseded versions only"): pinned for
@@ -220,7 +225,11 @@ test_sim_sqlxtc_gc      1          1   bug114 SUPERSEDE / bug115 GCCUR: the inte
 # 96 rows ..., then 97" (seeds 10, 21, 28, 30, 51 of 1..64, run singly),
 # and passes clean.  bug118 REUSECUR (examples "06_sqlxtc: test the index
 # reap's check of the current version") fails seed 1 with "REAPCUR".
-test_sim_sqlxtc_gc      10         1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row
+# bug117 moved from seed 10 to seed 4 by p173/s1-dur (the reopen harness's
+# transaction op writes its rows twice): of 1..96, 117 now fails 4, 12, 63,
+# 77 and 83 ("SNAPSHOT: a snapshot read 92 rows ..., then 93" at seed 4),
+# and seed 4 passes clean.
+test_sim_sqlxtc_gc      4          1   bug117 TOMBCOPY: the interim GC deleted a current tombstone's tree copy, a held snapshot read the deleted row
 test_sim_sqlxtc_gc      1          1   bug118 REUSECUR: the index reap ignored the row-log current version, the entry of a value the row went back to was reaped
 # The row log's scan iterator (libxtc-examples "06_sqlxtc: scan the row log
 # with one merge iterator"): pinned for bug116 ITERDUP, which fails seed 1
@@ -231,5 +240,19 @@ test_sim_sqlxtc_ckpt    1          1   bug116 ITERDUP: a run's cursor keeps a ro
 # whether a run holds the row with the stripe released, then rechecks its
 # tombstone.  bug144 FORGETRACE (no recheck) fails seed 55 with "after a
 # clean reopen: INDEX: 1 rows missing" (55, 142, 183 of 1..232, singly)
-# and passes clean.
-test_sim_sqlxtc_gc      55         1   bug144 FORGETRACE: GC's forget dropped a rowid inserted again during its unlocked run read
+# and passes clean.  Moved from seed 55 to seed 36 by p173/s1-dur (the
+# reopen harness's transaction op writes its rows twice): of 1..160, 144
+# now fails 36, 135 and 147, each with "SNAPSHOT: a snapshot read 25 rows
+# ..., then 24" (the forgotten rowid's version gone under a held snapshot;
+# EXPECT takes either), and seed 36 passes clean.
+test_sim_sqlxtc_gc      36         1   bug144 FORGETRACE: GC's forget dropped a rowid inserted again during its unlocked run read
+# A row written twice in one transaction reopened with its FIRST write
+# (libxtc-examples "06_sqlxtc: a row written twice in a transaction reopens
+# with its last write"): the commit logged every buffered write under its one
+# timestamp and the replay kept the first.  No DST workload wrote a row twice
+# in a transaction until p173/s1-dur made the reopen harness's transaction op
+# do so.  Seed 1 FAILS on libxtc-examples 8484024 ("after a clean reopen: row
+# 8 is (g 1, w 0), want (g 2, w 0)"; every seed of 1..16 fails, clean reopens
+# and crash recoveries both) and under bug238 FIRSTWINS (which puts both
+# halves back), and passes on the fix.
+test_sim_sqlxtc_reopen  1          1   bug238 FIRSTWINS: a row written twice in one transaction reopened with its first write; fixed libxtc-examples 32bff16
