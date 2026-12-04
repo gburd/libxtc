@@ -73,8 +73,37 @@ The mechanism, chosen at run time, is:
 On a loop whose I/O backend is io_uring, the operation is submitted
 natively
 .Pq Dv IORING_OP_READ , IORING_OP_WRITE , No or Dv IORING_OP_FSYNC ;
-the fiber parks and the kernel's completion re-enqueues it.  No worker
-thread is used.
+the fiber parks and the kernel's completion re-enqueues it.
+The kernel tries the operation inline, in the loop thread's
+.Fn io_uring_enter ,
+and hands it to one of the ring's io-wq worker threads only when it
+cannot finish it there without blocking; a buffered read of page-cached
+data always finishes inline, so the loop thread does the copy.
+Since 2.7 a buffered
+.Fn xtc_aio_pread
+of at least 64 KiB whose every page is cached
+.Pq asked with Xr cachestat 2
+is sent to io-wq
+.Pq Dv IOSQE_ASYNC
+when at least three other reads are in flight on the ring, so
+many large cached reads copy in parallel instead of one after another
+on the loop thread
+.Pq 32 readers of 1 MiB on one loop: 15 GiB/s before, 56 after, 54 on the blocking pool .
+A lone read, a small read, a direct read, and a read of an uncached
+range still run inline, where they are fastest; so does every read on a kernel
+without
+.Xr cachestat 2
+.Pq before Linux 6.5
+or on a file the caller may not write
+.Pq Linux 6.12.12 and later refuse cachestat there .
+Note that
+.Xr cachestat 2
+counts a page that readahead is still reading as cached, so a
+sequential cold reader can be sent to io-wq and wait there for the
+device: 8 readers streaming cold files in 64 KiB reads lost 17% of
+their throughput
+.Pq Linux 6.12 ,
+and 256 KiB reads did not lose.
 .It
 On Windows (IOCP),
 .Fn xtc_aio_pread
@@ -597,6 +626,8 @@ In 2.6 the descriptor
 returns became close-on-exec, as
 .Xr xtc_fs 3
 explains.
+In 2.7 io_uring started sending large cached reads to io-wq when its
+ring is busy.
 .Sh AUTHORS
 The
 .Nm xtc

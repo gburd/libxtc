@@ -41,7 +41,7 @@
  *
  *	Usage:
  *	  bench_aio_fibers <file> [fibers] [ops_each] [bytes] [op] [iowq_cap]
- *	                   [direct] [loops=N] [batch]
+ *	                   [direct] [loops=N] [batch] [bdev]
  *	    op: read | write | fsync | fdatasync   (default read)
  *	    iowq_cap: 0 = leave the shipped default, N = xtc_runtime_set_iowq_workers(N,0)
  *	    direct:  open the file O_DIRECT, so the reads bypass the page
@@ -58,6 +58,13 @@
  *	             per fiber -- so the batched submit can be measured
  *	             against the fiber-per-read shape it replaces.  With it,
  *	             `fibers` is the BATCH SIZE and one fiber runs the batch.
+ *	    bdev:    open <file> with xtc_bdev_open and issue the reads and
+ *	             writes through xtc_bdev_pread / _pwrite (fsync and
+ *	             fdatasync through xtc_bdev_flush), so the block-device
+ *	             layer and its direct-I/O buffer check are what is
+ *	             measured.  On a real block device the ops are direct and
+ *	             span the device's capacity.  A write op OVERWRITES the
+ *	             device.  Not with `batch` or `direct` (xtc_bdev decides).
  *	    The blocking-pool path is selected with XTC_AIO_FORCE_OFFLOAD=1 in
  *	    the environment, so a native-engine build can be A/B'd against the
  *	    pool without rebuilding on another backend.
@@ -97,8 +104,8 @@
 
 #include "xtc.h"
 #include "xtc_aio.h"
+#include "xtc_bdev.h"
 #include "xtc_fs.h"
-#include "xtc_aio.h"
 #include "xtc_exec.h"
 #include "xtc_io.h"
 #include "xtc_loop.h"
@@ -112,6 +119,9 @@ enum { OP_READ, OP_WRITE, OP_FSYNC, OP_FDATASYNC };
 static int      g_fd;
 static int      g_direct;
 static int      g_batch;
+static xtc_bdev_t *g_bdev;       /* the `bdev` keyword: NULL otherwise */
+static int      g_bdev_excl = -1; /* its O_EXCL claim on a block device */
+static int      g_bdev_direct;   /* its descriptor took direct I/O */
 static size_t   g_align = 4096;  /* the device's offset alignment */
 static int      g_op;
 static int      g_ops_each;
@@ -305,6 +315,91 @@ read_bytes(void)
 	return v;
 }
 
+/*
+ * The `bdev` keyword: open the target with xtc_bdev_open.  Offsets stay
+ * page aligned (a multiple of every logical sector size up to 4096), so
+ * the device's sector size never refuses one.
+ *
+ * The handle keeps its descriptor private, so whether the open took
+ * direct I/O is read from the handle's own buffer check: on a direct
+ * descriptor a misaligned buffer is refused with XTC_E_INVAL before any
+ * I/O, and on a buffered one the read just runs (off a loop, inline).
+ * The header line reports it as o_direct.
+ *
+ * A block device is first claimed with O_EXCL, and the claim is held
+ * until close_target.  Linux refuses that open with EBUSY while the
+ * device, or for a whole disk any of its partitions, is mounted, swapped
+ * on, held by dm, md or LVM, or claimed by another O_EXCL opener, so a
+ * write op can never land on a file system in use, whatever name the
+ * device was given.  Holding it keeps a mount from starting mid-run.
+ */
+static int
+open_bdev(const char *path)
+{
+	static char probe[2 * 65536];
+	struct stat st;
+	uint32_t ls;
+
+	if (g_batch || g_direct) {
+		fprintf(stderr, "bdev takes neither batch nor direct\n");
+		return -1;
+	}
+	if (stat(path, &st) == 0 && S_ISBLK(st.st_mode)) {
+		g_bdev_excl = open(path, O_RDONLY | O_EXCL | O_CLOEXEC);
+		if (g_bdev_excl < 0) {
+			fprintf(stderr, "bdev: %s: exclusive open: %s (mounted, "
+			    "swap, held by dm/md/LVM, or in use); refusing\n",
+			    path, strerror(errno));
+			return -1;
+		}
+	}
+	if (xtc_bdev_open(path, g_op == OP_READ ? XTC_BDEV_READ :
+	    XTC_BDEV_WRITE, &g_bdev) != XTC_OK) {
+		perror("xtc_bdev_open");
+		if (g_bdev_excl >= 0)
+			(void)close(g_bdev_excl);
+		return -1;
+	}
+	ls = xtc_bdev_logical_sector(g_bdev);
+	g_align = ls > 4096 ? ls : 4096;
+	g_file_size = (off_t)xtc_bdev_capacity(g_bdev);
+	g_bdev_direct = ls <= 65536 &&
+	    xtc_bdev_pread(g_bdev, probe + 1, ls, 0) == XTC_E_INVAL;
+	return 0;
+}
+
+/* Close what main opened: the xtc_bdev handle, or the xtc_fs descriptor. */
+static void
+close_target(void)
+{
+	if (g_bdev != NULL)
+		xtc_bdev_close(g_bdev);
+	else
+		(void)close(g_fd);
+	if (g_bdev_excl >= 0)
+		(void)close(g_bdev_excl);
+}
+
+/* One op through xtc_bdev: a byte count, or a negative XTC_E_* code. */
+static int
+bdev_op(void *buf, off_t off)
+{
+	ssize_t n = 0;
+
+	switch (g_op) {
+	case OP_READ:
+		n = xtc_bdev_pread(g_bdev, buf, (size_t)g_bytes, (uint64_t)off);
+		break;
+	case OP_WRITE:
+		n = xtc_bdev_pwrite(g_bdev, buf, (size_t)g_bytes, (uint64_t)off);
+		break;
+	default:
+		n = xtc_bdev_flush(g_bdev);
+		break;
+	}
+	return (int)n;
+}
+
 static void
 aio_fiber(void *arg)
 {
@@ -329,7 +424,9 @@ aio_fiber(void *arg)
 		if (g_op == OP_READ || g_op == OP_WRITE)
 			off = rand_off(id, i);
 		s = now_ns();
-		switch (g_op) {
+		if (g_bdev != NULL)
+			rc = bdev_op(buf, off);
+		else switch (g_op) {
 		case OP_READ:
 			rc = xtc_aio_pread(g_fd, buf, (uint32_t)g_bytes, off);
 			break;
@@ -390,7 +487,7 @@ main(int argc, char **argv)
 	xtc_exec_t *e = NULL;
 	const char *path;
 	const char *opname = "read";
-	int nloops, i, iowq_cap = 0, want_loops = 0;
+	int nloops, i, iowq_cap = 0, want_loops = 0, want_bdev = 0;
 	unsigned long long rb0 = 0, rb1 = 0;
 	int64_t t0, t1;
 	struct stat st;
@@ -421,6 +518,8 @@ main(int argc, char **argv)
 			want_loops = atoi(argv[i] + 6);
 		else if (strcmp(argv[i], "batch") == 0)
 			g_batch = 1;
+		else if (strcmp(argv[i], "bdev") == 0)
+			want_bdev = 1;
 		else {
 			fprintf(stderr, "unknown keyword %s\n", argv[i]);
 			return 2;
@@ -446,15 +545,19 @@ main(int argc, char **argv)
 	if (iowq_cap > 0)
 		xtc_runtime_set_iowq_workers((unsigned)iowq_cap, 0);
 
-	/* xtc_fs_open, not open(2): XTC_FS_DIRECT is what a consumer uses, so
-	 * the bench exercises the same path (and the same alignment query). */
-	if (xtc_fs_open(path, (g_op == OP_READ ? XTC_FS_READ :
-	    (XTC_FS_READ | XTC_FS_WRITE)) |
-	    XTC_FS_CREATE | (g_direct ? XTC_FS_DIRECT : 0u), &g_fd) != XTC_OK) {
-		perror("xtc_fs_open");
-		return 1;
-	}
-	{
+	if (want_bdev) {
+		if (open_bdev(path) != 0)
+			return 2;
+	} else {
+		/* xtc_fs_open, not open(2): XTC_FS_DIRECT is what a consumer
+		 * uses, so the bench exercises the same path (and the same
+		 * alignment query). */
+		if (xtc_fs_open(path, (g_op == OP_READ ? XTC_FS_READ :
+		    (XTC_FS_READ | XTC_FS_WRITE)) | XTC_FS_CREATE |
+		    (g_direct ? XTC_FS_DIRECT : 0u), &g_fd) != XTC_OK) {
+			perror("xtc_fs_open");
+			return 1;
+		}
 		size_t ma = 4096, oa = 4096, la = 4096;
 		(void)xtc_fs_dio_align(g_fd, &ma, &oa, &la);
 		g_align = ma > oa ? ma : oa;
@@ -462,13 +565,13 @@ main(int argc, char **argv)
 			g_align = la;
 		if (g_align == 0)
 			g_align = 4096;
+		if (fstat(g_fd, &st) != 0) {
+			perror("fstat");
+			close_target();
+			return 1;
+		}
+		g_file_size = st.st_size;
 	}
-	if (fstat(g_fd, &st) != 0) {
-		perror("fstat");
-		(void)close(g_fd);
-		return 1;
-	}
-	g_file_size = st.st_size;
 	if ((g_op == OP_READ || g_op == OP_WRITE) &&
 	    g_file_size < (off_t)g_bytes * 16) {
 		fprintf(stderr,
@@ -476,14 +579,14 @@ main(int argc, char **argv)
 		    "Create one first, e.g.:\n"
 		    "  dd if=/dev/zero of=%s bs=1M count=256\n",
 		    (long long)g_file_size, g_bytes, path);
-		(void)close(g_fd);
+		close_target();
 		return 2;
 	}
 
 	g_lat = calloc((size_t)g_nfibers * g_ops_each, sizeof *g_lat);
 	if (g_lat == NULL) {
 		fprintf(stderr, "oom\n");
-		(void)close(g_fd);
+		close_target();
 		return 1;
 	}
 
@@ -500,7 +603,7 @@ main(int argc, char **argv)
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = nloops }, &e) != XTC_OK) {
 		fprintf(stderr, "xtc_exec_create failed\n");
 		free(g_lat);
-		(void)close(g_fd);
+		close_target();
 		return 1;
 	}
 	/* With `batch` ONE fiber runs all g_nfibers reads per call, which is
@@ -517,7 +620,7 @@ main(int argc, char **argv)
 			fprintf(stderr, "spawn failed at %d\n", i);
 			xtc_exec_destroy(e);
 			free(g_lat);
-			(void)close(g_fd);
+			close_target();
 			return 1;
 		}
 	}
@@ -527,7 +630,13 @@ main(int argc, char **argv)
 	    "batch=%d\n",
 	    xtc_io_backend_name(), nloops, g_nfibers, g_ops_each, g_bytes,
 	    opname, iowq_cap > 0 ? argv[6] : "default", g_direct,
+	    g_bdev != NULL ? g_bdev_direct :
 	    (fcntl(g_fd, F_GETFL) & O_DIRECT) != 0, g_align, g_batch);
+	if (g_bdev != NULL)
+		fprintf(stderr, "[aio] bdev logical=%u physical=%u "
+		    "capacity=%llu\n", xtc_bdev_logical_sector(g_bdev),
+		    xtc_bdev_physical_sector(g_bdev),
+		    (unsigned long long)xtc_bdev_capacity(g_bdev));
 
 	rb0 = read_bytes();
 	t0 = now_ns();
@@ -589,6 +698,6 @@ main(int argc, char **argv)
 
 	xtc_exec_destroy(e);
 	free(g_lat);
-	(void)close(g_fd);
+	close_target();
 	return 0;
 }

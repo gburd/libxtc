@@ -289,6 +289,7 @@ struct xtc_io {
 	int              ring_try_defer;  /* a loop run may upgrade to DEFER */
 	int              n_aio;
 	int              n_aio_queued;    /* of n_aio: prepared, not yet submitted */
+	int              n_aio_rd;        /* of n_aio: reads (PREAD, PREADV) */
 	unsigned long    n_aio_total;     /* file AIOs ever submitted (tests) */
 	int              ring_dead;
 	xtc_io_event_t  *carry;
