@@ -248,7 +248,7 @@ the *what*.
 xtc ships two release lines.  The LTS line, 2.1.x on `lts/2.1`, gets
 fixes only and is the release marked Latest.  Development releases
 from `main`, named by date (vYYYY.MM.DD) and published as
-pre-releases, carry the new API; `main` is at ABI level **2.6**
+pre-releases, carry the new API; `main` is at ABI level **2.7**
 (`xtc_version_components()`, SONAME libxtc.so.2), and
 `xtc_version_string()` gives the release name.  The compatibility
 promise for 2.x is in `docs/abi-stability.md`; the names renamed in 2.2 keep working as
