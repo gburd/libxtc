@@ -1090,7 +1090,7 @@ __xtc_io_backend_init(xtc_io_t *io)
 	io->lingers = NULL;
 	io->n_lingers = 0;
 	io->n_adopted = io->n_cancels = 0;
-	io->n_aio = io->n_aio_queued = 0;
+	io->n_aio = io->n_aio_queued = io->n_aio_rd = 0;
 	io->n_aio_total = 0;
 	io->ring_dead = 0;
 	io->carry = NULL;
@@ -1490,11 +1490,14 @@ __reg_fd(xtc_io_t *io, int fd, uint32_t interest, void *tag)
  *   - A buffered read of at least ASYNC_READ_MIN bytes.  Below 64 KiB the
  *     hand-off costs more than the copy (4 KiB reads lost 2x).  A direct
  *     read never completes inline, so there is nothing to gain.
- *   - At least ASYNC_READ_BUSY other file AIO in flight on this ring: a
+ *   - At least ASYNC_READ_BUSY other reads in flight on this ring: a
  *     lone read is faster inline (0.03 ms against 0.05 for 1 MiB), and
  *     with 1 or 2 others the hand-off still lost (2 or 3 readers: down to
  *     half the throughput with 64 KiB reads).  With 3 or more it never
- *     lost by more than the run-to-run spread.
+ *     lost by more than the run-to-run spread.  Only reads count (and
+ *     n_aio_rd counts only them): an fsync always runs on io-wq, so a
+ *     cached read sent there next to 8 fsyncs queued behind them, p50
+ *     0.056 ms inline against 3.05 ms.
  *   - Every page of the range in the page cache, asked with cachestat(2)
  *     (Linux 6.5; ~0.4 us for 256 KiB, ~1.2 us for 1 MiB).  An uncached
  *     buffered read inline is already asynchronous: the kernel starts the
@@ -1573,7 +1576,7 @@ __read_wants_async(const xtc_io_t *io, const xtc_aio_t *a)
 	int fl;
 
 	if (a->op != XTC_AIO_PREAD || a->len < ASYNC_READ_MIN ||
-	    io->n_aio < ASYNC_READ_BUSY)
+	    io->n_aio_rd < ASYNC_READ_BUSY)
 		return 0;
 	fl = fcntl(a->fd, F_GETFL);
 	if (fl < 0 || (fl & O_DIRECT) != 0)
@@ -1636,6 +1639,8 @@ __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	io->n_aio++;   /* until its CQE is reaped; see __ring_rebind */
 	io->n_aio_queued++;   /* until a submit hands it over */
 	io->n_aio_total++;
+	if (a->op == XTC_AIO_PREAD || a->op == XTC_AIO_PREADV)
+		io->n_aio_rd++;
 	/* Low-bit tag distinguishes this completion from a poll-add CQE. */
 	io_uring_sqe_set_data(sqe, (void *)((uintptr_t)a | 1u));
 	/* Record the ASK, keyed by the task, so a later "no REAP" can be told
@@ -2220,6 +2225,8 @@ __poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 			 * store is the last access to a. */
 			void *tag = a->tag;
 			io->n_aio--;
+			if (a->op == XTC_AIO_PREAD || a->op == XTC_AIO_PREADV)
+				io->n_aio_rd--;
 			if (a->op >= __XTC_FS_NS_OPEN)
 				__aio_ns_complete(a, cqe->res);
 			a->res = cqe->res;

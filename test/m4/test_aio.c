@@ -1159,7 +1159,7 @@ test_fs_watch_kill(const MunitParameter p[], void *d)
  * enter, so with many of them in flight the loop thread did every copy
  * in turn and ran nothing else meanwhile (32 readers of 1 MiB moved a
  * third of what the blocking pool moves).  The loop now hands such a
- * read to io-wq when other file AIO is in flight on its ring.
+ * read to io-wq when other reads are in flight on its ring.
  *
  * The test calibrates itself.  The cost of the copies on this host is
  * the thread CPU time of plain pread(2)s of the same bytes.  One fiber

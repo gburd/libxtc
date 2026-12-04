@@ -21,7 +21,7 @@ had to keep both.
 
 Since 2.7 a buffered `xtc_aio_pread` of at least 64 KiB is submitted
 with `IOSQE_ASYNC`, which hands it to the ring's io-wq workers, when at
-least three other file operations are in flight on that ring and
+least three other reads are in flight on that ring and
 `cachestat(2)` reports every page of the range cached.  The same 32
 readers now move 56 GiB/s (p50 0.50 ms, the timer 0.26 ms late at p99);
 8 readers 48 against 17 before and 34 on the pool; 32 readers of 64 KiB

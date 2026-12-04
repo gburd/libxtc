@@ -85,7 +85,7 @@ of at least 64 KiB whose every page is cached
 .Pq asked with Xr cachestat 2
 is sent to io-wq
 .Pq Dv IOSQE_ASYNC
-when at least three other file operations are in flight on the ring, so
+when at least three other reads are in flight on the ring, so
 many large cached reads copy in parallel instead of one after another
 on the loop thread
 .Pq 32 readers of 1 MiB on one loop: 15 GiB/s before, 56 GiB/s after, against 54 on the blocking pool .
