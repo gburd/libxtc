@@ -149,6 +149,174 @@ creator's, as `fctx_x86_64_sysv.S` and glibc's `swapcontext` do.  FreeBSD
 and illumos keep both registers in `swapcontext` (measured the same way)
 and are unchanged.
 
+## Upstream: bugs in other projects that libxtc users can hit
+
+Each entry here is a defect in an operating system, a compiler runtime
+or a library that libxtc depends on, and not in libxtc.  Each says what
+a libxtc user sees, what was measured, what libxtc does about it, what
+you do, and where the fix is.
+
+### FreeBSD 15.0 and 15.1: a process at its fd limit sent a descriptor wedges in the kernel
+
+**Affects** FreeBSD 15.0 before 15.0-RELEASE-p13 and 15.1 before
+15.1-RELEASE-p3.  **Symptom:** a process whose descriptor table is full
+and that is sent a descriptor over a unix socket hangs in `recvmsg` for
+good: one thread spins in `soreceive` in R state, `SIGKILL` stays
+pending, and only a reboot ends the process.  libxtc 2.1.x never passes
+descriptors itself, but an application that does over its own sockets
+is affected.  **Evidence:** seen on a 15.1-RELEASE-p2 host, and
+reproduced on a 15.1-RELEASE-p8 VM with the upstream fix reverted.
+**What you do:** update the base system (`pkg upgrade -r FreeBSD-base`
+or `freebsd-update`, then reboot), and keep descriptor headroom in any
+process that receives descriptors.  **Upstream status:** fixed by
+FreeBSD-SA-26:57.unix (CVE-2026-58090): releng/15.1 commit 0e4c26a82cb1,
+releng/15.0 21de91422ca2, stable/15 06833c3e9813.  The advisory
+describes a use-after-free in the same code and does not mention the
+hang.
+
+### macOS: a socket passed while its sender has closed it can lose its data
+
+**Affects** macOS 15 (measured, x86-64 and arm64); the code involved is
+the same in the macOS 26 kernel sources.  **Symptom:** a process passes
+one end of a socket pair with `SCM_RIGHTS`, writes into the other end and
+closes it; the receiver takes the descriptor and reads end-of-file.
+Linux and FreeBSD deliver the bytes.  A pipe, a file and shared memory
+are not affected.  libxtc 2.1.x never passes descriptors itself, but an
+application that passes sockets over its own unix sockets is affected.
+**Cause (from the kernel source, confirmed by measurement):** the unix
+socket garbage collector starts from descriptors that are themselves in
+flight, so a socket that sits only in a message queued on the receiver's
+channel looks unreachable once the sender closes its copy, and the
+collector empties it.  It runs whenever any unix socket on the system is
+freed, by any process.  **What you do:** have the receiving process send
+its own end of the channel over a private socket pair it keeps, and leave
+that message queued for as long as the channel is open.  The end is then
+in flight while still held, so the collector reaches its queue and every
+socket waiting there.  Writing only after the receiver has the socket,
+or keeping its other end open, does not avoid the loss: with an
+unrelated socket pair freed while the passed socket was in flight, both
+delivered 0 of 900 in a plain-socket probe on macOS 15, and the anchored
+end delivered 1789 of 1800 (the probe anchors after the sender has
+started, which accounts for the losses).  **Upstream status:** not yet
+reported to Apple.
+
+### Apple libpthread, macOS x86-64: a large frame on a fiber stack probes past the guard page
+
+**Affects** macOS on x86-64 (the code is the same in libpthread-519 and
+libpthread-539.100.4, the newest published); arm64 is correct.
+**Symptom:** a function whose frame is 4 KiB or more, called on a fiber
+stack, dies with `SIGBUS` in `____chkstk_darwin` although the stack has
+room for the frame.  **Cause:** the compiler calls `____chkstk_darwin`
+to probe a frame of a page or more.  On a stack that is not the thread's
+own (a fiber stack, a `sigaltstack`), the x86-64 version probes it a
+page at a time, then restores the ORIGINAL frame size before its last
+probe and subtracts it again, so the last probe lands about twice the
+frame size below the stack pointer.  The arm64 version subtracts what is
+left after the loop, which is right.  **Evidence:** on a 64 KiB fiber
+stack a 30,808-byte frame faulted at 59,480 bytes below the caller's
+stack pointer (7 pages plus the frame), on the final probe instruction.
+**What libxtc does:** the one library frame on a 2.1 fiber path large
+enough to reach the guard page, the fork child's 32 KB environment array
+in `xtc_osproc_spawn`, moved to the parent in 2.1.11 (the FIXED (2.1.11) entry above); before
+2.1.11 a spawn from a fiber on macOS x86-64 crashed the child.  The
+largest library frames left on a fiber path outside Linux-only code are
+about 4.3 KiB (`xtc_xspawn_entry` and the exec preparation in the
+parent, measured with gcc `-fstack-usage` on Linux), so their last probe
+lands about 9 KiB below the stack pointer.
+**What you do:** on macOS x86-64, keep any frame of 4 KiB or more of your
+own off a fiber (put large buffers on the heap), or give the fiber a
+stack with at least twice that frame's size free below the call.
+**Upstream status:** not yet reported upstream.
+
+### LLVM AddressSanitizer: stale poison on a fiber stack after a recovered fault
+
+**Affects** libxtc 2.1.x built with `-fsanitize=address` (clang or gcc)
+when the application arms its own `xtc_proc_recovery_arm()`.
+**Symptom:** after a contained fault, ASan reports a
+`stack-buffer-overflow` on a local variable that was never overflowed.
+On FreeBSD the runtime also prints "ASan is ignoring requested
+__asan_handle_no_return".  **Cause:** the fault unwinds the fiber's
+stack by `siglongjmp` without running ASan's frame cleanup, so the
+shadow for the skipped frames stays poisoned, and the recovered branch
+then reads a local in that window.  ASan's `siglongjmp` interceptor
+calls `__asan_handle_no_return()`, which clears only the signal stack
+and the thread's own stack, not the mmap'd stack a fiber runs on, and
+refuses any stack over 64 MiB (FreeBSD's default thread stack is
+512 MiB).  Measured on this line: 133 poisoned bytes of a 400-byte
+skipped window, the same figure `main` reports.
+
+**libxtc 2.1.x cannot work around it, and the obvious fix was tried and
+measured.**  The frame that reads the stale poison is the
+APPLICATION's landing frame, so unpoisoning from the library's own
+default landing in `__proc_entry` leaves the report exactly as it was
+(built both ways with clang and ASan, identical failure).  libxtc 2.4
+and later fix it by making the `xtc_proc_recovery_arm()` macro call an
+exported hook, so the cleanup runs in the consumer's frame where the
+locals are, and that needs a new exported symbol, which a patch release
+of an LTS line cannot add without breaking its ABI promise.
+
+**What you do on 2.1.x:** call `__asan_unpoison_memory_region` yourself
+at the top of your recovered branch, over the locals you read there,
+under `#if defined(__SANITIZE_ADDRESS__)` so a normal build is
+unaffected; or move to 2.4 or later.  Only ASan builds are involved:
+nothing is actually corrupted, and a release build of the same code is
+correct.  The library's own default landing path is clean (a proc that
+faults without arming its own recovery runs the whole at-exit and
+monitor walk on that stack with no report), and `test_proc` under ASan
+is 42 of 42 with no ASan report, so this affects only consumer-armed
+recovery.
+
+**Upstream status:** a limit of the runtime rather than a reported bug.
+libxtc tells it each fiber's bounds through
+`__sanitizer_start_switch_fiber` on every switch, but on the
+`siglongjmp` path, which runs on the signal stack, the runtime asks the
+operating system for the thread's stack instead and never looks at the
+fiber's.  The warning's own text points at
+https://github.com/google/sanitizers/issues/189 (swapcontext support,
+closed in 2018), and the request to silence it is
+https://github.com/google/sanitizers/issues/980 (open since 2018).
+
+### OpenSSL 3.2 to 3.4: LeakSanitizer reports leaks when kernel TLS is declined
+
+**Affects** OpenSSL 3.2.0 to 3.2.4, 3.3.0 to 3.3.3, and 3.4.0 to 3.4.1
+(the code is not in 3.1 and earlier).  **Symptom:** a libxtc program
+that calls `xtc_tls_enable_ktls` before a TLS 1.3 handshake, on a host
+where the kernel declines kernel TLS (no `tls` module loaded, or a
+cipher the kernel cannot do), fails under LeakSanitizer with about
+9 KiB leaked in 14 allocations, every frame inside libssl and libcrypto
+(`BIO_new_ex` from `ssl_set_new_record_layer` from
+`tls13_change_cipher_state`, and `ssl_init_wbio_buffer`).
+`test_tls_ktls /roundtrip` and `/declined` show it.  **Evidence:** one
+ASan build of `test_tls_ktls` run against each library: OpenSSL 3.3.3
+and 3.4.1 leak, 3.4.3 and 3.5.9 do not.  Without a sanitizer nothing is
+visible; the leak is per connection that asked for kernel TLS and was
+declined.  **libxtc cannot work around it:** OpenSSL's kernel-TLS record
+layer frees its failed state with the wrong call, inside the handshake.
+**What you do:** use OpenSSL 3.2.5, 3.3.4, 3.4.2, 3.5.0 or later; or do
+not call `xtc_tls_enable_ktls` where the kernel cannot take the
+connection.  **Upstream status:** fixed by
+https://github.com/openssl/openssl/pull/27111 ("Memory leak fix
+ktls_meth.c", for https://github.com/openssl/openssl/issues/27028),
+merged 2025-03-25 to master and the 3.2, 3.3, 3.4 and 3.5 branches.
+
+### MSVC AddressSanitizer: a rare false stack-buffer-overflow at thread start
+
+**Affects** MSVC builds with `/fsanitize=address` (measured on Windows
+Server 2022, x64).  **Symptom:** about one run in six to eight of the
+smoke test reports `stack-buffer-overflow ... WRITE of size 360` in
+`_asan_wrap_memset` called from `RtlInitializeResource` during a new
+OS thread's startup (`BaseThreadInitThunk`, `RtlUserThreadStart`),
+before any libxtc code runs on that thread.  **Evidence:** the same
+rate and the same stack with every libxtc change of that round reverted.
+Builds without ASan, including the `/WX` gate, never show it, and a
+re-run passes.  **libxtc cannot work around it:** the write is in the
+Windows loader's thread initialization, under the ASan runtime's
+interceptor.  **What you do:** treat it as a flake in MSVC ASan runs
+only, and re-run.  **Upstream status:** no public report found on the
+Visual Studio Developer Community or GitHub; not yet reported upstream.
+The full measurement is in "MSVC ASan: pre-existing, rare
+thread-startup flake" below.
+
 ## CHANGED (2.1.10): every file descriptor libxtc returns is close-on-exec
 
 Backported from 2.6.0 (davros, report 32).  A descriptor from
@@ -1390,36 +1558,8 @@ changes plus one field in an internal, library-allocated struct, so
 
 ## 2.1.x under ASan: a false stack-buffer-overflow after a recovered fault
 
-An application that arms its own `xtc_proc_recovery_arm()` and runs
-under AddressSanitizer can see a spurious `stack-buffer-overflow` on a
-local variable after a contained fault.  The fault unwinds the fiber's
-stack without running ASan's frame cleanup, so the shadow memory for the
-skipped frames stays poisoned; the recovered branch then reads a local
-that sits in that window and ASan reports an overflow that never
-happened.  Measured on this line: 133 poisoned bytes of a 400-byte
-skipped window, the same figure `main` reports.
-
-This cannot be fixed inside the library on 2.1.x, and the obvious fix
-was tried and measured.  The frame that reads the stale poison is the
-APPLICATION's landing frame, so unpoisoning from the library's own
-default landing in `__proc_entry` leaves the report exactly as it was
-(built both ways with clang and ASan, identical failure).  `main` fixes
-it by making the `xtc_proc_recovery_arm()` macro call an exported hook,
-so the cleanup runs in the consumer's frame where the locals are -- and
-that needs a new exported symbol, which a patch release of an LTS line
-cannot add without breaking its ABI promise.  libxtc 2.4 and later carry
-that fix.
-
-An application that must have it on 2.1.x calls
-`__asan_unpoison_memory_region` itself at the top of its recovered
-branch, over the locals it reads there, under
-`#if defined(__SANITIZE_ADDRESS__)` so a normal build is unaffected.
-Only ASan builds are involved: nothing is actually corrupted, and a
-release build of the same code is correct.  The library's own default
-landing path is clean (a proc that faults without arming its own
-recovery runs the whole at-exit and monitor walk on that stack with no
-report), and `test_proc` under ASan is 42 of 42 with no ASan report, so
-this affects only consumer-armed recovery.
+Moved to the Upstream section above ("LLVM AddressSanitizer: stale
+poison on a fiber stack after a recovered fault"), with the workaround.
 
 ## Linux/XFS: io_uring WAL writes go to io-wq once per timestamp tick
 
