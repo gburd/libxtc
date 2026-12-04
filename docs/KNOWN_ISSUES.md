@@ -4802,10 +4802,23 @@ flushed about 550 MB in one burst that the log's synchronous writes queued behin
 roughly 3 ms pause once per 8 MiB of log; it is now 1 MiB (test_wal_zero_step).  Open-loop transfer at
 half load, 64-vCPU host: p99.9 13-18 ms -> 0.6-0.8 ms.
 
-**Still open.**  A thread that naps inside the commit path (a row-intent or checkpoint-gate
-wait, 20-200 us) and is woken late by the host (measured: about 27 ms timer wake-ups on 2 of 64
-vCPUs of a virtualized host, reproduced by a plain clock_nanosleep loop with no engine) stalls
-the commits queued behind it: a 25-35 ms spike in some 30 s runs.
+**Still open.**  The 1.60 notes blamed a 25-35 ms spike in some 30 s runs on a thread that
+naps inside the commit path and is woken late by the host (about 27 ms timer wake-ups on 2 of 64
+vCPUs of one virtualized host).  That premise was not reproduced on a 32-vCPU x86-64 Linux host
+whose disk takes about 2.3 ms per fdatasync: 127.5 million 20 us clock_nanosleep wake-ups over
+300 s on all 32 vCPUs, none later than 2 ms, and no engine nap longer than 2 ms during the
+benchmark.  On that host the open-loop transfer benchmark at half load with 32 clients had one
+spike in every run, and it was the WAL segment roll: 17.6 ms on the commit path (create the
+segment, write and fdatasync its header, two directory fsyncs, the unlinks), during which every
+committer waited.  Since 2.7 the next segment is made in the background and a roll writes only
+its header (2.6 ms), and the unlinks of the released segments run after it.  That reduced the
+spike without removing it.  A trace shows the commits' waits in the spike spanning exactly the
+background step that runs after the roll: the unlink of the old 64 MiB segment, its directory
+fsync, and the next segment's fdatasync and directory fsync, about 17 ms.  Those calls run on
+another thread, so the link is the file system (on ext4, most likely its journal, which the trace
+did not show), not a wait in the engine.  Three interleaved 30 s runs on ext4: p99.9 35.8-38.9 ms
+-> 20.5-22.8 ms, max 48.3-50.6 ms -> 32.6-34.1 ms, the offered 6,171 transactions/s achieved in
+both.
 
 ## FIXED (1.60): sqlxtc served a damaged page as committed data; CHANGED: page format
 
