@@ -777,6 +777,14 @@ them, since their bytes are what they are; every frame this build
 writes is stamped.  The open also logs at `WARN` how many frames and
 bytes it discarded whenever whole frames follow the stop, so a
 truncated history is visible rather than looking like a clean start.
+
+One case is still open in both versions: a flip in the LAST durable
+frame of the newest segment, with no complete frame after it, has
+nothing behind it to tell a tear from damage, so the open ends the log
+there and drops that one acknowledged commit.  A version 2 frame whose
+every stamp and final tag byte are present was written whole, which
+would settle it, but that rule is not in this build (the DST tier
+test_sim_sqlxtc_rot finds this shape in 16 of seeds 1-400).
 The stamp costs one byte per frame and one per 511 bytes of it (0.8% of
 the log at 100-byte bodies, 0.26% at 2 KiB), and no measurable commit
 throughput: within the run-to-run spread on ext4 and XFS, 1 to 64

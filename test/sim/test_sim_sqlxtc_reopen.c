@@ -182,6 +182,7 @@ struct shared {
 	int         rotted;           /* a flip since the last open */
 	int         stop;             /* an open refused the store: seed done */
 	uint64_t    rot_zero, rot_zero_last, rot_other, rot_refused, rot_ok;
+	uint64_t    rot_none;         /* crashes with no durable frame on disk */
 	uint64_t    rot_hash;
 #endif
 	int         failed;
@@ -1041,20 +1042,33 @@ sect_crash(void)
  * every durable frame otherwise; the bit is drawn outside the frame's
  * all-zero sectors for the former (a flip inside one would remove the
  * zero sector and take the checksum-refusal path instead).
+ *
+ * The frames are parsed by the segment header's version, as the engine
+ * reads them: version 1 (examples 8484024 and earlier) [lsn][len][body]
+ * [trailer]; version 2 (wal.h, WAL_SEG_BODY_AT) a stamp byte at every
+ * 512th byte of the frame and the same fields between.  In a version 2
+ * frame no sector of the extent is all zero (that is what the stamp is
+ * for), so "an all-zero sector" here means one whose share is zero apart
+ * from its stamp bytes: the frames that version 1 read as torn.  The
+ * parser must find every durable frame the writer left on disk, counted
+ * from the segment headers' first LSNs; a format it cannot read fails
+ * the seed instead of flipping nothing.
  */
 #define ROT_MAX 8192
 struct rot_frame {
 	uint32_t seg;
 	off_t    start, end;
-	int      zero;             /* the extent holds an all-zero sector */
-	int      succ;             /* the next LSN's frame follows it */
+	int      stamped;          /* a version 2 frame */
+	int      zero;             /* the extent holds a sector zero by content */
+	int      succ;             /* the next LSN's durable frame follows */
 };
 static struct rot_frame g_rf[ROT_MAX];
 
 /* 1 if the part of at's 512-byte file sector inside [off, next) is all
- * zero (wal_gap_has_zero_sector's test, for one sector). */
+ * zero, apart from the stamp bytes of a stamped frame starting at off
+ * (wal_gap_has_zero_sector's test, for one sector, by content). */
 static int
-rot_portion_zero(int fd, off_t off, off_t next, off_t at)
+rot_portion_zero(int fd, off_t off, off_t next, off_t at, int stamped)
 {
 	uint8_t buf[512];
 	off_t s = at - at % 512, a = s > off ? s : off;
@@ -1064,62 +1078,104 @@ rot_portion_zero(int fd, off_t off, off_t next, off_t at)
 	if (n != b - a)
 		return 0;
 	for (i = 0; i < n; i++)
-		if (buf[i] != 0)
+		if (buf[i] != 0 && !(stamped && (a + i - off) % 512 == 0))
 			return 0;
 	return 1;
 }
 
 static int
-rot_gap_zero(int fd, off_t off, off_t next)
+rot_gap_zero(int fd, off_t off, off_t next, int stamped)
 {
 	off_t s;
 
 	for (s = off - off % 512; s < next; s += 512)
-		if (rot_portion_zero(fd, off, next, s > off ? s : off))
+		if (rot_portion_zero(fd, off, next, s > off ? s : off, stamped))
 			return 1;
 	return 0;
 }
 
-/* The durable frames of segment seg's file, appended to g_rf[*n]. */
-static void
-rot_scan(const char *path, uint32_t seg, uint64_t dlsn, int *n)
+/* The lsn, len and extent end of the frame at off: 1, or 0 past EOF. */
+static int
+rot_frame_at(int fd, off_t off, int stamped, uint64_t *lsn, uint32_t *len,
+    off_t *end)
 {
-	uint8_t hdr[12];
-	uint64_t lsn, prev = 0, nl;
-	uint32_t len, nlen;
-	off_t off = WAL_SEG_HDR, end;
-	struct stat sb;
+	uint8_t hdr[WAL_SEG_BODY_AT];
+	size_t hl = stamped ? WAL_SEG_BODY_AT : 12u;
+
+	if (pread(fd, hdr, hl, off) != (ssize_t)hl)
+		return 0;
+	memcpy(lsn, hdr + (stamped ? 1 : 0), 8);
+	memcpy(len, hdr + (stamped ? WAL_SEG_LEN_AT : 8), 4);
+	*end = off + (off_t)(stamped ? wal_seg_frame_bytes(*len) :
+	    12u + (uint64_t)*len + 8u);
+	return 1;
+}
+
+/* Segment header (wal.c): "SXWALSEG", version, number, first LSN. */
+struct rot_seg {
+	uint32_t seg;
+	int      ok;               /* a header version 1 or 2 */
+	int      stamped;
+	uint64_t first;
+};
+
+static void
+rot_seg_hdr(const char *path, struct rot_seg *g)
+{
+	uint8_t b[24];
+	uint32_t v;
 	int fd = open(path, O_RDONLY);
 
+	g->ok = 0;
 	if (fd < 0)
 		return;
+	if (pread(fd, b, sizeof b, 0) == (ssize_t)sizeof b &&
+	    memcmp(b, "SXWALSEG", 8) == 0) {
+		memcpy(&v, b + 8, 4);
+		memcpy(&g->first, b + 16, 8);
+		g->ok = (v == 1 || v == 2) && g->first != 0;
+		g->stamped = v == 2;
+	}
+	close(fd);
+}
+
+/* The durable frames of segment g's file, appended to g_rf[*n]; the
+ * number found. */
+static int
+rot_scan(const char *path, const struct rot_seg *g, uint64_t dlsn, int *n)
+{
+	uint64_t lsn, prev = 0, nl;
+	uint32_t len, nlen;
+	off_t off = WAL_SEG_HDR, end, nend;
+	struct stat sb;
+	int fd = open(path, O_RDONLY), found = 0;
+
+	if (fd < 0)
+		return 0;
 	if (fstat(fd, &sb) != 0) {
 		close(fd);
-		return;
+		return 0;
 	}
 	while (*n < ROT_MAX &&
-	    pread(fd, hdr, sizeof hdr, off) == (ssize_t)sizeof hdr) {
-		memcpy(&lsn, hdr, 8);
-		memcpy(&len, hdr + 8, 4);
-		end = off + (off_t)sizeof hdr + (off_t)len + 8;
+	    rot_frame_at(fd, off, g->stamped, &lsn, &len, &end)) {
 		if (lsn == 0 || lsn <= prev || end > sb.st_size || lsn > dlsn)
 			break;
-		g_rf[*n].seg = seg;
+		g_rf[*n].seg = g->seg;
 		g_rf[*n].start = off;
 		g_rf[*n].end = end;
-		g_rf[*n].zero = rot_gap_zero(fd, off, end);
-		g_rf[*n].succ = 0;
-		if (pread(fd, hdr, sizeof hdr, end) == (ssize_t)sizeof hdr) {
-			memcpy(&nl, hdr, 8);
-			memcpy(&nlen, hdr + 8, 4);
-			g_rf[*n].succ = nl == lsn + 1 && end + (off_t)sizeof hdr +
-			    (off_t)nlen + 8 <= sb.st_size;
-		}
+		g_rf[*n].stamped = g->stamped;
+		g_rf[*n].zero = rot_gap_zero(fd, off, end, g->stamped);
+		/* A DURABLE frame follows (an unacknowledged one the crash
+		 * may have torn does not count). */
+		g_rf[*n].succ = rot_frame_at(fd, end, g->stamped, &nl, &nlen,
+		    &nend) && nl == lsn + 1 && nl <= dlsn && nend <= sb.st_size;
 		(*n)++;
+		found++;
 		prev = lsn;
 		off = end;
 	}
 	close(fd);
+	return found;
 }
 
 static int
@@ -1129,16 +1185,25 @@ u32_cmp(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+/* Bit flips this seed made so far. */
+static uint64_t
+rot_flips(void)
+{
+	return g_sh->rot_zero + g_sh->rot_zero_last + g_sh->rot_other;
+}
+
 /* Flip one bit of one durable frame.  0, or -1 with a FAIL. */
 static int
 rot_flip(uint64_t dlsn)
 {
 	char d[1100], p[1400];
 	uint32_t segs[256], newest;
+	static struct rot_seg hs[256];
+	uint64_t want, last;
 	struct rot_frame *f;
 	struct dirent *e;
 	DIR *dh;
-	int nseg = 0, n = 0, nz = 0, i, k, fd, zero;
+	int nseg = 0, n = 0, nz = 0, i, j, k, fd, zero, got;
 	uint8_t byte;
 	off_t at;
 	unsigned bit;
@@ -1154,15 +1219,46 @@ rot_flip(uint64_t dlsn)
 		return 0;
 	/* Segment order, not directory order: the draw must replay. */
 	qsort(segs, (size_t)nseg, sizeof segs[0], u32_cmp);
-	newest = segs[nseg - 1];
 	for (i = 0; i < nseg; i++) {
 		snprintf(p, sizeof p, "%s/wal-%08u.log", d, segs[i]);
-		rot_scan(p, segs[i], dlsn, &n);
+		hs[i].seg = segs[i];
+		rot_seg_hdr(p, &hs[i]);
+	}
+	/* The newest segment with a header: the log ends there, not in a
+	 * blank segment made ahead of its roll (examples wal_pre_create). */
+	for (i = nseg - 1; i > 0 && !hs[i].ok; i--)
+		;
+	newest = segs[i];
+	for (i = 0; i < nseg; i++) {
+		if (!hs[i].ok)
+			continue;              /* a blank (made-ahead) segment */
+		/* Durable frames it holds: from its first LSN to the next
+		 * header's, or to dlsn. */
+		for (j = i + 1; j < nseg && !hs[j].ok; j++)
+			;
+		last = j < nseg ? hs[j].first - 1 : UINT64_MAX;
+		if (last > dlsn)
+			last = dlsn;
+		want = last >= hs[i].first ? last - hs[i].first + 1 : 0;
+		snprintf(p, sizeof p, "%s/wal-%08u.log", d, segs[i]);
+		got = rot_scan(p, &hs[i], dlsn, &n);
+		/* Until this seed's first flip nothing on disk is damaged, so
+		 * the parser must find every frame (after one, a flipped
+		 * length can end the parse early in a segment the open does
+		 * not read). */
+		if (rot_flips() == 0 && n < ROT_MAX && (uint64_t)got != want) {
+			FAILF("ROT: segment %u (version %d) holds %llu durable "
+			    "frames, the tier's parser found %d", segs[i],
+			    hs[i].stamped ? 2 : 1, (unsigned long long)want, got);
+			return -1;
+		}
 	}
 	for (i = 0; i < n; i++)
 		nz += g_rf[i].zero && g_rf[i].seg == newest;
-	if (n == 0)
+	if (n == 0) {
+		g_sh->rot_none++;      /* nothing durable is left on disk */
 		return 0;
+	}
 	if (nz > 0 && __xtc_sim_rng_range(XTC_SIM_RNG_IO, 4) != 0) {
 		k = (int)__xtc_sim_rng_range(XTC_SIM_RNG_IO, (uint64_t)nz);
 		for (i = 0; i < n; i++)
@@ -1179,7 +1275,7 @@ rot_flip(uint64_t dlsn)
 	at = f->start + (off_t)__xtc_sim_rng_range(XTC_SIM_RNG_IO,
 	    (uint64_t)(f->end - f->start));
 	if (f->zero && f->seg == newest &&
-	    rot_portion_zero(fd, f->start, f->end, at))
+	    rot_portion_zero(fd, f->start, f->end, at, f->stamped))
 		at = f->end - 8 + (off_t)__xtc_sim_rng_range(XTC_SIM_RNG_IO, 8);
 	bit = (unsigned)__xtc_sim_rng_range(XTC_SIM_RNG_IO, 8);
 	if (pread(fd, &byte, 1, at) != 1) {
@@ -1193,7 +1289,8 @@ rot_flip(uint64_t dlsn)
 		FAILF("ROT: cannot write %s at %lld", p, (long long)at);
 		return -1;
 	}
-	zero = f->seg == newest && rot_gap_zero(fd, f->start, f->end);
+	zero = f->seg == newest &&
+	    rot_gap_zero(fd, f->start, f->end, f->stamped);
 	close(fd);
 	if (zero && f->succ)
 		g_sh->rot_zero++;
@@ -2009,7 +2106,7 @@ main(int argc, char **argv)
 	uint64_t sct = 0, sd = 0, sr = 0, rsy = 0;
 #endif
 #ifdef SIM_ROT
-	uint64_t rz = 0, rzl = 0, ro = 0, rref = 0, rok = 0;
+	uint64_t rz = 0, rzl = 0, ro = 0, rref = 0, rok = 0, rnone = 0;
 #endif
 
 	memset(g_pad, 'x', SIM_PAD);
@@ -2073,6 +2170,7 @@ main(int argc, char **argv)
 		ro += g_sh->rot_other;
 		rref += g_sh->rot_refused;
 		rok += g_sh->rot_ok;
+		rnone += g_sh->rot_none;
 #endif
 		memcpy(g_tr1, g_tr, sizeof *g_tr1);
 		if (sleep_ms > 0)
@@ -2133,9 +2231,17 @@ main(int argc, char **argv)
 	printf("bit flips in durable frames: %llu in a frame whose extent "
 	    "holds an all-zero sector (%llu more in the last durable frame), "
 	    "%llu in other frames; %llu opens refused the store, %llu served "
-	    "every acked row\n", (unsigned long long)rz,
-	    (unsigned long long)rzl, (unsigned long long)ro,
-	    (unsigned long long)rref, (unsigned long long)rok);
+	    "every acked row; %llu crashes left no durable frame\n",
+	    (unsigned long long)rz, (unsigned long long)rzl,
+	    (unsigned long long)ro, (unsigned long long)rref,
+	    (unsigned long long)rok, (unsigned long long)rnone);
+	/* Non-vacuity at any count: a run that crashed with durable frames
+	 * on disk flipped a bit in one of them. */
+	if (crashes > rnone && rz + rzl + ro == 0) {
+		printf("FAIL: %llu crashes, no bit flipped in a durable frame\n",
+		    (unsigned long long)crashes);
+		return 1;
+	}
 	if (count >= 4 && (rz == 0 || ro == 0)) {
 		printf("FAIL: the sweep flipped no bit in a frame with an "
 		    "all-zero sector, or none elsewhere\n");

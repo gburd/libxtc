@@ -807,7 +807,7 @@ to 16 on v2026.12.03, and it catches planted bug 238, which puts the
 defect back.
 
 ---
-## FIXED (2.7.0): a flipped bit in a sqlxtc log frame of zeros no longer drops acknowledged commits
+## FIXED (2.7.0): a flipped bit in a sqlxtc log frame of zeros drops no acknowledged commit behind it
 
 The sqlxtc example's open ends the newest log segment at the first frame
 that does not check only when the frame shows a sector the interrupted
@@ -841,7 +841,21 @@ as well as the CRC32C: a frame of zeros whose middle sector a torn write
 never reached would otherwise check (the missing bytes were zeros
 anyway), stay in the log, and carry the old blind spot.  The same flips
 are now refused on every row shape measured, and a real torn tail is
-still cut.  The cost is one byte per frame plus one per 511 bytes (0.8%
+still cut.
+
+**Still open: a flip in the newest durable frame.**  When the damaged
+frame is the last durable one of the newest segment, with no complete
+frame after it, the open still reads it as a torn tail and silently drops
+that one acknowledged commit; the rule above needs a frame after the
+damaged one to tell the two apart.  A version 2 frame could settle it on
+its own (a frame whose every stamp and final tag byte are present was
+written whole, so a checksum failure there is damage), but that rule is
+not in 2.7.  The DST tier test_sim_sqlxtc_rot (one bit flipped in one
+durable frame after a sector-model crash) fails 16 of seeds 1-400, all of
+this shape, and is not in the default run until it is fixed.  Version 1
+logs, and every release before 2.7, have the same limit or a wider one.
+
+The cost is one byte per frame plus one per 511 bytes (0.8%
 of the log at 100-byte bodies, 0.26% at 2 KiB), with commit throughput
 within the run-to-run spread.
 
