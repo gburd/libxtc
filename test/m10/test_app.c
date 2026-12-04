@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "munit.h"
 #include "xtc.h"
@@ -527,20 +528,186 @@ test_app_drain_on_sigterm(const MunitParameter p[], void *d)
 	munit_assert_true(after.sa_handler == before.sa_handler);
 	return MUNIT_OK;
 }
+
+/* The console control events are Windows'. */
+static MunitResult
+test_app_drain_on_console_ctrl(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return MUNIT_SKIP;
+}
 #else
-/* xtc_app_drain_on_signal is POSIX-only (XTC_E_NOSYS on Windows, which
- * has no SIGTERM/sigaction); assert exactly that. */
+/*
+ * Windows (2.7): the same drain on raise(SIGTERM), the CRT's form of the
+ * signal (it is raised only by raise()), and on the console control
+ * events.  The sender raises twice: the CRT resets SIGTERM to SIG_DFL
+ * before it calls a handler, so a second raise only drains (rather than
+ * ending the process) if the library re-installed its handler.  Through
+ * 2.6 the call returned XTC_E_NOSYS on Windows.
+ */
+#include <windows.h>
+/* The console-close case posts WM_CLOSE to the child's console window.
+ * The gate links only the libraries the library needs. */
+#pragma comment(lib, "user32.lib")
+
+static xtc_app_drain_report_t g_sig_rep;
+
+static void
+sig_sender(void *arg)
+{
+	(void)arg;
+	while (xtc_atomic_load_i32(&g_dr_started, xtc_mo_seq_cst) < 2)
+		(void)xtc_proc_sleep(1 * MS);
+	(void)raise(SIGTERM);
+	(void)raise(SIGTERM);
+}
+
+static void
+prev_term(int sig)
+{
+	(void)sig;
+}
+
+/* The drain an app armed with xtc_app_drain_on_signal must produce: the
+ * polite child drained, the deaf one forced after its hook ran. */
+static int
+sig_drained(const xtc_app_drain_report_t *r)
+{
+	return r->n_children == 2 && r->n_drained == 1 && r->n_forced == 1 &&
+	    r->n_survivors == 0 &&
+	    xtc_atomic_load_i32(&g_dr_hook_done, xtc_mo_seq_cst) == 1;
+}
+
+/* Arm a two-child app (one polite, one deaf) for the drain, with
+ * `sender` on its loop to fire the trigger; run it and destroy it.
+ * XTC_OK when every step returned XTC_OK and the drain report is right. */
+static int
+sig_run(xtc_proc_fn sender)
+{
+	xtc_app_t *a;
+	xtc_app_opts_t opts = XTC_APP_OPTS_INIT;
+	xtc_app_drain_report_t init = XTC_APP_DRAIN_REPORT_INIT;
+	xtc_child_spec_t kids[2];
+	xtc_pid_t spid;
+	int rc;
+
+	xtc_atomic_store_i32(&g_dr_hook_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_dr_started, 0, xtc_mo_seq_cst);
+	g_sig_rep = init;
+	opts.no_tuning_check = 1;
+	dr_spec(&kids[0], dr_polite, XTC_RESTART_PERMANENT);
+	dr_spec(&kids[1], dr_deaf, XTC_RESTART_PERMANENT);
+	if ((rc = xtc_app_create(&opts, &a)) != XTC_OK)
+		return rc;
+	if ((rc = xtc_app_start(a, kids, 2)) == XTC_OK &&
+	    (rc = xtc_app_drain_on_signal(a, 100 * MS, 2000 * MS,
+	    &g_sig_rep)) == XTC_OK &&
+	    (rc = xtc_proc_spawn(xtc_app_loop(a), sender, NULL, NULL,
+	    &spid)) == XTC_OK)
+		rc = xtc_app_run(a);
+	xtc_app_destroy(a);
+	if (rc == XTC_OK && !sig_drained(&g_sig_rep))
+		rc = XTC_E_INTERNAL;
+	return rc;
+}
+
 static MunitResult
 test_app_drain_on_sigterm(const MunitParameter p[], void *d)
 {
 	xtc_app_t *a;
 	xtc_app_opts_t opts = XTC_APP_OPTS_INIT;
 	(void)p; (void)d;
+
+	/* One armed app per process, as on POSIX. */
 	opts.no_tuning_check = 1;
 	munit_assert_int(xtc_app_create(&opts, &a), ==, XTC_OK);
+	munit_assert_int(xtc_app_start(a, NULL, 0), ==, XTC_OK);
+	munit_assert_int(xtc_app_drain_on_signal(a, 0, 0, NULL), ==, XTC_OK);
 	munit_assert_int(xtc_app_drain_on_signal(a, 0, 0, NULL), ==,
-	    XTC_E_NOSYS);
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_app_stop(a), ==, XTC_OK);
+	munit_assert_int(xtc_app_run(a), ==, XTC_OK);
 	xtc_app_destroy(a);
+
+	munit_assert_true(signal(SIGTERM, prev_term) != SIG_ERR);
+	munit_assert_int(sig_run(sig_sender), ==, XTC_OK);
+	munit_assert_int(g_sig_rep.n_children, ==, 2);
+	/* destroy put the previous handler back.  Compared as function
+	 * pointers: munit_assert_ptr converts to void *. */
+	munit_assert_true(signal(SIGTERM, SIG_DFL) == prev_term);
+	return MUNIT_OK;
+}
+
+/*
+ * The console control events, each in a child process with a console of
+ * its own (CREATE_NEW_CONSOLE), so the event it generates reaches only
+ * itself: on a shared console Ctrl-C would also reach the shell running
+ * the test.  The child (dc_child, started as "test_app --drain-child
+ * HOW") arms the drain, fires HOW at its own console and exits 0 when
+ * the report is right.  A console close ends the process as soon as a
+ * handler returns, so exit code 0 there also proves the handler held the
+ * process open until main returned.
+ */
+static const char *g_dc_how;
+
+static void
+dc_sender(void *arg)
+{
+	(void)arg;
+	while (xtc_atomic_load_i32(&g_dr_started, xtc_mo_seq_cst) < 2)
+		(void)xtc_proc_sleep(1 * MS);
+	if (strcmp(g_dc_how, "close") == 0)
+		(void)PostMessageW(GetConsoleWindow(), WM_CLOSE, 0, 0);
+	else
+		(void)GenerateConsoleCtrlEvent(strcmp(g_dc_how, "c") == 0 ?
+		    CTRL_C_EVENT : CTRL_BREAK_EVENT, 0);
+}
+
+static int
+dc_child(const char *how)
+{
+	g_dc_how = how;
+	/* A process may inherit "ignore Ctrl-C" from its parent. */
+	(void)SetConsoleCtrlHandler(NULL, FALSE);
+	return sig_run(dc_sender) == XTC_OK ? 0 : 1;
+}
+
+/* Run "test_app --drain-child how" on a console of its own; its exit
+ * code, or -1 if it did not end within 30 s. */
+static long
+dc_spawn(const char *how)
+{
+	char exe[MAX_PATH], cmd[MAX_PATH + 64];
+	STARTUPINFOA si;
+	PROCESS_INFORMATION pi;
+	DWORD code = 0;
+
+	munit_assert_int((int)GetModuleFileNameA(NULL, exe, MAX_PATH), >, 0);
+	(void)snprintf(cmd, sizeof cmd, "\"%s\" --drain-child %s", exe, how);
+	memset(&si, 0, sizeof si);
+	si.cb = sizeof si;
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	munit_assert_int(CreateProcessA(NULL, cmd, NULL, NULL, FALSE,
+	    CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi) != 0, ==, 1);
+	(void)CloseHandle(pi.hThread);
+	if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) {
+		(void)TerminateProcess(pi.hProcess, 99);
+		(void)CloseHandle(pi.hProcess);
+		return -1;
+	}
+	(void)GetExitCodeProcess(pi.hProcess, &code);
+	(void)CloseHandle(pi.hProcess);
+	return (long)code;
+}
+
+static MunitResult
+test_app_drain_on_console_ctrl(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	munit_assert_long(dc_spawn("break"), ==, 0);
+	munit_assert_long(dc_spawn("c"), ==, 0);
+	munit_assert_long(dc_spawn("close"), ==, 0);
 	return MUNIT_OK;
 }
 #endif /* !_WIN32 */
@@ -1097,6 +1264,8 @@ static MunitTest tests[] = {
 	{ "/shutdown_multiloop", test_app_shutdown_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_inval", test_app_shutdown_inval, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/drain_on_sigterm", test_app_drain_on_sigterm, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/drain_on_console_ctrl", test_app_drain_on_console_ctrl, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stop_waits_cleanup_multiloop", test_app_stop_waits_cleanup_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_equal_pid_other_loop", test_app_shutdown_equal_pid_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/giveup_returns", test_app_giveup_returns, NULL, NULL,
@@ -1112,4 +1281,12 @@ static MunitTest tests[] = {
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m10.5/app", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
-int main(int argc, char *argv[]) { return munit_suite_main(&suite, NULL, argc, argv); }
+int
+main(int argc, char *argv[])
+{
+#if defined(_WIN32)
+	if (argc == 3 && strcmp(argv[1], "--drain-child") == 0)
+		return dc_child(argv[2]);
+#endif
+	return munit_suite_main(&suite, NULL, argc, argv);
+}

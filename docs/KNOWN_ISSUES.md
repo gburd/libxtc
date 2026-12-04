@@ -221,6 +221,100 @@ this, and neither does illumos, so nothing changes there.  2.1.x
 has no descriptor passing, so this is not an LTS change.  See
 `xtc_xproc(3)`.
 
+## FIXED (2.7.0, 2.1.11): the crash dump survives several threads faulting at once
+
+`xtc_crash_handler_install`'s handler guarded against a fault inside the
+dump with one process-wide flag.  When two threads faulted together the
+first set it and started writing, and the second found it set and
+re-raised with the default action, which killed the process while the
+first was still in its backtrace: the dump stopped after its banner, with
+no backtrace and no `loops:` or `procs:`.  That is the common case for a
+data-parallel kernel, where a bad index or weight faults on every
+`xtc_par` worker within microseconds (davros, report 37).  The fault
+guard's escalation (`xtc_fault_guard_install`) had the same process-wide
+flag, so with the guard installed a second thread's fault skipped the
+crash handler altogether.
+
+Both places now tell threads apart by `pthread_self()`.  The first faulting
+thread claims the dump with one compare-and-swap; any other thread that
+faults while it writes sleeps in the handler (an async-signal-safe
+`poll` with no descriptors) until the first thread's re-raise ends the
+process, and the dump's last line counts them: `*** 6 more thread(s)
+faulted while this dump was written ***`.  The wait is bounded at 10
+seconds, after which the waiting thread re-raises its own signal, so a
+dump that hangs (a loop lock a faulted thread held, a stderr nobody
+reads) still ends in a core.  A second fatal signal on the thread that is
+writing the dump still ends the process at once, as before.
+
+The handler touches no thread-local storage, so a crash inside the
+allocator (glibc's double-free abort, a fault with an allocator's lock
+held) still prints the dump in a process that loaded TLS-using modules
+with `dlopen` after its threads started.  The fault guard's own handler
+(`xtc_fault_guard_install`) still reads thread-local storage to find the
+faulting proc before it escalates, so with the guard installed such a
+`SIGSEGV` can still hang before the dump in a shared build, as it did
+before this release; `SIGABRT` does not go through the guard.
+
+Measured with davros's probe (8 `xtc_par` workers, every one faulting),
+20 runs each: a full dump (one banner, the backtrace and `procs:`) in 0
+of 20 before and 20 of 20 after, both without and with the fault guard;
+one faulting worker gave 20 of 20 before and after.  `test_dump` gained
+`/concurrent_faults` (every worker faults, 20 runs without the guard and
+20 with it, each must show the whole dump) and `/stalled_dump` (with
+stderr blocked, the process must still die by its signal after the
+10-second bound, and a `SIGABRT` to the writing thread must end it at
+once); both fail before the change.
+
+---
+## CHANGED (2.7): `xtc_app_drain_on_signal` works on Windows
+
+Through 2.6 `xtc_app_drain_on_signal` returned `XTC_E_NOSYS` on Windows,
+so a Windows server could not turn Ctrl-C or a console close into the
+bounded drain POSIX gets from one call: davros kept its own console
+handler, an event, and the app on a second thread there, and called
+`xtc_app_shutdown` itself (davros, report 36).
+
+2.7 implements the same contract.  A console control handler takes
+Ctrl-C, Ctrl-Break, closing the console window and a system shutdown,
+and a `signal(SIGTERM)` handler takes the C runtime's `SIGTERM`, which
+only `raise()` delivers.  A handler marks the request and sends the
+app's watcher proc a one-byte message, and the watcher and the drain
+thread are the POSIX ones: `xtc_app_run` returns once
+`xtc_app_shutdown(app, drain_ns, force_ns, report)` has run.
+`xtc_app_destroy` restores the previous `SIGTERM` handler and disarms the
+console handler, which stays installed but passes every event on, as a
+removed one would: so destroy never calls `SetConsoleCtrlHandler` while
+a handler may be running on the system's thread.  The handlers take the
+lock `xtc_app_destroy` takes, so a handler never reads a destroyed app.
+
+Three things differ from POSIX, all from Windows itself:
+
+- A console close (and a system shutdown) ends the process as soon as a
+  handler returns, or after the system's timeout, 5 seconds for a close
+  (`SPI_GETHUNGAPPTIMEOUT`).  The library's handler therefore never
+  returns for those two events: the drain and the program's teardown
+  after `xtc_app_run` run while it waits, and the process ends when
+  `main` returns or at the timeout.  So for a console close
+  `drain_ns + force_ns`, plus that teardown, must fit in about 5
+  seconds.  Ctrl-C and Ctrl-Break have no timeout.
+- A logoff is not taken: only a service receives one, and a service
+  must keep running when a user logs off.
+- A service is stopped through the handler it registered with
+  `RegisterServiceCtrlHandlerEx`, which the library does not own.
+  `raise(SIGTERM)` from that handler (or from any thread) starts the
+  drain, so no new function was needed for it.
+
+The C runtime resets `SIGTERM` to the default action before it calls a
+handler, so the library re-installs its handler while the app is armed;
+otherwise a second `raise(SIGTERM)` would end the process.
+
+`test_app`'s `/drain_on_sigterm` now runs on Windows (it asserted
+`XTC_E_NOSYS` before) and raises `SIGTERM` twice from a proc, and the new
+`/drain_on_console_ctrl` starts the test binary again with a console of
+its own (so the event reaches nobody else) for Ctrl-Break, Ctrl-C and a
+console close; each must drain both children, one of them by force.
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on

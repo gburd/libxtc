@@ -297,6 +297,58 @@ on an app that owns its loop.
 .Fn xtc_app_destroy
 restores the previous dispositions.  One app per process may be armed
 at a time.
+.Pp
+On Windows (since 2.7) the triggers are the console control events and
+the C runtime's
+.Dv SIGTERM .
+A console control handler
+.Pq Fn SetConsoleCtrlHandler
+takes Ctrl-C, Ctrl-Break, closing the console window, and a system
+shutdown, and a
+.Fn signal
+handler takes
+.Dv SIGTERM ,
+which the C runtime delivers only for a
+.Fn raise
+in this process.  Each handler only marks the request and sends the
+watcher a message; the watcher and the drain are the ones described
+above.
+.Fn xtc_app_destroy
+restores the previous
+.Dv SIGTERM
+handler and disarms the console handler, which stays installed and
+passes every event on, as if it were not there.
+A logoff is not taken (only a service receives one, and a service must
+keep running when a user logs off).  Windows ends a
+process as soon as a handler returns from a console close or a
+shutdown, or when the system's timeout passes, so for those two the
+handler never returns: the process ends when
+.Fn main
+returns or at the timeout, whichever comes first.  The timeout for a
+console close is 5 seconds
+.Pq Dv SPI_GETHUNGAPPTIMEOUT ,
+so there
+.Fa drain_ns
++
+.Fa force_ns ,
+and whatever the program does after
+.Fn xtc_app_run
+returns, must fit in about 5 seconds.  Ctrl-C and Ctrl-Break have no
+timeout.
+.Pp
+Two consequences.  Any thread may request the drain with
+.Fn raise SIGTERM :
+that is how a service starts it from its own
+.Dv SERVICE_CONTROL_STOP
+handler, since the service control manager's stop request reaches a
+service through the handler it registered with
+.Fn RegisterServiceCtrlHandlerEx ,
+which the library does not own.  And, as on POSIX, when the root
+supervisor gives up
+.Fn xtc_app_run
+returns with the report untouched
+.Pq Fa n_children No is 0 ,
+so the program's main thread learns of it without a signal of its own.
 .Sh RETURN VALUES
 .Fn xtc_app_shutdown
 returns
@@ -318,9 +370,11 @@ from any proc on a multi-loop app.
 returns
 .Dv XTC_OK ,
 .Dv XTC_E_INVAL
-(bad arguments, a borrowed loop, or another app already armed),
+(bad arguments, a borrowed loop, or another app already armed), or
 .Dv XTC_E_INTERNAL
-if the pipe could not be created, or
+if the pipe could not be created (POSIX) or a handler could not be
+installed (Windows).
+Through 2.6 it returned
 .Dv XTC_E_NOSYS
 on Windows.
 .Pp
@@ -348,3 +402,7 @@ Use
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_app_drain_on_signal
+works on Windows since 2.7; before, it returned
+.Dv XTC_E_NOSYS
+there.
