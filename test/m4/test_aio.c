@@ -1168,11 +1168,11 @@ test_fs_watch_kill(const MunitParameter p[], void *d)
  * system does not complete reads inline and the test skips.  Last,
  * LCR_FIBERS fibers read them with all their reads in flight together,
  * and the loop thread must spend less than 1.25 times the copies' cost.
- * Inline it spends 1.65 to 3.6 times it (it does every copy, and more);
- * handed to io-wq, 0.3 to 0.86 times it, the upper end on a 4-vCPU
- * host, where the workers share the loop thread's CPUs (CI runners,
- * 2026-12: a bound of half failed 32 of 54 runs there, never on a
- * 32-vCPU host).
+ * Measured on 4-vCPU CI runners (2026-12), where the io-wq workers share
+ * the loop thread's CPUs: inline it spent 1.65 to 3.8 times the copies
+ * (it does every copy, and more), handed to io-wq 0.51 to 0.86 times
+ * them, so a bound of half failed 32 of 54 runs there, and 1 of 3 runs
+ * on a 32-vCPU host.
  */
 #define LCR_FIBERS 16
 #define LCR_ROUNDS 16
