@@ -147,9 +147,7 @@ handler still leaves the banner and backtrace, and the re-raised
 signal still yields a core.
 .Pp
 When several threads fault at once (a bad index in a data-parallel
-kernel faults on every
-.Xr xtc_par 3
-worker), the first one writes the dump and the others wait in the
+kernel faults on every worker thread), the first one writes the dump and the others wait in the
 handler for its re-raise to end the process; the dump ends with a line
 counting the threads that were waiting by then.  The wait is bounded:
 a thread that has waited 10 seconds re-raises its own signal, so a
