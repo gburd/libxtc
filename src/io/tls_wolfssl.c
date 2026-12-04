@@ -73,6 +73,7 @@ struct xtc_tls_ctx {
 	xtc_tls_role_t   role;
 	WOLFSSL_CTX     *ctx;
 	char            *alpn;   /* comma-joined protocol names; NULL if unset */
+	int              has_cert;     /* cert_file AND key_file loaded */
 };
 
 
@@ -298,6 +299,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 			goto fail;
 		}
 	}
+	c->has_cert = opts->cert_file != NULL && opts->key_file != NULL;
 
 	/* ---- Minimum TLS version ---- */
 	if (opts->min_version != 0) {
@@ -409,6 +411,22 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 	t->fd          = fd;
 	xtc_tls_clear_wants(t);
 
+	/*
+	 * A server context with no certificate and key cannot complete a
+	 * handshake on any backend, and the others say so AT the handshake
+	 * (XTC_E_INTERNAL).  wolfSSL_new refuses to build such a server
+	 * session at all ("Server missing certificate") unless the library
+	 * has PSK on (Debian's does, through --enable-distro), so this call
+	 * failed with XTC_E_NOMEM on most builds.  So such a connection
+	 * gets no wolfSSL session, and its handshake, read, write and
+	 * shutdown return XTC_E_INTERNAL, whatever the build.
+	 */
+	if (ctx->role == XTC_TLS_SERVER && !ctx->has_cert) {
+		t->ssl = NULL;
+		*out = t;
+		return XTC_OK;
+	}
+
 	t->ssl = wolfSSL_new(ctx->ctx);
 	if (t->ssl == NULL) {
 		__os_free(t);
@@ -496,10 +514,12 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	size_t  len;
 	int     rc;
 
-	if (tls == NULL || tls->ssl == NULL)
+	if (tls == NULL)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->ssl == NULL)
+		return XTC_E_INVAL;
 	if (tls->hostname_applied)
 		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	len = (name != NULL) ? strlen(name) : 0;
@@ -562,6 +582,8 @@ xtc_tls_handshake(xtc_tls_t *tls)
 		return XTC_E_INVAL;
 
 	xtc_tls_clear_wants(tls);
+	if (tls->ssl == NULL)
+		return XTC_E_INTERNAL;   /* a server with no certificate */
 
 	if (!tls->hostname_applied && (rc = apply_hostname(tls)) != XTC_OK)
 		return rc;
@@ -590,6 +612,8 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 
 	*out_n           = 0;
 	xtc_tls_clear_wants(tls);
+	if (tls->ssl == NULL)
+		return XTC_E_INTERNAL;
 
 	tls_err_clear();
 	rc = wolfSSL_read(tls->ssl, buf, (int)buflen);
@@ -618,6 +642,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 
 	*out_n           = 0;
 	xtc_tls_clear_wants(tls);
+	if (tls->ssl == NULL)
+		return XTC_E_INTERNAL;
 
 	tls_err_clear();
 	rc = wolfSSL_write(tls->ssl, buf, (int)buflen);
@@ -654,6 +680,8 @@ xtc_tls_shutdown(xtc_tls_t *tls)
 		return XTC_E_INVAL;
 
 	xtc_tls_clear_wants(tls);
+	if (tls->ssl == NULL)
+		return XTC_E_INTERNAL;
 
 	tls_err_clear();
 	rc = wolfSSL_shutdown(tls->ssl);

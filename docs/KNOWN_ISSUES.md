@@ -6,6 +6,19 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.11): a wolfSSL server with no certificate fails at the handshake, like the others
+
+A SERVER context created without `cert_file` and `key_file` cannot
+complete a handshake.  OpenSSL, mbedTLS and GnuTLS create its connections
+and fail the handshake with `XTC_E_INTERNAL`.  wolfSSL refused
+`xtc_tls_create` instead, with `XTC_E_NOMEM`, in any wolfSSL build
+without PSK (a plain `./configure` build; Debian's `--enable-distro`
+build has PSK and deferred like the others).  The wolfSSL backend now
+makes no wolfSSL session for such a connection, and its handshake, read,
+write and shutdown return `XTC_E_INTERNAL`, so the four backends agree on
+every build.  The new `test_tls_server /no_cert` checks it on each.
+
+---
 ## FIXED (2.1.11): `xtc_ncpus` costs about 1 us on illumos, not 130
 
 On illumos `xtc_ncpus` found the usable CPUs by asking the kernel about

@@ -161,17 +161,11 @@ test_tls_create_destroy(const MunitParameter params[], void *data)
 		 * on wolfSSL since before 1.50 whenever fd 3 was closed). */
 		int sv[2];
 		munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+		/* A SERVER ctx with no certificate (the zeroed opts above):
+		 * every backend creates the connection and fails its
+		 * handshake (test_tls_server /no_cert). */
 		tls_rc = xtc_tls_create(ctx, sv[0], &tls);
-#if defined(XTC_TLS_BACKEND_WOLFSSL)
-		/* wolfSSL_new refuses a SERVER ctx with no certificate loaded
-		 * (the zeroed opts above), so xtc_tls_create reports
-		 * XTC_E_NOMEM there -- a known, pre-1.50 wolfSSL behavior, not
-		 * a resource failure.  The other backends defer the missing-
-		 * cert error to the handshake. */
-		munit_assert_true(TLS_ACCEPTABLE(tls_rc) || tls_rc == XTC_E_NOMEM);
-#else
 		munit_assert_true(TLS_ACCEPTABLE(tls_rc));
-#endif
 		xtc_tls_destroy(tls);
 		xtc_tls_ctx_destroy(ctx);
 		(void)close(sv[0]);

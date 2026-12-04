@@ -164,6 +164,13 @@ fields:
 .Bl -tag -width "verify_peer" -offset indent
 .It Va cert_file , key_file
 PEM paths for server-side certificate.
+A server context without them is created, and so are its connections,
+but their handshake fails with
+.Dv XTC_E_INTERNAL ,
+on every backend (since 2.1.11; wolfSSL had refused the
+.Fn xtc_tls_create
+with
+.Dv XTC_E_NOMEM ) .
 .It Va ca_file
 PEM CA bundle for verifying the peer.
 When
