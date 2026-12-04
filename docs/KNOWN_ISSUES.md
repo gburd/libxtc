@@ -34,7 +34,11 @@ writing the dump still ends the process at once, as before.
 The handler touches no thread-local storage, so a crash inside the
 allocator (glibc's double-free abort, a fault with an allocator's lock
 held) still prints the dump in a process that loaded TLS-using modules
-with `dlopen` after its threads started.
+with `dlopen` after its threads started.  The fault guard's own handler
+(`xtc_fault_guard_install`) still reads thread-local storage to find the
+faulting proc before it escalates, so with the guard installed such a
+`SIGSEGV` can still hang before the dump in a shared build, as it did
+before this release; `SIGABRT` does not go through the guard.
 
 Measured on 2.7.0 with davros's probe (8 `xtc_par` workers, every one
 faulting), 20 runs each: a full dump (one banner, the backtrace and
