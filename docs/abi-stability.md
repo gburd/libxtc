@@ -243,6 +243,11 @@ v2026.12.02 to the 2.6 tree reports status 4, with 0 functions and 0
 variables removed, 1 added (the `XTC_2.6` node's
 `xtc_metrics_set_scale`), and 3 changed.
 
+From 2.7 that zero `contended_ns` means the window's default, which is
+on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or
+2.7-sized opts alike; no layout changed, and -1 is the way to ask for
+off, as 2.6 documented.
+
 ## Symbol versions and the export set (ENFORCED)
 
 `dist/libxtc.map` is an ELF version script whose base node, `XTC_2.0`,

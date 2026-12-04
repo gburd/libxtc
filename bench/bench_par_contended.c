@@ -30,7 +30,8 @@
  *	Env: HOG=1 (a busy loop on the last pool CPU),
  *	     SPIN_NS (the pool's poll budget; default the library's),
  *	     CONTENDED_NS / SPIN_CONTENDED_NS (the contended window; only
- *	       with a library that has it, -DHAVE_CONTENDED),
+ *	       with a library that has it, -DHAVE_CONTENDED; unset: 0, the
+ *	       library's default),
  *	     GAP_LO_US / GAP_HI_US (the long gap's range; 32 / 256),
  *	     GAP_SHORT_US (the short gap; 4), LONG_EVERY (3),
  *	     PIN=0 (do not pin).
@@ -196,7 +197,7 @@ main(int argc, char **argv)
 	o.chunks_per_worker = CPW;
 	o.spin_ns = env_i64("SPIN_NS", -1);
 #if defined(HAVE_CONTENDED)
-	o.contended_ns = env_i64("CONTENDED_NS", -1);
+	o.contended_ns = env_i64("CONTENDED_NS", 0);
 	o.spin_contended_ns = env_i64("SPIN_CONTENDED_NS", -1);
 #endif
 	if (xtc_par_create(&o, &p) != XTC_OK) {

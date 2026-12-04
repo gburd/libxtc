@@ -16,7 +16,12 @@
 
 #include <pthread.h>
 #include <sched.h>
+#include <stdio.h>         /* sscanf: __os_thread_run_delay */
 #include <string.h>
+#if defined(__linux__)
+#include <fcntl.h>         /* open: __os_thread_run_delay_open */
+#include <unistd.h>
+#endif
 #if !defined(_WIN32)
 #include <signal.h>        /* pthread_sigmask -- block signals on spawned threads */
 #else
@@ -43,6 +48,7 @@
 
 /* The DST determinism guard (no-op in production).  See os_time.c. */
 void __xtc_sim_nondeterminism(const char *what);
+int __xtc_sim_thread(void);
 
 #include <stdlib.h>
 
@@ -205,6 +211,95 @@ __os_thread_self(__os_thread_t *out)
 	*me = pthread_self();
 	out->opaque = me;
 	return XTC_OK;
+}
+
+/*
+ * A thread's RUN DELAY: the total time, in nanoseconds, it has spent
+ * runnable but waiting for a CPU since it started.  Two reads a known
+ * time apart say what share of that time the thread wanted its core and
+ * did not get it, which is the definition of a shared core.  On Linux it
+ * is the second field of /proc/thread-self/schedstat (CONFIG_SCHED_INFO,
+ * set by every distribution kernel); everywhere else the kernel does not
+ * report it, and neither does a Linux without the file (the option
+ * off, /proc not mounted, a container that hides it).
+ *
+ * __os_thread_run_delay_open opens the CALLING thread's counter into
+ * *fd: XTC_OK, or XTC_E_NOSYS where there is none (*fd is then -1).
+ * The descriptor names that thread, whichever thread later reads it.
+ * __os_thread_run_delay reads it: XTC_OK and *out, or XTC_E_NOSYS.  A
+ * read costs a pread of a procfs file, about 240 ns on a 32-vCPU x86-64
+ * host, where an open, read and close each time costs about 2 us; so a
+ * caller that samples more than once keeps the descriptor.
+ * __os_thread_run_delay_close closes it (a no-op on -1).
+ *
+ * Note that the value is the host scheduler's: on the simulator's own
+ * thread opening or reading one trips the determinism guard, on every
+ * platform, whether or not the kernel reports one.  The callers are
+ * xtc_par pool threads, which are never that thread.
+ *
+ * PUBLIC: int  __os_thread_run_delay_open __P((int *));
+ * PUBLIC: int  __os_thread_run_delay __P((int, int64_t *));
+ * PUBLIC: void __os_thread_run_delay_close __P((int));
+ */
+int
+__os_thread_run_delay_open(int *fd)
+{
+	if (fd == NULL)
+		return XTC_E_INVAL;
+	*fd = -1;
+	if (__xtc_sim_thread())
+		__xtc_sim_nondeterminism("run delay (the host scheduler's, "
+		    "opened on the simulator's thread)");
+#if defined(__linux__)
+	*fd = open("/proc/thread-self/schedstat", /* XTC_BLOCKING_OK: procfs */
+	    O_RDONLY | O_CLOEXEC);
+	if (*fd >= 0)
+		return XTC_OK;
+	*fd = -1;
+#endif
+	return XTC_E_NOSYS;
+}
+
+int
+__os_thread_run_delay(int fd, int64_t *out)
+{
+#if defined(__linux__)
+	char buf[96];
+	unsigned long long run, delay;
+	ssize_t n;
+#endif
+
+	if (out == NULL)
+		return XTC_E_INVAL;
+	if (__xtc_sim_thread())
+		__xtc_sim_nondeterminism("run delay (the host scheduler's, "
+		    "read on the simulator's thread)");
+	if (fd < 0)
+		return XTC_E_NOSYS;
+#if defined(__linux__)
+	n = pread(fd, buf, sizeof buf - 1, 0); /* XTC_BLOCKING_OK: procfs */
+	if (n <= 0)
+		return XTC_E_NOSYS;
+	buf[n] = '\0';
+	if (sscanf(buf, "%llu %llu", &run, &delay) != 2 ||
+	    delay > (unsigned long long)INT64_MAX)
+		return XTC_E_NOSYS;
+	*out = (int64_t)delay;
+	return XTC_OK;
+#else
+	return XTC_E_NOSYS;
+#endif
+}
+
+void
+__os_thread_run_delay_close(int fd)
+{
+#if defined(__linux__)
+	if (fd >= 0)
+		(void)close(fd);
+#else
+	(void)fd;
+#endif
 }
 
 /*

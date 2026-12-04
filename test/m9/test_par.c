@@ -235,15 +235,17 @@ test_steal_busy_core(const MunitParameter p[], void *d)
  * running on a shared core actually reaches it).  Pools of the same
  * shape, one with a busy loop pinned to a CPU it holds and one without,
  * each polling 2 ms with a gap between dispatches so its threads poll
- * there.  Two properties:
+ * there, with the DEFAULT window (a 50 ms lease on Linux, off where the
+ * kernel reports no run delay; `windows` counts either way).  Two
+ * properties:
  *
- *   - the trigger DISCRIMINATES: the shared pool opens windows the quiet
+ *   - the trigger DISCRIMINATES: the shared pool arms where the quiet
  *     one does not;
- *   - and `windows` means the same thing with the window on as with it
- *     off, which is what lets a caller read it to ask whether its cores
- *     are shared.  `preempts` cannot do that: an open window polls
- *     spin_ns / 6, and a short poll simply observes fewer of the gaps
- *     that happen, so the ON count is a fraction of the OFF one.
+ *   - and `windows` with the window on stays within an order of
+ *     magnitude of the count with it off, at this poll length, which is
+ *     what lets a caller read it to ask whether its cores are shared.
+ *     `preempts` cannot do that: an open window polls spin_ns / 6, and a
+ *     short poll simply observes fewer of the gaps that happen.
  *
  * Both are asserted as comparisons, not as absolutes, because neither
  * absolute is a property of the code.  This host is shared (CI runs
@@ -309,7 +311,7 @@ test_contended_window(const MunitParameter p[], void *d)
 	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
 	struct cover *c = calloc(1, sizeof *c);
 	struct win_counts hogged, quiet, hog_off;
-	int64_t win = 1000 * 1000 * 1000; /* the window is opt-in now */
+	int64_t win = 0; /* the default lease */
 	int cpus[3], i, n, try;
 
 	(void)p;
@@ -331,7 +333,7 @@ test_contended_window(const MunitParameter p[], void *d)
 		 * within an order of magnitude (it counts an event the
 		 * window's short poll does not suppress); `preempts` need
 		 * not, and usually does not. */
-		hog_off = win_counts_of(cpus, cpus[2], 0, c);
+		hog_off = win_counts_of(cpus, cpus[2], -1, c);
 		if (hog_off.windows == 0)
 			continue;
 		munit_logf(MUNIT_LOG_INFO,

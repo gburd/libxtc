@@ -315,6 +315,123 @@ its own (so the event reaches nobody else) for Ctrl-Break, Ctrl-C and a
 console close; each must drain both children, one of them by force.
 
 ---
+## CHANGED (2.7): the `xtc_par` contended window is on by default on Linux
+
+2.6 added a contended poll window to `xtc_par` and shipped it off,
+because it could not tell a shared core from a stray gap well enough
+to be free (the 2.6 entry below has the measurement).  2.7 changes its
+shape and turns it on.
+
+**Who it affects.**  A pool that sets `spin_ns` longer than the default
+(100 us) and runs on Linux, created with `contended_ns` 0, which is
+what `XTC_PAR_OPTS_INIT` and every 2.5- or 2.6-sized `xtc_par_opts_t`
+already hold.  At the default `spin_ns` the window almost never opens
+(a 100 us poll rarely contains the 200 us gap the trigger needs: no
+arming in 112 runs, a busy loop on a pool CPU included), so a caller
+that never set `spin_ns` sees no difference.  Elsewhere (FreeBSD,
+macOS, Windows, illumos) the default stays off, as does a Linux whose
+`/proc/thread-self/schedstat` is missing (a kernel without
+CONFIG_SCHED_INFO, `/proc` not mounted, a container that hides it):
+there the lease has nothing to renew on, and that is never an error.
+
+**How to turn it off.**  `contended_ns = -1`.  A negative value was
+documented as "off" in 2.6 and still is; it differs from `spin_ns` and
+`spin_contended_ns`, where a negative value means the default, for
+that reason.  A positive value is the lease's length.
+
+**What changed.**  Two things, and the measurement chose both.
+
+- The window is per THREAD.  A poller's own two gaps 5 to 50 ms apart
+  open its own lease and nobody else's.  The 2.6 window marked the whole
+  pool, as the consumer's own pool did, so all eight threads parked
+  between dispatches to help the one whose core was shared: about ten
+  times the futex sleeps, and a futex wake on seven quiet cores per
+  dispatch.
+- The window is a 50 ms LEASE, renewed by the thread's RUN DELAY.  While
+  it is open the thread reads its own run delay (the kernel's count of
+  the time it was runnable and not running) at most once per half
+  lease, and renews only while that grew by 30% of the elapsed time.  So
+  it outlives the contention by at most one lease, and a false opening
+  costs one thread 50 ms of short polls instead of every thread a
+  second.  Run delay and not the gaps renew it, because a short poll
+  hides the gaps (renewing on them kept half the gain) and an
+  involuntary-switch count with them (it fell from 236 to 10 on one
+  hogged thread with the window open), while a woken thread on a shared
+  core still waits for its CPU.  The 30% bar is measured: at 10% a busy
+  host's 20-50% tail kept leases alive (3 of 50 runs below the
+  window-off band), at 40% the shared-core gain began to fall.
+
+Measured and rejected on the way: a rate rule at the opening (3
+armings within 1 s), and the kernel's signal as an opening gate (run
+delay or involuntary switches read when the trigger arms).  Both still
+opened on a train of short bursts or a competitor that came and went,
+at up to -20%: those ARE a core lost repeatedly for a while, so no rule
+at the opening can tell them from a shared core.  What differs is how
+long it lasts, which is what the renewal decides.
+
+### The four conditions the default had to clear
+
+The rule: ON by default only if, at 50 runs per arm in an ABBA block
+design and read by distribution, it loses nothing on an idle host and on
+a busy one, bounds the cost of a false opening, and keeps the
+shared-core gain.  Measured on a 32-vCPU x86-64 host (Linux 6.12), 8
+pinned workers, 8 chunks per worker, gaps of 4 us with one in three
+drawn from [32, 256] us, `spin_ns` 300 us, against the same pool with
+the window off (`bench/bench_par_contended.c`, `bench/stray.c`,
+`scripts/par-window-ab.sh`; "2.6" is the 2.6 library with a 1 s window,
+the shape it shipped off).
+
+A shared core, a busy loop pinned to one pool CPU (median dispatches
+per second against the window off; every 2.7 run was above the
+window-off arm's maximum):
+
+| work per dispatch | 2.7 default | 2.6, 1 s |
+|---|---|---|
+| 20 us | **+15.0%** | -13.6% |
+| 100 us | **+45.4%** | +22.0% |
+| 200 us | **+60.1%** | +40.7% |
+
+Where the window has nothing to win, at 20 us per dispatch: the mean
+against the window off; the runs below the window-off arm's minimum;
+the worst run.  *Idle* injects one 2 ms burst per 1.1 s on a pool CPU.
+*Busy* runs 40 unpinned threads that each burn and sleep about 10 ms at
+a time (`stray busy 40 10 10`), the shape of a shared build host, which
+is what armed the 2.6 window on a pool that did not share its cores; it
+armed the window-off pool in 6 of its 50 runs.  *Pair*, *10 ms* and
+*train* arm the trigger by construction without sharing the core (two
+2 ms bursts 10 ms apart, one 10 ms burst, five 2 ms bursts 10 ms apart),
+so every lease they open is a false opening:
+
+| condition | 2.7 default | 2.6, 1 s |
+|---|---|---|
+| idle | +0.1%, 1 of 50, -0.7% | +0.1%, 0 of 50, -0.4% |
+| busy | -0.1%, **0 of 50**, -1.9% | -2.6%, 17 of 50, -9.5% |
+| pair | -0.1%, 1 of 50, -0.8% | -8.6%, 21 of 50, -24.4% |
+| 10 ms | -0.1%, 1 of 50, -0.9% | -8.2%, 21 of 50, -24.7% |
+| train | +0.0%, 3 of 50, -1.5% | -19.6%, 50 of 50, -23.4% |
+
+The runs on which a 2.7 lease opened falsely averaged +0.0% against the
+window off in each of the three constructed conditions (the worst run
+-1.5%), where a 2.6 false opening cost 20 to 21%.  So the 2.6 trigger
+alone was not enough, which is why it shipped off, and the lease is
+what makes it safe.
+
+On a 32-vCPU aarch64 host (Linux 6.12), 24 runs per arm: +42.6% at
+100 us and +52.6% at 200 us on a shared core (2.6: +39.7%, +49.4%),
++13.1% at 20 us, and on the other conditions at most 3 runs below the
+window-off minimum, the worst -3.7% (2.6: 14 to 22 of 24 runs below it
+on the busy and constructed conditions, the worst -12.8%).
+
+**Its cost.**  Each pool thread keeps one descriptor for its run delay
+while the window is on (8 for an 8-thread pool, closed when the thread
+exits).  A read is a `pread` of it: about 0.4 us back to back and
+0.75 us from a poll, and about 7 us on a thread that was just off its
+CPU, which is when a lease OPENS.  It runs only while a lease is open,
+at most once per half lease: at most 0.03% of one thread's time.
+
+`xtc_par_stats_t.windows` still counts armings whether or not the
+window is on; to size a pool's contention, read it with the window off.
+
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
@@ -1136,6 +1253,10 @@ and writes at several offsets in one park would need their own durability
 story.
 
 ## CHANGED (2.6): an opt-in contended poll window for `xtc_par`
+
+Superseded in 2.7: the window is per thread, a lease renewed by the
+thread's run delay, and on by default on Linux (`## CHANGED (2.7)`
+above).  What follows is the 2.6 shape and why it shipped off.
 
 `xtc_par`'s poll before a pool thread sleeps was a fixed `spin_ns`, so
 one value had to serve two cases that want opposite answers.  A thread

@@ -66,47 +66,50 @@ typedef struct xtc_par_opts {
 	                                * system decides.  See xtc_thread_set_qos
 	                                * (xtc_thread.h). */
 	/*
-	 * The contended window (2.6), OFF by default: a caller asks for it
-	 * by setting contended_ns, and the measurement that says when to is
-	 * in xtc_par(3) and KNOWN_ISSUES.
-	 *
-	 * A thread that polls for spin_ns on a core another process wants
+	 * The contended window (2.6; ON by default on Linux since 2.7).  A
+	 * thread that polls for spin_ns on a core another process wants
 	 * competes with it for that core and loses the scheduler's wake
 	 * credit, so on a shared core a SHORT poll is faster, while on a
 	 * quiet one a long poll is what catches the next dispatch without a
-	 * futex round trip.  With the window on, the pool tells the two
-	 * apart at run time: when a poller sees a gap between two clock
-	 * reads that means it lost its core, and a SECOND such gap lands
-	 * 5 to 50 ms after it, the pool is marked contended for
-	 * contended_ns, and for that long every thread polls
-	 * spin_contended_ns instead of spin_ns.
+	 * futex round trip.  The window lets each pool thread tell the two
+	 * apart for itself: when a poller sees a gap between two clock reads
+	 * that means it lost its core, and a SECOND such gap lands 5 to 50 ms
+	 * after it, that thread (not the pool) opens a lease of contended_ns
+	 * and polls spin_contended_ns instead of spin_ns.  While the lease is
+	 * open the thread reads its own run delay (the kernel's count of the
+	 * time it was runnable and not running) at most once per half lease,
+	 * and renews the lease only while that grew by 30% of the elapsed
+	 * time, so a lease outlives the contention by at most one lease.
 	 *
-	 * Why it is off by default: the trigger cannot tell a shared core
-	 * from a stray gap reliably enough to be free.  An idle host
-	 * produces stray gaps (an interrupt, a kernel thread, another
-	 * process waking once), and measured against an injected stray of
-	 * one 2 ms burst per 1.1 s, a 1 s window opened in 19 of 50 runs
-	 * and the runs it opened on lost 14.6%.  Shortening the window
-	 * bounds that, and gives up most of the gain with it (a 20 ms
-	 * window costs a stray 0.4% and keeps +11.1% of a shared core's
-	 * +23.7%).  On a pool that really does share its cores the gain is
-	 * large (+23.7% at 100 us of work per dispatch, +38.7% at 200 us),
-	 * so the
-	 * window is worth having -- as a setting, made by a caller who
-	 * knows its cores are shared, not as a default every quiet pool
-	 * pays for.
+	 * Measured on a 32-vCPU x86-64 Linux host, 8 pinned workers polling
+	 * 300 us, 50 runs per arm: +47% throughput at 100 us of work per
+	 * dispatch and +62% at 200 us with a busy loop on one pool CPU, +15%
+	 * at 20 us; and no run below the window-off band on an idle host, on
+	 * a host busy with unpinned bursty load, or under bursts made to arm
+	 * the trigger.  The 2.6 window (pool-wide, a fixed 1 s) measured
+	 * +23% / +40% / -15% and lost up to 29% on a false opening, which is
+	 * why it shipped off.  xtc_par(3) has the tables.
 	 *
-	 *   contended_ns         0 or < 0: the window off (the default), and
-	 *                        every poll is spin_ns, the same poll budget
-	 *                        as 2.5.  > 0: the window's length.
+	 *   contended_ns         0: the default: a 50 ms lease where the kernel
+	 *                        reports a thread's run delay (Linux, with
+	 *                        /proc/thread-self/schedstat readable), the
+	 *                        window off elsewhere.  < 0: off, every poll
+	 *                        spin_ns, the same poll budget as 2.5.  > 0:
+	 *                        the lease's length.  Note that < 0 means
+	 *                        OFF here where it means "the default" for
+	 *                        spin_ns and spin_contended_ns, because 2.6
+	 *                        documented < 0 as off and a caller that
+	 *                        wrote -1 for that keeps it.
 	 *   spin_contended_ns    < 0: spin_ns / 6; 0: sleep at once while
 	 *                        contended.
 	 * Either over an hour is XTC_E_INVAL: both become deadlines on the
 	 * pool clock.  A pool with spin_ns <= 0 does not poll at all, so its
-	 * window is off whatever contended_ns says.
-	 * xtc_par_stats_t.windows and .preempts report it -- and both count
-	 * with the window off, so a caller can measure whether its cores
-	 * are shared BEFORE turning it on.
+	 * window is off whatever contended_ns says, and at the default
+	 * spin_ns (100 us) the window almost never opens: a 100 us poll
+	 * rarely contains a 200 us gap.  Each pool thread holds one
+	 * descriptor for its run delay while the window is on.
+	 * xtc_par_stats_t.windows and .preempts report it, and both count
+	 * with the window off too.
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
@@ -196,34 +199,30 @@ typedef struct xtc_par_stats {
 	                           * (each stalled that loop's fibers) */
 	/*
 	 * The contended window (2.6), both counted whether or not the
-	 * window is on -- which is the point, since the window is off by
-	 * default and these are what a caller measures to decide whether to
-	 * turn it on.
+	 * window is on.
 	 *
 	 * `windows` is the one that answers "are my cores shared": the
-	 * number of times the trigger ARMED, i.e. saw two gaps close
-	 * enough together to mean a competitor rather than a stray.
-	 * Nonzero means the pool lost a core repeatedly, and the rate
+	 * number of times a pool thread's trigger ARMED, i.e. saw two gaps
+	 * close enough together to mean a competitor rather than a stray.
+	 * Nonzero means a thread lost its core repeatedly, and the rate
 	 * (windows per second of run time) is how hard: on a 32-vCPU
-	 * x86-64 host a pool sharing one core with a busy process reached about 24 a
-	 * second, against 0.3 on an idle one with a stray burst injected
-	 * every 1.1 s.  Note that it counts armings and not windows opened
-	 * from a closed state, which would saturate at one per window's
-	 * length (0.5 a second against 0.3 on those same two runs) and
-	 * could not tell the cases apart.  Read it with the window OFF to
-	 * decide whether to turn the window on: an open window shortens the
-	 * polls that observe the gaps, so the same workload reports fewer
-	 * armings with a window on (about 14 times fewer at 1 s in one
-	 * measurement), and a count taken with one setting does not compare
-	 * with a count taken under another.
+	 * x86-64 host, with the window off, a pool sharing one core with a
+	 * busy process armed 17 to 40 times a second (200 and 100 us of work
+	 * per dispatch), against none on an idle one with a stray burst
+	 * injected every 1.1 s.  Note that it counts armings and not leases
+	 * opened from a closed state, which would saturate at one per
+	 * lease.  An open lease shortens the polls that observe the gaps,
+	 * so the same workload reports fewer armings with the window on
+	 * than off, and a count taken with one setting does not compare
+	 * with a count taken under another: to size the contention, read
+	 * it with the window off (contended_ns < 0).
 	 *
 	 * `preempts` is the raw count of gaps a poller OBSERVED, which is
 	 * the trigger's input and not a rate of lost cores: a poll measures
-	 * only the gaps that land inside it, so a pool whose window is open
+	 * only the gaps that land inside it, so a thread whose lease is open
 	 * (polling spin_ns / 6) observes far fewer than one polling the
-	 * full spin_ns -- measured at a 28-to-50x difference on one hog
-	 * workload.  Read it to see the trigger working, not to size the
-	 * contention.
+	 * full spin_ns.  Read it to see the trigger working, not to size
+	 * the contention.
 	 */
 	uint64_t preempts;
 	uint64_t windows;

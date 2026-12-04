@@ -38,7 +38,9 @@
  *	threads outside the seed.  Assert that it is trapped on the
  *	simulator's own thread (in every build), is not trapped on another
  *	thread, and that xtc_thrd_wait refuses the simulator's thread
- *	before it reads a clock.
+ *	before it reads a clock.  A thread's run delay (the kernel's, for
+ *	an xtc_par pool thread's contended lease) is the same kind of
+ *	value: assert it is trapped on the simulator's thread.
  *
  *	A spin that sizes its budget once, at create time (an xtc_barrier
  *	with an own spin_ns), may have sized it before xtc_sim_activate.
@@ -583,6 +585,23 @@ main(void)
 		after = xtc_sim_nondeterminism_count();
 		expect_trapped("raw OS thread id (__os_thread_self)",
 		    before, after);
+	}
+
+	/* --- 4b. a thread's run delay -- the host scheduler's --- */
+	{
+		int64_t rd = 0;
+		int fd = -1;
+		before = xtc_sim_nondeterminism_count();
+		(void)__os_thread_run_delay_open(&fd);
+		after = xtc_sim_nondeterminism_count();
+		expect_trapped("run delay (__os_thread_run_delay_open)",
+		    before, after);
+		before = xtc_sim_nondeterminism_count();
+		(void)__os_thread_run_delay(fd, &rd);
+		after = xtc_sim_nondeterminism_count();
+		expect_trapped("run delay (__os_thread_run_delay)", before,
+		    after);
+		__os_thread_run_delay_close(fd);
 	}
 
 	/* --- 5. CPU topology -- a fixed synthetic host, not trapped --- */
