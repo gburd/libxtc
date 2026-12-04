@@ -4192,7 +4192,49 @@ static const int __fault_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
  */
 static struct sigaction __fault_prev[XTC_NFAULT_SIGNALS];
 static pthread_mutex_t __fault_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile sig_atomic_t __fault_escalating;
+/*
+ * The threads escalating now, by pthread_self(): only a fault inside the
+ * displaced handler on the SAME thread must skip it.  Another thread's
+ * fault reaches it as well (the crash handler makes it wait for the first
+ * thread's dump).  A table, not a thread-local flag: in a shared build a
+ * thread-local read can call realloc through __tls_get_addr, and the
+ * fault may have happened with the heap lock held.  A slot is claimed
+ * with a compare-and-swap and never freed (escalation ends the process);
+ * a thread finding the table full skips the displaced handler.  The ids
+ * are compared with memcmp (async-signal-safe, where pthread_equal is not
+ * on the list): a thread's own pthread_self() is the same every time, and
+ * two live threads' ids differ.
+ */
+#define XTC_NESCALATING 64
+static struct {
+	int32_t state;	/* 0 free, 1 claimed, 2 tid set */
+	pthread_t tid;
+} __fault_escalating[XTC_NESCALATING];
+
+/* Mark the calling thread as escalating.  1 if it may run the displaced
+ * handler (first time here, a slot was free), 0 if it must not. */
+static int
+__fault_escalate_enter(void)
+{
+	pthread_t self = pthread_self();
+	int i;
+	int32_t expect;
+
+	for (i = 0; i < XTC_NESCALATING; i++)
+		if (__os_atomic_load_i32(&__fault_escalating[i].state) == 2 &&
+		    memcmp(&__fault_escalating[i].tid, &self,
+		    sizeof self) == 0)
+			return 0;
+	for (i = 0; i < XTC_NESCALATING; i++) {
+		expect = 0;
+		if (__os_atomic_cas_i32(&__fault_escalating[i].state, &expect, 1)) {
+			__fault_escalating[i].tid = self;
+			__os_atomic_store_i32(&__fault_escalating[i].state, 2);
+			return 1;
+		}
+	}
+	return 0;
+}
 
 static int
 __fault_sig_index(int sig)
@@ -4209,8 +4251,8 @@ __fault_sig_index(int sig)
  * with the default action (so a core is produced) if that returns or
  * there is none.  The displaced handler is called directly with the
  * fault's siginfo and context, so a sanitizer or crash reporter sees the
- * real faulting address.  A fault inside that handler goes straight to
- * the default action.
+ * real faulting address.  A fault inside that handler, on the same
+ * thread, goes straight to the default action.
  */
 static void
 __fault_escalate(int sig, siginfo_t *si, void *uctx)
@@ -4218,8 +4260,7 @@ __fault_escalate(int sig, siginfo_t *si, void *uctx)
 	struct sigaction sa;
 	int i = __fault_sig_index(sig);
 
-	if (i >= 0 && !__fault_escalating) {
-		__fault_escalating = 1;
+	if (i >= 0 && __fault_escalate_enter()) {
 		sa = __fault_prev[i];
 		if ((sa.sa_flags & SA_SIGINFO) && sa.sa_sigaction != NULL)
 			sa.sa_sigaction(sig, si, uctx);
