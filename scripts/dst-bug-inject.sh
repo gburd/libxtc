@@ -213,6 +213,7 @@ write_cases() {
 		"225;test_sim_wal_stamp;0;1;FAIL DURABILITY: acknowledged lsn [0-9]+ \\(2097229 bytes\\)" \
 		"226;test_sim_wal_stamp;0;1;FAIL DAMAGE: a flipped bit .* segment v2\\) with whole frames after it was read as a torn tail" \
 		"227;test_sim_wal_stamp;0;1;FAIL TEAR: .* segment v1\\) with an all-zero sector" \
+		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -518,6 +519,10 @@ write_cases() {
 # 227 V1APPEND  wal.c the open appends to a version 1 newest segment
 #               -> new frames are unstamped, a torn zero frame checks
 #               (TEAR in a v1 segment)
+# 221 OVFSKIP   xstore.c the GC horizon scan skips the snapshot
+#               registry's overflow list -> a connection that found every
+#               slot claimed reads unpinned and GC reclaims its versions
+#               (a held snapshot reads exactly its versions: SNAPSHOT)
 #
 # Bug 13 fires before slot reuse: setup cancel(handle4) incorrectly finds
 # slot0/handle1. Its terminal callback expects OK but receives ABORTED.
