@@ -403,8 +403,9 @@ pem_certs(const char *path, HCERTSTORE *out, PCCERT_CONTEXT *first)
  * be the machine store: the user store protects its keys with the
  * user's DPAPI key, which a logon without a password (an ssh public-key
  * logon, a service account) does not have, and there it persists
- * nothing.  Any user may create a machine key; its file is readable by
- * the creator, SYSTEM, and Administrators.
+ * nothing.  Any user may create a machine key.  An administrator's key
+ * file grants SYSTEM and Administrators only (measured on Windows
+ * Server 2025); a non-administrator's was not measured.
  *
  * NB: the context deletes the key when it is destroyed; a process that
  * dies first leaves it behind, a file under

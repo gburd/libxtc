@@ -481,9 +481,13 @@ it) and `key_file`, which must be an unencrypted PKCS#8 key (what
 OpenSSL 1.1 and later write; another form is `XTC_E_NOSYS`).  SChannel
 signs in a system process, which cannot use a key that lives only in
 the caller, so the key is imported into the machine key store under a
-random name and deleted when the context is destroyed.  NB: a process
-that dies with a server context alive leaves that key behind, a file
-under `%ProgramData%\Microsoft\Crypto\Keys`.  The user key store
+random name and deleted when the context is destroyed.  Created by an
+administrator on Windows Server 2025, the key's file under
+`%ProgramData%\Microsoft\Crypto\Keys` grants SYSTEM and
+Administrators full control and no one else, although the directory
+lets everyone read; the file a non-administrator creates was not
+measured.  NB: a process that dies with a server context alive leaves
+that key behind, as that file.  The user key store
 would avoid that, but it protects keys with the user's DPAPI secret,
 which a logon without a password (ssh with a key, most services) does
 not have, and there it stored nothing.  A key that does not match the
@@ -862,6 +866,12 @@ within the run-to-run spread.
 Logs from earlier builds open: a version 1 segment is read frame for
 frame, and the open starts a new version 2 segment before the first
 commit, so the old limit stays confined to frames an older build wrote.
+The engine starts that segment only once the page file no longer says
+"clean": a first open of a cleanly closed v2026.11.29 to v2026.12.03
+store that died between the two would otherwise leave a log that ends
+past the clean close's recorded end, and every later open refused the
+store as missing segments (found by review before release, never
+shipped).
 A build before 2.7 refuses a version 2 segment as damaged (`no valid
 segment header`) rather than misread it.  test_clean_restart (zeroblob
 flips), test_wal_seg (a version 1 segment reopened, appended to and
