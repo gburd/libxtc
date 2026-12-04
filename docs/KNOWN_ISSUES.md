@@ -38,7 +38,7 @@ large nursery.  The flush wrote the first write into a run file and
 moved the log's flush boundary past the commit, and retention then
 deletes that log segment.  From then on the store no longer holds the
 transaction's later writes to the row, and no release can bring them
-back. Transactions that read the reverted value and wrote from it (an
+back.  Transactions that read the reverted value and wrote from it (an
 increment, a transfer out of a balance) are wrong too, and they are
 newer commits, so nothing can tell them apart from correct ones.
 
@@ -51,7 +51,7 @@ format 4).  Before that rebuild, if a clean close of an affected release
 kept the indexes, it checks them against the rows: they still name the
 last write, so a reverted row has an entry missing or an extra stale
 one.  For each such index the open logs an ERROR naming the table and
-the index, and `sx_storage_index_mismatches()` returns the count. The
+the index, and `sx_storage_index_mismatches()` returns the count.  The
 open does not refuse the store: its other rows are good, and you need
 it open to see what is left.  The check cannot see a reverted row that
 no index covers, or one in a store that crashed after the affected
@@ -66,7 +66,7 @@ table that certainly needs it.
 
 `examples/06_sqlxtc/test_txn_twice` covers the fix, a log in the old
 shape, and the check.  It fails on v2026.12.03.  No DST workload wrote a
-row twice in one transaction, which is why the simulator missed it. The
+row twice in one transaction, which is why the simulator missed it.  The
 transaction op of `test_sim_sqlxtc_reopen` (and of the four tiers built
 on it) now writes each of its two rows twice.  It fails each of seeds 1
 to 16 on v2026.12.03, and it catches planted bug 238, which puts the
