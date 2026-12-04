@@ -712,76 +712,77 @@ default), numbered consecutively.  Each begins with a 4096-byte header
 block: magic `SXWALSEG` (8), version (4), segment number (4), the first
 LSN its frames carry (8), its offset in the log (8), CRC32C of those 32
 bytes (4), zeros.  A log address is the segment number (32 bits) and the
-byte offset in it (32 bits).  The frames follow the header, each
-`[LSN:8][length:4][body][checksum:8]`;
-the checksum is `0x43524332` ("2CRC") in the high 32 bits and the
-CRC32C of the LSN, length and body in the low 32 (a frame whose
-checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame, still
-read).  The first frame that does not check ends the newest segment,
-but only when nothing acknowledged follows it.  The frame carrying the
-next LSN is searched for past that point; with none, nothing whole
-follows and the log ends there.  With one at offset `h`, the failing
-frame's extent is the bytes from its start to `h`, and the start asks
-whether some 512-byte sector of the FILE has its bytes inside that
-extent all zero.  One such sector means the write that should have put
-the frame there did not reach it, which is a torn write: the log ends
-there, and none of the frames after the hole was acknowledged, because
-the write they belong to never returned.  **So a power cut does not
-cause this refusal**, even though it can leave a later sector of one
-group-commit write durable and an earlier one not.  With no zeroed
-sector the frame's bytes were written and then changed, which is damage
-at rest (a flipped bit, a bad block), so the start is refused (`the
-damage is inside the log, not a torn tail`) rather than drop the
-acknowledged commits behind it.  The rule holds because a device
-persists a sector all or nothing, no byte past the log's durable end is
-ever non-zero (the zero fill ahead of the end, and a segment file
-zero-filled before its first frame), and at most one write is in flight
-over that end.
+byte offset in it (32 bits) of a frame's body.  The frames follow the
+header.  A frame is `[LSN:8][length:4][body][checksum:8]`; the checksum
+is `0x43524332` ("2CRC") in the high 32 bits and the CRC32C of the LSN,
+length and body in the low 32.  In a segment of version 2 the frame's
+bytes are cut into 512-byte blocks counted from the frame's first byte,
+byte 0 of each block is the stamp `0xA5`, and the other 511 carry the
+frame; the checksum is written little-endian, so the frame's last byte
+is `0x43`.  A frame of a 100-byte body takes 121 bytes, one of 2048
+bytes 2073.  A segment of version 1 (written by libxtc v2026.12.03 and
+earlier) holds the same frames without the stamps, and a frame whose
+checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame; both
+are still read, and the open writes new frames only to a version 2
+segment (it starts one when the newest is version 1).
 
-**The rule's limit, and how often it applies.**  The test asks whether
-the frame's extent holds an all-zero sector, so a frame that
-legitimately holds one -- because the row it carries does -- answers
-"torn" however it was damaged.  For such a frame, a single flipped bit
-after a crash ends the log there and drops every commit after it,
-silently.  How often that happens depends entirely on what the rows
-hold, and the spread is wide.  Measured by walking every frame of real
-logs and counting the frames whose extent has an all-zero sector:
+The first frame that does not check ends the newest segment, but only
+when nothing acknowledged follows it.  The frame carrying the next LSN
+is searched for past that point; with none, nothing whole follows and
+the log ends there.  With one at offset `h`, the failing frame's extent
+is the bytes from its start to `h`, and the start asks whether some
+512-byte sector of the FILE has its bytes inside that extent all zero.
+One such sector means the write that should have put the frame there
+did not reach it, which is a torn write: the log ends there, and none of
+the frames after the hole was acknowledged, because the write they
+belong to never returned.  **So a power cut does not cause this
+refusal**, even though it can leave a later sector of one group-commit
+write durable and an earlier one not.  With no zeroed sector the
+frame's bytes were written and then changed, which is damage at rest (a
+flipped bit, a bad block), so the start is refused (`the damage is
+inside the log, not a torn tail`) rather than drop the acknowledged
+commits behind it.  The rule holds because a device persists a sector
+all or nothing, no byte past the log's durable end is ever non-zero
+(the zero fill ahead of the end, and a segment file zero-filled before
+its first frame), at most one write is in flight over that end, and
+every sector a written frame reaches holds a non-zero byte of it: a
+file sector's share of a frame is the frame's start (a stamp), its end
+(the `0x43`), or 512 bytes of its middle (one stamp).  The reader also
+checks every stamp, so a frame of zeros whose middle sector was never
+written does not check either.
 
-| the store's rows | frames | frames the limit covers |
-| --- | ---: | ---: |
-| text and integers, 20-300 bytes a row (130 crash cycles' logs) | 59,105 | 0 (0.000%) |
-| the same, 190 clean-close cycles' logs | 56,163 | 0 (0.000%) |
-| 24 mostly-zero INTEGER columns a row | 151 | 0 (0.0%) |
-| an all-zero BLOB of 700-1300 bytes a row | 201 | 162 (80.6%) |
-| a 1024-byte zero-padded binary record a row | 201 | 176 (87.6%) |
-| a 1600, 2048 or 3000-byte zero-padded record a row | 201 | 200 (99.5%) |
+**What the stamp closed.**  Before it (version 1 segments) the last of
+those properties did not hold, so a frame that legitimately held an
+all-zero sector answered "torn" however it was damaged, and one flipped
+bit in it, after a crash, ended the log there and dropped every commit
+after it, silently.  A frame that started in the last 1 to 7 bytes of a
+sector with the low bytes of its LSN zero did the same, whatever its
+row.  Measured over the logs of 200-row stores of each shape, after a
+crash, by walking every frame and counting the frames whose extent has
+an all-zero sector, and by flipping one bit 25, 50 and 75% of the way
+through the log and opening the store:
 
-So on text or short rows the limit never fires, and on a row holding a
-zero-padded fixed-width binary value or an all-zero BLOB longer than
-about a kilobyte it fires on 81 to 99.5% of frames.  For those frames,
-one flipped bit a quarter, half or three quarters of the way through a
-200-commit log, after a crash, opens the store serving 49, 99 or 149 of
-the 200 acknowledged rows.
+| the store's rows | frames | frames the rule misreads, version 1 | version 2 | a flipped bit at 25/50/75%, version 1 | version 2 |
+| --- | ---: | ---: | ---: | --- | --- |
+| text and integers, 20-300 bytes a row | 201 | 0 | 0 | refused, refused, refused | refused, refused, refused |
+| 24 mostly-zero INTEGER columns a row | 201 | 0 | 0 | refused, refused, refused | refused, refused, refused |
+| an all-zero BLOB of 700-1300 bytes a row | 201 | 164 (81.6%) | 0 | refused, opened with 100 of 200 rows, opened with 150 | refused, refused, refused |
+| a 1024-byte zero-padded binary record a row | 201 | 200 (99.5%) | 0 | opened with 50, refused, opened with 151 | refused, refused, refused |
+| a 2048-byte zero-padded binary record a row | 201 | 200 (99.5%) | 0 | opened with 50, 100, 151 | refused, refused, refused |
 
-That is exactly what the one-file log of libxtc v2026.11.23, 2.1.x and
-earlier does for EVERY payload, not only this one: it ends the log at
-the first frame that does not check, so the same flip loses the same
-rows on plain text.  After a clean close the row-log format refuses the
-store instead, because the close records the log's tail and the open
-checks it (`the log ends at 0x... but the clean close left it at
-0x...`); the older format opened it and served every row.  The open
-also logs at `WARN` how many frames and bytes it discarded whenever
-whole frames follow the stop, so a truncated history is visible rather
-than looking like a clean start.
-
-Closing it needs per-sector evidence in the frame, which a frame-header
-checksum cannot give: the two images the open must separate (a later
-sector of the write unwritten, and a flipped bit in the body) have
-byte-identical, valid headers.  The planned fix, for storage phase (c)
-or (d), is a writer-guaranteed non-zero marker byte in every 512-byte
-sector a frame covers, which makes "an all-zero sector" mean
-"unwritten" by construction and so restores the premise this rule
-already assumes.
+(A version 1 store that refused a flip on a misread shape had the bit
+land in one of the few frames whose extent held no zero sector.)  The
+frames of a version 1 segment keep that limit when this build reads
+them, since their bytes are what they are; every frame this build
+writes is stamped.  The open also logs at `WARN` how many frames and
+bytes it discarded whenever whole frames follow the stop, so a
+truncated history is visible rather than looking like a clean start.
+The stamp costs one byte per frame and one per 511 bytes of it (0.8% of
+the log at 100-byte bodies, 0.26% at 2 KiB), and no measurable commit
+throughput: within the run-to-run spread on ext4 and XFS, 1 to 64
+committers, text and zero records.  A build older than the stamp
+refuses a version 2 segment as damaged (`no valid segment header`)
+rather than misread it.
 
 A frame that does not check in an
 older segment is damage too, and so is a missing segment or a header

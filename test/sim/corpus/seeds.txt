@@ -256,3 +256,16 @@ test_sim_sqlxtc_gc      36         1   bug144 FORGETRACE: GC's forget dropped a 
 # and crash recoveries both) and under bug238 FIRSTWINS (which puts both
 # halves back), and passes on the fix.
 test_sim_sqlxtc_reopen  1          1   bug238 FIRSTWINS: a row written twice in one transaction reopened with its first write; fixed libxtc-examples 32bff16
+#
+# test_sim_wal_stamp (sqlxtc's stamped WAL frames, p173 #2): seed offset 0
+# (seed 0x9e3779b97f4a7c15) FAILS on libxtc-examples 8484024's wal.c, the
+# one without the stamp, twice over: "FAIL TEAR ... (the frame with an
+# all-zero sector still checked)" (a zero record torn in a middle sector
+# checks, since its torn bytes were zero anyway), and with that step
+# skipped "FAIL DAMAGE ... 110 acknowledged commits dropped".  It also
+# fails under bug224 STAMPSKIP, bug225 STAMPBIG (DURABILITY), bug226
+# TORNPLAIN (DAMAGE) and bug227 V1APPEND (TEAR in a v1 segment), and
+# passes clean.  Fixed by libxtc-examples "06_sqlxtc wal: stamp every
+# 512-byte block of a segment's frames".
+test_sim_wal_stamp      0          1   p173 stamp: a torn zero frame checks / a flip in one reads as a tear (base wal.c); bug224-227
+test_sim_wal_stamp      0          16  p173 stamp: the default sweep (v1 and v2 segments, tears and flips)

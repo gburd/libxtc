@@ -821,7 +821,8 @@ verify(const char *kind)
  * group-commit writer fsync-confirmed), as test_sim_crash_recover does.
  * The sim writes bytes at submit time, so frames past the frontier are
  * physically there; a real crash may lose them.  The log is a directory
- * of segments (wal-<n>.log, WAL_SEG_HDR bytes of header each): every
+ * of segments (wal-<n>.log, WAL_SEG_HDR bytes of header each, then
+ * stamped frames: wal.h, WAL_SEG_BODY_AT): every
  * segment is cut after its last frame at or below the frontier, so the
  * segments past it keep only their headers, which a crash after a roll
  * leaves as well.  Zero-filled preallocation past the end reads as lsn
@@ -833,7 +834,7 @@ wal_cut_seg(const char *path, uint64_t durable_lsn)
 {
 	int fd;
 	off_t off = WAL_SEG_HDR, keep = WAL_SEG_HDR;
-	uint8_t hdr[12];
+	uint8_t hdr[WAL_SEG_BODY_AT];
 	uint64_t prev = 0;
 	struct stat sb;
 
@@ -849,9 +850,9 @@ wal_cut_seg(const char *path, uint64_t durable_lsn)
 		off_t end;
 		if (pread(fd, hdr, sizeof hdr, off) != (ssize_t)sizeof hdr)
 			break;
-		memcpy(&lsn, hdr, 8);
-		memcpy(&len, hdr + 8, 4);
-		end = off + (off_t)sizeof hdr + (off_t)len + 8;   /* + crc */
+		memcpy(&lsn, hdr + 1, 8);              /* after a stamp */
+		memcpy(&len, hdr + WAL_SEG_LEN_AT, 4);
+		end = off + (off_t)wal_seg_frame_bytes(len);
 		if (lsn == 0 || lsn <= prev || sb.st_size < end ||
 		    lsn > durable_lsn)
 			break;
