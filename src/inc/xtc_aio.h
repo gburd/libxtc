@@ -130,6 +130,9 @@ typedef struct xtc_aio_req {
  *                some request has a .size that does not cover res, a
  *                negative fd, a NULL buf with a non-zero len, or a
  *                negative off.
+ *   XTC_E_NOMEM  n > 8 and the call's one allocation (its per-request
+ *                bookkeeping; 8 or fewer use about 1 KB of stack)
+ *                failed.
  * Every request is validated before any is submitted, so a bad one never
  * leaves the caller with a partial batch in flight.
  *

@@ -1318,6 +1318,9 @@ fail_p:
 	return rc;
 }
 
+/* The longest executable path xtc_xproc_spawn_entry re-execs. */
+#define XPROC_EXE_MAX 4096
+
 /*
  * POSIX xtc_xproc_spawn_entry: RE-EXEC this binary and resolve the entry in
  * the fresh image, as Windows does.
@@ -1377,7 +1380,7 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 	struct xtc_xproc *p = NULL;
 	xtc_osproc_opts_t oo;
 	xtc_xproc_root_fn fn;
-	char exe[4096];
+	char *exe = NULL;   /* XPROC_EXE_MAX: off the fiber's stack */
 	char *argv[4];
 	int rc;
 
@@ -1391,14 +1394,22 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 	 * the child (see __xproc_hook_seen).  Keep the fork path, with its
 	 * documented async-signal-safety caveat.  Also the fallback where
 	 * this platform cannot name its own executable. */
-	if (!xtc_atomic_load_i32(&__xproc_hook_seen, xtc_mo_acquire) ||
-	    __xproc_self_exe(exe, sizeof exe) != XTC_OK)
+	if (!xtc_atomic_load_i32(&__xproc_hook_seen, xtc_mo_acquire))
 		return xtc_xproc_spawn(loop, name, fn, arg, arg_len, out);
-
-	if ((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK)
+	if ((rc = __os_malloc(XPROC_EXE_MAX, (void **)&exe)) != XTC_OK)
 		return rc;
+	if (__xproc_self_exe(exe, XPROC_EXE_MAX) != XTC_OK) {
+		__os_free(exe);
+		return xtc_xproc_spawn(loop, name, fn, arg, arg_len, out);
+	}
+
+	if ((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK) {
+		__os_free(exe);
+		return rc;
+	}
 	if ((rc = __os_calloc(1, sizeof *p->hold, (void **)&p->hold)) != XTC_OK) {
 		__os_free(p);
+		__os_free(exe);
 		return rc;
 	}
 	xtc_atomic_store_i32(&p->hold->refs, 1, xtc_mo_relaxed);
@@ -1416,7 +1427,9 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 	oo.name = name;
 	oo.argv = argv;
 	oo.ctrl_socket = 1;
-	if ((rc = xtc_osproc_spawn(&oo, &p->os)) != XTC_OK) {
+	rc = xtc_osproc_spawn(&oo, &p->os);
+	__os_free(exe);     /* the child has its own copy, or none */
+	if (rc != XTC_OK) {
 		__os_free(p->hold);
 		__os_free(p);
 		return rc;

@@ -152,26 +152,38 @@ __read_first_line(const char *path, char *buf, size_t bufsize)
  * and a level that says "max" (or has no file) simply contributes
  * nothing.
  *
- * __cgroup_self_dir writes the process's own cgroup directory into `out`
- * and returns 0, or returns -1 when there is no cgroup v2 path to walk
- * (a v1 line, an unreadable /proc/self/cgroup, a path that does not
- * fit).  cgroup v1 keeps its limits elsewhere and is not handled.
+ * __cgroup_self_dir writes the process's own cgroup directory into
+ * b->dir (b->line holds /proc/self/cgroup's line) and returns 0, or
+ * returns -1 when there is no cgroup v2 path to walk (a v1 line, an
+ * unreadable /proc/self/cgroup, a path that does not fit).  cgroup v1
+ * keeps its limits elsewhere and is not handled.
+ *
+ * The walk's path buffers live in one heap block: three PATH_MAX arrays
+ * on the stack made each walk's frame 8 KiB, and xtc_ncpus, xtc_mem_max
+ * and xtc_mem_avail are called from fibers.
  */
+struct cgroup_bufs {
+	char dir[PATH_MAX];    /* the level being read */
+	char f[PATH_MAX];      /* <dir>/<file> */
+	char line[PATH_MAX];   /* /proc/self/cgroup's line, a limit file's */
+};
+
 static int
-__cgroup_self_dir(char *out, size_t cap)
+__cgroup_self_dir(struct cgroup_bufs *b)
 {
 	const char *self = __cgroup_self_path_override != NULL ?
 	    __cgroup_self_path_override : "/proc/self/cgroup";
 	const char *root = __cgroup_root_override != NULL ?
 	    __cgroup_root_override : "/sys/fs/cgroup";
-	char line[PATH_MAX];
+	char *out = b->dir;
+	size_t cap = sizeof b->dir;
 
-	if (__read_first_line(self, line, sizeof line) != 0)
+	if (__read_first_line(self, b->line, sizeof b->line) != 0)
 		return -1;
 	/* A cgroup v2 line is "0::<path>"; a v1 line names controllers. */
-	if (strncmp(line, "0::", 3) != 0 || line[3] != '/')
+	if (strncmp(b->line, "0::", 3) != 0 || b->line[3] != '/')
 		return -1;
-	if ((size_t)snprintf(out, cap, "%s%s", root, line + 3) >= cap)
+	if ((size_t)snprintf(out, cap, "%s%s", root, b->line + 3) >= cap)
 		return -1;
 	/* "0::/" leaves a trailing slash, which would make the walk's first
 	 * candidate "<root>//<file>": harmless, but trim it so the loop's
@@ -195,31 +207,37 @@ static int
 __cgroup_walk(const char *file, const char *override,
     int (*fn)(const char *line, void *acc), void *acc)
 {
-	char dir[PATH_MAX], f[PATH_MAX], line[128];
 	const char *root = __cgroup_root_override != NULL ?
 	    __cgroup_root_override : "/sys/fs/cgroup";
 	size_t rootlen = strlen(root);
+	struct cgroup_bufs *b;
+	char line[128];
 	int found = 0;
 	char *slash;
 
 	if (override != NULL)
 		return __read_first_line(override, line, sizeof line) == 0 &&
 		    fn(line, acc) ? 1 : 0;
-	if (__cgroup_self_dir(dir, sizeof dir) != 0)
+	if (__os_malloc(sizeof *b, (void **)&b) != XTC_OK)
 		return 0;
+	if (__cgroup_self_dir(b) != 0) {
+		__os_free(b);
+		return 0;
+	}
 	for (;;) {
-		if ((size_t)snprintf(f, sizeof f, "%s/%s", dir, file) <
-		    sizeof f &&
-		    __read_first_line(f, line, sizeof line) == 0 &&
+		if ((size_t)snprintf(b->f, sizeof b->f, "%s/%s", b->dir,
+		    file) < sizeof b->f &&
+		    __read_first_line(b->f, line, sizeof line) == 0 &&
 		    fn(line, acc))
 			found++;
 		/* Up one level, stopping once `dir` IS the root (whose own
 		 * directory holds no limit file anyway). */
-		if (strlen(dir) <= rootlen ||
-		    (slash = strrchr(dir + rootlen, '/')) == NULL)
+		if (strlen(b->dir) <= rootlen ||
+		    (slash = strrchr(b->dir + rootlen, '/')) == NULL)
 			break;
 		*slash = '\0';
 	}
+	__os_free(b);
 	return found;
 }
 
@@ -256,30 +274,35 @@ __cgroup_mem_fold(const char *line, void *acc)
 static int64_t
 __cgroup_headroom(void)
 {
-	char dir[PATH_MAX], f[PATH_MAX], line[128];
 	const char *root = __cgroup_root_override != NULL ?
 	    __cgroup_root_override : "/sys/fs/cgroup";
 	size_t rootlen = strlen(root);
+	struct cgroup_bufs *b;
 	int64_t best = -1, lim, used;
+	char line[128];
 	char *end, *slash;
 
-	if (__cgroup_self_dir(dir, sizeof dir) != 0)
+	if (__os_malloc(sizeof *b, (void **)&b) != XTC_OK)
 		return -1;
+	if (__cgroup_self_dir(b) != 0) {
+		__os_free(b);
+		return -1;
+	}
 	for (;;) {
 		lim = -1;
 		used = 0;
-		if ((size_t)snprintf(f, sizeof f, "%s/memory.max", dir) <
-		    sizeof f &&
-		    __read_first_line(f, line, sizeof line) == 0 &&
+		if ((size_t)snprintf(b->f, sizeof b->f, "%s/memory.max",
+		    b->dir) < sizeof b->f &&
+		    __read_first_line(b->f, line, sizeof line) == 0 &&
 		    strncmp(line, "max", 3) != 0) {
 			lim = strtoll(line, &end, 10);
 			if (end == line || lim <= 0)
 				lim = -1;
 		}
 		if (lim > 0) {
-			if ((size_t)snprintf(f, sizeof f, "%s/memory.current",
-			    dir) < sizeof f &&
-			    __read_first_line(f, line, sizeof line) == 0) {
+			if ((size_t)snprintf(b->f, sizeof b->f,
+			    "%s/memory.current", b->dir) < sizeof b->f &&
+			    __read_first_line(b->f, line, sizeof line) == 0) {
 				used = strtoll(line, &end, 10);
 				if (end == line || used < 0)
 					used = 0;
@@ -290,11 +313,12 @@ __cgroup_headroom(void)
 			if (best < 0 || lim < best)
 				best = lim;
 		}
-		if (strlen(dir) <= rootlen ||
-		    (slash = strrchr(dir + rootlen, '/')) == NULL)
+		if (strlen(b->dir) <= rootlen ||
+		    (slash = strrchr(b->dir + rootlen, '/')) == NULL)
 			break;
 		*slash = '\0';
 	}
+	__os_free(b);
 	return best;
 }
 
@@ -450,9 +474,9 @@ __os_cpu_usable(int *ids, int max)
 	 * size passed, which happens when the kernel's MAXCPU exceeds the
 	 * CPU_SETSIZE this was compiled against, so the buffer grows
 	 * instead of silently reporting the whole machine.  No host here
-	 * can produce that (CPU_SETSIZE and kern.smp.maxcpus are both 1024
-	 * on the FreeBSD host measured), so the growth path is reasoned
-	 * from cpuset_getaffinity(2), not measured.
+	 * has a kernel MAXCPU above CPU_SETSIZE (both 1024 on the FreeBSD
+	 * host measured); the growth was exercised with a preloaded
+	 * cpuset_getaffinity that fails ERANGE below a fake CPU 2047.
 	 */
 	cpuset_t one;
 	void *buf = NULL;
@@ -475,7 +499,12 @@ __os_cpu_usable(int *ids, int max)
 		memset(buf, 0, sz);
 		set = buf;
 	}
-	lim = (int)(sz * 8);
+	/* Only CPUs a pin can name: xtc_thread_set_cpus takes a cpuset_t,
+	 * which holds CPU_SETSIZE (1024), so a CPU above it in a grown
+	 * mask is neither listed nor counted, as on Linux, where the mask
+	 * read is a cpu_set_t of the same size.  The growth above is still
+	 * needed to read the set at all. */
+	lim = (int)(sz * 8) < CPU_SETSIZE ? (int)(sz * 8) : CPU_SETSIZE;
 	for (i = 0; i < lim; i++)
 		if (CPU_ISSET_S(i, sz, set)) {
 			if (ids != NULL && n < max)

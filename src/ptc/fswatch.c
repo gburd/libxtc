@@ -309,7 +309,11 @@ fsw_drain(xtc_fs_watch_t *w)
 {
 	int any = 0;
 #if defined(FSW_INOTIFY)
-	_Alignas(struct inotify_event) char buf[4096];
+	/* Room for several events with their names (inotify(7): one needs
+	 * at most sizeof(struct inotify_event) + NAME_MAX + 1); the loop
+	 * reads until the queue is empty.  Kept under 4 KiB because this
+	 * runs on a fiber. */
+	_Alignas(struct inotify_event) char buf[1024];
 	const struct inotify_event *ev;
 	ssize_t n, off;
 

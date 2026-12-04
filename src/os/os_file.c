@@ -1220,6 +1220,64 @@ xtc_fs_tmpdir(char *buf, size_t cap)
 	return XTC_OK;
 }
 
+#if !defined(XTC_HAVE_MKOSTEMP)
+/*
+ * mkostemp(tmpl, O_CLOEXEC) where the platform's headers do not declare
+ * it: macOS, whose SDK declares no mkostemp under any feature macro
+ * (macOS 15, arm64 and x86-64), so configure answers no there.  glibc,
+ * musl, FreeBSD and illumos all declare it and never take this path.
+ *
+ * mkstemp followed by fcntl(FD_CLOEXEC) is not a substitute: a fork +
+ * exec on another thread between the two calls inherits the descriptor.
+ * So the name is generated here and opened O_CREAT | O_EXCL | O_CLOEXEC,
+ * which creates the file and sets the flag in one call, as mkostemp
+ * does.  The rules are mkstemp's: the template must end in at least six
+ * 'X's, which are rewritten in place (on success, the name opened; on
+ * failure, unspecified), the file is created mode 0600, and a name that
+ * exists already is retried with another.
+ *
+ * The suffix comes from __os_rand_u64, the per-thread generator.  The
+ * name only has to be unlikely to exist: O_EXCL, not the name, is what
+ * makes the open safe (it also refuses a symlink planted at the name),
+ * so a collision, including a forked child drawing its parent's next
+ * names from the inherited state, costs a retry.  Returns the
+ * descriptor, or -1 with errno set.
+ */
+static int
+mkstemp_cloexec(char *tmpl)
+{
+	static const char abc[] =
+	    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+	size_t len = strlen(tmpl), nx = 0, i, k;
+	uint64_t r = 0;
+	int fd, tries;
+
+	while (nx < len && tmpl[len - 1 - nx] == 'X')
+		nx++;
+	if (nx < 6) {
+		errno = EINVAL;
+		return -1;
+	}
+	/* 62^6 names at least; the bound only stops a directory that
+	 * refuses every one of them. */
+	for (tries = 0; tries < 100; tries++) {
+		/* One draw yields ten characters: 62^10 < 2^64. */
+		for (i = len - nx, k = 0; i < len; i++, k++) {
+			if (k % 10 == 0)
+				r = __os_rand_u64();
+			tmpl[i] = abc[r % (sizeof abc - 1)];
+			r /= sizeof abc - 1;
+		}
+		FS_OPEN_RETRY(open(tmpl, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+		    0600), fd);                          /* XTC_BLOCKING_OK */
+		if (fd >= 0 || errno != EEXIST)
+			return fd;
+	}
+	errno = EEXIST;
+	return -1;
+}
+#endif
+
 int
 xtc_fs_mkstemp(char *tmpl, int *out_fd)
 {
@@ -1228,23 +1286,7 @@ xtc_fs_mkstemp(char *tmpl, int *out_fd)
 #if defined(XTC_HAVE_MKOSTEMP)
 	fd = mkostemp(tmpl, O_CLOEXEC);            /* XTC_BLOCKING_OK */
 #else
-	/*
-	 * No mkostemp under this platform's headers.  Measured on glibc,
-	 * musl, FreeBSD and illumos, every one of them declares it, so this
-	 * branch exists for macOS, the one supported target not measured
-	 * here (it has had mkostemp since 10.12, and configure answers for
-	 * the host rather than trusting that).
-	 *
-	 * NB: the flag goes on AFTER the open, so a fork+exec on another
-	 * thread in the window between the two calls inherits the
-	 * descriptor.  Closing that window means generating the name here
-	 * and opening it O_EXCL | O_CLOEXEC, which duplicates mkstemp's name
-	 * generation and its retry-on-collision; not worth it for a branch
-	 * no measured platform takes.
-	 */
-	fd = mkstemp(tmpl);                        /* XTC_BLOCKING_OK */
-	if (fd >= 0)
-		(void)fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+	fd = mkstemp_cloexec(tmpl);
 #endif
 	if (fd < 0) return err_map(errno);
 	*out_fd = fd;

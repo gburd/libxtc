@@ -243,7 +243,12 @@ a
 with a non-zero
 .Va len ,
 or a negative
-.Va off .
+.Va off ,
+and with
+.Dv XTC_E_NOMEM
+when a batch of more than 8 requests cannot get the one allocation it
+takes for its bookkeeping (8 or fewer use the caller's stack, about
+1 KB).
 Every request is validated before any is submitted, so a bad one never
 leaves the caller with a partial batch in flight.
 .Pp

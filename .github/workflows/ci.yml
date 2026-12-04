@@ -1557,7 +1557,16 @@ jobs:
     # make-install + consumer-link smoke -- so macOS-only build/
     # packaging regressions (a warning, a shell gate, an install-header
     # gap) are caught in CI instead of by a human on a Mac.
-    runs-on: macos-latest
+    #
+    # Two legs: arm64 (macos-latest, fcontext) and x86-64 (macos-15-intel),
+    # where fibers run on Darwin's ucontext, whose swapcontext keeps no FP
+    # control state and whose stack probe overshoots a large frame by its
+    # own size.  Three defects lived there because only arm64 ran.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1578,7 +1587,9 @@ jobs:
       - name: Coroutine substrate is fcontext
         # Fails if the build fell back to ucontext: the selector says
         # fcontext, the archive defines the Mach-O jump_fcontext, and
-        # nothing in it calls swapcontext.
+        # nothing in it calls swapcontext.  arm64 only: there is no
+        # Mach-O x86-64 fcontext, so x86-64 runs on ucontext.
+        if: ${{ matrix.os == 'macos-latest' }}
         run: |
           printf '%s\n' '#include "coro_select.h"' '#include <stdio.h>' \
             'int main(void) {' '#if defined(XTC_CORO_FCTX)' \

@@ -587,6 +587,124 @@ where the system `nm` takes no GNU options and there is no `readelf`, as
 on illumos, where its [C8] and [C9] checks of the shared library had
 never run.  It passes there now, and `make check` passes with a shared
 build.
+## FIXED (2.7.0): `xtc_topology` listed a FreeBSD CPU numbered 1024 or above
+
+On FreeBSD `xtc_topology` and `xtc_ncpus` read the process's cpuset
+with a buffer that grows until the kernel's whole set fits, so a kernel
+built with more than 1024 CPUs (`MAXCPU` above userland's `CPU_SETSIZE`)
+and a CPU numbered 1024 or above had that CPU listed and counted.
+`xtc_thread_set_cpus` takes a 1024-CPU `cpuset_t` and refuses it, so
+`xtc_topology`'s promise that every CPU it lists can be pinned was false
+there, and a plan built over the list failed to pin.
+
+Both now stop at CPU 1023, as Linux's `xtc_ncpus` and `xtc_topology`
+always have (their mask is a `cpu_set_t` of the same size), so the count
+and the list still agree.  Pinning a CPU above 1023 would need sized CPU
+sets throughout, for kernels this was never run on.
+Shown with a preloaded `cpuset_getaffinity` that reports a usable CPU
+2047 (a stock FreeBSD 15.1 kernel cannot): `test_cpu`'s `/topology` and
+`/affinity` fail before the change and pass after.
+
+---
+## FIXED (2.7.0, 2.1.11): `xtc_fs_mkstemp` is close-on-exec from the moment it exists on macOS
+
+2.6 made every libxtc descriptor close-on-exec, and `xtc_fs_mkstemp`
+takes the flag from `mkostemp(tmpl, O_CLOEXEC)`.  macOS's SDK declares no
+`mkostemp` under any feature macro (macOS 15, arm64 and x86-64), so
+`configure` answers no there, and the fallback called `mkstemp` and then
+set `FD_CLOEXEC`: a `fork` + `exec` on another thread between the two
+calls inherited the temporary file.  The 2.6 entry below said macOS has
+had `mkostemp` since 10.12; its libc exports the symbol, but no header
+declares it.
+
+Where the headers have no `mkostemp`, `xtc_fs_mkstemp` now generates the
+name itself and opens it `O_CREAT | O_EXCL | O_CLOEXEC`, mode 0600,
+retrying with a new name while one exists, with `mkstemp`'s template
+rules (at least six trailing `X`s, rewritten in place).  The flag is part
+of the open, as with `mkostemp`.  Declaring `mkostemp` ourselves was the
+other choice; it depends on an export Apple does not document.
+
+`test_fs /mkstemp_fork_race` forks in a loop on one thread while another
+creates temporary files, and fails if any child holds a new descriptor
+an exec would keep.  With the fallback compiled on Linux, the old code
+leaked into about 5% of the children (366 to 455 of about 7,900, in each
+of 5 runs) and the new code into none of about 8,000 in 5 runs.
+
+---
+## FIXED (2.7.0): `xtc_aio_preadn` crashed a fiber on macOS x86-64
+
+`xtc_aio_preadn` kept an `xtc_aio_t` and a pool job for each of
+`XTC_AIO_PREADN_MAX` (256) requests on the caller's stack on every call,
+30 KB whatever the batch size, and a 64 KiB fiber stack only just held it.
+On macOS x86-64 that frame faulted on every call (`test_sim_preadn` on
+every seed, `test_aio_preadn /short_at_eof`): the compiler probes a large
+frame through `___chkstk_darwin`, and Darwin's x86-64 probe on a stack
+that is not the thread's own touches a final word about the frame's size
+below the last page it probed, so a 30 KB frame reaches about 60 KB below
+the stack pointer, into the fiber stack's guard page.  The same probe
+explains why a 48 KiB stack passed and a 64 KiB one failed: at 48 KiB the
+stray probe lands past the guard, in the next fiber's stack, and reads
+it harmlessly.
+
+A batch of up to 8 requests now keeps its bookkeeping on the stack (about
+1 KB of frame); a larger one takes a single allocation for the call,
+made before anything is submitted and freed when the last request is
+done, on the kill path too.  A failed allocation fails the call with
+`XTC_E_NOMEM`, having submitted nothing.
+
+The same sweep moved four smaller frames off the stack, each 4 to 8 KB
+and reachable from a fiber: the cgroup walk behind `xtc_ncpus`,
+`xtc_mem_max` and `xtc_mem_avail` on Linux (8 KB), the program path of
+`xtc_osproc_spawn` (4 KB), `xtc_xproc_spawn_entry`'s executable path
+(4 KB), and `xtc_fs_watch_wait`'s inotify read buffer (4 KB, now 1 KB).
+No library function's frame exceeds 4 KiB now, with gcc or clang at any
+optimization level or under ASan, and the build fails if one does
+(`-Wframe-larger-than=4096 -Werror` on the library, where the compiler
+supports it).
+
+---
+## FIXED (2.7.0, 2.1.11): `xtc_osproc_spawn` of a program from a fiber crashed the child on macOS x86-64
+
+A program spawned with `xtc_osproc_spawn` (`argv`, not `fn`) from a proc
+died of `SIGBUS` before it ran, on every spawn, so the parent's
+`xtc_osproc_wait` reported a signalled child (`test_osproc
+/wait_with_mail` failed 8 runs in 8 on both releases).  The fork child
+runs on the parent fiber's stack until it execs, and it built the new
+program's environment in a 32 KB array on that stack (4096 entries).
+On macOS x86-64 the compiler probes a frame that large on entry through
+`___chkstk_darwin`, and Darwin's x86-64 probe, on any stack that is not
+the thread's own, touches one more word about the frame's size BELOW the
+last page it probed: about 61 KB below the stack pointer for this frame,
+which on a 64 KiB fiber stack is the stack's guard page.  arm64 macOS
+probes correctly and Linux does not probe at all, so only macOS x86-64
+saw it.
+
+The parent now allocates the array before the fork (the child still
+fills it from its own `environ`, and still allocates nothing), so the
+child's frame is a few dozen bytes.  The fork child of the `fn` path, and
+of `xtc_xproc_spawn`, was never large.
+
+---
+## FIXED (2.7.0, 2.1.11): the floating-point environment is per fiber on macOS x86-64
+
+A fiber's rounding mode, flush-to-zero and denormals-are-zero settings,
+and the sticky exception flags it raised, leaked to whichever fiber ran
+next on the thread, and the fiber came back with that fiber's modes.  On
+macOS x86-64 libxtc runs fibers on `swapcontext` (there is no Mach-O
+x86-64 fcontext), and Darwin's x86-64 `swapcontext`, unlike glibc's,
+keeps neither MXCSR nor the x87 control word: a plain
+`getcontext`/`makecontext`/`swapcontext` program with no libxtc shows a
+fresh context starting with its resumer's modes.  So
+`xtc_preempt_involuntary(3)`'s "per fiber on both substrates" was false
+there, and `test_async /C10_fp_env_per_fiber` failed on every release
+that ran on it; CI's macOS job runs on arm64 only, where fibers use
+fcontext, which saves FPCR and FPSR.
+
+The ucontext substrate now saves MXCSR and the x87 control word on each
+side of every switch on macOS x86-64, and a new fiber starts from its
+creator's, as `fctx_x86_64_sysv.S` and glibc's `swapcontext` do.  FreeBSD
+and illumos keep both registers in `swapcontext` (measured the same way)
+and are unchanged.
 
 ---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
@@ -734,10 +852,9 @@ under the feature macros `xtc_int.h` sets on every platform measured here
 -- glibc 2.40, musl, FreeBSD 15.1 and illumos -- so none of them takes
 the fallback that sets the flag after the open; `configure` and `meson`
 probe for it rather than assume, both because it is not in POSIX and
-because macOS is a supported target with no host here to measure (it has
-had `mkostemp` since 10.12).  The fallback's window is stated where it
-lives: a `fork` + `exec` on another thread between the `mkstemp` and the
-`fcntl` inherits the temporary file.
+because macOS is a supported target with no host here to measure.  On
+macOS that fallback left a window, closed in 2.7 (FIXED (2.7.0, 2.1.11)
+above).
 
 **THIS IS A BEHAVIOUR CHANGE.**  A program that relied on a child
 inheriting a descriptor from one of these calls now finds it closed in

@@ -357,7 +357,10 @@ int
 xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
             int64_t timeout_ns, int *n_out)
 {
-	struct kevent evs[64];
+	/* 32 kevents (2 KiB; every caller asks for at most 16): 64 made this
+	 * frame 4.2 KB, over the library's 4 KiB limit, on a loop thread
+	 * that may be a fiber's. */
+	struct kevent evs[32];
 	struct timespec ts, *tsp;
 	int batch, got, i, out_idx;
 

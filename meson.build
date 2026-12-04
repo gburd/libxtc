@@ -527,6 +527,25 @@ xtc_c_args = ['-DXTC_BUILDING_DLL', '-D_DEFAULT_SOURCE', '-Wpedantic',
   # No deprecated libxtc name in the tree (docs/deprecations.md).
   '-Werror=deprecated-declarations']
 
+# No library function may have a stack frame over 4 KiB, as in
+# dist/configure.ac (XTC_FRAME_GATE), which says why and why two
+# spellings: the first that compiles an empty program and REJECTS a
+# 5000-byte frame is used.  Library targets only (xtc_lib_c_args); the
+# tests keep xtc_c_args.
+xtc_frame_gate = []
+foreach fg : [['-Wframe-larger-than=4096', '-Werror=frame-larger-than=4096'],
+              ['-Wframe-larger-than=4096', '-Werror=frame-larger-than']]
+  if cc.compiles('int xtc_fg_ok;', args : ['-Werror'] + fg,
+      name : 'frame limit ' + fg[1]) and \
+     not cc.compiles('''void xtc_fg_use(char *);
+       int xtc_fg(void) { char b[5000]; xtc_fg_use(b); return b[0]; }''',
+      args : fg, name : 'frame limit rejects 5000 bytes')
+    xtc_frame_gate = fg
+    break
+  endif
+endforeach
+xtc_lib_c_args = xtc_c_args + xtc_frame_gate
+
 build_shared = get_option('shared')
 # A sim build is the deterministic-simulation test library: it installs as
 # libxtc-sim.a with xtc-sim.pc, beside a native libxtc in the same prefix,
@@ -571,7 +590,7 @@ endif
 xtc_align_objlib = static_library('xtc_align_objs',
   sources : [files('src/ptc/sync.c', 'src/ptc/preempt.c'), lib_gen],
   include_directories : inc,
-  c_args : xtc_c_args + cc.get_supported_arguments('-falign-functions=64'),
+  c_args : xtc_lib_c_args + cc.get_supported_arguments('-falign-functions=64'),
   dependencies : lib_deps,
 )
 align_objects = xtc_align_objlib.extract_all_objects(recursive : false)
@@ -586,7 +605,7 @@ if probes_g
   xtc_objlib = static_library('xtc_probes_objs',
     sources : [lib_sources, lib_gen],
     include_directories : inc,
-    c_args : xtc_c_args,
+    c_args : xtc_lib_c_args,
     dependencies : lib_deps,
   )
   xtc_probes_o = custom_target('xtc_probes.o',
@@ -606,7 +625,7 @@ if build_shared
     sources : lib_srcs_final,
     objects : lib_objects,
     include_directories : inc,
-    c_args : xtc_c_args,
+    c_args : xtc_lib_c_args,
     link_args : xtc_shared_link_args,
     dependencies : lib_deps,
     version : meson.project_version(),
@@ -619,7 +638,7 @@ else
     sources : lib_srcs_final,
     objects : lib_objects,
     include_directories : inc,
-    c_args : xtc_c_args,
+    c_args : xtc_lib_c_args,
     dependencies : lib_deps,
     install : true,
   )

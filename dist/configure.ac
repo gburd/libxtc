@@ -319,12 +319,12 @@ AC_CHECK_HEADER([execinfo.h],
   [xtc_have_execinfo=no])
 
 # mkostemp(template, O_CLOEXEC): mkstemp with open(2) flags, so a
-# temporary file is close-on-exec from the moment it exists.  Every libc
-# libxtc targets declares it under the feature macros xtc_int.h sets (it
-# is behind __BSD_VISIBLE on the BSDs and __EXTENSIONS__ on illumos, both
-# of which xtc_int.h defines), but it is not in POSIX, so probe rather
-# than assume; without it xtc_fs_mkstemp sets FD_CLOEXEC after the open
-# and leaves a window a concurrent exec can inherit through.
+# temporary file is close-on-exec from the moment it exists.  glibc, musl,
+# FreeBSD and illumos declare it under the feature macros xtc_int.h sets
+# (behind __BSD_VISIBLE on the BSDs and __EXTENSIONS__ on illumos, both of
+# which xtc_int.h defines); macOS's SDK declares it under none.  It is not
+# in POSIX, so probe rather than assume; without it xtc_fs_mkstemp opens a
+# name of its own O_CREAT | O_EXCL | O_CLOEXEC instead (os_file.c).
 #
 # NB: the test takes the function's ADDRESS.  A plain call would only
 # WARN about a missing declaration under clang and under gcc before 14,
@@ -1081,6 +1081,36 @@ AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],
    AC_MSG_RESULT([no])])
 CFLAGS=$saved_CFLAGS
 AC_SUBST([XTC_ALIGN_CFLAGS])
+
+# No library function may have a stack frame over 4 KiB (XTC_FRAME_GATE
+# in dist/Makefile.in, on the library's objects only).  Library code runs
+# on fiber stacks, 64 KiB by default, and on macOS x86-64 the compiler's
+# stack probe for a frame of N bytes (___chkstk_darwin) touches memory
+# about 2N below the stack pointer, so a 30 KB frame faulted in the
+# guard page of a stack it fitted.  gcc spells the error
+# -Werror=frame-larger-than=N; clang wants -Wframe-larger-than=N plus
+# -Werror=frame-larger-than, and each rejects the other's spelling, so
+# both are tried.  A flag is kept only if it also FAILS a 5000-byte
+# frame: a compiler that accepts it and checks nothing is no gate.
+AC_MSG_CHECKING([for a 4 KiB stack-frame limit on the library])
+XTC_FRAME_GATE=
+saved_CFLAGS=$CFLAGS
+for xtc_fg in "-Wframe-larger-than=4096 -Werror=frame-larger-than=4096" \
+    "-Wframe-larger-than=4096 -Werror=frame-larger-than"; do
+  CFLAGS="$saved_CFLAGS -Werror $xtc_fg"
+  AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],
+    [CFLAGS="$saved_CFLAGS $xtc_fg"
+     AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[void xtc_fg_use(char *);]],
+       [[char b[5000]; xtc_fg_use(b); return b[0];]])],
+       [],
+       [XTC_FRAME_GATE=$xtc_fg])])
+  test -n "$XTC_FRAME_GATE" && break
+done
+CFLAGS=$saved_CFLAGS
+AS_IF([test -n "$XTC_FRAME_GATE"],
+  [AC_MSG_RESULT([$XTC_FRAME_GATE])],
+  [AC_MSG_RESULT([no (not checked by this compiler)])])
+AC_SUBST([XTC_FRAME_GATE])
 
 # Under -std=c11 the libc exposes only the ISO C namespace by default;
 # POSIX functions (nanosleep, fdopen, etc.) need a feature-test macro.

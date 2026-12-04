@@ -171,6 +171,10 @@ LIBS		= @LIBS@ @XTC_URING_LIBS@ @XTC_PLATFORM_LIBS@ @XTC_TLS_LIBS@ @XTC_LIBUNWIN
 # through small functions in those two files, and where they fall in a
 # cache line moves its cost by up to 14% with the same instructions.
 XTC_ALIGN_CFLAGS = @XTC_ALIGN_CFLAGS@
+# No library function may have a stack frame over 4 KiB: a build error,
+# on the library's objects only (configure.ac says why, and which
+# spelling this compiler takes).  `make XTC_FRAME_GATE=` turns it off.
+XTC_FRAME_GATE = @XTC_FRAME_GATE@
 XTC_HEGEL_CFLAGS = @XTC_HEGEL_CFLAGS@
 XTC_HEGEL_LIBS	 = @XTC_HEGEL_LIBS@
 XTC_HEGEL_PBT	 = @XTC_HEGEL_PBT@
@@ -794,284 +798,284 @@ libxtc.mapfile: $(LIB_OBJS) $(XTC_PROBES_OBJ) $(VERSION_SCRIPT) $(srcdir)/libxtc
 	$(AWK) -f $(srcdir)/libxtc_mapfile.awk libxtc.syms $(VERSION_SCRIPT) > $@
 
 tls_openssl.o: $(srcdir)/../src/io/tls_openssl.c $(srcdir)/../src/inc/xtc_tls.h $(srcdir)/../src/io/tls_common.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_openssl.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_openssl.c
 
 tls_mbedtls.o: $(srcdir)/../src/io/tls_mbedtls.c $(srcdir)/../src/inc/xtc_tls.h $(srcdir)/../src/io/tls_common.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_mbedtls.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_mbedtls.c
 
 tls_gnutls.o: $(srcdir)/../src/io/tls_gnutls.c $(srcdir)/../src/inc/xtc_tls.h $(srcdir)/../src/io/tls_common.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_gnutls.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_gnutls.c
 
 tls_wolfssl.o: $(srcdir)/../src/io/tls_wolfssl.c $(srcdir)/../src/inc/xtc_tls.h $(srcdir)/../src/io/tls_common.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_wolfssl.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_wolfssl.c
 
 tls_schannel.o: $(srcdir)/../src/io/tls_schannel.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_schannel.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_schannel.c
 
 tls_fd.o: $(srcdir)/../src/io/tls_fd.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_fd.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_fd.c
 
 tls_none.o: $(srcdir)/../src/io/tls_none.c $(srcdir)/../src/inc/xtc_tls.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_none.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/tls_none.c
 
 # Pattern rule for compiling sources from ../src/ into ./*.o.
 xtc_version.o: $(srcdir)/../src/xtc_version.c $(LIB_HDR_PUBLIC) xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/xtc_version.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/xtc_version.c
 
 xtc_strerror.o: $(srcdir)/../src/xtc_strerror.c $(LIB_HDR_PUBLIC) xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/xtc_strerror.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/xtc_strerror.c
 
 xtc_deprecated.o: $(srcdir)/../src/xtc_deprecated.c $(LIB_HDR_PUBLIC) xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/xtc_deprecated.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/xtc_deprecated.c
 
 os_alloc.o: $(srcdir)/../src/os/os_alloc.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_alloc.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_alloc.c
 os_errno.o: $(srcdir)/../src/os/os_errno.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_errno.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_errno.c
 
 os_env.o: $(srcdir)/../src/os/os_env.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_env.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_env.c
 
 os_rand.o: $(srcdir)/../src/os/os_rand.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_rand.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_rand.c
 
 os_str.o: $(srcdir)/../src/os/os_str.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_str.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_str.c
 
 os_time.o: $(srcdir)/../src/os/os_time.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_time.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_time.c
 
 os_thread.o: $(srcdir)/../src/os/os_thread.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_thread.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_thread.c
 
 os_tls.o: $(srcdir)/../src/os/os_tls.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_tls.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_tls.c
 
 os_mutex.o: $(srcdir)/../src/os/os_mutex.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_mutex.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_mutex.c
 
 io_common.o: $(srcdir)/../src/io/io_common.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_common.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_common.c
 
 io_bdev.o: $(srcdir)/../src/io/io_bdev.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_bdev.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_bdev.c
 
 io_net.o: $(srcdir)/../src/io/io_net.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_net.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_net.c
 
 io_poll.o: $(srcdir)/../src/io/io_poll.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_poll.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_poll.c
 
 io_epoll.o: $(srcdir)/../src/io/io_epoll.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_epoll.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_epoll.c
 
 io_uring.o: $(srcdir)/../src/io/io_uring.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_uring.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_uring.c
 
 io_kqueue.o: $(srcdir)/../src/io/io_kqueue.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_kqueue.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_kqueue.c
 
 io_iocp.o: $(srcdir)/../src/io/io_iocp.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_iocp.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_iocp.c
 
 io_solaris.o: $(srcdir)/../src/io/io_solaris.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_solaris.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_solaris.c
 
 io_aix.o: $(srcdir)/../src/io/io_aix.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_aix.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_aix.c
 
 io_select.o: $(srcdir)/../src/io/io_select.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_select.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_select.c
 
 io_sim.o: $(srcdir)/../src/io/io_sim.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_sim.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/io/io_sim.c
 
 loop.o: $(srcdir)/../src/evt/loop.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/loop.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/loop.c
 
 task.o: $(srcdir)/../src/evt/task.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/task.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/task.c
 
 timer.o: $(srcdir)/../src/evt/timer.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/timer.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/timer.c
 
 coro_uctx.o: $(srcdir)/../src/evt/coro_uctx.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/coro_uctx.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/coro_uctx.c
 
 coro_fctx.o: $(srcdir)/../src/evt/coro_fctx.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/coro_fctx.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/coro_fctx.c
 
 coro_winfiber.o: $(srcdir)/../src/evt/coro_winfiber.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/coro_winfiber.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/coro_winfiber.c
 
 exec.o: $(srcdir)/../src/evt/exec.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/exec.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/exec.c
 
 sim.o: $(srcdir)/../src/evt/sim.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/sim.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/sim.c
 
 os_cpu.o: $(srcdir)/../src/os/os_cpu.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_cpu.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_cpu.c
 
 os_topo.o: $(srcdir)/../src/os/os_topo.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_topo.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_topo.c
 
 os_futex.o: $(srcdir)/../src/os/os_futex.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_futex.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_futex.c
 
 os_tuning.o: $(srcdir)/../src/os/os_tuning.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_tuning.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_tuning.c
 
 os_crypto.o: $(srcdir)/../src/os/os_crypto.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_crypto.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_crypto.c
 
 os_pkey.o: $(srcdir)/../src/os/os_pkey.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_pkey.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_pkey.c
 
 os_backtrace.o: $(srcdir)/../src/os/os_backtrace.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_backtrace.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_backtrace.c
 
 os_file.o: $(srcdir)/../src/os/os_file.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_file.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_file.c
 
 res.o: $(srcdir)/../src/ptc/res.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/res.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/res.c
 
 chan.o: $(srcdir)/../src/ptc/chan.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chan.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chan.c
 
 proc.o: $(srcdir)/../src/ptc/proc.c $(srcdir)/../src/inc/xtc_runtime.h xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/proc.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/proc.c
 
 dump.o: $(srcdir)/../src/ptc/dump.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/dump.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/dump.c
 
 aio.o: $(srcdir)/../src/ptc/aio.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/aio.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/aio.c
 fswatch.o: $(srcdir)/../src/ptc/fswatch.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/fswatch.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/fswatch.c
 
 sync.o: $(srcdir)/../src/ptc/sync.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(XTC_ALIGN_CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/sync.c
+	$(CC) $(CFLAGS) $(XTC_ALIGN_CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/sync.c
 
 future.o: $(srcdir)/../src/ptc/future.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/future.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/future.c
 
 dispatch.o: $(srcdir)/../src/ptc/dispatch.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/dispatch.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/dispatch.c
 
 log.o: $(srcdir)/../src/ptc/log.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/log.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/log.c
 
 cfg.o: $(srcdir)/../src/ptc/cfg.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/cfg.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/cfg.c
 
 inject.o: $(srcdir)/../src/ptc/inject.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/inject.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/inject.c
 
 pdict.o: $(srcdir)/../src/ptc/pdict.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/pdict.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/pdict.c
 
 preempt.o: $(srcdir)/../src/ptc/preempt.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(XTC_ALIGN_CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/preempt.c
+	$(CC) $(CFLAGS) $(XTC_ALIGN_CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/preempt.c
 
 stats.o: $(srcdir)/../src/ptc/stats.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/stats.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/stats.c
 
 tail.o: $(srcdir)/../src/ptc/tail.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/tail.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/tail.c
 
 slab.o: $(srcdir)/../src/ptc/slab.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/slab.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/slab.c
 slab_reaper.o: $(srcdir)/../src/ptc/slab_reaper.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/slab_reaper.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/slab_reaper.c
 
 blocking.o: $(srcdir)/../src/ptc/blocking.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/blocking.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/blocking.c
 
 accel.o: $(srcdir)/../src/ptc/accel.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/accel.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/accel.c
 
 alloc_audit.o: $(srcdir)/../src/ptc/alloc_audit.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/alloc_audit.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/alloc_audit.c
 
 mctx.o: $(srcdir)/../src/ptc/mctx.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/mctx.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/mctx.c
 
 rcu.o: $(srcdir)/../src/ptc/rcu.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/rcu.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/rcu.c
 
 par.o: $(srcdir)/../src/ptc/par.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/par.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/par.c
 
 thrd_wait.o: $(srcdir)/../src/ptc/thrd_wait.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/thrd_wait.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/thrd_wait.c
 
 chash.o: $(srcdir)/../src/ptc/chash.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chash.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chash.c
 
 prob.o: $(srcdir)/../src/ptc/prob.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/prob.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/prob.c
 
 cskip.o: $(srcdir)/../src/ptc/cskip.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/cskip.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/cskip.c
 
 dio_sched.o: $(srcdir)/../src/ptc/dio_sched.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/dio_sched.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/dio_sched.c
 
 iosched.o: $(srcdir)/../src/ptc/iosched.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/iosched.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/iosched.c
 
 sup.o: $(srcdir)/../src/orc/sup.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/sup.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/sup.c
 
 reg.o: $(srcdir)/../src/orc/reg.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/reg.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/reg.c
 
 svr.o: $(srcdir)/../src/orc/svr.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/svr.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/svr.c
 
 fsm.o: $(srcdir)/../src/orc/fsm.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/fsm.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/fsm.c
 
 saga.o: $(srcdir)/../src/orc/saga.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/saga.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/saga.c
 
 pg.o: $(srcdir)/../src/orc/pg.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/pg.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/pg.c
 
 pool.o: $(srcdir)/../src/orc/pool.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/pool.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/pool.c
 
 stream.o: $(srcdir)/../src/orc/stream.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/stream.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/stream.c
 
 credit.o: $(srcdir)/../src/orc/credit.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/credit.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/credit.c
 
 xproc.o: $(srcdir)/../src/orc/xproc.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/xproc.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/xproc.c
 
 launch.o: $(srcdir)/../src/orc/launch.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/launch.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/launch.c
 
 app.o: $(srcdir)/../src/orc/app.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/app.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/app.c
 
 tnt.o: $(srcdir)/../src/orc/tnt.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/tnt.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/tnt.c
 
 osproc.o: $(srcdir)/../src/orc/osproc.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/osproc.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/orc/osproc.c
 
 lock_lr.o: $(srcdir)/../src/ptc/lock_lr.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/lock_lr.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/lock_lr.c
 
 lock_lw.o: $(srcdir)/../src/ptc/lock_lw.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/lock_lw.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/lock_lw.c
 
 lock_mgr.o: $(srcdir)/../src/ptc/lock_mgr.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/lock_mgr.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/lock_mgr.c
 
 fctx_x86_64_sysv.o: $(srcdir)/../src/os/asm/fctx_x86_64_sysv.S
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/asm/fctx_x86_64_sysv.S
@@ -2920,14 +2924,14 @@ test_sched_continuous: $(srcdir)/../test/m14/test_sched_continuous.c $(STATIC_LI
 	    $(srcdir)/../test/m14/test_sched_continuous.c $(STATIC_LIB) $(LIBS)
 
 batch.o: $(srcdir)/../src/ptc/batch.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/batch.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/batch.c
 
 test_batch: $(srcdir)/../test/m14/test_batch.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ \
 	    $(srcdir)/../test/m14/test_batch.c $(STATIC_LIB) $(LIBS)
 
 sched.o: $(srcdir)/../src/evt/sched.c xtc_config.h $(LIB_HDRS_ALL)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/sched.c
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/evt/sched.c
 
 test_sched_policy: $(srcdir)/../test/m14/test_sched_policy.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ \
