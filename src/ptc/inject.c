@@ -124,6 +124,7 @@ xtc_inject_detach(const char *name)
 	return rc;
 }
 
+XTC_HOT
 void
 xtc_inject_trigger(const char *name)
 {

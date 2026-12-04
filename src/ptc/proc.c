@@ -9,6 +9,10 @@
  *	classic save-queue pattern.
  */
 
+/* glibc's adaptive mutex (__mbox_lock_init) is a GNU extension. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #include "xtc_int.h"
 #include "xtc_inject.h"
 #include "xtc_sync.h"       /* xtc_notify: senders waiting for room */
@@ -222,6 +226,55 @@ static pthread_mutex_t  __proc_slab_init_lock = PTHREAD_MUTEX_INITIALIZER;
 #define __proc_mtx_lock(m)    __xtc_mtx_lock(m)
 #define __proc_mtx_unlock(m)  __xtc_mtx_unlock(m)
 
+/*
+ * Initialise a proc's mailbox lock.  With glibc (__GLIBC__ and its
+ * PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP; musl defines neither) the lock
+ * is an adaptive mutex: a thread that finds it held spins briefly before
+ * it sleeps.  FreeBSD's libthr also defines the macro, but its adaptive
+ * mutex spins 2,000 times to glibc's 100, and measured on an 8-CPU
+ * FreeBSD 15.1 host it LOST 16-22% with twice and four times as many
+ * loops as CPUs and gained nothing below that, so the lock stays a
+ * default mutex there and on every other libc.
+ *
+ * The lock is held for a few hundred nanoseconds at a time, but a
+ * cross-loop hop takes it from two threads at once: the owner's own
+ * receives and the deliveries from the other loop.  A default mutex
+ * sends every collision through a futex wait and wake, and how often
+ * they collide depends on how fast either loop runs, which code
+ * placement alone moves.  On a 96-vCPU x86-64 host hop_cross_2x64 made
+ * 0.3 to 0.5 futex calls a hop and lost 8% between two releases that
+ * ran the same instructions; adaptive, it makes 0.001 and runs 12%
+ * faster at every layout tried.
+ *
+ * The spin is glibc's, bounded, and happens inside __xtc_mtx_lock's
+ * unsafe bracket like any other wait for this lock, so a preemption
+ * tick during it defers to the next yield instead of redirecting the
+ * fiber.  The spin also replaces the futex round trips, so CPU per hop
+ * fell (by 7-10%) rather than rose there, below saturation.  Two costs:
+ * in a process with a single thread glibc's default mutex skips its
+ * atomics and this one does not (micro_proc_send_recv, 26 ns a round);
+ * and with more loops than CPUs the spin buys nothing and costs user
+ * CPU (64 loops on 32 vCPUs: throughput -1 to -3%, user CPU +8 to +12%).
+ */
+static void
+__mbox_lock_init(pthread_mutex_t *m)
+{
+#if defined(__GLIBC__) && defined(PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP)
+	pthread_mutexattr_t a;
+
+	if (pthread_mutexattr_init(&a) == 0) {
+		if (pthread_mutexattr_settype(&a, PTHREAD_MUTEX_ADAPTIVE_NP) == 0 &&
+		    pthread_mutex_init(m, &a) == 0) {
+			(void)pthread_mutexattr_destroy(&a);
+			return;
+		}
+		(void)pthread_mutexattr_destroy(&a);
+	}
+#endif
+	(void)pthread_mutex_init(m, NULL);
+}
+
+XTC_HOT
 static void
 __proc_slabs_ensure(void)
 {
@@ -262,6 +315,7 @@ __proc_slabs_ensure(void)
 
 /* Allocate an envelope with room for `inline_size` inline payload bytes,
  * from the pool when it fits, else from malloc.  ext is NULL. */
+XTC_HOT
 static struct envelope *
 __env_alloc(size_t inline_size)
 {
@@ -307,6 +361,7 @@ __env_alloc_trail(const void *data, size_t size)
 
 /* Free an envelope and the payload it still owns (ext).  A descriptor no
  * receiver took ownership of is closed with it (__env_fd_close). */
+XTC_HOT
 static void
 __env_free(struct envelope *e)
 {
@@ -922,6 +977,7 @@ __declspec(noinline)
 #else
 __attribute__((noinline))
 #endif
+XTC_HOT
 static struct xtc_proc **
 __current_proc_slot(void)
 {
@@ -1416,6 +1472,7 @@ __proc_free(struct xtc_proc *p);   /* final teardown; see __notify_links_and_mon
 
 /* Drop a reference; free the struct when the last one goes.  Safe to
  * call from any thread. */
+XTC_HOT
 static void
 __proc_release(struct xtc_proc *p)
 {
@@ -1424,6 +1481,7 @@ __proc_release(struct xtc_proc *p)
 		__proc_free(p);
 }
 
+XTC_HOT
 static struct xtc_proc *
 __table_lookup(struct xtc_proc_table *t, uint32_t local_id, uint64_t gen)
 {
@@ -1697,6 +1755,7 @@ __mbox_pop_locked(struct xtc_proc *p)
  * flight count against the cap), or the simulator's spurious-full
  * buggify fires.  Called with p->mbox_lock held.
  */
+XTC_HOT
 static int
 __mbox_refuses_locked(struct xtc_proc *p, int sys)
 {
@@ -2366,7 +2425,7 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 
 	if (XTC_UNLIKELY((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK))
 		return rc;
-	(void)pthread_mutex_init(&p->mbox_lock, NULL);
+	__mbox_lock_init(&p->mbox_lock);
 	p->loop = loop;
 	p->fn = fn;
 	p->arg = arg;
@@ -2572,6 +2631,7 @@ __xtc_proc_spawn_monitor_ack(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 }
 
 /* PUBLIC: xtc_pid_t xtc_self __P((void)); */
+XTC_HOT
 xtc_pid_t
 xtc_self(void)
 {
@@ -2593,6 +2653,7 @@ static XTC_THREAD_LOCAL xtc_pid_t __foreign_self;
 /* The identity a send from this context carries: the proc's pid, a
  * registered thread's pseudo-pid, or XTC_PID_NONE.  tail.c's xtc_tail_app
  * uses it too. */
+XTC_HOT
 xtc_pid_t
 __xtc_sender_pid(void)
 {
@@ -2778,6 +2839,7 @@ xtc_proc_set_class(xtc_exec_class_t cls)
  * PUBLIC: void *__xtc_proc_ctx_save __P((void));
  * PUBLIC: void  __xtc_proc_ctx_restore __P((void *));
  */
+XTC_HOT
 void *
 __xtc_proc_ctx_save(void)
 {
@@ -2808,6 +2870,7 @@ __xtc_proc_ctx_save(void)
 	return __current_proc;
 }
 
+XTC_HOT
 void
 __xtc_proc_ctx_restore(void *ctx)
 {
@@ -2887,6 +2950,7 @@ __mask_deferred_set(struct xtc_proc *p, int64_t kw)
  *     to 0 (xtc_uncancelable / xtc_cancel_poll drain it).
  * Owner-only: called on self's own fiber.
  */
+XTC_HOT
 static void
 __xtc_proc_kill_deliver(struct xtc_proc *self)
 {
@@ -2915,6 +2979,7 @@ __xtc_proc_kill_deliver(struct xtc_proc *self)
  * sync layer -- or, for a site that does neither, at the proc's next
  * delivery point.  A masked kill is latched exactly as before.
  */
+XTC_HOT
 static void
 __xtc_proc_kill_check(void)
 {
@@ -2973,6 +3038,7 @@ xtc_trace_causal_enable(int on)
  * race a reader's snapshot in a way that misreports (a reader may see a
  * torn window, never a corrupt struct).
  */
+XTC_HOT
 void
 __xtc_trace_causal(int kind, const char *site)
 {
@@ -3160,6 +3226,7 @@ xtc_proc_mailbox_stats(xtc_pid_t pid, xtc_mailbox_stats_t *uout)
 
 /* ---------- send ---------- */
 
+XTC_HOT
 static struct xtc_proc *
 __resolve(xtc_pid_t pid, xtc_loop_t **out_loop_for_send)
 {
@@ -3209,6 +3276,7 @@ __resolve(xtc_pid_t pid, xtc_loop_t **out_loop_for_send)
  * two execs reused 1..n).  The caller keeps `owner` alive (not finalized).
  * owner == NULL is __resolve.
  */
+XTC_HOT
 static struct xtc_proc *
 __resolve_on(xtc_loop_t *owner, xtc_pid_t pid, xtc_loop_t **out_loop)
 {
@@ -3257,6 +3325,7 @@ static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *, int,
 #define __send_sys(t, d, n) __send_ex(NULL, (t), (d), (n), NULL, 1, NULL, NULL)
 
 /* PUBLIC: int xtc_send __P((xtc_pid_t, const void *, size_t)); */
+XTC_HOT
 int
 xtc_send(xtc_pid_t to, const void *data, size_t size)
 {
@@ -3562,6 +3631,7 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
  * monitor DOWN's watcher entry (the caller holds a ref), else NULL.
  * efd (2.5): a descriptor the message carries, taken on the same "only if
  * queued" terms as owned (see __xtc_send_owned_fd). */
+XTC_HOT
 static int
 __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
     void *owned, int sys, struct mon_entry *mon, const struct env_fd *efd)
@@ -3944,6 +4014,7 @@ xtc_proc_wake(xtc_pid_t target)
 
 /* ---------- receive ---------- */
 
+XTC_HOT
 static int
 __match_first(const void *data, size_t size, void *u)
 {
@@ -4099,6 +4170,7 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  * xtc_proc_wait_fd differs, and must: it cannot re-check a caller's
  * condition, so it reports the wake instead of swallowing it.
  */
+XTC_HOT
 static int
 __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
     size_t *out_size, int64_t timeout_ns)
@@ -4419,6 +4491,7 @@ deliver:
 }
 
 /* PUBLIC: int xtc_recv __P((void **, size_t *, int64_t)); */
+XTC_HOT
 int
 xtc_recv(void **out, size_t *out_size, int64_t timeout_ns)
 {

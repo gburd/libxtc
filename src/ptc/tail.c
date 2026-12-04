@@ -63,6 +63,7 @@ __tail_now_ns(void)
  * single XTC_TAIL_* bit; the event is dropped unless that source is
  * enabled.  Never fails, never blocks a fiber.
  */
+XTC_HOT
 void
 __xtc_tail_emit_str(unsigned source, unsigned kind, xtc_pid_t pid,
     uint64_t detail, const char *str)
@@ -89,6 +90,7 @@ __xtc_tail_emit_str(unsigned source, unsigned kind, xtc_pid_t pid,
 	(void)__xtc_mtx_unlock(&__tail_lock);
 }
 
+XTC_HOT
 void
 __xtc_tail_emit(unsigned source, unsigned kind, xtc_pid_t pid, uint64_t detail)
 {
@@ -145,6 +147,7 @@ xtc_tail_app_name(unsigned kind, const char *name)
  * clock) ONLY when a source is enabled -- so a disabled tail is a single
  * relaxed load + branch and perturbs nothing (crucially, it keeps the
  * clock-reads out of the deterministic-sim recv path unless tail is on). */
+XTC_HOT
 int
 __xtc_tail_on(unsigned source)
 {

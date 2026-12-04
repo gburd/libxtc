@@ -140,4 +140,29 @@ XTC_API int __xtc_sim_cond_deadline(int64_t timeout_ns, struct timespec *ts);
  * the sim backend cannot drive on real fds (sim.c). */
 XTC_API int      __xtc_sim_require_run(const char *what);
 
+/*
+ * Buggify inside the library: XTC_SIM_BUGGIFY tests the enable flag
+ * inline and calls xtc_sim_buggify only when buggify is on, so a site on
+ * a native hot path costs a load and a not-taken branch instead of a
+ * call (every send reaches the mailbox's spurious-full site).
+ * xtc_sim_buggify still makes every decision and tests the flag again
+ * itself, with acquire ordering, so the inline test only skips calls
+ * that would have returned 0.  A thread that has not yet seen
+ * xtc_sim_buggify_enable's store skips a site the call would also have
+ * skipped.  Code outside the library keeps xtc_sim.h's plain call.
+ */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+extern int __xtc_sim_bug_on __attribute__((visibility("hidden")));
+#else
+extern int __xtc_sim_bug_on;
+#endif
+#undef XTC_SIM_BUGGIFY
+#if defined(XTC_INJECT_DISABLE)
+# define XTC_SIM_BUGGIFY(name)  (0)
+#else
+# define XTC_SIM_BUGGIFY(name) \
+	(XTC_UNLIKELY(xtc_atomic_load_i32(&__xtc_sim_bug_on, \
+	    xtc_mo_relaxed) != 0) && xtc_sim_buggify(name))
+#endif
+
 #endif /* XTC_SIM_INT_H */

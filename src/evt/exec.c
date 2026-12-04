@@ -192,6 +192,7 @@ __xtc_exec_try_steal(xtc_loop_t *me)
 /* Worker entry function.  arg is the xtc_loop the worker owns. */
 int64_t __xtc_exec_steal_recheck_ns(xtc_loop_t *);
 
+XTC_HOT
 static void *
 __xtc_exec_worker(void *arg)
 {

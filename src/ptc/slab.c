@@ -319,6 +319,7 @@ __posix_thread_mags(void)
 }
 #endif
 
+XTC_HOT
 static struct magazine *
 __tls_mag_for(xtc_slab_t *cache)
 {
@@ -1077,6 +1078,7 @@ __shm_cursor_carve(xtc_slab_t *s)
 	}
 }
 
+XTC_HOT
 void *
 xtc_slab_alloc(xtc_slab_t *s)
 {
@@ -1177,6 +1179,7 @@ have_slot:
 	return obj;
 }
 
+XTC_HOT
 void
 xtc_slab_free(xtc_slab_t *s, void *obj)
 {

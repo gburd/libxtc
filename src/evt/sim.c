@@ -77,6 +77,7 @@ splitmix64(uint64_t *s)
 }
 
 /* PUBLIC: int __xtc_sim_active __P((void)); */
+XTC_HOT
 int
 __xtc_sim_active(void)
 {
@@ -417,6 +418,7 @@ xtc_sim_fault_points_disable(void)
  * site only by the __xtc_sim_active() fast-out -- the call itself is a
  * single relaxed load in production.
  */
+XTC_HOT
 int
 xtc_sim_fault_point(const char *name)
 {
@@ -485,7 +487,8 @@ xtc_sim_fault_points_seen(void)
  * unaffected).
  */
 #define XTC_SIM_BUG_MAX 128
-static int g_bug_on;                      /* buggify enabled */
+/* buggify enabled; also read inline by XTC_SIM_BUGGIFY (sim_int.h) */
+int __xtc_sim_bug_on;
 static unsigned         g_bug_pct;        /* per-1000 activation probability */
 static char             g_bug_name[XTC_SIM_BUG_MAX][48];
 static signed char      g_bug_decided[XTC_SIM_BUG_MAX]; /* -1 undecided, 0/1 */
@@ -562,7 +565,7 @@ xtc_sim_buggify_enable(unsigned pct_per_1000)
 	(void)pthread_mutex_lock(&g_bug_lock);
 	xtc_atomic_store_i32(&g_bug_n, 0, xtc_mo_relaxed);
 	g_bug_pct = pct_per_1000;
-	xtc_atomic_store_i32(&g_bug_on, 1, xtc_mo_release);
+	xtc_atomic_store_i32(&__xtc_sim_bug_on, 1, xtc_mo_release);
 	(void)pthread_mutex_unlock(&g_bug_lock);
 }
 
@@ -571,7 +574,7 @@ void
 xtc_sim_buggify_disable(void)
 {
 	(void)pthread_mutex_lock(&g_bug_lock);
-	xtc_atomic_store_i32(&g_bug_on, 0, xtc_mo_release);
+	xtc_atomic_store_i32(&__xtc_sim_bug_on, 0, xtc_mo_release);
 	/* Reset the decision table so a subsequent run (or an
 	 * active-count query while disabled) reflects no activations. */
 	xtc_atomic_store_i32(&g_bug_n, 0, xtc_mo_relaxed);
@@ -585,13 +588,14 @@ xtc_sim_buggify_disable(void)
  * decision is decided on first reach (seeded coin) and cached, so all
  * reaches of the same name in one run agree.
  */
+XTC_HOT
 int
 xtc_sim_buggify(const char *name)
 {
 	int i, n, decision;
 	if (name == NULL)
 		return 0;
-	if (!xtc_atomic_load_i32(&g_bug_on, xtc_mo_acquire))
+	if (!xtc_atomic_load_i32(&__xtc_sim_bug_on, xtc_mo_acquire))
 		return 0;
 	if (!__xtc_sim_active())
 		return 0;
@@ -699,7 +703,7 @@ xtc_sim_buggify_site(int idx, char *buf, size_t buflen, int *out_activated)
 int
 xtc_sim_buggify_fault(unsigned pct_per_1000)
 {
-	if (!xtc_atomic_load_i32(&g_bug_on, xtc_mo_acquire))
+	if (!xtc_atomic_load_i32(&__xtc_sim_bug_on, xtc_mo_acquire))
 		return 0;
 	if (!__xtc_sim_active())
 		return 0;

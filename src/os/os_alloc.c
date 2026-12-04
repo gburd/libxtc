@@ -29,12 +29,14 @@
  * normal addresses (a vtable of malloc directly does not work on all
  * platforms because malloc is sometimes a macro).
  */
+XTC_HOT
 static void *
 __default_malloc(size_t sz)
 {
 	return malloc(sz);
 }
 
+XTC_HOT
 static void *
 __default_calloc(size_t n, size_t sz)
 {
@@ -150,6 +152,7 @@ __hook(void)
 /*
  * PUBLIC: int __os_malloc __P((size_t, void **));
  */
+XTC_HOT
 int
 __os_malloc(size_t sz, void **out)
 {
@@ -175,6 +178,7 @@ __os_malloc(size_t sz, void **out)
 /*
  * PUBLIC: int __os_calloc __P((size_t, size_t, void **));
  */
+XTC_HOT
 int
 __os_calloc(size_t n, size_t sz, void **out)
 {
@@ -250,6 +254,7 @@ __os_msize(void *p)
 /*
  * PUBLIC: void __os_free __P((void *));
  */
+XTC_HOT
 void
 __os_free(void *p)
 {

@@ -239,6 +239,7 @@ static XTC_THREAD_LOCAL void *g_sched_fctx_tls = NULL;
  * Same hazard and fix as g_in_preempt (coro_preempt.h) and
  * __current_proc (src/ptc/proc.c).
  */
+XTC_HOT
 __attribute__((noinline))
 static void **
 __sched_fctx_slot(void)
@@ -363,6 +364,7 @@ static void __coro_release_stack(struct xtc_coro *c); /* below */
  * new resume point (saved by the fiber's own jump back).
  */
 
+XTC_HOT
 int
 __xtc_coro_step(xtc_task_t *self, void *user)
 {
@@ -663,6 +665,7 @@ xtc_coro_join(xtc_task_t *t, intptr_t *result)
 /*
  * PUBLIC: void xtc_yield __P((void));
  */
+XTC_HOT
 void
 xtc_yield(void)
 {
@@ -736,6 +739,7 @@ __xtc_coro_preempt_effective(void)
 #endif
 }
 
+XTC_HOT
 __attribute__((noinline))
 struct xtc_coro *
 __xtc_current_coro_get(void)

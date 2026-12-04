@@ -54,6 +54,7 @@ __timer_slab_ensure(xtc_loop_t *loop)
  * insert-side sift-up and the per-tick dequeue-side sift-down; never
  * allocate.  Each places slot x by moving the hole at i; x comes by
  * value so a push or remove does not store a slot only to reload it. */
+XTC_HOT
 static void
 __sift_up(struct xtc_timer_slot *h, int i, struct xtc_timer_slot x)
 {
@@ -71,6 +72,7 @@ __sift_up(struct xtc_timer_slot *h, int i, struct xtc_timer_slot x)
 	x.t->heap_idx = i;
 }
 
+XTC_HOT
 static void
 __sift_down(struct xtc_timer_slot *h, int n, int i, struct xtc_timer_slot x)
 {
@@ -141,6 +143,7 @@ __heap_push(xtc_loop_t *loop, xtc_timer_t *t)
 	return XTC_OK;
 }
 
+XTC_HOT
 int
 __xtc_timer_heap_push(xtc_loop_t *loop, xtc_timer_t *t)
 {
@@ -161,6 +164,7 @@ __xtc_timer_heap_push(xtc_loop_t *loop, xtc_timer_t *t)
  * NOALLOC region so its frees are not flagged -- the callers inside the
  * region carry XTC_NOALLOC_OK.
  */
+XTC_HOT
 void
 __xtc_timer_park_release(xtc_timer_t *t)
 {
@@ -279,6 +283,7 @@ __xtc_timer_heap_pop_due(xtc_loop_t *loop, int64_t now_ns)
 	}
 }
 
+XTC_HOT
 int64_t
 __xtc_timer_heap_next_deadline(xtc_loop_t *loop)
 {
@@ -355,6 +360,7 @@ xtc_timer_set(xtc_loop_t *loop, int64_t delay_ns, xtc_timer_fn fn, void *user,
  * exactly once, to FIRED (the owner's pop claimed it) or to CANCELLED.
  * The caller must hold a reference (a handle or a park slot).
  */
+XTC_HOT
 int
 __xtc_timer_try_cancel(xtc_timer_t *timer)
 {
