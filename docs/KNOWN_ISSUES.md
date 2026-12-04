@@ -6,6 +6,39 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.7.0): two cross-loop messaging slowdowns from 2.5, and what the fix costs
+
+2.5 made `micro_proc_send_recv` about 4% slower and `hop_cross_2x64`
+about 7% slower than 2.4, with almost no new instructions on either
+path (about 34 a round trip).  Both were measured on a 96-vCPU
+bare-metal x86-64 host.
+
+`micro_proc_send_recv` was instruction-cache placement: unrelated 2.5
+code moved more than eight of the round trip's hot lines into one
+8-way L1 instruction-cache set.  2.7 marks the round trip's functions
+hot (`__attribute__((hot))`, gcc and clang), so the linker keeps them
+together; across eight code layouts the cell now runs at 689 to 700 ns,
+against 706 to 734 ns for 2.4.
+
+`hop_cross_2x64` was contention on a receiving proc's mailbox lock,
+which an unrelated code move pushed into a regime of 0.3 to 0.5 futex
+calls a hop.  2.7 makes that lock an adaptive mutex with glibc (a
+thread that finds it held spins briefly before it sleeps): 0.001 futex
+calls a hop, `hop_cross_2x64` 9% faster than 2.4 and 17% faster than
+2.6, at every layout tried.  It has two costs, both measured: in a
+process with a single thread the round trip costs about 26 ns more (the
+adaptive mutex does not skip its atomics there), and with more loops
+than CPUs the spin buys nothing and costs user CPU (64 loops on 32
+vCPUs: throughput 1 to 3% lower, user CPU 8 to 12% higher).  Below
+saturation CPU per hop falls 7 to 10%.  Other libcs keep the default
+mutex: FreeBSD's adaptive mutex spins twenty times longer and lost 16
+to 22% under oversubscription.
+
+`bench/PERF_GATE.md` now says how to tell a code-layout artefact from a
+code regression (L1i misses per thousand instructions, the per-set miss
+histogram, and a padding sweep).
+
+---
 ## FIXED (2.6.0, 2.1.10): `xtc_ncpus` and `xtc_topology` honour a FreeBSD cpuset and an illumos processor set
 
 On Linux both count only the CPUs the caller may actually run on
