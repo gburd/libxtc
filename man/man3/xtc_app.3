@@ -317,8 +317,9 @@ above.
 restores the previous
 .Dv SIGTERM
 handler and disarms the console handler, which stays installed and
-passes every event on, as if it were not there.  A logoff is not taken (only a service receives one, and a
-service must keep running when a user logs off).  Windows ends a
+passes every event on, as if it were not there.
+A logoff is not taken (only a service receives one, and a service must
+keep running when a user logs off).  Windows ends a
 process as soon as a handler returns from a console close or a
 shutdown, or when the system's timeout passes, so for those two the
 handler never returns: the process ends when
