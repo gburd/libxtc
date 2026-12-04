@@ -23,6 +23,9 @@ libxtc (2.1.11-1) unstable; urgency=medium
     stack probe, the AddressSanitizer, OpenSSL kTLS and MSVC
     AddressSanitizer reports), and the XFS timestamp punt and lazytime
     note before Linux 7.0.
+  * Build: `make check` no longer fails at its closing summary under
+    macOS x86-64's make 3.81, which garbled the summary's last line;
+    CI now runs macOS on x86-64 as well as arm64.
 
  -- Greg Burd <greg@burd.me>  Fri, 04 Dec 2026 12:00:00 -0500
 
