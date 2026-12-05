@@ -27,8 +27,8 @@
  * check (strncmp(string, "maj.min.patch")) fails under MSVC. */
 #define XTC_VERSION_MAJOR  2
 #define XTC_VERSION_MINOR  1
-#define XTC_VERSION_PATCH 11
-#define XTC_VERSION_STRING "2.1.11"
+#define XTC_VERSION_PATCH 12
+#define XTC_VERSION_STRING "2.1.12"
 
 /* Completion-based I/O backend for Windows. */
 #define XTC_IO_BACKEND_IOCP 1

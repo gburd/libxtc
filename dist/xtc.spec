@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.11
+Version:        2.1.12
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,11 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Sat Dec 05 2026 Greg Burd <greg@burd.me> - 2.1.12-1
+  sqlxtc example: a connection past the snapshot registry's 256 slots
+  read unpinned, and the version GC reclaimed versions under it (a
+  SELECT missed rows).  Such a connection now pins on an overflow list.
+
 * Fri Dec 04 2026 Greg Burd <greg@burd.me> - 2.1.11-1
   The crash dump survives several threads faulting at once and touches
   no thread-local storage.  macOS x86-64: the floating-point

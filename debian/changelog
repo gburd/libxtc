@@ -1,3 +1,20 @@
+libxtc (2.1.12-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: one fix.  ABI-compatible with
+    2.0.0 and 2.1.0 to 2.1.11 (abidiff against 2.1.11: no change; the
+    same exported symbols; SONAME libxtc.so.2).
+  * sqlxtc example: a connection opened past the snapshot registry's 256
+    slots read without a pin, so the version GC and the inline
+    autovacuum could reclaim a version it was about to read: a SELECT
+    missed rows and an autocommit UPDATE could change nothing and
+    report success.  The server admits 1000 connections by default, and
+    a connection keeps its slot for its lifetime, so any server with
+    more than 256 connections that had each run a statement could hit
+    it.  Present since 1.59.0.  Such a connection now pins its snapshot
+    on an overflow list the GC reads as well.
+
+ -- Greg Burd <greg@burd.me>  Sat, 05 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.11-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: fixes only.  ABI-compatible with
