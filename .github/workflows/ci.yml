@@ -93,11 +93,43 @@ jobs:
       - name: Enabled native and deterministic suites
         timeout-minutes: 25
         run: |
+          # A crash leaves a core next to the binary that made it
+          # (core.<pid> in the crashing process's directory), which the
+          # step after this keeps.  A crash here happened once in a
+          # teardown and never again locally, so the core is the only
+          # evidence it will leave.
+          ulimit -c unlimited
+          echo 'core.%p' | sudo tee /proc/sys/kernel/core_pattern
           mkdir build_sched build_sched_sim
           (cd build_sched && ../dist/configure --enable-sched-policy \
             --with-io-backend=epoll --with-tls=none && make -j2 check)
           (cd build_sched_sim && ../dist/configure --enable-sched-policy \
             --with-io-backend=sim --with-tls=none && make -j2 && make check-dst)
+      - name: Keep cores and the binaries that made them
+        if: failure()
+        run: |
+          mkdir -p crash
+          find . -path ./crash -prune -o -type f -name 'core.[0-9]*' -print |
+          while read -r c; do
+            d=$(dirname "$c")
+            cp "$c" crash/
+            file "$c" >> crash/cores.txt
+            # The binary named in the core: an absolute path, or one
+            # relative to the directory the core is in.
+            exe=$(file "$c" | sed -n "s/.*execfn: '\([^']*\)'.*/\1/p")
+            case $exe in /*) ;; ?*) exe=$d/$exe ;; esac
+            if [ -n "$exe" ] && [ -f "$exe" ]; then cp "$exe" crash/; fi
+          done
+          cp build_sched/libxtc.a crash/ 2>/dev/null || true
+          ls -l crash
+      - name: Upload cores
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sched-policy-cores
+          path: crash/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Cross-loop batch admission, looped
         # The mt cases race producers against the driver; a 2-vCPU runner
         # rarely loses a race once, so run them 20 times (about 1 s each).
