@@ -1045,11 +1045,13 @@ sect_crash(void)
  *
  * The frames are parsed by the segment header's version, as the engine
  * reads them: version 1 (examples 8484024 and earlier) [lsn][len][body]
- * [trailer]; version 2 (wal.h, WAL_SEG_BODY_AT) a stamp byte at every
- * 512th byte of the frame and the same fields between.  In a version 2
+ * [trailer]; versions 2 and 3 (wal.h, WAL_SEG_BODY_AT) a stamp byte at
+ * every 512th byte of the frame and the same fields between (in version
+ * 3 a frame's first stamp may mark a flush boundary).  In a stamped
  * frame no sector of the extent is all zero (that is what the stamp is
  * for), so "an all-zero sector" here means one whose share is zero apart
- * from its stamp bytes: the frames that version 1 read as torn.  The
+ * from its stamp bytes, whatever their value: the frames that version 1
+ * read as torn.  The
  * parser must find every durable frame the writer left on disk, counted
  * from the segment headers' first LSNs; a format it cannot read fails
  * the seed instead of flipping nothing.
@@ -1058,7 +1060,7 @@ sect_crash(void)
 struct rot_frame {
 	uint32_t seg;
 	off_t    start, end;
-	int      stamped;          /* a version 2 frame */
+	int      stamped;          /* a version 2 or 3 frame */
 	int      zero;             /* the extent holds a sector zero by content */
 	int      succ;             /* the next LSN's durable frame follows */
 };
@@ -1114,7 +1116,8 @@ rot_frame_at(int fd, off_t off, int stamped, uint64_t *lsn, uint32_t *len,
 /* Segment header (wal.c): "SXWALSEG", version, number, first LSN. */
 struct rot_seg {
 	uint32_t seg;
-	int      ok;               /* a header version 1 or 2 */
+	int      ok;               /* a header version 1 to 3 */
+	uint32_t ver;
 	int      stamped;
 	uint64_t first;
 };
@@ -1133,8 +1136,9 @@ rot_seg_hdr(const char *path, struct rot_seg *g)
 	    memcmp(b, "SXWALSEG", 8) == 0) {
 		memcpy(&v, b + 8, 4);
 		memcpy(&g->first, b + 16, 8);
-		g->ok = (v == 1 || v == 2) && g->first != 0;
-		g->stamped = v == 2;
+		g->ok = v >= 1 && v <= 3 && g->first != 0;
+		g->ver = v;
+		g->stamped = v >= 2;
 	}
 	close(fd);
 }
@@ -1249,7 +1253,7 @@ rot_flip(uint64_t dlsn)
 		if (rot_flips() == 0 && n < ROT_MAX && (uint64_t)got != want) {
 			FAILF("ROT: segment %u (version %d) holds %llu durable "
 			    "frames, the tier's parser found %d", segs[i],
-			    hs[i].stamped ? 2 : 1, (unsigned long long)want, got);
+			    (int)hs[i].ver, (unsigned long long)want, got);
 			return -1;
 		}
 	}

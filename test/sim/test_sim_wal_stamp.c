@@ -21,23 +21,38 @@
  *	          built here byte by byte;
  *	  tear    one 512-byte file sector of a frame of the newest segment
  *	          is zeroed (an inner sector of an all-zero record when
- *	          there is one): the image of a write the device did not
- *	          finish.  The log must read up to that frame and no
- *	          further, and the append open must accept it;
+ *	          there is one), and the frames after it get the plain first
+ *	          stamp (none marks a flush boundary): the image of one
+ *	          write the device did not finish.  The log must read up to
+ *	          that frame and no further, and the append open must accept
+ *	          it;
  *	  commit  more commits after the open's cut, then a clean close;
  *	  flip    one bit of an all-zero record of the newest segment with
  *	          whole frames after it is flipped (the frame now where the
  *	          torn one was, on half the seeds): damage at rest.  The scan
- *	          and the append open must refuse the log.
+ *	          and the append open must refuse the log.  The bit is put
+ *	          back;
+ *	  newest  one bit of the newest durable frame, outside its length
+ *	          field, is flipped: it is whole, so it was written in full
+ *	          and changed at rest, and the log must be refused although
+ *	          nothing follows it.  The bit is put back;
+ *	  block   a few more commits after a reopen, then the aligned 4 KiB
+ *	          blocks holding two adjacent frames of the newest segment
+ *	          are zeroed, a lost write at rest, with the first frame of
+ *	          those commits (the first flush after an open, which marks a
+ *	          flush boundary) whole after them.  The log must be refused.
+ *	          A seed with no such pair skips it; the sweep fails if no
+ *	          seed ran it.
  *
  *	Invariants, each a "FAIL" line naming the seed:
  *	  DURABILITY  after a clean close every acknowledged record reads
  *	              back, exactly;
  *	  TEAR        a frame with an all-zero sector does not check, and
  *	              the log ends there, keeping every frame before it;
- *	  DAMAGE      a flipped bit with whole frames after it refuses the
- *	              log (never ends it there, dropping acknowledged
- *	              commits);
+ *	  DAMAGE      a flipped bit with whole frames after it, a flipped bit
+ *	              in the newest durable frame, and a zeroed block before
+ *	              a flush boundary refuse the log (never end it there,
+ *	              dropping acknowledged commits);
  *	  REPLAY      a second run of the seed assigns the same LSNs and
  *	              reads the same log.
  *
@@ -60,6 +75,7 @@
 #define N_CMT     4
 #define QUOTA1    30              /* records per committer, first run */
 #define QUOTA2    12              /* ... second run */
+#define QUOTA3    2               /* ... third run (the block event) */
 #define MAX_LSN   512
 #define V1_N      6               /* frames of the version 1 segment */
 #define SEG_BYTES (4u << 20)
@@ -394,7 +410,7 @@ newest(uint64_t *lo, uint64_t *hi)
 static int
 tear(uint64_t *t, off_t *za, off_t *zb)
 {
-	static const uint8_t zeros[WAL_SECTOR];
+	static const uint8_t zeros[WAL_SECTOR], plain = WAL_STAMP;
 	uint64_t lo, hi, l, pick[MAX_LSN], n = 0, kept = 0;
 	uint32_t seg = newest(&lo, &hi);
 	off_t a, b, s, first;
@@ -422,6 +438,13 @@ tear(uint64_t *t, off_t *za, off_t *zb)
 	if ((fd = open(p, O_RDWR)) < 0)
 		return 1;
 	rc = pwrite(fd, zeros, (size_t)(*zb - *za), *za) != *zb - *za;
+	/* One interrupted write: the frames after the torn one were written
+	 * with it, so none of them marks a flush boundary (wal.c,
+	 * WAL_STAMP_SYNC); the checksum leaves the stamps out. */
+	for (l = *t + 1; l <= hi && !rc; l++) {
+		frame_extent(l, &a, &b);
+		rc = pwrite(fd, &plain, 1, a) != 1;
+	}
 	close(fd);
 	if (rc)
 		return 1;
@@ -444,21 +467,67 @@ tear(uint64_t *t, off_t *za, off_t *zb)
 	return 0;
 }
 
+/* XOR the byte at `at` of segment seg with x: 0, or -1. */
+static int
+seg_xor(uint32_t seg, off_t at, uint8_t x)
+{
+	uint8_t byte;
+	char p[300];
+	int fd, rc;
+
+	seg_path(seg, p, sizeof p);
+	if ((fd = open(p, O_RDWR)) < 0)
+		return -1;
+	rc = pread(fd, &byte, 1, at) == 1 ? 0 : -1;
+	byte ^= x;
+	if (rc == 0 && pwrite(fd, &byte, 1, at) != 1)
+		rc = -1;
+	close(fd);
+	return rc;
+}
+
+/* The scan and the append open both refuse the log (XTC_E_IO); their
+ * rcs in *rc and *orc. */
+static int
+refused(int *rc, int *orc)
+{
+	wal_opts_t wo;
+	wal_t *w = NULL;
+
+	*rc = scan();
+	memset(&wo, 0, sizeof wo);
+	wo.path = g_dir;
+	wo.append = 1;
+	wo.segment_bytes = SEG_BYTES;
+	*orc = wal_open(&wo, &w);
+	if (*orc == XTC_OK)
+		wal_close(w);
+	return *rc == XTC_E_IO && *orc == XTC_E_IO;
+}
+
+/* The acknowledged commits from LSN d on that the last scan missed. */
+static uint64_t
+lost_from(uint64_t d)
+{
+	uint64_t l, lost = 0;
+
+	for (l = d; l < MAX_LSN; l++)
+		lost += g_rec[l].acked && !g_rec[l].found;
+	return lost;
+}
+
 /* Flip one bit of an all-zero record of the newest segment that has a
  * whole frame after it (on half the seeds the frame that now starts
- * where the torn one did, old_a).  The log must be refused.  *skipped
- * when no frame qualifies. */
+ * where the torn one did, old_a).  The log must be refused; the bit is
+ * put back.  *skipped when no frame qualifies. */
 static int
 flip(off_t old_a, int *skipped)
 {
-	uint64_t lo, hi, l, pick[MAX_LSN], n = 0, d = 0, lost = 0;
+	uint64_t lo, hi, l, pick[MAX_LSN], n = 0, d = 0;
 	uint32_t seg = newest(&lo, &hi);
 	off_t a, b, at;
-	wal_opts_t wo;
-	wal_t *w = NULL;
-	uint8_t byte;
-	char p[300];
-	int fd, rc, orc;
+	uint8_t x;
+	int rc, orc;
 
 	*skipped = 0;
 	for (l = lo; l < hi; l++) {
@@ -477,32 +546,116 @@ flip(off_t old_a, int *skipped)
 		d = pick[mix(g_seed ^ 0xf11b) % n];
 	frame_extent(d, &a, &b);
 	at = a + (off_t)(mix(g_seed ^ 0xb17) % (uint64_t)(b - a));
-	seg_path(seg, p, sizeof p);
-	if ((fd = open(p, O_RDWR)) < 0 || pread(fd, &byte, 1, at) != 1)
+	x = (uint8_t)(1u << (mix(g_seed ^ (uint64_t)at) % 8));
+	if (seg_xor(seg, at, x) != 0)
 		return 1;
-	byte ^= (uint8_t)(1u << (mix(g_seed ^ (uint64_t)at) % 8));
-	rc = pwrite(fd, &byte, 1, at) != 1;
-	close(fd);
-	if (rc)
-		return 1;
-	rc = scan();
-	memset(&wo, 0, sizeof wo);
-	wo.path = g_dir;
-	wo.append = 1;
-	wo.segment_bytes = SEG_BYTES;
-	orc = wal_open(&wo, &w);
-	if (orc == XTC_OK)
-		wal_close(w);
-	if (rc != XTC_E_IO || orc != XTC_E_IO) {
-		for (l = d; l < MAX_LSN; l++)
-			lost += g_rec[l].acked && !g_rec[l].found;
+	if (!refused(&rc, &orc)) {
 		printf("  seed 0x%016llx: FAIL DAMAGE: a flipped bit at %#llx "
 		    "in frame lsn %llu (an all-zero record of %u bytes, segment "
 		    "v%u) with whole frames after it was read as a torn tail: "
 		    "scan rc %d, open rc %d, %llu acknowledged commits dropped\n",
 		    (unsigned long long)g_seed, (unsigned long long)at,
 		    (unsigned long long)d, g_rec[d].len, seg_ver(seg), rc, orc,
-		    (unsigned long long)lost);
+		    (unsigned long long)lost_from(d));
+		return 1;
+	}
+	return seg_xor(seg, at, x) != 0;
+}
+
+/* Flip one bit of the newest durable frame, outside its length field
+ * (a flip there can lengthen the frame past what was written, which
+ * the open still reads as a tear: wal.c, wal_tail_is_torn).  The frame
+ * is whole, so the log must be refused; the bit is put back. */
+static int
+newest_flip(void)
+{
+	uint64_t lo, hi;
+	uint32_t seg = newest(&lo, &hi);
+	off_t a, b, at;
+	uint8_t x;
+	int rc, orc;
+
+	frame_extent(hi, &a, &b);
+	at = a + (off_t)(mix(g_seed ^ 0x4e3) % (uint64_t)(b - a - 4));
+	if (at >= a + (off_t)WAL_SEG_LEN_AT)
+		at += 4;
+	x = (uint8_t)(1u << (mix(g_seed ^ (uint64_t)at) % 8));
+	if (seg_xor(seg, at, x) != 0)
+		return 1;
+	if (!refused(&rc, &orc)) {
+		printf("  seed 0x%016llx: FAIL DAMAGE: a flipped bit at %#llx "
+		    "in the newest durable frame lsn %llu (%u bytes, segment "
+		    "v%u) was read as a torn tail: scan rc %d, open rc %d, %llu "
+		    "acknowledged commits dropped\n", (unsigned long long)g_seed,
+		    (unsigned long long)at, (unsigned long long)hi,
+		    g_rec[hi].len, seg_ver(seg), rc, orc,
+		    (unsigned long long)lost_from(hi));
+		return 1;
+	}
+	return seg_xor(seg, at, x) != 0;
+}
+
+/*
+ * Commit a third run, then zero the aligned 4 KiB blocks holding frames
+ * d and d + 1 of the newest segment, a lost write at rest, where frame
+ * `mark` (the run's first commit) lies whole past them.  The first flush
+ * after an open starts where everything before it is durable, so it
+ * marks its first frame as a flush boundary (wal.c, WAL_STAMP_SYNC), and
+ * a failing frame before a marked one was durable: the log must be
+ * refused.  *skipped when no pair qualifies.
+ */
+static int
+zero_block(int *skipped)
+{
+	static const uint8_t zeros[4096];
+	uint64_t lo, hi, l, pick[MAX_LSN], n = 0, d, mark = max_lsn() + 1;
+	uint32_t seg;
+	off_t a, b, ma, mb, za, zb;
+	char p[300];
+	int fd, rc, orc;
+
+	*skipped = 1;
+	g_errs = 0;
+	if (commit_run(g_seed ^ 0xb10c, QUOTA1 + QUOTA2, QUOTA3) != 0) {
+		printf("  seed 0x%016llx: FAIL: the third run's commits failed "
+		    "(%d errors)\n", (unsigned long long)g_seed, g_errs);
+		return 1;
+	}
+	seg = newest(&lo, &hi);
+	if (mark < lo || mark > hi)
+		return 0;
+	frame_extent(mark, &ma, &mb);
+	for (l = lo; l + 1 < mark; l++) {
+		frame_extent(l + 1, &a, &b);
+		if (((b + 4095) & ~(off_t)4095) <= ma)
+			pick[n++] = l;
+	}
+	if (n == 0)
+		return 0;
+	*skipped = 0;
+	d = pick[mix(g_seed ^ 0x2e70) % n];
+	frame_extent(d, &za, &b);
+	frame_extent(d + 1, &a, &zb);
+	za &= ~(off_t)4095;
+	zb = (zb + 4095) & ~(off_t)4095;
+	seg_path(seg, p, sizeof p);
+	if ((fd = open(p, O_RDWR)) < 0)
+		return 1;
+	for (a = za, rc = 0; a < zb && !rc; a += 4096)
+		rc = pwrite(fd, zeros, sizeof zeros, a) != (ssize_t)sizeof zeros;
+	close(fd);
+	if (rc)
+		return 1;
+	if (!refused(&rc, &orc)) {
+		printf("  seed 0x%016llx: FAIL DAMAGE: the 4 KiB blocks "
+		    "[%#llx, %#llx) holding frames lsn %llu and %llu (segment v%u) "
+		    "zeroed, with the flush boundary lsn %llu whole after them, "
+		    "were read as a torn tail: scan rc %d, open rc %d, %llu "
+		    "acknowledged commits dropped\n", (unsigned long long)g_seed,
+		    (unsigned long long)za, (unsigned long long)zb,
+		    (unsigned long long)d, (unsigned long long)(d + 1),
+		    seg_ver(seg), (unsigned long long)mark, rc, orc,
+		    (unsigned long long)lost_from(d));
 		return 1;
 	}
 	return 0;
@@ -522,14 +675,14 @@ dir_rm(void)
 }
 
 /* One seed.  0, or 1 on a violation.  *fp: the replay fingerprint;
- * *flipped: a damage event ran. */
+ * *flipped: the flip event ran; *zeroed: the block event ran. */
 static int
-run_one(uint64_t seed, uint64_t *fp, int *flipped)
+run_one(uint64_t seed, uint64_t *fp, int *flipped, int *zeroed)
 {
 	const char *td = getenv("TMPDIR");
 	uint64_t t = 0;
 	off_t ta = 0, tb, za = 0, zb = 0;
-	int skipped = 0, v1 = (int)(seed >> 4 & 1), bad = 0;
+	int skipped = 0, zskipped = 1, v1 = (int)(seed >> 4 & 1), bad = 0;
 
 	g_seed = seed;
 	g_errs = 0;
@@ -564,7 +717,12 @@ run_one(uint64_t seed, uint64_t *fp, int *flipped)
 		bad = check_durable("after the cut, commits and a clean close");
 	if (!bad)
 		bad = flip(ta, &skipped);
+	if (!bad)
+		bad = newest_flip();
+	if (!bad)
+		bad = zero_block(&zskipped);
 	*flipped = !bad && !skipped;
+	*zeroed = !bad && !zskipped;
 	*fp = (g_fp ^ max_lsn()) * 0x100000001B3ull;
 	dir_rm();
 	return bad;
@@ -575,7 +733,7 @@ main(int argc, char **argv)
 {
 	uint64_t base = 0x7374616d;      /* "stam" */
 	uint64_t fa, fb;
-	int n = 16, i, flips = 0, fa_ok, fb_ok;
+	int n = 16, i, flips = 0, zeros = 0, fa_ok, fb_ok, za_ok, zb_ok;
 
 	if (argc > 1)
 		base = strtoull(argv[1], NULL, 0);
@@ -586,25 +744,28 @@ main(int argc, char **argv)
 	for (i = 0; i < n; i++) {
 		uint64_t seed = base + (uint64_t)(i + 1) * 0x9E3779B97F4A7C15ull;
 
-		if (run_one(seed, &fa, &fa_ok) != 0) {
+		if (run_one(seed, &fa, &fa_ok, &za_ok) != 0) {
 			printf("  replay: test_sim_wal_stamp 0x%llx 1\n",
 			    (unsigned long long)(seed - 0x9E3779B97F4A7C15ull));
 			return 1;
 		}
-		if (run_one(seed, &fb, &fb_ok) != 0 || fa != fb) {
+		if (run_one(seed, &fb, &fb_ok, &zb_ok) != 0 || fa != fb) {
 			printf("  seed 0x%016llx: FAIL REPLAY: fingerprint %llx != "
 			    "%llx\n", (unsigned long long)seed,
 			    (unsigned long long)fa, (unsigned long long)fb);
 			return 1;
 		}
 		flips += fa_ok;
+		zeros += za_ok;
 	}
-	if (flips == 0) {
-		printf("FAIL: no damage event ran across the sweep\n");
+	if (flips == 0 || zeros == 0) {
+		printf("FAIL: no %s event ran across the sweep\n",
+		    flips == 0 ? "flip" : "zeroed-block");
 		return 1;
 	}
 	printf("OK: %d seeds, a torn sector in each read as a tear, %d flipped "
-	    "bits in all-zero records refused, every acknowledged record "
-	    "durable, replay identical\n", n, flips);
+	    "bits in all-zero records, %d in the newest frame and %d zeroed "
+	    "blocks before a flush boundary refused, every acknowledged "
+	    "record durable, replay identical\n", n, flips, n, zeros);
 	return 0;
 }

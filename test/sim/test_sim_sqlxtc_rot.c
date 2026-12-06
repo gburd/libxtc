@@ -18,12 +18,12 @@
  *	extent holds an all-zero sector (the case the log reader's torn-tail
  *	rule cannot tell from a torn write) and how many did not.
  *
- *	On the log format of examples 8484024 this tier fails: a flip in a
- *	frame with an all-zero sector reads as a torn tail and the open
- *	drops the acknowledged commits after it.  So it is not in
- *	run_sim_tests.sh's list yet; it joins the list, and its failing
- *	seeds the corpus, with the log format that writes a non-zero marker
- *	in every sector of a frame.
+ *	On the log format of examples 8484024 (version 1) a flip in a frame
+ *	with an all-zero sector reads as a torn tail; on version 2 a flip in
+ *	the newest durable frame does, since nothing whole follows it (16
+ *	of seeds 1..400 fail on examples 1acc648).  Version 3 reads a whole
+ *	stamped frame that does not check as damage, and the tier's failing
+ *	seeds are pinned in the corpus.
  *
  *	usage: test_sim_sqlxtc_rot [base [count]]   (default 1 6)
  */
