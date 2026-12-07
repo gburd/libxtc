@@ -111,12 +111,16 @@ struct xtc_coro {
 	 * TSan fiber-IDENTITY token (clang ThreadSanitizer only).  TSan
 	 * does NOT implement __sanitizer_*_switch_fiber; it needs each
 	 * coroutine represented as a TSan "fiber object" (__tsan_create_
-	 * fiber at create, __tsan_switch_to_fiber at every switch,
-	 * __tsan_destroy_fiber at teardown) so it can carry per-fiber
+	 * fiber at the first switch into it, __tsan_switch_to_fiber at every
+	 * switch, __tsan_destroy_fiber at teardown) so it can carry per-fiber
 	 * happens-before across cooperative switches instead of seeing
 	 * them as one confused thread.  Distinct from san_fake_stack (the
-	 * two sanitizer models are mutually exclusive per build).  Always
-	 * NULL unless built with clang -fsanitize=thread.  See
+	 * two sanitizer models are mutually exclusive per build).  NULL
+	 * until the coroutine first runs: clang 21's runtime faults in
+	 * __tsan_destroy_fiber on a fiber that was never switched to, once
+	 * a process has made about 8,000 of them, and a loop destroyed
+	 * before it runs leaves exactly such fibers.  Always NULL unless
+	 * built with clang -fsanitize=thread.  See
 	 * XTC_TSAN_FIBERS in coro_fctx.c / coro_uctx.c.
 	 */
 	void        *tsan_fiber;

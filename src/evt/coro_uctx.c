@@ -129,6 +129,8 @@ __tsan_sched_capture(void)
 }
 #  define __tsan_switch_into(c)  do { \
 	__tsan_sched_capture(); \
+	if ((c)->tsan_fiber == NULL) \
+		(c)->tsan_fiber = __tsan_create_fiber(0); \
 	if ((c)->tsan_fiber != NULL) __tsan_switch_to_fiber((c)->tsan_fiber, 0); \
    } while (0)
 #  define __tsan_switch_out()    do { \
@@ -662,9 +664,6 @@ __xtc_async_ex(xtc_loop_t *loop, xtc_coro_fn fn, void *arg, int pinned,
 	 * caller's cursor when xtc_coro_spawn is invoked from inside another
 	 * coroutine. */
 	makecontext(&c->ctx, __coro_entry, 0);
-#if defined(XTC_TSAN_FIBERS)
-	c->tsan_fiber = __tsan_create_fiber(0);
-#endif
 
 	/* cleanup releases the fiber stack + coro struct when the loop tears
 	 * the task down at fini.  It is stored before the task is published

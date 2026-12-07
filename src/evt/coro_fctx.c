@@ -193,6 +193,8 @@ __san_switch_done(void *saved)
 #if defined(XTC_TSAN_FIBERS)
 #  define __tsan_switch_into(c)  do { \
 	__tsan_sched_capture(); \
+	if ((c)->tsan_fiber == NULL) \
+		(c)->tsan_fiber = __tsan_create_fiber(0); \
 	if ((c)->tsan_fiber != NULL) __tsan_switch_to_fiber((c)->tsan_fiber, 0); \
    } while (0)
 #  define __tsan_switch_out()    do { \
@@ -565,10 +567,6 @@ __xtc_async_ex(xtc_loop_t *loop, xtc_coro_fn fn, void *arg, int pinned,
 	c->done = 0;
 	c->waiter = NULL;
 	c->detached = (out_task == NULL);
-#if defined(XTC_TSAN_FIBERS)
-	c->tsan_fiber = __tsan_create_fiber(0);
-#endif
-
 	/* The usable stack is [base+guard, base+guard+stack_sz); stacks
 	 * grow down, so make_fcontext takes the HIGH end as stack_top. */
 	c->fctx = __xtc_make_fcontext(base + guard + c->stack_sz,
