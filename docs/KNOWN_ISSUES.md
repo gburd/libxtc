@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.13): a failed fsync of the sqlxtc log's directory after a checkpoint lost acknowledged commits
+
+The sqlxtc example compacts its one-file log at every checkpoint (the
+periodic online checkpoint, `sx_storage_checkpoint`, the open that
+rebuilds the page file, and the clean close) by writing a new file and
+renaming it over the log, then fsyncs the directory so the rename is
+durable.  It ignored that fsync's result (and a failure to open the
+directory), so a checkpoint whose fsync failed returned success and the
+log kept taking commits in the new file.  A crash that then undid the
+rename brought the old log back, and every commit acknowledged after
+the checkpoint was gone, with no message: 100 of 100 in a probe that
+failed the directory fsync with EIO at one checkpoint and committed 100
+more.
+
+A failed directory fsync after the rename now fails the checkpoint with
+an I/O error and fail-stops the log, as a failed log write does: the
+next commit is refused, the server reports the I/O error to clients,
+and stderr names the directory and the error.  A restart opens the
+store from whichever log the rename left.
+`examples/06_sqlxtc/test_wal_dirsync` covers both the offline and the
+online checkpoint.  The same defect, in the main line's segmented log,
+is fixed there too.
+
 ## FIXED (2.1.12): sqlxtc readers past 256 connections read unpinned, and GC reclaimed versions under them
 
 The sqlxtc example's version GC frees a version once no live snapshot

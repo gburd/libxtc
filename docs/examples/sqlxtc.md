@@ -279,10 +279,13 @@ log **fail-stops**: the server refuses every later write with the same
 error (reads still work) until it is restarted. After a failed fsync the
 kernel may have dropped the dirty pages it could not write, so retrying
 cannot make the earlier writes durable; restarting replays the log,
-which holds exactly the acknowledged commits. A double-write slot that
-cannot be made durable blocks the page's home write, and a clean
-shutdown whose flush fails does not mark the store clean, so the next
-start replays the log.
+which holds exactly the acknowledged commits.  A checkpoint whose fsync
+of the log's directory fails after it renames the compacted log into
+place counts the same: the rename may be lost to a crash, so the log
+fail-stops before it takes a commit in the new file.  A double-write
+slot that cannot be made durable blocks the page's home write, and a
+clean shutdown whose flush fails does not mark the store clean, so the
+next start replays the log.
 
 **Page checksums (1.60).**  After a clean shutdown the next start trusts
 the page file and does not replay the log, so the page file must not

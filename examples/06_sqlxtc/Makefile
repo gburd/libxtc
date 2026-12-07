@@ -150,7 +150,7 @@ clean:
 	rm -f test_wal test_wal.o wal.o
 	rm -f test_wal_recover test_wal_fail
 	rm -f test_torn_smo
-	rm -f test_wal_compact test_wal_lsn_monotone
+	rm -f test_wal_compact test_wal_dirsync test_wal_lsn_monotone
 	rm -f test_shard test_shard.o
 	rm -f test_mvcc test_mvcc.o mvcc.o
 	rm -f test_xstore test_xstore.o xstore.o
@@ -316,6 +316,14 @@ test_wal_compact: test_wal_compact.c $(ENGINE_NATIVE)
 
 test-wal-compact: test_wal_compact
 	./test_wal_compact
+
+# A failed directory fsync after the compaction's rename fails the log.
+test: test-wal-dirsync
+test_wal_dirsync: test_wal_dirsync.c
+	$(CC) $(CFLAGS) -o $@ test_wal_dirsync.c $(LDFLAGS)
+
+test-wal-dirsync: test_wal_dirsync
+	TMPDIR=$${TMPDIR:-/tmp} ./test_wal_dirsync
 
 # LSNs keep rising across a log checkpoint (ARIES page-LSN gate).
 test_wal_lsn_monotone: test_wal_lsn_monotone.c wal.c wal.h

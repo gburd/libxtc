@@ -80,6 +80,7 @@ test_recover_fast
 test_ckpt_bound
 test_torn_smo
 test_wal_compact
+test_wal_dirsync
 test_wal_lsn_monotone
 test_persist
 test_cursor_resume

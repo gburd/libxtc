@@ -1582,18 +1582,36 @@ wal_rebind_at(wal_t *w, const char *path, off_t off, uint64_t lsn)
 	return XTC_OK;
 }
 
-/* fsync the directory holding `path`, so a rename into it is durable. */
-static void
-wal_sync_dir(const char *path)
+/* fsync the directory holding `path`, so a rename into it is durable.
+ * 0, or -1 when the directory cannot be opened or its fsync fails.  On
+ * -1 the rename may be lost to a crash, which brings the old log back:
+ * the log fail-stops, with the directory and the error on stderr, since
+ * a commit appended to the renamed file could be lost with it (as the
+ * main line's manifest rename does). */
+static int
+wal_sync_dir(wal_t *w, const char *path)
 {
 	char dir[1100];
 	char *slash;
-	int dfd;
+	int dfd, e = 0;
 	snprintf(dir, sizeof dir, "%s", path);
 	slash = strrchr(dir, '/');
 	if (slash != NULL) *slash = '\0'; else { dir[0] = '.'; dir[1] = '\0'; }
 	dfd = open(dir, O_RDONLY);
-	if (dfd >= 0) { (void)fsync(dfd); (void)close(dfd); }
+	if (dfd < 0) {
+		e = errno;
+	} else {
+		if (fsync(dfd) != 0)
+			e = errno;
+		(void)close(dfd);
+	}
+	if (e == 0)
+		return 0;
+	atomic_store_explicit(&w->failed, 1, memory_order_release);
+	fprintf(stderr, "sqlxtc: the write-ahead log fail-stopped: the fsync "
+	    "of directory %s after compacting the log failed (%s): every "
+	    "later write is refused until restart\n", dir, strerror(e));
+	return -1;
 }
 
 /* Emit context for wal_checkpoint: appends framed records to the temp
@@ -1754,7 +1772,8 @@ wal_checkpoint(wal_t *w, const char *path,
 		return XTC_E_INTERNAL;
 	}
 	/* Make the rename durable so a crash cannot resurrect the old log. */
-	wal_sync_dir(path);
+	if (wal_sync_dir(w, path) != 0)
+		return XTC_E_IO;
 	if (wal_rebind_at(w, path, c.off, c.lsn) != XTC_OK)
 		return XTC_E_INTERNAL;
 	w->last_pos = (uint64_t)c.last;
@@ -1948,7 +1967,11 @@ wal_ockpt_finish(wal_ock_t *k)
 		wal_ockpt_abort(k);
 		return XTC_E_INTERNAL;
 	}
-	wal_sync_dir(k->path);
+	if (wal_sync_dir(w, k->path) != 0) {
+		k->tmp[0] = '\0';            /* renamed: nothing to unlink */
+		wal_ockpt_abort(k);
+		return XTC_E_IO;
+	}
 	rc = wal_rebind_at(w, k->path, k->c.off, k->c.lsn);
 	if (rc == XTC_OK)
 		w->last_pos = (uint64_t)k->c.last;
