@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.12
+Version:        2.1.13
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,11 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Mon Dec 07 2026 Greg Burd <greg@burd.me> - 2.1.13-1
+  sqlxtc example: a failed fsync of the log's directory after a
+  checkpoint fail-stops the log instead of losing the commits that
+  follow it to a crash.
+
 * Sat Dec 05 2026 Greg Burd <greg@burd.me> - 2.1.12-1
   sqlxtc example: a connection past the snapshot registry's 256 slots
   read unpinned, and the version GC reclaimed versions under it (a

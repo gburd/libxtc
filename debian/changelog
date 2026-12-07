@@ -1,3 +1,18 @@
+libxtc (2.1.13-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: one fix.  ABI-compatible with
+    2.0.0 and 2.1.0 to 2.1.12 (abidiff against 2.1.12: no change; the
+    same exported symbols; SONAME libxtc.so.2).
+  * sqlxtc example: a failed fsync of the log's directory after a
+    checkpoint's rename was ignored, so the checkpoint reported success
+    and the log kept taking commits in the renamed file.  A crash that
+    then undid the rename brought the old log back without every commit
+    acknowledged since the checkpoint.  The checkpoint now fails with an
+    I/O error and the log fail-stops, naming the directory and the
+    error.
+
+ -- Greg Burd <greg@burd.me>  Mon, 07 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.12-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: one fix.  ABI-compatible with
