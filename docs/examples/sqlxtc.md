@@ -305,9 +305,14 @@ log **fail-stops**: the server refuses every later write with the same
 error (reads still work) until it is restarted. After a failed fsync the
 kernel may have dropped the dirty pages it could not write, so retrying
 cannot make the earlier writes durable; restarting replays the log,
-which holds exactly the acknowledged commits.  A clean shutdown whose
-flush fails does not mark the store clean, so the next start rebuilds
-the page file rather than trust it.
+which holds exactly the acknowledged commits.  A failed fsync of the
+log's directory counts the same when a commit depends on the name it
+makes durable (a new log segment, or the rename that installs a
+compacted log): the log fail-stops before any frame goes into a file
+whose name a crash could lose, and the server logs the directory and
+the error at WARN.  A clean shutdown whose flush fails does not mark
+the store clean, so the next start rebuilds the page file rather than
+trust it.
 
 The page file can fill first.  The buffer manager writes dirty pages
 back to make room long before the log segment is full, so a disk that

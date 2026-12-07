@@ -6,6 +6,43 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.13): a failed fsync of the sqlxtc log's directory lost acknowledged commits
+
+The sqlxtc example makes a new log file's name durable with an fsync of
+the directory holding it, and ignored that fsync's result (and a failure
+to open the directory).  On main the segmented log does it for every new
+segment: the roll's own create, the segment made ahead of a roll, and
+the open's first segment and directory.  When the fsync failed, the roll
+succeeded, commits went into the new segment and were acknowledged, and
+a crash that lost the directory entry lost them, with every call and
+the next open returning success and nothing logged.  Measured with every
+directory fsync failing with EIO and the names made after the fault lost
+in the crash: 385 of 440 acknowledged commits lost at the log level (16
+KiB segments) and 1188 of 1400 acknowledged rows through the engine (64
+KiB segments).  On 2.1.x the one-file log's only directory fsync follows
+the rename that installs a compacted log (every checkpoint, the
+rebuild open, and the clean close): a crash that undid that rename lost
+every commit acknowledged after the checkpoint (100 of 100 in the
+probe).  On main the manifest's own rename already fail-stopped on
+this.
+
+The directory fsync now reports its result, logged at WARN with the
+directory and the error, and a commit never goes into a file whose name
+may not be durable.  A roll whose fsync fails fail-stops the log, so the
+commit that needed the new segment fails with an I/O error, as after a
+failed log write.  A segment made ahead of a roll is dropped instead,
+and the roll then creates and syncs the segment itself.  The open fails
+with an I/O error, and it now syncs the directory before it appends to
+an existing log, so a store left by a process that fail-stopped this way
+opens only once the names are durable.  A compaction whose fsync after
+the rename fails fails the checkpoint and fail-stops the log.  The
+retention unlinks of old segments only report a failure and retry later:
+a segment a crash brings back is below the point recovery starts from.
+`examples/06_sqlxtc/test_wal_dirsync` covers it on both lines (on 2.1.x,
+the compaction).  No planted bug: the log's directory fsync is a raw system
+call that the simulator's namespace crash model does not see, so no DST
+tier reaches it yet.
+
 ## FIXED (main): damage to the sqlxtc log read as a torn tail dropped acknowledged commits
 
 The sqlxtc example's open ends the newest log segment at its first frame
