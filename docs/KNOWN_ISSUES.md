@@ -6,6 +6,60 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): damage to the sqlxtc log read as a torn tail dropped acknowledged commits
+
+The sqlxtc example's open ends the newest log segment at its first frame
+that does not check, and decides whether that stop is a torn tail (what
+a crash or a power cut leaves: end the log there) or damage at rest
+(refuse the store).  It looked past the failing frame only for the frame
+carrying the next LSN, and called the stop a tear when it found none or
+when the bytes between held an all-zero 512-byte sector.  Three kinds of
+damage at rest passed for a tear, and the open returned success with
+acknowledged commits missing and no message.  Measured on a 60-commit
+segmented log: a flipped bit in the newest durable frame opened with 59
+of the 60 commits; flipped bits in two or three adjacent frames in the
+middle opened with 29; the aligned 4 KiB block holding frame 30 zeroed
+(a lost or misdirected write) opened with 18.  The DST tier
+test_sim_sqlxtc_rot failed 16 of seeds 1 to 400, all on the newest
+frame.  One damaged frame with whole frames after it was already
+refused.
+
+The open now refuses all of those, in three steps.  A failing frame
+whose stamps and last byte are all present was written in full (a write
+cut short leaves a zero sector, and every sector of a frame holds a
+stamp or its last byte), so it changed at rest.  The search past the
+stop takes a frame carrying any later LSN, so a second damaged frame no
+longer hides the whole ones after it.  And the log now says where a
+write ended: a flush that starts once everything before it is durable
+writes its first frame with a second stamp value, `0x5A`, so a failing
+frame before such a frame was durable, and is damage whatever its bytes
+hold.  A power cut inside one write leaves no marked frame after its
+hole, so a real torn tail is still cut, and test_sim_sqlxtc_sector
+(power cuts that keep any subset of the unsynced sectors) still opens
+every store in 400 seeds.
+
+What still reads as a tear: damage that leaves an all-zero sector in
+the frames of the last group commit (no marked frame follows it), and a
+flipped bit in the newest frame's length field that makes the frame
+claim more bytes than were written.  Each loses at most the frames from
+the damage to the end of the log, normally the last group commit, and
+the open reports at WARN the whole frames it discards.
+
+The segment header is now version 3, which allows the second stamp
+value as a frame's first stamp.  Logs of version 1 and 2 open and are
+read with their own rules (version 2 cannot mark a flush, so a zeroed
+block in it still reads as a tear), and the open starts a version 3
+segment before the first commit, after the page file's clean flag is
+cleared, as the version 2 upgrade does.  Every older build, the
+v2026.12.04 release included, refuses a version 3 segment (`no valid
+segment header`): a store this build has written cannot be opened by an
+older one.  test_wal_seg (segments built byte by byte),
+test_sim_wal_stamp (a flip in the newest frame and a zeroed block before
+a flush mark), and test_sim_sqlxtc_rot, now in the default DST run with
+its 16 seeds pinned, guard it, with planted bugs 222, 223, and 228.  Not
+for 2.1.x: the LTS sqlxtc has the one-file log, whose open ends the log
+at the first frame that does not check, wherever it is.
+
 ## FIXED (main, 2.1.12): sqlxtc readers past 256 connections read unpinned, and GC reclaimed versions under them
 
 The sqlxtc example's version GC frees a version once no live snapshot
@@ -869,17 +923,12 @@ anyway), stay in the log, and carry the old blind spot.  The same flips
 are now refused on every row shape measured, and a real torn tail is
 still cut.
 
-**Still open: a flip in the newest durable frame.**  When the damaged
-frame is the last durable one of the newest segment, with no complete
-frame after it, the open still reads it as a torn tail and silently drops
-that one acknowledged commit; the rule above needs a frame after the
-damaged one to tell the two apart.  A version 2 frame could settle it on
-its own (a frame whose every stamp and final tag byte are present was
-written whole, so a checksum failure there is damage), but that rule is
-not in 2.7.  The DST tier test_sim_sqlxtc_rot (one bit flipped in one
-durable frame after a sector-model crash) fails 16 of seeds 1-400, all of
-this shape, and is not in the default run until it is fixed.  Version 1
-logs, and every release before 2.7, have the same limit or a wider one.
+**A flip in the newest durable frame** was still read as a torn tail in
+2.7.0, which dropped that one acknowledged commit, since the rule above
+needs a frame after the damaged one to tell the two apart.  Fixed on
+main, with damage to two adjacent frames and a zeroed block: see the
+entry at the top.  Version 1 logs, and every release before 2.7, have
+the same limit or a wider one.
 
 The cost is one byte per frame plus one per 511 bytes (0.8%
 of the log at 100-byte bodies, 0.26% at 2 KiB), with commit throughput

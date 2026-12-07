@@ -571,8 +571,8 @@ and undone:
   512-byte sector of zeros, so the write never reached it and nothing
   past it was acknowledged.  This refusal is the other case, a frame
   whose bytes were all written and then changed (a bad block, a flipped
-  bit) with whole frames behind it, whose commits the store
-  acknowledged, so the start refuses rather than drop them.  Restore the
+  bit, a lost write), the newest frame included, whose commits the
+  store acknowledged, so the start refuses rather than drop them.  Restore the
   segment from a backup.  To accept losing every commit from the damaged
   frame on, there is no supported step: move the store aside and start a
   new one.
@@ -715,29 +715,41 @@ bytes (4), zeros.  A log address is the segment number (32 bits) and the
 byte offset in it (32 bits) of a frame's body.  The frames follow the
 header.  A frame is `[LSN:8][length:4][body][checksum:8]`; the checksum
 is `0x43524332` ("2CRC") in the high 32 bits and the CRC32C of the LSN,
-length and body in the low 32.  In a segment of version 2 the frame's
-bytes are cut into 512-byte blocks counted from the frame's first byte,
-byte 0 of each block is the stamp `0xA5`, and the other 511 carry the
-frame; the checksum is written little-endian, so the frame's last byte
-is `0x43`.  A frame of a 100-byte body takes 121 bytes, one of 2048
-bytes 2073.  A segment of version 1 (written by libxtc v2026.12.03 and
-earlier) holds the same frames without the stamps, and a frame whose
-checksum is the 64-bit FNV-1a of the same bytes is a 1.58 frame; both
-are still read, and the open writes new frames only to a version 2
-segment (it starts one when the newest is version 1).
+length and body in the low 32.  In a segment of version 2 or 3 the
+frame's bytes are cut into 512-byte blocks counted from the frame's
+first byte, byte 0 of each block is the stamp `0xA5`, and the other 511
+carry the frame; the checksum is written little-endian, so the frame's
+last byte is `0x43`.  In version 3 a frame's first stamp is `0x5A`
+instead when the flush that wrote it started once everything before it
+was durable (a flush boundary); every other stamp stays `0xA5`.  A frame
+of a 100-byte body takes 121 bytes, one of 2048 bytes 2073.  A segment
+of version 2 (written by v2026.12.04 and the main branch before it)
+holds the same frames with no flush boundary marked; one of version 1
+(libxtc v2026.12.03 and earlier) holds them without the stamps, and a
+frame whose checksum is the 64-bit FNV-1a of the same bytes is a 1.58
+frame.  All are still read, and the open writes new frames only to a
+version 3 segment (it starts one when the newest is older).
 
 The first frame that does not check ends the newest segment, but only
-when nothing acknowledged follows it.  The frame carrying the next LSN
-is searched for past that point; with none, nothing whole follows and
-the log ends there.  With one at offset `h`, the failing frame's extent
-is the bytes from its start to `h`, and the start asks whether some
-512-byte sector of the FILE has its bytes inside that extent all zero.
-One such sector means the write that should have put the frame there
-did not reach it, which is a torn write: the log ends there, and none of
-the frames after the hole was acknowledged, because the write they
-belong to never returned.  **So a power cut does not cause this
-refusal**, even though it can leave a later sector of one group-commit
-write durable and an earlier one not.  With no zeroed sector the
+when nothing acknowledged follows it.  A failing frame whose stamps and
+last byte are all present, by the length it carries, was written whole
+(a write cut short leaves a sector of zeros where a stamp or the last
+byte should be), so it changed at rest and the start is refused.
+Otherwise a frame carrying any later LSN is searched for past that
+point; with none, nothing whole follows and the log ends there.  With
+one at offset `h`, the start walks the whole frames from `h` on, and a
+flush boundary among them (version 3) means the failing frame was
+durable before it, so the start is refused.  Otherwise the failing
+frame's extent is the bytes from its start to `h`, and the start asks
+whether some 512-byte sector of the FILE has its bytes inside that
+extent all zero.  One such sector means the write that should have put
+the frame there did not reach it, which is a torn write: the log ends
+there, and none of the frames after the hole was acknowledged, because
+the write they belong to never returned.  **So a power cut does not
+cause this refusal**, even though it can leave a later sector of one
+group-commit write durable and an earlier one not: a write that was cut
+short has no boundary after its hole, since the next boundary is
+written only once the write is durable.  With no zeroed sector the
 frame's bytes were written and then changed, which is damage at rest (a
 flipped bit, a bad block), so the start is refused (`the damage is
 inside the log, not a torn tail`) rather than drop the acknowledged
@@ -778,19 +790,28 @@ writes is stamped.  The open also logs at `WARN` how many frames and
 bytes it discarded whenever whole frames follow the stop, so a
 truncated history is visible rather than looking like a clean start.
 
-One case is still open in both versions: a flip in the LAST durable
-frame of the newest segment, with no complete frame after it, has
-nothing behind it to tell a tear from damage, so the open ends the log
-there and drops that one acknowledged commit.  A version 2 frame whose
-every stamp and final tag byte are present was written whole, which
-would settle it, but that rule is not in this build (the DST tier
-test_sim_sqlxtc_rot finds this shape in 16 of seeds 1-400).
+**What the whole-frame rule and the boundary closed.**  In v2026.12.04
+(version 2) three kinds of damage at rest still read as a tear, and the
+open dropped acknowledged commits without a word.  On a 60-commit log: a
+flipped bit in the newest durable frame, with nothing whole after it,
+opened with 59 commits; flips in two adjacent frames, whose second was
+the one the search looked for, opened with 29; the aligned 4 KiB block
+holding frame 30 zeroed (a lost write) left a zero sector and opened
+with 18.  All three are refused now.  What still reads as a tear is
+damage that leaves a zero sector in the frames of the last group commit
+(no boundary follows it) and a flipped bit in the newest frame's length
+field that makes it claim more than was written; each loses at most the
+frames from the damage to the end, which the `WARN` line counts when
+whole frames are among them.  A version 2 segment has no boundary to
+read, so a zeroed block in it still reads as a tear.
+
 The stamp costs one byte per frame and one per 511 bytes of it (0.8% of
 the log at 100-byte bodies, 0.26% at 2 KiB), and no measurable commit
 throughput: within the run-to-run spread on ext4 and XFS, 1 to 64
 committers, text and zero records.  A build older than the stamp
-refuses a version 2 segment as damaged (`no valid segment header`)
-rather than misread it.
+refuses a version 2 segment, and a build older than the boundary a
+version 3 segment, as damaged (`no valid segment header`) rather than
+misread it.
 
 A frame that does not check in an
 older segment is damage too, and so is a missing segment or a header
