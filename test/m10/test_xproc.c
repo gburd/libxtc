@@ -539,6 +539,37 @@ static MunitTest tests[] = {
 #endif
 #include "xtc_fs.h"   /* report 27: xtc_fs_close owns a received fd */
 
+/*
+ * Spawn `fn`, registered as `entry` in main(), with xtc_xproc_spawn:
+ * fork without exec, the path these cases exist to cover.
+ *
+ * Under ThreadSanitizer, spawn it with xtc_xproc_spawn_entry instead.
+ * TSan registers every fiber as a thread, and xtc_xproc_spawn runs on
+ * one, so it sees each fork as the fork of a multithreaded process.  In
+ * such a child it Die()s at the first pthread_create with its exitcode
+ * (CI's 66) and, short of that, reports false races, so the parent sees
+ * neither the child's exit code nor its kind.  A re-exec'd child is a
+ * fresh process TSan tracks normally, and the monitor's DOWN arrives
+ * through the same shadow proc, so the assertions stay the same.
+ */
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)   /* coro_fctx.c's XTC_TSAN_FIBERS */
+#define TEST_SPAWN_REEXEC 1
+#endif
+#endif
+static int
+test_spawn(xtc_loop_t *loop, const char *name, const char *entry,
+    xtc_xproc_root_fn fn, const void *arg, size_t arg_len, xtc_xproc_t **out)
+{
+#if defined(TEST_SPAWN_REEXEC)
+	(void)fn;
+	return xtc_xproc_spawn_entry(loop, name, entry, arg, arg_len, out);
+#else
+	(void)entry;
+	return xtc_xproc_spawn(loop, name, fn, arg, arg_len, out);
+#endif
+}
+
 /* ---- child root proc: recv one message (a target exit code), exit with
  * it, so the parent's monitor sees exactly that reason. ---- */
 static void
@@ -585,7 +616,7 @@ monitor_fiber(void *a)
 	m->xspawn_rc = m->use_entry
 	    ? xtc_xproc_spawn_entry(loop, "xchild", "root",
 	        &init_code, sizeof init_code, &child)
-	    : xtc_xproc_spawn(loop, "xchild", child_root,
+	    : test_spawn(loop, "xchild", "root", child_root,
 	        &init_code, sizeof init_code, &child);
 	if (m->xspawn_rc != XTC_OK)
 		return;
@@ -766,7 +797,7 @@ live_destroy_fiber(void *a)
 	size_t n = 0;
 	int st = 0;
 
-	if (xtc_xproc_spawn(ld->loop, "sleeper", sleeper_root,
+	if (test_spawn(ld->loop, "sleeper", "sleeper_root", sleeper_root,
 	    NULL, 0, &child) != XTC_OK)
 		return;
 	ld->child_pid = xtc_xproc_os_pid(child);
@@ -835,8 +866,8 @@ kind_fiber(void *a)
 	size_t n = 0;
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-	if (xtc_xproc_spawn(k->loop, "kind", kind_child_root, &k->c->mode,
-	    sizeof k->c->mode, &child) != XTC_OK)
+	if (test_spawn(k->loop, "kind", "kind_root", kind_child_root,
+	    &k->c->mode, sizeof k->c->mode, &child) != XTC_OK)
 		return;
 	if (xtc_xproc_monitor(child, &ref) == XTC_OK &&
 	    xtc_recv(&msg, &n, 5000LL * 1000 * 1000) == XTC_OK &&
@@ -4636,6 +4667,8 @@ main(int argc, char *argv[])
 	 * same names, so register them BEFORE the child hook, which runs the
 	 * entry and _exit()s when this is a child launch. */
 	(void)xtc_xproc_register_entry("root", child_root);
+	(void)xtc_xproc_register_entry("sleeper_root", sleeper_root);
+	(void)xtc_xproc_register_entry("kind_root", kind_child_root);
 	(void)xtc_xproc_register_entry("fh_root", fh_root);
 	(void)xtc_xproc_register_entry("ps_root", ps_child_root);
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
