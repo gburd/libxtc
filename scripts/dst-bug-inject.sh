@@ -210,9 +210,12 @@ write_cases() {
 		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"224;test_sim_wal_stamp;0;1;FAIL TEAR: .* \\(the frame with an all-zero sector still checked\\)" \
-		"225;test_sim_wal_stamp;0;1;FAIL DURABILITY: acknowledged lsn [0-9]+ \\(2097229 bytes\\)" \
-		"226;test_sim_wal_stamp;0;1;FAIL DAMAGE: a flipped bit .* segment v2\\) with whole frames after it was read as a torn tail" \
+		"225;test_sim_wal_stamp;0;1;FAIL DURABILITY: (acknowledged lsn [0-9]+ \\(2097229 bytes\\)|the scan after a clean close returned -12)" \
+		"226;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
 		"227;test_sim_wal_stamp;0;1;FAIL TEAR: .* segment v1\\) with an all-zero sector" \
+		"222;test_sim_wal_stamp;0;1;FAIL DAMAGE: a flipped bit .* in the newest durable frame lsn [0-9]+ .* was read as a torn tail" \
+		"223;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
+		"228;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
 		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		> "$1"
 }
@@ -511,14 +514,25 @@ write_cases() {
 # 224 STAMPSKIP wal.c the reader does not check a stamped frame's stamps
 #               -> a zero frame torn in a middle sector checks (TEAR)
 # 225 STAMPBIG  wal.c a big record's frame is written with zero stamps
-#               -> the acknowledged big record does not read back
+#               -> the acknowledged big record does not read back, or,
+#               with a flush boundary after it, the log is refused
 #               (DURABILITY)
 # 226 TORNPLAIN wal.c the torn-tail search looks for the next LSN at a
-#               plain frame's offset -> a flipped bit with whole frames
-#               after it reads as a tear (DAMAGE)
+#               plain frame's offset -> a zeroed block with whole frames
+#               after it reads as a tear (DAMAGE; a flipped bit is now
+#               refused by the whole-frame rule before the search runs)
 # 227 V1APPEND  wal.c the open appends to a version 1 newest segment
 #               -> new frames are unstamped, a torn zero frame checks
 #               (TEAR in a v1 segment)
+# 222 WHOLEOFF  wal.c the open does not read a whole stamped newest frame
+#               that fails its check as damage -> a flip in the newest
+#               durable frame reads as a tear (DAMAGE; test_sim_sqlxtc_rot
+#               catches it at seed 4 too)
+# 223 NEXTONLY  wal.c the torn-tail search looks only for LSN last + 2
+#               -> a zeroed block of two frames with a flush boundary
+#               after it reads as a tear (DAMAGE)
+# 228 SYNCOFF   wal.c a flush never marks its first frame as a flush
+#               boundary -> the same zeroed block reads as a tear (DAMAGE)
 # 221 OVFSKIP   xstore.c the GC horizon scan skips the snapshot
 #               registry's overflow list -> a connection that found every
 #               slot claimed reads unpinned and GC reclaims its versions

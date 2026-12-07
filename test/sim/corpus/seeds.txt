@@ -268,4 +268,40 @@ test_sim_sqlxtc_reopen  1          1   bug238 FIRSTWINS: a row written twice in 
 # passes clean.  Fixed by libxtc-examples "06_sqlxtc wal: stamp every
 # 512-byte block of a segment's frames".
 test_sim_wal_stamp      0          1   p173 stamp: a torn zero frame checks / a flip in one reads as a tear (base wal.c); bug224-227
-test_sim_wal_stamp      0          16  p173 stamp: the default sweep (v1 and v2 segments, tears and flips)
+test_sim_wal_stamp      0          16  p173 stamp: the default sweep (v1, v2 and v3 segments, tears, flips, zeroed blocks)
+#
+# Q8 (p173, main only): the newest segment's stop read damage at rest as
+# a torn tail when nothing whole followed the failing frame, or when the
+# frame after it was damaged too, or when a zeroed block left an all-zero
+# sector before whole frames.  test_sim_wal_stamp seed offset 0 FAILS on
+# libxtc-examples 1acc648's wal.c ("FAIL DAMAGE: a flipped bit ... in the
+# newest durable frame lsn 57 ... 1 acknowledged commits dropped"), and
+# with that event skipped ("FAIL DAMAGE: the 4 KiB blocks [0x9000,
+# 0xb000) holding frames lsn 33 and 34 (segment v2) zeroed ..."); it
+# fails under bug222 WHOLEOFF (the newest frame), bug223 NEXTONLY,
+# bug226 TORNPLAIN and bug228 SYNCOFF (the zeroed block), and passes
+# clean.  The test_sim_sqlxtc_rot seeds below are the 16 of 1..400 that
+# fail on 1acc648 (a flip in the newest durable frame: rows lost, or an
+# old row version served), checked one seed per process; each passes
+# with the fix, the open refusing the store.  Fixed by libxtc-examples
+# "06_sqlxtc: read a whole newest frame that fails its check as damage",
+# "06_sqlxtc: search past a failing newest frame for any later LSN" and
+# "06_sqlxtc: mark a flush boundary in the log so a zeroed block reads as
+# damage".
+test_sim_wal_stamp      0          1   p173 Q8: a flip in the newest frame / a zeroed block before a flush mark reads as a tear (base wal.c); bug222 223 226 228
+test_sim_sqlxtc_rot     4          1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     60         1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     81         1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     88         1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     155        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     167        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     171        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     173        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     174        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     273        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     276        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     314        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     326        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     331        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     359        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+test_sim_sqlxtc_rot     379        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
