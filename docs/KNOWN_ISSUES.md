@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.14): a server's reply to a caller with a full mailbox was lost
+
+davros report 41.  `xtc_svr_reply`, `xtc_fsm_reply` and the
+supervisor's reply to `xtc_sup_add_child` sent the reply to an
+in-process caller as an ordinary message, under the caller's
+`mailbox_cap` and the simulator's `proc.mbox.spurious_full` buggify.
+When the caller's mailbox was full the reply was refused, freed, and
+lost.  The caller waits on the reply's tag with the server monitored,
+so it saw neither the reply nor a DOWN: a call with a timeout failed
+with `XTC_E_AGAIN` after it, which reads as a slow server, and a call
+with no timeout (-1) waited forever.  `xtc_sup_add_child` returned a
+spurious `XTC_E_AGAIN` after its 5 s wait.
+
+The three replies now bypass the cap and the buggify, as a DOWN does:
+only a caller that has exited refuses one.  The bound is the caller's,
+not the traffic's: a proc waits for one call at a time, and each wait
+drops replies with a stale tag.  Under the simulator a reply also
+crosses a partition and takes the net latency without a mailbox slot,
+as a DOWN.  The reply is not a sys message: `xtc_msg_info_t` still sets
+`XTC_MSG_SYS` only for a DOWN, link EXIT, ROOM, or start ack.
+`test_svr_edge`, `test_fsm`, and the DST tier `test_sim_svr_full`
+(planted bug 229) cover it.
+
 ## FIXED (main, 2.1.13): a failed fsync of the sqlxtc log's directory lost acknowledged commits
 
 The sqlxtc example makes a new log file's name durable with an fsync of

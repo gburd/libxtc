@@ -170,6 +170,10 @@ when
 .Fa call
 is non-NULL the callback answers it exactly once with
 .Fn xtc_fsm_reply .
+As with
+.Fn xtc_svr_reply ,
+the reply is never refused for the caller's full mailbox; only a caller
+that has exited refuses it.
 .Sh RETURN VALUES
 All functions returning
 .Vt int

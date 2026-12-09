@@ -287,6 +287,14 @@ sent from inside
 .Va handle_call
 to satisfy the calling client.  Must be called exactly once per
 call.
+The reply to an in-process caller is never refused for a full mailbox
+.Pq the caller's Va mailbox_cap ,
+as a DOWN is not: a caller waits for one call at a time and drops
+replies with a stale tag, so the replies are bounded by its calls, not
+by traffic.
+Only a caller that has exited refuses it.
+Through v2026.12.07 a caller at its cap lost the reply, and a call with
+no timeout waited forever on a live server.
 .Pp
 .Fn xtc_svr_call_save
 enables a

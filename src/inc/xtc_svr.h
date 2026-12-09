@@ -174,7 +174,10 @@ XTC_API int xtc_svr_call_abortable(xtc_pid_t target,
 XTC_API int xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size);
 
 /* From inside handle_call, send the reply and release the call.
- * Each call must be replied exactly once. */
+ * Each call must be replied exactly once.  The reply to an in-process
+ * caller is never refused for a full mailbox (mailbox_cap), as a DOWN is
+ * not: only a caller that has exited refuses it.  Through v2026.12.07 a
+ * caller at its cap lost the reply and waited out its timeout. */
 XTC_API int xtc_svr_reply(xtc_svr_call_t *call,
                           const void *reply, size_t size);
 
