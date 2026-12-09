@@ -115,6 +115,7 @@ write_cases() {
 		"141;test_sim_rcu;0;0;a killed reader held a grace period open" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
+		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
@@ -186,6 +187,9 @@ write_cases() {
 #               -> a fiber that can never run again holds no grace period
 # 65 LRLOCK_OPLOG_DROP lock_lr.c drops an op the oplog cannot grow to hold
 #               -> out of memory, an applied op reaches both copies
+# 229 REPLYCAP proc.c a library reply to a waiting in-proc caller obeys the
+#               caller's cap and the spurious-full buggify -> a refused reply
+#               is lost and an svr/fsm call with timeout -1 never returns
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a timed wait off a fiber reads the wall

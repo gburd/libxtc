@@ -278,7 +278,8 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 			if (sup->children[i].alive) live++;
 		if (live >= sup->opts.max_children) {
 			rep.ok = 2;   /* at cap -> XTC_E_RESOURCE */
-			(void)__xtc_send_on(a->reply_loop, a->reply, &rep, sizeof rep);
+			(void)__xtc_send_reply_on(a->reply_loop, a->reply,
+			    &rep, sizeof rep);
 			return;
 		}
 	}
@@ -286,7 +287,8 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	    (size_t)(sup->n_children + 1) * sizeof(struct child), &nc)
 	    != XTC_OK) {
 		rep.ok = 0;
-		(void)__xtc_send_on(a->reply_loop, a->reply, &rep, sizeof rep);
+		(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep,
+		    sizeof rep);
 		return;
 	}
 	sup->children = nc;
@@ -297,13 +299,14 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	rc = __spawn_child(sup, &sup->children[idx]);
 	if (rc != XTC_OK) {
 		rep.ok = 0;
-		(void)__xtc_send_on(a->reply_loop, a->reply, &rep, sizeof rep);
+		(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep,
+		    sizeof rep);
 		return;
 	}
 	sup->n_children++;
 	rep.ok = 1;
 	rep.pid = sup->children[idx].pid;
-	(void)__xtc_send_on(a->reply_loop, a->reply, &rep, sizeof rep);
+	(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep, sizeof rep);
 }
 
 /*

@@ -2744,6 +2744,11 @@ static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *,
     int);
 #define __send_on(o, t, d, n)  __send_ex((o), (t), (d), (n), NULL, 0)
 #define __send_sys(t, d, n)    __send_ex(NULL, (t), (d), (n), NULL, 1)
+/* __send_ex's `sys` for a reply to a waiting caller: admitted as a sys
+ * message is (past the cap, the spurious-full buggify, and a sim
+ * partition), but not marked ENV_F_SYS, so the library's DOWN receivers
+ * (sys_only) never see it. */
+#define SEND_REPLY 2
 
 /* PUBLIC: int xtc_send __P((xtc_pid_t, const void *, size_t)); */
 int
@@ -2770,8 +2775,45 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
 	return __send_on(owner, to, data, size);
 }
 
+/*
+ * The reply of xtc_svr_reply, xtc_fsm_reply and the supervisor's
+ * add_child to an in-proc caller that waits for it (davros report 41).
+ *
+ * It is never refused for a full mailbox, as a DOWN is not: a refused
+ * reply was lost, and a caller with timeout -1 waited forever on a live
+ * server.  The bound is the caller's, not the traffic's: a proc waits
+ * for one call at a time, and each of those calls drops every reply with
+ * a stale tag as it waits, so what can queue past the cap is the late
+ * replies of calls that gave up since that proc's last call.  Only a
+ * dead caller refuses it.  Planted bug 229 (REPLYCAP) sends it as an
+ * ordinary message again.
+ */
+int
+__xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size)
+{
+	int mode = XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_REPLY;
+
+	if (buf == NULL)
+		return XTC_E_INVAL;
+	return __send_ex(NULL, to, buf, size, buf, mode);
+}
+
+/* The same, copied and resolved in `owner`'s table (__xtc_send_on). */
+int
+__xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size)
+{
+	int mode = XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_REPLY;
+
+	if (owner == NULL)
+		return XTC_E_INVAL;
+	return __send_ex(owner, to, data, size, NULL, mode);
+}
+
 /* xtc_send resolved in `owner`'s table (NULL: by pid alone).  sys = 1
- * for a DOWN / link EXIT (bypasses mailbox_cap, see __mbox_deliver_locked).
+ * for a DOWN / link EXIT (bypasses mailbox_cap, see __mbox_deliver_locked),
+ * SEND_REPLY for a reply (bypasses it too, not marked ENV_F_SYS); every
+ * delivery step below reads it as "bypass" only.
  * owned != NULL (== data): xtc_send_owned -- the buffer itself becomes the
  * payload; it is the library's only if the message is queued. */
 static int
@@ -2820,7 +2862,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	e->next = NULL;
 	e->from = xtc_self();
 	e->size = size;
-	if (sys)
+	if (sys == 1)
 		e->flags |= ENV_F_SYS;
 
 	/* Causal tracing: stamp the envelope with the sender's HLC and

@@ -190,7 +190,9 @@ XTC_API int       xtc_fsm_call(xtc_pid_t target,
                                int64_t timeout_ns);
 
 /* From inside event() when `call` is non-NULL, send the reply and
- * release the call handle.  Each call must be replied exactly once. */
+ * release the call handle.  Each call must be replied exactly once.  As
+ * xtc_svr_reply, the reply is never refused for the caller's full
+ * mailbox. */
 XTC_API int       xtc_fsm_reply(xtc_fsm_call_t *call,
                                 const void *reply, size_t size);
 

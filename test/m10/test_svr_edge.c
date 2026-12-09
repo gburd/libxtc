@@ -304,10 +304,104 @@ test_oom_reply(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ================================================================
+ * The reply to an in-proc caller whose mailbox is full (davros report
+ * 41).  The caller has mailbox_cap 8 and a filler proc fills it while
+ * the handler sleeps, so the mailbox is at its cap when the reply
+ * lands.  Through 2.1.13 the reply was refused (XTC_E_AGAIN) and
+ * lost, and the call timed out with XTC_E_AGAIN; it must be delivered.
+ * ================================================================ */
+
+struct full_args {
+	xtc_pid_t srv;
+	xtc_loop_t *loop;
+	xtc_pid_t caller;
+	int reply_rc;
+	int call_rc;
+	int value;
+};
+
+static int
+full_handle_call(void *st, const void *req, size_t sz, xtc_svr_call_t *call)
+{
+	struct full_args *a = st;
+	int v = 7;
+
+	(void)req;
+	(void)sz;
+	(void)xtc_proc_sleep(50LL * 1000 * 1000);
+	a->reply_rc = xtc_svr_reply(call, &v, sizeof v);
+	return XTC_SVR_STOP;
+}
+
+static const xtc_svr_callbacks_t full_cb = {
+	.size = sizeof(xtc_svr_callbacks_t),
+	.handle_call = full_handle_call
+};
+
+static void
+full_filler(void *arg)
+{
+	struct full_args *a = arg;
+	char b = 'x';
+	int i;
+
+	for (i = 0; i < 64; i++)
+		(void)xtc_send(a->caller, &b, 1);
+}
+
+static void
+full_caller(void *arg)
+{
+	struct full_args *a = arg;
+	void *rep = NULL, *m;
+	size_t sz = 0;
+
+	a->caller = xtc_self();
+	munit_assert_int(xtc_proc_spawn(a->loop, full_filler, a, NULL, NULL),
+	    ==, XTC_OK);
+	a->call_rc = xtc_svr_call(a->srv, "q", 1, &rep, &sz,
+	    2000LL * 1000 * 1000);
+	if (a->call_rc == XTC_OK && sz == sizeof a->value)
+		memcpy(&a->value, rep, sizeof a->value);
+	xtc_free(rep);
+	while (xtc_recv(&m, &sz, 0) == XTC_OK)
+		xtc_free(m);
+}
+
+static MunitResult
+test_reply_full_mailbox(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	xtc_svr_t *svr;
+	xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
+	struct full_args a;
+	(void)p; (void)d;
+
+	memset(&a, 0, sizeof a);
+	a.reply_rc = a.call_rc = 0xDEAD;
+	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	a.loop = loop;
+	munit_assert_int(xtc_svr_start(loop, &full_cb, &a, NULL, &svr), ==,
+	    XTC_OK);
+	a.srv = xtc_svr_pid(svr);
+	po.mailbox_cap = 8;
+	munit_assert_int(xtc_proc_spawn(loop, full_caller, &a, &po, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(a.reply_rc, ==, XTC_OK);
+	munit_assert_int(a.call_rc, ==, XTC_OK);
+	munit_assert_int(a.value, ==, 7);
+	munit_assert_int(xtc_svr_join(svr, 1000LL * 1000 * 1000), ==, XTC_OK);
+	(void)xtc_loop_fini(loop);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/call_after_stop",   test_call_after_stop,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reply_when_stopped", test_reply_when_stopped, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/oom_reply",         test_oom_reply,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reply_full_mailbox", test_reply_full_mailbox, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m10.5/svr_edge", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

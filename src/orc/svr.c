@@ -21,7 +21,7 @@
  *	The magic keeps an ordinary application message from being taken
  *	as a reply; the 64-bit tag is never reused.  The header TRAILS the
  *	payload so the caller is handed the received block itself (frame
- *	moved with xtc_send_owned, header dropped by just the size): a
+ *	moved with __xtc_send_reply_owned, header dropped by just the size): a
  *	reply crosses with one copy, the server's into the frame.
  *
  *	For a cast:
@@ -41,6 +41,7 @@
 #include "xtc_async.h"    /* xtc_yield: buggify delay-dispatch site */
 #include "xtc_inject.h"   /* svr.reply.oom fault-injection point */
 #include "xtc_dst_inject.h"
+#include "proc_int.h"      /* __xtc_send_reply_owned */
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -669,7 +670,7 @@ xtc_svr_reply(xtc_svr_call_t *call, const void *reply, size_t size)
 		if (size > 0) memcpy(buf, reply, size);
 		memcpy(buf + size, &call->reply_tag, 8);
 		memcpy(buf + size + 8, SVR_REPLY_MAGIC, 8);
-		rc = xtc_send_owned(call->reply_pid, buf, msg_size);
+		rc = __xtc_send_reply_owned(call->reply_pid, buf, msg_size);
 		if (rc != XTC_OK)
 			__os_free(buf);
 	}

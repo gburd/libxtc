@@ -111,3 +111,8 @@ test_sim_sqlxtc_uniq    5          1   bug72/73: the same, a second shape (short
 # 2 / 3 handed out) and 1 rows", a dropped table's id and rows back after
 # a clean close's GC.
 test_sim_sqlxtc_reopen  1          1   bug79: a dropped table's id (and rows) reused; fixed "sqlxtc: never reuse a dropped table's or index's id"
+# bug 229 REPLYCAP (davros report 41) -- offset 0, count 1 (seed 1) fails on
+# the planted build ("a call was never answered (6 clients still waiting
+# after 8000 ms, 2 add_child replies lost)") and passes clean.  Fixed by
+# "Never refuse a library reply to a waiting in-proc caller".
+test_sim_svr_full       0          1   bug229 REPLYCAP: an svr/fsm/add_child reply to a caller at its mailbox cap is never lost
