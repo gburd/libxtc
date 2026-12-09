@@ -45,8 +45,9 @@ int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
 /* A library reply to an in-proc caller that waits for it (xtc_svr_reply,
  * xtc_fsm_reply, the supervisor's add_child): never refused for a full
  * mailbox or by the simulator's spurious-full buggify, only by a dead
- * caller (see proc.c).  Not marked ENV_F_SYS.  _owned moves buf in as xtc_send_owned does (ours again
- * on error); _on copies data, resolved in owner's table. */
+ * caller (see proc.c).  Not marked ENV_F_SYS.  _owned moves buf in as
+ * xtc_send_owned does (ours again on error); _on copies data, resolved in
+ * owner's table. */
 int __xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size);
 int __xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
     size_t size);
