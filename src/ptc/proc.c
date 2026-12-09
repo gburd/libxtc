@@ -133,6 +133,7 @@ struct envelope {
 #define ENV_F_SYS 8u             /* a DOWN / link EXIT the library sent */
 #define ENV_F_FD 16u             /* fd is a live descriptor this envelope owns */
 #define ENV_F_FDSOCK 32u         /* that descriptor is a socket (Windows close) */
+#define ENV_F_DTOR 64u           /* data[] holds the env_dtor for ext */
 #define ENV_TRAIL_OFF(n)  (((n) + 15) & ~(size_t)15)
 
 /*
@@ -359,8 +360,32 @@ __env_alloc_trail(const void *data, size_t size)
 	return e;
 }
 
+/*
+ * The destructor of an xtc_send_owned_dtor payload (report 42).  An owned
+ * payload travels in ext, so the header's inline area is unused, and the
+ * pair lives there (ENV_F_DTOR): no field is added to struct envelope,
+ * and a plain send stores nothing more.
+ */
+struct env_dtor {
+	void (*fn)(void *buf, void *ud);
+	void *ud;
+};
+
+/* Hand an untaken dtor payload to its destructor.  NB: the caller holds no
+ * libxtc lock; the destructor may call back in (xtc_send). */
+static void
+__env_dtor_run(struct envelope *e)
+{
+	struct env_dtor d;
+
+	memcpy(&d, e->data, sizeof d);
+	d.fn(e->ext, d.ud);
+}
+
 /* Free an envelope and the payload it still owns (ext).  A descriptor no
- * receiver took ownership of is closed with it (__env_fd_close). */
+ * receiver took ownership of is closed with it (__env_fd_close), and an
+ * xtc_send_owned_dtor payload goes to its destructor instead of being
+ * freed, so NB: never call this with a mailbox lock held. */
 XTC_HOT
 static void
 __env_free(struct envelope *e)
@@ -374,8 +399,12 @@ __env_free(struct envelope *e)
 			__os_free(e->ext);
 		return;
 	}
-	if (e->ext != NULL)
-		__os_free(e->ext);
+	if (e->ext != NULL) {
+		if ((e->flags & ENV_F_DTOR) != 0)
+			__env_dtor_run(e);
+		else
+			__os_free(e->ext);
+	}
 	if ((e->flags & ENV_F_SLAB) != 0)
 		xtc_slab_free(xtc_atomic_load_ptr(&__env_slab, xtc_mo_seq_cst),
 		    e);
@@ -1262,7 +1291,7 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 
 	for (k = 0; k < cap; k++) {
 		struct xtc_proc *p = slots[k].proc;
-		struct envelope *e, *n;
+		struct envelope *e, *n, *dead;
 		struct link_entry *le, *next_le;
 		struct mon_entry *me, *next_me;
 		if (p == NULL)
@@ -1277,7 +1306,12 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 		 * two flags are written together everywhere else, so leaving
 		 * one set here would invite a later reader to trust it. */
 		p->wake_stored = 0;
-		for (e = p->mbox_head; e != NULL; e = n) {
+		dead = p->mbox_head;
+		p->mbox_head = p->mbox_tail = NULL;
+		p->mbox_n = 0;
+		(void) __proc_mtx_unlock(&p->mbox_lock);
+		/* Freed unlocked: a payload destructor may call back in. */
+		for (e = dead; e != NULL; e = n) {
 			n = e->next;
 			/* Planted bug 193 (FDPASS_MBOX_DRAIN_LEAK): a dying
 			 * mailbox frees its messages but not their
@@ -1286,9 +1320,6 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 				e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
 			__env_free(e);
 		}
-		p->mbox_head = p->mbox_tail = NULL;
-		p->mbox_n = 0;
-		(void) __proc_mtx_unlock(&p->mbox_lock);
 		__room_fire(p, 1);
 		for (e = p->save_head; e != NULL; e = n) {
 			n = e->next;
@@ -3308,15 +3339,18 @@ __xtc_proc_self_loop(xtc_pid_t *out_pid)
 }
 
 /*
- * A descriptor an xtc_xproc relay attaches to a message (2.5, report
- * 27): the fd the receiver will own, and whether closing it needs
- * closesocket() rather than CloseHandle() on Windows.  Passed by
- * pointer, NULL on every ordinary send, so the hot path stores one NULL
- * rather than two more arguments.
+ * What an owned send attaches to its message, passed by pointer, NULL on
+ * every ordinary send, so the hot path stores one NULL rather than more
+ * arguments.  fd (2.5, report 27): the descriptor an xtc_xproc relay
+ * hands the receiver, and whether closing it needs closesocket() rather
+ * than CloseHandle() on Windows; -1 for none.  dtor (report 42): the
+ * xtc_send_owned_dtor destructor, or NULL.
  */
 struct env_fd {
 	int fd;
 	int sock;
+	void (*dtor)(void *buf, void *ud);
+	void *ud;
 };
 
 static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *, int,
@@ -3370,6 +3404,34 @@ __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock)
 		return XTC_E_INVAL;
 	a.fd = fd;
 	a.sock = fd_sock;
+	a.dtor = NULL;
+	a.ud = NULL;
+	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
+}
+
+/*
+ * xtc_send_owned whose payload, if it is ever freed without a receiver
+ * taking it, goes to dtor(buf, ud) instead (report 42).  The destructor
+ * rides in the envelope (ENV_F_DTOR) and __env_free is the one place
+ * that runs it, so every way an untaken message dies reaches it: a dead
+ * mailbox or save queue (__proc_free), a finalized loop
+ * (__xtc_proc_loop_unregister), a deferred delivery whose target died
+ * or whose loop was finalized (__mbox_deferred_run, _drop).  A refused
+ * send detaches buf (__env_reject) and never runs it.
+ */
+/* PUBLIC: int xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *)); */
+int
+xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
+    void (*dtor)(void *buf, void *ud), void *ud)
+{
+	struct env_fd a;
+
+	if (buf == NULL || dtor == NULL)
+		return XTC_E_INVAL;
+	a.fd = -1;
+	a.sock = 0;
+	a.dtor = dtor;
+	a.ud = ud;
 	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
 }
 
@@ -3681,7 +3743,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	struct xtc_proc *p;
 	xtc_loop_t *target;
 	struct envelope *e;
-	int rc, queued = 0;
+	int rc, queued = 0, dtor;
 
 	if (XTC_UNLIKELY(size > 0 && data == NULL)) return XTC_E_INVAL;
 	if (XTC_UNLIKELY(xtc_pid_is_none(to))) return XTC_E_INVAL;
@@ -3707,9 +3769,16 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	 * to the receiver as is: one copy (here) for xtc_send, none for
 	 * xtc_send_owned. */
 	if (owned != NULL) {
-		if ((e = __env_alloc(0)) != NULL) {
+		dtor = efd != NULL && efd->dtor != NULL;
+		if ((e = __env_alloc(dtor ? sizeof(struct env_dtor) : 0)) !=
+		    NULL) {
 			e->flags |= ENV_F_OWNED;
 			e->ext = owned;
+			if (dtor) {
+				struct env_dtor d = { efd->dtor, efd->ud };
+				memcpy(e->data, &d, sizeof d);
+				e->flags |= ENV_F_DTOR;
+			}
 		}
 	} else if (size > ENV_POOL_PAYLOAD) {
 		e = __env_alloc_trail(data, size);
@@ -3724,7 +3793,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	e->size = size;
 	if (sys == 1)
 		e->flags |= ENV_F_SYS;
-	if (efd != NULL) {
+	if (efd != NULL && efd->fd >= 0) {
 		e->fd = efd->fd;
 		e->flags |= ENV_F_FD;
 		if (efd->sock)
@@ -7312,17 +7381,19 @@ __notify_links_and_monitors(struct xtc_proc *p)
 static void
 __proc_free(struct xtc_proc *p)
 {
-	struct envelope *e, *n;
+	struct envelope *e, *n, *dead;
 	(void) __proc_mtx_lock(&p->mbox_lock);
-	for (e = p->mbox_head; e != NULL; e = n) {
+	dead = p->mbox_head;
+	p->mbox_head = p->mbox_tail = NULL;
+	(void) __proc_mtx_unlock(&p->mbox_lock);
+	/* Freed unlocked: a payload destructor may call back in. */
+	for (e = dead; e != NULL; e = n) {
 		n = e->next;
 		/* Planted bug 193, the other drain of a dead mailbox. */
 		if (XTC_DST_BUG(XTC_DST_BUG_FDPASS_MBOX_DRAIN_LEAK))
 			e->flags &= ~(ENV_F_FD | ENV_F_FDSOCK);
 		__env_free(e);
 	}
-	p->mbox_head = p->mbox_tail = NULL;
-	(void) __proc_mtx_unlock(&p->mbox_lock);
 	for (e = p->save_head; e != NULL; e = n) { n = e->next; __env_free(e); }
 	p->save_head = p->save_tail = NULL;
 

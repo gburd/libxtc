@@ -121,6 +121,7 @@ int xtc_scope_defer __P((xtc_scope_t *, xtc_finalizer_fn, void *));
 int xtc_send __P((xtc_pid_t, const void *, size_t));
 int xtc_send_notify __P((xtc_pid_t, uint64_t *));
 int xtc_send_owned __P((xtc_pid_t, void *, size_t));
+int xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
 int xtc_send_wait __P((xtc_pid_t, const void *, size_t, int64_t));
 int xtc_tail_app __P((unsigned, uint64_t));
 int xtc_tail_app_name __P((unsigned, const char *));

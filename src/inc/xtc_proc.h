@@ -225,6 +225,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int   xtc_thread_register __P((const char *, xtc_pid_t *));
  * PUBLIC: int       xtc_send __P((xtc_pid_t, const void *, size_t));
  * PUBLIC: int       xtc_send_owned __P((xtc_pid_t, void *, size_t));
+ * PUBLIC: int       xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
  * PUBLIC: int       xtc_recv __P((void **, size_t *, int64_t));
  * PUBLIC: int       xtc_recv_match __P((xtc_match_fn, void *, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_recv_correlate __P((const void *, size_t, int, xtc_msg_t *, int *, int64_t));
@@ -556,6 +557,35 @@ XTC_API int       xtc_send(xtc_pid_t to, const void *data, size_t size);
  * fixed-size envelope header, which may still fail).
  */
 XTC_API int       xtc_send_owned(xtc_pid_t to, void *buf, size_t size);
+
+/*
+ * xtc_send_owned, and tell me if nobody ever takes it (2.8, davros report
+ * 42).  As xtc_send_owned, `buf` must come from libxtc's allocator, and
+ * on ANY error the caller still owns it and dtor is NOT called.  On
+ * XTC_OK, a receiver that takes the message (xtc_recv and friends) gets
+ * buf as usual and dtor never runs.  If instead libxtc frees the message
+ * untaken -- the target exits with it in its mailbox or save queue, its
+ * loop is finalized with the message queued or (under the simulator) in
+ * flight, a delayed delivery finds the target gone -- it calls
+ * dtor(buf, ud) in place of freeing buf, exactly once, and dtor owns
+ * buf: it must free it (xtc_free for an xtc_malloc block).  That is the
+ * way to release what an owned message carries (a reservation, a pointer
+ * inside the payload) when its receiver dies first.
+ *
+ * NB: dtor runs on whatever thread frees the message, possibly another
+ * loop's or a thread that is finalizing a loop, with no libxtc lock held.
+ * It must not block; it may call xtc_send / xtc_send_owned (not
+ * xtc_recv: it is not running as any proc's code).  Codes as
+ * xtc_send_owned; XTC_E_INVAL also for a NULL buf or dtor.
+ *
+ * A proc freed by loop finalization (xtc_loop_destroy, xtc_exec_destroy
+ * with procs still on the loop) runs no xtc_proc_at_exit hook; its queued
+ * plain owned payloads are freed unread, and only this variant learns of
+ * them.
+ */
+XTC_API int       xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
+                                      void (*dtor)(void *buf, void *ud),
+                                      void *ud);
 
 /*
  * Receive the next envelope from this process's mailbox.  The caller

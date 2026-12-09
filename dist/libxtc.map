@@ -272,3 +272,8 @@ XTC_2.7 {
 		xtc_sim_io_sector_crash_enable;
 		xtc_sim_io_sector_reverted;
 } XTC_2.6;
+
+XTC_2.8 {
+	global:
+		xtc_send_owned_dtor;
+} XTC_2.7;
