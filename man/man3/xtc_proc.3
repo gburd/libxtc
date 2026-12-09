@@ -15,6 +15,7 @@
 .Nm xtc_thread_register ,
 .Nm xtc_send ,
 .Nm xtc_send_owned ,
+.Nm xtc_send_owned_dtor ,
 .Nm xtc_recv ,
 .Nm xtc_recv_match ,
 .Nm xtc_recv_correlate ,
@@ -76,6 +77,8 @@
 .Fn xtc_send "xtc_pid_t target" "const void *data" "size_t size"
 .Ft int
 .Fn xtc_send_owned "xtc_pid_t target" "void *buf" "size_t size"
+.Ft int
+.Fn xtc_send_owned_dtor "xtc_pid_t target" "void *buf" "size_t size" "void (*dtor)(void *buf, void *ud)" "void *ud"
 .Ft int
 .Fn xtc_recv "void **out" "size_t *out_size" "int64_t timeout_ns"
 .Ft int
@@ -378,6 +381,53 @@ builds the message in a fresh buffer anyway: on one loop it moves a
 4 KiB message about 4x faster than
 .Fn xtc_send ,
 and a 64 KiB one about 10x.
+.Pp
+.Fn xtc_send_owned_dtor
+(2.8) is
+.Fn xtc_send_owned
+for a payload that carries ownership of something else, such as a
+reservation or a pointer to a heap object.
+A receiver that takes the message gets
+.Fa buf
+as usual, and
+.Fa dtor
+never runs.
+If libxtc instead frees the message untaken (the target exits with it
+in its mailbox or save queue, its loop is finalized with the message
+queued or in flight, or a delayed simulator delivery finds the target
+gone), it calls
+.Fn dtor buf ud
+in place of freeing
+.Fa buf ,
+exactly once, and
+.Fa dtor
+owns
+.Fa buf
+and must free it.
+On any error the caller still owns
+.Fa buf
+and
+.Fa dtor
+is not called.
+.Fa dtor
+runs on whatever thread frees the message, possibly another loop's,
+with no libxtc lock held; it must not block, and it may call
+.Fn xtc_send .
+A
+.Dv NULL
+.Fa buf
+or
+.Fa dtor
+is
+.Dv XTC_E_INVAL .
+.Pp
+A proc freed by loop finalization
+.Pq Fn xtc_loop_destroy No with the proc still on the loop
+runs no
+.Fn xtc_proc_at_exit
+hook, and the plain owned payloads queued for it are freed unread;
+.Fn xtc_send_owned_dtor
+is the way to learn of them.
 Across loops a small owned message costs a little more than a copied
 one (two allocations freed on another thread); the crossover is
 between 4 KiB and 64 KiB.

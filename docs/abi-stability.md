@@ -253,6 +253,10 @@ that function as changed.  Measured at this change: v2026.12.03 to the
 2.7 tree reports status 4, with 0 functions and 0 variables removed, 2
 added, and 1 changed.
 
+2.7 to 2.8 changes no public type and adds two functions in the
+`XTC_2.8` node (`xtc_send_owned_dtor` and `xtc_svr_cast_dtor`, the
+owned-message destructors).
+
 From 2.7 that zero `contended_ns` means the window's default, which is
 on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or
 2.7-sized opts alike; no layout changed, and -1 is the way to ask for
@@ -269,7 +273,8 @@ and whose later nodes name the functions each minor release added
 `xtc_aio_dir_read` to `xtc_xproc_recv_from`; `XTC_2.5`: the 15 functions
 2.5 adds, from `xtc_aio_preadn` to `xtc_xproc_send_fd`; `XTC_2.6`:
 `xtc_metrics_set_scale`; `XTC_2.7`: `xtc_sim_io_sector_crash_enable` and
-`xtc_sim_io_sector_reverted`).  A consumer linked
+`xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_send_owned_dtor` and
+`xtc_svr_cast_dtor`).  A consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.

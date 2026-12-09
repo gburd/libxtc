@@ -10,6 +10,7 @@
 .Nm xtc_svr_call ,
 .Nm xtc_svr_call_abortable ,
 .Nm xtc_svr_cast ,
+.Nm xtc_svr_cast_dtor ,
 .Nm xtc_svr_reply ,
 .Nm xtc_svr_continue ,
 .Nm xtc_svr_call_save ,
@@ -31,6 +32,8 @@
 .Fn xtc_svr_call_abortable "xtc_pid_t target" "const void *req" "size_t req_size" "void **out_reply" "size_t *out_size" "int64_t timeout_ns" "xtc_abort_token_t *tok"
 .Ft int
 .Fn xtc_svr_cast "xtc_pid_t target" "const void *msg" "size_t size"
+.Ft int
+.Fn xtc_svr_cast_dtor "xtc_pid_t target" "void *msg" "size_t size" "void (*dtor)(void *msg, void *ud)" "void *ud"
 .Ft int
 .Fn xtc_svr_reply "xtc_svr_call_t *call" "const void *reply" "size_t size"
 .Ft int
@@ -264,6 +267,49 @@ handled as for a timed-out
 .Pp
 .Fn xtc_svr_cast
 fires-and-forgets a message.  Returns immediately.
+.Pp
+.Fn xtc_svr_cast_dtor
+(2.8) is a cast that moves the caller's own buffer in and reports a
+cast no callback ever saw.
+.Fa msg
+must come from
+.Fn xtc_malloc ;
+on
+.Dv XTC_OK
+libxtc owns it, on any error the caller still does and
+.Fa dtor
+is not called.
+No copy is made:
+.Va handle_cast
+is called with
+.Fa msg
+itself
+.Po Va handle_info ,
+if
+.Va handle_cast
+is
+.Dv NULL ,
+gets the same bytes
+.Pc ,
+and libxtc frees it once the callback returns.
+If instead no callback is ever handed
+.Fa msg
+(the server exits, by a kill, a crash, or a stop, with the cast queued
+or received but not yet dispatched, or its loop is finalized), libxtc
+calls
+.Fn dtor msg ud
+in place of freeing it, exactly once, and
+.Fa dtor
+owns
+.Fa msg .
+The caller contract for
+.Fa dtor
+is
+.Xr xtc_proc 3 Ns 's
+for
+.Fn xtc_send_owned_dtor :
+any thread, no libxtc lock held, must not block, may call
+.Fn xtc_send .
 .Pp
 .Fn xtc_svr_continue ,
 called from within a callback

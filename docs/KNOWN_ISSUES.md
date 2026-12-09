@@ -6,6 +6,37 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.8): `xtc_send_owned_dtor` and `xtc_svr_cast_dtor` report an owned message nobody took
+
+davros report 42.  When a proc dies, libxtc frees every message left in
+its mailbox and save queue.  For an `xtc_send_owned` buffer that frees
+the buffer, and if the buffer carried ownership of something else (a
+reservation, a pointer to a heap object), that leaked, with no word to
+the sender or to the receiver's successor.  An `xtc_svr` server's
+at-exit hook could drain its mailbox, but a cast arrives in `xtc_svr`'s
+private frame, and a proc freed by loop finalization runs no hook at
+all.
+
+Two functions in the new `XTC_2.8` node answer it.
+`xtc_send_owned_dtor(to, buf, size, dtor, ud)` is `xtc_send_owned`
+whose payload goes to `dtor(buf, ud)`, exactly once, instead of being
+freed, whenever libxtc frees the message untaken: the target exits with
+it queued, its loop is finalized with it queued or in flight, or a
+delayed simulator delivery finds the target gone.  A receiver that
+takes it gets `buf` as usual and `dtor` never runs; a refused send
+leaves `buf` with the caller.  `xtc_svr_cast_dtor(target, msg, size,
+dtor, ud)` moves the caller's own `msg` in with no copy and no frame:
+`handle_cast` is called with `msg` itself, and `dtor(msg, ud)` runs if
+no callback was ever handed it, a cast in hand but not yet dispatched
+when the server exits included.  The destructor runs on whatever thread
+frees the message, with no libxtc lock held; it must not block, and it
+may call `xtc_send`.
+
+The rule for loop finalization, which the report asked to be written
+down: a proc freed by loop finalization runs no `xtc_proc_at_exit` hook,
+and its queued plain owned payloads are freed unread.  The destructor
+variants are the way to learn of them.
+
 ## FIXED (main, 2.1.14): a server's reply to a caller with a full mailbox was lost
 
 davros report 41.  `xtc_svr_reply`, `xtc_fsm_reply` and the

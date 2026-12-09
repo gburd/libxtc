@@ -18,6 +18,9 @@
  *	                              fails; the reply returns XTC_E_NOMEM
  *	                              and the slot is never signalled.
  *
+ *	Plus the reply to a caller at its mailbox cap (report 41) and
+ *	xtc_svr_cast_dtor's destructor (report 42), below.
+ *
  *	Gap (3) forces OOM via the allocator hook (__os_alloc_set_hook),
  *	the same mechanism test/m1/test_alloc.c and test/pbt/pbt_alloc.c
  *	use.  svr.c has no injection point, so the hook is the only way
@@ -406,11 +409,135 @@ test_reply_full_mailbox(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ================================================================
+ * xtc_svr_cast_dtor (davros report 42, the shape of its
+ * kvstore_queued_put_kill probe): a call parks the handler, three casts
+ * queue behind it, and the server is killed.  Each queued cast's
+ * destructor runs once with the caller's own pointer; a handled cast is
+ * handed to handle_cast unframed and its destructor never runs.
+ * ================================================================ */
+
+#define CD_N 4
+static void *g_cd_buf[CD_N];
+static int g_cd_dtor[CD_N], g_cd_handled[CD_N], g_cd_bad;
+static xtc_pid_t g_cd_srv;
+
+static void
+cd_dtor(void *msg, void *ud)
+{
+	int i = (int)(intptr_t)ud;
+
+	if (i < 0 || i >= CD_N || msg != g_cd_buf[i]) {
+		g_cd_bad++;
+		return;
+	}
+	g_cd_dtor[i]++;
+	xtc_free(msg);
+}
+
+static int
+cd_call(void *st, const void *req, size_t sz, xtc_svr_call_t *call)
+{
+	(void)st; (void)req; (void)sz;
+	(void)xtc_proc_sleep(200LL * 1000 * 1000);
+	(void)xtc_svr_reply(call, NULL, 0);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+cd_cast(void *st, const void *msg, size_t sz)
+{
+	int i;
+	(void)st;
+	for (i = 0; i < CD_N; i++)
+		if (msg == g_cd_buf[i] && sz == sizeof i &&
+		    memcmp(msg, &i, sizeof i) == 0)
+			g_cd_handled[i]++;
+	return XTC_SVR_CONTINUE;
+}
+
+static const xtc_svr_callbacks_t cd_cb = {
+	.size = sizeof(xtc_svr_callbacks_t),
+	.handle_call = cd_call, .handle_cast = cd_cast
+};
+
+static int
+cd_cast_one(int i)
+{
+	g_cd_buf[i] = xtc_malloc(sizeof i);
+	munit_assert_not_null(g_cd_buf[i]);
+	memcpy(g_cd_buf[i], &i, sizeof i);
+	return xtc_svr_cast_dtor(g_cd_srv, g_cd_buf[i], sizeof i, cd_dtor,
+	    (void *)(intptr_t)i);
+}
+
+/* Parks the handler in a call it never sees answered. */
+static void
+cd_caller(void *arg)
+{
+	void *rep = NULL;
+	size_t n = 0;
+	(void)arg;
+	(void)xtc_svr_call(g_cd_srv, "c", 1, &rep, &n, 1000LL * 1000 * 1000);
+	xtc_free(rep);
+}
+
+static void
+cd_driver(void *arg)
+{
+	xtc_loop_t *loop = arg;
+	int i;
+
+	/* Handled: cast 0, then a beat for the server to take it. */
+	munit_assert_int(cd_cast_one(0), ==, XTC_OK);
+	(void)xtc_proc_sleep(20LL * 1000 * 1000);
+	munit_assert_int(xtc_proc_spawn(loop, cd_caller, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	(void)xtc_proc_sleep(20LL * 1000 * 1000);   /* the handler parks */
+	for (i = 1; i < CD_N; i++)
+		munit_assert_int(cd_cast_one(i), ==, XTC_OK);
+	munit_assert_int(xtc_svr_cast_dtor(g_cd_srv, NULL, 0, cd_dtor, NULL),
+	    ==, XTC_E_INVAL);
+	(void)xtc_exit_pid(g_cd_srv, 1);
+}
+
+static MunitResult
+test_cast_dtor_kill(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	xtc_svr_t *svr;
+	int i;
+	(void)p; (void)d;
+
+	memset(g_cd_buf, 0, sizeof g_cd_buf);
+	memset(g_cd_dtor, 0, sizeof g_cd_dtor);
+	memset(g_cd_handled, 0, sizeof g_cd_handled);
+	g_cd_bad = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_start(loop, &cd_cb, NULL, NULL, &svr), ==,
+	    XTC_OK);
+	g_cd_srv = xtc_svr_pid(svr);
+	munit_assert_int(xtc_proc_spawn(loop, cd_driver, loop, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_join(svr, 1000LL * 1000 * 1000), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_cd_bad, ==, 0);
+	munit_assert_int(g_cd_handled[0], ==, 1);
+	munit_assert_int(g_cd_dtor[0], ==, 0);
+	for (i = 1; i < CD_N; i++) {
+		munit_assert_int(g_cd_handled[i], ==, 0);
+		munit_assert_int(g_cd_dtor[i], ==, 1);
+	}
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/call_after_stop",   test_call_after_stop,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reply_when_stopped", test_reply_when_stopped, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/oom_reply",         test_oom_reply,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reply_full_mailbox", test_reply_full_mailbox, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cast_dtor_kill",    test_cast_dtor_kill,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m10.5/svr_edge", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

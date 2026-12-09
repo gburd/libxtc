@@ -25,6 +25,11 @@
  *                      intact and pointer-identical.
  *   owned_drop_on_exit queued owned buffers are freed when the receiver
  *                      exits unread (no leak under the auditor).
+ *   dtor_*             xtc_send_owned_dtor (2.8, davros report 42): the
+ *                      destructor runs once, with the sender's buf and ud,
+ *                      for a message queued at a kill or at loop
+ *                      finalization; never for a received message or a
+ *                      refused send (the caller keeps buf).
  */
 
 #include "munit.h"
@@ -421,12 +426,172 @@ test_owned_drop_on_exit(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- dtor_* ---------------------------------------------------------- */
+
+#define DT_N 3
+static void *g_dt_buf[DT_N];
+static int g_dt_seen[DT_N];   /* destructor runs per buffer */
+static int g_dt_bad;          /* a destructor got a buffer or ud not sent */
+static int g_dt_rc[DT_N + 1];
+static int g_dt_got;
+static xtc_pid_t g_dt_rx;
+
+static void
+dt_dtor(void *buf, void *ud)
+{
+	int i = (int)(intptr_t)ud;
+
+	if (i < 0 || i >= DT_N || buf != g_dt_buf[i]) {
+		g_dt_bad++;
+		return;
+	}
+	g_dt_seen[i]++;
+	xtc_free(buf);
+}
+
+static void
+dt_reset(void)
+{
+	memset(g_dt_buf, 0, sizeof g_dt_buf);
+	memset(g_dt_seen, 0, sizeof g_dt_seen);
+	memset(g_dt_rc, 0, sizeof g_dt_rc);
+	g_dt_bad = 0;
+	g_dt_got = 0;
+}
+
+/* Send DT_N dtor messages to g_dt_rx, recording each send's code. */
+static void
+dt_send_n(void)
+{
+	int i;
+
+	for (i = 0; i < DT_N; i++) {
+		g_dt_buf[i] = xtc_malloc(64);
+		munit_assert_not_null(g_dt_buf[i]);
+		g_dt_rc[i] = xtc_send_owned_dtor(g_dt_rx, g_dt_buf[i], 64,
+		    dt_dtor, (void *)(intptr_t)i);
+	}
+}
+
+/* A receiver that sleeps until it is killed. */
+static void
+dt_sleeper(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(10LL * 1000 * 1000 * 1000);
+}
+
+static void
+dt_kill_tx(void *arg)
+{
+	(void)arg;
+	dt_send_n();
+	(void)xtc_exit_pid(g_dt_rx, 1);
+}
+
+static MunitResult
+test_dtor_killed(const MunitParameter p[], void *d)
+{
+	int i;
+	(void)p; (void)d;
+	dt_reset();
+	run2(dt_sleeper, NULL, dt_kill_tx, NULL, &g_dt_rx);
+	for (i = 0; i < DT_N; i++) {
+		munit_assert_int(g_dt_rc[i], ==, XTC_OK);
+		munit_assert_int(g_dt_seen[i], ==, 1);
+	}
+	munit_assert_int(g_dt_bad, ==, 0);
+	return MUNIT_OK;
+}
+
+static void
+dt_receiver(void *arg)
+{
+	void *m;
+	size_t n;
+	int i;
+	(void)arg;
+	for (i = 0; i < DT_N; i++)
+		if (xtc_recv(&m, &n, 2000000000LL) == XTC_OK) {
+			g_dt_got += (m == g_dt_buf[i] && n == 64);
+			xtc_free(m);
+		}
+}
+
+static void
+dt_plain_tx(void *arg)
+{
+	(void)arg;
+	dt_send_n();
+}
+
+static MunitResult
+test_dtor_received(const MunitParameter p[], void *d)
+{
+	int i;
+	(void)p; (void)d;
+	dt_reset();
+	run2(dt_receiver, NULL, dt_plain_tx, NULL, &g_dt_rx);
+	munit_assert_int(g_dt_got, ==, DT_N);
+	for (i = 0; i < DT_N; i++) {
+		munit_assert_int(g_dt_rc[i], ==, XTC_OK);
+		munit_assert_int(g_dt_seen[i], ==, 0);
+	}
+	munit_assert_int(g_dt_bad, ==, 0);
+	return MUNIT_OK;
+}
+
+/* mailbox_cap 2: the third send is refused, its buffer stays ours. */
+static void
+dt_cap_tx(void *arg)
+{
+	(void)arg;
+	dt_send_n();
+	g_dt_rc[DT_N] = xtc_send_owned_dtor(g_dt_rx, NULL, 0, dt_dtor, NULL);
+	(void)xtc_loop_stop(g_loop);   /* the sleeper stays on the loop */
+}
+
+static MunitResult
+test_dtor_refused(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
+	(void)p; (void)d;
+	dt_reset();
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	g_loop = loop;
+	po.mailbox_cap = 2;
+	munit_assert_int(xtc_proc_spawn(loop, dt_sleeper, NULL, &po,
+	    &g_dt_rx), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, dt_cap_tx, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(g_dt_rc[0], ==, XTC_OK);
+	munit_assert_int(g_dt_rc[1], ==, XTC_OK);
+	munit_assert_int(g_dt_rc[2], ==, XTC_E_AGAIN);
+	munit_assert_int(g_dt_rc[DT_N], ==, XTC_E_INVAL); /* NULL buf */
+	/* Refused: not the destructor's, still the caller's to free. */
+	munit_assert_int(g_dt_seen[2], ==, 0);
+	xtc_free(g_dt_buf[2]);
+	g_dt_buf[2] = NULL;
+	/* The loop is finalized with the sleeper still on it: the two
+	 * queued messages go to their destructor. */
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_dt_seen[0], ==, 1);
+	munit_assert_int(g_dt_seen[1], ==, 1);
+	munit_assert_int(g_dt_bad, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/owned_identity", test_owned_identity, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/owned_error_keeps", test_owned_error_keeps, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/large_send_one_copy", test_large_send_one_copy, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/owned_crossthread", test_owned_crossthread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/owned_drop_on_exit", test_owned_drop_on_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/dtor_killed", test_dtor_killed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/dtor_received", test_dtor_received, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/dtor_refused_and_fini", test_dtor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {
