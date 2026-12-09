@@ -111,6 +111,7 @@ typedef struct xtc_svr_opts {
  * PUBLIC: int       xtc_svr_call __P((xtc_pid_t, const void *, size_t, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_svr_call_abortable __P((xtc_pid_t, const void *, size_t, void **, size_t *, int64_t, xtc_abort_token_t *));
  * PUBLIC: int       xtc_svr_cast __P((xtc_pid_t, const void *, size_t));
+ * PUBLIC: int       xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
  * PUBLIC: int       xtc_svr_reply __P((xtc_svr_call_t *, const void *, size_t));
  * PUBLIC: int       xtc_svr_continue __P((void *));
  * PUBLIC: xtc_svr_call_t *xtc_svr_call_save __P((const xtc_svr_call_t *));
@@ -172,6 +173,26 @@ XTC_API int xtc_svr_call_abortable(xtc_pid_t target,
 /* Fire-and-forget: send `msg` to the server.  Server's handle_cast
  * (if non-NULL) will see it; if NULL, falls through to handle_info. */
 XTC_API int xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size);
+
+/*
+ * A cast that hands the server the caller's own buffer and reports a cast
+ * no callback ever saw (2.8, davros report 42).  `msg` must come from
+ * libxtc's allocator (xtc_malloc); on XTC_OK libxtc owns it, on ANY error
+ * the caller still does and dtor is NOT called.  No copy is made:
+ * handle_cast(state, msg, size) is called with msg itself (handle_info,
+ * if handle_cast is NULL, gets the same bytes, with no frame), and libxtc
+ * frees msg with xtc_free once the callback returns.  If instead no
+ * callback is ever handed msg -- the server exits (a kill, a crash, a
+ * stop) with the cast in its mailbox, or in hand before dispatch, or its
+ * loop is finalized, or a delayed delivery finds it gone -- libxtc calls
+ * dtor(msg, ud) in place of freeing msg, exactly once, and dtor owns msg
+ * (free it with xtc_free).  The same caller contract as
+ * xtc_send_owned_dtor: dtor runs on whatever thread frees the message,
+ * with no libxtc lock held, must not block, and may call xtc_send.  Codes
+ * as xtc_svr_cast; XTC_E_INVAL also for a NULL msg or dtor.
+ */
+XTC_API int xtc_svr_cast_dtor(xtc_pid_t target, void *msg, size_t size,
+                              void (*dtor)(void *msg, void *ud), void *ud);
 
 /* From inside handle_call, send the reply and release the call.
  * Each call must be replied exactly once.  The reply to an in-process

@@ -28,6 +28,10 @@
  *	  byte 0:    'X'
  *	  bytes 1..: user payload
  *
+ *	An xtc_svr_cast_dtor cast has no frame: the message is the caller's
+ *	buffer, marked a cast by the envelope (__xtc_send_cast_dtor), and the
+ *	server's receive (__xtc_recv_dtor) takes its destructor with it.
+ *
  *	Anything else (kind byte not 'C'/'X') is delivered to
  *	handle_info verbatim.
  */
@@ -77,6 +81,10 @@ struct xtc_svr {
 	int                   cont_pending;
 	void                 *cont_arg;
 	void                 *inflight;   /* message being dispatched */
+	/* Its destructor (xtc_svr_cast_dtor, xtc_send_owned_dtor) until a
+	 * callback is handed the message; NULL from then on. */
+	void (*inflight_dtor)(void *msg, void *ud);
+	void                 *inflight_ud;
 	/* wait_init (2.2): the server signals `started` after init, with
 	 * init's code in init_rc.  NULL when nobody waits. */
 	xtc_notify_t *started;
@@ -259,16 +267,29 @@ __svr_release(struct xtc_svr *s)
 		__svr_free(s);
 }
 
+/* Free the message the server is done with.  One no callback was handed
+ * goes to its destructor instead, if it has one. */
+static void
+__svr_msg_free(struct xtc_svr *s, void *msg)
+{
+	void (*fn)(void *, void *) = s->inflight_dtor;
+
+	s->inflight = NULL;
+	s->inflight_dtor = NULL;
+	if (fn != NULL)
+		fn(msg, s->inflight_ud);
+	else
+		__os_free(msg);
+}
+
 static void
 __svr_exited(void *arg)
 {
 	struct xtc_svr *s = arg;
 	if (__svr_cur == s)
 		__svr_cur = NULL;
-	if (s->inflight != NULL) {
-		__os_free(s->inflight);
-		s->inflight = NULL;
-	}
+	if (s->inflight != NULL)
+		__svr_msg_free(s, s->inflight);
 	xtc_atomic_store_i32(&s->alive, 0, xtc_mo_release);
 	__svr_slots_gone(xtc_atomic_pid_load(&s->pid));
 	/* Killed before init returned: a waiting xtc_svr_start fails. */
@@ -384,11 +405,19 @@ __svr_entry(void *arg)
 		int    rc;
 		int    cont = XTC_SVR_CONTINUE;
 		uint8_t kind;
+		struct __xtc_dtor_take dt;
 
-		rc = xtc_recv(&msg, &size, 100LL * 1000 * 1000);
+		rc = __xtc_recv_dtor(&msg, &size, &dt, 100LL * 1000 * 1000);
 		if (rc == XTC_E_AGAIN) continue;
 		if (rc != XTC_OK) break;
-		if (size == 0) { __os_free(msg); continue; }
+		/* In hand from here: an exit frees it (__svr_exited). */
+		s->inflight = msg;
+		s->inflight_dtor = dt.fn;
+		s->inflight_ud = dt.ud;
+		if (size == 0 && !dt.cast) {
+			__svr_msg_free(s, msg);
+			continue;
+		}
 
 		/* Buggify: under DST, occasionally YIELD after receiving a
 		 * message but before dispatching it -- the message is already
@@ -402,18 +431,28 @@ __svr_entry(void *arg)
 		    xtc_sim_fault(200))
 			xtc_yield();
 
-		kind = ((uint8_t *)msg)[0];
-		s->inflight = msg;
+		kind = dt.cast ? 'X' : ((uint8_t *)msg)[0];
 
 		/* Internal stop-kick: a single 'S' byte sent by xtc_svr_stop
 		 * to wake us from the recv-poll.  Don't dispatch. */
 		if (size == 1 && kind == 'S') {
-			s->inflight = NULL;
-			__os_free(msg);
+			__svr_msg_free(s, msg);
 			continue;
 		}
 
-		if (kind == 'C') {
+		if (dt.cast) {
+			/* An xtc_svr_cast_dtor: the caller's bytes, unframed.
+			 * Handed to a callback, it is no longer the
+			 * destructor's. */
+			__svr_cur = s;
+			if (s->cb.handle_cast != NULL) {
+				s->inflight_dtor = NULL;
+				cont = s->cb.handle_cast(s->state, msg, size);
+			} else if (s->cb.handle_info != NULL) {
+				s->inflight_dtor = NULL;
+				cont = s->cb.handle_info(s->state, msg, size);
+			}
+		} else if (kind == 'C') {
 			/* Call: byte 1 is the routing tag.
 			 *   's' = slot routing  (bytes 2..9 = slot id,     payload at +10)
 			 *   'p' = pid  routing  (bytes 2.. = xtc_pid_t, then the
@@ -435,11 +474,11 @@ __svr_entry(void *arg)
 				hdr = SVR_PCALL_HDR;
 			} else {
 				/* Malformed call.  Skip. */
-				s->inflight = NULL;
-				__os_free(msg);
+				__svr_msg_free(s, msg);
 				continue;
 			}
 			if (s->cb.handle_call != NULL) {
+				s->inflight_dtor = NULL;
 				cont = s->cb.handle_call(s->state,
 				    (uint8_t *)msg + hdr, size - hdr, &call);
 			} else {
@@ -449,24 +488,26 @@ __svr_entry(void *arg)
 		} else if (kind == 'X') {
 			__svr_cur = s;
 			if (s->cb.handle_cast != NULL) {
+				s->inflight_dtor = NULL;
 				cont = s->cb.handle_cast(s->state,
 				    (uint8_t *)msg + 1, size - 1);
 			} else if (s->cb.handle_info != NULL) {
+				s->inflight_dtor = NULL;
 				cont = s->cb.handle_info(s->state, msg, size);
 			}
 		} else {
 			__svr_cur = s;
-			if (s->cb.handle_info != NULL)
+			if (s->cb.handle_info != NULL) {
+				s->inflight_dtor = NULL;
 				cont = s->cb.handle_info(s->state, msg, size);
-			else if (s->child &&
+			} else if (s->child &&
 			    size == sizeof XTC_APP_SHUTDOWN_MSG &&
 			    memcmp(msg, XTC_APP_SHUTDOWN_MSG, size) == 0)
 				cont = XTC_SVR_STOP; /* a drain, unhandled */
 		}
 
 		__svr_cur = NULL;
-		s->inflight = NULL;
-		__os_free(msg);
+		__svr_msg_free(s, msg);
 		if (cont == XTC_SVR_STOP) break;
 		__svr_run_continue(s);   /* a handler may have armed a continuation */
 	}
@@ -816,6 +857,23 @@ xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size)
 	if (rc != XTC_OK)
 		__os_free(buf);
 	return rc;
+}
+
+/* PUBLIC: int xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *)); */
+/*
+ * xtc_svr_cast that moves the caller's own buffer in and reports a cast
+ * no callback ever saw (report 42).  No 'X' frame: the envelope marks
+ * the message a cast, so handle_cast gets msg itself and the destructor
+ * gets the caller's pointer, not a copy.  The server owns the destructor
+ * from its receive until it hands msg to a callback (s->inflight_dtor),
+ * and __env_free owns it before that, so every way the cast can die
+ * unseen runs it exactly once.
+ */
+int
+xtc_svr_cast_dtor(xtc_pid_t target, void *msg, size_t size,
+    void (*dtor)(void *msg, void *ud), void *ud)
+{
+	return __xtc_send_cast_dtor(target, msg, size, dtor, ud, 1);
 }
 
 /* PUBLIC: int xtc_svr_continue __P((void *)); */

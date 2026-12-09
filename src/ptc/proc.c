@@ -134,6 +134,7 @@ struct envelope {
 #define ENV_F_FD 16u             /* fd is a live descriptor this envelope owns */
 #define ENV_F_FDSOCK 32u         /* that descriptor is a socket (Windows close) */
 #define ENV_F_DTOR 64u           /* data[] holds the env_dtor for ext */
+#define ENV_F_CAST 128u          /* an xtc_svr_cast_dtor message (with DTOR) */
 #define ENV_TRAIL_OFF(n)  (((n) + 15) & ~(size_t)15)
 
 /*
@@ -380,6 +381,21 @@ __env_dtor_run(struct envelope *e)
 
 	memcpy(&d, e->data, sizeof d);
 	d.fn(e->ext, d.ud);
+}
+
+/* A receive that owns the destructor takes it with the message. */
+static void
+__env_dtor_take(struct envelope *e, struct __xtc_dtor_take *t)
+{
+	struct env_dtor d;
+
+	if ((e->flags & ENV_F_DTOR) == 0)
+		return;
+	memcpy(&d, e->data, sizeof d);
+	t->fn = d.fn;
+	t->ud = d.ud;
+	t->cast = (e->flags & ENV_F_CAST) != 0;
+	e->flags &= ~(ENV_F_DTOR | ENV_F_CAST);
 }
 
 /* Free an envelope and the payload it still owns (ext).  A descriptor no
@@ -3351,6 +3367,7 @@ struct env_fd {
 	int sock;
 	void (*dtor)(void *buf, void *ud);
 	void *ud;
+	int cast;                   /* with dtor: an xtc_svr_cast_dtor */
 };
 
 static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *, int,
@@ -3406,6 +3423,7 @@ __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock)
 	a.sock = fd_sock;
 	a.dtor = NULL;
 	a.ud = NULL;
+	a.cast = 0;
 	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
 }
 
@@ -3424,6 +3442,14 @@ int
 xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
     void (*dtor)(void *buf, void *ud), void *ud)
 {
+	return __xtc_send_cast_dtor(to, buf, size, dtor, ud, 0);
+}
+
+/* See proc_int.h. */
+int
+__xtc_send_cast_dtor(xtc_pid_t to, void *buf, size_t size,
+    void (*dtor)(void *buf, void *ud), void *ud, int cast)
+{
 	struct env_fd a;
 
 	if (buf == NULL || dtor == NULL)
@@ -3432,6 +3458,7 @@ xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
 	a.sock = 0;
 	a.dtor = dtor;
 	a.ud = ud;
+	a.cast = cast;
 	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
 }
 
@@ -3778,6 +3805,8 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 				struct env_dtor d = { efd->dtor, efd->ud };
 				memcpy(e->data, &d, sizeof d);
 				e->flags |= ENV_F_DTOR;
+				if (efd->cast)
+					e->flags |= ENV_F_CAST;
 			}
 		}
 	} else if (size > ENV_POOL_PAYLOAD) {
@@ -4235,6 +4264,9 @@ struct __recv_opt {
 	 * is the whole of the ownership rule: a receive that leaves this NULL
 	 * closes it.  -1 when the message carried none. */
 	int *out_fd;
+	/* An xtc_svr server's receive: told the taken message's destructor
+	 * and cast bit (ENV_F_DTOR, ENV_F_CAST), which it then owns. */
+	struct __xtc_dtor_take *out_dtor;
 };
 
 /*
@@ -4573,6 +4605,8 @@ deliver:
 			*o->out_sys = (e->flags & ENV_F_SYS) != 0;
 		if (o != NULL && o->out_from != NULL)
 			*o->out_from = e->from;
+		if (o != NULL && o->out_dtor != NULL)
+			__env_dtor_take(e, o->out_dtor);
 		/* Hand a carried descriptor to a receive that can own it, by
 		 * detaching it from the envelope so the __env_free below does
 		 * NOT close it.  Any other receive leaves out_fd NULL and the
@@ -4645,6 +4679,19 @@ __xtc_recv_match_flag(__xtc_match_flag_fn fn, void *u, void **out,
 	if (fn == NULL)
 		return XTC_E_INVAL;
 	return __do_recv(NULL, u, &o, out, out_size, timeout_ns);
+}
+
+/* See proc_int.h. */
+int
+__xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
+    int64_t timeout_ns)
+{
+	struct __recv_opt o = { .out_dtor = t };
+
+	if (t == NULL)
+		return XTC_E_INVAL;
+	memset(t, 0, sizeof *t);
+	return __do_recv(__match_first, NULL, &o, out, out_size, timeout_ns);
 }
 
 /* See proc_int.h. */

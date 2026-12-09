@@ -89,6 +89,25 @@ int __xtc_recv_match_flag(__xtc_match_flag_fn fn, void *u, void **out,
 int __xtc_recv_sys(void **out, size_t *out_size, int *out_sys,
     int64_t timeout_ns);
 
+/*
+ * xtc_svr_cast_dtor's send and its server's receive (report 42).  cast 1
+ * marks the message as a cast, a bit no public send sets, so a server
+ * never takes an ordinary message for one.  __xtc_recv_dtor is xtc_recv
+ * that also hands over the taken message's destructor (fn NULL for a
+ * message sent without one); the receiver then owns it, and runs it if
+ * it never dispatches the message.  Codes as xtc_send_owned_dtor and
+ * xtc_recv; XTC_E_INVAL for a NULL t.
+ */
+struct __xtc_dtor_take {
+	void (*fn)(void *buf, void *ud);
+	void *ud;
+	int cast;
+};
+int __xtc_send_cast_dtor(xtc_pid_t to, void *buf, size_t size,
+    void (*dtor)(void *buf, void *ud), void *ud, int cast);
+int __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
+    int64_t timeout_ns);
+
 /* xtc_exit_pid_deadline resolved in `owner`'s table only, so an equal pid
  * on another loop is never signalled.  owner must be non-NULL and alive
  * (not finalized) for the call; XTC_E_INVAL if NULL. */

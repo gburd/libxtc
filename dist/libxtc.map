@@ -276,4 +276,5 @@ XTC_2.7 {
 XTC_2.8 {
 	global:
 		xtc_send_owned_dtor;
+		xtc_svr_cast_dtor;
 } XTC_2.7;
