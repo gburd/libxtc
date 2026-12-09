@@ -169,6 +169,11 @@ test_sim_sqlxtc_evict   4          1   rngseed: a setup-time RAND draw took the 
 # outcomes (a served call and a refused one), so it proves the race
 # happened rather than that the stop landed clear of every call.
 test_sim_svr_stop_race  1          1   bug160 SVR_STOP_LOSTREPLY: a call racing xtc_svr_stop must either reply or error, never apply its update and lose its reply
+# bug 229 REPLYCAP (davros report 41) -- offset 0, count 1 (seed 1) fails on
+# the planted build ("a call was never answered (6 clients still waiting
+# after 8000 ms, 2 add_child replies lost)") and passes clean.  Fixed by
+# "Never refuse a library reply to a waiting in-proc caller".
+test_sim_svr_full       0          1   bug229 REPLYCAP: an svr/fsm/add_child reply to a caller at its mailbox cap is never lost
 # p168/sbconv2 (the row log's durability, phase b).  Each seed FAILS on its
 # planted build and passes clean (seeds 1..8 pass clean on every tier):
 #   bug88 FLUSHBND (the flush boundary ignores commits in flight): seed 7,

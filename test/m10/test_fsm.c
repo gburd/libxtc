@@ -785,6 +785,99 @@ test_fsm_wait_init(const MunitParameter p[], void *data)
 	return MUNIT_OK;
 }
 
+/*
+ * The reply to an in-proc caller whose mailbox is full (davros report
+ * 41), as for xtc_svr: the caller has mailbox_cap 8, a filler fills it
+ * while the machine's event() sleeps, and the reply must still arrive.
+ * Through v2026.12.07 xtc_fsm_reply was refused and the call timed out
+ * with XTC_E_AGAIN.
+ */
+struct ffull {
+	xtc_pid_t fsm_pid;
+	xtc_loop_t *loop;
+	xtc_pid_t caller;
+	int reply_rc;
+	int call_rc;
+	int value;
+};
+
+static struct ffull g_ffull;
+
+static xtc_fsm_result_t
+ffull_event(void *st, int state, const void *msg, size_t len,
+    xtc_fsm_call_t *call)
+{
+	xtc_fsm_result_t r = { XTC_FSM_KEEP, 0, 0 };
+	int v = 7;
+	(void)st;
+	(void)state;
+	(void)msg;
+	(void)len;
+	if (call == NULL)
+		return r;
+	(void)xtc_proc_sleep(50LL * 1000 * 1000);
+	g_ffull.reply_rc = xtc_fsm_reply(call, &v, sizeof v);
+	(void)xtc_exit_self(0);
+	return r;
+}
+
+static void
+ffull_filler(void *arg)
+{
+	char b = 'x';
+	int i;
+	(void)arg;
+	for (i = 0; i < 64; i++)
+		(void)xtc_send(g_ffull.caller, &b, 1);
+}
+
+static void
+ffull_caller(void *arg)
+{
+	void *rep = NULL, *m;
+	size_t sz = 0;
+	(void)arg;
+	g_ffull.caller = xtc_self();
+	munit_assert_int(xtc_proc_spawn(g_ffull.loop, ffull_filler, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	g_ffull.call_rc = xtc_fsm_call(g_ffull.fsm_pid, "q", 1, &rep, &sz,
+	    2000LL * 1000 * 1000);
+	if (g_ffull.call_rc == XTC_OK && sz == sizeof g_ffull.value)
+		memcpy(&g_ffull.value, rep, sizeof g_ffull.value);
+	xtc_free(rep);
+	while (xtc_recv(&m, &sz, 0) == XTC_OK)
+		xtc_free(m);
+}
+
+static MunitResult
+test_fsm_reply_full_mailbox(const MunitParameter p[], void *data)
+{
+	xtc_loop_t *loop;
+	xtc_fsm_t *fsm;
+	xtc_fsm_callbacks_t cb = XTC_FSM_CALLBACKS_INIT;
+	xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
+	(void)p;
+	(void)data;
+	memset(&g_ffull, 0, sizeof g_ffull);
+	g_ffull.reply_rc = g_ffull.call_rc = 0xDEAD;
+	cb.event = ffull_event;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	g_ffull.loop = loop;
+	munit_assert_int(xtc_fsm_start(loop, &cb, NULL, 0, NULL, &fsm), ==,
+	    XTC_OK);
+	g_ffull.fsm_pid = xtc_fsm_pid(fsm);
+	po.mailbox_cap = 8;
+	munit_assert_int(xtc_proc_spawn(loop, ffull_caller, NULL, &po, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(g_ffull.reply_rc, ==, XTC_OK);
+	munit_assert_int(g_ffull.call_rc, ==, XTC_OK);
+	munit_assert_int(g_ffull.value, ==, 7);
+	munit_assert_int(xtc_fsm_join(fsm, 1000LL * 1000 * 1000), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/fsm_basic", test_fsm_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_state_timeout", test_fsm_state_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -798,6 +891,8 @@ static MunitTest tests[] = {
 	{ "/fsm_call_machine_stops", test_fsm_call_machine_stops, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_wait_init", test_fsm_wait_init, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fsm_reply_full_mailbox", test_fsm_reply_full_mailbox, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
