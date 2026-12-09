@@ -913,4 +913,13 @@
  */
 #define XTC_DST_BUG_SECT_NEWEST_PRE 220
 
+/*
+ * 229 REPLYCAP: the reply of xtc_svr_reply, xtc_fsm_reply and the
+ * supervisor's add_child to a waiting in-proc caller obeys the caller's
+ * mailbox_cap and the spurious-full buggify again, so a refused reply is
+ * lost and a caller with timeout -1 waits forever on a live server
+ * (davros report 41; test_sim_svr_full: "a call was never answered").
+ */
+#define XTC_DST_BUG_REPLYCAP 229
+
 #endif /* XTC_DST_INJECT_H */

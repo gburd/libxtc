@@ -646,7 +646,7 @@ xtc_fsm_reply(xtc_fsm_call_t *call, const void *reply, size_t size)
 	if (size > 0) memcpy(buf, reply, size);
 	memcpy(buf + size, &call->reply_tag, 4);   /* trailer: see fsm_call */
 	memcpy(buf + size + 4, FSM_REPLY_MAGIC, sizeof FSM_REPLY_MAGIC);
-	rc = xtc_send_owned(call->reply_pid, buf, msg_size);
+	rc = __xtc_send_reply_owned(call->reply_pid, buf, msg_size);
 	if (rc != XTC_OK)
 		__os_free(buf);
 	call->replied = 1;
