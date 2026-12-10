@@ -14,7 +14,7 @@
  *            __xtc_recovery_prep, __xtc_recovery_ctx,
  *            __xtc_recovery_result -- the ONLY
  *            internal symbols a PUBLIC macro in an installed header
- *            (xtc_proc_recovery_arm() in src/inc/xtc_proc.h) expands
+ *            (xtc_proc_recovery_arm() in src/inc/xtc_recovery.h) expands
  *            to, so they must stay callable from inlined consumer
  *            code.  (POSIX uses __xtc_proc_recovery_slot via
  *            sigsetjmp, and __xtc_recovery_landed on both platforms;

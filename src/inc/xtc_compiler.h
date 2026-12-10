@@ -11,7 +11,8 @@
  *	alignment, thread-local storage, the spin-wait hint, and bit
  *	scans.  One spelling for gcc, clang, MSVC and other C11 compilers,
  *	so neither the library nor a consumer writes a raw __builtin_* /
- *	__attribute__ / __declspec.  Included by xtc.h.  See xtc_atomic(3).
+ *	__attribute__ / __declspec.  Included by xtc_base.h.  See
+ *	xtc_atomic(3).
  *
  *	C only: in a C++ translation unit this header declares nothing (no
  *	installed header uses these directives in code a C++ unit sees).

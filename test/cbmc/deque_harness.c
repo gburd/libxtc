@@ -31,9 +31,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* deque.h needs only XTC_OK / XTC_E_AGAIN from xtc.h; suppress the real
- * xtc.h (does not parse standalone under CBMC) via its include guard. */
-#define XTC_H 1
+/* deque.h needs only XTC_OK / XTC_E_AGAIN from xtc_base.h; suppress the real
+ * xtc_base.h (does not parse standalone under CBMC) via its include guard. */
+#define XTC_BASE_H 1
 enum { XTC_OK = 0, XTC_E_AGAIN = -5 };
 
 /* Small capacity: capacity-agnostic algorithm, tractable state space. */

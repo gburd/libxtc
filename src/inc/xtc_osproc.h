@@ -85,7 +85,7 @@
 
 #include "xtc_export.h"
 
-#include "xtc.h"
+#include "xtc_base.h"
 
 #include <stdint.h>
 

@@ -31,7 +31,7 @@
 
 #include <stddef.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -253,9 +253,16 @@ that function as changed.  Measured at this change: v2026.12.03 to the
 2.7 tree reports status 4, with 0 functions and 0 variables removed, 2
 added, and 1 changed.
 
-2.7 to 2.8 changes no public type and adds two functions in the
-`XTC_2.8` node (`xtc_send_owned_dtor` and `xtc_svr_cast_dtor`, the
-owned-message destructors).
+2.7 to 2.8 adds two functions in the `XTC_2.8` node
+(`xtc_send_owned_dtor` and `xtc_svr_cast_dtor`, the owned-message
+destructors) and two installed headers, `xtc_base.h` and
+`xtc_recovery.h` (the umbrella split, KNOWN_ISSUES `## CHANGED (2.8)`).
+`xtc_recovery_buf_t` changes from a typedef of `sigjmp_buf` to an
+opaque struct, which a program can only point to.  That is a source
+change for a program that used the type as a `sigjmp_buf`, and none in
+the shared library: the struct libxtc defines around the buffer has
+its size and alignment, and libabigail reports no change from 2.7
+(status 0, one change filtered out as harmless).
 
 From 2.7 that zero `contended_ns` means the window's default, which is
 on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or
@@ -335,6 +342,14 @@ comment:
 - **experimental** -- may change, or be removed, in any minor release.
   Use it, pin the minor, and read the release notes.
 
+The umbrella `xtc.h` is stable and includes every stable header (2.8).
+It includes the experimental ones only when the program defines
+`XTC_EXPERIMENTAL` before it, so a program depends on the experimental
+tier only by naming a header in it or by asking for all of them.
+Including any header alone, without `xtc.h`, stays supported: each one
+includes what it needs.  `test/dist/test_umbrella.sh` (in `make check`)
+holds `xtc.h` to the tags.
+
 `test/dist/test_stability_tiers.sh` (in `make check`) fails if a header
 has no tier or more than one, and if the table below is out of date with
 the headers; it regenerates the table with `XTC_TIERS_UPDATE=1`.
@@ -367,6 +382,7 @@ stable.
 | `xtc_app.h` | stable |
 | `xtc_async.h` | stable |
 | `xtc_atomic.h` | stable |
+| `xtc_base.h` | stable |
 | `xtc_batch.h` | experimental |
 | `xtc_bdev.h` | stable |
 | `xtc_blocking.h` | stable |
@@ -408,6 +424,7 @@ stable.
 | `xtc_prob.h` | stable |
 | `xtc_proc.h` | stable |
 | `xtc_rcu.h` | stable |
+| `xtc_recovery.h` | stable |
 | `xtc_reg.h` | stable |
 | `xtc_res.h` | stable |
 | `xtc_runtime.h` | stable |
@@ -527,7 +544,8 @@ What you can query today, from the public API:
 
 - `xtc_version_string()` / the `XTC_VERSION_*` macros -- the version.
 - `xtc_runtime_info()` -- loop count, CPU counts, NUMA node count.
-- The installed `xtc_version.h` (included by `xtc.h`): the version,
+- The installed `xtc_version.h` (included by `xtc_base.h`, and so by
+  every header): the version,
   the `XTC_TLS_BACKEND_*` and `XTC_IO_BACKEND_*` the build selected, and
   `XTC_HAVE_UCONTEXT`.  `XTC_TLS_ENABLED` (`xtc_tls.h`) follows from
   the TLS backend.

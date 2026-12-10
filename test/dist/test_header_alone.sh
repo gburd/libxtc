@@ -8,18 +8,13 @@
 # compiles each header in LIB_HDRS_PUBLIC (dist/Makefile.in) alone, as C,
 # with gcc and clang where present, -Wall -Wextra -Wpedantic -Werror:
 #
-#   gnu11                              every header must compile
-#   c11 -D_POSIX_C_SOURCE=200809L      every header must compile
-#   c11 (strict ISO C, no POSIX)       every header must compile except
-#                                      those in STRICT_ALLOW below
+#   gnu11
+#   c11 -D_POSIX_C_SOURCE=200809L
+#   c11 (strict ISO C, no POSIX)
 #
-# STRICT_ALLOW is the set that reaches sigjmp_buf (POSIX, not ISO C)
-# through xtc_proc.h's recovery-frame API.  It goes away when that API
-# moves to its own header (API plan B5); until then the list is exact:
-# a header that fails and is not on it fails the gate, and so does one
-# on it that compiles, so the list cannot go stale.  Where xtc_proc.h
-# itself compiles under strict c11 (the C library exposes sigjmp_buf, as
-# illumos does), the allowed set is empty instead.
+# Every header must compile in every mode.  Strict c11 holds since the
+# recovery frame became opaque (2.8): no installed header names a POSIX
+# type, so a consumer needs a feature macro only for the calls it makes.
 #
 # The C++ side (each header alone with g++ and clang++) is
 # test/dist/test_header_cxx.sh.
@@ -28,10 +23,6 @@ set -eu
 INC="$XTC_SRC_DIR/src/inc"
 LC_ALL=C
 export LC_ALL
-STRICT_ALLOW="xtc_alloc_audit.h xtc_app.h xtc_fsm.h xtc_inspect.h
-xtc_launch.h xtc_orc.h xtc_pg.h xtc_proc.h xtc_reg.h xtc_slab.h xtc_svr.h
-xtc_tail.h xtc_trace.h xtc_xproc.h"
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/xtchdralone.XXXXXX") || exit 1
 trap 'find "$work" -delete 2>/dev/null || true' EXIT INT TERM
 
@@ -78,7 +69,8 @@ for cc in gcc clang; do
 		skipped="$skipped $cc"
 		continue
 	fi
-	for mode in "-std=gnu11" "-std=c11 -D_POSIX_C_SOURCE=200809L"; do
+	for mode in "-std=gnu11" "-std=c11 -D_POSIX_C_SOURCE=200809L" \
+	    "-std=c11"; do
 		: > "$work/why"
 		bad=$(failing "$cc" "$mode")
 		if [ -n "$bad" ]; then
@@ -89,29 +81,6 @@ for cc in gcc clang; do
 		fi
 		ran="$ran $cc($mode)"
 	done
-	: > "$work/why"
-	bad=$(failing "$cc" "-std=c11" | sort)
-	want=$(printf '%s\n' $STRICT_ALLOW | sort)
-	# Where xtc_proc.h compiles alone under strict c11, the C library
-	# exposes sigjmp_buf to ISO C (illumos, through the __EXTENSIONS__
-	# xtc_proc.h defines there): nothing is then allowed to fail.
-	if [ -z "$(printf '%s\n' "$bad" | grep -xF xtc_proc.h || true)" ]; then
-		want=
-	fi
-	new=$(printf '%s\n' "$bad" | grep -vxF "$want" | grep . || true)
-	gone=$(printf '%s\n' "$want" | grep -vxF "$bad" | grep . || true)
-	if [ -n "$new" ]; then
-		echo "  [header-alone] FAIL: $cc -std=c11: does not compile" \
-		    "alone and is not in STRICT_ALLOW:" $new >&2
-		cat "$work/why" >&2
-		fail=1
-	fi
-	if [ -n "$gone" ]; then
-		echo "  [header-alone] FAIL: $cc -std=c11: now compiles alone;" \
-		    "drop it from STRICT_ALLOW:" $gone >&2
-		fail=1
-	fi
-	ran="$ran $cc(-std=c11, $(printf '%s\n' $want | grep -c . || true) allowed)"
 done
 [ "$fail" -eq 0 ] || exit 1
 if [ -z "$ran" ]; then

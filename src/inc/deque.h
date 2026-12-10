@@ -23,7 +23,7 @@
 #include "xtc_atomic.h"
 #include <stdint.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 
 /*
  * Capacity must be a power of two.  256 is generous for a per-loop

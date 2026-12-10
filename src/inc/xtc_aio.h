@@ -19,9 +19,10 @@
  *
  *	Must be called from a fiber running on a loop; off a loop the op
  *	runs synchronously.  Returns the byte count transferred (>= 0) or,
- *	on failure, XTC_E_SYS(errno) -- the system-error band of xtc.h, so
- *	xtc_err_errno(rc) gives the errno and xtc_strerror(rc) its text;
- *	xtc_aio_fsync returns 0 or XTC_E_SYS(errno).  (Through 2.1 these
+ *	on failure, XTC_E_SYS(errno) -- the system-error band of
+ *	xtc_base.h, so xtc_err_errno(rc) gives the errno and
+ *	xtc_strerror(rc) its text; xtc_aio_fsync returns 0 or
+ *	XTC_E_SYS(errno).  (Through 2.1 these
  *	returned a raw negative errno, which collides with the XTC_E_*
  *	codes: -EIO is XTC_E_AGAIN.)  See xtc_aio(3).
  */

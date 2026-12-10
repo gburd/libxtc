@@ -248,8 +248,8 @@ The project discipline for a new public symbol:
 | `xtc_aio_rename` | `xtc_aio.h` | stable | XTC_2.4 | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |  |
 | `xtc_aio_stat` | `xtc_aio.h` | stable | XTC_2.4 | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |  |
 | `xtc_aio_unlink` | `xtc_aio.h` | stable | XTC_2.4 | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |  |
-| `xtc_aligned_alloc` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
-| `xtc_aligned_free` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
+| `xtc_aligned_alloc` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
+| `xtc_aligned_free` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
 | `xtc_alloc_audit_enable` | `xtc_alloc_audit.h` | stable | XTC_2.0 | [xtc_runtime(3)]({{ '/reference/api/xtc_runtime/' | relative_url }}) | deprecated: use xtc_runtime_set_alloc_audit |
 | `xtc_alloc_audit_proc_leaks` | `xtc_alloc_audit.h` | stable | XTC_2.0 | [xtc_alloc_audit(3)]({{ '/reference/api/xtc_alloc_audit/' | relative_url }}) |  |
 | `xtc_alloc_audit_stats` | `xtc_alloc_audit.h` | stable | XTC_2.0 | [xtc_alloc_audit(3)]({{ '/reference/api/xtc_alloc_audit/' | relative_url }}) |  |
@@ -287,8 +287,8 @@ The project discipline for a new public symbol:
 | `xtc_arwlock_unlock` | `xtc_sync.h` | stable | XTC_2.0 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) | [05_rexis/db.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/db.c) |
 | `xtc_arwlock_wrlock` | `xtc_sync.h` | stable | XTC_2.0 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) | [05_rexis/db.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/db.c) |
 | `xtc_async` | `xtc_async.h` | stable | XTC_2.0 | [xtc_async(3)]({{ '/reference/api/xtc_async/' | relative_url }}) | deprecated: use xtc_coro_spawn |
-| `xtc_atomic_i64_add` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
-| `xtc_atomic_i64_load` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
+| `xtc_atomic_i64_add` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
+| `xtc_atomic_i64_load` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
 | `xtc_atomic_pid_load` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
 | `xtc_atomic_pid_store` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
 | `xtc_await` | `xtc_async.h` | stable | XTC_2.0 | [xtc_async(3)]({{ '/reference/api/xtc_async/' | relative_url }}) | deprecated: use xtc_coro_join |
@@ -338,7 +338,7 @@ The project discipline for a new public symbol:
 | `xtc_bloom_init` | `xtc_prob.h` | stable | XTC_2.0 | [xtc_prob(3)]({{ '/reference/api/xtc_prob/' | relative_url }}) | deprecated: use xtc_bloom_create |
 | `xtc_bloom_maybe_contains` | `xtc_prob.h` | stable | XTC_2.0 | [xtc_prob(3)]({{ '/reference/api/xtc_prob/' | relative_url }}) | [18_clickstream/clickstream.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/18_clickstream/clickstream.c) |
 | `xtc_bracket` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_scope(3)]({{ '/reference/api/xtc_scope/' | relative_url }}) | [snippet 07_resource_scope.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/07_resource_scope.c) |
-| `xtc_calloc` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [03_supervised_app.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/03_supervised_app.c) |
+| `xtc_calloc` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [03_supervised_app.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/03_supervised_app.c) |
 | `xtc_cancel_poll` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_scope(3)]({{ '/reference/api/xtc_scope/' | relative_url }}) |  |
 | `xtc_cancel_requested` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_scope(3)]({{ '/reference/api/xtc_scope/' | relative_url }}) | [06_sqlxtc/engine.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/engine.c) |
 | `xtc_cfg_count` | `xtc_cfg.h` | stable | XTC_2.0 | [xtc_cfg(3)]({{ '/reference/api/xtc_cfg/' | relative_url }}) |  |
@@ -437,8 +437,8 @@ The project discipline for a new public symbol:
 | `xtc_chash_remove` | `xtc_chash.h` | stable | XTC_2.0 | [xtc_chash(3)]({{ '/reference/api/xtc_chash/' | relative_url }}) | [11_lorb/lob.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/11_lorb/lob.c) |
 | `xtc_chash_set_auto_shrink` | `xtc_chash.h` | stable | XTC_2.0 | [xtc_chash(3)]({{ '/reference/api/xtc_chash/' | relative_url }}) |  |
 | `xtc_chash_size` | `xtc_chash.h` | stable | XTC_2.0 | [xtc_chash(3)]({{ '/reference/api/xtc_chash/' | relative_url }}) |  |
-| `xtc_clock_mono` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/bitcask.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/bitcask.c) |
-| `xtc_clock_real` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/bitcask.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/bitcask.c) |
+| `xtc_clock_mono` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/bitcask.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/bitcask.c) |
+| `xtc_clock_real` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/bitcask.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/bitcask.c) |
 | `xtc_coro_join` | `xtc_async.h` | stable | XTC_2.2 | [xtc_async(3)]({{ '/reference/api/xtc_async/' | relative_url }}) | [01_hello_async.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/01_hello_async.c) |
 | `xtc_coro_spawn` | `xtc_async.h` | stable | XTC_2.2 | [xtc_async(3)]({{ '/reference/api/xtc_async/' | relative_url }}) | [01_hello_async.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/01_hello_async.c) |
 | `xtc_counter_add` | `xtc_stats.h` | stable | XTC_2.0 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | [07_kaka/metrics.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/07_kaka/metrics.c) |
@@ -488,10 +488,10 @@ The project discipline for a new public symbol:
 | `xtc_down_decode` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/engine.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/engine.c) |
 | `xtc_down_decode_ex` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [05_rexis/main.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/main.c) |
 | `xtc_dump` | `xtc_dump.h` | stable | XTC_2.0 | [xtc_dump(3)]({{ '/reference/api/xtc_dump/' | relative_url }}) |  |
-| `xtc_env_get` | `xtc.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
-| `xtc_env_set` | `xtc.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
-| `xtc_err_errno` | `xtc.h` | stable | XTC_2.2 | [xtc_strerror(3)]({{ '/reference/api/xtc_strerror/' | relative_url }}) |  |
-| `xtc_err_from_errno` | `xtc.h` | stable | XTC_2.2 | [xtc_strerror(3)]({{ '/reference/api/xtc_strerror/' | relative_url }}) | [06_sqlxtc/wal.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/wal.c) |
+| `xtc_env_get` | `xtc_base.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
+| `xtc_env_set` | `xtc_base.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
+| `xtc_err_errno` | `xtc_base.h` | stable | XTC_2.2 | [xtc_strerror(3)]({{ '/reference/api/xtc_strerror/' | relative_url }}) |  |
+| `xtc_err_from_errno` | `xtc_base.h` | stable | XTC_2.2 | [xtc_strerror(3)]({{ '/reference/api/xtc_strerror/' | relative_url }}) | [06_sqlxtc/wal.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/wal.c) |
 | `xtc_exec_async` | `xtc_exec.h` | stable | XTC_2.0 | [xtc_exec(3)]({{ '/reference/api/xtc_exec/' | relative_url }}) |  |
 | `xtc_exec_async_on` | `xtc_exec.h` | stable | XTC_2.0 | [xtc_exec(3)]({{ '/reference/api/xtc_exec/' | relative_url }}) |  |
 | `xtc_exec_class_create` | `xtc_exec.h` | stable | XTC_2.0 | [xtc_exec(3)]({{ '/reference/api/xtc_exec/' | relative_url }}) | [03_supervised_app.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/03_supervised_app.c) |
@@ -522,8 +522,8 @@ The project discipline for a new public symbol:
 | `xtc_exit_pid` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/conn.c) |
 | `xtc_exit_pid_deadline` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
 | `xtc_exit_self` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [09_pgmock/backend.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/09_pgmock/backend.c) |
-| `xtc_fault_guard_install` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 29_recovery_untrack.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/29_recovery_untrack.c) |
-| `xtc_free` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [02_proc_pingpong.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/02_proc_pingpong.c) |
+| `xtc_fault_guard_install` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 29_recovery_untrack.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/29_recovery_untrack.c) |
+| `xtc_free` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [02_proc_pingpong.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/02_proc_pingpong.c) |
 | `xtc_fs_close` | `xtc_fs.h` | stable | XTC_2.0 | [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}) | [06_sqlxtc/manifest.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/manifest.c) |
 | `xtc_fs_dio_align` | `xtc_fs.h` | stable | XTC_2.0 | [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}) | [06_sqlxtc/wal.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/wal.c) |
 | `xtc_fs_dio_alloc` | `xtc_fs.h` | stable | XTC_2.0 | [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}) |  |
@@ -701,7 +701,7 @@ The project discipline for a new public symbol:
 | `xtc_lwlock_track_set_handler` | `xtc_lwlock.h` | stable | XTC_2.0 | [xtc_lwlock(3)]({{ '/reference/api/xtc_lwlock/' | relative_url }}) |  |
 | `xtc_lwlock_track_violations` | `xtc_lwlock.h` | stable | XTC_2.0 | [xtc_lwlock(3)]({{ '/reference/api/xtc_lwlock/' | relative_url }}) |  |
 | `xtc_lwlock_try_acquire` | `xtc_lwlock.h` | stable | XTC_2.2 | [xtc_lwlock(3)]({{ '/reference/api/xtc_lwlock/' | relative_url }}) |  |
-| `xtc_malloc` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/cmd.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/cmd.c) |
+| `xtc_malloc` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/cmd.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/cmd.c) |
 | `xtc_mask_enter` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
 | `xtc_mask_leave` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
 | `xtc_mctx_alloc` | `xtc_mctx.h` | stable | XTC_2.0 | [xtc_mctx(3)]({{ '/reference/api/xtc_mctx/' | relative_url }}) |  |
@@ -715,8 +715,8 @@ The project discipline for a new public symbol:
 | `xtc_mctx_strdup` | `xtc_mctx.h` | stable | XTC_2.0 | [xtc_mctx(3)]({{ '/reference/api/xtc_mctx/' | relative_url }}) |  |
 | `xtc_mctx_total_bytes` | `xtc_mctx.h` | stable | XTC_2.0 | [xtc_mctx(3)]({{ '/reference/api/xtc_mctx/' | relative_url }}) |  |
 | `xtc_mctx_total_chunks` | `xtc_mctx.h` | stable | XTC_2.0 | [xtc_mctx(3)]({{ '/reference/api/xtc_mctx/' | relative_url }}) |  |
-| `xtc_mem_avail` | `xtc.h` | stable | XTC_2.4 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) |  |
-| `xtc_mem_max` | `xtc.h` | stable | XTC_2.4 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/engine.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/engine.c) |
+| `xtc_mem_avail` | `xtc_base.h` | stable | XTC_2.4 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) |  |
+| `xtc_mem_max` | `xtc_base.h` | stable | XTC_2.4 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/engine.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/engine.c) |
 | `xtc_metric_family_counter` | `xtc_stats.h` | stable | XTC_2.4 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | [snippet stats_family.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/stats_family.c) |
 | `xtc_metric_family_create` | `xtc_stats.h` | stable | XTC_2.4 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | [snippet stats_family.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/stats_family.c) |
 | `xtc_metric_family_destroy` | `xtc_stats.h` | stable | XTC_2.4 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | [snippet stats_family.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/stats_family.c) |
@@ -729,7 +729,7 @@ The project discipline for a new public symbol:
 | `xtc_metrics_set_scale` | `xtc_stats.h` | stable | XTC_2.6 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | [snippet stats_prometheus.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/stats_prometheus.c) |
 | `xtc_metrics_write_prometheus` | `xtc_stats.h` | stable | XTC_2.2 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | [snippet stats_family.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/stats_family.c) |
 | `xtc_monitor` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [05_rexis/main.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/main.c) |
-| `xtc_ncpus` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
+| `xtc_ncpus` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
 | `xtc_net_accept` | `xtc_net.h` | stable | XTC_2.0 | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}) | [05_rexis/main.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/main.c) |
 | `xtc_net_apply_tcp_opts` | `xtc_net.h` | stable | XTC_2.0 | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}) | [05_rexis/main.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/main.c) |
 | `xtc_net_apply_tcp_opts_ex` | `xtc_net.h` | stable | XTC_2.4 | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}) |  |
@@ -754,9 +754,9 @@ The project discipline for a new public symbol:
 | `xtc_notify_destroy` | `xtc_sync.h` | stable | XTC_2.0 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) | [06_sqlxtc/wal.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/wal.c) |
 | `xtc_notify_signal` | `xtc_sync.h` | stable | XTC_2.0 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) | [06_sqlxtc/wal.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/wal.c) |
 | `xtc_notify_wait` | `xtc_sync.h` | stable | XTC_2.0 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) | [06_sqlxtc/wal.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/wal.c) |
-| `xtc_numa_current_node` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) |  |
-| `xtc_numa_nnodes` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) |  |
-| `xtc_numa_node_of_cpu` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
+| `xtc_numa_current_node` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) |  |
+| `xtc_numa_nnodes` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) |  |
+| `xtc_numa_node_of_cpu` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
 | `xtc_osproc_call` | `xtc_osproc.h` | stable | XTC_2.0 | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}) |  |
 | `xtc_osproc_ctrl_fd` | `xtc_osproc.h` | stable | XTC_2.0 | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}) |  |
 | `xtc_osproc_destroy` | `xtc_osproc.h` | stable | XTC_2.0 | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}) |  |
@@ -807,20 +807,20 @@ The project discipline for a new public symbol:
 | `xtc_preempt_supported` | `xtc_preempt.h` | stable | XTC_2.0 | [xtc_preempt(3)]({{ '/reference/api/xtc_preempt/' | relative_url }}) |  |
 | `xtc_preempt_tick_pending` | `xtc_preempt.h` | stable | XTC_2.0 | [xtc_preempt(3)]({{ '/reference/api/xtc_preempt/' | relative_url }}) |  |
 | `xtc_preempt_ticks` | `xtc_preempt.h` | stable | XTC_2.0 | [xtc_preempt(3)]({{ '/reference/api/xtc_preempt/' | relative_url }}) |  |
-| `xtc_proc_at_exit` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
-| `xtc_proc_critical_enter` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/keydir.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/keydir.c) |
-| `xtc_proc_critical_leave` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/keydir.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/keydir.c) |
+| `xtc_proc_at_exit` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
+| `xtc_proc_critical_enter` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/keydir.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/keydir.c) |
+| `xtc_proc_critical_leave` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [06_sqlxtc/keydir.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/keydir.c) |
 | `xtc_proc_info` | `xtc_inspect.h` | stable | XTC_2.0 | [xtc_inspect(3)]({{ '/reference/api/xtc_inspect/' | relative_url }}) | [06_sqlxtc/engine.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/engine.c) |
 | `xtc_proc_mailbox_stats` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 23_recv_join.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/23_recv_join.c) |
-| `xtc_proc_mctx` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_proc_recovery_cleanup` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_proc_recovery_disarm` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_proc_recovery_track` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 29_recovery_untrack.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/29_recovery_untrack.c) |
-| `xtc_proc_recovery_track_fd` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_proc_recovery_track_locks` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_proc_recovery_track_mctx` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_proc_recovery_untrack` | `xtc_proc.h` | stable | XTC_2.5 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 29_recovery_untrack.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/29_recovery_untrack.c) |
-| `xtc_proc_recovery_untrack_fd` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_mctx` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_recovery_cleanup` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_recovery_disarm` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_recovery_track` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 29_recovery_untrack.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/29_recovery_untrack.c) |
+| `xtc_proc_recovery_track_fd` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_recovery_track_locks` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_recovery_track_mctx` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
+| `xtc_proc_recovery_untrack` | `xtc_recovery.h` | stable | XTC_2.5 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [snippet 29_recovery_untrack.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/29_recovery_untrack.c) |
+| `xtc_proc_recovery_untrack_fd` | `xtc_recovery.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
 | `xtc_proc_set_class` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [03_supervised_app.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/03_supervised_app.c) |
 | `xtc_proc_set_label` | `xtc_proc.h` | stable | XTC_2.2 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
 | `xtc_proc_set_userdata` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
@@ -835,8 +835,8 @@ The project discipline for a new public symbol:
 | `xtc_promise_destroy` | `xtc_future.h` | stable | XTC_2.2 | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) |  |
 | `xtc_promise_drop` | `xtc_future.h` | stable | XTC_2.0 | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) | deprecated: use xtc_promise_destroy |
 | `xtc_promise_set` | `xtc_future.h` | stable | XTC_2.0 | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) | [13_gpu_batching/mandel.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/13_gpu_batching/mandel.c) |
-| `xtc_rand_seed` | `xtc.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
-| `xtc_rand_u64` | `xtc.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
+| `xtc_rand_seed` | `xtc_base.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
+| `xtc_rand_u64` | `xtc_base.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [06_sqlxtc/bufmgr.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/bufmgr.c) |
 | `xtc_rcu_current_epoch` | `xtc_rcu.h` | stable | XTC_2.0 | [xtc_rcu(3)]({{ '/reference/api/xtc_rcu/' | relative_url }}) |  |
 | `xtc_rcu_current_epoch_d` | `xtc_rcu.h` | stable | XTC_2.4 | [xtc_rcu(3)]({{ '/reference/api/xtc_rcu/' | relative_url }}) |  |
 | `xtc_rcu_domain_create` | `xtc_rcu.h` | stable | XTC_2.4 | [xtc_rcu(3)]({{ '/reference/api/xtc_rcu/' | relative_url }}) |  |
@@ -853,7 +853,7 @@ The project discipline for a new public symbol:
 | `xtc_rcu_retire_d` | `xtc_rcu.h` | stable | XTC_2.4 | [xtc_rcu(3)]({{ '/reference/api/xtc_rcu/' | relative_url }}) |  |
 | `xtc_rcu_synchronize` | `xtc_rcu.h` | stable | XTC_2.0 | [xtc_rcu(3)]({{ '/reference/api/xtc_rcu/' | relative_url }}) | [06_sqlxtc/manifest.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/06_sqlxtc/manifest.c) |
 | `xtc_rcu_synchronize_d` | `xtc_rcu.h` | stable | XTC_2.4 | [xtc_rcu(3)]({{ '/reference/api/xtc_rcu/' | relative_url }}) |  |
-| `xtc_realloc` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
+| `xtc_realloc` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [05_rexis/conn.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/05_rexis/conn.c) |
 | `xtc_recv` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | [02_proc_pingpong.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/02_proc_pingpong.c) |
 | `xtc_recv_correlate` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
 | `xtc_recv_mark` | `xtc_proc.h` | stable | XTC_2.3 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
@@ -1009,7 +1009,7 @@ The project discipline for a new public symbol:
 | `xtc_slab_reaper_spawn` | `xtc_slab.h` | stable | XTC_2.0 | [xtc_slab(3)]({{ '/reference/api/xtc_slab/' | relative_url }}) |  |
 | `xtc_slab_resolve` | `xtc_slab.h` | stable | XTC_2.0 | [xtc_slab(3)]({{ '/reference/api/xtc_slab/' | relative_url }}) |  |
 | `xtc_slab_stat` | `xtc_slab.h` | stable | XTC_2.0 | [xtc_slab(3)]({{ '/reference/api/xtc_slab/' | relative_url }}) |  |
-| `xtc_sleep_ns` | `xtc.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | deprecated: use xtc_thrd_sleep_ns |
+| `xtc_sleep_ns` | `xtc_base.h` | stable | XTC_2.0 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | deprecated: use xtc_thrd_sleep_ns |
 | `xtc_stack_reclaim_count` | `xtc_async.h` | stable | XTC_2.0 | [xtc_stack_reclaim(3)]({{ '/reference/api/xtc_stack_reclaim/' | relative_url }}) |  |
 | `xtc_stack_reclaim_disable` | `xtc_async.h` | stable | XTC_2.0 | [xtc_runtime(3)]({{ '/reference/api/xtc_runtime/' | relative_url }}) | deprecated: use xtc_runtime_set_stack_reclaim |
 | `xtc_stack_reclaim_enable` | `xtc_async.h` | stable | XTC_2.0 | [xtc_runtime(3)]({{ '/reference/api/xtc_runtime/' | relative_url }}) | deprecated: use xtc_runtime_set_stack_reclaim |
@@ -1022,9 +1022,9 @@ The project discipline for a new public symbol:
 | `xtc_stream_from_demand` | `xtc_stream.h` | stable | XTC_2.0 | [xtc_stream(3)]({{ '/reference/api/xtc_stream/' | relative_url }}) |  |
 | `xtc_stream_map` | `xtc_stream.h` | stable | XTC_2.0 | [xtc_stream(3)]({{ '/reference/api/xtc_stream/' | relative_url }}) | [18_clickstream/clickstream.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/18_clickstream/clickstream.c) |
 | `xtc_stream_next` | `xtc_stream.h` | stable | XTC_2.0 | [xtc_stream(3)]({{ '/reference/api/xtc_stream/' | relative_url }}) |  |
-| `xtc_strerror` | `xtc.h` | stable | XTC_2.0 | [xtc_strerror(3)]({{ '/reference/api/xtc_strerror/' | relative_url }}) | [01_hello_async.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/01_hello_async.c) |
-| `xtc_strlcat` | `xtc.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) |  |
-| `xtc_strlcpy` | `xtc.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
+| `xtc_strerror` | `xtc_base.h` | stable | XTC_2.0 | [xtc_strerror(3)]({{ '/reference/api/xtc_strerror/' | relative_url }}) | [01_hello_async.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/01_hello_async.c) |
+| `xtc_strlcat` | `xtc_base.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) |  |
+| `xtc_strlcpy` | `xtc_base.h` | stable | XTC_2.0 | [xtc_env(3)]({{ '/reference/api/xtc_env/' | relative_url }}) | [snippet 05_sharp_edges.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/05_sharp_edges.c) |
 | `xtc_sup_add_child` | `xtc_orc.h` | stable | XTC_2.0 | [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}) |  |
 | `xtc_sup_alive` | `xtc_orc.h` | stable | XTC_2.0 | [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}) |  |
 | `xtc_sup_child_main` | `xtc_orc.h` | stable | XTC_2.2 | [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}) | [snippet 04_sup_tree.c](https://codeberg.org/gregburd/libxtc/src/branch/main/docs/_includes/snippets/04_sup_tree.c) |
@@ -1069,7 +1069,7 @@ The project discipline for a new public symbol:
 | `xtc_thrd_rwlock_rdlock` | `xtc_sync.h` | stable | XTC_2.2 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |  |
 | `xtc_thrd_rwlock_unlock` | `xtc_sync.h` | stable | XTC_2.2 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |  |
 | `xtc_thrd_rwlock_wrlock` | `xtc_sync.h` | stable | XTC_2.2 | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |  |
-| `xtc_thrd_sleep_ns` | `xtc.h` | stable | XTC_2.2 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [04_lockmgr_demo.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/04_lockmgr_demo.c) |
+| `xtc_thrd_sleep_ns` | `xtc_base.h` | stable | XTC_2.2 | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | [04_lockmgr_demo.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/04_lockmgr_demo.c) |
 | `xtc_thrd_wait` | `xtc_thread.h` | experimental | XTC_2.4 | [xtc_thread(3)]({{ '/reference/api/xtc_thread/' | relative_url }}) |  |
 | `xtc_thread_register` | `xtc_proc.h` | stable | XTC_2.2 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
 | `xtc_thread_set_cpus` | `xtc_thread.h` | experimental | XTC_2.4 | [xtc_thread(3)]({{ '/reference/api/xtc_thread/' | relative_url }}) |  |
@@ -1136,8 +1136,8 @@ The project discipline for a new public symbol:
 | `xtc_tuning_check` | `xtc_stats.h` | stable | XTC_2.0 | [xtc_stats(3)]({{ '/reference/api/xtc_stats/' | relative_url }}) | deprecated: use xtc_runtime_tuning_check |
 | `xtc_uncancelable` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_scope(3)]({{ '/reference/api/xtc_scope/' | relative_url }}) | [03_supervised_app.c](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/03_supervised_app.c) |
 | `xtc_unlink` | `xtc_proc.h` | stable | XTC_2.0 | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |  |
-| `xtc_version_components` | `xtc.h` | stable | XTC_2.0 | [xtc_version_components(3)]({{ '/reference/api/xtc_version_components/' | relative_url }}) |  |
-| `xtc_version_string` | `xtc.h` | stable | XTC_2.0 | [xtc_version_string(3)]({{ '/reference/api/xtc_version_string/' | relative_url }}) |  |
+| `xtc_version_components` | `xtc_base.h` | stable | XTC_2.0 | [xtc_version_components(3)]({{ '/reference/api/xtc_version_components/' | relative_url }}) |  |
+| `xtc_version_string` | `xtc_base.h` | stable | XTC_2.0 | [xtc_version_string(3)]({{ '/reference/api/xtc_version_string/' | relative_url }}) |  |
 | `xtc_waker_wake` | `xtc_loop.h` | stable | XTC_2.0 | [xtc_loop(3)]({{ '/reference/api/xtc_loop/' | relative_url }}) |  |
 | `xtc_xlink` | `xtc_xproc.h` | stable | XTC_2.0 | [xtc_xproc(3)]({{ '/reference/api/xtc_xproc/' | relative_url }}) | deprecated: use xtc_xproc_link |
 | `xtc_xmonitor` | `xtc_xproc.h` | stable | XTC_2.0 | [xtc_xproc(3)]({{ '/reference/api/xtc_xproc/' | relative_url }}) | deprecated: use xtc_xproc_monitor |

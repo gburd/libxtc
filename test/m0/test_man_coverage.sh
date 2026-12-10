@@ -151,21 +151,23 @@ if [ -n "$missing" ]; then
 fi
 echo "  [D4] OK: $n exported functions ($arch), each named by a man3 page"
 
-# [D4b] Every XTC_E_* code a man page cites must exist in xtc.h.  xtc_cfg.3
-# once documented XTC_E_EXIST, which never existed, so a caller switching on
-# it could not compile and one reading the page was told the wrong code.
+# [D4b] Every XTC_E_* code a man page cites must exist in xtc_base.h.
+# xtc_cfg.3 once documented XTC_E_EXIST, which never existed, so a caller
+# switching on it could not compile and one reading the page was told the
+# wrong code.
 # The word boundaries are POSIX ERE: illumos grep has no \b.
 bad=""
 for c in $(cat "$MANDIR"/*.3 "$XTC_SRC_DIR"/man/man7/*.7 2>/dev/null |
     grep -ohE 'XTC_E_[A-Z_]+' | sort -u); do
-	grep -qE "(^|[^A-Za-z0-9_])$c([^A-Za-z0-9_]|\$)" "$INC/xtc.h" ||
+	grep -qE "(^|[^A-Za-z0-9_])$c([^A-Za-z0-9_]|\$)" "$INC/xtc_base.h" ||
 	    bad="$bad $c"
 done
 if [ -n "$bad" ]; then
-	echo "  [D4b] FAIL: man pages cite error codes absent from xtc.h:$bad" >&2
+	echo "  [D4b] FAIL: man pages cite error codes absent from" \
+	    "xtc_base.h:$bad" >&2
 	exit 1
 fi
-echo "  [D4b] OK: every XTC_E_* cited in the man pages exists in xtc.h"
+echo "  [D4b] OK: every XTC_E_* cited in the man pages exists in xtc_base.h"
 
 # [D4c] Each header PUBLIC: marker's return type must match its XTC_API
 # prototype.  The markers are the machine-readable API list (and the
@@ -205,10 +207,10 @@ if [ -n "$bad" ]; then
 fi
 echo "  [D4c] OK: every PUBLIC: marker's return type matches its prototype"
 
-# [D4d] xtc_strerror(3)'s table lists every code of xtc.h's xtc_err enum
+# [D4d] xtc_strerror(3)'s table lists every code of xtc_base.h's xtc_err enum
 # with its value, so appending a code without documenting it fails here.
 bad=""
-codes=$(sed -n '/^typedef enum xtc_err {/,/} xtc_err_t;/p' "$INC/xtc.h" |
+codes=$(sed -n '/^typedef enum xtc_err {/,/} xtc_err_t;/p' "$INC/xtc_base.h" |
     sed -n 's/^[[:space:]]*\(XTC_[A-Z_]*\)[[:space:]]*=[[:space:]]*\(-*[0-9]*\).*/\1:\2/p')
 for cv in $codes; do
 	c=${cv%%:*}
@@ -217,7 +219,7 @@ for cv in $codes; do
 	    bad="$bad $c"
 done
 if [ -z "$codes" ]; then
-	echo "  [D4d] FAIL: no xtc_err enum found in xtc.h" >&2
+	echo "  [D4d] FAIL: no xtc_err enum found in xtc_base.h" >&2
 	exit 1
 fi
 if [ -n "$bad" ]; then

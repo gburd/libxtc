@@ -14,6 +14,7 @@
  *	dist/Makefile.in; test_header_cxx.sh fails when it is not.
  */
 #include <xtc.h>
+#include <xtc_base.h>
 #include <xtc_export.h>
 #include <xtc_atomic.h>
 #include <xtc_compiler.h>
@@ -53,6 +54,7 @@
 #include <xtc_pkey.h>
 #include <xtc_proc.h>
 #include <xtc_rcu.h>
+#include <xtc_recovery.h>
 #include <xtc_chash.h>
 #include <xtc_cskip.h>
 #include <xtc_prob.h>

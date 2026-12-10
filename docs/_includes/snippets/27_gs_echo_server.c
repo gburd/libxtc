@@ -20,10 +20,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
-#include <xtc_net.h>
-#include <xtc_io.h>
 
 struct conn_args {
     int fd;

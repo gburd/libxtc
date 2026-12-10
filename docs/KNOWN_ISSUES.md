@@ -38,6 +38,32 @@ The requests the library carries for a caller (`xtc_svr_call`,
 each member of an `xtc_pg_send`, and the frames an `xtc_xproc` relay
 forwards are still refused at the cap like `xtc_send`.
 
+## CHANGED (2.8): `#include <xtc.h>` declares the whole stable API
+
+`xtc.h` used to declare only the base (version, error codes, the
+allocator, clocks), so a program that included it and named
+`xtc_loop_t` failed to compile.  It is now the umbrella: the base
+declarations moved to `xtc_base.h`, which every header includes, and
+`xtc.h` includes `xtc_base.h` and every stable header.  The
+experimental headers are included only when the program defines
+`XTC_EXPERIMENTAL` before `xtc.h`, or by name.  A program that includes
+subsystem headers keeps compiling unchanged.
+
+The fault-containment declarations (`xtc_fault_guard_install`, the
+`xtc_proc_recovery_*` family, `xtc_proc_critical_enter` and `_leave`,
+`xtc_proc_at_exit`, `xtc_proc_mctx`) moved from `xtc_proc.h` to the new
+`xtc_recovery.h`, which `xtc_proc.h` includes.  `xtc_recovery_buf_t` is
+now an opaque struct: it was a typedef of `sigjmp_buf`, which made
+every header that reached `xtc_proc.h`, and so `xtc.h`, fail to compile
+under strict `-std=c11` with no POSIX feature macro.  Every installed
+header now compiles alone under `-std=c11 -pedantic`.  A program that
+used the type as a `sigjmp_buf` itself (passed one to `sigsetjmp`, or
+declared one) no longer compiles; `xtc_proc_recovery_arm()` is the way
+to arm the frame, and the type was never meant to be held.  The
+translation unit that expands `xtc_proc_recovery_arm()` still needs the
+POSIX `<setjmp.h>` surface (`-std=gnu11`, or `_POSIX_C_SOURCE`).  The
+shared library's ABI does not change (libabigail: no change).
+
 ## CHANGED (2.8): `xtc_send_owned_dtor` and `xtc_svr_cast_dtor` report an owned message nobody took
 
 davros report 42.  When a proc dies, libxtc frees every message left in

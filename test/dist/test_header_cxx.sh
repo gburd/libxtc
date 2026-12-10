@@ -16,12 +16,14 @@
 #      defines) and runs.  A declaration without extern "C" fails the
 #      link: the C++ compiler mangles the name and libxtc.a has no such
 #      symbol.  The program's include list must be LIB_HDRS_PUBLIC.
-#  (c) xtc.h compiles through clang's *-windows-msvc targets for x86_64
-#      and aarch64, as C (where it carries the MSVC branches of
+#  (c) xtc_base.h compiles through clang's *-windows-msvc targets for
+#      x86_64 and aarch64, as C (where it carries the MSVC branches of
 #      xtc_atomic.h and xtc_compiler.h, which are C only) and as C++; a
 #      second pass with __clang__ undefined takes every cl.exe-only
-#      branch.  Syntax only, nothing linked or run (a cross clang has no
-#      Windows SDK headers).
+#      branch.  Syntax only, nothing linked or run.  A cross clang has no
+#      Windows SDK headers, so the umbrella xtc.h, which reaches
+#      <pthread.h> (src/inc/compat on Windows) through xtc_lwlock.h, is
+#      left to the native build below.
 #      dist/build_msvc.bat (the windows-msvc CI job) compiles every
 #      installed header with cl /TP and links a C++ program against
 #      xtc.lib on a Windows host.
@@ -197,8 +199,8 @@ done
 # which a Windows target rejects.  The probe includes <stddef.h> and
 # <intrin.h> for BOTH targets: a clang without its own Windows-target
 # headers (FreeBSD's base clang) accepts the target but cannot compile
-# xtc.h for it, which is a SKIP, not a FAIL.
-echo '#include "xtc.h"' > "$work/m.c"
+# xtc_base.h for it, which is a SKIP, not a FAIL.
+echo '#include "xtc_base.h"' > "$work/m.c"
 cp "$work/m.c" "$work/m.cc"
 if command -v clang >/dev/null 2>&1 &&
     printf '#include <stddef.h>\n#include <intrin.h>\nint x;\n' | \

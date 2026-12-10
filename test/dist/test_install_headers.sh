@@ -50,14 +50,10 @@ for h in xtc_loop.h xtc_proc.h xtc_chan.h xtc_net.h xtc_aio.h \
 done
 
 # Compile a consumer that uses the functional API against the INSTALLED
-# headers only.  This is the README's 30-second example shape.
+# headers only, through the umbrella alone.  This is the README's
+# 30-second example shape.
 cat > "$work/consumer.c" <<'EOF'
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
-#include <xtc_chan.h>
-#include <xtc_net.h>
-#include <xtc_aio.h>
 #include <stddef.h>
 
 int
@@ -96,14 +92,26 @@ else
 	libs="-L$prefix/lib -lxtc $priv -lpthread"
 fi
 
+# Strict ISO C, no feature macro: the installed headers name no POSIX
+# type, so a consumer needs one only for the POSIX calls it makes itself.
+# Every C compiler present builds it (the library is the same object
+# code whichever compiled the consumer).
+CCS=$CC
+for c in gcc clang; do
+	command -v "$c" >/dev/null 2>&1 && CCS="$CCS $c"
+done
+STRICT="-std=c11 -pedantic -Wall -Wextra -Werror"
 # cflags/libs intentionally word-split (each holds several flags).
-# shellcheck disable=SC2086
-if ! $CC -std=c11 -D_GNU_SOURCE $cflags "$work/consumer.c" \
-	$libs -o "$work/consumer" 2> "$work/cc.err"; then
-	echo "  [install-headers] FAIL: consumer did not compile/link against the installed headers"
-	head -20 "$work/cc.err" >&2
-	exit 1
-fi
+for c in $CCS; do
+	# shellcheck disable=SC2086
+	if ! $c $STRICT $cflags "$work/consumer.c" \
+		$libs -o "$work/consumer" 2> "$work/cc.err"; then
+		echo "  [install-headers] FAIL: consumer did not compile/link" \
+		    "against the installed headers ($c $STRICT)"
+		head -20 "$work/cc.err" >&2
+		exit 1
+	fi
+done
 
 # The man pages of the internal OS layer (man/man3/__os_*.3) document
 # an API a consumer may not call, so they are not installed; the public
@@ -156,7 +164,7 @@ main(void)
 EOF
 # cflags/libs intentionally word-split (each holds several flags).
 # shellcheck disable=SC2086
-if ! $CC -std=c11 -D_GNU_SOURCE $cflags "$work/ver.c" $libs \
+if ! $CC $STRICT $cflags "$work/ver.c" $libs \
     -o "$work/ver" 2> "$work/cc.err"; then
 	echo "  [install-headers] FAIL: the version probe did not build"
 	head -20 "$work/cc.err" >&2
@@ -178,12 +186,16 @@ bad=0
 for h in "$prefix"/include/xtc*.h; do
 	b=$(basename "$h")
 	printf '#include <%s>\nint main(void) { return 0; }\n' "$b" > "$work/one.c"
-	if ! $CC -std=c11 -D_GNU_SOURCE $cflags -fsyntax-only "$work/one.c" \
-	    2> "$work/one.err"; then
-		echo "  [install-headers] FAIL: $b is not self-contained"
-		head -3 "$work/one.err" >&2
-		bad=1
-	fi
+	for c in $CCS; do
+		# shellcheck disable=SC2086
+		if ! $c $STRICT $cflags -c -o "$work/one.o" "$work/one.c" \
+		    2> "$work/one.err"; then
+			echo "  [install-headers] FAIL: $b is not" \
+			    "self-contained ($c $STRICT)"
+			head -3 "$work/one.err" >&2
+			bad=1
+		fi
+	done
 done
 [ $bad -eq 0 ] || exit 1
 

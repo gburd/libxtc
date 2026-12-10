@@ -85,7 +85,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 #include "xtc_res.h"
 #include "xtc_proc.h"
 #include "xtc_loop.h"

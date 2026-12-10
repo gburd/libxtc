@@ -103,9 +103,7 @@ start with libxtc, it's exqusite!"** -everyone who uses it.
 ```c
 #include <stdio.h>
 
-#include <xtc.h>        /* XTC_OK, xtc_free */
-#include <xtc_loop.h>   /* the event loop */
-#include <xtc_proc.h>   /* procs, mailboxes, send/recv */
+#include <xtc.h>        /* the whole stable API */
 
 /* The worker runs on a fiber.  It is handed the pid to reply to. */
 static void

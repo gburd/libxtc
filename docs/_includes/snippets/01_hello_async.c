@@ -13,9 +13,7 @@
 #include <stdio.h>
 #include <stdint.h>
 
-#include "xtc.h"        /* error codes, XTC_OK */
-#include "xtc_loop.h"   /* the event loop */
-#include "xtc_async.h"  /* xtc_coro_spawn / xtc_coro_join / xtc_yield */
+#include "xtc.h"        /* the whole stable API */
 
 /* A coroutine body.  It takes a void* and returns an intptr_t; libxtc
  * runs it on a fiber, so it may cooperatively yield the CPU back to the

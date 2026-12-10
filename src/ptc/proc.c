@@ -586,6 +586,28 @@ __mon_put(struct mon_entry *w)
 		__mon_free(w);
 }
 
+/*
+ * The opaque recovery frame of xtc_recovery.h, around the platform's own
+ * buffer.  The xtc_proc_recovery_arm() macro casts the pointer
+ * __xtc_proc_recovery_slot returns to a sigjmp_buf * in the caller's
+ * frame, so on POSIX the struct must be exactly a sigjmp_buf: same size,
+ * same alignment, the buffer at offset 0.  It replaced a typedef of
+ * sigjmp_buf itself, so the layout of struct xtc_proc is unchanged.
+ */
+struct xtc_recovery_buf {
+#if defined(_WIN32)
+	CONTEXT ctx;
+#else
+	sigjmp_buf jb;
+#endif
+};
+#if !defined(_WIN32)
+_Static_assert(sizeof(struct xtc_recovery_buf) == sizeof(sigjmp_buf),
+    "the recovery frame is a sigjmp_buf");
+_Static_assert(_Alignof(struct xtc_recovery_buf) == _Alignof(sigjmp_buf),
+    "the recovery frame is aligned as a sigjmp_buf");
+#endif
+
 struct xtc_proc {
 	xtc_pid_t   pid;
 	xtc_loop_t *loop;
@@ -5730,7 +5752,7 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 		 * rather than loop back here. */
 		p->recovery_armed = 0;
 		p->fault_sig = sig;
-		siglongjmp(p->recovery_buf, sig);
+		siglongjmp(p->recovery_buf.jb, sig);
 		/* NOTREACHED */
 	}
 	__fault_escalate(sig, si, uctx);

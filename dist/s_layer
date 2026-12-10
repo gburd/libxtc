@@ -4,14 +4,15 @@
 #   L0 src/os/   L1 src/io/   L2 src/evt/   L3 src/ptc/   L4 src/orc/
 # A .c file in a given layer must NOT #include a header OWNED BY A
 # STRICTLY-HIGHER layer.  (Same-layer and downward includes are fine;
-# the base header xtc.h and internal xtc_int.h are layer-neutral.)
+# the umbrella xtc.h, the base xtc_base.h and internal xtc_int.h are
+# layer-neutral.)
 #
 # Header ownership (by the layer that implements it):
 #   L1 io  : xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h xtc_tls.h
 #            io_int.h io_ext.h
 #   L2 evt : xtc_loop.h xtc_async.h xtc_exec.h xtc_sched.h xtc_sim.h
 #            loop_int.h coro_int.h coro_common.h
-#   L3 ptc : xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h
+#   L3 ptc : xtc_proc.h xtc_recovery.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h
 #            xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h
 #            xtc_par.h xtc_accel.h xtc_alloc_audit.h xtc_batch.h xtc_cfg.h
 #            xtc_chash.h xtc_cskip.h xtc_dio_sched.h xtc_dispatch.h xtc_dump.h
@@ -22,7 +23,7 @@
 #            xtc_osproc.h xtc_tnt.h xtc_saga.h
 #
 # NOT layer-owned (deliberately usable from any layer >= L0):
-#   xtc.h xtc_export.h xtc_compiler.h xtc_atomic.h xtc_tailcall.h -- the
+#   xtc.h xtc_base.h xtc_export.h xtc_compiler.h xtc_atomic.h xtc_tailcall.h -- the
 #                  base: types, errors, macros, and inlines every layer uses.
 #   xtc_thread.h -- topology and pinning in src/os/os_topo.c, the
 #                  plain-thread wait in src/ptc/thrd_wait.c.
@@ -60,9 +61,9 @@ SRC="$ROOT/src"
 # Space-separated header lists per layer.
 L1_HDRS='xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h xtc_tls.h io_int.h io_ext.h'
 L2_HDRS='xtc_loop.h xtc_async.h xtc_exec.h xtc_sched.h xtc_sim.h loop_int.h coro_int.h coro_common.h'
-L3_HDRS='xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h xtc_par.h xtc_accel.h xtc_alloc_audit.h xtc_batch.h xtc_cfg.h xtc_chash.h xtc_cskip.h xtc_dio_sched.h xtc_dispatch.h xtc_dump.h xtc_future.h xtc_inspect.h xtc_preempt_involuntary.h xtc_prob.h xtc_trace.h'
+L3_HDRS='xtc_proc.h xtc_recovery.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h xtc_par.h xtc_accel.h xtc_alloc_audit.h xtc_batch.h xtc_cfg.h xtc_chash.h xtc_cskip.h xtc_dio_sched.h xtc_dispatch.h xtc_dump.h xtc_future.h xtc_inspect.h xtc_preempt_involuntary.h xtc_prob.h xtc_trace.h'
 L4_HDRS='xtc_svr.h xtc_orc.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h xtc_credit.h xtc_pool.h xtc_app.h xtc_launch.h xtc_xproc.h xtc_osproc.h xtc_tnt.h xtc_saga.h'
-ANY_HDRS='xtc.h xtc_export.h xtc_compiler.h xtc_atomic.h xtc_tailcall.h xtc_thread.h xtc_slab.h xtc_fs.h xtc_pkey.h xtc_log.h xtc_tail.h xtc_stats.h xtc_runtime.h xtc_inject.h xtc_preempt.h'
+ANY_HDRS='xtc.h xtc_base.h xtc_export.h xtc_compiler.h xtc_atomic.h xtc_tailcall.h xtc_thread.h xtc_slab.h xtc_fs.h xtc_pkey.h xtc_log.h xtc_tail.h xtc_stats.h xtc_runtime.h xtc_inject.h xtc_preempt.h'
 
 VIOL_FILE=$(mktemp)
 trap 'rm -f "$VIOL_FILE"' EXIT
