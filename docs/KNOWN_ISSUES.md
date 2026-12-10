@@ -130,6 +130,23 @@ first request it gets).  `test_app` (`/m10.5/app/shutdown_full_mailbox`),
 `test_sup` (`/m10/sup/nested_drain`), and the DST tier
 `test_sim_sup_child` (planted bug 240) cover it.
 
+## FIXED (main): `xtc_unlink` left the other end of the link
+
+A link is two entries, one in each proc, and `xtc_link` and
+`xtc_proc_spawn_link` add both.  `xtc_unlink` removed only the caller's.
+So after a proc unlinked a peer, the peer's exit still reached it: a
+proc that does not trap exits was killed by the peer's abnormal exit,
+and a proc that traps exits got an EXIT message for it.  Found while
+writing examples/24_sessions, whose listener unlinks a session it is
+about to stop so that only the monitor's DOWN reports it.
+
+`xtc_unlink` now drops both entries, each under its proc's table lock
+(the lock `xtc_link` already took for the peer's list; it now takes it
+for the caller's list too, since a peer's unlink edits that list from
+the peer's loop).  An EXIT already queued for the caller stays queued.
+`test_proc` covers it (`/m8/proc/link_semantics`, cases d), and
+`test_proc_link_race` unlinks across loops while the peer exits.
+
 ## FIXED (main): a finished task's park woke the next task spawned on the loop
 
 A plain task (`xtc_task_spawn`) that parked with `xtc_task_park_on_timer`

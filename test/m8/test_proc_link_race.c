@@ -12,7 +12,8 @@
  *	link racing a peer exit could tear the list or use the freed
  *	struct.  This test runs many linker procs on several loops, each
  *	linking + monitoring short-lived children that exit immediately,
- *	so the push lands across the child's exit window.  Run under
+ *	so the push lands across the child's exit window (and, every other
+ *	round, xtc_unlink's drop from the child's list does).  Run under
  *	AddressSanitizer (the CI sanitizer job) it would fault on the
  *	use-after-free if the locking regressed; correctness here is "no
  *	crash, no sanitizer report, every loop drains."
@@ -63,8 +64,11 @@ linker_proc(void *arg)
 		if (target == NULL) continue;
 		if (xtc_proc_spawn(target, child_proc, NULL, NULL, &child) != XTC_OK)
 			continue;
-		/* Race the child's exit + free with the peer-side push. */
+		/* Race the child's exit + free with the peer-side push, and
+		 * every other round the peer-side drop of xtc_unlink. */
 		(void)xtc_link(child);
+		if (r % 2 == 1)
+			(void)xtc_unlink(child);
 		(void)xtc_monitor(child, &ref);
 		/* Yield so the child (possibly already done) is reaped, then
 		 * drain any EXIT/DOWN we were sent. */
