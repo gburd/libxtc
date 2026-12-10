@@ -143,6 +143,14 @@ every seed twice to prove the replay.  Three planted bugs are each caught
 within seven seeds.  It is the template for testing your own program the
 way libxtc tests itself.
 
+## Storage and memory (25--28)
+
+[25_pageio]({{ '/examples/pageio/' | relative_url }}) is the I/O layer
+under a buffer pool: a direct-I/O page file, a write-behind queue
+(`xtc_iosched`), scans whose read depth an `xtc_dio_sched` tuner sizes,
+one vectored read into scattered frames, and a backup image written
+through `xtc_bdev`.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
