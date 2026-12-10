@@ -154,6 +154,13 @@ pager and a dashboard that is told what it missed, a demand channel whose
 credit paces the shipper, and a oneshot for the final report.  Its README
 says when to choose a channel over a process mailbox.
 
+[22_drain]({{ '/examples/drain/' | relative_url }}) runs a request service
+from start to a clean shutdown: a barrier whose parties are procs and an
+OS thread, a semaphore of database connections, a gate that refuses new
+requests and drains the rest, an abort source that stops long work when
+the grace period runs out, `xtc_launch` for a statement timeout, and
+`xtc_dispatch` to run the shutdown on the loop from an operator thread.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
