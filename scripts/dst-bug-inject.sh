@@ -142,6 +142,7 @@ write_cases() {
 		"181;test_sim_rcu;0;0;domain: reader observed a FREED/TORN node" \
 		"182;test_sim_rcu;0;0;domain: (reader observed a FREED/TORN node|did not reach quiescence)" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
+		"251;test_sim_lockmgr;0;0;a lock released before its aborted waiter ran was lost" \
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
 		"62;test_sim_sup_child;0;1;a drain did not reach a nested supervisor's child" \
@@ -409,6 +410,8 @@ write_cases() {
 # (AGENTS.md's DST yardsticks say which tier owns what).
 # 65 LRLOCK_OPLOG_DROP lock_lr.c drops an op the oplog cannot grow to hold
 #               -> out of memory, an applied op reaches both copies
+# 251 ABORTGRANT lock_mgr.c a release grants the lock to an aborted waiter
+#               that has not run yet -> the lock goes to the next locker
 # 60 SUP_WAIT_SKIP sup.c wait_children does not wait for a server/sup child
 #               -> each child starts only once the one before it is up
 # 61 SUP_NESTED_CLEAN sup.c a nested supervisor's give-up exits cleanly

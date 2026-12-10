@@ -381,10 +381,18 @@ __has_conflict_granted(xtc_lockmgr_t *m, struct lock_obj *o,
 	return 0;
 }
 
+/* 1 if a live (not aborted) waiter is queued on o.  An aborted waiter
+ * is on its way out and must not hold a new request back. */
 static int
 __has_waiters(struct lock_obj *o)
 {
-	return o->waiting != NULL;
+	struct lock_entry *e;
+
+	for (e = o->waiting; e != NULL; e = e->next)
+		if (XTC_DST_BUG(XTC_DST_BUG_ABORTGRANT) ||
+		    !xtc_atomic_load_i32(&e->aborted, xtc_mo_acquire))
+			return 1;
+	return 0;
 }
 
 static struct lock_entry *
@@ -511,6 +519,7 @@ xtc_lockmgr_destroy(xtc_lockmgr_t *m)
 
 static void __release_entry_locked(xtc_lockmgr_t *m,
     struct lock_partition *p, struct lock_obj *o, struct lock_entry *e);
+static void __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o);
 
 static int
 __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
@@ -760,6 +769,10 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 		else         o->waiting_tail = e->prev;
 		xtc_atomic_fetch_sub_i32(&m->n_waiting, 1, xtc_mo_relaxed);
 		__entry_release(m, e);
+		/* A release while this entry sat at the head of the queue
+		 * stopped there (it conflicted, or was aborted and skipped);
+		 * now it is gone, so the waiters behind it may be grantable. */
+		__promote_waiters_locked(m, o);
 		__obj_maybe_free(m, p, o);
 	} else {
 		xtc_atomic_fetch_sub_i32(&m->n_waiting, 1, xtc_mo_relaxed);
@@ -830,11 +843,64 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
 	return rc;
 }
 
+/*
+ * Grant the waiters at the head of o's queue that no longer conflict
+ * with the granted set.  Called with the partition lock held after a
+ * release, and after a waiter leaves the queue ungranted (aborted or
+ * timed out), since that can unblock the waiters behind it.  Buggify
+ * (lock.grant.skip_head): on a seeded coin, promote a LATER
+ * grantable waiter before an earlier one -- a legal reordering (the
+ * manager makes no strict-FIFO promise) that explores the pessimal
+ * wake order where fairness/detector bugs hide.  Bounded so it can
+ * never STARVE: we only defer waiter `w` when a strictly-later
+ * grantable waiter exists to promote in its place, so every release
+ * that can make progress still does -- just in a different order.
+ * A no-op in production.
+ */
+static void
+__promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o)
+{
+	struct lock_entry *w, *nw;
+
+	for (w = o->waiting; w != NULL; w = nw) {
+		nw = w->next;
+		/* An aborted waiter (a deadlock victim, a failchk'd or
+		 * released locker) stays queued until its own fiber or thread
+		 * runs and unlinks it from this list; granting it would hand
+		 * the lock to a caller that returns XTC_E_DEADLK and never
+		 * releases it.  Skip it: it blocks nothing behind it. */
+		if (!XTC_DST_BUG(XTC_DST_BUG_ABORTGRANT) &&
+		    xtc_atomic_load_i32(&w->aborted, xtc_mo_acquire))
+			continue;
+		if (__has_conflict_granted(m, o, w->locker, w->mode)) break;
+		if (XTC_SIM_BUGGIFY("lock.grant.skip_head") &&
+		    xtc_sim_buggify_fault(250)) {
+			struct lock_entry *later;
+			int have_later = 0;
+			for (later = nw; later != NULL; later = later->next) {
+				if (!__has_conflict_granted(m, o, later->locker,
+				    later->mode)) { have_later = 1; break; }
+			}
+			if (have_later)
+				continue;   /* defer w; a later waiter promotes */
+		}
+		if (w->prev) w->prev->next = w->next;
+		else         o->waiting    = w->next;
+		if (w->next) w->next->prev = w->prev;
+		else         o->waiting_tail = w->prev;
+		w->prev = NULL;
+		w->next = o->granted;
+		if (o->granted) o->granted->prev = w;
+		o->granted = w;
+		w->granted = 1;
+		__entry_wake(w);
+	}
+}
+
 static void
 __release_entry_locked(xtc_lockmgr_t *m, struct lock_partition *p,
                        struct lock_obj *o, struct lock_entry *e)
 {
-	struct lock_entry *w, *nw;
 	struct locker_rec *lr;
 
 	if (e->granted) {
@@ -862,41 +928,7 @@ __release_entry_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	}
 	__entry_release(m, e);
 
-	/* Promote head-of-line waiters that no longer conflict.  Buggify
-	 * (lock.grant.skip_head): on a seeded coin, promote a LATER
-	 * grantable waiter before an earlier one -- a legal reordering (the
-	 * manager makes no strict-FIFO promise) that explores the pessimal
-	 * wake order where fairness/detector bugs hide.  Bounded so it can
-	 * never STARVE: we only defer waiter `w` when a strictly-later
-	 * grantable waiter exists to promote in its place, so every release
-	 * that can make progress still does -- just in a different order.
-	 * A no-op in production. */
-	for (w = o->waiting; w != NULL; w = nw) {
-		nw = w->next;
-		if (__has_conflict_granted(m, o, w->locker, w->mode)) break;
-		if (XTC_SIM_BUGGIFY("lock.grant.skip_head") &&
-		    xtc_sim_buggify_fault(250)) {
-			struct lock_entry *later;
-			int have_later = 0;
-			for (later = nw; later != NULL; later = later->next) {
-				if (!__has_conflict_granted(m, o, later->locker,
-				    later->mode)) { have_later = 1; break; }
-			}
-			if (have_later)
-				continue;   /* defer w; a later waiter promotes */
-		}
-		if (w->prev) w->prev->next = w->next;
-		else         o->waiting    = w->next;
-		if (w->next) w->next->prev = w->prev;
-		else         o->waiting_tail = w->prev;
-		w->prev = NULL;
-		w->next = o->granted;
-		if (o->granted) o->granted->prev = w;
-		o->granted = w;
-		w->granted = 1;
-		__entry_wake(w);
-	}
-
+	__promote_waiters_locked(m, o);
 	__obj_maybe_free(m, p, o);
 }
 
@@ -1065,7 +1097,7 @@ xtc_lock_downgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 	uint32_t h;
 	struct lock_partition *p;
 	struct lock_obj *o;
-	struct lock_entry *cur, *w, *nw;
+	struct lock_entry *cur;
 	struct locker_rec *lr;
 
 	if (m == NULL || obj == NULL || obj_size == 0) return XTC_E_INVAL;
@@ -1094,20 +1126,7 @@ xtc_lock_downgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 
 	cur->mode = new_mode;
 	/* Promote head-of-line waiters now that we hold a weaker mode. */
-	for (w = o->waiting; w != NULL; w = nw) {
-		nw = w->next;
-		if (__has_conflict_granted(m, o, w->locker, w->mode)) break;
-		if (w->prev) w->prev->next = w->next;
-		else         o->waiting    = w->next;
-		if (w->next) w->next->prev = w->prev;
-		else         o->waiting_tail = w->prev;
-		w->prev = NULL;
-		w->next = o->granted;
-		if (o->granted) o->granted->prev = w;
-		o->granted = w;
-		w->granted = 1;
-		__entry_wake(w);
-	}
+	__promote_waiters_locked(m, o);
 	(void)__xtc_mtx_unlock(&p->lock);
 	return XTC_OK;
 }
