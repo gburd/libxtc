@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): network and other library waits blocked a coroutine's loop, or spun off a fiber
+
+The library's own fd waits and poll loops decided whether to park the
+caller by asking whether it had a pid, as `xtc_blocking_run` did
+(below).  A coroutine (`xtc_async`, `xtc_exec_async`) is a fiber with
+no pid, so from a coroutine `xtc_net_recv_frame`, `xtc_net_send_frame`,
+and `xtc_net_send_framev` blocked the loop thread in poll(2) on a
+non-blocking fd, and `xtc_exit_pid_deadline`, the arena-group reap
+wait, and the app drain waits slept the loop thread.  A 300 ms
+`xtc_net_recv_frame` wait from a coroutine gave another coroutine on
+the loop 0 turns; from a process, 4,068,160.  The poll loops that
+called `xtc_proc_sleep` whatever the caller was spun on a plain thread
+instead, because it refuses one: `xtc_fsm_join` off a process burned a
+CPU for as long as it waited and returned a timed join at once, and
+`xtc_osproc_wait` off a fiber did the same (a child that ran 1 s cost
+992 ms of CPU).
+
+A coroutine now parks on the fd, or on a timer, like a process, and a
+plain thread sleeps.  No symbol, layout, or error code changes.
+`test_net_frame` (`/m2/net_frame/coroutine`), `test_fsm`
+(`/m10.5/fsm/fsm_join_off_proc`), and `test_osproc`
+(`/m10/osproc/wait_off_fiber`) cover it.
+
 ## FIXED (2.1.14): `xtc_blocking_run` from a coroutine ran fn on the loop thread
 
 `xtc_blocking_run` decided whether its caller was a fiber by asking
