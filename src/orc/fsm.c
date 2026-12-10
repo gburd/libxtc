@@ -397,7 +397,10 @@ xtc_fsm_join(xtc_fsm_t *fsm, int64_t timeout_ns)
 				return XTC_E_AGAIN;
 			if (timeout_ns > 0 && waited >= timeout_ns)
 				return XTC_E_AGAIN;
-			xtc_proc_sleep(step);
+			/* Off a proc too: xtc_proc_sleep refuses a plain
+			 * thread, and its result was ignored here, so the
+			 * join spun and counted 1 ms per failed call. */
+			(void)__xtc_fiber_sleep(step);
 			waited += step;
 		}
 	}

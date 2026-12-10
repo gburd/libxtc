@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #include "munit.h"
 #include "xtc.h"
@@ -391,6 +392,71 @@ test_fsm_join_equal_pid_other_loop(const MunitParameter p[], void *d)
 	munit_assert_int(atomic_load(&g_feq_by_msgs), ==, 0);   /* no stray kick */
 	munit_assert_int(xtc_loop_fini(la), ==, XTC_OK);
 	munit_assert_int(xtc_loop_fini(lb), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
+/* xtc_fsm_join off a proc: a plain thread joins a machine another
+ * thread's loop runs.  A 50 ms timed join must take about 50 ms, and a
+ * join that waits 200 ms for a stop must sleep, not spin.  Through
+ * 2.1.13 the 1 ms step was xtc_proc_sleep, which refuses a plain
+ * thread: the join spun, and a timeout counted 1 ms per failed call and
+ * returned at once. */
+static xtc_fsm_t *g_jo_fsm;
+
+static void *
+jo_stopper(void *arg)
+{
+	struct timespec ts = { 0, 200L * 1000 * 1000 };
+	(void)arg;
+	(void)nanosleep(&ts, NULL);
+	(void)xtc_fsm_stop(g_jo_fsm);
+	return NULL;
+}
+
+/* The calling thread's CPU time in seconds; 0 where there is no
+ * per-thread CPU clock, which makes the check vacuous. */
+static double
+jo_thread_cpu(void)
+{
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+		return 0;
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#else
+	return 0;
+#endif
+}
+
+static MunitResult
+test_fsm_join_off_proc(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_fsm_callbacks_t cb;
+	pthread_t lt, st;
+	int64_t t0;
+	double c0;
+	(void)p; (void)d;
+
+	memset(&cb, 0, sizeof cb);
+	cb.size = sizeof cb;
+	cb.event = feq_event;
+	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_fsm_start(loop, &cb, NULL, 0, NULL, &g_jo_fsm), ==,
+	    XTC_OK);
+	munit_assert_int(pthread_create(&lt, NULL, feq_loop_thread, loop), ==,
+	    0);
+	t0 = xtc_clock_mono();
+	munit_assert_int(xtc_fsm_join(g_jo_fsm, 50LL * 1000 * 1000), ==,
+	    XTC_E_AGAIN);
+	munit_assert_int64(xtc_clock_mono() - t0, >=, 40LL * 1000 * 1000);
+	munit_assert_int(pthread_create(&st, NULL, jo_stopper, NULL), ==, 0);
+	c0 = jo_thread_cpu();
+	munit_assert_int(xtc_fsm_join(g_jo_fsm, -1), ==, XTC_OK);
+	munit_assert_double(jo_thread_cpu() - c0, <, 0.1);
+	munit_assert_int(pthread_join(st, NULL), ==, 0);
+	munit_assert_int(pthread_join(lt, NULL), ==, 0);
+	munit_assert_int(xtc_loop_fini(loop), ==, XTC_OK);
 	return MUNIT_OK;
 }
 
@@ -796,6 +862,8 @@ static MunitTest tests[] = {
 	{ "/fsm_basic", test_fsm_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_state_timeout", test_fsm_state_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_join_equal_pid_other_loop", test_fsm_join_equal_pid_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fsm_join_off_proc", test_fsm_join_off_proc, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_call_keeps_mail", test_fsm_call_keeps_mail, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_enter_fail_exits", test_fsm_enter_fail_exits, NULL, NULL,

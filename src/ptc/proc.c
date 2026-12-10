@@ -3017,7 +3017,7 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 {
 	struct xtc_proc *p;
 	int64_t start = 0, now = 0, slice = 50000;   /* 50us, backing off */
-	int status = XTC_KILL_TIMEOUT, rc, on_fiber;
+	int status = XTC_KILL_TIMEOUT, rc;
 	xtc_pid_t self_pid;
 	xtc_loop_t *self_loop;
 
@@ -3070,7 +3070,6 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 		return XTC_OK;
 	}
 
-	on_fiber = !xtc_pid_is_none(xtc_self());
 	(void)__os_clock_mono(&start);
 	for (;;) {
 		/* Gone => it observed the kill and unwound. */
@@ -3098,10 +3097,7 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 			status = XTC_KILL_TIMEOUT;
 			break;
 		}
-		if (on_fiber)
-			(void)xtc_proc_sleep(slice);
-		else
-			(void)__os_sleep_ns(slice);
+		(void)__xtc_fiber_sleep(slice);
 		if (slice < 1000000)
 			slice *= 2;
 	}
