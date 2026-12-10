@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a process-local slab offset named another object once the cache grew
+
+`xtc_slab_offset` in the default process-local mode numbered a chunk by
+its place in the cache's chunk list, and `xtc_slab_resolve` walked the
+list to that place.  A new chunk goes to the front of the list and a
+reap unlinks empty ones, so after the cache grew by one chunk, or
+reaped one, an offset taken earlier resolved to a slot in a different
+chunk: another object, or memory no longer in the cache.  Nothing
+reported it.  Shared-memory mode, whose offsets are region-relative,
+was not affected.
+
+A chunk now carries an id fixed when it is made, and the offset is the
+id times the chunk size plus the slot's place in the chunk, so it names
+its object for the object's life.  Both calls now hold the cache lock
+for their walk, which they did not before.  `test_slab`
+(`/m11/slab/offset_stable_across_growth`) covers it.
+
 ## CHANGED (2.8): the library's own messages are never refused for a full mailbox
 
 A mailbox's `mailbox_cap` now refuses only the application's own
