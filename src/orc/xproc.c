@@ -122,6 +122,46 @@ struct child_pump_ctx {
 	int                   spawn_rc;   /* != XTC_OK if that spawn failed */
 };
 
+/* Take the root's DOWN if one arrives within timeout_ns (the only
+ * message the pump gets), recording its exit reason.  Returns 1 when the
+ * root has gone. */
+static int
+child_pump_root_gone(struct child_pump_ctx *pp, int64_t timeout_ns)
+{
+	void *m = NULL;
+	size_t mn = 0;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+	if (xtc_recv(&m, &mn, timeout_ns) != XTC_OK)
+		return 0;
+	if (xtc_down_decode_ex(m, mn, &di) == XTC_OK && pp->exit_code != NULL)
+		*pp->exit_code = di.reason;
+	if (m) __os_free(m);
+	return 1;
+}
+
+/*
+ * Move one parent frame into the root's mailbox, waiting while it is
+ * full.  Parked here the pump stops reading the channel, so the channel
+ * fills and the parent's xtc_xsend blocks: back-pressure instead of a
+ * frame dropped after xtc_xsend returned XTC_OK.  There is no
+ * xtc_send_wait on this branch, so the wait polls, and each 1 ms receive
+ * also watches for the root's DOWN.  Returns 1 when the root has gone;
+ * *frame is NULL when the mailbox took it.
+ */
+static int
+child_pump_deliver(struct child_pump_ctx *pp, void **frame, size_t flen)
+{
+	for (;;) {
+		if (xtc_send_owned(pp->root, *frame, flen) == XTC_OK) {
+			*frame = NULL;
+			return 0;
+		}
+		if (child_pump_root_gone(pp, 1000LL * 1000))
+			return 1;
+	}
+}
+
 static void
 child_pump_proc(void *a)
 {
@@ -159,8 +199,10 @@ child_pump_proc(void *a)
 			/* The frame is an xtc_free-able block: move it into the
 			 * root's mailbox rather than copying it there. */
 			if (frame != NULL && flen > 0 &&
-			    xtc_send_owned(pp->root, frame, flen) == XTC_OK)
-				frame = NULL;
+			    child_pump_deliver(pp, &frame, flen)) {
+				__os_free(frame);
+				return;   /* root gone -> stop pumping */
+			}
 			if (frame != NULL)
 				__os_free(frame);
 			continue;
@@ -168,15 +210,8 @@ child_pump_proc(void *a)
 		if (frc == XTC_E_AGAIN) {
 			/* No frame this slice.  Did the root proc exit?  Drain
 			 * any DOWN sitting in our mailbox. */
-			void *m = NULL; size_t mn = 0;
-			if (xtc_recv(&m, &mn, 0) == XTC_OK) {
-				xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-				if (xtc_down_decode_ex(m, mn, &di) == XTC_OK &&
-				    pp->exit_code != NULL)
-					*pp->exit_code = di.reason;
-				if (m) __os_free(m);
+			if (child_pump_root_gone(pp, 0))
 				return;   /* root gone -> stop pumping */
-			}
 			continue;
 		}
 		/* Channel closed (parent went away): stop. */
@@ -1171,6 +1206,7 @@ static DWORD WINAPI
 win_reader_thread(LPVOID a)
 {
 	struct win_reader_ctx *r = a;
+	int rc;
 	for (;;) {
 		uint32_t be = 0;
 		size_t off = 0, len;
@@ -1193,8 +1229,15 @@ win_reader_thread(LPVOID a)
 			off += (size_t)n;
 		}
 		/* Deliver to the root proc (cross-thread; wakes its loop),
-		 * moving the frame rather than copying it. */
-		if (xtc_send_owned(r->root, buf, len) != XTC_OK)
+		 * moving the frame rather than copying it.  A full mailbox is
+		 * waited out, as the POSIX pump does: blocked here this thread
+		 * stops reading, so the parent's xtc_xsend blocks in turn.
+		 * Anything else (the root has gone) drops the frame, and the
+		 * stop flag, set once the root has exited, ends the wait. */
+		while ((rc = xtc_send_owned(r->root, buf, len)) == XTC_E_AGAIN &&
+		    !atomic_load(&r->stop))
+			(void)__os_sleep_ns(1000LL * 1000);
+		if (rc != XTC_OK)
 			__os_free(buf);
 	}
 done:

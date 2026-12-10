@@ -40,6 +40,22 @@ only a child that has exited refuses it.  It is bounded at one per
 child, since an app has one shutdown.  No symbol, layout, or error code
 changes.  `test_app` covers it (`/m10.5/app/shutdown_full_mailbox`).
 
+## FIXED (2.1.14): `xtc_xsend` returned success for messages the child then dropped
+
+The child side of an `xtc_xproc` channel runs a pump that reads each
+frame the parent sent and puts it in the child root's mailbox.  It
+offered each frame once, as an ordinary send under the root's
+`mailbox_cap`, and freed it when the mailbox was full, after the
+parent's `xtc_xsend` had returned `XTC_OK`: 6000 one-byte messages sent
+to a root that was busy for a moment arrived as 4096, the default cap.
+
+The pump now waits while the root's mailbox is full, on POSIX and on
+Windows.  Waiting, it stops reading the channel, the channel fills, and
+the parent's `xtc_xsend` blocks until the root catches up.  A root that
+exits ends the wait, and the child process exits as before.  No symbol,
+layout, or error code changes.  `test_xproc` covers it
+(`/m10.10/xproc/to_child_backpressure`).
+
 ## FIXED (2.1.14): a server's reply to a caller with a full mailbox was lost
 
 davros report 41.  `xtc_svr_reply`, `xtc_fsm_reply` and the

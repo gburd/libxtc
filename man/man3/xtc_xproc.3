@@ -101,6 +101,17 @@ sends a byte payload (copied) to the child's root proc; it arrives in
 that proc's mailbox as an ordinary
 .Fn xtc_recv
 message.
+The child's pump waits for room in a full root mailbox instead of
+dropping the message, which stops it reading the channel, so the
+channel fills and the next
+.Fn xtc_xsend
+blocks in turn.
+Through 2.1.13 the pump dropped every message past the root's
+.Va mailbox_cap
+after
+.Fn xtc_xsend
+had returned
+.Dv XTC_OK .
 .Pp
 .Fn xtc_xmonitor
 monitors the child from the calling fiber.  When the child exits,
