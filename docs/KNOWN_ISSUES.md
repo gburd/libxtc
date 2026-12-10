@@ -6,6 +6,26 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.8): per-pair message order is a contract, and the simulator keeps it
+
+Messages from one sender to one receiver arrive in the order sent, and
+a proc's DOWN and link EXIT reach a watcher after every message that
+proc sent it.  Real builds always behaved this way; `xtc_proc(3)` now
+states it under DELIVERY, with its scope (a sender is a proc by pid,
+migrated or not, or a plain thread; no order across senders).
+
+`xtc_sim_net_latency` used to give every cross-loop message its own
+latency, so a later message of a pair could overtake an earlier one,
+and a DOWN the dead proc's last message: orders no real build
+produces.  It now keeps the pair's order (each message still draws its
+latency, and is delivered no earlier than the pair's previous one), so
+the same seeds draw the same numbers and only the per-pair order
+moves.  A DST test that turned latency off, or reordered on receipt,
+to work around this can drop the workaround.  `xtc_svr_call`,
+`xtc_fsm_call` and a `wait_children` supervisor start lost their
+simulator-only 25 ms grace for a reply or acknowledgement overtaken by
+a DOWN.
+
 ## CHANGED (2.8): the library's own messages are never refused for a full mailbox
 
 A mailbox's `mailbox_cap` now refuses only the application's own
