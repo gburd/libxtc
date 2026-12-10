@@ -151,6 +151,9 @@ Programs for the operational side of a server.
   settings in `xtc_cfg`: a conf file, per-client sessions with SET and
   ROLLBACK, reload on SIGHUP, restart-only runtime knobs, and the log
   floor.
+- [observe]({{ '/examples/observe/' | relative_url }}) (34): a small
+  service, instrumented: metrics families, an `xtc_tail` timeline of
+  the slow request, and its `xtc_trace` causal chain.
 
 ## Reading suggestion
 

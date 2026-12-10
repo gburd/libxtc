@@ -1439,23 +1439,30 @@ check-jobq-sweep: 20_jobq_dst
 
 # p174 ex-ops examples
 # 33_confd: settings in xtc_cfg (conf file, sessions, reload, runtime
-# knobs).  Deterministic output, compared with its expected.txt.
+# knobs).  34_observe: metrics, the xtc_tail timeline and the xtc_trace
+# causal chain of a small service.  Each prints deterministic output,
+# compared with its expected.txt.
 EX_OPS_DIR = $(srcdir)/../examples
 33_confd: $(EX_OPS_DIR)/33_confd/confd.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(EX_OPS_DIR)/33_confd/confd.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
+34_observe: $(EX_OPS_DIR)/34_observe/observe.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(EX_OPS_DIR)/34_observe/observe.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
 .PHONY: check-ex-ops
-check-ex-ops: 33_confd
-	@for t in 33_confd; do \
+check-ex-ops: 33_confd 34_observe
+	@for t in 33_confd 34_observe; do \
 		printf 'running example: %s\n' "$$t"; \
 		./$$t >$$t.out || { echo "  [examples] FAIL: $$t exited non-zero"; cat $$t.out; exit 1; }; \
 		diff -u $(EX_OPS_DIR)/$$t/expected.txt $$t.out || \
 		    { echo "  [examples] FAIL: $$t output differs from examples/$$t/expected.txt"; exit 1; }; \
 		rm -f $$t.out; \
 	done; \
-	sh $(EX_OPS_DIR)/check_help.sh ./33_confd || exit 1; \
+	sh $(EX_OPS_DIR)/check_help.sh ./33_confd ./34_observe || exit 1; \
 	echo "  [examples] OK: ex-ops examples (33-36) build and run clean"
 
 # Without the examples submodule (configure says so): skip, and say what.
@@ -2937,7 +2944,7 @@ clean:
 	$(RM) check-fails-c.txt check-fails-sh.txt check-fails-pbt.txt
 	$(RM) soak_mem_bound continuous_batching bench_continuous_batching bench_batch_mt mandel hetero usdt_convoy
 	$(RM) 17_checkout 18_clickstream 19_edgeacl 17_checkout.out 18_clickstream.out 19_edgeacl.out
-	$(RM) 33_confd 33_confd.out
+	$(RM) 33_confd 33_confd.out 34_observe 34_observe.out
 	$(RM) 20_jobq 20_jobq_dst 20_jobq_dst.out
 	$(RM) -r jobq-sim l2book
 	$(RM) $(FUZZ_BINS)
