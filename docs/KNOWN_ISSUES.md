@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): a finished task's park woke the next task spawned on the loop
+
+A plain task (`xtc_task_spawn`) that parked with `xtc_task_park_on_timer`
+or `xtc_task_park_on_fd`, was run early by an `xtc_waker_wake` (a channel
+send, another task), and then returned `XTC_TASK_DONE` left the park
+armed.  The loop recycles a finished plain task's struct for the next
+`xtc_task_spawn`, and the old park still named it: when the timer came
+due, or the fd became ready, it woke the new task, which had parked on
+something else.  A timer park also kept `xtc_loop_run` from returning
+until its deadline (a one-second park in examples/21_logship held the
+loop a second past the end of the work).  Coroutines and processes
+were not affected: they leave a park only through code that disarms it.
+
+A task that finishes now drops its timer and fd park first.
+`test_timer` covers both (`/m3/timer/Tm18_done_drops_park`).  Note that
+a task woken early still holds its park until it finishes, so parking
+again on the next step returns `XTC_E_INVAL` (one park in flight, as
+xtc_loop(3) says).
+
 ## FIXED (2.1.14): a process-local slab offset named another object once the cache grew
 
 `xtc_slab_offset` in the default process-local mode numbered a chunk by

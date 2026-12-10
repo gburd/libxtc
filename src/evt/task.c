@@ -336,18 +336,28 @@ __xtc_task_free(xtc_task_t *t)
  * move a pinned task to a thief loop.
  */
 
-/* Release what a finished task holds besides its struct.  Any thread. */
-static void
-__task_release_parts(xtc_task_t *t)
+/*
+ * Drop the timer or fd park a finished task still holds, so a recycled
+ * struct never inherits a timer or an fd tag naming it.  A proc parks
+ * only through sites that disarm on resume, but a plain task's
+ * xtc_task_park_on_timer / _on_fd stays armed when something else (an
+ * xtc_waker_wake) runs it first, and it may then return DONE.  The loads
+ * keep the common case (nothing armed) to two reads; each release itself
+ * is a claim that races a timer drain or an fd dispatch safely.  Any
+ * thread.
+ */
+void
+__xtc_task_drop_parks(xtc_task_t *t)
 {
 	extern int __xtc_io_defer_del_fd(xtc_io_t *, int);
 	xtc_io_t *io;
 	int64_t tok;
 
-	/* A proc parks only through sites that disarm on resume, so these
-	 * are normally clear; release them anyway so a recycled struct never
-	 * inherits a timer or an fd tag naming it. */
-	__xtc_task_cancel_park_timer(t);
+	if (atomic_load_explicit(&t->park_timer, memory_order_relaxed) != NULL)
+		__xtc_task_cancel_park_timer(t);
+	if (atomic_load_explicit(&t->park_fd, memory_order_relaxed) ==
+	    __PARK_TOK_NONE)
+		return;
 	tok = atomic_exchange_explicit(&t->park_fd, __PARK_TOK_NONE,
 	    memory_order_acq_rel);
 	io = atomic_load_explicit(&t->park_io, memory_order_relaxed);
@@ -355,6 +365,13 @@ __task_release_parts(xtc_task_t *t)
 	if (tok != __PARK_TOK_NONE)
 		(void)__xtc_io_defer_del_fd(io != NULL ? io : t->loop->io,
 		    __park_tok_fd(tok));
+}
+
+/* Release what a finished task holds besides its struct.  Any thread. */
+static void
+__task_release_parts(xtc_task_t *t)
+{
+	__xtc_task_drop_parks(t);
 	if (t->cleanup != NULL) {
 		t->cleanup(t->cleanup_arg);   /* fiber stack + coro */
 		t->cleanup = NULL;

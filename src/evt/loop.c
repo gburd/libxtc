@@ -1045,6 +1045,10 @@ __xtc_loop_step(xtc_loop_t *loop)
 			 * unwound past its read_unlock. */
 			if (t->rcu_slot != NULL || t->rcu_noslot > 0)
 				__xtc_rcu_task_gone(t);
+			/* A plain task woken early, by a waker, still holds
+			 * its xtc_task_park_on_timer / _on_fd park: left armed,
+			 * it wakes whichever task gets this struct next. */
+			__xtc_task_drop_parks(t);
 			atomic_store_explicit(&t->state, XTC_TS_DONE,
 			    memory_order_release);
 			/* Decrement the HOME loop's alive count (where spawn
