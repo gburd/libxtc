@@ -59,6 +59,8 @@ typedef struct xtc_iosched_stats {
  * PUBLIC: int  xtc_iosched_write __P((xtc_iosched_t *, const void *, uint32_t, int64_t));
  * PUBLIC: int  xtc_iosched_flush __P((xtc_iosched_t *));
  * PUBLIC: void xtc_iosched_get_stats __P((const xtc_iosched_t *, xtc_iosched_stats_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_iosched_create(const xtc_iosched_opts_t *opts, xtc_iosched_t **out);
 XTC_API void xtc_iosched_destroy(xtc_iosched_t *s);
@@ -67,14 +69,21 @@ XTC_API void xtc_iosched_destroy(xtc_iosched_t *s);
  * flush completes.  When the queue reaches the current batch size an
  * implicit flush runs (issuing the batch and possibly parking the
  * writer fiber).  Returns XTC_OK, or the XTC_E_SYS(errno) of a failed
- * flush write. */
+ * flush write.
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_iosched_write(xtc_iosched_t *s, const void *buf, uint32_t len,
                                int64_t off);
 
 /* Issue all queued writes now.  Returns XTC_OK, XTC_E_INVAL for a NULL
- * scheduler, or the XTC_E_SYS(errno) of the first failed write. */
+ * scheduler, or the XTC_E_SYS(errno) of the first failed write.
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_iosched_flush(xtc_iosched_t *s);
 
+/* @context ANY */
 XTC_API void xtc_iosched_get_stats(const xtc_iosched_t *s, xtc_iosched_stats_t *out);
 
 #ifdef __cplusplus

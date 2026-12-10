@@ -125,6 +125,8 @@ typedef struct xtc_accel_dev {
  * argument.  When the build lacks accelerator support this reports
  * zero devices and returns XTC_OK (there is nothing to enumerate;
  * absence is not an error).  Pure discovery -- opens/submits nothing.
+ *
+ * @context ANY
  */
 XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
 
@@ -153,6 +155,8 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * from within a fiber (it parks); calling it off a loop is an error.
  * It holds NO OS thread while waiting (that is the point vs
  * run_blocking).
+ *
+ * @context FIBER
  */
 XTC_API int xtc_accel_wait_fence(int fence_fd, int64_t timeout_ns);
 
@@ -168,6 +172,8 @@ XTC_API int xtc_accel_wait_fence(int fence_fd, int64_t timeout_ns);
  * pool thread for the duration of fn -- prefer xtc_accel_wait_fence
  * when a fence fd is available.  Works regardless of XTC_HAVE_ACCEL
  * (it needs no device support -- fn is the consumer's own closure).
+ *
+ * @context FIBER
  */
 XTC_API int xtc_accel_run_blocking(int (*fn)(void *), void *arg,
             int *out_result);

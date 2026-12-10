@@ -57,6 +57,8 @@ extern "C" {
  * return, since the pool writes the parked frame and wakes its task.
  *
  * PUBLIC: int  xtc_blocking_run __P((int (*)(void *), void *, int *));
+ *
+ * @context FIBER
  */
 XTC_API int xtc_blocking_run(int (*fn)(void *), void *arg, int *out_result);
 
@@ -78,6 +80,8 @@ XTC_API int xtc_blocking_run(int (*fn)(void *), void *arg, int *out_result);
  * as for xtc_blocking_run, without running fn.
  *
  * PUBLIC: int  xtc_blocking_run_off_loop __P((int (*)(void *), void *, int *));
+ *
+ * @context THREAD
  */
 XTC_API int xtc_blocking_run_off_loop(int (*fn)(void *), void *arg,
     int *out_result);
@@ -91,6 +95,8 @@ XTC_API int xtc_blocking_run_off_loop(int (*fn)(void *), void *arg,
  * XTC_E_RESOURCE (no pool thread) or XTC_E_NOMEM: fn was not queued.
  *
  * PUBLIC: int  xtc_blocking_submit __P((int (*)(void *), void *));
+ *
+ * @context ANY
  */
 XTC_API int xtc_blocking_submit(int (*fn)(void *), void *arg);
 
@@ -114,11 +120,15 @@ XTC_API int xtc_blocking_submit(int (*fn)(void *), void *arg);
  * shutdown restarts the pool.
  *
  * PUBLIC: void xtc_blocking_shutdown __P((void));
+ *
+ * @context THREAD
  */
 XTC_API void xtc_blocking_shutdown(void);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_runtime_set_blocking_threads")
 XTC_API int xtc_blocking_pool_size(int nthreads);

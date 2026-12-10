@@ -92,7 +92,10 @@ typedef struct xtc_fs_stat {
 /* Opaque directory iterator (xtc_fs_dir_open/next/close). */
 typedef struct xtc_fs_dir xtc_fs_dir_t;
 
-/* ---- file handles (int fd; composes with xtc_aio_* and read/write) ---- */
+/* ---- file handles (int fd; composes with xtc_aio_* and read/write) ----
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_open(const char *path, uint32_t flags, int *out_fd);
 XTC_API int xtc_fs_close(int fd);
 XTC_API int
@@ -131,6 +134,8 @@ XTC_API int xtc_fs_fsize(int fd, int64_t *out_size);
  * on the descriptor the transfer will use, and do not carry an answer
  * from one fd to another -- a buffer sized for a file on the device may
  * be too loosely aligned for the device itself.
+ *
+ * @context ANY
  */
 XTC_API int xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len);
 
@@ -138,14 +143,22 @@ XTC_API int xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len);
  * Allocate a buffer suitable for direct I/O on fd: address-aligned to
  * the memory requirement and size rounded up to the length granularity.
  * Free with xtc_fs_dio_free.  Returns XTC_OK or XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int xtc_fs_dio_alloc(int fd, size_t size, void **out);
 XTC_API void xtc_fs_dio_free(void *p);
 
-/* ---- namespace operations ---- */
+/* ---- namespace operations ----
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_stat(const char *path, xtc_fs_stat_t *out);
 /* As xtc_fs_stat, but a symlink is described itself, not followed
- * (kind XTC_FS_KIND_SYMLINK); and of an open fd.  2.4. */
+ * (kind XTC_FS_KIND_SYMLINK); and of an open fd.  2.4.
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_lstat(const char *path, xtc_fs_stat_t *out);
 XTC_API int xtc_fs_fstat(int fd, xtc_fs_stat_t *out);
 XTC_API int xtc_fs_exists(const char *path); /* returns 1 (yes) or 0 (no) */
@@ -154,7 +167,10 @@ XTC_API int xtc_fs_unlink(const char *path);
  * POSIX semantics (SetFileInformationByHandle, Windows 10 1607 and
  * later), so it succeeds while another process holds `to` open; before
  * that, or on a file system without the operation, it falls back to
- * MoveFileEx, which fails with XTC_E_IO against an open `to`. */
+ * MoveFileEx, which fails with XTC_E_IO against an open `to`.
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_rename(const char *from, const char *to);
 XTC_API int xtc_fs_mkdir(const char *path);
 /* mkdir with the mode the caller names (POSIX: masked by the umask, as
@@ -163,7 +179,10 @@ XTC_API int xtc_fs_mkdir(const char *path);
  * SYSTEM and Administrators, so a directory of secrets is not readable
  * by other users of the machine; any other mode takes the directory's
  * inherited default.  The read, write and execute bits have no Windows
- * meaning and are not mapped.  2.4. */
+ * meaning and are not mapped.  2.4.
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_mkdir_mode(const char *path, unsigned mode);
 XTC_API int xtc_fs_rmdir(const char *path);
 
@@ -175,7 +194,10 @@ XTC_API int xtc_fs_rmdir(const char *path);
  * Windows NTFS journals a directory entry before the rename returns and
  * refuses a flush of a directory handle, so there XTC_OK means the
  * entry needed no further forcing.  XTC_E_INVAL if path is not a
- * directory.  2.4. */
+ * directory.  2.4.
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_sync_dir(const char *path);
 
 /* ---- directory change watch (2.4) ---- */
@@ -212,16 +234,26 @@ XTC_API int xtc_fs_sync_dir(const char *path);
  * its descriptors (one or two each) and memory.  See xtc_fs(3).
  */
 typedef struct xtc_fs_watch xtc_fs_watch_t;
+/* @context THREAD */
 XTC_API int xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out);
+/* @context FIBER */
 XTC_API int xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns);
+/* @context THREAD */
 XTC_API void xtc_fs_watch_close(xtc_fs_watch_t *w);
 
-/* ---- temporary files ---- */
+/* ---- temporary files ----
+ *
+ * @context ANY
+ * @context THREAD xtc_fs_mkstemp
+ */
 XTC_API int
 xtc_fs_tmpdir(char *buf, size_t cap); /* $TMPDIR/$TMP/$TEMP, else /tmp */
 XTC_API int xtc_fs_mkstemp(char *tmpl, int *out_fd); /* tmpl ends in "XXXXXX" */
 
-/* ---- directory iteration ---- */
+/* ---- directory iteration ----
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_fs_dir_open(const char *path, xtc_fs_dir_t **out);
 XTC_API int xtc_fs_dir_next(xtc_fs_dir_t *d,
     const char **out_name); /* *out_name == NULL at end */

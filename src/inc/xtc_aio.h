@@ -49,7 +49,9 @@ extern "C" {
  * PUBLIC: int xtc_aio_fdatasync __P((int));
  */
 
+/* @context FIBER */
 XTC_API int xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off);
+/* @context FIBER */
 XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
 
 #if !defined(_WIN32)
@@ -78,12 +80,16 @@ XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
  * WSABUF/OVERLAPPED-scatter port is future work, so these are not
  * declared there.  The scalar xtc_aio_pread/pwrite remain available on
  * every platform.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt, int64_t off);
 XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off);
 #endif /* !_WIN32 */
 
+/* @context FIBER */
 XTC_API int xtc_aio_fsync(int fd);       /* full sync: data + metadata */
+/* @context FIBER */
 XTC_API int xtc_aio_fdatasync(int fd);   /* data only (the page/WAL flush hot path) */
 
 /*
@@ -159,6 +165,8 @@ typedef struct xtc_aio_req {
  * DIRECT I/O.  Each request is subject to the device's alignment, as the
  * scalar calls are; a DIAGNOSTIC build aborts on a violation naming the
  * offending request.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
 
@@ -196,6 +204,8 @@ XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
  * xtc_bracket's acquire) the kill waits for that mask instead, so the
  * call returns the fd or the names as usual and the enclosing region
  * releases them.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_aio_open(const char *path, uint32_t flags);
 XTC_API int xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out);
