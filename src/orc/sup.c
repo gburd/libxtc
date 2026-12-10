@@ -522,6 +522,23 @@ __next_wait(const struct xtc_supervisor *sup)
 	return t;
 }
 
+/* Answer an xtc_sup_add_child caller.  A caller gone since has nobody to
+ * tell, so the result is not checked. */
+static void
+__add_child_reply(const struct add_child_msg *a,
+    const struct add_child_reply *rep)
+{
+#if XTC_DST_BUG(XTC_DST_BUG_REPLYCAP)
+	/* XTC_USER_SEND_OK: planted bug 229, the reply capped again. */
+	(void)__xtc_send_on(a->reply_loop, a->reply, rep, sizeof *rep);
+#else
+	/* XTC_CONTROL_BOUND: one per add_child request; the caller waits
+	 * for one at a time and drops a stale tag's reply as it waits. */
+	(void)__xtc_send_control(a->reply_loop, a->reply, rep, sizeof *rep,
+	    NULL, 0);
+#endif
+}
+
 /* Handle an ADD_CHILD control message inside the supervisor proc, so
  * the spawn + monitor are owned by it (the recv loop reaps the DOWN).
  * Grows the children array, spawns, and replies with the new pid. */
@@ -544,8 +561,7 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 				live++; /* a waiting restart holds its slot */
 		if (live >= sup->opts.max_children) {
 			rep.ok = 2;   /* at cap -> XTC_E_RESOURCE */
-			(void)__xtc_send_reply_on(a->reply_loop, a->reply,
-			    &rep, sizeof rep);
+			__add_child_reply(a, &rep);
 			return;
 		}
 	}
@@ -553,8 +569,7 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	    (size_t)(sup->n_children + 1) * sizeof(struct child), &nc)
 	    != XTC_OK) {
 		rep.ok = 0;
-		(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep,
-		    sizeof rep);
+		__add_child_reply(a, &rep);
 		return;
 	}
 	sup->children = nc;
@@ -565,14 +580,13 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	rc = __spawn_child(sup, &sup->children[idx]);
 	if (rc != XTC_OK) {
 		rep.ok = 0;
-		(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep,
-		    sizeof rep);
+		__add_child_reply(a, &rep);
 		return;
 	}
 	sup->n_children++;
 	rep.ok = 1;
 	rep.pid = sup->children[idx].pid;
-	(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep, sizeof rep);
+	__add_child_reply(a, &rep);
 }
 
 /*
@@ -1235,12 +1249,14 @@ __sup_drain(struct xtc_supervisor *sup)
 	for (i = 0; i < sup->n_children; i++)
 		sup->children[i].pending = 0; /* a drain restarts nothing */
 	sup->n_pending = 0;
+	/* XTC_CONTROL_BOUND: one per child per drain request, which the
+	 * parent sends once per shutdown. */
 	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].alive)
-			(void)__xtc_send_on(__child_loop(sup,
-			                        &sup->children[i]),
+			(void)__xtc_send_control(__child_loop(sup,
+			                             &sup->children[i]),
 			    sup->children[i].pid, XTC_APP_SHUTDOWN_MSG,
-			    sizeof XTC_APP_SHUTDOWN_MSG);
+			    sizeof XTC_APP_SHUTDOWN_MSG, NULL, 0);
 	return xtc_atomic_load_i32(&sup->n_alive, xtc_mo_relaxed) == 0;
 }
 
@@ -1588,9 +1604,12 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 	 * supervisor's loop resolved loop_id 0 to ITS loop, not ours. */
 	a.reply_loop = __xtc_proc_self_loop(&a.reply);
 	a.tag = xtc_atomic_fetch_add_u32(&tagctr, 1, xtc_mo_relaxed) + 1;
-	if (__xtc_send_on(sup->loop, __sup_pid_load(sup), &a, sizeof a)
-	    != XTC_OK)
-		return XTC_E_INTERNAL;
+	/* XTC_USER_SEND_OK: the caller's own request; a full supervisor
+	 * mailbox is its XTC_E_AGAIN, a supervisor that has exited its
+	 * XTC_E_INVAL. */
+	if ((rc = __xtc_send_on(sup->loop, __sup_pid_load(sup), &a,
+	        sizeof a)) != XTC_OK)
+		return rc;
 
 	(void)__os_clock_mono(&deadline);
 	deadline += 5LL * 1000 * 1000 * 1000;
@@ -1619,16 +1638,25 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 int
 xtc_sup_stop(xtc_supervisor_t *sup)
 {
+	uint8_t kick = 'X';
 	if (sup == NULL) return XTC_E_INVAL;
-	xtc_atomic_store_i32(&sup->stop_requested, 1, xtc_mo_release);
-	/* Send a one-byte kick so the supervisor wakes from its 100ms
-	 * recv-poll and observes stop_requested. */
-	{
-		uint8_t kick = 'X';
-		/* Owner-qualified: off-loop, a pid-only send landed on the
-		 * first standalone loop with an equal pid (stray message). */
+	/* A one-byte kick so the supervisor wakes from its 100ms recv poll
+	 * and observes stop_requested.  Owner-qualified: off-loop, a
+	 * pid-only send landed on the first standalone loop with an equal
+	 * pid (stray message). */
+	if (xtc_atomic_exchange_i32(&sup->stop_requested, 1,
+	        xtc_mo_acq_rel) == 0)
+#if XTC_DST_BUG(XTC_DST_BUG_STOPKICKCAP)
+		/* XTC_USER_SEND_OK: planted bug 243, the kick capped again. */
 		(void)__xtc_send_on(sup->loop, __sup_pid_load(sup), &kick, 1);
-	}
+#else
+		/* XTC_CONTROL_BOUND: one per stop (only the first request
+		 * kicks; a supervisor that set the flag itself is already
+		 * stopping), so a supervisor at its cap still wakes now; a
+		 * supervisor gone already has nothing to wake. */
+		(void)__xtc_send_control(sup->loop, __sup_pid_load(sup),
+		    &kick, 1, NULL, 0);
+#endif
 	return XTC_OK;
 }
 

@@ -174,6 +174,11 @@ test_sim_svr_stop_race  1          1   bug160 SVR_STOP_LOSTREPLY: a call racing 
 # after 8000 ms, 2 add_child replies lost)") and passes clean.  Fixed by
 # "Never refuse a library reply to a waiting in-proc caller".
 test_sim_svr_full       0          1   bug229 REPLYCAP: an svr/fsm/add_child reply to a caller at its mailbox cap is never lost
+# bug 243 STOPKICKCAP -- offset 4, count 1 (seed 5) fails on the planted
+# build ("a stop was not prompt (the three took 94 ms, more than 20)") and
+# passes clean.  Fixed by "Give every library send in src/orc an explicit
+# admission" (the stop kicks became CONTROL).
+test_sim_svr_full       4          1   bug243 STOPKICKCAP: svr/fsm/sup stops are prompt under the spurious-full buggify
 # p168/sbconv2 (the row log's durability, phase b).  Each seed FAILS on its
 # planted build and passes clean (seeds 1..8 pass clean on every tier):
 #   bug88 FLUSHBND (the flush boundary ignores commits in flight): seed 7,

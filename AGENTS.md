@@ -528,7 +528,7 @@ are a matched pair in the allocator vtable.
 
 ## API discipline (merge gate: test/dist/test_api_discipline.sh, in make check + CI)
 
-Four rules, enforced by the gate.  A rare, justified exception on a
+Five rules, enforced by the gates (rule 5 by its own).  A rare, justified exception on a
 single line carries a `/* XTC_RAW_OK: reason */` (or the existing
 `XTC_BLOCKING_OK`) marker.
 
@@ -560,8 +560,34 @@ single line carries a `/* XTC_RAW_OK: reason */` (or the existing
    if/while/for/do/switch bodies; otherwise declare at the nearest real
    enclosing block (usually the function top).
 
-Before cutting a release, run the gate (it is in make check, and CI runs
-it); it must print `[api] OK`.
+5. LIBRARY MESSAGES state their admission (gate:
+   test/dist/test_send_admission.sh, in make check + CI).  A message
+   the library sends into a mailbox is one of two kinds, chosen by
+   what it is, never by habit at the call site:
+   - CONTROL: a message the library originates for a receiver that must
+     get it (DOWN, link EXIT, ROOM, start ack, svr/fsm/sup replies, the
+     drain request, stop kicks, the reaper's enrolment).  Send it with
+     `__xtc_send_control` (src/inc/proc_int.h).  It passes mailbox_cap,
+     the spurious-full buggify and the sim partition, so the cap no
+     longer bounds it: an `/* XTC_CONTROL_BOUND: ... */` comment on the
+     statement states the protocol's bound (one per call in flight, one
+     per link or monitor, one per stop), and a discarded result is
+     `(void)`.  XTC_SEND_F_SYS is a separate flag: it marks a DOWN, link
+     EXIT, ROOM or start ack as XTC_MSG_SYS for the receiver, which is
+     public meaning; a reply or a kick is CONTROL without it.
+   - USER: the caller's own traffic that the library carries (the
+     svr/fsm call and cast requests, add_child's request, the pg
+     broadcast, the xproc relays) or a hint that something else backs
+     (a flag plus a poll).  It is refused at the cap like the
+     application's own send.  Mark it `/* XTC_USER_SEND_OK: why */` and
+     check the result (a refusal is the caller's XTC_E_AGAIN, or the
+     comment says why it is harmless).
+   Davros reports 41 and the 2026-12 audit found must-deliver messages
+   sent USER by hand (lost replies, a drain that never reached a full
+   child); the gate makes that choice visible at every send.
+
+Before cutting a release, run the gates (they are in make check, and CI
+runs them); they must print `[api] OK` and `[send-admission] OK`.
 
 ## C++: coexistence only (gate: test/dist/test_header_cxx.sh, in make check + CI)
 

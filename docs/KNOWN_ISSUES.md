@@ -6,6 +6,38 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.8): the library's own messages are never refused for a full mailbox
+
+A mailbox's `mailbox_cap` now refuses only the application's own
+traffic.  Every message libxtc sends on its own account passes the cap
+(and, under the simulator, the `proc.mbox.spurious_full` buggify and a
+partition), and the protocol that sends it bounds it instead: a DOWN or
+link EXIT (one per link or monitor), a ROOM notice, a start
+acknowledgement, an svr, fsm or add_child reply (one per call), the
+`XTC_APP_SHUTDOWN_MSG` drain request (one per child per shutdown), a
+stop kick (one per stop), and the registry reaper's enrolment (one per
+monitored entry).  `xtc_proc(3)` lists them under ADMISSION, and
+`xtc_proc.h` has the same table above `xtc_send`.
+
+Three of these were capped through 2.7, so what a program sees changes:
+
+- `xtc_svr_stop`, `xtc_fsm_stop` and `xtc_sup_stop` against a mailbox
+  at its cap: the stop kick was refused and the stop waited up to the
+  100 ms receive poll.  The stop is now prompt.
+- `xtc_reg_put(..., XTC_REG_MONITOR)` with the reaper's mailbox at its
+  cap returned `XTC_E_AGAIN` and rolled the entry back.  It now
+  succeeds.  `XTC_E_AGAIN` or `XTC_E_RESOURCE` still means a reaper
+  that exited meanwhile, or no memory.
+- `xtc_sup_add_child` against a supervisor whose mailbox is at its cap
+  returned `XTC_E_INTERNAL`.  The request is the caller's own traffic
+  and still refused there, but now as `XTC_E_AGAIN`, with nothing
+  queued: retry.
+
+The requests the library carries for a caller (`xtc_svr_call`,
+`xtc_svr_cast`, `xtc_fsm_call`, `xtc_fsm_cast`, `xtc_sup_add_child`),
+each member of an `xtc_pg_send`, and the frames an `xtc_xproc` relay
+forwards are still refused at the cap like `xtc_send`.
+
 ## CHANGED (2.8): `xtc_send_owned_dtor` and `xtc_svr_cast_dtor` report an owned message nobody took
 
 davros report 42.  When a proc dies, libxtc frees every message left in

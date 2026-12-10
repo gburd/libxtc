@@ -471,11 +471,14 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	xtc_atomic_store_i32(&ks->draining, 1, xtc_mo_seq_cst);
 	for (i = 0; i < ks->n; i++) {
 		xtc_pid_t v = xtc_atomic_pid_load(&ks->k[i].pid);
+		/* XTC_CONTROL_BOUND: one per child per shutdown.  A child
+		 * gone since is skipped by the force phase too. */
 		if (!xtc_pid_is_none(v))
-			(void)__xtc_send_on(xtc_atomic_load_ptr(&ks->k[i].owner,
-			                        xtc_mo_seq_cst),
+			(void)__xtc_send_control(
+			    xtc_atomic_load_ptr(&ks->k[i].owner,
+			        xtc_mo_seq_cst),
 			    v, XTC_APP_SHUTDOWN_MSG,
-			    sizeof XTC_APP_SHUTDOWN_MSG);
+			    sizeof XTC_APP_SHUTDOWN_MSG, NULL, 0);
 	}
 	__wait_kids(a, t0 + drain_ns, 0);
 	if ((rc = __os_calloc((size_t)ks->n + 1, 1, (void **)&forced)) != XTC_OK)
@@ -578,6 +581,8 @@ __drain_request(void)
 	armed = g_sig_app != NULL;
 	if (armed) {
 		xtc_atomic_store_i32(&g_sig_req, 1, xtc_mo_release);
+		/* XTC_USER_SEND_OK: g_sig_req carries the request; a refused
+		 * byte only leaves the watcher to its 50 ms poll. */
 		(void)xtc_send(g_sig_watcher, "", 1);
 	}
 	(void)pthread_mutex_unlock(&g_sig_lock);

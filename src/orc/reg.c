@@ -499,16 +499,20 @@ __reg_enroll_mon(xtc_reg_t *r, const char *name, xtc_pid_t pid)
 		 * automatic cleanup with no coverage behind it -- measured: 3
 		 * registrations all returned OK and 2 names outlived their pids.
 		 *
-		 * The send is bounded (the reaper's mailbox can be full), so
-		 * the loss is real and possible.  Roll the registration BACK
-		 * and report it, so the caller never holds a "monitored" name
-		 * that nothing is watching.  xtc_reg_del removes
-		 * the name only if it is still bound to THIS pid, so it cannot
-		 * clobber a concurrent re-registration of the same name.  The
-		 * drop stays diagnosable via XTC_TAIL_LIFECYCLE_DROP too.
+		 * XTC_CONTROL_BOUND: one per monitored entry, which the table
+		 * holds anyway, so a full reaper mailbox never refuses it
+		 * (2.8; through 2.7 it did).  What can still fail is a reaper
+		 * that exited meanwhile, or an allocation.  Roll the
+		 * registration BACK then and report it, so the caller never
+		 * holds a "monitored" name that nothing is watching.
+		 * xtc_reg_del removes the name only if it is still bound to
+		 * THIS pid, so it cannot clobber a concurrent re-registration
+		 * of the same name.  The drop stays diagnosable via
+		 * XTC_TAIL_LIFECYCLE_DROP too.
 		 *
 		 * CONTRACT CHANGE (1.50): this used to return XTC_OK here. */
-		if ((rc = xtc_send(reaper, &m, sizeof m)) != XTC_OK) {
+		if ((rc = __xtc_send_control(NULL, reaper, &m, sizeof m, NULL,
+		        0)) != XTC_OK) {
 			__xtc_tail_emit(XTC_TAIL_SCHED,
 			    XTC_TAIL_LIFECYCLE_DROP, pid,
 			    (uint64_t)(int64_t)rc);
@@ -834,6 +838,8 @@ xtc_reg_send_wait(xtc_reg_t *r, const char *name, const void *data,
 		if ((rc = xtc_reg_whereis_wait(r, name, dead, left, &to)) !=
 		    XTC_OK)
 			return rc;
+		/* XTC_USER_SEND_OK: the caller's own message, which waits
+		 * for room as xtc_send_wait does. */
 		rc = xtc_send_wait(to, data, size, left);
 		if (rc != XTC_E_INVAL)
 			return rc;

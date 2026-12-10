@@ -515,6 +515,26 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  *   - treat it as fatal for a must-deliver path.
  * Ignoring the return is a bug, not a shortcut.
  *
+ * ADMISSION: which messages the cap can refuse (2.8).
+ *
+ *   refused at the cap (XTC_E_AGAIN to the sender):
+ *     xtc_send, xtc_send_owned, xtc_send_owned_dtor; and the requests
+ *     the library carries for a caller, refused back to that caller:
+ *     xtc_svr_call/_cast, xtc_fsm_call/_cast, xtc_sup_add_child, each
+ *     xtc_pg_send member, the frames an xtc_xproc relay forwards
+ *   never refused for a full mailbox (bounded by protocol instead):
+ *     DOWN, link EXIT          one per link or monitor   XTC_MSG_SYS
+ *     ROOM notice              one per xtc_send_notify   XTC_MSG_SYS
+ *     start acknowledgement    one per start             XTC_MSG_SYS
+ *     svr/fsm/add_child reply  one per call
+ *     app/supervisor drain     one per child per shutdown
+ *     svr/fsm/sup stop kick    one per stop
+ *     reaper enrolment         one per monitored entry
+ *
+ * Only a dead receiver, or an allocation failure, loses a message of the
+ * second group.  Through 2.7 the drain request, the stop kicks and the
+ * reaper enrolment were capped like an application's send.
+ *
  * WAKE GUARANTEE.  A successful send WAKES a receiver parked in
  * xtc_recv / xtc_recv_match / xtc_proc_wait_fd, and this holds from ANY
  * thread -- fiber-to-fiber, cross-loop, and from a plain OS thread that

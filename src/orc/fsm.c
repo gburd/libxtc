@@ -26,6 +26,7 @@
 #include "proc_int.h"      /* owner-qualified lookup/send for join/stop */
 #include "loop_int.h"      /* __xtc_loop_may_wait: wait_init */
 #include "sim_int.h"       /* __xtc_sim_active: the reply-vs-DOWN window */
+#include "xtc_dst_inject.h" /* planted bugs 229 and 243 */
 
 #include <stdint.h>
 #include <string.h>
@@ -433,9 +434,19 @@ xtc_fsm_stop(xtc_fsm_t *fsm)
 {
 	uint8_t kick = 'S';
 	if (fsm == NULL) return XTC_E_INVAL;
-	xtc_atomic_store_i32(&fsm->stop_requested, 1, xtc_mo_release);
-	if (!xtc_pid_is_none(fsm->pid))
+	if (xtc_atomic_exchange_i32(&fsm->stop_requested, 1,
+	        xtc_mo_acq_rel) == 0 &&
+	    !xtc_pid_is_none(fsm->pid))
+#if XTC_DST_BUG(XTC_DST_BUG_STOPKICKCAP)
+		/* XTC_USER_SEND_OK: planted bug 243, the kick capped again. */
 		(void)__xtc_send_on(fsm->loop, fsm->pid, &kick, 1);
+#else
+		/* XTC_CONTROL_BOUND: one per stop (only the first request
+		 * kicks), so a machine at its cap still wakes from its recv
+		 * poll now; a machine gone already has nothing to wake. */
+		(void)__xtc_send_control(fsm->loop, fsm->pid, &kick, 1, NULL,
+		    0);
+#endif
 	return XTC_OK;
 }
 
@@ -485,6 +496,8 @@ xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len)
 	if (__os_malloc(len + 1, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
 	buf[0] = 'E';
 	if (len > 0) memcpy(buf + 1, ev, len);
+	/* XTC_USER_SEND_OK: the caller's own event; a refusal is its
+	 * XTC_E_AGAIN. */
 	rc = xtc_send_owned(target, buf, len + 1);   /* moved, not copied */
 	if (rc != XTC_OK)
 		__os_free(buf);
@@ -550,6 +563,8 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 		__os_free(buf);
 		return rc;
 	}
+	/* XTC_USER_SEND_OK: the caller's own request; a refusal is its
+	 * XTC_E_AGAIN. */
 	rc = xtc_send_owned(target, buf, msg_size);
 	if (rc != XTC_OK) {
 		__os_free(buf);
@@ -646,7 +661,14 @@ xtc_fsm_reply(xtc_fsm_call_t *call, const void *reply, size_t size)
 	if (size > 0) memcpy(buf, reply, size);
 	memcpy(buf + size, &call->reply_tag, 4);   /* trailer: see fsm_call */
 	memcpy(buf + size + 4, FSM_REPLY_MAGIC, sizeof FSM_REPLY_MAGIC);
-	rc = __xtc_send_reply_owned(call->reply_pid, buf, msg_size);
+#if XTC_DST_BUG(XTC_DST_BUG_REPLYCAP)
+	/* XTC_USER_SEND_OK: planted bug 229, the reply capped again. */
+	rc = xtc_send_owned(call->reply_pid, buf, msg_size);
+#else
+	/* XTC_CONTROL_BOUND: one per call; the caller waits for one at a
+	 * time and drops a stale tag's reply as it waits. */
+	rc = __xtc_send_control(NULL, call->reply_pid, buf, msg_size, buf, 0);
+#endif
 	if (rc != XTC_OK)
 		__os_free(buf);
 	call->replied = 1;

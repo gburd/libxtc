@@ -120,15 +120,42 @@ int __xtc_exit_pid_on(xtc_loop_t *owner, xtc_pid_t target, int reason);
 int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
     size_t size);
 
-/* A library reply to an in-proc caller that waits for it (xtc_svr_reply,
- * xtc_fsm_reply, the supervisor's add_child): never refused for a full
- * mailbox or by the simulator's spurious-full buggify, only by a dead
- * caller (see proc.c).  Not a sys message: the receiver sees no
- * XTC_MSG_SYS.  _owned moves buf in as xtc_send_owned does (ours again
- * on error); _on copies data, resolved in owner's table. */
-int __xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size);
-int __xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size);
+/*
+ * Mailbox admission for the messages the library itself sends.
+ *
+ * Every message has one of two admissions.  USER is an application's
+ * xtc_send, xtc_send_owned or xtc_send_owned_dtor, and the requests of
+ * xtc_svr_call, xtc_svr_cast, xtc_fsm_call, xtc_fsm_cast and
+ * xtc_sup_add_child, which are the caller's own traffic: refused at the
+ * receiver's mailbox_cap (XTC_E_AGAIN), by the simulator's spurious-full
+ * buggify and by a sim partition, and the sender decides what to do.
+ * CONTROL is a message the library originates for a receiver that must
+ * get it: a DOWN, a link EXIT, a ROOM notice, a start ack, an
+ * svr/fsm/sup reply, the app and supervisor drain request, the svr, fsm
+ * and sup stop kicks, the registry reaper's enrolment, the tnt sim wake.
+ * CONTROL passes the cap, the buggify and the partition, and takes no
+ * mbox_inflight slot; what refuses it is a dead or unknown receiver
+ * (XTC_E_INVAL), or an allocation (XTC_E_NOMEM).
+ *
+ * The cap no longer bounds a CONTROL message, so its protocol must: one
+ * per call in flight, one per link or monitor, one per stop.  Every call
+ * site states its bound in a comment that starts XTC_CONTROL_BOUND, and
+ * a call that discards the result says why with (void) on the same
+ * statement.  A library message that is not must-deliver stays USER and
+ * carries an XTC_USER_SEND_OK marker that says why, and checks its
+ * result.  test/dist/test_send_admission.sh enforces both.
+ *
+ * __xtc_send_control sends one CONTROL message.  owner: resolve `to` in
+ * that loop's table (NULL: by pid alone, as xtc_send).  owned: NULL to
+ * copy `data`, or `data` itself to move an __os_malloc'd buffer in as
+ * xtc_send_owned does (the library's on XTC_OK, still the caller's on
+ * any error).  flags: XTC_SEND_F_SYS marks the message XTC_MSG_SYS for
+ * the receiver, which is public meaning (a DOWN, link EXIT, ROOM or
+ * start ack only); admission and that flag are independent.
+ */
+#define XTC_SEND_F_SYS 1u
+int __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, unsigned flags);
 
 /* Test seam: set the generation of a FREE slot on `loop` (see proc.c). */
 int __xtc_proc_slot_gen_set(xtc_loop_t *loop, uint32_t local_id,

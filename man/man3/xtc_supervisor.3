@@ -335,6 +335,13 @@ supervisor's reply
 .Pq Er XTC_E_AGAIN No if none comes ,
 and takes only that reply from the caller's mailbox: other messages,
 monitor DOWNs included, stay queued.
+The request is the caller's own message, so a supervisor whose mailbox
+is at its cap refuses it, and the call returns
+.Er XTC_E_AGAIN
+at once with nothing queued; retry.
+Releases before 2.8 returned
+.Er XTC_E_INTERNAL
+for that refusal.
 Before 2.1.2 it read and freed every message that arrived while it
 waited.
 .Pp
