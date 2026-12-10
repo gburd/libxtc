@@ -62,9 +62,7 @@ error without running
 .Fn xtc_blocking_run_off_loop
 is the counterpart for a caller that is a plain OS thread and
 .Em not
-a fiber (its
-.Fn xtc_self
-is none): it offloads
+a fiber (neither a process nor a coroutine): it offloads
 .Fa fn Ns ( Ns Fa arg Ns )
 to the pool and blocks the calling thread until it completes,
 rather than parking a fiber (which a bare thread cannot do), so

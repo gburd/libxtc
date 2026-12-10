@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): `xtc_blocking_run` from a coroutine ran fn on the loop thread
+
+`xtc_blocking_run` decided whether its caller was a fiber by asking
+whether it had a pid.  A coroutine (`xtc_async`) is a fiber with no
+pid, so from a coroutine the call ran fn inline on the loop thread,
+which its header and xtc_blocking(3) say it never does.  Every
+`xtc_aio_*` call that takes the blocking pool from a coroutine (a
+backend with no native file I/O, an io_uring submission that falls
+back) then stalled every other fiber on its loop for the length of the
+system call.  Measured with 4 KiB direct random reads from 128 fibers
+on one epoll loop: 8,102 reads per second as coroutines, one at a time,
+against 163,086 as processes.
+
+The test is now whether there is a running fiber, and a coroutine parks
+on the pool like a process.  `xtc_blocking_run_off_loop` refuses a
+coroutine with `XTC_E_INVAL`, as it refuses a process.  No symbol,
+layout, or error code changes.  `test_blocking` covers it
+(`/m9/blocking/coroutine`).
+
 ## FIXED (2.1.14): a server's reply to a caller with a full mailbox was lost
 
 davros report 41.  `xtc_svr_reply`, `xtc_fsm_reply` and the
