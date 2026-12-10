@@ -127,6 +127,21 @@ for /f "tokens=2 delims=<>" %%H in ('findstr /b /c:"#include <xtc" "%XTC_SRC%\te
   )
 )
 if not "!CXX_HDR_FAIL!"=="0" goto :fail
+rem  The umbrella alone (test/dist/test_umbrella.sh on POSIX): a unit that
+rem  includes only xtc.h compiles as C11 and as C++17.
+echo #include ^<xtc.h^> > umb_one.c
+echo int xtc_umbrella_probe; >> umb_one.c
+cl %CFLAGS% /c /Fo:umb_one.obj umb_one.c > umb_one.log 2>&1
+if errorlevel 1 (
+  call :dump_log umb_one.log
+  goto :fail
+)
+cl %CXXFLAGS% /c /Fo:umb_one.obj /Tpumb_one.c > umb_one.log 2>&1
+if errorlevel 1 (
+  call :dump_log umb_one.log
+  goto :fail
+)
+echo   [umbrella] OK: xtc.h alone compiles as C11 and C++17
 cl %CXXFLAGS% /Fe:cxx_coexist.exe ^
    /Tp"%XTC_SRC%\test\msvc\cxx_coexist.cpp" ^
    xtc.lib ws2_32.lib ntdll.lib dbghelp.lib advapi32.lib
