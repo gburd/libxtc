@@ -152,13 +152,20 @@ typedef struct xtc_cfg_spec {
  * XTC_E_NOMEM on allocation failure.  An unregistered name is
  * XTC_E_INVAL from the name-keyed getters/setters, xtc_cfg_kind and
  * xtc_cfg_unregister, and XTC_E_NOTFOUND from xtc_cfg_ref and the
- * session source/reset calls. */
+ * session source/reset calls.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_register(const xtc_cfg_spec_t *spec);
 XTC_API int  xtc_cfg_unregister(const char *name);
 
+/* @context ANY */
 XTC_API int  xtc_cfg_get_bool(const char *name, int *out);
+/* @context ANY */
 XTC_API int  xtc_cfg_get_int(const char *name, int *out);
+/* @context ANY */
 XTC_API int  xtc_cfg_get_int64(const char *name, int64_t *out);
+/* @context ANY */
 XTC_API int  xtc_cfg_get_double(const char *name, double *out);
 /* STRING LIFETIME.  xtc_cfg_get_string (and xtc_cfg_ref_get_string) lend
  * the registry's -- or the bound session's -- own buffer: it is valid
@@ -168,19 +175,30 @@ XTC_API int  xtc_cfg_get_double(const char *name, double *out);
  * that at any moment, so read it only where no concurrent set is
  * possible.  xtc_cfg_get_string_copy returns a private copy, taken under
  * the registry lock, that the caller frees with xtc_free; use it whenever
- * a set may race the read.  A NULL value copies as NULL. */
+ * a set may race the read.  A NULL value copies as NULL.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_get_string(const char *name, const char **out);
 XTC_API int  xtc_cfg_get_string_copy(const char *name, char **out);
 XTC_API int  xtc_cfg_get_enum(const char *name, int *out);
 
+/* @context ANY */
 XTC_API int  xtc_cfg_set_bool(const char *name, int v);
+/* @context ANY */
 XTC_API int  xtc_cfg_set_int(const char *name, int v);
+/* @context ANY */
 XTC_API int  xtc_cfg_set_int64(const char *name, int64_t v);
+/* @context ANY */
 XTC_API int  xtc_cfg_set_double(const char *name, double v);
+/* @context ANY */
 XTC_API int  xtc_cfg_set_string(const char *name, const char *v);
+/* @context ANY */
 XTC_API int  xtc_cfg_set_enum(const char *name, int v);
 
+/* @context ANY */
 XTC_API int  xtc_cfg_count(void);
+/* @context ANY */
 XTC_API int  xtc_cfg_kind(const char *name, xtc_cfg_kind_t *out);
 
 /* Load a postgresql.conf-style `name = value` file: per-line, with `#`
@@ -188,14 +206,20 @@ XTC_API int  xtc_cfg_kind(const char *name, xtc_cfg_kind_t *out);
  * registered kind and applied via xtc_cfg_set_* (bounds/validators
  * apply).  Unknown names and bad values are skipped.  Returns the
  * count applied (>= 0), XTC_E_INVAL (NULL path), or XTC_E_IO (open
- * failed).  Remembers the path for xtc_cfg_reload. */
+ * failed).  Remembers the path for xtc_cfg_reload.
+ *
+ * @context THREAD
+ */
 XTC_API int  xtc_cfg_load_file(const char *path);
 
 /* Re-read the file last loaded by xtc_cfg_load_file.  Meant to back a
  * SIGHUP handler, but is NOT async-signal-safe (uses stdio and the
  * registry lock): set a flag in the handler and call this from the
  * event loop.  Returns the applied count, XTC_E_INVAL (no file loaded),
- * or XTC_E_IO. */
+ * or XTC_E_IO.
+ *
+ * @context THREAD
+ */
 XTC_API int  xtc_cfg_reload(void);
 
 /*
@@ -207,6 +231,8 @@ XTC_API int  xtc_cfg_reload(void);
  * kind must match (a _get_int on a non-INT handle returns XTC_E_INVAL),
  * exactly like the name-keyed getters.  xtc_cfg_ref returns XTC_E_INVAL
  * on NULL args and XTC_E_NOTFOUND for an unregistered name.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_cfg_ref(const char *name, xtc_cfg_ref_t *out);
 XTC_API int  xtc_cfg_ref_get_bool(xtc_cfg_ref_t ref, int *out);
@@ -298,7 +324,10 @@ typedef enum xtc_cfg_source {
  */
 
 /* Lifecycle.  A fresh session has no overrides and one (base) level.
- * destroy frees all levels and any string overrides; NULL-safe. */
+ * destroy frees all levels and any string overrides; NULL-safe.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_session_create(xtc_cfg_session_t **out);
 XTC_API void xtc_cfg_session_destroy(xtc_cfg_session_t *s);
 
@@ -308,27 +337,39 @@ XTC_API void xtc_cfg_session_destroy(xtc_cfg_session_t *s);
  * work-stealing migration; off a fiber (a plain OS thread) it is
  * per-thread.  Returns the previously bound session (or NULL) so a
  * caller can save/restore.  A session is bound to one fiber at a time;
- * do not share a bound session across fibers concurrently. */
+ * do not share a bound session across fibers concurrently.
+ *
+ * @context ANY
+ */
 XTC_API xtc_cfg_session_t *xtc_cfg_session_bind(xtc_cfg_session_t *s);
 XTC_API xtc_cfg_session_t *xtc_cfg_session_current(void);
 
 /* Transactional levels.  push opens a new (innermost) level; set within
  * it, then commit to fold those values into the parent, or abort to
  * discard them.  commit/abort of the base level is XTC_E_INVAL -- there
- * is always one level.  Nestable. */
+ * is always one level.  Nestable.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_session_push(xtc_cfg_session_t *s);
 XTC_API int  xtc_cfg_session_commit(xtc_cfg_session_t *s);
 XTC_API int  xtc_cfg_session_abort(xtc_cfg_session_t *s);
 
 /* The source that set the effective session value for `name`, or
  * XTC_CFG_SRC_DEFAULT when the session has no override (the global
- * value wins).  XTC_E_NOTFOUND for an unregistered name. */
+ * value wins).  XTC_E_NOTFOUND for an unregistered name.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_session_source(xtc_cfg_session_t *s, const char *name,
                                     xtc_cfg_source_t *out);
 
 /* Drop `name`'s override at the current level (RESET): the value
  * reverts to what the parent level / the global value provides.
- * XTC_OK whether or not an override existed. */
+ * XTC_OK whether or not an override existed.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_session_reset(xtc_cfg_session_t *s, const char *name);
 
 /* Set a per-session override at the current level.  The value is
@@ -338,7 +379,10 @@ XTC_API int  xtc_cfg_session_reset(xtc_cfg_session_t *s, const char *name);
  * the fiber's currently-bound session; XTC_E_INVAL if none is bound.
  * Out of bounds is XTC_E_RANGE, as for the global setters (releases
  * before 1.50 returned XTC_E_INVAL here); a validator rejection is
- * XTC_E_INVAL on both. */
+ * XTC_E_INVAL on both.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_cfg_session_set_bool(xtc_cfg_session_t *s, const char *name,
                                       int v, xtc_cfg_source_t src);
 XTC_API int  xtc_cfg_session_set_int(xtc_cfg_session_t *s, const char *name,
@@ -354,6 +398,8 @@ XTC_API int  xtc_cfg_session_set_enum(xtc_cfg_session_t *s, const char *name,
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_cfg_session_set_bool")
 XTC_API int xtc_cfg_ssn_set_bool(xtc_cfg_session_t *s, const char *name, int v,

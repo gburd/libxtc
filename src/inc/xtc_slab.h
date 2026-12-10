@@ -206,20 +206,31 @@ typedef struct xtc_slab_stats {
  * PUBLIC: int  xtc_slab_reap_all __P((void));
  */
 
+/* @context ANY */
 XTC_API int   xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out);
+/* @context ANY */
 XTC_API void  xtc_slab_destroy(xtc_slab_t *slab);
 
+/* @context ANY */
 XTC_API void *xtc_slab_alloc(xtc_slab_t *slab);
+/* @context ANY */
 XTC_API void  xtc_slab_free(xtc_slab_t *slab, void *obj);
 
-/* Drop all magazines + return empty slabs to the OS. */
+/* Drop all magazines + return empty slabs to the OS.
+ *
+ * @context ANY
+ */
 XTC_API int   xtc_slab_reap(xtc_slab_t *slab);
 
+/* @context ANY */
 XTC_API int   xtc_slab_stat(const xtc_slab_t *slab, xtc_slab_stats_t *out);
 
 /* Shared-memory helpers -- convert between process-local pointer
  * and a stable offset.  In PROCESS_LOCAL mode these are still
- * meaningful but only valid within this process. */
+ * meaningful but only valid within this process.
+ *
+ * @context ANY
+ */
 XTC_API xtc_slab_off_t xtc_slab_offset(const xtc_slab_t *slab, const void *p);
 XTC_API void          *xtc_slab_resolve(const xtc_slab_t *slab, xtc_slab_off_t off);
 
@@ -239,6 +250,8 @@ XTC_API void          *xtc_slab_resolve(const xtc_slab_t *slab, xtc_slab_off_t o
  * leaves *out NULL, XTC_E_INVAL when the kernel refuses the trigger,
  * XTC_E_IO when the file cannot be opened for writing (permission) or
  * the write fails otherwise.
+ *
+ * @context ANY
  */
 XTC_API int   xtc_slab_pressure_create(const char *psi_path,
                                        xtc_slab_pressure_fn fn,
@@ -247,22 +260,33 @@ XTC_API int   xtc_slab_pressure_create(const char *psi_path,
 
 /* Stop a listener created by xtc_slab_pressure_create: signal its
  * thread, join it, close its fds, and free the handle.  A NULL handle
- * is a no-op.  After this returns the handle is invalid. */
+ * is a no-op.  After this returns the handle is invalid.
+ *
+ * @context THREAD
+ */
 XTC_API void  xtc_slab_pressure_destroy(xtc_slab_pressure_t *handle);
 
 /* Fan a reap across every cache currently registered.  Returns the
- * total number of objects reaped. */
+ * total number of objects reaped.
+ *
+ * @context ANY
+ */
 XTC_API int   xtc_slab_reap_all(void);
 
 /* Spawn an xtc_proc that calls xtc_slab_reap_all() every
  * `interval_ns` and logs the count via xtc_log.  The proc runs
  * forever; supervise it or rely on loop teardown to kill it.
- * Returns the proc's pid (XTC_PID_NONE on failure). */
+ * Returns the proc's pid (XTC_PID_NONE on failure).
+ *
+ * @context ANY
+ */
 XTC_API int xtc_slab_reaper_spawn(xtc_loop_t *loop, int64_t interval_ns,
     xtc_pid_t *out_pid);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_slab_pressure_create")
 XTC_API int xtc_slab_pressure_listen(const char *psi_path,

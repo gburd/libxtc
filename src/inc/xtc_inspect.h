@@ -164,16 +164,25 @@ typedef int (*xtc_inspect_loop_fn)(const xtc_loop_info_t *info, void *user);
  */
 
 /* Invoke `cb` once per live proc (across all loops).  Returns the
- * number of procs visited, or a negative XTC_E_* on error. */
+ * number of procs visited, or a negative XTC_E_* on error.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_inspect_procs(xtc_inspect_proc_fn cb, void *user);
 
 /* Invoke `cb` once per registered loop.  Returns the loop count or a
- * negative XTC_E_*. */
+ * negative XTC_E_*.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user);
 
 /* Snapshot one proc by pid into *out, writing at most out->size bytes.
  * XTC_OK on success, XTC_E_NOTFOUND if no live proc has that pid,
- * XTC_E_INVAL on a NULL out-pointer or an out->size of 0. */
+ * XTC_E_INVAL on a NULL out-pointer or an out->size of 0.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_proc_info(xtc_pid_t pid, xtc_proc_info_t *out);
 
 #ifdef __cplusplus

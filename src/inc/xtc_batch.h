@@ -149,11 +149,17 @@ extern "C" {
 /* Before the loop's first run/step (externally serialized setup), or, once
  * it runs, from code running on that loop (2.2).  A group a proc creates
  * on its running loop belongs to that proc: its exit, of any kind,
- * cancel-closes the group.  See xtc_batch(3) RUN-TIME CREATION. */
+ * cancel-closes the group.  See xtc_batch(3) RUN-TIME CREATION.
+ *
+ * @context LOOP
+ */
 XTC_API int
 xtc_batch_create(xtc_loop_t *, const xtc_batch_opts_t *, xtc_batch_t **);
 /* Mutations: pre-run or actual owner loop only; callbacks in flight => DEADLK.
- * Requests are borrowed through completion. Handles belong to one group. */
+ * Requests are borrowed through completion. Handles belong to one group.
+ *
+ * @context LOOP
+ */
 XTC_API int xtc_batch_submit(xtc_batch_t *, void *, uint64_t, uint64_t *);
 XTC_API int xtc_batch_cancel(xtc_batch_t *, uint64_t);
 XTC_API int xtc_batch_resume(xtc_batch_t *, uint64_t);
@@ -161,7 +167,10 @@ XTC_API int xtc_batch_shutdown(xtc_batch_t *, enum xtc_batch_close_mode);
 /* Destroy/stats also permit externally synchronized quiescent post-run calls.
  * Close -> run until driver ends -> destroy -> loop/exec fini. Stop is not
  * drain. Initialize output size/version; unknown version => VERSION, wrong size
- * => INVAL. Feature-disabled builds return NOSYS for every batch operation. */
+ * => INVAL. Feature-disabled builds return NOSYS for every batch operation.
+ *
+ * @context LOOP
+ */
 XTC_API int xtc_batch_destroy(xtc_batch_t *);
 XTC_API int xtc_batch_get_stats(xtc_batch_t *, xtc_batch_stats_t *);
 /* 2.2.  Variable charge.  xtc_batch_recharge sets a live member's charge
@@ -174,12 +183,18 @@ XTC_API int xtc_batch_get_stats(xtc_batch_t *, xtc_batch_stats_t *);
  * the group's own callbacks (a preempt then a recharge in one collect
  * makes room for another member), and return XTC_E_DEADLK to a peer
  * proc while a callback is in flight.  See xtc_batch(3) VARIABLE CHARGE
- * AND PREEMPTION. */
+ * AND PREEMPTION.
+ *
+ * @context LOOP
+ */
 XTC_API int xtc_batch_recharge(xtc_batch_t *, uint64_t, uint64_t);
 XTC_API int xtc_batch_preempt(xtc_batch_t *, uint64_t);
 /* Async-offload group. Same lifecycle as xtc_batch_create; the step is the
  * submit/collect pair in opts. submit_mt/placement are NOT part of this.
- * Disabled builds return NOSYS. */
+ * Disabled builds return NOSYS.
+ *
+ * @context LOOP
+ */
 XTC_API int
 xtc_batch_create_async(xtc_loop_t *, const xtc_batch_async_opts_t *,
     xtc_batch_t **);
@@ -199,7 +214,10 @@ XTC_API int xtc_batch_get_async_stats(xtc_batch_t *, xtc_batch_async_stats_t *);
  * closed (no handle issued; retry after a short sleep, there is no blocking
  * variant); XTC_E_RANGE on an impossible charge or handle exhaustion.
  * cancel_mt/resume_mt return XTC_E_INVAL once the driver has finished.
- * See xtc_batch(3). */
+ * See xtc_batch(3).
+ *
+ * @context ANY
+ */
 XTC_API int xtc_batch_submit_mt(xtc_batch_t *, void *, uint64_t, uint64_t *);
 XTC_API int xtc_batch_cancel_mt(xtc_batch_t *, uint64_t);
 XTC_API int xtc_batch_resume_mt(xtc_batch_t *, uint64_t);
@@ -216,7 +234,10 @@ XTC_API int xtc_batch_resume_mt(xtc_batch_t *, uint64_t);
  * charge_refused callback; recharge changes need that callback
  * (XTC_E_NOSYS without).  A change for a member that has ended, or whose
  * cancel has landed, is discarded.  recharge_mt and preempt_mt are
- * change_mt with one change.  See xtc_batch(3). */
+ * change_mt with one change.  See xtc_batch(3).
+ *
+ * @context ANY
+ */
 XTC_API int
 xtc_batch_change_mt(xtc_batch_t *, const xtc_batch_change_t *, size_t);
 XTC_API int xtc_batch_recharge_mt(xtc_batch_t *, uint64_t, uint64_t);
@@ -240,7 +261,10 @@ XTC_API int xtc_batch_preempt_mt(xtc_batch_t *, uint64_t);
  * executor's loops record no known node, or numa_nodes <= 1. A carrier
  * records its node when it starts, so before the executor has run (when a
  * group can be created) this currently always returns loop 0. Returns
- * XTC_E_INVAL on a NULL argument. See xtc_batch(3). */
+ * XTC_E_INVAL on a NULL argument. See xtc_batch(3).
+ *
+ * @context ANY
+ */
 XTC_API int xtc_batch_loop_for_device(xtc_exec_t *,
     const xtc_accel_dev_t *, int *);
 
@@ -256,12 +280,17 @@ XTC_API int xtc_batch_loop_for_device(xtc_exec_t *,
  * XTC_E_INVAL on NULL/n<=0, XTC_E_NOMEM on allocation failure,
  * XTC_E_NOSYS in disabled builds. */
 typedef struct xtc_batch_router xtc_batch_router_t;
+/* @context ANY */
 XTC_API int xtc_batch_router_create(xtc_batch_t **groups, int n,
     xtc_batch_router_t **out);
+/* @context ANY */
 XTC_API void xtc_batch_router_destroy(xtc_batch_router_t *);
+/* @context ANY */
 XTC_API xtc_batch_t *xtc_batch_route(xtc_batch_router_t *, uint64_t key);
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context LOOP
  */
 XTC_DEPRECATED("use xtc_batch_shutdown")
 XTC_API int xtc_batch_close(xtc_batch_t *b, enum xtc_batch_close_mode mode);

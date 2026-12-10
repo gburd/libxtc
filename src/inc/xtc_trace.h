@@ -71,18 +71,30 @@ typedef int (*xtc_trace_fn)(const xtc_trace_rec_t *rec, void *user);
  * PUBLIC: uint64_t xtc_hlc_now __P((void));
  */
 
-/* Turn tracing on (on != 0) or off.  Returns the previous state. */
+/* Turn tracing on (on != 0) or off.  Returns the previous state.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_trace_enable(int on);
 
-/* Drop all buffered trace records.  Returns XTC_OK. */
+/* Drop all buffered trace records.  Returns XTC_OK.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_trace_reset(void);
 
 /* Visit buffered records in HLC-ascending order.  Returns the
  * number of buffered records (the callback may stop the walk before it
- * has seen them all), or a negative XTC_E_* on error. */
+ * has seen them all), or a negative XTC_E_* on error.
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_trace_dump(xtc_trace_fn cb, void *user);
 
-/* The current global HLC value (for tests and display). */
+/* The current global HLC value (for tests and display).
+ *
+ * @context ANY
+ */
 XTC_API uint64_t xtc_hlc_now(void);
 
 /* ---- A3: async causal trace (per-fiber suspend/resume ring) ----
@@ -135,14 +147,20 @@ typedef int (*xtc_causal_fn)(const xtc_causal_rec_t *rec, void *user);
 
 /* Turn the per-fiber causal trace on (on != 0) or off.  Returns the
  * previous state (1 on, 0 off).  Off by default; when off the
- * suspend/resume boundary pays one relaxed load + branch. */
+ * suspend/resume boundary pays one relaxed load + branch.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_trace_causal_enable(int on);
 
 /* Visit the causal records of proc `pid` oldest-first (the fiber's
  * recent park/resume chain).  Returns the number of records in the ring
  * (even when the callback stops early), XTC_E_NOTFOUND
  * if no live proc has that pid, or XTC_E_INVAL on a NULL callback.  When
- * the trace is disabled a live proc simply has an empty ring (0). */
+ * the trace is disabled a live proc simply has an empty ring (0).
+ *
+ * @context THREAD
+ */
 XTC_API int xtc_trace_causal_dump(xtc_pid_t pid, xtc_causal_fn cb, void *user);
 
 #ifdef __cplusplus

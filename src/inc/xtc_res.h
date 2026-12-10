@@ -106,6 +106,8 @@ typedef struct xtc_res {
  * PUBLIC: void xtc_res_set_cap __P((xtc_res_t *, xtc_res_kind_t, int64_t));
  * PUBLIC: int  xtc_res_attach_mctx __P((xtc_res_t *, struct xtc_mctx *));
  * PUBLIC: int  xtc_res_attach_net __P((xtc_res_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_res_init(xtc_res_t *r, const xtc_res_caps_t *caps);
 
@@ -116,24 +118,34 @@ XTC_API int  xtc_res_init(xtc_res_t *r, const xtc_res_caps_t *caps);
  *   XTC_E_INVAL       on a bad kind / negative n / NULL r
  *
  * Atomic and lock-free.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_res_acquire(xtc_res_t *r, xtc_res_kind_t k, int64_t n);
 
 /*
  * Release `n` units.  Never fails; clamps at zero on underflow
  * (treated as a programming error in debug builds).
+ *
+ * @context ANY
  */
 XTC_API void xtc_res_release(xtc_res_t *r, xtc_res_kind_t k, int64_t n);
 
+/* @context ANY */
 XTC_API int64_t xtc_res_used(const xtc_res_t *r, xtc_res_kind_t k);
+/* @context ANY */
 XTC_API int64_t xtc_res_high(const xtc_res_t *r, xtc_res_kind_t k);
+/* @context ANY */
 XTC_API int64_t xtc_res_rejects(const xtc_res_t *r, xtc_res_kind_t k);
 
 /* Set one kind's cap at runtime; 0 = no cap.  Returns nothing, so an
  * invalid argument (NULL r, bad kind, NEGATIVE cap) is ignored and the
  * existing cap is kept.  Releases before 1.50 stored a negative cap,
  * which then read as "no cap" -- silently unbounded.  (A negative cap
- * passed in the caps struct to xtc_res_init still means no cap.) */
+ * passed in the caps struct to xtc_res_init still means no cap.)
+ *
+ * @context ANY
+ */
 XTC_API void xtc_res_set_cap(xtc_res_t *r, xtc_res_kind_t k, int64_t cap);
 
 /* Configure a high-water alert.  Fires `fn(kind, used, cap, user)`
@@ -145,6 +157,8 @@ XTC_API void xtc_res_set_cap(xtc_res_t *r, xtc_res_kind_t k, int64_t cap);
  *
  * PUBLIC: int  xtc_res_set_alert __P((xtc_res_t *, xtc_res_kind_t, double));
  * PUBLIC: int  xtc_res_set_alert_fn __P((xtc_res_t *, void (*)(xtc_res_kind_t, int64_t, int64_t, void *), void *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_res_set_alert(xtc_res_t *r, xtc_res_kind_t k, double pct);
 XTC_API int  xtc_res_set_alert_fn(xtc_res_t *r,
@@ -178,7 +192,9 @@ XTC_API int  xtc_res_set_alert_fn(xtc_res_t *r,
  *   reuses that fd number for another metered socket.  Always XTC_OK.
  */
 struct xtc_mctx;
+/* @context ANY */
 XTC_API int  xtc_res_attach_mctx(xtc_res_t *r, struct xtc_mctx *m);
+/* @context ANY */
 XTC_API int  xtc_res_attach_net(xtc_res_t *r);
 
 /*

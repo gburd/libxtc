@@ -66,27 +66,45 @@ typedef void (*xtc_mctx_cleanup_fn)(void *user);
  */
 
 /* Create a child context.  parent==NULL produces a root context.
- * name is copied for diagnostics.  flags = bitmask of XTC_MCTX_*. */
+ * name is copied for diagnostics.  flags = bitmask of XTC_MCTX_*.
+ *
+ * @context ANY
+ */
 XTC_API int     xtc_mctx_create(xtc_mctx_t *parent, const char *name,
                                 unsigned flags, xtc_mctx_t **out);
 
 /* Destroy a context: recursively destroys children, runs cleanups
- * bottom-up, frees all chunks.  Detaches from parent. */
+ * bottom-up, frees all chunks.  Detaches from parent.
+ *
+ * @context ANY
+ */
 XTC_API void    xtc_mctx_destroy(xtc_mctx_t *m);
 
 /* Free all allocations and run cleanups, but keep the context (and
- * its children) usable.  Useful for per-iteration scratch contexts. */
+ * its children) usable.  Useful for per-iteration scratch contexts.
+ *
+ * @context ANY
+ */
 XTC_API void    xtc_mctx_reset(xtc_mctx_t *m);
 
-/* Allocate within the context.  Returns NULL on failure. */
+/* Allocate within the context.  Returns NULL on failure.
+ *
+ * @context ANY
+ */
 XTC_API void   *xtc_mctx_alloc(xtc_mctx_t *m, size_t size);
 XTC_API void   *xtc_mctx_calloc(xtc_mctx_t *m, size_t n, size_t size);
 
-/* Strdup into the context.  Lives until reset/destroy. */
+/* Strdup into the context.  Lives until reset/destroy.
+ *
+ * @context ANY
+ */
 XTC_API void   *xtc_mctx_strdup(xtc_mctx_t *m, const char *s);
 
 /* Free a single allocation early.  Optional -- most code just lets
- * destroy/reset reclaim. */
+ * destroy/reset reclaim.
+ *
+ * @context ANY
+ */
 XTC_API void    xtc_mctx_free(xtc_mctx_t *m, void *p);
 
 /* Register a cleanup callback.  Runs at destroy/reset time, before
@@ -98,12 +116,18 @@ XTC_API void    xtc_mctx_free(xtc_mctx_t *m, void *p);
  * is reset or destroy the very context that is running it (that would
  * recurse into the same teardown).  Callbacks are detached before they
  * run, so each fires exactly once even if the context is reset
- * concurrently; register again if the next reset should call it too. */
+ * concurrently; register again if the next reset should call it too.
+ *
+ * @context ANY
+ */
 XTC_API int     xtc_mctx_register_cleanup(xtc_mctx_t *m,
                                           xtc_mctx_cleanup_fn fn, void *user);
 
+/* @context ANY */
 XTC_API const char *xtc_mctx_name(const xtc_mctx_t *m);
+/* @context ANY */
 XTC_API size_t      xtc_mctx_total_bytes(const xtc_mctx_t *m);
+/* @context ANY */
 XTC_API size_t      xtc_mctx_total_chunks(const xtc_mctx_t *m);
 
 /* ---- arena groups: wholesale shared-state discard on kill ----
@@ -179,17 +203,26 @@ typedef struct xtc_arena_group xtc_arena_group_t;
 
 /* Create an empty group with a fresh thread-safe arena (members run on
  * different carriers, so the arena is internally locked).  `name` is
- * copied for diagnostics.  XTC_E_INVAL on NULL out, XTC_E_NOMEM on OOM. */
+ * copied for diagnostics.  XTC_E_INVAL on NULL out, XTC_E_NOMEM on OOM.
+ *
+ * @context ANY
+ */
 XTC_API int     xtc_arena_group_create(const char *name,
                                        xtc_arena_group_t **out);
 
 /* Destroy the group and its arena.  Does NOT kill members -- call
  * discard first if any may still be alive; this just frees the group
- * and the arena's memory.  NULL-safe. */
+ * and the arena's memory.  NULL-safe.
+ *
+ * @context ANY
+ */
 XTC_API void    xtc_arena_group_destroy(xtc_arena_group_t *g);
 
 /* The group's arena.  Allocate the members' SHARED state here so it can
- * be discarded wholesale.  Valid until xtc_arena_group_destroy. */
+ * be discarded wholesale.  Valid until xtc_arena_group_destroy.
+ *
+ * @context ANY
+ */
 XTC_API xtc_mctx_t *xtc_arena_group_mctx(xtc_arena_group_t *g);
 
 /* Register the CALLING fiber as a member.  Must be called from a proc
@@ -200,7 +233,10 @@ XTC_API xtc_mctx_t *xtc_arena_group_mctx(xtc_arena_group_t *g);
  * arena is about to be reset wholesale, so the caller was NOT admitted
  * and must NOT allocate in or read the arena.  Back off and retry -- the
  * seal lifts when the discard reaches its verdict, and the group is then
- * reusable by a fresh cohort. */
+ * reusable by a fresh cohort.
+ *
+ * @context PROC
+ */
 XTC_API int     xtc_arena_group_add(xtc_arena_group_t *g);
 
 /* Discard the group: xtc_exit_pid_timeout every live member with
@@ -229,11 +265,17 @@ XTC_API int     xtc_arena_group_add(xtc_arena_group_t *g);
  * a member.  timeout_ns is an exception to the rule in xtc_base.h: any
  * negative value, XTC_FOREVER included, checks each member once, as
  * XTC_NOWAIT does.  That is the contract the call has had since it was
- * added, and it is kept. */
+ * added, and it is kept.
+ *
+ * @context FIBER
+ */
 XTC_API int     xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
                                         int64_t timeout_ns, int *out_all_gone);
 
-/* Current member count (live + not-yet-reaped).  0 on NULL. */
+/* Current member count (live + not-yet-reaped).  0 on NULL.
+ *
+ * @context ANY
+ */
 XTC_API int     xtc_arena_group_size(xtc_arena_group_t *g);
 
 #ifdef __cplusplus

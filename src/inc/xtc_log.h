@@ -101,9 +101,12 @@ typedef struct xtc_log_opts {
  * PUBLIC: void xtc_logf_impl __P((xtc_log_t *, xtc_log_level_t, const char *, int, const xtc_logarg_t *));
  */
 
+/* @context ANY */
 XTC_API int  xtc_log_create(const xtc_log_opts_t *opts, xtc_log_t **out);
+/* @context ANY */
 XTC_API void xtc_log_destroy(xtc_log_t *log);
 
+/* @context ANY */
 XTC_API int  xtc_log_set_floor(xtc_log_t *log, xtc_log_level_t lvl);
 
 /*
@@ -119,6 +122,8 @@ XTC_API int  xtc_log_set_floor(xtc_log_t *log, xtc_log_level_t lvl);
  * the old default just before the swap may still be inside
  * xtc_log_write on it, so do not destroy a logger right after swapping
  * it out unless no other thread can be logging.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_log_set_default(xtc_log_t *log);
 XTC_API int xtc_log_swap_default(xtc_log_t *log, xtc_log_t **out_prev);
@@ -130,10 +135,12 @@ XTC_API xtc_log_t *xtc_log_default(void);
 #  define XTC_LOG_PRINTF_FMT __attribute__((format(printf, 3, 4)))
 #else
 #  define XTC_LOG_PRINTF_FMT   /* MSVC: no prototype format attribute */
+/* @context ANY */
 #endif
 XTC_API void xtc_log_write(xtc_log_t *log, xtc_log_level_t lvl,
                            const char *fmt, ...)
     XTC_LOG_PRINTF_FMT;
+/* @context ANY */
 XTC_API void xtc_log_vwrite(xtc_log_t *log, xtc_log_level_t lvl,
                             const char *fmt, va_list ap);
 
@@ -141,11 +148,17 @@ XTC_API void xtc_log_vwrite(xtc_log_t *log, xtc_log_level_t lvl,
  * sink, oldest first, stopping at one a writer is still filling (the
  * next drain resumes there).  Returns the number of records drained.
  * A drain with a sink_fd does a blocking write(2): in a server, call it
- * from a plain thread or the blocking pool, not a loop thread. */
+ * from a plain thread or the blocking pool, not a loop thread.
+ *
+ * @context THREAD
+ */
 XTC_API int  xtc_log_drain(xtc_log_t *log);
 
 /* Number of records dropped because the ring was full.  Records the
- * drain wrote plus this equals records written above the floor. */
+ * drain wrote plus this equals records written above the floor.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_log_drop_count(const xtc_log_t *log);
 
 /* Convenience macros: pass through the default logger.  Calls below
@@ -228,7 +241,10 @@ typedef struct xtc_logarg {
 } xtc_logarg_t;
 
 /* Format fmt with the nargs arguments in args and append the record, as
- * xtc_log_write does.  Called by the xtc_logf macros. */
+ * xtc_log_write does.  Called by the xtc_logf macros.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_logf_impl(xtc_log_t *log, xtc_log_level_t lvl, const char *fmt,
     int nargs, const xtc_logarg_t *args);
 

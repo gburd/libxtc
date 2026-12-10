@@ -41,23 +41,38 @@ extern "C" {
  * PUBLIC: int xtc_pkey_free __P((int));
  */
 
-/* 1 if protection keys are usable on this host right now, else 0. */
+/* 1 if protection keys are usable on this host right now, else 0.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pkey_supported(void);
 
 /* Allocate a protection key (initially full access).  XTC_OK + *out,
- * or XTC_E_NOSYS / XTC_E_INVAL. */
+ * or XTC_E_NOSYS / XTC_E_INVAL.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pkey_alloc(int *out_key);
 
 /* Tag [addr,addr+len) (page-aligned) with key, keeping read+write
  * protection bits.  Access is then gated by the key's per-thread
- * rights (xtc_pkey_set_access). */
+ * rights (xtc_pkey_set_access).
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pkey_protect(void *addr, size_t len, int key);
 
 /* Set the CALLING thread's rights for key: allow_read/allow_write
- * (0 disables).  Disabling read implies disabling write. */
+ * (0 disables).  Disabling read implies disabling write.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pkey_set_access(int key, int allow_read, int allow_write);
 
-/* Release a key. */
+/* Release a key.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pkey_free(int key);
 
 #ifdef __cplusplus
