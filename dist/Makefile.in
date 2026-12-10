@@ -567,6 +567,7 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/dist/test_header_api.sh \
 	$(abs_top_srcdir)/../test/dist/test_header_alone.sh \
 	$(abs_top_srcdir)/../test/dist/test_stability_tiers.sh \
+	$(abs_top_srcdir)/../test/dist/test_man_links.sh \
 	$(abs_top_srcdir)/../test/dist/test_api_reach.sh \
 	$(abs_top_srcdir)/../test/dist/test_s_perm.sh \
 	$(abs_top_srcdir)/../test/dist/test_s_async.sh \
@@ -2877,6 +2878,8 @@ install: all
 		case "$$m" in */__*) continue ;; esac; \
 		$(INSTALL_DATA) $$m $(DESTDIR)$(mandir)/man3/; \
 	done
+	sh $(srcdir)/install_manlinks.sh $(srcdir)/../man/man3 \
+		$(DESTDIR)$(mandir)/man3
 	for m in $(srcdir)/../man/man7/*.7; do \
 		$(INSTALL_DATA) $$m $(DESTDIR)$(mandir)/man7/; \
 	done
@@ -2891,6 +2894,10 @@ uninstall:
 		$(RM) $(DESTDIR)$(includedir)/`basename $$h`; \
 	done
 	$(RM) $(DESTDIR)$(includedir)/xtc_version.h
+	for m in $(DESTDIR)$(mandir)/man3/xtc_*.3 \
+	    $(DESTDIR)$(mandir)/man3/XTC_*.3 $(DESTDIR)$(mandir)/man7/xtc*.7; do \
+		[ -e "$$m" ] && $(RM) "$$m"; \
+	done; :
 
 # -------------------------------------------------------------------------
 # Cleanup.
