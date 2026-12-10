@@ -1,113 +1,793 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd May 25, 2026
+.Dd December 10, 2026
 .Dt XTC 7
 .Os
 .Sh NAME
 .Nm xtc
-.Nd high-performance asynchronous concurrency runtime for C
-.Sh DESCRIPTION
-.Nm
-is a layered C library that provides Tokio-style async tasks,
-BEAM-style processes / mailboxes / supervisors, and Seastar-style
-per-CPU shared-nothing reactors over a pluggable I/O substrate
-.Pq io_uring, epoll, kqueue, IOCP, poll .
+.Nd map of the libxtc concurrency runtime: what to use for what
+.Sh SYNOPSIS
+.In xtc.h
+.In xtc_loop.h
+.In xtc_exec.h
+.In xtc_proc.h
 .Pp
-The eventual consumer is a threaded PostgreSQL.
-The library is also useful standalone for greenfield C servers that
-want predictable p99 latency on shared-nothing thread pools.
-.Sh ARCHITECTURE
-.Nm
-is organised in six layers, lowest first:
-.Bl -tag -width "L4 orc/" -compact
-.It L0 Pa os/
-Portable
-.Sy __os_*
-abstractions over the operating system: threads, processes, shared
-memory, atomics, time, file ops, signals, locale, etc.
-.It L1 Pa io/
-Pollable I/O abstraction.
-Exactly one backend is compiled in at configure time.
-.It L2 Pa evt/
-Event loop and scheduler: per-thread reactor, work-stealing deque,
-hierarchical timer wheel, fiber and Duff's-device coroutine substrates.
-.It L3 Pa ptc/
-Processes, threads, channels.
-Mailboxes with selective receive, links, monitors, channels of every
-kind, futures, sync primitives including RCU and the lock manager,
-the
-.Sy dispatch / reply
-sugar, and the
-.Sy async / await
-macros.
-Also: observability, the blocking-call contract, the hooks framework,
-configuration and logging.
-.It L4 Pa orc/
-Orchestration: supervisors,
-.Sy xtc_svr
-.Pq the gen_server analogue ,
-.Sy xtc_fsm ,
-.Sy xtc_app ,
-.Sy xtc_reg .
-.It L5 Pa pg/
-PostgreSQL adapter.
-Optional; built only when configured with PG support.
+.Ic cc prog.c $(pkg-config --cflags --libs --static xtc)
+.Sh DESCRIPTION
+libxtc is a C11 library for programs that do many things at once on
+few threads: an event loop per thread, stackful fibers and stackless
+tasks on it, Erlang-style processes with mailboxes, links, monitors,
+and supervisors, and a deterministic simulator that runs the same program
+under seeded faults.
+.Pp
+This page is the map.
+It names the pieces and how they nest, then answers the question a
+newcomer has most often: given a need, which call, which header, and
+which manual page.
+Each row of the decision tables reads "if you need X, use Y; not Z,
+because ...".
+The per-function contracts are in the section 3 pages listed in
+.Sx SEE ALSO .
+.Sh MENTAL MODEL
+Everything runs on an
+.Em event loop ,
+.Vt xtc_loop_t :
+one OS thread with a run queue, a timer wheel, and an I/O poller
+.Pq io_uring, epoll, kqueue, IOCP, event ports, poll, or select, chosen at configure time .
+A loop runs until no work is left or someone stops it.
+.Pp
+An
+.Em executor ,
+.Vt xtc_exec_t ,
+is N loops on N threads.
+.Fn xtc_exec_run
+starts one thread per loop and blocks its caller until the executor
+stops.
+A coroutine or proc stays on the loop it was spawned on unless it is
+marked migratable
+.Pq Va xtc_proc_opts_t.migratable ;
+a plain task on an executor may be stolen by an idle loop.
+.Pp
+Four kinds of work run on a loop, in rising order of cost:
+.Bl -tag -width "coroutine"
+.It task
+.Pq Fn xtc_task_spawn .
+A function the loop calls again and again; it returns
+.Dv XTC_TASK_RESCHED ,
+.Dv XTC_TASK_PENDING
+(parked until a waker fires) or
+.Dv XTC_TASK_DONE .
+No stack of its own.
+.It coroutine
+.Pq Fn xtc_coro_spawn .
+A function on its own stack (a
+.Em fiber ) .
+It can park in the middle of a call (a lock, a sleep, an I/O wait)
+and resume where it was.
+It has no identity and no mailbox.
+.It proc
+.Pq Fn xtc_proc_spawn .
+A fiber plus a pid, a bounded mailbox, links, and monitors: an Erlang
+process.
+Most libxtc programs are written as procs.
+.It Isolate
+.Pq Fn xtc_tnt_spawn ,
+experimental.
+A stackless actor driven by a handler, sized to run by the million;
+a shard proc per loop runs them
+.Pq Xr xtc_tnt 3 .
 .El
 .Pp
-Lower layers know nothing of upper layers.
-Each layer has its own internal header, its own subdirectory under
-.Pa src/ ,
-and its own test binary.
-.Sh DESIGN PRINCIPLES
+A fiber is any coroutine or proc.
+The difference matters for the wait rules below: a call that needs a
+mailbox needs a proc, and a call that only parks needs a fiber.
+.Pp
+Procs talk by
+.Em messages :
+.Fn xtc_send
+copies a buffer into the receiver's mailbox,
+.Fn xtc_send_owned
+moves one, and the receiver takes them with
+.Fn xtc_recv
+or the selective
+.Fn xtc_recv_match .
+A proc that dies sends a DOWN message to each proc that monitors it and
+an EXIT signal to each proc linked to it.
+.Pp
+.Em Supervision
+builds on that.
+A supervisor
+.Pq Xr xtc_supervisor 3
+is a proc that starts children from specs and restarts them when they
+die, by a strategy (one-for-one, one-for-all, rest-for-one, or a pool
+of identical children).
+.Xr xtc_svr 3
+is the gen_server request/reply process,
+.Xr xtc_fsm 3
+the gen_statem state machine, and
+.Xr xtc_app 3
+the container that owns an executor, a root supervisor, and a
+registry, and drains them on shutdown.
+.Ss What runs where
 .Bl -bullet -compact
 .It
-Shared-nothing reactors by default.
+A loop's tasks, coroutines, and procs all run on that loop's one thread,
+one at a time.
+Two fibers on one loop never run at the same instant; a fiber runs until
+it parks, yields, or returns.
 .It
-Configure-time backend selection.
-No vtable on the hot path.
+A call that blocks the OS thread
+.Pq Fn xtc_thrd_sleep_ns , Xr read 2 , a contended Vt xtc_thrd_rwlock_t
+inside a fiber stops every other fiber on that loop.
+Blocking work goes to the blocking pool
+.Pq Fn xtc_blocking_run ,
+which parks the fiber and runs the function on a pool thread.
 .It
-C11 dialect, matching PostgreSQL 18+.
+The thread that calls
+.Fn xtc_loop_run
+is the loop's thread; the thread that calls
+.Fn xtc_exec_run
+supervises and waits, and each loop has its own worker thread.
 .It
-BDB / DBSQL conventions for naming, file layout, and build apparatus.
+A plain thread (one libxtc did not start) may send to any proc, wake any
+waker, set any promise, and spawn onto an executor
+.Pq Fn xtc_exec_spawn , Fn xtc_exec_async ;
+it cannot receive.
+.Fn xtc_thread_register
+gives it a pseudo-pid so traces can name it.
 .It
-Test-first claim-driven development:
-every claim in code or documentation has a test.
+Process-global facilities have one instance per process: the blocking
+pool, the default logger, the tail and trace rings, the metric
+registry, the configuration registry, the injection registry, the
+global RCU domain, and the Isolate runtime.
+Their knobs are
+.Fn xtc_runtime_set_*
+.Pq Xr xtc_runtime 3 .
+.El
+.Ss Ownership tree
+.Bd -literal -offset indent
+process (xtc_runtime_set_*/get_* knobs, process-global facilities)
+ |-- xtc_app_t ......... executor + root supervisor + registry
+ |-- xtc_exec_t ........ N loops on N threads (xtc_exec_create)
+ |    +-- xtc_loop_t ... one thread: run queue, timers, poller
+ |         +-- xtc_task_t ...... task or coroutine
+ |         +-- xtc_pid_t ....... proc: fiber + mailbox + links
+ |              +-- xtc_supervisor_t / xtc_svr_t / xtc_fsm_t
+ |                  (procs with a handle; join frees it)
+ |-- Isolate runtime ... xtc_tnt_run: its own executor, one shard per loop
+ +-- free-standing: channels, futures, sync, lock manager, lwlock,
+     lrlock, rcu, mctx, slab, chash, cskip, tls ctx, log, metrics
+.Ed
+.Pp
+A handle the library hands out has one release: destroy, join or
+detach.
+A loop outlives every task and proc on it; destroying a loop with procs
+still on it frees them without running their at-exit hooks.
+.Sh DECISION TABLES
+.Ss Run a function concurrently
+Grouped by cost and contract, cheapest first.
+.Bl -column "xtc_xproc_spawn[_entry]" "xtc_osproc.h"
+.It Sy Use Ta Sy Header Ta Sy "When, and why not the others"
+.It Fn xtc_task_spawn Ta xtc_loop.h Ta
+A state machine that never needs a stack: the cheapest unit.
+Not a coroutine if you never park mid-call.
+.Xr xtc_loop 3 .
+.It Fn xtc_coro_spawn , Fn xtc_coro_join Ta xtc_async.h Ta
+Straight-line code that parks (locks, sleeps, file I/O) and returns a
+value.
+Not a proc when nobody sends it messages or watches it die.
+.Xr xtc_async 3 .
+.It Fn xtc_exec_spawn[_on] , Fn xtc_exec_async[_on] Ta xtc_exec.h Ta
+A task or coroutine on an executor, on the next loop by round robin or
+on a named one.
+.Xr xtc_exec 3 .
+.It Fn xtc_proc_spawn[_link|_monitor] Ta xtc_proc.h Ta
+Anything with an identity: a mailbox, links, monitors, a supervisor.
+The default unit.
+On an executor, pass
+.Fn xtc_exec_loop "ex" "i"
+as the loop.
+.Xr xtc_proc 3 .
+.It Fn xtc_svr_start , Fn xtc_fsm_start , Fn xtc_sup_start , Fn xtc_app_start Ta xtc_svr.h, xtc_fsm.h, xtc_orc.h, xtc_app.h Ta
+A proc whose loop is written for you: request/reply, a state machine,
+a supervisor, or a whole application.
+Not a bare proc when the shape fits.
+.Xr xtc_svr 3 ,
+.Xr xtc_fsm 3 ,
+.Xr xtc_supervisor 3 ,
+.Xr xtc_app 3 .
+.It Fn xtc_launch Ta xtc_launch.h Ta
+Work that must finish by a deadline or be cancelled at it, with its
+cleanup run.
+From a proc.
+.Xr xtc_launch 3 .
+.It Fn xtc_dispatch Ta xtc_dispatch.h Ta
+Start work ON a loop from a foreign thread or a C library callback, and
+get a future and a cancel handle back.
+.Xr xtc_dispatch 3 .
+.It Fn xtc_blocking_run , Fn xtc_blocking_submit Ta xtc_blocking.h Ta
+A call that blocks the OS thread (a C library with no async API, a
+slow syscall): the fiber parks while a pool thread runs it.
+.Fn xtc_blocking_submit
+does not wait for the result.
+.Fn xtc_blocking_run_off_loop
+is the same for a plain thread.
+.Xr xtc_blocking 3 .
+.It Fn xtc_par_run Ta xtc_par.h Ta
+Experimental.
+Data-parallel compute split over pinned threads, a few microseconds per
+dispatch; blocks its caller.
+Not the blocking pool, which takes one call per thread.
+.Xr xtc_par 3 .
+.It Fn xtc_batch_submit Ta xtc_batch.h Ta
+Experimental.
+Requests a device serves in batches (continuous batching).
+.Xr xtc_batch 3 .
+.It Fn xtc_tnt_spawn[_on] Ta xtc_tnt.h Ta
+Experimental.
+Millions of small actors with a 96-byte message limit.
+Not procs when a stack per actor costs too much.
+.Xr xtc_tnt 3 .
+.It Fn xtc_xproc_spawn[_entry] Ta xtc_xproc.h Ta
+A libxtc child process that speaks messages, linked and monitored like
+a proc: fault isolation by address space.
+.Xr xtc_xproc 3 .
+.It Fn xtc_osproc_spawn Ta xtc_osproc.h Ta
+Run another program, or a forked worker with a framed call
+.Pq Fn xtc_osproc_isolated_spawn .
+.Xr xtc_osproc 3 .
+.El
+.Pp
+.Fn xtc_accel_run_blocking
+is
+.Fn xtc_blocking_run
+under another name.
+.Ss Wait for something
+A wait follows one of three rules, and the rule decides where you may
+call it.
+.Bl -tag -width "THREAD"
+.It FIBER
+On a fiber (coroutine or proc) the call parks the fiber and the loop
+keeps running; on a plain thread it blocks the thread.
+A deadline returns
+.Dv XTC_E_AGAIN .
+.It PROC
+The call needs a proc: a mailbox, or the proc's own wait machinery.
+Anywhere else it returns
+.Dv XTC_E_INVAL
+at once (the 2.3 receive-mark calls return
+.Dv XTC_E_STATE ) .
+A coroutine is not a proc.
+.It THREAD
+The call blocks the OS thread.
+Never from a fiber; some refuse with
+.Dv XTC_E_STATE .
+.El
+.Bl -column "xtc_amutex_lock, xtc_arwlock_rd/wrlock" "THREAD"
+.It Sy Call Ta Sy Rule Ta Sy Page
+.It Fn xtc_recv , Fn xtc_recv_match , Fn xtc_recv_correlate , Fn xtc_recv_match_ex Ta PROC Ta Xr xtc_proc 3
+.It Fn xtc_proc_sleep , Fn xtc_proc_wait_fd Ta PROC Ta Xr xtc_proc 3
+.It Fn xtc_launch , Fn xtc_accel_wait_fence Ta PROC Ta Xr xtc_launch 3 , Xr xtc_accel 3
+.It Fn xtc_notify_wait , Fn xtc_sem_acquire , Fn xtc_barrier_wait , Fn xtc_gate_drain Ta FIBER Ta Xr xtc_sync 3
+.It Fn xtc_amutex_lock , Fn xtc_arwlock_rdlock , Fn xtc_arwlock_wrlock Ta FIBER Ta Xr xtc_sync 3
+.It Fn xtc_lwlock_acquire , Fn xtc_lock_get Ta FIBER Ta Xr xtc_lwlock 3 , Xr xtc_lockmgr 3
+.It Fn xtc_credit_acquire , Fn xtc_pool_checkout Ta FIBER Ta Xr xtc_credit 3 , Xr xtc_pool 3
+.It Fn xtc_future_wait Ta FIBER Ta Xr xtc_future 3
+.It Fn xtc_future_await Ta fiber only Ta Xr xtc_future 3
+.It Fn xtc_coro_join Ta fiber, or the thread before Fn xtc_loop_run Ta Xr xtc_async 3
+.It Fn xtc_reg_whereis_wait , Fn xtc_reg_send_wait , Fn xtc_send_wait Ta FIBER Ta Xr xtc_reg 3 , Xr xtc_proc 3
+.It Fn xtc_svr_call , Fn xtc_fsm_call Ta proc or thread Ta Xr xtc_svr 3 , Xr xtc_fsm 3
+.It Fn xtc_aio_pread No and the other Fn xtc_aio_* Ta fiber; synchronous off a loop Ta Xr xtc_aio 3
+.It Fn xtc_net_recv_frame , Fn xtc_net_dial_deadline , Fn xtc_tls_handshake_deadline Ta proc parks; else Xr poll 2 Ta Xr xtc_net 3 , Xr xtc_tls 3
+.It Fn xtc_osproc_wait , Fn xtc_fs_watch_wait , Fn xtc_exit_pid_deadline Ta proc parks; thread blocks Ta Xr xtc_osproc 3 , Xr xtc_fs 3 , Xr xtc_proc 3
+.It Fn xtc_svr_join , Fn xtc_sup_join Ta FIBER Ta Xr xtc_svr 3 , Xr xtc_supervisor 3
+.It Fn xtc_fsm_join Ta PROC Ta Xr xtc_fsm 3
+.It Fn xtc_thrd_wait , Fn xtc_thrd_sleep_ns , Fn xtc_thrd_rwlock_rdlock Ta THREAD Ta Xr xtc_thread 3 , Xr xtc_free 3 , Xr xtc_sync 3
+.It Fn xtc_loop_run , Fn xtc_exec_run , Fn xtc_app_run , Fn xtc_tnt_run Ta THREAD Ta Xr xtc_loop 3 , Xr xtc_exec 3
+.El
+.Pp
+Timeouts are relative
+.Vt int64_t
+nanoseconds: below 0 waits forever, 0 tries once, above 0 bounds the
+wait.
+The calls named
+.Fn *_deadline
+in
+.Xr xtc_net 3
+and
+.Xr xtc_tls 3
+take an absolute
+.Fn xtc_clock_mono
+time instead;
+.Fn xtc_exit_pid_deadline
+takes a relative one despite its name.
+.Pp
+.Em The cross-thread case .
+A plain thread waits for a fiber with
+.Fn xtc_future_wait ,
+.Fn xtc_notify_wait ,
+.Fn xtc_thrd_wait
+(an fd or a notify) or a call to a server.
+A fiber waits for a plain thread the same ways: the thread sets the
+promise, signals the notify, or sends to the proc, and every one of
+those wakes the fiber from any thread.
+A task (not a fiber) parks by returning
+.Dv XTC_TASK_PENDING
+and is woken by
+.Fn xtc_waker_wake ,
+which also works from any thread.
+.Ss Protect shared state
+The test is whether the critical section parks.
+A lock held across a park must park its waiters too; a lock never held
+across one may be a plain mutex.
+.Bl -column "xtc_thrd_rwlock_t" "xtc_lockmgr.h"
+.It Sy Use Ta Sy Header Ta Sy "When, and why not the others"
+.It Vt xtc_amutex_t Ta xtc_sync.h Ta
+Mutual exclusion, held across a park, with a timeout.
+Waiters park in FIFO order.
+.Xr xtc_sync 3 .
+.It Vt xtc_arwlock_t Ta xtc_sync.h Ta
+Shared and exclusive, held across a park, FIFO so readers cannot
+starve a writer, with a timeout.
+.It Vt xtc_thrd_rwlock_t Ta xtc_sync.h Ta
+Shared and exclusive between plain threads only: a contended acquire
+blocks the OS thread, so two procs on one loop can deadlock.
+.It Vt xtc_lwlock_t Ta xtc_lwlock.h Ta
+A short read-mostly section that never parks while held: one
+compare-exchange uncontended.
+No timeout, and readers can starve a writer.
+Caller storage.
+.Xr xtc_lwlock 3 .
+.It Vt xtc_lrlock_t Ta xtc_lrlock.h Ta
+Wait-free reads of data you can keep two copies of; writers publish.
+.Fn xtc_alrlock_create
+is the same lock.
+.Xr xtc_lrlock 3 .
+.It Fn xtc_rcu_read_lock Ta xtc_rcu.h Ta
+Readers that never block over a linked structure; writers retire old
+versions and epochs reclaim them.
+.Xr xtc_rcu 3 .
+.It Vt xtc_chash_t , Vt xtc_cskip_t Ta xtc_chash.h, xtc_cskip.h Ta
+A concurrent hash map or ordered map built on RCU: no lock to write.
+.Xr xtc_chash 3 ,
+.Xr xtc_cskip 3 .
+.It Vt xtc_lockmgr_t Ta xtc_lockmgr.h Ta
+Many named locks taken in an order you do not control (transactions):
+modes, lock vectors, deadlock detection with a victim.
+.Xr xtc_lockmgr 3 .
+.It Fn xtc_atomic_* Ta xtc_atomic.h Ta
+One word, no lock.
+.Xr xtc_atomic 3 .
+.El
+.Pp
+To signal rather than exclude: one edge,
+.Vt xtc_notify_t ;
+a count,
+.Vt xtc_sem_t ;
+N parties,
+.Vt xtc_barrier_t ;
+in-flight work to drain,
+.Vt xtc_gate_t ;
+cancellation,
+.Vt xtc_abort_source_t .
+State owned by one proc and reached only by messages needs no lock at
+all.
+See also
+.Pa docs/locks.md .
+.Ss Move data between workers
+.Bl -column "xtc_xproc_send" "xtc_future.h"
+.It Sy Use Ta Sy Header Ta Sy "When, and why not the others"
+.It Fn xtc_send , Fn xtc_recv Ta xtc_proc.h Ta
+Proc to proc: copied or moved
+.Pq Fn xtc_send_owned ,
+selective receive, bounded mailbox.
+The default.
+.Xr xtc_proc 3 .
+.It Fn xtc_svr_call , Fn xtc_svr_cast Ta xtc_svr.h Ta
+Request/reply to a server proc, with a timeout and the server's death
+noticed at once.
+.It Vt xtc_future_t Ta xtc_future.h Ta
+One value, once, from one producer to one waiter; settable from any
+thread.
+Not a proc when the work has no identity.
+.Xr xtc_future 3 .
+.It Vt xtc_chan_*_t Ta xtc_chan.h Ta
+A typed queue between tasks with no proc: oneshot, mpsc, mpmc, watch,
+broadcast, demand.
+Try-only: a receiver registers a waker and parks itself.
+.Xr xtc_chan 3 .
+.It Fn xtc_pg_send Ta xtc_pg.h Ta
+One message to every member of a named group (publish/subscribe).
+.Xr xtc_pg 3 .
+.It Fn xtc_reg_put , Fn xtc_reg_get Ta xtc_reg.h Ta
+Find a proc by name instead of by pid.
+.Xr xtc_reg 3 .
+.It Fn xtc_tnt_send Ta xtc_tnt.h Ta
+Isolate to Isolate, up to 96 bytes, refused when full.
+.It Fn xtc_xproc_send , Fn xtc_xproc_parent_send Ta xtc_xproc.h Ta
+To and from a child process, framed over a socket, optionally with an
+fd.
+.It Vt xtc_stream_t , Vt xtc_credit_t , Vt xtc_pool_t Ta xtc_stream.h, xtc_credit.h, xtc_pool.h Ta
+Pull-based streams, an in-flight window, a checkout pool.
+.El
+.Ss Talk to the outside
+.Bl -column "xtc_osproc, xtc_xproc" "xtc_bdev.h"
+.It Sy Use Ta Sy Header Ta Sy What
+.It Xr xtc_net 3 Ta xtc_net.h Ta
+TCP, UDP and Unix sockets, framed messages, DNS
+.Pq Fn xtc_dns_resolve ;
+a proc parks on partial I/O.
+.It Xr xtc_tls 3 Ta xtc_tls.h Ta
+TLS over a socket or a custom transport, one of five backends.
+.It Xr xtc_aio 3 Ta xtc_aio.h Ta
+File reads, writes, syncs, and metadata from a fiber, on io_uring or the
+offload pool.
+.It Xr xtc_fs 3 Ta xtc_fs.h Ta
+Synchronous open, stat, rename, directory walks, directory watches.
+.It Xr xtc_bdev 3 Ta xtc_bdev.h Ta
+A raw block device, sector-aligned.
+.It Xr xtc_io 3 Ta xtc_io.h Ta
+The poller itself, for code that drives one by hand.
+.It Xr xtc_osproc 3 , Xr xtc_xproc 3 Ta xtc_osproc.h, xtc_xproc.h Ta
+Other programs; forked libxtc children.
+.El
+.Ss Observe and tune
+.Bl -column "xtc_inspect_procs" "xtc_runtime.h"
+.It Sy Use Ta Sy Header Ta Sy What
+.It Fn xtc_counter_create No and kin Ta xtc_stats.h Ta
+Counters, gauges, histograms, Prometheus text.
+.Xr xtc_stats 3 .
+.It Fn xtc_tail_enable Ta xtc_tail.h Ta
+A ring of individual scheduler events, dumped on demand.
+.Xr xtc_tail 3 .
+.It Fn xtc_trace_enable Ta xtc_trace.h Ta
+Causal message tracing.
+.Xr xtc_trace 3 .
+.It Fn xtc_inspect_procs , Fn xtc_proc_info Ta xtc_inspect.h Ta
+Every proc and loop, live.
+.Xr xtc_inspect 3 .
+.It Fn xtc_dump , Fn xtc_crash_handler_install Ta xtc_dump.h Ta
+Runtime state on a crash or on request.
+.Xr xtc_dump 3 .
+.It Fn xtc_runtime_tuning_check Ta xtc_stats.h Ta
+Read-only host checks (power, kernel settings) at startup.
+.It Fn xtc_loop_set_stall_budget Ta xtc_exec.h Ta
+Report a fiber that holds its loop too long; off by default.
+.It Fn xtc_log_write Ta xtc_log.h Ta
+A ring-buffer logger.
+.Xr xtc_log 3 .
+.It Xr xtc_usdt 3 Ta Ta
+Static probes for DTrace, bpftrace, perf, and SystemTap
+.Pq Fl -enable-dtrace .
+.It Fn xtc_runtime_info Ta xtc_runtime.h Ta
+What the process was given: loops, CPUs, memory.
+.Xr xtc_runtime 3 .
+.El
+.Ss Test
+.Bl -bullet
 .It
-Mechanical change as doctrine: structural changes go through
-.Pa dist/s_*
-generators rather than by hand.
+.Xr xtc_sim 3
+(experimental): a library configured
+.Fl -with-io-backend=sim
+installs as
+.Pa libxtc-sim.a
+.Pq pkg-config Sy xtc-sim .
+Spawn the program's procs on an executor and call
+.Fn xtc_sim_exec_run "exec" "seed" "steps" :
+one thread, virtual time, and seeded scheduling and faults (disk,
+network partition and latency, crashes), the same run for the same seed.
+A sim-reachable read of the real clock, the environment, or the raw
+thread id fails the run.
 .It
-SemVer with explicit ABI promise; capability bits not version checks.
-See
+Mark decision points with
+.Fn XTC_SIM_BUGGIFY "name"
+and plant a known bug behind
+.Fn XTC_DST_BUG "n"
+to measure how fast a seed sweep finds it; pin every seed that fails.
+.It
+.Xr xtc_inject 3
+(experimental): named fault points a test attaches to in any build.
+.It
+.Xr xtc_alloc_audit 3 :
+per-proc leak checks.
+.El
+.Sh DELIVERY CONTRACT
+.\" p174: updated by L-ord (per-pair order becomes a contract the simulator keeps)
+What a message send promises in this release:
+.Bl -bullet
+.It
+.Em Wake .
+A send that returns
+.Dv XTC_OK
+makes a parked receiver runnable, from any thread.
+It does not run the receiver before the sender continues.
+.It
+.Em Order within a mailbox .
+.Fn xtc_recv
+takes messages in arrival order;
+.Fn xtc_recv_match
+takes the oldest that matches.
+.It
+.Em Order per pair .
+Two messages from one sender to one receiver arrive in the order sent,
+and a DOWN arrives after the dead proc's last message to the watcher,
+in every real build.
+There is no order across senders.
+Under the simulator's network latency
+.Pq Fn xtc_sim_net_latency
+the per-pair order does not hold yet.
+.It
+.Em Loss .
+A message accepted with
+.Dv XTC_OK
+is delivered unless the receiver dies first; then it is freed, or its
+destructor runs
+.Pq Fn xtc_send_owned_dtor .
+.It
+.Em Backpressure .
+A mailbox is bounded
+.Pq Va mailbox_cap , No default 4096 .
+A user send to a full mailbox returns
+.Dv XTC_E_AGAIN ,
+and the sender must decide: retry, wait for room
+.Pq Fn xtc_send_wait , Fn xtc_send_notify ,
+or shed.
+.El
+.Ss Which messages a full mailbox can refuse
+.\" p174: updated by L-adm (admission classes USER and CONTROL)
+.Bl -column "svr, fsm, and sup replies; sup add_child" "never refused"
+.It Sy Message Ta Sy Refused at the cap?
+.It Fn xtc_send , Fn xtc_send_owned , Fn xtc_send_owned_dtor , Fn xtc_svr_cast Ta yes, Dv XTC_E_AGAIN
+.It Fn xtc_pg_send Ta yes; a full member is skipped and not counted
+.It DOWN, link EXIT, ROOM, start acknowledgement Ta never refused
+.It svr, fsm, and sup replies Ta never refused
+.It application drain request Pq Dv XTC_APP_SHUTDOWN_MSG Ta yes today; to be never
+.It frames into an xproc child's root Ta yes today; to be never
+.El
+.Pp
+.Dv XTC_MSG_SYS
+on a received message
+.Pq Fn xtc_recv_match_ex
+means the library sent it: a DOWN, a link EXIT, a ROOM or a start
+acknowledgement.
+.Sh CONVENTIONS
+.\" p174: updated by L-voc (shared vocabulary for waits, outcomes, and context)
+.Bl -tag -width "Ownership"
+.It Names
+A function is
+.Sm off
+.Li xtc_ Ar handle Li _ Ar verb ,
+.Sm on
+where the handle is its first argument's type.
+The Erlang verbs
+.Pq Fn xtc_self , Fn xtc_send , Fn xtc_recv , Fn xtc_link , Fn xtc_monitor , Fn xtc_exit_pid , Fn xtc_yield
+and the process-global facilities are the exceptions.
+Callback types end in
+.Li _fn .
+.It Lifecycle
+create/destroy: the library allocates the handle.
+init/fini: caller storage.
+open/close: an external resource.
+start: begin a proc-backed handle and return.
+run: block the calling thread driving it.
+stop: ask it to end, from any thread.
+join: wait for it to end, then free it.
+shutdown: stop taking new work.
+detach: let go while it continues.
+.It Options
+A creation-time options struct is size-first and starts from its
+.Dv XTC_*_INIT
+macro; NULL means the defaults.
+.It Timeouts
+.Vt int64_t
+nanoseconds; below 0 forever, 0 try once, above 0 a relative bound.
+.It Outcomes
+A call that can fail returns
+.Vt int :
+.Dv XTC_OK
+(0) or a negative
+.Dv XTC_E_*
+code, and writes its out-parameters only on success.
+A timed-out wait returns
+.Dv XTC_E_AGAIN .
+.Dv XTC_E_STATE
+means the wrong lifecycle state or calling context;
+.Dv XTC_E_INVAL
+a bad argument, and for the older proc calls also "not a proc".
+An operating-system error the codes do not name is
+.Fn XTC_E_SYS errno ,
+recovered with
+.Fn xtc_err_errno .
+.Fn xtc_strerror
+names any of them.
+.It Ownership
+.Li _owned
+means the library takes the buffer on
+.Dv XTC_OK
+and the caller keeps it on any error.
+A returned pointer is borrowed unless the page says to free it with
+.Fn xtc_free .
+.It Context
+Each call's page says where it may run.
+The wait rules above are the common cases.
+.It Stability
+Every installed header is stable (no incompatible change within a
+major version) or experimental (may change in any minor release); see
 .Xr xtc-abi-stability 7 .
 .El
-.Sh BUILDING
-.Nm
-ships two parallel build systems with a common single-source-of-truth.
-See
-.Pa README.md
-or
-.Xr xtc-build 7
-for the up-to-date instructions.
-.Sh SEE ALSO
-.Xr xtc_version_string 3 ,
-.Xr xtc_version_components 3 ,
-.Xr xtc_strerror 3
+.Sh HEADERS
+Every installed header, with its tier (S stable, X experimental) and
+its page.
+.Bl -column "xtc_preempt_involuntary.h" "T" "xtc_preempt_involuntary"
+.It Sy Header Ta Sy T Ta Sy Page Ta Sy Purpose
+.It xtc.h Ta S Ta Xr xtc_free 3 Ta errors, version, allocation, clocks, environment, CPUs, and memory
+.It xtc_export.h Ta S Ta none Ta the export and deprecation macros
+.It xtc_compiler.h Ta S Ta Xr xtc_atomic 3 Ta compiler directives
+.It xtc_atomic.h Ta S Ta Xr xtc_atomic 3 Ta atomics on plain storage
+.It xtc_runtime.h Ta S Ta Xr xtc_runtime 3 Ta process-global knobs and the runtime summary
+.It xtc_io.h Ta S Ta Xr xtc_io 3 Ta the I/O poller
+.It xtc_loop.h Ta S Ta Xr xtc_loop 3 Ta event loop, tasks, wakers, timers
+.It xtc_async.h Ta S Ta Xr xtc_async 3 Ta coroutines and protothreads
+.It xtc_exec.h Ta S Ta Xr xtc_exec 3 Ta multi-loop executor, scheduling classes, stall watchdog
+.It xtc_sched.h Ta X Ta Xr xtc_sched 3 Ta lane scheduling policies
+.It xtc_preempt.h Ta S Ta Xr xtc_preempt 3 Ta the cooperative preemption timer
+.It xtc_preempt_involuntary.h Ta X Ta Xr xtc_preempt_involuntary 3 Ta preemption from a signal
+.It xtc_proc.h Ta S Ta Xr xtc_proc 3 Ta procs, mailboxes, links, monitors
+.It xtc_pdict.h Ta S Ta Xr xtc_pdict 3 Ta per-proc dictionary
+.It xtc_sync.h Ta S Ta Xr xtc_sync 3 Ta notify, semaphore, mutex, reader-writer locks, barrier, gate, abort
+.It xtc_lwlock.h Ta S Ta Xr xtc_lwlock 3 Ta lightweight shared/exclusive lock
+.It xtc_lrlock.h Ta S Ta Xr xtc_lrlock 3 Ta left-right lock
+.It xtc_lockmgr.h Ta S Ta Xr xtc_lockmgr 3 Ta lock manager with deadlock detection
+.It xtc_rcu.h Ta S Ta Xr xtc_rcu 3 Ta read-copy-update
+.It xtc_chash.h Ta S Ta Xr xtc_chash 3 Ta concurrent hash map
+.It xtc_cskip.h Ta S Ta Xr xtc_cskip 3 Ta concurrent ordered map
+.It xtc_chan.h Ta S Ta Xr xtc_chan 3 Ta channels
+.It xtc_future.h Ta S Ta Xr xtc_future 3 Ta futures and promises
+.It xtc_dispatch.h Ta S Ta Xr xtc_dispatch 3 Ta work onto a loop from outside
+.It xtc_blocking.h Ta S Ta Xr xtc_blocking 3 Ta the blocking pool
+.It xtc_par.h Ta X Ta Xr xtc_par 3 Ta fork-join compute pool
+.It xtc_accel.h Ta X Ta Xr xtc_accel 3 Ta park on an accelerator fence
+.It xtc_batch.h Ta X Ta Xr xtc_batch 3 Ta continuous batching
+.It xtc_thread.h Ta X Ta Xr xtc_thread 3 Ta CPU topology, placement, plain-thread wait
+.It xtc_res.h Ta S Ta Xr xtc_res 3 Ta resource caps
+.It xtc_mctx.h Ta S Ta Xr xtc_mctx 3 Ta memory contexts
+.It xtc_slab.h Ta S Ta Xr xtc_slab 3 Ta slab allocator
+.It xtc_alloc_audit.h Ta S Ta Xr xtc_alloc_audit 3 Ta per-proc leak audit
+.It xtc_pkey.h Ta X Ta Xr xtc_pkey 3 Ta memory protection keys
+.It xtc_prob.h Ta S Ta Xr xtc_prob 3 Ta Bloom filter, HyperLogLog
+.It xtc_orc.h Ta S Ta Xr xtc_supervisor 3 Ta supervisors
+.It xtc_svr.h Ta S Ta Xr xtc_svr 3 Ta request/reply server
+.It xtc_fsm.h Ta S Ta Xr xtc_fsm 3 Ta state-machine proc
+.It xtc_app.h Ta S Ta Xr xtc_app 3 Ta application container
+.It xtc_reg.h Ta S Ta Xr xtc_reg 3 Ta name registry
+.It xtc_pg.h Ta S Ta Xr xtc_pg 3 Ta process groups
+.It xtc_launch.h Ta S Ta Xr xtc_launch 3 Ta work under a deadline
+.It xtc_saga.h Ta S Ta Xr xtc_saga 3 Ta steps with compensation
+.It xtc_stream.h Ta S Ta Xr xtc_stream 3 Ta pull-based streams
+.It xtc_pool.h Ta S Ta Xr xtc_pool 3 Ta checkout pool
+.It xtc_credit.h Ta S Ta Xr xtc_credit 3 Ta in-flight window
+.It xtc_tnt.h Ta X Ta Xr xtc_tnt 3 Ta stackless Isolates
+.It xtc_xproc.h Ta S Ta Xr xtc_xproc 3 Ta forked libxtc children
+.It xtc_osproc.h Ta S Ta Xr xtc_osproc 3 Ta other programs
+.It xtc_net.h Ta S Ta Xr xtc_net 3 Ta sockets and DNS
+.It xtc_tls.h Ta S Ta Xr xtc_tls 3 Ta TLS
+.It xtc_aio.h Ta S Ta Xr xtc_aio 3 Ta file I/O from a fiber
+.It xtc_fs.h Ta S Ta Xr xtc_fs 3 Ta synchronous file system calls
+.It xtc_bdev.h Ta S Ta Xr xtc_bdev 3 Ta block devices
+.It xtc_iosched.h Ta X Ta Xr xtc_iosched 3 Ta adaptive write batching
+.It xtc_dio_sched.h Ta X Ta Xr xtc_dio_sched 3 Ta self-tuning parameters
+.It xtc_cfg.h Ta S Ta Xr xtc_cfg 3 Ta typed configuration registry
+.It xtc_log.h Ta S Ta Xr xtc_log 3 Ta logger
+.It xtc_stats.h Ta S Ta Xr xtc_stats 3 Ta metrics, tuning check
+.It xtc_tail.h Ta S Ta Xr xtc_tail 3 Ta scheduler event ring
+.It xtc_trace.h Ta S Ta Xr xtc_trace 3 Ta causal tracing
+.It xtc_inspect.h Ta S Ta Xr xtc_inspect 3 Ta live introspection
+.It xtc_dump.h Ta S Ta Xr xtc_dump 3 Ta crash dumps
+.It xtc_sim.h Ta X Ta Xr xtc_sim 3 Ta the deterministic simulator
+.It xtc_inject.h Ta X Ta Xr xtc_inject 3 Ta fault-injection points
+.It xtc_tailcall.h Ta X Ta none Ta a must-tail-call marker for build checks
+.El
 .Pp
-Long-form documentation:
-.Pa PLAN.md ,
-.Pa docs/ARCHITECTURE.md ,
-.Pa docs/abi-stability.md .
+.In xtc_version.h
+is generated by configure and holds the version macros
+.Pq Xr xtc_version_string 3 .
+.\" p174: updated by L-umb (xtc.h becomes the umbrella)
+Today each module header includes what it needs, and
+.In xtc.h
+alone declares only the base.
+.Sh SEE ALSO
+.Xr xtc_accel 3 ,
+.Xr xtc_aio 3 ,
+.Xr xtc_alloc_audit 3 ,
+.Xr xtc_app 3 ,
+.Xr xtc_async 3 ,
+.Xr xtc_atomic 3 ,
+.Xr xtc_batch 3 ,
+.Xr xtc_bdev 3 ,
+.Xr xtc_blocking 3 ,
+.Xr xtc_cfg 3 ,
+.Xr xtc_chan 3 ,
+.Xr xtc_chash 3 ,
+.Xr xtc_credit 3 ,
+.Xr xtc_cskip 3 ,
+.Xr xtc_dio_sched 3 ,
+.Xr xtc_dispatch 3 ,
+.Xr xtc_dump 3 ,
+.Xr xtc_env 3 ,
+.Xr xtc_exec 3 ,
+.Xr xtc_free 3 ,
+.Xr xtc_fs 3 ,
+.Xr xtc_fsm 3 ,
+.Xr xtc_future 3 ,
+.Xr xtc_inject 3 ,
+.Xr xtc_inspect 3 ,
+.Xr xtc_io 3 ,
+.Xr xtc_iosched 3 ,
+.Xr xtc_launch 3 ,
+.Xr xtc_lockmgr 3 ,
+.Xr xtc_log 3 ,
+.Xr xtc_loop 3 ,
+.Xr xtc_lrlock 3 ,
+.Xr xtc_lwlock 3 ,
+.Xr xtc_mctx 3 ,
+.Xr xtc_net 3 ,
+.Xr xtc_osproc 3 ,
+.Xr xtc_par 3 ,
+.Xr xtc_pdict 3 ,
+.Xr xtc_pg 3 ,
+.Xr xtc_pkey 3 ,
+.Xr xtc_pool 3 ,
+.Xr xtc_preempt 3 ,
+.Xr xtc_preempt_involuntary 3 ,
+.Xr xtc_prob 3 ,
+.Xr xtc_proc 3 ,
+.Xr xtc_rcu 3 ,
+.Xr xtc_reg 3 ,
+.Xr xtc_res 3 ,
+.Xr xtc_runtime 3 ,
+.Xr xtc_saga 3 ,
+.Xr xtc_sched 3 ,
+.Xr xtc_scope 3 ,
+.Xr xtc_sim 3 ,
+.Xr xtc_slab 3 ,
+.Xr xtc_stack_reclaim 3 ,
+.Xr xtc_stats 3 ,
+.Xr xtc_stream 3 ,
+.Xr xtc_strerror 3 ,
+.Xr xtc_supervisor 3 ,
+.Xr xtc_svr 3 ,
+.Xr xtc_sync 3 ,
+.Xr xtc_tail 3 ,
+.Xr xtc_thread 3 ,
+.Xr xtc_tls 3 ,
+.Xr xtc_tnt 3 ,
+.Xr xtc_trace 3 ,
+.Xr xtc_usdt 3 ,
+.Xr xtc_version_components 3 ,
+.Xr xtc_version_string 3 ,
+.Xr xtc_xproc 3 ,
+.Xr xtc-abi-stability 7 ,
+.Xr xtc-build 7
+.Pp
+The documentation site
+.Pq Lk https://gburd.github.io/libxtc/
+carries the same map
+.Pq Pa docs/map.md ,
+a guide, the generated API index
+.Pq Pa docs/API.md ,
+and
+.Pa docs/locks.md .
 .Sh STANDARDS
-.Nm
-requires a C11 conforming compiler and adheres to
-.Lk https://semver.org SemVer 2.0
-for versioning.
+libxtc requires a C11 compiler.
+Releases on the LTS line follow
+.Lk https://semver.org "Semantic Versioning 2.0" ;
+development releases are named by date.
 .Sh HISTORY
-The xtc project began in 2026 as the runtime substrate for a
-threaded PostgreSQL.
+The xtc project began in 2026 as the runtime substrate for a threaded
+PostgreSQL.
+This page was rewritten as the map in 2.8.
 .Sh AUTHORS
-The xtc project.
-See
+.An The xtc project ;
+see
 .Pa AUTHORS
 in the source distribution.

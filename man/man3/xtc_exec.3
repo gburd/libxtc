@@ -307,6 +307,17 @@ Spawn calls are safe from any thread, including before
 work queued in advance is processed when the workers start.  Spawns
 from a non-owner thread are routed through the target loop's inbox
 and surface on the loop's next step.
+.Pp
+A process goes on an executor through its loop:
+.Fn xtc_exec_loop
+returns loop
+.Fa idx
+.Pq 0 to Fn xtc_exec_n_loops No minus 1 ,
+or NULL for a bad index, and
+.Fn xtc_proc_spawn "xtc_exec_loop(ex, i)" ...
+starts the process there.
+The loop belongs to the executor and lives until
+.Fn xtc_exec_destroy .
 .Sh PROPORTIONAL-SHARE SCHEDULING
 The run queue is a plain FIFO plus the work-stealing deque by default,
 which splits CPU roughly evenly among equally busy fibers.  The

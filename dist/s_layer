@@ -4,19 +4,26 @@
 #   L0 src/os/   L1 src/io/   L2 src/evt/   L3 src/ptc/   L4 src/orc/
 # A .c file in a given layer must NOT #include a header OWNED BY A
 # STRICTLY-HIGHER layer.  (Same-layer and downward includes are fine;
-# the public umbrella xtc.h and internal xtc_int.h are layer-neutral.)
+# the base header xtc.h and internal xtc_int.h are layer-neutral.)
 #
 # Header ownership (by the layer that implements it):
-#   L1 io  : xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h io_int.h io_ext.h
-#   L2 evt : xtc_loop.h xtc_async.h xtc_exec.h loop_int.h coro_int.h coro_common.h
+#   L1 io  : xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h xtc_tls.h
+#            io_int.h io_ext.h
+#   L2 evt : xtc_loop.h xtc_async.h xtc_exec.h xtc_sched.h xtc_sim.h
+#            loop_int.h coro_int.h coro_common.h
 #   L3 ptc : xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h
 #            xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h
-#            xtc_par.h
-#   L4 orc : xtc_svr.h xtc_supervisor.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h
+#            xtc_par.h xtc_accel.h xtc_alloc_audit.h xtc_batch.h xtc_cfg.h
+#            xtc_chash.h xtc_cskip.h xtc_dio_sched.h xtc_dispatch.h xtc_dump.h
+#            xtc_future.h xtc_inspect.h xtc_preempt_involuntary.h xtc_prob.h
+#            xtc_trace.h
+#   L4 orc : xtc_svr.h xtc_orc.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h
 #            xtc_credit.h xtc_pool.h xtc_app.h xtc_launch.h xtc_xproc.h
-#            xtc_osproc.h xtc_tnt.h
+#            xtc_osproc.h xtc_tnt.h xtc_saga.h
 #
-# NOT layer-owned (deliberately usable from any layer >= L1):
+# NOT layer-owned (deliberately usable from any layer >= L0):
+#   xtc.h xtc_export.h xtc_compiler.h xtc_atomic.h xtc_tailcall.h -- the
+#                  base: types, errors, macros, and inlines every layer uses.
 #   xtc_thread.h -- topology and pinning in src/os/os_topo.c, the
 #                  plain-thread wait in src/ptc/thrd_wait.c.
 #   xtc_slab.h  -- the slab CORE is an allocator primitive that depends
@@ -24,6 +31,17 @@
 #                  reaper convenience lives in src/ptc/slab_reaper.c).
 #                  The L2 event loop uses it for the per-loop timer
 #                  slab; that is by design, not a violation.
+#   xtc_fs.h xtc_pkey.h -- implemented in src/os/ (fswatch in src/ptc/);
+#                  the L1 block-device and TLS code opens files with them.
+#   xtc_log.h xtc_tail.h xtc_stats.h xtc_runtime.h xtc_inject.h
+#   xtc_preempt.h -- process-wide facilities: the logger, the tail ring,
+#                  the tuning findings, the runtime knobs, the injection
+#                  points, and the preemption timer.  Their code is in
+#                  src/ptc/, and the loop, the executor, the coroutine
+#                  substrates, and the io backends report through them.
+#
+# Every installed header (LIB_HDRS_PUBLIC in dist/Makefile.in) must be in
+# exactly one of the lists above; a new header that is in none fails here.
 #
 # Justified single-line exceptions carry a `/* XTC_LAYER_OK: reason */`
 # marker ON the #include line.  The one standing exception is
@@ -40,10 +58,11 @@ ROOT=$(cd "$DIST_DIR/.." && pwd)
 SRC="$ROOT/src"
 
 # Space-separated header lists per layer.
-L1_HDRS='xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h io_int.h io_ext.h'
-L2_HDRS='xtc_loop.h xtc_async.h xtc_exec.h loop_int.h coro_int.h coro_common.h'
-L3_HDRS='xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h xtc_par.h'
-L4_HDRS='xtc_svr.h xtc_supervisor.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h xtc_credit.h xtc_pool.h xtc_app.h xtc_launch.h xtc_xproc.h xtc_osproc.h xtc_tnt.h'
+L1_HDRS='xtc_io.h xtc_net.h xtc_aio.h xtc_bdev.h xtc_iosched.h xtc_tls.h io_int.h io_ext.h'
+L2_HDRS='xtc_loop.h xtc_async.h xtc_exec.h xtc_sched.h xtc_sim.h loop_int.h coro_int.h coro_common.h'
+L3_HDRS='xtc_proc.h xtc_chan.h xtc_sync.h xtc_lockmgr.h xtc_lrlock.h xtc_lwlock.h xtc_rcu.h xtc_mctx.h xtc_blocking.h xtc_pdict.h xtc_res.h xtc_par.h xtc_accel.h xtc_alloc_audit.h xtc_batch.h xtc_cfg.h xtc_chash.h xtc_cskip.h xtc_dio_sched.h xtc_dispatch.h xtc_dump.h xtc_future.h xtc_inspect.h xtc_preempt_involuntary.h xtc_prob.h xtc_trace.h'
+L4_HDRS='xtc_svr.h xtc_orc.h xtc_reg.h xtc_pg.h xtc_fsm.h xtc_stream.h xtc_credit.h xtc_pool.h xtc_app.h xtc_launch.h xtc_xproc.h xtc_osproc.h xtc_tnt.h xtc_saga.h'
+ANY_HDRS='xtc.h xtc_export.h xtc_compiler.h xtc_atomic.h xtc_tailcall.h xtc_thread.h xtc_slab.h xtc_fs.h xtc_pkey.h xtc_log.h xtc_tail.h xtc_stats.h xtc_runtime.h xtc_inject.h xtc_preempt.h'
 
 VIOL_FILE=$(mktemp)
 trap 'rm -f "$VIOL_FILE"' EXIT
@@ -79,6 +98,18 @@ check_layer() {
 	done
 }
 
+# Every installed header is in exactly one list, so the layering covers
+# the whole public surface and a new header must be placed.
+sed -n '/^LIB_HDRS_PUBLIC/,/[^\\]$/p' "$DIST_DIR/Makefile.in" |
+    grep -oE 'xtc[a-z0-9_]*\.h' | sort -u | while IFS= read -r h; do
+	n=0
+	for l in "$L1_HDRS" "$L2_HDRS" "$L3_HDRS" "$L4_HDRS" "$ANY_HDRS"; do
+		case " $l " in *" $h "*) n=$((n + 1)) ;; esac
+	done
+	[ "$n" -eq 1 ] || printf 'dist/s_layer: installed header %s is in %s layer lists (want 1)\n' \
+		"$h" "$n" >> "$VIOL_FILE"
+done
+
 check_layer os  0
 check_layer io  1
 check_layer evt 2
@@ -86,11 +117,11 @@ check_layer ptc 3
 check_layer orc 4
 
 if [ -s "$VIOL_FILE" ]; then
-	echo "[layer] FAIL: upward include(s) violate the L0<-L1<-L2<-L3<-L4 layering:" >&2
+	echo "[layer] FAIL: the L0<-L1<-L2<-L3<-L4 layering is violated:" >&2
 	cat "$VIOL_FILE" >&2
 	echo "  (a rare justified case carries /* XTC_LAYER_OK: reason */ on the #include line)" >&2
 	exit 1
 fi
 
-echo "[layer] OK: no unjustified upward includes across the five layers"
+echo "[layer] OK: every installed header has a layer, and no unjustified upward includes"
 exit 0

@@ -677,29 +677,47 @@ Do not use the lock manager when:
 ## Choosing a primitive
 
 The decision tree below covers the common cases; each leaf is the
-recommended primitive.
+recommended primitive.  The first question is whether the lock is held
+across a park: a holder that yields, awaits, sleeps, receives, or does
+async I/O while it holds the lock needs a lock whose waiters park too.
 
 ```mermaid
 flowchart TD
-    Start(["I need mutual exclusion"]) --> Y{"Does the critical section<br/>yield / await / block<br/>on async I/O?"}
-    Y -->|Yes| YM{"Multiple lock objects<br/>with user-driven<br/>ordering?"}
-    Y -->|No| NM{"Multiple lock objects<br/>with user-driven<br/>ordering?"}
-    YM -->|Yes| LM1["xtc_lockmgr"]:::leaf
-    YM -->|No| RH{"Read-heavy<br/>workload?"}
-    RH -->|Yes| RW["xtc_lwlock<br/>or xtc_lrlock"]:::leaf
-    RH -->|No| AM["xtc_amutex"]:::leaf
-    NM -->|Yes| LM2["xtc_lockmgr"]:::leaf
-    NM -->|No| OM["xtc_amutex<br/>(no park inside)"]:::leaf
+    Start(["I need to protect shared state"]) --> M{"Multiple lock objects<br/>with user-driven<br/>ordering?"}
+    M -->|Yes| LM["xtc_lockmgr"]:::leaf
+    M -->|No| Y{"Is the lock held<br/>across a park?"}
+    Y -->|Yes| YR{"Readers and writers?"}
+    YR -->|Yes| ARW["xtc_arwlock"]:::leaf
+    YR -->|No| AM["xtc_amutex"]:::leaf
+    Y -->|No| T{"Only plain threads,<br/>never a fiber?"}
+    T -->|Yes| TRW["xtc_thrd_rwlock"]:::leaf
+    T -->|No| NR{"Read-mostly and short?"}
+    NR -->|Yes| LW["xtc_lwlock"]:::leaf
+    NR -->|No| AM2["xtc_amutex<br/>(no park inside)"]:::leaf
     classDef leaf fill:#e6f6ec,stroke:#2e9e57,stroke-width:2px;
 ```
 
+Why each leaf, and why not its neighbours:
+
+- `xtc_lockmgr` when the program takes many named locks in an order it
+  does not control (transactions): it detects deadlocks and picks a
+  victim.  Its waiters park on a fiber and block a plain thread.
+- `xtc_amutex` for a section held across a park, with a timeout and FIFO
+  waiters.  It is cheap when the section never parks, too: on one loop
+  the lock is a flag check (see the coroutine model below), and off a
+  loop the caller waits on a condition variable.
+- `xtc_arwlock` for shared and exclusive access held across a park.  Its
+  waiters queue FIFO, so readers cannot starve a writer, and it takes a
+  timeout.
+- `xtc_thrd_rwlock` only between plain threads: a contended acquire
+  blocks the OS thread, so two procs on one loop deadlock when one holds
+  it across a park and the other waits.
+- `xtc_lwlock` for a short read-mostly section that never parks while
+  held.  It has no timeout, and a stream of readers can starve a waiting
+  writer; a contended acquire parks a fiber and blocks a plain thread.
+
 The `__os_*` primitives of layer L0 are not on the tree: they are the
-library's own, and an application may not call them (API rule 3).  A
-critical section that never parks is cheap under `xtc_amutex` too: on
-one loop the lock is a flag check (see the coroutine model below), and
-off a loop the caller waits on a condition variable.  For
-shared/exclusive access with waiters that park, use `xtc_arwlock`
-(section 2).
+library's own, and an application may not call them (API rule 3).
 
 For **signalling** rather than mutual exclusion:
 

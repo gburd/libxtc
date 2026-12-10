@@ -8,8 +8,9 @@ lede: >-
 ---
 Reference material to use after the [Guide]({{ '/guide/' | relative_url }}):
 
+- [The map]({{ '/map/' | relative_url }})
 - [Architecture and the layer model]({{ '/reference/architecture/' | relative_url }})
-- [The public API]({{ '/reference/api/' | relative_url }})
+- [The public API]({{ '/reference/api-index/' | relative_url }})
 - [Locks and synchronization]({{ '/reference/locks/' | relative_url }})
 - [Manual pages]({{ '/reference/man-pages/' | relative_url }})
 - [ABI stability]({{ '/reference/abi-stability/' | relative_url }})

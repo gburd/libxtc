@@ -14,7 +14,7 @@ repository; after `make install` they are on your system as
 
 ## Section 7 -- overview
 
-- [`xtc(7)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man7/xtc.7) -- the library, top to bottom.
+- [`xtc(7)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man7/xtc.7) -- the map: the pieces, how they nest, and which call to use for what.
 - [`xtc-build(7)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man7/xtc-build.7) -- build and configure options.
 - [`xtc-abi-stability(7)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man7/xtc-abi-stability.7) -- what stays fixed across releases.
 

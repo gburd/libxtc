@@ -737,6 +737,13 @@ install_subdir('man/man3', install_dir : 'share/man', strip_directory : false,
     meson.project_source_root() / 'man' / 'man3', check : true)
     .stdout().strip().split('\n'))
 install_subdir('man/man7', install_dir : 'share/man', strip_directory : false)
+# One `.so` link per function name a page's NAME section lists, so
+# `man 3 xtc_proc_spawn` resolves with no whatis index
+# (dist/install_manlinks.sh; test/dist/test_man_links.sh checks it).
+meson.add_install_script('sh',
+  meson.project_source_root() / 'dist' / 'install_manlinks.sh',
+  meson.project_source_root() / 'man' / 'man3',
+  get_option('mandir') / 'man3')
 
 # -----------------------------------------------------------------------------
 # Tests -- the C munit suite (TESTS_C).  Shell gates / PBT / sim are run via
