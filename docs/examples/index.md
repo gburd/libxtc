@@ -20,7 +20,7 @@ libxtc. Each server has its own page below covering **the software that
 inspired it**, how the libxtc version is **similar and different**, **how
 it works**, and the **advantages and challenges** of building it on
 libxtc.  The standalone teaching examples (01 to 04, 10, 15, and 17 to
-19), 16 l2book, and 20 jobq are built **and run** by `make check` itself
+19), 16 l2book, 20 jobq, and 29 to 32 are built **and run** by `make check` itself
 (12 to 14 too, in a `--enable-sched-policy` build), and the larger
 systems (05 rexis, 06 sqlxtc, 07 kaka, 11 lorb) are built and exercised
 by the CI `examples` job -- so none of it rots.
@@ -142,6 +142,22 @@ off the network, checks the service's invariants at quiescence, and runs
 every seed twice to prove the replay.  Three planted bugs are each caught
 within seven seeds.  It is the template for testing your own program the
 way libxtc tests itself.
+
+## Network and processes (29--32)
+
+Four programs give every network and process call a use.
+[29_tlsfront]({{ '/examples/tlsfront/' | relative_url }}) is a TLS front
+end: tenants by SNI, client certificates, ALPN, channel binding, a
+handshake deadline, session resumption across two instances with key
+rotation, and one port for plaintext or TLS.
+[30_sandbox]({{ '/examples/sandbox/' | relative_url }}) runs untrusted
+parsers in child processes (`xtc_osproc`, `xtc_xproc`) and survives their
+crashes and hangs, and `ocrd` supervises an OCR engine as a child process.
+[31_discod]({{ '/examples/discod/' | relative_url }}) is a service-discovery
+daemon on UDP heartbeats, the registry, UNIX credentials and process
+groups.  [32_relay]({{ '/examples/relay/' | relative_url }}) polls `xtc_io`
+from the host program's own loop and forwards with credits.  `make check`
+runs all four and compares their output with a recorded copy.
 
 ## Reading suggestion
 
