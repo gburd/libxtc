@@ -3464,10 +3464,10 @@ __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock)
  * or whose loop was finalized (__mbox_deferred_run, _drop).  A refused
  * send detaches buf (__env_reject) and never runs it.
  */
-/* PUBLIC: int xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *)); */
+/* PUBLIC: int xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *)); */
 int
 xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
-    void (*dtor)(void *buf, void *ud), void *ud)
+    xtc_msg_dtor_fn dtor, void *ud)
 {
 	/* XTC_USER_SEND_OK: the public send itself. */
 	return __xtc_send_cast_dtor(to, buf, size, dtor, ud, 0);

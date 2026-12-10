@@ -134,6 +134,13 @@ typedef int (*xtc_match_fn)(const void *data, size_t size, void *user_data);
  */
 typedef void (*xtc_proc_fn)(void *arg);
 
+/*
+ * Destructor of an owned message nobody took (2.8): xtc_send_owned_dtor
+ * and xtc_svr_cast_dtor call it with the buffer and the cookie they were
+ * given, and it owns the buffer from then on.
+ */
+typedef void (*xtc_msg_dtor_fn)(void *buf, void *ud);
+
 typedef struct xtc_proc_opts {
 	size_t      size;          /* sizeof(xtc_proc_opts_t): XTC_PROC_OPTS_INIT */
 	const char *name;          /* optional: xtc_proc_info, xtc_dump and
@@ -212,7 +219,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int   xtc_thread_register __P((const char *, xtc_pid_t *));
  * PUBLIC: int       xtc_send __P((xtc_pid_t, const void *, size_t));
  * PUBLIC: int       xtc_send_owned __P((xtc_pid_t, void *, size_t));
- * PUBLIC: int       xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
+ * PUBLIC: int       xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *));
  * PUBLIC: int       xtc_recv __P((void **, size_t *, int64_t));
  * PUBLIC: int       xtc_recv_match __P((xtc_match_fn, void *, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_recv_correlate __P((const void *, size_t, int, xtc_msg_t *, int *, int64_t));
@@ -622,8 +629,7 @@ XTC_API int       xtc_send_owned(xtc_pid_t to, void *buf, size_t size);
  * @context ANY
  */
 XTC_API int       xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
-                                      void (*dtor)(void *buf, void *ud),
-                                      void *ud);
+                                      xtc_msg_dtor_fn dtor, void *ud);
 
 /*
  * Receive the next envelope from this process's mailbox.  The caller

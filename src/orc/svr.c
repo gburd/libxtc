@@ -873,7 +873,7 @@ xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size)
 	return rc;
 }
 
-/* PUBLIC: int xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *)); */
+/* PUBLIC: int xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *)); */
 /*
  * xtc_svr_cast that moves the caller's own buffer in and reports a cast
  * no callback ever saw (report 42).  No 'X' frame: the envelope marks
@@ -885,7 +885,7 @@ xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size)
  */
 int
 xtc_svr_cast_dtor(xtc_pid_t target, void *msg, size_t size,
-    void (*dtor)(void *msg, void *ud), void *ud)
+    xtc_msg_dtor_fn dtor, void *ud)
 {
 	/* XTC_USER_SEND_OK: the caller's own cast, refused as its send. */
 	return __xtc_send_cast_dtor(target, msg, size, dtor, ud, 1);

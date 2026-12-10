@@ -58,17 +58,18 @@ extern "C" {
  *
  * @context LOOP
  */
-XTC_API int xtc_sched_policy_set(xtc_loop_t *, const xtc_sched_policy_t *);
+XTC_API int xtc_sched_policy_set(xtc_loop_t *loop,
+    const xtc_sched_policy_t *policy);
 /* Install loop-owned continuous batch-lane preference before first run.
  *
  * @context LOOP
  */
-XTC_API int xtc_sched_continuous_set(xtc_loop_t *, uint32_t max_bypass);
+XTC_API int xtc_sched_continuous_set(xtc_loop_t *loop, uint32_t max_bypass);
 /* Owner/quiescent reads only. Initialize size and version before calling.
  *
  * @context LOOP
  */
-XTC_API int xtc_sched_get_stats(xtc_loop_t *, xtc_sched_stats_t *);
+XTC_API int xtc_sched_get_stats(xtc_loop_t *loop, xtc_sched_stats_t *out);
 #ifdef __cplusplus
 }
 #endif

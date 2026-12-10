@@ -79,7 +79,7 @@
 .Ft int
 .Fn xtc_send_owned "xtc_pid_t target" "void *buf" "size_t size"
 .Ft int
-.Fn xtc_send_owned_dtor "xtc_pid_t target" "void *buf" "size_t size" "void (*dtor)(void *buf, void *ud)" "void *ud"
+.Fn xtc_send_owned_dtor "xtc_pid_t target" "void *buf" "size_t size" "xtc_msg_dtor_fn dtor" "void *ud"
 .Ft int
 .Fn xtc_recv "void **out" "size_t *out_size" "int64_t timeout_ns"
 .Ft int
@@ -391,7 +391,10 @@ reservation or a pointer to a heap object.
 A receiver that takes the message gets
 .Fa buf
 as usual, and
-.Fa dtor
+.Fa dtor ,
+an
+.Vt xtc_msg_dtor_fn
+.Pq Li void (*)(void *buf, void *ud) ,
 never runs.
 If libxtc instead frees the message untaken (the target exits with it
 in its mailbox or save queue, its loop is finalized with the message

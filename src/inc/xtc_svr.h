@@ -111,7 +111,7 @@ typedef struct xtc_svr_opts {
  * PUBLIC: int       xtc_svr_call __P((xtc_pid_t, const void *, size_t, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_svr_call_abortable __P((xtc_pid_t, const void *, size_t, void **, size_t *, int64_t, xtc_abort_token_t *));
  * PUBLIC: int       xtc_svr_cast __P((xtc_pid_t, const void *, size_t));
- * PUBLIC: int       xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
+ * PUBLIC: int       xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *));
  * PUBLIC: int       xtc_svr_reply __P((xtc_svr_call_t *, const void *, size_t));
  * PUBLIC: int       xtc_svr_continue __P((void *));
  * PUBLIC: xtc_svr_call_t *xtc_svr_call_save __P((const xtc_svr_call_t *));
@@ -210,7 +210,7 @@ XTC_API int xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size);
  * @context ANY
  */
 XTC_API int xtc_svr_cast_dtor(xtc_pid_t target, void *msg, size_t size,
-                              void (*dtor)(void *msg, void *ud), void *ud);
+                              xtc_msg_dtor_fn dtor, void *ud);
 
 /* From inside handle_call, send the reply and release the call.
  * Each call must be replied exactly once.  The reply to an in-process
