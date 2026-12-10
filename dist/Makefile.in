@@ -1335,7 +1335,7 @@ examples: 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_brea
 # (The TLS doc snippet, docs/_includes/snippets/14_tls_echo.c, is gated by
 # test/docs/test_doc_snippets.sh like every other snippet; that gate links
 # the build's XTC_TLS_LIBS.)
-check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl
+check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl check-ex-store
 	@rm -f check-skips-examples.txt; \
 	for t in 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo \
 	          10_circuit_breaker 'usdt_convoy convoy' 'usdt_convoy fixed' \
@@ -1435,6 +1435,51 @@ check-jobq: 20_jobq 20_jobq_dst
 
 check-jobq-sweep: 20_jobq_dst
 	./20_jobq_dst $(JOBQ_BASE) $(JOBQ_SEEDS)
+
+# p174 ex-store examples
+# check-ex-store: the storage and memory examples (25-28).  Each prints
+# deterministic output, compared with the example's expected.txt, and
+# answers --help.  25_pageio writes two 1 MiB temp files in TMPDIR (a
+# direct-I/O page file and its backup image) and removes them; 26_spool
+# makes a spool directory in TMPDIR and removes it.
+EX_STORE = 25_pageio 26_spool 27_tenants 28_inventory
+
+25_pageio: $(srcdir)/../examples/25_pageio/pageio.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/25_pageio/pageio.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+26_spool: $(srcdir)/../examples/26_spool/spool.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/26_spool/spool.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+27_tenants: $(srcdir)/../examples/27_tenants/tenants.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/27_tenants/tenants.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+28_inventory: $(srcdir)/../examples/28_inventory/inventory.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/28_inventory/inventory.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+.PHONY: check-ex-store
+check-ex-store: $(EX_STORE)
+	@for t in $(EX_STORE); do \
+		printf 'running example: %s\n' "$$t"; \
+		./$$t >$$t.out || { echo "  [examples] FAIL: $$t exited non-zero"; cat $$t.out; exit 1; }; \
+		diff -u $(srcdir)/../examples/$$t/expected.txt $$t.out || \
+		    { echo "  [examples] FAIL: $$t output differs from examples/$$t/expected.txt"; exit 1; }; \
+		rm -f $$t.out; \
+	done; \
+	sh $(srcdir)/../examples/check_help.sh $(EX_STORE:%=./%) || exit 1; \
+	echo "  [examples] OK: storage and memory examples (25-28) run clean"
+
+.PHONY: clean-ex-store
+clean: clean-ex-store
+clean-ex-store:
+	$(RM) $(EX_STORE) $(EX_STORE:%=%.out)
 
 # Without the examples submodule (configure says so): skip, and say what.
 .PHONY: check-examples-skip
