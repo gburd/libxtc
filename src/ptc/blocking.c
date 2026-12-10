@@ -461,7 +461,7 @@ xtc_blocking_run(int (*fn)(void *), void *arg, int *out_result)
 	 * runs on a pool thread that cannot be interrupted.  Masking does NOT
 	 * hide a wedged offload from a supervisor: the latched kill sets
 	 * mask_deferred while mask_depth is raised, which is the pair
-	 * xtc_exit_pid_deadline reports as XTC_KILL_DEFERRED.
+	 * xtc_exit_pid_timeout reports as XTC_KILL_DEFERRED.
 	 */
 	(void)xtc_mask_enter();
 	(void)__xtc_mtx_lock(&g_done_lock);

@@ -188,7 +188,7 @@ fail:
 
 /* Cleanup-complete: the pid has LEFT the proc table.  Not `!alive` and
  * not XTC_KILL_DELIVERED -- both are reported before the at-exit hooks
- * and scope finalizers have run (see xtc_exit_pid_deadline).  A child
+ * and scope finalizers have run (see xtc_exit_pid_timeout).  A child
  * that has not run yet (pid 0) is not gone. */
 static int
 __kid_gone(struct app_kid *k)

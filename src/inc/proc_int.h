@@ -108,7 +108,7 @@ int __xtc_send_cast_dtor(xtc_pid_t to, void *buf, size_t size,
 int __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
     int64_t timeout_ns);
 
-/* xtc_exit_pid_deadline resolved in `owner`'s table only, so an equal pid
+/* xtc_exit_pid_timeout resolved in `owner`'s table only, so an equal pid
  * on another loop is never signalled.  owner must be non-NULL and alive
  * (not finalized) for the call; XTC_E_INVAL if NULL. */
 int __xtc_exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target,

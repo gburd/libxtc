@@ -44,10 +44,10 @@ no-op: a destructor cannot fail, so there is nothing to check.  The old
 `XTC_E_INVAL` for `NULL` and `XTC_OK` otherwise, so code that tests its
 result keeps working until it moves to the new name.
 
-## Renamed in 2.2 (removed in 3.0)
+## Renamed in 2.2 and later (removed in 3.0)
 
 <!-- renames:begin -->
-| Old (deprecated in 2.2) | New (2.2) | Kind | Notes |
+| Old (deprecated in 2.2 unless noted) | New (2.2 unless noted) | Kind | Notes |
 |---|---|---|---|
 | `xtc_alloc_audit_enable()` | `xtc_runtime_set_alloc_audit()` | function |  |
 | `xtc_amutex_create_ex()` | `xtc_amutex_create_flags()` | function | arguments reordered: (flags, out) |
@@ -70,6 +70,7 @@ result keeps working until it moves to the new name.
 | `xtc_dispatch_handle_free()` | `xtc_dispatch_detach()` | function |  |
 | `xtc_exec_fini()` | `xtc_exec_destroy()` | function | the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK |
 | `xtc_exec_init()` | `xtc_exec_create()` | function | arguments changed: (const xtc_exec_opts_t *opts, out), n_loops is opts->n_loops |
+| `xtc_exit_pid_deadline()` | `xtc_exit_pid_timeout()` | function | 2.8: the name said deadline for a relative timeout; the old name checks once for a negative timeout, the new one waits (XTC_FOREVER) |
 | `xtc_future_new_pair()` | `xtc_future_create()` | function |  |
 | `xtc_gate_close()` | `xtc_gate_shutdown()` | function |  |
 | `xtc_hll_fini()` | `xtc_hll_destroy()` | function |  |

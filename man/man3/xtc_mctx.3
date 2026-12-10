@@ -150,7 +150,7 @@ reports
 .Fn xtc_arena_group_destroy .
 .Fn xtc_arena_group_discard
 is the point of the facility: it
-.Fn xtc_exit_pid_deadline Ns s
+.Fn xtc_exit_pid_timeout Ns s
 every live member, waits until ALL are confirmed gone, and only THEN
 resets the arena -- so the shared state a killed fiber was mid-mutating
 is thrown away with nothing alive still touching it.  If a member is

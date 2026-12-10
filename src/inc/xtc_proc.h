@@ -223,7 +223,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int       xtc_proc_sleep __P((int64_t));
  * PUBLIC: int       xtc_exit_self __P((int));
  * PUBLIC: int       xtc_exit_pid __P((xtc_pid_t, int));
- * PUBLIC: int       xtc_exit_pid_deadline __P((xtc_pid_t, int, int64_t, int *));
+ * PUBLIC: int       xtc_exit_pid_timeout __P((xtc_pid_t, int, int64_t, int *));
  * PUBLIC: int       xtc_proc_wake __P((xtc_pid_t));
  * PUBLIC: int       xtc_link __P((xtc_pid_t));
  * PUBLIC: int       xtc_unlink __P((xtc_pid_t));
@@ -272,7 +272,7 @@ XTC_API int       xtc_proc_spawn_monitor(xtc_loop_t *loop, xtc_proc_fn fn,
 XTC_API int xtc_exit_pid(xtc_pid_t target, int reason);
 
 /*
- * Kill-delivery outcome, reported by xtc_exit_pid_deadline.
+ * Kill-delivery outcome, reported by xtc_exit_pid_timeout.
  *
  * xtc_exit_pid is FIRE-AND-FORGET: it returns XTC_OK once the flag is
  * set, which says nothing about whether the target ever acted on it.
@@ -289,7 +289,7 @@ typedef enum xtc_kill_status {
 	 * XTC_E_INVAL, not DELIVERED).  NOT proof that at-exit
 	 * hooks finished, that the stack was reclaimed, or even that THIS
 	 * request's reason was the one delivered -- see the long note on
-	 * xtc_exit_pid_deadline below before using this to release a
+	 * xtc_exit_pid_timeout below before using this to release a
 	 * shared resource or start a replacement. */
 	XTC_KILL_DELIVERED = 0,
 	/* Still masked when the deadline expired: the kill is LATCHED and
@@ -320,14 +320,17 @@ typedef enum xtc_kill_status {
 } xtc_kill_status_t;
 
 /*
- * xtc_exit_pid with a bounded wait and a REPORT of what happened.
+ * xtc_exit_pid with a bounded wait and a REPORT of what happened (2.8;
+ * through 2.7 it was xtc_exit_pid_deadline, a name that said deadline
+ * for a relative timeout).
  *
  * Identical to xtc_exit_pid (same idempotent flag, same reason
- * encoding), but waits up to timeout_ns for the target to act, then
- * writes one of the enum xtc_kill_status values to *out_status
- * (out_status may be NULL if only the wait is wanted).
- *
- * A zero or negative timeout polls once and reports immediately.
+ * encoding), but waits for the target to act, then writes one of the
+ * enum xtc_kill_status values to *out_status (out_status may be NULL
+ * if only the wait is wanted).  timeout_ns: XTC_FOREVER waits until
+ * the kill lands or is deferred, XTC_NOWAIT checks once and reports at
+ * once, a positive value bounds the wait.  (The deprecated
+ * xtc_exit_pid_deadline checks once for any negative timeout.)
  * The CALLER MUST NOT be the target (killing yourself is
  * xtc_exit_self); returns XTC_E_INVAL for that, for XTC_PID_NONE, and
  * for an unknown pid.  A target that is already dead reports
@@ -376,8 +379,8 @@ typedef enum xtc_kill_status {
  * can be killed mid-mutation of state other fibers keep using, an async
  * kill is the wrong tool -- see xtc_proc(3).
  */
-XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
-                                  int64_t timeout_ns, int *out_status);
+XTC_API int xtc_exit_pid_timeout(xtc_pid_t target, int reason,
+                                 int64_t timeout_ns, int *out_status);
 
 /*
  * Resume a process parked in xtc_proc_wait_fd / xtc_recv, from ANY OS
@@ -1213,6 +1216,9 @@ static inline int xtc_down_is_exit_reason(int reason)
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
  */
+XTC_DEPRECATED("use xtc_exit_pid_timeout")
+XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
+                                  int64_t timeout_ns, int *out_status);
 XTC_DEPRECATED("use xtc_scope_enter")
 XTC_API xtc_scope_t *xtc_scope_open(void);
 XTC_DEPRECATED("use xtc_scope_leave")

@@ -844,7 +844,7 @@ struct xtc_proc {
 	 * Liveness flag.  ATOMIC because it is written by the EXITING FIBER
 	 * (proc_exit clears it) and read by FOREIGN THREADS as a gate before
 	 * acting on the proc -- xtc_proc_wake, xtc_send, the link/monitor
-	 * paths, xtc_exit_pid_deadline, xtc_proc_info.  A plain int there is
+	 * paths, xtc_exit_pid_timeout, xtc_proc_info.  A plain int there is
 	 * a data race whatever the values (measured by ThreadSanitizer on the
 	 * uring backend: __proc_entry's store vs xtc_proc_wake's read from a
 	 * foreign poker thread).
@@ -858,7 +858,7 @@ struct xtc_proc {
 	 * Relaxed ordering: this is a hint, not a lock.  It is deliberately
 	 * NOT proof that the proc's at-exit hooks have finished -- the flag
 	 * is cleared BEFORE __run_proc_at_exit runs (see the note on
-	 * xtc_exit_pid_deadline in xtc_proc.h), and code needing
+	 * xtc_exit_pid_timeout in xtc_proc.h), and code needing
 	 * cleanup-complete must wait for the pid to leave the proc TABLE, as
 	 * arena-group discard does.  Matches how xtc_sup / xtc_svr already
 	 * declare their own alive flags.
@@ -3937,7 +3937,7 @@ __exit_pid_on(xtc_loop_t *owner, xtc_pid_t target, int reason)
 	return rc;
 }
 
-/* PUBLIC: int xtc_exit_pid_deadline __P((xtc_pid_t, int, int64_t, int *)); */
+/* PUBLIC: int xtc_exit_pid_timeout __P((xtc_pid_t, int, int64_t, int *)); */
 /*
  * xtc_exit_pid with a bounded wait and a report of what happened.
  *
@@ -3954,14 +3954,14 @@ __exit_pid_on(xtc_loop_t *owner, xtc_pid_t target, int reason)
  * backs off to 1ms so a long deadline costs few wakeups.
  */
 int
-xtc_exit_pid_deadline(xtc_pid_t target, int reason, int64_t timeout_ns,
+xtc_exit_pid_timeout(xtc_pid_t target, int reason, int64_t timeout_ns,
     int *out_status)
 {
 	return __exit_pid_deadline_on(NULL, target, reason, timeout_ns,
 	    out_status);
 }
 
-/* Owner-qualified xtc_exit_pid_deadline for callers that recorded the
+/* Owner-qualified xtc_exit_pid_timeout for callers that recorded the
  * target's owner loop (arena groups).  The caller keeps `owner` alive. */
 int
 __xtc_exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
@@ -4064,7 +4064,8 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 		__proc_release(p);
 
 		(void)__os_clock_mono(&now);
-		if (timeout_ns <= 0 || now - start >= timeout_ns) {
+		if (timeout_ns == 0 ||
+		    (timeout_ns > 0 && now - start >= timeout_ns)) {
 			status = XTC_KILL_TIMEOUT;
 			break;
 		}
@@ -6210,7 +6211,7 @@ __run_proc_at_exit(struct xtc_proc *p)
 	 * documented to run on an async kill -- which means they must be able
 	 * to reach a park point without being unwound out of.  This does not
 	 * hide a wedged proc from a supervisor: p->alive is already 0 before we
-	 * are called, and xtc_exit_pid_deadline tests !p->alive BEFORE the
+	 * are called, and xtc_exit_pid_timeout tests !p->alive BEFORE the
 	 * mask_depth/mask_deferred pair, so it still reports XTC_KILL_DELIVERED
 	 * rather than a spurious DEFERRED.
 	 */

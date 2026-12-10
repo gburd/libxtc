@@ -61,7 +61,7 @@ int xtc_demonitor __P((uint64_t, int));
 int xtc_down_decode __P((const void *, size_t, xtc_pid_t *, int *));
 int xtc_down_decode_ex __P((const void *, size_t, xtc_down_info_t *));
 int xtc_exit_pid __P((xtc_pid_t, int));
-int xtc_exit_pid_deadline __P((xtc_pid_t, int, int64_t, int *));
+int xtc_exit_pid_timeout __P((xtc_pid_t, int, int64_t, int *));
 int xtc_exit_self __P((int));
 int xtc_fault_guard_install __P((void));
 int xtc_fs_watch_open __P((const char *, xtc_fs_watch_t **));

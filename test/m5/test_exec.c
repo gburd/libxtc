@@ -1062,7 +1062,7 @@ blk7_killer_proc(void *arg)
 	munit_assert_int(xtc_atomic_load_i32(&g_blk7_work_finished,
 	                     xtc_mo_seq_cst),
 	    ==, 0);
-	munit_assert_int(xtc_exit_pid_deadline(g_blk7_victim, 9,
+	munit_assert_int(xtc_exit_pid_timeout(g_blk7_victim, 9,
 	    3000LL * 1000 * 1000, &st), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_blk7_kill_status, st, xtc_mo_seq_cst);
 }

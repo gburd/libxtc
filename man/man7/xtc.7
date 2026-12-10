@@ -276,7 +276,7 @@ Never from a fiber; some refuse with
 .It Fn xtc_svr_call , Fn xtc_fsm_call Ta proc or thread Ta Xr xtc_svr 3 , Xr xtc_fsm 3
 .It Fn xtc_aio_pread No and the other Fn xtc_aio_* Ta fiber; synchronous off a loop Ta Xr xtc_aio 3
 .It Fn xtc_net_recv_frame , Fn xtc_net_dial_deadline , Fn xtc_tls_handshake_deadline Ta proc parks; else Xr poll 2 Ta Xr xtc_net 3 , Xr xtc_tls 3
-.It Fn xtc_osproc_wait , Fn xtc_fs_watch_wait , Fn xtc_exit_pid_deadline Ta proc parks; thread blocks Ta Xr xtc_osproc 3 , Xr xtc_fs 3 , Xr xtc_proc 3
+.It Fn xtc_osproc_wait , Fn xtc_fs_watch_wait , Fn xtc_exit_pid_timeout Ta proc parks; thread blocks Ta Xr xtc_osproc 3 , Xr xtc_fs 3 , Xr xtc_proc 3
 .It Fn xtc_svr_join , Fn xtc_sup_join Ta FIBER Ta Xr xtc_svr 3 , Xr xtc_supervisor 3
 .It Fn xtc_fsm_join Ta PROC Ta Xr xtc_fsm 3
 .It Fn xtc_thrd_wait , Fn xtc_thrd_sleep_ns , Fn xtc_thrd_rwlock_rdlock Ta THREAD Ta Xr xtc_thread 3 , Xr xtc_free 3 , Xr xtc_sync 3
@@ -295,9 +295,11 @@ and
 .Xr xtc_tls 3
 take an absolute
 .Fn xtc_clock_mono
-time instead;
+time instead.
+.Fn xtc_exit_pid_timeout
+was
 .Fn xtc_exit_pid_deadline
-takes a relative one despite its name.
+through 2.7, a name that said deadline for a relative timeout.
 .Pp
 .Em The cross-thread case .
 A plain thread waits for a fiber with

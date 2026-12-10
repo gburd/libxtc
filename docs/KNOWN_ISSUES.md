@@ -151,6 +151,23 @@ coroutine with `XTC_E_INVAL`, as it refuses a process.  `test_blocking`
 covers it (`/m9/blocking/coroutine`).  The blocking pool runs fn
 synchronously under the simulator, so no DST tier can see this.
 
+## CHANGED (2.8): `xtc_exit_pid_deadline` is `xtc_exit_pid_timeout`
+
+`xtc_exit_pid_deadline` took a relative `timeout_ns`, not a deadline,
+and checked once for a negative one where every other wait in libxtc
+waits.  2.8 adds `xtc_exit_pid_timeout`, which takes the same
+arguments and follows the rule `xtc_base.h` now states for every
+`timeout_ns`: `XTC_FOREVER` waits until the kill lands or is deferred,
+`XTC_NOWAIT` checks once, a positive value bounds the wait.  The old
+name is deprecated (docs/deprecations.md) and keeps its contract,
+a negative timeout included, until 3.0.  `test_proc`
+(`/m8/proc/exit_pid_deadline`) waits with `XTC_FOREVER` and fails
+against the old rule; `test_deprecated_bridge` checks the old name.
+
+`xtc_arena_group_discard` also checks each member once for a negative
+timeout.  It keeps that contract, and its comment in `xtc_mctx.h` now
+names it as the exception to the rule.
+
 ## CHANGED (2.8): `xtc_send_owned_dtor` and `xtc_svr_cast_dtor` report an owned message nobody took
 
 davros report 42.  When a proc dies, libxtc frees every message left in

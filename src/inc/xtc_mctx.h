@@ -203,7 +203,7 @@ XTC_API xtc_mctx_t *xtc_arena_group_mctx(xtc_arena_group_t *g);
  * reusable by a fresh cohort. */
 XTC_API int     xtc_arena_group_add(xtc_arena_group_t *g);
 
-/* Discard the group: xtc_exit_pid_deadline every live member with
+/* Discard the group: xtc_exit_pid_timeout every live member with
  * `reason`, wait up to `timeout_ns` PER member for it to go, then --
  * only if ALL members are confirmed gone -- reset the arena, throwing
  * away every allocation made through it.
@@ -226,7 +226,10 @@ XTC_API int     xtc_arena_group_add(xtc_arena_group_t *g);
  * Callable from a fiber or a plain thread (the wait yields on a fiber,
  * sleeps the OS thread off one), but NOT from a member of the group
  * itself (that would be suicide mid-wait); XTC_E_INVAL if the caller is
- * a member. */
+ * a member.  timeout_ns is an exception to the rule in xtc_base.h: any
+ * negative value, XTC_FOREVER included, checks each member once, as
+ * XTC_NOWAIT does.  That is the contract the call has had since it was
+ * added, and it is kept. */
 XTC_API int     xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
                                         int64_t timeout_ns, int *out_all_gone);
 

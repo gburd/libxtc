@@ -160,7 +160,7 @@ call it.
 | `xtc_svr_call`, `xtc_fsm_call` | proc or thread | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}), [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
 | `xtc_aio_pread` and the other `xtc_aio_*` | fiber; synchronous off a loop | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |
 | `xtc_net_recv_frame`, `xtc_net_dial_deadline`, `xtc_tls_handshake_deadline` | a proc parks; elsewhere `poll(2)` | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}), [xtc_tls(3)]({{ '/reference/api/xtc_tls/' | relative_url }}) |
-| `xtc_osproc_wait`, `xtc_fs_watch_wait`, `xtc_exit_pid_deadline` | a proc parks; a thread blocks | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}), [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
+| `xtc_osproc_wait`, `xtc_fs_watch_wait`, `xtc_exit_pid_timeout` | a proc parks; a thread blocks | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}), [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_svr_join`, `xtc_sup_join` | FIBER | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}), [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}) |
 | `xtc_fsm_join` | PROC | [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
 | `xtc_thrd_wait`, `xtc_thrd_sleep_ns`, `xtc_thrd_rwlock_rdlock` | THREAD | [xtc_thread(3)]({{ '/reference/api/xtc_thread/' | relative_url }}), [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}), [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |
@@ -169,7 +169,8 @@ call it.
 Timeouts are relative `int64_t` nanoseconds: below 0 waits forever, 0
 tries once, above 0 bounds the wait.  The calls named `*_deadline` in
 `xtc_net.h` and `xtc_tls.h` take an absolute `xtc_clock_mono` time
-instead; `xtc_exit_pid_deadline` takes a relative one despite its name.
+instead.  `xtc_exit_pid_timeout` was `xtc_exit_pid_deadline` through 2.7,
+a name that said deadline for a relative timeout.
 
 **The cross-thread case.**  A plain thread waits for a fiber with
 `xtc_future_wait`, `xtc_notify_wait`, `xtc_thrd_wait` (an fd or a

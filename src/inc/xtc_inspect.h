@@ -87,7 +87,7 @@ typedef struct xtc_proc_info {
 	 * the wedged-critical-section signature: xtc_exit_pid has already
 	 * been observed and cannot fire.  A supervisor that sees it should
 	 * escalate rather than wait, and MUST NOT assume a further
-	 * xtc_exit_pid will help.  See xtc_exit_pid_deadline, which reports
+	 * xtc_exit_pid will help.  See xtc_exit_pid_timeout, which reports
 	 * this as XTC_KILL_DEFERRED, and the "Killing a fiber that mutates
 	 * shared state" section of xtc_proc(3).
 	 *

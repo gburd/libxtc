@@ -474,6 +474,39 @@ bridge_misc_b(void)
 	xtc_lwlock_destroy(&lw);
 }
 
+/* 2.8: xtc_exit_pid_deadline -> xtc_exit_pid_timeout.  The old name
+ * keeps its contract: a negative timeout checks once.  An unknown pid
+ * is XTC_E_INVAL under both names. */
+static void
+exit_pid_victim(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+
+	(void)arg;
+	(void)xtc_recv(&m, &n, XTC_FOREVER);
+	xtc_free(m);
+}
+
+static void
+bridge_exit_pid(void)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	int st = -1;
+
+	CHECK(xtc_exit_pid_deadline(XTC_PID_NONE, 9, 0, &st) == XTC_E_INVAL);
+	CHECK(xtc_loop_create(&loop) == XTC_OK);
+	CHECK(xtc_proc_spawn(loop, exit_pid_victim, NULL, NULL, &pid) ==
+	    XTC_OK);
+	/* The loop is not running, so the victim cannot act on the kill:
+	 * a wait that waited would never return. */
+	CHECK(xtc_exit_pid_deadline(pid, 9, -1, &st) == XTC_OK);
+	CHECK(st == XTC_KILL_TIMEOUT);
+	CHECK(xtc_loop_run(loop) == XTC_OK);
+	xtc_loop_destroy(loop);
+}
+
 /* _thrd_: xtc_rwlock_* -> xtc_thrd_rwlock_*, xtc_sleep_ns ->
  * xtc_thrd_sleep_ns (both block the calling OS thread). */
 static void
@@ -514,6 +547,7 @@ main(void)
 	bridge_enums();
 	bridge_misc_b();
 	bridge_thrd();
+	bridge_exit_pid();
 	printf("  [bridge] OK: every deprecated name still works\n");
 	return 0;
 }
