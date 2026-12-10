@@ -296,7 +296,8 @@ What a message send promises in this release:
 
 | Message | Refused at the cap? |
 |---|---|
-| `xtc_send`, `xtc_send_owned`, `xtc_send_owned_dtor`, `xtc_svr_cast`, `xtc_pg_send` | yes, `XTC_E_AGAIN` |
+| `xtc_send`, `xtc_send_owned`, `xtc_send_owned_dtor`, `xtc_svr_cast` | yes, `XTC_E_AGAIN` |
+| `xtc_pg_send` | yes; a full member is skipped and not counted |
 | DOWN, link EXIT, ROOM, start acknowledgement | never refused |
 | svr, fsm, and sup replies | never refused |
 | the application drain request (`XTC_APP_SHUTDOWN_MSG`) | yes today; to be never |

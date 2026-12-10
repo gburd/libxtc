@@ -537,7 +537,8 @@ or shed.
 .\" p174: updated by L-adm (admission classes USER and CONTROL)
 .Bl -column "svr, fsm, and sup replies; sup add_child" "never refused"
 .It Sy Message Ta Sy Refused at the cap?
-.It Fn xtc_send , Fn xtc_send_owned , Fn xtc_send_owned_dtor , Fn xtc_svr_cast , Fn xtc_pg_send Ta yes, Dv XTC_E_AGAIN
+.It Fn xtc_send , Fn xtc_send_owned , Fn xtc_send_owned_dtor , Fn xtc_svr_cast Ta yes, Dv XTC_E_AGAIN
+.It Fn xtc_pg_send Ta yes; a full member is skipped and not counted
 .It DOWN, link EXIT, ROOM, start acknowledgement Ta never refused
 .It svr, fsm, and sup replies Ta never refused
 .It application drain request Pq Dv XTC_APP_SHUTDOWN_MSG Ta yes today; to be never
