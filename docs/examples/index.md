@@ -143,6 +143,14 @@ every seed twice to prove the replay.  Three planted bugs are each caught
 within seven seeds.  It is the template for testing your own program the
 way libxtc tests itself.
 
+## Configuration, observability, and testing (33-36)
+
+Programs for the operational side of a server.
+
+- [confd]({{ '/examples/confd/' | relative_url }}) (33): a server's
+  settings in `xtc_cfg`, loaded from a postgresql.conf-style file and
+  shown with SHOW.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
