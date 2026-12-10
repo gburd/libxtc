@@ -25,6 +25,21 @@ coroutine with `XTC_E_INVAL`, as it refuses a process.  No symbol,
 layout, or error code changes.  `test_blocking` covers it
 (`/m9/blocking/coroutine`).
 
+## FIXED (2.1.14): `xtc_app_shutdown` did not ask a child whose mailbox was full
+
+`xtc_app_shutdown` asks each static child to finish by sending it
+`XTC_APP_SHUTDOWN_MSG`.  It sent the request as an ordinary message
+under the child's `mailbox_cap` and discarded the result, so a child at
+its cap when the drain began never got it: the call waited out
+`drain_ns` and then force-cancelled the child.  A probe with a child at
+a cap of 4 kept full by a sender was forced in 5 of 5 runs.
+
+The request now takes the admission of a library reply (above): it
+passes a full mailbox and the simulator's spurious-full buggify, and
+only a child that has exited refuses it.  It is bounded at one per
+child, since an app has one shutdown.  No symbol, layout, or error code
+changes.  `test_app` covers it (`/m10.5/app/shutdown_full_mailbox`).
+
 ## FIXED (2.1.14): a server's reply to a caller with a full mailbox was lost
 
 davros report 41.  `xtc_svr_reply`, `xtc_fsm_reply` and the

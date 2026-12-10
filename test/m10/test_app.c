@@ -428,6 +428,53 @@ inval_driver(void *arg)
 	g_inval_rc2 = xtc_app_shutdown(g_inval_app, 0, 0, NULL);
 }
 
+/* A child at its mailbox_cap: it fills its own mailbox, sleeps while the
+ * request arrives, then reads.  Through 2.1.13 the request was an
+ * ordinary send under the cap, refused here, and the child was
+ * force-killed at the deadline (API audit D2). */
+#define DR_FULL_CAP 4
+
+static void
+dr_full(void *arg)
+{
+	void *m; size_t s;
+	char b = 'x';
+	int i;
+	(void)arg;
+	for (i = 0; i < 2 * DR_FULL_CAP; i++)
+		if (xtc_send(xtc_self(), &b, 1) != XTC_OK)
+			break;
+	munit_assert_int(i, ==, DR_FULL_CAP);
+	atomic_fetch_add(&g_dr_started, 1);
+	(void)xtc_proc_sleep(200 * MS);
+	while (xtc_recv(&m, &s, -1) == XTC_OK) {
+		int drain = xtc_app_is_shutdown_msg(m, s);
+		__os_free(m);
+		if (drain)
+			return;
+	}
+}
+
+static MunitResult
+test_app_shutdown_full_mailbox(const MunitParameter p[], void *d)
+{
+	xtc_child_spec_t kids[1];
+	struct dr_run r;
+	(void)p; (void)d;
+	memset(&r, 0, sizeof r);
+	dr_spec(&kids[0], dr_full, XTC_RESTART_TRANSIENT);
+	kids[0].mailbox_cap = DR_FULL_CAP;
+	r.drain_ns = 3000 * MS;
+	r.force_ns = 1000 * MS;
+	dr_go(&r, kids, 1, 1);
+	munit_assert_int(r.rc, ==, XTC_OK);
+	munit_assert_int(r.rep.n_drained, ==, 1);
+	munit_assert_int(r.rep.n_forced, ==, 0);
+	munit_assert_int64(r.rep.elapsed_ns, <, 2000 * MS);
+	xtc_app_destroy(r.app);
+	return MUNIT_OK;
+}
+
 /* Argument validation incl. the size-versioned report. */
 static MunitResult
 test_app_shutdown_inval(const MunitParameter p[], void *d)
@@ -799,6 +846,8 @@ static MunitTest tests[] = {
 	{ "/shutdown_forces", test_app_shutdown_forces, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_masked_bounded", test_app_shutdown_masked_bounded, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_multiloop", test_app_shutdown_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/shutdown_full_mailbox", test_app_shutdown_full_mailbox, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_inval", test_app_shutdown_inval, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/drain_on_sigterm", test_app_drain_on_sigterm, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stop_waits_cleanup_multiloop", test_app_stop_waits_cleanup_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

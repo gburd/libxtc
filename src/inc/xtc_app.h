@@ -79,7 +79,9 @@ typedef struct xtc_app_opts {
  * xtc_app_shutdown(app, drain_ns, force_ns, report):
  *   1. sends XTC_APP_SHUTDOWN_MSG to every static child (the children
  *      passed to xtc_app_start) -- test for it with
- *      xtc_app_is_shutdown_msg;
+ *      xtc_app_is_shutdown_msg.  It is never refused for a full mailbox:
+ *      a child at its mailbox_cap still gets it (through 2.1.13 such a
+ *      child was not asked and was force-cancelled);
  *   2. waits up to drain_ns for each to finish on its own (return from
  *      its body, or exit);
  *   3. stops the supervisor (no more restarts) and force-cancels every
