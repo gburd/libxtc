@@ -177,6 +177,14 @@ another connection served by the same thread fail.
 This also holds in custom-transport mode when the callbacks yield the
 fiber in the middle of a call (see
 .Sx SNI AND CUSTOM TRANSPORT ) .
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh DEADLINES
 .Fn xtc_tls_handshake_deadline
 (2.4) drives the whole handshake, waiting on the fd in the direction

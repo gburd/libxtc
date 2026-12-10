@@ -369,6 +369,23 @@ frees a saved handle after sending.  This is safe for in-proc callers
 must remain blocked in
 .Fn xtc_svr_call
 until the deferred reply is sent.
+.Sh RETURN VALUES
+Functions returning
+.Vt int
+return
+.Dv XTC_OK
+on success or a negative
+.Dv XTC_E_*
+code; see
+.Xr xtc_strerror 3 .
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 struct kv_state { /* ... */ };

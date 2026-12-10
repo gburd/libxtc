@@ -135,6 +135,14 @@ when the caller's per-process recovery registry is full
 .Pq see Xr xtc_scope 3 ;
 .Dv XTC_E_NOMEM
 or a spawn error otherwise.
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh SEE ALSO
 .Xr xtc_preempt 3 ,
 .Xr xtc_proc 3 ,

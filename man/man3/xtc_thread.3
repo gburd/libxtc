@@ -308,6 +308,14 @@ return
 for an undefined
 .Va qos ,
 before starting any thread.
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh EXAMPLES
 One pool thread per performance core, skipping SMT siblings:
 .Bd -literal -offset indent

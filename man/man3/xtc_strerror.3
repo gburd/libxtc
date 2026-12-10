@@ -7,6 +7,7 @@
 .Nm xtc_strerror ,
 .Nm xtc_err_errno ,
 .Nm xtc_err_from_errno ,
+.Nm xtc_err_is_timeout ,
 .Nm XTC_E_SYS
 .Nd describe an xtc error code; the system-error band
 .Sh SYNOPSIS
@@ -17,6 +18,8 @@
 .Fn xtc_err_errno "int rc"
 .Ft int
 .Fn xtc_err_from_errno "int neg_or_pos_errno"
+.Ft int
+.Fn xtc_err_is_timeout "int rc"
 .Fd #define XTC_E_SYS_BASE (-4096)
 .Fd #define XTC_E_SYS(e) (XTC_E_SYS_BASE - (e))
 .Sh DESCRIPTION
@@ -59,12 +62,42 @@ The codes, their values, and the text each one reads as:
 .It Dv XTC_E_IO Ta \-12 Ta Dq I/O error
 .It Dv XTC_E_EXIST Ta \-13 Ta Dq already exists
 .It Dv XTC_E_STATE Ta \-14 Ta Dq not allowed in this state or context
+.It Dv XTC_E_TIMEDOUT Ta \-15 Ta Dq timed out
+.It Dv XTC_E_CLOSED Ta \-16 Ta Dq closed
 .El
 .Pp
 .Dv XTC_E_EXIST
 and
 .Dv XTC_E_STATE
-appeared in xtc 2.2.
+appeared in xtc 2.2,
+.Dv XTC_E_TIMEDOUT
+and
+.Dv XTC_E_CLOSED
+in xtc 2.8.
+.Ss Timeouts
+A call added in 2.8 or later returns
+.Dv XTC_E_TIMEDOUT
+when its
+.Fa timeout_ns
+or
+.Fa deadline_ns
+runs out, and
+.Dv XTC_E_CLOSED
+when the object it waits on or sends to has been shut down.
+The calls that predate them keep their codes: a wait that runs out
+returns
+.Dv XTC_E_AGAIN ,
+and each page says so.
+.Fn xtc_err_is_timeout
+returns nonzero for
+.Dv XTC_E_TIMEDOUT
+and for
+.Dv XTC_E_AGAIN ,
+so one test covers old and new calls; on a call that returns
+.Dv XTC_E_AGAIN
+for a full queue as well
+.Pq Fn xtc_send , a try_ call
+it cannot tell the two apart.
 .Ss The system-error band
 A call that fails with an operating system error that no
 .Dv XTC_E_*

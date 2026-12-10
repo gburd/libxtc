@@ -37,6 +37,15 @@ test_errors_negative(const MunitParameter params[], void *data)
 	munit_assert_int(XTC_E_AGAIN,    <, 0);
 	munit_assert_int(XTC_E_INTERNAL, <, 0);
 	munit_assert_int(XTC_E_RESOURCE, <, 0);
+	/* Appended in 2.8, at the end: the earlier values never move. */
+	munit_assert_int(XTC_E_STATE, ==, -14);
+	munit_assert_int(XTC_E_TIMEDOUT, ==, -15);
+	munit_assert_int(XTC_E_CLOSED, ==, -16);
+	munit_assert_int(xtc_err_is_timeout(XTC_E_TIMEDOUT), !=, 0);
+	munit_assert_int(xtc_err_is_timeout(XTC_E_AGAIN), !=, 0);
+	munit_assert_int(xtc_err_is_timeout(XTC_OK), ==, 0);
+	munit_assert_int(xtc_err_is_timeout(XTC_E_CLOSED), ==, 0);
+	munit_assert_int(xtc_err_is_timeout(XTC_E_SYS(ETIMEDOUT)), ==, 0);
 	return MUNIT_OK;
 }
 
@@ -60,6 +69,8 @@ test_strerror_known(const MunitParameter params[], void *data)
 	munit_assert_string_equal(xtc_strerror(XTC_E_EXIST),    "already exists");
 	munit_assert_string_equal(xtc_strerror(XTC_E_STATE),
 	    "not allowed in this state or context");
+	munit_assert_string_equal(xtc_strerror(XTC_E_TIMEDOUT), "timed out");
+	munit_assert_string_equal(xtc_strerror(XTC_E_CLOSED),   "closed");
 	return MUNIT_OK;
 }
 

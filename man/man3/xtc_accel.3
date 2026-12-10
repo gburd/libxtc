@@ -202,6 +202,14 @@ or an
 .Xr xtc_blocking 3
 error if the work could not be dispatched.  It works regardless of
 whether accelerator support was built in.
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh AVAILABILITY
 Accelerator support is selected at configure time with
 .Fl -with-accel Ns = Ns Ar auto Ns | Ns Ar yes Ns | Ns Ar no

@@ -310,6 +310,14 @@ The wait functions return
 (exited),
 .Dv XTC_E_AGAIN
 (running or timed out), or a negative error.
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh SEE ALSO
 .Xr xtc_proc 3 ,
 .Xr xtc_net 3 ,

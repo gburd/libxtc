@@ -585,6 +585,14 @@ returns
 .Dv XTC_E_AGAIN
 for a file under another process's conflicting lease, where the open
 would otherwise have waited for the lease break.
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh SEE ALSO
 .Xr xtc_aio 3 ,
 .Xr xtc_strerror 3

@@ -159,6 +159,14 @@ on allocation failure, or -- for
 and
 .Fn xtc_future_wait
 -- the promise's stored status once completed.
+.Pp
+The timed waits on this page predate
+.Dv XTC_E_TIMEDOUT :
+a wait that runs out returns
+.Dv XTC_E_AGAIN ,
+which
+.Xr xtc_err_is_timeout 3
+accepts.
 .Sh EXAMPLES
 Await a producer's result from within a fiber:
 .Bd -literal -offset indent

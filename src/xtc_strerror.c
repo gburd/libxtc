@@ -100,6 +100,15 @@ __strerror_sys(int e)
 }
 
 /*
+ * PUBLIC: int xtc_err_is_timeout __P((int));
+ */
+int
+xtc_err_is_timeout(int rc)
+{
+	return rc == XTC_E_TIMEDOUT || rc == XTC_E_AGAIN;
+}
+
+/*
  * PUBLIC: const char *xtc_strerror __P((int));
  */
 const char *
@@ -124,6 +133,8 @@ xtc_strerror(int e)
 	case XTC_E_IO:		return "I/O error";
 	case XTC_E_EXIST:	return "already exists";
 	case XTC_E_STATE:	return "not allowed in this state or context";
+	case XTC_E_TIMEDOUT:	return "timed out";
+	case XTC_E_CLOSED:	return "closed";
 	}
 	return "unknown";
 }

@@ -87,9 +87,24 @@ typedef enum xtc_err {
 	XTC_E_NOTFOUND		= -11,	/* requested item does not exist */
 	XTC_E_IO		= -12,	/* I/O error (read/write/fsync failed) */
 	XTC_E_EXIST		= -13,	/* already exists (a name is taken); 2.2 */
-	XTC_E_STATE		= -14	/* not allowed in this state or calling
+	XTC_E_STATE		= -14,	/* not allowed in this state or calling
 					 * context; 2.2 */
+	XTC_E_TIMEDOUT		= -15,	/* the caller's wait ran out; 2.8 */
+	XTC_E_CLOSED		= -16	/* the object was shut down; 2.8 */
 } xtc_err_t;
+
+/*
+ * Timeouts and closed objects (2.8).  A call added in 2.8 or later
+ * returns XTC_E_TIMEDOUT when its timeout_ns or deadline_ns runs out,
+ * and XTC_E_CLOSED when the object it waits on or sends to has been
+ * shut down.  The calls that predate them keep their codes: XTC_E_AGAIN
+ * when a wait runs out (each says so), and the code each documents for
+ * a closed object.  xtc_err_is_timeout(rc) is nonzero for XTC_E_TIMEDOUT
+ * and for XTC_E_AGAIN, so a caller can test a timeout one way for old
+ * and new calls alike; it cannot tell a timeout from a full queue on a
+ * call that returns XTC_E_AGAIN for both (xtc_send, a try_ call).
+ */
+XTC_API int xtc_err_is_timeout(int rc);
 
 /*
  * The system-error band (2.2).  xtc_aio and xtc_iosched return
