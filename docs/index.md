@@ -53,6 +53,8 @@ from here can silently rot against the API.
 
 ### Part II -- Reference
 
+- [The map]({{ '/map/' | relative_url }}) -- what the pieces are, how they nest,
+  and which call to use for what.
 - [Architecture and the layer model]({{ '/reference/architecture/' | relative_url }}) -- L0 through L4 and
   what each layer owns.
 - [The public API]({{ '/reference/api/' | relative_url }}) -- the shape of the `xtc_*` surface.

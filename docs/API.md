@@ -4,7 +4,7 @@ parent: Reference
 nav_order: 3
 lede: >-
   The shape of the public xtc_* surface.
-permalink: /reference/api/
+permalink: /reference/api-index/
 ---
 This document is the reference for every public xtc symbol.  The
 authoritative declarations live in
