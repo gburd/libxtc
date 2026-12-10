@@ -522,6 +522,30 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  * second group.  Through 2.7 the drain request, the stop kicks and the
  * reaper enrolment were capped like an application's send.
  *
+ * DELIVERY: the order and loss contract (2.8; Erlang's, per pair).
+ *   1. Messages from one sender to one receiver are queued in the order
+ *      sent.  A sender is a proc, named by its pid, wherever it runs (a
+ *      migratable proc that moves to another loop between two sends is
+ *      still one sender), or a plain thread, each thread one sender
+ *      whether or not it called xtc_thread_register.  A message the
+ *      library sends counts as sent by the proc whose action caused it:
+ *      a DOWN or link EXIT by the proc that died, a reply by the server.
+ *   2. A proc's DOWN and link EXIT reach each watcher after every message
+ *      that proc sent that watcher.
+ *   3. There is no order across senders, not even a causal one: if A
+ *      sends to C and then to B, and B forwards to C, C may get B's first.
+ *   4. In-process delivery is at most once.  A send that returned XTC_OK
+ *      is delivered unless the receiver dies first; its payload is then
+ *      freed, or its xtc_send_owned_dtor destructor runs.  A refused send
+ *      (XTC_E_AGAIN) leaves a gap in the pair's sequence, not a reorder.
+ * The order is of arrival in the mailbox: xtc_recv takes the oldest
+ * message, xtc_recv_match the oldest that matches, so a selective
+ * receiver may take a pair's messages out of order on purpose.  The
+ * simulator keeps 1 and 2: xtc_sim_net_latency delays a cross-loop
+ * message by a seeded latency, but never past a later one of the same
+ * pair.  Through 2.7 it could reorder a pair, and a DOWN could overtake
+ * the dead proc's last message.
+ *
  * WAKE GUARANTEE.  A successful send WAKES a receiver parked in
  * xtc_recv / xtc_recv_match / xtc_proc_wait_fd, and this holds from ANY
  * thread -- fiber-to-fiber, cross-loop, and from a plain OS thread that

@@ -25,6 +25,19 @@ libxtc's default unit -- the [process]({{ '/guide/03-processes-and-messages/' | 
 are copies. For most code, this is the right model, and you should reach
 for it first.
 
+The model promises what Erlang promises about order, and no more.
+Messages from one sender to one receiver arrive in the order sent, and a
+process's DOWN reaches a watcher after every message that process sent
+it, so a receiver that has seen the DOWN has seen everything. Messages
+from different senders have no order at all, not even a causal one. That
+is enough to build a request followed by a "flush" call, or a worker
+whose last results must land before its death is noticed, and it costs
+nothing to keep: a send appends to the receiver's mailbox in program
+order. The simulator keeps the same promise, so a test that delays
+messages across loops explores only orders a real run can produce. The
+exact rule is in [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }})
+under DELIVERY.
+
 ## Why a pure model is not always enough
 
 The pure model has one cost, and for some workloads that cost is

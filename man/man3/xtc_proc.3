@@ -1630,6 +1630,64 @@ later leaves stays correct even across a work-steal migration.  A
 with no matching
 .Fn xtc_mask_enter
 is a no-op, not an error (the decrement saturates at 0).
+.Sh DELIVERY
+Added as a contract in 2.8; real builds always behaved this way.
+The order is Erlang's: per pair of sender and receiver, and nothing
+across senders.
+.Bl -enum
+.It
+Messages from one sender to one receiver are queued in the order sent.
+A sender is a proc, named by its pid, wherever it runs: a
+.Fa migratable
+proc that moves to another loop between two sends is still one sender.
+A plain thread is one sender, whether or not it called
+.Fn xtc_thread_register .
+A message the library sends counts as sent by the proc whose action
+caused it: a DOWN or link EXIT by the proc that died, an
+.Xr xtc_svr 3
+or
+.Xr xtc_fsm 3
+reply by the server.
+.It
+A proc's DOWN and link EXIT reach each watcher after every message that
+proc sent that watcher, so a receiver that has seen the DOWN has seen
+them all.
+.It
+There is no order across senders, not even a causal one: if A sends to C
+and then to B, and B forwards to C, C may take B's message first.
+.It
+In-process delivery is at most once.
+A send that returned
+.Dv XTC_OK
+is delivered unless the receiver dies first; its payload is then freed,
+or its
+.Fn xtc_send_owned_dtor
+destructor runs.
+A refused send
+.Pq Er XTC_E_AGAIN
+leaves a gap in the pair's sequence, never a reorder.
+.El
+.Pp
+The order is of arrival in the mailbox.
+.Fn xtc_recv
+takes the oldest message and
+.Fn xtc_recv_match
+the oldest that matches, so a selective receive may take one pair's
+messages out of order on purpose.
+A child process's messages relayed by
+.Xr xtc_xproc 3
+arrive in the order the child sent them, ahead of its DOWN (one relay
+reports both).
+.Pp
+The simulator keeps rules 1 and 2.
+.Xr xtc_sim 3 Ns 's
+.Fn xtc_sim_net_latency
+delays a cross-loop message by a seeded latency, but never past a later
+message of the same pair, and a DOWN or link EXIT never past the dead
+proc's last message to that watcher; messages of different senders
+still interleave in seeded order.
+Through 2.7 it could reorder a pair, and a DOWN could overtake the dead
+proc's last message, an order no real build produced.
 .Sh MIGRATION
 By default a proc's coroutine is
 .Em pinned
