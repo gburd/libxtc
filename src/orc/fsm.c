@@ -50,7 +50,9 @@ struct fsm_postponed {
 };
 
 struct xtc_fsm {
-	xtc_pid_t             pid;
+	/* Written by the machine's own fiber (fsm_entry) and by
+	 * xtc_fsm_start, read from any thread (stop, join, pid). */
+	xtc_atomic_pid_t      pid;
 	xtc_loop_t           *loop;  /* owner: PIDs are executor-relative */
 	_Atomic int           stop_requested;
 	int                   joined;
@@ -227,7 +229,7 @@ fsm_entry(void *arg)
 	int init_rc = XTC_OK;
 	int hooked;
 
-	r->handle->pid = xtc_self();
+	xtc_atomic_pid_store(&r->handle->pid, xtc_self());
 	hooked = (xtc_proc_at_exit(fsm_exited, r) == XTC_OK);
 
 	/* Initial state entry: enter(initial, initial). */
@@ -361,7 +363,7 @@ xtc_fsm_start(xtc_loop_t *loop, const xtc_fsm_callbacks_t *cb, void *state,
 	}
 	/* h->pid is set by fsm_entry via xtc_self(); the spawn out-pid is
 	 * the same value and is available synchronously here. */
-	h->pid = pid;
+	xtc_atomic_pid_store(&h->pid, pid);
 	h->loop = loop;
 	*out = h;
 	return XTC_OK;
@@ -371,10 +373,12 @@ int
 xtc_fsm_stop(xtc_fsm_t *fsm)
 {
 	uint8_t kick = 'S';
+	xtc_pid_t pid;
 	if (fsm == NULL) return XTC_E_INVAL;
 	atomic_store_explicit(&fsm->stop_requested, 1, memory_order_release);
-	if (!xtc_pid_is_none(fsm->pid))
-		(void)__xtc_send_on(fsm->loop, fsm->pid, &kick, 1);
+	pid = xtc_atomic_pid_load(&fsm->pid);
+	if (!xtc_pid_is_none(pid))
+		(void)__xtc_send_on(fsm->loop, pid, &kick, 1);
 	return XTC_OK;
 }
 
@@ -391,7 +395,8 @@ xtc_fsm_join(xtc_fsm_t *fsm, int64_t timeout_ns)
 		for (;;) {
 			/* Owner-qualified: a pid-only scan matched an equal
 			 * pid on another standalone loop. */
-			if (!__xtc_proc_loop_contains(fsm->loop, fsm->pid))
+			if (!__xtc_proc_loop_contains(fsm->loop,
+			    xtc_atomic_pid_load(&fsm->pid)))
 				break;   /* gone */
 			if (timeout_ns == 0)
 				return XTC_E_AGAIN;
@@ -412,7 +417,7 @@ xtc_pid_t
 xtc_fsm_pid(const xtc_fsm_t *fsm)
 {
 	if (fsm == NULL) return XTC_PID_NONE;
-	return fsm->pid;
+	return xtc_atomic_pid_load(&fsm->pid);
 }
 
 int
