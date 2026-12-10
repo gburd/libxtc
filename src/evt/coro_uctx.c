@@ -533,6 +533,7 @@ __coro_destroy(struct xtc_coro *c)
 {
 	if (c == NULL) return;
 	__coro_release_stack(c);
+	__os_free(c->lw_held);
 	__os_free(c);
 }
 

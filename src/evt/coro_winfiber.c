@@ -70,6 +70,7 @@ __coro_destroy(struct xtc_coro *c)
 {
 	if (c == NULL) return;
 	if (c->fiber != NULL) DeleteFiber(c->fiber);
+	__os_free(c->lw_held);
 	__os_free(c);
 }
 

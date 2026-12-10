@@ -6,6 +6,30 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): an lwlock's holder was the thread, not the fiber
+
+`xtc_lwlock_release`, `xtc_lwlock_held_by_me`,
+`xtc_lwlock_held_by_me_in_mode`, and the lock-order tracker read a
+held-list kept per thread, but a loop runs many fibers on one thread
+and a contended acquire parks the fiber, so every fiber on a loop
+shared one list.  A fiber that never took a lock saw another fiber's
+hold as its own (`held_by_me` returned 1), and its release popped the
+other fiber's entry and dropped that fiber's exclusive hold, so a third
+fiber then took the lock exclusive while the first still held it.  The
+tracker reported inversions no fiber made, from one fiber's hold and
+another's acquire.  A migratable process that acquired on one loop and
+released on another found no entry in the second thread's list, so the
+release did nothing and the lock stayed held: the next acquire waited
+forever.
+
+The held-list now belongs to the running fiber (a plain thread keeps
+its own), moves with a migrating fiber, and a release of a lock the
+caller does not hold leaves every other holder alone.  A fiber's first
+acquire allocates its list, so `xtc_lwlock_acquire` and
+`xtc_lwlock_acquire_cond` can now return `XTC_E_NOMEM` there, without
+taking the lock.  `test_lwlock` covers it (`/m13/lwlock/fiber_holder`,
+`/fiber_track`, `/fiber_migrate`).
+
 ## FIXED (2.1.14): a finished task's park woke the next task spawned on the loop
 
 A plain task (`xtc_task_spawn`) that parked with `xtc_task_park_on_timer`

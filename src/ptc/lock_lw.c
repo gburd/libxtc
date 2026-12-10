@@ -21,7 +21,8 @@
  *	  - No global held-LWLocks list (held_lwlocks[]) -- xtc has no
  *	    transaction-error backstop equivalent to PG's
  *	    LWLockReleaseAll, and the lockmgr has its own deadlock
- *	    detection.  Held-by-me checks use a TLS slot bitmap.
+ *	    detection.  Held-by-me checks use the holder's own held-list:
+ *	    the running fiber's, or the thread's off a fiber.
  *	  - No tranches as a name registry; the `tranche` field is
  *	    user-tag only.
  *
@@ -37,7 +38,7 @@
 #include "xtc_proc.h"      /* __xtc_proc_ctx_save/restore */
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore (internal) */
 #include "xtc_sim.h"       /* XTC_SIM_BUGGIFY / xtc_sim_fault (DST) */
-#include "coro_int.h"      /* __xtc_current_task */
+#include "coro_int.h"      /* __xtc_current_task, struct xtc_coro.lw_held */
 #include "loop_int.h"      /* xtc_task::park_requested / park_timer */
 #include "xtc_probes.h"
 
@@ -56,11 +57,21 @@
 #define LW_SHARED_MASK     (XTC_LWLOCK_MAX_BACKENDS - 1u)
 #define LW_LOCK_MASK       (LW_SHARED_MASK | LW_VAL_EXCLUSIVE)
 
-/* ----- per-thread held-list -----
- * Each thread tracks a small array of (lock, mode) pairs so
+/* ----- the holder's held-list -----
+ * Each holder tracks a small array of (lock, mode) pairs so
  * xtc_lwlock_release() knows what mode the caller acquired in, and so
- * held_by_me / held_by_me_in_mode work without a per-thread search of
- * the entire universe of locks. */
+ * held_by_me / held_by_me_in_mode work without a search of the entire
+ * universe of locks.
+ *
+ * The holder is the running fiber when there is one, else the thread.
+ * A loop runs many fibers on one thread, and a contended acquire parks
+ * the fiber, so a list per thread let a fiber see another fiber's hold
+ * as its own, release it, and feed it to the order tracker; and a
+ * migratable fiber that released on another loop's thread found no
+ * entry there and leaked the lock.  A fiber's list hangs off its coro
+ * (struct xtc_coro.lw_held), allocated on the fiber's first acquire and
+ * freed with the coro, so it moves with the fiber.  A plain thread keeps
+ * the thread-local list it always had. */
 #define XTC_LWLOCK_TLS_SLOTS 32
 
 struct held_entry {
@@ -68,8 +79,31 @@ struct held_entry {
 	xtc_lwlock_mode_t   mode;
 };
 
-static XTC_THREAD_LOCAL struct held_entry __held[XTC_LWLOCK_TLS_SLOTS];
-static XTC_THREAD_LOCAL int               __n_held = 0;
+struct held_list {
+	int               n;
+	struct held_entry e[XTC_LWLOCK_TLS_SLOTS];
+};
+
+static XTC_THREAD_LOCAL struct held_list __held_thr;
+
+/*
+ * The calling context's held-list: the running fiber's, or the thread's
+ * off a fiber.  With create set, a fiber's first call allocates its list
+ * and NULL means the allocation failed; without it, NULL means the fiber
+ * has never held an lwlock.
+ */
+static struct held_list *
+__held_list(int create)
+{
+	struct xtc_coro *c = __xtc_current_coro_get();
+
+	if (c == NULL)
+		return &__held_thr;
+	if (c->lw_held == NULL && create &&
+	    __os_calloc(1, sizeof(struct held_list), &c->lw_held) != XTC_OK)
+		return NULL;
+	return c->lw_held;
+}
 
 /* ----- optional lock-order (WITNESS) tracker -------------------------
  *
@@ -118,7 +152,7 @@ __lw_edge_insert(uint32_t key)
 /* Record that every currently-held tranche precedes `acquired`; flag
  * any reverse edge already observed as an inversion. */
 static void
-__lw_track_acquire(const xtc_lwlock_t *acquired)
+__lw_track_acquire(const struct held_list *h, const xtc_lwlock_t *acquired)
 {
 	int i;
 	uint16_t b = acquired->tranche;
@@ -126,8 +160,8 @@ __lw_track_acquire(const xtc_lwlock_t *acquired)
 	if (!atomic_load_explicit(&__lw_track_on, memory_order_relaxed))
 		return;
 	(void)__xtc_mtx_lock(&__lw_track_mu);
-	for (i = 0; i < __n_held; i++) {
-		uint16_t a = __held[i].lock->tranche;
+	for (i = 0; i < h->n; i++) {
+		uint16_t a = h->e[i].lock->tranche;
 		uint32_t fwd, rev;
 		if (a == b) continue;            /* same class: not tracked */
 		fwd = ((uint32_t)a << 16) | b;
@@ -177,29 +211,31 @@ xtc_lwlock_track_set_handler(xtc_lwlock_track_fn fn, void *user)
 }
 
 static int
-__held_push(const xtc_lwlock_t *l, xtc_lwlock_mode_t m)
+__held_push(struct held_list *h, const xtc_lwlock_t *l, xtc_lwlock_mode_t m)
 {
 	/* Record lock-order edges from the currently-held set BEFORE
 	 * pushing the new lock (the witness tracker; a no-op when off). */
-	__lw_track_acquire(l);
-	if (__n_held >= XTC_LWLOCK_TLS_SLOTS) return -1;
-	__held[__n_held].lock = l;
-	__held[__n_held].mode = m;
-	__n_held++;
+	__lw_track_acquire(h, l);
+	if (h->n >= XTC_LWLOCK_TLS_SLOTS) return -1;
+	h->e[h->n].lock = l;
+	h->e[h->n].mode = m;
+	h->n++;
 	return 0;
 }
 
 static int
-__held_pop(const xtc_lwlock_t *l, xtc_lwlock_mode_t *out_mode)
+__held_pop(struct held_list *h, const xtc_lwlock_t *l,
+    xtc_lwlock_mode_t *out_mode)
 {
 	int i;
-	for (i = __n_held - 1; i >= 0; i--) {
-		if (__held[i].lock == l) {
-			if (out_mode != NULL) *out_mode = __held[i].mode;
+	if (h == NULL) return -1;
+	for (i = h->n - 1; i >= 0; i--) {
+		if (h->e[i].lock == l) {
+			if (out_mode != NULL) *out_mode = h->e[i].mode;
 			/* Compact tail. */
-			if (i != __n_held - 1)
-				__held[i] = __held[__n_held - 1];
-			__n_held--;
+			if (i != h->n - 1)
+				h->e[i] = h->e[h->n - 1];
+			h->n--;
 			return 0;
 		}
 	}
@@ -207,12 +243,14 @@ __held_pop(const xtc_lwlock_t *l, xtc_lwlock_mode_t *out_mode)
 }
 
 static int
-__held_find(const xtc_lwlock_t *l, xtc_lwlock_mode_t *out_mode)
+__held_find(const struct held_list *h, const xtc_lwlock_t *l,
+    xtc_lwlock_mode_t *out_mode)
 {
 	int i;
-	for (i = 0; i < __n_held; i++) {
-		if (__held[i].lock == l) {
-			if (out_mode != NULL) *out_mode = __held[i].mode;
+	if (h == NULL) return 0;
+	for (i = 0; i < h->n; i++) {
+		if (h->e[i].lock == l) {
+			if (out_mode != NULL) *out_mode = h->e[i].mode;
 			return 1;
 		}
 	}
@@ -226,10 +264,10 @@ __held_find(const xtc_lwlock_t *l, xtc_lwlock_mode_t *out_mode)
  * paths for shared-acquire and shared-release each compile to a
  * single atomic increment... the exclusive paths add a
  * compare-exchange").  __try_attempt/__release_state touch only the
- * state word; this file has no allocation calls anywhere (the slow
- * path below parks on a pthread_cond/fiber waker, never the
- * allocator), but the marker names the fast path explicitly per
- * PLAN.md's file list. */
+ * state word; the only allocation in this file is a fiber's held-list,
+ * made once per fiber before its first CAS (__held_list), and the slow
+ * path below parks on a pthread_cond/fiber waker, never the allocator.
+ * The marker names the fast path explicitly per PLAN.md's file list. */
 /* Try a single CAS to acquire `mode`.  Returns 1 on success. */
 static int
 __try_attempt(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
@@ -393,12 +431,14 @@ int
 xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
 {
 	int kill_deferred = 0;   /* the caller's own mask deferred a kill */
+	struct held_list *h;
 
 	if (lock == NULL || !lock->initialised) return XTC_E_INVAL;
+	if ((h = __held_list(1)) == NULL) return XTC_E_NOMEM;
 
 	for (;;) {
 		if (__try_attempt(lock, mode)) {
-			(void)__held_push(lock, mode);
+			(void)__held_push(h, lock, mode);
 			return XTC_OK;
 		}
 
@@ -420,7 +460,7 @@ xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
 		if (__try_attempt(lock, mode)) {
 			lock->n_waiters--;
 			(void)__xtc_mtx_unlock(&lock->wait_mu);
-			(void)__held_push(lock, mode);
+			(void)__held_push(h, lock, mode);
 			return XTC_OK;
 		}
 
@@ -483,7 +523,7 @@ xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
 				__lw_fw_remove(lock, &w);
 				(void)__xtc_mtx_unlock(&lock->wait_mu);
 				if (granted)
-					(void)__held_push(lock, mode);
+					(void)__held_push(h, lock, mode);
 				if (masked != 0)
 					(void)xtc_mask_leave();
 				if (granted)
@@ -513,9 +553,12 @@ xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
 int
 xtc_lwlock_acquire_cond(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
 {
+	struct held_list *h;
+
 	if (lock == NULL || !lock->initialised) return XTC_E_INVAL;
+	if ((h = __held_list(1)) == NULL) return XTC_E_NOMEM;
 	if (__try_attempt(lock, mode)) {
-		(void)__held_push(lock, mode);
+		(void)__held_push(h, lock, mode);
 		return XTC_OK;
 	}
 	return XTC_E_AGAIN;
@@ -528,7 +571,8 @@ xtc_lwlock_release(xtc_lwlock_t *lock)
 	uint32_t new_state;
 
 	if (lock == NULL || !lock->initialised) return;
-	if (__held_pop(lock, &mode) != 0) return;   /* not held by us */
+	if (__held_pop(__held_list(0), lock, &mode) != 0)
+		return;                                 /* not held by us */
 
 	new_state = __release_state(lock, mode);
 
@@ -562,7 +606,7 @@ xtc_lwlock_release(xtc_lwlock_t *lock)
 int
 xtc_lwlock_held_by_me(const xtc_lwlock_t *lock)
 {
-	return __held_find(lock, NULL);
+	return __held_find(__held_list(0), lock, NULL);
 }
 
 int
@@ -570,6 +614,6 @@ xtc_lwlock_held_by_me_in_mode(const xtc_lwlock_t *lock,
                               xtc_lwlock_mode_t mode)
 {
 	xtc_lwlock_mode_t m;
-	if (!__held_find(lock, &m)) return 0;
+	if (!__held_find(__held_list(0), lock, &m)) return 0;
 	return m == mode;
 }
