@@ -52,6 +52,15 @@ int __xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size);
 int __xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
     size_t size);
 
+/* Waits for any fiber (see proc.c): a proc parks as the xtc_proc_* call
+ * does, a coroutine parks its task, and off a fiber __xtc_fiber_wait_fd
+ * returns __XTC_NOT_FIBER (the caller polls) and __xtc_fiber_sleep
+ * sleeps the thread.  __XTC_NOT_FIBER is internal, never an XTC_E_*
+ * code a caller of the library sees. */
+#define __XTC_NOT_FIBER (-1000)
+int __xtc_fiber_wait_fd(int fd, uint32_t interest, int64_t timeout_ns);
+int __xtc_fiber_sleep(int64_t ns);
+
 /* Test seam: set the generation of a FREE slot on `loop` (see proc.c). */
 int __xtc_proc_slot_gen_set(xtc_loop_t *loop, uint32_t local_id,
     uint64_t gen);
