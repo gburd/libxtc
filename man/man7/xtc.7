@@ -240,13 +240,19 @@ is
 .Fn xtc_blocking_run
 under another name.
 .Ss Wait for something
-A wait follows one of three rules, and the rule decides where you may
-call it.
+A wait follows one of three rules, the
+.Li @context
+tag of its declaration (CONVENTIONS below), and the rule decides where
+you may call it.
 .Bl -tag -width "THREAD"
 .It FIBER
 On a fiber (coroutine or proc) the call parks the fiber and the loop
-keeps running; on a plain thread it blocks the thread.
-A deadline returns
+keeps running; on a plain thread it blocks the thread, or, for
+.Fn xtc_future_await
+and
+.Fn xtc_accel_wait_fence ,
+refuses.
+A wait that runs out returns
 .Dv XTC_E_AGAIN .
 .It PROC
 The call needs a proc: a mailbox, or the proc's own wait machinery.
@@ -264,29 +270,32 @@ Never from a fiber; some refuse with
 .It Sy Call Ta Sy Rule Ta Sy Page
 .It Fn xtc_recv , Fn xtc_recv_match , Fn xtc_recv_correlate , Fn xtc_recv_match_ex Ta PROC Ta Xr xtc_proc 3
 .It Fn xtc_proc_sleep , Fn xtc_proc_wait_fd Ta PROC Ta Xr xtc_proc 3
-.It Fn xtc_launch , Fn xtc_accel_wait_fence Ta PROC Ta Xr xtc_launch 3 , Xr xtc_accel 3
+.It Fn xtc_launch Ta PROC Ta Xr xtc_launch 3
+.It Fn xtc_accel_wait_fence Ta FIBER Ta Xr xtc_accel 3
 .It Fn xtc_notify_wait , Fn xtc_sem_acquire , Fn xtc_barrier_wait , Fn xtc_gate_drain Ta FIBER Ta Xr xtc_sync 3
 .It Fn xtc_amutex_lock , Fn xtc_arwlock_rdlock , Fn xtc_arwlock_wrlock Ta FIBER Ta Xr xtc_sync 3
 .It Fn xtc_lwlock_acquire , Fn xtc_lock_get Ta FIBER Ta Xr xtc_lwlock 3 , Xr xtc_lockmgr 3
 .It Fn xtc_credit_acquire , Fn xtc_pool_checkout Ta FIBER Ta Xr xtc_credit 3 , Xr xtc_pool 3
-.It Fn xtc_future_wait Ta FIBER Ta Xr xtc_future 3
-.It Fn xtc_future_await Ta fiber only Ta Xr xtc_future 3
-.It Fn xtc_coro_join Ta fiber, or the thread before Fn xtc_loop_run Ta Xr xtc_async 3
+.It Fn xtc_future_wait , Fn xtc_future_await Ta FIBER Ta Xr xtc_future 3
+.It Fn xtc_coro_join Ta FIBER Ta Xr xtc_async 3
 .It Fn xtc_reg_whereis_wait , Fn xtc_reg_send_wait , Fn xtc_send_wait Ta FIBER Ta Xr xtc_reg 3 , Xr xtc_proc 3
-.It Fn xtc_svr_call , Fn xtc_fsm_call Ta proc or thread Ta Xr xtc_svr 3 , Xr xtc_fsm 3
-.It Fn xtc_aio_pread No and the other Fn xtc_aio_* Ta fiber; synchronous off a loop Ta Xr xtc_aio 3
-.It Fn xtc_net_recv_frame , Fn xtc_net_dial_deadline , Fn xtc_tls_handshake_deadline Ta proc parks; else Xr poll 2 Ta Xr xtc_net 3 , Xr xtc_tls 3
-.It Fn xtc_osproc_wait , Fn xtc_fs_watch_wait , Fn xtc_exit_pid_timeout Ta proc parks; thread blocks Ta Xr xtc_osproc 3 , Xr xtc_fs 3 , Xr xtc_proc 3
-.It Fn xtc_svr_join , Fn xtc_sup_join Ta FIBER Ta Xr xtc_svr 3 , Xr xtc_supervisor 3
-.It Fn xtc_fsm_join Ta PROC Ta Xr xtc_fsm 3
+.It Fn xtc_svr_call Ta FIBER Ta Xr xtc_svr 3
+.It Fn xtc_fsm_call Ta PROC Ta Xr xtc_fsm 3
+.It Fn xtc_aio_pread No and the other Fn xtc_aio_* Ta FIBER Ta Xr xtc_aio 3
+.It Fn xtc_net_recv_frame , Fn xtc_net_dial_deadline , Fn xtc_tls_handshake_deadline Ta FIBER Ta Xr xtc_net 3 , Xr xtc_tls 3
+.It Fn xtc_osproc_wait , Fn xtc_fs_watch_wait , Fn xtc_exit_pid_timeout Ta FIBER Ta Xr xtc_osproc 3 , Xr xtc_fs 3 , Xr xtc_proc 3
+.It Fn xtc_svr_join , Fn xtc_sup_join , Fn xtc_fsm_join Ta FIBER Ta Xr xtc_svr 3 , Xr xtc_supervisor 3 , Xr xtc_fsm 3
 .It Fn xtc_thrd_wait , Fn xtc_thrd_sleep_ns , Fn xtc_thrd_rwlock_rdlock Ta THREAD Ta Xr xtc_thread 3 , Xr xtc_free 3 , Xr xtc_sync 3
 .It Fn xtc_loop_run , Fn xtc_exec_run , Fn xtc_app_run , Fn xtc_tnt_run Ta THREAD Ta Xr xtc_loop 3 , Xr xtc_exec 3
 .El
 .Pp
 Timeouts are relative
 .Vt int64_t
-nanoseconds: below 0 waits forever, 0 tries once, above 0 bounds the
-wait.
+nanoseconds:
+.Dv XTC_FOREVER
+waits,
+.Dv XTC_NOWAIT
+tries once, a positive value bounds the wait.
 The calls named
 .Fn *_deadline
 in
@@ -567,7 +576,11 @@ on a received message
 means the library sent it: a DOWN, a link EXIT, a ROOM or a start
 acknowledgement.
 .Sh CONVENTIONS
-.\" p174: updated by L-voc (shared vocabulary for waits, outcomes, and context)
+The rules every name follows (the full list, for contributors, is in
+the source tree's
+.Pa AGENTS.md ,
+"API conventions"; the mechanical ones are checked in
+.Li make check ) .
 .Bl -tag -width "Ownership"
 .It Names
 A function is
@@ -578,8 +591,13 @@ where the handle is its first argument's type.
 The Erlang verbs
 .Pq Fn xtc_self , Fn xtc_send , Fn xtc_recv , Fn xtc_link , Fn xtc_monitor , Fn xtc_exit_pid , Fn xtc_yield
 and the process-global facilities are the exceptions.
-Callback types end in
+A callback type is a typedef that ends in
 .Li _fn .
+A name that ends in
+.Li _timeout
+takes a relative wait, and one that ends in
+.Li _deadline
+an absolute time.
 .It Lifecycle
 create/destroy: the library allocates the handle.
 init/fini: caller storage.
@@ -594,9 +612,25 @@ detach: let go while it continues.
 A creation-time options struct is size-first and starts from its
 .Dv XTC_*_INIT
 macro; NULL means the defaults.
-.It Timeouts
-.Vt int64_t
-nanoseconds; below 0 forever, 0 try once, above 0 a relative bound.
+.It Waits
+Every
+.Vt int64_t Fa timeout_ns
+means the same:
+.Dv XTC_FOREVER
+.Pq \-1
+waits until the event,
+.Dv XTC_NOWAIT
+.Pq 0
+tries once and does not park, and a positive value is a relative wait
+in nanoseconds on
+.Fn xtc_clock_mono .
+An absolute time is a parameter named
+.Fa deadline_ns ,
+an
+.Fn xtc_clock_mono
+time, taken only by a function named
+.Li _deadline ;
+a negative one means no deadline.
 .It Outcomes
 A call that can fail returns
 .Vt int :
@@ -604,8 +638,16 @@ A call that can fail returns
 (0) or a negative
 .Dv XTC_E_*
 code, and writes its out-parameters only on success.
-A timed-out wait returns
-.Dv XTC_E_AGAIN .
+A call added in 2.8 or later returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out and
+.Dv XTC_E_CLOSED
+when the object it uses was shut down.
+The older calls return
+.Dv XTC_E_AGAIN
+for a wait that runs out, and each page says so;
+.Fn xtc_err_is_timeout
+is true for both.
 .Dv XTC_E_STATE
 means the wrong lifecycle state or calling context;
 .Dv XTC_E_INVAL
@@ -624,8 +666,35 @@ and the caller keeps it on any error.
 A returned pointer is borrowed unless the page says to free it with
 .Fn xtc_free .
 .It Context
-Each call's page says where it may run.
-The wait rules above are the common cases.
+Every declaration carries one
+.Li @context
+tag in the comment above it, and every page lists its functions by
+tag in its CONTEXT section:
+.Bl -tag -width "HANDLER" -compact
+.It Dv ANY
+any thread, on or off a loop; does not wait long.
+.It Dv THREAD
+blocks the calling OS thread; not from a fiber, where it would stall
+every other fiber on the loop.
+.It Dv LOOP
+on the loop's own thread (its tasks, coroutines and procs, or the
+thread that will run it); does not park.
+.It Dv FIBER
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks
+the OS thread, unless its page says it refuses.
+.It Dv PROC
+needs the calling proc's identity (mailbox, links, cancellation,
+recovery); off a proc it is refused
+.Po
+.Dv XTC_E_INVAL
+for the names before 2.3,
+.Dv XTC_E_STATE
+after
+.Pc ,
+or does nothing, as its page says.
+.It Dv HANDLER
+only inside the callback or handler its page names; must not park.
+.El
 .It Stability
 Every installed header is stable (no incompatible change within a
 major version) or experimental (may change in any minor release); see

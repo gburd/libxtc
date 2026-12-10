@@ -12,6 +12,15 @@
  *	topology.  Every other public header includes it.  Each subsystem
  *	has its own header (xtc_loop.h, xtc_proc.h, ...); a program
  *	includes xtc.h, which includes all of them.
+ *
+ *	It also holds the vocabulary every header uses (xtc(7),
+ *	CONVENTIONS): the error codes and the rule for XTC_E_TIMEDOUT and
+ *	XTC_E_CLOSED (below the enum), the wait sentinels XTC_FOREVER and
+ *	XTC_NOWAIT and the one meaning of timeout_ns and deadline_ns
+ *	(after the clocks), and size-first structs (XTC_FIELD_OK).  Every
+ *	declaration in an installed header carries an @context tag (ANY,
+ *	THREAD, LOOP, FIBER, PROC or HANDLER) that says where it may be
+ *	called; xtc(7) defines them.
  */
 
 #ifndef XTC_BASE_H

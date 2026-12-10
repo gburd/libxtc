@@ -132,12 +132,13 @@ Grouped by cost and contract, cheapest first.
 
 ## Wait for something
 
-A wait follows one of three rules, and the rule decides where you may
-call it.
+A wait follows one of three rules, the `@context` tag of its declaration
+([Conventions](#conventions)), and the rule decides where you may call it.
 
 - **FIBER.**  On a fiber (coroutine or proc) the call parks the fiber and
-  the loop keeps running; on a plain thread it blocks the thread.  A
-  deadline returns `XTC_E_AGAIN`.
+  the loop keeps running; on a plain thread it blocks the thread, or, for
+  `xtc_future_await` and `xtc_accel_wait_fence`, refuses.  A wait that
+  runs out returns `XTC_E_AGAIN`.
 - **PROC.**  The call needs a proc: a mailbox, or the proc's own wait
   machinery.  Anywhere else it returns `XTC_E_INVAL` at once (the 2.3
   receive-mark calls return `XTC_E_STATE`).  A coroutine is not a proc.
@@ -148,26 +149,26 @@ call it.
 |---|---|---|
 | `xtc_recv`, `xtc_recv_match`, `xtc_recv_correlate`, `xtc_recv_match_ex` | PROC | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_proc_sleep`, `xtc_proc_wait_fd` | PROC | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
-| `xtc_launch`, `xtc_accel_wait_fence` | PROC | [xtc_launch(3)]({{ '/reference/api/xtc_launch/' | relative_url }}), [xtc_accel(3)]({{ '/reference/api/xtc_accel/' | relative_url }}) |
+| `xtc_launch` | PROC | [xtc_launch(3)]({{ '/reference/api/xtc_launch/' | relative_url }}) |
+| `xtc_accel_wait_fence` | FIBER | [xtc_accel(3)]({{ '/reference/api/xtc_accel/' | relative_url }}) |
 | `xtc_notify_wait`, `xtc_sem_acquire`, `xtc_barrier_wait`, `xtc_gate_drain` | FIBER | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |
 | `xtc_amutex_lock`, `xtc_arwlock_rdlock`, `xtc_arwlock_wrlock` | FIBER | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |
 | `xtc_lwlock_acquire`, `xtc_lock_get` | FIBER | [xtc_lwlock(3)]({{ '/reference/api/xtc_lwlock/' | relative_url }}), [xtc_lockmgr(3)]({{ '/reference/api/xtc_lockmgr/' | relative_url }}) |
 | `xtc_credit_acquire`, `xtc_pool_checkout` | FIBER | [xtc_credit(3)]({{ '/reference/api/xtc_credit/' | relative_url }}), [xtc_pool(3)]({{ '/reference/api/xtc_pool/' | relative_url }}) |
-| `xtc_future_wait` | FIBER | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) |
-| `xtc_future_await` | fiber only | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) |
-| `xtc_coro_join` | fiber, or the thread before `xtc_loop_run` | [xtc_async(3)]({{ '/reference/api/xtc_async/' | relative_url }}) |
+| `xtc_future_wait`, `xtc_future_await` | FIBER | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) |
+| `xtc_coro_join` | FIBER | [xtc_async(3)]({{ '/reference/api/xtc_async/' | relative_url }}) |
 | `xtc_reg_whereis_wait`, `xtc_reg_send_wait`, `xtc_send_wait` | FIBER | [xtc_reg(3)]({{ '/reference/api/xtc_reg/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
-| `xtc_svr_call`, `xtc_fsm_call` | proc or thread | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}), [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
-| `xtc_aio_pread` and the other `xtc_aio_*` | fiber; synchronous off a loop | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |
-| `xtc_net_recv_frame`, `xtc_net_dial_deadline`, `xtc_tls_handshake_deadline` | a proc parks; elsewhere `poll(2)` | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}), [xtc_tls(3)]({{ '/reference/api/xtc_tls/' | relative_url }}) |
-| `xtc_osproc_wait`, `xtc_fs_watch_wait`, `xtc_exit_pid_timeout` | a proc parks; a thread blocks | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}), [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
-| `xtc_svr_join`, `xtc_sup_join` | FIBER | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}), [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}) |
-| `xtc_fsm_join` | PROC | [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
+| `xtc_svr_call` | FIBER | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}) |
+| `xtc_fsm_call` | PROC | [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
+| `xtc_aio_pread` and the other `xtc_aio_*` | FIBER | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |
+| `xtc_net_recv_frame`, `xtc_net_dial_deadline`, `xtc_tls_handshake_deadline` | FIBER | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}), [xtc_tls(3)]({{ '/reference/api/xtc_tls/' | relative_url }}) |
+| `xtc_osproc_wait`, `xtc_fs_watch_wait`, `xtc_exit_pid_timeout` | FIBER | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}), [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
+| `xtc_svr_join`, `xtc_sup_join`, `xtc_fsm_join` | FIBER | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}), [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}), [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
 | `xtc_thrd_wait`, `xtc_thrd_sleep_ns`, `xtc_thrd_rwlock_rdlock` | THREAD | [xtc_thread(3)]({{ '/reference/api/xtc_thread/' | relative_url }}), [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}), [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) |
 | `xtc_loop_run`, `xtc_exec_run`, `xtc_app_run`, `xtc_tnt_run` | THREAD | [xtc_loop(3)]({{ '/reference/api/xtc_loop/' | relative_url }}), [xtc_exec(3)]({{ '/reference/api/xtc_exec/' | relative_url }}) |
 
-Timeouts are relative `int64_t` nanoseconds: below 0 waits forever, 0
-tries once, above 0 bounds the wait.  The calls named `*_deadline` in
+Timeouts are relative `int64_t` nanoseconds: `XTC_FOREVER` waits,
+`XTC_NOWAIT` tries once, a positive value bounds the wait.  The calls named `*_deadline` in
 `xtc_net.h` and `xtc_tls.h` take an absolute `xtc_clock_mono` time
 instead.  `xtc_exit_pid_timeout` was `xtc_exit_pid_deadline` through 2.7,
 a name that said deadline for a relative timeout.
@@ -324,18 +325,29 @@ acknowledgement.
 
 ## Conventions
 
-<!-- p174: updated by L-voc (shared vocabulary for waits, outcomes, and context) -->
+The rules every name follows.  The full list, for contributors, is
+"API conventions" in the source tree's `AGENTS.md`; `make check`
+checks the mechanical ones.
 
 | Topic | Rule |
 |---|---|
-| Names | A function is `xtc_<handle>_<verb>`, where the handle is its first argument's type.  The Erlang verbs (`xtc_self`, `xtc_send`, `xtc_recv`, `xtc_link`, `xtc_monitor`, `xtc_exit_pid`, `xtc_yield`) and the process-global facilities are the exceptions.  Callback types end in `_fn`. |
+| Names | A function is `xtc_<handle>_<verb>`, where the handle is its first argument's type.  The Erlang verbs (`xtc_self`, `xtc_send`, `xtc_recv`, `xtc_link`, `xtc_monitor`, `xtc_exit_pid`, `xtc_yield`) and the process-global facilities are the exceptions.  A callback type is a typedef that ends in `_fn`.  A name that ends in `_timeout` takes a relative wait, and one that ends in `_deadline` an absolute time. |
 | Lifecycle | create/destroy: the library allocates the handle.  init/fini: caller storage.  open/close: an external resource.  start: begin a proc-backed handle and return.  run: block the calling thread driving it.  stop: ask it to end, from any thread.  join: wait for it to end, then free it.  shutdown: stop taking new work.  detach: let go while it continues. |
 | Options | A creation-time options struct is size-first and starts from its `XTC_*_INIT` macro; NULL means the defaults. |
-| Timeouts | `int64_t` nanoseconds; below 0 forever, 0 try once, above 0 a relative bound. |
-| Outcomes | A call that can fail returns `int`: `XTC_OK` (0) or a negative `XTC_E_*` code, and writes its out-parameters only on success.  A timed-out wait returns `XTC_E_AGAIN`.  `XTC_E_STATE` means the wrong lifecycle state or calling context; `XTC_E_INVAL` a bad argument, and for the older proc calls also "not a proc".  An operating-system error the codes do not name is `XTC_E_SYS(errno)`, recovered with `xtc_err_errno`.  `xtc_strerror` names any of them. |
+| Waits | Every `int64_t timeout_ns` means the same: `XTC_FOREVER` (-1) waits until the event, `XTC_NOWAIT` (0) tries once and does not park, and a positive value is a relative wait in nanoseconds on `xtc_clock_mono`.  An absolute time is a parameter named `deadline_ns`, an `xtc_clock_mono` time, taken only by a function named `_deadline`; a negative one means no deadline. |
+| Outcomes | A call that can fail returns `int`: `XTC_OK` (0) or a negative `XTC_E_*` code, and writes its out-parameters only on success.  A call added in 2.8 or later returns `XTC_E_TIMEDOUT` when its wait runs out and `XTC_E_CLOSED` when the object it uses was shut down; the older calls return `XTC_E_AGAIN` for a wait that runs out, each page says so, and `xtc_err_is_timeout` is true for both.  `XTC_E_STATE` means the wrong lifecycle state or calling context; `XTC_E_INVAL` a bad argument, and for the older proc calls also "not a proc".  An operating-system error the codes do not name is `XTC_E_SYS(errno)`, recovered with `xtc_err_errno`.  `xtc_strerror` names any of them. |
 | Ownership | `_owned` means the library takes the buffer on `XTC_OK` and the caller keeps it on any error.  A returned pointer is borrowed unless the page says to free it with `xtc_free`. |
-| Context | Each call's page says where it may run.  The wait rules above are the common cases. |
+| Context | Every declaration carries one `@context` tag in the comment above it, and every man page lists its functions by tag in its CONTEXT section (the table below). |
 | Stability | Every installed header is stable (no incompatible change within a major version) or experimental (may change in any minor release); see [ABI stability]({{ '/reference/abi-stability/' | relative_url }}). |
+
+| Tag | Where the call may run |
+|---|---|
+| `ANY` | any thread, on or off a loop; does not wait long. |
+| `THREAD` | blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop. |
+| `LOOP` | on the loop's own thread (its tasks, coroutines and procs, or the thread that will run it); does not park. |
+| `FIBER` | parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its page says it refuses. |
+| `PROC` | needs the calling proc's identity (mailbox, links, cancellation, recovery); off a proc it is refused (`XTC_E_INVAL` for the names before 2.3, `XTC_E_STATE` after) or does nothing, as its page says. |
+| `HANDLER` | only inside the callback or handler its page names; must not park. |
 
 ## Every installed header
 

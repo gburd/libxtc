@@ -159,10 +159,9 @@ See `xtc_atomic(3)`.
 
 ## Conventions
 
-<!-- p174: updated by L-voc (shared vocabulary for waits, outcomes, and context) -->
-
 These are the rules the surface follows today; the
-[map]({{ '/map/#conventions' | relative_url }}) has the same list.
+[map]({{ '/map/#conventions' | relative_url }}) has the same list, and
+`make check` checks the mechanical ones.
 
 - **Outcomes.**  A function that can fail returns `int`: `XTC_OK` (0) or
   a negative `XTC_E_*` code, and writes its out-parameters only on
@@ -171,13 +170,22 @@ These are the rules the surface follows today; the
   type: `xtc_clock_mono` an `int64_t`, `xtc_self` a pid, the Isolate
   calls their own result enums.  A caller never reads `errno` to learn
   why a call failed.  An operating-system error the codes do not name
-  is `XTC_E_SYS(errno)`; `xtc_err_errno` recovers the errno.
-- **Timeouts.**  `int64_t` nanoseconds: below 0 waits forever, 0 tries
-  once, above 0 bounds the wait, and a wait that runs out returns
-  `XTC_E_AGAIN`.  The `*_deadline` calls of `xtc_net.h` and `xtc_tls.h`
-  take an absolute `xtc_clock_mono` time instead.
-- **Context.**  `XTC_E_STATE` means the call was made in the wrong
-  lifecycle state or calling context.  The older process calls
+  is `XTC_E_SYS(errno)`; `xtc_err_errno` recovers the errno.  A call
+  added in 2.8 or later returns `XTC_E_TIMEDOUT` when its wait runs out
+  and `XTC_E_CLOSED` for a closed object; the older calls return
+  `XTC_E_AGAIN` for a wait that runs out, and `xtc_err_is_timeout` is
+  true for both.
+- **Waits.**  Every `int64_t timeout_ns` is relative: `XTC_FOREVER`
+  waits until the event, `XTC_NOWAIT` tries once, a positive value
+  bounds the wait in nanoseconds on `xtc_clock_mono`.  An absolute time
+  is a `deadline_ns`, an `xtc_clock_mono` time, taken only by a
+  function named `_deadline` (`xtc_net_dial_deadline`,
+  `xtc_dns_resolve_deadline`, `xtc_tls_handshake_deadline`).
+- **Context.**  Every declaration carries one `@context` tag (`ANY`,
+  `THREAD`, `LOOP`, `FIBER`, `PROC` or `HANDLER`, defined in the
+  [map's conventions]({{ '/map/#conventions' | relative_url }})), and
+  every man page lists its functions by tag in CONTEXT.  `XTC_E_STATE` means the
+  wrong lifecycle state or calling context.  The older process calls
   (`xtc_recv`, `xtc_proc_sleep`, `xtc_proc_wait_fd`) answer
   `XTC_E_INVAL` when called off a proc.
 - **Lifecycle.**  create/destroy: the library allocates the handle.
@@ -197,7 +205,7 @@ These are the rules the surface follows today; the
 - **Names.**  A function is `xtc_<handle>_<verb>`, where the handle is
   its first argument's type; the Erlang verbs (`xtc_self`, `xtc_send`,
   `xtc_recv`, ...) and the process-global facilities are the exceptions.
-  Callback types end in `_fn`.
+  A callback type is a typedef that ends in `_fn`.
 - **Versions.**  A function is exported in the symbol-version node of
   the release that added it (`dist/libxtc.map`; the Since column below),
   and a deprecated name keeps working until the next major version
