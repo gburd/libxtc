@@ -150,6 +150,11 @@ under a buffer pool: a direct-I/O page file, a write-behind queue
 (`xtc_iosched`), scans whose read depth an `xtc_dio_sched` tuner sizes,
 one vectored read into scattered frames, and a backup image written
 through `xtc_bdev`.
+[26_spool]({{ '/examples/spool/' | relative_url }}) is a durable spool in
+the maildir layout: deliveries that survive a crash (write, sync, rename,
+sync the directory), a consumer that wakes on an `xtc_fs_watch`, and the
+`XTC_FS_NOFOLLOW` checks that keep a planted symlink out, all with the
+`xtc_aio` namespace calls so only the fiber waits.
 
 ## Reading suggestion
 
