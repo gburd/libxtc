@@ -429,9 +429,11 @@ xtc_blocking_run(int (*fn)(void *), void *arg, int *out_result)
 	if (__xtc_sim_active())
 		return blk_run_sync(fn, arg, out_result);
 
-	/* Not on a fiber: nothing to park, run on this thread (documented). */
+	/* Not on a fiber: nothing to park, run on this thread (documented).
+	 * A coroutine is a fiber with no pid, so the test is the task: the
+	 * mask calls below are no-ops for it (nothing can kill it). */
 	cur = __xtc_current_task();
-	if (xtc_pid_is_none(xtc_self()) || cur == NULL)
+	if (cur == NULL)
 		return blk_run_sync(fn, arg, out_result);
 
 	w.fn = fn;
@@ -517,7 +519,7 @@ xtc_blocking_run(int (*fn)(void *), void *arg, int *out_result)
  * PUBLIC: int xtc_blocking_run_off_loop __P((int (*)(void *), void *, int *));
  *
  * Like xtc_blocking_run, but the CALLER is a plain OS thread that is not
- * a libxtc fiber/loop process (xtc_self() == none): offload `fn(arg)` to
+ * a libxtc fiber (neither a process nor a coroutine): offload `fn(arg)` to
  * the pool and block THIS thread until it completes, rather than parking
  * a fiber (which a bare thread cannot do).  The pool worker runs the
  * blocking call, so `fn` no longer runs inline on the caller -- useful
@@ -555,7 +557,7 @@ xtc_blocking_run_off_loop(int (*fn)(void *), void *arg, int *out_result)
 	/* This entry point is for NON-fiber callers; a fiber must use
 	 * xtc_blocking_run so it yields the loop rather than blocking the
 	 * carrier thread. */
-	if (!xtc_pid_is_none(xtc_self()))
+	if (__xtc_current_task() != NULL)
 		return XTC_E_INVAL;
 
 	w.fn = fn;

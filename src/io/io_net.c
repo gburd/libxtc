@@ -800,14 +800,13 @@ __net_getaddrinfo(const char *host, const char *serv,
 			return rc;
 		goto inline_lookup;        /* the pool refused the work */
 	}
-	if (xtc_pid_is_none(xtc_self()))
-		goto inline_lookup;        /* a plain thread blocks itself */
 	/*
-	 * On a fiber with no deadline: the job is THIS frame, and
-	 * xtc_blocking_run masks cancellation from enqueue to completion, so
-	 * the pool thread is done with the frame before this returns.  No
-	 * notify, no refcount, nothing to free.  A pool refusal falls
-	 * through to the inline lookup.
+	 * No deadline: the job is THIS frame.  On a fiber xtc_blocking_run
+	 * masks cancellation from enqueue to completion, so the pool thread
+	 * is done with the frame before this returns; off one (a plain
+	 * thread) it runs the lookup on the caller.  No notify, no refcount,
+	 * nothing to free.  A pool refusal falls through to the inline
+	 * lookup.
 	 */
 	memset(&j, 0, sizeof j);
 	(void)__os_strlcpy(j.host, host, sizeof j.host);
