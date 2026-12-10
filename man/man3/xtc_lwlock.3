@@ -119,23 +119,31 @@ if the acquire succeeded immediately,
 otherwise.
 .Pp
 .Fn xtc_lwlock_release
-drops the lock in whichever mode the calling thread acquired it.
-The mode is tracked in a per-thread held-list so the caller does
-not need to pass it back.
+drops the lock in whichever mode the caller acquired it.
+The caller is the calling fiber, or the thread off a fiber: each
+keeps its own held-list of the locks it holds and their modes, so
+the caller does not pass the mode back.  A fiber's list moves with
+it, so a migratable process may acquire on one loop and release on
+another.  A release of a lock the caller does not hold does nothing,
+even when another fiber or thread holds it.
 .Pp
 .Fn xtc_lwlock_held_by_me
-returns 1 if the calling thread currently holds
+returns 1 if the calling fiber (or thread, off a fiber) currently
+holds
 .Fa lock
-in any mode, 0 otherwise.  Useful in assertions and in code that
+in any mode, 0 otherwise.  Another fiber's hold on the same thread
+does not count.  Useful in assertions and in code that
 needs to call a function that might or might not already hold a
 particular lock.
 .Pp
 .Fn xtc_lwlock_held_by_me_in_mode
 narrows that test to a specific
 .Fa mode :
-it returns 1 only if the calling thread holds
+it returns 1 only if the calling fiber (or thread) holds
 .Fa lock
 in exactly that mode.
+The lock-order tracker likewise records only the locks the
+acquiring fiber or thread holds.
 .Sh CHOOSING BETWEEN LOCKS
 xtc ships several locks; pick by workload:
 .Bl -tag -width "xtc_lockmgr" -offset indent
@@ -167,6 +175,13 @@ return
 on success or a negative
 .Dv XTC_E_*
 code.
+A fiber's first acquire allocates its held-list; if that fails,
+.Fn xtc_lwlock_acquire
+and
+.Fn xtc_lwlock_try_acquire
+return
+.Dv XTC_E_NOMEM
+without taking the lock.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 xtc_lwlock_t lk;
