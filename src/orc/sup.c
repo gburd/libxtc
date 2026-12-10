@@ -1249,12 +1249,14 @@ __sup_drain(struct xtc_supervisor *sup)
 	for (i = 0; i < sup->n_children; i++)
 		sup->children[i].pending = 0; /* a drain restarts nothing */
 	sup->n_pending = 0;
+	/* XTC_CONTROL_BOUND: one per child per drain request, which the
+	 * parent sends once per shutdown. */
 	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].alive)
-			(void)__xtc_send_on(__child_loop(sup,
-			                        &sup->children[i]),
+			(void)__xtc_send_control(__child_loop(sup,
+			                             &sup->children[i]),
 			    sup->children[i].pid, XTC_APP_SHUTDOWN_MSG,
-			    sizeof XTC_APP_SHUTDOWN_MSG);
+			    sizeof XTC_APP_SHUTDOWN_MSG, NULL, 0);
 	return xtc_atomic_load_i32(&sup->n_alive, xtc_mo_relaxed) == 0;
 }
 
