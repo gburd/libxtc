@@ -138,7 +138,8 @@ fi
 	echo 'int main(void) {'
 	echo '	size_t n = 0;'
 	echo '	while (xtc_umb_refs[n] != 0) n++;'
-	echo '	printf("%zu %s\n", n, xtc_version_string());'
+	# printf, not echo: dash's echo turns the \n into a newline.
+	printf '%s\n' '	printf("%zu %s\n", n, xtc_version_string());'
 	echo '	return 0;'
 	echo '}'
 } > "$work/umb.c"
