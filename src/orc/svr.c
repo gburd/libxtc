@@ -621,13 +621,18 @@ xtc_svr_stop(xtc_svr_t *s)
 {
 	uint8_t kick = 'S';
 	if (s == NULL) return XTC_E_INVAL;
-	/* XTC_CONTROL_BOUND: one per stop (only the first request kicks),
-	 * so a server at its cap still wakes from its recv poll now; a
-	 * server gone already has nothing to wake. */
 	if (xtc_atomic_exchange_i32(&s->stop_requested, 1, xtc_mo_acq_rel) ==
 	    0)
+#if XTC_DST_BUG(XTC_DST_BUG_STOPKICKCAP)
+		/* XTC_USER_SEND_OK: planted bug 243, the kick capped again. */
+		(void)xtc_send(xtc_atomic_pid_load(&s->pid), &kick, 1);
+#else
+		/* XTC_CONTROL_BOUND: one per stop (only the first request
+		 * kicks), so a server at its cap still wakes from its recv
+		 * poll now; a server gone already has nothing to wake. */
 		(void)__xtc_send_control(NULL, xtc_atomic_pid_load(&s->pid),
 		    &kick, 1, NULL, 0);
+#endif
 	return XTC_OK;
 }
 

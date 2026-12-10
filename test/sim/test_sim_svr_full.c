@@ -45,6 +45,13 @@
  *	Planted bug 229 (REPLYCAP) sends the replies as ordinary messages
  *	again and must fail here with "a call was never answered".
  *
+ *	Then the three are stopped, and each must be gone within STOP_MS of
+ *	virtual time.  A stop kick is a library message too (2.8): sent as
+ *	an ordinary one, the spurious-full buggify refused it and the stop
+ *	waited for the server's 100 ms receive poll.  Planted bug 243
+ *	(STOPKICKCAP) sends the kicks as ordinary messages again and must
+ *	fail here with "a stop was not prompt".
+ *
  *	argv: <base> <count>, seeds 0x9E3779B97F4A7C15 * (base + k), k =
  *	1..count, as test_sim_svr_stop_race.
  */
@@ -55,6 +62,7 @@
 #define N_JUNK    16
 #define MS        (1000LL * 1000)
 #define BUDGET_MS 8000   /* > the add_child reply wait (5 s) */
+#define STOP_MS   20     /* < the servers' 100 ms receive poll */
 
 static xtc_loop_t *g_loops[N_LOOPS];
 static xtc_svr_t *g_svr;
@@ -63,7 +71,7 @@ static xtc_supervisor_t *g_sup;
 static xtc_pid_t g_svr_pid, g_fsm_pid;
 static xtc_pid_t g_cpid[N_CLIENTS];
 static int g_cdone[N_CLIENTS];
-static int g_done, g_unanswered, g_sup_lost, g_answered;
+static int g_done, g_unanswered, g_sup_lost, g_answered, g_stop_ms;
 static uint64_t g_fold;
 
 static void
@@ -193,10 +201,23 @@ client(void *arg)
 	g_done++;
 }
 
-/* Wait out the budget, kill any client still waiting, then stop. */
+/* 1 while any of the three still runs. */
+static int
+any_running(void)
+{
+	xtc_mailbox_stats_t st = XTC_MAILBOX_STATS_INIT;
+
+	return xtc_proc_mailbox_stats(g_svr_pid, &st) == XTC_OK ||
+	    xtc_proc_mailbox_stats(g_fsm_pid, &st) == XTC_OK ||
+	    xtc_sup_alive(g_sup);
+}
+
+/* Wait out the budget, kill any client still waiting, then stop the
+ * three and time how long they take to go. */
 static void
 winder(void *arg)
 {
+	int64_t t0;
 	int i;
 	(void)arg;
 	for (i = 0; i < BUDGET_MS / 10 && g_done < N_CLIENTS; i++)
@@ -206,13 +227,17 @@ winder(void *arg)
 			g_unanswered++;
 			(void)xtc_exit_pid(g_cpid[i], 1);
 		}
+	t0 = xtc_clock_mono();
 	(void)xtc_svr_stop(g_svr);
 	(void)xtc_fsm_stop(g_fsm);
 	(void)xtc_sup_stop(g_sup);
+	while (any_running() && xtc_clock_mono() - t0 < 200 * MS)
+		(void)xtc_proc_sleep(MS);
+	g_stop_ms = (int)((xtc_clock_mono() - t0) / MS);
 }
 
 struct out {
-	int rc, unanswered, sup_lost, done, stopped, answered;
+	int rc, unanswered, sup_lost, done, stopped, answered, stop_ms;
 	uint64_t fold, state;
 };
 
@@ -244,7 +269,7 @@ run_once(uint64_t seed, struct out *o)
 	int i;
 
 	memset(g_cdone, 0, sizeof g_cdone);
-	g_done = g_unanswered = g_sup_lost = g_answered = 0;
+	g_done = g_unanswered = g_sup_lost = g_answered = g_stop_ms = 0;
 	g_fold = 1469598103934665603ULL;
 	g_svr = NULL;
 	g_fsm = NULL;
@@ -276,6 +301,7 @@ run_once(uint64_t seed, struct out *o)
 	o->sup_lost = g_sup_lost;
 	o->done = g_done;
 	o->answered = g_answered;
+	o->stop_ms = g_stop_ms;
 	o->fold = g_fold;
 	o->state = xtc_sim_state_hash(e);
 	o->stopped = xtc_svr_join(g_svr, 0) == XTC_OK;
@@ -314,6 +340,13 @@ main(int argc, char **argv)
 			fails++;
 			continue;
 		}
+		if (a.stop_ms > STOP_MS) {
+			printf("FAIL: seed %llu: a stop was not prompt (the "
+			    "three took %d ms, more than %d)\n",
+			    (unsigned long long)s, a.stop_ms, STOP_MS);
+			fails++;
+			continue;
+		}
 		if (a.rc != XTC_OK || !a.stopped) {
 			printf("FAIL: seed %llu: the run did not quiesce "
 			    "(rc %d, servers stopped %d)\n",
@@ -323,7 +356,7 @@ main(int argc, char **argv)
 		}
 		answered += a.answered;
 		if (a.fold != b.fold || a.state != b.state ||
-		    a.done != b.done) {
+		    a.done != b.done || a.stop_ms != b.stop_ms) {
 			printf("FAIL: seed %llu: did not replay (fold "
 			    "%016llx/%016llx state %016llx/%016llx)\n",
 			    (unsigned long long)s, (unsigned long long)a.fold,

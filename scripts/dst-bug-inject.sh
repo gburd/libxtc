@@ -210,6 +210,7 @@ write_cases() {
 		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
+		"243;test_sim_svr_full;0;1;a stop was not prompt" \
 		"224;test_sim_wal_stamp;0;1;FAIL TEAR: .* \\(the frame with an all-zero sector still checked\\)" \
 		"225;test_sim_wal_stamp;0;1;FAIL DURABILITY: (acknowledged lsn [0-9]+ \\(2097229 bytes\\)|the scan after a clean close returned -12)" \
 		"226;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
@@ -416,6 +417,8 @@ write_cases() {
 # 229 REPLYCAP proc.c a library reply to a waiting in-proc caller obeys the
 #               caller's cap and the spurious-full buggify -> a refused reply
 #               is lost and an svr/fsm call with timeout -1 never returns
+# 243 STOPKICKCAP svr.c fsm.c sup.c a stop kick obeys the cap again
+#               -> a stop waits for the 100 ms receive poll
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a delivery fn's wait reads the wall clock or

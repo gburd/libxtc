@@ -26,7 +26,7 @@
 #include "proc_int.h"      /* owner-qualified lookup/send for join/stop */
 #include "loop_int.h"      /* __xtc_loop_may_wait: wait_init */
 #include "sim_int.h"       /* __xtc_sim_active: the reply-vs-DOWN window */
-#include "xtc_dst_inject.h" /* planted bug 229: the reply capped */
+#include "xtc_dst_inject.h" /* planted bugs 229 and 243 */
 
 #include <stdint.h>
 #include <string.h>
@@ -434,14 +434,19 @@ xtc_fsm_stop(xtc_fsm_t *fsm)
 {
 	uint8_t kick = 'S';
 	if (fsm == NULL) return XTC_E_INVAL;
-	/* XTC_CONTROL_BOUND: one per stop (only the first request kicks),
-	 * so a machine at its cap still wakes from its recv poll now; a
-	 * machine gone already has nothing to wake. */
 	if (xtc_atomic_exchange_i32(&fsm->stop_requested, 1,
 	        xtc_mo_acq_rel) == 0 &&
 	    !xtc_pid_is_none(fsm->pid))
+#if XTC_DST_BUG(XTC_DST_BUG_STOPKICKCAP)
+		/* XTC_USER_SEND_OK: planted bug 243, the kick capped again. */
+		(void)__xtc_send_on(fsm->loop, fsm->pid, &kick, 1);
+#else
+		/* XTC_CONTROL_BOUND: one per stop (only the first request
+		 * kicks), so a machine at its cap still wakes from its recv
+		 * poll now; a machine gone already has nothing to wake. */
 		(void)__xtc_send_control(fsm->loop, fsm->pid, &kick, 1, NULL,
 		    0);
+#endif
 	return XTC_OK;
 }
 

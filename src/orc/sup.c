@@ -1643,14 +1643,20 @@ xtc_sup_stop(xtc_supervisor_t *sup)
 	/* A one-byte kick so the supervisor wakes from its 100ms recv poll
 	 * and observes stop_requested.  Owner-qualified: off-loop, a
 	 * pid-only send landed on the first standalone loop with an equal
-	 * pid (stray message).  XTC_CONTROL_BOUND: one per stop (only the
-	 * first request kicks; a supervisor that set the flag itself is
-	 * already stopping), so a supervisor at its cap still wakes now; a
-	 * supervisor gone already has nothing to wake. */
+	 * pid (stray message). */
 	if (xtc_atomic_exchange_i32(&sup->stop_requested, 1,
 	        xtc_mo_acq_rel) == 0)
+#if XTC_DST_BUG(XTC_DST_BUG_STOPKICKCAP)
+		/* XTC_USER_SEND_OK: planted bug 243, the kick capped again. */
+		(void)__xtc_send_on(sup->loop, __sup_pid_load(sup), &kick, 1);
+#else
+		/* XTC_CONTROL_BOUND: one per stop (only the first request
+		 * kicks; a supervisor that set the flag itself is already
+		 * stopping), so a supervisor at its cap still wakes now; a
+		 * supervisor gone already has nothing to wake. */
 		(void)__xtc_send_control(sup->loop, __sup_pid_load(sup),
 		    &kick, 1, NULL, 0);
+#endif
 	return XTC_OK;
 }
 

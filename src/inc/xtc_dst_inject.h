@@ -922,4 +922,13 @@
  */
 #define XTC_DST_BUG_REPLYCAP 229
 
+/*
+ * 243 STOPKICKCAP: the stop kicks of xtc_svr_stop, xtc_fsm_stop and
+ * xtc_sup_stop are ordinary capped messages again, so a kick the
+ * spurious-full buggify (or a full mailbox) refuses leaves the stop to
+ * the server's 100 ms receive poll (test_sim_svr_full: "a stop was not
+ * prompt").
+ */
+#define XTC_DST_BUG_STOPKICKCAP 243
+
 #endif /* XTC_DST_INJECT_H */
