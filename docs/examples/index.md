@@ -148,8 +148,9 @@ way libxtc tests itself.
 Programs for the operational side of a server.
 
 - [confd]({{ '/examples/confd/' | relative_url }}) (33): a server's
-  settings in `xtc_cfg`, loaded from a postgresql.conf-style file and
-  shown with SHOW.
+  settings in `xtc_cfg`: a conf file, per-client sessions with SET and
+  ROLLBACK, reload on SIGHUP, restart-only runtime knobs, and the log
+  floor.
 
 ## Reading suggestion
 
