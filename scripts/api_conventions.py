@@ -26,6 +26,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# No scripts/__pycache__ in the source tree from the import below.
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import context_tags as ct  # noqa: E402
 
