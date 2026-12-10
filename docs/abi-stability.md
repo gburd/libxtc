@@ -409,6 +409,7 @@ stable.
 | `xtc_prob.h` | stable |
 | `xtc_proc.h` | stable |
 | `xtc_rcu.h` | stable |
+| `xtc_recovery.h` | stable |
 | `xtc_reg.h` | stable |
 | `xtc_res.h` | stable |
 | `xtc_runtime.h` | stable |

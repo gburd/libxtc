@@ -69,6 +69,7 @@
 #include "xtc_preempt.h"
 #include "xtc_prob.h"
 #include "xtc_rcu.h"
+#include "xtc_recovery.h"
 #include "xtc_reg.h"
 #include "xtc_res.h"
 #include "xtc_runtime.h"

@@ -54,6 +54,7 @@
 #include <xtc_pkey.h>
 #include <xtc_proc.h>
 #include <xtc_rcu.h>
+#include <xtc_recovery.h>
 #include <xtc_chash.h>
 #include <xtc_cskip.h>
 #include <xtc_prob.h>

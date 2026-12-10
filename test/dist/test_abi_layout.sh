@@ -33,10 +33,6 @@ TABLE="$SRC/test/abi/layout.txt"
 work=$(mktemp -d "${TMPDIR:-/tmp}/abilayout.XXXXXX") || exit 1
 trap 'find "$work" -delete 2>/dev/null || true' EXIT INT TERM
 
-# Types whose definition is platform-conditional (#if _WIN32 ... #else a
-# non-struct typedef): not one layout, so not in the table.
-SKIP='xtc_recovery_buf_t'
-
 # The installed header set, from the Makefile (the single source of truth).
 hdrs=$(sed -n '/^LIB_HDRS_PUBLIC/,/xtc_trace\.h$/p' "$SRC/dist/Makefile.in" |
 	grep -oE 'xtc[a-z0-9_]*\.h' | sort -u)
@@ -51,7 +47,7 @@ hdrs=$(sed -n '/^LIB_HDRS_PUBLIC/,/xtc_trace\.h$/p' "$SRC/dist/Makefile.in" |
 	echo 'int main(void) {'
 	for h in $hdrs; do
 		awk -f "$SRC/test/abi/struct_fields.awk" "$INC/$h"
-	done | sort -u | grep -vE "^($SKIP):" | while IFS=: read -r t fields; do
+	done | sort -u | while IFS=: read -r t fields; do
 		echo "S($t);"
 		for f in $fields; do echo "F($t, $f);"; done
 	done

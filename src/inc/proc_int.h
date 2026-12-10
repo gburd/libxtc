@@ -8,7 +8,7 @@
  *	an installed public header.
  *
  *	(The recovery-frame __xtc_recovery_* / __xtc_proc_recovery_slot
- *	decls stay in xtc_proc.h: the PUBLIC macro xtc_proc_recovery_arm()
+ *	decls stay in xtc_recovery.h: the PUBLIC macro xtc_proc_recovery_arm()
  *	expands to them, so they must be visible in the consumer's TU.
  *	These context save/restore helpers are called only from within
  *	the library, so they belong here.)

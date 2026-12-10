@@ -113,6 +113,7 @@ LIB_HDRS_ALL	= \
 	$(srcdir)/../src/inc/xtc_probes.h \
 	$(srcdir)/../src/inc/xtc_proc.h \
 	$(srcdir)/../src/inc/xtc_rcu.h \
+	$(srcdir)/../src/inc/xtc_recovery.h \
 	$(srcdir)/../src/inc/xtc_reg.h \
 	$(srcdir)/../src/inc/xtc_res.h \
 	$(srcdir)/../src/inc/xtc_runtime.h \
@@ -494,6 +495,7 @@ LIB_HDRS_PUBLIC	= \
 	$(srcdir)/../src/inc/xtc_pkey.h \
 	$(srcdir)/../src/inc/xtc_proc.h \
 	$(srcdir)/../src/inc/xtc_rcu.h \
+	$(srcdir)/../src/inc/xtc_recovery.h \
 	$(srcdir)/../src/inc/xtc_chash.h \
 	$(srcdir)/../src/inc/xtc_cskip.h \
 	$(srcdir)/../src/inc/xtc_prob.h \

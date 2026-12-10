@@ -690,6 +690,7 @@ install_headers(
   'src/inc/xtc_pkey.h',
   'src/inc/xtc_proc.h',
   'src/inc/xtc_rcu.h',
+  'src/inc/xtc_recovery.h',
   'src/inc/xtc_chash.h',
   'src/inc/xtc_cskip.h',
   'src/inc/xtc_prob.h',
