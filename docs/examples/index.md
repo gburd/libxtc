@@ -155,6 +155,12 @@ the maildir layout: deliveries that survive a crash (write, sync, rename,
 sync the directory), a consumer that wakes on an `xtc_fs_watch`, and the
 `XTC_FS_NOFOLLOW` checks that keep a planted symlink out, all with the
 `xtc_aio` namespace calls so only the fiber waits.
+[27_tenants]({{ '/examples/tenants/' | relative_url }}) keeps every byte
+of a multi-tenant service accounted for: a memory context per request
+under a per-tenant `xtc_res` budget, a session table of slab offsets, a
+shared rollup in an arena group discarded wholesale when a worker
+wedges, API keys behind a memory-protection key, and the allocation
+auditor checking every request process for leaks.
 
 ## Reading suggestion
 
