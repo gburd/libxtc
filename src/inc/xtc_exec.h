@@ -93,6 +93,9 @@ typedef struct xtc_exec_opts {
  *   - xtc_exec_stop() called from any thread.
  *
  * On return all worker threads have been joined.
+ *
+ * @context THREAD
+ * @context ANY xtc_exec_create
  */
 XTC_API int  xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out);
 XTC_API void xtc_exec_destroy(xtc_exec_t *exec);
@@ -131,7 +134,10 @@ XTC_API int  xtc_exec_run(xtc_exec_t *exec);
 
 /* Service mode: when set, xtc_exec_run does not idle-auto-stop and runs
  * until xtc_exec_stop is called.  Used by a supervised xtc_app, which is
- * a long-running service rather than a finite work pool.  Default 0. */
+ * a long-running service rather than a finite work pool.  Default 0.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_exec_set_service_mode(xtc_exec_t *exec, int on);
 XTC_API int  xtc_exec_get_service_mode(xtc_exec_t *exec);
 
@@ -153,21 +159,28 @@ XTC_API int  xtc_exec_get_service_mode(xtc_exec_t *exec);
  * on sockets opts in; a cache-locality-bound workload leaves it off.
  * Only migratable tasks are ever moved; pinned work (the default) is
  * unaffected either way.
+ *
+ * @context ANY
  */
 XTC_API void xtc_exec_set_eager_rebalance(xtc_exec_t *exec, int on);
 XTC_API int  xtc_exec_get_eager_rebalance(xtc_exec_t *exec);
 XTC_API void xtc_exec_set_steal_backoff(xtc_exec_t *exec, int on);
 XTC_API int  xtc_exec_get_steal_backoff(xtc_exec_t *exec);
 
+/* @context ANY */
 XTC_API int xtc_exec_set_preempt(xtc_exec_t *exec, int64_t interval_ns);
+/* @context ANY */
 XTC_API int  xtc_exec_stop(xtc_exec_t *exec);
 
+/* @context ANY */
 XTC_API int  xtc_exec_n_loops(xtc_exec_t *exec);
 
 /*
  * From inside a task running on a loop, returns that loop's
  * 0-based index.  From any other thread returns -1.  Tests use this
  * to verify cross-loop spawn placement and steals.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_exec_loop_id(void);
 
@@ -175,14 +188,20 @@ XTC_API int  xtc_exec_loop_id(void);
  * the loop the caller runs on (a standalone loop is shard 0 of 1; -1
  * off a loop); xtc_shard_count() is the number of shards (1 for a
  * standalone loop, 0 off a loop).  Index per-core state with these
- * for a shared-nothing design. */
+ * for a shared-nothing design.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_shard_id(void);
 XTC_API int  xtc_shard_count(void);
 
 /* Borrow loop idx (0 .. n_loops - 1) of the executor, or NULL for a bad
  * index.  This is how a proc is placed on an executor:
  * xtc_proc_spawn(xtc_exec_loop(ex, i), ...).  The loop belongs to the
- * executor and lives until xtc_exec_destroy. */
+ * executor and lives until xtc_exec_destroy.
+ *
+ * @context ANY
+ */
 XTC_API xtc_loop_t *xtc_exec_loop(xtc_exec_t *exec, int idx);
 
 /*
@@ -206,12 +225,16 @@ typedef struct xtc_loop_stats {
 
 /*
  * PUBLIC: int  xtc_exec_loop_stats __P((xtc_exec_t *, int, xtc_loop_stats_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_exec_loop_stats(xtc_exec_t *exec, int idx, xtc_loop_stats_t *out);
 
 /*
  * Spawns.  These are the multi-loop equivalents of xtc_task_spawn /
  * xtc_coro_spawn; they may be called from any thread.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_exec_spawn(xtc_exec_t *exec, xtc_task_fn fn, void *user,
                             xtc_task_t **out_task);
@@ -253,6 +276,8 @@ XTC_API int  xtc_exec_async_on(xtc_exec_t *exec, int loop_idx,
  * PUBLIC: int64_t xtc_exec_class_latency __P((xtc_exec_class_t));
  * PUBLIC: uint64_t xtc_exec_class_runs __P((xtc_exec_class_t));
  * PUBLIC: uint64_t xtc_exec_class_vruntime __P((xtc_exec_class_t));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_exec_class_create(xtc_loop_t *loop, int shares,
                                    int64_t latency_ns, xtc_exec_class_t *out);
@@ -288,14 +313,21 @@ XTC_API uint64_t xtc_exec_class_vruntime(xtc_exec_class_t cls);
  */
 typedef void (*xtc_stall_fn)(xtc_loop_t *loop, xtc_task_t *task,
                              int64_t ran_ns, int64_t budget_ns, void *user);
+/* @context ANY */
 XTC_API void xtc_loop_set_stall_budget(xtc_loop_t *loop, int64_t budget_ns);
+/* @context ANY */
 XTC_API void xtc_loop_set_stall_cb(xtc_loop_t *loop, xtc_stall_fn cb,
                                    void *user);
+/* @context ANY */
 XTC_API void xtc_exec_set_stall_budget(xtc_exec_t *exec, int64_t budget_ns);
+/* @context ANY */
 XTC_API uint64_t xtc_loop_stall_count(const xtc_loop_t *loop);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
+ * @context THREAD xtc_exec_fini
  */
 XTC_DEPRECATED("use xtc_exec_create")
 XTC_API int xtc_exec_init(xtc_exec_t **out, int n_loops);

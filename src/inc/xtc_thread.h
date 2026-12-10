@@ -65,6 +65,8 @@ typedef struct xtc_topo_cpu {
  *	simulator it is a fixed synthetic 8-CPU host (xtc_thread(3)).
  *
  * PUBLIC: int xtc_topology __P((xtc_topo_cpu_t *, int));
+ *
+ * @context ANY
  */
 XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
 
@@ -81,6 +83,8 @@ XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
  *	(CPUs 0-7) and pins nothing.
  *
  * PUBLIC: int xtc_thread_set_cpus __P((const int *, int));
+ *
+ * @context ANY
  */
 XTC_API int xtc_thread_set_cpus(const int *cpus, int n);
 
@@ -126,6 +130,8 @@ typedef enum xtc_qos_class {
  *	scheduler.  (2.4)
  *
  * PUBLIC: int xtc_thread_set_qos __P((int));
+ *
+ * @context ANY
  */
 XTC_API int xtc_thread_set_qos(int cls);
 
@@ -174,6 +180,8 @@ typedef struct xtc_wait_item {
  *	SOCKET there.  The thread's channel is closed when it exits.
  *
  * PUBLIC: int xtc_thrd_wait __P((xtc_wait_item_t *, int, int64_t, int *));
+ *
+ * @context THREAD
  */
 XTC_API int xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns,
     int *out_ready);

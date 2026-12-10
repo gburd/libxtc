@@ -52,6 +52,8 @@ typedef intptr_t (*xtc_coro_fn)(void *arg);
  *	scheduled state and runs on the next loop step.  With a NULL
  *	out_task nobody can await it, so it is released when it returns;
  *	a handed-out handle stays valid until xtc_loop_destroy.
+ *
+ * @context ANY
  */
 XTC_API int      xtc_coro_spawn(xtc_loop_t *loop, xtc_coro_fn fn, void *arg,
                                 xtc_task_t **out_task);
@@ -63,6 +65,8 @@ XTC_API int      xtc_coro_spawn(xtc_loop_t *loop, xtc_coro_fn fn, void *arg,
  *	xtc_coro_spawn (or from the main thread before xtc_loop_run).
  *
  *	Returns XTC_OK on success.
+ *
+ * @context FIBER
  */
 XTC_API int      xtc_coro_join(xtc_task_t *t, intptr_t *result);
 
@@ -70,6 +74,8 @@ XTC_API int      xtc_coro_join(xtc_task_t *t, intptr_t *result);
  * xtc_yield --
  *	From inside a coroutine, return control to the loop.  The next
  *	loop step resumes at the line after the call.
+ *
+ * @context FIBER
  */
 XTC_API void     xtc_yield(void);
 
@@ -84,6 +90,9 @@ XTC_API void     xtc_yield(void);
  * differently (e.g. fire an abort token -> xtc_svr_call_abortable).
  * xtc_yield_due_count() reports how many times a task went over
  * budget on the loop (telemetry).  All are no-ops / 0 off a loop.
+ *
+ * @context LOOP
+ * @context FIBER xtc_yield_if_due
  */
 XTC_API void     xtc_loop_set_yield_budget(xtc_loop_t *loop, int64_t budget_ns);
 XTC_API int64_t  xtc_loop_get_yield_budget(const xtc_loop_t *loop);
@@ -120,6 +129,8 @@ XTC_API uint64_t xtc_yield_due_count(const xtc_loop_t *loop);
  * reclaims have run.
  *
  * PUBLIC: uint64_t xtc_stack_reclaim_count __P((void));
+ *
+ * @context ANY
  */
 XTC_API uint64_t xtc_stack_reclaim_count(void);
 
@@ -159,6 +170,10 @@ typedef struct xtc_pt {
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
+ * @context LOOP xtc_yield_set_budget
+ * @context FIBER xtc_await
  */
 XTC_DEPRECATED("use xtc_runtime_set_stack_size")
 XTC_API int xtc_set_stack_size(size_t bytes);

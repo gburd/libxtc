@@ -92,6 +92,8 @@ typedef struct xtc_runtime_info {
  *	as 0 ("no cap / unknown"); an application that wants its own
  *	quota reflected should read its xtc_res_t directly with
  *	xtc_res_used(r, XTC_RES_MEM_BYTES) against r->caps.mem_bytes.
+ *
+ * @context ANY
  */
 XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
 
@@ -136,6 +138,8 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  * PUBLIC: void   xtc_runtime_get_iowq_workers __P((unsigned *, unsigned *));
  * PUBLIC: int    xtc_runtime_set_alloc_audit __P((int));
  * PUBLIC: int    xtc_runtime_get_alloc_audit __P((void));
+ *
+ * @context ANY
  */
 XTC_API int    xtc_runtime_set_stack_size(size_t bytes);
 XTC_API size_t xtc_runtime_get_stack_size(void);

@@ -80,18 +80,26 @@ extern "C" {
  * stderr. */
 
 /* 1 if this build and platform implement the involuntary redirect
- * (Linux x86-64 on ucontext or glibc fcontext; Linux aarch64), else 0. */
+ * (Linux x86-64 on ucontext or glibc fcontext; Linux aarch64), else 0.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_preempt_involuntary_supported(void);
 
 /* Add [start, end) to the preemptible ranges (code the application
  * vouches for, e.g. a JIT buffer or a static build's own objects).  Call
  * before enabling.  XTC_E_INVAL for an empty range or one overlapping
  * libxtc's own text; XTC_E_RESOURCE when the table (32 ranges) is full.
- * Ranges cannot be removed. */
+ * Ranges cannot be removed.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_preempt_region_add(const void *start, const void *end);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_runtime_set_preempt_involuntary")
 XTC_API int xtc_preempt_set_involuntary(int on);
