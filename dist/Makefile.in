@@ -1441,7 +1441,8 @@ check-jobq-sweep: 20_jobq_dst
 # output, compared with the example's expected.txt, and answers --help.
 #   21_logship  the six xtc_chan kinds, one per hop of a log shipper
 #   22_drain    a service's start barrier, admission gate, and drain
-EX_MSG = 21_logship 22_drain
+#   23_quorum   quorum reads and writes composed with futures on an exec
+EX_MSG = 21_logship 22_drain 23_quorum
 
 21_logship: $(srcdir)/../examples/21_logship/logship.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
@@ -1451,6 +1452,11 @@ EX_MSG = 21_logship 22_drain
 22_drain: $(srcdir)/../examples/22_drain/drain.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../examples/22_drain/drain.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+23_quorum: $(srcdir)/../examples/23_quorum/quorum.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/23_quorum/quorum.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 .PHONY: check-ex-msg

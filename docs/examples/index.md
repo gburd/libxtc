@@ -161,6 +161,13 @@ requests and drains the rest, an abort source that stops long work when
 the grace period runs out, `xtc_launch` for a statement timeout, and
 `xtc_dispatch` to run the shutdown on the loop from an operator thread.
 
+[23_quorum]({{ '/examples/quorum/' | relative_url }}) runs three
+replicas on the loops of an executor and composes every request as a
+future: `when_all` with per-reply timeouts for a write, `when_any` then a
+`then` step for a read with read repair, `map` to decode, and a destroyed
+promise for a replica that refuses.  A compute job shares the loops
+through the yield budget and a scheduling class.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
