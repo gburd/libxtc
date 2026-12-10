@@ -6,6 +6,26 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.14): a drain did not ask a child whose mailbox was full
+
+`xtc_app_shutdown` asks each static child to finish by sending it
+`XTC_APP_SHUTDOWN_MSG`, and a nested supervisor (`xtc_sup_child_main`)
+passes the request on to its own children.  Both sent it as an ordinary
+message under the child's `mailbox_cap` and discarded the result.  A
+child at its cap when the drain began never got the request: the
+supervisor waited out `drain_ns` and then force-cancelled it, so a busy
+service lost its chance to finish cleanly exactly when it was busy.  A
+probe with a child at a cap of 4 kept full by a sender was forced in 5
+of 5 runs.
+
+The request now takes the admission of a library reply: it passes a
+full mailbox and the simulator's `proc.mbox.spurious_full` buggify, and
+only a child that has exited refuses it.  It is bounded at one per child
+per drain (one shutdown per app; a nested supervisor passes on only the
+first request it gets).  `test_app` (`/m10.5/app/shutdown_full_mailbox`),
+`test_sup` (`/m10/sup/nested_drain`), and the DST tier
+`test_sim_sup_child` (planted bug 240) cover it.
+
 ## FIXED (main, 2.1.14): `xtc_blocking_run` from a coroutine ran fn on the loop thread
 
 `xtc_blocking_run` decided whether its caller was a fiber by asking

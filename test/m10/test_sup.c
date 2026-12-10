@@ -2251,15 +2251,26 @@ static int g_ns_crashes, g_ns_drained, g_ns_steady_runs, g_ns_crash_mode;
 static xtc_down_info_t g_ns_down;
 static int g_ns_downs;
 
+#define NS_FULL_CAP 4
+static int g_ns_full; /* the worker fills its mailbox, then sleeps */
+
 static void
 ns_worker(void *arg)
 {
 	void *m;
 	size_t sz;
+	char b = 'x';
+	int i;
 	(void)arg;
 	if (g_ns_crash_mode) {
 		g_ns_crashes++;
 		(void)xtc_exit_self(9);
+	}
+	if (g_ns_full) {
+		for (i = 0; i < NS_FULL_CAP; i++)
+			if (xtc_send(xtc_self(), &b, 1) != XTC_OK)
+				return;
+		(void)xtc_proc_sleep(20LL * 1000 * 1000);
 	}
 	while (xtc_recv(&m, &sz, -1) == XTC_OK) {
 		int drain = xtc_app_is_shutdown_msg(m, sz);
@@ -2381,8 +2392,12 @@ ns_drainer(void *arg)
 		return;
 	(void)xtc_proc_sleep(2LL * 1000 * 1000);
 	(void)xtc_send(pid, XTC_APP_SHUTDOWN_MSG, sizeof XTC_APP_SHUTDOWN_MSG);
-	if (xtc_recv(&m, &sz, 1000LL * 1000 * 1000) == XTC_OK &&
-	    xtc_down_decode_ex(m, sz, &di) == XTC_OK)
+	if (xtc_recv(&m, &sz, 1000LL * 1000 * 1000) != XTC_OK) {
+		/* Not drained: end the subtree so the test fails, not hangs. */
+		(void)xtc_exit_pid(pid, 1);
+		return;
+	}
+	if (xtc_down_decode_ex(m, sz, &di) == XTC_OK)
 		*out = di.kind == XTC_DOWN_KIND_CLEAN ? 1 : -1;
 	xtc_free(m);
 }
@@ -2391,18 +2406,28 @@ static MunitResult
 test_sup_nested_drain(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop = NULL;
-	int clean = 0;
+	int clean = 0, full;
 	(void)p;
 	(void)d;
-	g_ns_drained = 0;
 	g_ns_crash_mode = 0;
-	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
-	munit_assert_int(xtc_proc_spawn(loop, ns_drainer, &clean, NULL, NULL),
-	    ==, XTC_OK);
-	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-	munit_assert_int(g_ns_drained, ==, 1);
-	munit_assert_int(clean, ==, 1);
-	xtc_loop_destroy(loop);
+	/* Then with the worker at its mailbox_cap when the drain is passed
+	 * on: through 2.7 the nested supervisor's request obeyed the cap,
+	 * the worker was never asked, and the drain waited for nothing. */
+	for (full = 0; full <= 1; full++) {
+		g_ns_drained = 0;
+		clean = 0;
+		g_ns_full = full;
+		g_ns_kids[0].mailbox_cap = full ? NS_FULL_CAP : 0;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, ns_drainer, &clean, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		munit_assert_int(g_ns_drained, ==, 1);
+		munit_assert_int(clean, ==, 1);
+		xtc_loop_destroy(loop);
+	}
+	g_ns_full = 0;
+	g_ns_kids[0].mailbox_cap = 0;
 	return MUNIT_OK;
 }
 

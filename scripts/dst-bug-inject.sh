@@ -145,6 +145,7 @@ write_cases() {
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
 		"62;test_sim_sup_child;0;1;a drain did not reach a nested supervisor's child" \
+		"240;test_sim_sup_child;0;1;a drain did not reach a nested supervisor's child" \
 		"94;test_sim_sup_backoff;0;1;a restart came before its backoff" \
 		"95;test_sim_sup_backoff;0;1;the backoff did not reset after a healthy run" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
@@ -413,6 +414,8 @@ write_cases() {
 #               -> a spent subtree is a failure its parent restarts
 # 62 SUP_NESTED_NODRAIN sup.c a nested supervisor drops XTC_APP_SHUTDOWN_MSG
 #               -> an app drain reaches the children of a nested supervisor
+# 240 DRAINCAP sup.c a nested supervisor's drain request obeys the child's
+#               cap -> a child at its mailbox_cap is still asked to drain
 # 229 REPLYCAP proc.c a library reply to a waiting in-proc caller obeys the
 #               caller's cap and the spurious-full buggify -> a refused reply
 #               is lost and an svr/fsm call with timeout -1 never returns

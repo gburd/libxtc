@@ -1226,21 +1226,33 @@ __start_children(struct xtc_supervisor *sup)
 
 /* A nested supervisor's drain: pass XTC_APP_SHUTDOWN_MSG to every live
  * child, and restart nothing from now on.  Returns 1 when no child is
- * left to wait for. */
+ * left to wait for.  As in xtc_app_shutdown, a child at its mailbox_cap
+ * must still be asked, so the request takes a reply's admission; only
+ * the first drain sends it, which bounds it at one per child however
+ * many requests reach this supervisor.  Planted bug 240 (DRAINCAP) sends
+ * it as an ordinary message. */
 static int
 __sup_drain(struct xtc_supervisor *sup)
 {
+	struct child *c;
 	int i;
+	if (sup->draining)
+		return xtc_atomic_load_i32(&sup->n_alive, xtc_mo_relaxed) == 0;
 	sup->draining = 1;
 	for (i = 0; i < sup->n_children; i++)
 		sup->children[i].pending = 0; /* a drain restarts nothing */
 	sup->n_pending = 0;
-	for (i = 0; i < sup->n_children; i++)
-		if (sup->children[i].alive)
-			(void)__xtc_send_on(__child_loop(sup,
-			                        &sup->children[i]),
-			    sup->children[i].pid, XTC_APP_SHUTDOWN_MSG,
-			    sizeof XTC_APP_SHUTDOWN_MSG);
+	for (i = 0; i < sup->n_children; i++) {
+		c = &sup->children[i];
+		if (!c->alive)
+			continue;
+		if (XTC_DST_BUG(XTC_DST_BUG_DRAINCAP))
+			(void)__xtc_send_on(__child_loop(sup, c), c->pid,
+			    XTC_APP_SHUTDOWN_MSG, sizeof XTC_APP_SHUTDOWN_MSG);
+		else
+			(void)__xtc_send_reply_on(__child_loop(sup, c), c->pid,
+			    XTC_APP_SHUTDOWN_MSG, sizeof XTC_APP_SHUTDOWN_MSG);
+	}
 	return xtc_atomic_load_i32(&sup->n_alive, xtc_mo_relaxed) == 0;
 }
 

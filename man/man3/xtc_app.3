@@ -199,6 +199,11 @@ bytes with the NUL, to every static child (the children given to
 A child recognizes it with
 .Fn xtc_app_is_shutdown_msg
 and finishes by returning from its body.
+The message is never refused for a full mailbox: a child at its
+.Va mailbox_cap
+still gets it.
+Through 2.1.13 and v2026.12.04 such a child was not asked, and was
+force-cancelled at the deadline.
 .It
 It waits up to
 .Fa drain_ns

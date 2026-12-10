@@ -467,13 +467,17 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	r.size = sizeof r;
 	r.n_children = ks->n;
 
-	/* 1-2. Cooperative phase: ask, then wait for return or exit. */
+	/* 1-2. Cooperative phase: ask, then wait for return or exit.  A
+	 * child at its mailbox_cap must still be asked, so the request takes
+	 * a reply's admission: one per child, and the CAS above admits one
+	 * shutdown per app.  Only a dead child refuses it. */
 	xtc_atomic_store_i32(&ks->draining, 1, xtc_mo_seq_cst);
 	for (i = 0; i < ks->n; i++) {
 		xtc_pid_t v = xtc_atomic_pid_load(&ks->k[i].pid);
 		if (!xtc_pid_is_none(v))
-			(void)__xtc_send_on(xtc_atomic_load_ptr(&ks->k[i].owner,
-			                        xtc_mo_seq_cst),
+			(void)__xtc_send_reply_on(
+			    xtc_atomic_load_ptr(&ks->k[i].owner,
+			        xtc_mo_seq_cst),
 			    v, XTC_APP_SHUTDOWN_MSG,
 			    sizeof XTC_APP_SHUTDOWN_MSG);
 	}
