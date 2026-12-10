@@ -65,7 +65,7 @@ translation unit that expands `xtc_proc_recovery_arm()` still needs the
 POSIX `<setjmp.h>` surface (`-std=gnu11`, or `_POSIX_C_SOURCE`).  The
 shared library's ABI does not change (libabigail: no change).
 
-## FIXED (main): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
+## FIXED (main, 2.1.14): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
 
 The library's own fd waits and poll loops decided whether to park the
 caller by asking whether it had a pid, as `xtc_blocking_run` did.  A
@@ -88,6 +88,11 @@ plain thread sleeps.  `test_net_frame` (`/m2/net_frame/coroutine`),
 `test_tls_server` (`/m18/tls_server/handshake_deadline`), `test_fsm`
 (`/m10.5/fsm/fsm_join_off_proc`), and `test_osproc`
 (`/m10/osproc/wait_off_fiber`) cover it.
+
+2.1.14 has the fix for the waits 2.1 has: the `xtc_net_*` frame calls,
+`xtc_exit_pid_deadline`, the arena-group reap wait, the app drain
+waits, `xtc_fsm_join`, and `xtc_osproc_wait` (2.1 has no
+`xtc_tls_handshake_deadline`, `xtc_fs_watch_wait`, or `xtc_send_wait`).
 
 ## FIXED (main, 2.1.14): `xtc_xproc_send` returned success for messages the child then dropped
 
