@@ -189,8 +189,9 @@ XTC_API int xtc_fs_sync_dir(const char *path);
  *                       not a directory, XTC_E_NOTFOUND, XTC_E_NOMEM, or
  *                       the error of arming the kernel watch.
  *   xtc_fs_watch_wait   XTC_OK when something changed since the last
- *                       wait (or the open), XTC_E_AGAIN when timeout_ns
- *                       (< 0: no limit) passed first, XTC_E_NOTFOUND
+ *                       wait (or the open), XTC_E_AGAIN when the wait
+ *                       ran out first (timeout_ns: XTC_FOREVER,
+ *                       XTC_NOWAIT, or a bound), XTC_E_NOTFOUND
  *                       once the directory was removed or renamed away
  *                       (every later wait too; open a new watch).  On a
  *                       fiber (a proc or a coroutine) it parks it (a

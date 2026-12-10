@@ -182,7 +182,7 @@ fiber in the middle of a call (see
 (2.4) drives the whole handshake, waiting on the fd in the direction
 the backend asks for, until it completes or the absolute deadline
 .Fa deadline_ns
-.Pq Fn xtc_clock_mono ; negative: none
+.Pq an Fn xtc_clock_mono No time; negative: none
 passes.
 On a fiber, a proc or a coroutine, the fiber parks, mail-blind (queued
 messages stay queued); off a fiber the thread blocks in

@@ -157,7 +157,9 @@ sets a per-locker deadline
 .Fa timeout_ns
 after the locker was created; once it has passed, the detector
 treats the locker as expired for victim selection under the EXPIRE
-policy.  A negative value disables expiry.
+policy.
+.Dv XTC_FOREVER
+disables expiry.
 .Pp
 .Fn xtc_lock_release_all
 drops every lock held by

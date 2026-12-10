@@ -137,10 +137,11 @@ XTC_API xtc_pid_t xtc_svr_pid(const xtc_svr_t *svr);
  *   XTC_OK          -- *out_reply / *out_size populated
  *   XTC_E_AGAIN     -- timeout
  *   XTC_E_NOTFOUND  -- the server exited before replying (noticed at
- *                      once, any timeout including -1: an in-proc caller
- *                      monitors the server for the call and demonitors
- *                      it after, a plain thread is woken by the server's
- *                      exit; 2.2 -- through 2.1 a 25 ms liveness poll)
+ *                      once, any timeout including XTC_FOREVER: an
+ *                      in-proc caller monitors the server for the call
+ *                      and demonitors it after, a plain thread is woken
+ *                      by the server's exit; 2.2 -- through 2.1 a 25 ms
+ *                      liveness poll)
  *   XTC_E_INVAL     -- bad pid / not a server / server already gone
  *   XTC_E_STATE     -- a waiting call off a proc on the simulator's own
  *                      thread (an xtc_sim_external_complete delivery fn),

@@ -195,11 +195,14 @@ XTC_API int  xtc_lockmgr_id_free(xtc_lockmgr_t *mgr, xtc_locker_t l);
 
 /* Set a deadline for this locker.  When DETECT_PERIODIC fires, lockers
  * past their timeout are considered "expired" and get higher victim
- * priority under VICTIM_EXPIRE policy.  timeout_ns < 0 = no expiry. */
+ * priority under VICTIM_EXPIRE policy.  timeout_ns: XTC_FOREVER never
+ * expires; otherwise the locker expires timeout_ns after it was created
+ * (XTC_NOWAIT: at once). */
 XTC_API int  xtc_lockmgr_id_set_timeout(xtc_lockmgr_t *mgr, xtc_locker_t l,
                                         int64_t timeout_ns);
 
-/* Single acquire.  timeout_ns: -1 = forever, 0 = NOWAIT.  Returns
+/* Single acquire.  timeout_ns: XTC_FOREVER waits until granted,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  Returns
  * XTC_OK / XTC_E_AGAIN / XTC_E_DEADLK / XTC_E_INVAL / XTC_E_NOMEM.
  *
  * A locker that already holds a lock on obj and asks for another mode

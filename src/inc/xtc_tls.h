@@ -741,11 +741,11 @@ XTC_API int  xtc_tls_handshake(xtc_tls_t *tls);
  * xtc_tls_handshake_deadline -- (2.4)
  *	Drive the whole handshake, waiting on the fd in the direction the
  *	backend asks for, until it completes or the absolute deadline
- *	deadline_ns (xtc_clock_mono; < 0 = none) passes.  On a fiber, a
- *	proc or a coroutine, the fiber parks (mail-blind: queued messages
- *	stay queued); off a fiber the thread blocks in poll(2) (POSIX;
- *	XTC_E_NOSYS on Windows).  Through 2.7 a coroutine blocked its loop
- *	thread in poll(2).
+ *	deadline_ns (an xtc_clock_mono time; negative: none) passes.  On a
+ *	fiber, a proc or a coroutine, the fiber parks (mail-blind: queued
+ *	messages stay queued); off a fiber the thread blocks in poll(2)
+ *	(POSIX; XTC_E_NOSYS on Windows).  Through 2.7 a coroutine blocked
+ *	its loop thread in poll(2).
  *
  *	Returns XTC_OK, XTC_E_AGAIN when the deadline passed first (tear
  *	the connection down), XTC_E_NOSYS for a custom-transport session

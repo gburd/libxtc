@@ -489,8 +489,11 @@ when something changed since the last wait (or the open), and
 .Dv XTC_E_AGAIN
 when
 .Fa timeout_ns
-.Pq negative: no limit
-passed first.
+.Po Dv XTC_FOREVER ,
+.Dv XTC_NOWAIT ,
+or a bound
+.Pc
+ran out first.
 Once the watched directory is removed or renamed away, the wait returns
 .Dv XTC_E_NOTFOUND ,
 on every platform, and so does every later wait on that watch; a

@@ -71,7 +71,11 @@ must be greater than zero.
 .Fn xtc_credit_acquire
 takes one credit, blocking up to
 .Fa timeout_ns
-(0 tries once, a negative value blocks indefinitely);
+.Po Dv XTC_FOREVER
+waits until one is free,
+.Dv XTC_NOWAIT
+tries once
+.Pc ;
 .Fn xtc_credit_try_acquire
 takes one only if immediately available.
 .Fn xtc_credit_release

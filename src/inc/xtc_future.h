@@ -107,8 +107,9 @@ XTC_API int  xtc_future_await(xtc_future_t *fut, intptr_t *out);
  * PUBLIC: int  xtc_future_wait __P((xtc_future_t *, intptr_t *, int64_t));
  *
  * Like xtc_future_await but usable from a plain OS thread (e.g. main)
- * as well as a fiber, and bounded by timeout_ns (< 0 waits forever,
- * 0 polls).  On timeout returns XTC_E_AGAIN and does NOT consume the
+ * as well as a fiber.  timeout_ns: XTC_FOREVER waits for the result,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  On timeout
+ * returns XTC_E_AGAIN and does NOT consume the
  * future (it may be awaited again).  On completion writes *out, returns
  * the status, and consumes the future.
  */

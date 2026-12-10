@@ -106,8 +106,12 @@ parks the calling fiber until the completion fence
 .Fa fence_fd
 signals or
 .Fa timeout_ns
-elapses
-.Pq negative waits forever .
+runs out
+.Po Dv XTC_FOREVER
+waits until it signals,
+.Dv XTC_NOWAIT
+tries once
+.Pc .
 The fence fd is a pollable
 .Vt sync_file
 the consumer's runtime produced when it submitted work (from a

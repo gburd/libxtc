@@ -61,11 +61,12 @@ faults and the fault is contained by the per-fiber recovery,
 .Nm
 returns
 .Dv XTC_E_ABORTED .
-A negative
+.Dv XTC_FOREVER
+as
 .Fa timeout_ns
-means no deadline (a plain awaited spawn).
+means no bound (a plain awaited spawn).
 .Pp
-The deadline is absolute.
+The bound is fixed at the call.
 .Nm
 takes only its child's DOWN from the caller's mailbox; other messages
 the caller receives while it waits stay queued for it and do not extend

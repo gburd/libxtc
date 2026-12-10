@@ -599,10 +599,9 @@ XTC_API int       xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
  * owns the returned buffer and frees it with xtc_free.  A message from
  * xtc_send_owned, or an xtc_send larger than 256 bytes, is handed over
  * in the buffer it already travels in (no copy, no allocation here); a
- * small xtc_send payload is copied out of its pooled envelope.  Blocks
- * (yields the coroutine) up to
- * timeout_ns; -1 is
- * indefinite, 0 is non-blocking.
+ * small xtc_send payload is copied out of its pooled envelope.  Parks
+ * the proc until a message arrives.  timeout_ns: XTC_FOREVER waits for
+ * one, XTC_NOWAIT tries once, a positive value bounds the wait.
  *
  * Returns:
  *   XTC_OK            *out / *size set
@@ -774,7 +773,8 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
  *   - the given fd has any of `interest` bits set
  *     (XTC_IO_READABLE / WRITABLE / ERR / HUP),
  *   - a message arrives in the calling proc's mailbox,
- *   - the timeout elapses (only if `timeout_ns >= 0`),
+ *   - the timeout runs out (never for XTC_FOREVER; at once for
+ *     XTC_NOWAIT; a positive timeout_ns bounds the wait),
  *   - the proc is killed (xtc_exit_pid raises the exit as usual).
  *
  * Returns:
@@ -957,7 +957,8 @@ XTC_API int xtc_demonitor(uint64_t ref, int flags);
  * xtc_send_wait is xtc_send that waits for room instead of returning
  * XTC_E_AGAIN: from a proc it parks the fiber, from a plain thread it
  * blocks the thread.  It is woken by the receiver taking messages, not
- * by a timer.  timeout_ns: < 0 forever, 0 = xtc_send, > 0 bound.
+ * by a timer.  timeout_ns: XTC_FOREVER waits for room, XTC_NOWAIT is
+ * xtc_send, a positive value bounds the wait.
  * Returns xtc_send's codes: XTC_OK, XTC_E_AGAIN when the time ran out,
  * XTC_E_INVAL for a dead target (at once, or when the target exits while
  * the sender waits), XTC_E_NOMEM.  For a plain thread reporting to a proc

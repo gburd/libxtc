@@ -516,7 +516,11 @@ signals; the supervisor exits when all are done.
 waits up to
 .Fa timeout_ns
 for the supervisor to exit, then frees it
-.Pq \-1 waits forever, 0 polls once .
+.Po Dv XTC_FOREVER
+waits until it exits,
+.Dv XTC_NOWAIT
+tries once
+.Pc .
 It returns
 .Dv XTC_OK
 once the supervisor has exited and been freed; the pointer is then

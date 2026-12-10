@@ -99,7 +99,11 @@ within a fiber; off a loop, use
 .Fn xtc_future_wait
 is usable from a fiber or a plain OS thread and is bounded by
 .Fa timeout_ns
-.Pq negative waits forever, 0 polls .
+.Po Dv XTC_FOREVER
+waits for the result,
+.Dv XTC_NOWAIT
+tries once
+.Pc .
 On completion it writes
 .Fa out ,
 returns the status, and consumes the future; on wait-timeout it returns

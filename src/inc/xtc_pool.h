@@ -58,9 +58,9 @@ XTC_API void xtc_pool_destroy(xtc_pool_t *p);
 XTC_API int  xtc_pool_add(xtc_pool_t *p, void *resource);
 
 /* Check out a free resource into *out.  Blocks the calling fiber until
- * one is free or `timeout_ns` elapses (XTC_E_AGAIN).  timeout_ns == 0
- * means try-once (XTC_E_AGAIN immediately if none free); a negative
- * timeout blocks indefinitely. */
+ * one is free or the wait runs out (XTC_E_AGAIN).  timeout_ns:
+ * XTC_FOREVER waits until one is free, XTC_NOWAIT tries once, a positive
+ * value bounds the wait. */
 XTC_API int  xtc_pool_checkout(xtc_pool_t *p, int64_t timeout_ns, void **out);
 
 /* Return a previously checked-out resource, unblocking one waiter.

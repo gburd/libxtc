@@ -172,7 +172,12 @@ thread, say), until one of
 .Fa items Ns [0.. Ns Fa n )
 fires or
 .Fa timeout_ns
-passes (negative: no limit; 0: poll).
+runs out
+.Po Dv XTC_FOREVER :
+no limit;
+.Dv XTC_NOWAIT :
+try once
+.Pc .
 The timeout keeps its nanoseconds on Linux and FreeBSD
 .Pq Xr ppoll 2 .
 On illumos it sleeps to the next clock tick (1 ms by default), and

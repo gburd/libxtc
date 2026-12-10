@@ -239,8 +239,9 @@ XTC_API int  xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *sp
 
 /* Wait for the supervisor to actually exit, then free its handle.
  * Must be called from outside the supervisor's loop thread.
- * timeout_ns < 0 = forever, 0 = poll-once.  After a successful join
- * the handle is invalid. */
+ * timeout_ns: XTC_FOREVER waits until it exits, XTC_NOWAIT tries once,
+ * a positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * After a successful join the handle is invalid. */
 XTC_API int xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns);
 
 XTC_API int  xtc_sup_n_children(const xtc_supervisor_t *sup);

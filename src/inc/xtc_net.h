@@ -136,7 +136,7 @@ XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
                          const xtc_tcp_opts_t *opts, int *out_fd);
 
 /* xtc_net_dial, then wait for the connect to finish or for the absolute
- * deadline deadline_ns (xtc_clock_mono; < 0 = no deadline) to pass.  On
+ * deadline deadline_ns (an xtc_clock_mono time; negative: none) to pass.  On
  * a fiber it parks; off one the OS thread blocks in poll(2) (WSAPoll on
  * Windows).  XTC_OK with a connected fd in *out_fd; XTC_E_AGAIN when the
  * deadline passed first; the connect's own failure as XTC_E_SYS(errno),
@@ -249,7 +249,7 @@ XTC_API int xtc_dns_resolve(const char *hostname, int port,
                             char *out_addr, size_t out_addr_size);
 
 /* xtc_dns_resolve with the lookup bounded by the absolute deadline
- * deadline_ns (xtc_clock_mono; < 0 = no deadline, identical to
+ * deadline_ns (an xtc_clock_mono time; negative: none, identical to
  * xtc_dns_resolve).  XTC_E_AGAIN when the deadline passed before the
  * lookup finished, XTC_E_INVAL for a bad argument or a name that does
  * not resolve.  (2.5) */

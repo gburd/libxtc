@@ -228,13 +228,13 @@ and writes the count to
 .Pp
 .Fa timeout_ns
 is interpreted as:
-.Bl -tag -width "negative" -compact
-.It Sy 0
-Non-blocking; return immediately.
+.Bl -tag -width "XTC_FOREVER" -compact
+.It Dv XTC_NOWAIT
+Try once; return immediately.
 .It Sy positive
 Wait at most that many nanoseconds.
-.It Sy negative
-Wait indefinitely until at least one fd becomes ready or
+.It Dv XTC_FOREVER
+Wait until at least one fd becomes ready or
 .Fn xtc_io_wakeup
 is called.
 .El

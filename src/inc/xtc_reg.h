@@ -145,7 +145,8 @@ XTC_API int  xtc_reg_visit(xtc_reg_t *r, const char *name,
  * dead pid as not_pid (XTC_PID_NONE: any live holder).  The lookup is
  * exact; a miss is not retried by the caller.  From a proc it parks the
  * fiber (kill-safe); from a plain thread it blocks the thread.
- * timeout_ns: < 0 forever, 0 look once, > 0 bound.  Returns XTC_OK,
+ * timeout_ns: XTC_FOREVER waits for a holder, XTC_NOWAIT looks once, a
+ * positive value bounds the wait.  Returns XTC_OK,
  * XTC_E_AGAIN when the time ran out, XTC_E_INVAL for a NULL argument,
  * XTC_E_NOMEM / XTC_E_RESOURCE if the wait could not be set up,
  * XTC_E_STATE where it would wait on the simulator's own thread off a

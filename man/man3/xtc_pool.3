@@ -58,10 +58,12 @@ returns a free resource in
 blocking the calling fiber until one is free or
 .Fa timeout_ns
 elapses.
-.Fa timeout_ns
-of 0 tries once (returning
+.Dv XTC_NOWAIT
+tries once (returning
 .Dv XTC_E_AGAIN
-immediately if none is free); a negative value blocks indefinitely.
+immediately if none is free);
+.Dv XTC_FOREVER
+waits until one is free.
 .Fn xtc_pool_checkin
 returns a checked-out resource, waking one waiter.
 .Pp

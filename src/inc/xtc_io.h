@@ -164,11 +164,9 @@ XTC_API int          xtc_io_del_fd(xtc_io_t *io, int fd);
  *	Wait for events.  On return *n_out holds the number of events
  *	written (0..max).
  *
- *	timeout_ns:
- *		== 0  -> non-blocking
- *		>  0  -> wait at most that many nanoseconds
- *		<  0  -> wait indefinitely (until an fd becomes ready or
- *		         xtc_io_wakeup is called)
+ *	timeout_ns: XTC_FOREVER waits until an fd becomes ready or
+ *	xtc_io_wakeup is called, XTC_NOWAIT tries once, a positive value
+ *	bounds the wait.
  */
 XTC_API int          xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
                                  int64_t timeout_ns, int *n_out);

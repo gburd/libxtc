@@ -278,9 +278,11 @@ The quantum returned: 0 done, 1 rescheduled (yield), 2 parked.
 .It Sy loop-poll Ns Pq Fa loop , timeout_ns , nevents
 A blocking poll of the loop's I/O backend returned
 .Fa nevents
-events; \-1
+events;
 .Fa timeout_ns
-waits forever.
+is \-1
+.Pq Dv XTC_FOREVER
+for a wait with no bound.
 Non-blocking fairness polls are not reported.
 .It Sy io-dispatch Ns Pq Fa loop , fd , flags , task
 An I/O event was dispatched to the task waiting for it

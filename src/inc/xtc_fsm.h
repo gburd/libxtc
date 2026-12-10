@@ -172,8 +172,9 @@ XTC_API int       xtc_fsm_start(xtc_loop_t *loop,
  * thread, multiple times. */
 XTC_API int       xtc_fsm_stop(xtc_fsm_t *fsm);
 
-/* Wait for the machine to exit, then free its handle.  timeout_ns < 0
- * waits forever, 0 polls once.  On XTC_OK the handle is invalid; on
+/* Wait for the machine to exit, then free its handle.  timeout_ns:
+ * XTC_FOREVER waits until it exits, XTC_NOWAIT tries once, a positive
+ * value bounds the wait.  On XTC_OK the handle is invalid; on
  * XTC_E_AGAIN (timeout) it is left intact so the caller may join
  * again.  The start loop must outlive the join: do not finalize it
  * until xtc_fsm_join has returned XTC_OK. */

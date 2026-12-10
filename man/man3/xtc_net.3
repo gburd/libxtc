@@ -160,7 +160,7 @@ to a printable address string in
 .Fn xtc_dns_resolve_deadline
 is the same call with the lookup bounded by the absolute
 .Fa deadline_ns
-.Pq Xr xtc_clock_mono 3 ; negative = no deadline ,
+.Pq an Xr xtc_clock_mono 3 time; negative: none ,
 returning
 .Dv XTC_E_AGAIN
 when the deadline passes first.
@@ -257,7 +257,7 @@ client with a "connect within N seconds" requirement wants.
 .Fa deadline_ns
 is an absolute
 .Xr xtc_clock_mono 3
-time; a negative value means no deadline.
+time; negative: none.
 On a fiber the call parks, so the loop keeps running other work; off a
 fiber the OS thread blocks in
 .Xr poll 2

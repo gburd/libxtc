@@ -489,15 +489,15 @@ delivers the next message from the calling proc's mailbox in
 arrival order.  If the mailbox is empty,
 .Fa timeout_ns
 controls behaviour:
-.Bl -tag -width "timeout_ns < 0" -offset indent
-.It Fa timeout_ns < 0
-Block forever.
-.It Fa timeout_ns == 0
+.Bl -tag -width "XTC_FOREVER" -offset indent
+.It Dv XTC_FOREVER
+Wait until a message arrives.
+.It Dv XTC_NOWAIT
 Return
 .Dv XTC_E_AGAIN
 immediately if no message is queued.
-.It Fa timeout_ns > 0
-Block up to that many nanoseconds, then return
+.It positive
+Wait up to that many nanoseconds, then return
 .Dv XTC_E_AGAIN
 on timeout.
 .El
@@ -1279,10 +1279,13 @@ that waits for room instead of returning
 .Er XTC_E_AGAIN :
 from a process it parks the fiber, from a plain thread it blocks the
 thread.  The receiver's own takes wake it, not a timer.
-.Fa timeout_ns
-< 0 waits forever, 0 behaves as
+.Fa timeout_ns :
+.Dv XTC_FOREVER
+waits for room,
+.Dv XTC_NOWAIT
+behaves as
 .Fn xtc_send ,
-> 0 bounds the wait.  It returns
+a positive value bounds the wait.  It returns
 .Fn xtc_send Ns 's
 codes:
 .Er XTC_E_AGAIN

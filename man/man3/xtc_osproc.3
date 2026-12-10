@@ -105,7 +105,9 @@ if it is still running.
 .Fn xtc_osproc_wait
 parks the calling fiber until the child exits (or
 .Fa timeout_ns
-elapses; a negative value waits forever), then reaps it; it never
+runs out;
+.Dv XTC_FOREVER
+waits until it exits), then reaps it; it never
 blocks the loop thread.
 .Fn xtc_osproc_destroy
 closes the control socket, releases the handle, and best-effort reaps

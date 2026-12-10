@@ -163,10 +163,12 @@ XTC_API int  xtc_osproc_signal(const xtc_osproc_t *p, int sig);
 XTC_API int  xtc_osproc_try_wait(xtc_osproc_t *p, int *status);
 
 /* Cooperative wait: park the calling fiber until the child exits (or
- * timeout_ns elapses; < 0 = forever), reap it, and store the raw
- * waitpid status in *status.  Never blocks the loop thread.  Returns
- * XTC_OK (exited), XTC_E_AGAIN (timeout), or XTC_E_*.  Must be called
- * from a loop fiber (it parks); off a fiber it polls-and-sleeps.
+ * the wait runs out), reap it, and store the raw waitpid status in
+ * *status.  Never blocks the loop thread.  timeout_ns: XTC_FOREVER
+ * waits until the child exits, XTC_NOWAIT tries once, a positive value
+ * bounds the wait.  Returns XTC_OK (exited), XTC_E_AGAIN (the wait ran
+ * out), or XTC_E_*.  Must be called from a loop fiber (it parks); off
+ * a fiber it polls-and-sleeps.
  * PUBLIC: int  xtc_osproc_wait __P((xtc_osproc_t *, int *, int64_t)); */
 XTC_API int  xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns);
 

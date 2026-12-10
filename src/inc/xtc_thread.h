@@ -150,7 +150,8 @@ typedef struct xtc_wait_item {
 /*
  * xtc_thrd_wait --
  *	Wait on items[0..n): fds for readiness and notifies for a signal.
- *	timeout_ns < 0 waits forever, 0 polls; the timeout keeps its
+ *	timeout_ns: XTC_FOREVER waits until an item fires, XTC_NOWAIT
+ *	tries once, a positive value bounds the wait; the bound keeps its
  *	nanoseconds on Linux and FreeBSD (ppoll), is tick-grained (1 ms) on
  *	illumos, and rounds up to whole milliseconds elsewhere; it is real
  *	time even while a

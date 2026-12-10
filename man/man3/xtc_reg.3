@@ -248,8 +248,11 @@ lookup is exact: unlike
 it never reports a simulated transient miss.  From a process it parks
 the fiber, and a waiter that is killed is unlinked from the registry on
 the way out; from a plain thread it blocks the thread.
-.Fa timeout_ns
-< 0 waits forever, 0 looks once.  It returns
+.Fa timeout_ns :
+.Dv XTC_FOREVER
+waits for a holder,
+.Dv XTC_NOWAIT
+looks once.  It returns
 .Dv XTC_OK ,
 .Er XTC_E_AGAIN
 when the time ran out,

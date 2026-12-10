@@ -57,9 +57,10 @@ XTC_API void xtc_notify_destroy(xtc_notify_t *n);
  * Subsequent signals before a wait collapse into one. */
 XTC_API int  xtc_notify_signal(xtc_notify_t *n);
 
-/* Block (yield) the calling task until a signal arrives.  timeout_ns
- * < 0 = forever; 0 = non-blocking; > 0 = bounded.  Returns XTC_E_AGAIN
- * on timeout, XTC_OK on signal received. */
+/* Block (yield) the calling task until a signal arrives.  timeout_ns:
+ * XTC_FOREVER waits for the signal, XTC_NOWAIT tries once, a positive
+ * value bounds the wait.  Returns XTC_E_AGAIN when it runs out, XTC_OK
+ * on signal received. */
 XTC_API int  xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns);
 
 /*
@@ -224,8 +225,9 @@ typedef struct xtc_arwlock xtc_arwlock_t;
  * child fix, without wedging a cooperative loop.  Off a loop, waiters
  * block on a condvar.  FIFO fairness: an acquirer that finds a waiter
  * queued ahead queues too, so a read stream cannot starve a writer.
- * timeout_ns: <0 wait forever, 0 try, >0 deadline (XTC_E_AGAIN on
- * timeout).  Release with xtc_arwlock_unlock regardless of mode.
+ * timeout_ns: XTC_FOREVER waits until granted, XTC_NOWAIT tries once, a
+ * positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * Release with xtc_arwlock_unlock regardless of mode.
  *
  * PUBLIC: int  xtc_arwlock_create __P((xtc_arwlock_t **));
  * PUBLIC: void xtc_arwlock_destroy __P((xtc_arwlock_t *));
