@@ -554,7 +554,6 @@ static int
 __grp_wait_reaped(const struct grp_member *m, int64_t timeout_ns)
 {
 	int64_t start = 0, now = 0, slice = 50000;   /* 50us, backing off */
-	int on_fiber = !xtc_pid_is_none(xtc_self());
 
 	(void)__os_clock_mono(&start);
 	for (;;) {
@@ -563,10 +562,7 @@ __grp_wait_reaped(const struct grp_member *m, int64_t timeout_ns)
 		(void)__os_clock_mono(&now);
 		if (timeout_ns <= 0 || now - start >= timeout_ns)
 			return 0;
-		if (on_fiber)
-			(void)xtc_proc_sleep(slice);
-		else
-			(void)__os_sleep_ns(slice);
+		(void)__xtc_fiber_sleep(slice);
 		if (slice < 1000000)
 			slice *= 2;
 	}

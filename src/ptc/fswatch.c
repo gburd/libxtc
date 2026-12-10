@@ -341,18 +341,17 @@ fsw_drain(xtc_fs_watch_t *w)
 	return any;
 }
 
-/* Wait until the watch fd is readable: parked on a proc, poll(2) off
+/* Wait until the watch fd is readable: parked on a fiber, poll(2) off
  * one.  XTC_OK when readable, XTC_E_AGAIN on the timeout. */
 static int
 fsw_wait_fd(int fd, int64_t timeout_ns)
 {
 	struct pollfd pfd;
-	uint32_t rev = 0;
 	int rc, ms;
 
-	if (!xtc_pid_is_none(xtc_self()))
-		return xtc_proc_wait_fd(fd, XTC_IO_READABLE | XTC_WAIT_FD_ONLY,
-		    timeout_ns, &rev);
+	rc = __xtc_fiber_wait_fd(fd, XTC_IO_READABLE, timeout_ns);
+	if (rc != XTC_E_STATE)
+		return rc;
 	pfd.fd = fd;
 	pfd.events = POLLIN;
 	ms = timeout_ns < 0 ? -1 :
@@ -396,10 +395,7 @@ fsw_poll_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 		step = XTC_FS_WATCH_POLL_NS;
 		if (timeout_ns >= 0 && timeout_ns - waited < step)
 			step = timeout_ns - waited;
-		if (!xtc_pid_is_none(xtc_self()))
-			(void)xtc_proc_sleep(step);
-		else
-			(void)__os_sleep_ns(step); /* XTC_BLOCKING_OK: off a proc */
+		(void)__xtc_fiber_sleep(step);
 		waited += step;
 	}
 }

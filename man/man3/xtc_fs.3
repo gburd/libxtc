@@ -498,8 +498,8 @@ directory made again under the same name needs a new watch.
 It says that something changed, not what: every change since the last
 wait is one wake, so a burst of renames costs one wait, and the caller
 rescans the directory after each.
-On a proc it parks the fiber and the loop keeps running; off a proc it
-blocks the thread.
+On a fiber, a proc or a coroutine, it parks the fiber and the loop keeps
+running; off a fiber it blocks the thread.
 A kill ends a parked wait as it ends
 .Xr xtc_proc_wait_fd 3 .
 .Fn xtc_fs_watch_close

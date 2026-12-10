@@ -184,10 +184,12 @@ the backend asks for, until it completes or the absolute deadline
 .Fa deadline_ns
 .Pq Fn xtc_clock_mono ; negative: none
 passes.
-On a proc the fiber parks, mail-blind (queued messages stay queued);
-off a proc the thread blocks in
+On a fiber, a proc or a coroutine, the fiber parks, mail-blind (queued
+messages stay queued); off a fiber the thread blocks in
 .Xr poll 2
 .Pq POSIX; Dv XTC_E_NOSYS No on Windows .
+Through 2.7 a coroutine blocked its loop thread in
+.Xr poll 2 .
 It returns
 .Dv XTC_OK ,
 .Dv XTC_E_AGAIN

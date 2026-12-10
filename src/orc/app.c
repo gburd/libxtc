@@ -416,10 +416,7 @@ __wait_kids(xtc_app_t *a, int64_t deadline, int force)
 		(void)__os_clock_mono(&now);
 		if (pending == 0 || now >= deadline)
 			return;
-		if (!xtc_pid_is_none(xtc_self()))
-			(void)xtc_proc_sleep(1LL * 1000 * 1000);
-		else
-			(void)__os_sleep_ns(1LL * 1000 * 1000);
+		(void)__xtc_fiber_sleep(1LL * 1000 * 1000);
 	}
 }
 
@@ -518,10 +515,7 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	(void)__xtc_sup_abandon_wait(a->root);
 	for (i = 0; i < 50 && xtc_sup_alive(a->root); i++) {
 		/* Callable from a proc OR a plain thread (xtc_app.3). */
-		if (!xtc_pid_is_none(xtc_self()))
-			(void)xtc_proc_sleep(1LL * 1000 * 1000);
-		else
-			(void)__os_sleep_ns(1LL * 1000 * 1000);
+		(void)__xtc_fiber_sleep(1LL * 1000 * 1000);
 	}
 	/* A survivor on a BORROWED loop can still run (and read its slot)
 	 * after destroy; an owned loop/exec is freed with it. */

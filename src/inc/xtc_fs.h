@@ -193,8 +193,9 @@ XTC_API int xtc_fs_sync_dir(const char *path);
  *                       (< 0: no limit) passed first, XTC_E_NOTFOUND
  *                       once the directory was removed or renamed away
  *                       (every later wait too; open a new watch).  On a
- *                       proc it parks the fiber (a kill ends it as for
- *                       xtc_proc_wait_fd); off one it blocks the thread.
+ *                       fiber (a proc or a coroutine) it parks it (a
+ *                       kill ends a proc's wait as for xtc_proc_wait_fd);
+ *                       off one it blocks the thread.
  *   xtc_fs_watch_close  release it, from any proc or thread.  Not while
  *                       a wait on it is in flight.  A watch still open
  *                       when the proc that opened it exits or is killed

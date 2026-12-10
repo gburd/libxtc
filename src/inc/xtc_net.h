@@ -262,9 +262,10 @@ XTC_API int xtc_dns_resolve_deadline(const char *hostname, int port,
 /* ---- length-framed transport --------------------------------
  *
  * A 4-byte big-endian length prefix + payload.  On a non-blocking fd
- * these yield the calling fiber (via the loop) on partial I/O instead
- * of blocking, so many connections share one loop; off a loop they
- * fall back to poll(2).  Set the fd non-blocking (xtc_net_setnonblock)
+ * these yield the calling fiber, a proc or a coroutine, (via the loop)
+ * on partial I/O instead of blocking, so many connections share one
+ * loop; off a fiber they fall back to poll(2).  Through 2.7 a coroutine
+ * fell back to poll(2) too, and blocked its loop thread.  Set the fd non-blocking (xtc_net_setnonblock)
  * for the loop-friendly behaviour.
  *
  * xtc_net_recv_frame allocates the frame with the xtc allocator (free

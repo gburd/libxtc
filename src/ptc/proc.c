@@ -3629,10 +3629,7 @@ xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
 		/* The send was refused although there is room (the
 		 * simulator's spurious-full buggify, a partition): let time
 		 * pass rather than spin. */
-		if (__current_proc != NULL)
-			(void)xtc_proc_sleep(1000LL * 1000);
-		else
-			(void)__os_sleep_ns(1000LL * 1000);
+		(void)__xtc_fiber_sleep(1000LL * 1000);
 	}
 }
 
@@ -3982,7 +3979,7 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 {
 	struct xtc_proc *p;
 	int64_t start = 0, now = 0, slice = 50000;   /* 50us, backing off */
-	int status = XTC_KILL_TIMEOUT, rc, on_fiber;
+	int status = XTC_KILL_TIMEOUT, rc;
 	xtc_pid_t self_pid;
 	xtc_loop_t *self_loop;
 
@@ -4035,7 +4032,6 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 		return XTC_OK;
 	}
 
-	on_fiber = !xtc_pid_is_none(xtc_self());
 	(void)__os_clock_mono(&start);
 	for (;;) {
 		/* Gone => it observed the kill and unwound. */
@@ -4063,10 +4059,7 @@ __exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target, int reason,
 			status = XTC_KILL_TIMEOUT;
 			break;
 		}
-		if (on_fiber)
-			(void)xtc_proc_sleep(slice);
-		else
-			(void)__os_sleep_ns(slice);
+		(void)__xtc_fiber_sleep(slice);
 		if (slice < 1000000)
 			slice *= 2;
 	}
@@ -5423,6 +5416,120 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	if (revents == (uint32_t)XTC_WAIT_TIMEOUT)
 		return XTC_E_AGAIN;
 	return XTC_OK;
+}
+
+/* ---------- waits for any fiber: a proc or a coroutine ---------- */
+
+/*
+ * Park the calling coroutine (a fiber with no proc) until fd is ready
+ * for interest or timeout_ns passes (< 0: no limit).  The task-level
+ * half of xtc_proc_wait_fd: no mailbox, no kill, no wake to consume, so
+ * the only wake sources are the fd and the timer.  XTC_OK when the fd
+ * fired, XTC_E_AGAIN at the timeout, or the registration's error.
+ *
+ * Registers on the loop the coroutine runs on.  A coroutine is pinned
+ * (xtc_coro_spawn), so it resumes there; the claim on park_fd decides
+ * which of this cleanup and the dispatch removes the registration, and
+ * the removal goes through __xtc_io_defer_del_fd as xtc_proc_wait_fd's
+ * does.
+ */
+extern int __xtc_io_defer_del_fd(xtc_io_t *, int);
+
+static int
+__coro_wait_fd(xtc_task_t *t, int fd, uint32_t interest, int64_t timeout_ns)
+{
+	xtc_loop_t *wl = __xtc_current_loop != NULL ? __xtc_current_loop :
+	                                              t->loop;
+	uint32_t revents;
+	int64_t tok, now = 0;
+	int rc;
+
+	xtc_atomic_store_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+	/* The timer first: __xtc_task_park_on_timer_at refuses a task that
+	 * already has an fd park, and the fd is registered by hand below. */
+	if (timeout_ns >= 0) {
+		(void)__os_clock_mono(&now);
+		if ((rc = __xtc_task_park_on_timer_at(t, now + timeout_ns)) !=
+		    XTC_OK)
+			return rc;
+	}
+	if ((rc = xtc_io_reg_fd(wl->io, fd, interest, t)) != XTC_OK) {
+		__xtc_task_cancel_park_timer(t);
+		return __wait_fd_closed(fd) ? XTC_E_INVAL : rc;
+	}
+	xtc_atomic_store_ptr(&t->park_io, wl->io, xtc_mo_relaxed);
+	xtc_atomic_store_i64(&t->park_fd, __park_tok(t, fd), xtc_mo_release);
+	XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_FD, (uintptr_t)fd);
+	xtc_yield();
+	XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_FD, (uintptr_t)fd);
+	revents = xtc_atomic_exchange_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+	tok = xtc_atomic_exchange_i64(&t->park_fd, __PARK_TOK_NONE,
+	    xtc_mo_acq_rel);
+	xtc_atomic_store_ptr(&t->park_io, NULL, xtc_mo_relaxed);
+	if (tok != __PARK_TOK_NONE)
+		(void)__xtc_io_defer_del_fd(wl->io, __park_tok_fd(tok));
+	__xtc_task_cancel_park_timer(t);
+	if ((revents & XTC_IO_ERR) != 0 && __wait_fd_closed(fd))
+		return XTC_E_INVAL;
+	return revents == (uint32_t)XTC_WAIT_TIMEOUT ? XTC_E_AGAIN : XTC_OK;
+}
+
+/*
+ * Wait for fd on whatever fiber is running: a proc parks in
+ * xtc_proc_wait_fd (mail-blind), a coroutine parks its task.  XTC_OK
+ * when the fd may be ready (a proc's kill or xtc_proc_wake also ends
+ * the wait: re-check and retry), XTC_E_AGAIN at the timeout, the wait's
+ * error otherwise.  XTC_E_STATE off any fiber, where the caller blocks
+ * its own thread (poll(2)).  For the library's own fd waits, which
+ * through 2.7 asked for a pid and so made a coroutine poll(2) on its
+ * loop thread, stalling every other fiber there.
+ */
+int
+__xtc_fiber_wait_fd(int fd, uint32_t interest, int64_t timeout_ns)
+{
+	xtc_task_t *t = __xtc_current_task();
+	uint32_t rev = 0;
+
+	if (t == NULL)
+		return XTC_E_STATE;
+	if (__proc_reanchor(__current_proc) != NULL)
+		return xtc_proc_wait_fd(fd, interest | XTC_WAIT_FD_ONLY,
+		    timeout_ns, &rev);
+	return __coro_wait_fd(t, fd, interest, timeout_ns);
+}
+
+/*
+ * Sleep the caller for at least ns: a proc in xtc_proc_sleep, a
+ * coroutine parked on a timer, a plain thread in __os_sleep_ns.  For the
+ * library's poll loops that may run on any of the three; through 2.7
+ * they asked for a pid and slept the OS thread under a coroutine, and
+ * the ones that called xtc_proc_sleep unconditionally spun off a fiber.
+ */
+int
+__xtc_fiber_sleep(int64_t ns)
+{
+	xtc_task_t *t = __xtc_current_task();
+	int64_t now = 0, deadline;
+
+	if (__proc_reanchor(__current_proc) != NULL)
+		return xtc_proc_sleep(ns);
+	if (t == NULL)
+		return __os_sleep_ns(ns); /* XTC_BLOCKING_OK: off a fiber */
+	if (ns <= 0)
+		return XTC_OK;
+	(void)__os_clock_mono(&deadline);
+	deadline += ns;
+	for (;;) {
+		(void)__os_clock_mono(&now);
+		if (now >= deadline)
+			return XTC_OK;
+		__xtc_task_cancel_park_timer(t);
+		(void)__xtc_task_park_on_timer_at(t, deadline);
+		XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_SLEEP, 0);
+		xtc_yield();
+		XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_SLEEP, 0);
+		__xtc_task_cancel_park_timer(t);
+	}
 }
 
 /* ---------- exit / link / monitor ---------- */

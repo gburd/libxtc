@@ -27,6 +27,7 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_net.h"
+#include "xtc_async.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "os_alloc.h"
@@ -406,6 +407,75 @@ test_frame_with_mail(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- a coroutine's wait parks, it does not poll the loop thread ----
+ * Through 2.7 the net waits asked for a pid, so a coroutine (no pid)
+ * waited in poll(2) on the loop thread and nothing else on the loop
+ * ran.  A coroutine receives a frame that a second coroutine sends
+ * 100 ms later; a ticker coroutine counts its turns during the wait. */
+static int g_co_sv[2], g_co_in, g_co_done, g_co_ticks, g_co_ok;
+
+static intptr_t
+co_recv(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+	g_co_in = 1;
+	if (xtc_net_recv_frame(g_co_sv[1], &m, &n, 64,
+	        2LL * 1000000000) == XTC_OK && n == 2 &&
+	    memcmp(m, "hi", 2) == 0)
+		g_co_ok = 1;
+	g_co_in = 0;
+	g_co_done = 1;
+	if (m) __os_free(m);
+	return 0;
+}
+
+static intptr_t
+co_send(void *arg)
+{
+	int64_t until = xtc_clock_mono() + 100LL * 1000 * 1000;
+	(void)arg;
+	while (xtc_clock_mono() < until)
+		xtc_yield();
+	(void)xtc_net_send_frame(g_co_sv[0], "hi", 2);
+	return 0;
+}
+
+static intptr_t
+co_tick(void *arg)
+{
+	(void)arg;
+	while (!g_co_done) {
+		if (g_co_in)
+			g_co_ticks++;
+		xtc_yield();
+	}
+	return 0;
+}
+
+static MunitResult
+test_frame_coroutine(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	(void)p; (void)d;
+
+	g_co_in = g_co_done = g_co_ticks = g_co_ok = 0;
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, g_co_sv), ==, 0);
+	(void)xtc_net_setnonblock(g_co_sv[0]);
+	(void)xtc_net_setnonblock(g_co_sv[1]);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, co_recv, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, co_send, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, co_tick, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	xtc_net_close(g_co_sv[0]); xtc_net_close(g_co_sv[1]);
+	munit_assert_int(g_co_ok, ==, 1);
+	munit_assert_int(g_co_ticks, >, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/roundtrip", test_frame_roundtrip, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cap",       test_frame_cap,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -413,6 +483,7 @@ static MunitTest tests[] = {
 	{ "/framev",    test_frame_framev,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/one_segment", test_frame_one_segment, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/with_mail", test_frame_with_mail, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/coroutine", test_frame_coroutine, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

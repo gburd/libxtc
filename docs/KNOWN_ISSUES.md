@@ -6,6 +6,30 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
+
+The library's own fd waits and poll loops decided whether to park the
+caller by asking whether it had a pid, as `xtc_blocking_run` did.  A
+coroutine (`xtc_coro_spawn`, `xtc_exec_async`) is a fiber with no pid,
+so from a coroutine the `xtc_net_*` waits (`xtc_net_recv_frame`,
+`xtc_net_send_frame`, `xtc_net_dial_deadline` and the other partial-I/O
+waits), `xtc_tls_handshake_deadline`, and `xtc_fs_watch_wait` blocked
+the loop thread in poll(2), and `xtc_exit_pid_deadline`,
+`xtc_send_wait`'s retry, the arena-group reap wait, and the app drain
+waits slept the loop thread.  A 300 ms `xtc_net_recv_frame` wait from a
+coroutine gave another coroutine on the loop 0 turns; from a process,
+4,122,880.  The poll loops that called `xtc_proc_sleep` whatever the
+caller was spun on a plain thread instead, because it refuses one:
+`xtc_fsm_join` off a process burned a CPU for as long as it waited and
+returned a timed join at once, and `xtc_osproc_wait` off a fiber did
+the same (a child that ran 1 s cost 992 ms of CPU).
+
+A coroutine now parks on the fd, or on a timer, like a process, and a
+plain thread sleeps.  `test_net_frame` (`/m2/net_frame/coroutine`),
+`test_tls_server` (`/m18/tls_server/handshake_deadline`), `test_fsm`
+(`/m10.5/fsm/fsm_join_off_proc`), and `test_osproc`
+(`/m10/osproc/wait_off_fiber`) cover it.
+
 ## FIXED (main, 2.1.14): `xtc_xproc_send` returned success for messages the child then dropped
 
 The child side of an `xtc_xproc` channel runs a pump that reads each

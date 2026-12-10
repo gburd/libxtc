@@ -516,6 +516,26 @@ hsd_peer(void *arg)
     h->peer_ran = 1;
 }
 
+/* The coroutine forms: through 2.7 the wait asked for a pid, so a
+ * coroutine polled on the loop thread and the peer could not run. */
+static intptr_t
+hsd_coro(void *arg)
+{
+    hsd_fiber(arg);
+    return 0;
+}
+
+static intptr_t
+hsd_coro_peer(void *arg)
+{
+    struct hsd *h = arg;
+    while (h->took == 0) {
+        h->peer_ran++;
+        xtc_yield();
+    }
+    return 0;
+}
+
 static MunitResult
 test_server_handshake_deadline(const MunitParameter params[], void *data)
 {
@@ -588,6 +608,18 @@ test_server_handshake_deadline(const MunitParameter params[], void *data)
     munit_assert_int64(h.took, >=, 90LL * 1000 * 1000);
     munit_assert_int64(h.took, <, 2000LL * 1000 * 1000);
     munit_assert_int(h.peer_ran, ==, 1);
+    /* 3. The same from a coroutine: it parks, and the ticker runs. */
+    h.took = 0;
+    h.peer_ran = 0;
+    munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+    munit_assert_int(xtc_coro_spawn(loop, hsd_coro, &h, NULL), ==, XTC_OK);
+    munit_assert_int(xtc_coro_spawn(loop, hsd_coro_peer, &h, NULL), ==,
+                     XTC_OK);
+    munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+    xtc_loop_destroy(loop);
+    munit_assert_int(h.rc, ==, XTC_E_AGAIN);
+    munit_assert_int64(h.took, >=, 90LL * 1000 * 1000);
+    munit_assert_int(h.peer_ran, >, 1);
     /* Off a proc: poll(2), the same deadline. */
     munit_assert_int(xtc_tls_handshake_deadline(h.tls,
                      xtc_clock_mono() + 20 * 1000 * 1000), ==, XTC_E_AGAIN);

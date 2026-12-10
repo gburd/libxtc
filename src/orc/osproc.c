@@ -21,6 +21,8 @@
 #include <stdlib.h>     /* free: the user handler's reply (xtc_osproc_serve) */
 #include <string.h>
 
+#include "proc_int.h"   /* __xtc_fiber_wait_fd / __xtc_fiber_sleep: any caller */
+
 #if !defined(_WIN32)
 
 #include "xtc_proc.h"
@@ -34,7 +36,6 @@
 #include <signal.h>
 #include <pthread.h>   /* pthread_sigmask: reset the child's mask post-fork */
 #include <stdio.h>
-#include <time.h>
 #include <unistd.h>
 
 extern char **environ;   /* POSIX: the application declares it */
@@ -587,41 +588,33 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 			return rc;              /* exited (OK) or error */
 
 		if (p->pidfd >= 0) {
-			/* Park on the pidfd: readable once the child exits. */
-			uint32_t revents = 0;
-			int prc = xtc_proc_wait_fd(p->pidfd,
-			    XTC_IO_READABLE | XTC_WAIT_FD_ONLY, timeout_ns,
-			    &revents);
+			/* Park on the pidfd: readable once the child exits.
+			 * XTC_E_INVAL (another fiber already waits on this
+			 * pidfd: xtc_xproc_destroy's reap beside the shadow)
+			 * and XTC_E_STATE (not on a fiber) fall through to the
+			 * poll.  Until 2.8 that poll called xtc_proc_sleep,
+			 * which refuses a plain thread, so a wait off a fiber
+			 * spun and its timeout passed at once. */
+			int prc = __xtc_fiber_wait_fd(p->pidfd,
+			    XTC_IO_READABLE, timeout_ns);
 			if (prc == XTC_E_AGAIN)
 				return XTC_E_AGAIN; /* timeout */
-			/* Woken (or wait_fd unusable off a loop): reap below. */
-			if (prc != XTC_OK && prc != XTC_E_INVAL)
+			if (prc == XTC_OK)
+				continue;           /* woken: reap */
+			if (prc != XTC_E_INVAL && prc != XTC_E_STATE)
 				return prc;
-			if (prc == XTC_E_INVAL) {
-				/* Not on a loop fiber -- fall back to sleeping. */
-				if (timeout_ns >= 0 && waited >= timeout_ns)
-					return XTC_E_AGAIN;
-				(void)xtc_proc_sleep(slice);
-				waited += slice;
-			}
-			continue;
 		}
 
-		/* No pidfd: cooperative poll.  Sleep a slice (bounded by the
-		 * deadline) and retry; never blocks the loop thread. */
+		/* No pidfd, or not on a fiber: poll.  Sleep a slice (bounded
+		 * by the deadline) and retry; a fiber parks, so this never
+		 * blocks a loop thread. */
 		if (timeout_ns >= 0 && waited >= timeout_ns)
 			return XTC_E_AGAIN;
 		{
 			int64_t nap = slice;
 			if (timeout_ns >= 0 && timeout_ns - waited < nap)
 				nap = timeout_ns - waited;
-			if (xtc_proc_sleep(nap) != XTC_OK) {
-				/* Off a loop: a plain nanosleep equivalent. */
-				struct timespec ts;
-				ts.tv_sec  = (time_t)(nap / 1000000000LL);
-				ts.tv_nsec = (long)(nap % 1000000000LL);
-				(void)nanosleep(&ts, NULL);  /* XTC_BLOCKING_OK: off-loop fallback only */
-			}
+			(void)__xtc_fiber_sleep(nap);
 			waited += nap;
 		}
 	}
@@ -1165,9 +1158,8 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 		/* The registration could not be made: poll, sleeping a slice
 		 * bounded by the deadline, as the POSIX platforms without a
 		 * pidfd do. */
-		if (xtc_proc_sleep(left >= 0 && left < slice ? left : slice) !=
-		    XTC_OK)
-			Sleep(10);   /* off a loop: no fiber to park */
+		(void)__xtc_fiber_sleep(left >= 0 && left < slice ? left :
+		    slice);
 	}
 }
 
