@@ -154,6 +154,10 @@ Programs for the operational side of a server.
 - [observe]({{ '/examples/observe/' | relative_url }}) (34): a small
   service, instrumented: metrics families, an `xtc_tail` timeline of
   the slow request, and its `xtc_trace` causal chain.
+- [kvlog]({{ '/examples/kvlog/' | relative_url }}) (35): a crash-safe
+  key-value log, an injection test that stops it inside the
+  write-to-fsync window, and a deterministic simulation that crashes it
+  at seeded points and replays each seed.
 
 ## Reading suggestion
 
