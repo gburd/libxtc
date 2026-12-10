@@ -292,16 +292,30 @@ What a message send promises in this release:
 
 ### Which messages a full mailbox can refuse
 
-<!-- p174: updated by L-adm (admission classes USER and CONTROL) -->
+Every message has one of two admissions, chosen by what it is, never by
+the call site.  An application's own traffic is refused at the
+receiver's `mailbox_cap`; the sender decides what to do.  Every message
+the library sends on its own account, for a receiver that must get it,
+passes the cap, and its protocol bounds it instead.
 
-| Message | Refused at the cap? |
-|---|---|
-| `xtc_send`, `xtc_send_owned`, `xtc_send_owned_dtor`, `xtc_svr_cast` | yes, `XTC_E_AGAIN` |
-| `xtc_pg_send` | yes; a full member is skipped and not counted |
-| DOWN, link EXIT, ROOM, start acknowledgement | never refused |
-| svr, fsm, and sup replies | never refused |
-| the application drain request (`XTC_APP_SHUTDOWN_MSG`) | yes today; to be never |
-| frames into an xproc child's root | yes today; to be never |
+| Message | Bound | Refused at the cap? |
+|---|---|---|
+| `xtc_send`, `xtc_send_owned`, `xtc_send_owned_dtor` | the sender's | yes, `XTC_E_AGAIN` |
+| requests the library carries for a caller: `xtc_svr_call`, `xtc_svr_cast`, `xtc_fsm_call`, `xtc_fsm_cast`, `xtc_sup_add_child` | the caller's | yes, back to the caller |
+| `xtc_pg_send` | the caller's | yes; a full member is skipped and not counted |
+| frames an `xtc_xproc_send` relays | channel back-pressure | the relay waits for room |
+| DOWN, link EXIT | one per link or monitor | never |
+| ROOM notice | one per `xtc_send_notify` | never |
+| start acknowledgement | one per start | never |
+| svr, fsm, and add_child replies | one per call | never |
+| drain request (`XTC_APP_SHUTDOWN_MSG`) | one per child per shutdown | never |
+| svr, fsm, and sup stop kick | one per stop | never |
+| registry reaper enrolment | one per monitored entry | never |
+
+Only a dead receiver, or an allocation failure, loses a message the
+library sends on its own account.  The full rule is in
+[xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) under
+ADMISSION.
 
 `XTC_MSG_SYS` on a received message (`xtc_recv_match_ex`) means the
 library sent it: a DOWN, a link EXIT, a ROOM, or a start
@@ -326,11 +340,12 @@ acknowledgement.
 
 Tier S is stable, X experimental.
 
-<!-- p174: updated by L-umb (xtc.h becomes the umbrella) -->
+`xtc.h` includes `xtc_base.h` and every stable header; the experimental headers (tier X) are included only when the program defines `XTC_EXPERIMENTAL` before it, or by name.  Each module header still includes what it needs, so including one alone works.
 
 | Header | Tier | Page | Purpose |
 |---|---|---|---|
-| `xtc.h` | S | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | errors, version, allocation, clocks, environment, CPUs, and memory |
+| `xtc.h` | S | none | the umbrella: `xtc_base.h` and every stable header |
+| `xtc_base.h` | S | [xtc_free(3)]({{ '/reference/api/xtc_free/' | relative_url }}) | errors, version, allocation, clocks, environment, CPUs, and memory |
 | `xtc_export.h` | S | none | the export and deprecation macros |
 | `xtc_compiler.h` | S | [xtc_atomic(3)]({{ '/reference/api/xtc_atomic/' | relative_url }}) | compiler directives |
 | `xtc_atomic.h` | S | [xtc_atomic(3)]({{ '/reference/api/xtc_atomic/' | relative_url }}) | atomics on plain storage |
@@ -343,6 +358,7 @@ Tier S is stable, X experimental.
 | `xtc_preempt.h` | S | [xtc_preempt(3)]({{ '/reference/api/xtc_preempt/' | relative_url }}) | the cooperative preemption timer |
 | `xtc_preempt_involuntary.h` | X | [xtc_preempt_involuntary(3)]({{ '/reference/api/xtc_preempt_involuntary/' | relative_url }}) | preemption from a signal |
 | `xtc_proc.h` | S | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | procs, mailboxes, links, monitors |
+| `xtc_recovery.h` | S | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) | fault containment: the recovery frame, critical sections, at-exit hooks |
 | `xtc_pdict.h` | S | [xtc_pdict(3)]({{ '/reference/api/xtc_pdict/' | relative_url }}) | per-proc dictionary |
 | `xtc_sync.h` | S | [xtc_sync(3)]({{ '/reference/api/xtc_sync/' | relative_url }}) | notify, semaphore, mutex, reader-writer locks, barrier, gate, abort |
 | `xtc_lwlock.h` | S | [xtc_lwlock(3)]({{ '/reference/api/xtc_lwlock/' | relative_url }}) | lightweight shared/exclusive lock |
