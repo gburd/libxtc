@@ -17,8 +17,9 @@
  *	  "zero"       B and the DOWN take no latency at all (the path of a
  *	               migrated sender or a same-loop DOWN), so without the
  *	               pair rule they would be queued at once, ahead of A.
- *	INVARIANT: the receiver takes A, B, DOWN, in that order, and the
- *	run replays.
+ *	Each case runs twice: the receiver monitors the sender (a DOWN), or
+ *	links to it and traps exits (a link EXIT, 'E').
+ *	INVARIANT: the receiver takes A, B, then the DOWN or EXIT.
  */
 
 #ifndef _GNU_SOURCE
@@ -38,6 +39,7 @@
 #define MS (1000LL * 1000)
 
 static int64_t g_second_lat; /* B's and the DOWN's latency, ns */
+static int g_link;            /* link + trap_exit instead of a monitor */
 static char g_got[4];         /* 'A', 'B', 'D' in arrival order */
 static int g_n;
 static xtc_pid_t g_rx;          /* the receiver */
@@ -63,8 +65,13 @@ rx(void *arg)
 	int i;
 
 	g_rx = xtc_self();
-	if (xtc_proc_spawn_monitor(xtc_exec_loop(ex, 1), tx, NULL, NULL, &t,
-	        &ref) != XTC_OK)
+	if (g_link) {
+		(void)xtc_proc_trap_exit(1);
+		if (xtc_proc_spawn_link(xtc_exec_loop(ex, 1), tx, NULL, NULL,
+		        &t) != XTC_OK)
+			return;
+	} else if (xtc_proc_spawn_monitor(xtc_exec_loop(ex, 1), tx, NULL,
+	               NULL, &t, &ref) != XTC_OK)
 		return;
 	for (i = 0; i < 3; i++) {
 		void *m = NULL;
@@ -72,7 +79,8 @@ rx(void *arg)
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 		if (xtc_recv(&m, &sz, 100 * MS) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, sz, &di) == XTC_OK)
+		if (xtc_down_decode_ex(m, sz, &di) == XTC_OK ||
+		    (sz > 1 && *(char *)m == 'E'))
 			g_got[g_n++] = 'D';
 		else if (sz == 1)
 			g_got[g_n++] = *(char *)m;
@@ -115,14 +123,19 @@ main(void)
 
 	printf("== per-pair delivery order under the simulator ==\n");
 	for (s = 1; s <= 4; s++) {
-		fails += run_case("due first", 1 * US, s);
-		fails += run_case("zero", 0, s);
+		for (g_link = 0; g_link <= 1; g_link++) {
+			fails += run_case(g_link ? "due first, link" :
+			    "due first, monitor", 1 * US, s);
+			fails += run_case(g_link ? "zero, link" :
+			    "zero, monitor", 0, s);
+		}
 	}
 	if (fails != 0) {
-		printf("FAIL: %d of 8 runs out of order\n", fails);
+		printf("FAIL: %d of 16 runs out of order\n", fails);
 		return 1;
 	}
-	printf("OK: a pair's later message and its DOWN, due first or not "
-	    "delayed at all, arrived after the earlier message (8 runs)\n");
+	printf("OK: a pair's later message and its DOWN or link EXIT, due "
+	    "first or not delayed at all, arrived after the earlier message "
+	    "(16 runs)\n");
 	return 0;
 }

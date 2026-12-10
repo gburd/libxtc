@@ -1984,6 +1984,8 @@ __mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int control,
  * in-flight message in a list in send order (fly_head, under
  * mbox_lock), each node keyed by its sender (e->from: a DOWN or link
  * EXIT is sent from the dying proc's fiber, a reply from the server's).
+ * Plain threads that never called xtc_thread_register all send as
+ * XTC_PID_NONE and so share one order, which the contract allows.
  * A due event only marks its own node RIPE, then delivers the pair's
  * ripe prefix: the pair's nodes from the oldest on, up to its first node
  * not yet due.  Message j of a pair therefore lands at the max of the
@@ -7625,6 +7627,11 @@ __notify_links_and_monitors(struct xtc_proc *p)
 	}
 
 	/*
+	 * NB: every EXIT and DOWN below must be sent while __current_proc is
+	 * still p, so its sender (e->from) is p and the simulator's net
+	 * latency queues it behind p's in-flight messages to that peer
+	 * (__mbox_defer; DELIVERY rule 2 in xtc_proc.h).
+	 *
 	 * Link semantics (BEAM): a peer that traps exits gets the 'E'
 	 * message for every exit, normal or not.  A peer that does not trap
 	 * is KILLED with the same reason when this exit is non-normal, and
