@@ -48,7 +48,10 @@ import os
 import re
 import sys
 
-import gen_api_index as idx
+# The census imports its method from gen_api_index.py; keep the import
+# from leaving a __pycache__ in the source tree (make check runs this).
+sys.dont_write_bytecode = True
+import gen_api_index as idx  # noqa: E402
 
 ALLOW = os.path.join(idx.ROOT, "test", "dist", "example_reach_allow.txt")
 TAG = "  [example-reach]"
