@@ -1602,9 +1602,12 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 	 * supervisor's loop resolved loop_id 0 to ITS loop, not ours. */
 	a.reply_loop = __xtc_proc_self_loop(&a.reply);
 	a.tag = xtc_atomic_fetch_add_u32(&tagctr, 1, xtc_mo_relaxed) + 1;
-	if (__xtc_send_on(sup->loop, __sup_pid_load(sup), &a, sizeof a)
-	    != XTC_OK)
-		return XTC_E_INTERNAL;
+	/* XTC_USER_SEND_OK: the caller's own request; a full supervisor
+	 * mailbox is its XTC_E_AGAIN, a supervisor that has exited its
+	 * XTC_E_INVAL. */
+	if ((rc = __xtc_send_on(sup->loop, __sup_pid_load(sup), &a,
+	        sizeof a)) != XTC_OK)
+		return rc;
 
 	(void)__os_clock_mono(&deadline);
 	deadline += 5LL * 1000 * 1000 * 1000;
@@ -1633,16 +1636,19 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 int
 xtc_sup_stop(xtc_supervisor_t *sup)
 {
+	uint8_t kick = 'X';
 	if (sup == NULL) return XTC_E_INVAL;
-	xtc_atomic_store_i32(&sup->stop_requested, 1, xtc_mo_release);
-	/* Send a one-byte kick so the supervisor wakes from its 100ms
-	 * recv-poll and observes stop_requested. */
-	{
-		uint8_t kick = 'X';
-		/* Owner-qualified: off-loop, a pid-only send landed on the
-		 * first standalone loop with an equal pid (stray message). */
-		(void)__xtc_send_on(sup->loop, __sup_pid_load(sup), &kick, 1);
-	}
+	/* A one-byte kick so the supervisor wakes from its 100ms recv poll
+	 * and observes stop_requested.  Owner-qualified: off-loop, a
+	 * pid-only send landed on the first standalone loop with an equal
+	 * pid (stray message).  XTC_CONTROL_BOUND: one per stop (only the
+	 * first request kicks; a supervisor that set the flag itself is
+	 * already stopping), so a supervisor at its cap still wakes now; a
+	 * supervisor gone already has nothing to wake. */
+	if (xtc_atomic_exchange_i32(&sup->stop_requested, 1,
+	        xtc_mo_acq_rel) == 0)
+		(void)__xtc_send_control(sup->loop, __sup_pid_load(sup),
+		    &kick, 1, NULL, 0);
 	return XTC_OK;
 }
 

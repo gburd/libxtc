@@ -3447,6 +3447,7 @@ int
 xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
     void (*dtor)(void *buf, void *ud), void *ud)
 {
+	/* XTC_USER_SEND_OK: the public send itself. */
 	return __xtc_send_cast_dtor(to, buf, size, dtor, ud, 0);
 }
 

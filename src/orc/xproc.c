@@ -165,7 +165,10 @@ __xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
 {
 	int rc;
 
+	/* A relay forwards the other side's own messages, so they keep
+	 * USER admission: the channel's back-pressure bounds them. */
 	if (fd >= 0) {
+		/* XTC_USER_SEND_OK: forwarded, offered once (above). */
 		rc = __xtc_send_owned_fd(to, *frame, flen, fd, fd_sock);
 		if (rc == XTC_OK)
 			*frame = NULL;
@@ -175,8 +178,10 @@ __xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
 	}
 	if (*frame == NULL || flen == 0)
 		return XTC_OK;        /* nothing to deliver */
+	/* XTC_USER_SEND_OK: forwarded, waits for room. */
 	if (wait)
 		return xtc_send_wait(to, *frame, flen, -1);
+	/* XTC_USER_SEND_OK: forwarded; a refusal is the caller's. */
 	if ((rc = xtc_send_owned(to, *frame, flen)) == XTC_OK)
 		*frame = NULL;
 	return rc;
@@ -2547,7 +2552,8 @@ win_reader_thread(LPVOID a)
 			continue;
 		}
 		/* Deliver to the root proc (cross-thread; wakes its loop),
-		 * moving the frame rather than copying it. */
+		 * moving the frame rather than copying it.  XTC_USER_SEND_OK:
+		 * the parent's own message, forwarded. */
 		if (xtc_send_owned(r->root, buf, len) != XTC_OK)
 			__os_free(buf);
 	}

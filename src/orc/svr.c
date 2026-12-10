@@ -619,12 +619,15 @@ xtc_svr_child_main(void *arg)
 int
 xtc_svr_stop(xtc_svr_t *s)
 {
+	uint8_t kick = 'S';
 	if (s == NULL) return XTC_E_INVAL;
-	xtc_atomic_store_i32(&s->stop_requested, 1, xtc_mo_release);
-	{
-		uint8_t kick = 'S';
-		(void)xtc_send(xtc_atomic_pid_load(&s->pid), &kick, 1);
-	}
+	/* XTC_CONTROL_BOUND: one per stop (only the first request kicks),
+	 * so a server at its cap still wakes from its recv poll now; a
+	 * server gone already has nothing to wake. */
+	if (xtc_atomic_exchange_i32(&s->stop_requested, 1, xtc_mo_acq_rel) ==
+	    0)
+		(void)__xtc_send_control(NULL, xtc_atomic_pid_load(&s->pid),
+		    &kick, 1, NULL, 0);
 	return XTC_OK;
 }
 
@@ -763,7 +766,9 @@ __svr_call(xtc_pid_t target, const void *req, size_t req_size,
 			__os_free(buf);
 			return rc;
 		}
-		/* Move the frame (no second copy); ours again on error. */
+		/* Move the frame (no second copy); ours again on error.
+		 * XTC_USER_SEND_OK: the caller's own request; a refusal is
+		 * its XTC_E_AGAIN. */
 		rc = xtc_send_owned(target, buf, msg_size);
 		if (rc == XTC_OK)
 			rc = __recv_reply_for_tag(tag, mref, target, out_reply,
@@ -799,6 +804,8 @@ __svr_call(xtc_pid_t target, const void *req, size_t req_size,
 	buf[1] = 's';
 	memcpy(buf + 2, &slot.id, 8);
 	if (req_size > 0) memcpy(buf + 10, req, req_size);
+	/* XTC_USER_SEND_OK: the caller's own request; a refusal is its
+	 * XTC_E_AGAIN. */
 	rc = xtc_send_owned(target, buf, msg_size);
 	if (rc != XTC_OK)
 		__os_free(buf);
@@ -853,6 +860,8 @@ xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size)
 	if (__os_malloc(size + 1, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
 	buf[0] = 'X';
 	if (size > 0) memcpy(buf + 1, msg, size);
+	/* XTC_USER_SEND_OK: the caller's own cast; a refusal is its
+	 * XTC_E_AGAIN. */
 	rc = xtc_send_owned(target, buf, size + 1);
 	if (rc != XTC_OK)
 		__os_free(buf);
@@ -873,6 +882,7 @@ int
 xtc_svr_cast_dtor(xtc_pid_t target, void *msg, size_t size,
     void (*dtor)(void *msg, void *ud), void *ud)
 {
+	/* XTC_USER_SEND_OK: the caller's own cast, refused as its send. */
 	return __xtc_send_cast_dtor(target, msg, size, dtor, ud, 1);
 }
 

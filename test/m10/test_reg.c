@@ -330,15 +330,17 @@ test_reg_crash_aware(const MunitParameter p[], void *d)
 /*
  * PLAN 19.27.12: a MONITORED registration must never be left without
  * monitoring.  The reaper's mailbox is capped at 1 and the reaper is not
- * scheduled until we yield, so every enrollment after the first cannot be
- * delivered.  The fixed contract: xtc_reg_put either establishes
- * coverage and returns XTC_OK, or rolls the name back and returns an
- * error.  So after every worker has died, NO name may remain whose
- * register_mon call returned XTC_OK -- and no name at all may remain for a
- * call that failed.
+ * scheduled until we yield, so every enrollment after the first finds it
+ * full.  The contract: xtc_reg_put either establishes coverage and
+ * returns XTC_OK, or rolls the name back and returns an error.  So after
+ * every worker has died, NO name may remain whose put returned XTC_OK,
+ * and no name at all may remain for a call that failed.
  *
- * Fails on the unfixed library: all three calls return XTC_OK and two
- * names outlive their pids.
+ * Since 2.8 an enrollment is a library message with CONTROL admission
+ * (src/inc/proc_int.h), so the full mailbox refuses none of them: all
+ * three puts succeed and all three names go with their pids.  Through
+ * 2.7 the second and third were refused (and rolled back); before 1.50
+ * they returned XTC_OK and two names outlived their pids.
  */
 static xtc_reg_t *g_rm_reg;
 static int g_rm_rc[3], g_rm_stale_ok, g_rm_present_failed, g_rm_failed;
@@ -395,9 +397,8 @@ test_reg_mon_no_silent_loss(const MunitParameter p[], void *d)
 	xtc_loop_destroy(l);
 	xtc_reg_destroy(g_rm_reg);
 
-	/* The scenario must actually overflow enrollment -- otherwise the
-	 * no-stale property below would pass vacuously. */
-	munit_assert_int(g_rm_failed, >=, 1);
+	/* The reaper's cap refused no enrollment. */
+	munit_assert_int(g_rm_failed, ==, 0);
 	/* The property: nothing registered "successfully" outlives its pid,
 	 * and a failed registration leaves nothing behind. */
 	munit_assert_int(g_rm_stale_ok, ==, 0);

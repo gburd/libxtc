@@ -150,12 +150,22 @@ one_call(int op, long v)
 		s.name = "kid";
 		s.fn = sup_kid;
 		s.policy = XTC_RESTART_TEMPORARY;
-		while ((rc = xtc_sup_add_child(g_sup, &s, &pid)) ==
-		    XTC_E_INTERNAL)
+		/* A refused request and a lost reply are both XTC_E_AGAIN;
+		 * the refusal comes back at once, the lost reply only after
+		 * the 5 s reply wait. */
+		for (;;) {
+			int64_t t0 = xtc_clock_mono(), t1;
+
+			rc = xtc_sup_add_child(g_sup, &s, &pid);
+			t1 = xtc_clock_mono();
+			if (rc != XTC_E_AGAIN)
+				break;
+			if (t1 - t0 >= 5000 * MS) {
+				g_sup_lost++;
+				break;
+			}
 			xtc_yield();
-		/* Its reply wait is 5 s: a lost reply reads as AGAIN. */
-		if (rc == XTC_E_AGAIN)
-			g_sup_lost++;
+		}
 		break;
 	}
 	if (rc == XTC_OK)

@@ -99,14 +99,18 @@ pg_send(xtc_reg_t *reg, const char *group, const void *msg, size_t size,
 		 * buffer stays the caller's (and the previous members
 		 * already have their copies). */
 		if (owned != NULL && i == c.n - 1) {
+			/* XTC_USER_SEND_OK: the caller's message, forwarded;
+			 * a refused member is not counted in the result. */
 			if (xtc_send_owned(c.pids[i], owned, size) == XTC_OK) {
 				*taken = 1;
 				sent++;
 			}
-		} else if (xtc_send(c.pids[i], msg, size) == XTC_OK) {
-			sent++;
+			continue;
 		}
-		/* a dead member's send fails harmlessly; skip it */
+		/* XTC_USER_SEND_OK: as above, a copy for each member. */
+		if (xtc_send(c.pids[i], msg, size) == XTC_OK)
+			sent++;
+		/* a dead or full member's send fails; skip it */
 	}
 	if (c.pids != NULL)
 		__os_free(c.pids);

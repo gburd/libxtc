@@ -578,6 +578,8 @@ __drain_request(void)
 	armed = g_sig_app != NULL;
 	if (armed) {
 		xtc_atomic_store_i32(&g_sig_req, 1, xtc_mo_release);
+		/* XTC_USER_SEND_OK: g_sig_req carries the request; a refused
+		 * byte only leaves the watcher to its 50 ms poll. */
 		(void)xtc_send(g_sig_watcher, "", 1);
 	}
 	(void)pthread_mutex_unlock(&g_sig_lock);

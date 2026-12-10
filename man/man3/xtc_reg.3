@@ -163,8 +163,9 @@ also drops the entry when
 goes DOWN.
 It needs a running reaper; with none it is a plain put.
 When a reaper IS running, the put either establishes monitoring or
-fails: if the enrollment cannot be delivered to the reaper (its mailbox
-is bounded and may be full) the entry is rolled back and the call
+fails: if the enrollment cannot be delivered to the reaper (it exited
+meanwhile, or memory ran out; since 2.8 a full reaper mailbox does not
+refuse it) the entry is rolled back and the call
 returns
 .Dv XTC_E_AGAIN
 .Pq or Dv XTC_E_RESOURCE ,

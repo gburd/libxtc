@@ -113,8 +113,10 @@ XTC_API int  xtc_reg_members(xtc_reg_t *r, const char *key,
  *                      no-op that keeps the first value
  *   XTC_REG_MONITOR    also drop the entry when pid goes DOWN (needs the
  *                      reaper; with none running it is a plain put).  If
- *                      the enrollment cannot reach the reaper the entry
- *                      is rolled back (XTC_E_AGAIN or XTC_E_RESOURCE).
+ *                      the enrollment cannot reach the reaper (it exited
+ *                      meanwhile, or memory ran out; a full reaper
+ *                      mailbox does not refuse it) the entry is rolled
+ *                      back (XTC_E_AGAIN or XTC_E_RESOURCE).
  *
  * xtc_reg_visit calls fn(pid, value, user) for each entry under `name`
  * WITH THE REGISTRY LOCK HELD.  Remove an entry (xtc_reg_del,

@@ -231,7 +231,9 @@ XTC_API int  xtc_sup_stop(xtc_supervisor_t *sup);
  * demand).  Routed through the supervisor proc so it owns the
  * monitor; returns the new child's pid.  Must be called from within a
  * proc (it awaits the supervisor's reply).  Keep spec->name alive for
- * the child's lifetime. */
+ * the child's lifetime.  XTC_E_AGAIN when the supervisor's mailbox is
+ * full (the request was not queued: retry) or no reply came within 5
+ * s; through 2.7 a full mailbox returned XTC_E_INTERNAL. */
 XTC_API int  xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
                                xtc_pid_t *out_pid);
 

@@ -434,9 +434,14 @@ xtc_fsm_stop(xtc_fsm_t *fsm)
 {
 	uint8_t kick = 'S';
 	if (fsm == NULL) return XTC_E_INVAL;
-	xtc_atomic_store_i32(&fsm->stop_requested, 1, xtc_mo_release);
-	if (!xtc_pid_is_none(fsm->pid))
-		(void)__xtc_send_on(fsm->loop, fsm->pid, &kick, 1);
+	/* XTC_CONTROL_BOUND: one per stop (only the first request kicks),
+	 * so a machine at its cap still wakes from its recv poll now; a
+	 * machine gone already has nothing to wake. */
+	if (xtc_atomic_exchange_i32(&fsm->stop_requested, 1,
+	        xtc_mo_acq_rel) == 0 &&
+	    !xtc_pid_is_none(fsm->pid))
+		(void)__xtc_send_control(fsm->loop, fsm->pid, &kick, 1, NULL,
+		    0);
 	return XTC_OK;
 }
 
@@ -486,6 +491,8 @@ xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len)
 	if (__os_malloc(len + 1, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
 	buf[0] = 'E';
 	if (len > 0) memcpy(buf + 1, ev, len);
+	/* XTC_USER_SEND_OK: the caller's own event; a refusal is its
+	 * XTC_E_AGAIN. */
 	rc = xtc_send_owned(target, buf, len + 1);   /* moved, not copied */
 	if (rc != XTC_OK)
 		__os_free(buf);
@@ -551,6 +558,8 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 		__os_free(buf);
 		return rc;
 	}
+	/* XTC_USER_SEND_OK: the caller's own request; a refusal is its
+	 * XTC_E_AGAIN. */
 	rc = xtc_send_owned(target, buf, msg_size);
 	if (rc != XTC_OK) {
 		__os_free(buf);

@@ -371,6 +371,10 @@ shard_wake(xtc_tnt_shard_t *sh)
 		/* Record the wake so a park racing this write does not lose
 		 * it, then wake a currently-parked shard via its mailbox. */
 		xtc_atomic_store_i32(&sh->pending_wake, 1, xtc_mo_seq_cst);
+		/* XTC_USER_SEND_OK: pending_wake carries the wake; a refused
+		 * byte only leaves the shard to its 50 ms poll, and the cap
+		 * bounds the bytes a shard that re-ticks on pending_wake
+		 * never takes. */
 		if (sh->self_pid.gen != 0)
 			(void)xtc_send(sh->self_pid, &b, 1);
 		return;
