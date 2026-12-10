@@ -533,6 +533,29 @@ any minor.  Nothing was deprecated in 2.0 or 2.1; 2.2 deprecates the
 names in the rename map, and 2.8 deprecates `xtc_exit_pid_deadline`
 (its replacement is `xtc_exit_pid_timeout`), all removed in 3.0.
 
+## Conventions (ENFORCED for new names)
+
+A name added from 2.8 on follows the API conventions; old names are
+brought in line by a rename with a deprecated bridge (above).  The
+parts a consumer relies on:
+
+- Every declaration says where it may be called with an `@context`
+  tag (ANY, THREAD, LOOP, FIBER, PROC or HANDLER), and every man page
+  has a CONTEXT section listing them; `xtc(7)` defines the tags.
+- A wait takes a relative `timeout_ns`: `XTC_FOREVER` waits,
+  `XTC_NOWAIT` tries once, a positive value bounds the wait.  An
+  absolute time is a `deadline_ns` on `xtc_clock_mono`, taken only by
+  a function named `_deadline`.
+- A new call returns `XTC_E_TIMEDOUT` when its wait runs out and
+  `XTC_E_CLOSED` for a closed object; the older calls keep
+  `XTC_E_AGAIN`, and `xtc_err_is_timeout` accepts both.  The wrong
+  state or calling context is `XTC_E_STATE`.
+- A callback type is a typedef ending in `_fn`, and options are a
+  size-first `xtc_*_opts_t` with an `XTC_*_OPTS_INIT`.
+
+`test/dist/test_context_tags.sh` and `test/dist/test_api_conventions.sh`
+check the mechanical rules in `make check`.
+
 ## No capability query API
 
 Applications sometimes want to ask the library what it can do rather
