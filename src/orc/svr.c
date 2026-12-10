@@ -21,7 +21,7 @@
  *	The magic keeps an ordinary application message from being taken
  *	as a reply; the 64-bit tag is never reused.  The header TRAILS the
  *	payload so the caller is handed the received block itself (frame
- *	moved with __xtc_send_reply_owned, header dropped by just the size): a
+ *	moved with __xtc_send_control, header dropped by just the size): a
  *	reply crosses with one copy, the server's into the frame.
  *
  *	For a cast:
@@ -963,7 +963,15 @@ xtc_svr_reply(xtc_svr_call_t *call, const void *reply, size_t size)
 		if (size > 0) memcpy(buf, reply, size);
 		memcpy(buf + size, &call->reply_tag, 8);
 		memcpy(buf + size + 8, SVR_REPLY_MAGIC, 8);
-		rc = __xtc_send_reply_owned(call->reply_pid, buf, msg_size);
+#if XTC_DST_BUG(XTC_DST_BUG_REPLYCAP)
+		/* XTC_USER_SEND_OK: planted bug 229, the reply capped again. */
+		rc = xtc_send_owned(call->reply_pid, buf, msg_size);
+#else
+		/* XTC_CONTROL_BOUND: one per call; the caller waits for one
+		 * at a time and drops a stale tag's reply as it waits. */
+		rc = __xtc_send_control(NULL, call->reply_pid, buf, msg_size,
+		    buf, 0);
+#endif
 		if (rc != XTC_OK)
 			__os_free(buf);
 	}

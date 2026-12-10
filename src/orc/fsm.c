@@ -26,6 +26,7 @@
 #include "proc_int.h"      /* owner-qualified lookup/send for join/stop */
 #include "loop_int.h"      /* __xtc_loop_may_wait: wait_init */
 #include "sim_int.h"       /* __xtc_sim_active: the reply-vs-DOWN window */
+#include "xtc_dst_inject.h" /* planted bug 229: the reply capped */
 
 #include <stdint.h>
 #include <string.h>
@@ -646,7 +647,14 @@ xtc_fsm_reply(xtc_fsm_call_t *call, const void *reply, size_t size)
 	if (size > 0) memcpy(buf, reply, size);
 	memcpy(buf + size, &call->reply_tag, 4);   /* trailer: see fsm_call */
 	memcpy(buf + size + 4, FSM_REPLY_MAGIC, sizeof FSM_REPLY_MAGIC);
-	rc = __xtc_send_reply_owned(call->reply_pid, buf, msg_size);
+#if XTC_DST_BUG(XTC_DST_BUG_REPLYCAP)
+	/* XTC_USER_SEND_OK: planted bug 229, the reply capped again. */
+	rc = xtc_send_owned(call->reply_pid, buf, msg_size);
+#else
+	/* XTC_CONTROL_BOUND: one per call; the caller waits for one at a
+	 * time and drops a stale tag's reply as it waits. */
+	rc = __xtc_send_control(NULL, call->reply_pid, buf, msg_size, buf, 0);
+#endif
 	if (rc != XTC_OK)
 		__os_free(buf);
 	call->replied = 1;

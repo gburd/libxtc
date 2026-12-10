@@ -1708,7 +1708,7 @@ __room_unlink_locked(struct xtc_proc *p, struct room_waiter *w)
 
 struct env_fd;
 static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *,
-    int, struct mon_entry *, const struct env_fd *);
+    unsigned, struct mon_entry *, const struct env_fd *);
 
 /*
  * Wake the senders waiting on p's mailbox: all of them when the proc
@@ -1760,9 +1760,10 @@ __room_fire(struct xtc_proc *p, int gone)
 		rm.ref = w->ref;
 		rm.pid = p->pid;
 		rm.gone = (uint8_t)w->gone;
-		/* sys: bypasses the CALLER's cap (it asked for this). */
-		(void)__send_ex(NULL, w->from, &rm, sizeof rm, NULL, 1, NULL,
-		    NULL);
+		/* XTC_CONTROL_BOUND: one per xtc_send_notify the caller
+		 * made; it bypasses the caller's own cap (it asked). */
+		(void)__xtc_send_control(NULL, w->from, &rm, sizeof rm, NULL,
+		    XTC_SEND_F_SYS);
 		__os_free(w);
 	}
 }
@@ -1798,21 +1799,23 @@ __mbox_pop_locked(struct xtc_proc *p)
 
 /*
  * Whether p's mailbox refuses a message now: the proc is dead, or the
- * message is not a sys one and the mailbox is full (queued, saved and in
- * flight count against the cap), or the simulator's spurious-full
+ * message has USER admission and the mailbox is full (queued, saved and
+ * in flight count against the cap), or the simulator's spurious-full
  * buggify fires.  Called with p->mbox_lock held.
  */
 XTC_HOT
 static int
-__mbox_refuses_locked(struct xtc_proc *p, int sys)
+__mbox_refuses_locked(struct xtc_proc *p, int control)
 {
 	if (!xtc_atomic_load_i32(&p->alive, xtc_mo_relaxed))
 		return 1;
-	/* sys: a DOWN / link EXIT.  It bypasses mailbox_cap (and the
-	 * spurious-full buggify): those signals are bounded by the number of
-	 * links and monitors, not by traffic, and dropping one leaves a
-	 * supervisor waiting forever for a death it asked to observe. */
-	if (sys)
+	/* control: a message the library sends a receiver that must get it
+	 * (a DOWN, a reply, a stop kick: see __xtc_send_control).  It
+	 * bypasses mailbox_cap (and the spurious-full buggify): those
+	 * messages are bounded by protocol, not by traffic, and dropping one
+	 * leaves a supervisor waiting forever for a death it asked to
+	 * observe, or a caller for its reply. */
+	if (control)
 		return 0;
 	if (p->mbox_cap > 0 &&
 	    p->mbox_n + p->mbox_inflight +
@@ -1835,10 +1838,10 @@ __mbox_refuses_locked(struct xtc_proc *p, int sys)
  * refused e is then handed back (__env_reject: an owned buffer returns
  * to its caller).  queued == NULL: a deferred delivery (the simulator's
  * net latency) that __mbox_deliver admitted when it was sent, holding a
- * slot in mbox_inflight unless it is sys; it is queued unless the proc
- * died meanwhile, and a dropped e is the library's to free. */
+ * slot in mbox_inflight unless it is control; it is queued unless the
+ * proc died meanwhile, and a dropped e is the library's to free. */
 static int
-__mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int sys,
+__mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int control,
     int *queued, struct mon_entry *mon)
 {
 	int armed, refused, rc = XTC_OK;
@@ -1847,7 +1850,7 @@ __mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int sys,
 	xtc_waker_t wk = { 0 };
 	(void) __proc_mtx_lock(&p->mbox_lock);
 #if !XTC_DST_BUG(XTC_DST_BUG_SIM_DROP_LATE)
-	if (queued == NULL && !sys)
+	if (queued == NULL && !control)
 		p->mbox_inflight--;
 #endif
 	/* A monitor's DOWN (mon is the watcher's entry): dropped if the
@@ -1873,7 +1876,7 @@ __mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int sys,
 		refused = !xtc_atomic_load_i32(&p->alive, xtc_mo_relaxed);
 	else
 #endif
-		refused = __mbox_refuses_locked(p, sys);
+		refused = __mbox_refuses_locked(p, control);
 	if (refused) {
 		p->mbox_drop_total++;
 		(void) __proc_mtx_unlock(&p->mbox_lock);
@@ -1959,7 +1962,7 @@ __mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int sys,
 struct __mbox_deferred {
 	xtc_pid_t pid;
 	struct envelope *e;
-	int sys;
+	int control;
 	struct mon_entry *mon; /* a DOWN's watcher entry; holds a ref */
 };
 
@@ -1973,7 +1976,7 @@ __mbox_deferred_run(void *arg)
 	struct __mbox_deferred *d = arg;
 	struct xtc_proc *p = __resolve(d->pid, NULL);
 	if (p != NULL) {
-		(void)__mbox_deliver_locked(p, d->e, d->sys, NULL, d->mon);
+		(void)__mbox_deliver_locked(p, d->e, d->control, NULL, d->mon);
 		__proc_release(p);
 	} else
 		__env_free(d->e);   /* target gone: drop the delayed message */
@@ -2000,12 +2003,12 @@ __mbox_deferred_drop(void *arg)
  * it now, under its lock, as an inline delivery would: a refused send
  * returns XTC_E_AGAIN (e is still the caller's), an admitted one takes a
  * slot in mbox_inflight that its delivery gives back, so a sender told
- * XTC_OK never has its message dropped for want of room.  A sys message
- * bypasses the cap and is not counted.  Any other error: nothing was
+ * XTC_OK never has its message dropped for want of room.  A control
+ * message bypasses the cap and is not counted.  Any other error: nothing was
  * done, deliver inline.
  */
 static int
-__mbox_defer(struct xtc_proc *p, struct envelope *e, int sys,
+__mbox_defer(struct xtc_proc *p, struct envelope *e, int control,
     struct mon_entry *mon, int64_t lat)
 {
 	struct __mbox_deferred *d = NULL;
@@ -2015,7 +2018,7 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int sys,
 	if (__os_malloc(sizeof *d, (void **)&d) != XTC_OK)
 		return XTC_E_NOMEM;
 #if !XTC_DST_BUG(XTC_DST_BUG_SIM_DROP_LATE)
-	if (!sys) {
+	if (!control) {
 		(void)__proc_mtx_lock(&p->mbox_lock);
 		refused = __mbox_refuses_locked(p, 0);
 		if (refused)
@@ -2034,7 +2037,7 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int sys,
 	(void)__os_clock_mono(&now);
 	d->pid = p->pid;
 	d->e = e;
-	d->sys = sys;
+	d->control = control;
 	/* The watcher entry must outlive the sender's hold on it: the
 	 * delivery marks it later. */
 	d->mon = mon;
@@ -2044,7 +2047,7 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int sys,
 	        __mbox_deferred_drop, d) == XTC_OK)
 		return XTC_OK;
 #if !XTC_DST_BUG(XTC_DST_BUG_SIM_DROP_LATE)
-	if (!sys) {
+	if (!control) {
 		(void)__proc_mtx_lock(&p->mbox_lock);
 		p->mbox_inflight--;
 		(void)__proc_mtx_unlock(&p->mbox_lock);
@@ -2056,8 +2059,8 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int sys,
 }
 
 static int
-__mbox_deliver(struct xtc_proc *p, struct envelope *e, int sys, int *queued,
-    struct mon_entry *mon)
+__mbox_deliver(struct xtc_proc *p, struct envelope *e, int control,
+    int *queued, struct mon_entry *mon)
 {
 	/*
 	 * DST cross-loop network model (sim only; a single relaxed load
@@ -2067,10 +2070,10 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int sys, int *queued,
 	 * a net-latency window DEFERS the delivery to now + a seeded latency so
 	 * delivery ORDER is part of the replayable schedule.  Off by default.
 	 *
-	 * A sys message (a DOWN, a link EXIT) crosses the cut: in a real
-	 * process it is never dropped (__mbox_refuses_locked), and no sender
-	 * retries it, so cutting it would leave a watcher waiting forever for
-	 * a death no production build can lose.
+	 * A control message (a DOWN, a link EXIT, a reply) crosses the cut:
+	 * in a real process it is never dropped (__mbox_refuses_locked), and
+	 * no sender retries it, so cutting it would leave a watcher waiting
+	 * forever for a death no production build can lose.
 	 */
 	if (__xtc_sim_active()) {
 		xtc_loop_t *src = __xtc_current_loop;
@@ -2081,7 +2084,8 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int sys, int *queued,
 		    : (dst->exec_id < 0 ? 0 : dst->exec_id + 1);
 		int cross = (src != NULL && dst != NULL && src != dst);
 
-		if (cross && (!sys || XTC_DST_BUG(XTC_DST_BUG_PART_SYSDROP)) &&
+		if (cross &&
+		    (!control || XTC_DST_BUG(XTC_DST_BUG_PART_SYSDROP)) &&
 		    __xtc_sim_partition_blocked(src_id, dst_id)) {
 			/* Partitioned: drop like a soft-full mailbox.  The
 			 * sender already handles XTC_E_AGAIN, so a partitioned
@@ -2095,8 +2099,8 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int sys, int *queued,
 		}
 		if (cross && dst->io != NULL) {
 			int64_t lat = __xtc_sim_net_latency();
-			int drc = lat > 0 ? __mbox_defer(p, e, sys, mon, lat) :
-			                    XTC_E_NOSYS;
+			int drc = lat > 0 ?
+			    __mbox_defer(p, e, control, mon, lat) : XTC_E_NOSYS;
 			if (drc == XTC_OK) {
 				*queued = 1; /* in flight: ours */
 				return XTC_OK;
@@ -2110,7 +2114,7 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int sys, int *queued,
 			 * (correct, just not delayed). */
 		}
 	}
-	return __mbox_deliver_locked(p, e, sys, queued, mon);
+	return __mbox_deliver_locked(p, e, control, queued, mon);
 }
 
 /* ---------- spawn entry trampoline ---------- */
@@ -3370,15 +3374,16 @@ struct env_fd {
 	int cast;                   /* with dtor: an xtc_svr_cast_dtor */
 };
 
-static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *, int,
-    struct mon_entry *, const struct env_fd *);
+static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *,
+    unsigned, struct mon_entry *, const struct env_fd *);
+/* __send_ex's `how`: XTC_SEND_F_SYS (see proc_int.h) or'ed with the
+ * admission.  0 is USER: refused at the cap, by the spurious-full
+ * buggify and by a sim partition.  SEND_CONTROL is admitted past all
+ * three (__mbox_refuses_locked) and holds no mbox_inflight slot.  The
+ * delivery path reads only the admission; the sys flag only marks the
+ * envelope ENV_F_SYS. */
+#define SEND_CONTROL 0x100u
 #define __send_on(o, t, d, n) __send_ex((o), (t), (d), (n), NULL, 0, NULL, NULL)
-#define __send_sys(t, d, n) __send_ex(NULL, (t), (d), (n), NULL, 1, NULL, NULL)
-/* __send_ex's `sys` for a reply to a waiting caller: admitted as a sys
- * message is (past the cap, the spurious-full buggify, and a sim
- * partition), but not marked ENV_F_SYS, so XTC_MSG_SYS keeps meaning a
- * DOWN, link EXIT, ROOM or start ack. */
-#define SEND_REPLY 2
 
 /* PUBLIC: int xtc_send __P((xtc_pid_t, const void *, size_t)); */
 XTC_HOT
@@ -3462,39 +3467,14 @@ __xtc_send_cast_dtor(xtc_pid_t to, void *buf, size_t size,
 	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
 }
 
-/*
- * The reply of xtc_svr_reply, xtc_fsm_reply and the supervisor's
- * add_child to an in-proc caller that waits for it (davros report 41).
- *
- * It is never refused for a full mailbox, as a DOWN is not: a refused
- * reply was lost, and a caller with timeout -1 waited forever on a live
- * server.  The bound is the caller's, not the traffic's: a proc waits
- * for one call at a time, and each of those calls drops every reply with
- * a stale tag as it waits, so what can queue past the cap is the late
- * replies of calls that gave up since that proc's last call.  Only a
- * dead caller refuses it.  Planted bug 229 (REPLYCAP) sends it as an
- * ordinary message again.
- */
+/* A library message with CONTROL admission: the rule and the caller
+ * contract are in proc_int.h. */
 int
-__xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size)
+__xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, unsigned flags)
 {
-	int mode = XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_REPLY;
-
-	if (buf == NULL)
-		return XTC_E_INVAL;
-	return __send_ex(NULL, to, buf, size, buf, mode, NULL, NULL);
-}
-
-/* The same, copied and resolved in `owner`'s table (__xtc_send_on). */
-int
-__xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size)
-{
-	int mode = XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_REPLY;
-
-	if (owner == NULL)
-		return XTC_E_INVAL;
-	return __send_ex(owner, to, data, size, NULL, mode, NULL, NULL);
+	return __send_ex(owner, to, data, size, owned,
+	    (flags & XTC_SEND_F_SYS) | SEND_CONTROL, NULL, NULL);
 }
 
 /* ---------- waiting for mailbox room (2.2) ---------- */
@@ -3713,7 +3693,10 @@ __xtc_proc_start_ack(void)
 		return;
 	ack.kind = 'K';
 	ack.ref = self->ack_ref;
-	(void)__send_sys(self->ack_to, &ack, sizeof ack);
+	/* XTC_CONTROL_BOUND: one per start that asked for an ack; a starter
+	 * gone since has nobody to tell. */
+	(void)__xtc_send_control(NULL, self->ack_to, &ack, sizeof ack, NULL,
+	    XTC_SEND_F_SYS);
 	self->ack_to = XTC_PID_NONE;
 }
 
@@ -3753,10 +3736,11 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
 	return __send_on(owner, to, data, size);
 }
 
-/* xtc_send resolved in `owner`'s table (NULL: by pid alone).  sys = 1
- * for a DOWN / link EXIT (bypasses mailbox_cap, see __mbox_deliver_locked),
- * SEND_REPLY for a reply (bypasses it too, not marked ENV_F_SYS); every
- * delivery step below reads it as "bypass" only.
+/* xtc_send resolved in `owner`'s table (NULL: by pid alone).  how:
+ * SEND_CONTROL for a library message the receiver must get (bypasses
+ * mailbox_cap, see __mbox_refuses_locked), XTC_SEND_F_SYS for a DOWN,
+ * link EXIT, ROOM or start ack (marked ENV_F_SYS); every delivery step
+ * below reads only the admission.
  * owned != NULL (== data): xtc_send_owned -- the buffer itself becomes the
  * payload; it is the library's only if the message is queued.  mon: a
  * monitor DOWN's watcher entry (the caller holds a ref), else NULL.
@@ -3765,12 +3749,14 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
 XTC_HOT
 static int
 __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
-    void *owned, int sys, struct mon_entry *mon, const struct env_fd *efd)
+    void *owned, unsigned how, struct mon_entry *mon,
+    const struct env_fd *efd)
 {
 	struct xtc_proc *p;
 	xtc_loop_t *target;
 	struct envelope *e;
 	int rc, queued = 0, dtor;
+	int control = (how & SEND_CONTROL) != 0;
 
 	if (XTC_UNLIKELY(size > 0 && data == NULL)) return XTC_E_INVAL;
 	if (XTC_UNLIKELY(xtc_pid_is_none(to))) return XTC_E_INVAL;
@@ -3820,7 +3806,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	e->next = NULL;
 	e->from = __xtc_sender_pid();
 	e->size = size;
-	if (sys == 1)
+	if (how & XTC_SEND_F_SYS)
 		e->flags |= ENV_F_SYS;
 	if (efd != NULL && efd->fd >= 0) {
 		e->fd = efd->fd;
@@ -3846,7 +3832,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	XTC_PROBE_MSG_SEND(XTC_PROBE_PID_ID(e->from), XTC_PROBE_PID_GEN(e->from),
 	    XTC_PROBE_PID_ID(to), XTC_PROBE_PID_GEN(to), size);
 
-	rc = __mbox_deliver(p, e, sys, &queued, mon);
+	rc = __mbox_deliver(p, e, control, &queued, mon);
 	__proc_release(p);
 	/* xtc_send_owned reports the ownership outcome: XTC_OK iff queued.
 	 * (Both wake paths behind a queued message are infallible today, so
@@ -7116,7 +7102,10 @@ xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 			uint8_t exit_kind;
 		} XTC_PACKED down = { 'D', ref, target, XTC_DOWN_NOPROC, 3 };
 		XTC_PACK_POP
-		(void)__send_sys(self->pid, &down, sizeof down);
+		/* XTC_CONTROL_BOUND: one per xtc_monitor of a dead pid, to
+		 * the caller itself, which is alive. */
+		(void)__xtc_send_control(NULL, self->pid, &down, sizeof down,
+		    NULL, XTC_SEND_F_SYS);
 		if (out_ref) *out_ref = ref;
 		if (peer) __proc_release(peer);
 		return XTC_OK;
@@ -7374,8 +7363,10 @@ __notify_links_and_monitors(struct xtc_proc *p)
 			    xtc_mo_relaxed);
 			__proc_release(peer);
 			if (trap) {
-				if (__send_sys(le->peer, &exit_signal,
-				    sizeof exit_signal) != XTC_OK)
+				/* XTC_CONTROL_BOUND: one per link. */
+				if (__xtc_send_control(NULL, le->peer,
+				        &exit_signal, sizeof exit_signal, NULL,
+				        XTC_SEND_F_SYS) != XTC_OK)
 					__xtc_tail_emit(XTC_TAIL_SCHED,
 					    XTC_TAIL_LIFECYCLE_DROP, p->pid, 0);
 			} else if (p->exit_reason != 0) {
@@ -7393,12 +7384,15 @@ __notify_links_and_monitors(struct xtc_proc *p)
 		down_signal.pid  = p->pid;
 		down_signal.reason = p->exit_reason;
 		down_signal.exit_kind = (uint8_t)p->exit_kind;
-		/* A DOWN bypasses the watcher's mailbox_cap (a dropped DOWN
-		 * leaves the watcher waiting forever for a terminal event).
-		 * What can still fail is a watcher already gone, or an
-		 * allocation; record it rather than lose it silently. */
+		/* XTC_CONTROL_BOUND: one per monitor.  A DOWN bypasses the
+		 * watcher's mailbox_cap (a dropped DOWN leaves the watcher
+		 * waiting forever for a terminal event).  What can still fail
+		 * is a watcher already gone, or an allocation; record it
+		 * rather than lose it silently.  The direct __send_ex carries
+		 * the watcher's entry (__xtc_send_control has no mon). */
 		if (__send_ex(NULL, me->watcher, &down_signal,
-		        sizeof down_signal, NULL, 1, me->peer, NULL) != XTC_OK)
+		        sizeof down_signal, NULL, SEND_CONTROL | XTC_SEND_F_SYS,
+		        me->peer, NULL) != XTC_OK)
 			__xtc_tail_emit(XTC_TAIL_SCHED,
 			    XTC_TAIL_LIFECYCLE_DROP, p->pid, 0);
 		/* The DOWN is sent: release the watcher's entry so the

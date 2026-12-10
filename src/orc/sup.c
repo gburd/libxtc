@@ -522,6 +522,23 @@ __next_wait(const struct xtc_supervisor *sup)
 	return t;
 }
 
+/* Answer an xtc_sup_add_child caller.  A caller gone since has nobody to
+ * tell, so the result is not checked. */
+static void
+__add_child_reply(const struct add_child_msg *a,
+    const struct add_child_reply *rep)
+{
+#if XTC_DST_BUG(XTC_DST_BUG_REPLYCAP)
+	/* XTC_USER_SEND_OK: planted bug 229, the reply capped again. */
+	(void)__xtc_send_on(a->reply_loop, a->reply, rep, sizeof *rep);
+#else
+	/* XTC_CONTROL_BOUND: one per add_child request; the caller waits
+	 * for one at a time and drops a stale tag's reply as it waits. */
+	(void)__xtc_send_control(a->reply_loop, a->reply, rep, sizeof *rep,
+	    NULL, 0);
+#endif
+}
+
 /* Handle an ADD_CHILD control message inside the supervisor proc, so
  * the spawn + monitor are owned by it (the recv loop reaps the DOWN).
  * Grows the children array, spawns, and replies with the new pid. */
@@ -544,8 +561,7 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 				live++; /* a waiting restart holds its slot */
 		if (live >= sup->opts.max_children) {
 			rep.ok = 2;   /* at cap -> XTC_E_RESOURCE */
-			(void)__xtc_send_reply_on(a->reply_loop, a->reply,
-			    &rep, sizeof rep);
+			__add_child_reply(a, &rep);
 			return;
 		}
 	}
@@ -553,8 +569,7 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	    (size_t)(sup->n_children + 1) * sizeof(struct child), &nc)
 	    != XTC_OK) {
 		rep.ok = 0;
-		(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep,
-		    sizeof rep);
+		__add_child_reply(a, &rep);
 		return;
 	}
 	sup->children = nc;
@@ -565,14 +580,13 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	rc = __spawn_child(sup, &sup->children[idx]);
 	if (rc != XTC_OK) {
 		rep.ok = 0;
-		(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep,
-		    sizeof rep);
+		__add_child_reply(a, &rep);
 		return;
 	}
 	sup->n_children++;
 	rep.ok = 1;
 	rep.pid = sup->children[idx].pid;
-	(void)__xtc_send_reply_on(a->reply_loop, a->reply, &rep, sizeof rep);
+	__add_child_reply(a, &rep);
 }
 
 /*
