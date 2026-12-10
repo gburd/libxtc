@@ -941,4 +941,12 @@
  */
 #define XTC_DST_BUG_DRAINCAP 240
 
+/*
+ * 252 LWHELD: the lwlock held-list is keyed by the thread again, not by
+ * the running fiber, so a fiber that never took a lock sees another
+ * fiber's hold as its own (test_sim_lwlock: "a fiber saw another
+ * fiber's hold").
+ */
+#define XTC_DST_BUG_LWHELD 252
+
 #endif /* XTC_DST_INJECT_H */

@@ -32,6 +32,7 @@
 #include "xtc_int.h"
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_inject.h"
+#include "xtc_dst_inject.h" /* XTC_DST_BUG_LWHELD (planted bug 252) */
 #include "xtc_lwlock.h"
 #include "xtc_loop.h"      /* xtc_task_waker / xtc_waker_wake / park-on-timer */
 #include "xtc_async.h"     /* xtc_yield */
@@ -89,14 +90,15 @@ static XTC_THREAD_LOCAL struct held_list __held_thr;
  * The calling context's held-list: the running fiber's, or the thread's
  * off a fiber.  With create set, a fiber's first call allocates its list
  * and NULL means the allocation failed; without it, NULL means the fiber
- * has never held an lwlock.
+ * has never held an lwlock.  Planted bug 252 (LWHELD) keys every caller
+ * on its thread again.
  */
 static struct held_list *
 __held_list(int create)
 {
 	struct xtc_coro *c = __xtc_current_coro_get();
 
-	if (c == NULL)
+	if (c == NULL || XTC_DST_BUG(XTC_DST_BUG_LWHELD))
 		return &__held_thr;
 	if (c->lw_held == NULL && create &&
 	    __os_calloc(1, sizeof(struct held_list), &c->lw_held) != XTC_OK)
