@@ -471,11 +471,14 @@ child_pump_proc(void *a)
 		frc = __xproc_fd_recv(pp->ctrl_fd, &frame, &flen,
 		    XTC_XPROC_MSG_MAX, 50LL * 1000 * 1000, &ffd, &fsock, NULL);
 		if (frc == XTC_OK) {
-			/* The frame is an xtc_free-able block: move it into the
-			 * root's mailbox rather than copying it there, with the
-			 * descriptor it carried if any. */
+			/* Into the root's mailbox, with the descriptor it
+			 * carried if any.  A plain frame waits for room, as the
+			 * parent's relay does: parked here the pump stops
+			 * reading, the channel fills, and the parent's
+			 * xtc_xproc_send blocks.  The root's exit ends the wait
+			 * (XTC_E_INVAL), and its DOWN then ends the pump. */
 			(void)__xproc_relay_deliver(pp->root, &frame, flen,
-			    ffd, fsock, 0);
+			    ffd, fsock, ffd < 0);
 			if (frame != NULL)
 				__os_free(frame);
 			continue;
@@ -2496,6 +2499,7 @@ win_reader_thread(LPVOID a)
 		uint32_t be = 0;
 		size_t off = 0, len;
 		char *buf;
+		void *payload;
 		int marked;
 		if (xtc_atomic_load_i32(&r->stop, xtc_mo_seq_cst))
 			break;
@@ -2532,9 +2536,9 @@ win_reader_thread(LPVOID a)
 			/* The parent duplicated the handle into OUR table
 			 * already, so there is no peer to duplicate out of
 			 * (NULL) and the blob names something of ours. */
-			void *payload = buf;
 			int ffd = -1, fsock = 0;
 			size_t plen = len;
+			payload = buf;
 			if (__xproc_fd_unframe(&payload, &plen, NULL, &ffd,
 			    &fsock) != XTC_OK) {
 				__os_free(buf);
@@ -2547,9 +2551,13 @@ win_reader_thread(LPVOID a)
 			continue;
 		}
 		/* Deliver to the root proc (cross-thread; wakes its loop),
-		 * moving the frame rather than copying it. */
-		if (xtc_send_owned(r->root, buf, len) != XTC_OK)
-			__os_free(buf);
+		 * waiting for room as the POSIX pump does: blocked here this
+		 * thread stops reading, so the parent's send blocks in turn.
+		 * The root's exit ends the wait. */
+		payload = buf;
+		(void)__xproc_relay_deliver(r->root, &payload, len, -1, 0, 1);
+		if (payload != NULL)
+			__os_free(payload);
 	}
 done:
 	/*

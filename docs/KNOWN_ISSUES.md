@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.14): `xtc_xproc_send` returned success for messages the child then dropped
+
+The child side of an `xtc_xproc` channel runs a pump that reads each
+frame the parent sent and puts it in the child root's mailbox.  It
+offered each frame once, as an ordinary send under the root's
+`mailbox_cap`, and freed it when the mailbox was full.  The parent's
+`xtc_xproc_send` had already returned `XTC_OK`, so nothing reported the
+loss: 6000 one-byte messages sent to a root that was busy for a moment
+arrived as 4096, the default cap, in 3 of 3 runs.  The other direction
+has always waited for room (xtc_xproc(3), "Back-pressure reaches the
+CHILD").
+
+The pump now waits for room the same way, on POSIX and on Windows.
+Parked there it stops reading the channel, the channel fills, and the
+parent's `xtc_xproc_send` blocks until the root catches up.  A root that
+exits ends the wait, and the child process exits as before.  A message
+carrying a descriptor is still offered once, in both directions, as
+xtc_xproc(3) describes.  `test_xproc` covers it
+(`/m10.10/xproc/to_child_backpressure`); `xtc_xproc` is not available
+under the simulator, so no DST tier can see it.
+
 ## FIXED (main, 2.1.14): a drain did not ask a child whose mailbox was full
 
 `xtc_app_shutdown` asks each static child to finish by sending it
