@@ -247,6 +247,20 @@ XTC_API int64_t xtc_clock_mono(void);
 XTC_API int64_t xtc_clock_real(void);
 
 /*
+ * Waits (2.8).  Every `int64_t timeout_ns` in libxtc means the same
+ * thing: XTC_FOREVER waits until the event, XTC_NOWAIT tries once and
+ * does not park, and a positive value is a relative wait in nanoseconds
+ * on xtc_clock_mono.  Any negative value waits like XTC_FOREVER.  An
+ * absolute deadline is a parameter named `deadline_ns`, a time on
+ * xtc_clock_mono, and the function that takes one is named _deadline;
+ * a negative deadline_ns means no deadline.  The calls that predate
+ * XTC_E_TIMEDOUT return XTC_E_AGAIN when the wait runs out, and each
+ * says so; xtc_err_is_timeout accepts both.
+ */
+#define XTC_FOREVER ((int64_t)-1)
+#define XTC_NOWAIT ((int64_t)0)
+
+/*
  * xtc_thrd_sleep_ns --
  *	Sleep the CALLING OS THREAD for at least `ns` nanoseconds.  This
  *	is a THREAD sleep (blocking); inside a fiber use xtc_proc_sleep
