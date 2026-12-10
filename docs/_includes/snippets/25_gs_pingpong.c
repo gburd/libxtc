@@ -16,8 +16,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
 
 #define N_ROUNDS 5
 

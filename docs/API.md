@@ -8,7 +8,7 @@ permalink: /reference/api/
 ---
 This document is the reference for every public xtc symbol.  The
 authoritative declarations live in
-[`../src/inc/xtc.h`](https://codeberg.org/gregburd/libxtc/src/branch/main/src/inc/xtc.h); this document is the
+[`../src/inc/xtc_base.h`](https://codeberg.org/gregburd/libxtc/src/branch/main/src/inc/xtc_base.h); this document is the
 human-readable counterpart, kept in sync by the discipline that
 every entry here corresponds to a man page in `../man/man3/`
 (a coverage gate enforces it).
@@ -162,7 +162,7 @@ See `xtc_atomic(3)`.
 
 The project discipline for a new public symbol:
 
-1. Declare the function in its public header (`src/inc/xtc.h` or the
+1. Declare the function in its public header (`src/inc/xtc_base.h` or the
    module's `xtc_*.h`); for modules that use `PUBLIC:` markers, add the
    marker so `dist/s_include` regenerates the `*_ext.h`.
 2. Implement it in `src/<file>.c`.

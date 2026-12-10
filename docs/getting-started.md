@@ -79,7 +79,6 @@ exit.  Save as `hello.c`:
 ```c
 #include <stdio.h>
 #include <xtc.h>
-#include <xtc_loop.h>
 
 static int
 greeter(xtc_task_t *self, void *user)
@@ -114,6 +113,13 @@ found either.  The examples below compile the same way.  Set
 `PKG_CONFIG_PATH=/usr/local/lib/pkgconfig` if pkg-config does not find
 xtc.
 
+`<xtc.h>` is the one header a program needs: it declares every stable
+part of the library.  The experimental headers (`docs/abi-stability.md`
+lists them) are left out, so a program names each one it uses, for
+instance `#include <xtc_tnt.h>`, or defines `XTC_EXPERIMENTAL` before
+`<xtc.h>` to get all of them.  Including a subsystem header such as
+`<xtc_loop.h>` on its own also works.
+
 Output:
 
 <!-- output: 24_gs_hello.out -->
@@ -136,8 +142,6 @@ communicate by sending messages.  Save as `pingpong.c`:
 #include <stdio.h>
 #include <stdlib.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
 
 #define N_ROUNDS 5
 
@@ -215,8 +219,6 @@ This is the BEAM's `receive` semantics.  Save as `selective.c`:
 #include <stdlib.h>
 #include <string.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
 
 static int
 is_priority(const void *data, size_t sz, void *u)
@@ -290,10 +292,6 @@ many concurrent connections with predictable latency.  Save as
 #include <string.h>
 #include <unistd.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
-#include <xtc_net.h>
-#include <xtc_io.h>
 
 struct conn_args {
     int fd;

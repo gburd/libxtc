@@ -15,7 +15,6 @@
 /* !region full */
 #include <stdio.h>
 #include <xtc.h>
-#include <xtc_loop.h>
 
 static int
 greeter(xtc_task_t *self, void *user)

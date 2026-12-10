@@ -17,8 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
 
 static int
 is_priority(const void *data, size_t sz, void *u)
