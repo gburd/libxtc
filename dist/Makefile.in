@@ -579,6 +579,7 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/dist/test_m17_smoke.sh \
 	$(abs_top_srcdir)/../test/security/test_alloc_overflow_sweep.sh \
 	$(abs_top_srcdir)/../test/docs/test_doc_snippets.sh \
+	$(abs_top_srcdir)/../test/docs/test_api_index.sh \
 	$(abs_top_srcdir)/../test/tools/test_xtc_tail_strands.sh \
 	$(abs_top_srcdir)/../test/tools/test_gdb_cqes.sh \
 	$(abs_top_srcdir)/../test/tools/test_gdb_debuginfo.sh \
@@ -717,7 +718,7 @@ TESTS_PBT	= pbt_atomic pbt_alloc pbt_timer pbt_run_queue pbt_async pbt_deque pbt
 # -------------------------------------------------------------------------
 .PHONY: soak-mem
 .PHONY: fuzz fuzz-net fuzz-cfg fuzz-tls fuzz-sql fuzz-quack fuzz-resp fuzz-kaka
-.PHONY: all check check-sim check-dst cbmc check-cbmc check-examples check-rexis coverage tests-c tests-sh tests-pbt clean distclean install uninstall compile-commands amalgamation print-includedir print-libdir bench-micro
+.PHONY: all check check-sim check-dst cbmc check-cbmc check-examples check-rexis coverage tests-c tests-sh tests-pbt clean distclean install uninstall compile-commands amalgamation api-index print-includedir print-libdir bench-micro
 
 all: $(STATIC_LIB) $(SHARED_LIB_TARGETS) compile_commands.json
 
@@ -731,6 +732,12 @@ compile-commands: compile_commands.json
 # Single-file amalgamation (xtc.c + xtc.h), SQLite-style.  Generated
 # from the tracked sources + git metadata by dist/mkamalgamation.py.
 # Override the qualifier (e.g. rc1) with: make amalgamation AMALG_QUALIFIER=rc1
+# Regenerate the function index in docs/API.md from the headers, the
+# version script, the man pages, and the examples (test/docs/
+# test_api_index.sh fails make check when the committed index is stale).
+api-index:
+	python3 $(srcdir)/../scripts/gen_api_index.py
+
 AMALG_QUALIFIER =
 amalgamation:
 	@python3 $(srcdir)/mkamalgamation.py --root $(srcdir)/.. \
