@@ -252,6 +252,13 @@ def public_headers(incdir):
     # The deep runtime internals (loop_int.h, coro_int.h, deque.h,
     # io_int.h) stay in xtc.c only -- consumers treat xtc_loop_t and
     # friends as opaque.
+    #
+    # xtc.h goes first: inlining it inlines the base header and every
+    # stable header in the installed umbrella's own order.  inline()
+    # follows an #include whatever #if it sits under, so the
+    # experimental headers xtc.h gates on XTC_EXPERIMENTAL come in there
+    # too: the amalgamated xtc.h is the installed one with
+    # XTC_EXPERIMENTAL defined, plus the internal helpers below.
     names = sorted(n for n in os.listdir(incdir)
                    if n.startswith("xtc_") and n.endswith(".h")
                    and n not in ("xtc_int.h", "xtc_ext.h",
@@ -261,9 +268,8 @@ def public_headers(incdir):
     out = []
     if os.path.isfile(os.path.join(incdir, "xtc.h")):
         out.append("xtc.h")
-    # xtc_int.h after the umbrella but before the per-module headers,
-    # so its macros (XTC_THREAD_LOCAL, XTC_LIKELY, ...) and the os_*
-    # declarations are visible to everything that follows.
+    # xtc_int.h after the umbrella, so its macros and the os_*
+    # declarations are visible to the uninstalled headers that follow.
     if os.path.isfile(os.path.join(incdir, "xtc_int.h")):
         out.append("xtc_int.h")
     out.extend(names)

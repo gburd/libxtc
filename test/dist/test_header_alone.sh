@@ -28,7 +28,7 @@ set -eu
 INC="$XTC_SRC_DIR/src/inc"
 LC_ALL=C
 export LC_ALL
-STRICT_ALLOW="xtc_alloc_audit.h xtc_app.h xtc_fsm.h xtc_inspect.h
+STRICT_ALLOW="xtc.h xtc_alloc_audit.h xtc_app.h xtc_fsm.h xtc_inspect.h
 xtc_launch.h xtc_orc.h xtc_pg.h xtc_proc.h xtc_reg.h xtc_slab.h xtc_svr.h
 xtc_tail.h xtc_trace.h xtc_xproc.h"
 

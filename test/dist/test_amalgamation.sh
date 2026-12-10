@@ -26,6 +26,20 @@ python3 "$XTC_SRC_DIR/dist/mkamalgamation.py" \
 test -s "$work/xtc.c" || { echo "  [amalgamation] FAIL: no xtc.c"; exit 1; }
 test -s "$work/xtc.h" || { echo "  [amalgamation] FAIL: no xtc.h"; exit 1; }
 
+# The amalgamated xtc.h holds every header the installed umbrella
+# includes (and more: the experimental headers and the internal helpers).
+# Each inlined header leaves its path in a #line directive.
+missing=$(sed -n 's/^#include "\(xtc[a-z0-9_]*\.h\)"$/\1/p' \
+    "$XTC_SRC_DIR/src/inc/xtc.h" | while read -r h; do
+	grep -qF "XTC_RELATIVE_LOC/src/inc/$h)" "$work/xtc.h" ||
+	    printf ' %s' "$h"
+done)
+if [ -n "$missing" ]; then
+	echo "  [amalgamation] FAIL: xtc.h lacks headers the installed" \
+	    "xtc.h includes:$missing"
+	exit 1
+fi
+
 # --- compile the amalgamation (default substrate = ucontext) ---
 if ! $CC -std=c11 -D_GNU_SOURCE -c "$work/xtc.c" -o "$work/xtc.o" \
 	2> "$work/cc.err"; then
