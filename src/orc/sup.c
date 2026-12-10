@@ -22,7 +22,6 @@
 #include "xtc_svr.h"  /* xtc_svr_child_main: a child that acks its start */
 #include "xtc_app.h"  /* XTC_APP_SHUTDOWN_MSG: a nested supervisor's drain */
 #include "loop_int.h" /* __xtc_loop_may_wait: wait_children */
-#include "sim_int.h"  /* __xtc_sim_active: the ack-vs-DOWN window */
 #if XTC_DST_BUG(XTC_DST_BUG_SUP_LOCKPARK)
 #include "preempt_int.h"
 #include <pthread.h>
@@ -45,11 +44,6 @@ struct child {
 	 * the child is respawned, so it is matched by this pid. */
 	xtc_pid_t        killed_pid;
 	int              killed_pending;
-	/* A wait_children start took this child's DOWN before its start
-	 * acknowledgement (the simulator's latency can reorder the two):
-	 * the child had started, and the main loop handles the DOWN. */
-	xtc_down_info_t early_down;
-	int early_pending;
 	/* Restart backoff (spec.restart_delay_ns > 0).  A child whose
 	 * restart waits is dead, `pending`, and respawned by __run_due once
 	 * the clock reaches `due`.  `backoff` is the delay the next restart
@@ -1217,17 +1211,10 @@ __start_children(struct xtc_supervisor *sup)
 		d = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
 		(void)xtc_down_decode_ex(msg, sz, &d);
 		__os_free(msg);
-		/* The child acks before it can exit, and outside the simulator
-		 * both reach us in that order; the simulator's latency can
-		 * reorder them, so look for the ack a little longer there. */
-		if (__xtc_sim_active() &&
-		    __xtc_recv_match_sys(__match_ack, c, &msg, &sz,
-		        25LL * 1000 * 1000) == XTC_OK) {
-			__os_free(msg);
-			c->early_down = d;
-			c->early_pending = 1;
-			continue;
-		}
+		/* The child acks before it can exit, from its own fiber, so
+		 * per-pair order (which the simulator keeps too: xtc_proc.h
+		 * DELIVERY) puts an ack ahead of the DOWN: a DOWN first means
+		 * the child never started. */
 		__child_alive(sup, c, 0);
 		__child_unname(sup, c, d.pid);
 		__report_down(sup, i, &d);
@@ -1278,7 +1265,7 @@ static void
 __sup_entry(void *arg)
 {
 	struct xtc_supervisor *sup = arg;
-	int hooked, rc, i;
+	int hooked, rc;
 
 	xtc_atomic_pid_store(&sup->sup_pid, xtc_self());
 #if XTC_DST_BUG(XTC_DST_BUG_SUP_NOHOOK)
@@ -1297,13 +1284,6 @@ __sup_entry(void *arg)
 		goto out; /* the children already spawned are killed */
 	}
 	__xtc_proc_start_ack();
-	/* DOWNs the start took ahead of an acknowledgement, in order. */
-	for (i = 0; i < sup->n_children; i++)
-		if (sup->children[i].early_pending) {
-			sup->children[i].early_pending = 0;
-			if (__child_down(sup, &sup->children[i].early_down))
-				goto out;
-		}
 
 	while (!xtc_atomic_load_i32(&sup->stop_requested, xtc_mo_acquire)) {
 		void *msg;
