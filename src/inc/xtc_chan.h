@@ -50,6 +50,8 @@ typedef struct xtc_chan_oneshot xtc_chan_oneshot_t;
  * PUBLIC: int  xtc_chan_oneshot_send __P((xtc_chan_oneshot_t *, void *));
  * PUBLIC: int  xtc_chan_oneshot_try_recv __P((xtc_chan_oneshot_t *, void **));
  * PUBLIC: int  xtc_chan_oneshot_set_waker __P((xtc_chan_oneshot_t *, const xtc_waker_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_chan_oneshot_create(xtc_res_t *res, xtc_chan_oneshot_t **out);
 XTC_API void xtc_chan_oneshot_destroy(xtc_chan_oneshot_t *c);
@@ -58,16 +60,23 @@ XTC_API void xtc_chan_oneshot_destroy(xtc_chan_oneshot_t *c);
  * Send the single message.  Idempotent on a closed channel: a second
  * send returns XTC_E_INVAL.  Always succeeds in the open case (the
  * slot has capacity 1).  If a waker has been registered, fires it.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_chan_oneshot_send(xtc_chan_oneshot_t *c, void *msg);
 
-/* Non-blocking receive.  Returns XTC_E_AGAIN if nothing yet. */
+/* Non-blocking receive.  Returns XTC_E_AGAIN if nothing yet.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_chan_oneshot_try_recv(xtc_chan_oneshot_t *c, void **out);
 
 /*
  * Register a waker to fire when send happens.  Replaces any prior
  * waker.  The receiver pattern: register waker, return PENDING from
  * the task; when waker fires, try_recv.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_chan_oneshot_set_waker(xtc_chan_oneshot_t *c, const xtc_waker_t *w);
 
@@ -83,6 +92,8 @@ typedef struct xtc_chan_mpsc xtc_chan_mpsc_t;
  * PUBLIC: int  xtc_chan_mpsc_set_waker __P((xtc_chan_mpsc_t *, const xtc_waker_t *));
  * PUBLIC: int  xtc_chan_mpsc_shutdown __P((xtc_chan_mpsc_t *));
  * PUBLIC: size_t xtc_chan_mpsc_len __P((const xtc_chan_mpsc_t *));
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chan_mpsc_create(xtc_res_t *res, size_t capacity,
                                     xtc_chan_mpsc_t **out);
@@ -96,24 +107,35 @@ XTC_API void   xtc_chan_mpsc_destroy(xtc_chan_mpsc_t *c);
  *                     wait for capacity)
  *   XTC_E_INVAL       closed channel
  *   XTC_E_RESOURCE    global slot cap (xtc_res XTC_RES_CHAN_SLOTS) hit
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chan_mpsc_try_send(xtc_chan_mpsc_t *c, void *msg);
 
 /* Non-blocking receive.  Returns XTC_E_AGAIN on empty, and also when the
  * oldest slot is reserved by a sender that has not finished writing it
  * (len may then be nonzero); it never spins.  The sender's write fires
- * the waker. */
+ * the waker.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out);
 
-/* Register the consumer's waker.  Fired on every successful send. */
+/* Register the consumer's waker.  Fired on every successful send.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_mpsc_set_waker(xtc_chan_mpsc_t *c, const xtc_waker_t *w);
 
 /*
  * Close the channel.  Subsequent sends fail; pending receives drain
  * the buffer then return XTC_E_INVAL on the next call.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chan_mpsc_shutdown(xtc_chan_mpsc_t *c);
 
+/* @context ANY */
 XTC_API size_t xtc_chan_mpsc_len(const xtc_chan_mpsc_t *c);
 
 /* ----- watch (latest-value-wins) ----------------------------------- */
@@ -125,6 +147,8 @@ typedef struct xtc_chan_watch xtc_chan_watch_t;
  * PUBLIC: void xtc_chan_watch_destroy __P((xtc_chan_watch_t *));
  * PUBLIC: int  xtc_chan_watch_send __P((xtc_chan_watch_t *, void *));
  * PUBLIC: int  xtc_chan_watch_recv __P((xtc_chan_watch_t *, void **));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_chan_watch_create(xtc_res_t *res, xtc_chan_watch_t **out);
 XTC_API void xtc_chan_watch_destroy(xtc_chan_watch_t *c);
@@ -147,6 +171,8 @@ typedef struct xtc_chan_mpmc xtc_chan_mpmc_t;
  * PUBLIC: int    xtc_chan_mpmc_try_recv __P((xtc_chan_mpmc_t *, void **));
  * PUBLIC: int    xtc_chan_mpmc_shutdown __P((xtc_chan_mpmc_t *));
  * PUBLIC: size_t xtc_chan_mpmc_len __P((const xtc_chan_mpmc_t *));
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chan_mpmc_create(xtc_res_t *res, size_t capacity,
                                     xtc_chan_mpmc_t **out);
@@ -178,6 +204,8 @@ typedef struct xtc_chan_broadcast_recv xtc_chan_broadcast_recv_t;
  * PUBLIC: int  xtc_chan_broadcast_subscribe __P((xtc_chan_broadcast_t *, xtc_chan_broadcast_recv_t **));
  * PUBLIC: void xtc_chan_broadcast_unsubscribe __P((xtc_chan_broadcast_recv_t *));
  * PUBLIC: int  xtc_chan_broadcast_recv __P((xtc_chan_broadcast_recv_t *, void **, int *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_chan_broadcast_create(xtc_res_t *res, size_t capacity,
                                         xtc_chan_broadcast_t **out);
@@ -192,6 +220,8 @@ XTC_API void xtc_chan_broadcast_unsubscribe(xtc_chan_broadcast_recv_t *r);
  * returns XTC_OK and writes *out plus *lagged (count of skipped
  * messages because we fell behind).  XTC_E_AGAIN if the cursor is
  * caught up; XTC_E_INVAL if r is NULL.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_chan_broadcast_recv(xtc_chan_broadcast_recv_t *r,
                                       void **out, int *lagged);
@@ -225,40 +255,68 @@ typedef struct xtc_chan_demand xtc_chan_demand_t;
  * PUBLIC: int    xtc_chan_demand_set_producer_waker __P((xtc_chan_demand_t *, const xtc_waker_t *));
  * PUBLIC: int    xtc_chan_demand_set_consumer_waker __P((xtc_chan_demand_t *, const xtc_waker_t *));
  * PUBLIC: int    xtc_chan_demand_shutdown __P((xtc_chan_demand_t *));
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chan_demand_create(xtc_res_t *res, size_t capacity,
                                       xtc_chan_demand_t **out);
 XTC_API void   xtc_chan_demand_destroy(xtc_chan_demand_t *c);
 
-/* Grant `n` units of demand.  Wakes the producer's waker if set. */
+/* Grant `n` units of demand.  Wakes the producer's waker if set.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_demand_ask(xtc_chan_demand_t *c, size_t n);
 
 /* Send an item, consuming one unit of demand.  XTC_E_AGAIN if demand is
- * exhausted or the buffer is full; XTC_E_INVAL if closed. */
+ * exhausted or the buffer is full; XTC_E_INVAL if closed.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_demand_send(xtc_chan_demand_t *c, void *msg);
 
-/* Non-blocking receive.  XTC_E_AGAIN if empty.  Does not grant demand. */
+/* Non-blocking receive.  XTC_E_AGAIN if empty.  Does not grant demand.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_demand_try_recv(xtc_chan_demand_t *c, void **out);
 
-/* Outstanding (un-consumed) demand. */
+/* Outstanding (un-consumed) demand.
+ *
+ * @context ANY
+ */
 XTC_API size_t xtc_chan_demand_outstanding(const xtc_chan_demand_t *c);
 
-/* Buffered items not yet received. */
+/* Buffered items not yet received.
+ *
+ * @context ANY
+ */
 XTC_API size_t xtc_chan_demand_len(const xtc_chan_demand_t *c);
 
-/* Producer waker: fired when the consumer grants demand (xtc_chan_demand_ask). */
+/* Producer waker: fired when the consumer grants demand (xtc_chan_demand_ask).
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_demand_set_producer_waker(xtc_chan_demand_t *c,
                                                   const xtc_waker_t *w);
 
-/* Consumer waker: fired when the producer sends an item. */
+/* Consumer waker: fired when the producer sends an item.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_demand_set_consumer_waker(xtc_chan_demand_t *c,
                                                   const xtc_waker_t *w);
 
-/* Close the channel; subsequent sends fail, buffered items still drain. */
+/* Close the channel; subsequent sends fail, buffered items still drain.
+ *
+ * @context ANY
+ */
 XTC_API int    xtc_chan_demand_shutdown(xtc_chan_demand_t *c);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_chan_mpsc_shutdown")
 XTC_API int xtc_chan_mpsc_close(xtc_chan_mpsc_t *c);

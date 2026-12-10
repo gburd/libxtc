@@ -88,10 +88,16 @@ typedef struct xtc_recovery_buf xtc_recovery_buf_t;
  * goes to the handler the guard displaced -- an application's, a
  * sanitizer's, or xtc_crash_handler_install's (in either install order)
  * -- and then to the default action.  On Windows it registers a
- * Vectored Exception Handler.  Returns XTC_OK on success. */
+ * Vectored Exception Handler.  Returns XTC_OK on success.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_fault_guard_install(void);
 
-/* Internal arm-slot for the xtc_proc_recovery_arm() macro (POSIX). */
+/* Internal arm-slot for the xtc_proc_recovery_arm() macro (POSIX).
+ *
+ * @context PROC
+ */
 XTC_API xtc_recovery_buf_t *__xtc_proc_recovery_slot(void);
 
 /*
@@ -103,6 +109,8 @@ XTC_API xtc_recovery_buf_t *__xtc_proc_recovery_slot(void);
  * NB: it must be CALLED from the landing frame, not inlined into it: it
  * reads its own frame base to find the boundary below which the stack is
  * dead.
+ *
+ * @context PROC
  */
 XTC_API int __xtc_recovery_landed(int sig);
 
@@ -111,7 +119,10 @@ XTC_API int __xtc_recovery_landed(int sig);
  * __xtc_recovery_prep arms the frame and clears the fired flag;
  * __xtc_recovery_ctx returns the CONTEXT to capture into;
  * __xtc_recovery_result returns 0 on the arming pass and the fault
- * code when the VEH has restored the context. */
+ * code when the VEH has restored the context.
+ *
+ * @context PROC
+ */
 XTC_API void __xtc_recovery_prep(void);
 XTC_API CONTEXT *__xtc_recovery_ctx(void);
 XTC_API int __xtc_recovery_result(void);
@@ -169,12 +180,18 @@ XTC_API int __xtc_recovery_result(void);
 	    sigsetjmp(*(sigjmp_buf *)(void *)__xtc_proc_recovery_slot(), 1))
 #endif
 
-/* Disarm the calling process's recovery frame. */
+/* Disarm the calling process's recovery frame.
+ *
+ * @context PROC
+ */
 XTC_API void xtc_proc_recovery_disarm(void);
 
 /* Critical section: while crit_depth > 0, a fault is NOT contained --
  * it escalates to process abort, because shared state may be torn.
- * Nestable.  Mirrors PG's START_CRIT_SECTION / END_CRIT_SECTION. */
+ * Nestable.  Mirrors PG's START_CRIT_SECTION / END_CRIT_SECTION.
+ *
+ * @context PROC
+ */
 XTC_API void xtc_proc_critical_enter(void);
 XTC_API void xtc_proc_critical_leave(void);
 
@@ -186,13 +203,19 @@ XTC_API void xtc_proc_critical_leave(void);
  * faulted session releases what it held -- e.g. register
  * xtc_lock_release_all so no lock-manager lock outlives the proc, or
  * a memory-context reset.  Up to a small fixed number per proc;
- * returns XTC_E_RESOURCE past the limit, XTC_E_INVAL off a proc. */
+ * returns XTC_E_RESOURCE past the limit, XTC_E_INVAL off a proc.
+ *
+ * @context PROC
+ */
 XTC_API int xtc_proc_at_exit(void (*fn)(void *), void *arg);
 
 /* A memory context scoped to the calling process: created lazily on
  * first call, destroyed automatically on proc exit (a backstop so a
  * faulted session's allocations are reclaimed even if its recovery
- * block itself faults).  Returns NULL off a proc.  See xtc_mctx.h. */
+ * block itself faults).  Returns NULL off a proc.  See xtc_mctx.h.
+ *
+ * @context PROC
+ */
 XTC_API struct xtc_mctx *xtc_proc_mctx(void);
 
 /*
@@ -264,6 +287,8 @@ XTC_API struct xtc_mctx *xtc_proc_mctx(void);
  * limit, or XTC_E_INVAL off a proc / on a bad argument.  An untrack
  * returns XTC_OK, XTC_E_NOTFOUND when no such record is held, or
  * XTC_E_INVAL off a proc.  All of these act on the CALLING proc only.
+ *
+ * @context PROC
  */
 XTC_API int xtc_proc_recovery_track_fd(int fd);
 XTC_API int xtc_proc_recovery_track_mctx(struct xtc_mctx *mctx);

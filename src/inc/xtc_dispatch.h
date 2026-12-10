@@ -80,6 +80,8 @@ typedef struct xtc_dispatch_handle xtc_dispatch_handle_t;
  * XTC_E_NOMEM, or a spawn error (e.g. XTC_E_RESOURCE if the loop's
  * proc/task caps are hit).  On any error nothing is spawned and neither
  * out is written to a live object.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_dispatch(xtc_loop_t *loop, int (*fn)(void *), void *arg,
              xtc_future_t **out_future, xtc_dispatch_handle_t **out_handle);
@@ -98,6 +100,8 @@ XTC_API int  xtc_dispatch(xtc_loop_t *loop, int (*fn)(void *), void *arg,
  * future is guaranteed already-resolved-or-will-resolve exactly once.
  * The handle is consumed; do not use it again.  Returns XTC_OK, or
  * XTC_E_INVAL on a NULL handle.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_dispatch_cancel(xtc_dispatch_handle_t *h);
 
@@ -108,11 +112,15 @@ XTC_API int  xtc_dispatch_cancel(xtc_dispatch_handle_t *h);
  * will never cancel this dispatch).  A no-op on NULL.  Do not use the
  * handle after this.  Not needed if out_handle was passed NULL to
  * xtc_dispatch, or if xtc_dispatch_cancel was already called.
+ *
+ * @context ANY
  */
 XTC_API void xtc_dispatch_detach(xtc_dispatch_handle_t *h);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_dispatch_detach")
 XTC_API void xtc_dispatch_handle_free(xtc_dispatch_handle_t *h);

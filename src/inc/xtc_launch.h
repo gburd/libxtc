@@ -90,6 +90,8 @@ typedef struct xtc_launch_opts {
  * XTC_E_NOMEM / spawn failure.
  *
  * PUBLIC: int xtc_launch __P((xtc_loop_t *, xtc_launch_fn, void *, int64_t, const xtc_launch_opts_t *, intptr_t *));
+ *
+ * @context PROC
  */
 XTC_API int xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
                        int64_t timeout_ns, const xtc_launch_opts_t *opts,
