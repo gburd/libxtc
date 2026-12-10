@@ -168,6 +168,13 @@ future: `when_all` with per-reply timeouts for a write, `when_any` then a
 promise for a replica that refuses.  A compute job shares the loops
 through the yield budget and a scheduling class.
 
+[24_sessions]({{ '/examples/sessions/' | relative_url }}) runs a session
+server's processes from birth to a stuck one: sessions spawned linked to a
+listener that traps exits, request and reply under a monitor with a
+receive mark, a correlated fan-out, waiting for room in a full mailbox, a
+contained crash whose socket, lock, and memory the recovery registry
+releases, and a masked session stopped with `xtc_exit_pid_deadline`.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
