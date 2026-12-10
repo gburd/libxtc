@@ -45,6 +45,16 @@
  *            latch while a writer is excluded), and that multiple
  *            readers may hold concurrently.
  *
+ *   holder -- fibers on every loop take the lock EXCLUSIVE in turns.
+ *            Before each acquire a fiber asks held_by_me and then
+ *            releases the lock it does not hold (a stray release); while
+ *            it holds, across a yield, it asks held_by_me_in_mode.  INVARIANT: the
+ *            held-list is the fiber's own -- a non-holder sees 0 even
+ *            while a fiber on its thread holds the lock, a holder sees
+ *            its hold, and a stray release drops nobody's hold (peak
+ *            holders stays 1).  Every loop runs on the one simulator
+ *            thread, so a held-list keyed by thread fails all three.
+ *
  * Each asserts (a) quiescence (rc == XTC_OK -- no hang, so the
  * fiber-park re-grant works), (b) the invariant (mutual exclusion / no
  * torn read / no lost update), (c) byte-identical replay from the seed
@@ -268,6 +278,128 @@ run_rw(uint64_t seed, int *out_done, int *out_torn, int *out_wr_conflict,
 	return rc;
 }
 
+/* ================= holder: the held-list is the fiber's own ========== */
+
+#define HOLD_WORK  8
+#define HOLD_ITERS 4
+
+static xtc_lwlock_t g_ho_lk;
+static atomic_int  g_ho_live;     /* current exclusive holders */
+static atomic_int  g_ho_peak;     /* max holders seen (must stay 1) */
+static atomic_int  g_ho_foreign;  /* a non-holder saw a hold (bug) */
+static atomic_int  g_ho_lost;     /* a holder did not see its hold (bug) */
+static atomic_int  g_ho_done;
+static atomic_long g_ho_hash;
+
+static void
+ho_worker(void *arg)
+{
+	int id = (int)(intptr_t)arg;
+	int it;
+
+	for (it = 0; it < HOLD_ITERS; it++) {
+		int pk, live;
+		long h;
+		if (xtc_lwlock_held_by_me(&g_ho_lk) != 0)
+			atomic_fetch_add_explicit(&g_ho_foreign, 1,
+			    memory_order_relaxed);
+		/* Not ours: a no-op, whoever holds the lock. */
+		xtc_lwlock_release(&g_ho_lk);
+		(void)xtc_lwlock_acquire(&g_ho_lk, XTC_LW_EXCLUSIVE);
+		live = atomic_fetch_add_explicit(&g_ho_live, 1,
+		    memory_order_relaxed) + 1;
+		do {
+			pk = atomic_load_explicit(&g_ho_peak,
+			    memory_order_relaxed);
+			if (live <= pk) break;
+		} while (!atomic_compare_exchange_weak_explicit(&g_ho_peak,
+		    &pk, live, memory_order_relaxed, memory_order_relaxed));
+		xtc_yield();
+		if (xtc_lwlock_held_by_me_in_mode(&g_ho_lk,
+		    XTC_LW_EXCLUSIVE) != 1)
+			atomic_fetch_add_explicit(&g_ho_lost, 1,
+			    memory_order_relaxed);
+		h = atomic_load_explicit(&g_ho_hash, memory_order_relaxed);
+		h = (long)((unsigned long)h * 1000003UL + (unsigned long)(id + 1));
+		atomic_store_explicit(&g_ho_hash, h, memory_order_relaxed);
+		atomic_fetch_sub_explicit(&g_ho_live, 1, memory_order_relaxed);
+		xtc_lwlock_release(&g_ho_lk);
+		xtc_yield();
+	}
+	atomic_fetch_add_explicit(&g_ho_done, 1, memory_order_relaxed);
+}
+
+struct ho_result {
+	int done, peak, foreign, lost;
+	long hash;
+	uint64_t state;
+};
+
+static int
+run_holder(uint64_t seed, struct ho_result *r)
+{
+	xtc_exec_t *e = NULL;
+	int i, rc;
+
+	atomic_store(&g_ho_live, 0);
+	atomic_store(&g_ho_peak, 0);
+	atomic_store(&g_ho_foreign, 0);
+	atomic_store(&g_ho_lost, 0);
+	atomic_store(&g_ho_done, 0);
+	atomic_store(&g_ho_hash, 0);
+
+	if (xtc_exec_init(&e, N_LOOPS) != XTC_OK) return -1;
+	if (xtc_lwlock_init(&g_ho_lk, 3) != XTC_OK) {
+		(void)xtc_exec_fini(e); return -1;
+	}
+	for (i = 0; i < HOLD_WORK; i++)
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)(i % N_LOOPS)),
+		    ho_worker, (void *)(intptr_t)i, NULL, NULL);
+
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+
+	r->done = atomic_load(&g_ho_done);
+	r->peak = atomic_load(&g_ho_peak);
+	r->foreign = atomic_load(&g_ho_foreign);
+	r->lost = atomic_load(&g_ho_lost);
+	r->hash = atomic_load(&g_ho_hash);
+	r->state = xtc_sim_state_hash(e);
+	xtc_lwlock_destroy(&g_ho_lk);
+	(void)xtc_exec_fini(e);
+	return rc;
+}
+
+/* Check one holder run's invariants; 0 if they hold. */
+static int
+holder_check(const char *what, int rc, const struct ho_result *r)
+{
+	if (rc != XTC_OK) {
+		printf("FAIL: holder %s rc=%d (hang?)\n", what, rc);
+		return 1;
+	}
+	if (r->foreign != 0) {
+		printf("FAIL: holder %s: a fiber saw another fiber's hold as "
+		    "its own (%d times)\n", what, r->foreign);
+		return 1;
+	}
+	if (r->lost != 0) {
+		printf("FAIL: holder %s: a holder did not see its own hold "
+		    "(%d times)\n", what, r->lost);
+		return 1;
+	}
+	if (r->peak != 1) {
+		printf("FAIL: holder %s: a stray release dropped another "
+		    "fiber's hold (peak holders=%d)\n", what, r->peak);
+		return 1;
+	}
+	if (r->done != HOLD_WORK) {
+		printf("FAIL: holder %s: not all fibers finished (done=%d "
+		    "want %d)\n", what, r->done, HOLD_WORK);
+		return 1;
+	}
+	return 0;
+}
+
 int
 main(void)
 {
@@ -370,8 +502,30 @@ main(void)
 		}
 	}
 
+	/* ---- holder: held_by_me and release are the fiber's own ---- */
+	{
+		struct ho_result r1, r2, r3;
+
+		rc = run_holder(0x5F05, &r1);
+		if (holder_check("run1", rc, &r1) != 0) return 1;
+		rc = run_holder(0x5F05, &r2);
+		if (holder_check("replay", rc, &r2) != 0) return 1;
+		rc = run_holder(0x6A06, &r3);
+		if (holder_check("diff-seed", rc, &r3) != 0) return 1;
+		printf("hold run1: done=%d peak=%d foreign=%d lost=%d "
+		    "hash=%ld state=%016llx\n", r1.done, r1.peak, r1.foreign,
+		    r1.lost, r1.hash, (unsigned long long)r1.state);
+		if (r1.hash != r2.hash || r1.state != r2.state) {
+			printf("FAIL: lwlock holder did not replay "
+			    "(hash %ld/%ld state %016llx/%016llx)\n",
+			    r1.hash, r2.hash, (unsigned long long)r1.state,
+			    (unsigned long long)r2.state); return 1;
+		}
+	}
+
 	printf("OK: lwlock fiber-park -- EXCLUSIVE mutual exclusion + no "
-	    "lost update, SHARED no torn read + writer-exclusive, replayed; "
-	    "different seed reorders and stays consistent\n");
+	    "lost update, SHARED no torn read + writer-exclusive, held-list "
+	    "per fiber, replayed; different seed reorders and stays "
+	    "consistent\n");
 	return 0;
 }

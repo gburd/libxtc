@@ -114,6 +114,7 @@ write_cases() {
 		"93;test_sim_rcu;0;0;an aliased bucket freed a node a reader held" \
 		"141;test_sim_rcu;0;0;a killed reader held a grace period open" \
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
+		"252;test_sim_lwlock;0;0;a fiber saw another fiber's hold as its own" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
@@ -187,6 +188,8 @@ write_cases() {
 #               -> a fiber that can never run again holds no grace period
 # 65 LRLOCK_OPLOG_DROP lock_lr.c drops an op the oplog cannot grow to hold
 #               -> out of memory, an applied op reaches both copies
+# 252 LWHELD lock_lw.c the lwlock held-list is keyed by the thread again
+#               -> a fiber sees and releases only its own holds
 # 229 REPLYCAP proc.c a library reply to a waiting in-proc caller obeys the
 #               caller's cap and the spurious-full buggify -> a refused reply
 #               is lost and an svr/fsm call with timeout -1 never returns
