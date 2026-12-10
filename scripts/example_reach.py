@@ -15,7 +15,11 @@ src/inc/xtc*.h; a use is a whole-word mention after comments, string
 literals, and #include lines are stripped; examples/06_sqlxtc/lime (the
 vendored parser generator) and the test, bench, and load-generator sources
 are left out.  A snippet whose first line says `SNIPPET: compile-only` is
-not run, so it does not count either.
+not run, so it does not count either.  One addition to the audit's method:
+a use of an installed header's macro counts as a use of every exported
+function its expansion calls, so xtc_logf(...) uses xtc_logf_impl and
+XTC_SIM_BUGGIFY(...) uses xtc_sim_buggify.  The macro is the interface the
+header documents for those functions; a program never names them itself.
 
 The exceptions are one file, test/dist/example_reach_allow.txt, and there
 are two kinds:
@@ -55,6 +59,8 @@ import gen_api_index as idx  # noqa: E402
 
 ALLOW = os.path.join(idx.ROOT, "test", "dist", "example_reach_allow.txt")
 TAG = "  [example-reach]"
+DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)(.*)$", re.M)
+IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 
 def is_dst_program(rel):
@@ -69,23 +75,69 @@ def snippet_runs(rel):
         return "SNIPPET: compile-only" not in f.readline()
 
 
-def uses():
+def header_macros(decls):
+    """Map each macro an installed header defines to the exports it calls.
+
+    The expansion is followed through other macros (xtc_logf expands to
+    xtc_logf_to, which pastes together XTC__LOGF_1, which calls
+    xtc_logf_impl).
+    Only macros whose expansion reaches an exported function are returned.
+    """
+    body = {}
+    for name in sorted(os.listdir(idx.INC)):
+        if not (name.startswith("xtc") and name.endswith(".h")):
+            continue
+        with open(os.path.join(idx.INC, name), encoding="ascii") as f:
+            text = idx.strip_c(f.read()).replace("\\\n", " ")
+        for m in DEFINE.finditer(text):
+            body.setdefault(m.group(1), set()).update(IDENT.findall(m.group(2)))
+    # A token-pasted family: a body that names a prefix ending in '_'
+    # (xtc_logf_to pastes XTC__LOGF_ and an argument count) reaches every
+    # macro with that prefix.
+    for words in body.values():
+        for w in [w for w in words if w.endswith("_") and w not in body]:
+            words.update(m for m in body if m.startswith(w))
+    out = {}
+    for macro in body:
+        seen, todo, calls = {macro}, [macro], set()
+        while todo:
+            for w in body[todo.pop()]:
+                if w in decls:
+                    calls.add(w)
+                elif w in body and w not in seen:
+                    seen.add(w)
+                    todo.append(w)
+        if calls:
+            out[macro] = calls
+    return out
+
+
+def words_used(text, macros):
+    """Return the xtc_* names a stripped source uses, macros expanded."""
+    words = set(idx.WORD.findall(text))
+    for w in set(IDENT.findall(text)) & macros.keys():
+        words |= macros[w]
+    return words
+
+
+def uses(decls):
     """Return (names used by programs and snippets, names used by DST programs).
 
     Both are sets of every xtc_* word found, exported or not; the caller
     intersects them with the export list.
     """
     used, dst = set(), set()
+    macros = header_macros(decls)
     lime = os.path.join(idx.EXAMPLES, "06_sqlxtc", "lime")
     for rel, text in idx.sources(idx.EXAMPLES, {lime}):
-        words = set(idx.WORD.findall(text))
+        words = words_used(text, macros)
         if is_dst_program(rel):
             dst |= words
         else:
             used |= words
     for rel, text in idx.sources(idx.SNIPPETS, set()):
         if snippet_runs(rel):
-            used |= set(idx.WORD.findall(text))
+            used |= words_used(text, macros)
     return used, dst
 
 
@@ -135,7 +187,7 @@ def census():
     """Return (exports, uncovered names, allowlist errors)."""
     decls = idx.declarations()
     patterns, deprecated, errors = read_allowlist(ALLOW, decls)
-    used, dst = uses()
+    used, dst = uses(decls)
     uncovered = []
     for fn in sorted(decls):
         if fn in used or fn in deprecated:
