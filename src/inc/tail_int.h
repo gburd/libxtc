@@ -15,7 +15,7 @@
 #ifndef XTC_TAIL_INT_H
 #define XTC_TAIL_INT_H
 
-#include "xtc.h"
+#include "xtc_base.h"
 
 /* Record one event from a runtime hook point (proc spawn/exit, etc.).
  * A no-op fast path (one branch) when `source` is disabled. */

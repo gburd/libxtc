@@ -650,6 +650,7 @@ endif
 # -----------------------------------------------------------------------------
 install_headers(
   'src/inc/xtc.h',
+  'src/inc/xtc_base.h',
   'src/inc/xtc_export.h',
   'src/inc/xtc_atomic.h',
   'src/inc/xtc_compiler.h',

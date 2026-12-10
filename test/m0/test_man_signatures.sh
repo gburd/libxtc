@@ -1,11 +1,11 @@
 #!/bin/sh
 # test/m0/test_man_signatures.sh -- D6
-# Every function man page must mention every parameter name from xtc.h
+# Every function man page must mention every parameter name from xtc_base.h
 # and document the return contract.
 set -eu
 : "${XTC_SRC_DIR:?}"
 
-H="$XTC_SRC_DIR/src/inc/xtc.h"
+H="$XTC_SRC_DIR/src/inc/xtc_base.h"
 MANDIR="$XTC_SRC_DIR/man/man3"
 
 # Build (function, params) tuples by parsing single-line declarations.

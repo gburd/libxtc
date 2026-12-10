@@ -27,7 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 #include "xtc_proc.h"
 
 #ifdef __cplusplus

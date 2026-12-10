@@ -51,7 +51,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 #include "os_atomic.h"
 #include "os_alloc.h"
 #include "os_thread.h"
@@ -60,7 +60,7 @@
 
 /*
  * XTC_CACHE_LINE, XTC_LIKELY / XTC_UNLIKELY, XTC_THREAD_LOCAL and the bit
- * scans are public now (xtc_compiler.h, through xtc.h).  The older
+ * scans are public now (xtc_compiler.h, through xtc_base.h).  The older
  * internal bit-scan names stay as aliases.
  */
 #define XTC_CTZLL(v) xtc_ctz64(v)

@@ -367,6 +367,7 @@ stable.
 | `xtc_app.h` | stable |
 | `xtc_async.h` | stable |
 | `xtc_atomic.h` | stable |
+| `xtc_base.h` | stable |
 | `xtc_batch.h` | experimental |
 | `xtc_bdev.h` | stable |
 | `xtc_blocking.h` | stable |

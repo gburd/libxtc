@@ -8,7 +8,7 @@
  *
  * src/inc/xtc_atomic.h
  *	Portable atomics on PLAIN storage, with an explicit memory order
- *	on every operation.  Included by xtc.h.  See xtc_atomic(3).
+ *	on every operation.  Included by xtc_base.h.  See xtc_atomic(3).
  *
  *	The object an operation acts on is an ordinary int / uint64_t /
  *	T * -- never `_Atomic`-qualified -- so a struct that holds one is
@@ -46,9 +46,9 @@
  *	casts.  The order must be a constant for the expected code: a
  *	non-constant order is run as seq_cst by gcc (stronger, never weaker).
  *
- *	C only.  In a C++ translation unit (xtc.h includes this header) it
- *	declares nothing: libxtc has no C++ API, and no installed header
- *	uses these functions in code a C++ unit sees.
+ *	C only.  In a C++ translation unit (xtc_base.h includes this
+ *	header) it declares nothing: libxtc has no C++ API, and no installed
+ *	header uses these functions in code a C++ unit sees.
  */
 
 #ifndef XTC_ATOMIC_H

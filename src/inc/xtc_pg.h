@@ -25,7 +25,7 @@
 
 #include <stddef.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 #include "xtc_proc.h"
 #include "xtc_reg.h"
 

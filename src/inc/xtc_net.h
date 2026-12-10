@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "xtc.h"
+#include "xtc_base.h"
 
 #if !defined(_WIN32)
 #include <sys/uio.h> /* struct iovec */

@@ -67,6 +67,7 @@ LIB_HDRS_ALL	= \
 	$(srcdir)/../src/inc/xtc_app.h \
 	$(srcdir)/../src/inc/xtc_async.h \
 	$(srcdir)/../src/inc/xtc_atomic.h \
+	$(srcdir)/../src/inc/xtc_base.h \
 	$(srcdir)/../src/inc/xtc_batch.h \
 	$(srcdir)/../src/inc/xtc_bdev.h \
 	$(srcdir)/../src/inc/xtc_blocking.h \
@@ -442,7 +443,8 @@ LIB_OBJS	= \
 	preempt_trampoline_x86_64.o \
 	preempt_trampoline_aarch64.o
 
-LIB_HDR_PUBLIC	= $(srcdir)/../src/inc/xtc.h
+LIB_HDR_PUBLIC	= $(srcdir)/../src/inc/xtc.h \
+	$(srcdir)/../src/inc/xtc_base.h
 
 # The full public header set installed into includedir.  xtc.h is the
 # umbrella (version/error/strerror); the per-subsystem xtc_*.h headers
@@ -452,6 +454,7 @@ LIB_HDR_PUBLIC	= $(srcdir)/../src/inc/xtc.h
 # with the public surface enumerated by dist/mkamalgamation.py.
 LIB_HDRS_PUBLIC	= \
 	$(srcdir)/../src/inc/xtc.h \
+	$(srcdir)/../src/inc/xtc_base.h \
 	$(srcdir)/../src/inc/xtc_export.h \
 	$(srcdir)/../src/inc/xtc_atomic.h \
 	$(srcdir)/../src/inc/xtc_compiler.h \

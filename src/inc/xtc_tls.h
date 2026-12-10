@@ -64,7 +64,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "xtc.h"
+#include "xtc_base.h"
 
 /*
  * XTC_TLS_ENABLED is defined (to 1) whenever a real TLS backend is
@@ -73,7 +73,7 @@
  * stubs).  Callers and tests use it to gate code that needs a working
  * handshake without caring which backend provides it.  The selecting
  * XTC_TLS_BACKEND_* macro comes from xtc_version.h (installed) or the
- * build's xtc_config.h, through xtc.h.
+ * build's xtc_config.h, through xtc_base.h.
  */
 #if defined(XTC_TLS_BACKEND_OPENSSL)  || \
     defined(XTC_TLS_BACKEND_MBEDTLS)  || \
