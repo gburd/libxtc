@@ -62,7 +62,9 @@ jobs:
             ../dist/configure --with-tls=auto
 
       - name: API discipline gate (fast fail before the build)
-        run: XTC_SRC_DIR="$PWD" sh test/dist/test_api_discipline.sh
+        run: |
+          XTC_SRC_DIR="$PWD" sh test/dist/test_api_discipline.sh
+          XTC_SRC_DIR="$PWD" sh test/dist/test_send_admission.sh
 
       - name: Build
         run: make -C build_ci -j"$(nproc)"
