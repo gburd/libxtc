@@ -179,7 +179,10 @@ XTC_API int  xtc_exec_loop_id(void);
 XTC_API int  xtc_shard_id(void);
 XTC_API int  xtc_shard_count(void);
 
-/* Borrow a loop pointer (for tests; not generally needed). */
+/* Borrow loop idx (0 .. n_loops - 1) of the executor, or NULL for a bad
+ * index.  This is how a proc is placed on an executor:
+ * xtc_proc_spawn(xtc_exec_loop(ex, i), ...).  The loop belongs to the
+ * executor and lives until xtc_exec_destroy. */
 XTC_API xtc_loop_t *xtc_exec_loop(xtc_exec_t *exec, int idx);
 
 /*
