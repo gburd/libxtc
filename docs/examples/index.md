@@ -161,6 +161,12 @@ under a per-tenant `xtc_res` budget, a session table of slab offsets, a
 shared rollup in an arena group discarded wholesale when a worker
 wedges, API keys behind a memory-protection key, and the allocation
 auditor checking every request process for leaks.
+[28_inventory]({{ '/examples/inventory/' | relative_url }}) gives each
+kind of data in a small store the concurrency control that fits it: a
+lock manager for stock transactions (all-or-none requests, an upgrade
+under a deadline, a detected deadlock and its retry, a failed client
+cleaned up), left-right locks for prices, a lightweight lock for the
+counters, and two RCU domains that reclaim independently.
 
 ## Reading suggestion
 
