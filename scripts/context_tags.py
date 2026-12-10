@@ -54,7 +54,8 @@ MEANING = {
     "LOOP": "on the loop's own thread (its tasks, coroutines and procs, or "
             "the thread that will run it); does not park.",
     "FIBER": "parks the calling fiber (a coroutine or a proc); off a fiber "
-             "it blocks the OS thread.",
+             "it blocks the OS thread, unless its description says it "
+             "refuses.",
     "PROC": "the calling proc's own identity (mailbox, links, cancellation, "
             "recovery); off a proc it is refused or does nothing, as its "
             "description says.",

@@ -124,12 +124,19 @@ and so on; on illumos, only an eventfd or an fd that is not a
 character device, see
 .Sx CAVEATS ) .
 While waiting the fiber holds no OS thread -- the wait
-rides the loop's normal readiness path via
-.Xr xtc_proc_wait_fd 3 .
+rides the loop's normal readiness path, through
+.Xr xtc_proc_wait_fd 3
+in a proc and a park of the coroutine's task in a coroutine.
 .Nm libxtc
 does not own, duplicate, or close
 .Fa fence_fd ;
-the caller retains ownership.  It must be called from within a fiber.
+the caller retains ownership.
+It must be called from within a fiber, a proc or a coroutine; off a fiber
+it returns
+.Dv XTC_E_INVAL .
+Through 2.7 a coroutine got
+.Dv XTC_E_INVAL
+too.
 .Pp
 The timeout is measured against a deadline, so spurious wakes (for
 example
@@ -240,7 +247,7 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_accel_probe
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_accel_run_blocking ,
 .Fn xtc_accel_wait_fence

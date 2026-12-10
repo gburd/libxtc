@@ -244,7 +244,7 @@ on the loop's own thread (its tasks, coroutines and procs, or the thread that wi
 .Fn xtc_yield_due_count ,
 .Fn xtc_yield_set_budget
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_await ,
 .Fn xtc_coro_join ,

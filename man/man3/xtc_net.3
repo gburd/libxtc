@@ -627,7 +627,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_net_unix_recv_creds ,
 .Fn xtc_net_unix_send_creds
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_dns_resolve ,
 .Fn xtc_dns_resolve_deadline ,

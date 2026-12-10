@@ -447,7 +447,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_svr_start ,
 .Fn xtc_svr_stop
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_svr_call ,
 .Fn xtc_svr_call_abortable ,

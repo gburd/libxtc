@@ -65,6 +65,20 @@ translation unit that expands `xtc_proc_recovery_arm()` still needs the
 POSIX `<setjmp.h>` surface (`-std=gnu11`, or `_POSIX_C_SOURCE`).  The
 shared library's ABI does not change (libabigail: no change).
 
+## FIXED (main): `xtc_accel_wait_fence` refused a coroutine
+
+`xtc_accel.h` says the call parks the calling fiber, and a coroutine
+(`xtc_coro_spawn`) is a fiber, but the wait went through
+`xtc_proc_wait_fd`, which refuses anything that is not a proc.  From a
+coroutine it returned `XTC_E_INVAL` at once, so a fence that signalled
+later was never seen.  A coroutine now parks its task on the fence fd
+until it fires or the timeout runs out, as a proc does.  An internal
+fence wait of `xtc_batch` that is ended by a stop request still runs on
+the batch driver, which is a proc, so it is unchanged.  `test_accel`
+(`/m13/accel/wait_fence_coroutine`) covers a timeout and a signal from
+a sibling coroutine; before the fix it got `XTC_E_INVAL`.  Not on the
+2.1 LTS line: the coroutine fd park it uses is new on main.
+
 ## FIXED (main): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
 
 The library's own fd waits and poll loops decided whether to park the

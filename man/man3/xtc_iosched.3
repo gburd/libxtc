@@ -119,7 +119,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_iosched_destroy ,
 .Fn xtc_iosched_get_stats
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_iosched_flush ,
 .Fn xtc_iosched_write

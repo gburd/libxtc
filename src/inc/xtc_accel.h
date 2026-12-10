@@ -152,9 +152,10 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  *
  * libxtc does NOT own, dup, or close `fence_fd` -- the caller retains
  * ownership and closes it after this returns.  This must be called
- * from within a fiber (it parks); calling it off a loop is an error.
- * It holds NO OS thread while waiting (that is the point vs
- * run_blocking).
+ * from within a fiber, a proc or a coroutine (it parks); calling it
+ * off a fiber returns XTC_E_INVAL.  It holds NO OS thread while
+ * waiting (that is the point vs run_blocking).  Through 2.7 a
+ * coroutine got XTC_E_INVAL too.
  *
  * @context FIBER
  */

@@ -647,7 +647,7 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .br
 .Fn xtc_rcu_fini
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_rcu_domain_destroy ,
 .Fn xtc_rcu_synchronize ,

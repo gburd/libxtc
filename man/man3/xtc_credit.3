@@ -162,7 +162,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_credit_try_acquire ,
 .Fn xtc_credit_window
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_credit_acquire
 .El

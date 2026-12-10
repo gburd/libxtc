@@ -189,7 +189,7 @@ tag above its declaration (see
 CONVENTIONS):
 .Bl -tag -width HANDLER
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_bdev_capacity ,
 .Fn xtc_bdev_close ,

@@ -993,7 +993,7 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .Fn xtc_xproc_destroy ,
 .Fn xtc_xproc_win_child_maybe
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_xproc_parent_send ,
 .Fn xtc_xproc_parent_send_fd

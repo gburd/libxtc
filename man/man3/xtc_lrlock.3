@@ -224,7 +224,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_lrlock_write_data ,
 .Fn xtc_lrlock_write_end
 .It Dv FIBER
-parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread.
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_lrlock_publish ,
 .Fn xtc_lrlock_publish_full_sync ,
