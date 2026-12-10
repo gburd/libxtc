@@ -57,7 +57,8 @@ from here can silently rot against the API.
   and which call to use for what.
 - [Architecture and the layer model]({{ '/reference/architecture/' | relative_url }}) -- L0 through L4 and
   what each layer owns.
-- [The public API]({{ '/reference/api/' | relative_url }}) -- the shape of the `xtc_*` surface.
+- [The public API]({{ '/reference/api-index/' | relative_url }}) -- every exported function, its
+  header, tier, version, man page, and an example that calls it.
 - [Locks and synchronization]({{ '/reference/locks/' | relative_url }}) -- which primitive to reach for.
 - [Manual pages]({{ '/reference/man-pages/' | relative_url }}) -- every `xtc_*` function, by
   section.
