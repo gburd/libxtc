@@ -143,6 +143,17 @@ every seed twice to prove the replay.  Three planted bugs are each caught
 within seven seeds.  It is the template for testing your own program the
 way libxtc tests itself.
 
+## Messaging and concurrency (21--24)
+
+<!-- p174 ex-msg -->
+[21_logship]({{ '/examples/logship/' | relative_url }}) ships the logs of
+three request handlers to a slow collector with one channel per hop, each
+of a different kind: an mpsc queue to the shipper, an mpmc free list of
+record buffers, a watch for the log level, a broadcast for alerts to a
+pager and a dashboard that is told what it missed, a demand channel whose
+credit paces the shipper, and a oneshot for the final report.  Its README
+says when to choose a channel over a process mailbox.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
