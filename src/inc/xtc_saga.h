@@ -78,11 +78,17 @@ typedef int (*xtc_saga_fn)(void *ctx);
  */
 
 /* Create an empty saga.  Returns XTC_OK with *out set, or XTC_E_NOMEM /
- * XTC_E_INVAL (out == NULL). */
+ * XTC_E_INVAL (out == NULL).
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_saga_create(xtc_saga_t **out);
 
 /* Destroy a saga.  Does not touch step ctx pointers (caller-owned).
- * Safe on NULL. */
+ * Safe on NULL.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_saga_destroy(xtc_saga_t *s);
 
 /*
@@ -92,6 +98,8 @@ XTC_API void xtc_saga_destroy(xtc_saga_t *s);
  * required.  Returns XTC_OK, XTC_E_INVAL (s or action NULL), or
  * XTC_E_NOMEM.  Steps may not be added once xtc_saga_run has started
  * (returns XTC_E_INVAL).
+ *
+ * @context ANY
  */
 XTC_API int  xtc_saga_step(xtc_saga_t *s, xtc_saga_fn action, xtc_saga_fn compensate,
                            void *ctx);
@@ -118,27 +126,44 @@ XTC_API int  xtc_saga_step(xtc_saga_t *s, xtc_saga_fn action, xtc_saga_fn compen
  * trivially succeeds (XTC_OK).  Returns XTC_E_INVAL if s is NULL or
  * xtc_saga_run was already called on this saga (a saga runs at most
  * once; create a new one to run again).
+ *
+ * @context FIBER
  */
 XTC_API int  xtc_saga_run(xtc_saga_t *s);
 
-/* Number of steps added via xtc_saga_step. */
+/* Number of steps added via xtc_saga_step.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_saga_n_steps(const xtc_saga_t *s);
 
 /* Number of steps whose action completed successfully on the last
- * run (== n_steps if the saga fully succeeded).  0 before running. */
+ * run (== n_steps if the saga fully succeeded).  0 before running.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_saga_n_completed(const xtc_saga_t *s);
 
 /* Index (0-based) of the step whose action failed on the last run, or
  * -1 if no step has failed (including: not yet run, or fully
- * succeeded). */
+ * succeeded).
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_saga_failed_step(const xtc_saga_t *s);
 
 /* The failing step's error code from the last run, or XTC_OK if the
- * saga has not been run or fully succeeded. */
+ * saga has not been run or fully succeeded.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_saga_last_error(const xtc_saga_t *s);
 
 /* 1 if any compensation itself failed during the last run (the
- * unrecoverable-saga condition), 0 otherwise. */
+ * unrecoverable-saga condition), 0 otherwise.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_saga_compensate_failed(const xtc_saga_t *s);
 
 #ifdef __cplusplus

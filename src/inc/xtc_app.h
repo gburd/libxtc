@@ -146,11 +146,16 @@ typedef struct xtc_app_drain_report {
  * PUBLIC: int        xtc_app_is_shutdown_msg __P((const void *, size_t));
  */
 
+/* @context ANY */
 XTC_API int        xtc_app_create(const xtc_app_opts_t *opts, xtc_app_t **out);
+/* @context THREAD */
 XTC_API void       xtc_app_destroy(xtc_app_t *app);
 
 /* Start the root supervisor with `n_children` initial children, and the
- * registry's reaper (xtc_reg_reaper) on the app's loop. */
+ * registry's reaper (xtc_reg_reaper) on the app's loop.
+ *
+ * @context ANY
+ */
 XTC_API int        xtc_app_start(xtc_app_t *app,
                                  const xtc_child_spec_t *children,
                                  int n_children);
@@ -158,15 +163,24 @@ XTC_API int        xtc_app_start(xtc_app_t *app,
 /* Run the loop until the root supervisor exits (xtc_app_stop, restart-
  * intensity give-up, a kill) or an xtc_app_shutdown completes.  Other
  * procs still parked on the app's loop do not keep it running.  On
- * return, xtc_app_destroy may be called. */
+ * return, xtc_app_destroy may be called.
+ *
+ * @context THREAD
+ */
 XTC_API int        xtc_app_run(xtc_app_t *app);
 
 /* Asynchronously request the app to stop (kicks the root sup).  NOT a
  * drain: the supervisor immediately xtc_exit_pid()s every child and
- * does not wait for their cleanup.  Use xtc_app_shutdown for that. */
+ * does not wait for their cleanup.  Use xtc_app_shutdown for that.
+ *
+ * @context ANY
+ */
 XTC_API int        xtc_app_stop(xtc_app_t *app);
 
-/* Bounded graceful drain; see the block comment above. */
+/* Bounded graceful drain; see the block comment above.
+ *
+ * @context THREAD
+ */
 XTC_API int        xtc_app_shutdown(xtc_app_t *app, int64_t drain_ns,
                                     int64_t force_ns,
                                     xtc_app_drain_report_t *report);
@@ -191,28 +205,41 @@ XTC_API int        xtc_app_shutdown(xtc_app_t *app, int64_t drain_ns,
  * when the handler returns from a console close, or after 5 s: the
  * handler does not return, so drain_ns + force_ns and the program's own
  * teardown after xtc_app_run must fit in about 5 s for a close.
+ *
+ * @context ANY
  */
 XTC_API int        xtc_app_drain_on_signal(xtc_app_t *app, int64_t drain_ns,
                                            int64_t force_ns,
                                            xtc_app_drain_report_t *report);
 
-/* 1 if (msg, len) is the XTC_APP_SHUTDOWN_MSG drain request, else 0. */
+/* 1 if (msg, len) is the XTC_APP_SHUTDOWN_MSG drain request, else 0.
+ *
+ * @context ANY
+ */
 XTC_API int        xtc_app_is_shutdown_msg(const void *msg, size_t len);
 
+/* @context ANY */
 XTC_API xtc_loop_t *xtc_app_loop(const xtc_app_t *app);
 
 /* The executor backing a multi-loop app (n_loops > 1), or NULL for a
  * single-loop app.  Children use it to spawn work across loops -- e.g.
- * a listener spawning a proc per connection round-robin. */
+ * a listener spawning a proc per connection round-robin.
+ *
+ * @context ANY
+ */
 XTC_API xtc_exec_t *xtc_app_exec(const xtc_app_t *app);
 
+/* @context ANY */
 XTC_API xtc_reg_t  *xtc_app_registry(const xtc_app_t *app);
 
 /* The root supervisor (2.2), for xtc_sup_n_restarts,
  * xtc_sup_child_restarts (index = position in the xtc_app_start array),
  * xtc_sup_n_alive and xtc_sup_add_child.  NULL before xtc_app_start.
  * Borrowed: valid until xtc_app_destroy; do not xtc_sup_stop or
- * xtc_sup_join it (use xtc_app_stop / xtc_app_shutdown). */
+ * xtc_sup_join it (use xtc_app_stop / xtc_app_shutdown).
+ *
+ * @context ANY
+ */
 XTC_API xtc_supervisor_t *xtc_app_supervisor(const xtc_app_t *app);
 
 /*

@@ -44,15 +44,24 @@ extern "C" {
  */
 
 /* Add `pid` to group `group` (idempotent).  Typically the caller joins
- * itself with xtc_self(). */
+ * itself with xtc_self().
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_subscribe(xtc_reg_t *reg, const char *group, xtc_pid_t pid);
 
-/* Remove `pid` from `group`.  XTC_E_NOTFOUND if not a member. */
+/* Remove `pid` from `group`.  XTC_E_NOTFOUND if not a member.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_unsubscribe(xtc_reg_t *reg, const char *group, xtc_pid_t pid);
 
 /* Visit every member pid of `group` (callback runs under the registry
  * lock -- keep it brief; do not re-enter the registry).  A nonzero
- * callback return stops the walk.  Returns the member count. */
+ * callback return stops the walk.  Returns the member count.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_members(xtc_reg_t *reg, const char *group,
                            int (*fn)(xtc_pid_t pid, void *user), void *user);
 
@@ -65,13 +74,19 @@ XTC_API int xtc_pg_members(xtc_reg_t *reg, const char *group,
  * argument.  A member that exits stays counted until something removes
  * it (xtc_pg_unsubscribe, xtc_reg_drop_pid, or the registry reaper for
  * a pid put with XTC_REG_MONITOR), exactly as xtc_pg_members reports
- * it. */
+ * it.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_count(xtc_reg_t *reg, const char *group);
 
 /* Broadcast `msg` (a copy) to every current member of `group`.  Returns
  * the number of members the message was sent to.  A send to an
  * already-dead member is a harmless no-op (its DOWN reaping is the
- * embedder's responsibility until the registry monitor lands). */
+ * embedder's responsibility until the registry monitor lands).
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_send(xtc_reg_t *reg, const char *group,
                         const void *msg, size_t size);
 
@@ -80,7 +95,10 @@ XTC_API int xtc_pg_send(xtc_reg_t *reg, const char *group,
  * (xtc_send_owned), so a group of one member costs no copy and a group
  * of N costs N - 1.  `buf` is the library's on return whatever happens
  * (moved, or freed when no member took it); do not touch it after the
- * call.  Returns the number of members the message was sent to. */
+ * call.  Returns the number of members the message was sent to.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_send_owned(xtc_reg_t *reg, const char *group,
                               void *buf, size_t size);
 
@@ -102,11 +120,16 @@ XTC_API int xtc_pg_send_owned(xtc_reg_t *reg, const char *group,
  *
  * Note that a wake carries no indication of WHAT changed, so members
  * must be able to re-derive that themselves; when they cannot, send
- * them the change. */
+ * them the change.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_pg_wake(xtc_reg_t *reg, const char *group);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_pg_subscribe")
 XTC_API int xtc_pg_join(xtc_reg_t *reg, const char *group, xtc_pid_t pid);

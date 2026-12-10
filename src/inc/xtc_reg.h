@@ -48,6 +48,8 @@ typedef int (*xtc_reg_visit_fn)(xtc_pid_t pid, void *value, void *user);
  * PUBLIC: int       xtc_reg_visit __P((xtc_reg_t *, const char *, xtc_reg_visit_fn, void *, int *));
  * PUBLIC: int       xtc_reg_whereis_wait __P((xtc_reg_t *, const char *, xtc_pid_t, int64_t, xtc_pid_t *));
  * PUBLIC: int       xtc_reg_send_wait __P((xtc_reg_t *, const char *, const void *, size_t, int64_t));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_reg_create(xtc_reg_t **out);
 XTC_API void xtc_reg_destroy(xtc_reg_t *r);
@@ -56,22 +58,32 @@ XTC_API void xtc_reg_destroy(xtc_reg_t *r);
  * key its most recent member (walk a group with xtc_reg_visit).  Writes
  * *out_pid on XTC_OK; XTC_E_NOTFOUND if `name` has no entry, XTC_E_INVAL
  * for a NULL argument.  Under the simulator a lookup may report a
- * transient miss (buggify), as a racing xtc_reg_del could. */
+ * transient miss (buggify), as a racing xtc_reg_del could.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_reg_get(xtc_reg_t *r, const char *name, xtc_pid_t *out_pid);
 
 /* Remove one entry under `name` (2.2): with pid XTC_PID_NONE its most
  * recent entry (for a unique name, the only one), otherwise the entry
  * for (name, pid), such as one group member.  XTC_E_NOTFOUND if there is
- * none. */
+ * none.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_reg_del(xtc_reg_t *r, const char *name, xtc_pid_t pid);
 
+/* @context ANY */
 XTC_API int  xtc_reg_count(const xtc_reg_t *r);
 
 /* Remove `pid` from EVERY key it is registered under (unique names and
  * all duplicate-key groups).  The "process left everything" cleanup an
  * embedder calls when a process exits or a connection closes, until the
  * registry gains an automatic monitor-on-DOWN.  Returns the number of
- * entries removed. */
+ * entries removed.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_reg_drop_pid(xtc_reg_t *r, xtc_pid_t pid);
 
 /* The crash-aware registry.  A proc with this body and the registry as
@@ -82,14 +94,20 @@ XTC_API int  xtc_reg_drop_pid(xtc_reg_t *r, xtc_pid_t pid);
  * spawn one (xtc_proc_spawn(loop, xtc_reg_reaper, reg, ...)) or make it
  * a supervised child.  It runs until it is killed or receives
  * XTC_APP_SHUTDOWN_MSG; it parks meanwhile, so a plain xtc_loop_run of
- * its loop does not return until one of those happens. */
+ * its loop does not return until one of those happens.
+ *
+ * @context HANDLER
+ */
 XTC_API void xtc_reg_reaper(void *reg);
 
 /* Via-dispatch: look up `name` -> pid, then xtc_svr_call it.  Returns
  * XTC_E_NOTFOUND if the name is not registered, otherwise the result of
  * xtc_svr_call.  Lets a client address a gen_server by registered name
  * instead of holding its pid (the Erlang {via, ...} / global name
- * pattern). */
+ * pattern).
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_svr_call_name(xtc_reg_t *r, const char *name,
                                const void *req, size_t req_size,
                                void **out_reply, size_t *out_size,
@@ -97,7 +115,10 @@ XTC_API int  xtc_svr_call_name(xtc_reg_t *r, const char *name,
 
 /* Visit every pid registered under `key`.  The callback runs under the
  * registry lock (keep it brief; do not re-enter the registry); a nonzero
- * return stops the walk.  Returns the number of members visited. */
+ * return stops the walk.  Returns the number of members visited.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_reg_members(xtc_reg_t *r, const char *key,
                              int (*fn)(xtc_pid_t pid, void *user), void *user);
 
@@ -131,8 +152,10 @@ XTC_API int  xtc_reg_members(xtc_reg_t *r, const char *key,
 #define XTC_REG_DUP     0x1u
 #define XTC_REG_MONITOR 0x2u
 
+/* @context ANY */
 XTC_API int  xtc_reg_put(xtc_reg_t *r, const char *name, xtc_pid_t pid,
                          void *value, unsigned flags);
+/* @context ANY */
 XTC_API int  xtc_reg_visit(xtc_reg_t *r, const char *name,
                            xtc_reg_visit_fn fn, void *user, int *out_n);
 
@@ -152,6 +175,8 @@ XTC_API int  xtc_reg_visit(xtc_reg_t *r, const char *name,
  * XTC_E_STATE where it would wait on the simulator's own thread off a
  * proc (an xtc_sim_external_complete delivery fn: no registration can
  * happen while it waits).
+ *
+ * @context FIBER
  */
 XTC_API int xtc_reg_whereis_wait(xtc_reg_t *r, const char *name,
     xtc_pid_t not_pid, int64_t timeout_ns, xtc_pid_t *out_pid);
@@ -167,12 +192,16 @@ XTC_API int xtc_reg_whereis_wait(xtc_reg_t *r, const char *name,
  * XTC_E_AGAIN when the time ran out, XTC_E_INVAL for a NULL argument,
  * XTC_E_NOMEM, XTC_E_STATE for a wait it cannot make (as
  * xtc_reg_whereis_wait and xtc_send_wait).
+ *
+ * @context FIBER
  */
 XTC_API int xtc_reg_send_wait(xtc_reg_t *r, const char *name,
     const void *data, size_t size, int64_t timeout_ns);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_reg_put")
 XTC_API int xtc_reg_register(xtc_reg_t *r, const char *name, xtc_pid_t pid);
