@@ -2031,11 +2031,30 @@ struct __mbox_deferred {
  * re-resolves the target by pid at fire time. */
 static struct xtc_proc *__resolve(xtc_pid_t pid, xtc_loop_t **out);
 
-/* Under p's mbox_lock: 1 iff a message from `key` is in flight to p. */
+/* The pair e travels on: its sender.  Planted bug 247 (ORDER_DOWN) puts
+ * a DOWN or link EXIT on a pair of its own, so it overtakes. */
+static xtc_pid_t
+__fly_key(const struct envelope *e)
+{
+	xtc_pid_t k = e->from;
+	if (XTC_DST_BUG(XTC_DST_BUG_ORDER_DOWN) && (e->flags & ENV_F_SYS)) {
+		k.loop_id = 0;
+		k.local_id = 0;
+		k.gen = (uint64_t)(uintptr_t)e; /* no real pid has loop 0 */
+	}
+	return k;
+}
+
+/* Under p's mbox_lock: 1 iff a message on pair `key` is in flight to p,
+ * so an undelayed one must wait behind it.  Planted bugs 246
+ * (ORDER_PAIR) and 248 (ORDER_INLINE) never wait. */
 static int
-__fly_pending_locked(const struct xtc_proc *p, xtc_pid_t key)
+__fly_behind_locked(const struct xtc_proc *p, xtc_pid_t key)
 {
 	const struct __mbox_fly *n;
+	if (XTC_DST_BUG(XTC_DST_BUG_ORDER_PAIR) ||
+	    XTC_DST_BUG(XTC_DST_BUG_ORDER_INLINE))
+		return 0;
 	for (n = p->fly_head; n != NULL; n = n->next)
 		if (xtc_pid_eq(n->key, key))
 			return 1;
@@ -2062,7 +2081,10 @@ __fly_ripen_locked(struct xtc_proc *p, uint64_t seq)
 	key = n->key;
 	p->fly_tail = NULL;
 	for (pp = &p->fly_head; (n = *pp) != NULL;) {
-		if (taking && xtc_pid_eq(n->key, key)) {
+		/* Planted bug 246 (ORDER_PAIR): only the due message itself,
+		 * at its own due time, as through 2.7. */
+		if (taking && (XTC_DST_BUG(XTC_DST_BUG_ORDER_PAIR) ?
+		        n->seq == seq : xtc_pid_eq(n->key, key))) {
 			if (!n->ripe)
 				taking = 0; /* the pair's next is not due */
 			else {
@@ -2157,7 +2179,7 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int control,
 	 * Looked at first so an undelayed send allocates nothing. */
 	if (lat <= 0) {
 		(void)__proc_mtx_lock(&p->mbox_lock);
-		behind = __fly_pending_locked(p, e->from);
+		behind = __fly_behind_locked(p, __fly_key(e));
 		(void)__proc_mtx_unlock(&p->mbox_lock);
 		if (!behind)
 			return XTC_E_NOSYS;
@@ -2169,7 +2191,7 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int control,
 		return XTC_E_NOMEM;
 	}
 	n->next = NULL;
-	n->key = e->from;
+	n->key = __fly_key(e);
 	n->ripe = lat <= 0;
 	n->control = control;
 	n->e = e;
@@ -2177,7 +2199,7 @@ __mbox_defer(struct xtc_proc *p, struct envelope *e, int control,
 	(void)__proc_mtx_lock(&p->mbox_lock);
 	/* Re-checked under the lock that links n: a ripe node with nothing
 	 * of its pair ahead of it would have no event to deliver it. */
-	if (lat <= 0 && !__fly_pending_locked(p, n->key)) {
+	if (lat <= 0 && !__fly_behind_locked(p, n->key)) {
 		(void)__proc_mtx_unlock(&p->mbox_lock);
 		__os_free(n);
 		return XTC_E_NOSYS;

@@ -212,6 +212,9 @@ write_cases() {
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"243;test_sim_svr_full;0;1;a stop was not prompt" \
+		"246;test_sim_order;0;1;a pair arrived out of order" \
+		"247;test_sim_order;0;1;a DOWN overtook its sender's message" \
+		"248;test_sim_order;0;1;(FAIL: zero, (monitor|link): the receiver took|a pair arrived out of order|a DOWN overtook its sender's message)" \
 		"224;test_sim_wal_stamp;0;1;FAIL TEAR: .* \\(the frame with an all-zero sector still checked\\)" \
 		"225;test_sim_wal_stamp;0;1;FAIL DURABILITY: (acknowledged lsn [0-9]+ \\(2097229 bytes\\)|the scan after a clean close returned -12)" \
 		"226;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
@@ -422,6 +425,12 @@ write_cases() {
 #               is lost and an svr/fsm call with timeout -1 never returns
 # 243 STOPKICKCAP svr.c fsm.c sup.c a stop kick obeys the cap again
 #               -> a stop waits for the 100 ms receive poll
+# 246 ORDER_PAIR proc.c the sim's net latency delivers each message at
+#               its own due time -> one sender's messages arrive in order
+# 247 ORDER_DOWN proc.c a DOWN / link EXIT in flight skips its sender's
+#               in-flight messages -> a DOWN arrives after the last message
+# 248 ORDER_INLINE proc.c an undelayed send skips its pair's in-flight
+#               message -> a migrated sender or same-loop DOWN keeps order
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a delivery fn's wait reads the wall clock or
