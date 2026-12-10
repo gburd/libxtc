@@ -29,6 +29,8 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_fs.h"
+#include "xtc_aio.h"
+#include "xtc_async.h"
 #include "xtc_blocking.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
@@ -1035,11 +1037,123 @@ test_no_fd_per_call(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- a coroutine offloads too ----
+ * A coroutine (xtc_coro_spawn) is a fiber with no pid.  Through 2.7
+ * xtc_blocking_run took "no pid" for "no fiber" and ran fn inline on the
+ * loop thread, so every offloaded xtc_aio_* from a coroutine stalled its
+ * loop.  Here a proc and a coroutine each offload fn, which must run off
+ * the loop thread, and the coroutine then does an xtc_aio_pread on a loop
+ * that offloads file I/O.  A ticker coroutine on the same loop counts
+ * its turns during each call: it gets one only if the caller parked.
+ * xtc_blocking_run_off_loop refuses a coroutine as it refuses a proc. */
+static pthread_t g_co_loop_thr;
+static int g_co_on_loop, g_co_off_loop, g_co_in_call, g_co_done;
+static int g_co_saw[3], g_co_aio_ok;
+
+static int
+co_where_fn(void *arg)
+{
+	(void)arg;
+	if (pthread_equal(pthread_self(), g_co_loop_thr))
+		xtc_atomic_fetch_add_i32(&g_co_on_loop, 1, xtc_mo_seq_cst);
+	else
+		xtc_atomic_fetch_add_i32(&g_co_off_loop, 1, xtc_mo_seq_cst);
+	return 7;
+}
+
+static void
+co_where_proc(void *arg)
+{
+	int out = -1;
+	(void)arg;
+	(void)xtc_blocking_run(co_where_fn, NULL, &out);
+}
+
+static intptr_t
+co_caller(void *arg)
+{
+	int fd = (int)(intptr_t)arg;
+	char buf[512];
+	int out = -1;
+
+	xtc_atomic_store_i32(&g_co_in_call, 1, xtc_mo_seq_cst);
+	(void)xtc_blocking_run(co_where_fn, NULL, &out);
+	xtc_atomic_store_i32(&g_co_in_call, 2, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_co_aio_ok,
+	    xtc_aio_pread(fd, buf, sizeof buf, 0) == (int)sizeof buf &&
+	    buf[0] == 'Z' && out == 7 &&
+	    xtc_blocking_run_off_loop(co_where_fn, NULL, NULL) == XTC_E_INVAL,
+	    xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_co_in_call, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_co_done, 1, xtc_mo_seq_cst);
+	return 0;
+}
+
+static intptr_t
+co_ticker(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_co_done, xtc_mo_seq_cst)) {
+		g_co_saw[xtc_atomic_load_i32(&g_co_in_call, xtc_mo_seq_cst)]++;
+		xtc_yield();
+	}
+	return 0;
+}
+
+static MunitResult
+test_coroutine(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	char tmpdir[512], path[600], pattern[512];
+	int fd;
+	(void)p; (void)d;
+
+	xtc_atomic_store_i32(&g_co_on_loop, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_co_off_loop, 0, xtc_mo_seq_cst);
+	memset(g_co_saw, 0, sizeof g_co_saw);
+	xtc_atomic_store_i32(&g_co_in_call, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_co_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_co_aio_ok, 0, xtc_mo_seq_cst);
+	g_co_loop_thr = pthread_self();
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(path, sizeof path, "%s/xtc-blk-coro-XXXXXX", tmpdir);
+	fd = mkstemp(path);
+	munit_assert_int(fd, >=, 0);
+	memset(pattern, 'Z', sizeof pattern);
+	munit_assert_int((int)write(fd, pattern, sizeof pattern), ==, 512);
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_loop_set_aio_offload(loop, 1), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, co_where_proc, NULL, NULL,
+	    &pid), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, co_caller, (void *)(intptr_t)fd,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, co_ticker, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)close(fd);
+	(void)unlink(path);
+
+	munit_assert_int(xtc_atomic_load_i32(&g_co_on_loop, xtc_mo_seq_cst), ==,
+	    0);
+	munit_assert_int(xtc_atomic_load_i32(&g_co_off_loop, xtc_mo_seq_cst),
+	    ==, 2);
+	munit_assert_int(xtc_atomic_load_i32(&g_co_aio_ok, xtc_mo_seq_cst), ==,
+	    1);
+	/* The ticker ran while the coroutine was inside each call. */
+	munit_assert_int(g_co_saw[1], >=, 1);
+	munit_assert_int(g_co_saw[2], >=, 1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/no_fd_per_call", test_no_fd_per_call, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fallback",   test_fallback,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/submit",     test_submit_fire_forget, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/off_loop",   test_off_loop,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/coroutine",  test_coroutine,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/liveness",   test_in_proc_liveness, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent", test_concurrent,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_grows", test_pool_grows,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

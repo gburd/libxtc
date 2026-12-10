@@ -36,6 +36,7 @@
  * near the end of the file.
  */
 #include "xtc_proc.h"       /* XTC_LAYER_OK: cooperative waits; poll(2) off-loop */
+#include "proc_int.h"       /* XTC_LAYER_OK: __xtc_fiber_wait_fd, any fiber's fd wait */
 #include "xtc_blocking.h"   /* XTC_LAYER_OK: the host lookup runs on the blocking pool */
 #include "xtc_sync.h"       /* XTC_LAYER_OK: the lookup's completion notify */
 #include "xtc_inject.h"
@@ -800,14 +801,13 @@ __net_getaddrinfo(const char *host, const char *serv,
 			return rc;
 		goto inline_lookup;        /* the pool refused the work */
 	}
-	if (xtc_pid_is_none(xtc_self()))
-		goto inline_lookup;        /* a plain thread blocks itself */
 	/*
-	 * On a fiber with no deadline: the job is THIS frame, and
-	 * xtc_blocking_run masks cancellation from enqueue to completion, so
-	 * the pool thread is done with the frame before this returns.  No
-	 * notify, no refcount, nothing to free.  A pool refusal falls
-	 * through to the inline lookup.
+	 * No deadline: the job is THIS frame.  On a fiber xtc_blocking_run
+	 * masks cancellation from enqueue to completion, so the pool thread
+	 * is done with the frame before this returns; off one (a plain
+	 * thread) it runs the lookup on the caller.  No notify, no refcount,
+	 * nothing to free.  A pool refusal falls through to the inline
+	 * lookup.
 	 */
 	memset(&j, 0, sizeof j);
 	(void)__os_strlcpy(j.host, host, sizeof j.host);
@@ -1582,21 +1582,19 @@ static int
 __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 {
 	int64_t to = -1;
+	int r;
 	if (deadline_ns >= 0) {
 		int64_t now = 0;
 		(void)__os_clock_mono(&now);
 		to = deadline_ns - now;
 		if (to < 0) return -1;          /* timed out */
 	}
-	if (!xtc_pid_is_none(xtc_self())) {
-		uint32_t revents = 0;
-		/* Mail-blind: the caller's queued messages are its own, and a
-		 * mail wake here would retry the transfer without yielding. */
-		if (xtc_proc_wait_fd(fd, interest | XTC_WAIT_FD_ONLY, to,
-		        &revents) != XTC_OK)
-			return -1;
-		return 0;
-	}
+	/* On a fiber, park it (mail-blind for a proc: the caller's queued
+	 * messages are its own, and a mail wake here would retry the
+	 * transfer without yielding); off one, poll(2). */
+	r = __xtc_fiber_wait_fd(fd, interest, to);
+	if (r != XTC_E_STATE)
+		return r == XTC_OK ? 0 : -1;
 #if !defined(_WIN32)
 	{
 		struct pollfd p;
@@ -1627,7 +1625,6 @@ static int
 __net_wait_writable(int fd, int64_t deadline_ns)
 {
 	int64_t now = 0, to = -1;
-	uint32_t revents = 0;
 	int r;
 
 	if (deadline_ns >= 0) {
@@ -1635,15 +1632,12 @@ __net_wait_writable(int fd, int64_t deadline_ns)
 		if ((to = deadline_ns - now) <= 0)
 			return XTC_E_AGAIN;
 	}
-	if (!xtc_pid_is_none(xtc_self())) {
-		/* Mail-blind: a queued message of the caller's own must not
-		 * end a wait for the socket (see __net_wait_fd). */
-		r = xtc_proc_wait_fd(fd, XTC_IO_WRITABLE | XTC_WAIT_FD_ONLY,
-		    to, &revents);
-		if (r == XTC_E_AGAIN)
-			return XTC_E_AGAIN;
+	/* On a fiber, park it (see __net_wait_fd); off one, poll(2). */
+	r = __xtc_fiber_wait_fd(fd, XTC_IO_WRITABLE, to);
+	if (r == XTC_E_AGAIN)
+		return XTC_E_AGAIN;
+	if (r != XTC_E_STATE)
 		return r == XTC_OK ? XTC_OK : XTC_E_IO;
-	}
 	{
 		struct pollfd p;
 		/* Round the timeout UP to whole milliseconds, so a sub-ms

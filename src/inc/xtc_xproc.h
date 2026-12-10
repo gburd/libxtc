@@ -143,7 +143,13 @@ XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
 /* Send a byte payload (copied) to the child's root proc.  It arrives in
  * the child root's mailbox as an ordinary xtc_recv message.  Returns
  * XTC_E_INVAL if the channel is closed, or XTC_E_RANGE above
- * XTC_XPROC_MSG_MAX. */
+ * XTC_XPROC_MSG_MAX.  Back-pressure reaches the PARENT: the child's pump
+ * waits for room in a full root mailbox instead of dropping the message,
+ * which stops it reading the channel, so the channel fills and this call
+ * blocks in turn (a message carrying a descriptor is offered once, as
+ * xtc_xproc(3) says).  Through 2.1.13 and v2026.12.04 the pump dropped
+ * every message past the root's mailbox_cap after this call returned
+ * XTC_OK. */
 XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
 
 /*

@@ -21,7 +21,7 @@
 #include "xtc_io.h"
 #include "preempt_int.h"   /* __xtc_mtx_*: the preemption-safe lock */
 #include "os_time.h"       /* __os_clock_mono */
-#include "xtc_proc.h"      /* XTC_LAYER_OK: the fiber wait of the handshake; poll(2) off a proc */
+#include "proc_int.h"      /* XTC_LAYER_OK: __xtc_fiber_wait_fd, the handshake's fiber wait; poll(2) off one */
 
 #include <errno.h>
 #include <pthread.h>
@@ -129,15 +129,15 @@ xtc_tls_by_fd(int fd)
 
 /*
  * Wait for fd to be ready in direction `interest` until deadline_ns
- * (absolute, xtc_clock_mono; < 0 = none).  Parked on a proc (mail-blind:
- * the caller's queued messages are its own), poll(2) off one.  XTC_OK
- * when ready, XTC_E_AGAIN at the deadline, or the wait's error.
+ * (absolute, xtc_clock_mono; < 0 = none).  Parked on a fiber (a proc
+ * mail-blind: the caller's queued messages are its own), poll(2) off
+ * one.  XTC_OK when ready, XTC_E_AGAIN at the deadline, or the wait's
+ * error.
  */
 static int
 tls_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 {
 	int64_t now = 0, to = -1;
-	uint32_t rev = 0;
 	int rc;
 
 	if (deadline_ns >= 0) {
@@ -145,10 +145,8 @@ tls_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 		if ((to = deadline_ns - now) <= 0)
 			return XTC_E_AGAIN;
 	}
-	if (!xtc_pid_is_none(xtc_self())) {
-		rc = xtc_proc_wait_fd(fd, interest | XTC_WAIT_FD_ONLY, to, &rev);
+	if ((rc = __xtc_fiber_wait_fd(fd, interest, to)) != XTC_E_STATE)
 		return rc;
-	}
 #if !defined(_WIN32)
 	{
 		struct pollfd p;

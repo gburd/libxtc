@@ -14,7 +14,8 @@
  *	     and records when it finished;
  *	  1. "pool": a nested supervisor (loop 2, budget 2 restarts) over
  *	     one worker that crashes at a seeded point in some runs, and
- *	     otherwise serves until a drain;
+ *	     otherwise fills its mailbox to its cap (2) and serves until a
+ *	     drain;
  *	  2. "user": a plain child (loop 0) that records when it first ran,
  *	     calls conf by name and waits for a drain.
  *	A plain proc then drains the app (the XTC_APP_SHUTDOWN_MSG every
@@ -29,8 +30,9 @@
  *	      (EXIT XTC_E_RESOURCE), which restarts the subtree (planted as
  *	      SUP_NESTED_CLEAN: "a nested supervisor's give-up did not reach
  *	      its parent");
- *	  (c) the drain reaches conf's handle_info and the nested worker
- *	      (planted as SUP_NESTED_NODRAIN: "a drain did not reach a
+ *	  (c) the drain reaches conf's handle_info and the nested worker,
+ *	      whose mailbox is at its cap when the request comes (planted as
+ *	      SUP_NESTED_NODRAIN and DRAINCAP: "a drain did not reach a
  *	      nested supervisor's child");
  *	  (d) the run quiesces and REPLAYS.
  *
@@ -56,11 +58,12 @@
 
 #define N_LOOPS 3
 #define MS (1000LL * 1000)
+#define WK_CAP 2
 
 static xtc_app_t *g_app;
 static int g_seq; /* order of first events */
 static int g_conf_up_at, g_user_at, g_order_bad;
-static int g_conf_drained, g_wk_drained, g_user_reply;
+static int g_conf_drained, g_wk_drained, g_user_reply, g_drain_sent;
 static int g_crashy; /* this run: the worker crashes on start */
 static int g_wk_crashes, g_pool_fail_downs, g_pool_downs;
 static uint64_t g_trace;
@@ -119,6 +122,12 @@ worker(void *arg)
 		g_wk_crashes++;
 		(void)xtc_exit_self(9);
 	}
+	/* At the cap when the drain request comes: it must still arrive. */
+	while (xtc_send(xtc_self(), "x", 1) == XTC_OK)
+		;
+	while (!g_drain_sent)
+		(void)xtc_proc_sleep(1 * MS);
+	(void)xtc_proc_sleep(2 * MS);
 	while (xtc_recv(&m, &sz, -1) == XTC_OK) {
 		int drain = xtc_app_is_shutdown_msg(m, sz);
 		xtc_free(m);
@@ -136,7 +145,8 @@ static xtc_sup_opts_t g_pool_opts = { .size = sizeof(xtc_sup_opts_t),
 static xtc_child_spec_t g_pool_kids[1] = { { .size = sizeof(xtc_child_spec_t),
     .name = "worker",
     .fn = worker,
-    .policy = XTC_RESTART_PERMANENT } };
+    .policy = XTC_RESTART_PERMANENT,
+    .mailbox_cap = WK_CAP } };
 static xtc_sup_child_t g_pool = { .size = sizeof(xtc_sup_child_t),
 	.opts = &g_pool_opts,
 	.children = g_pool_kids,
@@ -209,6 +219,7 @@ drainer(void *arg)
 		if (xtc_reg_get(reg, names[i], &pid) == XTC_OK)
 			(void)xtc_send(pid, XTC_APP_SHUTDOWN_MSG,
 			    sizeof XTC_APP_SHUTDOWN_MSG);
+	g_drain_sent = 1;
 	for (i = 0; i < 200 && !(g_conf_drained && g_wk_drained); i++)
 		(void)xtc_proc_sleep(1 * MS);
 	(void)xtc_app_stop(g_app);
@@ -225,7 +236,7 @@ run_one(uint64_t seed, int crashy, uint64_t *out_state)
 	int rc;
 
 	g_seq = g_conf_up_at = g_user_at = g_order_bad = 0;
-	g_conf_drained = g_wk_drained = g_user_reply = 0;
+	g_conf_drained = g_wk_drained = g_user_reply = g_drain_sent = 0;
 	g_wk_crashes = g_pool_fail_downs = g_pool_downs = 0;
 	g_crashy = crashy;
 	g_trace = 0;

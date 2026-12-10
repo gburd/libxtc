@@ -312,8 +312,10 @@ An
 .Xr xtc_app 3
 drain's
 .Dv XTC_APP_SHUTDOWN_MSG
-sent to it is passed to each of its children; it restarts nothing from
-then on and returns once they have all ended.
+sent to it is passed to each of its children, past a full mailbox as
+.Fn xtc_app_shutdown
+sends it; it restarts nothing from then on and returns once they have
+all ended.
 .Va opts->exec
 is ignored (it places its children on its own loop and never stops an
 executor), and

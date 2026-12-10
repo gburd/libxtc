@@ -931,4 +931,14 @@
  */
 #define XTC_DST_BUG_STOPKICKCAP 243
 
+/*
+ * 240 DRAINCAP: the drain request (XTC_APP_SHUTDOWN_MSG) a nested
+ * supervisor passes to each child obeys the child's mailbox_cap again, so
+ * a child at its cap is never asked (API audit D2; test_sim_sup_child: "a
+ * drain did not reach a nested supervisor's child").  xtc_app_shutdown's
+ * own request takes the same admission but is not reachable under the
+ * simulator (it needs xtc_app_run); test_app covers it.
+ */
+#define XTC_DST_BUG_DRAINCAP 240
+
 #endif /* XTC_DST_INJECT_H */

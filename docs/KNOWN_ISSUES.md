@@ -36,7 +36,8 @@ Three of these were capped through 2.7, so what a program sees changes:
 The requests the library carries for a caller (`xtc_svr_call`,
 `xtc_svr_cast`, `xtc_fsm_call`, `xtc_fsm_cast`, `xtc_sup_add_child`),
 each member of an `xtc_pg_send`, and the frames an `xtc_xproc` relay
-forwards are still refused at the cap like `xtc_send`.
+forwards are still refused at the cap like `xtc_send`; a relay waits
+for room rather than dropping the frame.
 
 ## CHANGED (2.8): `#include <xtc.h>` declares the whole stable API
 
@@ -63,6 +64,92 @@ to arm the frame, and the type was never meant to be held.  The
 translation unit that expands `xtc_proc_recovery_arm()` still needs the
 POSIX `<setjmp.h>` surface (`-std=gnu11`, or `_POSIX_C_SOURCE`).  The
 shared library's ABI does not change (libabigail: no change).
+
+## FIXED (main): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
+
+The library's own fd waits and poll loops decided whether to park the
+caller by asking whether it had a pid, as `xtc_blocking_run` did.  A
+coroutine (`xtc_coro_spawn`, `xtc_exec_async`) is a fiber with no pid,
+so from a coroutine the `xtc_net_*` waits (`xtc_net_recv_frame`,
+`xtc_net_send_frame`, `xtc_net_dial_deadline` and the other partial-I/O
+waits), `xtc_tls_handshake_deadline`, and `xtc_fs_watch_wait` blocked
+the loop thread in poll(2), and `xtc_exit_pid_deadline`,
+`xtc_send_wait`'s retry, the arena-group reap wait, and the app drain
+waits slept the loop thread.  A 300 ms `xtc_net_recv_frame` wait from a
+coroutine gave another coroutine on the loop 0 turns; from a process,
+4,122,880.  The poll loops that called `xtc_proc_sleep` whatever the
+caller was spun on a plain thread instead, because it refuses one:
+`xtc_fsm_join` off a process burned a CPU for as long as it waited and
+returned a timed join at once, and `xtc_osproc_wait` off a fiber did
+the same (a child that ran 1 s cost 992 ms of CPU).
+
+A coroutine now parks on the fd, or on a timer, like a process, and a
+plain thread sleeps.  `test_net_frame` (`/m2/net_frame/coroutine`),
+`test_tls_server` (`/m18/tls_server/handshake_deadline`), `test_fsm`
+(`/m10.5/fsm/fsm_join_off_proc`), and `test_osproc`
+(`/m10/osproc/wait_off_fiber`) cover it.
+
+## FIXED (main, 2.1.14): `xtc_xproc_send` returned success for messages the child then dropped
+
+The child side of an `xtc_xproc` channel runs a pump that reads each
+frame the parent sent and puts it in the child root's mailbox.  It
+offered each frame once, as an ordinary send under the root's
+`mailbox_cap`, and freed it when the mailbox was full.  The parent's
+`xtc_xproc_send` had already returned `XTC_OK`, so nothing reported the
+loss: 6000 one-byte messages sent to a root that was busy for a moment
+arrived as 4096, the default cap, in 3 of 3 runs.  The other direction
+has always waited for room (xtc_xproc(3), "Back-pressure reaches the
+CHILD").
+
+The pump now waits for room the same way, on POSIX and on Windows.
+Parked there it stops reading the channel, the channel fills, and the
+parent's `xtc_xproc_send` blocks until the root catches up.  A root that
+exits ends the wait, and the child process exits as before.  A message
+carrying a descriptor is still offered once, in both directions, as
+xtc_xproc(3) describes.  `test_xproc` covers it
+(`/m10.10/xproc/to_child_backpressure`); `xtc_xproc` is not available
+under the simulator, so no DST tier can see it.
+
+## FIXED (main, 2.1.14): a drain did not ask a child whose mailbox was full
+
+`xtc_app_shutdown` asks each static child to finish by sending it
+`XTC_APP_SHUTDOWN_MSG`, and a nested supervisor (`xtc_sup_child_main`)
+passes the request on to its own children.  Both sent it as an ordinary
+message under the child's `mailbox_cap` and discarded the result.  A
+child at its cap when the drain began never got the request: the
+supervisor waited out `drain_ns` and then force-cancelled it, so a busy
+service lost its chance to finish cleanly exactly when it was busy.  A
+probe with a child at a cap of 4 kept full by a sender was forced in 5
+of 5 runs.
+
+The request now takes the admission of the library's own messages
+(see CHANGED (2.8) above): it passes a full mailbox and the simulator's `proc.mbox.spurious_full` buggify, and
+only a child that has exited refuses it.  It is bounded at one per child
+per drain (one shutdown per app; a nested supervisor passes on only the
+first request it gets).  `test_app` (`/m10.5/app/shutdown_full_mailbox`),
+`test_sup` (`/m10/sup/nested_drain`), and the DST tier
+`test_sim_sup_child` (planted bug 240) cover it.
+
+## FIXED (main, 2.1.14): `xtc_blocking_run` from a coroutine ran fn on the loop thread
+
+`xtc_blocking_run` decided whether its caller was a fiber by asking
+whether it had a pid.  A coroutine (`xtc_coro_spawn`, `xtc_exec_async`)
+is a fiber with no pid, so from a coroutine the call ran fn inline on
+the loop thread, which its header and xtc_blocking(3) say it never does.
+Every `xtc_aio_*` call that takes the blocking pool from a coroutine (a
+loop told to offload with `xtc_loop_set_aio_offload`, a backend with no
+native file I/O, an io_uring submission that falls back) then stalled
+every other fiber on its loop for the length of the system call.
+Measured with 4 KiB direct random reads from 128 fibers on one epoll
+loop: 8,102 reads per second as coroutines, one at a time, against
+163,086 as processes.  A host-name lookup
+from a coroutine with no deadline took the same inline path.
+
+The test is now whether there is a running fiber, and a coroutine parks
+on the pool like a process.  `xtc_blocking_run_off_loop` refuses a
+coroutine with `XTC_E_INVAL`, as it refuses a process.  `test_blocking`
+covers it (`/m9/blocking/coroutine`).  The blocking pool runs fn
+synchronously under the simulator, so no DST tier can see this.
 
 ## CHANGED (2.8): `xtc_send_owned_dtor` and `xtc_svr_cast_dtor` report an owned message nobody took
 

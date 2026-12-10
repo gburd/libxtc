@@ -121,6 +121,18 @@ sends a byte payload (copied) to the child's root proc; it arrives in
 that proc's mailbox as an ordinary
 .Fn xtc_recv
 message.
+Back-pressure reaches the parent: the child's pump waits for room in a
+full root mailbox instead of dropping the message, which stops it reading
+the channel, so the channel fills and the next
+.Fn xtc_xproc_send
+blocks in turn.
+Through 2.1.13 and v2026.12.04 the pump dropped every message past the
+root's
+.Va mailbox_cap
+after
+.Fn xtc_xproc_send
+had returned
+.Dv XTC_OK .
 A payload larger than
 .Dv XTC_XPROC_MSG_MAX
 is refused with
@@ -216,7 +228,9 @@ the receive filled, not from the predicate's view.
 ONE DIFFERENCE FROM THE PLAIN CALLS.  A message carrying a descriptor is
 offered to the receiver's mailbox once rather than waiting for room,
 because the retry that waiting needs would have to re-send the payload and
-a descriptor cannot be re-sent that way.  A full mailbox therefore refuses
+a descriptor cannot be re-sent that way.  This holds in both directions,
+the parent's relay into a receiver and the child's pump into its root.
+A full mailbox therefore refuses
 an fd-carrying message and the library closes its descriptor, where a
 plain message would have blocked the relay and pushed back on the sender
 (see the back-pressure paragraph below).  A sender that must not lose one

@@ -4581,6 +4581,121 @@ test_xproc_relay_full_mailbox(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* Back-pressure into the CHILD.  The parent sends more messages than
+ * the child root's default mailbox_cap (4096) holds while the root
+ * sleeps; the root then counts them and reports the count.  Through 2.7
+ * the child's pump offered each frame once, so every message past the
+ * cap was dropped after xtc_xproc_send had returned XTC_OK (API audit D3:
+ * 6000 sent, 4096 received).  The pump now waits for room, which stops
+ * it reading, so the channel fills and the parent's send waits instead. */
+#define TB_N 6000
+
+static void
+tb_child_root(void *arg)
+{
+	int got = 0;
+	(void)arg;
+	(void)xtc_proc_sleep(1500LL * 1000 * 1000);
+	/* arg set: exit with the pump parked on the full mailbox, which must
+	 * end the wait and so the child process. */
+	if (arg != NULL)
+		xtc_exit_self(7);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, 500LL * 1000 * 1000) != XTC_OK)
+			break;
+		xtc_free(m);
+		got++;
+	}
+	(void)xtc_xproc_parent_send(&got, sizeof got);
+	xtc_exit_self(0);
+}
+
+struct tb_ctx { xtc_loop_t *loop; int rc; int sent; int got; int quit;
+	int down_code; };
+
+static void
+tb_parent_fiber(void *a)
+{
+	struct tb_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	char b = 'm';
+	void *m = NULL;
+	size_t n = 0;
+	int i;
+
+	uint64_t ref = 0;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+	c->got = -1;
+	c->down_code = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "tb", "tb_root", &c->quit,
+	    c->quit ? sizeof c->quit : 0, &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, xtc_self(), NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	for (i = 0; i < TB_N; i++)
+		if (xtc_xproc_send(child, &b, 1) == XTC_OK)
+			c->sent++;
+	while (xtc_recv(&m, &n, 20000LL * 1000 * 1000) == XTC_OK) {
+		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			c->down_code = di.exit_code;
+			xtc_free(m);
+			break;
+		}
+		if (n == sizeof(int))
+			memcpy(&c->got, m, sizeof c->got);
+		xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_to_child_backpressure(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct tb_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("tb_root", tb_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, tb_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.sent, ==, TB_N);
+	munit_assert_int(c.got, ==, TB_N);
+	munit_assert_int(c.down_code, ==, 0);
+
+	/* The root exits while the pump waits for room: the wait ends, the
+	 * child process exits with the root's code, and the parent's sends
+	 * end with it (the rest fail on the closed channel). */
+	memset(&c, 0, sizeof c);
+	c.quit = 1;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, tb_parent_fiber, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.down_code, ==, 7);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/monitor_exit", test_xproc_monitor_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_backoff", test_xproc_supervised_backoff, NULL, NULL,
@@ -4653,6 +4768,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/relay_full_mailbox", test_xproc_relay_full_mailbox, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/to_child_backpressure", test_xproc_to_child_backpressure, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -4698,6 +4815,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("fr_root", fr_child_root);
 	(void)xtc_xproc_register_entry("ffwd_root", ffwd_child_root);
 	(void)xtc_xproc_register_entry("f8_root", f8_child_root);
+	(void)xtc_xproc_register_entry("tb_root", tb_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #else
 	/* Report 27's cases spawn children here too (fd passing must work on

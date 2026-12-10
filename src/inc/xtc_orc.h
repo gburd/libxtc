@@ -273,8 +273,9 @@ xtc_sup_child_restarts(const xtc_supervisor_t *sup, int index, int *out);
  * (a TRANSIENT or PERMANENT spec restarts the whole subtree).
  *
  *   - XTC_APP_SHUTDOWN_MSG (an xtc_app drain) is forwarded to each of its
- *     children; it stops restarting, and returns once they have all
- *     ended, so the drain covers the subtree.
+ *     children, past a full mailbox as xtc_app_shutdown sends it; it
+ *     stops restarting, and returns once they have all ended, so the
+ *     drain covers the subtree.
  *   - opts.exec is ignored: a nested supervisor places its children on
  *     its own loop and never stops the app's executor.  opts.registry is
  *     not inherited from the parent: set it for reg_name children.
