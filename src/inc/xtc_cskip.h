@@ -79,6 +79,8 @@ typedef int (*xtc_cskip_cmp_fn)(const void *a, const void *b);
  * Create an ordered map.  cmp is required (non-NULL) and must be a
  * total order.  Returns XTC_OK and writes *out, or XTC_E_INVAL /
  * XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_cskip_create(xtc_cskip_cmp_fn cmp, xtc_cskip_t **out);
 
@@ -87,6 +89,8 @@ XTC_API int    xtc_cskip_create(xtc_cskip_cmp_fn cmp, xtc_cskip_t **out);
  * caller must quiesce first (same contract as xtc_chash_destroy /
  * xtc_rcu_fini).  Frees node bookkeeping but NOT the caller-owned
  * key/value pointers.
+ *
+ * @context ANY
  */
 XTC_API void   xtc_cskip_destroy(xtc_cskip_t *s);
 
@@ -95,6 +99,8 @@ XTC_API void   xtc_cskip_destroy(xtc_cskip_t *s);
  * XTC_E_NOTFOUND and *out_value untouched.  MUST run inside the
  * caller's own xtc_rcu_read_lock/_read_unlock bracket; the returned
  * value pointer is valid only until the read-side ends.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_cskip_get(xtc_cskip_t *s, const void *key,
                              void **out_value);
@@ -106,6 +112,8 @@ XTC_API int    xtc_cskip_get(xtc_cskip_t *s, const void *key,
  * free/retire (this map never frees caller payloads); on a fresh
  * insert, *out_old_value (if non-NULL) is set to NULL.  Returns
  * XTC_OK or XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_cskip_insert(xtc_cskip_t *s, void *key, void *value,
                                 void **out_old_value);
@@ -115,6 +123,8 @@ XTC_API int    xtc_cskip_insert(xtc_cskip_t *s, void *key, void *value,
  * written to *out_value (may be NULL); the node is retired via
  * xtc_rcu_retire, never freed synchronously.  On a miss,
  * XTC_E_NOTFOUND.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_cskip_remove(xtc_cskip_t *s, const void *key,
                                 void **out_value);
@@ -126,6 +136,8 @@ XTC_API int    xtc_cskip_remove(xtc_cskip_t *s, const void *key,
  * be NULL); on an empty map, XTC_E_NOTFOUND.  MUST run inside the
  * caller's own read-side; the returned pointers are valid only until
  * the read-side ends.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_cskip_min(xtc_cskip_t *s, void **out_key,
                              void **out_value);
@@ -135,12 +147,17 @@ XTC_API int    xtc_cskip_min(xtc_cskip_t *s, void **out_key,
  * XTC_OK and writes *out_key / *out_value (either may be NULL); if no
  * key is <= `key` (or the map is empty), XTC_E_NOTFOUND.  MUST run
  * inside the caller's own read-side.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_cskip_floor(xtc_cskip_t *s, const void *key,
                                void **out_key, void **out_value);
 
 /* Approximate live entry count (an atomic counter; exact with no
- * concurrent writers). */
+ * concurrent writers).
+ *
+ * @context ANY
+ */
 XTC_API size_t xtc_cskip_size(const xtc_cskip_t *s);
 
 #ifdef __cplusplus

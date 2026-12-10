@@ -101,24 +101,38 @@ typedef struct xtc_lwlock {
  * PUBLIC: void xtc_lwlock_track_set_handler __P((xtc_lwlock_track_fn, void *));
  */
 
+/* @context ANY */
 XTC_API int   xtc_lwlock_init(xtc_lwlock_t *lock, uint16_t tranche);
+/* @context ANY */
 XTC_API void  xtc_lwlock_destroy(xtc_lwlock_t *lock);
 
-/* Acquire blocks until the lock is held in `mode`.  Returns XTC_OK. */
+/* Acquire blocks until the lock is held in `mode`.  Returns XTC_OK.
+ *
+ * @context FIBER
+ */
 XTC_API int   xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 
 /* Conditional acquire -- non-blocking.  Returns XTC_OK on success,
  * XTC_E_AGAIN if the lock would block.  xtc_lwlock_acquire_cond is the
  * same call under its old name; the lock layer is frozen, so it stays,
- * unmarked, until 3.0. */
+ * unmarked, until 3.0.
+ *
+ * @context ANY
+ */
 XTC_API int   xtc_lwlock_try_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 XTC_API int   xtc_lwlock_acquire_cond(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 
 /* Release the lock.  Mode is recorded in the per-thread held-list,
- * so the caller doesn't have to pass it back. */
+ * so the caller doesn't have to pass it back.
+ *
+ * @context ANY
+ */
 XTC_API void  xtc_lwlock_release(xtc_lwlock_t *lock);
 
-/* Diagnostics. */
+/* Diagnostics.
+ *
+ * @context ANY
+ */
 XTC_API int   xtc_lwlock_held_by_me(const xtc_lwlock_t *lock);
 XTC_API int   xtc_lwlock_held_by_me_in_mode(const xtc_lwlock_t *lock,
                                             xtc_lwlock_mode_t mode);
@@ -135,9 +149,13 @@ XTC_API int   xtc_lwlock_held_by_me_in_mode(const xtc_lwlock_t *lock,
  */
 typedef void (*xtc_lwlock_track_fn)(uint16_t held_tranche,
                                     uint16_t acquired_tranche, void *user);
+/* @context ANY */
 XTC_API void  xtc_lwlock_track_enable(int on);
+/* @context ANY */
 XTC_API long  xtc_lwlock_track_violations(void);
+/* @context ANY */
 XTC_API void  xtc_lwlock_track_reset(void);
+/* @context ANY */
 XTC_API void  xtc_lwlock_track_set_handler(xtc_lwlock_track_fn fn, void *user);
 
 #ifdef __cplusplus

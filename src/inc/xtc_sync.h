@@ -48,19 +48,27 @@ typedef struct xtc_notify xtc_notify_t;
  * PUBLIC: void xtc_notify_destroy __P((xtc_notify_t *));
  * PUBLIC: int  xtc_notify_signal __P((xtc_notify_t *));
  * PUBLIC: int  xtc_notify_wait __P((xtc_notify_t *, int64_t));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_notify_create(xtc_notify_t **out);
 XTC_API void xtc_notify_destroy(xtc_notify_t *n);
 
 /* Wake one waiter (the oldest parked fiber).  If no fiber is waiting,
  * the signal is "stored" and the next wait returns immediately.
- * Subsequent signals before a wait collapse into one. */
+ * Subsequent signals before a wait collapse into one.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_notify_signal(xtc_notify_t *n);
 
 /* Block (yield) the calling task until a signal arrives.  timeout_ns:
  * XTC_FOREVER waits for the signal, XTC_NOWAIT tries once, a positive
  * value bounds the wait.  Returns XTC_E_AGAIN when it runs out, XTC_OK
- * on signal received. */
+ * on signal received.
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns);
 
 /*
@@ -93,6 +101,7 @@ typedef struct xtc_notify_opts {
 
 #define XTC_NOTIFY_OPTS_INIT { .size = sizeof(xtc_notify_opts_t), .spin_ns = -1 }
 
+/* @context ANY */
 XTC_API int  xtc_notify_create_opts(const xtc_notify_opts_t *opts,
              xtc_notify_t **out);
 
@@ -107,21 +116,33 @@ typedef struct xtc_sem xtc_sem_t;
  * PUBLIC: int  xtc_sem_acquire __P((xtc_sem_t *, unsigned, int64_t));
  * PUBLIC: int  xtc_sem_try_acquire __P((xtc_sem_t *, unsigned));
  * PUBLIC: int  xtc_sem_count __P((const xtc_sem_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_sem_create(unsigned initial, xtc_sem_t **out);
 XTC_API void xtc_sem_destroy(xtc_sem_t *s);
 
 /* Add `n` units.  Wakes the parked fibers the new count can satisfy,
- * oldest first. */
+ * oldest first.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_sem_post(xtc_sem_t *s, unsigned n);
 
 /* Take `n` units, blocking up to timeout_ns.  A parked fiber stays
- * queued until it takes its units, times out or is killed. */
+ * queued until it takes its units, times out or is killed.
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_sem_acquire(xtc_sem_t *s, unsigned n, int64_t timeout_ns);
 
-/* Take `n` units, returning XTC_E_AGAIN immediately if not enough. */
+/* Take `n` units, returning XTC_E_AGAIN immediately if not enough.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_sem_try_acquire(xtc_sem_t *s, unsigned n);
 
+/* @context ANY */
 XTC_API int  xtc_sem_count(const xtc_sem_t *s);
 
 /* ----- abort_source ----------------------------------------------- */
@@ -140,15 +161,23 @@ typedef struct xtc_abort_token  xtc_abort_token_t;
  *
  * PUBLIC: int  xtc_abort_token_is_aborted __P((const xtc_abort_token_t *));
  * PUBLIC: int  xtc_abort_token_reason __P((const xtc_abort_token_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_abort_source_create(xtc_abort_source_t **out);
 XTC_API void xtc_abort_source_destroy(xtc_abort_source_t *s);
 
 /* Atomically fire the source with a reason code.  All current and
- * future tokens see is_aborted=true. */
+ * future tokens see is_aborted=true.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_abort_source_fire(xtc_abort_source_t *s, int reason);
 
-/* Mint a token bound to the source. */
+/* Mint a token bound to the source.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_abort_source_token(xtc_abort_source_t *s, xtc_abort_token_t *out);
 
 /*
@@ -159,7 +188,9 @@ struct xtc_abort_token {
 	xtc_abort_source_t *src;
 };
 
+/* @context ANY */
 XTC_API int  xtc_abort_token_is_aborted(const xtc_abort_token_t *t);
+/* @context ANY */
 XTC_API int  xtc_abort_token_reason(const xtc_abort_token_t *t);
 
 /* ----- mutex ------------------------------------------------------ */
@@ -183,6 +214,8 @@ typedef struct xtc_amutex xtc_amutex_t;
  * PUBLIC: int  xtc_amutex_lock __P((xtc_amutex_t *, int64_t));
  * PUBLIC: int  xtc_amutex_try_lock __P((xtc_amutex_t *));
  * PUBLIC: int  xtc_amutex_unlock __P((xtc_amutex_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_amutex_create(xtc_amutex_t **out);
 
@@ -196,6 +229,7 @@ XTC_API int  xtc_amutex_create(xtc_amutex_t **out);
  * across loops.
  */
 #define XTC_AMUTEX_RECURSIVE 0x1u
+/* @context ANY */
 XTC_API int  xtc_amutex_create_flags(unsigned flags, xtc_amutex_t **out);
 
 /*
@@ -206,11 +240,16 @@ XTC_API int  xtc_amutex_create_flags(unsigned flags, xtc_amutex_t **out);
  * need named, never-freed mutexes.
  */
 #define XTC_AMUTEX_STATIC_MAX 32u
+/* @context ANY */
 XTC_API xtc_amutex_t *xtc_amutex_static(unsigned slot);
 
+/* @context ANY */
 XTC_API void xtc_amutex_destroy(xtc_amutex_t *m);
+/* @context FIBER */
 XTC_API int  xtc_amutex_lock(xtc_amutex_t *m, int64_t timeout_ns);
+/* @context ANY */
 XTC_API int  xtc_amutex_try_lock(xtc_amutex_t *m);
+/* @context ANY */
 XTC_API int  xtc_amutex_unlock(xtc_amutex_t *m);
 
 /* ----- arwlock (parking reader/writer latch) --------------------- */
@@ -234,6 +273,9 @@ typedef struct xtc_arwlock xtc_arwlock_t;
  * PUBLIC: int  xtc_arwlock_rdlock __P((xtc_arwlock_t *, int64_t));
  * PUBLIC: int  xtc_arwlock_wrlock __P((xtc_arwlock_t *, int64_t));
  * PUBLIC: int  xtc_arwlock_unlock __P((xtc_arwlock_t *));
+ *
+ * @context ANY
+ * @context FIBER xtc_arwlock_rdlock xtc_arwlock_wrlock
  */
 XTC_API int  xtc_arwlock_create(xtc_arwlock_t **out);
 XTC_API void xtc_arwlock_destroy(xtc_arwlock_t *r);
@@ -261,6 +303,9 @@ typedef struct xtc_rwlock xtc_thrd_rwlock_t;
  * PUBLIC: int  xtc_thrd_rwlock_rdlock __P((xtc_thrd_rwlock_t *, int64_t));
  * PUBLIC: int  xtc_thrd_rwlock_wrlock __P((xtc_thrd_rwlock_t *, int64_t));
  * PUBLIC: int  xtc_thrd_rwlock_unlock __P((xtc_thrd_rwlock_t *));
+ *
+ * @context ANY
+ * @context THREAD xtc_thrd_rwlock_rdlock xtc_thrd_rwlock_wrlock
  */
 XTC_API int  xtc_thrd_rwlock_create(xtc_thrd_rwlock_t **out);
 XTC_API void xtc_thrd_rwlock_destroy(xtc_thrd_rwlock_t *r);
@@ -279,6 +324,9 @@ typedef struct xtc_barrier xtc_barrier_t;
  * PUBLIC: int  xtc_barrier_create __P((unsigned, xtc_barrier_t **));
  * PUBLIC: void xtc_barrier_destroy __P((xtc_barrier_t *));
  * PUBLIC: int  xtc_barrier_wait __P((xtc_barrier_t *));
+ *
+ * @context ANY
+ * @context FIBER xtc_barrier_wait
  */
 XTC_API int  xtc_barrier_create(unsigned n, xtc_barrier_t **out);
 XTC_API void xtc_barrier_destroy(xtc_barrier_t *b);
@@ -301,6 +349,7 @@ typedef struct xtc_barrier_opts {
 
 #define XTC_BARRIER_OPTS_INIT { .size = sizeof(xtc_barrier_opts_t) }
 
+/* @context ANY */
 XTC_API int  xtc_barrier_create_opts(const xtc_barrier_opts_t *opts,
              xtc_barrier_t **out);
 
@@ -328,6 +377,9 @@ typedef struct xtc_gate xtc_gate_t;
  * PUBLIC: int  xtc_gate_shutdown __P((xtc_gate_t *));
  * PUBLIC: int  xtc_gate_drain __P((xtc_gate_t *, int64_t));
  * PUBLIC: int  xtc_gate_count __P((const xtc_gate_t *));
+ *
+ * @context ANY
+ * @context FIBER xtc_gate_drain
  */
 XTC_API int  xtc_gate_create(xtc_gate_t **out);
 XTC_API void xtc_gate_destroy(xtc_gate_t *g);
@@ -339,6 +391,8 @@ XTC_API int  xtc_gate_count(const xtc_gate_t *g);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_gate_shutdown")
 XTC_API int xtc_gate_close(xtc_gate_t *g);
@@ -346,14 +400,19 @@ XTC_DEPRECATED("use xtc_amutex_create_flags")
 XTC_API int xtc_amutex_create_ex(xtc_amutex_t **out, unsigned flags);
 XTC_DEPRECATED("use xtc_thrd_rwlock_t (blocks the OS thread) or xtc_arwlock_t")
 typedef xtc_thrd_rwlock_t xtc_rwlock_t;
+/* @context ANY */
 XTC_DEPRECATED("use xtc_thrd_rwlock_create")
 XTC_API int xtc_rwlock_create(xtc_thrd_rwlock_t **out);
+/* @context ANY */
 XTC_DEPRECATED("use xtc_thrd_rwlock_destroy")
 XTC_API void xtc_rwlock_destroy(xtc_thrd_rwlock_t *r);
+/* @context THREAD */
 XTC_DEPRECATED("use xtc_thrd_rwlock_rdlock")
 XTC_API int xtc_rwlock_rdlock(xtc_thrd_rwlock_t *r, int64_t timeout_ns);
+/* @context THREAD */
 XTC_DEPRECATED("use xtc_thrd_rwlock_wrlock")
 XTC_API int xtc_rwlock_wrlock(xtc_thrd_rwlock_t *r, int64_t timeout_ns);
+/* @context ANY */
 XTC_DEPRECATED("use xtc_thrd_rwlock_unlock")
 XTC_API int xtc_rwlock_unlock(xtc_thrd_rwlock_t *r);
 
