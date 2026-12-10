@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): a process-local slab offset named another object once the cache grew
+
+`xtc_slab_offset` in the default process-local mode numbered a chunk by
+its place in the cache's chunk list, and `xtc_slab_resolve` walked the
+list to that place.  A new chunk goes to the front of the list and a
+reap unlinks empty ones, so after the cache grew by one chunk, or
+reaped one, an offset taken earlier resolved to a slot in a different
+chunk: another object, or memory no longer in the cache.  Nothing
+reported it.  Shared-memory mode, whose offsets are region-relative,
+was not affected.
+
+A chunk now carries an id fixed when it is made, and the offset is the
+id times the chunk size plus the slot's place in the chunk, so it names
+its object for the object's life.  Both calls now hold the cache lock
+for their walk, which they did not before.  `test_slab`
+(`/m11/slab/offset_stable_across_growth`) covers it.
+
 ## FIXED (2.1.14): network and other library waits blocked a coroutine's loop, or spun off a fiber
 
 The library's own fd waits and poll loops decided whether to park the
