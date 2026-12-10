@@ -849,13 +849,13 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
  * release, and after a waiter leaves the queue ungranted (aborted or
  * timed out), since that can unblock the waiters behind it.  Buggify
  * (lock.grant.skip_head): on a seeded coin, promote a LATER
- * grantable waiter before an earlier one -- a legal reordering (the
+ * grantable waiter before an earlier one, a legal reordering (the
  * manager makes no strict-FIFO promise) that explores the pessimal
  * wake order where fairness/detector bugs hide.  Bounded so it can
  * never STARVE: we only defer waiter `w` when a strictly-later
  * grantable waiter exists to promote in its place, so every release
- * that can make progress still does -- just in a different order.
- * A no-op in production.
+ * that can make progress still does, in a different order.  A no-op in
+ * production.
  */
 static void
 __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o)
