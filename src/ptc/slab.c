@@ -232,13 +232,16 @@ static struct tls_mag *
 __win_fiber_mags(void)
 {
 	struct tls_mag *mags;
+	int rc;
 	(void)pthread_once(&__slab_fls_once, __slab_fls_init);
 	if (__slab_fls_index == FLS_OUT_OF_INDEXES)
 		return NULL;
 	mags = (struct tls_mag *)FlsGetValue(__slab_fls_index);
 	if (mags == NULL) {
-		if (__os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags)
-		    != XTC_OK)
+		__os_alloc_unowned_enter();   /* slab state, not a proc's */
+		rc = __os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags);
+		__os_alloc_unowned_leave();
+		if (rc != XTC_OK)
 			return NULL;
 		if (!FlsSetValue(__slab_fls_index, mags)) {
 			__os_free(mags);
@@ -304,11 +307,15 @@ static struct tls_mag *
 __posix_thread_mags(void)
 {
 	struct tls_mag *mags = __tls_mags;
+	int rc;
 
 	if (XTC_LIKELY(mags != NULL))
 		return mags;
 	(void)pthread_once(&__slab_tls_once, __slab_tls_key_init);
-	if (__os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags) != XTC_OK)
+	__os_alloc_unowned_enter();     /* the thread's, not a proc's */
+	rc = __os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK)
 		return NULL;
 	if (pthread_setspecific(__slab_tls_key, mags) != 0) {
 		__os_free(mags);
@@ -575,7 +582,7 @@ __chunk_new(xtc_slab_t *s)
 {
 	struct slab_chunk *c;
 	uint8_t *base;
-	int      i;
+	int      i, rc;
 	size_t   total = s->opts.chunk_size;
 
 	/* Charge res before allocating; if cap exceeded, fail. */
@@ -623,7 +630,11 @@ __chunk_new(xtc_slab_t *s)
 		base = m;
 	}
 
-	if (__os_calloc(1, sizeof *c, (void **)&c) != XTC_OK) {
+	/* The chunk is the cache's: it outlives the object that made it. */
+	__os_alloc_unowned_enter();
+	rc = __os_calloc(1, sizeof *c, (void **)&c);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK) {
 		if (s->opts.mode == XTC_SLAB_PROCESS_LOCAL)
 			(void)munmap(base, total);
 		if (s->opts.res != NULL)
@@ -1224,8 +1235,12 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 		mag = __tls_mag_for(s);
 		if (XTC_LIKELY(mag != NULL)) {
 			if (XTC_UNLIKELY(mag->slots == NULL)) {
-				if (__os_calloc((size_t)s->opts.magazine_size,
-				    sizeof(void *), (void **)&mag->slots) != XTC_OK) {
+				int mrc;
+				__os_alloc_unowned_enter();   /* the cache's */
+				mrc = __os_calloc((size_t)s->opts.magazine_size,
+				    sizeof(void *), (void **)&mag->slots);
+				__os_alloc_unowned_leave();
+				if (mrc != XTC_OK) {
 					__xtc_unsafe_leave();
 					goto slow;
 				}

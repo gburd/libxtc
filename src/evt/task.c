@@ -255,7 +255,12 @@ __task_alloc(xtc_loop_t *loop, int pinned, xtc_task_t **out)
 		*out = t;
 		return XTC_OK;
 	}
-	if ((rc = __os_calloc(1, sizeof(*t), (void **)&t)) != XTC_OK)
+	/* The loop keeps a finished task for reuse, so the struct is the
+	 * loop's, not the spawner's. */
+	__os_alloc_unowned_enter();
+	rc = __os_calloc(1, sizeof(*t), (void **)&t);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK)
 		return rc;
 	t->recyclable = 1;   /* freelist-eligible on completion */
 	*out = t;

@@ -198,9 +198,80 @@ test_failed_realloc_keeps_record(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * What the library allocates for its own tables and caches while a
+ * process is current is not that process's: the loop's timer heap and
+ * process table, the children's task structures, the message-envelope
+ * caches and the slab magazines.  A process that spawns, sends and
+ * sleeps, and frees everything of its own, must be charged nothing.
+ * Every one of those used to be charged to it.
+ */
+static void
+audit_child(void *arg)
+{
+	(void)arg;
+}
+
+static void
+audit_sink(void *arg)
+{
+	void *m;
+	size_t n;
+	(void)arg;
+	while (xtc_recv(&m, &n, 100000000) == XTC_OK)
+		xtc_free(m);
+}
+
+struct busy_state {
+	xtc_loop_t *loop;
+	xtc_pid_t   sink;
+	xtc_pid_t   self;
+};
+
+static void
+busy_proc(void *arg)
+{
+	struct busy_state *s = arg;
+	char buf[64];
+	int i;
+	s->self = xtc_self();
+	memset(buf, 0, sizeof buf);
+	for (i = 0; i < 40; i++)
+		(void)xtc_proc_spawn(s->loop, audit_child, NULL, NULL, NULL);
+	for (i = 0; i < 100; i++)
+		(void)xtc_send(s->sink, buf, sizeof buf);
+	for (i = 0; i < 20; i++)
+		(void)xtc_proc_sleep(100000);
+}
+
+static MunitResult
+test_library_caches_unowned(const MunitParameter p[], void *d)
+{
+	struct busy_state s;
+	size_t cnt = 1, bytes = 1;
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&s.loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(s.loop, audit_sink, NULL, NULL,
+	    &s.sink), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(s.loop, busy_proc, &s, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(s.loop), ==, XTC_OK);
+	xtc_alloc_audit_proc_leaks(s.self, &cnt, &bytes);
+	munit_assert_size(cnt, ==, 0);
+	munit_assert_size(bytes, ==, 0);
+	xtc_loop_destroy(s.loop);
+	munit_assert_int(xtc_runtime_set_alloc_audit(0), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/proc_leaks", test_proc_leaks, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/failed_realloc_keeps_record", test_failed_realloc_keeps_record,
+	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/library_caches_unowned", test_library_caches_unowned,
 	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

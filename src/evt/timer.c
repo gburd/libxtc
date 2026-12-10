@@ -101,8 +101,12 @@ __grow(xtc_loop_t *loop)
 {
 	int new_cap = loop->cap_timers == 0 ? 8 : loop->cap_timers * 2;
 	void *q = NULL;
-	int rc = __os_realloc(loop->timers,
+	int rc;
+
+	__os_alloc_unowned_enter();     /* the loop's heap, not the caller's */
+	rc = __os_realloc(loop->timers,
 	    sizeof(*loop->timers) * (size_t)new_cap, &q);
+	__os_alloc_unowned_leave();
 	if (rc != XTC_OK) return rc;
 	loop->timers = q;
 	loop->cap_timers = new_cap;

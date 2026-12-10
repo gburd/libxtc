@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): the allocation auditor charged a process for the library's own caches
+
+`xtc_alloc_audit_proc_leaks` attributes each live allocation to the
+process that was current when it was made.  The library grows its own
+tables and caches on whatever fiber happens to be running, so a process
+that freed everything of its own was still reported holding memory after
+it was reaped: the first process to sleep grew the loop's timer heap
+(128 bytes), a process that spawned 300 children was charged their task
+structures (300 allocations, 57,600 bytes) and the process table's
+growth, and the first process to send was charged the message caches
+(13,544 bytes in `examples/27_tenants`).  A leak check over a real
+program failed for no leak.
+
+Those allocations are now the library's: a thread-local bracket around
+each site makes the auditor record them under the none pid.  What a
+process owns and must free (a received message, its memory contexts) is
+still charged to it.  xtc_alloc_audit(3) lists both.  `test_alloc_audit`
+(`/m9/alloc_audit/library_caches_unowned`) covers it.
+
 ## FIXED (main): a process-local slab offset named another object once the cache grew
 
 `xtc_slab_offset` in the default process-local mode numbered a chunk by
