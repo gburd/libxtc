@@ -406,8 +406,12 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
  *	process's processor set on illumos (pset_info, since 2.6; a CPU in
  *	someone ELSE's set is not usable either), and every online CPU on
  *	the platforms with no such concept.  xtc_topology (xtc_thread.h)
- *	lists exactly the CPUs this counts, and every one of them is a CPU
- *	xtc_thread_set_cpus accepts.
+ *	lists those CPUs, and every one of them is a CPU
+ *	xtc_thread_set_cpus accepts.  The two counts agree except under a
+ *	CPU quota, which caps xtc_ncpus and not the list: a quota is a
+ *	share of time over the listed CPUs, not a set of its own, so a
+ *	process with 48 CPUs in its mask and a 400% quota reads xtc_ncpus
+ *	4 and xtc_topology 48.  xtc_cpu_quota tells that case apart.
  *	xtc_numa_nnodes() returns 1 on a non-NUMA or unqueryable system, and
  *	xtc_numa_node_of_cpu() then returns 0 -- so a caller can shard by
  *	the returned node with no special case.  xtc_numa_current_node() is
@@ -475,6 +479,27 @@ XTC_API int64_t xtc_mem_max(void);
  * @context ANY
  */
 XTC_API int xtc_mem_avail(int64_t *out_bytes);
+
+/*
+ * xtc_cpu_quota --
+ *	The CPU quota this process runs under, as a CPU count, written to
+ *	*out_ncpus: on Linux the cgroup v2 `cpu.max` quota over its period,
+ *	rounded up and minimised over the process's cgroup chain, or 0 when
+ *	every level says "max" (no quota).  It is the number xtc_ncpus
+ *	folds in, unclamped, so a caller can tell "4 CPUs in my mask"
+ *	(xtc_cpu_quota 0, xtc_topology 4: pin 4 loops) from "48 CPUs and 4
+ *	CPUs of time" (xtc_cpu_quota 4, xtc_topology 48: run 4 loops and
+ *	leave them unpinned, since every CPU of the 48 may run them).
+ *
+ *	Returns XTC_OK, XTC_E_INVAL for a NULL out_ncpus, or XTC_E_NOSYS
+ *	where the platform has no CPU quota this reads (every platform but
+ *	Linux).  Under the simulator it reports 0, the synthetic host's
+ *	answer, without reading the host.  Same cost as xtc_ncpus (it
+ *	reads the cgroup files): call it at start-up.  (2.9)
+ *
+ * @context ANY
+ */
+XTC_API int xtc_cpu_quota(int *out_ncpus);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.

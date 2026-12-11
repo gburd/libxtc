@@ -65,7 +65,10 @@ test_ncpus(const MunitParameter p[], void *d)
 	 */
 	n = xtc_topology(NULL, 0);
 	if (n != XTC_E_NOSYS) {               /* macOS has no topology */
-		quota = __os_cpu_quota_ncpus();
+		if (xtc_cpu_quota(&quota) != XTC_OK)
+			quota = 0;                    /* no quota mechanism */
+		munit_assert_int(quota, ==, __os_cpu_quota_ncpus() > 0 ?
+		    __os_cpu_quota_ncpus() : 0);
 		if (quota > 0)
 			munit_assert_int(xtc_ncpus(), ==,
 			    quota < n ? quota : n);

@@ -631,7 +631,7 @@ link and one atomics layer, are that gate's own numbering, not these.)
       xtc_recv[_match|_correlate], xtc_link, xtc_unlink, xtc_monitor,
       xtc_demonitor, xtc_exit_self, xtc_exit_pid[_timeout], xtc_yield);
       the base (alloc, clocks, sleep, strerror, err_*, version, strl*,
-      rand, env, ncpus, numa, mem); the process-global facilities
+      rand, env, ncpus, cpu_quota, numa, mem); the process-global facilities
       (xtc_runtime_*, xtc_rcu_*, xtc_tail_*, xtc_trace_*,
       xtc_blocking_*, xtc_inspect_*, xtc_dump, xtc_metrics_*).
    N2 [REVIEW] One spelling per noun (session, never ssn).  The header

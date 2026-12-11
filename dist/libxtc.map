@@ -281,3 +281,8 @@ XTC_2.8 {
 		xtc_send_owned_dtor;
 		xtc_svr_cast_dtor;
 } XTC_2.7;
+
+XTC_2.9 {
+	global:
+		xtc_cpu_quota;
+} XTC_2.8;

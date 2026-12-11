@@ -247,6 +247,9 @@ check_sim_topology(void)
 		return topo_fail("xtc_thread_set_cpus pinned the thread "
 		    "under the simulator");
 #endif
+	if (xtc_cpu_quota(&i) != XTC_OK || i != 0)
+		return topo_fail("xtc_cpu_quota is not the simulator's host "
+		    "(no quota)");
 	if (xtc_sim_nondeterminism_count() != before)
 		return topo_fail("the synthetic topology tripped the guard");
 	return 0;
