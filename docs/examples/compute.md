@@ -19,9 +19,10 @@ Source:
 
 A loop runs many fibers on one thread, so a fiber that computes for
 milliseconds holds all of them up.  Three programs: `offload.c` places
-one workload five ways, `batch.c` admits requests to a fixed device
-budget from another loop, and `dst.c` tests a service with a real
-compute thread under the simulator.  `make check` runs all three.
+one workload five ways and gives its file reads loops with a policy
+each, `batch.c` admits requests to a fixed device budget from another
+loop, and `dst.c` tests a service with a real compute thread under the
+simulator.  `make check` runs all three.
 
 ## Placing the work: offload.c
 
@@ -32,9 +33,17 @@ compute thread under the simulator.  `make check` runs all three.
 | On a pinned thread, behind a fence | `xtc_topology`, `xtc_thread_set_cpus`, `xtc_thread_set_qos`, `xtc_thrd_wait`, `xtc_accel_wait_fence` | the work needs its own core and the loop must not hold a thread waiting |
 | On the blocking pool | `xtc_accel_run_blocking` | a library offers only a blocking call |
 | On a device | `xtc_accel_probe` | a GPU or NPU is present; it completes through the same fence wait |
+| File reads on loops of their own | `xtc_loop_set_aio_offload`, `xtc_loop_set_iowq_workers`, `xtc_loop_get_aio_offload`, `xtc_loop_get_iowq_workers` | cold buffered reads would stall a loop on io_uring (pool), or large cached reads want their own io-wq cap |
 
 The involuntary row needs the function marked: without the mark, in a
 statically linked binary, the loop is never preempted.
+
+The file-read row is a policy per loop, set through
+`xtc_exec_loop(exec, i)` before `xtc_exec_run`: the cold-read loop takes
+the blocking pool, the hot-read loop keeps the native engine with a cap
+of its own on io-wq workers, and the front loop keeps the defaults.
+Only the program knows whether its file is cold, which is why the
+library leaves it to a knob.
 
 ## Admitting it to a budget: batch.c
 
