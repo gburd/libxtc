@@ -63,6 +63,7 @@ typedef void (*xtc_rcu_free_fn)(void *p);
  */
 typedef struct rcu_state xtc_rcu_domain_t;
 
+/* @context ANY */
 XTC_API int  xtc_rcu_init(void);
 
 /* Finalise: drain all pending callbacks and free per-thread state.
@@ -85,7 +86,10 @@ XTC_API int  xtc_rcu_init(void);
  * resumed, even if it later ran on the forking thread.  Inherited
  * retirements are leaked, running no callback.  A child thread that
  * synchronizes while still holding an inherited read side waits
- * forever, as in the parent: unlock first.  xtc_rcu(3). */
+ * forever, as in the parent: unlock first.  xtc_rcu(3).
+ *
+ * @context THREAD
+ */
 XTC_API void xtc_rcu_fini(void);
 
 /* Mark the start / end of a read-side critical section.  Reads
@@ -100,13 +104,19 @@ XTC_API void xtc_rcu_fini(void);
  * exists keeps it (xtc_rcu(3)).  No system call, no lock, no atomic
  * compare-exchange on the fast path (a fiber's first read-side takes a
  * lock once, to register its slot); an outermost read_lock runs one
- * full memory fence after publishing its epoch. */
+ * full memory fence after publishing its epoch.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_rcu_read_lock(void);
 XTC_API void xtc_rcu_read_unlock(void);
 
 /* Schedule `p` to be freed (via fn(p)) after every reader currently
  * inside a read-side has finished.  The actual free happens lazily
- * on the next epoch advance + a writer's synchronize call. */
+ * on the next epoch advance + a writer's synchronize call.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
 
 /*
@@ -138,6 +148,8 @@ XTC_API void xtc_rcu_retire(void *p, xtc_rcu_free_fn fn);
  * fiber of the run reclaims instead, and any other call is
  * xtc_rcu_retire (fn runs in a later xtc_rcu_synchronize, on whatever
  * calls it).  2.4.
+ *
+ * @context ANY
  */
 XTC_API int xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn);
 
@@ -145,17 +157,25 @@ XTC_API int xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn);
  * Safe to call from any thread, and from several at once: each call
  * advances the epoch by one.  Blocks while waiting for readers in the
  * previous epoch to drain: a thread spins briefly, then sleeps until the
- * last of them leaves; a fiber yields to its loop. */
+ * last of them leaves; a fiber yields to its loop.
+ *
+ * @context FIBER
+ */
 XTC_API void xtc_rcu_synchronize(void);
 
 /* The global epoch, for diagnostics and tests.  Not proof that a grace
- * period has ended: xtc_rcu_synchronize advances it before it waits. */
+ * period has ended: xtc_rcu_synchronize advances it before it waits.
+ *
+ * @context ANY
+ */
 XTC_API uint64_t xtc_rcu_current_epoch(void);
 
 /*
  * Create a reclamation domain.  XTC_OK, or XTC_E_INVAL on a NULL out, or
  * XTC_E_AGAIN when 64 domains already exist (the default one included).  It
  * allocates nothing and cannot fail for memory.  2.4.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_rcu_domain_create(xtc_rcu_domain_t **out);
 
@@ -184,6 +204,8 @@ XTC_API int  xtc_rcu_domain_create(xtc_rcu_domain_t **out);
  * unrelated subsystem's writers.  Nothing diagnoses it, because the handle
  * is the domain's address and checking a generation would put an
  * indirection on the read side's fast path.  2.4.
+ *
+ * @context FIBER
  */
 XTC_API int  xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
 
@@ -206,6 +228,9 @@ XTC_API int  xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
  * xtc_rcu_domain_create returns XTC_E_AGAIN above that.  The cap is fixed
  * because a fork child's handler must reach every domain without allocating.
  * 2.4.
+ *
+ * @context ANY
+ * @context FIBER xtc_rcu_synchronize_d
  */
 XTC_API void     xtc_rcu_read_lock_d(xtc_rcu_domain_t *d);
 XTC_API void     xtc_rcu_read_unlock_d(xtc_rcu_domain_t *d);

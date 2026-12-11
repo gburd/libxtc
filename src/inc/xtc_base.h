@@ -12,6 +12,15 @@
  *	topology.  Every other public header includes it.  Each subsystem
  *	has its own header (xtc_loop.h, xtc_proc.h, ...); a program
  *	includes xtc.h, which includes all of them.
+ *
+ *	It also holds the vocabulary every header uses (xtc(7),
+ *	CONVENTIONS): the error codes and the rule for XTC_E_TIMEDOUT and
+ *	XTC_E_CLOSED (below the enum), the wait sentinels XTC_FOREVER and
+ *	XTC_NOWAIT and the one meaning of timeout_ns and deadline_ns
+ *	(after the clocks), and size-first structs (XTC_FIELD_OK).  Every
+ *	declaration in an installed header carries an @context tag (ANY,
+ *	THREAD, LOOP, FIBER, PROC or HANDLER) that says where it may be
+ *	called; xtc(7) defines them.
  */
 
 #ifndef XTC_BASE_H
@@ -87,9 +96,26 @@ typedef enum xtc_err {
 	XTC_E_NOTFOUND		= -11,	/* requested item does not exist */
 	XTC_E_IO		= -12,	/* I/O error (read/write/fsync failed) */
 	XTC_E_EXIST		= -13,	/* already exists (a name is taken); 2.2 */
-	XTC_E_STATE		= -14	/* not allowed in this state or calling
+	XTC_E_STATE		= -14,	/* not allowed in this state or calling
 					 * context; 2.2 */
+	XTC_E_TIMEDOUT		= -15,	/* the caller's wait ran out; 2.8 */
+	XTC_E_CLOSED		= -16	/* the object was shut down; 2.8 */
 } xtc_err_t;
+
+/*
+ * Timeouts and closed objects (2.8).  A call added in 2.8 or later
+ * returns XTC_E_TIMEDOUT when its timeout_ns or deadline_ns runs out,
+ * and XTC_E_CLOSED when the object it waits on or sends to has been
+ * shut down.  The calls that predate them keep their codes: XTC_E_AGAIN
+ * when a wait runs out (each says so), and the code each documents for
+ * a closed object.  xtc_err_is_timeout(rc) is nonzero for XTC_E_TIMEDOUT
+ * and for XTC_E_AGAIN, so a caller can test a timeout one way for old
+ * and new calls alike; it cannot tell a timeout from a full queue on a
+ * call that returns XTC_E_AGAIN for both (xtc_send, a try_ call).
+ *
+ * @context ANY
+ */
+XTC_API int xtc_err_is_timeout(int rc);
 
 /*
  * The system-error band (2.2).  xtc_aio and xtc_iosched return
@@ -115,6 +141,8 @@ typedef enum xtc_err {
  *	XTC_E_SYS(e) for an errno e given either sign (e or -e); XTC_OK for
  *	0.  A value too large to fit the band is XTC_E_INTERNAL.  For
  *	callers that wrap their own system calls in the same space.
+ *
+ * @context ANY
  */
 XTC_API int xtc_err_errno(int rc);
 XTC_API int xtc_err_from_errno(int neg_or_pos_errno);
@@ -143,6 +171,8 @@ XTC_API int xtc_err_from_errno(int neg_or_pos_errno);
  *	SemVer for an LTS release ("2.1.6"), or the date of a development
  *	release from main as CalVer YYYY.MM.DD[.N] ("2026.11.24").
  *	The pointer is to static storage; the caller must not free it.
+ *
+ * @context ANY
  */
 XTC_API const char *xtc_version_string(void);
 
@@ -152,6 +182,8 @@ XTC_API const char *xtc_version_string(void);
  *	release whose symbols reach XTC_2.3).  MAJOR is the SONAME's major.
  *	On success returns XTC_OK and writes *major, *minor, *patch.
  *	On NULL out-pointers returns XTC_E_INVAL.
+ *
+ * @context ANY
  */
 XTC_API int xtc_version_components(int *major, int *minor, int *patch);
 
@@ -165,6 +197,8 @@ XTC_API int xtc_version_components(int *major, int *minor, int *patch);
  *	"system error: " and the C library's text for e; that string is
  *	per thread and valid until the thread's next xtc_strerror call.
  *	xtc_strerror(3) lists every code and its text.
+ *
+ * @context ANY
  */
 XTC_API const char *xtc_strerror(int xtc_err);
 
@@ -181,6 +215,8 @@ XTC_API const char *xtc_strerror(int xtc_err);
  *
  *	This is the public name for the library allocator's deallocation
  *	entry point; it is safe to call from any thread.
+ *
+ * @context ANY
  */
 XTC_API void xtc_free(void *p);
 
@@ -202,6 +238,8 @@ XTC_API void xtc_free(void *p);
  *	which is NOT an installed header, so it is not part of the public
  *	surface; an embedder that needs a custom allocator is building
  *	against the source tree, not the installed API.
+ *
+ * @context ANY
  */
 XTC_API void *xtc_malloc(size_t size);
 XTC_API void *xtc_calloc(size_t n, size_t size);
@@ -220,6 +258,8 @@ XTC_API void *xtc_realloc(void *p, size_t size);
  *	huge request; it is now rejected).  A zero size yields a unique
  *	freeable pointer, not NULL.  For a struct with an over-aligned
  *	member.
+ *
+ * @context ANY
  */
 XTC_API void *xtc_aligned_alloc(size_t align, size_t size);
 XTC_API void xtc_aligned_free(void *p);
@@ -242,9 +282,25 @@ XTC_API void xtc_aligned_free(void *p);
  *	for human-facing timestamps outside simulated paths, or derive a
  *	physical component from xtc_clock_mono plus a single epoch offset
  *	sampled at startup.
+ *
+ * @context ANY
  */
 XTC_API int64_t xtc_clock_mono(void);
 XTC_API int64_t xtc_clock_real(void);
+
+/*
+ * Waits (2.8).  Every `int64_t timeout_ns` in libxtc means the same
+ * thing: XTC_FOREVER waits until the event, XTC_NOWAIT tries once and
+ * does not park, and a positive value is a relative wait in nanoseconds
+ * on xtc_clock_mono.  Any negative value waits like XTC_FOREVER.  An
+ * absolute deadline is a parameter named `deadline_ns`, a time on
+ * xtc_clock_mono, and the function that takes one is named _deadline;
+ * a negative deadline_ns means no deadline.  The calls that predate
+ * XTC_E_TIMEDOUT return XTC_E_AGAIN when the wait runs out, and each
+ * says so; xtc_err_is_timeout accepts both.
+ */
+#define XTC_FOREVER ((int64_t)-1)
+#define XTC_NOWAIT ((int64_t)0)
 
 /*
  * xtc_thrd_sleep_ns --
@@ -253,6 +309,8 @@ XTC_API int64_t xtc_clock_real(void);
  *	instead, which parks the fiber and keeps the loop live.  Provided
  *	so a consumer never needs raw nanosleep.  Returns XTC_OK, or a
  *	negative XTC_E_* on interruption/error.
+ *
+ * @context THREAD
  */
 XTC_API int xtc_thrd_sleep_ns(int64_t ns);
 
@@ -263,6 +321,8 @@ XTC_API int xtc_thrd_sleep_ns(int64_t ns);
  *	exported for ABI.  Both are sequentially consistent: the load is
  *	xtc_atomic_load_i64(p, xtc_mo_seq_cst), the add (which returns the
  *	PRIOR value) xtc_atomic_fetch_add_i64(p, delta, xtc_mo_seq_cst).
+ *
+ * @context ANY
  */
 XTC_API int64_t xtc_atomic_i64_load(const int64_t *p);
 XTC_API int64_t xtc_atomic_i64_add(int64_t *p, int64_t delta);
@@ -285,6 +345,8 @@ XTC_API int64_t xtc_atomic_i64_add(int64_t *p, int64_t delta);
  *	variable is left unchanged.  Returns XTC_OK, or a negative XTC_E_*
  *	(XTC_E_INVAL for a NULL/empty/'='-containing name, XTC_E_NOMEM if
  *	the environment cannot grow).
+ *
+ * @context ANY
  */
 XTC_API const char *xtc_env_get(const char *name);
 XTC_API int xtc_env_set(const char *name, const char *value, int overwrite);
@@ -305,6 +367,8 @@ XTC_API int xtc_env_set(const char *name, const char *value, int overwrite);
  *	seed (a seeded thread keeps its own sequence).
  *	This is NOT a cryptographic generator; do not use it for keys or
  *	security tokens.
+ *
+ * @context ANY
  */
 XTC_API uint64_t xtc_rand_u64(void);
 XTC_API void xtc_rand_seed(uint64_t seed);
@@ -318,6 +382,8 @@ XTC_API void xtc_rand_seed(uint64_t seed);
  *	xtc_strlcpy, and the initial strlen(dst) plus strlen(src) for
  *	xtc_strlcat.  A return value >= dstsize means the result was
  *	truncated.  Pure; no allocation.
+ *
+ * @context ANY
  */
 XTC_API size_t xtc_strlcpy(char *dst, const char *src, size_t dstsize);
 XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
@@ -369,6 +435,8 @@ XTC_API size_t xtc_strlcat(char *dst, const char *src, size_t dstsize);
  *	before 2.7, which asked the kernel about every CPU id).  So call
  *	them at start-up (or when the host reconfigures) and keep the
  *	result; they are not per-request calls.
+ *
+ * @context ANY
  */
 XTC_API int xtc_ncpus(void);
 XTC_API int xtc_numa_nnodes(void);
@@ -403,11 +471,15 @@ XTC_API int64_t xtc_mem_max(void);
  *	rather than allocating the whole figure.  Same cost class as the
  *	calls above (one-shot probe, tens of microseconds), so read it at
  *	start-up or on reconfiguration, not per request.  (2.4)
+ *
+ * @context ANY
  */
 XTC_API int xtc_mem_avail(int64_t *out_bytes);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context THREAD
  */
 XTC_DEPRECATED("use xtc_thrd_sleep_ns")
 XTC_API int xtc_sleep_ns(int64_t ns);

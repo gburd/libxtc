@@ -105,16 +105,21 @@ typedef struct xtc_lrlock_opts {
  * PUBLIC: void        xtc_lrlock_mark_ready __P((xtc_lrlock_t *));
  */
 
-/* Convenience wrapper: max_readers=64, oplog_capacity=4096, no flags. */
+/* Convenience wrapper: max_readers=64, oplog_capacity=4096, no flags.
+ *
+ * @context ANY
+ */
 XTC_API int   xtc_lrlock_create(size_t data_size,
                                 xtc_lrlock_apply_fn apply_fn,
                                 xtc_lrlock_sync_fn  sync_fn,
                                 const char *name,
                                 xtc_lrlock_t **out);
 
+/* @context ANY */
 XTC_API int   xtc_lrlock_create_ex(const xtc_lrlock_opts_t *opts,
                                    xtc_lrlock_t **out);
 
+/* @context ANY */
 XTC_API void  xtc_lrlock_destroy(xtc_lrlock_t *lr);
 
 /* ---- reader (wait-free) ----
@@ -126,27 +131,44 @@ XTC_API void  xtc_lrlock_destroy(xtc_lrlock_t *lr);
  * reader threads than slots -- read_begin returns NULL; the caller must
  * treat NULL as "retry later" (a thread that cannot get a slot should
  * back off, not dereference).  In practice size max_readers to the
- * expected concurrent-reader-thread count. */
+ * expected concurrent-reader-thread count.
+ *
+ * @context ANY
+ */
 XTC_API const void *xtc_lrlock_read_begin(xtc_lrlock_t *lr);
 XTC_API void        xtc_lrlock_read_end(xtc_lrlock_t *lr);
 
-/* ---- writer (mutex-serialized) ---- */
+/* ---- writer (mutex-serialized) ----
+ *
+ * @context FIBER
+ * @context ANY xtc_lrlock_apply_op
+ */
 XTC_API void *xtc_lrlock_write_begin(xtc_lrlock_t *lr);
 XTC_API void  xtc_lrlock_apply_op(xtc_lrlock_t *lr, const void *op, size_t op_size);
 XTC_API void  xtc_lrlock_publish(xtc_lrlock_t *lr);
 
 /* Like publish, but unconditionally full-syncs (use when the writer
- * mutated data directly, bypassing apply_op). */
+ * mutated data directly, bypassing apply_op).
+ *
+ * @context FIBER
+ */
 XTC_API void  xtc_lrlock_publish_full_sync(xtc_lrlock_t *lr);
 
+/* @context ANY */
 XTC_API void  xtc_lrlock_write_end(xtc_lrlock_t *lr);
 
-/* Direct accessors (only safe during writer ownership). */
+/* Direct accessors (only safe during writer ownership).
+ *
+ * @context ANY
+ */
 XTC_API const void *xtc_lrlock_read_data(xtc_lrlock_t *lr);
 XTC_API void       *xtc_lrlock_write_data(xtc_lrlock_t *lr);
 
 /* Tell the lock both copies are pre-initialized to the same state.
- * Skips the first-publish full-sync. */
+ * Skips the first-publish full-sync.
+ *
+ * @context ANY
+ */
 XTC_API void  xtc_lrlock_mark_ready(xtc_lrlock_t *lr);
 
 /* ---- fiber-aware (async) left-right lock ------------------------------
@@ -168,6 +190,8 @@ XTC_API void  xtc_lrlock_mark_ready(xtc_lrlock_t *lr);
  *
  * PUBLIC: int   xtc_alrlock_create __P((size_t, xtc_lrlock_apply_fn, xtc_lrlock_sync_fn, const char *, xtc_lrlock_t **));
  * PUBLIC: int   xtc_alrlock_create_ex __P((const xtc_lrlock_opts_t *, xtc_lrlock_t **));
+ *
+ * @context ANY
  */
 XTC_API int   xtc_alrlock_create(size_t data_size,
                                  xtc_lrlock_apply_fn apply_fn,

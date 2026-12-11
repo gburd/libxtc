@@ -212,6 +212,8 @@ typedef struct xtc_sup_opts {
  * Start a supervisor on `loop` with `n_children` initial children.
  * The supervisor itself runs as a process; the returned handle lets
  * callers query/stop it from outside.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_sup_start(xtc_loop_t *loop,
                            const xtc_sup_opts_t *opts,
@@ -223,7 +225,10 @@ XTC_API int  xtc_sup_start(xtc_loop_t *loop,
  * after setting the flag and sending a kick.  Children get DOWN'd as
  * the supervisor processes its mailbox; supervisor exits.
  *
- * Safe to call from any thread, multiple times. */
+ * Safe to call from any thread, multiple times.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_sup_stop(xtc_supervisor_t *sup);
 
 /* Dynamically add a child to a running supervisor (the
@@ -233,19 +238,30 @@ XTC_API int  xtc_sup_stop(xtc_supervisor_t *sup);
  * proc (it awaits the supervisor's reply).  Keep spec->name alive for
  * the child's lifetime.  XTC_E_AGAIN when the supervisor's mailbox is
  * full (the request was not queued: retry) or no reply came within 5
- * s; through 2.7 a full mailbox returned XTC_E_INTERNAL. */
+ * s; through 2.7 a full mailbox returned XTC_E_INTERNAL.
+ *
+ * @context PROC
+ */
 XTC_API int  xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
                                xtc_pid_t *out_pid);
 
 /* Wait for the supervisor to actually exit, then free its handle.
  * Must be called from outside the supervisor's loop thread.
- * timeout_ns < 0 = forever, 0 = poll-once.  After a successful join
- * the handle is invalid. */
+ * timeout_ns: XTC_FOREVER waits until it exits, XTC_NOWAIT tries once,
+ * a positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * After a successful join the handle is invalid.
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns);
 
+/* @context ANY */
 XTC_API int  xtc_sup_n_children(const xtc_supervisor_t *sup);
+/* @context ANY */
 XTC_API int  xtc_sup_n_alive(const xtc_supervisor_t *sup);
+/* @context ANY */
 XTC_API int  xtc_sup_n_restarts(const xtc_supervisor_t *sup);
+/* @context ANY */
 XTC_API int  xtc_sup_alive(const xtc_supervisor_t *sup);
 
 /*
@@ -259,6 +275,8 @@ XTC_API int  xtc_sup_alive(const xtc_supervisor_t *sup);
  * more.  Any thread, any time while
  * the handle is valid.  XTC_E_INVAL for a NULL sup or out, XTC_E_NOTFOUND
  * for an index outside the static array.
+ *
+ * @context ANY
  */
 XTC_API int
 xtc_sup_child_restarts(const xtc_supervisor_t *sup, int index, int *out);
@@ -294,6 +312,7 @@ typedef struct xtc_sup_child {
 
 #define XTC_SUP_CHILD_INIT { .size = sizeof(xtc_sup_child_t) }
 
+/* @context HANDLER */
 XTC_API void xtc_sup_child_main(void *arg);
 
 /*

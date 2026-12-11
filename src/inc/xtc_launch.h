@@ -60,8 +60,10 @@ typedef struct xtc_launch_opts {
 #define XTC_LAUNCH_OPTS_INIT { .size = sizeof(xtc_launch_opts_t) }
 
 /*
- * Launch fn(arg) on `loop` with a `timeout_ns` deadline (< 0 = no
- * deadline, i.e. a plain awaited spawn).  A NULL `loop` means the loop
+ * Launch fn(arg) on `loop` and wait for it, cancelling it if the wait
+ * runs out.  timeout_ns: XTC_FOREVER waits until fn finishes (a plain
+ * awaited spawn), XTC_NOWAIT cancels it unless it has already finished,
+ * a positive value bounds the wait.  A NULL `loop` means the loop
  * the caller is currently running on (the natural default when
  * launching from inside a fiber).  Blocks (parks) the caller until fn
  * finishes or the deadline fires.
@@ -76,7 +78,7 @@ typedef struct xtc_launch_opts {
  * On a fault inside fn (contained by the per-fiber recovery): returns
  * XTC_E_ABORTED.
  *
- * The deadline is absolute: mail the caller receives meanwhile does not
+ * The bound is fixed at the call: mail the caller receives meanwhile does not
  * extend it, and stays in the caller's mailbox (xtc_launch takes only
  * its child's DOWN).  If the caller exits while it waits (it is killed,
  * or faults), the child is cancelled too.  Before 2.1.2 unrelated mail
@@ -88,6 +90,8 @@ typedef struct xtc_launch_opts {
  * XTC_E_NOMEM / spawn failure.
  *
  * PUBLIC: int xtc_launch __P((xtc_loop_t *, xtc_launch_fn, void *, int64_t, const xtc_launch_opts_t *, intptr_t *));
+ *
+ * @context PROC
  */
 XTC_API int xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
                        int64_t timeout_ns, const xtc_launch_opts_t *opts,

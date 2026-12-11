@@ -142,6 +142,19 @@ translation unit that expands `xtc_proc_recovery_arm()` still needs the
 POSIX `<setjmp.h>` surface (`-std=gnu11`, or `_POSIX_C_SOURCE`).  The
 shared library's ABI does not change (libabigail: no change).
 
+## FIXED (main): `xtc_accel_wait_fence` refused a coroutine
+
+`xtc_accel.h` says the call parks the calling fiber, and a coroutine
+(`xtc_coro_spawn`) is a fiber, but the wait went through
+`xtc_proc_wait_fd`, which refuses anything that is not a proc.  From a
+coroutine it returned `XTC_E_INVAL` at once, so a fence that signalled
+later was never seen.  A coroutine now parks its task on the fence fd
+until it fires or the timeout runs out, as a proc does.  An internal
+fence wait of `xtc_batch` that is ended by a stop request still runs on
+the batch driver, which is a proc, so it is unchanged.  `test_accel`
+(`/m13/accel/wait_fence_coroutine`) covers a timeout and a signal from
+a sibling coroutine; before the fix it got `XTC_E_INVAL`.
+
 ## FIXED (main, 2.1.14): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
 
 The library's own fd waits and poll loops decided whether to park the
@@ -268,6 +281,23 @@ on the pool like a process.  `xtc_blocking_run_off_loop` refuses a
 coroutine with `XTC_E_INVAL`, as it refuses a process.  `test_blocking`
 covers it (`/m9/blocking/coroutine`).  The blocking pool runs fn
 synchronously under the simulator, so no DST tier can see this.
+
+## CHANGED (2.8): `xtc_exit_pid_deadline` is `xtc_exit_pid_timeout`
+
+`xtc_exit_pid_deadline` took a relative `timeout_ns`, not a deadline,
+and checked once for a negative one where every other wait in libxtc
+waits.  2.8 adds `xtc_exit_pid_timeout`, which takes the same
+arguments and follows the rule `xtc_base.h` now states for every
+`timeout_ns`: `XTC_FOREVER` waits until the kill lands or is deferred,
+`XTC_NOWAIT` checks once, a positive value bounds the wait.  The old
+name is deprecated (docs/deprecations.md) and keeps its contract,
+a negative timeout included, until 3.0.  `test_proc`
+(`/m8/proc/exit_pid_deadline`) waits with `XTC_FOREVER` and fails
+against the old rule; `test_deprecated_bridge` checks the old name.
+
+`xtc_arena_group_discard` also checks each member once for a negative
+timeout.  It keeps that contract, and its comment in `xtc_mctx.h` now
+names it as the exception to the rule.
 
 ## CHANGED (2.8): `xtc_send_owned_dtor` and `xtc_svr_cast_dtor` report an owned message nobody took
 

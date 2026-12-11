@@ -40,25 +40,39 @@ extern "C" {
  * PUBLIC: int      xtc_preempt_supported __P((void));
  * PUBLIC: uint64_t xtc_preempt_ticks __P((void));
  * PUBLIC: int      xtc_preempt_tick_pending __P((void));
+ *
+ * @context ANY
  */
 XTC_API int      xtc_preempt_arm(int64_t interval_ns);
 
-/* Stop + delete this thread's preemption timer.  Safe if not armed. */
+/* Stop + delete this thread's preemption timer.  Safe if not armed.
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_preempt_disarm(void);
 
 /* Involuntary (signal-context) preemption is EXPERIMENTAL and lives in
  * "xtc_preempt_involuntary.h". */
 
 /* 1 if per-thread CPU-time preemption timers are available on this
- * platform, 0 otherwise (arm returns NOSYS then). */
+ * platform, 0 otherwise (arm returns NOSYS then).
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_preempt_supported(void);
 
 /* Total timer ticks this thread has observed since arming
- * (telemetry). */
+ * (telemetry).
+ *
+ * @context ANY
+ */
 XTC_API uint64_t xtc_preempt_ticks(void);
 
 /* 1 if a timer tick fired and is unconsumed; consumes (clears) it.
- * xtc_yield_if_due() consults this to decide whether to yield. */
+ * xtc_yield_if_due() consults this to decide whether to yield.
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_preempt_tick_pending(void);
 
 /*

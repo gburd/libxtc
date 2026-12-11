@@ -111,7 +111,7 @@ typedef struct xtc_svr_opts {
  * PUBLIC: int       xtc_svr_call __P((xtc_pid_t, const void *, size_t, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_svr_call_abortable __P((xtc_pid_t, const void *, size_t, void **, size_t *, int64_t, xtc_abort_token_t *));
  * PUBLIC: int       xtc_svr_cast __P((xtc_pid_t, const void *, size_t));
- * PUBLIC: int       xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
+ * PUBLIC: int       xtc_svr_cast_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *));
  * PUBLIC: int       xtc_svr_reply __P((xtc_svr_call_t *, const void *, size_t));
  * PUBLIC: int       xtc_svr_continue __P((void *));
  * PUBLIC: xtc_svr_call_t *xtc_svr_call_save __P((const xtc_svr_call_t *));
@@ -120,15 +120,21 @@ typedef struct xtc_svr_opts {
 /* Start is asynchronous unless opts->wait_init: xtc_svr_start spawns
  * the server and returns before init runs.  A failed init runs terminate
  * and ends the server with xtc_exit_self(init's code): a monitor sees
- * DOWN kind EXIT with that code (2.2; before, the DOWN was CLEAN). */
+ * DOWN kind EXIT with that code (2.2; before, the DOWN was CLEAN).
+ *
+ * @context ANY
+ */
 XTC_API int       xtc_svr_start(xtc_loop_t *loop,
                                 const xtc_svr_callbacks_t *cb,
                                 void *state,
                                 const xtc_svr_opts_t *opts,
                                 xtc_svr_t **out);
 
+/* @context ANY */
 XTC_API int       xtc_svr_stop(xtc_svr_t *svr);
+/* @context FIBER */
 XTC_API int       xtc_svr_join(xtc_svr_t *svr, int64_t timeout_ns);
+/* @context ANY */
 XTC_API xtc_pid_t xtc_svr_pid(const xtc_svr_t *svr);
 
 /* Synchronous call: send `req`, wait for reply, copy reply into a
@@ -137,10 +143,11 @@ XTC_API xtc_pid_t xtc_svr_pid(const xtc_svr_t *svr);
  *   XTC_OK          -- *out_reply / *out_size populated
  *   XTC_E_AGAIN     -- timeout
  *   XTC_E_NOTFOUND  -- the server exited before replying (noticed at
- *                      once, any timeout including -1: an in-proc caller
- *                      monitors the server for the call and demonitors
- *                      it after, a plain thread is woken by the server's
- *                      exit; 2.2 -- through 2.1 a 25 ms liveness poll)
+ *                      once, any timeout including XTC_FOREVER: an
+ *                      in-proc caller monitors the server for the call
+ *                      and demonitors it after, a plain thread is woken
+ *                      by the server's exit; 2.2 -- through 2.1 a 25 ms
+ *                      liveness poll)
  *   XTC_E_INVAL     -- bad pid / not a server / server already gone
  *   XTC_E_STATE     -- a waiting call off a proc on the simulator's own
  *                      thread (an xtc_sim_external_complete delivery fn),
@@ -151,7 +158,10 @@ XTC_API xtc_pid_t xtc_svr_pid(const xtc_svr_t *svr);
  * caller it is delivered to the caller's mailbox as an internally framed
  * reply envelope (never confused with an application message), which the
  * caller's next xtc_svr_call discards; a proc that makes no further call
- * can still see it with a plain xtc_recv. */
+ * can still see it with a plain xtc_recv.
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_svr_call(xtc_pid_t target,
                          const void *req, size_t req_size,
                          void **out_reply, size_t *out_size,
@@ -164,14 +174,20 @@ XTC_API int xtc_svr_call(xtc_pid_t target,
  * primitive (e.g. a statement timeout delivering a cancel at the next
  * wait point).  Cancellation stops only the caller's wait; the
  * server keeps processing, and a late reply is handled as for a
- * timed-out xtc_svr_call. */
+ * timed-out xtc_svr_call.
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_svr_call_abortable(xtc_pid_t target,
                                    const void *req, size_t req_size,
                                    void **out_reply, size_t *out_size,
                                    int64_t timeout_ns, xtc_abort_token_t *tok);
 
 /* Fire-and-forget: send `msg` to the server.  Server's handle_cast
- * (if non-NULL) will see it; if NULL, falls through to handle_info. */
+ * (if non-NULL) will see it; if NULL, falls through to handle_info.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size);
 
 /*
@@ -190,15 +206,20 @@ XTC_API int xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size);
  * xtc_send_owned_dtor: dtor runs on whatever thread frees the message,
  * with no libxtc lock held, must not block, and may call xtc_send.  Codes
  * as xtc_svr_cast; XTC_E_INVAL also for a NULL msg or dtor.
+ *
+ * @context ANY
  */
 XTC_API int xtc_svr_cast_dtor(xtc_pid_t target, void *msg, size_t size,
-                              void (*dtor)(void *msg, void *ud), void *ud);
+                              xtc_msg_dtor_fn dtor, void *ud);
 
 /* From inside handle_call, send the reply and release the call.
  * Each call must be replied exactly once.  The reply to an in-process
  * caller is never refused for a full mailbox (mailbox_cap), as a DOWN is
  * not: only a caller that has exited refuses it.  Through v2026.12.07 a
- * caller at its cap lost the reply and waited out its timeout. */
+ * caller at its cap lost the reply and waited out its timeout.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_svr_reply(xtc_svr_call_t *call,
                           const void *reply, size_t size);
 
@@ -209,6 +230,8 @@ XTC_API int xtc_svr_reply(xtc_svr_call_t *call,
  * xtc_svr_start caller) and finish expensive setup before the first
  * message, without the self-send that races an incoming message.
  * Returns XTC_E_INVAL if called outside a server callback.
+ *
+ * @context HANDLER
  */
 XTC_API int xtc_svr_continue(void *cont);
 
@@ -241,6 +264,7 @@ typedef struct xtc_svr_child {
 
 #define XTC_SVR_CHILD_INIT { .size = sizeof(xtc_svr_child_t) }
 
+/* @context HANDLER */
 XTC_API void xtc_svr_child_main(void *arg);
 
 /*
@@ -259,6 +283,8 @@ XTC_API void xtc_svr_child_main(void *arg);
  * off-proc caller the reply targets the caller's stack-resident reply
  * slot, so the caller must remain blocked in xtc_svr_call (not time
  * out) until the deferred reply is sent.
+ *
+ * @context ANY
  */
 XTC_API xtc_svr_call_t *xtc_svr_call_save(const xtc_svr_call_t *call);
 

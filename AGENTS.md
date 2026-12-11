@@ -589,6 +589,156 @@ single line carries a `/* XTC_RAW_OK: reason */` (or the existing
 Before cutting a release, run the gates (they are in make check, and CI
 runs them); they must print `[api] OK` and `[send-admission] OK`.
 
+## API conventions (rules 6-14; [GATE] = checked in make check, [REVIEW] = checked in review)
+
+These apply to every NEW public name; the rules marked [GATE] are
+checked by test/dist/test_context_tags.sh (every declaration) and
+test/dist/test_api_conventions.sh (every name in a map node from
+XTC_2.8 on, and every opts struct and callback typedef).  Old names
+are brought in line by renaming them: a new symbol, the old one
+XTC_DEPRECATED with a bridge in src/xtc_deprecated.c and a row in
+docs/deprecations.md, removed no earlier than the next major
+(docs/abi-stability.md, Deprecation).  A rare, justified exception
+carries `/* XTC_API_OK: reason */` on the declaration.  (The checks
+inside test_api_discipline.sh labelled RULE 5 and RULE 6, spawn-then-
+link and one atomics layer, are that gate's own numbering, not these.)
+
+6. NAMES
+   N1 [REVIEW] A function is xtc_<handle>_<verb>[_<object>]; <handle> is
+      the type of its first argument minus xtc_ and _t.  Three closed
+      sets are exceptions, and adding to one needs a line here:
+      the ambient process (xtc_self, xtc_send[_owned|_wait],
+      xtc_recv[_match|_correlate], xtc_link, xtc_unlink, xtc_monitor,
+      xtc_demonitor, xtc_exit_self, xtc_exit_pid[_timeout], xtc_yield);
+      the base (alloc, clocks, sleep, strerror, err_*, version, strl*,
+      rand, env, ncpus, numa, mem); the process-global facilities
+      (xtc_runtime_*, xtc_rcu_*, xtc_tail_*, xtc_trace_*,
+      xtc_blocking_*, xtc_inspect_*, xtc_dump, xtc_metrics_*).
+   N2 [REVIEW] One spelling per noun (session, never ssn).  The header
+      that declares a handle is named for its prefix.
+   N3 [GATE] Callback types are typedefs that end in _fn; a parameter is
+      never an inline `int (*)(void *)`.  The cookie is `void *user` (or
+      `ud`): the last argument of the callback, and the argument right
+      after the callback in the registering call.  Every parameter of a
+      declaration is named.
+   N4 [REVIEW] Enums are `typedef enum xtc_x { XTC_X_A, ... } xtc_x_t;`,
+      and every constant starts with the type's prefix.
+   N5 [REVIEW] Closed verb vocabulary: count (elements) / size (bytes);
+      stat (fills a size-first struct) / info (one entity); try_<verb>
+      (never waits); del (remove an entry); is_/has_ (booleans);
+      get_/set_ (accessors); _timeout (takes a relative timeout_ns) /
+      _deadline (takes an absolute deadline_ns).  No suffix outside it:
+      not _ex, _d, _mt or _opts for a variant (the ones that shipped are
+      listed in .agent/api-audit-2026-12/R1-COHESION.md F5).
+
+7. LIFECYCLE (one meaning per verb)
+   L1 create/destroy: the library allocates and frees a handle.
+      init/fini: caller-owned storage or a process-global facility.
+      open/close: a handle bound to an external resource.
+   L2 start: begin a proc-backed handle and return.  run: block the
+      calling thread driving it.  stop: request termination,
+      non-blocking, any thread.
+   L3 join: wait for a proc-backed handle to exit, then free it.  After
+      a timeout the handle is still valid.
+   L4 shutdown: stop accepting new work; existing work drains.
+   L5 detach: give up the handle while the thing continues.  cancel: stop
+      the thing.  Every handle the library hands out has one release
+      (destroy, join or detach).
+   L6 Regions: enter/leave or <x>_begin/<x>_end.  Locks: lock/unlock or
+      acquire/release, one pair per family.
+   L7 Destructors return void and never fail; NULL is a no-op.
+   L8 A call in the wrong lifecycle state or calling context returns
+      XTC_E_STATE; it never returns XTC_OK having done nothing.
+
+8. ARGUMENTS AND WAITS
+   A1 [REVIEW] Handle first, then inputs, then timeout_ns, then
+      out-parameters named out or out_<x>.  (The receive and call shapes
+      that put the timeout last are grandfathered.)
+   A2 [REVIEW] A wait takes `int64_t timeout_ns`, relative, documented
+      in the one sentence xtc_base.h defines: "timeout_ns: XTC_FOREVER
+      waits until <the event>, XTC_NOWAIT tries once, a positive value
+      bounds the wait."  An absolute time is `int64_t deadline_ns` on
+      xtc_clock_mono, taken by a function named _deadline, "an
+      xtc_clock_mono time; negative: none".  No other sentinel.
+   A3 [REVIEW] Byte lengths are size_t, offsets int64_t.
+
+9. OUTCOMES
+   E1 [REVIEW] A function that can fail returns int: XTC_OK or a
+      negative XTC_E_*.  Counts and results go through out-parameters
+      written only on XTC_OK; a new name never returns a count, an fd or
+      a bool in the int.  OS errors become XTC_E_SYS(errno).
+   E2 [REVIEW] One code per condition: INVAL a bad argument value only;
+      STATE the wrong lifecycle state or calling context; NOTFOUND a
+      name, pid or key that does not resolve; EXIST already present;
+      AGAIN would block or full; TIMEDOUT the caller's timeout_ns or
+      deadline_ns ran out; CLOSED the object was shut down; RESOURCE a
+      configured cap; NOMEM; IO; NOSYS; SYS(e).
+   E3 [REVIEW] A call added in 2.8 or later returns XTC_E_TIMEDOUT for a
+      wait that runs out and XTC_E_CLOSED for a closed object.  The calls
+      that predate them keep XTC_E_AGAIN (and their own closed code), and
+      their pages say so; xtc_err_is_timeout accepts both.
+   E4 [REVIEW] A void function cannot fail.  Pointer returns only for
+      allocators and borrowed accessors; NULL means one documented thing.
+   E5 [REVIEW] Library code never writes to stderr; diagnostics go to
+      the logger or the tail ring.
+
+10. CONFIGURATION
+   G1 [GATE] Creation-time options are a size-first xtc_<h>_opts_t
+      (`size_t size` first) with exactly one initializer,
+      XTC_<H>_OPTS_INIT; NULL means defaults.  The five structs that
+      shipped otherwise are listed in scripts/api_conventions.py.
+   G2 [REVIEW] Run-time knobs on a handle are set_/get_ pairs, both or
+      neither; each says "any time" or "before <event>", and too late is
+      XTC_E_STATE.
+   G3 [REVIEW] Process-global state is configured only through
+      xtc_runtime_set_/get_.
+
+11. CONTEXT
+   X1 [GATE] Every declaration in an installed header carries one tag,
+      `@context TAG`, in the comment above it (a group comment may name
+      functions per tag: `@context FIBER xtc_foo_wait`), and every man3
+      page that names a tagged function has a CONTEXT section generated
+      from the tags (python3 scripts/context_tags.py --man).  The tags:
+        ANY     any thread, on or off a loop; does not wait long
+        THREAD  blocks the calling OS thread; not from a fiber
+        LOOP    on the loop's own thread; does not park
+        FIBER   parks the calling fiber (a coroutine or a proc); off a
+                fiber it blocks the OS thread, or refuses (its page says)
+        PROC    needs the calling proc's identity (mailbox, links,
+                cancellation, recovery); off a proc it is refused
+                (XTC_E_STATE for new names, XTC_E_INVAL for the old)
+        HANDLER only inside the callback or handler its page names;
+                must not park
+   X2 [REVIEW] A lock is fiber-safe if and only if a contended acquire
+      parks.  Nothing tagged THREAD is the recommended choice for code
+      on a loop.
+   X3 [REVIEW] The simulator and production run the same wait
+      semantics.  A comment that disagrees with the code is a bug in the
+      comment, fixed in the next patch.
+
+12. OWNERSHIP
+   O1 [REVIEW] A returned pointer is borrowed unless the name ends
+      _copy/_dup or the page says "free with xtc_free".
+   O2 [REVIEW] _owned means one thing: on XTC_OK the library owns the
+      buffer; on any error the caller still does.
+   O3 [REVIEW] A void * the caller stores in the library is never
+      dereferenced or freed by it.
+
+13. HEADERS AND DOCS
+   H1 [GATE] Every function in an installed header is XTC_API, every
+      installed header has extern "C" and compiles alone as C11 and C++
+      (test_header_api.sh, test_header_alone.sh, test_header_cxx.sh).
+   H2 [GATE] xtc.h includes every stable header (test_umbrella.sh).
+   H3 [GATE] Every public function is named in a man3 page and
+      `man 3 <function>` resolves (test_man_coverage.sh,
+      test_man_links.sh).
+
+14. TESTABILITY
+   T1 Every new safety property ships with a planted bug
+      (XTC_DST_BUG_*) that DST catches within K seeds (yardstick 4).
+   T2 A buggify site may only produce an outcome the API's contract
+      permits in production.
+
 ## C++: coexistence only (gate: test/dist/test_header_cxx.sh, in make check + CI)
 
 libxtc is a C11 library with no C++ API (maintainer decision

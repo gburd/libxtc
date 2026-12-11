@@ -30,6 +30,8 @@
 #include "xtc_accel.h"
 #include "xtc_io.h"        /* XTC_IO_READABLE etc. */
 #include "xtc_proc.h"      /* xtc_proc_wait_fd */
+#include "proc_int.h"      /* __xtc_fiber_wait_fd: a coroutine's park */
+#include "coro_int.h"      /* __xtc_current_task */
 #include "xtc_blocking.h"  /* xtc_blocking_run */
 #include "os_time.h"       /* __os_clock_mono (sim-virtualized) */
 #include "xtc_log.h"       /* xtc_log_write */
@@ -311,6 +313,11 @@ xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n)
  * Mail: the wait is mail-blind (XTC_WAIT_FD_ONLY), so it parks on the fd
  * whatever the caller's mailbox holds and leaves the messages for the
  * caller.  The clock is __os_clock_mono, which the simulator virtualizes.
+ *
+ * A coroutine (a fiber with no pid) parks its task on the fd instead,
+ * which ends only when the fd fires or the time runs out.  Through 2.7
+ * it got xtc_proc_wait_fd's XTC_E_INVAL at once, though the public call
+ * promises to park the calling fiber.
  */
 int
 __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
@@ -353,6 +360,8 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 			(void)__os_clock_mono(&now);
 			remaining = deadline_ns > now ? deadline_ns - now : 0;
 		}
+		if (xtc_pid_is_none(xtc_self()) && __xtc_current_task() != NULL)
+			return __xtc_fiber_wait_fd(fence_fd, interest, remaining);
 		revents = 0;
 		rc = xtc_proc_wait_fd(fence_fd, interest | XTC_WAIT_FD_ONLY,
 		    remaining, &revents);

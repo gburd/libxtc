@@ -169,6 +169,17 @@ xtc_batch_close(xtc_batch_t *b, enum xtc_batch_close_mode mode)
 	return xtc_batch_shutdown(b, mode);
 }
 
+/* Group: the relative kill wait (2.8; its name said deadline). */
+
+int
+xtc_exit_pid_deadline(xtc_pid_t target, int reason, int64_t timeout_ns,
+    int *out_status)
+{
+	/* The old contract: a negative timeout polls once, as 0 does. */
+	return xtc_exit_pid_timeout(target, reason,
+	    timeout_ns < 0 ? 0 : timeout_ns, out_status);
+}
+
 /* Group: scope (a region: enter / leave). */
 
 xtc_scope_t *

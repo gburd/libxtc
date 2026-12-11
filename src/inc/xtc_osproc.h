@@ -124,17 +124,25 @@ typedef struct xtc_osproc_opts {
  * exec setup failed).
  *
  * PUBLIC: int  xtc_osproc_spawn __P((const xtc_osproc_opts_t *, xtc_osproc_t **));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_osproc_spawn(const xtc_osproc_opts_t *opts, xtc_osproc_t **out);
 
 /* The child's OS process id, or -1.
- * PUBLIC: long xtc_osproc_pid __P((const xtc_osproc_t *)); */
+ * PUBLIC: long xtc_osproc_pid __P((const xtc_osproc_t *));
+ *
+ * @context ANY
+ */
 XTC_API long xtc_osproc_pid(const xtc_osproc_t *p);
 
 /* The parent end of the control socket (O_NONBLOCK, O_CLOEXEC), or -1
  * if no control socket was requested (and always on Windows).  Owned by
  * the handle; do not close it directly -- xtc_osproc_destroy does.
- * PUBLIC: int  xtc_osproc_ctrl_fd __P((const xtc_osproc_t *)); */
+ * PUBLIC: int  xtc_osproc_ctrl_fd __P((const xtc_osproc_t *));
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_osproc_ctrl_fd(const xtc_osproc_t *p);
 
 /* Send signal `sig` to the child (e.g. SIGTERM graceful, SIGKILL hard,
@@ -147,7 +155,10 @@ XTC_API int  xtc_osproc_ctrl_fd(const xtc_osproc_t *p);
  * signal in its status, as a POSIX kill of the same signal would; a
  * child that had already exited keeps its own status, as an unreaped
  * POSIX zombie does.
- * PUBLIC: int  xtc_osproc_signal __P((const xtc_osproc_t *, int)); */
+ * PUBLIC: int  xtc_osproc_signal __P((const xtc_osproc_t *, int));
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_osproc_signal(const xtc_osproc_t *p, int sig);
 
 /* Non-blocking reap.  If the child has exited, returns XTC_OK and (when
@@ -159,22 +170,33 @@ XTC_API int  xtc_osproc_signal(const xtc_osproc_t *p, int sig);
  * any other exit reports the low 8 bits of its exit code (an exit code
  * above 255, including an unhandled exception's NTSTATUS, is truncated
  * the way POSIX truncates one).
- * PUBLIC: int  xtc_osproc_try_wait __P((xtc_osproc_t *, int *)); */
+ * PUBLIC: int  xtc_osproc_try_wait __P((xtc_osproc_t *, int *));
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_osproc_try_wait(xtc_osproc_t *p, int *status);
 
 /* Cooperative wait: park the calling fiber until the child exits (or
- * timeout_ns elapses; < 0 = forever), reap it, and store the raw
- * waitpid status in *status.  Never blocks the loop thread.  Returns
- * XTC_OK (exited), XTC_E_AGAIN (timeout), or XTC_E_*.  Must be called
- * from a loop fiber (it parks); off a fiber it polls-and-sleeps.
- * PUBLIC: int  xtc_osproc_wait __P((xtc_osproc_t *, int *, int64_t)); */
+ * the wait runs out), reap it, and store the raw waitpid status in
+ * *status.  Never blocks the loop thread.  timeout_ns: XTC_FOREVER
+ * waits until the child exits, XTC_NOWAIT tries once, a positive value
+ * bounds the wait.  Returns XTC_OK (exited), XTC_E_AGAIN (the wait ran
+ * out), or XTC_E_*.  Must be called from a loop fiber (it parks); off
+ * a fiber it polls-and-sleeps.
+ * PUBLIC: int  xtc_osproc_wait __P((xtc_osproc_t *, int *, int64_t));
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns);
 
 /* Close the control socket + pidfd and free the handle.  Does NOT kill
  * or reap a still-running child (signal + wait first for a clean
  * shutdown); if the child already exited it is reaped here so it does
  * not linger as a zombie.
- * PUBLIC: void xtc_osproc_destroy __P((xtc_osproc_t *)); */
+ * PUBLIC: void xtc_osproc_destroy __P((xtc_osproc_t *));
+ *
+ * @context ANY
+ */
 XTC_API void xtc_osproc_destroy(xtc_osproc_t *p);
 
 /* ---- isolated-worker ergonomics ------------------------------------
@@ -193,6 +215,8 @@ XTC_API void xtc_osproc_destroy(xtc_osproc_t *p);
  * Windows and under the simulator.
  *
  * PUBLIC: int xtc_osproc_isolated_spawn __P((const char *, int (*)(int, void *), void *, xtc_osproc_t **));
+ *
+ * @context ANY
  */
 XTC_API int xtc_osproc_isolated_spawn(const char *name,
                                       int (*fn)(int ctrl_fd, void *arg), void *arg,
@@ -204,6 +228,8 @@ XTC_API int xtc_osproc_isolated_spawn(const char *name,
  * on timeout, or XTC_E_*.  Requires a control socket.
  *
  * PUBLIC: int xtc_osproc_call __P((xtc_osproc_t *, const void *, size_t, void **, size_t *, size_t, int64_t));
+ *
+ * @context FIBER
  */
 XTC_API int xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
                             void **reply, size_t *reply_len, size_t max_reply,
@@ -222,6 +248,8 @@ typedef int (*xtc_osproc_handler_fn)(const void *req, size_t req_len,
  * on clean EOF.
  *
  * PUBLIC: int xtc_osproc_serve __P((int, xtc_osproc_handler_fn, void *));
+ *
+ * @context THREAD
  */
 XTC_API int xtc_osproc_serve(int ctrl_fd, xtc_osproc_handler_fn handler, void *arg);
 

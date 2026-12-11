@@ -19,7 +19,7 @@
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_mctx.h"
 #include "xtc_res.h"      /* optional MEM_BYTES metering: xtc_res_attach_mctx */
-#include "xtc_proc.h"     /* arena groups: xtc_self / xtc_exit_pid_deadline */
+#include "xtc_proc.h"     /* arena groups: xtc_self / xtc_exit_pid_timeout */
 #include "proc_int.h"    /* owner-qualified member identity / kill / reap */
 #include <stdio.h>       /* snprintf for the arena name */
 
@@ -546,7 +546,7 @@ __grp_member_gone(const struct grp_member *m)
 
 /*
  * Poll until `pid` is reaped or `timeout_ns` elapses; 1 if reaped.
- * Polling (not a condvar) for the same reason xtc_exit_pid_deadline
+ * Polling (not a condvar) for the same reason xtc_exit_pid_timeout
  * polls: the target acts on its own fiber and a wedged target signals
  * nothing.  Yields on a fiber, sleeps the OS thread off one.
  */
@@ -587,6 +587,10 @@ xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
 	int n, i, all_gone = 1, rc = XTC_OK;
 
 	if (g == NULL) return XTC_E_INVAL;
+	/* This call's contract predates XTC_FOREVER: a negative timeout
+	 * checks each member once, as 0 does (xtc_mctx.h). */
+	if (timeout_ns < 0)
+		timeout_ns = 0;
 	self_owner = __xtc_proc_self_loop(&self);   /* NULL off a fiber */
 
 	/* SEAL the group and snapshot the member list in the SAME lock hold,
@@ -638,7 +642,7 @@ xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
 		if (__grp_member_gone(&snap[i]))
 			continue;
 		(void)__os_clock_mono(&t0);
-		/* Owner-qualified: the public xtc_exit_pid_deadline resolves a
+		/* Owner-qualified: the public xtc_exit_pid_timeout resolves a
 		 * bare pid and can signal an unrelated equal-pid proc. */
 		(void)__xtc_exit_pid_deadline_on(snap[i].owner, snap[i].pid,
 		    reason, timeout_ns, &status);

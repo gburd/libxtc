@@ -187,19 +187,29 @@ typedef struct xtc_lockmgr_stat {
  * PUBLIC: int  xtc_lockmgr_n_waiting __P((const xtc_lockmgr_t *));
  */
 
+/* @context ANY */
 XTC_API int  xtc_lockmgr_create(const xtc_lockmgr_opts_t *opts, xtc_lockmgr_t **out);
+/* @context ANY */
 XTC_API void xtc_lockmgr_destroy(xtc_lockmgr_t *mgr);
 
+/* @context ANY */
 XTC_API int  xtc_lockmgr_id(xtc_lockmgr_t *mgr, xtc_locker_t *out);
+/* @context ANY */
 XTC_API int  xtc_lockmgr_id_free(xtc_lockmgr_t *mgr, xtc_locker_t l);
 
 /* Set a deadline for this locker.  When DETECT_PERIODIC fires, lockers
  * past their timeout are considered "expired" and get higher victim
- * priority under VICTIM_EXPIRE policy.  timeout_ns < 0 = no expiry. */
+ * priority under VICTIM_EXPIRE policy.  timeout_ns: XTC_FOREVER never
+ * expires; otherwise the locker expires timeout_ns after it was created
+ * (XTC_NOWAIT: at once).
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lockmgr_id_set_timeout(xtc_lockmgr_t *mgr, xtc_locker_t l,
                                         int64_t timeout_ns);
 
-/* Single acquire.  timeout_ns: -1 = forever, 0 = NOWAIT.  Returns
+/* Single acquire.  timeout_ns: XTC_FOREVER waits until granted,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  Returns
  * XTC_OK / XTC_E_AGAIN / XTC_E_DEADLK / XTC_E_INVAL / XTC_E_NOMEM.
  *
  * A locker that already holds a lock on obj and asks for another mode
@@ -210,14 +220,19 @@ XTC_API int  xtc_lockmgr_id_set_timeout(xtc_lockmgr_t *mgr, xtc_locker_t l,
  * queued behind waiters (they may be waiting for this locker).  Before
  * 1.50 a conversion was checked only against the locker's own mode --
  * granting past a conflicting holder -- and could silently WEAKEN the
- * held lock (S re-requested as IS became IS). */
+ * held lock (S re-requested as IS became IS).
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_lock_get(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           const void *obj, size_t obj_size,
                           xtc_lock_mode_t mode, int64_t timeout_ns);
 
+/* @context ANY */
 XTC_API int  xtc_lock_put(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           const void *obj, size_t obj_size);
 
+/* @context ANY */
 XTC_API int  xtc_lock_release_all(xtc_lockmgr_t *mgr, xtc_locker_t locker);
 
 /* Atomic mode change on a held lock.  "Stronger" and "weaker" come from
@@ -232,7 +247,11 @@ XTC_API int  xtc_lock_release_all(xtc_lockmgr_t *mgr, xtc_locker_t locker);
  * Downgrade is always non-blocking and promotes any waiters that the new
  * mode no longer conflicts with.  Before 1.50 both used enum order (so
  * IX -> IS was refused and IX -> S allowed), and upgrade ignored the
- * deadline and left the old lock held beside the new one. */
+ * deadline and left the old lock held beside the new one.
+ *
+ * @context ANY
+ * @context FIBER xtc_lock_upgrade
+ */
 XTC_API int  xtc_lock_upgrade(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                               const void *obj, size_t obj_size,
                               xtc_lock_mode_t new_mode);
@@ -263,18 +282,28 @@ XTC_API int  xtc_lock_downgrade(xtc_lockmgr_t *mgr, xtc_locker_t locker,
  * FIRST and the GETs after them if you need the GETs to be atomic.
  * A deadlock victim has had ALL its locks released by the detector,
  * including ones held before the call; *out_executed still reports the
- * retained prefix, but nothing is held. */
+ * retained prefix, but nothing is held.
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_lock_vec(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           xtc_lock_req_t *reqs, int n_reqs, int *out_executed);
 
+/* @context ANY */
 XTC_API int  xtc_lockmgr_check_deadlocks(xtc_lockmgr_t *mgr, int *n_aborted);
 
 /* Mark a locker as "failed" (typically because the owning thread
- * died).  Releases all its locks and aborts any waits. */
+ * died).  Releases all its locks and aborts any waits.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lockmgr_failchk(xtc_lockmgr_t *mgr, xtc_locker_t locker);
 
+/* @context ANY */
 XTC_API int  xtc_lockmgr_stat(const xtc_lockmgr_t *mgr, xtc_lockmgr_stat_t *out);
+/* @context ANY */
 XTC_API int  xtc_lockmgr_n_held(const xtc_lockmgr_t *mgr);
+/* @context ANY */
 XTC_API int  xtc_lockmgr_n_waiting(const xtc_lockmgr_t *mgr);
 
 /*

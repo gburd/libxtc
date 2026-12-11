@@ -139,23 +139,39 @@ typedef int (*xtc_tuning_fn)(const xtc_tuning_finding_t *f, void *user);
  * PUBLIC: int       xtc_runtime_tuning_check_ex __P((xtc_tuning_fn, void *));
  */
 
+/* @context ANY */
 XTC_API int       xtc_counter_create(const char *name, xtc_counter_t **out);
+/* @context ANY */
 XTC_API void      xtc_counter_destroy(xtc_counter_t *c);
+/* @context ANY */
 XTC_API void      xtc_counter_inc(xtc_counter_t *c);
+/* @context ANY */
 XTC_API void      xtc_counter_add(xtc_counter_t *c, int64_t delta);
+/* @context ANY */
 XTC_API uint64_t  xtc_counter_read(const xtc_counter_t *c);
 
+/* @context ANY */
 XTC_API int       xtc_gauge_create(const char *name, xtc_gauge_t **out);
+/* @context ANY */
 XTC_API void      xtc_gauge_destroy(xtc_gauge_t *g);
+/* @context ANY */
 XTC_API void      xtc_gauge_set(xtc_gauge_t *g, int64_t v);
+/* @context ANY */
 XTC_API void      xtc_gauge_add(xtc_gauge_t *g, int64_t delta);
+/* @context ANY */
 XTC_API int64_t   xtc_gauge_read(const xtc_gauge_t *g);
 
+/* @context ANY */
 XTC_API int       xtc_hist_create(const char *name, xtc_hist_t **out);
+/* @context ANY */
 XTC_API void      xtc_hist_destroy(xtc_hist_t *h);
+/* @context ANY */
 XTC_API void      xtc_hist_record(xtc_hist_t *h, int64_t value_ns);
+/* @context ANY */
 XTC_API int64_t   xtc_hist_quantile(const xtc_hist_t *h, double q);
+/* @context ANY */
 XTC_API uint64_t  xtc_hist_count(const xtc_hist_t *h);
+/* @context ANY */
 XTC_API int64_t   xtc_hist_max(const xtc_hist_t *h);
 
 /*
@@ -169,13 +185,18 @@ XTC_API int64_t   xtc_hist_max(const xtc_hist_t *h);
  * (xtc_hist_record converts its integer).  It keeps counts and a sum
  * only: xtc_hist_quantile, _quantiles and _max answer 0.
  * XTC_E_INVAL for a NULL argument or bad bounds.
+ *
+ * @context ANY
  */
 XTC_API int       xtc_hist_create_bounds(const char *name,
                       const double *upper_bounds, int n_bounds,
                       xtc_hist_t **out);
 
 /* Record a unit-free value: into a fixed-bound histogram as is, into a
- * log-linear one rounded to an integer.  Negative and NaN count as 0. */
+ * log-linear one rounded to an integer.  Negative and NaN count as 0.
+ *
+ * @context ANY
+ */
 XTC_API void      xtc_hist_record_value(xtc_hist_t *h, double v);
 
 /*
@@ -184,13 +205,18 @@ XTC_API void      xtc_hist_record_value(xtc_hist_t *h, double v);
  * wants p50, p99 and the count pays one merge here instead of three.
  * out[i] answers qs[i] (n >= 0; out_count may be NULL).  XTC_OK, or
  * XTC_E_INVAL for a NULL h, or NULL qs/out with n > 0.
+ *
+ * @context ANY
  */
 XTC_API int       xtc_hist_quantiles(const xtc_hist_t *h, const double *qs,
                       int n, int64_t *out, uint64_t *out_count);
 
 /* The sum of every recorded value (a negative xtc_hist_record value
  * counts as 0, as in its bucket).  A log-linear sum is exact below
- * 2^53 and wraps at 2^64, which a scrape reads as a counter reset. */
+ * 2^53 and wraps at 2^64, which a scrape reads as a counter reset.
+ *
+ * @context ANY
+ */
 XTC_API double    xtc_hist_sum(const xtc_hist_t *h);
 
 /*
@@ -205,6 +231,7 @@ XTC_API double    xtc_hist_sum(const xtc_hist_t *h);
  */
 typedef int (*xtc_hist_bucket_fn)(double lower, double upper,
                                   uint64_t count, void *user);
+/* @context ANY */
 XTC_API int       xtc_hist_iterate(const xtc_hist_t *h, xtc_hist_bucket_fn fn,
                       void *user);
 
@@ -216,17 +243,27 @@ XTC_API int       xtc_hist_iterate(const xtc_hist_t *h, xtc_hist_bucket_fn fn,
  * XTC_E_INVAL for a NULL h or a scale outside [1e-300, 1e300] (see
  * xtc_metrics_set_scale for why the band is closed at both ends; this
  * setter's lower edge is new in 2.6, where 2.2 accepted a denormal).
+ *
+ * @context ANY
  */
 XTC_API int       xtc_hist_set_scale(xtc_hist_t *h, double scale);
 
+/* @context ANY */
 XTC_API int       xtc_dist_create(const char *name, xtc_dist_t **out);
+/* @context ANY */
 XTC_API void      xtc_dist_destroy(xtc_dist_t *d);
+/* @context ANY */
 XTC_API void      xtc_dist_record(xtc_dist_t *d, double value);
+/* @context ANY */
 XTC_API uint64_t  xtc_dist_count(const xtc_dist_t *d);
+/* @context ANY */
 XTC_API double    xtc_dist_mean(const xtc_dist_t *d);
+/* @context ANY */
 XTC_API double    xtc_dist_variance(const xtc_dist_t *d);
+/* @context ANY */
 XTC_API double    xtc_dist_stddev(const xtc_dist_t *d);
 
+/* @context ANY */
 XTC_API int       xtc_metrics_iterate(xtc_metric_visit_fn fn, void *user);
 
 /*
@@ -259,8 +296,10 @@ XTC_API int       xtc_metrics_iterate(xtc_metric_visit_fn fn, void *user);
  * (fn returned nonzero, or a write(2) failed).
  */
 typedef int (*xtc_metrics_write_fn)(const char *buf, size_t len, void *user);
+/* @context ANY */
 XTC_API int       xtc_metrics_write_prometheus(xtc_metrics_write_fn fn,
                       void *user);
+/* @context THREAD */
 XTC_API int       xtc_metrics_dump_prometheus(int fd);
 
 /*
@@ -268,6 +307,8 @@ XTC_API int       xtc_metrics_dump_prometheus(int fd);
  * handle: the # HELP line of its family.  NULL removes it.  XTC_OK,
  * XTC_E_NOTFOUND if the handle is not registered, XTC_E_INVAL, or
  * XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
 
@@ -292,6 +333,8 @@ XTC_API int       xtc_metrics_set_help(const void *metric, const char *help);
  * rather than wrong, and a scrape cannot tell it from a broken metric:
  * 5e-324 renders every value as 0 or a denormal, which reads like a
  * dead series, and 1e308 renders a one-count counter as inf.
+ *
+ * @context ANY
  */
 XTC_API int       xtc_metrics_set_scale(const void *metric, double scale);
 
@@ -390,6 +433,8 @@ typedef struct xtc_metric_family_opts {
  * PUBLIC: int xtc_metric_family_gauge __P((xtc_metric_family_t *, const char *const *, xtc_gauge_t **));
  * PUBLIC: int xtc_metric_family_hist __P((xtc_metric_family_t *, const char *const *, xtc_hist_t **));
  * PUBLIC: uint64_t xtc_metric_family_refused __P((const xtc_metric_family_t *));
+ *
+ * @context ANY
  */
 XTC_API int xtc_metric_family_create(const xtc_metric_family_opts_t *opts,
     xtc_metric_family_t **out);
@@ -420,6 +465,8 @@ XTC_API uint64_t xtc_metric_family_refused(const xtc_metric_family_t *f);
  * Safe to call more than once.  With no default logger installed the
  * lines go nowhere: an application that wants the findings without a
  * process-wide logger uses xtc_runtime_tuning_check_ex.
+ *
+ * @context THREAD
  */
 XTC_API void      xtc_runtime_tuning_check(void);
 
@@ -431,11 +478,15 @@ XTC_API void      xtc_runtime_tuning_check(void);
  * non-Linux host), counting one fn stopped at.  fn may be NULL to only
  * count.  The probes read /proc and /sys: call it off a loop thread (the
  * blocking pool) in a server.
+ *
+ * @context THREAD
  */
 XTC_API int xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context THREAD
  */
 XTC_DEPRECATED("use xtc_runtime_tuning_check")
 XTC_API void xtc_tuning_check(void);

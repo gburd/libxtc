@@ -96,6 +96,8 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * pointer is meaningful in the child).  Returns XTC_E_NOSYS on Windows,
  * where a child is a fresh process image and a function pointer does not
  * survive -- use xtc_xproc_spawn_entry there (and portably).
+ *
+ * @context ANY
  */
 XTC_API int  xtc_xproc_spawn(xtc_loop_t *loop, const char *name,
                              xtc_xproc_root_fn root_fn,
@@ -111,6 +113,8 @@ XTC_API int  xtc_xproc_spawn(xtc_loop_t *loop, const char *name,
  * image (e.g. before parsing argv in main, or a constructor).  Names are
  * short strings; re-registering a name replaces the binding.  Returns
  * XTC_OK, XTC_E_INVAL, or XTC_E_RESOURCE if the table is full.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_xproc_register_entry(const char *name, xtc_xproc_root_fn fn);
 
@@ -128,16 +132,24 @@ XTC_API int  xtc_xproc_register_entry(const char *name, xtc_xproc_root_fn fn);
  * `arg`/`arg_len` are copied and delivered to the root function as its
  * arg.  Otherwise identical to xtc_xproc_spawn (monitor, send, destroy all
  * work the same).  Returns XTC_E_NOTFOUND if `entry` is not registered.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
                                    const void *arg, size_t arg_len, xtc_xproc_t **out);
 
 /* Tear down the handle: terminate (SIGTERM, 2s, SIGKILL) and reap the
  * child if still running, close the channel, free the handle.  NULL is a
- * no-op; destroying a handle twice is undefined.  Safe while monitored. */
+ * no-op; destroying a handle twice is undefined.  Safe while monitored.
+ *
+ * @context THREAD
+ */
 XTC_API void xtc_xproc_destroy(xtc_xproc_t *p);
 
-/* The child's OS pid (for logging), or -1. */
+/* The child's OS pid (for logging), or -1.
+ *
+ * @context ANY
+ */
 XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
 
 /* Send a byte payload (copied) to the child's root proc.  It arrives in
@@ -149,7 +161,10 @@ XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
  * blocks in turn (a message carrying a descriptor is offered once, as
  * xtc_xproc(3) says).  Through 2.1.13 and v2026.12.04 the pump dropped
  * every message past the root's mailbox_cap after this call returned
- * XTC_OK. */
+ * XTC_OK.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
 
 /*
@@ -221,6 +236,8 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
  *     child process handle the parent already holds; a socket goes by
  *     WSADuplicateSocketW + WSASocketW instead, which is the documented
  *     path and the only one that works for a layered provider.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
                                int fd);
@@ -272,6 +289,9 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  * xtc_xproc_parent_send returns XTC_E_INVAL, and the child's own pump
  * sees the close and SHUTS THE CHILD PROCESS DOWN (xtc_xproc_child_main
  * states exactly how, and what a root that traps exits gets instead).
+ *
+ * @context FIBER
+ * @context PROC xtc_xproc_recv_from
  */
 XTC_API int  xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to,
                                  xtc_pid_t *out_from);
@@ -285,6 +305,8 @@ XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
  * XTC_DOWN_KIND_EXIT / _SIGNAL decoded from the child's waitpid status,
  * or XTC_DOWN_KIND_NOCONNECTION if the channel died first.  *out_ref (if
  * non-NULL) receives the monitor reference.  Must be called from a fiber.
+ *
+ * @context PROC
  */
 XTC_API int  xtc_xproc_monitor(xtc_xproc_t *p, uint64_t *out_ref);
 
@@ -301,6 +323,8 @@ XTC_API int  xtc_xproc_monitor(xtc_xproc_t *p, uint64_t *out_ref);
  * xtc_down_decode_ex).  Must be called from a fiber.  Use xtc_xproc_monitor
  * instead when you want a one-way DOWN without binding the caller's own
  * fate to the child.
+ *
+ * @context PROC
  */
 XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
 
@@ -400,6 +424,8 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  * Before 2.5 the channel-closed path stored the KIND CONSTANT (4) as its
  * status and so reported "exited 4", which a reader could not tell from
  * an application exit code 4.
+ *
+ * @context THREAD
  */
 XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg);
 
@@ -508,6 +534,7 @@ typedef struct xtc_xproc_sup {
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }
 
+/* @context HANDLER */
 XTC_API void xtc_xproc_child_body(void *arg);
 
 /*
@@ -519,11 +546,16 @@ XTC_API void xtc_xproc_child_body(void *arg);
  * entry, and _exit()s -- never returning.  Otherwise it returns 0 and
  * normal startup continues; on POSIX it also records that this binary
  * has the hook, which is what enables re-exec for xtc_xproc_spawn_entry.
+ *
+ * @context THREAD
  */
 XTC_API int  xtc_xproc_win_child_maybe(int argc, char **argv);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
+ * @context PROC xtc_xmonitor xtc_xlink
  */
 XTC_DEPRECATED("use xtc_xproc_spawn")
 XTC_API int xtc_xspawn(xtc_loop_t *loop, const char *name,

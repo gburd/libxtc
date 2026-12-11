@@ -51,18 +51,28 @@ typedef void (*xtc_pdict_dtor_fn)(void *value);
 /* All operations apply to the calling proc's dict.  When called
  * outside any proc, all return XTC_E_INVAL. */
 
+/* @context PROC */
 XTC_API int  xtc_pdict_put(const char *key, void *value);
+/* @context PROC */
 XTC_API int  xtc_pdict_put_with_dtor(const char *key, void *value,
                                      xtc_pdict_dtor_fn dtor);
 
-/* Retrieve.  Sets *value if found; returns XTC_E_INVAL if no entry. */
+/* Retrieve.  Sets *value if found; returns XTC_E_INVAL if no entry.
+ *
+ * @context PROC
+ */
 XTC_API int  xtc_pdict_get(const char *key, void **value);
 
 /* Remove (and run destructor if any).  Returns XTC_OK if erased,
- * XTC_E_INVAL if absent. */
+ * XTC_E_INVAL if absent.
+ *
+ * @context PROC
+ */
 XTC_API int  xtc_pdict_erase(const char *key);
 
+/* @context PROC */
 XTC_API int  xtc_pdict_count(void);
+/* @context PROC */
 XTC_API int  xtc_pdict_clear(void);
 
 #ifdef __cplusplus

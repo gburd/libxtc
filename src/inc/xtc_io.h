@@ -149,12 +149,19 @@ typedef struct xtc_aio {
  *
  */
 
-/* Lifecycle. */
+/* Lifecycle.
+ *
+ * @context ANY
+ * @context LOOP xtc_io_destroy
+ */
 XTC_API int          xtc_io_create(xtc_io_t **out);
 XTC_API void         xtc_io_destroy(xtc_io_t *io);
 XTC_API const char  *xtc_io_backend_name(void);
 
-/* Registration. */
+/* Registration.
+ *
+ * @context LOOP
+ */
 XTC_API int          xtc_io_reg_fd(xtc_io_t *io, int fd, uint32_t interest, void *tag);
 XTC_API int          xtc_io_mod_fd(xtc_io_t *io, int fd, uint32_t interest, void *tag);
 XTC_API int          xtc_io_del_fd(xtc_io_t *io, int fd);
@@ -164,11 +171,11 @@ XTC_API int          xtc_io_del_fd(xtc_io_t *io, int fd);
  *	Wait for events.  On return *n_out holds the number of events
  *	written (0..max).
  *
- *	timeout_ns:
- *		== 0  -> non-blocking
- *		>  0  -> wait at most that many nanoseconds
- *		<  0  -> wait indefinitely (until an fd becomes ready or
- *		         xtc_io_wakeup is called)
+ *	timeout_ns: XTC_FOREVER waits until an fd becomes ready or
+ *	xtc_io_wakeup is called, XTC_NOWAIT tries once, a positive value
+ *	bounds the wait.
+ *
+ * @context THREAD
  */
 XTC_API int          xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
                                  int64_t timeout_ns, int *n_out);
@@ -176,7 +183,10 @@ XTC_API int          xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 /* Submit an async file op.  XTC_OK if queued (the caller parks until
  * the completion event with tag a->tag arrives, then reads a->res);
  * XTC_E_NOSYS if the backend has no native file completion (caller
- * should offload instead). */
+ * should offload instead).
+ *
+ * @context LOOP
+ */
 XTC_API int          xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a);
 
 /*
@@ -184,6 +194,8 @@ XTC_API int          xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a);
  *	From any thread, cause the next (or in-flight) xtc_io_poll on
  *	this io to return.  Safe to call concurrently from many threads;
  *	multiple wakeups before the next poll coalesce into one event.
+ *
+ * @context ANY
  */
 XTC_API int          xtc_io_wakeup(xtc_io_t *io);
 
@@ -194,6 +206,9 @@ XTC_API int          xtc_io_wakeup(xtc_io_t *io);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
+ * @context LOOP xtc_io_fini
  */
 XTC_DEPRECATED("use xtc_io_create")
 XTC_API int xtc_io_init(xtc_io_t **out);

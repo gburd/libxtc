@@ -131,6 +131,8 @@ typedef struct xtc_par_opts {
  * 1024, chunks_per_worker < 0, contended_ns or spin_contended_ns over an
  * hour); XTC_E_INVAL or XTC_E_NOSYS from pinning (xtc_thread_set_cpus)
  * when a CPU cannot be used; XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
 
@@ -166,13 +168,18 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * In a forked child the pool refuses (XTC_E_STATE).  XTC_OK;
  * XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0; XTC_E_INTERNAL
  * under the simulator for a dispatch that would hang on threads.
+ *
+ * @context THREAD
  */
 XTC_API int  xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n,
              int chunk);
 
 /* Stop and join the threads, then free the pool.  Not while a dispatch
  * runs (that aborts).  In a forked child it frees without joining.  A
- * no-op on NULL. */
+ * no-op on NULL.
+ *
+ * @context THREAD
+ */
 XTC_API void xtc_par_destroy(xtc_par_t *p);
 
 /*
@@ -263,7 +270,10 @@ typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
  * PUBLIC: int  xtc_inspect_pars __P((xtc_inspect_par_fn, void *));
  */
 
-/* Fill *out (at most out->size bytes).  XTC_OK, or XTC_E_INVAL. */
+/* Fill *out (at most out->size bytes).  XTC_OK, or XTC_E_INVAL.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out);
 
 /*
@@ -272,6 +282,8 @@ XTC_API int  xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out);
  * before cb runs; cb may call any xtc_par function except destroying a
  * pool it is being shown).  cb returns nonzero to stop.  Returns the
  * number of workers shown, or XTC_E_INVAL for a NULL cb.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_inspect_pars(xtc_inspect_par_fn cb, void *user);
 

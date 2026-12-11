@@ -64,32 +64,48 @@ typedef struct xtc_dio_sched_spec {
  * PUBLIC: void   xtc_dio_sched_best __P((const xtc_dio_sched_t *, int *, double *));
  * PUBLIC: double xtc_dio_sched_mutation_rate __P((const xtc_dio_sched_t *));
  * PUBLIC: uint64_t xtc_dio_sched_generation __P((const xtc_dio_sched_t *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_dio_sched_create(const xtc_dio_sched_spec_t *spec, xtc_dio_sched_t **out);
 XTC_API void xtc_dio_sched_destroy(xtc_dio_sched_t *g);
 
 /* Copy the genes of the candidate currently under evaluation into
- * out_genes (n_genes ints).  Use these until the next report. */
+ * out_genes (n_genes ints).  Use these until the next report.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_dio_sched_current(const xtc_dio_sched_t *g, int *out_genes);
 
 /* Report the fitness observed while using the current candidate (higher
  * is better).  Advances to the next candidate; when the whole
  * population has been evaluated, breeds the next generation and adapts
- * the mutation rate. */
+ * the mutation rate.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_dio_sched_report(xtc_dio_sched_t *g, double fitness);
 
 /* Report one fitness per phenotype (n must equal the configured
  * n_phenos; for a single phenotype this is equivalent to
  * xtc_dio_sched_report).  Each phenotype advances and breeds its own
- * genes independently against its own fitness. */
+ * genes independently against its own fitness.
+ *
+ * @context ANY
+ */
 XTC_API void
 xtc_dio_sched_report_multi(xtc_dio_sched_t *g, const double *fitness, int n);
 
 /* Best gene-set found so far and its fitness.  Either pointer may be
- * NULL.  This is the set to use once tuning has converged / frozen. */
+ * NULL.  This is the set to use once tuning has converged / frozen.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_dio_sched_best(const xtc_dio_sched_t *g, int *out_genes, double *out_fitness);
 
+/* @context ANY */
 XTC_API double   xtc_dio_sched_mutation_rate(const xtc_dio_sched_t *g);
+/* @context ANY */
 XTC_API uint64_t xtc_dio_sched_generation(const xtc_dio_sched_t *g);
 
 #ifdef __cplusplus

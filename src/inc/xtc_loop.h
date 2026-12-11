@@ -70,6 +70,9 @@ typedef void (*xtc_timer_fn)(void *user);
  * PUBLIC: int  xtc_timer_set __P((xtc_loop_t *, int64_t, xtc_timer_fn, void *, xtc_timer_t **));
  * PUBLIC: int  xtc_timer_cancel __P((xtc_timer_t *));
  * PUBLIC: int  xtc_timer_detach __P((xtc_timer_t *));
+ *
+ * @context ANY
+ * @context THREAD xtc_loop_destroy xtc_loop_run
  */
 XTC_API int  xtc_loop_create(xtc_loop_t **out);
 XTC_API void xtc_loop_destroy(xtc_loop_t *loop);
@@ -103,6 +106,8 @@ XTC_API int  xtc_loop_stop(xtc_loop_t *loop);
  *
  *	Returns XTC_OK (including when the loop is already awake/running),
  *	XTC_E_INVAL for a NULL loop.  Safe to call from any thread.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_loop_wake(xtc_loop_t *loop);
 
@@ -177,6 +182,8 @@ XTC_API int  xtc_loop_wake(xtc_loop_t *loop);
  * PUBLIC: int  xtc_loop_get_aio_offload __P((xtc_loop_t *, int *));
  * PUBLIC: int  xtc_loop_set_iowq_workers __P((xtc_loop_t *, unsigned, unsigned));
  * PUBLIC: int  xtc_loop_get_iowq_workers __P((xtc_loop_t *, unsigned *, unsigned *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_loop_set_aio_offload(xtc_loop_t *loop, int on);
 XTC_API int  xtc_loop_get_aio_offload(xtc_loop_t *loop, int *out_on);
@@ -193,12 +200,16 @@ XTC_API int  xtc_loop_get_iowq_workers(xtc_loop_t *loop, unsigned *out_bound,
  * PUBLIC: struct xtc_res *xtc_loop_res __P((xtc_loop_t *));
  */
 struct xtc_res;
+/* @context ANY */
 XTC_API struct xtc_res *xtc_loop_res(xtc_loop_t *loop);
 
 /*
  * Spawn fn(task, user) as a plain task.  *out_task (may be NULL) names
  * the task until it returns XTC_TASK_DONE: the struct is then recycled,
  * and a later spawn on the loop may return the same pointer.
+ *
+ * @context ANY
+ * @context LOOP xtc_task_waker
  */
 XTC_API int  xtc_task_spawn(xtc_loop_t *loop, xtc_task_fn fn, void *user,
                             xtc_task_t **out_task);
@@ -207,6 +218,8 @@ XTC_API int  xtc_task_waker(xtc_task_t *task, xtc_waker_t *out);
 /*
  * Park the calling task on a timer.  The task's fn returned PENDING
  * (or is about to); after delay_ns elapses, the loop will re-run fn.
+ *
+ * @context LOOP
  */
 XTC_API int  xtc_task_park_on_timer(xtc_task_t *self, int64_t delay_ns);
 
@@ -218,13 +231,18 @@ XTC_API int  xtc_task_park_on_timer(xtc_task_t *self, int64_t delay_ns);
  * A task may have at most one outstanding park (timer or fd) at any
  * moment; a second park while the first is in flight returns
  * XTC_E_INVAL.
+ *
+ * @context LOOP
  */
 XTC_API int  xtc_task_park_on_fd(xtc_task_t *self, int fd, uint32_t interest);
 
+/* @context ANY */
 XTC_API int  xtc_waker_wake(const xtc_waker_t *w);
 
+/* @context LOOP */
 XTC_API int  xtc_timer_set(xtc_loop_t *loop, int64_t delay_ns,
                            xtc_timer_fn fn, void *user, xtc_timer_t **out_timer);
+/* @context ANY */
 XTC_API int  xtc_timer_cancel(xtc_timer_t *timer);
 /*
  * xtc_timer_detach --
@@ -236,11 +254,16 @@ XTC_API int  xtc_timer_cancel(xtc_timer_t *timer);
  * Pass NULL as xtc_timer_set's out_timer to need no handle at all.
  * Returns XTC_OK, or XTC_E_INVAL for NULL and for a handle already
  * detached.  Any thread.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_timer_detach(xtc_timer_t *timer);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
+ * @context THREAD xtc_loop_fini
  */
 XTC_DEPRECATED("use xtc_loop_create")
 XTC_API int xtc_loop_init(xtc_loop_t **out);

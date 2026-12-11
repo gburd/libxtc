@@ -125,6 +125,8 @@ typedef struct xtc_accel_dev {
  * argument.  When the build lacks accelerator support this reports
  * zero devices and returns XTC_OK (there is nothing to enumerate;
  * absence is not an error).  Pure discovery -- opens/submits nothing.
+ *
+ * @context ANY
  */
 XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
 
@@ -134,10 +136,11 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * Park the CALLING FIBER until the completion fence `fence_fd` (a
  * pollable sync_file / dma-fence / eventfd the consumer's runtime
  * produced when it submitted work; on illumos only an eventfd or an
- * fd that is not a character device, see below) signals, or
- * `timeout_ns` elapses
- * (< 0 = wait forever).  On the fence signalling, resumes the fiber
- * and returns XTC_OK.  Returns XTC_E_AGAIN on timeout (the fence never
+ * fd that is not a character device, see below) signals, or the wait
+ * runs out.  timeout_ns: XTC_FOREVER waits until the fence signals,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  On the
+ * fence signalling, resumes the fiber and returns XTC_OK.  Returns
+ * XTC_E_AGAIN when the wait runs out (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
  * accelerator support or, on illumos, for a fence_fd this platform
  * cannot wait on.  On illumos that answer depends on the fd, and other
@@ -149,9 +152,12 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  *
  * libxtc does NOT own, dup, or close `fence_fd` -- the caller retains
  * ownership and closes it after this returns.  This must be called
- * from within a fiber (it parks); calling it off a loop is an error.
- * It holds NO OS thread while waiting (that is the point vs
- * run_blocking).
+ * from within a fiber, a proc or a coroutine (it parks); calling it
+ * off a fiber returns XTC_E_INVAL.  It holds NO OS thread while
+ * waiting (that is the point vs run_blocking).  Through 2.7 a
+ * coroutine got XTC_E_INVAL too.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_accel_wait_fence(int fence_fd, int64_t timeout_ns);
 
@@ -167,6 +173,8 @@ XTC_API int xtc_accel_wait_fence(int fence_fd, int64_t timeout_ns);
  * pool thread for the duration of fn -- prefer xtc_accel_wait_fence
  * when a fence fd is available.  Works regardless of XTC_HAVE_ACCEL
  * (it needs no device support -- fn is the consumer's own closure).
+ *
+ * @context FIBER
  */
 XTC_API int xtc_accel_run_blocking(int (*fn)(void *), void *arg,
             int *out_result);

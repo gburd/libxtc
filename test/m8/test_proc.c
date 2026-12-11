@@ -2332,7 +2332,7 @@ test_cancel_poll(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-/* ---- xtc_exit_pid_deadline: report WHICH way a kill went ------------
+/* ---- xtc_exit_pid_timeout: report WHICH way a kill went ------------
  *
  * xtc_exit_pid is fire-and-forget -- XTC_OK means "flag set", never
  * "kill landed".  A supervisor could not tell a fiber that is unwinding
@@ -2375,7 +2375,7 @@ kd_masked_body(void *ud)
 	xtc_atomic_store_i32(&g_kd_masked_entered, 1, xtc_mo_seq_cst);
 	/* Park at delivery points while masked: each one OBSERVES a pending
 	 * kill and latches it into mask_deferred (which is exactly what
-	 * xtc_exit_pid_deadline reports as DEFERRED), without unwinding. */
+	 * xtc_exit_pid_timeout reports as DEFERRED), without unwinding. */
 	while (!xtc_atomic_load_i32(&g_kd_release_mask, xtc_mo_seq_cst)) {
 		(void)xtc_recv(&m, &sz, 1000000);   /* 1ms */
 		xtc_free(m);
@@ -2410,7 +2410,7 @@ kd_proc_supervisor(void *arg)
 	int status = -1;
 
 	/* Killing yourself is xtc_exit_self, not this. */
-	if (xtc_exit_pid_deadline(xtc_self(), 1, 0, &status) == XTC_E_INVAL)
+	if (xtc_exit_pid_timeout(xtc_self(), 1, 0, &status) == XTC_E_INVAL)
 		xtc_atomic_store_i32(&t->selfkill_rejected, 1, xtc_mo_seq_cst);
 
 	/* Wait for the wedged fiber to actually be inside its mask, so the
@@ -2418,9 +2418,11 @@ kd_proc_supervisor(void *arg)
 	while (!xtc_atomic_load_i32(&g_kd_masked_entered, xtc_mo_seq_cst))
 		(void)xtc_proc_sleep(200000);
 
-	/* (1) An unmasked fiber parked at a delivery point: DELIVERED. */
+	/* (1) An unmasked fiber parked at a delivery point: DELIVERED.
+	 * XTC_FOREVER waits for it (through 2.7 a negative timeout checked
+	 * once and reported TIMEOUT). */
 	status = -1;
-	if (xtc_exit_pid_deadline(t->killable, 9, 2000000000LL, &status) ==
+	if (xtc_exit_pid_timeout(t->killable, 9, XTC_FOREVER, &status) ==
 	    XTC_OK && status == XTC_KILL_DELIVERED)
 		xtc_atomic_store_i32(&t->delivered_ok, 1, xtc_mo_seq_cst);
 
@@ -2429,7 +2431,7 @@ kd_proc_supervisor(void *arg)
 	 * out -- once the mask is observed holding a latched kill, waiting
 	 * longer cannot change the answer. */
 	status = -1;
-	if (xtc_exit_pid_deadline(t->wedged, 9, 500000000LL, &status) ==
+	if (xtc_exit_pid_timeout(t->wedged, 9, 500000000LL, &status) ==
 	    XTC_OK && status == XTC_KILL_DEFERRED)
 		xtc_atomic_store_i32(&t->deferred_ok, 1, xtc_mo_seq_cst);
 
@@ -2442,7 +2444,7 @@ kd_proc_supervisor(void *arg)
 	/* (4) Already-dead target reports DELIVERED, not an error: that IS
 	 * the outcome the caller asked for. */
 	status = -1;
-	if (xtc_exit_pid_deadline(t->killable, 9, 0, &status) == XTC_OK &&
+	if (xtc_exit_pid_timeout(t->killable, 9, 0, &status) == XTC_OK &&
 	    status == XTC_KILL_DELIVERED)
 		xtc_atomic_store_i32(&t->dead_ok, 1, xtc_mo_seq_cst);
 
@@ -2499,7 +2501,7 @@ test_exit_pid_deadline(const MunitParameter p[], void *d)
  * The callback-free form for macro-pair bridges (PostgreSQL's
  * START_CRIT_SECTION / END_CRIT_SECTION).  Asserts the property the
  * consumer said it would build on: a fiber BETWEEN enter and leave
- * reports mask_depth > 0 and xtc_exit_pid_deadline returns
+ * reports mask_depth > 0 and xtc_exit_pid_timeout returns
  * XTC_KILL_DEFERRED, while the same kill OUTSIDE the pair is DELIVERED.
  * That is what turns "never killed mid-mutation" from a documented hope
  * into a mechanically-checkable invariant.
@@ -2569,7 +2571,7 @@ mk_sup_proc(void *arg)
 
 	/* ...and a kill aimed at it is DEFERRED, not delivered, because the
 	 * paired mask defers exactly like xtc_uncancelable() would. */
-	if (xtc_exit_pid_deadline(g_mk_worker, 42, 500000000LL, &status) ==
+	if (xtc_exit_pid_timeout(g_mk_worker, 42, 500000000LL, &status) ==
 	    XTC_OK && status == XTC_KILL_DEFERRED)
 		xtc_atomic_store_i32(&s->deferred_ok, 1, xtc_mo_seq_cst);
 
@@ -2921,7 +2923,7 @@ test_arena_group_wedged(const MunitParameter p[], void *d)
 	return ag_run(/*wedge=*/1, /*all_gone=*/0, /*chunks_zero=*/0);
 }
 
-/* ---- xtc_exit_pid_deadline: unknown pid vs already-dead pid ----------
+/* ---- xtc_exit_pid_timeout: unknown pid vs already-dead pid ----------
  *
  * PLAN 19.27.13.  An UNKNOWN pid is a caller bug and must be XTC_E_INVAL,
  * as xtc_exit_pid says; an ALREADY-DEAD pid is the outcome the caller
@@ -2964,19 +2966,19 @@ ku_checker_proc(void *arg)
 	bogus.gen += 1000;
 	st = -1;
 	xtc_atomic_store_i32(&g_ku_gen_rc,
-	    xtc_exit_pid_deadline(bogus, 9, 0, &st), xtc_mo_seq_cst);
+	    xtc_exit_pid_timeout(bogus, 9, 0, &st), xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_ku_gen_st, st, xtc_mo_seq_cst);
 	/* Never issued: a slot index past the table. */
 	bogus = g_ku_victim;
 	bogus.local_id = 60000;
 	xtc_atomic_store_i32(&g_ku_cap_rc,
-	    xtc_exit_pid_deadline(bogus, 9, 0, NULL), xtc_mo_seq_cst);
+	    xtc_exit_pid_timeout(bogus, 9, 0, NULL), xtc_mo_seq_cst);
 	/* Never issued: a loop id no loop has (ids count up from 1 per
 	 * process, so a small constant can name a live loop). */
 	bogus = g_ku_victim;
 	bogus.loop_id = UINT32_MAX;
 	xtc_atomic_store_i32(&g_ku_loop_rc,
-	    xtc_exit_pid_deadline(bogus, 9, 0, NULL), xtc_mo_seq_cst);
+	    xtc_exit_pid_timeout(bogus, 9, 0, NULL), xtc_mo_seq_cst);
 
 	/* Dying: body returned, at-exit hook parked, pid still in table. */
 	while (!xtc_atomic_load_i32(&g_ku_in_hook, xtc_mo_seq_cst) &&
@@ -2984,7 +2986,7 @@ ku_checker_proc(void *arg)
 		(void)xtc_proc_sleep(1000000);
 	st = -1;
 	xtc_atomic_store_i32(&g_ku_dying_rc,
-	    xtc_exit_pid_deadline(g_ku_victim, 9, 0, &st), xtc_mo_seq_cst);
+	    xtc_exit_pid_timeout(g_ku_victim, 9, 0, &st), xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_ku_dying_st, st, xtc_mo_seq_cst);
 
 	/* Dead and reaped: still DELIVERED (the control). */
@@ -2994,7 +2996,7 @@ ku_checker_proc(void *arg)
 		(void)xtc_proc_sleep(1000000);
 	st = -1;
 	xtc_atomic_store_i32(&g_ku_dead_rc,
-	    xtc_exit_pid_deadline(g_ku_victim, 9, 0, &st), xtc_mo_seq_cst);
+	    xtc_exit_pid_timeout(g_ku_victim, 9, 0, &st), xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_ku_dead_st, st, xtc_mo_seq_cst);
 }
 
@@ -3597,7 +3599,7 @@ pak_killer_proc(void *arg)
 	int rc;
 	(void)arg;
 	(void)xtc_proc_sleep(30LL * 1000 * 1000);
-	rc = xtc_exit_pid_deadline(g_pak_victim, 9, 2000LL * 1000 * 1000,
+	rc = xtc_exit_pid_timeout(g_pak_victim, 9, 2000LL * 1000 * 1000,
 	    &st);
 	munit_assert_int(rc, ==, XTC_OK);
 	xtc_atomic_store_i32(&g_pak_kill_status, st, xtc_mo_seq_cst);
@@ -4279,7 +4281,7 @@ m3_killer(void *a)
 	    &t, &ref), ==, XTC_OK);
 	(void)xtc_proc_sleep(2 * F155_MS);
 	t0 = xtc_clock_mono();
-	munit_assert_int(xtc_exit_pid_deadline(t, 9, 1000 * F155_MS,
+	munit_assert_int(xtc_exit_pid_timeout(t, 9, 1000 * F155_MS,
 	    &m3_status), ==, XTC_OK);
 	if (xtc_recv(&m, &n, 5000 * F155_MS) == XTC_OK) {
 		xtc_pid_t dp;

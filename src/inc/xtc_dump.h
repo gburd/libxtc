@@ -57,11 +57,17 @@ extern "C" {
 
 /* Write a best-effort runtime-state dump to file descriptor `fd`
  * (commonly STDERR_FILENO).  Never allocates; safe to call at any
- * time.  Does not abort -- callers decide what to do next. */
+ * time.  Does not abort -- callers decide what to do next.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_dump(int fd);
 
 /* Emit `fmt`/... as a panic banner, then xtc_dump(STDERR_FILENO), then
- * abort().  Use the XTC_PANIC macro rather than calling directly. */
+ * abort().  Use the XTC_PANIC macro rather than calling directly.
+ *
+ * @context ANY
+ */
 XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NORETURN;
 
 /* Install a fatal-signal handler (SIGSEGV, SIGBUS, SIGABRT, SIGFPE,
@@ -74,7 +80,10 @@ XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NOR
  * cannot contain is dumped by this handler.  When several threads fault
  * at once the first writes the dump and the others wait (at most 10 s)
  * for its re-raise; a second fatal signal on the writing thread itself
- * ends the process at once. */
+ * ends the process at once.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_crash_handler_install(void);
 
 /* Log `fmt`/..., dump runtime state, and abort. */

@@ -84,6 +84,8 @@ typedef struct xtc_hll   xtc_hll_t;
  * n_expected of 0 is treated as 1 (a one-element filter).  Returns
  * XTC_OK and writes *out, or XTC_E_INVAL (NULL out, or fp_rate not in
  * the open interval (0,1)) / XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int      xtc_bloom_create(size_t n_expected, double fp_rate, xtc_bloom_t **out);
 
@@ -91,6 +93,8 @@ XTC_API int      xtc_bloom_create(size_t n_expected, double fp_rate, xtc_bloom_t
  * Add `len` bytes at `key` to the filter.  Idempotent: adding the same
  * key twice is a no-op the second time.  A NULL filter is ignored; a
  * NULL key is allowed only when len is 0 (the empty key).
+ *
+ * @context ANY
  */
 XTC_API void     xtc_bloom_add(xtc_bloom_t *b, const void *key, size_t len);
 
@@ -99,11 +103,16 @@ XTC_API void     xtc_bloom_add(xtc_bloom_t *b, const void *key, size_t len);
  * MAY be present (every added key returns 1 -- no false negatives) and
  * 0 if it is DEFINITELY absent.  A 1 result carries the filter's
  * configured false-positive probability.  A NULL filter returns 0.
+ *
+ * @context ANY
  */
 XTC_API int      xtc_bloom_maybe_contains(const xtc_bloom_t *b,
                                           const void *key, size_t len);
 
-/* Free the filter.  A NULL argument is a no-op. */
+/* Free the filter.  A NULL argument is a no-op.
+ *
+ * @context ANY
+ */
 XTC_API void     xtc_bloom_destroy(xtc_bloom_t *b);
 
 /*
@@ -111,12 +120,16 @@ XTC_API void     xtc_bloom_destroy(xtc_bloom_t *b);
  * must be in [4,18] (16 to 262144 registers -- more precision, less
  * error, more memory).  Returns XTC_OK and writes *out, or
  * XTC_E_INVAL (NULL out or out-of-range precision) / XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int      xtc_hll_create(int precision, xtc_hll_t **out);
 
 /*
  * Add `len` bytes at `key` to the sketch.  A NULL sketch is ignored; a
  * NULL key is allowed only when len is 0.
+ *
+ * @context ANY
  */
 XTC_API void     xtc_hll_add(xtc_hll_t *h, const void *key, size_t len);
 
@@ -125,6 +138,8 @@ XTC_API void     xtc_hll_add(xtc_hll_t *h, const void *key, size_t len);
  * harmonic-mean estimator with the standard small-/large-range
  * corrections.  Relative standard error is about 1.04/sqrt(2^p).  A
  * NULL sketch returns 0.
+ *
+ * @context ANY
  */
 XTC_API uint64_t xtc_hll_count(const xtc_hll_t *h);
 
@@ -134,14 +149,21 @@ XTC_API uint64_t xtc_hll_count(const xtc_hll_t *h);
  * no additional error introduced by the merge.  Both must have the
  * same precision.  Returns XTC_OK, or XTC_E_INVAL (NULL argument or
  * mismatched precision).
+ *
+ * @context ANY
  */
 XTC_API int      xtc_hll_merge(xtc_hll_t *dst, const xtc_hll_t *src);
 
-/* Free the sketch.  A NULL argument is a no-op. */
+/* Free the sketch.  A NULL argument is a no-op.
+ *
+ * @context ANY
+ */
 XTC_API void     xtc_hll_destroy(xtc_hll_t *h);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_bloom_create")
 XTC_API int xtc_bloom_init(xtc_bloom_t **out, size_t n_expected,

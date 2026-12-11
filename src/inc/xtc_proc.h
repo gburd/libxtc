@@ -134,6 +134,13 @@ typedef int (*xtc_match_fn)(const void *data, size_t size, void *user_data);
  */
 typedef void (*xtc_proc_fn)(void *arg);
 
+/*
+ * Destructor of an owned message nobody took (2.8): xtc_send_owned_dtor
+ * and xtc_svr_cast_dtor call it with the buffer and the cookie they were
+ * given, and it owns the buffer from then on.
+ */
+typedef void (*xtc_msg_dtor_fn)(void *buf, void *ud);
+
 typedef struct xtc_proc_opts {
 	size_t      size;          /* sizeof(xtc_proc_opts_t): XTC_PROC_OPTS_INIT */
 	const char *name;          /* optional: xtc_proc_info, xtc_dump and
@@ -212,7 +219,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int   xtc_thread_register __P((const char *, xtc_pid_t *));
  * PUBLIC: int       xtc_send __P((xtc_pid_t, const void *, size_t));
  * PUBLIC: int       xtc_send_owned __P((xtc_pid_t, void *, size_t));
- * PUBLIC: int       xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, void (*)(void *, void *), void *));
+ * PUBLIC: int       xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *));
  * PUBLIC: int       xtc_recv __P((void **, size_t *, int64_t));
  * PUBLIC: int       xtc_recv_match __P((xtc_match_fn, void *, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_recv_correlate __P((const void *, size_t, int, xtc_msg_t *, int *, int64_t));
@@ -223,7 +230,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int       xtc_proc_sleep __P((int64_t));
  * PUBLIC: int       xtc_exit_self __P((int));
  * PUBLIC: int       xtc_exit_pid __P((xtc_pid_t, int));
- * PUBLIC: int       xtc_exit_pid_deadline __P((xtc_pid_t, int, int64_t, int *));
+ * PUBLIC: int       xtc_exit_pid_timeout __P((xtc_pid_t, int, int64_t, int *));
  * PUBLIC: int       xtc_proc_wake __P((xtc_pid_t));
  * PUBLIC: int       xtc_link __P((xtc_pid_t));
  * PUBLIC: int       xtc_unlink __P((xtc_pid_t));
@@ -235,6 +242,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int       xtc_room_decode __P((const void *, size_t, xtc_room_info_t *));
  */
 
+/* @context ANY */
 XTC_API int       xtc_proc_spawn(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
                                   const xtc_proc_opts_t *opts, xtc_pid_t *out_pid);
 
@@ -255,6 +263,8 @@ XTC_API int       xtc_proc_spawn(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
  * _monitor: unidirectional; the caller receives a DOWN (with *out_ref
  *           as the monitor reference) when the child exits, exactly
  *           like xtc_monitor(child).
+ *
+ * @context PROC
  */
 XTC_API int       xtc_proc_spawn_link(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
                                   const xtc_proc_opts_t *opts, xtc_pid_t *out_pid);
@@ -268,11 +278,13 @@ XTC_API int       xtc_proc_spawn_monitor(xtc_loop_t *loop, xtc_proc_fn fn,
  * target proc; the target raises the exit at its next yield/recv
  * point with the supplied reason.  Idempotent (first call wins).
  * Returns XTC_E_INVAL if the target is unknown or already dead.
+ *
+ * @context ANY
  */
 XTC_API int xtc_exit_pid(xtc_pid_t target, int reason);
 
 /*
- * Kill-delivery outcome, reported by xtc_exit_pid_deadline.
+ * Kill-delivery outcome, reported by xtc_exit_pid_timeout.
  *
  * xtc_exit_pid is FIRE-AND-FORGET: it returns XTC_OK once the flag is
  * set, which says nothing about whether the target ever acted on it.
@@ -289,7 +301,7 @@ typedef enum xtc_kill_status {
 	 * XTC_E_INVAL, not DELIVERED).  NOT proof that at-exit
 	 * hooks finished, that the stack was reclaimed, or even that THIS
 	 * request's reason was the one delivered -- see the long note on
-	 * xtc_exit_pid_deadline below before using this to release a
+	 * xtc_exit_pid_timeout below before using this to release a
 	 * shared resource or start a replacement. */
 	XTC_KILL_DELIVERED = 0,
 	/* Still masked when the deadline expired: the kill is LATCHED and
@@ -320,14 +332,17 @@ typedef enum xtc_kill_status {
 } xtc_kill_status_t;
 
 /*
- * xtc_exit_pid with a bounded wait and a REPORT of what happened.
+ * xtc_exit_pid with a bounded wait and a REPORT of what happened (2.8;
+ * through 2.7 it was xtc_exit_pid_deadline, a name that said deadline
+ * for a relative timeout).
  *
  * Identical to xtc_exit_pid (same idempotent flag, same reason
- * encoding), but waits up to timeout_ns for the target to act, then
- * writes one of the enum xtc_kill_status values to *out_status
- * (out_status may be NULL if only the wait is wanted).
- *
- * A zero or negative timeout polls once and reports immediately.
+ * encoding), but waits for the target to act, then writes one of the
+ * enum xtc_kill_status values to *out_status (out_status may be NULL
+ * if only the wait is wanted).  timeout_ns: XTC_FOREVER waits until
+ * the kill lands or is deferred, XTC_NOWAIT checks once and reports at
+ * once, a positive value bounds the wait.  (The deprecated
+ * xtc_exit_pid_deadline checks once for any negative timeout.)
  * The CALLER MUST NOT be the target (killing yourself is
  * xtc_exit_self); returns XTC_E_INVAL for that, for XTC_PID_NONE, and
  * for an unknown pid.  A target that is already dead reports
@@ -375,9 +390,11 @@ typedef enum xtc_kill_status {
  * releasing a lock does not undo a half-finished mutation.  If a fiber
  * can be killed mid-mutation of state other fibers keep using, an async
  * kill is the wrong tool -- see xtc_proc(3).
+ *
+ * @context FIBER
  */
-XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
-                                  int64_t timeout_ns, int *out_status);
+XTC_API int xtc_exit_pid_timeout(xtc_pid_t target, int reason,
+                                 int64_t timeout_ns, int *out_status);
 
 /*
  * Resume a process parked in xtc_proc_wait_fd / xtc_recv, from ANY OS
@@ -404,15 +421,21 @@ XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
  *
  * Returns XTC_OK (including when the target is already runnable or
  * gone), XTC_E_INVAL for XTC_PID_NONE.
+ *
+ * @context ANY
  */
 XTC_API int xtc_proc_wake(xtc_pid_t target);
 
+/* @context ANY */
 XTC_API xtc_pid_t xtc_self(void);
 
 /* Load / store an xtc_atomic_pid_t (see above).  At least acquire /
  * release (what the storing thread wrote before the store is visible to
  * a thread whose load returned that pid), and both take part in the
- * single seq_cst total order, like an atomic_store / atomic_load. */
+ * single seq_cst total order, like an atomic_store / atomic_load.
+ *
+ * @context ANY
+ */
 XTC_API xtc_pid_t xtc_atomic_pid_load(const xtc_atomic_pid_t *a);
 XTC_API void      xtc_atomic_pid_store(xtc_atomic_pid_t *a, xtc_pid_t p);
 
@@ -437,6 +460,8 @@ XTC_API void      xtc_atomic_pid_store(xtc_atomic_pid_t *a, xtc_pid_t p);
  * xtc_proc_set_userdata returns XTC_OK, or XTC_E_INVAL when called off
  * a proc (xtc_self() == XTC_PID_NONE).  xtc_proc_userdata returns NULL
  * off a proc.
+ *
+ * @context PROC
  */
 XTC_API int   xtc_proc_set_userdata(void *ud);
 
@@ -446,6 +471,8 @@ XTC_API int   xtc_proc_set_userdata(void *ud);
  * XTC_TAIL_LABEL tail event.  Copied, up to XTC_PROC_LABEL_MAX - 1
  * bytes; NULL or "" clears it.  Set it as often as you like.  XTC_OK, or
  * XTC_E_INVAL off a proc.
+ *
+ * @context PROC
  */
 XTC_API int   xtc_proc_set_label(const char *label);
 
@@ -460,6 +487,9 @@ XTC_API int   xtc_proc_set_label(const char *label);
  * XTC_E_INVAL.  xtc_self() stays XTC_PID_NONE on the thread.  Calling it
  * again returns the same pid.  XTC_OK, XTC_E_STATE on a proc, or
  * XTC_E_RESOURCE after 2^32 registrations.
+ *
+ * @context THREAD
+ * @context PROC xtc_proc_userdata
  */
 XTC_API int   xtc_thread_register(const char *name, xtc_pid_t *out_pid);
 XTC_API void *xtc_proc_userdata(void);
@@ -472,6 +502,8 @@ XTC_API void *xtc_proc_userdata(void);
  * running proc so a proc can reclassify itself.  Returns XTC_OK, or
  * XTC_E_INVAL called off a proc or with a handle that is not on the
  * calling proc's loop.  INSPIRED BY Glommio's task-queue placement.
+ *
+ * @context PROC
  */
 XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
 
@@ -565,6 +597,8 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  * receiver is made runnable, not that it runs before the sender
  * continues.  Send is asynchronous and never blocks waiting for a
  * receive.
+ *
+ * @context ANY
  */
 XTC_API int       xtc_send(xtc_pid_t to, const void *data, size_t size);
 
@@ -586,6 +620,8 @@ XTC_API int       xtc_send(xtc_pid_t to, const void *data, size_t size);
  * Returns the same codes as xtc_send.  Unlike xtc_send it never returns
  * XTC_E_NOMEM for the payload (there is nothing to allocate but the
  * fixed-size envelope header, which may still fail).
+ *
+ * @context ANY
  */
 XTC_API int       xtc_send_owned(xtc_pid_t to, void *buf, size_t size);
 
@@ -613,25 +649,27 @@ XTC_API int       xtc_send_owned(xtc_pid_t to, void *buf, size_t size);
  * with procs still on the loop) runs no xtc_proc_at_exit hook; its queued
  * plain owned payloads are freed unread, and only this variant learns of
  * them.
+ *
+ * @context ANY
  */
 XTC_API int       xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
-                                      void (*dtor)(void *buf, void *ud),
-                                      void *ud);
+                                      xtc_msg_dtor_fn dtor, void *ud);
 
 /*
  * Receive the next envelope from this process's mailbox.  The caller
  * owns the returned buffer and frees it with xtc_free.  A message from
  * xtc_send_owned, or an xtc_send larger than 256 bytes, is handed over
  * in the buffer it already travels in (no copy, no allocation here); a
- * small xtc_send payload is copied out of its pooled envelope.  Blocks
- * (yields the coroutine) up to
- * timeout_ns; -1 is
- * indefinite, 0 is non-blocking.
+ * small xtc_send payload is copied out of its pooled envelope.  Parks
+ * the proc until a message arrives.  timeout_ns: XTC_FOREVER waits for
+ * one, XTC_NOWAIT tries once, a positive value bounds the wait.
  *
  * Returns:
  *   XTC_OK            *out / *size set
  *   XTC_E_AGAIN       timeout fired with no message
  *   XTC_E_INVAL       called outside a process
+ *
+ * @context PROC
  */
 XTC_API int       xtc_recv(void **out, size_t *out_size, int64_t timeout_ns);
 
@@ -639,6 +677,8 @@ XTC_API int       xtc_recv(void **out, size_t *out_size, int64_t timeout_ns);
  * Selective receive.  match_fn is called for each envelope in
  * arrival order; the first one for which match_fn returns 1 is
  * delivered.  Non-matching envelopes are kept in the save queue.
+ *
+ * @context PROC
  */
 XTC_API int       xtc_recv_match(xtc_match_fn match_fn, void *user_data,
                                   void **out, size_t *out_size,
@@ -668,6 +708,7 @@ typedef struct xtc_msg {
 	size_t  size;
 } xtc_msg_t;
 
+/* @context PROC */
 XTC_API int       xtc_recv_correlate(const void *corr_value, size_t corr_size,
                                       int n_expected,
                                       xtc_msg_t *out_msgs,
@@ -789,6 +830,7 @@ typedef struct xtc_msg_info {
 
 typedef int (*xtc_match_ex_fn)(const xtc_msg_info_t *msg, void *user);
 
+/* @context PROC */
 XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
     void *user_data, void **out, size_t *out_size, xtc_msg_info_t *out_info,
     int64_t timeout_ns);
@@ -798,7 +840,8 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
  *   - the given fd has any of `interest` bits set
  *     (XTC_IO_READABLE / WRITABLE / ERR / HUP),
  *   - a message arrives in the calling proc's mailbox,
- *   - the timeout elapses (only if `timeout_ns >= 0`),
+ *   - the timeout runs out (never for XTC_FOREVER; at once for
+ *     XTC_NOWAIT; a positive timeout_ns bounds the wait),
  *   - the proc is killed (xtc_exit_pid raises the exit as usual).
  *
  * Returns:
@@ -871,17 +914,24 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
 #define XTC_WAIT_FD_ONLY 0x40000u    /* in interest only: ignore mail */
 #define XTC_WAIT_WAKE 0x80000u       /* in out_revents only (2.5) */
 
+/* @context PROC */
 XTC_API int       xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
                                     uint32_t *out_revents);
 
 /* Sleep the calling process for at least ns nanoseconds by parking it
  * on a timer (the loop runs other work meanwhile -- it does not block
  * the thread).  Unlike a timed xtc_recv it does not touch the mailbox.
- * Returns XTC_E_INVAL if not called from a process. */
+ * Returns XTC_E_INVAL if not called from a process.
+ *
+ * @context PROC
+ */
 XTC_API int       xtc_proc_sleep(int64_t ns);
 
 /* Explicit exit from inside a process; reason is delivered via
- * EXIT/DOWN signals to linked / monitoring procs. */
+ * EXIT/DOWN signals to linked / monitoring procs.
+ *
+ * @context PROC
+ */
 XTC_API int       xtc_exit_self(int reason);
 
 /*
@@ -900,6 +950,8 @@ XTC_API int       xtc_exit_self(int reason);
  * xtc_unlink removes both ends of the link (through 2.7 only the
  * caller's, so the peer's exit still reached the caller); an 'E' already
  * queued for the caller stays queued.
+ *
+ * @context PROC
  */
 XTC_API int       xtc_link(xtc_pid_t other);
 XTC_API int       xtc_unlink(xtc_pid_t other);
@@ -907,6 +959,8 @@ XTC_API int       xtc_unlink(xtc_pid_t other);
 /*
  * Set whether the CALLING proc traps exits (default off).  Returns the
  * previous setting (0 or 1), or XTC_E_INVAL off a proc.
+ *
+ * @context PROC
  */
 XTC_API int       xtc_proc_trap_exit(int on);
 #define XTC_HAVE_PROC_TRAP_EXIT 1
@@ -953,7 +1007,10 @@ xtc_down_is_noproc(int reason)
  * { uint8_t kind = 'D'; uint64_t ref; xtc_pid_t pid; int reason; }
  * when the monitored process exits (reason per the DOWN-reason space
  * above).  Registering a monitor on an ALREADY-dead target is not an
- * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC. */
+ * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC.
+ *
+ * @context PROC
+ */
 XTC_API int       xtc_monitor(xtc_pid_t target, uint64_t *out_ref);
 
 /*
@@ -975,6 +1032,7 @@ XTC_API int       xtc_monitor(xtc_pid_t target, uint64_t *out_ref);
  *   on the reply: xtc_demonitor(ref, XTC_DEMONITOR_FLUSH).
  */
 #define XTC_DEMONITOR_FLUSH 0x1
+/* @context PROC */
 XTC_API int xtc_demonitor(uint64_t ref, int flags);
 
 /*
@@ -985,7 +1043,8 @@ XTC_API int xtc_demonitor(uint64_t ref, int flags);
  * xtc_send_wait is xtc_send that waits for room instead of returning
  * XTC_E_AGAIN: from a proc it parks the fiber, from a plain thread it
  * blocks the thread.  It is woken by the receiver taking messages, not
- * by a timer.  timeout_ns: < 0 forever, 0 = xtc_send, > 0 bound.
+ * by a timer.  timeout_ns: XTC_FOREVER waits for room, XTC_NOWAIT is
+ * xtc_send, a positive value bounds the wait.
  * Returns xtc_send's codes: XTC_OK, XTC_E_AGAIN when the time ran out,
  * XTC_E_INVAL for a dead target (at once, or when the target exits while
  * the sender waits), XTC_E_NOMEM.  For a plain thread reporting to a proc
@@ -1017,15 +1076,21 @@ typedef struct xtc_room_info {
 
 #define XTC_ROOM_INFO_INIT { .size = sizeof(xtc_room_info_t) }
 
+/* @context FIBER */
 XTC_API int xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
                           int64_t timeout_ns);
+/* @context PROC */
 XTC_API int xtc_send_notify(xtc_pid_t to, uint64_t *out_ref);
+/* @context ANY */
 XTC_API int xtc_room_decode(const void *msg, size_t len,
                             xtc_room_info_t *out);
 
 /* Snapshot a process's mailbox statistics into *out.  Returns XTC_OK,
  * or XTC_E_INVAL if the pid is dead / unknown.  Safe to call from any
- * thread. */
+ * thread.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_proc_mailbox_stats(xtc_pid_t pid, xtc_mailbox_stats_t *out);
 
 /* ---- A2: cancellation masking (uncancelable / poll) ----
@@ -1044,6 +1109,8 @@ XTC_API int xtc_proc_mailbox_stats(xtc_pid_t pid, xtc_mailbox_stats_t *out);
  * mask counter.  Off a proc it simply runs body.
  *
  * PUBLIC: int xtc_uncancelable __P((int (*)(void *), void *));
+ *
+ * @context PROC
  */
 XTC_API int xtc_uncancelable(int (*body)(void *), void *ud);
 
@@ -1056,6 +1123,8 @@ XTC_API int xtc_uncancelable(int (*body)(void *), void *ud);
  * value (or XTC_E_INVAL if body is NULL).
  *
  * PUBLIC: int xtc_cancel_poll __P((int (*)(void *), void *));
+ *
+ * @context PROC
  */
 XTC_API int xtc_cancel_poll(int (*body)(void *), void *ud);
 
@@ -1067,6 +1136,8 @@ XTC_API int xtc_cancel_poll(int (*body)(void *), void *ud);
  * Returns 0 off a proc.
  *
  * PUBLIC: int xtc_cancel_requested __P((void));
+ *
+ * @context PROC
  */
 XTC_API int xtc_cancel_requested(void);
 
@@ -1109,6 +1180,8 @@ XTC_API int xtc_cancel_requested(void);
  *
  * PUBLIC: int xtc_mask_enter __P((void));
  * PUBLIC: int xtc_mask_leave __P((void));
+ *
+ * @context PROC
  */
 XTC_API int xtc_mask_enter(void);
 XTC_API int xtc_mask_leave(void);
@@ -1137,6 +1210,8 @@ typedef void (*xtc_finalizer_fn)(void *arg);
  * PUBLIC: xtc_scope_t *xtc_scope_enter __P((void));
  * PUBLIC: int  xtc_scope_defer __P((xtc_scope_t *, xtc_finalizer_fn, void *));
  * PUBLIC: void xtc_scope_leave __P((xtc_scope_t *));
+ *
+ * @context PROC
  */
 XTC_API xtc_scope_t *xtc_scope_enter(void);
 XTC_API int  xtc_scope_defer(xtc_scope_t *s, xtc_finalizer_fn fn, void *arg);
@@ -1152,6 +1227,8 @@ XTC_API void xtc_scope_leave(xtc_scope_t *s);
  * release is void.  `ud` threads a caller context through all three.
  *
  * PUBLIC: int xtc_bracket __P((int (*)(void **, void *), int (*)(void *, void *), void (*)(void *, void *), void *));
+ *
+ * @context PROC
  */
 XTC_API int xtc_bracket(int (*acquire)(void **res, void *ud),
                         int (*use)(void *res, void *ud),
@@ -1162,7 +1239,10 @@ XTC_API int xtc_bracket(int (*acquire)(void **res, void *ud),
  * into the target pid and exit reason, without hand-rolling the
  * on-wire layout.  The DOWN/EXIT signals are sent packed; a mismatched
  * (unpacked) mirror struct misreads `reason`.  Returns XTC_OK if msg
- * is a DOWN, XTC_E_INVAL otherwise.  out_pid / out_reason may be NULL. */
+ * is a DOWN, XTC_E_INVAL otherwise.  out_pid / out_reason may be NULL.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_down_decode(const void *msg, size_t len, xtc_pid_t *out_pid,
     int *out_reason);
 
@@ -1214,6 +1294,8 @@ typedef struct xtc_down_info {
  * xtc_recv_match_ex and checks XTC_MSG_SYS.
  *
  * PUBLIC: int xtc_down_decode_ex __P((const void *, size_t, xtc_down_info_t *));
+ *
+ * @context ANY
  */
 XTC_API int       xtc_down_decode_ex(const void *msg, size_t len,
                                      xtc_down_info_t *out);
@@ -1239,7 +1321,13 @@ static inline int xtc_down_is_exit_reason(int reason)
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context PROC
+ * @context FIBER xtc_exit_pid_deadline
  */
+XTC_DEPRECATED("use xtc_exit_pid_timeout")
+XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
+                                  int64_t timeout_ns, int *out_status);
 XTC_DEPRECATED("use xtc_scope_enter")
 XTC_API xtc_scope_t *xtc_scope_open(void);
 XTC_DEPRECATED("use xtc_scope_leave")

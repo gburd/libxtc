@@ -55,6 +55,8 @@ extern "C" {
  * PUBLIC: void     xtc_sim_clock_advance __P((int64_t));
  * PUBLIC: void     xtc_sim_clock_set __P((int64_t));
  * PUBLIC: int      xtc_sim_clock_active __P((void));
+ *
+ * @context ANY
  */
 XTC_API int      xtc_sim_active(void);
 
@@ -62,7 +64,10 @@ XTC_API int      xtc_sim_active(void);
  * application stream, which no runtime decision draws from, so adding a
  * draw never moves the schedule.  Seeded and replayed inside a run;
  * outside one (or off a sim build) it is xtc_rand_u64() % bound.
- * bound 0 returns 0. */
+ * bound 0 returns 0.
+ *
+ * @context ANY
+ */
 XTC_API uint64_t xtc_sim_rand(uint64_t bound);
 
 /* Determinism guard.  Under a run, a sim-reachable primitive that would
@@ -70,7 +75,10 @@ XTC_API uint64_t xtc_sim_rand(uint64_t bound);
  * records a violation and, in strict mode (the default), aborts naming
  * the source.  xtc_sim_strict toggles abort-versus-count;
  * xtc_sim_nondeterminism_count lets a harness assert zero to prove a
- * run was deterministic. */
+ * run was deterministic.
+ *
+ * @context ANY
+ */
 XTC_API void     xtc_sim_strict(int on);
 XTC_API int      xtc_sim_nondeterminism_count(void);
 
@@ -86,12 +94,17 @@ XTC_API int      xtc_sim_nondeterminism_count(void);
  * default; reset on deactivate.
  *
  * PUBLIC: void xtc_sim_clock_skew __P((int64_t, int));
+ *
+ * @context ANY
  */
 XTC_API void     xtc_sim_clock_skew(int64_t offset_ns, int jitter_ns);
 
 /* Activate sim with a root seed (also resets every stream).  Idempotent
  * re-activation re-seeds.  xtc_sim_exec_run does this itself; call it
- * directly only to draw seeded values outside a run.  Test-only. */
+ * directly only to draw seeded values outside a run.  Test-only.
+ *
+ * @context ANY
+ */
 XTC_API void     xtc_sim_activate(uint64_t seed);
 XTC_API void     xtc_sim_deactivate(void);
 
@@ -102,6 +115,8 @@ XTC_API void     xtc_sim_deactivate(void);
  * identical fault schedule.
  *
  * PUBLIC: int xtc_sim_fault __P((unsigned));
+ *
+ * @context ANY
  */
 XTC_API int      xtc_sim_fault(unsigned pct_per_1000);
 
@@ -118,6 +133,8 @@ XTC_API int      xtc_sim_fault(unsigned pct_per_1000);
  * PUBLIC: int      xtc_sim_fault_point __P((const char *));
  * PUBLIC: uint64_t xtc_sim_fault_point_fires __P((const char *));
  * PUBLIC: int      xtc_sim_fault_points_seen __P((void));
+ *
+ * @context ANY
  */
 XTC_API void     xtc_sim_fault_points_enable(unsigned pct_per_1000);
 XTC_API void     xtc_sim_fault_points_disable(void);
@@ -135,6 +152,8 @@ XTC_API int      xtc_sim_fault_points_seen(void);
  *
  * PUBLIC: void    xtc_sim_io_faults_enable __P((int64_t, int64_t, unsigned));
  * PUBLIC: void    xtc_sim_io_faults_disable __P((void));
+ *
+ * @context ANY
  */
 XTC_API void    xtc_sim_io_faults_enable(int64_t lat_min_ns, int64_t lat_max_ns,
                     unsigned fault_pct_per_1000);
@@ -154,6 +173,8 @@ XTC_API void    xtc_sim_io_faults_disable(void);
  *
  * PUBLIC: void xtc_sim_io_corrupt_enable __P((unsigned));
  * PUBLIC: void xtc_sim_io_corrupt_disable __P((void));
+ *
+ * @context ANY
  */
 XTC_API void xtc_sim_io_corrupt_enable(unsigned corrupt_pct_per_1000);
 XTC_API void xtc_sim_io_corrupt_disable(void);
@@ -166,6 +187,8 @@ XTC_API void xtc_sim_io_corrupt_disable(void);
  * default; reset via enable(0).  A no-op outside a sim run.
  *
  * PUBLIC: void xtc_sim_io_enospc_enable __P((unsigned));
+ *
+ * @context ANY
  */
 XTC_API void xtc_sim_io_enospc_enable(unsigned pct_per_1000);
 
@@ -179,6 +202,8 @@ XTC_API void xtc_sim_io_enospc_enable(unsigned pct_per_1000);
  * arms it and resets the ring for the run.  A no-op outside a sim run.
  *
  * PUBLIC: void xtc_sim_io_stale_enable __P((unsigned));
+ *
+ * @context ANY
  */
 XTC_API void xtc_sim_io_stale_enable(unsigned pct_per_1000);
 
@@ -197,6 +222,8 @@ XTC_API void xtc_sim_io_stale_enable(unsigned pct_per_1000);
  *
  * PUBLIC: void     xtc_sim_io_wb_enable __P((int));
  * PUBLIC: uint64_t xtc_sim_io_durable_end __P((int));
+ *
+ * @context ANY
  */
 XTC_API void     xtc_sim_io_wb_enable(int on);
 XTC_API uint64_t xtc_sim_io_durable_end(int fd);
@@ -223,6 +250,8 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  *
  * PUBLIC: void     xtc_sim_io_ns_enable __P((int));
  * PUBLIC: int      xtc_sim_io_ns_crash __P((void));
+ *
+ * @context ANY
  */
 XTC_API void     xtc_sim_io_ns_enable(int on);
 XTC_API int      xtc_sim_io_ns_crash(void);
@@ -256,6 +285,8 @@ XTC_API int      xtc_sim_io_ns_crash(void);
  *
  * PUBLIC: int      xtc_sim_io_sector_crash_enable __P((int, unsigned));
  * PUBLIC: int      xtc_sim_io_sector_reverted __P((const char *, unsigned *));
+ *
+ * @context ANY
  */
 XTC_API int      xtc_sim_io_sector_crash_enable(int on,
                      unsigned survive_per_1000);
@@ -272,6 +303,8 @@ XTC_API int      xtc_sim_io_sector_reverted(const char *path,
  * closed.  0 turns it off, and so does xtc_sim_io_faults_disable.  2.4.
  *
  * PUBLIC: void     xtc_sim_io_ns_eio_applied_enable __P((unsigned));
+ *
+ * @context ANY
  */
 XTC_API void     xtc_sim_io_ns_eio_applied_enable(unsigned pct_per_1000);
 
@@ -303,6 +336,8 @@ XTC_API void     xtc_sim_io_ns_eio_applied_enable(unsigned pct_per_1000);
  * PUBLIC: void    xtc_sim_partition_isolate __P((int));
  * PUBLIC: void    xtc_sim_partition_clear __P((void));
  * PUBLIC: void    xtc_sim_net_latency __P((int64_t, int64_t));
+ *
+ * @context ANY
  */
 XTC_API void    xtc_sim_partition_set(int src_loop_id, int dst_loop_id, int blocked);
 XTC_API void    xtc_sim_partition_isolate(int loop_id);
@@ -336,6 +371,8 @@ XTC_API void    xtc_sim_net_latency(int64_t min_ns, int64_t max_ns);
  * PUBLIC: int  xtc_sim_buggify_reached_count __P((void));
  * PUBLIC: int  xtc_sim_buggify_site __P((int, char *, size_t, int *));
  * PUBLIC: int  xtc_sim_buggify_fault __P((unsigned));
+ *
+ * @context ANY
  */
 XTC_API void xtc_sim_buggify_enable(unsigned pct_per_1000);
 XTC_API void xtc_sim_buggify_disable(void);
@@ -358,7 +395,10 @@ XTC_API int  xtc_sim_buggify_fault(unsigned pct_per_1000);
 /* Virtual (logical) clock.  When enabled, xtc_clock_mono returns the
  * virtual time instead of the host monotonic clock, so time is a pure
  * function of the schedule.  xtc_sim_exec_run enables it at 0 for the
- * run.  Test/scheduler-only. */
+ * run.  Test/scheduler-only.
+ *
+ * @context ANY
+ */
 XTC_API void     xtc_sim_clock_enable(int64_t start_ns);
 XTC_API void     xtc_sim_clock_disable(void);
 XTC_API void     xtc_sim_clock_advance(int64_t delta_ns);
@@ -368,7 +408,10 @@ XTC_API void     xtc_sim_clock_set(int64_t ns);
  * xtc_clock_mono returns virtual time; 0 otherwise.  For code that
  * derives a wall-clock-like value from xtc_clock_mono: under the virtual
  * clock it must not add an offset sampled from real time (that offset
- * would carry real time into the run and break replay). */
+ * would carry real time into the run and break replay).
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_sim_clock_active(void);
 
 /*
@@ -389,6 +432,7 @@ XTC_API int      xtc_sim_clock_active(void);
  * PUBLIC: int xtc_sim_exec_run __P((struct xtc_exec *, uint64_t, long));
  */
 struct xtc_exec;
+/* @context THREAD */
 XTC_API int      xtc_sim_exec_run(struct xtc_exec *e, uint64_t seed, long max_steps);
 
 /* Structural invariant checker (run after each sim step): returns
@@ -398,6 +442,8 @@ XTC_API int      xtc_sim_exec_run(struct xtc_exec *e, uint64_t seed, long max_st
  *
  * PUBLIC: int      xtc_sim_check __P((struct xtc_exec *));
  * PUBLIC: uint64_t xtc_sim_state_hash __P((struct xtc_exec *));
+ *
+ * @context ANY
  */
 XTC_API int      xtc_sim_check(struct xtc_exec *e);
 XTC_API uint64_t xtc_sim_state_hash(struct xtc_exec *e);
@@ -418,6 +464,8 @@ XTC_API uint64_t xtc_sim_state_hash(struct xtc_exec *e);
  * opt in from an adversarial test / swarm.  A no-op outside a sim run.
  *
  * PUBLIC: void xtc_sim_sched_pessimal __P((unsigned));
+ *
+ * @context ANY
  */
 XTC_API void xtc_sim_sched_pessimal(unsigned pct_per_1000);
 
@@ -437,6 +485,8 @@ XTC_API void xtc_sim_sched_pessimal(unsigned pct_per_1000);
  *
  * PUBLIC: void xtc_sim_swizzle_enable __P((unsigned));
  * PUBLIC: void xtc_sim_swizzle_disable __P((void));
+ *
+ * @context ANY
  */
 XTC_API void xtc_sim_swizzle_enable(unsigned pct_per_1000);
 XTC_API void xtc_sim_swizzle_disable(void);
@@ -455,6 +505,7 @@ XTC_API void xtc_sim_swizzle_disable(void);
  * PUBLIC: void xtc_sim_set_consistency_check __P((xtc_sim_consistency_fn, void *));
  */
 typedef int (*xtc_sim_consistency_fn)(void *arg);
+/* @context ANY */
 XTC_API void xtc_sim_set_consistency_check(xtc_sim_consistency_fn fn, void *arg);
 
 /*
@@ -472,6 +523,8 @@ XTC_API void xtc_sim_set_consistency_check(xtc_sim_consistency_fn fn, void *arg)
  * a sim build.
  *
  * PUBLIC: int xtc_sim_fd_ready_at __P((int, int64_t, uint32_t));
+ *
+ * @context ANY
  */
 XTC_API int xtc_sim_fd_ready_at(int fd, int64_t due_ns, uint32_t revents);
 
@@ -518,8 +571,10 @@ XTC_API int xtc_sim_fd_ready_at(int fd, int64_t due_ns, uint32_t revents);
  * PUBLIC: int xtc_sim_external_complete __P((xtc_sim_ext_t *, void (*)(void *), void *));
  */
 typedef struct xtc_sim_ext xtc_sim_ext_t;
+/* @context FIBER */
 XTC_API int xtc_sim_external_begin(int lane, int64_t max_delay_ns,
                 xtc_sim_ext_t **out);
+/* @context ANY */
 XTC_API int xtc_sim_external_complete(xtc_sim_ext_t *tok,
                 void (*fn)(void *), void *arg);
 

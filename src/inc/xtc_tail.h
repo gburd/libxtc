@@ -324,21 +324,36 @@ typedef int (*xtc_tail_fn)(const xtc_tail_rec_t *rec, void *user);
 
 /* Enable the named sources (a bitwise-OR of XTC_TAIL_*).  Returns the
  * previously enabled mask.  Enabling is idempotent; call with the full
- * mask you want each time (it replaces, not ORs). */
+ * mask you want each time (it replaces, not ORs).
+ *
+ * @context ANY
+ */
 XTC_API unsigned xtc_tail_enable(unsigned source_mask);
 
-/* Disable all recording (equivalent to xtc_tail_enable(0)). */
+/* Disable all recording (equivalent to xtc_tail_enable(0)).
+ *
+ * @context ANY
+ */
 XTC_API void     xtc_tail_disable(void);
 
-/* Drop all buffered records.  Returns XTC_OK. */
+/* Drop all buffered records.  Returns XTC_OK.
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_tail_reset(void);
 
-/* Visit every buffered record oldest-first (a stable snapshot). */
+/* Visit every buffered record oldest-first (a stable snapshot).
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_tail_read(xtc_tail_fn cb, void *user);
 
 /* Write the buffered records to `fd` as a versioned binary trace:
  * a small header (magic, version, record count, record size) followed
- * by the records verbatim.  A separate offline tool renders it. */
+ * by the records verbatim.  A separate offline tool renders it.
+ *
+ * @context THREAD
+ */
 XTC_API int      xtc_tail_dump(int fd);
 
 /* Write the buffered records to `fd` as a dial9 trace (TRC\0 wire format,
@@ -347,26 +362,44 @@ XTC_API int      xtc_tail_dump(int fd);
  * name the viewer recognizes where a Tokio analogue exists (PollStartEvent,
  * TaskSpawnEvent, WakeEventEvent, ...) and under an Xtc* name otherwise (the
  * io_uring reap/submit chain), which the viewer shows as a custom event.
- * See the dial9 project for the viewer; the format is dial9's, pinned to v1. */
+ * See the dial9 project for the viewer; the format is dial9's, pinned to v1.
+ *
+ * @context THREAD
+ */
 XTC_API int      xtc_tail_dump_dial9(int fd);
 
 /* Enable xtc_tail from the environment (XTC_TAIL_ENABLE=1/sched/all), for
- * zero-code deployment.  Returns the enabled source mask (0 = off). */
+ * zero-code deployment.  Returns the enabled source mask (0 = off).
+ *
+ * @context ANY
+ */
 XTC_API unsigned xtc_tail_from_env(void);
 
 /* Spill the current ring to a new dial9 segment file in `dir` (which must
  * exist), named xtc-tail-<pid>-<ns>.d9.  The way to get a trace off a
- * deployed box; rotation/budget is the operator's (a dir + a cleanup rule). */
+ * deployed box; rotation/budget is the operator's (a dir + a cleanup rule).
+ *
+ * @context THREAD
+ */
 XTC_API int      xtc_tail_spill_dial9(const char *dir);
 
-/* Record an application event (see XTC_TAIL_APP above). */
+/* Record an application event (see XTC_TAIL_APP above).
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_tail_app(unsigned kind, uint64_t detail);
 
 /* Name an application event kind for the dial9 dump (copied, up to 31
- * bytes; NULL or "" clears it).  Any thread.  XTC_OK or XTC_E_INVAL. */
+ * bytes; NULL or "" clears it).  Any thread.  XTC_OK or XTC_E_INVAL.
+ *
+ * @context ANY
+ */
 XTC_API int      xtc_tail_app_name(unsigned kind, const char *name);
 
-/* Number of records currently buffered. */
+/* Number of records currently buffered.
+ *
+ * @context ANY
+ */
 XTC_API size_t   xtc_tail_count(void);
 
 /*
@@ -382,6 +415,8 @@ XTC_API size_t   xtc_tail_count(void);
  * distinguishable from an evicted one.
  *
  * Conclusions drawn from events that are PRESENT stay valid regardless.
+ *
+ * @context ANY
  */
 XTC_API uint64_t xtc_tail_dropped(void);
 

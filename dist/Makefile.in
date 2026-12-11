@@ -562,6 +562,8 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/dist/test_shellcheck.sh \
 	$(abs_top_srcdir)/../test/dist/test_api_discipline.sh \
 	$(abs_top_srcdir)/../test/dist/test_send_admission.sh \
+	$(abs_top_srcdir)/../test/dist/test_context_tags.sh \
+	$(abs_top_srcdir)/../test/dist/test_api_conventions.sh \
 	$(abs_top_srcdir)/../test/dist/test_rcu_conservative.sh \
 	$(abs_top_srcdir)/../test/dist/test_rcu_nocall.sh \
 	$(abs_top_srcdir)/../test/dist/test_tls_dtor.sh \

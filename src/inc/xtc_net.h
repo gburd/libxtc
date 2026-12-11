@@ -115,12 +115,18 @@ typedef struct xtc_tcp_opts {
  * Every socket this file creates or accepts is closed in a child
  * process: FD_CLOEXEC on POSIX, WSA_FLAG_NO_HANDLE_INHERIT (and a
  * cleared HANDLE_FLAG_INHERIT after accept) on Windows, where they were
- * inheritable through 2.3. */
+ * inheritable through 2.3.
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_net_listen(xtc_net_family_t fam, const char *host, int port,
                            const xtc_tcp_opts_t *opts, int *out_fd);
 
 /* xtc_net_listen with an explicit accept-queue depth.  backlog 0 means
- * the default above; negative is XTC_E_INVAL.  The kernel clamps it. */
+ * the default above; negative is XTC_E_INVAL.  The kernel clamps it.
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_net_listen_backlog(xtc_net_family_t fam, const char *host,
                                    int port, const xtc_tcp_opts_t *opts,
                                    int backlog, int *out_fd);
@@ -130,13 +136,17 @@ XTC_API int xtc_net_listen_backlog(xtc_net_family_t fam, const char *host,
 /* Accept one pending connection on listen_fd as a non-blocking, CLOEXEC
  * fd.  XTC_E_AGAIN when none is pending.  Charged against XTC_RES_FDS when
  * xtc_res_attach_net is in effect (XTC_E_RESOURCE at the cap; the
- * connection stays in the backlog); xtc_net_close refunds it. */
+ * connection stays in the backlog); xtc_net_close refunds it.
+ *
+ * @context ANY
+ * @context FIBER xtc_net_dial
+ */
 XTC_API int xtc_net_accept(int listen_fd, int *out_fd);
 XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
                          const xtc_tcp_opts_t *opts, int *out_fd);
 
 /* xtc_net_dial, then wait for the connect to finish or for the absolute
- * deadline deadline_ns (xtc_clock_mono; < 0 = no deadline) to pass.  On
+ * deadline deadline_ns (an xtc_clock_mono time; negative: none) to pass.  On
  * a fiber it parks; off one the OS thread blocks in poll(2) (WSAPoll on
  * Windows).  XTC_OK with a connected fd in *out_fd; XTC_E_AGAIN when the
  * deadline passed first; the connect's own failure as XTC_E_SYS(errno),
@@ -152,12 +162,18 @@ XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
  * deadline started after the lookup, which blocked the loop for as long
  * as the resolver took -- 3.4 to 3.7 s per call for a consumer whose
  * collector name the resolver took 3.9 s to reject (report 29.1).  A
- * numeric host skips the pool entirely. */
+ * numeric host skips the pool entirely.
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_net_dial_deadline(xtc_net_family_t fam, const char *host,
                                   int port, const xtc_tcp_opts_t *opts,
                                   int64_t deadline_ns, int *out_fd);
 
-/* Apply TCP knobs to an already-open socket. */
+/* Apply TCP knobs to an already-open socket.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts);
 
 /* xtc_net_apply_tcp_opts, reporting which knobs it set in *out_applied
@@ -165,25 +181,40 @@ XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts);
  * a silent per-platform no-op.  Call it on a socket xtc_net_dial or
  * xtc_net_accept already configured to learn the same mask: applying the
  * knobs twice is harmless, every one is idempotent.  XTC_E_INVAL for a
- * NULL out_applied.  (2.4) */
+ * NULL out_applied.  (2.4)
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
                                       uint32_t *out_applied);
 
-/* Set O_NONBLOCK + FD_CLOEXEC. */
+/* Set O_NONBLOCK + FD_CLOEXEC.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_setnonblock(int fd);
 
-/* Close (always succeeds). */
+/* Close (always succeeds).
+ *
+ * @context ANY
+ */
 XTC_API void xtc_net_close(int fd);
 
 /* Unix domain sockets -- SOCK_STREAM.  The listener's backlog is the
  * same default as xtc_net_listen (it was 64 through 1.55.0); to change
- * it, call listen(2) again on the returned fd with the depth you want. */
+ * it, call listen(2) again on the returned fd with the depth you want.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_unix_listen(const char *path, int *out_fd);
 XTC_API int xtc_net_unix_dial  (const char *path, int *out_fd);
 
 /* Send a message + the sender's credentials (uid/gid/pid) over a
  * UNIX socket via SCM_CREDENTIALS / LOCAL_PEERCRED.  The receiver
- * extracts the credentials with xtc_net_unix_recv_creds. */
+ * extracts the credentials with xtc_net_unix_recv_creds.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_unix_send_creds(int fd, const void *buf, size_t buflen);
 XTC_API int xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
                                     uint32_t *out_uid, uint32_t *out_gid,
@@ -193,19 +224,28 @@ XTC_API int xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
 
 /* Open a UDP datagram socket bound to (host, port).  host=NULL
  * means INADDR_ANY / in6addr_any.  port=0 means kernel-assigned.
- * Returns the fd in non-blocking + cloexec mode. */
+ * Returns the fd in non-blocking + cloexec mode.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_udp_socket(xtc_net_family_t fam, const char *host,
                                int port, int *out_fd);
 
 /* Send a single datagram to host:port.  Returns XTC_OK on full
  * send, XTC_E_AGAIN if the kernel buffer is full (caller should
- * poll for writability). */
+ * poll for writability).
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_net_udp_sendto(int fd, const void *buf, size_t len,
                                const char *host, int port);
 
 /* Receive a single datagram.  out_host/out_host_size receive the
  * peer's address as a printable string.  out_port and out_n are
- * filled in.  Returns XTC_OK or XTC_E_AGAIN. */
+ * filled in.  Returns XTC_OK or XTC_E_AGAIN.
+ *
+ * @context ANY
+ */
 XTC_API int xtc_net_udp_recvfrom(int fd, void *buf, size_t buflen,
                                  char *out_host, size_t out_host_size,
                                  int *out_port, size_t *out_n);
@@ -243,16 +283,21 @@ XTC_API int xtc_net_udp_recvfrom(int fd, void *buf, size_t buflen,
  * until the deadline.  A fully asynchronous resolver (c-ares-style, with
  * its own sockets on the loop) would also bound the pool thread; it is
  * not implemented.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_dns_resolve(const char *hostname, int port,
                             xtc_net_family_t fam,
                             char *out_addr, size_t out_addr_size);
 
 /* xtc_dns_resolve with the lookup bounded by the absolute deadline
- * deadline_ns (xtc_clock_mono; < 0 = no deadline, identical to
+ * deadline_ns (an xtc_clock_mono time; negative: none, identical to
  * xtc_dns_resolve).  XTC_E_AGAIN when the deadline passed before the
  * lookup finished, XTC_E_INVAL for a bad argument or a name that does
- * not resolve.  (2.5) */
+ * not resolve.  (2.5)
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_dns_resolve_deadline(const char *hostname, int port,
                                      xtc_net_family_t fam,
                                      int64_t deadline_ns,
@@ -279,6 +324,8 @@ XTC_API int xtc_dns_resolve_deadline(const char *hostname, int port,
  * caller's buffer to the kernel together with the 4-byte prefix in one
  * sendmsg(2) (one TCP segment for a small frame), and recv_frame reads
  * straight into the frame it returns.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_net_send_frame(int fd, const void *buf, size_t len);
 XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
@@ -298,6 +345,8 @@ XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
  * not modified.  iovcnt is at most 63 (XTC_E_INVAL above that); the
  * total at most 0xFFFFFFFF bytes.  Same waiting and return codes as
  * xtc_net_send_frame.  POSIX only.
+ *
+ * @context FIBER
  */
 XTC_API int xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt);
 #endif

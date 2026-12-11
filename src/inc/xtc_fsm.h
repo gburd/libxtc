@@ -159,6 +159,8 @@ typedef struct xtc_fsm_opts {
  * and the proc ends with
  * xtc_exit_self(enter's code): a monitor sees DOWN kind EXIT with that
  * code (2.2; before, the DOWN was CLEAN).
+ *
+ * @context ANY
  */
 XTC_API int       xtc_fsm_start(xtc_loop_t *loop,
                                 const xtc_fsm_callbacks_t *cb,
@@ -169,21 +171,34 @@ XTC_API int       xtc_fsm_start(xtc_loop_t *loop,
 
 /* Ask the machine to stop.  Non-blocking; sets a flag and kicks the
  * proc's recv.  terminate() runs, then the proc exits.  Safe from any
- * thread, multiple times. */
+ * thread, multiple times.
+ *
+ * @context ANY
+ */
 XTC_API int       xtc_fsm_stop(xtc_fsm_t *fsm);
 
-/* Wait for the machine to exit, then free its handle.  timeout_ns < 0
- * waits forever, 0 polls once.  On XTC_OK the handle is invalid; on
+/* Wait for the machine to exit, then free its handle.  timeout_ns:
+ * XTC_FOREVER waits until it exits, XTC_NOWAIT tries once, a positive
+ * value bounds the wait.  On XTC_OK the handle is invalid; on
  * XTC_E_AGAIN (timeout) it is left intact so the caller may join
  * again.  The start loop must outlive the join: do not finalize it
- * until xtc_fsm_join has returned XTC_OK. */
+ * until xtc_fsm_join has returned XTC_OK.
+ *
+ * @context FIBER
+ */
 XTC_API int       xtc_fsm_join(xtc_fsm_t *fsm, int64_t timeout_ns);
 
-/* The machine's pid, for use with xtc_fsm_send / xtc_fsm_call. */
+/* The machine's pid, for use with xtc_fsm_send / xtc_fsm_call.
+ *
+ * @context ANY
+ */
 XTC_API xtc_pid_t xtc_fsm_pid(const xtc_fsm_t *fsm);
 
 /* Asynchronous event: deliver `ev` to the machine and return without
- * waiting.  The event lands in event() with call == NULL. */
+ * waiting.  The event lands in event() with call == NULL.
+ *
+ * @context ANY
+ */
 XTC_API int       xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len);
 
 /* Synchronous event: deliver `req`, block until the machine replies or
@@ -192,7 +207,10 @@ XTC_API int       xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len);
  * timeout, XTC_E_NOTFOUND if the machine stops (or dies) without
  * replying -- noticed at once, by a monitor the call holds (2.2; before,
  * the caller waited out its timeout) -- XTC_E_INVAL on bad arguments or
- * a machine already gone.  Must be called from a proc. */
+ * a machine already gone.  Must be called from a proc.
+ *
+ * @context PROC
+ */
 XTC_API int       xtc_fsm_call(xtc_pid_t target,
                                const void *req, size_t req_size,
                                void **out_reply, size_t *out_size,
@@ -201,7 +219,10 @@ XTC_API int       xtc_fsm_call(xtc_pid_t target,
 /* From inside event() when `call` is non-NULL, send the reply and
  * release the call handle.  Each call must be replied exactly once.  As
  * xtc_svr_reply, the reply is never refused for the caller's full
- * mailbox. */
+ * mailbox.
+ *
+ * @context ANY
+ */
 XTC_API int       xtc_fsm_reply(xtc_fsm_call_t *call,
                                 const void *reply, size_t size);
 

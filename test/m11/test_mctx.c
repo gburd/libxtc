@@ -374,7 +374,7 @@ test_arena_group_join_during_discard(const MunitParameter p[], void *d)
  * was executor-relative: every standalone loop encoded loop_id 0, so procs
  * on two standalone loops routinely carried EQUAL pids.  The group used to
  * keep bare pids and ask the global, pid-only questions (xtc_proc_info,
- * xtc_exit_pid_deadline, pid equality), which mixed the two procs up.
+ * xtc_exit_pid_timeout, pid equality), which mixed the two procs up.
  * These three cases each failed before the group recorded the member's
  * owner loop at xtc_arena_group_add.  Since 2.2 the two pids differ in
  * loop_id only (same_slot); the cases still hold that slot collision.
@@ -458,7 +458,7 @@ test_arena_group_add_equal_pid_other_loop(const MunitParameter p[], void *d)
 /* discard KILLS THE MEMBER, not a bystander with an equal pid on the
  * discarder's own standalone loop.  Member M runs on loop A (its own
  * thread); bystander U and discarder D run on loop B.  Before the fix
- * xtc_exit_pid_deadline resolved loop_id 0 to D's loop and killed U,
+ * xtc_exit_pid_timeout resolved loop_id 0 to D's loop and killed U,
  * M survived, and discard timed out with all_gone=0. */
 static xtc_arena_group_t *g_kg;
 static int g_kg_m_ready, g_kg_stop, g_kg_m_normal, g_kg_u_normal;

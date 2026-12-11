@@ -54,12 +54,22 @@ extern "C" {
 #endif
 /* Copy descriptor; borrow callback/context through loop teardown. Setup only,
  * frozen by the first run/step (even empty). NULL removes before first run.
- * Callbacks must not block, yield, allocate, or mutate runtime state. */
-XTC_API int xtc_sched_policy_set(xtc_loop_t *, const xtc_sched_policy_t *);
-/* Install loop-owned continuous batch-lane preference before first run. */
-XTC_API int xtc_sched_continuous_set(xtc_loop_t *, uint32_t max_bypass);
-/* Owner/quiescent reads only. Initialize size and version before calling. */
-XTC_API int xtc_sched_get_stats(xtc_loop_t *, xtc_sched_stats_t *);
+ * Callbacks must not block, yield, allocate, or mutate runtime state.
+ *
+ * @context LOOP
+ */
+XTC_API int xtc_sched_policy_set(xtc_loop_t *loop,
+    const xtc_sched_policy_t *policy);
+/* Install loop-owned continuous batch-lane preference before first run.
+ *
+ * @context LOOP
+ */
+XTC_API int xtc_sched_continuous_set(xtc_loop_t *loop, uint32_t max_bypass);
+/* Owner/quiescent reads only. Initialize size and version before calling.
+ *
+ * @context LOOP
+ */
+XTC_API int xtc_sched_get_stats(xtc_loop_t *loop, xtc_sched_stats_t *out);
 #ifdef __cplusplus
 }
 #endif

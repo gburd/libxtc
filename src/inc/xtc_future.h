@@ -62,6 +62,8 @@ typedef struct xtc_promise xtc_promise_t;
  * Create a linked promise/future pair sharing one cell.  On XTC_OK both
  * *out_prom and *out_fut are non-NULL.  Returns XTC_E_INVAL on a NULL
  * out, XTC_E_NOMEM on allocation failure.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_future_create(xtc_promise_t **out_prom,
              xtc_future_t **out_fut);
@@ -76,6 +78,8 @@ XTC_API int  xtc_future_create(xtc_promise_t **out_prom,
  * handle is consumed and must not be used again (do NOT also call
  * xtc_promise_destroy).  Returns XTC_OK, or XTC_E_INVAL (NULL / already
  * set).
+ *
+ * @context ANY
  */
 XTC_API int  xtc_promise_set(xtc_promise_t *prom, intptr_t value,
              int status);
@@ -87,6 +91,8 @@ XTC_API int  xtc_promise_set(xtc_promise_t *prom, intptr_t value,
  * status XTC_E_ABORTED (value 0), so an awaiter never hangs on a
  * dropped promise.  A no-op on NULL or an already-set promise.  Do not
  * use the handle after this.
+ *
+ * @context ANY
  */
 XTC_API void xtc_promise_destroy(xtc_promise_t *prom);
 
@@ -100,6 +106,8 @@ XTC_API void xtc_promise_destroy(xtc_promise_t *prom);
  * status (XTC_OK or an XTC_E_* the producer set, or XTC_E_ABORTED for a
  * dropped promise), or XTC_E_INVAL for a NULL future / call outside a
  * fiber.
+ *
+ * @context FIBER
  */
 XTC_API int  xtc_future_await(xtc_future_t *fut, intptr_t *out);
 
@@ -107,10 +115,13 @@ XTC_API int  xtc_future_await(xtc_future_t *fut, intptr_t *out);
  * PUBLIC: int  xtc_future_wait __P((xtc_future_t *, intptr_t *, int64_t));
  *
  * Like xtc_future_await but usable from a plain OS thread (e.g. main)
- * as well as a fiber, and bounded by timeout_ns (< 0 waits forever,
- * 0 polls).  On timeout returns XTC_E_AGAIN and does NOT consume the
+ * as well as a fiber.  timeout_ns: XTC_FOREVER waits for the result,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  On timeout
+ * returns XTC_E_AGAIN and does NOT consume the
  * future (it may be awaited again).  On completion writes *out, returns
  * the status, and consumes the future.
+ *
+ * @context FIBER
  */
 XTC_API int  xtc_future_wait(xtc_future_t *fut, intptr_t *out,
              int64_t timeout_ns);
@@ -121,6 +132,8 @@ XTC_API int  xtc_future_wait(xtc_future_t *fut, intptr_t *out,
  * Non-blocking readiness check.  Sets *is_ready to 1 if the promise is
  * already set (await/wait would return immediately), else 0.  Does NOT
  * consume the future.  Returns XTC_OK or XTC_E_INVAL.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_future_ready(xtc_future_t *fut, int *is_ready);
 
@@ -141,6 +154,8 @@ typedef intptr_t (*xtc_future_map_fn)(intptr_t value, int status,
  * and whose status is the source's status, computed when the source
  * completes.  Consumes the source future.  Returns XTC_OK (with
  * *out_fut set), XTC_E_INVAL, or XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_future_map(xtc_future_t *src, xtc_future_map_fn fn,
              void *user, xtc_future_t **out_fut);
@@ -160,6 +175,8 @@ typedef int (*xtc_future_then_fn)(intptr_t value, int status, void *user,
  * When src completes, call fn to produce the next future; the outer
  * (returned) future completes with THAT future's result.  Consumes
  * src.  Returns XTC_OK / XTC_E_INVAL / XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_future_then(xtc_future_t *src, xtc_future_then_fn fn,
              void *user, xtc_future_t **out_fut);
@@ -172,6 +189,8 @@ XTC_API int  xtc_future_then(xtc_future_t *src, xtc_future_then_fn fn,
  * every input succeeded, else the FIRST non-OK status observed.
  * Consumes all n input futures (they must not be awaited separately).
  * Returns XTC_OK / XTC_E_INVAL / XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_future_when_all(xtc_future_t **futs, int n,
              xtc_future_t **out_fut);
@@ -182,6 +201,8 @@ XTC_API int  xtc_future_when_all(xtc_future_t **futs, int n,
  * Return a future that completes as soon as ANY one of the n inputs
  * completes, carrying that input's (value, status).  Consumes all n
  * inputs.  Returns XTC_OK / XTC_E_INVAL / XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_future_when_any(xtc_future_t **futs, int n,
              xtc_future_t **out_fut);
@@ -193,12 +214,16 @@ XTC_API int  xtc_future_when_any(xtc_future_t **futs, int n,
  * within timeout_ns, else completes with XTC_E_AGAIN (value 0).
  * Consumes src.  Requires a running loop (arms a timer).  Returns
  * XTC_OK / XTC_E_INVAL / XTC_E_NOMEM.
+ *
+ * @context LOOP
  */
 XTC_API int  xtc_future_with_timeout(xtc_future_t *src, int64_t timeout_ns,
              xtc_future_t **out_fut);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
+ *
+ * @context ANY
  */
 XTC_DEPRECATED("use xtc_future_create")
 XTC_API int xtc_future_new_pair(xtc_promise_t **out_prom, xtc_future_t **out_fut);

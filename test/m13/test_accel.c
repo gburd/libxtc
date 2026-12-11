@@ -33,6 +33,7 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_accel.h"
+#include "xtc_async.h"
 #include "xtc_log.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
@@ -202,6 +203,87 @@ test_wait_fence_timeout(const MunitParameter p[], void *d)
 	(void)close(fd);
 	return MUNIT_OK;
 	}
+#else
+	return MUNIT_SKIP;
+#endif
+}
+
+/* ---- wait_fence from a coroutine ----
+ * The header says the call parks the CALLING FIBER, and a coroutine is
+ * a fiber.  Through 2.7 the wait went through xtc_proc_wait_fd, which
+ * refuses anything but a proc, so a coroutine got XTC_E_INVAL at once
+ * and a fence that signalled later was never seen.  A coroutine parks
+ * on a never-signalled fence until its timeout (XTC_E_AGAIN), and sees
+ * one that a sibling coroutine signals (XTC_OK). */
+#if HAVE_EVENTFD
+static int g_coro_to_rc, g_coro_sig_rc;
+static int64_t g_coro_to_ns;
+
+static intptr_t
+coro_fence_timeout(void *arg)
+{
+	int fd = (int)(intptr_t)arg;
+	int64_t t0 = xtc_clock_mono();
+
+	g_coro_to_rc = xtc_accel_wait_fence(fd, 30LL * 1000 * 1000);
+	g_coro_to_ns = xtc_clock_mono() - t0;
+	return 0;
+}
+
+static intptr_t
+coro_fence_waiter(void *arg)
+{
+	g_coro_sig_rc = xtc_accel_wait_fence((int)(intptr_t)arg,
+	    5LL * 1000 * 1000 * 1000);
+	return 0;
+}
+
+static intptr_t
+coro_fence_signaller(void *arg)
+{
+	uint64_t one = 1;
+	int i;
+
+	for (i = 0; i < 50; i++)
+		xtc_yield();
+	if (write((int)(intptr_t)arg, &one, sizeof one) != (ssize_t)sizeof one)
+		g_coro_sig_rc = -99;
+	return 0;
+}
+#endif
+
+static MunitResult
+test_wait_fence_coroutine(const MunitParameter p[], void *d)
+{
+#if HAVE_EVENTFD
+	xtc_loop_t *loop = NULL;
+	int fd, fd2;
+#endif
+	(void)p; (void)d;
+
+	if (!ACCEL_BUILT)
+		return MUNIT_SKIP;
+#if HAVE_EVENTFD
+	fd = eventfd(0, EFD_NONBLOCK);
+	fd2 = eventfd(0, EFD_NONBLOCK);
+	munit_assert_int(fd, >=, 0);
+	munit_assert_int(fd2, >=, 0);
+	g_coro_to_rc = g_coro_sig_rc = 12345;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, coro_fence_timeout,
+	    (void *)(intptr_t)fd, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, coro_fence_waiter,
+	    (void *)(intptr_t)fd2, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, coro_fence_signaller,
+	    (void *)(intptr_t)fd2, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_coro_to_rc, ==, XTC_E_AGAIN);
+	munit_assert_int64(g_coro_to_ns, >=, 25LL * 1000 * 1000);
+	munit_assert_int(g_coro_sig_rc, ==, XTC_OK);
+	(void)close(fd);
+	(void)close(fd2);
+	return MUNIT_OK;
 #else
 	return MUNIT_SKIP;
 #endif
@@ -1087,6 +1169,7 @@ static MunitTest tests[] = {
 	{ "/wait_fence_signal",  test_wait_fence_signalled, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_timeout", test_wait_fence_timeout,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_badfd",   test_wait_fence_badfd,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_fence_coroutine", test_wait_fence_coroutine, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_mailbox", test_wait_fence_mailbox,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_stray_wake", test_wait_fence_stray_wake, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fence_pipe",    test_wait_fence_pipe,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -111,6 +111,8 @@ typedef uint64_t (*xtc_chash_hash_fn)(const void *key);
  * next power of two; 0 defaults to 16).  cmp and hash are required
  * (non-NULL).  Returns XTC_OK and writes *out, or XTC_E_INVAL /
  * XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chash_create(xtc_chash_cmp_fn cmp, xtc_chash_hash_fn hash,
                                 size_t initial_capacity, xtc_chash_t **out);
@@ -121,6 +123,8 @@ XTC_API int    xtc_chash_create(xtc_chash_cmp_fn cmp, xtc_chash_hash_fn hash,
  * (same contract as xtc_rcu_fini: quiesce first).  Frees every
  * remaining node's bookkeeping but NOT the caller-owned key/value
  * pointers (caller-owned lifetime, same as xtc_chan/xtc_pdict).
+ *
+ * @context ANY
  */
 XTC_API void   xtc_chash_destroy(xtc_chash_t *h);
 
@@ -132,6 +136,8 @@ XTC_API void   xtc_chash_destroy(xtc_chash_t *h);
  * pointer written to *out_value is valid only until the caller's
  * read-side ends -- do not stash it past xtc_rcu_read_unlock unless
  * you know the value's lifetime is otherwise pinned.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chash_get(xtc_chash_t *h, const void *key, void **out_value);
 
@@ -144,6 +150,8 @@ XTC_API int    xtc_chash_get(xtc_chash_t *h, const void *key, void **out_value);
  * responsibility to free (this table never frees caller payloads).
  * On a fresh insert, *out_old_value (if non-NULL) is set to NULL.
  * May trigger a resize (a grow).  Returns XTC_OK or XTC_E_NOMEM.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chash_insert(xtc_chash_t *h, void *key, void *value,
                                 void **out_old_value);
@@ -155,12 +163,17 @@ XTC_API int    xtc_chash_insert(xtc_chash_t *h, void *key, void *value,
  * a concurrent reader that is already inside the chain sees a fully
  * valid node until it leaves its read-side.  On a miss, returns
  * XTC_E_NOTFOUND.
+ *
+ * @context ANY
  */
 XTC_API int    xtc_chash_remove(xtc_chash_t *h, const void *key, void **out_value);
 
 /* Approximate live entry count (an atomic counter; exact at any
  * instant with no concurrent writers, a fresh-enough estimate
- * otherwise). */
+ * otherwise).
+ *
+ * @context ANY
+ */
 XTC_API size_t xtc_chash_size(const xtc_chash_t *h);
 
 /*
@@ -178,6 +191,8 @@ XTC_API size_t xtc_chash_size(const xtc_chash_t *h);
  * reclaimed; leave it OFF (the default) if you want stable memory and
  * a lighter remove path.  Takes effect immediately and is safe to call
  * from any thread (a single atomic flag).
+ *
+ * @context ANY
  */
 XTC_API void   xtc_chash_set_auto_shrink(xtc_chash_t *h, int on);
 XTC_API int    xtc_chash_get_auto_shrink(const xtc_chash_t *h);

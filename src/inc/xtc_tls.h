@@ -332,6 +332,8 @@ typedef struct xtc_tls_opts {
  *	                verifying CLIENT has no ca_file
  *	  XTC_E_NOMEM   on allocation failure
  *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_ctx_create(xtc_tls_role_t role,
                                 const xtc_tls_opts_t *opts,
@@ -349,6 +351,8 @@ XTC_API int  xtc_tls_ctx_create(xtc_tls_role_t role,
  *	connections created from it have been xtc_tls_destroy()'d --
  *	retire it (e.g. to a list freed later) rather than freeing it in
  *	place.  ctx may be NULL (no-op).
+ *
+ * @context ANY
  */
 XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
 
@@ -430,6 +434,8 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  * this context); XTC_E_NOSYS on a backend that cannot load an explicit
  * ticket key, or for the two-key form on a backend with one key slot,
  * or with no TLS compiled in.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx,
                                          const void *keys, size_t len);
@@ -440,6 +446,8 @@ XTC_API int  xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx,
  * handshake has not completed, or the backend cannot report it).
  * Meaningful after xtc_tls_handshake returns XTC_OK.  This is how a
  * caller tells resumption is actually working instead of assuming it.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_session_reused(const xtc_tls_t *tls);
 
@@ -462,6 +470,8 @@ XTC_API int  xtc_tls_session_reused(const xtc_tls_t *tls);
  * server connection, or resumption off); XTC_E_RANGE when buf is too
  * small (*out_len then holds the size needed); XTC_E_INVAL on a NULL
  * argument; XTC_E_NOSYS on a backend without this call.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
                                  size_t buflen, size_t *out_len);
@@ -478,6 +488,8 @@ XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
  * XTC_E_INVAL (NULL / empty, a SERVER connection, the handshake already
  * started, or bytes this backend does not recognise); XTC_E_NOSYS on a
  * backend without this call.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_session_set(xtc_tls_t *tls, const void *session,
                                  size_t len);
@@ -512,6 +524,8 @@ XTC_API int  xtc_tls_session_set(xtc_tls_t *tls, const void *session,
  *	  XTC_E_NOSYS   if TLS support was not compiled in
  *	  XTC_E_RANGE   if fd >= 16777216 (the bound of xtc_tls_by_fd's
  *	                table; 2.4)
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
 
@@ -551,6 +565,8 @@ typedef xtc_tls_ctx_t *(*xtc_tls_sni_fn)(xtc_tls_t *tls,
 /*
  * PUBLIC: int  xtc_tls_ctx_set_sni_cb __P((xtc_tls_ctx_t *,
  * PUBLIC:                              xtc_tls_sni_fn, void *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_ctx_set_sni_cb(xtc_tls_ctx_t *ctx,
                                     xtc_tls_sni_fn cb, void *userdata);
@@ -604,6 +620,8 @@ typedef struct xtc_tls_transport {
  * PUBLIC: int  xtc_tls_create_transport __P((xtc_tls_ctx_t *,
  * PUBLIC:                              const xtc_tls_transport_t *,
  * PUBLIC:                              xtc_tls_t **));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
                                       const xtc_tls_transport_t *transport,
@@ -629,6 +647,8 @@ XTC_API int  xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
 
 /*
  * PUBLIC: int  xtc_tls_set_hostname __P((xtc_tls_t *, const char *));
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_set_hostname(xtc_tls_t *tls, const char *name);
 
@@ -685,8 +705,11 @@ XTC_API int  xtc_tls_set_hostname(xtc_tls_t *tls, const char *name);
 #define XTC_TLS_KTLS_TX  1
 #define XTC_TLS_KTLS_RX  2
 
+/* @context ANY */
 XTC_API int  xtc_tls_enable_ktls(xtc_tls_t *tls);
+/* @context ANY */
 XTC_API int  xtc_tls_ktls_active(const xtc_tls_t *tls);
+/* @context ANY */
 XTC_API int  xtc_tls_sendfile(xtc_tls_t *tls, int fd, int64_t off,
                               size_t len, size_t *out_n);
 
@@ -696,6 +719,8 @@ XTC_API int  xtc_tls_sendfile(xtc_tls_t *tls, int fd, int64_t off,
  *	does not send close_notify -- call xtc_tls_shutdown first if a clean
  *	shutdown is needed.
  *	tls may be NULL (no-op).
+ *
+ * @context ANY
  */
 XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
 
@@ -732,6 +757,8 @@ XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
  *	state before every handshake / read / write / shutdown call and after
  *	a failure, so one bad peer cannot fail a later call on another
  *	connection that shares the thread.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_handshake(xtc_tls_t *tls);
 
@@ -741,16 +768,18 @@ XTC_API int  xtc_tls_handshake(xtc_tls_t *tls);
  * xtc_tls_handshake_deadline -- (2.4)
  *	Drive the whole handshake, waiting on the fd in the direction the
  *	backend asks for, until it completes or the absolute deadline
- *	deadline_ns (xtc_clock_mono; < 0 = none) passes.  On a fiber, a
- *	proc or a coroutine, the fiber parks (mail-blind: queued messages
- *	stay queued); off a fiber the thread blocks in poll(2) (POSIX;
- *	XTC_E_NOSYS on Windows).  Through 2.7 a coroutine blocked its loop
- *	thread in poll(2).
+ *	deadline_ns (an xtc_clock_mono time; negative: none) passes.  On a
+ *	fiber, a proc or a coroutine, the fiber parks (mail-blind: queued
+ *	messages stay queued); off a fiber the thread blocks in poll(2)
+ *	(POSIX; XTC_E_NOSYS on Windows).  Through 2.7 a coroutine blocked
+ *	its loop thread in poll(2).
  *
  *	Returns XTC_OK, XTC_E_AGAIN when the deadline passed first (tear
  *	the connection down), XTC_E_NOSYS for a custom-transport session
  *	(no fd to wait on) or with no TLS compiled in, or the handshake's
  *	own error, as xtc_tls_handshake.
+ *
+ * @context FIBER
  */
 XTC_API int  xtc_tls_handshake_deadline(xtc_tls_t *tls, int64_t deadline_ns);
 
@@ -766,6 +795,8 @@ XTC_API int  xtc_tls_handshake_deadline(xtc_tls_t *tls, int64_t deadline_ns);
  *	racing the xtc_tls_destroy of the same session can return a
  *	pointer that is freed a moment later, so destroy only what no other
  *	writer can still reach (close the fd last, as before).
+ *
+ * @context ANY
  */
 XTC_API xtc_tls_t *xtc_tls_by_fd(int fd);
 
@@ -790,6 +821,8 @@ XTC_API xtc_tls_t *xtc_tls_by_fd(int fd);
  *	On XTC_E_INVAL tls, buf, or out_n is NULL.
  *	On XTC_E_NOSYS TLS was not compiled in.
  *	Any other negative code is a hard TLS error; tear the connection down.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n);
 
@@ -802,6 +835,8 @@ XTC_API int  xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_
  *	On XTC_E_IO the peer or transport failed (reset, closed, send error).
  *	On XTC_E_INVAL tls, buf, or out_n is NULL.
  *	On XTC_E_NOSYS TLS was not compiled in.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen,
                            size_t *out_n);
@@ -815,6 +850,8 @@ XTC_API int  xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen,
  *	Return non-zero if the most recent TLS operation stalled waiting
  *	for the underlying fd to become readable.  The caller should arm
  *	a POLLIN/XTC_IO_READABLE watch and retry.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_wants_read(const xtc_tls_t *tls);
 
@@ -823,6 +860,8 @@ XTC_API int  xtc_tls_wants_read(const xtc_tls_t *tls);
  *	Return non-zero if the most recent TLS operation stalled waiting
  *	for the underlying fd to become writable.  The caller should arm
  *	a POLLOUT/XTC_IO_WRITABLE watch and retry.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_wants_write(const xtc_tls_t *tls);
 
@@ -844,6 +883,8 @@ XTC_API int  xtc_tls_wants_write(const xtc_tls_t *tls);
  *	                and call again
  *	  XTC_E_INVAL   tls is NULL
  *	  XTC_E_NOSYS   TLS not compiled in
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_shutdown(xtc_tls_t *tls);
 
@@ -875,13 +916,22 @@ XTC_API int  xtc_tls_shutdown(xtc_tls_t *tls);
  * PUBLIC:                              unsigned char *, size_t, size_t *));
  */
 
-/* Negotiated protocol version string, e.g. "TLSv1.3".  NULL if none. */
+/* Negotiated protocol version string, e.g. "TLSv1.3".  NULL if none.
+ *
+ * @context ANY
+ */
 XTC_API const char *xtc_tls_get_version(const xtc_tls_t *tls);
 
-/* Negotiated cipher suite name.  NULL if none. */
+/* Negotiated cipher suite name.  NULL if none.
+ *
+ * @context ANY
+ */
 XTC_API const char *xtc_tls_get_cipher(const xtc_tls_t *tls);
 
-/* Symmetric key strength in bits of the negotiated cipher, or 0. */
+/* Symmetric key strength in bits of the negotiated cipher, or 0.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_tls_get_cipher_bits(const xtc_tls_t *tls);
 
 /*
@@ -890,11 +940,16 @@ XTC_API int  xtc_tls_get_cipher_bits(const xtc_tls_t *tls);
  * destroy) and *len is its length.  XTC_E_NOTFOUND if none was
  * negotiated; XTC_E_INVAL on a NULL argument; XTC_E_NOSYS if
  * unsupported.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_get_alpn_selected(const xtc_tls_t *tls,
                 const unsigned char **out, unsigned int *len);
 
-/* Non-zero if the peer presented a certificate that passed verification. */
+/* Non-zero if the peer presented a certificate that passed verification.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_tls_has_peer_cert(const xtc_tls_t *tls);
 
 /*
@@ -908,6 +963,8 @@ XTC_API int  xtc_tls_has_peer_cert(const xtc_tls_t *tls);
  * is wanted.  XTC_E_INVAL on a NULL tls; XTC_E_NOSYS if the backend
  * cannot report a verify result.  Note the code is per-connection and
  * only meaningful after the handshake.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_get_verify_error(const xtc_tls_t *tls, long *x509_err,
                 char *buf, size_t len);
@@ -921,12 +978,17 @@ XTC_API int  xtc_tls_get_verify_error(const xtc_tls_t *tls, long *x509_err,
  * rejected with XTC_E_INVAL (guards the CVE-2009-4034 truncation
  * class).  XTC_E_NOTFOUND if there is no peer certificate; XTC_E_RANGE
  * if buf is too small; XTC_E_NOSYS if unsupported.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_get_peer_subject_dn(const xtc_tls_t *tls, char *buf, size_t len);
 XTC_API int  xtc_tls_get_peer_common_name(const xtc_tls_t *tls, char *buf, size_t len);
 XTC_API int  xtc_tls_get_peer_issuer_dn(const xtc_tls_t *tls, char *buf, size_t len);
 
-/* Peer certificate serial number as a decimal string. */
+/* Peer certificate serial number as a decimal string.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_tls_get_peer_serial(const xtc_tls_t *tls, char *buf, size_t len);
 
 /*
@@ -938,6 +1000,8 @@ XTC_API int  xtc_tls_get_peer_serial(const xtc_tls_t *tls, char *buf, size_t len
  * used.  XTC_E_RANGE if buf is too small (SHA-512 needs 64 bytes),
  * XTC_E_NOTFOUND if there is no certificate, XTC_E_NOSYS if
  * unsupported.
+ *
+ * @context ANY
  */
 XTC_API int  xtc_tls_get_server_cert_hash(const xtc_tls_t *tls,
                 unsigned char *buf, size_t buflen, size_t *out_len);

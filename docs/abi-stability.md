@@ -253,9 +253,13 @@ that function as changed.  Measured at this change: v2026.12.03 to the
 2.7 tree reports status 4, with 0 functions and 0 variables removed, 2
 added, and 1 changed.
 
-2.7 to 2.8 adds two functions in the `XTC_2.8` node
+2.7 to 2.8 adds four functions in the `XTC_2.8` node
 (`xtc_send_owned_dtor` and `xtc_svr_cast_dtor`, the owned-message
-destructors) and two installed headers, `xtc_base.h` and
+destructors, `xtc_exit_pid_timeout`, and `xtc_err_is_timeout`), two
+enumerators at the end of `xtc_err_t` (`XTC_E_TIMEDOUT` -15 and
+`XTC_E_CLOSED` -16; no value moves, but a consumer's `switch` over
+`xtc_err_t` with no `default` now warns under `-Wswitch`), and two
+installed headers, `xtc_base.h` and
 `xtc_recovery.h` (the umbrella split, KNOWN_ISSUES `## CHANGED (2.8)`).
 `xtc_recovery_buf_t` changes from a typedef of `sigjmp_buf` to an
 opaque struct, which a program can only point to.  That is a source
@@ -280,8 +284,8 @@ and whose later nodes name the functions each minor release added
 `xtc_aio_dir_read` to `xtc_xproc_recv_from`; `XTC_2.5`: the 15 functions
 2.5 adds, from `xtc_aio_preadn` to `xtc_xproc_send_fd`; `XTC_2.6`:
 `xtc_metrics_set_scale`; `XTC_2.7`: `xtc_sim_io_sector_crash_enable` and
-`xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_send_owned_dtor` and
-`xtc_svr_cast_dtor`).  A consumer linked
+`xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_err_is_timeout`,
+`xtc_exit_pid_timeout`, `xtc_send_owned_dtor`, and `xtc_svr_cast_dtor`).  A consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.
@@ -530,7 +534,31 @@ The lifecycle:
 
 An experimental-tier symbol may skip straight from live to removed in
 any minor.  Nothing was deprecated in 2.0 or 2.1; 2.2 deprecates the
-names in the rename map, all removed in 3.0.
+names in the rename map, and 2.8 deprecates `xtc_exit_pid_deadline`
+(its replacement is `xtc_exit_pid_timeout`), all removed in 3.0.
+
+## Conventions (ENFORCED for new names)
+
+A name added from 2.8 on follows the API conventions; old names are
+brought in line by a rename with a deprecated bridge (above).  The
+parts a consumer relies on:
+
+- Every declaration says where it may be called with an `@context`
+  tag (ANY, THREAD, LOOP, FIBER, PROC or HANDLER), and every man page
+  has a CONTEXT section listing them; `xtc(7)` defines the tags.
+- A wait takes a relative `timeout_ns`: `XTC_FOREVER` waits,
+  `XTC_NOWAIT` tries once, a positive value bounds the wait.  An
+  absolute time is a `deadline_ns` on `xtc_clock_mono`, taken only by
+  a function named `_deadline`.
+- A new call returns `XTC_E_TIMEDOUT` when its wait runs out and
+  `XTC_E_CLOSED` for a closed object; the older calls keep
+  `XTC_E_AGAIN`, and `xtc_err_is_timeout` accepts both.  The wrong
+  state or calling context is `XTC_E_STATE`.
+- A callback type is a typedef ending in `_fn`, and options are a
+  size-first `xtc_*_opts_t` with an `XTC_*_OPTS_INIT`.
+
+`test/dist/test_context_tags.sh` and `test/dist/test_api_conventions.sh`
+check the mechanical rules in `make check`.
 
 ## No capability query API
 
