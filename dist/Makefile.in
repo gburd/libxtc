@@ -590,6 +590,7 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/security/test_alloc_overflow_sweep.sh \
 	$(abs_top_srcdir)/../test/docs/test_doc_snippets.sh \
 	$(abs_top_srcdir)/../test/docs/test_api_index.sh \
+	$(abs_top_srcdir)/../test/dist/test_example_reach.sh \
 	$(abs_top_srcdir)/../test/tools/test_xtc_tail_strands.sh \
 	$(abs_top_srcdir)/../test/tools/test_gdb_cqes.sh \
 	$(abs_top_srcdir)/../test/tools/test_gdb_debuginfo.sh \
@@ -1337,7 +1338,7 @@ examples: 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_brea
 # (The TLS doc snippet, docs/_includes/snippets/14_tls_echo.c, is gated by
 # test/docs/test_doc_snippets.sh like every other snippet; that gate links
 # the build's XTC_TLS_LIBS.)
-check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl check-ex-msg check-ex-store check-ex-net
+check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl check-ex-msg check-ex-store check-ex-net check-ex-ops
 	@rm -f check-skips-examples.txt; \
 	for t in 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo \
 	          10_circuit_breaker 'usdt_convoy convoy' 'usdt_convoy fixed' \
@@ -1587,6 +1588,127 @@ check-ex-net: $(EXNET_BINS)
 	done; \
 	sh $(srcdir)/../examples/check_help.sh $(EXNET_BINS) || exit 1; \
 	echo "  [examples] OK: 29_tlsfront 30_sandbox 31_discod 32_relay"
+
+# p174 ex-ops examples
+# 33_confd: settings in xtc_cfg (conf file, sessions, reload, runtime
+# knobs).  34_observe: metrics, the xtc_tail timeline and the xtc_trace
+# causal chain of a small service.  Each prints deterministic output,
+# compared with its expected.txt.
+EX_OPS_DIR = $(srcdir)/../examples
+33_confd: $(EX_OPS_DIR)/33_confd/confd.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(EX_OPS_DIR)/33_confd/confd.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+34_observe: $(EX_OPS_DIR)/34_observe/observe.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(EX_OPS_DIR)/34_observe/observe.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+# 35_kvlog: a crash-safe key-value log (35_kvlog), its injection test
+# (35_kvlog_inject), and its DST harness (35_kvlog_dst), which links the
+# simulation library 20_jobq_dst builds (jobq-sim/, or this build when
+# it is one).  40 seeds, each crashed, recovered and replayed.
+KVLOG_SRCS = $(EX_OPS_DIR)/35_kvlog/kvlog.c $(EX_OPS_DIR)/35_kvlog/kvlog.h
+35_kvlog: $(EX_OPS_DIR)/35_kvlog/main.c $(KVLOG_SRCS) $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/35_kvlog/main.c \
+		$(EX_OPS_DIR)/35_kvlog/kvlog.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+35_kvlog_inject: $(EX_OPS_DIR)/35_kvlog/inject.c $(KVLOG_SRCS) $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/35_kvlog/inject.c \
+		$(EX_OPS_DIR)/35_kvlog/kvlog.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+35_kvlog_dst: $(EX_OPS_DIR)/35_kvlog/dst.c $(KVLOG_SRCS) 20_jobq_dst
+	@if grep -q '^#define XTC_IO_BACKEND_SIM 1' xtc_config.h; then \
+		sim=.; else sim=jobq-sim; fi; \
+	$(CC) -std=c11 -D_GNU_SOURCE $(SNIPPET_SAN_CFLAGS) -I$$sim \
+	    -I$(srcdir)/../src/inc -o $@ $(EX_OPS_DIR)/35_kvlog/dst.c \
+	    $(EX_OPS_DIR)/35_kvlog/kvlog.c $$sim/libxtc.a \
+	    $(SNIPPET_SAN_LDFLAGS) -pthread $(LIBS)
+
+# 36_compute: placing compute next to a loop (36_offload), admitting it
+# to a device budget (36_batch, an --enable-sched-policy build only;
+# elsewhere it prints one line and exits 0), and the DST of a service
+# with a real compute thread (36_compute_dst, on the jobq-sim library).
+36_offload: $(EX_OPS_DIR)/36_compute/offload.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/36_compute/offload.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+36_batch: $(EX_OPS_DIR)/36_compute/batch.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/36_compute/batch.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+36_compute_dst: $(EX_OPS_DIR)/36_compute/dst.c 20_jobq_dst
+	@if grep -q '^#define XTC_IO_BACKEND_SIM 1' xtc_config.h; then \
+		sim=.; else sim=jobq-sim; fi; \
+	$(CC) -std=c11 -D_GNU_SOURCE $(SNIPPET_SAN_CFLAGS) -I$$sim \
+	    -I$(srcdir)/../src/inc -o $@ $(EX_OPS_DIR)/36_compute/dst.c \
+	    $$sim/libxtc.a $(SNIPPET_SAN_LDFLAGS) -pthread $(LIBS)
+
+.PHONY: check-compute
+check-compute: 36_offload 36_batch 36_compute_dst tnt_echo
+	@./36_offload >36_offload.out || \
+	    { cat 36_offload.out; echo "  [examples] FAIL: 36_offload"; exit 1; }; \
+	if grep -q '^skipped: involuntary' 36_offload.out; then \
+		grep -v 'vouched-for\|never yielding\|^skipped: involuntary' \
+		    $(EX_OPS_DIR)/36_compute/expected_offload.txt >36_offload.want; \
+		grep -v '^skipped: involuntary' 36_offload.out >36_offload.got; \
+		diff -u 36_offload.want 36_offload.got || exit 1; \
+	else \
+		diff -u $(EX_OPS_DIR)/36_compute/expected_offload.txt \
+		    36_offload.out || exit 1; \
+	fi; \
+	./36_batch >36_batch.out || \
+	    { cat 36_batch.out; echo "  [examples] FAIL: 36_batch"; exit 1; }; \
+	if grep -q 'not a --enable-sched-policy build' 36_batch.out; then \
+		echo "  [examples] SKIP: 36_batch (--enable-sched-policy disabled)"; \
+	else \
+		diff -u $(EX_OPS_DIR)/36_compute/expected_batch.txt 36_batch.out || \
+		    exit 1; \
+	fi; \
+	./36_compute_dst 0 100 >36_compute_dst.out 2>&1 || \
+	    { cat 36_compute_dst.out; \
+	    echo "  [examples] FAIL: 36_compute_dst (the seed above replays it)"; \
+	    exit 1; }; \
+	./tnt_echo --self-test >tnt_self_test.out || \
+	    { cat tnt_self_test.out; echo "  [examples] FAIL: tnt_echo --self-test"; exit 1; }; \
+	diff -u $(srcdir)/../examples/08_tnt/expected_self_test.txt \
+	    tnt_self_test.out || exit 1; \
+	$(RM) 36_offload.out 36_offload.want 36_offload.got 36_batch.out \
+	    36_compute_dst.out tnt_self_test.out; \
+	sh $(EX_OPS_DIR)/check_help.sh ./36_offload ./36_batch \
+	    ./36_compute_dst || exit 1; \
+	echo "  [examples] OK: 36_compute (offload, batch, 100 DST seeds) and the tnt self-test"
+
+.PHONY: check-kvlog
+check-kvlog: 35_kvlog 35_kvlog_inject 35_kvlog_dst
+	@./35_kvlog_dst 0 40 >35_kvlog_dst.out 2>&1 || \
+	    { cat 35_kvlog_dst.out; \
+	    echo "  [examples] FAIL: 35_kvlog_dst (the seed above replays it)"; \
+	    exit 1; }; \
+	grep -q '^OK: 40 seeds' 35_kvlog_dst.out || \
+	    { cat 35_kvlog_dst.out; \
+	    echo "  [examples] FAIL: 35_kvlog_dst did not simulate"; exit 1; }; \
+	$(RM) 35_kvlog_dst.out; \
+	sh $(EX_OPS_DIR)/check_help.sh ./35_kvlog_dst || exit 1; \
+	echo "  [examples] OK: 35_kvlog_dst, 40 DST seeds crashed and replayed"
+
+.PHONY: check-ex-ops
+check-ex-ops: 33_confd 34_observe check-kvlog check-compute
+	@for t in 33_confd 34_observe 35_kvlog; do \
+		printf 'running example: %s\n' "$$t"; \
+		./$$t >$$t.out || { echo "  [examples] FAIL: $$t exited non-zero"; cat $$t.out; exit 1; }; \
+		diff -u $(EX_OPS_DIR)/$$t/expected.txt $$t.out || \
+		    { echo "  [examples] FAIL: $$t output differs from examples/$$t/expected.txt"; exit 1; }; \
+		rm -f $$t.out; \
+	done; \
+	./35_kvlog_inject >35_kvlog_inject.out || \
+	    { echo "  [examples] FAIL: 35_kvlog_inject"; cat 35_kvlog_inject.out; exit 1; }; \
+	diff -u $(EX_OPS_DIR)/35_kvlog/expected_inject.txt 35_kvlog_inject.out || exit 1; \
+	rm -f 35_kvlog_inject.out; \
+	sh $(EX_OPS_DIR)/check_help.sh ./33_confd ./34_observe ./35_kvlog \
+	    ./35_kvlog_inject || exit 1; \
+	echo "  [examples] OK: ex-ops examples (33-36) build and run clean"
 
 # Without the examples submodule (configure says so): skip, and say what.
 .PHONY: check-examples-skip
@@ -3067,6 +3189,9 @@ clean:
 	$(RM) check-fails-c.txt check-fails-sh.txt check-fails-pbt.txt
 	$(RM) soak_mem_bound continuous_batching bench_continuous_batching bench_batch_mt mandel hetero usdt_convoy
 	$(RM) 17_checkout 18_clickstream 19_edgeacl 17_checkout.out 18_clickstream.out 19_edgeacl.out
+	$(RM) 33_confd 33_confd.out 34_observe 34_observe.out
+	$(RM) 35_kvlog 35_kvlog_inject 35_kvlog_dst 35_kvlog.out 35_kvlog_inject.out 35_kvlog_dst.out
+	$(RM) 36_offload 36_batch 36_compute_dst 36_offload.out 36_offload.want 36_offload.got 36_batch.out 36_compute_dst.out tnt_self_test.out
 	$(RM) 20_jobq 20_jobq_dst 20_jobq_dst.out
 	$(RM) -r jobq-sim l2book ex-net
 	$(RM) $(FUZZ_BINS)

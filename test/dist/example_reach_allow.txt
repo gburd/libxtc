@@ -1,0 +1,86 @@
+# test/dist/example_reach_allow.txt -- exceptions to
+# test/dist/test_example_reach.sh (scripts/example_reach.py has the rule).
+#
+# Every exported function must be used by an example program under
+# examples/ (not a test or bench) or by a running doc snippet.  Two kinds
+# of exception, and no others:
+#
+#   <glob> dst <reason>
+#       The names matching <glob> also count when an example's own DST or
+#       injection program uses them (a source under examples/ whose file
+#       name says dst or inject, e.g. examples/20_jobq/dst.c).  Their use
+#       case is testing, but shown in an example, not in libxtc's test/.
+#   <name> deprecated <replacement>
+#       A deprecated function: its use case is the replacement's.  The
+#       replacement must be the one its XTC_DEPRECATED message names.
+#
+# A line that matches no export, or names a live function as deprecated,
+# fails the gate, so the list cannot rot.
+
+xtc_sim_* dst the simulator's use case is a deterministic test of the example
+xtc_inject_* dst injection points drive an example to a state from its own test
+
+xtc_alloc_audit_enable deprecated xtc_runtime_set_alloc_audit
+xtc_amutex_create_ex deprecated xtc_amutex_create_flags
+xtc_async deprecated xtc_coro_spawn
+xtc_await deprecated xtc_coro_join
+xtc_batch_close deprecated xtc_batch_shutdown
+xtc_blocking_pool_size deprecated xtc_runtime_set_blocking_threads
+xtc_bloom_fini deprecated xtc_bloom_destroy
+xtc_bloom_init deprecated xtc_bloom_create
+xtc_cfg_ssn_set_bool deprecated xtc_cfg_session_set_bool
+xtc_cfg_ssn_set_double deprecated xtc_cfg_session_set_double
+xtc_cfg_ssn_set_enum deprecated xtc_cfg_session_set_enum
+xtc_cfg_ssn_set_int deprecated xtc_cfg_session_set_int
+xtc_cfg_ssn_set_int64 deprecated xtc_cfg_session_set_int64
+xtc_cfg_ssn_set_string deprecated xtc_cfg_session_set_string
+xtc_chan_demand_close deprecated xtc_chan_demand_shutdown
+xtc_chan_mpmc_close deprecated xtc_chan_mpmc_shutdown
+xtc_chan_mpsc_close deprecated xtc_chan_mpsc_shutdown
+xtc_dispatch_handle_free deprecated xtc_dispatch_detach
+xtc_exec_fini deprecated xtc_exec_destroy
+xtc_exec_init deprecated xtc_exec_create
+xtc_future_new_pair deprecated xtc_future_create
+xtc_gate_close deprecated xtc_gate_shutdown
+xtc_hll_fini deprecated xtc_hll_destroy
+xtc_hll_init deprecated xtc_hll_create
+xtc_io_fini deprecated xtc_io_destroy
+xtc_io_init deprecated xtc_io_create
+xtc_io_set_iowq_max_workers deprecated xtc_runtime_set_iowq_workers
+xtc_loop_fini deprecated xtc_loop_destroy
+xtc_loop_init deprecated xtc_loop_create
+xtc_pg_join deprecated xtc_pg_subscribe
+xtc_pg_leave deprecated xtc_pg_unsubscribe
+xtc_preempt_set_involuntary deprecated xtc_runtime_set_preempt_involuntary
+xtc_promise_drop deprecated xtc_promise_destroy
+xtc_reg_register deprecated xtc_reg_put
+xtc_reg_register_dup deprecated xtc_reg_put
+xtc_reg_register_mon deprecated xtc_reg_put
+xtc_reg_unregister deprecated xtc_reg_del
+xtc_reg_unregister_pid deprecated xtc_reg_del
+xtc_reg_whereis deprecated xtc_reg_get
+xtc_rwlock_create deprecated xtc_thrd_rwlock_create
+xtc_rwlock_destroy deprecated xtc_thrd_rwlock_destroy
+xtc_rwlock_rdlock deprecated xtc_thrd_rwlock_rdlock
+xtc_rwlock_unlock deprecated xtc_thrd_rwlock_unlock
+xtc_rwlock_wrlock deprecated xtc_thrd_rwlock_wrlock
+xtc_scope_close deprecated xtc_scope_leave
+xtc_scope_open deprecated xtc_scope_enter
+xtc_set_stack_size deprecated xtc_runtime_set_stack_size
+xtc_slab_pressure_listen deprecated xtc_slab_pressure_create
+xtc_slab_pressure_listen_ex deprecated xtc_slab_pressure_create
+xtc_slab_pressure_stop deprecated xtc_slab_pressure_destroy
+xtc_sleep_ns deprecated xtc_thrd_sleep_ns
+xtc_stack_reclaim_disable deprecated xtc_runtime_set_stack_reclaim
+xtc_stack_reclaim_enable deprecated xtc_runtime_set_stack_reclaim
+xtc_stack_reclaim_enabled deprecated xtc_runtime_get_stack_reclaim
+xtc_stack_size deprecated xtc_runtime_get_stack_size
+xtc_timer_release deprecated xtc_timer_detach
+xtc_tnt_start deprecated xtc_tnt_run
+xtc_tuning_check deprecated xtc_runtime_tuning_check
+xtc_xlink deprecated xtc_xproc_link
+xtc_xmonitor deprecated xtc_xproc_monitor
+xtc_xsend deprecated xtc_xproc_send
+xtc_xspawn deprecated xtc_xproc_spawn
+xtc_xspawn_entry deprecated xtc_xproc_spawn_entry
+xtc_yield_set_budget deprecated xtc_loop_set_yield_budget

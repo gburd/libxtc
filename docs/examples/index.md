@@ -216,6 +216,26 @@ groups.  [32_relay]({{ '/examples/relay/' | relative_url }}) polls `xtc_io`
 from the host program's own loop and forwards with credits.  `make check`
 runs all four and compares their output with a recorded copy.
 
+## Configuration, observability, and testing (33--36)
+
+Programs for the operational side of a server.
+
+- [confd]({{ '/examples/confd/' | relative_url }}) (33): a server's
+  settings in `xtc_cfg`: a conf file, per-client sessions with SET and
+  ROLLBACK, reload on SIGHUP, restart-only runtime knobs, and the log
+  floor.
+- [observe]({{ '/examples/observe/' | relative_url }}) (34): a small
+  service, instrumented: metrics families, an `xtc_tail` timeline of
+  the slow request, and its `xtc_trace` causal chain.
+- [kvlog]({{ '/examples/kvlog/' | relative_url }}) (35): a crash-safe
+  key-value log, an injection test that stops it inside the
+  write-to-fsync window, and a deterministic simulation that crashes it
+  at seeded points and replays each seed.
+- [compute]({{ '/examples/compute/' | relative_url }}) (36): placing CPU
+  and device work next to a loop, admitting it to a device budget with
+  `xtc_batch`, and testing a service with a real compute thread under
+  the simulator.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --
