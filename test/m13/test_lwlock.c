@@ -398,10 +398,10 @@ test_kill_then_release(const MunitParameter p[], void *d)
  * Three fibers on one loop share one thread.  A takes the lock
  * exclusive and holds it until C is done; B, which never took it, must
  * not see it as held, and its release must leave A's hold alone; C's
- * conditional acquire must then fail.  With the held-list per thread, B saw A's hold and
- * its release dropped it, so C got the lock while A still held it.  The
- * fibers order themselves with flags and yields, not sleeps, so a slow
- * host (valgrind) cannot let A release before C tries.
+ * conditional acquire must then fail.  With the held-list per thread, B
+ * saw A's hold and its release dropped it, so C got the lock while A
+ * still held it.  The fibers order themselves with flags and yields, not
+ * sleeps, so a slow host (valgrind) cannot let A release before C tries.
  */
 #define FH_SPINS 100000
 static xtc_lwlock_t g_fh;
