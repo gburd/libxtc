@@ -232,13 +232,16 @@ static struct tls_mag *
 __win_fiber_mags(void)
 {
 	struct tls_mag *mags;
+	int rc;
 	(void)pthread_once(&__slab_fls_once, __slab_fls_init);
 	if (__slab_fls_index == FLS_OUT_OF_INDEXES)
 		return NULL;
 	mags = (struct tls_mag *)FlsGetValue(__slab_fls_index);
 	if (mags == NULL) {
-		if (__os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags)
-		    != XTC_OK)
+		__os_alloc_unowned_enter();   /* slab state, not a proc's */
+		rc = __os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags);
+		__os_alloc_unowned_leave();
+		if (rc != XTC_OK)
 			return NULL;
 		if (!FlsSetValue(__slab_fls_index, mags)) {
 			__os_free(mags);
@@ -304,11 +307,15 @@ static struct tls_mag *
 __posix_thread_mags(void)
 {
 	struct tls_mag *mags = __tls_mags;
+	int rc;
 
 	if (XTC_LIKELY(mags != NULL))
 		return mags;
 	(void)pthread_once(&__slab_tls_once, __slab_tls_key_init);
-	if (__os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags) != XTC_OK)
+	__os_alloc_unowned_enter();     /* the thread's, not a proc's */
+	rc = __os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK)
 		return NULL;
 	if (pthread_setspecific(__slab_tls_key, mags) != 0) {
 		__os_free(mags);
@@ -362,6 +369,7 @@ struct slab_chunk {
 	int             n_total;
 	void           *free_head;   /* singly linked through obj's first 8B */
 	int             owns_mmap;   /* 1 = munmap on reap; 0 = shm-backed */
+	uint64_t        id;          /* process-local offsets: see xtc_slab_offset */
 };
 
 /*
@@ -413,6 +421,7 @@ struct xtc_slab {
 	pthread_mutex_t  lock;          /* protects chunk lists + stats */
 	struct slab_chunk    *chunks;
 	int              n_chunks;
+	uint64_t         next_chunk_id; /* under lock; never reused */
 
 	/* Stats (atomic for lock-free read).  The per-alloc/free counters
 	 * live in `stripes` below; these are slow-path or rare. */
@@ -573,7 +582,7 @@ __chunk_new(xtc_slab_t *s)
 {
 	struct slab_chunk *c;
 	uint8_t *base;
-	int      i;
+	int      i, rc;
 	size_t   total = s->opts.chunk_size;
 
 	/* Charge res before allocating; if cap exceeded, fail. */
@@ -621,7 +630,11 @@ __chunk_new(xtc_slab_t *s)
 		base = m;
 	}
 
-	if (__os_calloc(1, sizeof *c, (void **)&c) != XTC_OK) {
+	/* The chunk is the cache's: it outlives the object that made it. */
+	__os_alloc_unowned_enter();
+	rc = __os_calloc(1, sizeof *c, (void **)&c);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK) {
 		if (s->opts.mode == XTC_SLAB_PROCESS_LOCAL)
 			(void)munmap(base, total);
 		if (s->opts.res != NULL)
@@ -649,6 +662,7 @@ __chunk_new(xtc_slab_t *s)
 		c->free_head = base;
 	}
 
+	c->id = s->next_chunk_id++;
 	c->next = s->chunks;
 	s->chunks = c;
 	s->n_chunks++;
@@ -1221,8 +1235,12 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 		mag = __tls_mag_for(s);
 		if (XTC_LIKELY(mag != NULL)) {
 			if (XTC_UNLIKELY(mag->slots == NULL)) {
-				if (__os_calloc((size_t)s->opts.magazine_size,
-				    sizeof(void *), (void **)&mag->slots) != XTC_OK) {
+				int mrc;
+				__os_alloc_unowned_enter();   /* the cache's */
+				mrc = __os_calloc((size_t)s->opts.magazine_size,
+				    sizeof(void *), (void **)&mag->slots);
+				__os_alloc_unowned_leave();
+				if (mrc != XTC_OK) {
 					__xtc_unsafe_leave();
 					goto slow;
 				}
@@ -1353,6 +1371,10 @@ xtc_slab_stat(const xtc_slab_t *s, xtc_slab_stats_t *uout)
 xtc_slab_off_t
 xtc_slab_offset(const xtc_slab_t *s, const void *p)
 {
+	xtc_slab_t *ms = (xtc_slab_t *)(uintptr_t)s;   /* for the lock */
+	xtc_slab_off_t off = XTC_SLAB_OFF_NONE;
+	struct slab_chunk *c;
+
 	if (s == NULL || p == NULL) return XTC_SLAB_OFF_NONE;
 	if (s->opts.mode == XTC_SLAB_SHARED_MEMORY) {
 		if ((const uint8_t *)p < (const uint8_t *)s->opts.shm_base ||
@@ -1362,42 +1384,49 @@ xtc_slab_offset(const xtc_slab_t *s, const void *p)
 		return (xtc_slab_off_t)((const uint8_t *)p -
 		    (const uint8_t *)s->opts.shm_base);
 	}
-	/* Process-local: use chunk-relative addressing.  Walk chunks
-	 * to find the host; offset = chunk_index * chunk_size + slot_off. */
-	{
-		struct slab_chunk *c; int idx = 0;
-		for (c = s->chunks; c != NULL; c = c->next, idx++) {
-			if ((const uint8_t *)p >= (const uint8_t *)c->base &&
-			    (const uint8_t *)p <  (const uint8_t *)c->base +
-			                          c->size) {
-				return (xtc_slab_off_t)
-				    ((int64_t)idx * (int64_t)s->opts.chunk_size +
-				     ((const uint8_t *)p -
-				      (const uint8_t *)c->base));
-			}
+	/* Process-local: offset = chunk id * chunk_size + slot offset.  The
+	 * id is the chunk's own, fixed when it was made, not its place in
+	 * the list: new chunks go to the front and a reap unlinks empty
+	 * ones, so a position names another chunk once the cache grows or
+	 * shrinks.  The walk holds the lock those two take. */
+	(void)__xtc_mtx_lock(&ms->lock);
+	for (c = s->chunks; c != NULL; c = c->next) {
+		if ((const uint8_t *)p >= (const uint8_t *)c->base &&
+		    (const uint8_t *)p <  (const uint8_t *)c->base + c->size) {
+			off = (xtc_slab_off_t)
+			    ((int64_t)c->id * (int64_t)s->opts.chunk_size +
+			     ((const uint8_t *)p - (const uint8_t *)c->base));
+			break;
 		}
 	}
-	return XTC_SLAB_OFF_NONE;
+	(void)__xtc_mtx_unlock(&ms->lock);
+	return off;
 }
 
 void *
 xtc_slab_resolve(const xtc_slab_t *s, xtc_slab_off_t off)
 {
-	if (s == NULL || off == XTC_SLAB_OFF_NONE) return NULL;
+	xtc_slab_t *ms = (xtc_slab_t *)(uintptr_t)s;   /* for the lock */
+	struct slab_chunk *c;
+	uint64_t id;
+	void *p = NULL;
+
+	if (s == NULL || off < 0) return NULL;   /* XTC_SLAB_OFF_NONE too */
 	if (s->opts.mode == XTC_SLAB_SHARED_MEMORY) {
 		if ((size_t)off >= s->opts.shm_size) return NULL;
 		return (uint8_t *)s->opts.shm_base + off;
 	}
-	{
-		int target_idx = (int)(off / (int64_t)s->opts.chunk_size);
-		int64_t in_chunk = off % (int64_t)s->opts.chunk_size;
-		struct slab_chunk *c; int idx = 0;
-		for (c = s->chunks; c != NULL; c = c->next, idx++) {
-			if (idx == target_idx)
-				return (uint8_t *)c->base + in_chunk;
+	id = (uint64_t)off / (uint64_t)s->opts.chunk_size;
+	(void)__xtc_mtx_lock(&ms->lock);
+	for (c = s->chunks; c != NULL; c = c->next) {
+		if (c->id == id) {
+			p = (uint8_t *)c->base +
+			    (uint64_t)off % (uint64_t)s->opts.chunk_size;
+			break;
 		}
 	}
-	return NULL;
+	(void)__xtc_mtx_unlock(&ms->lock);
+	return p;
 }
 
 #if !defined(_WIN32)

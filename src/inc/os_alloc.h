@@ -70,4 +70,18 @@ XTC_API void __os_aligned_free(void *p);
 XTC_API int  __os_alloc_set_hook(const struct __os_alloc_hook *hook);
 XTC_API int  __os_alloc_get_hook(struct __os_alloc_hook *out);
 
+/*
+ * The library's own allocations.  Between __os_alloc_unowned_enter and
+ * _leave, an allocation the calling thread makes is the library's (a
+ * loop's timer heap, a process table, a slab cache's chunk descriptors
+ * and magazines, a task kept for reuse), not the current process's,
+ * whoever that is: the allocation auditor charges it to no process.
+ * The bracket nests, holds off involuntary preemption, and must not
+ * park or yield inside (the depth is the thread's, not the fiber's).
+ * __os_alloc_unowned reads the depth.
+ */
+void __os_alloc_unowned_enter(void);
+void __os_alloc_unowned_leave(void);
+int  __os_alloc_unowned(void);
+
 #endif /* XTC_OS_ALLOC_H */

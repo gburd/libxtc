@@ -964,4 +964,13 @@
  */
 #define XTC_DST_BUG_ORDER_INLINE 248
 
+/*
+ * 251 ABORTGRANT: a release grants the lock to an aborted waiter (a
+ * deadlock victim, or a locker failchk'd while it waits) that has not run
+ * yet, and an aborted waiter holds new requests back, so the lock ends up
+ * held by nobody and the next request is refused (test_sim_lockmgr:
+ * "a lock released before its aborted waiter ran was lost").
+ */
+#define XTC_DST_BUG_ABORTGRANT 251
+
 #endif /* XTC_DST_INJECT_H */

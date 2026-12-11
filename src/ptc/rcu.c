@@ -759,6 +759,7 @@ __rcu_slabs_ensure(void)
 	    xtc_atomic_load_ptr(&__rcu_retired_slab, xtc_mo_acquire) != NULL)
 		return;
 	(void)__xtc_mtx_lock(&__rcu_slab_init_lock);
+	__os_alloc_unowned_enter();     /* process-wide caches */
 	if (xtc_atomic_load_ptr(&__rcu_tls_slab, xtc_mo_relaxed) == NULL) {
 		xtc_slab_opts_t o = XTC_SLAB_OPTS_INIT;
 		xtc_slab_t *sl = NULL;
@@ -775,6 +776,7 @@ __rcu_slabs_ensure(void)
 			xtc_atomic_store_ptr(&__rcu_retired_slab, sl,
 			    xtc_mo_release);
 	}
+	__os_alloc_unowned_leave();
 	(void)__xtc_mtx_unlock(&__rcu_slab_init_lock);
 }
 

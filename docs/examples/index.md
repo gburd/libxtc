@@ -175,6 +175,31 @@ receive mark, a correlated fan-out, waiting for room in a full mailbox, a
 contained crash whose socket, lock, and memory the recovery registry
 releases, and a masked session stopped with `xtc_exit_pid_deadline`.
 
+## Storage and memory (25--28)
+
+[25_pageio]({{ '/examples/pageio/' | relative_url }}) is the I/O layer
+under a buffer pool: a direct-I/O page file, a write-behind queue
+(`xtc_iosched`), scans whose read depth an `xtc_dio_sched` tuner sizes,
+one vectored read into scattered frames, and a backup image written
+through `xtc_bdev`.
+[26_spool]({{ '/examples/spool/' | relative_url }}) is a durable spool in
+the maildir layout: deliveries that survive a crash (write, sync, rename,
+sync the directory), a consumer that wakes on an `xtc_fs_watch`, and the
+`XTC_FS_NOFOLLOW` checks that keep a planted symlink out, all with the
+`xtc_aio` namespace calls so only the fiber waits.
+[27_tenants]({{ '/examples/tenants/' | relative_url }}) keeps every byte
+of a multi-tenant service accounted for: a memory context per request
+under a per-tenant `xtc_res` budget, a session table of slab offsets, a
+shared rollup in an arena group discarded wholesale when a worker
+wedges, API keys behind a memory-protection key, and the allocation
+auditor checking every request process for leaks.
+[28_inventory]({{ '/examples/inventory/' | relative_url }}) gives each
+kind of data in a small store the concurrency control that fits it: a
+lock manager for stock transactions (all-or-none requests, an upgrade
+under a deadline, a detected deadlock and its retry, a failed client
+cleaned up), left-right locks for prices, a lightweight lock for the
+counters, and two RCU domains that reclaim independently.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --

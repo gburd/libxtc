@@ -26,6 +26,63 @@ to work around this can drop the workaround.  `xtc_svr_call`,
 simulator-only 25 ms grace for a reply or acknowledgement overtaken by
 a DOWN.
 
+## FIXED (main, 2.1.14): a lock released before an aborted waiter ran was granted to it, and lost
+
+A lock-manager waiter that is aborted (a deadlock victim of
+`xtc_lockmgr_check_deadlocks`, or a locker passed to
+`xtc_lockmgr_failchk` or `xtc_lock_release_all` while it waits) is only
+marked; it leaves the queue when its own fiber or thread runs.  If the
+lock was released before then, the release granted the lock to the
+aborted entry.  That grant was counted nowhere, the victim returned
+`XTC_E_DEADLK` and unlinked the entry from the waiting list it was no
+longer on, and the lock stayed held by nobody: every later request got
+`XTC_E_AGAIN` (or waited forever) on a free lock, and
+`xtc_lockmgr_n_held` went to -1 after the victim's
+`xtc_lock_release_all`.  An aborted entry also held a new request back
+while it sat in the queue, so a no-wait request for the free lock was
+refused.  Found by `examples/28_inventory`, whose two transfers deadlock
+on one loop.
+
+A release now skips an aborted waiter, a new request is not held back by
+one, and the waiters behind it are promoted when it leaves the queue.
+`test_lockmgr` (`/m13/lockmgr/aborted_waiter_not_granted`) covers both.
+
+## FIXED (main): the allocation auditor charged a process for the library's own caches
+
+`xtc_alloc_audit_proc_leaks` attributes each live allocation to the
+process that was current when it was made.  The library grows its own
+tables and caches on whatever fiber happens to be running, so a process
+that freed everything of its own was still reported holding memory after
+it was reaped: the first process to sleep grew the loop's timer heap
+(128 bytes), a process that spawned 300 children was charged their task
+structures (300 allocations, 57,600 bytes) and the process table's
+growth, and the first process to send was charged the message caches
+(13,544 bytes in `examples/27_tenants`).  A leak check over a real
+program failed for no leak.
+
+Those allocations are now the library's: a thread-local bracket around
+each site makes the auditor record them under the none pid.  What a
+process owns and must free (a received message, its memory contexts) is
+still charged to it.  xtc_alloc_audit(3) lists both.  `test_alloc_audit`
+(`/m9/alloc_audit/library_caches_unowned`) covers it.
+
+## FIXED (main): a process-local slab offset named another object once the cache grew
+
+`xtc_slab_offset` in the default process-local mode numbered a chunk by
+its place in the cache's chunk list, and `xtc_slab_resolve` walked the
+list to that place.  A new chunk goes to the front of the list and a
+reap unlinks empty ones, so after the cache grew by one chunk, or
+reaped one, an offset taken earlier resolved to a slot in a different
+chunk: another object, or memory no longer in the cache.  Nothing
+reported it.  Shared-memory mode, whose offsets are region-relative,
+was not affected.
+
+A chunk now carries an id fixed when it is made, and the offset is the
+id times the chunk size plus the slot's place in the chunk, so it names
+its object for the object's life.  Both calls now hold the cache lock
+for their walk, which they did not before.  `test_slab`
+(`/m11/slab/offset_stable_across_growth`) covers it.
+
 ## CHANGED (2.8): the library's own messages are never refused for a full mailbox
 
 A mailbox's `mailbox_cap` now refuses only the application's own

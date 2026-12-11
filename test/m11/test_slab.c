@@ -607,6 +607,49 @@ test_shm_offset_resolve_single_process(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A process-local offset names its object for the life of the object:
+ * the cache growing by new chunks, or reaping an empty one, must not
+ * make an offset taken earlier resolve to a different object.
+ */
+static MunitResult
+test_offset_stable_across_growth(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	xtc_slab_t *s;
+	void *first, *objs[200];
+	xtc_slab_off_t off;
+	int i;
+	(void)p; (void)d;
+
+	opts.name = "offgrow"; opts.obj_size = 256; opts.chunk_size = 4096;
+	opts.flags = XTC_SLAB_NO_MAGAZINE;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
+	first = xtc_slab_alloc(s);
+	munit_assert_not_null(first);
+	off = xtc_slab_offset(s, first);
+	munit_assert_int64(off, !=, XTC_SLAB_OFF_NONE);
+	munit_assert_ptr_equal(xtc_slab_resolve(s, off), first);
+
+	/* Grow the cache by many chunks. */
+	for (i = 0; i < 200; i++) {
+		objs[i] = xtc_slab_alloc(s);
+		munit_assert_not_null(objs[i]);
+	}
+	munit_assert_ptr_equal(xtc_slab_resolve(s, off), first);
+
+	/* Empty every chunk but the first object's, and reap them. */
+	for (i = 0; i < 200; i++)
+		xtc_slab_free(s, objs[i]);
+	(void)xtc_slab_reap(s);
+	munit_assert_ptr_equal(xtc_slab_resolve(s, off), first);
+	munit_assert_int64(xtc_slab_offset(s, first), ==, off);
+
+	xtc_slab_free(s, first);
+	xtc_slab_destroy(s);
+	return MUNIT_OK;
+}
+
 /* ----- Concurrent alloc/free across threads ------------------- */
 
 #define TC_THREADS 4
@@ -1173,6 +1216,7 @@ static MunitTest tests[] = {
 	{ "/redzone_alignment", test_redzone_alignment, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/audit",            test_audit,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shm_offset_single_process", test_shm_offset_resolve_single_process, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/offset_stable_across_growth", test_offset_stable_across_growth, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shm_reclaim_single_process", test_shm_reclaim_single_process, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent",       test_concurrent,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_cross_thread", test_stats_cross_thread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
