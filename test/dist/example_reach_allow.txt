@@ -40,6 +40,7 @@ xtc_chan_mpsc_close deprecated xtc_chan_mpsc_shutdown
 xtc_dispatch_handle_free deprecated xtc_dispatch_detach
 xtc_exec_fini deprecated xtc_exec_destroy
 xtc_exec_init deprecated xtc_exec_create
+xtc_exit_pid_deadline deprecated xtc_exit_pid_timeout
 xtc_future_new_pair deprecated xtc_future_create
 xtc_gate_close deprecated xtc_gate_shutdown
 xtc_hll_fini deprecated xtc_hll_destroy
