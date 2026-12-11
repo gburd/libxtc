@@ -353,12 +353,71 @@ test_pg_wake(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * What the wake does NOT do: end a member's xtc_recv.  xtc_proc_wake's
+ * contract has xtc_recv absorb a wake (its condition is the mailbox,
+ * re-checked under the lock that parks it), so a member parked in
+ * xtc_recv stays parked to its timeout.  Through 2.7 xtc_pg.h and
+ * xtc_pg(3) said the recv returned; nothing tested it.
+ */
+static xtc_reg_t *g_pgr_reg;
+static int g_pgr_rc, g_pgr_woken;
+static int64_t g_pgr_ns;
+
+static void
+pgr_member(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	int64_t t0;
+
+	(void)arg;
+	(void)xtc_pg_subscribe(g_pgr_reg, "g", xtc_self());
+	t0 = xtc_clock_mono();
+	g_pgr_rc = xtc_recv(&m, &n, 300LL * 1000 * 1000);
+	g_pgr_ns = xtc_clock_mono() - t0;
+	if (g_pgr_rc == XTC_OK)
+		xtc_free(m);
+}
+
+static void
+pgr_waker(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(50LL * 1000 * 1000);   /* the member is parked */
+	g_pgr_woken = xtc_pg_wake(g_pgr_reg, "g");
+}
+
+static MunitResult
+test_pg_wake_recv(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	(void)p; (void)d;
+
+	g_pgr_rc = 1;
+	g_pgr_woken = -1;
+	munit_assert_int(xtc_reg_create(&g_pgr_reg), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, pgr_member, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, pgr_waker, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(g_pgr_woken, ==, 1);
+	munit_assert_int(g_pgr_rc, ==, XTC_E_AGAIN);
+	munit_assert_int64(g_pgr_ns, >=, 250LL * 1000 * 1000);
+	xtc_reg_destroy(g_pgr_reg);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/membership", test_pg_membership, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/broadcast",  test_pg_broadcast,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_owned", test_pg_send_owned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/count",      test_pg_count,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wake",       test_pg_wake,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wake_recv",  test_pg_wake_recv,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m10.6/pg", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

@@ -54,6 +54,17 @@ shuts the socket's send side and the child's reader thread sees the
 end.  `test_xproc` (`/m10.10/xproc/link_linker_dies`) covers both
 exits.  2.1 has no `xtc_xproc_link`.
 
+## FIXED (main, 2.1.14): `xtc_pg_wake` was documented to end a member's `xtc_recv`
+
+xtc_pg(3) and `xtc_pg.h` said `xtc_pg_wake` makes each member's
+current or next `xtc_recv` or `xtc_proc_wait_fd` return.  Only
+`xtc_proc_wait_fd` does: `xtc_pg_wake` is an `xtc_proc_wake` per
+member, and `xtc_recv` absorbs a wake and keeps waiting, as
+`xtc_proc_wake`'s own contract says.  A member that waited for the
+nudge in `xtc_recv` waited to its timeout.  The behaviour is unchanged
+and the two documents now say a member that must see the wake parks in
+`xtc_proc_wait_fd`.  `test_pg` (`/m10.6/pg/wake_recv`) pins it.
+
 ## CHANGED (2.8): per-pair message order is a contract, and the simulator keeps it
 
 Messages from one sender to one receiver arrive in the order sent, and

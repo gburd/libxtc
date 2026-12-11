@@ -105,10 +105,17 @@ wakes every current member with no message
 an
 .Fn xtc_proc_wake
 per member, so each one's next or current
-.Fn xtc_recv
-or
 .Fn xtc_proc_wait_fd
-returns and re-checks its own condition.  Use it for a
+returns and re-checks its own condition.
+An
+.Fn xtc_recv
+absorbs the wake and keeps waiting
+.Pq see Xr xtc_proc 3 ,
+so a member that must see it parks in
+.Fn xtc_proc_wait_fd ,
+not
+.Fn xtc_recv .
+Use it for a
 .Dq something changed, look again
 nudge that would otherwise cost a payload-free
 .Fn xtc_pg_send :

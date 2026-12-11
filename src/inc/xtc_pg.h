@@ -85,8 +85,10 @@ XTC_API int xtc_pg_send_owned(xtc_reg_t *reg, const char *group,
                               void *buf, size_t size);
 
 /* Wake every current member of `group` (2.5) with no message: an
- * xtc_proc_wake per member, so each one's next (or current) xtc_recv or
- * xtc_proc_wait_fd returns and re-checks its own condition.  For a
+ * xtc_proc_wake per member, so each one's next (or current)
+ * xtc_proc_wait_fd returns and re-checks its own condition.  An xtc_recv
+ * absorbs the wake and keeps waiting (see xtc_proc_wake), so a member
+ * that must see it parks in xtc_proc_wait_fd, not xtc_recv.  For a
  * "something changed, look again" nudge that would otherwise cost a
  * payload-free xtc_pg_send: a copy and a mailbox entry per member per
  * event, and a message kind that carries nothing.
