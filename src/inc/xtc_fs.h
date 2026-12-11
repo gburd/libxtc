@@ -177,6 +177,31 @@ XTC_API void xtc_fs_dio_free(void *p);
  */
 XTC_API int xtc_fs_set_direct(int fd, int on);
 
+/* xtc_fs_fadvise's advice (2.9). */
+#define XTC_FS_ADVICE_NORMAL     0
+#define XTC_FS_ADVICE_SEQUENTIAL 1
+#define XTC_FS_ADVICE_RANDOM     2
+#define XTC_FS_ADVICE_WILLNEED   3
+#define XTC_FS_ADVICE_DONTNEED   4
+
+/* ---- access-pattern advice (2.9) ----
+ *
+ * Tell the kernel how [off, off + len) of fd will be read (len 0: to the
+ * end of the file), posix_fadvise(2): XTC_FS_ADVICE_SEQUENTIAL widens
+ * read-ahead for a front-to-back scan, RANDOM turns it off, WILLNEED
+ * starts reading the range into the page cache, DONTNEED drops its
+ * clean pages, NORMAL undoes the others.  Advice only: no byte a read
+ * returns changes, and WILLNEED and DONTNEED queue their work and return
+ * without waiting for it.  Returns XTC_OK; XTC_E_INVAL for a negative fd,
+ * off or len, or an unknown advice; XTC_E_NOSYS where the platform has no
+ * posix_fadvise (macOS, Windows); XTC_E_SYS(errno) when the kernel
+ * refuses (ESPIPE for a pipe).  Under the simulator it validates and does
+ * nothing, so the host's page cache stays out of a seeded run.
+ *
+ * @context ANY
+ */
+XTC_API int xtc_fs_fadvise(int fd, int64_t off, int64_t len, int advice);
+
 /* ---- namespace operations ----
  *
  * @context THREAD

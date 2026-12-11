@@ -89,6 +89,7 @@ int xtc_fs_dio_alloc __P((int, size_t, void **));
 int xtc_fs_dir_next __P((xtc_fs_dir_t *, const char **));
 int xtc_fs_dir_open __P((const char *, xtc_fs_dir_t **));
 int xtc_fs_exists __P((const char *));
+int xtc_fs_fadvise __P((int, int64_t, int64_t, int));
 int xtc_fs_fdatasync __P((int));
 int xtc_fs_fsize __P((int, int64_t *));
 int xtc_fs_fstat __P((int, xtc_fs_stat_t *));

@@ -11,6 +11,8 @@
 .Nm xtc_aio_pwritev ,
 .Nm xtc_aio_fsync ,
 .Nm xtc_aio_fdatasync ,
+.Nm xtc_aio_fallocate ,
+.Nm xtc_aio_sync_range ,
 .Nm xtc_aio_open ,
 .Nm xtc_aio_stat ,
 .Nm xtc_aio_rename ,
@@ -34,6 +36,10 @@
 .Fn xtc_aio_fsync "int fd"
 .Ft int
 .Fn xtc_aio_fdatasync "int fd"
+.Ft int
+.Fn xtc_aio_fallocate "int fd" "int64_t off" "int64_t len" "unsigned mode"
+.Ft int
+.Fn xtc_aio_sync_range "int fd" "int64_t off" "int64_t len" "unsigned flags"
 .Ft int
 .Fn xtc_aio_open "const char *path" "uint32_t flags"
 .Ft int
@@ -184,6 +190,98 @@ On macOS, which has no
 the data-only call falls back to
 .Fn fsync .
 None of them moves the file's seek pointer.
+.Ss Space and write-back
+.Fn xtc_aio_fallocate
+and
+.Fn xtc_aio_sync_range
+(2.9) park the calling fiber while a
+.Xr xtc_blocking 3
+pool thread makes the call; off a loop and under the simulator they run
+inline.
+io_uring has opcodes for both, but the kernel runs them on an io-wq
+worker thread, so a native submit would trade one hand-off for another.
+Each returns 0 or
+.Dv XTC_E_SYS Ns Pq errno ;
+.Dv XTC_E_SYS Ns Pq Er EINVAL
+before anything runs for a negative
+.Fa fd ,
+.Fa off
+or
+.Fa len ,
+a zero
+.Fa len
+to
+.Fn xtc_aio_fallocate ,
+or an unknown bit; and
+.Dv XTC_E_NOSYS
+where the platform has no such call.
+.Pp
+.Fn xtc_aio_fallocate
+gives the range
+.Bq Fa off , Fa off No + Fa len
+of
+.Fa fd
+blocks.
+.Fa mode
+0 allocates them and moves the file's size past them without writing
+anything, so a later write lands in allocated space: a store that grows
+its file ahead of its writes takes the file system's block allocation
+off the write path.
+.Dv XTC_AIO_FALLOC_KEEP_SIZE
+allocates without moving the size.
+.Dv XTC_AIO_FALLOC_PUNCH_HOLE
+gives the range's blocks back to the file system and keeps the size;
+the range then reads as zeros.
+Linux has all three
+.Pq Xr fallocate 2 .
+FreeBSD, NetBSD, illumos and AIX take mode 0 as
+.Xr posix_fallocate 3
+(a file system that cannot preallocate, such as ZFS, refuses it with
+.Er EINVAL )
+and answer
+.Dv XTC_E_NOSYS
+to the other modes; macOS, OpenBSD and Windows answer
+.Dv XTC_E_NOSYS
+to every mode.
+A file system without the mode answers
+.Dv XTC_E_SYS Ns Pq Er EOPNOTSUPP .
+The allocation is not durable by itself: the new size and blocks reach
+the device with the next
+.Fn xtc_aio_fsync .
+Under the simulator a seeded disk-full
+.Pq Fn xtc_sim_io_enospc_enable
+fails mode 0 and
+.Dv XTC_AIO_FALLOC_KEEP_SIZE
+with
+.Dv XTC_E_SYS Ns Pq Er ENOSPC ,
+as it fails a write.
+.Pp
+.Fn xtc_aio_sync_range
+starts write-back of the dirty pages of the range
+.Pq Fa len No 0: to the end of the file
+and returns without waiting for it;
+.Dv XTC_AIO_RANGE_WAIT
+also waits until that write-back is done.
+It paces a large write: left to the kernel, hundreds of megabytes of
+dirty pages are written back in one burst, and a log's own syncs queue
+behind it.
+It does
+.Em not
+make the range durable, since it writes no metadata and empties no
+device cache: a caller still needs
+.Fn xtc_aio_fdatasync .
+Linux only
+.Pq Xr sync_file_range 2 ;
+elsewhere
+.Dv XTC_E_NOSYS .
+Under the simulator it validates and does nothing, because the crash
+models count only syncs.
+.Pp
+Advice on how a file will be read is
+.Xr xtc_fs_fadvise 3 ,
+which makes no wait and so is not an
+.Nm xtc_aio
+call.
 .Ss Batched positioned reads
 .Fn xtc_aio_preadn
 issues
@@ -556,6 +654,7 @@ CONVENTIONS):
 parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_aio_dir_read ,
+.Fn xtc_aio_fallocate ,
 .Fn xtc_aio_fdatasync ,
 .Fn xtc_aio_fsync ,
 .Fn xtc_aio_open ,
@@ -566,6 +665,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_pwritev ,
 .Fn xtc_aio_rename ,
 .Fn xtc_aio_stat ,
+.Fn xtc_aio_sync_range ,
 .Fn xtc_aio_unlink
 .El
 .\" context:end
@@ -658,6 +758,10 @@ returns became close-on-exec, as
 explains.
 In 2.7 io_uring started sending large cached reads to io-wq when its
 ring is busy.
+.Fn xtc_aio_fallocate
+and
+.Fn xtc_aio_sync_range
+appeared in 2.9.
 .Sh AUTHORS
 The
 .Nm xtc

@@ -270,7 +270,8 @@ its size and alignment, and libabigail reports no change from 2.7
 (status 0, one change filtered out as harmless).
 
 2.8 to 2.9 adds functions in the `XTC_2.9` node: `xtc_fs_set_direct`,
-and the open flag `XTC_FS_DSYNC` (0x200), a new bit no older library
+`xtc_fs_fadvise`, `xtc_aio_fallocate`, and `xtc_aio_sync_range`, and
+the open flag `XTC_FS_DSYNC` (0x200), a new bit no older library
 gives a meaning (an older library ignores it and opens a descriptor
 whose writes are not durable on return).
 
@@ -292,7 +293,9 @@ and whose later nodes name the functions each minor release added
 `xtc_metrics_set_scale`; `XTC_2.7`: `xtc_sim_io_sector_crash_enable` and
 `xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_err_is_timeout`,
 `xtc_exit_pid_timeout`, `xtc_proc_loop`, `xtc_send_owned_dtor`, and
-`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_fs_set_direct`).  A consumer linked
+`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_aio_fallocate`,
+`xtc_aio_sync_range`, `xtc_fs_fadvise`, and `xtc_fs_set_direct`).  A
+consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.

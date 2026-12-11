@@ -16,6 +16,13 @@
  *	XTC_E_NOSYS and the op is offloaded to the blocking pool instead.
  */
 
+/* glibc declares fallocate() and sync_file_range() only under
+ * _GNU_SOURCE, which must precede every system header (os_file.c does the
+ * same for O_DIRECT). */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "xtc_int.h"
 #include "xtc_aio.h"
 #include "aio_int.h"     /* __xtc_aio_force_offload; __xtc_aio_done_get */
@@ -42,6 +49,11 @@
 #  include <stdlib.h>
 #  include <stdint.h>
 extern int __xtc_dio_is_direct(int fd);
+#endif
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__sun) || defined(_AIX)
+#  include <fcntl.h>       /* fallocate, sync_file_range, posix_fallocate */
+#  define AIO_HAVE_POSIX_FALLOCATE 1
 #endif
 #if defined(_WIN32)
 #  include <stdio.h>       /* SEEK_SET */
@@ -494,6 +506,96 @@ int
 xtc_aio_fdatasync(int fd)
 {
 	return aio_do(XTC_AIO_FDATASYNC, fd, NULL, 0, 0);
+}
+
+/*
+ * xtc_aio_fallocate and xtc_aio_sync_range: one call each, made on the
+ * blocking pool.  io_uring has IORING_OP_FALLOCATE and SYNC_FILE_RANGE,
+ * but the kernel runs both on an io-wq worker, so the native op would
+ * trade the pool's hand-off for io-wq's and add a ring op no other
+ * backend has.
+ */
+struct aio_space { int fd; int op; unsigned bits; int64_t off, len; };
+#define AIO_SPACE_FALLOC 0
+#define AIO_SPACE_RANGE  1
+
+static int
+aio_space_fn(void *arg)
+{
+	struct aio_space *j = arg;
+#if defined(__linux__)
+	int mode = 0;
+	unsigned fl = SYNC_FILE_RANGE_WRITE;
+
+	if (j->op == AIO_SPACE_RANGE) {
+		if ((j->bits & XTC_AIO_RANGE_WAIT) != 0)
+			fl = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE |
+			    SYNC_FILE_RANGE_WAIT_AFTER;
+		return sync_file_range(j->fd, (off_t)j->off, (off_t)j->len,
+		    fl) == 0 ? 0 : -errno;   /* XTC_BLOCKING_OK: on the pool */
+	}
+	if ((j->bits & XTC_AIO_FALLOC_KEEP_SIZE) != 0)
+		mode |= FALLOC_FL_KEEP_SIZE;
+	if ((j->bits & XTC_AIO_FALLOC_PUNCH_HOLE) != 0)
+		mode |= FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
+	return fallocate(j->fd, mode, (off_t)j->off, (off_t)j->len) == 0 ?
+	    0 : -errno;                      /* XTC_BLOCKING_OK: on the pool */
+#elif defined(AIO_HAVE_POSIX_FALLOCATE)
+	if (j->op == AIO_SPACE_RANGE || j->bits != 0)
+		return -ENOSYS;
+	/* posix_fallocate returns the error number; it sets no errno. */
+	return -posix_fallocate(j->fd, (off_t)j->off, (off_t)j->len);
+#else
+	(void)j;
+	return -ENOSYS;
+#endif
+}
+
+/* Validate, then run the call on the pool (inline off a loop and under
+ * the simulator, as xtc_blocking_run runs it). */
+static int
+aio_space(struct aio_space *j)
+{
+	int rc = 0;
+
+	if (j->fd < 0 || j->off < 0 || j->len < 0 ||
+	    (j->op == AIO_SPACE_FALLOC && (j->len == 0 || (j->bits &
+	    ~(XTC_AIO_FALLOC_KEEP_SIZE | XTC_AIO_FALLOC_PUNCH_HOLE)) != 0)) ||
+	    (j->op == AIO_SPACE_RANGE && (j->bits & ~XTC_AIO_RANGE_WAIT) != 0))
+		return XTC_E_SYS(EINVAL);
+	if (__xtc_sim_active()) {
+		/* The crash models count syncs, not write-back, and the host's
+		 * allocation is not part of a seeded run: a hole reads back as
+		 * zeros either way.  A seeded disk-full refuses an allocation
+		 * as it refuses a write. */
+		if (j->op == AIO_SPACE_RANGE)
+			return 0;
+		if ((j->bits & XTC_AIO_FALLOC_PUNCH_HOLE) == 0 &&
+		    __xtc_sim_io_enospc())
+			return XTC_E_SYS(ENOSPC);
+	}
+	aio_blk_refused(xtc_blocking_run(aio_space_fn, j, &rc), &rc);
+	if (rc == -ENOSYS)
+		return XTC_E_NOSYS;
+	return aio_result(rc);
+}
+
+/* PUBLIC: int xtc_aio_fallocate __P((int, int64_t, int64_t, unsigned)); */
+int
+xtc_aio_fallocate(int fd, int64_t off, int64_t len, unsigned mode)
+{
+	struct aio_space j = { fd, AIO_SPACE_FALLOC, mode, off, len };
+
+	return aio_space(&j);
+}
+
+/* PUBLIC: int xtc_aio_sync_range __P((int, int64_t, int64_t, unsigned)); */
+int
+xtc_aio_sync_range(int fd, int64_t off, int64_t len, unsigned flags)
+{
+	struct aio_space j = { fd, AIO_SPACE_RANGE, flags, off, len };
+
+	return aio_space(&j);
 }
 
 #if !defined(_WIN32)

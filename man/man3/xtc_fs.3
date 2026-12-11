@@ -31,6 +31,7 @@
 .Nm xtc_fs_dio_alloc ,
 .Nm xtc_fs_dio_free ,
 .Nm xtc_fs_set_direct ,
+.Nm xtc_fs_fadvise ,
 .Nm xtc_fs_watch_open ,
 .Nm xtc_fs_watch_wait ,
 .Nm xtc_fs_watch_close
@@ -92,6 +93,8 @@
 .Fn xtc_fs_dio_free "void *p"
 .Ft int
 .Fn xtc_fs_set_direct "int fd" "int on"
+.Ft int
+.Fn xtc_fs_fadvise "int fd" "int64_t off" "int64_t len" "int advice"
 .Ft int
 .Fn xtc_fs_watch_open "const char *path" "xtc_fs_watch_t **out"
 .Ft int
@@ -534,6 +537,48 @@ and with the
 writes; under the simulator the crash models take each write through
 such a descriptor as an fdatasync of its file's written range, so a
 crash keeps it.
+.Ss Access-pattern advice
+.Fn xtc_fs_fadvise
+(2.9) tells the kernel how the range
+.Bq Fa off , Fa off No + Fa len
+of
+.Fa fd
+will be read
+.Pq Fa len No 0: to the end of the file ,
+through
+.Xr posix_fadvise 2 .
+.Fa advice
+is one of
+.Dv XTC_FS_ADVICE_SEQUENTIAL ,
+which widens read-ahead for a front-to-back scan (on Linux it doubles
+the descriptor's window, so the next reads are under way while the
+caller works on the bytes it has);
+.Dv XTC_FS_ADVICE_RANDOM ,
+which turns read-ahead off;
+.Dv XTC_FS_ADVICE_WILLNEED ,
+which starts reading the range into the page cache;
+.Dv XTC_FS_ADVICE_DONTNEED ,
+which drops the range's clean pages; and
+.Dv XTC_FS_ADVICE_NORMAL ,
+which undoes the others.
+It is advice: no byte a read returns changes, and the two that queue
+work return without waiting for it, which is why it is safe on a fiber.
+.Dv XTC_E_INVAL
+for a negative
+.Fa fd ,
+.Fa off
+or
+.Fa len
+or an unknown
+.Fa advice ;
+.Dv XTC_E_NOSYS
+on macOS and Windows, which have no
+.Fn posix_fadvise ;
+.Dv XTC_E_SYS Ns Pq errno
+when the kernel refuses
+.Pq Er ESPIPE No for a pipe .
+Under the simulator it validates and does nothing, so the host's page
+cache stays out of a seeded run.
 .Ss Directory change watch
 .Fn xtc_fs_watch_open
 (2.4) watches the directory
@@ -665,6 +710,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_fs_dio_align ,
 .Fn xtc_fs_dio_alloc ,
 .Fn xtc_fs_dio_free ,
+.Fn xtc_fs_fadvise ,
 .Fn xtc_fs_set_direct ,
 .Fn xtc_fs_tmpdir
 .It Dv THREAD
@@ -739,9 +785,10 @@ A program that relied on a child inheriting one of them must now clear
 itself after the open, or the child's reads of the descriptor fail with
 .Er EBADF .
 .Pp
-.Dv XTC_FS_DSYNC
-and
+.Dv XTC_FS_DSYNC ,
 .Fn xtc_fs_set_direct
+and
+.Fn xtc_fs_fadvise
 appeared in 2.9.
 .Sh AUTHORS
 .An The XTC Project

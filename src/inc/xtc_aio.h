@@ -92,6 +92,58 @@ XTC_API int xtc_aio_fsync(int fd);       /* full sync: data + metadata */
 /* @context FIBER */
 XTC_API int xtc_aio_fdatasync(int fd);   /* data only (the page/WAL flush hot path) */
 
+/* xtc_aio_fallocate's mode and xtc_aio_sync_range's flags (2.9). */
+#define XTC_AIO_FALLOC_KEEP_SIZE  0x1u
+#define XTC_AIO_FALLOC_PUNCH_HOLE 0x2u
+#define XTC_AIO_RANGE_WAIT        0x1u
+
+/*
+ * PUBLIC: int xtc_aio_fallocate __P((int, int64_t, int64_t, unsigned));
+ * PUBLIC: int xtc_aio_sync_range __P((int, int64_t, int64_t, unsigned));
+ *
+ * SPACE AND WRITE-BACK (2.9).  Both park the calling fiber while a
+ * blocking-pool thread makes the call (io_uring runs either on a worker
+ * thread too, so a native submit would save no hand-off); off a loop and
+ * under the simulator they run inline.  Each returns 0 or
+ * XTC_E_SYS(errno), as xtc_aio_fsync does; XTC_E_SYS(EINVAL) for a
+ * negative fd, off or len, a zero len to xtc_aio_fallocate, or an unknown
+ * mode or flag bit, before anything runs; XTC_E_NOSYS where the platform
+ * has no such call.
+ *
+ * xtc_aio_fallocate gives [off, off + len) of fd blocks.  mode 0
+ * allocates them and moves the size past them, writing nothing: a later
+ * write lands in allocated space, and a store that grows ahead stops
+ * paying the file system's block allocation on its write path.
+ * XTC_AIO_FALLOC_KEEP_SIZE allocates without moving the size.
+ * XTC_AIO_FALLOC_PUNCH_HOLE gives the range's blocks back to the file
+ * system and keeps the size; the range then reads as zeros.  Linux has
+ * all three (fallocate(2)); FreeBSD, NetBSD, illumos and AIX take mode 0
+ * as posix_fallocate, which fails with EINVAL on a file system that
+ * cannot preallocate (ZFS), and answer XTC_E_NOSYS to the others; macOS,
+ * OpenBSD and Windows answer XTC_E_NOSYS to every mode.  Not
+ * durable by itself: the new size and blocks reach the device with the
+ * next xtc_aio_fsync.  A file system without the mode answers
+ * XTC_E_SYS(EOPNOTSUPP).  Under the simulator a seeded disk-full
+ * (xtc_sim_io_enospc_enable) fails mode 0 and KEEP_SIZE with
+ * XTC_E_SYS(ENOSPC), as it fails a write.
+ *
+ * xtc_aio_sync_range starts write-back of the dirty pages of
+ * [off, off + len) (len 0: to the end of the file) and returns without
+ * waiting for it; XTC_AIO_RANGE_WAIT also waits until that write-back
+ * is done.  It is a pacing tool: a large write that the kernel would
+ * otherwise write back in one burst, behind which a log's own syncs
+ * queue, is written back as it goes.  It does NOT make the range
+ * durable: it writes no metadata and empties no device cache, so a
+ * caller still needs xtc_aio_fdatasync for durability.  Linux only
+ * (sync_file_range(2)); elsewhere XTC_E_NOSYS.  Under the simulator it
+ * validates and does nothing, since the crash models count only syncs.
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_aio_fallocate(int fd, int64_t off, int64_t len, unsigned mode);
+XTC_API int xtc_aio_sync_range(int fd, int64_t off, int64_t len,
+    unsigned flags);
+
 /*
  * BATCHED POSITIONED READS (2.5).  One request: a read of len bytes into
  * buf at file offset off, with the result left in res.  Size-first, as

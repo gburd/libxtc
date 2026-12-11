@@ -50,6 +50,7 @@
  * PUBLIC: int xtc_fs_dio_alloc __P((int, size_t, void **));
  * PUBLIC: void xtc_fs_dio_free __P((void *));
  * PUBLIC: int xtc_fs_set_direct __P((int, int));
+ * PUBLIC: int xtc_fs_fadvise __P((int, int64_t, int64_t, int));
  * PUBLIC: int xtc_fs_stat __P((const char *, xtc_fs_stat_t *));
  * PUBLIC: int xtc_fs_lstat __P((const char *, xtc_fs_stat_t *));
  * PUBLIC: int xtc_fs_fstat __P((int, xtc_fs_stat_t *));
@@ -825,6 +826,15 @@ xtc_fs_dio_alloc(int fd, size_t size, void **out)
 }
 
 void xtc_fs_dio_free(void *p) { __os_aligned_free(p); }
+
+int
+xtc_fs_fadvise(int fd, int64_t off, int64_t len, int advice)
+{
+	if (fd < 0 || off < 0 || len < 0 || advice < XTC_FS_ADVICE_NORMAL ||
+	    advice > XTC_FS_ADVICE_DONTNEED)
+		return XTC_E_INVAL;
+	return XTC_E_NOSYS;
+}
 
 /* FILE_FLAG_NO_BUFFERING is fixed when CreateFile opens the handle. */
 int
@@ -1685,6 +1695,29 @@ xtc_fs_set_direct(int fd, int on)
 		__xtc_dio_register(fd);
 #endif
 	return XTC_OK;
+}
+
+int
+xtc_fs_fadvise(int fd, int64_t off, int64_t len, int advice)
+{
+#if defined(POSIX_FADV_NORMAL)
+	static const int adv[] = { POSIX_FADV_NORMAL, POSIX_FADV_SEQUENTIAL,
+	    POSIX_FADV_RANDOM, POSIX_FADV_WILLNEED, POSIX_FADV_DONTNEED };
+	int rc;
+#endif
+
+	if (fd < 0 || off < 0 || len < 0 || advice < XTC_FS_ADVICE_NORMAL ||
+	    advice > XTC_FS_ADVICE_DONTNEED)
+		return XTC_E_INVAL;
+#if defined(POSIX_FADV_NORMAL)
+	if (__xtc_sim_active())
+		return XTC_OK;
+	/* posix_fadvise returns the error number; it does not set errno. */
+	rc = posix_fadvise(fd, (off_t)off, (off_t)len, adv[advice]);
+	return rc == 0 ? XTC_OK : XTC_E_SYS(rc);
+#else
+	return XTC_E_NOSYS;
+#endif
 }
 
 #endif /* _WIN32 vs POSIX */

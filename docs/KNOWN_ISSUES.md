@@ -19,7 +19,11 @@ per-file and sector crash models keep such a write as if an fdatasync
 had followed it (`test_sim_sector_crash`: DSYNC; plant 253).
 `xtc_fs_set_direct(fd, on)` switches direct mode on an open descriptor
 (`test_dio` `/m1/dio/set_direct`; `XTC_E_NOSYS` where the file system
-has no direct I/O, and on Windows).
+has no direct I/O, and on Windows).  `xtc_aio_fallocate` (allocate,
+allocate past the size, punch a hole) and `xtc_aio_sync_range` (start,
+or start and wait for, a range's write-back) park the fiber on the
+blocking pool, and `xtc_fs_fadvise` passes read-pattern advice
+(`test_aio` `/aio/space`, `/aio/space_offload`, `/aio/fadvise`).
 
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
