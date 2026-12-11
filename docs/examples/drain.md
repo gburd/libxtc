@@ -52,10 +52,10 @@ a plain thread.  On the loop, the shutdown:
 2. tells the acceptor to stop, which admits the two requests already
    waiting, and the gate refuses them;
 3. drains with a grace period (`xtc_gate_drain(gate, 250 ms)`);
-4. when the drain times out with a report still rendering, reads
-   `xtc_gate_count`, fires the abort source, and drains again.  The report
-   checks its token before each page, sees the abort, and answers with a
-   partial result and the reason.
+4. when the drain times out (`xtc_err_is_timeout`) with a report still
+   rendering, reads `xtc_gate_count`, fires the abort source, and drains
+   again.  The report checks its token before each page, sees the abort,
+   and answers with a partial result and the reason.
 
 The operator keeps a hard limit on the whole shutdown; past it,
 `xtc_dispatch_cancel` cancels the dispatched work, and its future resolves
