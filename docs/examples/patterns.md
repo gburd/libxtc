@@ -45,7 +45,7 @@ each step comes with the step that undoes it, and when a step fails,
 `xtc_saga_run` runs the undo of every step that completed, newest first,
 then returns the failing step's error code.
 
-The backend takes two connections and six orders are in flight, so the
+The backend takes two connections and seven orders are in flight, so the
 orders check connections out of an `xtc_pool`.  A checkout with every
 connection busy parks the order's fiber, not the loop's thread, until a
 connection comes back: the pool is also the limit on concurrent work.
@@ -55,9 +55,16 @@ connection comes back: the pool is also the limit on concurrent work.
 The steps take one `void *`.  The backend client and the trace helper get
 the connection and the request's trace id from the order proc's
 dictionary (`xtc_pdict_get("conn", ...)`) rather than through every
-signature.  Thread-local storage would be wrong for this: all six orders
+signature.  Thread-local storage would be wrong for this: all seven orders
 share the loop's one thread and interleave at every round trip.  The
 dictionary is per process.
+
+An undo can fail too: the seventh order's refund is refused because the
+card was closed after the charge.  `xtc_saga_run` still runs the undos
+further back (the stock goes back), then returns `XTC_E_INTERNAL` instead
+of the step's code; `xtc_saga_compensate_failed` reports it and
+`xtc_saga_last_error` keeps the failing step's own code, so the order is
+reported for reconciliation by hand with both reasons.
 
 What the saga does not give you: isolation.  Between `reserve` and a
 failed `charge`, another order can see the reserved stock.  For a checkout

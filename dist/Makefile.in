@@ -1337,7 +1337,7 @@ examples: 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_brea
 # (The TLS doc snippet, docs/_includes/snippets/14_tls_echo.c, is gated by
 # test/docs/test_doc_snippets.sh like every other snippet; that gate links
 # the build's XTC_TLS_LIBS.)
-check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl check-ex-msg check-ex-store
+check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl check-ex-msg check-ex-store check-ex-net
 	@rm -f check-skips-examples.txt; \
 	for t in 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo \
 	          10_circuit_breaker 'usdt_convoy convoy' 'usdt_convoy fixed' \
@@ -1528,6 +1528,65 @@ check-ex-store: $(EX_STORE)
 clean: clean-ex-store
 clean-ex-store:
 	$(RM) $(EX_STORE) $(EX_STORE:%=%.out)
+
+# p174 ex-net examples
+# examples/29_tlsfront, 30_sandbox (sandbox, ocrd), 31_discod and 32_relay:
+# TLS tenants and resumption, untrusted work in child processes, a
+# discovery daemon (UDP, UNIX credentials, the registry, process groups),
+# and a relay on raw xtc_io.  Built into ex-net/ in this build directory
+# and run from there (29 and 30 make files in the current directory and
+# remove them; 31 makes its socket there).  Every one must exit 0 (each
+# exits non-zero when one of its own checks fails).  On Linux, where the
+# outputs were recorded, stdout is also diffed against the example's
+# recorded output; elsewhere the credential and keepalive lines of 31
+# differ by platform, so only the exit status is checked.  A program
+# that prints "skipped: ..." (29 with no TLS or no openssl command) says
+# so in the log.  Then the --help lint.  POSIX only.
+EXNET_SRC = $(srcdir)/../examples
+EXNET_BINS = ex-net/tlsfront ex-net/sandbox ex-net/ocrd ex-net/discod \
+	     ex-net/relay
+ex-net/tlsfront: $(EXNET_SRC)/29_tlsfront/tlsfront.c $(STATIC_LIB)
+	@mkdir -p ex-net
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EXNET_SRC)/29_tlsfront/tlsfront.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+ex-net/sandbox: $(EXNET_SRC)/30_sandbox/sandbox.c $(STATIC_LIB)
+	@mkdir -p ex-net
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EXNET_SRC)/30_sandbox/sandbox.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+ex-net/ocrd: $(EXNET_SRC)/30_sandbox/ocrd.c $(STATIC_LIB)
+	@mkdir -p ex-net
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EXNET_SRC)/30_sandbox/ocrd.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+ex-net/discod: $(EXNET_SRC)/31_discod/discod.c $(STATIC_LIB)
+	@mkdir -p ex-net
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EXNET_SRC)/31_discod/discod.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+ex-net/relay: $(EXNET_SRC)/32_relay/relay.c $(STATIC_LIB)
+	@mkdir -p ex-net
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EXNET_SRC)/32_relay/relay.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+.PHONY: check-ex-net
+check-ex-net: $(EXNET_BINS)
+	@for e in 29_tlsfront/tlsfront:expected 30_sandbox/sandbox:expected \
+	          30_sandbox/ocrd:ocrd-expected 31_discod/discod:expected \
+	          32_relay/relay:expected; do \
+		d=$${e%%/*}; r=$${e#*/}; b=$${r%%:*}; w=$${r#*:}; \
+		printf 'running example: %s/%s\n' "$$d" "$$b"; \
+		( cd ex-net && ./$$b >$$b.out 2>$$b.err ) || \
+		    { echo "  [examples] FAIL: $$d/$$b exited non-zero"; \
+		      cat ex-net/$$b.out ex-net/$$b.err; exit 1; }; \
+		if head -n 1 ex-net/$$b.out | grep -q '^skipped:'; then \
+			echo "  [examples] SKIP: $$d/$$b: `head -n 1 ex-net/$$b.out`"; \
+		elif [ "`uname -s`" = Linux ]; then \
+			diff -u $(EXNET_SRC)/$$d/$$w.txt ex-net/$$b.out || \
+			    { echo "  [examples] FAIL: $$d/$$b output differs" \
+			      "from examples/$$d/$$w.txt"; exit 1; }; \
+		fi; \
+		$(RM) ex-net/$$b.out ex-net/$$b.err; \
+	done; \
+	sh $(srcdir)/../examples/check_help.sh $(EXNET_BINS) || exit 1; \
+	echo "  [examples] OK: 29_tlsfront 30_sandbox 31_discod 32_relay"
 
 # Without the examples submodule (configure says so): skip, and say what.
 .PHONY: check-examples-skip
@@ -3009,7 +3068,7 @@ clean:
 	$(RM) soak_mem_bound continuous_batching bench_continuous_batching bench_batch_mt mandel hetero usdt_convoy
 	$(RM) 17_checkout 18_clickstream 19_edgeacl 17_checkout.out 18_clickstream.out 19_edgeacl.out
 	$(RM) 20_jobq 20_jobq_dst 20_jobq_dst.out
-	$(RM) -r jobq-sim l2book
+	$(RM) -r jobq-sim l2book ex-net
 	$(RM) $(FUZZ_BINS)
 	$(RM) $(SHARED_LIB_REAL) $(SHARED_LIB_SONAME) $(SHARED_LIB_LINKNAME)
 	$(RM) libxtc.exp libxtc.mapfile libxtc.syms xtc_probes.o xtc_probes_dtrace.h
