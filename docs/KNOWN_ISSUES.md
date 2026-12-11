@@ -54,7 +54,7 @@ shuts the socket's send side and the child's reader thread sees the
 end.  `test_xproc` (`/m10.10/xproc/link_linker_dies`) covers both
 exits.  2.1 has no `xtc_xproc_link`.
 
-## FIXED (main, 2.1.14): `xtc_pg_wake` was documented to end a member's `xtc_recv`
+## FIXED (main): `xtc_pg_wake` was documented to end a member's `xtc_recv`
 
 xtc_pg(3) and `xtc_pg.h` said `xtc_pg_wake` makes each member's
 current or next `xtc_recv` or `xtc_proc_wait_fd` return.  Only
@@ -120,7 +120,7 @@ A release now skips an aborted waiter, a new request is not held back by
 one, and the waiters behind it are promoted when it leaves the queue.
 `test_lockmgr` (`/m13/lockmgr/aborted_waiter_not_granted`) covers both.
 
-## FIXED (main): the allocation auditor charged a process for the library's own caches
+## FIXED (main, 2.1.14): the allocation auditor charged a process for the library's own caches
 
 `xtc_alloc_audit_proc_leaks` attributes each live allocation to the
 process that was current when it was made.  The library grows its own
@@ -139,7 +139,7 @@ process owns and must free (a received message, its memory contexts) is
 still charged to it.  xtc_alloc_audit(3) lists both.  `test_alloc_audit`
 (`/m9/alloc_audit/library_caches_unowned`) covers it.
 
-## FIXED (main): a process-local slab offset named another object once the cache grew
+## FIXED (main, 2.1.14): a process-local slab offset named another object once the cache grew
 
 `xtc_slab_offset` in the default process-local mode numbered a chunk by
 its place in the cache's chunk list, and `xtc_slab_resolve` walked the
@@ -252,7 +252,7 @@ acquire allocates its list, so `xtc_lwlock_acquire` and
 taking the lock.  `test_lwlock` covers it (`/m13/lwlock/fiber_holder`,
 `/fiber_track`, `/fiber_migrate`).
 
-## FIXED (main): a staged `xtc_tnt` I/O op in flight at the stop leaked its argument block
+## FIXED (main, 2.1.14): a staged `xtc_tnt` I/O op in flight at the stop leaked its argument block
 
 A staged I/O op (`xtc_tnt_submit_recv`, `xtc_tnt_io_send`,
 `xtc_tnt_io_send_owned`, `xtc_tnt_submit_close`) runs in a courier
@@ -336,7 +336,7 @@ first request it gets).  `test_app` (`/m10.5/app/shutdown_full_mailbox`),
 `test_sup` (`/m10/sup/nested_drain`), and the DST tier
 `test_sim_sup_child` (planted bug 240) cover it.
 
-## FIXED (main): `xtc_unlink` left the other end of the link
+## FIXED (main, 2.1.14): `xtc_unlink` left the other end of the link
 
 A link is two entries, one in each proc, and `xtc_link` and
 `xtc_proc_spawn_link` add both.  `xtc_unlink` removed only the caller's.
@@ -353,7 +353,7 @@ the peer's loop).  An EXIT already queued for the caller stays queued.
 `test_proc` covers it (`/m8/proc/link_semantics`, cases d), and
 `test_proc_link_race` unlinks across loops while the peer exits.
 
-## FIXED (main): a finished task's park woke the next task spawned on the loop
+## FIXED (main, 2.1.14): a finished task's park woke the next task spawned on the loop
 
 A plain task (`xtc_task_spawn`) that parked with `xtc_task_park_on_timer`
 or `xtc_task_park_on_fd`, was run early by an `xtc_waker_wake` (a channel
