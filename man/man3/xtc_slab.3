@@ -142,6 +142,10 @@ The library reads no further than
 .Dv XTC_E_INVAL
 when it does not cover
 .Fa obj_size .
+.Fa opts->align
+(0 for the default, 64) must be a power of two, or the call returns
+.Dv XTC_E_INVAL ;
+a value below 8 is raised to 8, because a free slot holds pointers.
 .Fn xtc_slab_stat
 writes at most
 .Fa out->size

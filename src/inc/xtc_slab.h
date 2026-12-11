@@ -135,7 +135,7 @@ typedef struct xtc_slab_opts {
 	size_t                 size;          /* sizeof(xtc_slab_opts_t) */
 	const char            *name;          /* required, for stats/diag */
 	size_t                 obj_size;      /* required */
-	size_t                 align;          /* default cache-line, 64 */
+	size_t                 align;          /* power of 2, >= 8; default 64 */
 	size_t                 chunk_size;     /* mmap unit; default 64 KiB */
 	int                    magazine_size;  /* per-loop cache; default 16 */
 	xtc_slab_ctor_fn       ctor;            /* optional */
