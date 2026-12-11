@@ -74,6 +74,9 @@ __net_io_chunk(size_t remaining)
 #  include <signal.h>     /* xtc_net_close: kTLS SIGPIPE bracket */
 #  include <time.h>
 #  include <unistd.h>
+#  if defined(__FreeBSD__) || defined(__APPLE__)
+#    include <sys/ucred.h> /* struct xucred: LOCAL_PEERCRED */
+#  endif
 #endif
 
 #ifndef SO_REUSEPORT
@@ -659,10 +662,12 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	return XTC_OK;
 }
 
-/* Credential passing: send/recv helper.  Linux uses SCM_CREDENTIALS;
- * BSD/macOS use LOCAL_PEERCRED via getsockopt -- simpler.  We expose a
- * unified API: send routes plain bytes; recv extracts uid/gid from
- * the peer at the time of receipt. */
+/*
+ * Credential passing.  send_creds is a plain send: the receiver asks the
+ * kernel who holds the other end of the connection (SO_PEERCRED on
+ * Linux, LOCAL_PEERCRED on FreeBSD and macOS), which names the process
+ * that connected, as of the connect.
+ */
 
 int
 xtc_net_unix_send_creds(int fd, const void *buf, size_t buflen)
@@ -673,6 +678,50 @@ xtc_net_unix_send_creds(int fd, const void *buf, size_t buflen)
 	return XTC_OK;
 }
 
+/*
+ * __net_peer_creds --
+ *	The uid and gid of fd's UNIX peer into *out_uid and *out_gid (each
+ *	may be NULL), or an error with both left alone: XTC_E_INTERNAL when
+ *	the kernel refuses or fd has no UNIX peer it can name (a UDP or TCP
+ *	socket, an unconnected one), XTC_E_NOSYS where the platform has no
+ *	way to ask.
+ */
+static int
+__net_peer_creds(int fd, uint32_t *out_uid, uint32_t *out_gid)
+{
+#if defined(__linux__) && defined(SO_PEERCRED)
+	struct ucred uc;
+	socklen_t ulen = sizeof uc;
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &uc, &ulen) != 0)
+		return XTC_E_INTERNAL;
+	/* Linux answers for any socket; one with no UNIX peer reads as -1. */
+	if (ulen != sizeof uc || uc.uid == (uid_t)-1)
+		return XTC_E_INTERNAL;
+	if (out_uid) *out_uid = (uint32_t)uc.uid;
+	if (out_gid) *out_gid = (uint32_t)uc.gid;
+	return XTC_OK;
+#elif defined(LOCAL_PEERCRED) && (defined(__FreeBSD__) || defined(__APPLE__))
+	struct xucred uc;
+	socklen_t ulen = sizeof uc;
+
+	if (getsockopt(fd, 0, LOCAL_PEERCRED, &uc, &ulen) != 0)
+		return XTC_E_INTERNAL;
+	/*
+	 * Level 0 is also IPPROTO_IP, and on an IP socket the same option
+	 * number reads IP_OPTIONS: zero bytes and success.
+	 */
+	if (ulen != sizeof uc || uc.cr_version != XUCRED_VERSION)
+		return XTC_E_INTERNAL;
+	if (out_uid) *out_uid = (uint32_t)uc.cr_uid;
+	if (out_gid) *out_gid = (uint32_t)uc.cr_groups[0];
+	return XTC_OK;
+#else
+	(void)fd; (void)out_uid; (void)out_gid;
+	return XTC_E_NOSYS;
+#endif
+}
+
 int
 xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
                         uint32_t *out_uid, uint32_t *out_gid,
@@ -680,39 +729,16 @@ xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
 {
 	ssize_t n;
 	if (out_n == NULL) return XTC_E_INVAL;
+	/* Never 0 on a failure: 0 is root, and a caller may test for it. */
+	if (out_uid) *out_uid = UINT32_MAX;
+	if (out_gid) *out_gid = UINT32_MAX;
 	n = recv(fd, buf, buflen, 0);
 	if (n < 0) {
 		if (errno == EAGAIN || errno == EWOULDBLOCK) return XTC_E_AGAIN;
 		return XTC_E_INTERNAL;
 	}
 	*out_n = (size_t)n;
-
-#if defined(__linux__) && defined(SO_PEERCRED)
-	{
-		struct ucred uc;
-		socklen_t ulen = sizeof uc;
-		if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &uc, &ulen) == 0) {
-			if (out_uid) *out_uid = (uint32_t)uc.uid;
-			if (out_gid) *out_gid = (uint32_t)uc.gid;
-			return XTC_OK;
-		}
-	}
-#elif defined(LOCAL_PEERCRED) && defined(__BSD_VISIBLE)
-	/* FreeBSD/macOS path; struct xucred lives in <sys/ucred.h>. */
-#  include <sys/ucred.h>
-	{
-		struct xucred uc;
-		socklen_t ulen = sizeof uc;
-		if (getsockopt(fd, 0, LOCAL_PEERCRED, &uc, &ulen) == 0) {
-			if (out_uid) *out_uid = (uint32_t)uc.cr_uid;
-			if (out_gid) *out_gid = (uint32_t)uc.cr_groups[0];
-			return XTC_OK;
-		}
-	}
-#endif
-	if (out_uid) *out_uid = 0;
-	if (out_gid) *out_gid = 0;
-	return XTC_OK;
+	return __net_peer_creds(fd, out_uid, out_gid);
 }
 #else /* _WIN32 -- AF_UNIX is supported on Windows 10 (build 17063+) */
 /*
@@ -721,9 +747,9 @@ xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
  *   - the socket path is a filesystem path that bind(2) refuses to
  *     reuse, so we DeleteFileA it first (the POSIX unlink analogue);
  *   - WSA must be initialised (WSA_INIT_ONCE);
- *   - Windows AF_UNIX carries NO peer credentials -- there is no
- *     SO_PEERCRED/LOCAL_PEERCRED analogue -- so recv_creds returns the
- *     received bytes with uid/gid reported as 0.
+ *   - Windows AF_UNIX carries NO peer credentials (there is no
+ *     SO_PEERCRED/LOCAL_PEERCRED analogue), so recv_creds returns the
+ *     received bytes and XTC_E_NOSYS.
  *
  * COMPILED-NOT-RUNTIME-VERIFIED: cross-compiles with mingw-w64 against
  * <afunix.h>; not yet exercised on a Windows host.
@@ -800,6 +826,9 @@ xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
 {
 	int n;
 	if (out_n == NULL) return XTC_E_INVAL;
+	/* Never 0 on a failure: 0 is root, and a caller may test for it. */
+	if (out_uid) *out_uid = UINT32_MAX;
+	if (out_gid) *out_gid = UINT32_MAX;
 	n = recv((SOCKET)fd, (char *)buf, (int)buflen, 0);
 	if (n < 0) {
 		int we = WSAGetLastError();
@@ -808,9 +837,7 @@ xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
 	}
 	*out_n = (size_t)n;
 	/* No peer-credential mechanism on Windows AF_UNIX. */
-	if (out_uid) *out_uid = 0;
-	if (out_gid) *out_gid = 0;
-	return XTC_OK;
+	return XTC_E_NOSYS;
 }
 #endif
 

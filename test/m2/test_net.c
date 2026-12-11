@@ -249,7 +249,7 @@ static MunitResult
 test_uds_listen_dial(const MunitParameter p[], void *d)
 {
 	char path[64];
-	int listen_fd = -1, client_fd = -1, accept_fd;
+	int listen_fd = -1, client_fd = -1, accept_fd, rc;
 	struct timespec sleep10ms = { 0, 10 * 1000 * 1000 };
 	(void)p; (void)d;
 	snprintf(path, sizeof path, "/tmp/xtc-test-uds.%d", (int)getpid());
@@ -268,19 +268,71 @@ test_uds_listen_dial(const MunitParameter p[], void *d)
 		munit_assert_int(xtc_net_unix_send_creds(client_fd, msg, 5),
 		    ==, XTC_OK);
 		(void)nanosleep(&sleep10ms, NULL);
-		munit_assert_int(xtc_net_unix_recv_creds(accept_fd, rxbuf, 64,
-		    &uid, &gid, &got), ==, XTC_OK);
+		rc = xtc_net_unix_recv_creds(accept_fd, rxbuf, 64, &uid, &gid,
+		    &got);
 		munit_assert_size(got, ==, 5);
 		munit_assert_int(memcmp(rxbuf, "hello", 5), ==, 0);
-		/* uid should match our own (Linux/BSD only); on stub
-		 * platforms it's 0 -- both are acceptable. */
-		(void)uid; (void)gid;
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__)
+		munit_assert_int(rc, ==, XTC_OK);
+		munit_assert_uint32(uid, ==, (uint32_t)geteuid());
+		munit_assert_uint32(gid, ==, (uint32_t)getegid());
+#else
+		/* No peer-credential mechanism here: the bytes, no sender. */
+		munit_assert_int(rc, ==, XTC_E_NOSYS);
+		munit_assert_uint32(uid, ==, UINT32_MAX);
+		munit_assert_uint32(gid, ==, UINT32_MAX);
+#endif
 	}
 
 	xtc_net_close(accept_fd);
 	xtc_net_close(client_fd);
 	xtc_net_close(listen_fd);
 	(void)unlink(path);
+	return MUNIT_OK;
+}
+
+/*
+ * A socket with no UNIX peer has no sender to name: the call hands back
+ * the bytes and fails, and the ids it reports are never 0 (root).  A UDP
+ * socket receives fine, and the kernel has no peer credentials for it.
+ */
+static MunitResult
+test_uds_creds_fail_closed(const MunitParameter p[], void *d)
+{
+	int srv = -1, cli = -1, rc, tries;
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof sa;
+	struct timespec sleep1ms = { 0, 1000 * 1000 };
+	uint32_t uid = 0, gid = 0;
+	size_t got = 0;
+	char rxbuf[16] = {0};
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_net_udp_socket(XTC_NET_INET, "127.0.0.1", 0,
+	    &srv), ==, XTC_OK);
+	munit_assert_int(xtc_net_udp_socket(XTC_NET_INET, NULL, 0, &cli),
+	    ==, XTC_OK);
+	munit_assert_int(getsockname(srv, (struct sockaddr *)&sa, &salen),
+	    ==, 0);
+	munit_assert_int(xtc_net_udp_sendto(cli, "hi", 2, "127.0.0.1",
+	    ntohs(sa.sin_port)), ==, XTC_OK);
+
+	for (tries = 0; tries < 1000; tries++) {
+		rc = xtc_net_unix_recv_creds(srv, rxbuf, sizeof rxbuf, &uid,
+		    &gid, &got);
+		if (rc != XTC_E_AGAIN)
+			break;
+		(void)nanosleep(&sleep1ms, NULL);
+	}
+	munit_assert_int(rc, !=, XTC_OK);
+	munit_assert_int(rc, !=, XTC_E_AGAIN);
+	munit_assert_size(got, ==, 2);
+	munit_assert_int(memcmp(rxbuf, "hi", 2), ==, 0);
+	munit_assert_uint32(uid, ==, UINT32_MAX);
+	munit_assert_uint32(gid, ==, UINT32_MAX);
+
+	xtc_net_close(cli);
+	xtc_net_close(srv);
 	return MUNIT_OK;
 }
 #endif
@@ -308,6 +360,7 @@ static MunitTest tests[] = {
 	{ "/tcp_knobs",       test_tcp_knobs,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/uds_listen_dial", test_uds_listen_dial, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/uds_creds_fail_closed", test_uds_creds_fail_closed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/setnonblock",     test_setnonblock,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(__linux__)
