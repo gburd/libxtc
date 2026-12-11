@@ -1564,12 +1564,16 @@ xtc_dns_resolve_deadline(const char *hostname, int port,
 	    &res)) != XTC_OK)
 		return rc;
 	out_addr[0] = '\0';
+	/* getaddrinfo's ai_addr points at a sockaddr of ai_family, which
+	 * libc allocated for that type: the cast is aligned. */
 	if (res->ai_family == AF_INET) {
-		struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
+		struct sockaddr_in *sa =
+		    (struct sockaddr_in *)(void *)res->ai_addr;
 		(void)inet_ntop(AF_INET, &sa->sin_addr, out_addr,
 		    (socklen_t)out_addr_size);
 	} else if (res->ai_family == AF_INET6) {
-		struct sockaddr_in6 *sa = (struct sockaddr_in6 *)res->ai_addr;
+		struct sockaddr_in6 *sa =
+		    (struct sockaddr_in6 *)(void *)res->ai_addr;
 		(void)inet_ntop(AF_INET6, &sa->sin6_addr, out_addr,
 		    (socklen_t)out_addr_size);
 	}

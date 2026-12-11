@@ -37,7 +37,9 @@ struct mctx_chunk {
 
 #define CHUNK_HDR_SIZE   (sizeof(struct mctx_chunk))
 #define CHUNK_TO_PTR(c)  ((void *)((char *)(c) + CHUNK_HDR_SIZE))
-#define PTR_TO_CHUNK(p)  ((struct mctx_chunk *)((char *)(p) - CHUNK_HDR_SIZE))
+/* p came from CHUNK_TO_PTR, so p - CHUNK_HDR_SIZE is the malloc'd chunk. */
+#define PTR_TO_CHUNK(p)  \
+	((struct mctx_chunk *)(void *)((char *)(p) - CHUNK_HDR_SIZE))
 
 struct cleanup_entry {
 	xtc_mctx_cleanup_fn fn;
