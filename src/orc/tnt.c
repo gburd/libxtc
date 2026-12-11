@@ -194,6 +194,10 @@ typedef struct xtc_tnt_shard {
 	uint32_t           comp_head;     /* consumer */
 	uint32_t           comp_tail;     /* producer */
 	pthread_mutex_t    comp_lock;
+	/* Couriers' args (staged I/O in flight): a courier parked on its fd
+	 * when the runtime stops is freed with the loop, not its arg or its
+	 * io_send_owned buffer.  Guarded by comp_lock. */
+	struct xtc_tnt_courier_arg *couriers;
 
 	/* Self-wake pipe.  Couriers / cross-shard sends write a byte to
 	 * wake the parked shard fiber.  Under deterministic simulation the
@@ -548,8 +552,10 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 
 /* ---- I/O commit (spawn couriers) ---------------------------------- */
 
-/* Courier argument: heap-allocated, owned by the courier. */
+/* Courier argument: heap-allocated, owned by the courier while it runs,
+ * and on shard->couriers until then so a stopped runtime frees it. */
 typedef struct xtc_tnt_courier_arg {
+	struct xtc_tnt_courier_arg *prev, *next; /* on shard->couriers */
 	xtc_tnt_shard_t  *shard;
 	xtc_tnt_handle_t  target;
 	uint16_t      kind;
@@ -558,6 +564,33 @@ typedef struct xtc_tnt_courier_arg {
 	size_t        send_len;
 	void         *owned;         /* io_send_owned buffer: freed at post */
 } xtc_tnt_courier_arg_t;
+
+static void
+courier_link(xtc_tnt_courier_arg_t *ca)
+{
+	xtc_tnt_shard_t *sh = ca->shard;
+	(void)__xtc_mtx_lock(&sh->comp_lock);
+	ca->prev = NULL;
+	ca->next = sh->couriers;
+	if (sh->couriers != NULL)
+		sh->couriers->prev = ca;
+	sh->couriers = ca;
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
+}
+
+static void
+courier_unlink(xtc_tnt_courier_arg_t *ca)
+{
+	xtc_tnt_shard_t *sh = ca->shard;
+	(void)__xtc_mtx_lock(&sh->comp_lock);
+	if (ca->prev != NULL)
+		ca->prev->next = ca->next;
+	else
+		sh->couriers = ca->next;
+	if (ca->next != NULL)
+		ca->next->prev = ca->prev;
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
+}
 
 /* Commit a single staged op by spawning a courier. */
 static void
@@ -582,8 +615,10 @@ xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target, xtc_tnt_stag
 	ca->owned = s->owned;
 
 	popts.name = "tnt-io";
+	courier_link(ca);
 	if (xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts, &pid)
 	    != XTC_OK) {
+		courier_unlink(ca);
 		if (ca->owned != NULL)
 			__os_free(ca->owned);
 		__os_free(ca);
@@ -696,6 +731,7 @@ post:
 		__os_free(ca->owned);              /* io_send_owned: sent */
 	(void)comp_push(sh, &c);
 	shard_wake(sh);
+	courier_unlink(ca);
 	__os_free(ca);
 }
 
@@ -1598,6 +1634,16 @@ shard_destroy(xtc_tnt_shard_t *sh)
 		xtc_tnt_envelope_t *e = sh->env_free;
 		sh->env_free = e->next;
 		__os_free(e);
+	}
+
+	/* Couriers parked on their fds when it stopped: their fibers went
+	 * with the loop, their args did not. */
+	while (sh->couriers != NULL) {
+		xtc_tnt_courier_arg_t *ca = sh->couriers;
+		sh->couriers = ca->next;
+		if (ca->owned != NULL)
+			__os_free(ca->owned);
+		__os_free(ca);
 	}
 
 	/* Drain pending external spawn requests. */

@@ -138,6 +138,7 @@ plain_tests = [
   ['m12/tail_dial9',                        'm12/test_tail_dial9.c'],
   ['tnt/tnt',                               'tnt/test_tnt.c'],
   ['tnt/tnt_zcopy',                         'tnt/test_tnt_zcopy.c'],
+  ['tnt/tnt_courier_stop',                  'tnt/test_tnt_courier_stop.c'],
 ]
 foreach spec : plain_tests
   tname = spec[0]

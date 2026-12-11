@@ -6,6 +6,21 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): a staged `xtc_tnt` I/O op in flight at the stop leaked its argument block
+
+A staged I/O op (`xtc_tnt_submit_recv`, `xtc_tnt_io_send`,
+`xtc_tnt_io_send_owned`, `xtc_tnt_submit_close`) runs in a courier
+fiber that parks on the fd with a 48-byte argument block, and with the
+buffer of an `xtc_tnt_io_send_owned`.  A runtime stopped while a courier
+waited (`xtc_tnt_stop` with a recv outstanding, the normal state of a
+server's connection) freed the fiber with its loop and leaked the block
+and the buffer.  LeakSanitizer reported it on main for an example's
+self-test.  The shard now keeps its couriers' blocks on a list and frees
+what is left when it is destroyed.  `test_tnt_courier_stop` stops with a
+recv in flight; it failed under LeakSanitizer before.  A timer still
+armed by `xtc_tnt_register_timer` at the stop leaks its argument block
+the same way on 2.1; that one is fixed on main only.
+
 ## FIXED (2.1.14): the allocation auditor charged a process for the library's own caches
 
 `xtc_alloc_audit_proc_leaks` attributes each live allocation to the
