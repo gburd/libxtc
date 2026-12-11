@@ -46,6 +46,10 @@ test_sim_sched_policy  1          1   d1365d9: pre-fix defer_ready gap10 exceede
 # All three were verified BOTH ways: each offset reproduces exactly its
 # named seed and FAILS on the pre-fix build (TORN_TRIES 32), and passes
 # on the fixed one.
+# Offset 98181 (seed 14998742168391147006) stopped failing at 32 once
+# later simulator changes moved its draws, so it guarded nothing; 165702
+# replaces it, from a 300k-seed sweep at TORN_TRIES 32 (2026-12-11): it
+# fails there 3 of 3 and passes at 128 3 of 3.
 #
 # c6871ae -- torn-verifier retry budget was too small for the injected
 # fault rate: corruption is injected on the READ path as well as the
@@ -54,7 +58,7 @@ test_sim_sched_policy  1          1   d1365d9: pre-fix defer_ready gap10 exceede
 # per 100k seeds (measured: exactly 3, these three).  Harness, not a
 # libxtc durability defect.  Budget is now 128.
 test_sim_swarm          51692      1   c6871ae torn-verifier budget: seed 571488401344257137 EXHAUSTED 32 retries
-test_sim_swarm          98181      1   c6871ae torn-verifier budget: seed 14998742168391147006 EXHAUSTED 32 retries
+test_sim_swarm          165702     1   c6871ae torn-verifier budget: seed 1587117716777565395 EXHAUSTED 32 retries
 test_sim_swarm          98794      1   c6871ae torn-verifier budget: seed 12320922477591755847 EXHAUSTED 32 retries
 #
 # ==== known-good smoke seeds ====
