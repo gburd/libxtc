@@ -113,13 +113,30 @@ if [ ! -f "$LIB" ] || ! command -v nm >/dev/null 2>&1; then
 	echo "  [umbrella] SKIP: no libxtc.a or no nm (the include lists match)"
 	exit 0
 fi
+# Comments are stripped with awk, not GNU sed (macOS's sed has no \+),
+# and nm's output is read from its last two fields, which BSD and GNU nm
+# both print as "<type> <name>" for a defined symbol.
 for h in xtc_base.h $(cat "$work/stable"); do
-	sed -e ':a' -e 's,/\*[^*]*\*\+\([^/*][^*]*\*\+\)*/, ,g' \
-	    -e '/\/\*/{N;ba' -e '}' "$INC/$h"
+	awk '{
+		line = $0; out = ""
+		while (line != "") {
+			if (inc) {
+				i = index(line, "*/")
+				if (i == 0) { line = ""; break }
+				line = substr(line, i + 2); inc = 0
+			} else {
+				i = index(line, "/*")
+				if (i == 0) { out = out line; line = ""; break }
+				out = out substr(line, 1, i - 1) " "
+				line = substr(line, i + 2); inc = 1
+			}
+		}
+		print out
+	}' "$INC/$h"
 done | grep -oE '(^|[^A-Za-z0-9_])xtc_[A-Za-z0-9_]+[[:space:]]*[(]' |
     sed -E 's/^[^x]*//; s/[[:space:]]*[(]$//' | sort -u > "$work/declared"
 nm -g "$LIB" 2>/dev/null |
-    awk '$2 == "T" { n = $3; sub(/^_/, "", n); if (n ~ /^xtc_/) print n }' |
+    awk 'NF >= 2 && $(NF - 1) == "T" { n = $NF; sub(/^_/, "", n); if (n ~ /^xtc_/) print n }' |
     sort -u > "$work/defined"
 comm -12 "$work/declared" "$work/defined" > "$work/funcs"
 nfuncs=$(wc -l < "$work/funcs" | tr -d ' ')
