@@ -1,3 +1,36 @@
+libxtc (2.1.14-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: thirteen fixes, one a security
+    fix.  ABI-compatible with 2.0.0 and 2.1.0 to 2.1.13 (abidiff against
+    2.1.13: no change; the same exported symbols; SONAME libxtc.so.2).
+  * Security: xtc_net_unix_recv_creds returned XTC_OK with uid and gid 0
+    (root) when it could not name the sender (a descriptor with no UNIX
+    peer, a failed getsockopt, a platform with no peer credentials).  It
+    now fails closed, XTC_E_NOSYS or XTC_E_INTERNAL, with uid and gid
+    UINT32_MAX; the bytes are still received.
+  * lwlock: the held-list was per thread, so on one loop a fiber saw,
+    and could release, another fiber's hold (a non-holder's release
+    dropped an exclusive hold), and a migrated holder leaked its lock.
+    It is now the fiber's.  A fiber's first xtc_lwlock_acquire or
+    xtc_lwlock_acquire_cond can return XTC_E_NOMEM (the lock is not
+    taken).
+  * lockmgr: a release granted the lock to an aborted waiter (a deadlock
+    victim, a failchk'd locker) that had not run, and the lock was lost.
+  * xtc_unlink removed only the caller's end, so the peer's exit still
+    reached the caller.
+  * A coroutine's xtc_blocking_run ran fn on the loop thread; the net
+    frame calls, xtc_exit_pid_deadline, the arena-group reap, the app
+    drain, xtc_fsm_join and xtc_osproc_wait blocked a coroutine's loop
+    or spun off a fiber.  A plain task woken early left its park armed,
+    which then woke the next task to reuse the struct.
+  * An svr reply, xtc_app_shutdown's drain request, and xproc frames to
+    a child's root were dropped at a full mailbox.
+  * A process-local slab offset named another object once the cache
+    grew; the allocation auditor charged a process for the library's
+    own caches; tnt leaked a staged I/O op's argument at stop.
+
+ -- Greg Burd <greg@burd.me>  Fri, 11 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.13-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: one fix.  ABI-compatible with

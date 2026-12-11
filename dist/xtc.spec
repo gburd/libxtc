@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.13
+Version:        2.1.14
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,16 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Fri Dec 11 2026 Greg Burd <greg@burd.me> - 2.1.14-1
+  Thirteen fixes.  Security: xtc_net_unix_recv_creds reported an
+  unknown sender as uid 0 with XTC_OK; it now fails closed.  The lwlock
+  held-list belongs to the fiber, so a fiber can no longer release
+  another fiber's hold (a fiber's first acquire may now return
+  XTC_E_NOMEM).  Also: a lock-manager release lost to an aborted waiter,
+  xtc_unlink left the other end, coroutine waits that blocked the loop,
+  a stale task park, library messages dropped at a full mailbox, slab
+  offsets, the allocation auditor, and a tnt leak at stop.
+
 * Mon Dec 07 2026 Greg Burd <greg@burd.me> - 2.1.13-1
   sqlxtc example: a failed fsync of the log's directory after a
   checkpoint fail-stops the log instead of losing the commits that
