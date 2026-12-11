@@ -3315,6 +3315,7 @@ struct m2_st {
 	xtc_loop_t *loop;
 	int child_reason;    /* reason the linked child exits with */
 	int trap;            /* parent traps exits */
+	int unlink;          /* parent unlinks the child before it exits */
 	int parent_reason;   /* parent's DOWN reason, seen by the observer */
 	int parent_down;
 	int got_e, e_reason; /* parent saw an 'E' (trap) */
@@ -3339,6 +3340,8 @@ m2_parent(void *a)
 #endif
 	munit_assert_int(xtc_proc_spawn_link(s->loop, m2_child, s, NULL, &c),
 	    ==, XTC_OK);
+	if (s->unlink)
+		munit_assert_int(xtc_unlink(c), ==, XTC_OK);
 	if (xtc_recv(&m, &n, 100 * F155_MS) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 		if (n > 0 && *(char *)m == 'E' &&
@@ -3409,6 +3412,18 @@ test_link_semantics(const MunitParameter p[], void *d)
 	munit_assert_int(s.survived, ==, 1);
 	munit_assert_int(s.got_e, ==, 1);
 	munit_assert_int(s.e_reason, ==, 0);
+	/* (d) xtc_unlink removes both ends: the child's abnormal exit then
+	 * neither kills the parent nor, trapping, sends it an 'E'.  Before
+	 * the fix only the caller's end went, and the child's end still
+	 * reached the parent. */
+	memset(&s, 0, sizeof s); s.child_reason = 7; s.unlink = 1;
+	m2_run(&s);
+	munit_assert_int(s.survived, ==, 1);
+	munit_assert_int(s.parent_reason, ==, 0);
+	memset(&s, 0, sizeof s); s.child_reason = 7; s.unlink = 1; s.trap = 1;
+	m2_run(&s);
+	munit_assert_int(s.survived, ==, 1);
+	munit_assert_int(s.got_e, ==, 0);
 	/* off a proc */
 	munit_assert_int(xtc_proc_trap_exit(1), ==, XTC_E_INVAL);
 #endif

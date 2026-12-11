@@ -596,6 +596,10 @@ XTC_API int       xtc_exit_self(int reason);
  * Before 1.55.1 a link never killed anything: every peer received an 'E'
  * message for every exit, normal included.  Code that links and then
  * waits for that 'E' must now call xtc_proc_trap_exit(1) first.
+ *
+ * xtc_unlink removes both ends of the link (through 2.1.13 only the
+ * caller's, so the peer's exit still reached the caller); an 'E' already
+ * queued for the caller stays queued.
  */
 XTC_API int       xtc_link(xtc_pid_t other);
 XTC_API int       xtc_unlink(xtc_pid_t other);

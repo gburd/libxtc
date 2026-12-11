@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): `xtc_unlink` left the other end of the link
+
+A link is two entries, one in each proc, and `xtc_link` and
+`xtc_proc_spawn_link` add both.  `xtc_unlink` removed only the caller's.
+So after a proc unlinked a peer, the peer's exit still reached it: a
+proc that does not trap exits was killed by the peer's abnormal exit,
+and a proc that traps exits got an EXIT message for it.  Found on main
+while writing an example whose listener unlinks a session it is about
+to stop so that only the monitor's DOWN reports it.
+
+`xtc_unlink` now drops both entries, each under its proc's table lock
+(the lock `xtc_link` already took for the peer's list; it now takes it
+for the caller's list too, since a peer's unlink edits that list from
+the peer's loop).  An EXIT already queued for the caller stays queued.
+`test_proc` covers it (`/m8/proc/link_semantics`, cases d), and
+`test_proc_link_race` unlinks across loops while the peer exits.
+
 ## FIXED (2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever
