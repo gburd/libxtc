@@ -696,6 +696,8 @@ int64_t      __xtc_timer_heap_next_deadline(xtc_loop_t *loop);
  */
 void __xtc_timer_loop_fini(xtc_loop_t *loop);
 void __xtc_task_cancel_park_timer(xtc_task_t *self);
+/* Drop a finished task's timer or fd park (task.c). */
+void __xtc_task_drop_parks(xtc_task_t *t);
 /* xtc_task_park_on_timer on an absolute mono deadline (task.c). */
 int  __xtc_task_park_on_timer_at(xtc_task_t *self, int64_t deadline_ns);
 int  __xtc_loop_dispatch_event(xtc_loop_t *loop, xtc_io_event_t *ev);

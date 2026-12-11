@@ -1194,7 +1194,15 @@ decode with
 .Fn xtc_down_decode_ex Pc
 for every linked exit, normal or not.
 .Fn xtc_unlink
-removes the link.
+removes the link, both ends of it: after it returns, neither proc's exit
+kills the other or sends it an
+.Sq EXIT
+message.
+An
+.Sq EXIT
+already in the caller's mailbox stays there.
+Before 2.8 it removed only the caller's end, so the other proc's exit
+still reached the caller.
 .Pp
 .Fn xtc_proc_trap_exit
 sets whether the calling proc traps exits (default off) and returns the

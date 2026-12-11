@@ -143,6 +143,38 @@ every seed twice to prove the replay.  Three planted bugs are each caught
 within seven seeds.  It is the template for testing your own program the
 way libxtc tests itself.
 
+## Messaging and concurrency (21--24)
+
+<!-- p174 ex-msg -->
+[21_logship]({{ '/examples/logship/' | relative_url }}) ships the logs of
+three request handlers to a slow collector with one channel per hop, each
+of a different kind: an mpsc queue to the shipper, an mpmc free list of
+record buffers, a watch for the log level, a broadcast for alerts to a
+pager and a dashboard that is told what it missed, a demand channel whose
+credit paces the shipper, and a oneshot for the final report.  Its README
+says when to choose a channel over a process mailbox.
+
+[22_drain]({{ '/examples/drain/' | relative_url }}) runs a request service
+from start to a clean shutdown: a barrier whose parties are procs and an
+OS thread, a semaphore of database connections, a gate that refuses new
+requests and drains the rest, an abort source that stops long work when
+the grace period runs out, `xtc_launch` for a statement timeout, and
+`xtc_dispatch` to run the shutdown on the loop from an operator thread.
+
+[23_quorum]({{ '/examples/quorum/' | relative_url }}) runs three
+replicas on the loops of an executor and composes every request as a
+future: `when_all` with per-reply timeouts for a write, `when_any` then a
+`then` step for a read with read repair, `map` to decode, and a destroyed
+promise for a replica that refuses.  A compute job shares the loops
+through the yield budget and a scheduling class.
+
+[24_sessions]({{ '/examples/sessions/' | relative_url }}) runs a session
+server's processes from birth to a stuck one: sessions spawned linked to a
+listener that traps exits, request and reply under a monitor with a
+receive mark, a correlated fan-out, waiting for room in a full mailbox, a
+contained crash whose socket, lock, and memory the recovery registry
+releases, and a masked session stopped with `xtc_exit_pid_deadline`.
+
 ## Reading suggestion
 
 Read **01--04** alongside the [Guide]({{ '/guide/' | relative_url }}) --

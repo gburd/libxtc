@@ -1335,7 +1335,7 @@ examples: 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_brea
 # (The TLS doc snippet, docs/_includes/snippets/14_tls_echo.c, is gated by
 # test/docs/test_doc_snippets.sh like every other snippet; that gate links
 # the build's XTC_TLS_LIBS.)
-check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl
+check-examples: check-continuous-batching check-gpu-batching check-hetero-batching check-l2book check-jobq 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo 10_circuit_breaker tnt_echo usdt_convoy 17_checkout 18_clickstream 19_edgeacl check-ex-msg
 	@rm -f check-skips-examples.txt; \
 	for t in 01_hello 02_pingpong 03_supervised_app 04_lockmgr_demo \
 	          10_circuit_breaker 'usdt_convoy convoy' 'usdt_convoy fixed' \
@@ -1435,6 +1435,52 @@ check-jobq: 20_jobq 20_jobq_dst
 
 check-jobq-sweep: 20_jobq_dst
 	./20_jobq_dst $(JOBQ_BASE) $(JOBQ_SEEDS)
+
+# p174 ex-msg examples
+# examples/21-24: messaging and concurrency.  Each prints deterministic
+# output, compared with the example's expected.txt, and answers --help.
+#   21_logship  the six xtc_chan kinds, one per hop of a log shipper
+#   22_drain    a service's start barrier, admission gate, and drain
+#   23_quorum   quorum reads and writes composed with futures on an exec
+#   24_sessions session procs: links, selective receive, a contained crash
+EX_MSG = 21_logship 22_drain 23_quorum 24_sessions
+
+21_logship: $(srcdir)/../examples/21_logship/logship.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/21_logship/logship.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+22_drain: $(srcdir)/../examples/22_drain/drain.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/22_drain/drain.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+23_quorum: $(srcdir)/../examples/23_quorum/quorum.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/23_quorum/quorum.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+24_sessions: $(srcdir)/../examples/24_sessions/sessions.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../examples/24_sessions/sessions.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+.PHONY: check-ex-msg
+check-ex-msg: $(EX_MSG)
+	@for t in $(EX_MSG); do \
+		printf 'running example: %s\n' "$$t"; \
+		./$$t >$$t.out || { echo "  [examples] FAIL: $$t exited non-zero"; cat $$t.out; exit 1; }; \
+		diff -u $(srcdir)/../examples/$$t/expected.txt $$t.out || \
+		    { echo "  [examples] FAIL: $$t output differs from examples/$$t/expected.txt"; exit 1; }; \
+		rm -f $$t.out; \
+	done; \
+	sh $(srcdir)/../examples/check_help.sh $(EX_MSG:%=./%) || exit 1; \
+	echo "  [examples] OK: $(EX_MSG)"
+
+.PHONY: clean-ex-msg
+clean: clean-ex-msg
+clean-ex-msg:
+	$(RM) $(EX_MSG) $(EX_MSG:%=%.out)
 
 # Without the examples submodule (configure says so): skip, and say what.
 .PHONY: check-examples-skip

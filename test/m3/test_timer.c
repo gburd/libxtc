@@ -6,6 +6,7 @@
  */
 
 #include <stdint.h>
+#include <unistd.h>
 
 #include "munit.h"
 #include "xtc.h"
@@ -881,6 +882,102 @@ test_held_handles_counted(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* Tm18: a plain task woken early from a park, by xtc_waker_wake, and then
+ * finished must take its park with it.  Its struct is recycled at DONE,
+ * and the next xtc_task_spawn gets it; the old park still named it, so the
+ * timer's deadline (or the fd's readiness) woke the NEW task, and the loop
+ * did not return until the old deadline.  A finishes, B gets A's struct
+ * and parks on a long timer that the test never lets fire; the old timer
+ * (20 ms) and the old pipe (written at once) must not wake B. */
+#define TM18_OLD_NS  (20 * XTC_NS_PER_MS)
+#define TM18_B_NS    (60 * XTC_NS_PER_SEC)
+static xtc_waker_t g_tm18_aw, g_tm18_bw;
+static int g_tm18_fd[2];
+static int g_tm18_a, g_tm18_b;
+static xtc_task_t *g_tm18_ta, *g_tm18_tb;
+
+static int
+tm18_a(xtc_task_t *self, void *u)
+{
+	int on_fd = *(int *)u;
+
+	if (g_tm18_a++ > 0)
+		return XTC_TASK_DONE;
+	munit_assert_int(xtc_task_waker(self, &g_tm18_aw), ==, XTC_OK);
+	if (on_fd)
+		munit_assert_int(xtc_task_park_on_fd(self, g_tm18_fd[0],
+		    XTC_IO_READABLE), ==, XTC_OK);
+	else
+		munit_assert_int(xtc_task_park_on_timer(self, TM18_OLD_NS), ==,
+		    XTC_OK);
+	return XTC_TASK_PENDING;
+}
+
+static int
+tm18_b(xtc_task_t *self, void *u)
+{
+	(void)u;
+	if (g_tm18_b++ > 0)
+		return XTC_TASK_DONE;
+	munit_assert_int(xtc_task_waker(self, &g_tm18_bw), ==, XTC_OK);
+	munit_assert_int(xtc_task_park_on_timer(self, TM18_B_NS), ==, XTC_OK);
+	return XTC_TASK_PENDING;
+}
+
+static int
+tm18_driver(xtc_task_t *self, void *u)
+{
+	static int step;
+	xtc_loop_t *loop = u;
+	(void)self;
+	switch (step++) {
+	case 0:
+		munit_assert_int(xtc_waker_wake(&g_tm18_aw), ==, XTC_OK);
+		return XTC_TASK_RESCHED;
+	case 1:
+		munit_assert_int(g_tm18_a, ==, 2);       /* A is DONE */
+		munit_assert_int(xtc_task_spawn(loop, tm18_b, NULL,
+		    &g_tm18_tb), ==, XTC_OK);
+		munit_assert_ptr_equal(g_tm18_tb, g_tm18_ta); /* the reuse */
+		munit_assert_int((int)write(g_tm18_fd[1], "x", 1), ==, 1);
+		return XTC_TASK_RESCHED;
+	case 2:
+		/* Sleep past A's old deadline, so a stale timer is due. */
+		munit_assert_int(xtc_task_park_on_timer(self, 2 * TM18_OLD_NS),
+		    ==, XTC_OK);
+		return XTC_TASK_PENDING;
+	default:
+		/* B ran once (its park) and nothing woke it since. */
+		munit_assert_int(g_tm18_b, ==, 1);
+		munit_assert_int(xtc_waker_wake(&g_tm18_bw), ==, XTC_OK);
+		step = 0;
+		return XTC_TASK_DONE;
+	}
+}
+
+static MunitResult
+test_done_drops_park(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	int on_fd;
+	(void)p; (void)d;
+	for (on_fd = 0; on_fd <= 1; on_fd++) {
+		g_tm18_a = g_tm18_b = 0;
+		munit_assert_int(pipe(g_tm18_fd), ==, 0);
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		munit_assert_int(xtc_task_spawn(loop, tm18_a, &on_fd,
+		    &g_tm18_ta), ==, XTC_OK);
+		munit_assert_int(xtc_task_spawn(loop, tm18_driver, loop, NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		munit_assert_int(g_tm18_b, ==, 2);
+		xtc_loop_destroy(loop);
+		(void)close(g_tm18_fd[0]);
+		(void)close(g_tm18_fd[1]);
+	}
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/Tm5_basic",            test_timer_basic,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Tm6_order",            test_order,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -898,6 +995,7 @@ static MunitTest tests[] = {
 	{ "/Tm15_heap_slots_consistent", test_heap_slots_consistent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Tm16_fire_clears_own_slot", test_fire_clears_own_slot, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Tm17_held_handles_counted", test_held_handles_counted, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/Tm18_done_drops_park", test_done_drops_park, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m3/timer", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
