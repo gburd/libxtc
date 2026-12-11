@@ -158,6 +158,10 @@ Programs for the operational side of a server.
   key-value log, an injection test that stops it inside the
   write-to-fsync window, and a deterministic simulation that crashes it
   at seeded points and replays each seed.
+- [compute]({{ '/examples/compute/' | relative_url }}) (36): placing CPU
+  and device work next to a loop, admitting it to a device budget with
+  `xtc_batch`, and testing a service with a real compute thread under
+  the simulator.
 
 ## Reading suggestion
 

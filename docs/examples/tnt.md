@@ -126,7 +126,16 @@ and commits their staged I/O through libxtc's reactor.
 cd examples/08_tnt && make XTC_BUILD=../../build
 ./tnt_echo -p 7777 -s 2 &       # TCP echo server, 2 shards
 printf 'hello' | nc 127.0.0.1 7777
+./tnt_echo --self-test          # the same server over a socketpair, no port
 ```
+
+`--self-test` is what `make check` runs: a boot Isolate spawns an
+`EchoConnection` on one end of a socketpair from inside the runtime
+(`xtc_tnt_spawn`), sends a greeting from a buffer in its own struct
+(`xtc_tnt_io_send` reads it when the turn commits), checks the echo,
+formats its report in the per-turn scratch arena
+(`xtc_tnt_scratch_arena`), and finishes on its next turn by messaging
+itself (`xtc_tnt_send`) with its `xtc_tnt_shard_id`.
 
 ---
 

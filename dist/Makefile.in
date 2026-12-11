@@ -1474,6 +1474,60 @@ KVLOG_SRCS = $(EX_OPS_DIR)/35_kvlog/kvlog.c $(EX_OPS_DIR)/35_kvlog/kvlog.h
 	    $(EX_OPS_DIR)/35_kvlog/kvlog.c $$sim/libxtc.a \
 	    $(SNIPPET_SAN_LDFLAGS) -pthread $(LIBS)
 
+# 36_compute: placing compute next to a loop (36_offload), admitting it
+# to a device budget (36_batch, an --enable-sched-policy build only;
+# elsewhere it prints one line and exits 0), and the DST of a service
+# with a real compute thread (36_compute_dst, on the jobq-sim library).
+36_offload: $(EX_OPS_DIR)/36_compute/offload.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/36_compute/offload.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+36_batch: $(EX_OPS_DIR)/36_compute/batch.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/36_compute/batch.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+36_compute_dst: $(EX_OPS_DIR)/36_compute/dst.c 20_jobq_dst
+	@if grep -q '^#define XTC_IO_BACKEND_SIM 1' xtc_config.h; then \
+		sim=.; else sim=jobq-sim; fi; \
+	$(CC) -std=c11 -D_GNU_SOURCE $(SNIPPET_SAN_CFLAGS) -I$$sim \
+	    -I$(srcdir)/../src/inc -o $@ $(EX_OPS_DIR)/36_compute/dst.c \
+	    $$sim/libxtc.a $(SNIPPET_SAN_LDFLAGS) -pthread $(LIBS)
+
+.PHONY: check-compute
+check-compute: 36_offload 36_batch 36_compute_dst tnt_echo
+	@./36_offload >36_offload.out || \
+	    { cat 36_offload.out; echo "  [examples] FAIL: 36_offload"; exit 1; }; \
+	if grep -q '^skipped: involuntary' 36_offload.out; then \
+		grep -v 'vouched-for\|never yielding\|^skipped: involuntary' \
+		    $(EX_OPS_DIR)/36_compute/expected_offload.txt >36_offload.want; \
+		grep -v '^skipped: involuntary' 36_offload.out >36_offload.got; \
+		diff -u 36_offload.want 36_offload.got || exit 1; \
+	else \
+		diff -u $(EX_OPS_DIR)/36_compute/expected_offload.txt \
+		    36_offload.out || exit 1; \
+	fi; \
+	./36_batch >36_batch.out || \
+	    { cat 36_batch.out; echo "  [examples] FAIL: 36_batch"; exit 1; }; \
+	if grep -q 'not a --enable-sched-policy build' 36_batch.out; then \
+		echo "  [examples] SKIP: 36_batch (--enable-sched-policy disabled)"; \
+	else \
+		diff -u $(EX_OPS_DIR)/36_compute/expected_batch.txt 36_batch.out || \
+		    exit 1; \
+	fi; \
+	./36_compute_dst 0 100 >36_compute_dst.out 2>&1 || \
+	    { cat 36_compute_dst.out; \
+	    echo "  [examples] FAIL: 36_compute_dst (the seed above replays it)"; \
+	    exit 1; }; \
+	./tnt_echo --self-test >tnt_self_test.out || \
+	    { cat tnt_self_test.out; echo "  [examples] FAIL: tnt_echo --self-test"; exit 1; }; \
+	diff -u $(srcdir)/../examples/08_tnt/expected_self_test.txt \
+	    tnt_self_test.out || exit 1; \
+	$(RM) 36_offload.out 36_offload.want 36_offload.got 36_batch.out \
+	    36_compute_dst.out tnt_self_test.out; \
+	sh $(EX_OPS_DIR)/check_help.sh ./36_offload ./36_batch \
+	    ./36_compute_dst || exit 1; \
+	echo "  [examples] OK: 36_compute (offload, batch, 100 DST seeds) and the tnt self-test"
+
 .PHONY: check-kvlog
 check-kvlog: 35_kvlog 35_kvlog_inject 35_kvlog_dst
 	@./35_kvlog_dst 0 40 >35_kvlog_dst.out 2>&1 || \
@@ -1488,7 +1542,7 @@ check-kvlog: 35_kvlog 35_kvlog_inject 35_kvlog_dst
 	echo "  [examples] OK: 35_kvlog_dst, 40 DST seeds crashed and replayed"
 
 .PHONY: check-ex-ops
-check-ex-ops: 33_confd 34_observe check-kvlog
+check-ex-ops: 33_confd 34_observe check-kvlog check-compute
 	@for t in 33_confd 34_observe 35_kvlog; do \
 		printf 'running example: %s\n' "$$t"; \
 		./$$t >$$t.out || { echo "  [examples] FAIL: $$t exited non-zero"; cat $$t.out; exit 1; }; \
@@ -2985,6 +3039,7 @@ clean:
 	$(RM) 17_checkout 18_clickstream 19_edgeacl 17_checkout.out 18_clickstream.out 19_edgeacl.out
 	$(RM) 33_confd 33_confd.out 34_observe 34_observe.out
 	$(RM) 35_kvlog 35_kvlog_inject 35_kvlog_dst 35_kvlog.out 35_kvlog_inject.out 35_kvlog_dst.out
+	$(RM) 36_offload 36_batch 36_compute_dst 36_offload.out 36_offload.want 36_offload.got 36_batch.out 36_compute_dst.out tnt_self_test.out
 	$(RM) 20_jobq 20_jobq_dst 20_jobq_dst.out
 	$(RM) -r jobq-sim l2book
 	$(RM) $(FUZZ_BINS)
