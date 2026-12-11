@@ -151,6 +151,15 @@ publish copies the whole data block, with the lock's
 or
 .Xr memcpy 3
 when it has none, instead of replaying the log.
+A replayed op is handed to
+.Fa apply_fn
+from the log, at an address aligned for any fundamental type on a
+64-bit target (2.1.15), so
+.Fa apply_fn
+may read a typed value from
+.Fa op
+whenever the caller's own op pointer was aligned for it.
+Through 2.1.14 a replayed op sat at 4 (mod 8).
 .Pp
 .Fn xtc_lrlock_read_data
 and

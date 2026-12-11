@@ -66,7 +66,11 @@ extern "C" {
 
 typedef struct xtc_lrlock xtc_lrlock_t;
 
-/* Apply a single operation to one copy.  Must be deterministic. */
+/* Apply a single operation to one copy.  Must be deterministic.  A
+ * replayed op comes from the lock's log, aligned for any fundamental type
+ * on a 64-bit target (2.1.15): a typed read from `op` is safe whenever the
+ * caller's own op pointer was aligned for it.  Through 2.1.14 a replayed op
+ * sat at 4 (mod 8). */
 typedef void (*xtc_lrlock_apply_fn)(void *data, const void *op, size_t op_size);
 
 /* Synchronize destination from source -- used during first publish
