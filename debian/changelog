@@ -1,3 +1,52 @@
+libxtc (2.8.0-1) unstable; urgency=medium
+
+  * MINOR release on 2.x: new API, behaviour changes, fixes, and a
+    security fix.  SONAME stays libxtc.so.2.  The library exports
+    2.7.0's functions, each at its old version node, plus 5 new ones
+    in a new XTC_2.8 node; none was removed (abidiff against
+    v2026.12.04: status 4, 0 removed, 5 added, 0 changed).
+  * New API (XTC_2.8): xtc_send_owned_dtor and xtc_svr_cast_dtor, an
+    owned message whose destructor runs if nobody takes it;
+    xtc_exit_pid_timeout, which replaces xtc_exit_pid_deadline (now
+    deprecated); xtc_err_is_timeout; and xtc_proc_loop, the calling
+    fiber's loop.  Two error codes at the end of xtc_err_t,
+    XTC_E_TIMEDOUT and XTC_E_CLOSED; the wait sentinels XTC_FOREVER
+    and XTC_NOWAIT; an @context tag on every declaration; two new
+    installed headers, xtc_base.h and xtc_recovery.h.
+  * Behaviour changes: xtc.h is the umbrella header for the stable
+    API; xtc_recovery_buf_t is an opaque struct, no longer a
+    sigjmp_buf; the library's own messages are never refused for a
+    full mailbox; per-pair message order is a documented contract,
+    and the simulator keeps it under net latency; xtc_unlink removes
+    both ends of the link; a fiber's first lwlock acquire can return
+    XTC_E_NOMEM; a linked caller's abnormal exit ends its
+    xtc_xproc_link child.
+  * Security: xtc_net_unix_recv_creds fails closed.  It reported uid
+    and gid 0 (root) whenever it could not read the sender's
+    credentials, always on Windows, illumos, OpenBSD, NetBSD, and
+    macOS; it now returns an error and sets both to UINT32_MAX.
+  * Fixes: xtc_blocking_run and the library's network, TLS, and other
+    waits park a coroutine instead of blocking its loop;
+    xtc_accel_wait_fence parks a coroutine; an lwlock's holder is the
+    fiber, not its thread; a lock-manager release no longer grants the
+    lock to an aborted waiter; xtc_xproc_send no longer succeeds for
+    messages the child then drops; a drain request reaches a child
+    whose mailbox is full; a server's reply reaches a caller whose
+    mailbox is full; a finished task drops its park; a process-local
+    slab offset names its object after the cache grows; the allocation
+    auditor charges no process for the library's own caches; a stopped
+    xtc_tnt runtime frees its staged I/O arguments; xtc_pg_wake is
+    documented to end xtc_proc_wait_fd, not xtc_recv.
+  * The sqlxtc example: damage to its log no longer reads as a torn
+    tail (log segment version 3, which older builds refuse); a failed
+    fsync of the log's directory fail-stops the log; a connection
+    beyond the 256 registry slots pins its snapshot.
+  * This ABI level ships first as a development release from main
+    (CalVer vYYYY.MM.DD, a pre-release); no package is built for a
+    development release.
+
+ -- Greg Burd <greg@burd.me>  Fri, 11 Dec 2026 12:00:00 -0500
+
 libxtc (2.7.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x: new API, fixes, and two behaviour changes.

@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.7.0
+Version:        2.8.0
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,26 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Fri Dec 11 2026 Greg Burd <greg@burd.me> - 2.8.0-1
+- MINOR on 2.x; SONAME libxtc.so.2, 5 new exports in XTC_2.8, none
+  removed.  New: owned-message destructors (xtc_send_owned_dtor,
+  xtc_svr_cast_dtor), xtc_exit_pid_timeout (xtc_exit_pid_deadline is
+  deprecated), xtc_err_is_timeout, xtc_proc_loop, XTC_E_TIMEDOUT and
+  XTC_E_CLOSED, XTC_FOREVER and XTC_NOWAIT, the headers xtc_base.h
+  and xtc_recovery.h.  Changed: xtc.h is the umbrella header;
+  xtc_recovery_buf_t is opaque; the library's own messages pass a
+  full mailbox; the simulator keeps per-pair message order;
+  xtc_unlink removes both ends.  Security: xtc_net_unix_recv_creds
+  fails closed instead of reporting an unknown sender as root.
+  Fixed: library waits and xtc_blocking_run from a coroutine; the
+  lwlock holder is the fiber; a lock granted to an aborted waiter;
+  messages xtc_xproc_send reported sent and the child dropped; drain
+  requests and server replies refused by a full mailbox; slab offsets
+  after growth; the sqlxtc example's log damage read as a torn tail.
+  This ABI level ships first as a development release from main
+  (CalVer vYYYY.MM.DD, a pre-release); no RPM is built for a
+  development release.
+
 * Fri Dec 04 2026 Greg Burd <greg@burd.me> - 2.7.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, 2 new exports in XTC_2.7, none
   removed.  New: a simulator crash model that keeps any subset of the
