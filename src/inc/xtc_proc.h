@@ -210,6 +210,7 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int       xtc_proc_spawn_link __P((xtc_loop_t *, xtc_proc_fn, void *, const xtc_proc_opts_t *, xtc_pid_t *));
  * PUBLIC: int       xtc_proc_spawn_monitor __P((xtc_loop_t *, xtc_proc_fn, void *, const xtc_proc_opts_t *, xtc_pid_t *, uint64_t *));
  * PUBLIC: xtc_pid_t xtc_self __P((void));
+ * PUBLIC: xtc_loop_t *xtc_proc_loop __P((void));
  * PUBLIC: xtc_pid_t xtc_atomic_pid_load __P((const xtc_atomic_pid_t *));
  * PUBLIC: void      xtc_atomic_pid_store __P((xtc_atomic_pid_t *, xtc_pid_t));
  * PUBLIC: int   xtc_proc_set_userdata __P((void *));
@@ -428,6 +429,19 @@ XTC_API int xtc_proc_wake(xtc_pid_t target);
 
 /* @context ANY */
 XTC_API xtc_pid_t xtc_self(void);
+
+/*
+ * The loop the calling fiber runs on (2.8): a proc's or a coroutine's,
+ * so a fiber whose loop someone else created (the root of
+ * xtc_xproc_child_main, a coroutine of xtc_exec_async) can spawn beside
+ * itself.  NULL off a fiber: a plain thread, or a loop callback that is
+ * not a fiber.  A migratable proc (xtc_proc_opts_t.migratable) can be
+ * moved to another loop at any yield, so for one the answer holds until
+ * its next yield; a pinned proc, the default, always gets its own loop.
+ *
+ * @context ANY
+ */
+XTC_API xtc_loop_t *xtc_proc_loop(void);
 
 /* Load / store an xtc_atomic_pid_t (see above).  At least acquire /
  * release (what the storing thread wrote before the store is visible to

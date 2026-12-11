@@ -657,6 +657,52 @@ xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd)
  */
 #define XPROC_INBOX_SLICE_NS  (20LL * 1000 * 1000)
 
+/*
+ * How long a shadow that relays nothing waits for the child before it
+ * reads its own mailbox, which is where a linked caller's exit lands:
+ * the longest a dying linker's child waits to be told.  A shadow wakes
+ * ten times a second for it, which costs nothing next to the child.
+ */
+#define XPROC_LINK_SLICE_NS   (100LL * 1000 * 1000)
+
+/*
+ * __shadow_linker_died --
+ *	Take everything in the shadow's mailbox and return 1 if it held a
+ *	linked proc's ABNORMAL exit.  Waits up to timeout_ns for the first
+ *	message, then takes the rest without waiting.
+ *
+ *	The shadow traps exits, so a linker's exit arrives here as an EXIT
+ *	message instead of killing it.  The rule is xtc_link's (BEAM): an
+ *	abnormal exit (a kill, a nonzero code) travels down a link, and a
+ *	normal one does not.  The caller acts on a 1 by half-closing the
+ *	parent's end of the channel (see shadow_proc).  Anything else here
+ *	(a normal exit, a stray message) is dropped, with the descriptor it
+ *	carried, if any.
+ */
+static int
+__shadow_linker_died(int64_t timeout_ns)
+{
+	int died = 0;
+
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		    timeout_ns) != XTC_OK)
+			return died;
+		timeout_ns = 0;
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_decode_ex(m, n, &di) == XTC_OK && di.reason != 0)
+			died = 1;
+		if (mi.fd >= 0)
+			__xtc_fdpass_close(mi.fd, __xproc_fd_sock(mi.fd));
+		__os_free(m);
+	}
+}
+
 #if !defined(_WIN32)
 
 #include <sys/wait.h>
@@ -1055,7 +1101,25 @@ struct shadow_ctx {
 	struct __xproc_os *hold;   /* the shadow's OWN reference */
 	int                ctrl_fd;
 	xtc_pid_t          inbox_to;  /* NONE = relay nothing */
+	int                unlinked;  /* the write side is shut */
 };
+
+/*
+ * A linked proc died abnormally: end the child the way its parent's
+ * death would.  Shutting the parent's write side gives the child's pump
+ * end-of-channel, and the child takes the orderly path
+ * xtc_xproc_child_main describes (NOCONNECTION to the root, exit 240).
+ * Only the write side: frames the child sends meanwhile still reach a
+ * relay, before the DOWN.  The fd stays open; its owner closes it.
+ */
+static void
+__shadow_end_link(struct shadow_ctx *s)
+{
+	if (s->unlinked || !__shadow_linker_died(0))
+		return;
+	(void)shutdown(s->ctrl_fd, SHUT_WR);
+	s->unlinked = 1;
+}
 
 /*
  * Deliver one frame to the inbox, or stop relaying if it cannot be
@@ -1163,6 +1227,7 @@ __shadow_relay_step(struct shadow_ctx *s, int *status, int *wrc)
 {
 	int eof = 0;
 
+	__shadow_end_link(s);
 	if (__shadow_relay_one(s, XPROC_INBOX_SLICE_NS, &eof)) {
 		*wrc = xtc_osproc_try_wait(s->hold->os, status);
 		if (*wrc != XTC_OK)
@@ -1211,7 +1276,11 @@ shadow_proc(void *a)
 	if (xtc_inject_check("xproc.shadow.wait_fail")) {
 		wrc = XTC_E_INTERNAL;
 	} else if (xtc_pid_is_none(s->inbox_to)) {
-		wrc = xtc_osproc_wait(os, &status, -1);
+		/* In slices, so a linked caller's exit is read between them:
+		 * the wait itself is mail-blind. */
+		while ((wrc = xtc_osproc_wait(os, &status,
+		    XPROC_LINK_SLICE_NS)) == XTC_E_AGAIN)
+			__shadow_end_link(s);
 	} else {
 		/* Relaying: alternate reading the channel with checking the
 		 * child, until its exit is in hand.  Every message delivered
@@ -1598,8 +1667,9 @@ xtc_xproc_link(xtc_xproc_t *p)
 	if ((rc = __xproc_ensure_shadow(p)) != XTC_OK) return rc;
 	/* Link the caller to the shadow: the shadow mirrors the child's
 	 * exit, so linking to it binds the caller's fate to the child.  The
-	 * reverse direction (child dies when the parent/link dies) is
-	 * handled by the child pump exiting on control-channel close. */
+	 * reverse direction is the shadow's: a linked caller's abnormal exit
+	 * shuts the channel (__shadow_end_link), and the parent's death
+	 * closes it, either of which the child's pump reads as its end. */
 	return xtc_link(p->shadow);
 }
 
@@ -2181,7 +2251,7 @@ win_shadow_proc(void *a)
 	struct win_shadow_ctx *s = a;
 	struct xtc_xproc *p = s->p;
 	int reason, sig;
-	void *m = NULL; size_t n = 0;
+	int died, unlinked = 0;
 #ifdef XTC_HAVE_PROC_TRAP_EXIT
 	/* As shadow_proc: a linked caller's abnormal exit must not kill the
 	 * shadow before it frees `s`. */
@@ -2190,10 +2260,15 @@ win_shadow_proc(void *a)
 	while (!xtc_atomic_load_i32(&p->exited, xtc_mo_seq_cst)) {
 		if (!xtc_pid_is_none(p->inbox_to)) {
 			(void)__win_relay_one(p, XPROC_INBOX_SLICE_NS);
-			continue;
+			died = __shadow_linker_died(0);
+		} else {
+			died = __shadow_linker_died(XPROC_INBOX_SLICE_NS);
 		}
-		if (xtc_recv(&m, &n, 20LL * 1000 * 1000) == XTC_OK && m) {
-			__os_free(m); m = NULL;
+		/* As __shadow_end_link: the child's reader thread sees the
+		 * end of the channel, as it does when the parent dies. */
+		if (died && !unlinked) {
+			(void)shutdown(p->ctrl, SD_SEND);
+			unlinked = 1;
 		}
 	}
 	/* Exited: take what the child left in the channel before reporting

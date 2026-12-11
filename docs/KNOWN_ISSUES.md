@@ -6,6 +6,79 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
+
+`xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever
+it could not read the peer's credentials: always on Windows, illumos,
+OpenBSD, NetBSD, and (because the macOS branch tested a FreeBSD-only
+macro) macOS; when the kernel refused the query; and on Linux for a
+descriptor with no UNIX peer, where the kernel answers -1 and the call
+passed it through.  0 is root, so a server that authorized a request by
+comparing the uid against 0 or an allow list containing root admitted
+every sender on those platforms.  xtc_net(3) documented the 0.
+
+The call now fails closed.  When it cannot name the sender it returns
+`XTC_E_NOSYS` (no mechanism on the platform), `XTC_E_SYS(errno)` (the
+kernel refused), or `XTC_E_SYS(ENOTCONN)` (no UNIX peer, which on
+FreeBSD and macOS also covers an IP socket, where the same option
+number reads `IP_OPTIONS`), and sets the uid and gid to `UINT32_MAX`.
+The bytes were still received: `*out_n` and the buffer are valid, the
+sender is unknown.  A caller that reads the data on any return other
+than `XTC_E_AGAIN` keeps working; one that granted on `XTC_OK` alone
+is now safe.  On 2.1.14 the codes are `XTC_E_NOSYS` and
+`XTC_E_INTERNAL` (2.1 has no `XTC_E_SYS`).  `test_net`
+(`/m2/net/uds_creds_fail_closed`, a UDP socket) covers it, and
+`/m2/net/uds_listen_dial` now checks the uid and gid it gets on Linux,
+FreeBSD, and macOS against the process's own.
+
+## FIXED (main): a killed `xtc_xproc_link` caller left its child running
+
+`xtc_xproc_link` promises that the child shuts down when the linking
+fiber dies, not only when the parent process does.  Only the second
+happened.  The parent mirrors the child in a shadow proc that traps
+exits, and the shadow parked in a wait for the child that does not
+read mail, so the linker's EXIT sat in its mailbox unread and the
+child kept running, as long as the parent lived.  Found by
+`examples/30_sandbox`, whose session renderer outlived a killed
+session.
+
+The shadow now reads its mailbox between 100 ms waits for the child
+(between relay slices when it relays), and a linked caller's abnormal
+exit (a kill or a nonzero code) shuts the write side of the parent's
+end of the channel.  The child's pump reads that as end-of-channel and
+takes the path a dead parent produces: NOCONNECTION to the root, a
+cleanup window for a root that traps exits, exit status 240.  A normal
+exit of the linker does not, as with `xtc_link`.  Frames the child
+sends after the shutdown still reach a relay.  On Windows the shadow
+shuts the socket's send side and the child's reader thread sees the
+end.  `test_xproc` (`/m10.10/xproc/link_linker_dies`) covers both
+exits.  2.1 has no `xtc_xproc_link`.
+
+## FIXED (main, 2.1.14): `xtc_pg_wake` was documented to end a member's `xtc_recv`
+
+xtc_pg(3) and `xtc_pg.h` said `xtc_pg_wake` makes each member's
+current or next `xtc_recv` or `xtc_proc_wait_fd` return.  Only
+`xtc_proc_wait_fd` does: `xtc_pg_wake` is an `xtc_proc_wake` per
+member, and `xtc_recv` absorbs a wake and keeps waiting, as
+`xtc_proc_wake`'s own contract says.  A member that waited for the
+nudge in `xtc_recv` waited to its timeout.  The behaviour is unchanged
+and the two documents now say a member that must see the wake parks in
+`xtc_proc_wait_fd`.  `test_pg` (`/m10.6/pg/wake_recv`) pins it.
+
+## CHANGED (2.8): `xtc_proc_loop` names the calling fiber's loop
+
+A fiber had no public way to learn which loop it ran on.  A program that
+created the loop passed it along, but the root of
+`xtc_xproc_child_main` runs on a loop the library made inside the
+child, and a coroutine of `xtc_exec_async` on whichever loop the
+executor chose, so neither could spawn a helper beside itself.  Found
+by `examples/30_sandbox`, whose archive expander did its work in the
+root alone for that reason.  `xtc_proc_loop()` returns that loop, a
+proc's or a coroutine's, and NULL off a fiber.  A migratable proc can
+move at any yield, so for one the answer holds until its next yield.
+`test_proc` (`/m8/proc/proc_loop`) covers a proc, a coroutine, and a
+plain thread.
+
 ## CHANGED (2.8): per-pair message order is a contract, and the simulator keeps it
 
 Messages from one sender to one receiver arrive in the order sent, and

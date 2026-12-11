@@ -312,13 +312,17 @@ XTC_API int  xtc_xproc_monitor(xtc_xproc_t *p, uint64_t *out_ref);
 
 /*
  * Bidirectionally LINK the calling fiber to the child (like xtc_link,
- * across the fork boundary), and if the linking fiber / parent process
- * dies the child observes its control channel close and shuts down (see
+ * across the fork boundary).  Link semantics are xtc_link's (BEAM, since
+ * 1.55.1) in both directions.  If the linking fiber exits ABNORMALLY (a
+ * kill, a nonzero code) the child observes its control channel end and
+ * shuts down, as it does when the parent process dies (see
  * xtc_xproc_child_main for the child's side of that, including the
- * bounded cleanup window a trapping root gets).
- * Link semantics are xtc_link's (BEAM, since 1.55.1): an abnormal child
- * exit (nonzero code, signal) KILLS the linking fiber unless it traps
- * exits; a clean exit is silent.  Call xtc_proc_trap_exit(1) first to
+ * bounded cleanup window a trapping root gets); the parent half-closes
+ * its end within about 100 ms of the exit.  A normal exit of the linker
+ * is silent and leaves the child running until xtc_xproc_destroy.
+ * Through 2.7 only the parent's death ended the child.  An abnormal
+ * child exit (nonzero code, signal) KILLS the linking fiber unless it
+ * traps exits; a clean exit is silent.  Call xtc_proc_trap_exit(1) first to
  * receive an EXIT message instead, for every child exit (decode with
  * xtc_down_decode_ex).  Must be called from a fiber.  Use xtc_xproc_monitor
  * instead when you want a one-way DOWN without binding the caller's own

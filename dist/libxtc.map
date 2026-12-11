@@ -277,6 +277,7 @@ XTC_2.8 {
 	global:
 		xtc_err_is_timeout;
 		xtc_exit_pid_timeout;
+		xtc_proc_loop;
 		xtc_send_owned_dtor;
 		xtc_svr_cast_dtor;
 } XTC_2.7;

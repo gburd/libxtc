@@ -8,6 +8,7 @@
 .Nm xtc_proc_spawn_link ,
 .Nm xtc_proc_spawn_monitor ,
 .Nm xtc_self ,
+.Nm xtc_proc_loop ,
 .Nm xtc_proc_set_userdata ,
 .Nm xtc_proc_userdata ,
 .Nm xtc_proc_set_class ,
@@ -70,6 +71,8 @@
 .Fn xtc_proc_spawn_monitor "xtc_loop_t *loop" "xtc_proc_fn fn" "void *arg" "const xtc_proc_opts_t *opts" "xtc_pid_t *out_pid" "uint64_t *out_ref"
 .Ft xtc_pid_t
 .Fn xtc_self "void"
+.Ft xtc_loop_t *
+.Fn xtc_proc_loop "void"
 .Ft int
 .Fn xtc_proc_set_label "const char *label"
 .Ft int
@@ -318,6 +321,21 @@ and return
 otherwise.
 .Pp
 .Fn xtc_self
+.Pp
+.Fn xtc_proc_loop
+returns the loop the calling fiber runs on, a proc's or a coroutine's,
+and
+.Dv NULL
+off a fiber (a plain thread, or a loop callback that is not a fiber).
+It is how a fiber whose loop someone else created, such as the root of
+.Xr xtc_xproc_child_main 3
+or a coroutine of
+.Xr xtc_exec_async 3 ,
+spawns beside itself.
+A migratable proc can move to another loop at any yield
+.Pq see Sx MIGRATION ,
+so for one the answer holds until its next yield; a pinned proc, the
+default, always gets its own loop.
 .Pp
 .Fn xtc_send
 appends an envelope holding a copy of
@@ -1947,6 +1965,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_down_decode_ex ,
 .Fn xtc_exit_pid ,
 .Fn xtc_fault_guard_install ,
+.Fn xtc_proc_loop ,
 .Fn xtc_proc_mailbox_stats ,
 .Fn xtc_proc_spawn ,
 .Fn xtc_proc_wake ,
@@ -2045,3 +2064,6 @@ appeared in xtc 2.5.
 appeared in xtc 2.8, replacing
 .Fn xtc_exit_pid_deadline ,
 which waits the same relative time and checks once for a negative one.
+.Pp
+.Fn xtc_proc_loop
+appeared in xtc 2.8.

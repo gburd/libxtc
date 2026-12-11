@@ -2884,6 +2884,25 @@ xtc_self(void)
 }
 
 /*
+ * xtc_proc_loop --
+ *	The loop the calling fiber is running on: the running carrier, which
+ *	for a migratable proc can change at a yield, else the task's own.
+ *	NULL off a fiber.
+ */
+/* PUBLIC: xtc_loop_t *xtc_proc_loop __P((void)); */
+xtc_loop_t *
+xtc_proc_loop(void)
+{
+	xtc_task_t *t = __xtc_current_task();
+	xtc_loop_t *l;
+
+	if (t == NULL)
+		return NULL;
+	l = __xtc_current_loop_get();
+	return l != NULL ? l : t->loop;
+}
+
+/*
  * Foreign-thread identities (xtc_thread_register).  A plain thread that
  * registers gets a pseudo-pid {XTC_LOOP_FOREIGN, n, 1}: n counts up from
  * 1 and is never reused, and no proc table holds loop id
