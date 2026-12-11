@@ -121,4 +121,16 @@ docs/KNOWN_ISSUES.md has the full account of every item below.
 
 ## Qualification
 
-QUALIFICATION-PLACEHOLDER
+On the release candidate: `make check` on io_uring, epoll, and poll,
+clang `-Werror`, AddressSanitizer with UBSan (0 reports),
+ThreadSanitizer on 33 suites (0 races), `make check-dst` (106 tests),
+the seed corpus (80), every planted bug caught, a 100,000-seed swarm
+(0 failures), abidiff and the compatibility check against 2026.12.04,
+meson (132 tests), the sqlxtc suite and its valgrind run (157 of 157
+clean), musl, all four TLS backends, the rexis, kaka and lorb suites,
+and the io_uring gate with its hazard pass and a raw block device, on
+x86-64 Linux; the MSVC build (0 warnings) and its test subset on
+Windows Server 2025 x64 (108 passed, 1 skipped); and the performance
+gate against 2026.12.04 on a 96-vCPU bare-metal x86-64 host (0
+regressions in two runs).  macOS, FreeBSD, and aarch64 run in CI.  Not
+run for this release: Windows on ARM64, illumos, and riscv64.
