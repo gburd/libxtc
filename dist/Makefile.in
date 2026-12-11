@@ -2369,7 +2369,7 @@ test_waker: $(srcdir)/../test/m3/test_waker.c \
 
 test_timer: $(srcdir)/../test/m3/test_timer.c \
 		$(srcdir)/../test/m3/munit.c $(STATIC_LIB)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m3 \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m3 -I$(srcdir)/../test/include \
 		-o $@ $(srcdir)/../test/m3/test_timer.c \
 		$(srcdir)/../test/m3/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
