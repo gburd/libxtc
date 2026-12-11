@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <unistd.h>
 
+#include "io_pipe_compat.h"   /* Tm18: a pipe IOCP can poll */
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_loop.h"
@@ -821,7 +822,7 @@ tm18_driver(xtc_task_t *self, void *u)
 		munit_assert_int(xtc_task_spawn(loop, tm18_b, NULL,
 		    &g_tm18_tb), ==, XTC_OK);
 		munit_assert_ptr_equal(g_tm18_tb, g_tm18_ta); /* the reuse */
-		munit_assert_int((int)write(g_tm18_fd[1], "x", 1), ==, 1);
+		munit_assert_int(xtc_test_pipe_write(g_tm18_fd[1], "x", 1), ==, 1);
 		return XTC_TASK_RESCHED;
 	case 2:
 		/* Sleep past A's old deadline, so a stale timer is due. */
@@ -845,7 +846,8 @@ test_done_drops_park(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 	for (on_fd = 0; on_fd <= 1; on_fd++) {
 		g_tm18_a = g_tm18_b = 0;
-		munit_assert_int(pipe(g_tm18_fd), ==, 0);
+		munit_assert_int(xtc_test_make_pipe(&g_tm18_fd[0], &g_tm18_fd[1]),
+		    ==, 0);
 		munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
 		munit_assert_int(xtc_task_spawn(loop, tm18_a, &on_fd,
 		    &g_tm18_ta), ==, XTC_OK);
@@ -854,8 +856,7 @@ test_done_drops_park(const MunitParameter p[], void *d)
 		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 		munit_assert_int(g_tm18_b, ==, 2);
 		xtc_loop_fini(loop);
-		(void)close(g_tm18_fd[0]);
-		(void)close(g_tm18_fd[1]);
+		xtc_test_close_pipe(g_tm18_fd[0], g_tm18_fd[1]);
 	}
 	return MUNIT_OK;
 }
