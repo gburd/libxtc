@@ -48,8 +48,10 @@ and returns that step's future; it does not wait.  The outer future
 completes when the returned one does.
 
 A write that timed out has still been delivered, and the slow replica
-applies it later; the program checks that it did, and the README says
-what a real store would do about it.
+applies it later; the program checks that the write failed on its
+timeout (`xtc_err_is_timeout`, true for the `XTC_E_AGAIN` a timed-out
+future completes with) and that the replica applied it, and the README
+says what a real store would do about it.
 
 ## Sharing the loops with compute
 
