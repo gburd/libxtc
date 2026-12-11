@@ -395,17 +395,30 @@ test_kill_then_release(const MunitParameter p[], void *d)
 
 /* ---- the held-list belongs to the fiber, not its thread -------------
  *
- * Three fibers on one loop share one thread.  A holds the lock
- * exclusive across a sleep; B, which never took it, must not see it as
- * held, and its release must leave A's hold alone; C's conditional
- * acquire must then fail.  With the held-list per thread, B saw A's hold and its release
- * dropped it, so C got the lock while A still held it.
+ * Three fibers on one loop share one thread.  A takes the lock
+ * exclusive and holds it until C is done; B, which never took it, must
+ * not see it as held, and its release must leave A's hold alone; C's
+ * conditional acquire must then fail.  With the held-list per thread, B saw A's hold and
+ * its release dropped it, so C got the lock while A still held it.  The
+ * fibers order themselves with flags and yields, not sleeps, so a slow
+ * host (valgrind) cannot let A release before C tries.
  */
+#define FH_SPINS 100000
 static xtc_lwlock_t g_fh;
+static int g_fh_step;        /* 1: A holds; 2: B done; 3: C done */
 static int g_fh_b_held;      /* B: held_by_me while A held (want 0) */
 static int g_fh_c_got;       /* C: acquire_cond while A held (want 0) */
 static int g_fh_a_held;      /* A after B and C: held in EXCLUSIVE (want 1) */
 static int g_fh_after;       /* acquire_cond after A released (want XTC_OK) */
+
+/* Yield until g_fh_step reaches step; bounded, so a bug cannot hang. */
+static void
+fh_wait(int step)
+{
+	int i;
+	for (i = 0; i < FH_SPINS && g_fh_step < step; i++)
+		xtc_yield();
+}
 
 static void
 fh_a(void *arg)
@@ -413,7 +426,8 @@ fh_a(void *arg)
 	(void)arg;
 	munit_assert_int(xtc_lwlock_acquire(&g_fh, XTC_LW_EXCLUSIVE), ==,
 	    XTC_OK);
-	(void)xtc_proc_sleep(3 * 1000 * 1000);
+	g_fh_step = 1;
+	fh_wait(3);
 	g_fh_a_held = xtc_lwlock_held_by_me_in_mode(&g_fh,
 	    XTC_LW_EXCLUSIVE);
 	xtc_lwlock_release(&g_fh);
@@ -425,19 +439,21 @@ static void
 fh_b(void *arg)
 {
 	(void)arg;
-	(void)xtc_proc_sleep(500 * 1000);
+	fh_wait(1);
 	g_fh_b_held = xtc_lwlock_held_by_me(&g_fh);
 	xtc_lwlock_release(&g_fh);       /* not B's: must be a no-op */
+	g_fh_step = 2;
 }
 
 static void
 fh_c(void *arg)
 {
 	(void)arg;
-	(void)xtc_proc_sleep(1000 * 1000);
+	fh_wait(2);
 	g_fh_c_got = xtc_lwlock_acquire_cond(&g_fh, XTC_LW_EXCLUSIVE) ==
 	    XTC_OK;
 	if (g_fh_c_got) xtc_lwlock_release(&g_fh);
+	g_fh_step = 3;
 }
 
 static MunitResult
@@ -445,6 +461,7 @@ test_fiber_holder(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop = NULL;
 	(void)p; (void)d;
+	g_fh_step = 0;
 	g_fh_b_held = -1;
 	g_fh_c_got = -1;
 	g_fh_a_held = -1;
@@ -456,6 +473,7 @@ test_fiber_holder(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_proc_spawn(loop, fh_c, NULL, NULL, NULL), ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	(void)xtc_loop_fini(loop);
+	munit_assert_int(g_fh_step, ==, 3);
 	munit_assert_int(g_fh_b_held, ==, 0);
 	munit_assert_int(g_fh_c_got, ==, 0);
 	munit_assert_int(g_fh_a_held, ==, 1);
@@ -468,36 +486,48 @@ test_fiber_holder(const MunitParameter p[], void *d)
 
 /* ---- the order tracker sees only the acquiring fiber's holds ---------
  *
- * No fiber takes tranche 1 then tranche 2.  C holds 1 and sleeps while D
- * takes 2, and E later takes 2 then 1.  With the held-list per thread,
- * D's acquire recorded "1 before 2" from C's hold, so E's order was
- * reported as an inversion.
+ * No fiber takes tranche 1 then tranche 2.  C holds 1 until D has taken
+ * 2, and E then takes 2 then 1.  With the held-list per thread, D's
+ * acquire recorded "1 before 2" from C's hold, so E's order was reported
+ * as an inversion.  Ordered with flags and yields, as above.
  */
 static xtc_lwlock_t g_ft1, g_ft2;
+static int g_ft_step;        /* 1: C holds 1; 2: D done; 3: C released */
+
+static void
+ft_wait(int step)
+{
+	int i;
+	for (i = 0; i < FH_SPINS && g_ft_step < step; i++)
+		xtc_yield();
+}
 
 static void
 ft_c(void *arg)
 {
 	(void)arg;
 	(void)xtc_lwlock_acquire(&g_ft1, XTC_LW_SHARED);
-	(void)xtc_proc_sleep(2 * 1000 * 1000);
+	g_ft_step = 1;
+	ft_wait(2);
 	xtc_lwlock_release(&g_ft1);
+	g_ft_step = 3;
 }
 
 static void
 ft_d(void *arg)
 {
 	(void)arg;
-	(void)xtc_proc_sleep(200 * 1000);
+	ft_wait(1);
 	(void)xtc_lwlock_acquire(&g_ft2, XTC_LW_SHARED);
 	xtc_lwlock_release(&g_ft2);
+	g_ft_step = 2;
 }
 
 static void
 ft_e(void *arg)
 {
 	(void)arg;
-	(void)xtc_proc_sleep(4 * 1000 * 1000);
+	ft_wait(3);
 	(void)xtc_lwlock_acquire(&g_ft2, XTC_LW_SHARED);
 	(void)xtc_lwlock_acquire(&g_ft1, XTC_LW_SHARED);
 	xtc_lwlock_release(&g_ft1);
@@ -510,6 +540,7 @@ test_fiber_track(const MunitParameter p[], void *d)
 	xtc_loop_t *loop = NULL;
 	long viol;
 	(void)p; (void)d;
+	g_ft_step = 0;
 	munit_assert_int(xtc_lwlock_init(&g_ft1, 1), ==, XTC_OK);
 	munit_assert_int(xtc_lwlock_init(&g_ft2, 2), ==, XTC_OK);
 	xtc_lwlock_track_reset();
@@ -523,6 +554,7 @@ test_fiber_track(const MunitParameter p[], void *d)
 	viol = xtc_lwlock_track_violations();
 	xtc_lwlock_track_enable(0);
 	xtc_lwlock_track_reset();
+	munit_assert_int(g_ft_step, ==, 3);
 	munit_assert_long(viol, ==, 0);
 	xtc_lwlock_destroy(&g_ft1);
 	xtc_lwlock_destroy(&g_ft2);
