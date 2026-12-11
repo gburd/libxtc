@@ -35,7 +35,7 @@ munit_tests = [
   ['net', 'm2'], ['net_frame', 'm2'], ['net_udp', 'm2'], ['net_sigpipe', 'm2'],
   ['net_inherit', 'm2'],
   # M3
-  ['loop', 'm3'], ['task', 'm3'], ['waker', 'm3'], ['timer', 'm3'],
+  ['loop', 'm3'], ['task', 'm3'], ['waker', 'm3'],
   # M4
   ['async', 'm4'], ['aio', 'm4'], ['fctx', 'm4'], ['stack_guard', 'm4'],
   # M5
@@ -84,6 +84,7 @@ io_include_tests = {
   'io_wakeup'      : 'm2',
   'uring_batch'    : 'm4',
   'io_integration' : 'm3',
+  'timer'          : 'm3',
   'exec'           : 'm5',
   'proc'           : 'm8',
 }
