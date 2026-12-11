@@ -835,7 +835,11 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 
 	if (s->opts.mode == XTC_SLAB_SHARED_MEMORY) {
 		struct xtc_slab_shm_header *hdr;
-		if (s->opts.shm_base == NULL || s->opts.shm_size == 0) {
+		/* The header holds atomics and the slots start 64 bytes in,
+		 * so a base aligned to the slot alignment keeps both aligned
+		 * (an mmap is page-aligned; an offset into one may not be). */
+		if (s->opts.shm_base == NULL || s->opts.shm_size == 0 ||
+		    (uintptr_t)s->opts.shm_base % s->opts.align != 0) {
 			(void)pthread_mutex_destroy(&s->lock);
 			__os_aligned_free(s);
 			return XTC_E_INVAL;
