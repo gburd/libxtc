@@ -65,6 +65,20 @@ translation unit that expands `xtc_proc_recovery_arm()` still needs the
 POSIX `<setjmp.h>` surface (`-std=gnu11`, or `_POSIX_C_SOURCE`).  The
 shared library's ABI does not change (libabigail: no change).
 
+## FIXED (main): a staged `xtc_tnt` I/O op in flight at the stop leaked its argument block
+
+A staged I/O op (`xtc_tnt_submit_recv`, `xtc_tnt_io_send`,
+`xtc_tnt_io_send_owned`, `xtc_tnt_submit_close`) runs in a courier
+fiber that parks on the fd with a 48-byte argument block, and with the
+buffer of an `xtc_tnt_io_send_owned`.  A runtime stopped while a courier
+waited (`xtc_tnt_stop` with a recv outstanding, the normal state of a
+server's connection) freed the fiber with its loop and leaked the
+block and the buffer.  LeakSanitizer reported it for the new
+`examples/08_tnt` self-test.  The shard now keeps its couriers' blocks
+on a list, as it already did for armed timers, and frees what is left
+when it is destroyed (`test/tnt/test_tnt_timer_stop.c` now stops with a
+recv in flight; it failed under LeakSanitizer before).
+
 ## FIXED (main): network, TLS, and other library waits blocked a coroutine's loop, or spun off a fiber
 
 The library's own fd waits and poll loops decided whether to park the
