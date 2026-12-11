@@ -81,6 +81,18 @@ and
 Any real event cancels a pending state timeout.
 .El
 .Pp
+The
+.Fa msg
+.Fn event
+is passed, for an event, a call, or a replayed postponed event, is
+aligned for any fundamental type on a 64-bit target (2.8), whatever
+address the sender passed, so
+.Fn event
+may read a typed value straight from it; see DELIVERY in
+.Xr xtc_proc 3 .
+Through 2.7 an event's payload sat at offset 1 of its frame and a
+call's at 21, so such a read was misaligned.
+.Pp
 .Fn xtc_fsm_start
 spawns the machine on
 .Fa loop

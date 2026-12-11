@@ -113,7 +113,10 @@ typedef struct xtc_fsm_callbacks {
 	 * xtc_fsm_call, `call` is non-NULL and the callback must satisfy
 	 * it exactly once with xtc_fsm_reply; for an asynchronous
 	 * xtc_fsm_send (or a synthetic state timeout), `call` is NULL.
-	 * Required. */
+	 * `msg` is aligned for any fundamental type on a 64-bit target
+	 * (2.8; xtc_proc.h ALIGNMENT), a replayed postponed event too, so
+	 * a typed read from it is safe; through 2.7 it sat at offset 1
+	 * (an event) or 21 (a call) of the frame.  Required. */
 	xtc_fsm_result_t (*event)(void *state, int cur_state,
 	                          const void *msg, size_t len,
 	                          xtc_fsm_call_t *call);
