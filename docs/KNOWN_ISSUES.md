@@ -82,6 +82,11 @@ the payload out with `memcpy`.  `test_fsm` (`/fsm_payload_aligned`),
 send from every source offset 0..7 and read a `uint64_t` and a
 `long double` from the pointer they are given.
 
+`xtc_slab_create` also took an `align` below 8, or one that is not a
+power of two, and then linked free slots through misaligned pointers;
+it now raises one below 8 to 8 and refuses the other with
+`XTC_E_INVAL`, as it does a shared-memory `shm_base` off that alignment.
+
 ## FIXED (main): `xtc_pg_wake` was documented to end a member's `xtc_recv`
 
 xtc_pg(3) and `xtc_pg.h` said `xtc_pg_wake` makes each member's
