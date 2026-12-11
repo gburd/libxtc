@@ -529,7 +529,10 @@ __slot_from_obj(const xtc_slab_t *s, void *obj)
 static uint64_t *
 __rz_front_at(const xtc_slab_t *s, void *slot)
 {
-	return (uint64_t *)((uint8_t *)slot + s->rz_front - XTC_RZ_FRONT);
+	/* slot and rz_front are multiples of opts.align (>= 8), and
+	 * XTC_RZ_FRONT of 8: aligned. */
+	return (uint64_t *)(void *)((uint8_t *)slot + s->rz_front -
+	    XTC_RZ_FRONT);
 }
 
 /* The back guard sits at s->rz_back, which is rz_front + obj_size
@@ -543,7 +546,8 @@ __rz_front_at(const xtc_slab_t *s, void *slot)
 static uint64_t *
 __rz_back_at(const xtc_slab_t *s, void *slot)
 {
-	return (uint64_t *)((uint8_t *)slot + s->rz_back);
+	/* rz_back is rounded up to 8 and slot is >= 8-aligned. */
+	return (uint64_t *)(void *)((uint8_t *)slot + s->rz_back);
 }
 
 static void
@@ -648,11 +652,13 @@ __chunk_new(xtc_slab_t *s)
 	c->n_total = s->objs_per_chunk;
 	c->n_inuse = 0;
 
-	/* Build the free list through the slots. */
+	/* Build the free list through the slots.  base is page-aligned and
+	 * slot_size a multiple of opts.align (>= 8), so every link is
+	 * aligned. */
 	{
 		uint8_t *p = base;
 		for (i = 0; i < s->objs_per_chunk; i++) {
-			void **slot = (void **)p;
+			void **slot = (void **)(void *)p;
 			*slot = (i + 1 < s->objs_per_chunk)
 			    ? (void *)(p + s->slot_size)
 			    : NULL;
@@ -991,8 +997,9 @@ xtc_slab_destroy(xtc_slab_t *s)
 		void   *fh;
 		int     j;
 		/* Mark all slots that are on the free list. */
+		/* Slots are aligned as in __chunk_new's free-list build. */
 		for (j = 0; j < s->objs_per_chunk; j++)
-			((void **)(p + (size_t)j * s->slot_size))[1] =
+			((void **)(void *)(p + (size_t)j * s->slot_size))[1] =
 			    (void *)0;   /* repurpose; we'll restore */
 		for (fh = c->free_head; fh != NULL; fh = *(void **)fh)
 			((void **)fh)[1] = (void *)(uintptr_t)0xfeedf00dUL;
@@ -1066,8 +1073,11 @@ __shm_free_pop(xtc_slab_t *s)
 	__shm_lock(hdr);
 	off = atomic_load_explicit(&hdr->free_off, memory_order_relaxed);
 	if (off != XTC_SHM_FREE_NIL) {
-		/* The slot's first 8 bytes hold the next offset. */
-		uint64_t *link = (uint64_t *)((uint8_t *)s->opts.shm_base + off);
+		/* The slot's first 8 bytes hold the next offset.  shm_base is
+		 * opts.align-aligned (create checks) and off is 64 plus a
+		 * multiple of slot_size: aligned. */
+		uint64_t *link =
+		    (uint64_t *)(void *)((uint8_t *)s->opts.shm_base + off);
 		atomic_store_explicit(&hdr->free_off, *link, memory_order_relaxed);
 	}
 	__shm_unlock(hdr);
@@ -1079,7 +1089,9 @@ static void
 __shm_free_push(xtc_slab_t *s, uint64_t off)
 {
 	struct xtc_slab_shm_header *hdr = s->shm_hdr;
-	uint64_t *link = (uint64_t *)((uint8_t *)s->opts.shm_base + off);
+	/* Aligned as in __shm_free_pop. */
+	uint64_t *link =
+	    (uint64_t *)(void *)((uint8_t *)s->opts.shm_base + off);
 
 	__shm_lock(hdr);
 	*link = atomic_load_explicit(&hdr->free_off, memory_order_relaxed);

@@ -266,7 +266,9 @@ __env_alloc_trail(const void *data, size_t size)
 	if (__os_malloc(ENV_TRAIL_OFF(size) + sizeof *e, &p) != XTC_OK)
 		return NULL;
 	memcpy(p, data, size);
-	e = (struct envelope *)((unsigned char *)p + ENV_TRAIL_OFF(size));
+	/* p is an allocator block and the offset a multiple of 16. */
+	e = (struct envelope *)(void *)((unsigned char *)p +
+	    ENV_TRAIL_OFF(size));
 	e->flags = ENV_F_TRAIL;
 	e->ext = p;
 	return e;
