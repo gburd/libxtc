@@ -65,6 +65,20 @@ nudge in `xtc_recv` waited to its timeout.  The behaviour is unchanged
 and the two documents now say a member that must see the wake parks in
 `xtc_proc_wait_fd`.  `test_pg` (`/m10.6/pg/wake_recv`) pins it.
 
+## CHANGED (2.8): `xtc_proc_loop` names the calling fiber's loop
+
+A fiber had no public way to learn which loop it ran on.  A program that
+created the loop passed it along, but the root of
+`xtc_xproc_child_main` runs on a loop the library made inside the
+child, and a coroutine of `xtc_exec_async` on whichever loop the
+executor chose, so neither could spawn a helper beside itself.  Found
+by `examples/30_sandbox`, whose archive expander did its work in the
+root alone for that reason.  `xtc_proc_loop()` returns that loop, a
+proc's or a coroutine's, and NULL off a fiber.  A migratable proc can
+move at any yield, so for one the answer holds until its next yield.
+`test_proc` (`/m8/proc/proc_loop`) covers a proc, a coroutine, and a
+plain thread.
+
 ## CHANGED (2.8): per-pair message order is a contract, and the simulator keeps it
 
 Messages from one sender to one receiver arrive in the order sent, and

@@ -207,6 +207,60 @@ test_self(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---------- xtc_proc_loop ---------- */
+
+/*
+ * The loop the calling fiber runs on: the proc's own loop for a proc
+ * (which can spawn there), the task's for a coroutine, NULL off a fiber.
+ */
+struct loop_state {
+	xtc_loop_t *proc_got;
+	xtc_loop_t *coro_got;
+	int         spawned;
+};
+static void
+loop_helper(void *arg)
+{
+	struct loop_state *s = arg;
+	s->spawned = 1;
+}
+static void
+loop_proc(void *arg)
+{
+	struct loop_state *s = arg;
+	s->proc_got = xtc_proc_loop();
+	(void)xtc_proc_spawn(s->proc_got, loop_helper, s, NULL, NULL);
+}
+static intptr_t
+loop_coro(void *arg)
+{
+	struct loop_state *s = arg;
+	s->coro_got = xtc_proc_loop();
+	return 0;
+}
+
+static MunitResult
+test_proc_loop(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	struct loop_state s;
+	(void)p; (void)d;
+	memset(&s, 0, sizeof s);
+	munit_assert_ptr_null(xtc_proc_loop());
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, loop_proc, &s, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_coro_spawn(loop, loop_coro, &s, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_ptr_equal(s.proc_got, loop);
+	munit_assert_ptr_equal(s.coro_got, loop);
+	munit_assert_int(s.spawned, ==, 1);
+	munit_assert_ptr_null(xtc_proc_loop());
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
 /* ---------- a bare coroutine is not a proc (review156 B1) ---------- */
 
 /*
@@ -4354,6 +4408,7 @@ test_many_loops(const MunitParameter p[], void *d)
 static MunitTest tests[] = {
 	{ "/send_recv_basic",   test_send_recv_basic,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/self",              test_self,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/proc_loop",         test_proc_loop,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/userdata",          test_userdata,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/selective_receive", test_selective_receive,NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/monitor",           test_monitor,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
