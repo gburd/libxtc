@@ -628,8 +628,9 @@ link and one atomics layer, are that gate's own numbering, not these.)
       (never waits); del (remove an entry); is_/has_ (booleans);
       get_/set_ (accessors); _timeout (takes a relative timeout_ns) /
       _deadline (takes an absolute deadline_ns).  No suffix outside it:
-      not _ex, _d, _mt or _opts for a variant (the ones that shipped are
-      listed in .agent/api-audit-2026-12/R1-COHESION.md F5).
+      not _ex, _d, _mt or _opts for a variant (the ones that shipped stay
+      until 3.0: the rcu domain `_d` calls, the batch `_mt` calls, the
+      `_create_opts` and `_ex` pairs).
 
 7. LIFECYCLE (one meaning per verb)
    L1 create/destroy: the library allocates and frees a handle.
