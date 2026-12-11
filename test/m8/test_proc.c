@@ -4407,6 +4407,87 @@ test_many_loops(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * Every payload a receive hands out, and every payload a match
+ * predicate is shown, is aligned for a long double (2.8).  Messages of
+ * a uint64_t and a long double are sent from a byte buffer at offsets
+ * 0..7, once small (the predicate sees them inside the envelope) and
+ * once over 256 bytes (in their own block); the predicate and the
+ * receiver both read them as typed values.  Through v2026.12.11 a small
+ * payload sat at offset 56 of its envelope, so a predicate saw it at 8
+ * (mod 16): UBSan's alignment check fails the long double read.
+ */
+struct al_msg {
+	uint64_t    u;
+	long double ld;
+	char        big[1];   /* sized at send time: 1 or 300 bytes */
+};
+
+static int g_alm_bad, g_alm_got;
+
+static int
+alm_ok(const void *data, size_t size)
+{
+	const struct al_msg *m = data;
+	return size >= offsetof(struct al_msg, big) &&
+	    (uintptr_t)data % _Alignof(struct al_msg) == 0 &&
+	    m->ld == (long double)m->u + 0.5L;    /* the typed reads */
+}
+
+static int
+alm_match(const void *data, size_t size, void *u)
+{
+	(void)u;
+	if (!alm_ok(data, size))
+		g_alm_bad++;
+	return 1;
+}
+
+static void
+alm_receiver(void *arg)
+{
+	void *m;
+	size_t n;
+	(void)arg;
+	while (g_alm_got < 16 && xtc_recv_match(alm_match, NULL, &m, &n,
+	    1000LL * 1000 * 1000) == XTC_OK) {
+		if (!alm_ok(m, n))
+			g_alm_bad++;
+		g_alm_got++;
+		xtc_free(m);
+	}
+}
+
+static MunitResult
+test_recv_payload_aligned(const MunitParameter p[], void *d)
+{
+	unsigned char raw[offsetof(struct al_msg, big) + 300 + 8];
+	xtc_loop_t *loop;
+	struct al_msg m;
+	xtc_pid_t pid;
+	size_t off, size;
+	(void)p; (void)d;
+
+	g_alm_bad = g_alm_got = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, alm_receiver, NULL, NULL, &pid),
+	    ==, XTC_OK);
+	memset(raw, 0, sizeof raw);
+	for (off = 0; off < 16; off++) {
+		memset(&m, 0, sizeof m);
+		m.u = off;
+		m.ld = (long double)off + 0.5L;
+		size = off < 8 ? sizeof m : offsetof(struct al_msg, big) + 300;
+		memcpy(raw + off % 8, &m, offsetof(struct al_msg, big));
+		munit_assert_int(xtc_send(pid, raw + off % 8, size), ==, XTC_OK);
+	}
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_alm_got, ==, 16);
+	munit_assert_int(g_alm_bad, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/send_recv_basic",   test_send_recv_basic,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/self",              test_self,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -4472,6 +4553,8 @@ static MunitTest tests[] = {
 	{ "/kill_interrupts_park", test_kill_interrupts_park, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/many_loops", test_many_loops, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/bare_coro_not_a_proc", test_bare_coro_not_a_proc, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/recv_payload_aligned", test_recv_payload_aligned, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m8/proc", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

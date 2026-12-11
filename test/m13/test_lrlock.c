@@ -615,6 +615,72 @@ test_alrlock_alias(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The op a replay hands apply_fn is aligned (2.8), as the caller's own
+ * op is when xtc_lrlock_apply_op hands it over directly.  Each op is a
+ * uint64_t and a long double followed by 0..7 more bytes (so the log's
+ * entries land at every stride), and apply_fn reads both as typed
+ * values.  Through v2026.12.11 a log entry was a 4-byte size, then the
+ * op, so every replayed op sat at 4 (mod 8): UBSan's alignment check
+ * fails the reads, and a strict-alignment host faults.  No sync_fn, so
+ * both publishes replay.
+ */
+struct al_op {
+	uint64_t    slot;
+	long double v;
+};
+struct al_data { long double v[8]; };
+
+static int g_al_applied, g_al_bad;
+
+static void
+al_apply(void *data, const void *op, size_t op_size)
+{
+	struct al_data *dd = data;
+	const struct al_op *o = op;
+	if (op_size < sizeof *o ||
+	    (uintptr_t)op % _Alignof(struct al_op) != 0 || o->slot >= 8) {
+		g_al_bad++;
+		return;
+	}
+	dd->v[o->slot] = o->v;                /* the typed reads */
+	g_al_applied++;
+}
+
+static MunitResult
+test_lrlock_replay_aligned(const MunitParameter p[], void *d)
+{
+	xtc_lrlock_t *lr;
+	xtc_lrlock_opts_t o = { 0 };
+	union {
+		struct al_op  op;
+		unsigned char b[sizeof(struct al_op) + 8];
+	} src;
+	const struct al_data *rd;
+	size_t off;
+	(void)p; (void)d;
+	g_al_applied = g_al_bad = 0;
+	o.name = "aligned"; o.data_size = sizeof(struct al_data);
+	o.apply_fn = al_apply;
+	munit_assert_int(xtc_lrlock_create_ex(&o, &lr), ==, XTC_OK);
+	(void)xtc_lrlock_write_begin(lr);
+	for (off = 0; off < 8; off++) {
+		memset(&src, 0, sizeof src);
+		src.op.slot = off;
+		src.op.v = (long double)off + 0.5L;
+		xtc_lrlock_apply_op(lr, &src, sizeof src.op + off);
+	}
+	xtc_lrlock_publish(lr);
+	xtc_lrlock_write_end(lr);
+	rd = xtc_lrlock_read_begin(lr);
+	munit_assert_true(rd->v[7] == 7.5L);
+	xtc_lrlock_read_end(lr);
+	xtc_lrlock_destroy(lr);
+	munit_assert_int(g_al_bad, ==, 0);
+	munit_assert_int(g_al_applied, >, 8);      /* some were replays */
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/lrlock_basic",      test_lrlock_basic,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_concurrent", test_lrlock_concurrent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -627,6 +693,7 @@ static MunitTest tests[] = {
 	{ "/lrlock_max_readers", test_lrlock_max_readers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/alrlock_alias", test_alrlock_alias, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_thread_churn", test_lrlock_thread_churn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/lrlock_replay_aligned", test_lrlock_replay_aligned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lrlock", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
