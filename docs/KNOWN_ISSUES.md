@@ -6,6 +6,28 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.14): a lock released before an aborted waiter ran was granted to it, and lost
+
+A lock-manager waiter that is aborted (a deadlock victim of
+`xtc_lockmgr_check_deadlocks`, or a locker passed to
+`xtc_lockmgr_failchk` or `xtc_lock_release_all` while it waits) is only
+marked; it leaves the queue when its own fiber or thread runs.  If the
+lock was released before then, the release granted the lock to the
+aborted entry.  That grant was counted nowhere, the victim returned
+`XTC_E_DEADLK` and unlinked the entry from the waiting list it was no
+longer on, and the lock stayed held by nobody: every later request got
+`XTC_E_AGAIN` (or waited forever) on a free lock, and
+`xtc_lockmgr_n_held` went to -1 after the victim's
+`xtc_lock_release_all`.  An aborted entry also held a new request back
+while it sat in the queue, so a no-wait request for the free lock was
+refused.  Found on main by an example whose two transfers deadlock on
+one loop.
+
+A release now skips an aborted waiter, a new request is not held back by
+one, and the waiters behind it are promoted when it leaves the queue.
+`test_lockmgr` (`/m13/lockmgr/aborted_waiter_not_granted`) and the DST
+tier `test_sim_lockmgr` (planted bug 251) cover it.
+
 ## FIXED (2.1.14): `xtc_unlink` left the other end of the link
 
 A link is two entries, one in each proc, and `xtc_link` and

@@ -861,6 +861,79 @@ test_kill_then_release(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A waiter that is aborted (xtc_lockmgr_failchk here; a deadlock victim
+ * the same way) stays queued until its fiber runs.  A release that runs
+ * first must not grant the lock to it: the grant was counted nowhere,
+ * the victim then unlinked the entry from the waiting list it was no
+ * longer on, and the lock stayed held by nobody, so the next locker got
+ * XTC_E_AGAIN and n_held went negative after the victim's release_all.
+ * Nor may the aborted entry hold a new request back: a no-wait get of
+ * the free lock, made before the victim runs, must be granted.
+ */
+static xtc_lockmgr_t *g_ab;
+static xtc_locker_t g_ab_holder, g_ab_victim, g_ab_next;
+static int g_ab_rc, g_ab_free_rc;
+static const int g_ab_obj = 7;
+
+static void
+ab_victim(void *arg)
+{
+	(void)arg;
+	g_ab_rc = xtc_lock_get(g_ab, g_ab_victim, &g_ab_obj, sizeof g_ab_obj,
+	    XTC_LOCK_X, -1);
+	(void)xtc_lock_release_all(g_ab, g_ab_victim);
+}
+
+static void
+ab_boss(void *arg)
+{
+	(void)arg;
+	while (xtc_lockmgr_n_waiting(g_ab) < 1)
+		(void)xtc_proc_sleep(100000);
+	/* Abort the victim's wait, then release before the victim runs. */
+	munit_assert_int(xtc_lockmgr_failchk(g_ab, g_ab_victim), ==, XTC_OK);
+	munit_assert_int(xtc_lock_put(g_ab, g_ab_holder, &g_ab_obj,
+	    sizeof g_ab_obj), ==, XTC_OK);
+	g_ab_free_rc = xtc_lock_get(g_ab, g_ab_next, &g_ab_obj,
+	    sizeof g_ab_obj, XTC_LOCK_X, 0);
+	(void)xtc_lock_release_all(g_ab, g_ab_next);
+}
+
+static MunitResult
+test_aborted_waiter_not_granted(const MunitParameter p[], void *d)
+{
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_DEFAULT;
+	xtc_loop_t *loop = NULL;
+	(void)p; (void)d;
+
+	o.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_ab_rc = 0;
+	g_ab_free_rc = 1;
+	munit_assert_int(xtc_lockmgr_create(&o, &g_ab), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_id(g_ab, &g_ab_holder), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_id(g_ab, &g_ab_victim), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_id(g_ab, &g_ab_next), ==, XTC_OK);
+	munit_assert_int(xtc_lock_get(g_ab, g_ab_holder, &g_ab_obj,
+	    sizeof g_ab_obj, XTC_LOCK_X, 0), ==, XTC_OK);
+	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ab_victim, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ab_boss, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	(void)xtc_loop_fini(loop);
+	munit_assert_int(g_ab_rc, ==, XTC_E_DEADLK);
+	munit_assert_int(g_ab_free_rc, ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_n_held(g_ab), ==, 0);
+	munit_assert_int(xtc_lockmgr_n_waiting(g_ab), ==, 0);
+	munit_assert_int(xtc_lock_get(g_ab, g_ab_next, &g_ab_obj,
+	    sizeof g_ab_obj, XTC_LOCK_X, 0), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_n_held(g_ab), ==, 1);
+	xtc_lockmgr_destroy(g_ab);
+	return MUNIT_OK;
+}
+
 static char *km_waits[] = { (char *)"inf", (char *)"timed", NULL };
 static MunitParameterEnum km_params[] = {
 	{ (char *)"wait", km_waits },
@@ -886,6 +959,7 @@ static MunitTest tests[] = {
 	{ "/upgrade_honors_deadline",    test_upgrade_honors_deadline,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/upgrade_folds_entry",        test_upgrade_folds_entry,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/kill_then_release",          test_kill_then_release,          NULL, NULL, MUNIT_TEST_OPTION_NONE, km_params },
+	{ "/aborted_waiter_not_granted", test_aborted_waiter_not_granted, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lockmgr", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

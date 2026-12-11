@@ -234,6 +234,76 @@ run_deadlock(uint64_t seed, int *out_done, int *out_deadlk, int *out_ok,
 	return rc;
 }
 
+/* ---- aborted waiter: a release before it runs must not lose the lock ----
+ *
+ * H holds obj X; V waits for it.  A boss marks V failed (its wait is
+ * aborted, V is woken but has not run) and releases H's lock in the same
+ * turn, then asks for the now free lock with no wait, all before V runs.
+ * Every seed varies only the schedule around that: the oracle is that
+ * the boss gets the lock, V sees XTC_E_DEADLK, and the manager ends with
+ * nothing held and nothing waiting.
+ */
+static xtc_lockmgr_t *g_ab_mgr;
+static xtc_locker_t g_ab_h, g_ab_v, g_ab_n;
+static int g_ab_vrc, g_ab_nrc;
+static const uint64_t g_ab_obj = 0xAB0;
+
+static void
+ab_victim(void *arg)
+{
+	(void)arg;
+	g_ab_vrc = xtc_lock_get(g_ab_mgr, g_ab_v, &g_ab_obj, sizeof g_ab_obj,
+	    XTC_LOCK_X, -1);
+	(void)xtc_lock_release_all(g_ab_mgr, g_ab_v);
+}
+
+static void
+ab_boss(void *arg)
+{
+	(void)arg;
+	while (xtc_lockmgr_n_waiting(g_ab_mgr) < 1)
+		(void)xtc_proc_sleep(100000);
+	(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
+	(void)xtc_lock_put(g_ab_mgr, g_ab_h, &g_ab_obj, sizeof g_ab_obj);
+	g_ab_nrc = xtc_lock_get(g_ab_mgr, g_ab_n, &g_ab_obj, sizeof g_ab_obj,
+	    XTC_LOCK_X, 0);
+	(void)xtc_lock_release_all(g_ab_mgr, g_ab_n);
+}
+
+/* Returns 1 iff the oracle held for this seed. */
+static int
+run_aborted(uint64_t seed, uint64_t *out_state)
+{
+	xtc_exec_t *e = NULL;
+	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_DEFAULT;
+	int ok;
+
+	opts.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_ab_vrc = g_ab_nrc = 1;
+	if (xtc_exec_init(&e, 1) != XTC_OK)
+		return 0;
+	if (xtc_lockmgr_create(&opts, &g_ab_mgr) != XTC_OK ||
+	    xtc_lockmgr_id(g_ab_mgr, &g_ab_h) != XTC_OK ||
+	    xtc_lockmgr_id(g_ab_mgr, &g_ab_v) != XTC_OK ||
+	    xtc_lockmgr_id(g_ab_mgr, &g_ab_n) != XTC_OK ||
+	    xtc_lock_get(g_ab_mgr, g_ab_h, &g_ab_obj, sizeof g_ab_obj,
+	    XTC_LOCK_X, 0) != XTC_OK) {
+		(void)xtc_exec_fini(e);
+		return 0;
+	}
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), ab_victim, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), ab_boss, NULL, NULL, NULL);
+	ok = xtc_sim_exec_run(e, seed, 5000000) == XTC_OK;
+	ok = ok && g_ab_vrc == XTC_E_DEADLK && g_ab_nrc == XTC_OK &&
+	    xtc_lockmgr_n_held(g_ab_mgr) == 0 &&
+	    xtc_lockmgr_n_waiting(g_ab_mgr) == 0;
+	if (out_state) *out_state = xtc_sim_state_hash(e);
+	xtc_lockmgr_destroy(g_ab_mgr);
+	g_ab_mgr = NULL;
+	(void)xtc_exec_fini(e);
+	return ok;
+}
+
 /* ---- re-request workload: the MUTUAL-EXCLUSION oracle ----
  *
  * N procs share ONE object.  Each takes a first mode, yields, then
@@ -428,6 +498,29 @@ main(int argc, char **argv)
 		    "(victims %d/%d state %016llx/%016llx)\n", dd1, dd2,
 		    (unsigned long long)s1, (unsigned long long)s2);
 		return 1;
+	}
+
+	/* --- aborted waiter: the lock is not lost + replay --- */
+	{
+		int seed_i;
+		for (seed_i = 0; seed_i < 16; seed_i++) {
+			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, &s1)) {
+				printf("FAIL: seed 0x%llx: a lock released before "
+				    "its aborted waiter ran was lost (victim "
+				    "rc=%d, next locker rc=%d)\n",
+				    (unsigned long long)(0xAB000ULL +
+				    (uint64_t)seed_i), g_ab_vrc, g_ab_nrc);
+				return 1;
+			}
+		}
+		(void)run_aborted(0xAB000ULL, &s1);
+		(void)run_aborted(0xAB000ULL, &s2);
+		if (s1 != s2) {
+			printf("FAIL: aborted-waiter run did not replay\n");
+			return 1;
+		}
+		printf("aborted: 16 seeds, the lock released before its "
+		    "aborted waiter ran went to the next locker\n");
 	}
 
 	/* --- re-request: mutual-exclusion oracle over many seeds --- */
