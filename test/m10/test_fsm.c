@@ -858,6 +858,100 @@ test_fsm_reply_full_mailbox(const MunitParameter p[], void *data)
 	return MUNIT_OK;
 }
 
+/*
+ * The payload event() is handed is aligned (2.1.15), whatever the
+ * caller's source address.  Each event and each call carries a
+ * uint64_t and a long double, sent from a byte buffer at offsets 0..7,
+ * and event() reads both as typed values straight from msg.  Through
+ * 2.1.14 the frame put the payload at msg + 1 (an event) or + 21
+ * (a call), so the reads were misaligned: UBSan's alignment check
+ * fails them, and a strict-alignment host faults.  Event 0 is
+ * postponed once, so a replayed payload is read too.
+ */
+struct aligned_ev {
+	uint64_t    u;
+	long double ld;
+};
+
+static int g_al_seen, g_al_bad, g_al_postponed;
+
+static xtc_fsm_result_t
+al_event(void *st, int state, const void *msg, size_t len,
+    xtc_fsm_call_t *call)
+{
+	xtc_fsm_result_t r = { XTC_FSM_KEEP, 0, 0 };
+	const struct aligned_ev *ev = msg;
+	uint64_t want;
+	(void)st;
+	if (len != sizeof *ev) {
+		g_al_bad++;
+		return r;
+	}
+	if ((uintptr_t)msg % _Alignof(struct aligned_ev) != 0)
+		g_al_bad++;
+	want = ev->u;                    /* the typed reads under test */
+	if (ev->ld != (long double)want + 0.5L)
+		g_al_bad++;
+	g_al_seen++;
+	if (call != NULL) {
+		(void)xtc_fsm_reply(call, &want, sizeof want);
+	} else if (want == 0 && !g_al_postponed) {
+		g_al_postponed = 1;      /* replayed after the NEXT below */
+		r.action = XTC_FSM_POSTPONE;
+	} else if (state == 0) {
+		r.action = XTC_FSM_NEXT;
+		r.next_state = 1;
+	}
+	return r;
+}
+
+static void
+al_driver(void *arg)
+{
+	xtc_fsm_t *f = arg;
+	unsigned char raw[sizeof(struct aligned_ev) + 8];
+	struct aligned_ev ev;
+	size_t off;
+	for (off = 0; off < 8; off++) {
+		void *rep = NULL;
+		size_t rn = 0;
+		memset(&ev, 0, sizeof ev);
+		ev.u = off;
+		ev.ld = (long double)off + 0.5L;
+		memcpy(raw + off, &ev, sizeof ev);
+		(void)xtc_fsm_send(xtc_fsm_pid(f), raw + off, sizeof ev);
+		if (xtc_fsm_call(xtc_fsm_pid(f), raw + off, sizeof ev, &rep,
+		    &rn, 1000LL * 1000 * 1000) != XTC_OK || rn != sizeof off)
+			g_al_bad++;
+		xtc_free(rep);
+	}
+	(void)xtc_fsm_stop(f);
+}
+
+static MunitResult
+test_fsm_payload_aligned(const MunitParameter p[], void *data)
+{
+	xtc_loop_t *loop;
+	xtc_fsm_t *fsm;
+	xtc_fsm_callbacks_t cb = XTC_FSM_CALLBACKS_INIT;
+	(void)p;
+	(void)data;
+	g_al_seen = g_al_bad = g_al_postponed = 0;
+	cb.event = al_event;
+	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_fsm_start(loop, &cb, NULL, 0, NULL, &fsm), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, al_driver, fsm, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_fsm_join(fsm, 1000LL * 1000 * 1000), ==, XTC_OK);
+	(void)xtc_loop_fini(loop);
+	munit_assert_int(g_al_bad, ==, 0);
+	munit_assert_int(g_al_postponed, ==, 1);
+	munit_assert_int(g_al_seen, ==, 17);   /* 8 events, 8 calls, 1 replay */
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/fsm_basic", test_fsm_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_state_timeout", test_fsm_state_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -873,6 +967,8 @@ static MunitTest tests[] = {
 	{ "/fsm_call_machine_stops", test_fsm_call_machine_stops, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fsm_reply_full_mailbox", test_fsm_reply_full_mailbox, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fsm_payload_aligned", test_fsm_payload_aligned, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
