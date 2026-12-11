@@ -14,7 +14,7 @@ lede: >-
 
 Source:
 [`examples/22_drain/`](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/22_drain)
-(one file, about 560 lines of C).  `make check` builds and runs it and
+(one file, about 630 lines of C).  `make check` builds and runs it and
 compares its output with `expected.txt`.
 
 ## What it is
@@ -38,6 +38,7 @@ that none was dropped.
 | counters shared by procs and pool threads | a recursive `xtc_amutex` |
 | the operator thread waits for its cue | `xtc_notify` created with `spin_ns` 0 |
 | run the shutdown on the loop from the operator thread | `xtc_dispatch` |
+| every blocking call on one bounded pool, the operator thread's too | `xtc_runtime_set_blocking_threads`, `xtc_blocking_run_off_loop`, `xtc_blocking_shutdown` ([`xtc_blocking(3)`]({{ '/reference/api/xtc_blocking/' | relative_url }})) |
 
 ## The shutdown, step by step
 
@@ -61,6 +62,18 @@ The operator keeps a hard limit on the whole shutdown; past it,
 once, with `XTC_E_ABORTED`.  The program shows that path on a cache
 warm-up the operator started at boot and cancels at shutdown.
 
+## The shutdown record
+
+When the drain is done the operator thread writes and fsyncs a record
+for the next start to read.  The service's blocking calls all run on a
+pool fixed at four threads, and the operator thread is not a fiber, so
+it uses `xtc_blocking_run_off_loop`: the write runs on a pool thread and
+the operator thread blocks until it is done (`xtc_blocking_run` from a
+plain thread would run it on that thread instead).  After the loop has
+returned and the operator thread is joined, `main` stops the pool with
+`xtc_blocking_shutdown`, which joins its threads, so a leak checker or
+an embedder that unloads the library finds none left running.
+
 ## Which lock where
 
 The config is read by renderer threads of the blocking pool and rewritten
@@ -75,6 +88,7 @@ reader/writer lock to use is `xtc_arwlock`.
 
 Every request is answered; the two after the command are refused; exactly
 one report was stopped by the grace period, part way; the gate is empty
-and both connections are back at the end; the warm-up was cancelled; and
-no page read half of a config reload.  The script is fixed, so the output
+and both connections are back at the end; the warm-up was cancelled; no
+page read half of a config reload; and the shutdown record was synced
+and reads back.  The script is fixed, so the output
 is the same on every run, idle or on a loaded host.
