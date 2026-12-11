@@ -1,4 +1,4 @@
-.Dd May 31, 2026
+.Dd December 11, 2026
 .Dt XTC_ALLOC_AUDIT 3
 .Os
 .Sh NAME
@@ -46,6 +46,25 @@ reports the live allocations still attributed to
 This is the per-process leak check: call it from the process's
 .Xr xtc_proc_at_exit 3
 hook, or after the process is reaped, to confirm it leaked nothing.
+.Pp
+What the library allocates for its own tables and caches while a
+process happens to be current is attributed to the none pid too, not
+to that process: a loop's timer heap and process table as they grow,
+the task structures a loop keeps for reuse (a spawned child's included),
+the slab caches behind messages and RCU, and every slab cache's chunk
+descriptors and per-thread magazines.
+The process did not ask for them, and its exit does not free them.
+An allocation the library makes on a process's behalf that the process
+owns and must release is still charged to it: a message
+.Fn xtc_recv
+returned that the process has not freed, its
+.Xr xtc_mctx 3
+chunks, and its
+.Xr xtc_pdict 3
+entries until its exit runs their destructors.
+Through 2.1.13 the library's own were charged to whichever process was
+current, so a process that spawned, sent or slept could be reported
+holding memory it never allocated.
 .Sh RETURN VALUES
 .Fn xtc_alloc_audit_enable
 returns

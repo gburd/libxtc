@@ -58,7 +58,9 @@ __rec_insert(const void *p, size_t sz)
 	if (r == NULL) return;              /* audit best-effort under OOM */
 	r->ptr = p;
 	r->size = sz;
-	r->owner = xtc_self();
+	/* The library's own tables and caches belong to no process, even
+	 * when one is current as they grow. */
+	r->owner = __os_alloc_unowned() ? XTC_PID_NONE : xtc_self();
 	b = __bucket(p);
 	r->next = g_buckets[b];
 	g_buckets[b] = r;

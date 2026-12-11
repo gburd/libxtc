@@ -138,6 +138,29 @@ static unsigned __hook_slot_next;
 void __xtc_unsafe_enter(void);
 void __xtc_unsafe_leave(void);
 
+/* __os_alloc_unowned_enter/leave: the depth of this thread's bracket. */
+static XTC_THREAD_LOCAL int __alloc_unowned;
+
+void
+__os_alloc_unowned_enter(void)
+{
+	__xtc_unsafe_enter();
+	__alloc_unowned++;
+}
+
+void
+__os_alloc_unowned_leave(void)
+{
+	__alloc_unowned--;
+	__xtc_unsafe_leave();
+}
+
+int
+__os_alloc_unowned(void)
+{
+	return __alloc_unowned;
+}
+
 static const struct __os_alloc_hook *
 __hook(void)
 {

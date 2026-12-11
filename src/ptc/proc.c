@@ -194,6 +194,7 @@ __proc_slabs_ensure(void)
 	    atomic_load_explicit(&__env_slab, memory_order_acquire) != NULL)
 		return;
 	(void) __proc_mtx_lock(&__proc_slab_init_lock);
+	__os_alloc_unowned_enter();     /* process-wide caches */
 	if (atomic_load_explicit(&__link_slab, memory_order_relaxed) == NULL) {
 		xtc_slab_opts_t o = XTC_SLAB_OPTS_DEFAULT;
 		xtc_slab_t *sl = NULL;
@@ -219,6 +220,7 @@ __proc_slabs_ensure(void)
 			atomic_store_explicit(&__env_slab, sl,
 			    memory_order_release);
 	}
+	__os_alloc_unowned_leave();
 	(void) __proc_mtx_unlock(&__proc_slab_init_lock);
 }
 
@@ -1223,8 +1225,10 @@ __table_alloc_slot(struct xtc_proc_table *t, struct xtc_proc *p,
 	if (new_cap > SIZE_MAX / sizeof *ns) {   /* 32-bit size_t */
 		rc = XTC_E_NOMEM; goto out;
 	}
-	if (__os_realloc(t->slots, new_cap * sizeof *ns,
-	    (void **)&ns) != XTC_OK) {
+	__os_alloc_unowned_enter();     /* the table's, not the spawner's */
+	rc = __os_realloc(t->slots, new_cap * sizeof *ns, (void **)&ns);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK) {
 		rc = XTC_E_NOMEM; goto out;
 	}
 	for (i = t->cap; i < new_cap; i++) {
