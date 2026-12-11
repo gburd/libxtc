@@ -516,9 +516,15 @@ across the fork boundary, with its BEAM semantics since 1.55.1): an
 abnormal child exit (nonzero code or signal) kills the linking fiber
 unless it traps exits, and a clean exit is silent; a fiber that called
 .Fn xtc_proc_trap_exit 1
-first instead receives an EXIT message for every child exit.  If the
-linking fiber / parent process dies the child observes its control
-channel close and shuts down.  It links to
+first instead receives an EXIT message for every child exit.
+The other direction follows the same rule: if the linking fiber exits
+abnormally (a kill or a nonzero code) the parent half-closes its end
+of the control channel, within about 100 ms, and the child observes
+the channel end and shuts down exactly as when the parent process
+dies; a normal exit of the linker leaves the child running until
+.Fn xtc_xproc_destroy .
+Through 2.7 only the death of the parent process ended the child.
+It links to
 the same shadow proc
 .Fn xtc_xproc_monitor
 uses, so the intra-process link machinery extends across the fork

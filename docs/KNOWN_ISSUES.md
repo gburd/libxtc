@@ -31,6 +31,29 @@ is now safe.  On 2.1.14 the codes are `XTC_E_NOSYS` and
 `/m2/net/uds_listen_dial` now checks the uid and gid it gets on Linux,
 FreeBSD, and macOS against the process's own.
 
+## FIXED (main): a killed `xtc_xproc_link` caller left its child running
+
+`xtc_xproc_link` promises that the child shuts down when the linking
+fiber dies, not only when the parent process does.  Only the second
+happened.  The parent mirrors the child in a shadow proc that traps
+exits, and the shadow parked in a wait for the child that does not
+read mail, so the linker's EXIT sat in its mailbox unread and the
+child kept running, as long as the parent lived.  Found by
+`examples/30_sandbox`, whose session renderer outlived a killed
+session.
+
+The shadow now reads its mailbox between 100 ms waits for the child
+(between relay slices when it relays), and a linked caller's abnormal
+exit (a kill or a nonzero code) shuts the write side of the parent's
+end of the channel.  The child's pump reads that as end-of-channel and
+takes the path a dead parent produces: NOCONNECTION to the root, a
+cleanup window for a root that traps exits, exit status 240.  A normal
+exit of the linker does not, as with `xtc_link`.  Frames the child
+sends after the shutdown still reach a relay.  On Windows the shadow
+shuts the socket's send side and the child's reader thread sees the
+end.  `test_xproc` (`/m10.10/xproc/link_linker_dies`) covers both
+exits.  2.1 has no `xtc_xproc_link`.
+
 ## CHANGED (2.8): per-pair message order is a contract, and the simulator keeps it
 
 Messages from one sender to one receiver arrive in the order sent, and

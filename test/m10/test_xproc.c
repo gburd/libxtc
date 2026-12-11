@@ -3443,6 +3443,117 @@ test_xproc_orphan_stubborn_root(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- the link's other half: a dying linker takes its child ----
+ *
+ * xtc_xproc_link promises that the child shuts down when the LINKING
+ * fiber dies, not only when the parent process does.  Until 2.8 only the
+ * process's death did it: the shadow trapped exits and parked mail-blind
+ * in the wait for the child, so the linker's EXIT sat unread and the
+ * child kept running.  Link semantics are xtc_link's, so an abnormal exit
+ * of the linker (a kill, a nonzero code) ends the child and a normal one
+ * does not.  The root here is orphan_recv_root: parked in xtc_recv(-1),
+ * it stays alive until something ends it.
+ */
+struct linkdie_ctx {
+	xtc_loop_t *loop;
+	int         reason;       /* the linker's exit: 0 normal, else killed */
+	xtc_pid_t   linker;
+	xtc_xproc_t *child;       /* destroyed by the watcher */
+	long        child_pid;
+	int         rc;
+	int         alive_after;  /* child alive 4 s after the linker went */
+	int64_t     gone_ms;
+};
+
+static void
+linkdie_linker(void *a)
+{
+	struct linkdie_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+
+	c->linker = xtc_self();
+	c->rc = test_spawn(c->loop, "ld", "orph_recv", orphan_recv_root, NULL,
+	    0, &child);
+	if (c->rc != XTC_OK)
+		return;
+	c->child = child;
+	c->child_pid = xtc_xproc_os_pid(child);
+	if ((c->rc = xtc_xproc_link(child)) != XTC_OK)
+		return;
+	/* The handle is left for the watcher to destroy: destroying it would
+	 * end the child by itself.  A normal exit returns; an abnormal one
+	 * is the watcher's xtc_exit_pid. */
+	if (c->reason == 0)
+		return;
+	for (;;)
+		(void)xtc_proc_sleep(100LL * 1000 * 1000);
+}
+
+static void
+linkdie_watcher(void *a)
+{
+	struct linkdie_ctx *c = a;
+	int i;
+
+	(void)xtc_proc_sleep(200LL * 1000 * 1000);   /* the child is up */
+	if (c->rc != XTC_OK || c->child_pid <= 0) {
+		xtc_xproc_destroy(c->child);
+		return;
+	}
+	if (c->reason != 0)
+		(void)xtc_exit_pid(c->linker, c->reason);
+	for (i = 0; i < 40 && kill((pid_t)c->child_pid, 0) == 0; i++)
+		(void)xtc_proc_sleep(100LL * 1000 * 1000);
+	c->gone_ms = (int64_t)i * 100;
+	c->alive_after = kill((pid_t)c->child_pid, 0) == 0;
+	xtc_xproc_destroy(c->child);   /* ends it if it is still running */
+}
+
+static int
+linkdie_run(int reason, struct linkdie_ctx *c)
+{
+	xtc_loop_t *loop = NULL;
+
+	memset(c, 0, sizeof *c);
+	c->reason = reason;
+	c->child_pid = -1;
+	if (xtc_loop_create(&loop) != XTC_OK)
+		return -1;
+	c->loop = loop;
+	(void)xtc_proc_spawn(loop, linkdie_linker, c, NULL, NULL);
+	(void)xtc_proc_spawn(loop, linkdie_watcher, c, NULL, NULL);
+	(void)xtc_loop_run(loop);
+	xtc_loop_destroy(loop);
+	munit_logf(MUNIT_LOG_INFO, "linker exit %d: child %s after ~%lld ms",
+	    reason, c->alive_after ? "ALIVE" : "gone", (long long)c->gone_ms);
+	return 0;
+}
+
+static MunitResult
+test_xproc_link_linker_dies(const MunitParameter p[], void *d)
+{
+	struct linkdie_ctx c;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("orph_recv",
+	    orphan_recv_root), ==, XTC_OK);
+	munit_assert_int(linkdie_run(9, &c), ==, 0);
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	/* THE property: killing the linker ends the linked child, while the
+	 * parent process lives on.  The budget is 4 s as for the orphan
+	 * cases above, for a sanitizer build; a native one takes ~50 ms. */
+	munit_assert_int(c.alive_after, ==, 0);
+
+	/* A normal exit of the linker is silent, as for xtc_link: the child
+	 * keeps running until its handle is destroyed. */
+	munit_assert_int(linkdie_run(0, &c), ==, 0);
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.alive_after, ==, 1);
+	return MUNIT_OK;
+}
+
 /* ---- report 26: the body forwards work, and dies with its process ----
  *
  * 1. forward.  A supervised child process could be sent nothing: the
@@ -4745,6 +4856,8 @@ static MunitTest tests[] = {
 	{ "/entry_mt_parent",    test_xproc_entry_mt_parent,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/entry",        test_xproc_entry,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/link",         test_xproc_link,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/link_linker_dies", test_xproc_link_linker_dies, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/orphan_recv",  test_xproc_orphan_recv,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/orphan_blocked_thread", test_xproc_orphan_blocked_thread, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
