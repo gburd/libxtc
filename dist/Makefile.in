@@ -1468,6 +1468,19 @@ EX_MSG = 21_logship 22_drain 23_quorum 24_sessions
 .PHONY: check-ex-msg
 check-ex-msg: $(EX_MSG)
 	@for t in $(EX_MSG); do \
+		printf 'running example: %s\n' "$$t"; \
+		./$$t >$$t.out || { echo "  [examples] FAIL: $$t exited non-zero"; cat $$t.out; exit 1; }; \
+		diff -u $(srcdir)/../examples/$$t/expected.txt $$t.out || \
+		    { echo "  [examples] FAIL: $$t output differs from examples/$$t/expected.txt"; exit 1; }; \
+		rm -f $$t.out; \
+	done; \
+	sh $(srcdir)/../examples/check_help.sh $(EX_MSG:%=./%) || exit 1; \
+	echo "  [examples] OK: $(EX_MSG)"
+
+.PHONY: clean-ex-msg
+clean: clean-ex-msg
+clean-ex-msg:
+	$(RM) $(EX_MSG) $(EX_MSG:%=%.out)
 
 # p174 ex-store examples
 # check-ex-store: the storage and memory examples (25-28).  Each prints
@@ -1506,14 +1519,6 @@ check-ex-store: $(EX_STORE)
 		    { echo "  [examples] FAIL: $$t output differs from examples/$$t/expected.txt"; exit 1; }; \
 		rm -f $$t.out; \
 	done; \
-	sh $(srcdir)/../examples/check_help.sh $(EX_MSG:%=./%) || exit 1; \
-	echo "  [examples] OK: $(EX_MSG)"
-
-.PHONY: clean-ex-msg
-clean: clean-ex-msg
-clean-ex-msg:
-	$(RM) $(EX_MSG) $(EX_MSG:%=%.out)
-
 	sh $(srcdir)/../examples/check_help.sh $(EX_STORE:%=./%) || exit 1; \
 	echo "  [examples] OK: storage and memory examples (25-28) run clean"
 
