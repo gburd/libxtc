@@ -17,6 +17,7 @@
 #include "xtc.h"
 #include "xtc_int.h"
 #include "xtc_lwlock.h"
+#include "xtc_exec.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 
@@ -411,6 +412,267 @@ test_kill_then_release(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- the held-list belongs to the fiber, not its thread -------------
+ *
+ * Three fibers on one loop share one thread.  A takes the lock
+ * exclusive and holds it until C is done; B, which never took it, must
+ * not see it as held, and its release must leave A's hold alone; C's
+ * try must then fail.  With the held-list per thread, B saw A's hold and
+ * its release dropped it, so C got the lock while A still held it.  The
+ * fibers order themselves with flags and yields, not sleeps, so a slow
+ * host (valgrind) cannot let A release before C tries.
+ */
+#define FH_SPINS 100000
+static xtc_lwlock_t g_fh;
+static int g_fh_step;        /* 1: A holds; 2: B done; 3: C done */
+static int g_fh_b_held;      /* B: held_by_me while A held (want 0) */
+static int g_fh_c_got;       /* C: try_acquire while A held (want 0) */
+static int g_fh_a_held;      /* A after B and C: held in EXCLUSIVE (want 1) */
+static int g_fh_after;       /* try_acquire after A released (want XTC_OK) */
+
+/* Yield until g_fh_step reaches step; bounded, so a bug cannot hang. */
+static void
+fh_wait(int step)
+{
+	int i;
+	for (i = 0; i < FH_SPINS && g_fh_step < step; i++)
+		xtc_yield();
+}
+
+static void
+fh_a(void *arg)
+{
+	(void)arg;
+	munit_assert_int(xtc_lwlock_acquire(&g_fh, XTC_LWLOCK_EXCLUSIVE), ==,
+	    XTC_OK);
+	g_fh_step = 1;
+	fh_wait(3);
+	g_fh_a_held = xtc_lwlock_held_by_me_in_mode(&g_fh,
+	    XTC_LWLOCK_EXCLUSIVE);
+	xtc_lwlock_release(&g_fh);
+	g_fh_after = xtc_lwlock_try_acquire(&g_fh, XTC_LWLOCK_EXCLUSIVE);
+	if (g_fh_after == XTC_OK) xtc_lwlock_release(&g_fh);
+}
+
+static void
+fh_b(void *arg)
+{
+	(void)arg;
+	fh_wait(1);
+	g_fh_b_held = xtc_lwlock_held_by_me(&g_fh);
+	xtc_lwlock_release(&g_fh);       /* not B's: must be a no-op */
+	g_fh_step = 2;
+}
+
+static void
+fh_c(void *arg)
+{
+	(void)arg;
+	fh_wait(2);
+	g_fh_c_got = xtc_lwlock_try_acquire(&g_fh, XTC_LWLOCK_EXCLUSIVE) ==
+	    XTC_OK;
+	if (g_fh_c_got) xtc_lwlock_release(&g_fh);
+	g_fh_step = 3;
+}
+
+static MunitResult
+test_fiber_holder(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	(void)p; (void)d;
+	g_fh_step = 0;
+	g_fh_b_held = -1;
+	g_fh_c_got = -1;
+	g_fh_a_held = -1;
+	g_fh_after = -999;
+	munit_assert_int(xtc_lwlock_init(&g_fh, 1), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, fh_a, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, fh_b, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, fh_c, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_fh_step, ==, 3);
+	munit_assert_int(g_fh_b_held, ==, 0);
+	munit_assert_int(g_fh_c_got, ==, 0);
+	munit_assert_int(g_fh_a_held, ==, 1);
+	munit_assert_int(g_fh_after, ==, XTC_OK);
+	/* Off a fiber the thread's own list still works. */
+	munit_assert_int(xtc_lwlock_held_by_me(&g_fh), ==, 0);
+	xtc_lwlock_destroy(&g_fh);
+	return MUNIT_OK;
+}
+
+/* ---- the order tracker sees only the acquiring fiber's holds ---------
+ *
+ * No fiber takes tranche 1 then tranche 2.  C holds 1 until D has taken
+ * 2, and E then takes 2 then 1.  With the held-list per thread, D's
+ * acquire recorded "1 before 2" from C's hold, so E's order was reported
+ * as an inversion.  Ordered with flags and yields, as above.
+ */
+static xtc_lwlock_t g_ft1, g_ft2;
+static int g_ft_step;        /* 1: C holds 1; 2: D done; 3: C released */
+
+static void
+ft_wait(int step)
+{
+	int i;
+	for (i = 0; i < FH_SPINS && g_ft_step < step; i++)
+		xtc_yield();
+}
+
+static void
+ft_c(void *arg)
+{
+	(void)arg;
+	(void)xtc_lwlock_acquire(&g_ft1, XTC_LWLOCK_SHARED);
+	g_ft_step = 1;
+	ft_wait(2);
+	xtc_lwlock_release(&g_ft1);
+	g_ft_step = 3;
+}
+
+static void
+ft_d(void *arg)
+{
+	(void)arg;
+	ft_wait(1);
+	(void)xtc_lwlock_acquire(&g_ft2, XTC_LWLOCK_SHARED);
+	xtc_lwlock_release(&g_ft2);
+	g_ft_step = 2;
+}
+
+static void
+ft_e(void *arg)
+{
+	(void)arg;
+	ft_wait(3);
+	(void)xtc_lwlock_acquire(&g_ft2, XTC_LWLOCK_SHARED);
+	(void)xtc_lwlock_acquire(&g_ft1, XTC_LWLOCK_SHARED);
+	xtc_lwlock_release(&g_ft1);
+	xtc_lwlock_release(&g_ft2);
+}
+
+static MunitResult
+test_fiber_track(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	long viol;
+	(void)p; (void)d;
+	g_ft_step = 0;
+	munit_assert_int(xtc_lwlock_init(&g_ft1, 1), ==, XTC_OK);
+	munit_assert_int(xtc_lwlock_init(&g_ft2, 2), ==, XTC_OK);
+	xtc_lwlock_track_reset();
+	xtc_lwlock_track_enable(1);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ft_c, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ft_d, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ft_e, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	viol = xtc_lwlock_track_violations();
+	xtc_lwlock_track_enable(0);
+	xtc_lwlock_track_reset();
+	munit_assert_int(g_ft_step, ==, 3);
+	munit_assert_long(viol, ==, 0);
+	xtc_lwlock_destroy(&g_ft1);
+	xtc_lwlock_destroy(&g_ft2);
+	return MUNIT_OK;
+}
+
+/* ---- a hold migrates with its fiber ----------------------------------
+ *
+ * A migratable fiber takes the lock, yields (a steal point), and
+ * releases, until one round runs the release on a different loop than
+ * the acquire.  The hold must move with the fiber: held_by_me on the
+ * thief says 1, and the release there frees the lock.  With the
+ * held-list per thread the thief's list lacked the entry, so the
+ * release did nothing and the lock leaked.  try_acquire keeps a leak
+ * from hanging the test; the rounds are bounded.
+ */
+#define FM_ROUNDS 400
+static xtc_lwlock_t g_fm;
+static int g_fm_moved;       /* a round migrated between acquire and release */
+static int g_fm_held_there;  /* held_by_me on the thief (want 1) */
+static int g_fm_leaked;      /* a later try_acquire failed (want 0) */
+static int g_fm_done;
+
+static void
+fm_holder(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < FM_ROUNDS && !g_fm_moved; i++) {
+		int id0, id1;
+		if (xtc_lwlock_try_acquire(&g_fm, XTC_LWLOCK_EXCLUSIVE) !=
+		    XTC_OK) {
+			g_fm_leaked = 1;
+			break;
+		}
+		id0 = xtc_exec_loop_id();
+		xtc_yield();
+		id1 = xtc_exec_loop_id();
+		if (id0 != id1) {
+			g_fm_moved = 1;
+			g_fm_held_there = xtc_lwlock_held_by_me(&g_fm);
+		}
+		xtc_lwlock_release(&g_fm);
+	}
+	if (g_fm_moved && xtc_lwlock_try_acquire(&g_fm,
+	    XTC_LWLOCK_EXCLUSIVE) != XTC_OK)
+		g_fm_leaked = 1;
+	else if (g_fm_moved)
+		xtc_lwlock_release(&g_fm);
+	xtc_atomic_store_i32(&g_fm_done, 1, xtc_mo_release);
+}
+
+/* Keeps loop 0 busy so the idle loop steals the holder. */
+static void
+fm_filler(void *arg)
+{
+	int i;
+	volatile unsigned long spin = 0;
+	(void)arg;
+	for (i = 0; i < 4000 && !xtc_atomic_load_i32(&g_fm_done,
+	    xtc_mo_acquire); i++) {
+		unsigned long j;
+		for (j = 0; j < 20000UL; j++) spin += j;
+		xtc_yield();
+	}
+	(void)spin;
+}
+
+static MunitResult
+test_fiber_migrate(const MunitParameter p[], void *d)
+{
+	xtc_exec_t *e = NULL;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	int i;
+	(void)p; (void)d;
+	g_fm_moved = 0;
+	g_fm_held_there = -1;
+	g_fm_leaked = 0;
+	xtc_atomic_store_i32(&g_fm_done, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_lwlock_init(&g_fm, 1), ==, XTC_OK);
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e), ==, XTC_OK);
+	xtc_exec_set_eager_rebalance(e, 1);
+	o.migratable = 1;
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0), fm_holder, NULL,
+	    &o, NULL), ==, XTC_OK);
+	for (i = 0; i < 8; i++)
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0), fm_filler,
+		    NULL, &o, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	xtc_exec_destroy(e);
+	xtc_lwlock_destroy(&g_fm);
+	if (!g_fm_moved && !g_fm_leaked)
+		return MUNIT_SKIP;           /* no steal this run: nothing shown */
+	munit_assert_int(g_fm_leaked, ==, 0);
+	munit_assert_int(g_fm_held_there, ==, 1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/basic_exclusive",        test_basic_exclusive,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/basic_shared",           test_basic_shared,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -420,6 +682,9 @@ static MunitTest tests[] = {
 	{ "/writer_reader_race",     test_writer_reader_race,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lock_order_track",       test_lock_order_track,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/kill_then_release",      test_kill_then_release,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fiber_holder",           test_fiber_holder,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fiber_track",            test_fiber_track,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fiber_migrate",          test_fiber_migrate,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lwlock", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

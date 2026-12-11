@@ -106,7 +106,9 @@ XTC_API int   xtc_lwlock_init(xtc_lwlock_t *lock, uint16_t tranche);
 /* @context ANY */
 XTC_API void  xtc_lwlock_destroy(xtc_lwlock_t *lock);
 
-/* Acquire blocks until the lock is held in `mode`.  Returns XTC_OK.
+/* Acquire blocks until the lock is held in `mode`.  Returns XTC_OK, or
+ * XTC_E_NOMEM when a fiber's first acquire cannot allocate its
+ * held-list (the lock is not taken).
  *
  * @context FIBER
  */
@@ -122,14 +124,17 @@ XTC_API int   xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 XTC_API int   xtc_lwlock_try_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 XTC_API int   xtc_lwlock_acquire_cond(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 
-/* Release the lock.  Mode is recorded in the per-thread held-list,
- * so the caller doesn't have to pass it back.
+/* Release the lock.  Mode is recorded in the caller's held-list (the
+ * calling fiber's, or the thread's off a fiber), so the caller doesn't
+ * have to pass it back.  A release of a lock the caller does not hold
+ * does nothing.
  *
  * @context ANY
  */
 XTC_API void  xtc_lwlock_release(xtc_lwlock_t *lock);
 
-/* Diagnostics.
+/* Diagnostics: whether the calling fiber (or thread, off a fiber)
+ * holds the lock.
  *
  * @context ANY
  */

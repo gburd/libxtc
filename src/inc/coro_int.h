@@ -128,6 +128,12 @@ struct xtc_coro {
 	/* Valgrind stack id from VALGRIND_STACK_REGISTER for this coro's
 	 * stack, set whenever `stack` is (coro_common.h). */
 	unsigned     vg_stack_id;
+
+	/* The lwlocks this fiber holds (lock_lw.c's struct held_list), or
+	 * NULL until its first acquire.  Kept on the coro, not the thread,
+	 * because a loop runs many fibers on one thread and a migratable
+	 * fiber may release on another; freed with the coro. */
+	void        *lw_held;
 };
 
 /* Shared by loop.c -- the currently-running coroutine on this loop.  */
