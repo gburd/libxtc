@@ -1442,9 +1442,13 @@ check-jobq-sweep: 20_jobq_dst
 # discovery daemon (UDP, UNIX credentials, the registry, process groups),
 # and a relay on raw xtc_io.  Built into ex-net/ in this build directory
 # and run from there (29 and 30 make files in the current directory and
-# remove them; 31 makes its socket there).  Each one's stdout is diffed
-# against the example's recorded output; stderr varies by backend.  Then
-# the --help lint.  POSIX only.
+# remove them; 31 makes its socket there).  Every one must exit 0 (each
+# exits non-zero when one of its own checks fails).  On Linux, where the
+# outputs were recorded, stdout is also diffed against the example's
+# recorded output; elsewhere the credential and keepalive lines of 31
+# differ by platform, so only the exit status is checked.  A program
+# that prints "skipped: ..." (29 with no TLS or no openssl command) says
+# so in the log.  Then the --help lint.  POSIX only.
 EXNET_SRC = $(srcdir)/../examples
 EXNET_BINS = ex-net/tlsfront ex-net/sandbox ex-net/ocrd ex-net/discod \
 	     ex-net/relay
@@ -1479,9 +1483,13 @@ check-ex-net: $(EXNET_BINS)
 		( cd ex-net && ./$$b >$$b.out 2>$$b.err ) || \
 		    { echo "  [examples] FAIL: $$d/$$b exited non-zero"; \
 		      cat ex-net/$$b.out ex-net/$$b.err; exit 1; }; \
-		diff -u $(EXNET_SRC)/$$d/$$w.txt ex-net/$$b.out || \
-		    { echo "  [examples] FAIL: $$d/$$b output differs from" \
-		      "examples/$$d/$$w.txt"; exit 1; }; \
+		if head -n 1 ex-net/$$b.out | grep -q '^skipped:'; then \
+			echo "  [examples] SKIP: $$d/$$b: `head -n 1 ex-net/$$b.out`"; \
+		elif [ "`uname -s`" = Linux ]; then \
+			diff -u $(EXNET_SRC)/$$d/$$w.txt ex-net/$$b.out || \
+			    { echo "  [examples] FAIL: $$d/$$b output differs" \
+			      "from examples/$$d/$$w.txt"; exit 1; }; \
+		fi; \
 		$(RM) ex-net/$$b.out ex-net/$$b.err; \
 	done; \
 	sh $(srcdir)/../examples/check_help.sh $(EXNET_BINS) || exit 1; \
