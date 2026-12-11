@@ -38,7 +38,7 @@
 
 #include "xtc_int.h"
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
-#include "sim_int.h"       /* XTC_SIM_BUGGIFY; __xtc_sim_active */
+#include "sim_int.h"       /* XTC_SIM_BUGGIFY; __xtc_sim_offloop_wait */
 #include "xtc_svr.h"
 #include "xtc_proc.h"
 #include "xtc_sync.h"
@@ -1049,20 +1049,15 @@ __recv_reply_for_tag(uint64_t tag, uint64_t mref, xtc_pid_t target, void **out,
 	int    rc, gone = 0;
 
 	/* The server's DOWN (mref) ends the wait.  A reply the server sent
-	 * before exiting is queued ahead of its DOWN (both are delivered
-	 * synchronously from the server's fiber, in that order), so once the
-	 * DOWN is seen one non-blocking look takes such a reply, and then the
-	 * call is XTC_E_NOTFOUND.  Under the simulator a cross-loop delivery
-	 * can be deferred by a seeded latency drawn per message, so a DOWN
-	 * can overtake the reply: there one more slice is allowed for it.
-	 * Sliced otherwise only for the abort token and the liveness backstop
-	 * (SVR_LIVE_SLICE_NS). */
+	 * before exiting is queued ahead of its DOWN (per-pair order, which
+	 * the simulator's net latency keeps too: xtc_proc.h DELIVERY), so
+	 * once the DOWN is seen one non-blocking look takes such a reply,
+	 * and then the call is XTC_E_NOTFOUND.  Sliced otherwise only for
+	 * the abort token and the liveness backstop (SVR_LIVE_SLICE_NS). */
 	for (;;) {
 		if (tok != NULL && xtc_abort_token_is_aborted(tok))
 			return XTC_E_ABORTED;
-		w = !gone              ? __svr_slice(deadline, tok) :
-		    __xtc_sim_active() ? SVR_ABORT_SLICE_NS :
-		                         0;
+		w = gone ? 0 : __svr_slice(deadline, tok);
 		rc = __xtc_recv_match_flag(__match_svr_reply,
 		    gone ? NULL : &mref, &msg, &size, w < 0 ? 0 : w);
 		if (rc == XTC_OK) {

@@ -268,8 +268,6 @@ takes it all the way.
 
 ## The delivery contract
 
-<!-- p174: updated by L-ord (per-pair order becomes a contract the simulator keeps) -->
-
 What a message send promises in this release:
 
 - **Wake.**  A send that returns `XTC_OK` makes a parked receiver
@@ -278,10 +276,15 @@ What a message send promises in this release:
 - **Order within a mailbox.**  `xtc_recv` takes messages in arrival
   order; `xtc_recv_match` takes the oldest that matches.
 - **Order per pair.**  Two messages from one sender to one receiver
-  arrive in the order sent, and a DOWN arrives after the dead proc's
-  last message to the watcher, in every real build.  There is no order
-  across senders.  Under the simulator's network latency
-  (`xtc_sim_net_latency`) the per-pair order does not hold yet.
+  arrive in the order sent, and a DOWN or link EXIT arrives after every
+  message the dead proc sent the watcher.  A sender is a proc (wherever
+  it runs, migrated or not) or a plain thread; a DOWN counts as sent by
+  the proc that died, a reply by the server.  There is no order across
+  senders.  The simulator keeps the same order: its network latency
+  (`xtc_sim_net_latency`) never moves a message past a later one of the
+  same pair.  The full rule is in
+  [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) under
+  DELIVERY.
 - **Loss.**  A message accepted with `XTC_OK` is delivered unless the
   receiver dies first; then it is freed, or its destructor runs
   (`xtc_send_owned_dtor`).

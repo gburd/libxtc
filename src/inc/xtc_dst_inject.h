@@ -941,4 +941,27 @@
  */
 #define XTC_DST_BUG_DRAINCAP 240
 
+/*
+ * 246 ORDER_PAIR: the simulator's net latency delivers each deferred
+ * message at its own due time again, so a later message of one sender
+ * overtakes an earlier one (davros report 40; test_sim_order: "a pair
+ * arrived out of order").
+ */
+#define XTC_DST_BUG_ORDER_PAIR 246
+
+/*
+ * 247 ORDER_DOWN: a DOWN or link EXIT in flight is not queued behind its
+ * dying sender's in-flight messages, so it can reach the watcher first
+ * (test_sim_order: "a DOWN overtook its sender's message").
+ */
+#define XTC_DST_BUG_ORDER_DOWN 247
+
+/*
+ * 248 ORDER_INLINE: a send the simulator does not delay (same loop, or
+ * zero latency) is queued at once, ahead of an earlier message of its
+ * pair still in flight (a migrated sender, a DOWN from the watcher's
+ * loop; test_sim_order: "zero, monitor: the receiver took").
+ */
+#define XTC_DST_BUG_ORDER_INLINE 248
+
 #endif /* XTC_DST_INJECT_H */

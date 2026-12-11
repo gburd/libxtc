@@ -678,6 +678,11 @@ struct xtc_proc {
 	 * against mailbox_cap like queued ones: the sender was told XTC_OK,
 	 * so the delivery must not find the mailbox full. */
 	size_t mbox_inflight;
+	/* Those messages themselves, in send order, under mbox_lock (see
+	 * __mbox_defer); fly_seq names each one for its due event. */
+	struct __mbox_fly *fly_head;
+	struct __mbox_fly *fly_tail;
+	uint64_t fly_seq;
 
 	/* Receive coordination. */
 	xtc_waker_t       recv_waker;
@@ -1963,121 +1968,286 @@ __mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int control,
 }
 
 /*
- * DST net-latency: a deferred cross-loop delivery.  The sim I/O backend
- * runs this on the TARGET loop's poll drain at now + a seeded latency
- * (enqueued by __mbox_defer below).  The mailbox admitted the message
- * when it was sent, as it admits an on-time one, and holds its room
- * (mbox_inflight); the delivery pushes it via __mbox_deliver_locked, the
- * production path, so a delayed message behaves like an on-time one,
- * observed later in virtual time.
+ * DST net-latency: deferred cross-loop deliveries, kept in per-pair order.
  *
- * The target is captured by PID, not by pointer: between scheduling the
- * deferral and it firing (a virtual-time window the seeded schedule may
- * fill with anything) the target proc can EXIT -- normally, or killed by
- * xtc_exit_pid -- and be reaped/freed, its slot possibly reused.  So the
- * callback re-resolves the pid at fire time and DROPS the message (frees
- * the envelope) if the proc is gone; the generation check in __resolve
- * also rejects a reused slot.  Capturing a raw struct xtc_proc * here was
- * a use-after-free (surfaced by DST machine-death + net-latency: a
- * deferred delivery to a proc killed inside the deferral window).
+ * Under xtc_sim_net_latency a cross-loop message is held in flight for a
+ * seeded latency and then pushed into the mailbox through
+ * __mbox_deliver_locked, the production path, so a delayed message
+ * behaves like an on-time one observed later in virtual time.  The
+ * mailbox admits it when it is sent and holds its room (mbox_inflight),
+ * so a sender told XTC_OK never has it dropped for want of room.
+ *
+ * Each latency is drawn per message, so a later message of one pair can
+ * fall due first.  Delivering it then would break the DELIVERY contract
+ * (xtc_proc.h): one sender's messages in send order, a DOWN after the
+ * dead proc's last message to the watcher.  So the receiver keeps every
+ * in-flight message in a list in send order (fly_head, under
+ * mbox_lock), each node keyed by its sender (e->from: a DOWN or link
+ * EXIT is sent from the dying proc's fiber, a reply from the server's).
+ * Plain threads that never called xtc_thread_register all send as
+ * XTC_PID_NONE and so share one order, which the contract allows.
+ * A due event only marks its own node RIPE, then delivers the pair's
+ * ripe prefix: the pair's nodes from the oldest on, up to its first node
+ * not yet due.  Message j of a pair therefore lands at the max of the
+ * due times of messages 1..j, never before an earlier one, whatever
+ * order the events fire in (swizzle may run one past a later peer).
+ * Messages of different senders still interleave by their own draws.
+ * No coin is drawn for it, so every seed keeps its draws.
+ *
+ * A send that is not deferred (same loop, or a zero latency) to a
+ * receiver holding an in-flight message of the same pair joins the list
+ * already ripe, with no event, and is delivered right behind it: a
+ * migratable sender that moved to the receiver's loop between two sends,
+ * or a DOWN sent from the watcher's loop.
+ *
+ * The list is bounded by what is in flight to this one receiver: user
+ * messages by its mailbox_cap (mbox_inflight), control ones by their
+ * protocol.  It dies with the receiver (__proc_free), so a dead
+ * receiver's in-flight messages are freed there.
+ *
+ * The due event holds a TICKET (receiver pid, node seq), never a node or
+ * the proc: between scheduling and firing the receiver can exit and be
+ * reaped, its slot reused, so the ticket re-resolves the pid at fire time
+ * (the generation check in __resolve rejects a reused slot) and finds
+ * nothing if the proc, and its list, are gone.  Capturing a raw struct
+ * xtc_proc * here was a use-after-free (DST machine death + net latency).
  */
-struct __mbox_deferred {
-	xtc_pid_t pid;
-	struct envelope *e;
+struct __mbox_fly {
+	struct __mbox_fly *next;
+	xtc_pid_t key;        /* the sender: the pair's identity */
+	uint64_t seq;         /* the ticket's name for it */
+	int ripe;             /* due: deliverable once the pair's head is */
 	int control;
+	struct envelope *e;
 	struct mon_entry *mon; /* a DOWN's watcher entry; holds a ref */
+};
+
+struct __mbox_deferred {
+	xtc_pid_t pid;        /* the receiver */
+	uint64_t seq;         /* its in-flight node */
 };
 
 /* Forward decl (definition at __resolve below): the deferred callback
  * re-resolves the target by pid at fire time. */
 static struct xtc_proc *__resolve(xtc_pid_t pid, xtc_loop_t **out);
 
+/* The pair e travels on: its sender.  Planted bug 247 (ORDER_DOWN) puts
+ * a DOWN or link EXIT on a pair of its own, so it overtakes. */
+static xtc_pid_t
+__fly_key(const struct envelope *e)
+{
+	xtc_pid_t k = e->from;
+	if (XTC_DST_BUG(XTC_DST_BUG_ORDER_DOWN) && (e->flags & ENV_F_SYS)) {
+		k.loop_id = 0;
+		k.local_id = 0;
+		k.gen = (uint64_t)(uintptr_t)e; /* no real pid has loop 0 */
+	}
+	return k;
+}
+
+/* Under p's mbox_lock: 1 iff a message on pair `key` is in flight to p,
+ * so an undelayed one must wait behind it.  Planted bugs 246
+ * (ORDER_PAIR) and 248 (ORDER_INLINE) never wait. */
+static int
+__fly_behind_locked(const struct xtc_proc *p, xtc_pid_t key)
+{
+	const struct __mbox_fly *n;
+	if (XTC_DST_BUG(XTC_DST_BUG_ORDER_PAIR) ||
+	    XTC_DST_BUG(XTC_DST_BUG_ORDER_INLINE))
+		return 0;
+	for (n = p->fly_head; n != NULL; n = n->next)
+		if (xtc_pid_eq(n->key, key))
+			return 1;
+	return 0;
+}
+
+/*
+ * Under p's mbox_lock: mark node `seq` ripe, then unlink and return, in
+ * send order, its pair's ripe prefix (NULL if the pair's oldest node is
+ * not yet due, or seq names no node).
+ */
+static struct __mbox_fly *
+__fly_ripen_locked(struct xtc_proc *p, uint64_t seq)
+{
+	struct __mbox_fly **pp, *n, *out = NULL, **otail = &out;
+	xtc_pid_t key;
+	int taking = 1;
+
+	for (n = p->fly_head; n != NULL && n->seq != seq; n = n->next)
+		;
+	if (n == NULL)
+		return NULL;
+	n->ripe = 1;
+	key = n->key;
+	p->fly_tail = NULL;
+	for (pp = &p->fly_head; (n = *pp) != NULL;) {
+		/* Planted bug 246 (ORDER_PAIR): only the due message itself,
+		 * at its own due time, as through 2.7. */
+		if (taking && (XTC_DST_BUG(XTC_DST_BUG_ORDER_PAIR) ?
+		        n->seq == seq : xtc_pid_eq(n->key, key))) {
+			if (!n->ripe)
+				taking = 0; /* the pair's next is not due */
+			else {
+				*pp = n->next;
+				n->next = NULL;
+				*otail = n;
+				otail = &n->next;
+				continue;
+			}
+		}
+		p->fly_tail = n;
+		pp = &n->next;
+	}
+	return out;
+}
+
+/* Deliver a ripened prefix in order through the production path, which
+ * gives back the room each held and drops it if p died meanwhile. */
+static void
+__fly_deliver(struct xtc_proc *p, struct __mbox_fly *n)
+{
+	struct __mbox_fly *next;
+	for (; n != NULL; n = next) {
+		next = n->next;
+		(void)__mbox_deliver_locked(p, n->e, n->control, NULL, n->mon);
+		__mon_put(n->mon);
+		__os_free(n);
+	}
+}
+
+/* The due event of one in-flight message (see above). */
 static void
 __mbox_deferred_run(void *arg)
 {
 	struct __mbox_deferred *d = arg;
+	struct __mbox_fly *ready;
 	struct xtc_proc *p = __resolve(d->pid, NULL);
 	if (p != NULL) {
-		(void)__mbox_deliver_locked(p, d->e, d->control, NULL, d->mon);
+		(void)__proc_mtx_lock(&p->mbox_lock);
+		ready = __fly_ripen_locked(p, d->seq);
+		(void)__proc_mtx_unlock(&p->mbox_lock);
+		__fly_deliver(p, ready);
 		__proc_release(p);
-	} else
-		__env_free(d->e);   /* target gone: drop the delayed message */
-	__mon_put(d->mon);
+	}
 	__os_free(d);
 }
 
-/* A deferred delivery its loop drops unrun: the loop is finalized with
- * the message still in flight (a run stopped by its step budget, an
- * executor shut down).  The event sits on the target's home loop, whose
- * fini has already released every proc of that loop, so the reserved
- * room has no mailbox left to return to: free the message. */
+/* A due event its loop drops unrun (the loop finalized with the message
+ * in flight: a run stopped by its step budget, an executor shut down).
+ * The message itself is the receiver's, freed with it (__proc_free). */
 static void
 __mbox_deferred_drop(void *arg)
 {
-	struct __mbox_deferred *d = arg;
-	__env_free(d->e);
-	__mon_put(d->mon);
-	__os_free(d);
+	__os_free(arg);
+}
+
+/* __proc_free: free what is still in flight to p (no lock: last ref). */
+static void
+__fly_free_all(struct xtc_proc *p)
+{
+	struct __mbox_fly *n, *next;
+	for (n = p->fly_head; n != NULL; n = next) {
+		next = n->next;
+		__env_free(n->e);
+		__mon_put(n->mon);
+		__os_free(n);
+	}
+	p->fly_head = p->fly_tail = NULL;
 }
 
 /*
- * Put e in flight to p for lat ns of virtual time.  The mailbox admits
- * it now, under its lock, as an inline delivery would: a refused send
+ * Put e in flight to p: for lat ns of virtual time (lat > 0), or, with
+ * lat == 0, only behind a message of the same pair already in flight
+ * (XTC_E_NOSYS if there is none: deliver inline).  The mailbox admits it
+ * now, under its lock, as an inline delivery would: a refused send
  * returns XTC_E_AGAIN (e is still the caller's), an admitted one takes a
- * slot in mbox_inflight that its delivery gives back, so a sender told
- * XTC_OK never has its message dropped for want of room.  A control
- * message bypasses the cap and is not counted.  Any other error: nothing was
- * done, deliver inline.
+ * slot in mbox_inflight that its delivery gives back.  A control message
+ * bypasses the cap and is not counted.  XTC_E_NOMEM: nothing was done,
+ * deliver inline.
  */
 static int
 __mbox_defer(struct xtc_proc *p, struct envelope *e, int control,
     struct mon_entry *mon, int64_t lat)
 {
 	struct __mbox_deferred *d = NULL;
+	struct __mbox_fly *n = NULL, *ready;
 	int64_t now = 0;
-	int refused;
+	uint64_t seq = 0;
+	int refused = 0, behind;
 
-	if (__os_malloc(sizeof *d, (void **)&d) != XTC_OK)
+	/* Not delayed: only a pending message of the pair holds it back.
+	 * Looked at first so an undelayed send allocates nothing. */
+	if (lat <= 0) {
+		(void)__proc_mtx_lock(&p->mbox_lock);
+		behind = __fly_behind_locked(p, __fly_key(e));
+		(void)__proc_mtx_unlock(&p->mbox_lock);
+		if (!behind)
+			return XTC_E_NOSYS;
+	}
+	if (__os_malloc(sizeof *n, (void **)&n) != XTC_OK)
 		return XTC_E_NOMEM;
+	if (lat > 0 && __os_malloc(sizeof *d, (void **)&d) != XTC_OK) {
+		__os_free(n);
+		return XTC_E_NOMEM;
+	}
+	n->next = NULL;
+	n->key = __fly_key(e);
+	n->ripe = lat <= 0;
+	n->control = control;
+	n->e = e;
+	n->mon = mon;
+	(void)__proc_mtx_lock(&p->mbox_lock);
+	/* Re-checked under the lock that links n: a ripe node with nothing
+	 * of its pair ahead of it would have no event to deliver it. */
+	if (lat <= 0 && !__fly_behind_locked(p, n->key)) {
+		(void)__proc_mtx_unlock(&p->mbox_lock);
+		__os_free(n);
+		return XTC_E_NOSYS;
+	}
 #if !XTC_DST_BUG(XTC_DST_BUG_SIM_DROP_LATE)
 	if (!control) {
-		(void)__proc_mtx_lock(&p->mbox_lock);
 		refused = __mbox_refuses_locked(p, 0);
 		if (refused)
 			p->mbox_drop_total++;
 		else
 			p->mbox_inflight++;
-		(void)__proc_mtx_unlock(&p->mbox_lock);
-		if (refused) {
-			__os_free(d);
-			return XTC_E_AGAIN;
-		}
 	}
-#else
-	(void)refused;
 #endif
+	if (!refused) {
+		/* The watcher entry must outlive the sender's hold on it: the
+		 * delivery marks it later. */
+		if (mon != NULL)
+			(void)xtc_atomic_fetch_add_i32(&mon->refs, 1,
+			    xtc_mo_relaxed);
+		n->seq = seq = ++p->fly_seq;
+		if (p->fly_tail == NULL)
+			p->fly_head = n;
+		else
+			p->fly_tail->next = n;
+		p->fly_tail = n;
+	}
+	(void)__proc_mtx_unlock(&p->mbox_lock);
+	if (refused) {
+		__os_free(d);
+		__os_free(n);
+		return XTC_E_AGAIN;
+	}
+	/* n is the receiver's once unlocked: named by seq from here on. */
+	if (d == NULL)
+		return XTC_OK;
 	(void)__os_clock_mono(&now);
 	d->pid = p->pid;
-	d->e = e;
-	d->control = control;
-	/* The watcher entry must outlive the sender's hold on it: the
-	 * delivery marks it later. */
-	d->mon = mon;
-	if (mon != NULL)
-		(void)xtc_atomic_fetch_add_i32(&mon->refs, 1, xtc_mo_relaxed);
+	d->seq = seq;
 	if (__xtc_io_sim_defer_cb(p->loop->io, now + lat, __mbox_deferred_run,
 	        __mbox_deferred_drop, d) == XTC_OK)
 		return XTC_OK;
-#if !XTC_DST_BUG(XTC_DST_BUG_SIM_DROP_LATE)
-	if (!control) {
-		(void)__proc_mtx_lock(&p->mbox_lock);
-		p->mbox_inflight--;
-		(void)__proc_mtx_unlock(&p->mbox_lock);
-	}
-#endif
-	__mon_put(mon);
+	/* No event: the message is due now. */
 	__os_free(d);
-	return XTC_E_NOMEM;
+	(void)__proc_mtx_lock(&p->mbox_lock);
+	ready = __fly_ripen_locked(p, seq);
+	(void)__proc_mtx_unlock(&p->mbox_lock);
+	__fly_deliver(p, ready);
+	return XTC_OK;
 }
 
 static int
@@ -2119,10 +2289,11 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int control,
 			__env_reject(e);
 			return XTC_E_AGAIN;
 		}
-		if (cross && dst->io != NULL) {
-			int64_t lat = __xtc_sim_net_latency();
-			int drc = lat > 0 ?
-			    __mbox_defer(p, e, control, mon, lat) : XTC_E_NOSYS;
+		if (dst != NULL && dst->io != NULL) {
+			/* One draw per cross-loop message, as through 2.7; an
+			 * undelayed send waits only behind its own pair. */
+			int64_t lat = cross ? __xtc_sim_net_latency() : 0;
+			int drc = __mbox_defer(p, e, control, mon, lat);
 			if (drc == XTC_OK) {
 				*queued = 1; /* in flight: ours */
 				return XTC_OK;
@@ -2132,8 +2303,8 @@ __mbox_deliver(struct xtc_proc *p, struct envelope *e, int control,
 				__env_reject(e);
 				return XTC_E_AGAIN;
 			}
-			/* No latency, or alloc/defer failed: deliver inline
-			 * (correct, just not delayed). */
+			/* Nothing of the pair in flight and no latency, or
+			 * an allocation failed: deliver inline. */
 		}
 	}
 	return __mbox_deliver_locked(p, e, control, queued, mon);
@@ -7478,6 +7649,11 @@ __notify_links_and_monitors(struct xtc_proc *p)
 	}
 
 	/*
+	 * NB: every EXIT and DOWN below must be sent while __current_proc is
+	 * still p, so its sender (e->from) is p and the simulator's net
+	 * latency queues it behind p's in-flight messages to that peer
+	 * (__mbox_defer; DELIVERY rule 2 in xtc_proc.h).
+	 *
 	 * Link semantics (BEAM): a peer that traps exits gets the 'E'
 	 * message for every exit, normal or not.  A peer that does not trap
 	 * is KILLED with the same reason when this exit is non-normal, and
@@ -7567,6 +7743,7 @@ __proc_free(struct xtc_proc *p)
 	}
 	for (e = p->save_head; e != NULL; e = n) { n = e->next; __env_free(e); }
 	p->save_head = p->save_tail = NULL;
+	__fly_free_all(p);
 
 	(void)pthread_mutex_destroy(&p->mbox_lock);
 	/*

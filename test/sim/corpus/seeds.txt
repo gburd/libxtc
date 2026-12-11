@@ -315,3 +315,8 @@ test_sim_sqlxtc_rot     326        1   p173 Q8 rot: a flipped bit in the newest 
 test_sim_sqlxtc_rot     331        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
 test_sim_sqlxtc_rot     359        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
 test_sim_sqlxtc_rot     379        1   p173 Q8 rot: a flipped bit in the newest durable frame read as a torn tail
+# p174 L-ord: per-pair delivery order under net latency (davros report 40).
+# Offset 1 fails on the pre-fix simulator (e6e8e61a: 16/16 sweep seeds out
+# of order) and under planted bugs 246, 247 and 248; passes after 3f045468.
+test_sim_order          0          1   bug246/247/248 ORDER: one sender's messages in send order, its DOWN last, under latency+swizzle; fixed "sim: keep per-pair order under net latency"
+test_sim_order          0          16  smoke: per-pair order sweep, 16 seeds from base 0

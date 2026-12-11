@@ -519,7 +519,15 @@ drop messages between loops (identified by executor slot + 1).
 A monitor's DOWN and a link's EXIT still cross a cut, as they would in a
 real process;
 .Fn xtc_sim_net_latency
-delays each cross-loop message by a seeded latency.
+delays each cross-loop message by a seeded latency, but keeps the order
+of
+.Xr xtc_proc 3 Ns 's
+DELIVERY contract (2.8): a message never arrives before an earlier one
+of the same sender to the same receiver, nor a DOWN or link EXIT before
+the dead proc's last message to that watcher.
+Messages of different senders still interleave in seeded order.
+Through 2.7 each message took its own latency, so a pair could arrive
+out of order.
 .Fn xtc_sim_sched_pessimal
 starves loops on purpose;
 .Fn xtc_sim_swizzle_enable

@@ -25,7 +25,6 @@
 #include "xtc_sync.h"
 #include "proc_int.h"      /* owner-qualified lookup/send for join/stop */
 #include "loop_int.h"      /* __xtc_loop_may_wait: wait_init */
-#include "sim_int.h"       /* __xtc_sim_active: the reply-vs-DOWN window */
 #include "xtc_dst_inject.h" /* planted bugs 229 and 243 */
 
 #include <stdint.h>
@@ -586,8 +585,8 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 /*
  * The reply wait of xtc_fsm_call: the reply tagged `tag`, or the
  * machine's DOWN (mref) -- then XTC_E_NOTFOUND, after one non-blocking
- * look for a reply queued ahead of it (one more 25 ms look under the
- * simulator, whose seeded cross-loop latency can reorder the two).
+ * look for a reply queued ahead of it (per-pair order, which the
+ * simulator keeps too: xtc_proc.h DELIVERY).
  */
 static int
 __fsm_wait_reply(uint32_t tag, uint64_t mref, int64_t timeout_ns,
@@ -619,7 +618,7 @@ __fsm_wait_reply(uint32_t tag, uint64_t mref, int64_t timeout_ns,
 			to = deadline - now;
 		}
 		if (gone)
-			to = __xtc_sim_active() ? 25LL * 1000 * 1000 : 0;
+			to = 0;
 		rc = __xtc_recv_match_flag(__match_fsm_reply,
 		    gone ? NULL : &mref, &rmsg, &rsize, to);
 		if (rc == XTC_E_AGAIN && gone)

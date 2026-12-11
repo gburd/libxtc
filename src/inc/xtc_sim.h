@@ -290,7 +290,11 @@ XTC_API void     xtc_sim_io_ns_eio_applied_enable(unsigned pct_per_1000);
  * A blocked edge makes __mbox_deliver DROP the message via the sender's
  * existing soft-full path (XTC_E_AGAIN), so a partitioned peer never
  * deadlocks the sim.  A monitor's DOWN and a link's EXIT still cross the
- * cut: a real process never drops one, and nobody resends it.  Scope: the
+ * cut: a real process never drops one, and nobody resends it.  Latency is
+ * drawn per message but keeps per-pair order (2.8): a message is never
+ * delivered before an earlier one of the same sender to the same receiver,
+ * nor a DOWN or link EXIT before the dead proc's last message to that
+ * watcher (xtc_proc.h DELIVERY); senders still interleave.  Scope: the
  * in-process cross-loop path only -- the real cross-machine raw-socket
  * transport (io_net.c) cannot run under the single-thread sim and is NOT
  * modelled here.

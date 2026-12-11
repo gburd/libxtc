@@ -489,7 +489,6 @@ to measure how fast a seed sweep finds it; pin every seed that fails.
 per-proc leak checks.
 .El
 .Sh DELIVERY CONTRACT
-.\" p174: updated by L-ord (per-pair order becomes a contract the simulator keeps)
 What a message send promises in this release:
 .Bl -bullet
 .It
@@ -507,12 +506,18 @@ takes the oldest that matches.
 .It
 .Em Order per pair .
 Two messages from one sender to one receiver arrive in the order sent,
-and a DOWN arrives after the dead proc's last message to the watcher,
-in every real build.
+and a DOWN or link EXIT arrives after every message the dead proc sent
+the watcher.
+A sender is a proc (wherever it runs, migrated or not) or a plain
+thread; a DOWN counts as sent by the proc that died, a reply by the
+server.
 There is no order across senders.
-Under the simulator's network latency
+The simulator keeps the same order: its network latency
 .Pq Fn xtc_sim_net_latency
-the per-pair order does not hold yet.
+never moves a message past a later one of the same pair.
+The full rule is in
+.Xr xtc_proc 3
+under DELIVERY.
 .It
 .Em Loss .
 A message accepted with
