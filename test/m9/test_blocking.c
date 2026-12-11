@@ -1050,14 +1050,25 @@ static pthread_t g_co_loop_thr;
 static int g_co_on_loop, g_co_off_loop, g_co_in_call, g_co_done;
 static int g_co_saw[3], g_co_aio_ok;
 
+/* Off the loop thread, hold the call until the ticker has had a turn
+ * during it (bounded, so a caller that did not park fails on the count
+ * below instead of hanging): fn itself does nothing, and on a fast pool
+ * thread it used to finish before the loop ran the ticker at all. */
 static int
 co_where_fn(void *arg)
 {
-	(void)arg;
-	if (pthread_equal(pthread_self(), g_co_loop_thr))
+	int phase = arg != NULL ? *(int *)arg : 0, i;
+
+	if (pthread_equal(pthread_self(), g_co_loop_thr)) {
 		xtc_atomic_fetch_add_i32(&g_co_on_loop, 1, xtc_mo_seq_cst);
-	else
-		xtc_atomic_fetch_add_i32(&g_co_off_loop, 1, xtc_mo_seq_cst);
+		return 7;
+	}
+	xtc_atomic_fetch_add_i32(&g_co_off_loop, 1, xtc_mo_seq_cst);
+	for (i = 0; phase != 0 && i < 2000; i++) {
+		if (xtc_atomic_load_i32(&g_co_saw[phase], xtc_mo_seq_cst) > 0)
+			break;
+		(void)xtc_thrd_sleep_ns(1000 * 1000);
+	}
 	return 7;
 }
 
@@ -1074,13 +1085,19 @@ co_caller(void *arg)
 {
 	int fd = (int)(intptr_t)arg;
 	char buf[512];
-	int out = -1;
+	int out = -1, out2 = -1;
+	static int phase1 = 1, phase2 = 2;
 
 	xtc_atomic_store_i32(&g_co_in_call, 1, xtc_mo_seq_cst);
-	(void)xtc_blocking_run(co_where_fn, NULL, &out);
+	(void)xtc_blocking_run(co_where_fn, &phase1, &out);
+	/* Phase 2, the offloaded pread: a 512-byte cached read on a pool
+	 * thread can finish before the loop runs anything, so the held call
+	 * comes first and proves the park; the pread then proves the data. */
 	xtc_atomic_store_i32(&g_co_in_call, 2, xtc_mo_seq_cst);
+	(void)xtc_blocking_run(co_where_fn, &phase2, &out2);
 	xtc_atomic_store_i32(&g_co_aio_ok,
 	    xtc_aio_pread(fd, buf, sizeof buf, 0) == (int)sizeof buf &&
+	    out2 == 7 &&
 	    buf[0] == 'Z' && out == 7 &&
 	    xtc_blocking_run_off_loop(co_where_fn, NULL, NULL) == XTC_E_INVAL,
 	    xtc_mo_seq_cst);
@@ -1094,7 +1111,8 @@ co_ticker(void *arg)
 {
 	(void)arg;
 	while (!xtc_atomic_load_i32(&g_co_done, xtc_mo_seq_cst)) {
-		g_co_saw[xtc_atomic_load_i32(&g_co_in_call, xtc_mo_seq_cst)]++;
+		xtc_atomic_fetch_add_i32(&g_co_saw[xtc_atomic_load_i32(&g_co_in_call,
+		    xtc_mo_seq_cst)], 1, xtc_mo_seq_cst);
 		xtc_yield();
 	}
 	return 0;
@@ -1139,12 +1157,12 @@ test_coroutine(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_atomic_load_i32(&g_co_on_loop, xtc_mo_seq_cst), ==,
 	    0);
 	munit_assert_int(xtc_atomic_load_i32(&g_co_off_loop, xtc_mo_seq_cst),
-	    ==, 2);
+	    ==, 3);
 	munit_assert_int(xtc_atomic_load_i32(&g_co_aio_ok, xtc_mo_seq_cst), ==,
 	    1);
 	/* The ticker ran while the coroutine was inside each call. */
-	munit_assert_int(g_co_saw[1], >=, 1);
-	munit_assert_int(g_co_saw[2], >=, 1);
+	munit_assert_int(xtc_atomic_load_i32(&g_co_saw[1], xtc_mo_seq_cst), >=, 1);
+	munit_assert_int(xtc_atomic_load_i32(&g_co_saw[2], xtc_mo_seq_cst), >=, 1);
 	return MUNIT_OK;
 }
 
