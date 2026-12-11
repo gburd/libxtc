@@ -36,12 +36,14 @@ are two kinds:
 
 A malformed or stale allowlist line (a pattern that matches no export, a
 deprecated line for a live name or with the wrong replacement) is always
-an error.  An uncovered name is an error only with --check; --report
-prints the count, so the gate can run before the examples are complete.
+an error.  An uncovered name is an error with --check, the gate's mode;
+--report prints the count, for a local run in the middle of a series that
+adds an export before its example (XTC_EXAMPLE_REACH=report in the gate).
 
 Usage:
   example_reach.py --check            exit 1 and list every uncovered name
-  example_reach.py --report           print the count, exit 0 (gate mode)
+                                      (the gate's mode)
+  example_reach.py --report           print the count, exit 0
   example_reach.py --list [HEADER..]  list uncovered names, by header,
                                       optionally only for the headers named
 """
@@ -252,7 +254,7 @@ def main():
     if uncovered:
         print(
             "%s INFO: %d of %d exported functions have no example use yet"
-            " (not enforced; scripts/example_reach.py --list names them)"
+            " (report mode; scripts/example_reach.py --list names them)"
             % (TAG, len(uncovered), len(decls))
         )
         return 0

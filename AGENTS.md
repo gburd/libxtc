@@ -589,6 +589,26 @@ single line carries a `/* XTC_RAW_OK: reason */` (or the existing
 Before cutting a release, run the gates (they are in make check, and CI
 runs them); they must print `[api] OK` and `[send-admission] OK`.
 
+## Every export has a use case (gate: test/dist/test_example_reach.sh, in make check + CI)
+
+Every exported function, and every one added later, is used by a
+program a user would run or read: a non-test, non-bench source under
+examples/, or a doc snippet that make check compiles and runs.  A use
+case is a call the program needs, explained in its README or comments,
+not a line that calls the function once to satisfy the gate.  A new
+export lands with its use in the same series (an examples commit and
+the libxtc pointer move), or with one allowlist line in
+test/dist/example_reach_allow.txt of one of the two kinds it allows:
+`<glob> dst <reason>` (xtc_sim_* and xtc_inject_*, reached from an
+example's own DST or injection program) and `<name> deprecated
+<replacement>` (the replacement named by its XTC_DEPRECATED).  No other
+kind exists; a stale line fails the gate.
+
+scripts/example_reach.py is the census (`--list` names the gaps).  The
+gate fails on any gap by default; `XTC_EXAMPLE_REACH=report` makes it
+print the count and pass, for a local run in the middle of a series.
+Without the examples submodule it skips.
+
 ## API conventions (rules 6-14; [GATE] = checked in make check, [REVIEW] = checked in review)
 
 These apply to every NEW public name; the rules marked [GATE] are
