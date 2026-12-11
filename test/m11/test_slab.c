@@ -85,6 +85,14 @@ test_reject_bad_obj_size(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_INVAL);
 	munit_assert_null(s);
 
+	/* An align that is not a power of two: the stride is rounded with
+	 * a mask, which gave slots at odd offsets. */
+	opts.obj_size = 17;
+	opts.flags = 0;
+	opts.align = 24;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_INVAL);
+	munit_assert_null(s);
+
 	return MUNIT_OK;
 }
 
@@ -221,7 +229,7 @@ test_ctor_dtor(const MunitParameter p[], void *d)
 static MunitResult
 test_word_slot_destroy(const MunitParameter p[], void *d)
 {
-	static const size_t sizes[] = { 1, 4, 8 };
+	static const size_t sizes[] = { 1, 4, 8, 17 };
 	xtc_slab_t *s;
 	xtc_slab_opts_t opts = XTC_SLAB_OPTS_DEFAULT;
 	void *o[4];
@@ -229,17 +237,22 @@ test_word_slot_destroy(const MunitParameter p[], void *d)
 	int i;
 	(void)p; (void)d;
 
-	for (si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
+	for (si = 0; si < 2 * (sizeof sizes / sizeof sizes[0]); si++) {
 		atomic_store(&g_dtor_count, 0);
 		opts = (xtc_slab_opts_t)XTC_SLAB_OPTS_DEFAULT;
 		opts.name = "word_slot";
-		opts.obj_size = sizes[si];
-		opts.align = 8;                /* smallest permitted stride */
+		opts.obj_size = sizes[si % 4];
+		/* 8 is the smallest stride.  A smaller align (the second
+		 * pass) is raised to 8: below it the free-list links were
+		 * misaligned pointer stores (2.1.15). */
+		opts.align = si < 4 ? 8 : 1;
 		opts.chunk_size = 4096;
 		opts.dtor = my_dtor;
 		munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
-		for (i = 0; i < 4; i++)
+		for (i = 0; i < 4; i++) {
 			munit_assert_not_null((o[i] = xtc_slab_alloc(s)));
+			munit_assert_size((uintptr_t)o[i] % 8, ==, 0);
+		}
 		for (i = 0; i < 4; i++)
 			xtc_slab_free(s, o[i]);
 		munit_assert_int(atomic_load(&g_dtor_count), ==, 4);

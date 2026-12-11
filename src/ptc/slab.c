@@ -781,6 +781,8 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	 * overlapping slots (heap corruption).
 	 */
 	if (opts->obj_size > (size_t)1 << 30) return XTC_E_INVAL;
+	/* The stride rounds with a mask, so align must be a power of two. */
+	if ((opts->align & (opts->align - 1)) != 0) return XTC_E_INVAL;
 
 	/* Over-aligned (the stats stripes): aligned alloc, zeroed. */
 	if ((rc = __os_aligned_alloc(XTC_CACHE_LINE, sizeof *s,
@@ -789,6 +791,11 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	memset(s, 0, sizeof *s);
 	s->opts = *opts;
 	if (s->opts.align == 0)         s->opts.align = 64;
+	/* A free slot holds pointers (the free-list link, the destroy pass's
+	 * marker), so a slot is never less aligned than one; below that the
+	 * links were misaligned stores, and so were the redzone words. */
+	if (s->opts.align < sizeof(uint64_t))
+		s->opts.align = sizeof(uint64_t);
 	if (s->opts.chunk_size == 0)    s->opts.chunk_size = 64 * 1024;
 	if (s->opts.magazine_size <= 0) s->opts.magazine_size = 16;
 
