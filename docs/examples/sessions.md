@@ -38,14 +38,14 @@ card 5's session gets stuck in an update that must not be interrupted.
 | hand a buffer over; get it back if the receiver dies first | `xtc_send_owned_dtor` |
 | per-session state; a name in dumps | `xtc_proc_set_userdata`, `xtc_proc_userdata`, `xtc_proc_set_label` |
 | a crash releases the session's socket, lock, and memory | `xtc_fault_guard_install`, `xtc_proc_recovery_arm`, `_track_fd`, `_track_locks`, `_track_mctx` with `xtc_proc_mctx`, `_untrack_fd`, `_cleanup`, `_disarm` |
-| stop a session that is masked, and know that it is | `xtc_uncancelable`, `xtc_cancel_poll`, `xtc_exit_pid_deadline` |
+| stop a session that is masked, and know that it is | `xtc_uncancelable`, `xtc_cancel_poll`, `xtc_exit_pid_timeout` |
 | a device thread with a sender identity | `xtc_thread_register` |
 | readiness produced on another thread | `xtc_task_park_on_fd` and `xtc_loop_wake` |
 | idle sessions hold only the stack they use | `xtc_runtime_set_stack_reclaim`, `xtc_stack_reclaim_count` |
 
 ## Stopping a stuck session
 
-`xtc_exit_pid_deadline` waits a bounded time and reports what happened.
+`xtc_exit_pid_timeout` waits a bounded time and reports what happened.
 For card 5 it reports `XTC_KILL_DEFERRED`: the session is inside
 `xtc_uncancelable`, the kill is latched, and asking again would not help.
 When the listener frees what the update is waiting for, the update

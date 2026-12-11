@@ -173,7 +173,7 @@ server's processes from birth to a stuck one: sessions spawned linked to a
 listener that traps exits, request and reply under a monitor with a
 receive mark, a correlated fan-out, waiting for room in a full mailbox, a
 contained crash whose socket, lock, and memory the recovery registry
-releases, and a masked session stopped with `xtc_exit_pid_deadline`.
+releases, and a masked session stopped with `xtc_exit_pid_timeout`.
 
 ## Storage and memory (25--28)
 
