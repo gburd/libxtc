@@ -589,6 +589,11 @@ test_shm_offset_resolve_single_process(const MunitParameter p[], void *d)
 
 	opts.name = "shm"; opts.obj_size = 128;
 	opts.mode = XTC_SLAB_SHARED_MEMORY;
+	/* A base off the slot alignment would misalign the header's
+	 * atomics and every slot (2.1.15: refused). */
+	opts.shm_base = (char *)shm_base + 4;
+	opts.shm_size = shm_size - 4;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_INVAL);
 	opts.shm_base = shm_base;
 	opts.shm_size = shm_size;
 	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
