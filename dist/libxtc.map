@@ -285,6 +285,7 @@ XTC_2.8 {
 XTC_2.9 {
 	global:
 		xtc_aio_fallocate;
+		xtc_aio_submitn;
 		xtc_aio_sync_range;
 		xtc_fs_fadvise;
 		xtc_fs_set_direct;

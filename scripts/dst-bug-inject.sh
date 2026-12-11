@@ -185,6 +185,7 @@ write_cases() {
 		"109;test_sim_aiofs;0;1;FAIL DURABLE: (w[0-9]+\\.[0-9]+ holds 0|writer [0-9]+ acked)" \
 		"220;test_sim_sector_crash;0;1;WHOLE: sector [0-9]+ reverted to bytes that were never durable" \
 		"253;test_sim_sector_crash;0;1;EXTREMES: survive 0 kept a sector" \
+		"254;test_sim_aiolink;0;1;LINK: a link ran after a broken one" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		"91;test_sim_sqlxtc_reopen;1;1;RENAMEGAP: after a crash in ALTER TABLE r RENAME" \
 		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
@@ -328,6 +329,9 @@ write_cases() {
 # 253 DSYNC_ANY sim.c's crash models take every write as an XTC_FS_DSYNC
 #               write -> an unsynced write survives the crash
 #               (test_sim_sector_crash: EXTREMES)
+# 254 AIO_LINK_IGNORED io_sim.c runs every op of an xtc_aio_submitn chain
+#               whatever the one before it did -> a sync behind a short
+#               write runs (test_sim_aiolink: LINK)
 # 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
 #               gauge's raw integer, ignoring xtc_metrics_set_scale's
 #               factor -> a scrape reads what the metric's unit says

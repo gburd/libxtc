@@ -14,11 +14,6 @@
 
 #include <string.h>
 
-struct iow {
-	const void *buf;
-	uint32_t    len;
-	int64_t     off;
-};
 
 struct xtc_iosched {
 	int            fd;
@@ -27,7 +22,7 @@ struct xtc_iosched {
 	int            min_batch;
 	int            max_batch;
 
-	struct iow    *queue;        /* up to max_batch entries */
+	xtc_aio_req_t *queue;        /* up to max_batch writes */
 	int            n;            /* queued */
 
 	xtc_dio_sched_t  *tuner;        /* NULL unless adaptive */
@@ -105,12 +100,23 @@ xtc_iosched_flush(xtc_iosched_t *s)
 	if (s == NULL) return XTC_E_INVAL;
 	if (s->n == 0) return XTC_OK;
 
+	/* The batch goes out as one xtc_aio_submitn of unlinked writes:
+	 * in flight together, so the batch size is the queue depth the
+	 * tuner evolves.  Every write runs whether or not another fails; the
+	 * first failure (in queue order) is the call's result. */
 	(void)__os_clock_mono(&t0);
-	for (i = 0; i < s->n; i++) {
-		int w = xtc_aio_pwrite(s->fd, s->queue[i].buf,
-		    s->queue[i].len, s->queue[i].off);
-		if (w < 0) { rc = w; break; }   /* negative errno */
-		batch_bytes += (uint64_t)w;
+	for (i = 0; i < s->n; i += XTC_AIO_PREADN_MAX) {
+		int k, m = s->n - i < XTC_AIO_PREADN_MAX ? s->n - i :
+		    XTC_AIO_PREADN_MAX;
+		int src = xtc_aio_submitn(&s->queue[i], m, 0);
+		if (src != XTC_OK && rc == XTC_OK)
+			rc = src;
+		for (k = i; src == XTC_OK && k < i + m; k++) {
+			if (s->queue[k].res < 0 && rc == XTC_OK)
+				rc = (int)s->queue[k].res;
+			else if (s->queue[k].res > 0)
+				batch_bytes += (uint64_t)s->queue[k].res;
+		}
 	}
 	(void)__os_clock_mono(&t1);
 
@@ -140,7 +146,11 @@ int
 xtc_iosched_write(xtc_iosched_t *s, const void *buf, uint32_t len, int64_t off)
 {
 	if (s == NULL || buf == NULL) return XTC_E_INVAL;
-	s->queue[s->n].buf = buf;
+	memset(&s->queue[s->n], 0, sizeof s->queue[s->n]);
+	s->queue[s->n].size = sizeof s->queue[s->n];
+	s->queue[s->n].op = XTC_AIO_OP_WRITE;
+	s->queue[s->n].fd = s->fd;
+	s->queue[s->n].buf = (void *)(uintptr_t)buf;
 	s->queue[s->n].len = len;
 	s->queue[s->n].off = off;
 	s->n++;

@@ -34,6 +34,7 @@ int  xtc_tls_shutdown __P((xtc_tls_t *));
 int  xtc_tls_wants_read  __P((const xtc_tls_t *));
 int  xtc_tls_wants_write __P((const xtc_tls_t *));
 int  xtc_tls_write __P((xtc_tls_t *, const void *, size_t, size_t *));
+int __xtc_io_aio_submit_chain __P((xtc_io_t *, xtc_aio_t *, int, int));
 int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *));
 int __xtc_io_aio_submits __P((xtc_io_t *, unsigned long *));
 int __xtc_io_apply_iowq __P((xtc_io_t *));

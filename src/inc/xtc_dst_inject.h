@@ -989,4 +989,12 @@
  */
 #define XTC_DST_BUG_DSYNC_ANY 253
 
+/*
+ * 254 AIO_LINK_IGNORED: the sim backend runs every op of an
+ * xtc_aio_submitn chain whatever the one before it did, so a sync linked
+ * behind a failed or short write still runs and reports success
+ * (test_sim_aiolink: "a link ran after a broken one").
+ */
+#define XTC_DST_BUG_AIO_LINK_IGNORED 254
+
 #endif /* XTC_DST_INJECT_H */

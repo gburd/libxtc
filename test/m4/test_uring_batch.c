@@ -195,6 +195,95 @@ test_aio_burst(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- /submitn ------------------------------------------------------- */
+
+/*
+ * One xtc_aio_submitn of 32 writes, and one of 16 [write LINK, fdatasync]
+ * chains, is one submitting enter each, where 32 xtc_aio_pwrite calls
+ * from one fiber are 32 (each parks with nothing else queued).
+ */
+struct sn_ctx {
+	int fd;
+	xtc_io_t *io;
+	long batch, chain;  /* submitting enters for each call */
+	int bad;
+};
+
+static void
+sn_fiber(void *arg)
+{
+	enum { N = 32 };
+	struct sn_ctx *c = arg;
+	static unsigned char pages[N][PAGE];
+	xtc_aio_req_t r[N];
+	long s0;
+	int i;
+
+	for (i = 0; i < N; i++) {
+		memset(&r[i], 0, sizeof r[i]);
+		r[i].size = sizeof r[i];
+		r[i].op = XTC_AIO_OP_WRITE;
+		r[i].fd = c->fd;
+		r[i].buf = pages[i];
+		r[i].len = PAGE;
+		r[i].off = (int64_t)i * PAGE;
+	}
+	/* Warm up: the loop's first park registers what it polls. */
+	(void)xtc_aio_fdatasync(c->fd);
+	if ((s0 = submits(c->io)) < 0)
+		c->batch = c->chain = -1;   /* no ring */
+	if (xtc_aio_submitn(r, N, 0) != XTC_OK)
+		c->bad++;
+	if (s0 >= 0)
+		c->batch = submits(c->io) - s0;
+	for (i = 0; i < N; i++)
+		if (r[i].res != PAGE)
+			c->bad++;
+	for (i = 0; i < N; i += 2) {
+		r[i].flags = XTC_AIO_LINK;
+		memset(&r[i + 1], 0, sizeof r[i + 1]);
+		r[i + 1].size = sizeof r[i + 1];
+		r[i + 1].op = XTC_AIO_OP_FDATASYNC;
+		r[i + 1].fd = c->fd;
+	}
+	s0 = submits(c->io);
+	if (xtc_aio_submitn(r, N, 0) != XTC_OK)
+		c->bad++;
+	if (s0 >= 0)
+		c->chain = submits(c->io) - s0;
+	for (i = 0; i < N; i += 2)
+		if (r[i].res != PAGE || r[i + 1].res != 0)
+			c->bad++;
+}
+
+static MunitResult
+test_submitn(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct sn_ctx c;
+	char path[600];
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	c.fd = tmpfile_open(path, sizeof path);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.io = loop->io;
+	munit_assert_int(xtc_proc_spawn(loop, sn_fiber, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)xtc_fs_close(c.fd);
+	(void)unlink(path);
+	munit_assert_int(c.bad, ==, 0);
+	if (c.batch < 0)
+		return MUNIT_OK;   /* no ring: the results are the test */
+	munit_logf(MUNIT_LOG_INFO, "32 writes: %ld enters; 16 chains: %ld",
+	    c.batch, c.chain);
+	munit_assert_long(c.batch, ==, 1);
+	munit_assert_long(c.chain, ==, 1);
+	return MUNIT_OK;
+}
+
 /* ---- /fd_burst ------------------------------------------------------ */
 
 #define FD_MAX 300
@@ -453,6 +542,8 @@ test_spin_on_peer(const MunitParameter p[], void *d)
 
 static MunitTest tests[] = {
 	{ "/aio_burst", test_aio_burst, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/submitn", test_submitn, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
 	{ "/fd_burst", test_fd_burst, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },

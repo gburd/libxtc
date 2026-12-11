@@ -8,12 +8,17 @@
  *	async file path (xtc_aio_*), intended for the direct-I/O
  *	writeback hot path (a buffer-manager flusher, a WAL writer).
  *
- *	Queued writes are coalesced into batches; each flush issues the
- *	batch via xtc_aio_pwrite and measures throughput.  When adaptive
- *	mode is on, a genetic tuner (xtc_dio_sched) evolves the batch size
- *	to maximise observed throughput and re-adapts when the workload
- *	or device behaviour shifts.  Opt-in per scheduler (per device):
- *	with adaptive off it uses a fixed batch size.
+ *	Queued writes are gathered into batches; each flush issues the
+ *	batch as one xtc_aio_submitn, so its writes are in flight together
+ *	(one submit and one park on io_uring, one pool job each elsewhere),
+ *	and measures throughput.  The batch size is therefore the queue
+ *	depth.  Writes are not merged: each queued write is one request.
+ *	When adaptive mode is on, a genetic tuner (xtc_dio_sched) evolves
+ *	the batch size to maximise observed throughput and re-adapts when
+ *	the workload or device behaviour shifts.  Opt-in per scheduler (per
+ *	device): with adaptive off it uses a fixed batch size.  Before 2.9 a
+ *	flush issued its writes one at a time, each parking the writer, so
+ *	the batch size did not change the depth.
  *
  *	Single-writer contract: all calls for one scheduler must come
  *	from one fiber (the device's writer).  This keeps batching free
@@ -76,8 +81,9 @@ XTC_API void xtc_iosched_destroy(xtc_iosched_t *s);
 XTC_API int  xtc_iosched_write(xtc_iosched_t *s, const void *buf, uint32_t len,
                                int64_t off);
 
-/* Issue all queued writes now.  Returns XTC_OK, XTC_E_INVAL for a NULL
- * scheduler, or the XTC_E_SYS(errno) of the first failed write.
+/* Issue all queued writes now, together.  Every write runs even when
+ * another fails.  Returns XTC_OK, XTC_E_INVAL for a NULL scheduler, or
+ * the XTC_E_SYS(errno) of the first failed write in queue order.
  *
  * @context FIBER
  */

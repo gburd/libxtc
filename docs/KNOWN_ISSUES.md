@@ -24,6 +24,14 @@ allocate past the size, punch a hole) and `xtc_aio_sync_range` (start,
 or start and wait for, a range's write-back) park the fiber on the
 blocking pool, and `xtc_fs_fadvise` passes read-pattern advice
 (`test_aio` `/aio/space`, `/aio/space_offload`, `/aio/fadvise`).
+`xtc_aio_submitn` takes reads, writes and syncs in one call, with
+`XTC_AIO_LINK` chains (`IOSQE_IO_LINK` on io_uring, one pool job per
+chain elsewhere), so a group commit's write and fdatasync are one
+submit and one park (`test_uring_batch` `/uring_batch/submitn`,
+`test_aio` `/aio/submitn`, `test_sim_aiolink`; plant 254).
+`xtc_iosched_flush` issues its batch through it: before, each queued
+write was issued and waited for in turn, so the batch size its tuner
+evolved never changed the queue depth.
 
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 

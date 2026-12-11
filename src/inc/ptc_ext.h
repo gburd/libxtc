@@ -32,6 +32,7 @@ int xtc_aio_pwrite __P((int, const void *, uint32_t, int64_t));
 int xtc_aio_pwritev __P((int, const struct iovec *, int, int64_t));
 int xtc_aio_rename __P((const char *, const char *));
 int xtc_aio_stat __P((const char *, uint32_t, xtc_fs_stat_t *));
+int xtc_aio_submitn __P((xtc_aio_req_t *, int, unsigned));
 int xtc_aio_sync_range __P((int, int64_t, int64_t, unsigned));
 int xtc_aio_unlink __P((const char *));
 int xtc_batch_cancel __P((xtc_batch_t *, uint64_t));

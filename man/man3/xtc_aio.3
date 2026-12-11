@@ -8,6 +8,7 @@
 .Nm xtc_aio_pwrite ,
 .Nm xtc_aio_preadv ,
 .Nm xtc_aio_preadn ,
+.Nm xtc_aio_submitn ,
 .Nm xtc_aio_pwritev ,
 .Nm xtc_aio_fsync ,
 .Nm xtc_aio_fdatasync ,
@@ -30,6 +31,8 @@
 .Fn xtc_aio_preadv "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off"
 .Ft int
 .Fn xtc_aio_preadn "xtc_aio_req_t *reqs" "int n"
+.Ft int
+.Fn xtc_aio_submitn "xtc_aio_req_t *reqs" "int n" "unsigned flags"
 .Ft int
 .Fn xtc_aio_pwritev "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off"
 .Ft int
@@ -296,9 +299,18 @@ typedef struct xtc_aio_req {
         uint32_t  len;    /* bytes to read into buf */
         void     *buf;
         int64_t   off;    /* file offset */
-        int64_t   res;    /* OUT: bytes read, or XTC_E_SYS(errno) */
+        int64_t   res;    /* OUT: bytes moved, or XTC_E_SYS(errno) */
+        int32_t   op;     /* XTC_AIO_OP_*; 2.9, xtc_aio_submitn only */
+        uint32_t  flags;  /* XTC_AIO_LINK; 2.9, xtc_aio_submitn only */
 } xtc_aio_req_t;
 .Ed
+.Pp
+.Fn xtc_aio_preadn
+reads neither
+.Va op
+nor
+.Va flags ,
+so a request sized for 2.5 still works there.
 .Pp
 .Va res
 takes the same values the scalar calls return: the byte count
@@ -375,6 +387,105 @@ So a frame that has returned from
 is never written again, which is the guarantee
 .Fn xtc_aio_pread
 gives for one read.
+.Pp
+It is a submit-batching tool, not a queue-depth tool: the call returns
+when its last read does, so a fiber that loops on it keeps fewer reads in
+flight while each batch drains.
+On one loop over io_uring and an NVMe array, one fiber calling it with 32
+random 4 KiB reads per call reached 159,724 reads a second, where 32
+fibers each calling
+.Fn xtc_aio_pread
+reached 243,329.
+For depth, run more fibers.
+.Ss Mixed batches and linked requests
+.Fn xtc_aio_submitn
+(2.9) issues
+.Fa n
+requests together, each a read, a write, an fsync or an fdatasync
+.Pq Va op No of Dv XTC_AIO_OP_READ , XTC_AIO_OP_WRITE , XTC_AIO_OP_FSYNC , XTC_AIO_OP_FDATASYNC ,
+and parks the calling fiber until all of them are over, with each
+outcome in its own
+.Va res
+(0 for a sync).
+A request with
+.Dv XTC_AIO_LINK
+in
+.Va flags
+is linked to the next one in the array: the next starts only after this
+one succeeded in full, meaning a read or write that moved all
+.Va len
+bytes or a sync that returned 0.
+A run of linked requests is a chain, ending at the first request without
+the flag.
+When a request of a chain fails or falls short, every later request of
+that chain is not run and gets
+.Va res
+.Dv XTC_E_SYS Ns Pq Er ECANCELED .
+.Pp
+That is a group commit in one call:
+.Bd -literal -offset indent
+xtc_aio_req_t r[2] = { XTC_AIO_REQ_INIT, XTC_AIO_REQ_INIT };
+r[0].op = XTC_AIO_OP_WRITE;  r[0].fd = log;  r[0].buf = rec;
+r[0].len = n;  r[0].off = tail;  r[0].flags = XTC_AIO_LINK;
+r[1].op = XTC_AIO_OP_FDATASYNC;  r[1].fd = log;
+if (xtc_aio_submitn(r, 2, 0) == XTC_OK && r[1].res == 0)
+        acknowledge();          /* the write was whole and is durable */
+.Ed
+.Pp
+On io_uring the batch is one submit and one park, each chain linked with
+.Dv IOSQE_IO_LINK ;
+.Fn xtc_aio_pwrite
+then
+.Fn xtc_aio_fdatasync
+are two of each.
+Requests in different chains, or unlinked, are issued together with no
+order between them, as in
+.Fn xtc_aio_preadn .
+On the blocking pool, and on a loop told to offload, each chain is one
+pool job that runs its requests in turn, and the chains run at once.
+Off a loop everything runs in turn.
+The call's own
+.Fa flags
+is 0.
+.Pp
+It returns
+.Dv XTC_OK
+once every request is over, including when some failed.
+It fails, having submitted nothing, with
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa reqs ,
+an
+.Fa n
+outside
+.Bq 1 , Dv XTC_AIO_PREADN_MAX ,
+a nonzero
+.Fa flags ,
+or a request whose
+.Va size
+does not cover
+.Va flags ,
+with a negative
+.Va fd ,
+an unknown
+.Va op
+or flag bit,
+.Dv XTC_AIO_LINK
+on the last request, or, for a read or write, a
+.Dv NULL
+.Va buf
+with a non-zero
+.Va len
+or a negative
+.Va off ;
+and with
+.Dv XTC_E_NOMEM
+when a batch of more than 8 cannot get its one allocation.
+A kill and direct I/O are as for
+.Fn xtc_aio_preadn .
+Under the simulator a chain follows the same rule, and a seeded short
+transfer or I/O error breaks it as it would on a device.
 .Ss Vectored (scatter/gather) I/O
 .Fn xtc_aio_preadv
 and
@@ -665,6 +776,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_pwritev ,
 .Fn xtc_aio_rename ,
 .Fn xtc_aio_stat ,
+.Fn xtc_aio_submitn ,
 .Fn xtc_aio_sync_range ,
 .Fn xtc_aio_unlink
 .El
@@ -758,9 +870,15 @@ returns became close-on-exec, as
 explains.
 In 2.7 io_uring started sending large cached reads to io-wq when its
 ring is busy.
-.Fn xtc_aio_fallocate
+.Fn xtc_aio_fallocate ,
+.Fn xtc_aio_sync_range ,
+.Fn xtc_aio_submitn ,
+and the
+.Va op
 and
-.Fn xtc_aio_sync_range
+.Va flags
+fields of
+.Vt xtc_aio_req_t
 appeared in 2.9.
 .Sh AUTHORS
 The

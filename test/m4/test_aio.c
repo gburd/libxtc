@@ -10,6 +10,7 @@
 
 #define _GNU_SOURCE
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -573,6 +574,129 @@ test_aio_space_offload(const MunitParameter p[], void *d)
 {
 	(void)p; (void)d;
 	return run_space(1);
+}
+
+/*
+ * xtc_aio_submitn (2.9): a group commit's [write LINK, fdatasync] and an
+ * independent read in one call, then a chain whose write cannot complete
+ * (a write to a read-only descriptor) so the sync linked behind it is
+ * cancelled, and every bad argument.  Native on io_uring (one submit for
+ * the batch); the offload run takes the pool path.
+ */
+struct submitn_ctx {
+	int fd, rofd;
+	int rc, rc2;
+	int64_t res[3], res2[2];
+	int bad[6];
+	int match;
+};
+
+static void
+submitn_proc(void *arg)
+{
+	struct submitn_ctx *c = arg;
+	static unsigned char out[4096], in[4096];
+	xtc_aio_req_t r[3] = { XTC_AIO_REQ_INIT, XTC_AIO_REQ_INIT,
+	    XTC_AIO_REQ_INIT };
+	xtc_aio_req_t q[2] = { XTC_AIO_REQ_INIT, XTC_AIO_REQ_INIT };
+	xtc_aio_req_t old = XTC_AIO_REQ_INIT;
+	int i;
+
+	for (i = 0; i < (int)sizeof out; i++)
+		out[i] = (unsigned char)(i * 13 + 1);
+	(void)xtc_aio_pwrite(c->fd, out, sizeof out, 8192);
+	r[0].op = XTC_AIO_OP_WRITE;
+	r[0].fd = c->fd;
+	r[0].buf = out;
+	r[0].len = sizeof out;
+	r[0].off = 0;
+	r[0].flags = XTC_AIO_LINK;
+	r[1].op = XTC_AIO_OP_FDATASYNC;
+	r[1].fd = c->fd;
+	r[2].op = XTC_AIO_OP_READ;
+	r[2].fd = c->fd;
+	r[2].buf = in;
+	r[2].len = sizeof in;
+	r[2].off = 8192;
+	c->rc = xtc_aio_submitn(r, 3, 0);
+	for (i = 0; i < 3; i++)
+		c->res[i] = r[i].res;
+	c->match = memcmp(in, out, sizeof in) == 0;
+
+	q[0] = r[0];
+	q[0].fd = c->rofd;            /* EBADF: not open for writing */
+	q[1] = r[1];
+	c->rc2 = xtc_aio_submitn(q, 2, 0);
+	c->res2[0] = q[0].res;
+	c->res2[1] = q[1].res;
+
+	c->bad[0] = xtc_aio_submitn(NULL, 1, 0);
+	c->bad[1] = xtc_aio_submitn(r, 1, 1);           /* call flags */
+	c->bad[2] = xtc_aio_submitn(r, 1, 0);           /* LINK on the last */
+	q[0] = r[2];
+	q[0].op = 9;
+	c->bad[3] = xtc_aio_submitn(q, 1, 0);
+	q[0] = r[2];
+	q[0].flags = 0x80;
+	c->bad[4] = xtc_aio_submitn(q, 1, 0);
+	old.size = offsetof(xtc_aio_req_t, op);       /* a 2.5-sized request */
+	old.fd = c->fd;
+	c->bad[5] = xtc_aio_submitn(&old, 1, 0);
+}
+
+static MunitResult
+run_submitn(int force_offload)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	xtc_pid_t a;
+	struct submitn_ctx c;
+	char tmpdir[512], tmpl[600];
+	int i;
+
+	__xtc_aio_force_offload(force_offload);
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_aio_submitn_XXXXXX", tmpdir);
+	c.fd = mkstemp(tmpl);
+	munit_assert_int(c.fd, >=, 0);
+	c.rofd = open(tmpl, O_RDONLY);
+	munit_assert_int(c.rofd, >=, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, submitn_proc, &c, &o, &a), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	close(c.rofd);
+	close(c.fd);
+	unlink(tmpl);
+	__xtc_aio_force_offload(0);
+
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int((int)c.res[0], ==, 4096);
+	munit_assert_int((int)c.res[1], ==, 0);
+	munit_assert_int((int)c.res[2], ==, 4096);
+	munit_assert_int(c.match, ==, 1);
+	munit_assert_int(c.rc2, ==, XTC_OK);
+	munit_assert_int((int)c.res2[0], ==, XTC_E_SYS(EBADF));
+	munit_assert_int((int)c.res2[1], ==, XTC_E_SYS(ECANCELED));
+	for (i = 0; i < 6; i++)
+		munit_assert_int(c.bad[i], ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_submitn(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_submitn(0);
+}
+
+static MunitResult
+test_aio_submitn_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_submitn(1);
 }
 
 /* xtc_fs_fadvise: each advice on a file, the bad arguments, and a pipe
@@ -1560,6 +1684,8 @@ static MunitTest tests[] = {
 	{ "/space",             test_aio_space,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/space_offload",     test_aio_space_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fadvise",           test_fs_fadvise,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/submitn",           test_aio_submitn,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/submitn_offload",   test_aio_submitn_offload,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

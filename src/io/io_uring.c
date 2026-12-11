@@ -1588,24 +1588,11 @@ __read_wants_async(const xtc_io_t *io, const xtc_aio_t *a)
 	return __range_cached(a->fd, a->off, a->len);
 }
 
-static int
-__aio_submit(xtc_io_t *io, xtc_aio_t *a)
+/* Fill sqe for a (an op __aio_submit's range check admitted) and count
+ * it in flight.  async: the read goes to io-wq (__read_wants_async). */
+static void
+__aio_prep(xtc_io_t *io, struct io_uring_sqe *sqe, xtc_aio_t *a, int async)
 {
-	struct io_uring_sqe *sqe;
-	int async;
-
-	if (io == NULL || a == NULL || a->fd < 0)
-		return XTC_E_INVAL;
-	/* Reject an unknown op BEFORE reserving a slot: io_uring_get_sqe
-	 * cannot be undone, so a reserved-then-abandoned slot would be
-	 * published, with its stale contents, by the next submit. */
-	if (a->op < XTC_AIO_PREAD || a->op > XTC_AIO_PWRITEV)
-		return XTC_E_INVAL;
-	/* Decided before the slot is reserved, so the reserve-to-fill window
-	 * (see __get_sqe) holds no system call. */
-	async = __read_wants_async(io, a);
-	if ((sqe = __get_sqe(io)) == NULL)
-		return XTC_E_AGAIN;
 	switch (a->op) {
 	case XTC_AIO_PREAD:
 		io_uring_prep_read(sqe, a->fd, a->buf, a->len,
@@ -1631,12 +1618,9 @@ __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		io_uring_prep_fsync(sqe, a->fd, 0);
 		break;
 	case XTC_AIO_FDATASYNC:
+	default:   /* the callers' range check leaves only this */
 		io_uring_prep_fsync(sqe, a->fd, IORING_FSYNC_DATASYNC);
 		break;
-	default:   /* unreachable: the range check above */
-		io_uring_prep_nop(sqe);
-		io_uring_sqe_set_data(sqe, NULL);
-		return XTC_E_INVAL;
 	}
 	a->done = 0;   /* plain: our own thread, before the SQE is visible */
 	a->res = 0;
@@ -1657,12 +1641,86 @@ __aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		__xtc_tail_emit(XTC_TAIL_SCHED, XTC_TAIL_SUBMIT, lp,
 		    (uint64_t)(uintptr_t)a->tag);
 	}
+}
+
+static int
+__aio_submit(xtc_io_t *io, xtc_aio_t *a)
+{
+	struct io_uring_sqe *sqe;
+	int async;
+
+	if (io == NULL || a == NULL || a->fd < 0)
+		return XTC_E_INVAL;
+	/* Reject an unknown op BEFORE reserving a slot: io_uring_get_sqe
+	 * cannot be undone, so a reserved-then-abandoned slot would be
+	 * published, with its stale contents, by the next submit. */
+	if (a->op < XTC_AIO_PREAD || a->op > XTC_AIO_PWRITEV)
+		return XTC_E_INVAL;
+	/* Decided before the slot is reserved, so the reserve-to-fill window
+	 * (see __get_sqe) holds no system call. */
+	async = __read_wants_async(io, a);
+	if ((sqe = __get_sqe(io)) == NULL)
+		return XTC_E_AGAIN;
+	__aio_prep(io, sqe, a, async);
 	/* None of this ring's AIO in flight: the device is idle, start it
 	 * now (and whatever is queued with it).  Otherwise it waits for the
 	 * next poll or flush (see __submit_wait). */
 	if (io->n_aio == io->n_aio_queued)
 		(void)__ring_submit(io);
 	return XTC_OK;
+}
+
+/*
+ * A chain: n ops linked with IOSQE_IO_LINK, so each starts after the one
+ * before it succeeded in full and the kernel ends the rest with -ECANCELED
+ * when one fails or moves fewer bytes.  All or nothing: the SQ must have
+ * n free slots after a flush, or nothing is reserved (XTC_E_AGAIN), since
+ * a reserved slot cannot be given back and a chain cut short would link
+ * its last op to whatever SQE comes next.  With flush set, everything
+ * queued goes to the kernel now; xtc_aio_submitn sets it on a batch's
+ * last chain, so the batch is one submit.  Unflushed, the loop's next
+ * poll submits it.
+ */
+static int
+__aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n, int flush)
+{
+	struct io_uring_sqe *sqe;
+	int i;
+
+	if (n < 1 || (unsigned)n > XTC_URING_SQ_ENTRIES)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++)
+		if (as[i].fd < 0 || as[i].op < XTC_AIO_PREAD ||
+		    as[i].op > XTC_AIO_FDATASYNC)
+			return XTC_E_INVAL;
+	if (io_uring_sq_space_left(&io->ring) < (unsigned)n)
+		(void)__ring_submit(io);
+	if (io_uring_sq_space_left(&io->ring) < (unsigned)n ||
+	    xtc_inject_check("io.uring.sq_full"))
+		return XTC_E_AGAIN;
+	for (i = 0; i < n; i++) {
+		sqe = io_uring_get_sqe(&io->ring);   /* space checked above */
+		__aio_prep(io, sqe, &as[i], 0);
+		if (i < n - 1)
+			io_uring_sqe_set_flags(sqe, IOSQE_IO_LINK);
+	}
+	if (flush)
+		(void)__ring_submit(io);
+	return XTC_OK;
+}
+
+/* PUBLIC: int __xtc_io_aio_submit_chain __P((xtc_io_t *, xtc_aio_t *, int, int)); */
+int
+__xtc_io_aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n, int flush)
+{
+	int rc;
+	if (io == NULL || as == NULL)
+		return XTC_E_INVAL;
+	__xtc_unsafe_enter();
+	if ((rc = __own(io, 0)) == XTC_OK)
+		rc = __aio_submit_chain(io, as, n, flush);
+	__xtc_unsafe_leave();
+	return rc;
 }
 
 /*

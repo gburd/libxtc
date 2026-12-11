@@ -1241,3 +1241,267 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 		__xtc_proc_kill_poll();   /* does not return */
 	return rc;
 }
+
+/*
+ * xtc_aio_submitn: reads, writes and syncs, with XTC_AIO_LINK chains.
+ *
+ * A chain is the run reqs[c .. e] where every request but the last has
+ * XTC_AIO_LINK.  The native path hands each chain to the backend's
+ * linked submit (io_uring IOSQE_IO_LINK, or the sim backend's model of
+ * it) and parks once for the whole batch, as preadn_native does for its
+ * reads.  The pool path runs each chain as one job that performs its
+ * requests in turn and stops at the first that falls short; the chains
+ * run at once.  Either way a request after a broken link gets
+ * -ECANCELED, the value io_uring produces, so the result does not depend
+ * on the path.
+ */
+
+/* 1 if raw result r means req q succeeded in full (a chain goes on). */
+static int
+submitn_whole(const xtc_aio_req_t *q, int r)
+{
+	if (r < 0)
+		return 0;
+	return (q->op != XTC_AIO_OP_READ && q->op != XTC_AIO_OP_WRITE) ||
+	    (uint32_t)r >= q->len;
+}
+
+static int
+submitn_check(const xtc_aio_req_t *reqs, int n, unsigned flags)
+{
+	int i;
+
+	if (reqs == NULL || n < 1 || n > XTC_AIO_PREADN_MAX || flags != 0)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++) {
+		const xtc_aio_req_t *q = &reqs[i];
+		if (q->size < offsetof(xtc_aio_req_t, flags) +
+		    sizeof(q->flags) || q->fd < 0 ||
+		    q->op < XTC_AIO_OP_READ || q->op > XTC_AIO_OP_FDATASYNC ||
+		    (q->flags & ~XTC_AIO_LINK) != 0 ||
+		    (i == n - 1 && (q->flags & XTC_AIO_LINK) != 0))
+			return XTC_E_INVAL;
+		if ((q->op == XTC_AIO_OP_READ || q->op == XTC_AIO_OP_WRITE) &&
+		    (q->off < 0 || (q->buf == NULL && q->len != 0)))
+			return XTC_E_INVAL;
+	}
+	return XTC_OK;
+}
+
+/* The end (exclusive) of the chain that starts at c. */
+static int
+submitn_chain_end(const xtc_aio_req_t *reqs, int c, int n)
+{
+	int e = c;
+
+	while (e < n - 1 && (reqs[e].flags & XTC_AIO_LINK) != 0)
+		e++;
+	return e + 1;
+}
+
+/* One chain, in turn, on this thread or a pool thread: the raw results
+ * into jobs[c .. e). */
+struct submitn_chain {
+	xtc_aio_req_t     *reqs;
+	struct preadn_job *jobs;
+	int                c, e;
+	int                done;   /* released when every result is set */
+};
+
+static int
+submitn_chain_fn(void *arg)
+{
+	struct submitn_chain *ch = arg;
+	int i, broken = 0;
+
+	for (i = ch->c; i < ch->e; i++) {
+		xtc_aio_req_t *q = &ch->reqs[i];
+		struct aio_blk b;
+
+		if (broken) {
+			ch->jobs[i].rc = -ECANCELED;
+			continue;
+		}
+		memset(&b, 0, sizeof b);
+		b.fd = q->fd; b.op = q->op; b.buf = q->buf; b.len = q->len;
+		b.off = q->off;
+		ch->jobs[i].rc = aio_blk_fn(&b);
+		broken = !submitn_whole(q, ch->jobs[i].rc);
+	}
+	xtc_atomic_store_i32(&ch->done, 1, xtc_mo_release);
+	return 0;
+}
+
+/*
+ * The pool path for reqs[from ..), chain by chain: every chain one job,
+ * all queued before the first wait.  Under the simulator (no pool) and
+ * off a fiber they run in turn here.  chains[] has a slot per request.
+ */
+static void
+submitn_offload(xtc_aio_req_t *reqs, int from, int n,
+    struct preadn_job *jobs, struct submitn_chain *chains, int inline_only)
+{
+	int c, k, nch = 0, left = 0, brc;
+
+	for (c = from; c < n; c = chains[nch++].e) {
+		chains[nch].reqs = reqs;
+		chains[nch].jobs = jobs;
+		chains[nch].c = c;
+		chains[nch].e = submitn_chain_end(reqs, c, n);
+		chains[nch].done = 0;
+	}
+	for (k = 0; k < nch; k++) {
+		if (inline_only || __xtc_sim_active() ||
+		    (brc = xtc_blocking_submit(submitn_chain_fn,
+		    &chains[k])) != XTC_OK) {
+			/* No pool here, or the pool refused: run it here.  A
+			 * refused chain blocks this thread, as a full pool
+			 * makes xtc_blocking_run's caller wait too. */
+			(void)submitn_chain_fn(&chains[k]);
+			continue;
+		}
+		left++;
+	}
+	while (left > 0) {
+		left = 0;
+		for (k = 0; k < nch; k++)
+			if (!xtc_atomic_load_i32(&chains[k].done,
+			    xtc_mo_acquire))
+				left++;
+		if (left > 0)
+			xtc_yield();
+	}
+}
+
+/*
+ * The native path: submit each chain whole (the backend's linked submit
+ * takes it all or nothing), then park until every submitted request is
+ * done, submitting the rest as the ring frees up.  Returns how many
+ * requests from the front it submitted; the caller runs the rest on the
+ * pool (0: no linked submit here).
+ */
+static int
+submitn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
+    xtc_task_t *t)
+{
+	int i, e, next = 0, live = 0, rc;
+
+	for (i = 0; i < n; i++) {
+		memset(&as[i], 0, sizeof as[i]);
+		as[i].size = sizeof as[i];
+		as[i].fd = reqs[i].fd;
+		as[i].op = reqs[i].op;
+		as[i].buf = reqs[i].buf;
+		as[i].len = reqs[i].len;
+		as[i].off = reqs[i].off;
+		as[i].tag = t;
+		as[i].done = 1;   /* not submitted yet */
+	}
+	while (next < n || live > 0) {
+		while (next < n) {
+			e = submitn_chain_end(reqs, next, n);
+			for (i = next; i < e; i++)
+				as[i].done = 0;
+			rc = __xtc_io_aio_submit_chain(loop->io, &as[next],
+			    e - next, e == n);
+			if (rc != XTC_OK) {
+				for (i = next; i < e; i++)
+					as[i].done = 1;
+				break;   /* AGAIN: wait for room; else the pool */
+			}
+			for (i = next; i < e; i++)
+				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[i], as[i].op,
+				    as[i].fd, as[i].len);
+			live += e - next;
+			next = e;
+		}
+		if (live == 0)
+			break;
+		t->park_requested = 1;
+		xtc_atomic_store_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+		XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)as);
+		xtc_yield();
+		XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)as);
+		live = 0;
+		for (i = 0; i < next; i++)
+			if (!__xtc_aio_done_get(&as[i]))
+				live++;
+		if (live > 0 && __xtc_current_loop_get() != loop)
+			(void)xtc_loop_wake(loop);
+	}
+	for (i = 0; i < next; i++) {
+		XTC_PROBE_AIO_DONE((uintptr_t)&as[i], as[i].op, as[i].res);
+		AIO_SIM_RELEASE(loop, &as[i]);
+	}
+	return next;
+}
+
+/* PUBLIC: int xtc_aio_submitn __P((xtc_aio_req_t *, int, unsigned)); */
+int
+xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags)
+{
+	xtc_task_t  *t = __xtc_current_task();
+	xtc_loop_t  *loop = __xtc_current_loop;
+	xtc_aio_t    as_inline[PREADN_INLINE];
+	struct preadn_job jobs_inline[PREADN_INLINE];
+	struct submitn_chain ch_inline[PREADN_INLINE];
+	xtc_aio_t   *as = as_inline;
+	struct preadn_job *jobs = jobs_inline;
+	struct submitn_chain *chains = ch_inline;
+	void        *heap = NULL;
+	int          rc, i, done = 0, killed, onloop;
+
+	if ((rc = submitn_check(reqs, n, flags)) != XTC_OK)
+		return rc;
+#if defined(XTC_DIAGNOSTIC)
+	for (i = 0; i < n; i++)
+		if ((reqs[i].op == XTC_AIO_OP_READ ||
+		    reqs[i].op == XTC_AIO_OP_WRITE) &&
+		    __xtc_dio_is_direct(reqs[i].fd)) {
+			size_t ma = 4096, oa = 4096, la = 4096;
+			(void)xtc_fs_dio_align(reqs[i].fd, &ma, &oa, &la);
+			if ((ma && ((uintptr_t)reqs[i].buf & (ma - 1))) ||
+			    (oa && ((uint64_t)reqs[i].off & (oa - 1))) ||
+			    (la && ((uint64_t)reqs[i].len & (la - 1)))) {
+				fprintf(stderr, "XTC DIAGNOSTIC: unaligned "
+				    "direct I/O in xtc_aio_submitn request %d: "
+				    "fd %d buf=%p off=%lld len=%u\n", i,
+				    reqs[i].fd, reqs[i].buf,
+				    (long long)reqs[i].off,
+				    (unsigned)reqs[i].len);
+				abort();
+			}
+		}
+#endif
+	if (n > PREADN_INLINE) {
+		if ((rc = __os_malloc((size_t)n * (sizeof *as + sizeof *jobs +
+		    sizeof *chains), &heap)) != XTC_OK)
+			return rc;
+		as = heap;
+		jobs = (struct preadn_job *)(void *)(as + n);
+		chains = (struct submitn_chain *)(void *)(jobs + n);
+	}
+	for (i = 0; i < n; i++)
+		jobs[i].rc = 0;
+	onloop = t != NULL && loop != NULL && loop->io != NULL;
+	/* Masked for preadn's reason: the kernel or a pool thread writes the
+	 * caller's buffers and these arrays until every request is over. */
+	(void)xtc_mask_enter();
+	if (onloop && !aio_pool_wanted(loop))
+		done = submitn_native(reqs, n, as, loop, t);
+	for (i = 0; i < done; i++)
+		jobs[i].rc = as[i].res;
+	if (done < n)
+		submitn_offload(reqs, done, n, jobs, chains, !onloop);
+	for (i = 0; i < n; i++)
+		reqs[i].res = aio_result(jobs[i].rc);
+	if (heap != NULL)
+		__os_free(heap);
+	killed = __xtc_mask_will_unwind();
+	(void)xtc_mask_leave();
+	if (killed)
+		__xtc_proc_kill_poll();   /* does not return */
+	return XTC_OK;
+}

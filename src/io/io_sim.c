@@ -528,15 +528,69 @@ xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 
 /* ---- file AIO ---- */
 
+/* sim_aio_perform's answer for an op the backend does not have. */
+#define SIM_AIO_BADOP INT32_MIN
+static int sim_aio_perform(xtc_aio_t *a);
+static void sim_aio_finish(xtc_io_t *io, xtc_aio_t *a, int res);
+
 /* PUBLIC: int xtc_io_aio_submit __P((xtc_io_t *, xtc_aio_t *)); */
 int
 xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 {
-	ssize_t n = 0;
 	int res;
 
 	if (io == NULL || !__XTC_AIO_OK(a))
 		return XTC_E_INVAL;
+	if ((res = sim_aio_perform(a)) == SIM_AIO_BADOP)
+		return XTC_E_INVAL;
+	sim_aio_finish(io, a, res);
+	return XTC_OK;
+}
+
+/* PUBLIC: int __xtc_io_aio_submit_chain __P((xtc_io_t *, xtc_aio_t *, int, int)); */
+/*
+ * A linked chain (xtc_aio_submitn): the ops run in order now, as the
+ * device would run them, each only after the one before it moved all its
+ * bytes (or synced); once one falls short, fails or draws a seeded
+ * fault, the rest complete with -ECANCELED without touching the file,
+ * which is what IOSQE_IO_LINK does.  Each completion is then delivered
+ * as a scalar op's is, deferred by a seeded latency when faults are on.
+ */
+int
+__xtc_io_aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n, int flush)
+{
+	int i, res, broken = 0;
+
+	(void)flush;   /* every op runs at submit here */
+	if (io == NULL || as == NULL || n < 1)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++)
+		if (!__XTC_AIO_OK(&as[i]) || as[i].op < XTC_AIO_PREAD ||
+		    as[i].op > XTC_AIO_FDATASYNC)
+			return XTC_E_INVAL;
+	for (i = 0; i < n; i++) {
+		res = broken ? -ECANCELED : sim_aio_perform(&as[i]);
+#if XTC_DST_BUG(XTC_DST_BUG_AIO_LINK_IGNORED)
+		res = sim_aio_perform(&as[i]);   /* planted: no chain */
+#endif
+		if (res < 0 || ((as[i].op == XTC_AIO_PREAD ||
+		    as[i].op == XTC_AIO_PWRITE) && (uint32_t)res < as[i].len))
+			broken = 1;
+		sim_aio_finish(io, &as[i], res);
+	}
+	return XTC_OK;
+}
+
+/*
+ * One op against the real fd, with the seeded faults applied: the raw
+ * result (a byte count, or a negative errno), or SIM_AIO_BADOP for an
+ * op the backend does not have.
+ */
+static int
+sim_aio_perform(xtc_aio_t *a)
+{
+	ssize_t n = 0;
+	int res;
 
 	/*
 	 * Perform the real I/O against the real fd now (a sim run still
@@ -648,7 +702,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		break;
 	}
 	default:
-		return XTC_E_INVAL;
+		return SIM_AIO_BADOP;
 	}
 
 	/*
@@ -663,7 +717,14 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	    __xtc_sim_io_should_fault()) {
 		res = 1 + (int)__xtc_sim_rng_range(XTC_SIM_RNG_IO, (uint64_t)res);
 	}
+	return res;
+}
 
+/* Deliver an op's result: inline, or at a seeded due time when faults
+ * are on (see xtc_io_aio_submit). */
+static void
+sim_aio_finish(xtc_io_t *io, xtc_aio_t *a, int res)
+{
 	if (__xtc_sim_io_faults_active() && a->tag != NULL && io->sim != NULL) {
 		/* Defer: enqueue a completion at now + seeded latency, in due
 		 * order, and leave a->done == 0 so the fiber parks.  The drain
@@ -690,14 +751,13 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 			ev->aio = a;
 			ev->aio_res = res;
 			sim_events_insert(s, ev);
-			return XTC_OK;
+			return;
 		}
 		/* calloc failed -- fall through to inline completion. */
 	}
 
 	a->res = res;
 	__xtc_aio_done_set(a);
-	return XTC_OK;
 }
 
 /* ---- namespace ops (xtc_aio_open / stat / rename / unlink) ---- */
