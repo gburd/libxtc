@@ -56,8 +56,9 @@ static const uint8_t FSM_REPLY_MAGIC[8] = {
 struct fsm_postponed {
 	struct fsm_postponed *next;
 	size_t                len;
-	/* payload bytes follow inline */
+	/* payload bytes follow at FSM_PP_HDR */
 };
+#define FSM_PP_HDR XTC_MSG_HDR(sizeof(struct fsm_postponed))
 
 struct xtc_fsm {
 	/* Written by the machine's own fiber (fsm_entry) and by
@@ -95,12 +96,13 @@ static int
 fsm_postpone(struct fsm_run *r, const void *payload, size_t len)
 {
 	struct fsm_postponed *p;
-	if (__os_malloc(sizeof(*p) + len, (void **)&p) != XTC_OK)
+	if (len > SIZE_MAX - FSM_PP_HDR ||
+	    __os_malloc(FSM_PP_HDR + len, (void **)&p) != XTC_OK)
 		return XTC_E_NOMEM;
 	p->next = NULL;
 	p->len = len;
 	if (len > 0)
-		memcpy((uint8_t *)p + sizeof(*p), payload, len);
+		memcpy((uint8_t *)p + FSM_PP_HDR, payload, len);
 	if (r->pq_tail != NULL)
 		r->pq_tail->next = p;
 	else
@@ -187,7 +189,7 @@ fsm_apply(struct fsm_run *r, xtc_fsm_result_t res, int *out_stop_reason)
 			n = p->next;
 			{
 				const void *pl = p->len > 0 ?
-				    (const uint8_t *)p + sizeof(*p) : NULL;
+				    (const uint8_t *)p + FSM_PP_HDR : NULL;
 				int keep = fsm_dispatch(r, pl, p->len, NULL,
 				    out_stop_reason);
 				__os_free(p);
