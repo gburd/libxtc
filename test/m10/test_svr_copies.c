@@ -17,7 +17,7 @@
  *	the header-strip copy.
  *
  *	The counting allocator hook records mallocs whose size is within
- *	64 bytes above the payload size (frames carry <= 18 header bytes),
+ *	64 bytes above the payload size (frames carry <= 32 header bytes),
  *	so unrelated small allocations do not count.
  */
 
