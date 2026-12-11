@@ -368,16 +368,44 @@ again on the returned descriptor.
 .Sy Credential passing
 on Unix sockets:
 .Fn xtc_net_unix_send_creds
-sends a buffer; the receiver, via
+sends a buffer, as a plain send; the receiver, via
 .Fn xtc_net_unix_recv_creds ,
-gets the buffer plus the sender's UID and GID using
+gets the buffer plus the UID and GID of the process at the other end
+of the connection (the one that connected, as of the connect), read
+from the kernel with
 .Dv SO_PEERCRED
 .Pq Linux
 or
 .Dv LOCAL_PEERCRED
-.Pq BSD .
-On platforms where neither is available, UID/GID return as 0
-without error.
+.Pq FreeBSD, macOS .
+.Dv XTC_OK
+means
+.Fa *out_uid
+and
+.Fa *out_gid
+name the sender.
+When the sender cannot be named the call fails closed:
+.Dv XTC_E_NOSYS
+on a platform with neither mechanism (Windows, illumos, OpenBSD,
+NetBSD),
+.Fn XTC_E_SYS errno
+when the kernel refuses, and
+.Fn XTC_E_SYS ENOTCONN
+for a descriptor with no UNIX peer (a UDP or TCP socket, an
+unconnected one).
+The bytes were still received:
+.Fa *out_n
+is set and
+.Fa buf
+holds them, but the sender is unknown, and
+.Fa *out_uid
+and
+.Fa *out_gid
+are
+.Dv UINT32_MAX ,
+never 0, which is root.
+.Dv XTC_E_AGAIN
+means nothing was received.
 .Ss The host lookup
 Five calls here resolve a host name:
 .Fn xtc_net_listen ,
@@ -446,9 +474,12 @@ io_uring + epoll backends.
 .Dv LOCAL_PEERCRED ,
 kqueue backend.
 .It illumos
-.Dv SO_PEERCRED
-emulated via
-.Dv getpeerucred 3C ;
+No peer credentials
+.Po
+.Fn xtc_net_unix_recv_creds
+returns
+.Dv XTC_E_NOSYS
+.Pc ;
 event ports backend.
 .It Windows
 Winsock2; UDS not supported.  TCP only.
@@ -604,3 +635,11 @@ the host lookup's move off the loop thread, and
 deadline covering that lookup arrived in 2.5, which is also when
 .Fn xtc_dns_resolve
 started Winsock itself.
+Through 2.7
+.Fn xtc_net_unix_recv_creds
+returned
+.Dv XTC_OK
+with UID and GID 0 when it could not name the sender: on a platform
+with no peer credentials, when the kernel refused, and on Linux for a
+descriptor with no UNIX peer.
+Since 2.8 it fails closed.

@@ -181,9 +181,19 @@ XTC_API void xtc_net_close(int fd);
 XTC_API int xtc_net_unix_listen(const char *path, int *out_fd);
 XTC_API int xtc_net_unix_dial  (const char *path, int *out_fd);
 
-/* Send a message + the sender's credentials (uid/gid/pid) over a
- * UNIX socket via SCM_CREDENTIALS / LOCAL_PEERCRED.  The receiver
- * extracts the credentials with xtc_net_unix_recv_creds. */
+/* Credential passing over a connected UNIX stream socket.  send_creds is
+ * a plain send.  recv_creds receives up to buflen bytes into buf and asks
+ * the kernel who holds the other end (SO_PEERCRED on Linux,
+ * LOCAL_PEERCRED on FreeBSD and macOS): the process that connected, as
+ * of the connect.  XTC_OK means *out_uid and *out_gid name it.  When the
+ * sender cannot be named the call fails closed: XTC_E_NOSYS where the
+ * platform has no mechanism (Windows, illumos, OpenBSD, NetBSD),
+ * XTC_E_SYS(errno) when the kernel refuses, XTC_E_SYS(ENOTCONN) for a
+ * descriptor with no UNIX peer.  The bytes were still received: *out_n
+ * and buf are valid, the sender is unknown, and *out_uid and *out_gid
+ * are UINT32_MAX (never 0, which is root).  XTC_E_AGAIN means nothing
+ * was received.  Through 2.7 those failures returned XTC_OK with uid
+ * and gid 0. */
 XTC_API int xtc_net_unix_send_creds(int fd, const void *buf, size_t buflen);
 XTC_API int xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
                                     uint32_t *out_uid, uint32_t *out_gid,

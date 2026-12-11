@@ -508,8 +508,9 @@ Winsock startup.
 The credential path differs by design: Windows `AF_UNIX` has NO
 ancillary credential channel (no `SO_PEERCRED`/`LOCAL_PEERCRED`
 analogue), so `xtc_net_unix_send_creds` is a plain `send` and
-`xtc_net_unix_recv_creds` returns the received bytes with `uid`/`gid`
-reported as 0.  Callers that need peer identity on Windows must use a
+`xtc_net_unix_recv_creds` returns the received bytes with
+`XTC_E_NOSYS` and `uid`/`gid` set to `UINT32_MAX` (through 2.7 it
+returned `XTC_OK` with both 0, which is root).  Callers that need peer identity on Windows must use a
 different mechanism (e.g. a named-pipe `GetNamedPipeClientProcessId`
 path, not yet wired).
 
