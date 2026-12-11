@@ -49,6 +49,7 @@
  * PUBLIC: int xtc_fs_dio_align __P((int, size_t *, size_t *, size_t *));
  * PUBLIC: int xtc_fs_dio_alloc __P((int, size_t, void **));
  * PUBLIC: void xtc_fs_dio_free __P((void *));
+ * PUBLIC: int xtc_fs_set_direct __P((int, int));
  * PUBLIC: int xtc_fs_stat __P((const char *, xtc_fs_stat_t *));
  * PUBLIC: int xtc_fs_lstat __P((const char *, xtc_fs_stat_t *));
  * PUBLIC: int xtc_fs_fstat __P((int, xtc_fs_stat_t *));
@@ -156,6 +157,8 @@ win_open(const char *path, uint32_t flags, int oflags, int *out_fd)
 		disp = OPEN_EXISTING;
 	if ((flags & XTC_FS_NOFOLLOW) != 0)
 		attrs |= FILE_FLAG_OPEN_REPARSE_POINT;
+	if ((flags & XTC_FS_DSYNC) != 0)
+		attrs |= FILE_FLAG_WRITE_THROUGH;
 	h = CreateFileA(path, access,
 	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp,
 	    attrs, NULL);
@@ -823,6 +826,14 @@ xtc_fs_dio_alloc(int fd, size_t size, void **out)
 
 void xtc_fs_dio_free(void *p) { __os_aligned_free(p); }
 
+/* FILE_FLAG_NO_BUFFERING is fixed when CreateFile opens the handle. */
+int
+xtc_fs_set_direct(int fd, int on)
+{
+	(void)on;
+	return fd < 0 ? XTC_E_INVAL : XTC_E_NOSYS;
+}
+
 #else
 /* ========================== POSIX ================================= */
 
@@ -910,6 +921,13 @@ __xtc_fs_oflags(uint32_t flags)
 		oflags |= O_NOFOLLOW;
 	if (flags & XTC_FS_NONBLOCK)
 		oflags |= O_NONBLOCK;
+#if defined(O_DSYNC)
+	if (flags & XTC_FS_DSYNC)
+		oflags |= O_DSYNC;
+#else
+	if (flags & XTC_FS_DSYNC)
+		oflags |= O_SYNC;
+#endif
 	return oflags;
 }
 
@@ -1000,6 +1018,8 @@ xtc_fs_pwrite(int fd, const void *buf, size_t n, int64_t off, size_t *out_done)
 			return err_map(errno);
 		}
 		if (w == 0) return XTC_E_IO;
+		__xtc_sim_io_dsync_wrote(fd, (uint64_t)off + done,
+		    (uint64_t)w);
 		done += (size_t)w;
 	}
 	if (out_done) *out_done = done;
@@ -1624,6 +1644,47 @@ void
 xtc_fs_dio_free(void *p)
 {
 	__os_aligned_free(p);
+}
+
+/*
+ * Direct mode on or off for an open descriptor, the way XTC_FS_DIRECT
+ * sets it at the open (__xtc_fs_opened).  Linux refuses O_DIRECT with
+ * EINVAL on a file system that has no direct I/O, which is XTC_E_NOSYS
+ * here: the call is valid, this file cannot do it.
+ */
+int
+xtc_fs_set_direct(int fd, int on)
+{
+	int rc = 0;
+#if defined(O_DIRECT) && !defined(__APPLE__)
+	int fl, nfl;
+#endif
+
+	if (fd < 0)
+		return XTC_E_INVAL;
+#if defined(__APPLE__)
+	rc = fcntl(fd, F_NOCACHE, on ? 1 : 0);
+#elif defined(O_DIRECT)
+	if ((fl = fcntl(fd, F_GETFL)) < 0)
+		return XTC_E_SYS(errno);
+	nfl = on ? (fl | O_DIRECT) : (fl & ~O_DIRECT);
+	if (nfl != fl)
+		rc = fcntl(fd, F_SETFL, nfl);
+#elif defined(DIRECTIO_ON)
+	rc = directio(fd, on ? DIRECTIO_ON : DIRECTIO_OFF);
+#else
+	(void)on;
+	return XTC_E_NOSYS;
+#endif
+	if (rc != 0)
+		return errno == EINVAL || errno == ENOTSUP ? XTC_E_NOSYS :
+		    XTC_E_SYS(errno);
+#if defined(XTC_DIAGNOSTIC)
+	__xtc_dio_unregister(fd);
+	if (on)
+		__xtc_dio_register(fd);
+#endif
+	return XTC_OK;
 }
 
 #endif /* _WIN32 vs POSIX */

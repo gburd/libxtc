@@ -1838,6 +1838,29 @@ __xtc_sim_io_sect_before(int fd, uint64_t off, uint64_t len)
 	(void)pthread_mutex_unlock(&g_sect_lock);
 }
 
+/* Forget file's dirty sectors in [lo, hi): they are on the medium (the
+ * lock held). */
+static void
+sect_drop_locked(int file, uint64_t lo, uint64_t hi)
+{
+	int k, n;
+
+	for (k = 0, n = 0; k < g_sect_n; k++) {
+		if (g_sect[k].file == file && g_sect[k].sec >= lo &&
+		    g_sect[k].sec < hi)
+			continue;
+		if (n != k) {
+			g_sect[n] = g_sect[k];
+			memcpy(g_sect_pre + (size_t)n * XTC_SIM_SECT,
+			    g_sect_pre + (size_t)k * XTC_SIM_SECT,
+			    XTC_SIM_SECT);
+		}
+		n++;
+	}
+	g_sect_n = n;
+	sect_reindex_locked();
+}
+
 /*
  * PUBLIC: void __xtc_sim_io_sect_synced __P((int));
  *
@@ -1848,27 +1871,72 @@ void
 __xtc_sim_io_sect_synced(int fd)
 {
 	struct stat st;
-	int file, k, n;
+	int file;
 
 	if (!sect_on() || fstat(fd, &st) != 0)
 		return;
 	(void)pthread_mutex_lock(&g_sect_lock);
 	if ((file = sect_file_locked(fd, &st, 0)) >= 0) {
-		for (k = 0, n = 0; k < g_sect_n; k++) {
-			if (g_sect[k].file == file)
-				continue;
-			if (n != k) {
-				g_sect[n] = g_sect[k];
-				memcpy(g_sect_pre + (size_t)n * XTC_SIM_SECT,
-				    g_sect_pre + (size_t)k * XTC_SIM_SECT,
-				    XTC_SIM_SECT);
-			}
-			n++;
-		}
-		g_sect_n = n;
-		sect_reindex_locked();
+		sect_drop_locked(file, 0, UINT64_MAX);
 		(void)close(g_sect_file[file].fd);
 		memset(&g_sect_file[file], 0, sizeof g_sect_file[file]);
+	}
+	(void)pthread_mutex_unlock(&g_sect_lock);
+}
+
+#if defined(O_DSYNC)
+#define SIM_DSYNC O_DSYNC
+#else
+#define SIM_DSYNC O_SYNC
+#endif
+
+/*
+ * PUBLIC: void __xtc_sim_io_dsync_wrote __P((int, uint64_t, uint64_t));
+ *
+ * A write of [off, off + len) to fd returned.  When fd is XTC_FS_DSYNC
+ * (O_DSYNC) that write was its own fdatasync: its sectors and the size it
+ * reached are durable, so no crash model may put them back.  The file's
+ * other dirty bytes stay dirty and its directory entry stays unsynced,
+ * as on a device.  A whole sector is kept even when the write covered
+ * part of it, because a device writes whole sectors from the cache.
+ */
+void
+__xtc_sim_io_dsync_wrote(int fd, uint64_t off, uint64_t len)
+{
+	struct sim_file *f;
+	struct stat st;
+	uint64_t end = off + len;
+	int fl, k, file;
+
+	if (len == 0 || !file_wb_on())
+		return;
+	fl = fcntl(fd, F_GETFL);
+#if XTC_DST_BUG(XTC_DST_BUG_DSYNC_ANY)
+	fl |= SIM_DSYNC;
+#endif
+	if (fl < 0 || (fl & SIM_DSYNC) != SIM_DSYNC || fstat(fd, &st) != 0)
+		return;
+	(void)pthread_mutex_lock(&g_wb_lock);
+	for (k = 0; k < XTC_SIM_WB_FDS; k++)
+		if (g_wb[k].fd == fd && g_wb[k].durable_end < end)
+			g_wb[k].durable_end = end;
+	(void)pthread_mutex_unlock(&g_wb_lock);
+	(void)pthread_mutex_lock(&g_file_lock);
+	if ((f = file_slot_locked(&st, 0)) != NULL) {
+		if (f->written < end)
+			f->written = end;
+		if (f->durable < end)
+			f->durable = end;
+	}
+	(void)pthread_mutex_unlock(&g_file_lock);
+	if (!sect_on())
+		return;
+	(void)pthread_mutex_lock(&g_sect_lock);
+	if ((file = sect_file_locked(fd, &st, 0)) >= 0) {
+		sect_drop_locked(file, off / XTC_SIM_SECT,
+		    (end + XTC_SIM_SECT - 1) / XTC_SIM_SECT);
+		if (g_sect_file[file].durable < end)
+			g_sect_file[file].durable = end;
 	}
 	(void)pthread_mutex_unlock(&g_sect_lock);
 }
@@ -1992,6 +2060,14 @@ xtc_sim_io_sector_crash_enable(int on, unsigned survive_per_1000)
 
 void
 __xtc_sim_io_sect_before(int fd, uint64_t off, uint64_t len)
+{
+	(void)fd;
+	(void)off;
+	(void)len;
+}
+
+void
+__xtc_sim_io_dsync_wrote(int fd, uint64_t off, uint64_t len)
 {
 	(void)fd;
 	(void)off;

@@ -357,6 +357,35 @@ test_cloexec(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* XTC_FS_DSYNC makes the descriptor O_DSYNC, and only when asked. */
+static MunitResult
+test_dsync(const MunitParameter p[], void *d)
+{
+	char dir[600], f[700];
+	int fd = -1;
+	size_t done = 0;
+	(void)p; (void)d;
+
+	scratch_dir("dsync", dir, sizeof dir);
+	snprintf(f, sizeof f, "%s/log", dir);
+	munit_assert_int(xtc_fs_open(f, XTC_FS_WRITE | XTC_FS_CREATE |
+	    XTC_FS_DSYNC, &fd), ==, XTC_OK);
+#if !defined(_WIN32) && defined(O_DSYNC)
+	munit_assert_int(fcntl(fd, F_GETFL) & O_DSYNC, ==, O_DSYNC);
+#endif
+	munit_assert_int(xtc_fs_pwrite(fd, "commit", 6, 0, &done), ==, XTC_OK);
+	munit_assert_size(done, ==, 6);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+#if !defined(_WIN32) && defined(O_DSYNC)
+	munit_assert_int(xtc_fs_open(f, XTC_FS_WRITE, &fd), ==, XTC_OK);
+	munit_assert_int(fcntl(fd, F_GETFL) & O_DSYNC, ==, 0);
+	munit_assert_int(xtc_fs_close(fd), ==, XTC_OK);
+#endif
+	munit_assert_int(xtc_fs_unlink(f), ==, XTC_OK);
+	munit_assert_int(xtc_fs_rmdir(dir), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
 #if !defined(_WIN32)
 /*
  * xtc_fs_mkstemp's descriptor is close-on-exec from the moment it exists,
@@ -692,6 +721,7 @@ static MunitTest tests[] = {
 	{ "/mkdir_mode",  test_mkdir_mode,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/sync_dir",    test_sync_dir,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cloexec",     test_cloexec,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/dsync",       test_dsync,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/mkstemp_fork_race", test_mkstemp_fork_race, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },

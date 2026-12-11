@@ -33,6 +33,10 @@
  *	            recorded.
  *	  OFF       disarmed (and with the write-back model off) the crash
  *	            changes nothing.
+ *	  DSYNC     a write through an XTC_FS_DSYNC descriptor is durable when
+ *	            it returns: survive 0 keeps it, and the size it reached,
+ *	            and still reverts a write to the same file through a plain
+ *	            descriptor.
  *
  *	usage: test_sim_sector_crash [base [count]]   (default 1 64)
  */
@@ -302,6 +306,66 @@ check_range(void)
 		    xtc_sim_io_sector_reverted(g_path, NULL));
 }
 
+/* The DSYNC workload: sector 0 through the plain fd, sectors 10 and 11
+ * and one appended sector through the DSYNC fd, no fsync. */
+static int g_dfd = -1;
+
+static void
+writer_dsync(void *arg)
+{
+	unsigned char b[SECT];
+	int k;
+
+	(void)arg;
+	fill(b, 'A', SECT);
+	(void)xtc_aio_pwrite(g_fd, b, SECT, 0);
+	fill(b, 'Y', SECT);
+	for (k = 10; k <= 11; k++)
+		(void)xtc_aio_pwrite(g_dfd, b, SECT, (int64_t)k * SECT);
+	(void)xtc_aio_pwrite(g_dfd, b, SECT, (int64_t)BASE * SECT);
+}
+
+static void
+check_dsync(void)
+{
+	xtc_exec_t *e = NULL;
+	int rc;
+
+	if (base_file() != 0 ||
+	    xtc_fs_open(g_path, XTC_FS_WRITE | XTC_FS_DSYNC, &g_dfd) != XTC_OK ||
+	    xtc_exec_create(&(xtc_exec_opts_t){ .size = sizeof(xtc_exec_opts_t),
+	    .n_loops = 1 }, &e) != XTC_OK) {
+		FAILF("DSYNC: setup failed");
+		return;
+	}
+	xtc_sim_io_wb_enable(1);
+	(void)xtc_sim_io_sector_crash_enable(1, 0);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), writer_dsync, NULL, NULL,
+	    NULL);
+	rc = xtc_sim_exec_run(e, 13, 100000);
+	xtc_exec_destroy(e);
+	if (rc == XTC_OK)
+		rc = xtc_sim_io_ns_crash();
+	(void)xtc_fs_close(g_dfd);
+	g_dfd = -1;
+	if (rc != XTC_OK || read_image() != 0) {
+		FAILF("DSYNC: run/crash rc %d", rc);
+		return;
+	}
+	if (sector_pattern(10) != 'Y' || sector_pattern(11) != 'Y' ||
+	    sector_pattern(BASE) != 'Y')
+		FAILF("DSYNC: survive 0 reverted a write that returned through "
+		    "an XTC_FS_DSYNC descriptor (sectors 10 11 %d: 0x%02x "
+		    "0x%02x 0x%02x)", BASE, sector_pattern(10),
+		    sector_pattern(11), sector_pattern(BASE));
+	if (g_size != (long)(BASE + 1) * SECT)
+		FAILF("DSYNC: size %ld, want %ld", g_size,
+		    (long)(BASE + 1) * SECT);
+	if (sector_pattern(0) != 'D')
+		FAILF("DSYNC: the plain fd's unsynced write survived survive 0 "
+		    "(0x%02x)", sector_pattern(0));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -373,6 +437,7 @@ main(int argc, char **argv)
 		FAILF("OFF: the disarmed crash changed the file");
 
 	check_range();
+	check_dsync();
 	(void)xtc_sim_io_sector_crash_enable(0, 0);
 	xtc_sim_io_wb_enable(0);
 	(void)close(g_fd);
@@ -384,7 +449,7 @@ main(int argc, char **argv)
 	printf("OK: sector crash model -- %d seeds x2 (replayed), every "
 	    "sector whole and new or durable, kept/reverted %d/%d "
 	    "overwritten, %d/%d extending, %d/%d synced-then-rewritten; "
-	    "extremes, report, bound and off checked\n", count, kept[0],
+	    "extremes, report, bound, off and dsync checked\n", count, kept[0],
 	    rev[0], kept[1], rev[1], kept[2], rev[2]);
 	return 0;
 }

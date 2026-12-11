@@ -981,4 +981,12 @@
  */
 #define XTC_DST_BUG_LWHELD 252
 
+/*
+ * 253 DSYNC_ANY: the crash models take every write as an XTC_FS_DSYNC
+ * write, durable when it returns, so a write nobody synced survives the
+ * crash and a missing fdatasync goes unseen (test_sim_sector_crash:
+ * "survive 0 kept a sector").
+ */
+#define XTC_DST_BUG_DSYNC_ANY 253
+
 #endif /* XTC_DST_INJECT_H */

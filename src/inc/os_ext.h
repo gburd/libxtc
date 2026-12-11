@@ -103,6 +103,7 @@ int xtc_fs_pread __P((int, void *, size_t, int64_t, size_t *));
 int xtc_fs_pwrite __P((int, const void *, size_t, int64_t, size_t *));
 int xtc_fs_rename __P((const char *, const char *));
 int xtc_fs_rmdir __P((const char *));
+int xtc_fs_set_direct __P((int, int));
 int xtc_fs_stat __P((const char *, xtc_fs_stat_t *));
 int xtc_fs_sync_dir __P((const char *));
 int xtc_fs_tmpdir __P((char *, size_t));

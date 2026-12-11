@@ -592,6 +592,8 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 			__xtc_sim_io_wb_wrote(a->fd, a->off + (uint64_t)n);
 		if (n > 0)
 			__xtc_sim_io_file_wrote(a->fd, a->off + (uint64_t)n);
+		if (n > 0)
+			__xtc_sim_io_dsync_wrote(a->fd, a->off, (uint64_t)n);
 		if (n < 0)
 			res = -errno;
 		else if (persist < (int)a->len)
@@ -641,6 +643,8 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		res = n < 0 ? -errno : (int)n;
 		if (n > 0)
 			__xtc_sim_io_file_wrote(a->fd, a->off + (uint64_t)n);
+		if (n > 0)
+			__xtc_sim_io_dsync_wrote(a->fd, a->off, (uint64_t)n);
 		break;
 	}
 	default:

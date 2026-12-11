@@ -177,6 +177,9 @@ aio_blk_fn(void *arg)
 	case XTC_AIO_PWRITE:
 		__xtc_sim_io_sect_before(b->fd, (uint64_t)b->off, b->len);
 		n = pwrite(b->fd, b->buf, b->len, (off_t)b->off); /* XTC_BLOCKING_OK: offloaded to the blocking pool */
+		if (n > 0)
+			__xtc_sim_io_dsync_wrote(b->fd, (uint64_t)b->off,
+			    (uint64_t)n);
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_PREADV:
 		n = preadv(b->fd, (const struct iovec *)b->iov, b->iovcnt,
@@ -187,6 +190,9 @@ aio_blk_fn(void *arg)
 		    aio_iov_len(b->iov, b->iovcnt));
 		n = pwritev(b->fd, (const struct iovec *)b->iov, b->iovcnt,
 		    (off_t)b->off);                               /* XTC_BLOCKING_OK: offloaded */
+		if (n > 0)
+			__xtc_sim_io_dsync_wrote(b->fd, (uint64_t)b->off,
+			    (uint64_t)n);
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_FSYNC:
 	case XTC_AIO_FDATASYNC:

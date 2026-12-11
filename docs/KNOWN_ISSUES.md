@@ -6,6 +6,21 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## CHANGED (2.9): a storage engine's durability calls are in `xtc_fs` and `xtc_aio`
+
+A storage engine on libxtc made its durability calls outside the
+library: `06_sqlxtc` opened its log with a raw `open(... | O_DSYNC)`,
+turned direct I/O on later with `fcntl(F_SETFL, O_DIRECT)`, because
+`XTC_FS_DIRECT` existed only at the open, and the simulator's crash
+models could not see either.  `XTC_FS_DSYNC` opens a descriptor whose
+every write is durable when it returns (`O_DSYNC`, Windows
+`FILE_FLAG_WRITE_THROUGH`), and under the simulator the write-back,
+per-file and sector crash models keep such a write as if an fdatasync
+had followed it (`test_sim_sector_crash`: DSYNC; plant 253).
+`xtc_fs_set_direct(fd, on)` switches direct mode on an open descriptor
+(`test_dio` `/m1/dio/set_direct`; `XTC_E_NOSYS` where the file system
+has no direct I/O, and on Windows).
+
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever
