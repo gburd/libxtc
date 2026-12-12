@@ -175,6 +175,13 @@ XTC_API int          xtc_io_del_fd(xtc_io_t *io, int fd);
  *	xtc_io_wakeup is called, XTC_NOWAIT tries once, a positive value
  *	bounds the wait.
  *
+ *	A signal delivered to the calling thread ends the wait early: the
+ *	call returns XTC_OK with *n_out 0, as at a timeout, and the caller
+ *	polls again with what is left of its own deadline.  (Restarting
+ *	the wait with the whole timeout instead meant that a thread
+ *	signalled more often than its timeout, as macOS's wall-clock
+ *	preemption tick signals an idle loop thread, never timed out.)
+ *
  * @context THREAD
  */
 XTC_API int          xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,

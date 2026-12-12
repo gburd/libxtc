@@ -301,11 +301,11 @@ xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 		uint_t got = 1;     /* MIN events to wait for; buffer size is `nevents` */
 		rc = port_getn(io->epfd, evs, nevents, &got, tsp);
 		if (rc < 0) {
-			if (errno == EINTR) continue;
 			/* On illumos, ETIME with got > 0 means partial delivery
 			 * -- keep what we got and return.  ETIME with got == 0
-			 * is a normal poll timeout. */
-			if (errno == ETIME) {
+			 * is a normal poll timeout.  EINTR ends the wait the same
+			 * way (see xtc_io_poll in xtc_io.h). */
+			if (errno == ETIME || errno == EINTR) {
 				if (got == 0) { *n_out = 0; return XTC_OK; }
 				/* fall through with got events */
 			} else {
