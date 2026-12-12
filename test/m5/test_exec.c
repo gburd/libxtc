@@ -276,6 +276,86 @@ test_policy_knobs(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * [/loop_time] xtc_exec_loop_stats' 2.9 fields.  Loop 0 runs a proc that
+ * keeps its thread busy for LT_SPIN_MS without yielding, then sleeps
+ * LT_SLEEP_MS, so busy_ns and poll_wait_ns must each cover their part;
+ * while it spins, LT_N fresh procs wait behind it, and a read from the
+ * spinner itself sees them in runq_len.  Loop 1 holds a proc that only
+ * sleeps: its time is nearly all poll wait.
+ */
+#define LT_SPIN_MS  40
+#define LT_SLEEP_MS 40
+#define LT_N        5
+static xtc_exec_t *g_lt_exec;
+static uint64_t g_lt_runq;
+
+static void
+lt_nop(void *arg)
+{
+	(void)arg;
+}
+
+static void
+lt_spin_proc(void *arg)
+{
+	xtc_loop_stats_t st = XTC_LOOP_STATS_INIT;
+	int64_t t0;
+	int i;
+	(void)arg;
+
+	for (i = 0; i < LT_N; i++)
+		(void)xtc_proc_spawn(xtc_exec_loop(g_lt_exec, 0), lt_nop,
+		    NULL, NULL, NULL);
+	t0 = xtc_clock_mono();
+	while (xtc_clock_mono() - t0 < LT_SPIN_MS * 1000000LL)
+		;
+	if (xtc_exec_loop_stats(g_lt_exec, 0, &st) == XTC_OK)
+		g_lt_runq = st.runq_len;
+	(void)xtc_proc_sleep(LT_SLEEP_MS * 1000000LL);
+}
+
+static void
+lt_sleep_proc(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep((LT_SPIN_MS + LT_SLEEP_MS) * 1000000LL);
+}
+
+static MunitResult
+test_loop_time(const MunitParameter p[], void *d)
+{
+	xtc_loop_stats_t st[2] = { XTC_LOOP_STATS_INIT, XTC_LOOP_STATS_INIT };
+	const int64_t ms = 1000000LL;
+	int i;
+	(void)p; (void)d;
+
+	g_lt_runq = 0;
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &g_lt_exec), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(g_lt_exec, 0),
+	    lt_spin_proc, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(g_lt_exec, 1),
+	    lt_sleep_proc, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(g_lt_exec), ==, XTC_OK);
+	for (i = 0; i < 2; i++)
+		munit_assert_int(xtc_exec_loop_stats(g_lt_exec, i, &st[i]), ==,
+		    XTC_OK);
+	munit_assert_uint64(g_lt_runq, >=, LT_N);
+	munit_assert_int64(st[0].busy_ns, >=, LT_SPIN_MS * ms);
+	munit_assert_int64(st[0].poll_wait_ns, >=, LT_SLEEP_MS / 2 * ms);
+	munit_assert_int64(st[1].poll_wait_ns, >=, LT_SPIN_MS * ms);
+	munit_assert_int64(st[1].busy_ns, <, st[1].poll_wait_ns);
+	/* Stopped loops: the counters hold still and nothing is queued. */
+	munit_assert_int(xtc_exec_loop_stats(g_lt_exec, 0, &st[1]), ==,
+	    XTC_OK);
+	munit_assert_int64(st[1].busy_ns, ==, st[0].busy_ns);
+	munit_assert_uint64(st[1].runq_len, ==, 0);
+	xtc_exec_destroy(g_lt_exec);
+	return MUNIT_OK;
+}
+
 /* Accessors and error paths: loop, loop_stats, n_loops, spawn/async NULL
  * and out-of-range branches. */
 static int noop_task(xtc_task_t *self, void *u)
@@ -317,9 +397,13 @@ test_accessors_errors(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_exec_loop_stats(e, -1, &st), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_exec_loop_stats(e, 3, &st), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_exec_loop_stats(e, 1, &st), ==, XTC_OK);
-	/* Fresh executor: both counters start at zero. */
+	/* Fresh executor: every counter starts at zero. */
 	munit_assert_uint64(st.tasks_run, ==, 0);
 	munit_assert_uint64(st.steals, ==, 0);
+	munit_assert_int64(st.busy_ns, ==, 0);
+	munit_assert_int64(st.poll_wait_ns, ==, 0);
+	munit_assert_uint64(st.runq_len, ==, 0);
+	munit_assert_uint64(st.aio_native + st.aio_offloaded, ==, 0);
 
 	/* spawn_on / async_on out-of-range idx rejected. */
 	munit_assert_int(xtc_exec_spawn_on(e, -1, noop_task, NULL, NULL),
@@ -1330,6 +1414,7 @@ static MunitTest tests[] = {
 	{ "/Ex1_Ex2_init_fini",       test_init_fini,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/create_opts",              test_create_opts,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Ex3_run_until_done",      test_run_until_done,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/loop_time",               test_loop_time,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Ex4_n_loops",             test_n_loops,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Ex5_quiesce_after_timer_drop", test_quiesce_after_timer_drop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Sp1_spawn",               test_spawn,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

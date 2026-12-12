@@ -209,8 +209,32 @@ XTC_API xtc_loop_t *xtc_exec_loop(xtc_exec_t *exec, int idx);
  * diagnosis (e.g. confirming work stealing is distributing under a
  * tail-latency-sensitive workload).
  *
- *   tasks_run -- task steps executed on this loop
- *   steals    -- tasks this loop successfully stole from a peer
+ *   tasks_run     -- task steps executed on this loop
+ *   steals        -- tasks this loop successfully stole from a peer
+ *
+ * Since 2.9, where the loop thread's time goes and what waits on it:
+ *
+ *   busy_ns       -- time the loop thread spent outside a blocking poll
+ *                    while xtc_loop_run or an executor worker drove it
+ *   poll_wait_ns  -- time it spent blocked in a poll for I/O, a timer or
+ *                    a wake.  busy_ns / (busy_ns + poll_wait_ns) is the
+ *                    loop's utilization; both are counters (they only
+ *                    grow), so take the rate between two reads.  Both
+ *                    stay 0 under the simulator and on a loop stepped by
+ *                    hand.
+ *   runq_len      -- tasks runnable on this loop now (a snapshot)
+ *   aio_inflight  -- xtc_aio_* ops issued from this loop and not yet
+ *                    complete (a snapshot)
+ *   aio_native    -- xtc_aio_* ops the backend's completion engine took
+ *   aio_offloaded -- xtc_aio_* ops that ran on the blocking pool instead
+ *                    (no native engine, xtc_loop_set_aio_offload, or a
+ *                    full submission queue)
+ *   aio_sq_full   -- of those, the ones the native engine refused for
+ *                    want of a submission slot
+ *   cq_overflow   -- polls that found completions waiting on the
+ *                    kernel's completion-queue overflow list (io_uring;
+ *                    0 elsewhere).  Rising means the ring is too small
+ *                    for the load.
  *
  * Reads are lock-free snapshots of relaxed atomics; exactness across
  * a concurrently running executor is not guaranteed.
@@ -219,6 +243,14 @@ typedef struct xtc_loop_stats {
 	size_t   size;     /* sizeof(xtc_loop_stats_t): XTC_LOOP_STATS_INIT */
 	uint64_t tasks_run;
 	uint64_t steals;
+	int64_t  busy_ns;        /* 2.9 */
+	int64_t  poll_wait_ns;   /* 2.9 */
+	uint64_t runq_len;       /* 2.9 */
+	uint64_t aio_inflight;   /* 2.9 */
+	uint64_t aio_native;     /* 2.9 */
+	uint64_t aio_offloaded;  /* 2.9 */
+	uint64_t aio_sq_full;    /* 2.9 */
+	uint64_t cq_overflow;    /* 2.9 */
 } xtc_loop_stats_t;
 
 #define XTC_LOOP_STATS_INIT { .size = sizeof(xtc_loop_stats_t) }

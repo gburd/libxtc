@@ -18,6 +18,8 @@
  *                            its ring
  *   /offload_roundtrip       the setter and getter agree, and NULL is
  *                            rejected
+ *   /offload_is_per_loop     (also) xtc_exec_loop_stats counts each
+ *                            loop's ops on the path they took (2.9)
  *   /iowq_roundtrip          the cap reads back per loop, overrides the
  *                            process default for that loop only, and
  *                            leaves the default for an untouched loop
@@ -229,6 +231,22 @@ test_offload_is_per_loop(const MunitParameter p[], void *d)
 		    &g_pc[i], NULL, NULL), ==, XTC_OK);
 	}
 	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	/* pwrite, fsync and pread: loop 0 sent all three to the pool, loop
+	 * 1 to its native engine where there is one, and none is left in
+	 * flight. */
+	for (i = 0; i < 2; i++) {
+		xtc_loop_stats_t st = XTC_LOOP_STATS_INIT;
+		munit_assert_int(xtc_exec_loop_stats(e, i, &st), ==, XTC_OK);
+		munit_assert_uint64(st.aio_inflight, ==, 0);
+		munit_assert_uint64(st.aio_native + st.aio_offloaded, ==, 3);
+		munit_assert_uint64(st.aio_sq_full, ==, 0);
+		/* Loop 1's read went native exactly when its ring counted it
+		 * (not with no native engine, nor under XTC_AIO_FORCE_OFFLOAD). */
+		if (i == 0 || g_pc[1].sub_after <= g_pc[1].sub_before)
+			munit_assert_uint64(st.aio_offloaded, ==, 3);
+		else
+			munit_assert_uint64(st.aio_native, ==, 3);
+	}
 	xtc_exec_destroy(e);
 	for (i = 0; i < 2; i++) {
 		(void)xtc_fs_close(g_pc[i].fd);

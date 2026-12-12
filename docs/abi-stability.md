@@ -270,7 +270,10 @@ its size and alignment, and libabigail reports no change from 2.7
 (status 0, one change filtered out as harmless).
 
 2.8 to 2.9 adds functions in the `XTC_2.9` node: `xtc_cpu_quota`, the
-CPU quota as a CPU count.
+CPU quota as a CPU count.  It appends eight fields to
+`xtc_loop_stats_t` past its 2.8 size of 24 bytes (`busy_ns` through
+`cq_overflow`, 88 bytes); `xtc_exec_loop_stats` fills only what a
+caller's `.size` covers, so a 2.8-built caller is unaffected.
 
 From 2.7 that zero `contended_ns` means the window's default, which is
 on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or

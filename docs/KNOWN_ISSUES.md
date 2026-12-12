@@ -6,6 +6,19 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
+
+`xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a
+tuner whether a loop was saturated, what waited on it, or whether its
+file I/O was taking the native engine.  It gains `busy_ns` and
+`poll_wait_ns` (the loop thread's time outside and inside a blocking
+poll, while `xtc_loop_run` or an executor worker drives it; 0 under the
+simulator), `runq_len`, `aio_inflight`, `aio_native`, `aio_offloaded`,
+`aio_sq_full`, and `cq_overflow` (io_uring only).  The time is charged
+only around a poll that may block, so a step that never blocks reads no
+clock.  `test_exec` (`/m5/exec/loop_time`) and `test_aio_loop_policy`
+(`/offload_is_per_loop`) cover them.
+
 ## CHANGED (2.9): `xtc_ncpus` and `xtc_topology` differ under a CPU quota, and `xtc_cpu_quota` says so
 
 `xtc.h` and `xtc_thread.h` said `xtc_topology` lists exactly the CPUs

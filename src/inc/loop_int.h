@@ -441,6 +441,35 @@ struct xtc_loop {
 	uint64_t n_tasks_run;
 	uint64_t n_steals;
 
+	/*
+	 * Time and depth counters for xtc_exec_loop_stats (2.9).
+	 *
+	 * st_*: where the loop thread's time goes while a driver
+	 * (xtc_loop_run, an executor worker) runs it with the simulator off.
+	 * The owner closes the current stretch only around a poll that may
+	 * block, so a step that never blocks pays nothing.  st_seq is a
+	 * seqlock (odd while the owner writes) so a reader on another thread
+	 * gets busy, wait and the open stretch from one instant.  st_state:
+	 * 0 not driven, 1 busy, 2 waiting in a poll.
+	 *
+	 * runq_fifo: tasks on the owner FIFO and the class FIFOs (the deque
+	 * has its own indices); owner-written, read by any thread.
+	 *
+	 * aio_*: file-AIO ops issued from a fiber on this loop.  inflight is
+	 * decremented by the fiber, which may have migrated, so it is the
+	 * one read-modify-write the others need not be.
+	 */
+	uint32_t st_seq;
+	int      st_state;
+	int64_t  st_mark_ns;
+	uint64_t st_busy_ns;
+	uint64_t st_wait_ns;
+	int      runq_fifo;
+	int64_t  aio_inflight;
+	uint64_t aio_native;
+	uint64_t aio_offloaded;
+	uint64_t aio_sq_full;
+
 	/* I/O fairness: counts task runs since the last I/O poll.  When the
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
@@ -740,6 +769,18 @@ int  __xtc_inbox_drain(xtc_loop_t *loop);  /* owner-only; drains into local queu
  * else 0 (block, then call end). */
 int  __xtc_inbox_sleep_begin(xtc_loop_t *loop);
 void __xtc_inbox_sleep_end(xtc_loop_t *loop);
+
+/* The loop thread's time accounting (st_* in struct xtc_loop): a driver
+ * opens it with LOOP_ST_BEGIN and closes it with LOOP_ST_OFF; inside the
+ * sleep bracket above, a blocking poll moves it to WAIT and back to
+ * BUSY. */
+#define LOOP_ST_OFF   0
+#define LOOP_ST_BUSY  1
+#define LOOP_ST_WAIT  2
+#define LOOP_ST_BEGIN 3
+void __xtc_loop_time_mark(xtc_loop_t *loop, int next);
+void __xtc_loop_time_read(xtc_loop_t *loop, int64_t *busy_ns,
+    int64_t *wait_ns);
 
 /* Whether the caller may wait for a fiber on `loop` (a synchronous
  * start): it is itself a fiber (it parks, and the loop runs on), or the

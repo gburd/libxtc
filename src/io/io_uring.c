@@ -1018,6 +1018,16 @@ __xtc_io_aio_submits(xtc_io_t *io, unsigned long *out)
 	return XTC_OK;
 }
 
+/* PUBLIC: int __xtc_io_cq_overflows __P((xtc_io_t *, uint64_t *)); */
+int
+__xtc_io_cq_overflows(xtc_io_t *io, uint64_t *out)
+{
+	if (io == NULL || out == NULL)
+		return XTC_E_INVAL;
+	*out = xtc_atomic_load_u64(&io->n_cq_overflow, xtc_mo_relaxed);
+	return XTC_OK;
+}
+
 /* io_uring_enter calls that submitted, and that only waited (tests). */
 int
 __xtc_io_uring_enter_stats(xtc_io_t *io, unsigned long *submits,
@@ -1092,6 +1102,7 @@ __xtc_io_backend_init(xtc_io_t *io)
 	io->n_adopted = io->n_cancels = 0;
 	io->n_aio = io->n_aio_queued = io->n_aio_rd = 0;
 	io->n_aio_total = 0;
+	io->n_cq_overflow = 0;
 	io->ring_dead = 0;
 	io->carry = NULL;
 	io->n_carry = io->cap_carry = 0;
@@ -2192,6 +2203,13 @@ __poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 		errno = -rc;
 		return XTC_E_INTERNAL;
 	}
+	/* The kernel sets this flag while completions it could not fit in
+	 * the CQ wait on its overflow list; the drain below flushes them.
+	 * One shared-memory load per poll; counted for xtc_exec_loop_stats
+	 * because a CQ that overflows is sized too small for the load. */
+	if (IO_URING_READ_ONCE(*io->ring.sq.kflags) & IORING_SQ_CQ_OVERFLOW)
+		xtc_atomic_store_u64(&io->n_cq_overflow,
+		    io->n_cq_overflow + 1, xtc_mo_relaxed);
 
 	/* Drain the available CQEs until max events are DELIVERED.  The
 	 * budget counts only what is handed back: CQEs that are consumed and

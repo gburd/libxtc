@@ -342,6 +342,17 @@ __xtc_io_aio_submits(xtc_io_t *io, unsigned long *out)
 	return (io == NULL || out == NULL) ? XTC_E_INVAL : XTC_E_NOSYS;
 }
 
+/* PUBLIC: int __xtc_io_cq_overflows __P((xtc_io_t *, uint64_t *)); */
+/* No completion queue to overflow outside io_uring. */
+int
+__xtc_io_cq_overflows(xtc_io_t *io, uint64_t *out)
+{
+	if (io == NULL || out == NULL)
+		return XTC_E_INVAL;
+	*out = 0;
+	return XTC_OK;
+}
+
 /* PUBLIC: int __xtc_io_iowq_kernel __P((xtc_io_t *, unsigned *, unsigned *)); */
 /* No kernel io-wq outside io_uring. */
 int
