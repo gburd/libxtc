@@ -6,6 +6,21 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.14): the kqueue backend reported a readable fd only once
+
+`xtc_io`'s readiness backends report an fd that is still readable on
+every `xtc_io_poll` until the caller drains it (level-triggered), as
+epoll with `EPOLLIN`, poll, select and io_uring do.  The kqueue backend
+(FreeBSD, macOS, the other BSDs) registered its filters `EV_CLEAR`,
+which made them edge-triggered: a readiness event the caller did not
+act on was never reported again.  A program that drives `xtc_io`
+itself and defers an event (holds the registration across polls, as
+`examples/32_relay` does while it waits for a spool write) then never
+saw the fd again and waited forever.  The library's own fd waits
+(`xtc_proc_wait_fd`, the net and TLS waits) register per park, so they
+were not affected.  The filters are now plain `EV_ADD`;
+`test_io_events` (`/m2/io_events/E8_level_triggered`) covers it.
+
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever
