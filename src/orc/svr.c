@@ -12,9 +12,12 @@
  *	  bytes 1..: payload-specific
  *
  *	For a call (byte 1 selects the reply route):
- *	  'C' 's' id[8] payload  -- off-proc caller: id names an in-flight
- *	                            reply slot (see the slot table below)
- *	  'C' 'p' pid[8] tag[8] payload -- in-proc caller: reply by mailbox
+ *	  'C' 's' pad id[8] payload  -- off-proc caller: id names an
+ *	                            in-flight reply slot (the slot table)
+ *	  'C' 'p' pad pid tag[8] payload -- in-proc caller: reply by mailbox
+ *	Each header ends at a multiple of XTC_MSG_ALIGN (the fields sit at
+ *	its end, the padding after the two tag bytes), so the payload
+ *	handle_call sees is as aligned as the received block.
  *
  *	In-proc reply (to the caller's mailbox):
  *	  payload tag[8] SVR_REPLY_MAGIC[8]
@@ -26,7 +29,7 @@
  *
  *	For a cast:
  *	  byte 0:    'X'
- *	  bytes 1..: user payload
+ *	  bytes SVR_CAST_HDR..: user payload (aligned as for a call)
  *
  *	Anything else (kind byte not 'C'/'X') is delivered to
  *	handle_info verbatim.
@@ -57,8 +60,18 @@ static const uint8_t SVR_REPLY_MAGIC[8] = {
 	0xfe, 'x', 't', 'c', 's', 'v', 'r', 0xa5
 };
 
-/* A pid-routed call frame: 'C' 'p' <xtc_pid_t> <tag:8> <payload>. */
-#define SVR_PCALL_HDR (2 + sizeof(xtc_pid_t) + 8)
+/* A pid-routed call frame: 'C' 'p', padding, <xtc_pid_t> <tag:8>
+ * ending at SVR_PCALL_HDR, then the payload. */
+#define SVR_PCALL_HDR XTC_MSG_HDR(2 + sizeof(xtc_pid_t) + 8)
+#define SVR_PCALL_PID (SVR_PCALL_HDR - sizeof(xtc_pid_t) - 8)
+
+/* A slot-routed call frame: 'C' 's', padding, <id:8> ending at
+ * SVR_SCALL_HDR, then the payload. */
+#define SVR_SCALL_HDR XTC_MSG_HDR(2 + 8)
+#define SVR_SCALL_ID  (SVR_SCALL_HDR - 8)
+
+/* A cast frame: 'X', padding, the payload at SVR_CAST_HDR. */
+#define SVR_CAST_HDR  XTC_MSG_HDR(1)
 
 struct xtc_svr {
 	xtc_loop_t           *loop;
@@ -264,22 +277,27 @@ __svr_entry(void *arg)
 
 		if (kind == 'C') {
 			/* Call: byte 1 is the routing tag.
-			 *   's' = slot routing  (bytes 2..9 = slot id,     payload at +10)
-			 *   'p' = pid  routing  (bytes 2.. = xtc_pid_t, then the
-			 *                       8-byte tag, payload at SVR_PCALL_HDR)
+			 *   's' = slot routing (the slot id at SVR_SCALL_ID,
+			 *         payload at SVR_SCALL_HDR)
+			 *   'p' = pid routing (the xtc_pid_t at SVR_PCALL_PID,
+			 *         then the 8-byte tag, payload at SVR_PCALL_HDR)
 			 */
 			struct xtc_svr_call call = {0};
 			size_t hdr;
 			call.svr = s;
 			__svr_cur = s;   /* for xtc_svr_continue() during the callback */
-			if (size >= 10 && ((uint8_t *)msg)[1] == 's') {
-				memcpy(&call.slot_id, (uint8_t *)msg + 2, 8);
-				hdr = 10;
+			if (size >= SVR_SCALL_HDR &&
+			    ((uint8_t *)msg)[1] == 's') {
+				memcpy(&call.slot_id,
+				    (uint8_t *)msg + SVR_SCALL_ID, 8);
+				hdr = SVR_SCALL_HDR;
 			} else if (size >= SVR_PCALL_HDR &&
 			    ((uint8_t *)msg)[1] == 'p') {
-				memcpy(&call.reply_pid, (uint8_t *)msg + 2,
+				memcpy(&call.reply_pid,
+				    (uint8_t *)msg + SVR_PCALL_PID,
 				    sizeof call.reply_pid);
-				memcpy(&call.reply_tag, (uint8_t *)msg + 2 +
+				memcpy(&call.reply_tag,
+				    (uint8_t *)msg + SVR_PCALL_PID +
 				    sizeof call.reply_pid, 8);
 				hdr = SVR_PCALL_HDR;
 			} else {
@@ -295,11 +313,12 @@ __svr_entry(void *arg)
 				/* No handler: send empty reply. */
 				(void)xtc_svr_reply(&call, NULL, 0);
 			}
-		} else if (kind == 'X') {
+		} else if (kind == 'X' && size >= SVR_CAST_HDR) {
 			__svr_cur = s;
 			if (s->cb.handle_cast != NULL) {
 				cont = s->cb.handle_cast(s->state,
-				    (uint8_t *)msg + 1, size - 1);
+				    (uint8_t *)msg + SVR_CAST_HDR,
+				    size - SVR_CAST_HDR);
 			} else if (s->cb.handle_info != NULL) {
 				cont = s->cb.handle_info(s->state, msg, size);
 			}
@@ -503,10 +522,11 @@ __svr_call(xtc_pid_t target, const void *req, size_t req_size,
 		msg_size = SVR_PCALL_HDR + req_size;
 		if (__os_malloc(msg_size, (void **)&buf) != XTC_OK)
 			return XTC_E_NOMEM;
+		memset(buf, 0, SVR_PCALL_HDR);
 		buf[0] = 'C';
 		buf[1] = 'p';
-		memcpy(buf + 2, &self_pid, sizeof self_pid);
-		memcpy(buf + 2 + sizeof self_pid, &tag, 8);
+		memcpy(buf + SVR_PCALL_PID, &self_pid, sizeof self_pid);
+		memcpy(buf + SVR_PCALL_PID + sizeof self_pid, &tag, 8);
 		if (req_size > 0) memcpy(buf + SVR_PCALL_HDR, req, req_size);
 
 		/* Move the frame (no second copy); ours again on error. */
@@ -520,7 +540,7 @@ __svr_call(xtc_pid_t target, const void *req, size_t req_size,
 	memset(&slot, 0, sizeof slot);
 	if ((rc = xtc_notify_create(&slot.done)) != XTC_OK)
 		return rc;
-	msg_size = 10 + req_size;
+	msg_size = SVR_SCALL_HDR + req_size;
 	if (__os_malloc(msg_size, (void **)&buf) != XTC_OK) {
 		xtc_notify_destroy(slot.done);
 		return XTC_E_NOMEM;
@@ -533,10 +553,11 @@ __svr_call(xtc_pid_t target, const void *req, size_t req_size,
 	b->head = &slot;
 	(void)__xtc_mtx_unlock(&b->lock);
 
+	memset(buf, 0, SVR_SCALL_HDR);
 	buf[0] = 'C';
 	buf[1] = 's';
-	memcpy(buf + 2, &slot.id, 8);
-	if (req_size > 0) memcpy(buf + 10, req, req_size);
+	memcpy(buf + SVR_SCALL_ID, &slot.id, 8);
+	if (req_size > 0) memcpy(buf + SVR_SCALL_HDR, req, req_size);
 	rc = xtc_send_owned(target, buf, msg_size);
 	if (rc != XTC_OK)
 		__os_free(buf);
@@ -583,13 +604,16 @@ xtc_svr_cast(xtc_pid_t target, const void *msg, size_t size)
 	uint8_t *buf;
 	int rc;
 	if (size > 0 && msg == NULL) return XTC_E_INVAL;
-	/* Overflow guard: size + 1 must not wrap (see xtc_svr_call). */
-	if (size > SIZE_MAX - 1) return XTC_E_INVAL;
+	/* Overflow guard: the framed size must not wrap (see
+	 * xtc_svr_call). */
+	if (size > SIZE_MAX - SVR_CAST_HDR) return XTC_E_INVAL;
 	buf = NULL;
-	if (__os_malloc(size + 1, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
+	if (__os_malloc(size + SVR_CAST_HDR, (void **)&buf) != XTC_OK)
+		return XTC_E_NOMEM;
+	memset(buf, 0, SVR_CAST_HDR);
 	buf[0] = 'X';
-	if (size > 0) memcpy(buf + 1, msg, size);
-	rc = xtc_send_owned(target, buf, size + 1);
+	if (size > 0) memcpy(buf + SVR_CAST_HDR, msg, size);
+	rc = xtc_send_owned(target, buf, size + SVR_CAST_HDR);
 	if (rc != XTC_OK)
 		__os_free(buf);
 	return rc;
