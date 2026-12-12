@@ -81,7 +81,7 @@ shuts the socket's send side and the child's reader thread sees the
 end.  `test_xproc` (`/m10.10/xproc/link_linker_dies`) covers both
 exits.  2.1 has no `xtc_xproc_link`.
 
-## FIXED (main, 2.1.15): a callback's payload sat at an odd address
+## FIXED (main, 2.1.14): a callback's payload sat at an odd address
 
 `xtc_svr`, `xtc_fsm` and `xtc_lrlock` hand user code a pointer into a
 frame of their own, and the frame put a header ahead of the payload: an
