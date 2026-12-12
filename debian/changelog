@@ -1,6 +1,6 @@
 libxtc (2.1.14-1) unstable; urgency=medium
 
-  * PATCH release on the 2.1 LTS line: thirteen fixes, one a security
+  * PATCH release on the 2.1 LTS line: sixteen fixes, one a security
     fix.  ABI-compatible with 2.0.0 and 2.1.0 to 2.1.13 (abidiff against
     2.1.13: no change; the same exported symbols; SONAME libxtc.so.2).
   * Security: xtc_net_unix_recv_creds returned XTC_OK with uid and gid 0
@@ -28,8 +28,21 @@ libxtc (2.1.14-1) unstable; urgency=medium
   * A process-local slab offset named another object once the cache
     grew; the allocation auditor charged a process for the library's
     own caches; tnt leaked a staged I/O op's argument at stop.
+  * xtc_svr, xtc_fsm and xtc_lrlock handed a callback its payload at an
+    odd offset of their frame, and a selective receive's predicate saw
+    a small message at 8 mod 16, so a typed read was a misaligned load.
+    On a 64-bit target every payload is now aligned for any fundamental
+    type.  xtc_slab_create raises an align below 8 to 8, and refuses
+    one that is not a power of two, or a shared-memory base off it.
+  * kqueue: the backend registered its filters EV_CLEAR (edge-
+    triggered), so on FreeBSD and macOS a deferred readiness event was
+    never reported again.  It is level-triggered, as the others are.
+  * A signal restarted an xtc_io_poll wait with its whole timeout on the
+    epoll, poll, kqueue, event-port and AIX backends, so a thread
+    signalled more often than its timeout (macOS's wall-clock preemption
+    tick) never timed out.  A signal now ends the wait.
 
- -- Greg Burd <greg@burd.me>  Fri, 11 Dec 2026 12:00:00 -0500
+ -- Greg Burd <greg@burd.me>  Sat, 12 Dec 2026 12:00:00 -0500
 
 libxtc (2.1.13-1) unstable; urgency=medium
 
