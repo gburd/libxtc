@@ -65,6 +65,38 @@ test_readable(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* [E8] level-triggered: a registration that stays readable is reported
+ * by every poll until the caller drains it, not once per edge.  A caller
+ * may defer an event (32_relay does, while it waits for a spool write);
+ * on kqueue, registered EV_CLEAR, the deferred event was never reported
+ * again. */
+static MunitResult
+test_level_triggered(const MunitParameter p[], void *d)
+{
+	xtc_io_t *io;
+	int rfd, wfd, i, n_out, marker = 7;
+	xtc_io_event_t evs[8];
+	int p_[2];
+	(void)p; (void)d;
+
+	munit_assert_int(make_pipe_pair(p_), ==, 0);
+	rfd = p_[0]; wfd = p_[1];
+	munit_assert_int(xtc_io_create(&io), ==, XTC_OK);
+	munit_assert_int(xtc_io_reg_fd(io, rfd, XTC_IO_READABLE, &marker),
+	    ==, XTC_OK);
+	munit_assert_int(test_write(wfd, "x", 1), ==, 1);
+	for (i = 0; i < 3; i++) {
+		munit_assert_int(xtc_io_poll(io, evs, 8, 1000 * 1000 * 1000LL,
+		    &n_out), ==, XTC_OK);
+		munit_assert_int(n_out, ==, 1);
+		munit_assert_ptr(evs[0].tag, ==, &marker);
+	}
+	munit_assert_int(xtc_io_del_fd(io, rfd), ==, XTC_OK);
+	test_close(rfd); test_close(wfd);
+	xtc_io_destroy(io);
+	return MUNIT_OK;
+}
+
 /* [E2] writable */
 static MunitResult
 test_writable(const MunitParameter p[], void *d)
@@ -196,6 +228,7 @@ static MunitTest tests[] = {
 	{ "/E5_many_ready",      test_many_ready,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/E6_timeout_zero",    test_timeout_zero,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/E7_timeout_positive",test_timeout_positive, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/E8_level_triggered", test_level_triggered,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m2/io_events", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
