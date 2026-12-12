@@ -33,7 +33,7 @@ saw the fd again and waited forever.  The library's own fd waits
 were not affected.  The filters are now plain `EV_ADD`;
 `test_io_events` (`/m2/io_events/E8_level_triggered`) covers it.
 
-## FIXED (2.1.15): a callback's payload sat at an odd address
+## FIXED (2.1.14): a callback's payload sat at an odd address
 
 `xtc_svr`, `xtc_fsm` and `xtc_lrlock` hand user code a pointer into a
 frame of their own, and the frame put a header ahead of the payload: an

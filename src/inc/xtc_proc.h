@@ -418,14 +418,14 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  *   - treat it as fatal for a must-deliver path.
  * Ignoring the return is a bug, not a shortcut.
  *
- * ALIGNMENT (2.1.15).  On a 64-bit target every payload a receiver is
+ * ALIGNMENT (2.1.14).  On a 64-bit target every payload a receiver is
  * handed, and every payload a match predicate is shown, starts at an
  * address aligned for any fundamental type (max_align_t, as xtc_malloc
  * blocks are), whatever address the sender copied it from: a receiver
  * may read `*(const int64_t *)msg` or a long double straight from it.
  * The library's own frames keep that for the payload they hand a
  * callback (xtc_svr's handle_call and handle_cast, xtc_fsm's event, the
- * op xtc_lrlock replays into apply_fn).  Through 2.1.14 those frames put
+ * op xtc_lrlock replays into apply_fn).  Through 2.1.13 those frames put
  * it at an odd offset, and a predicate saw a small payload at 8 (mod
  * 16).  A type stricter than max_align_t is never guaranteed: copy it
  * out.

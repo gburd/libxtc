@@ -948,7 +948,7 @@ with no matching
 .Fn xtc_mask_enter
 is a no-op, not an error (the decrement saturates at 0).
 .Sh ALIGNMENT
-A payload is handed over aligned for any fundamental type (2.1.15), on
+A payload is handed over aligned for any fundamental type (2.1.14), on
 a 64-bit target:
 .Fn xtc_recv
 and its variants return a block of libxtc's allocator, aligned as
@@ -974,11 +974,11 @@ and
 .Xr xtc_lrlock 3
 replays into
 .Fn apply_fn .
-Through 2.1.14 those frames put the payload at an odd offset, and a
+Through 2.1.13 those frames put the payload at an odd offset, and a
 predicate saw a small payload at 8 (mod 16), so such a read was
 undefined behaviour that faults on a strict-alignment host; copy with
 .Fn memcpy
-when the code must also run against 2.1.14 or older.
+when the code must also run against 2.1.13 or older.
 A type stricter than
 .Vt max_align_t
 (a 64-byte cache-line struct) is never guaranteed: copy it out.
