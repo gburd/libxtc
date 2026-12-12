@@ -6,6 +6,18 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.14): a signal restarted an `xtc_io_poll` wait with its whole timeout
+
+The epoll, poll, kqueue, event-port and AIX backends retried an
+interrupted wait with the caller's whole timeout, so a thread signalled
+more often than its timeout never timed out.  On macOS the preemption
+tick (`xtc_exec_set_preempt`) is wall-clock time and signals every
+armed loop thread, idle or not, so a loop parked on a timer longer than
+the tick interval slept until a tick happened to miss it.  A signal now
+ends the wait (`XTC_OK`, no events) and the loop polls again with what
+is left of its deadline, as select and io_uring already did;
+`test_io_events` (`/m2/io_events/E9_signal_ends_wait`) covers it.
+
 ## FIXED (main, 2.1.14): the kqueue backend reported a readable fd only once
 
 `xtc_io`'s readiness backends report an fd that is still readable on
