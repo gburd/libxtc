@@ -39,6 +39,8 @@
  * PUBLIC: uint32_t xtc_bdev_logical_sector __P((const xtc_bdev_t *));
  * PUBLIC: uint32_t xtc_bdev_physical_sector __P((const xtc_bdev_t *));
  * PUBLIC: uint64_t xtc_bdev_capacity __P((const xtc_bdev_t *));
+ * PUBLIC: size_t xtc_bdev_mem_align __P((const xtc_bdev_t *));
+ * PUBLIC: int xtc_bdev_get_fd __P((const xtc_bdev_t *, int *));
  * PUBLIC: ssize_t xtc_bdev_pread __P((xtc_bdev_t *, void *, size_t, uint64_t));
  * PUBLIC: ssize_t xtc_bdev_pwrite __P((xtc_bdev_t *, const void *, size_t, uint64_t));
  * PUBLIC: int xtc_bdev_flush __P((xtc_bdev_t *));

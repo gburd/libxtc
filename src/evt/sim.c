@@ -1910,7 +1910,7 @@ __xtc_sim_io_dsync_wrote(int fd, uint64_t off, uint64_t len)
 
 	if (len == 0 || !file_wb_on())
 		return;
-	fl = fcntl(fd, F_GETFL);
+	fl = fcntl(fd, F_GETFL); /* XTC_BLOCKING_OK: flag read */
 #if XTC_DST_BUG(XTC_DST_BUG_DSYNC_ANY)
 	fl |= SIM_DSYNC;
 #endif
