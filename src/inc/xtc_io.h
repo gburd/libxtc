@@ -170,6 +170,13 @@ XTC_API int          xtc_io_del_fd(xtc_io_t *io, int fd);
  *		>  0  -> wait at most that many nanoseconds
  *		<  0  -> wait indefinitely (until an fd becomes ready or
  *		         xtc_io_wakeup is called)
+ *
+ *	A signal delivered to the calling thread ends the wait early: the
+ *	call returns XTC_OK with *n_out 0, as at a timeout, and the caller
+ *	polls again with what is left of its own deadline.  (Restarting
+ *	the wait with the whole timeout instead meant that a thread
+ *	signalled more often than its timeout, as macOS's wall-clock
+ *	preemption tick signals an idle loop thread, never timed out.)
  */
 XTC_API int          xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
                                  int64_t timeout_ns, int *n_out);

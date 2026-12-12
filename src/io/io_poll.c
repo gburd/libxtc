@@ -402,7 +402,7 @@ xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 	for (;;) {
 		n = poll(io->pfds, (nfds_t)io->n, timeout_ms);
 		if (n >= 0) break;
-		if (errno == EINTR) continue;
+		if (errno == EINTR) return XTC_OK;   /* see xtc_io_poll in xtc_io.h */
 		return XTC_E_INTERNAL;
 	}
 	if (n == 0) return XTC_OK;

@@ -9,6 +9,9 @@
 
 #include "io_pipe_compat.h"
 #if !defined(_WIN32)
+# include <pthread.h>
+# include <signal.h>
+# include <time.h>
 # include <unistd.h>
 #endif
 
@@ -96,6 +99,66 @@ test_level_triggered(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_io_fini(io), ==, XTC_OK);
 	return MUNIT_OK;
 }
+
+#if !defined(_WIN32)
+/* [E9] a signal ends the wait: a 100 ms poll on an idle io, while another
+ * thread signals the poller every 2 ms (macOS's wall-clock preemption
+ * tick does), returns within about the timeout.  Restarting the wait with
+ * the whole timeout on EINTR never returned while the signals came. */
+static pthread_t e9_target;
+static volatile int e9_stop;
+
+static void
+e9_on_signal(int sig)
+{
+	(void)sig;
+}
+
+static void *
+e9_ticker(void *arg)
+{
+	struct timespec ts = { 0, 2 * 1000 * 1000 };
+
+	(void)arg;
+	while (!e9_stop) {
+		(void)pthread_kill(e9_target, SIGUSR1);
+		(void)nanosleep(&ts, NULL);
+	}
+	return NULL;
+}
+
+static MunitResult
+test_signal_ends_wait(const MunitParameter p[], void *d)
+{
+	struct sigaction sa, old;
+	xtc_io_t *io;
+	xtc_io_event_t evs[8];
+	pthread_t t;
+	int64_t t0, t1;
+	int n_out;
+	(void)p; (void)d;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = e9_on_signal;
+	sa.sa_flags = SA_RESTART;
+	munit_assert_int(sigaction(SIGUSR1, &sa, &old), ==, 0);
+	munit_assert_int(xtc_io_init(&io), ==, XTC_OK);
+	e9_target = pthread_self();
+	e9_stop = 0;
+	munit_assert_int(pthread_create(&t, NULL, e9_ticker, NULL), ==, 0);
+	t0 = xtc_clock_mono();
+	while (xtc_clock_mono() - t0 < 100LL * 1000 * 1000)
+		munit_assert_int(xtc_io_poll(io, evs, 8, 100LL * 1000 * 1000,
+		    &n_out), ==, XTC_OK);
+	t1 = xtc_clock_mono();
+	e9_stop = 1;
+	munit_assert_int(pthread_join(t, NULL), ==, 0);
+	munit_assert_int(xtc_io_fini(io), ==, XTC_OK);
+	munit_assert_int(sigaction(SIGUSR1, &old, NULL), ==, 0);
+	munit_assert_int64(t1 - t0, <, 1000LL * 1000 * 1000);
+	return MUNIT_OK;
+}
+#endif
 
 /* [E2] writable */
 static MunitResult
@@ -229,6 +292,9 @@ static MunitTest tests[] = {
 	{ "/E6_timeout_zero",    test_timeout_zero,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/E7_timeout_positive",test_timeout_positive, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/E8_level_triggered", test_level_triggered,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/E9_signal_ends_wait", test_signal_ends_wait, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m2/io_events", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
