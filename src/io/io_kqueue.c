@@ -149,15 +149,21 @@ __kev_register(xtc_io_t *io, int fd, uint32_t interest, void *udata, int del)
 {
 	struct kevent kev[2];
 	int n = 0;
+	/* Level-triggered, as every other backend is (epoll's EPOLLIN, poll,
+	 * select, io_uring's re-armed poll): an fd that is still readable is
+	 * reported by the next xtc_io_poll whether or not the caller drained
+	 * it.  EV_CLEAR made these edge-triggered, so a readiness event the
+	 * caller deferred was never reported again and a registration held
+	 * across polls waited forever on FreeBSD and macOS.  The library's
+	 * own fd waits re-register per park, so they never saw the
+	 * difference. */
 	if (interest & XTC_IO_READABLE) {
-		EV_SET(&kev[n], fd, EVFILT_READ,
-		    del ? EV_DELETE : (EV_ADD | EV_CLEAR),
+		EV_SET(&kev[n], fd, EVFILT_READ, del ? EV_DELETE : EV_ADD,
 		    0, 0, udata);
 		n++;
 	}
 	if (interest & XTC_IO_WRITABLE) {
-		EV_SET(&kev[n], fd, EVFILT_WRITE,
-		    del ? EV_DELETE : (EV_ADD | EV_CLEAR),
+		EV_SET(&kev[n], fd, EVFILT_WRITE, del ? EV_DELETE : EV_ADD,
 		    0, 0, udata);
 		n++;
 	}
