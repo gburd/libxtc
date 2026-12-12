@@ -54,6 +54,39 @@ shuts the socket's send side and the child's reader thread sees the
 end.  `test_xproc` (`/m10.10/xproc/link_linker_dies`) covers both
 exits.  2.1 has no `xtc_xproc_link`.
 
+## FIXED (main, 2.1.15): a callback's payload sat at an odd address
+
+`xtc_svr`, `xtc_fsm` and `xtc_lrlock` hand user code a pointer into a
+frame of their own, and the frame put a header ahead of the payload: an
+fsm event at offset 1, an fsm call at 21, an svr call at 10 (from a
+plain thread) or 26 (from a proc), an svr cast at 1, and an lrlock op
+replayed at publish at 4 (mod 8).  A selective receive's predicate saw a
+small message inside its envelope, at 8 (mod 16).  A callback that read
+its payload the natural way, `*(const int *)msg`, made a misaligned
+load: undefined behaviour in C, which UBSan's alignment check reports
+(it caught it in `test_sim_fsm` and `test_sim_lrlock`), a fault on a
+strict-alignment host, and a misaligned atomic if the callback used one.
+Nothing documented the payload as unaligned.
+
+The frames never leave the process, so their layout changed: each
+header is padded to 16 bytes, the lrlock log's entries are 16-aligned,
+and the envelope's inline payload sits at offset 64.  On a 64-bit target
+every payload a callback, a receiver or a predicate is handed now starts
+aligned for any fundamental type, whatever address the sender passed,
+and xtc_proc(3) (DELIVERY), xtc_svr(3), xtc_fsm(3) and xtc_lrlock(3)
+say so.  A type stricter than `max_align_t` is still never guaranteed.
+Code that must also run against an older release should keep copying
+the payload out with `memcpy`.  `test_fsm` (`/fsm_payload_aligned`),
+`test_svr` (`/payload_aligned`), `test_lrlock`
+(`/lrlock_replay_aligned`) and `test_proc` (`/recv_payload_aligned`)
+send from every source offset 0..7 and read a `uint64_t` and a
+`long double` from the pointer they are given.
+
+`xtc_slab_create` also took an `align` below 8, or one that is not a
+power of two, and then linked free slots through misaligned pointers;
+it now raises one below 8 to 8 and refuses the other with
+`XTC_E_INVAL`, as it does a shared-memory `shm_base` off that alignment.
+
 ## FIXED (main): `xtc_pg_wake` was documented to end a member's `xtc_recv`
 
 xtc_pg(3) and `xtc_pg.h` said `xtc_pg_wake` makes each member's

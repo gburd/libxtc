@@ -49,6 +49,12 @@ extern "C" {
 #define XTC_SVR_STOP       1
 #define XTC_SVR_NOREPLY    2
 
+/* The req / msg a handler is passed is aligned for any fundamental type
+ * on a 64-bit target (2.8), whatever address the caller sent it from, so
+ * a handler may read a typed value straight from it (xtc_proc.h,
+ * ALIGNMENT).  Through 2.7 a call's payload sat at offset 10 or 26 of
+ * its frame and a cast's at 1. */
+
 typedef struct xtc_svr     xtc_svr_t;
 typedef struct xtc_svr_call xtc_svr_call_t;
 

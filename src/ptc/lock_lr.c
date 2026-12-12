@@ -165,10 +165,16 @@ typedef union epoch_entry {
 _Static_assert(sizeof(epoch_entry_t) == XTC_CACHE_LINE,
     "epoch_entry_t must be cache-line sized");
 
-/* ---- oplog header per entry ---- */
+/* ---- oplog header per entry ----
+ *
+ * An entry is this header, then the op, then padding to the next
+ * XTC_MSG_ALIGN boundary; the oplog is an allocator block, so every op
+ * the replay hands apply_fn starts as aligned as the caller's own
+ * (max_align_t), the same as the op apply_op hands it directly. */
 
 typedef struct op_header {
 	uint32_t op_size;
+	uint8_t  pad[XTC_MSG_ALIGN - sizeof(uint32_t)];
 } op_header_t;
 
 #define XTC_LRLOCK_SPIN_LIMIT  20
@@ -338,7 +344,7 @@ __replay_oplog(xtc_lrlock_t *lr, void *target)
 		if (pos + hdr.op_size > lr->oplog_used) break;
 		if (lr->apply_fn != NULL)
 			lr->apply_fn(target, lr->oplog + pos, hdr.op_size);
-		pos += XTC_ALIGN(hdr.op_size, 8);
+		pos += XTC_ALIGN(hdr.op_size, XTC_MSG_ALIGN);
 	}
 }
 
@@ -619,10 +625,11 @@ xtc_lrlock_apply_op(xtc_lrlock_t *lr, const void *op, size_t op_size)
 	size_t entry;
 	if (lr == NULL || !lr->writer_owned || op == NULL || op_size == 0) return;
 	if (op_size > UINT32_MAX) return;
+	memset(&hdr, 0, sizeof hdr);
 	hdr.op_size = (uint32_t)op_size;
 
 	read_idx = (int)xtc_atomic_load_u32(&lr->read_idx, xtc_mo_relaxed);
-	entry = sizeof hdr + XTC_ALIGN(op_size, 8);
+	entry = sizeof hdr + XTC_ALIGN(op_size, XTC_MSG_ALIGN);
 	if (!lr->oplog_lost && lr->oplog_used + entry > lr->oplog_capacity &&
 	    __oplog_grow(lr, entry) != XTC_OK) {
 		if (XTC_DST_BUG(XTC_DST_BUG_LRLOCK_OPLOG_DROP))

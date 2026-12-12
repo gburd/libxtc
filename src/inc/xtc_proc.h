@@ -592,6 +592,17 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  * pair.  Through 2.7 it could reorder a pair, and a DOWN could overtake
  * the dead proc's last message.
  *
+ * ALIGNMENT (2.8).  On a 64-bit target every payload a receiver is
+ * handed, and every payload a match predicate is shown, starts at an
+ * address aligned for any fundamental type (max_align_t, as xtc_malloc
+ * blocks are), whatever address the sender copied it from: a receiver
+ * may read `*(const int64_t *)msg` or a long double straight from it.
+ * The library's own frames keep that for the payload they hand a
+ * callback (xtc_svr's handle_call and handle_cast, xtc_fsm's event, the
+ * op xtc_lrlock replays into apply_fn).  Through 2.7 those frames put it
+ * at an odd offset, and a predicate saw a small payload at 8 (mod 16).
+ * A type stricter than max_align_t is never guaranteed: copy it out.
+ *
  * WAKE GUARANTEE.  A successful send WAKES a receiver parked in
  * xtc_recv / xtc_recv_match / xtc_proc_wait_fd, and this holds from ANY
  * thread -- fiber-to-fiber, cross-loop, and from a plain OS thread that

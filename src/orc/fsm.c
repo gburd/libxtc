@@ -11,12 +11,17 @@
  *	replay) / POSTPONE (stash + replay after the next NEXT) / STOP.
  *
  *	Wire format (byte 0 = kind), mirroring xtc_svr's minimal scheme:
- *	  'E' <payload>                       async event  (xtc_fsm_send)
- *	  'C' <reply_pid:8><tag:4><payload>   sync call     (xtc_fsm_call)
- *	  'S'                                 stop kick     (xtc_fsm_stop)
+ *	  'E' <pad> <payload>                    event (xtc_fsm_send)
+ *	  'C' <pad> <reply_pid> <tag:4> <payload> call (xtc_fsm_call)
+ *	  'S'                                    stop kick (xtc_fsm_stop)
  *	A call reply is a plain message to reply_pid:
  *	<payload><tag:4><FSM_REPLY_MAGIC:8>, which xtc_fsm_call receives
  *	selectively (by the magic) and correlates (by the tag).
+ *
+ *	Each header is padded to a multiple of XTC_MSG_ALIGN, so the payload
+ *	event() sees starts as aligned as the received block itself (an
+ *	allocator block: max_align_t).  The frames never leave the process,
+ *	so their layout is free to change.
  */
 
 #include "xtc_int.h"
@@ -30,8 +35,13 @@
 #include <stdint.h>
 #include <string.h>
 
-/* A call frame: 'C' <xtc_pid_t> <tag:4> <payload>. */
-#define FSM_CALL_HDR (1 + sizeof(xtc_pid_t) + 4)
+/* An event frame: 'E', padding, the payload at FSM_EVENT_HDR. */
+#define FSM_EVENT_HDR XTC_MSG_HDR(1)
+
+/* A call frame: 'C', padding, <xtc_pid_t> <tag:4> ending at
+ * FSM_CALL_HDR, then the payload. */
+#define FSM_CALL_HDR XTC_MSG_HDR(1 + sizeof(xtc_pid_t) + 4)
+#define FSM_CALL_PID (FSM_CALL_HDR - sizeof(xtc_pid_t) - 4)
 
 /* A reply's trailer: <tag:4><FSM_REPLY_MAGIC:8>. */
 #define FSM_REPLY_HDR 12
@@ -46,8 +56,9 @@ static const uint8_t FSM_REPLY_MAGIC[8] = {
 struct fsm_postponed {
 	struct fsm_postponed *next;
 	size_t                len;
-	/* payload bytes follow inline */
+	/* payload bytes follow at FSM_PP_HDR */
 };
+#define FSM_PP_HDR XTC_MSG_HDR(sizeof(struct fsm_postponed))
 
 struct xtc_fsm {
 	/* Written by the machine's own fiber (fsm_entry) and by
@@ -116,12 +127,13 @@ static int
 fsm_postpone(struct fsm_run *r, const void *payload, size_t len)
 {
 	struct fsm_postponed *p;
-	if (__os_malloc(sizeof(*p) + len, (void **)&p) != XTC_OK)
+	if (len > SIZE_MAX - FSM_PP_HDR ||
+	    __os_malloc(FSM_PP_HDR + len, (void **)&p) != XTC_OK)
 		return XTC_E_NOMEM;
 	p->next = NULL;
 	p->len = len;
 	if (len > 0)
-		memcpy((uint8_t *)p + sizeof(*p), payload, len);
+		memcpy((uint8_t *)p + FSM_PP_HDR, payload, len);
 	if (r->pq_tail != NULL)
 		r->pq_tail->next = p;
 	else
@@ -208,7 +220,7 @@ fsm_apply(struct fsm_run *r, xtc_fsm_result_t res, int *out_stop_reason)
 			n = p->next;
 			{
 				const void *pl = p->len > 0 ?
-				    (const uint8_t *)p + sizeof(*p) : NULL;
+				    (const uint8_t *)p + FSM_PP_HDR : NULL;
 				int keep = fsm_dispatch(r, pl, p->len, NULL,
 				    out_stop_reason);
 				__os_free(p);
@@ -322,17 +334,18 @@ fsm_entry(void *arg)
 			break;
 		}
 
-		if (kind == 'E') {
-			const void *pl = size > 1 ? (uint8_t *)msg + 1 : NULL;
-			running =
-			    fsm_dispatch(r, pl, size - 1, NULL, &stop_reason);
+		if (kind == 'E' && size >= FSM_EVENT_HDR) {
+			const void *pl = size > FSM_EVENT_HDR ?
+			    (uint8_t *)msg + FSM_EVENT_HDR : NULL;
+			running = fsm_dispatch(r, pl, size - FSM_EVENT_HDR,
+			    NULL, &stop_reason);
 		} else if (kind == 'C' && size >= FSM_CALL_HDR) {
 			struct xtc_fsm_call call;
 			const void *pl;
 			call.replied = 0;
-			memcpy(&call.reply_pid, (uint8_t *)msg + 1,
+			memcpy(&call.reply_pid, (uint8_t *)msg + FSM_CALL_PID,
 			    sizeof call.reply_pid);
-			memcpy(&call.reply_tag, (uint8_t *)msg + 1 +
+			memcpy(&call.reply_tag, (uint8_t *)msg + FSM_CALL_PID +
 			    sizeof call.reply_pid, 4);
 			pl = size > FSM_CALL_HDR ? (uint8_t *)msg + FSM_CALL_HDR
 			    : NULL;
@@ -498,13 +511,15 @@ xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len)
 	uint8_t *buf;
 	int rc;
 	if (len > 0 && ev == NULL) return XTC_E_INVAL;
-	if (len > SIZE_MAX - 1) return XTC_E_INVAL;
-	if (__os_malloc(len + 1, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
+	if (len > SIZE_MAX - FSM_EVENT_HDR) return XTC_E_INVAL;
+	if (__os_malloc(len + FSM_EVENT_HDR, (void **)&buf) != XTC_OK)
+		return XTC_E_NOMEM;
+	memset(buf, 0, FSM_EVENT_HDR);
 	buf[0] = 'E';
-	if (len > 0) memcpy(buf + 1, ev, len);
+	if (len > 0) memcpy(buf + FSM_EVENT_HDR, ev, len);
 	/* XTC_USER_SEND_OK: the caller's own event; a refusal is its
 	 * XTC_E_AGAIN. */
-	rc = xtc_send_owned(target, buf, len + 1);   /* moved, not copied */
+	rc = xtc_send_owned(target, buf, len + FSM_EVENT_HDR); /* moved */
 	if (rc != XTC_OK)
 		__os_free(buf);
 	return rc;
@@ -557,10 +572,12 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 
 	tag = xtc_atomic_fetch_add_u32(&g_tag, 1, xtc_mo_relaxed);
 	msg_size = FSM_CALL_HDR + req_size;
-	if (__os_malloc(msg_size, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
+	if (__os_malloc(msg_size, (void **)&buf) != XTC_OK)
+		return XTC_E_NOMEM;
+	memset(buf, 0, FSM_CALL_HDR);
 	buf[0] = 'C';
-	memcpy(buf + 1, &self, sizeof self);
-	memcpy(buf + 1 + sizeof self, &tag, 4);
+	memcpy(buf + FSM_CALL_PID, &self, sizeof self);
+	memcpy(buf + FSM_CALL_PID + sizeof self, &tag, 4);
 	if (req_size > 0) memcpy(buf + FSM_CALL_HDR, req, req_size);
 	/* Monitor the machine for the call: its DOWN ends the wait (through
 	 * 2.2 a machine that stopped mid-call left the caller waiting out

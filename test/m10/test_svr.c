@@ -1608,6 +1608,137 @@ test_svr_child_main(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ================================================================
+ * The payload a callback is handed is aligned (2.8), whatever the
+ * caller's source address.  Each request carries a uint64_t and a long
+ * double, sent from a byte buffer at offsets 0..7 as an in-proc call,
+ * an off-proc (plain-thread) call, and a cast, and every callback
+ * reads both as typed values straight from its pointer.  Through
+ * v2026.12.11 the frames put the payload at + 26 (an in-proc call),
+ * + 10 (an off-proc call), and + 1 (a cast): UBSan's alignment check
+ * fails those reads, and a strict-alignment host faults.
+ * ================================================================ */
+struct al_req {
+	uint64_t    u;
+	long double ld;
+};
+
+static int g_al_calls, g_al_casts, g_al_bad;
+
+static void
+al_check(const void *msg, size_t size)
+{
+	const struct al_req *q = msg;
+	if (size != sizeof *q ||
+	    (uintptr_t)msg % _Alignof(struct al_req) != 0 ||
+	    q->ld != (long double)q->u + 0.5L)    /* the typed reads */
+		xtc_atomic_fetch_add_i32(&g_al_bad, 1, xtc_mo_seq_cst);
+}
+
+static int
+al_handle_call(void *st, const void *req, size_t sz, xtc_svr_call_t *call)
+{
+	(void)st;
+	al_check(req, sz);
+	xtc_atomic_fetch_add_i32(&g_al_calls, 1, xtc_mo_seq_cst);
+	(void)xtc_svr_reply(call, NULL, 0);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+al_handle_cast(void *st, const void *msg, size_t sz)
+{
+	(void)st;
+	al_check(msg, sz);
+	xtc_atomic_fetch_add_i32(&g_al_casts, 1, xtc_mo_seq_cst);
+	return XTC_SVR_CONTINUE;
+}
+
+/* Send struct al_req { off, off + 0.5 } from raw + off. */
+static const void *
+al_at(unsigned char *raw, size_t off)
+{
+	struct al_req q;
+	memset(&q, 0, sizeof q);
+	q.u = off;
+	q.ld = (long double)off + 0.5L;
+	memcpy(raw + off, &q, sizeof q);
+	return raw + off;
+}
+
+static void *
+al_thread(void *arg)
+{
+	xtc_svr_t *s = arg;
+	unsigned char raw[sizeof(struct al_req) + 8];
+	size_t off;
+	for (off = 0; off < 8; off++) {
+		void *r = NULL;
+		size_t n = 0;
+		if (xtc_svr_call(xtc_svr_pid(s), al_at(raw, off),
+		    sizeof(struct al_req), &r, &n,
+		    10LL * 1000 * 1000 * 1000) != XTC_OK)
+			xtc_atomic_fetch_add_i32(&g_al_bad, 1, xtc_mo_seq_cst);
+		xtc_free(r);
+	}
+	return NULL;
+}
+
+static void
+al_driver(void *arg)
+{
+	xtc_svr_t *s = arg;
+	unsigned char raw[sizeof(struct al_req) + 8];
+	pthread_t th;
+	size_t off;
+	for (off = 0; off < 8; off++) {
+		void *r = NULL;
+		size_t n = 0;
+		(void)xtc_svr_cast(xtc_svr_pid(s), al_at(raw, off),
+		    sizeof(struct al_req));
+		if (xtc_svr_call(xtc_svr_pid(s), al_at(raw, off),
+		    sizeof(struct al_req), &r, &n,
+		    5LL * 1000 * 1000 * 1000) != XTC_OK)
+			xtc_atomic_fetch_add_i32(&g_al_bad, 1, xtc_mo_seq_cst);
+		xtc_free(r);
+	}
+	/* The off-proc calls, while this proc keeps the loop alive. */
+	if (pthread_create(&th, NULL, al_thread, s) != 0) {
+		xtc_atomic_fetch_add_i32(&g_al_bad, 1, xtc_mo_seq_cst);
+	} else {
+		while (xtc_atomic_load_i32(&g_al_calls, xtc_mo_seq_cst) < 16)
+			(void)xtc_proc_sleep(1000 * 1000LL);
+		(void)pthread_join(th, NULL);
+	}
+	(void)xtc_svr_stop(s);
+}
+
+static MunitResult
+test_svr_payload_aligned(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_svr_t *svr = NULL;
+	xtc_svr_callbacks_t cb = XTC_SVR_CALLBACKS_INIT;
+	(void)p; (void)d;
+
+	g_al_calls = g_al_casts = g_al_bad = 0;
+	cb.handle_call = al_handle_call;
+	cb.handle_cast = al_handle_cast;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_start(loop, &cb, NULL, NULL, &svr), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, al_driver, svr, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_join(svr, 1LL * 1000 * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_al_bad, ==, 0);
+	munit_assert_int(g_al_calls, ==, 16);
+	munit_assert_int(g_al_casts, ==, 8);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/svr_basic", test_svr_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/call_name", test_svr_call_name, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1630,6 +1761,8 @@ static MunitTest tests[] = {
 	{ "/wait_init_killed", test_svr_wait_init_killed, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/child_main", test_svr_child_main, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/payload_aligned", test_svr_payload_aligned, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

@@ -115,7 +115,11 @@ __xtc_io_sim_defer_cb(xtc_io_t *io, int64_t due_ns, void (*fn)(void *),
  * xtc_send_owned moves the caller's buffer in under a small malloc'd
  * header.  (A pooled header for those cost a cross-thread slab depot
  * round trip per message: 2 loops x 4 KiB ran 0.81x the old one-malloc
- * envelope.)  data[] stays 16-aligned (offset 48).
+ * envelope.)  A match predicate sees data[] in place, so it sits at a
+ * multiple of XTC_MSG_ALIGN (offset 64 on a 64-bit target) in a block
+ * that is at least as aligned: a 64-byte slab slot, an allocator block,
+ * or the ENV_F_TRAIL header's 16-byte offset.  It is padded to that, not
+ * declared _Alignas, so the struct is never over-aligned for the heap.
  */
 struct envelope {
 	struct envelope *next;
@@ -125,8 +129,12 @@ struct envelope {
 	void            *ext;        /* payload handed to the receiver, or NULL */
 	uint32_t         flags;      /* ENV_F_* */
 	int              fd;         /* ENV_F_FD: the carried descriptor */
+	uint64_t         pad;        /* data[] to a 16-byte offset */
 	unsigned char    data[];     /* inline payload (ext == NULL) */
 };
+_Static_assert(sizeof(void *) != 8 ||
+    offsetof(struct envelope, data) % XTC_MSG_ALIGN == 0,
+    "envelope data[] must stay 16-aligned on a 64-bit target");
 #define ENV_F_SLAB  1u           /* header came from __env_slab */
 #define ENV_F_OWNED 2u           /* ext is the xtc_send_owned caller's buffer */
 #define ENV_F_TRAIL 4u           /* header lives inside the ext block */
@@ -356,7 +364,9 @@ __env_alloc_trail(const void *data, size_t size)
 	if (__os_malloc(ENV_TRAIL_OFF(size) + sizeof *e, &p) != XTC_OK)
 		return NULL;
 	memcpy(p, data, size);
-	e = (struct envelope *)((unsigned char *)p + ENV_TRAIL_OFF(size));
+	/* p is an allocator block and the offset a multiple of 16. */
+	e = (struct envelope *)(void *)((unsigned char *)p +
+	    ENV_TRAIL_OFF(size));
 	e->flags = ENV_F_TRAIL;
 	e->ext = p;
 	e->fd = -1;

@@ -319,8 +319,10 @@ fsw_drain(xtc_fs_watch_t *w)
 
 	while ((n = read(w->fd, buf, sizeof buf)) > 0) { /* XTC_BLOCKING_OK: an IN_NONBLOCK fd */
 		any = 1;
+		/* buf is aligned for the event, and the kernel pads each
+		 * name (len) so the next event is aligned too (inotify(7)). */
 		for (off = 0; off < n; off += (ssize_t)sizeof *ev + ev->len) {
-			ev = (const struct inotify_event *)(buf + off);
+			ev = (const struct inotify_event *)(void *)(buf + off);
 			if ((ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF |
 			                    IN_IGNORED)) != 0)
 				w->gone = 1;

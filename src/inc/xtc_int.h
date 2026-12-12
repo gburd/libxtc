@@ -160,6 +160,19 @@
 #endif
 
 /*
+ * A library frame that puts a header ahead of a user payload (xtc_fsm's
+ * event and call, xtc_svr's call and cast) pads the header to a multiple
+ * of XTC_MSG_ALIGN, so the payload a callback is handed starts as aligned
+ * as the received block: an allocator block, aligned for max_align_t.
+ * Then a callback's natural `*(const int64_t *)msg` is an aligned load
+ * and not undefined behaviour (a fault on a strict-alignment host).  16
+ * is max_align_t's alignment on every 64-bit target libxtc builds for.
+ */
+#define XTC_MSG_ALIGN   16u
+#define XTC_MSG_HDR(n)  (((size_t)(n) + XTC_MSG_ALIGN - 1) & \
+                         ~(size_t)(XTC_MSG_ALIGN - 1))
+
+/*
  * Size-first public structs (2.0 ABI; docs/abi-stability.md).  Every
  * caller-allocated option/info struct starts with `size_t size`, set by
  * the caller to sizeof ITS view of the struct.  These two helpers are the
