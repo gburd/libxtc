@@ -24,13 +24,24 @@
 #include <string.h>
 #include <time.h>
 #if defined(_WIN32)
-/* No mmap on Windows: back MAP_ANONYMOUS with calloc so the region is
- * ZERO-FILLED, matching mmap(MAP_ANONYMOUS)'s contract.  The slab
+/* No mmap on Windows: back MAP_ANONYMOUS with a zero-filled,
+ * page-aligned block, matching mmap(MAP_ANONYMOUS)'s contract.  The slab
  * shm-create path detects a fresh region by its zeroed header, so a
  * plain (uninitialized) malloc here made a reused heap block look like
  * a stale slab and create returned XTC_E_VERSION -- caught by
- * shm_reclaim_single_process on the real Windows host. */
+ * shm_reclaim_single_process on the real Windows host.  And it refuses
+ * a base off the slot alignment, which a calloc'd block can be. */
 #  include <malloc.h>
+#  include <string.h>
+static void *
+win_mmap_anon(size_t sz)
+{
+	void *p = _aligned_malloc(sz, 4096);
+
+	if (p != NULL)
+		memset(p, 0, sz);
+	return p;
+}
 #  define MAP_FAILED ((void *)-1)
 #  define PROT_READ 0
 #  define PROT_WRITE 0
@@ -38,8 +49,8 @@
 #  define MAP_ANONYMOUS 0
 #  define mmap(addr, sz, prot, flags, fd, off) \
      ((void)(addr),(void)(prot),(void)(flags),(void)(fd),(void)(off), \
-      calloc(1, (sz)))
-#  define munmap(p, sz)  ((void)(sz), free(p), 0)
+      win_mmap_anon(sz))
+#  define munmap(p, sz)  ((void)(sz), _aligned_free(p), 0)
 #else
 #  include <sys/mman.h>
 #  include <unistd.h>
