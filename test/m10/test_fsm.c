@@ -954,7 +954,7 @@ test_fsm_reply_full_mailbox(const MunitParameter p[], void *data)
  * caller's source address.  Each event and each call carries a
  * uint64_t and a long double, sent from a byte buffer at offsets 0..7,
  * and event() reads both as typed values straight from msg.  Through
- * v2026.12.11 the frame put the payload at msg + 1 (an event) or + 21
+ * v2026.12.04 the frame put the payload at msg + 1 (an event) or + 21
  * (a call), so the reads were misaligned: UBSan's alignment check
  * fails them, and a strict-alignment host faults.  Event 0 is
  * postponed once, so a replayed payload is read too.

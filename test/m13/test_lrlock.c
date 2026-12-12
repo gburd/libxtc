@@ -620,7 +620,7 @@ test_alrlock_alias(const MunitParameter p[], void *d)
  * op is when xtc_lrlock_apply_op hands it over directly.  Each op is a
  * uint64_t and a long double followed by 0..7 more bytes (so the log's
  * entries land at every stride), and apply_fn reads both as typed
- * values.  Through v2026.12.11 a log entry was a 4-byte size, then the
+ * values.  Through v2026.12.04 a log entry was a 4-byte size, then the
  * op, so every replayed op sat at 4 (mod 8): UBSan's alignment check
  * fails the reads, and a strict-alignment host faults.  No sync_fn, so
  * both publishes replay.

@@ -4413,7 +4413,7 @@ test_many_loops(const MunitParameter p[], void *d)
  * a uint64_t and a long double are sent from a byte buffer at offsets
  * 0..7, once small (the predicate sees them inside the envelope) and
  * once over 256 bytes (in their own block); the predicate and the
- * receiver both read them as typed values.  Through v2026.12.11 a small
+ * receiver both read them as typed values.  Through v2026.12.04 a small
  * payload sat at offset 56 of its envelope, so a predicate saw it at 8
  * (mod 16): UBSan's alignment check fails the long double read.
  */

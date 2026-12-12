@@ -1614,7 +1614,7 @@ test_svr_child_main(const MunitParameter p[], void *d)
  * double, sent from a byte buffer at offsets 0..7 as an in-proc call,
  * an off-proc (plain-thread) call, and a cast, and every callback
  * reads both as typed values straight from its pointer.  Through
- * v2026.12.11 the frames put the payload at + 26 (an in-proc call),
+ * v2026.12.04 the frames put the payload at + 26 (an in-proc call),
  * + 10 (an off-proc call), and + 1 (a cast): UBSan's alignment check
  * fails those reads, and a strict-alignment host faults.
  * ================================================================ */
