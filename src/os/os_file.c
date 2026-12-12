@@ -1691,8 +1691,12 @@ xtc_fs_set_direct(int fd, int on)
 		    XTC_E_SYS(errno);
 #if defined(XTC_DIAGNOSTIC)
 	__xtc_dio_unregister(fd);
+#if !defined(O_DIRECT) || defined(__APPLE__)
+	/* Only where F_GETFL cannot tell: an entry outlives a raw close(2),
+	 * and the fd number's next file would read as direct. */
 	if (on)
 		__xtc_dio_register(fd);
+#endif
 #endif
 	return XTC_OK;
 }
