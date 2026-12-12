@@ -332,9 +332,10 @@ test_wait_with_mail(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-/* Off a fiber, a plain thread waits for a child that runs 300 ms: a
- * 50 ms timed wait must take about 50 ms, and the full wait must sleep,
- * not spin.  Through 2.1.13 the pidfd wait refused a plain thread, its
+/* Off a fiber, a plain thread waits for a child that does not exit by
+ * itself: a 50 ms timed wait must take about 50 ms, and a 300 ms one
+ * must sleep, not spin.  (A child that ran 300 ms raced the waits on a
+ * loaded runner.)  Through 2.1.13 the pidfd wait refused a plain thread, its
  * fallback xtc_proc_sleep did too, and the loop spun: the timed wait
  * returned at once and the full wait burned a CPU for 300 ms. */
 static MunitResult
@@ -342,7 +343,7 @@ test_wait_off_fiber(const MunitParameter p[], void *d)
 {
 	xtc_osproc_t *h = NULL;
 	xtc_osproc_opts_t o;
-	char *const argv[] = { "/bin/sh", "-c", "sleep 0.3", NULL };
+	char *const argv[] = { "/bin/sh", "-c", "sleep 30", NULL };
 	int status = 0;
 	int64_t t0;
 	double c0;
@@ -357,11 +358,16 @@ test_wait_off_fiber(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_osproc_wait(h, &status, 50LL * 1000 * 1000), ==,
 	    XTC_E_AGAIN);
 	munit_assert_int64(xtc_clock_mono() - t0, >=, 40LL * 1000 * 1000);
+	/* A 300 ms wait on the still-running child must sleep, not spin;
+	 * then stop it and reap it. */
 	c0 = mw_cpu_secs();
+	munit_assert_int(xtc_osproc_wait(h, &status, 300LL * 1000 * 1000), ==,
+	    XTC_E_AGAIN);
+	munit_assert_double(mw_cpu_secs() - c0, <, 0.1);
+	munit_assert_int(xtc_osproc_signal(h, SIGKILL), ==, XTC_OK);
 	munit_assert_int(xtc_osproc_wait(h, &status, 5000LL * 1000 * 1000), ==,
 	    XTC_OK);
-	munit_assert_double(mw_cpu_secs() - c0, <, 0.1);
-	munit_assert_true(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	munit_assert_true(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 	xtc_osproc_destroy(h);
 	return MUNIT_OK;
 }
