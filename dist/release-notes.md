@@ -1,11 +1,11 @@
-# libxtc 2026.12.11
+# libxtc 2026.12.12
 
-libxtc 2026.12.11 is a development release from `main`, published as
+libxtc 2026.12.12 is a development release from `main`, published as
 a pre-release.  Its ABI level is 2.8.0: the SONAME stays libxtc.so.2
 (the file is libxtc.so.2.8.0), the library exports 2026.12.04's
 functions at their old version nodes plus 5 new ones in XTC_2.8, and
 none was removed (abidiff against v2026.12.04: status 4, 0 removed, 5
-added, 0 changed).  `xtc_version_string()` returns "2026.12.11";
+added, 0 changed).  `xtc_version_string()` returns "2026.12.12";
 `xtc_version_components()` and the XTC_VERSION_MAJOR, _MINOR, and
 _PATCH macros give 2.8.0.
 
@@ -63,6 +63,27 @@ docs/KNOWN_ISSUES.md has the full account of every item below.
   now return `XTC_E_NOMEM` (the lock is not taken).
 - **A killed `xtc_xproc_link` caller ends its child**, as the header
   promised; a normal exit of the caller does not, as with `xtc_link`.
+- **A callback's payload is aligned.**  `xtc_svr`, `xtc_fsm`, and
+  `xtc_lrlock` handed a callback its payload at an odd offset of their
+  own frame (1, 10, 21, or 26, or 4 mod 8), and a selective receive's
+  predicate saw a small message at 8 mod 16, so a typed read of the
+  payload was a misaligned load.  On a 64-bit target every payload a
+  callback, receiver, or predicate is handed now starts aligned for any
+  fundamental type.  `xtc_slab_create` raises an `align` below 8 to 8,
+  and refuses one that is not a power of two or a shared-memory base
+  off that alignment with `XTC_E_INVAL`.  Fixed in 2.1.14 too.
+- **The kqueue backend is level-triggered**, as every other backend
+  is: an fd that is still readable is reported by every `xtc_io_poll`
+  until the caller drains it.  It registered its filters `EV_CLEAR`, so
+  on FreeBSD and macOS a program that drives `xtc_io` itself and
+  deferred an event never saw the fd again.  Fixed in 2.1.14 too.
+- **A signal ends an `xtc_io_poll` wait.**  The epoll, poll, kqueue,
+  event-port, and AIX backends restarted an interrupted wait with the
+  whole timeout, so a thread signalled more often than its timeout
+  never timed out; on macOS the wall-clock preemption tick does exactly
+  that to an idle loop thread.  The call now returns `XTC_OK` with no
+  events, and the loop polls again with what is left of its deadline.
+  Fixed in 2.1.14 too.
 
 ## New API (XTC_2.8)
 
@@ -126,11 +147,14 @@ clang `-Werror`, AddressSanitizer with UBSan (0 reports),
 ThreadSanitizer on 33 suites (0 races), `make check-dst` (106 tests),
 the seed corpus (80), every planted bug caught, a 100,000-seed swarm
 (0 failures), abidiff and the compatibility check against 2026.12.04,
-meson (132 tests), the sqlxtc suite and its valgrind run (157 of 157
+meson (133 tests), the sqlxtc suite and its valgrind run (157 of 157
 clean), musl, all four TLS backends, the rexis, kaka and lorb suites,
 and the io_uring gate with its hazard pass and a raw block device, on
-x86-64 Linux; the MSVC build (0 warnings) and its test subset on
-Windows Server 2025 x64 (108 passed, 1 skipped); and the performance
-gate against 2026.12.04 on a 96-vCPU bare-metal x86-64 host (0
-regressions in two runs).  macOS, FreeBSD, and aarch64 run in CI.  Not
-run for this release: Windows on ARM64, illumos, and riscv64.
+x86-64 Linux; `make check` on FreeBSD 15.1 x86-64; the MSVC build (0
+warnings) and its test subset on Windows Server 2025 x64 (108 passed,
+1 skipped); and the performance gate against 2026.12.04 on a 96-vCPU
+bare-metal x86-64 host (0 regressions, before the alignment, kqueue,
+and signal fixes and again after them).  The payload alignment fix also
+ran under UBSan's alignment check on a riscv64 host that traps
+unaligned access.  macOS, FreeBSD, and aarch64 run in CI.  Not run for
+this release: Windows on ARM64 and illumos.
