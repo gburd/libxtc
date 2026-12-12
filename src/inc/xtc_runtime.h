@@ -125,6 +125,13 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  * alloc_audit       on != 0 wraps the allocator hook to track per-proc
  *                   allocations (xtc_alloc_audit.h); any time.
  *                   XTC_E_NOMEM if the table cannot be allocated.
+ * metrics           on != 0 adds the runtime's own families to
+ *                   xtc_metrics_write_prometheus (xtc_stats.h): each
+ *                   live loop's xtc_exec_loop_stats counters, labelled
+ *                   loop="<id>", as xtc_loop_*, and the offload pool's
+ *                   xtc_blocking_stat as xtc_blocking_*.  Any time; read
+ *                   at each scrape, so it costs nothing between scrapes.
+ *                   Default off.  The getter writes *out_on.
  *
  * PUBLIC: int    xtc_runtime_set_stack_size __P((size_t));
  * PUBLIC: size_t xtc_runtime_get_stack_size __P((void));
@@ -138,6 +145,8 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  * PUBLIC: void   xtc_runtime_get_iowq_workers __P((unsigned *, unsigned *));
  * PUBLIC: int    xtc_runtime_set_alloc_audit __P((int));
  * PUBLIC: int    xtc_runtime_get_alloc_audit __P((void));
+ * PUBLIC: int    xtc_runtime_set_metrics __P((int));
+ * PUBLIC: int    xtc_runtime_get_metrics __P((int *));
  *
  * @context ANY
  */
@@ -154,6 +163,8 @@ XTC_API void   xtc_runtime_get_iowq_workers(unsigned *out_bound,
                                             unsigned *out_unbound);
 XTC_API int    xtc_runtime_set_alloc_audit(int on);
 XTC_API int    xtc_runtime_get_alloc_audit(void);
+XTC_API int    xtc_runtime_set_metrics(int on);
+XTC_API int    xtc_runtime_get_metrics(int *out_on);
 
 #ifdef __cplusplus
 }

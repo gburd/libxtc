@@ -87,6 +87,7 @@ struct blk_work {
 	xtc_waker_t      waker;        /* g_done_lock; fiber caller only */
 	int              fiber;        /* 1: fiber caller (wake waker), 0: thread */
 	int              detached;     /* 1: fire-and-forget; worker frees it */
+	int64_t          enq_ns;       /* enqueue time, 0 under the simulator; g_lock */
 	struct blk_work *next;
 	struct blk_work *fly_prev; /* g_fly links; g_done_lock */
 	struct blk_work *fly_next;
@@ -110,6 +111,13 @@ static int               g_stopping;      /* shutdown in progress */
 static int               g_max_threads;   /* growth cap (auto or configured) */
 static int               g_idle;          /* workers parked in cond_wait */
 static int               g_qlen;          /* items waiting in the queue */
+/* xtc_blocking_stat.  g_taken and g_wait_ns: g_lock.  g_busy and
+ * g_refused are atomics: a worker drops g_lock to run the job, and a
+ * refusal can come before g_lock is taken. */
+static uint64_t          g_taken;         /* items a worker has dequeued */
+static int64_t           g_wait_ns;       /* their enqueue-to-dequeue time */
+static int               g_busy;          /* workers inside w->fn */
+static uint64_t          g_refused;       /* enqueues refused */
 
 /*
  * Auto pool size: scale with the host's CPU count so the offload path
@@ -165,6 +173,7 @@ blk_atfork_child(void)
 	g_head = NULL;
 	g_tail = NULL;
 	g_qlen = 0;
+	g_busy = 0;
 	g_fly = NULL;
 	g_fly_waiters = 0;
 }
@@ -230,6 +239,18 @@ blk_complete(struct blk_work *w, int r)
 	(void)__xtc_mtx_unlock(&g_done_lock);
 }
 
+/* A worker took w off the queue: count it and its wait.  g_lock held. */
+static void
+blk_taken_locked(struct blk_work *w)
+{
+	int64_t now = 0;
+
+	g_taken++;
+	if (w->enq_ns != 0 && __os_clock_mono(&now) == XTC_OK &&
+	    now > w->enq_ns)
+		g_wait_ns += now - w->enq_ns;
+}
+
 static void *
 blk_worker(void *unused)
 {
@@ -260,11 +281,14 @@ blk_worker(void *unused)
 		if (g_head == NULL)
 			g_tail = NULL;
 		g_qlen--;
+		blk_taken_locked(w);
 		(void)__xtc_mtx_unlock(&g_lock);
 
 		/* Run the user's blocking call on this pool thread. */
 		XTC_PROBE_BLOCKING_START((uintptr_t)w);
+		(void)xtc_atomic_fetch_add_i32(&g_busy, 1, xtc_mo_relaxed);
 		r = w->fn(w->arg);
+		(void)xtc_atomic_fetch_sub_i32(&g_busy, 1, xtc_mo_relaxed);
 		XTC_PROBE_BLOCKING_DONE((uintptr_t)w, r);
 		if (w->detached) {
 			/* Fire-and-forget: the submitter never waits and does
@@ -374,16 +398,28 @@ xtc_runtime_get_blocking_threads(void)
 static int
 blk_enqueue(struct blk_work *w)
 {
+	int rc = XTC_OK;
+
+	/* The wait clock is read only off the simulator, where it is real
+	 * time; a job that reaches the pool under it (xtc_blocking_submit)
+	 * is counted without its wait. */
+	w->enq_ns = 0;
+	if (!__xtc_sim_active())
+		(void)__os_clock_mono(&w->enq_ns);
 	if (g_atfork_rc != XTC_OK)
-		return XTC_E_RESOURCE;
-	(void)__xtc_mtx_lock(&g_lock);
-	if (blk_start_locked() != 0) {
-		(void)__xtc_mtx_unlock(&g_lock);
-		return XTC_E_RESOURCE;
+		rc = XTC_E_RESOURCE;
+	else {
+		(void)__xtc_mtx_lock(&g_lock);
+		if (blk_start_locked() != 0)
+			rc = XTC_E_RESOURCE;
+		else if (g_qlen >= BLK_QUEUE_MAX)
+			rc = XTC_E_AGAIN;
+		if (rc != XTC_OK)
+			(void)__xtc_mtx_unlock(&g_lock);
 	}
-	if (g_qlen >= BLK_QUEUE_MAX) {
-		(void)__xtc_mtx_unlock(&g_lock);
-		return XTC_E_AGAIN;
+	if (rc != XTC_OK) {
+		(void)xtc_atomic_fetch_add_u64(&g_refused, 1, xtc_mo_relaxed);
+		return rc;
 	}
 	w->next = NULL;
 	if (g_tail != NULL)
@@ -606,6 +642,27 @@ xtc_blocking_submit(int (*fn)(void *), void *arg)
 	if ((rc = blk_enqueue(w)) != XTC_OK)
 		__os_free(w);
 	return rc;
+}
+
+/* PUBLIC: int xtc_blocking_stat __P((xtc_blocking_stat_t *)); */
+int
+xtc_blocking_stat(xtc_blocking_stat_t *out)
+{
+	xtc_blocking_stat_t full = XTC_BLOCKING_STAT_INIT;
+	int busy;
+
+	if (!__XTC_SIZED_OUT_OK(out))
+		return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&g_lock);
+	full.threads = g_started ? (uint64_t)g_nstarted : 0;
+	full.queued = (uint64_t)g_qlen;
+	full.started = g_taken;
+	full.queue_wait_ns = g_wait_ns;
+	(void)__xtc_mtx_unlock(&g_lock);
+	busy = xtc_atomic_load_i32(&g_busy, xtc_mo_relaxed);
+	full.busy = busy > 0 ? (uint64_t)busy : 0;
+	full.refused = xtc_atomic_load_u64(&g_refused, xtc_mo_relaxed);
+	return __xtc_sized_out(out, &full, sizeof full);
 }
 
 /*

@@ -1373,12 +1373,23 @@ int
 xtc_exec_loop_stats(xtc_exec_t *e, int idx, xtc_loop_stats_t *out)
 {
 	xtc_loop_stats_t full = XTC_LOOP_STATS_INIT;
-	xtc_loop_t *l;
-	int64_t depth, inflight;
 	if (e == NULL || !__XTC_SIZED_OUT_OK(out) || idx < 0 ||
 	    idx >= e->n_loops)
 		return XTC_E_INVAL;
-	l = e->loops[idx];
+	__xtc_loop_stats_fill(e->loops[idx], &full);
+	return __xtc_sized_out(out, &full, sizeof full);
+}
+
+/*
+ * One loop's counters, library-sized, for xtc_exec_loop_stats and the
+ * runtime metrics.  Any thread; every read is a relaxed snapshot.
+ */
+void
+__xtc_loop_stats_fill(xtc_loop_t *l, xtc_loop_stats_t *out)
+{
+	xtc_loop_stats_t full = XTC_LOOP_STATS_INIT;
+	int64_t depth, inflight;
+
 	full.size = sizeof full;
 	full.tasks_run = xtc_atomic_load_u64(&l->n_tasks_run, xtc_mo_relaxed);
 	full.steals = xtc_atomic_load_u64(&l->n_steals, xtc_mo_relaxed);
@@ -1396,7 +1407,7 @@ xtc_exec_loop_stats(xtc_exec_t *e, int idx, xtc_loop_stats_t *out)
 	full.aio_sq_full = xtc_atomic_load_u64(&l->aio_sq_full,
 	    xtc_mo_relaxed);
 	(void)__xtc_io_cq_overflows(l->io, &full.cq_overflow);
-	return __xtc_sized_out(out, &full, sizeof full);
+	*out = full;
 }
 
 /* --- spawn/async helpers ------------------------------------------- */

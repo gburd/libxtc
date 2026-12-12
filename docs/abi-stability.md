@@ -270,7 +270,10 @@ its size and alignment, and libabigail reports no change from 2.7
 (status 0, one change filtered out as harmless).
 
 2.8 to 2.9 adds functions in the `XTC_2.9` node: `xtc_cpu_quota`, the
-CPU quota as a CPU count.  It appends eight fields to
+CPU quota as a CPU count; `xtc_blocking_stat`, the offload pool's
+counters in a new size-first `xtc_blocking_stat_t`; and
+`xtc_runtime_set_metrics` and `xtc_runtime_get_metrics`, which add the
+runtime's per-loop and pool families to the Prometheus page.  It appends eight fields to
 `xtc_loop_stats_t` past its 2.8 size of 24 bytes (`busy_ns` through
 `cq_overflow`, 88 bytes); `xtc_exec_loop_stats` fills only what a
 caller's `.size` covers, so a 2.8-built caller is unaffected.
@@ -293,7 +296,9 @@ and whose later nodes name the functions each minor release added
 `xtc_metrics_set_scale`; `XTC_2.7`: `xtc_sim_io_sector_crash_enable` and
 `xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_err_is_timeout`,
 `xtc_exit_pid_timeout`, `xtc_proc_loop`, `xtc_send_owned_dtor`, and
-`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_cpu_quota`).  A consumer linked
+`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_blocking_stat`,
+`xtc_cpu_quota`, `xtc_runtime_get_metrics`, and
+`xtc_runtime_set_metrics`).  A consumer linked
 against 2.x records the node it
 needs, so the dynamic loader refuses a library that lacks it instead of
 failing at the first missing function.

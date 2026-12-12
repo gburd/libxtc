@@ -13,6 +13,7 @@
 #include "tail_int.h"     /* __xtc_tail_emit / __xtc_tail_on */
 #include "xtc_probes.h"
 #include "loop_int.h"
+#include "preempt_int.h"  /* __xtc_mtx_*: the live-loop list lock */
 #include "io_int.h"      /* __xtc_io_apply_iowq: the per-loop io-wq cap */
 #include "xtc_runtime.h"  /* xtc_runtime_get_iowq_workers: the process default */
 #include "xtc_slab.h"
@@ -425,6 +426,73 @@ __xtc_inbox_drain(xtc_loop_t *loop)
  */
 static uint64_t __loop_ids;
 
+/*
+ * Every live loop, for the runtime metrics' scrape (xtc_runtime_set_
+ * metrics).  Touched only at create, destroy and scrape, never on a
+ * loop's hot path.
+ */
+static pthread_mutex_t __loop_live_lock = PTHREAD_MUTEX_INITIALIZER;
+static xtc_loop_t *__loop_live;
+
+static void
+__loop_live_link(xtc_loop_t *loop)
+{
+	(void)__xtc_mtx_lock(&__loop_live_lock);
+	loop->live_prev = NULL;
+	loop->live_next = __loop_live;
+	if (__loop_live != NULL)
+		__loop_live->live_prev = loop;
+	__loop_live = loop;
+	(void)__xtc_mtx_unlock(&__loop_live_lock);
+}
+
+static void
+__loop_live_unlink(xtc_loop_t *loop)
+{
+	(void)__xtc_mtx_lock(&__loop_live_lock);
+	if (loop->live_prev != NULL)
+		loop->live_prev->live_next = loop->live_next;
+	else
+		__loop_live = loop->live_next;
+	if (loop->live_next != NULL)
+		loop->live_next->live_prev = loop->live_prev;
+	(void)__xtc_mtx_unlock(&__loop_live_lock);
+}
+
+/*
+ * Copy out every live loop's id and counters, oldest loop first.  The
+ * copy is taken under the list lock, so no loop is freed while it is
+ * read; the caller renders it with no lock held.
+ */
+int
+__xtc_loop_live_snapshot(struct __xtc_loop_snap **out, int *n_out)
+{
+	struct __xtc_loop_snap *v = NULL;
+	xtc_loop_t *l, *last = NULL;
+	int n = 0, i = 0, rc = XTC_OK;
+
+	*out = NULL;
+	*n_out = 0;
+	(void)__xtc_mtx_lock(&__loop_live_lock);
+	for (l = __loop_live; l != NULL; l = l->live_next) {
+		n++;
+		last = l;
+	}
+	if (n > 0)
+		rc = __os_malloc((size_t)n * sizeof *v, (void **)&v);
+	for (l = last; rc == XTC_OK && l != NULL; l = l->live_prev) {
+		v[i].id = l->id;
+		__xtc_loop_stats_fill(l, &v[i].st);
+		i++;
+	}
+	(void)__xtc_mtx_unlock(&__loop_live_lock);
+	if (rc != XTC_OK)
+		return rc;
+	*out = v;
+	*n_out = n;
+	return XTC_OK;
+}
+
 void __xtc_io_set_tail_loop_id(xtc_io_t *io, uint32_t id); /* io_int.h */
 
 static int
@@ -493,6 +561,7 @@ xtc_loop_create(xtc_loop_t **out)
 	loop->exec_id = -1;
 	loop->exec = NULL;
 	__xtc_io_set_tail_loop_id(loop->io, loop->id);
+	__loop_live_link(loop);
 
 	*out = loop;
 	return XTC_OK;
@@ -513,6 +582,7 @@ xtc_loop_destroy(xtc_loop_t *loop)
 
 	if (loop == NULL) return;
 
+	__loop_live_unlink(loop);
 	/* File AIO the kernel still owns writes the parked fiber's stack and
 	 * buffer: reap it before any task (and its stack) is freed below. */
 	__xtc_io_aio_drain(loop->io);

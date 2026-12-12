@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "xtc_loop.h"
+#include "xtc_exec.h"   /* xtc_loop_stats_t: the live-loop snapshot */
 #include "xtc_io.h"
 #include "xtc_res.h"
 #include "deque.h"
@@ -470,6 +471,11 @@ struct xtc_loop {
 	uint64_t aio_offloaded;
 	uint64_t aio_sq_full;
 
+	/* Live-loop list for the runtime metrics (xtc_runtime_set_metrics):
+	 * linked at create, unlinked at destroy, under __loop_live_lock. */
+	struct xtc_loop *live_prev;
+	struct xtc_loop *live_next;
+
 	/* I/O fairness: counts task runs since the last I/O poll.  When the
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
@@ -779,6 +785,15 @@ void __xtc_inbox_sleep_end(xtc_loop_t *loop);
 #define LOOP_ST_WAIT  2
 #define LOOP_ST_BEGIN 3
 void __xtc_loop_time_mark(xtc_loop_t *loop, int next);
+/* One loop's xtc_loop_stats_t, library-sized (exec.c). */
+void __xtc_loop_stats_fill(xtc_loop_t *loop, xtc_loop_stats_t *full);
+/* Every live loop's id and stats, for a metrics scrape: *out is an
+ * __os_malloc'd array of *n_out (free it with __os_free; NULL when 0). */
+struct __xtc_loop_snap {
+	uint32_t         id;
+	xtc_loop_stats_t st;
+};
+int __xtc_loop_live_snapshot(struct __xtc_loop_snap **out, int *n_out);
 void __xtc_loop_time_read(xtc_loop_t *loop, int64_t *busy_ns,
     int64_t *wait_ns);
 

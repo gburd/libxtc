@@ -115,6 +115,50 @@ XTC_API int xtc_blocking_submit(int (*fn)(void *), void *arg);
  */
 
 /*
+ * The offload pool at a glance, for sizing it and for telling a slow
+ * device from a starved pool.
+ *
+ *   threads        -- pool threads running now
+ *   busy           -- of those, the ones running a job now
+ *   queued         -- jobs waiting for a thread now
+ *   started        -- jobs a thread has taken, ever
+ *   queue_wait_ns  -- the time those jobs waited between enqueue and a
+ *                     thread taking them, summed; queue_wait_ns / started
+ *                     is the mean wait, and a rising one with busy ==
+ *                     threads says the pool is the bottleneck
+ *   refused        -- offloads the pool refused, ever (its queue full,
+ *                     or no thread could start): what xtc_blocking_run
+ *                     and xtc_blocking_submit returned XTC_E_AGAIN or
+ *                     XTC_E_RESOURCE for
+ *
+ * threads, busy and queued are a snapshot; the others only grow, so take
+ * the rate between two reads.  Under the simulator no job reaches the
+ * pool (xtc_blocking_run runs fn on the caller), so all stay 0.
+ */
+typedef struct xtc_blocking_stat {
+	size_t   size;           /* sizeof(xtc_blocking_stat_t): XTC_BLOCKING_STAT_INIT */
+	uint64_t threads;
+	uint64_t busy;
+	uint64_t queued;
+	uint64_t started;
+	int64_t  queue_wait_ns;
+	uint64_t refused;
+} xtc_blocking_stat_t;
+
+#define XTC_BLOCKING_STAT_INIT { .size = sizeof(xtc_blocking_stat_t) }
+
+/*
+ * Fill out with the pool's counters.  XTC_E_INVAL: out is NULL or its
+ * size is not set.  A caller built against an older xtc_blocking_stat_t
+ * gets the fields its size covers.
+ *
+ * PUBLIC: int  xtc_blocking_stat __P((xtc_blocking_stat_t *));
+ *
+ * @context ANY
+ */
+XTC_API int xtc_blocking_stat(xtc_blocking_stat_t *out);
+
+/*
  * Stop the pool, joining its threads.  Idempotent; for orderly
  * shutdown and leak-checked test runs.  A new xtc_blocking_run after
  * shutdown restarts the pool.

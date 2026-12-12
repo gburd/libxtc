@@ -46,6 +46,8 @@
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_stats.h"
 #include "xtc_runtime.h"
+#include "xtc_blocking.h"  /* xtc_blocking_stat: the runtime metrics */
+#include "loop_int.h"      /* __xtc_loop_live_snapshot: the runtime metrics */
 #include "os_tuning.h"   /* __os_tuning_check: xtc_runtime_tuning_check wraps it */
 #include "xtc_dst_inject.h"
 
@@ -1927,9 +1929,145 @@ __prom_family(struct prom_buf *b, const char *n, const char *help,
 }
 
 /*
+ * The runtime's own metrics (xtc_runtime_set_metrics).  Rendered from a
+ * snapshot at scrape time, not kept as registered counters: a counter
+ * can only be added to, so mirroring a loop's counters into one would
+ * put an add on the loop's hot path or need a sampler thread.  Off by
+ * default, so a program's page is what it registered unless it asks.
+ */
+static int g_rt_metrics;
+
+/* PUBLIC: int xtc_runtime_set_metrics __P((int)); */
+int
+xtc_runtime_set_metrics(int on)
+{
+	xtc_atomic_store_i32(&g_rt_metrics, on != 0, xtc_mo_relaxed);
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_runtime_get_metrics __P((int *)); */
+int
+xtc_runtime_get_metrics(int *out_on)
+{
+	if (out_on == NULL)
+		return XTC_E_INVAL;
+	*out_on = xtc_atomic_load_i32(&g_rt_metrics, xtc_mo_relaxed);
+	return XTC_OK;
+}
+
+/* One loop family: what to print for loop snapshot s. */
+struct rt_loop_family {
+	const char *name, *help, *type;
+	int seconds;   /* the value is nanoseconds, exposed as seconds */
+	size_t off;    /* of the field in xtc_loop_stats_t */
+};
+
+#define RT_LOOP(n, h, t, s, f) \
+	{ (n), (h), (t), (s), offsetof(xtc_loop_stats_t, f) }
+
+static const struct rt_loop_family rt_loop_families[] = {
+	RT_LOOP("xtc_loop_busy_seconds_total",
+	    "Loop thread time outside a blocking poll.", "counter", 1, busy_ns),
+	RT_LOOP("xtc_loop_poll_wait_seconds_total",
+	    "Loop thread time blocked in a poll.", "counter", 1, poll_wait_ns),
+	RT_LOOP("xtc_loop_tasks_run_total", "Task steps run.", "counter", 0,
+	    tasks_run),
+	RT_LOOP("xtc_loop_steals_total", "Tasks stolen from a peer.",
+	    "counter", 0, steals),
+	RT_LOOP("xtc_loop_runq_length", "Tasks runnable now.", "gauge", 0,
+	    runq_len),
+	RT_LOOP("xtc_loop_aio_inflight", "File AIO ops in flight.", "gauge",
+	    0, aio_inflight),
+	RT_LOOP("xtc_loop_aio_native_total",
+	    "File AIO ops the native engine took.", "counter", 0, aio_native),
+	RT_LOOP("xtc_loop_aio_offloaded_total",
+	    "File AIO ops run on the blocking pool.", "counter", 0,
+	    aio_offloaded),
+	RT_LOOP("xtc_loop_aio_sq_full_total",
+	    "File AIO ops offloaded for want of a submission slot.",
+	    "counter", 0, aio_sq_full),
+	RT_LOOP("xtc_loop_cq_overflow_total",
+	    "Polls that found completions on the CQ overflow list.",
+	    "counter", 0, cq_overflow),
+};
+
+/* A sample's value: an integer, or nanoseconds as seconds. */
+static void
+__rt_value(struct prom_buf *b, uint64_t v, int seconds)
+{
+	if (seconds)
+		__pb_float(b, (double)v * 1e-9);
+	else
+		__pb_printf(b, "%llu", (unsigned long long)v);
+}
+
+/*
+ * Append the runtime's families: one per loop counter, a sample per live
+ * loop labelled with its process-wide id (pid.loop_id, xtc_tail's loop),
+ * then the blocking pool's.  Returns the number of families written.
+ */
+static int
+__prom_runtime(struct prom_buf *b)
+{
+	static const char *const blk_name[] = {
+		"xtc_blocking_threads", "xtc_blocking_busy",
+		"xtc_blocking_queued", "xtc_blocking_started_total",
+		"xtc_blocking_queue_wait_seconds_total",
+		"xtc_blocking_refused_total" };
+	static const char *const blk_help[] = {
+		"Blocking pool threads running.", "Pool threads running a job.",
+		"Jobs waiting for a pool thread.", "Jobs a pool thread took.",
+		"Time jobs waited for a pool thread.",
+		"Offloads the pool refused." };
+	xtc_blocking_stat_t bs = XTC_BLOCKING_STAT_INIT;
+	struct __xtc_loop_snap *v = NULL;
+	uint64_t bv[6];
+	int n = 0, f, i;
+	size_t k;
+
+	if (__xtc_loop_live_snapshot(&v, &n) != XTC_OK) {
+		b->nomem = 1;
+		return 0;
+	}
+	for (k = 0; k < sizeof rt_loop_families / sizeof rt_loop_families[0];
+	    k++) {
+		const struct rt_loop_family *rf = &rt_loop_families[k];
+
+		__prom_header(b, rf->name, rf->help, rf->type);
+		for (i = 0; i < n; i++) {
+			uint64_t x;
+
+			memcpy(&x, (const char *)&v[i].st + rf->off, sizeof x);
+			__pb_printf(b, "%s{loop=\"%u\"} ", rf->name,
+			    (unsigned)v[i].id);
+			__rt_value(b, x, rf->seconds);
+			__pb_printf(b, "\n");
+		}
+	}
+	if (v != NULL)
+		__os_free(v);
+	(void)xtc_blocking_stat(&bs);
+	bv[0] = bs.threads;
+	bv[1] = bs.busy;
+	bv[2] = bs.queued;
+	bv[3] = bs.started;
+	bv[4] = (uint64_t)bs.queue_wait_ns;
+	bv[5] = bs.refused;
+	for (f = 0; f < 6; f++) {
+		__prom_header(b, blk_name[f], blk_help[f],
+		    f < 3 ? "gauge" : "counter");
+		__pb_printf(b, "%s ", blk_name[f]);
+		__rt_value(b, bv[f], f == 4);
+		__pb_printf(b, "\n");
+	}
+	return (int)k + 6;
+}
+
+/*
  * Render every registered metric in the Prometheus text format (0.0.4)
  * into one buffer under the registry lock, then hand the page to fn
- * with no lock held, so fn may block or park.
+ * with no lock held, so fn may block or park.  The runtime's families
+ * follow, rendered after the lock is dropped.
  */
 /* PUBLIC: int xtc_metrics_write_prometheus __P((xtc_metrics_write_fn, void *));
  */
@@ -1953,6 +2091,8 @@ xtc_metrics_write_prometheus(xtc_metrics_write_fn fn, void *user)
 		n++;
 	}
 	(void)__xtc_mtx_unlock(&__stats_reg_lock);
+	if (!b.nomem && xtc_atomic_load_i32(&g_rt_metrics, xtc_mo_relaxed))
+		n += __prom_runtime(&b);
 	if (b.nomem)
 		rc = XTC_E_NOMEM;
 	else if (fn(b.p, b.len, user) != 0)

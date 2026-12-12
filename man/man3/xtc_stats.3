@@ -728,10 +728,17 @@ int n = xtc_runtime_tuning_check_ex(show, NULL);
 .Pp
 .Nm xtc_metrics
 is likewise a registry the application populates; libxtc registers no
-internal metrics (use
+internal metrics.
+.Fn xtc_runtime_set_metrics
+.Pq Xr xtc_runtime 3
+adds the runtime's own per-loop and offload-pool families to the
+Prometheus page at scrape time, and
 .Xr xtc_exec 3 Ns 's
 .Fn xtc_exec_loop_stats
-for per-carrier internals).
+and
+.Xr xtc_blocking 3 Ns 's
+.Fn xtc_blocking_stat
+read the same numbers directly.
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
 removed in 3.0; see

@@ -284,5 +284,8 @@ XTC_2.8 {
 
 XTC_2.9 {
 	global:
+		xtc_blocking_stat;
 		xtc_cpu_quota;
+		xtc_runtime_get_metrics;
+		xtc_runtime_set_metrics;
 } XTC_2.8;

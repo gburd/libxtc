@@ -735,6 +735,67 @@ test_submit_fire_forget(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- xtc_blocking_stat: a one-thread pool, three 30 ms offloads, and a
+ * watcher that reads the pool while the first one runs.  It must see the
+ * one thread busy and two jobs queued; afterwards the pool has started
+ * three jobs, the second and third of which waited about 30 and 60 ms. */
+#define STAT_MS 30
+static xtc_blocking_stat_t g_stat_mid;
+
+static void
+stat_job_proc(void *arg)
+{
+	int out = 0;
+	(void)arg;
+	(void)xtc_blocking_run(sleep_fn, (void *)(intptr_t)STAT_MS, &out);
+}
+
+static void
+stat_watch_proc(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(STAT_MS / 3 * 1000000LL);
+	g_stat_mid.size = sizeof g_stat_mid;
+	(void)xtc_blocking_stat(&g_stat_mid);
+}
+
+static MunitResult
+test_stat(const MunitParameter p[], void *d)
+{
+	xtc_blocking_stat_t before = XTC_BLOCKING_STAT_INIT;
+	xtc_blocking_stat_t after = XTC_BLOCKING_STAT_INIT;
+	xtc_loop_t *loop = NULL;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_blocking_stat(NULL), ==, XTC_E_INVAL);
+	/* A pool another test in this process already started has its own
+	 * size; munit runs each test in a fresh child. */
+	if (xtc_runtime_set_blocking_threads(1) != XTC_OK)
+		return MUNIT_SKIP;
+	munit_assert_int(xtc_blocking_stat(&before), ==, XTC_OK);
+	munit_assert_uint64(before.threads, ==, 0);   /* not started yet */
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < 3; i++)
+		munit_assert_int(xtc_proc_spawn(loop, stat_job_proc, NULL,
+		    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, stat_watch_proc, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(xtc_blocking_stat(&after), ==, XTC_OK);
+	munit_assert_uint64(g_stat_mid.threads, ==, 1);
+	munit_assert_uint64(g_stat_mid.busy, ==, 1);
+	munit_assert_uint64(g_stat_mid.queued, ==, 2);
+	munit_assert_uint64(after.started - before.started, ==, 3);
+	munit_assert_int64(after.queue_wait_ns - before.queue_wait_ns, >=,
+	    2 * STAT_MS * 1000000LL);
+	munit_assert_uint64(after.busy, ==, 0);
+	munit_assert_uint64(after.queued, ==, 0);
+	munit_assert_uint64(after.refused, ==, before.refused);
+	return MUNIT_OK;
+}
+
 /* ---- off-loop pool offload: a plain OS thread (not a fiber) offloads a
  * blocking call to the pool and blocks on the completion pipe.  Proves
  * (a) the result is correct, (b) fn ran on a POOL worker thread, not
@@ -1152,6 +1213,7 @@ static MunitTest tests[] = {
 	{ "/no_fd_per_call", test_no_fd_per_call, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fallback",   test_fallback,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/submit",     test_submit_fire_forget, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/stat",       test_stat,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/off_loop",   test_off_loop,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/coroutine",  test_coroutine,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/liveness",   test_in_proc_liveness, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
