@@ -384,6 +384,10 @@ struct xtc_loop {
 	/* Slow-path overflow when the deque is full.  Owner-only. */
 	struct xtc_task *q_head;
 	struct xtc_task *q_tail;
+	/* Tasks on this FIFO and the class FIFOs, for xtc_exec_loop_stats'
+	 * runq_len (the deque has its own indices).  Owner-written, read by
+	 * any thread; beside q_head so a push or pop touches one line. */
+	int              runq_fifo;
 
 	/* Timer min-heap (timer.c). */
 	struct xtc_timer_slot *timers;
@@ -453,10 +457,7 @@ struct xtc_loop {
 	 * gets busy, wait and the open stretch from one instant.  st_state:
 	 * 0 not driven, 1 busy, 2 waiting in a poll.
 	 *
-	 * runq_fifo: tasks on the owner FIFO and the class FIFOs (the deque
-	 * has its own indices); owner-written, read by any thread.
-	 *
-	 * aio_*: file-AIO ops issued from a fiber on this loop.  inflight is
+		 * aio_*: file-AIO ops issued from a fiber on this loop.  inflight is
 	 * decremented by the fiber, which may have migrated, so it is the
 	 * one read-modify-write the others need not be.
 	 */
@@ -465,7 +466,6 @@ struct xtc_loop {
 	int64_t  st_mark_ns;
 	uint64_t st_busy_ns;
 	uint64_t st_wait_ns;
-	int      runq_fifo;
 	int64_t  aio_inflight;
 	uint64_t aio_native;
 	uint64_t aio_offloaded;
