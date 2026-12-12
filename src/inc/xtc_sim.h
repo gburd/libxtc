@@ -233,7 +233,8 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  * above: a create, rename or unlink is durable only once the directory
  * holding the name is fsynced.  While armed, each one made through
  * xtc_aio_open / xtc_aio_rename / xtc_aio_unlink is journalled; an
- * xtc_aio_fsync or xtc_aio_fdatasync of a directory fd makes the
+ * xtc_aio_fsync or xtc_aio_fdatasync of a directory fd, or an
+ * xtc_aio_sync_dir of its path (2.9), makes the
  * changes in that directory durable; xtc_sim_io_ns_crash undoes the
  * rest, newest first (a created file is removed, a renamed one moved
  * back and the file it replaced restored, an unlinked one restored), as

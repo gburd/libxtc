@@ -32,6 +32,14 @@ submit and one park (`test_uring_batch` `/uring_batch/submitn`,
 `xtc_iosched_flush` issues its batch through it: before, each queued
 write was issued and waited for in turn, so the batch size its tuner
 evolved never changed the queue depth.
+`xtc_aio_sync_dir(path)` is `xtc_fs_sync_dir` for a fiber (a pool
+job that opens and fsyncs the directory), and under the simulator the
+namespace crash model keeps what it made durable (`test_sim_aiofs`,
+odd writers; plant 255).  `xtc_bdev_mem_align` reports the buffer
+alignment a device handle's transfers need, and `xtc_bdev_get_fd` lends
+its descriptor to an fd-based facility such as `xtc_iosched`; before,
+a caller guessed the alignment and could not batch writes to a device
+(`test_bdev` `/m2/bdev/roundtrip`; `25_pageio`'s backup).
 
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 

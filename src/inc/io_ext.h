@@ -73,6 +73,8 @@ ssize_t xtc_bdev_pwrite __P((xtc_bdev_t *, const void *, size_t, uint64_t));
 uint32_t xtc_bdev_logical_sector __P((const xtc_bdev_t *));
 uint32_t xtc_bdev_physical_sector __P((const xtc_bdev_t *));
 uint64_t xtc_bdev_capacity __P((const xtc_bdev_t *));
+int xtc_bdev_get_fd __P((const xtc_bdev_t *, int *));
+size_t xtc_bdev_mem_align __P((const xtc_bdev_t *));
 void __xtc_io_backend_fini __P((xtc_io_t *));
 void __xtc_io_sim_aio_release __P((xtc_io_t *, const xtc_aio_t *));
 void __xtc_net_ktls_seen __P((void));

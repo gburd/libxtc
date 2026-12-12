@@ -9,6 +9,8 @@
 .Nm xtc_bdev_logical_sector ,
 .Nm xtc_bdev_physical_sector ,
 .Nm xtc_bdev_capacity ,
+.Nm xtc_bdev_mem_align ,
+.Nm xtc_bdev_get_fd ,
 .Nm xtc_bdev_pread ,
 .Nm xtc_bdev_pwrite ,
 .Nm xtc_bdev_flush
@@ -26,6 +28,10 @@
 .Fn xtc_bdev_physical_sector "const xtc_bdev_t *b"
 .Ft uint64_t
 .Fn xtc_bdev_capacity "const xtc_bdev_t *b"
+.Ft size_t
+.Fn xtc_bdev_mem_align "const xtc_bdev_t *b"
+.Ft int
+.Fn xtc_bdev_get_fd "const xtc_bdev_t *b" "int *out"
 .Ft ssize_t
 .Fn xtc_bdev_pread "xtc_bdev_t *b" "void *buf" "size_t n" "uint64_t off"
 .Ft ssize_t
@@ -107,6 +113,30 @@ and
 report the probed logical sector size, physical sector size, and total
 capacity in bytes.
 .Pp
+.Fn xtc_bdev_mem_align
+reports the buffer-address alignment the transfers below require: the
+device's direct-I/O memory alignment when the open made the descriptor
+direct, and 1 when it stayed buffered.
+It is a power of two, so a buffer from
+.Xr xtc_aligned_alloc 3
+with it as the alignment always passes.
+Since 2.9.
+.Pp
+.Fn xtc_bdev_get_fd
+stores the handle's descriptor in
+.Fa *out ,
+so the device can be given to a descriptor-based facility such as
+.Xr xtc_iosched 3
+or
+.Xr xtc_aio_submitn 3 .
+The descriptor stays the handle's: it is valid until
+.Fn xtc_bdev_close ,
+and the caller must not close it or change its flags.
+A transfer made through it skips the alignment screen described below,
+so on a direct descriptor an unaligned one fails in the kernel with
+.Fn XTC_E_SYS EINVAL .
+Since 2.9.
+.Pp
 .Fn xtc_bdev_pread
 reads
 .Fa n
@@ -168,9 +198,19 @@ return
 or a negative
 .Dv XTC_E_
 code.
-The size accessors return 0 on a
+The size accessors, and
+.Fn xtc_bdev_mem_align ,
+return 0 on a
 .Dv NULL
 handle.
+.Fn xtc_bdev_get_fd
+returns
+.Dv XTC_OK ,
+or
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+argument.
 .Sh CONTEXT
 Call
 .Fn xtc_bdev_pread ,
@@ -188,6 +228,11 @@ tag above its declaration (see
 .Xr xtc 7 ,
 CONVENTIONS):
 .Bl -tag -width HANDLER
+.It Dv ANY
+any thread, on or off a loop; does not wait long.
+.br
+.Fn xtc_bdev_get_fd ,
+.Fn xtc_bdev_mem_align
 .It Dv FIBER
 parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br

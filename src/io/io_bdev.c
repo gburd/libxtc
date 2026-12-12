@@ -329,6 +329,24 @@ xtc_bdev_capacity(const xtc_bdev_t *b)
 	return b != NULL ? b->capacity : 0;
 }
 
+/* dio_mem stays 0 on a descriptor that is not direct: any address. */
+size_t
+xtc_bdev_mem_align(const xtc_bdev_t *b)
+{
+	if (b == NULL)
+		return 0;
+	return b->dio_mem != 0 ? b->dio_mem : 1;
+}
+
+int
+xtc_bdev_get_fd(const xtc_bdev_t *b, int *out)
+{
+	if (b == NULL || out == NULL)
+		return XTC_E_INVAL;
+	*out = b->fd;
+	return XTC_OK;
+}
+
 /*
  * Offset and length must both be multiples of the logical sector, and on
  * a descriptor the open reopened for direct I/O the buffer address must

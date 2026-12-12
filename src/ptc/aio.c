@@ -886,6 +886,31 @@ xtc_aio_unlink(const char *path)
 	return aio_result(rc);
 }
 
+/*
+ * PUBLIC: int xtc_aio_sync_dir __P((const char *));
+ *
+ * The directory's open and fsync on the blocking pool (io_uring's FSYNC
+ * would need the directory open first, and an OPENAT, FSYNC and CLOSE
+ * chain is three ops where the pool's job is one), natively under the
+ * simulator, which seeds its EIO and latency and keeps what it made
+ * durable in the namespace crash model.
+ */
+int
+xtc_aio_sync_dir(const char *path)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (path == NULL)
+		return XTC_E_SYS(EINVAL);
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_SYNCDIR;
+	ns.path = path;
+	rc = aio_ns_enter(&ns);
+	aio_ns_leave(__xtc_mask_will_unwind());
+	return aio_result(rc);
+}
+
 /* PUBLIC: int xtc_aio_dir_read __P((const char *, char **, int *)); */
 int
 xtc_aio_dir_read(const char *path, char **out_names, int *out_n)

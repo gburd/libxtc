@@ -1766,7 +1766,7 @@ __aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
 	struct io_uring_sqe *sqe;
 
 	if (ns == NULL || ns->op == __XTC_FS_NS_DIRREAD ||
-	    !__uring_ns_supported(io))
+	    ns->op == __XTC_FS_NS_SYNCDIR || !__uring_ns_supported(io))
 		return XTC_E_NOSYS;
 	if ((sqe = __get_sqe(io)) == NULL)
 		return XTC_E_AGAIN;

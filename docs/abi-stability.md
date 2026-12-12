@@ -270,8 +270,9 @@ its size and alignment, and libabigail reports no change from 2.7
 (status 0, one change filtered out as harmless).
 
 2.8 to 2.9 adds functions in the `XTC_2.9` node: `xtc_fs_set_direct`,
-`xtc_fs_fadvise`, `xtc_aio_fallocate`, `xtc_aio_sync_range`, and
-`xtc_aio_submitn`; `xtc_aio_req_t` grows from 40 to 48 bytes with `op`
+`xtc_fs_fadvise`, `xtc_aio_fallocate`, `xtc_aio_sync_range`,
+`xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_bdev_mem_align`, and
+`xtc_bdev_get_fd`; `xtc_aio_req_t` grows from 40 to 48 bytes with `op`
 and `flags` at its end (a 40-byte request still works with
 `xtc_aio_preadn`, which reads neither, and is refused by
 `xtc_aio_submitn`); and the open flag `XTC_FS_DSYNC` (0x200), a new bit no older library
@@ -297,7 +298,8 @@ and whose later nodes name the functions each minor release added
 `xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_err_is_timeout`,
 `xtc_exit_pid_timeout`, `xtc_proc_loop`, `xtc_send_owned_dtor`, and
 `xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_aio_fallocate`,
-`xtc_aio_submitn`, `xtc_aio_sync_range`, `xtc_fs_fadvise`, and
+`xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
+`xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_fs_fadvise`, and
 `xtc_fs_set_direct`).  A
 consumer linked
 against 2.x records the node it

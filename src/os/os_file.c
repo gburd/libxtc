@@ -31,6 +31,7 @@
 #include "os_errno.h"
 #include "os_sharp.h"   /* __os_env_get: the determinism-guarded env read */
 #include "sim_int.h"    /* __xtc_sim_active */
+#include "xtc_dst_inject.h" /* planted bug 255 (no-op in prod) */
 
 #include <errno.h>
 #include <stdio.h>      /* rename, snprintf */
@@ -788,6 +789,8 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 		return ns_errno(xtc_fs_unlink(ns->path));
 	case __XTC_FS_NS_DIRREAD:
 		return ns_dirread(ns);
+	case __XTC_FS_NS_SYNCDIR:
+		return ns_errno(xtc_fs_sync_dir(ns->path));
 	default:
 		return -EINVAL;
 	}
@@ -1505,6 +1508,29 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 		return unlink(ns->path) == 0 ? 0 : -errno;
 	case __XTC_FS_NS_DIRREAD:
 		return ns_dirread(ns);
+	case __XTC_FS_NS_SYNCDIR:
+		/* As xtc_fs_sync_dir, keeping the errno for the xtc_aio
+		 * result, and telling the simulator's namespace crash model
+		 * what the sync made durable (xtc_fs_fsync does not). */
+#if defined(O_DIRECTORY)
+		FS_OPEN_RETRY(open(ns->path, O_RDONLY | O_CLOEXEC | O_DIRECTORY), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+#else
+		FS_OPEN_RETRY(open(ns->path, O_RDONLY | O_CLOEXEC), fd);    /* XTC_BLOCKING_OK: xtc_aio offload */
+		if (fd >= 0 && (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode))) {
+			(void)close(fd);
+			return -ENOTDIR;
+		}
+#endif
+		if (fd < 0)
+			return -errno;
+		FS_RETRY(fsync(fd), rc);          /* XTC_BLOCKING_OK */
+		rc = rc == 0 ? 0 : -errno;
+#if !XTC_DST_BUG(XTC_DST_BUG_SYNCDIR_NS_SKIP)
+		if (rc == 0)
+			__xtc_sim_io_ns_synced(fd);
+#endif
+		(void)close(fd);
+		return rc;
 	default:
 		return -EINVAL;
 	}

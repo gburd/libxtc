@@ -18,6 +18,7 @@
 .Nm xtc_aio_stat ,
 .Nm xtc_aio_rename ,
 .Nm xtc_aio_unlink ,
+.Nm xtc_aio_sync_dir ,
 .Nm xtc_aio_dir_read
 .Nd async file I/O for fibers
 .Sh SYNOPSIS
@@ -51,6 +52,8 @@
 .Fn xtc_aio_rename "const char *from" "const char *to"
 .Ft int
 .Fn xtc_aio_unlink "const char *path"
+.Ft int
+.Fn xtc_aio_sync_dir "const char *path"
 .Ft int
 .Fn xtc_aio_dir_read "const char *path" "char **out_names" "int *out_n"
 .Sh DESCRIPTION
@@ -634,7 +637,31 @@ the namespace crash model unless the directory was fsynced
 .Pq Xr xtc_sim 3 .
 To make a rename or a create durable, open the directory and
 .Fn xtc_aio_fsync
-its descriptor, as on POSIX.
+its descriptor, as on POSIX, or call
+.Fn xtc_aio_sync_dir .
+.Pp
+.Fn xtc_aio_sync_dir
+is
+.Xr xtc_fs_sync_dir 3
+for a fiber: it makes the entries a create, rename or unlink changed in
+the directory
+.Fa path
+durable, and parks the fiber while the blocking pool opens and fsyncs
+the directory, on io_uring too, whose fsync takes a descriptor and not
+a path.
+Under the simulator it takes the seeded latency and
+.Er EIO
+of the operations above, and the namespace crash model keeps what it
+made durable.
+It returns 0, or
+.Fn XTC_E_SYS ENOTDIR
+when
+.Fa path
+is not a directory,
+.Fn XTC_E_SYS ENOENT ,
+or
+.Fn XTC_E_SYS EIO .
+Since 2.9.
 .Pp
 A kill that arrives while a namespace operation is in flight is held
 until the operation is over and delivered when the call returns, after
@@ -777,6 +804,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_rename ,
 .Fn xtc_aio_stat ,
 .Fn xtc_aio_submitn ,
+.Fn xtc_aio_sync_dir ,
 .Fn xtc_aio_sync_range ,
 .Fn xtc_aio_unlink
 .El

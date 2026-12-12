@@ -997,4 +997,12 @@
  */
 #define XTC_DST_BUG_AIO_LINK_IGNORED 254
 
+/*
+ * 255 SYNCDIR_NS_SKIP: xtc_aio_sync_dir syncs the directory but does not
+ * tell the simulator's namespace crash model, so the crash undoes a
+ * rename the caller made durable and acknowledged (test_sim_aiofs:
+ * "FAIL DURABLE: writer N acked").
+ */
+#define XTC_DST_BUG_SYNCDIR_NS_SKIP 255
+
 #endif /* XTC_DST_INJECT_H */

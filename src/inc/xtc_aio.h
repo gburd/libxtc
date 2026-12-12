@@ -337,6 +337,23 @@ XTC_API int xtc_aio_unlink(const char *path);
 XTC_API int xtc_aio_dir_read(const char *path, char **out_names, int *out_n);
 
 /*
+ * PUBLIC: int xtc_aio_sync_dir __P((const char *));
+ *
+ * xtc_fs_sync_dir for a fiber (2.9): makes the entries a create, rename
+ * or unlink changed in the directory path durable, and parks the calling
+ * fiber while the blocking pool opens and fsyncs it (io_uring included:
+ * its FSYNC takes an fd, not a path).  Off a loop it runs synchronously.
+ * Under the simulator it takes the namespace ops' seeded latency and EIO,
+ * and the namespace crash model (xtc_sim_io_ns_enable) keeps what it
+ * made durable, as it does for an xtc_aio_fsync of the directory's fd.
+ * 0, or XTC_E_SYS(errno): ENOTDIR if path is not a directory, ENOENT,
+ * EIO.  A kill is held as for the namespace ops above.
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_aio_sync_dir(const char *path);
+
+/*
  * The internal / test hook __xtc_aio_force_offload (force the
  * blocking-pool offload path even on a host with a native completion
  * engine) is library-internal (the __ prefix) and not part of the

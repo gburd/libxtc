@@ -30,6 +30,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_bdev.h"
+#include "xtc_aio.h"
 
 /* Fallback logical sector for a regular file; the round-trip uses one
  * logical sector so the offset and length are trivially aligned. */
@@ -51,6 +52,9 @@ struct ctx {
 	int      match;
 	int      misaligned_off;   /* XTC_E_INVAL expected */
 	int      misaligned_len;   /* XTC_E_INVAL expected */
+	size_t   mem_align;        /* xtc_bdev_mem_align */
+	int      fd_rc, fd;        /* xtc_bdev_get_fd */
+	int      fd_rd, fd_match;  /* an xtc_aio_pread on that fd */
 };
 
 static void
@@ -81,6 +85,11 @@ bdev_proc(void *arg)
 	c->rd = xtc_bdev_pread(b, in, LEN, 0);
 	c->match = (c->rd == LEN && memcmp(in, out, LEN) == 0);
 	c->capacity = xtc_bdev_capacity(b);   /* open-time size snapshot */
+	c->mem_align = xtc_bdev_mem_align(b);
+	c->fd_rc = xtc_bdev_get_fd(b, &c->fd);
+	c->fd_rd = c->fd_rc == XTC_OK ?
+	    xtc_aio_pread(c->fd, in, SECT, 0) : -1;   /* borrowed: same file */
+	c->fd_match = c->fd_rd == SECT && memcmp(in, out, SECT) == 0;
 
 	xtc_bdev_close(b);
 	free(out);
@@ -115,6 +124,10 @@ test_roundtrip(const MunitParameter p[], void *d)
 	/* capacity is probed at open; the temp file was pre-sized to LEN in
 	 * setup, so fstat's st_size fallback must report exactly that. */
 	munit_assert_uint64(c.capacity, ==, (uint64_t)LEN);
+	/* A plain file stays buffered: any buffer address will do. */
+	munit_assert_size(c.mem_align, ==, 1);
+	munit_assert_int(c.fd_rc, ==, XTC_OK);
+	munit_assert_int(c.fd_match, ==, 1);
 	return MUNIT_OK;
 }
 
@@ -123,12 +136,15 @@ static MunitResult
 test_badargs(const MunitParameter p[], void *d)
 {
 	xtc_bdev_t *b = NULL;
+	int fd;
 	(void)p; (void)d;
 	munit_assert_int(xtc_bdev_open(NULL, XTC_BDEV_READ, &b), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_bdev_open("x", XTC_BDEV_READ, NULL), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_bdev_open("x", 0, &b), ==, XTC_E_INVAL);
 	munit_assert_true(xtc_bdev_pread(NULL, (void *)"z", SECT, 0) < 0);
 	munit_assert_int(xtc_bdev_flush(NULL), ==, XTC_E_INVAL);
+	munit_assert_size(xtc_bdev_mem_align(NULL), ==, 0);
+	munit_assert_int(xtc_bdev_get_fd(NULL, &fd), ==, XTC_E_INVAL);
 	xtc_bdev_close(NULL);   /* no-op, must not crash */
 	return MUNIT_OK;
 }

@@ -474,7 +474,9 @@ test_aio_badfd_offload(const MunitParameter p[], void *d)
  */
 struct space_ctx {
 	int fd;
+	const char *dir, *file;              /* tmpdir and c.fd's path */
 	int grow, keep, punch, range, wait;  /* the calls' results */
+	int sdir, sdir_file, sdir_none, sdir_null;  /* xtc_aio_sync_dir */
 	int bad[5];
 	int64_t size_grow, size_keep;        /* fstat after each */
 	int64_t blocks_keep;
@@ -514,6 +516,10 @@ space_proc(void *arg)
 	c->bad[2] = xtc_aio_fallocate(c->fd, -1, 4096, 0);
 	c->bad[3] = xtc_aio_fallocate(c->fd, 0, 4096, 0x80);
 	c->bad[4] = xtc_aio_sync_range(c->fd, 0, 4096, 0x80);
+	c->sdir = xtc_aio_sync_dir(c->dir);
+	c->sdir_file = xtc_aio_sync_dir(c->file);
+	c->sdir_none = xtc_aio_sync_dir("/nonexistent-xtc-sync-dir");
+	c->sdir_null = xtc_aio_sync_dir(NULL);
 	c->wait = c->wait == 0 && xtc_atomic_load_i32(&g_peer_ran,
 	    xtc_mo_seq_cst) ? 0 : -1;
 }
@@ -535,6 +541,8 @@ run_space(int force_offload)
 	snprintf(tmpl, sizeof tmpl, "%s/xtc_aio_space_XXXXXX", tmpdir);
 	c.fd = mkstemp(tmpl);
 	munit_assert_int(c.fd, >=, 0);
+	c.dir = tmpdir;
+	c.file = tmpl;
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, peer_proc, NULL, &o, &b), ==,
 	    XTC_OK);
@@ -557,6 +565,10 @@ run_space(int force_offload)
 	}
 	munit_assert_int(c.range, ==, 0);
 	munit_assert_int(c.wait, ==, 0);
+	munit_assert_int(c.sdir, ==, 0);
+	munit_assert_int(c.sdir_file, ==, XTC_E_SYS(ENOTDIR));
+	munit_assert_int(c.sdir_none, ==, XTC_E_SYS(ENOENT));
+	munit_assert_int(c.sdir_null, ==, XTC_E_SYS(EINVAL));
 	for (i = 0; i < 5; i++)
 		munit_assert_int(c.bad[i], ==, XTC_E_SYS(EINVAL));
 	return MUNIT_OK;
