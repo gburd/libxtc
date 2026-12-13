@@ -54,7 +54,13 @@ result keeps working until it moves to the new name.
 | `XTC_APP_OPTS_DEFAULT` | `XTC_APP_OPTS_INIT` | macro |  |
 | `xtc_async()` | `xtc_coro_spawn()` | function |  |
 | `xtc_await()` | `xtc_coro_join()` | function |  |
+| `xtc_batch_cancel_mt()` | `xtc_batch_post_cancel()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
+| `xtc_batch_change_mt()` | `xtc_batch_post_change()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
 | `xtc_batch_close()` | `xtc_batch_shutdown()` | function |  |
+| `xtc_batch_preempt_mt()` | `xtc_batch_post_preempt()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
+| `xtc_batch_recharge_mt()` | `xtc_batch_post_recharge()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
+| `xtc_batch_resume_mt()` | `xtc_batch_post_resume()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
+| `xtc_batch_submit_mt()` | `xtc_batch_post()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
 | `xtc_blocking_pool_size()` | `xtc_runtime_set_blocking_threads()` | function | "too late" is XTC_E_STATE under the new name, XTC_E_INVAL under the old |
 | `xtc_bloom_fini()` | `xtc_bloom_destroy()` | function |  |
 | `xtc_bloom_init()` | `xtc_bloom_create()` | function | arguments reordered: (n_expected, fp_rate, out) |

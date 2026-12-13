@@ -1243,12 +1243,12 @@ async_fence_kind(void)
 #endif
 
 /* --------------------------------------------------------------------------
- * Cross-loop admission tests (S2): submit_mt/cancel_mt/resume_mt from producer
- * fibers on sibling loops into a group on the model loop. The group uses the
- * SYNC exec kind (step runs inline in submit) so correctness is deterministic
- * and no device model is needed. Each request carries a reply future the
- * complete callback resolves, demonstrating the cross-loop result pattern the
- * engine does NOT provide itself.
+ * Cross-loop admission tests (S2): xtc_batch_post/post_cancel/post_resume from
+ * producer fibers on sibling loops into a group on the model loop. The group
+ * uses the SYNC exec kind (step runs inline in submit) so correctness is
+ * deterministic and no device model is needed. Each request carries a reply
+ * future the complete callback resolves, demonstrating the cross-loop result
+ * pattern the engine does NOT provide itself.
  * -------------------------------------------------------------------------- */
 
 struct mt_req {
@@ -1334,8 +1334,9 @@ mt_opts(struct mt_ctx *c, uint32_t cap, uint32_t mt_queue_cap)
 	return o;
 }
 
-/* Producer fiber on a sibling loop: submit each assigned request via submit_mt,
- * then await its reply future -- proving admission AND completion cross loops. */
+/* Producer fiber on a sibling loop: submit each assigned request via
+ * xtc_batch_post, then await its reply future -- proving admission AND
+ * completion cross loops. */
 struct mt_producer {
 	struct mt_ctx *c;
 	int first, count;
@@ -1356,7 +1357,7 @@ mt_producer_fn(void *arg)
 		assert(xtc_future_create(&c->req[i].reply, &c->req[i].reply_fut)
 		       == XTC_OK);
 		for (;;) {
-			rc = xtc_batch_submit_mt(c->batch, &c->req[i], 1, &h);
+			rc = xtc_batch_post(c->batch, &c->req[i], 1, &h);
 			if (rc == XTC_OK)
 				break;
 			assert(rc == XTC_E_AGAIN); /* ring briefly full */
@@ -1445,9 +1446,9 @@ mt_multiproducer(void)
 }
 
 /* Overflow: a tiny ring/pool with no draining (driver never runs the boundary
- * because we hold off the controller) forces submit_mt to return XTC_E_AGAIN
- * and count mt_rejections, with no handle issued and no leak. Done single-
- * threaded, pre-run, so the driver has not yet drained anything. */
+ * because we hold off the controller) forces xtc_batch_post to return
+ * XTC_E_AGAIN and count mt_rejections, with no handle issued and no leak. Done
+ * single- threaded, pre-run, so the driver has not yet drained anything. */
 static void
 mt_overflow(void)
 {
@@ -1467,7 +1468,7 @@ mt_overflow(void)
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.batch)
 	       == XTC_OK);
 	for (i = 0; i < 5; ++i) {
-		int rc = xtc_batch_submit_mt(c.batch, &c.req[i], 1, &h);
+		int rc = xtc_batch_post(c.batch, &c.req[i], 1, &h);
 		if (rc == XTC_E_AGAIN)
 			rejects++;
 		else
@@ -1477,8 +1478,8 @@ mt_overflow(void)
 	assert(xtc_batch_get_async_stats(c.batch, &as) == XTC_OK);
 	assert(as.mt_rejections == (uint64_t)rejects);
 	/* charge out of range and mt-disabled paths. */
-	assert(xtc_batch_submit_mt(c.batch, &c.req[0], 0, &h) == XTC_E_RANGE);
-	assert(xtc_batch_submit_mt(c.batch, &c.req[0], 999, &h) == XTC_E_RANGE);
+	assert(xtc_batch_post(c.batch, &c.req[0], 0, &h) == XTC_E_RANGE);
+	assert(xtc_batch_post(c.batch, &c.req[0], 999, &h) == XTC_E_RANGE);
 	/* Close + run: every accepted hand-in still completes exactly once
 	 * (ABORTED by the cancel-close), then the driver exits. */
 	assert(xtc_batch_shutdown(c.batch, XTC_BATCH_CANCEL) == XTC_OK);
@@ -1493,7 +1494,7 @@ mt_overflow(void)
 	puts("batch-mt: ring overflow -> AGAIN, rejections counted, no leak OK");
 }
 
-/* mt-disabled group (mt_queue_cap == 0): submit_mt returns XTC_E_NOSYS. */
+/* mt-disabled group (mt_queue_cap == 0): xtc_batch_post returns XTC_E_NOSYS. */
 static void
 mt_disabled(void)
 {
@@ -1505,24 +1506,24 @@ mt_disabled(void)
 	o = mt_opts(&c, 4, 0); /* mt_queue_cap 0 */
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.batch)
 	       == XTC_OK);
-	assert(xtc_batch_submit_mt(c.batch, &c.req[0], 1, &h) == XTC_E_NOSYS);
-	assert(xtc_batch_cancel_mt(c.batch, 1) == XTC_E_NOSYS);
-	assert(xtc_batch_resume_mt(c.batch, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post(c.batch, &c.req[0], 1, &h) == XTC_E_NOSYS);
+	assert(xtc_batch_post_cancel(c.batch, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_resume(c.batch, 1) == XTC_E_NOSYS);
 	assert(xtc_batch_shutdown(c.batch, XTC_BATCH_CANCEL) == XTC_OK);
 	assert(xtc_exec_run(c.exec) == XTC_OK);
 	assert(xtc_batch_destroy(c.batch) == XTC_OK);
 	xtc_exec_destroy(c.exec);
-	puts("batch-mt: mt_queue_cap 0 -> submit_mt NOSYS OK");
+	puts("batch-mt: mt_queue_cap 0 -> xtc_batch_post NOSYS OK");
 }
 
 extern int __xtc_batch_mt_inject(xtc_batch_t *, int, uint64_t, void *, uint64_t);
 
 /* MAJOR 3 regression: "a cancel is never lost" decayed after mt_queue_cap
- * stale cancels. A cancel_mt for a handle that already completed (the
+ * stale cancels. A post_cancel for a handle that already completed (the
  * client-disconnect race) used to be parked forever in a bounded early-
  * control set; once mt_queue_cap of them had accumulated, a later cancel
  * that needed remembering was silently dropped. Here 3 * mt_queue_cap
- * stale cancels are issued, then a cancel_mt from a DIFFERENT producer
+ * stale cancels are issued, then a post_cancel from a DIFFERENT producer
  * loop races its target while that target is HELD behind a full group: the
  * target must still end ABORTED without ever running, and nothing may have
  * been retained for the stale cancels (they are discarded on drain). */
@@ -1571,7 +1572,7 @@ mt_stale_canceller(void *arg)
 	while (xtc_atomic_load_i32(&g_stale.phase, xtc_mo_seq_cst) < 1)
 		xtc_yield();
 	/* Different producer than the submitter: cancel the held victim. */
-	while (xtc_batch_cancel_mt(c->batch, g_stale.victim) != XTC_OK)
+	while (xtc_batch_post_cancel(c->batch, g_stale.victim) != XTC_OK)
 		xtc_yield();
 	for (i = 0; i < 8; ++i)
 		xtc_yield();
@@ -1587,30 +1588,30 @@ mt_stale_owner(void *arg)
 	/* 3 * mt_queue_cap stale cancels: each names a request that has
 	 * already completed. */
 	for (k = 0; k < 12; ++k) {
-		while (xtc_batch_submit_mt(c->batch, &c->req[7], 1, &h)
+		while (xtc_batch_post(c->batch, &c->req[7], 1, &h)
 		       != XTC_OK)
 			xtc_yield();
 		while (c->req[7].completions == 0)
 			xtc_yield();
 		c->req[7].completions = 0;
-		while (xtc_batch_cancel_mt(c->batch, h) != XTC_OK)
+		while (xtc_batch_post_cancel(c->batch, h) != XTC_OK)
 			xtc_yield();
 		for (i = 0; i < 4; ++i)
 			xtc_yield();
 	}
 	/* req[0] takes the only slot and blocks; the victim (req[1]) is then
 	 * held behind it. */
-	while (xtc_batch_submit_mt(c->batch, &c->req[0], 1, &h) != XTC_OK)
+	while (xtc_batch_post(c->batch, &c->req[0], 1, &h) != XTC_OK)
 		xtc_yield();
 	while (c->req[0].ran == 0)
 		xtc_yield();
-	while (xtc_batch_submit_mt(c->batch, &c->req[1], 1, &g_stale.victim)
+	while (xtc_batch_post(c->batch, &c->req[1], 1, &g_stale.victim)
 	       != XTC_OK)
 		xtc_yield();
 	xtc_atomic_store_i32(&g_stale.phase, 1, xtc_mo_seq_cst);
 	while (xtc_atomic_load_i32(&g_stale.phase, xtc_mo_seq_cst) < 2)
 		xtc_yield();
-	assert(xtc_batch_resume_mt(c->batch, h) == XTC_OK);
+	assert(xtc_batch_post_resume(c->batch, h) == XTC_OK);
 	while (c->req[0].completions == 0 || c->req[1].completions == 0)
 		xtc_yield();
 	assert(xtc_batch_shutdown(c->batch, XTC_BATCH_DRAIN) == XTC_OK);
@@ -1648,7 +1649,7 @@ mt_stale_cancels(void)
 	puts("batch-mt: stale cancels discarded; a later cancel is never lost OK");
 }
 
-/* cancel_mt/resume_mt for a handle STILL IN THE RING (not yet drained) is
+/* post_cancel/post_resume for a handle STILL IN THE RING (not yet drained) is
  * applied correctly at the boundary. Inject SUBMIT(H) then CANCEL(H) in ring
  * order (same producer order); both drain in the same boundary and the member
  * ends ABORTED, never having run. */
@@ -1683,15 +1684,15 @@ mt_cancel_in_ring(void)
 }
 
 /* B2 CONTENTION: force genuinely concurrent pool claims. Several producer
- * fibers on sibling loops (one OS thread per loop) hammer submit_mt back to
- * back -- no await between calls -- so their batch_mt_claim / batch_mt_release
- * on the shared free-pool overlap in real time. A single-consumer pool would
- * hand the same record to two racers here (double-claim/double-release); the
- * mpmc pool serialises consumers so each claim pops a distinct record. The
- * driver drains and completes every admitted hand-in; conservation at the end
- * (completed+cancelled+failed == admitted, reserved back to 0) is the invariant
- * a double-claim would violate, and TSan sees the concurrent try_recv/try_send.
- */
+ * fibers on sibling loops (one OS thread per loop) hammer xtc_batch_post back
+ * to back -- no await between calls -- so their batch_mt_claim /
+ * batch_mt_release on the shared free-pool overlap in real time. A
+ * single-consumer pool would hand the same record to two racers here
+ * (double-claim/double-release); the mpmc pool serialises consumers so each
+ * claim pops a distinct record. The driver drains and completes every admitted
+ * hand-in; conservation at the end (completed+cancelled+failed == admitted,
+ * reserved back to 0) is the invariant a double-claim would violate, and TSan
+ * sees the concurrent try_recv/try_send. */
 struct mt_hammer {
 	struct mt_ctx *c;
 	int count;
@@ -1708,7 +1709,7 @@ mt_hammer_fn(void *arg)
 		int rc;
 		for (;;) {
 			/* request==NULL: the complete cb only counts here. */
-			rc = xtc_batch_submit_mt(c->batch, NULL, 1, &handle);
+			rc = xtc_batch_post(c->batch, NULL, 1, &handle);
 			if (rc == XTC_OK)
 				break;
 			assert(rc == XTC_E_AGAIN);
@@ -1799,7 +1800,7 @@ mt_contended_pool(void)
 }
 
 /* BLOCKER 1 regression: a hand-in drained while every slot is taken was
- * dropped (no completion, counted as a rejection) although submit_mt had
+ * dropped (no completion, counted as a rejection) although xtc_batch_post had
  * already returned XTC_OK and its handle. Six hand-ins into a 2-slot group,
  * queued before the first boundary, must all complete exactly once, in
  * submission order, with zero rejections. The bounded controller turns the
@@ -1856,7 +1857,7 @@ mt_full_hold(void)
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.batch)
 	       == XTC_OK);
 	for (i = 0; i < 6; ++i)
-		assert(xtc_batch_submit_mt(c.batch, NULL, 1, &h[i]) == XTC_OK);
+		assert(xtc_batch_post(c.batch, NULL, 1, &h[i]) == XTC_OK);
 	assert(xtc_proc_spawn(xtc_exec_loop(c.exec, 0),
 	    mt_bounded_controller_fn, &c, NULL, &pid) == XTC_OK);
 	assert(xtc_exec_run(c.exec) == XTC_OK);
@@ -1870,10 +1871,10 @@ mt_full_hold(void)
 	puts("batch-mt: hand-ins beyond capacity held, all completed in order OK");
 }
 
-/* MAJOR 2 regression: submit_mt into a closed or closing group returned
+/* MAJOR 2 regression: xtc_batch_post into a closed or closing group returned
  * XTC_OK and a handle that never completed. Now (a) after close every
- * submit_mt returns XTC_E_AGAIN without touching *out, before and after the
- * driver has gone; (b) with plain-thread producers racing close(DRAIN),
+ * xtc_batch_post returns XTC_E_AGAIN without touching *out, before and after
+ * the driver has gone; (b) with plain-thread producers racing close(DRAIN),
  * every XTC_OK handle completes exactly once. */
 struct close_ctx {
 	struct mt_ctx *c;
@@ -1903,7 +1904,7 @@ mt_close_producer(void *arg)
 	int rc;
 	for (;;) {
 		h = 0;
-		rc = xtc_batch_submit_mt(c->batch, NULL, 1, &h);
+		rc = xtc_batch_post(c->batch, NULL, 1, &h);
 		if (rc == XTC_OK) {
 			assert(h != 0 && h < 4096);
 			(void)xtc_atomic_fetch_add_i32(&g_close.ok, 1,
@@ -1949,11 +1950,11 @@ mt_closed(void)
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.batch)
 	       == XTC_OK);
 	assert(xtc_batch_shutdown(c.batch, XTC_BATCH_DRAIN) == XTC_OK);
-	assert(xtc_batch_submit_mt(c.batch, NULL, 1, &h) == XTC_E_AGAIN);
+	assert(xtc_batch_post(c.batch, NULL, 1, &h) == XTC_E_AGAIN);
 	assert(h == 77);
 	assert(xtc_exec_run(c.exec) == XTC_OK);
 	for (i = 0; i < 8; ++i)
-		assert(xtc_batch_submit_mt(c.batch, NULL, 1, &h) == XTC_E_AGAIN);
+		assert(xtc_batch_post(c.batch, NULL, 1, &h) == XTC_E_AGAIN);
 	assert(
 	    h == 77 && xtc_atomic_load_i32(&c.completed, xtc_mo_seq_cst) == 0);
 	assert(xtc_batch_destroy(c.batch) == XTC_OK);
@@ -1981,14 +1982,14 @@ mt_closed(void)
 	    xtc_atomic_load_i32(&g_close.ok, xtc_mo_seq_cst));
 	assert(xtc_batch_destroy(c.batch) == XTC_OK);
 	xtc_exec_destroy(c.exec);
-	printf("batch-mt: closed group refuses submit_mt; %d hand-ins racing "
-	       "close all completed once OK\n",
+	printf("batch-mt: closed group refuses xtc_batch_post; %d hand-ins "
+	       "racing close all completed once OK\n",
 	    xtc_atomic_load_i32(&g_close.ok, xtc_mo_seq_cst));
 }
 
 /* NIT: handle exhaustion under concurrency. With fetch-add + restore, a
  * producer racing another at UINT64_MAX could stamp a wrapped handle (1)
- * between the wrap and the restore. 4 threads hammer submit_mt after the
+ * between the wrap and the restore. 4 threads hammer xtc_batch_post after the
  * last 8 handles: exactly 8 succeed, all in range, and every later call
  * is XTC_E_RANGE. */
 struct exh_ctx {
@@ -2003,7 +2004,7 @@ mt_exhaust_thread(void *arg)
 	uint64_t h;
 	int i, rc;
 	for (i = 0; i < 200000; ++i) {
-		rc = xtc_batch_submit_mt(e->batch, NULL, 1, &h);
+		rc = xtc_batch_post(e->batch, NULL, 1, &h);
 		if (rc == XTC_OK) {
 			xtc_atomic_fetch_add_i32(&e->ok, 1, xtc_mo_seq_cst);
 			if (h <= UINT64_MAX - 8)
@@ -2048,15 +2049,15 @@ mt_handle_exhaustion(void)
 }
 
 /* NEW-MAJOR-1 regression (re-review of the B1 fix): held hand-ins keep their
- * records, and cancel_mt/resume_mt used to claim from the SAME pool. With
+ * records, and post_cancel/post_resume used to claim from the SAME pool. With
  * capacity 1 filled by a BLOCKED (or long in-flight) member and
  * mt_queue_cap hand-ins held behind it, every cross-loop control got
- * XTC_E_AGAIN forever: a resume_mt that would unblock the group was never
- * accepted (the group wedged), and a cancel_mt of the in-flight op could not
+ * XTC_E_AGAIN forever: a post_resume that would unblock the group was never
+ * accepted (the group wedged), and a post_cancel of the in-flight op could not
  * reach cancel_hint. Controls now have their own records.
- * mode 0: resume_mt of the BLOCKED member must be accepted and the group
+ * mode 0: post_resume of the BLOCKED member must be accepted and the group
  *         must drain with no owner-loop help.
- * mode 1: cancel_mt of the in-flight FUTURE member must be accepted and fire
+ * mode 1: post_cancel of the in-flight FUTURE member must be accepted and fire
  *         cancel_hint while the op still runs; the member ends ABORTED.
  * mode 2 (NIT): owner-loop xtc_batch_cancel of a HELD mt handle cancels it
  *         (XTC_OK, never runs, ABORTED) instead of returning XTC_E_INVAL. */
@@ -2142,7 +2143,7 @@ sv_producer(void *arg)
 	double t0;
 	int i, rc, tries;
 	(void)arg;
-	while (xtc_batch_submit_mt(v->batch, &v->req[0], 1, &v->h0) != XTC_OK)
+	while (xtc_batch_post(v->batch, &v->req[0], 1, &v->h0) != XTC_OK)
 		usleep(100);
 	while (!xtc_atomic_load_i32(&v->r0_ran, xtc_mo_seq_cst))
 		usleep(100);
@@ -2150,7 +2151,7 @@ sv_producer(void *arg)
 	/* mt_queue_cap more: every one is held (the only slot is taken). */
 	for (i = 1; i <= 4; ++i) {
 		tries = 0;
-		while (xtc_batch_submit_mt(v->batch, &v->req[i], 1, &h)
+		while (xtc_batch_post(v->batch, &v->req[i], 1, &h)
 		       != XTC_OK) {
 			assert(++tries < 20000);
 			usleep(100);
@@ -2167,8 +2168,8 @@ sv_producer(void *arg)
 		xtc_atomic_store_i32(&v->unblocked, 1, xtc_mo_seq_cst);
 	t0 = oc_now();
 	for (;;) {
-		rc = v->mode == 0 ? xtc_batch_resume_mt(v->batch, v->h0) :
-		                    xtc_batch_cancel_mt(v->batch, v->h0);
+		rc = v->mode == 0 ? xtc_batch_post_resume(v->batch, v->h0) :
+		                    xtc_batch_post_cancel(v->batch, v->h0);
 		if (rc == XTC_OK || oc_now() - t0 > 2.0)
 			break;
 		v->ctl_tries++;
@@ -2298,7 +2299,7 @@ mt_owner_cancel_in_ring(void)
 	o = mt_opts(&c, 4, 4);
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.batch)
 	       == XTC_OK);
-	assert(xtc_batch_submit_mt(c.batch, &c.req[0], 1, &h) == XTC_OK);
+	assert(xtc_batch_post(c.batch, &c.req[0], 1, &h) == XTC_OK);
 	assert(xtc_batch_cancel(c.batch, h) == XTC_OK);
 	assert(xtc_batch_cancel(c.batch, h + 100) == XTC_E_INVAL);
 	assert(xtc_proc_spawn(xtc_exec_loop(c.exec, 0), mt_controller_fn, &c,
@@ -2311,7 +2312,7 @@ mt_owner_cancel_in_ring(void)
 	puts("batch-mt: owner cancel of an undrained mt handle applied OK");
 }
 
-/* ----- 2.4: xtc_batch_change_mt / recharge_mt / preempt_mt ---------- *
+/* ----- 2.4: xtc_batch_post_change / post_recharge / post_preempt ---------- *
  *
  * One async group on one loop, FUTURE ops that the test proc resolves, so
  * every change is pushed at a known point: while op `during_op` is in
@@ -2497,8 +2498,8 @@ cm_end(struct cm *c)
 static void
 cm_grow_during(struct cm *c)
 {
-	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 3) == XTC_OK);
-	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 2) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[0].h, 3) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[1].h, 2) == XTC_OK);
 }
 
 static void
@@ -2514,7 +2515,7 @@ cm_fit_and_refuse(void)
 	assert(c.r[1].refusals == 1 && c.r[1].want == 2 && c.r[1].kept == 1);
 	assert(c.r[0].outcome == XTC_OK && c.r[1].outcome == XTC_OK);
 	cm_end(&c);
-	puts("batch-cm: recharge_mt applied at the drain; a refusal reported "
+	puts("batch-cm: post_recharge applied at the drain; a refusal reported "
 	     "once OK");
 }
 
@@ -2531,9 +2532,9 @@ cm_preempt_then_grow(struct cm *c)
 		{ XTC_BATCH_CHANGE_PREEMPT, c->r[1].h, 0 },
 		{ XTC_BATCH_CHANGE_RECHARGE, c->r[0].h, 3 },
 	};
-	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 2) == XTC_OK);
-	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 4) == XTC_OK);
-	assert(xtc_batch_change_mt(c->g, v, 2) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[1].h, 2) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[0].h, 4) == XTC_OK);
+	assert(xtc_batch_post_change(c->g, v, 2) == XTC_OK);
 }
 
 static void
@@ -2557,7 +2558,7 @@ cm_vector_order(void)
 	     "freed units OK");
 }
 
-/* (c) A preempt_mt lands while the member's op runs, and its collect says
+/* (c) A post_preempt lands while the member's op runs, and its collect says
  * DONE: DONE wins, the member ends once, and its unit, released by the
  * preempt, is not released again.  A fifth request then takes the freed
  * slot and must hold and release its unit like any other (the slot keeps
@@ -2565,7 +2566,7 @@ cm_vector_order(void)
 static void
 cm_preempt_inflight(struct cm *c)
 {
-	assert(xtc_batch_preempt_mt(c->g, c->r[0].h) == XTC_OK);
+	assert(xtc_batch_post_preempt(c->g, c->r[0].h) == XTC_OK);
 }
 
 static void
@@ -2594,11 +2595,11 @@ cm_done_wins(void)
 	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
 	assert(s.preemptions == 1 && s.completed == 5);
 	cm_end(&c);
-	puts("batch-cm: DONE wins over a preempt_mt in flight; units released "
-	     "once OK");
+	puts("batch-cm: DONE wins over a post_preempt in flight; units "
+	     "released once OK");
 }
 
-/* (d) A cancel_mt, a preempt_mt and a recharge_mt for one in-flight
+/* (d) A post_cancel, a post_preempt and a post_recharge for one in-flight
  * member, in the same drain, the cancel first or last: the cancel wins,
  * the member ends XTC_E_ABORTED once, no refusal is reported for it, and
  * its unit is released exactly once. */
@@ -2606,11 +2607,11 @@ static void
 cm_cancel_mix(struct cm *c)
 {
 	if (c->cancel_first)
-		assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
-	assert(xtc_batch_preempt_mt(c->g, c->r[1].h) == XTC_OK);
-	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+		assert(xtc_batch_post_cancel(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_post_preempt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[1].h, 4) == XTC_OK);
 	if (!c->cancel_first)
-		assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
+		assert(xtc_batch_post_cancel(c->g, c->r[1].h) == XTC_OK);
 }
 
 static void
@@ -2633,20 +2634,20 @@ cm_cancel_wins(int cancel_first)
 	for (i = 0; i < 4; ++i)
 		assert(i == 1 || c.r[i].outcome == XTC_OK);
 	cm_end(&c);
-	printf("batch-cm: cancel_mt %s preempt_mt + recharge_mt in one drain: "
-	       "the cancel wins OK\n",
+	printf("batch-cm: post_cancel %s post_preempt + post_recharge in one "
+	       "drain: the cancel wins OK\n",
 	    cancel_first ? "before" : "after");
 }
 
-/* (d2) A preempt_mt and then a cancel_mt land while r[1]'s op runs, and
+/* (d2) A post_preempt and then a post_cancel land while r[1]'s op runs, and
  * its collect owner-preempts it (allowed in collect): the preempt only
- * requeues the member preempt_mt already took back, and the cancel must
+ * requeues the member post_preempt already took back, and the cancel must
  * still end it, ABORTED, without another run. */
 static void
 cm_preempt_cancel(struct cm *c)
 {
-	assert(xtc_batch_preempt_mt(c->g, c->r[1].h) == XTC_OK);
-	assert(xtc_batch_cancel_mt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_post_preempt(c->g, c->r[1].h) == XTC_OK);
+	assert(xtc_batch_post_cancel(c->g, c->r[1].h) == XTC_OK);
 }
 
 static void
@@ -2670,23 +2671,23 @@ cm_cancel_after_requeue(void)
 	for (i = 0; i < 4; ++i)
 		assert(i == 1 || c.r[i].outcome == XTC_OK);
 	cm_end(&c);
-	puts("batch-cm: a cancel_mt survives an owner preempt in collect of a "
-	     "member preempt_mt took back OK");
+	puts("batch-cm: a post_cancel survives an owner preempt in collect of "
+	     "a member post_preempt took back OK");
 }
 
 /* (d3) A drain can meet a member that has ended but not yet been
  * delivered: r[0] and r[1] end DONE in one collect, which pushes a
- * recharge_mt for each, and the first complete callback calls the owner
+ * post_recharge for each, and the first complete callback calls the owner
  * xtc_batch_recharge for a handle it does not know, which drains the ring
- * (as it would to find a submit_mt handle).  The change for the member
+ * (as it would to find an xtc_batch_post handle).  The change for the member
  * still waiting for its complete is discarded: no refusal, no units.
  * Two new requests then take both freed slots, and neither may be told
  * of a refusal it never asked for. */
 static void
 cm_push_for_ended(struct cm *c)
 {
-	assert(xtc_batch_recharge_mt(c->g, c->r[0].h, 4) == XTC_OK);
-	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[0].h, 4) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[1].h, 4) == XTC_OK);
 }
 
 static void
@@ -2740,9 +2741,9 @@ cm_gone(struct cm *c)
 		{ XTC_BATCH_CHANGE_RECHARGE, 1000, 1 },
 	};
 	assert(c->r[0].completions == 1);
-	assert(xtc_batch_change_mt(c->g, v, 3) == XTC_OK);
+	assert(xtc_batch_post_change(c->g, v, 3) == XTC_OK);
 	/* r[1] (running its last step) asks for more than is free. */
-	assert(xtc_batch_recharge_mt(c->g, c->r[1].h, 4) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[1].h, 4) == XTC_OK);
 }
 
 static void
@@ -2774,9 +2775,9 @@ cm_gone_handle(void)
 static void
 cm_waiting(struct cm *c)
 {
-	assert(xtc_batch_preempt_mt(c->g, c->r[2].h) == XTC_OK);
-	assert(xtc_batch_recharge_mt(c->g, c->r[3].h, 4) == XTC_OK);
-	assert(xtc_batch_recharge_mt(c->g, c->r[4].h, 2) == XTC_OK);
+	assert(xtc_batch_post_preempt(c->g, c->r[2].h) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[3].h, 4) == XTC_OK);
+	assert(xtc_batch_post_recharge(c->g, c->r[4].h, 2) == XTC_OK);
 }
 
 static void
@@ -2790,7 +2791,7 @@ cm_waiting_and_held(void)
 	cm_setup(&c, left);
 	/* A fifth request, held: every slot is taken. */
 	c.r[4].left = 1;
-	assert(xtc_batch_submit_mt(c.g, &c.r[4], 1, &c.r[4].h) == XTC_OK);
+	assert(xtc_batch_post(c.g, &c.r[4], 1, &c.r[4].h) == XTC_OK);
 	c.total = 5;
 	c.during = cm_waiting;
 	cm_go(&c);
@@ -2802,8 +2803,9 @@ cm_waiting_and_held(void)
 	assert(xtc_batch_get_stats(c.g, &s) == XTC_OK);
 	assert(s.preemptions == 0);
 	cm_end(&c);
-	puts("batch-cm: preempt_mt of a waiting member is a no-op; recharge_mt "
-	     "of a waiting or held member sets its admission charge OK");
+	puts("batch-cm: post_preempt of a waiting member is a no-op; "
+	     "post_recharge of a waiting or held member sets its admission "
+	     "charge OK");
 }
 
 /* (g) The argument contract, the 2.3-sized options, and a finished
@@ -2828,8 +2830,8 @@ cm_contract(void)
 	o.size = offsetof(xtc_batch_async_opts_t, charge_refused);
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &g0) ==
 	    XTC_OK);
-	assert(xtc_batch_recharge_mt(g0, 1, 1) == XTC_E_NOSYS);
-	assert(xtc_batch_preempt_mt(g0, 1) == XTC_OK);
+	assert(xtc_batch_post_recharge(g0, 1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_preempt(g0, 1) == XTC_OK);
 	o.size = sizeof(o) - 1;
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &g1) ==
 	    XTC_E_INVAL);
@@ -2837,44 +2839,44 @@ cm_contract(void)
 	o.mt_queue_cap = 0;
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &g1) ==
 	    XTC_OK);
-	assert(xtc_batch_change_mt(g1, v, 1) == XTC_E_NOSYS);
-	assert(xtc_batch_recharge_mt(g1, 1, 1) == XTC_E_NOSYS);
-	assert(xtc_batch_preempt_mt(g1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_change(g1, v, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_recharge(g1, 1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_preempt(g1, 1) == XTC_E_NOSYS);
 	o.mt_queue_cap = 2;
 	assert(xtc_batch_create_async(xtc_exec_loop(c.exec, 0), &o, &c.g) ==
 	    XTC_OK);
-	assert(xtc_batch_change_mt(NULL, v, 1) == XTC_E_INVAL);
-	assert(xtc_batch_change_mt(c.g, NULL, 1) == XTC_E_INVAL);
-	assert(xtc_batch_change_mt(c.g, NULL, 0) == XTC_OK);
-	assert(xtc_batch_change_mt(c.g, v, 3) == XTC_E_RANGE);
-	assert(xtc_batch_recharge_mt(c.g, 1, 0) == XTC_E_INVAL);
-	assert(xtc_batch_recharge_mt(c.g, 1, 5) == XTC_E_RANGE);
-	assert(xtc_batch_recharge_mt(c.g, 0, 1) == XTC_E_INVAL);
-	assert(xtc_batch_preempt_mt(c.g, 0) == XTC_E_INVAL);
+	assert(xtc_batch_post_change(NULL, v, 1) == XTC_E_INVAL);
+	assert(xtc_batch_post_change(c.g, NULL, 1) == XTC_E_INVAL);
+	assert(xtc_batch_post_change(c.g, NULL, 0) == XTC_OK);
+	assert(xtc_batch_post_change(c.g, v, 3) == XTC_E_RANGE);
+	assert(xtc_batch_post_recharge(c.g, 1, 0) == XTC_E_INVAL);
+	assert(xtc_batch_post_recharge(c.g, 1, 5) == XTC_E_RANGE);
+	assert(xtc_batch_post_recharge(c.g, 0, 1) == XTC_E_INVAL);
+	assert(xtc_batch_post_preempt(c.g, 0) == XTC_E_INVAL);
 	v[1].op = (enum xtc_batch_change_op)7;
-	assert(xtc_batch_change_mt(c.g, v, 2) == XTC_E_INVAL);
+	assert(xtc_batch_post_change(c.g, v, 2) == XTC_E_INVAL);
 	v[1].op = XTC_BATCH_CHANGE_PREEMPT;
 	/* Two records fill the control pool; a two-change vector then
 	 * gets AGAIN and takes nothing (one-change calls still fit after
 	 * the drain). */
-	assert(xtc_batch_change_mt(c.g, v, 2) == XTC_OK);
-	assert(xtc_batch_preempt_mt(c.g, 3) == XTC_E_AGAIN);
+	assert(xtc_batch_post_change(c.g, v, 2) == XTC_OK);
+	assert(xtc_batch_post_preempt(c.g, 3) == XTC_E_AGAIN);
 	assert(xtc_batch_shutdown(g0, XTC_BATCH_CANCEL) == XTC_OK);
 	assert(xtc_batch_shutdown(g1, XTC_BATCH_CANCEL) == XTC_OK);
 	assert(xtc_batch_shutdown(c.g, XTC_BATCH_CANCEL) == XTC_OK);
 	assert(xtc_exec_run(c.exec) == XTC_OK);
 	/* The driver has finished: every handle is stale. */
-	assert(xtc_batch_recharge_mt(c.g, 1, 1) == XTC_E_INVAL);
-	assert(xtc_batch_preempt_mt(c.g, 1) == XTC_E_INVAL);
+	assert(xtc_batch_post_recharge(c.g, 1, 1) == XTC_E_INVAL);
+	assert(xtc_batch_post_preempt(c.g, 1) == XTC_E_INVAL);
 	assert(xtc_batch_destroy(g0) == XTC_OK);
 	assert(xtc_batch_destroy(g1) == XTC_OK);
 	cm_end(&c);
-	puts("batch-cm: change_mt argument contract, 2.3-sized opts, finished "
-	     "driver OK");
+	puts("batch-cm: post_change argument contract, 2.3-sized opts, "
+	     "finished driver OK");
 }
 
-/* (h) Stress: 8 plain threads hammer recharge_mt, preempt_mt and
- * change_mt at the members of a running group while a ninth resolves
+/* (h) Stress: 8 plain threads hammer post_recharge, post_preempt and
+ * post_change at the members of a running group while a ninth resolves
  * nothing (SYNC ops).  Every member completes once, the reservation never
  * passes the pool, and it is 0 at the end.  Run under TSan for the data
  * race check. */
@@ -2963,13 +2965,13 @@ st_thread(void *arg)
 		v[1].charge = 1 + (x >> 16) % g_st.pool;
 		switch ((x >> 24) % 3) {
 		case 0:
-			rc = xtc_batch_change_mt(g_st.g, v, 2);
+			rc = xtc_batch_post_change(g_st.g, v, 2);
 			break;
 		case 1:
-			rc = xtc_batch_preempt_mt(g_st.g, v[0].handle);
+			rc = xtc_batch_post_preempt(g_st.g, v[0].handle);
 			break;
 		default:
-			rc = xtc_batch_recharge_mt(g_st.g, v[1].handle,
+			rc = xtc_batch_post_recharge(g_st.g, v[1].handle,
 			    v[1].charge);
 			break;
 		}
@@ -3038,8 +3040,8 @@ cm_stress(void)
 	assert(s.reserved_units == 0 && s.completed == ST_MEMBERS);
 	assert(xtc_batch_destroy(g_st.g) == XTC_OK);
 	xtc_exec_destroy(exec);
-	printf("batch-cm: %d threads x change_mt: %" PRIu64 " preemptions, %d "
-	       "refusals, reservation within the pool OK\n",
+	printf("batch-cm: %d threads x post_change: %" PRIu64
+	       " preemptions, %d refusals, reservation within the pool OK\n",
 	    ST_THREADS, s.preemptions, g_st.refusals);
 }
 
@@ -3052,15 +3054,15 @@ cm_stress(void)
  * parks in xtc_proc_wait_fd, which a notify does not end).  Pool 4, two
  * members at charge 1, mt_queue_cap 4, one op held open by a plain
  * thread T, which completes it only after its calls.  Modes:
- *   AG_SINGLES  41 preempt_mt calls, each queued within AG_BOUND;
- *   AG_VECTOR   a preempt_mt (3 records free: no wake), then a vector of
+ *   AG_SINGLES  41 post_preempt calls, each queued within AG_BOUND;
+ *   AG_VECTOR   a post_preempt (3 records free: no wake), then a vector of
  *               all 4 records;
- *   AG_CANCEL   the singles, then a cancel_mt of the other member;
- *   AG_COLLECT  one recharge_mt (3 records free: no wake), then the op
+ *   AG_CANCEL   the singles, then a post_cancel of the other member;
+ *   AG_COLLECT  one post_recharge (3 records free: no wake), then the op
  *               completes: on a FENCE op nothing but the drain before
  *               collect applies it, and collect must see it;
  *   AG_SLOTS    the loop's XTC_RES_CHAN_SLOTS capped one above its use,
- *               a preempt_mt (no wake) takes that slot, and a second one,
+ *               a post_preempt (no wake) takes that slot, and a second one,
  *               whose ring push the cap refuses, must get through: its
  *               refusal wakes the driver, whose drain frees the slot. */
 enum { AG_SINGLES, AG_VECTOR, AG_CANCEL, AG_COLLECT, AG_SLOTS };
@@ -3163,7 +3165,7 @@ ag_retry(int (*fn)(void), const char *what)
 static int
 ag_preempt1(void)
 {
-	return xtc_batch_preempt_mt(g_ag.g, g_ag.h[1]);
+	return xtc_batch_post_preempt(g_ag.g, g_ag.h[1]);
 }
 
 static int
@@ -3174,13 +3176,13 @@ ag_vector(void)
 	for (i = 0; i < 4; ++i)
 		v[i] = (xtc_batch_change_t) { XTC_BATCH_CHANGE_PREEMPT,
 			g_ag.h[1], 0 };
-	return xtc_batch_change_mt(g_ag.g, v, 4);
+	return xtc_batch_post_change(g_ag.g, v, 4);
 }
 
 static int
 ag_cancel0(void)
 {
-	return xtc_batch_cancel_mt(g_ag.g, g_ag.h[0]);
+	return xtc_batch_post_cancel(g_ag.g, g_ag.h[0]);
 }
 
 /* T: wait for the op, let the driver park in its await, make the calls,
@@ -3201,19 +3203,19 @@ ag_thread(void *arg)
 		ag_retry(ag_vector, "a 4-change vector");
 		break;
 	case AG_COLLECT:
-		assert(xtc_batch_recharge_mt(g_ag.g, g_ag.h[0], 3) == XTC_OK);
+		assert(xtc_batch_post_recharge(g_ag.g, g_ag.h[0], 3) == XTC_OK);
 		usleep(50000);
 		break;
 	case AG_SLOTS:
 		/* ag_submit capped the slots, on the driver's thread. */
 		assert(ag_preempt1() == XTC_OK);
-		ag_retry(ag_preempt1, "a preempt_mt refused a channel slot");
+		ag_retry(ag_preempt1, "a post_preempt refused a channel slot");
 		break;
 	default:
 		for (i = 0; i < 41; ++i)
-			ag_retry(ag_preempt1, "a preempt_mt");
+			ag_retry(ag_preempt1, "a post_preempt");
 		if (g_ag.mode == AG_CANCEL)
-			ag_retry(ag_cancel0, "a cancel_mt");
+			ag_retry(ag_cancel0, "a post_cancel");
 		break;
 	}
 #if defined(__linux__) && defined(XTC_HAVE_ACCEL)
@@ -3239,7 +3241,7 @@ static void
 cm_again(int fence, int mode)
 {
 	static const char *names[] = { "41 single changes",
-		"a full vector after a no-wake change", "then a cancel_mt",
+		"a full vector after a no-wake change", "then a post_cancel",
 		"collect sees a no-wake change",
 		"a push refused a channel slot" };
 	xtc_batch_async_opts_t o = { .size = sizeof(o),
@@ -3317,7 +3319,7 @@ db_take(const char *name, void *user)
 	g_db.since++;
 	/* A never-issued handle: the driver discards the change. */
 	if (g_db.pushes < DB_PUSHES &&
-	    xtc_batch_preempt_mt(g_db.g, 1000000) == XTC_OK)
+	    xtc_batch_post_preempt(g_db.g, 1000000) == XTC_OK)
 		g_db.pushes++;
 }
 
@@ -3388,7 +3390,7 @@ cm_drain_bound(void)
 		assert(xtc_batch_submit(g_db.g, &left[i], 1, &h) == XTC_OK);
 	/* The first record; the callback keeps one on the ring from then
 	 * on. */
-	assert(xtc_batch_preempt_mt(g_db.g, 1000000) == XTC_OK);
+	assert(xtc_batch_post_preempt(g_db.g, 1000000) == XTC_OK);
 	assert(
 	    xtc_inject_attach("batch.mt.drain.take", db_take, NULL) == XTC_OK);
 	assert(xtc_proc_spawn(xtc_exec_loop(exec, 0), db_closer, NULL, NULL,
@@ -3411,7 +3413,7 @@ cm_drain_bound(void)
 
 /* (k) A change wakes the driver out of a FENCE wait only.  A collect
  * callback parks in xtc_proc_wait_fd on a pipe nobody writes, as an
- * application callback may, while a plain thread pushes recharge_mt
+ * application callback may, while a plain thread pushes post_recharge
  * every few milliseconds.  No op is outstanding during collect, so each
  * change wakes the driver's loop, but none may end the callback's own
  * wait: every wait must last until its timeout. */
@@ -3462,7 +3464,7 @@ cq_thread(void *arg)
 	while (!xtc_atomic_load_i32(&g_cq.in_collect, xtc_mo_acquire))
 		usleep(1000);
 	for (i = 0; i < CQ_CHANGES; ++i) {
-		assert(xtc_batch_recharge_mt(g_cq.g, g_cq.h, 1 + (i & 1)) ==
+		assert(xtc_batch_post_recharge(g_cq.g, g_cq.h, 1 + (i & 1)) ==
 		    XTC_OK);
 		(void)nanosleep(&pace, NULL);
 	}
@@ -3675,9 +3677,10 @@ placement_router(void)
 		assert(xtc_batch_route(r, key) == b); /* stable */
 	}
 	/* Destroy the router: frees ONLY the router. The groups must still be
-	 * usable afterward -- submit one request to each via submit_mt-free
-	 * owner path is not available pre-run here, so prove usability by
-	 * submitting through the live executor below instead. */
+	 * usable afterward -- submit one request to each via an
+	 * xtc_batch_post-free owner path is not available pre-run here, so
+	 * prove usability by submitting through the live executor below
+	 * instead. */
 	xtc_batch_router_destroy(r);
 	r = NULL;
 	/* Groups still usable: submit one request to each (owner-loop submit
@@ -4092,7 +4095,7 @@ async_future_kill(void)
 }
 
 /* MAJOR 6: cancel_hint fires when the cancel lands on an in-flight member
- * (op still running), for owner cancel and for cancel_mt from a plain
+ * (op still running), for owner cancel and for post_cancel from a plain
  * thread. Op finishes at 300 ms; the cancel lands at ~20 ms. */
 static void
 oc_peer_owner_cancel(void *arg)
@@ -4112,7 +4115,7 @@ oc_mt_canceller(void *arg)
 	while (xtc_atomic_load_i32(&c->submits, xtc_mo_seq_cst) == 0)
 		usleep(1000);
 	usleep(20000);
-	assert(xtc_batch_cancel_mt(c->batch, 1) == XTC_OK);
+	assert(xtc_batch_post_cancel(c->batch, 1) == XTC_OK);
 	return NULL;
 }
 
@@ -4123,7 +4126,7 @@ async_hint_on_landing(void)
 	pthread_t t;
 	int kind;
 	for (kind = 0; kind < 2; ++kind) {
-		oc_setup(c, kind ? "hint (FENCE, cancel_mt)" :
+		oc_setup(c, kind ? "hint (FENCE, post_cancel)" :
 		                   "hint (FUTURE, owner cancel)",
 		    kind ? XTC_BATCH_EXEC_FENCE : XTC_BATCH_EXEC_FUTURE, 0);
 #if !defined(HAVE_FENCE_EVENTFD) || !defined(XTC_HAVE_ACCEL)
@@ -4702,19 +4705,19 @@ main(int argc, char **argv)
 	(void)argv;
 	assert(xtc_batch_create(NULL, NULL, NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_submit(NULL, NULL, 0, NULL) == XTC_E_NOSYS);
-	assert(xtc_batch_submit_mt(NULL, NULL, 0, NULL) == XTC_E_NOSYS);
+	assert(xtc_batch_post(NULL, NULL, 0, NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_cancel(NULL, 0) == XTC_E_NOSYS);
-	assert(xtc_batch_cancel_mt(NULL, 0) == XTC_E_NOSYS);
+	assert(xtc_batch_post_cancel(NULL, 0) == XTC_E_NOSYS);
 	assert(xtc_batch_resume(NULL, 0) == XTC_E_NOSYS);
-	assert(xtc_batch_resume_mt(NULL, 0) == XTC_E_NOSYS);
+	assert(xtc_batch_post_resume(NULL, 0) == XTC_E_NOSYS);
 	assert(xtc_batch_shutdown(NULL, XTC_BATCH_CANCEL) == XTC_E_NOSYS);
 	assert(xtc_batch_destroy(NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_get_stats(NULL, NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_recharge(NULL, 1, 1) == XTC_E_NOSYS);
 	assert(xtc_batch_preempt(NULL, 1) == XTC_E_NOSYS);
-	assert(xtc_batch_change_mt(NULL, NULL, 0) == XTC_E_NOSYS);
-	assert(xtc_batch_recharge_mt(NULL, 1, 1) == XTC_E_NOSYS);
-	assert(xtc_batch_preempt_mt(NULL, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_change(NULL, NULL, 0) == XTC_E_NOSYS);
+	assert(xtc_batch_post_recharge(NULL, 1, 1) == XTC_E_NOSYS);
+	assert(xtc_batch_post_preempt(NULL, 1) == XTC_E_NOSYS);
 	{
 		int idx = -42;
 		xtc_accel_dev_t dev;

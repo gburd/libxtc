@@ -48,12 +48,12 @@ library leaves it to a knob.
 ## Admitting it to a budget: batch.c
 
 Two device groups of 8 units on their own loops; a front-end loop hands
-requests in across loops (`xtc_batch_submit_mt`) to the group a router
+requests in across loops (`xtc_batch_post`) to the group a router
 picks by key.  A charge that outgrows the budget preempts the youngest
 member, which starts over: the oldest requests keep running, as in
 vLLM.  The front end changes running requests from its own loop (an
-all-or-nothing `xtc_batch_change_mt`, `_preempt_mt`, `_recharge_mt`,
-`_cancel_mt`, `_resume_mt`), and each loop runs an `xtc_sched` policy
+all-or-nothing `xtc_batch_post_change`, `_post_preempt`, `_post_recharge`,
+`_post_cancel`, `_post_resume`), and each loop runs an `xtc_sched` policy
 that prefers ready batch lanes.  It needs `--enable-sched-policy`.
 
 ## Testing it: dst.c

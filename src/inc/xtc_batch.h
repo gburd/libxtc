@@ -78,10 +78,11 @@ typedef struct xtc_batch_async_opts {
 	uint32_t size, version;
 	uint32_t capacity, max_active;
 	uint64_t resource_capacity;
-	/* Cross-loop admission (submit_mt/cancel_mt/resume_mt). 0 disables mt
-	 * submission for this group (submit_mt returns XTC_E_NOSYS). When set,
-	 * it bounds BOTH the pending hand-in ring and its preallocated record
-	 * pool; distinct from `capacity` (admitted live requests). */
+	/* Cross-loop admission (xtc_batch_post, _post_cancel, _post_resume).
+	 * 0 disables mt submission for this group (xtc_batch_post returns
+	 * XTC_E_NOSYS). When set, it bounds BOTH the pending hand-in ring and
+	 * its preallocated record pool; distinct from `capacity` (admitted
+	 * live requests). */
 	uint32_t mt_queue_cap;
 	int64_t exec_timeout_ns; /* 0 = none; FENCE/FUTURE wait only */
 	xtc_exec_class_t sched_class;
@@ -96,7 +97,7 @@ typedef struct xtc_batch_async_opts {
 	void *user;
 	/* 2.4 (a 2.3-sized struct, ending at user, is still accepted and
 	 * leaves it NULL).  Optional: runs on the driver, at an iteration
-	 * boundary, once for each xtc_batch_change_mt recharge that could
+	 * boundary, once for each xtc_batch_post_change recharge that could
 	 * not grow the member (no free units): handle, request, the charge
 	 * asked for, the charge the member keeps, user.  NULL makes every
 	 * recharge change return XTC_E_NOSYS.  See xtc_batch(3)
@@ -104,7 +105,7 @@ typedef struct xtc_batch_async_opts {
 	void (*charge_refused)(uint64_t, void *, uint64_t, uint64_t, void *);
 } xtc_batch_async_opts_t;
 
-/* 2.4: one change for xtc_batch_change_mt. */
+/* 2.4: one change for xtc_batch_post_change. */
 typedef enum xtc_batch_change_op {
 	XTC_BATCH_CHANGE_RECHARGE, /* set the member's charge to `charge` */
 	XTC_BATCH_CHANGE_PREEMPT   /* take the member back (charge unused) */
@@ -118,9 +119,9 @@ typedef struct xtc_batch_async_stats {
 	uint32_t size, version;
 	uint64_t offloads, offload_timeouts, offload_errors;
 	/* mt_queued: hand-ins pushed through the admission ring over the
-	 * group's life (monotonic; one change_mt vector counts once).
-	 * mt_rejections: submit_mt/cancel_mt/resume_mt/change_mt rejected
-	 * because the ring or record pool was full, or submit_mt refused
+	 * group's life (monotonic; one post_change vector counts once).
+	 * mt_rejections: xtc_batch_post and the other post calls rejected
+	 * because the ring or record pool was full, or xtc_batch_post refused
 	 * because the group was closed. */
 	uint64_t mt_queued, mt_rejections;
 	/* 2.2 (a caller's 2.1-sized struct is still accepted and gets the
@@ -193,7 +194,7 @@ XTC_API int xtc_batch_recharge(xtc_batch_t *b, uint64_t handle,
     uint64_t charge);
 XTC_API int xtc_batch_preempt(xtc_batch_t *b, uint64_t handle);
 /* Async-offload group. Same lifecycle as xtc_batch_create; the step is the
- * submit/collect pair in opts. submit_mt/placement are NOT part of this.
+ * submit/collect pair in opts. xtc_batch_post/placement are NOT part of this.
  * Disabled builds return NOSYS.
  *
  * @context LOOP
@@ -204,50 +205,52 @@ xtc_batch_create_async(xtc_loop_t *loop, const xtc_batch_async_opts_t *opts,
 XTC_API int xtc_batch_get_async_stats(xtc_batch_t *b,
     xtc_batch_async_stats_t *out);
 /* Cross-loop admission (--enable-sched-policy, mt_queue_cap > 0 in
- * xtc_batch_create_async opts). submit_mt/cancel_mt/resume_mt are callable
- * from ANY loop or a plain OS thread: they touch only a lock-free admission
- * ring + record pool + the group's monotonic handle counter, never the
- * group's slots. The driver (owner loop) drains the ring at each iteration
- * boundary. submit_mt stamps and returns a handle immediately; admission into
- * the active set happens at the next boundary (a hand-in that finds the group
- * full waits, in order, for a slot). Every XTC_OK is followed by exactly one
- * complete callback. A cancel_mt for a handle the caller was given is always
- * applied; one for a completed handle is discarded. Returns XTC_E_NOSYS if
- * mt_queue_cap == 0 (mt not enabled) or the build lacks
- * --enable-sched-policy; XTC_E_AGAIN if the ring/pool is full or the group is
- * closed (no handle issued; retry after a short sleep, there is no blocking
- * variant); XTC_E_RANGE on an impossible charge or handle exhaustion.
- * cancel_mt/resume_mt return XTC_E_INVAL once the driver has finished.
- * See xtc_batch(3).
+ * xtc_batch_create_async opts).  xtc_batch_post and xtc_batch_post_<verb> post
+ * a record for the owner loop: they are callable from ANY loop or a plain OS
+ * thread and touch only a lock-free admission ring + record pool + the group's
+ * monotonic handle counter, never the group's slots.  The driver (owner loop)
+ * drains the ring at each iteration boundary.  xtc_batch_post stamps and
+ * returns a handle immediately; admission into the active set happens at the
+ * next boundary (a hand-in that finds the group full waits, in order, for a
+ * slot).  Every XTC_OK is followed by exactly one complete callback.  A
+ * post_cancel for a handle the caller was given is always applied; one for a
+ * completed handle is discarded.  Returns XTC_E_NOSYS if mt_queue_cap == 0 (mt
+ * not enabled) or the build lacks --enable-sched-policy; XTC_E_AGAIN if the
+ * ring/pool is full or the group is closed (no handle issued; retry after a
+ * short sleep, there is no blocking variant); XTC_E_RANGE on an impossible
+ * charge or handle exhaustion.  post_cancel/post_resume return XTC_E_INVAL
+ * once the driver has finished.  These were xtc_batch_submit_mt, _cancel_mt
+ * and _resume_mt through 2.8.  See xtc_batch(3).
  *
  * @context ANY
  */
-XTC_API int xtc_batch_submit_mt(xtc_batch_t *b, void *request, uint64_t charge,
+XTC_API int xtc_batch_post(xtc_batch_t *b, void *request, uint64_t charge,
     uint64_t *out);
-XTC_API int xtc_batch_cancel_mt(xtc_batch_t *b, uint64_t handle);
-XTC_API int xtc_batch_resume_mt(xtc_batch_t *b, uint64_t handle);
+XTC_API int xtc_batch_post_cancel(xtc_batch_t *b, uint64_t handle);
+XTC_API int xtc_batch_post_resume(xtc_batch_t *b, uint64_t handle);
 /* 2.4.  xtc_batch_recharge and xtc_batch_preempt from any loop or a plain
- * thread, on an mt-enabled async group.  change_mt queues n changes as ONE
+ * thread, on an mt-enabled async group.  post_change queues n changes as ONE
  * record on the cross-loop ring: all are accepted or none (XTC_E_AGAIN,
  * the control records are taken; XTC_E_RANGE, n > mt_queue_cap), and the
  * driver applies them together, in vector order, at its next drain, in
- * ring order with every other _mt call.  So "preempt V, recharge A" in
+ * ring order with every other post call.  So "preempt V, recharge A" in
  * one vector grows A into V's units.  A preempt of an admitted member
  * releases its units at once, also while its op runs (the member then
  * waits again after its collect, unless the collect ends it).  A recharge
  * that does not fit leaves the charge as it was and is reported to the
  * charge_refused callback; recharge changes need that callback
  * (XTC_E_NOSYS without).  A change for a member that has ended, or whose
- * cancel has landed, is discarded.  recharge_mt and preempt_mt are
- * change_mt with one change.  See xtc_batch(3).
+ * cancel has landed, is discarded.  post_recharge and post_preempt are
+ * post_change with one change.  These were xtc_batch_change_mt,
+ * _recharge_mt and _preempt_mt through 2.8.  See xtc_batch(3).
  *
  * @context ANY
  */
 XTC_API int
-xtc_batch_change_mt(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n);
-XTC_API int xtc_batch_recharge_mt(xtc_batch_t *b, uint64_t handle,
+xtc_batch_post_change(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n);
+XTC_API int xtc_batch_post_recharge(xtc_batch_t *b, uint64_t handle,
     uint64_t charge);
-XTC_API int xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle);
+XTC_API int xtc_batch_post_preempt(xtc_batch_t *b, uint64_t handle);
 
 /* ----- Placement helpers (--enable-sched-policy) -----------------------
  * Advisory glue, NOT a scheduler: there is no automatic migration of a
@@ -274,16 +277,15 @@ XTC_API int xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle);
 XTC_API int xtc_batch_loop_for_device(xtc_exec_t *exec,
     const xtc_accel_dev_t *dev, int *out_loop_idx);
 
-/* Keyed-shard router: N groups + a modulo, nothing more. The caller
- * creates one group per shard loop (xtc_batch_create[_async] per loop,
- * typically placed with xtc_batch_loop_for_device); the router is pure
- * glue over those N independent groups and adds NO cross-group runtime
- * coupling. It does not submit -- the caller does
- * xtc_batch_submit[_mt](xtc_batch_route(r, key), ...). _create BORROWS
- * the groups array by copy (does not own the groups); _destroy frees
- * ONLY the router, never the groups (caller owns their lifetime).
- * _route returns groups[key % n] (stable key -> shard). _create returns
- * XTC_E_INVAL on NULL/n<=0, XTC_E_NOMEM on allocation failure,
+/* Keyed-shard router: N groups + a modulo, nothing more. The caller creates
+ * one group per shard loop (xtc_batch_create[_async] per loop, typically
+ * placed with xtc_batch_loop_for_device); the router is pure glue over those N
+ * independent groups and adds NO cross-group runtime coupling. It does not
+ * submit -- the caller passes xtc_batch_route(r, key) to xtc_batch_submit or
+ * xtc_batch_post. _create BORROWS the groups array by copy (does not own the
+ * groups); _destroy frees ONLY the router, never the groups (caller owns their
+ * lifetime).  _route returns groups[key % n] (stable key -> shard). _create
+ * returns XTC_E_INVAL on NULL/n<=0, XTC_E_NOMEM on allocation failure,
  * XTC_E_NOSYS in disabled builds. */
 typedef struct xtc_batch_router xtc_batch_router_t;
 /* @context ANY */
@@ -300,6 +302,27 @@ XTC_API xtc_batch_t *xtc_batch_route(xtc_batch_router_t *r, uint64_t key);
  */
 XTC_DEPRECATED("use xtc_batch_shutdown")
 XTC_API int xtc_batch_close(xtc_batch_t *b, enum xtc_batch_close_mode mode);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_batch_post")
+XTC_API int xtc_batch_submit_mt(xtc_batch_t *b, void *request,
+    uint64_t charge, uint64_t *out);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_batch_post_cancel")
+XTC_API int xtc_batch_cancel_mt(xtc_batch_t *b, uint64_t handle);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_batch_post_resume")
+XTC_API int xtc_batch_resume_mt(xtc_batch_t *b, uint64_t handle);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_batch_post_change")
+XTC_API int xtc_batch_change_mt(xtc_batch_t *b, const xtc_batch_change_t *v,
+    size_t n);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_batch_post_recharge")
+XTC_API int xtc_batch_recharge_mt(xtc_batch_t *b, uint64_t handle,
+    uint64_t charge);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_batch_post_preempt")
+XTC_API int xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle);
 
 #ifdef __cplusplus
 }

@@ -446,7 +446,7 @@
 #define XTC_DST_BUG_BATCH_RECHARGE_OVER 71
 
 /*
- * 120 BATCH_MT_ORDER: the batch driver applies an xtc_batch_change_mt
+ * 120 BATCH_MT_ORDER: the batch driver applies an xtc_batch_post_change
  * vector that starts with a preempt out of order: its recharges first,
  * the preempt after the rest of the drain, so the growth the preempt was
  * to make room for is refused and the group's units no longer match what
@@ -456,7 +456,7 @@
 #define XTC_DST_BUG_BATCH_MT_ORDER 120
 
 /*
- * 121 BATCH_MT_PREEMPT_DONE: a pending xtc_batch_preempt_mt of an
+ * 121 BATCH_MT_PREEMPT_DONE: a pending xtc_batch_post_preempt of an
  * in-flight member overrides its collect's DONE, so a finished member
  * waits again and runs once more (test_sim_batch: "a member ran after it
  * was done", seed 5).
@@ -464,7 +464,7 @@
 #define XTC_DST_BUG_BATCH_MT_PREEMPT_DONE 121
 
 /*
- * 122 BATCH_MT_PREEMPT_REREL: a member whose units xtc_batch_preempt_mt
+ * 122 BATCH_MT_PREEMPT_REREL: a member whose units xtc_batch_post_preempt
  * released while its op ran releases them again when it ends, so the
  * group's reservation drifts below the units its members hold
  * (test_sim_batch: "the group's reservation differs from the model",
@@ -473,21 +473,21 @@
 #define XTC_DST_BUG_BATCH_MT_PREEMPT_REREL 122
 
 /*
- * 123 BATCH_MT_NOWAKE: xtc_batch_change_mt never wakes the driver (the
+ * 123 BATCH_MT_NOWAKE: xtc_batch_post_change never wakes the driver (the
  * wake it skips while an offload is outstanding is skipped always), so a
  * recharge that would let a waiting member in is never applied while the
- * group is idle (test_sim_batch: "a recharge_mt of a waiting member was
+ * group is idle (test_sim_batch: "a post_recharge of a waiting member was
  * never applied").
  */
 #define XTC_DST_BUG_BATCH_MT_NOWAKE 123
 
 /*
- * 124 BATCH_MT_AGAIN_NOWAKE: an xtc_batch_change_mt that finds too few
+ * 124 BATCH_MT_AGAIN_NOWAKE: an xtc_batch_post_change that finds too few
  * free control records returns XTC_E_AGAIN without waking the driver, so
  * the records earlier changes left on the ring (pushed with no wake while
  * an op runs) stay out until the op ends, and a planner that retries on
  * the thread that completes the op waits on itself (test_sim_batch: "a
- * change_mt stayed refused while the op ran").
+ * post_change stayed refused while the op ran").
  */
 #define XTC_DST_BUG_BATCH_MT_AGAIN_NOWAKE 124
 
@@ -495,8 +495,8 @@
  * 125 BATCH_MT_FENCE_NOWAKE: the wake a cross-loop change or cancel gives
  * the driver misses a FENCE await (no xtc_proc_wake), so once a planner
  * has used up the control records during a FENCE op every later change
- * and cancel_mt gets XTC_E_AGAIN until the fence signals
- * (test_sim_batch: "a change_mt stayed refused while the op ran").
+ * and post_cancel gets XTC_E_AGAIN until the fence signals
+ * (test_sim_batch: "a post_change stayed refused while the op ran").
  */
 #define XTC_DST_BUG_BATCH_MT_FENCE_NOWAKE 125
 

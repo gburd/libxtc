@@ -3,15 +3,17 @@
 .TH XTC_BATCH 3 "2026" "libxtc" "Library Functions"
 .SH NAME
 xtc_batch_create, xtc_batch_create_async, xtc_batch_submit,
-xtc_batch_submit_mt, xtc_batch_cancel, xtc_batch_cancel_mt,
-xtc_batch_resume, xtc_batch_resume_mt,
+xtc_batch_post, xtc_batch_cancel, xtc_batch_post_cancel,
+xtc_batch_resume, xtc_batch_post_resume,
 xtc_batch_shutdown, xtc_batch_destroy, xtc_batch_get_stats,
 xtc_batch_get_async_stats,
 xtc_batch_recharge, xtc_batch_preempt,
-xtc_batch_change_mt, xtc_batch_recharge_mt, xtc_batch_preempt_mt,
+xtc_batch_post_change, xtc_batch_post_recharge, xtc_batch_post_preempt,
 xtc_batch_loop_for_device, xtc_batch_router_create,
 xtc_batch_router_destroy, xtc_batch_route,
-xtc_batch_close \- bounded continuous batching
+xtc_batch_close, xtc_batch_submit_mt, xtc_batch_cancel_mt,
+xtc_batch_resume_mt, xtc_batch_change_mt, xtc_batch_recharge_mt,
+xtc_batch_preempt_mt \- bounded continuous batching
 .SH SYNOPSIS
 .nf
 #include <xtc_batch.h>
@@ -22,12 +24,12 @@ int xtc_batch_create_async(xtc_loop_t *loop,
                     const xtc_batch_async_opts_t *opts, xtc_batch_t **out);
 int xtc_batch_submit(xtc_batch_t *group, void *request, uint64_t charge,
                     uint64_t *out_handle);
-int xtc_batch_submit_mt(xtc_batch_t *group, void *request, uint64_t charge,
+int xtc_batch_post(xtc_batch_t *group, void *request, uint64_t charge,
                     uint64_t *out_handle);
 int xtc_batch_cancel(xtc_batch_t *group, uint64_t handle);
-int xtc_batch_cancel_mt(xtc_batch_t *group, uint64_t handle);
+int xtc_batch_post_cancel(xtc_batch_t *group, uint64_t handle);
 int xtc_batch_resume(xtc_batch_t *group, uint64_t handle);
-int xtc_batch_resume_mt(xtc_batch_t *group, uint64_t handle);
+int xtc_batch_post_resume(xtc_batch_t *group, uint64_t handle);
 int xtc_batch_shutdown(xtc_batch_t *group, enum xtc_batch_close_mode mode);
 int xtc_batch_destroy(xtc_batch_t *group);
 int xtc_batch_get_stats(xtc_batch_t *group, xtc_batch_stats_t *out);
@@ -36,11 +38,11 @@ int xtc_batch_get_async_stats(xtc_batch_t *group,
 int xtc_batch_recharge(xtc_batch_t *group, uint64_t handle,
                     uint64_t charge);
 int xtc_batch_preempt(xtc_batch_t *group, uint64_t handle);
-int xtc_batch_change_mt(xtc_batch_t *group,
+int xtc_batch_post_change(xtc_batch_t *group,
                     const xtc_batch_change_t *changes, size_t n);
-int xtc_batch_recharge_mt(xtc_batch_t *group, uint64_t handle,
+int xtc_batch_post_recharge(xtc_batch_t *group, uint64_t handle,
                     uint64_t charge);
-int xtc_batch_preempt_mt(xtc_batch_t *group, uint64_t handle);
+int xtc_batch_post_preempt(xtc_batch_t *group, uint64_t handle);
 int xtc_batch_loop_for_device(xtc_exec_t *exec,
                     const xtc_accel_dev_t *dev, int *out_loop_idx);
 int xtc_batch_router_create(xtc_batch_t **groups, int n,
@@ -130,7 +132,7 @@ notification. Duplicate cancellation before notification is harmless.
 An owner-loop
 .B xtc_batch_cancel
 also accepts a live handle from
-.B xtc_batch_submit_mt
+.B xtc_batch_post
 that has not been admitted yet (still on the ring, or held for a slot): the
 request is cancelled and never runs. If an earlier hand-in on the ring is
 still being written by its producer, the call returns XTC_E_AGAIN; retry.
@@ -367,7 +369,7 @@ release that sequence's resources.
 libxtc owns no model state; the abstraction stops at the completion token.
 .PP
 CANCELLATION AT A BOUNDARY.
-A cancel (xtc_batch_cancel, xtc_batch_cancel_mt, or close(XTC_BATCH_CANCEL))
+A cancel (xtc_batch_cancel, xtc_batch_post_cancel, or close(XTC_BATCH_CANCEL))
 on a member whose operation is outstanding is ACCEPTED, not refused: it
 records the cancellation and does not interrupt the operation mid-flight.
 If cancel_hint is set it fires on the driver as soon as the driver observes
@@ -412,12 +414,13 @@ wait for new work. Both use the monotonic clock, which the simulator
 virtualizes, and saturate at UINT64_MAX. "How full did the GPU stay" is
 busy_ns over the wall time of the measurement.
 .SH CROSS-LOOP ADMISSION
-.B xtc_batch_submit_mt,
-.B xtc_batch_cancel_mt,
+.B xtc_batch_post,
+.B xtc_batch_post_cancel,
 and
-.B xtc_batch_resume_mt
+.B xtc_batch_post_resume
 are callable from ANY loop or a plain OS thread, unlike the owner-loop-only
-xtc_batch_submit/cancel/resume. They are enabled by setting mt_queue_cap > 0
+xtc_batch_submit/cancel/resume: each posts a record that the owner loop
+applies at its next drain. They are enabled by setting mt_queue_cap > 0
 in
 .B xtc_batch_async_opts_t;
 a group created with mt_queue_cap == 0 (or a synchronous group created with
@@ -427,19 +430,19 @@ async step: an mt-enabled async group with a plain SYNC step works the same.
 .PP
 mt_queue_cap bounds a lock-free MPSC admission ring and two preallocated pools
 of admission records (mt_queue_cap SUBMIT records and mt_queue_cap control
-records for cancel_mt/resume_mt), all charged through the loop's resource
+records for post_cancel/post_resume), all charged through the loop's resource
 accountant at create. The three mt calls allocate nothing: they claim a record
 from their pool, stamp a handle, and push onto the ring; a full ring or
 exhausted pool returns XTC_E_AGAIN and counts mt_rejections. mt_queue_cap
 (pending hand-ins) is distinct from capacity (admitted live requests). A
 hand-in that waits for a slot keeps its SUBMIT record, so mt_queue_cap also
 bounds hand-ins accepted but not yet admitted. Held hand-ins never take a
-control record: a cancel_mt or resume_mt is refused only while mt_queue_cap
+control record: a post_cancel or post_resume is refused only while mt_queue_cap
 other controls are themselves still undrained, so a group whose slots are
 all BLOCKED behind held hand-ins can always be resumed or cancelled from
 another loop.
 .PP
-There is no blocking submit_mt. On XTC_E_AGAIN the caller retries after a
+There is no blocking xtc_batch_post. On XTC_E_AGAIN the caller retries after a
 short sleep (tens of microseconds, growing): a fiber calls xtc_proc_sleep,
 a plain thread nanosleep. The ring empties at the driver's next iteration
 boundary, and records return to the pool as hand-ins are admitted. Neither
@@ -447,7 +450,7 @@ xtc_yield nor sched_yield is a back-off where nothing else is waiting to
 run, since both return at once there (see BACKING OFF below).
 .PP
 HANDLE RETURNED IMMEDIATELY, ADMISSION AT A BOUNDARY.
-.B xtc_batch_submit_mt
+.B xtc_batch_post
 stamps a group-global monotonic handle and returns it at once, so the caller
 has a usable handle before the request is admitted. The driver drains the ring
 at its next iteration boundary and only then creates the waiting slot and
@@ -456,14 +459,14 @@ that passes the ring but finds every slot taken is held, in arrival order,
 and takes the next freed slot before any later submission; it is never
 rejected after the handle is issued, and an owner-loop xtc_batch_submit
 returns XTC_E_AGAIN while any hand-in is held (FCFS). Every XTC_OK from
-xtc_batch_submit_mt is followed by exactly one complete callback. Handles from
+xtc_batch_post is followed by exactly one complete callback. Handles from
 the owner-loop and mt paths share one monotonic space and are never reused;
 concurrent exhaustion never wraps.
 .PP
 A CANCEL IS NEVER LOST.
-xtc_batch_submit_mt returns the handle only after its record is on the ring,
-and the ring is drained in the order slots were reserved, so a cancel_mt or
-resume_mt for that handle -- from any producer that was given it -- is always
+xtc_batch_post returns the handle only after its record is on the ring,
+and the ring is drained in the order slots were reserved, so a post_cancel or
+post_resume for that handle -- from any producer that was given it -- is always
 drained after the submit. It is applied to the request wherever it is: held,
 waiting (it never runs), active or in flight. A cancel or resume for a handle
 that has already completed (the client-disconnect race) is discarded; nothing
@@ -478,10 +481,10 @@ xtc_promise_set; the submitter awaits that future on its own loop. The request
 pointer is the consumer's per-sequence handle and carries whatever outbound
 state (device-output location, KV-cache slot id) the application needs.
 .SH CROSS-LOOP CHARGE CHANGES
-.B xtc_batch_change_mt,
-.B xtc_batch_recharge_mt,
+.B xtc_batch_post_change,
+.B xtc_batch_post_recharge,
 and
-.B xtc_batch_preempt_mt
+.B xtc_batch_post_preempt
 (2.4) are
 .B xtc_batch_recharge
 and
@@ -490,7 +493,7 @@ for a caller on another loop or a plain OS thread, such as a device thread
 that plans each step while the previous one runs. They need an async group
 with mt_queue_cap > 0 (else XTC_E_NOSYS), and they go through the same
 admission ring as
-.BR xtc_batch_submit_mt ,
+.BR xtc_batch_post ,
 so they are applied by the driver at its next drain, in ring order with
 every other cross-loop call. The driver drains at each iteration boundary,
 after each wake of an offload wait, and just before each collect, so a
@@ -501,7 +504,7 @@ LATENCY. On an idle group (no operation outstanding) every change wakes
 the driver, so it applies at once. While an operation runs, a change wakes
 nobody until half the control records are out: it is applied at the drain
 before that operation's collect, or earlier if something else wakes the
-driver (another change, a cancel_mt, a FUTURE completing). So a change
+driver (another change, a post_cancel, a FUTURE completing). So a change
 waits at most until the running operation completes, which is bounded by
 the operation itself or, for FUTURE and FENCE, by exec_timeout_ns. A
 BLOCKING wait is never woken, so during a BLOCKING operation every change
@@ -517,16 +520,16 @@ typedef struct xtc_batch_change {
 } xtc_batch_change_t;
 .fi
 .PP
-.B xtc_batch_change_mt
+.B xtc_batch_post_change
 queues n changes as one record, so all are accepted or none, and the driver
 applies them together and in vector order. That is how the owner form's
 "preempt, then recharge into the freed units" is written from another
 thread: put the preempt first and the growth after it, in one vector. The
 vector takes n of the group's mt_queue_cap control records until the next
 drain (n above mt_queue_cap is XTC_E_RANGE).
-.B xtc_batch_recharge_mt
+.B xtc_batch_post_recharge
 and
-.B xtc_batch_preempt_mt
+.B xtc_batch_post_preempt
 are the one-change forms. All three cost one ring push, whatever n is,
 plus one wake of the driver when it is idle or when half the control
 records are out; while an operation runs and records are free there is no
@@ -546,7 +549,7 @@ refused call wakes the driver, also out of a FUTURE or a FENCE wait, and
 the driver's drain returns the records, so a retry gets through while the
 operation still runs. A BLOCKING wait cannot be woken: it parks until the
 closure returns and drains nothing before that, so during a BLOCKING
-operation an XTC_E_AGAIN lasts until the closure returns, and a cancel_mt
+operation an XTC_E_AGAIN lasts until the closure returns, and a post_cancel
 can be refused (XTC_E_AGAIN) until then too, once cross-loop calls have
 taken every control record. That cannot deadlock by itself: a pool thread
 runs the closure, not the refused caller, and once the closure returns
@@ -616,7 +619,7 @@ Preemptions count in the statistics.
 .IP \(bu 3
 A change for a handle that has already ended, whose complete callback ran
 or is running, or for one never issued, is discarded with no callback. A
-change for a member whose cancel has landed (cancel_mt, an owner cancel,
+change for a member whose cancel has landed (post_cancel, an owner cancel,
 or a cancel close) is discarded too: the cancel wins, the member ends
 XTC_E_ABORTED, and its units are released once, whatever order the
 cancel and the change took on the ring.
@@ -642,7 +645,7 @@ if (pool_free(pool) == 0) {
 }
 v[n++] = (xtc_batch_change_t){ XTC_BATCH_CHANGE_RECHARGE, a->h,
                                a->blocks + 1 };
-while ((rc = xtc_batch_change_mt(g, v, n)) == XTC_E_AGAIN)
+while ((rc = xtc_batch_post_change(g, v, n)) == XTC_E_AGAIN)
 	nanosleep(&(struct timespec){ 0, 20000 }, NULL); /* back off */
 if (rc == XTC_OK) {
 	if (n == 2)
@@ -671,7 +674,7 @@ admission, preempt and recharge work unchanged.
 Never preempt the pin, with
 .B xtc_batch_preempt
 or a preempt in
-.BR xtc_batch_change_mt .
+.BR xtc_batch_post_change .
 A preempt releases the pin's whole charge although the shared units are
 still in use, so the group admits new members onto units that are not
 free. The pin then waits again, first in line, and FCFS admission lets no
@@ -701,10 +704,10 @@ xtc_batch_change_t v[2] = {
 	{ XTC_BATCH_CHANGE_PREEMPT, req[j].h, 0 },
 	{ XTC_BATCH_CHANGE_RECHARGE, req[i].h, 5 },
 };
-xtc_batch_change_mt(g, v, 2);
+xtc_batch_post_change(g, v, 2);
 
 /* The cache drops the prefix (no request needs it): */
-xtc_batch_recharge_mt(g, pin_h, 1); /* or cancel the pin */
+xtc_batch_post_recharge(g, pin_h, 1); /* or cancel the pin */
 .fi
 Charging each request 64 blocks would count the prefix sixteen times
 (1024 blocks for 124 held) and admit one request at a time. A prefix
@@ -753,12 +756,12 @@ With cross-loop producers the same order holds and extends to the ring.
 Once
 .B xtc_batch_shutdown
 has returned, every
-.B xtc_batch_submit_mt
-returns XTC_E_AGAIN without issuing a handle. A submit_mt that races close
+.B xtc_batch_post
+returns XTC_E_AGAIN without issuing a handle. An xtc_batch_post that races close
 either gets XTC_E_AGAIN or an XTC_OK handle that completes exactly once:
 XTC_BATCH_DRAIN runs it, XTC_BATCH_CANCEL ends it XTC_E_ABORTED. The driver
-does not finish until every such hand-in has been drained. cancel_mt and
-resume_mt stay accepted while the driver runs (a cancel during a drain still
+does not finish until every such hand-in has been drained. post_cancel and
+post_resume stay accepted while the driver runs (a cancel during a drain still
 matters) and return XTC_E_INVAL once it has finished. Freedom from a
 freed-memory access is not a property the ring enforces across teardown; it
 rests on the caller obligation below. The admission ring and record pool are
@@ -826,7 +829,7 @@ and returns an opaque router.
 .B xtc_batch_route
 returns groups[key % n], a stable key-to-shard mapping; the same key always
 returns the same group. The router does not submit: the caller does
-xtc_batch_submit (or xtc_batch_submit_mt) on the group that
+xtc_batch_submit (or xtc_batch_post) on the group that
 .B xtc_batch_route
 returns. The router adds no cross-group runtime coupling.
 .B xtc_batch_router_destroy
@@ -877,6 +880,36 @@ A rebuild that uses one warns.
 .B xtc_batch_close
 Use
 .BR xtc_batch_shutdown .
+.TP
+.B xtc_batch_submit_mt
+Use
+.BR xtc_batch_post
+(2.9; same arguments).
+.TP
+.B xtc_batch_cancel_mt
+Use
+.BR xtc_batch_post_cancel
+(2.9; same arguments).
+.TP
+.B xtc_batch_resume_mt
+Use
+.BR xtc_batch_post_resume
+(2.9; same arguments).
+.TP
+.B xtc_batch_change_mt
+Use
+.BR xtc_batch_post_change
+(2.9; same arguments).
+.TP
+.B xtc_batch_recharge_mt
+Use
+.BR xtc_batch_post_recharge
+(2.9; same arguments).
+.TP
+.B xtc_batch_preempt_mt
+Use
+.BR xtc_batch_post_preempt
+(2.9; same arguments).
 .\" context:begin (generated by scripts/context_tags.py --man)
 .SH CONTEXT
 Where each function may be called, from the @context tag
@@ -885,7 +918,7 @@ above its declaration (see xtc(7), CONVENTIONS):
 .B ANY
 any thread, on or off a loop; does not wait long.
 .br
-xtc_batch_cancel_mt, xtc_batch_change_mt, xtc_batch_loop_for_device, xtc_batch_preempt_mt, xtc_batch_recharge_mt, xtc_batch_resume_mt, xtc_batch_route, xtc_batch_router_create, xtc_batch_router_destroy, xtc_batch_submit_mt.
+xtc_batch_cancel_mt, xtc_batch_change_mt, xtc_batch_loop_for_device, xtc_batch_post, xtc_batch_post_cancel, xtc_batch_post_change, xtc_batch_post_preempt, xtc_batch_post_recharge, xtc_batch_post_resume, xtc_batch_preempt_mt, xtc_batch_recharge_mt, xtc_batch_resume_mt, xtc_batch_route, xtc_batch_router_create, xtc_batch_router_destroy, xtc_batch_submit_mt.
 .TP
 .B LOOP
 on the loop's own thread (its tasks, coroutines and procs, or the thread that will run it); does not park.

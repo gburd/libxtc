@@ -979,7 +979,7 @@ jobs:
     # this job is clang-only by design.
     #
     # --enable-sched-policy is on so that test_batch's cross-loop charge
-    # changes (xtc_batch_change_mt, 2.4) run here for real: without the
+    # changes (xtc_batch_post_change, 2.4) run here for real: without the
     # policy the group's admission path is XTC_E_NOSYS and the mt ring and
     # the control-record pools, which several threads touch, never see a
     # data-race check.

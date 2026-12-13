@@ -303,20 +303,22 @@ the summary:
   boundary -- `collect` still runs and the member ends ABORTED exactly
   once. `close(CANCEL)` and a kill of the driver end a FENCE or FUTURE
   wait promptly.
-- **Cross-loop / cross-thread admission.** `xtc_batch_submit_mt`,
-  `_cancel_mt` and `_resume_mt` are callable from any loop or a plain OS
-  thread. They touch only a bounded lock-light ring + record pool + the
-  group's monotonic handle counter, never the group's slots; the owner
-  loop drains the ring at each boundary. An `XTC_OK` from `submit_mt`
+- **Cross-loop / cross-thread admission.** `xtc_batch_post`,
+  `_post_cancel` and `_post_resume` (2.9; `xtc_batch_submit_mt`,
+  `_cancel_mt` and `_resume_mt` before) are callable from any loop or a
+  plain OS thread: each posts a record the owner loop applies. They touch
+  only a bounded lock-light ring + record pool + the group's monotonic
+  handle counter, never the group's slots; the owner loop drains the ring
+  at each boundary. An `XTC_OK` from `xtc_batch_post`
   always leads to exactly one completion: a hand-in that finds the group
   full waits (in submission order) for a slot, and a closed group refuses
-  `submit_mt` with `XTC_E_AGAIN` before issuing a handle. A full ring or
+  `xtc_batch_post` with `XTC_E_AGAIN` before issuing a handle. A full ring or
   record pool also returns `XTC_E_AGAIN`; the caller retries after a short
   sleep (there is no blocking variant). A
-  `cancel_mt` from any producer for a handle it was given is always
+  `post_cancel` from any producer for a handle it was given is always
   applied; one for a handle that already completed is discarded.
-  `xtc_batch_change_mt` (with the one-change forms `_recharge_mt` and
-  `_preempt_mt`, 2.4) puts recharges and preempts on the same ring, so a
+  `xtc_batch_post_change` (with the one-change forms `_post_recharge` and
+  `_post_preempt`; 2.4, named `_change_mt` and so on until 2.9) puts recharges and preempts on the same ring, so a
   device thread can plan the next step while the current one runs; the
   driver applies them before the running op's collect.  On `XTC_E_AGAIN`
   back off rather than spin: sleep for tens of microseconds

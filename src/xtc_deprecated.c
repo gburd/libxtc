@@ -598,3 +598,45 @@ xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user)
 	(void)xtc_runtime_tuning_visit(fn, user, &n);
 	return n;
 }
+
+/* Group (2.9, experimental): the cross-loop batch calls are posts,
+ * xtc_batch_<verb>_mt -> xtc_batch_post[_<verb>].  The header is
+ * experimental and could rename outright; the bridges stay one release
+ * because 36_compute shipped with the old names. */
+
+int
+xtc_batch_submit_mt(xtc_batch_t *b, void *request, uint64_t charge,
+    uint64_t *out)
+{
+	return xtc_batch_post(b, request, charge, out);
+}
+
+int
+xtc_batch_cancel_mt(xtc_batch_t *b, uint64_t handle)
+{
+	return xtc_batch_post_cancel(b, handle);
+}
+
+int
+xtc_batch_resume_mt(xtc_batch_t *b, uint64_t handle)
+{
+	return xtc_batch_post_resume(b, handle);
+}
+
+int
+xtc_batch_change_mt(xtc_batch_t *b, const xtc_batch_change_t *v, size_t n)
+{
+	return xtc_batch_post_change(b, v, n);
+}
+
+int
+xtc_batch_recharge_mt(xtc_batch_t *b, uint64_t handle, uint64_t charge)
+{
+	return xtc_batch_post_recharge(b, handle, charge);
+}
+
+int
+xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle)
+{
+	return xtc_batch_post_preempt(b, handle);
+}

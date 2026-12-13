@@ -6,8 +6,8 @@
  *
  * bench/bench_batch_mt.c
  *	The cost of an xtc_batch charge change to its caller: the owner-loop
- *	xtc_batch_recharge, and xtc_batch_recharge_mt and an 8-change
- *	xtc_batch_change_mt from a plain thread, both while an op runs (the
+ *	xtc_batch_recharge, and xtc_batch_post_recharge and an 8-change
+ *	xtc_batch_post_change from a plain thread, both while an op runs (the
  *	no-wake path) and on an idle group (every change wakes the driver).
  *	Needs --enable-sched-policy (xtc_batch is XTC_E_NOSYS without it).
  *	Not a scripts/perf-gate.sh cell: the gate builds without
@@ -97,7 +97,7 @@ brefused(uint64_t hh, void *rq, uint64_t a, uint64_t k, void *u)
 	abort(); /* every growth fits */
 }
 
-/* ns per call of `vec` changes (1: recharge_mt), retrying on AGAIN with a
+/* ns per call of `vec` changes (1: post_recharge), retrying on AGAIN with a
  * short sleep, as xtc_batch(3) BACKING OFF says. */
 static double
 run_mt(int vec)
@@ -112,8 +112,8 @@ run_mt(int vec)
 				h[j], 1 + ((uint64_t)i & 1) };
 		t0 = xtc_clock_mono();
 		while ((rc = vec == 1 ?
-		               xtc_batch_recharge_mt(g, h[0], v[0].charge) :
-		               xtc_batch_change_mt(g, v, (size_t)vec)) ==
+		               xtc_batch_post_recharge(g, h[0], v[0].charge) :
+		               xtc_batch_post_change(g, v, (size_t)vec)) ==
 		    XTC_E_AGAIN)
 			(void)xtc_thrd_sleep_ns(20000);
 		busy += xtc_clock_mono() - t0;
@@ -141,7 +141,7 @@ thread_fn(void *arg)
 	r_idle = run_mt(1);
 	xtc_atomic_store_i32(&idle_done, 1, xtc_mo_release);
 	for (i = 0; i < NMEM; ++i)
-		(void)xtc_batch_resume_mt(g, h[i]);
+		(void)xtc_batch_post_resume(g, h[i]);
 	return NULL;
 }
 

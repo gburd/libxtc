@@ -158,9 +158,9 @@ write_cases() {
 		"120;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: the group's reservation differs from the model" \
 		"121;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: a member ran after it was done" \
 		"122;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: the group's reservation differs from the model" \
-		"123;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: a recharge_mt of a waiting member was never applied" \
-		"124;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ fence .*: a change_mt stayed refused while the op ran" \
-		"125;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ fence .*: a change_mt stayed refused while the op ran" \
+		"123;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ .*: a post_recharge of a waiting member was never applied" \
+		"124;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ fence .*: a post_change stayed refused while the op ran" \
+		"125;test_sim_batch;0;1;FAIL: cbatch seed=[0-9]+ fence .*: a post_change stayed refused while the op ran" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
 		"80;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
@@ -459,18 +459,18 @@ write_cases() {
 #               -> preempt frees the units in the same callback
 # 71 BATCH_RECHARGE_OVER batch.c recharge grows past the free units
 #               -> reserved_units never exceeds resource_capacity
-# 120 BATCH_MT_ORDER batch.c a change_mt vector's preempt applied late
+# 120 BATCH_MT_ORDER batch.c a post_change vector's preempt applied late
 #               -> reserved_units matches the application's charges
-# 121 BATCH_MT_PREEMPT_DONE batch.c a pending preempt_mt overrides DONE
+# 121 BATCH_MT_PREEMPT_DONE batch.c a pending post_preempt overrides DONE
 #               -> a member runs exactly its steps
-# 122 BATCH_MT_PREEMPT_REREL batch.c preempt_mt units released twice
+# 122 BATCH_MT_PREEMPT_REREL batch.c post_preempt units released twice
 #               -> reserved_units matches the application's charges
-# 123 BATCH_MT_NOWAKE batch.c change_mt never wakes the driver
+# 123 BATCH_MT_NOWAKE batch.c post_change never wakes the driver
 #               -> an idle group applies a recharge of a waiting member
-# 124 BATCH_MT_AGAIN_NOWAKE batch.c a refused change_mt does not wake
+# 124 BATCH_MT_AGAIN_NOWAKE batch.c a refused post_change does not wake
 #               the driver -> an AGAIN clears while the op still runs
 # 125 BATCH_MT_FENCE_NOWAKE batch.c a change's wake misses a FENCE await
-#               -> changes and cancel_mt get through during a FENCE op
+#               -> changes and post_cancel get through during a FENCE op
 # 76 RMARK_LATE proc.c a marked receive starts after what has arrived by
 #               the receive, not by the mark -> a reply that arrived between
 #               the mark and the receive is found

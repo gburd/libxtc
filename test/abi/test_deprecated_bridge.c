@@ -619,6 +619,28 @@ bridge_ex(void)
 	CHECK(xtc_runtime_tuning_check_ex(NULL, NULL) == n);
 }
 
+/* 2.9: xtc_batch_<verb>_mt -> xtc_batch_post[_<verb>].  A NULL group is
+ * refused the same under both names: XTC_E_INVAL with
+ * --enable-sched-policy, XTC_E_NOSYS without. */
+static void
+bridge_batch_post(void)
+{
+	xtc_batch_change_t c = { XTC_BATCH_CHANGE_PREEMPT, 1, 0 };
+	uint64_t h = 0;
+
+	CHECK(xtc_batch_submit_mt(NULL, NULL, 1, &h) ==
+	    xtc_batch_post(NULL, NULL, 1, &h));
+	CHECK(xtc_batch_cancel_mt(NULL, 1) == xtc_batch_post_cancel(NULL, 1));
+	CHECK(xtc_batch_resume_mt(NULL, 1) == xtc_batch_post_resume(NULL, 1));
+	CHECK(xtc_batch_change_mt(NULL, &c, 1) ==
+	    xtc_batch_post_change(NULL, &c, 1));
+	CHECK(xtc_batch_recharge_mt(NULL, 1, 1) ==
+	    xtc_batch_post_recharge(NULL, 1, 1));
+	CHECK(xtc_batch_preempt_mt(NULL, 1) == xtc_batch_post_preempt(NULL, 1));
+	CHECK(xtc_batch_cancel_mt(NULL, 1) == XTC_E_INVAL ||
+	    xtc_batch_cancel_mt(NULL, 1) == XTC_E_NOSYS);
+}
+
 int
 main(void)
 {
@@ -643,6 +665,7 @@ main(void)
 	bridge_exit_pid();
 	bridge_rcu_domain();
 	bridge_ex();
+	bridge_batch_post();
 	printf("  [bridge] OK: every deprecated name still works\n");
 	return 0;
 }

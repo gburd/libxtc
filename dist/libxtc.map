@@ -288,6 +288,12 @@ XTC_2.9 {
 		xtc_aio_submitn;
 		xtc_aio_sync_dir;
 		xtc_aio_sync_range;
+		xtc_batch_post;
+		xtc_batch_post_cancel;
+		xtc_batch_post_change;
+		xtc_batch_post_preempt;
+		xtc_batch_post_recharge;
+		xtc_batch_post_resume;
 		xtc_bdev_get_fd;
 		xtc_bdev_mem_align;
 		xtc_blocking_stat;

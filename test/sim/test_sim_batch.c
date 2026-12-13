@@ -586,14 +586,14 @@ arun(uint64_t seed, struct trace *trace)
 
 /* --------------------------------------------------------------------------
  * Cross-loop admission (S2) sim scenario. A producer on a SIBLING loop feeds a
- * SYNC-step group on the model loop via submit_mt at seeded virtual times, and
- * cancel_mt's one member in-stream. req[0] is submitted first and its handle
- * handed (by message) to a canceller on the MODEL loop, a different producer:
- * its cancel_mt must abort req[0] before it ever runs, whether req[0] is
- * still in the ring, held behind a full group, or waiting in a slot. The
- * group's capacity is smaller than the hand-in burst, so held hand-ins are
- * exercised on every seed. The ring/free-pool/handle counter read no clock
- * and no unseeded RNG, so the event trace replays byte-identically. */
+ * SYNC-step group on the model loop via xtc_batch_post at seeded virtual
+ * times, and post_cancel's one member in-stream. req[0] is submitted first and
+ * its handle handed (by message) to a canceller on the MODEL loop, a different
+ * producer: its post_cancel must abort req[0] before it ever runs, whether
+ * req[0] is still in the ring, held behind a full group, or waiting in a slot.
+ * The group's capacity is smaller than the hand-in burst, so held hand-ins are
+ * exercised on every seed. The ring/free-pool/handle counter read no clock and
+ * no unseeded RNG, so the event trace replays byte-identically. */
 #define MNREQ 5
 struct mreq {
 	uint64_t handle;
@@ -683,9 +683,10 @@ mcomplete(uint64_t handle, void *request, int outcome, void *user)
 	mevent(f, 202, r->id, (uint64_t)(int64_t)outcome, 0);
 }
 
-/* Producer on a sibling loop: submit_mt each request after a seeded virtual
- * delay, cancel_mt one member mid-stream. The engine stamps the handle, so a
- * handle is known immediately; the member joins at the next boundary. */
+/* Producer on a sibling loop: xtc_batch_post each request after a seeded
+ * virtual delay, post_cancel one member mid-stream. The engine stamps the
+ * handle, so a handle is known immediately; the member joins at the next
+ * boundary. */
 static void
 mproducer(void *arg)
 {
@@ -705,7 +706,7 @@ mproducer(void *arg)
 			mrequire(f, xtc_proc_sleep(d) == XTC_OK,
 			    "mt virtual delay");
 		for (;;) {
-			rc = xtc_batch_submit_mt(f->batch, &f->req[i], 1, &h);
+			rc = xtc_batch_post(f->batch, &f->req[i], 1, &h);
 			if (rc == XTC_OK)
 				break;
 			mrequire(f, rc == XTC_E_AGAIN, "mt submit rc");
@@ -718,7 +719,8 @@ mproducer(void *arg)
 			mrequire(f, xtc_send(f->canceller, &h, sizeof h) == XTC_OK,
 			    "mt handle to canceller");
 		if ((int)i == cancel_id) {
-			mrequire(f, xtc_batch_cancel_mt(f->batch, h) == XTC_OK,
+			mrequire(f,
+			    xtc_batch_post_cancel(f->batch, h) == XTC_OK,
 			    "mt cancel");
 			f->req[i].expect_abort = 1;
 		}
@@ -738,7 +740,7 @@ mcanceller(void *arg)
 	    "mt canceller receive");
 	memcpy(&h, msg, sizeof h);
 	xtc_free(msg);
-	mrequire(f, xtc_batch_cancel_mt(f->batch, h) == XTC_OK,
+	mrequire(f, xtc_batch_post_cancel(f->batch, h) == XTC_OK,
 	    "mt cross-producer cancel");
 	mevent(f, 203, 0, h, 0);
 }
@@ -1185,7 +1187,7 @@ erun(uint64_t seed, struct trace *trace, int *out_restarted)
 }
 
 /* --------------------------------------------------------------------------
- * 2.4: charge changes from another loop (xtc_batch_change_mt), davros's
+ * 2.4: charge changes from another loop (xtc_batch_post_change), davros's
  * shape.  The group runs FUTURE ops on loop 0; a "device" proc on loop 1
  * plays the device thread: while an op is in flight it plans the next
  * step, growing each member it runs by one unit (to at most CMAX) and,
@@ -1394,8 +1396,8 @@ cplan(struct cfix *f)
 					XTC_BATCH_CHANGE_RECHARGE, a->h,
 					a->charge + 1
 				};
-				if (xtc_batch_change_mt(f->g, v, 1) != XTC_OK)
-					cfail(f, "change_mt rc");
+				if (xtc_batch_post_change(f->g, v, 1) != XTC_OK)
+					cfail(f, "post_change rc");
 				continue;
 			}
 			w = f->vec[victim];
@@ -1415,8 +1417,8 @@ cplan(struct cfix *f)
 		}
 		v[nv++] = (xtc_batch_change_t) { XTC_BATCH_CHANGE_RECHARGE,
 			a->h, a->charge + 1 };
-		if (xtc_batch_change_mt(f->g, v, nv) != XTC_OK)
-			cfail(f, "change_mt rc");
+		if (xtc_batch_post_change(f->g, v, nv) != XTC_OK)
+			cfail(f, "post_change rc");
 		a->charge++;
 		held++;
 	}
@@ -1522,7 +1524,7 @@ crun(uint64_t seed, struct trace *trace)
  * driver.  Pool 2: A (charge 2) runs once and stays BLOCKED; B (charge 2)
  * waits.  A device proc on loop 1 shrinks A and B to 1 with one change
  * vector; B must then run within WBOUND virtual ms, with nothing else to
- * wake the driver.  Then resume_mt lets A finish. */
+ * wake the driver.  Then post_resume lets A finish. */
 #define WBOUND 1000
 struct wfix {
 	xtc_batch_t *g;
@@ -1600,13 +1602,14 @@ wdevice(void *arg)
 		(void)xtc_proc_sleep(1000);
 	/* Let the driver park first. */
 	(void)xtc_proc_sleep(1000 * 1000);
-	if (xtc_batch_change_mt(f->g, v, 2) != XTC_OK && f->bad == NULL)
-		f->bad = "change_mt rc";
+	if (xtc_batch_post_change(f->g, v, 2) != XTC_OK && f->bad == NULL)
+		f->bad = "post_change rc";
 	for (t = 0; f->b_runs == 0 && t < WBOUND; ++t)
 		(void)xtc_proc_sleep(1000 * 1000);
 	if (f->b_runs == 0 && f->bad == NULL)
-		f->bad = "a recharge_mt of a waiting member was never applied";
-	(void)xtc_batch_resume_mt(f->g, f->ha);
+		f->bad = "a post_recharge of a waiting member was never "
+		    "applied";
+	(void)xtc_batch_post_resume(f->g, f->ha);
 }
 
 static void
@@ -1666,18 +1669,18 @@ wrun(uint64_t seed)
  * completes each op: while the op runs it pushes changes, backing off
  * 1 virtual ms on each XTC_E_AGAIN, and only then schedules the fence
  * (xtc_sim_fd_ready_at).  Per op, a seeded mode:
- *   singles  FSINGLES one-change recharge_mt calls, more than the
+ *   singles  FSINGLES one-change post_recharge calls, more than the
  *            control records: once they run out, a call gets through
  *            only if a change reaches the driver parked in its FENCE
  *            wait (xtc_proc_wait_fd, which a notify does not end);
- *   vector   one recharge_mt (3 of 4 records free: no wake), then a
+ *   vector   one post_recharge (3 of 4 records free: no wake), then a
  *            vector of all 4: it gets through only if the refused call
  *            woke the driver to return the record;
- *   cancel   the singles, then a cancel_mt of B (the control records
+ *   cancel   the singles, then a post_cancel of B (the control records
  *            are shared, so a starved pool starves the cancel too).
  * Then one last recharge of A to a seeded charge, pushed with no wake:
  * the drain before collect must apply it.
- * Invariants: no call stays refused for FBOUND backoffs ("a change_mt
+ * Invariants: no call stays refused for FBOUND backoffs ("a post_change
  * stayed refused while the op ran"); at each collect the reservation is
  * A's last charge plus B's ("the group's reservation at a FENCE collect
  * differs from the model"); A ends XTC_OK after its steps, B XTC_OK or,
@@ -1797,17 +1800,17 @@ fpush(struct ffix *f, const xtc_batch_change_t *v, size_t n, int cancel)
 {
 	int rc, t;
 	for (t = 0; t < FBOUND; ++t) {
-		rc = cancel ? xtc_batch_cancel_mt(f->g, f->hb) :
-		              xtc_batch_change_mt(f->g, v, n);
+		rc = cancel ? xtc_batch_post_cancel(f->g, f->hb) :
+		              xtc_batch_post_change(f->g, v, n);
 		if (rc == XTC_OK)
 			return;
 		if (rc != XTC_E_AGAIN) {
-			ffail(f, "change_mt rc");
+			ffail(f, "post_change rc");
 			return;
 		}
 		(void)xtc_proc_sleep(1000 * 1000);
 	}
-	ffail(f, "a change_mt stayed refused while the op ran");
+	ffail(f, "a post_change stayed refused while the op ran");
 }
 
 /* One op's plan: the seeded mode, then the last, no-wake recharge. */
