@@ -46,6 +46,7 @@
 #include "xtc_preempt_involuntary.h"
 #include "xtc_prob.h"
 #include "xtc_proc.h"
+#include "xtc_rcu.h"
 #include "xtc_reg.h"
 #include "xtc_res.h"
 #include "xtc_runtime.h"
@@ -526,6 +527,46 @@ bridge_thrd(void)
 	CHECK(xtc_sleep_ns(1000) == XTC_OK);
 }
 
+/* 2.9: xtc_rcu_<verb>_d -> xtc_rcu_domain_<verb>.  A read side the old
+ * name opens holds up a synchronize on the same domain under either
+ * name, and a retire through the old name is freed by a synchronize
+ * through the new one. */
+static int g_rcu_freed;
+
+static void
+rcu_bridge_free(void *p)
+{
+	(void)p;
+	g_rcu_freed++;
+}
+
+static void
+bridge_rcu_domain(void)
+{
+	static int obj;
+	xtc_rcu_domain_t *d = NULL;
+	uint64_t e;
+	int i;
+
+	CHECK(xtc_rcu_domain_create(&d) == XTC_OK && d != NULL);
+	e = xtc_rcu_current_epoch_d(d);
+	CHECK(e == xtc_rcu_domain_current_epoch(d));
+	xtc_rcu_read_lock_d(d);
+	xtc_rcu_domain_read_unlock(d);
+	xtc_rcu_domain_read_lock(d);
+	xtc_rcu_read_unlock_d(d);
+	xtc_rcu_retire_d(d, &obj, rcu_bridge_free);
+	for (i = 0; i < 4; i++)
+		xtc_rcu_domain_synchronize(d);
+	CHECK(g_rcu_freed == 1);
+	xtc_rcu_synchronize_d(d);
+	CHECK(xtc_rcu_current_epoch_d(d) > e);
+	CHECK(xtc_rcu_retire_async_d(d, &obj, rcu_bridge_free) == XTC_OK);
+	/* destroy drains the async retirement before it returns. */
+	CHECK(xtc_rcu_domain_destroy(d) == XTC_OK);
+	CHECK(g_rcu_freed == 2);
+}
+
 int
 main(void)
 {
@@ -548,6 +589,7 @@ main(void)
 	bridge_misc_b();
 	bridge_thrd();
 	bridge_exit_pid();
+	bridge_rcu_domain();
 	printf("  [bridge] OK: every deprecated name still works\n");
 	return 0;
 }

@@ -93,6 +93,12 @@ result keeps working until it moves to the new name.
 | `xtc_pg_leave()` | `xtc_pg_unsubscribe()` | function | a non-member is XTC_E_NOTFOUND (the old name: XTC_E_INVAL) |
 | `xtc_preempt_set_involuntary()` | `xtc_runtime_set_preempt_involuntary()` | function |  |
 | `xtc_promise_drop()` | `xtc_promise_destroy()` | function |  |
+| `xtc_rcu_current_epoch_d()` | `xtc_rcu_domain_current_epoch()` | function | 2.9: the handle names the call first (rule N1); same arguments |
+| `xtc_rcu_read_lock_d()` | `xtc_rcu_domain_read_lock()` | function | 2.9: the handle names the call first (rule N1); same arguments |
+| `xtc_rcu_read_unlock_d()` | `xtc_rcu_domain_read_unlock()` | function | 2.9: the handle names the call first (rule N1); same arguments |
+| `xtc_rcu_retire_async_d()` | `xtc_rcu_domain_retire_async()` | function | 2.9: the handle names the call first (rule N1); same arguments |
+| `xtc_rcu_retire_d()` | `xtc_rcu_domain_retire()` | function | 2.9: the handle names the call first (rule N1); same arguments |
+| `xtc_rcu_synchronize_d()` | `xtc_rcu_domain_synchronize()` | function | 2.9: the handle names the call first (rule N1); same arguments |
 | `xtc_reg_register()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, 0); a taken name is XTC_E_EXIST (the old name: XTC_E_INVAL) |
 | `xtc_reg_register_dup()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, key, pid, NULL, XTC_REG_DUP) |
 | `xtc_reg_register_mon()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, XTC_REG_MONITOR) |

@@ -294,6 +294,12 @@ XTC_2.9 {
 		xtc_cpu_quota;
 		xtc_fs_fadvise;
 		xtc_fs_set_direct;
+		xtc_rcu_domain_current_epoch;
+		xtc_rcu_domain_read_lock;
+		xtc_rcu_domain_read_unlock;
+		xtc_rcu_domain_retire;
+		xtc_rcu_domain_retire_async;
+		xtc_rcu_domain_synchronize;
 		xtc_runtime_get_metrics;
 		xtc_runtime_set_metrics;
 } XTC_2.8;

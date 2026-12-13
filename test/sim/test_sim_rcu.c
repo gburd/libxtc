@@ -1304,10 +1304,10 @@ dm_reader_a(void *arg)
 		struct node *n;
 		uint64_t s0, g0;
 
-		xtc_rcu_read_lock_d(g_dm_a);
+		xtc_rcu_domain_read_lock(g_dm_a);
 		n = xtc_atomic_load_ptr(&g_dm_ptr_a, xtc_mo_acquire);
 		if (n == NULL) {
-			xtc_rcu_read_unlock_d(g_dm_a);
+			xtc_rcu_domain_read_unlock(g_dm_a);
 			xtc_yield();
 			continue;
 		}
@@ -1327,7 +1327,7 @@ dm_reader_a(void *arg)
 				    xtc_mo_relaxed);
 		}
 		rcu_fold((long)g0);
-		xtc_rcu_read_unlock_d(g_dm_a);
+		xtc_rcu_domain_read_unlock(g_dm_a);
 		xtc_atomic_store_i32(&g_dm_a_in, 0, xtc_mo_seq_cst);
 		xtc_yield();
 	}
@@ -1345,10 +1345,10 @@ dm_reader_b(void *arg)
 		struct node *n;
 		uint64_t s0, g0;
 
-		xtc_rcu_read_lock_d(g_dm_b);
+		xtc_rcu_domain_read_lock(g_dm_b);
 		n = xtc_atomic_load_ptr(&g_dm_ptr_b, xtc_mo_acquire);
 		if (n == NULL) {
-			xtc_rcu_read_unlock_d(g_dm_b);
+			xtc_rcu_domain_read_unlock(g_dm_b);
 			xtc_yield();
 			continue;
 		}
@@ -1361,7 +1361,7 @@ dm_reader_b(void *arg)
 		        NODE_LIVE_MAGIC || n->gen != g0)
 			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
 		rcu_fold((long)(g0 * 3));
-		xtc_rcu_read_unlock_d(g_dm_b);
+		xtc_rcu_domain_read_unlock(g_dm_b);
 		xtc_yield();
 	}
 	xtc_atomic_fetch_add_i32(&g_dm_rd_done, 1, xtc_mo_relaxed);
@@ -1389,13 +1389,13 @@ dm_reader_both(void *arg)
 		struct node *na, *nb;
 		uint64_t sa, sb, ga, gb;
 
-		xtc_rcu_read_lock_d(g_dm_a);          /* outer */
+		xtc_rcu_domain_read_lock(g_dm_a);	/* outer */
 		na = xtc_atomic_load_ptr(&g_dm_ptr_a, xtc_mo_acquire);
-		xtc_rcu_read_lock_d(g_dm_b);          /* inner, other domain */
+		xtc_rcu_domain_read_lock(g_dm_b);	/* inner, other domain */
 		nb = xtc_atomic_load_ptr(&g_dm_ptr_b, xtc_mo_acquire);
 		if (na == NULL || nb == NULL) {
-			xtc_rcu_read_unlock_d(g_dm_b);
-			xtc_rcu_read_unlock_d(g_dm_a);
+			xtc_rcu_domain_read_unlock(g_dm_b);
+			xtc_rcu_domain_read_unlock(g_dm_a);
 			xtc_yield();
 			continue;
 		}
@@ -1417,14 +1417,14 @@ dm_reader_both(void *arg)
 		rcu_fold((long)(ga * 5 + gb));
 		/* The INNER one first: a shared slot's damage shows here,
 		 * because this unlock would clear the outer read side too. */
-		xtc_rcu_read_unlock_d(g_dm_b);
+		xtc_rcu_domain_read_unlock(g_dm_b);
 		/* With the outer read side still open, A's writer must not
 		 * free na.  One more yield to give it the chance. */
 		xtc_yield();
 		if (xtc_atomic_load_u64(&na->sentinel, xtc_mo_acquire) !=
 		        NODE_LIVE_MAGIC || na->gen != ga)
 			xtc_atomic_fetch_add_i32(&g_uaf, 1, xtc_mo_relaxed);
-		xtc_rcu_read_unlock_d(g_dm_a);
+		xtc_rcu_domain_read_unlock(g_dm_a);
 		xtc_yield();
 	}
 	xtc_atomic_fetch_add_i32(&g_dm_rd_done, 1, xtc_mo_relaxed);
@@ -1457,13 +1457,13 @@ dm_writer(void *arg)
 			break;
 		old = xtc_atomic_exchange_ptr(slot, nu, xtc_mo_acq_rel);
 		if (old != NULL && (it & 1) != 0)
-			(void)xtc_rcu_retire_async_d(d, old, node_free);
+			(void)xtc_rcu_domain_retire_async(d, old, node_free);
 		else if (old != NULL)
-			xtc_rcu_retire_d(d, old, node_free);
+			xtc_rcu_domain_retire(d, old, node_free);
 		/* The virtual time THIS domain's grace period took.  For B
 		 * that is the cost invariant; A's is expected to be long. */
 		t0 = xtc_clock_mono();
-		xtc_rcu_synchronize_d(d);
+		xtc_rcu_domain_synchronize(d);
 		dt = xtc_clock_mono() - t0;
 		if (which) {
 			if (dt > g_dm_b_wait_ns)
@@ -1533,13 +1533,13 @@ run_domain(uint64_t seed, int *out_b_rounds, int64_t *out_b_wait,
 	/* Drain both domains off the fiber, as the other phases do. */
 	last = xtc_atomic_exchange_ptr(&g_dm_ptr_a, NULL, xtc_mo_acq_rel);
 	if (last != NULL)
-		xtc_rcu_retire_d(g_dm_a, last, node_free);
+		xtc_rcu_domain_retire(g_dm_a, last, node_free);
 	last = xtc_atomic_exchange_ptr(&g_dm_ptr_b, NULL, xtc_mo_acq_rel);
 	if (last != NULL)
-		xtc_rcu_retire_d(g_dm_b, last, node_free);
+		xtc_rcu_domain_retire(g_dm_b, last, node_free);
 	for (i = 0; i < 4; i++) {
-		xtc_rcu_synchronize_d(g_dm_a);
-		xtc_rcu_synchronize_d(g_dm_b);
+		xtc_rcu_domain_synchronize(g_dm_a);
+		xtc_rcu_domain_synchronize(g_dm_b);
 	}
 	*out_b_rounds = xtc_atomic_load_i32(&g_dm_b_rounds, xtc_mo_seq_cst);
 	*out_b_wait = g_dm_b_wait_ns;

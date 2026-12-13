@@ -1313,7 +1313,7 @@ __rcu_thread_slot_refresh(struct rcu_state *d, uint32_t gen)
  * ranges overlapping (.agent/p170/NOTES-rep-rcu.md, Part 2 step 1).  A
  * reader alternating between domains misses the pair and takes the lookup
  * below, which walks its task's or thread's own slots; that is the cost a
- * _d caller pays and xtc_rcu(3) names it.
+ * domain caller pays and xtc_rcu(3) names it.
  */
 static inline struct rcu_tls *
 __rcu_reader_slot(struct rcu_state *d, int create)
@@ -1713,7 +1713,7 @@ xtc_rcu_fini(void)
 }
 
 void
-xtc_rcu_read_lock_d(xtc_rcu_domain_t *dom)
+xtc_rcu_domain_read_lock(xtc_rcu_domain_t *dom)
 {
 	struct rcu_state *d = dom != NULL ? dom : &__rcu;
 	struct rcu_tls *t = __rcu_reader_slot(d, 1);
@@ -1771,7 +1771,7 @@ xtc_rcu_read_lock_d(xtc_rcu_domain_t *dom)
 }
 
 void
-xtc_rcu_read_unlock_d(xtc_rcu_domain_t *dom)
+xtc_rcu_domain_read_unlock(xtc_rcu_domain_t *dom)
 {
 	struct rcu_state *d = dom != NULL ? dom : &__rcu;
 	struct rcu_tls *t = __rcu_reader_slot(d, 0);
@@ -1815,17 +1815,17 @@ xtc_rcu_read_unlock_d(xtc_rcu_domain_t *dom)
 void
 xtc_rcu_read_lock(void)
 {
-	xtc_rcu_read_lock_d(&__rcu);
+	xtc_rcu_domain_read_lock(&__rcu);
 }
 
 void
 xtc_rcu_read_unlock(void)
 {
-	xtc_rcu_read_unlock_d(&__rcu);
+	xtc_rcu_domain_read_unlock(&__rcu);
 }
 
 void
-xtc_rcu_retire_d(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
+xtc_rcu_domain_retire(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
 {
 	struct rcu_state *d = dom != NULL ? dom : &__rcu;
 	struct retired *r;
@@ -1871,7 +1871,7 @@ xtc_rcu_retire_d(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
 void
 xtc_rcu_retire(void *p, xtc_rcu_free_fn fn)
 {
-	xtc_rcu_retire_d(&__rcu, p, fn);
+	xtc_rcu_domain_retire(&__rcu, p, fn);
 }
 
 /* Run the free functions of a detached list of records and release
@@ -2194,7 +2194,7 @@ __rcu_synchronize(struct rcu_state *d)
 }
 
 void
-xtc_rcu_synchronize_d(xtc_rcu_domain_t *dom)
+xtc_rcu_domain_synchronize(xtc_rcu_domain_t *dom)
 {
 	(void)__rcu_synchronize(dom != NULL ? dom : &__rcu);
 }
@@ -2351,15 +2351,15 @@ xtc_rcu_domain_create(xtc_rcu_domain_t **out)
  * USING THE HANDLE AFTER THIS RETURNS IS UNDEFINED, and it fails SILENTLY
  * rather than loudly, which is worth being plain about because recycling is
  * what makes it so.  The handle names an element that still exists, so a
- * read_lock_d or retire_d on it does not fault: it joins whatever domain a
- * later create put there, so a record retired through a stale handle is
- * freed on another subsystem's grace period, and a read side taken through
- * one holds up another subsystem's writers.  Nothing here can detect it --
- * a generation on the handle would, but the handle is the element address
- * and giving it a generation means an indirection on the read side's fast
- * path, which is the cost this whole design exists to avoid.  So it is the
- * caller's rule, stated in xtc_rcu(3) and the header: a destroyed handle is
- * dead, like a freed pointer.
+ * domain_read_lock or domain_retire on it does not fault: it joins whatever
+ * domain a later create put there, so a record retired through a stale handle
+ * is freed on another subsystem's grace period, and a read side taken through
+ * one holds up another subsystem's writers.  Nothing here can detect it -- a
+ * generation on the handle would, but the handle is the element address and
+ * giving it a generation means an indirection on the read side's fast path,
+ * which is the cost this whole design exists to avoid.  So it is the caller's
+ * rule, stated in xtc_rcu(3) and the header: a destroyed handle is dead, like
+ * a freed pointer.
  */
 int
 xtc_rcu_domain_destroy(xtc_rcu_domain_t *d)
@@ -2595,8 +2595,8 @@ __rcu_reclaim_pass(struct rcu_state *d, struct retired *batch)
 		if (r->epoch > newest)
 			newest = r->epoch;
 	if (XTC_DST_BUG(XTC_DST_BUG_RCU_RECL_EPOCH)) {
-		while (xtc_rcu_current_epoch_d(d) < newest + 2)
-			xtc_rcu_synchronize_d(d);
+		while (xtc_rcu_domain_current_epoch(d) < newest + 2)
+			xtc_rcu_domain_synchronize(d);
 		ok = 1;
 	} else {
 		/*
@@ -3198,7 +3198,7 @@ __rcu_async_busy(void)
  *
  * Each record keeps the epoch stamp retire_async gave it, which is a stamp
  * from d's epoch, so putting it in d's bucket by that stamp is exactly what
- * xtc_rcu_retire_d would have done.  The pending count goes down here
+ * xtc_rcu_domain_retire would have done.  The pending count goes down here
  * because the record is no longer the reclaimer's.
  */
 static void
@@ -3266,7 +3266,7 @@ __rcu_async_refuse(void)
 }
 
 int
-xtc_rcu_retire_async_d(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
+xtc_rcu_domain_retire_async(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
 {
 	struct rcu_state *d = dom != NULL ? dom : &__rcu;
 	struct retired *r;
@@ -3275,7 +3275,7 @@ xtc_rcu_retire_async_d(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
 	if (p == NULL || fn == NULL)
 		return XTC_E_INVAL;
 	if (!__rcu_async_reclaims()) {
-		xtc_rcu_retire_d(d, p, fn);
+		xtc_rcu_domain_retire(d, p, fn);
 		return XTC_OK;
 	}
 	/*
@@ -3332,11 +3332,11 @@ xtc_rcu_retire_async_d(xtc_rcu_domain_t *dom, void *p, xtc_rcu_free_fn fn)
 int
 xtc_rcu_retire_async(void *p, xtc_rcu_free_fn fn)
 {
-	return xtc_rcu_retire_async_d(&__rcu, p, fn);
+	return xtc_rcu_domain_retire_async(&__rcu, p, fn);
 }
 
 uint64_t
-xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *dom)
+xtc_rcu_domain_current_epoch(const xtc_rcu_domain_t *dom)
 {
 	const struct rcu_state *d = dom != NULL ? dom : &__rcu;
 	return xtc_atomic_load_u64(&d->epoch, xtc_mo_acquire);
@@ -3345,7 +3345,7 @@ xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *dom)
 uint64_t
 xtc_rcu_current_epoch(void)
 {
-	return xtc_rcu_current_epoch_d(&__rcu);
+	return xtc_rcu_domain_current_epoch(&__rcu);
 }
 
 /* Test-only (not PUBLIC): retirements leaked because they could not be

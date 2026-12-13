@@ -695,14 +695,14 @@
 #define XTC_DST_BUG_RCU_NOSLOT_DOUBLE 179
 
 /*
- * 180 RCU_DOMAIN_CROSS: xtc_rcu_synchronize_d scans the DEFAULT domain's
- * reader registry rather than the one it was asked about, so a domain's
- * grace period waits for the wrong set of readers.  Both directions are
- * wrong: a synchronize of B then waits out A's readers, which is the COST
- * bug the feature exists to remove, and a synchronize of A ignores A's own
- * readers, which is a use-after-free (test_sim_rcu's domain phase: "domain
- * B's grace period waited for domain A's reader", or "reader observed a
- * FREED/TORN node").
+ * 180 RCU_DOMAIN_CROSS: xtc_rcu_domain_synchronize scans the DEFAULT domain's
+ * reader registry rather than the one it was asked about, so a domain's grace
+ * period waits for the wrong set of readers.  Both directions are wrong: a
+ * synchronize of B then waits out A's readers, which is the COST bug the
+ * feature exists to remove, and a synchronize of A ignores A's own readers,
+ * which is a use-after-free (test_sim_rcu's domain phase: "domain B's grace
+ * period waited for domain A's reader", or "reader observed a FREED/TORN
+ * node").
  */
 #define XTC_DST_BUG_RCU_DOMAIN_CROSS 180
 

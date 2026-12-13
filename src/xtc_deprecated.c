@@ -4,7 +4,7 @@
  *
  * src/xtc_deprecated.c
  *	The 2.x deprecation bridges: every public function renamed in 2.2
- *	keeps its old name here, as an exported out-of-line wrapper that
+ *	or later keeps its old name here, as an exported out-of-line wrapper that
  *	calls the new one.  A binary built against an older 2.x keeps
  *	linking against this library; a rebuild warns (each declaration is
  *	XTC_DEPRECATED in its header's "Deprecated names" block).
@@ -15,8 +15,9 @@
  *	new *_destroy is void).  docs/deprecations.md lists every name.
  *	3.0 deletes this file.
  *
- *	The old symbols stay in the XTC_2.0 node of dist/libxtc.map (its
- *	xtc_* glob); their new names are listed in XTC_2.2.
+ *	The old symbols stay in the node of dist/libxtc.map they shipped in
+ *	(most in XTC_2.0, its xtc_* glob); their new names are listed in the
+ *	node of the release that renamed them (XTC_2.2, XTC_2.8, XTC_2.9).
  */
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -535,4 +536,43 @@ int
 xtc_sleep_ns(int64_t ns)
 {
 	return xtc_thrd_sleep_ns(ns);
+}
+
+/* Group (2.9): the rcu domain calls take the handle's name first
+ * (xtc_rcu_<verb>_d -> xtc_rcu_domain_<verb>). */
+
+void
+xtc_rcu_read_lock_d(xtc_rcu_domain_t *d)
+{
+	xtc_rcu_domain_read_lock(d);
+}
+
+void
+xtc_rcu_read_unlock_d(xtc_rcu_domain_t *d)
+{
+	xtc_rcu_domain_read_unlock(d);
+}
+
+void
+xtc_rcu_synchronize_d(xtc_rcu_domain_t *d)
+{
+	xtc_rcu_domain_synchronize(d);
+}
+
+void
+xtc_rcu_retire_d(xtc_rcu_domain_t *d, void *p, xtc_rcu_free_fn fn)
+{
+	xtc_rcu_domain_retire(d, p, fn);
+}
+
+int
+xtc_rcu_retire_async_d(xtc_rcu_domain_t *d, void *p, xtc_rcu_free_fn fn)
+{
+	return xtc_rcu_domain_retire_async(d, p, fn);
+}
+
+uint64_t
+xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d)
+{
+	return xtc_rcu_domain_current_epoch(d);
 }

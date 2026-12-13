@@ -58,8 +58,8 @@ typedef void (*xtc_rcu_free_fn)(void *p);
  * domain's readers never waits for another's.  Create one per independent set
  * of objects (davros report 21.8: one per model, so swapping model A does not
  * wait for model B's forward step).  Opaque; NULL means the default domain
- * everywhere a domain is taken, so the global functions below and the _d ones
- * are interchangeable on it.  2.4.
+ * everywhere a domain is taken, so the global functions below and the
+ * xtc_rcu_domain_* ones are interchangeable on it.  2.4.
  */
 typedef struct rcu_state xtc_rcu_domain_t;
 
@@ -198,11 +198,11 @@ XTC_API int  xtc_rcu_domain_create(xtc_rcu_domain_t **out);
  * undefined -- treat it exactly as a pointer you have freed.  It fails
  * SILENTLY, not loudly: the storage is reused, so a later
  * xtc_rcu_domain_create may hand the same handle value to another part of
- * the program, and a read_lock_d or retire_d through the stale handle then
- * joins THAT domain.  A record retired that way is freed on an unrelated
- * subsystem's grace period, and a read side taken that way holds up an
- * unrelated subsystem's writers.  Nothing diagnoses it, because the handle
- * is the domain's address and checking a generation would put an
+ * the program, and a domain_read_lock or domain_retire through the stale
+ * handle then joins THAT domain.  A record retired that way is freed on an
+ * unrelated subsystem's grace period, and a read side taken that way holds
+ * up an unrelated subsystem's writers.  Nothing diagnoses it, because the
+ * handle is the domain's address and checking a generation would put an
  * indirection on the read side's fast path.  2.4.
  *
  * @context FIBER
@@ -227,18 +227,40 @@ XTC_API int  xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
  * At most 64 domains exist at once, the default one included;
  * xtc_rcu_domain_create returns XTC_E_AGAIN above that.  The cap is fixed
  * because a fork child's handler must reach every domain without allocating.
- * 2.4.
+ * 2.4; named xtc_rcu_<verb>_d until 2.9.
+ *
+ * @context ANY
+ * @context FIBER xtc_rcu_domain_synchronize
+ */
+XTC_API void     xtc_rcu_domain_read_lock(xtc_rcu_domain_t *d);
+XTC_API void     xtc_rcu_domain_read_unlock(xtc_rcu_domain_t *d);
+XTC_API void     xtc_rcu_domain_synchronize(xtc_rcu_domain_t *d);
+XTC_API void     xtc_rcu_domain_retire(xtc_rcu_domain_t *d, void *p,
+                     xtc_rcu_free_fn fn);
+XTC_API int      xtc_rcu_domain_retire_async(xtc_rcu_domain_t *d, void *p,
+                     xtc_rcu_free_fn fn);
+XTC_API uint64_t xtc_rcu_domain_current_epoch(const xtc_rcu_domain_t *d);
+
+/*
+ * Deprecated names (docs/deprecations.md): removed in 3.0.  The domain
+ * calls were named xtc_rcu_<verb>_d through 2.8.
  *
  * @context ANY
  * @context FIBER xtc_rcu_synchronize_d
  */
+XTC_DEPRECATED("use xtc_rcu_domain_read_lock")
 XTC_API void     xtc_rcu_read_lock_d(xtc_rcu_domain_t *d);
+XTC_DEPRECATED("use xtc_rcu_domain_read_unlock")
 XTC_API void     xtc_rcu_read_unlock_d(xtc_rcu_domain_t *d);
+XTC_DEPRECATED("use xtc_rcu_domain_synchronize")
 XTC_API void     xtc_rcu_synchronize_d(xtc_rcu_domain_t *d);
+XTC_DEPRECATED("use xtc_rcu_domain_retire")
 XTC_API void     xtc_rcu_retire_d(xtc_rcu_domain_t *d, void *p,
                      xtc_rcu_free_fn fn);
+XTC_DEPRECATED("use xtc_rcu_domain_retire_async")
 XTC_API int      xtc_rcu_retire_async_d(xtc_rcu_domain_t *d, void *p,
                      xtc_rcu_free_fn fn);
+XTC_DEPRECATED("use xtc_rcu_domain_current_epoch")
 XTC_API uint64_t xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d);
 
 #ifdef __cplusplus

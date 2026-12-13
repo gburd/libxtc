@@ -1714,7 +1714,7 @@ static void *
 dom_syncer(void *arg)
 {
 	struct dom_sync *s = arg;
-	xtc_rcu_synchronize_d(s->d);
+	xtc_rcu_domain_synchronize(s->d);
 	xtc_atomic_store_i32(&s->done, 1, xtc_mo_release);
 	return NULL;
 }
@@ -1751,7 +1751,7 @@ test_domain_isolation(const MunitParameter p[], void *d)
 	munit_assert_ptr_not_equal(a, b);
 
 	/* A long read side on B.  A's grace period must not wait for it. */
-	xtc_rcu_read_lock_d(b);
+	xtc_rcu_domain_read_lock(b);
 	s.d = a;
 	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
@@ -1759,16 +1759,16 @@ test_domain_isolation(const MunitParameter p[], void *d)
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 
 	/* And A's grace period DOES wait for A's own reader. */
-	xtc_rcu_read_lock_d(a);
+	xtc_rcu_domain_read_lock(a);
 	s.d = a;
 	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
 	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
-	xtc_rcu_read_unlock_d(a);
+	xtc_rcu_domain_read_unlock(a);
 	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 
-	xtc_rcu_read_unlock_d(b);
+	xtc_rcu_domain_read_unlock(b);
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
 	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
 	xtc_rcu_fini();
@@ -1792,15 +1792,15 @@ test_domain_retire(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
 
-	xtc_rcu_retire_d(a, &obj_a, dom_free);
-	xtc_rcu_retire_d(b, &obj_b, dom_free);
+	xtc_rcu_domain_retire(a, &obj_a, dom_free);
+	xtc_rcu_domain_retire(b, &obj_b, dom_free);
 	/* A's grace periods free A's record and leave B's alone. */
 	for (i = 0; i < 4; i++)
-		xtc_rcu_synchronize_d(a);
+		xtc_rcu_domain_synchronize(a);
 	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
 	    ==, 1);
 	for (i = 0; i < 4; i++)
-		xtc_rcu_synchronize_d(b);
+		xtc_rcu_domain_synchronize(b);
 	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
 	    ==, 2);
 
@@ -1832,8 +1832,8 @@ test_domain_overlap(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
 	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
 
-	xtc_rcu_read_lock_d(a);  /* outer */
-	xtc_rcu_read_lock_d(b);  /* inner, on the other domain */
+	xtc_rcu_domain_read_lock(a);  /* outer */
+	xtc_rcu_domain_read_lock(b);  /* inner, on the other domain */
 
 	/* The INNER domain's period must wait: this is the one a shared
 	 * slot loses, because the slot it would find is on A's registry. */
@@ -1841,7 +1841,7 @@ test_domain_overlap(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
 	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
-	xtc_rcu_read_unlock_d(b);
+	xtc_rcu_domain_read_unlock(b);
 	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 
@@ -1851,7 +1851,7 @@ test_domain_overlap(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
 	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
-	xtc_rcu_read_unlock_d(a);
+	xtc_rcu_domain_read_unlock(a);
 	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 
@@ -1882,7 +1882,7 @@ test_domain_many_per_reader(const MunitParameter p[], void *d)
 		munit_assert_int(xtc_rcu_domain_create(&dm[i]), ==, XTC_OK);
 	}
 	for (i = 0; i < DOM_MANY; i++)
-		xtc_rcu_read_lock_d(dm[i]);
+		xtc_rcu_domain_read_lock(dm[i]);
 	/* Release them one at a time; each release lets exactly that
 	 * domain's grace period through, and no earlier one's. */
 	for (i = 0; i < DOM_MANY; i++) {
@@ -1891,7 +1891,7 @@ test_domain_many_per_reader(const MunitParameter p[], void *d)
 		munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s),
 		    ==, 0);
 		munit_assert_false(dom_wait_done(&s, 100LL * 1000 * 1000));
-		xtc_rcu_read_unlock_d(dm[i]);
+		xtc_rcu_domain_read_unlock(dm[i]);
 		munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
 		munit_assert_int(pthread_join(th, NULL), ==, 0);
 	}
@@ -1962,9 +1962,9 @@ test_domain_recycle_epoch(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
 	for (i = 0; i < 8; i++)
-		xtc_rcu_synchronize_d(a);
-	xtc_rcu_retire_d(a, &obj, dom_free);
-	e_a = xtc_rcu_current_epoch_d(a);
+		xtc_rcu_domain_synchronize(a);
+	xtc_rcu_domain_retire(a, &obj, dom_free);
+	e_a = xtc_rcu_domain_current_epoch(a);
 	munit_assert_uint64(e_a, >, 8);
 	/* destroy drains it, so the record is freed by A's own period. */
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
@@ -1972,7 +1972,7 @@ test_domain_recycle_epoch(const MunitParameter p[], void *d)
 	    ==, 1);
 	munit_assert_int(xtc_rcu_domain_create(&b), ==, XTC_OK);
 	munit_assert_ptr_equal(b, a); /* the same element */
-	e_b = xtc_rcu_current_epoch_d(b);
+	e_b = xtc_rcu_domain_current_epoch(b);
 	munit_assert_uint64(e_b, >=, e_a);
 	munit_assert_int(xtc_rcu_domain_destroy(b), ==, XTC_OK);
 	xtc_rcu_fini();
@@ -1991,8 +1991,8 @@ test_domain_destroy_drains(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
-	xtc_rcu_retire_d(a, &obj1, dom_free);
-	xtc_rcu_retire_d(a, &obj2, dom_free);
+	xtc_rcu_domain_retire(a, &obj1, dom_free);
+	xtc_rcu_domain_retire(a, &obj2, dom_free);
 	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
 	    ==, 0);
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
@@ -2012,17 +2012,17 @@ test_domain_destroy_reader(const MunitParameter p[], void *d)
 
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
-	xtc_rcu_read_lock_d(a);
+	xtc_rcu_domain_read_lock(a);
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_E_STATE);
 	/* The handle is still valid and the domain still works. */
-	xtc_rcu_read_unlock_d(a);
-	xtc_rcu_synchronize_d(a);
+	xtc_rcu_domain_read_unlock(a);
+	xtc_rcu_domain_synchronize(a);
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
 	xtc_rcu_fini();
 	return MUNIT_OK;
 }
 
-/* A NULL domain is the default domain, so the _d calls and the global
+/* A NULL domain is the default domain, so the domain calls and the global
  * ones are interchangeable on it. */
 static MunitResult
 test_domain_null_is_default(const MunitParameter p[], void *d)
@@ -2034,20 +2034,21 @@ test_domain_null_is_default(const MunitParameter p[], void *d)
 
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	e = xtc_rcu_current_epoch();
-	munit_assert_uint64(xtc_rcu_current_epoch_d(NULL), ==, e);
+	munit_assert_uint64(xtc_rcu_domain_current_epoch(NULL), ==, e);
 	/* Lock with one spelling, unlock with the other. */
-	xtc_rcu_read_lock_d(NULL);
+	xtc_rcu_domain_read_lock(NULL);
 	xtc_rcu_read_unlock();
 	xtc_rcu_read_lock();
-	xtc_rcu_read_unlock_d(NULL);
-	/* Retire through _d(NULL), reclaim with the global synchronize. */
+	xtc_rcu_domain_read_unlock(NULL);
+	/* Retire through the domain call on NULL, reclaim with the global
+	 * synchronize. */
 	xtc_atomic_store_i32(&g_dom_freed, 0, xtc_mo_seq_cst);
-	xtc_rcu_retire_d(NULL, &obj, dom_free);
+	xtc_rcu_domain_retire(NULL, &obj, dom_free);
 	for (i = 0; i < 4; i++)
 		xtc_rcu_synchronize();
 	munit_assert_int(xtc_atomic_load_i32(&g_dom_freed, xtc_mo_seq_cst),
 	    ==, 1);
-	xtc_rcu_synchronize_d(NULL);
+	xtc_rcu_domain_synchronize(NULL);
 	munit_assert_uint64(xtc_rcu_current_epoch(), >, e);
 	xtc_rcu_fini();
 	return MUNIT_OK;
@@ -2077,11 +2078,11 @@ static void
 rc_fiber_reader(void *arg)
 {
 	(void)arg;
-	xtc_rcu_read_lock_d(g_rc_dom);
+	xtc_rcu_domain_read_lock(g_rc_dom);
 	xtc_atomic_store_i32(&g_rc_reading, 1, xtc_mo_release);
 	while (!xtc_atomic_load_i32(&g_rc_release, xtc_mo_acquire))
 		(void)xtc_proc_sleep(1000LL * 1000);
-	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_rcu_domain_read_unlock(g_rc_dom);
 	xtc_atomic_store_i32(&g_rc_fiber_done, 1, xtc_mo_release);
 }
 
@@ -2089,8 +2090,8 @@ rc_fiber_reader(void *arg)
 static void
 rc_fiber_warm(void *arg)
 {
-	xtc_rcu_read_lock_d(g_rc_dom);
-	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_rcu_domain_read_lock(g_rc_dom);
+	xtc_rcu_domain_read_unlock(g_rc_dom);
 	xtc_atomic_store_i32(&g_rc_reading, 1, xtc_mo_release);
 	(void)xtc_loop_stop(arg);
 }
@@ -2105,18 +2106,18 @@ rc_thread_arm(void)
 	pthread_t th;
 
 	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
-	xtc_rcu_read_lock_d(a);   /* caches (a, slot) on this thread */
-	xtc_rcu_read_unlock_d(a);
+	xtc_rcu_domain_read_lock(a);   /* caches (a, slot) on this thread */
+	xtc_rcu_domain_read_unlock(a);
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
 	munit_assert_int(xtc_rcu_domain_create(&a2), ==, XTC_OK);
 	munit_assert_ptr_equal(a2, a); /* the same element, recycled */
 	/* The cached pair now names A', and A' must honour the read side. */
-	xtc_rcu_read_lock_d(a2);
+	xtc_rcu_domain_read_lock(a2);
 	s.d = a2;
 	xtc_atomic_store_i32(&s.done, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&th, NULL, dom_syncer, &s), ==, 0);
 	munit_assert_false(dom_wait_done(&s, 200LL * 1000 * 1000));
-	xtc_rcu_read_unlock_d(a2);
+	xtc_rcu_domain_read_unlock(a2);
 	munit_assert_true(dom_wait_done(&s, 2000LL * 1000 * 1000));
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 	munit_assert_int(xtc_rcu_domain_destroy(a2), ==, XTC_OK);
@@ -2138,18 +2139,18 @@ static void *
 rc_gen_reader(void *arg)
 {
 	(void)arg;
-	xtc_rcu_read_lock_d(g_rc_dom);          /* caches (dom, slot) */
-	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_rcu_domain_read_lock(g_rc_dom);          /* caches (dom, slot) */
+	xtc_rcu_domain_read_unlock(g_rc_dom);
 	xtc_atomic_store_i32(&g_rc_reading, 1, xtc_mo_release);
 	while (!xtc_atomic_load_i32(&g_rc_release, xtc_mo_acquire))
 		sched_yield();
 	/* g_rc_dom now names the RECYCLED element, and this thread's cached
 	 * slot pointer names a record fini freed. */
-	xtc_rcu_read_lock_d(g_rc_dom);
+	xtc_rcu_domain_read_lock(g_rc_dom);
 	xtc_atomic_store_i32(&g_rc_reading, 2, xtc_mo_release);
 	while (xtc_atomic_load_i32(&g_rc_release, xtc_mo_acquire) < 2)
 		sched_yield();
-	xtc_rcu_read_unlock_d(g_rc_dom);
+	xtc_rcu_domain_read_unlock(g_rc_dom);
 	xtc_atomic_store_i32(&g_rc_fiber_done, 1, xtc_mo_release);
 	return NULL;
 }
@@ -2316,16 +2317,16 @@ test_domain_async_no_starve(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&g_ra_freed_b, 0, xtc_mo_seq_cst);
 
 	/* A's reader, held open: this is the domain that cannot drain. */
-	xtc_rcu_read_lock_d(a);
-	munit_assert_int(xtc_rcu_retire_async_d(a, &obj_a, ra_free_a), ==,
+	xtc_rcu_domain_read_lock(a);
+	munit_assert_int(xtc_rcu_domain_retire_async(a, &obj_a, ra_free_a), ==,
 	    XTC_OK);
 	/* B's records must be freed anyway, and more than once, so a single
 	 * lucky pass before A's reader arrived cannot explain it. */
-	munit_assert_int(xtc_rcu_retire_async_d(b, &obj_b, ra_free_b), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(b, &obj_b, ra_free_b), ==,
 	    XTC_OK);
 	munit_assert_int(ra_wait_count(&g_ra_freed_b, 1,
 	    5000LL * 1000 * 1000), ==, 1);
-	munit_assert_int(xtc_rcu_retire_async_d(b, &obj_b2, ra_free_b), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(b, &obj_b2, ra_free_b), ==,
 	    XTC_OK);
 	munit_assert_int(ra_wait_count(&g_ra_freed_b, 2,
 	    5000LL * 1000 * 1000), ==, 2);
@@ -2334,7 +2335,7 @@ test_domain_async_no_starve(const MunitParameter p[], void *d)
 	    ==, 0);
 
 	/* Let A's reader go: A's record is freed too. */
-	xtc_rcu_read_unlock_d(a);
+	xtc_rcu_domain_read_unlock(a);
 	munit_assert_int(ra_wait_count(&g_ra_freed_a, 1,
 	    5000LL * 1000 * 1000), ==, 1);
 
@@ -2365,23 +2366,23 @@ test_domain_async_own_period(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_ra_freed_b, 0, xtc_mo_seq_cst);
 
-	xtc_rcu_read_lock_d(a);
-	munit_assert_int(xtc_rcu_retire_async_d(a, &obj_a, ra_free_a), ==,
+	xtc_rcu_domain_read_lock(a);
+	munit_assert_int(xtc_rcu_domain_retire_async(a, &obj_a, ra_free_a), ==,
 	    XTC_OK);
 	/* Drive B hard: its grace periods come and go, and A's record must
 	 * not ride on any of them. */
 	for (i = 0; i < 8; i++) {
-		munit_assert_int(xtc_rcu_retire_async_d(b, &obj_b[i],
+		munit_assert_int(xtc_rcu_domain_retire_async(b, &obj_b[i],
 		    ra_free_b), ==, XTC_OK);
-		xtc_rcu_synchronize_d(b);
-		xtc_rcu_synchronize_d(b);
+		xtc_rcu_domain_synchronize(b);
+		xtc_rcu_domain_synchronize(b);
 	}
 	munit_assert_int(ra_wait_count(&g_ra_freed_b, 8,
 	    5000LL * 1000 * 1000), ==, 8);
 	/* B's eight are gone; A's one is not, because A's reader is in. */
 	munit_assert_int(xtc_atomic_load_i32(&g_ra_freed_a, xtc_mo_seq_cst),
 	    ==, 0);
-	xtc_rcu_read_unlock_d(a);
+	xtc_rcu_domain_read_unlock(a);
 	munit_assert_int(ra_wait_count(&g_ra_freed_a, 1,
 	    5000LL * 1000 * 1000), ==, 1);
 
@@ -2408,7 +2409,7 @@ test_domain_async_many(const MunitParameter p[], void *d)
 		munit_assert_int(xtc_rcu_domain_create(&dm[i]), ==, XTC_OK);
 	}
 	for (i = 0; i < DOM_MANY; i++)
-		munit_assert_int(xtc_rcu_retire_async_d(dm[i], &obj[i],
+		munit_assert_int(xtc_rcu_domain_retire_async(dm[i], &obj[i],
 		    ra_free_a), ==, XTC_OK);
 	munit_assert_int(ra_wait_count(&g_ra_freed_a, DOM_MANY,
 	    10000LL * 1000 * 1000), ==, DOM_MANY);
@@ -2430,9 +2431,9 @@ test_domain_async_destroy_drains(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	munit_assert_int(xtc_rcu_domain_create(&a), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
-	munit_assert_int(xtc_rcu_retire_async_d(a, &obj1, ra_free_a), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(a, &obj1, ra_free_a), ==,
 	    XTC_OK);
-	munit_assert_int(xtc_rcu_retire_async_d(a, &obj2, ra_free_a), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(a, &obj2, ra_free_a), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_rcu_domain_destroy(a), ==, XTC_OK);
 	/* Not "eventually": by the time destroy returned. */
@@ -2452,14 +2453,14 @@ test_domain_async_null_is_default(const MunitParameter p[], void *d)
 
 	munit_assert_int(xtc_rcu_init(), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_ra_freed_a, 0, xtc_mo_seq_cst);
-	munit_assert_int(xtc_rcu_retire_async_d(NULL, &obj1, ra_free_a), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(NULL, &obj1, ra_free_a), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_rcu_retire_async(&obj2, ra_free_a), ==, XTC_OK);
 	munit_assert_int(ra_wait_count(&g_ra_freed_a, 2,
 	    5000LL * 1000 * 1000), ==, 2);
-	munit_assert_int(xtc_rcu_retire_async_d(NULL, NULL, ra_free_a), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(NULL, NULL, ra_free_a), ==,
 	    XTC_E_INVAL);
-	munit_assert_int(xtc_rcu_retire_async_d(NULL, &obj1, NULL), ==,
+	munit_assert_int(xtc_rcu_domain_retire_async(NULL, &obj1, NULL), ==,
 	    XTC_E_INVAL);
 	xtc_rcu_fini();
 	return MUNIT_OK;
@@ -4798,9 +4799,9 @@ static void *
 fd_syncer(void *arg)
 {
 	(void)arg;
-	xtc_rcu_synchronize_d(g_fd_dom);
-	xtc_rcu_synchronize_d(g_fd_dom);
-	xtc_rcu_synchronize_d(g_fd_dom);
+	xtc_rcu_domain_synchronize(g_fd_dom);
+	xtc_rcu_domain_synchronize(g_fd_dom);
+	xtc_rcu_domain_synchronize(g_fd_dom);
 	return NULL;
 }
 
@@ -4818,7 +4819,7 @@ fd_child(void)
 	alarm(10);
 	if ((q = malloc(16)) == NULL)
 		return 2;
-	xtc_rcu_retire_d(g_fd_dom, q, fd_free);
+	xtc_rcu_domain_retire(g_fd_dom, q, fd_free);
 	if (pthread_create(&s, NULL, fd_syncer, NULL) != 0)
 		return 3;
 	deadline = xtc_clock_mono() + 400LL * 1000 * 1000;
@@ -4826,7 +4827,7 @@ fd_child(void)
 		sched_yield();
 	if (xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst))
 		return 9; /* freed under the inherited read side */
-	xtc_rcu_read_unlock_d(g_fd_dom);
+	xtc_rcu_domain_read_unlock(g_fd_dom);
 	deadline = xtc_clock_mono() + 3LL * 1000 * 1000 * 1000;
 	while (!xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst) &&
 	    xtc_clock_mono() < deadline)
@@ -4862,11 +4863,11 @@ static void *
 fd_other(void *arg)
 {
 	(void)arg;
-	xtc_rcu_read_lock_d(g_fd_dom);
+	xtc_rcu_domain_read_lock(g_fd_dom);
 	xtc_atomic_store_i32(&g_fd_other_in, 1, xtc_mo_seq_cst);
 	while (!xtc_atomic_load_i32(&g_fd_go, xtc_mo_seq_cst))
 		sched_yield();
-	xtc_rcu_read_unlock_d(g_fd_dom);
+	xtc_rcu_domain_read_unlock(g_fd_dom);
 	return NULL;
 }
 
@@ -4876,8 +4877,8 @@ static void
 fd_fiber(void *arg)
 {
 	(void)arg;
-	xtc_rcu_read_lock_d(g_fd_dom);
-	xtc_rcu_read_unlock_d(g_fd_dom);
+	xtc_rcu_domain_read_lock(g_fd_dom);
+	xtc_rcu_domain_read_unlock(g_fd_dom);
 }
 
 /* In a child forked before any domain existed: create one here and use it. */
@@ -4895,11 +4896,11 @@ fd_after_child(void)
 	if ((q = malloc(16)) == NULL)
 		return 3;
 	/* A full bracket and a retirement the child's own periods reclaim. */
-	xtc_rcu_read_lock_d(c);
-	xtc_rcu_read_unlock_d(c);
-	xtc_rcu_retire_d(c, q, fd_free);
+	xtc_rcu_domain_read_lock(c);
+	xtc_rcu_domain_read_unlock(c);
+	xtc_rcu_domain_retire(c, q, fd_free);
 	for (i = 0; i < 4; i++)
-		xtc_rcu_synchronize_d(c);
+		xtc_rcu_domain_synchronize(c);
 	if (!xtc_atomic_load_i32(g_fd_freed, xtc_mo_seq_cst))
 		return 4;
 	if (xtc_rcu_domain_destroy(c) != XTC_OK)
@@ -4964,7 +4965,7 @@ test_fork_domain(const MunitParameter p[], void *d)
 	while (!xtc_atomic_load_i32(&g_fd_other_in, xtc_mo_seq_cst))
 		sched_yield();
 
-	xtc_rcu_read_lock_d(dom); /* THE read side the child must keep */
+	xtc_rcu_domain_read_lock(dom); /* THE read side the child must keep */
 	pid = fork();
 	munit_assert_int(pid, >=, 0);
 	if (pid == 0) {
@@ -4979,7 +4980,7 @@ test_fork_domain(const MunitParameter p[], void *d)
 	}
 	munit_assert_int(fk_wait_child(pid), ==, 0);
 	xtc_atomic_store_i32(&g_fd_go, 1, xtc_mo_seq_cst);
-	xtc_rcu_read_unlock_d(dom);
+	xtc_rcu_domain_read_unlock(dom);
 	munit_assert_int(pthread_join(other, NULL), ==, 0);
 	munit_assert_int(xtc_rcu_domain_destroy(dom), ==, XTC_OK);
 	xtc_rcu_fini();

@@ -368,14 +368,14 @@ adds a handle for callers that want more than one.
     /* 2.4: a domain of its own, and the same six calls on one. */
     int      xtc_rcu_domain_create (xtc_rcu_domain_t **out);
     int      xtc_rcu_domain_destroy(xtc_rcu_domain_t *d);
-    void     xtc_rcu_read_lock_d   (xtc_rcu_domain_t *d);
-    void     xtc_rcu_read_unlock_d (xtc_rcu_domain_t *d);
-    void     xtc_rcu_retire_d      (xtc_rcu_domain_t *d, void *p,
-                                    xtc_rcu_free_fn fn);
-    int      xtc_rcu_retire_async_d(xtc_rcu_domain_t *d, void *p,
-                                    xtc_rcu_free_fn fn);
-    void     xtc_rcu_synchronize_d (xtc_rcu_domain_t *d);
-    uint64_t xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d);
+    void     xtc_rcu_domain_read_lock    (xtc_rcu_domain_t *d);
+    void     xtc_rcu_domain_read_unlock  (xtc_rcu_domain_t *d);
+    void     xtc_rcu_domain_retire       (xtc_rcu_domain_t *d, void *p,
+                                          xtc_rcu_free_fn fn);
+    int      xtc_rcu_domain_retire_async (xtc_rcu_domain_t *d, void *p,
+                                          xtc_rcu_free_fn fn);
+    void     xtc_rcu_domain_synchronize  (xtc_rcu_domain_t *d);
+    uint64_t xtc_rcu_domain_current_epoch(const xtc_rcu_domain_t *d);
 
 A writer publishes a new version with an ordinary release store of the
 pointer (for example `xtc_atomic_store_ptr`), then hands the old one to
@@ -397,7 +397,7 @@ Four 2.4 behaviours are worth knowing before you build on this:
     against an unrelated one.  `xtc_rcu_domain_create` gives a domain
     with its own epoch, readers and retirements, and a writer on one
     never waits for a reader of another.  A NULL domain *is* the default
-    domain, so the global calls and the `_d` calls are interchangeable on
+    domain, so the global calls and the domain calls are interchangeable on
     it and nothing already written changes.  A reader that stays on one
     domain pays one pointer compare (+0.15 ns per lock/unlock pair, inside
     the noise of the host it was measured on); one alternating between
