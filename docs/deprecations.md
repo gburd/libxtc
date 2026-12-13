@@ -8,18 +8,20 @@ permalink: /reference/deprecations/
 ---
 libxtc 2.2 renames part of its API so that one verb has one meaning
 (the conventions in [ABI stability]({{ '/reference/abi-stability/' |
-relative_url }})).  Each old name below still works through the rest of
+relative_url }})), and 2.8 and 2.9 rename more as the conventions
+reach them.  Each old name below still works through the rest of
 2.x and is **removed in 3.0**.  Moving a program to the new names is a
 search and replace, except where the table says the arguments changed.
 
 How an old name keeps working:
 
 - **A function** stays an exported symbol in its original version node
-  (`XTC_2.0`), so a binary built against 2.1 links and runs against 2.2
-  with no rebuild.  It is a thin wrapper that calls the new function,
+  (`XTC_2.0` for most), so a binary built against 2.1 links and runs
+  against 2.2 with no rebuild.  It is a thin wrapper that calls the new function,
   and its declaration carries `XTC_DEPRECATED("use xtc_new_name")`, so a
   rebuild warns (`-Wdeprecated-declarations` on gcc and clang, C4996 on
-  MSVC).  The new name is a new symbol in `XTC_2.2`.
+  MSVC).  The new name is a new symbol in the node of the release that
+  renamed it (`XTC_2.2`, `XTC_2.8`, or `XTC_2.9`).
 - **A type name** is a `typedef` of the new one, marked deprecated where
   the compiler can mark a typedef (gcc, clang, MSVC).
 - **An enumerator** is an alias of the new one with the same value,

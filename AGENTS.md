@@ -648,9 +648,14 @@ link and one atomics layer, are that gate's own numbering, not these.)
       (never waits); del (remove an entry); is_/has_ (booleans);
       get_/set_ (accessors); _timeout (takes a relative timeout_ns) /
       _deadline (takes an absolute deadline_ns).  No suffix outside it:
-      not _ex, _d, _mt or _opts for a variant (the ones that shipped stay
-      until 3.0: the rcu domain `_d` calls, the batch `_mt` calls, the
-      `_create_opts` and `_ex` pairs).
+      not _ex, _d, _mt or _opts for a variant.  2.9 renamed the rcu
+      domain `_d` calls (xtc_rcu_domain_*), the batch `_mt` calls
+      (xtc_batch_post*), xtc_down_decode_ex (xtc_down_info) and
+      xtc_runtime_tuning_check_ex (xtc_runtime_tuning_visit), with
+      deprecated bridges.  The ones that stay until 3.0, where each folds
+      into its base call: xtc_notify_create_opts, xtc_barrier_create_opts,
+      xtc_recv_match_ex, xtc_net_apply_tcp_opts_ex, xtc_lrlock_create_ex,
+      xtc_alrlock_create_ex (docs/deprecations.md, "Planned for 3.0").
 
 7. LIFECYCLE (one meaning per verb)
    L1 create/destroy: the library allocates and frees a handle.

@@ -277,7 +277,9 @@ runtime's per-loop and pool families to the Prometheus page; and
 `xtc_fs_set_direct`, `xtc_fs_fadvise`, `xtc_aio_fallocate`,
 `xtc_aio_sync_range`, `xtc_aio_submitn`, `xtc_aio_sync_dir`,
 `xtc_bdev_mem_align`, and `xtc_bdev_get_fd`, the durable file I/O
-calls.  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
+calls; and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
+suffix, whose old names stay as deprecated bridges (KNOWN_ISSUES
+`## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
 of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
 `xtc_exec_loop_stats` fills only what a caller's `.size` covers, so a
 2.8-built caller is unaffected.  `xtc_aio_req_t` grows from 40 to 48
@@ -309,7 +311,10 @@ and whose later nodes name the functions each minor release added
 `xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
 `xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_blocking_stat`,
 `xtc_cpu_quota`, `xtc_fs_fadvise`, `xtc_fs_set_direct`,
-`xtc_runtime_get_metrics`, and `xtc_runtime_set_metrics`).  A consumer
+`xtc_runtime_get_metrics`, `xtc_runtime_set_metrics`, and the fourteen
+renamed in 2.9: `xtc_batch_post` and the five `xtc_batch_post_<verb>`,
+`xtc_down_info`, the six `xtc_rcu_domain_<verb>`, and
+`xtc_runtime_tuning_visit`).  A consumer
 linked against 2.x records the node it needs, so the dynamic loader
 refuses a library that lacks it instead of failing at the first missing
 function.
@@ -558,8 +563,11 @@ The lifecycle:
 
 An experimental-tier symbol may skip straight from live to removed in
 any minor.  Nothing was deprecated in 2.0 or 2.1; 2.2 deprecates the
-names in the rename map, and 2.8 deprecates `xtc_exit_pid_deadline`
-(its replacement is `xtc_exit_pid_timeout`), all removed in 3.0.
+names in the rename map, 2.8 deprecates `xtc_exit_pid_deadline`
+(its replacement is `xtc_exit_pid_timeout`), and 2.9 deprecates
+fourteen names with a `_d`, `_mt`, or `_ex` suffix (the rcu domain,
+cross-loop batch, DOWN decode, and tuning-check calls), all removed in
+3.0.
 
 ## Conventions (ENFORCED for new names)
 

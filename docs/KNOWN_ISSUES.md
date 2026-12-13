@@ -33,6 +33,40 @@ saw the fd again and waited forever.  The library's own fd waits
 were not affected.  The filters are now plain `EV_ADD`;
 `test_io_events` (`/m2/io_events/E8_level_triggered`) covers it.
 
+## DEPRECATED (2.9): fourteen `_d`, `_mt`, and `_ex` names get names from the verb list
+
+The API conventions close the verb vocabulary (rule N5) and allow no
+`_d`, `_mt`, `_ex`, or `_opts` suffix for a variant.  Twenty-two
+shipped functions had one, and 2.2 had already deprecated two of them.
+2.9 gives fourteen more names that say what they do and deprecates the
+old ones, so 3.0 only deletes:
+
+- the six rcu domain calls, `xtc_rcu_<verb>_d`, are
+  `xtc_rcu_domain_<verb>`, the handle's name first (rule N1);
+- the six cross-loop batch calls, `xtc_batch_<verb>_mt`, are
+  `xtc_batch_post` and `xtc_batch_post_<verb>`: they post a record
+  that the owner loop applies at its next drain;
+- `xtc_down_decode_ex` is `xtc_down_info`, the verb that fills one
+  entity's struct;
+- `xtc_runtime_tuning_check_ex` is `xtc_runtime_tuning_visit`, which
+  returns `XTC_OK` and stores the finding count through a third
+  argument (rule E1) where the old name returned it.
+
+Each old name still works, as a deprecated bridge that calls the new
+one (docs/deprecations.md has the table).  The new names are in the
+`XTC_2.9` node; abidiff against v2026.12.12 reports functions added and
+none removed.  `test_deprecated_bridge` calls each old name once.
+
+The other outliers have no name in 2.x that the rules allow, because
+the name each should have is the base call's, which a different
+signature holds until a major release.  `xtc_notify_create_opts`,
+`xtc_barrier_create_opts`, `xtc_recv_match_ex`,
+`xtc_net_apply_tcp_opts_ex`, `xtc_lrlock_create_ex`, and
+`xtc_alrlock_create_ex` stay, undeprecated, and fold into their base
+call in 3.0 (docs/deprecations.md, "Planned for 3.0").
+`xtc_amutex_create_ex` and `xtc_slab_pressure_listen_ex` were already
+deprecated in 2.2.
+
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
 `xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a
