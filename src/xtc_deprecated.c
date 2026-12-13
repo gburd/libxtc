@@ -576,3 +576,25 @@ xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d)
 {
 	return xtc_rcu_domain_current_epoch(d);
 }
+
+/* Group (2.9): xtc_down_decode_ex -> xtc_down_info (info fills one
+ * entity's struct, rule N5). */
+
+int
+xtc_down_decode_ex(const void *msg, size_t len, xtc_down_info_t *out)
+{
+	return xtc_down_info(msg, len, out);
+}
+
+/* Group (2.9): xtc_runtime_tuning_check_ex -> xtc_runtime_tuning_visit,
+ * which returns the count through an out-parameter (rule E1); the old
+ * name returns it. */
+
+int
+xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user)
+{
+	int n = 0;
+
+	(void)xtc_runtime_tuning_visit(fn, user, &n);
+	return n;
+}

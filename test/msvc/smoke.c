@@ -501,7 +501,7 @@ smoke_xdriver(void *arg)
 	(void)xtc_xproc_send(child, &code, sizeof code);
 	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			s_xproc_reason = di.reason;
 			s_xproc_kind = (int)di.kind;
 		} else

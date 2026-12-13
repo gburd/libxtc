@@ -266,7 +266,7 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  * delivered message is queued before the shadow exits, so the DOWN is
  * necessarily LAST -- a receiver that sees the DOWN has already seen
  * every message the child sent.  Tell them apart the usual way:
- * xtc_down_decode_ex accepts the DOWN and rejects a child message, and
+ * xtc_down_info accepts the DOWN and rejects a child message, and
  * only the DOWN carries XTC_MSG_SYS (xtc_recv_match_ex's msg_info).  A
  * child message is never confused with one from another proc, because no
  * other proc has that pid.
@@ -301,7 +301,7 @@ XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
 /*
  * Monitor the child from the calling fiber: when the child exits or
  * crashes -- or its control channel dies -- the caller receives a normal
- * xtc DOWN message (decode with xtc_down_decode_ex).  The DOWN's kind is
+ * xtc DOWN message (decode with xtc_down_info).  The DOWN's kind is
  * XTC_DOWN_KIND_EXIT / _SIGNAL decoded from the child's waitpid status,
  * or XTC_DOWN_KIND_NOCONNECTION if the channel died first.  *out_ref (if
  * non-NULL) receives the monitor reference.  Must be called from a fiber.
@@ -324,7 +324,7 @@ XTC_API int  xtc_xproc_monitor(xtc_xproc_t *p, uint64_t *out_ref);
  * child exit (nonzero code, signal) KILLS the linking fiber unless it
  * traps exits; a clean exit is silent.  Call xtc_proc_trap_exit(1) first to
  * receive an EXIT message instead, for every child exit (decode with
- * xtc_down_decode_ex).  Must be called from a fiber.  Use xtc_xproc_monitor
+ * xtc_down_info).  Must be called from a fiber.  Use xtc_xproc_monitor
  * instead when you want a one-way DOWN without binding the caller's own
  * fate to the child.
  *
@@ -353,7 +353,7 @@ XTC_API int  xtc_xproc_link(xtc_xproc_t *p);
  *     it.  A root that does not trap exits is killed by the link, the
  *     loop goes idle, and the process exits normally.  A root that
  *     called xtc_proc_trap_exit(1) receives the exit as an ordinary
- *     message instead (decode it with xtc_down_decode_ex: kind
+ *     message instead (decode it with xtc_down_info: kind
  *     XTC_DOWN_KIND_NOCONNECTION) and MAY RUN CLEANUP before returning.
  *
  * Backing both of those is a hard bound: two seconds after the parent's

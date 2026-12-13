@@ -211,7 +211,7 @@ wf_parent_fiber(void *a)
 			if (m) xtc_free(m);
 			continue;
 		}
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->child_code = di.reason;
 			if (m) xtc_free(m);
 			break;
@@ -345,7 +345,7 @@ wfc_parent_fiber(void *a)
 
 		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->child_code = di.reason;
 			if (m) xtc_free(m);
 			break;
@@ -448,7 +448,7 @@ wfo_parent_fiber(void *a)
 		 * and must close it. */
 		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			if (m) xtc_free(m);
 			break;
 		}
@@ -633,7 +633,7 @@ monitor_fiber(void *a)
 	/* Wait for the DOWN the shadow proc delivers on the child's exit. */
 	if (xtc_recv(&msg, &n, 3000LL * 1000 * 1000) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK) {
+		if (xtc_down_info(msg, n, &di) == XTC_OK) {
 			m->down_seen = 1;
 			m->down_reason = di.reason;
 		}
@@ -726,7 +726,7 @@ linker_fiber(void *a)
 	/* A link EXIT arrives as a decodable signal in our mailbox. */
 	if (xtc_recv(&msg, &n, 3000LL * 1000 * 1000) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK) {
+		if (xtc_down_info(msg, n, &di) == XTC_OK) {
 			m->exit_seen = 1;
 			m->exit_reason = di.reason;
 		}
@@ -871,7 +871,7 @@ kind_fiber(void *a)
 		return;
 	if (xtc_xproc_monitor(child, &ref) == XTC_OK &&
 	    xtc_recv(&msg, &n, 5000LL * 1000 * 1000) == XTC_OK &&
-	    xtc_down_decode_ex(msg, n, &di) == XTC_OK) {
+	    xtc_down_info(msg, n, &di) == XTC_OK) {
 		k->c->seen = 1;
 		k->c->got_kind = (int)di.kind;
 		k->c->got_signal = di.signal;
@@ -1026,7 +1026,7 @@ fh_fiber(void *a)
 		(void)xtc_xproc_monitor(ch, &ref);
 		if (xtc_recv(&m, &n, 10LL * 1000 * 1000 * 1000) != XTC_OK)
 			c->wedged++;
-		else if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+		else if (xtc_down_info(m, n, &di) == XTC_OK &&
 		    di.kind == XTC_DOWN_KIND_CLEAN)
 			c->clean++;
 		else if (di.kind == XTC_DOWN_KIND_EXIT && di.exit_code >= 241 &&
@@ -1118,7 +1118,7 @@ test_xproc_entry_mt_parent(const MunitParameter p[], void *d)
  *     would lose results the child did send);
  *   - the DOWN is still correctly classified (the child exits with a
  *     code, and the monitor sees EXIT with it);
- *   - a child message is NOT mistaken for a DOWN (xtc_down_decode_ex
+ *   - a child message is NOT mistaken for a DOWN (xtc_down_info
  *     rejects it) and does not carry XTC_MSG_SYS.
  */
 #define PS_N  16          /* messages the child sends before exiting */
@@ -1148,7 +1148,7 @@ static int
 ps_is_down(const void *m, size_t n)
 {
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-	return xtc_down_decode_ex(m, n, &di) == XTC_OK;
+	return xtc_down_info(m, n, &di) == XTC_OK;
 }
 
 struct ps_ctx {
@@ -1207,7 +1207,7 @@ ps_parent_fiber(void *a)
 			break;                  /* timed out: counts below */
 		if (ps_is_down(m, n)) {
 			xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-			(void)xtc_down_decode_ex(m, n, &di);
+			(void)xtc_down_info(m, n, &di);
 			c->down_seen = 1;
 			c->down_kind = (int)di.kind;
 			c->down_code = di.exit_code;
@@ -1450,7 +1450,7 @@ dr_fiber(void *a)
 
 			if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
 				break;
-			if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			if (xtc_down_info(m, n, &di) == XTC_OK) {
 				c->downs++;
 				xtc_free(m);
 				break;          /* the DOWN ends the round */
@@ -1863,7 +1863,7 @@ fce_parent_fiber(void *a)
 
 		if (xtc_recv(&m, &n, 10000LL * 1000 * 1000) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->down_seen = 1;
 			c->down_code = di.reason;
 			xtc_free(m);
@@ -1980,7 +1980,7 @@ fc_parent_fiber(void *a)
 
 		if (xtc_recv(&m, &n, 10000LL * 1000 * 1000) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->down_seen = 1;
 			c->down_code = di.reason;
 			xtc_free(m);
@@ -2174,7 +2174,7 @@ fg_parent_fiber(void *a)
 			if (m) xtc_free(m);
 			continue;
 		}
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->child_code = di.reason;
 			if (m) xtc_free(m);
 			break;
@@ -2556,7 +2556,7 @@ fo_parent_fiber(void *a)
 			if (mi.fd >= 0)
 				(void)xtc_fs_close(mi.fd);   /* ours */
 		}
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->child_code = di.reason;
 			if (m) xtc_free(m);
 			break;
@@ -2686,7 +2686,7 @@ fq_parent_fiber(void *a)
 		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
 		    10000LL * 1000 * 1000) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+		if (xtc_down_info(m, n, &di) == XTC_OK &&
 		    (mi.flags & XTC_MSG_SYS) != 0) {
 			c->down_seen = 1;
 			c->fd_on_down = mi.fd;
@@ -3229,7 +3229,7 @@ orphan_trap_root(void *arg)
 #endif
 	if (xtc_recv(&m, &n, -1) != XTC_OK)
 		return;
-	if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+	if (xtc_down_info(m, n, &di) == XTC_OK &&
 	    (f = fopen(path, "w")) != NULL) {
 		(void)fprintf(f, "%d %d\n", (int)di.kind, di.reason);
 		(void)fclose(f);
@@ -4068,7 +4068,7 @@ fl_parent_fiber(void *a)
 
 		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->down_seen = 1;
 			c->down_kind = (int)di.kind;
 			c->down_code = di.exit_code;
@@ -4328,7 +4328,7 @@ fr_parent_fiber(void *a)
 		    15000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if ((mi.flags & XTC_MSG_SYS) != 0 &&
-		    xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		    xtc_down_info(m, n, &di) == XTC_OK) {
 			c->down_seen = 1;
 			xtc_free(m);
 			break;
@@ -4755,7 +4755,7 @@ tb_parent_fiber(void *a)
 		if (xtc_xproc_send(child, &b, 1) == XTC_OK)
 			c->sent++;
 	while (xtc_recv(&m, &n, 20000LL * 1000 * 1000) == XTC_OK) {
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
 			c->down_code = di.exit_code;
 			xtc_free(m);
 			break;

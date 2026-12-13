@@ -4,7 +4,7 @@
  *
  * test/fuzz/fuzz_net.c -- libFuzzer harness for the length-framed
  * transport (xtc_net_recv_frame, xtc_net_send_framev) and the DOWN/EXIT
- * signal decoder a received frame can reach (xtc_down_decode_ex).
+ * signal decoder a received frame can reach (xtc_down_info).
  *
  *	Input: byte 0 selects the mode, the rest is the payload.
  *
@@ -124,7 +124,7 @@ fz_recv(const uint8_t *d, size_t n, size_t max_len, int nonblock)
 		 * DOWN/EXIT signal: it must not read past flen. */
 		if (f != NULL) {
 			di = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
-			(void)xtc_down_decode_ex(f, flen, &di);
+			(void)xtc_down_info(f, flen, &di);
 		}
 		xtc_free(f);
 	}

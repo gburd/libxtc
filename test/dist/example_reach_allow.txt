@@ -38,6 +38,7 @@ xtc_chan_demand_close deprecated xtc_chan_demand_shutdown
 xtc_chan_mpmc_close deprecated xtc_chan_mpmc_shutdown
 xtc_chan_mpsc_close deprecated xtc_chan_mpsc_shutdown
 xtc_dispatch_handle_free deprecated xtc_dispatch_detach
+xtc_down_decode_ex deprecated xtc_down_info
 xtc_exec_fini deprecated xtc_exec_destroy
 xtc_exec_init deprecated xtc_exec_create
 xtc_exit_pid_deadline deprecated xtc_exit_pid_timeout
@@ -66,6 +67,7 @@ xtc_reg_register_mon deprecated xtc_reg_put
 xtc_reg_unregister deprecated xtc_reg_del
 xtc_reg_unregister_pid deprecated xtc_reg_del
 xtc_reg_whereis deprecated xtc_reg_get
+xtc_runtime_tuning_check_ex deprecated xtc_runtime_tuning_visit
 xtc_rwlock_create deprecated xtc_thrd_rwlock_create
 xtc_rwlock_destroy deprecated xtc_thrd_rwlock_destroy
 xtc_rwlock_rdlock deprecated xtc_thrd_rwlock_rdlock

@@ -40,7 +40,7 @@ Two details matter:
   other; `xtc_down_decode` tells you whether a received message *is* a
   DOWN and unpacks the target pid and reason. For embedders that need to
   distinguish an app exit code `1` from signal `1`,
-  [`xtc_down_decode_ex`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_proc.3)
+  [`xtc_down_info`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_proc.3)
   fills a struct with the kind, signal, and exit code in separate
   fields.
 

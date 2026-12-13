@@ -8,7 +8,7 @@
  *
  *	REAL CODE: links src/ptc/proc.c unchanged (no transcription).
  *
- *	PROPERTY: xtc_down_decode and xtc_down_decode_ex are memory-safe
+ *	PROPERTY: xtc_down_decode and xtc_down_info are memory-safe
  *	on ANY input -- every message length 0..MAXLEN and every byte
  *	value -- and on a caller struct of any `size` down to the
  *	smallest accepted.  A DOWN/EXIT message is attacker-shaped data
@@ -45,7 +45,7 @@ main(void)
 	info = malloc(osz);
 	__CPROVER_assume(info != NULL);
 	info->size = osz;
-	rc = xtc_down_decode_ex(msg, len, info);
+	rc = xtc_down_info(msg, len, info);
 	if (rc == XTC_OK && osz == sizeof(xtc_down_info_t)) {
 		__CPROVER_assert(info->kind == XTC_DOWN_KIND_CLEAN ||
 		    info->kind == XTC_DOWN_KIND_EXIT ||

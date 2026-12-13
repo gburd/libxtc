@@ -84,7 +84,7 @@ take_down(uint64_t ref, int64_t timeout_ns)
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 	int found = 0;
 	while (xtc_recv(&m, &sz, timeout_ns) == XTC_OK) {
-		if (xtc_down_decode_ex(m, sz, &di) == XTC_OK && di.ref == ref)
+		if (xtc_down_info(m, sz, &di) == XTC_OK && di.ref == ref)
 			found = 1;
 		free(m);
 		timeout_ns = 0;

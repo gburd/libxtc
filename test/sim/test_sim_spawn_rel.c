@@ -117,8 +117,8 @@ supervisor(void *arg)
 					 * decode: a clean child (reason 0) must be
 					 * KIND_CLEAN, and it must never disagree
 					 * with the legacy reason.  Exercises
-					 * xtc_down_decode_ex under DST. */
-					if (xtc_down_decode_ex(m, n, &di) != XTC_OK)
+					 * xtc_down_info under DST. */
+					if (xtc_down_info(m, n, &di) != XTC_OK)
 						xtc_atomic_fetch_add_i32(
 						    &g_mon_bad, 1,
 						    xtc_mo_seq_cst);
@@ -151,7 +151,7 @@ supervisor(void *arg)
 				seen++;
 				/* The link EXIT (reason 7) must decode as KIND_EXIT
 				 * with exit_code 7 via the self-describing path. */
-				if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+				if (xtc_down_info(m, n, &di) == XTC_OK &&
 				    di.kind == XTC_DOWN_KIND_EXIT &&
 				    di.exit_code == 7 && ex->reason == 7)
 					xtc_atomic_fetch_add_i32(&g_link_ok, 1,

@@ -850,7 +850,7 @@ __match_killed_down(const void *data, size_t size, void *u)
 	struct xtc_supervisor *sup = u;
 	xtc_down_info_t info = XTC_DOWN_INFO_INIT;
 	if (size < 1 || *(const uint8_t *)data != 'D' ||
-	    xtc_down_decode_ex(data, size, &info) != XTC_OK)
+	    xtc_down_info(data, size, &info) != XTC_OK)
 		return 0;
 	return __find_killed_child(sup, info.pid) >= 0;
 }
@@ -875,7 +875,7 @@ __drain_killed_downs(struct xtc_supervisor *sup)
 	while (__xtc_recv_match_sys(__match_killed_down, sup, &msg, &sz, 0) ==
 	    XTC_OK) {
 		info = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
-		(void)xtc_down_decode_ex(msg, sz, &info);
+		(void)xtc_down_info(msg, sz, &info);
 		__os_free(msg);
 		if ((idx = __find_killed_child(sup, info.pid)) < 0)
 			continue;
@@ -1163,7 +1163,7 @@ __match_start(const void *data, size_t size, int sys, void *u)
 	if (__match_ack(data, size, u))
 		return 1;
 	return size >= 1 && *(const uint8_t *)data == 'D' &&
-	    xtc_down_decode_ex(data, size, &info) == XTC_OK &&
+	    xtc_down_info(data, size, &info) == XTC_OK &&
 	    xtc_pid_eq(info.pid, c->pid);
 }
 
@@ -1209,7 +1209,7 @@ __start_children(struct xtc_supervisor *sup)
 		if (!ack)
 			continue;
 		d = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
-		(void)xtc_down_decode_ex(msg, sz, &d);
+		(void)xtc_down_info(msg, sz, &d);
 		__os_free(msg);
 		/* The child acks before it can exit, from its own fiber, so
 		 * per-pair order (which the simulator keeps too: xtc_proc.h
@@ -1339,7 +1339,7 @@ __sup_entry(void *arg)
 		/* The full classification (kind, signal, exit code), which
 		 * the hook reports; the restart policy still keys on reason. */
 		d = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(msg, sz, &d) != XTC_OK) {
+		if (xtc_down_info(msg, sz, &d) != XTC_OK) {
 			__os_free(msg);
 			continue;
 		}

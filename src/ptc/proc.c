@@ -7163,9 +7163,9 @@ xtc_down_decode(const void *msg, size_t len, xtc_pid_t *out_pid,
 	return XTC_OK;
 }
 
-/* PUBLIC: int xtc_down_decode_ex __P((const void *, size_t, xtc_down_info_t *)); */
+/* PUBLIC: int xtc_down_info __P((const void *, size_t, xtc_down_info_t *)); */
 int
-xtc_down_decode_ex(const void *msg, size_t len, xtc_down_info_t *out)
+xtc_down_info(const void *msg, size_t len, xtc_down_info_t *out)
 {
 	const uint8_t *k = msg;
 	XTC_PACK_PUSH

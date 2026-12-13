@@ -1359,7 +1359,7 @@ ac_caller(void *a)
 	xtc_atomic_store_i32(&g_ac_rc, xtc_sup_add_child(g_ac_sup, &spec, &w),
 	    xtc_mo_seq_cst);
 	if (xtc_recv(&m, &sz, 50 * NA_MS) == XTC_OK &&
-	    xtc_down_decode_ex(m, sz, &di) == XTC_OK && di.ref == ref &&
+	    xtc_down_info(m, sz, &di) == XTC_OK && di.ref == ref &&
 	    di.exit_code == 3)
 		xtc_atomic_store_i32(&g_ac_down, 1, xtc_mo_seq_cst);
 	else
@@ -2397,7 +2397,7 @@ ns_drainer(void *arg)
 		(void)xtc_exit_pid(pid, 1);
 		return;
 	}
-	if (xtc_down_decode_ex(m, sz, &di) == XTC_OK)
+	if (xtc_down_info(m, sz, &di) == XTC_OK)
 		*out = di.kind == XTC_DOWN_KIND_CLEAN ? 1 : -1;
 	xtc_free(m);
 }

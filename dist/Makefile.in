@@ -1914,7 +1914,7 @@ $(M99_NET): %: $(M99_DIR)/%.c $(M99_DIR)/munit.c $(M99_DIR)/rexis_harness.h
 # -------------------------------------------------------------------------
 # Fuzzing (test/fuzz/).  libFuzzer harnesses, one per parser a peer or a
 # config file reaches: fuzz-net (xtc_net_recv_frame / send_framev and
-# xtc_down_decode_ex), fuzz-cfg (xtc_cfg_load_file / reload), fuzz-tls
+# xtc_down_info), fuzz-cfg (xtc_cfg_load_file / reload), fuzz-tls
 # (xtc_tls_opts_t.alpn_protos), fuzz-sql (sqlxtc sql_parse /
 # sql_parse_ast), fuzz-quack (sqlxtc's wire decoder), fuzz-resp (rexis),
 # fuzz-kaka (kaka's frames and request bodies).

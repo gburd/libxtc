@@ -1058,7 +1058,7 @@ __match_svr_reply(const void *data, size_t size, int sys, void *u)
 	if (__svr_is_reply(data, size))
 		return 1;
 	return sys && u != NULL && size > 0 && *(const uint8_t *)data == 'D' &&
-	    xtc_down_decode_ex(data, size, &di) == XTC_OK &&
+	    xtc_down_info(data, size, &di) == XTC_OK &&
 	    di.ref == *(const uint64_t *)u;
 }
 

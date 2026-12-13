@@ -1135,7 +1135,7 @@ init_fail_watcher(void *arg)
 	if (xtc_recv(&m, &sz, 2LL * 1000 * 1000 * 1000) != XTC_OK)
 		return;
 	f->di.size = sizeof f->di;
-	if (xtc_down_decode_ex(m, sz, &f->di) == XTC_OK)
+	if (xtc_down_info(m, sz, &f->di) == XTC_OK)
 		f->got = 1;
 	xtc_free(m);
 }

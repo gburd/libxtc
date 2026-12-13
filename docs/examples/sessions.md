@@ -30,7 +30,7 @@ card 5's session gets stuck in an update that must not be interrupted.
 
 | need | the calls ([`xtc_proc(3)`]({{ '/reference/api/xtc_proc/' | relative_url }})) |
 |---|---|
-| a session dies with the listener; the listener learns how each ended | `xtc_proc_spawn_link`, `xtc_proc_trap_exit`, `xtc_link`, `xtc_down_decode_ex` |
+| a session dies with the listener; the listener learns how each ended | `xtc_proc_spawn_link`, `xtc_proc_trap_exit`, `xtc_link`, `xtc_down_info` |
 | ask and wait for exactly that answer, or the asked proc's death | `xtc_monitor`, `xtc_recv_mark`, `xtc_recv_match_since`, `xtc_demonitor` with FLUSH |
 | take mail only from a known sender, and never a forged DOWN | `xtc_recv_match_ex` (the sender and `XTC_MSG_SYS`) |
 | fan a query out, collect one reply from each | `xtc_recv_correlate` |

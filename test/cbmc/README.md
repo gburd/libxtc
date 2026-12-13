@@ -70,7 +70,7 @@ Real-code harnesses (`real/`, library source compiled unchanged):
 
 | harness | source | property | planted bugs (must FAIL) |
 |---------|--------|----------|--------------------------|
-| `down_decode_harness.c` | `src/ptc/proc.c` xtc_down_decode{,_ex} | memory-safe on every length 0..40 and byte content, for any caller struct size; kind is one of the five documented | a decoder that copies `sizeof d` past a short message |
+| `down_decode_harness.c` | `src/ptc/proc.c` xtc_down_decode, xtc_down_info | memory-safe on every length 0..40 and byte content, for any caller struct size; kind is one of the five documented | a decoder that copies `sizeof d` past a short message |
 | `net_frame_harness.c` | `src/io/io_net.c` xtc_net_recv_frame | adversarial peer (any chunking, EAGAIN/EINTR/close): memory-safe, oversize frame -> XTC_E_RANGE never allocated, OK returns exactly the declared bytes, error leaves *out NULL | no max_len guard; an off-by-one chunk |
 | `res_harness.c` | `src/ptc/res.c` acquire/release | no over-admission, no signed overflow (cap INT64_MAX), used never negative, conservation | DST bug 6 RESOVER, DST bug 5 RESLEAK, the 1.59 headroom wrap |
 | `lockmgr_harness.c` | `src/ptc/lock_mgr.c` get/upgrade/downgrade | two lockers, 3 steps, S/X/IX/IS: no two lockers' granted entries conflict; get/upgrade hold at least the asked mode; downgrade only to a dominated mode | DST bug 2 LOCKEXCL; the 1.50 own-mode-only re-request; the 1.50 enum-order "stronger" |

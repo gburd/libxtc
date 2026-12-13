@@ -200,7 +200,7 @@ check_down(struct sup *s, const void *m, size_t n)
 {
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 	int i, got;
-	if (xtc_down_decode_ex(m, n, &di) != XTC_OK) {
+	if (xtc_down_info(m, n, &di) != XTC_OK) {
 		bad(s, &s->c[0], NULL);
 		return;
 	}

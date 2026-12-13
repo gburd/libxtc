@@ -75,7 +75,7 @@ driver(void *a)
 			break;
 		{
 			xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-			if (xtc_down_decode_ex(m, n, &di) == XTC_OK)
+			if (xtc_down_info(m, n, &di) == XTC_OK)
 				d->downs++;
 		}
 		if (m) xtc_free(m);

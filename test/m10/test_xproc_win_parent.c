@@ -107,7 +107,7 @@ wp_trap_root(void *arg)
 	 * here waited for ever and the process was never reaped. */
 	if (xtc_recv(&m, &n, 30000LL * 1000 * 1000) != XTC_OK)
 		xtc_exit_self(WP_RECV_FAILED);
-	if (xtc_down_decode_ex(m, n, &di) != XTC_OK ||
+	if (xtc_down_info(m, n, &di) != XTC_OK ||
 	    (int)di.kind != XTC_DOWN_KIND_NOCONNECTION) {
 		xtc_free(m);
 		xtc_exit_self(WP_WRONG_KIND);

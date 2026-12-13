@@ -68,6 +68,7 @@ result keeps working until it moves to the new name.
 | `xtc_chan_mpmc_close()` | `xtc_chan_mpmc_shutdown()` | function |  |
 | `xtc_chan_mpsc_close()` | `xtc_chan_mpsc_shutdown()` | function |  |
 | `xtc_dispatch_handle_free()` | `xtc_dispatch_detach()` | function |  |
+| `xtc_down_decode_ex()` | `xtc_down_info()` | function | 2.9: info fills one entity's struct (rule N5); same arguments |
 | `xtc_exec_fini()` | `xtc_exec_destroy()` | function | the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK |
 | `xtc_exec_init()` | `xtc_exec_create()` | function | arguments changed: (const xtc_exec_opts_t *opts, out), n_loops is opts->n_loops |
 | `xtc_exit_pid_deadline()` | `xtc_exit_pid_timeout()` | function | 2.8: the name said deadline for a relative timeout; the old name checks once for a negative timeout, the new one waits (XTC_FOREVER) |
@@ -106,6 +107,7 @@ result keeps working until it moves to the new name.
 | `xtc_reg_unregister_pid()` | `xtc_reg_del()` | function | same arguments; a miss is XTC_E_NOTFOUND (the old name: XTC_E_INVAL) |
 | `xtc_reg_whereis()` | `xtc_reg_get()` | function | same arguments; a miss is XTC_E_NOTFOUND (the old name: XTC_E_INVAL) |
 | `XTC_RES_CAPS_DEFAULT` | `XTC_RES_CAPS_INIT` | macro |  |
+| `xtc_runtime_tuning_check_ex()` | `xtc_runtime_tuning_visit()` | function | 2.9: call it as xtc_runtime_tuning_visit(fn, user, &n); it returns XTC_OK and stores the count in n (the old name returned the count) |
 | `xtc_rwlock_create()` | `xtc_thrd_rwlock_create()` | function | same arguments; blocks the OS thread (on a loop use xtc_arwlock_create) |
 | `xtc_rwlock_destroy()` | `xtc_thrd_rwlock_destroy()` | function |  |
 | `xtc_rwlock_rdlock()` | `xtc_thrd_rwlock_rdlock()` | function | same arguments; blocks the OS thread (on a loop use xtc_arwlock_rdlock) |

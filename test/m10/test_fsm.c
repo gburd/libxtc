@@ -509,7 +509,7 @@ ck_caller(void *arg)
 	if (rep != NULL)
 		xtc_free(rep);
 	if (xtc_recv(&m, &sz, 50LL * 1000 * 1000) == XTC_OK &&
-	    xtc_down_decode_ex(m, sz, &di) == XTC_OK && di.ref == ref)
+	    xtc_down_info(m, sz, &di) == XTC_OK && di.ref == ref)
 		ck->down_kept = 1;
 	if (m != NULL)
 		xtc_free(m);
@@ -578,7 +578,7 @@ enter_fail_watcher(void *arg)
 	if (xtc_recv(&m, &sz, 2LL * 1000 * 1000 * 1000) != XTC_OK)
 		return;
 	f->di.size = sizeof f->di;
-	if (xtc_down_decode_ex(m, sz, &f->di) == XTC_OK)
+	if (xtc_down_info(m, sz, &f->di) == XTC_OK)
 		f->got = 1;
 	xtc_free(m);
 }

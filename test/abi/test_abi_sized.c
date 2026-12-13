@@ -220,7 +220,7 @@ g2_out_proc(void *arg)
 	memcpy(down + 1 + 8 + sizeof me, &reason, sizeof reason);
 	di = xalloc(sizeof *di);
 	di->size = sizeof *di;
-	CHECK(xtc_down_decode_ex(down, sizeof down,
+	CHECK(xtc_down_info(down, sizeof down,
 	    (xtc_down_info_t *)(void *)di) == XTC_OK);
 	CHECK(xtc_pid_eq(di->pid, me));
 	free(di);

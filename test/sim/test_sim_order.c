@@ -98,7 +98,7 @@ rx(void *arg)
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 		if (xtc_recv(&m, &sz, 100 * MS) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, sz, &di) == XTC_OK ||
+		if (xtc_down_info(m, sz, &di) == XTC_OK ||
 		    (sz > 1 && *(char *)m == 'E'))
 			g_got[g_n++] = 'D';
 		else if (sz == 1)
@@ -215,7 +215,7 @@ sweep_rx(void *arg)
 		uint32_t v[2];
 		if (xtc_recv(&m, &sz, 2000 * MS) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, sz, &di) == XTC_OK &&
+		if (xtc_down_info(m, sz, &di) == XTC_OK &&
 		    (k = tx_index(r, di.pid)) >= 0) {
 			if (r->next[k] != N_MSG)
 				r->down_early++;

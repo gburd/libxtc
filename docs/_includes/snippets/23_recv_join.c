@@ -125,7 +125,7 @@ match_pair(const void *data, size_t size, void *user)
 	int i, dup = 0;
 
 	if (size > 0 && *(const uint8_t *)data == 'D' &&
-	    xtc_down_decode_ex(data, size, &di) == XTC_OK)
+	    xtc_down_info(data, size, &di) == XTC_OK)
 		return di.ref == j->ref;
 	if (!part_get(data, size, &p))
 		return 0;

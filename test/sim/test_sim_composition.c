@@ -80,7 +80,7 @@ static void
 classify(void *m, size_t n)
 {
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-	if (xtc_down_decode_ex(m, n, &di) != XTC_OK)
+	if (xtc_down_info(m, n, &di) != XTC_OK)
 		return;
 	if (di.ref != 0)
 		xtc_atomic_fetch_add_i32(&g_downs, 1, xtc_mo_relaxed);

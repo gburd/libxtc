@@ -190,7 +190,7 @@ __xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
 /* ---- child side (shared by both platforms) -------------------------
  *
  * The child-runtime pump procs use only portable primitives (xtc_recv,
- * xtc_send, xtc_net_recv_frame, xtc_monitor, xtc_down_decode_ex), so
+ * xtc_send, xtc_net_recv_frame, xtc_monitor, xtc_down_info), so
  * they live above the platform split and are used by both the POSIX and
  * Windows xtc_xproc_child_main. */
 
@@ -494,7 +494,7 @@ child_pump_proc(void *a)
 			void *m = NULL; size_t mn = 0;
 			if (xtc_recv(&m, &mn, 0) == XTC_OK) {
 				xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-				if (xtc_down_decode_ex(m, mn, &di) == XTC_OK &&
+				if (xtc_down_info(m, mn, &di) == XTC_OK &&
 				    pp->exit_code != NULL)
 					*pp->exit_code = di.reason;
 				if (m) __os_free(m);
@@ -695,7 +695,7 @@ __shadow_linker_died(int64_t timeout_ns)
 			return died;
 		timeout_ns = 0;
 		if ((mi.flags & XTC_MSG_SYS) != 0 &&
-		    xtc_down_decode_ex(m, n, &di) == XTC_OK && di.reason != 0)
+		    xtc_down_info(m, n, &di) == XTC_OK && di.reason != 0)
 			died = 1;
 		if (mi.fd >= 0)
 			__xtc_fdpass_close(mi.fd, __xproc_fd_sock(mi.fd));
@@ -2688,7 +2688,7 @@ win_rootmon_proc(void *a)
 	(void)xtc_monitor(m->root, &ref);
 	if (xtc_recv(&msg, &n, -1) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-		if (xtc_down_decode_ex(msg, n, &di) == XTC_OK && m->exit_code) {
+		if (xtc_down_info(msg, n, &di) == XTC_OK && m->exit_code) {
 			/*
 			 * The root's own reason IS the process's status, with
 			 * one substitution: when the root died because the
@@ -2782,7 +2782,7 @@ win_pdeath_proc(void *a)
 		 * one's job.
 		 */
 		if ((mi.flags & XTC_MSG_SYS) != 0 &&
-		    xtc_down_decode_ex(msg, n, &di) == XTC_OK &&
+		    xtc_down_info(msg, n, &di) == XTC_OK &&
 		    xtc_pid_eq(di.pid, m->root)) {
 			if (msg) __os_free(msg);
 			return;
@@ -3076,7 +3076,7 @@ xtc_xproc_child_body(void *arg)
 	 * Messages are taken with xtc_recv_match_ex for its msg_info, not
 	 * with xtc_recv, because forwarding makes the difference between a
 	 * library signal and an application message load-bearing.  The DOWN,
-	 * EXIT and ROOM layouts are public, so xtc_down_decode_ex accepts
+	 * EXIT and ROOM layouts are public, so xtc_down_info accepts
 	 * any payload of the right shape: a caller that forwarded such bytes
 	 * would otherwise end the incarnation, and this body would report a
 	 * fate its child never had.  XTC_MSG_SYS is the discriminator the
@@ -3098,7 +3098,7 @@ xtc_xproc_child_body(void *arg)
 		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
 			continue;             /* a spurious wake: keep waiting */
 		if ((mi.flags & XTC_MSG_SYS) != 0) {
-			if (xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+			if (xtc_down_info(m, n, &di) == XTC_OK) {
 				__os_free(m);
 				/* A library signal never carries a descriptor,
 				 * so there is none to release here. */

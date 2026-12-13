@@ -2145,9 +2145,13 @@ xtc_runtime_tuning_check(void)
 	__os_tuning_check();
 }
 
-/* PUBLIC: int xtc_runtime_tuning_check_ex __P((xtc_tuning_fn, void *)); */
+/* PUBLIC: int xtc_runtime_tuning_visit __P((xtc_tuning_fn, void *, int *)); */
 int
-xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user)
+xtc_runtime_tuning_visit(xtc_tuning_fn fn, void *user, int *out_n)
 {
-	return __os_tuning_check_ex(fn, user);
+	int n = __os_tuning_check_ex(fn, user);
+
+	if (out_n != NULL)
+		*out_n = n;
+	return XTC_OK;
 }

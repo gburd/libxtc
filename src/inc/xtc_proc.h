@@ -779,7 +779,7 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  * Selective receive that sees the envelope (2.3).  An xtc_match_fn sees
  * only the payload, so it cannot tell who sent a message, nor a DOWN the
  * library sent from a user message with the same bytes: the DOWN, link
- * EXIT and ROOM layouts are public, and xtc_down_decode_ex decodes any
+ * EXIT and ROOM layouts are public, and xtc_down_info decodes any
  * payload of the right shape.  xtc_match_ex_fn is shown an
  * xtc_msg_info_t:
  *
@@ -806,7 +806,7 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  * out_info, if not NULL, gets the taken message's from and flags (its
  * data and data_size are NULL and 0: the payload is *out): set its size
  * first (XTC_MSG_INFO_INIT), it is written up to that size.  A message
- * is a DOWN only when xtc_down_decode_ex accepts it AND XTC_MSG_SYS is
+ * is a DOWN only when xtc_down_info accepts it AND XTC_MSG_SYS is
  * set.  Codes as xtc_recv_match, XTC_E_STATE off a proc, XTC_E_INVAL for
  * a NULL out or out_size or an out_info with a size of 0.
  *
@@ -966,7 +966,7 @@ XTC_API int       xtc_exit_self(int reason);
  * xtc_exit_pid).  A normal exit (reason 0) is silent to a non-trapping
  * peer.  A peer that traps exits (xtc_proc_trap_exit(1)) is never killed
  * by a link; it receives an 'E' message for every linked exit, normal or
- * not (decode with xtc_down_decode_ex; ref is 0).
+ * not (decode with xtc_down_info; ref is 0).
  *
  * Before 1.55.1 a link never killed anything: every peer received an 'E'
  * message for every exit, normal included.  Code that links and then
@@ -1275,7 +1275,7 @@ XTC_API int xtc_down_decode(const void *msg, size_t len, xtc_pid_t *out_pid,
  * Self-describing DOWN classification (requested by embedders whose
  * app exit codes and signal numbers would otherwise share the single
  * `reason` integer: a bare xtc_exit_self(1) was indistinguishable from
- * a signal-1 (SIGHUP) contained fault).  xtc_down_decode_ex fills an
+ * a signal-1 (SIGHUP) contained fault).  xtc_down_info fills an
  * xtc_down_info_t whose `kind` says HOW the target ended, with the
  * signal number and the app exit code in SEPARATE fields that never
  * collide.  The legacy single-integer xtc_down_decode still works and
@@ -1316,19 +1316,20 @@ typedef struct xtc_down_info {
  * kind + signal + exit_code are unambiguous by construction.  It reads
  * bytes only: an ordinary message with the same bytes decodes too, so
  * a receiver that must not be fooled by its peers takes the message with
- * xtc_recv_match_ex and checks XTC_MSG_SYS.
+ * xtc_recv_match_ex and checks XTC_MSG_SYS.  It was xtc_down_decode_ex
+ * through 2.8 (rule N5: info is the verb that fills one entity's struct).
  *
- * PUBLIC: int xtc_down_decode_ex __P((const void *, size_t, xtc_down_info_t *));
+ * PUBLIC: int xtc_down_info __P((const void *, size_t, xtc_down_info_t *));
  *
  * @context ANY
  */
-XTC_API int       xtc_down_decode_ex(const void *msg, size_t len,
-                                     xtc_down_info_t *out);
+XTC_API int       xtc_down_info(const void *msg, size_t len,
+                                xtc_down_info_t *out);
 
 /* Predicate + accessor helpers over a legacy `reason` integer, for
  * callers that keep using xtc_down_decode.  A signal-N fault and a
  * bare xtc_exit_self(N) are STILL not distinguishable from `reason`
- * alone (that is the whole reason to prefer xtc_down_decode_ex); these
+ * alone (that is the whole reason to prefer xtc_down_info); these
  * helpers only classify the two unambiguous sentinels. */
 static inline int xtc_down_is_signal_reason(int reason)
 {
@@ -1357,6 +1358,10 @@ XTC_DEPRECATED("use xtc_scope_enter")
 XTC_API xtc_scope_t *xtc_scope_open(void);
 XTC_DEPRECATED("use xtc_scope_leave")
 XTC_API void xtc_scope_close(xtc_scope_t *s);
+/* @context ANY */
+XTC_DEPRECATED("use xtc_down_info")
+XTC_API int xtc_down_decode_ex(const void *msg, size_t len,
+                               xtc_down_info_t *out);
 
 #ifdef __cplusplus
 }

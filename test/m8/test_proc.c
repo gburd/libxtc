@@ -536,7 +536,7 @@ dm_watcher(void *arg)
 		s->n_left++;
 		if (sz == 4 && memcmp(m, "mail", 4) == 0)
 			s->other_mail++;
-		else if (xtc_down_decode_ex(m, sz, &di) == XTC_OK &&
+		else if (xtc_down_info(m, sz, &di) == XTC_OK &&
 		    di.ref == r_keep)
 			s->kept_down++;
 		else
@@ -882,7 +882,7 @@ dinfo_parent(void *arg)
 	    &child, &ref) != XTC_OK)
 		return;
 	if (xtc_recv(&msg, &sz, 5LL * 1000 * 1000 * 1000) != XTC_OK) return;
-	if (xtc_down_decode_ex(msg, sz, &info) == XTC_OK) {
+	if (xtc_down_info(msg, sz, &info) == XTC_OK) {
 		s->got = 1;
 		s->kind = (int)info.kind;
 		s->signal = info.signal;
@@ -947,7 +947,7 @@ noconn_parent(void *arg)
 		rc = xtc_recv(&m, &n, 5LL * 1000 * 1000 * 1000);
 		munit_assert_int(rc, ==, XTC_OK);
 		di = *(char *)m == 'D' ? &g_nc_down : &g_nc_exit;
-		munit_assert_int(xtc_down_decode_ex(m, n, di), ==, XTC_OK);
+		munit_assert_int(xtc_down_info(m, n, di), ==, XTC_OK);
 		xtc_free(m);
 	}
 }
@@ -1010,7 +1010,7 @@ down_case_parent(void *arg)
 		return;
 	}
 	dc->di.size = sizeof dc->di;
-	if (xtc_down_decode_ex(m, sz, &dc->di) == XTC_OK)
+	if (xtc_down_info(m, sz, &dc->di) == XTC_OK)
 		dc->got = 1;
 	xtc_free(m);
 }
@@ -4007,7 +4007,7 @@ test_recv_mark(const MunitParameter p[], void *d)
 
 /* ---- 2.3: xtc_recv_match_ex shows the predicate the sender and whether
  * the library sent the message.  A user payload shaped like a DOWN
- * decodes as one with xtc_down_decode_ex (the layout is public); only
+ * decodes as one with xtc_down_info (the layout is public); only
  * XTC_MSG_SYS tells the real DOWN apart. ---- */
 struct ex_seen {
 	int n;
@@ -4027,7 +4027,7 @@ ex_down(const xtc_msg_info_t *mi, void *u)
 		s->n++;
 	}
 	return (mi->flags & XTC_MSG_SYS) != 0 &&
-	    xtc_down_decode_ex(mi->data, mi->data_size, &di) == XTC_OK;
+	    xtc_down_info(mi->data, mi->data_size, &di) == XTC_OK;
 }
 
 /* Any message whose bytes decode as a DOWN. */
@@ -4037,7 +4037,7 @@ ex_down_bytes(const void *data, size_t size, void *u)
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
 	(void)u;
-	return xtc_down_decode_ex(data, size, &di) == XTC_OK;
+	return xtc_down_info(data, size, &di) == XTC_OK;
 }
 
 static int
@@ -4078,7 +4078,7 @@ ex_main(void *a)
 	memset(fake, 0, sizeof fake);
 	fake[0] = 'D';
 	munit_assert_int(xtc_send(self, fake, sizeof fake), ==, XTC_OK);
-	munit_assert_int(xtc_down_decode_ex(fake, sizeof fake, &di), ==,
+	munit_assert_int(xtc_down_info(fake, sizeof fake, &di), ==,
 	    XTC_OK); /* the bytes alone cannot tell */
 	/* The library's own DOWN receivers never see it. */
 	munit_assert_int(__xtc_recv_match_sys(ex_down_bytes, NULL, &m, &n, 0),
@@ -4090,7 +4090,7 @@ ex_main(void *a)
 	munit_assert_int(xtc_recv_match_ex(0, ex_down, &seen, &m, &n, &mi,
 	                     1000 * F155_MS),
 	    ==, XTC_OK);
-	munit_assert_int(xtc_down_decode_ex(m, n, &di), ==, XTC_OK);
+	munit_assert_int(xtc_down_info(m, n, &di), ==, XTC_OK);
 	munit_assert_uint64(di.ref, ==, ref); /* the real one, not the fake */
 	munit_assert_uint32(mi.flags, ==, XTC_MSG_SYS);
 	munit_assert_true(xtc_pid_eq(mi.from, child));
@@ -4230,7 +4230,7 @@ m2_parent(void *a)
 	if (xtc_recv(&m, &n, 100 * F155_MS) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 		if (n > 0 && *(char *)m == 'E' &&
-		    xtc_down_decode_ex(m, n, &di) == XTC_OK) {
+		    xtc_down_info(m, n, &di) == XTC_OK) {
 			s->got_e = 1;
 			s->e_reason = di.reason;
 		}

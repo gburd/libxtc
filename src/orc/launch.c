@@ -116,7 +116,7 @@ static int
 launch_match_down(const void *data, size_t size, void *u)
 {
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
-	if (xtc_down_decode_ex(data, size, &di) != XTC_OK)
+	if (xtc_down_info(data, size, &di) != XTC_OK)
 		return 0;
 	return *(const uint8_t *)data == 'D' && di.ref == *(uint64_t *)u;
 }
@@ -236,7 +236,7 @@ xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
 			xtc_scope_leave(scope);
 			return rc;
 		}
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+		if (xtc_down_info(m, n, &di) == XTC_OK &&
 		    *(const uint8_t *)m == 'D' && di.ref == mref)
 			break;
 		__os_free(m); /* LAUNCH_EATMAIL plant only: drops caller mail */

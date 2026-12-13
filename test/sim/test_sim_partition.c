@@ -272,7 +272,7 @@ sys_watcher(void *arg)
 		size_t n = 0;
 		if (xtc_recv(&m, &n, 1000 * 1000 * 1000LL) != XTC_OK)
 			break;
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK &&
+		if (xtc_down_info(m, n, &di) == XTC_OK &&
 		    xtc_pid_eq(di.pid, g_sys_victim) &&
 		    di.kind == XTC_DOWN_KIND_EXIT && di.exit_code == 7) {
 			if (di.ref == ref)

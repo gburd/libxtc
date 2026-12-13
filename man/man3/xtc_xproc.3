@@ -456,7 +456,7 @@ messages and the DOWN sit in one mailbox from one sender, every delivered
 message is queued before that process exits, and the DOWN is therefore
 LAST.  A receiver that has seen the DOWN has already seen every message
 the child sent.  Tell them apart the usual way:
-.Fn xtc_down_decode_ex
+.Fn xtc_down_info
 accepts the DOWN and rejects a child message, and only the DOWN carries
 .Dv XTC_MSG_SYS
 .Pq Fn xtc_recv_match_ex Ns 's Vt xtc_msg_info_t .
@@ -499,7 +499,7 @@ below.
 monitors the child from the calling fiber.  When the child exits,
 crashes, or its control channel dies, the caller receives a normal xtc
 DOWN message (decode with
-.Fn xtc_down_decode_ex ) .
+.Fn xtc_down_info ) .
 The DOWN's
 .Va reason
 carries the child's exit code, or the signal number if the child was
@@ -593,7 +593,7 @@ the link, the loop goes idle, and the process exits normally.
 A root that calls
 .Fn xtc_proc_trap_exit 1
 receives that exit as an ordinary message instead (decode it with
-.Fn xtc_down_decode_ex ;
+.Fn xtc_down_info ;
 the kind is
 .Dv XTC_DOWN_KIND_NOCONNECTION )
 and MAY RUN CLEANUP before it returns.  That is the hook for a root

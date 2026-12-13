@@ -31,7 +31,7 @@
  */
 void __os_tuning_check(void);
 
-/* The structured form behind xtc_runtime_tuning_check_ex: each finding goes to
+/* The structured form behind xtc_runtime_tuning_visit: each finding goes to
  * fn (which may be NULL); returns the number of findings.
  * __os_tuning_check is this with a callback that logs each advice line
  * as "[tuning] <advice>". */

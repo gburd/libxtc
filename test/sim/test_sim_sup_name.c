@@ -123,7 +123,7 @@ match_reply_or_down(const void *data, size_t size, void *u)
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 	if (size == sizeof(int))
 		return *(const int *)data == w->v + 1;
-	return xtc_down_decode_ex(data, size, &di) == XTC_OK &&
+	return xtc_down_info(data, size, &di) == XTC_OK &&
 	    di.ref == w->ref;
 }
 
@@ -183,7 +183,7 @@ client(void *arg)
 			continue;
 		}
 		if (rc == XTC_OK) {
-			(void)xtc_down_decode_ex(m, sz, &di);
+			(void)xtc_down_info(m, sz, &di);
 			free(m);
 			/* The supervisor monitors the engine too and drops
 			 * its name on the DOWN; 5 ms later (latency is at

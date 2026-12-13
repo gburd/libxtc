@@ -182,7 +182,7 @@ killer(void *arg)
 		r->kill_parked = 1;
 	(void)xtc_exit_pid(r->victim, 7);
 	if (xtc_recv(&m, &n, 1000 * MS) == XTC_OK) {
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK && di.ref == ref) {
+		if (xtc_down_info(m, n, &di) == XTC_OK && di.ref == ref) {
 			r->kill_kind = (int)di.kind;
 			r->kill_code = di.exit_code;
 		}

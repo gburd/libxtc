@@ -119,7 +119,7 @@ check_mail(int id, uint64_t ref)
 	int down = 0, mail = 0,
 	    sent = xtc_atomic_load_i32(&g_mailed[id], xtc_mo_seq_cst);
 	while (xtc_recv(&m, &n, 0) == XTC_OK && m != NULL) {
-		if (xtc_down_decode_ex(m, n, &di) == XTC_OK && di.ref == ref)
+		if (xtc_down_info(m, n, &di) == XTC_OK && di.ref == ref)
 			down++;
 		else if (n == 1)
 			mail++;

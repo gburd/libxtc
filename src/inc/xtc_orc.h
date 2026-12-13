@@ -135,7 +135,7 @@ typedef struct xtc_supervisor xtc_supervisor_t;
  * `spec` is the supervisor's copy of the child's spec, borrowed for the
  * call: spec->name and spec->arg are a per-child identity that survives a
  * restart (the pid does not).  `info` is the classified DOWN
- * (xtc_down_decode_ex), borrowed.
+ * (xtc_down_info), borrowed.
  *
  * The hook observes; it cannot veto or change the restart.  It runs on the
  * supervisor, so it must be brief and MUST NOT park (no xtc_recv,

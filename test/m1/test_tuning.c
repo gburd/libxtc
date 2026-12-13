@@ -416,13 +416,13 @@ stop_after_one(const xtc_tuning_finding_t *f, void *user)
 }
 
 static MunitResult
-test_check_ex_findings(const MunitParameter p[], void *d)
+test_visit_findings(const MunitParameter p[], void *d)
 {
 	char gov[64], thp[128], swp[64];
 	struct findings fs;
 	xtc_log_t *log;
 	xtc_log_opts_t opts = XTC_LOG_OPTS_INIT;
-	int calls = 0;
+	int calls = 0, n = -1;
 	(void)p;
 	(void)d;
 
@@ -446,7 +446,9 @@ test_check_ex_findings(const MunitParameter p[], void *d)
 	xtc_log_set_default(log);
 
 	memset(&fs, 0, sizeof fs);
-	munit_assert_int(xtc_runtime_tuning_check_ex(collect, &fs), ==, 4);
+	munit_assert_int(xtc_runtime_tuning_visit(collect, &fs, &n), ==,
+	    XTC_OK);
+	munit_assert_int(n, ==, 4);
 	munit_assert_int(fs.n, ==, 4);
 	munit_assert_string_equal(fs.probe[0], "governor");
 	munit_assert_string_equal(fs.current[0], "powersave");
@@ -462,8 +464,13 @@ test_check_ex_findings(const MunitParameter p[], void *d)
 	munit_assert_int(fs.advice_ok, ==, 4);
 
 	/* NULL counts; a nonzero return stops after that finding. */
-	munit_assert_int(xtc_runtime_tuning_check_ex(NULL, NULL), ==, 4);
-	munit_assert_int(xtc_runtime_tuning_check_ex(stop_after_one, &calls), ==, 1);
+	munit_assert_int(xtc_runtime_tuning_visit(NULL, NULL, &n), ==, XTC_OK);
+	munit_assert_int(n, ==, 4);
+	munit_assert_int(xtc_runtime_tuning_visit(NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_runtime_tuning_visit(stop_after_one, &calls, &n),
+	    ==, XTC_OK);
+	munit_assert_int(n, ==, 1);
 	munit_assert_int(calls, ==, 1);
 
 	munit_assert_int(xtc_log_drain(log), ==, 0);
@@ -500,7 +507,7 @@ static MunitTest tests[] = {
 	{ "/uring_blocked",          test_uring_blocked,          setup, teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/uring_usable",           test_uring_usable,           setup, teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/all_tuned_is_silent",    test_all_tuned_is_silent,    setup, teardown, MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/check_ex_findings",      test_check_ex_findings,      setup, teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/visit_findings",         test_visit_findings,         setup, teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m1/tuning", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

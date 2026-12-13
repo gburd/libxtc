@@ -567,6 +567,58 @@ bridge_rcu_domain(void)
 	CHECK(g_rcu_freed == 2);
 }
 
+/* 2.9: xtc_down_decode_ex -> xtc_down_info, and
+ * xtc_runtime_tuning_check_ex -> xtc_runtime_tuning_visit (the count in
+ * an out-parameter).  A DOWN a monitor delivers decodes the same under
+ * both names, and so does a payload that is not one. */
+static void
+down_victim(void *arg)
+{
+	(void)arg;
+	xtc_exit_self(7);
+}
+
+static void
+down_watcher(void *arg)
+{
+	xtc_down_info_t a = XTC_DOWN_INFO_INIT, b = XTC_DOWN_INFO_INIT;
+	xtc_pid_t victim;
+	void *m = NULL;
+	size_t n = 0;
+	uint64_t ref = 0;
+	static const char junk[] = "not a DOWN";
+
+	(void)arg;
+	/* The victim runs only once this fiber parks in xtc_recv, so the
+	 * monitor is in place before it exits. */
+	CHECK(xtc_proc_spawn(xtc_proc_loop(), down_victim, NULL, NULL,
+	    &victim) == XTC_OK);
+	CHECK(xtc_monitor(victim, &ref) == XTC_OK);
+	CHECK(xtc_recv(&m, &n, XTC_FOREVER) == XTC_OK);
+	CHECK(xtc_down_decode_ex(m, n, &a) == XTC_OK);
+	CHECK(xtc_down_info(m, n, &b) == XTC_OK);
+	CHECK(a.kind == XTC_DOWN_KIND_EXIT && a.exit_code == 7);
+	CHECK(a.kind == b.kind && a.exit_code == b.exit_code && a.ref == ref);
+	CHECK(xtc_down_decode_ex(junk, sizeof junk, &a) == XTC_E_INVAL);
+	xtc_free(m);
+}
+
+static void
+bridge_ex(void)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t watcher;
+	int n = -1;
+
+	CHECK(xtc_loop_create(&loop) == XTC_OK);
+	CHECK(xtc_proc_spawn(loop, down_watcher, NULL, NULL, &watcher) ==
+	    XTC_OK);
+	CHECK(xtc_loop_run(loop) == XTC_OK);
+	xtc_loop_destroy(loop);
+	CHECK(xtc_runtime_tuning_visit(NULL, NULL, &n) == XTC_OK);
+	CHECK(xtc_runtime_tuning_check_ex(NULL, NULL) == n);
+}
+
 int
 main(void)
 {
@@ -590,6 +642,7 @@ main(void)
 	bridge_thrd();
 	bridge_exit_pid();
 	bridge_rcu_domain();
+	bridge_ex();
 	printf("  [bridge] OK: every deprecated name still works\n");
 	return 0;
 }

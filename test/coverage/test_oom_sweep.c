@@ -634,7 +634,7 @@ mon_parent(void *a)
 	if (s->spawn_rc != XTC_OK)
 		return;
 	if (xtc_recv(&m, &n, 2000 * MS) == XTC_OK && m != NULL &&
-	    xtc_down_decode_ex(m, n, &di) == XTC_OK && di.ref == ref &&
+	    xtc_down_info(m, n, &di) == XTC_OK && di.ref == ref &&
 	    xtc_pid_eq(di.pid, c))
 		s->got_down = 1;
 	if (m != NULL) xtc_free(m);
@@ -688,7 +688,7 @@ lnk_parent(void *a)
 	if (s->spawn_rc != XTC_OK)
 		return;
 	if (xtc_recv(&m, &n, 2000 * MS) == XTC_OK && m != NULL &&
-	    xtc_down_decode_ex(m, n, &di) == XTC_OK && xtc_pid_eq(di.pid, c))
+	    xtc_down_info(m, n, &di) == XTC_OK && xtc_pid_eq(di.pid, c))
 		s->got_exit = 1;
 	if (m != NULL) xtc_free(m);
 }

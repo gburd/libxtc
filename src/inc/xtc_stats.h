@@ -69,7 +69,7 @@ typedef int (*xtc_metric_visit_fn)(const char *name,
                                     void *user);
 
 /*
- * One finding of the host-tuning advisor (xtc_runtime_tuning_check_ex).  The
+ * One finding of the host-tuning advisor (xtc_runtime_tuning_visit).  The
  * library hands it out, so it carries the library's size: check
  * XTC_FIELD_OK(f, field) before reading a field newer than the oldest
  * library you support.  Every string is valid only during the callback.
@@ -92,7 +92,7 @@ typedef struct xtc_tuning_finding {
 	const char *advice;
 } xtc_tuning_finding_t;
 
-/* xtc_runtime_tuning_check_ex's callback: nonzero stops the check. */
+/* xtc_runtime_tuning_visit's callback: nonzero stops the check. */
 typedef int (*xtc_tuning_fn)(const xtc_tuning_finding_t *f, void *user);
 
 /*
@@ -136,7 +136,7 @@ typedef int (*xtc_tuning_fn)(const xtc_tuning_finding_t *f, void *user);
  * PUBLIC: int       xtc_metrics_set_scale __P((const void *, double));
  *
  * PUBLIC: void      xtc_runtime_tuning_check __P((void));
- * PUBLIC: int       xtc_runtime_tuning_check_ex __P((xtc_tuning_fn, void *));
+ * PUBLIC: int       xtc_runtime_tuning_visit __P((xtc_tuning_fn, void *, int *));
  */
 
 /* @context ANY */
@@ -464,7 +464,7 @@ XTC_API uint64_t xtc_metric_family_refused(const xtc_metric_family_t *f);
  * advisories).
  * Safe to call more than once.  With no default logger installed the
  * lines go nowhere: an application that wants the findings without a
- * process-wide logger uses xtc_runtime_tuning_check_ex.
+ * process-wide logger uses xtc_runtime_tuning_visit.
  *
  * @context THREAD
  */
@@ -474,14 +474,17 @@ XTC_API void      xtc_runtime_tuning_check(void);
  * The same probes, with each finding handed to fn(f, user) on the
  * calling thread instead of logged; no global state is read or written,
  * so concurrent callers and other threads' logging do not interfere.
- * Returns the number of findings (0 on a well-tuned host and on every
- * non-Linux host), counting one fn stopped at.  fn may be NULL to only
- * count.  The probes read /proc and /sys: call it off a loop thread (the
- * blocking pool) in a server.
+ * XTC_OK, with the number of findings in *out_n if out_n is not NULL (0
+ * on a well-tuned host and on every non-Linux host), counting one fn
+ * stopped at.  fn may be NULL to only count.  The probes read /proc and
+ * /sys: call it off a loop thread (the blocking pool) in a server.  2.9;
+ * through 2.8 it was xtc_runtime_tuning_check_ex, which returns the
+ * count instead (rule E1: a count goes through an out-parameter).
  *
  * @context THREAD
  */
-XTC_API int xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user);
+XTC_API int xtc_runtime_tuning_visit(xtc_tuning_fn fn, void *user,
+    int *out_n);
 
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.
@@ -490,6 +493,8 @@ XTC_API int xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user);
  */
 XTC_DEPRECATED("use xtc_runtime_tuning_check")
 XTC_API void xtc_tuning_check(void);
+XTC_DEPRECATED("use xtc_runtime_tuning_visit")
+XTC_API int xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user);
 
 #ifdef __cplusplus
 }

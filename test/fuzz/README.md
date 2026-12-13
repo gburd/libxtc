@@ -7,7 +7,7 @@ UBSan.
 
 | Harness | Surface | Entry points |
 |---|---|---|
-| `fuzz_net`   | length-framed transport | `xtc_net_recv_frame`, `xtc_net_send_framev`, `xtc_down_decode_ex` |
+| `fuzz_net`   | length-framed transport | `xtc_net_recv_frame`, `xtc_net_send_framev`, `xtc_down_info` |
 | `fuzz_cfg`   | config file parser      | `xtc_cfg_load_file`, `xtc_cfg_reload` |
 | `fuzz_tls`   | ALPN list in `xtc_tls_opts_t` | `xtc_tls_ctx_create` (both roles) |
 | `fuzz_sql`   | sqlxtc SQL parser       | `sql_parse`, `sql_parse_ast` |
