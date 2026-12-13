@@ -241,8 +241,15 @@ test_offload_is_per_loop(const MunitParameter p[], void *d)
 		munit_assert_uint64(st.aio_native + st.aio_offloaded, ==, 3);
 		munit_assert_uint64(st.aio_sq_full, ==, 0);
 		/* Loop 1's read went native exactly when its ring counted it
-		 * (not with no native engine, nor under XTC_AIO_FORCE_OFFLOAD). */
-		if (i == 0 || g_pc[1].sub_after <= g_pc[1].sub_before)
+		 * (not with no native engine, nor under XTC_AIO_FORCE_OFFLOAD).
+		 * A backend with native file AIO but no submit counter
+		 * (kqueue's EVFILT_AIO on FreeBSD: sub_before is -1) cannot
+		 * say which engine loop 1 used; the sum above checks it. */
+		if (i == 0)
+			munit_assert_uint64(st.aio_offloaded, ==, 3);
+		else if (g_pc[1].sub_before < 0)
+			continue;
+		else if (g_pc[1].sub_after <= g_pc[1].sub_before)
 			munit_assert_uint64(st.aio_offloaded, ==, 3);
 		else
 			munit_assert_uint64(st.aio_native, ==, 3);
