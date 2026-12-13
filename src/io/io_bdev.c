@@ -39,6 +39,8 @@
  * PUBLIC: uint32_t xtc_bdev_logical_sector __P((const xtc_bdev_t *));
  * PUBLIC: uint32_t xtc_bdev_physical_sector __P((const xtc_bdev_t *));
  * PUBLIC: uint64_t xtc_bdev_capacity __P((const xtc_bdev_t *));
+ * PUBLIC: size_t xtc_bdev_mem_align __P((const xtc_bdev_t *));
+ * PUBLIC: int xtc_bdev_get_fd __P((const xtc_bdev_t *, int *));
  * PUBLIC: ssize_t xtc_bdev_pread __P((xtc_bdev_t *, void *, size_t, uint64_t));
  * PUBLIC: ssize_t xtc_bdev_pwrite __P((xtc_bdev_t *, const void *, size_t, uint64_t));
  * PUBLIC: int xtc_bdev_flush __P((xtc_bdev_t *));
@@ -327,6 +329,24 @@ uint64_t
 xtc_bdev_capacity(const xtc_bdev_t *b)
 {
 	return b != NULL ? b->capacity : 0;
+}
+
+/* dio_mem stays 0 on a descriptor that is not direct: any address. */
+size_t
+xtc_bdev_mem_align(const xtc_bdev_t *b)
+{
+	if (b == NULL)
+		return 0;
+	return b->dio_mem != 0 ? b->dio_mem : 1;
+}
+
+int
+xtc_bdev_get_fd(const xtc_bdev_t *b, int *out)
+{
+	if (b == NULL || out == NULL)
+		return XTC_E_INVAL;
+	*out = b->fd;
+	return XTC_OK;
 }
 
 /*

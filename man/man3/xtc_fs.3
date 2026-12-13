@@ -30,6 +30,8 @@
 .Nm xtc_fs_dio_align ,
 .Nm xtc_fs_dio_alloc ,
 .Nm xtc_fs_dio_free ,
+.Nm xtc_fs_set_direct ,
+.Nm xtc_fs_fadvise ,
 .Nm xtc_fs_watch_open ,
 .Nm xtc_fs_watch_wait ,
 .Nm xtc_fs_watch_close
@@ -89,6 +91,10 @@
 .Fn xtc_fs_dio_alloc "int fd" "size_t size" "void **out"
 .Ft void
 .Fn xtc_fs_dio_free "void *p"
+.Ft int
+.Fn xtc_fs_set_direct "int fd" "int on"
+.Ft int
+.Fn xtc_fs_fadvise "int fd" "int64_t off" "int64_t len" "int advice"
 .Ft int
 .Fn xtc_fs_watch_open "const char *path" "xtc_fs_watch_t **out"
 .Ft int
@@ -158,8 +164,9 @@ a bitwise OR of
 .Dv XTC_FS_EXCL ,
 .Dv XTC_FS_DIRECT ,
 .Dv XTC_FS_NOFOLLOW ,
-and
 .Dv XTC_FS_NONBLOCK ,
+and
+.Dv XTC_FS_DSYNC ,
 returning the descriptor in
 .Fa *out_fd .
 .Dv XTC_FS_NOFOLLOW
@@ -464,6 +471,23 @@ A direct read of the tail of a file reads the whole final block,
 because the length granularity applies to the last transfer too; the
 bytes past end of file are whatever the block holds.
 .Pp
+.Fn xtc_fs_set_direct
+turns direct mode on
+.Pq Fa on No nonzero
+or off for a descriptor that is already open, as
+.Dv XTC_FS_DIRECT
+does at the open, and leaves the descriptor's other flags alone.
+A caller that must read a file's unaligned head before its aligned
+transfers, or must see whether the file system takes a direct write
+before it commits to one, opens buffered, does that, and switches.
+It returns
+.Dv XTC_E_NOSYS
+where the file system refuses direct I/O (Linux
+.Xr tmpfs 5 )
+and on Windows, where the mode is fixed when the handle is made, and
+.Dv XTC_E_SYS Ns Pq errno
+for another refusal; the descriptor keeps its mode on any error.
+.Pp
 Whether a given file system honours the flag at all is its decision.
 Linux
 .Xr tmpfs 5
@@ -476,6 +500,85 @@ A worked example of the pair is in the
 .Sx EXAMPLES
 section of
 .Xr xtc_aio 3 .
+.Ss Write-through descriptors
+.Dv XTC_FS_DSYNC
+(2.9) opens a descriptor on which every write is durable when it
+returns
+.Pq Dv O_DSYNC :
+its bytes, and the metadata needed to read them back, such as a larger
+file size, are on the device, as if each write were followed by
+.Fn xtc_fs_fdatasync .
+A log that makes every append durable before it acknowledges it saves
+the second operation: on a fiber, one park instead of two, and on
+io_uring no fdatasync punted to a worker thread.
+The flag covers writes through this descriptor only; a write to the
+same file through another descriptor still needs its own sync, and a
+rename or a create still needs
+.Fn xtc_fs_sync_dir .
+On Windows it is
+.Dv FILE_FLAG_WRITE_THROUGH .
+On macOS
+.Dv O_DSYNC ,
+like
+.Xr fsync 2
+there, does not empty the drive's own cache, which only
+.Fn xtc_fs_fsync
+does
+.Pq Dv F_FULLFSYNC .
+A platform without
+.Dv O_DSYNC
+gets
+.Dv O_SYNC ,
+which also syncs the timestamps.
+The flag composes with
+.Dv XTC_FS_DIRECT
+and with the
+.Xr xtc_aio 3
+writes; under the simulator the crash models take each write through
+such a descriptor as an fdatasync of its file's written range, so a
+crash keeps it.
+.Ss Access-pattern advice
+.Fn xtc_fs_fadvise
+(2.9) tells the kernel how the range
+.Bq Fa off , Fa off No + Fa len
+of
+.Fa fd
+will be read
+.Pq Fa len No 0: to the end of the file ,
+through
+.Xr posix_fadvise 2 .
+.Fa advice
+is one of
+.Dv XTC_FS_ADVICE_SEQUENTIAL ,
+which widens read-ahead for a front-to-back scan (on Linux it doubles
+the descriptor's window, so the next reads are under way while the
+caller works on the bytes it has);
+.Dv XTC_FS_ADVICE_RANDOM ,
+which turns read-ahead off;
+.Dv XTC_FS_ADVICE_WILLNEED ,
+which starts reading the range into the page cache;
+.Dv XTC_FS_ADVICE_DONTNEED ,
+which drops the range's clean pages; and
+.Dv XTC_FS_ADVICE_NORMAL ,
+which undoes the others.
+It is advice: no byte a read returns changes, and the two that queue
+work return without waiting for it, which is why it is safe on a fiber.
+.Dv XTC_E_INVAL
+for a negative
+.Fa fd ,
+.Fa off
+or
+.Fa len
+or an unknown
+.Fa advice ;
+.Dv XTC_E_NOSYS
+on macOS and Windows, which have no
+.Fn posix_fadvise ;
+.Dv XTC_E_SYS Ns Pq errno
+when the kernel refuses
+.Pq Er ESPIPE No for a pipe .
+Under the simulator it validates and does nothing, so the host's page
+cache stays out of a seeded run.
 .Ss Directory change watch
 .Fn xtc_fs_watch_open
 (2.4) watches the directory
@@ -607,6 +710,8 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_fs_dio_align ,
 .Fn xtc_fs_dio_alloc ,
 .Fn xtc_fs_dio_free ,
+.Fn xtc_fs_fadvise ,
+.Fn xtc_fs_set_direct ,
 .Fn xtc_fs_tmpdir
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
@@ -679,6 +784,12 @@ A program that relied on a child inheriting one of them must now clear
 .Dv FD_CLOEXEC
 itself after the open, or the child's reads of the descriptor fail with
 .Er EBADF .
+.Pp
+.Dv XTC_FS_DSYNC ,
+.Fn xtc_fs_set_direct
+and
+.Fn xtc_fs_fadvise
+appeared in 2.9.
 .Sh AUTHORS
 .An The XTC Project
 .Sh CAVEATS

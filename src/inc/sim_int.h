@@ -104,6 +104,10 @@ XTC_API uint64_t __xtc_sim_io_path_gen(const char *path);
 XTC_API void     __xtc_sim_io_sect_before(int fd, uint64_t off,
                      uint64_t len);
 XTC_API void     __xtc_sim_io_sect_synced(int fd);
+/* A write through an XTC_FS_DSYNC descriptor returned: it is durable
+ * (io_sim.c, the aio offload and xtc_fs_pwrite report each one). */
+XTC_API void     __xtc_sim_io_dsync_wrote(int fd, uint64_t off,
+                     uint64_t len);
 
 /* The network model's draws (proc.c's cross-loop delivery). */
 XTC_API int      __xtc_sim_partition_blocked(int src_loop_id,

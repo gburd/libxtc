@@ -981,4 +981,28 @@
  */
 #define XTC_DST_BUG_LWHELD 252
 
+/*
+ * 253 DSYNC_ANY: the crash models take every write as an XTC_FS_DSYNC
+ * write, durable when it returns, so a write nobody synced survives the
+ * crash and a missing fdatasync goes unseen (test_sim_sector_crash:
+ * "survive 0 kept a sector").
+ */
+#define XTC_DST_BUG_DSYNC_ANY 253
+
+/*
+ * 254 AIO_LINK_IGNORED: the sim backend runs every op of an
+ * xtc_aio_submitn chain whatever the one before it did, so a sync linked
+ * behind a failed or short write still runs and reports success
+ * (test_sim_aiolink: "a link ran after a broken one").
+ */
+#define XTC_DST_BUG_AIO_LINK_IGNORED 254
+
+/*
+ * 255 SYNCDIR_NS_SKIP: xtc_aio_sync_dir syncs the directory but does not
+ * tell the simulator's namespace crash model, so the crash undoes a
+ * rename the caller made durable and acknowledged (test_sim_aiofs:
+ * "FAIL DURABLE: writer N acked").
+ */
+#define XTC_DST_BUG_SYNCDIR_NS_SKIP 255
+
 #endif /* XTC_DST_INJECT_H */

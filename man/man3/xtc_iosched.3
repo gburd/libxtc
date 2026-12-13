@@ -29,10 +29,13 @@ is an adaptive write-batching scheduler for a single writer over the
 async file path
 .Pq Xr xtc_aio 3 ,
 intended for the direct-I/O writeback hot path such as a buffer
-manager flusher or a WAL writer.  Queued writes are coalesced into
-batches; each flush issues the batch via
-.Fn xtc_aio_pwrite
-and measures throughput.  When adaptive mode is enabled a genetic
+manager flusher or a WAL writer.  Queued writes are gathered into
+batches; each flush issues the batch as one
+.Xr xtc_aio_submitn 3 ,
+so its writes are in flight together (one submit and one park on
+io_uring, one pool job each elsewhere), and measures throughput.  The
+batch size is therefore the queue depth.  Writes are not merged: each
+queued write is one request.  When adaptive mode is enabled a genetic
 tuner
 .Pq Xr xtc_dio_sched 3
 evolves the batch size to maximise observed throughput and re-adapts
@@ -70,7 +73,10 @@ queue reaches the current batch size an implicit flush runs, issuing
 the batch and possibly parking the writer fiber.
 .Pp
 .Fn xtc_iosched_flush
-issues all queued writes immediately.
+issues all queued writes immediately, together.  Every write runs even
+when another fails; the result is the
+.Fn XTC_E_SYS errno
+of the first failed write in queue order.
 .Pp
 .Fn xtc_iosched_get_stats
 copies the scheduler's counters into
@@ -129,5 +135,10 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc_aio 3 ,
 .Xr xtc_dio_sched 3 ,
 .Xr xtc_fs 3
+.Sh HISTORY
+Before 2.9 a flush issued its writes one at a time with
+.Fn xtc_aio_pwrite ,
+each parking the writer, so the batch size the tuner evolved did not
+change the queue depth.
 .Sh AUTHORS
 .An The XTC Project .

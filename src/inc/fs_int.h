@@ -29,7 +29,8 @@ enum {
 	__XTC_FS_NS_STAT = 65,
 	__XTC_FS_NS_RENAME = 66,
 	__XTC_FS_NS_UNLINK = 67,
-	__XTC_FS_NS_DIRREAD = 68
+	__XTC_FS_NS_DIRREAD = 68,
+	__XTC_FS_NS_SYNCDIR = 69
 };
 
 struct __xtc_fs_ns {

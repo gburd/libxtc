@@ -10,6 +10,7 @@
 
 #define _GNU_SOURCE
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -461,6 +462,283 @@ test_aio_badfd_offload(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 	return run_badfd(1);
 }
+
+#if defined(__linux__)
+/*
+ * xtc_aio_fallocate and xtc_aio_sync_range from a fiber (2.9): grow a
+ * file by 1 MiB without writing it, allocate past the end without moving
+ * the size, punch a hole in written bytes, then start and wait for a
+ * range's write-back.  A peer fiber must run meanwhile.  A file system
+ * without the mode (tmpfs has no hole on old kernels) answers
+ * EOPNOTSUPP, which the test accepts for that step only.
+ */
+struct space_ctx {
+	int fd;
+	const char *dir, *file;              /* tmpdir and c.fd's path */
+	int grow, keep, punch, range, wait;  /* the calls' results */
+	int sdir, sdir_file, sdir_none, sdir_null;  /* xtc_aio_sync_dir */
+	int bad[5];
+	int64_t size_grow, size_keep;        /* fstat after each */
+	int64_t blocks_keep;
+	int zeros;                           /* the punched range reads 0 */
+};
+
+static void
+space_proc(void *arg)
+{
+	struct space_ctx *c = arg;
+	unsigned char buf[4096];
+	struct stat st;
+	int i;
+
+	xtc_yield();
+	c->grow = xtc_aio_fallocate(c->fd, 0, 1 << 20, 0);
+	c->size_grow = fstat(c->fd, &st) == 0 ? (int64_t)st.st_size : -1;
+	c->keep = xtc_aio_fallocate(c->fd, 1 << 20, 1 << 20,
+	    XTC_AIO_FALLOC_KEEP_SIZE);
+	c->size_keep = fstat(c->fd, &st) == 0 ? (int64_t)st.st_size : -1;
+	c->blocks_keep = (int64_t)st.st_blocks * 512;
+	memset(buf, 0xAB, sizeof buf);
+	(void)xtc_aio_pwrite(c->fd, buf, sizeof buf, 8192);
+	c->punch = xtc_aio_fallocate(c->fd, 8192, 4096,
+	    XTC_AIO_FALLOC_PUNCH_HOLE);
+	memset(buf, 0x11, sizeof buf);
+	c->zeros = xtc_aio_pread(c->fd, buf, sizeof buf, 8192) ==
+	    (int)sizeof buf;
+	for (i = 0; i < (int)sizeof buf; i++)
+		if (buf[i] != 0)
+			c->zeros = 0;
+	(void)xtc_aio_pwrite(c->fd, buf, sizeof buf, 0);
+	c->range = xtc_aio_sync_range(c->fd, 0, 4096, 0);
+	c->wait = xtc_aio_sync_range(c->fd, 0, 0, XTC_AIO_RANGE_WAIT);
+	c->bad[0] = xtc_aio_fallocate(-1, 0, 4096, 0);
+	c->bad[1] = xtc_aio_fallocate(c->fd, 0, 0, 0);
+	c->bad[2] = xtc_aio_fallocate(c->fd, -1, 4096, 0);
+	c->bad[3] = xtc_aio_fallocate(c->fd, 0, 4096, 0x80);
+	c->bad[4] = xtc_aio_sync_range(c->fd, 0, 4096, 0x80);
+	c->sdir = xtc_aio_sync_dir(c->dir);
+	c->sdir_file = xtc_aio_sync_dir(c->file);
+	c->sdir_none = xtc_aio_sync_dir("/nonexistent-xtc-sync-dir");
+	c->sdir_null = xtc_aio_sync_dir(NULL);
+	c->wait = c->wait == 0 && xtc_atomic_load_i32(&g_peer_ran,
+	    xtc_mo_seq_cst) ? 0 : -1;
+}
+
+static MunitResult
+run_space(int force_offload)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	xtc_pid_t a, b;
+	struct space_ctx c;
+	char tmpdir[512], tmpl[600];
+	int i;
+
+	__xtc_aio_force_offload(force_offload);
+	memset(&c, 0, sizeof c);
+	xtc_atomic_store_i32(&g_peer_ran, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_aio_space_XXXXXX", tmpdir);
+	c.fd = mkstemp(tmpl);
+	munit_assert_int(c.fd, >=, 0);
+	c.dir = tmpdir;
+	c.file = tmpl;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, peer_proc, NULL, &o, &b), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, space_proc, &c, &o, &a), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	close(c.fd);
+	unlink(tmpl);
+	__xtc_aio_force_offload(0);
+
+	munit_assert_int(c.grow, ==, 0);
+	munit_assert_int(c.size_grow, ==, 1 << 20);
+	munit_assert_int(c.keep, ==, 0);
+	munit_assert_int(c.size_keep, ==, 1 << 20);
+	munit_assert_int(c.blocks_keep, >=, 2 << 20);
+	if (c.punch != XTC_E_SYS(EOPNOTSUPP)) {
+		munit_assert_int(c.punch, ==, 0);
+		munit_assert_int(c.zeros, ==, 1);
+	}
+	munit_assert_int(c.range, ==, 0);
+	munit_assert_int(c.wait, ==, 0);
+	munit_assert_int(c.sdir, ==, 0);
+	munit_assert_int(c.sdir_file, ==, XTC_E_SYS(ENOTDIR));
+	munit_assert_int(c.sdir_none, ==, XTC_E_SYS(ENOENT));
+	munit_assert_int(c.sdir_null, ==, XTC_E_SYS(EINVAL));
+	for (i = 0; i < 5; i++)
+		munit_assert_int(c.bad[i], ==, XTC_E_SYS(EINVAL));
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_space(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_space(0);
+}
+
+static MunitResult
+test_aio_space_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_space(1);
+}
+
+/*
+ * xtc_aio_submitn (2.9): a group commit's [write LINK, fdatasync] and an
+ * independent read in one call, then a chain whose write cannot complete
+ * (a write to a read-only descriptor) so the sync linked behind it is
+ * cancelled, and every bad argument.  Native on io_uring (one submit for
+ * the batch); the offload run takes the pool path.
+ */
+struct submitn_ctx {
+	int fd, rofd;
+	int rc, rc2;
+	int64_t res[3], res2[2];
+	int bad[6];
+	int match;
+};
+
+static void
+submitn_proc(void *arg)
+{
+	struct submitn_ctx *c = arg;
+	static unsigned char out[4096], in[4096];
+	xtc_aio_req_t r[3] = { XTC_AIO_REQ_INIT, XTC_AIO_REQ_INIT,
+	    XTC_AIO_REQ_INIT };
+	xtc_aio_req_t q[2] = { XTC_AIO_REQ_INIT, XTC_AIO_REQ_INIT };
+	xtc_aio_req_t old = XTC_AIO_REQ_INIT;
+	int i;
+
+	for (i = 0; i < (int)sizeof out; i++)
+		out[i] = (unsigned char)(i * 13 + 1);
+	(void)xtc_aio_pwrite(c->fd, out, sizeof out, 8192);
+	r[0].op = XTC_AIO_OP_WRITE;
+	r[0].fd = c->fd;
+	r[0].buf = out;
+	r[0].len = sizeof out;
+	r[0].off = 0;
+	r[0].flags = XTC_AIO_LINK;
+	r[1].op = XTC_AIO_OP_FDATASYNC;
+	r[1].fd = c->fd;
+	r[2].op = XTC_AIO_OP_READ;
+	r[2].fd = c->fd;
+	r[2].buf = in;
+	r[2].len = sizeof in;
+	r[2].off = 8192;
+	c->rc = xtc_aio_submitn(r, 3, 0);
+	for (i = 0; i < 3; i++)
+		c->res[i] = r[i].res;
+	c->match = memcmp(in, out, sizeof in) == 0;
+
+	q[0] = r[0];
+	q[0].fd = c->rofd;            /* EBADF: not open for writing */
+	q[1] = r[1];
+	c->rc2 = xtc_aio_submitn(q, 2, 0);
+	c->res2[0] = q[0].res;
+	c->res2[1] = q[1].res;
+
+	c->bad[0] = xtc_aio_submitn(NULL, 1, 0);
+	c->bad[1] = xtc_aio_submitn(r, 1, 1);           /* call flags */
+	c->bad[2] = xtc_aio_submitn(r, 1, 0);           /* LINK on the last */
+	q[0] = r[2];
+	q[0].op = 9;
+	c->bad[3] = xtc_aio_submitn(q, 1, 0);
+	q[0] = r[2];
+	q[0].flags = 0x80;
+	c->bad[4] = xtc_aio_submitn(q, 1, 0);
+	old.size = offsetof(xtc_aio_req_t, op);       /* a 2.5-sized request */
+	old.fd = c->fd;
+	c->bad[5] = xtc_aio_submitn(&old, 1, 0);
+}
+
+static MunitResult
+run_submitn(int force_offload)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	xtc_pid_t a;
+	struct submitn_ctx c;
+	char tmpdir[512], tmpl[600];
+	int i;
+
+	__xtc_aio_force_offload(force_offload);
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_aio_submitn_XXXXXX", tmpdir);
+	c.fd = mkstemp(tmpl);
+	munit_assert_int(c.fd, >=, 0);
+	c.rofd = open(tmpl, O_RDONLY);
+	munit_assert_int(c.rofd, >=, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, submitn_proc, &c, &o, &a), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	close(c.rofd);
+	close(c.fd);
+	unlink(tmpl);
+	__xtc_aio_force_offload(0);
+
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int((int)c.res[0], ==, 4096);
+	munit_assert_int((int)c.res[1], ==, 0);
+	munit_assert_int((int)c.res[2], ==, 4096);
+	munit_assert_int(c.match, ==, 1);
+	munit_assert_int(c.rc2, ==, XTC_OK);
+	munit_assert_int((int)c.res2[0], ==, XTC_E_SYS(EBADF));
+	munit_assert_int((int)c.res2[1], ==, XTC_E_SYS(ECANCELED));
+	for (i = 0; i < 6; i++)
+		munit_assert_int(c.bad[i], ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_submitn(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_submitn(0);
+}
+
+static MunitResult
+test_aio_submitn_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_submitn(1);
+}
+
+/* xtc_fs_fadvise: each advice on a file, the bad arguments, and a pipe
+ * (the kernel's ESPIPE comes back in the system-error band). */
+static MunitResult
+test_fs_fadvise(const MunitParameter p[], void *d)
+{
+	char tmpdir[512], tmpl[600];
+	int fd, pfd[2], a;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_fadv_XXXXXX", tmpdir);
+	fd = mkstemp(tmpl);
+	munit_assert_int(fd, >=, 0);
+	for (a = XTC_FS_ADVICE_NORMAL; a <= XTC_FS_ADVICE_DONTNEED; a++)
+		munit_assert_int(xtc_fs_fadvise(fd, 0, 0, a), ==, XTC_OK);
+	munit_assert_int(xtc_fs_fadvise(fd, 0, 0, 5), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_fadvise(fd, -1, 0, 0), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_fadvise(-1, 0, 0, 0), ==, XTC_E_INVAL);
+	munit_assert_int(pipe(pfd), ==, 0);
+	munit_assert_int(xtc_fs_fadvise(pfd[0], 0, 0,
+	    XTC_FS_ADVICE_SEQUENTIAL), ==, XTC_E_SYS(ESPIPE));
+	close(pfd[0]);
+	close(pfd[1]);
+	close(fd);
+	unlink(tmpl);
+	return MUNIT_OK;
+}
+#endif
 
 #if !defined(_WIN32)
 /*
@@ -1414,6 +1692,13 @@ static MunitTest tests[] = {
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd",             test_aio_badfd,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd_offload",     test_aio_badfd_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(__linux__)
+	{ "/space",             test_aio_space,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/space_offload",     test_aio_space_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fadvise",           test_fs_fadvise,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/submitn",           test_aio_submitn,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/submitn_offload",   test_aio_submitn_offload,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/aio", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

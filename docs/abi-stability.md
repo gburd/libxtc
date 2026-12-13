@@ -271,12 +271,21 @@ its size and alignment, and libabigail reports no change from 2.7
 
 2.8 to 2.9 adds functions in the `XTC_2.9` node: `xtc_cpu_quota`, the
 CPU quota as a CPU count; `xtc_blocking_stat`, the offload pool's
-counters in a new size-first `xtc_blocking_stat_t`; and
+counters in a new size-first `xtc_blocking_stat_t`;
 `xtc_runtime_set_metrics` and `xtc_runtime_get_metrics`, which add the
-runtime's per-loop and pool families to the Prometheus page.  It appends eight fields to
-`xtc_loop_stats_t` past its 2.8 size of 24 bytes (`busy_ns` through
-`cq_overflow`, 88 bytes); `xtc_exec_loop_stats` fills only what a
-caller's `.size` covers, so a 2.8-built caller is unaffected.
+runtime's per-loop and pool families to the Prometheus page; and
+`xtc_fs_set_direct`, `xtc_fs_fadvise`, `xtc_aio_fallocate`,
+`xtc_aio_sync_range`, `xtc_aio_submitn`, `xtc_aio_sync_dir`,
+`xtc_bdev_mem_align`, and `xtc_bdev_get_fd`, the durable file I/O
+calls.  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
+of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
+`xtc_exec_loop_stats` fills only what a caller's `.size` covers, so a
+2.8-built caller is unaffected.  `xtc_aio_req_t` grows from 40 to 48
+bytes with `op` and `flags` at its end (a 40-byte request still works
+with `xtc_aio_preadn`, which reads neither, and is refused by
+`xtc_aio_submitn`).  The open flag `XTC_FS_DSYNC` (0x200) is a new bit
+no older library gives a meaning (an older library ignores it and opens
+a descriptor whose writes are not durable on return).
 
 From 2.7 that zero `contended_ns` means the window's default, which is
 on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or
@@ -296,12 +305,14 @@ and whose later nodes name the functions each minor release added
 `xtc_metrics_set_scale`; `XTC_2.7`: `xtc_sim_io_sector_crash_enable` and
 `xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_err_is_timeout`,
 `xtc_exit_pid_timeout`, `xtc_proc_loop`, `xtc_send_owned_dtor`, and
-`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_blocking_stat`,
-`xtc_cpu_quota`, `xtc_runtime_get_metrics`, and
-`xtc_runtime_set_metrics`).  A consumer linked
-against 2.x records the node it
-needs, so the dynamic loader refuses a library that lacks it instead of
-failing at the first missing function.
+`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_aio_fallocate`,
+`xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
+`xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_blocking_stat`,
+`xtc_cpu_quota`, `xtc_fs_fadvise`, `xtc_fs_set_direct`,
+`xtc_runtime_get_metrics`, and `xtc_runtime_set_metrics`).  A consumer
+linked against 2.x records the node it needs, so the dynamic loader
+refuses a library that lacks it instead of failing at the first missing
+function.
 
 POLICY for later releases, written into the map's header:
 

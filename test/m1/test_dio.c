@@ -3,8 +3,8 @@
  * Use of this source code is governed by the ISC License.
  *
  * test/m1/test_dio.c
- *	Direct I/O (XTC_FS_DIRECT): alignment query, aligned buffer
- *	helper, and an aligned write/read round-trip.  Skips where the
+ *	Direct I/O (XTC_FS_DIRECT, xtc_fs_set_direct): alignment query,
+ *	aligned buffer helper, and an aligned write/read round-trip.  Skips where the
  *	filesystem does not support direct I/O (e.g. Linux tmpfs).
  *
  *	NB: this file defines _GNU_SOURCE for itself because that is the
@@ -150,6 +150,50 @@ test_odirect_set(const MunitParameter p[], void *d)
 	fl = fcntl(fd, F_GETFL);
 	munit_assert_int(fl, >=, 0);
 	munit_assert_int(fl & O_DIRECT, ==, O_DIRECT);
+
+	(void)xtc_fs_close(fd);
+	(void)xtc_fs_unlink(tmpl);
+	return MUNIT_OK;
+}
+
+/*
+ * xtc_fs_set_direct turns O_DIRECT on and off on an open descriptor, and
+ * leaves the descriptor's other flags alone.  Where the file system has
+ * no direct I/O (tmpfs) the call reports XTC_E_NOSYS and the fd stays
+ * buffered.
+ */
+static MunitResult
+test_set_direct(const MunitParameter p[], void *d)
+{
+	char tmpl[256];
+	int  fd = -1, fl, rc;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_set_direct(-1, 1), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_fs_tmpdir(tmpl, sizeof tmpl), ==, XTC_OK);
+	strncat(tmpl, "/xtc_dio_set_XXXXXX", sizeof tmpl - strlen(tmpl) - 1);
+	munit_assert_int(xtc_fs_mkstemp(tmpl, &fd), ==, XTC_OK);
+	(void)xtc_fs_close(fd);
+	munit_assert_int(xtc_fs_open(tmpl, XTC_FS_WRITE | XTC_FS_APPEND, &fd),
+	    ==, XTC_OK);
+
+	rc = xtc_fs_set_direct(fd, 1);
+	fl = fcntl(fd, F_GETFL);
+	munit_assert_int(fl, >=, 0);
+	munit_assert_int(fl & O_APPEND, ==, O_APPEND);
+	if (rc == XTC_E_NOSYS) {
+		munit_assert_int(fl & O_DIRECT, ==, 0);
+		(void)xtc_fs_close(fd);
+		(void)xtc_fs_unlink(tmpl);
+		return MUNIT_SKIP;        /* tmpfs and friends */
+	}
+	munit_assert_int(rc, ==, XTC_OK);
+	munit_assert_int(fl & O_DIRECT, ==, O_DIRECT);
+	munit_assert_int(xtc_fs_set_direct(fd, 1), ==, XTC_OK);
+	munit_assert_int(xtc_fs_set_direct(fd, 0), ==, XTC_OK);
+	fl = fcntl(fd, F_GETFL);
+	munit_assert_int(fl & O_DIRECT, ==, 0);
+	munit_assert_int(fl & O_APPEND, ==, O_APPEND);
 
 	(void)xtc_fs_close(fd);
 	(void)xtc_fs_unlink(tmpl);
@@ -335,6 +379,8 @@ static MunitTest tests[] = {
 	{ "/odirect_set",         test_odirect_set,         NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/align_matches_statx", test_align_matches_statx, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/set_direct",          test_set_direct,          NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/align_usable",        test_align_usable,        NULL, NULL,

@@ -8,13 +8,17 @@
 .Nm xtc_aio_pwrite ,
 .Nm xtc_aio_preadv ,
 .Nm xtc_aio_preadn ,
+.Nm xtc_aio_submitn ,
 .Nm xtc_aio_pwritev ,
 .Nm xtc_aio_fsync ,
 .Nm xtc_aio_fdatasync ,
+.Nm xtc_aio_fallocate ,
+.Nm xtc_aio_sync_range ,
 .Nm xtc_aio_open ,
 .Nm xtc_aio_stat ,
 .Nm xtc_aio_rename ,
 .Nm xtc_aio_unlink ,
+.Nm xtc_aio_sync_dir ,
 .Nm xtc_aio_dir_read
 .Nd async file I/O for fibers
 .Sh SYNOPSIS
@@ -29,11 +33,17 @@
 .Ft int
 .Fn xtc_aio_preadn "xtc_aio_req_t *reqs" "int n"
 .Ft int
+.Fn xtc_aio_submitn "xtc_aio_req_t *reqs" "int n" "unsigned flags"
+.Ft int
 .Fn xtc_aio_pwritev "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off"
 .Ft int
 .Fn xtc_aio_fsync "int fd"
 .Ft int
 .Fn xtc_aio_fdatasync "int fd"
+.Ft int
+.Fn xtc_aio_fallocate "int fd" "int64_t off" "int64_t len" "unsigned mode"
+.Ft int
+.Fn xtc_aio_sync_range "int fd" "int64_t off" "int64_t len" "unsigned flags"
 .Ft int
 .Fn xtc_aio_open "const char *path" "uint32_t flags"
 .Ft int
@@ -42,6 +52,8 @@
 .Fn xtc_aio_rename "const char *from" "const char *to"
 .Ft int
 .Fn xtc_aio_unlink "const char *path"
+.Ft int
+.Fn xtc_aio_sync_dir "const char *path"
 .Ft int
 .Fn xtc_aio_dir_read "const char *path" "char **out_names" "int *out_n"
 .Sh DESCRIPTION
@@ -184,6 +196,98 @@ On macOS, which has no
 the data-only call falls back to
 .Fn fsync .
 None of them moves the file's seek pointer.
+.Ss Space and write-back
+.Fn xtc_aio_fallocate
+and
+.Fn xtc_aio_sync_range
+(2.9) park the calling fiber while a
+.Xr xtc_blocking 3
+pool thread makes the call; off a loop and under the simulator they run
+inline.
+io_uring has opcodes for both, but the kernel runs them on an io-wq
+worker thread, so a native submit would trade one hand-off for another.
+Each returns 0 or
+.Dv XTC_E_SYS Ns Pq errno ;
+.Dv XTC_E_SYS Ns Pq Er EINVAL
+before anything runs for a negative
+.Fa fd ,
+.Fa off
+or
+.Fa len ,
+a zero
+.Fa len
+to
+.Fn xtc_aio_fallocate ,
+or an unknown bit; and
+.Dv XTC_E_NOSYS
+where the platform has no such call.
+.Pp
+.Fn xtc_aio_fallocate
+gives the range
+.Bq Fa off , Fa off No + Fa len
+of
+.Fa fd
+blocks.
+.Fa mode
+0 allocates them and moves the file's size past them without writing
+anything, so a later write lands in allocated space: a store that grows
+its file ahead of its writes takes the file system's block allocation
+off the write path.
+.Dv XTC_AIO_FALLOC_KEEP_SIZE
+allocates without moving the size.
+.Dv XTC_AIO_FALLOC_PUNCH_HOLE
+gives the range's blocks back to the file system and keeps the size;
+the range then reads as zeros.
+Linux has all three
+.Pq Xr fallocate 2 .
+FreeBSD, NetBSD, illumos and AIX take mode 0 as
+.Xr posix_fallocate 3
+(a file system that cannot preallocate, such as ZFS, refuses it with
+.Er EINVAL )
+and answer
+.Dv XTC_E_NOSYS
+to the other modes; macOS, OpenBSD and Windows answer
+.Dv XTC_E_NOSYS
+to every mode.
+A file system without the mode answers
+.Dv XTC_E_SYS Ns Pq Er EOPNOTSUPP .
+The allocation is not durable by itself: the new size and blocks reach
+the device with the next
+.Fn xtc_aio_fsync .
+Under the simulator a seeded disk-full
+.Pq Fn xtc_sim_io_enospc_enable
+fails mode 0 and
+.Dv XTC_AIO_FALLOC_KEEP_SIZE
+with
+.Dv XTC_E_SYS Ns Pq Er ENOSPC ,
+as it fails a write.
+.Pp
+.Fn xtc_aio_sync_range
+starts write-back of the dirty pages of the range
+.Pq Fa len No 0: to the end of the file
+and returns without waiting for it;
+.Dv XTC_AIO_RANGE_WAIT
+also waits until that write-back is done.
+It paces a large write: left to the kernel, hundreds of megabytes of
+dirty pages are written back in one burst, and a log's own syncs queue
+behind it.
+It does
+.Em not
+make the range durable, since it writes no metadata and empties no
+device cache: a caller still needs
+.Fn xtc_aio_fdatasync .
+Linux only
+.Pq Xr sync_file_range 2 ;
+elsewhere
+.Dv XTC_E_NOSYS .
+Under the simulator it validates and does nothing, because the crash
+models count only syncs.
+.Pp
+Advice on how a file will be read is
+.Xr xtc_fs_fadvise 3 ,
+which makes no wait and so is not an
+.Nm xtc_aio
+call.
 .Ss Batched positioned reads
 .Fn xtc_aio_preadn
 issues
@@ -198,9 +302,18 @@ typedef struct xtc_aio_req {
         uint32_t  len;    /* bytes to read into buf */
         void     *buf;
         int64_t   off;    /* file offset */
-        int64_t   res;    /* OUT: bytes read, or XTC_E_SYS(errno) */
+        int64_t   res;    /* OUT: bytes moved, or XTC_E_SYS(errno) */
+        int32_t   op;     /* XTC_AIO_OP_*; 2.9, xtc_aio_submitn only */
+        uint32_t  flags;  /* XTC_AIO_LINK; 2.9, xtc_aio_submitn only */
 } xtc_aio_req_t;
 .Ed
+.Pp
+.Fn xtc_aio_preadn
+reads neither
+.Va op
+nor
+.Va flags ,
+so a request sized for 2.5 still works there.
 .Pp
 .Va res
 takes the same values the scalar calls return: the byte count
@@ -277,6 +390,105 @@ So a frame that has returned from
 is never written again, which is the guarantee
 .Fn xtc_aio_pread
 gives for one read.
+.Pp
+It is a submit-batching tool, not a queue-depth tool: the call returns
+when its last read does, so a fiber that loops on it keeps fewer reads in
+flight while each batch drains.
+On one loop over io_uring and an NVMe array, one fiber calling it with 32
+random 4 KiB reads per call reached 159,724 reads a second, where 32
+fibers each calling
+.Fn xtc_aio_pread
+reached 243,329.
+For depth, run more fibers.
+.Ss Mixed batches and linked requests
+.Fn xtc_aio_submitn
+(2.9) issues
+.Fa n
+requests together, each a read, a write, an fsync or an fdatasync
+.Pq Va op No of Dv XTC_AIO_OP_READ , XTC_AIO_OP_WRITE , XTC_AIO_OP_FSYNC , XTC_AIO_OP_FDATASYNC ,
+and parks the calling fiber until all of them are over, with each
+outcome in its own
+.Va res
+(0 for a sync).
+A request with
+.Dv XTC_AIO_LINK
+in
+.Va flags
+is linked to the next one in the array: the next starts only after this
+one succeeded in full, meaning a read or write that moved all
+.Va len
+bytes or a sync that returned 0.
+A run of linked requests is a chain, ending at the first request without
+the flag.
+When a request of a chain fails or falls short, every later request of
+that chain is not run and gets
+.Va res
+.Dv XTC_E_SYS Ns Pq Er ECANCELED .
+.Pp
+That is a group commit in one call:
+.Bd -literal -offset indent
+xtc_aio_req_t r[2] = { XTC_AIO_REQ_INIT, XTC_AIO_REQ_INIT };
+r[0].op = XTC_AIO_OP_WRITE;  r[0].fd = log;  r[0].buf = rec;
+r[0].len = n;  r[0].off = tail;  r[0].flags = XTC_AIO_LINK;
+r[1].op = XTC_AIO_OP_FDATASYNC;  r[1].fd = log;
+if (xtc_aio_submitn(r, 2, 0) == XTC_OK && r[1].res == 0)
+        acknowledge();          /* the write was whole and is durable */
+.Ed
+.Pp
+On io_uring the batch is one submit and one park, each chain linked with
+.Dv IOSQE_IO_LINK ;
+.Fn xtc_aio_pwrite
+then
+.Fn xtc_aio_fdatasync
+are two of each.
+Requests in different chains, or unlinked, are issued together with no
+order between them, as in
+.Fn xtc_aio_preadn .
+On the blocking pool, and on a loop told to offload, each chain is one
+pool job that runs its requests in turn, and the chains run at once.
+Off a loop everything runs in turn.
+The call's own
+.Fa flags
+is 0.
+.Pp
+It returns
+.Dv XTC_OK
+once every request is over, including when some failed.
+It fails, having submitted nothing, with
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa reqs ,
+an
+.Fa n
+outside
+.Bq 1 , Dv XTC_AIO_PREADN_MAX ,
+a nonzero
+.Fa flags ,
+or a request whose
+.Va size
+does not cover
+.Va flags ,
+with a negative
+.Va fd ,
+an unknown
+.Va op
+or flag bit,
+.Dv XTC_AIO_LINK
+on the last request, or, for a read or write, a
+.Dv NULL
+.Va buf
+with a non-zero
+.Va len
+or a negative
+.Va off ;
+and with
+.Dv XTC_E_NOMEM
+when a batch of more than 8 cannot get its one allocation.
+A kill and direct I/O are as for
+.Fn xtc_aio_preadn .
+Under the simulator a chain follows the same rule, and a seeded short
+transfer or I/O error breaks it as it would on a device.
 .Ss Vectored (scatter/gather) I/O
 .Fn xtc_aio_preadv
 and
@@ -425,7 +637,31 @@ the namespace crash model unless the directory was fsynced
 .Pq Xr xtc_sim 3 .
 To make a rename or a create durable, open the directory and
 .Fn xtc_aio_fsync
-its descriptor, as on POSIX.
+its descriptor, as on POSIX, or call
+.Fn xtc_aio_sync_dir .
+.Pp
+.Fn xtc_aio_sync_dir
+is
+.Xr xtc_fs_sync_dir 3
+for a fiber: it makes the entries a create, rename or unlink changed in
+the directory
+.Fa path
+durable, and parks the fiber while the blocking pool opens and fsyncs
+the directory, on io_uring too, whose fsync takes a descriptor and not
+a path.
+Under the simulator it takes the seeded latency and
+.Er EIO
+of the operations above, and the namespace crash model keeps what it
+made durable.
+It returns 0, or
+.Fn XTC_E_SYS ENOTDIR
+when
+.Fa path
+is not a directory,
+.Fn XTC_E_SYS ENOENT ,
+or
+.Fn XTC_E_SYS EIO .
+Since 2.9.
 .Pp
 A kill that arrives while a namespace operation is in flight is held
 until the operation is over and delivered when the call returns, after
@@ -556,6 +792,7 @@ CONVENTIONS):
 parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
 .br
 .Fn xtc_aio_dir_read ,
+.Fn xtc_aio_fallocate ,
 .Fn xtc_aio_fdatasync ,
 .Fn xtc_aio_fsync ,
 .Fn xtc_aio_open ,
@@ -566,6 +803,9 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_pwritev ,
 .Fn xtc_aio_rename ,
 .Fn xtc_aio_stat ,
+.Fn xtc_aio_submitn ,
+.Fn xtc_aio_sync_dir ,
+.Fn xtc_aio_sync_range ,
 .Fn xtc_aio_unlink
 .El
 .\" context:end
@@ -658,6 +898,16 @@ returns became close-on-exec, as
 explains.
 In 2.7 io_uring started sending large cached reads to io-wq when its
 ring is busy.
+.Fn xtc_aio_fallocate ,
+.Fn xtc_aio_sync_range ,
+.Fn xtc_aio_submitn ,
+and the
+.Va op
+and
+.Va flags
+fields of
+.Vt xtc_aio_req_t
+appeared in 2.9.
 .Sh AUTHORS
 The
 .Nm xtc

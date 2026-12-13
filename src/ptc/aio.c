@@ -16,6 +16,13 @@
  *	XTC_E_NOSYS and the op is offloaded to the blocking pool instead.
  */
 
+/* glibc declares fallocate() and sync_file_range() only under
+ * _GNU_SOURCE, which must precede every system header (os_file.c does the
+ * same for O_DIRECT). */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "xtc_int.h"
 #include "xtc_aio.h"
 #include "aio_int.h"     /* __xtc_aio_force_offload; __xtc_aio_done_get */
@@ -42,6 +49,11 @@
 #  include <stdlib.h>
 #  include <stdint.h>
 extern int __xtc_dio_is_direct(int fd);
+#endif
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__sun) || defined(_AIX)
+#  include <fcntl.h>       /* fallocate, sync_file_range, posix_fallocate */
+#  define AIO_HAVE_POSIX_FALLOCATE 1
 #endif
 #if defined(_WIN32)
 #  include <stdio.h>       /* SEEK_SET */
@@ -177,6 +189,9 @@ aio_blk_fn(void *arg)
 	case XTC_AIO_PWRITE:
 		__xtc_sim_io_sect_before(b->fd, (uint64_t)b->off, b->len);
 		n = pwrite(b->fd, b->buf, b->len, (off_t)b->off); /* XTC_BLOCKING_OK: offloaded to the blocking pool */
+		if (n > 0)
+			__xtc_sim_io_dsync_wrote(b->fd, (uint64_t)b->off,
+			    (uint64_t)n);
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_PREADV:
 		n = preadv(b->fd, (const struct iovec *)b->iov, b->iovcnt,
@@ -187,6 +202,9 @@ aio_blk_fn(void *arg)
 		    aio_iov_len(b->iov, b->iovcnt));
 		n = pwritev(b->fd, (const struct iovec *)b->iov, b->iovcnt,
 		    (off_t)b->off);                               /* XTC_BLOCKING_OK: offloaded */
+		if (n > 0)
+			__xtc_sim_io_dsync_wrote(b->fd, (uint64_t)b->off,
+			    (uint64_t)n);
 		return n < 0 ? -errno : (int)n;
 	case XTC_AIO_FSYNC:
 	case XTC_AIO_FDATASYNC:
@@ -544,6 +562,96 @@ xtc_aio_fdatasync(int fd)
 	return aio_do(XTC_AIO_FDATASYNC, fd, NULL, 0, 0);
 }
 
+/*
+ * xtc_aio_fallocate and xtc_aio_sync_range: one call each, made on the
+ * blocking pool.  io_uring has IORING_OP_FALLOCATE and SYNC_FILE_RANGE,
+ * but the kernel runs both on an io-wq worker, so the native op would
+ * trade the pool's hand-off for io-wq's and add a ring op no other
+ * backend has.
+ */
+struct aio_space { int fd; int op; unsigned bits; int64_t off, len; };
+#define AIO_SPACE_FALLOC 0
+#define AIO_SPACE_RANGE  1
+
+static int
+aio_space_fn(void *arg)
+{
+	struct aio_space *j = arg;
+#if defined(__linux__)
+	int mode = 0;
+	unsigned fl = SYNC_FILE_RANGE_WRITE;
+
+	if (j->op == AIO_SPACE_RANGE) {
+		if ((j->bits & XTC_AIO_RANGE_WAIT) != 0)
+			fl = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE |
+			    SYNC_FILE_RANGE_WAIT_AFTER;
+		return sync_file_range(j->fd, (off_t)j->off, (off_t)j->len,
+		    fl) == 0 ? 0 : -errno;   /* XTC_BLOCKING_OK: on the pool */
+	}
+	if ((j->bits & XTC_AIO_FALLOC_KEEP_SIZE) != 0)
+		mode |= FALLOC_FL_KEEP_SIZE;
+	if ((j->bits & XTC_AIO_FALLOC_PUNCH_HOLE) != 0)
+		mode |= FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
+	return fallocate(j->fd, mode, (off_t)j->off, (off_t)j->len) == 0 ?
+	    0 : -errno;                      /* XTC_BLOCKING_OK: on the pool */
+#elif defined(AIO_HAVE_POSIX_FALLOCATE)
+	if (j->op == AIO_SPACE_RANGE || j->bits != 0)
+		return -ENOSYS;
+	/* posix_fallocate returns the error number; it sets no errno. */
+	return -posix_fallocate(j->fd, (off_t)j->off, (off_t)j->len);
+#else
+	(void)j;
+	return -ENOSYS;
+#endif
+}
+
+/* Validate, then run the call on the pool (inline off a loop and under
+ * the simulator, as xtc_blocking_run runs it). */
+static int
+aio_space(struct aio_space *j)
+{
+	int rc = 0;
+
+	if (j->fd < 0 || j->off < 0 || j->len < 0 ||
+	    (j->op == AIO_SPACE_FALLOC && (j->len == 0 || (j->bits &
+	    ~(XTC_AIO_FALLOC_KEEP_SIZE | XTC_AIO_FALLOC_PUNCH_HOLE)) != 0)) ||
+	    (j->op == AIO_SPACE_RANGE && (j->bits & ~XTC_AIO_RANGE_WAIT) != 0))
+		return XTC_E_SYS(EINVAL);
+	if (__xtc_sim_active()) {
+		/* The crash models count syncs, not write-back, and the host's
+		 * allocation is not part of a seeded run: a hole reads back as
+		 * zeros either way.  A seeded disk-full refuses an allocation
+		 * as it refuses a write. */
+		if (j->op == AIO_SPACE_RANGE)
+			return 0;
+		if ((j->bits & XTC_AIO_FALLOC_PUNCH_HOLE) == 0 &&
+		    __xtc_sim_io_enospc())
+			return XTC_E_SYS(ENOSPC);
+	}
+	aio_blk_refused(xtc_blocking_run(aio_space_fn, j, &rc), &rc);
+	if (rc == -ENOSYS)
+		return XTC_E_NOSYS;
+	return aio_result(rc);
+}
+
+/* PUBLIC: int xtc_aio_fallocate __P((int, int64_t, int64_t, unsigned)); */
+int
+xtc_aio_fallocate(int fd, int64_t off, int64_t len, unsigned mode)
+{
+	struct aio_space j = { fd, AIO_SPACE_FALLOC, mode, off, len };
+
+	return aio_space(&j);
+}
+
+/* PUBLIC: int xtc_aio_sync_range __P((int, int64_t, int64_t, unsigned)); */
+int
+xtc_aio_sync_range(int fd, int64_t off, int64_t len, unsigned flags)
+{
+	struct aio_space j = { fd, AIO_SPACE_RANGE, flags, off, len };
+
+	return aio_space(&j);
+}
+
 #if !defined(_WIN32)
 /*
  * Vectored submit path: parallels aio_do but carries an iovec array.
@@ -845,6 +953,31 @@ xtc_aio_unlink(const char *path)
 		return XTC_E_SYS(EINVAL);
 	memset(&ns, 0, sizeof ns);
 	ns.op = __XTC_FS_NS_UNLINK;
+	ns.path = path;
+	rc = aio_ns_enter(&ns);
+	aio_ns_leave(__xtc_mask_will_unwind());
+	return aio_result(rc);
+}
+
+/*
+ * PUBLIC: int xtc_aio_sync_dir __P((const char *));
+ *
+ * The directory's open and fsync on the blocking pool (io_uring's FSYNC
+ * would need the directory open first, and an OPENAT, FSYNC and CLOSE
+ * chain is three ops where the pool's job is one), natively under the
+ * simulator, which seeds its EIO and latency and keeps what it made
+ * durable in the namespace crash model.
+ */
+int
+xtc_aio_sync_dir(const char *path)
+{
+	struct __xtc_fs_ns ns;
+	int rc;
+
+	if (path == NULL)
+		return XTC_E_SYS(EINVAL);
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_SYNCDIR;
 	ns.path = path;
 	rc = aio_ns_enter(&ns);
 	aio_ns_leave(__xtc_mask_will_unwind());
@@ -1215,4 +1348,268 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 	if (killed)
 		__xtc_proc_kill_poll();   /* does not return */
 	return rc;
+}
+
+/*
+ * xtc_aio_submitn: reads, writes and syncs, with XTC_AIO_LINK chains.
+ *
+ * A chain is the run reqs[c .. e] where every request but the last has
+ * XTC_AIO_LINK.  The native path hands each chain to the backend's
+ * linked submit (io_uring IOSQE_IO_LINK, or the sim backend's model of
+ * it) and parks once for the whole batch, as preadn_native does for its
+ * reads.  The pool path runs each chain as one job that performs its
+ * requests in turn and stops at the first that falls short; the chains
+ * run at once.  Either way a request after a broken link gets
+ * -ECANCELED, the value io_uring produces, so the result does not depend
+ * on the path.
+ */
+
+/* 1 if raw result r means req q succeeded in full (a chain goes on). */
+static int
+submitn_whole(const xtc_aio_req_t *q, int r)
+{
+	if (r < 0)
+		return 0;
+	return (q->op != XTC_AIO_OP_READ && q->op != XTC_AIO_OP_WRITE) ||
+	    (uint32_t)r >= q->len;
+}
+
+static int
+submitn_check(const xtc_aio_req_t *reqs, int n, unsigned flags)
+{
+	int i;
+
+	if (reqs == NULL || n < 1 || n > XTC_AIO_PREADN_MAX || flags != 0)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++) {
+		const xtc_aio_req_t *q = &reqs[i];
+		if (q->size < offsetof(xtc_aio_req_t, flags) +
+		    sizeof(q->flags) || q->fd < 0 ||
+		    q->op < XTC_AIO_OP_READ || q->op > XTC_AIO_OP_FDATASYNC ||
+		    (q->flags & ~XTC_AIO_LINK) != 0 ||
+		    (i == n - 1 && (q->flags & XTC_AIO_LINK) != 0))
+			return XTC_E_INVAL;
+		if ((q->op == XTC_AIO_OP_READ || q->op == XTC_AIO_OP_WRITE) &&
+		    (q->off < 0 || (q->buf == NULL && q->len != 0)))
+			return XTC_E_INVAL;
+	}
+	return XTC_OK;
+}
+
+/* The end (exclusive) of the chain that starts at c. */
+static int
+submitn_chain_end(const xtc_aio_req_t *reqs, int c, int n)
+{
+	int e = c;
+
+	while (e < n - 1 && (reqs[e].flags & XTC_AIO_LINK) != 0)
+		e++;
+	return e + 1;
+}
+
+/* One chain, in turn, on this thread or a pool thread: the raw results
+ * into jobs[c .. e). */
+struct submitn_chain {
+	xtc_aio_req_t     *reqs;
+	struct preadn_job *jobs;
+	int                c, e;
+	int                done;   /* released when every result is set */
+};
+
+static int
+submitn_chain_fn(void *arg)
+{
+	struct submitn_chain *ch = arg;
+	int i, broken = 0;
+
+	for (i = ch->c; i < ch->e; i++) {
+		xtc_aio_req_t *q = &ch->reqs[i];
+		struct aio_blk b;
+
+		if (broken) {
+			ch->jobs[i].rc = -ECANCELED;
+			continue;
+		}
+		memset(&b, 0, sizeof b);
+		b.fd = q->fd; b.op = q->op; b.buf = q->buf; b.len = q->len;
+		b.off = q->off;
+		ch->jobs[i].rc = aio_blk_fn(&b);
+		broken = !submitn_whole(q, ch->jobs[i].rc);
+	}
+	xtc_atomic_store_i32(&ch->done, 1, xtc_mo_release);
+	return 0;
+}
+
+/*
+ * The pool path for reqs[from ..), chain by chain: every chain one job,
+ * all queued before the first wait.  Under the simulator (no pool) and
+ * off a fiber they run in turn here.  chains[] has a slot per request.
+ */
+static void
+submitn_offload(xtc_aio_req_t *reqs, int from, int n,
+    struct preadn_job *jobs, struct submitn_chain *chains, int inline_only)
+{
+	int c, k, nch = 0, left = 0, brc;
+
+	for (c = from; c < n; c = chains[nch++].e) {
+		chains[nch].reqs = reqs;
+		chains[nch].jobs = jobs;
+		chains[nch].c = c;
+		chains[nch].e = submitn_chain_end(reqs, c, n);
+		chains[nch].done = 0;
+	}
+	for (k = 0; k < nch; k++) {
+		if (inline_only || __xtc_sim_active() ||
+		    (brc = xtc_blocking_submit(submitn_chain_fn,
+		    &chains[k])) != XTC_OK) {
+			/* No pool here, or the pool refused: run it here.  A
+			 * refused chain blocks this thread, as a full pool
+			 * makes xtc_blocking_run's caller wait too. */
+			(void)submitn_chain_fn(&chains[k]);
+			continue;
+		}
+		left++;
+	}
+	while (left > 0) {
+		left = 0;
+		for (k = 0; k < nch; k++)
+			if (!xtc_atomic_load_i32(&chains[k].done,
+			    xtc_mo_acquire))
+				left++;
+		if (left > 0)
+			xtc_yield();
+	}
+}
+
+/*
+ * The native path: submit each chain whole (the backend's linked submit
+ * takes it all or nothing), then park until every submitted request is
+ * done, submitting the rest as the ring frees up.  Returns how many
+ * requests from the front it submitted; the caller runs the rest on the
+ * pool (0: no linked submit here).
+ */
+static int
+submitn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
+    xtc_task_t *t)
+{
+	int i, e, next = 0, live = 0, rc;
+
+	for (i = 0; i < n; i++) {
+		memset(&as[i], 0, sizeof as[i]);
+		as[i].size = sizeof as[i];
+		as[i].fd = reqs[i].fd;
+		as[i].op = reqs[i].op;
+		as[i].buf = reqs[i].buf;
+		as[i].len = reqs[i].len;
+		as[i].off = reqs[i].off;
+		as[i].tag = t;
+		as[i].done = 1;   /* not submitted yet */
+	}
+	while (next < n || live > 0) {
+		while (next < n) {
+			e = submitn_chain_end(reqs, next, n);
+			for (i = next; i < e; i++)
+				as[i].done = 0;
+			rc = __xtc_io_aio_submit_chain(loop->io, &as[next],
+			    e - next, e == n);
+			if (rc != XTC_OK) {
+				for (i = next; i < e; i++)
+					as[i].done = 1;
+				break;   /* AGAIN: wait for room; else the pool */
+			}
+			for (i = next; i < e; i++)
+				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[i], as[i].op,
+				    as[i].fd, as[i].len);
+			live += e - next;
+			next = e;
+		}
+		if (live == 0)
+			break;
+		t->park_requested = 1;
+		xtc_atomic_store_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+		XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)as);
+		xtc_yield();
+		XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)as);
+		live = 0;
+		for (i = 0; i < next; i++)
+			if (!__xtc_aio_done_get(&as[i]))
+				live++;
+		if (live > 0 && __xtc_current_loop_get() != loop)
+			(void)xtc_loop_wake(loop);
+	}
+	for (i = 0; i < next; i++) {
+		XTC_PROBE_AIO_DONE((uintptr_t)&as[i], as[i].op, as[i].res);
+		AIO_SIM_RELEASE(loop, &as[i]);
+	}
+	return next;
+}
+
+/* PUBLIC: int xtc_aio_submitn __P((xtc_aio_req_t *, int, unsigned)); */
+int
+xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags)
+{
+	xtc_task_t  *t = __xtc_current_task();
+	xtc_loop_t  *loop = __xtc_current_loop;
+	xtc_aio_t    as_inline[PREADN_INLINE];
+	struct preadn_job jobs_inline[PREADN_INLINE];
+	struct submitn_chain ch_inline[PREADN_INLINE];
+	xtc_aio_t   *as = as_inline;
+	struct preadn_job *jobs = jobs_inline;
+	struct submitn_chain *chains = ch_inline;
+	void        *heap = NULL;
+	int          rc, i, done = 0, killed, onloop;
+
+	if ((rc = submitn_check(reqs, n, flags)) != XTC_OK)
+		return rc;
+#if defined(XTC_DIAGNOSTIC)
+	for (i = 0; i < n; i++)
+		if ((reqs[i].op == XTC_AIO_OP_READ ||
+		    reqs[i].op == XTC_AIO_OP_WRITE) &&
+		    __xtc_dio_is_direct(reqs[i].fd)) {
+			size_t ma = 4096, oa = 4096, la = 4096;
+			(void)xtc_fs_dio_align(reqs[i].fd, &ma, &oa, &la);
+			if ((ma && ((uintptr_t)reqs[i].buf & (ma - 1))) ||
+			    (oa && ((uint64_t)reqs[i].off & (oa - 1))) ||
+			    (la && ((uint64_t)reqs[i].len & (la - 1)))) {
+				fprintf(stderr, "XTC DIAGNOSTIC: unaligned "
+				    "direct I/O in xtc_aio_submitn request %d: "
+				    "fd %d buf=%p off=%lld len=%u\n", i,
+				    reqs[i].fd, reqs[i].buf,
+				    (long long)reqs[i].off,
+				    (unsigned)reqs[i].len);
+				abort();
+			}
+		}
+#endif
+	if (n > PREADN_INLINE) {
+		if ((rc = __os_malloc((size_t)n * (sizeof *as + sizeof *jobs +
+		    sizeof *chains), &heap)) != XTC_OK)
+			return rc;
+		as = heap;
+		jobs = (struct preadn_job *)(void *)(as + n);
+		chains = (struct submitn_chain *)(void *)(jobs + n);
+	}
+	for (i = 0; i < n; i++)
+		jobs[i].rc = 0;
+	onloop = t != NULL && loop != NULL && loop->io != NULL;
+	/* Masked for preadn's reason: the kernel or a pool thread writes the
+	 * caller's buffers and these arrays until every request is over. */
+	(void)xtc_mask_enter();
+	if (onloop && !aio_pool_wanted(loop))
+		done = submitn_native(reqs, n, as, loop, t);
+	for (i = 0; i < done; i++)
+		jobs[i].rc = as[i].res;
+	if (done < n)
+		submitn_offload(reqs, done, n, jobs, chains, !onloop);
+	for (i = 0; i < n; i++)
+		reqs[i].res = aio_result(jobs[i].rc);
+	if (heap != NULL)
+		__os_free(heap);
+	killed = __xtc_mask_will_unwind();
+	(void)xtc_mask_leave();
+	if (killed)
+		__xtc_proc_kill_poll();   /* does not return */
+	return XTC_OK;
 }

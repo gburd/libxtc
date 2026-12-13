@@ -495,6 +495,20 @@ int __xtc_io_uring_enter_stats(xtc_io_t *io, unsigned long *submits,
  * backend but io_uring and sim): the caller runs it on the blocking pool.
  */
 int __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a);
+
+/*
+ * Submit as[0..n) as one linked chain (xtc_aio_submitn): each op starts
+ * after the one before it succeeded in full, and once one fails or falls
+ * short the rest complete with -ECANCELED.  Data and sync ops only
+ * (XTC_AIO_PREAD through XTC_AIO_FDATASYNC), each completing as
+ * xtc_io_aio_submit's do.  All or nothing: XTC_E_AGAIN when the ring
+ * cannot take all n now, XTC_E_NOSYS where the backend has no linked
+ * submit (every backend but io_uring and sim).  flush: hand everything
+ * queued to the kernel now (a batch's last chain); else the loop's next
+ * poll does.
+ */
+int __xtc_io_aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n,
+    int flush);
 #define __XTC_AIO_OK(a) ((a) != NULL && (a)->size >= __XTC_AIO_SIZE_2_0)
 
 #endif /* XTC_IO_INT_H */

@@ -11,7 +11,9 @@
  *	One run, for a seed: N_WRITERS writer procs across N_LOOPS loops
  *	each store checkpoints of their own in one shared directory, the way
  *	a KV store does: create "w<i>.tmp" (EXCL), write the sequence
- *	number, fsync it, rename it to "w<i>.<seq>", fsync the directory,
+ *	number, fsync it, rename it to "w<i>.<seq>", fsync the directory
+ *	(xtc_aio_fsync of its fd for even writers, xtc_aio_sync_dir of its
+ *	path for odd ones),
  *	and only then call the checkpoint acknowledged and unlink the one
  *	before.  Every namespace op may fail with a seeded EIO; a writer
  *	then cleans up and retries.  A killer kills writers at random
@@ -178,7 +180,9 @@ store_one(struct writer *w, int id, uint32_t seq)
 			(void)snprintf(g_why, sizeof g_why, "%s", fin);
 		return -1;
 	}
-	if (xtc_aio_fsync(g_dirfd) != 0)
+	/* Even writers fsync the directory's fd, odd ones name its path. */
+	if ((id % 2 == 0 ? xtc_aio_fsync(g_dirfd) :
+	    xtc_aio_sync_dir(g_dir)) != 0)
 		return -1;   /* not acknowledged; the next try reuses seq */
 	if (w->acked != 0) {
 		had_old = exists(old);

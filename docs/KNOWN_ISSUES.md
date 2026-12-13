@@ -62,6 +62,41 @@ the simulator).  `test_cpu_cgroup` (`/m1/cpu_cgroup/cpu_quota_public`)
 covers it, and `examples/36_compute` leaves its compute thread unpinned
 under a quota smaller than the list.
 
+## CHANGED (2.9): a storage engine's durability calls are in `xtc_fs` and `xtc_aio`
+
+A storage engine on libxtc made its durability calls outside the
+library: `06_sqlxtc` opened its log with a raw `open(... | O_DSYNC)`,
+turned direct I/O on later with `fcntl(F_SETFL, O_DIRECT)`, because
+`XTC_FS_DIRECT` existed only at the open, and the simulator's crash
+models could not see either.  `XTC_FS_DSYNC` opens a descriptor whose
+every write is durable when it returns (`O_DSYNC`, Windows
+`FILE_FLAG_WRITE_THROUGH`), and under the simulator the write-back,
+per-file and sector crash models keep such a write as if an fdatasync
+had followed it (`test_sim_sector_crash`: DSYNC; plant 253).
+`xtc_fs_set_direct(fd, on)` switches direct mode on an open descriptor
+(`test_dio` `/m1/dio/set_direct`; `XTC_E_NOSYS` where the file system
+has no direct I/O, and on Windows).  `xtc_aio_fallocate` (allocate,
+allocate past the size, punch a hole) and `xtc_aio_sync_range` (start,
+or start and wait for, a range's write-back) park the fiber on the
+blocking pool, and `xtc_fs_fadvise` passes read-pattern advice
+(`test_aio` `/aio/space`, `/aio/space_offload`, `/aio/fadvise`).
+`xtc_aio_submitn` takes reads, writes and syncs in one call, with
+`XTC_AIO_LINK` chains (`IOSQE_IO_LINK` on io_uring, one pool job per
+chain elsewhere), so a group commit's write and fdatasync are one
+submit and one park (`test_uring_batch` `/uring_batch/submitn`,
+`test_aio` `/aio/submitn`, `test_sim_aiolink`; plant 254).
+`xtc_iosched_flush` issues its batch through it: before, each queued
+write was issued and waited for in turn, so the batch size its tuner
+evolved never changed the queue depth.
+`xtc_aio_sync_dir(path)` is `xtc_fs_sync_dir` for a fiber (a pool
+job that opens and fsyncs the directory), and under the simulator the
+namespace crash model keeps what it made durable (`test_sim_aiofs`,
+odd writers; plant 255).  `xtc_bdev_mem_align` reports the buffer
+alignment a device handle's transfers need, and `xtc_bdev_get_fd` lends
+its descriptor to an fd-based facility such as `xtc_iosched`; before,
+a caller guessed the alignment and could not batch writes to a device
+(`test_bdev` `/m2/bdev/roundtrip`; `25_pageio`'s backup).
+
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever

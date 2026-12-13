@@ -284,8 +284,16 @@ XTC_2.8 {
 
 XTC_2.9 {
 	global:
+		xtc_aio_fallocate;
+		xtc_aio_submitn;
+		xtc_aio_sync_dir;
+		xtc_aio_sync_range;
+		xtc_bdev_get_fd;
+		xtc_bdev_mem_align;
 		xtc_blocking_stat;
 		xtc_cpu_quota;
+		xtc_fs_fadvise;
+		xtc_fs_set_direct;
 		xtc_runtime_get_metrics;
 		xtc_runtime_set_metrics;
 } XTC_2.8;

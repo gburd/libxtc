@@ -109,6 +109,30 @@ XTC_API uint32_t xtc_bdev_physical_sector(const xtc_bdev_t *b);
 XTC_API uint64_t xtc_bdev_capacity(const xtc_bdev_t *b);
 
 /*
+ * PUBLIC: size_t xtc_bdev_mem_align __P((const xtc_bdev_t *));
+ * PUBLIC: int xtc_bdev_get_fd __P((const xtc_bdev_t *, int *));
+ *
+ * xtc_bdev_mem_align reports the buffer-address alignment xtc_bdev_pread
+ * and xtc_bdev_pwrite require: the device's direct-I/O memory alignment
+ * (xtc_fs_dio_align) when the open made the descriptor direct, 1 when it
+ * stayed buffered (a plain file, or a device that refused O_DIRECT), 0
+ * for a NULL handle.  A power of two; xtc_aligned_alloc takes it as is.
+ * 2.9.
+ *
+ * xtc_bdev_get_fd stores the handle's descriptor in *out (XTC_E_INVAL for
+ * a NULL argument), so a caller can give the device to an fd-based
+ * facility (xtc_iosched, xtc_aio_submitn).  The descriptor is borrowed:
+ * it stays the handle's, valid until xtc_bdev_close, and must not be
+ * closed or have its flags changed.  A transfer made through it skips
+ * the handle's alignment screen, so on a direct descriptor an unaligned
+ * one fails in the kernel (XTC_E_SYS(EINVAL)).  2.9.
+ *
+ * @context ANY
+ */
+XTC_API size_t xtc_bdev_mem_align(const xtc_bdev_t *b);
+XTC_API int xtc_bdev_get_fd(const xtc_bdev_t *b, int *out);
+
+/*
  * PUBLIC: ssize_t xtc_bdev_pread __P((xtc_bdev_t *, void *, size_t, uint64_t));
  * PUBLIC: ssize_t xtc_bdev_pwrite __P((xtc_bdev_t *, const void *, size_t, uint64_t));
  *

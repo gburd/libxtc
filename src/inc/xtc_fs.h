@@ -66,6 +66,17 @@ extern "C" {
 /* Do not block in the open itself (O_NONBLOCK), so a FIFO or a device
  * cannot hang the opener; the flag is cleared on the returned fd.  2.4. */
 #define XTC_FS_NONBLOCK 0x100u
+/* Every write is durable when it returns (O_DSYNC): its bytes, and the
+ * metadata needed to read them back, are on the device, as if each write
+ * were followed by an fdatasync.  A log that syncs every append saves the
+ * second operation: on a fiber that is a second park, and on io_uring a
+ * punt of the fdatasync to a worker thread.  Windows:
+ * FILE_FLAG_WRITE_THROUGH.  macOS: O_DSYNC, which, as fsync there, does
+ * not empty the drive's own cache (xtc_fs_fsync does, with F_FULLFSYNC).
+ * A platform without O_DSYNC gets O_SYNC.  Under the simulator the crash
+ * models treat each write through the descriptor as an fdatasync of its
+ * file.  2.9. */
+#define XTC_FS_DSYNC 0x200u
 
 /* xtc_fs_stat_t.kind (2.4).  0 is also what a library older than 2.4
  * leaves there. */
@@ -148,6 +159,48 @@ XTC_API int xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len);
  */
 XTC_API int xtc_fs_dio_alloc(int fd, size_t size, void **out);
 XTC_API void xtc_fs_dio_free(void *p);
+
+/*
+ * Turn direct I/O on (on nonzero) or off for an open fd, as
+ * XTC_FS_DIRECT does at the open: O_DIRECT through fcntl(F_SETFL) on
+ * Linux and the BSDs, F_NOCACHE on macOS, directio() on illumos.  A
+ * caller that must read a file's unaligned head before its aligned
+ * transfers, or probe whether the file system takes direct writes,
+ * opens buffered and switches.  Returns XTC_OK; XTC_E_INVAL for a
+ * negative fd; XTC_E_NOSYS where the file system refuses direct I/O
+ * (Linux tmpfs) and on Windows, where the mode is fixed at CreateFile;
+ * XTC_E_SYS(errno) for another refusal.  The fd keeps its mode on any
+ * error.  Under the simulator it changes the fd as it does off it, as
+ * the open flag does.  2.9.
+ *
+ * @context ANY
+ */
+XTC_API int xtc_fs_set_direct(int fd, int on);
+
+/* xtc_fs_fadvise's advice (2.9). */
+#define XTC_FS_ADVICE_NORMAL     0
+#define XTC_FS_ADVICE_SEQUENTIAL 1
+#define XTC_FS_ADVICE_RANDOM     2
+#define XTC_FS_ADVICE_WILLNEED   3
+#define XTC_FS_ADVICE_DONTNEED   4
+
+/* ---- access-pattern advice (2.9) ----
+ *
+ * Tell the kernel how [off, off + len) of fd will be read (len 0: to the
+ * end of the file), posix_fadvise(2): XTC_FS_ADVICE_SEQUENTIAL widens
+ * read-ahead for a front-to-back scan, RANDOM turns it off, WILLNEED
+ * starts reading the range into the page cache, DONTNEED drops its
+ * clean pages, NORMAL undoes the others.  Advice only: no byte a read
+ * returns changes, and WILLNEED and DONTNEED queue their work and return
+ * without waiting for it.  Returns XTC_OK; XTC_E_INVAL for a negative fd,
+ * off or len, or an unknown advice; XTC_E_NOSYS where the platform has no
+ * posix_fadvise (macOS, Windows); XTC_E_SYS(errno) when the kernel
+ * refuses (ESPIPE for a pipe).  Under the simulator it validates and does
+ * nothing, so the host's page cache stays out of a seeded run.
+ *
+ * @context ANY
+ */
+XTC_API int xtc_fs_fadvise(int fd, int64_t off, int64_t len, int advice);
 
 /* ---- namespace operations ----
  *
