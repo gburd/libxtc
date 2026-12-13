@@ -21,6 +21,7 @@
 .Nm xtc_numa_current_node ,
 .Nm xtc_mem_max ,
 .Nm xtc_mem_avail ,
+.Nm xtc_cpu_quota ,
 .Nm xtc_sleep_ns
 .Nd public allocation, clock, sleep, atomic, and capacity helpers
 .Sh SYNOPSIS
@@ -59,6 +60,8 @@
 .Fn xtc_mem_max "void"
 .Ft int
 .Fn xtc_mem_avail "int64_t *out_bytes"
+.Ft int
+.Fn xtc_cpu_quota "int *out_ncpus"
 .Sh DESCRIPTION
 These are the public complement to the library's internal portability
 layer: a CONSUMER of libxtc uses only these
@@ -150,7 +153,17 @@ and its processor set on illumos (both since 2.6), and every online CPU
 on a platform with no such concept.
 .Xr xtc_thread 3 Ns 's
 .Fn xtc_topology
-lists exactly those CPUs.
+lists those CPUs, and the two agree except under a CPU quota, which caps
+.Fn xtc_ncpus
+and not the list: a quota is a share of time over the listed CPUs, not
+a set of its own.
+Measured on a 48-CPU Linux host: plain, 48 and 48; under
+.Ql taskset -c 0-5 ,
+6 and 6; under
+.Ql systemd-run --scope -p CPUQuota=400% ,
+4 and 48.
+.Fn xtc_cpu_quota
+tells the last two apart.
 .Fn xtc_numa_nnodes
 returns 1 on a non-NUMA or unqueryable system, in which case
 .Fn xtc_numa_node_of_cpu
@@ -240,6 +253,32 @@ memory between the call and the allocation, so leave a margin instead of
 allocating the whole figure.
 Same cost class as the calls above.
 Size the budget once at start-up.
+.Pp
+.Fn xtc_cpu_quota
+writes to
+.Fa out_ncpus
+the CPU quota the process runs under, as a CPU count: on Linux the
+cgroup v2
+.Pa cpu.max
+quota over its period, rounded up and minimised over the process's
+cgroup chain, the number
+.Fn xtc_ncpus
+folds in but not clamped by the CPU count; 0 when every level says
+.Ql max .
+It is what separates two hosts that
+.Fn xtc_ncpus
+reports alike.
+With 4 CPUs in the mask and no quota
+.Pq Fn xtc_cpu_quota No 0, Fn xtc_topology No 4
+a server pins one loop to each CPU; with 48 CPUs and a 400% quota
+.Pq Fn xtc_cpu_quota No 4, Fn xtc_topology No 48
+it runs 4 loops and leaves them unpinned, since the kernel may run them
+on any of the 48 and pinning would only take that choice away.
+Under the simulator it reports 0, the synthetic host's answer, without
+reading the host.
+Same cost as
+.Fn xtc_ncpus :
+call it at start-up.
 .Sh RETURN VALUES
 .Fn xtc_free
 and
@@ -309,6 +348,16 @@ than none, since a consumer that read the host's TOTAL memory as
 as "decide without this" and leave
 .Fa out_bytes
 unused.
+.Pp
+.Fn xtc_cpu_quota
+returns
+.Dv XTC_OK ,
+.Er XTC_E_INVAL
+for a NULL
+.Fa out_ncpus ,
+or
+.Er XTC_E_NOSYS
+on every platform but Linux, where no CPU quota is read.
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
 removed in 3.0; see
@@ -338,6 +387,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_calloc ,
 .Fn xtc_clock_mono ,
 .Fn xtc_clock_real ,
+.Fn xtc_cpu_quota ,
 .Fn xtc_free ,
 .Fn xtc_malloc ,
 .Fn xtc_mem_avail ,
@@ -365,6 +415,8 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 and
 .Fn xtc_mem_avail
 appeared in xtc 2.4.
+.Fn xtc_cpu_quota
+appeared in xtc 2.9.
 Before 2.6
 .Fn xtc_ncpus
 counted every ONLINE CPU on

@@ -13,6 +13,7 @@
 #include "tail_int.h"     /* __xtc_tail_emit / __xtc_tail_on */
 #include "xtc_probes.h"
 #include "loop_int.h"
+#include "io_int.h"      /* __xtc_io_cq_overflows */
 #include "xtc_exec.h"
 #include "xtc_thread.h"   /* XTC_LAYER_OK: xtc_thread_set_qos for the worker threads */
 #include "xtc_async.h"
@@ -221,6 +222,7 @@ __xtc_exec_worker(void *arg)
 	loop->owner_set = 1;
 #endif
 	xtc_atomic_store_i32(&loop->running, 1, xtc_mo_release);
+	__xtc_loop_time_mark(loop, LOOP_ST_BEGIN);
 	/*
 	 * Class this reactor thread.  The default biases onto the
 	 * performance (P) cores on asymmetric hardware (Apple Silicon) and
@@ -338,8 +340,10 @@ __xtc_exec_worker(void *arg)
 			 * idle check would wait out the whole poll. */
 			n_out = 0;
 			if (!__xtc_inbox_sleep_begin(loop)) {
+				__xtc_loop_time_mark(loop, LOOP_ST_WAIT);
 				(void)xtc_io_poll(loop->io, evs, 8,
 				    idle_poll_ns, &n_out);
+				__xtc_loop_time_mark(loop, LOOP_ST_BUSY);
 				__xtc_inbox_sleep_end(loop);
 			}
 			xtc_atomic_fetch_sub_i32(&exec->n_idle, 1,
@@ -399,6 +403,7 @@ __xtc_exec_worker(void *arg)
 		__xtc_io_uring_preempt_disarm(loop->io);
 		(void)xtc_preempt_disarm();
 	}
+	__xtc_loop_time_mark(loop, LOOP_ST_OFF);
 	xtc_atomic_store_i32(&loop->running, 0, xtc_mo_release);
 	/* Hand the io back: in-flight AIO on a SINGLE_ISSUER io_uring ring
 	 * can only be reaped by this thread (see __xtc_io_owner_leave). */
@@ -1368,15 +1373,41 @@ int
 xtc_exec_loop_stats(xtc_exec_t *e, int idx, xtc_loop_stats_t *out)
 {
 	xtc_loop_stats_t full = XTC_LOOP_STATS_INIT;
-	xtc_loop_t *l;
 	if (e == NULL || !__XTC_SIZED_OUT_OK(out) || idx < 0 ||
 	    idx >= e->n_loops)
 		return XTC_E_INVAL;
-	l = e->loops[idx];
+	__xtc_loop_stats_fill(e->loops[idx], &full);
+	return __xtc_sized_out(out, &full, sizeof full);
+}
+
+/*
+ * One loop's counters, library-sized, for xtc_exec_loop_stats and the
+ * runtime metrics.  Any thread; every read is a relaxed snapshot.
+ */
+void
+__xtc_loop_stats_fill(xtc_loop_t *l, xtc_loop_stats_t *out)
+{
+	xtc_loop_stats_t full = XTC_LOOP_STATS_INIT;
+	int64_t depth, inflight;
+
 	full.size = sizeof full;
 	full.tasks_run = xtc_atomic_load_u64(&l->n_tasks_run, xtc_mo_relaxed);
 	full.steals = xtc_atomic_load_u64(&l->n_steals, xtc_mo_relaxed);
-	return __xtc_sized_out(out, &full, sizeof full);
+	__xtc_loop_time_read(l, &full.busy_ns, &full.poll_wait_ns);
+	/* Two snapshots taken apart: a sum that can be off by a task that
+	 * moved between them, never negative. */
+	depth = xtc_deque_len(&l->deque);
+	depth += xtc_atomic_load_i32(&l->runq_fifo, xtc_mo_relaxed);
+	full.runq_len = depth > 0 ? (uint64_t)depth : 0;
+	inflight = xtc_atomic_load_i64(&l->aio_inflight, xtc_mo_relaxed);
+	full.aio_inflight = inflight > 0 ? (uint64_t)inflight : 0;
+	full.aio_native = xtc_atomic_load_u64(&l->aio_native, xtc_mo_relaxed);
+	full.aio_offloaded = xtc_atomic_load_u64(&l->aio_offloaded,
+	    xtc_mo_relaxed);
+	full.aio_sq_full = xtc_atomic_load_u64(&l->aio_sq_full,
+	    xtc_mo_relaxed);
+	(void)__xtc_io_cq_overflows(l->io, &full.cq_overflow);
+	*out = full;
 }
 
 /* --- spawn/async helpers ------------------------------------------- */

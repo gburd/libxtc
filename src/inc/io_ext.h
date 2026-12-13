@@ -38,6 +38,7 @@ int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *));
 int __xtc_io_aio_submits __P((xtc_io_t *, unsigned long *));
 int __xtc_io_apply_iowq __P((xtc_io_t *));
 int __xtc_io_backend_init __P((xtc_io_t *));
+int __xtc_io_cq_overflows __P((xtc_io_t *, uint64_t *));
 int __xtc_io_iowq_kernel __P((xtc_io_t *, unsigned *, unsigned *));
 int __xtc_io_register_wakeup __P((xtc_io_t *, int));
 int __xtc_io_sim_defer_cb __P((xtc_io_t *, int64_t, void (*)(void *), void (*)(void *), void *));

@@ -7,6 +7,7 @@
 .Nm xtc_blocking_run ,
 .Nm xtc_blocking_run_off_loop ,
 .Nm xtc_blocking_submit ,
+.Nm xtc_blocking_stat ,
 .Nm xtc_blocking_shutdown
 .Nd offload blocking work to a thread pool without stalling the loop
 .Sh SYNOPSIS
@@ -18,6 +19,8 @@
 .Fn xtc_blocking_run_off_loop "int (*fn)(void *)" "void *arg" "int *out_result"
 .Ft int
 .Fn xtc_blocking_submit "int (*fn)(void *)" "void *arg"
+.Ft int
+.Fn xtc_blocking_stat "xtc_blocking_stat_t *out"
 .Ft void
 .Fn xtc_blocking_shutdown "void"
 .Sh DESCRIPTION
@@ -207,6 +210,61 @@ the pool threads unblock the synchronous fault signals, so the
 dump and its backtrace are written before the process dies.
 Before 2.6 the signal stayed blocked on a pool thread and the kernel's
 default action killed the process with no dump at all.
+.Ss Watching the pool
+.Fn xtc_blocking_stat
+fills
+.Fa out ,
+a size-first
+.Vt xtc_blocking_stat_t
+set up with
+.Dv XTC_BLOCKING_STAT_INIT ,
+with the pool's counters:
+.Bl -tag -width "queue_wait_ns"
+.It Va threads
+pool threads running now (0 before the first offload)
+.It Va busy
+of those, the ones running a job now
+.It Va queued
+jobs waiting for a thread now
+.It Va started
+jobs a thread has taken, ever
+.It Va queue_wait_ns
+the time those jobs waited between enqueue and a thread taking them,
+summed.
+.Va queue_wait_ns
+over
+.Va started
+is the mean wait.
+.It Va refused
+offloads the pool refused, ever, with
+.Dv XTC_E_AGAIN
+or
+.Dv XTC_E_RESOURCE
+.El
+.Pp
+The first three are a snapshot and the rest only grow, so take the rate
+between two reads.
+A mean wait that rises while
+.Va busy
+equals
+.Va threads
+says the pool, not the device behind it, is the bottleneck: raise
+.Fn xtc_runtime_set_blocking_threads ,
+or move the work to a native
+.Xr xtc_aio 3
+engine.
+Under the simulator no job reaches the pool, so every field stays 0.
+It returns
+.Dv XTC_E_INVAL
+when
+.Fa out
+is
+.Dv NULL
+or its
+.Va size
+is not set; a caller built against an older struct gets the fields its
+.Va size
+covers.
 .Sh RETURN VALUES
 .Fn xtc_blocking_run
 and
@@ -269,6 +327,7 @@ CONVENTIONS):
 .It Dv ANY
 any thread, on or off a loop; does not wait long.
 .br
+.Fn xtc_blocking_stat ,
 .Fn xtc_blocking_submit
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.

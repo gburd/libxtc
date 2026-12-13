@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "xtc_loop.h"
+#include "xtc_exec.h"   /* xtc_loop_stats_t: the live-loop snapshot */
 #include "xtc_io.h"
 #include "xtc_res.h"
 #include "deque.h"
@@ -383,6 +384,10 @@ struct xtc_loop {
 	/* Slow-path overflow when the deque is full.  Owner-only. */
 	struct xtc_task *q_head;
 	struct xtc_task *q_tail;
+	/* Tasks on this FIFO and the class FIFOs, for xtc_exec_loop_stats'
+	 * runq_len (the deque has its own indices).  Owner-written, read by
+	 * any thread; beside q_head so a push or pop touches one line. */
+	int              runq_fifo;
 
 	/* Timer min-heap (timer.c). */
 	struct xtc_timer_slot *timers;
@@ -440,6 +445,36 @@ struct xtc_loop {
 	 * not required. */
 	uint64_t n_tasks_run;
 	uint64_t n_steals;
+
+	/*
+	 * Time and depth counters for xtc_exec_loop_stats (2.9).
+	 *
+	 * st_*: where the loop thread's time goes while a driver
+	 * (xtc_loop_run, an executor worker) runs it with the simulator off.
+	 * The owner closes the current stretch only around a poll that may
+	 * block, so a step that never blocks pays nothing.  st_seq is a
+	 * seqlock (odd while the owner writes) so a reader on another thread
+	 * gets busy, wait and the open stretch from one instant.  st_state:
+	 * 0 not driven, 1 busy, 2 waiting in a poll.
+	 *
+		 * aio_*: file-AIO ops issued from a fiber on this loop.  inflight is
+	 * decremented by the fiber, which may have migrated, so it is the
+	 * one read-modify-write the others need not be.
+	 */
+	uint32_t st_seq;
+	int      st_state;
+	int64_t  st_mark_ns;
+	uint64_t st_busy_ns;
+	uint64_t st_wait_ns;
+	int64_t  aio_inflight;
+	uint64_t aio_native;
+	uint64_t aio_offloaded;
+	uint64_t aio_sq_full;
+
+	/* Live-loop list for the runtime metrics (xtc_runtime_set_metrics):
+	 * linked at create, unlinked at destroy, under __loop_live_lock. */
+	struct xtc_loop *live_prev;
+	struct xtc_loop *live_next;
 
 	/* I/O fairness: counts task runs since the last I/O poll.  When the
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
@@ -740,6 +775,27 @@ int  __xtc_inbox_drain(xtc_loop_t *loop);  /* owner-only; drains into local queu
  * else 0 (block, then call end). */
 int  __xtc_inbox_sleep_begin(xtc_loop_t *loop);
 void __xtc_inbox_sleep_end(xtc_loop_t *loop);
+
+/* The loop thread's time accounting (st_* in struct xtc_loop): a driver
+ * opens it with LOOP_ST_BEGIN and closes it with LOOP_ST_OFF; inside the
+ * sleep bracket above, a blocking poll moves it to WAIT and back to
+ * BUSY. */
+#define LOOP_ST_OFF   0
+#define LOOP_ST_BUSY  1
+#define LOOP_ST_WAIT  2
+#define LOOP_ST_BEGIN 3
+void __xtc_loop_time_mark(xtc_loop_t *loop, int next);
+/* One loop's xtc_loop_stats_t, library-sized (exec.c). */
+void __xtc_loop_stats_fill(xtc_loop_t *loop, xtc_loop_stats_t *full);
+/* Every live loop's id and stats, for a metrics scrape: *out is an
+ * __os_malloc'd array of *n_out (free it with __os_free; NULL when 0). */
+struct __xtc_loop_snap {
+	uint32_t         id;
+	xtc_loop_stats_t st;
+};
+int __xtc_loop_live_snapshot(struct __xtc_loop_snap **out, int *n_out);
+void __xtc_loop_time_read(xtc_loop_t *loop, int64_t *busy_ns,
+    int64_t *wait_ns);
 
 /* Whether the caller may wait for a fiber on `loop` (a synchronous
  * start): it is itself a fiber (it parks, and the loop runs on), or the

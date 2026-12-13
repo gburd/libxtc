@@ -291,6 +291,7 @@ struct xtc_io {
 	int              n_aio_queued;    /* of n_aio: prepared, not yet submitted */
 	int              n_aio_rd;        /* of n_aio: reads (PREAD, PREADV) */
 	unsigned long    n_aio_total;     /* file AIOs ever submitted (tests) */
+	uint64_t         n_cq_overflow;   /* polls that found CQEs on the kernel's overflow list */
 	int              ring_dead;
 	xtc_io_event_t  *carry;
 	int              n_carry;
@@ -425,6 +426,10 @@ int __xtc_io_uring_info(xtc_io_t *io, unsigned *flags, unsigned *sq_consumed,
  * cannot, because the loop's own wakeup poll consumes SQEs too.  Tests.
  */
 int __xtc_io_aio_submits(xtc_io_t *io, unsigned long *out);
+/* Polls of this io that found completions parked on the kernel's CQ
+ * overflow list (io_uring: IORING_SQ_CQ_OVERFLOW).  Any thread; 0 on a
+ * backend with no completion queue. */
+int __xtc_io_cq_overflows(xtc_io_t *io, uint64_t *out);
 
 /*
  * The io-wq caps the KERNEL currently holds for this io's ring

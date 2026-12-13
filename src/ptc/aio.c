@@ -289,6 +289,56 @@ aio_offload_v(int op, int fd, const struct iovec *iov, int iovcnt,
 #define AIO_KILL_POINT() __xtc_proc_kill_poll()
 
 /*
+ * The loop's aio counters (xtc_exec_loop_stats).  The submitting fiber
+ * runs on `loop`'s thread, so the per-path counts are owner stores;
+ * aio_inflight is ended by the fiber after its park, which may have
+ * moved it to another loop's thread, so it takes an add and a subtract.
+ */
+static void
+aio_owner_inc(uint64_t *ctr, uint64_t n)
+{
+	xtc_atomic_store_u64(ctr, xtc_atomic_load_u64(ctr, xtc_mo_relaxed) + n,
+	    xtc_mo_relaxed);
+}
+
+static void
+aio_started(xtc_loop_t *loop, int64_t n)
+{
+	(void)xtc_atomic_fetch_add_i64(&loop->aio_inflight, n, xtc_mo_relaxed);
+}
+
+static void
+aio_ended(xtc_loop_t *loop, int64_t n)
+{
+	(void)xtc_atomic_fetch_sub_i64(&loop->aio_inflight, n, xtc_mo_relaxed);
+}
+
+/* n ops of a fiber on `loop` go to the pool; sq_full says the ring
+ * refused them for want of a slot.  The caller ends them with
+ * aio_ended. */
+static void
+aio_offload_begin(xtc_loop_t *loop, int sq_full, int64_t n)
+{
+	aio_owner_inc(&loop->aio_offloaded, (uint64_t)n);
+	if (sq_full)
+		aio_owner_inc(&loop->aio_sq_full, (uint64_t)n);
+	aio_started(loop, n);
+}
+
+/* One op of a fiber on `loop`, on the pool. */
+static int
+aio_offload_counted(xtc_loop_t *loop, int sq_full, int op, int fd,
+    void *buf, uint32_t len, int64_t off)
+{
+	int rc;
+
+	aio_offload_begin(loop, sq_full, 1);
+	rc = aio_offload(op, fd, buf, len, off);
+	aio_ended(loop, 1);
+	return rc;
+}
+
+/*
  * The wait is over and `a` dies with this frame.  Under DST, tell the
  * sim backend, so a reaper that still reads `a` (it may: the wake can
  * trail the done store) is caught as the use-after-return it is.
@@ -344,16 +394,19 @@ aio_do(int op, int fd, void *buf, uint32_t len, int64_t off)
 	 * switch or this loop's own policy.  Still parks the fiber and keeps
 	 * the loop live -- same observable behavior as native AIO. */
 	if (aio_pool_wanted(loop))
-		return aio_offload(op, fd, buf, len, off);
+		return aio_offload_counted(loop, 0, op, fd, buf, len, off);
 
 	memset(&a, 0, sizeof a);
 	a.size = sizeof a;
 	a.fd = fd; a.op = op; a.buf = buf; a.len = len; a.off = off;
 	a.tag = t;
 	rc = xtc_io_aio_submit(loop->io, &a);
-	if (rc != XTC_OK)
-		return aio_offload(op, fd, buf, len, off);   /* NOSYS/AGAIN: offload */
+	if (rc != XTC_OK)   /* NOSYS/AGAIN: offload */
+		return aio_offload_counted(loop, rc == XTC_E_AGAIN, op, fd,
+		    buf, len, off);
 	XTC_PROBE_AIO_SUBMIT((uintptr_t)&a, op, fd, len);
+	aio_owner_inc(&loop->aio_native, 1);
+	aio_started(loop, 1);
 
 	/* Park until THIS op completes.  The completion is the only thing
 	 * targeting this task (no other waker is armed), so the loop is
@@ -441,6 +494,7 @@ aio_do(int op, int fd, void *buf, uint32_t len, int64_t off)
 		}
 		XTC_PROBE_AIO_DONE((uintptr_t)&a, op, a.res);
 		AIO_SIM_RELEASE(loop, &a);
+		aio_ended(loop, 1);
 		if (tail_on && park_ns != 0) {
 			int64_t run_ns = 0;
 			(void)__os_clock_mono(&run_ns);
@@ -539,18 +593,24 @@ aio_do_v(int op, int fd, const struct iovec *iov, int iovcnt, int64_t off)
 
 	if (t == NULL || loop == NULL || loop->io == NULL)
 		return aio_offload_v(op, fd, iov, iovcnt, off);
-	if (aio_pool_wanted(loop))
-		return aio_offload_v(op, fd, iov, iovcnt, off);
-
-	memset(&a, 0, sizeof a);
-	a.size = sizeof a;
-	a.fd = fd; a.op = op; a.off = off;
-	a.iov = (void *)(uintptr_t)iov; a.iovcnt = iovcnt;
-	a.tag = t;
-	rc = xtc_io_aio_submit(loop->io, &a);
-	if (rc != XTC_OK)
-		return aio_offload_v(op, fd, iov, iovcnt, off);
+	rc = aio_pool_wanted(loop) ? XTC_E_NOSYS : XTC_OK;
+	if (rc == XTC_OK) {
+		memset(&a, 0, sizeof a);
+		a.size = sizeof a;
+		a.fd = fd; a.op = op; a.off = off;
+		a.iov = (void *)(uintptr_t)iov; a.iovcnt = iovcnt;
+		a.tag = t;
+		rc = xtc_io_aio_submit(loop->io, &a);
+	}
+	if (rc != XTC_OK) {
+		aio_offload_begin(loop, rc == XTC_E_AGAIN, 1);
+		rc = aio_offload_v(op, fd, iov, iovcnt, off);
+		aio_ended(loop, 1);
+		return rc;
+	}
 	XTC_PROBE_AIO_SUBMIT((uintptr_t)&a, op, fd, 0);
+	aio_owner_inc(&loop->aio_native, 1);
+	aio_started(loop, 1);
 
 	/* Acquire on done pairs with the reaper's release store (see
 	 * __xtc_aio_done_get), so a.res below is visible once done is set. */
@@ -569,6 +629,7 @@ aio_do_v(int op, int fd, const struct iovec *iov, int iovcnt, int64_t off)
 	}
 	XTC_PROBE_AIO_DONE((uintptr_t)&a, op, a.res);
 	AIO_SIM_RELEASE(loop, &a);
+	aio_ended(loop, 1);
 	AIO_KILL_POINT();
 	return aio_result(a.res);
 }
@@ -623,19 +684,30 @@ aio_ns_run(struct __xtc_fs_ns *ns)
 	xtc_task_t  *t = __xtc_current_task();
 	xtc_loop_t  *loop = __xtc_current_loop;
 	xtc_aio_t    a;
+	int          rc;
 
-	if (t == NULL || loop == NULL || loop->io == NULL ||
-	    ns->op == __XTC_FS_NS_DIRREAD || aio_pool_wanted(loop))
+	if (t == NULL || loop == NULL || loop->io == NULL)
 		return aio_ns_offload(ns);
-	memset(&a, 0, sizeof a);
-	a.size = sizeof a;
-	a.fd = -1;
-	a.op = ns->op;
-	a.buf = ns;
-	a.tag = t;
-	if (__xtc_io_aio_submit_ns(loop->io, &a) != XTC_OK)
-		return aio_ns_offload(ns);
+	rc = ns->op == __XTC_FS_NS_DIRREAD || aio_pool_wanted(loop)
+	    ? XTC_E_NOSYS : XTC_OK;
+	if (rc == XTC_OK) {
+		memset(&a, 0, sizeof a);
+		a.size = sizeof a;
+		a.fd = -1;
+		a.op = ns->op;
+		a.buf = ns;
+		a.tag = t;
+		rc = __xtc_io_aio_submit_ns(loop->io, &a);
+	}
+	if (rc != XTC_OK) {
+		aio_offload_begin(loop, rc == XTC_E_AGAIN, 1);
+		rc = aio_ns_offload(ns);
+		aio_ended(loop, 1);
+		return rc;
+	}
 	XTC_PROBE_AIO_SUBMIT((uintptr_t)&a, ns->op, -1, 0);
+	aio_owner_inc(&loop->aio_native, 1);
+	aio_started(loop, 1);
 	/* As aio_do: park until this op completes, nudging the submitting
 	 * loop when a migratable fiber resumes elsewhere. */
 	while (!__xtc_aio_done_get(&a)) {
@@ -651,6 +723,7 @@ aio_ns_run(struct __xtc_fs_ns *ns)
 	}
 	XTC_PROBE_AIO_DONE((uintptr_t)&a, ns->op, a.res);
 	AIO_SIM_RELEASE(loop, &a);
+	aio_ended(loop, 1);
 	return a.res;
 }
 
@@ -988,10 +1061,14 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 			if (rc == XTC_OK) {
 				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[next],
 				    XTC_AIO_PREAD, as[next].fd, as[next].len);
+				aio_owner_inc(&loop->aio_native, 1);
+				aio_started(loop, 1);
 				next++;
 				live++;
 				continue;
 			}
+			if (rc == XTC_E_AGAIN)
+				aio_owner_inc(&loop->aio_sq_full, 1);
 			/*
 			 * A full SQ (XTC_E_AGAIN) is temporary: an in-flight
 			 * completion frees a slot, so stop filling and go wait
@@ -1031,6 +1108,7 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 		if (live > 0 && __xtc_current_loop_get() != loop)
 			(void)xtc_loop_wake(loop);
 	}
+	aio_ended(loop, next);
 	for (i = 0; i < next; i++) {
 		XTC_PROBE_AIO_DONE((uintptr_t)&as[i], XTC_AIO_PREAD,
 		    as[i].res);
@@ -1124,7 +1202,12 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 	 */
 	(void)xtc_mask_enter();
 	done = aio_pool_wanted(loop) ? 0 : preadn_native(reqs, n, as, loop, t);
-	rc = done >= n ? XTC_OK : preadn_offload(reqs, done, n, jobs);
+	rc = XTC_OK;
+	if (done < n) {
+		aio_offload_begin(loop, 0, n - done);
+		rc = preadn_offload(reqs, done, n, jobs);
+		aio_ended(loop, n - done);
+	}
 	if (heap != NULL)
 		__os_free(heap);
 	killed = __xtc_mask_will_unwind();

@@ -50,11 +50,14 @@ typedef struct xtc_topo_cpu {
  * xtc_topology --
  *	Describe the usable CPUs into out[0..max), striding by out[0].size
  *	(set .size in out[0]; the library writes every element's .size):
- *	the CPUs xtc_ncpus counts, which is the online CPUs minus the ones
- *	this process may not run on -- the thread's affinity mask on Linux,
- *	the process's cpuset on FreeBSD, its processor set on illumos (both
- *	since 2.6), every online CPU elsewhere; on FreeBSD only CPUs below
- *	1024 (CPU_SETSIZE), the ones a pin can name.  Every CPU it reports
+ *	the online CPUs minus the ones this process may not run on -- the
+ *	thread's affinity mask on Linux, the process's cpuset on FreeBSD,
+ *	its processor set on illumos (both since 2.6), every online CPU
+ *	elsewhere; on FreeBSD only CPUs below 1024 (CPU_SETSIZE), the ones
+ *	a pin can name.  That is the set xtc_ncpus counts, except that a
+ *	cgroup CPU quota caps xtc_ncpus and leaves this list whole (a quota
+ *	is time over these CPUs, not fewer of them; xtc_cpu_quota reads
+ *	it).  Every CPU it reports
  *	is one xtc_thread_set_cpus accepts, so a plan built over this list
  *	can be pinned.  Returns that count, which may be larger than max
  *	(call with max 0 and out NULL to size the array), XTC_E_NOSYS where

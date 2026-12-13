@@ -22,6 +22,7 @@
 #include "os_thread.h"   /* XTC_THREAD_LOCAL */
 #include "os_sharp.h"
 #include "os_cpu.h"      /* CPU/NUMA topology, exposed as xtc_* below */
+#include "sim_int.h"     /* __xtc_sim_active: xtc_cpu_quota under a run */
 
 /*
  * The largest errno the band carries.  Every platform's errno values are
@@ -332,4 +333,35 @@ int
 xtc_mem_avail(int64_t *out_bytes)
 {
 	return (int)__os_mem_avail(out_bytes);
+}
+
+/*
+ * PUBLIC: int xtc_cpu_quota __P((int *));
+ *
+ * The quota xtc_ncpus folds in, unclamped (__os_cpu_quota_ncpus is the
+ * same reading), so a caller comparing it against xtc_topology sees the
+ * quota and not an already-folded count.  The simulator's synthetic host
+ * has no quota, and the cgroup files are host state the seed does not
+ * decide, so a sim build, or a run of a native one, reads 0 without
+ * touching them (as xtc_topology answers with the synthetic host).
+ */
+int
+xtc_cpu_quota(int *out_ncpus)
+{
+#if defined(__linux__)
+	int q = 0;
+#endif
+
+	if (out_ncpus == NULL)
+		return XTC_E_INVAL;
+#if !defined(__linux__)
+	return XTC_E_NOSYS;
+#else
+# if !defined(XTC_IO_BACKEND_SIM)
+	if (!__xtc_sim_active())
+		q = __os_cpu_quota_ncpus();
+# endif
+	*out_ncpus = q > 0 ? q : 0;
+	return XTC_OK;
+#endif
 }

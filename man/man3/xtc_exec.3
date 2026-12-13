@@ -436,8 +436,47 @@ work counters:
 (task steps executed on that loop) and
 .Va steals
 (tasks that loop stole from a peer).
+Since 2.9 it also says where the loop's thread spends its time and what
+waits on it:
+.Bl -tag -width "aio_offloaded"
+.It Va busy_ns
+time outside a blocking poll while
+.Xr xtc_loop_run 3
+or an executor worker drove the loop
+.It Va poll_wait_ns
+time blocked in a poll for I/O, a timer or a wake.
+.Va busy_ns
+over the sum of the two is the loop's utilization; both only grow, so
+take the rate between two reads.
+They include the stretch in progress at the read, and stay 0 under the
+simulator and on a loop that is stepped rather than run.
+.It Va runq_len
+tasks runnable on the loop at the read
+.It Va aio_inflight
+.Xr xtc_aio 3
+operations issued from the loop and not yet complete
+.It Va aio_native
+operations the backend's completion engine took (io_uring)
+.It Va aio_offloaded
+operations that ran on the blocking pool instead: no native engine,
+.Fn xtc_loop_set_aio_offload ,
+or a full submission queue
+.It Va aio_sq_full
+of those, the ones the native engine refused for want of a submission
+slot
+.It Va cq_overflow
+polls that found completions waiting on the kernel's completion-queue
+overflow list (io_uring; 0 elsewhere).
+A rising count means the ring is too small for the load.
+.El
+.Pp
 The values are lock-free snapshots, for load-balance and
 tail-latency diagnosis.
+A caller built against an older
+.Vt xtc_loop_stats_t
+gets the fields its
+.Va size
+covers.
 Note that explicitly placed work
 .Pq Fn xtc_exec_spawn_on
 and processes are pinned to their loop and are never stolen; only

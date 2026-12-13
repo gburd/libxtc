@@ -33,6 +33,35 @@ saw the fd again and waited forever.  The library's own fd waits
 were not affected.  The filters are now plain `EV_ADD`;
 `test_io_events` (`/m2/io_events/E8_level_triggered`) covers it.
 
+## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
+
+`xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a
+tuner whether a loop was saturated, what waited on it, or whether its
+file I/O was taking the native engine.  It gains `busy_ns` and
+`poll_wait_ns` (the loop thread's time outside and inside a blocking
+poll, while `xtc_loop_run` or an executor worker drives it; 0 under the
+simulator), `runq_len`, `aio_inflight`, `aio_native`, `aio_offloaded`,
+`aio_sq_full`, and `cq_overflow` (io_uring only).  The time is charged
+only around a poll that may block, so a step that never blocks reads no
+clock.  `test_exec` (`/m5/exec/loop_time`) and `test_aio_loop_policy`
+(`/offload_is_per_loop`) cover them.
+
+## CHANGED (2.9): `xtc_ncpus` and `xtc_topology` differ under a CPU quota, and `xtc_cpu_quota` says so
+
+`xtc.h` and `xtc_thread.h` said `xtc_topology` lists exactly the CPUs
+`xtc_ncpus` counts.  Under a cgroup v2 CPU quota that is not so, and
+should not be: a quota is a share of time over the CPUs the process may
+run on, not a set of its own.  Measured on a 48-CPU host: plain, 48 and
+48; under `taskset -c 0-5`, 6 and 6; under `systemd-run --scope -p
+CPUQuota=400%`, 4 and 48.  The behaviour is unchanged and the two
+comments and pages now say so.  A program could not tell the second
+case from the third, which call for different plans (pin 4 loops, or
+run 4 unpinned), because the quota was internal.  `xtc_cpu_quota()`
+reports it as a CPU count (0: none; `XTC_E_NOSYS` off Linux; 0 under
+the simulator).  `test_cpu_cgroup` (`/m1/cpu_cgroup/cpu_quota_public`)
+covers it, and `examples/36_compute` leaves its compute thread unpinned
+under a quota smaller than the list.
+
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever

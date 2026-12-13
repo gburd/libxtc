@@ -23,9 +23,15 @@
 .Fn xtc_topology
 describes each usable CPU into
 .Fa out Ns [0.. Ns Fa max ) :
-the CPUs
+the online CPUs minus the ones this process may not run on, which is the
+set
 .Fn xtc_ncpus
-counts: the online CPUs minus the ones this process may not run on.
+counts.
+A cgroup CPU quota is the one difference: it caps
+.Fn xtc_ncpus
+and leaves this list whole, because a quota is time over these CPUs,
+not fewer of them
+.Pq Xr xtc_free 3 , Fn xtc_cpu_quota .
 What that means is each platform's own restriction -- the calling
 thread's affinity mask on Linux
 .Pq Xr sched_getaffinity 2 : No a cpuset, a taskset, or a SoC whose extra cores no process may use ,

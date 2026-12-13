@@ -139,6 +139,44 @@ test_ncpus_cgroup_ceil(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_cpu_quota reports the quota itself, unclamped by the CPU count, so
+ * a 2.5-CPU quota reads 3 on any host (xtc_ncpus reads min(3, CPUs)),
+ * "max" reads 0, and a missing file reads 0.  The unclamped value is
+ * what tells a quota from a mask: under the 400% quota of a 48-CPU host
+ * xtc_ncpus and the quota both read 4 while xtc_topology lists 48.
+ */
+static MunitResult
+test_cpu_quota_public(const MunitParameter p[], void *d)
+{
+	char path[64];
+	int q = -1;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_cpu_quota(NULL), ==, XTC_E_INVAL);
+	write_fixture(path, sizeof path, "250000 100000\n");
+	__xtc_os_cgroup_cpu_path_override(path);
+	munit_assert_int(xtc_cpu_quota(&q), ==, XTC_OK);
+	munit_assert_int(q, ==, 3);
+	__xtc_os_cgroup_cpu_path_override(NULL);
+	(void)unlink(path);
+
+	write_fixture(path, sizeof path, "max 100000\n");
+	__xtc_os_cgroup_cpu_path_override(path);
+	munit_assert_int(xtc_cpu_quota(&q), ==, XTC_OK);
+	munit_assert_int(q, ==, 0);
+	__xtc_os_cgroup_cpu_path_override(NULL);
+	(void)unlink(path);
+
+	__xtc_os_cgroup_cpu_path_override(
+	    "/tmp/xtc_cgroup_fixture_does_not_exist");
+	q = -1;
+	munit_assert_int(xtc_cpu_quota(&q), ==, XTC_OK);
+	munit_assert_int(q, ==, 0);
+	__xtc_os_cgroup_cpu_path_override(NULL);
+	return MUNIT_OK;
+}
+
 /* --- __os_mem_max() cgroup cases ------------------------------------ */
 
 /* The host total __os_mem_max() falls back to.  Read with the cgroup file
@@ -575,6 +613,7 @@ static MunitTest tests[] = {
 	{ "/ncpus_cgroup_max",     test_ncpus_cgroup_max,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ncpus_cgroup_missing", test_ncpus_cgroup_missing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ncpus_cgroup_ceil",    test_ncpus_cgroup_ceil,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cpu_quota_public",     test_cpu_quota_public,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_numeric", test_mem_max_cgroup_numeric, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_max",     test_mem_max_cgroup_max,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mem_max_cgroup_missing", test_mem_max_cgroup_missing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

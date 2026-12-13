@@ -13,6 +13,7 @@
 #include "tail_int.h"     /* __xtc_tail_emit / __xtc_tail_on */
 #include "xtc_probes.h"
 #include "loop_int.h"
+#include "preempt_int.h"  /* __xtc_mtx_*: the live-loop list lock */
 #include "io_int.h"      /* __xtc_io_apply_iowq: the per-loop io-wq cap */
 #include "xtc_runtime.h"  /* xtc_runtime_get_iowq_workers: the process default */
 #include "xtc_slab.h"
@@ -226,6 +227,80 @@ __xtc_inbox_sleep_end(xtc_loop_t *loop)
 	xtc_atomic_store_i32(&loop->inbox.sleeping, 0, xtc_mo_relaxed);
 }
 
+/*
+ * Close the loop thread's current time stretch and open one in state
+ * `next`: LOOP_ST_BUSY or LOOP_ST_WAIT, LOOP_ST_OFF to stop counting,
+ * or LOOP_ST_BEGIN (a driver starting to run the loop) to start.  Owner
+ * thread only.  A loop that is not being counted (st_state OFF: not
+ * driven, or driven under the simulator) returns before reading the
+ * clock, so a sim run reads no clock here and its counters stay 0.
+ *
+ * The writer half of a seqlock: st_seq goes odd, the fields change, and
+ * st_seq goes even again with release, so __xtc_loop_time_read on
+ * another thread retries rather than mixing two stretches.
+ */
+void
+__xtc_loop_time_mark(xtc_loop_t *loop, int next)
+{
+	int st = xtc_atomic_load_i32(&loop->st_state, xtc_mo_relaxed);
+	int64_t now = 0, mark;
+	uint32_t seq;
+
+	if (st == LOOP_ST_OFF && (next != LOOP_ST_BEGIN || __xtc_sim_active()))
+		return;
+	if (next == LOOP_ST_BEGIN)
+		next = LOOP_ST_BUSY;
+	(void)__os_clock_mono(&now);
+	mark = xtc_atomic_load_i64(&loop->st_mark_ns, xtc_mo_relaxed);
+	seq = xtc_atomic_load_u32(&loop->st_seq, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&loop->st_seq, seq + 1, xtc_mo_relaxed);
+	xtc_atomic_thread_fence(xtc_mo_release);
+	if (st == LOOP_ST_BUSY && now > mark)
+		xtc_atomic_store_u64(&loop->st_busy_ns, loop->st_busy_ns +
+		    (uint64_t)(now - mark), xtc_mo_relaxed);
+	else if (st == LOOP_ST_WAIT && now > mark)
+		xtc_atomic_store_u64(&loop->st_wait_ns, loop->st_wait_ns +
+		    (uint64_t)(now - mark), xtc_mo_relaxed);
+	xtc_atomic_store_i64(&loop->st_mark_ns, now, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&loop->st_state, next, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&loop->st_seq, seq + 2, xtc_mo_release);
+}
+
+/*
+ * The reader half: busy and poll-wait time up to now, from any thread.
+ * The open stretch is added on the reader's clock, so a loop that has
+ * been inside one long step (or one long poll) for a second shows that
+ * second without waiting for the step to end.  Reads no clock for a
+ * loop that is not being counted.
+ */
+void
+__xtc_loop_time_read(xtc_loop_t *loop, int64_t *busy_ns, int64_t *wait_ns)
+{
+	uint32_t s1, s2;
+	int st;
+	int64_t mark, now = 0;
+	uint64_t b, w;
+
+	do {
+		s1 = xtc_atomic_load_u32(&loop->st_seq, xtc_mo_acquire);
+		st = xtc_atomic_load_i32(&loop->st_state, xtc_mo_relaxed);
+		mark = xtc_atomic_load_i64(&loop->st_mark_ns, xtc_mo_relaxed);
+		b = xtc_atomic_load_u64(&loop->st_busy_ns, xtc_mo_relaxed);
+		w = xtc_atomic_load_u64(&loop->st_wait_ns, xtc_mo_relaxed);
+		xtc_atomic_thread_fence(xtc_mo_acquire);
+		s2 = xtc_atomic_load_u32(&loop->st_seq, xtc_mo_relaxed);
+	} while ((s1 & 1u) != 0 || s1 != s2);
+	if (st != LOOP_ST_OFF && __os_clock_mono(&now) == XTC_OK &&
+	    now > mark) {
+		if (st == LOOP_ST_BUSY)
+			b += (uint64_t)(now - mark);
+		else
+			w += (uint64_t)(now - mark);
+	}
+	*busy_ns = (int64_t)b;
+	*wait_ns = (int64_t)w;
+}
+
 /* Reverse a LIFO-pushed chain into arrival order. */
 static xtc_task_t *
 __inbox_reverse(xtc_task_t *t)
@@ -351,6 +426,73 @@ __xtc_inbox_drain(xtc_loop_t *loop)
  */
 static uint64_t __loop_ids;
 
+/*
+ * Every live loop, for the runtime metrics' scrape (xtc_runtime_set_
+ * metrics).  Touched only at create, destroy and scrape, never on a
+ * loop's hot path.
+ */
+static pthread_mutex_t __loop_live_lock = PTHREAD_MUTEX_INITIALIZER;
+static xtc_loop_t *__loop_live;
+
+static void
+__loop_live_link(xtc_loop_t *loop)
+{
+	(void)__xtc_mtx_lock(&__loop_live_lock);
+	loop->live_prev = NULL;
+	loop->live_next = __loop_live;
+	if (__loop_live != NULL)
+		__loop_live->live_prev = loop;
+	__loop_live = loop;
+	(void)__xtc_mtx_unlock(&__loop_live_lock);
+}
+
+static void
+__loop_live_unlink(xtc_loop_t *loop)
+{
+	(void)__xtc_mtx_lock(&__loop_live_lock);
+	if (loop->live_prev != NULL)
+		loop->live_prev->live_next = loop->live_next;
+	else
+		__loop_live = loop->live_next;
+	if (loop->live_next != NULL)
+		loop->live_next->live_prev = loop->live_prev;
+	(void)__xtc_mtx_unlock(&__loop_live_lock);
+}
+
+/*
+ * Copy out every live loop's id and counters, oldest loop first.  The
+ * copy is taken under the list lock, so no loop is freed while it is
+ * read; the caller renders it with no lock held.
+ */
+int
+__xtc_loop_live_snapshot(struct __xtc_loop_snap **out, int *n_out)
+{
+	struct __xtc_loop_snap *v = NULL;
+	xtc_loop_t *l, *last = NULL;
+	int n = 0, i = 0, rc = XTC_OK;
+
+	*out = NULL;
+	*n_out = 0;
+	(void)__xtc_mtx_lock(&__loop_live_lock);
+	for (l = __loop_live; l != NULL; l = l->live_next) {
+		n++;
+		last = l;
+	}
+	if (n > 0)
+		rc = __os_malloc((size_t)n * sizeof *v, (void **)&v);
+	for (l = last; rc == XTC_OK && l != NULL; l = l->live_prev) {
+		v[i].id = l->id;
+		__xtc_loop_stats_fill(l, &v[i].st);
+		i++;
+	}
+	(void)__xtc_mtx_unlock(&__loop_live_lock);
+	if (rc != XTC_OK)
+		return rc;
+	*out = v;
+	*n_out = n;
+	return XTC_OK;
+}
+
 void __xtc_io_set_tail_loop_id(xtc_io_t *io, uint32_t id); /* io_int.h */
 
 static int
@@ -419,6 +561,7 @@ xtc_loop_create(xtc_loop_t **out)
 	loop->exec_id = -1;
 	loop->exec = NULL;
 	__xtc_io_set_tail_loop_id(loop->io, loop->id);
+	__loop_live_link(loop);
 
 	*out = loop;
 	return XTC_OK;
@@ -439,6 +582,7 @@ xtc_loop_destroy(xtc_loop_t *loop)
 
 	if (loop == NULL) return;
 
+	__loop_live_unlink(loop);
 	/* File AIO the kernel still owns writes the parked fiber's stack and
 	 * buffer: reap it before any task (and its stack) is freed below. */
 	__xtc_io_aio_drain(loop->io);
@@ -656,6 +800,16 @@ xtc_loop_wake(xtc_loop_t *loop)
  * list in evt/task.c, timer slab in evt/timer.c) precisely so this
  * hot path stays allocation-free per PLAN.md 19.23. */
 
+/* Owner-side: move the FIFO depth runq_len reports by d.  A relaxed
+ * store, not an RMW: only the owner writes it. */
+static inline void
+__runq_fifo_add(xtc_loop_t *loop, int d)
+{
+	xtc_atomic_store_i32(&loop->runq_fifo,
+	    xtc_atomic_load_i32(&loop->runq_fifo, xtc_mo_relaxed) + d,
+	    xtc_mo_relaxed);
+}
+
 /*
  * Owner-side enqueue.  When the loop is part of an executor (i.e.,
  * exposed for work stealing), push into the Chase-Lev deque so peers
@@ -690,6 +844,7 @@ __xtc_loop_enqueue(xtc_loop_t *loop, xtc_task_t *t)
 		if (rc->q_tail == NULL)
 			rc->q_head = rc->q_tail = t;
 		else { rc->q_tail->q_next = t; rc->q_tail = t; }
+		__runq_fifo_add(loop, 1);
 		return XTC_OK;
 	}
 
@@ -730,6 +885,7 @@ __xtc_loop_enqueue(xtc_loop_t *loop, xtc_task_t *t)
 		XTC_INJECTION_POINT("loop.enqueue.fifo_link");
 		loop->q_tail = t;
 	}
+	__runq_fifo_add(loop, 1);
 	return XTC_OK;
 }
 
@@ -761,6 +917,7 @@ __default_pop(xtc_loop_t *loop)
 	loop->q_head = t->q_next;
 	if (loop->q_head == NULL) loop->q_tail = NULL;
 	t->q_next = NULL;
+	__runq_fifo_add(loop, -1);
 	return t;
 }
 
@@ -810,6 +967,7 @@ __queue_pop(xtc_loop_t *loop)
 				rc->q_tail = NULL;
 			t->q_next = NULL;
 			rc->runs++;
+			__runq_fifo_add(loop, -1);
 			return t;
 		}
 		/* best == -1: default lane wins the race -> fall through to
@@ -840,6 +998,7 @@ __policy_pop(xtc_loop_t *loop)
 			if (rc->q_head == NULL) rc->q_tail = NULL;
 			t->q_next = NULL;
 			rc->runs++;
+			__runq_fifo_add(loop, -1);
 		}
 	} else if (lane == -1) {
 		t = __default_pop(loop);
@@ -1485,10 +1644,14 @@ __xtc_loop_step(xtc_loop_t *loop)
 	for (i = 0; i < (int)(sizeof evs / sizeof evs[0]); i++)
 		evs[i].fd = -1;
 	loop->runs_since_poll = 0;
+	if (timeout_ns != 0)
+		__xtc_loop_time_mark(loop, LOOP_ST_WAIT);
 	rc = xtc_io_poll(loop->io, evs,
 	    (int)(sizeof evs / sizeof evs[0]), timeout_ns, &n_out);
-	if (timeout_ns != 0)
+	if (timeout_ns != 0) {
+		__xtc_loop_time_mark(loop, LOOP_ST_BUSY);
 		__xtc_inbox_sleep_end(loop);
+	}
 	if (rc != XTC_OK) return rc;
 	XTC_PROBE_LOOP_POLL((int)loop->id, timeout_ns, n_out);
 
@@ -1563,6 +1726,7 @@ xtc_loop_run(xtc_loop_t *loop)
 	loop->owner_set = 1;
 #endif
 	xtc_atomic_store_i32(&loop->running, 1, xtc_mo_release);
+	__xtc_loop_time_mark(loop, LOOP_ST_BEGIN);
 
 	while (!xtc_atomic_load_i32(&loop->stop_requested, xtc_mo_relaxed)) {
 		/* The timer heap is consulted only when no task is alive (its
@@ -1572,6 +1736,7 @@ xtc_loop_run(xtc_loop_t *loop)
 		    __xtc_timer_heap_next_deadline(loop) < 0)
 			break;
 		if ((rc = __xtc_loop_step(loop)) != XTC_OK) {
+			__xtc_loop_time_mark(loop, LOOP_ST_OFF);
 			xtc_atomic_store_i32(&loop->running, 0, xtc_mo_release);
 			__xtc_io_owner_leave(loop->io);
 			__xtc_current_loop = saved;
@@ -1579,6 +1744,7 @@ xtc_loop_run(xtc_loop_t *loop)
 		}
 	}
 
+	__xtc_loop_time_mark(loop, LOOP_ST_OFF);
 	xtc_atomic_store_i32(&loop->running, 0, xtc_mo_release);
 	xtc_atomic_store_i32(&loop->stop_requested, 0, xtc_mo_relaxed);
 	/* Hand the io back (see the matching call in the exec worker). */

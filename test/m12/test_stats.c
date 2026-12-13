@@ -555,6 +555,67 @@ test_hist_sum_quantiles_scale(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_runtime_set_metrics: off, the page holds only what the program
+ * registered; on, it adds a loop family with one sample per live loop
+ * (labelled with the loop's id) and the blocking pool's families, and
+ * the page still parses.  A loop that has run shows its tasks.
+ */
+/* A proc that records its loop's id (pid.loop_id, the metrics label). */
+static int g_rt_id = -1;
+
+static void
+rt_proc(void *arg)
+{
+	(void)arg;
+	g_rt_id = (int)xtc_self().loop_id;
+}
+
+static MunitResult
+test_runtime_metrics(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char *page = NULL, want[96];
+	int on = -1;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_runtime_get_metrics(NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_runtime_get_metrics(&on), ==, XTC_OK);
+	munit_assert_int(on, ==, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, rt_proc, NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page),
+	    >=, 0);
+	munit_assert_null(strstr(page, "xtc_loop_"));
+	free(page);
+
+	munit_assert_int(xtc_runtime_set_metrics(1), ==, XTC_OK);
+	munit_assert_int(xtc_runtime_get_metrics(&on), ==, XTC_OK);
+	munit_assert_int(on, ==, 1);
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page),
+	    >=, 16);
+	munit_assert_int(g_rt_id, >, 0);
+	(void)snprintf(want, sizeof want,
+	    "xtc_loop_tasks_run_total{loop=\"%d\"} ", g_rt_id);
+	munit_assert_not_null(strstr(page, want));
+	munit_assert_not_null(strstr(page,
+	    "# TYPE xtc_loop_busy_seconds_total counter\n"));
+	munit_assert_not_null(strstr(page, "\nxtc_blocking_queued 0\n"));
+	prom_check(page);
+	free(page);
+
+	/* A destroyed loop leaves the page. */
+	xtc_loop_destroy(loop);
+	munit_assert_int(xtc_metrics_write_prometheus(collect_page, &page),
+	    >=, 16);
+	munit_assert_null(strstr(page, want));
+	free(page);
+	munit_assert_int(xtc_runtime_set_metrics(0), ==, XTC_OK);
+	return MUNIT_OK;
+}
 
 static MunitResult
 test_dump_prometheus(const MunitParameter p[], void *d)
@@ -1113,6 +1174,7 @@ test_counter_gauge_scale(const MunitParameter p[], void *d)
 
 static MunitTest tests[] = {
 	{ "/counter_basic",      test_counter_basic,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/runtime_metrics",    test_runtime_metrics,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/counter_concurrent", test_counter_concurrent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/gauge_basic",        test_gauge_basic,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/hist_basic",         test_hist_basic,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
