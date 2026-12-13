@@ -275,6 +275,12 @@ futex wake plus the scheduler's wake-to-run (2-3 us on a busy core,
 shared cap, timed or not (a timed wait at most its timeout), holding
 its CPU the whole time.
 Nothing polls on one CPU or under the simulator.
+In 3.0
+.Fn xtc_notify_create
+takes the options and
+.Fn xtc_notify_create_opts
+goes; see
+.Lk https://codeberg.org/gregburd/libxtc/src/branch/main/docs/deprecations.md docs/deprecations.md .
 .It Vt xtc_sem
 Counting semaphore.
 .Fn xtc_sem_create
@@ -319,6 +325,11 @@ and a
 .Va spin_ns
 budget: an OS-thread party polls for the release that long before it
 sleeps (0, the default, sleeps at once).
+In 3.0
+.Fn xtc_barrier_create
+takes the options and
+.Fn xtc_barrier_create_opts
+goes.
 A party that never arrives holds every other one.
 .It Vt xtc_gate
 A counting gate.

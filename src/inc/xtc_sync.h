@@ -92,6 +92,9 @@ XTC_API int  xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns);
  * Nothing polls on a one-CPU host or under the simulator, whatever the
  * setting.
  *
+ * In 3.0 xtc_notify_create takes these options (NULL: the defaults) and
+ * this name goes (docs/deprecations.md, "Planned for 3.0").
+ *
  * PUBLIC: int  xtc_notify_create_opts __P((const xtc_notify_opts_t *, xtc_notify_t **));
  */
 typedef struct xtc_notify_opts {
@@ -338,6 +341,9 @@ XTC_API int  xtc_barrier_wait(xtc_barrier_t *b);
  * for the release before it sleeps; 0 (the default, and
  * xtc_barrier_create) sleeps at once.  The poller holds its CPU that
  * long per wait, so give each party its own core.
+ *
+ * In 3.0 xtc_barrier_create takes these options and this name goes
+ * (docs/deprecations.md, "Planned for 3.0").
  *
  * PUBLIC: int  xtc_barrier_create_opts __P((const xtc_barrier_opts_t *, xtc_barrier_t **));
  */

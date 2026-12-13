@@ -177,3 +177,12 @@ names, and so do the calls whose purpose is to be a thread's body
   2.x it stays, so the old and new typedef names are one type.
 - The frozen lock-layer aliases (`XTC_LWLOCK_*`, `xtc_lwlock_try_acquire`,
   `XTC_LOCKMGR_OPTS_INIT`) become the only names.
+- `xtc_notify_create` and `xtc_barrier_create` take their options:
+  `xtc_notify_create(const xtc_notify_opts_t *opts, xtc_notify_t **out)`
+  and `xtc_barrier_create(const xtc_barrier_opts_t *opts,
+  xtc_barrier_t **out)`, a NULL `opts` meaning the defaults (for the
+  barrier, `parties` is required, so NULL is `XTC_E_INVAL`).
+  `xtc_notify_create_opts` and `xtc_barrier_create_opts` go.  2.x keeps
+  both pairs undeprecated: the one name the conventions allow for the
+  options form is the plain create, which the no-options form holds
+  until 3.0, so there is no replacement to point a warning at.
