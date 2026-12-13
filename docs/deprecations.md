@@ -188,3 +188,18 @@ names, and so do the calls whose purpose is to be a thread's body
   both pairs undeprecated: the one name the conventions allow for the
   options form is the plain create, which the no-options form holds
   until 3.0, so there is no replacement to point a warning at.
+- The remaining `_ex` names fold into their base, for the same reason
+  (the base name is the only one the conventions allow, and its 2.x
+  signature cannot take the extra argument):
+  - `xtc_recv_match_ex` becomes `xtc_recv_match`: one selective receive
+    taking the start mark, the `xtc_msg_info_t` predicate, and
+    `out_info`.  `xtc_recv_match_since` and the `xtc_match_ex_fn`
+    spelling go.
+  - `xtc_net_apply_tcp_opts_ex` becomes `xtc_net_apply_tcp_opts`, which
+    gains the `out_applied` mask as its last argument (`NULL`: not
+    wanted).
+  - `xtc_lrlock_create_ex` and `xtc_alrlock_create_ex` become
+    `xtc_lrlock_create` and `xtc_alrlock_create`, taking a size-first
+    `xtc_lrlock_opts_t` with an `XTC_LRLOCK_OPTS_INIT` when the lock
+    layer is unfrozen; the positional creates go.  In 2.x the lock
+    layer is frozen, and a new name could only be the plain create.

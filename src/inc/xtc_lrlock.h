@@ -119,7 +119,11 @@ XTC_API int   xtc_lrlock_create(size_t data_size,
                                 const char *name,
                                 xtc_lrlock_t **out);
 
-/* @context ANY */
+/* The create that takes opts.  The lock layer is frozen, so the name
+ * stays until 3.0 makes it xtc_lrlock_create (docs/deprecations.md).
+ *
+ * @context ANY
+ */
 XTC_API int   xtc_lrlock_create_ex(const xtc_lrlock_opts_t *opts,
                                    xtc_lrlock_t **out);
 

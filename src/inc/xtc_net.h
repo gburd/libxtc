@@ -181,7 +181,8 @@ XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts);
  * a silent per-platform no-op.  Call it on a socket xtc_net_dial or
  * xtc_net_accept already configured to learn the same mask: applying the
  * knobs twice is harmless, every one is idempotent.  XTC_E_INVAL for a
- * NULL out_applied.  (2.4)
+ * NULL out_applied.  (2.4)  In 3.0 xtc_net_apply_tcp_opts takes
+ * out_applied and this name goes (docs/deprecations.md).
  *
  * @context ANY
  */

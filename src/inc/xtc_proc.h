@@ -808,7 +808,9 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  * first (XTC_MSG_INFO_INIT), it is written up to that size.  A message
  * is a DOWN only when xtc_down_info accepts it AND XTC_MSG_SYS is
  * set.  Codes as xtc_recv_match, XTC_E_STATE off a proc, XTC_E_INVAL for
- * a NULL out or out_size or an out_info with a size of 0.
+ * a NULL out or out_size or an out_info with a size of 0.  In 3.0
+ * xtc_recv_match takes these arguments and this name goes
+ * (docs/deprecations.md).
  *
  * @context PROC
  */
