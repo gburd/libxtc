@@ -125,7 +125,6 @@ test_runout_thread(const MunitParameter p[], void *d)
 	    V3_RUNOUT); /* 3.0: xtc_future_wait */
 	munit_assert_int(xtc_promise_set(prom, 1, XTC_OK), ==, XTC_OK);
 	munit_assert_int(xtc_future_wait(fut, &v, -1), ==, XTC_OK);
-	xtc_promise_destroy(prom);
 
 	munit_assert_int(xtc_pool_create(1, &pool), ==, XTC_OK);
 	munit_assert_int(xtc_pool_checkout(pool, 2 * MS, &res), ==,
@@ -612,7 +611,6 @@ test_offctx_fiber(const MunitParameter p[], void *d)
 	    V3_OFFCTX(XTC_E_INVAL)); /* 3.0: xtc_future_await */
 	munit_assert_int(xtc_promise_set(prom, 1, XTC_OK), ==, XTC_OK);
 	munit_assert_int(xtc_future_wait(fut, &v, -1), ==, XTC_OK);
-	xtc_promise_destroy(prom);
 
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_coro_spawn(loop, coro_blocking_off_loop, NULL,
