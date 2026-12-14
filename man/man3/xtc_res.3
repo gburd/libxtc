@@ -329,13 +329,13 @@ line, so threads that charge one
 .Vt xtc_res_t
 take turns owning that line, and a shared accountant gets slower as
 threads are added.
-On a two-socket host, in two runs, one thread ran 10 to 12 million
+On a two-socket host, in two runs, one thread ran 51 to 53 million
 acquire and release pairs a second; 16 threads on one shared
 .Vt xtc_res_t
-ran 6 to 8 million in all, fewer than the one thread, and 16 threads
+ran 9 to 11 million in all, a fifth of the one thread, and 16 threads
 with one
 .Vt xtc_res_t
-each ran 180 to 590 million.
+each ran 800 to 860 million.
 Charge per-request work to the loop's own accountant
 .Pq Fn xtc_loop_res ,
 or to one
