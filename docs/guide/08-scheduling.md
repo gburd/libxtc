@@ -4,8 +4,9 @@ parent: Guide
 nav_order: 8
 permalink: /guide/08-scheduling/
 lede: >-
-  Weight CPU between workloads with proportional-share scheduling, and
-  catch a fiber that hogs a core -- both opt-in, both inspired by Glommio.
+  Weight CPU between workloads with proportional-share scheduling, catch
+  a fiber that hogs a core, and size the loops and pools of a process
+  together.
 ---
 1. TOC
 {:toc}
@@ -350,6 +351,61 @@ backend fallback that needs no device and runs in `make check`:
   -- a heterogeneous capstone driving an Intel Arc GPU (OpenCL) and an
   Intel AI Boost NPU (Level Zero) concurrently, with GPU and NPU
   operations in overlapping in-flight windows.
+
+## Sizing a process
+
+A libxtc server runs three kinds of thread, and each sizes itself from
+the CPU count without knowing about the other two:
+
+| threads | default size | where they run by default |
+|---|---|---|
+| executor loops (`xtc_exec_create`) | one per usable CPU (`xtc_ncpus`), so one per SMT thread | anywhere |
+| blocking-offload pool (`xtc_blocking_run`, file I/O offload) | `max(4, xtc_ncpus())`, growing to 64 under a backlog | anywhere |
+| a compute pool (`xtc_par_create`) | what the caller asks | anywhere, or one CPU per worker (`cpus`) |
+
+On top of those each io_uring ring can start up to 4 bounded io-wq
+kernel workers (`xtc_runtime_set_iowq_workers`).  Left alone, a 48-CPU
+host gets 48 loops, a 48-thread pool that can grow to 64, the compute
+pool, and the io-wq workers, all unpinned and all competing for the
+same 48 CPUs.  That is oversubscription by construction: a loop thread
+that the kernel preempts for a pool thread stalls every fiber on it.
+
+Size them together.  Decide which CPUs serve requests, then give
+everything else somewhere else to run, or a way to yield:
+
+- **Loops on cores.**  `XTC_EXEC_PLACE_CORES` makes one loop per
+  physical core, each pinned to the core's first CPU, so no two loops
+  share a core's SMT siblings.  `xtc_exec_opts_t.cpus` takes an explicit
+  list instead (one CPU per loop), for a server that keeps some cores
+  for something else.  A placed executor records each loop's NUMA node,
+  so the steal order and `xtc_batch_loop_for_device` see the placement
+  from the start.
+- **The blocking pool off the loops.**  `xtc_runtime_set_blocking_cpus`
+  gives the pool a CPU set (the SMT siblings, or cores the loops do not
+  use) before its first use; every pool thread pins itself to the set.
+  `xtc_runtime_set_blocking_threads` bounds its size.
+- **Batch work that yields.**  A compute pool that must share the loops'
+  cores takes `xtc_par_opts_t.sched = XTC_SCHED_IDLE`: on Linux an
+  idle-policy thread runs only on CPU time no other thread wants, so it
+  soaks up what the loops leave and gives it back as soon as a loop
+  wakes.  `XTC_SCHED_BATCH` is milder (a fair share, but no wake-up
+  preemption) and is the choice for a thread that must later return to
+  the normal policy.  `xtc_runtime_set_blocking_sched` does the same for
+  the blocking pool.
+- **Your own threads.**  `xtc_thread_spawn` starts a thread with its
+  CPUs, policy, name, and the fault signals the crash handler needs, so
+  a device waiter or a private loop is placed like the library's own.
+
+This program does all four on whatever host runs it (and says so where
+the platform has no topology):
+
+{% include snippet.html file="31_size_process.c" region="full" %}
+
+{% include output.html file="31_size_process.out" %}
+
+Under a CPU quota (`xtc_cpu_quota` reports one) a quota is time, not a
+CPU set, so pinning to a subset only takes choices away from the
+kernel: size by the quota and leave the threads unpinned.
 
 ## Demonstrated in
 
