@@ -334,7 +334,12 @@ test_contended_window(const MunitParameter p[], void *d)
 		 * window's short poll does not suppress); `preempts` need
 		 * not, and usually does not. */
 		hog_off = win_counts_of(cpus, cpus[2], -1, c);
-		if (hog_off.windows == 0)
+		/* A run with one window ON against a dozen OFF (CI's 4-vCPU
+		 * runners, twice) is a hog that barely overlapped the pool
+		 * this round, not a ratio: with so few events, a ratio says
+		 * nothing.  Ask for a round with enough of them. */
+		if (hog_off.windows == 0 || hogged.windows < 3 ||
+		    hog_off.windows < 3)
 			continue;
 		munit_logf(MUNIT_LOG_INFO,
 		    "hog: windows ON %llu OFF %llu; preempts ON %llu OFF "
