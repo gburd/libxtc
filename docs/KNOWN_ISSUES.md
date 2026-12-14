@@ -67,6 +67,40 @@ call in 3.0 (docs/deprecations.md, "Planned for 3.0").
 `xtc_amutex_create_ex` and `xtc_slab_pressure_listen_ex` were already
 deprecated in 2.2.
 
+## DEPRECATED (2.9): the xtc_aio calls that return a count or a descriptor in the int
+
+A function that can fail returns `XTC_OK` or a negative `XTC_E_*`, and
+a count or a descriptor comes back through an out-parameter (rule E1).
+Five `xtc_aio` calls returned theirs in the int, beside
+`XTC_E_SYS(errno)`, so a byte count of 0 and an error shared one value
+space, and the scalar pair took a `uint32_t` length against rule A3.
+2.9 adds the forms 3.0 keeps and deprecates the five:
+
+- `xtc_aio_pread`, `xtc_aio_pwrite`, `xtc_aio_preadv` and
+  `xtc_aio_pwritev` are `xtc_aio_read`, `xtc_aio_write`,
+  `xtc_aio_readv` and `xtc_aio_writev`, which take a `size_t` length
+  and store the bytes moved through a fifth argument.  A short transfer
+  is `XTC_OK` with fewer bytes, as `pread(2)` makes it, and one call
+  moves at most `XTC_AIO_MAX_LEN` (0x7ffff000) bytes.
+- `xtc_aio_open` is `xtc_aio_open_fd(path, flags, &fd)`, the signature
+  of `xtc_fs_open`.
+
+Every other result is the old name's (`XTC_E_SYS(errno)`), and a NULL
+out-parameter is `XTC_E_SYS(EINVAL)`, the code the family gives a NULL
+argument, so a caller's error handling does not change when it moves.
+Each old name still works, as a deprecated bridge one call away from
+the new one (docs/deprecations.md has the table); abidiff against
+v2026.12.12 reports functions added and none removed.
+
+The rest of `xtc_aio` already fits the rule (`fsync`, `fdatasync`,
+`fallocate`, `sync_range`, `stat`, `rename`, `unlink`, `sync_dir` and
+`dir_read` return 0 or an error; `preadn` and `submitn` return
+`XTC_OK` with a result per request), and so does all of `xtc_net` and
+`xtc_tls`: their descriptor calls take `int *out_fd`, their sends
+succeed only whole, and their reads take a `size_t *` count.
+`xtc_aio_req_t.len` stays `uint32_t`: it is a field of a shipped
+layout, left for 3.0.
+
 ## ADDED (2.9): xtc_chan parks a fiber
 
 A channel's calls never waited.  A consumer could register a waker on

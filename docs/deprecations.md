@@ -216,3 +216,10 @@ names, and so do the calls whose purpose is to be a thread's body
     `xtc_lrlock_opts_t` with an `XTC_LRLOCK_OPTS_INIT` when the lock
     layer is unfrozen; the positional creates go.  In 2.x the lock
     layer is frozen, and a new name could only be the plain create.
+- `xtc_aio_pread`, `xtc_aio_pwrite`, `xtc_aio_preadv`, `xtc_aio_pwritev`
+  and `xtc_aio_open` go with the rest of the table, leaving
+  `xtc_aio_read`, `_write`, `_readv`, `_writev` and `_open_fd` as the
+  only forms, so no `xtc_aio` call returns a count or a descriptor in
+  its int.  `xtc_aio_req_t.len` becomes `size_t` (and the struct's
+  layout changes with it), so a batched request takes the length a
+  scalar call does.
