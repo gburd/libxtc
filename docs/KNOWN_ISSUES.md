@@ -67,6 +67,47 @@ call in 3.0 (docs/deprecations.md, "Planned for 3.0").
 `xtc_amutex_create_ex` and `xtc_slab_pressure_listen_ex` were already
 deprecated in 2.2.
 
+## ADDED (2.9): xtc_chan parks a fiber
+
+A channel's calls never waited.  A consumer could register a waker on
+an mpsc, demand, or oneshot channel and come back when it fired, but a
+producer facing a full mpsc or mpmc queue, a receiver of an empty mpmc
+queue, and a broadcast subscriber had no waker at all, so they could
+only yield and retry: `21_logship`'s request handlers did exactly that.
+Two additions close it.  The missing wakers:
+`xtc_chan_mpsc_set_send_waker`, `xtc_chan_mpmc_set_recv_waker`,
+`xtc_chan_mpmc_set_send_waker`, and `xtc_chan_broadcast_recv_set_waker`
+(on a subscriber), each fired on every change its holder could wait for
+and at once when that already holds.  And the parking forms, which a
+coroutine or a proc calls to wait in place: `xtc_chan_mpsc_send` and
+`_recv`, `xtc_chan_mpmc_send` and `_recv`, `xtc_chan_oneshot_recv`,
+`xtc_chan_demand_send_timeout`, `xtc_chan_demand_recv`, and
+`xtc_chan_broadcast_recv_timeout`.  Each takes `timeout_ns` and returns
+`XTC_E_TIMEDOUT` at the timeout and `XTC_E_CLOSED` on a closed channel;
+off a fiber it blocks the thread, as `xtc_future_wait` does.  No
+shipped name changes meaning: the non-blocking `xtc_chan_demand_send`
+and `xtc_chan_broadcast_recv` keep theirs, so their parking forms take
+`_timeout`, and the `try_` forms keep returning `XTC_E_INVAL` for a
+closed channel.  A watch has nothing to wait for but its first value
+and has no parking form; a broadcast channel still has no close.
+xtc_chan(3), WAITING, has the contract; `docs/guide`'s fibers chapter
+and `21_logship` use both forms.
+
+Two behaviour changes on shipped calls come with it.  The demand
+producer waker also fires when a receive makes room in a full buffer
+that still has demand, and on `xtc_chan_demand_shutdown`; before, a
+producer refused by a full buffer, or one waiting when the consumer
+closed, was never woken.  And `xtc_chan_oneshot_send` published its
+state before storing the value, so a `try_recv` racing it on another
+thread could read NULL; it now stores first.  The costs: a sender
+waiting on an mpsc channel makes every later receive on it pay one
+full fence, and on a 48-vCPU x86-64 Linux host `bench_micro`
+`chan_mpsc` is 16.2 to 16.5 ns (15.2 to 15.4 before) and `chan_mpmc`
+25.4 to 25.8 ns (23.3 to 24.4).  `test_chan` and
+`test_chan_mpmc_bcast` cover the calls on one loop and across loops;
+`test_sim_chan` sweeps them under DST, with plant 260 for a waiter
+that skips its re-check after registering.
+
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
 `xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a

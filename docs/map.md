@@ -212,7 +212,7 @@ proc and reached only by messages needs no lock at all.
 | `xtc_send`, `xtc_recv` | `xtc_proc.h` | Proc to proc: copied or moved (`xtc_send_owned`), selective receive, bounded mailbox.  The default.  [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_svr_call`, `xtc_svr_cast` | `xtc_svr.h` | Request/reply to a server proc, with a timeout and the server's death noticed at once.  [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}) |
 | `xtc_future_t` | `xtc_future.h` | One value, once, from one producer to one waiter; settable from any thread.  Not a proc when the work has no identity.  [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) |
-| `xtc_chan_*_t` | `xtc_chan.h` | A typed queue between tasks with no proc: oneshot, mpsc, mpmc, watch, broadcast, demand.  Try-only: a receiver registers a waker and parks itself.  [xtc_chan(3)]({{ '/reference/api/xtc_chan/' | relative_url }}) |
+| `xtc_chan_*_t` | `xtc_chan.h` | A typed queue between tasks with no proc: oneshot, mpsc, mpmc, watch, broadcast, demand.  A task registers a waker and parks itself; a coroutine or proc waits in the parking forms (2.9: `xtc_chan_mpsc_send`, `xtc_chan_mpmc_recv`, ...).  [xtc_chan(3)]({{ '/reference/api/xtc_chan/' | relative_url }}) |
 | `xtc_pg_send` | `xtc_pg.h` | One message to every member of a named group (publish/subscribe).  [xtc_pg(3)]({{ '/reference/api/xtc_pg/' | relative_url }}) |
 | `xtc_reg_put`, `xtc_reg_get` | `xtc_reg.h` | Find a proc by name instead of by pid.  [xtc_reg(3)]({{ '/reference/api/xtc_reg/' | relative_url }}) |
 | `xtc_tnt_send` | `xtc_tnt.h` | Isolate to Isolate, up to 96 bytes, refused when full.  [xtc_tnt(3)]({{ '/reference/api/xtc_tnt/' | relative_url }}) |
