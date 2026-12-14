@@ -178,6 +178,13 @@ called off one (`xtc_osproc_wait`, the `xtc_lockmgr_*` waits,
 names, and so do the calls whose purpose is to be a thread's body
 (`xtc_loop_run`, `xtc_exec_run`, `xtc_app_run`, `xtc_tnt_run`).
 
+## Moving to 3.0
+
+`scripts/migrate-3.0.sed` rewrites every row of the table whose call
+keeps its arguments and result; `scripts/migrate-3.0.txt` lists the
+others with how to call the new name.  See
+[Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}).
+
 ## Planned for 3.0 (not done in 2.x)
 
 - Every name in the table above is removed, and `src/xtc_deprecated.c`

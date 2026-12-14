@@ -126,3 +126,35 @@ if [ -n "${XTC_BUILD_DIR:-}" ] && [ -f "$XTC_BUILD_DIR/libxtc.a" ]; then
 		"with ${CLANG_SEEN:-no clang})"
 fi
 echo "  [deprecated] OK: XTC_DEPRECATED warns with its message (C${cxx:+, C++}), and is silenceable"
+
+# 3.0 removes every name in the table: scripts/migrate-3.0.sed rewrites
+# the ones that keep their arguments and result, and migrate-3.0.txt names
+# the rest.  Both are generated from the table and must be current, and
+# after the sed script runs over the bridge test (which calls every old
+# name) the only old names left are the ones the text file lists.
+if command -v python3 >/dev/null 2>&1; then
+	if [ -z "${XTC_MIGRATE_SKIP_STALE:-}" ] &&
+	    ! python3 "$SRC/scripts/gen_migrate.py" --check >&2; then
+		echo "  [deprecated] FAIL: scripts/migrate-3.0.{sed,txt} are stale" >&2
+		exit 1
+	fi
+	sed -E -f "$SRC/scripts/migrate-3.0.sed" \
+	    "$SRC/test/abi/test_deprecated_bridge.c" > "$work/mig.c"
+	# shellcheck disable=SC2016  # the backquotes are literal
+	sed -n 's/^| `\([A-Za-z0-9_]*\)\(()\)\{0,1\}` |.*/\1/p' \
+	    "$SRC/docs/deprecations.md" > "$work/allold"
+	left=""
+	while read -r o; do
+		grep -qw "$o" "$work/mig.c" || continue
+		grep -q "^\(\[also check\] \)\{0,1\}$o " \
+		    "$SRC/scripts/migrate-3.0.txt" || left="$left $o"
+	done < "$work/allold"
+	if [ -n "$left" ]; then
+		echo "  [deprecated] FAIL: old names migrate-3.0.sed leaves that" \
+			"migrate-3.0.txt does not list:$left" >&2
+		exit 1
+	fi
+	nhand=$(grep -c ' -> ' "$SRC/scripts/migrate-3.0.txt" || true)
+	echo "  [deprecated] OK: migrate-3.0.sed rewrites every plain rename;" \
+		"migrate-3.0.txt lists the $nhand to move or check by hand"
+fi

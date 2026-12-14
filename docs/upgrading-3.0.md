@@ -25,6 +25,29 @@ so it checks the 2.x code in a 2.x build and the 3.0 code in a 3.0
 build, and the gate fails when a call whose code changes has none.  A
 deprecated name needs no test: 3.0 removes it.
 
+## Removed names
+
+3.0 removes every name in the
+[Deprecations]({{ '/reference/deprecations/' | relative_url }}) table.
+Most of them are renames that keep their arguments and their result,
+and `scripts/migrate-3.0.sed` rewrites those as whole words:
+
+<!-- fragment -->
+```sh
+sed -E -i -f scripts/migrate-3.0.sed $(git ls-files '*.c' '*.h')
+```
+
+The rest change their arguments or what they return (a count or a
+descriptor through an out-parameter, a destructor that returns
+`void`), so a regular expression cannot move them safely.
+`scripts/migrate-3.0.txt` lists each one with how to call its
+replacement; a line marked `[also check]` is a rename the sed script
+does make, but whose failure codes differ, so read the caller's error
+handling.  Building against 2.9 with `-Werror=deprecated-declarations`
+then finds anything left.  Both files are generated from the table by
+`scripts/gen_migrate.py`, and `make check` fails when they fall behind
+it (test/dist/test_deprecated.sh).
+
 ## Timed waits
 
 A wait takes `int64_t timeout_ns` (relative) or `int64_t deadline_ns`
