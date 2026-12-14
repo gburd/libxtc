@@ -32,6 +32,7 @@
 #define XTC_AIO_H
 
 #include "xtc_export.h"
+#include "xtc_base.h"    /* XTC_OK, XTC_E_SYS: what every call returns */
 #include "xtc_fs.h"      /* xtc_fs_stat_t, XTC_FS_* (the namespace ops) */
 
 #include <stdint.h>
