@@ -1014,4 +1014,20 @@
  */
 #define XTC_DST_BUG_CHAN_LOST_WAKE 260
 
+/*
+ * 266 SENDFILE_SHORT_EOF: xtc_net_sendfile's copying path (the one the
+ * simulator runs) takes a short read for the end of the file and stops,
+ * so a seeded short transfer sends less than the file holds and the call
+ * still returns XTC_OK (test_sim_netbatch: "sendfile sent").
+ */
+#define XTC_DST_BUG_SENDFILE_SHORT_EOF 266
+
+/*
+ * 267 RECVN_COUNT_ALL: xtc_net_udp_recvn's per-datagram path (the one the
+ * simulator runs) reports the whole chunk it asked for once one datagram
+ * is in, so the caller reads datagrams that were never received
+ * (test_sim_netbatch: "recvn reported").
+ */
+#define XTC_DST_BUG_RECVN_COUNT_ALL 267
+
 #endif /* XTC_DST_INJECT_H */

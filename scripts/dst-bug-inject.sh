@@ -187,6 +187,8 @@ write_cases() {
 		"253;test_sim_sector_crash;0;1;EXTREMES: survive 0 kept a sector" \
 		"254;test_sim_aiolink;0;1;LINK: a link ran after a broken one" \
 		"255;test_sim_aiofs;0;1;FAIL DURABLE: writer [0-9]+ acked" \
+		"266;test_sim_netbatch;0;1;FILE: sendfile sent [0-9]+ of [0-9]+" \
+		"267;test_sim_netbatch;0;1;DGRAM: recvn reported" \
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		"91;test_sim_sqlxtc_reopen;1;1;RENAMEGAP: after a crash in ALTER TABLE r RENAME" \
 		"88;test_sim_sqlxtc_ckpt;1;1;(DURABILITY: row [0-9]+ lost|row [0-9]+ is \\(g|row [0-9]+ present, oracle|INDEX: [0-9]+ rows missing)" \
@@ -341,6 +343,13 @@ write_cases() {
 # 255 SYNCDIR_NS_SKIP os_file.c's xtc_aio_sync_dir does not tell the
 #               namespace crash model -> the crash undoes an acked rename
 #               (test_sim_aiofs: DURABLE)
+# 266 SENDFILE_SHORT_EOF io_net.c's xtc_net_sendfile copy (the sim's path)
+#               takes a seeded short file read for the end of the file ->
+#               the call returns XTC_OK having sent less than the range
+#               (test_sim_netbatch: FILE)
+# 267 RECVN_COUNT_ALL io_net.c's xtc_net_udp_recvn per-datagram path counts
+#               the whole chunk once one datagram is in -> the caller
+#               reads datagrams that never arrived (test_sim_netbatch: DGRAM)
 # 212 METRICS_SCALE_DROP stats.c's exposition renders a counter's or
 #               gauge's raw integer, ignoring xtc_metrics_set_scale's
 #               factor -> a scrape reads what the metric's unit says

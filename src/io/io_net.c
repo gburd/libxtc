@@ -40,12 +40,13 @@
 #include "xtc_blocking.h"   /* XTC_LAYER_OK: the host lookup runs on the blocking pool */
 #include "xtc_sync.h"       /* XTC_LAYER_OK: the lookup's completion notify */
 #include "xtc_inject.h"
+#include "sim_int.h"        /* __xtc_sim_active: the sim runs the copies */
+#include "xtc_dst_inject.h" /* planted bugs 266, 267 (no-op in prod) */
 #include "xtc_aio.h"      /* xtc_net_sendfile's copying path reads the file */
 #include "aio_int.h"      /* __xtc_aio_send_zc: io_uring SEND_ZC */
 #include "os_sharp.h"       /* __os_strlcpy */
 #include "os_time.h"
 
-int __xtc_sim_active(void);   /* src/evt/sim.c; see xtc_net_sendfile */
 
 #include <pthread.h>
 
@@ -2023,6 +2024,10 @@ __net_dg_move(int fd, xtc_net_dgram_t *d, size_t stride, int at, int k,
 				__net_dg_got(g, &mh, (size_t)r);
 			continue;
 		}
+#if XTC_DST_BUG(XTC_DST_BUG_RECVN_COUNT_ALL)
+		if (recv && i > 0)
+			return k;   /* planted bug 267: counts the whole chunk */
+#endif
 		return i > 0 ? i : __net_dg_errno();
 #endif
 	}
@@ -2266,6 +2271,10 @@ __net_sendfile_copy(int sock, int file_fd, int64_t off, size_t len,
 			break;
 		rc = __net_send_all(sock, buf, got, &sent);
 		done += sent;
+#if XTC_DST_BUG(XTC_DST_BUG_SENDFILE_SHORT_EOF)
+		if (got < want)
+			break;   /* planted bug 266: a short read taken for EOF */
+#endif
 	}
 	__os_free(buf);
 	if (rc == XTC_OK)
