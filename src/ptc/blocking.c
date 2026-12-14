@@ -594,7 +594,8 @@ xtc_blocking_run_off_loop(int (*fn)(void *), void *arg, int *out_result)
 	 * xtc_blocking_run so it yields the loop rather than blocking the
 	 * carrier thread. */
 	if (__xtc_current_task() != NULL)
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		    "xtc_blocking_run_off_loop", "THREAD");
 
 	w.fn = fn;
 	w.arg = arg;

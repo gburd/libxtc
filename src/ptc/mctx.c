@@ -483,7 +483,9 @@ xtc_arena_group_add(xtc_arena_group_t *g)
 	int i, rc = XTC_OK;
 	if (g == NULL) return XTC_E_INVAL;
 	owner = __xtc_proc_self_loop(&self);
-	if (owner == NULL) return XTC_E_INVAL;           /* a fiber adds itself */
+	if (owner == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_arena_group_add",
+		    "PROC");
 	(void)__xtc_mtx_lock(&g->lock);
 	/* SEALED: a discard is in flight and is about to reset the arena.
 	 * Admitting a member now is exactly the bug the seal exists to stop
@@ -631,7 +633,8 @@ xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
 		    xtc_pid_eq(snap[i].pid, self)) {
 			__grp_unseal(g);
 			__os_free(snap);
-			return XTC_E_INVAL;
+			return __XTC_CTX_REFUSED(XTC_E_INVAL,
+			    "xtc_arena_group_discard", "FIBER");
 		}
 	}
 

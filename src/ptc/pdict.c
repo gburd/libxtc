@@ -97,7 +97,9 @@ xtc_pdict_put_with_dtor(const char *key, void *value, xtc_pdict_dtor_fn dtor)
 	struct pdict_entry *e;
 	int rc = XTC_E_NOMEM;
 	if (key == NULL) return XTC_E_INVAL;
-	if (xtc_pid_is_none(self)) return XTC_E_INVAL;
+	if (xtc_pid_is_none(self))
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_pdict_put",
+		    "PROC");
 
 	(void)__xtc_mtx_lock(&__pd_lock);
 	te = __pdict_get_or_create_locked(self);
@@ -143,7 +145,9 @@ xtc_pdict_get(const char *key, void **value)
 	struct pdict_entry *e;
 	int rc = XTC_E_INVAL;
 	if (key == NULL || value == NULL) return XTC_E_INVAL;
-	if (xtc_pid_is_none(self)) return XTC_E_INVAL;
+	if (xtc_pid_is_none(self))
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_pdict_get",
+		    "PROC");
 
 	(void)__xtc_mtx_lock(&__pd_lock);
 	te = __pdict_find_locked(self);
@@ -168,7 +172,9 @@ xtc_pdict_erase(const char *key)
 	struct pdict_entry *e, **link;
 	int rc = XTC_E_INVAL;
 	if (key == NULL) return XTC_E_INVAL;
-	if (xtc_pid_is_none(self)) return XTC_E_INVAL;
+	if (xtc_pid_is_none(self))
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_pdict_erase",
+		    "PROC");
 
 	(void)__xtc_mtx_lock(&__pd_lock);
 	te = __pdict_find_locked(self);
@@ -229,7 +235,8 @@ xtc_pdict_clear(void)
 {
 	xtc_pid_t self = xtc_self();
 	if (xtc_pid_is_none(self))
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_pdict_clear",
+		    "PROC");
 	__pdict_clear_pid(self);
 	return XTC_OK;
 }

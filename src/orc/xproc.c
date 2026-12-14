@@ -1635,7 +1635,8 @@ xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to, xtc_pid_t *out_from)
 	if (xtc_pid_is_none(to))
 		to = xtc_self();
 	if (xtc_pid_is_none(to))
-		return XTC_E_STATE;   /* no target given, and not on a proc */
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_xproc_recv_from",
+		    "PROC");
 	/* The shadow reads the channel, so its target is fixed when it
 	 * starts: a monitor or link already armed owns the reader side. */
 	if (p->have_shadow)
@@ -2460,7 +2461,8 @@ xtc_xproc_recv_from(xtc_xproc_t *p, xtc_pid_t to, xtc_pid_t *out_from)
 	if (xtc_pid_is_none(to))
 		to = xtc_self();
 	if (xtc_pid_is_none(to))
-		return XTC_E_STATE;   /* no target given, and not on a proc */
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_xproc_recv_from",
+		    "PROC");
 	/* The shadow reads the channel, so its target is fixed when it
 	 * starts: a monitor or link already armed owns the reader side. */
 	if (p->have_shadow)

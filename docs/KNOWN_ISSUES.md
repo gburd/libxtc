@@ -67,6 +67,27 @@ call in 3.0 (docs/deprecations.md, "Planned for 3.0").
 `xtc_amutex_create_ex` and `xtc_slab_pressure_listen_ex` were already
 deprecated in 2.2.
 
+## ADDED (2.9): a strict-context build reports calls made outside their `@context`
+
+3.0 returns `XTC_E_STATE` for every call refused for its calling
+context, where 2.x returns `XTC_E_INVAL` from the calls added before
+2.3 (`xtc_recv`, `xtc_proc_sleep`, `xtc_link`, `xtc_pdict_get`, and
+the rest of the table in [Upgrading to 3.0]({{ '/reference/upgrading-3.0/'
+| relative_url }})).  A program that branches on `XTC_E_INVAL` for such
+a call changes behaviour, and nothing in a 2.x run says where those
+calls are.  A build configured with `--enable-strict-context` (meson:
+`-Dstrict_context=true`; on in every `--enable-diagnostic` build) now
+logs one `WARN` line through the default logger for each refusal,
+naming the call, its tag, the code, and the caller's address, once per
+call site.  It also logs a `FIBER` call (`xtc_notify_wait`,
+`xtc_sem_acquire`, `xtc_amutex_lock`, the `xtc_arwlock` and
+`xtc_lock_get` acquires, `xtc_gate_drain`, `xtc_future_wait`, and the
+parking channel calls) that blocks a thread while that thread runs a
+loop outside any fiber, in a step task or a callback, where the wait
+stalls everything else on the loop.  The codes the calls return do not
+change, a default build compiles the reports out, and with no default
+logger nothing is written.  `test_strict_context` covers both builds.
+
 ## ADDED (2.9): xtc_chan parks a fiber
 
 A channel's calls never waited.  A consumer could register a waker on

@@ -382,7 +382,8 @@ xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns, int *out_ready)
 		return rc;
 	if (__xtc_current_task() != NULL || __xtc_sim_offloop_wait() ||
 	    __xtc_sim_thread())
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_thrd_wait",
+		    "THREAD");
 	if ((rc = chan_get(&c)) != XTC_OK)
 		return rc;
 	if ((rc = __os_calloc((size_t)n + 1, sizeof *pf, (void **)&pf)) !=

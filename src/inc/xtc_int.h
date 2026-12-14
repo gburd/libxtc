@@ -237,4 +237,47 @@ __xtc_sized_out(void *dst, const void *src, size_t full)
 /* Validate an OUTPUT struct's size before doing the work that fills it. */
 #define __XTC_SIZED_OUT_OK(p) ((p) != NULL && (p)->size >= sizeof(size_t))
 
+/*
+ * XTC_STRICT_CONTEXT (configure --enable-strict-context, meson
+ * -Dstrict_context=true; on in a DIAGNOSTIC build): report a call made
+ * where its @context tag does not allow it, so a consumer finds its
+ * off-context calls before 3.0 makes every such refusal XTC_E_STATE
+ * (docs/upgrading-3.0.md).
+ *
+ * __XTC_CTX_REFUSED(rc, fn, tag) is `rc`, the code public function `fn`
+ * (a string) returns for a wrong context, in every build; under the
+ * option it first logs one WARN line naming fn, its tag, and rc.  Use it
+ * in the return statement of a refusal.  __XTC_CTX_BLOCKS(fn) goes
+ * where FIBER call `fn` is about to block an OS thread that is running a
+ * loop outside any fiber (a step task, a callback): that wait stalls
+ * everything else on the loop.  A plain thread blocking in a FIBER call
+ * is the tag's documented fallback and is not reported.  A call that
+ * waits through another (xtc_svr_join through xtc_notify_wait) is
+ * reported under the one that blocks.
+ *
+ * Each (fn, call site) pair reports once; the site is the return
+ * address of the function holding the macro, so a hook inside a shared
+ * helper names the helper's caller.  Records go to the default logger
+ * (xtc_log_set_default); with none installed nothing is written, and
+ * never to stderr.  The code a call returns never changes.
+ */
+#if defined(XTC_DIAGNOSTIC) && !defined(XTC_STRICT_CONTEXT)
+# define XTC_STRICT_CONTEXT 1
+#endif
+#if defined(XTC_STRICT_CONTEXT)
+# if defined(__GNUC__) || defined(__clang__)
+#  define __XTC_CTX_SITE() __builtin_return_address(0)
+# else
+#  define __XTC_CTX_SITE() ((void *)0) /* MSVC: once per function */
+# endif
+int __xtc_ctx_report(const char *fn, const char *tag, int rc, void *site);
+void __xtc_ctx_blocks(const char *fn, void *site);
+# define __XTC_CTX_REFUSED(rc, fn, tag) \
+	__xtc_ctx_report((fn), (tag), (rc), __XTC_CTX_SITE())
+# define __XTC_CTX_BLOCKS(fn) __xtc_ctx_blocks((fn), __XTC_CTX_SITE())
+#else
+# define __XTC_CTX_REFUSED(rc, fn, tag) (rc)
+# define __XTC_CTX_BLOCKS(fn) ((void)0)
+#endif
+
 #endif /* XTC_INT_H */

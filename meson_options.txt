@@ -40,6 +40,11 @@ option('diagnostic',
   value : false,
   description : 'Enable runtime DIAGNOSTIC assertions (mirrors --enable-diagnostic).')
 
+option('strict_context',
+  type : 'boolean',
+  value : false,
+  description : 'Log each call made outside its @context tag (mirrors --enable-strict-context; on with diagnostic).')
+
 option('sched_policy', type : 'boolean', value : false,
   description : 'Enable optional runtime lane policies.')
 
