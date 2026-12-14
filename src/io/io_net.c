@@ -2295,7 +2295,6 @@ __net_sendfile_copy(int sock, int file_fd, int64_t off, size_t len,
  * refuses past it (ENOMEM from SEND_ZC, ENOBUFS from MSG_ZEROCOPY). */
 #define __NET_ZC_PIECE     (1u << 20)
 #define __NET_ZC_POLL_NS   (100LL * 1000000)    /* a wait's safety bound */
-#define __NET_ZC_GRACE_NS  (1000LL * 1000000)   /* after an error */
 
 /*
  * Through io_uring's SEND_ZC, one SQE per piece: the fiber parks until
@@ -2417,15 +2416,16 @@ __net_zc_park(int fd, uint32_t *got)
  * send(2) with MSG_ZEROCOPY, then wait until every send this call made
  * is notified: the kernel numbers each zero-copy send that took bytes,
  * and a notification names a range of those numbers.  A kill (or an
- * error) stops the sending, not the wait for what is already in flight,
- * which is bounded by a grace period once something failed.  Masked so
- * the kill unwinds only after the buffer is the caller's again.
+ * error) stops the sending, not the wait for what is already in flight:
+ * returning earlier would hand the caller a buffer the card may still
+ * read.  A connection that dies purges its queue, which notifies the
+ * rest.  Masked so the kill unwinds only after the buffer is the
+ * caller's again.
  */
 static int
 __net_zc_errq(int fd, const uint8_t *buf, size_t len, size_t *out_sent)
 {
 	uint32_t want = 0, got = 0;
-	int64_t now = 0, grace = -1;
 	size_t sent = 0;
 	int one = 1, err = 0;
 
@@ -2462,13 +2462,6 @@ __net_zc_errq(int fd, const uint8_t *buf, size_t len, size_t *out_sent)
 		int e = __net_zc_park(fd, &got);
 		if (e != 0 && err == 0)
 			err = e;
-		if (err == 0)
-			continue;
-		(void)__os_clock_mono(&now);
-		if (grace < 0)
-			grace = now + __NET_ZC_GRACE_NS;
-		else if (now >= grace)
-			break;
 	}
 	*out_sent = sent;
 	(void)xtc_mask_leave();

@@ -523,8 +523,12 @@ when the send fails, after the kernel has released what was already
 sent.
 One call at a time per socket: two zero-copy sends on one socket at
 once would mix their notifications.
-A kill that arrives during the call takes effect once the kernel has
-released the buffer.
+A kill or a send error stops the sending but not the wait for what is
+already in flight, so a killed fiber unwinds only once the kernel has
+released the buffer; for a peer that stopped reading that is when the
+connection ends, which
+.Fa user_timeout_ms
+bounds.
 .Pp
 .Fn xtc_net_sendfile
 sends up to

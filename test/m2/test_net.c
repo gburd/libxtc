@@ -729,6 +729,93 @@ zc_run(struct zc_state *s)
 	xtc_net_close(s->fd[1]);
 }
 
+/* A kill while the peer reads nothing: the sender stops, but unwinds
+ * only once the kernel has let go of the buffer, which for a peer that
+ * stopped reading is when the connection ends.  The killer closes the
+ * peer after a while; until then the sender must not have exited. */
+struct zk_state {
+	int        fd[2];
+	xtc_pid_t  sender;
+	int        exited_early;
+	int        finished;     /* the send returned: it must not */
+	int        sender_done;
+	uint8_t   *buf;
+};
+
+static void
+zk_sender(void *arg)
+{
+	struct zk_state *s = arg;
+	size_t n;
+	(void)xtc_net_send_zc(s->fd[0], s->buf, ZC_LEN, &n);
+	s->finished = 1;
+}
+
+static void
+zk_sender_exit(void *arg)
+{
+	struct zk_state *s = arg;
+	s->sender_done = 1;
+}
+
+static void
+zk_sender_main(void *arg)
+{
+	(void)xtc_proc_at_exit(zk_sender_exit, arg);
+	zk_sender(arg);
+}
+
+static void
+zk_killer(void *arg)
+{
+	struct zk_state *s = arg;
+	(void)xtc_proc_sleep(50LL * 1000000);
+	(void)xtc_exit_pid(s->sender, 1);
+	(void)xtc_proc_sleep(100LL * 1000000);
+	s->exited_early = s->sender_done;
+	xtc_net_close(s->fd[1]);           /* the connection ends */
+}
+
+static MunitResult
+test_send_zc_kill(const MunitParameter p[], void *d)
+{
+	struct zk_state s;
+	xtc_loop_t *loop = NULL;
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof sa;
+	int lfd = -1;
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	s.buf = xtc_malloc(ZC_LEN);
+	munit_assert_not_null(s.buf);
+	memset(s.buf, 'k', ZC_LEN);
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", 0, &opts,
+	    &lfd), ==, XTC_OK);
+	munit_assert_int(getsockname(lfd, (struct sockaddr *)&sa, &salen), ==,
+	    0);
+	munit_assert_int(xtc_net_dial(XTC_NET_INET, "127.0.0.1",
+	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
+	s.fd[1] = (int)accept(lfd, NULL, NULL);
+	munit_assert_int(s.fd[1], >=, 0);
+	xtc_net_close(lfd);
+	munit_assert_int(xtc_net_setnonblock(s.fd[0]), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zk_sender_main, &s, NULL,
+	    &s.sender), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zk_killer, &s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(s.sender_done, ==, 1);
+	munit_assert_int(s.exited_early, ==, 0);
+	munit_assert_int(s.finished, ==, 0);
+	xtc_net_close(s.fd[0]);
+	xtc_free(s.buf);
+	return MUNIT_OK;
+}
+
 static MunitResult
 test_send_zc(const MunitParameter p[], void *d)
 {
@@ -783,6 +870,7 @@ static MunitTest tests[] = {
 #if !defined(_WIN32)
 	{ "/sendfile",        test_sendfile,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_zc",         test_send_zc,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_zc_kill",    test_send_zc_kill,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 #if defined(__linux__)
 	{ "/listen_backlog",  test_listen_backlog,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

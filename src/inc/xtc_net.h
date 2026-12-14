@@ -453,8 +453,10 @@ XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
  *
  * The kernel releases the pages once the peer has acknowledged the data,
  * so the call takes at least a round trip, and a peer that stops reading
- * holds it until its window opens again (bound that with the TCP knobs,
- * user_timeout_ms).  On io_uring (Linux 6.0 and later) it is one
+ * holds it until its window opens again or the connection ends.  A kill
+ * or a send error stops the sending but not that wait, so a killed fiber
+ * unwinds only once the buffer is free; bound it with user_timeout_ms
+ * (xtc_tcp_opts_t), which ends a connection whose peer stops reading.  On io_uring (Linux 6.0 and later) it is one
  * IORING_OP_SEND_ZC per call and the fiber parks for its completion and
  * its notification; on the other Linux backends it is send(2) with
  * MSG_ZEROCOPY and SO_ZEROCOPY, and the fiber parks for the notifications
