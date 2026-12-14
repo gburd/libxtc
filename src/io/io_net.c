@@ -40,8 +40,11 @@
 #include "xtc_blocking.h"   /* XTC_LAYER_OK: the host lookup runs on the blocking pool */
 #include "xtc_sync.h"       /* XTC_LAYER_OK: the lookup's completion notify */
 #include "xtc_inject.h"
+#include "xtc_aio.h"      /* xtc_net_sendfile's copying path reads the file */
 #include "os_sharp.h"       /* __os_strlcpy */
 #include "os_time.h"
+
+int __xtc_sim_active(void);   /* src/evt/sim.c; see xtc_net_sendfile */
 
 #include <pthread.h>
 
@@ -1779,6 +1782,215 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	}
 	*out_fd = fd;
 	return XTC_OK;
+}
+
+/* ---- sendfile (2.9) ------------------------------------------- */
+
+#if defined(__linux__)
+#  include <sys/sendfile.h>
+#  define __NET_HAVE_SENDFILE 1
+#elif defined(__FreeBSD__)
+#  include <sys/uio.h>    /* FreeBSD: sendfile(2) lives in <sys/socket.h> */
+#  define __NET_HAVE_SENDFILE 1
+#else
+#  define __NET_HAVE_SENDFILE 0
+#endif
+
+/* The copying path's buffer: one heap block per call, big enough that a
+ * large send costs few syscalls, small enough to keep off a fiber stack. */
+#define __NET_SENDFILE_BUF  (64 * 1024)
+
+/* The last socket error as XTC_E_SYS(errno), Winsock's numbering mapped
+ * for the two a send reports in practice. */
+static int
+__net_send_err(void)
+{
+#if defined(_WIN32)
+	int we = WSAGetLastError();
+	if (we == WSAECONNRESET || we == WSAECONNABORTED)
+		return XTC_E_SYS(EPIPE);
+	return XTC_E_IO;
+#else
+	return XTC_E_SYS(errno);
+#endif
+}
+
+static int
+__net_send_would_block(void)
+{
+#if defined(_WIN32)
+	return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+	return errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+}
+
+/*
+ * One sendfile(2) of at most len bytes of file_fd at off.  Returns the
+ * bytes the kernel took (0 at end of file), XTC_E_AGAIN for a full socket
+ * that took none, or XTC_E_SYS(errno).  The two signatures: Linux
+ * returns the count and advances a private offset; FreeBSD returns 0 or
+ * -1 and reports the count in *sbytes, which is meaningful on EAGAIN as
+ * well (a partial send of a non-blocking socket).
+ */
+#if __NET_HAVE_SENDFILE
+static int64_t
+__net_sendfile_raw(int sock, int file_fd, int64_t off, size_t len)
+{
+#if defined(__linux__)
+	off_t o = (off_t)off;
+	ssize_t r;
+
+	do {
+		r = sendfile(sock, file_fd, &o, len);
+	} while (r < 0 && errno == EINTR);
+	if (r >= 0)
+		return (int64_t)r;
+	return errno == EAGAIN || errno == EWOULDBLOCK ? XTC_E_AGAIN :
+	    XTC_E_SYS(errno);
+#else
+	off_t sb = 0;
+	int r;
+
+	r = sendfile(file_fd, sock, (off_t)off, len, NULL, &sb, 0);
+	if (sb > 0)
+		return (int64_t)sb;
+	if (r == 0)
+		return 0;
+	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+		return XTC_E_AGAIN;
+	return XTC_E_SYS(errno);
+#endif
+}
+
+/*
+ * sendfile(2) takes no MSG_NOSIGNAL, so a send to a peer that has gone
+ * raises SIGPIPE, whose default kills the process (measured on Linux
+ * 7.3 with a plain socketpair: exit 141).  Hold SIGPIPE blocked for the
+ * call and consume the one it raised, as xtc_net_close does for a kTLS
+ * close.  The mask is this OS thread's, so the fiber must not move
+ * inside: the preemption bracket.  Two rt_sigprocmask calls per
+ * sendfile, and a sigpending only on EPIPE.
+ */
+static int64_t
+__net_sendfile_once(int sock, int file_fd, int64_t off, size_t len)
+{
+	sigset_t pipe, old, pend;
+	struct timespec zero = { 0, 0 };
+	int64_t r;
+
+	__xtc_unsafe_enter();
+	(void)sigemptyset(&pipe);
+	(void)sigaddset(&pipe, SIGPIPE);
+	(void)pthread_sigmask(SIG_BLOCK, &pipe, &old);
+	r = __net_sendfile_raw(sock, file_fd, off, len);
+	if (r == XTC_E_SYS(EPIPE) && sigismember(&old, SIGPIPE) == 0 &&
+	    sigpending(&pend) == 0 && sigismember(&pend, SIGPIPE) == 1)
+		(void)sigtimedwait(&pipe, NULL, &zero);
+	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+	__xtc_unsafe_leave();
+	return r;
+}
+#endif
+
+/*
+ * The copy: read a buffer of the file with xtc_aio_read (the fiber parks
+ * for it on a loop) and send it, parking on a full socket.  The platforms
+ * without sendfile(2), and the simulator, whose file reads must go
+ * through its own crash and fault models.
+ */
+static int
+__net_sendfile_copy(int sock, int file_fd, int64_t off, size_t len,
+    size_t *out_n)
+{
+	uint8_t *buf;
+	size_t done = 0;
+	int rc = XTC_OK;
+
+	if ((rc = __os_malloc(__NET_SENDFILE_BUF, (void **)&buf)) != XTC_OK)
+		return rc;
+	while (done < len && rc == XTC_OK) {
+		size_t want = len - done, got = 0, sent = 0;
+
+		if (want > __NET_SENDFILE_BUF)
+			want = __NET_SENDFILE_BUF;
+		rc = xtc_aio_read(file_fd, buf, want, off + (int64_t)done, &got);
+		if (rc != XTC_OK || got == 0)
+			break;
+		while (sent < got) {
+			ssize_t w = send(sock, (const char *)buf + sent,
+			    (int)(got - sent), __NET_NOSIG);
+			if (w > 0) {
+				sent += (size_t)w;
+				continue;
+			}
+			if (w < 0 && __net_send_would_block()) {
+				if (__net_wait_fd(sock, XTC_IO_WRITABLE, -1) != 0) {
+					rc = XTC_E_IO;
+					break;
+				}
+				continue;
+			}
+#if !defined(_WIN32)
+			if (w < 0 && errno == EINTR)
+				continue;
+#endif
+			rc = __net_send_err();
+			break;
+		}
+		done += sent;
+	}
+	__os_free(buf);
+	if (rc == XTC_OK)
+		*out_n = done;
+	return rc;
+}
+
+/* PUBLIC: int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *)); */
+/*
+ * The kernel path parks on EAGAIN and loops until len is sent or the
+ * file ends.  Under the simulator it takes the copy, so the file read is
+ * the sim's (its faults, its crash model) and no real socket wait leaks
+ * into a seeded run beyond what xtc_net_send_frame already does.
+ */
+int
+xtc_net_sendfile(int sock, int file_fd, int64_t off, size_t len,
+    size_t *out_n)
+{
+#if __NET_HAVE_SENDFILE
+	size_t done = 0;
+#endif
+
+	if (out_n == NULL || sock < 0 || file_fd < 0 || off < 0)
+		return XTC_E_INVAL;
+#if __NET_HAVE_SENDFILE
+	if (__xtc_sim_active())
+		return __net_sendfile_copy(sock, file_fd, off, len, out_n);
+	while (done < len) {
+		size_t want = len - done;
+		int64_t r;
+
+		/* Linux moves at most 0x7ffff000 bytes per call anyway. */
+		if (want > (size_t)XTC_NET_IO_CHUNK)
+			want = (size_t)XTC_NET_IO_CHUNK;
+		r = __net_sendfile_once(sock, file_fd, off + (int64_t)done,
+		    want);
+		if (r > 0) {
+			done += (size_t)r;
+			continue;
+		}
+		if (r == 0)
+			break;                      /* end of file */
+		if (r != XTC_E_AGAIN)
+			return (int)r;
+		if (__net_wait_fd(sock, XTC_IO_WRITABLE, -1) != 0)
+			return XTC_E_IO;
+	}
+	*out_n = done;
+	return XTC_OK;
+#else
+	return __net_sendfile_copy(sock, file_fd, off, len, out_n);
+#endif
 }
 
 #if !defined(_WIN32)

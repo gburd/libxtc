@@ -20,6 +20,7 @@
 .Nm xtc_net_send_frame ,
 .Nm xtc_net_send_framev ,
 .Nm xtc_net_recv_frame ,
+.Nm xtc_net_sendfile ,
 .Nm xtc_net_udp_socket ,
 .Nm xtc_net_udp_sendto ,
 .Nm xtc_net_udp_recvfrom ,
@@ -62,6 +63,8 @@
 .Fn xtc_net_send_framev "int fd" "const struct iovec *iov" "int iovcnt"
 .Ft int
 .Fn xtc_net_recv_frame "int fd" "void **out" "size_t *out_len" "size_t max_len" "int64_t timeout_ns"
+.Ft int
+.Fn xtc_net_sendfile "int sock" "int file_fd" "int64_t off" "size_t len" "size_t *out_n"
 .Ft int
 .Fn xtc_net_udp_socket "xtc_net_family_t fam" "const char *host" "int port" "int *out_fd"
 .Ft int
@@ -349,6 +352,58 @@ on a fd
 .Pq POSIX path or
 .Dv FIONBIO
 .Pq Windows path .
+.Pp
+.Fn xtc_net_sendfile
+sends up to
+.Fa len
+bytes of the file
+.Fa file_fd ,
+from file offset
+.Fa off ,
+to the stream socket
+.Fa sock
+without copying them through user space:
+.Xr sendfile 2
+on Linux and FreeBSD.
+Elsewhere, and under the simulator, it reads the file into a buffer of
+its own
+.Pq Xr xtc_aio_read 3
+and sends that: the same bytes and outcome, at the cost of the copy.
+It returns when all
+.Fa len
+bytes are sent or the file ends, with the count in
+.Fa *out_n
+(0 at or past the end of the file).
+A full socket parks the calling fiber until it is writable, as
+.Fn xtc_net_send_frame
+does; off a fiber the OS thread waits in
+.Xr poll 2 .
+The file's own offset does not move.
+A peer that has gone is
+.Dv XTC_E_SYS(EPIPE) ,
+never SIGPIPE: the call holds SIGPIPE blocked around
+.Xr sendfile 2 ,
+which takes no
+.Dv MSG_NOSIGNAL .
+.Dv XTC_E_INVAL
+for a NULL
+.Fa out_n
+or a negative
+.Fa sock ,
+.Fa file_fd
+or
+.Fa off ;
+.Dv XTC_E_SYS(errno)
+when the read or the send fails, with
+.Fa *out_n
+unwritten.
+The kernel reads a page that is not cached on the calling thread, so a
+cold range stalls the loop for the disk: use it for cached data (a log
+segment just written, a hot static file), or read cold data with
+.Xr xtc_aio_read 3
+and send it.
+For a kernel-TLS connection use
+.Xr xtc_tls_sendfile 3 .
 .Pp
 .Sy Unix domain sockets:
 .Fn xtc_net_unix_listen
@@ -669,6 +724,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_net_recv_frame ,
 .Fn xtc_net_send_frame ,
 .Fn xtc_net_send_framev ,
+.Fn xtc_net_sendfile ,
 .Fn xtc_net_udp_sendto
 .El
 .\" context:end
@@ -679,6 +735,8 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_net_sendfile
+arrived in 2.9.
 .Fn xtc_net_apply_tcp_opts_ex ,
 .Fn xtc_net_dial_deadline ,
 the per-platform keepalive map, and non-inheritable Windows sockets

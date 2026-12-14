@@ -68,6 +68,7 @@ int xtc_net_listen_backlog __P((xtc_net_family_t, const char *, int, const xtc_t
 int xtc_net_recv_frame __P((int, void **, size_t *, size_t, int64_t));
 int xtc_net_send_frame __P((int, const void *, size_t));
 int xtc_net_send_framev __P((int, const struct iovec *, int));
+int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *));
 int xtc_tls_handshake_deadline __P((xtc_tls_t *, int64_t));
 int64_t __xtc_io_sim_next_due __P((xtc_io_t *));
 size_t xtc_bdev_mem_align __P((const xtc_bdev_t *));

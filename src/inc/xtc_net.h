@@ -343,6 +343,38 @@ XTC_API int xtc_net_send_frame(int fd, const void *buf, size_t len);
 XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
     size_t max_len, int64_t timeout_ns);
 
+/*
+ * PUBLIC: int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *));
+ *
+ * Send up to len bytes of the file file_fd, starting at file offset off,
+ * to the stream socket sock, from the page cache without a copy through
+ * user space: sendfile(2) on Linux and FreeBSD.  Elsewhere (macOS, the
+ * other BSDs, illumos, AIX, Windows) and under the simulator the call
+ * reads the file into a buffer of its own and sends that, so the bytes
+ * and the outcome are the same and only the CPU cost differs.  TLS is
+ * not involved: for a kernel-TLS connection use xtc_tls_sendfile.
+ *
+ * The call returns when all len bytes are sent, when the file ends
+ * (fewer bytes, as with pread(2)), or on an error.  A full socket parks
+ * the calling fiber until the socket is writable (off a fiber the OS
+ * thread waits in poll(2)), so a non-blocking socket is the loop-friendly
+ * choice, as for xtc_net_send_frame.  It does not move the file's own
+ * offset.  XTC_OK with the bytes sent in *out_n (0 at or past the end of
+ * the file); XTC_E_INVAL for a NULL out_n, a negative sock, file_fd or
+ * off; XTC_E_SYS(errno) when the read or the send fails (EPIPE for a
+ * peer that has gone, never SIGPIPE), *out_n then unwritten.  (2.9)
+ *
+ * NB: sendfile(2) reads the file's pages on the calling thread, so a
+ * range that is not in the page cache stalls the loop for the disk read.
+ * It suits files that are cached (a log segment just written, a hot
+ * static file); ask for the read ahead first (xtc_fs_fadvise WILLNEED)
+ * or read cold data with xtc_aio_read and send it.
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_net_sendfile(int sock, int file_fd, int64_t off, size_t len,
+                             size_t *out_n);
+
 #if !defined(_WIN32)
 /*
  * PUBLIC: int xtc_net_send_framev __P((int, const struct iovec *, int));

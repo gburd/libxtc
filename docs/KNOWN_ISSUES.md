@@ -280,6 +280,18 @@ its descriptor to an fd-based facility such as `xtc_iosched`; before,
 a caller guessed the alignment and could not batch writes to a device
 (`test_bdev` `/m2/bdev/roundtrip`; `25_pageio`'s backup).
 
+## ADDED (2.9): `xtc_net_sendfile` sends a file range to a socket
+
+A server that streamed a file to a socket read it into a buffer and
+sent the buffer, because the only sendfile call was
+`xtc_tls_sendfile`, for a kernel-TLS connection.
+`xtc_net_sendfile(sock, file_fd, off, len, &n)` is sendfile(2) on Linux
+and FreeBSD (its signature there differs, and is handled), and a read
+and send through a buffer of its own elsewhere and under the simulator.
+A full socket parks the fiber; a peer that has gone is
+`XTC_E_SYS(EPIPE)`, not SIGPIPE, though sendfile(2) takes no
+`MSG_NOSIGNAL` (`test_net` `/m2/net/sendfile`).
+
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever
