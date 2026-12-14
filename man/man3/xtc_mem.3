@@ -99,16 +99,20 @@ The faults are paid up front, on the calling thread: populate a large
 region at start-up, not on a loop's hot path.
 .El
 .Ss Measured
-On a two-socket host, in two runs on a host that was not otherwise idle,
-threads pinned one per core on one node: a dependent-load chase over
-512 MiB read 129 to 136 ns from memory mapped on the threads' own node
-and 209 to 227 ns from the other node's, and 114 to 126 ns from its own
-with
-.Dv XTC_MEM_HUGE ;
-28 threads copying moved 48 to 49 GB/s through their own node's memory
-and 19 to 20 GB/s through the other's.
-Memory mapped on the own node measured the same as plain memory first
-touched there.
+On a two-socket host, in two runs, with 28 threads pinned one per core
+on one node and 512 MiB per mapping: a dependent load from memory on the
+other node took 1.4 to 2.0 times as long as one from the threads' own
+node (1.56 to 1.65 in most repetitions; about 130 ns against 210 ns),
+and the 28 threads copying moved 2.3 to 2.6 times as many bytes a second
+through their own node's memory (45 to 51 GB/s against 19 to 20).
+.Dv XTC_MEM_HUGE
+cut the own-node latency by 12 to 15 percent.
+Memory mapped on the threads' own node measured the same as plain
+memory first touched there (latency ratios 0.94 to 1.12), so the call
+costs nothing once the memory is mapped: what it buys is that the first
+touch no longer decides.
+Other processes ran on the host during both runs; the ratios held
+better than the absolute figures.
 .Ss Simulator
 Under the simulator (a simulator build, or any call while it is active)
 the memory is plain pages: the node and

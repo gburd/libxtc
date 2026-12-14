@@ -169,8 +169,9 @@ binding is a preference (a full node lends pages) and NUMA balancing
 does not move a bound range.  `xtc_slab_opts_t` gains `node` (offset
 112) with the flags `XTC_SLAB_NODE` and `XTC_SLAB_HUGE`, so a slab's
 chunks come from it too, and sqlxtc takes `--storage-numa` and
-`--storage-huge` (off by default: not shown to help on the one
-two-socket host measured, which was not idle).  The simulator maps plain
+`--storage-huge` (off by default: on the one two-socket host measured,
+no placement beat it on a read-only lookup load and `interleave` lost to
+it at 32 loops).  The simulator maps plain
 memory and ignores the node.  `test_mem`, `test_slab` (`/placed`),
 `test_sim_slab`, `test_sim_bufmgr`, and planted bug 269 cover them.
 

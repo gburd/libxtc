@@ -984,19 +984,35 @@ the choice instead, through
 
 `--storage-huge` adds huge pages (transparent huge pages where the
 kernel has no reserved pool).  A bound pool is not moved by NUMA
-balancing, so `local` suits a server whose loops all run on one socket,
-and `interleave` one whose loops run on every socket.
+balancing.
 
-The default stays `off` because no setting beat it by more than the
-run-to-run spread on the one two-socket host it was measured on: an
-8-million-key read-only tree read by 16 loops on one node ran 4.2 to 9.1
-million lookups a second whatever the placement, and by 32 loops on both
-nodes 2.8 to 6.4 million.  That host was not idle (another process held
-one node's cores and memory), so treat this as unmeasured rather than as
-measured to make no difference.  The memory itself is not in doubt: on
-the same host a pointer chase read 131 ns from memory on its own node
-and 520 to 570 ns from the busy node's, and huge pages took the local
-figure to 115 ns.
+The default stays `off`, because on the one two-socket host measured no
+setting was a win and `interleave` was a loss.  The workload was an
+8-million-key read-only tree that fits the pool, with every arm run in
+turn within each repetition so all of them saw the same background
+load:
+
+| loops | pool | lookups a second, 4 repetitions (millions) |
+| --- | --- | --- |
+| 16 on one node | `off`, first touched on that node | 6.4, 8.0, 6.9, 5.5 |
+| 16 on one node | `off`, first touched on the other node | 6.7, 7.5, 7.0, 6.4 |
+| 16 on one node | `local` | 9.0, 9.3, 4.7, 3.5 |
+| 16 on one node | `interleave` | 7.3, 6.9, 6.9, 6.2 |
+| 32 on both nodes | `off`, first touched on one node | 7.6, 6.7, 5.3, 7.5 |
+| 32 on both nodes | `interleave` | 5.0, 4.4, 3.3, 2.5 |
+
+`local` led `off` by 16 to 40% in the first two repetitions and trailed
+it by a third in the last two, while another process took about 20 GB
+of the host's memory.  A pool first touched on the other node (under a
+local-allocation policy, so the kernel did not move it) read about as
+fast as a local one, which suggests these lookups are bound by the
+tree's latches and comparisons more than by memory latency.  An interleaved pool lost to
+the default at 32 loops in every repetition.  The memory itself is not
+in doubt: on the same host a dependent load from the other node's memory
+took 1.6 times as long and a copy ran at 40% of the speed
+([`xtc_mem(3)`]({{ '/reference/api/xtc_mem/' | relative_url }}) has the
+figures), so a workload that misses in cache more than this one may
+measure differently.
 
 ### Replacement policy
 
