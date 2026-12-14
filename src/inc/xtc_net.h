@@ -262,6 +262,103 @@ XTC_API int xtc_net_udp_recvfrom(int fd, void *buf, size_t buflen,
                                  char *out_host, size_t out_host_size,
                                  int *out_port, size_t *out_n);
 
+/* ---- UDP batches (2.9) ----------------------------------------
+ *
+ * xtc_net_udp_sendto and _recvfrom move one datagram per system call and
+ * resolve or print the peer's address on every call.  A UDP service that
+ * moves many datagrams wants both off the hot path: the batch calls move
+ * up to XTC_NET_DGRAM_MAX datagrams per call (sendmmsg(2) and recvmmsg(2)
+ * on Linux and FreeBSD, one sendto/recvfrom per datagram elsewhere and
+ * under the simulator), and carry the peer as an xtc_net_addr_t, a binary
+ * socket address that is filled once (xtc_net_addr_set) and copied from
+ * a received datagram to a reply as it is.
+ */
+
+/* A peer address: room for an IPv4 or IPv6 socket address, opaque to
+ * the caller.  len 0 means none.  Fill it with xtc_net_addr_set, read it
+ * with xtc_net_addr_get, or copy it whole. */
+typedef struct xtc_net_addr {
+	uint32_t len;          /* bytes of `sa` in use; 0 = no address */
+	uint32_t pad_;         /* zero */
+	uint64_t sa[16];       /* a struct sockaddr_storage's worth, aligned */
+} xtc_net_addr_t;
+
+/*
+ * One datagram of a batch.  Size-first: start from XTC_NET_DGRAM_INIT.
+ * The calls take an array of these and step through it by d[0].size, so
+ * an array built against this header keeps working when a later minor
+ * appends a field, and every element of one array has the same size.
+ *
+ * Send: buf and len are the payload, addr the destination (an addr with
+ * len 0 sends to the socket's connected peer).  Receive: buf and len are
+ * the caller's buffer, addr receives the sender, and the library writes
+ * n (the datagram's bytes) and flags.  A datagram longer than len is cut
+ * to len and its flags carry XTC_NET_DGRAM_TRUNC.
+ */
+typedef struct xtc_net_dgram {
+	size_t          size;  /* sizeof(xtc_net_dgram_t): XTC_NET_DGRAM_INIT */
+	void           *buf;
+	size_t          len;   /* bytes to send, or the buffer's capacity */
+	size_t          n;     /* OUT (receive): the datagram's bytes */
+	uint32_t        flags; /* OUT (receive): XTC_NET_DGRAM_* */
+	uint32_t        pad_;  /* zero */
+	xtc_net_addr_t  addr;  /* IN (send) or OUT (receive): the peer */
+} xtc_net_dgram_t;
+
+#define XTC_NET_DGRAM_INIT { .size = sizeof(xtc_net_dgram_t) }
+#define XTC_NET_DGRAM_TRUNC  0x1u   /* the datagram was longer than len */
+/* The most datagrams one batch call takes (Linux's UIO_MAXIOV). */
+#define XTC_NET_DGRAM_MAX    1024
+
+/*
+ * PUBLIC: int xtc_net_addr_set __P((xtc_net_addr_t *, const char *, int));
+ * PUBLIC: int xtc_net_addr_get __P((const xtc_net_addr_t *, char *, size_t, int *));
+ *
+ * xtc_net_addr_set fills addr from a NUMERIC host (an IPv4 or IPv6
+ * literal) and a port; a name is XTC_E_INVAL (resolve it once with
+ * xtc_dns_resolve).  xtc_net_addr_get prints the address into out_host
+ * (at least 46 bytes holds any) and the port into *out_port; either may
+ * be NULL.  XTC_E_INVAL for a NULL addr, a port outside 0..65535, or an
+ * addr that holds no IPv4 or IPv6 address.  (2.9)
+ *
+ * @context ANY
+ */
+XTC_API int xtc_net_addr_set(xtc_net_addr_t *addr, const char *host,
+                             int port);
+XTC_API int xtc_net_addr_get(const xtc_net_addr_t *addr, char *out_host,
+                             size_t out_host_size, int *out_port);
+
+/*
+ * PUBLIC: int xtc_net_udp_sendn __P((int, xtc_net_dgram_t *, int, size_t *));
+ * PUBLIC: int xtc_net_udp_recvn __P((int, xtc_net_dgram_t *, int, int64_t, size_t *));
+ *
+ * xtc_net_udp_sendn sends d[0..n) in order and returns when all n are
+ * sent, parking the calling fiber while the socket's buffer is full (off
+ * a fiber the thread waits in poll(2)).  XTC_OK with *out_n = n.  On a
+ * send error it stops: XTC_E_SYS(errno) with *out_n the datagrams sent
+ * before it (the failed one is d[*out_n]).
+ *
+ * xtc_net_udp_recvn receives up to n datagrams into d[0..n) and returns
+ * as soon as at least one is in: what the socket holds then, up to n, in
+ * one call.  timeout_ns: XTC_FOREVER waits until a datagram arrives,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  XTC_OK with
+ * the count in *out_n (>= 1), each datagram's n, flags and addr written;
+ * XTC_E_TIMEDOUT when the wait ran out with none, XTC_E_AGAIN for
+ * XTC_NOWAIT with none, XTC_E_SYS(errno) for a receive error.
+ *
+ * Both: fd is a UDP socket (xtc_net_udp_socket); n is 1 to
+ * XTC_NET_DGRAM_MAX; d[0].size covers every field above and is the
+ * array's stride; XTC_E_INVAL for any of these, a NULL d or out_n, or a
+ * NULL buf with a non-zero len, before anything moves.  *out_n is
+ * written on XTC_OK and on a send error.  (2.9)
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_net_udp_sendn(int fd, xtc_net_dgram_t *d, int n,
+                              size_t *out_n);
+XTC_API int xtc_net_udp_recvn(int fd, xtc_net_dgram_t *d, int n,
+                              int64_t timeout_ns, size_t *out_n);
+
 /* ---- DNS resolution ------------------------------------------
  *
  * xtc_dns_resolve resolves a hostname to a printable address string.

@@ -1646,9 +1646,10 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 }
 
 /*
- * Wait for fd to become writable, until the absolute deadline
- * deadline_ns (xtc_clock_mono; < 0 = forever).  XTC_OK when it is,
- * XTC_E_AGAIN at the deadline, XTC_E_IO if the wait itself failed.
+ * Wait for fd to become ready for interest (XTC_IO_READABLE or
+ * XTC_IO_WRITABLE), until the absolute deadline deadline_ns
+ * (xtc_clock_mono; < 0 = forever).  XTC_OK when it is, XTC_E_AGAIN at
+ * the deadline, XTC_E_IO if the wait itself failed.
  *
  * Separate from __net_wait_fd above, which folds the deadline and a
  * failed wait into one -1: a connect caller must tell "your deadline
@@ -1656,7 +1657,7 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
  * asked for and the second is a bug.
  */
 static int
-__net_wait_writable(int fd, int64_t deadline_ns)
+__net_wait_ready(int fd, uint32_t interest, int64_t deadline_ns)
 {
 	int64_t now = 0, to = -1;
 	int r;
@@ -1667,7 +1668,7 @@ __net_wait_writable(int fd, int64_t deadline_ns)
 			return XTC_E_AGAIN;
 	}
 	/* On a fiber, park it (see __net_wait_fd); off one, poll(2). */
-	r = __xtc_fiber_wait_fd(fd, XTC_IO_WRITABLE, to);
+	r = __xtc_fiber_wait_fd(fd, interest, to);
 	if (r == XTC_E_AGAIN)
 		return XTC_E_AGAIN;
 	if (r != XTC_E_STATE)
@@ -1682,7 +1683,7 @@ __net_wait_writable(int fd, int64_t deadline_ns)
 		if (ms > 0x7fffffff)
 			ms = 0x7fffffff;
 		p.fd = fd;
-		p.events = POLLOUT;
+		p.events = (interest & XTC_IO_READABLE) != 0 ? POLLIN : POLLOUT;
 		p.revents = 0;
 #if defined(_WIN32)
 		do {
@@ -1768,7 +1769,8 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	 * ETIMEDOUT in SO_ERROR, so a caller can tell it from this
 	 * function's deadline (XTC_E_AGAIN).
 	 */
-	if ((rc = __net_wait_writable(fd, deadline_ns)) != XTC_OK) {
+	if ((rc = __net_wait_ready(fd, XTC_IO_WRITABLE, deadline_ns)) !=
+	    XTC_OK) {
 		xtc_net_close(fd);
 		return rc;
 	}
@@ -1781,6 +1783,313 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 		return __net_connect_err(err);
 	}
 	*out_fd = fd;
+	return XTC_OK;
+}
+
+/* ---- UDP batches (2.9) ------------------------------------------ */
+
+#if defined(__linux__) || defined(__FreeBSD__)
+#  define __NET_HAVE_MMSG 1
+#else
+#  define __NET_HAVE_MMSG 0
+#endif
+
+/* Datagrams per system call: the mmsghdr and iovec arrays of one chunk
+ * (2.5 KiB) stay on the stack, under the 4 KiB frame gate. */
+#define __NET_DG_CHUNK 32
+
+#define __NET_DG(d, stride, i) \
+	((xtc_net_dgram_t *)(void *)((char *)(d) + (size_t)(i) * (stride)))
+
+_Static_assert(sizeof(struct sockaddr_storage) <=
+    sizeof(((xtc_net_addr_t *)0)->sa), "xtc_net_addr_t holds a sockaddr");
+
+/* PUBLIC: int xtc_net_addr_set __P((xtc_net_addr_t *, const char *, int)); */
+int
+xtc_net_addr_set(xtc_net_addr_t *addr, const char *host, int port)
+{
+	struct sockaddr_in a4;
+	struct sockaddr_in6 a6;
+
+	WSA_INIT_ONCE();
+	if (addr == NULL || host == NULL || port < 0 || port > 65535)
+		return XTC_E_INVAL;
+	memset(addr, 0, sizeof *addr);
+	memset(&a4, 0, sizeof a4);
+	memset(&a6, 0, sizeof a6);
+	if (inet_pton(AF_INET, host, &a4.sin_addr) == 1) {
+		a4.sin_family = AF_INET;
+		a4.sin_port = htons((uint16_t)port);
+		memcpy(addr->sa, &a4, sizeof a4);
+		addr->len = (uint32_t)sizeof a4;
+		return XTC_OK;
+	}
+	if (inet_pton(AF_INET6, host, &a6.sin6_addr) == 1) {
+		a6.sin6_family = AF_INET6;
+		a6.sin6_port = htons((uint16_t)port);
+		memcpy(addr->sa, &a6, sizeof a6);
+		addr->len = (uint32_t)sizeof a6;
+		return XTC_OK;
+	}
+	return XTC_E_INVAL;
+}
+
+/* PUBLIC: int xtc_net_addr_get __P((const xtc_net_addr_t *, char *, size_t, int *)); */
+int
+xtc_net_addr_get(const xtc_net_addr_t *addr, char *out_host,
+    size_t out_host_size, int *out_port)
+{
+	struct sockaddr_storage ss;
+	const void *ip;
+	int af, port;
+
+	WSA_INIT_ONCE();
+	if (addr == NULL || addr->len > sizeof ss)
+		return XTC_E_INVAL;
+	memset(&ss, 0, sizeof ss);
+	memcpy(&ss, addr->sa, addr->len);
+	if (ss.ss_family == AF_INET && addr->len >= sizeof(struct sockaddr_in)) {
+		const struct sockaddr_in *a = (const struct sockaddr_in *)&ss;
+		af = AF_INET;
+		ip = &a->sin_addr;
+		port = ntohs(a->sin_port);
+	} else if (ss.ss_family == AF_INET6 &&
+	    addr->len >= sizeof(struct sockaddr_in6)) {
+		const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)&ss;
+		af = AF_INET6;
+		ip = &a->sin6_addr;
+		port = ntohs(a->sin6_port);
+	} else {
+		return XTC_E_INVAL;
+	}
+	if (out_host != NULL && out_host_size > 0 &&
+	    inet_ntop(af, ip, out_host, (socklen_t)out_host_size) == NULL)
+		return XTC_E_INVAL;
+	if (out_port != NULL)
+		*out_port = port;
+	return XTC_OK;
+}
+
+/*
+ * Refuse a batch before anything moves: the count, the stride (d[0].size,
+ * which covers every field and keeps every element aligned), and each
+ * element's own size, buffer, and (send) address length.
+ */
+static int
+__net_dg_check(int fd, xtc_net_dgram_t *d, int n, size_t *out_n, int send)
+{
+	size_t stride;
+	int i;
+
+	if (fd < 0 || d == NULL || out_n == NULL || n < 1 ||
+	    n > XTC_NET_DGRAM_MAX)
+		return XTC_E_INVAL;
+	stride = d->size;
+	if (stride < sizeof(xtc_net_dgram_t) ||
+	    stride % _Alignof(xtc_net_dgram_t) != 0)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++) {
+		const xtc_net_dgram_t *g = __NET_DG(d, stride, i);
+		if (g->size != stride || (g->buf == NULL && g->len != 0) ||
+		    g->len > (size_t)INT_MAX)
+			return XTC_E_INVAL;
+		if (send && g->addr.len > sizeof(struct sockaddr_storage))
+			return XTC_E_INVAL;
+	}
+	return XTC_OK;
+}
+
+#if !defined(_WIN32)
+/* The msghdr for one datagram: its buffer, and its peer (the
+ * destination, or room for the sender). */
+static void
+__net_dg_hdr(xtc_net_dgram_t *g, struct msghdr *mh, struct iovec *v,
+    int recv)
+{
+	memset(mh, 0, sizeof *mh);
+	v->iov_base = g->buf;
+	v->iov_len = g->len;
+	mh->msg_iov = v;
+	mh->msg_iovlen = 1;
+	if (recv) {
+		mh->msg_name = g->addr.sa;
+		mh->msg_namelen = (socklen_t)sizeof(struct sockaddr_storage);
+	} else if (g->addr.len > 0) {
+		mh->msg_name = g->addr.sa;
+		mh->msg_namelen = (socklen_t)g->addr.len;
+	}
+}
+
+/* A received datagram's outputs, from its msghdr and byte count. */
+static void
+__net_dg_got(xtc_net_dgram_t *g, const struct msghdr *mh, size_t got)
+{
+	g->n = got;
+	g->flags = (mh->msg_flags & MSG_TRUNC) != 0 ? XTC_NET_DGRAM_TRUNC : 0;
+	g->addr.len = (uint32_t)mh->msg_namelen;
+}
+
+static int
+__net_dg_errno(void)
+{
+	return errno == EAGAIN || errno == EWOULDBLOCK ? XTC_E_AGAIN :
+	    XTC_E_SYS(errno);
+}
+#endif
+
+/*
+ * Move up to k (at most __NET_DG_CHUNK) datagrams of the batch, from
+ * element at, without waiting.  The count moved (>= 1); XTC_E_AGAIN when
+ * the socket could take or give none; XTC_E_SYS(errno) when the first
+ * one failed (a failure after the first ends the run early, and the next
+ * call meets it first).  sendmmsg/recvmmsg where the kernel has them,
+ * one sendmsg/recvmsg per datagram elsewhere and under the simulator.
+ */
+static int
+__net_dg_move(int fd, xtc_net_dgram_t *d, size_t stride, int at, int k,
+    int recv)
+{
+#if __NET_HAVE_MMSG
+	struct mmsghdr mm[__NET_DG_CHUNK];
+	struct iovec v[__NET_DG_CHUNK];
+#endif
+	int i;
+
+	if (k > __NET_DG_CHUNK)
+		k = __NET_DG_CHUNK;
+#if __NET_HAVE_MMSG
+	if (!__xtc_sim_active()) {
+		int r;
+		for (i = 0; i < k; i++) {
+			__net_dg_hdr(__NET_DG(d, stride, at + i), &mm[i].msg_hdr,
+			    &v[i], recv);
+			mm[i].msg_len = 0;
+		}
+		do {
+			r = recv ? recvmmsg(fd, mm, (unsigned)k, MSG_DONTWAIT,
+			    NULL) : sendmmsg(fd, mm, (unsigned)k, __NET_NOSIG);
+		} while (r < 0 && errno == EINTR);
+		if (r < 0)
+			return __net_dg_errno();
+		if (recv)
+			for (i = 0; i < r; i++)
+				__net_dg_got(__NET_DG(d, stride, at + i),
+				    &mm[i].msg_hdr, (size_t)mm[i].msg_len);
+		return r > 0 ? r : XTC_E_AGAIN;
+	}
+#endif
+	for (i = 0; i < k; i++) {
+		xtc_net_dgram_t *g = __NET_DG(d, stride, at + i);
+#if defined(_WIN32)
+		int r, we, alen = (int)sizeof(struct sockaddr_storage);
+
+		if (recv) {
+			g->flags = 0;
+			r = recvfrom(fd, (char *)g->buf, (int)g->len, 0,
+			    (struct sockaddr *)g->addr.sa, &alen);
+			if (r < 0 && WSAGetLastError() == WSAEMSGSIZE) {
+				r = (int)g->len;
+				g->flags = XTC_NET_DGRAM_TRUNC;
+			}
+			if (r >= 0) {
+				g->n = (size_t)r;
+				g->addr.len = (uint32_t)alen;
+			}
+		} else {
+			r = sendto(fd, (const char *)g->buf, (int)g->len, 0,
+			    g->addr.len > 0 ? (const struct sockaddr *)g->addr.sa :
+			    NULL, (int)g->addr.len);
+		}
+		if (r >= 0)
+			continue;
+		if (i > 0)
+			return i;
+		we = WSAGetLastError();
+		return we == WSAEWOULDBLOCK ? XTC_E_AGAIN : XTC_E_IO;
+#else
+		struct msghdr mh;
+		struct iovec v1;
+		ssize_t r;
+
+		__net_dg_hdr(g, &mh, &v1, recv);
+		do {
+			r = recv ? recvmsg(fd, &mh, MSG_DONTWAIT) :
+			    sendmsg(fd, &mh, __NET_NOSIG);
+		} while (r < 0 && errno == EINTR);
+		if (r >= 0) {
+			if (recv)
+				__net_dg_got(g, &mh, (size_t)r);
+			continue;
+		}
+		return i > 0 ? i : __net_dg_errno();
+#endif
+	}
+	return k;
+}
+
+/* PUBLIC: int xtc_net_udp_sendn __P((int, xtc_net_dgram_t *, int, size_t *)); */
+int
+xtc_net_udp_sendn(int fd, xtc_net_dgram_t *d, int n, size_t *out_n)
+{
+	int done = 0, r;
+
+	if (__net_dg_check(fd, d, n, out_n, 1) != XTC_OK)
+		return XTC_E_INVAL;
+	while (done < n) {
+		r = __net_dg_move(fd, d, d->size, done, n - done, 0);
+		if (r > 0) {
+			done += r;
+			continue;
+		}
+		if (r == XTC_E_AGAIN &&
+		    (r = __net_wait_ready(fd, XTC_IO_WRITABLE, -1)) == XTC_OK)
+			continue;
+		*out_n = (size_t)done;
+		return r;
+	}
+	*out_n = (size_t)n;
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_net_udp_recvn __P((int, xtc_net_dgram_t *, int, int64_t, size_t *)); */
+/*
+ * Waits only while nothing has arrived; once a datagram is in, it takes
+ * what the socket holds, chunk by chunk, and stops at the first chunk
+ * that comes back short (the socket is drained) or at n.
+ */
+int
+xtc_net_udp_recvn(int fd, xtc_net_dgram_t *d, int n, int64_t timeout_ns,
+    size_t *out_n)
+{
+	int64_t deadline = -1;
+	int got = 0, want, r;
+
+	if (__net_dg_check(fd, d, n, out_n, 0) != XTC_OK)
+		return XTC_E_INVAL;
+	if (timeout_ns > 0) {
+		(void)__os_clock_mono(&deadline);
+		deadline += timeout_ns;
+	}
+	for (;;) {
+		want = n - got < __NET_DG_CHUNK ? n - got : __NET_DG_CHUNK;
+		r = __net_dg_move(fd, d, d->size, got, want, 1);
+		if (r > 0) {
+			got += r;
+			if (r == want && got < n)
+				continue;
+			break;
+		}
+		if (got > 0)
+			break;          /* an error waits for the next call */
+		if (r != XTC_E_AGAIN || timeout_ns == 0)
+			return r;
+		r = __net_wait_ready(fd, XTC_IO_READABLE, deadline);
+		if (r == XTC_E_AGAIN)
+			return XTC_E_TIMEDOUT;
+		if (r != XTC_OK)
+			return r;
+	}
+	*out_n = (size_t)got;
 	return XTC_OK;
 }
 

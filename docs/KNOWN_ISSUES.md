@@ -280,6 +280,20 @@ its descriptor to an fd-based facility such as `xtc_iosched`; before,
 a caller guessed the alignment and could not batch writes to a device
 (`test_bdev` `/m2/bdev/roundtrip`; `25_pageio`'s backup).
 
+## ADDED (2.9): `xtc_net_udp_sendn` and `xtc_net_udp_recvn` move datagrams in batches
+
+`xtc_net_udp_sendto` and `xtc_net_udp_recvfrom` move one datagram per
+system call, and resolve or print the peer's address on every call.
+The batch calls take an array of size-first `xtc_net_dgram_t` (buffer,
+length, peer, and on receive the byte count and a truncation flag) and
+move up to 1024 datagrams per call: sendmmsg(2) and recvmmsg(2), 32 per
+system call, on Linux and FreeBSD, one call per datagram elsewhere and
+under the simulator.  The peer is a binary `xtc_net_addr_t`, filled
+once from a numeric address (`xtc_net_addr_set`), printed on demand
+(`xtc_net_addr_get`), and copied from a request to its reply as it is.
+`xtc_net_udp_recvn` returns what has arrived once one datagram is in;
+its wait returns `XTC_E_TIMEDOUT` (`test_net_udp` `/m2/net_udp/udp_batch`).
+
 ## ADDED (2.9): `xtc_net_sendfile` sends a file range to a socket
 
 A server that streamed a file to a socket read it into a buffer and

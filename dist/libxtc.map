@@ -318,7 +318,11 @@ XTC_2.9 {
 		xtc_down_info;
 		xtc_fs_fadvise;
 		xtc_fs_set_direct;
+		xtc_net_addr_get;
+		xtc_net_addr_set;
 		xtc_net_sendfile;
+		xtc_net_udp_recvn;
+		xtc_net_udp_sendn;
 		xtc_rcu_domain_current_epoch;
 		xtc_rcu_domain_read_lock;
 		xtc_rcu_domain_read_unlock;
