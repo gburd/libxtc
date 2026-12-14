@@ -794,6 +794,16 @@ test_fs_fadvise(const MunitParameter p[], void *d)
 #endif
 
 #if !defined(_WIN32)
+/* xtc_aio_open_fd's descriptor, or its error: the shape the assertions
+ * below compare, one int for both. */
+static int
+open_fd(const char *path, uint32_t flags)
+{
+	int fd = -1, rc = xtc_aio_open_fd(path, flags, &fd);
+
+	return rc == XTC_OK ? fd : rc;
+}
+
 /*
  * The namespace ops (2.4): a checkpoint store's cycle -- create a
  * temporary file, write it, rename it into place, list the directory,
@@ -824,7 +834,7 @@ ns_proc(void *arg)
 	snprintf(lnk, sizeof lnk, "%s/ckpt.link", c->dir);
 	snprintf(fifo, sizeof fifo, "%s/ckpt.fifo", c->dir);
 	xtc_yield();
-	c->open_fd = xtc_aio_open(tmp, XTC_FS_WRITE | XTC_FS_CREATE |
+	c->open_fd = open_fd(tmp, XTC_FS_WRITE | XTC_FS_CREATE |
 	    XTC_FS_EXCL);
 	if (c->open_fd < 0)
 		return;
@@ -839,20 +849,20 @@ ns_proc(void *arg)
 		return;
 	c->lst.size = sizeof c->lst;
 	c->lstat_rc = xtc_aio_stat(lnk, XTC_FS_NOFOLLOW, &c->lst);
-	c->nofollow = xtc_aio_open(lnk, XTC_FS_READ | XTC_FS_NOFOLLOW);
+	c->nofollow = open_fd(lnk, XTC_FS_READ | XTC_FS_NOFOLLOW);
 	/* A FIFO open never blocks, NONBLOCK or not, on io_uring and the
 	 * pool alike: no writer reads as EOF, no reader is ENXIO. */
 	(void)mkfifo(fifo, 0600);
-	c->fifo_fd = xtc_aio_open(fifo, XTC_FS_READ);
+	c->fifo_fd = open_fd(fifo, XTC_FS_READ);
 	if (c->fifo_fd >= 0)
 		(void)xtc_fs_close(c->fifo_fd);
-	c->fifo_wr = xtc_aio_open(fifo, XTC_FS_WRITE);
+	c->fifo_wr = open_fd(fifo, XTC_FS_WRITE);
 	/* CREATE through a dangling symlink creates its target. */
 	snprintf(dang, sizeof dang, "%s/ckpt.dang", c->dir);
 	snprintf(dtgt, sizeof dtgt, "%s/ckpt.tgt", c->dir);
 	if (symlink(dtgt, dang) != 0)
 		return;
-	c->dang_fd = xtc_aio_open(dang, XTC_FS_WRITE | XTC_FS_CREATE);
+	c->dang_fd = open_fd(dang, XTC_FS_WRITE | XTC_FS_CREATE);
 	if (c->dang_fd >= 0)
 		(void)xtc_fs_close(c->dang_fd);
 	c->dang_made = access(dtgt, F_OK) == 0;
@@ -922,7 +932,13 @@ run_ns(int force_offload)
 	    1);
 	/* Off a loop: the same ops run inline. */
 	munit_assert_int(xtc_aio_unlink(c.dir), ==, XTC_E_SYS(ENOENT));
-	munit_assert_int(xtc_aio_open(NULL, 0), ==, XTC_E_SYS(EINVAL));
+	fd = -7;
+	munit_assert_int(xtc_aio_open_fd(NULL, 0, &fd), ==, XTC_E_SYS(EINVAL));
+	munit_assert_int(xtc_aio_open_fd(c.dir, 0, NULL), ==,
+	    XTC_E_SYS(EINVAL));
+	munit_assert_int(xtc_aio_open_fd(c.dir, 0, &fd), ==,
+	    XTC_E_SYS(ENOENT));
+	munit_assert_int(fd, ==, -7);   /* written only on XTC_OK */
 	return MUNIT_OK;
 }
 
@@ -952,7 +968,7 @@ test_aio_ns_offload(const MunitParameter p[], void *d)
  * An open of a file another process holds a read lease on (F_SETLEASE,
  * as Samba and knfsd take): a write open waits for the lease break.  The
  * non-blocking attempt fails EAGAIN; with the caller's NONBLOCK that is
- * the result, without it xtc_aio_open waits on the pool, parked, and does
+ * the result, without it xtc_aio_open_fd waits on the pool, parked, and does
  * not spin a CPU.  The lease holder gives the lease up after
  * LEASE_HOLD_MS, well inside lease-break-time.
  */
@@ -976,11 +992,11 @@ lease_proc(void *arg)
 
 	(void)arg;
 	t0 = xtc_clock_mono();
-	g_lnb = xtc_aio_open(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK);
+	g_lnb = open_fd(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK);
 	g_lfsnb = xtc_fs_open(g_lfile, XTC_FS_WRITE | XTC_FS_NONBLOCK, &fd);
 	g_lnb_ns = xtc_clock_mono() - t0;
 	s0 = sys_us();
-	g_lfd = xtc_aio_open(g_lfile, XTC_FS_WRITE);
+	g_lfd = open_fd(g_lfile, XTC_FS_WRITE);
 	g_lwait_ns = xtc_clock_mono() - t0;
 	g_lsys_us = sys_us() - s0;
 	if (g_lfd >= 0)
@@ -1056,7 +1072,7 @@ test_aio_ns_lease_offload(const MunitParameter p[], void *d)
 #endif
 
 /*
- * A kill against xtc_aio_open and xtc_aio_dir_read.  Either the call
+ * A kill against xtc_aio_open_fd and xtc_aio_dir_read.  Either the call
  * does not return (it closed the fd or freed the names it had), or it
  * returns them intact.  Two shapes break the naive "kill pending, so
  * release" test, and both are run here:
@@ -1097,7 +1113,7 @@ kill_ops(void)
 	char *names;
 	int fd, n;
 
-	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	fd = open_fd(g_kfile, XTC_FS_READ);
 	if (fd >= 0) {
 		if (fcntl(fd, F_GETFD) == -1)
 			xtc_atomic_fetch_add_i32(&g_kbad_fd, 1, xtc_mo_relaxed);
@@ -1202,7 +1218,7 @@ kill_masked_victim(void *arg)
 	(void)xtc_mask_enter();
 	while (!xtc_cancel_requested())
 		xtc_proc_sleep(1000000);
-	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	fd = open_fd(g_kfile, XTC_FS_READ);
 	g_kmask_fd = fd >= 0 && fcntl(fd, F_GETFD) != -1 ? 1 : 0;
 	if (fd >= 0)
 		(void)xtc_fs_close(fd);
@@ -1220,7 +1236,7 @@ kill_brk_acquire(void **res, void *ud)
 	(void)ud;
 	while (!xtc_cancel_requested())
 		xtc_proc_sleep(1000000);
-	fd = xtc_aio_open(g_kfile, XTC_FS_READ);
+	fd = open_fd(g_kfile, XTC_FS_READ);
 	g_kbrk_fd = fd >= 0 && fcntl(fd, F_GETFD) != -1 ? 1 : 0;
 	if (fd < 0)
 		return fd;
@@ -1317,7 +1333,7 @@ watch_writer(void *arg)
 	(void)xtc_proc_sleep(20 * 1000 * 1000);   /* the waiter is parked */
 	snprintf(a, sizeof a, "%s/x.tmp", c->dir);
 	snprintf(b, sizeof b, "%s/x.0", c->dir);
-	fd = xtc_aio_open(a, XTC_FS_WRITE | XTC_FS_CREATE);
+	fd = open_fd(a, XTC_FS_WRITE | XTC_FS_CREATE);
 	if (fd >= 0)
 		(void)xtc_fs_close(fd);
 	(void)xtc_aio_rename(a, b);
@@ -1325,7 +1341,7 @@ watch_writer(void *arg)
 	/* A burst: five changes before the waiter looks again. */
 	for (i = 0; i < 5; i++) {
 		snprintf(a, sizeof a, "%s/y.%d", c->dir, i);
-		fd = xtc_aio_open(a, XTC_FS_WRITE | XTC_FS_CREATE);
+		fd = open_fd(a, XTC_FS_WRITE | XTC_FS_CREATE);
 		if (fd >= 0)
 			(void)xtc_fs_close(fd);
 	}

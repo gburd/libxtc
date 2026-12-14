@@ -645,9 +645,10 @@ bridge_batch_post(void)
 }
 
 /* 2.9: xtc_aio_pread / _pwrite / _preadv / _pwritev ->
- * xtc_aio_read / _write / _readv / _writev (the count in out_n).  Off a
- * loop each runs inline: the old names return the byte count the new
- * ones store, and the same XTC_E_SYS code for a bad fd. */
+ * xtc_aio_read / _write / _readv / _writev (the count in out_n), and
+ * xtc_aio_open -> xtc_aio_open_fd (the fd in out_fd).  Off a loop each
+ * runs inline: the old names return the count or the fd the new ones
+ * store, and the same XTC_E_SYS code for a failure. */
 static void
 bridge_aio(void)
 {
@@ -675,7 +676,13 @@ bridge_aio(void)
 	CHECK(xtc_aio_preadv(fd, NULL, 1, 0) == XTC_E_SYS(EINVAL));
 #endif
 	(void)xtc_fs_close(fd);
+	fd = xtc_aio_open(path, XTC_FS_READ);
+	CHECK(fd >= 0 && xtc_aio_pread(fd, r, sizeof r, 0) == (int)sizeof r);
+	(void)xtc_fs_close(fd);
+	CHECK(xtc_aio_open(NULL, 0) == XTC_E_SYS(EINVAL));
 	(void)xtc_fs_unlink(path);
+	CHECK(xtc_aio_open(path, XTC_FS_READ) == XTC_E_SYS(ENOENT));
+	CHECK(xtc_aio_open_fd(path, XTC_FS_READ, &fd) == XTC_E_SYS(ENOENT));
 }
 
 int

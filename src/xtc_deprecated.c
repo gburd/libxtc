@@ -684,3 +684,15 @@ xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off)
 	return rc == XTC_OK ? (int)n : rc;
 }
 #endif
+
+/* Group (2.9): xtc_aio_open -> xtc_aio_open_fd, which stores the fd in
+ * an out-parameter (rule E1); the old name returns it. */
+
+int
+xtc_aio_open(const char *path, uint32_t flags)
+{
+	int fd = -1;
+	int rc = xtc_aio_open_fd(path, flags, &fd);
+
+	return rc == XTC_OK ? fd : rc;
+}

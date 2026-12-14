@@ -285,6 +285,7 @@ XTC_2.8 {
 XTC_2.9 {
 	global:
 		xtc_aio_fallocate;
+		xtc_aio_open_fd;
 		xtc_aio_read;
 		xtc_aio_readv;
 		xtc_aio_submitn;

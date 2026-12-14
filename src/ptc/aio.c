@@ -901,14 +901,14 @@ aio_ns_leave(int killed)
 		__xtc_proc_kill_poll();
 }
 
-/* PUBLIC: int xtc_aio_open __P((const char *, uint32_t)); */
+/* PUBLIC: int xtc_aio_open_fd __P((const char *, uint32_t, int *)); */
 int
-xtc_aio_open(const char *path, uint32_t flags)
+xtc_aio_open_fd(const char *path, uint32_t flags, int *out_fd)
 {
 	struct __xtc_fs_ns ns;
 	int rc, killed;
 
-	if (path == NULL)
+	if (path == NULL || out_fd == NULL)
 		return XTC_E_SYS(EINVAL);
 	memset(&ns, 0, sizeof ns);
 	ns.op = __XTC_FS_NS_OPEN;
@@ -935,7 +935,10 @@ xtc_aio_open(const char *path, uint32_t flags)
 		(void)xtc_fs_close(rc);
 #endif
 	aio_ns_leave(killed);
-	return aio_result(rc);
+	if (rc < 0)
+		return aio_result(rc);
+	*out_fd = rc;
+	return XTC_OK;
 }
 
 /* PUBLIC: int xtc_aio_stat __P((const char *, uint32_t, xtc_fs_stat_t *)); */

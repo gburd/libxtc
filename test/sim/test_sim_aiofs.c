@@ -34,7 +34,7 @@
  *	            temporary.
  *	  NOLEAK    the process has as many open fds after the run as
  *	            before it: a writer closes what it opened, and an open a
- *	            kill interrupted is closed by xtc_aio_open itself.
+ *	            kill interrupted is closed by xtc_aio_open_fd itself.
  *	  DURABLE   after the crash (xtc_sim_io_ns_crash), each writer's
  *	            newest checkpoint is at least its last acknowledged one,
  *	            and every checkpoint file holds its own sequence number,
@@ -145,7 +145,9 @@ store_one(struct writer *w, int id, uint32_t seq)
 	/* What was there before each op, so a failed op that changed it is
 	 * told from a leftover of an earlier failed attempt. */
 	had_tmp = exists(tmp);
-	fd = xtc_aio_open(tmp, XTC_FS_WRITE | XTC_FS_CREATE | XTC_FS_EXCL);
+	rc = xtc_aio_open_fd(tmp, XTC_FS_WRITE | XTC_FS_CREATE | XTC_FS_EXCL,
+	    &fd);
+	fd = rc == XTC_OK ? fd : rc;
 	fold((uint64_t)(fd < 0 ? fd : 0));
 	if (fd == XTC_E_SYS(EIO) && !had_tmp && exists(tmp))
 		noeffect("a failed create left the file", tmp);

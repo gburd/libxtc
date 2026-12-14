@@ -20,6 +20,7 @@
 xtc_sim_* dst the simulator's use case is a deterministic test of the example
 xtc_inject_* dst injection points drive an example to a state from its own test
 
+xtc_aio_open deprecated xtc_aio_open_fd
 xtc_aio_pread deprecated xtc_aio_read
 xtc_aio_preadv deprecated xtc_aio_readv
 xtc_aio_pwrite deprecated xtc_aio_write

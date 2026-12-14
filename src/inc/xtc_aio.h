@@ -328,10 +328,12 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *
  * Results are those of the data ops: XTC_E_SYS(errno) on failure.
  *
- *   xtc_aio_open     opens path with XTC_FS_* flags (as xtc_fs_open,
- *                    close-on-exec included) and returns the fd (>= 0).
- *                    XTC_FS_NOFOLLOW on a symlink is XTC_E_SYS(ELOOP)
- *                    on every platform.
+ *   xtc_aio_open_fd  opens path with XTC_FS_* flags (as xtc_fs_open,
+ *                    close-on-exec included) and stores the fd in
+ *                    *out_fd; XTC_OK.  XTC_FS_NOFOLLOW on a symlink is
+ *                    XTC_E_SYS(ELOOP) on every platform; a NULL path or
+ *                    out_fd is XTC_E_SYS(EINVAL).  2.9: it replaces
+ *                    xtc_aio_open, which returns the fd in the int.
  *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
  *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.
  *   xtc_aio_rename   atomically replaces to with from (as xtc_fs_rename); 0.
@@ -344,7 +346,8 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *
  * A kill (xtc_exit_pid) that arrives while one is in flight is held
  * until the op is over and delivered when the call returns, after the
- * call has closed the fd or freed the names it would have returned.
+ * call has closed the fd or freed the names it would have returned
+ * (*out_fd is then not written).
  * Inside an enclosing cancellation mask (xtc_mask_enter, xtc_uncancelable,
  * xtc_bracket's acquire) the kill waits for that mask instead, so the
  * call returns the fd or the names as usual and the enclosing region
@@ -352,7 +355,7 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *
  * @context FIBER
  */
-XTC_API int xtc_aio_open(const char *path, uint32_t flags);
+XTC_API int xtc_aio_open_fd(const char *path, uint32_t flags, int *out_fd);
 XTC_API int xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out);
 XTC_API int xtc_aio_rename(const char *from, const char *to);
 XTC_API int xtc_aio_unlink(const char *path);
@@ -386,7 +389,8 @@ XTC_API int xtc_aio_sync_dir(const char *path);
 /*
  * Deprecated names (docs/deprecations.md): removed in 3.0.  Through 2.8
  * the data calls returned the byte count in the int and took a uint32_t
- * len; each is its 2.9 replacement with the count put back in the int.
+ * len, and xtc_aio_open returned the fd there; each is its 2.9
+ * replacement with the count or the fd put back in the int.
  *
  * @context FIBER
  */
@@ -402,6 +406,8 @@ XTC_DEPRECATED("use xtc_aio_writev")
 XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt,
     int64_t off);
 #endif
+XTC_DEPRECATED("use xtc_aio_open_fd")
+XTC_API int xtc_aio_open(const char *path, uint32_t flags);
 
 #ifdef __cplusplus
 }

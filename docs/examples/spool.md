@@ -37,9 +37,9 @@ make 26_spool && ./26_spool        # deterministic output, compared by make chec
 |---|---|---|
 | setup | `xtc_fs_mkdir_mode(path, 0700)`, `xtc_fs_stat` | a spool private to its owner |
 | recovery | `xtc_fs_dir_open`/`_next`/`_close`, `xtc_fs_lstat`, `xtc_fs_unlink` | remove what a crash left in `tmp/`, a link itself and never its target |
-| deliver | `xtc_aio_open(XTC_FS_EXCL)`, `xtc_aio_write`, `xtc_aio_fsync`, `xtc_aio_rename`, then `xtc_fs_sync_dir` through `xtc_blocking_run` | the file is whole before it has its name, and the name is durable before the delivery is acknowledged |
+| deliver | `xtc_aio_open_fd(XTC_FS_EXCL)`, `xtc_aio_write`, `xtc_aio_fsync`, `xtc_aio_rename`, then `xtc_fs_sync_dir` through `xtc_blocking_run` | the file is whole before it has its name, and the name is durable before the delivery is acknowledged |
 | wake | `xtc_fs_watch_open`, `_wait`, `_close` | park until `new/` changes instead of polling |
-| consume | `xtc_aio_dir_read`, `xtc_aio_stat(XTC_FS_NOFOLLOW)`, `xtc_aio_rename`, `xtc_aio_open(XTC_FS_NOFOLLOW)`, `xtc_aio_unlink` | list, refuse what is not a regular file, claim, read, delete |
+| consume | `xtc_aio_dir_read`, `xtc_aio_stat(XTC_FS_NOFOLLOW)`, `xtc_aio_rename`, `xtc_aio_open_fd(XTC_FS_NOFOLLOW)`, `xtc_aio_unlink` | list, refuse what is not a regular file, claim, read, delete |
 
 ## Design decisions
 
