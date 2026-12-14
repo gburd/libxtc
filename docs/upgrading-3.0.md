@@ -155,10 +155,14 @@ call site, and returns the code it returns in any 2.x build:
 xtc strict-context: xtc_proc_sleep refused a call outside @context PROC (from 0x4a1f3c): XTC_E_INVAL, which 3.0 makes XTC_E_STATE
 ```
 
-The address is the caller's: `addr2line -e <program> 0x4a1f3c`, or
-`info symbol` in gdb, names the line.  For a call made through a library
-function (a supervisor's restart, for example), the address is inside
-libxtc and names the libxtc function that made the call.
+The address is the caller's return address in the running process:
+`info symbol 0x4a1f3c` in gdb names the function, and `addr2line` names
+the line once the program's load address is subtracted (a
+position-independent executable loads at a random base).  For a call
+made through a library function (a supervisor's restart, for example),
+the address is inside libxtc and names the libxtc function that made
+the call.  The parking channel calls share one wait queue, so they
+report as `xtc_chan`.
 
 The build also logs a `FIBER` call that blocks a thread that is running
 a loop outside any fiber, in a step task or a callback (`xtc_task_spawn`,

@@ -92,6 +92,8 @@ three_off_proc(void)
 	munit_assert_int(xtc_demonitor(1, 0), ==, XTC_E_STATE);
 }
 
+static void (*volatile g_three)(void) = three_off_proc;
+
 /*
  * Each off-context call logs one line naming the call and its tag, a
  * second call from the same site logs nothing more, and a default build
@@ -106,8 +108,10 @@ test_refusals(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	log = logger_on();
+	/* Through a volatile pointer, so the compiler cannot unroll the
+	 * loop into two copies of each call: a site is a return address. */
 	for (i = 0; i < 2; i++)
-		three_off_proc();
+		g_three();
 	(void)xtc_log_drain(log);
 #if defined(XTC_STRICT_CONTEXT)
 	munit_assert_int(count("xtc strict-context: "), ==, 3);
