@@ -111,16 +111,31 @@ pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,
                        const struct timespec *abstime)
 {
 	/* Convert the absolute CLOCK_REALTIME deadline to a relative
-	 * millisecond timeout for SleepConditionVariableSRW. */
-	struct timespec now;
-	long long ms;
-	timespec_get(&now, TIME_UTC);
-	ms = (long long)(abstime->tv_sec - now.tv_sec) * 1000
-	   + (abstime->tv_nsec - now.tv_nsec) / 1000000;
-	if (ms < 0) ms = 0;
-	if (SleepConditionVariableSRW(c, m, (DWORD)ms, 0))
-		return 0;
-	return (GetLastError() == ERROR_TIMEOUT) ? ETIMEDOUT : EINVAL;
+	 * millisecond timeout for SleepConditionVariableSRW, and report
+	 * ETIMEDOUT only once the deadline has passed: the sleep is timed
+	 * on the scheduler tick and can return up to a tick early (a 2 ms
+	 * wait measured 1.39 ms), so an early timeout waits again for the
+	 * remainder, rounded up to a whole millisecond. */
+	FILETIME ft;
+	ULARGE_INTEGER u;
+	long long ns, now;
+	DWORD ms;
+	for (;;) {
+		/* The clock __os_clock_real builds the deadline from. */
+		GetSystemTimePreciseAsFileTime(&ft);
+		u.LowPart = ft.dwLowDateTime;
+		u.HighPart = ft.dwHighDateTime;
+		now = (long long)((u.QuadPart - 116444736000000000ULL) * 100ULL);
+		ns = (long long)abstime->tv_sec * 1000000000LL +
+		    (long long)abstime->tv_nsec - now;
+		if (ns <= 0)
+			return ETIMEDOUT;
+		ms = (DWORD)((ns + 999999) / 1000000);
+		if (SleepConditionVariableSRW(c, m, ms, 0))
+			return 0;
+		if (GetLastError() != ERROR_TIMEOUT)
+			return EINVAL;
+	}
 }
 
 /* ---- thread-specific keys (Fls* -> destructor support) ------------ */
