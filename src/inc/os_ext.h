@@ -109,6 +109,7 @@ int xtc_fs_stat __P((const char *, xtc_fs_stat_t *));
 int xtc_fs_sync_dir __P((const char *));
 int xtc_fs_tmpdir __P((char *, size_t));
 int xtc_fs_unlink __P((const char *));
+int xtc_mem_map __P((size_t, int, unsigned, void **));
 int xtc_thread_set_cpus __P((const int *, int));
 int xtc_thread_set_qos __P((int));
 int xtc_topology __P((xtc_topo_cpu_t *, int));
@@ -133,5 +134,6 @@ void __os_thread_yield __P((void));
 void __xtc_fs_opened __P((int, uint32_t));
 void xtc_fs_dio_free __P((void *));
 void xtc_fs_dir_close __P((xtc_fs_dir_t *));
+void xtc_mem_unmap __P((void *, size_t));
 
 #endif /* OS_EXT_H */

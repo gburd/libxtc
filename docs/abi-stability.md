@@ -401,7 +401,8 @@ aarch64 only, and its safe-point contract is new in 2.0), `xtc_sim.h`
 (the deterministic simulator's application API, installed in 2.2; the
 set of fault knobs is still growing), `xtc_thread.h` (CPU
 topology and pinning, new in 2.4), `xtc_par.h` (the fork-join compute
-pool, new in 2.4).
+pool, new in 2.4), `xtc_mem.h` (memory placed on a NUMA node, new in
+2.9 and measured on one two-socket host so far).
 `xtc_preempt.h` (the preemption timer and cooperative preemption) is
 stable.
 
@@ -444,6 +445,7 @@ stable.
 | `xtc_lrlock.h` | stable |
 | `xtc_lwlock.h` | stable |
 | `xtc_mctx.h` | stable |
+| `xtc_mem.h` | experimental |
 | `xtc_net.h` | stable |
 | `xtc_orc.h` | stable |
 | `xtc_osproc.h` | stable |

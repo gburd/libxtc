@@ -318,6 +318,8 @@ XTC_2.9 {
 		xtc_down_info;
 		xtc_fs_fadvise;
 		xtc_fs_set_direct;
+		xtc_mem_map;
+		xtc_mem_unmap;
 		xtc_rcu_domain_current_epoch;
 		xtc_rcu_domain_read_lock;
 		xtc_rcu_domain_read_unlock;
