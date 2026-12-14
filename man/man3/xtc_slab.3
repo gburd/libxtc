@@ -111,6 +111,43 @@ Backtrace each event
 Always go through the cache lock.  For diagnostic use.
 .El
 .Pp
+.Sy Placement flags
+.Pq process-local caches, since 2.9 :
+.Bl -tag -width "XTC_SLAB_BACKTRACE" -offset indent
+.It Dv XTC_SLAB_NODE
+Map every chunk on NUMA node
+.Fa opts->node
+with
+.Xr xtc_mem_map 3 ,
+so the objects sit on that node whichever thread touches them first.
+.Fa opts->node
+is read only with this flag (a zeroed field is not node 0); \-1
+.Pq Dv XTC_MEM_NODE_LOCAL
+means the node of the thread that creates the cache.
+.It Dv XTC_SLAB_HUGE
+Map every chunk with
+.Dv XTC_MEM_HUGE .
+It helps only when
+.Fa opts->chunk_size
+is at least a huge page (2 MiB on x86-64 and most aarch64 kernels).
+.El
+.Pp
+Either flag on a
+.Dv XTC_SLAB_SHARED_MEMORY
+cache is
+.Dv XTC_E_INVAL ,
+and so is a node the host does not have;
+.Fn xtc_slab_create
+maps one page on the node to find out, so the refusal comes at create
+and not as a NULL from a later alloc.
+Where the platform cannot place memory,
+.Dv XTC_SLAB_NODE
+with a node number is
+.Dv XTC_E_NOSYS .
+Under the simulator the chunks are plain memory, as
+.Xr xtc_mem 3
+says.
+.Pp
 .Sy OOM policies
 control behaviour when no chunk can be allocated:
 .Bl -tag -width "XTC_SLAB_OOM_BACKOFF" -compact -offset indent
@@ -307,9 +344,15 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .\" context:end
 .Sh SEE ALSO
 .Xr xtc_mctx 3 ,
+.Xr xtc_mem 3 ,
 .Xr xtc_res 3 ,
 .Xr xtc 7
 .Sh HISTORY
 Modeled on libumem.  Appeared in xtc 0.1.
 Since 2.6 the listener thread opens the synchronous fault signals, so a
 fault in the pressure callback is reported by the crash handler.
+.Dv XTC_SLAB_NODE ,
+.Dv XTC_SLAB_HUGE ,
+and
+.Fa opts->node
+were added in 2.9.

@@ -47,6 +47,8 @@
 #include "xtc_log.h"    /* redzone reports go through the library logger */
 #include "xtc_probes.h"
 #include "xtc_inject.h"   /* slab.magazine_window test hook */
+#include "xtc_mem.h"      /* placed chunks: XTC_SLAB_NODE, XTC_SLAB_HUGE */
+#include "sim_int.h"      /* __xtc_sim_active: no host node under the sim */
 
 #include <pthread.h>
 #include <stdint.h>
@@ -369,6 +371,7 @@ struct slab_chunk {
 	int             n_total;
 	void           *free_head;   /* singly linked through obj's first 8B */
 	int             owns_mmap;   /* 1 = munmap on reap; 0 = shm-backed */
+	int             placed;      /* 1 = from xtc_mem_map, xtc_mem_unmap it */
 	uint64_t        id;          /* process-local offsets: see xtc_slab_offset */
 };
 
@@ -581,6 +584,28 @@ __rz_check(xtc_slab_t *s, void *slot)
 
 /* ---- chunk management ---- */
 
+/* Chunks come from xtc_mem_map: the cache asked for a node or huge pages. */
+static int
+__slab_placed(const xtc_slab_t *s)
+{
+	return (s->opts.flags & (XTC_SLAB_NODE | XTC_SLAB_HUGE)) != 0;
+}
+
+/* The node a placed chunk is mapped on (XTC_MEM_NODE_LOCAL without
+ * XTC_SLAB_NODE: the node of the thread that grows the cache). */
+static int
+__slab_node(const xtc_slab_t *s)
+{
+	return (s->opts.flags & XTC_SLAB_NODE) ? s->opts.node :
+	    XTC_MEM_NODE_LOCAL;
+}
+
+static unsigned
+__slab_mem_flags(const xtc_slab_t *s)
+{
+	return (s->opts.flags & XTC_SLAB_HUGE) ? XTC_MEM_HUGE : 0;
+}
+
 static struct slab_chunk *
 __chunk_new(xtc_slab_t *s)
 {
@@ -617,6 +642,16 @@ __chunk_new(xtc_slab_t *s)
 			/* CAS failed, another process won; retry. */
 		}
 		base = (uint8_t *)s->opts.shm_base + old_cursor;
+	} else if (__slab_placed(s)) {
+		void *m = NULL;
+		if (xtc_mem_map(total, __slab_node(s), __slab_mem_flags(s),
+		    &m) != XTC_OK) {
+			if (s->opts.res != NULL)
+				xtc_res_release(s->opts.res, XTC_RES_MEM_BYTES,
+				    (int64_t)total);
+			return NULL;
+		}
+		base = m;
 	} else {
 		void *m = mmap(NULL, total, PROT_READ | PROT_WRITE,
 		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -639,7 +674,9 @@ __chunk_new(xtc_slab_t *s)
 	rc = __os_calloc(1, sizeof *c, (void **)&c);
 	__os_alloc_unowned_leave();
 	if (rc != XTC_OK) {
-		if (s->opts.mode == XTC_SLAB_PROCESS_LOCAL)
+		if (__slab_placed(s))
+			xtc_mem_unmap(base, total);
+		else if (s->opts.mode == XTC_SLAB_PROCESS_LOCAL)
 			(void)munmap(base, total);
 		if (s->opts.res != NULL)
 			xtc_res_release(s->opts.res, XTC_RES_MEM_BYTES,
@@ -650,6 +687,7 @@ __chunk_new(xtc_slab_t *s)
 	c->size = total;
 	XTC_PROBE_SLAB_GROW((uintptr_t)s, total);
 	c->owns_mmap = (s->opts.mode == XTC_SLAB_PROCESS_LOCAL);
+	c->placed = __slab_placed(s);
 	c->n_total = s->objs_per_chunk;
 	c->n_inuse = 0;
 
@@ -681,7 +719,10 @@ __chunk_new(xtc_slab_t *s)
 static void
 __chunk_release(xtc_slab_t *s, struct slab_chunk *c)
 {
-	if (c->owns_mmap) (void)munmap(c->base, c->size);
+	if (c->placed)
+		xtc_mem_unmap(c->base, c->size);
+	else if (c->owns_mmap)
+		(void)munmap(c->base, c->size);
 	if (s->opts.res != NULL)
 		xtc_res_release(s->opts.res, XTC_RES_MEM_BYTES,
 		    (int64_t)c->size);
@@ -790,6 +831,10 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	if (opts->obj_size > (size_t)1 << 30) return XTC_E_INVAL;
 	/* The stride rounds with a mask, so align must be a power of two. */
 	if ((opts->align & (opts->align - 1)) != 0) return XTC_E_INVAL;
+	/* A shared region is the caller's mapping: nothing to place. */
+	if ((opts->flags & (XTC_SLAB_NODE | XTC_SLAB_HUGE)) != 0 &&
+	    opts->mode != XTC_SLAB_PROCESS_LOCAL)
+		return XTC_E_INVAL;
 
 	/* Over-aligned (the stats stripes): aligned alloc, zeroed. */
 	if ((rc = __os_aligned_alloc(XTC_CACHE_LINE, sizeof *s,
@@ -907,6 +952,29 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 		 * meaningless to other attachers; route every alloc/free
 		 * through the shared offset free list. */
 		s->opts.flags |= XTC_SLAB_NO_MAGAZINE;
+	}
+
+	/*
+	 * Placement.  One page mapped and unmapped on the node now, so a
+	 * node the host does not have, or a platform that cannot place
+	 * memory, is refused here and not as a NULL on some later alloc.
+	 */
+	if (__slab_placed(s)) {
+		void *probe = NULL;
+		/* -1 is the creating thread's node, fixed now, not the node of
+		 * whichever thread later grows the cache. */
+#if !defined(XTC_IO_BACKEND_SIM)
+		if ((s->opts.flags & XTC_SLAB_NODE) &&
+		    s->opts.node == XTC_MEM_NODE_LOCAL && !__xtc_sim_active())
+			s->opts.node = __os_numa_current_node();
+#endif
+		if ((rc = xtc_mem_map(1, __slab_node(s), 0, &probe)) == XTC_OK)
+			xtc_mem_unmap(probe, 1);
+		if (rc != XTC_OK) {
+			(void)pthread_mutex_destroy(&s->lock);
+			__os_aligned_free(s);
+			return rc;
+		}
 	}
 
 	if (s->opts.flags & XTC_SLAB_AUDIT) {
