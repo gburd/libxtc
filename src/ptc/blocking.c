@@ -66,6 +66,8 @@
 #include "xtc_loop.h"   /* xtc_task_waker / xtc_waker_wake */
 #include "xtc_async.h"  /* xtc_yield */
 #include "xtc_runtime.h"
+#include "xtc_thread.h" /* xtc_topology, xtc_thread_set_cpus: placement */
+#include "xtc_log.h"    /* a pool thread that could not pin */
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore */
 #include "loop_int.h"   /* struct xtc_task: park_requested */
 #include "coro_int.h"   /* __xtc_current_task */
@@ -118,6 +120,12 @@ static uint64_t          g_taken;         /* items a worker has dequeued */
 static int64_t           g_wait_ns;       /* their enqueue-to-dequeue time */
 static int               g_busy;          /* workers inside w->fn */
 static uint64_t          g_refused;       /* enqueues refused */
+/* xtc_runtime_set_blocking_cpus: the set every pool thread pins itself
+ * to as it starts; g_ncpus 0 is unpinned.  g_lock, and fixed while the
+ * pool is up (the setter refuses then). */
+#define BLK_MAX_CPUS 1024
+static int               g_cpus[BLK_MAX_CPUS];
+static int               g_ncpus;
 
 /*
  * Auto pool size: scale with the host's CPU count so the offload path
@@ -251,6 +259,29 @@ blk_taken_locked(struct blk_work *w)
 		g_wait_ns += now - w->enq_ns;
 }
 
+/*
+ * Pin the calling pool thread to the configured set, if there is one.
+ * The set was checked against xtc_topology when it was configured; a pin
+ * that fails now (the process's mask changed since) leaves the thread
+ * unpinned and says so, since the offload it is about to run must still
+ * run somewhere.
+ */
+static void
+blk_place_self(void)
+{
+	int n, rc;
+
+	/* g_cpus cannot change while this thread exists: the setter refuses
+	 * once the pool has started, and the pool stops only after joining
+	 * every thread.  The lock orders this read after the setter's. */
+	(void)__xtc_mtx_lock(&g_lock);
+	n = g_ncpus;
+	(void)__xtc_mtx_unlock(&g_lock);
+	if (n > 0 && (rc = xtc_thread_set_cpus(g_cpus, n)) != XTC_OK)
+		XTC_LOG_WARN_F("xtc_blocking: a pool thread could not pin to "
+		    "its %d CPUs (rc %d); it runs unpinned", n, rc);
+}
+
 static void *
 blk_worker(void *unused)
 {
@@ -263,6 +294,7 @@ blk_worker(void *unused)
 	 * preemption signal: a pool worker runs no fibers.
 	 */
 	__os_thread_open_fault_signals(0);
+	blk_place_self();
 	for (;;) {
 		struct blk_work *w;
 		int r;
@@ -367,6 +399,76 @@ xtc_runtime_set_blocking_threads(int nthreads)
 		rc = XTC_E_INVAL;
 	(void)__xtc_mtx_unlock(&g_lock);
 	return rc;
+}
+
+/*
+ * Is every one of cpus[0..n) a CPU the calling thread may run on?
+ * xtc_topology lists exactly those (the synthetic host under the
+ * simulator).  XTC_OK, XTC_E_INVAL, or the topology's own error.
+ */
+static int
+blk_cpus_valid(const int *cpus, int n)
+{
+	xtc_topo_cpu_t *t;
+	int nt, i, j, rc = XTC_OK;
+
+	if ((nt = xtc_topology(NULL, 0)) < 0)
+		return nt;
+	if ((rc = __os_calloc((size_t)nt + 1, sizeof *t, (void **)&t)) !=
+	    XTC_OK)
+		return rc;
+	t[0].size = sizeof *t;
+	if ((nt = xtc_topology(t, nt)) < 0) {
+		__os_free(t);
+		return nt;
+	}
+	for (i = 0; i < n && rc == XTC_OK; i++) {
+		for (j = 0; j < nt && t[j].cpu != cpus[i]; j++)
+			;
+		if (j == nt)
+			rc = XTC_E_INVAL;
+	}
+	__os_free(t);
+	return rc;
+}
+
+/* PUBLIC: int xtc_runtime_set_blocking_cpus __P((const int *, int)); */
+int
+xtc_runtime_set_blocking_cpus(const int *cpus, int n)
+{
+	int rc = XTC_OK;
+
+	if (n < 0 || n > BLK_MAX_CPUS || (n > 0 && cpus == NULL))
+		return XTC_E_INVAL;
+	if (n > 0 && (rc = blk_cpus_valid(cpus, n)) != XTC_OK)
+		return rc;
+	(void)__xtc_mtx_lock(&g_lock);
+	if (g_started) {
+		rc = XTC_E_STATE; /* too late: the threads are placed */
+	} else {
+		if (n > 0)
+			memcpy(g_cpus, cpus, (size_t)n * sizeof cpus[0]);
+		g_ncpus = n;
+	}
+	(void)__xtc_mtx_unlock(&g_lock);
+	return rc;
+}
+
+/* PUBLIC: int xtc_runtime_get_blocking_cpus __P((int *, int, int *)); */
+int
+xtc_runtime_get_blocking_cpus(int *out, int max, int *out_n)
+{
+	int n;
+
+	if (out_n == NULL || max < 0 || (max > 0 && out == NULL))
+		return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&g_lock);
+	n = g_ncpus;
+	if (max > 0)
+		memcpy(out, g_cpus, (size_t)(n < max ? n : max) * sizeof *out);
+	(void)__xtc_mtx_unlock(&g_lock);
+	*out_n = n;
+	return XTC_OK;
 }
 
 /* PUBLIC: int xtc_runtime_get_blocking_threads __P((void)); */

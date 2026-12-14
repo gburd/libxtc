@@ -125,6 +125,21 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  * alloc_audit       on != 0 wraps the allocator hook to track per-proc
  *                   allocations (xtc_alloc_audit.h); any time.
  *                   XTC_E_NOMEM if the table cannot be allocated.
+ * blocking_cpus     the CPUs the blocking-offload pool's threads run on
+ *                   (2.9): every pool thread pins itself to the whole
+ *                   set cpus[0..n) as it starts (a set, not one CPU per
+ *                   thread, so the kernel balances the pool within it);
+ *                   n == 0 unpins.  Before the pool's first use, like
+ *                   blocking_threads: XTC_E_STATE once it has started
+ *                   (xtc_blocking_shutdown stops it), XTC_E_INVAL for a
+ *                   CPU the calling thread may not run on (the CPUs
+ *                   xtc_topology lists), a negative n or more than 1024
+ *                   CPUs, and XTC_E_NOSYS where the platform has no
+ *                   topology (macOS).  Under the simulator the set is
+ *                   checked against the synthetic host and nothing is
+ *                   pinned.  The getter copies at most max CPUs into out
+ *                   and writes the set's size to *out_n (0: unpinned,
+ *                   the default).
  * metrics           on != 0 adds the runtime's own families to
  *                   xtc_metrics_write_prometheus (xtc_stats.h): each
  *                   live loop's xtc_exec_loop_stats counters, labelled
@@ -139,6 +154,8 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  * PUBLIC: size_t xtc_runtime_get_stack_reclaim __P((void));
  * PUBLIC: int    xtc_runtime_set_blocking_threads __P((int));
  * PUBLIC: int    xtc_runtime_get_blocking_threads __P((void));
+ * PUBLIC: int    xtc_runtime_set_blocking_cpus __P((const int *, int));
+ * PUBLIC: int    xtc_runtime_get_blocking_cpus __P((int *, int, int *));
  * PUBLIC: int    xtc_runtime_set_preempt_involuntary __P((int));
  * PUBLIC: int    xtc_runtime_get_preempt_involuntary __P((void));
  * PUBLIC: void   xtc_runtime_set_iowq_workers __P((unsigned, unsigned));
@@ -156,6 +173,8 @@ XTC_API int    xtc_runtime_set_stack_reclaim(size_t keep_bytes);
 XTC_API size_t xtc_runtime_get_stack_reclaim(void);
 XTC_API int    xtc_runtime_set_blocking_threads(int nthreads);
 XTC_API int    xtc_runtime_get_blocking_threads(void);
+XTC_API int    xtc_runtime_set_blocking_cpus(const int *cpus, int n);
+XTC_API int    xtc_runtime_get_blocking_cpus(int *out, int max, int *out_n);
 XTC_API int    xtc_runtime_set_preempt_involuntary(int on);
 XTC_API int    xtc_runtime_get_preempt_involuntary(void);
 XTC_API void   xtc_runtime_set_iowq_workers(unsigned bound, unsigned unbound);

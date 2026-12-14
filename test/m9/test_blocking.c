@@ -14,6 +14,7 @@
 
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <sched.h>       /* CPU_COUNT: /pool_cpus */
 #include <stdint.h>
 #include <time.h>
 #include <stdio.h>
@@ -1001,6 +1002,81 @@ test_pool_size(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- the pool's CPUs (2.9) ----
+ * xtc_runtime_set_blocking_cpus places every pool thread on the set: a
+ * job sees a mask of exactly those CPUs.  A CPU the thread may not run
+ * on is refused, and so is a change once the pool is up. */
+#if defined(__linux__)
+static int
+cpus_mask_fn(void *arg)
+{
+	cpu_set_t m;
+	int *out = arg;
+
+	CPU_ZERO(&m);
+	if (pthread_getaffinity_np(pthread_self(), sizeof m, &m) != 0)
+		return -1;
+	out[0] = CPU_COUNT(&m);
+	out[1] = CPU_ISSET(out[2], &m) && CPU_ISSET(out[3], &m);
+	return 0;
+}
+#endif
+
+static MunitResult
+test_pool_cpus(const MunitParameter p[], void *d)
+{
+	int set[2], bad = 1 << 20, got[4], n = -1, r = -1;
+
+	(void)p; (void)d;
+	xtc_blocking_shutdown();
+	munit_assert_int(xtc_runtime_set_blocking_cpus(&bad, 1), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_runtime_set_blocking_cpus(NULL, 1), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_runtime_get_blocking_cpus(got, 4, &n), ==, XTC_OK);
+	munit_assert_int(n, ==, 0);
+#if defined(__linux__)
+	{
+		cpu_set_t allowed;
+		int i, k = 0, out[4];
+
+		CPU_ZERO(&allowed);
+		munit_assert_int(pthread_getaffinity_np(pthread_self(),
+		    sizeof allowed, &allowed), ==, 0);
+		for (i = CPU_SETSIZE - 1; i >= 0 && k < 2; i--)
+			if (CPU_ISSET(i, &allowed))
+				set[k++] = i;
+		if (k < 2)
+			return MUNIT_SKIP;
+		munit_assert_int(xtc_runtime_set_blocking_cpus(set, 2), ==,
+		    XTC_OK);
+		munit_assert_int(xtc_runtime_get_blocking_cpus(got, 4, &n), ==,
+		    XTC_OK);
+		munit_assert_int(n, ==, 2);
+		munit_assert_int(got[0], ==, set[0]);
+		munit_assert_int(got[1], ==, set[1]);
+		out[2] = set[0];
+		out[3] = set[1];
+		munit_assert_int(xtc_blocking_run_off_loop(cpus_mask_fn, out, &r),
+		    ==, XTC_OK);
+		munit_assert_int(r, ==, 0);
+		munit_assert_int(out[0], ==, 2);
+		munit_assert_int(out[1], ==, 1);
+		/* Too late: the pool is up and its threads are placed. */
+		munit_assert_int(xtc_runtime_set_blocking_cpus(set, 1), ==,
+		    XTC_E_STATE);
+	}
+#else
+	(void)set;
+	(void)r;
+#endif
+	xtc_blocking_shutdown();
+	munit_assert_int(xtc_runtime_set_blocking_cpus(NULL, 0), ==, XTC_OK);
+	munit_assert_int(xtc_runtime_get_blocking_cpus(NULL, 0, &n), ==, XTC_OK);
+	munit_assert_int(n, ==, 0);
+	return MUNIT_OK;
+}
+
 /* ---- no fd per call, and never inline on the loop at fd exhaustion ----
  * Each xtc_blocking_run used to open a pipe for its wakeup.  With 1000
  * concurrent offloads the process held ~2000 extra fds, and once pipe()
@@ -1240,6 +1316,7 @@ static MunitTest tests[] = {
 	{ "/concurrent", test_concurrent,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_grows", test_pool_grows,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_size",  test_pool_size,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/pool_cpus",  test_pool_cpus,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/file_offload", test_file_offload,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown",   test_shutdown,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/loop_fini_waits", test_loop_fini_waits, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

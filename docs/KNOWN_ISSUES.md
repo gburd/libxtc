@@ -216,7 +216,7 @@ full fence, and on a 48-vCPU x86-64 Linux host `bench_micro`
 `test_sim_chan` sweeps them under DST, with plant 260 for a waiter
 that skips its re-check after registering.
 
-## ADDED (2.9): an executor places its loops
+## ADDED (2.9): an executor places its loops, and the blocking pool its threads
 
 A server that wanted one loop per core had to spawn a task on each loop
 that called `xtc_thread_set_cpus`, and the executor kept the NUMA node it
@@ -229,6 +229,13 @@ one loop on the first CPU of each physical core from `xtc_topology`.
 `XTC_E_INVAL`.  A loop records its node after the pin, and again
 whenever `xtc_thread_set_cpus` moves its thread.  `test_exec`
 (`/m5/exec/place`) covers it.
+
+The blocking-offload pool could not be placed at all: its threads ran
+wherever the kernel put them, including on the loops' cores.
+`xtc_runtime_set_blocking_cpus` gives it a CPU set, which every pool
+thread pins itself to as it starts (a set, not a CPU per thread, since
+the pool sizes itself), before the pool's first use; `XTC_E_STATE`
+after.  `test_blocking` (`/pool_cpus`) covers it.
 
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
