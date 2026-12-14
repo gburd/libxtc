@@ -48,6 +48,7 @@
 #include "xtc_int.h"
 #include "xtc_thread.h"
 #include "sim_int.h"
+#include "xtc_dst_inject.h"
 
 #include <limits.h>
 #include <stddef.h>
@@ -1015,8 +1016,10 @@ xtc_thread_set_sched(int policy)
 		return rc;
 	/* Under the simulator: validated above, and nothing is applied, as
 	 * xtc_thread_set_qos does. */
+#if !XTC_DST_BUG(XTC_DST_BUG_SCHED_SIM_APPLIED)
 	if (topo_simulated())
 		return XTC_OK;
+#endif
 #if defined(__linux__)
 	pol = policy == XTC_SCHED_IDLE ? SCHED_IDLE :
 	    policy == XTC_SCHED_BATCH ? SCHED_BATCH : SCHED_OTHER;
