@@ -1,3 +1,20 @@
+libxtc (2.1.15-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: two fixes.  ABI-compatible with
+    2.0.0 and 2.1.0 to 2.1.14 (abidiff against 2.1.14: no change; the
+    same exported symbols; SONAME libxtc.so.2).
+  * Windows: a timed off-loop wait (xtc_amutex, xtc_arwlock, xtc_notify,
+    xtc_sem, xtc_wg and the other sync waits with a timeout) could
+    return its timeout code before the timeout had passed, because the
+    condition-variable sleep under it is timed on the scheduler tick
+    and returned early.  It now sleeps again for what is left.
+  * sqlxtc example: the page provider's last refill pass had no bound,
+    so under a scan load on several loops it held its loop for the
+    whole scan and SIGTERM did not stop the server in time.  The pass
+    now evicts at most PP_SLICE frames per tick, as the others do.
+
+ -- Greg Burd <greg@burd.me>  Mon, 14 Dec 2026 12:00:00 -0500
+
 libxtc (2.1.14-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: sixteen fixes, one a security

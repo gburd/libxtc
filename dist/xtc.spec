@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.14
+Version:        2.1.15
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,12 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Mon Dec 14 2026 Greg Burd <greg@burd.me> - 2.1.15-1
+  Two fixes.  Windows: a timed off-loop wait could return its timeout
+  code before the timeout had passed.  sqlxtc example: the page
+  provider's refill had no bound, so SIGTERM did not stop a server
+  under a scan load in time.
+
 * Sat Dec 12 2026 Greg Burd <greg@burd.me> - 2.1.14-1
   Sixteen fixes.  Security: xtc_net_unix_recv_creds reported an
   unknown sender as uid 0 with XTC_OK; it now fails closed.  The lwlock
