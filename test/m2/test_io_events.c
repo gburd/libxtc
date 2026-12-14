@@ -106,7 +106,7 @@ test_level_triggered(const MunitParameter p[], void *d)
  * tick does), returns within about the timeout.  Restarting the wait with
  * the whole timeout on EINTR never returned while the signals came. */
 static pthread_t e9_target;
-static volatile int e9_stop;
+static int e9_stop;
 
 static void
 e9_on_signal(int sig)
@@ -120,7 +120,7 @@ e9_ticker(void *arg)
 	struct timespec ts = { 0, 2 * 1000 * 1000 };
 
 	(void)arg;
-	while (!e9_stop) {
+	while (!xtc_atomic_load_i32(&e9_stop, xtc_mo_seq_cst)) {
 		(void)pthread_kill(e9_target, SIGUSR1);
 		(void)nanosleep(&ts, NULL);
 	}
@@ -144,14 +144,14 @@ test_signal_ends_wait(const MunitParameter p[], void *d)
 	munit_assert_int(sigaction(SIGUSR1, &sa, &old), ==, 0);
 	munit_assert_int(xtc_io_init(&io), ==, XTC_OK);
 	e9_target = pthread_self();
-	e9_stop = 0;
+	xtc_atomic_store_i32(&e9_stop, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&t, NULL, e9_ticker, NULL), ==, 0);
 	t0 = xtc_clock_mono();
 	while (xtc_clock_mono() - t0 < 100LL * 1000 * 1000)
 		munit_assert_int(xtc_io_poll(io, evs, 8, 100LL * 1000 * 1000,
 		    &n_out), ==, XTC_OK);
 	t1 = xtc_clock_mono();
-	e9_stop = 1;
+	xtc_atomic_store_i32(&e9_stop, 1, xtc_mo_seq_cst);
 	munit_assert_int(pthread_join(t, NULL), ==, 0);
 	munit_assert_int(xtc_io_fini(io), ==, XTC_OK);
 	munit_assert_int(sigaction(SIGUSR1, &old, NULL), ==, 0);
