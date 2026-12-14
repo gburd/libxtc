@@ -40,7 +40,7 @@ extern "C" {
  *	(as xtc_numa_node_of_cpu and xtc_topology report it), or
  *	XTC_MEM_NODE_LOCAL (-1) for the node the calling thread runs on
  *	when the call is made.  The node is a preference, not a cap: when
- *	it has no free memory the kernel takes pages from another node
+ *	it is short of memory the kernel takes pages from another node
  *	rather than fail.  On Linux the call binds the range with mbind(2)
  *	(MPOL_PREFERRED), so the pages land there whichever thread touches
  *	them first, and the kernel's automatic NUMA balancing
