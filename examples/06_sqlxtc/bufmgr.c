@@ -2881,9 +2881,16 @@ pp_tick(bm_t *bm, uint32_t *cursor)
 		atomic_fetch_add_explicit(&bm->s_cooled, 1, memory_order_relaxed);
 		need--;
 	}
-	/* Pass 3: keep the free list above the cool target. */
-	while (atomic_load_explicit(&bm->free_n, memory_order_relaxed)
-	    < bm->cool_target) {
+	/* Pass 3: top the free list up toward the cool target, bounded by
+	 * PP_SLICE evictions like passes 1-2.  Unbounded, it never ended
+	 * while fixers took frames as fast as it freed them (three scans on
+	 * the other loops of a 4-loop server): the provider then held its
+	 * loop for the whole scan, and a drain parked on that loop waited
+	 * behind it, so SIGTERM did not stop the server
+	 * (test_sqlxtc_stop).  A miss evicts for itself when the list is
+	 * empty, so a tick that falls short costs nothing but a refill. */
+	for (k = 0; k < slice && atomic_load_explicit(&bm->free_n,
+	    memory_order_relaxed) < bm->cool_target; k++) {
 #ifdef BM_SAMPLED_EVICT
 		if (!(bm->scan_resist ? sample_evict_one(bm) : evict_one(bm))) break;
 #else
