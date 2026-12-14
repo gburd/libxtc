@@ -113,6 +113,15 @@ typedef struct xtc_par_opts {
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
+	/* xtc_thread_sched_t for the pool threads (2.9), each applying it to
+	 * itself as it starts; 0 (XTC_SCHED_NORMAL) changes nothing.
+	 * XTC_SCHED_IDLE makes the pool yield its cores to every other
+	 * thread, which is how a batch pool shares cores with loops; a
+	 * platform without the policy is XTC_E_NOSYS at create
+	 * (xtc_thread_set_sched, xtc_thread.h).  The caller, worker 0,
+	 * keeps its own policy.  NB: a field appended after sched starts
+	 * at offset 80, not 76 (tail padding a caller need not have zeroed). */
+	int         sched;
 } xtc_par_opts_t;
 
 #define XTC_PAR_OPTS_INIT \

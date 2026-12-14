@@ -4,8 +4,9 @@ parent: Guide
 nav_order: 8
 permalink: /guide/08-scheduling/
 lede: >-
-  Weight CPU between workloads with proportional-share scheduling, and
-  catch a fiber that hogs a core -- both opt-in, both inspired by Glommio.
+  Weight CPU between workloads with proportional-share scheduling, catch
+  a fiber that hogs a core, and size the loops and pools of a process
+  together.
 ---
 1. TOC
 {:toc}
@@ -330,9 +331,12 @@ the summary:
   xtc_batch(3) CROSS-LOOP CHARGE CHANGES.
 - **Placement.** `xtc_batch_loop_for_device` maps a probed accelerator
   to the executor loop whose carrier is on the device's NUMA node
-  (best-effort, loop 0 fallback). Carriers record their node only when
-  they start, so before the executor has run -- the only time a group
-  can be created -- it currently always returns loop 0; and `xtc_batch_router_create` /
+  (best-effort, loop 0 fallback). An executor created with a placement
+  (`xtc_exec_opts_t.cpus` or `XTC_EXEC_PLACE_CORES`, 2.9) knows each
+  loop's node from the plan, so it answers before the executor has run,
+  the only time a group can be created; an unplaced executor's carriers
+  record their node only when they start, so before the run it returns
+  loop 0. `xtc_batch_router_create` /
   `_route` / `_destroy` shard one logical model across N caller-created
   groups by a stable key. These are advisory glue, not a scheduler:
   there is no automatic migration of a live group.
@@ -347,6 +351,88 @@ backend fallback that needs no device and runs in `make check`:
   -- a heterogeneous capstone driving an Intel Arc GPU (OpenCL) and an
   Intel AI Boost NPU (Level Zero) concurrently, with GPU and NPU
   operations in overlapping in-flight windows.
+
+## Sizing a process
+
+A libxtc server runs three kinds of thread, and each sizes itself from
+the CPU count without knowing about the other two:
+
+| threads | default size | where they run by default |
+|---|---|---|
+| executor loops (`xtc_exec_create`) | one per usable CPU (`xtc_ncpus`), so one per SMT thread | anywhere |
+| blocking-offload pool (`xtc_blocking_run`, file I/O offload) | `max(4, xtc_ncpus())`, growing to 64 under a backlog | anywhere |
+| a compute pool (`xtc_par_create`) | what the caller asks | anywhere, or one CPU per worker (`cpus`) |
+
+On top of those each io_uring ring can start up to 4 bounded io-wq
+kernel workers (`xtc_runtime_set_iowq_workers`).  Left alone, a 48-CPU
+host gets 48 loops, a 48-thread pool that can grow to 64, the compute
+pool, and the io-wq workers, all unpinned and all competing for the
+same 48 CPUs.  That is oversubscription by construction: a loop thread
+that the kernel preempts for a pool thread stalls every fiber on it.
+
+Size them together.  Decide which CPUs serve requests, then give
+everything else somewhere else to run, or a way to yield:
+
+- **Loops on cores.**  `XTC_EXEC_PLACE_CORES` makes one loop per
+  physical core, each pinned to the core's first CPU, so no two loops
+  share a core's SMT siblings.  `xtc_exec_opts_t.cpus` takes an explicit
+  list instead (one CPU per loop), for a server that keeps some cores
+  for something else.  A placed executor records each loop's NUMA node,
+  so the steal order and `xtc_batch_loop_for_device` see the placement
+  from the start.
+- **The blocking pool off the loops.**  `xtc_runtime_set_blocking_cpus`
+  gives the pool a CPU set (the SMT siblings, or cores the loops do not
+  use) before its first use; every pool thread pins itself to the set.
+  `xtc_runtime_set_blocking_threads` bounds its size.
+- **Batch work that yields.**  A compute pool that must share the loops'
+  cores takes `xtc_par_opts_t.sched = XTC_SCHED_IDLE`: on Linux an
+  idle-policy thread runs only on CPU time no other thread wants, so it
+  soaks up what the loops leave and gives it back as soon as a loop
+  wakes.  `XTC_SCHED_BATCH` is milder (a fair share, but no wake-up
+  preemption) and is the choice for a thread that must later return to
+  the normal policy.  `xtc_runtime_set_blocking_sched` does the same for
+  the blocking pool.
+- **Your own threads.**  `xtc_thread_spawn` starts a thread with its
+  CPUs, policy, name, and the fault signals the crash handler needs, so
+  a device waiter or a private loop is placed like the library's own.
+
+What placement and the idle policy buy, measured twice on a 2-socket,
+224-thread Linux host (io_uring, a loopback request/response server of
+64-byte messages on one socket's cores, its clients on the other cores
+of that socket, 10 s per cell, cells interleaved):
+
+| server | requests/s | p99 | p99.9 |
+|---|---|---|---|
+| 20 loops, one per core (`XTC_EXEC_PLACE_CORES`) | 2.36-2.38 M | 238-262 us | |
+| 20 loops on both siblings of 10 cores | 2.03-2.04 M | 278 us | |
+| 40 loops on both siblings of the same 20 cores | 2.81-2.83 M | 258-262 us | |
+| 20 loops, light load, no other work | 1.86-1.88 M | 49-55 us | 56-61 us |
+| the same, plus a compute pool on the loops' CPUs, `XTC_SCHED_NORMAL` | 0.88 M | 254-623 us | 3 ms |
+| the same, the pool under `XTC_SCHED_BATCH` | 0.85-0.90 M | 109-918 us | 3 ms |
+| the same, the pool under `XTC_SCHED_IDLE` | 1.86-1.91 M | 61-70 us | 70-78 us |
+
+Two readings.  For a fixed number of loops, one per core is about 17%
+faster than packing two onto each core's siblings, so place them with
+`XTC_EXEC_PLACE_CORES`; but if the siblings would otherwise sit idle, a
+loop on each of them is about 19% more again, so a server that owns its
+cores should run a loop per CPU.  And a compute pool that shares the
+loops' CPUs halves the server under the normal policy, with a 3 ms tail
+(one scheduler slice), while under `XTC_SCHED_IDLE` the server is
+within noise of having no pool at all and the pool still gets 38% of
+the work it did under the normal policy, on the CPU the loops left
+idle.  `XTC_SCHED_BATCH` does not help there: an always-runnable pool
+still costs a waking loop a slice.
+
+This program does all four on whatever host runs it (and says so where
+the platform has no topology):
+
+{% include snippet.html file="31_size_process.c" region="full" %}
+
+{% include output.html file="31_size_process.out" %}
+
+Under a CPU quota (`xtc_cpu_quota` reports one) a quota is time, not a
+CPU set, so pinning to a subset only takes choices away from the
+kernel: size by the quota and leave the threads unpinned.
 
 ## Demonstrated in
 

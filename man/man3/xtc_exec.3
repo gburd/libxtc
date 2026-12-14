@@ -144,6 +144,70 @@ performance cores and is a no-op elsewhere.
 An undefined class returns
 .Er XTC_E_INVAL
 before any thread starts.
+.Pp
+.Va opts->cpus
+and
+.Va opts->place
+(2.9) say where the loop threads run.
+.Va cpus
+lists
+.Va n_loops
+CPU ids, and the thread of loop
+.Va i
+pins itself to
+.Va cpus[i]
+when
+.Fn xtc_exec_run
+starts it.
+With
+.Va cpus
+.Dv NULL ,
+.Va place
+picks an
+.Vt xtc_exec_place_t
+policy:
+.Dv XTC_EXEC_PLACE_DEFAULT
+(0) pins nothing, and
+.Dv XTC_EXEC_PLACE_CORES
+puts one loop on each physical core, on the first CPU of the core in
+.Xr xtc_thread 3
+.Pq Fn xtc_topology
+order, so no two loops share a core's SMT siblings; a non-positive
+.Va n_loops
+then makes one loop per core, and more loops than cores is
+.Er XTC_E_INVAL .
+It is the policy for a loop count below the CPU count, not a reason to
+leave SMT siblings idle: on a 2-socket, 224-thread Linux host, measured
+twice with a loopback request/response server, 20 loops on 20 cores
+served 2.36 to 2.38 M requests/s against 2.03 to 2.04 M for 20 loops on
+both siblings of 10 cores, and 40 loops on both siblings of the same 20
+cores served 2.81 to 2.83 M at the same p99.
+Every CPU of the plan is checked at create against the CPUs
+.Fn xtc_topology
+lists (the ones this thread may run on): a CPU outside them,
+.Va cpus
+without a positive
+.Va n_loops ,
+both
+.Va cpus
+and a
+.Va place ,
+or an unknown
+.Va place
+is
+.Er XTC_E_INVAL ,
+and a platform with no topology (macOS) is
+.Er XTC_E_NOSYS .
+A pin that fails when the thread starts (the process's mask changed
+since create) is logged and leaves that loop unpinned.
+The NUMA node each loop records for the steal order and
+.Fn xtc_batch_loop_for_device
+.Pq Xr xtc_batch 3
+is read after the pin, and read again whenever
+.Xr xtc_thread_set_cpus 3
+moves the loop's thread later.
+Under the simulator the plan is checked against the synthetic host and
+nothing is pinned.
 .Fn xtc_exec_destroy
 frees every loop (call it after
 .Fn xtc_exec_run
@@ -615,5 +679,9 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .Sh HISTORY
 First appeared in xtc 0.0.1 (M5).
 .Va xtc_exec_opts_t.qos
-was appended in 2.4.  M5.5 will add NUMA-aware steal
-ordering.
+was appended in 2.4,
+.Va cpus
+and
+.Va place
+in 2.9.
+M5.5 will add NUMA-aware steal ordering.

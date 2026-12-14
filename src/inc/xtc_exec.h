@@ -51,9 +51,34 @@ typedef struct xtc_exec_opts {
 	 * built against 2.3 passes .size 16 with bytes 12 to 15 unset, and
 	 * a field there would read them. */
 	int64_t qos;
+	/* Where the loop threads run (2.9).  cpus: n_loops CPU ids, loop i
+	 * pinned to cpus[i] (n_loops must be > 0); NULL leaves the place
+	 * to `place`.  place: an xtc_exec_place_t, used when cpus is NULL.
+	 * NB: a field appended after place starts at offset 40, not 36:
+	 * bytes 36 to 39 are tail padding a caller need not have zeroed. */
+	const int *cpus;
+	int        place;
 } xtc_exec_opts_t;
 
 #define XTC_EXEC_OPTS_INIT { .size = sizeof(xtc_exec_opts_t) }
+
+/*
+ * Loop placement policies for xtc_exec_opts_t.place (2.9).
+ *
+ *   XTC_EXEC_PLACE_DEFAULT  the loop threads are not pinned; the kernel
+ *                           places them.
+ *   XTC_EXEC_PLACE_CORES    one loop per physical core: loop i is pinned
+ *                           to the first CPU, in xtc_topology's order, of
+ *                           the i-th core that has a CPU this thread may
+ *                           run on, so no two loops share a core's SMT
+ *                           siblings.  n_loops <= 0 makes one loop per
+ *                           such core; more loops than cores is
+ *                           XTC_E_INVAL.
+ */
+typedef enum xtc_exec_place {
+	XTC_EXEC_PLACE_DEFAULT = 0,
+	XTC_EXEC_PLACE_CORES   = 1
+} xtc_exec_place_t;
 
 /*
  * PUBLIC: int  xtc_exec_create __P((const xtc_exec_opts_t *, xtc_exec_t **));
@@ -85,6 +110,13 @@ typedef struct xtc_exec_opts {
  * returns XTC_E_INVAL
  * for a NULL out or an opts whose .size is 0, XTC_E_VERSION for an opts
  * from a newer header that sets a field this library lacks.
+ * Placement (opts->cpus or opts->place) is checked here against the
+ * CPUs xtc_topology lists: a CPU this thread may not run on, cpus with
+ * n_loops <= 0, cpus together with a place, or an unknown place is
+ * XTC_E_INVAL, and a platform with no topology (macOS) is XTC_E_NOSYS.
+ * Each loop thread pins itself when xtc_exec_run starts it.  Under the
+ * simulator the plan is checked against the synthetic host and nothing
+ * is pinned (xtc_sim_exec_run starts no threads).
  * xtc_exec_destroy joins nothing (call it after xtc_exec_run returns),
  * frees every loop, and is a no-op on NULL.
  *

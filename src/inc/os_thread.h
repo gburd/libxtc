@@ -258,4 +258,22 @@ XTC_API void __os_futex_wake(uint32_t *addr, int n);
 XTC_API int __os_thread_set_cpus(const int *cpus, int n);
 XTC_API int __os_thread_set_qos(int cls);
 
+/*
+ * The calling thread's NUMA-node slot: xtc_thread_set_cpus stores the
+ * node the thread runs on there after a pin, so an executor's per-loop
+ * node hint follows its loop thread.  NULL drops the slot.
+ *
+ * PUBLIC: void __os_thread_set_node_slot __P((int *));
+ */
+XTC_API void __os_thread_set_node_slot(int *slot);
+
+/*
+ * Would xtc_thread_set_sched(policy) work on this platform?  The same
+ * XTC_OK / XTC_E_INVAL / XTC_E_NOSYS it would return, without applying
+ * anything: the pools check their policy with it at create.
+ *
+ * PUBLIC: int __os_thread_sched_check __P((int));
+ */
+XTC_API int __os_thread_sched_check(int policy);
+
 #endif /* XTC_OS_THREAD_H */

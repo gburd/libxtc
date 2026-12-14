@@ -56,6 +56,8 @@ struct xtc_exec {
 	                                * (Plain storage avoids passing an
 	                                * _Atomic-qualified pointer to the void*
 	                                * allocator -- MSVC C4090.) */
+	int          *loop_cpu;        /* CPU loop i's thread pins itself
+	                                * to at start, or NULL: no plan */
 	__os_thread_t *workers;
 	int stop_flag;
 	int           started;
@@ -201,6 +203,7 @@ __xtc_exec_worker(void *arg)
 	xtc_exec_t *exec = loop->exec;
 	int idle_streak = 0;   /* consecutive no-work turns (steal-backoff) */
 	long step_errs = 0;    /* failed steps (logged, never fatal) */
+	int pin_rc;
 
 	__xtc_current_loop = loop;
 	/*
@@ -235,10 +238,23 @@ __xtc_exec_worker(void *arg)
 		(void)xtc_thread_set_qos(exec->qos);
 	else
 		__os_thread_apply_default_qos();
-	/* Record NUMA placement so the steal pass-1 can prefer same-node. */
-	if (exec->loop_node != NULL)
+	/* Pin first, so the node recorded below is the pinned one.  The
+	 * plan was checked at create; a pin that fails now (the process's
+	 * mask changed since) leaves the loop unpinned and says so. */
+	if (exec->loop_cpu != NULL &&
+	    (pin_rc = xtc_thread_set_cpus(&exec->loop_cpu[loop->exec_id],
+	         1)) != XTC_OK)
+		XTC_LOG_ERROR_F("xtc_exec: loop %d could not pin to CPU %d "
+		    "(rc %d); it runs unpinned", loop->exec_id,
+		    exec->loop_cpu[loop->exec_id], pin_rc);
+	/* Record NUMA placement so the steal pass-1 can prefer same-node,
+	 * and let a later xtc_thread_set_cpus on this thread record it
+	 * again: a node read once goes stale when the loop is moved. */
+	if (exec->loop_node != NULL) {
 		xtc_atomic_store_i32((int *)&exec->loop_node[loop->exec_id],
 		    __os_numa_current_node(), xtc_mo_relaxed);
+		__os_thread_set_node_slot(&exec->loop_node[loop->exec_id]);
+	}
 
 	/* Preemption Phase 1: if enabled, arm a per-worker time slice.  A
 	 * tick makes xtc_yield_if_due callers on this worker yield (see
@@ -408,8 +424,93 @@ __xtc_exec_worker(void *arg)
 	/* Hand the io back: in-flight AIO on a SINGLE_ISSUER io_uring ring
 	 * can only be reaped by this thread (see __xtc_io_owner_leave). */
 	__xtc_io_owner_leave(loop->io);
+	__os_thread_set_node_slot(NULL);
 	__xtc_current_loop = NULL;
 	return NULL;
+}
+
+/*
+ * Turn the caller's placement options into one CPU per loop.  On XTC_OK
+ * *out is NULL (no plan: the loops are not pinned) or an array the
+ * caller frees, holding the loop count's CPUs and then their NUMA nodes
+ * (entry n_loops + i is loop i's node), and *n_loops is the loop count
+ * to use (PLACE_CORES with n_loops <= 0 makes it the core count).  Every
+ * CPU is checked against xtc_topology, which lists exactly the CPUs this
+ * thread may run on (the synthetic host under the simulator), so a plan
+ * that passes here can be pinned.
+ */
+static int
+exec_place_plan(const xtc_exec_opts_t *o, int *n_loops, int **out)
+{
+	xtc_topo_cpu_t *t;
+	int *plan, n, i, j, k, rc, cap;
+
+	*out = NULL;
+	if (o->place != XTC_EXEC_PLACE_DEFAULT &&
+	    o->place != XTC_EXEC_PLACE_CORES)
+		return XTC_E_INVAL;
+	if (o->cpus == NULL && o->place == XTC_EXEC_PLACE_DEFAULT)
+		return XTC_OK;
+	if (o->cpus != NULL &&
+	    (o->place != XTC_EXEC_PLACE_DEFAULT || *n_loops <= 0))
+		return XTC_E_INVAL;
+	if ((n = xtc_topology(NULL, 0)) < 0)
+		return n;
+	if ((rc = __os_calloc((size_t)n + 1, sizeof *t, (void **)&t)) !=
+	    XTC_OK)
+		return rc;
+	t[0].size = sizeof *t;
+	if ((n = xtc_topology(t, n)) < 0) {
+		__os_free(t);
+		return n;
+	}
+	/* A CPU and a node per loop, or per listed CPU for PLACE_CORES. */
+	cap = n > *n_loops ? n : *n_loops;
+	if ((rc = __os_calloc(2 * (size_t)cap + 1, sizeof *plan,
+	    (void **)&plan)) != XTC_OK) {
+		__os_free(t);
+		return rc;
+	}
+	k = 0;
+	if (o->cpus != NULL) {
+		/* Every requested CPU must be one the thread may run on. */
+		for (i = 0; i < *n_loops && rc == XTC_OK; i++) {
+			for (j = 0; j < n && t[j].cpu != o->cpus[i]; j++)
+				;
+			if (j == n)
+				rc = XTC_E_INVAL;
+			plan[i] = o->cpus[i];
+		}
+		k = *n_loops;
+	} else {
+		/* The first listed CPU of each core; a CPU whose core the
+		 * platform does not report (-1) counts as a core of its own. */
+		for (i = 0; i < n; i++) {
+			for (j = 0; j < i && (t[i].core < 0 ||
+			    t[j].core != t[i].core); j++)
+				;
+			if (j == i)
+				plan[k++] = t[i].cpu;
+		}
+		if (*n_loops > k)
+			rc = XTC_E_INVAL;
+		else if (*n_loops > 0)
+			k = *n_loops;
+	}
+	/* Each loop's node, from the topology, after its CPU list. */
+	for (i = 0; i < k && rc == XTC_OK; i++) {
+		for (j = 0; j < n && t[j].cpu != plan[i]; j++)
+			;
+		plan[k + i] = j < n ? t[j].node : -1;
+	}
+	__os_free(t);
+	if (rc != XTC_OK) {
+		__os_free(plan);
+		return rc;
+	}
+	*n_loops = k;
+	*out = plan;
+	return XTC_OK;
 }
 
 /* PUBLIC: int xtc_exec_create __P((const xtc_exec_opts_t *, xtc_exec_t **)); */
@@ -418,6 +519,7 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 {
 	xtc_exec_opts_t o;
 	xtc_exec_t *e;
+	int *plan;
 	int rc, i, n_loops;
 
 	if (out == NULL) return XTC_E_INVAL;
@@ -430,32 +532,39 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 	if (o.qos != XTC_QOS_DEFAULT && o.qos != XTC_QOS_EFFICIENT &&
 	    o.qos != XTC_QOS_PERFORMANCE)
 		return XTC_E_INVAL;
+	if ((rc = exec_place_plan(&o, &n_loops, &plan)) != XTC_OK)
+		return rc;
 
 	if (n_loops <= 0) {
 		n_loops = __os_ncpus();
 		if (n_loops <= 0) n_loops = 4;
 	}
 
-	if ((rc = __os_calloc(1, sizeof *e, (void **)&e)) != XTC_OK)
+	if ((rc = __os_calloc(1, sizeof *e, (void **)&e)) != XTC_OK) {
+		__os_free(plan);
 		return rc;
+	}
+	e->loop_cpu = plan;
 	if ((rc = __os_calloc((size_t)n_loops, sizeof *e->loops,
 	    (void **)&e->loops)) != XTC_OK) {
-		__os_free(e); return rc;
+		__os_free(plan); __os_free(e); return rc;
 	}
 	if ((rc = __os_calloc((size_t)n_loops, sizeof *e->workers,
 	    (void **)&e->workers)) != XTC_OK) {
-		__os_free(e->loops); __os_free(e); return rc;
+		__os_free(plan); __os_free(e->loops); __os_free(e); return rc;
 	}
 	if ((rc = __os_calloc((size_t)n_loops, sizeof *e->loop_node,
 	    (void **)&e->loop_node)) != XTC_OK) {
-		__os_free(e->workers); __os_free(e->loops); __os_free(e); return rc;
+		__os_free(plan); __os_free(e->workers); __os_free(e->loops);
+		__os_free(e); return rc;
 	}
 	/* A loop's NUMA node is unknown (-1) until its carrier thread starts
-	 * and records it.  calloc's 0 would read as "node 0" and falsely
-	 * match a node-0 device in xtc_batch_loop_for_device. */
+	 * and records it, unless the plan already says where the loop will
+	 * run.  calloc's 0 would read as "node 0" and falsely match a node-0
+	 * device in xtc_batch_loop_for_device. */
 	for (i = 0; i < n_loops; i++)
-		xtc_atomic_store_i32((int *)&e->loop_node[i], -1,
-		    xtc_mo_relaxed);
+		xtc_atomic_store_i32((int *)&e->loop_node[i],
+		    plan != NULL ? plan[n_loops + i] : -1, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&e->stop_flag, 0, xtc_mo_relaxed);
 	e->n_loops = n_loops;
 	e->qos = (int)o.qos;   /* one of the three, checked above */
@@ -470,6 +579,7 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 			 * allocation-failure sweep in
 			 * test/coverage/test_fault_inject.c). */
 			__os_free(e->loop_node);
+			__os_free(e->loop_cpu);
 			__os_free(e->workers);
 			__os_free(e->loops);
 			__os_free(e);
@@ -496,6 +606,7 @@ xtc_exec_destroy(xtc_exec_t *e)
 	__os_free(e->loops);
 	__os_free(e->workers);
 	__os_free(e->loop_node);
+	__os_free(e->loop_cpu);
 	__os_free(e);
 }
 

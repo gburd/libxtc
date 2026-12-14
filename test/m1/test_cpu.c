@@ -587,6 +587,92 @@ test_qos_opts(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_thread_set_sched: an unknown policy is XTC_E_INVAL; on Linux each
+ * policy is the thread's afterwards, and a par pool's threads take the
+ * one in its options.  The policy is tried on a thread of its own, since
+ * an unprivileged thread cannot always leave SCHED_IDLE.
+ */
+#if defined(__linux__)
+static void *
+sched_try(void *arg)
+{
+	int *io = arg;
+
+	io[1] = xtc_thread_set_sched(io[0]);
+	io[2] = sched_getscheduler(0);
+	return NULL;
+}
+
+static int g_par_policy[4];
+
+static void
+par_policy_fn(void *arg, int worker, int start, int end)
+{
+	(void)arg;
+	(void)start;
+	(void)end;
+	if (worker >= 0 && worker < 4)
+		g_par_policy[worker] = sched_getscheduler(0);
+	/* Long enough per item that the pool threads wake and take some. */
+	(void)xtc_thrd_sleep_ns(2 * 1000 * 1000);
+}
+#endif
+
+static MunitResult
+test_set_sched(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_thread_set_sched(-1), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_thread_set_sched(3), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_thread_set_sched(XTC_SCHED_NORMAL), ==, XTC_OK);
+#if defined(__linux__)
+	{
+		static const int pol[3][2] = { { XTC_SCHED_NORMAL, SCHED_OTHER },
+			{ XTC_SCHED_BATCH, SCHED_BATCH },
+			{ XTC_SCHED_IDLE, SCHED_IDLE } };
+		xtc_par_opts_t po = XTC_PAR_OPTS_INIT;
+		xtc_par_t *pl = NULL;
+		pthread_t th;
+		int io[3], i;
+
+		for (i = 0; i < 3; i++) {
+			io[0] = pol[i][0];
+			io[1] = io[2] = -99;
+			munit_assert_int(pthread_create(&th, NULL, sched_try, io),
+			    ==, 0);
+			munit_assert_int(pthread_join(th, NULL), ==, 0);
+			munit_assert_int(io[1], ==, XTC_OK);
+			munit_assert_int(io[2], ==, pol[i][1]);
+		}
+		po.n_workers = 3;
+		po.sched = 9;
+		munit_assert_int(xtc_par_create(&po, &pl), ==, XTC_E_INVAL);
+		po.sched = XTC_SCHED_IDLE;
+		po.spin_ns = 0;
+		munit_assert_int(xtc_par_create(&po, &pl), ==, XTC_OK);
+		for (i = 0; i < 4; i++)
+			g_par_policy[i] = -99;
+		/* 30 items of 2 ms; a worker that took none keeps -99, and at
+		 * least one pool thread takes some. */
+		munit_assert_int(xtc_par_run(pl, par_policy_fn, NULL, 30, 1),
+		    ==, XTC_OK);
+		xtc_par_destroy(pl);
+		munit_assert_true(g_par_policy[1] == SCHED_IDLE ||
+		    g_par_policy[2] == SCHED_IDLE);
+		for (i = 1; i < 3; i++)
+			munit_assert_true(g_par_policy[i] == SCHED_IDLE ||
+			    g_par_policy[i] == -99);
+		/* The caller, worker 0, keeps its own. */
+		munit_assert_true(g_par_policy[0] == SCHED_OTHER ||
+		    g_par_policy[0] == -99);
+		munit_assert_int(sched_getscheduler(0), ==, SCHED_OTHER);
+	}
+#endif
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = { { "/ncpus", test_ncpus, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/perf_effic", test_perf_effic, NULL, NULL, MUNIT_TEST_OPTION_NONE,
@@ -606,6 +692,8 @@ static MunitTest tests[] = { { "/ncpus", test_ncpus, NULL, NULL,
 	{ "/set_qos", test_set_qos, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
 	{ "/qos_opts", test_qos_opts, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
+	{ "/set_sched", test_set_sched, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m1/cpu", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

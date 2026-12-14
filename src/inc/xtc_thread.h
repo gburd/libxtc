@@ -139,6 +139,127 @@ typedef enum xtc_qos_class {
 XTC_API int xtc_thread_set_qos(int cls);
 
 /*
+ * A thread's OS scheduling policy, for xtc_thread_set_sched and the
+ * opts fields that apply one to the threads libxtc starts (2.9).
+ */
+typedef enum xtc_thread_sched {
+	XTC_SCHED_NORMAL = 0,   /* the default time-sharing policy */
+	XTC_SCHED_BATCH  = 1,   /* CPU-bound: no wake-up preemption */
+	XTC_SCHED_IDLE   = 2    /* runs only when nothing else wants the CPU */
+} xtc_thread_sched_t;
+
+/*
+ * xtc_thread_set_sched --
+ *	Put the CALLING OS thread under scheduling policy `policy`, the
+ *	lever that says "this batch work yields to serving work" on a
+ *	shared core.  XTC_OK; XTC_E_INVAL for an unknown policy;
+ *	XTC_E_NOSYS where the platform has no such policy; XTC_E_SYS(errno)
+ *	when the kernel refuses.
+ *
+ *	Linux: SCHED_OTHER, SCHED_BATCH and SCHED_IDLE (sched(7)).  An IDLE
+ *	thread runs only on CPU time no NORMAL or BATCH thread wants, so a
+ *	compute pool under IDLE cannot slow a loop on the same core by more
+ *	than a context switch; a BATCH thread keeps its share but is not
+ *	scheduled in ahead of a running thread on a wake-up.  Note that an
+ *	unprivileged thread cannot leave IDLE again unless its RLIMIT_NICE
+ *	allows its nice value (EPERM, as XTC_E_SYS(EPERM)): give a thread
+ *	that must come back a BATCH policy instead.  Windows: NORMAL and
+ *	IDLE (SetThreadPriority, THREAD_PRIORITY_NORMAL and _IDLE, a
+ *	refusal there XTC_E_NOSYS as for xtc_thread_set_qos); BATCH has no
+ *	equivalent and is XTC_E_NOSYS.  Elsewhere every policy but
+ *	NORMAL is XTC_E_NOSYS (a NORMAL thread needs no change).
+ *
+ *	It is separate from xtc_thread_set_qos, which is a power class and
+ *	XTC_E_NOSYS on Linux.  For the threads libxtc starts, set the
+ *	policy in the owner's options (xtc_par_opts_t.sched,
+ *	xtc_runtime_set_blocking_sched) rather than from a fiber, which
+ *	would apply it to the loop thread the fiber runs on.  Under the
+ *	simulator the policy is validated and not applied, as
+ *	xtc_thread_set_qos is.  (2.9)
+ *
+ * PUBLIC: int xtc_thread_set_sched __P((int));
+ *
+ * @context ANY
+ */
+XTC_API int xtc_thread_set_sched(int policy);
+
+/*
+ * A plain OS thread the library starts for the caller (2.9), the way
+ * its own pool threads start: named, registered as a plain thread
+ * (xtc_thread_register, xtc_proc.h), with the synchronous fault signals
+ * open so a fault reaches xtc_crash_handler_install's handler, and
+ * placed (cpus, sched, qos) before fn runs.  A consumer that runs a
+ * device waiter, a private loop, or a compute thread starts it here
+ * instead of wrapping pthread_create itself.
+ */
+typedef struct xtc_thread xtc_thread_t;
+
+/* The thread's body; `user` is xtc_thread_spawn's cookie.  The thread
+ * exits when it returns. */
+typedef void (*xtc_thread_fn)(void *user);
+
+typedef struct xtc_thread_opts {
+	size_t      size;    /* sizeof(xtc_thread_opts_t): XTC_THREAD_OPTS_INIT */
+	const char *name;    /* the OS thread name (15 bytes kept on Linux) and
+	                      * the xtc_thread_register name; NULL: "thread" */
+	const int  *cpus;    /* the CPUs the thread may run on, n_cpus of them
+	                      * (xtc_thread_set_cpus); NULL: not pinned */
+	int         n_cpus;
+	int         sched;   /* xtc_thread_sched_t; 0 (NORMAL) changes nothing */
+	int         qos;     /* xtc_qos_class_t; 0 (DEFAULT) changes nothing */
+	/* NB: a field appended here starts at offset 40, not 36: bytes 36
+	 * to 39 are this struct's tail padding, which a caller need not
+	 * have zeroed. */
+} xtc_thread_opts_t;
+
+#define XTC_THREAD_OPTS_INIT { .size = sizeof(xtc_thread_opts_t) }
+
+/*
+ * xtc_thread_spawn --
+ *	Start an OS thread that runs fn(user), and hand its handle back in
+ *	*out.  opts may be NULL (every default).  The thread names itself,
+ *	registers, opens the fault signals, pins itself to opts->cpus and
+ *	takes opts->sched and opts->qos before fn runs, and the call
+ *	returns once it has: when the thread cannot take its placement
+ *	(a CPU it may not run on, a policy the platform lacks) the call
+ *	returns that error from xtc_thread_set_cpus or
+ *	xtc_thread_set_sched, fn never runs, and nothing is left to join.
+ *	A qos the platform has no class for is ignored, as the executor
+ *	and the pools ignore it.  XTC_OK; XTC_E_INVAL for a NULL fn or out,
+ *	a bad opts (size, a negative n_cpus, cpus NULL with n_cpus > 0, an
+ *	unknown qos); XTC_E_VERSION for a newer header's field;
+ *	XTC_E_NOMEM; XTC_E_RESOURCE when the OS has no thread to give.
+ *	Under the simulator the thread is real and runs outside the seed,
+ *	as a device thread does (xtc_sim_external_begin); its pin and
+ *	policy are checked against the synthetic host and not applied.
+ *
+ * PUBLIC: int xtc_thread_spawn __P((const xtc_thread_opts_t *, xtc_thread_fn, void *, xtc_thread_t **));
+ *
+ * @context ANY
+ */
+XTC_API int xtc_thread_spawn(const xtc_thread_opts_t *opts, xtc_thread_fn fn,
+    void *user, xtc_thread_t **out);
+
+/*
+ * xtc_thread_join --
+ *	Wait for t's thread to return from fn, then free t.
+ *	timeout_ns: XTC_FOREVER waits until the thread exits, XTC_NOWAIT
+ *	tries once, a positive value bounds the wait; a negative value
+ *	other than XTC_FOREVER waits too.  The bound is real time even
+ *	while a simulation runs on another thread.  XTC_OK, t freed;
+ *	XTC_E_TIMEDOUT when the wait ran out, t still valid and joinable;
+ *	XTC_E_INVAL for a NULL t; XTC_E_STATE from a fiber, from t's own
+ *	thread, or from the simulator's own thread while a simulation is
+ *	active (nothing there could end the wait in the seed), t still
+ *	valid.
+ *
+ * PUBLIC: int xtc_thread_join __P((xtc_thread_t *, int64_t));
+ *
+ * @context THREAD
+ */
+XTC_API int xtc_thread_join(xtc_thread_t *t, int64_t timeout_ns);
+
+/*
  * xtc_thrd_wait: block the calling OS thread until an fd is ready, an
  * xtc_notify is signalled, or the timeout passes.
  */

@@ -48,6 +48,7 @@
 #include "xtc_int.h"
 #include "xtc_thread.h"
 #include "sim_int.h"
+#include "xtc_dst_inject.h"
 
 #include <limits.h>
 #include <stddef.h>
@@ -912,15 +913,43 @@ xtc_topology(xtc_topo_cpu_t *out, int max)
 }
 
 /*
+ * The calling thread's NUMA-node slot, or NULL.  An executor's loop
+ * thread registers its slot of the executor's per-loop node table, which
+ * the steal pass and xtc_batch_loop_for_device read, so a pin made after
+ * the loop started (xtc_thread_set_cpus from one of its fibers) moves
+ * the recorded node with the thread instead of leaving it stale.
+ */
+static XTC_THREAD_LOCAL int *g_node_slot;
+
+/*
+ * Register (or, with NULL, drop) the calling thread's node slot.  The
+ * slot is written relaxed: it is a placement hint read by other threads.
+ *
+ * PUBLIC: void __os_thread_set_node_slot __P((int *));
+ */
+void
+__os_thread_set_node_slot(int *slot)
+{
+	g_node_slot = slot;
+}
+
+/*
  * PUBLIC: int xtc_thread_set_cpus __P((const int *, int));
  */
 int
 xtc_thread_set_cpus(const int *cpus, int n)
 {
-	int i;
+	int i, rc;
 
-	if (!topo_simulated())
-		return __os_thread_set_cpus(cpus, n);
+	if (!topo_simulated()) {
+		rc = __os_thread_set_cpus(cpus, n);
+		/* The kernel has moved the thread onto the new set by the time
+		 * the pin returns, so the node it runs on now is the new one. */
+		if (rc == XTC_OK && g_node_slot != NULL)
+			xtc_atomic_store_i32(g_node_slot,
+			    __os_numa_current_node(), xtc_mo_relaxed);
+		return rc;
+	}
 	/* The synthetic host: check the set against it and pin nothing. */
 	if (cpus == NULL || n < 1)
 		return XTC_E_INVAL;
@@ -943,6 +972,67 @@ xtc_thread_set_qos(int cls)
 		return (cls == XTC_QOS_DEFAULT || cls == XTC_QOS_EFFICIENT ||
 		    cls == XTC_QOS_PERFORMANCE) ? XTC_OK : XTC_E_INVAL;
 	return __os_thread_set_qos(cls);
+}
+
+/*
+ * Could xtc_thread_set_sched(policy) apply it here?  XTC_OK, XTC_E_INVAL
+ * for an unknown policy, XTC_E_NOSYS where the platform has no such
+ * policy.  Under the simulator every known policy is XTC_OK, since the
+ * call applies nothing there.  The pools check their policy with it at
+ * create, before any thread starts.
+ *
+ * PUBLIC: int __os_thread_sched_check __P((int));
+ */
+int
+__os_thread_sched_check(int policy)
+{
+	if (policy != XTC_SCHED_NORMAL && policy != XTC_SCHED_BATCH &&
+	    policy != XTC_SCHED_IDLE)
+		return XTC_E_INVAL;
+	if (topo_simulated() || policy == XTC_SCHED_NORMAL)
+		return XTC_OK;
+#if defined(__linux__)
+	return XTC_OK;
+#elif defined(_WIN32)
+	return policy == XTC_SCHED_IDLE ? XTC_OK : XTC_E_NOSYS;
+#else
+	return XTC_E_NOSYS;
+#endif
+}
+
+/*
+ * PUBLIC: int xtc_thread_set_sched __P((int));
+ */
+int
+xtc_thread_set_sched(int policy)
+{
+#if defined(__linux__)
+	struct sched_param sp;
+	int pol, e;
+#endif
+	int rc;
+
+	if ((rc = __os_thread_sched_check(policy)) != XTC_OK)
+		return rc;
+	/* Under the simulator: validated above, and nothing is applied, as
+	 * xtc_thread_set_qos does. */
+#if !XTC_DST_BUG(XTC_DST_BUG_SCHED_SIM_APPLIED)
+	if (topo_simulated())
+		return XTC_OK;
+#endif
+#if defined(__linux__)
+	pol = policy == XTC_SCHED_IDLE ? SCHED_IDLE :
+	    policy == XTC_SCHED_BATCH ? SCHED_BATCH : SCHED_OTHER;
+	memset(&sp, 0, sizeof sp);   /* these policies take priority 0 */
+	e = pthread_setschedparam(pthread_self(), pol, &sp);
+	return e == 0 ? XTC_OK : XTC_E_SYS(e);
+#elif defined(_WIN32)
+	return SetThreadPriority(GetCurrentThread(),
+	    policy == XTC_SCHED_IDLE ? THREAD_PRIORITY_IDLE :
+	    THREAD_PRIORITY_NORMAL) ? XTC_OK : XTC_E_NOSYS;
+#else
+	return XTC_OK;   /* NORMAL: the check refused the others */
+#endif
 }
 
 #if defined(__linux__) || defined(__FreeBSD__)

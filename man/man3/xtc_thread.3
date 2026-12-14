@@ -7,6 +7,9 @@
 .Nm xtc_topology ,
 .Nm xtc_thread_set_cpus ,
 .Nm xtc_thread_set_qos ,
+.Nm xtc_thread_set_sched ,
+.Nm xtc_thread_spawn ,
+.Nm xtc_thread_join ,
 .Nm xtc_thrd_wait
 .Nd CPU topology, thread placement, power class, and a plain-thread wait
 .Sh SYNOPSIS
@@ -17,6 +20,12 @@
 .Fn xtc_thread_set_cpus "const int *cpus" "int n"
 .Ft int
 .Fn xtc_thread_set_qos "int cls"
+.Ft int
+.Fn xtc_thread_set_sched "int policy"
+.Ft int
+.Fn xtc_thread_spawn "const xtc_thread_opts_t *opts" "xtc_thread_fn fn" "void *user" "xtc_thread_t **out"
+.Ft int
+.Fn xtc_thread_join "xtc_thread_t *t" "int64_t timeout_ns"
 .Ft int
 .Fn xtc_thrd_wait "xtc_wait_item_t *items" "int n" "int64_t timeout_ns" "int *out_ready"
 .Sh DESCRIPTION
@@ -172,6 +181,116 @@ to be running on, which is not the same thing.
 is a request, not a cap: nothing stops the scheduler from running the
 thread at full speed anyway, and nothing here bounds CPU time.
 .Pp
+.Fn xtc_thread_set_sched
+(2.9) puts the
+.Em calling
+OS thread under an OS scheduling policy, which is how batch work says it
+yields to serving work on a shared core:
+.Dv XTC_SCHED_NORMAL
+(the default time-sharing policy),
+.Dv XTC_SCHED_BATCH
+(CPU-bound work, not scheduled in ahead of a running thread when it
+wakes), or
+.Dv XTC_SCHED_IDLE
+(runs only on CPU time no other thread wants).
+Linux maps them onto
+.Dv SCHED_OTHER ,
+.Dv SCHED_BATCH
+and
+.Dv SCHED_IDLE
+.Pq Xr sched 7 ;
+Windows maps NORMAL and IDLE onto
+.Fn SetThreadPriority
+.Dv THREAD_PRIORITY_NORMAL
+and
+.Dv THREAD_PRIORITY_IDLE
+and has no BATCH; elsewhere every policy but NORMAL is
+.Er XTC_E_NOSYS .
+Note that an unprivileged Linux thread cannot leave
+.Dv SCHED_IDLE
+again unless its
+.Dv RLIMIT_NICE
+allows its nice value: a thread that must come back should take
+.Dv XTC_SCHED_BATCH .
+Measured on a 2-socket, 224-thread Linux host, twice: a loopback
+request/response server on 20 loops (one per core), driven well below
+saturation, served 1.86 to 1.88 M requests/s at a p99.9 of 56 to 61 us.
+A compute pool with one thread on each loop's CPU cut that to 0.88 M
+with a p99.9 of 3 ms under
+.Dv XTC_SCHED_NORMAL ,
+and did the same under
+.Dv XTC_SCHED_BATCH
+(an always-runnable pool still costs a loop a slice); under
+.Dv XTC_SCHED_IDLE
+the server kept 1.86 to 1.91 M at a p99.9 of 70 to 78 us while the pool
+did 38% of the work it did under NORMAL, on the CPU the loops left.
+It is a different lever from
+.Fn xtc_thread_set_qos ,
+which is a power class and
+.Er XTC_E_NOSYS
+on Linux.
+For the threads libxtc starts, set the policy in the owner's options:
+.Va xtc_par_opts_t.sched
+for a
+.Xr xtc_par 3
+pool and
+.Xr xtc_runtime_set_blocking_sched 3
+for the blocking pool.
+.Pp
+.Fn xtc_thread_spawn
+(2.9) starts an OS thread that runs
+.Fa fn Ns Pq Fa user
+and returns its handle in
+.Fa *out ,
+set up the way the library sets up its own pool threads, so a consumer
+that runs a device waiter, a private loop or a compute thread does not
+wrap
+.Xr pthread_create 3
+itself.
+Before
+.Fa fn
+runs, the thread opens the synchronous fault signals (so a fault in
+.Fa fn
+reaches
+.Xr xtc_crash_handler_install 3 Ns 's
+handler instead of killing the process with the default action), takes
+.Va opts->name
+as its OS name and registers under it
+.Pq Xr xtc_thread_register 3 ,
+pins itself to
+.Va opts->cpus Ns [0.. Ns Va n_cpus ) ,
+and takes
+.Va opts->sched
+and
+.Va opts->qos .
+The call returns once that is done; a pin or policy the thread cannot
+take is the spawn's error, and
+.Fa fn
+never runs.
+.Fa opts
+is size-first
+.Pq Dv XTC_THREAD_OPTS_INIT ;
+.Dv NULL
+is every default: named
+.Dq thread ,
+not pinned, the policy and class unchanged.
+.Fn xtc_thread_join
+waits for
+.Fa fn
+to return and the thread to exit, then frees
+.Fa t .
+.Fa timeout_ns :
+.Dv XTC_FOREVER
+waits until the thread exits,
+.Dv XTC_NOWAIT
+tries once, a positive value bounds the wait (real time, even while a
+simulation runs on another thread); any other negative value waits too.
+A wait that runs out returns
+.Er XTC_E_TIMEDOUT
+and leaves
+.Fa t
+valid, to join again.
+.Pp
 .Fn xtc_thrd_wait
 blocks the calling OS thread, one that runs no loop (a device's waiter
 thread, say), until one of
@@ -315,9 +434,84 @@ for an undefined
 .Va qos ,
 before starting any thread.
 .Pp
+.Fn xtc_thread_set_sched
+returns
+.Er XTC_OK ;
+.Er XTC_E_INVAL
+for a policy that is not one of the three, answered before touching
+the platform;
+.Er XTC_E_NOSYS
+where the platform has no such policy (or Windows refused it); or
+.Fn XTC_E_SYS errno
+when the Linux kernel refuses it
+.Po
+.Er EPERM
+leaving
+.Dv SCHED_IDLE
+.Pc .
+.Fn xtc_par_create
+returns
+.Er XTC_E_INVAL
+for an undefined
+.Va sched
+and
+.Er XTC_E_NOSYS
+for one the platform lacks, before starting any thread.
+.Pp
+.Fn xtc_thread_spawn
+returns
+.Er XTC_OK ;
+.Er XTC_E_INVAL
+for a
+.Dv NULL
+.Fa fn
+or
+.Fa out ,
+a negative
+.Va n_cpus ,
+.Va cpus
+.Dv NULL
+with
+.Va n_cpus
+> 0, or an unknown
+.Va qos ;
+.Er XTC_E_VERSION
+for a newer header's field;
+the error of
+.Fn xtc_thread_set_cpus
+or
+.Fn xtc_thread_set_sched
+when the thread could not take its placement;
+.Er XTC_E_NOMEM ;
+or
+.Er XTC_E_RESOURCE
+when the system has no thread to give.
+A
+.Va qos
+the platform has no class for is ignored, as the executor's is.
+.Fn xtc_thread_join
+returns
+.Er XTC_OK
+with
+.Fa t
+freed,
+.Er XTC_E_TIMEDOUT ,
+.Er XTC_E_INVAL
+for a
+.Dv NULL
+.Fa t ,
+or
+.Er XTC_E_STATE
+from a fiber, from
+.Fa t Ns 's
+own thread, or from the simulator's own thread while a simulation is
+active.
+.Pp
 The timed waits on this page predate
 .Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
+a wait of
+.Fn xtc_thrd_wait
+that runs out returns
 .Dv XTC_E_AGAIN ,
 which
 .Xr xtc_err_is_timeout 3
@@ -409,8 +603,16 @@ then checks its set against that host
 .Pq Er XTC_E_INVAL No for a CPU outside 0 to 7
 and pins nothing.
 .Fn xtc_thread_set_qos
-likewise validates its class and applies none, so a seeded run does not
-depend on the host's scheduler.
+and
+.Fn xtc_thread_set_sched
+likewise validate their argument and apply nothing, so a seeded run does
+not depend on the host's scheduler.
+.Fn xtc_thread_spawn
+starts a real thread under the simulator too: it runs outside the seed,
+as a device thread does
+.Pq Xr xtc_sim_external_begin 3 ,
+and its pin and policy are checked against the synthetic host and not
+applied.
 .Fn xtc_thrd_wait
 waits in the kernel, so it is not simulated: under a simulation run a
 device thread that calls it blocks for real, outside the seed, like any
@@ -437,11 +639,14 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_thread_set_cpus ,
 .Fn xtc_thread_set_qos ,
+.Fn xtc_thread_set_sched ,
+.Fn xtc_thread_spawn ,
 .Fn xtc_topology
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
 .br
-.Fn xtc_thrd_wait
+.Fn xtc_thrd_wait ,
+.Fn xtc_thread_join
 .El
 .\" context:end
 .Sh SEE ALSO
@@ -450,7 +655,12 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .Xr xtc_par 3 ,
 .Xr xtc_sync 3
 .Sh HISTORY
-Added in libxtc 2.4.
+Added in libxtc 2.4;
+.Fn xtc_thread_set_sched ,
+.Fn xtc_thread_spawn ,
+and
+.Fn xtc_thread_join
+in 2.9.
 Before 2.6
 .Fn xtc_topology
 and

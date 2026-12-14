@@ -218,6 +218,7 @@ struct xtc_par {
 	int n_workers;
 	int cpw;
 	int qos;          /* xtc_qos_class_t for the pool threads */
+	int sched;        /* xtc_thread_sched_t for the pool threads */
 	int virt;         /* no threads (simulator) */
 	int caller_phase; /* PC_* (par_caller_step) */
 	int64_t t_own;    /* the caller ran out of chunks (join_ns) */
@@ -961,6 +962,9 @@ par_thread(void *arg)
 	 * calling thread (see xtc_thread_set_qos). */
 	if (p->qos != XTC_QOS_DEFAULT)
 		(void)xtc_thread_set_qos(p->qos);
+	/* A refused policy fails the create, like a refused pin. */
+	if (me->pin_rc == XTC_OK && p->sched != XTC_SCHED_NORMAL)
+		me->pin_rc = xtc_thread_set_sched(p->sched);
 	/* The thread's own run-delay counter, for its contended lease; a
 	 * kernel that has none leaves -1 and the lease simply expires. */
 	if (p->contended_ns > 0)
@@ -1339,6 +1343,11 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	if (o.qos != XTC_QOS_DEFAULT && o.qos != XTC_QOS_EFFICIENT &&
 	    o.qos != XTC_QOS_PERFORMANCE)
 		return XTC_E_INVAL;
+	/* The policy is checked here, on the caller, so an unknown one or a
+	 * platform without it is refused before any thread starts (and in
+	 * a virtual pool, which starts none). */
+	if ((rc = __os_thread_sched_check(o.sched)) != XTC_OK)
+		return rc;
 	if ((rc = __os_aligned_alloc(XTC_CACHE_LINE, sizeof *p, (void **)&p)) !=
 	    XTC_OK)
 		return rc;
@@ -1357,6 +1366,7 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	    p->spin_ns / PAR_CONTENDED_SPIN_DIV :
 	    o.spin_contended_ns;
 	p->qos = o.qos;
+	p->sched = o.sched;
 	p->owner_pid = par_pid();
 	p->caller_phase = PC_DONE;
 	(void)xtc_strlcpy(p->name, o.name != NULL ? o.name : "par",

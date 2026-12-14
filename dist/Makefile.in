@@ -302,6 +302,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/ptc/rcu.c \
 	$(srcdir)/../src/ptc/par.c \
 	$(srcdir)/../src/ptc/thrd_wait.c \
+	$(srcdir)/../src/ptc/thread.c \
 	$(srcdir)/../src/ptc/chash.c \
 	$(srcdir)/../src/ptc/cskip.c \
 	$(srcdir)/../src/ptc/prob.c \
@@ -406,6 +407,7 @@ LIB_OBJS	= \
 	rcu.o \
 	par.o \
 	thrd_wait.o \
+	thread.o \
 	chash.o \
 	cskip.o \
 	prob.o \
@@ -1031,6 +1033,9 @@ par.o: $(srcdir)/../src/ptc/par.c xtc_config.h $(LIB_HDRS_ALL)
 
 thrd_wait.o: $(srcdir)/../src/ptc/thrd_wait.c xtc_config.h $(LIB_HDRS_ALL)
 	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/thrd_wait.c
+
+thread.o: $(srcdir)/../src/ptc/thread.c xtc_config.h $(LIB_HDRS_ALL)
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/thread.c
 
 chash.o: $(srcdir)/../src/ptc/chash.c xtc_config.h $(LIB_HDRS_ALL)
 	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/ptc/chash.c

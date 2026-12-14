@@ -17,6 +17,10 @@
 #define _GNU_SOURCE
 #endif
 #include <pthread.h>
+#if defined(__linux__)
+#include <sched.h>     /* CPU_COUNT: /spawn */
+#include <signal.h>    /* pthread_sigmask: /spawn */
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -506,6 +510,128 @@ test_sim_clock(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_thread_spawn (2.9): the thread runs fn after its set-up, carries a
+ * registered identity, opens the fault signals, and takes its pin; a
+ * placement it cannot take fails the spawn with fn never run; a join
+ * with a bound that runs out leaves the handle joinable.
+ */
+struct spawn_seen {
+	xtc_notify_t *go;     /* fn waits for it, so a bounded join times out */
+	int ran;
+	int fault_open;       /* SIGSEGV unblocked on the thread */
+	int ncpu;             /* CPUs in its mask, -1 unknown */
+	int64_t sent;         /* XTC_OK when its xtc_send carried a pid */
+};
+
+static void
+spawn_body(void *user)
+{
+	struct spawn_seen *s = user;
+#if defined(__linux__)
+	cpu_set_t m;
+	sigset_t ss;
+
+	CPU_ZERO(&m);
+	s->ncpu = pthread_getaffinity_np(pthread_self(), sizeof m, &m) == 0 ?
+	    CPU_COUNT(&m) : -1;
+	s->fault_open = pthread_sigmask(SIG_BLOCK, NULL, &ss) == 0 &&
+	    !sigismember(&ss, SIGSEGV);
+#else
+	s->ncpu = -1;
+	s->fault_open = 1;
+#endif
+	s->ran = 1;
+	if (s->go != NULL) {
+		xtc_wait_item_t it;
+
+		memset(&it, 0, sizeof it);
+		it.kind = XTC_WAIT_NOTIFY;
+		it.notify = s->go;
+		(void)xtc_thrd_wait(&it, 1, XTC_FOREVER, NULL);
+	}
+}
+
+static MunitResult
+test_spawn(const MunitParameter p[], void *d)
+{
+	xtc_thread_opts_t o = XTC_THREAD_OPTS_INIT;
+	struct spawn_seen s;
+	xtc_thread_t *t = NULL;
+	int bad = 1 << 20, cpu = -1, n;
+	xtc_topo_cpu_t topo[1];
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_thread_spawn(NULL, NULL, NULL, &t), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_thread_spawn(NULL, spawn_body, &s, NULL), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_thread_join(NULL, XTC_FOREVER), ==, XTC_E_INVAL);
+	o.n_cpus = 1;   /* cpus NULL */
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
+	    XTC_E_INVAL);
+	o.n_cpus = 0;
+	o.qos = 9;
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
+	    XTC_E_INVAL);
+	o.qos = XTC_QOS_DEFAULT;
+
+	/* A placement the thread cannot take: fn never runs.  macOS cannot
+	 * pin at all. */
+	memset(&s, 0, sizeof s);
+	o.cpus = &bad;
+	o.n_cpus = 1;
+#if defined(__APPLE__)
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
+	    XTC_E_NOSYS);
+#else
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
+	    XTC_E_INVAL);
+#endif
+	o.cpus = NULL;
+	o.n_cpus = 0;
+	o.sched = 7;
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(s.ran, ==, 0);
+	o.sched = XTC_SCHED_NORMAL;
+
+	/* A placed thread: one CPU, a name, and a bounded join that runs out
+	 * while fn waits, then a join that frees it. */
+	topo[0].size = sizeof topo[0];
+	if ((n = xtc_topology(topo, 1)) >= 1)
+		cpu = topo[0].cpu;
+	memset(&s, 0, sizeof s);
+	munit_assert_int(xtc_notify_create(&s.go), ==, XTC_OK);
+	o.name = "spawned";
+	if (cpu >= 0) {
+		o.cpus = &cpu;
+		o.n_cpus = 1;
+	}
+	t = NULL;
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==, XTC_OK);
+	munit_assert_not_null(t);
+	munit_assert_int(xtc_thread_join(t, XTC_NOWAIT), ==, XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_thread_join(t, 20 * MS), ==, XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_notify_signal(s.go), ==, XTC_OK);
+	munit_assert_int(xtc_thread_join(t, XTC_FOREVER), ==, XTC_OK);
+	xtc_notify_destroy(s.go);
+	munit_assert_int(s.ran, ==, 1);
+	munit_assert_int(s.fault_open, ==, 1);
+#if defined(__linux__)
+	if (cpu >= 0)
+		munit_assert_int(s.ncpu, ==, 1);
+#endif
+	/* NULL opts: every default, and a join with any negative bound waits. */
+	memset(&s, 0, sizeof s);
+	munit_assert_int(xtc_thread_spawn(NULL, spawn_body, &s, &t), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_thread_join(t, -5), ==, XTC_OK);
+	munit_assert_int(s.ran, ==, 1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = { { "/fd", test_fd, NULL, NULL,
 	                         MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/notify", test_notify, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -520,6 +646,7 @@ static MunitTest tests[] = { { "/fd", test_fd, NULL, NULL,
 	    NULL },
 	{ "/sim_clock", test_sim_clock, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
+	{ "/spawn", test_spawn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };
 static const MunitSuite suite = { "/m9/thrd_wait", tests, NULL, 1,
 	MUNIT_SUITE_OPTION_NONE };

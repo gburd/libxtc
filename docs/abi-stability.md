@@ -277,12 +277,21 @@ runtime's per-loop and pool families to the Prometheus page; and
 `xtc_fs_set_direct`, `xtc_fs_fadvise`, `xtc_aio_fallocate`,
 `xtc_aio_sync_range`, `xtc_aio_submitn`, `xtc_aio_sync_dir`,
 `xtc_bdev_mem_align`, and `xtc_bdev_get_fd`, the durable file I/O
-calls; and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
+calls; `xtc_runtime_set_blocking_cpus` and
+`xtc_runtime_get_blocking_cpus`, the offload pool's CPU set;
+`xtc_thread_set_sched`, `xtc_runtime_set_blocking_sched`, and
+`xtc_runtime_get_blocking_sched`, the Linux scheduling policy of a
+thread and of the offload pool; `xtc_thread_spawn` and
+`xtc_thread_join`, a placed and registered OS thread for the caller,
+with the new size-first `xtc_thread_opts_t`; and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
 suffix, whose old names stay as deprecated bridges (KNOWN_ISSUES
 `## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
 of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
 `xtc_exec_loop_stats` fills only what a caller's `.size` covers, so a
-2.8-built caller is unaffected.  `xtc_aio_req_t` grows from 40 to 48
+2.8-built caller is unaffected.  `xtc_exec_opts_t` grows from 24 to 40
+bytes with `cpus` and `place` at its end; a 24-byte opts reads both as
+unset (no placement).  `xtc_par_opts_t` grows from 72 to 80 bytes with
+`sched` at its end (a 72-byte opts reads it as `XTC_SCHED_NORMAL`).  `xtc_aio_req_t` grows from 40 to 48
 bytes with `op` and `flags` at its end (a 40-byte request still works
 with `xtc_aio_preadn`, which reads neither, and is refused by
 `xtc_aio_submitn`).  The open flag `XTC_FS_DSYNC` (0x200) is a new bit
@@ -311,7 +320,11 @@ and whose later nodes name the functions each minor release added
 `xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
 `xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_blocking_stat`,
 `xtc_cpu_quota`, `xtc_fs_fadvise`, `xtc_fs_set_direct`,
-`xtc_runtime_get_metrics`, `xtc_runtime_set_metrics`, and the fourteen
+`xtc_runtime_get_blocking_cpus`, `xtc_runtime_get_blocking_sched`,
+`xtc_runtime_get_metrics`, `xtc_runtime_set_blocking_cpus`,
+`xtc_runtime_set_blocking_sched`, `xtc_runtime_set_metrics`,
+`xtc_thread_join`, `xtc_thread_set_sched`, `xtc_thread_spawn`, and the
+fourteen
 renamed in 2.9: `xtc_batch_post` and the five `xtc_batch_post_<verb>`,
 `xtc_down_info`, the six `xtc_rcu_domain_<verb>`, and
 `xtc_runtime_tuning_visit`).  A consumer

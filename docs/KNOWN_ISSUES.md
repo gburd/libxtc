@@ -228,6 +228,48 @@ full fence, and on a 48-vCPU x86-64 Linux host `bench_micro`
 `test_sim_chan` sweeps them under DST, with plant 260 for a waiter
 that skips its re-check after registering.
 
+## ADDED (2.9): placement for the loops, both pools, and the caller's own threads
+
+A server that wanted one loop per core had to spawn a task on each loop
+that called `xtc_thread_set_cpus`, and the executor kept the NUMA node it
+read when the loop's thread started, so the steal order and
+`xtc_batch_loop_for_device` went on using the old node after the move.
+`xtc_exec_opts_t` gains `cpus` (one CPU per loop, each loop's thread
+pins itself as it starts) and `place`, whose `XTC_EXEC_PLACE_CORES` puts
+one loop on the first CPU of each physical core from `xtc_topology`.
+`xtc_exec_create` refuses a CPU the thread may not run on with
+`XTC_E_INVAL`.  A loop records its node after the pin, and again
+whenever `xtc_thread_set_cpus` moves its thread.  `test_exec`
+(`/m5/exec/place`) covers it.
+
+The blocking-offload pool could not be placed at all: its threads ran
+wherever the kernel put them, including on the loops' cores.
+`xtc_runtime_set_blocking_cpus` gives it a CPU set, which every pool
+thread pins itself to as it starts (a set, not a CPU per thread, since
+the pool sizes itself), before the pool's first use; `XTC_E_STATE`
+after.  `test_blocking` (`/pool_cpus`) covers it.
+
+Linux had no way to say that batch work yields to serving work on a
+shared core: `xtc_thread_set_qos` is a power class and `XTC_E_NOSYS`
+there.  `xtc_thread_set_sched` puts the calling thread under
+`XTC_SCHED_NORMAL`, `XTC_SCHED_BATCH`, or `XTC_SCHED_IDLE` (`SCHED_OTHER`,
+`SCHED_BATCH`, `SCHED_IDLE`; Windows has NORMAL and IDLE through
+`SetThreadPriority`; `XTC_E_NOSYS` elsewhere), and
+`xtc_par_opts_t.sched` and `xtc_runtime_set_blocking_sched` apply one to
+a pool's threads.  `test_cpu` (`/set_sched`) and `test_blocking`
+(`/pool_sched`) cover them.
+
+A consumer that ran a device waiter, a private loop, or a compute thread
+had to start it with `pthread_create` and repeat what the library does
+for its own threads: open the synchronous fault signals (or a fault
+there dies with no dump), register the thread, name it, and place it.
+`xtc_thread_spawn(opts, fn, user, &t)` does all of that before `fn`
+runs, from a size-first `xtc_thread_opts_t` (`name`, `cpus`, `n_cpus`,
+`sched`, `qos`); a placement the thread cannot take is the spawn's
+error, with `fn` never run.  `xtc_thread_join(t, timeout_ns)` returns
+`XTC_E_TIMEDOUT` with `t` still joinable when the bound runs out.
+`test_thrd_wait` (`/spawn`) covers them.
+
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
 `xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a

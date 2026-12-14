@@ -1014,4 +1014,13 @@
  */
 #define XTC_DST_BUG_CHAN_LOST_WAKE 260
 
+/*
+ * 263 SCHED_SIM_APPLIED: xtc_thread_set_sched applies the policy to the
+ * real thread under the simulator instead of only validating it, so the
+ * host's scheduler becomes part of a seeded run
+ * (test_sim_determinism_guard: "xtc_thread_set_sched changed the
+ * thread's policy under the simulator").
+ */
+#define XTC_DST_BUG_SCHED_SIM_APPLIED 263
+
 #endif /* XTC_DST_INJECT_H */

@@ -229,6 +229,7 @@ write_cases() {
 		"228;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
 		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"260;test_sim_chan;0;1;FAIL: a parked channel call missed a wake" \
+		"263;test_sim_determinism_guard;0;0;xtc_thread_set_sched changed the thread's policy under the simulator" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -332,6 +333,9 @@ write_cases() {
 #               registering -> every item sent is received, every waiter woken
 #               (test_sim_chan park sweep: the window is the chan.park.window
 #               buggify yield between the caller's own try and the lock)
+# 263 SCHED_SIM_APPLIED os_topo.c: xtc_thread_set_sched applies the policy
+#               under the simulator -> the host's scheduler enters a seeded
+#               run (test_sim_determinism_guard: the thread's policy changed)
 # 253 DSYNC_ANY sim.c's crash models take every write as an XTC_FS_DSYNC
 #               write -> an unsynced write survives the crash
 #               (test_sim_sector_crash: EXTREMES)

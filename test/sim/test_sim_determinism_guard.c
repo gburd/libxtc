@@ -250,6 +250,18 @@ check_sim_topology(void)
 	if (xtc_cpu_quota(&i) != XTC_OK || i != 0)
 		return topo_fail("xtc_cpu_quota is not the simulator's host "
 		    "(no quota)");
+#if defined(__linux__)
+	i = sched_getscheduler(0);
+#endif
+	if (xtc_thread_set_sched(XTC_SCHED_IDLE) != XTC_OK ||
+	    xtc_thread_set_sched(9) != XTC_E_INVAL)
+		return topo_fail("xtc_thread_set_sched does not validate "
+		    "under the simulator");
+#if defined(__linux__)
+	if (sched_getscheduler(0) != i)
+		return topo_fail("xtc_thread_set_sched changed the thread's "
+		    "policy under the simulator");
+#endif
 	if (xtc_sim_nondeterminism_count() != before)
 		return topo_fail("the synthetic topology tripped the guard");
 	return 0;

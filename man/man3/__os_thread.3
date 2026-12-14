@@ -16,6 +16,8 @@
 .Nm __os_thread_set_affinity ,
 .Nm __os_thread_set_cpus ,
 .Nm __os_thread_set_qos ,
+.Nm __os_thread_sched_check ,
+.Nm __os_thread_set_node_slot ,
 .Nm __os_futex_wait ,
 .Nm __os_futex_wake ,
 .Nm __os_thread_apply_default_qos ,
@@ -49,6 +51,10 @@
 .Fn __os_thread_set_cpus "const int *cpus" "int n"
 .Ft int
 .Fn __os_thread_set_qos "int cls"
+.Ft int
+.Fn __os_thread_sched_check "int policy"
+.Ft void
+.Fn __os_thread_set_node_slot "int *slot"
 .Ft int
 .Fn __os_futex_wait "uint32_t *addr" "uint32_t expect" "int64_t timeout_ns"
 .Ft void
@@ -180,6 +186,23 @@ Unlike
 .Fn __os_thread_apply_default_qos
 below, which states the library's own preference for a reactor thread,
 this applies a class the CALLER chose.
+.Pp
+.Fn __os_thread_sched_check
+answers what
+.Xr xtc_thread_set_sched 3
+would return for
+.Fa policy
+.Pq Dv XTC_OK , XTC_E_INVAL No or Dv XTC_E_NOSYS
+without applying it; the pools check their policy with it at create,
+before any thread starts.
+.Pp
+.Fn __os_thread_set_node_slot
+registers the calling thread's NUMA-node slot
+.Pq Dv NULL No drops it .
+After a successful
+.Xr xtc_thread_set_cpus 3
+the thread's current node is stored there, so an executor's per-loop
+node hint follows a loop thread that was moved.
 .Pp
 .Fn __os_futex_wait
 sleeps while
