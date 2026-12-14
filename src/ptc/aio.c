@@ -1353,9 +1353,9 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 _Static_assert(_Alignof(xtc_aio_t) >= _Alignof(struct preadn_job),
     "jobs[] follows as[] in one allocation");
 
-/* PUBLIC: int xtc_aio_preadn __P((xtc_aio_req_t *, int)); */
-int
-xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
+/* xtc_aio_preadn on an array of this library's xtc_aio_req_t. */
+static int
+preadn_run(xtc_aio_req_t *reqs, int n, unsigned flags)
 {
 	xtc_task_t  *t = __xtc_current_task();
 	xtc_loop_t  *loop = __xtc_current_loop;
@@ -1366,6 +1366,7 @@ xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
 	void        *heap = NULL;
 	int          rc, i, done, killed;
 
+	(void)flags;   /* none: xtc_aio_preadn has no flags */
 	if ((rc = preadn_check(reqs, n)) != XTC_OK)
 		return rc;
 
@@ -1631,9 +1632,9 @@ submitn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 	return next;
 }
 
-/* PUBLIC: int xtc_aio_submitn __P((xtc_aio_req_t *, int, unsigned)); */
-int
-xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags)
+/* xtc_aio_submitn on an array of this library's xtc_aio_req_t. */
+static int
+submitn_run(xtc_aio_req_t *reqs, int n, unsigned flags)
 {
 	xtc_task_t  *t = __xtc_current_task();
 	xtc_loop_t  *loop = __xtc_current_loop;
@@ -1697,4 +1698,85 @@ xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags)
 	if (killed)
 		__xtc_proc_kill_poll();   /* does not return */
 	return XTC_OK;
+}
+
+/*
+ * The batch calls read the caller's array at its own stride, reqs[0].size,
+ * as the datagram batches do (xtc_net_udp_sendn): xtc_aio_req_t grew from
+ * 40 bytes (2.5) to 48 (2.9: op and flags), and a caller built against an
+ * older or a newer xtc_aio.h passes an array whose elements are that
+ * size, which indexing at this library's size would misread.  An array
+ * at this library's size runs in place.  Any other is copied into one
+ * (a field the caller's request does not have reads as zero: a read, no
+ * flags), run, and its results copied back; the library writes only res.
+ * min is the least size the call accepts: the fields it reads.
+ */
+static int
+aio_batch(xtc_aio_req_t *reqs, int n, unsigned flags, size_t min,
+    int (*run)(xtc_aio_req_t *, int, unsigned))
+{
+	xtc_aio_req_t  tmp_inline[PREADN_INLINE];
+	xtc_aio_req_t *tmp = tmp_inline;
+	void          *heap = NULL;
+	size_t         stride, part;
+	int            rc, i, killed;
+
+	if (reqs == NULL || n < 1 || n > XTC_AIO_PREADN_MAX)
+		return XTC_E_INVAL;
+	stride = reqs[0].size;
+	if (stride == sizeof(xtc_aio_req_t))
+		return run(reqs, n, flags);
+	if (stride < min || stride % _Alignof(xtc_aio_req_t) != 0)
+		return XTC_E_INVAL;
+	if (n > PREADN_INLINE) {
+		if ((rc = __os_malloc((size_t)n * sizeof *tmp, &heap)) != XTC_OK)
+			return rc;
+		tmp = heap;
+	}
+	part = stride < sizeof *tmp ? stride : sizeof *tmp;
+	for (i = 0; i < n; i++) {
+		memset(&tmp[i], 0, sizeof tmp[i]);
+		memcpy(&tmp[i], (char *)reqs + (size_t)i * stride, part);
+		if (tmp[i].size != stride) {
+			rc = XTC_E_INVAL;   /* one array, one size */
+			goto out;
+		}
+		tmp[i].size = sizeof tmp[i];
+	}
+	/* Held across the copy back: a kill latched while the requests were
+	 * in flight is delivered once the caller has its results and tmp is
+	 * freed, not inside run, which would skip both. */
+	(void)xtc_mask_enter();
+	rc = run(tmp, n, flags);
+	for (i = 0; i < n && rc == XTC_OK; i++)
+		memcpy((char *)reqs + (size_t)i * stride +
+		    offsetof(xtc_aio_req_t, res), &tmp[i].res,
+		    sizeof tmp[i].res);
+	if (heap != NULL)
+		__os_free(heap);
+	killed = __xtc_mask_will_unwind();
+	(void)xtc_mask_leave();
+	if (killed)
+		__xtc_proc_kill_poll();   /* does not return */
+	return rc;
+out:
+	if (heap != NULL)
+		__os_free(heap);
+	return rc;
+}
+
+/* PUBLIC: int xtc_aio_preadn __P((xtc_aio_req_t *, int)); */
+int
+xtc_aio_preadn(xtc_aio_req_t *reqs, int n)
+{
+	return aio_batch(reqs, n, 0, offsetof(xtc_aio_req_t, res) +
+	    sizeof(reqs->res), preadn_run);
+}
+
+/* PUBLIC: int xtc_aio_submitn __P((xtc_aio_req_t *, int, unsigned)); */
+int
+xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags)
+{
+	return aio_batch(reqs, n, flags, offsetof(xtc_aio_req_t, flags) +
+	    sizeof(reqs->flags), submitn_run);
 }

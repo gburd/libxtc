@@ -325,12 +325,26 @@ typedef struct xtc_aio_req {
 } xtc_aio_req_t;
 .Ed
 .Pp
+Both batch calls step through
+.Fa reqs
+by
+.Fa reqs Ns [0]. Ns Va size ,
+the caller's own
+.Fn sizeof ,
+and every request in the array must have that size, so an array built
+against an older or newer
+.In xtc_aio.h
+is read as the caller laid it out.
 .Fn xtc_aio_preadn
 reads neither
 .Va op
 nor
 .Va flags ,
-so a request sized for 2.5 still works there.
+so a 40-byte request sized for 2.5 to 2.8 still works there;
+.Fn xtc_aio_submitn
+refuses one with
+.Dv XTC_E_INVAL ,
+since it reads both.
 .Pp
 .Va res
 takes the same values the scalar calls return: the byte count

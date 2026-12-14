@@ -286,6 +286,74 @@ test_bounds(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A caller built against 2.5 to 2.8, where xtc_aio_req_t was 40 bytes
+ * (no op or flags), passes its array at that stride.  The call must read
+ * each request at the caller's size and write only its res: the word
+ * past the last element (where a 48-byte write would land) stays as it
+ * was.  An array whose sizes differ is refused, and a request sized for
+ * 2.5 is too small for xtc_aio_submitn, which reads flags.
+ */
+struct req25 {
+	size_t    size;
+	int       fd;
+	uint32_t  len;
+	void     *buf;
+	int64_t   off;
+	int64_t   res;
+};
+
+struct old_ctx { int rc; int ok; int rc_mixed; int rc_submitn; };
+
+static void
+old_proc(void *arg)
+{
+	struct old_ctx *c = arg;
+	struct { struct req25 r[12]; uint64_t guard[2]; } a;
+	unsigned char buf[12][BLK];
+	int i;
+
+	memset(&a, 0, sizeof a);
+	for (i = 0; i < 12; i++) {
+		a.r[i].size = sizeof a.r[i];
+		a.r[i].fd = g_fd;
+		a.r[i].buf = buf[i];
+		a.r[i].len = BLK;
+		a.r[i].off = (int64_t)((i * 5) % NBLK) * BLK;
+		a.r[i].res = -999;
+	}
+	a.guard[0] = a.guard[1] = 0x6a6a6a6a6a6a6a6aULL;
+	/* 12 requests: past the call's on-stack batch. */
+	c->rc = xtc_aio_preadn((xtc_aio_req_t *)(void *)a.r, 12);
+	c->ok = sizeof a.r[0] == 40 &&
+	    a.guard[0] == 0x6a6a6a6a6a6a6a6aULL &&
+	    a.guard[1] == 0x6a6a6a6a6a6a6a6aULL;
+	for (i = 0; i < 12; i++)
+		c->ok &= a.r[i].res == BLK &&
+		    buf[i][0] == blk_byte((i * 5) % NBLK);
+	a.r[3].size = sizeof(xtc_aio_req_t);   /* one array, one size */
+	c->rc_mixed = xtc_aio_preadn((xtc_aio_req_t *)(void *)a.r, 12);
+	c->rc_submitn = xtc_aio_submitn((xtc_aio_req_t *)(void *)a.r, 1, 0);
+}
+
+static MunitResult
+test_old_stride(const MunitParameter p[], void *d)
+{
+	struct old_ctx c;
+	(void)p;
+	(void)d;
+
+	make_file();
+	memset(&c, 0, sizeof c);
+	run_on_loop(old_proc, &c);
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.ok, ==, 1);
+	munit_assert_int(c.rc_mixed, ==, XTC_E_INVAL);
+	munit_assert_int(c.rc_submitn, ==, XTC_E_INVAL);
+	drop_file();
+	return MUNIT_OK;
+}
+
 struct eof_ctx { int rc; int64_t res_in; int64_t res_past; };
 
 /* A read that straddles end of file is short, and one wholly past it is
@@ -640,6 +708,8 @@ static MunitTest tests[] = {
 	{ "/bad_rejects_all", test_bad_rejects_all, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/bounds", test_bounds, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/old_stride", test_old_stride, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	  NULL },
 	{ "/short_at_eof", test_short_at_eof, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/off_loop", test_off_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE,

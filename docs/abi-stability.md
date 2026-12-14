@@ -69,8 +69,10 @@ or a designated initializer can: `{ .size = sizeof(xtc_proc_opts_t),
   `xtc_inspect_proc_fn`) carry the library's size; check
   `XTC_FIELD_OK(p, field)` (`xtc.h`) before reading a field newer than
   the oldest library you support.
-- **Arrays** of size-first structs (`xtc_sup_start`'s children) stride
-  by element 0's `size`, and every element must carry the same `size`.
+- **Arrays** of size-first structs (`xtc_sup_start`'s children, the
+  `xtc_aio_preadn` and `xtc_aio_submitn` requests, the datagram
+  batches) stride by element 0's `size`, and every element must carry
+  the same `size`.
 - **`xtc_aio_t`** is read and written in place for its whole flight, so
   its `size` must cover the whole 2.0 layout; later fields are read only
   when `size` covers them.
@@ -297,9 +299,11 @@ of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
 bytes with `cpus` and `place` at its end; a 24-byte opts reads both as
 unset (no placement).  `xtc_par_opts_t` grows from 72 to 80 bytes with
 `sched` at its end (a 72-byte opts reads it as `XTC_SCHED_NORMAL`).  `xtc_aio_req_t` grows from 40 to 48
-bytes with `op` and `flags` at its end (a 40-byte request still works
-with `xtc_aio_preadn`, which reads neither, and is refused by
-`xtc_aio_submitn`).  The open flag `XTC_FS_DSYNC` (0x200) is a new bit
+bytes with `op` and `flags` at its end.  It is an array element, so the
+batch calls step through the caller's array by `reqs[0].size`, as the
+datagram batches do: a 40-byte array built against 2.5 to 2.8 still
+works with `xtc_aio_preadn`, which reads neither field, and is refused
+by `xtc_aio_submitn`.  The open flag `XTC_FS_DSYNC` (0x200) is a new bit
 no older library gives a meaning (an older library ignores it and opens
 a descriptor whose writes are not durable on return).
 

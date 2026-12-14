@@ -184,8 +184,13 @@ XTC_API int xtc_aio_sync_range(int fd, int64_t off, int64_t len,
  * res is 64 bits so a field appended in a later minor starts at an
  * 8-aligned offset rather than in this struct's tail padding, where a
  * caller built against 2.5 would never have set it.  op and flags are
- * that field: xtc_aio_preadn reads neither (every request it takes is a
- * read), so a request sized for 2.5 still works there.
+ * that field.  The batch calls step through reqs by reqs[0].size, the
+ * caller's own sizeof, and every request in the array must have that
+ * size, so an array built against an older or newer xtc_aio.h is read
+ * as the caller laid it out (a field it lacks reads as zero).
+ * xtc_aio_preadn reads neither op nor flags (every request it takes is
+ * a read), so a 40-byte request sized for 2.5 to 2.8 still works there;
+ * xtc_aio_submitn refuses one, since it reads both.
  */
 typedef struct xtc_aio_req {
 	size_t    size;     /* sizeof(xtc_aio_req_t): XTC_AIO_REQ_INIT */
@@ -228,9 +233,9 @@ typedef struct xtc_aio_req {
  * of them failed, because their results are per request.  The call
  * itself fails, having submitted NOTHING, for:
  *   XTC_E_INVAL  reqs is NULL, n is not in [1, XTC_AIO_PREADN_MAX], or
- *                some request has a .size that does not cover res, a
- *                negative fd, a NULL buf with a non-zero len, or a
- *                negative off.
+ *                some request has a .size that does not cover res or
+ *                differs from reqs[0].size, a negative fd, a NULL buf
+ *                with a non-zero len, or a negative off.
  *   XTC_E_NOMEM  n > 8 and the call's one allocation (its per-request
  *                bookkeeping; 8 or fewer use about 1 KB of stack)
  *                failed.
@@ -303,7 +308,7 @@ XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
  * including when some failed.  The call itself fails, having submitted
  * NOTHING, with XTC_E_INVAL when reqs is NULL, n is not in
  * [1, XTC_AIO_PREADN_MAX], flags is not 0, or some request has a .size
- * that does not cover flags, a negative fd, an op that is not an
+ * that does not cover flags or differs from reqs[0].size, a negative fd, an op that is not an
  * XTC_AIO_OP_*, an unknown flag bit, XTC_AIO_LINK on the last request,
  * or (a read or write) a NULL buf with a non-zero len or a negative off;
  * and with XTC_E_NOMEM when n > 8 and its one allocation failed.
