@@ -42,7 +42,7 @@
 static xtc_loop_t *g_loop;
 static xtc_task_t *g_slow;
 static int g_slow_done, g_victim_past, g_victim_parked, g_stop;
-static int64_t     g_slow_ns, g_kill_ns, g_down_ns;
+static int64_t     g_slow_ns, g_kill_ns, g_down_ns, g_slow_end_ns;
 static int         g_down_ok, g_down_reason, g_second_ok, g_masked;
 static intptr_t    g_second_r;
 
@@ -61,6 +61,7 @@ slow_task(void *arg)
 	(void)arg;
 	while (now_ns() < end)
 		xtc_yield();
+	g_slow_end_ns = now_ns();
 	xtc_atomic_store_i32(&g_slow_done, 1, xtc_mo_seq_cst);
 	return 42;
 }
@@ -211,10 +212,13 @@ test_await_masked(const MunitParameter p[], void *d)
 	munit_assert_int(g_down_ok, ==, 1);
 	munit_assert_int(g_down_reason, ==, 9);
 	/* Latched while masked: the await completed, then the leave
-	 * delivered the kill. */
+	 * delivered the kill.  So the DOWN comes after the awaited task
+	 * ended, however long the kill waited for it (measured from the
+	 * kill, a slow runner's setup ate most of the task's 300 ms). */
 	munit_assert_int(xtc_atomic_load_i32(&g_victim_past, xtc_mo_seq_cst),
 	    ==, 1);
-	munit_assert_int64(g_down_ns - g_kill_ns, >=, 200LL * 1000 * 1000);
+	munit_assert_int64(g_slow_end_ns, >, g_kill_ns);
+	munit_assert_int64(g_down_ns, >=, g_slow_end_ns);
 	return MUNIT_OK;
 }
 
