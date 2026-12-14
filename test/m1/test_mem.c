@@ -13,6 +13,7 @@
 #  ifndef _GNU_SOURCE
 #    define _GNU_SOURCE
 #  endif
+#  include <fcntl.h>
 #  include <sys/mman.h>
 #  include <sys/syscall.h>
 #  include <unistd.h>
@@ -20,6 +21,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "munit.h"
@@ -61,6 +63,28 @@ huge_size(void)
 		v = 0;
 	fclose(f);
 	return (size_t)v;
+}
+
+/*
+ * The process's mapped size in pages (the first field of
+ * /proc/self/statm), read with open/read so that reading it maps
+ * nothing itself (stdio would allocate a buffer).
+ */
+static long
+mapped_pages(void)
+{
+	char buf[128];
+	ssize_t n;
+	int fd = open("/proc/self/statm", O_RDONLY);
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, sizeof buf - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = '\0';
+	return strtol(buf, NULL, 10);
 }
 #endif
 
@@ -120,6 +144,7 @@ test_huge_aligned(const MunitParameter p[], void *d)
 #if defined(__linux__)
 	size_t hp = huge_size();
 	void *m = NULL;
+	long before;
 
 	(void)p;
 	(void)d;
@@ -130,6 +155,16 @@ test_huge_aligned(const MunitParameter p[], void *d)
 	munit_assert_size((uintptr_t)m % hp, ==, 0);
 	memset(m, 1, 2 * hp + 4096);
 	xtc_mem_unmap(m, 2 * hp + 4096);
+
+	/* A length that is not a whole number of pages: after the unmap
+	 * the process maps exactly what it did before, so none of the
+	 * alignment slack the call trimmed was left behind. */
+	before = mapped_pages();
+	munit_assert_int(xtc_mem_map(2 * hp + 1, -1, XTC_MEM_HUGE, &m), ==,
+	    XTC_OK);
+	memset(m, 1, 2 * hp + 1);
+	xtc_mem_unmap(m, 2 * hp + 1);
+	munit_assert_long(mapped_pages(), ==, before);
 	return MUNIT_OK;
 #else
 	(void)p;

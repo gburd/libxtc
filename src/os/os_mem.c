@@ -169,6 +169,10 @@ mem_map_huge(size_t len)
 		errno = ENOMEM;
 		return NULL;
 	}
+	/* The trim works in whole pages: the tail munmap needs a page
+	 * aligned start, and the caller's unmap of len covers len rounded
+	 * up to a page, so that rounded length is what stays mapped. */
+	len = (len + pg - 1) & ~(pg - 1);
 	slack = hp - pg;
 	m = mmap(NULL, len + slack, PROT_READ | PROT_WRITE,
 	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
