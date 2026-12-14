@@ -2259,8 +2259,9 @@ test_offloop_notify_opts(const MunitParameter p[], void *d)
 /*
  * A timed wait's spin is part of its timeout: with a 50 ms budget, an
  * unsignalled 20 ms wait returns after about 20 ms, not 20 ms of spin
- * plus 20 ms of sleep.  The bound (30 ms, best of 5) leaves a busy host
- * 10 ms of slack and still catches the 40 ms of spin plus timeout.  No
+ * plus 20 ms of sleep.  The bound (30 ms, best of 5; 35 ms on Windows,
+ * whose tick can round 20 ms up to 31.2) leaves a busy host slack and
+ * still catches the 40 ms of spin plus timeout.  No
  * lower bound: Windows's condvar sleep is tick-grained and may return
  * a little early, which is not what this tests.
  */
@@ -2286,7 +2287,14 @@ test_notify_opts_timeout(const MunitParameter p[], void *d)
 	xtc_notify_destroy(n);
 	fprintf(stderr, "  20 ms wait, 50 ms budget: best %lld us\n",
 	    (long long)(best / 1000));
+#if defined(_WIN32)
+	/* The condvar sleep rounds to the 15.6 ms timer tick, so a 20 ms
+	 * wait can take two ticks (31.2 ms; 30.05 measured): the spin-plus-
+	 * timeout bug this catches is 40 ms. */
+	munit_assert_llong((long long)best, <, 35 * 1000 * 1000);
+#else
 	munit_assert_llong((long long)best, <, 30 * 1000 * 1000);
+#endif
 	return MUNIT_OK;
 }
 
