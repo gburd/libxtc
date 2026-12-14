@@ -138,7 +138,13 @@ XTC_API int       xtc_svr_start(xtc_loop_t *loop,
 
 /* @context ANY */
 XTC_API int       xtc_svr_stop(xtc_svr_t *svr);
-/* @context FIBER */
+/* Wait for the server to stop, then free its handle.  timeout_ns:
+ * XTC_FOREVER waits until it stops, XTC_NOWAIT tries once, a positive
+ * value bounds the wait (XTC_E_AGAIN when it runs out, and the handle
+ * stays valid for another join).
+ *
+ * @context FIBER
+ */
 XTC_API int       xtc_svr_join(xtc_svr_t *svr, int64_t timeout_ns);
 /* @context ANY */
 XTC_API xtc_pid_t xtc_svr_pid(const xtc_svr_t *svr);
@@ -180,7 +186,8 @@ XTC_API int xtc_svr_call(xtc_pid_t target,
  * primitive (e.g. a statement timeout delivering a cancel at the next
  * wait point).  Cancellation stops only the caller's wait; the
  * server keeps processing, and a late reply is handled as for a
- * timed-out xtc_svr_call.
+ * timed-out xtc_svr_call.  The other codes as xtc_svr_call (XTC_E_AGAIN
+ * when the wait runs out).
  *
  * @context FIBER
  */

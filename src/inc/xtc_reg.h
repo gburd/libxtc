@@ -102,7 +102,7 @@ XTC_API void xtc_reg_reaper(void *reg);
 
 /* Via-dispatch: look up `name` -> pid, then xtc_svr_call it.  Returns
  * XTC_E_NOTFOUND if the name is not registered, otherwise the result of
- * xtc_svr_call.  Lets a client address a gen_server by registered name
+ * xtc_svr_call (XTC_E_AGAIN when the wait runs out).  Lets a client address a gen_server by registered name
  * instead of holding its pid (the Erlang {via, ...} / global name
  * pattern).
  *
