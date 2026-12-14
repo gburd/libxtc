@@ -90,6 +90,7 @@
 #include "xtc_dio_sched.h"
 #include "xtc_inject.h"
 #include "xtc_iosched.h"
+#include "xtc_mem.h"
 #include "xtc_par.h"
 #include "xtc_pkey.h"
 #include "xtc_preempt_involuntary.h"

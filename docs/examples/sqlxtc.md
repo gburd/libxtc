@@ -966,6 +966,54 @@ resident page, for a store that grows by a few MiB per nursery flush.  A
 store that outgrows its pool by a lot does so over a session long enough
 that a restart is reasonable, and a restart re-sizes.
 
+### Placing the pool
+
+On a host with more than one NUMA node, where the frames' memory sits
+decides what a read costs.  The pool is one allocation that nothing
+touches until a read needs a frame, so by default its pages land on the
+node of whichever thread first touches each one, and the kernel's
+automatic NUMA balancing may move them later.  `--storage-numa` takes
+the choice instead, through
+[`xtc_mem_map(3)`]({{ '/reference/api/xtc_mem/' | relative_url }}):
+
+| `--storage-numa` | where the frames are |
+| --- | --- |
+| `off` (the default) | wherever the first touch put them |
+| `local` | all on the NUMA node of the thread that opens the store |
+| `interleave` | an equal run of frames on every node |
+
+`--storage-huge` adds huge pages (transparent huge pages where the
+kernel has no reserved pool).  A bound pool is not moved by NUMA
+balancing.
+
+The default stays `off`, because on the one two-socket host measured no
+setting was a win and `interleave` was a loss.  The workload was an
+8-million-key read-only tree that fits the pool, with every arm run in
+turn within each repetition so all of them saw the same background
+load (one run of four repetitions):
+
+| loops | pool | lookups a second, 4 repetitions (millions) |
+| --- | --- | --- |
+| 16 on one node | `off`, first touched on that node | 6.4, 8.0, 6.9, 5.5 |
+| 16 on one node | `off`, first touched on the other node | 6.7, 7.5, 7.0, 6.4 |
+| 16 on one node | `local` | 9.0, 9.3, 4.7, 3.5 |
+| 16 on one node | `interleave` | 7.3, 6.9, 6.9, 6.2 |
+| 32 on both nodes | `off`, first touched on one node | 7.6, 6.7, 5.3, 7.5 |
+| 32 on both nodes | `interleave` | 5.0, 4.4, 3.3, 2.5 |
+
+`local` led `off` by 16 to 40% in the first two repetitions and trailed
+it by a third in the last two, while another process took about 20 GB
+of the host's memory.  A pool first touched on the other node (under a
+local-allocation policy, so the kernel did not move it) read about as
+fast as a local one, which suggests these lookups are bound by the
+tree's latches and comparisons more than by memory latency.  An interleaved pool lost to
+the default at 32 loops in every repetition.  The memory itself is not
+in doubt: on the same host a dependent load from the other node's memory
+took 1.6 times as long and a copy ran at 40% of the speed
+([`xtc_mem(3)`]({{ '/reference/api/xtc_mem/' | relative_url }}) has the
+figures), so a workload that misses in cache more than this one may
+measure differently.
+
 ### Replacement policy
 
 The default replacement policy combines a CLOCK hand, HOT/COOL retention

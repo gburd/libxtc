@@ -136,6 +136,105 @@ test_basic_alloc_free(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ----- Placed chunks (XTC_SLAB_NODE, XTC_SLAB_HUGE) ------------ */
+
+#if defined(__linux__)
+#  include <sys/syscall.h>
+/* The node page p is on (move_pages query), -1 when unknown. */
+static int
+slab_node_of(void *p)
+{
+	void *pages[1];
+	int st[1] = { -1 };
+
+	pages[0] = p;
+	if (syscall(SYS_move_pages, 0, 1UL, pages, NULL, st, 0) != 0)
+		return -1;
+	return st[0];
+}
+#endif
+
+/*
+ * A cache created with XTC_SLAB_NODE takes every chunk from that node:
+ * objects from several chunks, written, sit on the node (Linux, read
+ * back with move_pages), on every node of the host.  XTC_SLAB_HUGE
+ * with a 4 MiB chunk hands out objects from huge-page-aligned chunks.
+ * A node the host does not have and a shared-memory cache with a node
+ * are refused at create; a zeroed node field without the flag is not
+ * read.
+ */
+static MunitResult
+test_placed(const MunitParameter p[], void *d)
+{
+	xtc_slab_t *s = NULL;
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	void *objs[64];
+	int node, i, n = xtc_numa_nnodes();
+	(void)p; (void)d;
+
+	opts.name = "placed";
+	opts.obj_size = 4096;
+	opts.chunk_size = 16 * 4096;
+#if !defined(__linux__) && !defined(_WIN32)
+	/* No placement call here: a node number is refused at create. */
+	opts.flags = XTC_SLAB_NODE;
+	opts.node = 0;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_NOSYS);
+	munit_assert_null(s);
+	n = 0;
+#endif
+	for (node = 0; node < n; node++) {
+		opts.flags = XTC_SLAB_NODE;
+		opts.node = node;
+		munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
+		for (i = 0; i < 64; i++) {
+			objs[i] = xtc_slab_alloc(s);
+			munit_assert_not_null(objs[i]);
+			memset(objs[i], 0x33, 4096);
+		}
+#if defined(__linux__)
+		for (i = 0; i < 64; i += 7) {
+			int got = slab_node_of(objs[i]);
+			if (got < 0 && n == 1)
+				break;   /* a kernel without NUMA */
+			munit_assert_int(got, ==, node);
+		}
+#endif
+		for (i = 0; i < 64; i++)
+			xtc_slab_free(s, objs[i]);
+		(void)xtc_slab_reap(s);
+		xtc_slab_destroy(s);
+		s = NULL;
+	}
+
+	opts.flags = XTC_SLAB_HUGE;
+	opts.chunk_size = (size_t)4 << 20;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
+	objs[0] = xtc_slab_alloc(s);
+	munit_assert_not_null(objs[0]);
+#if defined(__linux__)
+	munit_assert_size((uintptr_t)objs[0] % ((size_t)2 << 20), ==, 0);
+#endif
+	xtc_slab_free(s, objs[0]);
+	xtc_slab_destroy(s);
+	s = NULL;
+
+#if defined(__linux__) || defined(_WIN32)
+	opts.flags = XTC_SLAB_NODE;
+	opts.node = 4096;
+	opts.chunk_size = 16 * 4096;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_INVAL);
+	munit_assert_null(s);
+#endif
+	opts.node = 0;
+	opts.mode = XTC_SLAB_SHARED_MEMORY;
+	opts.shm_base = objs;
+	opts.shm_size = sizeof objs;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_INVAL);
+	munit_assert_null(s);
+	return MUNIT_OK;
+}
+
 /* ----- Magazine fast path is hit ------------------------------- */
 
 static MunitResult
@@ -1234,6 +1333,7 @@ static MunitTest tests[] = {
 	{ "/basic_alloc_free", test_basic_alloc_free, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reject_bad_obj_size", test_reject_bad_obj_size, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pressure_listen_ex_stop", test_pressure_listen_ex_stop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/placed",           test_placed,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/magazine_fastpath", test_magazine_fastpath, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ctor_dtor",        test_ctor_dtor,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_dtor_once", test_destroy_dtor_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

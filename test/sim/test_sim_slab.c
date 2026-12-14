@@ -55,6 +55,7 @@ struct obj {
 };
 
 static xtc_slab_t *g_slab;
+static unsigned g_place;  /* XTC_SLAB_NODE | XTC_SLAB_HUGE for the placed pass */
 static int g_dbl;  /* a live object was corrupted (double-alloc) */
 static int g_null; /* alloc returned NULL (OOM -- bug here) */
 static int g_done;
@@ -116,6 +117,10 @@ run_slab(uint64_t seed, int *out_done, int *out_dbl,
 	opts.align = 8;
 	opts.chunk_size = 4096;      /* small chunks -> exercise slow path */
 	opts.magazine_size = 4;      /* small magazine -> more misses */
+	/* Placed chunks: a node the synthetic host does not have, which
+	 * the simulator ignores (plain memory), so the run is the same. */
+	opts.flags |= g_place;
+	opts.node = 5;
 
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK) return -1;
@@ -202,6 +207,9 @@ main(void)
 {
 	if (check("seedA", 0x51AB1, 0x62BC2) != 0) return 1;
 	if (check("seedC", 0x73CD3, 0x84DE4) != 0) return 1;
+	g_place = XTC_SLAB_NODE | XTC_SLAB_HUGE;
+	if (check("placed", 0x51AB1, 0x62BC2) != 0) return 1;
+	g_place = 0;
 
 	printf("OK: slab no double-alloc + no leak (inuse 0) + balanced "
 	    "alloc/free, replayed; different seed reorders and stays "

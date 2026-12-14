@@ -131,6 +131,10 @@ typedef enum xtc_slab_oom_policy {
 #define XTC_SLAB_BACKTRACE  (1u << 2)
 #define XTC_SLAB_NO_MAGAZINE (1u << 3)   /* always go through cache lock */
 
+/* Placement flags (2.9; process-local caches only, see xtc_mem(3)). */
+#define XTC_SLAB_NODE       (1u << 4)   /* chunks on opts.node */
+#define XTC_SLAB_HUGE       (1u << 5)   /* chunks on huge pages */
+
 typedef struct xtc_slab_opts {
 	size_t                 size;          /* sizeof(xtc_slab_opts_t) */
 	const char            *name;          /* required, for stats/diag */
@@ -152,6 +156,11 @@ typedef struct xtc_slab_opts {
 	xtc_slab_mode_t        mode;
 	void                  *shm_base;
 	size_t                 shm_size;
+
+	/* The NUMA node the chunks come from, read only with XTC_SLAB_NODE
+	 * (so a zeroed field is not node 0): a node number or
+	 * XTC_MEM_NODE_LOCAL (-1), the creating thread's node.  (2.9) */
+	int                    node;
 } xtc_slab_opts_t;
 
 #define XTC_SLAB_OPTS_INIT { \
@@ -167,7 +176,8 @@ typedef struct xtc_slab_opts {
 	.res = NULL, \
 	.mode = XTC_SLAB_PROCESS_LOCAL, \
 	.shm_base = NULL, \
-	.shm_size = 0 \
+	.shm_size = 0, \
+	.node = -1 \
 }
 
 typedef struct xtc_slab_stats {

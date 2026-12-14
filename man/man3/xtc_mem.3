@@ -1,0 +1,177 @@
+.\" Copyright (c) 2026, The XTC Project
+.\" Use of this source code is governed by the ISC License.
+.Dd December 14, 2026
+.Dt XTC_MEM 3
+.Os
+.Sh NAME
+.Nm xtc_mem_map ,
+.Nm xtc_mem_unmap
+.Nd memory placed on a NUMA node, with huge pages and prefaulting
+.Sh SYNOPSIS
+.In xtc_mem.h
+.Ft int
+.Fn xtc_mem_map "size_t len" "int node" "unsigned flags" "void **out"
+.Ft void
+.Fn xtc_mem_unmap "void *p" "size_t len"
+.Sh DESCRIPTION
+.Fn xtc_mem_map
+maps
+.Fa len
+bytes of zeroed, private, read-write memory and stores its address in
+.Pf * Fa out .
+The address is page aligned, and huge-page aligned when
+.Dv XTC_MEM_HUGE
+is set and
+.Fa len
+is at least one huge page.
+Release the memory with
+.Fn xtc_mem_unmap
+and the same
+.Fa len ,
+never with
+.Fn xtc_free .
+A NULL
+.Fa p
+is a no-op.
+.Pp
+.Fa node
+is the NUMA node the pages should come from: a node number, as
+.Fn xtc_numa_node_of_cpu
+and
+.Fn xtc_topology
+report it, or
+.Dv XTC_MEM_NODE_LOCAL
+(\-1) for the node the calling thread runs on when the call is made.
+The node is a preference, not a cap: when it is short of memory the
+kernel takes pages from another node rather than fail, and short can
+mean below the kernel's reserve while free memory still shows (a 512 MiB
+map asked for a node with 2 GB free while another process was
+allocating there landed almost entirely on the other node).
+On Linux the range is bound with
+.Xr mbind 2
+.Pq Dv MPOL_PREFERRED ,
+called directly rather than through libnuma, so the pages land on the
+node whichever thread touches them first.
+The kernel's automatic NUMA balancing
+.Pq Va kernel.numa_balancing
+does not move pages that have a policy, so a bound range stays where it
+was put even when its readers run elsewhere: choose the node of the
+threads that will use it.
+Plain memory, by contrast, is placed by first touch and then migrated
+toward its readers over time when balancing is on.
+On Windows the memory comes from
+.Fn VirtualAllocExNuma .
+On the other platforms there is no placement call: a node number is
+.Er XTC_E_NOSYS ,
+and
+.Dv XTC_MEM_NODE_LOCAL
+maps plain memory, placed by the kernel at first touch.
+.Pp
+.Fa flags
+is zero or more of:
+.Bl -tag -width XTC_MEM_POPULATE
+.It Dv XTC_MEM_HUGE
+Back the memory with huge pages where it can.
+On Linux the call first tries
+.Dv MAP_HUGETLB ,
+which needs pages reserved in the kernel's huge page pool
+.Pq Va vm.nr_hugepages
+and a
+.Fa len
+that is a whole number of huge pages.
+Otherwise it maps huge-page-aligned memory and advises transparent huge
+pages
+.Pq Dv MADV_HUGEPAGE ,
+which the kernel honours when
+.Pa /sys/kernel/mm/transparent_hugepage/enabled
+is
+.Dq always
+or
+.Dq madvise .
+With neither, the memory is plain pages and the call still succeeds.
+Other platforms ignore the flag (Windows large pages need a privilege a
+process rarely holds).
+.It Dv XTC_MEM_POPULATE
+Fault every page in before the call returns, on the chosen node
+.Pq Dv MADV_POPULATE_WRITE No where the kernel has it, else a write per page ,
+so the first touches on a hot path do not pay for page faults.
+The faults are paid up front, on the calling thread: populate a large
+region at start-up, not on a loop's hot path.
+.El
+.Ss Measured
+On a two-socket host, in two runs, with 28 threads pinned one per core
+on one node and 512 MiB per mapping: a dependent load from memory on the
+other node took 1.4 to 2.0 times as long as one from the threads' own
+node (1.56 to 1.65 in most repetitions; about 130 ns against 210 ns),
+and the 28 threads copying moved 2.3 to 2.6 times as many bytes a second
+through their own node's memory (45 to 51 GB/s against 19 to 20).
+.Dv XTC_MEM_HUGE
+cut the own-node latency by 12 to 15 percent.
+Memory mapped on the threads' own node measured the same as plain
+memory first touched there (latency ratios 0.94 to 1.13 in all but one
+repetition), so the call
+costs nothing once the memory is mapped: what it buys is that the first
+touch no longer decides.
+Other processes ran on the host during both runs; the ratios held
+better than the absolute figures.
+.Ss Simulator
+Under the simulator (a simulator build, or any call while it is active)
+the memory is plain pages: the node and
+.Dv XTC_MEM_HUGE
+are checked and ignored, so a seeded run maps the same way on every host.
+.Dv XTC_MEM_POPULATE
+still touches every page.
+.Sh RETURN VALUES
+.Fn xtc_mem_map
+returns
+.Dv XTC_OK
+and writes
+.Pf * Fa out ;
+.Er XTC_E_INVAL
+for a NULL
+.Fa out ,
+a
+.Fa len
+of 0, an unknown flag, a node below \-1, or a node the kernel does not
+have or the process may not use;
+.Er XTC_E_NOSYS
+for a node number where the platform cannot place memory;
+.Er XTC_E_NOMEM
+when the memory is not there.
+.Pf * Fa out
+is written only on
+.Dv XTC_OK .
+.Sh EXAMPLES
+A buffer pool per NUMA node, each on its own node, faulted in at
+start-up:
+.Bd -literal -offset indent
+int n = xtc_numa_nnodes();
+void *pool[64];
+for (int i = 0; i < n; i++)
+	if (xtc_mem_map(pool_bytes, i, XTC_MEM_HUGE | XTC_MEM_POPULATE,
+	    &pool[i]) != XTC_OK)
+		return -1;
+.Ed
+.\" context:begin (generated by scripts/context_tags.py --man)
+.Sh CONTEXT
+Where each function may be called, from the
+.Li @context
+tag above its declaration (see
+.Xr xtc 7 ,
+CONVENTIONS):
+.Bl -tag -width HANDLER
+.It Dv ANY
+any thread, on or off a loop; does not wait long.
+.br
+.Fn xtc_mem_map ,
+.Fn xtc_mem_unmap
+.El
+.\" context:end
+.Sh SEE ALSO
+.Xr xtc_free 3 Pq Fn xtc_numa_nnodes , Fn xtc_numa_node_of_cpu ,
+.Xr xtc_slab 3 ,
+.Xr xtc_thread 3 ,
+.Xr mbind 2 ,
+.Xr madvise 2
+.Sh HISTORY
+Added in libxtc 2.9.

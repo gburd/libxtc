@@ -99,6 +99,7 @@ LIB_HDRS_ALL	= \
 	$(srcdir)/../src/inc/xtc_lrlock.h \
 	$(srcdir)/../src/inc/xtc_lwlock.h \
 	$(srcdir)/../src/inc/xtc_mctx.h \
+	$(srcdir)/../src/inc/xtc_mem.h \
 	$(srcdir)/../src/inc/xtc_net.h \
 	$(srcdir)/../src/inc/xtc_orc.h \
 	$(srcdir)/../src/inc/xtc_osproc.h \
@@ -252,6 +253,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/os/os_mutex.c \
 	$(srcdir)/../src/os/os_cpu.c \
 	$(srcdir)/../src/os/os_topo.c \
+	$(srcdir)/../src/os/os_mem.c \
 	$(srcdir)/../src/os/os_futex.c \
 	$(srcdir)/../src/os/os_tuning.c \
 	$(srcdir)/../src/os/os_crypto.c \
@@ -357,6 +359,7 @@ LIB_OBJS	= \
 	os_mutex.o \
 	os_cpu.o \
 	os_topo.o \
+	os_mem.o \
 	os_futex.o \
 	os_tuning.o \
 	os_crypto.o \
@@ -488,6 +491,7 @@ LIB_HDRS_PUBLIC	= \
 	$(srcdir)/../src/inc/xtc_lrlock.h \
 	$(srcdir)/../src/inc/xtc_lwlock.h \
 	$(srcdir)/../src/inc/xtc_mctx.h \
+	$(srcdir)/../src/inc/xtc_mem.h \
 	$(srcdir)/../src/inc/xtc_net.h \
 	$(srcdir)/../src/inc/xtc_orc.h \
 	$(srcdir)/../src/inc/xtc_osproc.h \
@@ -615,6 +619,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_sharp_edges \
 		  test_cpu \
 		  test_cpu_cgroup \
+		  test_mem \
 		  test_tuning \
 		  test_crypto \
 		  test_thread test_tls test_mutex test_fs \
@@ -942,6 +947,9 @@ os_cpu.o: $(srcdir)/../src/os/os_cpu.c xtc_config.h $(LIB_HDRS_ALL)
 
 os_topo.o: $(srcdir)/../src/os/os_topo.c xtc_config.h $(LIB_HDRS_ALL)
 	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_topo.c
+
+os_mem.o: $(srcdir)/../src/os/os_mem.c xtc_config.h $(LIB_HDRS_ALL)
+	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_mem.c
 
 os_futex.o: $(srcdir)/../src/os/os_futex.c xtc_config.h $(LIB_HDRS_ALL)
 	$(CC) $(CFLAGS) $(XTC_FRAME_GATE) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/os_futex.c
@@ -2209,6 +2217,12 @@ test_cpu_cgroup: $(srcdir)/../test/m1/test_cpu_cgroup.c \
 		$(srcdir)/../test/m1/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m1 \
 		-o $@ $(srcdir)/../test/m1/test_cpu_cgroup.c \
+		$(srcdir)/../test/m1/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_mem: $(srcdir)/../test/m1/test_mem.c \
+		$(srcdir)/../test/m1/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m1 \
+		-o $@ $(srcdir)/../test/m1/test_mem.c \
 		$(srcdir)/../test/m1/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_tuning: $(srcdir)/../test/m1/test_tuning.c \

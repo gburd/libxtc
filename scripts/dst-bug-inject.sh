@@ -230,6 +230,7 @@ write_cases() {
 		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"260;test_sim_chan;0;1;FAIL: a parked channel call missed a wake" \
 		"263;test_sim_determinism_guard;0;0;xtc_thread_set_sched changed the thread's policy under the simulator" \
+		"269;test_sim_bufmgr;1;0;FAIL: alt-seed run inconsistent" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -336,6 +337,10 @@ write_cases() {
 # 263 SCHED_SIM_APPLIED os_topo.c: xtc_thread_set_sched applies the policy
 #               under the simulator -> the host's scheduler enters a seeded
 #               run (test_sim_determinism_guard: the thread's policy changed)
+# 269 POOLALIAS bufmgr.c (examples): an interleaved pool addresses every
+#               frame from its first region -> two frames share a page
+#               (test_sim_bufmgr's alt-seed run, which interleaves the pool:
+#               content mismatches)
 # 253 DSYNC_ANY sim.c's crash models take every write as an XTC_FS_DSYNC
 #               write -> an unsynced write survives the crash
 #               (test_sim_sector_crash: EXTREMES)

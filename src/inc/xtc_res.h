@@ -27,6 +27,17 @@
  *	      the I/O backend's own fds, or xproc control sockets.
  *	A cap on a kind nothing charges bounds nothing.  Metering that
  *	needs an attach is off by default (no cost, no behavior change).
+ *
+ *	ONE PER LOOP for a hot counter.  An acquire or release is an atomic
+ *	update of the struct's own cache line, so threads that charge one
+ *	xtc_res_t take turns owning that line, and the shared struct gets
+ *	SLOWER as threads are added: on a two-socket host, in two runs, one
+ *	thread ran 51 to 53 M acquire/release pairs a second, 16 threads on
+ *	one shared xtc_res_t 9 to 11 M in all, and 16 threads with one
+ *	xtc_res_t each 800 to 860 M.  Charge per-request work to the
+ *	loop's own accountant (xtc_loop_res) or to one xtc_res_t per loop,
+ *	and sum xtc_res_used over them to read the total; keep a shared
+ *	one for rare charges (a connection, a cache grown in chunks).
  */
 
 #ifndef XTC_RES_H

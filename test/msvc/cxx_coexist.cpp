@@ -45,6 +45,7 @@
 #include <xtc_lrlock.h>
 #include <xtc_lwlock.h>
 #include <xtc_mctx.h>
+#include <xtc_mem.h>
 #include <xtc_net.h>
 #include <xtc_orc.h>
 #include <xtc_osproc.h>

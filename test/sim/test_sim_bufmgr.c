@@ -72,6 +72,7 @@
 
 static bm_t       *g_bm;
 static bm_pid_t    g_pid[N_ROOTS];
+static uint8_t     g_numa;  /* bm_opts_t.numa of the next run */
 
 static uint64_t g_verified; /* pinned reads that matched */
 static uint64_t g_mismatch; /* content/pid mismatches (bugs) */
@@ -258,6 +259,7 @@ run_once(uint64_t seed, uint64_t *out_verified, uint64_t *out_mismatch,
 	bo.page_size = PAGE_SZ;
 	bo.n_frames = N_FRAMES;
 	bo.cool_pct = 25;
+	bo.numa = g_numa;
 	if (bm_create(&bo, &g_bm) != XTC_OK) {
 		unlink(path);
 		return -1;
@@ -405,8 +407,12 @@ main(void)
 
 	/* (d) a different seed: (usually) different schedule, still
 	 * consistent data.  We do not require the state hash to differ (a
-	 * small workload can coincide), only that consistency still holds. */
+	 * small workload can coincide), only that consistency still holds.
+	 * The pool is interleaved this time (two regions under the
+	 * simulator), so the frames' pages come through pool_page's split. */
+	g_numa = BM_NUMA_INTERLEAVE;
 	rc = run_once(0xA17E, &v2, &mm2, &ff2, &bad2, &c2, &s2);
+	g_numa = BM_NUMA_OFF;
 	if (rc != XTC_OK) {
 		printf("FAIL: alt-seed bufmgr run did not quiesce (rc=%d)\n",
 		    rc);
