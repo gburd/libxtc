@@ -237,6 +237,16 @@ thread pins itself to as it starts (a set, not a CPU per thread, since
 the pool sizes itself), before the pool's first use; `XTC_E_STATE`
 after.  `test_blocking` (`/pool_cpus`) covers it.
 
+Linux had no way to say that batch work yields to serving work on a
+shared core: `xtc_thread_set_qos` is a power class and `XTC_E_NOSYS`
+there.  `xtc_thread_set_sched` puts the calling thread under
+`XTC_SCHED_NORMAL`, `XTC_SCHED_BATCH`, or `XTC_SCHED_IDLE` (`SCHED_OTHER`,
+`SCHED_BATCH`, `SCHED_IDLE`; Windows has NORMAL and IDLE through
+`SetThreadPriority`; `XTC_E_NOSYS` elsewhere), and
+`xtc_par_opts_t.sched` and `xtc_runtime_set_blocking_sched` apply one to
+a pool's threads.  `test_cpu` (`/set_sched`) and `test_blocking`
+(`/pool_sched`) cover them.
+
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
 `xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a

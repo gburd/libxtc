@@ -349,7 +349,7 @@ xtc_par_info_t.chunks off=48 size=8
 xtc_par_info_t.steals off=56 size=8
 xtc_par_info_t.parks off=64 size=8
 xtc_par_info_t.busy_ns off=72 size=8
-xtc_par_opts_t size=72 align=8
+xtc_par_opts_t size=80 align=8
 xtc_par_opts_t.size off=0 size=8
 xtc_par_opts_t.n_workers off=8 size=4
 xtc_par_opts_t.cpus off=16 size=8
@@ -359,6 +359,7 @@ xtc_par_opts_t.name off=40 size=8
 xtc_par_opts_t.qos off=48 size=4
 xtc_par_opts_t.contended_ns off=56 size=8
 xtc_par_opts_t.spin_contended_ns off=64 size=8
+xtc_par_opts_t.sched off=72 size=4
 xtc_par_stats_t size=128 align=8
 xtc_par_stats_t.size off=0 size=8
 xtc_par_stats_t.dispatches off=8 size=8

@@ -120,6 +120,19 @@ cannot pin there.
 .It Va contended_ns , Va spin_contended_ns
 the contended window (2.6; on by default on Linux since 2.7):
 .Sx THE CONTENDED WINDOW .
+.It Va sched
+an
+.Vt xtc_thread_sched_t
+for the pool threads (2.9), which each apply it to themselves as they
+start
+.Pq Xr xtc_thread_set_sched 3 ;
+0
+.Pq Dv XTC_SCHED_NORMAL
+changes nothing.
+.Dv XTC_SCHED_IDLE
+makes the pool take only CPU time no other thread wants, which is how a
+batch pool shares cores with a server's loops; the caller, worker 0,
+keeps its own policy.
 .El
 .Pp
 One dispatch runs at a time: a second
@@ -482,8 +495,14 @@ or
 .Er XTC_E_NOMEM .
 An undefined
 .Va qos
+or
+.Va sched
 is
 .Er XTC_E_INVAL ,
+and a
+.Va sched
+the platform lacks
+.Er XTC_E_NOSYS ,
 answered before any thread starts.
 .Fn xtc_par_run
 returns

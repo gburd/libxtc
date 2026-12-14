@@ -126,6 +126,9 @@ static uint64_t          g_refused;       /* enqueues refused */
 #define BLK_MAX_CPUS 1024
 static int               g_cpus[BLK_MAX_CPUS];
 static int               g_ncpus;
+/* xtc_runtime_set_blocking_sched: the xtc_thread_sched_t every pool
+ * thread applies to itself as it starts.  g_lock, fixed while up. */
+static int               g_sched;
 
 /*
  * Auto pool size: scale with the host's CPU count so the offload path
@@ -269,17 +272,22 @@ blk_taken_locked(struct blk_work *w)
 static void
 blk_place_self(void)
 {
-	int n, rc;
+	int n, sched, rc;
 
-	/* g_cpus cannot change while this thread exists: the setter refuses
+	/* g_cpus cannot change while this thread exists: the setters refuse
 	 * once the pool has started, and the pool stops only after joining
 	 * every thread.  The lock orders this read after the setter's. */
 	(void)__xtc_mtx_lock(&g_lock);
 	n = g_ncpus;
+	sched = g_sched;
 	(void)__xtc_mtx_unlock(&g_lock);
 	if (n > 0 && (rc = xtc_thread_set_cpus(g_cpus, n)) != XTC_OK)
 		XTC_LOG_WARN_F("xtc_blocking: a pool thread could not pin to "
 		    "its %d CPUs (rc %d); it runs unpinned", n, rc);
+	if (sched != XTC_SCHED_NORMAL &&
+	    (rc = xtc_thread_set_sched(sched)) != XTC_OK)
+		XTC_LOG_WARN_F("xtc_blocking: a pool thread could not take "
+		    "scheduling policy %d (rc %d)", sched, rc);
 }
 
 static void *
@@ -468,6 +476,35 @@ xtc_runtime_get_blocking_cpus(int *out, int max, int *out_n)
 		memcpy(out, g_cpus, (size_t)(n < max ? n : max) * sizeof *out);
 	(void)__xtc_mtx_unlock(&g_lock);
 	*out_n = n;
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_runtime_set_blocking_sched __P((int)); */
+int
+xtc_runtime_set_blocking_sched(int policy)
+{
+	int rc;
+
+	if ((rc = __os_thread_sched_check(policy)) != XTC_OK)
+		return rc;
+	(void)__xtc_mtx_lock(&g_lock);
+	if (g_started)
+		rc = XTC_E_STATE; /* too late: the threads have their policy */
+	else
+		g_sched = policy;
+	(void)__xtc_mtx_unlock(&g_lock);
+	return rc;
+}
+
+/* PUBLIC: int xtc_runtime_get_blocking_sched __P((int *)); */
+int
+xtc_runtime_get_blocking_sched(int *out_policy)
+{
+	if (out_policy == NULL)
+		return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&g_lock);
+	*out_policy = g_sched;
+	(void)__xtc_mtx_unlock(&g_lock);
 	return XTC_OK;
 }
 

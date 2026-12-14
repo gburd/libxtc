@@ -36,6 +36,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_runtime.h"
+#include "xtc_thread.h"   /* XTC_SCHED_*: /pool_sched */
 #include "os_time.h"
 
 /* A blocking function: sleep `arg` milliseconds, return arg * 2. */
@@ -1077,6 +1078,53 @@ test_pool_cpus(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- the pool's scheduling policy (2.9) ----
+ * xtc_runtime_set_blocking_sched puts every pool thread under the
+ * policy: a job sees it.  An unknown one is refused, and so is a change
+ * once the pool is up. */
+#if defined(__linux__)
+static int
+sched_of_fn(void *arg)
+{
+	*(int *)arg = sched_getscheduler(0);
+	return 0;
+}
+#endif
+
+static MunitResult
+test_pool_sched(const MunitParameter p[], void *d)
+{
+	int pol = -1;
+
+	(void)p; (void)d;
+	xtc_blocking_shutdown();
+	munit_assert_int(xtc_runtime_set_blocking_sched(5), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_runtime_get_blocking_sched(NULL), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_runtime_get_blocking_sched(&pol), ==, XTC_OK);
+	munit_assert_int(pol, ==, XTC_SCHED_NORMAL);
+#if defined(__linux__)
+	{
+		int seen = -1, r = -1;
+
+		munit_assert_int(xtc_runtime_set_blocking_sched(XTC_SCHED_BATCH),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_runtime_get_blocking_sched(&pol), ==,
+		    XTC_OK);
+		munit_assert_int(pol, ==, XTC_SCHED_BATCH);
+		munit_assert_int(xtc_blocking_run_off_loop(sched_of_fn, &seen,
+		    &r), ==, XTC_OK);
+		munit_assert_int(seen, ==, SCHED_BATCH);
+		munit_assert_int(xtc_runtime_set_blocking_sched(XTC_SCHED_IDLE),
+		    ==, XTC_E_STATE);
+	}
+#endif
+	xtc_blocking_shutdown();
+	munit_assert_int(xtc_runtime_set_blocking_sched(XTC_SCHED_NORMAL), ==,
+	    XTC_OK);
+	return MUNIT_OK;
+}
+
 /* ---- no fd per call, and never inline on the loop at fd exhaustion ----
  * Each xtc_blocking_run used to open a pipe for its wakeup.  With 1000
  * concurrent offloads the process held ~2000 extra fds, and once pipe()
@@ -1317,6 +1365,7 @@ static MunitTest tests[] = {
 	{ "/pool_grows", test_pool_grows,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_size",  test_pool_size,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_cpus",  test_pool_cpus,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/pool_sched", test_pool_sched,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/file_offload", test_file_offload,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown",   test_shutdown,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/loop_fini_waits", test_loop_fini_waits, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

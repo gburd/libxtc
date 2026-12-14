@@ -267,4 +267,13 @@ XTC_API int __os_thread_set_qos(int cls);
  */
 XTC_API void __os_thread_set_node_slot(int *slot);
 
+/*
+ * Would xtc_thread_set_sched(policy) work on this platform?  The same
+ * XTC_OK / XTC_E_INVAL / XTC_E_NOSYS it would return, without applying
+ * anything: the pools check their policy with it at create.
+ *
+ * PUBLIC: int __os_thread_sched_check __P((int));
+ */
+XTC_API int __os_thread_sched_check(int policy);
+
 #endif /* XTC_OS_THREAD_H */

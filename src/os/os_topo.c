@@ -973,6 +973,65 @@ xtc_thread_set_qos(int cls)
 	return __os_thread_set_qos(cls);
 }
 
+/*
+ * Could xtc_thread_set_sched(policy) apply it here?  XTC_OK, XTC_E_INVAL
+ * for an unknown policy, XTC_E_NOSYS where the platform has no such
+ * policy.  Under the simulator every known policy is XTC_OK, since the
+ * call applies nothing there.  The pools check their policy with it at
+ * create, before any thread starts.
+ *
+ * PUBLIC: int __os_thread_sched_check __P((int));
+ */
+int
+__os_thread_sched_check(int policy)
+{
+	if (policy != XTC_SCHED_NORMAL && policy != XTC_SCHED_BATCH &&
+	    policy != XTC_SCHED_IDLE)
+		return XTC_E_INVAL;
+	if (topo_simulated() || policy == XTC_SCHED_NORMAL)
+		return XTC_OK;
+#if defined(__linux__)
+	return XTC_OK;
+#elif defined(_WIN32)
+	return policy == XTC_SCHED_IDLE ? XTC_OK : XTC_E_NOSYS;
+#else
+	return XTC_E_NOSYS;
+#endif
+}
+
+/*
+ * PUBLIC: int xtc_thread_set_sched __P((int));
+ */
+int
+xtc_thread_set_sched(int policy)
+{
+#if defined(__linux__)
+	struct sched_param sp;
+	int pol, e;
+#endif
+	int rc;
+
+	if ((rc = __os_thread_sched_check(policy)) != XTC_OK)
+		return rc;
+	/* Under the simulator: validated above, and nothing is applied, as
+	 * xtc_thread_set_qos does. */
+	if (topo_simulated())
+		return XTC_OK;
+#if defined(__linux__)
+	pol = policy == XTC_SCHED_IDLE ? SCHED_IDLE :
+	    policy == XTC_SCHED_BATCH ? SCHED_BATCH : SCHED_OTHER;
+	memset(&sp, 0, sizeof sp);   /* these policies take priority 0 */
+	e = pthread_setschedparam(pthread_self(), pol, &sp);
+	return e == 0 ? XTC_OK : XTC_E_SYS(e);
+#elif defined(_WIN32)
+	return SetThreadPriority(GetCurrentThread(),
+	    policy == XTC_SCHED_IDLE ? THREAD_PRIORITY_IDLE :
+	    THREAD_PRIORITY_NORMAL) ? XTC_OK : XTC_E_NOSYS;
+#else
+	return XTC_OK;   /* NORMAL: the check refused the others */
+#endif
+}
+
 #if defined(__linux__) || defined(__FreeBSD__)
 #if defined(__linux__)
 typedef cpu_set_t topo_cpuset;

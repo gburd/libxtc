@@ -7,6 +7,7 @@
 .Nm xtc_topology ,
 .Nm xtc_thread_set_cpus ,
 .Nm xtc_thread_set_qos ,
+.Nm xtc_thread_set_sched ,
 .Nm xtc_thrd_wait
 .Nd CPU topology, thread placement, power class, and a plain-thread wait
 .Sh SYNOPSIS
@@ -17,6 +18,8 @@
 .Fn xtc_thread_set_cpus "const int *cpus" "int n"
 .Ft int
 .Fn xtc_thread_set_qos "int cls"
+.Ft int
+.Fn xtc_thread_set_sched "int policy"
 .Ft int
 .Fn xtc_thrd_wait "xtc_wait_item_t *items" "int n" "int64_t timeout_ns" "int *out_ready"
 .Sh DESCRIPTION
@@ -172,6 +175,50 @@ to be running on, which is not the same thing.
 is a request, not a cap: nothing stops the scheduler from running the
 thread at full speed anyway, and nothing here bounds CPU time.
 .Pp
+.Fn xtc_thread_set_sched
+(2.9) puts the
+.Em calling
+OS thread under an OS scheduling policy, which is how batch work says it
+yields to serving work on a shared core:
+.Dv XTC_SCHED_NORMAL
+(the default time-sharing policy),
+.Dv XTC_SCHED_BATCH
+(CPU-bound work, not scheduled in ahead of a running thread when it
+wakes), or
+.Dv XTC_SCHED_IDLE
+(runs only on CPU time no other thread wants).
+Linux maps them onto
+.Dv SCHED_OTHER ,
+.Dv SCHED_BATCH
+and
+.Dv SCHED_IDLE
+.Pq Xr sched 7 ;
+Windows maps NORMAL and IDLE onto
+.Fn SetThreadPriority
+.Dv THREAD_PRIORITY_NORMAL
+and
+.Dv THREAD_PRIORITY_IDLE
+and has no BATCH; elsewhere every policy but NORMAL is
+.Er XTC_E_NOSYS .
+Note that an unprivileged Linux thread cannot leave
+.Dv SCHED_IDLE
+again unless its
+.Dv RLIMIT_NICE
+allows its nice value: a thread that must come back should take
+.Dv XTC_SCHED_BATCH .
+It is a different lever from
+.Fn xtc_thread_set_qos ,
+which is a power class and
+.Er XTC_E_NOSYS
+on Linux.
+For the threads libxtc starts, set the policy in the owner's options:
+.Va xtc_par_opts_t.sched
+for a
+.Xr xtc_par 3
+pool and
+.Xr xtc_runtime_set_blocking_sched 3
+for the blocking pool.
+.Pp
 .Fn xtc_thrd_wait
 blocks the calling OS thread, one that runs no loop (a device's waiter
 thread, say), until one of
@@ -315,6 +362,30 @@ for an undefined
 .Va qos ,
 before starting any thread.
 .Pp
+.Fn xtc_thread_set_sched
+returns
+.Er XTC_OK ;
+.Er XTC_E_INVAL
+for a policy that is not one of the three, answered before touching
+the platform;
+.Er XTC_E_NOSYS
+where the platform has no such policy (or Windows refused it); or
+.Fn XTC_E_SYS errno
+when the Linux kernel refuses it
+.Po
+.Er EPERM
+leaving
+.Dv SCHED_IDLE
+.Pc .
+.Fn xtc_par_create
+returns
+.Er XTC_E_INVAL
+for an undefined
+.Va sched
+and
+.Er XTC_E_NOSYS
+for one the platform lacks, before starting any thread.
+.Pp
 The timed waits on this page predate
 .Dv XTC_E_TIMEDOUT :
 a wait that runs out returns
@@ -409,8 +480,10 @@ then checks its set against that host
 .Pq Er XTC_E_INVAL No for a CPU outside 0 to 7
 and pins nothing.
 .Fn xtc_thread_set_qos
-likewise validates its class and applies none, so a seeded run does not
-depend on the host's scheduler.
+and
+.Fn xtc_thread_set_sched
+likewise validate their argument and apply nothing, so a seeded run does
+not depend on the host's scheduler.
 .Fn xtc_thrd_wait
 waits in the kernel, so it is not simulated: under a simulation run a
 device thread that calls it blocks for real, outside the seed, like any
@@ -437,6 +510,7 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_thread_set_cpus ,
 .Fn xtc_thread_set_qos ,
+.Fn xtc_thread_set_sched ,
 .Fn xtc_topology
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
@@ -450,7 +524,9 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .Xr xtc_par 3 ,
 .Xr xtc_sync 3
 .Sh HISTORY
-Added in libxtc 2.4.
+Added in libxtc 2.4;
+.Fn xtc_thread_set_sched
+in 2.9.
 Before 2.6
 .Fn xtc_topology
 and

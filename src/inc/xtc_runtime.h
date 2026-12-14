@@ -140,6 +140,14 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  *                   pinned.  The getter copies at most max CPUs into out
  *                   and writes the set's size to *out_n (0: unpinned,
  *                   the default).
+ * blocking_sched    an xtc_thread_sched_t (xtc_thread.h) every pool
+ *                   thread applies to itself as it starts (2.9), before
+ *                   the pool's first use like blocking_cpus (XTC_E_STATE
+ *                   after); XTC_E_INVAL for an unknown policy,
+ *                   XTC_E_NOSYS where the platform lacks it.
+ *                   XTC_SCHED_IDLE makes offloads yield their CPU to the
+ *                   loops.  Default XTC_SCHED_NORMAL; the getter writes
+ *                   *out_policy.
  * metrics           on != 0 adds the runtime's own families to
  *                   xtc_metrics_write_prometheus (xtc_stats.h): each
  *                   live loop's xtc_exec_loop_stats counters, labelled
@@ -156,6 +164,8 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  * PUBLIC: int    xtc_runtime_get_blocking_threads __P((void));
  * PUBLIC: int    xtc_runtime_set_blocking_cpus __P((const int *, int));
  * PUBLIC: int    xtc_runtime_get_blocking_cpus __P((int *, int, int *));
+ * PUBLIC: int    xtc_runtime_set_blocking_sched __P((int));
+ * PUBLIC: int    xtc_runtime_get_blocking_sched __P((int *));
  * PUBLIC: int    xtc_runtime_set_preempt_involuntary __P((int));
  * PUBLIC: int    xtc_runtime_get_preempt_involuntary __P((void));
  * PUBLIC: void   xtc_runtime_set_iowq_workers __P((unsigned, unsigned));
@@ -175,6 +185,8 @@ XTC_API int    xtc_runtime_set_blocking_threads(int nthreads);
 XTC_API int    xtc_runtime_get_blocking_threads(void);
 XTC_API int    xtc_runtime_set_blocking_cpus(const int *cpus, int n);
 XTC_API int    xtc_runtime_get_blocking_cpus(int *out, int max, int *out_n);
+XTC_API int    xtc_runtime_set_blocking_sched(int policy);
+XTC_API int    xtc_runtime_get_blocking_sched(int *out_policy);
 XTC_API int    xtc_runtime_set_preempt_involuntary(int on);
 XTC_API int    xtc_runtime_get_preempt_involuntary(void);
 XTC_API void   xtc_runtime_set_iowq_workers(unsigned bound, unsigned unbound);

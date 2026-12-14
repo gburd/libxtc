@@ -139,6 +139,51 @@ typedef enum xtc_qos_class {
 XTC_API int xtc_thread_set_qos(int cls);
 
 /*
+ * A thread's OS scheduling policy, for xtc_thread_set_sched and the
+ * opts fields that apply one to the threads libxtc starts (2.9).
+ */
+typedef enum xtc_thread_sched {
+	XTC_SCHED_NORMAL = 0,   /* the default time-sharing policy */
+	XTC_SCHED_BATCH  = 1,   /* CPU-bound: no wake-up preemption */
+	XTC_SCHED_IDLE   = 2    /* runs only when nothing else wants the CPU */
+} xtc_thread_sched_t;
+
+/*
+ * xtc_thread_set_sched --
+ *	Put the CALLING OS thread under scheduling policy `policy`, the
+ *	lever that says "this batch work yields to serving work" on a
+ *	shared core.  XTC_OK; XTC_E_INVAL for an unknown policy;
+ *	XTC_E_NOSYS where the platform has no such policy; XTC_E_SYS(errno)
+ *	when the kernel refuses.
+ *
+ *	Linux: SCHED_OTHER, SCHED_BATCH and SCHED_IDLE (sched(7)).  An IDLE
+ *	thread runs only on CPU time no NORMAL or BATCH thread wants, so a
+ *	compute pool under IDLE cannot slow a loop on the same core by more
+ *	than a context switch; a BATCH thread keeps its share but is not
+ *	scheduled in ahead of a running thread on a wake-up.  Note that an
+ *	unprivileged thread cannot leave IDLE again unless its RLIMIT_NICE
+ *	allows its nice value (EPERM, as XTC_E_SYS(EPERM)): give a thread
+ *	that must come back a BATCH policy instead.  Windows: NORMAL and
+ *	IDLE (SetThreadPriority, THREAD_PRIORITY_NORMAL and _IDLE, a
+ *	refusal there XTC_E_NOSYS as for xtc_thread_set_qos); BATCH has no
+ *	equivalent and is XTC_E_NOSYS.  Elsewhere every policy but
+ *	NORMAL is XTC_E_NOSYS (a NORMAL thread needs no change).
+ *
+ *	It is separate from xtc_thread_set_qos, which is a power class and
+ *	XTC_E_NOSYS on Linux.  For the threads libxtc starts, set the
+ *	policy in the owner's options (xtc_par_opts_t.sched,
+ *	xtc_runtime_set_blocking_sched) rather than from a fiber, which
+ *	would apply it to the loop thread the fiber runs on.  Under the
+ *	simulator the policy is validated and not applied, as
+ *	xtc_thread_set_qos is.  (2.9)
+ *
+ * PUBLIC: int xtc_thread_set_sched __P((int));
+ *
+ * @context ANY
+ */
+XTC_API int xtc_thread_set_sched(int policy);
+
+/*
  * xtc_thrd_wait: block the calling OS thread until an fd is ready, an
  * xtc_notify is signalled, or the timeout passes.
  */
