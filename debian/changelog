@@ -62,6 +62,11 @@ libxtc (2.9.0-1) unstable; urgency=medium
     simulator, and xtc_mem_map for a node on a kernel without NUMA,
     returned XTC_E_NOSYS where the header says 0 and XTC_E_INVAL.
     xtc_net_send_zc copies on a toolchain without <linux/errqueue.h>.
+  * Performance (scripts/perf-gate.sh against v2026.12.12, twice, on
+    one bare-metal host): no regression but one accepted cell,
+    micro_chan_mpsc, an mpsc try_send and try_recv pair, 14.8 to 16.3
+    ns: the price of the parking channel calls, since a waiting sender
+    makes each receive check for it.
   * The sqlxtc example: the page provider bounds its refill, so SIGTERM
     stops a server under a scan load in time (also in 2.1.15); its
     log opens with XTC_FS_DSYNC and switches direct mode through
