@@ -53,7 +53,15 @@ libxtc (2.9.0-1) unstable; urgency=medium
     wait that blocks a loop's thread; docs/upgrading-3.0.md lists the
     codes 3.0 changes, generated from the headers.
   * Fixes: a timed wait on Windows could time out early (also in
-    2.1.15); test fixes for TSan, FreeBSD and Windows timing.
+    2.1.15); test fixes for TSan, FreeBSD and Windows timing.  Found
+    while qualifying 2.9.0: xtc_aio_preadn refused every request array
+    built against 2.5 to 2.8 (40-byte requests), because 2.9 grew the
+    struct; the batch calls now step through the caller's array at
+    reqs[0].size.  xtc_net_sendfile on FreeBSD returned ENOTCONN, not
+    EPIPE, for a peer that had gone.  xtc_cpu_quota under the
+    simulator, and xtc_mem_map for a node on a kernel without NUMA,
+    returned XTC_E_NOSYS where the header says 0 and XTC_E_INVAL.
+    xtc_net_send_zc copies on a toolchain without <linux/errqueue.h>.
   * The sqlxtc example: the page provider bounds its refill, so SIGTERM
     stops a server under a scan load in time (also in 2.1.15); its
     log opens with XTC_FS_DSYNC and switches direct mode through

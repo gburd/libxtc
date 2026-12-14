@@ -93,7 +93,8 @@ make check
   xtc_aio_submitn, xtc_aio_fallocate, xtc_aio_sync_range), loop and
   pool counters, parking channel calls, and names from the verb list
   for fourteen calls (old names deprecated until 3.0).  Fixed: a timed
-  wait on Windows could time out early.
+  wait on Windows could time out early; xtc_aio_preadn refused a
+  request array built against 2.5 to 2.8.
 
 * Fri Dec 11 2026 Greg Burd <greg@burd.me> - 2.8.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, 5 new exports in XTC_2.8, none
