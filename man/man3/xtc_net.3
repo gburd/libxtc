@@ -697,6 +697,74 @@ collector name its resolver took 3.9 s to reject, with a 2 s deadline
 set.
 A fully asynchronous resolver (c-ares-style, with its own sockets on the
 loop) would bound the pool thread as well; it is not implemented.
+.Ss One listener per loop
+A server with several loops
+.Pq Xr xtc_exec 3
+can accept on all of them in one of two ways.
+One acceptor proc on one loop takes every connection with
+.Fn xtc_net_accept
+and spawns its connection proc on a chosen loop; the acceptor's loop
+then does all the accepting, which at a high connection rate is its
+bottleneck.
+Or each loop opens its own listener on the same port, with
+.Fa reuseport
+set in
+.Vt xtc_tcp_opts_t ,
+and runs its own acceptor: the kernel
+.Pq Dv SO_REUSEPORT , No Linux 3.9 and the BSDs
+spreads new connections across the listeners by a hash of the
+connection, so each loop accepts its own share, and a connection
+proc stays on the loop that accepted it.
+.Pp
+The failure mode of the second way is silent.
+.Dv SO_REUSEPORT
+lets ANY socket of the same user bind the port, so a second copy of
+the server (a stale one left from a test, a restart that overlapped
+its predecessor) binds successfully, and the kernel then splits new
+connections between the two processes: half the clients talk to the
+old server, and nothing fails.
+A server that must be the only one on its port leaves
+.Fa reuseport
+at 0, so a second bind fails with
+.Dv EADDRINUSE ;
+the rexis example does that, and it is the reason the default is 0.
+One that uses it should make itself the only owner another way (a
+lock file or a pid file taken before the bind) and treat a bind that
+it did not expect to share as an error.
+On Linux a listener closed while connections wait in its accept
+queue resets them rather than handing them to the other listeners, so
+a reuseport server that stops one loop at a time loses the connections
+queued on the loop it stops.
+.Ss Zero copy, and when it pays
+.Fn xtc_net_send_zc
+and
+.Fn xtc_net_sendfile
+save the sender's CPU only on a network card; on loopback the kernel
+copies both.
+Measured between two hosts on 1 GbE (the link is the bound, at about
+118 MB/s), one sender fiber on io_uring, 1 GiB per run, the median of
+three interleaved rounds, the sender's user and system CPU per GB:
+a
+.Xr send 2
+copy took 0.52, 0.33 and 0.38 s/GB at 4 KiB, 64 KiB and 1 MiB per
+call;
+.Fn xtc_net_sendfile
+0.77, 0.16 and 0.13; and
+.Fn xtc_net_send_zc
+2.78, 0.43 and 0.21, at 13, 81 and 113 MB/s, because each call waits
+for the peer to acknowledge its data before the kernel releases the
+pages.
+So zero copy pays from about 1 MiB per call, and a copy is cheaper
+below that; sendfile pays from 64 KiB.
+The epoll backend measured the same within a few hundredths, except
+.Fn xtc_net_send_zc
+below 1 MiB, which cost about twice as much there.
+For datagrams,
+.Fn xtc_net_udp_sendn
+saves the library's work per datagram (sendto resolved its host string
+on every call: 0.4 to 1.2 us of user time per datagram against under
+0.05), while the kernel's own 3 to 5 us varied more between runs than
+the batch size changed it.
 .Sh PLATFORM-SPECIFIC NOTES
 .Bl -tag -width "Windows" -offset indent
 .It Linux

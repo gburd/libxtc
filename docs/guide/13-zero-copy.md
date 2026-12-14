@@ -25,9 +25,10 @@ instead.  This page lists, path by path, how to move bytes without a
 copy, and what the library still copies and why.
 
 "Copy" here means a user-space `memcpy` of the payload.  The kernel's
-copy between a user buffer and a socket is the price of a socket; the
-only ways around it are kernel TLS + `sendfile` (below) and, for the
-socket itself, `MSG_ZEROCOPY`-style APIs that libxtc does not wrap.
+copy between a user buffer and a socket is the price of a plain send;
+the ways around it are `xtc_net_sendfile` and `xtc_net_send_zc` for a
+plain socket and kernel TLS + `xtc_tls_sendfile` for a TLS one (all
+below).
 
 ## Messages between processes
 
@@ -106,6 +107,57 @@ receives the payload straight into it; the block is yours (`xtc_free`)
 and can be moved on with `xtc_send_owned`.  UDP (`xtc_net_udp_*`) and
 the credentials calls take your buffers as they are.
 
+Two calls skip the kernel's own copy as well.  `xtc_net_sendfile(sock,
+file_fd, off, len, &n)` sends a file region from the page cache
+(sendfile(2) on Linux and FreeBSD; a read and a send elsewhere).
+`xtc_net_send_zc(fd, buf, len, &n)` sends a block in memory that the
+network card reads itself (io_uring `SEND_ZC`, or `MSG_ZEROCOPY` on the
+other Linux backends; a copying send elsewhere).  It returns only once
+the kernel no longer references `buf`, so the block is yours again the
+moment it returns; while it runs, nothing may write `buf`.
+
+{% include snippet.html file="31_stream_send.c" region="full" %}
+
+{% include output.html file="31_stream_send.out" %}
+
+What they buy is sender CPU, and only on a network card: on loopback the
+kernel copies both.  Measured between two hosts on 1 GbE (the link, at
+118 MB/s, is the bound in every row but the small zero-copy ones), one
+sender fiber, 1 GiB per run, the sender's user + system CPU per GB,
+median of three interleaved rounds on io_uring:
+
+| call size | `send(2)` (copy) | `xtc_net_sendfile` | `xtc_net_send_zc` |
+|---|---|---|---|
+| 4 KiB | 0.52 s/GB | 0.77 s/GB | 2.78 s/GB (13 MB/s) |
+| 64 KiB | 0.33 s/GB | 0.16 s/GB | 0.43 s/GB (81 MB/s) |
+| 1 MiB | 0.38 s/GB | 0.13 s/GB | 0.21 s/GB (113 MB/s) |
+
+The epoll backend measured the same within a few hundredths, except
+for `xtc_net_send_zc` below 1 MiB, which costs about twice as much
+there (5.6 and 0.83 s/GB).
+
+`xtc_net_sendfile` halves the CPU from 64 KiB calls up.  At 4 KiB it
+costs more than a copy, because each call is a few system calls of its
+own.  `xtc_net_send_zc` pays only for large blocks: each call waits for
+the peer to acknowledge the data before the kernel releases the pages,
+so a small one spends a round trip per call (14 MB/s at 4 KiB), and a
+page pin and a notification per call cost more than copying 64 KiB.
+Use it for blocks of 1 MiB and more, and a plain send below that.
+
+A batch of datagrams needs no copy of its own either:
+`xtc_net_udp_sendn` and `xtc_net_udp_recvn` take an array of
+descriptors (buffer, length, peer address), one system call per 32
+datagrams on Linux and FreeBSD.  What the batch saves is the library's
+work per datagram, not the kernel's: `xtc_net_udp_sendto` resolves its
+host string on every call, and on the same two hosts its user CPU was
+0.4 to 1.2 us per 64-byte datagram against under 0.05 us for
+`xtc_net_udp_sendn`, while the kernel's own 3 to 5 us per datagram
+varied more between runs than the batch size changed it.
+
+{% include snippet.html file="32_udp_batch.c" region="full" %}
+
+{% include output.html file="32_udp_batch.out" %}
+
 ## TLS
 
 By default, TLS is done in user space: your plaintext is copied into the
@@ -171,8 +223,8 @@ granularity, and widening every read to 4096 reads bytes you do not
 need.  It falls back to 4096 where the kernel does not report an
 alignment.  See `xtc_fs(3)` for the per-platform detail.
 
-libxtc does not (yet) expose io_uring registered buffers or
-`SEND_ZC`; the payload is never copied by libxtc either way.
+libxtc does not (yet) expose io_uring registered buffers; the payload
+is never copied by libxtc either way.
 
 ## Accelerators
 
