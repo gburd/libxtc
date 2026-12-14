@@ -87,7 +87,7 @@ call's 3.0 code.
   everywhere else.  Pass `XTC_NOWAIT` for a single check; that means
   the same in both.  (`xtc_exit_pid_deadline`, the other call with
   that contract, is removed in 3.0.)
-- In 2.9, 34 calls refuse a wrong calling context with a code other
+- In 2.9, 37 calls refuse a wrong calling context with a code other
   than `XTC_E_STATE`: `XTC_E_INVAL` from `xtc_recv`, `xtc_proc_sleep`,
   `xtc_link`, `xtc_monitor`, the `xtc_pdict` and recovery-registry
   calls, `xtc_future_await` off a fiber, and the rest, and
