@@ -67,6 +67,7 @@
 
 static char g_path[600];
 static int g_fd = -1;
+static size_t g_n;             /* the writers' unchecked counts */
 static int g_bad;
 static unsigned char g_img[NSECT * SECT];
 static long g_size;
@@ -90,16 +91,16 @@ writer(void *arg)
 	(void)arg;
 	for (k = 0; k < OVER; k++) {
 		fill(b, 'A', SECT);
-		(void)xtc_aio_pwrite(g_fd, b, SECT, (int64_t)k * SECT);
+		(void)xtc_aio_write(g_fd, b, SECT, (int64_t)k * SECT, &g_n);
 	}
 	for (k = 0; k < OVER; k++) {
 		fill(b, 'B', SECT);
-		(void)xtc_aio_pwrite(g_fd, b, SECT, (int64_t)k * SECT);
+		(void)xtc_aio_write(g_fd, b, SECT, (int64_t)k * SECT, &g_n);
 	}
 	for (k = 0; k < EXT; k++) {
 		fill(b, 'E', SECT);
-		(void)xtc_aio_pwrite(g_fd, b,
-		    k == EXT - 1 ? SECT / 2 : SECT, (int64_t)(BASE + k) * SECT);
+		(void)xtc_aio_write(g_fd, b, k == EXT - 1 ? SECT / 2 : SECT,
+		    (int64_t)(BASE + k) * SECT, &g_n);
 	}
 }
 
@@ -126,10 +127,10 @@ writer_all(void *arg)
 	/* The synced sector: written, fdatasynced (everything dirty so far
 	 * is durable), then written again unsynced. */
 	fill(b, 'S', SECT);
-	(void)xtc_aio_pwrite(g_fd, b, SECT, (int64_t)SYNC * SECT);
+	(void)xtc_aio_write(g_fd, b, SECT, (int64_t)SYNC * SECT, &g_n);
 	(void)xtc_aio_fdatasync(g_fd);
 	fill(b, 'T', SECT);
-	(void)xtc_aio_pwrite(g_fd, b, SECT, (int64_t)SYNC * SECT);
+	(void)xtc_aio_write(g_fd, b, SECT, (int64_t)SYNC * SECT, &g_n);
 	writer(NULL);
 }
 
@@ -268,8 +269,8 @@ writer_big(void *arg)
 	(void)arg;
 	fill(b, 'X', sizeof b);
 	for (k = 0; k < 32; k++)          /* 32 MiB = 65536 sectors */
-		(void)xtc_aio_pwrite(g_fd, b, sizeof b, (int64_t)k << 20);
-	(void)xtc_aio_pwrite(g_fd, b, SECT, (int64_t)32 << 20);
+		(void)xtc_aio_write(g_fd, b, sizeof b, (int64_t)k << 20, &g_n);
+	(void)xtc_aio_write(g_fd, b, SECT, (int64_t)32 << 20, &g_n);
 }
 
 static void
@@ -318,11 +319,11 @@ writer_dsync(void *arg)
 
 	(void)arg;
 	fill(b, 'A', SECT);
-	(void)xtc_aio_pwrite(g_fd, b, SECT, 0);
+	(void)xtc_aio_write(g_fd, b, SECT, 0, &g_n);
 	fill(b, 'Y', SECT);
 	for (k = 10; k <= 11; k++)
-		(void)xtc_aio_pwrite(g_dfd, b, SECT, (int64_t)k * SECT);
-	(void)xtc_aio_pwrite(g_dfd, b, SECT, (int64_t)BASE * SECT);
+		(void)xtc_aio_write(g_dfd, b, SECT, (int64_t)k * SECT, &g_n);
+	(void)xtc_aio_write(g_dfd, b, SECT, (int64_t)BASE * SECT, &g_n);
 }
 
 static void

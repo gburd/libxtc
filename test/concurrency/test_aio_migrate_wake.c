@@ -60,6 +60,7 @@ static void
 committer(void *arg)
 {
 	char buf[4096], path[600];
+	size_t n = 0;
 	int fd, i;
 	(void)arg;
 
@@ -72,8 +73,8 @@ committer(void *arg)
 	}
 	(void)unlink(path);
 	for (i = 0; i < COMMITS; i++) {
-		if (xtc_aio_pwrite(fd, buf, sizeof buf,
-		    (int64_t)(i % 32) * 4096) < 0)
+		if (xtc_aio_write(fd, buf, sizeof buf,
+		    (int64_t)(i % 32) * 4096, &n) != XTC_OK)
 			break;
 		if (xtc_aio_fdatasync(fd) != XTC_OK)
 			break;

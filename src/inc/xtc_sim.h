@@ -232,7 +232,7 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  * Namespace crash model (2.4), the directory counterpart of the one
  * above: a create, rename or unlink is durable only once the directory
  * holding the name is fsynced.  While armed, each one made through
- * xtc_aio_open / xtc_aio_rename / xtc_aio_unlink is journalled; an
+ * xtc_aio_open_fd / xtc_aio_rename / xtc_aio_unlink is journalled; an
  * xtc_aio_fsync or xtc_aio_fdatasync of a directory fd, or an
  * xtc_aio_sync_dir of its path (2.9), makes the
  * changes in that directory durable; xtc_sim_io_ns_crash undoes the
@@ -244,7 +244,7 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  * (64 changes, 1 MiB per saved file, 511-byte paths) and could not be
  * undone.  Arming or crashing resets the journal.  With the write-back
  * model armed too, the crash first truncates every file opened through
- * xtc_aio_open to what its last fsync covered, under the name it has
+ * xtc_aio_open_fd to what its last fsync covered, under the name it has
  * then (a file renamed into place without a data fsync comes back
  * short, as ext4 or XFS can leave it).  POSIX sim builds only
  * (Windows: a no-op that returns XTC_OK).
@@ -263,7 +263,7 @@ XTC_API int      xtc_sim_io_ns_crash(void);
  * of the sectors written since then, each 512-byte sector (aligned to the
  * file offset) whole or not at all; the rest hold what was there
  * before.  While armed, with the write-back model (xtc_sim_io_wb_enable) on
- * too, every xtc_aio_pwrite / xtc_aio_pwritev and xtc_fs_pwrite records the
+ * too, every xtc_aio_write / xtc_aio_writev and xtc_fs_pwrite records the
  * sectors it dirties and their pre-write bytes (a sector written twice keeps
  * the oldest), and an xtc_aio_fsync / xtc_aio_fdatasync, xtc_fs_fsync or
  * xtc_fs_fdatasync of the file makes them durable.  xtc_sim_io_ns_crash then,

@@ -106,11 +106,12 @@ typedef struct xtc_tcp_opts {
  */
 
 /* TCP listen socket.  `host` may be NULL/"" for any-address; `port` 0
- * means kernel-assigned (read it back with getsockname(2)).  Returns
- * the listening fd; caller registers it with xtc_io_reg_fd for accept
- * readiness.  The accept-queue depth is the default: SOMAXCONN, or 4096
- * if that is smaller, clamped by the kernel to its own limit
- * (net.core.somaxconn on Linux).  It was a fixed 128 through 1.55.0.
+ * means kernel-assigned (read it back with getsockname(2)).  Stores
+ * the listening fd in *out_fd; caller registers it with xtc_io_reg_fd
+ * for accept readiness.  The accept-queue depth is the default:
+ * SOMAXCONN, or 4096 if that is smaller, clamped by the kernel to its
+ * own limit (net.core.somaxconn on Linux).  It was a fixed 128 through
+ * 1.55.0.
  *
  * Every socket this file creates or accepts is closed in a child
  * process: FD_CLOEXEC on POSIX, WSA_FLAG_NO_HANDLE_INHERIT (and a
@@ -235,7 +236,7 @@ XTC_API int xtc_net_unix_recv_creds(int fd, void *buf, size_t buflen,
 
 /* Open a UDP datagram socket bound to (host, port).  host=NULL
  * means INADDR_ANY / in6addr_any.  port=0 means kernel-assigned.
- * Returns the fd in non-blocking + cloexec mode.
+ * Stores the fd, non-blocking and close-on-exec, in *out_fd.
  *
  * @context ANY
  */

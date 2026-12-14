@@ -19,11 +19,13 @@
  * checks that every old name in the docs/deprecations.md table warns
  * (and that a frozen alias does not).
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "xtc.h"
+#include "xtc_aio.h"
 #include "xtc_alloc_audit.h"
 #include "xtc_app.h"
 #include "xtc_async.h"
@@ -33,6 +35,7 @@
 #include "xtc_chan.h"
 #include "xtc_dispatch.h"
 #include "xtc_exec.h"
+#include "xtc_fs.h"
 #include "xtc_future.h"
 #include "xtc_inspect.h"
 #include "xtc_io.h"
@@ -641,6 +644,47 @@ bridge_batch_post(void)
 	    xtc_batch_cancel_mt(NULL, 1) == XTC_E_NOSYS);
 }
 
+/* 2.9: xtc_aio_pread / _pwrite / _preadv / _pwritev ->
+ * xtc_aio_read / _write / _readv / _writev (the count in out_n), and
+ * xtc_aio_open -> xtc_aio_open_fd (the fd in out_fd).  Off a loop each
+ * runs inline: the old names return the count or the fd the new ones
+ * store, and the same XTC_E_SYS code for a failure. */
+static void
+bridge_aio(void)
+{
+	char path[600], dir[512], b[8] = "bridge!", r[8];
+	size_t n = 0;
+	int fd = -1;
+#if !defined(_WIN32)
+	struct iovec v = { r, sizeof r };
+#endif
+
+	CHECK(xtc_fs_tmpdir(dir, sizeof dir) == XTC_OK);
+	(void)snprintf(path, sizeof path, "%s/xtc_bridge_aio_XXXXXX", dir);
+	CHECK(xtc_fs_mkstemp(path, &fd) == XTC_OK);
+	CHECK(xtc_aio_pwrite(fd, b, sizeof b, 0) == (int)sizeof b);
+	CHECK(xtc_aio_write(fd, b, sizeof b, 8, &n) == XTC_OK && n == sizeof b);
+	CHECK(xtc_aio_pread(fd, r, sizeof r, 0) == (int)sizeof r);
+	CHECK(memcmp(r, b, sizeof r) == 0);
+	CHECK(xtc_aio_pread(fd, r, sizeof r, 12) == 4);   /* short at EOF */
+	CHECK(xtc_aio_pread(-1, r, sizeof r, 0) == XTC_E_SYS(EBADF));
+	CHECK(xtc_aio_read(-1, r, sizeof r, 0, &n) == XTC_E_SYS(EBADF));
+#if !defined(_WIN32)
+	CHECK(xtc_aio_pwritev(fd, &v, 1, 16) == (int)sizeof r);
+	CHECK(xtc_aio_preadv(fd, &v, 1, 16) == (int)sizeof r);
+	CHECK(xtc_aio_readv(fd, &v, 1, 16, &n) == XTC_OK && n == sizeof r);
+	CHECK(xtc_aio_preadv(fd, NULL, 1, 0) == XTC_E_SYS(EINVAL));
+#endif
+	(void)xtc_fs_close(fd);
+	fd = xtc_aio_open(path, XTC_FS_READ);
+	CHECK(fd >= 0 && xtc_aio_pread(fd, r, sizeof r, 0) == (int)sizeof r);
+	(void)xtc_fs_close(fd);
+	CHECK(xtc_aio_open(NULL, 0) == XTC_E_SYS(EINVAL));
+	(void)xtc_fs_unlink(path);
+	CHECK(xtc_aio_open(path, XTC_FS_READ) == XTC_E_SYS(ENOENT));
+	CHECK(xtc_aio_open_fd(path, XTC_FS_READ, &fd) == XTC_E_SYS(ENOENT));
+}
+
 int
 main(void)
 {
@@ -666,6 +710,7 @@ main(void)
 	bridge_rcu_domain();
 	bridge_ex();
 	bridge_batch_post();
+	bridge_aio();
 	printf("  [bridge] OK: every deprecated name still works\n");
 	return 0;
 }

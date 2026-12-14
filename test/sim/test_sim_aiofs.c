@@ -34,7 +34,7 @@
  *	            temporary.
  *	  NOLEAK    the process has as many open fds after the run as
  *	            before it: a writer closes what it opened, and an open a
- *	            kill interrupted is closed by xtc_aio_open itself.
+ *	            kill interrupted is closed by xtc_aio_open_fd itself.
  *	  DURABLE   after the crash (xtc_sim_io_ns_crash), each writer's
  *	            newest checkpoint is at least its last acknowledged one,
  *	            and every checkpoint file holds its own sequence number,
@@ -136,6 +136,7 @@ static int
 store_one(struct writer *w, int id, uint32_t seq)
 {
 	char tmp[600], fin[600], old[600];
+	size_t n = 0;
 	int fd, rc, had_tmp, had_fin, had_old;
 
 	(void)snprintf(tmp, sizeof tmp, "%s/w%d.tmp", g_dir, id);
@@ -144,7 +145,9 @@ store_one(struct writer *w, int id, uint32_t seq)
 	/* What was there before each op, so a failed op that changed it is
 	 * told from a leftover of an earlier failed attempt. */
 	had_tmp = exists(tmp);
-	fd = xtc_aio_open(tmp, XTC_FS_WRITE | XTC_FS_CREATE | XTC_FS_EXCL);
+	rc = xtc_aio_open_fd(tmp, XTC_FS_WRITE | XTC_FS_CREATE | XTC_FS_EXCL,
+	    &fd);
+	fd = rc == XTC_OK ? fd : rc;
 	fold((uint64_t)(fd < 0 ? fd : 0));
 	if (fd == XTC_E_SYS(EIO) && !had_tmp && exists(tmp))
 		noeffect("a failed create left the file", tmp);
@@ -158,8 +161,8 @@ store_one(struct writer *w, int id, uint32_t seq)
 	/* A kill between here and the close must not leak the fd: the
 	 * proc's recovery registry closes it on that unwind. */
 	(void)xtc_proc_recovery_track_fd(fd);
-	rc = xtc_aio_pwrite(fd, &seq, sizeof seq, 0) == (int)sizeof seq &&
-	    xtc_aio_fsync(fd) == 0 ? 0 : -1;
+	rc = xtc_aio_write(fd, &seq, sizeof seq, 0, &n) == XTC_OK &&
+	    n == sizeof seq && xtc_aio_fsync(fd) == 0 ? 0 : -1;
 	(void)xtc_proc_recovery_untrack_fd(fd);
 	(void)xtc_fs_close(fd);
 	if (rc != 0) {
@@ -357,13 +360,14 @@ gen_writer(void *arg)
 {
 	struct timespec pin[2] = { { 1000, 0 }, { 1000, 0 } };
 	uint32_t v;
+	size_t n = 0;
 	int i;
 
 	(void)arg;
 	for (i = 0; i < GEN_WRITES; i++) {
 		(void)xtc_proc_sleep(GEN_STEP);
 		v = (uint32_t)i;
-		(void)xtc_aio_pwrite(g_gen_fd, &v, sizeof v, 0);
+		(void)xtc_aio_write(g_gen_fd, &v, sizeof v, 0, &n);
 		(void)futimens(g_gen_fd, pin);
 	}
 	g_gen_done = 1;

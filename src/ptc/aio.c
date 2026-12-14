@@ -3,7 +3,7 @@
  * Use of this source code is governed by the ISC License.
  *
  * src/ptc/aio.c
- *	Async file I/O for fibers (xtc_aio_pread/pwrite/fsync).  See
+ *	Async file I/O for fibers (xtc_aio_read/write/fsync).  See
  *	src/inc/xtc_aio.h.
  *
  *	On a loop with the io_uring backend, the op is submitted natively
@@ -525,18 +525,48 @@ aio_do(int op, int fd, void *buf, uint32_t len, int64_t off)
 	return aio_result(a.res);
 }
 
-/* PUBLIC: int xtc_aio_pread __P((int, void *, uint32_t, int64_t)); */
-int
-xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off)
+/*
+ * The xtc_aio_read / _write result for an op's xtc_* result: XTC_OK with
+ * the byte count in *out_n, or the failure unchanged (*out_n untouched).
+ */
+static int
+aio_count(int rc, size_t *out_n)
 {
-	return aio_do(XTC_AIO_PREAD, fd, buf, len, off);
+	if (rc < 0)
+		return rc;
+	*out_n = (size_t)rc;
+	return XTC_OK;
 }
 
-/* PUBLIC: int xtc_aio_pwrite __P((int, const void *, uint32_t, int64_t)); */
-int
-xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off)
+/* One op moves at most XTC_AIO_MAX_LEN bytes, so its count fits the int
+ * every backend reports it in (io_uring's res is 32 bits); the rest is a
+ * short transfer, as Linux's read(2) makes it. */
+static uint32_t
+aio_len(size_t len)
 {
-	return aio_do(XTC_AIO_PWRITE, fd, (void *)(uintptr_t)buf, len, off);
+	return len > XTC_AIO_MAX_LEN ? (uint32_t)XTC_AIO_MAX_LEN
+	    : (uint32_t)len;
+}
+
+/* PUBLIC: int xtc_aio_read __P((int, void *, size_t, int64_t, size_t *)); */
+int
+xtc_aio_read(int fd, void *buf, size_t len, int64_t off, size_t *out_n)
+{
+	if (out_n == NULL)
+		return XTC_E_INVAL;
+	return aio_count(aio_do(XTC_AIO_PREAD, fd, buf, aio_len(len), off),
+	    out_n);
+}
+
+/* PUBLIC: int xtc_aio_write __P((int, const void *, size_t, int64_t, size_t *)); */
+int
+xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
+    size_t *out_n)
+{
+	if (out_n == NULL)
+		return XTC_E_INVAL;
+	return aio_count(aio_do(XTC_AIO_PWRITE, fd, (void *)(uintptr_t)buf,
+	    aio_len(len), off), out_n);
 }
 
 /* PUBLIC: int xtc_aio_fsync __P((int)); */
@@ -742,18 +772,26 @@ aio_do_v(int op, int fd, const struct iovec *iov, int iovcnt, int64_t off)
 	return aio_result(a.res);
 }
 
-/* PUBLIC: int xtc_aio_preadv __P((int, const struct iovec *, int, int64_t)); */
+/* PUBLIC: int xtc_aio_readv __P((int, const struct iovec *, int, int64_t, size_t *)); */
 int
-xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt, int64_t off)
+xtc_aio_readv(int fd, const struct iovec *iov, int iovcnt, int64_t off,
+    size_t *out_n)
 {
-	return aio_do_v(XTC_AIO_PREADV, fd, iov, iovcnt, off);
+	if (out_n == NULL)
+		return XTC_E_INVAL;
+	return aio_count(aio_do_v(XTC_AIO_PREADV, fd, iov, iovcnt, off),
+	    out_n);
 }
 
-/* PUBLIC: int xtc_aio_pwritev __P((int, const struct iovec *, int, int64_t)); */
+/* PUBLIC: int xtc_aio_writev __P((int, const struct iovec *, int, int64_t, size_t *)); */
 int
-xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off)
+xtc_aio_writev(int fd, const struct iovec *iov, int iovcnt, int64_t off,
+    size_t *out_n)
 {
-	return aio_do_v(XTC_AIO_PWRITEV, fd, iov, iovcnt, off);
+	if (out_n == NULL)
+		return XTC_E_INVAL;
+	return aio_count(aio_do_v(XTC_AIO_PWRITEV, fd, iov, iovcnt, off),
+	    out_n);
 }
 #endif /* !_WIN32 */
 
@@ -863,15 +901,17 @@ aio_ns_leave(int killed)
 		__xtc_proc_kill_poll();
 }
 
-/* PUBLIC: int xtc_aio_open __P((const char *, uint32_t)); */
+/* PUBLIC: int xtc_aio_open_fd __P((const char *, uint32_t, int *)); */
 int
-xtc_aio_open(const char *path, uint32_t flags)
+xtc_aio_open_fd(const char *path, uint32_t flags, int *out_fd)
 {
 	struct __xtc_fs_ns ns;
 	int rc, killed;
 
+	if (out_fd == NULL)
+		return XTC_E_INVAL;
 	if (path == NULL)
-		return XTC_E_SYS(EINVAL);
+		return XTC_E_SYS(EINVAL);   /* as xtc_aio_open always did */
 	memset(&ns, 0, sizeof ns);
 	ns.op = __XTC_FS_NS_OPEN;
 	ns.path = path;
@@ -897,7 +937,10 @@ xtc_aio_open(const char *path, uint32_t flags)
 		(void)xtc_fs_close(rc);
 #endif
 	aio_ns_leave(killed);
-	return aio_result(rc);
+	if (rc < 0)
+		return aio_result(rc);
+	*out_fd = rc;
+	return XTC_OK;
 }
 
 /* PUBLIC: int xtc_aio_stat __P((const char *, uint32_t, xtc_fs_stat_t *)); */
@@ -1000,7 +1043,7 @@ xtc_aio_dir_read(const char *path, char **out_names, int *out_n)
 	ns.path = path;
 	rc = aio_ns_enter(&ns);
 	/* The names are the caller's only if the call returns (as the fd
-	 * in xtc_aio_open). */
+	 * in xtc_aio_open_fd). */
 	killed = rc >= 0 && __xtc_mask_will_unwind();
 	if (killed && ns.names != NULL) {
 		__os_free(ns.names);

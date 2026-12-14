@@ -306,14 +306,17 @@ struct dio_aio_ctx {
 	int    fd;
 	size_t len;
 	void  *buf;
-	int    got;      /* xtc_aio_pread return */
+	int    got;      /* bytes xtc_aio_read moved, or its error */
 };
 
 static void
 dio_aio_proc(void *arg)
 {
 	struct dio_aio_ctx *c = arg;
-	c->got = xtc_aio_pread(c->fd, c->buf, (unsigned)c->len, 0);
+	size_t n = 0;
+	int rc = xtc_aio_read(c->fd, c->buf, c->len, 0, &n);
+
+	c->got = rc == XTC_OK ? (int)n : rc;
 }
 
 static MunitResult

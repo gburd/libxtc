@@ -487,6 +487,7 @@ reap_worker(void *arg)
 	struct reap_ctx *c = arg;
 	char buf[1024];
 	char path[] = "/tmp/xtc_tail_reapXXXXXX";
+	size_t n = 0;
 	int fd, i;
 
 	memset(buf, 'z', sizeof buf);
@@ -494,8 +495,8 @@ reap_worker(void *arg)
 	if (fd < 0) { c->rc = XTC_E_INTERNAL; return; }
 	(void)unlink(path);
 	for (i = 0; i < 3; i++) {
-		if (xtc_aio_pwrite(fd, buf, sizeof buf,
-		    (int64_t)i * (int64_t)sizeof buf) < 0) {
+		if (xtc_aio_write(fd, buf, sizeof buf,
+		    (int64_t)i * (int64_t)sizeof buf, &n) != XTC_OK) {
 			c->rc = XTC_E_INTERNAL; close(fd); return;
 		}
 		if (xtc_aio_fdatasync(fd) != XTC_OK) {

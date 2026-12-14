@@ -102,7 +102,7 @@ is only a cache, so the partition evicts it to disk before refusing.
 ### Reads do not stall the broker
 
 A FETCH below the in-RAM window seeks through the segment index straight
-to the record and reads with `xtc_aio_pread`, so the partition proc parks
+to the record and reads with `xtc_aio_read`, so the partition proc parks
 while the kernel works and the loop keeps serving other connections. A
 large fetch is built 1 MiB at a time: after each slice the partition
 re-queues the rest of the request to itself and yields, so produces to

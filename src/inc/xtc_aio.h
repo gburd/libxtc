@@ -18,12 +18,13 @@
  *	error).  The caller never branches on the platform.
  *
  *	Must be called from a fiber running on a loop; off a loop the op
- *	runs synchronously.  Returns the byte count transferred (>= 0) or,
- *	on failure, XTC_E_SYS(errno) -- the system-error band of
- *	xtc_base.h, so xtc_err_errno(rc) gives the errno and
- *	xtc_strerror(rc) its text; xtc_aio_fsync returns 0 or
- *	XTC_E_SYS(errno).  (Through 2.1 these
- *	returned a raw negative errno, which collides with the XTC_E_*
+ *	runs synchronously.  Each call returns XTC_OK or, on failure,
+ *	XTC_E_SYS(errno) -- the system-error band of xtc_base.h, so
+ *	xtc_err_errno(rc) gives the errno and xtc_strerror(rc) its text.
+ *	A byte count or a descriptor comes back through an out-parameter,
+ *	written only on XTC_OK (2.9; the 2.8 data calls and xtc_aio_open
+ *	returned it in the int, and are deprecated).  (Through 2.1 a
+ *	failure was a raw negative errno, which collides with the XTC_E_*
  *	codes: -EIO is XTC_E_AGAIN.)  See xtc_aio(3).
  */
 
@@ -31,6 +32,7 @@
 #define XTC_AIO_H
 
 #include "xtc_export.h"
+#include "xtc_base.h"    /* XTC_OK, XTC_E_SYS: what every call returns */
 #include "xtc_fs.h"      /* xtc_fs_stat_t, XTC_FS_* (the namespace ops) */
 
 #include <stdint.h>
@@ -43,21 +45,39 @@ extern "C" {
 #endif
 
 /*
- * PUBLIC: int xtc_aio_pread __P((int, void *, uint32_t, int64_t));
- * PUBLIC: int xtc_aio_pwrite __P((int, const void *, uint32_t, int64_t));
+ * PUBLIC: int xtc_aio_read __P((int, void *, size_t, int64_t, size_t *));
+ * PUBLIC: int xtc_aio_write __P((int, const void *, size_t, int64_t, size_t *));
  * PUBLIC: int xtc_aio_fsync __P((int));
  * PUBLIC: int xtc_aio_fdatasync __P((int));
+ *
+ * xtc_aio_read reads up to len bytes of fd at file offset off into buf;
+ * xtc_aio_write writes up to len bytes of buf to fd at off.  XTC_OK
+ * with the bytes moved in *out_n, which may be less than len, as with
+ * pread(2) and pwrite(2): a read at end of file is short, and 0 is end
+ * of file.  One call moves at most XTC_AIO_MAX_LEN bytes; a larger len
+ * is a short transfer, never a truncated length.  XTC_E_INVAL for a
+ * NULL out_n (rule E2) and XTC_E_SYS(EBADF) for a negative fd, before anything
+ * runs; otherwise the operation's own XTC_E_SYS(errno).  *out_n is
+ * written only on XTC_OK.  2.9: they replace xtc_aio_pread and
+ * xtc_aio_pwrite, which return the count in the int and take a
+ * uint32_t len.
+ *
+ * @context FIBER
  */
+XTC_API int xtc_aio_read(int fd, void *buf, size_t len, int64_t off,
+    size_t *out_n);
+XTC_API int xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
+    size_t *out_n);
 
-/* @context FIBER */
-XTC_API int xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off);
-/* @context FIBER */
-XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
+/* The most bytes one xtc_aio_read or xtc_aio_write moves: Linux's own
+ * limit for one read(2), 2 GiB less a page, and a multiple of every
+ * direct-I/O alignment. */
+#define XTC_AIO_MAX_LEN ((size_t)0x7ffff000)
 
 #if !defined(_WIN32)
 /*
- * PUBLIC: int xtc_aio_preadv __P((int, const struct iovec *, int, int64_t));
- * PUBLIC: int xtc_aio_pwritev __P((int, const struct iovec *, int, int64_t));
+ * PUBLIC: int xtc_aio_readv __P((int, const struct iovec *, int, int64_t, size_t *));
+ * PUBLIC: int xtc_aio_writev __P((int, const struct iovec *, int, int64_t, size_t *));
  *
  * Vectored (scatter/gather) variants: read into / write from the
  * iovcnt buffers described by iov, at file offset off, as one atomic
@@ -65,26 +85,30 @@ XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
  * They exist so code that already builds struct iovec arrays (a WAL
  * writer, PostgreSQL's smgr/md layer, any readv/writev consumer) can
  * move to libxtc without flattening or looping.  Same semantics as the
- * scalar calls: the fiber parks and the loop stays live; returns the
- * total byte count transferred (>= 0) or XTC_E_SYS(errno).
+ * scalar calls: the fiber parks and the loop stays live; XTC_OK with the
+ * total bytes moved in *out_n (possibly short), or XTC_E_SYS(errno).
  *
  * Where the host has io_uring the op is submitted natively
  * (IORING_OP_READV/WRITEV); elsewhere it transparently offloads to the
  * blocking pool (preadv/pwritev on a worker thread) -- identical
  * observable behavior, as with the scalar API.  iovcnt must be in
- * [1, IOV_MAX]; out of range returns XTC_E_SYS(EINVAL), so a caller
- * cannot force an unbounded submission.  Direct-I/O builds validate each
+ * [1, IOV_MAX]; out of range or a NULL iov returns XTC_E_SYS(EINVAL),
+ * as preadv/pwritev always did, so a caller cannot force an unbounded
+ * submission; a NULL out_n is XTC_E_INVAL.  Direct-I/O builds validate each
  * iovec base and the total length against the device alignment.
  *
  * POSIX only: Windows lacks preadv/pwritev and struct iovec; a
  * WSABUF/OVERLAPPED-scatter port is future work, so these are not
- * declared there.  The scalar xtc_aio_pread/pwrite remain available on
- * every platform.
+ * declared there.  The scalar xtc_aio_read/write remain available on
+ * every platform.  2.9: they replace xtc_aio_preadv and xtc_aio_pwritev,
+ * which return the count in the int.
  *
  * @context FIBER
  */
-XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt, int64_t off);
-XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off);
+XTC_API int xtc_aio_readv(int fd, const struct iovec *iov, int iovcnt,
+    int64_t off, size_t *out_n);
+XTC_API int xtc_aio_writev(int fd, const struct iovec *iov, int iovcnt,
+    int64_t off, size_t *out_n);
 #endif /* !_WIN32 */
 
 /* @context FIBER */
@@ -306,10 +330,13 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *
  * Results are those of the data ops: XTC_E_SYS(errno) on failure.
  *
- *   xtc_aio_open     opens path with XTC_FS_* flags (as xtc_fs_open,
- *                    close-on-exec included) and returns the fd (>= 0).
- *                    XTC_FS_NOFOLLOW on a symlink is XTC_E_SYS(ELOOP)
- *                    on every platform.
+ *   xtc_aio_open_fd  opens path with XTC_FS_* flags (as xtc_fs_open,
+ *                    close-on-exec included) and stores the fd in
+ *                    *out_fd; XTC_OK.  XTC_FS_NOFOLLOW on a symlink is
+ *                    XTC_E_SYS(ELOOP) on every platform; a NULL path is
+ *                    XTC_E_SYS(EINVAL), as xtc_aio_open, and a NULL
+ *                    out_fd XTC_E_INVAL.  2.9: it replaces
+ *                    xtc_aio_open, which returns the fd in the int.
  *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
  *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.
  *   xtc_aio_rename   atomically replaces to with from (as xtc_fs_rename); 0.
@@ -322,7 +349,8 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *
  * A kill (xtc_exit_pid) that arrives while one is in flight is held
  * until the op is over and delivered when the call returns, after the
- * call has closed the fd or freed the names it would have returned.
+ * call has closed the fd or freed the names it would have returned
+ * (*out_fd is then not written).
  * Inside an enclosing cancellation mask (xtc_mask_enter, xtc_uncancelable,
  * xtc_bracket's acquire) the kill waits for that mask instead, so the
  * call returns the fd or the names as usual and the enclosing region
@@ -330,7 +358,7 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *
  * @context FIBER
  */
-XTC_API int xtc_aio_open(const char *path, uint32_t flags);
+XTC_API int xtc_aio_open_fd(const char *path, uint32_t flags, int *out_fd);
 XTC_API int xtc_aio_stat(const char *path, uint32_t flags, xtc_fs_stat_t *out);
 XTC_API int xtc_aio_rename(const char *from, const char *to);
 XTC_API int xtc_aio_unlink(const char *path);
@@ -360,6 +388,29 @@ XTC_API int xtc_aio_sync_dir(const char *path);
  * stable API; it lives in "aio_int.h", not in this installed public
  * header.
  */
+
+/*
+ * Deprecated names (docs/deprecations.md): removed in 3.0.  Through 2.8
+ * the data calls returned the byte count in the int and took a uint32_t
+ * len, and xtc_aio_open returned the fd there; each is its 2.9
+ * replacement with the count or the fd put back in the int.
+ *
+ * @context FIBER
+ */
+XTC_DEPRECATED("use xtc_aio_read")
+XTC_API int xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off);
+XTC_DEPRECATED("use xtc_aio_write")
+XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
+#if !defined(_WIN32)
+XTC_DEPRECATED("use xtc_aio_readv")
+XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt,
+    int64_t off);
+XTC_DEPRECATED("use xtc_aio_writev")
+XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt,
+    int64_t off);
+#endif
+XTC_DEPRECATED("use xtc_aio_open_fd")
+XTC_API int xtc_aio_open(const char *path, uint32_t flags);
 
 #ifdef __cplusplus
 }

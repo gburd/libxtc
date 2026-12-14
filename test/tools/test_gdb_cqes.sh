@@ -81,6 +81,7 @@ static void
 worker(void *a)
 {
 	char buf[4096], path[512];
+	size_t n = 0;
 	int fd, i;
 	(void)a;
 	memset(buf, 'q', sizeof buf);
@@ -94,7 +95,7 @@ worker(void *a)
 	 * 0.14s on a tmpfs /tmp, before the stopper fired, so the gate
 	 * SKIPped ("never reached a stopped state") on every fast host. */
 	for (i = 0;; i = (i + 1) % 4000) {
-		(void)xtc_aio_pwrite(fd, buf, sizeof buf, (int64_t)i * 4096);
+		(void)xtc_aio_write(fd, buf, sizeof buf, (int64_t)i * 4096, &n);
 		(void)xtc_aio_fdatasync(fd);
 	}
 	close(fd);

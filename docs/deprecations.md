@@ -51,6 +51,11 @@ result keeps working until it moves to the new name.
 <!-- renames:begin -->
 | Old (deprecated in 2.2 unless noted) | New (2.2 unless noted) | Kind | Notes |
 |---|---|---|---|
+| `xtc_aio_open()` | `xtc_aio_open_fd()` | function | 2.9: the fd in a third argument: xtc_aio_open_fd(path, flags, &fd) returns XTC_OK (rule E1; the old name returned the fd) |
+| `xtc_aio_pread()` | `xtc_aio_read()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_read(fd, buf, len, off, &n) returns XTC_OK (rule E1; the old name returned the count) |
+| `xtc_aio_preadv()` | `xtc_aio_readv()` | function | 2.9: the count in a fifth argument: xtc_aio_readv(fd, iov, iovcnt, off, &n) returns XTC_OK |
+| `xtc_aio_pwrite()` | `xtc_aio_write()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_write(fd, buf, len, off, &n) returns XTC_OK |
+| `xtc_aio_pwritev()` | `xtc_aio_writev()` | function | 2.9: the count in a fifth argument: xtc_aio_writev(fd, iov, iovcnt, off, &n) returns XTC_OK |
 | `xtc_alloc_audit_enable()` | `xtc_runtime_set_alloc_audit()` | function |  |
 | `xtc_amutex_create_ex()` | `xtc_amutex_create_flags()` | function | arguments reordered: (flags, out) |
 | `XTC_APP_OPTS_DEFAULT` | `XTC_APP_OPTS_INIT` | macro |  |
@@ -211,3 +216,10 @@ names, and so do the calls whose purpose is to be a thread's body
     `xtc_lrlock_opts_t` with an `XTC_LRLOCK_OPTS_INIT` when the lock
     layer is unfrozen; the positional creates go.  In 2.x the lock
     layer is frozen, and a new name could only be the plain create.
+- `xtc_aio_pread`, `xtc_aio_pwrite`, `xtc_aio_preadv`, `xtc_aio_pwritev`
+  and `xtc_aio_open` go with the rest of the table, leaving
+  `xtc_aio_read`, `_write`, `_readv`, `_writev` and `_open_fd` as the
+  only forms, so no `xtc_aio` call returns a count or a descriptor in
+  its int.  `xtc_aio_req_t.len` becomes `size_t` (and the struct's
+  layout changes with it), so a batched request takes the length a
+  scalar call does.

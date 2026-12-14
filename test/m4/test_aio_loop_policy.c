@@ -92,7 +92,8 @@ pol_proc(void *arg)
 	struct pol_ctx *c = arg;
 	unsigned char *out = malloc(POL_LEN);
 	unsigned char *in = malloc(POL_LEN);
-	int i;
+	size_t n = 0;
+	int i, rc;
 
 	if (out == NULL || in == NULL) {
 		free(out);
@@ -101,11 +102,13 @@ pol_proc(void *arg)
 	}
 	for (i = 0; i < POL_LEN; i++)
 		out[i] = (unsigned char)(i * 11 + 5);
-	c->wrote = xtc_aio_pwrite(c->fd, out, POL_LEN, 0);
+	rc = xtc_aio_write(c->fd, out, POL_LEN, 0, &n);
+	c->wrote = rc == XTC_OK ? (int)n : rc;
 	(void)xtc_aio_fsync(c->fd);
 	memset(in, 0, POL_LEN);
 	c->sub_before = aio_submits(__xtc_current_loop->io);
-	c->read = xtc_aio_pread(c->fd, in, POL_LEN, 0);
+	rc = xtc_aio_read(c->fd, in, POL_LEN, 0, &n);
+	c->read = rc == XTC_OK ? (int)n : rc;
 	c->sub_after = aio_submits(__xtc_current_loop->io);
 	c->match = c->read == POL_LEN && memcmp(in, out, POL_LEN) == 0;
 	free(out);

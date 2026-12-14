@@ -692,7 +692,13 @@ link and one atomics layer, are that gate's own numbering, not these.)
    E1 [REVIEW] A function that can fail returns int: XTC_OK or a
       negative XTC_E_*.  Counts and results go through out-parameters
       written only on XTC_OK; a new name never returns a count, an fd or
-      a bool in the int.  OS errors become XTC_E_SYS(errno).
+      a bool in the int.  OS errors become XTC_E_SYS(errno).  The shipped
+      names that broke this get an out-parameter twin and are deprecated
+      (2.9: xtc_aio_read/_write/_readv/_writev for the p-named data
+      calls, xtc_aio_open_fd for xtc_aio_open, xtc_runtime_tuning_visit);
+      xtc_net and xtc_tls already comply.  The diagnostics (xtc_pg_count,
+      xtc_pg_wake, xtc_inspect_pars, xtc_tls_session_reused,
+      xtc_tls_wants_read/_write) keep their form (3.0 decision 4).
    E2 [REVIEW] One code per condition: INVAL a bad argument value only;
       STATE the wrong lifecycle state or calling context; NOTFOUND a
       name, pid or key that does not resolve; EXIST already present;

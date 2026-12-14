@@ -4,7 +4,7 @@
  *
  * test/sim/test_sim_aiov.c
  *	Deterministic Simulation Testing of the vectored (scatter/gather)
- *	async file I/O -- xtc_aio_preadv / xtc_aio_pwritev -- under the
+ *	async file I/O -- xtc_aio_readv / xtc_aio_writev -- under the
  *	seeded single-thread simulator with the sim I/O backend.
  *
  *	The sim I/O backend performs the real preadv/pwritev against a real
@@ -69,6 +69,7 @@ vec_worker(void *arg)
 	int64_t off = id * REGION;
 	unsigned char w[REGION], r[REGION];
 	struct iovec wv[3], rv[3];
+	size_t n = 0;
 	int wn, rn, i;
 
 	for (i = 0; i < REGION; i++)
@@ -78,7 +79,8 @@ vec_worker(void *arg)
 	wv[0].iov_base = w;             wv[0].iov_len = SEG0;
 	wv[1].iov_base = w + SEG0;      wv[1].iov_len = SEG1;
 	wv[2].iov_base = w + SEG0 + SEG1; wv[2].iov_len = SEG2;
-	wn = xtc_aio_pwritev(g_fd, wv, 3, off);
+	wn = xtc_aio_writev(g_fd, wv, 3, off, &n);
+	wn = wn == XTC_OK ? (int)n : wn;
 	fold(wn);
 	(void)xtc_aio_fdatasync(g_fd);
 
@@ -87,7 +89,8 @@ vec_worker(void *arg)
 	rv[0].iov_base = r;             rv[0].iov_len = 2048;
 	rv[1].iov_base = r + 2048;      rv[1].iov_len = 1024;
 	rv[2].iov_base = r + 3072;      rv[2].iov_len = REGION - 3072;
-	rn = xtc_aio_preadv(g_fd, rv, 3, off);
+	rn = xtc_aio_readv(g_fd, rv, 3, off, &n);
+	rn = rn == XTC_OK ? (int)n : rn;
 	fold(rn);
 
 	if (wn == REGION && rn == REGION && memcmp(w, r, REGION) == 0)

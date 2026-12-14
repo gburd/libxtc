@@ -62,12 +62,14 @@ io_worker(void *arg)
 	long id = (long)(intptr_t)arg;
 	int64_t off = id * REGION;
 	uint8_t buf[REGION];
+	size_t n = 0;
 	int w, r;
 
 	memset(buf, (int)(id & 0xff), sizeof buf);
 
 	/* Write our region (may be reported short under fault injection). */
-	w = xtc_aio_pwrite(g_fd, buf, REGION, off);
+	w = xtc_aio_write(g_fd, buf, REGION, off, &n);
+	w = w == XTC_OK ? (int)n : w;
 	fold(w);
 	if (w < 0 || (w >= 0 && w < REGION))
 		xtc_atomic_fetch_add_i32(&g_faults_seen, 1, xtc_mo_relaxed);
@@ -83,7 +85,8 @@ io_worker(void *arg)
 
 	/* Read it back (may be reported short). */
 	memset(buf, 0, sizeof buf);
-	r = xtc_aio_pread(g_fd, buf, REGION, off);
+	r = xtc_aio_read(g_fd, buf, REGION, off, &n);
+	r = r == XTC_OK ? (int)n : r;
 	fold(r);
 	if (r >= 0 && r < REGION)
 		xtc_atomic_fetch_add_i32(&g_faults_seen, 1, xtc_mo_relaxed);

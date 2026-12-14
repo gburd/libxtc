@@ -285,9 +285,14 @@ XTC_2.8 {
 XTC_2.9 {
 	global:
 		xtc_aio_fallocate;
+		xtc_aio_open_fd;
+		xtc_aio_read;
+		xtc_aio_readv;
 		xtc_aio_submitn;
 		xtc_aio_sync_dir;
 		xtc_aio_sync_range;
+		xtc_aio_write;
+		xtc_aio_writev;
 		xtc_batch_post;
 		xtc_batch_post_cancel;
 		xtc_batch_post_change;

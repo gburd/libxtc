@@ -1339,7 +1339,7 @@ xtc_sim_io_ns_crash(void)
  * is closed before the rename that publishes it, so it cannot say what a
  * crash leaves in a file found by name.  While the write-back model is
  * armed, this table also keeps each file's written and fsynced extents
- * and its current name (set by xtc_aio_open, moved by xtc_aio_rename,
+ * and its current name (set by xtc_aio_open_fd, moved by xtc_aio_rename,
  * cleared by xtc_aio_unlink), and xtc_sim_io_ns_crash truncates every
  * named file to what its last fsync covered, as ext4 or XFS can leave a
  * file renamed into place without a data fsync.
@@ -1358,7 +1358,7 @@ struct sim_file {
 	uint64_t gen;       /* change generation */
 	uint64_t written;   /* write-back armed: bytes written, high-water */
 	uint64_t durable;   /* ... of which an fsync covered */
-	char *path;         /* its name, if xtc_aio_open gave one */
+	char *path;         /* its name, if xtc_aio_open_fd gave one */
 };
 static struct sim_file g_file[XTC_SIM_FILE_MAX];
 static int g_file_n;
@@ -1432,7 +1432,7 @@ file_wb_on(void)
 /*
  * PUBLIC: void __xtc_sim_io_file_open __P((int, const char *, int, int));
  *
- * xtc_aio_open opened path as fd under the simulator: created says the
+ * xtc_aio_open_fd opened path as fd under the simulator: created says the
  * open made the file, trunc that it emptied it.
  */
 void
@@ -1603,7 +1603,7 @@ __xtc_sim_io_path_gen(const char *path)
  * frames after it that did reach the disk, or accept a hole of zeros.
  *
  * While armed (xtc_sim_io_sector_crash_enable, with the write-back model
- * on), every xtc_aio_pwrite / pwritev and xtc_fs_pwrite records each
+ * on), every xtc_aio_write / writev and xtc_fs_pwrite records each
  * 512-byte sector it touches (aligned to the file offset) that is not
  * already dirty, with its pre-write bytes (zeros past the end of the
  * file).  A sector written twice keeps its FIRST pre-image: the bytes
