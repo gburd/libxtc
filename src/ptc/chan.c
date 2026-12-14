@@ -209,7 +209,9 @@ struct xtc_chan_mpsc {
  * xtc_chan_mpsc_recv.  It sets the bit with a fetch_or before its
  * re-check, so a producer's head CAS (which keeps the bit) sees it and
  * wakes the consumer after its slot store, and the receive itself needs
- * no fence.  Every read of head as a count masks it off.
+ * no fence.  Every read of head as a count masks it off.  Note that a
+ * consumer killed while parked leaves the bit set; until its next
+ * parking receive clears it, every send takes wlock once to wake nobody.
  */
 #define MPSC_RWAIT   ((uint64_t)1 << 63)
 #define MPSC_HEAD(h) ((h) & ~MPSC_RWAIT)

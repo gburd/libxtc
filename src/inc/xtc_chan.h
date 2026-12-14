@@ -18,10 +18,11 @@
  *	behaviour is documented per type and tracked via xtc_res so
  *	callers cannot exhaust memory.
  *
- *	Every send and receive is non-blocking: it returns XTC_E_AGAIN
- *	when the channel is full or empty.  A task that wants to wait
- *	registers a waker (the _set_waker calls) and parks until it
- *	fires, then tries again.  Every side that can find the channel
+ *	The try_ calls (and the sends of oneshot, watch, broadcast and
+ *	demand, and the receives of watch and broadcast) never wait: they
+ *	return XTC_E_AGAIN when the channel is full or empty.  A task that
+ *	wants to wait registers a waker (the _set_waker calls) and parks
+ *	until it fires, then tries again.  Every side that can find the channel
  *	full or empty has one (2.9: the mpsc and mpmc send sides, the
  *	mpmc receive side and a broadcast subscriber): it fires on every
  *	change the waiter could be waiting for (an item for a receiver,
