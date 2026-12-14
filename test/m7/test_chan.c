@@ -392,6 +392,171 @@ test_demand_waker_wake_now(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+
+/* ----- wakers (2.9): every change a waiter could wait for fires --- */
+
+/*
+ * A counter task parks forever and counts its runs; a driver task on
+ * the same loop acts on a channel one step per run and checks the
+ * count.  A wake enqueues the counter ahead of the driver's RESCHED, so
+ * at step k+1 the counter has run once for each wake step k gave it.
+ */
+struct wk_counter {
+	xtc_waker_t w;
+	int runs;
+	int stop;
+};
+
+struct wk_drv {
+	struct wk_counter *k;
+	int step;
+	int (*script)(struct wk_drv *, int);   /* 1 while more steps */
+	void *chan;
+};
+
+static int
+wk_counter_step(xtc_task_t *self, void *u)
+{
+	struct wk_counter *k = u;
+	if (k->runs++ == 0)
+		munit_assert_int(xtc_task_waker(self, &k->w), ==, XTC_OK);
+	return k->stop ? XTC_TASK_DONE : XTC_TASK_PENDING;
+}
+
+static int
+wk_drv_step(xtc_task_t *self, void *u)
+{
+	struct wk_drv *d = u;
+	(void)self;
+	if (d->script(d, d->step++))
+		return XTC_TASK_RESCHED;
+	d->k->stop = 1;
+	(void)xtc_waker_wake(&d->k->w);
+	return XTC_TASK_DONE;
+}
+
+static void
+wk_run(int (*script)(struct wk_drv *, int), void *chan)
+{
+	xtc_loop_t *loop = NULL;
+	struct wk_counter k;
+	struct wk_drv d;
+
+	memset(&k, 0, sizeof k);
+	memset(&d, 0, sizeof d);
+	d.k = &k;
+	d.script = script;
+	d.chan = chan;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_task_spawn(loop, wk_counter_step, &k, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_task_spawn(loop, wk_drv_step, &d, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+}
+
+/* The mpsc send waker: a receive makes room, shutdown closes. */
+static int
+mpsc_send_waker_script(struct wk_drv *d, int step)
+{
+	xtc_chan_mpsc_t *c = d->chan;
+	static int a = 1, b = 2;
+	void *v;
+
+	switch (step) {
+	case 0:
+		munit_assert_int(xtc_chan_mpsc_try_send(c, &a), ==, XTC_OK);
+		munit_assert_int(xtc_chan_mpsc_try_send(c, &b), ==, XTC_OK);
+		munit_assert_int(xtc_chan_mpsc_try_send(c, &a), ==,
+		    XTC_E_AGAIN);
+		/* The consumer has not seen a sender wait yet: fires now. */
+		munit_assert_int(xtc_chan_mpsc_set_send_waker(c, &d->k->w), ==,
+		    XTC_OK);
+		return 1;
+	case 1:
+		munit_assert_int(d->k->runs, ==, 2);
+		munit_assert_int(xtc_chan_mpsc_try_recv(c, &v), ==, XTC_OK);
+		return 1;
+	case 2:
+		munit_assert_int(d->k->runs, ==, 3);   /* the receive's room */
+		munit_assert_int(xtc_chan_mpsc_try_send(c, &a), ==, XTC_OK);
+		/* Full, and the consumer answered: no wake until a change. */
+		munit_assert_int(xtc_chan_mpsc_set_send_waker(c, &d->k->w), ==,
+		    XTC_OK);
+		return 1;
+	case 3:
+		munit_assert_int(d->k->runs, ==, 3);
+		munit_assert_int(xtc_chan_mpsc_shutdown(c), ==, XTC_OK);
+		return 1;
+	default:
+		munit_assert_int(d->k->runs, ==, 4);   /* the close */
+		return 0;
+	}
+}
+
+static MunitResult
+test_mpsc_send_waker(const MunitParameter p[], void *d)
+{
+	xtc_chan_mpsc_t *c;
+	xtc_waker_t inert = { NULL, NULL };
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_chan_mpsc_create(NULL, 2, &c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpsc_set_send_waker(NULL, &inert), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_chan_mpsc_set_send_waker(c, NULL), ==,
+	    XTC_E_INVAL);
+	wk_run(mpsc_send_waker_script, c);
+	xtc_chan_mpsc_destroy(c);
+	return MUNIT_OK;
+}
+
+/* The demand producer waker also fires when a receive makes room in a
+ * full buffer that still has demand, and on shutdown. */
+static int
+demand_room_script(struct wk_drv *d, int step)
+{
+	xtc_chan_demand_t *c = d->chan;
+	static int a = 1;
+	void *v;
+
+	switch (step) {
+	case 0:
+		munit_assert_int(xtc_chan_demand_ask(c, 3), ==, XTC_OK);
+		munit_assert_int(xtc_chan_demand_send(c, &a), ==, XTC_OK);
+		munit_assert_int(xtc_chan_demand_send(c, &a), ==, XTC_OK);
+		munit_assert_int(xtc_chan_demand_send(c, &a), ==, XTC_E_AGAIN);
+		/* Demand left, buffer full: nothing to do yet. */
+		munit_assert_int(xtc_chan_demand_set_producer_waker(c,
+		    &d->k->w), ==, XTC_OK);
+		return 1;
+	case 1:
+		munit_assert_int(d->k->runs, ==, 1);
+		munit_assert_int(xtc_chan_demand_try_recv(c, &v), ==, XTC_OK);
+		return 1;
+	case 2:
+		munit_assert_int(d->k->runs, ==, 2);   /* room, demand left */
+		munit_assert_int(xtc_chan_demand_shutdown(c), ==, XTC_OK);
+		return 1;
+	default:
+		munit_assert_int(d->k->runs, ==, 3);   /* the close */
+		return 0;
+	}
+}
+
+static MunitResult
+test_demand_room_waker(const MunitParameter p[], void *d)
+{
+	xtc_chan_demand_t *c;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_chan_demand_create(NULL, 2, &c), ==, XTC_OK);
+	wk_run(demand_room_script, c);
+	xtc_chan_demand_destroy(c);
+	return MUNIT_OK;
+}
+
 /* ----- mpsc under involuntary preemption -------------------------- */
 
 /* A producer fiber preempted (Phase 2, signal-context) between the
@@ -553,6 +718,8 @@ static MunitTest tests[] = {
 	{ "/demand_backpressure", test_demand_backpressure, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/demand_wakers",       test_demand_wakers,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/demand_waker_wake_now", test_demand_waker_wake_now, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mpsc_send_waker",     test_mpsc_send_waker,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/demand_room_waker",   test_demand_room_waker, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m7/chan", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

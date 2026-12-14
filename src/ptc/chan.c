@@ -113,6 +113,13 @@ struct xtc_chan_mpsc {
 	int closed;
 	xtc_waker_t       waker;
 	int has_waker;
+
+	/* Room for a sender: the send waker, fired by every receive and by
+	 * shutdown.  sw is the handshake that keeps the receive fence-free
+	 * until a sender first waits (see mpsc_room). */
+	xtc_waker_t       swaker;
+	int has_swaker;
+	int sw;          /* 0 no sender waits, 1 asked, 2 seen by the consumer */
 };
 
 /* Verify head/tail are cache-line separated. */
@@ -167,8 +174,33 @@ xtc_chan_mpsc_create(xtc_res_t *res, size_t capacity, xtc_chan_mpsc_t **out)
 	xtc_atomic_store_u64(&c->tail, 0, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&c->closed, 0, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&c->has_waker, 0, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&c->has_swaker, 0, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&c->sw, 0, xtc_mo_relaxed);
 	*out = c;
 	return XTC_OK;
+}
+
+/*
+ * A receive made room: tell a waiting sender.  Called by the consumer
+ * after its tail store once it has seen sw nonzero, so a channel no
+ * sender ever waited on pays one relaxed load per receive and no fence.
+ * The fence orders the tail store before the reads of the waiter state,
+ * against the sender's registration (an RMW of sw, then a read of tail):
+ * one of the two sees the other.  A receive that read sw as 0 just
+ * before a sender asked can still miss it; the sender covers that one
+ * receive itself (xtc_chan_mpsc_set_send_waker fires at once until the
+ * consumer has answered with sw == 2).
+ */
+static void
+mpsc_room(xtc_chan_mpsc_t *c)
+{
+	int asked = 1;
+
+	(void)xtc_atomic_cas_i32(&c->sw, &asked, 2, xtc_mo_relaxed,
+	    xtc_mo_relaxed);
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	if (xtc_atomic_load_i32(&c->has_swaker, xtc_mo_acquire))
+		(void)xtc_waker_wake(&c->swaker);
 }
 
 void
@@ -262,6 +294,8 @@ xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out)
 	if (c->res != NULL)
 		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, 1);
 	*out = v;
+	if (XTC_UNLIKELY(xtc_atomic_load_i32(&c->sw, xtc_mo_relaxed) != 0))
+		mpsc_room(c);
 	return XTC_OK;
 }
 
@@ -278,12 +312,38 @@ xtc_chan_mpsc_set_waker(xtc_chan_mpsc_t *c, const xtc_waker_t *w)
 }
 
 int
+xtc_chan_mpsc_set_send_waker(xtc_chan_mpsc_t *c, const xtc_waker_t *w)
+{
+	int none = 0;
+
+	if (c == NULL || w == NULL) return XTC_E_INVAL;
+	c->swaker = *w;
+	xtc_atomic_store_i32(&c->has_swaker, 1, xtc_mo_release);
+	(void)xtc_atomic_cas_i32(&c->sw, &none, 1, xtc_mo_seq_cst,
+	    xtc_mo_seq_cst);
+	/* Pairs with mpsc_room's fence: the waker is visible to a receive
+	 * that read sw as 2, or this caller sees that receive's tail. */
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	/* Fire now if there is room or the channel is closed, and also while
+	 * the consumer has not yet answered the handshake: its receive in
+	 * flight may have read sw as 0 (mpsc_room), and the extra wake only
+	 * makes the sender try once more. */
+	if (xtc_atomic_load_i32(&c->sw, xtc_mo_seq_cst) != 2 ||
+	    xtc_atomic_load_i32(&c->closed, xtc_mo_seq_cst) ||
+	    xtc_chan_mpsc_len(c) < c->cap)
+		(void)xtc_waker_wake(&c->swaker);
+	return XTC_OK;
+}
+
+int
 xtc_chan_mpsc_shutdown(xtc_chan_mpsc_t *c)
 {
 	if (c == NULL) return XTC_E_INVAL;
-	xtc_atomic_store_i32(&c->closed, 1, xtc_mo_release);
+	xtc_atomic_store_i32(&c->closed, 1, xtc_mo_seq_cst);
 	if (xtc_atomic_load_i32(&c->has_waker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->waker);
+	if (xtc_atomic_load_i32(&c->has_swaker, xtc_mo_acquire))
+		(void)xtc_waker_wake(&c->swaker);
 	return XTC_OK;
 }
 
@@ -366,6 +426,10 @@ struct xtc_chan_mpmc {
 	size_t           n;
 	int              closed;
 	pthread_mutex_t  lock;
+	xtc_waker_t      rwaker;     /* an item or close, for a receiver */
+	xtc_waker_t      swaker;     /* room or close, for a sender */
+	int              has_rwaker;
+	int              has_swaker;
 };
 
 int
@@ -434,6 +498,8 @@ xtc_chan_mpmc_try_send(xtc_chan_mpmc_t *c, void *msg)
 		c->slots[c->head] = msg;
 		c->head = (c->head + 1) % c->cap;
 		c->n++;
+		if (c->has_rwaker)
+			(void)xtc_waker_wake(&c->rwaker);
 	}
 	(void)__xtc_mtx_unlock(&c->lock);
 	if (rc != XTC_OK && c->res != NULL)
@@ -452,6 +518,8 @@ xtc_chan_mpmc_try_recv(xtc_chan_mpmc_t *c, void **out)
 		c->tail = (c->tail + 1) % c->cap;
 		c->n--;
 		rc = XTC_OK;
+		if (c->has_swaker)
+			(void)xtc_waker_wake(&c->swaker);
 #if XTC_DST_BUG(XTC_DST_BUG_CHANDROP)
 		/* planted bug (CHANDROP): on the Nth successful recv, consume
 		 * the slot (tail already advanced) but report EMPTY -- the
@@ -481,6 +549,42 @@ xtc_chan_mpmc_shutdown(xtc_chan_mpmc_t *c)
 	if (c == NULL) return XTC_E_INVAL;
 	(void)__xtc_mtx_lock(&c->lock);
 	c->closed = 1;
+	if (c->has_rwaker)
+		(void)xtc_waker_wake(&c->rwaker);
+	if (c->has_swaker)
+		(void)xtc_waker_wake(&c->swaker);
+	(void)__xtc_mtx_unlock(&c->lock);
+	return XTC_OK;
+}
+
+/*
+ * The mpmc wakers.  Each is one slot, kept until replaced, fired under
+ * the lock on every change its holder could wait for, and at once when
+ * that already holds.  The wake only posts to the waker's loop, so it
+ * takes no other lock.
+ */
+int
+xtc_chan_mpmc_set_recv_waker(xtc_chan_mpmc_t *c, const xtc_waker_t *w)
+{
+	if (c == NULL || w == NULL) return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&c->lock);
+	c->rwaker = *w;
+	c->has_rwaker = 1;
+	if (c->n > 0 || c->closed)
+		(void)xtc_waker_wake(&c->rwaker);
+	(void)__xtc_mtx_unlock(&c->lock);
+	return XTC_OK;
+}
+
+int
+xtc_chan_mpmc_set_send_waker(xtc_chan_mpmc_t *c, const xtc_waker_t *w)
+{
+	if (c == NULL || w == NULL) return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&c->lock);
+	c->swaker = *w;
+	c->has_swaker = 1;
+	if (c->n < c->cap || c->closed)
+		(void)xtc_waker_wake(&c->swaker);
 	(void)__xtc_mtx_unlock(&c->lock);
 	return XTC_OK;
 }
@@ -502,6 +606,8 @@ struct xtc_chan_broadcast_recv {
 	struct xtc_chan_broadcast *chan;
 	uint64_t                   cursor;     /* next sequence to read */
 	struct xtc_chan_broadcast_recv *next;   /* in chan->recvs */
+	xtc_waker_t                waker;      /* fired by every send */
+	int                        has_waker;
 };
 
 struct xtc_chan_broadcast {
@@ -512,6 +618,7 @@ struct xtc_chan_broadcast {
 	uint64_t pos;               /* monotonic publish counter */
 	pthread_mutex_t   lock;
 	struct xtc_chan_broadcast_recv *recvs;
+	int               n_wakers;   /* subscribers with a waker */
 };
 
 int
@@ -568,6 +675,12 @@ xtc_chan_broadcast_send(xtc_chan_broadcast_t *c, void *msg)
 	c->slots[seq % c->cap] = msg;
 	c->seqs[seq % c->cap]  = seq + 1;     /* +1 so 0 = unset */
 	xtc_atomic_store_u64(&c->pos, seq + 1, xtc_mo_release);
+	if (c->n_wakers > 0) {
+		struct xtc_chan_broadcast_recv *r;
+		for (r = c->recvs; r != NULL; r = r->next)
+			if (r->has_waker)
+				(void)xtc_waker_wake(&r->waker);
+	}
 	(void)__xtc_mtx_unlock(&c->lock);
 	return XTC_OK;
 }
@@ -602,8 +715,29 @@ xtc_chan_broadcast_unsubscribe(xtc_chan_broadcast_recv_t *r)
 	for (pp = &c->recvs; *pp != NULL; pp = &(*pp)->next) {
 		if (*pp == r) { *pp = r->next; break; }
 	}
+	if (r->has_waker)
+		c->n_wakers--;
 	(void)__xtc_mtx_unlock(&c->lock);
 	__os_free(r);
+}
+
+int
+xtc_chan_broadcast_recv_set_waker(xtc_chan_broadcast_recv_t *r,
+    const xtc_waker_t *w)
+{
+	xtc_chan_broadcast_t *c;
+
+	if (r == NULL || w == NULL) return XTC_E_INVAL;
+	c = r->chan;
+	(void)__xtc_mtx_lock(&c->lock);
+	r->waker = *w;
+	if (!r->has_waker)
+		c->n_wakers++;
+	r->has_waker = 1;
+	if (r->cursor < xtc_atomic_load_u64(&c->pos, xtc_mo_relaxed))
+		(void)xtc_waker_wake(&r->waker);
+	(void)__xtc_mtx_unlock(&c->lock);
+	return XTC_OK;
 }
 
 int
@@ -759,6 +893,11 @@ xtc_chan_demand_try_recv(xtc_chan_demand_t *c, void **out)
 	c->n--;
 	if (c->res != NULL)
 		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, 1);
+	/* A full buffer refuses a send even with demand left: the room this
+	 * receive made is what that producer waits for. */
+	if (c->n == c->cap - 1 && c->demand > 0 &&
+	    xtc_atomic_load_i32(&c->has_prod_waker, xtc_mo_relaxed))
+		(void)xtc_waker_wake(&c->prod_waker);
 out:
 	(void)__xtc_mtx_unlock(&c->lock);
 	return rc;
@@ -794,7 +933,8 @@ xtc_chan_demand_set_producer_waker(xtc_chan_demand_t *c, const xtc_waker_t *w)
 	(void)__xtc_mtx_lock(&c->lock);
 	c->prod_waker = *w;
 	xtc_atomic_store_i32(&c->has_prod_waker, 1, xtc_mo_release);
-	if (c->demand > 0) wake_now = 1;   /* demand already waiting */
+	/* A send would succeed now, or must learn of the close. */
+	if ((c->demand > 0 && c->n < c->cap) || c->closed) wake_now = 1;
 	(void)__xtc_mtx_unlock(&c->lock);
 	if (wake_now)
 		(void)xtc_waker_wake(&c->prod_waker);
@@ -825,8 +965,10 @@ xtc_chan_demand_shutdown(xtc_chan_demand_t *c)
 	c->closed = 1;
 	fire = 1;
 	(void)__xtc_mtx_unlock(&c->lock);
-	/* Wake a parked consumer so it observes close and drains/exits. */
+	/* Wake both sides so each observes the close. */
 	if (fire && xtc_atomic_load_i32(&c->has_cons_waker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->cons_waker);
+	if (fire && xtc_atomic_load_i32(&c->has_prod_waker, xtc_mo_acquire))
+		(void)xtc_waker_wake(&c->prod_waker);
 	return XTC_OK;
 }

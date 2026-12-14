@@ -16,6 +16,7 @@
 .Nm xtc_chan_mpsc_try_send ,
 .Nm xtc_chan_mpsc_try_recv ,
 .Nm xtc_chan_mpsc_set_waker ,
+.Nm xtc_chan_mpsc_set_send_waker ,
 .Nm xtc_chan_mpsc_shutdown ,
 .Nm xtc_chan_mpsc_len ,
 .Nm xtc_chan_mpmc ,
@@ -25,6 +26,8 @@
 .Nm xtc_chan_mpmc_try_recv ,
 .Nm xtc_chan_mpmc_shutdown ,
 .Nm xtc_chan_mpmc_len ,
+.Nm xtc_chan_mpmc_set_recv_waker ,
+.Nm xtc_chan_mpmc_set_send_waker ,
 .Nm xtc_chan_watch ,
 .Nm xtc_chan_watch_create ,
 .Nm xtc_chan_watch_destroy ,
@@ -37,6 +40,7 @@
 .Nm xtc_chan_broadcast_subscribe ,
 .Nm xtc_chan_broadcast_unsubscribe ,
 .Nm xtc_chan_broadcast_recv ,
+.Nm xtc_chan_broadcast_recv_set_waker ,
 .Nm xtc_chan_demand_create ,
 .Nm xtc_chan_demand_destroy ,
 .Nm xtc_chan_demand_ask ,
@@ -75,6 +79,8 @@
 .Ft int
 .Fn xtc_chan_mpsc_set_waker "xtc_chan_mpsc_t *c" "const xtc_waker_t *w"
 .Ft int
+.Fn xtc_chan_mpsc_set_send_waker "xtc_chan_mpsc_t *c" "const xtc_waker_t *w"
+.Ft int
 .Fn xtc_chan_mpsc_shutdown "xtc_chan_mpsc_t *c"
 .Ft size_t
 .Fn xtc_chan_mpsc_len "const xtc_chan_mpsc_t *c"
@@ -90,6 +96,10 @@
 .Fn xtc_chan_mpmc_shutdown "xtc_chan_mpmc_t *c"
 .Ft size_t
 .Fn xtc_chan_mpmc_len "const xtc_chan_mpmc_t *c"
+.Ft int
+.Fn xtc_chan_mpmc_set_recv_waker "xtc_chan_mpmc_t *c" "const xtc_waker_t *w"
+.Ft int
+.Fn xtc_chan_mpmc_set_send_waker "xtc_chan_mpmc_t *c" "const xtc_waker_t *w"
 .Ft int
 .Fn xtc_chan_watch_create "xtc_res_t *res" "xtc_chan_watch_t **out"
 .Ft void
@@ -110,6 +120,8 @@
 .Fn xtc_chan_broadcast_unsubscribe "xtc_chan_broadcast_recv_t *r"
 .Ft int
 .Fn xtc_chan_broadcast_recv "xtc_chan_broadcast_recv_t *r" "void **out" "int *lagged"
+.Ft int
+.Fn xtc_chan_broadcast_recv_set_waker "xtc_chan_broadcast_recv_t *r" "const xtc_waker_t *w"
 .Ft int
 .Fn xtc_chan_demand_create "xtc_res_t *res" "size_t capacity" "xtc_chan_demand_t **out"
 .Ft void
@@ -163,7 +175,10 @@ and
 .Fn xtc_chan_mpsc_try_recv
 move messages without parking;
 .Fn xtc_chan_mpsc_set_waker
-arms an async waker;
+arms the consumer's waker, fired by every send and by shutdown;
+.Fn xtc_chan_mpsc_set_send_waker
+arms a sender's waker, fired by every receive and by shutdown (the
+receive pays one full fence from the first such registration on);
 .Fn xtc_chan_mpsc_shutdown
 marks the channel closed; and
 .Fn xtc_chan_mpsc_len
@@ -190,6 +205,10 @@ serialising both sides via per-slot sequence numbers
 and
 .Fn xtc_chan_mpmc_destroy
 mirror the MPSC entry points.
+.Fn xtc_chan_mpmc_set_recv_waker
+arms a receiver's waker, fired by every send and by shutdown, and
+.Fn xtc_chan_mpmc_set_send_waker
+a sender's, fired by every receive and by shutdown.
 .It watch
 Single-producer, multi-consumer of latest-value-only state.
 Useful for config that may change while readers want the current
@@ -219,7 +238,9 @@ add and remove a consumer cursor; and
 .Fn xtc_chan_broadcast_recv
 reads the next message for a subscriber, reporting a
 .Va lagged
-count of messages skipped when it fell behind.
+count of messages skipped when it fell behind; and
+.Fn xtc_chan_broadcast_recv_set_waker
+arms a subscriber's waker, fired by every send.
 .It demand
 Pull-based, the reactive-streams / GenStage backpressure primitive.  The
 consumer explicitly ASKS for
@@ -245,7 +266,8 @@ and
 .Fn xtc_chan_demand_len
 report the un-consumed demand and the buffered item count.
 .Fn xtc_chan_demand_set_producer_waker
-fires when the consumer grants demand;
+fires when the consumer grants demand, when a receive makes room in a
+full buffer that still has demand, and on shutdown;
 .Fn xtc_chan_demand_set_consumer_waker
 fires when the producer sends an item;
 .Fn xtc_chan_demand_shutdown
@@ -265,6 +287,17 @@ returns
 .Dv XTC_OK ,
 the sender must not free or further mutate the buffer.  The
 receiver is responsible for freeing.
+.Pp
+.Sy Wakers .
+Every side that can find a channel full or empty has a waker: an
+.Vt xtc_waker_t ,
+from
+.Xr xtc_task_waker 3 ,
+that the channel fires on every change the holder could be waiting
+for (an item for a receiver, room or demand for a sender, the close for
+both), and at once when that already holds.  A waker is one slot:
+registering one replaces the previous one, and it stays registered
+until replaced.  A wake is a hint; the woken task tries again.
 .Sh INTEGRATION WITH xtc_proc
 For BEAM-style mailboxes use
 .Xr xtc_proc 3
@@ -325,6 +358,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_chan_broadcast_create ,
 .Fn xtc_chan_broadcast_destroy ,
 .Fn xtc_chan_broadcast_recv ,
+.Fn xtc_chan_broadcast_recv_set_waker ,
 .Fn xtc_chan_broadcast_send ,
 .Fn xtc_chan_broadcast_subscribe ,
 .Fn xtc_chan_broadcast_unsubscribe ,
@@ -343,6 +377,8 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_chan_mpmc_create ,
 .Fn xtc_chan_mpmc_destroy ,
 .Fn xtc_chan_mpmc_len ,
+.Fn xtc_chan_mpmc_set_recv_waker ,
+.Fn xtc_chan_mpmc_set_send_waker ,
 .Fn xtc_chan_mpmc_shutdown ,
 .Fn xtc_chan_mpmc_try_recv ,
 .Fn xtc_chan_mpmc_try_send ,
@@ -350,6 +386,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_chan_mpsc_create ,
 .Fn xtc_chan_mpsc_destroy ,
 .Fn xtc_chan_mpsc_len ,
+.Fn xtc_chan_mpsc_set_send_waker ,
 .Fn xtc_chan_mpsc_set_waker ,
 .Fn xtc_chan_mpsc_shutdown ,
 .Fn xtc_chan_mpsc_try_recv ,
@@ -371,3 +408,10 @@ any thread, on or off a loop; does not wait long.
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_chan_mpsc_set_send_waker ,
+.Fn xtc_chan_mpmc_set_recv_waker ,
+.Fn xtc_chan_mpmc_set_send_waker ,
+and
+.Fn xtc_chan_broadcast_recv_set_waker
+appeared in 2.9, when the demand producer waker also began to fire on
+room and on shutdown.

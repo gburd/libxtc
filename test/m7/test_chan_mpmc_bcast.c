@@ -8,10 +8,12 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_chan.h"
+#include "xtc_loop.h"
 
 /* mpmc: P producers + C consumers; every message delivered exactly once. */
 #define MPMC_PRODS 4
@@ -147,10 +149,210 @@ test_broadcast_lag(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+
+/* ----- wakers (2.9), the harness of test_chan.c's waker tests ----- */
+
+/*
+ * A counter task parks forever and counts its runs; a driver task on
+ * the same loop acts on a channel one step per run and checks the
+ * count.  A wake enqueues the counter ahead of the driver's RESCHED, so
+ * at step k+1 the counter has run once for each wake step k gave it.
+ */
+struct wk_counter {
+	xtc_waker_t w;
+	int runs;
+	int stop;
+};
+
+struct wk_drv {
+	struct wk_counter *k;
+	int step;
+	int (*script)(struct wk_drv *, int);   /* 1 while more steps */
+	void *chan;
+};
+
+static int
+wk_counter_step(xtc_task_t *self, void *u)
+{
+	struct wk_counter *k = u;
+	if (k->runs++ == 0)
+		munit_assert_int(xtc_task_waker(self, &k->w), ==, XTC_OK);
+	return k->stop ? XTC_TASK_DONE : XTC_TASK_PENDING;
+}
+
+static int
+wk_drv_step(xtc_task_t *self, void *u)
+{
+	struct wk_drv *d = u;
+	(void)self;
+	if (d->script(d, d->step++))
+		return XTC_TASK_RESCHED;
+	d->k->stop = 1;
+	(void)xtc_waker_wake(&d->k->w);
+	return XTC_TASK_DONE;
+}
+
+static void
+wk_run(int (*script)(struct wk_drv *, int), void *chan)
+{
+	xtc_loop_t *loop = NULL;
+	struct wk_counter k;
+	struct wk_drv d;
+
+	memset(&k, 0, sizeof k);
+	memset(&d, 0, sizeof d);
+	d.k = &k;
+	d.script = script;
+	d.chan = chan;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_task_spawn(loop, wk_counter_step, &k, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_task_spawn(loop, wk_drv_step, &d, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+}
+
+/* The mpmc wakers: a send fires the receive waker, a receive the send
+ * waker, shutdown both; each fires at once when its condition holds. */
+static int
+mpmc_waker_script(struct wk_drv *d, int step)
+{
+	xtc_chan_mpmc_t *c = d->chan;
+	static int a = 1;
+	void *v;
+
+	switch (step) {
+	case 0:
+		/* Empty: no receive wake until a send. */
+		munit_assert_int(xtc_chan_mpmc_set_recv_waker(c, &d->k->w), ==,
+		    XTC_OK);
+		return 1;
+	case 1:
+		munit_assert_int(d->k->runs, ==, 1);
+		munit_assert_int(xtc_chan_mpmc_try_send(c, &a), ==, XTC_OK);
+		return 1;
+	case 2:
+		munit_assert_int(d->k->runs, ==, 2);
+		munit_assert_int(xtc_chan_mpmc_try_send(c, &a), ==, XTC_OK);
+		/* Full: the send waker waits for a receive. */
+		munit_assert_int(xtc_chan_mpmc_set_send_waker(c, &d->k->w), ==,
+		    XTC_OK);
+		return 1;
+	case 3:
+		/* The second send woke the receive waker once more. */
+		munit_assert_int(d->k->runs, ==, 3);
+		munit_assert_int(xtc_chan_mpmc_try_recv(c, &v), ==, XTC_OK);
+		return 1;
+	case 4:
+		munit_assert_int(d->k->runs, ==, 4);   /* room */
+		/* An item is there: the receive waker fires at once. */
+		munit_assert_int(xtc_chan_mpmc_set_recv_waker(c, &d->k->w), ==,
+		    XTC_OK);
+		return 1;
+	case 5:
+		munit_assert_int(d->k->runs, ==, 5);
+		munit_assert_int(xtc_chan_mpmc_shutdown(c), ==, XTC_OK);
+		return 1;
+	default:
+		munit_assert_int(d->k->runs, ==, 6);   /* the close */
+		return 0;
+	}
+}
+
+static MunitResult
+test_mpmc_wakers(const MunitParameter p[], void *d)
+{
+	xtc_chan_mpmc_t *c;
+	xtc_waker_t inert = { NULL, NULL };
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_chan_mpmc_create(NULL, 2, &c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpmc_set_recv_waker(NULL, &inert), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_chan_mpmc_set_send_waker(c, NULL), ==,
+	    XTC_E_INVAL);
+	wk_run(mpmc_waker_script, c);
+	xtc_chan_mpmc_destroy(c);
+	return MUNIT_OK;
+}
+
+/* A subscriber's waker: every send fires it, and it fires at once when a
+ * message is already there. */
+struct bc_pair {
+	xtc_chan_broadcast_t      *c;
+	xtc_chan_broadcast_recv_t *r;
+};
+
+static int
+bcast_waker_script(struct wk_drv *d, int step)
+{
+	struct bc_pair *bp = d->chan;
+	xtc_chan_broadcast_recv_t *r = bp->r;
+	xtc_chan_broadcast_t *c = bp->c;
+	static int a = 1;
+	void *v;
+	int lagged;
+
+	switch (step) {
+	case 0:
+		munit_assert_int(xtc_chan_broadcast_recv_set_waker(r, &d->k->w),
+		    ==, XTC_OK);
+		return 1;
+	case 1:
+		munit_assert_int(d->k->runs, ==, 1);
+		munit_assert_int(xtc_chan_broadcast_send(c, &a), ==, XTC_OK);
+		return 1;
+	case 2:
+		munit_assert_int(d->k->runs, ==, 2);
+		munit_assert_int(xtc_chan_broadcast_recv_set_waker(r, &d->k->w),
+		    ==, XTC_OK);
+		return 1;
+	case 3:
+		munit_assert_int(d->k->runs, ==, 3);   /* one is there */
+		munit_assert_int(xtc_chan_broadcast_recv(r, &v, &lagged), ==,
+		    XTC_OK);
+		munit_assert_int(xtc_chan_broadcast_recv_set_waker(r, &d->k->w),
+		    ==, XTC_OK);
+		return 1;
+	default:
+		munit_assert_int(d->k->runs, ==, 3);   /* caught up */
+		return 0;
+	}
+}
+
+static MunitResult
+test_broadcast_recv_waker(const MunitParameter p[], void *d)
+{
+	xtc_chan_broadcast_t *c;
+	xtc_chan_broadcast_recv_t *r;
+	xtc_waker_t inert = { NULL, NULL };
+	struct bc_pair bp;
+	static int a = 1;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_chan_broadcast_create(NULL, 4, &c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_broadcast_subscribe(c, &r), ==, XTC_OK);
+	bp.c = c;
+	bp.r = r;
+	munit_assert_int(xtc_chan_broadcast_recv_set_waker(NULL, &inert), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_chan_broadcast_recv_set_waker(r, NULL), ==,
+	    XTC_E_INVAL);
+	wk_run(bcast_waker_script, &bp);
+	/* A subscriber's waker goes with it. */
+	xtc_chan_broadcast_unsubscribe(r);
+	munit_assert_int(xtc_chan_broadcast_send(c, &a), ==, XTC_OK);
+	xtc_chan_broadcast_destroy(c);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/mpmc",            test_mpmc,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/broadcast_basic", test_broadcast_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/broadcast_lag",   test_broadcast_lag,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mpmc_wakers",     test_mpmc_wakers,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/broadcast_recv_waker", test_broadcast_recv_waker, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m7.5/chan", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

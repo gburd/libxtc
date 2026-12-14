@@ -19,9 +19,15 @@
  *	callers cannot exhaust memory.
  *
  *	Every send and receive is non-blocking: it returns XTC_E_AGAIN
- *	when the channel is full or empty.  A fiber that wants to wait
+ *	when the channel is full or empty.  A task that wants to wait
  *	registers a waker (the _set_waker calls) and parks until it
- *	fires, then tries again.
+ *	fires, then tries again.  Every side that can find the channel
+ *	full or empty has one (2.9: the mpsc and mpmc send sides, the
+ *	mpmc receive side and a broadcast subscriber): it fires on every
+ *	change the waiter could be waiting for (an item for a receiver,
+ *	room for a sender, the close for both), and at once when that
+ *	already holds.  A waker is one slot: registering replaces the
+ *	previous one, and it stays registered until replaced.
  */
 
 #ifndef XTC_CHAN_H
@@ -128,8 +134,28 @@ XTC_API int    xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out);
 XTC_API int    xtc_chan_mpsc_set_waker(xtc_chan_mpsc_t *c, const xtc_waker_t *w);
 
 /*
+ * Register a sender's waker (2.9): fired by every receive and by
+ * xtc_chan_mpsc_shutdown, so a producer that found the channel full
+ * learns there is room.  It also fires at once when there is room, the
+ * channel is closed, or the consumer has not yet seen that a sender
+ * waits (its receive in flight may not wake it).  A wake is a hint:
+ * the woken sender tries again and re-registers if it is still full.
+ *
+ * Note that the receive stays fence-free until a send waker is first
+ * registered; from then on every receive pays one full fence, the cost
+ * of waking a sender exactly.
+ *
+ * PUBLIC: int  xtc_chan_mpsc_set_send_waker __P((xtc_chan_mpsc_t *, const xtc_waker_t *));
+ *
+ * @context ANY
+ */
+XTC_API int    xtc_chan_mpsc_set_send_waker(xtc_chan_mpsc_t *c,
+                                            const xtc_waker_t *w);
+
+/*
  * Close the channel.  Subsequent sends fail; pending receives drain
- * the buffer then return XTC_E_INVAL on the next call.
+ * the buffer then return XTC_E_INVAL on the next call.  Fires both
+ * wakers.
  *
  * @context ANY
  */
@@ -182,6 +208,24 @@ XTC_API int    xtc_chan_mpmc_try_recv(xtc_chan_mpmc_t *c, void **out);
 XTC_API int    xtc_chan_mpmc_shutdown(xtc_chan_mpmc_t *c);
 XTC_API size_t xtc_chan_mpmc_len(const xtc_chan_mpmc_t *c);
 
+/*
+ * The mpmc wakers (2.9).  The receive waker fires on every send and on
+ * shutdown, and at once when an item is queued or the channel is
+ * closed; the send waker fires on every receive and on shutdown, and at
+ * once when there is room or the channel is closed.  One slot each: with
+ * several receivers (or senders) waiting, register a waker that wakes
+ * them all, or use the parking calls, which queue every waiter.
+ *
+ * PUBLIC: int    xtc_chan_mpmc_set_recv_waker __P((xtc_chan_mpmc_t *, const xtc_waker_t *));
+ * PUBLIC: int    xtc_chan_mpmc_set_send_waker __P((xtc_chan_mpmc_t *, const xtc_waker_t *));
+ *
+ * @context ANY
+ */
+XTC_API int    xtc_chan_mpmc_set_recv_waker(xtc_chan_mpmc_t *c,
+                                            const xtc_waker_t *w);
+XTC_API int    xtc_chan_mpmc_set_send_waker(xtc_chan_mpmc_t *c,
+                                            const xtc_waker_t *w);
+
 /* ----- broadcast --------------------------------------------------- */
 
 typedef struct xtc_chan_broadcast      xtc_chan_broadcast_t;
@@ -225,6 +269,19 @@ XTC_API void xtc_chan_broadcast_unsubscribe(xtc_chan_broadcast_recv_t *r);
  */
 XTC_API int  xtc_chan_broadcast_recv(xtc_chan_broadcast_recv_t *r,
                                       void **out, int *lagged);
+
+/*
+ * Register this subscriber's waker (2.9): fired by every
+ * xtc_chan_broadcast_send, and at once when a message is already there
+ * for it.  A subscriber's waker goes with it at
+ * xtc_chan_broadcast_unsubscribe.
+ *
+ * PUBLIC: int  xtc_chan_broadcast_recv_set_waker __P((xtc_chan_broadcast_recv_t *, const xtc_waker_t *));
+ *
+ * @context ANY
+ */
+XTC_API int  xtc_chan_broadcast_recv_set_waker(xtc_chan_broadcast_recv_t *r,
+                                               const xtc_waker_t *w);
 
 /* ----- demand (pull-based / GenStage backpressure) ----------------- */
 
@@ -293,7 +350,9 @@ XTC_API size_t xtc_chan_demand_outstanding(const xtc_chan_demand_t *c);
  */
 XTC_API size_t xtc_chan_demand_len(const xtc_chan_demand_t *c);
 
-/* Producer waker: fired when the consumer grants demand (xtc_chan_demand_ask).
+/* Producer waker: fired when the consumer grants demand (xtc_chan_demand_ask),
+ * when a receive makes room in a full buffer that still has demand, and on
+ * xtc_chan_demand_shutdown (2.9: before, only the grant fired it).
  *
  * @context ANY
  */
