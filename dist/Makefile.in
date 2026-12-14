@@ -1162,6 +1162,11 @@ bench_msg_copy: $(srcdir)/../bench/bench_msg_copy.c $(STATIC_LIB)
 		-o $@ $(srcdir)/../bench/bench_msg_copy.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
+bench_net_zc: $(srcdir)/../bench/bench_net_zc.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../bench/bench_net_zc.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
 bench_tls_sendfile: $(srcdir)/../bench/bench_tls_sendfile.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../bench/bench_tls_sendfile.c \

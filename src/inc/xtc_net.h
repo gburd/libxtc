@@ -262,6 +262,103 @@ XTC_API int xtc_net_udp_recvfrom(int fd, void *buf, size_t buflen,
                                  char *out_host, size_t out_host_size,
                                  int *out_port, size_t *out_n);
 
+/* ---- UDP batches (2.9) ----------------------------------------
+ *
+ * xtc_net_udp_sendto and _recvfrom move one datagram per system call and
+ * resolve or print the peer's address on every call.  A UDP service that
+ * moves many datagrams wants both off the hot path: the batch calls move
+ * up to XTC_NET_DGRAM_MAX datagrams per call (sendmmsg(2) and recvmmsg(2)
+ * on Linux and FreeBSD, one sendto/recvfrom per datagram elsewhere and
+ * under the simulator), and carry the peer as an xtc_net_addr_t, a binary
+ * socket address that is filled once (xtc_net_addr_set) and copied from
+ * a received datagram to a reply as it is.
+ */
+
+/* A peer address: room for an IPv4 or IPv6 socket address, opaque to
+ * the caller.  len 0 means none.  Fill it with xtc_net_addr_set, read it
+ * with xtc_net_addr_get, or copy it whole. */
+typedef struct xtc_net_addr {
+	uint32_t len;          /* bytes of `sa` in use; 0 = no address */
+	uint32_t pad_;         /* zero */
+	uint64_t sa[16];       /* a struct sockaddr_storage's worth, aligned */
+} xtc_net_addr_t;
+
+/*
+ * One datagram of a batch.  Size-first: start from XTC_NET_DGRAM_INIT.
+ * The calls take an array of these and step through it by d[0].size, so
+ * an array built against this header keeps working when a later minor
+ * appends a field, and every element of one array has the same size.
+ *
+ * Send: buf and len are the payload, addr the destination (an addr with
+ * len 0 sends to the socket's connected peer).  Receive: buf and len are
+ * the caller's buffer, addr receives the sender, and the library writes
+ * n (the datagram's bytes) and flags.  A datagram longer than len is cut
+ * to len and its flags carry XTC_NET_DGRAM_TRUNC.
+ */
+typedef struct xtc_net_dgram {
+	size_t          size;  /* sizeof(xtc_net_dgram_t): XTC_NET_DGRAM_INIT */
+	void           *buf;
+	size_t          len;   /* bytes to send, or the buffer's capacity */
+	size_t          n;     /* OUT (receive): the datagram's bytes */
+	uint32_t        flags; /* OUT (receive): XTC_NET_DGRAM_* */
+	uint32_t        pad_;  /* zero */
+	xtc_net_addr_t  addr;  /* IN (send) or OUT (receive): the peer */
+} xtc_net_dgram_t;
+
+#define XTC_NET_DGRAM_INIT { .size = sizeof(xtc_net_dgram_t) }
+#define XTC_NET_DGRAM_TRUNC  0x1u   /* the datagram was longer than len */
+/* The most datagrams one batch call takes (Linux's UIO_MAXIOV). */
+#define XTC_NET_DGRAM_MAX    1024
+
+/*
+ * PUBLIC: int xtc_net_addr_set __P((xtc_net_addr_t *, const char *, int));
+ * PUBLIC: int xtc_net_addr_get __P((const xtc_net_addr_t *, char *, size_t, int *));
+ *
+ * xtc_net_addr_set fills addr from a NUMERIC host (an IPv4 or IPv6
+ * literal) and a port; a name is XTC_E_INVAL (resolve it once with
+ * xtc_dns_resolve).  xtc_net_addr_get prints the address into out_host
+ * (at least 46 bytes holds any) and the port into *out_port; either may
+ * be NULL.  XTC_E_INVAL for a NULL addr, a port outside 0..65535, or an
+ * addr that holds no IPv4 or IPv6 address.  (2.9)
+ *
+ * @context ANY
+ */
+XTC_API int xtc_net_addr_set(xtc_net_addr_t *addr, const char *host,
+                             int port);
+XTC_API int xtc_net_addr_get(const xtc_net_addr_t *addr, char *out_host,
+                             size_t out_host_size, int *out_port);
+
+/*
+ * PUBLIC: int xtc_net_udp_sendn __P((int, xtc_net_dgram_t *, int, size_t *));
+ * PUBLIC: int xtc_net_udp_recvn __P((int, xtc_net_dgram_t *, int, int64_t, size_t *));
+ *
+ * xtc_net_udp_sendn sends d[0..n) in order and returns when all n are
+ * sent, parking the calling fiber while the socket's buffer is full (off
+ * a fiber the thread waits in poll(2)).  XTC_OK with *out_n = n.  On a
+ * send error it stops: XTC_E_SYS(errno) with *out_n the datagrams sent
+ * before it (the failed one is d[*out_n]).
+ *
+ * xtc_net_udp_recvn receives up to n datagrams into d[0..n) and returns
+ * as soon as at least one is in: what the socket holds then, up to n, in
+ * one call.  timeout_ns: XTC_FOREVER waits until a datagram arrives,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  XTC_OK with
+ * the count in *out_n (>= 1), each datagram's n, flags and addr written;
+ * XTC_E_TIMEDOUT when the wait ran out with none, XTC_E_AGAIN for
+ * XTC_NOWAIT with none, XTC_E_SYS(errno) for a receive error.
+ *
+ * Both: fd is a UDP socket (xtc_net_udp_socket); n is 1 to
+ * XTC_NET_DGRAM_MAX; d[0].size covers every field above and is the
+ * array's stride; XTC_E_INVAL for any of these, a NULL d or out_n, or a
+ * NULL buf with a non-zero len, before anything moves.  *out_n is
+ * written on XTC_OK and on a send error.  (2.9)
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_net_udp_sendn(int fd, xtc_net_dgram_t *d, int n,
+                              size_t *out_n);
+XTC_API int xtc_net_udp_recvn(int fd, xtc_net_dgram_t *d, int n,
+                              int64_t timeout_ns, size_t *out_n);
+
 /* ---- DNS resolution ------------------------------------------
  *
  * xtc_dns_resolve resolves a hostname to a printable address string.
@@ -342,6 +439,83 @@ XTC_API int xtc_dns_resolve_deadline(const char *hostname, int port,
 XTC_API int xtc_net_send_frame(int fd, const void *buf, size_t len);
 XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
     size_t max_len, int64_t timeout_ns);
+
+/*
+ * PUBLIC: int xtc_net_send_zc __P((int, const void *, size_t, size_t *));
+ *
+ * Send len bytes of buf on the connected stream socket fd without the
+ * kernel copying them: the network card reads buf itself.  The call
+ * returns when all len bytes are sent AND the kernel no longer references
+ * buf, so the caller may reuse or free buf as soon as it returns, exactly
+ * as after a copying send.  NB: until then the bytes on the wire are
+ * whatever buf holds when the card reads it, so nothing (another fiber,
+ * another thread) may write buf while the call runs.
+ *
+ * The kernel releases the pages once the peer has acknowledged the data,
+ * so the call takes at least a round trip, and a peer that stops reading
+ * holds it until its window opens again or the connection ends.  A kill
+ * or a send error stops the sending but not that wait, so a killed fiber
+ * unwinds only once the buffer is free.  shutdown(2) of the socket does
+ * not end it (the queued data stays pinned); user_timeout_ms
+ * (xtc_tcp_opts_t) does, with XTC_E_SYS(ETIMEDOUT), and so does an
+ * abortive disconnect from another fiber (connect(2) to an AF_UNSPEC
+ * address), with XTC_E_SYS(ECONNRESET).  On io_uring (Linux 6.0 and later) it is one
+ * IORING_OP_SEND_ZC per call and the fiber parks for its completion and
+ * its notification; on the other Linux backends it is send(2) with
+ * MSG_ZEROCOPY and SO_ZEROCOPY, and the fiber parks for the notifications
+ * on the socket's error queue.  Elsewhere (macOS, the BSDs, illumos, AIX,
+ * Windows), on a socket that does not do zero copy (a UNIX socket), with
+ * the select backend, and under the simulator it is an ordinary copying
+ * send: the same bytes and outcome.  The kernel itself copies a send on
+ * loopback.  Off a fiber the OS thread waits in poll(2).
+ *
+ * Zero copy costs a page pin and a notification per send, which a copy
+ * of a small buffer is cheaper than; see xtc_net(3) for where it starts
+ * to pay.
+ *
+ * XTC_OK with *out_n = len; XTC_E_INVAL for a NULL out_n, a negative fd,
+ * or a NULL buf with a non-zero len; XTC_E_SYS(errno) when the send
+ * fails (EPIPE for a peer that has gone, never SIGPIPE), after the kernel
+ * has released what was already sent, *out_n then unwritten.  One call
+ * at a time per socket: two zero-copy sends on one socket at once mix
+ * their notifications.  (2.9)
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_net_send_zc(int fd, const void *buf, size_t len,
+                            size_t *out_n);
+
+/*
+ * PUBLIC: int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *));
+ *
+ * Send up to len bytes of the file file_fd, starting at file offset off,
+ * to the stream socket sock, from the page cache without a copy through
+ * user space: sendfile(2) on Linux and FreeBSD.  Elsewhere (macOS, the
+ * other BSDs, illumos, AIX, Windows) and under the simulator the call
+ * reads the file into a buffer of its own and sends that, so the bytes
+ * and the outcome are the same and only the CPU cost differs.  TLS is
+ * not involved: for a kernel-TLS connection use xtc_tls_sendfile.
+ *
+ * The call returns when all len bytes are sent, when the file ends
+ * (fewer bytes, as with pread(2)), or on an error.  A full socket parks
+ * the calling fiber until the socket is writable (off a fiber the OS
+ * thread waits in poll(2)), so a non-blocking socket is the loop-friendly
+ * choice, as for xtc_net_send_frame.  It does not move the file's own
+ * offset.  XTC_OK with the bytes sent in *out_n (0 at or past the end of
+ * the file); XTC_E_INVAL for a NULL out_n, a negative sock, file_fd or
+ * off; XTC_E_SYS(errno) when the read or the send fails (EPIPE for a
+ * peer that has gone, never SIGPIPE), *out_n then unwritten.  (2.9)
+ *
+ * NB: sendfile(2) reads the file's pages on the calling thread, so a
+ * range that is not in the page cache stalls the loop for the disk read.
+ * It suits files that are cached (a log segment just written, a hot
+ * static file); ask for the read ahead first (xtc_fs_fadvise WILLNEED)
+ * or read cold data with xtc_aio_read and send it.
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_net_sendfile(int sock, int file_fd, int64_t off, size_t len,
+                             size_t *out_n);
 
 #if !defined(_WIN32)
 /*

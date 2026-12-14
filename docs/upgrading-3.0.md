@@ -107,6 +107,7 @@ call to check once.
 | `xtc_lockmgr_id_set_timeout` | xtc_lockmgr.h | ANY | not a wait (sets when a locker expires) | waits | no change |  |
 | `xtc_net_dial_deadline` | xtc_net.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline | test/m2/test_net_dial_deadline.c |
 | `xtc_net_recv_frame` | xtc_net.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m2/test_net_frame.c |
+| `xtc_net_udp_recvn` | xtc_net.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
 | `xtc_notify_wait` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
 | `xtc_osproc_call` | xtc_osproc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m10/test_isolated.c |
 | `xtc_osproc_wait` | xtc_osproc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m10/test_osproc.c |

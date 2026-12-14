@@ -1848,6 +1848,88 @@ __aio_ns_complete(xtc_aio_t *a, int res)
 	(void)__xtc_sized_out(ns->out, &full, sizeof full);
 }
 
+/*
+ * Zero-copy send (xtc_net_send_zc).  IORING_OP_SEND_ZC (Linux 6.0) posts
+ * two CQEs for one SQE: the send's result, flagged IORING_CQE_F_MORE when
+ * a notification follows, and then the notification (IORING_CQE_F_NOTIF),
+ * once the kernel holds no reference to the pages.  The reaper keeps the
+ * first one's result and publishes done at the second, so the fiber
+ * wakes only when the caller may touch the buffer again.  A send that
+ * fails before it pins anything posts one CQE, without F_MORE.
+ *
+ * MSG_WAITALL makes the kernel retry a short send inside the request, so
+ * one SQE carries the whole buffer on a stream socket; MSG_NOSIGNAL as
+ * every send here.  Probed once per process, as the namespace ops are.
+ */
+#if defined(IORING_CQE_F_NOTIF)
+#define __XTC_CQE_F_NOTIF IORING_CQE_F_NOTIF
+static int __uring_zc_ok;
+
+static int
+__uring_zc_supported(xtc_io_t *io)
+{
+	struct io_uring_probe *pr;
+	int v = xtc_atomic_load_i32(&__uring_zc_ok, xtc_mo_relaxed);
+
+	if (v != 0)
+		return v > 0;
+	v = -1;
+	if ((pr = io_uring_get_probe_ring(&io->ring)) != NULL) {
+		if (io_uring_opcode_supported(pr, IORING_OP_SEND_ZC))
+			v = 1;
+		io_uring_free_probe(pr);
+	}
+	xtc_atomic_store_i32(&__uring_zc_ok, v, xtc_mo_relaxed);
+	return v > 0;
+}
+#else
+#define __XTC_CQE_F_NOTIF 0u
+#endif
+
+static int
+__aio_submit_zc(xtc_io_t *io, xtc_aio_t *a)
+{
+	struct io_uring_sqe *sqe;
+
+	if (a->fd < 0 || a->op != __XTC_AIO_SENDZC)
+		return XTC_E_INVAL;
+#if !defined(IORING_CQE_F_NOTIF)
+	(void)sqe;
+	return XTC_E_NOSYS;   /* liburing before 2.3: no SEND_ZC */
+#else
+	if (!__uring_zc_supported(io))
+		return XTC_E_NOSYS;
+	if ((sqe = __get_sqe(io)) == NULL)
+		return XTC_E_AGAIN;
+	io_uring_prep_send_zc(sqe, a->fd, a->buf, a->len,
+	    MSG_WAITALL | MSG_NOSIGNAL, 0);
+	a->done = 0;
+	a->res = 0;
+	a->iovcnt = 0;   /* 1 once the send's own CQE is in (see the reaper) */
+	io->n_aio++;
+	io->n_aio_queued++;
+	io->n_aio_total++;
+	io_uring_sqe_set_data(sqe, (void *)((uintptr_t)a | 1u));
+	if (io->n_aio == io->n_aio_queued)
+		(void)__ring_submit(io);
+	return XTC_OK;
+#endif
+}
+
+/* PUBLIC: int __xtc_io_send_zc __P((xtc_io_t *, xtc_aio_t *)); */
+int
+__xtc_io_send_zc(xtc_io_t *io, xtc_aio_t *a)
+{
+	int rc;
+	if (io == NULL || a == NULL)
+		return XTC_E_INVAL;
+	__xtc_unsafe_enter();
+	if ((rc = __own(io, 0)) == XTC_OK)
+		rc = __aio_submit_zc(io, a);
+	__xtc_unsafe_leave();
+	return rc;
+}
+
 /* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */
 int
 __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a)
@@ -2304,12 +2386,26 @@ __poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 			 * another thread, return and reuse the frame.  The done
 			 * store is the last access to a. */
 			void *tag = a->tag;
+			/* A zero-copy send's first CQE, with a notification to
+			 * come: keep its result, and wait for the
+			 * notification (__aio_submit_zc). */
+			if (a->op == __XTC_AIO_SENDZC &&
+			    (cqe->flags & __XTC_CQE_F_NOTIF) == 0 &&
+			    (cqe->flags & IORING_CQE_F_MORE) != 0) {
+				a->res = cqe->res;
+				a->iovcnt = 1;
+				io_uring_cqe_seen(&io->ring, cqe);
+				cqe = NULL;
+				continue;
+			}
 			io->n_aio--;
 			if (a->op == XTC_AIO_PREAD || a->op == XTC_AIO_PREADV)
 				io->n_aio_rd--;
-			if (a->op >= __XTC_FS_NS_OPEN)
+			if (a->op >= __XTC_FS_NS_OPEN &&
+			    a->op != __XTC_AIO_SENDZC)
 				__aio_ns_complete(a, cqe->res);
-			a->res = cqe->res;
+			if (a->op != __XTC_AIO_SENDZC || a->iovcnt == 0)
+				a->res = cqe->res;
 			/* Release: publish res BEFORE the done flag the parked
 			 * fiber acquires, so a fiber that sees done sees res.
 			 * We are the REAPING thread; the fiber is another. */

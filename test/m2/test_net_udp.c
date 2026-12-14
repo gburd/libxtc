@@ -121,8 +121,125 @@ test_dns_resolve_bad(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ----- batches: xtc_net_udp_sendn / _recvn ------------------------
+ * 100 datagrams of distinct lengths go out in one sendn and come back
+ * through recvn calls of up to 40, each with its sender's address; a
+ * short buffer reports TRUNC; an empty socket is XTC_E_AGAIN for NOWAIT
+ * and XTC_E_TIMEDOUT for a bounded wait; a reply goes to a received
+ * addr as it is; a bad stride or count is refused before anything moves.
+ */
+#define UB_N 100
+
+static MunitResult
+test_udp_batch(const MunitParameter p[], void *d)
+{
+	static char out[UB_N][64], in[UB_N][64];
+	xtc_net_dgram_t sd[UB_N], rd[40];
+	xtc_net_dgram_t init = XTC_NET_DGRAM_INIT;
+	xtc_net_addr_t to;
+	char host[64];
+	int srv, cli, port, i, sport = 0;
+	size_t n = 0, got = 0;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_net_udp_socket(XTC_NET_INET, "127.0.0.1", 0,
+	    &srv), ==, XTC_OK);
+	munit_assert_int(xtc_net_udp_socket(XTC_NET_INET, "127.0.0.1", 0,
+	    &cli), ==, XTC_OK);
+	{
+		struct sockaddr_in sa;
+		socklen_t slen = sizeof sa;
+		munit_assert_int(getsockname(srv, (struct sockaddr *)&sa,
+		    &slen), ==, 0);
+		port = ntohs(sa.sin_port);
+	}
+	munit_assert_int(xtc_net_addr_set(&to, "127.0.0.1", port), ==, XTC_OK);
+	for (i = 0; i < UB_N; i++) {
+		sd[i] = init;
+		(void)snprintf(out[i], sizeof out[i], "dgram %d %.*s", i,
+		    i % 40, "0123456789012345678901234567890123456789");
+		sd[i].buf = out[i];
+		sd[i].len = strlen(out[i]);
+		sd[i].addr = to;
+	}
+	munit_assert_int(xtc_net_udp_sendn(cli, sd, UB_N, &n), ==, XTC_OK);
+	munit_assert_size(n, ==, UB_N);
+
+	while (got < UB_N) {
+		for (i = 0; i < 40; i++) {
+			rd[i] = init;
+			rd[i].buf = in[(got + (size_t)i) % UB_N];
+			rd[i].len = sizeof in[0];
+		}
+		munit_assert_int(xtc_net_udp_recvn(srv, rd, 40,
+		    2LL * 1000000000, &n), ==, XTC_OK);
+		munit_assert_size(n, >=, 1);
+		munit_assert_size(n, <=, 40);
+		for (i = 0; i < (int)n; i++) {
+			size_t k = got + (size_t)i;
+			munit_assert_size(rd[i].n, ==, sd[k].len);
+			munit_assert_memory_equal(rd[i].n, rd[i].buf, out[k]);
+			munit_assert_uint32(rd[i].flags, ==, 0);
+			munit_assert_int(xtc_net_addr_get(&rd[i].addr, host,
+			    sizeof host, &sport), ==, XTC_OK);
+			munit_assert_string_equal(host, "127.0.0.1");
+		}
+		got += n;
+	}
+
+	/* Nothing queued: NOWAIT is AGAIN, a bounded wait TIMEDOUT. */
+	munit_assert_int(xtc_net_udp_recvn(srv, rd, 1, XTC_NOWAIT, &n), ==,
+	    XTC_E_AGAIN);
+	munit_assert_int(xtc_net_udp_recvn(srv, rd, 1, 20LL * 1000000, &n),
+	    ==, XTC_E_TIMEDOUT);
+
+	/* A reply to the received address, and a truncated datagram. */
+	rd[0].addr.len = 0;
+	munit_assert_int(xtc_net_addr_set(&rd[0].addr, "127.0.0.1", sport),
+	    ==, XTC_OK);
+	sd[0].addr = rd[0].addr;
+	sd[0].len = 20;
+	munit_assert_int(xtc_net_udp_sendn(srv, sd, 1, &n), ==, XTC_OK);
+	rd[0] = init;
+	rd[0].buf = in[0];
+	rd[0].len = 5;
+	munit_assert_int(xtc_net_udp_recvn(cli, rd, 1, 2LL * 1000000000, &n),
+	    ==, XTC_OK);
+	munit_assert_size(n, ==, 1);
+	munit_assert_size(rd[0].n, ==, 5);
+	munit_assert_uint32(rd[0].flags, ==, XTC_NET_DGRAM_TRUNC);
+
+	/* Refused before anything moves. */
+	munit_assert_int(xtc_net_udp_sendn(cli, sd, 0, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_udp_sendn(cli, sd, XTC_NET_DGRAM_MAX + 1, &n),
+	    ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_udp_sendn(cli, sd, 1, NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_udp_sendn(-1, sd, 1, &n), ==, XTC_E_INVAL);
+	sd[1].size = sizeof sd[1] + 8;          /* elements disagree */
+	munit_assert_int(xtc_net_udp_sendn(cli, sd, 2, &n), ==, XTC_E_INVAL);
+	sd[0].size = 8;                         /* stride too small */
+	munit_assert_int(xtc_net_udp_recvn(srv, sd, 1, XTC_NOWAIT, &n), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_net_addr_set(&to, "localhost", port), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_net_addr_set(&to, "::1", 70000), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_addr_set(&to, "::1", 9), ==, XTC_OK);
+	munit_assert_int(xtc_net_addr_get(&to, host, sizeof host, &sport), ==,
+	    XTC_OK);
+	munit_assert_string_equal(host, "::1");
+	munit_assert_int(sport, ==, 9);
+	memset(&to, 0, sizeof to);
+	munit_assert_int(xtc_net_addr_get(&to, host, sizeof host, NULL), ==,
+	    XTC_E_INVAL);
+
+	xtc_net_close(srv);
+	xtc_net_close(cli);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/udp_send_recv",          test_udp_send_recv,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/udp_batch",              test_udp_batch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dns_resolve_localhost",  test_dns_resolve_localhost,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dns_resolve_bad",        test_dns_resolve_bad,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

@@ -283,7 +283,12 @@ calls; `xtc_runtime_set_blocking_cpus` and
 `xtc_runtime_get_blocking_sched`, the Linux scheduling policy of a
 thread and of the offload pool; `xtc_thread_spawn` and
 `xtc_thread_join`, a placed and registered OS thread for the caller,
-with the new size-first `xtc_thread_opts_t`; and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
+with the new size-first `xtc_thread_opts_t`; `xtc_net_send_zc`, a
+send the kernel does not copy; `xtc_net_sendfile`, a file range to a
+socket; `xtc_net_udp_sendn` and `xtc_net_udp_recvn`, datagram
+batches, with `xtc_net_addr_set` and `xtc_net_addr_get` for their
+binary peer address (two new structs, `xtc_net_dgram_t` and
+`xtc_net_addr_t`); and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
 suffix, whose old names stay as deprecated bridges (KNOWN_ISSUES
 `## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
 of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
@@ -320,6 +325,8 @@ and whose later nodes name the functions each minor release added
 `xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
 `xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_blocking_stat`,
 `xtc_cpu_quota`, `xtc_fs_fadvise`, `xtc_fs_set_direct`,
+`xtc_net_addr_get`, `xtc_net_addr_set`, `xtc_net_send_zc`,
+`xtc_net_sendfile`, `xtc_net_udp_recvn`, `xtc_net_udp_sendn`,
 `xtc_runtime_get_blocking_cpus`, `xtc_runtime_get_blocking_sched`,
 `xtc_runtime_get_metrics`, `xtc_runtime_set_blocking_cpus`,
 `xtc_runtime_set_blocking_sched`, `xtc_runtime_set_metrics`,

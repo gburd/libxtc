@@ -40,8 +40,13 @@
 #include "xtc_blocking.h"   /* XTC_LAYER_OK: the host lookup runs on the blocking pool */
 #include "xtc_sync.h"       /* XTC_LAYER_OK: the lookup's completion notify */
 #include "xtc_inject.h"
+#include "sim_int.h"        /* __xtc_sim_active: the sim runs the copies */
+#include "xtc_dst_inject.h" /* planted bugs 266, 267 (no-op in prod) */
+#include "xtc_aio.h"      /* xtc_net_sendfile's copying path reads the file */
+#include "aio_int.h"      /* __xtc_aio_send_zc: io_uring SEND_ZC */
 #include "os_sharp.h"       /* __os_strlcpy */
 #include "os_time.h"
+
 
 #include <pthread.h>
 
@@ -1643,9 +1648,10 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 }
 
 /*
- * Wait for fd to become writable, until the absolute deadline
- * deadline_ns (xtc_clock_mono; < 0 = forever).  XTC_OK when it is,
- * XTC_E_AGAIN at the deadline, XTC_E_IO if the wait itself failed.
+ * Wait for fd to become ready for interest (XTC_IO_READABLE or
+ * XTC_IO_WRITABLE), until the absolute deadline deadline_ns
+ * (xtc_clock_mono; < 0 = forever).  XTC_OK when it is, XTC_E_AGAIN at
+ * the deadline, XTC_E_IO if the wait itself failed.
  *
  * Separate from __net_wait_fd above, which folds the deadline and a
  * failed wait into one -1: a connect caller must tell "your deadline
@@ -1653,7 +1659,7 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
  * asked for and the second is a bug.
  */
 static int
-__net_wait_writable(int fd, int64_t deadline_ns)
+__net_wait_ready(int fd, uint32_t interest, int64_t deadline_ns)
 {
 	int64_t now = 0, to = -1;
 	int r;
@@ -1664,7 +1670,7 @@ __net_wait_writable(int fd, int64_t deadline_ns)
 			return XTC_E_AGAIN;
 	}
 	/* On a fiber, park it (see __net_wait_fd); off one, poll(2). */
-	r = __xtc_fiber_wait_fd(fd, XTC_IO_WRITABLE, to);
+	r = __xtc_fiber_wait_fd(fd, interest, to);
 	if (r == XTC_E_AGAIN)
 		return XTC_E_AGAIN;
 	if (r != XTC_E_STATE)
@@ -1679,7 +1685,8 @@ __net_wait_writable(int fd, int64_t deadline_ns)
 		if (ms > 0x7fffffff)
 			ms = 0x7fffffff;
 		p.fd = fd;
-		p.events = POLLOUT;
+		p.events = (short)(((interest & XTC_IO_READABLE) != 0 ? POLLIN : 0) |
+		    ((interest & XTC_IO_WRITABLE) != 0 ? POLLOUT : 0));
 		p.revents = 0;
 #if defined(_WIN32)
 		do {
@@ -1765,7 +1772,8 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	 * ETIMEDOUT in SO_ERROR, so a caller can tell it from this
 	 * function's deadline (XTC_E_AGAIN).
 	 */
-	if ((rc = __net_wait_writable(fd, deadline_ns)) != XTC_OK) {
+	if ((rc = __net_wait_ready(fd, XTC_IO_WRITABLE, deadline_ns)) !=
+	    XTC_OK) {
 		xtc_net_close(fd);
 		return rc;
 	}
@@ -1779,6 +1787,777 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	}
 	*out_fd = fd;
 	return XTC_OK;
+}
+
+/* ---- UDP batches (2.9) ------------------------------------------ */
+
+#if defined(__linux__) || defined(__FreeBSD__)
+#  define __NET_HAVE_MMSG 1
+#else
+#  define __NET_HAVE_MMSG 0
+#endif
+
+/* Datagrams per system call: the mmsghdr and iovec arrays of one chunk
+ * (2.5 KiB) stay on the stack, under the 4 KiB frame gate. */
+#define __NET_DG_CHUNK 32
+
+#define __NET_DG(d, stride, i) \
+	((xtc_net_dgram_t *)(void *)((char *)(d) + (size_t)(i) * (stride)))
+
+_Static_assert(sizeof(struct sockaddr_storage) <=
+    sizeof(((xtc_net_addr_t *)0)->sa), "xtc_net_addr_t holds a sockaddr");
+
+/* PUBLIC: int xtc_net_addr_set __P((xtc_net_addr_t *, const char *, int)); */
+int
+xtc_net_addr_set(xtc_net_addr_t *addr, const char *host, int port)
+{
+	struct sockaddr_in a4;
+	struct sockaddr_in6 a6;
+
+	WSA_INIT_ONCE();
+	if (addr == NULL || host == NULL || port < 0 || port > 65535)
+		return XTC_E_INVAL;
+	memset(addr, 0, sizeof *addr);
+	memset(&a4, 0, sizeof a4);
+	memset(&a6, 0, sizeof a6);
+	if (inet_pton(AF_INET, host, &a4.sin_addr) == 1) {
+		a4.sin_family = AF_INET;
+		a4.sin_port = htons((uint16_t)port);
+		memcpy(addr->sa, &a4, sizeof a4);
+		addr->len = (uint32_t)sizeof a4;
+		return XTC_OK;
+	}
+	if (inet_pton(AF_INET6, host, &a6.sin6_addr) == 1) {
+		a6.sin6_family = AF_INET6;
+		a6.sin6_port = htons((uint16_t)port);
+		memcpy(addr->sa, &a6, sizeof a6);
+		addr->len = (uint32_t)sizeof a6;
+		return XTC_OK;
+	}
+	return XTC_E_INVAL;
+}
+
+/* PUBLIC: int xtc_net_addr_get __P((const xtc_net_addr_t *, char *, size_t, int *)); */
+int
+xtc_net_addr_get(const xtc_net_addr_t *addr, char *out_host,
+    size_t out_host_size, int *out_port)
+{
+	struct sockaddr_storage ss;
+	const void *ip;
+	int af, port;
+
+	WSA_INIT_ONCE();
+	if (addr == NULL || addr->len > sizeof ss)
+		return XTC_E_INVAL;
+	memset(&ss, 0, sizeof ss);
+	memcpy(&ss, addr->sa, addr->len);
+	if (ss.ss_family == AF_INET && addr->len >= sizeof(struct sockaddr_in)) {
+		const struct sockaddr_in *a = (const struct sockaddr_in *)&ss;
+		af = AF_INET;
+		ip = &a->sin_addr;
+		port = ntohs(a->sin_port);
+	} else if (ss.ss_family == AF_INET6 &&
+	    addr->len >= sizeof(struct sockaddr_in6)) {
+		const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)&ss;
+		af = AF_INET6;
+		ip = &a->sin6_addr;
+		port = ntohs(a->sin6_port);
+	} else {
+		return XTC_E_INVAL;
+	}
+	if (out_host != NULL && out_host_size > 0 &&
+	    inet_ntop(af, ip, out_host, (socklen_t)out_host_size) == NULL)
+		return XTC_E_INVAL;
+	if (out_port != NULL)
+		*out_port = port;
+	return XTC_OK;
+}
+
+/*
+ * Refuse a batch before anything moves: the count, the stride (d[0].size,
+ * which covers every field and keeps every element aligned), and each
+ * element's own size, buffer, and (send) address length.
+ */
+static int
+__net_dg_check(int fd, xtc_net_dgram_t *d, int n, size_t *out_n, int send)
+{
+	size_t stride;
+	int i;
+
+	if (fd < 0 || d == NULL || out_n == NULL || n < 1 ||
+	    n > XTC_NET_DGRAM_MAX)
+		return XTC_E_INVAL;
+	stride = d->size;
+	if (stride < sizeof(xtc_net_dgram_t) ||
+	    stride % _Alignof(xtc_net_dgram_t) != 0)
+		return XTC_E_INVAL;
+	for (i = 0; i < n; i++) {
+		const xtc_net_dgram_t *g = __NET_DG(d, stride, i);
+		if (g->size != stride || (g->buf == NULL && g->len != 0) ||
+		    g->len > (size_t)INT_MAX)
+			return XTC_E_INVAL;
+		if (send && g->addr.len > sizeof(struct sockaddr_storage))
+			return XTC_E_INVAL;
+	}
+	return XTC_OK;
+}
+
+#if !defined(_WIN32)
+/* The msghdr for one datagram: its buffer, and its peer (the
+ * destination, or room for the sender). */
+static void
+__net_dg_hdr(xtc_net_dgram_t *g, struct msghdr *mh, struct iovec *v,
+    int recv)
+{
+	memset(mh, 0, sizeof *mh);
+	v->iov_base = g->buf;
+	v->iov_len = g->len;
+	mh->msg_iov = v;
+	mh->msg_iovlen = 1;
+	if (recv) {
+		mh->msg_name = g->addr.sa;
+		mh->msg_namelen = (socklen_t)sizeof(struct sockaddr_storage);
+	} else if (g->addr.len > 0) {
+		mh->msg_name = g->addr.sa;
+		mh->msg_namelen = (socklen_t)g->addr.len;
+	}
+}
+
+/* A received datagram's outputs, from its msghdr and byte count. */
+static void
+__net_dg_got(xtc_net_dgram_t *g, const struct msghdr *mh, size_t got)
+{
+	g->n = got;
+	g->flags = (mh->msg_flags & MSG_TRUNC) != 0 ? XTC_NET_DGRAM_TRUNC : 0;
+	g->addr.len = (uint32_t)mh->msg_namelen;
+}
+
+static int
+__net_dg_errno(void)
+{
+	return errno == EAGAIN || errno == EWOULDBLOCK ? XTC_E_AGAIN :
+	    XTC_E_SYS(errno);
+}
+#endif
+
+/*
+ * Move up to k (at most __NET_DG_CHUNK) datagrams of the batch, from
+ * element at, without waiting.  The count moved (>= 1); XTC_E_AGAIN when
+ * the socket could take or give none; XTC_E_SYS(errno) when the first
+ * one failed (a failure after the first ends the run early, and the next
+ * call meets it first).  sendmmsg/recvmmsg where the kernel has them,
+ * one sendmsg/recvmsg per datagram elsewhere and under the simulator.
+ */
+static int
+__net_dg_move(int fd, xtc_net_dgram_t *d, size_t stride, int at, int k,
+    int recv)
+{
+#if __NET_HAVE_MMSG
+	struct mmsghdr mm[__NET_DG_CHUNK];
+	struct iovec v[__NET_DG_CHUNK];
+#endif
+	int i;
+
+	if (k > __NET_DG_CHUNK)
+		k = __NET_DG_CHUNK;
+#if __NET_HAVE_MMSG
+	if (!__xtc_sim_active()) {
+		int r;
+		for (i = 0; i < k; i++) {
+			__net_dg_hdr(__NET_DG(d, stride, at + i), &mm[i].msg_hdr,
+			    &v[i], recv);
+			mm[i].msg_len = 0;
+		}
+		do {
+			r = recv ? recvmmsg(fd, mm, (unsigned)k, MSG_DONTWAIT,
+			    NULL) : sendmmsg(fd, mm, (unsigned)k, __NET_NOSIG);
+		} while (r < 0 && errno == EINTR);
+		if (r < 0)
+			return __net_dg_errno();
+		if (recv)
+			for (i = 0; i < r; i++)
+				__net_dg_got(__NET_DG(d, stride, at + i),
+				    &mm[i].msg_hdr, (size_t)mm[i].msg_len);
+		return r > 0 ? r : XTC_E_AGAIN;
+	}
+#endif
+	for (i = 0; i < k; i++) {
+		xtc_net_dgram_t *g = __NET_DG(d, stride, at + i);
+#if defined(_WIN32)
+		int r, we, alen = (int)sizeof(struct sockaddr_storage);
+
+		if (recv) {
+			g->flags = 0;
+			r = recvfrom(fd, (char *)g->buf, (int)g->len, 0,
+			    (struct sockaddr *)g->addr.sa, &alen);
+			if (r < 0 && WSAGetLastError() == WSAEMSGSIZE) {
+				r = (int)g->len;
+				g->flags = XTC_NET_DGRAM_TRUNC;
+			}
+			if (r >= 0) {
+				g->n = (size_t)r;
+				g->addr.len = (uint32_t)alen;
+			}
+		} else {
+			r = sendto(fd, (const char *)g->buf, (int)g->len, 0,
+			    g->addr.len > 0 ? (const struct sockaddr *)g->addr.sa :
+			    NULL, (int)g->addr.len);
+		}
+		if (r >= 0)
+			continue;
+		if (i > 0)
+			return i;
+		we = WSAGetLastError();
+		return we == WSAEWOULDBLOCK ? XTC_E_AGAIN : XTC_E_IO;
+#else
+		struct msghdr mh;
+		struct iovec v1;
+		ssize_t r;
+
+		__net_dg_hdr(g, &mh, &v1, recv);
+		do {
+			r = recv ? recvmsg(fd, &mh, MSG_DONTWAIT) :
+			    sendmsg(fd, &mh, __NET_NOSIG);
+		} while (r < 0 && errno == EINTR);
+		if (r >= 0) {
+			if (recv)
+				__net_dg_got(g, &mh, (size_t)r);
+			continue;
+		}
+#if XTC_DST_BUG(XTC_DST_BUG_RECVN_COUNT_ALL)
+		if (recv && i > 0)
+			return k;   /* planted bug 267: counts the whole chunk */
+#endif
+		return i > 0 ? i : __net_dg_errno();
+#endif
+	}
+	return k;
+}
+
+/* PUBLIC: int xtc_net_udp_sendn __P((int, xtc_net_dgram_t *, int, size_t *)); */
+int
+xtc_net_udp_sendn(int fd, xtc_net_dgram_t *d, int n, size_t *out_n)
+{
+	int done = 0, r;
+
+	if (__net_dg_check(fd, d, n, out_n, 1) != XTC_OK)
+		return XTC_E_INVAL;
+	while (done < n) {
+		r = __net_dg_move(fd, d, d->size, done, n - done, 0);
+		if (r > 0) {
+			done += r;
+			continue;
+		}
+		if (r == XTC_E_AGAIN &&
+		    (r = __net_wait_ready(fd, XTC_IO_WRITABLE, -1)) == XTC_OK)
+			continue;
+		*out_n = (size_t)done;
+		return r;
+	}
+	*out_n = (size_t)n;
+	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_net_udp_recvn __P((int, xtc_net_dgram_t *, int, int64_t, size_t *)); */
+/*
+ * Waits only while nothing has arrived; once a datagram is in, it takes
+ * what the socket holds, chunk by chunk, and stops at the first chunk
+ * that comes back short (the socket is drained) or at n.
+ */
+int
+xtc_net_udp_recvn(int fd, xtc_net_dgram_t *d, int n, int64_t timeout_ns,
+    size_t *out_n)
+{
+	int64_t deadline = -1;
+	int got = 0, want, r;
+
+	if (__net_dg_check(fd, d, n, out_n, 0) != XTC_OK)
+		return XTC_E_INVAL;
+	if (timeout_ns > 0) {
+		(void)__os_clock_mono(&deadline);
+		deadline += timeout_ns;
+	}
+	for (;;) {
+		want = n - got < __NET_DG_CHUNK ? n - got : __NET_DG_CHUNK;
+		r = __net_dg_move(fd, d, d->size, got, want, 1);
+		if (r > 0) {
+			got += r;
+			if (r == want && got < n)
+				continue;
+			break;
+		}
+		if (got > 0)
+			break;          /* an error waits for the next call */
+		if (r != XTC_E_AGAIN || timeout_ns == 0)
+			return r;
+		r = __net_wait_ready(fd, XTC_IO_READABLE, deadline);
+		if (r == XTC_E_AGAIN)
+			return XTC_E_TIMEDOUT;
+		if (r != XTC_OK)
+			return r;
+	}
+	*out_n = (size_t)got;
+	return XTC_OK;
+}
+
+/* ---- sendfile (2.9) ------------------------------------------- */
+
+#if defined(__linux__)
+#  include <sys/sendfile.h>
+#  define __NET_HAVE_SENDFILE 1
+#elif defined(__FreeBSD__)
+#  include <sys/uio.h>    /* FreeBSD: sendfile(2) lives in <sys/socket.h> */
+#  define __NET_HAVE_SENDFILE 1
+#else
+#  define __NET_HAVE_SENDFILE 0
+#endif
+
+/* The copying path's buffer: one heap block per call, big enough that a
+ * large send costs few syscalls, small enough to keep off a fiber stack. */
+#define __NET_SENDFILE_BUF  (64 * 1024)
+
+/* The last socket error as XTC_E_SYS(errno), Winsock's numbering mapped
+ * for the two a send reports in practice. */
+static int
+__net_send_err(void)
+{
+#if defined(_WIN32)
+	int we = WSAGetLastError();
+	if (we == WSAECONNRESET || we == WSAECONNABORTED)
+		return XTC_E_SYS(EPIPE);
+	return XTC_E_IO;
+#else
+	return XTC_E_SYS(errno);
+#endif
+}
+
+static int
+__net_send_would_block(void)
+{
+#if defined(_WIN32)
+	return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+	return errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+}
+
+/*
+ * One sendfile(2) of at most len bytes of file_fd at off.  Returns the
+ * bytes the kernel took (0 at end of file), XTC_E_AGAIN for a full socket
+ * that took none, or XTC_E_SYS(errno).  The two signatures: Linux
+ * returns the count and advances a private offset; FreeBSD returns 0 or
+ * -1 and reports the count in *sbytes, which is meaningful on EAGAIN as
+ * well (a partial send of a non-blocking socket).
+ */
+#if __NET_HAVE_SENDFILE
+static int64_t
+__net_sendfile_raw(int sock, int file_fd, int64_t off, size_t len)
+{
+#if defined(__linux__)
+	off_t o = (off_t)off;
+	ssize_t r;
+
+	do {
+		r = sendfile(sock, file_fd, &o, len);
+	} while (r < 0 && errno == EINTR);
+	if (r >= 0)
+		return (int64_t)r;
+	return errno == EAGAIN || errno == EWOULDBLOCK ? XTC_E_AGAIN :
+	    XTC_E_SYS(errno);
+#else
+	off_t sb = 0;
+	int r;
+
+	r = sendfile(file_fd, sock, (off_t)off, len, NULL, &sb, 0);
+	if (sb > 0)
+		return (int64_t)sb;
+	if (r == 0)
+		return 0;
+	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+		return XTC_E_AGAIN;
+	return XTC_E_SYS(errno);
+#endif
+}
+
+/*
+ * sendfile(2) takes no MSG_NOSIGNAL, so a send to a peer that has gone
+ * raises SIGPIPE, whose default kills the process (measured on Linux
+ * 7.3 with a plain socketpair: exit 141).  Hold SIGPIPE blocked for the
+ * call and consume the one it raised, as xtc_net_close does for a kTLS
+ * close.  The mask is this OS thread's, so the fiber must not move
+ * inside: the preemption bracket.  Two rt_sigprocmask calls per
+ * sendfile, and a sigpending only on EPIPE.
+ */
+static int64_t
+__net_sendfile_once(int sock, int file_fd, int64_t off, size_t len)
+{
+	sigset_t pipe, old, pend;
+	struct timespec zero = { 0, 0 };
+	int64_t r;
+
+	__xtc_unsafe_enter();
+	(void)sigemptyset(&pipe);
+	(void)sigaddset(&pipe, SIGPIPE);
+	(void)pthread_sigmask(SIG_BLOCK, &pipe, &old);
+	r = __net_sendfile_raw(sock, file_fd, off, len);
+	if (r == XTC_E_SYS(EPIPE) && sigismember(&old, SIGPIPE) == 0 &&
+	    sigpending(&pend) == 0 && sigismember(&pend, SIGPIPE) == 1)
+		(void)sigtimedwait(&pipe, NULL, &zero);
+	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+	__xtc_unsafe_leave();
+	return r;
+}
+#endif
+
+/*
+ * Send len bytes of buf on the stream socket fd, parking on a full
+ * socket: XTC_OK, or the send's error.  *out_sent is the bytes the
+ * kernel took either way.
+ */
+static int
+__net_send_all(int fd, const void *buf, size_t len, size_t *out_sent)
+{
+	size_t sent = 0;
+	int rc = XTC_OK;
+
+	while (sent < len) {
+		ssize_t w = send(fd, (const char *)buf + sent,
+		    __net_io_chunk(len - sent), __NET_NOSIG);
+		if (w > 0) {
+			sent += (size_t)w;
+			continue;
+		}
+		if (w < 0 && __net_send_would_block()) {
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0) {
+				rc = XTC_E_IO;
+				break;
+			}
+			continue;
+		}
+#if !defined(_WIN32)
+		if (w < 0 && errno == EINTR)
+			continue;
+#endif
+		rc = __net_send_err();
+		break;
+	}
+	*out_sent = sent;
+	return rc;
+}
+
+/*
+ * The copy: read a buffer of the file with xtc_aio_read (the fiber parks
+ * for it on a loop) and send it, parking on a full socket.  The platforms
+ * without sendfile(2), and the simulator, whose file reads must go
+ * through its own crash and fault models.
+ */
+static int
+__net_sendfile_copy(int sock, int file_fd, int64_t off, size_t len,
+    size_t *out_n)
+{
+	uint8_t *buf;
+	size_t done = 0;
+	int rc = XTC_OK;
+
+	if ((rc = __os_malloc(__NET_SENDFILE_BUF, (void **)&buf)) != XTC_OK)
+		return rc;
+	while (done < len && rc == XTC_OK) {
+		size_t want = len - done, got = 0, sent = 0;
+
+		if (want > __NET_SENDFILE_BUF)
+			want = __NET_SENDFILE_BUF;
+		rc = xtc_aio_read(file_fd, buf, want, off + (int64_t)done, &got);
+		if (rc != XTC_OK || got == 0)
+			break;
+		rc = __net_send_all(sock, buf, got, &sent);
+		done += sent;
+#if XTC_DST_BUG(XTC_DST_BUG_SENDFILE_SHORT_EOF)
+		if (got < want)
+			break;   /* planted bug 266: a short read taken for EOF */
+#endif
+	}
+	__os_free(buf);
+	if (rc == XTC_OK)
+		*out_n = done;
+	return rc;
+}
+
+/* ---- zero-copy send (2.9) ---------------------------------------- */
+
+/*
+ * MSG_ZEROCOPY with its error-queue notifications: Linux 4.14 and later,
+ * on the backends whose wait reports POLLERR for a registration that
+ * asks for no readiness (epoll, poll, and io_uring, whose poll always
+ * includes it).  select(2) does not, so the select backend copies.
+ */
+#if defined(__linux__) && defined(MSG_ZEROCOPY) && defined(SO_ZEROCOPY) && \
+    (defined(XTC_IO_BACKEND_EPOLL) || defined(XTC_IO_BACKEND_POLL) || \
+     defined(XTC_IO_BACKEND_URING))
+#  include <linux/errqueue.h>
+#  define __NET_HAVE_MSG_ZC 1
+#else
+#  define __NET_HAVE_MSG_ZC 0
+#endif
+
+/* The most one zero-copy send pins.  The kernel charges pinned pages to
+ * RLIMIT_MEMLOCK (8 MiB by default, per user, shared by every socket), and
+ * refuses past it (ENOMEM from SEND_ZC, ENOBUFS from MSG_ZEROCOPY). */
+#define __NET_ZC_PIECE     (1u << 20)
+#define __NET_ZC_POLL_NS   (100LL * 1000000)    /* a wait's safety bound */
+
+/*
+ * Through io_uring's SEND_ZC, one SQE per piece: the fiber parks until
+ * the kernel has released the piece (__xtc_aio_send_zc).  A piece the
+ * kernel will not pin (ENOMEM: the memlock limit) is copied instead.
+ * XTC_E_NOSYS, with *out_sent the bytes already sent, when the loop
+ * cannot (off a loop fiber, another backend, an old kernel, a full SQ, a
+ * socket that does not do zero copy): the caller sends the rest another
+ * way.
+ */
+static int
+__net_zc_uring(int fd, const uint8_t *buf, size_t len, size_t *out_sent)
+{
+	size_t sent = 0, n = 0;
+	int res = 0, rc = XTC_OK;
+
+	while (sent < len) {
+		uint32_t want = len - sent > __NET_ZC_PIECE ? __NET_ZC_PIECE :
+		    (uint32_t)(len - sent);
+
+		if (__xtc_aio_send_zc(fd, buf + sent, want, &res) != XTC_OK) {
+			rc = XTC_E_NOSYS;
+			break;
+		}
+		if (res > 0) {
+			sent += (size_t)res;
+			continue;
+		}
+		if (res == -ENOMEM || res == -ENOBUFS) {
+			rc = __net_send_all(fd, buf + sent, want, &n);
+			sent += n;
+			if (rc != XTC_OK)
+				break;
+			continue;
+		}
+		if (res == -EAGAIN) {
+			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0) {
+				rc = XTC_E_IO;
+				break;
+			}
+			continue;
+		}
+		if (res == -EINTR)
+			continue;
+		rc = res == -EOPNOTSUPP || res == -EINVAL ? XTC_E_NOSYS :
+		    res == 0 ? XTC_E_IO : XTC_E_SYS(-res);
+		break;
+	}
+	*out_sent = sent;
+	return rc;
+}
+
+#if __NET_HAVE_MSG_ZC
+/*
+ * Take every entry off fd's error queue without waiting: each zero-copy
+ * notification covers a range of send ids [ee_info, ee_data], counted
+ * into *got.  0, or the errno another kind of entry carried.
+ */
+static int
+__net_zc_drain(int fd, uint32_t *got)
+{
+	union {
+		struct cmsghdr align;
+		unsigned char buf[CMSG_SPACE(sizeof(struct sock_extended_err) +
+		    sizeof(struct sockaddr_in6))];
+	} cm;
+	struct sock_extended_err ee;
+	struct cmsghdr *c;
+	struct msghdr mh;
+	int err = 0;
+
+	for (;;) {
+		memset(&mh, 0, sizeof mh);
+		mh.msg_control = cm.buf;
+		mh.msg_controllen = sizeof cm.buf;
+		if (recvmsg(fd, &mh, MSG_ERRQUEUE | MSG_DONTWAIT) < 0)
+			return err;
+		for (c = CMSG_FIRSTHDR(&mh); c != NULL; c = CMSG_NXTHDR(&mh, c)) {
+			if (!(c->cmsg_level == IPPROTO_IP &&
+			    c->cmsg_type == IP_RECVERR) &&
+			    !(c->cmsg_level == IPPROTO_IPV6 &&
+			    c->cmsg_type == IPV6_RECVERR))
+				continue;
+			memcpy(&ee, CMSG_DATA(c), sizeof ee);
+			if (ee.ee_origin == SO_EE_ORIGIN_ZEROCOPY)
+				*got += ee.ee_data - ee.ee_info + 1u;
+			else if (ee.ee_errno != 0)
+				err = (int)ee.ee_errno;
+		}
+	}
+}
+
+/*
+ * Park until the error queue (or a socket error) wants attention, with a
+ * safety bound.  A wait the loop refused (another waiter holds the fd's
+ * one registration) sleeps a millisecond instead of spinning.  Ready
+ * with nothing queued means a socket error: read (and clear) it.
+ */
+static int
+__net_zc_park(int fd, uint32_t *got)
+{
+	int64_t now = 0;
+	uint32_t before = *got;
+	int err, e = 0;
+	socklen_t el = sizeof e;
+
+	(void)__os_clock_mono(&now);
+	if (__net_wait_ready(fd, XTC_IO_ERR, now + __NET_ZC_POLL_NS) ==
+	    XTC_E_IO)
+		(void)__xtc_fiber_sleep(1000000);
+	if ((err = __net_zc_drain(fd, got)) != 0 || *got != before)
+		return err;
+	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &el) != 0)
+		return errno;
+	return e;
+}
+
+/*
+ * send(2) with MSG_ZEROCOPY, then wait until every send this call made
+ * is notified: the kernel numbers each zero-copy send that took bytes,
+ * and a notification names a range of those numbers.  A kill (or an
+ * error) stops the sending, not the wait for what is already in flight:
+ * returning earlier would hand the caller a buffer the card may still
+ * read.  A connection that dies purges its queue, which notifies the
+ * rest.  Masked so the kill unwinds only after the buffer is the
+ * caller's again.
+ */
+static int
+__net_zc_errq(int fd, const uint8_t *buf, size_t len, size_t *out_sent)
+{
+	uint32_t want = 0, got = 0;
+	size_t sent = 0;
+	int one = 1, err = 0;
+
+	*out_sent = 0;
+	if (setsockopt(fd, SOL_SOCKET, SO_ZEROCOPY, &one, sizeof one) != 0)
+		return XTC_E_NOSYS;
+	(void)xtc_mask_enter();
+	while (sent < len && err == 0 && !xtc_cancel_requested()) {
+		size_t piece = len - sent > __NET_ZC_PIECE ? __NET_ZC_PIECE :
+		    len - sent;
+		ssize_t w = send(fd, buf + sent, piece,
+		    MSG_ZEROCOPY | __NET_NOSIG);
+		if (w > 0) {
+			sent += (size_t)w;
+			want++;
+		} else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if ((err = __net_zc_drain(fd, &got)) == 0 &&
+			    __net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
+				err = EIO;
+		} else if (w < 0 && errno == ENOBUFS && want != got) {
+			err = __net_zc_park(fd, &got);   /* notifications free it */
+		} else if (w < 0 && errno == ENOBUFS) {
+			size_t n = 0;                    /* nothing to wait for: copy */
+			if (__net_send_all(fd, buf + sent, piece, &n) != XTC_OK)
+				err = errno != 0 ? errno : EIO;
+			sent += n;
+		} else if (w < 0 && errno != EINTR) {
+			err = errno;
+		}
+	}
+	if (err == 0 && sent < len)
+		err = ECANCELED;
+	while ((int32_t)(want - got) > 0) {
+		int e = __net_zc_park(fd, &got);
+		if (e != 0 && err == 0)
+			err = e;
+	}
+	*out_sent = sent;
+	(void)xtc_mask_leave();
+	return err == 0 ? XTC_OK : XTC_E_SYS(err);
+}
+#endif
+
+/* PUBLIC: int xtc_net_send_zc __P((int, const void *, size_t, size_t *)); */
+/*
+ * io_uring's SEND_ZC first, then MSG_ZEROCOPY, then a copying send: each
+ * way that cannot take the socket answers XTC_E_NOSYS and leaves the rest
+ * to the next.  Each finishes with its own bytes before the next starts,
+ * so they can follow one another within a call.
+ */
+int
+xtc_net_send_zc(int fd, const void *buf, size_t len, size_t *out_n)
+{
+	const uint8_t *p = buf;
+	size_t done = 0, n = 0;
+	int rc = XTC_E_NOSYS;
+
+	if (out_n == NULL || fd < 0 || (buf == NULL && len > 0))
+		return XTC_E_INVAL;
+	if (!__xtc_sim_active()) {
+		rc = __net_zc_uring(fd, p, len, &n);
+		done += n;
+#if __NET_HAVE_MSG_ZC
+		if (rc == XTC_E_NOSYS) {
+			rc = __net_zc_errq(fd, p + done, len - done, &n);
+			done += n;
+		}
+#endif
+	}
+	if (rc == XTC_E_NOSYS) {
+		rc = __net_send_all(fd, p + done, len - done, &n);
+		done += n;
+	}
+	if (rc == XTC_OK)
+		*out_n = done;
+	return rc;
+}
+
+/* PUBLIC: int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *)); */
+/*
+ * The kernel path parks on EAGAIN and loops until len is sent or the
+ * file ends.  Under the simulator it takes the copy, so the file read is
+ * the sim's (its faults, its crash model) and no real socket wait leaks
+ * into a seeded run beyond what xtc_net_send_frame already does.
+ */
+int
+xtc_net_sendfile(int sock, int file_fd, int64_t off, size_t len,
+    size_t *out_n)
+{
+#if __NET_HAVE_SENDFILE
+	size_t done = 0;
+#endif
+
+	if (out_n == NULL || sock < 0 || file_fd < 0 || off < 0)
+		return XTC_E_INVAL;
+#if __NET_HAVE_SENDFILE
+	if (__xtc_sim_active())
+		return __net_sendfile_copy(sock, file_fd, off, len, out_n);
+	while (done < len) {
+		size_t want = len - done;
+		int64_t r;
+
+		/* Linux moves at most 0x7ffff000 bytes per call anyway. */
+		if (want > (size_t)XTC_NET_IO_CHUNK)
+			want = (size_t)XTC_NET_IO_CHUNK;
+		r = __net_sendfile_once(sock, file_fd, off + (int64_t)done,
+		    want);
+		if (r > 0) {
+			done += (size_t)r;
+			continue;
+		}
+		if (r == 0)
+			break;                      /* end of file */
+		if (r != XTC_E_AGAIN)
+			return (int)r;
+		if (__net_wait_fd(sock, XTC_IO_WRITABLE, -1) != 0)
+			return XTC_E_IO;
+	}
+	*out_n = done;
+	return XTC_OK;
+#else
+	return __net_sendfile_copy(sock, file_fd, off, len, out_n);
+#endif
 }
 
 #if !defined(_WIN32)

@@ -20,9 +20,15 @@
 .Nm xtc_net_send_frame ,
 .Nm xtc_net_send_framev ,
 .Nm xtc_net_recv_frame ,
+.Nm xtc_net_send_zc ,
+.Nm xtc_net_sendfile ,
 .Nm xtc_net_udp_socket ,
 .Nm xtc_net_udp_sendto ,
 .Nm xtc_net_udp_recvfrom ,
+.Nm xtc_net_udp_sendn ,
+.Nm xtc_net_udp_recvn ,
+.Nm xtc_net_addr_set ,
+.Nm xtc_net_addr_get ,
 .Nm xtc_dns_resolve ,
 .Nm xtc_dns_resolve_deadline ,
 .Nm XTC_TCP_OPTS_DEFAULT
@@ -63,11 +69,23 @@
 .Ft int
 .Fn xtc_net_recv_frame "int fd" "void **out" "size_t *out_len" "size_t max_len" "int64_t timeout_ns"
 .Ft int
+.Fn xtc_net_send_zc "int fd" "const void *buf" "size_t len" "size_t *out_n"
+.Ft int
+.Fn xtc_net_sendfile "int sock" "int file_fd" "int64_t off" "size_t len" "size_t *out_n"
+.Ft int
 .Fn xtc_net_udp_socket "xtc_net_family_t fam" "const char *host" "int port" "int *out_fd"
 .Ft int
 .Fn xtc_net_udp_sendto "int fd" "const void *buf" "size_t len" "const char *host" "int port"
 .Ft int
 .Fn xtc_net_udp_recvfrom "int fd" "void *buf" "size_t buflen" "char *out_host" "size_t out_host_size" "int *out_port" "size_t *out_n"
+.Ft int
+.Fn xtc_net_udp_sendn "int fd" "xtc_net_dgram_t *d" "int n" "size_t *out_n"
+.Ft int
+.Fn xtc_net_udp_recvn "int fd" "xtc_net_dgram_t *d" "int n" "int64_t timeout_ns" "size_t *out_n"
+.Ft int
+.Fn xtc_net_addr_set "xtc_net_addr_t *addr" "const char *host" "int port"
+.Ft int
+.Fn xtc_net_addr_get "const xtc_net_addr_t *addr" "char *out_host" "size_t out_host_size" "int *out_port"
 .Ft int
 .Fn xtc_dns_resolve "const char *hostname" "int port" "xtc_net_family_t fam" "char *out_addr" "size_t out_addr_size"
 .Ft int
@@ -148,6 +166,106 @@ receives one datagram, filling
 and
 .Fa out_n
 with the peer address and byte count.
+.Pp
+.Sy UDP batches (2.9).
+.Fn xtc_net_udp_sendn
+and
+.Fn xtc_net_udp_recvn
+move up to
+.Dv XTC_NET_DGRAM_MAX
+(1024) datagrams per call, described by an array of
+.Vt xtc_net_dgram_t :
+.Fa buf
+and
+.Fa len
+(the payload, or the receive buffer's capacity),
+.Fa addr
+(the destination, or the sender), and on receive the outputs
+.Fa n
+(the datagram's bytes) and
+.Fa flags
+.Pq Dv XTC_NET_DGRAM_TRUNC No when the datagram was longer than Fa len .
+The struct is size-first, one per datagram rather than one options
+struct per call, because the per-datagram fields are the call's whole
+input: start each element from
+.Dv XTC_NET_DGRAM_INIT .
+The calls step through the array by
+.Fa d Ns [0].size ,
+so an array built against an older header keeps working when a field
+is appended; every element of one array must have that size.
+On Linux and FreeBSD a call is
+.Xr sendmmsg 2
+or
+.Xr recvmmsg 2 ,
+32 datagrams per system call; elsewhere and under the simulator it is
+one send or receive per datagram, with the same results.
+.Pp
+.Fn xtc_net_udp_sendn
+sends all
+.Fa n
+in order, parking the calling fiber while the socket buffer is full,
+and returns
+.Dv XTC_OK
+with
+.Fa *out_n
+=
+.Fa n ;
+on a send error it stops and returns
+.Dv XTC_E_SYS(errno)
+with
+.Fa *out_n
+the number sent before it.
+.Fn xtc_net_udp_recvn
+returns as soon as at least one datagram is in, with what the socket
+holds then, up to
+.Fa n ,
+and the count in
+.Fa *out_n .
+.Fa timeout_ns :
+.Dv XTC_FOREVER
+waits until a datagram arrives,
+.Dv XTC_NOWAIT
+tries once
+.Pq Dv XTC_E_AGAIN No when there is none ,
+a positive value bounds the wait
+.Pq Dv XTC_E_TIMEDOUT No when it runs out with none .
+Both refuse, with
+.Dv XTC_E_INVAL
+and before anything moves, an
+.Fa n
+outside 1 to
+.Dv XTC_NET_DGRAM_MAX ,
+a NULL
+.Fa d
+or
+.Fa out_n ,
+an element whose
+.Fa size
+differs from
+.Fa d Ns [0].size
+or does not cover the struct, and a NULL
+.Fa buf
+with a non-zero
+.Fa len .
+.Pp
+The peer travels as an opaque
+.Vt xtc_net_addr_t ,
+a binary socket address, so the hot path neither resolves nor prints
+it: copy a received datagram's
+.Fa addr
+into the reply as it is.
+.Fn xtc_net_addr_set
+fills one from a numeric IPv4 or IPv6
+.Fa host
+and a
+.Fa port
+.Pq a name is Dv XTC_E_INVAL ; resolve it once with Fn xtc_dns_resolve ;
+.Fn xtc_net_addr_get
+prints it into
+.Fa out_host
+(46 bytes hold any address) and
+.Fa *out_port ,
+either of which may be NULL.
 .Pp
 .Fn xtc_dns_resolve
 resolves
@@ -350,6 +468,129 @@ on a fd
 .Dv FIONBIO
 .Pq Windows path .
 .Pp
+.Fn xtc_net_send_zc
+sends
+.Fa len
+bytes of
+.Fa buf
+on the connected stream socket
+.Fa fd
+without the kernel copying them: the network card reads
+.Fa buf
+itself.
+It returns when every byte is sent and the kernel no longer references
+.Fa buf ,
+so the caller may reuse or free the buffer as soon as it returns, as
+after a copying send; until then nothing may write
+.Fa buf ,
+since the bytes on the wire are what it holds when the card reads it.
+The kernel releases the pages once the peer has acknowledged the data,
+so a call takes at least a round trip, and a peer that stops reading
+holds it until its window opens
+.Pq bound that with Fa user_timeout_ms .
+On io_uring (Linux 6.0 and later) each piece of up to 1 MiB is one
+.Dv IORING_OP_SEND_ZC
+and the fiber parks for its completion and its notification; on the
+other Linux backends it is
+.Xr send 2
+with
+.Dv MSG_ZEROCOPY
+.Pq Dv SO_ZEROCOPY No is set on the socket ,
+and the fiber parks for the notifications on the socket's error queue.
+A piece the kernel will not pin (each user's pinned pages count against
+.Dv RLIMIT_MEMLOCK )
+is sent as a copy.
+Elsewhere (macOS, the BSDs, illumos, AIX, Windows), on a socket that
+does not do zero copy (a UNIX socket), with the select backend, and
+under the simulator, it is an ordinary copying send with the same bytes
+and outcome; on loopback the kernel copies it too.
+.Dv XTC_OK
+with
+.Fa *out_n
+=
+.Fa len ;
+.Dv XTC_E_INVAL
+for a NULL
+.Fa out_n ,
+a negative
+.Fa fd ,
+or a NULL
+.Fa buf
+with a non-zero
+.Fa len ;
+.Dv XTC_E_SYS(errno)
+when the send fails, after the kernel has released what was already
+sent.
+One call at a time per socket: two zero-copy sends on one socket at
+once would mix their notifications.
+A kill or a send error stops the sending but not the wait for what is
+already in flight, so a killed fiber unwinds only once the kernel has
+released the buffer; for a peer that stopped reading that is when the
+connection ends.
+.Xr shutdown 2
+does not end it, because the queued data stays pinned;
+.Fa user_timeout_ms
+does
+.Pq Dv XTC_E_SYS(ETIMEDOUT) ,
+and so does an abortive disconnect from another fiber,
+.Xr connect 2
+to an
+.Dv AF_UNSPEC
+address
+.Pq Dv XTC_E_SYS(ECONNRESET) .
+.Pp
+.Fn xtc_net_sendfile
+sends up to
+.Fa len
+bytes of the file
+.Fa file_fd ,
+from file offset
+.Fa off ,
+to the stream socket
+.Fa sock
+without copying them through user space:
+.Xr sendfile 2
+on Linux and FreeBSD.
+Elsewhere, and under the simulator, it reads the file into a buffer of
+its own
+.Pq Xr xtc_aio_read 3
+and sends that: the same bytes and outcome, at the cost of the copy.
+It returns when all
+.Fa len
+bytes are sent or the file ends, with the count in
+.Fa *out_n
+(0 at or past the end of the file).
+A full socket parks the calling fiber until it is writable, as
+.Fn xtc_net_send_frame
+does; off a fiber the OS thread waits in
+.Xr poll 2 .
+The file's own offset does not move.
+A peer that has gone is
+.Dv XTC_E_SYS(EPIPE) ,
+never SIGPIPE: the call holds SIGPIPE blocked around
+.Xr sendfile 2 ,
+which takes no
+.Dv MSG_NOSIGNAL .
+.Dv XTC_E_INVAL
+for a NULL
+.Fa out_n
+or a negative
+.Fa sock ,
+.Fa file_fd
+or
+.Fa off ;
+.Dv XTC_E_SYS(errno)
+when the read or the send fails, with
+.Fa *out_n
+unwritten.
+The kernel reads a page that is not cached on the calling thread, so a
+cold range stalls the loop for the disk: use it for cached data (a log
+segment just written, a hot static file), or read cold data with
+.Xr xtc_aio_read 3
+and send it.
+For a kernel-TLS connection use
+.Xr xtc_tls_sendfile 3 .
+.Pp
 .Sy Unix domain sockets:
 .Fn xtc_net_unix_listen
 and
@@ -465,6 +706,77 @@ collector name its resolver took 3.9 s to reject, with a 2 s deadline
 set.
 A fully asynchronous resolver (c-ares-style, with its own sockets on the
 loop) would bound the pool thread as well; it is not implemented.
+.Ss One listener per loop
+A server with several loops
+.Pq Xr xtc_exec 3
+can accept on all of them in one of two ways.
+One acceptor proc on one loop takes every connection with
+.Fn xtc_net_accept
+and spawns its connection proc on a chosen loop; the acceptor's loop
+then does all the accepting, which at a high connection rate is its
+bottleneck.
+Or each loop opens its own listener on the same port, with
+.Fa reuseport
+set in
+.Vt xtc_tcp_opts_t ,
+and runs its own acceptor: the kernel
+.Pq Dv SO_REUSEPORT , No Linux 3.9 and the BSDs
+spreads new connections across the listeners by a hash of the
+connection, so each loop accepts its own share, and a connection
+proc stays on the loop that accepted it.
+.Pp
+The failure mode of the second way is silent.
+.Dv SO_REUSEPORT
+lets ANY socket of the same user bind the port, so a second copy of
+the server (a stale one left from a test, a restart that overlapped
+its predecessor) binds successfully, and the kernel then splits new
+connections between the two processes: half the clients talk to the
+old server, and nothing fails.
+A server that must be the only one on its port leaves
+.Fa reuseport
+at 0, so a second bind fails with
+.Dv EADDRINUSE ;
+the rexis example does that, and it is the reason the default is 0.
+One that uses it should make itself the only owner another way (a
+lock file or a pid file taken before the bind) and treat a bind that
+it did not expect to share as an error.
+On Linux a listener closed while connections wait in its accept
+queue resets them rather than handing them to the other listeners, so
+a reuseport server that stops one loop at a time loses the connections
+queued on the loop it stops.
+.Ss Zero copy, and when it pays
+.Fn xtc_net_send_zc
+and
+.Fn xtc_net_sendfile
+save the sender's CPU only on a network card; on loopback the kernel
+copies both.
+Measured between two hosts on 1 GbE (the link is the bound, at about
+118 MB/s), one sender fiber on io_uring, 1 GiB per run, the sender's
+user and system CPU per GB, each figure the range of the medians of two
+runs of three interleaved rounds: a
+.Xr send 2
+copy took 0.51-0.52, 0.33-0.34 and 0.36-0.38 s/GB at 4 KiB, 64 KiB and
+1 MiB per call;
+.Fn xtc_net_sendfile
+0.77-0.78, 0.16-0.18 and 0.12-0.13; and
+.Fn xtc_net_send_zc
+2.6-2.8, 0.31-0.43 and 0.17-0.21, at 13, 81-83 and 113-114 MB/s,
+because each call waits for the peer to acknowledge its data before the
+kernel releases the pages.
+So zero copy pays from about 1 MiB per call (about half the CPU of a
+copy), costs about what a copy does at 64 KiB while running slower, and
+costs more below; sendfile pays from 64 KiB.
+The epoll backend measured the same within a few hundredths, except
+.Fn xtc_net_send_zc
+below 1 MiB, which cost about twice as much there.
+For datagrams,
+.Fn xtc_net_udp_sendn
+saves the library's work per datagram:
+.Fn xtc_net_udp_sendto
+resolves its host string on every call, 0.3 to 1.2 us of user time per
+datagram against under 0.05 for batches of 32.
+The total, mostly the kernel's, was 1.3 to 6.7 us per datagram and
+varied more between runs than between the calls.
 .Sh PLATFORM-SPECIFIC NOTES
 .Bl -tag -width "Windows" -offset indent
 .It Linux
@@ -647,6 +959,8 @@ CONVENTIONS):
 any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_net_accept ,
+.Fn xtc_net_addr_get ,
+.Fn xtc_net_addr_set ,
 .Fn xtc_net_apply_tcp_opts ,
 .Fn xtc_net_apply_tcp_opts_ex ,
 .Fn xtc_net_close ,
@@ -669,6 +983,10 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_net_recv_frame ,
 .Fn xtc_net_send_frame ,
 .Fn xtc_net_send_framev ,
+.Fn xtc_net_send_zc ,
+.Fn xtc_net_sendfile ,
+.Fn xtc_net_udp_recvn ,
+.Fn xtc_net_udp_sendn ,
 .Fn xtc_net_udp_sendto
 .El
 .\" context:end
@@ -679,6 +997,14 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_net_send_zc ,
+.Fn xtc_net_sendfile ,
+.Fn xtc_net_udp_sendn ,
+.Fn xtc_net_udp_recvn ,
+.Fn xtc_net_addr_set ,
+and
+.Fn xtc_net_addr_get
+arrived in 2.9.
 .Fn xtc_net_apply_tcp_opts_ex ,
 .Fn xtc_net_dial_deadline ,
 the per-platform keepalive map, and non-inheritable Windows sockets

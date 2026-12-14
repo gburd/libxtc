@@ -874,6 +874,48 @@ aio_ns_run(struct __xtc_fs_ns *ns)
 }
 
 /*
+ * See aio_int.h.  As aio_ns_run: park until the completion, nudging the
+ * submitting loop when a migratable fiber resumes elsewhere.  The kernel
+ * writes `a` (on this frame) until the notification, so the park cannot
+ * unwind before it; the kill point follows.  Not counted with the file
+ * AIO in the loop's stats: it is socket I/O.
+ */
+int
+__xtc_aio_send_zc(int fd, const void *buf, uint32_t len, int *out_res)
+{
+	xtc_task_t  *t = __xtc_current_task();
+	xtc_loop_t  *loop = __xtc_current_loop;
+	xtc_aio_t    a;
+	int          rc;
+
+	if (t == NULL || loop == NULL || loop->io == NULL)
+		return XTC_E_NOSYS;
+	memset(&a, 0, sizeof a);
+	a.size = sizeof a;
+	a.fd = fd;
+	a.op = __XTC_AIO_SENDZC;
+	a.buf = (void *)(uintptr_t)buf;
+	a.len = len;
+	a.tag = t;
+	if ((rc = __xtc_io_send_zc(loop->io, &a)) != XTC_OK)
+		return rc;
+	while (!__xtc_aio_done_get(&a)) {
+		t->park_requested = 1;
+		xtc_atomic_store_u32(&t->wake_revents, 0, xtc_mo_relaxed);
+		XTC_PROBE_FIBER_PARK((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)&a);
+		xtc_yield();
+		XTC_PROBE_FIBER_RESUME((uintptr_t)t, XTC_PROBE_PARK_AIO,
+		    (uintptr_t)&a);
+		if (!__xtc_aio_done_get(&a) && __xtc_current_loop_get() != loop)
+			(void)xtc_loop_wake(loop);
+	}
+	*out_res = a.res;
+	AIO_KILL_POINT();
+	return XTC_OK;
+}
+
+/*
  * Run ns with cancellation masked and return its raw result.  A kill
  * that arrived during the op is NOT delivered here: the caller asks
  * __xtc_mask_will_unwind, releases what the op produced only if the call

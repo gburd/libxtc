@@ -302,6 +302,19 @@ __xtc_io_aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n, int flush)
 	return XTC_E_NOSYS;
 }
 
+/* PUBLIC: int __xtc_io_send_zc __P((xtc_io_t *, xtc_aio_t *)); */
+/*
+ * No completion-based zero-copy send here: xtc_net_send_zc uses
+ * MSG_ZEROCOPY where the kernel has it, else a copying send.
+ */
+int
+__xtc_io_send_zc(xtc_io_t *io, xtc_aio_t *a)
+{
+	(void)io;
+	(void)a;
+	return XTC_E_NOSYS;
+}
+
 /* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */
 /*
  * No native namespace op here (kqueue's POSIX AIO, IOCP and event ports

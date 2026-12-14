@@ -7,6 +7,7 @@
  * test/m2/test_net.c -- verifies M19.1 networking helpers.
  */
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,9 +25,12 @@
 #  include <ws2tcpip.h>
 #  include <io.h>
 #else
+#  include <signal.h>
 #  include <sys/socket.h>
+#  include <sys/wait.h>
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
+#  include "xtc_proc.h"
 #endif
 
 /* ----- TCP listen + dial pair --------------------------------- */
@@ -500,6 +504,366 @@ test_setnonblock(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(_WIN32)
+/* ----- xtc_net_sendfile ------------------------------------------
+ * A file larger than the socketpair's buffer goes out whole, so the
+ * sender parks on a full socket while a receiver proc on the same loop
+ * drains it; a range that runs past the end of the file is short; an
+ * offset past it sends nothing; a dead peer is EPIPE, not SIGPIPE. */
+#define SF_FILE   (3u * 1024u * 1024u + 123u)
+
+struct sf_state {
+	int     sv[2];
+	int     file_fd;
+	int     send_rc;
+	size_t  sent;
+	size_t  got;
+	int     bad;      /* bytes that differ from the file's pattern */
+};
+
+static uint8_t
+sf_byte(size_t i)
+{
+	return (uint8_t)(i * 31u + (i >> 13));
+}
+
+static void
+sf_sender(void *arg)
+{
+	struct sf_state *s = arg;
+	s->send_rc = xtc_net_sendfile(s->sv[0], s->file_fd, 100,
+	    SF_FILE, &s->sent);
+	(void)shutdown(s->sv[0], SHUT_WR);
+}
+
+static void
+sf_receiver(void *arg)
+{
+	struct sf_state *s = arg;
+	static uint8_t buf[65536];
+	uint32_t rev;
+	for (;;) {
+		ssize_t r = recv(s->sv[1], buf, sizeof buf, 0);
+		size_t i;
+		if (r > 0) {
+			for (i = 0; i < (size_t)r; i++)
+				s->bad += buf[i] != sf_byte(100 + s->got + i);
+			s->got += (size_t)r;
+			continue;
+		}
+		if (r == 0)
+			return;
+		if (xtc_proc_wait_fd(s->sv[1], XTC_IO_READABLE,
+		    10LL * 1000000000, &rev) != XTC_OK)
+			return;
+	}
+}
+
+static int
+sf_file(void)
+{
+	char tmpl[] = "/tmp/xtc_sendfile_XXXXXX";
+	static uint8_t chunk[65536];
+	size_t off, i;
+	int fd = mkstemp(tmpl);
+	munit_assert_int(fd, >=, 0);
+	(void)unlink(tmpl);
+	for (off = 0; off < SF_FILE; off += sizeof chunk) {
+		size_t n = SF_FILE - off < sizeof chunk ? SF_FILE - off :
+		    sizeof chunk;
+		for (i = 0; i < n; i++)
+			chunk[i] = sf_byte(off + i);
+		munit_assert_int((int)write(fd, chunk, n), ==, (int)n);
+	}
+	return fd;
+}
+
+static MunitResult
+test_sendfile(const MunitParameter p[], void *d)
+{
+	struct sf_state s;
+	xtc_loop_t *loop = NULL;
+	size_t n = 99;
+	pid_t pid;
+	int st = 0;
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	s.file_fd = sf_file();
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, s.sv), ==, 0);
+	munit_assert_int(xtc_net_setnonblock(s.sv[0]), ==, XTC_OK);
+	munit_assert_int(xtc_net_setnonblock(s.sv[1]), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, sf_receiver, &s, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, sf_sender, &s, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	/* From offset 100 the file holds SF_FILE - 100 bytes: a short send. */
+	munit_assert_int(s.send_rc, ==, XTC_OK);
+	munit_assert_size(s.sent, ==, SF_FILE - 100);
+	munit_assert_size(s.got, ==, SF_FILE - 100);
+	munit_assert_int(s.bad, ==, 0);
+	/* The file's own offset did not move. */
+	munit_assert_int((int)lseek(s.file_fd, 0, SEEK_CUR), ==, (int)SF_FILE);
+	xtc_net_close(s.sv[0]);
+	xtc_net_close(s.sv[1]);
+
+	/* Off a fiber, past the end, and refused arguments. */
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, s.sv), ==, 0);
+	munit_assert_int(xtc_net_sendfile(s.sv[0], s.file_fd, SF_FILE + 5,
+	    10, &n), ==, XTC_OK);
+	munit_assert_size(n, ==, 0);
+	munit_assert_int(xtc_net_sendfile(s.sv[0], s.file_fd, 0, 7, &n), ==,
+	    XTC_OK);
+	munit_assert_size(n, ==, 7);
+	munit_assert_int(xtc_net_sendfile(s.sv[0], s.file_fd, 0, 7, NULL), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_net_sendfile(-1, s.file_fd, 0, 7, &n), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_net_sendfile(s.sv[0], -1, 0, 7, &n), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_net_sendfile(s.sv[0], s.file_fd, -1, 7, &n), ==,
+	    XTC_E_INVAL);
+
+	/* A dead peer: EPIPE, in a child with SIGPIPE at its default. */
+	xtc_net_close(s.sv[1]);
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		(void)signal(SIGPIPE, SIG_DFL);
+		_exit(xtc_net_sendfile(s.sv[0], s.file_fd, 0, 4096, &n) ==
+		    XTC_E_SYS(EPIPE) ? 0 : 10);
+	}
+	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+	munit_assert_false(WIFSIGNALED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 0);
+	xtc_net_close(s.sv[0]);
+	(void)close(s.file_fd);
+	return MUNIT_OK;
+}
+#endif
+
+#if !defined(_WIN32)
+/* ----- xtc_net_send_zc -------------------------------------------
+ * The buffer contract: the call returns only once the kernel is done
+ * with buf, so overwriting buf at once must not change what the peer
+ * receives.  Over TCP loopback (where Linux copies a zero-copy send but
+ * still notifies it, so the notification path runs), 8 MiB per call
+ * against a receiver that drains 16 KiB per turn, so the sender parks
+ * on a full socket; each round fills buf with a round number, sends, then
+ * poisons it.  On a socketpair (no zero copy) the call is a plain send.
+ */
+#define ZC_LEN  (8u * 1024u * 1024u)
+#define ZC_ROUNDS 4
+
+struct zc_state {
+	int      fd[2];
+	int      rc[ZC_ROUNDS];
+	size_t   sent[ZC_ROUNDS];
+	size_t   got;
+	size_t   bad;
+	uint8_t *buf;
+};
+
+static void
+zc_sender(void *arg)
+{
+	struct zc_state *s = arg;
+	int r;
+	for (r = 0; r < ZC_ROUNDS; r++) {
+		memset(s->buf, 'A' + r, ZC_LEN);
+		s->rc[r] = xtc_net_send_zc(s->fd[0], s->buf, ZC_LEN, &s->sent[r]);
+		memset(s->buf, 'x', ZC_LEN);     /* the kernel is done with it */
+	}
+	(void)shutdown(s->fd[0], SHUT_WR);
+}
+
+static void
+zc_receiver(void *arg)
+{
+	struct zc_state *s = arg;
+	static uint8_t b[16384];
+	uint32_t rev;
+	for (;;) {
+		ssize_t r = recv(s->fd[1], b, sizeof b, 0);
+		size_t i;
+		if (r > 0) {
+			for (i = 0; i < (size_t)r; i++)
+				s->bad += b[i] !=
+				    (uint8_t)('A' + (s->got + i) / ZC_LEN);
+			s->got += (size_t)r;
+			(void)xtc_yield();
+			continue;
+		}
+		if (r == 0)
+			return;
+		if (xtc_proc_wait_fd(s->fd[1], XTC_IO_READABLE,
+		    10LL * 1000000000, &rev) != XTC_OK)
+			return;
+	}
+}
+
+static void
+zc_run(struct zc_state *s)
+{
+	xtc_loop_t *loop = NULL;
+	int r;
+	munit_assert_int(xtc_net_setnonblock(s->fd[0]), ==, XTC_OK);
+	munit_assert_int(xtc_net_setnonblock(s->fd[1]), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zc_receiver, s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zc_sender, s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	for (r = 0; r < ZC_ROUNDS; r++) {
+		munit_assert_int(s->rc[r], ==, XTC_OK);
+		munit_assert_size(s->sent[r], ==, ZC_LEN);
+	}
+	munit_assert_size(s->got, ==, (size_t)ZC_LEN * ZC_ROUNDS);
+	munit_assert_size(s->bad, ==, 0);
+	xtc_net_close(s->fd[0]);
+	xtc_net_close(s->fd[1]);
+}
+
+/* A kill while the peer reads nothing: the sender stops, but unwinds
+ * only once the kernel has let go of the buffer, which for a peer that
+ * stopped reading is when the connection ends.  The killer disconnects
+ * the sender's socket after a while; until then the sender must not have
+ * exited. */
+struct zk_state {
+	int        fd[2];
+	xtc_pid_t  sender;
+	int        exited_early;
+	int        finished;     /* the send returned: it must not */
+	int        sender_done;
+	uint8_t   *buf;
+};
+
+static void
+zk_sender(void *arg)
+{
+	struct zk_state *s = arg;
+	size_t n;
+	(void)xtc_net_send_zc(s->fd[0], s->buf, ZC_LEN, &n);
+	s->finished = 1;
+}
+
+static void
+zk_sender_exit(void *arg)
+{
+	struct zk_state *s = arg;
+	s->sender_done = 1;
+}
+
+static void
+zk_sender_main(void *arg)
+{
+	(void)xtc_proc_at_exit(zk_sender_exit, arg);
+	zk_sender(arg);
+}
+
+static void
+zk_killer(void *arg)
+{
+	struct zk_state *s = arg;
+	struct sockaddr none;
+	(void)xtc_proc_sleep(50LL * 1000000);
+	(void)xtc_exit_pid(s->sender, 1);
+	(void)xtc_proc_sleep(100LL * 1000000);
+	s->exited_early = s->sender_done;
+	/* The connection ends: an abortive disconnect of the sender's own
+	 * socket drops its pinned queue (shutdown(2) would not). */
+	memset(&none, 0, sizeof none);
+	none.sa_family = AF_UNSPEC;
+	(void)connect(s->fd[0], &none, sizeof none);
+}
+
+static MunitResult
+test_send_zc_kill(const MunitParameter p[], void *d)
+{
+	struct zk_state s;
+	xtc_loop_t *loop = NULL;
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof sa;
+	int lfd = -1;
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	s.buf = xtc_malloc(ZC_LEN);
+	munit_assert_not_null(s.buf);
+	memset(s.buf, 'k', ZC_LEN);
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", 0, &opts,
+	    &lfd), ==, XTC_OK);
+	munit_assert_int(getsockname(lfd, (struct sockaddr *)&sa, &salen), ==,
+	    0);
+	munit_assert_int(xtc_net_dial(XTC_NET_INET, "127.0.0.1",
+	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
+	s.fd[1] = (int)accept(lfd, NULL, NULL);
+	munit_assert_int(s.fd[1], >=, 0);
+	xtc_net_close(lfd);
+	munit_assert_int(xtc_net_setnonblock(s.fd[0]), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zk_sender_main, &s, NULL,
+	    &s.sender), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zk_killer, &s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(s.sender_done, ==, 1);
+	munit_assert_int(s.exited_early, ==, 0);
+	munit_assert_int(s.finished, ==, 0);
+	xtc_net_close(s.fd[0]);
+	xtc_net_close(s.fd[1]);
+	xtc_free(s.buf);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_send_zc(const MunitParameter p[], void *d)
+{
+	struct zc_state s;
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof sa;
+	int lfd = -1;
+	size_t n = 0;
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	s.buf = xtc_malloc(ZC_LEN);
+	munit_assert_not_null(s.buf);
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", 0, &opts,
+	    &lfd), ==, XTC_OK);
+	memset(&sa, 0, sizeof sa);
+	munit_assert_int(getsockname(lfd, (struct sockaddr *)&sa, &salen), ==,
+	    0);
+	munit_assert_int(xtc_net_dial(XTC_NET_INET, "127.0.0.1",
+	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
+	s.fd[1] = (int)accept(lfd, NULL, NULL);
+	munit_assert_int(s.fd[1], >=, 0);
+	xtc_net_close(lfd);
+	zc_run(&s);
+
+	memset(&s.rc, 0, sizeof s.rc);
+	memset(&s.sent, 0, sizeof s.sent);
+	s.got = s.bad = 0;
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, s.fd), ==, 0);
+	zc_run(&s);
+
+	munit_assert_int(xtc_net_send_zc(3, s.buf, 1, NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_send_zc(-1, s.buf, 1, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_send_zc(3, NULL, 1, &n), ==, XTC_E_INVAL);
+	xtc_free(s.buf);
+	return MUNIT_OK;
+}
+
+#endif
+
 static MunitTest tests[] = {
 	{ "/tcp_listen_dial", test_tcp_listen_dial, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tcp_knobs",       test_tcp_knobs,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -510,6 +874,11 @@ static MunitTest tests[] = {
 	{ "/uds_creds_fail_closed", test_uds_creds_fail_closed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/setnonblock",     test_setnonblock,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/sendfile",        test_sendfile,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_zc",         test_send_zc,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_zc_kill",    test_send_zc_kill,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 #if defined(__linux__)
 	{ "/listen_backlog",  test_listen_backlog,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif

@@ -355,6 +355,43 @@ its descriptor to an fd-based facility such as `xtc_iosched`; before,
 a caller guessed the alignment and could not batch writes to a device
 (`test_bdev` `/m2/bdev/roundtrip`; `25_pageio`'s backup).
 
+## ADDED (2.9): `xtc_net_send_zc` sends without the kernel copying the buffer
+
+`xtc_net_send_zc(fd, buf, len, &n)` sends from `buf` with io_uring's
+`IORING_OP_SEND_ZC` (Linux 6.0 and later) or, on the other Linux
+backends, `MSG_ZEROCOPY`, and returns only once the kernel has released
+the buffer, so the caller may reuse it at once; elsewhere it is a
+copying send with the same result.  Nothing may write the buffer while
+the call runs (`test_net` `/m2/net/send_zc`: the buffer is overwritten
+the moment each call returns, and the peer must still see the bytes
+that were sent).
+
+## ADDED (2.9): `xtc_net_udp_sendn` and `xtc_net_udp_recvn` move datagrams in batches
+
+`xtc_net_udp_sendto` and `xtc_net_udp_recvfrom` move one datagram per
+system call, and resolve or print the peer's address on every call.
+The batch calls take an array of size-first `xtc_net_dgram_t` (buffer,
+length, peer, and on receive the byte count and a truncation flag) and
+move up to 1024 datagrams per call: sendmmsg(2) and recvmmsg(2), 32 per
+system call, on Linux and FreeBSD, one call per datagram elsewhere and
+under the simulator.  The peer is a binary `xtc_net_addr_t`, filled
+once from a numeric address (`xtc_net_addr_set`), printed on demand
+(`xtc_net_addr_get`), and copied from a request to its reply as it is.
+`xtc_net_udp_recvn` returns what has arrived once one datagram is in;
+its wait returns `XTC_E_TIMEDOUT` (`test_net_udp` `/m2/net_udp/udp_batch`).
+
+## ADDED (2.9): `xtc_net_sendfile` sends a file range to a socket
+
+A server that streamed a file to a socket read it into a buffer and
+sent the buffer, because the only sendfile call was
+`xtc_tls_sendfile`, for a kernel-TLS connection.
+`xtc_net_sendfile(sock, file_fd, off, len, &n)` is sendfile(2) on Linux
+and FreeBSD (its signature there differs, and is handled), and a read
+and send through a buffer of its own elsewhere and under the simulator.
+A full socket parks the fiber; a peer that has gone is
+`XTC_E_SYS(EPIPE)`, not SIGPIPE, though sendfile(2) takes no
+`MSG_NOSIGNAL` (`test_net` `/m2/net/sendfile`).
+
 ## FIXED (main, 2.1.14), security: `xtc_net_unix_recv_creds` reported an unknown sender as root
 
 `xtc_net_unix_recv_creds` returned `XTC_OK` with uid and gid 0 whenever
