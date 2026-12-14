@@ -478,6 +478,7 @@ lib_sources = files(
   'src/ptc/rcu.c',
   'src/ptc/par.c',
   'src/ptc/thrd_wait.c',
+  'src/ptc/thread.c',
   'src/ptc/chash.c',
   'src/ptc/cskip.c',
   'src/ptc/prob.c',

@@ -119,7 +119,8 @@ typedef struct xtc_par_opts {
 	 * thread, which is how a batch pool shares cores with loops; a
 	 * platform without the policy is XTC_E_NOSYS at create
 	 * (xtc_thread_set_sched, xtc_thread.h).  The caller, worker 0,
-	 * keeps its own policy. */
+	 * keeps its own policy.  NB: a field appended after sched starts
+	 * at offset 80, not 76 (tail padding a caller need not have zeroed). */
 	int         sched;
 } xtc_par_opts_t;
 

@@ -54,8 +54,8 @@ typedef struct xtc_exec_opts {
 	/* Where the loop threads run (2.9).  cpus: n_loops CPU ids, loop i
 	 * pinned to cpus[i] (n_loops must be > 0); NULL leaves the place
 	 * to `place`.  place: an xtc_exec_place_t, used when cpus is NULL.
-	 * A field appended after place starts at offset 40, past this
-	 * struct's tail padding. */
+	 * NB: a field appended after place starts at offset 40, not 36:
+	 * bytes 36 to 39 are tail padding a caller need not have zeroed. */
 	const int *cpus;
 	int        place;
 } xtc_exec_opts_t;

@@ -331,5 +331,7 @@ XTC_2.9 {
 		xtc_runtime_set_blocking_sched;
 		xtc_runtime_set_metrics;
 		xtc_runtime_tuning_visit;
+		xtc_thread_join;
 		xtc_thread_set_sched;
+		xtc_thread_spawn;
 } XTC_2.8;

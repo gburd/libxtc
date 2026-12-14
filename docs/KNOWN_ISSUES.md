@@ -216,7 +216,7 @@ full fence, and on a 48-vCPU x86-64 Linux host `bench_micro`
 `test_sim_chan` sweeps them under DST, with plant 260 for a waiter
 that skips its re-check after registering.
 
-## ADDED (2.9): an executor places its loops, and the blocking pool its threads
+## ADDED (2.9): placement for the loops, both pools, and the caller's own threads
 
 A server that wanted one loop per core had to spawn a task on each loop
 that called `xtc_thread_set_cpus`, and the executor kept the NUMA node it
@@ -246,6 +246,17 @@ there.  `xtc_thread_set_sched` puts the calling thread under
 `xtc_par_opts_t.sched` and `xtc_runtime_set_blocking_sched` apply one to
 a pool's threads.  `test_cpu` (`/set_sched`) and `test_blocking`
 (`/pool_sched`) cover them.
+
+A consumer that ran a device waiter, a private loop, or a compute thread
+had to start it with `pthread_create` and repeat what the library does
+for its own threads: open the synchronous fault signals (or a fault
+there dies with no dump), register the thread, name it, and place it.
+`xtc_thread_spawn(opts, fn, user, &t)` does all of that before `fn`
+runs, from a size-first `xtc_thread_opts_t` (`name`, `cpus`, `n_cpus`,
+`sched`, `qos`); a placement the thread cannot take is the spawn's
+error, with `fn` never run.  `xtc_thread_join(t, timeout_ns)` returns
+`XTC_E_TIMEDOUT` with `t` still joinable when the bound runs out.
+`test_thrd_wait` (`/spawn`) covers them.
 
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
