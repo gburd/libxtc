@@ -5,6 +5,11 @@
  * test/m5/test_exec.c -- verifies M5_CLAIMS.md Ex1-Ex4, Sp1-Sp3.
  */
 
+#if defined(__linux__)
+#define _GNU_SOURCE      /* sched_getcpu, CPU_COUNT: the placement test */
+#include <pthread.h>
+#include <sched.h>
+#endif
 #include <stdint.h>
 #include <time.h>
 
@@ -21,6 +26,10 @@
 #include "os_cpu.h"      /* __os_ncpus: size the exec to the host */
 #include "io_pipe_compat.h"
 #include "loop_int.h"     /* Ex5 reads n_timers_pub, the supervisor's input */
+#include "xtc_thread.h"   /* xtc_topology, xtc_thread_set_cpus: placement */
+
+/* The node exec.c records for loop idx (internal; see exec.c). */
+extern int __xtc_exec_loop_node(xtc_exec_t *e, int idx);
 #if !defined(_WIN32)
 #include <fcntl.h>       /* O_NONBLOCK for Blk6 pipe read end */
 #endif
@@ -1414,7 +1423,171 @@ test_quiesce_after_timer_drop(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * Placement (2.9).  Each loop records the CPU it runs on and how many
+ * CPUs its thread may use; the second CPU of the plan, when the host
+ * has one on another node, is where loop 1's task moves itself, to see
+ * the node hint follow it.
+ */
+#define PL_MAX 512
+static int g_pl_cpu[PL_MAX];
+static int g_pl_width[PL_MAX];
+static int g_pl_move = -1;      /* CPU loop 1's task moves to, or -1 */
+static int g_pl_moved_rc;
+
+static int
+place_probe(xtc_task_t *self, void *arg)
+{
+	int id = xtc_exec_loop_id();
+
+	(void)self;
+	(void)arg;
+	if (id == 1 && g_pl_move >= 0)
+		g_pl_moved_rc = xtc_thread_set_cpus(&g_pl_move, 1);
+	if (id >= 0 && id < PL_MAX) {
+#if defined(__linux__)
+		cpu_set_t m;
+
+		CPU_ZERO(&m);
+		g_pl_cpu[id] = sched_getcpu();
+		g_pl_width[id] = pthread_getaffinity_np(pthread_self(),
+		    sizeof m, &m) == 0 ? CPU_COUNT(&m) : -1;
+#else
+		g_pl_cpu[id] = -1;
+		g_pl_width[id] = -1;
+#endif
+	}
+	return XTC_TASK_DONE;
+}
+
+/* Run one probe per loop of e, then destroy it. */
+static void
+place_run(xtc_exec_t *e)
+{
+	int i, n = xtc_exec_n_loops(e);
+
+	for (i = 0; i < PL_MAX; i++)
+		g_pl_cpu[i] = g_pl_width[i] = -2;
+	for (i = 0; i < n; i++)
+		munit_assert_int(xtc_exec_spawn_on(e, i, place_probe, NULL,
+		    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+}
+
+/*
+ * xtc_exec_opts_t.cpus pins loop i to cpus[i] when the run starts it,
+ * PLACE_CORES puts one loop on each physical core, and a plan with a CPU
+ * the thread may not run on is refused at create.  After a fiber pins
+ * its loop thread elsewhere, the loop's recorded NUMA node is the new
+ * CPU's (it was read once, at start, before 2.9).
+ */
+static MunitResult
+test_place(const MunitParameter p[], void *d)
+{
+	xtc_topo_cpu_t t[PL_MAX];
+	xtc_exec_opts_t o = XTC_EXEC_OPTS_INIT;
+	xtc_exec_t *e = NULL;
+	int cpus[2], bad[2], n, i, j, cores = 0, other = -1;
+
+	(void)p; (void)d;
+	t[0].size = sizeof t[0];
+	n = xtc_topology(t, PL_MAX);
+	if (n == XTC_E_NOSYS) {
+		/* No topology (macOS): a plan cannot be checked. */
+		o.place = XTC_EXEC_PLACE_CORES;
+		munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_NOSYS);
+		return MUNIT_SKIP;
+	}
+	munit_assert_int(n, >=, 1);
+	if (n > PL_MAX)
+		n = PL_MAX;
+	/* A CPU on another node than t[0]'s, if the host has one. */
+	for (i = 1; i < n && other < 0; i++)
+		if (t[i].node >= 0 && t[0].node >= 0 && t[i].node != t[0].node)
+			other = t[i].cpu;
+
+	/* Refusals, before any thread starts. */
+	cpus[0] = t[0].cpu;
+	cpus[1] = t[n - 1].cpu;
+	o.n_loops = 2;
+	o.place = 7;
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
+	o.place = XTC_EXEC_PLACE_DEFAULT;
+	bad[0] = cpus[0];
+	bad[1] = 1 << 20;           /* no host has this CPU */
+	o.cpus = bad;
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
+	bad[1] = -1;
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
+	o.cpus = cpus;
+	o.n_loops = 0;              /* cpus needs a count */
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
+	o.n_loops = 2;
+	o.place = XTC_EXEC_PLACE_CORES;
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
+	o.place = XTC_EXEC_PLACE_DEFAULT;
+
+	/* An explicit list: loop i runs on cpus[i], and only there. */
+	g_pl_move = other;
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_OK);
+	place_run(e);
+#if defined(__linux__)
+	munit_assert_int(g_pl_width[0], ==, 1);
+	munit_assert_int(g_pl_cpu[0], ==, cpus[0]);
+	if (other < 0) {
+		munit_assert_int(g_pl_width[1], ==, 1);
+		munit_assert_int(g_pl_cpu[1], ==, cpus[1]);
+	}
+#endif
+	/* The node hint is that of the CPU the loop now runs on. */
+	for (i = 0; i < n && t[i].cpu != (other >= 0 ? other : cpus[1]); i++)
+		;
+	if (other >= 0)
+		munit_assert_int(g_pl_moved_rc, ==, XTC_OK);
+	if (i < n && t[i].node >= 0)
+		munit_assert_int(__xtc_exec_loop_node(e, 1), ==, t[i].node);
+	g_pl_move = -1;
+	xtc_exec_destroy(e);
+
+	/* PLACE_CORES: one loop per core, each on its own core. */
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < i && (t[i].core < 0 || t[j].core != t[i].core);
+		    j++)
+			;
+		if (j == i)
+			cores++;
+	}
+	o.cpus = NULL;
+	o.n_loops = 0;
+	o.place = XTC_EXEC_PLACE_CORES;
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_OK);
+	munit_assert_int(xtc_exec_n_loops(e), ==, cores);
+	place_run(e);
+	xtc_exec_destroy(e);
+#if defined(__linux__)
+	for (i = 0; i < cores && i < PL_MAX; i++) {
+		int ci = -1, cj = -1, k;
+
+		munit_assert_int(g_pl_width[i], ==, 1);
+		for (k = 0; k < n; k++)
+			if (t[k].cpu == g_pl_cpu[i])
+				ci = t[k].core;
+		for (j = 0; j < i; j++) {
+			for (k = 0; k < n; k++)
+				if (t[k].cpu == g_pl_cpu[j])
+					cj = t[k].core;
+			if (ci >= 0)
+				munit_assert_int(ci, !=, cj);
+		}
+	}
+#endif
+	o.n_loops = cores + 1;      /* more loops than cores */
+	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
+	{ "/place",                   test_place,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Ex1_Ex2_init_fini",       test_init_fini,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/create_opts",              test_create_opts,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Ex3_run_until_done",      test_run_until_done,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

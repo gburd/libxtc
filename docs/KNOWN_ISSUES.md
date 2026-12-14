@@ -216,6 +216,20 @@ full fence, and on a 48-vCPU x86-64 Linux host `bench_micro`
 `test_sim_chan` sweeps them under DST, with plant 260 for a waiter
 that skips its re-check after registering.
 
+## ADDED (2.9): an executor places its loops
+
+A server that wanted one loop per core had to spawn a task on each loop
+that called `xtc_thread_set_cpus`, and the executor kept the NUMA node it
+read when the loop's thread started, so the steal order and
+`xtc_batch_loop_for_device` went on using the old node after the move.
+`xtc_exec_opts_t` gains `cpus` (one CPU per loop, each loop's thread
+pins itself as it starts) and `place`, whose `XTC_EXEC_PLACE_CORES` puts
+one loop on the first CPU of each physical core from `xtc_topology`.
+`xtc_exec_create` refuses a CPU the thread may not run on with
+`XTC_E_INVAL`.  A loop records its node after the pin, and again
+whenever `xtc_thread_set_cpus` moves its thread.  `test_exec`
+(`/m5/exec/place`) covers it.
+
 ## ADDED (2.9): `xtc_exec_loop_stats` says where a loop's time goes
 
 `xtc_loop_stats_t` had only `tasks_run` and `steals`, so nothing told a

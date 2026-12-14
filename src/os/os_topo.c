@@ -912,15 +912,43 @@ xtc_topology(xtc_topo_cpu_t *out, int max)
 }
 
 /*
+ * The calling thread's NUMA-node slot, or NULL.  An executor's loop
+ * thread registers its slot of the executor's per-loop node table, which
+ * the steal pass and xtc_batch_loop_for_device read, so a pin made after
+ * the loop started (xtc_thread_set_cpus from one of its fibers) moves
+ * the recorded node with the thread instead of leaving it stale.
+ */
+static XTC_THREAD_LOCAL int *g_node_slot;
+
+/*
+ * Register (or, with NULL, drop) the calling thread's node slot.  The
+ * slot is written relaxed: it is a placement hint read by other threads.
+ *
+ * PUBLIC: void __os_thread_set_node_slot __P((int *));
+ */
+void
+__os_thread_set_node_slot(int *slot)
+{
+	g_node_slot = slot;
+}
+
+/*
  * PUBLIC: int xtc_thread_set_cpus __P((const int *, int));
  */
 int
 xtc_thread_set_cpus(const int *cpus, int n)
 {
-	int i;
+	int i, rc;
 
-	if (!topo_simulated())
-		return __os_thread_set_cpus(cpus, n);
+	if (!topo_simulated()) {
+		rc = __os_thread_set_cpus(cpus, n);
+		/* The kernel has moved the thread onto the new set by the time
+		 * the pin returns, so the node it runs on now is the new one. */
+		if (rc == XTC_OK && g_node_slot != NULL)
+			xtc_atomic_store_i32(g_node_slot,
+			    __os_numa_current_node(), xtc_mo_relaxed);
+		return rc;
+	}
 	/* The synthetic host: check the set against it and pin nothing. */
 	if (cpus == NULL || n < 1)
 		return XTC_E_INVAL;
