@@ -354,12 +354,16 @@ xtc_cpu_quota(int *out_ncpus)
 
 	if (out_ncpus == NULL)
 		return XTC_E_INVAL;
+	/* The synthetic host is the same on every platform. */
+	if (__xtc_sim_active()) {
+		*out_ncpus = 0;
+		return XTC_OK;
+	}
 #if !defined(__linux__)
 	return XTC_E_NOSYS;
 #else
 # if !defined(XTC_IO_BACKEND_SIM)
-	if (!__xtc_sim_active())
-		q = __os_cpu_quota_ncpus();
+	q = __os_cpu_quota_ncpus();
 # endif
 	*out_ncpus = q > 0 ? q : 0;
 	return XTC_OK;
