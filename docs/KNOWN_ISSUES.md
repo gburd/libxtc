@@ -6,6 +6,21 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.1.15): sqlxtc did not stop on SIGTERM under a scan load
+
+The sqlxtc example's page provider topped the buffer pool's free list up
+to its target in each tick, and that last pass had no bound.  When
+fixers on the other loops took frames as fast as it freed them (three
+full scans on a 4-loop server), the pass never ended: the provider held
+its loop for the whole scan, and the server's drain, parked on that
+loop, waited behind it, so SIGTERM did not stop the server within its
+bound (`test_sqlxtc_stop`: 3 to 4 failing runs in 8 on a 224-thread
+host, on 2.9 and on v2026.12.12 alike).  The pass now evicts at most
+PP_SLICE frames per tick, as the provider's other two passes do; a miss
+that finds the free list empty evicts for itself.  12 of 12 runs (288
+stops) passed after, the slowest 0.72 s.  The library is not affected:
+this is the example's buffer manager.
+
 ## FIXED (main, 2.1.14): a signal restarted an `xtc_io_poll` wait with its whole timeout
 
 The epoll, poll, kqueue, event-port and AIX backends retried an
