@@ -67,6 +67,44 @@ call in 3.0 (docs/deprecations.md, "Planned for 3.0").
 `xtc_amutex_create_ex` and `xtc_slab_pressure_listen_ex` were already
 deprecated in 2.2.
 
+## CHANGED (3.0, planned): a timed wait returns `XTC_E_TIMEDOUT`, and a wrong context `XTC_E_STATE`
+
+Nothing here changes in 2.x; this is the change 3.0 will make, listed
+now so a program can be ready for it.  [Upgrading to 3.0]({{
+'/reference/upgrading-3.0/' | relative_url }}) has the full tables,
+generated from the headers, and names the test that will assert each
+call's 3.0 code.
+
+- In 2.9, 40 of the 54 calls that take a `timeout_ns` or a
+  `deadline_ns` return `XTC_E_AGAIN` when the wait runs out, the code
+  a `try_` call returns for "would block now".  In 3.0 they return
+  `XTC_E_TIMEDOUT`, as the 2.9 channel calls already do.  `XTC_E_AGAIN` keeps meaning "would
+  block now": an `XTC_NOWAIT` attempt that found nothing, or a full
+  mailbox.  Test a run-out wait with `xtc_err_is_timeout(rc)`, which
+  accepts both codes in every release from 2.8 on.
+- `xtc_arena_group_discard` checks each member once for a negative
+  timeout, `XTC_FOREVER` included.  In 3.0 a negative timeout waits, as
+  everywhere else.  Pass `XTC_NOWAIT` for a single check; that means
+  the same in both.  (`xtc_exit_pid_deadline`, the other call with
+  that contract, is removed in 3.0.)
+- In 2.9, 34 calls refuse a wrong calling context with a code other
+  than `XTC_E_STATE`: `XTC_E_INVAL` from `xtc_recv`, `xtc_proc_sleep`,
+  `xtc_link`, `xtc_monitor`, the `xtc_pdict` and recovery-registry
+  calls, `xtc_future_await` off a fiber, and the rest, and
+  `XTC_E_AGAIN` from `xtc_recv_correlate`.  In 3.0 each returns
+  `XTC_E_STATE`, and `XTC_E_INVAL` means a bad argument value only.  A
+  strict-context build (below) finds these calls in a program.
+
+`test_v3_outcomes` asserts the code of the build it is compiled
+against, so it checks the 2.x codes now and the 3.0 codes on the 3.0
+branch without an edit; the run-out cases that need a network, TLS, or
+a child process are in their own tests (`test_net_dial_deadline`,
+`test_net_resolve`, `test_tls_server`, `test_osproc`, `test_isolated`,
+`test_net_frame`, `test_accel`, `test_sup`), with the same switch.
+`test_wait_census` fails when a call whose code 3.0 changes has no such
+test, and when a call added in 2.9 or later returns `XTC_E_AGAIN` at
+its deadline.
+
 ## ADDED (2.9): a strict-context build reports calls made outside their `@context`
 
 3.0 returns `XTC_E_STATE` for every call refused for its calling

@@ -31,6 +31,14 @@
  */
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc_int.h"
 #include "xtc_tls.h"
 #include "xtc_async.h"
@@ -622,7 +630,8 @@ test_server_handshake_deadline(const MunitParameter params[], void *data)
     munit_assert_int(h.peer_ran, >, 1);
     /* Off a proc: poll(2), the same deadline. */
     munit_assert_int(xtc_tls_handshake_deadline(h.tls,
-                     xtc_clock_mono() + 20 * 1000 * 1000), ==, XTC_E_AGAIN);
+                     xtc_clock_mono() + 20 * 1000 * 1000), ==,
+                     V3_RUNOUT); /* 3.0: xtc_tls_handshake_deadline */
     munit_assert_int(xtc_tls_handshake_deadline(NULL, -1), ==, XTC_E_INVAL);
     xtc_tls_destroy(h.tls);
     close(sv[0]);

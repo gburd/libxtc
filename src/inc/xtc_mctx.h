@@ -226,7 +226,7 @@ XTC_API void    xtc_arena_group_destroy(xtc_arena_group_t *g);
 XTC_API xtc_mctx_t *xtc_arena_group_mctx(xtc_arena_group_t *g);
 
 /* Register the CALLING fiber as a member.  Must be called from a proc
- * (xtc_self() != NONE); XTC_E_INVAL otherwise.  Idempotent per pid.
+ * (xtc_self() != NONE); XTC_E_INVAL off a proc.  Idempotent per pid.
  * XTC_E_NOMEM if the member list cannot grow.
  *
  * XTC_E_AGAIN if a discard is in flight (the group is sealed): the

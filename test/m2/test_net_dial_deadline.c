@@ -30,6 +30,14 @@
 #include <string.h>
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 #include "xtc_net.h"
 #include "xtc_loop.h"
@@ -90,7 +98,7 @@ check_blackhole(const struct dial_result *r)
 			xtc_net_close(r->fd);
 		return MUNIT_SKIP;
 	}
-	munit_assert_int(r->rc, ==, XTC_E_AGAIN);
+	munit_assert_int(r->rc, ==, V3_RUNOUT); /* 3.0: xtc_net_dial_deadline */
 	/* The fd is closed on failure, and the caller's variable says so. */
 	munit_assert_int(r->fd, ==, -1);
 	munit_assert_int64(r->elapsed_ms, >=, EARLY_MS);

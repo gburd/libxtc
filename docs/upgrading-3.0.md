@@ -19,7 +19,11 @@ the headers (test/dist/test_wait_census.sh).  The census reads the
 comment directly above each declaration, so a call whose codes are
 documented in a block further up its header (`xtc_demonitor`, and
 `xtc_send_notify`, for example, both `XTC_E_STATE` off a proc) is
-listed as naming no code.
+listed as naming no code.  The "3.0 test" column names the test that
+asserts the call's 3.0 code: it is written against `XTC_VERSION_MAJOR`,
+so it checks the 2.x code in a 2.x build and the 3.0 code in a 3.0
+build, and the gate fails when a call whose code changes has none.  A
+deprecated name needs no test: 3.0 removes it.
 
 ## Timed waits
 
@@ -49,62 +53,62 @@ call to check once.
 
 54 calls take a `timeout_ns` or a `deadline_ns`.  When the wait runs out, 40 return `XTC_E_AGAIN` (3.0: `XTC_E_TIMEDOUT`), 8 already return `XTC_E_TIMEDOUT`, and 6 report it another way (a status, or no wait at all).  2 check once for a negative timeout (3.0: it waits).
 
-| Function | Header | Context | When the wait runs out (2.x) | Negative value (2.x) | 3.0 |
-|---|---|---|---|---|---|
-| `xtc_accel_wait_fence` | xtc_accel.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_amutex_lock` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_arena_group_discard` | xtc_mctx.h | FIBER | XTC_OK, *out_all_gone 0 (the verdict says what happened) | checks once (as XTC_NOWAIT) | a negative timeout waits |
-| `xtc_arwlock_rdlock` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_arwlock_wrlock` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_chan_broadcast_recv_timeout` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_demand_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_demand_send_timeout` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_mpmc_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_mpmc_send` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_mpsc_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_mpsc_send` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_chan_oneshot_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |
-| `xtc_credit_acquire` | xtc_credit.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_dns_resolve_deadline` | xtc_net.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline |
-| `xtc_exit_pid_deadline` | xtc_proc.h | FIBER | XTC_OK, XTC_KILL_TIMEOUT (deprecated; as xtc_exit_pid_timeout) | checks once (as XTC_NOWAIT) | a negative timeout waits |
-| `xtc_exit_pid_timeout` | xtc_proc.h | FIBER | XTC_OK, XTC_KILL_TIMEOUT (the status says what happened) | waits | no change |
-| `xtc_fs_watch_wait` | xtc_fs.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_fsm_call` | xtc_fsm.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_fsm_join` | xtc_fsm.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_future_wait` | xtc_future.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_future_with_timeout` | xtc_future.h | LOOP | the future completes with XTC_E_AGAIN (the call itself does not wait) | waits | no change |
-| `xtc_gate_drain` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_io_poll` | xtc_io.h | THREAD | XTC_OK, *n_out 0 (a poll: no event is not an error, as poll(2)) | waits | no change |
-| `xtc_launch` | xtc_launch.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_lock_get` | xtc_lockmgr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_lockmgr_id_set_timeout` | xtc_lockmgr.h | ANY | not a wait (sets when a locker expires) | waits | no change |
-| `xtc_net_dial_deadline` | xtc_net.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline |
-| `xtc_net_recv_frame` | xtc_net.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_notify_wait` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_osproc_call` | xtc_osproc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_osproc_wait` | xtc_osproc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_pool_checkout` | xtc_pool.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_proc_wait_fd` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_recv` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_recv_correlate` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_recv_match` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_recv_match_ex` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_recv_match_since` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_reg_send_wait` | xtc_reg.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_reg_whereis_wait` | xtc_reg.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_rwlock_rdlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_rwlock_wrlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_sem_acquire` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_send_wait` | xtc_proc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_sup_join` | xtc_orc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_svr_call` | xtc_svr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_svr_call_abortable` | xtc_svr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_svr_call_name` | xtc_reg.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_svr_join` | xtc_svr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_thrd_rwlock_rdlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_thrd_rwlock_wrlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_thrd_wait` | xtc_thread.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline |
-| `xtc_tls_handshake_deadline` | xtc_tls.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline |
+| Function | Header | Context | When the wait runs out (2.x) | Negative value (2.x) | 3.0 | 3.0 test |
+|---|---|---|---|---|---|---|
+| `xtc_accel_wait_fence` | xtc_accel.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m13/test_accel.c |
+| `xtc_amutex_lock` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_arena_group_discard` | xtc_mctx.h | FIBER | XTC_OK, *out_all_gone 0 (the verdict says what happened) | checks once (as XTC_NOWAIT) | a negative timeout waits | test/m8/test_v3_outcomes.c |
+| `xtc_arwlock_rdlock` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_arwlock_wrlock` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_chan_broadcast_recv_timeout` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_demand_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_demand_send_timeout` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_mpmc_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_mpmc_send` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_mpsc_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_mpsc_send` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_chan_oneshot_recv` | xtc_chan.h | FIBER | `XTC_E_TIMEDOUT` | waits | no change |  |
+| `xtc_credit_acquire` | xtc_credit.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_dns_resolve_deadline` | xtc_net.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline | test/m2/test_net_resolve.c |
+| `xtc_exit_pid_deadline` | xtc_proc.h | FIBER | XTC_OK, XTC_KILL_TIMEOUT (deprecated; as xtc_exit_pid_timeout) | checks once (as XTC_NOWAIT) | a negative timeout waits | removed in 3.0 |
+| `xtc_exit_pid_timeout` | xtc_proc.h | FIBER | XTC_OK, XTC_KILL_TIMEOUT (the status says what happened) | waits | no change |  |
+| `xtc_fs_watch_wait` | xtc_fs.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_fsm_call` | xtc_fsm.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_fsm_join` | xtc_fsm.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_future_wait` | xtc_future.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_future_with_timeout` | xtc_future.h | LOOP | the future completes with XTC_E_AGAIN (the call itself does not wait) | waits | no change |  |
+| `xtc_gate_drain` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_io_poll` | xtc_io.h | THREAD | XTC_OK, *n_out 0 (a poll: no event is not an error, as poll(2)) | waits | no change |  |
+| `xtc_launch` | xtc_launch.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_lock_get` | xtc_lockmgr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_lockmgr_id_set_timeout` | xtc_lockmgr.h | ANY | not a wait (sets when a locker expires) | waits | no change |  |
+| `xtc_net_dial_deadline` | xtc_net.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline | test/m2/test_net_dial_deadline.c |
+| `xtc_net_recv_frame` | xtc_net.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m2/test_net_frame.c |
+| `xtc_notify_wait` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_osproc_call` | xtc_osproc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m10/test_isolated.c |
+| `xtc_osproc_wait` | xtc_osproc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m10/test_osproc.c |
+| `xtc_pool_checkout` | xtc_pool.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_proc_wait_fd` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_recv` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_recv_correlate` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_recv_match` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_recv_match_ex` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_recv_match_since` | xtc_proc.h | PROC | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_reg_send_wait` | xtc_reg.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_reg_whereis_wait` | xtc_reg.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_rwlock_rdlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | removed in 3.0 |
+| `xtc_rwlock_wrlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | removed in 3.0 |
+| `xtc_sem_acquire` | xtc_sync.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_send_wait` | xtc_proc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_sup_join` | xtc_orc.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m10/test_sup.c |
+| `xtc_svr_call` | xtc_svr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_svr_call_abortable` | xtc_svr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_svr_call_name` | xtc_reg.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_svr_join` | xtc_svr.h | FIBER | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_thrd_rwlock_rdlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_thrd_rwlock_wrlock` | xtc_sync.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_thrd_wait` | xtc_thread.h | THREAD | `XTC_E_AGAIN` | waits | XTC_E_TIMEDOUT at the deadline | test/m8/test_v3_outcomes.c |
+| `xtc_tls_handshake_deadline` | xtc_tls.h | FIBER | `XTC_E_AGAIN` | no deadline | XTC_E_TIMEDOUT at the deadline | test/m18/test_tls_server.c |
 
 <!-- census:timed:end -->
 
@@ -173,41 +177,60 @@ call sites.  A default build compiles every report out.
 
 <!-- census:context:begin (generated by scripts/wait_census.py --write) -->
 
-30 calls say in their header that they refuse a wrong calling context; 21 of them use a code other than `XTC_E_STATE` (3.0: `XTC_E_STATE`).  30 more are tagged PROC, return an int code, and do not name the one they return off a proc; in 3.0 that code is `XTC_E_STATE` too.
+49 calls say in their header that they refuse a wrong calling context; 37 of them use a code other than `XTC_E_STATE` (3.0: `XTC_E_STATE`).  10 more are tagged PROC, return an int code, and do not name the one they return off a proc; in 3.0 that code is `XTC_E_STATE` too.
 
-| Function | Header | Context | Refused | Code (2.x) | 3.0 |
-|---|---|---|---|---|---|
-| `xtc_accel_wait_fence` | xtc_accel.h | FIBER | off a fiber | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_arena_group_discard` | xtc_mctx.h | FIBER | caller is a member | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_blocking_run_off_loop` | xtc_blocking.h | THREAD | called from a fiber | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_future_await` | xtc_future.h | FIBER | call outside a fiber | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_launch` | xtc_launch.h | PROC | not called from a process | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_mask_enter` | xtc_proc.h | PROC | off one, off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_mask_leave` | xtc_proc.h | PROC | off one, off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_at_exit` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_cleanup` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_track` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_track_fd` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_track_locks` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_track_mctx` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_untrack` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_recovery_untrack_fd` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_set_class` | xtc_proc.h | PROC | called off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_set_label` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_set_userdata` | xtc_proc.h | PROC | called off a proc, off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_sleep` | xtc_proc.h | PROC | not called from a process | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_proc_trap_exit` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_recv` | xtc_proc.h | PROC | outside a process | `XTC_E_INVAL` | `XTC_E_STATE` |
-| `xtc_recv_mark` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |
-| `xtc_recv_match_since` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |
-| `xtc_reg_whereis_wait` | xtc_reg.h | FIBER | simulator's own thread, off a proc | `XTC_E_STATE` | no change |
-| `xtc_svr_call` | xtc_svr.h | FIBER | off a proc, simulator's own thread | `XTC_E_STATE` | no change |
-| `xtc_thrd_wait` | xtc_thread.h | THREAD | from a fiber, simulator's own thread | `XTC_E_STATE` | no change |
-| `xtc_thread_register` | xtc_proc.h | THREAD | on a proc | `XTC_E_STATE` | no change |
-| `xtc_xproc_parent_send` | xtc_xproc.h | FIBER | in a process that is not | `XTC_E_STATE` | no change |
-| `xtc_xproc_parent_send_fd` | xtc_xproc.h | FIBER | in a process that is not | `XTC_E_STATE` | no change |
-| `xtc_xproc_recv_from` | xtc_xproc.h | PROC | in a process that is not, off a proc | `XTC_E_STATE` | no change |
+| Function | Header | Context | Refused | Code (2.x) | 3.0 | 3.0 test |
+|---|---|---|---|---|---|---|
+| `xtc_accel_wait_fence` | xtc_accel.h | FIBER | off a fiber | `XTC_E_INVAL` | `XTC_E_STATE` | test/m13/test_accel.c |
+| `xtc_arena_group_add` | xtc_mctx.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_arena_group_discard` | xtc_mctx.h | FIBER | caller is a member | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_blocking_run_off_loop` | xtc_blocking.h | THREAD | called from a fiber | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_demonitor` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
+| `xtc_exit_self` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_fsm_call` | xtc_fsm.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_future_await` | xtc_future.h | FIBER | call outside a fiber | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_launch` | xtc_launch.h | PROC | not called from a process | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_link` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_mask_enter` | xtc_proc.h | PROC | off one, off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_mask_leave` | xtc_proc.h | PROC | off one, off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_monitor` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_pdict_clear` | xtc_pdict.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_pdict_erase` | xtc_pdict.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_pdict_get` | xtc_pdict.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_pdict_put` | xtc_pdict.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_pdict_put_with_dtor` | xtc_pdict.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_at_exit` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_recovery_track` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_recovery_track_fd` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_recovery_track_locks` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_recovery_track_mctx` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_recovery_untrack` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_recovery_untrack_fd` | xtc_recovery.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_set_class` | xtc_proc.h | PROC | called off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_set_label` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_set_userdata` | xtc_proc.h | PROC | called off a proc, off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_sleep` | xtc_proc.h | PROC | not called from a process | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_spawn_link` | xtc_proc.h | PROC | MUST be a process | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_spawn_monitor` | xtc_proc.h | PROC | MUST be a process | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_trap_exit` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_proc_wait_fd` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_recv` | xtc_proc.h | PROC | outside a process | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_recv_correlate` | xtc_proc.h | PROC | Off a proc | `XTC_E_AGAIN` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_recv_mark` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
+| `xtc_recv_match` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_recv_match_ex` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
+| `xtc_recv_match_since` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
+| `xtc_reg_whereis_wait` | xtc_reg.h | FIBER | simulator's own thread, off a proc | `XTC_E_STATE` | no change |  |
+| `xtc_send_notify` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
+| `xtc_sup_add_child` | xtc_orc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_svr_call` | xtc_svr.h | FIBER | off a proc, simulator's own thread | `XTC_E_STATE` | no change |  |
+| `xtc_thrd_wait` | xtc_thread.h | THREAD | from a fiber, simulator's own thread | `XTC_E_STATE` | no change |  |
+| `xtc_thread_register` | xtc_proc.h | THREAD | on a proc | `XTC_E_STATE` | no change |  |
+| `xtc_unlink` | xtc_proc.h | PROC | off a proc | `XTC_E_INVAL` | `XTC_E_STATE` | test/m8/test_v3_outcomes.c |
+| `xtc_xproc_parent_send` | xtc_xproc.h | FIBER | in a process that is not | `XTC_E_STATE` | no change |  |
+| `xtc_xproc_parent_send_fd` | xtc_xproc.h | FIBER | in a process that is not | `XTC_E_STATE` | no change |  |
+| `xtc_xproc_recv_from` | xtc_xproc.h | PROC | in a process that is not, off a proc | `XTC_E_STATE` | no change |  |
 
-Tagged PROC, an int result, and no code named for a call off a proc: `xtc_arena_group_add`, `xtc_bracket`, `xtc_cancel_poll`, `xtc_cancel_requested`, `xtc_demonitor`, `xtc_exit_self`, `xtc_fsm_call`, `xtc_link`, `xtc_monitor`, `xtc_pdict_clear`, `xtc_pdict_count`, `xtc_pdict_erase`, `xtc_pdict_get`, `xtc_pdict_put`, `xtc_pdict_put_with_dtor`, `xtc_proc_spawn_link`, `xtc_proc_spawn_monitor`, `xtc_proc_wait_fd`, `xtc_recv_correlate`, `xtc_recv_match`, `xtc_recv_match_ex`, `xtc_scope_defer`, `xtc_send_notify`, `xtc_sup_add_child`, `xtc_uncancelable`, `xtc_unlink`, `xtc_xlink`, `xtc_xmonitor`, `xtc_xproc_link`, `xtc_xproc_monitor`.
+Tagged PROC, an int result, and no code named for a call off a proc: `xtc_bracket`, `xtc_cancel_poll`, `xtc_cancel_requested`, `xtc_pdict_count`, `xtc_scope_defer`, `xtc_uncancelable`, `xtc_xlink`, `xtc_xmonitor`, `xtc_xproc_link`, `xtc_xproc_monitor`.
 
 <!-- census:context:end -->

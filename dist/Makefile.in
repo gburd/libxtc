@@ -652,6 +652,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_kill_late \
 		  test_recv_correlate \
 		  test_strict_context \
+		  test_v3_outcomes \
 		  test_send_owned \
 		  test_sync \
 		  test_par \
@@ -2590,6 +2591,12 @@ test_recv_correlate: $(srcdir)/../test/m8/test_recv_correlate.c \
 		$(srcdir)/../test/m8/munit.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m8 \
 		-o $@ $(srcdir)/../test/m8/test_recv_correlate.c \
+		$(srcdir)/../test/m8/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_v3_outcomes: $(srcdir)/../test/m8/test_v3_outcomes.c \
+		$(srcdir)/../test/m8/munit.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(srcdir)/../test/m8 -I$(srcdir)/../test/include \
+		-o $@ $(srcdir)/../test/m8/test_v3_outcomes.c \
 		$(srcdir)/../test/m8/munit.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_strict_context: $(srcdir)/../test/m8/test_strict_context.c \

@@ -10,6 +10,14 @@
  */
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 
 #if defined(_WIN32)
@@ -43,6 +51,9 @@ upcase_handler(const void *req, size_t rl, void **reply, size_t *reply_len,
 	}
 	*reply = r;
 	*reply_len = rl;
+	/* "slow" is answered after the caller has stopped waiting. */
+	if (rl == 4 && memcmp(req, "slow", 4) == 0)
+		(void)xtc_thrd_sleep_ns(300LL * 1000 * 1000);
 	return XTC_OK;
 }
 
@@ -75,6 +86,11 @@ driver(void *arg)
 		g_result = 1;
 	else
 		g_result = -2;
+	if (reply != NULL) __os_free(reply);
+	reply = NULL;
+	if (g_result == 1 && xtc_osproc_call(p, "slow", 4, &reply, &reply_len,
+	    4096, 20LL * 1000 * 1000) != V3_RUNOUT) /* 3.0: xtc_osproc_call */
+		g_result = -3;
 	if (reply != NULL) __os_free(reply);
 
 	(void)xtc_osproc_signal(p, SIGTERM);

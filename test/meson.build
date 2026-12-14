@@ -89,6 +89,7 @@ io_include_tests = {
   'exec'           : 'm5',
   'proc'           : 'm8',
   'proc_wait_fd'   : 'm8',
+  'v3_outcomes'    : 'm8',
   'pg'             : 'm10',
 }
 
