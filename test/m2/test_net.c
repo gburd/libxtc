@@ -746,6 +746,31 @@ zc_run(struct zc_state *s)
 }
 
 #if defined(__linux__)
+/*
+ * Whether xtc_net_send_zc takes a zero-copy path on fd: this build's
+ * backend has one (io_uring's SEND_ZC, or MSG_ZEROCOPY on epoll and
+ * poll when the toolchain has <linux/errqueue.h>) and the kernel takes
+ * SO_ZEROCOPY on the socket (qemu-user does not).  Elsewhere the call is
+ * a copying send, and a kill rightly unwinds it at once.
+ */
+static int
+zc_path(int fd)
+{
+	const char *b = xtc_io_backend_name();
+	int one = 1;
+
+	if (strcmp(b, "uring") != 0 && strcmp(b, "epoll") != 0 &&
+	    strcmp(b, "poll") != 0)
+		return 0;
+#if defined(__has_include)
+#if !__has_include(<linux/errqueue.h>)
+	if (strcmp(b, "uring") != 0)
+		return 0;
+#endif
+#endif
+	return setsockopt(fd, SOL_SOCKET, SO_ZEROCOPY, &one, sizeof one) == 0;
+}
+
 /* A kill while the peer reads nothing: the sender stops, but unwinds
  * only once the kernel has let go of the buffer, which for a peer that
  * stopped reading is when the connection ends.  The killer disconnects
@@ -822,6 +847,12 @@ test_send_zc_kill(const MunitParameter p[], void *d)
 	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
 	s.fd[1] = zc_accept(lfd);
 	xtc_net_close(lfd);
+	if (!zc_path(s.fd[0])) {
+		xtc_net_close(s.fd[0]);
+		xtc_net_close(s.fd[1]);
+		xtc_free(s.buf);
+		return MUNIT_SKIP;   /* a copying send: nothing to wait for */
+	}
 	munit_assert_int(xtc_net_setnonblock(s.fd[0]), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, zk_sender_main, &s, NULL,

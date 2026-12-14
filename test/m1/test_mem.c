@@ -189,6 +189,13 @@ test_node(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
+	/* A kernel that refuses mbind (a container's seccomp profile)
+	 * cannot place a node: the call says so, and there is nothing to
+	 * check. */
+	m = NULL;
+	if (xtc_mem_map(len, 0, 0, (void **)&m) == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	xtc_mem_unmap(m, len);
 	for (node = 0; node < n; node++) {
 		m = NULL;
 		munit_assert_int(xtc_mem_map(len, node, XTC_MEM_POPULATE,

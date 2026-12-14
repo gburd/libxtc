@@ -212,6 +212,10 @@ mem_bind(void *p, size_t len, int node)
 	 * the only node, so any other is one the kernel does not have. */
 	if (errno == ENOSYS)
 		return node == 0 ? XTC_OK : XTC_E_INVAL;
+	/* A seccomp filter that refuses mbind (docker's default profile
+	 * does, without CAP_SYS_NICE): the range cannot be placed. */
+	if (errno == EPERM)
+		return XTC_E_NOSYS;
 	return __os_errno_map(errno);
 }
 
@@ -243,9 +247,9 @@ static int
 mem_map_os(size_t len, int node, unsigned flags, void **out)
 {
 	void *m;
-	int rc;
+	int rc, local = node == XTC_MEM_NODE_LOCAL;
 
-	if (node == XTC_MEM_NODE_LOCAL)
+	if (local)
 		node = mem_local_node();
 	if (node >= OSMEM_MAX_NODES)
 		return XTC_E_INVAL;
@@ -259,8 +263,13 @@ mem_map_os(size_t len, int node, unsigned flags, void **out)
 	}
 	if (m == NULL)
 		return __os_errno_map(errno);
-	/* Bind before the first touch, or the pages are placed already. */
-	if ((rc = mem_bind(m, len, node)) != XTC_OK) {
+	/* Bind before the first touch, or the pages are placed already.
+	 * Where mbind is refused (NOSYS), an explicit node cannot be
+	 * placed, but the local node is where first touch puts the pages
+	 * anyway, so that request keeps them, as on a platform with no
+	 * placement. */
+	if ((rc = mem_bind(m, len, node)) != XTC_OK &&
+	    !(local && rc == XTC_E_NOSYS)) {
 		(void)munmap(m, len);
 		return rc;
 	}

@@ -58,6 +58,7 @@ win_mmap_anon(size_t sz)
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_slab.h"
+#include "xtc_mem.h"        /* /placed: whether the kernel places a node */
 #include "xtc_int.h"
 #include "preempt_int.h"   /* __xtc_unsafe_depth (internal) */
 
@@ -169,12 +170,19 @@ test_placed(const MunitParameter p[], void *d)
 	xtc_slab_t *s = NULL;
 	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
 	void *objs[64];
+	void *probe = NULL;
 	int node, i, n = xtc_numa_nnodes();
 	(void)p; (void)d;
 
 	opts.name = "placed";
 	opts.obj_size = 4096;
 	opts.chunk_size = 16 * 4096;
+	/* A kernel that refuses mbind (a container's seccomp profile)
+	 * places no node: xtc_mem(3) says so. */
+	if (xtc_mem_map(4096, 0, 0, &probe) == XTC_E_NOSYS)
+		n = 0;
+	else if (probe != NULL)
+		xtc_mem_unmap(probe, 4096);
 #if !defined(__linux__) && !defined(_WIN32)
 	/* No placement call here: a node number is refused at create. */
 	opts.flags = XTC_SLAB_NODE;

@@ -72,7 +72,9 @@ extern "C" {
  *	Returns XTC_OK; XTC_E_INVAL for a NULL out, a len of 0, an unknown
  *	flag, a node below -1, or a node the kernel does not have (or the
  *	process may not use); XTC_E_NOSYS for a node number where the
- *	platform cannot place memory; XTC_E_NOMEM when the memory is not
+ *	platform cannot place memory, or where the kernel refuses to (a
+ *	container whose seccomp profile denies mbind), XTC_MEM_NODE_LOCAL
+ *	then mapping plain memory; XTC_E_NOMEM when the memory is not
  *	there.  *out is written only on XTC_OK.
  *
  * PUBLIC: int xtc_mem_map __P((size_t, int, unsigned, void **));

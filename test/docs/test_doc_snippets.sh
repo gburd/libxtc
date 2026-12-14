@@ -232,7 +232,12 @@ fi
 normalize() {
 	# 06_qsort_yield: the yield count is the number of comparisons the
 	# libc's qsort makes, which chapter 2 says varies (17 is glibc's).
-	sed -e 's/^sorted correctly through [0-9][0-9]* in-qsort yields:/sorted correctly through N in-qsort yields:/'
+	# 31_size_process: where the platform has no topology (macOS), the
+	# snippet keeps every default and says so, as chapter 8 says it
+	# does; the page shows the run on a host with one, two lines.
+	sed -e 's/^sorted correctly through [0-9][0-9]* in-qsort yields:/sorted correctly through N in-qsort yields:/' \
+	    -e 's/^no topology here: every default kept$/one loop per core\
+batch pool ran/'
 }
 
 n=0
