@@ -21,6 +21,10 @@
 #include <sys/stat.h>     /* mkfifo */
 #if !defined(_WIN32)
 #include <sys/mman.h>     /* /aio/short_read: a 4 GiB reservation */
+#if !defined(MAP_NORESERVE)
+#define MAP_NORESERVE 0   /* FreeBSD dropped it; it only skips Linux's
+                           * overcommit charge for the reservation */
+#endif
 #endif
 #if defined(__linux__)
 #include <sys/syscall.h>  /* SYS_cachestat */
