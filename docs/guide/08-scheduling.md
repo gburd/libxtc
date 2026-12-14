@@ -396,6 +396,33 @@ everything else somewhere else to run, or a way to yield:
   CPUs, policy, name, and the fault signals the crash handler needs, so
   a device waiter or a private loop is placed like the library's own.
 
+What placement and the idle policy buy, measured twice on a 2-socket,
+224-thread Linux host (io_uring, a loopback request/response server of
+64-byte messages on one socket's cores, its clients on the other cores
+of that socket, 10 s per cell, cells interleaved):
+
+| server | requests/s | p99 | p99.9 |
+|---|---|---|---|
+| 20 loops, one per core (`XTC_EXEC_PLACE_CORES`) | 2.36-2.38 M | 238-262 us | |
+| 20 loops on both siblings of 10 cores | 2.03-2.04 M | 278 us | |
+| 40 loops on both siblings of the same 20 cores | 2.81-2.83 M | 258-262 us | |
+| 20 loops, light load, no other work | 1.86-1.88 M | 49-55 us | 56-61 us |
+| the same, plus a compute pool on the loops' CPUs, `XTC_SCHED_NORMAL` | 0.88 M | 254-623 us | 3 ms |
+| the same, the pool under `XTC_SCHED_BATCH` | 0.85-0.90 M | 109-918 us | 3 ms |
+| the same, the pool under `XTC_SCHED_IDLE` | 1.86-1.91 M | 61-70 us | 70-78 us |
+
+Two readings.  For a fixed number of loops, one per core is about 17%
+faster than packing two onto each core's siblings, so place them with
+`XTC_EXEC_PLACE_CORES`; but if the siblings would otherwise sit idle, a
+loop on each of them is about 19% more again, so a server that owns its
+cores should run a loop per CPU.  And a compute pool that shares the
+loops' CPUs halves the server under the normal policy, with a 3 ms tail
+(one scheduler slice), while under `XTC_SCHED_IDLE` the server is
+within noise of having no pool at all and the pool still gets 38% of
+the work it did under the normal policy, on the CPU the loops left
+idle.  `XTC_SCHED_BATCH` does not help there: an always-runnable pool
+still costs a waking loop a slice.
+
 This program does all four on whatever host runs it (and says so where
 the platform has no topology):
 

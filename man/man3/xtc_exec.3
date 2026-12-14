@@ -176,6 +176,12 @@ order, so no two loops share a core's SMT siblings; a non-positive
 .Va n_loops
 then makes one loop per core, and more loops than cores is
 .Er XTC_E_INVAL .
+It is the policy for a loop count below the CPU count, not a reason to
+leave SMT siblings idle: on a 2-socket, 224-thread Linux host, measured
+twice with a loopback request/response server, 20 loops on 20 cores
+served 2.36 to 2.38 M requests/s against 2.03 to 2.04 M for 20 loops on
+both siblings of 10 cores, and 40 loops on both siblings of the same 20
+cores served 2.81 to 2.83 M at the same p99.
 Every CPU of the plan is checked at create against the CPUs
 .Fn xtc_topology
 lists (the ones this thread may run on): a CPU outside them,

@@ -212,6 +212,18 @@ again unless its
 .Dv RLIMIT_NICE
 allows its nice value: a thread that must come back should take
 .Dv XTC_SCHED_BATCH .
+Measured on a 2-socket, 224-thread Linux host, twice: a loopback
+request/response server on 20 loops (one per core), driven well below
+saturation, served 1.86 to 1.88 M requests/s at a p99.9 of 56 to 61 us.
+A compute pool with one thread on each loop's CPU cut that to 0.88 M
+with a p99.9 of 3 ms under
+.Dv XTC_SCHED_NORMAL ,
+and did the same under
+.Dv XTC_SCHED_BATCH
+(an always-runnable pool still costs a loop a slice); under
+.Dv XTC_SCHED_IDLE
+the server kept 1.86 to 1.91 M at a p99.9 of 70 to 78 us while the pool
+did 38% of the work it did under NORMAL, on the CPU the loops left.
 It is a different lever from
 .Fn xtc_thread_set_qos ,
 which is a power class and
