@@ -656,6 +656,22 @@ test_sendfile(const MunitParameter p[], void *d)
  * poisons it.  On a socketpair (no zero copy) the call is a plain send.
  */
 #define ZC_LEN  (8u * 1024u * 1024u)
+
+#include <poll.h>
+
+/* The listener is non-blocking, and FreeBSD queues a loopback connect a
+ * moment after xtc_net_dial returns: wait for it before accept(2). */
+static int
+zc_accept(int lfd)
+{
+	struct pollfd pf = { .fd = lfd, .events = POLLIN };
+	int fd;
+
+	munit_assert_int(poll(&pf, 1, 5000), ==, 1);
+	fd = (int)accept(lfd, NULL, NULL);
+	munit_assert_int(fd, >=, 0);
+	return fd;
+}
 #define ZC_ROUNDS 4
 
 struct zc_state {
@@ -729,6 +745,7 @@ zc_run(struct zc_state *s)
 	xtc_net_close(s->fd[1]);
 }
 
+#if defined(__linux__)
 /* A kill while the peer reads nothing: the sender stops, but unwinds
  * only once the kernel has let go of the buffer, which for a peer that
  * stopped reading is when the connection ends.  The killer disconnects
@@ -803,8 +820,7 @@ test_send_zc_kill(const MunitParameter p[], void *d)
 	    0);
 	munit_assert_int(xtc_net_dial(XTC_NET_INET, "127.0.0.1",
 	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
-	s.fd[1] = (int)accept(lfd, NULL, NULL);
-	munit_assert_int(s.fd[1], >=, 0);
+	s.fd[1] = zc_accept(lfd);
 	xtc_net_close(lfd);
 	munit_assert_int(xtc_net_setnonblock(s.fd[0]), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
@@ -822,6 +838,16 @@ test_send_zc_kill(const MunitParameter p[], void *d)
 	xtc_free(s.buf);
 	return MUNIT_OK;
 }
+#else
+/* Off Linux xtc_net_send_zc is a copying send, with no buffer to wait
+ * for: a kill unwinds it at once, as it should. */
+static MunitResult
+test_send_zc_kill(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return MUNIT_SKIP;
+}
+#endif
 
 static MunitResult
 test_send_zc(const MunitParameter p[], void *d)
@@ -844,8 +870,7 @@ test_send_zc(const MunitParameter p[], void *d)
 	    0);
 	munit_assert_int(xtc_net_dial(XTC_NET_INET, "127.0.0.1",
 	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
-	s.fd[1] = (int)accept(lfd, NULL, NULL);
-	munit_assert_int(s.fd[1], >=, 0);
+	s.fd[1] = zc_accept(lfd);
 	xtc_net_close(lfd);
 	zc_run(&s);
 

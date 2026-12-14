@@ -2175,6 +2175,10 @@ __net_sendfile_raw(int sock, int file_fd, int64_t off, size_t len)
 		return 0;
 	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
 		return XTC_E_AGAIN;
+	/* FreeBSD reports a stream peer that has closed as ENOTCONN, where
+	 * send(2) and Linux's sendfile report EPIPE: the contract's code. */
+	if (errno == ENOTCONN)
+		return XTC_E_SYS(EPIPE);
 	return XTC_E_SYS(errno);
 #endif
 }
