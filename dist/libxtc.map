@@ -320,6 +320,7 @@ XTC_2.9 {
 		xtc_fs_set_direct;
 		xtc_net_addr_get;
 		xtc_net_addr_set;
+		xtc_net_send_zc;
 		xtc_net_sendfile;
 		xtc_net_udp_recvn;
 		xtc_net_udp_sendn;

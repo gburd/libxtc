@@ -42,6 +42,7 @@ int __xtc_io_backend_init __P((xtc_io_t *));
 int __xtc_io_cq_overflows __P((xtc_io_t *, uint64_t *));
 int __xtc_io_iowq_kernel __P((xtc_io_t *, unsigned *, unsigned *));
 int __xtc_io_register_wakeup __P((xtc_io_t *, int));
+int __xtc_io_send_zc __P((xtc_io_t *, xtc_aio_t *));
 int __xtc_io_sim_defer_cb __P((xtc_io_t *, int64_t, void (*)(void *), void (*)(void *), void *));
 int __xtc_net_close_charged __P((int));
 int __xtc_net_frame_marked __P((const uint8_t *, size_t *));
@@ -70,6 +71,7 @@ int xtc_net_listen_backlog __P((xtc_net_family_t, const char *, int, const xtc_t
 int xtc_net_recv_frame __P((int, void **, size_t *, size_t, int64_t));
 int xtc_net_send_frame __P((int, const void *, size_t));
 int xtc_net_send_framev __P((int, const struct iovec *, int));
+int xtc_net_send_zc __P((int, const void *, size_t, size_t *));
 int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *));
 int xtc_net_udp_recvn __P((int, xtc_net_dgram_t *, int, int64_t, size_t *));
 int xtc_net_udp_sendn __P((int, xtc_net_dgram_t *, int, size_t *));

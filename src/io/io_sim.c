@@ -760,6 +760,19 @@ sim_aio_finish(xtc_io_t *io, xtc_aio_t *a, int res)
 	__xtc_aio_done_set(a);
 }
 
+/* PUBLIC: int __xtc_io_send_zc __P((xtc_io_t *, xtc_aio_t *)); */
+/*
+ * No zero-copy send under the simulator: xtc_net_send_zc copies, so a
+ * seeded run never depends on when a kernel notification arrives.
+ */
+int
+__xtc_io_send_zc(xtc_io_t *io, xtc_aio_t *a)
+{
+	(void)io;
+	(void)a;
+	return XTC_E_NOSYS;
+}
+
 /* ---- namespace ops (xtc_aio_open_fd / stat / rename / unlink) ---- */
 
 /* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */

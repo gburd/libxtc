@@ -441,6 +441,46 @@ XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
     size_t max_len, int64_t timeout_ns);
 
 /*
+ * PUBLIC: int xtc_net_send_zc __P((int, const void *, size_t, size_t *));
+ *
+ * Send len bytes of buf on the connected stream socket fd without the
+ * kernel copying them: the network card reads buf itself.  The call
+ * returns when all len bytes are sent AND the kernel no longer references
+ * buf, so the caller may reuse or free buf as soon as it returns, exactly
+ * as after a copying send.  NB: until then the bytes on the wire are
+ * whatever buf holds when the card reads it, so nothing (another fiber,
+ * another thread) may write buf while the call runs.
+ *
+ * The kernel releases the pages once the peer has acknowledged the data,
+ * so the call takes at least a round trip, and a peer that stops reading
+ * holds it until its window opens again (bound that with the TCP knobs,
+ * user_timeout_ms).  On io_uring (Linux 6.0 and later) it is one
+ * IORING_OP_SEND_ZC per call and the fiber parks for its completion and
+ * its notification; on the other Linux backends it is send(2) with
+ * MSG_ZEROCOPY and SO_ZEROCOPY, and the fiber parks for the notifications
+ * on the socket's error queue.  Elsewhere (macOS, the BSDs, illumos, AIX,
+ * Windows), on a socket that does not do zero copy (a UNIX socket), with
+ * the select backend, and under the simulator it is an ordinary copying
+ * send: the same bytes and outcome.  The kernel itself copies a send on
+ * loopback.  Off a fiber the OS thread waits in poll(2).
+ *
+ * Zero copy costs a page pin and a notification per send, which a copy
+ * of a small buffer is cheaper than; see xtc_net(3) for where it starts
+ * to pay.
+ *
+ * XTC_OK with *out_n = len; XTC_E_INVAL for a NULL out_n, a negative fd,
+ * or a NULL buf with a non-zero len; XTC_E_SYS(errno) when the send
+ * fails (EPIPE for a peer that has gone, never SIGPIPE), after the kernel
+ * has released what was already sent, *out_n then unwritten.  One call
+ * at a time per socket: two zero-copy sends on one socket at once mix
+ * their notifications.  (2.9)
+ *
+ * @context FIBER
+ */
+XTC_API int xtc_net_send_zc(int fd, const void *buf, size_t len,
+                            size_t *out_n);
+
+/*
  * PUBLIC: int xtc_net_sendfile __P((int, int, int64_t, size_t, size_t *));
  *
  * Send up to len bytes of the file file_fd, starting at file offset off,

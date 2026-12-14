@@ -277,7 +277,8 @@ runtime's per-loop and pool families to the Prometheus page; and
 `xtc_fs_set_direct`, `xtc_fs_fadvise`, `xtc_aio_fallocate`,
 `xtc_aio_sync_range`, `xtc_aio_submitn`, `xtc_aio_sync_dir`,
 `xtc_bdev_mem_align`, and `xtc_bdev_get_fd`, the durable file I/O
-calls; `xtc_net_sendfile`, a file range to a socket;
+calls; `xtc_net_send_zc`, a send the kernel does not copy;
+`xtc_net_sendfile`, a file range to a socket;
 `xtc_net_udp_sendn` and `xtc_net_udp_recvn`, datagram batches, with
 `xtc_net_addr_set` and `xtc_net_addr_get` for their binary peer
 address (two new structs, `xtc_net_dgram_t` and `xtc_net_addr_t`); and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
@@ -314,7 +315,8 @@ and whose later nodes name the functions each minor release added
 `xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
 `xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_blocking_stat`,
 `xtc_cpu_quota`, `xtc_fs_fadvise`, `xtc_fs_set_direct`,
-`xtc_net_addr_get`, `xtc_net_addr_set`, `xtc_net_sendfile`,
+`xtc_net_addr_get`, `xtc_net_addr_set`, `xtc_net_send_zc`,
+`xtc_net_sendfile`,
 `xtc_net_udp_recvn`, `xtc_net_udp_sendn`, `xtc_runtime_get_metrics`, `xtc_runtime_set_metrics`, and the fourteen
 renamed in 2.9: `xtc_batch_post` and the five `xtc_batch_post_<verb>`,
 `xtc_down_info`, the six `xtc_rcu_domain_<verb>`, and

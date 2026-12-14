@@ -645,6 +645,131 @@ test_sendfile(const MunitParameter p[], void *d)
 }
 #endif
 
+#if !defined(_WIN32)
+/* ----- xtc_net_send_zc -------------------------------------------
+ * The buffer contract: the call returns only once the kernel is done
+ * with buf, so overwriting buf at once must not change what the peer
+ * receives.  Over TCP loopback (where Linux copies a zero-copy send but
+ * still notifies it, so the notification path runs), 8 MiB per call
+ * against a receiver that drains 16 KiB per turn, so the sender parks
+ * on a full socket; each round fills buf with a round number, sends, then
+ * poisons it.  On a socketpair (no zero copy) the call is a plain send.
+ */
+#define ZC_LEN  (8u * 1024u * 1024u)
+#define ZC_ROUNDS 4
+
+struct zc_state {
+	int      fd[2];
+	int      rc[ZC_ROUNDS];
+	size_t   sent[ZC_ROUNDS];
+	size_t   got;
+	size_t   bad;
+	uint8_t *buf;
+};
+
+static void
+zc_sender(void *arg)
+{
+	struct zc_state *s = arg;
+	int r;
+	for (r = 0; r < ZC_ROUNDS; r++) {
+		memset(s->buf, 'A' + r, ZC_LEN);
+		s->rc[r] = xtc_net_send_zc(s->fd[0], s->buf, ZC_LEN, &s->sent[r]);
+		memset(s->buf, 'x', ZC_LEN);     /* the kernel is done with it */
+	}
+	(void)shutdown(s->fd[0], SHUT_WR);
+}
+
+static void
+zc_receiver(void *arg)
+{
+	struct zc_state *s = arg;
+	static uint8_t b[16384];
+	uint32_t rev;
+	for (;;) {
+		ssize_t r = recv(s->fd[1], b, sizeof b, 0);
+		size_t i;
+		if (r > 0) {
+			for (i = 0; i < (size_t)r; i++)
+				s->bad += b[i] !=
+				    (uint8_t)('A' + (s->got + i) / ZC_LEN);
+			s->got += (size_t)r;
+			(void)xtc_yield();
+			continue;
+		}
+		if (r == 0)
+			return;
+		if (xtc_proc_wait_fd(s->fd[1], XTC_IO_READABLE,
+		    10LL * 1000000000, &rev) != XTC_OK)
+			return;
+	}
+}
+
+static void
+zc_run(struct zc_state *s)
+{
+	xtc_loop_t *loop = NULL;
+	int r;
+	munit_assert_int(xtc_net_setnonblock(s->fd[0]), ==, XTC_OK);
+	munit_assert_int(xtc_net_setnonblock(s->fd[1]), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zc_receiver, s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, zc_sender, s, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	for (r = 0; r < ZC_ROUNDS; r++) {
+		munit_assert_int(s->rc[r], ==, XTC_OK);
+		munit_assert_size(s->sent[r], ==, ZC_LEN);
+	}
+	munit_assert_size(s->got, ==, (size_t)ZC_LEN * ZC_ROUNDS);
+	munit_assert_size(s->bad, ==, 0);
+	xtc_net_close(s->fd[0]);
+	xtc_net_close(s->fd[1]);
+}
+
+static MunitResult
+test_send_zc(const MunitParameter p[], void *d)
+{
+	struct zc_state s;
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof sa;
+	int lfd = -1;
+	size_t n = 0;
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	s.buf = xtc_malloc(ZC_LEN);
+	munit_assert_not_null(s.buf);
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", 0, &opts,
+	    &lfd), ==, XTC_OK);
+	memset(&sa, 0, sizeof sa);
+	munit_assert_int(getsockname(lfd, (struct sockaddr *)&sa, &salen), ==,
+	    0);
+	munit_assert_int(xtc_net_dial(XTC_NET_INET, "127.0.0.1",
+	    ntohs(sa.sin_port), &opts, &s.fd[0]), ==, XTC_OK);
+	s.fd[1] = (int)accept(lfd, NULL, NULL);
+	munit_assert_int(s.fd[1], >=, 0);
+	xtc_net_close(lfd);
+	zc_run(&s);
+
+	memset(&s.rc, 0, sizeof s.rc);
+	memset(&s.sent, 0, sizeof s.sent);
+	s.got = s.bad = 0;
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, s.fd), ==, 0);
+	zc_run(&s);
+
+	munit_assert_int(xtc_net_send_zc(3, s.buf, 1, NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_send_zc(-1, s.buf, 1, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_send_zc(3, NULL, 1, &n), ==, XTC_E_INVAL);
+	xtc_free(s.buf);
+	return MUNIT_OK;
+}
+
+#endif
+
 static MunitTest tests[] = {
 	{ "/tcp_listen_dial", test_tcp_listen_dial, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tcp_knobs",       test_tcp_knobs,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -657,6 +782,7 @@ static MunitTest tests[] = {
 	{ "/setnonblock",     test_setnonblock,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/sendfile",        test_sendfile,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_zc",         test_send_zc,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 #if defined(__linux__)
 	{ "/listen_backlog",  test_listen_backlog,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -20,6 +20,7 @@
 .Nm xtc_net_send_frame ,
 .Nm xtc_net_send_framev ,
 .Nm xtc_net_recv_frame ,
+.Nm xtc_net_send_zc ,
 .Nm xtc_net_sendfile ,
 .Nm xtc_net_udp_socket ,
 .Nm xtc_net_udp_sendto ,
@@ -67,6 +68,8 @@
 .Fn xtc_net_send_framev "int fd" "const struct iovec *iov" "int iovcnt"
 .Ft int
 .Fn xtc_net_recv_frame "int fd" "void **out" "size_t *out_len" "size_t max_len" "int64_t timeout_ns"
+.Ft int
+.Fn xtc_net_send_zc "int fd" "const void *buf" "size_t len" "size_t *out_n"
 .Ft int
 .Fn xtc_net_sendfile "int sock" "int file_fd" "int64_t off" "size_t len" "size_t *out_n"
 .Ft int
@@ -465,6 +468,64 @@ on a fd
 .Dv FIONBIO
 .Pq Windows path .
 .Pp
+.Fn xtc_net_send_zc
+sends
+.Fa len
+bytes of
+.Fa buf
+on the connected stream socket
+.Fa fd
+without the kernel copying them: the network card reads
+.Fa buf
+itself.
+It returns when every byte is sent and the kernel no longer references
+.Fa buf ,
+so the caller may reuse or free the buffer as soon as it returns, as
+after a copying send; until then nothing may write
+.Fa buf ,
+since the bytes on the wire are what it holds when the card reads it.
+The kernel releases the pages once the peer has acknowledged the data,
+so a call takes at least a round trip, and a peer that stops reading
+holds it until its window opens
+.Pq bound that with Fa user_timeout_ms .
+On io_uring (Linux 6.0 and later) each piece of up to 1 MiB is one
+.Dv IORING_OP_SEND_ZC
+and the fiber parks for its completion and its notification; on the
+other Linux backends it is
+.Xr send 2
+with
+.Dv MSG_ZEROCOPY
+.Pq Dv SO_ZEROCOPY No is set on the socket ,
+and the fiber parks for the notifications on the socket's error queue.
+A piece the kernel will not pin (each user's pinned pages count against
+.Dv RLIMIT_MEMLOCK )
+is sent as a copy.
+Elsewhere (macOS, the BSDs, illumos, AIX, Windows), on a socket that
+does not do zero copy (a UNIX socket), with the select backend, and
+under the simulator, it is an ordinary copying send with the same bytes
+and outcome; on loopback the kernel copies it too.
+.Dv XTC_OK
+with
+.Fa *out_n
+=
+.Fa len ;
+.Dv XTC_E_INVAL
+for a NULL
+.Fa out_n ,
+a negative
+.Fa fd ,
+or a NULL
+.Fa buf
+with a non-zero
+.Fa len ;
+.Dv XTC_E_SYS(errno)
+when the send fails, after the kernel has released what was already
+sent.
+One call at a time per socket: two zero-copy sends on one socket at
+once would mix their notifications.
+A kill that arrives during the call takes effect once the kernel has
+released the buffer.
+.Pp
 .Fn xtc_net_sendfile
 sends up to
 .Fa len
@@ -838,6 +899,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_net_recv_frame ,
 .Fn xtc_net_send_frame ,
 .Fn xtc_net_send_framev ,
+.Fn xtc_net_send_zc ,
 .Fn xtc_net_sendfile ,
 .Fn xtc_net_udp_recvn ,
 .Fn xtc_net_udp_sendn ,
@@ -851,6 +913,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_net_send_zc ,
 .Fn xtc_net_sendfile ,
 .Fn xtc_net_udp_sendn ,
 .Fn xtc_net_udp_recvn ,

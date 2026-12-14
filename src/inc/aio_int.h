@@ -63,4 +63,16 @@ __xtc_aio_done_get(const xtc_aio_t *a)
 	return xtc_atomic_load_i32((int *)(uintptr_t)&a->done, xtc_mo_acquire);
 }
 
+/*
+ * A zero-copy send of len bytes of buf on socket fd through the calling
+ * fiber's loop (io_uring SEND_ZC; see __XTC_AIO_SENDZC in io_int.h),
+ * parked until the kernel has released the buffer.  XTC_OK with the
+ * send's raw result in *out_res (bytes, or -errno); XTC_E_NOSYS off a
+ * loop fiber or where the loop has no completion-based zero-copy send,
+ * XTC_E_AGAIN when its submission queue is full, so the caller sends
+ * another way.  A kill that arrives while parked is delivered after the
+ * kernel is done with the buffer (src/ptc/aio.c).
+ */
+int __xtc_aio_send_zc(int fd, const void *buf, uint32_t len, int *out_res);
+
 #endif /* XTC_AIO_INT_H */

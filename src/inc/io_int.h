@@ -511,4 +511,17 @@ int __xtc_io_aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n,
     int flush);
 #define __XTC_AIO_OK(a) ((a) != NULL && (a)->size >= __XTC_AIO_SIZE_2_0)
 
+/*
+ * A zero-copy send (xtc_net_send_zc): a->op __XTC_AIO_SENDZC, a->fd the
+ * socket, a->buf and a->len the bytes.  Completes like a data op, but
+ * only once the kernel no longer references the buffer: io_uring posts
+ * the send's result and then a notification, and done is published at
+ * the notification with the send's result in a->res (bytes sent, or
+ * -errno).  XTC_E_NOSYS where the backend or the kernel has no zero-copy
+ * send (every backend but io_uring, and io_uring before Linux 6.0): the
+ * caller sends another way.
+ */
+#define __XTC_AIO_SENDZC 80
+int __xtc_io_send_zc(xtc_io_t *io, xtc_aio_t *a);
+
 #endif /* XTC_IO_INT_H */

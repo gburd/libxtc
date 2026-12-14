@@ -280,6 +280,17 @@ its descriptor to an fd-based facility such as `xtc_iosched`; before,
 a caller guessed the alignment and could not batch writes to a device
 (`test_bdev` `/m2/bdev/roundtrip`; `25_pageio`'s backup).
 
+## ADDED (2.9): `xtc_net_send_zc` sends without the kernel copying the buffer
+
+`xtc_net_send_zc(fd, buf, len, &n)` sends from `buf` with io_uring's
+`IORING_OP_SEND_ZC` (Linux 6.0 and later) or, on the other Linux
+backends, `MSG_ZEROCOPY`, and returns only once the kernel has released
+the buffer, so the caller may reuse it at once; elsewhere it is a
+copying send with the same result.  Nothing may write the buffer while
+the call runs (`test_net` `/m2/net/send_zc`: the buffer is overwritten
+the moment each call returns, and the peer must still see the bytes
+that were sent).
+
 ## ADDED (2.9): `xtc_net_udp_sendn` and `xtc_net_udp_recvn` move datagrams in batches
 
 `xtc_net_udp_sendto` and `xtc_net_udp_recvfrom` move one datagram per
