@@ -118,21 +118,22 @@ burst_fiber(void *arg)
 {
 	struct burst *b = arg;
 	unsigned char out[PAGE], in[PAGE];
+	size_t n = 0;
 	int i = xtc_atomic_fetch_add_i32(&b->next, 1, xtc_mo_seq_cst), r;
 
 	memset(out, 0x30 + (i % 64), sizeof out);
 	out[0] = (unsigned char)i;
 	out[1] = (unsigned char)(i >> 8);
-	if ((r = xtc_aio_pwrite(b->fd, out, PAGE, (int64_t)i * PAGE)) !=
-	    PAGE) {
+	if ((r = xtc_aio_write(b->fd, out, PAGE, (int64_t)i * PAGE, &n)) !=
+	    XTC_OK || n != PAGE) {
 		munit_logf(MUNIT_LOG_WARNING, "write %d: %d", i, r);
 		xtc_atomic_fetch_add_i32(&b->bad, 1, xtc_mo_seq_cst);
 		return;
 	}
 	if (b->verify) {
 		memset(in, 0, sizeof in);
-		if ((r = xtc_aio_pread(b->fd, in, PAGE, (int64_t)i * PAGE)) !=
-		    PAGE || memcmp(in, out, PAGE) != 0) {
+		if ((r = xtc_aio_read(b->fd, in, PAGE, (int64_t)i * PAGE,
+		    &n)) != XTC_OK || n != PAGE || memcmp(in, out, PAGE) != 0) {
 			munit_logf(MUNIT_LOG_WARNING, "read %d: %d", i, r);
 			xtc_atomic_fetch_add_i32(&b->bad, 1, xtc_mo_seq_cst);
 			return;
@@ -199,7 +200,7 @@ test_aio_burst(const MunitParameter p[], void *d)
 
 /*
  * One xtc_aio_submitn of 32 writes, and one of 16 [write LINK, fdatasync]
- * chains, is one submitting enter each, where 32 xtc_aio_pwrite calls
+ * chains, is one submitting enter each, where 32 xtc_aio_write calls
  * from one fiber are 32 (each parks with nothing else queued).
  */
 struct sn_ctx {
@@ -481,9 +482,10 @@ static void
 spin_writer(void *arg)
 {
 	unsigned char b[PAGE];
+	size_t n = 0;
 	(void)arg;
 	memset(b, 0x5a, sizeof b);
-	if (xtc_aio_pwrite(g_spin_fd, b, PAGE, 0) == PAGE)
+	if (xtc_aio_write(g_spin_fd, b, PAGE, 0, &n) == XTC_OK && n == PAGE)
 		xtc_atomic_store_i32(&g_spin_wrote, 1, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_spin_done, 1, xtc_mo_seq_cst);
 }

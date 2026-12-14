@@ -158,7 +158,7 @@ socket to hand the kernel, so it always does TLS in user space.
 
 ## Files and block devices
 
-`xtc_aio_pread / pwrite / preadv / pwritev` pass your buffer straight
+`xtc_aio_read / write / readv / writev` pass your buffer straight
 to the kernel (an io_uring SQE, a syscall on the blocking pool, or the
 simulator's inline call): no bounce buffer.  For `O_DIRECT`, the rules
 for your buffer's address, file offset and length come from

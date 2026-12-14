@@ -48,9 +48,9 @@ while the I/O is outstanding.  They are built directly on
 and inherit its
 .Em write once, runs as AIO everywhere
 model: the read and write hot path routes through
-.Fn xtc_aio_pread
+.Fn xtc_aio_read
 and
-.Fn xtc_aio_pwrite ,
+.Fn xtc_aio_write ,
 and the flush through
 .Fn xtc_aio_fsync .
 .Pp

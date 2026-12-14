@@ -15,8 +15,8 @@
  *	the next write to that stack slot.  .github/tsan.supp suppressed it as
  *	`race:aio_do` until the fix: run this binary without that stanza.
  *
- *	Shape: 8 loops, migratable procs doing back-to-back xtc_aio_pwrite +
- *	xtc_aio_pread on their own 512-byte slot of one file, in masked
+ *	Shape: 8 loops, migratable procs doing back-to-back xtc_aio_write +
+ *	xtc_aio_read on their own 512-byte slot of one file, in masked
  *	bursts of BURST ops, and a boss proc that xtc_exit_pid()s random
  *	workers and respawns each one it sees go DOWN, until
  *	XTC_AIO_STRESS_OPS ops (default 100000).  Inside a burst a kill is
@@ -64,6 +64,7 @@ worker(void *arg)
 	int slot = (int)(intptr_t)arg;
 	int64_t off = (int64_t)slot * SLOT;
 	char buf[SLOT], rd[SLOT];
+	size_t n = 0;
 
 	memset(buf, 'a' + slot % 26, sizeof buf);
 	while (xtc_atomic_load_long(&g_ops, xtc_mo_relaxed) < g_target) {
@@ -74,9 +75,10 @@ worker(void *arg)
 		}
 		for (j = 0; ok && j < BURST / 2; j++) {
 			memset(rd, 0, sizeof rd);
-			ok = xtc_aio_pwrite(g_fd, buf, sizeof buf, off) ==
-			        SLOT &&
-			    xtc_aio_pread(g_fd, rd, sizeof rd, off) == SLOT &&
+			ok = xtc_aio_write(g_fd, buf, sizeof buf, off, &n) ==
+			        XTC_OK && n == SLOT &&
+			    xtc_aio_read(g_fd, rd, sizeof rd, off, &n) ==
+			        XTC_OK && n == SLOT &&
 			    memcmp(rd, buf, sizeof rd) == 0;
 		}
 		if (!ok)

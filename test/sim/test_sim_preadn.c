@@ -107,13 +107,14 @@ preadn_worker(void *arg)
 	int64_t base = id * REGION;
 	unsigned char w[REGION], r[REGION];
 	xtc_aio_req_t req[NREQ];
+	size_t n = 0;
 	int b, i, bad = 0;
 
 	/* Lay down the region, one block at a time, each naming itself. */
 	for (b = 0; b < NREQ; b++) {
 		memset(w + (size_t)b * BLK, blk_byte(id, b), BLK);
-		(void)xtc_aio_pwrite(g_fd, w + (size_t)b * BLK, BLK,
-		    base + (int64_t)b * BLK);
+		(void)xtc_aio_write(g_fd, w + (size_t)b * BLK, BLK,
+		    base + (int64_t)b * BLK, &n);
 	}
 	(void)xtc_aio_fdatasync(g_fd);
 

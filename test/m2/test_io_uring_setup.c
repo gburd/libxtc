@@ -265,20 +265,22 @@ work_fiber(void *arg)
 	struct work *w = arg;
 	unsigned char out[PAGE], in[PAGE];
 	uint32_t rev = 0;
+	size_t n = 0;
 	char c;
 	int i, r;
 
 	for (i = 0; i < PAGE; i++)
 		out[i] = (unsigned char)(i * 31 + w->round);
-	if ((r = xtc_aio_pwrite(w->fd, out, PAGE, (int64_t)w->round * PAGE)) !=
-	    PAGE || (r = xtc_aio_fdatasync(w->fd)) != 0) {
+	if ((r = xtc_aio_write(w->fd, out, PAGE, (int64_t)w->round * PAGE,
+	    &n)) != XTC_OK || n != PAGE ||
+	    (r = xtc_aio_fdatasync(w->fd)) != 0) {
 		munit_logf(MUNIT_LOG_WARNING, "write/sync r=%d", r);
 		xtc_atomic_fetch_add_i32(&w->bad, 1, xtc_mo_seq_cst);
 		return;
 	}
 	memset(in, 0, sizeof in);
-	if ((r = xtc_aio_pread(w->fd, in, PAGE, (int64_t)w->round * PAGE)) !=
-	    PAGE || memcmp(in, out, PAGE) != 0) {
+	if ((r = xtc_aio_read(w->fd, in, PAGE, (int64_t)w->round * PAGE,
+	    &n)) != XTC_OK || n != PAGE || memcmp(in, out, PAGE) != 0) {
 		munit_logf(MUNIT_LOG_WARNING, "read r=%d", r);
 		xtc_atomic_fetch_add_i32(&w->bad, 1, xtc_mo_seq_cst);
 		return;
@@ -441,12 +443,15 @@ stop_fiber(void *arg)
 {
 	struct stop_ctx *c = arg;
 	static unsigned char buf[1 << 20];
+	size_t n = 0;
+	int rc;
 
 	xtc_atomic_store_i32(&c->started, 1, xtc_mo_seq_cst);
 	/* Stop the loop while this write is in the kernel: the run returns
 	 * with the fiber parked on it. */
 	(void)xtc_loop_stop(c->loop);
-	xtc_atomic_store_i32(&c->res, xtc_aio_pwrite(c->fd, buf, sizeof buf, 0),
+	rc = xtc_aio_write(c->fd, buf, sizeof buf, 0, &n);
+	xtc_atomic_store_i32(&c->res, rc == XTC_OK ? (int)n : rc,
 	    xtc_mo_seq_cst);
 }
 
@@ -600,10 +605,13 @@ static void
 fini_fiber(void *arg)
 {
 	struct fini_ctx *c = arg;
+	size_t n = 0;
+	int rc;
 
 	(void)xtc_loop_stop(c->loop);
-	xtc_atomic_store_i32(&c->res,
-	    xtc_aio_pwrite(c->wp, c->buf, FINI_BIG, 0), xtc_mo_seq_cst);
+	rc = xtc_aio_write(c->wp, c->buf, FINI_BIG, 0, &n);
+	xtc_atomic_store_i32(&c->res, rc == XTC_OK ? (int)n : rc,
+	    xtc_mo_seq_cst);
 }
 
 static MunitResult

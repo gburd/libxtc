@@ -466,8 +466,8 @@ It needs the write-back model armed
 .Pq Fn xtc_sim_io_wb_enable ;
 the namespace model is optional.
 While armed, every
-.Fn xtc_aio_pwrite ,
-.Fn xtc_aio_pwritev
+.Fn xtc_aio_write ,
+.Fn xtc_aio_writev
 and
 .Fn xtc_fs_pwrite
 records the sectors it dirties with their old bytes (a sector written

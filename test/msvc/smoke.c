@@ -103,13 +103,13 @@ smoke_aio_proc(void *arg)
 {
 	static const char msg[] = "xtc-iocp-aio-native";
 	char buf[64];
-	int n;
+	size_t n = 0;
 	(void)arg;
 	memset(buf, 0, sizeof buf);
-	n = xtc_aio_pwrite(s_aio_fd, msg, (uint32_t)sizeof msg, 0);
-	if (n != (int)sizeof msg) { (void)xtc_exit_self(1); return; }
-	n = xtc_aio_pread(s_aio_fd, buf, (uint32_t)sizeof msg, 0);
-	if (n != (int)sizeof msg) { (void)xtc_exit_self(2); return; }
+	if (xtc_aio_write(s_aio_fd, msg, sizeof msg, 0, &n) != XTC_OK ||
+	    n != sizeof msg) { (void)xtc_exit_self(1); return; }
+	if (xtc_aio_read(s_aio_fd, buf, sizeof msg, 0, &n) != XTC_OK ||
+	    n != sizeof msg) { (void)xtc_exit_self(2); return; }
 	if (memcmp(buf, msg, sizeof msg) != 0) { (void)xtc_exit_self(3); return; }
 	(void)xtc_aio_fdatasync(s_aio_fd);   /* offloaded on Windows */
 	s_aio_ok = 1;
@@ -170,23 +170,26 @@ smoke_aio_multi_proc(void *arg)
 {
 	char wbuf[SMOKE_AIO_BLK];
 	char rbuf[SMOKE_AIO_BLK];
-	int i, n;
+	size_t n = 0;
+	int i;
 	int64_t off;
 	(void)arg;
 	for (i = 0; i < SMOKE_AIO_N; i++) {
 		off = (int64_t)i * SMOKE_AIO_BLK;
 		memset(wbuf, (int)(0x41 + i), sizeof wbuf);
-		n = xtc_aio_pwrite(s_aio_multi_fd, wbuf,
-		    (uint32_t)sizeof wbuf, off);
-		if (n != (int)sizeof wbuf) { (void)xtc_exit_self(1); return; }
+		if (xtc_aio_write(s_aio_multi_fd, wbuf, sizeof wbuf, off,
+		    &n) != XTC_OK || n != sizeof wbuf) {
+			(void)xtc_exit_self(1); return;
+		}
 	}
 	(void)xtc_aio_fdatasync(s_aio_multi_fd);   /* offloaded on Windows */
 	for (i = 0; i < SMOKE_AIO_N; i++) {
 		off = (int64_t)i * SMOKE_AIO_BLK;
 		memset(rbuf, 0, sizeof rbuf);
-		n = xtc_aio_pread(s_aio_multi_fd, rbuf,
-		    (uint32_t)sizeof rbuf, off);
-		if (n != (int)sizeof rbuf) { (void)xtc_exit_self(2); return; }
+		if (xtc_aio_read(s_aio_multi_fd, rbuf, sizeof rbuf, off,
+		    &n) != XTC_OK || n != sizeof rbuf) {
+			(void)xtc_exit_self(2); return;
+		}
 		memset(wbuf, (int)(0x41 + i), sizeof wbuf);
 		if (memcmp(rbuf, wbuf, sizeof rbuf) != 0) {
 			(void)xtc_exit_self(3); return;
@@ -213,14 +216,15 @@ smoke_preadn_proc(void *arg)
 	xtc_aio_req_t req[SMOKE_AIO_N];
 	char bufs[SMOKE_AIO_N][SMOKE_AIO_BLK];
 	char want[SMOKE_AIO_BLK];
-	int i, b, n;
+	size_t wn = 0;
+	int i, b;
 	(void)arg;
 
 	for (i = 0; i < SMOKE_AIO_N; i++) {
 		memset(want, (int)(0x61 + i), sizeof want);
-		n = xtc_aio_pwrite(s_preadn_fd, want, (uint32_t)sizeof want,
-		    (int64_t)i * SMOKE_AIO_BLK);
-		if (n != (int)sizeof want) { (void)xtc_exit_self(1); return; }
+		if (xtc_aio_write(s_preadn_fd, want, sizeof want,
+		    (int64_t)i * SMOKE_AIO_BLK, &wn) != XTC_OK ||
+		    wn != sizeof want) { (void)xtc_exit_self(1); return; }
 	}
 	(void)xtc_aio_fdatasync(s_preadn_fd);
 

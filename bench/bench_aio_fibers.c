@@ -419,6 +419,7 @@ aio_fiber(void *arg)
 	for (i = 0; i < g_ops_each; i++) {
 		int64_t s, e;
 		int rc = 0;
+		size_t n = 0;
 		off_t off = 0;
 
 		if (g_op == OP_READ || g_op == OP_WRITE)
@@ -428,10 +429,12 @@ aio_fiber(void *arg)
 			rc = bdev_op(buf, off);
 		else switch (g_op) {
 		case OP_READ:
-			rc = xtc_aio_pread(g_fd, buf, (uint32_t)g_bytes, off);
+			rc = xtc_aio_read(g_fd, buf, (size_t)g_bytes, off, &n);
+			rc = rc == XTC_OK ? (int)n : rc;
 			break;
 		case OP_WRITE:
-			rc = xtc_aio_pwrite(g_fd, buf, (uint32_t)g_bytes, off);
+			rc = xtc_aio_write(g_fd, buf, (size_t)g_bytes, off, &n);
+			rc = rc == XTC_OK ? (int)n : rc;
 			break;
 		case OP_FSYNC:
 			rc = xtc_aio_fsync(g_fd);

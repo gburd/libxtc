@@ -1603,7 +1603,7 @@ __xtc_sim_io_path_gen(const char *path)
  * frames after it that did reach the disk, or accept a hole of zeros.
  *
  * While armed (xtc_sim_io_sector_crash_enable, with the write-back model
- * on), every xtc_aio_pwrite / pwritev and xtc_fs_pwrite records each
+ * on), every xtc_aio_write / writev and xtc_fs_pwrite records each
  * 512-byte sector it touches (aligned to the file offset) that is not
  * already dirty, with its pre-write bytes (zeros past the end of the
  * file).  A sector written twice keeps its FIRST pre-image: the bytes

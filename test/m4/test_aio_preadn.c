@@ -448,10 +448,11 @@ static void
 one_read(void *arg)
 {
 	int i = (int)(intptr_t)arg;
-	int rc = xtc_aio_pread(g_fd, g_fbuf + (size_t)i * BLK, BLK,
-	    (int64_t)((i * 37) % NBLK) * BLK);
+	size_t n = 0;
+	int rc = xtc_aio_read(g_fd, g_fbuf + (size_t)i * BLK, BLK,
+	    (int64_t)((i * 37) % NBLK) * BLK, &n);
 
-	if (rc != BLK ||
+	if (rc != XTC_OK || n != BLK ||
 	    g_fbuf[(size_t)i * BLK] != blk_byte((i * 37) % NBLK))
 		xtc_atomic_store_i32(&g_fiber_ok, 0, xtc_mo_seq_cst);
 }

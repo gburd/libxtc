@@ -51,6 +51,10 @@ result keeps working until it moves to the new name.
 <!-- renames:begin -->
 | Old (deprecated in 2.2 unless noted) | New (2.2 unless noted) | Kind | Notes |
 |---|---|---|---|
+| `xtc_aio_pread()` | `xtc_aio_read()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_read(fd, buf, len, off, &n) returns XTC_OK (rule E1; the old name returned the count) |
+| `xtc_aio_preadv()` | `xtc_aio_readv()` | function | 2.9: the count in a fifth argument: xtc_aio_readv(fd, iov, iovcnt, off, &n) returns XTC_OK |
+| `xtc_aio_pwrite()` | `xtc_aio_write()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_write(fd, buf, len, off, &n) returns XTC_OK |
+| `xtc_aio_pwritev()` | `xtc_aio_writev()` | function | 2.9: the count in a fifth argument: xtc_aio_writev(fd, iov, iovcnt, off, &n) returns XTC_OK |
 | `xtc_alloc_audit_enable()` | `xtc_runtime_set_alloc_audit()` | function |  |
 | `xtc_amutex_create_ex()` | `xtc_amutex_create_flags()` | function | arguments reordered: (flags, out) |
 | `XTC_APP_OPTS_DEFAULT` | `XTC_APP_OPTS_INIT` | macro |  |

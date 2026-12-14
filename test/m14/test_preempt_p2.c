@@ -1384,6 +1384,7 @@ static long g_sw_peer_runs;
 static int g_sw_arm, g_sw_window, g_sw_hits, g_sw_stop, g_sw_done;
 static int g_sw_ctrl_preempted, g_sw_win_preempted, g_sw_peer_wrote;
 static int         g_sw_fd, g_sw_peer_submits, g_sw_a_ok, g_sw_b_rc, g_sw_fd_ok;
+static size_t      g_sw_b_n;
 
 static void
 sw_raise_in_window(const char *name, void *user)
@@ -1414,7 +1415,8 @@ sw_peer(void *arg)
 		    !xtc_atomic_load_i32(&g_sw_peer_wrote, xtc_mo_seq_cst)) {
 			xtc_atomic_store_i32(&g_sw_peer_wrote, 1,
 			    xtc_mo_seq_cst);
-			g_sw_b_rc = xtc_aio_pwrite(g_sw_fd, b, SW_LEN, SW_LEN);
+			g_sw_b_rc = xtc_aio_write(g_sw_fd, b, SW_LEN, SW_LEN,
+			    &g_sw_b_n);
 		}
 		xtc_yield();
 	}
@@ -1427,6 +1429,7 @@ sw_writer(void *arg)
 	long before;
 	int pfd[2];
 	uint32_t rev = 0;
+	size_t n = 0;
 	(void)arg;
 	memset(out, 0xaa, sizeof out);
 	xtc_yield();                          /* let the peer start */
@@ -1435,8 +1438,9 @@ sw_writer(void *arg)
 	if (xtc_atomic_load_long(&g_sw_peer_runs, xtc_mo_seq_cst) != before)
 		xtc_atomic_store_i32(&g_sw_ctrl_preempted, 1, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_sw_arm, 1, xtc_mo_seq_cst);
-	if (xtc_aio_pwrite(g_sw_fd, out, SW_LEN, 0) == SW_LEN &&
-	    xtc_aio_pread(g_sw_fd, in, SW_LEN, 0) == SW_LEN)
+	if (xtc_aio_write(g_sw_fd, out, SW_LEN, 0, &n) == XTC_OK &&
+	    n == SW_LEN &&
+	    xtc_aio_read(g_sw_fd, in, SW_LEN, 0, &n) == XTC_OK && n == SW_LEN)
 		g_sw_a_ok = memcmp(in, out, SW_LEN) == 0;
 	/* The fd-registration producer (POLL_ADD from xtc_io_reg_fd): a
 	 * readable pipe, so the wait returns at once. */
@@ -1504,6 +1508,7 @@ sw_run(int peer_submits)
 	g_sw_peer_submits = peer_submits;
 	g_sw_a_ok = 0;
 	g_sw_b_rc = 0;
+	g_sw_b_n = 0;
 	g_sw_fd_ok = 0;
 	munit_assert_int(xtc_inject_attach("io.uring.sqe_reserved",
 	    sw_raise_in_window, NULL), ==, XTC_OK);
@@ -1542,8 +1547,10 @@ sw_run(int peer_submits)
 	munit_assert_int(xtc_atomic_load_i32(&g_sw_hits, xtc_mo_seq_cst), ==,
 	    2); /* aio + POLL_ADD */
 	if (peer_submits &&
-	    xtc_atomic_load_i32(&g_sw_peer_wrote, xtc_mo_seq_cst))
-		munit_assert_int(g_sw_b_rc, ==, SW_LEN);
+	    xtc_atomic_load_i32(&g_sw_peer_wrote, xtc_mo_seq_cst)) {
+		munit_assert_int(g_sw_b_rc, ==, XTC_OK);
+		munit_assert_size(g_sw_b_n, ==, SW_LEN);
+	}
 	return MUNIT_OK;
 }
 

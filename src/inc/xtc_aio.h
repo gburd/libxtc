@@ -384,16 +384,21 @@ XTC_API int xtc_aio_sync_dir(const char *path);
  */
 
 /*
- * The 2.8 data calls: each is its 2.9 replacement with the byte count
- * put back in the int, and a uint32_t len.
+ * Deprecated names (docs/deprecations.md): removed in 3.0.  Through 2.8
+ * the data calls returned the byte count in the int and took a uint32_t
+ * len; each is its 2.9 replacement with the count put back in the int.
  *
  * @context FIBER
  */
+XTC_DEPRECATED("use xtc_aio_read")
 XTC_API int xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off);
+XTC_DEPRECATED("use xtc_aio_write")
 XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
 #if !defined(_WIN32)
+XTC_DEPRECATED("use xtc_aio_readv")
 XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt,
     int64_t off);
+XTC_DEPRECATED("use xtc_aio_writev")
 XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt,
     int64_t off);
 #endif

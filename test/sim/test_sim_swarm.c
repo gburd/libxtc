@@ -205,14 +205,15 @@ torn_verifier(void *arg)
 	}
 	for (attempt = 0; attempt < TORN_TRIES; attempt++) {
 		uint64_t ck = 0, got = 0, want;
-		int w, r;
+		size_t n = 0;
 		torn_page_image(page, id, attempt);
 		memcpy(&ck, page + TORN_CK, sizeof ck);
-		w = xtc_aio_pwrite(g_torn_fd, page, TORN_PAGE, off);
-		if (w < 0) continue;
+		if (xtc_aio_write(g_torn_fd, page, TORN_PAGE, off, &n) != XTC_OK)
+			continue;
 		memset(rd, 0, sizeof rd);
-		r = xtc_aio_pread(g_torn_fd, rd, TORN_PAGE, off);
-		if (r < TORN_PAGE) continue;
+		if (xtc_aio_read(g_torn_fd, rd, TORN_PAGE, off, &n) != XTC_OK ||
+		    n < TORN_PAGE)
+			continue;
 		want = torn_cksum(rd, TORN_CK);
 		memcpy(&got, rd + TORN_CK, sizeof got);
 		if (got != want) {
