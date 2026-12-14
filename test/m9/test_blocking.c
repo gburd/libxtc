@@ -14,7 +14,9 @@
 
 #define _GNU_SOURCE
 #include <pthread.h>
+#if defined(__linux__)
 #include <sched.h>       /* CPU_COUNT: /pool_cpus */
+#endif
 #include <stdint.h>
 #include <time.h>
 #include <stdio.h>
@@ -1030,8 +1032,14 @@ test_pool_cpus(const MunitParameter p[], void *d)
 
 	(void)p; (void)d;
 	xtc_blocking_shutdown();
+#if defined(__APPLE__)
+	/* No topology to check a CPU against, and no pin. */
+	munit_assert_int(xtc_runtime_set_blocking_cpus(&bad, 1), ==,
+	    XTC_E_NOSYS);
+#else
 	munit_assert_int(xtc_runtime_set_blocking_cpus(&bad, 1), ==,
 	    XTC_E_INVAL);
+#endif
 	munit_assert_int(xtc_runtime_set_blocking_cpus(NULL, 1), ==,
 	    XTC_E_INVAL);
 	munit_assert_int(xtc_runtime_get_blocking_cpus(got, 4, &n), ==, XTC_OK);

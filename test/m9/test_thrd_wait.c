@@ -577,12 +577,18 @@ test_spawn(const MunitParameter p[], void *d)
 	    XTC_E_INVAL);
 	o.qos = XTC_QOS_DEFAULT;
 
-	/* A placement the thread cannot take: fn never runs. */
+	/* A placement the thread cannot take: fn never runs.  macOS cannot
+	 * pin at all. */
 	memset(&s, 0, sizeof s);
 	o.cpus = &bad;
 	o.n_cpus = 1;
+#if defined(__APPLE__)
+	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
+	    XTC_E_NOSYS);
+#else
 	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
 	    XTC_E_INVAL);
+#endif
 	o.cpus = NULL;
 	o.n_cpus = 0;
 	o.sched = 7;

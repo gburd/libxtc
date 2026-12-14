@@ -1543,13 +1543,17 @@ test_place(const MunitParameter p[], void *d)
 		munit_assert_int(g_pl_cpu[1], ==, cpus[1]);
 	}
 #endif
-	/* The node hint is that of the CPU the loop now runs on. */
+	/* The node hint is that of the CPU the loop now runs on.  Only Linux
+	 * reads the running thread's node; elsewhere the hint reads node 0
+	 * once a loop thread runs, as it did before 2.9. */
 	for (i = 0; i < n && t[i].cpu != (other >= 0 ? other : cpus[1]); i++)
 		;
 	if (other >= 0)
 		munit_assert_int(g_pl_moved_rc, ==, XTC_OK);
+#if defined(__linux__)
 	if (i < n && t[i].node >= 0)
 		munit_assert_int(__xtc_exec_loop_node(e, 1), ==, t[i].node);
+#endif
 	g_pl_move = -1;
 	xtc_exec_destroy(e);
 
