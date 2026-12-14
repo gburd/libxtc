@@ -108,7 +108,8 @@ through their own node's memory (45 to 51 GB/s against 19 to 20).
 .Dv XTC_MEM_HUGE
 cut the own-node latency by 12 to 15 percent.
 Memory mapped on the threads' own node measured the same as plain
-memory first touched there (latency ratios 0.94 to 1.12), so the call
+memory first touched there (latency ratios 0.94 to 1.13 in all but one
+repetition), so the call
 costs nothing once the memory is mapped: what it buys is that the first
 touch no longer decides.
 Other processes ran on the host during both runs; the ratios held

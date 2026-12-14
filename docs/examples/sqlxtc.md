@@ -990,7 +990,7 @@ The default stays `off`, because on the one two-socket host measured no
 setting was a win and `interleave` was a loss.  The workload was an
 8-million-key read-only tree that fits the pool, with every arm run in
 turn within each repetition so all of them saw the same background
-load:
+load (one run of four repetitions):
 
 | loops | pool | lookups a second, 4 repetitions (millions) |
 | --- | --- | --- |
