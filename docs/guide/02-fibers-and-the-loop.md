@@ -101,6 +101,34 @@ reads the already-computed result. Called from *inside* another fiber,
 it suspends that fiber until the awaited task completes -- letting you
 fan work out and join it back without threads or callbacks.
 
+## Waiting on a channel
+
+A channel (`xtc_chan`, [xtc_chan(3)]({{ '/reference/api/xtc_chan/' | relative_url }}))
+connects fibers without a mailbox, and it offers both ways of waiting.
+A coroutine or a proc calls the parking form: `xtc_chan_mpmc_recv(jobs,
+XTC_FOREVER, &v)` parks the fiber until a job is there or the channel is
+closed, and the loop runs everything else meanwhile.  A plain task cannot
+park inside a call, so it registers a waker on the channel and returns
+`XTC_TASK_PENDING`; the channel runs it again on the change it waits for.
+Here two feeders and two workers (one of each kind) and four more
+coroutines run a small pipeline over every channel kind:
+
+{% include snippet.html file="30_chan_wait.c" region="full" %}
+
+{% include output.html file="30_chan_wait.out" %}
+
+Every parking call takes `timeout_ns` in the one meaning libxtc gives it
+(`XTC_FOREVER`, `XTC_NOWAIT`, or a bound) and returns `XTC_E_TIMEDOUT`
+when a bound runs out and `XTC_E_CLOSED` on a closed channel, so a
+receiver loops until `XTC_E_CLOSED` and needs no separate "done" flag.
+
+{: .rationale }
+> **Why both forms.**  The task form costs no stack, and one waker can
+> serve several waits (the task worker above waits for a job and for
+> room with one).  The parking form reads straight through and keeps
+> its state in local variables.  A component can mix them: the channel
+> wakes whichever kind of waiter it has.
+
 ## Suspending from inside a foreign call chain
 
 Here is the property that a callback runtime cannot match. Because a

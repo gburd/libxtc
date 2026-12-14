@@ -36,10 +36,14 @@ hop uses a different kind:
 | shipper to sink | demand | the sink grants credit and the shipper sends only against it |
 | sink to reporter | oneshot | exactly one final report |
 
-The stages are plain tasks (`xtc_task_spawn`): step functions that return
-`XTC_TASK_DONE`, `XTC_TASK_RESCHED`, or `XTC_TASK_PENDING`.  A task that
-finds its channel empty registers its waker on the channel and returns
-PENDING; the next send runs it again.
+The request handlers are coroutines (`xtc_coro_spawn`) that wait in the
+channel calls: `xtc_chan_mpmc_recv` for a buffer and `xtc_chan_mpsc_send`
+for room in the queue, each with `XTC_FOREVER`, park the handler until
+the buffer or the room is there (2.9).  The other stages are plain tasks
+(`xtc_task_spawn`): step functions that return `XTC_TASK_DONE`,
+`XTC_TASK_RESCHED`, or `XTC_TASK_PENDING`.  A task that finds its channel
+empty registers its waker on the channel and returns PENDING; the next
+send runs it again.
 
 ## Channels or mailboxes
 
@@ -56,7 +60,7 @@ stages work when the handlers run on other loops of an `xtc_exec`.
 
 **Bounded queue against granted credit.**  The mpsc queue's bound is the
 channel's: a handler whose `xtc_chan_mpsc_try_send` returns `XTC_E_AGAIN`
-yields and retries.  The demand channel's bound is the consumer's: the
+waits for room in `xtc_chan_mpsc_send`.  The demand channel's bound is the consumer's: the
 sink calls `xtc_chan_demand_ask` to keep six records of credit
 outstanding, and `xtc_chan_demand_send` succeeds only against it.  A sink
 having a slow minute asks for less, and the shipper slows without either
@@ -67,8 +71,9 @@ granted brings it back.
 **History or the latest value.**  The watch channel keeps one value; a
 handler reads the log level before formatting a record and drops it at the
 source.  A broadcast channel keeps the last eight alerts for every
-subscriber, each with its own cursor.  The pager, woken by the shipper
-after each alert, reads all of them; the dashboard samples on a timer,
+subscriber, each with its own cursor.  The pager, woken by its
+subscription's waker (`xtc_chan_broadcast_recv_set_waker`) on each alert,
+reads all of them; the dashboard samples on a timer,
 falls behind during an outage, and `xtc_chan_broadcast_recv` reports how
 many it lost instead of making the shipper wait.
 
