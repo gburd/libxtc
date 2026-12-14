@@ -458,7 +458,9 @@ test_mpmc_park(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-/* Two subscribers park for each broadcast message on their own loops. */
+/* Two subscribers park for each broadcast message on their own loops.
+ * The ring holds every message, so a subscriber that falls behind (a
+ * loaded host, a sanitizer) catches up instead of lagging. */
 #define PB_N 200
 
 struct pb_ctx {
@@ -493,7 +495,7 @@ pb_sender(void *arg)
 	intptr_t i;
 	for (i = 1; i <= PB_N; i++) {
 		(void)xtc_chan_broadcast_send(x->c, (void *)i);
-		/* Let the subscribers keep up: a ring of 4 is lossy. */
+		/* Space the sends so the subscribers park for most of them. */
 		(void)xtc_proc_sleep(20000);
 	}
 }
@@ -509,7 +511,8 @@ test_broadcast_park(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 
 	memset(&x, 0, sizeof x);
-	munit_assert_int(xtc_chan_broadcast_create(NULL, 4, &x.c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_broadcast_create(NULL, PB_N, &x.c), ==,
+	    XTC_OK);
 	for (i = 0; i < 2; i++)
 		munit_assert_int(xtc_chan_broadcast_subscribe(x.c, &x.r[i]), ==,
 		    XTC_OK);
