@@ -48,7 +48,7 @@ storage code once, as if async file I/O is always available, and it is
 always correct.
 
 The names around the data park the fiber the same way (2.4):
-`xtc_aio_open`, `xtc_aio_stat`, `xtc_aio_rename`, `xtc_aio_unlink` and
+`xtc_aio_open_fd`, `xtc_aio_stat`, `xtc_aio_rename`, `xtc_aio_unlink` and
 `xtc_aio_dir_read`. On io_uring the first four are native
 (`IORING_OP_OPENAT`, `STATX`, `RENAMEAT`, `UNLINKAT`); the directory read,
 and every op on the other backends, runs on the blocking pool. An open

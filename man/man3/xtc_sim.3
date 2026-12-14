@@ -409,7 +409,7 @@ that an fsync confirmed.
 .Fn xtc_sim_io_ns_enable
 (2.4) is the same model for names: while armed, each create, rename or
 unlink made through
-.Fn xtc_aio_open ,
+.Fn xtc_aio_open_fd ,
 .Fn xtc_aio_rename
 or
 .Fn xtc_aio_unlink
@@ -453,7 +453,7 @@ turns it off.
 With the write-back model armed,
 .Fn xtc_sim_io_ns_crash
 also truncates every file opened through
-.Fn xtc_aio_open
+.Fn xtc_aio_open_fd
 to what its last fsync covered, under whatever name it has then, so a
 file renamed into place without a data fsync comes back short.
 .Pp

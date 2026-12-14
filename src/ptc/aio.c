@@ -1041,7 +1041,7 @@ xtc_aio_dir_read(const char *path, char **out_names, int *out_n)
 	ns.path = path;
 	rc = aio_ns_enter(&ns);
 	/* The names are the caller's only if the call returns (as the fd
-	 * in xtc_aio_open). */
+	 * in xtc_aio_open_fd). */
 	killed = rc >= 0 && __xtc_mask_will_unwind();
 	if (killed && ns.names != NULL) {
 		__os_free(ns.names);

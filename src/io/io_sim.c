@@ -760,7 +760,7 @@ sim_aio_finish(xtc_io_t *io, xtc_aio_t *a, int res)
 	__xtc_aio_done_set(a);
 }
 
-/* ---- namespace ops (xtc_aio_open / stat / rename / unlink) ---- */
+/* ---- namespace ops (xtc_aio_open_fd / stat / rename / unlink) ---- */
 
 /* PUBLIC: int __xtc_io_aio_submit_ns __P((xtc_io_t *, xtc_aio_t *)); */
 /*

@@ -532,7 +532,7 @@
 #define XTC_DST_BUG_AIO_RENAME_EIO_LOST 106
 
 /*
- * 107 AIO_OPEN_KILL_LEAK: xtc_aio_open keeps the fd of an open that a
+ * 107 AIO_OPEN_KILL_LEAK: xtc_aio_open_fd keeps the fd of an open that a
  * kill interrupted, so the killed fiber's unwind leaks it
  * (test_sim_aiofs: "killed opens leaked fds").
  */

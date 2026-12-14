@@ -232,7 +232,7 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  * Namespace crash model (2.4), the directory counterpart of the one
  * above: a create, rename or unlink is durable only once the directory
  * holding the name is fsynced.  While armed, each one made through
- * xtc_aio_open / xtc_aio_rename / xtc_aio_unlink is journalled; an
+ * xtc_aio_open_fd / xtc_aio_rename / xtc_aio_unlink is journalled; an
  * xtc_aio_fsync or xtc_aio_fdatasync of a directory fd, or an
  * xtc_aio_sync_dir of its path (2.9), makes the
  * changes in that directory durable; xtc_sim_io_ns_crash undoes the
@@ -244,7 +244,7 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  * (64 changes, 1 MiB per saved file, 511-byte paths) and could not be
  * undone.  Arming or crashing resets the journal.  With the write-back
  * model armed too, the crash first truncates every file opened through
- * xtc_aio_open to what its last fsync covered, under the name it has
+ * xtc_aio_open_fd to what its last fsync covered, under the name it has
  * then (a file renamed into place without a data fsync comes back
  * short, as ext4 or XFS can leave it).  POSIX sim builds only
  * (Windows: a no-op that returns XTC_OK).

@@ -901,7 +901,7 @@ open_err(int e, uint32_t flags)
 /*
  * PUBLIC: int __xtc_fs_oflags __P((uint32_t));
  *
- * The open(2) flags of a set of XTC_FS_* flags.  Shared with xtc_aio_open,
+ * The open(2) flags of a set of XTC_FS_* flags.  Shared with xtc_aio_open_fd,
  * which hands them to IORING_OP_OPENAT.
  *
  * Every descriptor is close-on-exec, as every socket already is
@@ -948,7 +948,7 @@ __xtc_fs_oflags(uint32_t flags)
  * PUBLIC: void __xtc_fs_opened __P((int, uint32_t));
  *
  * What xtc_fs_open does to a descriptor after the open itself, however
- * the open was made (open(2), or IORING_OP_OPENAT for xtc_aio_open).
+ * the open was made (open(2), or IORING_OP_OPENAT for xtc_aio_open_fd).
  */
 void
 __xtc_fs_opened(int fd, uint32_t flags)
