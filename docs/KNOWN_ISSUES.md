@@ -6,6 +6,18 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.15): a timed wait on Windows could time out early
+
+On Windows a timed off-loop wait (`xtc_amutex`, `xtc_arwlock`,
+`xtc_notify`, `xtc_sem`, `xtc_wg` and the other `sync.c` waits with a
+`timeout_ns`, and the futex stand-in under them) could return its
+timeout code before its timeout had passed: the condition-variable
+sleep it rests on is timed on the scheduler tick, and returned early (a
+2 ms wait ended after 1.39 ms).  The wait now checks the clock after a
+timeout and sleeps again for what is left, so it returns its timeout
+code only once the deadline has passed.  Other platforms are not
+affected.
+
 ## FIXED (2.1.15): sqlxtc did not stop on SIGTERM under a scan load
 
 The sqlxtc example's page provider topped the buffer pool's free list up
