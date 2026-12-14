@@ -966,6 +966,38 @@ resident page, for a store that grows by a few MiB per nursery flush.  A
 store that outgrows its pool by a lot does so over a session long enough
 that a restart is reasonable, and a restart re-sizes.
 
+### Placing the pool
+
+On a host with more than one NUMA node, where the frames' memory sits
+decides what a read costs.  The pool is one allocation that nothing
+touches until a read needs a frame, so by default its pages land on the
+node of whichever thread first touches each one, and the kernel's
+automatic NUMA balancing may move them later.  `--storage-numa` takes
+the choice instead, through
+[`xtc_mem_map(3)`]({{ '/reference/api/xtc_mem/' | relative_url }}):
+
+| `--storage-numa` | where the frames are |
+| --- | --- |
+| `off` (the default) | wherever the first touch put them |
+| `local` | all on the NUMA node of the thread that opens the store |
+| `interleave` | an equal run of frames on every node |
+
+`--storage-huge` adds huge pages (transparent huge pages where the
+kernel has no reserved pool).  A bound pool is not moved by NUMA
+balancing, so `local` suits a server whose loops all run on one socket,
+and `interleave` one whose loops run on every socket.
+
+The default stays `off` because no setting beat it by more than the
+run-to-run spread on the one two-socket host it was measured on: an
+8-million-key read-only tree read by 16 loops on one node ran 4.2 to 9.1
+million lookups a second whatever the placement, and by 32 loops on both
+nodes 2.8 to 6.4 million.  That host was not idle (another process held
+one node's cores and memory), so treat this as unmeasured rather than as
+measured to make no difference.  The memory itself is not in doubt: on
+the same host a pointer chase read 131 ns from memory on its own node
+and 520 to 570 ns from the busy node's, and huge pages took the local
+figure to 115 ns.
+
 ### Replacement policy
 
 The default replacement policy combines a CLOCK hand, HOT/COOL retention

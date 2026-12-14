@@ -229,6 +229,7 @@ write_cases() {
 		"228;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
 		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
 		"260;test_sim_chan;0;1;FAIL: a parked channel call missed a wake" \
+		"269;test_sim_bufmgr;1;0;FAIL: alt-seed run inconsistent" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -332,6 +333,10 @@ write_cases() {
 #               registering -> every item sent is received, every waiter woken
 #               (test_sim_chan park sweep: the window is the chan.park.window
 #               buggify yield between the caller's own try and the lock)
+# 269 POOLALIAS bufmgr.c (examples): an interleaved pool addresses every
+#               frame from its first region -> two frames share a page
+#               (test_sim_bufmgr's alt-seed run, which interleaves the pool:
+#               content mismatches)
 # 253 DSYNC_ANY sim.c's crash models take every write as an XTC_FS_DSYNC
 #               write -> an unsynced write survives the crash
 #               (test_sim_sector_crash: EXTREMES)

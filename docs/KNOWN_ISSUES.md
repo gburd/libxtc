@@ -154,6 +154,26 @@ a child process are in their own tests (`test_net_dial_deadline`,
 test, and when a call added in 2.9 or later returns `XTC_E_AGAIN` at
 its deadline.
 
+## ADDED (2.9): `xtc_mem_map` places memory on a NUMA node
+
+Nothing in the library could choose where memory lives: a buffer pool
+sharded per NUMA node (sqlxtc computed its domains) still came from
+`xtc_aligned_alloc`, placed by first touch, and huge pages needed a
+private `mmap` and `madvise`.  The experimental `xtc_mem.h` adds
+`xtc_mem_map(len, node, flags, &p)` and `xtc_mem_unmap(p, len)`: a node
+number or `XTC_MEM_NODE_LOCAL`, bound on Linux with the `mbind` system
+call itself (no libnuma), on Windows with `VirtualAllocExNuma`, and
+`XTC_E_NOSYS` for a node elsewhere; `XTC_MEM_HUGE` (`MAP_HUGETLB`, else
+transparent huge pages by `MADV_HUGEPAGE`) and `XTC_MEM_POPULATE`.  The
+binding is a preference (a full node lends pages) and NUMA balancing
+does not move a bound range.  `xtc_slab_opts_t` gains `node` (offset
+112) with the flags `XTC_SLAB_NODE` and `XTC_SLAB_HUGE`, so a slab's
+chunks come from it too, and sqlxtc takes `--storage-numa` and
+`--storage-huge` (off by default: not shown to help on the one
+two-socket host measured, which was not idle).  The simulator maps plain
+memory and ignores the node.  `test_mem`, `test_slab` (`/placed`),
+`test_sim_slab`, `test_sim_bufmgr`, and planted bug 269 cover them.
+
 ## ADDED (2.9): a strict-context build reports calls made outside their `@context`
 
 3.0 returns `XTC_E_STATE` for every call refused for its calling
