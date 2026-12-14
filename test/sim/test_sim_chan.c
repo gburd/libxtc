@@ -42,11 +42,24 @@
  *            contiguous suffix of the published sequence (never a value
  *            the sender did not publish, never out of order).
  *
- * Channels have no fiber-park primitive (try_send / try_recv are
- * non-blocking, recv is a snapshot), so producers/consumers POLL and
- * xtc_yield() back to the scheduler between attempts -- the seeded
- * scheduler then owns the interleaving.  Each proc is bounded (a step
- * cap) so a stuck channel surfaces as a missing item, never a hang.
+ *   park  -- the parking calls (2.9).  Senders and receivers move items
+ *            through tiny mpsc, mpmc, and demand channels with
+ *            xtc_chan_*_send / _recv (and demand_send_timeout) only,
+ *            never polling, over several loops, with the channels'
+ *            buggify sites on.  INVARIANT: every item sent is received
+ *            exactly once, in per-sender order, and every waiter that
+ *            parked is woken: a lost wake leaves a proc parked with its
+ *            item, room, or close already there, so the run ends in
+ *            XTC_E_DEADLK or a missing item.  Seeded from argv
+ *            ("<base> <count>"), so scripts/dst-bug-inject.sh walks
+ *            seeds for planted bug 260 (a waiter that skips its re-check
+ *            after registering).
+ *
+ * The first three use the non-blocking calls (try_send / try_recv, and
+ * recv is a snapshot), so producers/consumers POLL and xtc_yield() back
+ * to the scheduler between attempts -- the seeded scheduler then owns
+ * the interleaving.  Each proc is bounded (a step cap) so a stuck
+ * channel surfaces as a missing item, never a hang.
  *
  * Each variant asserts: (a) quiescence (rc == XTC_OK), (b) its delivery
  * invariant, (c) byte-identical replay from the seed (a set/order hash
@@ -367,8 +380,231 @@ run_broadcast(uint64_t seed, int *out_recv, int *out_bad, long *out_hash,
 	return rc;
 }
 
+/* ================= park ================= */
+
+#define PK_SEND   3
+#define PK_PER    8           /* items per sender per channel */
+#define PK_ITEMS  (PK_SEND * PK_PER)
+
+static xtc_chan_mpsc_t   *g_pk_mpsc;
+static xtc_chan_mpmc_t   *g_pk_mpmc;
+static xtc_chan_demand_t *g_pk_dm;
+static int g_pk_seen[3][PK_ITEMS];   /* per channel, per item */
+static int g_pk_last[3][2][PK_SEND]; /* per channel, receiver, sender */
+static int g_pk_bad;                 /* an order or outcome violation */
+static int g_pk_done[3];             /* senders finished, per channel */
+static long g_pk_hash;
+
+static void
+pk_fold(int ch, int v)
+{
+	long h = xtc_atomic_load_long(&g_pk_hash, xtc_mo_relaxed);
+	h = (long)((unsigned long)h * 1000003UL + (unsigned long)(ch * 64 + v));
+	xtc_atomic_store_long(&g_pk_hash, h, xtc_mo_relaxed);
+}
+
+/* An item: channel ch, sender s, sequence i (all small). */
+#define PK_ITEM(s, i)  ((s) * PK_PER + (i))
+
+static void
+pk_sender(void *arg)
+{
+	int s = (int)(intptr_t)arg, i, rc;
+	for (i = 0; i < PK_PER; i++) {
+		rc = xtc_chan_mpsc_send(g_pk_mpsc, IPTR(PK_ITEM(s, i)),
+		    XTC_FOREVER);
+		if (rc == XTC_OK)
+			rc = xtc_chan_mpmc_send(g_pk_mpmc,
+			    IPTR(PK_ITEM(s, i)), XTC_FOREVER);
+		if (rc != XTC_OK) {
+			xtc_atomic_store_i32(&g_pk_bad, 1, xtc_mo_relaxed);
+			return;
+		}
+	}
+	if (xtc_atomic_fetch_add_i32(&g_pk_done[0], 1, xtc_mo_relaxed) + 1 ==
+	    PK_SEND) {
+		(void)xtc_chan_mpsc_shutdown(g_pk_mpsc);
+		(void)xtc_chan_mpmc_shutdown(g_pk_mpmc);
+	}
+}
+
+/* Record item v from channel ch at receiver r: once, in sender order. */
+static void
+pk_take(int ch, int r, int v)
+{
+	int s = v / PK_PER, i = v % PK_PER;
+	if (v < 0 || v >= PK_ITEMS || i < g_pk_last[ch][r][s])
+		xtc_atomic_store_i32(&g_pk_bad, 1, xtc_mo_relaxed);
+	else
+		g_pk_last[ch][r][s] = i + 1;
+	if (v >= 0 && v < PK_ITEMS)
+		xtc_atomic_fetch_add_i32(&g_pk_seen[ch][v], 1, xtc_mo_relaxed);
+	pk_fold(ch, v);
+}
+
+/* The single mpsc consumer.  Its parked recv is the lock-free path. */
+static void
+pk_mpsc_receiver(void *arg)
+{
+	void *v;
+	int rc;
+	(void)arg;
+	while ((rc = xtc_chan_mpsc_recv(g_pk_mpsc, XTC_FOREVER, &v)) == XTC_OK)
+		pk_take(0, 0, IVAL(v));
+	if (rc != XTC_E_CLOSED)
+		xtc_atomic_store_i32(&g_pk_bad, 1, xtc_mo_relaxed);
+}
+
+static void
+pk_mpmc_receiver(void *arg)
+{
+	int r = (int)(intptr_t)arg, rc;
+	void *v;
+	while ((rc = xtc_chan_mpmc_recv(g_pk_mpmc, XTC_FOREVER, &v)) == XTC_OK)
+		pk_take(1, r, IVAL(v));
+	if (rc != XTC_E_CLOSED)
+		xtc_atomic_store_i32(&g_pk_bad, 1, xtc_mo_relaxed);
+}
+
+/* Demand: one producer waits for credit; the consumer grants one unit
+ * per item it takes, after a short sleep, so the producer parks. */
+static void
+pk_dm_producer(void *arg)
+{
+	int i, rc;
+	(void)arg;
+	for (i = 0; i < PK_ITEMS; i++) {
+		rc = xtc_chan_demand_send_timeout(g_pk_dm, IPTR(i),
+		    XTC_FOREVER);
+		if (rc != XTC_OK) {
+			xtc_atomic_store_i32(&g_pk_bad, 1, xtc_mo_relaxed);
+			return;
+		}
+	}
+	(void)xtc_chan_demand_shutdown(g_pk_dm);
+}
+
+static void
+pk_dm_consumer(void *arg)
+{
+	void *v;
+	int rc;
+	(void)arg;
+	(void)xtc_chan_demand_ask(g_pk_dm, 1);
+	while ((rc = xtc_chan_demand_recv(g_pk_dm, XTC_FOREVER, &v)) ==
+	    XTC_OK) {
+		pk_take(2, 0, IVAL(v));
+		(void)xtc_proc_sleep(50 * 1000LL);
+		(void)xtc_chan_demand_ask(g_pk_dm, 1);
+	}
+	if (rc != XTC_E_CLOSED)
+		xtc_atomic_store_i32(&g_pk_bad, 1, xtc_mo_relaxed);
+}
+
+/*
+ * One seed.  Returns the run's rc; *out_missing counts items not taken
+ * exactly once across the three channels.
+ */
+static int
+run_park(uint64_t seed, int *out_missing, long *out_hash,
+    uint64_t *out_state)
+{
+	xtc_exec_t *e = NULL;
+	int i, ch, rc, missing = 0;
+
+	memset(g_pk_seen, 0, sizeof g_pk_seen);
+	memset(g_pk_last, 0, sizeof g_pk_last);
+	memset(g_pk_done, 0, sizeof g_pk_done);
+	xtc_atomic_store_i32(&g_pk_bad, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_long(&g_pk_hash, 0, xtc_mo_seq_cst);
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK)
+		return -1;
+	/* Capacities of one and two: nearly every call parks. */
+	if (xtc_chan_mpsc_create(NULL, 1, &g_pk_mpsc) != XTC_OK ||
+	    xtc_chan_mpmc_create(NULL, 2, &g_pk_mpmc) != XTC_OK ||
+	    xtc_chan_demand_create(NULL, 2, &g_pk_dm) != XTC_OK) {
+		xtc_exec_destroy(e);
+		return -1;
+	}
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), pk_mpsc_receiver, NULL,
+	    NULL, NULL);
+	for (i = 0; i < 2; i++)
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)(1 + i)),
+		    pk_mpmc_receiver, (void *)(intptr_t)i, NULL, NULL);
+	for (i = 0; i < PK_SEND; i++)
+		(void)xtc_proc_spawn(xtc_exec_loop(e,
+		    (unsigned)((i + 1) % N_LOOPS)), pk_sender,
+		    (void *)(intptr_t)i, NULL, NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 3), pk_dm_producer, NULL, NULL,
+	    NULL);
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 2), pk_dm_consumer, NULL, NULL,
+	    NULL);
+
+	/* The channels' buggify sites (the park window, spurious full) are
+	 * part of the seed. */
+	xtc_sim_buggify_enable(500);
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+	xtc_sim_buggify_disable();
+
+	for (ch = 0; ch < 3; ch++)
+		for (i = 0; i < PK_ITEMS; i++)
+			if (g_pk_seen[ch][i] != 1)
+				missing++;
+	if (xtc_atomic_load_i32(&g_pk_bad, xtc_mo_seq_cst))
+		missing++;
+	*out_missing = missing;
+	*out_hash = xtc_atomic_load_long(&g_pk_hash, xtc_mo_seq_cst);
+	if (out_state) *out_state = xtc_sim_state_hash(e);
+	xtc_exec_destroy(e);
+	xtc_chan_demand_destroy(g_pk_dm);
+	xtc_chan_mpmc_destroy(g_pk_mpmc);
+	xtc_chan_mpsc_destroy(g_pk_mpsc);
+	g_pk_dm = NULL;
+	g_pk_mpmc = NULL;
+	g_pk_mpsc = NULL;
+	return rc;
+}
+
+/*
+ * The park sweep: seeds base+1 .. base+count, each run twice (it must
+ * replay).  Returns 0 when every seed holds the invariant.
+ */
+static int
+park_sweep(uint64_t base, int count)
+{
+	uint64_t seed, st1 = 0, st2 = 0;
+	long h1 = 0, h2 = 0;
+	int k, rc, m1 = 0, m2 = 0;
+
+	for (k = 1; k <= count; k++) {
+		seed = 0x9E3779B97F4A7C15ULL * (base + (uint64_t)k);
+		rc = run_park(seed, &m1, &h1, &st1);
+		if (rc != XTC_OK || m1 != 0) {
+			printf("FAIL: a parked channel call missed a wake "
+			    "(seed 0x%llx, offset %llu: rc=%d, %d items not "
+			    "received exactly once in order)\n",
+			    (unsigned long long)seed,
+			    (unsigned long long)(base + (uint64_t)k), rc, m1);
+			return 1;
+		}
+		(void)run_park(seed, &m2, &h2, &st2);
+		if (m2 != 0 || h1 != h2 || st1 != st2) {
+			printf("FAIL: park did not replay (seed 0x%llx: hash "
+			    "%ld/%ld state %016llx/%016llx)\n",
+			    (unsigned long long)seed, h1, h2,
+			    (unsigned long long)st1, (unsigned long long)st2);
+			return 1;
+		}
+	}
+	printf("park: %d seeds from offset %llu: every item once, in "
+	    "per-sender order, every waiter woken, replayed\n", count,
+	    (unsigned long long)base);
+	return 0;
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	/* ---- mpmc ---- */
 	int p1 = 0, c1 = 0, dd1 = 0, p2 = 0, c2 = 0, dd2 = 0;
@@ -376,6 +612,12 @@ main(void)
 	long mh1 = 0, mh2 = 0, mh3 = 0;
 	uint64_t ms1 = 0, ms2 = 0, ms3 = 0;
 	int rc;
+
+	/* "<base> <count>": the park sweep alone (the bug-inject harness and
+	 * the corpus walk seeds this way). */
+	if (argc > 1)
+		return park_sweep(strtoull(argv[1], NULL, 0),
+		    argc > 2 ? atoi(argv[2]) : 1);
 
 	rc = run_mpmc(0xC4A11101, &p1, &c1, &dd1, &mh1, &ms1);
 	if (rc != XTC_OK) { printf("FAIL: mpmc run rc=%d (hang?)\n", rc); return 1; }
@@ -474,11 +716,17 @@ main(void)
 		return 1;
 	}
 
+	/* ---- park ---- */
+	if (park_sweep(0, 16) != 0)
+		return 1;
+
 	printf("OK: channels under DST -- mpmc delivers every item exactly "
 	    "once (%d/%d, no dup/drop), watch never regresses or fabricates "
 	    "(%d reads), broadcast delivers the full ordered sequence to "
-	    "every subscriber (%d), all quiesce and replay byte-identically "
-	    "from the seed; a different seed reorders while holding each "
-	    "invariant\n", c1, MPMC_TOTAL, wr1, br1);
+	    "every subscriber (%d), the parking calls deliver every item once "
+	    "in per-sender order and wake every waiter (16 seeds), all "
+	    "quiesce and replay byte-identically from the seed; a different "
+	    "seed reorders while holding each invariant\n", c1, MPMC_TOTAL,
+	    wr1, br1);
 	return 0;
 }

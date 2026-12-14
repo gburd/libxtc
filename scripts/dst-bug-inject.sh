@@ -228,6 +228,7 @@ write_cases() {
 		"223;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
 		"228;test_sim_wal_stamp;0;1;FAIL DAMAGE: the 4 KiB blocks .*segment v3\\) zeroed, with the flush boundary lsn [0-9]+ whole after them, were read as a torn tail" \
 		"221;test_sim_sqlxtc_gc;1;1;SNAPSHOT: " \
+		"260;test_sim_chan;0;1;FAIL: a parked channel call missed a wake" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -327,6 +328,10 @@ write_cases() {
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that
 #               were never durable (test_sim_sector_crash: WHOLE)
+# 260 CHAN_LOST_WAKE sync.c: a parking xtc_chan call skips its re-check after
+#               registering -> every item sent is received, every waiter woken
+#               (test_sim_chan park sweep: the window is the chan.park.window
+#               buggify yield between the caller's own try and the lock)
 # 253 DSYNC_ANY sim.c's crash models take every write as an XTC_FS_DSYNC
 #               write -> an unsynced write survives the crash
 #               (test_sim_sector_crash: EXTREMES)

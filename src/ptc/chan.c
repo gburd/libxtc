@@ -491,11 +491,11 @@ xtc_chan_mpsc_shutdown(xtc_chan_mpsc_t *c)
 }
 
 /*
- * The consumer's re-try, under wlock.  Setting MPSC_RWAIT before the
- * re-check is the registration a producer sees: a send whose head CAS
- * comes after the fetch_or wakes rq (and takes wlock to do it, so the
- * wake waits for this waiter to park).  A slot reserved before the bit
- * may be written without a wake, so that one is polled.
+ * The consumer's re-try, under wlock.  xtc_chan_mpsc_recv has set
+ * MPSC_RWAIT, the registration a producer sees: a send whose head CAS
+ * comes after it wakes rq (and takes wlock to do it, so the wake waits
+ * for this waiter to park).  A slot reserved before the bit may be
+ * written without a wake, so that one is polled.
  */
 static int
 mpsc_recv_try(void *arg)
@@ -505,7 +505,6 @@ mpsc_recv_try(void *arg)
 	uint64_t head, tail;
 	int rc;
 
-	(void)xtc_atomic_fetch_or_u64(&c->head, MPSC_RWAIT, xtc_mo_seq_cst);
 	rc = mpsc_recv_one(c, (void **)a[1], 1);
 	if (rc != XTC_E_AGAIN)
 		return rc;
@@ -528,25 +527,25 @@ xtc_chan_mpsc_recv(xtc_chan_mpsc_t *c, int64_t timeout_ns, void **out)
 	a[0] = c;
 	a[1] = out;
 	(void)__xtc_mtx_lock(&c->wlock);
+	(void)xtc_atomic_fetch_or_u64(&c->head, MPSC_RWAIT, xtc_mo_seq_cst);
 	rc = __xtc_waitq_wait(&c->rq, &c->wlock, timeout_ns, mpsc_recv_try, a);
 	(void)xtc_atomic_fetch_and_u64(&c->head, ~MPSC_RWAIT, xtc_mo_relaxed);
 	return chan_closed_rc(rc);
 }
 
 /*
- * A sender's re-try, under wlock.  Until the consumer has answered the
- * handshake (sw == 2) a receive may make room without a wake, so the
- * wait polls; from then on every receive wakes sq.
+ * A sender's re-try, under wlock.  xtc_chan_mpsc_send has asked for the
+ * handshake; until the consumer has answered it (sw == 2) a receive may
+ * make room without a wake, so the wait polls; from then on every
+ * receive wakes sq.
  */
 static int
 mpsc_send_try(void *arg)
 {
 	void **a = arg;
 	xtc_chan_mpsc_t *c = a[0];
-	int none = 0, rc;
+	int rc;
 
-	(void)xtc_atomic_cas_i32(&c->sw, &none, 1, xtc_mo_seq_cst,
-	    xtc_mo_seq_cst);
 	rc = mpsc_send_one(c, a[1], 1);
 	if (rc == XTC_E_AGAIN &&
 	    xtc_atomic_load_i32(&c->sw, xtc_mo_seq_cst) != 2)
@@ -558,7 +557,7 @@ int
 xtc_chan_mpsc_send(xtc_chan_mpsc_t *c, void *msg, int64_t timeout_ns)
 {
 	void *a[2];
-	int rc;
+	int none = 0, rc;
 
 	if (c == NULL || msg == NULL) return XTC_E_INVAL;
 	if (xtc_atomic_load_i32(&c->closed, xtc_mo_acquire))
@@ -570,6 +569,8 @@ xtc_chan_mpsc_send(xtc_chan_mpsc_t *c, void *msg, int64_t timeout_ns)
 	a[0] = c;
 	a[1] = msg;
 	(void)__xtc_mtx_lock(&c->wlock);
+	(void)xtc_atomic_cas_i32(&c->sw, &none, 1, xtc_mo_seq_cst,
+	    xtc_mo_seq_cst);
 	rc = __xtc_waitq_wait(&c->sq, &c->wlock, timeout_ns, mpsc_send_try, a);
 	return chan_closed_rc(rc);
 }

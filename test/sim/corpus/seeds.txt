@@ -183,6 +183,15 @@ test_sim_svr_full       0          1   bug229 REPLYCAP: an svr/fsm/add_child rep
 # passes clean.  Fixed by "Give every library send in src/orc an explicit
 # admission" (the stop kicks became CONTROL).
 test_sim_svr_full       4          1   bug243 STOPKICKCAP: svr/fsm/sup stops are prompt under the spurious-full buggify
+# bug 260 CHAN_LOST_WAKE -- offset 1, count 1 (seed offset 2) fails on the
+# planted build ("a parked channel call missed a wake ... rc=-8") and passes
+# clean.  Offsets 37 and 76 are the clean failures the park sweep found while
+# it was written (a poll slice's park timer left live beside an untimed park:
+# the fiber's next plain xtc_yield parked for good); each fails without and
+# passes with "xtc_chan: the parking calls under DST".
+test_sim_chan           1          1   bug260 CHAN_LOST_WAKE: a parking xtc_chan call re-checks after registering
+test_sim_chan           37         1   park sweep: a poll slice's timer does not outlive it (stale park_requested)
+test_sim_chan           76         1   park sweep: a poll slice's timer does not outlive it (second seed)
 # p168/sbconv2 (the row log's durability, phase b).  Each seed FAILS on its
 # planted build and passes clean (seeds 1..8 pass clean on every tier):
 #   bug88 FLUSHBND (the flush boundary ignores commits in flight): seed 7,

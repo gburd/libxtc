@@ -566,6 +566,12 @@ waitq_fiber(struct __xtc_waitq *q, pthread_mutex_t *lk, xtc_task_t *cur,
 			rc = XTC_E_TIMEDOUT;
 			break;
 		}
+		/* A poll slice's timer left by an early wake must not outlive
+		 * it: fw_park replaces a timer only with another, and an
+		 * untimed park beside a live timer leaves park_requested set
+		 * (the coro step tests the timer first), which turns the
+		 * fiber's next plain xtc_yield into a park nothing ends. */
+		__xtc_task_cancel_park_timer(cur);
 		fw_park(lk, cur, &w.waker,
 		    waitq_park_deadline(deadline, rc == __XTC_WAITQ_POLL));
 	}
