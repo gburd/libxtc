@@ -6,7 +6,7 @@
 [![Docs](https://github.com/gburd/libxtc/actions/workflows/pages.yml/badge.svg)](https://gburd.github.io/libxtc/)
 [![Sanitizers](https://img.shields.io/badge/tested-ASan%20%2B%20UBSan-brightgreen)](https://github.com/gburd/libxtc/actions/workflows/ci.yml)
 [![License: ISC](https://img.shields.io/badge/license-ISC-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/LTS-2.1.x-informational)](https://codeberg.org/gregburd/libxtc/releases)
+[![Release](https://img.shields.io/badge/LTS-2.9.x-informational)](https://codeberg.org/gregburd/libxtc/releases)
 [![Development](https://img.shields.io/github/v/release/gburd/libxtc?include_prereleases&sort=date&filter=v20*&label=development)](https://codeberg.org/gregburd/libxtc/releases)
 [![C11](https://img.shields.io/badge/C-11-blue.svg)](https://en.wikipedia.org/wiki/C11_(C_standard_revision))
 
@@ -243,8 +243,9 @@ the *what*.
 
 ## Status and stability
 
-xtc ships two release lines.  The LTS line, 2.1.x on `lts/2.1`, gets
-fixes only and is the release marked Latest.  Development releases
+xtc ships two kinds of release line.  The LTS lines get fixes only:
+2.9.x on `lts/2.9`, the newest, whose release is marked Latest, and
+2.1.x on `lts/2.1`, supported until 2029-10-29.  Development releases
 from `main`, named by date (vYYYY.MM.DD) and published as
 pre-releases, carry the new API; `main` is at ABI level **2.9**
 (`xtc_version_components()`, SONAME libxtc.so.2), and
@@ -301,7 +302,7 @@ Without it, `make check` prints a loud per-suite SKIP and a count of
 unverified properties rather than passing silently -- a green run without
 `--with-hegel` does NOT mean those properties hold.  See
 [ADR-0002](docs/adr/0002-hegel-pbt-first-class.md).
-GitHub CI runs, on every push to `main` or `lts/2.1` and on every pull
+GitHub CI runs, on every push to `main` or an `lts/*` branch and on every pull
 request: gcc and clang `make
 check`, AddressSanitizer, UndefinedBehaviorSanitizer, ThreadSanitizer,
 Valgrind, a forced-fcontext (musl coroutine path) build, the DST sim
@@ -348,8 +349,8 @@ make check                              # full test suite
 sudo make install                       # libxtc.a + headers + man pages
 ```
 
-To build a release rather than `main`, check out its tag: `v2.1.N` for
-the LTS line, or a development release's `vYYYY.MM.DD`.  The release
+To build a release rather than `main`, check out its tag: `v2.9.N` or
+`v2.1.N` for an LTS line, or a development release's `vYYYY.MM.DD`.  The release
 pages carry the same source as a tarball, plus the amalgamation and the
 man pages.
 

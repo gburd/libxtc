@@ -139,11 +139,12 @@ release and the candidate.
 ## Release branches and tags
 
 `main` carries the development releases (vYYYY.MM.DD, published as
-pre-releases).  The LTS line has its own branch, `lts/MAJOR.MINOR`; the
-current one is `lts/2.1`, cut from the v2.1.1 tag:
+pre-releases).  Each LTS line has its own branch, `lts/MAJOR.MINOR`:
+`lts/2.9`, cut from the v2.9.0 tag, and `lts/2.1`, cut from the v2.1.1
+tag:
 
-    git branch lts/2.1 v2.1.1
-    git push origin lts/2.1
+    git branch lts/2.9 v2.9.0
+    git push origin lts/2.9
 
 Nothing is committed to an LTS branch directly except a backport that
 could not be cherry-picked.  What a patch release may change is the LTS
@@ -156,7 +157,7 @@ lines"): fixes only, no ABI, format, default or dependency change.
    for any change.
 2. Backport, naming the source commit:
 
-       git switch lts/2.1
+       git switch lts/2.9        # and lts/2.1, if the fix applies there
        git cherry-pick -x <main-commit>
 
    If it does not apply, rewrite it on the branch with the same test and
@@ -176,11 +177,13 @@ lines"): fixes only, no ABI, format, default or dependency change.
    release's library.
 5. Tag from the branch, signed, and push the tag:
 
-       git tag -s v2.1.N -m "libxtc 2.1.N"
-       git push origin lts/2.1 v2.1.N
+       git tag -s v2.9.N -m "libxtc 2.9.N"
+       git push origin lts/2.9 v2.9.N
 
 6. Check CI on the tag and on the branch (a tag does not run the nightly
-   tiers; see AGENTS.md).
+   tiers; see AGENTS.md).  The release workflow marks the release Latest
+   only on the newest line (`lts/2.9`); a 2.1.x is published as a normal
+   release beside it.
 
 A security fix follows SECURITY.md's embargo: it is prepared on private
 branches, and `main` and every supported `lts/*` branch are tagged
@@ -241,7 +244,8 @@ how the two versions reach the build.
    gate refuses a new field inside a struct's last released size, and
    the released size is now this release's.
 6. Check CI on the tag, as for an LTS release, and check that the
-   newest v2.1.N is still "Latest" on both forges.
+   newest release of the newest LTS line (v2.9.N) is still "Latest" on
+   both forges.
 
 ## Cutting a new LTS line
 
@@ -252,7 +256,12 @@ the branch from the tag (`git branch lts/2.4 v2.4.0`).  Its patch
 releases follow "Patch releases on an LTS branch".  Update the
 "Long-term support and release lines" section of
 `docs/abi-stability.md` and SECURITY.md's table when it is cut: that
-is when the previous line's end date is fixed.
+is when the previous line's end date is fixed.  Add the branch to
+ci.yml's push filter in the same commit.  The release commit also
+carries what an LTS release does (debian/changelog, dist/xtc.spec,
+the README badge), and the commit after it on `main` copies
+`test/abi/layout.txt` over `test/abi/layout-released.txt`, as after a
+development release.  2.9 was cut this way on 2026-12-14.
 
 ## Debian / Ubuntu
 

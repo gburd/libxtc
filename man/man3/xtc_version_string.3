@@ -17,9 +17,11 @@ function returns the name of the xtc release as a NUL-terminated string.
 The returned pointer is to static storage and must not be freed.
 .Pp
 libxtc has two kinds of release.
-A long-term-support release, from the
-.Li lts/2.1
-branch, is named by its ABI level in
+A long-term-support release, from an
+.Li lts/MAJOR.MINOR
+branch
+.Pq Li lts/2.9 , Li lts/2.1 ,
+is named by its ABI level in
 .Em SemVer 2.0
 format
 .Pq Dq major.minor.patch , for example Dq 2.1.6 ,

@@ -11,15 +11,16 @@ and what happens after you do.
 
 | Version | Status | Security fixes |
 |---|---|---|
-| 2.1.x (the LTS line, `lts/2.1`) | Long-term support | Yes, until at least 18 months after the next LTS line's first release (see the LTS contract) |
-| The newest development release from `main` (vYYYY.MM.DD, a pre-release) | Development | Yes, in the next development release; a fix that qualifies for the LTS also ships as a 2.1.x |
-| An older development release from `main` | Superseded by the newest one | No: move to the newest development release, or to 2.1.x |
-| 2.2.0 (the last SemVer release from `main`) | Superseded | No: move to 2.1.x or to a development release |
+| 2.9.x (the newest LTS line, `lts/2.9`) | Long-term support | Yes, until at least 18 months after the next LTS line's first release, and no earlier than 2029-12-14 (see the LTS contract) |
+| 2.1.x (the LTS line `lts/2.1`) | Long-term support | Yes, until 2029-10-29 |
+| The newest development release from `main` (vYYYY.MM.DD, a pre-release) | Development | Yes, in the next development release; a fix that qualifies for an LTS line also ships as a 2.9.x, and as a 2.1.x if it applies there |
+| An older development release from `main` | Superseded by the newest one | No: move to the newest development release, or to 2.9.x |
+| 2.2.0 (the last SemVer release from `main` before 2.9.0) | Superseded | No: move to 2.9.x (ABI-compatible, no rebuild) |
 | 2.0.x (2.0.0) | Superseded by 2.1.x | No: upgrade to 2.1.x (ABI-compatible, no rebuild) |
 | 1.x (1.0.0 to 1.59.x) | End of life | No |
 
 The support window, what a patch release may change, and the backport
-branch (`lts/2.1`) are defined in the [LTS contract](docs/abi-stability.md#long-term-support-and-release-lines-policy).
+branches (`lts/2.9`, `lts/2.1`) are defined in the [LTS contract](docs/abi-stability.md#long-term-support-and-release-lines-policy).
 
 ## Reporting a vulnerability
 

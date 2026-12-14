@@ -671,11 +671,14 @@ enforces them; the compat job in CI (below) is the one mechanical
 piece.  The ABI rules a 2.x release must keep, and the tiers that say
 which headers they cover, are in the sections above.
 
-**Two release lines.**  libxtc ships from two branches:
+**Release lines.**  libxtc ships from an LTS branch per line and from
+`main`:
 
-- `lts/2.1` is the LTS line, versioned with SemVer: 2.1.1, 2.1.2, ...,
-  2.1.N.  It gets fixes only (below), cherry-picked from `main`.  The
-  newest 2.1.N release is the one GitHub and Codeberg mark "Latest".
+- `lts/2.9` and `lts/2.1` are the LTS lines, versioned with SemVer:
+  2.9.0, 2.9.1, ..., and 2.1.1, ..., 2.1.N.  They get fixes only
+  (below), cherry-picked from `main`.  The newest 2.9.N release is the
+  one GitHub and Codeberg mark "Latest"; a 2.1.N released beside it is
+  published as a normal release, not Latest.
 - `main` carries the development releases, ahead of the LTS: new
   features, new API and new error codes land there first.  A
   development release is named by its date, vYYYY.MM.DD (with a .N
@@ -684,26 +687,32 @@ which headers they cover, are in the sections above.
   so it never replaces an LTS install.  Its XTC_VERSION_MAJOR, _MINOR
   and _PATCH stay numeric and give its ABI level (for example 2.3.0);
   XTC_VERSION_STRING is the release name.  v2.2.0 was the last SemVer
-  release cut from `main`.
+  release cut from `main` before v2.9.0, the first release of the 2.9
+  LTS line (tagged on `main`, where `lts/2.9` starts).
 
-Later, a new LTS line is cut from `main`, carrying the development
-features chosen to keep; it is announced when it is cut, never
-retroactively.  The SONAME stays libxtc.so.2, and the symbol-version
+A new LTS line is cut from `main`, carrying the development features
+chosen to keep; it is announced when it is cut, never retroactively.
+2.9 was cut on 2026-12-14 from the first ABI level after the 2026-12
+host additions (placement, memory, network, storage, counters).  The SONAME stays libxtc.so.2, and the symbol-version
 nodes stay at ABI level (XTC_2.0, XTC_2.2, ...), while `main` stays
 ABI-compatible with 2.x.
 
-**The 2.1 LTS line.**  2.1.x is supported until the later of 18 months
-after the next LTS line's first release and 2.1.1's release date
-(2026-10-29) plus 3 years.  "Supported" means security fixes and fixes
-for data loss, crashes, hangs and wrong results, released as 2.1.x.
-The end date is printed in SECURITY.md's table once the next LTS line
-has a date.  2.0.x is superseded by 2.1.x: 2.0.0 was the last 2.0
+**The 2.9 and 2.1 LTS lines.**  An LTS line is supported until the
+later of 18 months after the next LTS line's first release and its
+first release's date plus 3 years.  "Supported" means security fixes
+and fixes for data loss, crashes, hangs and wrong results, released as
+patch releases of that line.  2.1.x (2.1.1 released 2026-10-29) is
+supported until 2029-10-29, the later of 2028-06-14 (18 months after
+2.9.0) and 2029-10-29.  2.9.x (2.9.0 released 2026-12-14) is supported
+until at least 2029-12-14; its end date is printed in SECURITY.md's
+table once the next LTS line has a date.  2.0.x is superseded by 2.1.x: 2.0.0 was the last 2.0
 release, there is no `lts/2.0` branch, and a 2.0.0 consumer moves to
 2.1.x without a rebuild (the 2.x ABI promise above).
 
 **Development releases (main only).**  A development release is
 supported until the next development release: a fix ships in the next
-one, and a fix that qualifies for the LTS also ships as a 2.1.x.  Its
+one, and a fix that qualifies for an LTS line also ships as a patch
+release of each line it applies to.  Its
 two versions live in two files, and `dist/release_name.sh` is the one
 rule every reader applies:
 
@@ -736,12 +745,13 @@ A development release's body is the dist/release-notes.md committed
 with it, and the workflow refuses a CalVer tag without one; an LTS
 release's body is its debian/changelog entry.
 
-**What a 2.1.x patch may change.**  Fixes only.  A patch release:
+**What an LTS patch may change.**  Fixes only.  A patch release (a
+2.9.x or a 2.1.x):
 
 - adds, removes or renames no exported symbol and changes no function
   signature, enum value, macro value, or struct layout (the layout
   gate's table is unchanged, and the release abidiff, abi-check.sh,
-  against the previous 2.1.x reports status 0);
+  against the previous release of its line reports status 0);
 - keeps every on-disk, wire, trace and probe format byte for byte
   (below);
 - changes no documented default, no configuration name, and no error
@@ -757,20 +767,22 @@ release's body is its debian/changelog entry.
 A fix that needs more than this ships in a development release from
 `main`, and only the minimal safe part (if any) is backported.
 
-**Backports.**  The 2.1 line lives on the branch `lts/2.1`, cut from the
-2.1.1 tag.  Every fix lands on `main` first, then is cherry-picked
-(`git cherry-pick -x`, so the `main` commit is named) to `lts/2.1`; a
-fix that does not apply cleanly is rewritten on the branch and its
-message says why.  Tags `v2.1.N` are cut from `lts/2.1` only.  The
+**Backports.**  The 2.9 line lives on the branch `lts/2.9`, cut from
+the 2.9.0 tag, and the 2.1 line on `lts/2.1`, cut from the 2.1.1 tag.
+Every fix lands on `main` first, then is cherry-picked (`git
+cherry-pick -x`, so the `main` commit is named) to each LTS branch it
+applies to; a fix that does not apply cleanly is rewritten on the
+branch and its message says why.  Tags `v2.9.N` are cut from `lts/2.9`
+only, and `v2.1.N` from `lts/2.1` only.  The
 release procedure for a patch release is in `docs/PUBLISHING.md`
 ("Patch releases on an LTS branch").
 
 **Downgrades.**  A downgrade -- running an older release against data or
 state a newer one has written (for example a sqlxtc store) -- is
 supported only between LTS releases, and only to the immediately
-previous LTS.  Within the 2.1 line every 2.1.x reads the formats every
-other 2.1.x writes, so moving between any two 2.1.x is supported in both
-directions, except where a release's notes name a case (2.1.5's notes
+previous LTS.  Within an LTS line every patch release reads the formats
+every other one writes, so moving between any two 2.1.x, or any two
+2.9.x, is supported in both directions, except where a release's notes name a case (2.1.5's notes
 say what 2.1.4 does with a sqlxtc store 2.1.5 wrote).  Upgrades are
 supported: a release reads what earlier releases of the same major
 wrote, unless its notes say otherwise.
@@ -782,7 +794,7 @@ that changes it says so in KNOWN_ISSUES.
 carries a version: the `xtc_tail` dump header, its dial9 form, and the
 USDT probe set (its provider and argument lists).  The rule:
 
-- an LTS patch (2.1.x) never changes a format's version or its bytes;
+- an LTS patch (2.9.x, 2.1.x) never changes a format's version or its bytes;
 - a development release may ADD to a format only in a way an older
   reader of the same major skips (a new event kind, a trailing field),
   and bumps the minor part of the version where the format has one; it

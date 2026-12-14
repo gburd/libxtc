@@ -1,3 +1,69 @@
+libxtc (2.9.0-1) unstable; urgency=medium
+
+  * MINOR release on 2.x, and the first release of the 2.9 LTS line
+    (branch lts/2.9).  SONAME stays libxtc.so.2.  The library exports
+    2026.12.12's functions, each at its old version node, plus the
+    new ones in a new XTC_2.9 node; none was removed (abidiff against
+    v2026.12.12: status 4, 0 removed).  A 2.0.0 to 2.8.0 consumer runs
+    against it without a rebuild.  2.9.x gets fixes only, as 2.1.x
+    does; new API goes to development releases from main.
+  * Placement (XTC_2.9): xtc_exec_opts_t gains cpus and place
+    (XTC_EXEC_PLACE_CORES puts one loop on each physical core), and a
+    loop knows its NUMA node before it runs and after any move;
+    xtc_runtime_set_blocking_cpus places the offload pool;
+    xtc_thread_set_sched (NORMAL, BATCH, IDLE), with a policy for the
+    par and blocking pools; xtc_thread_spawn and xtc_thread_join start
+    and join a placed, registered thread with the fault signals open.
+  * Memory: the experimental xtc_mem.h adds xtc_mem_map and
+    xtc_mem_unmap, a range bound to a NUMA node, with huge pages asked
+    for and populated up front; xtc_slab_opts_t gains a node and the
+    XTC_SLAB_NODE and XTC_SLAB_HUGE flags.
+  * Network: xtc_net_send_zc, a send the kernel does not copy, which
+    returns once the kernel has released the buffer;
+    xtc_net_sendfile, a file range to a socket; xtc_net_udp_sendn and
+    xtc_net_udp_recvn, datagrams in batches of up to 32 per system
+    call, with xtc_net_addr_set and xtc_net_addr_get for a binary peer
+    address.
+  * Storage: XTC_FS_DSYNC, xtc_fs_set_direct, xtc_fs_fadvise,
+    xtc_aio_fallocate, xtc_aio_sync_range, xtc_aio_sync_dir, and
+    xtc_aio_submitn with linked chains (a group commit's write and
+    fdatasync are one submit); xtc_bdev_mem_align and xtc_bdev_get_fd.
+    The simulator's crash models keep a DSYNC write and a synced
+    directory.
+  * Counters: xtc_loop_stats_t gains the loop's busy and poll time, run
+    queue, aio counters and CQ overflows; the runtime's Prometheus
+    families; xtc_blocking_stat; xtc_cpu_quota reports a cgroup CPU
+    quota, which xtc_ncpus and xtc_topology do not.
+  * Channels: the parking channel calls (xtc_chan_mpsc_send and _recv,
+    the mpmc pair, oneshot, demand, and broadcast receive) wait in a
+    fiber and return XTC_E_TIMEDOUT and XTC_E_CLOSED, with wakers for
+    every side that can wait.  The demand producer waker also fires
+    when a receive makes room and on shutdown; xtc_chan_oneshot_send
+    stores the value before it publishes the state.
+  * Renames (deprecated bridges kept until 3.0): the rcu domain calls
+    are xtc_rcu_domain_*, the cross-loop batch calls
+    xtc_batch_post[_<verb>], xtc_down_decode_ex is xtc_down_info,
+    xtc_runtime_tuning_check_ex is xtc_runtime_tuning_visit; the
+    xtc_aio calls that returned a count or a descriptor in the int
+    have out-parameter forms (xtc_aio_read, _write, _readv, _writev,
+    xtc_aio_open_fd).  scripts/migrate-3.0.sed rewrites the plain
+    renames for 3.0; scripts/migrate-3.0.txt lists the rest.
+  * 3.0 preparation: --enable-strict-context (on in diagnostic builds)
+    logs every call refused for its calling context and every fiber
+    wait that blocks a loop's thread; docs/upgrading-3.0.md lists the
+    codes 3.0 changes, generated from the headers.
+  * Fixes: a timed wait on Windows could time out early (also in
+    2.1.15); test fixes for TSan, FreeBSD and Windows timing.
+  * The sqlxtc example: the page provider bounds its refill, so SIGTERM
+    stops a server under a scan load in time (also in 2.1.15); its
+    log opens with XTC_FS_DSYNC and switches direct mode through
+    xtc_fs_set_direct, so its log segments are created mode 0644
+    (less the umask), not 0600;
+    --storage-numa and --storage-huge place the buffer pool (off by
+    default).
+
+ -- Greg Burd <greg@burd.me>  Mon, 14 Dec 2026 12:00:00 -0500
+
 libxtc (2.8.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x: new API, behaviour changes, fixes, and a

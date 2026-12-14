@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.8.0
+Version:        2.9.0
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,19 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Mon Dec 14 2026 Greg Burd <greg@burd.me> - 2.9.0-1
+- MINOR on 2.x and the first release of the 2.9 LTS line; SONAME
+  libxtc.so.2, new exports in XTC_2.9, none removed.  New: loop,
+  pool and thread placement (xtc_exec_opts_t cpus and place,
+  xtc_runtime_set_blocking_cpus, xtc_thread_set_sched,
+  xtc_thread_spawn), NUMA memory (xtc_mem_map, slab node), zero-copy
+  and batched network calls (xtc_net_send_zc, xtc_net_sendfile,
+  xtc_net_udp_sendn and _recvn), durable file I/O calls (XTC_FS_DSYNC,
+  xtc_aio_submitn, xtc_aio_fallocate, xtc_aio_sync_range), loop and
+  pool counters, parking channel calls, and names from the verb list
+  for fourteen calls (old names deprecated until 3.0).  Fixed: a timed
+  wait on Windows could time out early.
+
 * Fri Dec 11 2026 Greg Burd <greg@burd.me> - 2.8.0-1
 - MINOR on 2.x; SONAME libxtc.so.2, 5 new exports in XTC_2.8, none
   removed.  New: owned-message destructors (xtc_send_owned_dtor,

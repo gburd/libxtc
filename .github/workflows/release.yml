@@ -2,8 +2,9 @@ name: Release
 
 # Triggered by pushing a tag matching v*.  Two kinds of tag (docs/
 # abi-stability.md, "Long-term support and release lines"):
-#   v2.1.N        an LTS release from lts/2.1, SemVer.  Published as the
-#                 normal release and marked Latest.
+#   v2.N.M        an LTS release from lts/2.N, SemVer.  Published as the
+#                 normal release, and marked Latest when lts/2.N is the
+#                 newest LTS branch (a 2.1.x beside 2.9.x is not).
 #   vYYYY.MM.DD   a development release from main, CalVer (with .N for a
 #                 second release on one day).  Published as a PRE-RELEASE
 #                 and never marked Latest.
@@ -78,6 +79,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       abi: ${{ steps.ver.outputs.abi }}
       kind: ${{ steps.ver.outputs.kind }}
+      latest: ${{ steps.ver.outputs.latest }}
     steps:
       - uses: actions/checkout@v4
       - name: Tag name must match the tree's release name
@@ -105,11 +107,26 @@ jobs:
             echo "has no dist/release-notes.md to be the release body"
             exit 1
           fi
-          echo "kind=$kind"
+          # Latest is the newest LTS line's newest release.  Two lines
+          # are supported at once (2.9.x and 2.1.x), so a patch to the
+          # older line is published as a normal release, not Latest: an
+          # LTS tag is Latest only when its MAJOR.MINOR is the newest
+          # lts/* branch.  (v2.2.0, a SemVer release from main with no
+          # branch, is not a line.)
+          latest=false
+          if [ "$kind" = lts ]; then
+            line="${ver%.*}"
+            newest=$(git ls-remote --heads origin 'lts/*' |
+                sed 's|.*refs/heads/lts/||' |
+                sort -t. -k1,1n -k2,2n | tail -1)
+            [ "$line" = "$newest" ] && latest=true
+          fi
+          echo "kind=$kind latest=$latest"
           {
             echo "version=$ver"
             echo "abi=$abi"
             echo "kind=$kind"
+            echo "latest=$latest"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -320,12 +337,13 @@ jobs:
           ls -l
       - name: Create GitHub Release and upload artifacts
         # A development release is a pre-release and never Latest; an LTS
-        # release is the normal release and becomes Latest.
+        # release is the normal release, and Latest when it is on the
+        # newest LTS line (verify-tag).
         uses: softprops/action-gh-release@v2
         with:
           body_path: notes.md
           prerelease: ${{ needs.verify-tag.outputs.kind == 'dev' }}
-          make_latest: ${{ needs.verify-tag.outputs.kind == 'lts' && 'true' || 'false' }}
+          make_latest: ${{ needs.verify-tag.outputs.latest }}
           files: |
             libxtc-${{ env.VER }}.tar.gz
             libxtc-amalgamation-${{ env.VER }}.tar.gz

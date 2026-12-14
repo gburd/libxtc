@@ -360,7 +360,7 @@ gate it on the simulator in the code.
 The repository lives on Codeberg (`origin`,
 `ssh://git@codeberg.org/gregburd/libxtc.git`) and is mirrored to
 GitHub (`gburd/libxtc`), where the Actions CI runs (.github/workflows/
-ci.yml, on pushes to `main` and `lts/2.1` and on pull requests): gcc
+ci.yml, on pushes to `main`, `lts/2.9` and `lts/2.1` and on pull requests): gcc
 and clang `make check`, AddressSanitizer and UndefinedBehaviorSanitizer
 over `make check` and over a core DST subset, ThreadSanitizer, Valgrind, musl
 (x86-64 and aarch64), the DST tier with bug injection and the seed
@@ -383,13 +383,17 @@ move CI to another hosted runner without the maintainer's decision.
 Each push to `main` runs the whole matrix, so batch fixes into few
 pushes: one push per patch release, not one per fix.
 
-**Branches.**  `main` takes everything first.  The LTS line is
-`lts/2.1` (2.1.x, SemVer): bug fixes only, cherry-picked from `main`
-after they land there; its newest release is "Latest" on both forges.
+**Branches.**  `main` takes everything first.  The LTS lines are
+`lts/2.9` (2.9.x, cut 2026-12-14) and `lts/2.1` (2.1.x, supported to
+2029-10-29), SemVer: bug fixes only, cherry-picked from `main` after
+they land there, to each line a fix applies to.  The newest 2.9.x is
+"Latest" on both forges; a 2.1.x released beside it is not.
 New features, API changes and new error codes stay on `main` and ship
 in development releases, named by date (vYYYY.MM.DD[.N]) and published
 as pre-releases with source artefacts only (no .deb/.rpm).  v2.2.0 was
-the last SemVer release from `main`.  A development release keeps two
+the last SemVer release from `main` before v2.9.0, which starts the
+2.9 LTS line (docs/PUBLISHING.md, "Cutting a new LTS line").  A
+development release keeps two
 versions: dist/version.in holds the ABI level (2.3.0: the
 XTC_VERSION_MAJOR/_MINOR/_PATCH macros, the SONAME libxtc.so.2, the
 symbol nodes XTC_2.N), and dist/release.in, committed only on the
@@ -430,7 +434,7 @@ green run:
    `make check-dst`.
 
 2. **A TAG DOES NOT RUN THE NIGHTLY TIERS.**  `ci.yml`'s push filter is
-   `branches: [main, lts/2.1]`; a tag runs ci.yml only through
+   `branches: [main, lts/2.9, lts/2.1]`; a tag runs ci.yml only through
    release.yml's `workflow_call`, and the 100k-seed swarm and CBMC gate
    on `schedule`/`workflow_dispatch`, so on a tag those jobs SKIP -- and
    a skip does not fail the pipeline.  RUN THE 100k
