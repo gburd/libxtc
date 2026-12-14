@@ -14,6 +14,8 @@
 #include "xtc.h"
 #include "xtc_chan.h"
 #include "xtc_loop.h"
+#include "xtc_exec.h"
+#include "xtc_proc.h"
 
 /* mpmc: P producers + C consumers; every message delivered exactly once. */
 #define MPMC_PRODS 4
@@ -347,12 +349,203 @@ test_broadcast_recv_waker(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+
+/* ----- parking calls (2.9) ---------------------------------------- */
+
+/*
+ * Three senders and three receivers park on an mpmc channel of
+ * capacity 2 across three loops; every item arrives exactly once, in
+ * per-sender order, and every receiver sees XTC_E_CLOSED at the end.
+ */
+#define PM_SEND 3
+#define PM_RECV 3
+#define PM_PER  4000
+
+struct pm_ctx {
+	xtc_chan_mpmc_t *c;
+	int sent_done;
+	int seen[PM_SEND * PM_PER];
+	int last[PM_RECV][PM_SEND];
+	int bad, closed;
+};
+
+struct pm_arg { struct pm_ctx *x; int id; };
+
+static void
+pm_sender(void *arg)
+{
+	struct pm_arg *a = arg;
+	int i;
+	for (i = 0; i < PM_PER; i++) {
+		intptr_t v = (intptr_t)a->id * PM_PER + i + 1;
+		if (xtc_chan_mpmc_send(a->x->c, (void *)v, XTC_FOREVER) !=
+		    XTC_OK)
+			xtc_atomic_store_i32(&a->x->bad, 1, xtc_mo_relaxed);
+	}
+	if (xtc_atomic_fetch_add_i32(&a->x->sent_done, 1, xtc_mo_acq_rel) ==
+	    PM_SEND - 1)
+		(void)xtc_chan_mpmc_shutdown(a->x->c);
+}
+
+static void
+pm_receiver(void *arg)
+{
+	struct pm_arg *a = arg;
+	void *v;
+	int rc, s, i;
+	while ((rc = xtc_chan_mpmc_recv(a->x->c, XTC_FOREVER, &v)) ==
+	    XTC_OK) {
+		i = (int)(intptr_t)v - 1;
+		s = i / PM_PER;
+		if (i % PM_PER < a->x->last[a->id][s])
+			xtc_atomic_store_i32(&a->x->bad, 1, xtc_mo_relaxed);
+		a->x->last[a->id][s] = i % PM_PER;
+		xtc_atomic_fetch_add_i32(&a->x->seen[i], 1, xtc_mo_relaxed);
+	}
+	if (rc == XTC_E_CLOSED)
+		xtc_atomic_fetch_add_i32(&a->x->closed, 1, xtc_mo_relaxed);
+}
+
+static MunitResult
+test_mpmc_park(const MunitParameter p[], void *d)
+{
+	static struct pm_ctx x;
+	struct pm_arg sa[PM_SEND], ra[PM_RECV];
+	xtc_exec_t *e = NULL;
+	void *v;
+	int i;
+	(void)p; (void)d;
+
+	memset(&x, 0, sizeof x);
+	munit_assert_int(xtc_chan_mpmc_create(NULL, 2, &x.c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpmc_recv(x.c, XTC_NOWAIT, &v), ==,
+	    XTC_E_AGAIN);
+	munit_assert_int(xtc_chan_mpmc_recv(x.c, 1000000, &v), ==,
+	    XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 3 }, &e), ==, XTC_OK);
+	for (i = 0; i < PM_RECV; i++) {
+		ra[i].x = &x;
+		ra[i].id = i;
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, (unsigned)i),
+		    pm_receiver, &ra[i], NULL, NULL), ==, XTC_OK);
+	}
+	for (i = 0; i < PM_SEND; i++) {
+		sa[i].x = &x;
+		sa[i].id = i;
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e,
+		    (unsigned)(i + 1) % 3), pm_sender, &sa[i], NULL, NULL), ==,
+		    XTC_OK);
+	}
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	munit_assert_int(x.bad, ==, 0);
+	munit_assert_int(x.closed, ==, PM_RECV);
+	for (i = 0; i < PM_SEND * PM_PER; i++)
+		munit_assert_int(x.seen[i], ==, 1);
+	munit_assert_int(xtc_chan_mpmc_send(x.c, &x, XTC_FOREVER), ==,
+	    XTC_E_CLOSED);
+	xtc_exec_destroy(e);
+	xtc_chan_mpmc_destroy(x.c);
+
+	/* A full channel: NOWAIT is AGAIN, a bounded wait TIMEDOUT. */
+	munit_assert_int(xtc_chan_mpmc_create(NULL, 1, &x.c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpmc_send(x.c, &x, XTC_NOWAIT), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpmc_send(x.c, &x, XTC_NOWAIT), ==,
+	    XTC_E_AGAIN);
+	munit_assert_int(xtc_chan_mpmc_send(x.c, &x, 1000000), ==,
+	    XTC_E_TIMEDOUT);
+	xtc_chan_mpmc_destroy(x.c);
+	return MUNIT_OK;
+}
+
+/* Two subscribers park for each broadcast message on their own loops. */
+#define PB_N 200
+
+struct pb_ctx {
+	xtc_chan_broadcast_t *c;
+	xtc_chan_broadcast_recv_t *r[2];
+	int got[2], bad;
+};
+
+struct pb_arg { struct pb_ctx *x; int id; };
+
+static void
+pb_subscriber(void *arg)
+{
+	struct pb_arg *a = arg;
+	void *v;
+	int lagged;
+	while (a->x->got[a->id] < PB_N) {
+		if (xtc_chan_broadcast_recv_timeout(a->x->r[a->id], XTC_FOREVER,
+		    &v, &lagged) != XTC_OK || lagged != 0 ||
+		    (intptr_t)v != a->x->got[a->id] + 1) {
+			xtc_atomic_store_i32(&a->x->bad, 1, xtc_mo_relaxed);
+			return;
+		}
+		a->x->got[a->id]++;
+	}
+}
+
+static void
+pb_sender(void *arg)
+{
+	struct pb_ctx *x = arg;
+	intptr_t i;
+	for (i = 1; i <= PB_N; i++) {
+		(void)xtc_chan_broadcast_send(x->c, (void *)i);
+		/* Let the subscribers keep up: a ring of 4 is lossy. */
+		(void)xtc_proc_sleep(20000);
+	}
+}
+
+static MunitResult
+test_broadcast_park(const MunitParameter p[], void *d)
+{
+	static struct pb_ctx x;
+	struct pb_arg a[2];
+	xtc_exec_t *e = NULL;
+	void *v;
+	int lagged, i;
+	(void)p; (void)d;
+
+	memset(&x, 0, sizeof x);
+	munit_assert_int(xtc_chan_broadcast_create(NULL, 4, &x.c), ==, XTC_OK);
+	for (i = 0; i < 2; i++)
+		munit_assert_int(xtc_chan_broadcast_subscribe(x.c, &x.r[i]), ==,
+		    XTC_OK);
+	munit_assert_int(xtc_chan_broadcast_recv_timeout(x.r[0], XTC_NOWAIT,
+	    &v, &lagged), ==, XTC_E_AGAIN);
+	munit_assert_int(xtc_chan_broadcast_recv_timeout(x.r[0], 1000000, &v,
+	    &lagged), ==, XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 3 }, &e), ==, XTC_OK);
+	for (i = 0; i < 2; i++) {
+		a[i].x = &x;
+		a[i].id = i;
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, (unsigned)i),
+		    pb_subscriber, &a[i], NULL, NULL), ==, XTC_OK);
+	}
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 2), pb_sender, &x,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	munit_assert_int(x.bad, ==, 0);
+	munit_assert_int(x.got[0], ==, PB_N);
+	munit_assert_int(x.got[1], ==, PB_N);
+	xtc_exec_destroy(e);
+	xtc_chan_broadcast_unsubscribe(x.r[0]);
+	xtc_chan_broadcast_unsubscribe(x.r[1]);
+	xtc_chan_broadcast_destroy(x.c);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/mpmc",            test_mpmc,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/broadcast_basic", test_broadcast_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/broadcast_lag",   test_broadcast_lag,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mpmc_wakers",     test_mpmc_wakers,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/broadcast_recv_waker", test_broadcast_recv_waker, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mpmc_park",       test_mpmc_park,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/broadcast_park",  test_broadcast_park,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m7.5/chan", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

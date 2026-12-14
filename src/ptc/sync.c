@@ -18,6 +18,7 @@
 #include "xtc_proc.h"
 #include "proc_int.h"   /* __xtc_proc_ctx_save/restore (internal) */
 #include "sim_int.h"    /* XTC_SIM_BUGGIFY / xtc_sim_fault (DST) */
+#include "xtc_dst_inject.h" /* planted bug 260 (no-op in prod) */
 #include "loop_int.h"
 #include "coro_int.h"
 #include "xtc_probes.h"
@@ -465,6 +466,186 @@ fw_kill_deliver(int *masked)
 #endif
 	(void)xtc_mask_enter();
 	*masked = 2;
+}
+
+/* ----- wait queue (sync_int.h) ----------------------------------- */
+
+/*
+ * The queue's fiber list has the shape of a struct fw_queue (head, tail
+ * first), so the fw_* helpers run on it directly.
+ */
+#define WQ_FW(q) ((struct fw_queue *)(void *)(q))
+_Static_assert(offsetof(struct __xtc_waitq, head) ==
+    offsetof(struct fw_queue, head) &&
+    offsetof(struct __xtc_waitq, tail) == offsetof(struct fw_queue, tail),
+    "__xtc_waitq must start with a fw_queue");
+
+void
+__xtc_waitq_init(struct __xtc_waitq *q)
+{
+	q->head = q->tail = NULL;
+	q->n_thr = 0;
+	xtc_atomic_store_i32(&q->n_wait, 0, xtc_mo_relaxed);
+	(void)pthread_cond_init(&q->cv, NULL);
+}
+
+void
+__xtc_waitq_fini(struct __xtc_waitq *q)
+{
+	(void)pthread_cond_destroy(&q->cv);
+}
+
+int
+__xtc_waitq_busy(struct __xtc_waitq *q)
+{
+	return xtc_atomic_load_i32(&q->n_wait, xtc_mo_seq_cst) != 0;
+}
+
+void
+__xtc_waitq_wake_all(struct __xtc_waitq *q)
+{
+	if (q->n_thr > 0)
+		(void)pthread_cond_broadcast(&q->cv);
+	fw_wake_all(WQ_FW(q));
+}
+
+/* The park deadline for one pass: the wait's own, or a poll slice. */
+static int64_t
+waitq_park_deadline(int64_t deadline, int poll)
+{
+	int64_t now = 0, slice;
+
+	if (!poll)
+		return deadline;
+	(void)__os_clock_mono(&now);
+	slice = now + __XTC_WAITQ_POLL_NS;
+	return deadline >= 0 && deadline < slice ? deadline : slice;
+}
+
+/* The fiber side of __xtc_waitq_wait: register, re-check, park. */
+static int
+waitq_fiber(struct __xtc_waitq *q, pthread_mutex_t *lk, xtc_task_t *cur,
+    int64_t timeout_ns, __xtc_waitq_try_fn try, void *arg)
+{
+	struct fiber_waiter w;
+	int64_t deadline, now = 0;
+	int masked, rc;
+
+	memset(&w, 0, sizeof w);
+	deadline = fw_deadline(timeout_ns);
+	masked = fw_mask_enter();
+	/* Counted before the first re-try reads the object, against a
+	 * lock-free waker's own store and fence (__xtc_waitq_busy). */
+	(void)xtc_atomic_fetch_add_i32(&q->n_wait, 1, xtc_mo_seq_cst);
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	for (;;) {
+		if (fw_kill_pending(masked)) {
+			fw_remove(WQ_FW(q), &w);
+			(void)xtc_atomic_fetch_sub_i32(&q->n_wait, 1,
+			    xtc_mo_seq_cst);
+			__xtc_task_cancel_park_timer(cur);
+			(void)__xtc_mtx_unlock(lk);
+			fw_kill_deliver(&masked);
+			(void)__xtc_mtx_lock(lk);
+			(void)xtc_atomic_fetch_add_i32(&q->n_wait, 1,
+			    xtc_mo_seq_cst);
+			continue;
+		}
+		fw_enqueue(WQ_FW(q), &w);
+#if XTC_DST_BUG(XTC_DST_BUG_CHAN_LOST_WAKE)
+		/* planted bug (CHAN_LOST_WAKE): park on the first pass
+		 * without the re-check, trusting the caller's own try (the
+		 * waiter's unused need field counts the passes). */
+		rc = w.need++ == 0 ? XTC_E_AGAIN : try(arg);
+#else
+		rc = try(arg);
+#endif
+		if (rc != XTC_E_AGAIN && rc != __XTC_WAITQ_POLL)
+			break;
+		if (fw_expired(deadline, &now)) {
+			rc = XTC_E_TIMEDOUT;
+			break;
+		}
+		fw_park(lk, cur, &w.waker,
+		    waitq_park_deadline(deadline, rc == __XTC_WAITQ_POLL));
+	}
+	fw_remove(WQ_FW(q), &w);
+	(void)xtc_atomic_fetch_sub_i32(&q->n_wait, 1, xtc_mo_seq_cst);
+	__xtc_task_cancel_park_timer(cur);
+	(void)__xtc_mtx_unlock(lk);
+	fw_mask_leave(masked);
+	return rc;
+}
+
+/* 1 if a is before b. */
+static int
+waitq_ts_before(const struct timespec *a, const struct timespec *b)
+{
+	return a->tv_sec < b->tv_sec ||
+	    (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
+}
+
+/*
+ * The plain-thread side: the condvar, as xtc_sem_acquire waits, with a
+ * poll slice when the re-try asks for one.  The deadline is on the
+ * condvar's clock (deadline_from_timeout), never the virtual one: a
+ * thread waits in real time even while a simulation runs elsewhere.
+ */
+static int
+waitq_thread(struct __xtc_waitq *q, pthread_mutex_t *lk, int64_t timeout_ns,
+    __xtc_waitq_try_fn try, void *arg)
+{
+	struct timespec ts, ps;
+	const struct timespec *wait;
+	int rc;
+
+	if (timeout_ns > 0)
+		deadline_from_timeout(timeout_ns, &ts);
+	q->n_thr++;
+	(void)xtc_atomic_fetch_add_i32(&q->n_wait, 1, xtc_mo_seq_cst);
+	xtc_atomic_thread_fence(xtc_mo_seq_cst);
+	for (;;) {
+		rc = try(arg);
+		if (rc != XTC_E_AGAIN && rc != __XTC_WAITQ_POLL)
+			break;
+		if (rc != __XTC_WAITQ_POLL && timeout_ns < 0) {
+			(void)pthread_cond_wait(&q->cv, lk);
+			continue;
+		}
+		wait = &ts;
+		if (rc == __XTC_WAITQ_POLL) {
+			deadline_from_timeout(__XTC_WAITQ_POLL_NS, &ps);
+			if (timeout_ns < 0 || waitq_ts_before(&ps, &ts))
+				wait = &ps;
+		}
+		if (cv_wait_until(&q->cv, lk, wait) && wait == &ts) {
+			rc = try(arg);
+			if (rc == XTC_E_AGAIN || rc == __XTC_WAITQ_POLL)
+				rc = XTC_E_TIMEDOUT;
+			break;
+		}
+	}
+	(void)xtc_atomic_fetch_sub_i32(&q->n_wait, 1, xtc_mo_seq_cst);
+	q->n_thr--;
+	(void)__xtc_mtx_unlock(lk);
+	return rc;
+}
+
+int
+__xtc_waitq_wait(struct __xtc_waitq *q, pthread_mutex_t *lk,
+    int64_t timeout_ns, __xtc_waitq_try_fn try, void *arg)
+{
+	xtc_task_t *cur = __xtc_current_task();
+
+	if (cur != NULL)
+		return waitq_fiber(q, lk, cur, timeout_ns, try, arg);
+	/* The simulator's own thread off a fiber (a delivery fn): nothing
+	 * could end the wait while it blocks, as xtc_send_wait refuses. */
+	if (__xtc_sim_offloop_wait()) {
+		(void)__xtc_mtx_unlock(lk);
+		return XTC_E_STATE;
+	}
+	return waitq_thread(q, lk, timeout_ns, try, arg);
 }
 
 /* ----- notify ----------------------------------------------------- */

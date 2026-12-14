@@ -1005,4 +1005,13 @@
  */
 #define XTC_DST_BUG_SYNCDIR_NS_SKIP 255
 
+/*
+ * 260 CHAN_LOST_WAKE: a parking xtc_chan call (sync.c __xtc_waitq_wait)
+ * does not re-check the channel after registering on its first pass, so
+ * a send, receive or close made between the caller's own try and the
+ * registration is never seen and the waiter parks past it (test_sim_chan
+ * park: "a parked channel call missed a wake").
+ */
+#define XTC_DST_BUG_CHAN_LOST_WAKE 260
+
 #endif /* XTC_DST_INJECT_H */

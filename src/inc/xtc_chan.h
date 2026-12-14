@@ -28,6 +28,32 @@
  *	room for a sender, the close for both), and at once when that
  *	already holds.  A waker is one slot: registering replaces the
  *	previous one, and it stays registered until replaced.
+ *
+ *	WAITING (2.9).  A coroutine or a proc that would rather wait in
+ *	place calls the parking form instead: xtc_chan_<kind>_send and
+ *	_recv for mpsc and mpmc, xtc_chan_oneshot_recv,
+ *	xtc_chan_demand_recv and xtc_chan_demand_send_timeout, and
+ *	xtc_chan_broadcast_recv_timeout.  Each takes `int64_t timeout_ns`:
+ *	XTC_FOREVER waits until the operation can complete or the channel
+ *	is closed, XTC_NOWAIT tries once, a positive value bounds the
+ *	wait.  Each returns XTC_OK, XTC_E_TIMEDOUT when the timeout ran
+ *	out, XTC_E_CLOSED on a closed channel (a receive: closed and
+ *	drained), XTC_E_AGAIN only for XTC_NOWAIT on a full or empty
+ *	channel, and XTC_E_RESOURCE or XTC_E_INVAL as the try_ form does.
+ *	The wait parks the calling fiber and the loop runs on; a sender or
+ *	a close on any thread or loop wakes it.  Off a fiber it blocks the
+ *	calling OS thread on a condvar, as xtc_future_wait does (and on the
+ *	simulator's own thread off a fiber it returns XTC_E_STATE, since
+ *	nothing could end the wait).  Every waiter is woken by every
+ *	change and re-tries, so a waiter that loses the item to another
+ *	waits again.  A kill of a waiting proc is delivered as at any
+ *	other wait; it never takes the item.
+ *
+ *	The forms whose name already says _send (oneshot, watch,
+ *	broadcast) never wait, and keep their meaning; xtc_chan_demand_send
+ *	and xtc_chan_broadcast_recv shipped as non-blocking, so their
+ *	parking forms take _timeout.  A watch has nothing to wait for but
+ *	its first value, and has no parking form.
  */
 
 #ifndef XTC_CHAN_H
@@ -78,6 +104,19 @@ XTC_API int  xtc_chan_oneshot_send(xtc_chan_oneshot_t *c, void *msg);
 XTC_API int  xtc_chan_oneshot_try_recv(xtc_chan_oneshot_t *c, void **out);
 
 /*
+ * Wait for the message (2.9).  timeout_ns: XTC_FOREVER waits until the
+ * message is sent, XTC_NOWAIT tries once, a positive value bounds the
+ * wait.  XTC_OK and *out, XTC_E_TIMEDOUT, or XTC_E_AGAIN for XTC_NOWAIT
+ * before the send.  The message stays: a second call returns it again.
+ *
+ * PUBLIC: int  xtc_chan_oneshot_recv __P((xtc_chan_oneshot_t *, int64_t, void **));
+ *
+ * @context FIBER
+ */
+XTC_API int  xtc_chan_oneshot_recv(xtc_chan_oneshot_t *c, int64_t timeout_ns,
+                                   void **out);
+
+/*
  * Register a waker to fire when send happens.  Replaces any prior
  * waker.  The receiver pattern: register waker, return PENDING from
  * the task; when waker fires, try_recv.
@@ -126,6 +165,30 @@ XTC_API int    xtc_chan_mpsc_try_send(xtc_chan_mpsc_t *c, void *msg);
  * @context ANY
  */
 XTC_API int    xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out);
+
+/*
+ * The parking send and receive (2.9; see WAITING above).  timeout_ns:
+ * XTC_FOREVER waits until there is room (an item, for recv) or the
+ * channel is closed, XTC_NOWAIT tries once, a positive value bounds the
+ * wait.  XTC_OK, XTC_E_TIMEDOUT, XTC_E_CLOSED (recv: closed and
+ * drained), XTC_E_AGAIN for XTC_NOWAIT only, XTC_E_RESOURCE (send) as
+ * try_send, XTC_E_INVAL for a NULL argument.  xtc_chan_mpsc_recv is the
+ * single consumer's, like try_recv.
+ *
+ * Note that a waiting sender turns on the receive's fence, as
+ * xtc_chan_mpsc_set_send_waker does, and that a recv that finds a slot
+ * reserved by a producer that has not written it yet re-polls it every
+ * 100 us until it is written.
+ *
+ * PUBLIC: int    xtc_chan_mpsc_send __P((xtc_chan_mpsc_t *, void *, int64_t));
+ * PUBLIC: int    xtc_chan_mpsc_recv __P((xtc_chan_mpsc_t *, int64_t, void **));
+ *
+ * @context FIBER
+ */
+XTC_API int    xtc_chan_mpsc_send(xtc_chan_mpsc_t *c, void *msg,
+                                  int64_t timeout_ns);
+XTC_API int    xtc_chan_mpsc_recv(xtc_chan_mpsc_t *c, int64_t timeout_ns,
+                                  void **out);
 
 /* Register the consumer's waker.  Fired on every successful send.
  *
@@ -226,6 +289,25 @@ XTC_API int    xtc_chan_mpmc_set_recv_waker(xtc_chan_mpmc_t *c,
 XTC_API int    xtc_chan_mpmc_set_send_waker(xtc_chan_mpmc_t *c,
                                             const xtc_waker_t *w);
 
+/*
+ * The parking send and receive (2.9; see WAITING above).  timeout_ns:
+ * XTC_FOREVER waits until there is room (an item, for recv) or the
+ * channel is closed, XTC_NOWAIT tries once, a positive value bounds the
+ * wait.  XTC_OK, XTC_E_TIMEDOUT, XTC_E_CLOSED (recv: closed and
+ * drained), XTC_E_AGAIN for XTC_NOWAIT only, XTC_E_RESOURCE (send) as
+ * try_send, XTC_E_INVAL for a NULL argument.  Any number of senders
+ * and receivers may wait at once.
+ *
+ * PUBLIC: int    xtc_chan_mpmc_send __P((xtc_chan_mpmc_t *, void *, int64_t));
+ * PUBLIC: int    xtc_chan_mpmc_recv __P((xtc_chan_mpmc_t *, int64_t, void **));
+ *
+ * @context FIBER
+ */
+XTC_API int    xtc_chan_mpmc_send(xtc_chan_mpmc_t *c, void *msg,
+                                  int64_t timeout_ns);
+XTC_API int    xtc_chan_mpmc_recv(xtc_chan_mpmc_t *c, int64_t timeout_ns,
+                                  void **out);
+
 /* ----- broadcast --------------------------------------------------- */
 
 typedef struct xtc_chan_broadcast      xtc_chan_broadcast_t;
@@ -283,6 +365,22 @@ XTC_API int  xtc_chan_broadcast_recv(xtc_chan_broadcast_recv_t *r,
 XTC_API int  xtc_chan_broadcast_recv_set_waker(xtc_chan_broadcast_recv_t *r,
                                                const xtc_waker_t *w);
 
+/*
+ * Wait for the next message for this subscriber (2.9; see WAITING
+ * above).  timeout_ns: XTC_FOREVER waits until a message is sent,
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  XTC_OK with
+ * *out and *lagged as xtc_chan_broadcast_recv, XTC_E_TIMEDOUT, or
+ * XTC_E_AGAIN for XTC_NOWAIT only.  A broadcast channel has no close, so
+ * an XTC_FOREVER wait ends only with a send.
+ *
+ * PUBLIC: int  xtc_chan_broadcast_recv_timeout __P((xtc_chan_broadcast_recv_t *, int64_t, void **, int *));
+ *
+ * @context FIBER
+ */
+XTC_API int  xtc_chan_broadcast_recv_timeout(xtc_chan_broadcast_recv_t *r,
+                                             int64_t timeout_ns, void **out,
+                                             int *lagged);
+
 /* ----- demand (pull-based / GenStage backpressure) ----------------- */
 
 typedef struct xtc_chan_demand xtc_chan_demand_t;
@@ -337,6 +435,24 @@ XTC_API int    xtc_chan_demand_send(xtc_chan_demand_t *c, void *msg);
  * @context ANY
  */
 XTC_API int    xtc_chan_demand_try_recv(xtc_chan_demand_t *c, void **out);
+
+/*
+ * The parking forms (2.9; see WAITING above).  timeout_ns: XTC_FOREVER
+ * waits until the consumer grants demand and there is room (an item,
+ * for recv) or the channel is closed, XTC_NOWAIT tries once, a positive
+ * value bounds the wait.  XTC_OK, XTC_E_TIMEDOUT, XTC_E_CLOSED (recv:
+ * closed and drained), XTC_E_AGAIN for XTC_NOWAIT only, XTC_E_RESOURCE
+ * (send) as xtc_chan_demand_send.  Neither grants demand.
+ *
+ * PUBLIC: int    xtc_chan_demand_send_timeout __P((xtc_chan_demand_t *, void *, int64_t));
+ * PUBLIC: int    xtc_chan_demand_recv __P((xtc_chan_demand_t *, int64_t, void **));
+ *
+ * @context FIBER
+ */
+XTC_API int    xtc_chan_demand_send_timeout(xtc_chan_demand_t *c, void *msg,
+                                            int64_t timeout_ns);
+XTC_API int    xtc_chan_demand_recv(xtc_chan_demand_t *c, int64_t timeout_ns,
+                                    void **out);
 
 /* Outstanding (un-consumed) demand.
  *

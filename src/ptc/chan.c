@@ -13,18 +13,52 @@
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_chan.h"
 #include "xtc_dst_inject.h" /* DST bug-injection harness (no-op in prod) */
+#include "xtc_async.h"      /* xtc_yield */
+#include "sync_int.h"       /* __xtc_waitq: the parking calls */
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+/*
+ * The parking calls (2.9) share one shape.  The caller's own try runs
+ * first, lock-free or under the channel's lock as the try_ call does;
+ * only when it would wait does the call take the channel's lock and
+ * hand a re-try to __xtc_waitq_wait, which registers the caller, runs
+ * the re-try under the lock, and parks until a wake on the same queue.
+ * Every change a waiter waits for wakes its queue under that lock.
+ *
+ * Buggify: under DST, occasionally yield between the caller's own try
+ * and the lock.  That is a legal preemption point (no lock held, the
+ * caller has registered nothing), and it is where a change made by
+ * another fiber is visible only to the re-try, so a waiter that skipped
+ * the re-check (planted bug 260) parks past it.
+ */
+static void
+chan_park_window(void)
+{
+	if (XTC_SIM_BUGGIFY("chan.park.window") && xtc_sim_fault(500))
+		xtc_yield();
+}
+
+/* The parking calls' outcomes: a closed channel is XTC_E_CLOSED (rule
+ * E3), where the try_ calls keep the XTC_E_INVAL they shipped with. */
+static int
+chan_closed_rc(int rc)
+{
+	return rc == XTC_E_INVAL ? XTC_E_CLOSED : rc;
+}
 
 /* ===== oneshot ===================================================== */
 
 struct xtc_chan_oneshot {
 	xtc_res_t *res;
-	int state; /* 0 empty, 1 written, 2 closed */
+	int state; /* 0 empty, 3 being written, 1 written */
 	void *value;
 	xtc_waker_t  waker;
 	int has_waker;
+	pthread_mutex_t     lock;    /* orders a parked receiver's wake */
+	struct __xtc_waitq  rq;      /* xtc_chan_oneshot_recv waiters */
 };
 
 int
@@ -45,6 +79,8 @@ xtc_chan_oneshot_create(xtc_res_t *res, xtc_chan_oneshot_t **out)
 	xtc_atomic_store_i32(&c->state, 0, xtc_mo_relaxed);
 	xtc_atomic_store_ptr(&c->value, NULL, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&c->has_waker, 0, xtc_mo_relaxed);
+	(void)pthread_mutex_init(&c->lock, NULL);
+	__xtc_waitq_init(&c->rq);
 	*out = c;
 	return XTC_OK;
 }
@@ -54,6 +90,8 @@ xtc_chan_oneshot_destroy(xtc_chan_oneshot_t *c)
 {
 	if (c == NULL) return;
 	if (c->res != NULL) xtc_res_release(c->res, XTC_RES_CHANNELS, 1);
+	__xtc_waitq_fini(&c->rq);
+	(void)pthread_mutex_destroy(&c->lock);
 	__os_free(c);
 }
 
@@ -62,12 +100,23 @@ xtc_chan_oneshot_send(xtc_chan_oneshot_t *c, void *msg)
 {
 	int expected = 0;
 	if (c == NULL) return XTC_E_INVAL;
-	if (!xtc_atomic_cas_i32(&c->state, &expected, 1, xtc_mo_release,
+	/* Claim the slot, write the value, then publish it: a receiver that
+	 * sees state 1 reads the value written (before 2.9 the state was
+	 * published first and a racing try_recv could read NULL). */
+	if (!xtc_atomic_cas_i32(&c->state, &expected, 3, xtc_mo_acquire,
 	        xtc_mo_relaxed))
-		return XTC_E_INVAL;       /* already sent or closed */
-	xtc_atomic_store_ptr(&c->value, msg, xtc_mo_release);
+		return XTC_E_INVAL;       /* already sent */
+	xtc_atomic_store_ptr(&c->value, msg, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&c->state, 1, xtc_mo_seq_cst);
 	if (xtc_atomic_load_i32(&c->has_waker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->waker);
+	/* The seq_cst store above and the waiter count's seq_cst RMW: a
+	 * receiver registering now re-checks and sees the value. */
+	if (__xtc_waitq_busy(&c->rq)) {
+		(void)__xtc_mtx_lock(&c->lock);
+		__xtc_waitq_wake(&c->rq);
+		(void)__xtc_mtx_unlock(&c->lock);
+	}
 	return XTC_OK;
 }
 
@@ -79,6 +128,32 @@ xtc_chan_oneshot_try_recv(xtc_chan_oneshot_t *c, void **out)
 		return XTC_E_AGAIN;
 	*out = xtc_atomic_load_ptr(&c->value, xtc_mo_acquire);
 	return XTC_OK;
+}
+
+static int
+oneshot_try(void *arg)
+{
+	xtc_chan_oneshot_t *c = arg;
+	if (xtc_atomic_load_i32(&c->state, xtc_mo_seq_cst) != 1)
+		return XTC_E_AGAIN;
+	return XTC_OK;
+}
+
+int
+xtc_chan_oneshot_recv(xtc_chan_oneshot_t *c, int64_t timeout_ns, void **out)
+{
+	int rc;
+
+	if (c == NULL || out == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_oneshot_try_recv(c, out);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return rc;
+	chan_park_window();
+	(void)__xtc_mtx_lock(&c->lock);
+	rc = __xtc_waitq_wait(&c->rq, &c->lock, timeout_ns, oneshot_try, c);
+	if (rc == XTC_OK)
+		*out = xtc_atomic_load_ptr(&c->value, xtc_mo_acquire);
+	return rc;
 }
 
 int
@@ -120,7 +195,24 @@ struct xtc_chan_mpsc {
 	xtc_waker_t       swaker;
 	int has_swaker;
 	int sw;          /* 0 no sender waits, 1 asked, 2 seen by the consumer */
+
+	/* The parking calls: one lock for both queues, so a sender that
+	 * wakes the parked consumer and a consumer that wakes parked
+	 * senders never take two locks. */
+	pthread_mutex_t     wlock;
+	struct __xtc_waitq  rq;      /* xtc_chan_mpsc_recv: the consumer */
+	struct __xtc_waitq  sq;      /* xtc_chan_mpsc_send: senders */
 };
+
+/*
+ * MPSC_RWAIT, the top bit of head: the consumer is about to park in
+ * xtc_chan_mpsc_recv.  It sets the bit with a fetch_or before its
+ * re-check, so a producer's head CAS (which keeps the bit) sees it and
+ * wakes the consumer after its slot store, and the receive itself needs
+ * no fence.  Every read of head as a count masks it off.
+ */
+#define MPSC_RWAIT   ((uint64_t)1 << 63)
+#define MPSC_HEAD(h) ((h) & ~MPSC_RWAIT)
 
 /* Verify head/tail are cache-line separated. */
 _Static_assert(
@@ -176,6 +268,9 @@ xtc_chan_mpsc_create(xtc_res_t *res, size_t capacity, xtc_chan_mpsc_t **out)
 	xtc_atomic_store_i32(&c->has_waker, 0, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&c->has_swaker, 0, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&c->sw, 0, xtc_mo_relaxed);
+	(void)pthread_mutex_init(&c->wlock, NULL);
+	__xtc_waitq_init(&c->rq);
+	__xtc_waitq_init(&c->sq);
 	*out = c;
 	return XTC_OK;
 }
@@ -192,7 +287,7 @@ xtc_chan_mpsc_create(xtc_res_t *res, size_t capacity, xtc_chan_mpsc_t **out)
  * consumer has answered with sw == 2).
  */
 static void
-mpsc_room(xtc_chan_mpsc_t *c)
+mpsc_room(xtc_chan_mpsc_t *c, int locked)
 {
 	int asked = 1;
 
@@ -201,6 +296,26 @@ mpsc_room(xtc_chan_mpsc_t *c)
 	xtc_atomic_thread_fence(xtc_mo_seq_cst);
 	if (xtc_atomic_load_i32(&c->has_swaker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->swaker);
+	if (!__xtc_waitq_busy(&c->sq))
+		return;
+	if (!locked)
+		(void)__xtc_mtx_lock(&c->wlock);
+	__xtc_waitq_wake(&c->sq);
+	if (!locked)
+		(void)__xtc_mtx_unlock(&c->wlock);
+}
+
+/* Wake the consumer parked in xtc_chan_mpsc_recv: a producer saw
+ * MPSC_RWAIT.  `locked`: the caller is a parked sender's re-try, which
+ * holds wlock. */
+static void
+mpsc_wake_consumer(xtc_chan_mpsc_t *c, int locked)
+{
+	if (!locked)
+		(void)__xtc_mtx_lock(&c->wlock);
+	__xtc_waitq_wake(&c->rq);
+	if (!locked)
+		(void)__xtc_mtx_unlock(&c->wlock);
 }
 
 void
@@ -212,12 +327,20 @@ xtc_chan_mpsc_destroy(xtc_chan_mpsc_t *c)
 		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, (int64_t)inflight);
 		xtc_res_release(c->res, XTC_RES_CHANNELS, 1);
 	}
+	__xtc_waitq_fini(&c->rq);
+	__xtc_waitq_fini(&c->sq);
+	(void)pthread_mutex_destroy(&c->wlock);
 	__os_free((void *)c->slots);
 	__os_aligned_free(c);
 }
 
-int
-xtc_chan_mpsc_try_send(xtc_chan_mpsc_t *c, void *msg)
+/*
+ * The send, shared by xtc_chan_mpsc_try_send and a parked sender's
+ * re-try (`locked`: the re-try holds wlock, and is not offered the
+ * spurious-full buggify, which would only make it poll).
+ */
+static int
+mpsc_send_one(xtc_chan_mpsc_t *c, void *msg, int locked)
 {
 	uint64_t head, tail;
 	if (XTC_UNLIKELY(c == NULL)) return XTC_E_INVAL;
@@ -241,14 +364,14 @@ xtc_chan_mpsc_try_send(xtc_chan_mpsc_t *c, void *msg)
 	for (;;) {
 		head = xtc_atomic_load_u64(&c->head, xtc_mo_relaxed);
 		tail = xtc_atomic_load_u64(&c->tail, xtc_mo_acquire);
-		if (XTC_UNLIKELY(head - tail >= c->cap) ||
+		if (XTC_UNLIKELY(MPSC_HEAD(head) - tail >= c->cap) ||
 		    /* Buggify: under DST, occasionally report a not-yet-full
 		     * channel as full.  A legal pessimal choice -- try_send is
 		     * documented to return XTC_E_AGAIN and callers must retry --
 		     * that stresses the backpressure/retry path deterministically
 		     * (a fresh per-call fault draw so senders retry rather than
 		     * permanently fail; the site coin gates whether it is live). */
-		    (XTC_SIM_BUGGIFY("chan.mpsc.spurious_full") &&
+		    (!locked && XTC_SIM_BUGGIFY("chan.mpsc.spurious_full") &&
 		     xtc_sim_fault(250))) {
 			__xtc_unsafe_leave();
 			if (c->res != NULL)
@@ -259,22 +382,32 @@ xtc_chan_mpsc_try_send(xtc_chan_mpsc_t *c, void *msg)
 		        head + 1, xtc_mo_acq_rel, xtc_mo_relaxed)))
 			break;
 	}
-	xtc_atomic_store_ptr(&c->slots[head & (c->cap - 1)], msg,
+	xtc_atomic_store_ptr(&c->slots[MPSC_HEAD(head) & (c->cap - 1)], msg,
 	    xtc_mo_release);
 	__xtc_unsafe_leave();
 	if (xtc_atomic_load_i32(&c->has_waker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->waker);
+	if (XTC_UNLIKELY(head & MPSC_RWAIT))
+		mpsc_wake_consumer(c, locked);
 	return XTC_OK;
 }
 
 int
-xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out)
+xtc_chan_mpsc_try_send(xtc_chan_mpsc_t *c, void *msg)
+{
+	return mpsc_send_one(c, msg, 0);
+}
+
+/* The receive, shared by xtc_chan_mpsc_try_recv and the parked
+ * consumer's re-try (`locked`: it holds wlock). */
+static int
+mpsc_recv_one(xtc_chan_mpsc_t *c, void **out, int locked)
 {
 	uint64_t tail, head;
 	void *v;
 	if (XTC_UNLIKELY(c == NULL || out == NULL)) return XTC_E_INVAL;
 	tail = xtc_atomic_load_u64(&c->tail, xtc_mo_relaxed);
-	head = xtc_atomic_load_u64(&c->head, xtc_mo_acquire);
+	head = MPSC_HEAD(xtc_atomic_load_u64(&c->head, xtc_mo_acquire));
 	if (XTC_UNLIKELY(tail >= head)) {
 		if (xtc_atomic_load_i32(&c->closed, xtc_mo_acquire))
 			return XTC_E_INVAL;
@@ -295,8 +428,14 @@ xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out)
 		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, 1);
 	*out = v;
 	if (XTC_UNLIKELY(xtc_atomic_load_i32(&c->sw, xtc_mo_relaxed) != 0))
-		mpsc_room(c);
+		mpsc_room(c, locked);
 	return XTC_OK;
+}
+
+int
+xtc_chan_mpsc_try_recv(xtc_chan_mpsc_t *c, void **out)
+{
+	return mpsc_recv_one(c, out, 0);
 }
 
 int
@@ -305,7 +444,7 @@ xtc_chan_mpsc_set_waker(xtc_chan_mpsc_t *c, const xtc_waker_t *w)
 	if (c == NULL || w == NULL) return XTC_E_INVAL;
 	c->waker = *w;
 	xtc_atomic_store_i32(&c->has_waker, 1, xtc_mo_release);
-	if (xtc_atomic_load_u64(&c->head, xtc_mo_acquire) >
+	if (MPSC_HEAD(xtc_atomic_load_u64(&c->head, xtc_mo_acquire)) >
 	    xtc_atomic_load_u64(&c->tail, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->waker);
 	return XTC_OK;
@@ -344,7 +483,95 @@ xtc_chan_mpsc_shutdown(xtc_chan_mpsc_t *c)
 		(void)xtc_waker_wake(&c->waker);
 	if (xtc_atomic_load_i32(&c->has_swaker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->swaker);
+	(void)__xtc_mtx_lock(&c->wlock);
+	__xtc_waitq_wake(&c->rq);
+	__xtc_waitq_wake(&c->sq);
+	(void)__xtc_mtx_unlock(&c->wlock);
 	return XTC_OK;
+}
+
+/*
+ * The consumer's re-try, under wlock.  Setting MPSC_RWAIT before the
+ * re-check is the registration a producer sees: a send whose head CAS
+ * comes after the fetch_or wakes rq (and takes wlock to do it, so the
+ * wake waits for this waiter to park).  A slot reserved before the bit
+ * may be written without a wake, so that one is polled.
+ */
+static int
+mpsc_recv_try(void *arg)
+{
+	void **a = arg;
+	xtc_chan_mpsc_t *c = a[0];
+	uint64_t head, tail;
+	int rc;
+
+	(void)xtc_atomic_fetch_or_u64(&c->head, MPSC_RWAIT, xtc_mo_seq_cst);
+	rc = mpsc_recv_one(c, (void **)a[1], 1);
+	if (rc != XTC_E_AGAIN)
+		return rc;
+	head = MPSC_HEAD(xtc_atomic_load_u64(&c->head, xtc_mo_acquire));
+	tail = xtc_atomic_load_u64(&c->tail, xtc_mo_relaxed);
+	return head > tail ? __XTC_WAITQ_POLL : XTC_E_AGAIN;
+}
+
+int
+xtc_chan_mpsc_recv(xtc_chan_mpsc_t *c, int64_t timeout_ns, void **out)
+{
+	void *a[2];
+	int rc;
+
+	if (c == NULL || out == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_mpsc_try_recv(c, out);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return chan_closed_rc(rc);
+	chan_park_window();
+	a[0] = c;
+	a[1] = out;
+	(void)__xtc_mtx_lock(&c->wlock);
+	rc = __xtc_waitq_wait(&c->rq, &c->wlock, timeout_ns, mpsc_recv_try, a);
+	(void)xtc_atomic_fetch_and_u64(&c->head, ~MPSC_RWAIT, xtc_mo_relaxed);
+	return chan_closed_rc(rc);
+}
+
+/*
+ * A sender's re-try, under wlock.  Until the consumer has answered the
+ * handshake (sw == 2) a receive may make room without a wake, so the
+ * wait polls; from then on every receive wakes sq.
+ */
+static int
+mpsc_send_try(void *arg)
+{
+	void **a = arg;
+	xtc_chan_mpsc_t *c = a[0];
+	int none = 0, rc;
+
+	(void)xtc_atomic_cas_i32(&c->sw, &none, 1, xtc_mo_seq_cst,
+	    xtc_mo_seq_cst);
+	rc = mpsc_send_one(c, a[1], 1);
+	if (rc == XTC_E_AGAIN &&
+	    xtc_atomic_load_i32(&c->sw, xtc_mo_seq_cst) != 2)
+		return __XTC_WAITQ_POLL;
+	return rc;
+}
+
+int
+xtc_chan_mpsc_send(xtc_chan_mpsc_t *c, void *msg, int64_t timeout_ns)
+{
+	void *a[2];
+	int rc;
+
+	if (c == NULL || msg == NULL) return XTC_E_INVAL;
+	if (xtc_atomic_load_i32(&c->closed, xtc_mo_acquire))
+		return XTC_E_CLOSED;
+	rc = xtc_chan_mpsc_try_send(c, msg);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return chan_closed_rc(rc);
+	chan_park_window();
+	a[0] = c;
+	a[1] = msg;
+	(void)__xtc_mtx_lock(&c->wlock);
+	rc = __xtc_waitq_wait(&c->sq, &c->wlock, timeout_ns, mpsc_send_try, a);
+	return chan_closed_rc(rc);
 }
 
 size_t
@@ -352,7 +579,7 @@ xtc_chan_mpsc_len(const xtc_chan_mpsc_t *c)
 {
 	uint64_t head, tail;
 	if (c == NULL) return 0;
-	head = xtc_atomic_load_u64(&c->head, xtc_mo_acquire);
+	head = MPSC_HEAD(xtc_atomic_load_u64(&c->head, xtc_mo_acquire));
 	tail = xtc_atomic_load_u64(&c->tail, xtc_mo_acquire);
 	return (size_t)(head - tail);
 }
@@ -415,8 +642,6 @@ xtc_chan_watch_recv(xtc_chan_watch_t *c, void **out)
 
 /* ===== mpmc bounded =============================================== */
 
-#include <pthread.h>
-
 struct xtc_chan_mpmc {
 	xtc_res_t       *res;
 	size_t           cap;
@@ -430,7 +655,37 @@ struct xtc_chan_mpmc {
 	xtc_waker_t      swaker;     /* room or close, for a sender */
 	int              has_rwaker;
 	int              has_swaker;
+	struct __xtc_waitq rq;       /* xtc_chan_mpmc_recv waiters */
+	struct __xtc_waitq sq;       /* xtc_chan_mpmc_send waiters */
 };
+
+/* Queue msg (under the lock; room checked, its slot charged), and tell
+ * the receive side. */
+static void
+mpmc_put_l(xtc_chan_mpmc_t *c, void *msg)
+{
+	c->slots[c->head] = msg;
+	c->head = (c->head + 1) % c->cap;
+	c->n++;
+	if (c->has_rwaker)
+		(void)xtc_waker_wake(&c->rwaker);
+	__xtc_waitq_wake(&c->rq);
+}
+
+/* Take the oldest item (under the lock; n > 0), and tell the send side.
+ * The caller releases its slot charge. */
+static void *
+mpmc_take_l(xtc_chan_mpmc_t *c)
+{
+	void *v = c->slots[c->tail];
+
+	c->tail = (c->tail + 1) % c->cap;
+	c->n--;
+	if (c->has_swaker)
+		(void)xtc_waker_wake(&c->swaker);
+	__xtc_waitq_wake(&c->sq);
+	return v;
+}
 
 int
 xtc_chan_mpmc_create(xtc_res_t *res, size_t capacity, xtc_chan_mpmc_t **out)
@@ -455,6 +710,8 @@ xtc_chan_mpmc_create(xtc_res_t *res, size_t capacity, xtc_chan_mpmc_t **out)
 	c->res = res;
 	c->cap = capacity;
 	(void)pthread_mutex_init(&c->lock, NULL);
+	__xtc_waitq_init(&c->rq);
+	__xtc_waitq_init(&c->sq);
 	*out = c;
 	return XTC_OK;
 }
@@ -467,6 +724,8 @@ xtc_chan_mpmc_destroy(xtc_chan_mpmc_t *c)
 		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, (int64_t)c->n);
 		xtc_res_release(c->res, XTC_RES_CHANNELS, 1);
 	}
+	__xtc_waitq_fini(&c->rq);
+	__xtc_waitq_fini(&c->sq);
 	(void)pthread_mutex_destroy(&c->lock);
 	__os_free(c->slots);
 	__os_free(c);
@@ -495,11 +754,7 @@ xtc_chan_mpmc_try_send(xtc_chan_mpmc_t *c, void *msg)
 	    (XTC_SIM_BUGGIFY("chan.mpmc.spurious_full") && xtc_sim_fault(250))) {
 		rc = XTC_E_AGAIN;
 	} else {
-		c->slots[c->head] = msg;
-		c->head = (c->head + 1) % c->cap;
-		c->n++;
-		if (c->has_rwaker)
-			(void)xtc_waker_wake(&c->rwaker);
+		mpmc_put_l(c, msg);
 	}
 	(void)__xtc_mtx_unlock(&c->lock);
 	if (rc != XTC_OK && c->res != NULL)
@@ -514,12 +769,8 @@ xtc_chan_mpmc_try_recv(xtc_chan_mpmc_t *c, void **out)
 	if (c == NULL || out == NULL) return XTC_E_INVAL;
 	(void)__xtc_mtx_lock(&c->lock);
 	if (c->n > 0) {
-		*out = c->slots[c->tail];
-		c->tail = (c->tail + 1) % c->cap;
-		c->n--;
+		*out = mpmc_take_l(c);
 		rc = XTC_OK;
-		if (c->has_swaker)
-			(void)xtc_waker_wake(&c->swaker);
 #if XTC_DST_BUG(XTC_DST_BUG_CHANDROP)
 		/* planted bug (CHANDROP): on the Nth successful recv, consume
 		 * the slot (tail already advanced) but report EMPTY -- the
@@ -553,8 +804,80 @@ xtc_chan_mpmc_shutdown(xtc_chan_mpmc_t *c)
 		(void)xtc_waker_wake(&c->rwaker);
 	if (c->has_swaker)
 		(void)xtc_waker_wake(&c->swaker);
+	__xtc_waitq_wake(&c->rq);
+	__xtc_waitq_wake(&c->sq);
 	(void)__xtc_mtx_unlock(&c->lock);
 	return XTC_OK;
+}
+
+/* A parked sender's re-try (under the lock). */
+static int
+mpmc_send_try(void *arg)
+{
+	void **a = arg;
+	xtc_chan_mpmc_t *c = a[0];
+	int rc;
+
+	if (c->closed)
+		return XTC_E_CLOSED;
+	if (c->n >= c->cap)
+		return XTC_E_AGAIN;
+	if (c->res != NULL &&
+	    (rc = xtc_res_acquire(c->res, XTC_RES_CHAN_SLOTS, 1)) != XTC_OK)
+		return rc;
+	mpmc_put_l(c, a[1]);
+	return XTC_OK;
+}
+
+int
+xtc_chan_mpmc_send(xtc_chan_mpmc_t *c, void *msg, int64_t timeout_ns)
+{
+	void *a[2];
+	int rc;
+
+	if (c == NULL || msg == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_mpmc_try_send(c, msg);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return chan_closed_rc(rc);
+	chan_park_window();
+	a[0] = c;
+	a[1] = msg;
+	(void)__xtc_mtx_lock(&c->lock);
+	return __xtc_waitq_wait(&c->sq, &c->lock, timeout_ns, mpmc_send_try,
+	    a);
+}
+
+/* A parked receiver's re-try (under the lock). */
+static int
+mpmc_recv_try(void *arg)
+{
+	void **a = arg;
+	xtc_chan_mpmc_t *c = a[0];
+
+	if (c->n == 0)
+		return c->closed ? XTC_E_CLOSED : XTC_E_AGAIN;
+	*(void **)a[1] = mpmc_take_l(c);
+	if (c->res != NULL)
+		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, 1);
+	return XTC_OK;
+}
+
+int
+xtc_chan_mpmc_recv(xtc_chan_mpmc_t *c, int64_t timeout_ns, void **out)
+{
+	void *a[2];
+	int rc;
+
+	if (c == NULL || out == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_mpmc_try_recv(c, out);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return chan_closed_rc(rc);
+	chan_park_window();
+	a[0] = c;
+	a[1] = out;
+	(void)__xtc_mtx_lock(&c->lock);
+	return __xtc_waitq_wait(&c->rq, &c->lock, timeout_ns, mpmc_recv_try,
+	    a);
 }
 
 /*
@@ -619,6 +942,7 @@ struct xtc_chan_broadcast {
 	pthread_mutex_t   lock;
 	struct xtc_chan_broadcast_recv *recvs;
 	int               n_wakers;   /* subscribers with a waker */
+	struct __xtc_waitq q;         /* xtc_chan_broadcast_recv_timeout */
 };
 
 int
@@ -644,6 +968,7 @@ xtc_chan_broadcast_create(xtc_res_t *res, size_t capacity,
 	c->cap = capacity;
 	xtc_atomic_store_u64(&c->pos, 0, xtc_mo_relaxed);
 	(void)pthread_mutex_init(&c->lock, NULL);
+	__xtc_waitq_init(&c->q);
 	*out = c;
 	return XTC_OK;
 fail1:	__os_free(c->slots);
@@ -659,6 +984,7 @@ xtc_chan_broadcast_destroy(xtc_chan_broadcast_t *c)
 	if (c == NULL) return;
 	for (r = c->recvs; r != NULL; r = n) { n = r->next; __os_free(r); }
 	if (c->res != NULL) xtc_res_release(c->res, XTC_RES_CHANNELS, 1);
+	__xtc_waitq_fini(&c->q);
 	(void)pthread_mutex_destroy(&c->lock);
 	__os_free(c->seqs);
 	__os_free(c->slots);
@@ -681,6 +1007,7 @@ xtc_chan_broadcast_send(xtc_chan_broadcast_t *c, void *msg)
 			if (r->has_waker)
 				(void)xtc_waker_wake(&r->waker);
 	}
+	__xtc_waitq_wake(&c->q);
 	(void)__xtc_mtx_unlock(&c->lock);
 	return XTC_OK;
 }
@@ -740,21 +1067,16 @@ xtc_chan_broadcast_recv_set_waker(xtc_chan_broadcast_recv_t *r,
 	return XTC_OK;
 }
 
-int
-xtc_chan_broadcast_recv(xtc_chan_broadcast_recv_t *r, void **out, int *lagged)
+/* A subscriber's receive (under the lock). */
+static int
+bcast_recv_l(xtc_chan_broadcast_recv_t *r, void **out, int *lagged)
 {
-	xtc_chan_broadcast_t *c;
+	xtc_chan_broadcast_t *c = r->chan;
 	uint64_t pos;
-	if (r == NULL || out == NULL) return XTC_E_INVAL;
-	c = r->chan;
-	if (lagged) *lagged = 0;
 
-	(void)__xtc_mtx_lock(&c->lock);
 	pos = xtc_atomic_load_u64(&c->pos, xtc_mo_acquire);
-	if (r->cursor >= pos) {
-		(void)__xtc_mtx_unlock(&c->lock);
+	if (r->cursor >= pos)
 		return XTC_E_AGAIN;
-	}
 	/* Lag check: if we're behind by > cap, we missed slots that
 	 * were overwritten.  Skip ahead to the oldest still-readable
 	 * slot and report how many we lost. */
@@ -765,8 +1087,55 @@ xtc_chan_broadcast_recv(xtc_chan_broadcast_recv_t *r, void **out, int *lagged)
 	}
 	*out = c->slots[r->cursor % c->cap];
 	r->cursor++;
-	(void)__xtc_mtx_unlock(&c->lock);
 	return XTC_OK;
+}
+
+int
+xtc_chan_broadcast_recv(xtc_chan_broadcast_recv_t *r, void **out, int *lagged)
+{
+	xtc_chan_broadcast_t *c;
+	int rc;
+	if (r == NULL || out == NULL) return XTC_E_INVAL;
+	c = r->chan;
+	if (lagged) *lagged = 0;
+
+	(void)__xtc_mtx_lock(&c->lock);
+	rc = bcast_recv_l(r, out, lagged);
+	(void)__xtc_mtx_unlock(&c->lock);
+	return rc;
+}
+
+struct bcast_wait {
+	xtc_chan_broadcast_recv_t *r;
+	void **out;
+	int *lagged;
+};
+
+static int
+bcast_recv_try(void *arg)
+{
+	struct bcast_wait *a = arg;
+	return bcast_recv_l(a->r, a->out, a->lagged);
+}
+
+int
+xtc_chan_broadcast_recv_timeout(xtc_chan_broadcast_recv_t *r,
+    int64_t timeout_ns, void **out, int *lagged)
+{
+	struct bcast_wait a;
+	int rc;
+
+	if (r == NULL || out == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_broadcast_recv(r, out, lagged);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return rc;
+	chan_park_window();
+	a.r = r;
+	a.out = out;
+	a.lagged = lagged;
+	(void)__xtc_mtx_lock(&r->chan->lock);
+	return __xtc_waitq_wait(&r->chan->q, &r->chan->lock, timeout_ns,
+	    bcast_recv_try, &a);
 }
 
 /* ===== demand (pull-based / GenStage backpressure) ================= */
@@ -792,6 +1161,8 @@ struct xtc_chan_demand {
 	xtc_waker_t      cons_waker; /* fired when an item is sent */
 	int has_prod_waker;
 	int has_cons_waker;
+	struct __xtc_waitq rq;       /* xtc_chan_demand_recv: an item */
+	struct __xtc_waitq sq;       /* xtc_chan_demand_send_timeout */
 };
 
 int
@@ -817,6 +1188,8 @@ xtc_chan_demand_create(xtc_res_t *res, size_t capacity,
 		return rc;
 	}
 	(void)pthread_mutex_init(&c->lock, NULL);
+	__xtc_waitq_init(&c->rq);
+	__xtc_waitq_init(&c->sq);
 	c->res = res;
 	c->cap = capacity;
 	xtc_atomic_store_i32(&c->has_prod_waker, 0, xtc_mo_relaxed);
@@ -831,6 +1204,8 @@ xtc_chan_demand_destroy(xtc_chan_demand_t *c)
 	if (c == NULL) return;
 	if (c->res != NULL)
 		xtc_res_release(c->res, XTC_RES_CHANNELS, 1);
+	__xtc_waitq_fini(&c->rq);
+	__xtc_waitq_fini(&c->sq);
 	(void)pthread_mutex_destroy(&c->lock);
 	__os_free(c->slots);
 	__os_free(c);
@@ -846,6 +1221,7 @@ xtc_chan_demand_ask(xtc_chan_demand_t *c, size_t n)
 	if (c->closed) { (void)__xtc_mtx_unlock(&c->lock); return XTC_E_INVAL; }
 	c->demand += n;
 	fire = 1;
+	__xtc_waitq_wake(&c->sq);
 	(void)__xtc_mtx_unlock(&c->lock);
 	/* Tell the producer there is demand to satisfy. */
 	if (fire && xtc_atomic_load_i32(&c->has_prod_waker, xtc_mo_acquire))
@@ -853,41 +1229,89 @@ xtc_chan_demand_ask(xtc_chan_demand_t *c, size_t n)
 	return XTC_OK;
 }
 
-int
-xtc_chan_demand_send(xtc_chan_demand_t *c, void *msg)
+/* The send (under the lock); *fire is set when the consumer's waker
+ * must run once the lock is dropped. */
+static int
+demand_send_l(xtc_chan_demand_t *c, void *msg, int *fire)
 {
-	int rc = XTC_OK, fire = 0;
-	if (c == NULL) return XTC_E_INVAL;
-	(void)__xtc_mtx_lock(&c->lock);
-	if (c->closed) { rc = XTC_E_INVAL; goto out; }
-	if (c->demand == 0 || c->n == c->cap) { rc = XTC_E_AGAIN; goto out; }
-	if (c->res != NULL) {
-		rc = xtc_res_acquire(c->res, XTC_RES_CHAN_SLOTS, 1);
-		if (rc != XTC_OK) goto out;
-	}
+	int rc;
+
+	if (c->closed) return XTC_E_INVAL;
+	if (c->demand == 0 || c->n == c->cap) return XTC_E_AGAIN;
+	if (c->res != NULL &&
+	    (rc = xtc_res_acquire(c->res, XTC_RES_CHAN_SLOTS, 1)) != XTC_OK)
+		return rc;
 	c->slots[c->tail] = msg;
 	c->tail = (c->tail + 1) % c->cap;
 	c->n++;
 	c->demand--;
-	fire = 1;
-out:
+	*fire = 1;
+	__xtc_waitq_wake(&c->rq);
+	return XTC_OK;
+}
+
+int
+xtc_chan_demand_send(xtc_chan_demand_t *c, void *msg)
+{
+	int rc, fire = 0;
+	if (c == NULL) return XTC_E_INVAL;
+	(void)__xtc_mtx_lock(&c->lock);
+	rc = demand_send_l(c, msg, &fire);
 	(void)__xtc_mtx_unlock(&c->lock);
 	if (fire && xtc_atomic_load_i32(&c->has_cons_waker, xtc_mo_acquire))
 		(void)xtc_waker_wake(&c->cons_waker);
 	return rc;
 }
 
-int
-xtc_chan_demand_try_recv(xtc_chan_demand_t *c, void **out)
+struct demand_wait {
+	xtc_chan_demand_t *c;
+	void *msg;
+	void **out;
+	int fire;
+};
+
+/* A parked producer's re-try (under the lock).  The consumer's waker is
+ * fired under the lock here: the wake only posts to its loop. */
+static int
+demand_send_try(void *arg)
 {
-	int rc = XTC_OK;
-	if (c == NULL || out == NULL) return XTC_E_INVAL;
-	*out = NULL;
+	struct demand_wait *a = arg;
+	int rc = demand_send_l(a->c, a->msg, &a->fire);
+
+	if (a->fire &&
+	    xtc_atomic_load_i32(&a->c->has_cons_waker, xtc_mo_acquire))
+		(void)xtc_waker_wake(&a->c->cons_waker);
+	a->fire = 0;
+	return chan_closed_rc(rc);
+}
+
+int
+xtc_chan_demand_send_timeout(xtc_chan_demand_t *c, void *msg,
+    int64_t timeout_ns)
+{
+	struct demand_wait a;
+	int rc;
+
+	if (c == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_demand_send(c, msg);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return chan_closed_rc(rc);
+	chan_park_window();
+	a.c = c;
+	a.msg = msg;
+	a.out = NULL;
+	a.fire = 0;
 	(void)__xtc_mtx_lock(&c->lock);
-	if (c->n == 0) {
-		rc = c->closed ? XTC_E_INVAL : XTC_E_AGAIN;
-		goto out;
-	}
+	return __xtc_waitq_wait(&c->sq, &c->lock, timeout_ns, demand_send_try,
+	    &a);
+}
+
+/* The receive (under the lock). */
+static int
+demand_recv_l(xtc_chan_demand_t *c, void **out)
+{
+	if (c->n == 0)
+		return c->closed ? XTC_E_INVAL : XTC_E_AGAIN;
 	*out = c->slots[c->head];
 	c->head = (c->head + 1) % c->cap;
 	c->n--;
@@ -895,12 +1319,51 @@ xtc_chan_demand_try_recv(xtc_chan_demand_t *c, void **out)
 		xtc_res_release(c->res, XTC_RES_CHAN_SLOTS, 1);
 	/* A full buffer refuses a send even with demand left: the room this
 	 * receive made is what that producer waits for. */
-	if (c->n == c->cap - 1 && c->demand > 0 &&
-	    xtc_atomic_load_i32(&c->has_prod_waker, xtc_mo_relaxed))
-		(void)xtc_waker_wake(&c->prod_waker);
-out:
+	if (c->n == c->cap - 1 && c->demand > 0) {
+		if (xtc_atomic_load_i32(&c->has_prod_waker, xtc_mo_relaxed))
+			(void)xtc_waker_wake(&c->prod_waker);
+		__xtc_waitq_wake(&c->sq);
+	}
+	return XTC_OK;
+}
+
+int
+xtc_chan_demand_try_recv(xtc_chan_demand_t *c, void **out)
+{
+	int rc;
+	if (c == NULL || out == NULL) return XTC_E_INVAL;
+	*out = NULL;
+	(void)__xtc_mtx_lock(&c->lock);
+	rc = demand_recv_l(c, out);
 	(void)__xtc_mtx_unlock(&c->lock);
 	return rc;
+}
+
+static int
+demand_recv_try(void *arg)
+{
+	struct demand_wait *a = arg;
+	return chan_closed_rc(demand_recv_l(a->c, a->out));
+}
+
+int
+xtc_chan_demand_recv(xtc_chan_demand_t *c, int64_t timeout_ns, void **out)
+{
+	struct demand_wait a;
+	int rc;
+
+	if (c == NULL || out == NULL) return XTC_E_INVAL;
+	rc = xtc_chan_demand_try_recv(c, out);
+	if (rc != XTC_E_AGAIN || timeout_ns == 0)
+		return chan_closed_rc(rc);
+	chan_park_window();
+	a.c = c;
+	a.msg = NULL;
+	a.out = out;
+	a.fire = 0;
+	(void)__xtc_mtx_lock(&c->lock);
+	return __xtc_waitq_wait(&c->rq, &c->lock, timeout_ns, demand_recv_try,
+	    &a);
 }
 
 size_t
@@ -964,6 +1427,8 @@ xtc_chan_demand_shutdown(xtc_chan_demand_t *c)
 	(void)__xtc_mtx_lock(&c->lock);
 	c->closed = 1;
 	fire = 1;
+	__xtc_waitq_wake(&c->rq);
+	__xtc_waitq_wake(&c->sq);
 	(void)__xtc_mtx_unlock(&c->lock);
 	/* Wake both sides so each observes the close. */
 	if (fire && xtc_atomic_load_i32(&c->has_cons_waker, xtc_mo_acquire))

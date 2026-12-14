@@ -9,12 +9,15 @@
 .Nm xtc_chan_oneshot_destroy ,
 .Nm xtc_chan_oneshot_send ,
 .Nm xtc_chan_oneshot_try_recv ,
+.Nm xtc_chan_oneshot_recv ,
 .Nm xtc_chan_oneshot_set_waker ,
 .Nm xtc_chan_mpsc ,
 .Nm xtc_chan_mpsc_create ,
 .Nm xtc_chan_mpsc_destroy ,
 .Nm xtc_chan_mpsc_try_send ,
 .Nm xtc_chan_mpsc_try_recv ,
+.Nm xtc_chan_mpsc_send ,
+.Nm xtc_chan_mpsc_recv ,
 .Nm xtc_chan_mpsc_set_waker ,
 .Nm xtc_chan_mpsc_set_send_waker ,
 .Nm xtc_chan_mpsc_shutdown ,
@@ -24,6 +27,8 @@
 .Nm xtc_chan_mpmc_destroy ,
 .Nm xtc_chan_mpmc_try_send ,
 .Nm xtc_chan_mpmc_try_recv ,
+.Nm xtc_chan_mpmc_send ,
+.Nm xtc_chan_mpmc_recv ,
 .Nm xtc_chan_mpmc_shutdown ,
 .Nm xtc_chan_mpmc_len ,
 .Nm xtc_chan_mpmc_set_recv_waker ,
@@ -41,11 +46,14 @@
 .Nm xtc_chan_broadcast_unsubscribe ,
 .Nm xtc_chan_broadcast_recv ,
 .Nm xtc_chan_broadcast_recv_set_waker ,
+.Nm xtc_chan_broadcast_recv_timeout ,
 .Nm xtc_chan_demand_create ,
 .Nm xtc_chan_demand_destroy ,
 .Nm xtc_chan_demand_ask ,
 .Nm xtc_chan_demand_send ,
 .Nm xtc_chan_demand_try_recv ,
+.Nm xtc_chan_demand_send_timeout ,
+.Nm xtc_chan_demand_recv ,
 .Nm xtc_chan_demand_outstanding ,
 .Nm xtc_chan_demand_len ,
 .Nm xtc_chan_demand_set_producer_waker ,
@@ -67,6 +75,8 @@
 .Ft int
 .Fn xtc_chan_oneshot_try_recv "xtc_chan_oneshot_t *c" "void **out"
 .Ft int
+.Fn xtc_chan_oneshot_recv "xtc_chan_oneshot_t *c" "int64_t timeout_ns" "void **out"
+.Ft int
 .Fn xtc_chan_oneshot_set_waker "xtc_chan_oneshot_t *c" "const xtc_waker_t *w"
 .Ft int
 .Fn xtc_chan_mpsc_create "xtc_res_t *res" "size_t capacity" "xtc_chan_mpsc_t **out"
@@ -76,6 +86,10 @@
 .Fn xtc_chan_mpsc_try_send "xtc_chan_mpsc_t *c" "void *msg"
 .Ft int
 .Fn xtc_chan_mpsc_try_recv "xtc_chan_mpsc_t *c" "void **out"
+.Ft int
+.Fn xtc_chan_mpsc_send "xtc_chan_mpsc_t *c" "void *msg" "int64_t timeout_ns"
+.Ft int
+.Fn xtc_chan_mpsc_recv "xtc_chan_mpsc_t *c" "int64_t timeout_ns" "void **out"
 .Ft int
 .Fn xtc_chan_mpsc_set_waker "xtc_chan_mpsc_t *c" "const xtc_waker_t *w"
 .Ft int
@@ -92,6 +106,10 @@
 .Fn xtc_chan_mpmc_try_send "xtc_chan_mpmc_t *c" "void *msg"
 .Ft int
 .Fn xtc_chan_mpmc_try_recv "xtc_chan_mpmc_t *c" "void **out"
+.Ft int
+.Fn xtc_chan_mpmc_send "xtc_chan_mpmc_t *c" "void *msg" "int64_t timeout_ns"
+.Ft int
+.Fn xtc_chan_mpmc_recv "xtc_chan_mpmc_t *c" "int64_t timeout_ns" "void **out"
 .Ft int
 .Fn xtc_chan_mpmc_shutdown "xtc_chan_mpmc_t *c"
 .Ft size_t
@@ -123,6 +141,8 @@
 .Ft int
 .Fn xtc_chan_broadcast_recv_set_waker "xtc_chan_broadcast_recv_t *r" "const xtc_waker_t *w"
 .Ft int
+.Fn xtc_chan_broadcast_recv_timeout "xtc_chan_broadcast_recv_t *r" "int64_t timeout_ns" "void **out" "int *lagged"
+.Ft int
 .Fn xtc_chan_demand_create "xtc_res_t *res" "size_t capacity" "xtc_chan_demand_t **out"
 .Ft void
 .Fn xtc_chan_demand_destroy "xtc_chan_demand_t *c"
@@ -132,6 +152,10 @@
 .Fn xtc_chan_demand_send "xtc_chan_demand_t *c" "void *msg"
 .Ft int
 .Fn xtc_chan_demand_try_recv "xtc_chan_demand_t *c" "void **out"
+.Ft int
+.Fn xtc_chan_demand_send_timeout "xtc_chan_demand_t *c" "void *msg" "int64_t timeout_ns"
+.Ft int
+.Fn xtc_chan_demand_recv "xtc_chan_demand_t *c" "int64_t timeout_ns" "void **out"
 .Ft size_t
 .Fn xtc_chan_demand_outstanding "const xtc_chan_demand_t *c"
 .Ft size_t
@@ -298,6 +322,75 @@ for (an item for a receiver, room or demand for a sender, the close for
 both), and at once when that already holds.  A waker is one slot:
 registering one replaces the previous one, and it stays registered
 until replaced.  A wake is a hint; the woken task tries again.
+.Sh WAITING
+A coroutine or a proc that wants to wait in place uses the parking
+forms:
+.Fn xtc_chan_mpsc_send ,
+.Fn xtc_chan_mpsc_recv ,
+.Fn xtc_chan_mpmc_send ,
+.Fn xtc_chan_mpmc_recv ,
+.Fn xtc_chan_oneshot_recv ,
+.Fn xtc_chan_demand_send_timeout ,
+.Fn xtc_chan_demand_recv ,
+and
+.Fn xtc_chan_broadcast_recv_timeout .
+Each takes
+.Fa timeout_ns :
+.Dv XTC_FOREVER
+waits until the operation can complete or the channel is closed,
+.Dv XTC_NOWAIT
+tries once, and a positive value bounds the wait.
+.Pp
+Each returns
+.Dv XTC_OK ;
+.Dv XTC_E_TIMEDOUT
+when the timeout ran out;
+.Dv XTC_E_CLOSED
+on a closed channel (for a receive, once it is also drained);
+.Dv XTC_E_AGAIN
+only for
+.Dv XTC_NOWAIT
+on a full or empty channel; and
+.Dv XTC_E_RESOURCE
+or
+.Dv XTC_E_INVAL
+as the non-blocking form does.  The non-blocking forms keep the
+.Dv XTC_E_INVAL
+they return for a closed channel.
+.Pp
+The wait parks the calling fiber, and the loop runs its other fibers
+meanwhile.  A send, a receive, or a close made on any thread or loop
+wakes it.  Off a fiber the wait blocks the calling OS thread on a
+condition variable, as
+.Xr xtc_future_wait 3
+does; on the simulator's own thread off a fiber it returns
+.Dv XTC_E_STATE ,
+since nothing could end the wait.  Every change wakes every waiter on
+that side, and each tries again, so a waiter that loses the item to
+another waits again.  A kill of a waiting proc is delivered as at any
+other wait and never takes an item.
+.Pp
+The names that already say
+.Sq send
+(oneshot, watch, broadcast) never wait.
+.Fn xtc_chan_demand_send
+and
+.Fn xtc_chan_broadcast_recv
+shipped as non-blocking calls, so their parking forms are named
+.Fn xtc_chan_demand_send_timeout
+and
+.Fn xtc_chan_broadcast_recv_timeout .
+A broadcast channel has no close: an
+.Dv XTC_FOREVER
+wait there ends only with a send.  A watch has nothing to wait for but
+its first value and has no parking form.
+.Pp
+Two costs.  A sender waiting on an mpsc channel (or a registered
+.Fn xtc_chan_mpsc_set_send_waker )
+makes every later receive on it pay one full fence.  And an mpsc
+receive that finds the oldest slot reserved by a producer that has not
+written it yet polls that slot every 100 microseconds until it is
+written, because that producer was not told a receiver waits.
 .Sh INTEGRATION WITH xtc_proc
 For BEAM-style mailboxes use
 .Xr xtc_proc 3
@@ -313,7 +406,21 @@ N producers feeding M consumers via MPMC.
 Config-change broadcasts via watch channels.
 .El
 .Sh EXAMPLES
-MPSC work queue:
+A worker proc that waits for work, up to a second at a time:
+.Bd -literal -offset indent
+void *item;
+int rc;
+
+while ((rc = xtc_chan_mpsc_recv(q, 1000000000LL, &item)) != XTC_E_CLOSED) {
+    if (rc == XTC_E_TIMEDOUT) {
+        report_idle();
+        continue;
+    }
+    handle(item);
+}
+.Ed
+.Pp
+MPSC work queue without waiting:
 .Bd -literal -offset indent
 xtc_chan_mpsc_t *q;
 xtc_chan_mpsc_create(NULL, /* cap */ 1024, &q);
@@ -400,6 +507,17 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_chan_watch_destroy ,
 .Fn xtc_chan_watch_recv ,
 .Fn xtc_chan_watch_send
+.It Dv FIBER
+parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
+.br
+.Fn xtc_chan_broadcast_recv_timeout ,
+.Fn xtc_chan_demand_recv ,
+.Fn xtc_chan_demand_send_timeout ,
+.Fn xtc_chan_mpmc_recv ,
+.Fn xtc_chan_mpmc_send ,
+.Fn xtc_chan_mpsc_recv ,
+.Fn xtc_chan_mpsc_send ,
+.Fn xtc_chan_oneshot_recv
 .El
 .\" context:end
 .Sh SEE ALSO
@@ -414,4 +532,14 @@ Appeared in xtc 0.1.
 and
 .Fn xtc_chan_broadcast_recv_set_waker
 appeared in 2.9, when the demand producer waker also began to fire on
-room and on shutdown.
+room and on shutdown.  The parking forms
+.Fn xtc_chan_mpsc_send ,
+.Fn xtc_chan_mpsc_recv ,
+.Fn xtc_chan_mpmc_send ,
+.Fn xtc_chan_mpmc_recv ,
+.Fn xtc_chan_oneshot_recv ,
+.Fn xtc_chan_demand_send_timeout ,
+.Fn xtc_chan_demand_recv ,
+and
+.Fn xtc_chan_broadcast_recv_timeout
+appeared in 2.9.

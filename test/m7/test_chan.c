@@ -707,6 +707,271 @@ test_mpsc_involuntary_preempt(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+
+/* ----- parking calls (2.9) ---------------------------------------- */
+
+/*
+ * A pair of procs moves N items through an mpsc channel of capacity 2
+ * with the parking calls: the sender parks on a full channel, the
+ * receiver on an empty one, and every item arrives once, in order.  Run
+ * on one loop and with the two procs on two loops (each wake crosses
+ * threads).  The sender closes the channel, so the receiver's last call
+ * returns XTC_E_CLOSED.
+ */
+#define PK_N 20000
+
+struct pk_ctx {
+	xtc_chan_mpsc_t *c;
+	int sent, got, bad, closed_rc;
+};
+
+static void
+pk_mpsc_sender(void *arg)
+{
+	struct pk_ctx *x = arg;
+	int i;
+	for (i = 1; i <= PK_N; i++) {
+		if (xtc_chan_mpsc_send(x->c, (void *)(intptr_t)i,
+		    XTC_FOREVER) != XTC_OK) {
+			x->bad = 1;
+			break;
+		}
+		x->sent++;
+	}
+	(void)xtc_chan_mpsc_shutdown(x->c);
+}
+
+static void
+pk_mpsc_receiver(void *arg)
+{
+	struct pk_ctx *x = arg;
+	void *v;
+	int rc;
+	while ((rc = xtc_chan_mpsc_recv(x->c, XTC_FOREVER, &v)) == XTC_OK) {
+		if ((intptr_t)v != x->got + 1)
+			x->bad = 1;
+		x->got++;
+	}
+	x->closed_rc = rc;
+}
+
+static void
+pk_mpsc_run(unsigned n_loops)
+{
+	xtc_exec_t *e = NULL;
+	struct pk_ctx x;
+
+	memset(&x, 0, sizeof x);
+	munit_assert_int(xtc_chan_mpsc_create(NULL, 2, &x.c), ==, XTC_OK);
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = n_loops }, &e), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0), pk_mpsc_receiver,
+	    &x, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, n_loops - 1),
+	    pk_mpsc_sender, &x, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	munit_assert_int(x.bad, ==, 0);
+	munit_assert_int(x.sent, ==, PK_N);
+	munit_assert_int(x.got, ==, PK_N);
+	munit_assert_int(x.closed_rc, ==, XTC_E_CLOSED);
+	xtc_exec_destroy(e);
+	xtc_chan_mpsc_destroy(x.c);
+}
+
+static MunitResult
+test_mpsc_park(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	pk_mpsc_run(1);
+	pk_mpsc_run(2);
+	return MUNIT_OK;
+}
+
+/* The outcomes: NOWAIT on full/empty is AGAIN, a bounded wait that runs
+ * out is TIMEDOUT, a closed channel is CLOSED (a receive once drained),
+ * and off a fiber the wait blocks the thread until a send. */
+struct pk_thr {
+	xtc_chan_mpsc_t *c;
+	void *got;
+	int rc;
+};
+
+static void *
+pk_thr_recv(void *arg)
+{
+	struct pk_thr *t = arg;
+	t->rc = xtc_chan_mpsc_recv(t->c, XTC_FOREVER, &t->got);
+	return NULL;
+}
+
+static MunitResult
+test_mpsc_park_outcomes(const MunitParameter p[], void *d)
+{
+	xtc_chan_mpsc_t *c;
+	struct pk_thr t;
+	pthread_t th;
+	int a = 1, b = 2;
+	void *v = NULL;
+	int64_t t0;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_chan_mpsc_create(NULL, 1, &c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpsc_recv(NULL, XTC_NOWAIT, &v), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_chan_mpsc_send(c, NULL, XTC_NOWAIT), ==,
+	    XTC_E_INVAL);
+	munit_assert_int(xtc_chan_mpsc_recv(c, XTC_NOWAIT, &v), ==,
+	    XTC_E_AGAIN);
+	t0 = xtc_clock_mono();
+	munit_assert_int(xtc_chan_mpsc_recv(c, 2000000, &v), ==,
+	    XTC_E_TIMEDOUT);
+	munit_assert_int64(xtc_clock_mono() - t0, >=, 2000000);
+	munit_assert_int(xtc_chan_mpsc_send(c, &a, XTC_NOWAIT), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpsc_send(c, &b, XTC_NOWAIT), ==,
+	    XTC_E_AGAIN);
+	munit_assert_int(xtc_chan_mpsc_send(c, &b, 2000000), ==,
+	    XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_chan_mpsc_recv(c, XTC_FOREVER, &v), ==, XTC_OK);
+	munit_assert_ptr(v, ==, &a);
+
+	/* A thread parked in recv is woken by a send from another. */
+	memset(&t, 0, sizeof t);
+	t.c = c;
+	munit_assert_int(pthread_create(&th, NULL, pk_thr_recv, &t), ==, 0);
+	xtc_thrd_sleep_ns(10000000);
+	munit_assert_int(xtc_chan_mpsc_send(c, &b, XTC_FOREVER), ==, XTC_OK);
+	(void)pthread_join(th, NULL);
+	munit_assert_int(t.rc, ==, XTC_OK);
+	munit_assert_ptr(t.got, ==, &b);
+
+	/* ... and by a close; a buffered item drains first. */
+	munit_assert_int(xtc_chan_mpsc_send(c, &a, XTC_NOWAIT), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpsc_shutdown(c), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpsc_send(c, &b, XTC_FOREVER), ==,
+	    XTC_E_CLOSED);
+	munit_assert_int(xtc_chan_mpsc_recv(c, XTC_FOREVER, &v), ==, XTC_OK);
+	munit_assert_int(xtc_chan_mpsc_recv(c, XTC_FOREVER, &v), ==,
+	    XTC_E_CLOSED);
+	xtc_chan_mpsc_destroy(c);
+
+	munit_assert_int(xtc_chan_mpsc_create(NULL, 1, &c), ==, XTC_OK);
+	memset(&t, 0, sizeof t);
+	t.c = c;
+	munit_assert_int(pthread_create(&th, NULL, pk_thr_recv, &t), ==, 0);
+	xtc_thrd_sleep_ns(10000000);
+	munit_assert_int(xtc_chan_mpsc_shutdown(c), ==, XTC_OK);
+	(void)pthread_join(th, NULL);
+	munit_assert_int(t.rc, ==, XTC_E_CLOSED);
+	xtc_chan_mpsc_destroy(c);
+	return MUNIT_OK;
+}
+
+/* The oneshot and demand parking forms: a fiber waits for the one
+ * message; a producer waits for credit, then for room; a consumer waits
+ * for an item and then the close. */
+struct pk_od {
+	xtc_chan_oneshot_t *os;
+	xtc_chan_demand_t *dm;
+	int got_os, dm_sent, dm_got, dm_rc, send_rc;
+};
+
+static void
+pk_os_waiter(void *arg)
+{
+	struct pk_od *x = arg;
+	void *v = NULL;
+	if (xtc_chan_oneshot_recv(x->os, XTC_FOREVER, &v) == XTC_OK)
+		x->got_os = *(int *)v;
+}
+
+static void
+pk_os_sender(void *arg)
+{
+	static int val = 41;
+	struct pk_od *x = arg;
+	(void)xtc_proc_sleep(1000000);
+	(void)xtc_chan_oneshot_send(x->os, &val);
+}
+
+static void
+pk_dm_producer(void *arg)
+{
+	static int item[8];
+	struct pk_od *x = arg;
+	int i;
+	for (i = 0; i < 8; i++) {
+		x->send_rc = xtc_chan_demand_send_timeout(x->dm, &item[i],
+		    XTC_FOREVER);
+		if (x->send_rc != XTC_OK)
+			return;
+		x->dm_sent++;
+	}
+	(void)xtc_chan_demand_shutdown(x->dm);
+}
+
+static void
+pk_dm_consumer(void *arg)
+{
+	struct pk_od *x = arg;
+	void *v;
+	int i;
+	/* Credit two at a time, after a pause, so the producer waits for
+	 * credit; the buffer of two makes it wait for room as well. */
+	for (i = 0; i < 4; i++) {
+		(void)xtc_proc_sleep(500000);
+		(void)xtc_chan_demand_ask(x->dm, 2);
+	}
+	while ((x->dm_rc = xtc_chan_demand_recv(x->dm, XTC_FOREVER, &v)) ==
+	    XTC_OK)
+		x->dm_got++;
+}
+
+static MunitResult
+test_oneshot_demand_park(const MunitParameter p[], void *d)
+{
+	xtc_exec_t *e = NULL;
+	struct pk_od x;
+	void *v;
+	(void)p; (void)d;
+
+	memset(&x, 0, sizeof x);
+	munit_assert_int(xtc_chan_oneshot_create(NULL, &x.os), ==, XTC_OK);
+	munit_assert_int(xtc_chan_demand_create(NULL, 8, &x.dm), ==, XTC_OK);
+	munit_assert_int(xtc_chan_oneshot_recv(x.os, XTC_NOWAIT, &v), ==,
+	    XTC_E_AGAIN);
+	munit_assert_int(xtc_chan_oneshot_recv(x.os, 1000000, &v), ==,
+	    XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_chan_demand_send_timeout(x.dm, &x, XTC_NOWAIT),
+	    ==, XTC_E_AGAIN);
+	munit_assert_int(xtc_chan_demand_send_timeout(x.dm, &x, 1000000), ==,
+	    XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_chan_demand_recv(x.dm, 1000000, &v), ==,
+	    XTC_E_TIMEDOUT);
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0), pk_os_waiter, &x,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 1), pk_os_sender, &x,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0), pk_dm_producer,
+	    &x, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 1), pk_dm_consumer,
+	    &x, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	munit_assert_int(x.got_os, ==, 41);
+	munit_assert_int(x.send_rc, ==, XTC_OK);
+	munit_assert_int(x.dm_sent, ==, 8);
+	munit_assert_int(x.dm_got, ==, 8);
+	munit_assert_int(x.dm_rc, ==, XTC_E_CLOSED);
+	munit_assert_int(xtc_chan_demand_send_timeout(x.dm, &x, XTC_FOREVER),
+	    ==, XTC_E_CLOSED);
+	xtc_exec_destroy(e);
+	xtc_chan_demand_destroy(x.dm);
+	xtc_chan_oneshot_destroy(x.os);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/oneshot_basic",       test_oneshot_basic,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mpsc_basic",          test_mpsc_basic,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -720,6 +985,9 @@ static MunitTest tests[] = {
 	{ "/demand_waker_wake_now", test_demand_waker_wake_now, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/mpsc_send_waker",     test_mpsc_send_waker,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/demand_room_waker",   test_demand_room_waker, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mpsc_park",           test_mpsc_park,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/mpsc_park_outcomes",  test_mpsc_park_outcomes, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/oneshot_demand_park", test_oneshot_demand_park, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m7/chan", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
