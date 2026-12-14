@@ -731,8 +731,9 @@ zc_run(struct zc_state *s)
 
 /* A kill while the peer reads nothing: the sender stops, but unwinds
  * only once the kernel has let go of the buffer, which for a peer that
- * stopped reading is when the connection ends.  The killer closes the
- * peer after a while; until then the sender must not have exited. */
+ * stopped reading is when the connection ends.  The killer disconnects
+ * the sender's socket after a while; until then the sender must not have
+ * exited. */
 struct zk_state {
 	int        fd[2];
 	xtc_pid_t  sender;
@@ -769,11 +770,16 @@ static void
 zk_killer(void *arg)
 {
 	struct zk_state *s = arg;
+	struct sockaddr none;
 	(void)xtc_proc_sleep(50LL * 1000000);
 	(void)xtc_exit_pid(s->sender, 1);
 	(void)xtc_proc_sleep(100LL * 1000000);
 	s->exited_early = s->sender_done;
-	xtc_net_close(s->fd[1]);           /* the connection ends */
+	/* The connection ends: an abortive disconnect of the sender's own
+	 * socket drops its pinned queue (shutdown(2) would not). */
+	memset(&none, 0, sizeof none);
+	none.sa_family = AF_UNSPEC;
+	(void)connect(s->fd[0], &none, sizeof none);
 }
 
 static MunitResult
@@ -812,6 +818,7 @@ test_send_zc_kill(const MunitParameter p[], void *d)
 	munit_assert_int(s.exited_early, ==, 0);
 	munit_assert_int(s.finished, ==, 0);
 	xtc_net_close(s.fd[0]);
+	xtc_net_close(s.fd[1]);
 	xtc_free(s.buf);
 	return MUNIT_OK;
 }

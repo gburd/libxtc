@@ -122,37 +122,40 @@ moment it returns; while it runs, nothing may write `buf`.
 
 What they buy is sender CPU, and only on a network card: on loopback the
 kernel copies both.  Measured between two hosts on 1 GbE (the link, at
-118 MB/s, is the bound in every row but the small zero-copy ones), one
-sender fiber, 1 GiB per run, the sender's user + system CPU per GB,
-median of three interleaved rounds on io_uring:
+118 MB/s, is the bound in every row but the zero-copy ones below 1 MiB),
+one sender fiber on io_uring, 1 GiB per run, the sender's user + system
+CPU per GB; each cell is the range of the medians of two runs of three
+interleaved rounds:
 
 | call size | `send(2)` (copy) | `xtc_net_sendfile` | `xtc_net_send_zc` |
 |---|---|---|---|
-| 4 KiB | 0.52 s/GB | 0.77 s/GB | 2.78 s/GB (13 MB/s) |
-| 64 KiB | 0.33 s/GB | 0.16 s/GB | 0.43 s/GB (81 MB/s) |
-| 1 MiB | 0.38 s/GB | 0.13 s/GB | 0.21 s/GB (113 MB/s) |
+| 4 KiB | 0.51-0.52 s/GB | 0.77-0.78 s/GB | 2.6-2.8 s/GB (13 MB/s) |
+| 64 KiB | 0.33-0.34 s/GB | 0.16-0.18 s/GB | 0.31-0.43 s/GB (81-83 MB/s) |
+| 1 MiB | 0.36-0.38 s/GB | 0.12-0.13 s/GB | 0.17-0.21 s/GB (113-114 MB/s) |
 
 The epoll backend measured the same within a few hundredths, except
 for `xtc_net_send_zc` below 1 MiB, which costs about twice as much
-there (5.6 and 0.83 s/GB).
+there (4.9-5.6 and 0.63-0.83 s/GB).
 
 `xtc_net_sendfile` halves the CPU from 64 KiB calls up.  At 4 KiB it
 costs more than a copy, because each call is a few system calls of its
 own.  `xtc_net_send_zc` pays only for large blocks: each call waits for
 the peer to acknowledge the data before the kernel releases the pages,
-so a small one spends a round trip per call (14 MB/s at 4 KiB), and a
-page pin and a notification per call cost more than copying 64 KiB.
-Use it for blocks of 1 MiB and more, and a plain send below that.
+so a small one spends a round trip per call (13 MB/s at 4 KiB), and at
+64 KiB it costs about what a copy does while running slower.  From
+1 MiB it costs about half.  Use it for blocks of 1 MiB and more, and a
+plain send below that.
 
 A batch of datagrams needs no copy of its own either:
 `xtc_net_udp_sendn` and `xtc_net_udp_recvn` take an array of
 descriptors (buffer, length, peer address), one system call per 32
 datagrams on Linux and FreeBSD.  What the batch saves is the library's
-work per datagram, not the kernel's: `xtc_net_udp_sendto` resolves its
-host string on every call, and on the same two hosts its user CPU was
-0.4 to 1.2 us per 64-byte datagram against under 0.05 us for
-`xtc_net_udp_sendn`, while the kernel's own 3 to 5 us per datagram
-varied more between runs than the batch size changed it.
+work per datagram for certain: `xtc_net_udp_sendto` resolves its host
+string on every call, and on the same two hosts its user CPU was 0.3
+to 1.2 us per datagram against under 0.05 us for `xtc_net_udp_sendn`
+of 32.  The total, mostly the kernel's, was 1.3 to 6.7 us per datagram
+and varied more between runs than between the calls; batches of 32
+were the cheaper in 6 of 8 cells, by up to 45%.
 
 {% include snippet.html file="32_udp_batch.c" region="full" %}
 

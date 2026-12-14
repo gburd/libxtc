@@ -455,8 +455,11 @@ XTC_API int xtc_net_recv_frame(int fd, void **out, size_t *out_len,
  * so the call takes at least a round trip, and a peer that stops reading
  * holds it until its window opens again or the connection ends.  A kill
  * or a send error stops the sending but not that wait, so a killed fiber
- * unwinds only once the buffer is free; bound it with user_timeout_ms
- * (xtc_tcp_opts_t), which ends a connection whose peer stops reading.  On io_uring (Linux 6.0 and later) it is one
+ * unwinds only once the buffer is free.  shutdown(2) of the socket does
+ * not end it (the queued data stays pinned); user_timeout_ms
+ * (xtc_tcp_opts_t) does, with XTC_E_SYS(ETIMEDOUT), and so does an
+ * abortive disconnect from another fiber (connect(2) to an AF_UNSPEC
+ * address), with XTC_E_SYS(ECONNRESET).  On io_uring (Linux 6.0 and later) it is one
  * IORING_OP_SEND_ZC per call and the fiber parks for its completion and
  * its notification; on the other Linux backends it is send(2) with
  * MSG_ZEROCOPY and SO_ZEROCOPY, and the fiber parks for the notifications

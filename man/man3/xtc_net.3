@@ -526,9 +526,18 @@ once would mix their notifications.
 A kill or a send error stops the sending but not the wait for what is
 already in flight, so a killed fiber unwinds only once the kernel has
 released the buffer; for a peer that stopped reading that is when the
-connection ends, which
+connection ends.
+.Xr shutdown 2
+does not end it, because the queued data stays pinned;
 .Fa user_timeout_ms
-bounds.
+does
+.Pq Dv XTC_E_SYS(ETIMEDOUT) ,
+and so does an abortive disconnect from another fiber,
+.Xr connect 2
+to an
+.Dv AF_UNSPEC
+address
+.Pq Dv XTC_E_SYS(ECONNRESET) .
 .Pp
 .Fn xtc_net_sendfile
 sends up to
@@ -742,29 +751,32 @@ and
 save the sender's CPU only on a network card; on loopback the kernel
 copies both.
 Measured between two hosts on 1 GbE (the link is the bound, at about
-118 MB/s), one sender fiber on io_uring, 1 GiB per run, the median of
-three interleaved rounds, the sender's user and system CPU per GB:
-a
+118 MB/s), one sender fiber on io_uring, 1 GiB per run, the sender's
+user and system CPU per GB, each figure the range of the medians of two
+runs of three interleaved rounds: a
 .Xr send 2
-copy took 0.52, 0.33 and 0.38 s/GB at 4 KiB, 64 KiB and 1 MiB per
-call;
+copy took 0.51-0.52, 0.33-0.34 and 0.36-0.38 s/GB at 4 KiB, 64 KiB and
+1 MiB per call;
 .Fn xtc_net_sendfile
-0.77, 0.16 and 0.13; and
+0.77-0.78, 0.16-0.18 and 0.12-0.13; and
 .Fn xtc_net_send_zc
-2.78, 0.43 and 0.21, at 13, 81 and 113 MB/s, because each call waits
-for the peer to acknowledge its data before the kernel releases the
-pages.
-So zero copy pays from about 1 MiB per call, and a copy is cheaper
-below that; sendfile pays from 64 KiB.
+2.6-2.8, 0.31-0.43 and 0.17-0.21, at 13, 81-83 and 113-114 MB/s,
+because each call waits for the peer to acknowledge its data before the
+kernel releases the pages.
+So zero copy pays from about 1 MiB per call (about half the CPU of a
+copy), costs about what a copy does at 64 KiB while running slower, and
+costs more below; sendfile pays from 64 KiB.
 The epoll backend measured the same within a few hundredths, except
 .Fn xtc_net_send_zc
 below 1 MiB, which cost about twice as much there.
 For datagrams,
 .Fn xtc_net_udp_sendn
-saves the library's work per datagram (sendto resolved its host string
-on every call: 0.4 to 1.2 us of user time per datagram against under
-0.05), while the kernel's own 3 to 5 us varied more between runs than
-the batch size changed it.
+saves the library's work per datagram:
+.Fn xtc_net_udp_sendto
+resolves its host string on every call, 0.3 to 1.2 us of user time per
+datagram against under 0.05 for batches of 32.
+The total, mostly the kernel's, was 1.3 to 6.7 us per datagram and
+varied more between runs than between the calls.
 .Sh PLATFORM-SPECIFIC NOTES
 .Bl -tag -width "Windows" -offset indent
 .It Linux
