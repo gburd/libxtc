@@ -330,9 +330,12 @@ the summary:
   xtc_batch(3) CROSS-LOOP CHARGE CHANGES.
 - **Placement.** `xtc_batch_loop_for_device` maps a probed accelerator
   to the executor loop whose carrier is on the device's NUMA node
-  (best-effort, loop 0 fallback). Carriers record their node only when
-  they start, so before the executor has run -- the only time a group
-  can be created -- it currently always returns loop 0; and `xtc_batch_router_create` /
+  (best-effort, loop 0 fallback). An executor created with a placement
+  (`xtc_exec_opts_t.cpus` or `XTC_EXEC_PLACE_CORES`, 2.9) knows each
+  loop's node from the plan, so it answers before the executor has run,
+  the only time a group can be created; an unplaced executor's carriers
+  record their node only when they start, so before the run it returns
+  loop 0. `xtc_batch_router_create` /
   `_route` / `_destroy` shard one logical model across N caller-created
   groups by a stable key. These are advisory glue, not a scheduler:
   there is no automatic migration of a live group.

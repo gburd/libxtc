@@ -431,18 +431,19 @@ __xtc_exec_worker(void *arg)
 
 /*
  * Turn the caller's placement options into one CPU per loop.  On XTC_OK
- * *out is NULL (no plan: the loops are not pinned) or an n-entry array
- * the caller frees, and *n_loops is the loop count to use (PLACE_CORES
- * with n_loops <= 0 makes it the core count).  Every CPU is checked
- * against xtc_topology, which lists exactly the CPUs this thread may run
- * on (the synthetic host under the simulator), so a plan that passes
- * here can be pinned.
+ * *out is NULL (no plan: the loops are not pinned) or an array the
+ * caller frees, holding the loop count's CPUs and then their NUMA nodes
+ * (entry n_loops + i is loop i's node), and *n_loops is the loop count
+ * to use (PLACE_CORES with n_loops <= 0 makes it the core count).  Every
+ * CPU is checked against xtc_topology, which lists exactly the CPUs this
+ * thread may run on (the synthetic host under the simulator), so a plan
+ * that passes here can be pinned.
  */
 static int
 exec_place_plan(const xtc_exec_opts_t *o, int *n_loops, int **out)
 {
 	xtc_topo_cpu_t *t;
-	int *plan, n, i, j, k, rc;
+	int *plan, n, i, j, k, rc, cap;
 
 	*out = NULL;
 	if (o->place != XTC_EXEC_PLACE_DEFAULT &&
@@ -463,9 +464,10 @@ exec_place_plan(const xtc_exec_opts_t *o, int *n_loops, int **out)
 		__os_free(t);
 		return n;
 	}
-	/* One entry per loop, or per listed CPU for PLACE_CORES. */
-	if ((rc = __os_calloc((size_t)(n > *n_loops ? n : *n_loops) + 1,
-	    sizeof *plan, (void **)&plan)) != XTC_OK) {
+	/* A CPU and a node per loop, or per listed CPU for PLACE_CORES. */
+	cap = n > *n_loops ? n : *n_loops;
+	if ((rc = __os_calloc(2 * (size_t)cap + 1, sizeof *plan,
+	    (void **)&plan)) != XTC_OK) {
 		__os_free(t);
 		return rc;
 	}
@@ -494,6 +496,12 @@ exec_place_plan(const xtc_exec_opts_t *o, int *n_loops, int **out)
 			rc = XTC_E_INVAL;
 		else if (*n_loops > 0)
 			k = *n_loops;
+	}
+	/* Each loop's node, from the topology, after its CPU list. */
+	for (i = 0; i < k && rc == XTC_OK; i++) {
+		for (j = 0; j < n && t[j].cpu != plan[i]; j++)
+			;
+		plan[k + i] = j < n ? t[j].node : -1;
 	}
 	__os_free(t);
 	if (rc != XTC_OK) {
@@ -551,11 +559,12 @@ xtc_exec_create(const xtc_exec_opts_t *opts, xtc_exec_t **out)
 		__os_free(e); return rc;
 	}
 	/* A loop's NUMA node is unknown (-1) until its carrier thread starts
-	 * and records it.  calloc's 0 would read as "node 0" and falsely
-	 * match a node-0 device in xtc_batch_loop_for_device. */
+	 * and records it, unless the plan already says where the loop will
+	 * run.  calloc's 0 would read as "node 0" and falsely match a node-0
+	 * device in xtc_batch_loop_for_device. */
 	for (i = 0; i < n_loops; i++)
-		xtc_atomic_store_i32((int *)&e->loop_node[i], -1,
-		    xtc_mo_relaxed);
+		xtc_atomic_store_i32((int *)&e->loop_node[i],
+		    plan != NULL ? plan[n_loops + i] : -1, xtc_mo_relaxed);
 	xtc_atomic_store_i32(&e->stop_flag, 0, xtc_mo_relaxed);
 	e->n_loops = n_loops;
 	e->qos = (int)o.qos;   /* one of the three, checked above */

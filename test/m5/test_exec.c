@@ -1527,9 +1527,13 @@ test_place(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_E_INVAL);
 	o.place = XTC_EXEC_PLACE_DEFAULT;
 
-	/* An explicit list: loop i runs on cpus[i], and only there. */
+	/* An explicit list: loop i runs on cpus[i], and only there.  The
+	 * plan's node is known before the run (xtc_batch_loop_for_device
+	 * places a group then, when no loop has started). */
 	g_pl_move = other;
 	munit_assert_int(xtc_exec_create(&o, &e), ==, XTC_OK);
+	if (t[0].node >= 0)
+		munit_assert_int(__xtc_exec_loop_node(e, 0), ==, t[0].node);
 	place_run(e);
 #if defined(__linux__)
 	munit_assert_int(g_pl_width[0], ==, 1);
