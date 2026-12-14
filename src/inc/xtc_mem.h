@@ -43,7 +43,10 @@ extern "C" {
  *	it has no free memory the kernel takes pages from another node
  *	rather than fail.  On Linux the call binds the range with mbind(2)
  *	(MPOL_PREFERRED), so the pages land there whichever thread touches
- *	them first.  Where the platform cannot place memory (everywhere but
+ *	them first, and the kernel's automatic NUMA balancing
+ *	(kernel.numa_balancing) leaves them there: it does not move pages
+ *	that have a policy.  So choose the node of the threads that will
+ *	use the memory.  Where the platform cannot place memory (everywhere but
  *	Linux and Windows), a node number is XTC_E_NOSYS and
  *	XTC_MEM_NODE_LOCAL maps plain memory, which the kernel places by
  *	first touch.

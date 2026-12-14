@@ -73,6 +73,16 @@ xtc_res_set_alert_fn(r, on_pressure, user);      /* your callback */
 Each resource also records a high-water mark and a reject count, so a
 dashboard can show both current use and how often the cap bit.
 
+Give a counter you charge on every request one accountant per loop. An
+acquire or a release updates the accountant's own cache line, so
+threads that share one take turns owning that line: on a two-socket
+host 16 threads on one shared `xtc_res_t` ran fewer acquire and release
+pairs in all than one thread alone, and 16 threads with one each ran
+many times as many (`xtc_res(3)` has the numbers). Each loop already
+has its own
+([`xtc_loop_res`]({{ '/reference/api/xtc_loop/' | relative_url }}));
+add up `xtc_res_used` over the loops to read the total.
+
 ## Threads and cores
 
 libxtc's thread count is *structurally* bounded, not just budgeted:

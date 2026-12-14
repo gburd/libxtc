@@ -175,6 +175,14 @@ test_placed(const MunitParameter p[], void *d)
 	opts.name = "placed";
 	opts.obj_size = 4096;
 	opts.chunk_size = 16 * 4096;
+#if !defined(__linux__) && !defined(_WIN32)
+	/* No placement call here: a node number is refused at create. */
+	opts.flags = XTC_SLAB_NODE;
+	opts.node = 0;
+	munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_E_NOSYS);
+	munit_assert_null(s);
+	n = 0;
+#endif
 	for (node = 0; node < n; node++) {
 		opts.flags = XTC_SLAB_NODE;
 		opts.node = node;

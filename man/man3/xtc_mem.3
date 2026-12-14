@@ -49,6 +49,13 @@ On Linux the range is bound with
 .Pq Dv MPOL_PREFERRED ,
 called directly rather than through libnuma, so the pages land on the
 node whichever thread touches them first.
+The kernel's automatic NUMA balancing
+.Pq Va kernel.numa_balancing
+does not move pages that have a policy, so a bound range stays where it
+was put even when its readers run elsewhere: choose the node of the
+threads that will use it.
+Plain memory, by contrast, is placed by first touch and then migrated
+toward its readers over time when balancing is on.
 On Windows the memory comes from
 .Fn VirtualAllocExNuma .
 On the other platforms there is no placement call: a node number is

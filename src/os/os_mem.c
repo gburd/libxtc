@@ -49,11 +49,11 @@
 #define MAP_ANONYMOUS MAP_ANON
 #endif
 
-#define MEM_FLAGS_ALL (XTC_MEM_HUGE | XTC_MEM_POPULATE)
+#define OSMEM_FLAGS_ALL (XTC_MEM_HUGE | XTC_MEM_POPULATE)
 
 /* mbind(2) policy and the node mask width (bits) it is given. */
-#define MEM_MPOL_PREFERRED 1
-#define MEM_MAX_NODES      1024
+#define OSMEM_MPOL_PREFERRED 1
+#define OSMEM_MAX_NODES      1024
 
 /* Placement is host state: under the simulator memory is plain pages. */
 static int
@@ -196,13 +196,13 @@ mem_map_huge(size_t len)
 static int
 mem_bind(void *p, size_t len, int node)
 {
-	unsigned long mask[MEM_MAX_NODES / (8 * sizeof(unsigned long))];
+	unsigned long mask[OSMEM_MAX_NODES / (8 * sizeof(unsigned long))];
 	size_t w = 8 * sizeof mask[0];
 
 	memset(mask, 0, sizeof mask);
 	mask[(size_t)node / w] = 1UL << ((size_t)node % w);
-	if (syscall(SYS_mbind, p, len, MEM_MPOL_PREFERRED, mask,
-	    (unsigned long)MEM_MAX_NODES + 1, 0UL) == 0)
+	if (syscall(SYS_mbind, p, len, OSMEM_MPOL_PREFERRED, mask,
+	    (unsigned long)OSMEM_MAX_NODES + 1, 0UL) == 0)
 		return XTC_OK;
 	if (errno == ENOSYS)
 		return node == 0 ? XTC_OK : XTC_E_NOSYS;
@@ -241,7 +241,7 @@ mem_map_os(size_t len, int node, unsigned flags, void **out)
 
 	if (node == XTC_MEM_NODE_LOCAL)
 		node = mem_local_node();
-	if (node >= MEM_MAX_NODES)
+	if (node >= OSMEM_MAX_NODES)
 		return XTC_E_INVAL;
 	if (flags & XTC_MEM_HUGE) {
 		m = mem_map_huge(len);
@@ -277,8 +277,12 @@ mem_map_os(size_t len, int node, unsigned flags, void **out)
 {
 	PROCESSOR_NUMBER pn;
 	USHORT n = 0;
+	ULONG highest = 0;
 	void *m;
 
+	if (node != XTC_MEM_NODE_LOCAL &&
+	    (!GetNumaHighestNodeNumber(&highest) || (ULONG)node > highest))
+		return XTC_E_INVAL;
 	if (node == XTC_MEM_NODE_LOCAL) {
 		GetCurrentProcessorNumberEx(&pn);
 		if (GetNumaProcessorNodeEx(&pn, &n))
@@ -290,8 +294,7 @@ mem_map_os(size_t len, int node, unsigned flags, void **out)
 	m = VirtualAllocExNuma(GetCurrentProcess(), NULL, len,
 	    MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, (DWORD)node);
 	if (m == NULL)
-		return GetLastError() == ERROR_INVALID_PARAMETER ?
-		    XTC_E_INVAL : XTC_E_NOMEM;
+		return XTC_E_NOMEM;
 	if (flags & XTC_MEM_POPULATE)
 		mem_touch(m, len);
 	*out = m;
@@ -362,7 +365,7 @@ int
 xtc_mem_map(size_t len, int node, unsigned flags, void **out)
 {
 	if (out == NULL || len == 0 || node < XTC_MEM_NODE_LOCAL ||
-	    (flags & ~(unsigned)MEM_FLAGS_ALL) != 0)
+	    (flags & ~(unsigned)OSMEM_FLAGS_ALL) != 0)
 		return XTC_E_INVAL;
 	if (mem_simulated())
 		return mem_map_plain(len, flags, out);
