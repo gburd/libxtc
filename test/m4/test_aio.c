@@ -19,6 +19,9 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/stat.h>     /* mkfifo */
+#if !defined(_WIN32)
+#include <sys/mman.h>     /* /aio/short_read: a 4 GiB reservation */
+#endif
 #if defined(__linux__)
 #include <sys/syscall.h>  /* SYS_cachestat */
 #include <time.h>         /* CLOCK_THREAD_CPUTIME_ID */
@@ -285,14 +288,44 @@ test_aiov_bounds(const MunitParameter p[], void *d)
 }
 #endif /* !_WIN32 -- vectored AIO */
 
-/* A short read at EOF returns the partial count, not an error. */
+/*
+ * A short read at EOF returns the partial count, not an error.  A len
+ * past XTC_AIO_MAX_LEN is a short transfer too, not a length truncated
+ * to 32 bits (1 << 32 would read nothing).  A NULL out_n is refused and
+ * a failure leaves *out_n alone.
+ */
 static struct aio_ctx g_eof;
+static size_t g_eof_n[3];
+static int g_eof_rc[3];
 static void
 eof_proc(void *arg)
 {
 	struct aio_ctx *c = arg;
 	unsigned char buf[256];
+#if SIZE_MAX > UINT32_MAX && !defined(_WIN32)
+	size_t big = (size_t)1 << 32;   /* (uint32_t)big would be 0 */
+	void *m;
+#endif
+
 	c->read = xtc_aio_pread(c->fd, buf, sizeof buf, 0);  /* file is 10 bytes */
+	g_eof_rc[0] = xtc_aio_read(c->fd, buf, sizeof buf, 0, &g_eof_n[0]);
+#if SIZE_MAX > UINT32_MAX && !defined(_WIN32)
+	/* Reserved and never touched past the 10 bytes read: a 4 GiB len
+	 * must name memory the caller owns, or valgrind rightly objects. */
+	m = mmap(NULL, big, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (m == MAP_FAILED) {
+		g_eof_rc[1] = XTC_E_NOMEM;
+	} else {
+		g_eof_rc[1] = xtc_aio_read(c->fd, m, big, 0, &g_eof_n[1]);
+		(void)munmap(m, big);
+	}
+#else
+	g_eof_rc[1] = xtc_aio_read(c->fd, buf, sizeof buf, 0, &g_eof_n[1]);
+#endif
+	g_eof_n[2] = 99;
+	g_eof_rc[2] = xtc_aio_read(-1, buf, sizeof buf, 0, &g_eof_n[2]);
+	c->fsynced = xtc_aio_write(c->fd, buf, sizeof buf, 0, NULL);
 }
 
 static MunitResult
@@ -319,6 +352,13 @@ test_aio_short_read(const MunitParameter p[], void *d)
 	unlink(tmpl);
 
 	munit_assert_int(g_eof.read, ==, 10);       /* partial count, no error */
+	munit_assert_int(g_eof_rc[0], ==, XTC_OK);
+	munit_assert_size(g_eof_n[0], ==, 10);
+	munit_assert_int(g_eof_rc[1], ==, XTC_OK);
+	munit_assert_size(g_eof_n[1], ==, 10);
+	munit_assert_int(g_eof_rc[2], ==, XTC_E_SYS(EBADF));
+	munit_assert_size(g_eof_n[2], ==, 99);
+	munit_assert_int(g_eof.fsynced, ==, XTC_E_SYS(EINVAL));
 	return MUNIT_OK;
 }
 

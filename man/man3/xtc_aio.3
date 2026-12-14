@@ -4,6 +4,10 @@
 .Dt XTC_AIO 3
 .Os
 .Sh NAME
+.Nm xtc_aio_read ,
+.Nm xtc_aio_write ,
+.Nm xtc_aio_readv ,
+.Nm xtc_aio_writev ,
 .Nm xtc_aio_pread ,
 .Nm xtc_aio_pwrite ,
 .Nm xtc_aio_preadv ,
@@ -24,6 +28,14 @@
 .Sh SYNOPSIS
 .In xtc.h
 .In xtc_aio.h
+.Ft int
+.Fn xtc_aio_read "int fd" "void *buf" "size_t len" "int64_t off" "size_t *out_n"
+.Ft int
+.Fn xtc_aio_write "int fd" "const void *buf" "size_t len" "int64_t off" "size_t *out_n"
+.Ft int
+.Fn xtc_aio_readv "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off" "size_t *out_n"
+.Ft int
+.Fn xtc_aio_writev "int fd" "const struct iovec *iov" "int iovcnt" "int64_t off" "size_t *out_n"
 .Ft int
 .Fn xtc_aio_pread "int fd" "void *buf" "uint32_t len" "int64_t off"
 .Ft int
@@ -801,12 +813,16 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_preadv ,
 .Fn xtc_aio_pwrite ,
 .Fn xtc_aio_pwritev ,
+.Fn xtc_aio_read ,
+.Fn xtc_aio_readv ,
 .Fn xtc_aio_rename ,
 .Fn xtc_aio_stat ,
 .Fn xtc_aio_submitn ,
 .Fn xtc_aio_sync_dir ,
 .Fn xtc_aio_sync_range ,
-.Fn xtc_aio_unlink
+.Fn xtc_aio_unlink ,
+.Fn xtc_aio_write ,
+.Fn xtc_aio_writev
 .El
 .\" context:end
 .Sh EXAMPLES

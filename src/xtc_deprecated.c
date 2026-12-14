@@ -44,6 +44,7 @@
 #include "xtc_stats.h"
 #include "xtc_async.h"
 #include "xtc_cfg.h"
+#include "xtc_aio.h"
 
 /* Group: loop / io / bloom / hll lifecycle (create / destroy). */
 
@@ -640,3 +641,46 @@ xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle)
 {
 	return xtc_batch_post_preempt(b, handle);
 }
+
+/* Group (2.9): the xtc_aio data calls return the byte count through an
+ * out-parameter (rule E1) and take a size_t length (rule A3).  The old
+ * names return the count in the int; a uint32_t len never exceeds
+ * XTC_AIO_MAX_LEN by more than the clamp the new names apply. */
+
+int
+xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off)
+{
+	size_t n = 0;
+	int rc = xtc_aio_read(fd, buf, len, off, &n);
+
+	return rc == XTC_OK ? (int)n : rc;
+}
+
+int
+xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off)
+{
+	size_t n = 0;
+	int rc = xtc_aio_write(fd, buf, len, off, &n);
+
+	return rc == XTC_OK ? (int)n : rc;
+}
+
+#if !defined(_WIN32)
+int
+xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt, int64_t off)
+{
+	size_t n = 0;
+	int rc = xtc_aio_readv(fd, iov, iovcnt, off, &n);
+
+	return rc == XTC_OK ? (int)n : rc;
+}
+
+int
+xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off)
+{
+	size_t n = 0;
+	int rc = xtc_aio_writev(fd, iov, iovcnt, off, &n);
+
+	return rc == XTC_OK ? (int)n : rc;
+}
+#endif
