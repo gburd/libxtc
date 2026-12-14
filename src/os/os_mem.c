@@ -208,8 +208,10 @@ mem_bind(void *p, size_t len, int node)
 	if (syscall(SYS_mbind, p, len, OSMEM_MPOL_PREFERRED, mask,
 	    (unsigned long)OSMEM_MAX_NODES + 1, 0UL) == 0)
 		return XTC_OK;
+	/* No NUMA in this kernel (or an emulator without mbind): node 0 is
+	 * the only node, so any other is one the kernel does not have. */
 	if (errno == ENOSYS)
-		return node == 0 ? XTC_OK : XTC_E_NOSYS;
+		return node == 0 ? XTC_OK : XTC_E_INVAL;
 	return __os_errno_map(errno);
 }
 

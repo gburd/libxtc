@@ -594,13 +594,25 @@ test_qos_opts(const MunitParameter p[], void *d)
  * an unprivileged thread cannot always leave SCHED_IDLE.
  */
 #if defined(__linux__)
+/* The calling thread's policy.  Not sched_getscheduler(0): musl answers
+ * that with -1 (POSIX makes the call per process), where
+ * pthread_getschedparam reads the thread's own. */
+static int
+thread_policy(void)
+{
+	struct sched_param sp;
+	int pol = -1;
+
+	return pthread_getschedparam(pthread_self(), &pol, &sp) == 0 ? pol : -1;
+}
+
 static void *
 sched_try(void *arg)
 {
 	int *io = arg;
 
 	io[1] = xtc_thread_set_sched(io[0]);
-	io[2] = sched_getscheduler(0);
+	io[2] = thread_policy();
 	return NULL;
 }
 
@@ -613,7 +625,7 @@ par_policy_fn(void *arg, int worker, int start, int end)
 	(void)start;
 	(void)end;
 	if (worker >= 0 && worker < 4)
-		g_par_policy[worker] = sched_getscheduler(0);
+		g_par_policy[worker] = thread_policy();
 	/* Long enough per item that the pool threads wake and take some. */
 	(void)xtc_thrd_sleep_ns(2 * 1000 * 1000);
 }
@@ -667,7 +679,7 @@ test_set_sched(const MunitParameter p[], void *d)
 		/* The caller, worker 0, keeps its own. */
 		munit_assert_true(g_par_policy[0] == SCHED_OTHER ||
 		    g_par_policy[0] == -99);
-		munit_assert_int(sched_getscheduler(0), ==, SCHED_OTHER);
+		munit_assert_int(thread_policy(), ==, SCHED_OTHER);
 	}
 #endif
 	return MUNIT_OK;

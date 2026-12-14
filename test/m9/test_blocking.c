@@ -1091,10 +1091,22 @@ test_pool_cpus(const MunitParameter p[], void *d)
  * policy: a job sees it.  An unknown one is refused, and so is a change
  * once the pool is up. */
 #if defined(__linux__)
+/* The calling thread's policy.  Not sched_getscheduler(0): musl answers
+ * that with -1 (POSIX makes the call per process), where
+ * pthread_getschedparam reads the thread's own. */
+static int
+thread_policy(void)
+{
+	struct sched_param sp;
+	int pol = -1;
+
+	return pthread_getschedparam(pthread_self(), &pol, &sp) == 0 ? pol : -1;
+}
+
 static int
 sched_of_fn(void *arg)
 {
-	*(int *)arg = sched_getscheduler(0);
+	*(int *)arg = thread_policy();
 	return 0;
 }
 #endif

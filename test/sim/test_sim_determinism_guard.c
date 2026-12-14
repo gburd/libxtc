@@ -201,6 +201,20 @@ topo_fail(const char *what)
 	return -1;
 }
 
+#if defined(__linux__)
+/* The calling thread's policy.  Not sched_getscheduler(0): musl answers
+ * that with -1 (POSIX makes the call per process), where
+ * pthread_getschedparam reads the thread's own. */
+static int
+thread_policy(void)
+{
+	struct sched_param sp;
+	int pol = -1;
+
+	return pthread_getschedparam(pthread_self(), &pol, &sp) == 0 ? pol : -1;
+}
+#endif
+
 /*
  * The simulator's host (xtc_thread(3), xtc_sim(3)): 8 CPUs; 0-3 two
  * SMT P-cores (class 0, capacity 1024, an L2 each), 4-7 four E-cores
@@ -251,14 +265,14 @@ check_sim_topology(void)
 		return topo_fail("xtc_cpu_quota is not the simulator's host "
 		    "(no quota)");
 #if defined(__linux__)
-	i = sched_getscheduler(0);
+	i = thread_policy();
 #endif
 	if (xtc_thread_set_sched(XTC_SCHED_IDLE) != XTC_OK ||
 	    xtc_thread_set_sched(9) != XTC_E_INVAL)
 		return topo_fail("xtc_thread_set_sched does not validate "
 		    "under the simulator");
 #if defined(__linux__)
-	if (sched_getscheduler(0) != i)
+	if (thread_policy() != i)
 		return topo_fail("xtc_thread_set_sched changed the thread's "
 		    "policy under the simulator");
 #endif

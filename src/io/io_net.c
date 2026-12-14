@@ -2296,10 +2296,15 @@ __net_sendfile_copy(int sock, int file_fd, int64_t off, size_t len,
  */
 #if defined(__linux__) && defined(MSG_ZEROCOPY) && defined(SO_ZEROCOPY) && \
     (defined(XTC_IO_BACKEND_EPOLL) || defined(XTC_IO_BACKEND_POLL) || \
-     defined(XTC_IO_BACKEND_URING))
-#  include <linux/errqueue.h>
-#  define __NET_HAVE_MSG_ZC 1
-#else
+     defined(XTC_IO_BACKEND_URING)) && defined(__has_include)
+/* The notification struct is in the kernel's UAPI headers, which a musl
+ * toolchain may not ship: without them the send copies. */
+#  if __has_include(<linux/errqueue.h>)
+#    include <linux/errqueue.h>
+#    define __NET_HAVE_MSG_ZC 1
+#  endif
+#endif
+#if !defined(__NET_HAVE_MSG_ZC)
 #  define __NET_HAVE_MSG_ZC 0
 #endif
 
