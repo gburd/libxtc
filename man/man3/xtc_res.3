@@ -323,6 +323,30 @@ The list above is what the library charges on its own; an
 application charges anything else explicitly with
 .Fn xtc_res_acquire ,
 as in the example below.
+.Ss One accountant per loop for a hot counter
+An acquire or a release is an atomic update of the accountant's own cache
+line, so threads that charge one
+.Vt xtc_res_t
+take turns owning that line, and a shared accountant gets slower as
+threads are added.
+On a two-socket host, in two runs, one thread ran 10 to 12 million
+acquire and release pairs a second; 16 threads on one shared
+.Vt xtc_res_t
+ran 6 to 8 million in all, fewer than the one thread, and 16 threads
+with one
+.Vt xtc_res_t
+each ran 180 to 590 million.
+Charge per-request work to the loop's own accountant
+.Pq Fn xtc_loop_res ,
+or to one
+.Vt xtc_res_t
+per loop, and add up
+.Fn xtc_res_used
+over them to read the total.
+A shared accountant suits rare charges: a connection, or a cache that
+grows a chunk at a time, as
+.Xr xtc_slab 3
+does.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 xtc_res_t res;
