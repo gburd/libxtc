@@ -134,7 +134,7 @@ echo "  [deprecated] OK: XTC_DEPRECATED warns with its message (C${cxx:+, C++}),
 # name) the only old names left are the ones the text file lists.
 if command -v python3 >/dev/null 2>&1; then
 	if [ -z "${XTC_MIGRATE_SKIP_STALE:-}" ] &&
-	    ! python3 "$SRC/scripts/gen_migrate.py" --check >&2; then
+	    ! python3 -B "$SRC/scripts/gen_migrate.py" --check >&2; then
 		echo "  [deprecated] FAIL: scripts/migrate-3.0.{sed,txt} are stale" >&2
 		exit 1
 	fi
