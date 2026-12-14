@@ -293,7 +293,7 @@ test_aiov_bounds(const MunitParameter p[], void *d)
 
 	munit_assert_int(g_badv.wrote, ==, XTC_E_SYS(EINVAL)); /* iovcnt 0 */
 	munit_assert_int(g_badv.rd, ==, XTC_E_SYS(EINVAL));    /* NULL iov */
-	munit_assert_int(g_badv.match, ==, XTC_E_SYS(EINVAL)); /* NULL out_n */
+	munit_assert_int(g_badv.match, ==, XTC_E_INVAL);       /* NULL out_n */
 	return MUNIT_OK;
 }
 #endif /* !_WIN32 -- vectored AIO */
@@ -366,7 +366,7 @@ test_aio_short_read(const MunitParameter p[], void *d)
 	munit_assert_size(g_eof_n[1], ==, 10);
 	munit_assert_int(g_eof_rc[2], ==, XTC_E_SYS(EBADF));
 	munit_assert_size(g_eof_n[2], ==, 99);
-	munit_assert_int(g_eof.fsynced, ==, XTC_E_SYS(EINVAL));
+	munit_assert_int(g_eof.fsynced, ==, XTC_E_INVAL);   /* NULL out_n */
 	return MUNIT_OK;
 }
 
@@ -935,7 +935,7 @@ run_ns(int force_offload)
 	fd = -7;
 	munit_assert_int(xtc_aio_open_fd(NULL, 0, &fd), ==, XTC_E_SYS(EINVAL));
 	munit_assert_int(xtc_aio_open_fd(c.dir, 0, NULL), ==,
-	    XTC_E_SYS(EINVAL));
+	    XTC_E_INVAL);
 	munit_assert_int(xtc_aio_open_fd(c.dir, 0, &fd), ==,
 	    XTC_E_SYS(ENOENT));
 	munit_assert_int(fd, ==, -7);   /* written only on XTC_OK */

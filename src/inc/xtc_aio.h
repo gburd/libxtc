@@ -55,8 +55,8 @@ extern "C" {
  * with the bytes moved in *out_n, which may be less than len, as with
  * pread(2) and pwrite(2): a read at end of file is short, and 0 is end
  * of file.  One call moves at most XTC_AIO_MAX_LEN bytes; a larger len
- * is a short transfer, never a truncated length.  XTC_E_SYS(EINVAL) for
- * a NULL out_n and XTC_E_SYS(EBADF) for a negative fd, before anything
+ * is a short transfer, never a truncated length.  XTC_E_INVAL for a
+ * NULL out_n (rule E2) and XTC_E_SYS(EBADF) for a negative fd, before anything
  * runs; otherwise the operation's own XTC_E_SYS(errno).  *out_n is
  * written only on XTC_OK.  2.9: they replace xtc_aio_pread and
  * xtc_aio_pwrite, which return the count in the int and take a
@@ -92,8 +92,9 @@ XTC_API int xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
  * (IORING_OP_READV/WRITEV); elsewhere it transparently offloads to the
  * blocking pool (preadv/pwritev on a worker thread) -- identical
  * observable behavior, as with the scalar API.  iovcnt must be in
- * [1, IOV_MAX]; out of range, a NULL iov, or a NULL out_n returns
- * XTC_E_SYS(EINVAL), so a caller cannot force an unbounded submission.  Direct-I/O builds validate each
+ * [1, IOV_MAX]; out of range or a NULL iov returns XTC_E_SYS(EINVAL),
+ * as preadv/pwritev always did, so a caller cannot force an unbounded
+ * submission; a NULL out_n is XTC_E_INVAL.  Direct-I/O builds validate each
  * iovec base and the total length against the device alignment.
  *
  * POSIX only: Windows lacks preadv/pwritev and struct iovec; a
@@ -332,8 +333,9 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *   xtc_aio_open_fd  opens path with XTC_FS_* flags (as xtc_fs_open,
  *                    close-on-exec included) and stores the fd in
  *                    *out_fd; XTC_OK.  XTC_FS_NOFOLLOW on a symlink is
- *                    XTC_E_SYS(ELOOP) on every platform; a NULL path or
- *                    out_fd is XTC_E_SYS(EINVAL).  2.9: it replaces
+ *                    XTC_E_SYS(ELOOP) on every platform; a NULL path is
+ *                    XTC_E_SYS(EINVAL), as xtc_aio_open, and a NULL
+ *                    out_fd XTC_E_INVAL.  2.9: it replaces
  *                    xtc_aio_open, which returns the fd in the int.
  *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
  *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.

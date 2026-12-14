@@ -553,7 +553,7 @@ int
 xtc_aio_read(int fd, void *buf, size_t len, int64_t off, size_t *out_n)
 {
 	if (out_n == NULL)
-		return XTC_E_SYS(EINVAL);
+		return XTC_E_INVAL;
 	return aio_count(aio_do(XTC_AIO_PREAD, fd, buf, aio_len(len), off),
 	    out_n);
 }
@@ -564,7 +564,7 @@ xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
     size_t *out_n)
 {
 	if (out_n == NULL)
-		return XTC_E_SYS(EINVAL);
+		return XTC_E_INVAL;
 	return aio_count(aio_do(XTC_AIO_PWRITE, fd, (void *)(uintptr_t)buf,
 	    aio_len(len), off), out_n);
 }
@@ -778,7 +778,7 @@ xtc_aio_readv(int fd, const struct iovec *iov, int iovcnt, int64_t off,
     size_t *out_n)
 {
 	if (out_n == NULL)
-		return XTC_E_SYS(EINVAL);
+		return XTC_E_INVAL;
 	return aio_count(aio_do_v(XTC_AIO_PREADV, fd, iov, iovcnt, off),
 	    out_n);
 }
@@ -789,7 +789,7 @@ xtc_aio_writev(int fd, const struct iovec *iov, int iovcnt, int64_t off,
     size_t *out_n)
 {
 	if (out_n == NULL)
-		return XTC_E_SYS(EINVAL);
+		return XTC_E_INVAL;
 	return aio_count(aio_do_v(XTC_AIO_PWRITEV, fd, iov, iovcnt, off),
 	    out_n);
 }
@@ -908,8 +908,10 @@ xtc_aio_open_fd(const char *path, uint32_t flags, int *out_fd)
 	struct __xtc_fs_ns ns;
 	int rc, killed;
 
-	if (path == NULL || out_fd == NULL)
-		return XTC_E_SYS(EINVAL);
+	if (out_fd == NULL)
+		return XTC_E_INVAL;
+	if (path == NULL)
+		return XTC_E_SYS(EINVAL);   /* as xtc_aio_open always did */
 	memset(&ns, 0, sizeof ns);
 	ns.op = __XTC_FS_NS_OPEN;
 	ns.path = path;
