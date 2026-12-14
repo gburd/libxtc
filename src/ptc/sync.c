@@ -651,6 +651,7 @@ __xtc_waitq_wait(struct __xtc_waitq *q, pthread_mutex_t *lk,
 		(void)__xtc_mtx_unlock(lk);
 		return XTC_E_STATE;
 	}
+	__XTC_CTX_BLOCKS("xtc_chan");
 	return waitq_thread(q, lk, timeout_ns, try, arg);
 }
 
@@ -928,6 +929,7 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 		return rc;
 	}
 
+	__XTC_CTX_BLOCKS("xtc_notify_wait");
 	/* A timed wait's deadline is taken before any spin, so the spin is
 	 * part of the timeout, not added to it. */
 	if (timeout_ns > 0)
@@ -1175,6 +1177,7 @@ xtc_sem_acquire(xtc_sem_t *s, unsigned n, int64_t timeout_ns)
 	}
 
 	/* Off-loop: block the OS thread on the condvar, as before. */
+	__XTC_CTX_BLOCKS("xtc_sem_acquire");
 	if (timeout_ns < 0) {
 		while (s->count < n)
 			(void)pthread_cond_wait(&s->cv, &s->lock);
@@ -1621,6 +1624,7 @@ xtc_amutex_lock(xtc_amutex_t *m, int64_t timeout_ns)
 	cur = __xtc_current_task();
 	if (cur == NULL) {
 		/* Not on a loop: block the thread on the condvar. */
+		__XTC_CTX_BLOCKS("xtc_amutex_lock");
 		rc = __amutex_lock_thread(m, timeout_ns);
 		(void)__xtc_mtx_unlock(&m->lock);
 		return rc;
@@ -1976,6 +1980,8 @@ __arwlock_lock(xtc_arwlock_t *r, int mode, int64_t timeout_ns)
 	if (cur == NULL) {
 		/* Off-loop: spin, then condvar wait, yielding to any queued
 		 * fiber waiter. */
+		__XTC_CTX_BLOCKS(mode == ARW_SHARED ? "xtc_arwlock_rdlock" :
+		    "xtc_arwlock_wrlock");
 		rc = __arw_lock_thread(r, mode, timeout_ns);
 		(void)__xtc_mtx_unlock(&r->lock);
 		return rc;
@@ -2424,6 +2430,7 @@ xtc_gate_drain(xtc_gate_t *g, int64_t timeout_ns)
 		return rc;
 	}
 
+	__XTC_CTX_BLOCKS("xtc_gate_drain");
 	if (timeout_ns < 0) {
 		while (g->count > 0)
 			(void)pthread_cond_wait(&g->cv, &g->lock);

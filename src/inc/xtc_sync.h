@@ -133,7 +133,9 @@ XTC_API void xtc_sem_destroy(xtc_sem_t *s);
 XTC_API int  xtc_sem_post(xtc_sem_t *s, unsigned n);
 
 /* Take `n` units, blocking up to timeout_ns.  A parked fiber stays
- * queued until it takes its units, times out or is killed.
+ * queued until it takes its units, times out or is killed.  timeout_ns:
+ * XTC_FOREVER waits until it takes them, XTC_NOWAIT tries once, a
+ * positive value bounds the wait (XTC_E_AGAIN when it runs out).
  *
  * @context FIBER
  */
@@ -248,7 +250,12 @@ XTC_API xtc_amutex_t *xtc_amutex_static(unsigned slot);
 
 /* @context ANY */
 XTC_API void xtc_amutex_destroy(xtc_amutex_t *m);
-/* @context FIBER */
+/* Take the mutex.  timeout_ns: XTC_FOREVER waits until granted,
+ * XTC_NOWAIT tries once, a positive value bounds the wait (XTC_E_AGAIN
+ * when it runs out).
+ *
+ * @context FIBER
+ */
 XTC_API int  xtc_amutex_lock(xtc_amutex_t *m, int64_t timeout_ns);
 /* @context ANY */
 XTC_API int  xtc_amutex_try_lock(xtc_amutex_t *m);
@@ -299,7 +306,9 @@ typedef struct xtc_rwlock xtc_thrd_rwlock_t;
  * needs to run.  On a loop use xtc_arwlock, the parking reader/writer
  * lock above; this one is for plain threads.  The _thrd_ in the name
  * says so (2.2); the old xtc_rwlock_* names are deprecated, and 3.0
- * gives the xtc_rwlock name to the fiber lock.
+ * gives the xtc_rwlock name to the fiber lock.  timeout_ns: XTC_FOREVER
+ * waits until granted, XTC_NOWAIT tries once, a positive value bounds
+ * the wait (XTC_E_AGAIN when it runs out).
  *
  * PUBLIC: int  xtc_thrd_rwlock_create __P((xtc_thrd_rwlock_t **));
  * PUBLIC: void xtc_thrd_rwlock_destroy __P((xtc_thrd_rwlock_t *));
@@ -375,6 +384,10 @@ typedef struct xtc_gate xtc_gate_t;
  *    ...
  *    xtc_gate_shutdown(g);
  *    xtc_gate_drain(g, timeout_ns);    // wait for in-flight ops to finish
+ *
+ * xtc_gate_drain's timeout_ns: XTC_FOREVER waits until the count is
+ * zero, XTC_NOWAIT tries once, a positive value bounds the wait
+ * (XTC_E_AGAIN when it runs out).
  *
  * PUBLIC: int  xtc_gate_create __P((xtc_gate_t **));
  * PUBLIC: void xtc_gate_destroy __P((xtc_gate_t *));

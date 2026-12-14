@@ -289,7 +289,10 @@ XTC_API int xtc_fs_sync_dir(const char *path);
 typedef struct xtc_fs_watch xtc_fs_watch_t;
 /* @context THREAD */
 XTC_API int xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out);
-/* @context FIBER */
+/* XTC_E_AGAIN when the wait runs out (see above).
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns);
 /* @context THREAD */
 XTC_API void xtc_fs_watch_close(xtc_fs_watch_t *w);

@@ -169,6 +169,21 @@ AS_IF([test "x$xtc_enable_diagnostic" = xyes],
   [AC_DEFINE([XTC_DIAGNOSTIC], 1,
     [Define to enable runtime diagnostic assertions.])])
 
+# Strict calling context: log one line for each call made where its
+# @context tag does not allow it (docs/upgrading-3.0.md).  On in a
+# diagnostic build whatever this says (src/inc/xtc_int.h).
+AC_ARG_ENABLE([strict-context],
+  [AS_HELP_STRING([--enable-strict-context],
+    [Log each call made outside its @context tag, once per call site, through the default logger (default: no; on with --enable-diagnostic).])],
+  [xtc_enable_strict_context=$enableval], [xtc_enable_strict_context=no])
+AC_MSG_CHECKING([whether to report off-context calls])
+AS_IF([test "x$xtc_enable_diagnostic" = xyes],
+  [xtc_enable_strict_context=yes])
+AC_MSG_RESULT([$xtc_enable_strict_context])
+AS_IF([test "x$xtc_enable_strict_context" = xyes],
+  [AC_DEFINE([XTC_STRICT_CONTEXT], 1,
+    [Define to log calls made outside their @context tag.])])
+
 # pthread
 AC_SEARCH_LIBS([pthread_create], [pthread], [],
   [AC_MSG_ERROR([xtc requires pthreads])])

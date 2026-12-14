@@ -25,6 +25,14 @@
 #include <unistd.h>
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 #include "xtc_net.h"
 #include "xtc_async.h"
@@ -476,6 +484,40 @@ test_frame_coroutine(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- timeout: a frame that never comes ---- */
+static void
+to_receiver(void *arg)
+{
+	struct fr_state *s = arg;
+	void *m = NULL;
+	size_t n = 0;
+
+	s->ok = xtc_net_recv_frame(s->sv1, &m, &n, 0, 20LL * 1000000) ==
+	    V3_RUNOUT; /* 3.0: xtc_net_recv_frame */
+}
+
+static MunitResult
+test_frame_timeout(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct fr_state s;
+	int sv[2];
+	(void)p; (void)d;
+
+	memset(&s, 0, sizeof s);
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+	(void)xtc_net_setnonblock(sv[1]);
+	s.sv0 = sv[0]; s.sv1 = sv[1];
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, to_receiver, &s, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	xtc_net_close(sv[0]); xtc_net_close(sv[1]);
+	munit_assert_int(s.ok, ==, 1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/roundtrip", test_frame_roundtrip, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cap",       test_frame_cap,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -484,6 +526,7 @@ static MunitTest tests[] = {
 	{ "/one_segment", test_frame_one_segment, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/with_mail", test_frame_with_mail, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/coroutine", test_frame_coroutine, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/timeout", test_frame_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

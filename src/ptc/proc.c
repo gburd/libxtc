@@ -2665,7 +2665,10 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 
 	if (XTC_UNLIKELY(loop == NULL || fn == NULL)) return XTC_E_INVAL;
 	/* link/monitor require a calling process to be the other end. */
-	if (rel != 0 && self == NULL) return XTC_E_INVAL;
+	if (rel != 0 && self == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		    rel == 1 ? "xtc_proc_spawn_link" : "xtc_proc_spawn_monitor",
+		    "PROC");
 	/* Read the caller's opts only up to its .size: unset fields default. */
 	memset(&o, 0, sizeof o);
 	if (opts != NULL &&
@@ -2944,7 +2947,8 @@ xtc_thread_register(const char *name, xtc_pid_t *out_pid)
 	xtc_pid_t pid;
 
 	if (__current_proc != NULL)
-		return XTC_E_STATE; /* a proc has its own pid */
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_thread_register",
+		    "THREAD");
 	if (!xtc_pid_is_none(__foreign_self)) {
 		if (out_pid != NULL)
 			*out_pid = __foreign_self;
@@ -3045,7 +3049,8 @@ int
 xtc_proc_set_userdata(void *ud)
 {
 	if (__current_proc == NULL)
-		return XTC_E_INVAL;   /* not on a proc */
+		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		    "xtc_proc_set_userdata", "PROC");
 	__current_proc->userdata = ud;
 	return XTC_OK;
 }
@@ -3062,7 +3067,8 @@ xtc_proc_set_label(const char *label)
 {
 	struct xtc_proc *p = __current_proc;
 	if (p == NULL)
-		return XTC_E_INVAL; /* not on a proc */
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_set_label",
+		    "PROC");
 	__str_publish(p->label, sizeof p->label, label);
 	__xtc_tail_emit_str(XTC_TAIL_SCHED, XTC_TAIL_LABEL, p->pid, 0,
 	    p->label);
@@ -3087,7 +3093,8 @@ xtc_proc_set_class(xtc_exec_class_t cls)
 	ptrdiff_t idx;
 
 	if (p == NULL || p->task == NULL)
-		return XTC_E_INVAL;   /* not on a proc */
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_set_class",
+		    "PROC");
 	loop = p->task->loop;
 	if (cls == NULL) {
 		p->task->sched_class = -1;
@@ -3424,7 +3431,7 @@ xtc_proc_sleep(int64_t ns)
 	 * stale proc destroys another fiber's timer (see __proc_reanchor). */
 	self = __proc_reanchor(self);
 	if (self == NULL)
-		return XTC_E_INVAL;        /* not on a proc */
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_sleep", "PROC");
 	if (ns <= 0)
 		return XTC_OK;
 	(void)__os_clock_mono(&deadline);
@@ -3817,7 +3824,8 @@ xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
 		 * receiver cannot run while this thread waits, so no room can
 		 * come and no virtual time can pass. */
 		if (__xtc_sim_offloop_wait())
-			return XTC_E_STATE;
+			return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_send_wait",
+			    "FIBER");
 		if (deadline >= 0) {
 			(void)__os_clock_mono(&now);
 			if (now >= deadline)
@@ -3855,7 +3863,8 @@ xtc_send_notify(xtc_pid_t to, uint64_t *out_ref)
 	int rc;
 
 	if (self == NULL)
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_send_notify",
+		    "PROC");
 	if (out_ref == NULL || xtc_pid_is_none(to))
 		return XTC_E_INVAL;
 	if ((p = __resolve(to, NULL)) == NULL)
@@ -4541,7 +4550,8 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 	 * self == proc 1:9, blocked on 1:9's mbox_lock.
 	 */
 	self = __proc_reanchor(self);
-	if (self == NULL) return XTC_E_INVAL;
+	if (self == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_recv", "PROC");
 	if (out == NULL || out_size == NULL) return XTC_E_INVAL;
 
 	/* Defensive zero: the contract is that callers may pass
@@ -4917,7 +4927,7 @@ xtc_recv_mark(uint64_t *out_mark)
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
 
 	if (self == NULL)
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv_mark", "PROC");
 	if (out_mark == NULL)
 		return XTC_E_INVAL;
 	self->rmark = __mbox_to_saveq(self);
@@ -4935,7 +4945,8 @@ xtc_recv_match_since(uint64_t mark, xtc_match_fn fn, void *u, void **out,
 	struct __recv_opt o = { .rmark = mark };
 
 	if (__proc_reanchor(__current_proc) == NULL)
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv_match_since",
+		    "PROC");
 	if (fn == NULL)
 		return XTC_E_INVAL;
 	return __do_recv(fn, u, &o, out, out_size, timeout_ns);
@@ -4987,7 +4998,8 @@ xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
 		.testing = &x.env };
 
 	if (__proc_reanchor(__current_proc) == NULL)
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv_match_ex",
+		    "PROC");
 	if (out_info != NULL && !__XTC_SIZED_OUT_OK(out_info))
 		return XTC_E_INVAL;
 	/*
@@ -5132,7 +5144,8 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 
 	interest &= ~XTC_WAIT_FD_ONLY;
 	if (out_revents == NULL || fd < 0 || interest == 0) return XTC_E_INVAL;
-	if (self == NULL) return XTC_E_INVAL;
+	if (self == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_wait_fd", "PROC");
 
 	/*
 	 * Re-anchor onto the fiber that is ACTUALLY RUNNING.
@@ -5754,7 +5767,7 @@ xtc_exit_self(int reason)
 	 * __proc_reanchor). */
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
 	if (self == NULL || !self->exit_jb_set || self->not_proc > 0)
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_exit_self", "PROC");
 	__recov_run_pre(self);
 	self->exit_req = reason;
 	EXIT_LONGJMP(self);
@@ -6334,7 +6347,10 @@ int
 xtc_proc_at_exit(void (*fn)(void *), void *arg)
 {
 	struct xtc_proc *p = __current_proc;
-	if (p == NULL || fn == NULL)
+	if (p == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_at_exit",
+		    "PROC");
+	if (fn == NULL)
 		return XTC_E_INVAL;
 	if (p->n_at_exit >= XTC_PROC_MAX_ATEXIT)
 		return XTC_E_RESOURCE;
@@ -6475,7 +6491,8 @@ static int
 __recov_push(struct xtc_proc *p, struct xtc_recov_rec r)
 {
 	if (p == NULL)
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		    "xtc_proc_recovery_track", "PROC");
 	if (p->n_recov >= XTC_PROC_MAX_RECOVERY)
 		return XTC_E_RESOURCE;
 	p->recov[p->n_recov++] = r;
@@ -6689,7 +6706,8 @@ xtc_proc_recovery_untrack_fd(int fd)
 	struct xtc_proc *p = __current_proc;
 	int i;
 	if (p == NULL)
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		    "xtc_proc_recovery_untrack_fd", "PROC");
 	for (i = p->n_recov - 1; i >= 0; i--) {
 		if (p->recov[i].kind == XTC_RECOV_FD && p->recov[i].fd == fd) {
 			int j;
@@ -6758,7 +6776,8 @@ xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
 	int i, j;
 
 	if (p == NULL)
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		    "xtc_proc_recovery_untrack", "PROC");
 	if (fn == NULL)
 		return XTC_E_INVAL;
 	for (i = p->n_recov - 1; i >= 0; i--)
@@ -7369,7 +7388,8 @@ xtc_link(xtc_pid_t other)
 	struct xtc_proc *self = __current_proc;
 	struct xtc_proc *peer;
 	struct link_entry *le;
-	if (self == NULL) return XTC_E_INVAL;
+	if (self == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_link", "PROC");
 	peer = __resolve(other, NULL);
 	if (peer == NULL ||
 	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
@@ -7404,7 +7424,8 @@ int
 xtc_unlink(xtc_pid_t other)
 {
 	struct xtc_proc *self = __current_proc;
-	if (self == NULL) return XTC_E_INVAL;
+	if (self == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_unlink", "PROC");
 	/* A link is two entries, ours and the peer's; with only ours gone
 	 * the peer's exit still reached this proc. */
 	__peer_drop_link(self->pid, other);
@@ -7423,7 +7444,8 @@ xtc_proc_trap_exit(int on)
 {
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
 	if (self == NULL)
-		return XTC_E_INVAL;
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_trap_exit",
+		    "PROC");
 	return xtc_atomic_exchange_i32(&self->trap_exit, on ? 1 : 0,
 	    xtc_mo_relaxed);
 }
@@ -7435,7 +7457,8 @@ xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 	struct xtc_proc *self = __current_proc;
 	struct xtc_proc *peer;
 	struct mon_entry *me;
-	if (self == NULL) return XTC_E_INVAL;
+	if (self == NULL)
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_monitor", "PROC");
 	peer = __resolve(target, NULL);
 	if (peer == NULL ||
 	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
@@ -7630,7 +7653,7 @@ xtc_demonitor(uint64_t ref, int flags)
 	int fired = 1;
 
 	if (self == NULL)
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_demonitor", "PROC");
 	if (ref == 0 || (flags & ~XTC_DEMONITOR_FLUSH) != 0)
 		return XTC_E_INVAL;
 	for (pp = &self->monitors; *pp != NULL; pp = &(*pp)->next)

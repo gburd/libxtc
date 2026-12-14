@@ -740,7 +740,8 @@ xtc_reg_whereis_wait(xtc_reg_t *r, const char *name, xtc_pid_t not_pid,
 	/* A delivery fn on the simulator's thread: no registration can
 	 * happen while it waits. */
 	if (__xtc_sim_offloop_wait())
-		return XTC_E_STATE;
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_reg_whereis_wait",
+		    "FIBER");
 
 	/* Waiter state on the heap, linked under the lock it is checked
 	 * under, so an insert between the miss above and the park below

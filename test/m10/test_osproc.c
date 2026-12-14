@@ -8,6 +8,14 @@
  */
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
@@ -367,7 +375,7 @@ test_wait_off_fiber(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
 	t0 = xtc_clock_mono();
 	munit_assert_int(xtc_osproc_wait(h, &status, 50LL * 1000 * 1000), ==,
-	    XTC_E_AGAIN);
+	    V3_RUNOUT); /* 3.0: xtc_osproc_wait */
 	munit_assert_int64(xtc_clock_mono() - t0, >=, 40LL * 1000 * 1000);
 	/* A 300 ms wait on the still-running child must sleep, not spin;
 	 * then stop it and reap it. */

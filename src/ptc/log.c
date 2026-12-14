@@ -36,6 +36,8 @@
 #include "xtc_int.h"
 #include "xtc_log.h"
 #include "preempt_int.h" /* __xtc_unsafe_enter/leave */
+#include "coro_int.h"    /* __xtc_current_task: strict-context reports */
+#include "loop_int.h"    /* __xtc_current_loop_get: the same */
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -660,3 +662,113 @@ xtc_log_drop_count(const xtc_log_t *log)
 	return xtc_atomic_load_i32(&((xtc_log_t *)log)->dropped,
 	    xtc_mo_relaxed);
 }
+
+#if defined(XTC_STRICT_CONTEXT)
+/*
+ * XTC_STRICT_CONTEXT reports (xtc_int.h).  Each (function, call site)
+ * pair is reported once: the first report records the pair in a fixed
+ * table, and later ones find it there.  The table is bounded so a
+ * program with many sites cannot grow the library's memory; past it, one
+ * last line says reporting stopped.  The lock is a leaf: a hook may run
+ * under a primitive's own lock, and nothing is taken inside this one.
+ */
+#define CTX_SITES 512
+
+struct ctx_site {
+	const char *fn;
+	void *site;
+};
+
+static pthread_mutex_t __ctx_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct ctx_site __ctx_seen[CTX_SITES];
+static int __ctx_n;
+static int __ctx_full;
+
+/* 1 when (fn, site) is new and should be reported, 0 when it was seen
+ * or the table is full.  *out_last is 1 for the one call that finds the
+ * table full first. */
+static int
+__ctx_first(const char *fn, void *site, int *out_last)
+{
+	int i, fresh = 1;
+
+	*out_last = 0;
+	(void)__xtc_mtx_lock(&__ctx_lock);
+	for (i = 0; i < __ctx_n; i++) {
+		if (__ctx_seen[i].fn == fn && __ctx_seen[i].site == site) {
+			fresh = 0;
+			break;
+		}
+	}
+	if (fresh && __ctx_n == CTX_SITES) {
+		*out_last = !__ctx_full;
+		__ctx_full = 1;
+		fresh = 0;
+	} else if (fresh) {
+		__ctx_seen[__ctx_n].fn = fn;
+		__ctx_seen[__ctx_n].site = site;
+		__ctx_n++;
+	}
+	(void)__xtc_mtx_unlock(&__ctx_lock);
+	return fresh;
+}
+
+/* 1 when a report for (fn, site) should be written now: a logger is
+ * installed and the pair is new.  Writes the stop notice, once, when
+ * the table fills. */
+static int
+__ctx_should_log(const char *fn, void *site)
+{
+	int last;
+
+	if (xtc_log_default() == NULL)
+		return 0;
+	if (__ctx_first(fn, site, &last))
+		return 1;
+	if (last)
+		xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} call sites "
+		    "reported; further ones are not", CTX_SITES);
+	return 0;
+}
+
+/*
+ * A call refused for its calling context: report it, then return rc
+ * unchanged.  3.0 returns XTC_E_STATE for every such refusal, so a
+ * refusal that is XTC_E_INVAL in 2.x says so.
+ */
+int
+__xtc_ctx_report(const char *fn, const char *tag, int rc, void *site)
+{
+	if (!__ctx_should_log(fn, site))
+		return rc;
+	if (rc == XTC_E_INVAL)
+		xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} refused a call "
+		    "outside @context {} (from {:p}): XTC_E_INVAL, which 3.0 "
+		    "makes XTC_E_STATE", fn, tag, site);
+	else
+		xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} refused a call "
+		    "outside @context {} (from {:p}): {}", fn, tag, site,
+		    rc == XTC_E_STATE ? "XTC_E_STATE" : xtc_strerror(rc));
+	return rc;
+}
+
+/*
+ * A FIBER call about to block its OS thread.  Reported only on a thread
+ * that is running a loop outside any fiber (a step task, a callback):
+ * the wait stalls every other task and fiber on that loop.  A plain
+ * thread blocking is the FIBER tag's documented fallback.
+ */
+void
+__xtc_ctx_blocks(const char *fn, void *site)
+{
+	xtc_loop_t *loop = __xtc_current_loop_get();
+
+	if (loop == NULL || __xtc_current_task() != NULL ||
+	    !xtc_atomic_load_i32(&loop->running, xtc_mo_relaxed))
+		return;
+	if (!__ctx_should_log(fn, site))
+		return;
+	xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} (@context FIBER) "
+	    "blocked a loop thread outside a fiber (from {:p})", fn, site);
+}
+#endif /* XTC_STRICT_CONTEXT */

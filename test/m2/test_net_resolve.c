@@ -37,6 +37,14 @@
 #include <string.h>
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 #include "xtc_net.h"
 #include "xtc_loop.h"
@@ -134,7 +142,7 @@ test_dial_deadline_covers_lookup(const MunitParameter p[], void *d)
 
 	munit_assert_int(s.done, ==, 1);
 	/* The caller's deadline, not the resolver's verdict. */
-	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	munit_assert_int(s.rc, ==, V3_RUNOUT); /* 3.0: xtc_net_dial_deadline */
 	munit_assert_int(s.fd, ==, -1);
 	munit_assert_int64(s.elapsed_ms, >=, EARLY_MS);
 	munit_assert_int64(s.elapsed_ms, <=, LATE_MS);
@@ -281,7 +289,7 @@ test_deadline_already_passed(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_inject_wakeup(POINT), ==, XTC_OK);
 	munit_assert_int(xtc_inject_detach(POINT), ==, XTC_OK);
 
-	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	munit_assert_int(s.rc, ==, V3_RUNOUT); /* 3.0: xtc_dns_resolve_deadline */
 	/* "At once": well under the 5 s a real resolver would take, and
 	 * nowhere near forever. */
 	munit_assert_int64((t1 - t0) / 1000000, <, 1000);

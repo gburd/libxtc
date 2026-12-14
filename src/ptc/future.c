@@ -436,6 +436,7 @@ future_get(xtc_future_t *fut, intptr_t *out, int64_t timeout_ns)
 	}
 
 	/* Plain OS thread waiter: condvar. */
+	__XTC_CTX_BLOCKS("xtc_future_wait");
 	if (timeout_ns < 0) {
 		while (!c->ready)
 			(void)pthread_cond_wait(&c->cv, &c->lock);
@@ -467,7 +468,8 @@ int
 xtc_future_await(xtc_future_t *fut, intptr_t *out)
 {
 	if (fut != NULL && __xtc_current_task() == NULL)
-		return XTC_E_INVAL;   /* await is fiber-only; use _wait off-loop */
+		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_future_await",
+		    "FIBER");
 	return future_get(fut, out, -1);
 }
 

@@ -57,6 +57,9 @@ endif
 if get_option('diagnostic')
   cdata.set('XTC_DIAGNOSTIC', 1)
 endif
+if get_option('strict_context') or get_option('diagnostic')
+  cdata.set('XTC_STRICT_CONTEXT', 1)
+endif
 
 # -- pthread / platform base libs -------------------------------------------
 thread_dep = dependency('threads')

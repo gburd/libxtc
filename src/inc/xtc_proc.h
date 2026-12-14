@@ -702,6 +702,8 @@ XTC_API int       xtc_recv(void **out, size_t *out_size, int64_t timeout_ns);
  * Selective receive.  match_fn is called for each envelope in
  * arrival order; the first one for which match_fn returns 1 is
  * delivered.  Non-matching envelopes are kept in the save queue.
+ * timeout_ns and the codes as xtc_recv (XTC_E_AGAIN when the wait runs
+ * out with no match, XTC_E_INVAL off a proc).
  *
  * @context PROC
  */
@@ -733,7 +735,12 @@ typedef struct xtc_msg {
 	size_t  size;
 } xtc_msg_t;
 
-/* @context PROC */
+/* XTC_E_AGAIN when the wait runs out first (see above).  Off a proc it
+ * returns XTC_E_AGAIN too: it reports any receive that fails before
+ * n_expected arrive as a run-out.
+ *
+ * @context PROC
+ */
 XTC_API int       xtc_recv_correlate(const void *corr_value, size_t corr_size,
                                       int n_expected,
                                       xtc_msg_t *out_msgs,
@@ -767,7 +774,8 @@ XTC_API int       xtc_recv_correlate(const void *corr_value, size_t corr_size,
  *
  * xtc_recv_mark returns XTC_OK, XTC_E_INVAL for a NULL out_mark, or
  * XTC_E_STATE off a proc.  xtc_recv_match_since returns xtc_recv_match's
- * codes, and XTC_E_STATE off a proc.
+ * codes (XTC_E_AGAIN when the wait runs out), and XTC_E_STATE off a
+ * proc.
  *
  * @context PROC
  */
@@ -857,7 +865,11 @@ typedef struct xtc_msg_info {
 
 typedef int (*xtc_match_ex_fn)(const xtc_msg_info_t *msg, void *user);
 
-/* @context PROC */
+/* XTC_E_AGAIN when the wait runs out, as xtc_recv_match; XTC_E_STATE
+ * off a proc.
+ *
+ * @context PROC
+ */
 XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
     void *user_data, void **out, size_t *out_size, xtc_msg_info_t *out_info,
     int64_t timeout_ns);
@@ -941,7 +953,11 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
 #define XTC_WAIT_FD_ONLY 0x40000u    /* in interest only: ignore mail */
 #define XTC_WAIT_WAKE 0x80000u       /* in out_revents only (2.5) */
 
-/* @context PROC */
+/* XTC_E_AGAIN when the wait runs out, XTC_E_INVAL off a proc (see
+ * above).
+ *
+ * @context PROC
+ */
 XTC_API int       xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
                                     uint32_t *out_revents);
 
@@ -955,7 +971,8 @@ XTC_API int       xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns
 XTC_API int       xtc_proc_sleep(int64_t ns);
 
 /* Explicit exit from inside a process; reason is delivered via
- * EXIT/DOWN signals to linked / monitoring procs.
+ * EXIT/DOWN signals to linked / monitoring procs.  Returns XTC_E_INVAL
+ * off a proc (on one it does not return).
  *
  * @context PROC
  */
@@ -976,7 +993,8 @@ XTC_API int       xtc_exit_self(int reason);
  *
  * xtc_unlink removes both ends of the link (through 2.7 only the
  * caller's, so the peer's exit still reached the caller); an 'E' already
- * queued for the caller stays queued.
+ * queued for the caller stays queued.  Both return XTC_E_INVAL off a
+ * proc.
  *
  * @context PROC
  */
@@ -1035,6 +1053,7 @@ xtc_down_is_noproc(int reason)
  * when the monitored process exits (reason per the DOWN-reason space
  * above).  Registering a monitor on an ALREADY-dead target is not an
  * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC.
+ * XTC_E_INVAL off a proc.
  *
  * @context PROC
  */
@@ -1059,7 +1078,10 @@ XTC_API int       xtc_monitor(xtc_pid_t target, uint64_t *out_ref);
  *   on the reply: xtc_demonitor(ref, XTC_DEMONITOR_FLUSH).
  */
 #define XTC_DEMONITOR_FLUSH 0x1
-/* @context PROC */
+/* XTC_E_STATE off a proc (see above).
+ *
+ * @context PROC
+ */
 XTC_API int xtc_demonitor(uint64_t ref, int flags);
 
 /*
@@ -1103,10 +1125,16 @@ typedef struct xtc_room_info {
 
 #define XTC_ROOM_INFO_INIT { .size = sizeof(xtc_room_info_t) }
 
-/* @context FIBER */
+/* XTC_E_AGAIN when the wait runs out (see above).
+ *
+ * @context FIBER
+ */
 XTC_API int xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
                           int64_t timeout_ns);
-/* @context PROC */
+/* XTC_E_STATE off a proc (see above).
+ *
+ * @context PROC
+ */
 XTC_API int xtc_send_notify(xtc_pid_t to, uint64_t *out_ref);
 /* @context ANY */
 XTC_API int xtc_room_decode(const void *msg, size_t len,

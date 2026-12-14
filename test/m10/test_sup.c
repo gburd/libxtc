@@ -15,6 +15,14 @@
 #include <unistd.h>
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
@@ -722,7 +730,7 @@ test_join_timeout_keeps_sup(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	(void)pthread_join(t, NULL);
 
-	munit_assert_int(g_join_rc1, ==, XTC_E_AGAIN);   /* not freed */
+	munit_assert_int(g_join_rc1, ==, V3_RUNOUT); /* 3.0: xtc_sup_join */
 	munit_assert_int(g_join_alive_after, ==, 1);     /* still running */
 	munit_assert_int(xtc_sup_join(g_join_sup, 1LL * 1000 * 1000 * 1000),
 	    ==, XTC_OK);                                 /* now it is */

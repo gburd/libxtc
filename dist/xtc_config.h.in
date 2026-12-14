@@ -142,6 +142,9 @@
 /* Define to 1 to build the USDT probes from <sys/sdt.h> alone. */
 #undef XTC_PROBES_SDT
 
+/* Define to log calls made outside their @context tag. */
+#undef XTC_STRICT_CONTEXT
+
 /* GnuTLS TLS backend */
 #undef XTC_TLS_BACKEND_GNUTLS
 

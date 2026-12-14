@@ -47,7 +47,7 @@ munit_tests = [
   ['res_meter', 'm7'], ['res_contract', 'm7'],
   # M8
   ['recv_correlate', 'm8'], ['send_owned', 'm8'],
-  ['proc_link_race', 'm8'],
+  ['proc_link_race', 'm8'], ['strict_context', 'm8'],
   # M9
   ['sync', 'm9'], ['par', 'm9'], ['thrd_wait', 'm9'], ['amutex_xloop', 'm9'], ['dio_sched', 'm9'],
   ['iosched', 'm9'], ['blocking', 'm9'], ['alloc_audit', 'm9'],
@@ -89,6 +89,7 @@ io_include_tests = {
   'exec'           : 'm5',
   'proc'           : 'm8',
   'proc_wait_fd'   : 'm8',
+  'v3_outcomes'    : 'm8',
   'pg'             : 'm10',
 }
 

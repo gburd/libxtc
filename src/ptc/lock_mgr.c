@@ -726,6 +726,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 		if (masked != 0 && rc != XTC_E_ABORTED)
 			(void)xtc_mask_leave();
 	} else {
+		__XTC_CTX_BLOCKS("xtc_lock_get");
 		XTC_PROBE_LOCK_WAIT_START((uintptr_t)o, XTC_PROBE_LOCK_LOCKMGR,
 		    (int)mode, (uintptr_t)0);
 		for (;;) {

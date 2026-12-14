@@ -31,6 +31,14 @@
 #include <unistd.h>
 
 #include "munit.h"
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 #include "xtc.h"
 #include "xtc_accel.h"
 #include "xtc_async.h"
@@ -199,7 +207,7 @@ test_wait_fence_timeout(const MunitParameter p[], void *d)
 	xtc_loop_destroy(loop);
 
 	munit_assert_int(xtc_atomic_load_i32(&g_to_rc, xtc_mo_seq_cst), ==,
-	    XTC_E_AGAIN);
+	    V3_RUNOUT); /* 3.0: xtc_accel_wait_fence */
 	(void)close(fd);
 	return MUNIT_OK;
 	}

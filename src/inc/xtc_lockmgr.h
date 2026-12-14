@@ -210,7 +210,8 @@ XTC_API int  xtc_lockmgr_id_set_timeout(xtc_lockmgr_t *mgr, xtc_locker_t l,
 
 /* Single acquire.  timeout_ns: XTC_FOREVER waits until granted,
  * XTC_NOWAIT tries once, a positive value bounds the wait.  Returns
- * XTC_OK / XTC_E_AGAIN / XTC_E_DEADLK / XTC_E_INVAL / XTC_E_NOMEM.
+ * XTC_OK, XTC_E_AGAIN (not granted when the wait runs out), XTC_E_DEADLK,
+ * XTC_E_INVAL, or XTC_E_NOMEM.
  *
  * A locker that already holds a lock on obj and asks for another mode
  * (a CONVERSION) is checked against every OTHER holder, exactly like a

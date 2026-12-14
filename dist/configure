@@ -755,6 +755,7 @@ enable_option_checking
 enable_shared
 enable_sched_policy
 enable_diagnostic
+enable_strict_context
 with_io_backend
 with_liburing
 with_dpdk
@@ -1402,6 +1403,9 @@ Optional Features:
   --enable-sched-policy   Enable optional runtime lane policies (default: no).
   --enable-diagnostic     Enable runtime DIAGNOSTIC assertions (aborts on
                           violations; default: no).
+  --enable-strict-context Log each call made outside its @context tag, once
+                          per call site, through the default logger (default:
+                          no; on with --enable-diagnostic).
   --enable-dtrace[=yes|sdt|auto|no]
                           Build the USDT probes for DTrace, perf, bpftrace and
                           SystemTap (default: no).
@@ -4094,6 +4098,33 @@ if test "x$xtc_enable_diagnostic" = xyes
 then :
 
 printf "%s\n" "#define XTC_DIAGNOSTIC 1" >>confdefs.h
+
+fi
+
+# Strict calling context: log one line for each call made where its
+# @context tag does not allow it (docs/upgrading-3.0.md).  On in a
+# diagnostic build whatever this says (src/inc/xtc_int.h).
+# Check whether --enable-strict-context was given.
+if test ${enable_strict_context+y}
+then :
+  enableval=$enable_strict_context; xtc_enable_strict_context=$enableval
+else case e in #(
+  e) xtc_enable_strict_context=no ;;
+esac
+fi
+
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether to report off-context calls" >&5
+printf %s "checking whether to report off-context calls... " >&6; }
+if test "x$xtc_enable_diagnostic" = xyes
+then :
+  xtc_enable_strict_context=yes
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $xtc_enable_strict_context" >&5
+printf "%s\n" "$xtc_enable_strict_context" >&6; }
+if test "x$xtc_enable_strict_context" = xyes
+then :
+
+printf "%s\n" "#define XTC_STRICT_CONTEXT 1" >>confdefs.h
 
 fi
 
