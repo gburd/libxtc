@@ -128,43 +128,45 @@ succeed only whole, and their reads take a `size_t *` count.
 `xtc_aio_req_t.len` stays `uint32_t`: it is a field of a shipped
 layout, left for 3.0.
 
-## CHANGED (3.0, planned): a timed wait returns `XTC_E_TIMEDOUT`, and a wrong context `XTC_E_STATE`
+## CHANGED (3.0): a timed wait returns `XTC_E_TIMEDOUT`, a wrong context `XTC_E_STATE`
 
-Nothing here changes in 2.x; this is the change 3.0 will make, listed
-now so a program can be ready for it.  [Upgrading to 3.0]({{
-'/reference/upgrading-3.0/' | relative_url }}) has the full tables,
-generated from the headers, and names the test that will assert each
-call's 3.0 code.
+[Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }})
+has the full tables, generated from the headers, with what each call
+returned in 2.x and the test that asserts its 3.0 code.
 
-- In 2.9, 40 of the 54 calls that take a `timeout_ns` or a
-  `deadline_ns` return `XTC_E_AGAIN` when the wait runs out, the code
-  a `try_` call returns for "would block now".  In 3.0 they return
-  `XTC_E_TIMEDOUT`, as the 2.9 channel calls already do.  `XTC_E_AGAIN` keeps meaning "would
-  block now": an `XTC_NOWAIT` attempt that found nothing, or a full
-  mailbox.  Test a run-out wait with `xtc_err_is_timeout(rc)`, which
-  accepts both codes in every release from 2.8 on.
-- `xtc_arena_group_discard` checks each member once for a negative
-  timeout, `XTC_FOREVER` included.  In 3.0 a negative timeout waits, as
-  everywhere else.  Pass `XTC_NOWAIT` for a single check; that means
-  the same in both.  (`xtc_exit_pid_deadline`, the other call with
-  that contract, is removed in 3.0.)
-- In 2.9, 37 calls refuse a wrong calling context with a code other
-  than `XTC_E_STATE`: `XTC_E_INVAL` from `xtc_recv`, `xtc_proc_sleep`,
-  `xtc_link`, `xtc_monitor`, the `xtc_pdict` and recovery-registry
-  calls, `xtc_future_await` off a fiber, and the rest, and
-  `XTC_E_AGAIN` from `xtc_recv_correlate`.  In 3.0 each returns
-  `XTC_E_STATE`, and `XTC_E_INVAL` means a bad argument value only.  A
-  strict-context build (below) finds these calls in a program.
+- The 38 timed calls that 3.0 keeps and that returned `XTC_E_AGAIN` in
+  2.x when their `timeout_ns` or `deadline_ns` ran out (`xtc_recv` and
+  the selective receives, `xtc_proc_wait_fd`, the sync primitives, the
+  svr and fsm calls and joins, `xtc_launch`, the net, TLS and osproc
+  waits, among them) return `XTC_E_TIMEDOUT`, as the channel calls
+  already did.  `XTC_E_AGAIN` means only "would block now": an
+  `XTC_NOWAIT` attempt that found nothing, a `try_` call, or a full
+  mailbox.  A 2.x caller that tests a run-out with
+  `xtc_err_is_timeout(rc)` needs no change; one that compares with
+  `XTC_E_AGAIN` compares with `XTC_E_TIMEDOUT`.
+- `xtc_arena_group_discard` waits on a negative timeout, as every other
+  call does: with `XTC_FOREVER` it waits until each member is gone.  In
+  2.x it checked each member once.  Pass `XTC_NOWAIT` for a single
+  check; that means the same in both.
+- The 37 calls that refused a wrong calling context with another code
+  (`XTC_E_INVAL` from `xtc_recv`, `xtc_proc_sleep`, `xtc_link`,
+  `xtc_monitor`, the `xtc_pdict` and recovery-registry calls,
+  `xtc_future_await` off a fiber and the rest, `XTC_E_AGAIN` from
+  `xtc_recv_correlate`) return `XTC_E_STATE`.  `XTC_E_INVAL` means a bad
+  argument value only, and a call checks its context before its
+  arguments.  A strict-context build (below) finds the off-context
+  calls in a program, on 2.x and 3.x alike.
 
 `test_v3_outcomes` asserts the code of the build it is compiled
-against, so it checks the 2.x codes now and the 3.0 codes on the 3.0
-branch without an edit; the run-out cases that need a network, TLS, or
-a child process are in their own tests (`test_net_dial_deadline`,
-`test_net_resolve`, `test_tls_server`, `test_osproc`, `test_isolated`,
-`test_net_frame`, `test_accel`, `test_sup`), with the same switch.
-`test_wait_census` fails when a call whose code 3.0 changes has no such
-test, and when a call added in 2.9 or later returns `XTC_E_AGAIN` at
-its deadline.
+against, so it checks the 2.x codes on 2.x and the 3.0 codes here; the
+run-out cases that need a network, TLS, or a child process are in their
+own tests (`test_net_dial_deadline`, `test_net_resolve`,
+`test_tls_server`, `test_osproc`, `test_isolated`, `test_net_frame`,
+`test_accel`, `test_sup`), with the same switch.  `test_wait_census`
+fails when a call whose code changed has no such test, and, on 3.x,
+when any timed call returns `XTC_E_AGAIN` at its deadline or checks
+once for a negative timeout, or any call refuses a wrong context with
+anything but `XTC_E_STATE`.
 
 ## ADDED (2.9): `xtc_mem_map` places memory on a NUMA node
 
