@@ -69,8 +69,6 @@ OUTCOMES = {
                     "a poll: no event is not an error, as poll(2)"),
     "xtc_exit_pid_timeout": ("XTC_OK, XTC_KILL_TIMEOUT",
                              "the status says what happened"),
-    "xtc_exit_pid_deadline": ("XTC_OK, XTC_KILL_TIMEOUT",
-                              "deprecated; as xtc_exit_pid_timeout"),
     "xtc_arena_group_discard": ("XTC_OK, *out_all_gone 0",
                                 "the verdict says what happened"),
     "xtc_future_with_timeout": ("the future completes with XTC_E_AGAIN",
@@ -87,9 +85,7 @@ NOT_THEIRS = {
     ("xtc_xproc_parent_send_fd", "off a proc"): "xtc_xproc_recv_from's",
 }
 # Negative timeouts that do not wait, from the header and the source.
-NEGATIVE = {
-    "xtc_exit_pid_deadline": "checks once (as XTC_NOWAIT)",
-}
+NEGATIVE = {}
 
 # XTC_OK too, so a phrase that names where a call succeeds ("XTC_OK on a
 # proc") is not taken for a refusal.

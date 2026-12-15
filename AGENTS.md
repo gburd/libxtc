@@ -656,9 +656,10 @@ link and one atomics layer, are that gate's own numbering, not these.)
       domain `_d` calls (xtc_rcu_domain_*), the batch `_mt` calls
       (xtc_batch_post*), xtc_down_decode_ex (xtc_down_info) and
       xtc_runtime_tuning_check_ex (xtc_runtime_tuning_visit), with
-      deprecated bridges.  The ones that stay until 3.0, where each folds
-      into its base call: xtc_notify_create_opts, xtc_barrier_create_opts,
-      xtc_recv_match_ex, xtc_net_apply_tcp_opts_ex, xtc_lrlock_create_ex,
+      deprecated bridges that 3.0 removed.  The ones that stay until
+      3.0, where each folds into its base call: xtc_notify_create_opts,
+      xtc_barrier_create_opts, xtc_recv_match_ex,
+      xtc_net_apply_tcp_opts_ex, xtc_lrlock_create_ex,
       xtc_alrlock_create_ex (docs/deprecations.md, "Planned for 3.0").
 
 7. LIFECYCLE (one meaning per verb)
@@ -697,9 +698,10 @@ link and one atomics layer, are that gate's own numbering, not these.)
       negative XTC_E_*.  Counts and results go through out-parameters
       written only on XTC_OK; a new name never returns a count, an fd or
       a bool in the int.  OS errors become XTC_E_SYS(errno).  The shipped
-      names that broke this get an out-parameter twin and are deprecated
-      (2.9: xtc_aio_read/_write/_readv/_writev for the p-named data
-      calls, xtc_aio_open_fd for xtc_aio_open, xtc_runtime_tuning_visit);
+      names that broke this got an out-parameter twin in 2.9, and 3.0
+      removed the old ones (xtc_aio_read/_write/_readv/_writev for the
+      p-named data calls, xtc_aio_open_fd for xtc_aio_open,
+      xtc_runtime_tuning_visit);
       xtc_net and xtc_tls already comply.  The diagnostics (xtc_pg_count,
       xtc_pg_wake, xtc_inspect_pars, xtc_tls_session_reused,
       xtc_tls_wants_read/_write) keep their form (3.0 decision 4).

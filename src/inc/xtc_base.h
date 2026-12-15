@@ -501,14 +501,6 @@ XTC_API int xtc_mem_avail(int64_t *out_bytes);
  */
 XTC_API int xtc_cpu_quota(int *out_ncpus);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context THREAD
- */
-XTC_DEPRECATED("use xtc_thrd_sleep_ns")
-XTC_API int xtc_sleep_ns(int64_t ns);
-
 #ifdef __cplusplus
 }
 #endif

@@ -396,30 +396,6 @@ XTC_API int  xtc_cfg_session_set_string(xtc_cfg_session_t *s, const char *name,
 XTC_API int  xtc_cfg_session_set_enum(xtc_cfg_session_t *s, const char *name,
                                       int v, xtc_cfg_source_t src);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_cfg_session_set_bool")
-XTC_API int xtc_cfg_ssn_set_bool(xtc_cfg_session_t *s, const char *name, int v,
-    xtc_cfg_source_t src);
-XTC_DEPRECATED("use xtc_cfg_session_set_int")
-XTC_API int xtc_cfg_ssn_set_int(xtc_cfg_session_t *s, const char *name, int v,
-    xtc_cfg_source_t src);
-XTC_DEPRECATED("use xtc_cfg_session_set_int64")
-XTC_API int xtc_cfg_ssn_set_int64(xtc_cfg_session_t *s, const char *name,
-    int64_t v, xtc_cfg_source_t src);
-XTC_DEPRECATED("use xtc_cfg_session_set_double")
-XTC_API int xtc_cfg_ssn_set_double(xtc_cfg_session_t *s, const char *name,
-    double v, xtc_cfg_source_t src);
-XTC_DEPRECATED("use xtc_cfg_session_set_string")
-XTC_API int xtc_cfg_ssn_set_string(xtc_cfg_session_t *s, const char *name,
-    const char *v, xtc_cfg_source_t src);
-XTC_DEPRECATED("use xtc_cfg_session_set_enum")
-XTC_API int xtc_cfg_ssn_set_enum(xtc_cfg_session_t *s, const char *name, int v,
-    xtc_cfg_source_t src);
-
 #ifdef __cplusplus
 }
 #endif

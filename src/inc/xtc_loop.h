@@ -259,19 +259,6 @@ XTC_API int  xtc_timer_cancel(xtc_timer_t *timer);
  */
 XTC_API int  xtc_timer_detach(xtc_timer_t *timer);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- * @context THREAD xtc_loop_fini
- */
-XTC_DEPRECATED("use xtc_loop_create")
-XTC_API int xtc_loop_init(xtc_loop_t **out);
-XTC_DEPRECATED("use xtc_loop_destroy")
-XTC_API int xtc_loop_fini(xtc_loop_t *loop);
-XTC_DEPRECATED("use xtc_timer_detach")
-XTC_API int xtc_timer_release(xtc_timer_t *timer);
-
 #ifdef __cplusplus
 }
 #endif

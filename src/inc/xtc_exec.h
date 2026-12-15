@@ -387,18 +387,6 @@ XTC_API void xtc_exec_set_stall_budget(xtc_exec_t *exec, int64_t budget_ns);
 /* @context ANY */
 XTC_API uint64_t xtc_loop_stall_count(const xtc_loop_t *loop);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- * @context THREAD xtc_exec_fini
- */
-XTC_DEPRECATED("use xtc_exec_create")
-XTC_API int xtc_exec_init(xtc_exec_t **out, int n_loops);
-XTC_DEPRECATED("use xtc_exec_destroy")
-XTC_API int xtc_exec_fini(xtc_exec_t *exec);
-XTC_DEPRECATED("use xtc_stall_fn") typedef xtc_stall_fn xtc_stall_cb;
-
 #ifdef __cplusplus
 }
 #endif

@@ -220,16 +220,6 @@ XTC_API int  xtc_future_when_any(xtc_future_t **futs, int n,
 XTC_API int  xtc_future_with_timeout(xtc_future_t *src, int64_t timeout_ns,
              xtc_future_t **out_fut);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_future_create")
-XTC_API int xtc_future_new_pair(xtc_promise_t **out_prom, xtc_future_t **out_fut);
-XTC_DEPRECATED("use xtc_promise_destroy")
-XTC_API void xtc_promise_drop(xtc_promise_t *prom);
-
 #ifdef __cplusplus
 }
 #endif

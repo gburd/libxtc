@@ -169,14 +169,6 @@ XTC_API int xtc_blocking_stat(xtc_blocking_stat_t *out);
  */
 XTC_API void xtc_blocking_shutdown(void);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_runtime_set_blocking_threads")
-XTC_API int xtc_blocking_pool_size(int nthreads);
-
 #ifdef __cplusplus
 }
 #endif

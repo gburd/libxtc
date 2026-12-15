@@ -537,12 +537,6 @@ XTC_API int xtc_net_sendfile(int sock, int file_fd, int64_t off, size_t len,
 XTC_API int xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt);
 #endif
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-#define XTC_TCP_OPTS_DEFAULT XTC_TCP_OPTS_INIT
-XTC_DEPRECATED_MACRO(clang deprecated(XTC_TCP_OPTS_DEFAULT, "use XTC_TCP_OPTS_INIT"))
-
 #ifdef __cplusplus
 }
 #endif

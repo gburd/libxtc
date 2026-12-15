@@ -242,12 +242,6 @@ XTC_API xtc_reg_t  *xtc_app_registry(const xtc_app_t *app);
  */
 XTC_API xtc_supervisor_t *xtc_app_supervisor(const xtc_app_t *app);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-#define XTC_APP_OPTS_DEFAULT XTC_APP_OPTS_INIT
-XTC_DEPRECATED_MACRO(clang deprecated(XTC_APP_OPTS_DEFAULT, "use XTC_APP_OPTS_INIT"))
-
 #ifdef __cplusplus
 }
 #endif

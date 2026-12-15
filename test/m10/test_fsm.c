@@ -841,11 +841,13 @@ test_fsm_wait_init(const MunitParameter p[], void *data)
 	    XTC_E_STATE);
 	munit_assert_ptr_null(f);
 	munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+	munit_assert_int(xtc_runtime_get_alloc_audit(), ==, 1);
 	munit_assert_int(xtc_proc_spawn(w.loop, fsm_wait_driver, &w, NULL,
 	                     NULL),
 	    ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(w.loop), ==, XTC_OK);
 	(void)xtc_runtime_set_alloc_audit(0);
+	munit_assert_int(xtc_runtime_get_alloc_audit(), ==, 0);
 	munit_assert_int(w.bad_rc, ==, XTC_E_NOMEM);
 	munit_assert_ptr_null(w.bad);
 	munit_assert_size(w.live1, ==, w.live0);

@@ -293,22 +293,6 @@ XTC_API int   xtc_slab_reap_all(void);
 XTC_API int xtc_slab_reaper_spawn(xtc_loop_t *loop, int64_t interval_ns,
     xtc_pid_t *out_pid);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_slab_pressure_create")
-XTC_API int xtc_slab_pressure_listen(const char *psi_path,
-    xtc_slab_pressure_fn fn, void *user);
-XTC_DEPRECATED("use xtc_slab_pressure_create")
-XTC_API int xtc_slab_pressure_listen_ex(const char *psi_path,
-    xtc_slab_pressure_fn fn, void *user, xtc_slab_pressure_t **out);
-XTC_DEPRECATED("use xtc_slab_pressure_destroy")
-XTC_API int xtc_slab_pressure_stop(xtc_slab_pressure_t *handle);
-#define XTC_SLAB_OPTS_DEFAULT XTC_SLAB_OPTS_INIT
-XTC_DEPRECATED_MACRO(clang deprecated(XTC_SLAB_OPTS_DEFAULT, "use XTC_SLAB_OPTS_INIT"))
-
 #ifdef __cplusplus
 }
 #endif

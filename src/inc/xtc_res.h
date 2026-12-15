@@ -208,12 +208,6 @@ XTC_API int  xtc_res_attach_mctx(xtc_res_t *r, struct xtc_mctx *m);
 /* @context ANY */
 XTC_API int  xtc_res_attach_net(xtc_res_t *r);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-#define XTC_RES_CAPS_DEFAULT XTC_RES_CAPS_INIT
-XTC_DEPRECATED_MACRO(clang deprecated(XTC_RES_CAPS_DEFAULT, "use XTC_RES_CAPS_INIT"))
-
 #ifdef __cplusplus
 }
 #endif

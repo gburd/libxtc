@@ -81,7 +81,7 @@ XTC_API int  xtc_rcu_init(void);
  * whose slot was first registered on it (the child may run those), and
  * drops every other slot, since its thread does not exist there.  A
  * kept reader the child never resumes holds the grace period open, as a
- * stopped loop's does; xtc_loop_fini releases it.  A fiber whose slot
+ * stopped loop's does; xtc_loop_destroy releases it.  A fiber whose slot
  * was first registered on another thread is not kept and must not be
  * resumed, even if it later ran on the forking thread.  Inherited
  * retirements are leaked, running no callback.  A child thread that
@@ -240,28 +240,6 @@ XTC_API void     xtc_rcu_domain_retire(xtc_rcu_domain_t *d, void *p,
 XTC_API int      xtc_rcu_domain_retire_async(xtc_rcu_domain_t *d, void *p,
                      xtc_rcu_free_fn fn);
 XTC_API uint64_t xtc_rcu_domain_current_epoch(const xtc_rcu_domain_t *d);
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.  The domain
- * calls were named xtc_rcu_<verb>_d through 2.8.
- *
- * @context ANY
- * @context FIBER xtc_rcu_synchronize_d
- */
-XTC_DEPRECATED("use xtc_rcu_domain_read_lock")
-XTC_API void     xtc_rcu_read_lock_d(xtc_rcu_domain_t *d);
-XTC_DEPRECATED("use xtc_rcu_domain_read_unlock")
-XTC_API void     xtc_rcu_read_unlock_d(xtc_rcu_domain_t *d);
-XTC_DEPRECATED("use xtc_rcu_domain_synchronize")
-XTC_API void     xtc_rcu_synchronize_d(xtc_rcu_domain_t *d);
-XTC_DEPRECATED("use xtc_rcu_domain_retire")
-XTC_API void     xtc_rcu_retire_d(xtc_rcu_domain_t *d, void *p,
-                     xtc_rcu_free_fn fn);
-XTC_DEPRECATED("use xtc_rcu_domain_retire_async")
-XTC_API int      xtc_rcu_retire_async_d(xtc_rcu_domain_t *d, void *p,
-                     xtc_rcu_free_fn fn);
-XTC_DEPRECATED("use xtc_rcu_domain_current_epoch")
-XTC_API uint64_t xtc_rcu_current_epoch_d(const xtc_rcu_domain_t *d);
 
 #ifdef __cplusplus
 }
