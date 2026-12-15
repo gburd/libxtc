@@ -291,8 +291,8 @@ socket; `xtc_net_udp_sendn` and `xtc_net_udp_recvn`, datagram
 batches, with `xtc_net_addr_set` and `xtc_net_addr_get` for their
 binary peer address (two new structs, `xtc_net_dgram_t` and
 `xtc_net_addr_t`); and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
-suffix, whose old names stay as deprecated bridges (KNOWN_ISSUES
-`## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
+suffix, whose old names stayed as deprecated bridges through 2.x
+(KNOWN_ISSUES `## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
 of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
 `xtc_exec_loop_stats` fills only what a caller's `.size` covers, so a
 2.8-built caller is unaffected.  `xtc_exec_opts_t` grows from 24 to 40

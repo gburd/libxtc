@@ -79,10 +79,10 @@ old ones, so 3.0 only deletes:
   returns `XTC_OK` and stores the finding count through a third
   argument (rule E1) where the old name returned it.
 
-Each old name still works, as a deprecated bridge that calls the new
-one (docs/deprecations.md has the table).  The new names are in the
-`XTC_2.9` node; abidiff against v2026.12.12 reports functions added and
-none removed.  `test_deprecated_bridge` calls each old name once.
+Each old name still works through 2.x, as a deprecated bridge that
+calls the new one (docs/deprecations.md has the table), and 3.0 removes
+it (CHANGED (3.0) below).  The new names are in the `XTC_2.9` node;
+abidiff against v2026.12.12 reports functions added and none removed.
 
 The other outliers have no name in 2.x that the rules allow, because
 the name each should have is the base call's, which a different
@@ -115,9 +115,10 @@ space, and the scalar pair took a `uint32_t` length against rule A3.
 Every other result is the old name's (`XTC_E_SYS(errno)`), and a NULL
 out-parameter is `XTC_E_SYS(EINVAL)`, the code the family gives a NULL
 argument, so a caller's error handling does not change when it moves.
-Each old name still works, as a deprecated bridge one call away from
-the new one (docs/deprecations.md has the table); abidiff against
-v2026.12.12 reports functions added and none removed.
+Each old name still works through 2.x, as a deprecated bridge one call
+away from the new one (docs/deprecations.md has the table), and 3.0
+removes it; abidiff against v2026.12.12 reports functions added and
+none removed.
 
 The rest of `xtc_aio` already fits the rule (`fsync`, `fdatasync`,
 `fallocate`, `sync_range`, `stat`, `rename`, `unlink`, `sync_dir` and
@@ -127,6 +128,32 @@ The rest of `xtc_aio` already fits the rule (`fsync`, `fdatasync`,
 succeed only whole, and their reads take a `size_t *` count.
 `xtc_aio_req_t.len` stays `uint32_t`: it is a field of a shipped
 layout, left for 3.0.
+
+## CHANGED (3.0): the deprecated 2.x names are removed
+
+Every name 2.x deprecated is gone from the 3.0 headers and from
+libxtc.so.3: the 98 rows of docs/deprecations.md's table other than the
+lock layer's four frozen aliases (84 functions, 4 type names, 6
+initializer macros, and the 4 `XTC_PARK_*` enumerators).  That covers
+the 2.2 renames, `xtc_exit_pid_deadline`, the 2.9 `_d`, `_mt`, and `_ex`
+renames, the five `xtc_aio` calls that returned a count or a descriptor
+in the int (`xtc_aio_pread`, `_pwrite`, `_preadv`, `_pwritev`, and
+`xtc_aio_open`), and the `xtc_rwlock_*` bridges with the
+`xtc_rwlock_t` typedef.  `src/xtc_deprecated.c` keeps only the frozen
+`xtc_lwlock_acquire_cond` until the lock layer's own 3.0 change.
+
+A program that still uses an old name fails to build against 3.0.
+`scripts/migrate-3.0.sed` rewrites the renames that keep their
+arguments, and `scripts/migrate-3.0.txt` lists the rest with how to
+call the new name ([Upgrading to 3.0]({{ '/reference/upgrading-3.0/' |
+relative_url }}), "Removed names").  The `xtc_rwlock` name is not
+reused in 3.0, so a 2.x caller of the thread lock gets a build error
+rather than a fiber lock; the thread lock's struct tag is now
+`struct xtc_thrd_rwlock`.  `XTC_DEPRECATED` and
+`XTC_NO_DEPRECATION_WARNINGS` stay for later 3.x deprecations.
+`test_deprecated` checks that migrate-3.0.sed leaves exactly the names
+migrate-3.0.txt lists, and that no installed header declares an old
+name.
 
 ## CHANGED (3.0, planned): a timed wait returns `XTC_E_TIMEDOUT`, and a wrong context `XTC_E_STATE`
 

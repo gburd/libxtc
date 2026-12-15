@@ -22,15 +22,19 @@ documented in a block further up its header (`xtc_demonitor`, and
 listed as naming no code.  The "3.0 test" column names the test that
 asserts the call's 3.0 code: it is written against `XTC_VERSION_MAJOR`,
 so it checks the 2.x code in a 2.x build and the 3.0 code in a 3.0
-build, and the gate fails when a call whose code changes has none.  A
-deprecated name needs no test: 3.0 removes it.
+build, and the gate fails when a call whose code changes has none.
 
 ## Removed names
 
-3.0 removes every name in the
-[Deprecations]({{ '/reference/deprecations/' | relative_url }}) table.
-Most of them are renames that keep their arguments and their result,
-and `scripts/migrate-3.0.sed` rewrites those as whole words:
+3.0 removed every name in the
+[Deprecations]({{ '/reference/deprecations/' | relative_url }}) table:
+the 2.2 renames, `xtc_exit_pid_deadline` (2.8), the 2.9 `_d`, `_mt`,
+and `_ex` renames, the five `xtc_aio` calls that returned a count or a
+descriptor in the int, and the `xtc_rwlock_*` bridges.  Their symbols
+are gone from libxtc.so.3 and their declarations from the headers, so a
+program that still uses one fails to compile.  Most of them are
+renames that keep their arguments and their result, and
+`scripts/migrate-3.0.sed` rewrites those as whole words:
 
 <!-- fragment -->
 ```sh
@@ -43,10 +47,22 @@ descriptor through an out-parameter, a destructor that returns
 `scripts/migrate-3.0.txt` lists each one with how to call its
 replacement; a line marked `[also check]` is a rename the sed script
 does make, but whose failure codes differ, so read the caller's error
-handling.  Building against 2.9 with `-Werror=deprecated-declarations`
-then finds anything left.  Both files are generated from the table by
+handling.  A 3.0 build then finds anything left as an undeclared name
+(or build against 2.9 with `-Werror=deprecated-declarations`, which
+names the replacement).  Both files are generated from the table by
 `scripts/gen_migrate.py`, and `make check` fails when they fall behind
 it (test/dist/test_deprecated.sh).
+
+- `xtc_rwlock_t` and `xtc_rwlock_*` are not reused in 3.0: a program
+  that still calls them does not build, rather than getting a different
+  kind of lock.  Use `xtc_thrd_rwlock_*`, the same thread lock (on a
+  loop, the fiber lock `xtc_arwlock_*`).  Its struct tag is now
+  `struct xtc_thrd_rwlock`; code that spelled `struct xtc_rwlock` uses
+  the typedef.
+- The `XTC_PARK_*` enumerators are gone; `XTC_PROC_PARK_*` have the
+  same values.
+- `XTC_DEPRECATED` and `XTC_NO_DEPRECATION_WARNINGS` stay, for names a
+  later 3.x release deprecates.
 
 ## Timed waits
 

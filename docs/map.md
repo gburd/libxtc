@@ -171,7 +171,7 @@ Timeouts are relative `int64_t` nanoseconds: `XTC_FOREVER` waits,
 `XTC_NOWAIT` tries once, a positive value bounds the wait.  The calls named `*_deadline` in
 `xtc_net.h` and `xtc_tls.h` take an absolute `xtc_clock_mono` time
 instead.  `xtc_exit_pid_timeout` was `xtc_exit_pid_deadline` through 2.7,
-a name that said deadline for a relative timeout.
+a name that said deadline for a relative timeout (removed in 3.0).
 
 **The cross-thread case.**  A plain thread waits for a fiber with
 `xtc_future_wait`, `xtc_notify_wait`, `xtc_thrd_wait` (an fd or a

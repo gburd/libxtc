@@ -18,7 +18,7 @@
 .Nm xtc_arwlock_rdlock ,
 .Nm xtc_arwlock_wrlock ,
 .Nm xtc_arwlock_unlock ,
-.Nm xtc_rwlock ,
+.Nm xtc_thrd_rwlock_t ,
 .Nm xtc_thrd_rwlock_create ,
 .Nm xtc_thrd_rwlock_destroy ,
 .Nm xtc_thrd_rwlock_rdlock ,
@@ -224,7 +224,7 @@ take it shared or exclusive with a
 deadline;
 .Fn xtc_arwlock_unlock
 releases the current hold.
-.It Vt xtc_rwlock
+.It Vt xtc_thrd_rwlock_t
 Reader-writer lock with writer priority, built on a pthread mutex and
 condition variable: a blocked acquire blocks the OS thread (it does
 NOT park the fiber).  Use
@@ -393,7 +393,7 @@ region the kill is deferred and the wait continues.
 The kill is noticed when the parked proc next runs (a wake, its own
 deadline, or the kill itself when the proc layer wakes parked targets).
 .Pp
-.Vt xtc_rwlock
+.Vt xtc_thrd_rwlock_t
 is not covered: it blocks the OS thread and cannot be interrupted.
 .Sh CHOOSING
 .Bl -bullet -compact -offset indent
