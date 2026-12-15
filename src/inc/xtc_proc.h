@@ -255,7 +255,7 @@ XTC_API int       xtc_proc_spawn(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
  * linked/monitored -- even if the child runs and exits immediately,
  * its EXIT/DOWN is delivered (no XTC_DOWN_NOPROC race that a
  * spawn-then-link/monitor idiom can hit).  The CALLER MUST be a
- * process (xtc_self() != NONE); returns XTC_E_INVAL otherwise.
+ * process (xtc_self() != NONE); returns XTC_E_STATE otherwise.
  *
  * _link:    bidirectional fate, exactly like calling xtc_link(child)
  *           the instant the child is born -- an abnormal exit on either
@@ -471,7 +471,7 @@ XTC_API void      xtc_atomic_pid_store(xtc_atomic_pid_t *a, xtc_pid_t p);
  * whatever it points to (the same lifetime contract as
  * xtc_proc_at_exit's arg); it is simply dropped when the proc exits.
  *
- * xtc_proc_set_userdata returns XTC_OK, or XTC_E_INVAL when called off
+ * xtc_proc_set_userdata returns XTC_OK, or XTC_E_STATE when called off
  * a proc (xtc_self() == XTC_PID_NONE).  xtc_proc_userdata returns NULL
  * off a proc.
  *
@@ -484,7 +484,7 @@ XTC_API int   xtc_proc_set_userdata(void *ud);
  * shown wherever its name is: xtc_proc_info_t.label, xtc_dump, and an
  * XTC_TAIL_LABEL tail event.  Copied, up to XTC_PROC_LABEL_MAX - 1
  * bytes; NULL or "" clears it.  Set it as often as you like.  XTC_OK, or
- * XTC_E_INVAL off a proc.
+ * XTC_E_STATE off a proc.
  *
  * @context PROC
  */
@@ -513,9 +513,9 @@ XTC_API void *xtc_proc_userdata(void);
  * scheduling class `cls` (created with xtc_exec_class_create on the
  * proc's loop).  The runtime-side equivalent of setting
  * xtc_proc_opts_t.sched_class at spawn, but callable from inside a
- * running proc so a proc can reclassify itself.  Returns XTC_OK, or
- * XTC_E_INVAL called off a proc or with a handle that is not on the
- * calling proc's loop.  INSPIRED BY Glommio's task-queue placement.
+ * running proc so a proc can reclassify itself.  Returns XTC_OK,
+ * XTC_E_STATE called off a proc, or XTC_E_INVAL with a handle that is
+ * not on the calling proc's loop.  INSPIRED BY Glommio's task-queue placement.
  *
  * @context PROC
  */
@@ -693,7 +693,7 @@ XTC_API int       xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
  *   XTC_OK            *out / *size set
  *   XTC_E_TIMEDOUT    the wait ran out with no message
  *   XTC_E_AGAIN       XTC_NOWAIT and no message
- *   XTC_E_INVAL       called outside a process
+ *   XTC_E_STATE       called outside a process
  *
  * @context PROC
  */
@@ -704,7 +704,7 @@ XTC_API int       xtc_recv(void **out, size_t *out_size, int64_t timeout_ns);
  * arrival order; the first one for which match_fn returns 1 is
  * delivered.  Non-matching envelopes are kept in the save queue.
  * timeout_ns and the codes as xtc_recv (XTC_E_TIMEDOUT when the wait
- * runs out with no match, XTC_E_INVAL off a proc).
+ * runs out with no match, XTC_E_STATE off a proc).
  *
  * @context PROC
  */
@@ -738,7 +738,7 @@ typedef struct xtc_msg {
 } xtc_msg_t;
 
 /* XTC_E_TIMEDOUT when the wait runs out first (see above), XTC_E_AGAIN
- * when XTC_NOWAIT found fewer than n_expected, XTC_E_INVAL off a proc,
+ * when XTC_NOWAIT found fewer than n_expected, XTC_E_STATE off a proc,
  * or the error of the receive that failed.  *out_n counts what was
  * collected in every case.
  *
@@ -958,7 +958,7 @@ XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
 #define XTC_WAIT_FD_ONLY 0x40000u    /* in interest only: ignore mail */
 #define XTC_WAIT_WAKE 0x80000u       /* in out_revents only (2.5) */
 
-/* XTC_E_TIMEDOUT when the wait runs out, XTC_E_INVAL off a proc (see
+/* XTC_E_TIMEDOUT when the wait runs out, XTC_E_STATE off a proc (see
  * above).
  *
  * @context PROC
@@ -969,14 +969,14 @@ XTC_API int       xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns
 /* Sleep the calling process for at least ns nanoseconds by parking it
  * on a timer (the loop runs other work meanwhile -- it does not block
  * the thread).  Unlike a timed xtc_recv it does not touch the mailbox.
- * Returns XTC_E_INVAL if not called from a process.
+ * Returns XTC_E_STATE if not called from a process.
  *
  * @context PROC
  */
 XTC_API int       xtc_proc_sleep(int64_t ns);
 
 /* Explicit exit from inside a process; reason is delivered via
- * EXIT/DOWN signals to linked / monitoring procs.  Returns XTC_E_INVAL
+ * EXIT/DOWN signals to linked / monitoring procs.  Returns XTC_E_STATE
  * off a proc (on one it does not return).
  *
  * @context PROC
@@ -998,7 +998,7 @@ XTC_API int       xtc_exit_self(int reason);
  *
  * xtc_unlink removes both ends of the link (through 2.7 only the
  * caller's, so the peer's exit still reached the caller); an 'E' already
- * queued for the caller stays queued.  Both return XTC_E_INVAL off a
+ * queued for the caller stays queued.  Both return XTC_E_STATE off a
  * proc.
  *
  * @context PROC
@@ -1008,7 +1008,7 @@ XTC_API int       xtc_unlink(xtc_pid_t other);
 
 /*
  * Set whether the CALLING proc traps exits (default off).  Returns the
- * previous setting (0 or 1), or XTC_E_INVAL off a proc.
+ * previous setting (0 or 1), or XTC_E_STATE off a proc.
  *
  * @context PROC
  */
@@ -1058,7 +1058,7 @@ xtc_down_is_noproc(int reason)
  * when the monitored process exits (reason per the DOWN-reason space
  * above).  Registering a monitor on an ALREADY-dead target is not an
  * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC.
- * XTC_E_INVAL off a proc.
+ * XTC_E_STATE off a proc.
  *
  * @context PROC
  */
@@ -1226,7 +1226,7 @@ XTC_API int xtc_cancel_requested(void);
  * unwind.  xtc_uncancelable() and the pair share the one counter and
  * compose freely.
  *
- * Both return XTC_OK on a proc and XTC_E_INVAL off one (mirroring how
+ * Both return XTC_OK on a proc and XTC_E_STATE off one (mirroring how
  * xtc_uncancelable() just runs body off a proc -- there is nothing to
  * mask, so a bridge macro can ignore the return).  UNLIKE
  * xtc_uncancelable(), which brackets a synchronous body, enter and

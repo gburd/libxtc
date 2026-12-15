@@ -114,8 +114,8 @@ and rejects a claimed length above
 (0 = no cap) with
 .Dv XTC_E_RANGE
 so a peer cannot force an unbounded allocation; it returns
-.Dv XTC_E_AGAIN
-on timeout and
+.Dv XTC_E_TIMEDOUT
+when the wait runs out and
 .Dv XTC_E_INVAL
 if the peer closed mid-frame.  A zero-length frame yields
 .Dv XTC_OK
@@ -280,7 +280,7 @@ is the same call with the lookup bounded by the absolute
 .Fa deadline_ns
 .Pq an Xr xtc_clock_mono 3 time; negative: none ,
 returning
-.Dv XTC_E_AGAIN
+.Dv XTC_E_TIMEDOUT
 when the deadline passes first.
 See
 .Sx The host lookup
@@ -384,7 +384,7 @@ It returns
 .Dv XTC_OK
 with a connected descriptor in
 .Fa out_fd ,
-.Er XTC_E_AGAIN
+.Er XTC_E_TIMEDOUT
 when the deadline passed first, or the connect's own failure in the
 system-error band,
 .Fn XTC_E_SYS errno
@@ -393,7 +393,7 @@ The two are deliberately distinct: a connect the KERNEL gave up on
 arrives as
 .Fn XTC_E_SYS ETIMEDOUT ,
 while
-.Er XTC_E_AGAIN
+.Er XTC_E_TIMEDOUT
 means only that the caller's own deadline came first -- the same
 spelling every other deadline in this API uses
 .Pq Xr xtc_tls_handshake_deadline 3 , Xr xtc_net_recv_frame 3 .
@@ -684,7 +684,7 @@ bounds the lookup, on a fiber and on a plain thread alike:
 and
 .Fn xtc_dns_resolve_deadline
 return
-.Dv XTC_E_AGAIN
+.Dv XTC_E_TIMEDOUT
 when their deadline passes before the lookup finishes.
 What the deadline bounds is the CALLER's wait; the pool thread runs its
 .Xr getaddrinfo 3
@@ -910,13 +910,18 @@ on success or a negative
 code; see
 .Xr xtc_strerror 3 .
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;

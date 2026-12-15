@@ -318,7 +318,7 @@ establishes a unidirectional monitor and returns its reference in
 Both require the CALLER to be a process
 .Pq Fn xtc_self No != Dv XTC_PID_NONE
 and return
-.Dv XTC_E_INVAL
+.Dv XTC_E_STATE
 otherwise.
 .Pp
 .Fn xtc_self
@@ -521,8 +521,8 @@ Return
 immediately if no message is queued.
 .It positive
 Wait up to that many nanoseconds, then return
-.Dv XTC_E_AGAIN
-on timeout.
+.Dv XTC_E_TIMEDOUT
+when the wait runs out.
 .El
 The delivered buffer is owned by the caller and must be released
 with
@@ -840,7 +840,8 @@ canonical way to write an idle-CPU-zero server: the proc sleeps
 until something real happens.
 .Pp
 The return code distinguishes the timeout from every other wake:
-.Dv XTC_E_AGAIN
+.Dv XTC_E_TIMEDOUT
+.Po Dv XTC_E_AGAIN No for Dv XTC_NOWAIT Pc
 is returned ONLY when the timeout actually fired with nothing else, and
 in that case
 .Fa *out_revents
@@ -853,8 +854,7 @@ possibly with
 of zero, so a caller must re-check its own condition on
 .Dv XTC_OK
 rather than assume a bit is set.
-An earlier release reported
-.Dv XTC_E_AGAIN
+An earlier release reported a timeout
 for every bit-less wake whenever a timeout had merely been SUPPLIED,
 which made an explicit wake indistinguishable from an expiry.
 .Pp
@@ -916,7 +916,7 @@ nanoseconds.  The loop runs other work meanwhile -- it does not block
 the thread -- and, unlike a timed
 .Fn xtc_recv ,
 it does not touch the mailbox.  Returns
-.Dv XTC_E_INVAL
+.Dv XTC_E_STATE
 if not called from a proc.
 .Pp
 .Fn xtc_exit_self
@@ -1235,7 +1235,7 @@ still reached the caller.
 .Fn xtc_proc_trap_exit
 sets whether the calling proc traps exits (default off) and returns the
 previous setting, or
-.Dv XTC_E_INVAL
+.Dv XTC_E_STATE
 off a proc.
 .Pp
 This is a behaviour change in 1.55.1.  Earlier releases never killed a
@@ -1324,7 +1324,7 @@ behaves as
 a positive value bounds the wait.  It returns
 .Fn xtc_send Ns 's
 codes:
-.Er XTC_E_AGAIN
+.Er XTC_E_TIMEDOUT
 when the time runs out, and
 .Er XTC_E_INVAL
 for a dead target, at once or when the target exits while the sender
@@ -1657,7 +1657,7 @@ N enters need N leaves; only the outermost leave can unwind.
 Both return
 .Dv XTC_OK
 on a proc and
-.Dv XTC_E_INVAL
+.Dv XTC_E_STATE
 off one.
 Unlike
 .Fn xtc_uncancelable ,
@@ -1830,7 +1830,7 @@ as
 it is dropped when the proc exits.
 .Fn xtc_proc_set_userdata
 returns
-.Dv XTC_E_INVAL
+.Dv XTC_E_STATE
 when called off a proc, and
 .Fn xtc_proc_userdata
 returns
@@ -1861,7 +1861,7 @@ or
 .Qq
 clears it.
 It returns
-.Dv XTC_E_INVAL
+.Dv XTC_E_STATE
 off a proc.
 .Pp
 .Fn xtc_thread_register
@@ -1907,9 +1907,10 @@ at spawn.  The class weights the proc's CPU share against the other
 classes on its loop; a
 .Dv NULL
 handle resets it to the default (implicit) class.  Returns
+.Dv XTC_E_STATE
+called off a proc, or
 .Dv XTC_E_INVAL
-called off a proc or with a handle that is not on the calling proc's
-loop.  See
+with a handle that is not on the calling proc's loop.  See
 .Xr xtc_exec 3
 for the proportional-share model (INSPIRED BY Glommio).
 .Pp
@@ -1946,13 +1947,18 @@ on success.  Negative values are stable
 codes; see
 .Xr xtc_strerror 3 .
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 A request-reply pattern with selective receive and timeouts:
 .Bd -literal -offset indent

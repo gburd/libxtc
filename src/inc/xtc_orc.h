@@ -235,7 +235,7 @@ XTC_API int  xtc_sup_stop(xtc_supervisor_t *sup);
  * SIMPLE_ONE_FOR_ONE pattern: a pool of identical children spawned on
  * demand).  Routed through the supervisor proc so it owns the
  * monitor; returns the new child's pid.  Must be called from within a
- * proc (it awaits the supervisor's reply): XTC_E_INVAL off a proc.  Keep
+ * proc (it awaits the supervisor's reply): XTC_E_STATE off a proc.  Keep
  * spec->name alive for the child's lifetime.  XTC_E_AGAIN when the
  * supervisor's mailbox is full (the request was not queued: retry) or no
  * reply came within 5 s; through 2.7 a full mailbox returned

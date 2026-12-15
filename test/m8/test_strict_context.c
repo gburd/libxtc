@@ -81,14 +81,14 @@ count(const char *needle)
 	return n;
 }
 
-/* Three PROC calls off a proc: the 2.x codes are kept either way. */
+/* Three PROC calls off a proc: XTC_E_STATE, logged or not. */
 static void
 three_off_proc(void)
 {
 	void *v = NULL;
 
-	munit_assert_int(xtc_proc_sleep(1000), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_pdict_get("k", &v), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_proc_sleep(1000), ==, XTC_E_STATE);
+	munit_assert_int(xtc_pdict_get("k", &v), ==, XTC_E_STATE);
 	munit_assert_int(xtc_demonitor(1, 0), ==, XTC_E_STATE);
 }
 
@@ -121,8 +121,8 @@ test_refusals(const MunitParameter p[], void *d)
 	    "@context PROC"), ==, 1);
 	munit_assert_int(count("xtc_demonitor refused a call outside "
 	    "@context PROC"), ==, 1);
-	munit_assert_int(count("XTC_E_INVAL, which 3.0 makes XTC_E_STATE"),
-	    ==, 2);
+	munit_assert_int(count("@context PROC (from "), ==, 3);
+	munit_assert_int(count("): XTC_E_STATE"), ==, 3);
 #else
 	munit_assert_int(count("strict-context"), ==, 0);
 	munit_assert_size(g_n, ==, 0);

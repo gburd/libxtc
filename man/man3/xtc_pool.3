@@ -89,9 +89,10 @@ code.
 returns
 .Dv XTC_OK ,
 or
-.Dv XTC_E_AGAIN
+.Dv XTC_E_TIMEDOUT
 if no resource became free within
-.Fa timeout_ns .
+.Fa timeout_ns
+.Po Dv XTC_E_AGAIN No for Dv XTC_NOWAIT Pc .
 .Fn xtc_pool_available
 and
 .Fn xtc_pool_capacity
@@ -100,13 +101,18 @@ return counts.
 .Fn xtc_pool_destroy
 returns no value.
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 xtc_pool_t *pool;

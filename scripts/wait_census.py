@@ -5,8 +5,10 @@ installed headers, for the 3.0 change (docs/upgrading-3.0.md).
 3.0 makes every timed wait return XTC_E_TIMEDOUT when its timeout runs
 out (XTC_E_AGAIN stays only for "would block now"), makes every negative
 timeout wait, and makes every wrong-context refusal XTC_E_STATE.  2.x
-keeps every existing code.  This script lists what 2.x does, so the 3.0
-branch is a mechanical change and a consumer can prepare for it:
+keeps every existing code.  The script reads the major from
+dist/version.in.  On a 2.x tree it lists what 2.x does, so a consumer
+can prepare for 3.0; on a 3.x tree it lists the 3.0 codes and, from the
+v2.9.0 census frozen below, which of them changed:
 
   (a) every timed call: a declaration in an installed header with a
       parameter named timeout_ns or deadline_ns.  For each, the code its
@@ -29,11 +31,16 @@ OUTCOMES below, each with the reason.
                               docs/upgrading-3.0.md
     wait_census.py --check    the gate (test/dist/test_wait_census.sh):
                               exit 1 when a timed call does not say what
-                              it returns at its deadline, when a call in a
+                              it returns at its deadline, when an OUTCOMES
+                              row is stale, when the page is out of date,
+                              and, on a 2.x tree, when a call in a
                               dist/libxtc.map node from XTC_2.9 on returns
                               XTC_E_AGAIN at its deadline or polls once for
-                              a negative timeout, when an OUTCOMES row is
-                              stale, or when the page is out of date
+                              a negative timeout; on a 3.x tree, when ANY
+                              timed call does either, or any refusal of a
+                              wrong calling context names a code other
+                              than XTC_E_STATE (a deprecated bridge, which
+                              3.0 removes, is exempt)
 """
 
 import argparse
@@ -48,6 +55,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import context_tags as ct  # noqa: E402
 
 MAP = os.path.join(ROOT, "dist", "libxtc.map")
+VERSION = os.path.join(ROOT, "dist", "version.in")
 TESTS = os.path.join(ROOT, "test")
 # A test that asserts a call's 3.0 code carries this marker on the line
 # of the assertion; the 3.0 branch flips it with XTC_VERSION_MAJOR.
@@ -60,6 +68,37 @@ END = "<!-- census:%s:end -->"
 # XTC_2.8 brought the code, and the 2.8 names reported a run-out wait with
 # a status, so the gate starts at the node after it.
 FIRST_NODE = (2, 9)
+
+# The v2.9.0 census, frozen: the calls 3.0 keeps whose code 3.0 changed.
+# A 3.x header states only the 3.0 code, so the 3.x tables read the 2.x
+# one here.  Never edited, except to delete a name 3.0 removes.
+V2_RUNOUT_AGAIN = set("""
+xtc_accel_wait_fence xtc_amutex_lock xtc_arwlock_rdlock xtc_arwlock_wrlock
+xtc_credit_acquire xtc_dns_resolve_deadline xtc_fs_watch_wait xtc_fsm_call
+xtc_fsm_join xtc_future_wait xtc_gate_drain xtc_launch xtc_lock_get
+xtc_net_dial_deadline xtc_net_recv_frame xtc_notify_wait xtc_osproc_call
+xtc_osproc_wait xtc_pool_checkout xtc_proc_wait_fd xtc_recv
+xtc_recv_correlate xtc_recv_match xtc_recv_match_ex xtc_recv_match_since
+xtc_reg_send_wait xtc_reg_whereis_wait xtc_sem_acquire xtc_send_wait
+xtc_sup_join xtc_svr_call xtc_svr_call_abortable xtc_svr_call_name
+xtc_svr_join xtc_thrd_rwlock_rdlock xtc_thrd_rwlock_wrlock xtc_thrd_wait
+xtc_tls_handshake_deadline
+""".split())
+V2_NEGATIVE_ONCE = {"xtc_arena_group_discard"}
+V2_CONTEXT = dict.fromkeys("""
+xtc_accel_wait_fence xtc_arena_group_add xtc_arena_group_discard
+xtc_blocking_run_off_loop xtc_exit_self xtc_fsm_call xtc_future_await
+xtc_launch xtc_link xtc_mask_enter xtc_mask_leave xtc_monitor
+xtc_pdict_clear xtc_pdict_erase xtc_pdict_get xtc_pdict_put
+xtc_pdict_put_with_dtor xtc_proc_at_exit xtc_proc_recovery_track
+xtc_proc_recovery_track_fd xtc_proc_recovery_track_locks
+xtc_proc_recovery_track_mctx xtc_proc_recovery_untrack
+xtc_proc_recovery_untrack_fd xtc_proc_set_class xtc_proc_set_label
+xtc_proc_set_userdata xtc_proc_sleep xtc_proc_spawn_link
+xtc_proc_spawn_monitor xtc_proc_trap_exit xtc_proc_wait_fd xtc_recv
+xtc_recv_match xtc_sup_add_child xtc_unlink
+""".split(), "XTC_E_INVAL")
+V2_CONTEXT["xtc_recv_correlate"] = "XTC_E_AGAIN"
 
 # Calls whose run-out wait is not an error code, read from the header and
 # the source; the census cannot find these in a sentence.  A row whose
@@ -115,12 +154,18 @@ WRONG = re.compile(
 SHIPPED = os.path.join(ROOT, "scripts", "shipped-2.x.txt")
 
 
+def major():
+    """The ABI major of the tree, from dist/version.in."""
+    return int(open(VERSION, encoding="ascii").read().split(".")[0])
+
+
 def map_nodes():
     """{function name: (major, minor)} from dist/libxtc.map.  3.0 restarted
     the map at one XTC_3.0 node, so a name scripts/shipped-2.x.txt marks
     "new" (v2.9.0 listed it in XTC_2.8 or later) keeps (2, 9), the node
-    the rule starts at, and a name not on the list at all is a 3.x
-    addition, (3, 0); both are held to the rule below."""
+    the rule starts at, a name not on the list at all is a 3.x addition,
+    (3, 0), and every other installed name is (2, 0).  A 3.x tree holds
+    all of them to the rule (timed_row)."""
     out, node = {}, None
     for line in open(MAP, encoding="ascii"):
         m = re.match(r"^XTC_(\d+)\.(\d+)\s*\{", line)
@@ -143,6 +188,8 @@ def map_nodes():
                     out.setdefault(name, (3, 0))
                 elif old[name]:
                     out.setdefault(name, FIRST_NODE)
+                else:
+                    out.setdefault(name, (2, 0))
     return out
 
 
@@ -208,8 +255,9 @@ def scan_text(header, text):
     return out
 
 
-def census_of(headers, tags, nodes):
-    """(timed rows, context rows, errors) for {header: text}."""
+def census_of(headers, tags, nodes, v=2):
+    """(timed rows, context rows, errors) for {header: text}; v is the
+    tree's major."""
     timed, ctx, errs, used = [], [], [], set()
     scanned = {h: scan_text(h, text) for h, text in headers.items()}
     # A bridge says nothing of its own: it has its replacement's words.
@@ -224,7 +272,8 @@ def census_of(headers, tags, nodes):
             node = nodes.get(name)
             dl = re.search(r"\bint64_t\s+deadline_ns\b", decl)
             if dl or re.search(r"\bint64_t\s+timeout_ns\b", decl):
-                row = timed_row(h, name, tag, node, sents, dl, errs)
+                row = timed_row(h, name, tag, node if repl is None
+                                else None, sents, dl, errs, v)
                 timed.append(row + (repl is not None,))
             # A refusal is a code, so a void member of a group has none.
             refs = [r for r in refusals(sents)
@@ -234,6 +283,12 @@ def census_of(headers, tags, nodes):
             if refs or (tag == "PROC" and
                          re.match(r"\s*XTC_API\s+int\s", decl)):
                 ctx.append((name, h, tag, refs, repl is not None))
+            for code, phrase in refs:
+                if v >= 3 and repl is None and code != "XTC_E_STATE":
+                    errs.append("src/inc/%s: %s refuses '%s' with %s; a"
+                                " wrong calling context is XTC_E_STATE in"
+                                " 3.x (xtc_base.h)" % (h, name, phrase,
+                                                       code))
     for key in sorted(set(NOT_THEIRS) - used):
         if key[0] in words:
             errs.append("scripts/wait_census.py: %s no longer says '%s';"
@@ -241,8 +296,9 @@ def census_of(headers, tags, nodes):
     return timed, ctx, errs
 
 
-def timed_row(h, name, tag, node, sents, dl, errs):
-    """One row of part (a), appending to errs what breaks the rules."""
+def timed_row(h, name, tag, node, sents, dl, errs, v=2):
+    """One row of part (a), appending to errs what breaks the rules.  A
+    node of None is a deprecated bridge, which no rule holds."""
     code = deadline_code(sents)
     where = "src/inc/%s: %s" % (h, name)
     if name in OUTCOMES:
@@ -262,15 +318,16 @@ def timed_row(h, name, tag, node, sents, dl, errs):
         neg = "checks once (as XTC_NOWAIT)"
     else:
         neg = "waits"
-    if node is not None and node >= FIRST_NODE:
+    if node is not None and (v >= 3 or node >= FIRST_NODE):
+        who = ("a 3.x call" if v >= 3 else
+               "a call added in XTC_%d.%d" % node)
         if code == "XTC_E_AGAIN":
-            errs.append(where + ": a call added in XTC_%d.%d returns"
-                        " XTC_E_AGAIN when the wait runs out; new calls"
-                        " return XTC_E_TIMEDOUT (xtc_base.h)" % node)
+            errs.append(where + ": %s returns XTC_E_AGAIN when the wait"
+                        " runs out; it returns XTC_E_TIMEDOUT (xtc_base.h)"
+                        % who)
         if neg.startswith("checks once"):
-            errs.append(where + ": a call added in XTC_%d.%d checks once for"
-                        " a negative timeout; new calls wait (xtc_base.h)"
-                        % node)
+            errs.append(where + ": %s checks once for a negative timeout;"
+                        " it waits (xtc_base.h)" % who)
     return (name, h, tag, code, neg)
 
 
@@ -309,6 +366,73 @@ def change_30(code, neg):
     if neg.startswith("checks once"):
         out.append("a negative timeout waits")
     return "; ".join(out) if out else "no change"
+
+
+def render_timed_3(timed, tests, errs):
+    """The "Timed waits" table of a 3.x tree: the code each call returns
+    now, and what changed from 2.x (from the frozen v2.9.0 sets)."""
+    news = sum(1 for r in timed if r[3] == "XTC_E_TIMEDOUT")
+    moved = sum(1 for r in timed if r[0] in V2_RUNOUT_AGAIN)
+    polls = sum(1 for r in timed if r[4].startswith("checks once"))
+    neg = "Every negative timeout waits"
+    if polls:
+        neg += (" except in the deprecated bridges 3.0 removes (%d)"
+                % polls)
+    out = [BEGIN % "timed", "",
+           "%d calls take a `timeout_ns` or a `deadline_ns`.  %d return"
+           " `XTC_E_TIMEDOUT` when the wait runs out, %d of them"
+           " `XTC_E_AGAIN` in 2.x, and %d report it another way (a"
+           " status, or no wait at all).  %s; %d checked once in 2.x."
+           % (len(timed), news, moved, len(timed) - news, neg,
+              len(V2_NEGATIVE_ONCE & {r[0] for r in timed})), "",
+           "| Function | Header | Context | When the wait runs out |"
+           " Negative value | Changed from 2.x | 3.0 test |",
+           "|---|---|---|---|---|---|---|"]
+    for (name, h, tag, code, neg, bridge) in sorted(timed):
+        was = []
+        if name in V2_RUNOUT_AGAIN:
+            was.append("was `XTC_E_AGAIN`")
+        if name in V2_NEGATIVE_ONCE:
+            was.append("a negative timeout checked once")
+        change = "; ".join(was) if was else "no change"
+        out.append("| `%s` | %s | %s | %s | %s | %s | %s |"
+                   % (name, h, tag, code_cell(name, code), neg, change,
+                      test_cell(name, bool(was), bridge, tests, errs)))
+    out += ["", END % "timed"]
+    return "\n".join(out) + "\n"
+
+
+def render_context_3(ctx, tests, errs):
+    """The "Calling context" table of a 3.x tree."""
+    stated = [r for r in ctx if r[3]]
+    moved = sum(1 for r in stated if r[0] in V2_CONTEXT)
+    out = [BEGIN % "context", "",
+           "%d calls say in their header that they refuse a wrong calling"
+           " context, all with `XTC_E_STATE`; %d of them returned another"
+           " code in 2.x.  %d more are tagged PROC, return an int code,"
+           " and do not name one for a call off a proc."
+           % (len(stated), moved, len(ctx) - len(stated)), "",
+           "| Function | Header | Context | Refused | Code | Changed from"
+           " 2.x | 3.0 test |",
+           "|---|---|---|---|---|---|---|"]
+    for (name, h, tag, refs, bridge) in sorted(ctx):
+        codes = []
+        for code, _ in refs:
+            if code not in codes:
+                codes.append(code)
+        for code in codes:
+            where = ", ".join(p for (c, p) in refs if c == code)
+            was = V2_CONTEXT.get(name)
+            out.append("| `%s` | %s | %s | %s | `%s` | %s | %s |"
+                       % (name, h, tag, where, code,
+                          "was `%s`" % was if was else "no change",
+                          test_cell(name, was is not None, bridge, tests,
+                                    errs)))
+    silent = sorted(r[0] for r in ctx if not r[3])
+    out += ["", "Tagged PROC, an int result, and no code named for a call"
+            " off a proc: " +
+            ", ".join("`%s`" % n for n in silent) + ".", "", END % "context"]
+    return "\n".join(out) + "\n"
 
 
 def render_timed(timed, tests, errs):
@@ -421,6 +545,17 @@ def self_test():
             " * @context FIBER */\n"
             "XTC_API int xtc_t_wait(void *t, int64_t timeout_ns);\n")
     _, _, gerrs = census_of({"g.h": good}, {}, {"xtc_t_wait": (2, 9)})
+    # A 3.x tree holds an old call too, and a context code that is not
+    # XTC_E_STATE.
+    _, _, e3 = census_of({"t.h": bad}, {}, {"xtc_t_wait": (2, 0),
+                                           "xtc_t_poll": (2, 0),
+                                           "xtc_t_mute": (2, 0),
+                                           "xtc_t_proc": (2, 0)}, 3)
+    for w in ["xtc_t_wait: a 3.x call returns XTC_E_AGAIN",
+              "xtc_t_poll: a 3.x call checks once",
+              "xtc_t_proc refuses 'off a proc' with XTC_E_INVAL"]:
+        if not any(w in e for e in e3):
+            missing.append(w)
     if missing or gerrs:
         print("  [wait-census] FAIL: self-test: missed %s; false alarms %s"
               % (missing, gerrs), file=sys.stderr)
@@ -438,14 +573,19 @@ def main():
     if terrs:
         sys.exit("wait_census: fix the @context tags first:\n" +
                  "\n".join(terrs))
-    timed, ctx, errs = census_of(installed(), tags, map_nodes())
+    v = major()
+    timed, ctx, errs = census_of(installed(), tags, map_nodes(), v)
     names = {r[0] for r in timed}
     for n in sorted((set(OUTCOMES) | set(NEGATIVE)) - names):
         errs.append("scripts/wait_census.py: %s is not a timed call in an"
                     " installed header; drop its row" % n)
     tests = tested()
-    blocks = {"timed": render_timed(timed, tests, errs),
-              "context": render_context(ctx, tests, errs)}
+    if v >= 3:
+        blocks = {"timed": render_timed_3(timed, tests, errs),
+                  "context": render_context_3(ctx, tests, errs)}
+    else:
+        blocks = {"timed": render_timed(timed, tests, errs),
+                  "context": render_context(ctx, tests, errs)}
     if not a.check and not a.write:
         sys.stdout.write(blocks["timed"] + "\n" + blocks["context"])
         return 1 if errs else 0
@@ -468,10 +608,12 @@ def main():
         print("  [wait-census] FAIL: " + e, file=sys.stderr)
     if errs:
         return 1
+    rule = ("none returns XTC_E_AGAIN or polls a negative timeout, every"
+            " context refusal is XTC_E_STATE" if v >= 3 else
+            "none from XTC_%d.%d on returns XTC_E_AGAIN" % FIRST_NODE)
     print("  [wait-census] OK: %d timed calls say what they return at the"
-          " deadline, none from XTC_%d.%d on returns XTC_E_AGAIN; %d"
-          " calling-context rows; docs/upgrading-3.0.md is current"
-          % (len(timed), FIRST_NODE[0], FIRST_NODE[1], len(ctx)))
+          " deadline, %s; %d calling-context rows; docs/upgrading-3.0.md"
+          " is current" % (len(timed), rule, len(ctx)))
     return 0
 
 

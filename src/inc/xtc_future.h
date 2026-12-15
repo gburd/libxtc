@@ -104,8 +104,8 @@ XTC_API void xtc_promise_destroy(xtc_promise_t *prom);
  * NULL) and returns the promise's status.  Consumes the future (frees
  * the read half); the handle must not be reused.  Returns the stored
  * status (XTC_OK or an XTC_E_* the producer set, or XTC_E_ABORTED for a
- * dropped promise), or XTC_E_INVAL for a NULL future / call outside a
- * fiber.
+ * dropped promise), XTC_E_INVAL for a NULL future, or XTC_E_STATE for a
+ * call outside a fiber.
  *
  * @context FIBER
  */

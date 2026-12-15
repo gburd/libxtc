@@ -468,7 +468,7 @@ int
 xtc_future_await(xtc_future_t *fut, intptr_t *out)
 {
 	if (fut != NULL && __xtc_current_task() == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_future_await",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_future_await",
 		    "FIBER");
 	return future_get(fut, out, -1);
 }

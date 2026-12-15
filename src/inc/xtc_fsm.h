@@ -210,7 +210,7 @@ XTC_API int       xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len);
  * the wait runs out, XTC_E_NOTFOUND if the machine stops (or dies) without
  * replying -- noticed at once, by a monitor the call holds (2.2; before,
  * the caller waited out its timeout) -- XTC_E_INVAL on bad arguments or
- * a machine already gone.  Must be called from a proc: XTC_E_INVAL off
+ * a machine already gone.  Must be called from a proc: XTC_E_STATE off
  * a proc.
  *
  * @context PROC

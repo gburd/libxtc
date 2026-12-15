@@ -366,8 +366,8 @@ test_userdata(const MunitParameter p[], void *d)
 	xtc_pid_t pid;
 	(void)p; (void)d;
 
-	/* Off a proc: set returns XTC_E_INVAL, get returns NULL. */
-	munit_assert_int(xtc_proc_set_userdata((void *)1), ==, XTC_E_INVAL);
+	/* Off a proc: set returns XTC_E_STATE, get returns NULL. */
+	munit_assert_int(xtc_proc_set_userdata((void *)1), ==, XTC_E_STATE);
 	munit_assert_ptr_null(xtc_proc_userdata());
 
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
@@ -856,9 +856,9 @@ test_spawn_rel_needs_proc(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn_link(loop, instant_child, NULL, NULL,
-	    &pid), ==, XTC_E_INVAL);
+	    &pid), ==, XTC_E_STATE);
 	munit_assert_int(xtc_proc_spawn_monitor(loop, instant_child, NULL,
-	    NULL, &pid, &ref), ==, XTC_E_INVAL);
+	    NULL, &pid, &ref), ==, XTC_E_STATE);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
@@ -2710,8 +2710,8 @@ test_mask_nesting(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 
 	/* Off a proc: both reject cleanly. */
-	munit_assert_int(xtc_mask_enter(), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_mask_leave(), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_mask_enter(), ==, XTC_E_STATE);
+	munit_assert_int(xtc_mask_leave(), ==, XTC_E_STATE);
 
 	xtc_atomic_store_i32(&g_mkn_after_inner, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_mkn_after_outer, 0, xtc_mo_seq_cst);
@@ -4310,7 +4310,7 @@ test_link_semantics(const MunitParameter p[], void *d)
 	munit_assert_int(s.survived, ==, 1);
 	munit_assert_int(s.got_e, ==, 0);
 	/* off a proc */
-	munit_assert_int(xtc_proc_trap_exit(1), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_proc_trap_exit(1), ==, XTC_E_STATE);
 #endif
 	return MUNIT_OK;
 }

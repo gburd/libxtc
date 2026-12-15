@@ -25,7 +25,7 @@
  *
  *	Composable: a launched fn may itself xtc_launch.  Must be called
  *	from a process (it parks the caller waiting on the child); off a
- *	process it returns XTC_E_INVAL.
+ *	process it returns XTC_E_STATE.
  */
 
 #ifndef XTC_LAUNCH_H
@@ -84,7 +84,8 @@ typedef struct xtc_launch_opts {
  * was read and freed, each message restarted the timeout, and a killed
  * caller left the child running.
  *
- * Other returns: XTC_E_INVAL (bad args, or not called from a process),
+ * Other returns: XTC_E_INVAL (bad args), XTC_E_STATE (not called from a
+ * process),
  * XTC_E_RESOURCE (the caller's recovery registry is full),
  * XTC_E_NOMEM / spawn failure.
  *

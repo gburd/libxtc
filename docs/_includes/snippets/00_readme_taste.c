@@ -9,7 +9,7 @@
  *
  * THE RULE THIS SNIPPET EXISTS TO ENFORCE: xtc_self() and xtc_recv() are
  * PROC-CONTEXT calls.  Off a proc, xtc_self() returns XTC_PID_NONE and
- * xtc_recv() rejects with XTC_E_INVAL (both measured).  An earlier README
+ * xtc_recv() rejects with XTC_E_STATE (both measured).  An earlier README
  * called both from main(), so it compiled, exited 0, and NEVER printed the
  * line the prose promised.  The receive has to happen INSIDE a proc, and
  * the loop has to run for either proc to execute at all.

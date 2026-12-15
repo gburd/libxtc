@@ -1586,7 +1586,7 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 	if ((rc = __sup_spec_in(&a.spec, spec)) != XTC_OK)
 		return rc;
 	if (xtc_pid_is_none(xtc_self()))
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_sup_add_child",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_sup_add_child",
 		    "PROC");
 	/* From the supervisor's own fiber (its on_child_down hook, or a
 	 * child fn the supervisor runs inline -- it runs none) the request

@@ -9,7 +9,7 @@
  *           on a pipe nobody writes, mail-blind, for a seeded T, while
  *           two senders on other loops send it seeded bursts.  The wait
  *           must return exactly once, at T or later (virtual time), with
- *           XTC_E_AGAIN and XTC_WAIT_TIMEOUT only, and every message
+ *           XTC_E_TIMEDOUT and XTC_WAIT_TIMEOUT only, and every message
  *           must still be in the mailbox afterwards.
  *   LATE    the waiter then drains the mailbox and parks in an infinite
  *           xtc_recv; a sender's late message must wake it (the waker
@@ -340,7 +340,7 @@ verdict(const struct run *r, uint64_t seed)
 		why = "a receive after a mail-blind wait was never woken";
 	else if (r->blind_returns != 1)
 		why = "the mail-blind wait returned more than once";
-	else if (r->blind_rc != XTC_E_AGAIN ||
+	else if (r->blind_rc != XTC_E_TIMEDOUT ||
 	    r->blind_rev != (int)XTC_WAIT_TIMEOUT)
 		why = "the mail-blind wait did not end by its timeout";
 	else if (r->blind_elapsed < r->t_ns)
@@ -358,7 +358,7 @@ verdict(const struct run *r, uint64_t seed)
 	    r->store_rev != (int)XTC_WAIT_WAKE ||
 	    r->store_elapsed >= 1000 * MS)
 		why = "a wake stored before the park was lost";
-	else if (r->store_second_rc != XTC_E_AGAIN ||
+	else if (r->store_second_rc != XTC_E_TIMEDOUT ||
 	    r->store_second_rev != (int)XTC_WAIT_TIMEOUT)
 		why = "a park after a consumed wake returned at once";
 	else if (r->done != 8)

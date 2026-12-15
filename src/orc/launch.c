@@ -166,7 +166,7 @@ xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
 	if (loop == NULL)
 		return XTC_E_INVAL;   /* no loop given and not on one */
 	if (xtc_pid_is_none(xtc_self()))
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_launch", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_launch", "PROC");
 
 	if (__os_calloc(1, sizeof *box, (void **)&box) != XTC_OK)
 		return XTC_E_NOMEM;

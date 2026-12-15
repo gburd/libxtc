@@ -526,7 +526,8 @@ It returns
 once the supervisor has exited and been freed; the pointer is then
 invalid.
 If the supervisor is still running when the wait ends it returns
-.Er XTC_E_AGAIN
+.Er XTC_E_TIMEDOUT
+.Po Er XTC_E_AGAIN No for Dv XTC_NOWAIT Pc
 and frees nothing: the pointer stays valid, so the caller can
 .Fn xtc_sup_stop
 it and join again.
@@ -561,13 +562,18 @@ on success or a negative
 code; see
 .Xr xtc_strerror 3 .
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh DEPRECATED
 These names still work through the rest of 2.x and are
 removed in 3.0; see

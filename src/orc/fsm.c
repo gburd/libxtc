@@ -569,7 +569,7 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 	if (req_size > SIZE_MAX - FSM_CALL_HDR) return XTC_E_INVAL;
 	self = xtc_self();
 	if (xtc_pid_is_none(self))
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_fsm_call", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_fsm_call", "PROC");
 
 	tag = xtc_atomic_fetch_add_u32(&g_tag, 1, xtc_mo_relaxed);
 	msg_size = FSM_CALL_HDR + req_size;

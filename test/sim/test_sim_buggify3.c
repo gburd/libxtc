@@ -216,10 +216,10 @@ b_client(void *arg)
 			memcpy(&val, rep, sizeof val);
 			xtc_atomic_fetch_add_i32(&g_b_calls, 1, xtc_mo_relaxed);
 			b_fold(val);
-		} else if (rc == XTC_E_AGAIN) {
+		} else if (rc == XTC_E_TIMEDOUT) {
 			/* Timed out: the delay-dispatch buggify can push a call
 			 * past its deadline.  A LEGAL outcome (xtc_svr_call
-			 * documents XTC_E_AGAIN on timeout); count it so the
+			 * documents XTC_E_TIMEDOUT on timeout); count it so the
 			 * completion invariant is replies + timeouts == total
 			 * (no lost/duplicated reply, no error). */
 			xtc_atomic_fetch_add_i32(&g_b_timeouts, 1,

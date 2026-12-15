@@ -233,9 +233,9 @@ test_wait_fd_bad_args(const MunitParameter p[], void *d)
 {
 	uint32_t revents;
 	(void)p; (void)d;
-	/* Outside a proc -> XTC_E_INVAL. */
+	/* Outside a proc -> XTC_E_STATE; a bad argument -> XTC_E_INVAL. */
 	munit_assert_int(xtc_proc_wait_fd(0, XTC_IO_READABLE, 0, &revents),
-	    ==, XTC_E_INVAL);
+	    ==, XTC_E_STATE);
 	munit_assert_int(xtc_proc_wait_fd(0, XTC_IO_READABLE, 0, NULL),
 	    ==, XTC_E_INVAL);
 	munit_assert_int(xtc_proc_wait_fd(-1, XTC_IO_READABLE, 0, &revents),
