@@ -1390,6 +1390,8 @@ jobs:
             test-wal-kill-engine test-wal-lsn-monotone test-wal-tail test-ww-conflict test-xs-ctr
           # supervision: killed conn procs clean up, storage procs restart or escalate
           make XTC_BUILD=../../build_ci test-conn-sup test-storage-sup test-sqlxtc-kill
+          # a kill in the clean close, and an open that waits for a dead writer
+          make XTC_BUILD=../../build_ci test-close-kill
           make XTC_BUILD=../../build_ci amalg
       - name: sqlxtc Lime parser is regenerable + committed copy is current
         working-directory: examples/06_sqlxtc
