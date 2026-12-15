@@ -71,7 +71,7 @@ pkg-config
 .Sh SYNOPSIS
 .In xtc_sim.h
 .Ft int
-.Fn xtc_sim_exec_run "struct xtc_exec *e" "uint64_t seed" "long max_steps"
+.Fn xtc_sim_exec_run "struct xtc_exec *e" "uint64_t seed" "int64_t max_steps"
 .Ft int
 .Fn xtc_sim_is_active "void"
 .Ft uint64_t
@@ -89,7 +89,7 @@ pkg-config
 .Ft uint64_t
 .Fn xtc_sim_state_hash "struct xtc_exec *e"
 .Ft void
-.Fn xtc_sim_set_consistency_check "xtc_sim_consistency_fn fn" "void *arg"
+.Fn xtc_sim_set_consistency_check "xtc_sim_consistency_fn fn" "void *user"
 .Ft int
 .Fn xtc_sim_fd_ready_at "int fd" "int64_t due_ns" "uint32_t revents"
 .Ft int
@@ -147,7 +147,7 @@ pkg-config
 .Ft int
 .Fn xtc_sim_io_sector_crash_enable "int on" "unsigned survive_per_1000"
 .Ft int
-.Fn xtc_sim_io_sector_reverted "const char *path" "unsigned *dirty"
+.Fn xtc_sim_io_sector_reverted "const char *path" "unsigned *out_dirty"
 .Ft void
 .Fn xtc_sim_partition_set "int src_loop_id" "int dst_loop_id" "int blocked"
 .Ft void
@@ -173,7 +173,7 @@ pkg-config
 .Ft int
 .Fn xtc_sim_clock_is_active "void"
 .Ft void
-.Fn xtc_sim_clock_skew "int64_t offset_ns" "int jitter_ns"
+.Fn xtc_sim_clock_skew "int64_t offset_ns" "int64_t jitter_ns"
 .Fd #define XTC_SIM_BUGGIFY(name)
 .Fd #define XTC_SIM_FAULT_POINT(name)
 .Fd #define XTC_DST_BUG(n)
@@ -427,7 +427,7 @@ It returns
 .Dv XTC_OK ,
 .Dv XTC_E_IO
 when an undo failed, or
-.Dv XTC_E_RANGE
+.Dv XTC_E_RESOURCE
 when a change was past the model's bounds (64 pending changes, 1 MiB
 per file it saved, 511-byte paths) and could not be undone.
 Arming and crashing both empty the journal.
@@ -492,7 +492,7 @@ end of its last surviving sector.
 Arming and crashing empty the record; a simulator run starting does not.
 It records at most 64 files and 65536 sectors; past that the crash
 still applies the model to what it recorded and returns
-.Dv XTC_E_RANGE .
+.Dv XTC_E_RESOURCE .
 Arming allocates 32 MiB for the old bytes and returns
 .Dv XTC_OK
 or
@@ -503,7 +503,7 @@ make the crash revert bytes a device would have kept.
 returns how many sectors of
 .Fa path Ns 's
 file the last crash reverted, and stores in
-.Fa dirty ,
+.Fa out_dirty ,
 when it is not
 .Dv NULL ,
 how many it decided; both are 0 for a file it did not touch.

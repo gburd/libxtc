@@ -43,7 +43,7 @@ static uint64_t         g_sim_stream[XTC_SIM_RNG_NSTREAMS];
 static int g_sched_pessimal_pct; /* per-1000; 0 = uniform */
 static int g_swizzle_pct;        /* per-1000; 0 = no reorder */
 static int64_t g_clock_skew_ns;  /* observer clock offset */
-static int g_clock_skew_jitter;  /* +/- ns seeded wobble */
+static int64_t g_clock_skew_jitter;  /* +/- ns seeded wobble */
 
 /* Semantic consistency check (FoundationDB's end-of-test consistency
  * workload): an optional callback the sim runs at quiescence, AFTER all
@@ -283,7 +283,7 @@ xtc_sim_deactivate(void)
 	xtc_atomic_store_i32(&g_sched_pessimal_pct, 0, xtc_mo_release);
 	xtc_atomic_store_i32(&g_swizzle_pct, 0, xtc_mo_release);
 	xtc_atomic_store_i64(&g_clock_skew_ns, 0, xtc_mo_release);
-	xtc_atomic_store_i32(&g_clock_skew_jitter, 0, xtc_mo_release);
+	xtc_atomic_store_i64(&g_clock_skew_jitter, 0, xtc_mo_release);
 	g_consistency_fn = NULL;
 	g_consistency_arg = NULL;
 }
@@ -540,10 +540,10 @@ __xtc_sim_swizzle_pct(void)
 
 /* PUBLIC: void xtc_sim_set_consistency_check __P((xtc_sim_consistency_fn, void *)); */
 void
-xtc_sim_set_consistency_check(xtc_sim_consistency_fn fn, void *arg)
+xtc_sim_set_consistency_check(xtc_sim_consistency_fn fn, void *user)
 {
 	g_consistency_fn = fn;
-	g_consistency_arg = arg;
+	g_consistency_arg = user;
 }
 
 /* PUBLIC: int __xtc_sim_run_consistency_check __P((void)); */
@@ -1027,7 +1027,7 @@ __xtc_sim_io_wb_synced(int fd)
  * rest, newest first.
  * Bounded: XTC_SIM_NS_MAX pending changes, XTC_SIM_NS_SAVE_MAX bytes saved per
  * file, paths under XTC_SIM_NS_PATH; a change past a bound is counted
- * and xtc_sim_io_ns_crash returns XTC_E_RANGE, so it is never silently
+ * and xtc_sim_io_ns_crash returns XTC_E_RESOURCE, so it is never silently
  * left out.  The sim runs on one thread; the lock is for a test thread
  * that arms or crashes the model between runs.
  */
@@ -1257,7 +1257,7 @@ xtc_sim_io_ns_crash(void)
 	 * moves it.  The sector model, when armed, replaces the prefix
 	 * truncation. */
 	frc = sect_on() ? sect_crash() : file_crash();
-	rc = frc == XTC_E_RANGE ? XTC_OK : frc;
+	rc = frc == XTC_E_RESOURCE ? XTC_OK : frc;
 	(void)pthread_mutex_lock(&g_ns_lock);
 	for (k = g_ns_n - 1; k >= 0; k--) {
 		e = &g_ns[k];
@@ -1277,8 +1277,8 @@ xtc_sim_io_ns_crash(void)
 			break;
 		}
 	}
-	if (rc == XTC_OK && (g_ns_lost != 0 || frc == XTC_E_RANGE))
-		rc = XTC_E_RANGE;
+	if (rc == XTC_OK && (g_ns_lost != 0 || frc == XTC_E_RESOURCE))
+		rc = XTC_E_RESOURCE;
 	ns_free_locked();
 	(void)pthread_mutex_unlock(&g_ns_lock);
 	return rc;
@@ -1348,7 +1348,7 @@ xtc_sim_io_ns_crash(void)
  * XTC_SIM_FILE_MAX files a new file has generation 0 (the watch still
  * sees its name and size), and a write to it while the write-back model
  * is armed is counted as lost, so xtc_sim_io_ns_crash returns
- * XTC_E_RANGE rather than leaving the file whole.
+ * XTC_E_RESOURCE rather than leaving the file whole.
  */
 #if !defined(_WIN32)
 #define XTC_SIM_FILE_MAX 1024
@@ -1410,7 +1410,7 @@ file_by_path_locked(const char *path)
 }
 
 /* A name that cannot be stored leaves the file unnamed, so the crash
- * cannot truncate it: counted as lost (XTC_E_RANGE from the crash). */
+ * cannot truncate it: counted as lost (XTC_E_RESOURCE from the crash). */
 static void
 file_set_path_locked(struct sim_file *f, const char *path)
 {
@@ -1541,7 +1541,7 @@ file_durable(const struct stat *st)
 }
 
 /* The crash, for data: truncate every named file to its durable end.
- * XTC_OK, XTC_E_IO if a truncate failed, XTC_E_RANGE if writes went to
+ * XTC_OK, XTC_E_IO if a truncate failed, XTC_E_RESOURCE if writes went to
  * files past the table's bound. */
 static int
 file_crash(void)
@@ -1565,7 +1565,7 @@ file_crash(void)
 		f->written = f->durable;
 	}
 	if (rc == XTC_OK && g_file_lost != 0)
-		rc = XTC_E_RANGE;
+		rc = XTC_E_RESOURCE;
 	(void)pthread_mutex_unlock(&g_file_lock);
 	return rc;
 }
@@ -1629,7 +1629,7 @@ __xtc_sim_io_path_gen(const char *path)
  * Bounded: XTC_SIM_SECT_FILES dirty files, XTC_SIM_SECT_MAX dirty
  * sectors.  A write the model cannot record (a bound, a failed dup or
  * read) is counted, and the crash applies the model to what it did
- * record and returns XTC_E_RANGE: never a silent prefix.
+ * record and returns XTC_E_RESOURCE: never a silent prefix.
  *
  * A write or sync made with a raw syscall is invisible to it.  A raw
  * write is simply not reverted; a raw SYNC is a hazard, because the
@@ -1703,7 +1703,7 @@ xtc_sim_io_sector_crash_enable(int on, unsigned survive_per_1000)
 	g_sect_last_n = 0;
 	/* Each pre-image is 512-byte aligned, which a read through the dup
 	 * of an O_DIRECT fd on a 512-byte-sector device needs.  A device
-	 * with larger sectors refuses that read (counted, XTC_E_RANGE). */
+	 * with larger sectors refuses that read (counted, XTC_E_RESOURCE). */
 	if (on && g_sect_pre == NULL)
 		rc = __os_aligned_alloc(4096,
 		    (size_t)XTC_SIM_SECT_MAX * XTC_SIM_SECT,
@@ -1992,7 +1992,7 @@ sect_crash_file_locked(int file)
 }
 
 /* The crash, for data, with the sector model armed: see above.  XTC_OK,
- * XTC_E_IO if an undo failed, XTC_E_RANGE if a write went unrecorded. */
+ * XTC_E_IO if an undo failed, XTC_E_RESOURCE if a write went unrecorded. */
 static int
 sect_crash(void)
 {
@@ -2008,7 +2008,7 @@ sect_crash(void)
 		g_sect_last[g_sect_last_n++] = g_sect_file[k];
 	}
 	if (rc == XTC_OK && g_sect_lost != 0)
-		rc = XTC_E_RANGE;
+		rc = XTC_E_RESOURCE;
 	sect_clear_locked();
 	(void)pthread_mutex_unlock(&g_sect_lock);
 	return rc;
@@ -2018,17 +2018,17 @@ sect_crash(void)
  * PUBLIC: int xtc_sim_io_sector_reverted __P((const char *, unsigned *));
  *
  * What the last crash did to path's file: the sectors it reverted, and in
- * *dirty (if not NULL) the dirty sectors it decided.  0 and *dirty 0 for
- * a file it did not touch or a path that does not exist.
+ * *out_dirty (if not NULL) the dirty sectors it decided.  0 and *out_dirty 0
+ * for a file it did not touch or a path that does not exist.
  */
 int
-xtc_sim_io_sector_reverted(const char *path, unsigned *dirty)
+xtc_sim_io_sector_reverted(const char *path, unsigned *out_dirty)
 {
 	struct stat st;
 	int k, rev = 0;
 
-	if (dirty != NULL)
-		*dirty = 0;
+	if (out_dirty != NULL)
+		*out_dirty = 0;
 	if (path == NULL || lstat(path, &st) != 0)
 		return 0;
 	(void)pthread_mutex_lock(&g_sect_lock);
@@ -2037,8 +2037,8 @@ xtc_sim_io_sector_reverted(const char *path, unsigned *dirty)
 		    g_sect_last[k].ino != st.st_ino)
 			continue;
 		rev = (int)g_sect_last[k].reverted;
-		if (dirty != NULL)
-			*dirty = g_sect_last[k].dirty;
+		if (out_dirty != NULL)
+			*out_dirty = g_sect_last[k].dirty;
 		break;
 	}
 	(void)pthread_mutex_unlock(&g_sect_lock);
@@ -2081,11 +2081,11 @@ __xtc_sim_io_sect_synced(int fd)
 }
 
 int
-xtc_sim_io_sector_reverted(const char *path, unsigned *dirty)
+xtc_sim_io_sector_reverted(const char *path, unsigned *out_dirty)
 {
 	(void)path;
-	if (dirty != NULL)
-		*dirty = 0;
+	if (out_dirty != NULL)
+		*out_dirty = 0;
 	return 0;
 }
 
@@ -2126,20 +2126,21 @@ __xtc_sim_io_path_gen(const char *path)
 }
 #endif /* !_WIN32 */
 
-/* PUBLIC: uint64_t xtc_sim_io_durable_end __P((int)); */
+/* PUBLIC: int64_t xtc_sim_io_durable_end __P((int)); */
 /* The last fsync-confirmed byte offset on fd -- what survives a crash.
  * A recovery test truncates the file here.  Returns 0 for an untracked
- * fd or when the model is disarmed. */
-uint64_t
+ * fd or when the model is disarmed.  An offset fits an int64_t: the
+ * model records the ends of writes the file system accepted. */
+int64_t
 xtc_sim_io_durable_end(int fd)
 {
 	struct sim_wb_ent *e;
-	uint64_t d = 0;
+	int64_t d = 0;
 	if (!xtc_atomic_load_i32(&g_wb_on, xtc_mo_acquire))
 		return 0;
 	(void)pthread_mutex_lock(&g_wb_lock);
 	e = wb_slot_locked(fd);
-	if (e != NULL) d = e->durable_end;
+	if (e != NULL) d = (int64_t)e->durable_end;
 	(void)pthread_mutex_unlock(&g_wb_lock);
 	return d;
 }
@@ -2499,13 +2500,18 @@ xtc_sim_clock_is_active(void)
  * only stresses the OBSERVER.  Off by default.
  */
 
-/* PUBLIC: void xtc_sim_clock_skew __P((int64_t, int)); */
+/* PUBLIC: void xtc_sim_clock_skew __P((int64_t, int64_t)); */
 void
-xtc_sim_clock_skew(int64_t offset_ns, int jitter_ns)
+xtc_sim_clock_skew(int64_t offset_ns, int64_t jitter_ns)
 {
+	/* The band is drawn as 2 * jitter + 1 values: cap it so that stays
+	 * an int64_t. */
+	if (jitter_ns < 0)
+		jitter_ns = 0;
+	if (jitter_ns > INT64_MAX / 2 - 1)
+		jitter_ns = INT64_MAX / 2 - 1;
 	xtc_atomic_store_i64(&g_clock_skew_ns, offset_ns, xtc_mo_release);
-	xtc_atomic_store_i32(&g_clock_skew_jitter,
-	    jitter_ns < 0 ? 0 : jitter_ns, xtc_mo_release);
+	xtc_atomic_store_i64(&g_clock_skew_jitter, jitter_ns, xtc_mo_release);
 }
 
 /* PUBLIC: int __xtc_sim_vclock_observed __P((int64_t *)); */
@@ -2518,13 +2524,12 @@ xtc_sim_clock_skew(int64_t offset_ns, int jitter_ns)
 int
 __xtc_sim_vclock_observed(int64_t *out_ns)
 {
-	int64_t base, off;
-	int jit;
+	int64_t base, off, jit;
 	if (!xtc_atomic_load_i32(&g_vclock_on, xtc_mo_acquire))
 		return 0;
 	base = xtc_atomic_load_i64(&g_vclock_ns, xtc_mo_relaxed);
 	off = xtc_atomic_load_i64(&g_clock_skew_ns, xtc_mo_relaxed);
-	jit = xtc_atomic_load_i32(&g_clock_skew_jitter, xtc_mo_relaxed);
+	jit = xtc_atomic_load_i64(&g_clock_skew_jitter, xtc_mo_relaxed);
 	if (jit > 0 && __xtc_sim_active()) {
 		/* Seeded wobble in [-jit, +jit] from the IO stream (an
 		 * observation draw, distinct from scheduler decisions). */

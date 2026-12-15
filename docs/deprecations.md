@@ -207,10 +207,14 @@ code.
 | `XTC_SCHED_NORMAL` | `XTC_THREAD_SCHED_NORMAL` | enum | as XTC_SCHED_BATCH |
 | `xtc_sim_active()` | `xtc_sim_is_active()` | function | xtc_sim.h: is_ is the prefix of a boolean (rule N5); same arguments |
 | `xtc_sim_clock_active()` | `xtc_sim_clock_is_active()` | function | as xtc_sim_active |
+| `xtc_sim_clock_skew()` | `xtc_sim_clock_skew()` | function | jitter_ns is an int64_t, as every duration (rule A3); an int argument converts, so a call compiles unchanged |
+| `xtc_sim_exec_run()` | `xtc_sim_exec_run()` | function | max_steps is an int64_t, not a long (32 bits on Windows); a long or int argument converts, so a call compiles unchanged |
 | `xtc_sim_ext` | `xtc_sim_external` | tag | the tag of xtc_sim_ext_t (struct xtc_sim_ext) |
 | `xtc_sim_ext_t` | `xtc_sim_external_t` | type | xtc_sim.h: one spelling of the noun, the one xtc_sim_external_begin and _complete use (rule N2) |
 | `xtc_sim_fault_point_fires()` | `xtc_sim_fault_point_fire_count()` | function | xtc_sim.h: count is the verb for a number of elements (rule N5); same arguments |
 | `xtc_sim_fault_points_seen()` | `xtc_sim_fault_point_reached_count()` | function | xtc_sim.h: as xtc_sim_buggify_reached_count, its buggify twin (rule N5); same arguments |
+| `xtc_sim_io_durable_end()` | `xtc_sim_io_durable_end()` | function | returns an int64_t, an offset (rule A3), not a uint64_t; check a comparison against an unsigned size |
+| `xtc_sim_io_ns_crash()` | `xtc_sim_io_ns_crash()` | function | a change past the model's bounds is XTC_E_RESOURCE, a configured cap (rule E2), XTC_E_RANGE in 2.x |
 | `xtc_sim_net_latency()` | `xtc_sim_net_latency_enable()` | function | xtc_sim.h: a knob is named for its verb, enable, as every other xtc_sim knob (rule N1); same arguments |
 | `xtc_sim_sched_pessimal()` | `xtc_sim_sched_pessimal_enable()` | function | as xtc_sim_net_latency |
 | `xtc_topo_cpu` | `xtc_topology_cpu` | tag | the tag of xtc_topo_cpu_t (struct xtc_topo_cpu) |

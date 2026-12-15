@@ -1128,10 +1128,10 @@ xtc_sim_state_hash(xtc_exec_t *e)
  * still alive but all parked (a deadlock: no waker can arrive), or a
  * negative code on a loop-step error / invariant violation.
  */
-static int __sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps);
+static int __sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps);
 
 int
-xtc_sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
+xtc_sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps)
 {
 #if defined(XTC_IO_BACKEND_SIM)
 	return __sim_exec_run(e, seed, max_steps);
@@ -1149,7 +1149,7 @@ xtc_sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
 }
 
 static int
-__sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
+__sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps)
 {
 	long steps = 0;
 	xtc_loop_t *saved;

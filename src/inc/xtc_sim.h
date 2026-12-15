@@ -93,11 +93,11 @@ XTC_API int      xtc_sim_nondeterminism_count(void);
  * is the +/- band of a seeded per-read wobble (0 = none).  Off by
  * default; reset on deactivate.
  *
- * PUBLIC: void xtc_sim_clock_skew __P((int64_t, int));
+ * PUBLIC: void xtc_sim_clock_skew __P((int64_t, int64_t));
  *
  * @context ANY
  */
-XTC_API void     xtc_sim_clock_skew(int64_t offset_ns, int jitter_ns);
+XTC_API void     xtc_sim_clock_skew(int64_t offset_ns, int64_t jitter_ns);
 
 /* Activate sim with a root seed (also resets every stream).  Idempotent
  * re-activation re-seeds.  xtc_sim_exec_run does this itself; call it
@@ -222,12 +222,12 @@ XTC_API void xtc_sim_io_stale_enable(unsigned pct_per_1000);
  * unless armed; bounded fd table.
  *
  * PUBLIC: void     xtc_sim_io_wb_enable __P((int));
- * PUBLIC: uint64_t xtc_sim_io_durable_end __P((int));
+ * PUBLIC: int64_t  xtc_sim_io_durable_end __P((int));
  *
  * @context ANY
  */
 XTC_API void     xtc_sim_io_wb_enable(int on);
-XTC_API uint64_t xtc_sim_io_durable_end(int fd);
+XTC_API int64_t  xtc_sim_io_durable_end(int fd);
 
 /*
  * Namespace crash model (2.4), the directory counterpart of the one
@@ -241,9 +241,9 @@ XTC_API uint64_t xtc_sim_io_durable_end(int fd);
  * back and the file it replaced restored, an unlinked one restored), as
  * a power cut would leave the file system.  Call it after the run,
  * before the recovery half of the test.  It returns XTC_OK, XTC_E_IO if
- * an undo failed, or XTC_E_RANGE if a change was past the model's bounds
- * (64 changes, 1 MiB per saved file, 511-byte paths) and could not be
- * undone.  Arming or crashing resets the journal.  With the write-back
+ * an undo failed, or XTC_E_RESOURCE if a change was past the model's
+ * bounds (64 changes, 1 MiB per saved file, 511-byte paths) and could
+ * not be undone.  Arming or crashing resets the journal.  With the write-back
  * model armed too, the crash first truncates every file opened through
  * xtc_aio_open_fd to what its last fsync covered, under the name it has
  * then (a file renamed into place without a data fsync comes back
@@ -276,13 +276,13 @@ XTC_API int      xtc_sim_io_ns_crash(void);
  * sector, 0 reverts every one; on 0 disarms the model.  Arming or crashing
  * empties the record (a simulator run starting does not).  Bounds: 64 files,
  * 65536 sectors; past them the crash applies the model to what it recorded
- * and returns XTC_E_RANGE.  It works whether or not
+ * and returns XTC_E_RESOURCE.  It works whether or not
  * xtc_sim_io_ns_enable is armed (the crash call is the same).  XTC_OK, or
  * XTC_E_NOMEM (32 MiB of pre-images are allocated at arm).  A write or sync
  * made with a raw syscall is not seen: such a sync can make the crash revert
- * bytes a device would have kept.  xtc_sim_io_sector_reverted(path, &dirty)
- * returns how many sectors of path's file the last crash reverted (and in
- * dirty how many it decided).  POSIX sim builds only (Windows: no-ops that
+ * bytes a device would have kept.  xtc_sim_io_sector_reverted(path,
+ * &out_dirty) returns how many sectors of path's file the last crash
+ * reverted (and in out_dirty, when not NULL, how many it decided).  POSIX sim builds only (Windows: no-ops that
  * return XTC_OK and 0).
  *
  * PUBLIC: int      xtc_sim_io_sector_crash_enable __P((int, unsigned));
@@ -293,7 +293,7 @@ XTC_API int      xtc_sim_io_ns_crash(void);
 XTC_API int      xtc_sim_io_sector_crash_enable(int on,
                      unsigned survive_per_1000);
 XTC_API int      xtc_sim_io_sector_reverted(const char *path,
-                     unsigned *dirty);
+                     unsigned *out_dirty);
 
 /*
  * With xtc_sim_io_faults_enable on, a failed namespace op changes
@@ -431,11 +431,12 @@ XTC_API int      xtc_sim_clock_is_active(void);
  * negative code on a loop-step error.  Declared opaquely (xtc_exec is
  * defined in xtc_exec.h).
  *
- * PUBLIC: int xtc_sim_exec_run __P((struct xtc_exec *, uint64_t, long));
+ * PUBLIC: int xtc_sim_exec_run __P((struct xtc_exec *, uint64_t, int64_t));
  */
 struct xtc_exec;
 /* @context THREAD */
-XTC_API int      xtc_sim_exec_run(struct xtc_exec *e, uint64_t seed, long max_steps);
+XTC_API int      xtc_sim_exec_run(struct xtc_exec *e, uint64_t seed,
+                     int64_t max_steps);
 
 /* Structural invariant checker (run after each sim step): returns
  * XTC_OK if all per-loop invariants hold, XTC_E_INTERNAL on the first
@@ -506,9 +507,10 @@ XTC_API void xtc_sim_swizzle_disable(void);
  *
  * PUBLIC: void xtc_sim_set_consistency_check __P((xtc_sim_consistency_fn, void *));
  */
-typedef int (*xtc_sim_consistency_fn)(void *arg);
+typedef int (*xtc_sim_consistency_fn)(void *user);
 /* @context ANY */
-XTC_API void xtc_sim_set_consistency_check(xtc_sim_consistency_fn fn, void *arg);
+XTC_API void xtc_sim_set_consistency_check(xtc_sim_consistency_fn fn,
+                 void *user);
 
 /*
  * Scheduled fd readiness: make fd ready for `revents` (XTC_IO_READABLE,

@@ -236,7 +236,7 @@ collector(void *arg)
  * records (lsn <= durable_lsn), matching the crash-recover crash model. */
 static int
 wal_truncate_to_durable(const char *path, uint64_t durable_lsn,
-    uint64_t durable_bytes, int wb_armed)
+    int64_t durable_bytes, int wb_armed)
 {
 	int fd = open(path, O_RDWR);
 	off_t off = 0, keep = 0;
@@ -256,7 +256,7 @@ wal_truncate_to_durable(const char *path, uint64_t durable_lsn,
 		 * even if the writer advanced durable_lsn past it.  When the
 		 * write-back model is armed, durable_bytes is authoritative
 		 * (0 legitimately means "nothing was fsync'd" -> keep nothing). */
-		if (wb_armed && (uint64_t)end > durable_bytes)
+		if (wb_armed && (int64_t)end > durable_bytes)
 			break;
 		keep = end;
 		off = end;
@@ -345,7 +345,7 @@ run_one(uint64_t seed, uint64_t *out_hash, int *out_viol, int *out_recovered,
 	char btB[]  = "/tmp/xtc-ccrash-btB-XXXXXX";
 	xtc_pid_t wp;
 	uint64_t dlsn = 0, h = 1469598103934665603ull;
-	uint64_t durable_bytes = 0;
+	int64_t durable_bytes = 0;
 	int i, w, fd, rc = -1, recovered = 0, acked = 0, rows = 0, sim_rc;
 
 	memset(g_acked, 0, sizeof g_acked);

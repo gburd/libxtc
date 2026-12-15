@@ -286,7 +286,8 @@ run_one(uint64_t seed, struct result *res)
 	wal_opts_t wo;
 	xtc_proc_opts_t ko = { .size = sizeof(xtc_proc_opts_t), .name = "killer" };
 	xtc_pid_t kp;
-	uint64_t fp = 0xCBF29CE484222325ull, durable;
+	uint64_t fp = 0xCBF29CE484222325ull;
+	int64_t durable;
 	int fd, i, rc, lost = 0;
 	uint32_t q;
 
