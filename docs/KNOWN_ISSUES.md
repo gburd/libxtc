@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.1): sqlxtc could lose commits on a restart right after a kill -9
+
+A process killed with an io_uring write in flight is reaped before the
+write reaches the file: the kernel completes the request after the
+exit, tens of milliseconds later on a slow disk.  The sqlxtc example's
+open could run in that window, read the WAL, truncate its torn tail and
+append there, and the dead process's last frame then landed on top of
+the new one: a commit the restarted server had acknowledged was lost,
+and one it had dropped came back.  The CI failure of
+`test_crash_oracle` on seed 6 was this; on a store over a disk with a
+25 ms write latency it failed nearly every run, on 2.9 and on main.
+Every fd that writes a store file now holds a shared `flock`, which the
+in-flight request keeps alive past the exit, and the open takes an
+exclusive one on the page file and each WAL segment before it reads
+them, waiting up to 60 s (and refusing the open with every file
+untouched if a writer is still there).  The oracle passed 9 of 9 runs on
+the slow disk after.  `test_close_kill` checks that the open waits.
+The library is not affected: this is the example's storage engine.
+
 ## FIXED (main, 2.1.15): a timed wait on Windows could time out early
 
 On Windows a timed off-loop wait (`xtc_amutex`, `xtc_arwlock`,
