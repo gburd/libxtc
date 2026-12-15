@@ -329,7 +329,7 @@ timeout_call_driver(void *arg)
 	int rc;
 	uint8_t req = 0;
 	rc = xtc_svr_call(target, &req, 1, &r, &rs, 30 * 1000 * 1000);
-	if (rc == XTC_E_AGAIN)
+	if (rc == XTC_E_TIMEDOUT)
 		xtc_atomic_store_i32(&g_call_timeout_seen, 1, xtc_mo_seq_cst);
 	if (r) __os_free(r);
 }

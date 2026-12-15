@@ -178,7 +178,7 @@ test_notify(const MunitParameter p[], void *d)
 
 	t0 = xtc_clock_mono();
 	munit_assert_int(xtc_thrd_wait(&it, 1, 30 * MS, &ready), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_llong(xtc_clock_mono() - t0, >=, 25 * MS);
 	munit_assert_int(ready, ==, 0);
 	xtc_notify_destroy(n);
@@ -425,7 +425,7 @@ test_timeout_ns(const MunitParameter p[], void *d)
 	for (i = 0; i < 10; i++) {
 		t0 = xtc_clock_mono();
 		munit_assert_int(xtc_thrd_wait(&it, 1, 100 * 1000, NULL), ==,
-		    XTC_E_AGAIN);
+		    XTC_E_TIMEDOUT);
 		el = xtc_clock_mono() - t0;
 		munit_assert_llong((long long)el, >=, 100 * 1000);
 		if (el < best)
@@ -504,7 +504,7 @@ test_sim_clock(const MunitParameter p[], void *d)
 	xtc_sim_clock_disable();
 	xtc_sim_deactivate();
 	xtc_notify_destroy(s.n);
-	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	munit_assert_int(s.rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_llong((long long)s.el, >=, 50 * MS);
 	munit_assert_llong((long long)s.el, <, 2000 * MS);
 	return MUNIT_OK;

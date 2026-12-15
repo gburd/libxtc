@@ -421,7 +421,7 @@ __svr_entry(void *arg)
 		struct __xtc_dtor_take dt;
 
 		rc = __xtc_recv_dtor(&msg, &size, &dt, 100LL * 1000 * 1000);
-		if (rc == XTC_E_AGAIN) continue;
+		if (xtc_err_is_timeout(rc)) continue;
 		if (rc != XTC_OK) break;
 		/* In hand from here: an exit frees it (__svr_exited). */
 		s->inflight = msg;
@@ -666,7 +666,7 @@ xtc_svr_join(xtc_svr_t *s, int64_t timeout_ns)
 	 * timeout can expire while the server is still running its recv
 	 * loop; freeing s then would be a use-after-free the moment the
 	 * server next reads s->stop_requested (found by DST + ASan).
-	 * On timeout, report XTC_E_AGAIN and leave
+	 * On timeout, report XTC_E_TIMEDOUT and leave
 	 * s intact so the caller can join again (the server's async stop
 	 * has not drained yet).  A blocking join (timeout_ns < 0) waits
 	 * until the server signals, so it always reclaims.
@@ -725,8 +725,9 @@ __svr_wait_slot(struct __svr_reply_slot *slot, xtc_pid_t target,
 			return XTC_E_ABORTED;
 		w = __svr_slice(deadline, tok);
 		rc = xtc_notify_wait(slot->done, w < 0 ? 0 : w);
-		if (rc != XTC_E_AGAIN) return rc;
-		if (w < 0) return XTC_E_AGAIN;           /* timed out */
+		if (!xtc_err_is_timeout(rc)) return rc;
+		if (w < 0)
+			return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 		if (__svr_gone(target)) return XTC_E_NOTFOUND;
 	}
 }
@@ -1098,9 +1099,10 @@ __recv_reply_for_tag(uint64_t tag, uint64_t mref, xtc_pid_t target, void **out,
 			msg = NULL;
 			continue;
 		}
-		if (rc != XTC_E_AGAIN) return rc;
+		if (!xtc_err_is_timeout(rc)) return rc;
 		if (gone) return XTC_E_NOTFOUND;
-		if (w < 0) return XTC_E_AGAIN;         /* timed out */
+		if (w < 0)
+			return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 		if (__svr_gone(target)) gone = 1;
 	}
 	/* Drop the trailing header: the caller gets the received block

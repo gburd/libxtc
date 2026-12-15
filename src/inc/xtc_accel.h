@@ -140,7 +140,7 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * runs out.  timeout_ns: XTC_FOREVER waits until the fence signals,
  * XTC_NOWAIT tries once, a positive value bounds the wait.  On the
  * fence signalling, resumes the fiber and returns XTC_OK.  Returns
- * XTC_E_AGAIN when the wait runs out (the fence never
+ * XTC_E_TIMEDOUT when the wait runs out (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
  * accelerator support or, on illumos, for a fence_fd this platform
  * cannot wait on.  On illumos that answer depends on the fd, and other

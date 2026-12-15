@@ -3259,7 +3259,7 @@ test_wait_fd_kill_releases_registration(const MunitParameter p[], void *d)
 	/* THE REGRESSION: pre-fix this was XTC_E_INTERNAL (a leaked
 	 * registration); it must be the clean timeout the wait asked for. */
 	munit_assert_int(xtc_atomic_load_i32(&g_krr_second_rc, xtc_mo_seq_cst),
-	    ==, XTC_E_AGAIN);
+	    ==, XTC_E_TIMEDOUT);
 	munit_assert_int(xtc_atomic_load_i32(&g_krr_second_revents,
 	                     xtc_mo_seq_cst) &
 	        XTC_WAIT_TIMEOUT,
@@ -3587,7 +3587,7 @@ test_wait_fd_fd_only(const MunitParameter p[], void *d)
 	munit_assert_int(g_fo_returns, ==, 1);
 	munit_assert_int(g_fo_rc1, ==, XTC_OK);
 	munit_assert_int(g_fo_rev1, ==, (int)XTC_IO_READABLE);
-	munit_assert_int(g_fo_rc2, ==, XTC_E_AGAIN);
+	munit_assert_int(g_fo_rc2, ==, XTC_E_TIMEDOUT);
 	munit_assert_int(g_fo_rev2, ==, (int)XTC_WAIT_TIMEOUT);
 	munit_assert_int(g_fo_depth, ==, 21); /* every message kept */
 

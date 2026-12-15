@@ -264,7 +264,7 @@ XTC_API int xtc_fs_sync_dir(const char *path);
  *                       not a directory, XTC_E_NOTFOUND, XTC_E_NOMEM, or
  *                       the error of arming the kernel watch.
  *   xtc_fs_watch_wait   XTC_OK when something changed since the last
- *                       wait (or the open), XTC_E_AGAIN when the wait
+ *                       wait (or the open), XTC_E_TIMEDOUT when the wait
  *                       ran out first (timeout_ns: XTC_FOREVER,
  *                       XTC_NOWAIT, or a bound), XTC_E_NOTFOUND
  *                       once the directory was removed or renamed away
@@ -289,7 +289,7 @@ XTC_API int xtc_fs_sync_dir(const char *path);
 typedef struct xtc_fs_watch xtc_fs_watch_t;
 /* @context THREAD */
 XTC_API int xtc_fs_watch_open(const char *path, xtc_fs_watch_t **out);
-/* XTC_E_AGAIN when the wait runs out (see above).
+/* XTC_E_TIMEDOUT when the wait runs out (see above).
  *
  * @context FIBER
  */

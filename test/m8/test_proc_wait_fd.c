@@ -160,7 +160,7 @@ test_wait_fd_timeout(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 
 	munit_assert_int(xtc_atomic_load_i32(&t_rc, xtc_mo_seq_cst), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_int(xtc_atomic_load_i32(&t_revents, xtc_mo_seq_cst) &
 	        XTC_WAIT_TIMEOUT,
 	    ==, XTC_WAIT_TIMEOUT);
@@ -470,7 +470,7 @@ test_wake_coalesces(const MunitParameter p[], void *d)
 	    (int)XTC_WAIT_WAKE);
 	munit_assert_int64(g_wbp_elapsed_ns, <, WAKE_TIMEOUT_NS / 2);
 	/* Five wakes, one consumed return: the second park times out. */
-	munit_assert_int(g_wbp_second_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_wbp_second_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int(g_wbp_second_revents, ==, (int)XTC_WAIT_TIMEOUT);
 	return MUNIT_OK;
 }
@@ -547,11 +547,11 @@ test_wake_recv_no_message(const MunitParameter p[], void *d)
 	/* No message was sent, so neither receive may report one, and
 	 * neither may report anything but its deadline. */
 	munit_assert_int(g_wrn_got_msg, ==, 0);
-	munit_assert_int(g_wrn_rc, ==, XTC_E_AGAIN);
-	munit_assert_int(g_wrn_second_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_wrn_rc, ==, XTC_E_TIMEDOUT);
+	munit_assert_int(g_wrn_second_rc, ==, XTC_E_TIMEDOUT);
 	/* The receive consumed the wake: nothing is left to end this park
 	 * early, so its own timeout owns it. */
-	munit_assert_int(g_wrn_after_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_wrn_after_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int(g_wrn_after_revents, ==, (int)XTC_WAIT_TIMEOUT);
 	return MUNIT_OK;
 }

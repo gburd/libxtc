@@ -3829,7 +3829,7 @@ xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
 		if (deadline >= 0) {
 			(void)__os_clock_mono(&now);
 			if (now >= deadline)
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 		}
 		if ((p = __resolve(to, NULL)) == NULL)
 			return XTC_E_INVAL;
@@ -4702,7 +4702,7 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 				 * that brought us here may have been a sender's
 				 * poke, leaving the timer armed-but-unfired. */
 				__xtc_task_cancel_park_timer(self->task);
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 			}
 			/* Cancel any stale park timer before re-arming: a
 			 * migratable fiber resumed (work-stolen / spuriously) on a
@@ -5051,7 +5051,7 @@ xtc_recv_correlate(const void *corr_value, size_t corr_size,
 	struct corr_ctx ctx;
 	int64_t deadline = -1;
 	int collected = 0;
-	int rc;
+	int rc = XTC_OK;
 
 	if (corr_value == NULL || corr_size == 0 ||
 	    n_expected <= 0 || out_msgs == NULL || out_n == NULL)
@@ -5083,13 +5083,19 @@ xtc_recv_correlate(const void *corr_value, size_t corr_size,
 		if (rc == XTC_OK) {
 			collected++;
 		} else {
-			/* AGAIN (timeout) or other error: stop. */
+			/* The run-out or another error: stop. */
 			break;
 		}
 	}
 
 	*out_n = collected;
-	return (collected == n_expected) ? XTC_OK : XTC_E_AGAIN;
+	if (collected == n_expected)
+		return XTC_OK;
+	/* Past the deadline the last receive polled (per_call_to 0), and
+	 * its "nothing now" is this call's run-out. */
+	if (rc == XTC_E_AGAIN && timeout_ns != 0)
+		rc = XTC_E_TIMEDOUT;
+	return rc;
 }
 
 #if !defined(_WIN32)
@@ -5608,7 +5614,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	__xtc_proc_kill_deliver(self); /* may not return */
 
 	/*
-	 * Decide return code: XTC_E_AGAIN means the DEADLINE EXPIRED and
+	 * Decide return code: XTC_E_TIMEDOUT means the DEADLINE EXPIRED and
 	 * nothing else fired, so it is gated on the TIMEOUT BIT actually
 	 * being set -- not merely on a timeout having been SUPPLIED.
 	 *
@@ -5620,7 +5626,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	 * XTC_E_AGAIN with revents == 0, and a consumer that reads
 	 * XTC_E_AGAIN as "my deadline expired" then abandoned the wait ~990ms
 	 * early.  The header contract (xtc_proc.h) is explicit: XTC_OK on a
-	 * non-timeout wakeup, XTC_E_AGAIN only when "timeout fired with
+	 * non-timeout wakeup, XTC_E_TIMEDOUT only when "timeout fired with
 	 * nothing else" and *out_revents carries XTC_WAIT_TIMEOUT.
 	 *
 	 * A bit-less wake now returns XTC_OK with *out_revents == 0, which is
@@ -5637,8 +5643,9 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 		*out_revents = 0;
 		return XTC_E_INVAL;
 	}
+	/* XTC_NOWAIT found nothing: "would block now", not a run-out. */
 	if (revents == (uint32_t)XTC_WAIT_TIMEOUT)
-		return XTC_E_AGAIN;
+		return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 	return XTC_OK;
 }
 
@@ -5649,7 +5656,8 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
  * for interest or timeout_ns passes (< 0: no limit).  The task-level
  * half of xtc_proc_wait_fd: no mailbox, no kill, no wake to consume, so
  * the only wake sources are the fd and the timer.  XTC_OK when the fd
- * fired, XTC_E_AGAIN at the timeout, or the registration's error.
+ * fired, XTC_E_TIMEDOUT at the timeout (XTC_E_AGAIN for a timeout of 0),
+ * or the registration's error.
  *
  * Registers on the loop the coroutine runs on.  A coroutine is pinned
  * (xtc_coro_spawn), so it resumes there; the claim on park_fd decides
@@ -5695,14 +5703,17 @@ __coro_wait_fd(xtc_task_t *t, int fd, uint32_t interest, int64_t timeout_ns)
 	__xtc_task_cancel_park_timer(t);
 	if ((revents & XTC_IO_ERR) != 0 && __wait_fd_closed(fd))
 		return XTC_E_INVAL;
-	return revents == (uint32_t)XTC_WAIT_TIMEOUT ? XTC_E_AGAIN : XTC_OK;
+	if (revents != (uint32_t)XTC_WAIT_TIMEOUT)
+		return XTC_OK;
+	return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 }
 
 /*
  * Wait for fd on whatever fiber is running: a proc parks in
  * xtc_proc_wait_fd (mail-blind), a coroutine parks its task.  XTC_OK
  * when the fd may be ready (a proc's kill or xtc_proc_wake also ends
- * the wait: re-check and retry), XTC_E_AGAIN at the timeout, the wait's
+ * the wait: re-check and retry), XTC_E_TIMEDOUT at the timeout (XTC_E_AGAIN
+ * for a timeout of 0), the wait's
  * error otherwise.  XTC_E_STATE off any fiber, where the caller blocks
  * its own thread (poll(2)).  For the library's own fd waits, which
  * through 2.7 asked for a pid and so made a coroutine poll(2) on its

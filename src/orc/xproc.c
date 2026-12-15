@@ -1063,7 +1063,7 @@ xtc_xproc_win_child_maybe(int argc, char **argv)
 	/* First frame is the parent's copied arg (possibly empty). */
 	if ((r = xtc_net_recv_frame((int)fd, &arg, &alen, 0,
 	    10LL * 1000 * 1000 * 1000)) != XTC_OK)
-		_exit(r == XTC_E_AGAIN ? XPROC_CHILD_E_ARG_TIMEOUT
+		_exit(r == XTC_E_TIMEDOUT ? XPROC_CHILD_E_ARG_TIMEOUT
 		                       : XPROC_CHILD_E_ARG);
 	if ((fn = __xproc_lookup_entry(entry)) == NULL) {
 		if (arg != NULL) __os_free(arg);
@@ -1279,7 +1279,7 @@ shadow_proc(void *a)
 		/* In slices, so a linked caller's exit is read between them:
 		 * the wait itself is mail-blind. */
 		while ((wrc = xtc_osproc_wait(os, &status,
-		    XPROC_LINK_SLICE_NS)) == XTC_E_AGAIN)
+		    XPROC_LINK_SLICE_NS)) == XTC_E_TIMEDOUT)
 			__shadow_end_link(s);
 	} else {
 		/* Relaying: alternate reading the channel with checking the

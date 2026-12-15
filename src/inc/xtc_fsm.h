@@ -183,7 +183,7 @@ XTC_API int       xtc_fsm_stop(xtc_fsm_t *fsm);
 /* Wait for the machine to exit, then free its handle.  timeout_ns:
  * XTC_FOREVER waits until it exits, XTC_NOWAIT tries once, a positive
  * value bounds the wait.  On XTC_OK the handle is invalid; on
- * XTC_E_AGAIN (timeout) it is left intact so the caller may join
+ * XTC_E_TIMEDOUT (the wait ran out) it is left intact so the caller may join
  * again.  The start loop must outlive the join: do not finalize it
  * until xtc_fsm_join has returned XTC_OK.
  *
@@ -206,8 +206,8 @@ XTC_API int       xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len);
 
 /* Synchronous event: deliver `req`, block until the machine replies or
  * timeout_ns elapses.  On XTC_OK, *out_reply / *out_size receive a
- * heap buffer the caller must xtc_free.  Returns XTC_E_AGAIN on
- * timeout, XTC_E_NOTFOUND if the machine stops (or dies) without
+ * heap buffer the caller must xtc_free.  Returns XTC_E_TIMEDOUT when
+ * the wait runs out, XTC_E_NOTFOUND if the machine stops (or dies) without
  * replying -- noticed at once, by a monitor the call holds (2.2; before,
  * the caller waited out its timeout) -- XTC_E_INVAL on bad arguments or
  * a machine already gone.  Must be called from a proc: XTC_E_INVAL off

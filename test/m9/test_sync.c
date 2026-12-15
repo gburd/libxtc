@@ -469,9 +469,9 @@ static void
 to_mutex_waiter(void *arg)
 {
 	(void)arg;
-	/* Contended + finite deadline => must return XTC_E_AGAIN after the
+	/* Contended + finite deadline => must return XTC_E_TIMEDOUT after the
 	 * timer fires, and must unlink itself from the wait queue. */
-	if (xtc_amutex_lock(g_to_m, 20 * 1000 * 1000LL) == XTC_E_AGAIN)
+	if (xtc_amutex_lock(g_to_m, 20 * 1000 * 1000LL) == XTC_E_TIMEDOUT)
 		xtc_atomic_fetch_add_i32(&g_to_mutex_timedout, 1,
 		    xtc_mo_seq_cst);
 	else
@@ -495,11 +495,11 @@ to_rw_waiters(void *arg)
 {
 	(void)arg;
 	/* A writer holds it, so BOTH a reader and a writer must time out. */
-	if (xtc_arwlock_rdlock(g_to_rw, 20 * 1000 * 1000LL) == XTC_E_AGAIN)
+	if (xtc_arwlock_rdlock(g_to_rw, 20 * 1000 * 1000LL) == XTC_E_TIMEDOUT)
 		xtc_atomic_fetch_add_i32(&g_to_rd_timedout, 1, xtc_mo_seq_cst);
 	else
 		(void)xtc_arwlock_unlock(g_to_rw);
-	if (xtc_arwlock_wrlock(g_to_rw, 20 * 1000 * 1000LL) == XTC_E_AGAIN)
+	if (xtc_arwlock_wrlock(g_to_rw, 20 * 1000 * 1000LL) == XTC_E_TIMEDOUT)
 		xtc_atomic_fetch_add_i32(&g_to_wr_timedout, 1, xtc_mo_seq_cst);
 	else
 		(void)xtc_arwlock_unlock(g_to_rw);
@@ -2001,7 +2001,7 @@ tt_thread(void *arg)
 	for (i = 0; i < 300; i++) {
 		rc = am ? xtc_amutex_lock(g_tt_m, 1000 * 1000)
 		        : xtc_arwlock_wrlock(g_tt_rw, 1000 * 1000);
-		if (rc == XTC_E_AGAIN)
+		if (rc == XTC_E_TIMEDOUT)
 			continue;
 		if (rc != XTC_OK) {
 			xtc_atomic_fetch_add_i32(&g_tt_bad, 1, xtc_mo_seq_cst);
@@ -2279,7 +2279,7 @@ test_notify_opts_timeout(const MunitParameter p[], void *d)
 	for (i = 0; i < 5; i++) {
 		t0 = xtc_clock_mono();
 		munit_assert_int(xtc_notify_wait(n, 20 * 1000 * 1000), ==,
-		    XTC_E_AGAIN);
+		    XTC_E_TIMEDOUT);
 		el = xtc_clock_mono() - t0;
 		if (el < best)
 			best = el;

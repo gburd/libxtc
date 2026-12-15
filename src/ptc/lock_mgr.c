@@ -681,7 +681,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 					/* Deadline reached; a grant may have
 					 * raced it (checked above), so this is
 					 * a genuine timeout. */
-					rc = XTC_E_AGAIN;
+					rc = XTC_E_TIMEDOUT;
 					xtc_atomic_fetch_add_u64(&m->n_timeouts,
 					    1, xtc_mo_relaxed);
 					break;
@@ -747,7 +747,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 				if (wait_rc != 0 && !e->granted &&
 				    !xtc_atomic_load_i32(&e->aborted,
 				        xtc_mo_acquire)) {
-					rc = XTC_E_AGAIN;
+					rc = XTC_E_TIMEDOUT;
 					xtc_atomic_fetch_add_u64(&m->n_timeouts,
 					    1, xtc_mo_relaxed);
 					break;
@@ -1035,7 +1035,7 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 		/*
 		 * Must wait.  The API has no timeout argument (frozen ABI), so
 		 * the wait is bounded by the locker's deadline
-		 * (xtc_lockmgr_id_set_timeout): past it -> XTC_E_AGAIN at
+		 * (xtc_lockmgr_id_set_timeout): past it -> XTC_E_TIMEDOUT at
 		 * once; none -> wait until granted or chosen as a deadlock
 		 * victim.  Before 1.50 this always waited forever, ignoring
 		 * the deadline.
@@ -1051,6 +1051,10 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 		}
 		(void)__xtc_mtx_unlock(&m->locker_lock);
 		rc = __do_acquire_locked(m, p, o, locker, new_mode, bound);
+		/* A bound of 0 (the deadline has passed) only tries, and its
+		 * "would block" is the locker's deadline running out. */
+		if (rc == XTC_E_AGAIN)
+			rc = XTC_E_TIMEDOUT;
 		if (rc == XTC_OK) {
 			/*
 			 * The wait granted a SECOND entry at new_mode (the

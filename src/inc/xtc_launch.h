@@ -12,7 +12,7 @@
  *	exceeds the deadline it is CANCELLED at the deadline (its recovery
  *	/ at-exit cleanup runs, so locks, fds, and memory contexts it
  *	registered are released -- no leak) and xtc_launch returns
- *	XTC_E_AGAIN.  This is the statement-timeout / bounded-untrusted-
+ *	XTC_E_TIMEDOUT.  This is the statement-timeout / bounded-untrusted-
  *	work primitive.
  *
  *	Precise-timeout on a RUNAWAY (a fn that never reaches a cooperative
@@ -72,8 +72,7 @@ typedef struct xtc_launch_opts {
  * != NULL, stores fn's return value.
  *
  * On deadline: cancels the child (xtc_exit_pid -> its recovery/at-exit
- * cleanup releases resources) and returns XTC_E_AGAIN (the runtime's
- * timeout/try-again code, as xtc_recv / xtc_svr_call use).
+ * cleanup releases resources) and returns XTC_E_TIMEDOUT.
  *
  * On a fault inside fn (contained by the per-fiber recovery): returns
  * XTC_E_ABORTED.

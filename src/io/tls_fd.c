@@ -131,7 +131,7 @@ xtc_tls_by_fd(int fd)
  * Wait for fd to be ready in direction `interest` until deadline_ns
  * (absolute, xtc_clock_mono; < 0 = none).  Parked on a fiber (a proc
  * mail-blind: the caller's queued messages are its own), poll(2) off
- * one.  XTC_OK when ready, XTC_E_AGAIN at the deadline, or the wait's
+ * one.  XTC_OK when ready, XTC_E_TIMEDOUT at the deadline, or the wait's
  * error.
  */
 static int
@@ -143,7 +143,7 @@ tls_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 	if (deadline_ns >= 0) {
 		(void)__os_clock_mono(&now);
 		if ((to = deadline_ns - now) <= 0)
-			return XTC_E_AGAIN;
+			return XTC_E_TIMEDOUT;
 	}
 	if ((rc = __xtc_fiber_wait_fd(fd, interest, to)) != XTC_E_STATE)
 		return rc;
@@ -160,7 +160,7 @@ tls_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 		} while (rc < 0 && errno == EINTR);
 		if (rc < 0)
 			return XTC_E_IO;
-		return rc == 0 ? XTC_E_AGAIN : XTC_OK;
+		return rc == 0 ? XTC_E_TIMEDOUT : XTC_OK;
 	}
 #else
 	return XTC_E_NOSYS; /* off a proc on Windows: drive it yourself */

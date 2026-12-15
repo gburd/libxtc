@@ -1400,14 +1400,14 @@ test_fs_watch(const MunitParameter p[], void *d)
 	xtc_loop_destroy(loop);
 
 	munit_assert_int(c.rc_change, ==, XTC_OK);
-	munit_assert_int(c.rc_quiet, ==, XTC_E_AGAIN);
+	munit_assert_int(c.rc_quiet, ==, XTC_E_TIMEDOUT);
 	munit_assert_int(c.rc_burst, ==, XTC_OK);
-	munit_assert_int(c.rc_after, ==, XTC_E_AGAIN);   /* coalesced */
+	munit_assert_int(c.rc_after, ==, XTC_E_TIMEDOUT);   /* coalesced */
 
 	/* Off a proc it blocks the thread, with the same answers. */
 	munit_assert_int(xtc_fs_watch_open(c.dir, &w), ==, XTC_OK);
 	munit_assert_int(xtc_fs_watch_wait(w, 10 * 1000 * 1000), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	snprintf(path, sizeof path, "%s/x.0", c.dir);
 	munit_assert_int(xtc_fs_unlink(path), ==, XTC_OK);
 	munit_assert_int(xtc_fs_watch_wait(w, 1000LL * 1000 * 1000), ==,

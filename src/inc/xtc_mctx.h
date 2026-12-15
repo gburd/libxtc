@@ -262,10 +262,11 @@ XTC_API int     xtc_arena_group_add(xtc_arena_group_t *g);
  * Callable from a fiber or a plain thread (the wait yields on a fiber,
  * sleeps the OS thread off one), but NOT from a member of the group
  * itself (that would be suicide mid-wait); XTC_E_INVAL if the caller is
- * a member.  timeout_ns is an exception to the rule in xtc_base.h: any
- * negative value, XTC_FOREVER included, checks each member once, as
- * XTC_NOWAIT does.  That is the contract the call has had since it was
- * added, and it is kept.
+ * a member.  timeout_ns: XTC_FOREVER waits for each member until it is
+ * gone (a member masked with the kill deferred is waited for until its
+ * mask drops), XTC_NOWAIT checks each member once, a positive value
+ * bounds the wait per member.  Through 2.x it treated any negative value
+ * as XTC_NOWAIT.
  *
  * @context FIBER
  */

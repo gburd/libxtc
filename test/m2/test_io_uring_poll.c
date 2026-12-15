@@ -389,7 +389,7 @@ idle_fiber(void *arg)
 		rev = 0;
 		r = xtc_proc_wait_fd(g_sp[i][0], XTC_IO_READABLE,
 		    20LL * 1000000, &rev);
-		if (r == XTC_E_AGAIN && (rev & XTC_WAIT_TIMEOUT) &&
+		if (r == XTC_E_TIMEDOUT && (rev & XTC_WAIT_TIMEOUT) &&
 		    !(rev & XTC_IO_READABLE))
 			xtc_atomic_fetch_add_i32(&g_timeouts, 1,
 			    xtc_mo_seq_cst);

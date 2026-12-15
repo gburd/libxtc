@@ -343,7 +343,7 @@ fut_kill_deliver(int *masked)
  * Shared body for await (timeout_ns forced negative, fiber-only in
  * spirit but tolerant) and wait (any timeout, fiber or thread).  On
  * completion, writes *out, returns the status, and CONSUMES the future
- * (frees the handle + drops its ref).  On timeout returns XTC_E_AGAIN
+ * (frees the handle + drops its ref).  On timeout returns XTC_E_TIMEDOUT
  * WITHOUT consuming.
  */
 static int
@@ -424,7 +424,7 @@ future_get(xtc_future_t *fut, intptr_t *out, int64_t timeout_ns)
 		if (timed_out) {
 			(void)__xtc_mtx_unlock(&c->lock);
 			if (masked != 0) (void)xtc_mask_leave();
-			return XTC_E_AGAIN;   /* wait timed out; future NOT consumed */
+			return XTC_E_TIMEDOUT;   /* wait timed out; future NOT consumed */
 		}
 		if (out != NULL)
 			*out = c->value;
@@ -447,7 +447,7 @@ future_get(xtc_future_t *fut, intptr_t *out, int64_t timeout_ns)
 			if (pthread_cond_timedwait(&c->cv, &c->lock, &ts) != 0) {
 				if (!c->ready) {
 					(void)__xtc_mtx_unlock(&c->lock);
-					return XTC_E_AGAIN;   /* not consumed */
+					return XTC_E_TIMEDOUT;   /* not consumed */
 				}
 				break;
 			}

@@ -64,8 +64,9 @@ XTC_API int  xtc_notify_signal(xtc_notify_t *n);
 
 /* Block (yield) the calling task until a signal arrives.  timeout_ns:
  * XTC_FOREVER waits for the signal, XTC_NOWAIT tries once, a positive
- * value bounds the wait.  Returns XTC_E_AGAIN when it runs out, XTC_OK
- * on signal received.
+ * value bounds the wait.  Returns XTC_E_TIMEDOUT when it runs out,
+ * XTC_E_AGAIN when XTC_NOWAIT found no signal, XTC_OK on signal
+ * received.
  *
  * @context FIBER
  */
@@ -135,7 +136,7 @@ XTC_API int  xtc_sem_post(xtc_sem_t *s, unsigned n);
 /* Take `n` units, blocking up to timeout_ns.  A parked fiber stays
  * queued until it takes its units, times out or is killed.  timeout_ns:
  * XTC_FOREVER waits until it takes them, XTC_NOWAIT tries once, a
- * positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * positive value bounds the wait (XTC_E_TIMEDOUT when it runs out).
  *
  * @context FIBER
  */
@@ -251,8 +252,8 @@ XTC_API xtc_amutex_t *xtc_amutex_static(unsigned slot);
 /* @context ANY */
 XTC_API void xtc_amutex_destroy(xtc_amutex_t *m);
 /* Take the mutex.  timeout_ns: XTC_FOREVER waits until granted,
- * XTC_NOWAIT tries once, a positive value bounds the wait (XTC_E_AGAIN
- * when it runs out).
+ * XTC_NOWAIT tries once, a positive value bounds the wait
+ * (XTC_E_TIMEDOUT when it runs out).
  *
  * @context FIBER
  */
@@ -275,7 +276,7 @@ typedef struct xtc_arwlock xtc_arwlock_t;
  * block on a condvar.  FIFO fairness: an acquirer that finds a waiter
  * queued ahead queues too, so a read stream cannot starve a writer.
  * timeout_ns: XTC_FOREVER waits until granted, XTC_NOWAIT tries once, a
- * positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * positive value bounds the wait (XTC_E_TIMEDOUT when it runs out).
  * Release with xtc_arwlock_unlock regardless of mode.
  *
  * PUBLIC: int  xtc_arwlock_create __P((xtc_arwlock_t **));
@@ -308,7 +309,7 @@ typedef struct xtc_rwlock xtc_thrd_rwlock_t;
  * says so (2.2); the old xtc_rwlock_* names are deprecated, and 3.0
  * gives the xtc_rwlock name to the fiber lock.  timeout_ns: XTC_FOREVER
  * waits until granted, XTC_NOWAIT tries once, a positive value bounds
- * the wait (XTC_E_AGAIN when it runs out).
+ * the wait (XTC_E_TIMEDOUT when it runs out).
  *
  * PUBLIC: int  xtc_thrd_rwlock_create __P((xtc_thrd_rwlock_t **));
  * PUBLIC: void xtc_thrd_rwlock_destroy __P((xtc_thrd_rwlock_t *));
@@ -387,7 +388,7 @@ typedef struct xtc_gate xtc_gate_t;
  *
  * xtc_gate_drain's timeout_ns: XTC_FOREVER waits until the count is
  * zero, XTC_NOWAIT tries once, a positive value bounds the wait
- * (XTC_E_AGAIN when it runs out).
+ * (XTC_E_TIMEDOUT when it runs out).
  *
  * PUBLIC: int  xtc_gate_create __P((xtc_gate_t **));
  * PUBLIC: void xtc_gate_destroy __P((xtc_gate_t *));

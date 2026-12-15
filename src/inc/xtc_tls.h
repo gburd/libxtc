@@ -774,7 +774,7 @@ XTC_API int  xtc_tls_handshake(xtc_tls_t *tls);
  *	(POSIX; XTC_E_NOSYS on Windows).  Through 2.7 a coroutine blocked
  *	its loop thread in poll(2).
  *
- *	Returns XTC_OK, XTC_E_AGAIN when the deadline passed first (tear
+ *	Returns XTC_OK, XTC_E_TIMEDOUT when the deadline passed first (tear
  *	the connection down), XTC_E_NOSYS for a custom-transport session
  *	(no fd to wait on) or with no TLS compiled in, or the handshake's
  *	own error, as xtc_tls_handshake.

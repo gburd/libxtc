@@ -102,7 +102,7 @@ XTC_API void xtc_reg_reaper(void *reg);
 
 /* Via-dispatch: look up `name` -> pid, then xtc_svr_call it.  Returns
  * XTC_E_NOTFOUND if the name is not registered, otherwise the result of
- * xtc_svr_call (XTC_E_AGAIN when the wait runs out).  Lets a client address a gen_server by registered name
+ * xtc_svr_call (XTC_E_TIMEDOUT when the wait runs out).  Lets a client address a gen_server by registered name
  * instead of holding its pid (the Erlang {via, ...} / global name
  * pattern).
  *
@@ -170,7 +170,8 @@ XTC_API int  xtc_reg_visit(xtc_reg_t *r, const char *name,
  * fiber (kill-safe); from a plain thread it blocks the thread.
  * timeout_ns: XTC_FOREVER waits for a holder, XTC_NOWAIT looks once, a
  * positive value bounds the wait.  Returns XTC_OK,
- * XTC_E_AGAIN when the time ran out, XTC_E_INVAL for a NULL argument,
+ * XTC_E_TIMEDOUT when the wait runs out, XTC_E_AGAIN when XTC_NOWAIT
+ * found no holder, XTC_E_INVAL for a NULL argument,
  * XTC_E_NOMEM / XTC_E_RESOURCE if the wait could not be set up,
  * XTC_E_STATE where it would wait on the simulator's own thread off a
  * proc (an xtc_sim_external_complete delivery fn: no registration can
@@ -189,7 +190,8 @@ XTC_API int xtc_reg_whereis_wait(xtc_reg_t *r, const char *name,
  * dies before taking it, the message is lost with the mailbox).  One
  * deadline for the whole call.  For a device or I/O thread that reports
  * to a supervised service which may be restarting.  Returns XTC_OK,
- * XTC_E_AGAIN when the time ran out, XTC_E_INVAL for a NULL argument,
+ * XTC_E_TIMEDOUT when the wait runs out, XTC_E_AGAIN when XTC_NOWAIT
+ * could not send at once, XTC_E_INVAL for a NULL argument,
  * XTC_E_NOMEM, XTC_E_STATE for a wait it cannot make (as
  * xtc_reg_whereis_wait and xtc_send_wait).
  *

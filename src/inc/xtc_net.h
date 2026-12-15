@@ -149,8 +149,8 @@ XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
 /* xtc_net_dial, then wait for the connect to finish or for the absolute
  * deadline deadline_ns (an xtc_clock_mono time; negative: none) to pass.  On
  * a fiber it parks; off one the OS thread blocks in poll(2) (WSAPoll on
- * Windows).  XTC_OK with a connected fd in *out_fd; XTC_E_AGAIN when the
- * deadline passed first; the connect's own failure as XTC_E_SYS(errno),
+ * Windows).  XTC_OK with a connected fd in *out_fd; XTC_E_TIMEDOUT when
+ * the deadline passed first; the connect's own failure as XTC_E_SYS(errno),
  * so the kernel's connect timeout is XTC_E_SYS(ETIMEDOUT) and stays
  * distinguishable from the caller's deadline.  On every failure the fd
  * is closed and *out_fd is -1.  (2.4)
@@ -158,7 +158,7 @@ XTC_API int xtc_net_dial(xtc_net_family_t fam, const char *host, int port,
  * Since 2.5 the deadline also covers the HOST LOOKUP this call makes
  * first: a name that is not a numeric address is resolved on the
  * blocking pool, so the loop thread keeps running, and a lookup still
- * unfinished at the deadline returns XTC_E_AGAIN (the pool thread runs
+ * unfinished at the deadline returns XTC_E_TIMEDOUT (the pool thread runs
  * its getaddrinfo to the end and discards the result).  Through 2.4 the
  * deadline started after the lookup, which blocked the loop for as long
  * as the resolver took -- 3.4 to 3.7 s per call for a consumer whose
@@ -381,7 +381,7 @@ XTC_API int xtc_net_udp_recvn(int fd, xtc_net_dgram_t *d, int n,
  *
  *   A DEADLINE bounds the lookup, on a fiber and on a plain thread
  *   alike: xtc_dns_resolve_deadline and xtc_net_dial_deadline return
- *   XTC_E_AGAIN when their deadline passes first.  Without a deadline
+ *   XTC_E_TIMEDOUT when their deadline passes first.  Without a deadline
  *   the lookup is NOT bounded, on either -- a getaddrinfo in flight
  *   cannot be cancelled, so a caller that needs a bound must give one.
  *   What the deadline bounds is the CALLER's wait: the pool thread
@@ -401,7 +401,7 @@ XTC_API int xtc_dns_resolve(const char *hostname, int port,
 
 /* xtc_dns_resolve with the lookup bounded by the absolute deadline
  * deadline_ns (an xtc_clock_mono time; negative: none, identical to
- * xtc_dns_resolve).  XTC_E_AGAIN when the deadline passed before the
+ * xtc_dns_resolve).  XTC_E_TIMEDOUT when the deadline passed before the
  * lookup finished, XTC_E_INVAL for a bad argument or a name that does
  * not resolve.  (2.5)
  *
@@ -425,7 +425,8 @@ XTC_API int xtc_dns_resolve_deadline(const char *hostname, int port,
  * xtc_net_recv_frame allocates the frame with the xtc allocator (free
  * it with xtc_free) and rejects a claimed length above max_len
  * (max_len 0 = no cap) with XTC_E_RANGE -- so a peer cannot force an
- * unbounded allocation.  Returns XTC_E_AGAIN on timeout, XTC_E_INVAL
+ * unbounded allocation.  Returns XTC_E_TIMEDOUT when the wait runs out,
+ * XTC_E_AGAIN when XTC_NOWAIT found no frame, XTC_E_INVAL
  * if the peer closed mid-frame.  A zero-length frame returns XTC_OK
  * with *out == NULL.
  *

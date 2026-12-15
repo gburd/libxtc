@@ -313,7 +313,7 @@ fsm_entry(void *arg)
 		 * event (msg == NULL, len == 0). */
 		to = r->timeout_ns > 0 ? r->timeout_ns : 100LL * 1000 * 1000;
 		rc = xtc_recv(&msg, &size, to);
-		if (rc == XTC_E_AGAIN) {
+		if (rc == XTC_E_TIMEDOUT) {
 			if (r->timeout_ns > 0) {
 				/* state timeout fired */
 				r->timeout_ns = -1;
@@ -484,7 +484,7 @@ xtc_fsm_join(xtc_fsm_t *fsm, int64_t timeout_ns)
 			if (timeout_ns == 0)
 				return XTC_E_AGAIN;
 			if (timeout_ns > 0 && waited >= timeout_ns)
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 			/* Off a proc too: xtc_proc_sleep refuses a plain
 			 * thread, and its result was ignored here, so the
 			 * join spun and counted 1 ms per failed call. */
@@ -632,7 +632,8 @@ __fsm_wait_reply(uint32_t tag, uint64_t mref, int64_t timeout_ns,
 		if (timeout_ns >= 0) {
 			(void)__os_clock_mono(&now);
 			if (now >= deadline)
-				return gone ? XTC_E_NOTFOUND : XTC_E_AGAIN;
+				return gone ? XTC_E_NOTFOUND :
+				    timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 			to = deadline - now;
 		}
 		if (gone)
@@ -642,7 +643,7 @@ __fsm_wait_reply(uint32_t tag, uint64_t mref, int64_t timeout_ns,
 		if (rc == XTC_E_AGAIN && gone)
 			return XTC_E_NOTFOUND;
 		if (rc != XTC_OK)
-			return rc; /* XTC_E_AGAIN on timeout */
+			return rc; /* XTC_E_TIMEDOUT on timeout */
 		if (!__fsm_is_reply(rmsg, rsize)) {
 			__os_free(rmsg); /* the machine's DOWN */
 			gone = 1;

@@ -549,7 +549,8 @@ __grp_member_gone(const struct grp_member *m)
 }
 
 /*
- * Poll until `pid` is reaped or `timeout_ns` elapses; 1 if reaped.
+ * Poll until `pid` is reaped or `timeout_ns` elapses (negative: until it
+ * is reaped); 1 if reaped.
  * Polling (not a condvar) for the same reason xtc_exit_pid_timeout
  * polls: the target acts on its own fiber and a wedged target signals
  * nothing.  Yields on a fiber, sleeps the OS thread off one.
@@ -564,7 +565,8 @@ __grp_wait_reaped(const struct grp_member *m, int64_t timeout_ns)
 		if (__grp_member_gone(m))
 			return 1;
 		(void)__os_clock_mono(&now);
-		if (timeout_ns <= 0 || now - start >= timeout_ns)
+		if (timeout_ns == 0 ||
+		    (timeout_ns > 0 && now - start >= timeout_ns))
 			return 0;
 		(void)__xtc_fiber_sleep(slice);
 		if (slice < 1000000)
@@ -591,10 +593,6 @@ xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
 	int n, i, all_gone = 1, rc = XTC_OK;
 
 	if (g == NULL) return XTC_E_INVAL;
-	/* This call's contract predates XTC_FOREVER: a negative timeout
-	 * checks each member once, as 0 does (xtc_mctx.h). */
-	if (timeout_ns < 0)
-		timeout_ns = 0;
 	self_owner = __xtc_proc_self_loop(&self);   /* NULL off a fiber */
 
 	/* SEAL the group and snapshot the member list in the SAME lock hold,
@@ -652,9 +650,10 @@ xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
 		(void)__xtc_exit_pid_deadline_on(snap[i].owner, snap[i].pid,
 		    reason, timeout_ns, &status);
 		/* Wedged inside a mask with the kill latched: it cannot act on
-		 * the kill while the mask is held, so waiting longer cannot
-		 * change the answer. */
-		if (status == XTC_KILL_DEFERRED) {
+		 * the kill while the mask is held, so a bounded wait cannot
+		 * change the answer.  An unbounded one waits for the mask to
+		 * drop and the kill to land. */
+		if (status == XTC_KILL_DEFERRED && timeout_ns >= 0) {
 			all_gone = 0;
 			continue;
 		}
@@ -665,8 +664,8 @@ xtc_arena_group_discard(xtc_arena_group_t *g, int reason,
 		 * released: that is the first instant the member is provably
 		 * unable to reach arena memory. */
 		(void)__os_clock_mono(&t1);
-		left = timeout_ns - (t1 - t0);
-		if (left <= 0)
+		left = timeout_ns < 0 ? -1 : timeout_ns - (t1 - t0);
+		if (timeout_ns >= 0 && left <= 0)
 			left = 1;   /* one non-blocking probe */
 		if (!__grp_wait_reaped(&snap[i], left))
 			all_gone = 0;   /* still alive, or still unwinding */

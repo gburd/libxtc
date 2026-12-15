@@ -64,7 +64,7 @@ XTC_API int  xtc_credit_create(unsigned window, xtc_credit_t **out);
 XTC_API void xtc_credit_destroy(xtc_credit_t *c);
 
 /* Take one credit before issuing an operation, blocking the calling
- * fiber until one is free or the wait runs out (XTC_E_AGAIN).
+ * fiber until one is free or the wait runs out (XTC_E_TIMEDOUT).
  * timeout_ns: XTC_FOREVER waits until one is free, XTC_NOWAIT tries once,
  * a positive value bounds the wait.
  *

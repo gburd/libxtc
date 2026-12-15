@@ -305,12 +305,12 @@ timeout_proc(void *arg)
 {
 	void *m; size_t sz;
 	(void)arg;
-	if (xtc_recv(&m, &sz, 50 * 1000 * 1000) == XTC_E_AGAIN)
+	if (xtc_recv(&m, &sz, 50 * 1000 * 1000) == XTC_E_TIMEDOUT)
 		xtc_atomic_store_i32(&g_timeout_seen, 1, xtc_mo_seq_cst);
 }
 
 /* Maps to: receive ... after Timeout -> timeout_value.  Erlang's
- * 'after' clause becomes XTC_E_AGAIN. */
+ * 'after' clause becomes XTC_E_TIMEDOUT. */
 static MunitResult
 test_recv_timeout(const MunitParameter p[], void *d)
 {

@@ -344,7 +344,7 @@ fsw_drain(xtc_fs_watch_t *w)
 }
 
 /* Wait until the watch fd is readable: parked on a fiber, poll(2) off
- * one.  XTC_OK when readable, XTC_E_AGAIN on the timeout. */
+ * one.  XTC_OK when readable, XTC_E_TIMEDOUT on the timeout. */
 static int
 fsw_wait_fd(int fd, int64_t timeout_ns)
 {
@@ -365,9 +365,17 @@ fsw_wait_fd(int fd, int64_t timeout_ns)
 	} while (rc < 0 && errno == EINTR);
 	if (rc < 0)
 		return __os_errno_map(errno);
-	return rc == 0 ? XTC_E_AGAIN : XTC_OK;
+	return rc == 0 ? XTC_E_TIMEDOUT : XTC_OK;
 }
 #endif
+
+/* The code of a wait that found no change: XTC_NOWAIT's "would block
+ * now", or the run-out of a bounded wait. */
+static int
+fsw_runout(int64_t timeout_ns)
+{
+	return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
+}
 
 /*
  * The poll: compare the directory's signature every
@@ -393,7 +401,7 @@ fsw_poll_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 			return XTC_OK;
 		}
 		if (timeout_ns >= 0 && waited >= timeout_ns)
-			return XTC_E_AGAIN;
+			return fsw_runout(timeout_ns);
 		step = XTC_FS_WATCH_POLL_NS;
 		if (timeout_ns >= 0 && timeout_ns - waited < step)
 			step = timeout_ns - waited;
@@ -428,13 +436,13 @@ xtc_fs_watch_wait(xtc_fs_watch_t *w, int64_t timeout_ns)
 		if (deadline >= 0 && left < 0)
 			left = 0;
 		if ((rc = fsw_wait_fd(w->fd, left)) != XTC_OK)
-			return rc;
+			return xtc_err_is_timeout(rc) ? fsw_runout(timeout_ns) : rc;
 		/* A readable fd with nothing to read is a spurious wake:
 		 * wait again for the time left. */
 		if (fsw_drain(w))
 			return w->gone ? XTC_E_NOTFOUND : XTC_OK;
 		if (deadline >= 0 && xtc_clock_mono() >= deadline)
-			return XTC_E_AGAIN;
+			return fsw_runout(timeout_ns);
 	}
 #else
 	return XTC_E_INTERNAL; /* not reached: no fd without a kernel watch */

@@ -161,7 +161,7 @@ test_blocks_loop(const MunitParameter p[], void *d)
 	(void)d;
 	munit_assert_int(xtc_notify_create(&g_notify), ==, XTC_OK);
 	log = logger_on();
-	munit_assert_int(xtc_notify_wait(g_notify, 1000000), ==, XTC_E_AGAIN);
+	munit_assert_int(xtc_notify_wait(g_notify, 1000000), ==, XTC_E_TIMEDOUT);
 	(void)xtc_log_drain(log);
 	munit_assert_int(count("strict-context"), ==, 0);
 
@@ -169,7 +169,7 @@ test_blocks_loop(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_task_spawn(loop, step_waits, NULL, NULL), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-	munit_assert_int(g_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_rc, ==, XTC_E_TIMEDOUT);
 	(void)xtc_log_drain(log);
 #if defined(XTC_STRICT_CONTEXT)
 	munit_assert_int(count("xtc_notify_wait (@context FIBER) blocked a "
