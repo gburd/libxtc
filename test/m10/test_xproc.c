@@ -3203,7 +3203,7 @@ orphan_thread_root(void *arg)
 	xtc_notify_t *done = NULL;
 
 	(void)arg;
-	if (xtc_notify_create(&done) != XTC_OK)
+	if (xtc_notify_create(NULL, &done) != XTC_OK)
 		return;
 	(void)pthread_create(&t, NULL, orphan_blocked_thread, NULL);
 	(void)xtc_notify_wait(done, -1);

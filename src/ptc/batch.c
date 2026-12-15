@@ -2092,7 +2092,7 @@ batch_finish_create(xtc_batch_t *b, xtc_loop_t *loop, int lane, int running,
 	                         (void **)&b->indices))
 	           != XTC_OK
 	    || (rc = batch_map_init(b)) != XTC_OK
-	    || (rc = xtc_notify_create(&b->notify)) != XTC_OK
+	    || (rc = xtc_notify_create(NULL, &b->notify)) != XTC_OK
 	    || (rc = batch_mt_init(b, b->mt_cap_req)) != XTC_OK) {
 		batch_free(b);
 		return rc;

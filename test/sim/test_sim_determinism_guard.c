@@ -321,7 +321,7 @@ check_host_clock(void)
 	if (other != before)
 		return topo_fail("host clock on a plain thread tripped the "
 		    "guard (a false positive)");
-	if (xtc_notify_create(&n) != XTC_OK)
+	if (xtc_notify_create(NULL, &n) != XTC_OK)
 		return topo_fail("xtc_notify_create failed");
 	memset(&it, 0, sizeof it);
 	it.kind = XTC_WAIT_NOTIFY;
@@ -388,9 +388,9 @@ check_sim_thread_spin(void)
 	xtc_sim_deactivate();
 	bo.parties = 2;
 	bo.spin_ns = no.spin_ns = 1000 * 1000;
-	if (xtc_barrier_create_opts(&bo, (xtc_barrier_t **)&o[0]) != XTC_OK ||
-	    xtc_notify_create_opts(&no, (xtc_notify_t **)&o[1]) != XTC_OK)
-		return topo_fail("xtc_barrier/notify_create_opts failed");
+	if (xtc_barrier_create(&bo, (xtc_barrier_t **)&o[0]) != XTC_OK ||
+	    xtc_notify_create(&no, (xtc_notify_t **)&o[1]) != XTC_OK)
+		return topo_fail("xtc_barrier/notify_create failed");
 	xtc_sim_activate(0xD371E511u);
 	xtc_sim_strict(0);
 	xtc_atomic_store_i32(&g_spin_taken, 0, xtc_mo_release);
@@ -448,9 +448,9 @@ check_spin_across_activate(void)
 	xtc_sim_deactivate();
 	bo.parties = 2;
 	bo.spin_ns = no.spin_ns = 200 * 1000 * 1000;
-	if (xtc_barrier_create_opts(&bo, &b) != XTC_OK ||
-	    xtc_notify_create_opts(&no, &n) != XTC_OK)
-		return topo_fail("xtc_barrier/notify_create_opts failed");
+	if (xtc_barrier_create(&bo, &b) != XTC_OK ||
+	    xtc_notify_create(&no, &n) != XTC_OK)
+		return topo_fail("xtc_barrier/notify_create failed");
 	if (pthread_create(&t1, NULL, across_notify, n) != 0 ||
 	    pthread_create(&t2, NULL, across_barrier, b) != 0)
 		abort(); /* the joins below would wait forever */

@@ -115,7 +115,7 @@ test_fd(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	sock_pair(pf);
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	memset(it, 0, sizeof it);
 	it[0].kind = XTC_WAIT_FD;
 	it[0].fd = (int)pf[0];
@@ -157,7 +157,7 @@ test_notify(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	memset(&it, 0, sizeof it);
 	it.kind = XTC_WAIT_NOTIFY;
 	it.notify = n;
@@ -228,7 +228,7 @@ test_exactly_once(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	for (r = 0; r < 20; r++) {
-		munit_assert_int(xtc_notify_create(&g_n), ==, XTC_OK);
+		munit_assert_int(xtc_notify_create(NULL, &g_n), ==, XTC_OK);
 		xtc_atomic_store_i32(&g_woke, 0, xtc_mo_seq_cst);
 		for (i = 0; i < NW; i++)
 			munit_assert_int(pthread_create(&th[i], NULL, waiter,
@@ -309,7 +309,7 @@ test_fiber_first(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_notify_create(&g_n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &g_n), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&g_loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(g_loop, fiber_caller, NULL, NULL, NULL),
 	    ==, XTC_OK);
@@ -418,7 +418,7 @@ test_timeout_ns(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	memset(&it, 0, sizeof it);
 	it.kind = XTC_WAIT_NOTIFY;
 	it.notify = n;
@@ -496,7 +496,7 @@ test_sim_clock(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	memset(&s, 0, sizeof s);
-	munit_assert_int(xtc_notify_create(&s.n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &s.n), ==, XTC_OK);
 	xtc_sim_activate(7);
 	xtc_sim_clock_enable(1000);
 	munit_assert_int(pthread_create(&th, NULL, sim_device, &s), ==, 0);
@@ -603,7 +603,7 @@ test_spawn(const MunitParameter p[], void *d)
 	if ((n = xtc_topology(topo, 1)) >= 1)
 		cpu = topo[0].cpu;
 	memset(&s, 0, sizeof s);
-	munit_assert_int(xtc_notify_create(&s.go), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &s.go), ==, XTC_OK);
 	o.name = "spawned";
 	if (cpu >= 0) {
 		o.cpus = &cpu;

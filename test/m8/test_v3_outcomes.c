@@ -78,7 +78,7 @@ test_runout_thread(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	munit_assert_int(xtc_notify_wait(n, 2 * MS), ==,
 	    V3_RUNOUT); /* 3.0: xtc_notify_wait */
 	xtc_notify_destroy(n);
@@ -157,7 +157,7 @@ test_runout_thrd_wait(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	memset(&it, 0, sizeof it);
 	it.kind = XTC_WAIT_NOTIFY;
 	it.notify = n;

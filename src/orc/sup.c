@@ -1458,7 +1458,7 @@ __sup_build(xtc_loop_t *loop, const xtc_sup_opts_t *o,
 			goto fail2;
 	}
 
-	if ((rc = xtc_notify_create(&sup->stopped)) != XTC_OK) goto fail2;
+	if ((rc = xtc_notify_create(NULL, &sup->stopped)) != XTC_OK) goto fail2;
 	*out = sup;
 	return XTC_OK;
 
@@ -1498,7 +1498,7 @@ __xtc_sup_start_ex(xtc_loop_t *loop, const xtc_sup_opts_t *opts,
 		return rc;
 	sup->exit_fn = exit_fn;
 	sup->exit_arg = exit_arg;
-	if (wait && (rc = xtc_notify_create(&sup->started)) != XTC_OK) {
+	if (wait && (rc = xtc_notify_create(NULL, &sup->started)) != XTC_OK) {
 		__sup_free(sup);
 		return rc;
 	}

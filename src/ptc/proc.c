@@ -3745,7 +3745,7 @@ __room_wait(struct xtc_proc *p, int64_t deadline)
 		__proc_release(p);
 		return rc;
 	}
-	if ((rc = xtc_notify_create(&w->wake)) != XTC_OK) {
+	if ((rc = xtc_notify_create(NULL, &w->wake)) != XTC_OK) {
 		__os_free(w);
 		__proc_release(p);
 		return rc;

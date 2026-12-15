@@ -234,7 +234,8 @@ a single sticky signal-edge: `xtc_notify_signal()` makes any
 subsequent or in-flight `xtc_notify_wait()` return; once
 consumed, the edge is cleared.
 
-    int  xtc_notify_create  (xtc_notify_t **out);
+    int  xtc_notify_create  (const xtc_notify_opts_t *opts,  /* NULL: defaults */
+                             xtc_notify_t **out);
     void xtc_notify_destroy (xtc_notify_t *n);
     int  xtc_notify_signal  (xtc_notify_t *n);
     int  xtc_notify_wait    (xtc_notify_t *n, int64_t timeout_ns);

@@ -747,7 +747,7 @@ __net_getaddrinfo_pool(const char *host, const char *serv,
 	j->hints = *hints;
 	j->named = 1;
 	j->refs = 2;                       /* this frame + the pool thread */
-	if ((rc = xtc_notify_create(&j->done)) != XTC_OK) {
+	if ((rc = xtc_notify_create(NULL, &j->done)) != XTC_OK) {
 		__os_free(j);
 		return XTC_E_NOSYS;
 	}
