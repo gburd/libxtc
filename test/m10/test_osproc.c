@@ -820,7 +820,7 @@ win_signal_proc(void *arg)
 	}
 	/* A wait that times out leaves the child running and reaps nothing. */
 	c0 = win_cpu_secs();
-	if (xtc_osproc_wait(h, &st, 300LL * 1000 * 1000) != XTC_E_AGAIN) {
+	if (xtc_osproc_wait(h, &st, 300LL * 1000 * 1000) != V3_RUNOUT) {
 		xtc_osproc_destroy(h);
 		return;
 	}
