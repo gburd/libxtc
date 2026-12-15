@@ -37,7 +37,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
+#include <sys/mman.h>     /* /short_at_eof: a 4 GiB reservation */
+#if !defined(MAP_NORESERVE)
+#define MAP_NORESERVE 0   /* FreeBSD dropped it; it only skips Linux's
+                           * overcommit charge for the reservation */
+#endif
 #include <unistd.h>
 
 #include "munit.h"
