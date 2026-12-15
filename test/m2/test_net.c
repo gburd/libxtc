@@ -233,7 +233,7 @@ test_tcp_knobs(const MunitParameter p[], void *d)
 	fd = (int)socket(AF_INET, SOCK_STREAM, 0);
 	munit_assert_int(fd, >=, 0);
 	opts.nodelay = 1; opts.reuseaddr = 1; opts.keepalive = 1;
-	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts), ==, XTC_OK);
+	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts, NULL), ==, XTC_OK);
 	l = sizeof v;
 	munit_assert_int(getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (void *)&v, &l), ==, 0);
 	munit_assert_int(v, !=, 0);
@@ -248,7 +248,7 @@ test_tcp_knobs(const MunitParameter p[], void *d)
 /* ----- the applied-knob mask (report 25.8) -------------------- */
 
 /*
- * xtc_net_apply_tcp_opts_ex must report exactly the knobs the platform
+ * xtc_net_apply_tcp_opts must report exactly the knobs the platform
  * took, and the ones it reports must really be set: for each keepalive
  * knob in the mask, read the value back and check it is what we asked
  * for.  That is what makes the mask worth having -- a caller uses it to
@@ -266,13 +266,12 @@ test_tcp_applied_mask(const MunitParameter p[], void *d)
 	fd = (int)socket(AF_INET, SOCK_STREAM, 0);
 	munit_assert_int(fd, >=, 0);
 
-	/* A NULL mask is a caller error, not a silent success. */
-	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, NULL), ==,
-	    XTC_E_INVAL);
+	/* A NULL mask is not wanted, and the knobs are still set. */
+	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts, NULL), ==, XTC_OK);
 
 	/* Defaults only: nodelay and reuseaddr, and nothing keepalive --
 	 * a knob left at 0 is never reported as applied. */
-	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts, &applied), ==,
 	    XTC_OK);
 	munit_assert_uint32(applied & XTC_TCP_APPLIED_NODELAY, !=, 0);
 	munit_assert_uint32(applied & XTC_TCP_APPLIED_REUSEADDR, !=, 0);
@@ -284,7 +283,7 @@ test_tcp_applied_mask(const MunitParameter p[], void *d)
 	opts.keepidle_s = 37;
 	opts.keepintvl_s = 11;
 	opts.keepcnt = 4;
-	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts, &applied), ==,
 	    XTC_OK);
 	munit_assert_uint32(applied & XTC_TCP_APPLIED_KEEPALIVE, !=, 0);
 
@@ -326,7 +325,7 @@ test_tcp_applied_mask(const MunitParameter p[], void *d)
 
 	/* user_timeout_ms is Linux-only, and the mask says so either way. */
 	opts.user_timeout_ms = 9000;
-	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts, &applied), ==,
 	    XTC_OK);
 #if defined(TCP_USER_TIMEOUT)
 	munit_assert_uint32(applied & XTC_TCP_APPLIED_USER_TIMEOUT, !=, 0);
@@ -369,7 +368,7 @@ test_tcp_applied_failure(const MunitParameter p[], void *d)
 	opts.keepintvl_s = 11;
 	opts.keepcnt = 4;
 	opts.user_timeout_ms = 9000;
-	munit_assert_int(xtc_net_apply_tcp_opts_ex(fd, &opts, &applied), ==,
+	munit_assert_int(xtc_net_apply_tcp_opts(fd, &opts, &applied), ==,
 	    XTC_OK);
 
 	/* The TCP-level knobs cannot apply to a datagram socket. */

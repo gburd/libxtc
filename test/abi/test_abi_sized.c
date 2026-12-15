@@ -415,11 +415,11 @@ g3_io(void)
 	to = xalloc(sizeof *to);
 	to->size = sizeof *to;
 	to->nodelay = 1;
-	CHECK(xtc_net_apply_tcp_opts(fd, (const xtc_tcp_opts_t *)(void *)to)
-	    == XTC_OK);
+	CHECK(xtc_net_apply_tcp_opts(fd, (const xtc_tcp_opts_t *)(void *)to,
+	    NULL) == XTC_OK);
 	free(to);
 	tz.size = 0;
-	CHECK(xtc_net_apply_tcp_opts(fd, &tz) == XTC_E_INVAL);
+	CHECK(xtc_net_apply_tcp_opts(fd, &tz, NULL) == XTC_E_INVAL);
 	(void)close(fd);
 
 	fo = xalloc(sizeof *fo);

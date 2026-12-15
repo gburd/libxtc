@@ -34,7 +34,7 @@ copy.
 | the registry entry dies with the proc | `xtc_reg_put` with `XTC_REG_DUP` and `XTC_REG_MONITOR`, `xtc_reg_reaper`, `xtc_reg_visit`, `xtc_reg_members`, `xtc_reg_count` |
 | a control socket that asks the kernel who is calling | `xtc_net_unix_listen`, `xtc_net_unix_dial`, `xtc_net_unix_send_creds`, `xtc_net_unix_recv_creds` |
 | one frame per query and per answer, the answer sent from its pieces | `xtc_net_send_frame`, `xtc_net_send_framev`, `xtc_net_recv_frame` |
-| health checks that resolve and dial under one deadline | `xtc_dns_resolve`, `xtc_dns_resolve_deadline`, `xtc_net_dial_deadline`, `xtc_net_apply_tcp_opts_ex` |
+| health checks that resolve and dial under one deadline | `xtc_dns_resolve`, `xtc_dns_resolve_deadline`, `xtc_net_dial_deadline`, `xtc_net_apply_tcp_opts` |
 | load balancers that hear of changes instead of polling | `xtc_pg_subscribe`, `xtc_pg_send`, `xtc_pg_wake`, `xtc_pg_count`, `xtc_pg_members`, `xtc_pg_unsubscribe` |
 
 ## Things to know
