@@ -106,9 +106,10 @@ static void *g_sent[N_SIZES + 1];
 static int   g_same, g_intact;
 
 static int
-match_big(const void *d, size_t n, void *u)
+match_big(const xtc_msg_info_t *msg, void *u)
 {
-	(void)d; (void)u;
+	size_t n = msg->data_size;
+	(void)u;
 	return n == 4096;
 }
 
@@ -120,7 +121,8 @@ id_recv(void *arg)
 	size_t n = 0;
 	(void)arg;
 	/* The 4 KiB message first, by selective receive (save-queue path). */
-	if (xtc_recv_match(match_big, NULL, &m, &n, 2000000000LL) == XTC_OK) {
+	if (xtc_recv_match(0, match_big, NULL, &m, &n, NULL, 2000000000LL) ==
+	    XTC_OK) {
 		g_same += (m == g_sent[1]);
 		g_intact += (n == 4096 && check(m, n, 1));
 		xtc_free(m);

@@ -149,7 +149,7 @@ _Static_assert(sizeof(void *) != 8 ||
  * Close the descriptor an undelivered envelope carries (2.5, report 27).
  *
  * An fd-carrying message is the library's until a receiver takes
- * ownership of it, which only xtc_recv_match_ex with a big enough
+ * ownership of it, which only xtc_recv_match with a big enough
  * out_info does (see xtc_msg_info_t.fd).  Every other way a message
  * leaves the system -- a plain xtc_recv, a refusal, a dying mailbox, a
  * torn-down table -- goes through __env_free, so closing here is what
@@ -3638,7 +3638,7 @@ xtc_send_owned(xtc_pid_t to, void *buf, size_t size)
  *
  * `buf` moves in as the payload exactly as xtc_send_owned's does, and
  * `fd` becomes the envelope's.  On XTC_OK the message is queued and the
- * fd is the library's: the receiver takes it through xtc_recv_match_ex
+ * fd is the library's: the receiver takes it through xtc_recv_match
  * (with an out_info that covers fd), or every other path closes it.  On
  * any error NEITHER is taken: the caller still owns buf and fd, so a
  * relay can close the fd or retry.  NB: a retry must go through this
@@ -3745,7 +3745,7 @@ __room_wait(struct xtc_proc *p, int64_t deadline)
 		__proc_release(p);
 		return rc;
 	}
-	if ((rc = xtc_notify_create(&w->wake)) != XTC_OK) {
+	if ((rc = xtc_notify_create(NULL, &w->wake)) != XTC_OK) {
 		__os_free(w);
 		__proc_release(p);
 		return rc;
@@ -4460,8 +4460,8 @@ __saveq_putback(struct xtc_proc *self, struct envelope *e, int from_save)
 
 /*
  * What a receive needs beyond the payload predicate, passed by pointer
- * so __do_recv keeps six register arguments and xtc_recv / xtc_recv_match
- * stay one tail call (a seventh argument on the stack cost xtc_recv 17 ns
+ * so __do_recv keeps six register arguments and xtc_recv
+ * stays one tail call (a seventh argument on the stack cost xtc_recv 17 ns
  * on x86-64).  NULL means: plain match, no mark, no outputs.
  */
 struct __recv_opt {
@@ -4472,7 +4472,7 @@ struct __recv_opt {
 	xtc_pid_t *out_from;        /* the delivered envelope's sender */
 	const struct envelope **testing; /* set to what fmatch is shown */
 	/* 2.5: set only by a receive that can GIVE the caller a carried
-	 * descriptor (xtc_recv_match_ex with an out_info covering fd).  The
+	 * descriptor (xtc_recv_match with an out_info covering fd).  The
 	 * take then detaches the fd into *out_fd instead of closing it, which
 	 * is the whole of the ownership rule: a receive that leaves this NULL
 	 * closes it.  -1 when the message carried none. */
@@ -4488,10 +4488,10 @@ struct __recv_opt {
  * library did not send (ENV_F_SYS), so its predicate never sees an
  * xtc_send whose bytes look like a DOWN.  fmatch, when set, replaces
  * match and is told whether the library sent e; o->testing, when set,
- * names e for it (xtc_recv_match_ex reports the sender from it).
+ * names e for it (xtc_recv_match reports the sender from it).
  */
 static int
-__env_match_opt(const struct envelope *e, xtc_match_fn match,
+__env_match_opt(const struct envelope *e, __xtc_payload_match_fn match,
     const struct __recv_opt *o, void *u)
 {
 	int sys = (e->flags & ENV_F_SYS) != 0;
@@ -4528,7 +4528,8 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  */
 XTC_HOT
 static int
-__do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
+__do_recv(__xtc_payload_match_fn match, void *u, const struct __recv_opt *o,
+    void **out,
     size_t *out_size, int64_t timeout_ns)
 {
 	const struct __recv_opt *fo =
@@ -4598,10 +4599,10 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 		struct envelope *prev = mark;
 		/*
 		 * Walk the save queue after the mark.  A receive with no
-		 * filter (fo NULL: xtc_recv, xtc_recv_match) runs a loop of
-		 * its own that only calls match: one loop testing fo per
-		 * envelope made gcc schedule the walk worse, and it cost a
-		 * 10,000-message xtc_recv_match walk 11%.
+		 * filter (fo NULL: xtc_recv, the library's payload receives)
+		 * runs a loop of its own that only calls match: one loop
+		 * testing fo per envelope made gcc schedule the walk worse,
+		 * and it cost a 10,000-message selective-receive walk 11%.
 		 */
 		link = (mark != NULL) ? &mark->next : &self->save_head;
 		if (fo == NULL) {
@@ -4861,20 +4862,20 @@ xtc_recv(void **out, size_t *out_size, int64_t timeout_ns)
 	    timeout_ns);
 }
 
-/* PUBLIC: int xtc_recv_match __P((xtc_match_fn, void *, void **, size_t *, int64_t)); */
+/* See proc_int.h. */
 int
-xtc_recv_match(xtc_match_fn fn, void *u, void **out, size_t *out_size,
-               int64_t timeout_ns)
+__xtc_recv_match_payload(__xtc_payload_match_fn fn, void *u, void **out,
+    size_t *out_size, int64_t timeout_ns)
 {
-	if (XTC_UNLIKELY(fn == NULL)) return XTC_E_INVAL;
-	/* XTC_MUSTTAIL: delegate to __do_recv as a tail call. */
-	return XTC_MUSTTAIL __do_recv(fn, u, NULL, out, out_size, timeout_ns);
+	if (fn == NULL)
+		return XTC_E_INVAL;
+	return __do_recv(fn, u, NULL, out, out_size, timeout_ns);
 }
 
 /* See proc_int.h. */
 int
-__xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out, size_t *out_size,
-    int64_t timeout_ns)
+__xtc_recv_match_sys(__xtc_payload_match_fn fn, void *u, void **out,
+    size_t *out_size, int64_t timeout_ns)
 {
 	struct __recv_opt o = { .sys_only = 1 };
 
@@ -4937,30 +4938,15 @@ xtc_recv_mark(uint64_t *out_mark)
 	return XTC_OK;
 }
 
-/* PUBLIC: int xtc_recv_match_since __P((uint64_t, xtc_match_fn, void *, void **, size_t *, int64_t)); */
-int
-xtc_recv_match_since(uint64_t mark, xtc_match_fn fn, void *u, void **out,
-    size_t *out_size, int64_t timeout_ns)
-{
-	struct __recv_opt o = { .rmark = mark };
-
-	if (__proc_reanchor(__current_proc) == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv_match_since",
-		    "PROC");
-	if (fn == NULL)
-		return XTC_E_INVAL;
-	return __do_recv(fn, u, &o, out, out_size, timeout_ns);
-}
-
-/* xtc_recv_match_ex's predicate, its cookie, and the envelope it is
+/* xtc_recv_match's predicate, its cookie, and the envelope it is
  * shown (set by the receive core through __recv_opt.testing). */
 struct __ex_match {
-	xtc_match_ex_fn fn;
+	xtc_match_fn fn;
 	void *u;
 	const struct envelope *env;
 };
 
-/* xtc_recv_match_ex's adapter: the caller's predicate, shown the
+/* xtc_recv_match's adapter: the caller's predicate, shown the
  * envelope as an xtc_msg_info_t.  A NULL fn takes the first message.
  * The fd is reported as -1 here even for a message that carries one: a
  * predicate may decline the message, so it never owns the fd, and the
@@ -4982,9 +4968,9 @@ __match_ex(const void *data, size_t size, int sys, void *u)
 	return x->fn(&mi, x->u);
 }
 
-/* PUBLIC: int xtc_recv_match_ex __P((uint64_t, xtc_match_ex_fn, void *, void **, size_t *, xtc_msg_info_t *, int64_t)); */
+/* PUBLIC: int xtc_recv_match __P((uint64_t, xtc_match_fn, void *, void **, size_t *, xtc_msg_info_t *, int64_t)); */
 int
-xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
+xtc_recv_match(uint64_t mark, xtc_match_fn fn, void *u, void **out,
     size_t *out_size, xtc_msg_info_t *out_info, int64_t timeout_ns)
 {
 	struct __ex_match x;
@@ -4998,7 +4984,7 @@ xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn fn, void *u, void **out,
 		.testing = &x.env };
 
 	if (__proc_reanchor(__current_proc) == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv_match_ex",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv_match",
 		    "PROC");
 	if (out_info != NULL && !__XTC_SIZED_OUT_OK(out_info))
 		return XTC_E_INVAL;

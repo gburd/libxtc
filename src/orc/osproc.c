@@ -993,7 +993,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	if ((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK)
 		goto out;
 	p->h = INVALID_HANDLE_VALUE;
-	if ((rc = xtc_notify_create(&p->exited)) != XTC_OK)
+	if ((rc = xtc_notify_create(NULL, &p->exited)) != XTC_OK)
 		goto out;
 	if ((rc = win_std_handles(std)) != XTC_OK)
 		goto out;

@@ -234,7 +234,8 @@ a single sticky signal-edge: `xtc_notify_signal()` makes any
 subsequent or in-flight `xtc_notify_wait()` return; once
 consumed, the edge is cleared.
 
-    int  xtc_notify_create  (xtc_notify_t **out);
+    int  xtc_notify_create  (const xtc_notify_opts_t *opts,  /* NULL: defaults */
+                             xtc_notify_t **out);
     void xtc_notify_destroy (xtc_notify_t *n);
     int  xtc_notify_signal  (xtc_notify_t *n);
     int  xtc_notify_wait    (xtc_notify_t *n, int64_t timeout_ns);
@@ -321,7 +322,7 @@ cost of doubled storage.  Writers update the off-line buffer,
 then publish (atomic index swap) and wait for readers on the
 old buffer to finish; the reader-side cost is one atomic load.
 
-    int          xtc_lrlock_create_ex     (const xtc_lrlock_opts_t *opts,
+    int          xtc_lrlock_create        (const xtc_lrlock_opts_t *opts,
                                            xtc_lrlock_t **out);
     void         xtc_lrlock_destroy       (xtc_lrlock_t *lr);
     const void  *xtc_lrlock_read_begin    (xtc_lrlock_t *lr);
@@ -495,7 +496,9 @@ A *lock mode* describes the access being requested.  The
 default conflict matrix is the nine-mode matrix of Berkeley DB's
 `db_riw_conflicts` (NL, S, X, WT, IX, IS, IWR, RU, WW; see
 `xtc_lockmgr.h`); applications can install a custom matrix
-through `xtc_lockmgr_opts_t.conflicts`.
+through `xtc_lockmgr_opts_t.conflicts`.  The options struct is
+size-first: start from `XTC_LOCKMGR_OPTS_INIT` and change what you
+need.
 
 ### API
 
@@ -628,7 +631,9 @@ is negligible.  In a workload with many contention points the
 overhead can be observed; tune `detect_interval_ns` upward to
 amortize.
 
-`xtc_lockmgr_stat_t` exposes:
+`xtc_lockmgr_stat_t` is size-first, like the options: start it from
+`XTC_LOCKMGR_STAT_INIT` and the call fills it up to its `size`.  It
+exposes:
 
     n_held               granted lock entries now
     n_waiting            waiting requests now

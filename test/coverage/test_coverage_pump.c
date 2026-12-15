@@ -188,8 +188,10 @@ test_chan_oneshot_waker(const MunitParameter p[], void *d)
 static int g_link_died_seen;
 
 static int
-__match_exit_signal(const void *data, size_t size, void *u)
+__match_exit_signal(const xtc_msg_info_t *msg, void *u)
 {
+	const void *data = msg->data;
+	size_t size = msg->data_size;
 	(void)u;
 	if (size < 1) return 0;
 	return ((const uint8_t *)data)[0] == 'E';
@@ -217,7 +219,7 @@ linker_proc(void *arg)
 		xtc_atomic_fetch_add_i32(&g_link_died_seen, 1, xtc_mo_seq_cst);
 		return;
 	}
-	if (xtc_recv_match(__match_exit_signal, NULL, &m, &s,
+	if (xtc_recv_match(0, __match_exit_signal, NULL, &m, &s, NULL,
 	    1000LL * 1000 * 1000) == XTC_OK) {
 		xtc_atomic_fetch_add_i32(&g_link_died_seen, 1, xtc_mo_seq_cst);
 		if (m) free(m);
@@ -371,8 +373,11 @@ test_lrlock_admin(const MunitParameter p[], void *d)
 	const void *rd;
 	void *wr;
 	(void)p; (void)d;
-	munit_assert_int(xtc_lrlock_create(sizeof(struct simple_dict),
-	    NULL, sync_simple, "simple", &lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	    .size = sizeof(xtc_lrlock_opts_t),
+	    .data_size = sizeof(struct simple_dict),
+	    .sync_fn = sync_simple,
+	    .name = "simple" }, &lr), ==, XTC_OK);
 
 	xtc_lrlock_mark_ready(lr);
 

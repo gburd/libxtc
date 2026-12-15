@@ -402,7 +402,7 @@ xtc_fsm_start(xtc_loop_t *loop, const xtc_fsm_callbacks_t *cb, void *state,
 	if ((rc = __os_calloc(1, sizeof(*h), (void **)&h)) != XTC_OK)
 		return rc;
 	if ((rc = __os_calloc(1, sizeof(*r), (void **)&r)) != XTC_OK ||
-	    (o.wait_init && (rc = xtc_notify_create(&h->started)) != XTC_OK)) {
+	    (o.wait_init && (rc = xtc_notify_create(NULL, &h->started)) != XTC_OK)) {
 		__os_free(r);
 		__fsm_free(h);
 		return rc;

@@ -90,8 +90,10 @@ strides at its own `sizeof` (`xtc_io_event_t`, `xtc_accel_dev_t`,
 and scheduler lane types) and plain
 value types (`xtc_pid_t`, `xtc_pt_t`, `xtc_waker_t`, the trace and tail
 record types).  Their layout is frozen by the layout gate; growing one
-means a new type and a new function.  The lock layer is frozen too
-(below).  The experimental batch and scheduler-policy structs keep their
+means a new type and a new function.  Through 2.x the lock layer's
+option and stat structs were not size-first either (the layer was
+frozen); since 3.0 `xtc_lockmgr_opts_t`, `xtc_lockmgr_stat_t` and
+`xtc_lrlock_opts_t` are, like the rest.  The experimental batch and scheduler-policy structs keep their
 own `uint32_t size, version` pair with an exact-size check; when one
 grows, the library also accepts each earlier exact size (2.2:
 `xtc_batch_stats_t` 88 -> 96, `preemptions` appended, and
@@ -528,19 +530,6 @@ conveniences (`xtc_logf`, `xtc_atomic.h`, `xtc_compiler.h`) are not
 visible in a C++ translation unit, there are no overloads or templates,
 and an `XTC_*_INIT` initializer that uses designated initializers
 needs C++20.  For this kind of runtime in C++, use Seastar.
-
-## Frozen surfaces (POLICY, layout ENFORCED)
-
-The lock layer is the widest-consumed surface, so it is committed
-frozen: `xtc_lwlock_t` / `xtc_lwlock_mode_t` and the `xtc_lwlock_*`
-entry points; `xtc_lrlock_t` and `xtc_lrlock_*`; `xtc_lockmgr_t`,
-`xtc_locker_t`, `xtc_lock_mode_t`, `xtc_lockmgr_opts_t`,
-`xtc_lockmgr_stat_t`, `xtc_lock_req_t` and the `xtc_lockmgr_*` /
-`xtc_lock_*` entry points.  Their option and stat structs are therefore
-NOT size-first: their layout is held by the layout gate instead, and has
-not changed since v1.0.0.  If a new optional field is ever needed there,
-it goes through a new struct and a new `_ex` entry point, never an
-in-place layout change.
 
 ## Deprecation (ENFORCED that it compiles; lifecycle is POLICY)
 

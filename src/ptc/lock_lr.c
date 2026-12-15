@@ -408,29 +408,21 @@ __cow_ensure_write_copy(xtc_lrlock_t *lr)
 /* ---- creation / destruction ---- */
 
 int
-xtc_lrlock_create(size_t data_size, xtc_lrlock_apply_fn apply_fn,
-                  xtc_lrlock_sync_fn sync_fn, const char *name,
-                  xtc_lrlock_t **out)
+xtc_lrlock_create(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
 {
-	xtc_lrlock_opts_t o = { 0 };
-	o.name           = name;
-	o.data_size      = data_size;
-	o.apply_fn       = apply_fn;
-	o.sync_fn        = sync_fn;
-	o.max_readers    = 64;
-	o.oplog_capacity = XTC_LRLOCK_OPLOG_INITIAL;
-	o.flags          = 0;
-	return xtc_lrlock_create_ex(&o, out);
-}
-
-int
-xtc_lrlock_create_ex(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
-{
+	xtc_lrlock_opts_t o;
 	xtc_lrlock_t *lr;
 	int rc, max_readers, nb;
 	size_t oplog_cap;
 
-	if (out == NULL || opts == NULL || opts->data_size == 0)
+	if (out == NULL || opts == NULL)
+		return XTC_E_INVAL;
+	if ((rc = __xtc_sized_in(&o, NULL, sizeof o, opts,
+	         offsetof(xtc_lrlock_opts_t, data_size) + sizeof o.data_size)) !=
+	    XTC_OK)
+		return rc;
+	opts = &o;
+	if (opts->data_size == 0)
 		return XTC_E_INVAL;
 
 	max_readers = opts->max_readers > 0 ? opts->max_readers : 64;
@@ -494,21 +486,13 @@ fail:
 	return rc;
 }
 
-/* Fiber-aware aliases.  The left-right lock's only wait -- the writer's
- * publish -- is already fiber-aware (see __wait_for_readers), so these
- * are exact aliases that let a fiber-based consumer express intent. */
+/* Fiber-aware alias.  The left-right lock's only wait -- the writer's
+ * publish -- is already fiber-aware (see __wait_for_readers), so this is
+ * an exact alias that lets a fiber-based consumer express intent. */
 int
-xtc_alrlock_create(size_t data_size, xtc_lrlock_apply_fn apply_fn,
-                   xtc_lrlock_sync_fn sync_fn, const char *name,
-                   xtc_lrlock_t **out)
+xtc_alrlock_create(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
 {
-	return xtc_lrlock_create(data_size, apply_fn, sync_fn, name, out);
-}
-
-int
-xtc_alrlock_create_ex(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
-{
-	return xtc_lrlock_create_ex(opts, out);
+	return xtc_lrlock_create(opts, out);
 }
 
 void

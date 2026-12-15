@@ -77,10 +77,14 @@ typedef void (*xtc_lrlock_apply_fn)(void *data, const void *op, size_t op_size);
  * and during full-sync publishes. */
 typedef void (*xtc_lrlock_sync_fn)(void *dst, const void *src, size_t data_size);
 
-/* Flags for xtc_lrlock_create_ex(). */
+/* Flags for xtc_lrlock_opts_t.flags. */
 #define XTC_LRLOCK_COW            (1u << 0)   /* lazy data[1], MADV_FREE after publish */
 
+/* Creation options, size-first (docs/abi-stability.md): start from
+ * XTC_LRLOCK_OPTS_INIT and set data_size, the one required field (its
+ * end is the smallest size accepted).  A zero field takes its default. */
 typedef struct xtc_lrlock_opts {
+	size_t                size;            /* sizeof(xtc_lrlock_opts_t): XTC_LRLOCK_OPTS_INIT */
 	const char           *name;
 	size_t                data_size;
 	xtc_lrlock_apply_fn   apply_fn;
@@ -90,9 +94,10 @@ typedef struct xtc_lrlock_opts {
 	unsigned              flags;
 } xtc_lrlock_opts_t;
 
+#define XTC_LRLOCK_OPTS_INIT { .size = sizeof(xtc_lrlock_opts_t) }
+
 /*
- * PUBLIC: int   xtc_lrlock_create __P((size_t, xtc_lrlock_apply_fn, xtc_lrlock_sync_fn, const char *, xtc_lrlock_t **));
- * PUBLIC: int   xtc_lrlock_create_ex __P((const xtc_lrlock_opts_t *, xtc_lrlock_t **));
+ * PUBLIC: int   xtc_lrlock_create __P((const xtc_lrlock_opts_t *, xtc_lrlock_t **));
  * PUBLIC: void  xtc_lrlock_destroy __P((xtc_lrlock_t *));
  *
  * PUBLIC: const void *xtc_lrlock_read_begin __P((xtc_lrlock_t *));
@@ -109,23 +114,16 @@ typedef struct xtc_lrlock_opts {
  * PUBLIC: void        xtc_lrlock_mark_ready __P((xtc_lrlock_t *));
  */
 
-/* Convenience wrapper: max_readers=64, oplog_capacity=4096, no flags.
+/* Create a lock from opts (data_size required; the defaults are 64
+ * reader slots, a 4096-byte oplog, no flags).  XTC_E_INVAL for a NULL
+ * opts or out, a data_size of 0, or a size that does not cover
+ * data_size; XTC_E_VERSION for a larger opts with a nonzero tail this
+ * library does not know.
  *
  * @context ANY
  */
-XTC_API int   xtc_lrlock_create(size_t data_size,
-                                xtc_lrlock_apply_fn apply_fn,
-                                xtc_lrlock_sync_fn  sync_fn,
-                                const char *name,
+XTC_API int   xtc_lrlock_create(const xtc_lrlock_opts_t *opts,
                                 xtc_lrlock_t **out);
-
-/* The create that takes opts.  The lock layer is frozen, so the name
- * stays until 3.0 makes it xtc_lrlock_create (docs/deprecations.md).
- *
- * @context ANY
- */
-XTC_API int   xtc_lrlock_create_ex(const xtc_lrlock_opts_t *opts,
-                                   xtc_lrlock_t **out);
 
 /* @context ANY */
 XTC_API void  xtc_lrlock_destroy(xtc_lrlock_t *lr);
@@ -191,23 +189,17 @@ XTC_API void  xtc_lrlock_mark_ready(xtc_lrlock_t *lr);
  * reader fibers get to run and the loop keeps serving other work.
  *
  * This behavior is automatic in xtc_lrlock_publish already; the
- * xtc_alrlock_* names exist so a consumer building on fibers can express
- * intent ("I want the fiber-aware left-right lock") and read back the
- * guarantee.  They are exact aliases -- an object created with either
+ * xtc_alrlock_create name exists so a consumer building on fibers can
+ * express intent ("I want the fiber-aware left-right lock") and read back
+ * the guarantee.  It is an exact alias -- an object created with either
  * create function works with either family's calls.
  *
- * PUBLIC: int   xtc_alrlock_create __P((size_t, xtc_lrlock_apply_fn, xtc_lrlock_sync_fn, const char *, xtc_lrlock_t **));
- * PUBLIC: int   xtc_alrlock_create_ex __P((const xtc_lrlock_opts_t *, xtc_lrlock_t **));
+ * PUBLIC: int   xtc_alrlock_create __P((const xtc_lrlock_opts_t *, xtc_lrlock_t **));
  *
  * @context ANY
  */
-XTC_API int   xtc_alrlock_create(size_t data_size,
-                                 xtc_lrlock_apply_fn apply_fn,
-                                 xtc_lrlock_sync_fn  sync_fn,
-                                 const char *name,
+XTC_API int   xtc_alrlock_create(const xtc_lrlock_opts_t *opts,
                                  xtc_lrlock_t **out);
-XTC_API int   xtc_alrlock_create_ex(const xtc_lrlock_opts_t *opts,
-                                    xtc_lrlock_t **out);
 
 #ifdef __cplusplus
 }

@@ -159,7 +159,7 @@ test_blocks_loop(const MunitParameter p[], void *d)
 
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_notify_create(&g_notify), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &g_notify), ==, XTC_OK);
 	log = logger_on();
 	munit_assert_int(xtc_notify_wait(g_notify, 1000000), ==, XTC_E_TIMEDOUT);
 	(void)xtc_log_drain(log);

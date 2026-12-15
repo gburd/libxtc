@@ -272,7 +272,7 @@ full_other_waits(void)
 	intptr_t v = 0;
 	int bad = 0;
 
-	if (xtc_notify_create(&n) != XTC_OK ||
+	if (xtc_notify_create(NULL, &n) != XTC_OK ||
 	    xtc_future_create(&pr, &fu) != XTC_OK ||
 	    xtc_reg_create(&reg) != XTC_OK)
 		return 1;

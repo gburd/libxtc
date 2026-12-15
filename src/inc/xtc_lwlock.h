@@ -57,13 +57,9 @@ extern "C" {
 #define XTC_LWLOCK_MAX_BACKENDS 4096   /* power of 2; bits 0..11 = shared count */
 #endif
 
-/* The lock layer is frozen (docs/abi-stability.md): XTC_LWLOCK_* are the
- * names to use, and XTC_LW_* stay as plain aliases until 3.0. */
 typedef enum xtc_lwlock_mode {
-	XTC_LW_EXCLUSIVE = 0,
-	XTC_LW_SHARED    = 1,
-	XTC_LWLOCK_EXCLUSIVE = XTC_LW_EXCLUSIVE,
-	XTC_LWLOCK_SHARED    = XTC_LW_SHARED
+	XTC_LWLOCK_EXCLUSIVE = 0,
+	XTC_LWLOCK_SHARED    = 1
 } xtc_lwlock_mode_t;
 
 /* The lock itself.  Caller embeds in any structure or stack-allocates. */
@@ -115,14 +111,11 @@ XTC_API void  xtc_lwlock_destroy(xtc_lwlock_t *lock);
 XTC_API int   xtc_lwlock_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 
 /* Conditional acquire -- non-blocking.  Returns XTC_OK on success,
- * XTC_E_AGAIN if the lock would block.  xtc_lwlock_acquire_cond is the
- * same call under its old name; the lock layer is frozen, so it stays,
- * unmarked, until 3.0.
+ * XTC_E_AGAIN if the lock would block.
  *
  * @context ANY
  */
 XTC_API int   xtc_lwlock_try_acquire(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
-XTC_API int   xtc_lwlock_acquire_cond(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode);
 
 /* Release the lock.  Mode is recorded in the caller's held-list (the
  * calling fiber's, or the thread's off a fiber), so the caller doesn't

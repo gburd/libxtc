@@ -21,7 +21,7 @@
  * Per seed, on a 3-loop executor, with the mix of cases chosen by the
  * run's RNG:
  *
- *   TAKE    the receiver takes the message through xtc_recv_match_ex with
+ *   TAKE    the receiver takes the message through xtc_recv_match with
  *           a full-size out_info, so the fd is ITS, and it must be
  *           readable (the sender wrote a byte through the other end).
  *   PLAIN   the receiver takes it with xtc_recv, which cannot be told
@@ -167,7 +167,7 @@ receiver(void *arg)
 	switch (c->kind) {
 	case C_TAKE: {
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, 50 * MS) ==
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi, 50 * MS) ==
 		    XTC_OK) {
 			c->took_fd = mi.fd;
 			if (m) xtc_free(m);
@@ -184,7 +184,7 @@ receiver(void *arg)
 		} u;
 		memset(&u, 0, sizeof u);
 		u.mi.size = MSG_INFO_2_4_SIZE;
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &u.mi, 50 * MS) ==
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &u.mi, 50 * MS) ==
 		    XTC_OK) {
 			if (m) xtc_free(m);
 		}

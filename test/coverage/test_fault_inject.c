@@ -462,10 +462,13 @@ oom_workload(void)
 
 		if (xtc_amutex_create(&m) == XTC_OK)   xtc_amutex_destroy(m);
 		if (xtc_arwlock_create(&rw) == XTC_OK) xtc_arwlock_destroy(rw);
-		if (xtc_notify_create(&nt) == XTC_OK)  xtc_notify_destroy(nt);
+		if (xtc_notify_create(NULL, &nt) == XTC_OK)  xtc_notify_destroy(nt);
 		if (xtc_sem_create(2, &sm) == XTC_OK)  xtc_sem_destroy(sm);
 		if (xtc_gate_create(&gt) == XTC_OK)    xtc_gate_destroy(gt);
-		if (xtc_barrier_create(2, &br) == XTC_OK) xtc_barrier_destroy(br);
+		if (xtc_barrier_create(&(xtc_barrier_opts_t){
+		    .size = sizeof(xtc_barrier_opts_t), .parties = 2 }, &br) ==
+		    XTC_OK)
+			xtc_barrier_destroy(br);
 	}
 
 }

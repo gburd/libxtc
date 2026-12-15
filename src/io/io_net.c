@@ -445,7 +445,7 @@ __xtc_net_close_charged(int fd)
  *
  * __net_apply_opts reports what it actually set through a bitmask of
  * XTC_TCP_APPLIED_*, so a caller can tell a set option from a silent
- * no-op (xtc_net_apply_tcp_opts_ex).  A knob the caller left at 0 is
+ * no-op (xtc_net_apply_tcp_opts).  A knob the caller left at 0 is
  * never counted as applied; a knob the platform lacks, or whose
  * setsockopt failed, is left out of the mask.
  */
@@ -587,23 +587,9 @@ __net_apply_opts(int fd, const xtc_tcp_opts_t *uopts, uint32_t *out_applied)
 }
 
 int
-xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts)
-{
-	return __net_apply_opts(fd, opts, NULL);
-}
-
-/*
- * PUBLIC: int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
- *
- * xtc_net_apply_tcp_opts, reporting which knobs it set in *out_applied
- * as XTC_TCP_APPLIED_* bits.  See xtc_net(3).
- */
-int
-xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
+xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts,
     uint32_t *out_applied)
 {
-	if (out_applied == NULL)
-		return XTC_E_INVAL;
 	return __net_apply_opts(fd, opts, out_applied);
 }
 
@@ -747,7 +733,7 @@ __net_getaddrinfo_pool(const char *host, const char *serv,
 	j->hints = *hints;
 	j->named = 1;
 	j->refs = 2;                       /* this frame + the pool thread */
-	if ((rc = xtc_notify_create(&j->done)) != XTC_OK) {
+	if ((rc = xtc_notify_create(NULL, &j->done)) != XTC_OK) {
 		__os_free(j);
 		return XTC_E_NOSYS;
 	}
@@ -928,7 +914,7 @@ __net_listen_raw(xtc_net_family_t fam, const char *host, int port,
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
 	}
-	(void)xtc_net_apply_tcp_opts(fd, opts);
+	(void)xtc_net_apply_tcp_opts(fd, opts, NULL);
 
 	/* For IPv6 sockets, set IPV6_V6ONLY to avoid dual-stack issues.
 	 * Cast to const char * for portability: Winsock requires a char *
@@ -996,7 +982,7 @@ __net_dial_raw(xtc_net_family_t fam, const char *host, int port,
 	if ((rc = xtc_net_setnonblock(fd)) != XTC_OK) {
 		(void)close(fd); return rc;
 	}
-	(void)xtc_net_apply_tcp_opts(fd, opts);
+	(void)xtc_net_apply_tcp_opts(fd, opts, NULL);
 
 	if (connect(fd, (struct sockaddr *)&sa, salen) != 0) {
 #if defined(_WIN32)

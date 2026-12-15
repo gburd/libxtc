@@ -120,14 +120,6 @@ typedef struct xtc_atomic_pid {
 #define XTC_ATOMIC_PID_INIT { 0, { 0, 0 } }
 
 /*
- * Match callback for selective receive.  Inspects an envelope's
- * data + size and returns:
- *   1  -> consume this envelope (the receive call returns it)
- *   0  -> skip; envelope stays in the save queue for the next receive
- */
-typedef int (*xtc_match_fn)(const void *data, size_t size, void *user_data);
-
-/*
  * Process entry function.  The proc runs as a coroutine and the
  * function returns nothing; exit happens by returning from the entry,
  * by calling xtc_exit_self, or by being killed (xtc_exit_pid, a link).
@@ -222,11 +214,9 @@ typedef struct xtc_mailbox_stats {
  * PUBLIC: int       xtc_send_owned __P((xtc_pid_t, void *, size_t));
  * PUBLIC: int       xtc_send_owned_dtor __P((xtc_pid_t, void *, size_t, xtc_msg_dtor_fn, void *));
  * PUBLIC: int       xtc_recv __P((void **, size_t *, int64_t));
- * PUBLIC: int       xtc_recv_match __P((xtc_match_fn, void *, void **, size_t *, int64_t));
+ * PUBLIC: int       xtc_recv_match __P((uint64_t, xtc_match_fn, void *, void **, size_t *, xtc_msg_info_t *, int64_t));
  * PUBLIC: int       xtc_recv_correlate __P((const void *, size_t, int, xtc_msg_t *, int *, int64_t));
  * PUBLIC: int       xtc_recv_mark __P((uint64_t *));
- * PUBLIC: int       xtc_recv_match_since __P((uint64_t, xtc_match_fn, void *, void **, size_t *, int64_t));
- * PUBLIC: int       xtc_recv_match_ex __P((uint64_t, xtc_match_ex_fn, void *, void **, size_t *, xtc_msg_info_t *, int64_t));
  * PUBLIC: int       xtc_proc_wait_fd __P((int, uint32_t, int64_t, uint32_t *));
  * PUBLIC: int       xtc_proc_sleep __P((int64_t));
  * PUBLIC: int       xtc_exit_self __P((int));
@@ -699,19 +689,6 @@ XTC_API int       xtc_send_owned_dtor(xtc_pid_t to, void *buf, size_t size,
 XTC_API int       xtc_recv(void **out, size_t *out_size, int64_t timeout_ns);
 
 /*
- * Selective receive.  match_fn is called for each envelope in
- * arrival order; the first one for which match_fn returns 1 is
- * delivered.  Non-matching envelopes are kept in the save queue.
- * timeout_ns and the codes as xtc_recv (XTC_E_TIMEDOUT when the wait
- * runs out with no match, XTC_E_STATE off a proc).
- *
- * @context PROC
- */
-XTC_API int       xtc_recv_match(xtc_match_fn match_fn, void *user_data,
-                                  void **out, size_t *out_size,
-                                  int64_t timeout_ns);
-
-/*
  * Receive `n_expected` messages whose leading `corr_size` bytes
  * match `corr_value`.  The first `n_expected` matching messages
  * are delivered as an array via `out_msgs[]`; non-matching
@@ -754,44 +731,39 @@ XTC_API int       xtc_recv_correlate(const void *corr_value, size_t corr_size,
  * selective receive tests every queued message before it waits, so
  * waiting for a reply costs time in proportion to the unrelated messages
  * queued ahead of it.  xtc_recv_mark records, in *out_mark, the position
- * of the last message that has arrived; xtc_recv_match_since(mark, ...)
- * is xtc_recv_match that starts after it, so match_fn sees only messages
- * that arrived after the mark.  The caller promises that nothing that
- * arrived before the mark matches, which holds for the reply to a
- * request sent after the mark with a tag made after it.  A message the
- * receive skips is not lost: it stays queued for later receives.
+ * of the last message that has arrived; xtc_recv_match(mark, ...) then
+ * starts after it, so match_fn sees only messages that arrived after the
+ * mark.  The caller promises that nothing that arrived before the mark
+ * matches, which holds for the reply to a request sent after the mark
+ * with a tag made after it.  A message the receive skips is not lost: it
+ * stays queued for later receives.
  *
  *   xtc_recv_mark(&mark);              before the request goes out
  *   xtc_send(server, &req, sizeof req);
- *   xtc_recv_match_since(mark, match_reply, &tag, &m, &n, timeout_ns);
+ *   xtc_recv_match(mark, match_reply, &tag, &m, &n, NULL, timeout_ns);
  *
  * A proc has one mark.  It stays valid through any number of receives,
  * of any kind, until the proc calls xtc_recv_mark again.  A mark that is
  * not the proc's current one (a later mark replaced it, or another proc
- * made it), or 0, makes xtc_recv_match_since walk the whole queue, as
- * xtc_recv_match does: a call nested inside a marked wait costs the
- * outer wait one full walk, never a message.  xtc_recv_mark moves the
- * mailbox's queued messages to the save queue (xtc_proc_mailbox_stats
- * then counts them as saved; the total is unchanged).
+ * made it), or 0, makes xtc_recv_match walk the whole queue: a call
+ * nested inside a marked wait costs the outer wait one full walk, never
+ * a message.  xtc_recv_mark moves the mailbox's queued messages to the
+ * save queue (xtc_proc_mailbox_stats then counts them as saved; the
+ * total is unchanged).
  *
  * xtc_recv_mark returns XTC_OK, XTC_E_INVAL for a NULL out_mark, or
- * XTC_E_STATE off a proc.  xtc_recv_match_since returns xtc_recv_match's
- * codes (XTC_E_TIMEDOUT when the wait runs out), and XTC_E_STATE off a
- * proc.
+ * XTC_E_STATE off a proc.
  *
  * @context PROC
  */
 XTC_API int xtc_recv_mark(uint64_t *out_mark);
-XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
-    void *user_data, void **out, size_t *out_size, int64_t timeout_ns);
 
 /*
- * Selective receive that sees the envelope (2.3).  An xtc_match_fn sees
- * only the payload, so it cannot tell who sent a message, nor a DOWN the
- * library sent from a user message with the same bytes: the DOWN, link
- * EXIT and ROOM layouts are public, and xtc_down_info decodes any
- * payload of the right shape.  xtc_match_ex_fn is shown an
- * xtc_msg_info_t:
+ * What a selective receive's predicate is shown (2.3).  The DOWN, link
+ * EXIT and ROOM layouts are public, and xtc_down_info decodes any payload
+ * of the right shape, so the payload alone cannot tell who sent a
+ * message, nor a DOWN the library sent from a user message with the same
+ * bytes.  An xtc_match_fn is shown an xtc_msg_info_t:
  *
  *   from       the sender's pid: a proc's own, a registered thread's
  *              (xtc_thread_register), XTC_PID_NONE from a plain thread.
@@ -799,7 +771,7 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  *              (or the watcher itself for a NOPROC DOWN).
  *   flags      XTC_MSG_SYS: the library sent it (a DOWN, link EXIT,
  *              ROOM or start ack).  No xtc_send can set it.
- *   data, data_size  the payload, as an xtc_match_fn sees it.
+ *   data, data_size  the payload.
  *   fd         a file descriptor the message carries (2.5), or -1.  Only
  *              xtc_xproc_send_fd / xtc_xproc_parent_send_fd produce one;
  *              see the ownership rule below.
@@ -807,22 +779,8 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  * The struct is the library's and sized by it: read a field newer than
  * the oldest library you support only if XTC_FIELD_OK(msg, field).
  * Valid during the call only.  Return 1 to take the message, 0 to leave
- * it queued.
- *
- * xtc_recv_match_ex(mark, match_fn, user_data, &out, &out_size,
- * out_info, timeout_ns) is xtc_recv_match with that predicate, starting
- * after receive mark `mark` as xtc_recv_match_since does (0: the whole
- * queue).  match_fn NULL takes the first message, as xtc_recv does.
- * out_info, if not NULL, gets the taken message's from and flags (its
- * data and data_size are NULL and 0: the payload is *out): set its size
- * first (XTC_MSG_INFO_INIT), it is written up to that size.  A message
- * is a DOWN only when xtc_down_info accepts it AND XTC_MSG_SYS is
- * set.  Codes as xtc_recv_match, XTC_E_STATE off a proc, XTC_E_INVAL for
- * a NULL out or out_size or an out_info with a size of 0.  In 3.0
- * xtc_recv_match takes these arguments and this name goes
- * (docs/deprecations.md).
- *
- * @context PROC
+ * it queued.  A message is a DOWN only when xtc_down_info accepts it AND
+ * XTC_MSG_SYS is set.
  */
 #define XTC_MSG_SYS 0x1u /* the library sent it (DOWN, EXIT, ROOM, ack) */
 
@@ -832,23 +790,23 @@ XTC_API int xtc_recv_match_since(uint64_t mark, xtc_match_fn match_fn,
  * A message that crossed an xtc_xproc channel with xtc_xproc_send_fd or
  * xtc_xproc_parent_send_fd arrives with a file descriptor of its own,
  * duplicated out of the sender (the sender keeps its copy).  The
- * RECEIVER OWNS IT only if it took the message through
- * xtc_recv_match_ex with an out_info whose size covers `fd`; it then
- * closes it with xtc_fs_close (closesocket, on Windows, for a socket --
- * xtc_xproc(3) says which).
+ * RECEIVER OWNS IT only if it took the message through xtc_recv_match
+ * with an out_info whose size covers `fd`; it then closes it with
+ * xtc_fs_close (closesocket, on Windows, for a socket -- xtc_xproc(3)
+ * says which).
  *
  * Taken any other way, the library closes the fd instead: through
- * xtc_recv, xtc_recv_match, xtc_recv_match_since, xtc_recv_correlate, an
- * out_info too small to hold `fd`, a message freed unread because the
+ * xtc_recv, xtc_recv_correlate, an xtc_recv_match with no out_info or
+ * one too small to hold `fd`, a message freed unread because the
  * receiver died, or a mailbox torn down.  So a receiver that knows
  * nothing about fds leaks none, and a receiver that wants one asks for it
  * explicitly.
  *
- * The field is -1 on every other message, and inside an
- * xtc_match_ex_fn predicate: a predicate may be shown a message it does
- * not take, so handing it the fd would hand it to code that never owns
- * it.  Read the fd from the out_info the receive filled, not from the
- * predicate's view.
+ * The field is -1 on every other message, and inside an xtc_match_fn
+ * predicate: a predicate may be shown a message it does not take, so
+ * handing it the fd would hand it to code that never owns it.  Read the
+ * fd from the out_info the receive filled, not from the predicate's
+ * view.
  *
  * On Windows the value is a HANDLE or SOCKET cast to int, the same cast
  * the rest of the library uses for a descriptor (see xtc_xproc(3)); it is
@@ -865,14 +823,26 @@ typedef struct xtc_msg_info {
 
 #define XTC_MSG_INFO_INIT { .size = sizeof(xtc_msg_info_t), .fd = -1 }
 
-typedef int (*xtc_match_ex_fn)(const xtc_msg_info_t *msg, void *user);
+typedef int (*xtc_match_fn)(const xtc_msg_info_t *msg, void *user);
 
-/* XTC_E_TIMEDOUT when the wait runs out, as xtc_recv_match; XTC_E_STATE
- * off a proc.
+/*
+ * Selective receive.  match_fn is shown each queued message in arrival
+ * order, starting after receive mark `mark` (0: the whole queue; see
+ * xtc_recv_mark); the first one it returns 1 for is delivered, and the
+ * messages it skips stay queued for later receives.  match_fn NULL takes
+ * the first message, as xtc_recv does.  out_info, if not NULL, gets the
+ * taken message's from, flags and fd (its data and data_size are NULL
+ * and 0: the payload is *out): set its size first (XTC_MSG_INFO_INIT),
+ * it is written up to that size.  timeout_ns as xtc_recv.
+ *
+ * Returns XTC_OK (*out and *out_size set), XTC_E_TIMEDOUT when the wait
+ * runs out with no match, XTC_E_AGAIN for XTC_NOWAIT and no match,
+ * XTC_E_STATE off a proc, and XTC_E_INVAL for a NULL out or out_size or
+ * an out_info with a size of 0.
  *
  * @context PROC
  */
-XTC_API int xtc_recv_match_ex(uint64_t mark, xtc_match_ex_fn match_fn,
+XTC_API int xtc_recv_match(uint64_t mark, xtc_match_fn match_fn,
     void *user_data, void **out, size_t *out_size, xtc_msg_info_t *out_info,
     int64_t timeout_ns);
 
@@ -1351,7 +1321,7 @@ typedef struct xtc_down_info {
  * kind + signal + exit_code are unambiguous by construction.  It reads
  * bytes only: an ordinary message with the same bytes decodes too, so
  * a receiver that must not be fooled by its peers takes the message with
- * xtc_recv_match_ex and checks XTC_MSG_SYS.  It was xtc_down_decode_ex
+ * xtc_recv_match and checks XTC_MSG_SYS.  It was xtc_down_decode_ex
  * through 2.8 (rule N5: info is the verb that fills one entity's struct).
  *
  * PUBLIC: int xtc_down_info __P((const void *, size_t, xtc_down_info_t *));

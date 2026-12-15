@@ -42,7 +42,7 @@ test_notify_stored(const MunitParameter p[], void *d)
 {
 	xtc_notify_t *n;
 	(void)p; (void)d;
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	munit_assert_int(xtc_notify_signal(n), ==, XTC_OK);
 	munit_assert_int(xtc_notify_signal(n), ==, XTC_OK);   /* coalesce */
 	munit_assert_int(xtc_notify_wait(n, 0), ==, XTC_OK);
@@ -70,7 +70,7 @@ test_notify_cross_thread(const MunitParameter p[], void *d)
 	struct nt t;
 	int64_t before, after;
 	(void)p; (void)d;
-	munit_assert_int(xtc_notify_create(&n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
 	t.n = n; t.delay_ms = 20;
 	pthread_create(&th, NULL, nt_signaler, &t);
 	(void)__os_clock_mono(&before);
@@ -207,7 +207,9 @@ test_barrier(const MunitParameter p[], void *d)
 	pthread_t th[BR_N];
 	int i;
 	(void)p; (void)d;
-	munit_assert_int(xtc_barrier_create(BR_N, &br_b), ==, XTC_OK);
+	munit_assert_int(xtc_barrier_create(&(xtc_barrier_opts_t){
+	    .size = sizeof(xtc_barrier_opts_t), .parties = BR_N }, &br_b), ==,
+	    XTC_OK);
 	xtc_atomic_store_i32(&br_phase, 0, xtc_mo_seq_cst);
 	for (i = 0; i < BR_N; i++) pthread_create(&th[i], NULL, br_worker, (void *)(intptr_t)i);
 	for (i = 0; i < BR_N; i++) pthread_join(th[i], NULL);
@@ -636,7 +638,7 @@ tw_run(int mode)
 	xtc_atomic_store_i32(&g_tw_ok, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_tw_late, 0, xtc_mo_seq_cst);
 	munit_assert_int(xtc_sem_create(0, &g_tw_sem), ==, XTC_OK);
-	munit_assert_int(xtc_notify_create(&g_tw_n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &g_tw_n), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, tw_waiter, NULL, NULL, &pid), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, tw_waiter, NULL, NULL, &pid), ==, XTC_OK);
@@ -1013,8 +1015,10 @@ kw_run(xtc_proc_fn driver)
 	munit_assert_int(xtc_amutex_create(&g_kw_m), ==, XTC_OK);
 	munit_assert_int(xtc_arwlock_create(&g_kw_rw), ==, XTC_OK);
 	munit_assert_int(xtc_sem_create(0, &g_kw_sem), ==, XTC_OK);
-	munit_assert_int(xtc_notify_create(&g_kw_n), ==, XTC_OK);
-	munit_assert_int(xtc_barrier_create(2, &g_kw_b), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &g_kw_n), ==, XTC_OK);
+	munit_assert_int(xtc_barrier_create(&(xtc_barrier_opts_t){
+	    .size = sizeof(xtc_barrier_opts_t), .parties = 2 }, &g_kw_b), ==,
+	    XTC_OK);
 	munit_assert_int(xtc_gate_create(&g_kw_g), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	g_kw_loop = loop;
@@ -1212,7 +1216,7 @@ test_kill_after_park_while_running(const MunitParameter p[], void *d)
 	    : !strcmp(k, "sem") ? 2 : 3;
 	g_kr_ns = -1;
 	munit_assert_int(xtc_sem_create(0, &g_kw_sem), ==, XTC_OK);
-	munit_assert_int(xtc_notify_create(&g_kw_n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &g_kw_n), ==, XTC_OK);
 	munit_assert_int(xtc_amutex_create(&g_kw_m), ==, XTC_OK);
 	munit_assert_int(xtc_future_create(&g_kr_pr, &g_kr_f), ==, XTC_OK);
 	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
@@ -1779,7 +1783,7 @@ test_offloop_notify_spin(const MunitParameter p[], void *d)
 		return MUNIT_SKIP;   /* timing: see offloop_valgrind_note */
 	if (xtc_ncpus() < 2)
 		return MUNIT_SKIP;
-	munit_assert_int(xtc_notify_create(&g_ns), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(NULL, &g_ns), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_ns_ack, 0, xtc_mo_seq_cst);
 	munit_assert_int(pthread_create(&th, NULL, ns_waiter, NULL), ==, 0);
 	for (i = 0; i < NS_N; i++) {
@@ -2145,7 +2149,7 @@ test_sync_objects_line_aligned(const MunitParameter p[], void *d)
 }
 
 /*
- * The spin options of 2.4 (xtc_notify_create_opts, xtc_barrier_create_opts).
+ * The spin options of 2.4 (xtc_notify_opts_t, xtc_barrier_opts_t).
  * Portable: they count the library's own sleeps, not the OS's context
  * switches.
  */
@@ -2177,7 +2181,7 @@ op_waiter(void *arg)
 }
 
 /*
- * A notify's own spin budget (xtc_notify_create_opts, 2.4): spin_ns 0
+ * A notify's own spin budget (xtc_notify_opts_t, 2.4): spin_ns 0
  * sleeps on every wait the signal has not reached yet, and a budget
  * polls like the default (the same 2 us late signal) without the
  * process-wide cap.  A timed wait polls under its own budget too, where
@@ -2206,7 +2210,7 @@ op_run(int64_t spin_ns, void *(*waiter)(void *), long *n_late)
 	int i;
 
 	o.spin_ns = spin_ns;
-	munit_assert_int(xtc_notify_create_opts(&o, &g_op), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(&o, &g_op), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_op_ack, 0, xtc_mo_seq_cst);
 	*n_late = 0;
 	munit_assert_int(pthread_create(&th, NULL, waiter, NULL), ==, 0);
@@ -2234,8 +2238,10 @@ test_offloop_notify_opts(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	bad.size = 0;
-	munit_assert_int(xtc_notify_create_opts(&bad, &n), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_notify_create_opts(NULL, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_notify_create(&bad, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_notify_create(NULL, NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_notify_create(NULL, &n), ==, XTC_OK);
+	xtc_notify_destroy(n);
 	if (getenv("XTC_UNDER_VALGRIND") != NULL)
 		return MUNIT_SKIP;
 	if (xtc_ncpus() < 2)
@@ -2275,7 +2281,7 @@ test_notify_opts_timeout(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	o.spin_ns = 50 * 1000 * 1000;
-	munit_assert_int(xtc_notify_create_opts(&o, &n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(&o, &n), ==, XTC_OK);
 	for (i = 0; i < 5; i++) {
 		t0 = xtc_clock_mono();
 		munit_assert_int(xtc_notify_wait(n, 20 * 1000 * 1000), ==,
@@ -2329,7 +2335,7 @@ test_notify_opts_pinned(const MunitParameter p[], void *d)
 	if (xtc_thread_set_cpus(&cpus[0], 1) != XTC_OK)
 		return MUNIT_SKIP;
 	o.spin_ns = 100 * 1000;
-	munit_assert_int(xtc_notify_create_opts(&o, &n), ==, XTC_OK);
+	munit_assert_int(xtc_notify_create(&o, &n), ==, XTC_OK);
 	(void)xtc_notify_wait(n, 1000); /* sizes the spin, pinned */
 	xtc_notify_destroy(n);
 	if (xtc_thread_set_cpus(cpus, k) != XTC_OK)
@@ -2344,9 +2350,9 @@ test_notify_opts_pinned(const MunitParameter p[], void *d)
 }
 
 /*
- * xtc_barrier_create_opts (2.4): with a spin budget, two OS threads
+ * xtc_barrier_opts_t.spin_ns (2.4): with a spin budget, two OS threads
  * that meet every few microseconds release each other without
- * sleeping; with none (xtc_barrier_create) every early arrival sleeps.
+ * sleeping; with none (the default) every early arrival sleeps.
  */
 #define BS_N 20000
 
@@ -2386,7 +2392,7 @@ bs_run(int64_t spin_ns)
 
 	o.parties = 2;
 	o.spin_ns = spin_ns;
-	munit_assert_int(xtc_barrier_create_opts(&o, &b), ==, XTC_OK);
+	munit_assert_int(xtc_barrier_create(&o, &b), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_bs_late, 0, xtc_mo_relaxed);
 	munit_assert_int(pthread_create(&th, NULL, bs_party, b), ==, 0);
 	for (i = 0; i < BS_N; i++)
@@ -2405,7 +2411,8 @@ test_barrier_opts(const MunitParameter p[], void *d)
 	unsigned p0, p1;
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_barrier_create_opts(&o, &b), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_barrier_create(&o, &b), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_barrier_create(NULL, &b), ==, XTC_E_INVAL);
 	if (getenv("XTC_UNDER_VALGRIND") != NULL)
 		return MUNIT_SKIP;
 	if (xtc_ncpus() < 2)

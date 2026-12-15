@@ -90,7 +90,7 @@ signature holds until a major release.  `xtc_notify_create_opts`,
 `xtc_barrier_create_opts`, `xtc_recv_match_ex`,
 `xtc_net_apply_tcp_opts_ex`, `xtc_lrlock_create_ex`, and
 `xtc_alrlock_create_ex` stay, undeprecated, and fold into their base
-call in 3.0 (docs/deprecations.md, "Planned for 3.0").
+call in 3.0 (CHANGED (3.0) below).
 `xtc_amutex_create_ex` and `xtc_slab_pressure_listen_ex` were already
 deprecated in 2.2.
 
@@ -166,8 +166,8 @@ the 2.2 renames, `xtc_exit_pid_deadline`, the 2.9 `_d`, `_mt`, and `_ex`
 renames, the five `xtc_aio` calls that returned a count or a descriptor
 in the int (`xtc_aio_pread`, `_pwrite`, `_preadv`, `_pwritev`, and
 `xtc_aio_open`), and the `xtc_rwlock_*` bridges with the
-`xtc_rwlock_t` typedef.  `src/xtc_deprecated.c` keeps only the frozen
-`xtc_lwlock_acquire_cond` until the lock layer's own 3.0 change.
+`xtc_rwlock_t` typedef.  The lock layer's four aliases went with its
+own 3.0 change (below), and `src/xtc_deprecated.c` with them.
 
 A program that still uses an old name fails to build against 3.0.
 `scripts/migrate-3.0.sed` rewrites the renames that keep their
@@ -191,6 +191,45 @@ A request longer than `XTC_AIO_MAX_LEN` is a short transfer, as with
 refuses one that is linked (`XTC_E_INVAL`: it could never move all its
 bytes, so its link would never be followed).  `test_aio_preadn`
 (`/short_at_eof`) and `test_aio` (`/submitn`) cover them.
+
+## CHANGED (3.0): the lock layer is unfrozen, and six `_ex` and `_create_opts` names fold into their base
+
+Through 2.x the lock layer was frozen (its structs kept the 1.0 layout,
+and a better name was added beside the old one), and six calls had an
+`_ex` or `_create_opts` twin the conventions do not allow, because the
+base name held a signature that could not take the extra argument.
+[Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}),
+"Lock layer" and "Folded names", has the before and after of each call.
+
+- `xtc_lockmgr_opts_t`, `xtc_lockmgr_stat_t`, and `xtc_lrlock_opts_t`
+  start with `size_t size` and follow the size-first contract.  Their
+  initializers are `XTC_LOCKMGR_OPTS_INIT`, `XTC_LOCKMGR_STAT_INIT`
+  (new), and `XTC_LRLOCK_OPTS_INIT` (new); a zeroed struct is
+  `XTC_E_INVAL`.  The layouts changed (8 bytes longer each, on x86-64).
+  `test_abi_sized` covers the three.
+- `XTC_LW_EXCLUSIVE`, `XTC_LW_SHARED`, `xtc_lwlock_acquire_cond`, and
+  `XTC_LOCKMGR_OPTS_DEFAULT` are gone; their 2.x replacements are the
+  only names.
+- `xtc_notify_create` and `xtc_barrier_create` take their options
+  (`xtc_notify_create_opts` and `xtc_barrier_create_opts` are gone); a
+  NULL notify opts is the defaults, a NULL barrier opts `XTC_E_INVAL`.
+- `xtc_recv_match` is the one selective receive: it takes the receive
+  mark, an `xtc_match_fn` shown an `xtc_msg_info_t` (the 2.x
+  `xtc_match_ex_fn`), and `out_info`.  `xtc_recv_match_since` and
+  `xtc_recv_match_ex` are gone.
+- `xtc_net_apply_tcp_opts` takes `out_applied` as its last argument,
+  NULL when the mask is not wanted; `xtc_net_apply_tcp_opts_ex` is
+  gone.
+- `xtc_lrlock_create` and `xtc_alrlock_create` take an
+  `xtc_lrlock_opts_t`; the positional forms and the two `_ex` creates
+  are gone.
+
+The removed names are in docs/deprecations.md's table, so
+`scripts/migrate-3.0.sed` rewrites the plain renames.  A name 3.0 keeps
+with a new signature is a `changed` row there, which
+`scripts/migrate-3.0.txt` lists as a hand move (with the 3.0 call),
+since the name itself does not change.  `src/xtc_deprecated.c` is gone:
+3.0 carries no bridge.
 
 ## CHANGED (3.0): a timed wait returns `XTC_E_TIMEDOUT`, a wrong context `XTC_E_STATE`
 

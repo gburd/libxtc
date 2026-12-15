@@ -48,8 +48,8 @@ echo "  [deprecated] OK: XTC_DEPRECATED warns with its message (C${cxx:+, C++}),
 # a fixture that uses every old name, the sed script must leave exactly
 # the names the text file says to move by hand, and every name it writes
 # must be declared in an installed header.  No installed header may still
-# declare an old name (a "frozen" row is an alias the lock layer still
-# carries, so it is exempt).
+# declare an old name, except a "changed" row: a name 3.0 keeps with a new
+# signature, which migrate-3.0.txt lists as a hand move.
 if command -v python3 >/dev/null 2>&1; then
 	if [ -z "${XTC_MIGRATE_SKIP_STALE:-}" ] &&
 	    ! python3 -B "$SRC/scripts/gen_migrate.py" --check >&2; then
@@ -90,7 +90,7 @@ for h in sorted(glob.glob(os.path.join(src, "src", "inc", "xtc*.h"))):
     # A header's file name (xtc_async.h) is not a declaration.
     text += re.sub(r"[A-Za-z0-9_]+\.h\b", " ", t)
 words = set(re.findall(r"[A-Za-z0-9_]+", text))
-still = sorted(r[0] for r in rows if r[0] in words and "frozen" not in r[2])
+still = sorted(r[0] for r in rows if r[0] in words and r[2] != "changed")
 gone = sorted({r[1] for r in rows} - words)
 if still:
     sys.exit("  [deprecated] FAIL: removed names still in an installed"

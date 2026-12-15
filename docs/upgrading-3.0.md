@@ -7,9 +7,10 @@ lede: >-
 permalink: /reference/upgrading-3.0/
 ---
 libxtc 3.0 is the first release since 2.0 allowed to break a program
-that builds against 2.x.  This page lists what it changes in how calls
-report a timeout and a wrong calling context, and what a 2.x program can
-do today so the move is a rebuild.  Every 2.x release keeps the codes
+that builds against 2.x.  This page lists the names it removes, the
+lock-layer structs and the folded calls whose signatures change, what it
+changes in how calls report a timeout and a wrong calling context, and
+what a 2.x program can do today so the move is a rebuild.  Every 2.x release keeps the codes
 described here as they are.  The removed names are listed in
 [Deprecations]({{ '/reference/deprecations/' | relative_url }}).
 
@@ -31,10 +32,12 @@ changed has none.
 ## Removed names
 
 3.0 removed every name in the
-[Deprecations]({{ '/reference/deprecations/' | relative_url }}) table:
+[Deprecations]({{ '/reference/deprecations/' | relative_url }}) table
+except its `changed` rows:
 the 2.2 renames, `xtc_exit_pid_deadline` (2.8), the 2.9 `_d`, `_mt`,
 and `_ex` renames, the five `xtc_aio` calls that returned a count or a
-descriptor in the int, and the `xtc_rwlock_*` bridges.  Their symbols
+descriptor in the int, the `xtc_rwlock_*` bridges, the lock layer's
+aliases, and the twins of the folded calls (below).  Their symbols
 are gone from libxtc.so.3 and their declarations from the headers, so a
 program that still uses one fails to compile.  Most of them are
 renames that keep their arguments and their result, and
@@ -134,6 +137,77 @@ callback to `xtc_par_fn`, or a compiler that only warns, would run with
 its arguments in the wrong places.  `xtc_par_fn` keeps its order in
 3.x.
 
+## Lock layer
+
+Through 2.x the lock layer (`xtc_lwlock`, `xtc_lrlock`, `xtc_lockmgr`)
+was frozen: its option and stat structs kept the 1.0 layout, and a
+better name could only be added beside the old one.  3.0 unfreezes it.
+
+- `xtc_lockmgr_opts_t`, `xtc_lockmgr_stat_t`, and `xtc_lrlock_opts_t`
+  start with `size_t size`, like every other caller-allocated struct
+  ([ABI stability]({{ '/reference/abi-stability/' | relative_url }}),
+  "Caller-allocated structs").  Start each from its initializer:
+  `XTC_LOCKMGR_OPTS_INIT`, `XTC_LOCKMGR_STAT_INIT` (new), and
+  `XTC_LRLOCK_OPTS_INIT` (new).  A struct zeroed by hand (`= { 0 }`,
+  `memset`) has a `size` of 0 and is refused with `XTC_E_INVAL`.  The
+  layouts changed: rebuild.
+- One name per verb: `XTC_LW_EXCLUSIVE`, `XTC_LW_SHARED`,
+  `xtc_lwlock_acquire_cond`, and `XTC_LOCKMGR_OPTS_DEFAULT` are gone.
+  Use `XTC_LWLOCK_EXCLUSIVE`, `XTC_LWLOCK_SHARED`,
+  `xtc_lwlock_try_acquire`, and `XTC_LOCKMGR_OPTS_INIT`;
+  `scripts/migrate-3.0.sed` rewrites all four.
+- `xtc_lrlock_create` and `xtc_alrlock_create` take the options (below).
+
+<!-- fragment -->
+```c
+xtc_lockmgr_stat_t st = XTC_LOCKMGR_STAT_INIT;
+xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
+
+o.data_size = sizeof(struct config);
+o.apply_fn = apply;
+o.sync_fn = sync;
+rc = xtc_lrlock_create(&o, &lr);
+rc = xtc_lockmgr_stat(mgr, &st);
+```
+
+## Folded names
+
+Six 2.x calls had an `_ex` or `_create_opts` twin because the base name
+held a signature that could not take the extra argument, and the
+conventions allow no such suffix.  In 3.0 the base name takes it, and
+the twin is gone.  The base names keep their spelling, so
+`scripts/migrate-3.0.sed` cannot find the calls to change:
+`scripts/migrate-3.0.txt` lists each one (marked `changed`), and a 3.0
+build reports every call left with the old arguments.
+
+| 2.x | 3.0 |
+|---|---|
+| `xtc_notify_create(&n)` | `xtc_notify_create(NULL, &n)` (or an `xtc_notify_opts_t`) |
+| `xtc_notify_create_opts(&o, &n)` | `xtc_notify_create(&o, &n)` |
+| `xtc_barrier_create(k, &b)` | `xtc_barrier_create(&o, &b)`, `o` from `XTC_BARRIER_OPTS_INIT` with `o.parties = k` |
+| `xtc_barrier_create_opts(&o, &b)` | `xtc_barrier_create(&o, &b)` |
+| `xtc_recv_match(fn, u, &m, &n, t)` | `xtc_recv_match(0, fn, u, &m, &n, NULL, t)` |
+| `xtc_recv_match_since(mark, fn, u, &m, &n, t)` | `xtc_recv_match(mark, fn, u, &m, &n, NULL, t)` |
+| `xtc_recv_match_ex(mark, fn, u, &m, &n, &info, t)` | `xtc_recv_match(mark, fn, u, &m, &n, &info, t)` |
+| `xtc_net_apply_tcp_opts(fd, &o)` | `xtc_net_apply_tcp_opts(fd, &o, NULL)` |
+| `xtc_net_apply_tcp_opts_ex(fd, &o, &mask)` | `xtc_net_apply_tcp_opts(fd, &o, &mask)` |
+| `xtc_lrlock_create(size, apply, sync, name, &lr)` | `xtc_lrlock_create(&o, &lr)`, `o` from `XTC_LRLOCK_OPTS_INIT` |
+| `xtc_lrlock_create_ex(&o, &lr)` | `xtc_lrlock_create(&o, &lr)` |
+| `xtc_alrlock_create`, `xtc_alrlock_create_ex` | as `xtc_lrlock_create` |
+
+Three of them change more than the argument list:
+
+- `xtc_match_fn`, the selective receive's predicate, is the 2.x
+  `xtc_match_ex_fn`: it takes `(const xtc_msg_info_t *msg, void *user)`.
+  A 2.x payload predicate reads `msg->data` and `msg->data_size` where
+  it took `data` and `size`, and can now check `msg->from` and
+  `XTC_MSG_SYS`.  Off a proc, `xtc_recv_match` returns `XTC_E_STATE` (the
+  2.x plain call returned `XTC_E_INVAL`).
+- A NULL `out_applied` is not an error: the 2.x `_ex` name refused it
+  with `XTC_E_INVAL`.
+- A NULL notify opts takes the defaults; a NULL barrier opts is
+  `XTC_E_INVAL`, since `parties` has no default.
+
 ## Timed waits
 
 A wait takes `int64_t timeout_ns` (relative) or `int64_t deadline_ns`
@@ -167,7 +241,7 @@ a negative value, where you want a call to check once.
 
 <!-- census:timed:begin (generated by scripts/wait_census.py --write) -->
 
-53 calls take a `timeout_ns` or a `deadline_ns`.  48 return `XTC_E_TIMEDOUT` when the wait runs out, 38 of them `XTC_E_AGAIN` in 2.x, and 5 report it another way (a status, or no wait at all).  Every negative timeout waits; 1 checked once in 2.x.
+51 calls take a `timeout_ns` or a `deadline_ns`.  46 return `XTC_E_TIMEDOUT` when the wait runs out, 36 of them `XTC_E_AGAIN` in 2.x, and 5 report it another way (a status, or no wait at all).  Every negative timeout waits; 1 checked once in 2.x.
 
 | Function | Header | Context | When the wait runs out | Negative value | Changed from 2.x | 3.0 test |
 |---|---|---|---|---|---|---|
@@ -208,8 +282,6 @@ a negative value, where you want a call to check once.
 | `xtc_recv` | xtc_proc.h | PROC | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
 | `xtc_recv_correlate` | xtc_proc.h | PROC | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
 | `xtc_recv_match` | xtc_proc.h | PROC | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
-| `xtc_recv_match_ex` | xtc_proc.h | PROC | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
-| `xtc_recv_match_since` | xtc_proc.h | PROC | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
 | `xtc_reg_send_wait` | xtc_reg.h | FIBER | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
 | `xtc_reg_whereis_wait` | xtc_reg.h | FIBER | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
 | `xtc_sem_acquire` | xtc_sync.h | FIBER | `XTC_E_TIMEDOUT` | waits | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
@@ -304,7 +376,7 @@ call sites.  A default build compiles every report out.
 
 <!-- census:context:begin (generated by scripts/wait_census.py --write) -->
 
-50 calls say in their header that they refuse a wrong calling context, all with `XTC_E_STATE`; 37 of them returned another code in 2.x.  8 more are tagged PROC, return an int code, and do not name one for a call off a proc.
+48 calls say in their header that they refuse a wrong calling context, all with `XTC_E_STATE`; 37 of them returned another code in 2.x.  8 more are tagged PROC, return an int code, and do not name one for a call off a proc.
 
 | Function | Header | Context | Refused | Code | Changed from 2.x | 3.0 test |
 |---|---|---|---|---|---|---|
@@ -345,8 +417,6 @@ call sites.  A default build compiles every report out.
 | `xtc_recv_correlate` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | was `XTC_E_AGAIN` | test/m8/test_v3_outcomes.c |
 | `xtc_recv_mark` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
 | `xtc_recv_match` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | was `XTC_E_INVAL` | test/m8/test_v3_outcomes.c |
-| `xtc_recv_match_ex` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
-| `xtc_recv_match_since` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
 | `xtc_reg_whereis_wait` | xtc_reg.h | FIBER | simulator's own thread, off a proc | `XTC_E_STATE` | no change |  |
 | `xtc_send_notify` | xtc_proc.h | PROC | off a proc | `XTC_E_STATE` | no change |  |
 | `xtc_sup_add_child` | xtc_orc.h | PROC | off a proc | `XTC_E_STATE` | was `XTC_E_INVAL` | test/m8/test_v3_outcomes.c |

@@ -45,7 +45,7 @@ typedef enum xtc_net_family {
  *
  * The keepalive fields are mapped per platform (macOS spells the idle
  * knob TCP_KEEPALIVE, Windows takes SIO_KEEPALIVE_VALS); only
- * user_timeout_ms is Linux-only.  xtc_net_apply_tcp_opts_ex reports
+ * user_timeout_ms is Linux-only.  xtc_net_apply_tcp_opts reports
  * which ones the platform took. */
 typedef struct xtc_tcp_opts {
 	size_t size;           /* sizeof(xtc_tcp_opts_t): XTC_TCP_OPTS_INIT */
@@ -66,7 +66,7 @@ typedef struct xtc_tcp_opts {
 }
 
 /*
- * Which knobs xtc_net_apply_tcp_opts_ex actually set, one bit each.  A
+ * Which knobs xtc_net_apply_tcp_opts actually set, one bit each.  A
  * knob the caller left at its default is never reported; nor is one the
  * platform does not have, or whose setsockopt failed.  So a caller can
  * tell "the OS took my 30 s keepalive" from "this platform ignored it",
@@ -87,8 +87,7 @@ typedef struct xtc_tcp_opts {
  * PUBLIC: int xtc_net_dial __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int *));
  * PUBLIC: int xtc_net_dial_deadline __P((xtc_net_family_t, const char *, int, const xtc_tcp_opts_t *, int64_t, int *));
  * PUBLIC: int xtc_net_accept __P((int, int *));
- * PUBLIC: int xtc_net_apply_tcp_opts __P((int, const xtc_tcp_opts_t *));
- * PUBLIC: int xtc_net_apply_tcp_opts_ex __P((int, const xtc_tcp_opts_t *, uint32_t *));
+ * PUBLIC: int xtc_net_apply_tcp_opts __P((int, const xtc_tcp_opts_t *, uint32_t *));
  * PUBLIC: int xtc_net_setnonblock __P((int));
  * PUBLIC: void xtc_net_close __P((int));
  *
@@ -171,24 +170,17 @@ XTC_API int xtc_net_dial_deadline(xtc_net_family_t fam, const char *host,
                                   int port, const xtc_tcp_opts_t *opts,
                                   int64_t deadline_ns, int *out_fd);
 
-/* Apply TCP knobs to an already-open socket.
+/* Apply TCP knobs to an already-open socket.  out_applied, if not
+ * NULL, gets the XTC_TCP_APPLIED_* bits of the knobs it set, so a caller
+ * can tell an applied option from a silent per-platform no-op.  Call it
+ * on a socket xtc_net_dial or xtc_net_accept already configured to learn
+ * the same mask: applying the knobs twice is harmless, every one is
+ * idempotent.  A NULL opts sets nothing (and a mask of 0).
  *
  * @context ANY
  */
-XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts);
-
-/* xtc_net_apply_tcp_opts, reporting which knobs it set in *out_applied
- * as XTC_TCP_APPLIED_* bits, so a caller can tell an applied option from
- * a silent per-platform no-op.  Call it on a socket xtc_net_dial or
- * xtc_net_accept already configured to learn the same mask: applying the
- * knobs twice is harmless, every one is idempotent.  XTC_E_INVAL for a
- * NULL out_applied.  (2.4)  In 3.0 xtc_net_apply_tcp_opts takes
- * out_applied and this name goes (docs/deprecations.md).
- *
- * @context ANY
- */
-XTC_API int xtc_net_apply_tcp_opts_ex(int fd, const xtc_tcp_opts_t *opts,
-                                      uint32_t *out_applied);
+XTC_API int xtc_net_apply_tcp_opts(int fd, const xtc_tcp_opts_t *opts,
+                                   uint32_t *out_applied);
 
 /* Set O_NONBLOCK + FD_CLOEXEC.
  *

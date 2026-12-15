@@ -4,7 +4,7 @@
  *
  * test/sim/test_sim_recv_mark.c
  *	Deterministic Simulation Testing of the receive mark (2.3):
- *	xtc_recv_mark, then a request, then xtc_recv_match_since for its
+ *	xtc_recv_mark, then a request, then a marked xtc_recv_match for its
  *	reply, across loops with the simulator's seeded cross-loop latency
  *	on, while noise senders on other loops keep the caller's save queue
  *	and mailbox full of messages no receive here matches.
@@ -109,8 +109,10 @@ struct want {
 };
 
 static int
-match_reply(const void *data, size_t size, void *u)
+match_reply(const xtc_msg_info_t *msg, void *u)
 {
+	const void *data = msg->data;
+	size_t size = msg->data_size;
 	const struct want *w = u;
 	struct rmsg m;
 
@@ -123,8 +125,10 @@ match_reply(const void *data, size_t size, void *u)
 }
 
 static int
-match_noise(const void *data, size_t size, void *u)
+match_noise(const xtc_msg_info_t *msg, void *u)
 {
+	const void *data = msg->data;
+	size_t size = msg->data_size;
 	(void)u;
 	return size == sizeof(struct rmsg) &&
 	    ((const struct rmsg *)data)->kind == 'N';
@@ -233,7 +237,8 @@ caller(void *arg)
 		if (gap > 0)
 			(void)xtc_proc_sleep(gap); /* the reply may land now */
 		if (extra == 1 &&
-		    xtc_recv_match(match_noise, NULL, &raw, &sz, 0) == XTC_OK) {
+		    xtc_recv_match(0, match_noise, NULL, &raw, &sz, NULL, 0) ==
+		    XTC_OK) {
 			xtc_free(raw);
 			c->noise_taken++;
 		}
@@ -243,7 +248,7 @@ caller(void *arg)
 		}
 		want.c = c;
 		want.round = round;
-		rc = xtc_recv_match_since(mark, match_reply, &want, &raw, &sz,
+		rc = xtc_recv_match(mark, match_reply, &want, &raw, &sz, NULL,
 		    20 * MS);
 		if (rc != XTC_OK) {
 			c->missed++;

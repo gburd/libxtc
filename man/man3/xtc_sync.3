@@ -26,7 +26,6 @@
 .Nm xtc_thrd_rwlock_unlock ,
 .Nm xtc_notify ,
 .Nm xtc_notify_create ,
-.Nm xtc_notify_create_opts ,
 .Nm xtc_notify_destroy ,
 .Nm xtc_notify_signal ,
 .Nm xtc_notify_wait ,
@@ -39,7 +38,6 @@
 .Nm xtc_sem_count ,
 .Nm xtc_barrier ,
 .Nm xtc_barrier_create ,
-.Nm xtc_barrier_create_opts ,
 .Nm xtc_barrier_destroy ,
 .Nm xtc_barrier_wait ,
 .Nm xtc_gate ,
@@ -96,9 +94,7 @@
 .Ft int
 .Fn xtc_thrd_rwlock_unlock "xtc_thrd_rwlock_t *rw"
 .Ft int
-.Fn xtc_notify_create "xtc_notify_t **out"
-.Ft int
-.Fn xtc_notify_create_opts "const xtc_notify_opts_t *opts" "xtc_notify_t **out"
+.Fn xtc_notify_create "const xtc_notify_opts_t *opts" "xtc_notify_t **out"
 .Ft void
 .Fn xtc_notify_destroy "xtc_notify_t *n"
 .Ft int
@@ -118,9 +114,7 @@
 .Ft int
 .Fn xtc_sem_count "const xtc_sem_t *s"
 .Ft int
-.Fn xtc_barrier_create "unsigned n" "xtc_barrier_t **out"
-.Ft int
-.Fn xtc_barrier_create_opts "const xtc_barrier_opts_t *opts" "xtc_barrier_t **out"
+.Fn xtc_barrier_create "const xtc_barrier_opts_t *opts" "xtc_barrier_t **out"
 .Ft void
 .Fn xtc_barrier_destroy "xtc_barrier_t *b"
 .Ft int
@@ -252,13 +246,18 @@ no fiber waiting it is stored (and wakes any OS-thread waiter), and
 signals that arrive before the next wait collapse into one.
 Useful for one-shot ready signals.
 .Pp
-An OS-thread waiter (a fiber always parks at once) polls for the
-signal before it sleeps.
-.Fn xtc_notify_create_opts
-sets how long, per object, in
-.Va spin_ns :
-negative is the default of
 .Fn xtc_notify_create
+takes a size-first
+.Vt xtc_notify_opts_t
+.Pq start from Dv XTC_NOTIFY_OPTS_INIT ,
+or
+.Dv NULL
+for the defaults.
+An OS-thread waiter (a fiber always parks at once) polls for the
+signal before it sleeps, and the options' one field,
+.Va spin_ns ,
+sets how long, per object:
+negative is the default
 (an untimed wait polls about 45 us, and at most a quarter of the CPUs
 poll at once across the process; a timed wait does not poll); 0 never
 polls, so every wait that finds no signal sleeps and its wake costs a
@@ -267,12 +266,6 @@ futex wake plus the scheduler's wake-to-run (2-3 us on a busy core,
 shared cap, timed or not (a timed wait at most its timeout), holding
 its CPU the whole time.
 Nothing polls on one CPU or under the simulator.
-In 3.0
-.Fn xtc_notify_create
-takes the options and
-.Fn xtc_notify_create_opts
-goes; see
-.Lk https://codeberg.org/gregburd/libxtc/src/branch/main/docs/deprecations.md docs/deprecations.md .
 .It Vt xtc_sem
 Counting semaphore.
 .Fn xtc_sem_create
@@ -302,26 +295,35 @@ never parks; and
 reports the current permit count.
 .It Vt xtc_barrier
 Synchronisation point:
-.Va n
-participants created by
+.Va parties
+participants of a barrier made by
 .Fn xtc_barrier_create
 call
 .Fn xtc_barrier_wait
 until all have arrived; then all proceed.
 .Fn xtc_barrier_destroy
 frees it.
-.Fn xtc_barrier_create_opts
-takes
+.Fn xtc_barrier_create
+takes a size-first
+.Vt xtc_barrier_opts_t
+.Pq start from Dv XTC_BARRIER_OPTS_INIT
+with the required
 .Va parties
 and a
 .Va spin_ns
 budget: an OS-thread party polls for the release that long before it
 sleeps (0, the default, sleeps at once).
-In 3.0
-.Fn xtc_barrier_create
-takes the options and
-.Fn xtc_barrier_create_opts
-goes.
+A
+.Dv NULL
+.Fa opts ,
+a
+.Va parties
+of 0, or a
+.Va size
+that does not cover
+.Va parties
+is
+.Dv XTC_E_INVAL .
 A party that never arrives holds every other one.
 .It Vt xtc_gate
 A counting gate.
@@ -466,7 +468,6 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_arwlock_destroy ,
 .Fn xtc_arwlock_unlock ,
 .Fn xtc_barrier_create ,
-.Fn xtc_barrier_create_opts ,
 .Fn xtc_barrier_destroy ,
 .Fn xtc_gate_count ,
 .Fn xtc_gate_create ,
@@ -475,7 +476,6 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_gate_leave ,
 .Fn xtc_gate_shutdown ,
 .Fn xtc_notify_create ,
-.Fn xtc_notify_create_opts ,
 .Fn xtc_notify_destroy ,
 .Fn xtc_notify_signal ,
 .Fn xtc_sem_count ,
@@ -513,7 +513,12 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+The notify and barrier options appeared in xtc 2.4, through
 .Fn xtc_notify_create_opts
 and
-.Fn xtc_barrier_create_opts
-appeared in xtc 2.4.
+.Fn xtc_barrier_create_opts ;
+in 3.0
+.Fn xtc_notify_create
+and
+.Fn xtc_barrier_create
+take the options, and those two names are gone.

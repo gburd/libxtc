@@ -195,7 +195,9 @@ run_barrier(uint64_t seed, int *out_done, int *out_bad, uint64_t *out_state)
 
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK) return -1;
-	if (xtc_barrier_create(BAR_PARTIES, &g_bar) != XTC_OK) {
+	if (xtc_barrier_create(&(xtc_barrier_opts_t){
+	    .size = sizeof(xtc_barrier_opts_t), .parties = BAR_PARTIES },
+	    &g_bar) != XTC_OK) {
 		xtc_exec_destroy(e); return -1;
 	}
 	for (i = 0; i < BAR_PARTIES; i++)

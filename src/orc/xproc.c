@@ -146,7 +146,7 @@ static int __xproc_fd_sock(int fd);
  * *frame is set to NULL when the mailbox took the buffer, so the caller
  * frees it exactly when it still owns it (xtc_send_wait copies, the owned
  * sends move).  `fd` is taken on the same terms: on XTC_OK it is the
- * library's, and the receiver gets it through xtc_recv_match_ex or a free
+ * library's, and the receiver gets it through xtc_recv_match or a free
  * path closes it; on an error this closes it here, so a receiver that has
  * gone away costs a descriptor rather than leaking one.
  *
@@ -690,7 +690,7 @@ __shadow_linker_died(int64_t timeout_ns)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    timeout_ns) != XTC_OK)
 			return died;
 		timeout_ns = 0;
@@ -2767,7 +2767,7 @@ win_pdeath_proc(void *a)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &msg, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &msg, &n, &mi,
 		    XPROC_PARENT_POLL_NS) != XTC_OK)
 			continue;
 		/*
@@ -3076,7 +3076,7 @@ xtc_xproc_child_body(void *arg)
 	 * makes a supervised child process reachable at all: the parent's
 	 * only handle on it is this body's pid.
 	 *
-	 * Messages are taken with xtc_recv_match_ex for its msg_info, not
+	 * Messages are taken with xtc_recv_match for its msg_info, not
 	 * with xtc_recv, because forwarding makes the difference between a
 	 * library signal and an application message load-bearing.  The DOWN,
 	 * EXIT and ROOM layouts are public, so xtc_down_info accepts
@@ -3098,7 +3098,7 @@ xtc_xproc_child_body(void *arg)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
 			continue;             /* a spurious wake: keep waiting */
 		if ((mi.flags & XTC_MSG_SYS) != 0) {
 			if (xtc_down_info(m, n, &di) == XTC_OK) {

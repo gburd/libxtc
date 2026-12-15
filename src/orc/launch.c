@@ -214,7 +214,8 @@ xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
 			wait = deadline > now ? deadline - now : 0;
 		}
 #if XTC_DST_BUG(XTC_DST_BUG_LAUNCH_EATMAIL)
-		rc = xtc_recv_match(launch_match_any, NULL, &m, &n, wait);
+		rc = __xtc_recv_match_payload(launch_match_any, NULL, &m, &n,
+		    wait);
 #else
 		rc = __xtc_recv_match_sys(launch_match_down, &mref, &m, &n,
 		    wait);

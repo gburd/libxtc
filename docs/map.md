@@ -147,7 +147,7 @@ A wait follows one of three rules, the `@context` tag of its declaration
 
 | Call | Rule | Page |
 |---|---|---|
-| `xtc_recv`, `xtc_recv_match`, `xtc_recv_correlate`, `xtc_recv_match_ex` | PROC | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
+| `xtc_recv`, `xtc_recv_match`, `xtc_recv_correlate` | PROC | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_proc_sleep`, `xtc_proc_wait_fd` | PROC | [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_launch` | PROC | [xtc_launch(3)]({{ '/reference/api/xtc_launch/' | relative_url }}) |
 | `xtc_accel_wait_fence` | FIBER | [xtc_accel(3)]({{ '/reference/api/xtc_accel/' | relative_url }}) |
@@ -322,7 +322,7 @@ library sends on its own account.  The full rule is in
 [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) under
 ADMISSION.
 
-`XTC_MSG_SYS` on a received message (`xtc_recv_match_ex`) means the
+`XTC_MSG_SYS` on a received message (`xtc_recv_match`'s `out_info`) means the
 library sent it: a DOWN, a link EXIT, a ROOM, or a start
 acknowledgement.
 

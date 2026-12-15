@@ -688,7 +688,7 @@ struct xtc_notify {
  * from C6, 2-3 us otherwise).  4096 polls of the reference core is about
  * 45 us (scaled per core; see sync_spin_rounds).  The spinners share one process-wide cap (sync_spin_cap(),
  * which is 0 on one CPU and under the simulator); timed waits do not spin.
- * A notify made with xtc_notify_create_opts may replace this: spin_ns 0
+ * A notify made with a spin_ns option may replace this: spin_ns 0
  * never spins, and a positive spin_ns spins that long (timed waits too)
  * outside the cap, which a pool of more pollers than a quarter of the
  * CPUs needs (davros report 21.1).
@@ -817,24 +817,17 @@ notify_give_locked(xtc_notify_t *n)
 }
 
 int
-xtc_notify_create(xtc_notify_t **out)
-{
-	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
-
-	return xtc_notify_create_opts(&o, out);
-}
-
-int
-xtc_notify_create_opts(const xtc_notify_opts_t *opts, xtc_notify_t **out)
+xtc_notify_create(const xtc_notify_opts_t *opts, xtc_notify_t **out)
 {
 	static const xtc_notify_opts_t dflt = XTC_NOTIFY_OPTS_INIT;
-	xtc_notify_opts_t o;
+	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
 	xtc_notify_t *n;
 	int rc;
 
-	if (out == NULL || opts == NULL)
+	if (out == NULL)
 		return XTC_E_INVAL;
-	if ((rc = __xtc_sized_in(&o, &dflt, sizeof o, opts, sizeof(size_t))) !=
+	if (opts != NULL &&
+	    (rc = __xtc_sized_in(&o, &dflt, sizeof o, opts, sizeof(size_t))) !=
 	    XTC_OK)
 		return rc;
 	if ((rc = __os_calloc(1, sizeof *n, (void **)&n)) != XTC_OK)
@@ -2185,16 +2178,7 @@ struct xtc_barrier {
 };
 
 int
-xtc_barrier_create(unsigned n, xtc_barrier_t **out)
-{
-	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
-
-	o.parties = n;
-	return xtc_barrier_create_opts(&o, out);
-}
-
-int
-xtc_barrier_create_opts(const xtc_barrier_opts_t *opts, xtc_barrier_t **out)
+xtc_barrier_create(const xtc_barrier_opts_t *opts, xtc_barrier_t **out)
 {
 	static const xtc_barrier_opts_t dflt = XTC_BARRIER_OPTS_INIT;
 	xtc_barrier_opts_t o;

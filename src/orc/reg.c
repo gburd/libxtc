@@ -748,7 +748,7 @@ xtc_reg_whereis_wait(xtc_reg_t *r, const char *name, xtc_pid_t not_pid,
 	 * still signals it (the notify stores one signal). */
 	if ((rc = __os_calloc(1, sizeof *w, (void **)&w)) != XTC_OK)
 		return rc;
-	if ((rc = xtc_notify_create(&w->wake)) != XTC_OK) {
+	if ((rc = xtc_notify_create(NULL, &w->wake)) != XTC_OK) {
 		__os_free(w);
 		return rc;
 	}

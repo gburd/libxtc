@@ -501,7 +501,7 @@
 #define XTC_DST_BUG_BATCH_MT_FENCE_NOWAKE 125
 
 /*
- * 76 RMARK_LATE: xtc_recv_match_since starts after what has arrived by
+ * 76 RMARK_LATE: a marked xtc_recv_match starts after what has arrived by
  * the time of the receive, not by the time of xtc_recv_mark, so a reply
  * that arrived after the mark and before the receive is skipped
  * (test_sim_recv_mark: "a marked receive skipped a reply").

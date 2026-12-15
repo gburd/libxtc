@@ -571,8 +571,8 @@ xtc_svr_start(xtc_loop_t *loop, const xtc_svr_callbacks_t *cb, void *state,
 	s->state = state;
 	xtc_atomic_store_i32(&s->alive, 1, xtc_mo_relaxed);
 
-	if ((rc = xtc_notify_create(&s->stopped)) != XTC_OK ||
-	    (o.wait_init && (rc = xtc_notify_create(&s->started)) != XTC_OK)) {
+	if ((rc = xtc_notify_create(NULL, &s->stopped)) != XTC_OK ||
+	    (o.wait_init && (rc = xtc_notify_create(NULL, &s->started)) != XTC_OK)) {
 		__svr_free(s);
 		return rc;
 	}
@@ -810,7 +810,7 @@ __svr_call(xtc_pid_t target, const void *req, size_t req_size,
 	if (timeout_ns != 0 && __xtc_sim_offloop_wait())
 		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_svr_call", "FIBER");
 	memset(&slot, 0, sizeof slot);
-	if ((rc = xtc_notify_create(&slot.done)) != XTC_OK)
+	if ((rc = xtc_notify_create(NULL, &slot.done)) != XTC_OK)
 		return rc;
 	msg_size = SVR_SCALL_HDR + req_size;
 	if (__os_malloc(msg_size, (void **)&buf) != XTC_OK) {

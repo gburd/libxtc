@@ -30,8 +30,8 @@ make 28_inventory && ./28_inventory   # deterministic output, compared by make c
 | Data | Tool | Calls |
 |---|---|---|
 | stock rows, changed by transactions | `xtc_lockmgr` | `xtc_lock_vec`, `xtc_lock_upgrade`, `xtc_lock_downgrade`, `xtc_lockmgr_id_set_timeout`, `xtc_lockmgr_check_deadlocks`, `xtc_lock_release_all`, `xtc_lockmgr_failchk`, `xtc_lockmgr_n_held`, `xtc_lockmgr_n_waiting` |
-| prices and tax, read-mostly | `xtc_lrlock` | `xtc_alrlock_create`, `xtc_alrlock_create_ex` (`XTC_LRLOCK_COW`), `xtc_lrlock_apply_op`, `xtc_lrlock_publish` |
-| counters | `xtc_lwlock` | `xtc_lwlock_init`, `_acquire`, `_try_acquire`, `_acquire_cond`, `_release`, `_held_by_me`, `_held_by_me_in_mode`, `_track_*`, `_destroy` |
+| prices and tax, read-mostly | `xtc_lrlock` | `xtc_alrlock_create` (one with `XTC_LRLOCK_COW`), `xtc_lrlock_apply_op`, `xtc_lrlock_publish` |
+| counters | `xtc_lwlock` | `xtc_lwlock_init`, `_acquire`, `_try_acquire`, `_release`, `_held_by_me`, `_held_by_me_in_mode`, `_track_*`, `_destroy` |
 | dashboard and receipts, published | RCU | `xtc_rcu_retire_async`, `xtc_rcu_current_epoch`, `xtc_rcu_domain_create`, `xtc_rcu_*_d`, `xtc_rcu_domain_destroy` |
 
 ## Design decisions

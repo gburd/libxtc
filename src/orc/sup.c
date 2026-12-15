@@ -1458,7 +1458,7 @@ __sup_build(xtc_loop_t *loop, const xtc_sup_opts_t *o,
 			goto fail2;
 	}
 
-	if ((rc = xtc_notify_create(&sup->stopped)) != XTC_OK) goto fail2;
+	if ((rc = xtc_notify_create(NULL, &sup->stopped)) != XTC_OK) goto fail2;
 	*out = sup;
 	return XTC_OK;
 
@@ -1498,7 +1498,7 @@ __xtc_sup_start_ex(xtc_loop_t *loop, const xtc_sup_opts_t *opts,
 		return rc;
 	sup->exit_fn = exit_fn;
 	sup->exit_arg = exit_arg;
-	if (wait && (rc = xtc_notify_create(&sup->started)) != XTC_OK) {
+	if (wait && (rc = xtc_notify_create(NULL, &sup->started)) != XTC_OK) {
 		__sup_free(sup);
 		return rc;
 	}
@@ -1612,8 +1612,8 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 		(void)__os_clock_mono(&now);
 		if (now >= deadline)
 			return XTC_E_AGAIN;
-		rc = xtc_recv_match(__match_add_reply, NULL, &msg, &sz,
-		    deadline - now);
+		rc = __xtc_recv_match_payload(__match_add_reply, NULL, &msg,
+		    &sz, deadline - now);
 		if (rc != XTC_OK)
 			return XTC_E_AGAIN;
 		memcpy(&rep, msg, sizeof rep);

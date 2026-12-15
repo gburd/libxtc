@@ -450,8 +450,8 @@ wake(struct bench *b)
 {
 	xtc_loop_t *loop;
 
-	must(xtc_notify_create(&ping[0]));
-	must(xtc_notify_create(&ping[1]));
+	must(xtc_notify_create(NULL, &ping[0]));
+	must(xtc_notify_create(NULL, &ping[1]));
 	must(xtc_loop_create(&loop));
 	b->start = now();
 	must(xtc_proc_spawn(loop, pong, b, NULL, NULL));

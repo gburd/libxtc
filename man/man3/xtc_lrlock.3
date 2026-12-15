@@ -5,7 +5,6 @@
 .Os
 .Sh NAME
 .Nm xtc_lrlock_create ,
-.Nm xtc_lrlock_create_ex ,
 .Nm xtc_lrlock_destroy ,
 .Nm xtc_lrlock_read_begin ,
 .Nm xtc_lrlock_read_end ,
@@ -17,20 +16,15 @@
 .Nm xtc_lrlock_read_data ,
 .Nm xtc_lrlock_write_data ,
 .Nm xtc_lrlock_mark_ready ,
-.Nm xtc_alrlock_create ,
-.Nm xtc_alrlock_create_ex
+.Nm xtc_alrlock_create
 .Nd left-right lock with wait-free reads
 .Sh SYNOPSIS
 .In xtc.h
 .In xtc_lrlock.h
 .Ft int
-.Fn xtc_lrlock_create "size_t data_size" "xtc_lrlock_apply_fn apply_fn" "xtc_lrlock_sync_fn sync_fn" "const char *name" "xtc_lrlock_t **out"
+.Fn xtc_lrlock_create "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
 .Ft int
-.Fn xtc_lrlock_create_ex "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
-.Ft int
-.Fn xtc_alrlock_create "size_t data_size" "xtc_lrlock_apply_fn apply_fn" "xtc_lrlock_sync_fn sync_fn" "const char *name" "xtc_lrlock_t **out"
-.Ft int
-.Fn xtc_alrlock_create_ex "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
+.Fn xtc_alrlock_create "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
 .Ft void
 .Fn xtc_lrlock_destroy "xtc_lrlock_t *lr"
 .Ft "const void *"
@@ -106,24 +100,47 @@ releases the writer mutex.
 .El
 .Pp
 .Fn xtc_lrlock_create
-opens a lock with default options
-.Pq 64 reader slots, 4 KiB oplog .
-.Fn xtc_lrlock_create_ex
-takes
-.Vt xtc_lrlock_opts_t
-explicitly, exposing knobs for max readers, oplog capacity, and
-flags
-.Pq notably Dv XTC_LRLOCK_COW
+opens a lock from a size-first
+.Vt xtc_lrlock_opts_t :
+start from
+.Dv XTC_LRLOCK_OPTS_INIT
+and set
+.Va data_size ,
+the one required field, and the
+.Va apply_fn ,
+.Va sync_fn
+and
+.Va name
+the lock uses.
+The other knobs default when left 0: 64 reader slots
+.Pq Va max_readers ,
+a 4 KiB oplog
+.Pq Va oplog_capacity ,
+and no
+.Va flags
+.Pq notably Dv XTC_LRLOCK_COW ,
 which lazily allocates the second copy and
 .Xr madvise 2 's
 it back to the OS after each publish in COW mode .
+A
+.Dv NULL
+.Fa opts ,
+a
+.Va data_size
+of 0, or a
+.Va size
+that does not cover
+.Va data_size
+is
+.Dv XTC_E_INVAL ;
+a larger
+.Fa opts
+whose bytes past this library's struct are not zero is
+.Dv XTC_E_VERSION .
 .Pp
 .Fn xtc_alrlock_create
-and
-.Fn xtc_alrlock_create_ex
-are exact aliases of the corresponding
-.Fn xtc_lrlock_create
-functions, named to make fiber-awareness explicit at the call site.
+is an exact alias of
+.Fn xtc_lrlock_create , named to make fiber-awareness explicit at the call site.
 Reads are wait-free and never block, so only the writer's publish waits
 (for in-flight readers to advance past the version swap); when the
 writer runs inside a fiber on an
@@ -194,8 +211,12 @@ static void copy_config(void *dst, const void *src, size_t sz) {
 }
 
 xtc_lrlock_t *cfg_lock;
-xtc_lrlock_create(sizeof(struct config), apply_set_max, copy_config,
-                  "config", &cfg_lock);
+xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
+o.name = "config";
+o.data_size = sizeof(struct config);
+o.apply_fn = apply_set_max;
+o.sync_fn = copy_config;
+xtc_lrlock_create(&o, &cfg_lock);
 
 /* Reader -- wait-free. */
 const struct config *c = xtc_lrlock_read_begin(cfg_lock);
@@ -221,10 +242,8 @@ CONVENTIONS):
 any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_alrlock_create ,
-.Fn xtc_alrlock_create_ex ,
 .Fn xtc_lrlock_apply_op ,
 .Fn xtc_lrlock_create ,
-.Fn xtc_lrlock_create_ex ,
 .Fn xtc_lrlock_destroy ,
 .Fn xtc_lrlock_mark_ready ,
 .Fn xtc_lrlock_read_begin ,
@@ -247,6 +266,18 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc 7
 .Sh HISTORY
 Ported from PostgreSQL's lrlck branch.  Appeared in xtc 0.1.
+In 3.0
+.Vt xtc_lrlock_opts_t
+became size-first with
+.Dv XTC_LRLOCK_OPTS_INIT ,
+.Fn xtc_lrlock_create
+and
+.Fn xtc_alrlock_create
+took it in place of their positional arguments, and
+.Fn xtc_lrlock_create_ex
+and
+.Fn xtc_alrlock_create_ex
+were removed.
 .Sh SEE ALSO
 Pedro Ramalhete and Andreia Correia,
 .Sq Left-Right: A Concurrency Control Technique with Wait-Free
