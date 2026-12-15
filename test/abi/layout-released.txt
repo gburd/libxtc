@@ -1,3 +1,4 @@
+# major 2
 xtc_accel_dev_t size=132 align=4
 xtc_accel_dev_t.kind off=0 size=4
 xtc_accel_dev_t.name off=4 size=32
