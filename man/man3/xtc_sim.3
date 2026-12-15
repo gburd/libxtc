@@ -184,8 +184,8 @@ drawn from the same seed.
 The same seed and configuration replay byte for byte, so a failing seed
 is a reproducer.
 The header is
-.Sy @stability experimental :
-its surface may change in a minor release.
+.Sy @stability stable
+(3.0): no incompatible change within a major version.
 Every function links in every build.
 Off a sim build they are dormant:
 .Fn xtc_sim_exec_run
@@ -749,3 +749,4 @@ appeared in xtc 2.4.
 The sector crash model
 .Pq Fn xtc_sim_io_sector_crash_enable , Fn xtc_sim_io_sector_reverted
 appeared in xtc 2.7.
+The header moved from the experimental tier to the stable one in 3.0.

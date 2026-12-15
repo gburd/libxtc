@@ -69,7 +69,7 @@ extra:
 
 ### Simulating your own application
 
-The simulator is a supported (experimental) API, not only libxtc's own
+The simulator is a supported, stable API (3.0), not only libxtc's own
 test rig: `xtc_sim.h` is installed, and a library configured
 `--with-io-backend=sim` installs as `libxtc-sim.a` with `xtc-sim.pc`, so
 a test of your program links it with `pkg-config --static --libs

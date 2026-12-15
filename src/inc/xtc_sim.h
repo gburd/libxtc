@@ -1,6 +1,6 @@
 /*-
  * Copyright (c) 2026, The XTC Project
- * @stability experimental
+ * @stability stable
  * Use of this source code is governed by the ISC License.
  *
  * src/inc/xtc_sim.h
@@ -24,7 +24,7 @@
  *	they are dormant: xtc_sim_exec_run returns XTC_E_NOSYS, the fault
  *	and buggify knobs never fire, xtc_sim_rand falls back to
  *	xtc_rand_u64, and xtc_sim_external_complete calls its function at
- *	once.  Experimental: the surface may change in a minor release.
+ *	once.
  */
 
 #ifndef XTC_SIM_H

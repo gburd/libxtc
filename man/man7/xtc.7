@@ -474,8 +474,8 @@ What the process was given: loops, CPUs, memory.
 .Ss Test
 .Bl -bullet
 .It
-.Xr xtc_sim 3
-(experimental): a library configured
+.Xr xtc_sim 3 :
+a library configured
 .Fl -with-io-backend=sim
 installs as
 .Pa libxtc-sim.a
@@ -493,8 +493,8 @@ and plant a known bug behind
 .Fn XTC_DST_BUG "n"
 to measure how fast a seed sweep finds it; pin every seed that fails.
 .It
-.Xr xtc_inject 3
-(experimental): named fault points a test attaches to in any build.
+.Xr xtc_inject 3 :
+named fault points a test attaches to in any build.
 .It
 .Xr xtc_alloc_audit 3 :
 per-proc leak checks.
@@ -737,10 +737,10 @@ its page.
 .It xtc_future.h Ta S Ta Xr xtc_future 3 Ta futures and promises
 .It xtc_dispatch.h Ta S Ta Xr xtc_dispatch 3 Ta work onto a loop from outside
 .It xtc_blocking.h Ta S Ta Xr xtc_blocking 3 Ta the blocking pool
-.It xtc_par.h Ta X Ta Xr xtc_par 3 Ta fork-join compute pool
+.It xtc_par.h Ta S Ta Xr xtc_par 3 Ta fork-join compute pool
 .It xtc_accel.h Ta X Ta Xr xtc_accel 3 Ta park on an accelerator fence
 .It xtc_batch.h Ta X Ta Xr xtc_batch 3 Ta continuous batching
-.It xtc_thread.h Ta X Ta Xr xtc_thread 3 Ta CPU topology, placement, plain-thread wait
+.It xtc_thread.h Ta S Ta Xr xtc_thread 3 Ta CPU topology, placement, plain-thread wait
 .It xtc_res.h Ta S Ta Xr xtc_res 3 Ta resource caps
 .It xtc_mctx.h Ta S Ta Xr xtc_mctx 3 Ta memory contexts
 .It xtc_slab.h Ta S Ta Xr xtc_slab 3 Ta slab allocator
@@ -775,8 +775,8 @@ its page.
 .It xtc_trace.h Ta S Ta Xr xtc_trace 3 Ta causal tracing
 .It xtc_inspect.h Ta S Ta Xr xtc_inspect 3 Ta live introspection
 .It xtc_dump.h Ta S Ta Xr xtc_dump 3 Ta crash dumps
-.It xtc_sim.h Ta X Ta Xr xtc_sim 3 Ta the deterministic simulator
-.It xtc_inject.h Ta X Ta Xr xtc_inject 3 Ta fault-injection points
+.It xtc_sim.h Ta S Ta Xr xtc_sim 3 Ta the deterministic simulator
+.It xtc_inject.h Ta S Ta Xr xtc_inject 3 Ta fault-injection points
 .It xtc_tailcall.h Ta X Ta none Ta a must-tail-call marker for build checks
 .El
 .Pp
