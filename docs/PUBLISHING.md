@@ -219,8 +219,9 @@ how the two versions reach the build.
    workflow publishes dist/release-notes.md as the release body, word
    for word, and refuses a CalVer tag whose commit has none.  The build
    then reports `xtc_version_string()` = "2026.11.24" and pkg-config Version
-   2026.11.24, while the SONAME stays libxtc.so.2 and the file
-   libxtc.so.2.3.0.
+   2026.11.24, while the SONAME stays the ABI level's (libxtc.so.2 and
+   libxtc.so.2.3.0 for the first CalVer release; libxtc.so.3 and
+   libxtc.so.3.0.0 on main since 2.9.0).
 3. Qualify exactly as an LTS patch (step 4 above), with perf-gate
    against the previous development release (or v2.2.0 for the first).
    The compat job picks the previous development release, or v2.2.0,
@@ -271,7 +272,7 @@ install.
 
 `debian/` builds two binary packages:
 
-  * `libxtc2`: the shared library (the package name carries the
+  * `libxtc3`: the shared library (the package name carries the
     SONAME major).
   * `libxtc-dev`: headers, static library, pkg-config file, and man
     pages.

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The mechanical API conventions (AGENTS.md "API conventions"), checked.
 
-Rules for the names a minor release adds (every function in a
-dist/libxtc.map node at or above FIRST_NODE; a name in no node falls
-under the XTC_2.0 wildcard, and test/m0/test_symbols.sh catches a new
-one left out of its node) and for every *_opts_t struct:
+Rules for the names a release adds (every function a 2.x minor listed in
+a dist/libxtc.map node at or above FIRST_NODE, and, since 3.0 restarted
+the map at one XTC_3.0 node, every declared name that is not in
+scripts/shipped-2.x.txt) and for every *_opts_t struct:
 
   C1  the declaration carries an @context tag (scripts/context_tags.py)
   C2  no inline function-pointer parameter: a callback is a typedef that
@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import context_tags as ct  # noqa: E402
 
 MAP = os.path.join(ROOT, "dist", "libxtc.map")
+SHIPPED = os.path.join(ROOT, "scripts", "shipped-2.x.txt")
 # The node the rules start at: names in earlier nodes shipped before them.
 FIRST_NODE = (2, 8)
 # Option structs that shipped before C5, with what they lack.  Removing one
@@ -47,8 +48,20 @@ FNPTR = re.compile(r"\(\s*\*\s*\w*\s*\)\s*\(")
 NAME = re.compile(r"\b(xtc_[A-Za-z0-9_]+)\s*\(")
 
 
+def shipped_2x():
+    """{name: held to C1-C3} for the names an installed header of v2.9.0
+    declared; a "new " line was in XTC_2.8 or later there."""
+    out = {}
+    for line in open(SHIPPED, encoding="ascii"):
+        w = line.split()
+        if w and not line.startswith("#"):
+            out[w[-1]] = w[0] == "new"
+    return out
+
+
 def new_names():
-    """Function names in the map at or above FIRST_NODE."""
+    """Function names in the map at or above FIRST_NODE, and the declared
+    names 2.x never shipped (a 3.x addition)."""
     out, node = set(), None
     for line in open(MAP, encoding="ascii"):
         m = re.match(r"^XTC_(\d+)\.(\d+)\s*\{", line)
@@ -58,6 +71,13 @@ def new_names():
         m = re.match(r"^\s+(xtc_[A-Za-z0-9_]+);", line)
         if m and node is not None and node >= FIRST_NODE:
             out.add(m.group(1))
+    if os.path.exists(SHIPPED):
+        old = shipped_2x()
+        for h in ct.installed_headers():
+            lines = open(os.path.join(ct.INC, h), encoding="ascii").read()
+            for (_, _, name) in ct.declarations(lines.split("\n")):
+                if old.get(name, True):
+                    out.add(name)
     return out
 
 
@@ -193,7 +213,7 @@ def main():
         print("  [conventions] FAIL: " + e, file=sys.stderr)
     if errs:
         return 1
-    print("  [conventions] OK: %d names in XTC_%d.%d and later follow C1-C3;"
+    print("  [conventions] OK: %d names added from XTC_%d.%d on follow C1-C3;"
           " every callback typedef ends in _fn; every opts struct is"
           " size-first with an _INIT (%d grandfathered)"
           % (len(new_names()), FIRST_NODE[0], FIRST_NODE[1], len(GRANDFATHERED)))

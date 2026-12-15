@@ -314,34 +314,18 @@ off, as 2.6 documented.
 
 ## Symbol versions and the export set (ENFORCED)
 
-`dist/libxtc.map` is an ELF version script whose base node, `XTC_2.0`,
-covers every exported `xtc_*` symbol (`nm -D` shows `xtc_foo@@XTC_2.0`),
-and whose later nodes name the functions each minor release added
-(`XTC_2.2`: `xtc_tnt_send_from` and the rest of 2.2's additions;
-`XTC_2.3`: `xtc_recv_mark`, `xtc_recv_match_since`,
-`xtc_recv_match_ex`; `XTC_2.4`: the 53 functions 2.4 adds, from
-`xtc_aio_dir_read` to `xtc_xproc_recv_from`; `XTC_2.5`: the 15 functions
-2.5 adds, from `xtc_aio_preadn` to `xtc_xproc_send_fd`; `XTC_2.6`:
-`xtc_metrics_set_scale`; `XTC_2.7`: `xtc_sim_io_sector_crash_enable` and
-`xtc_sim_io_sector_reverted`; `XTC_2.8`: `xtc_err_is_timeout`,
-`xtc_exit_pid_timeout`, `xtc_proc_loop`, `xtc_send_owned_dtor`, and
-`xtc_svr_cast_dtor`; `XTC_2.9`: `xtc_aio_fallocate`,
-`xtc_aio_submitn`, `xtc_aio_sync_dir`, `xtc_aio_sync_range`,
-`xtc_bdev_get_fd`, `xtc_bdev_mem_align`, `xtc_blocking_stat`,
-`xtc_cpu_quota`, `xtc_fs_fadvise`, `xtc_fs_set_direct`,
-`xtc_net_addr_get`, `xtc_net_addr_set`, `xtc_net_send_zc`,
-`xtc_net_sendfile`, `xtc_net_udp_recvn`, `xtc_net_udp_sendn`,
-`xtc_runtime_get_blocking_cpus`, `xtc_runtime_get_blocking_sched`,
-`xtc_runtime_get_metrics`, `xtc_runtime_set_blocking_cpus`,
-`xtc_runtime_set_blocking_sched`, `xtc_runtime_set_metrics`,
-`xtc_thread_join`, `xtc_thread_set_sched`, `xtc_thread_spawn`, and the
-fourteen
-renamed in 2.9: `xtc_batch_post` and the five `xtc_batch_post_<verb>`,
-`xtc_down_info`, the six `xtc_rcu_domain_<verb>`, and
-`xtc_runtime_tuning_visit`).  A consumer
-linked against 2.x records the node it needs, so the dynamic loader
-refuses a library that lacks it instead of failing at the first missing
-function.
+`dist/libxtc.map` is an ELF version script whose base node, `XTC_3.0`,
+covers every exported `xtc_*` symbol (`nm -D` shows `xtc_foo@@XTC_3.0`).
+A 3.x minor release that adds functions names them in a new node,
+`XTC_3.N`, that inherits from the one before, so a consumer linked
+against 3.N records the node it needs and the dynamic loader refuses a
+library that lacks it instead of failing at the first missing function.
+3.0 started the nodes over with the new SONAME, libxtc.so.3: the 2.x
+library (libxtc.so.2) carried `XTC_2.0` and one node per minor that
+added functions, `XTC_2.2` to `XTC_2.9`, which a 2.x consumer still
+needs and finds there.  `scripts/shipped-2.x.txt` records the names
+v2.9.0 declared, so the convention gates can still tell a name 3.x
+added from one 2.x shipped.
 
 POLICY for later releases, written into the map's header:
 
@@ -697,9 +681,19 @@ which headers they cover, are in the sections above.
 A new LTS line is cut from `main`, carrying the development features
 chosen to keep; it is announced when it is cut, never retroactively.
 2.9 was cut on 2026-12-14 from the first ABI level after the 2026-12
-host additions (placement, memory, network, storage, counters).  The SONAME stays libxtc.so.2, and the symbol-version
-nodes stay at ABI level (XTC_2.0, XTC_2.2, ...), while `main` stays
-ABI-compatible with 2.x.
+host additions (placement, memory, network, storage, counters).  The
+2.x lines keep the SONAME libxtc.so.2 and the 2.x symbol-version nodes
+(XTC_2.0, XTC_2.2, ...).
+
+**The 3 line.**  After 2.9.0 `main` moved to ABI level 3.0.0: the
+SONAME libxtc.so.3, one base symbol node, XTC_3.0, and the breaking
+changes [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url
+}}) lists (the deprecated 2.x names removed, one code per outcome).
+3.0 ships first as development releases from `main` (CalVer, a
+pre-release, ABI level 3.0.0); 3.0.0 itself, as a SemVer tag, is the
+first LTS release of the 3 line and starts `lts/3.0`.  A 2.x program
+keeps running against libxtc.so.2 from an LTS line, and moves to 3.0
+by rebuilding (scripts/migrate-3.0.sed does the renames).
 
 **The 2.9 and 2.1 LTS lines.**  An LTS line is supported until the
 later of 18 months after the next LTS line's first release and its
@@ -721,10 +715,11 @@ two versions live in two files, and `dist/release_name.sh` is the one
 rule every reader applies:
 
 - `dist/version.in` holds the ABI level, MAJOR.MINOR.PATCH (2.3.0 for
-  the first CalVer release, 2.4.0 for the second).  It gives XTC_VERSION_MAJOR, _MINOR and
-  _PATCH, `xtc_version_components()`, the SONAME (libxtc.so.MAJOR,
-  so libxtc.so.2), the shared library's file name (libxtc.so.2.4.0),
-  and the newest symbol node (XTC_2.4).  It moves by the rules under
+  the first CalVer release, 2.4.0 for the second, 3.0.0 for the first
+  of the 3 line).  It gives XTC_VERSION_MAJOR, _MINOR and _PATCH,
+  `xtc_version_components()`, the SONAME (libxtc.so.MAJOR, so
+  libxtc.so.3 from 3.0), the shared library's file name
+  (libxtc.so.3.0.0), and the newest symbol node (XTC_3.0).  It moves by the rules under
   "Version numbering" above, as a minor did before.
 - dist/release.in, committed only on a development release, holds
   its name, YYYY.MM.DD or YYYY.MM.DD.N.  It gives XTC_VERSION_STRING,

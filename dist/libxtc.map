@@ -40,17 +40,17 @@
  * the [C7] gate allows -- test/m0/test_symbols.sh [C8] asserts the two
  * agree.
  *
- * Symbol versioning (2.0).  Every exported symbol carries the version
- * node XTC_2.0 (`nm -D` shows xtc_foo@@XTC_2.0), so a consumer linked
- * against 2.0 records the node it needs and the dynamic loader refuses
- * an older library that lacks it ("version `XTC_2.1' not found") instead
- * of failing at the first missing symbol.  The node is matched by glob
+ * Symbol versioning (2.0; restarted at 3.0).  Every exported symbol
+ * carries the version node XTC_3.0 (`nm -D` shows xtc_foo@@XTC_3.0), so
+ * a consumer linked against 3.0 records the node it needs and the
+ * dynamic loader refuses an older library that lacks it ("version
+ * `XTC_3.1' not found") instead of failing at the first missing symbol.  The node is matched by glob
  * (xtc_*), so a new function is versioned automatically -- which is
  * exactly why the policy below needs a human:
  *
  * POLICY for later releases (docs/abi-stability.md "Symbol versions"):
  *   - A MINOR release N that ADDS functions lists them by name in a new
- *     node `XTC_2.N { global: xtc_new_a; xtc_new_b; } XTC_2.(N-1);`
+ *     node `XTC_3.N { global: xtc_new_a; xtc_new_b; } XTC_3.(N-1);`
  *     placed AFTER the node it inherits from (GNU ld needs the
  *     dependency defined first; an explicit name still binds before
  *     the xtc_* glob), so they carry @@XTC_2.N and a consumer that uses
@@ -59,13 +59,14 @@
  *     node is never edited after its release.  A changed signature is a
  *     NEW function name (or a MAJOR).
  *   - A MAJOR release starts over with a single XTC_<MAJOR>.0 node and a
- *     new SONAME (libxtc.so.MAJOR); test/m0/test_symbols.sh [C9] checks
+ *     new SONAME (libxtc.so.MAJOR), as 3.0 did: the 2.x nodes XTC_2.0 to
+ *     XTC_2.9 are gone with the SONAME libxtc.so.2; test/m0/test_symbols.sh [C9] checks
  *     that the base node matches the MAJOR in dist/version.in (the ABI
  *     level; a development release's CalVer name never reaches here).
  * The Mach-O (libxtc.exp) and Windows builds have no symbol versions;
  * they get the same export SET (see [C8]).
  */
-XTC_2.0 {
+XTC_3.0 {
 	global:
 		xtc_*;
 		__xtc_proc_recovery_slot;
@@ -73,273 +74,3 @@ XTC_2.0 {
 	local:
 		*;
 };
-
-XTC_2.2 {
-	global:
-		xtc_amutex_create_flags;
-		xtc_app_supervisor;
-		xtc_batch_preempt;
-		xtc_batch_recharge;
-		xtc_batch_shutdown;
-		xtc_bloom_create;
-		xtc_bloom_destroy;
-		xtc_cfg_session_set_bool;
-		xtc_cfg_session_set_double;
-		xtc_cfg_session_set_enum;
-		xtc_cfg_session_set_int;
-		xtc_cfg_session_set_int64;
-		xtc_cfg_session_set_string;
-		xtc_chan_demand_shutdown;
-		xtc_chan_mpmc_shutdown;
-		xtc_chan_mpsc_shutdown;
-		xtc_coro_join;
-		xtc_coro_spawn;
-		xtc_demonitor;
-		xtc_dispatch_detach;
-		xtc_err_errno;
-		xtc_err_from_errno;
-		xtc_exec_create;
-		xtc_exec_destroy;
-		xtc_future_create;
-		xtc_gate_shutdown;
-		xtc_hist_create_bounds;
-		xtc_hist_iterate;
-		xtc_hist_quantiles;
-		xtc_hist_record_value;
-		xtc_hist_set_scale;
-		xtc_hist_sum;
-		xtc_hll_create;
-		xtc_hll_destroy;
-		xtc_io_create;
-		xtc_io_destroy;
-		xtc_log_swap_default;
-		xtc_logf_impl;
-		xtc_loop_create;
-		xtc_loop_destroy;
-		xtc_loop_get_yield_budget;
-		xtc_loop_set_yield_budget;
-		xtc_lwlock_try_acquire;
-		xtc_metrics_set_help;
-		xtc_metrics_write_prometheus;
-		xtc_pg_subscribe;
-		xtc_pg_unsubscribe;
-		xtc_proc_set_label;
-		xtc_promise_destroy;
-		xtc_reg_del;
-		xtc_reg_get;
-		xtc_reg_put;
-		xtc_reg_send_wait;
-		xtc_reg_visit;
-		xtc_reg_whereis_wait;
-		xtc_room_decode;
-		xtc_runtime_get_alloc_audit;
-		xtc_runtime_get_blocking_threads;
-		xtc_runtime_get_iowq_workers;
-		xtc_runtime_get_preempt_involuntary;
-		xtc_runtime_get_stack_reclaim;
-		xtc_runtime_get_stack_size;
-		xtc_runtime_set_alloc_audit;
-		xtc_runtime_set_blocking_threads;
-		xtc_runtime_set_iowq_workers;
-		xtc_runtime_set_preempt_involuntary;
-		xtc_runtime_set_stack_reclaim;
-		xtc_runtime_set_stack_size;
-		xtc_runtime_tuning_check;
-		xtc_runtime_tuning_check_ex;
-		xtc_scope_enter;
-		xtc_scope_leave;
-		xtc_send_notify;
-		xtc_send_wait;
-		xtc_sim_active;
-		xtc_sim_external_begin;
-		xtc_sim_external_complete;
-		xtc_sim_fd_ready_at;
-		xtc_sim_rand;
-		xtc_slab_pressure_create;
-		xtc_slab_pressure_destroy;
-		xtc_sup_child_main;
-		xtc_sup_child_restarts;
-		xtc_svr_child_main;
-		xtc_tail_app;
-		xtc_tail_app_name;
-		xtc_thrd_rwlock_create;
-		xtc_thrd_rwlock_destroy;
-		xtc_thrd_rwlock_rdlock;
-		xtc_thrd_rwlock_unlock;
-		xtc_thrd_rwlock_wrlock;
-		xtc_thrd_sleep_ns;
-		xtc_thread_register;
-		xtc_timer_detach;
-		xtc_tnt_run;
-		xtc_tnt_send_from;
-		xtc_xproc_link;
-		xtc_xproc_monitor;
-		xtc_xproc_send;
-		xtc_xproc_spawn;
-		xtc_xproc_spawn_entry;
-} XTC_2.0;
-
-XTC_2.3 {
-	global:
-		xtc_recv_mark;
-		xtc_recv_match_ex;
-		xtc_recv_match_since;
-} XTC_2.2;
-
-XTC_2.4 {
-	global:
-		xtc_aio_dir_read;
-		xtc_aio_open;
-		xtc_aio_rename;
-		xtc_aio_stat;
-		xtc_aio_unlink;
-		xtc_barrier_create_opts;
-		xtc_batch_change_mt;
-		xtc_batch_preempt_mt;
-		xtc_batch_recharge_mt;
-		xtc_fs_fstat;
-		xtc_fs_lstat;
-		xtc_fs_mkdir_mode;
-		xtc_fs_sync_dir;
-		xtc_fs_watch_close;
-		xtc_fs_watch_open;
-		xtc_fs_watch_wait;
-		xtc_inspect_pars;
-		xtc_mem_avail;
-		xtc_mem_max;
-		xtc_metric_family_counter;
-		xtc_metric_family_create;
-		xtc_metric_family_destroy;
-		xtc_metric_family_gauge;
-		xtc_metric_family_hist;
-		xtc_metric_family_refused;
-		xtc_net_apply_tcp_opts_ex;
-		xtc_net_dial_deadline;
-		xtc_notify_create_opts;
-		xtc_par_create;
-		xtc_par_destroy;
-		xtc_par_run;
-		xtc_par_stats;
-		xtc_rcu_current_epoch_d;
-		xtc_rcu_domain_create;
-		xtc_rcu_domain_destroy;
-		xtc_rcu_read_lock_d;
-		xtc_rcu_read_unlock_d;
-		xtc_rcu_retire_async;
-		xtc_rcu_retire_async_d;
-		xtc_rcu_retire_d;
-		xtc_rcu_synchronize_d;
-		xtc_sim_io_ns_crash;
-		xtc_sim_io_ns_eio_applied_enable;
-		xtc_sim_io_ns_enable;
-		xtc_thrd_wait;
-		xtc_thread_set_cpus;
-		xtc_thread_set_qos;
-		xtc_tls_by_fd;
-		xtc_tls_handshake_deadline;
-		xtc_topology;
-		xtc_xproc_child_body;
-		xtc_xproc_parent_send;
-		xtc_xproc_recv_from;
-} XTC_2.3;
-
-XTC_2.5 {
-	global:
-		xtc_aio_preadn;
-		xtc_dns_resolve_deadline;
-		xtc_loop_get_aio_offload;
-		xtc_loop_get_iowq_workers;
-		xtc_loop_set_aio_offload;
-		xtc_loop_set_iowq_workers;
-		xtc_pg_count;
-		xtc_pg_wake;
-		xtc_proc_recovery_untrack;
-		xtc_tls_ctx_set_ticket_keys;
-		xtc_tls_session_get;
-		xtc_tls_session_reused;
-		xtc_tls_session_set;
-		xtc_xproc_parent_send_fd;
-		xtc_xproc_send_fd;
-} XTC_2.4;
-
-XTC_2.6 {
-	global:
-		xtc_metrics_set_scale;
-} XTC_2.5;
-
-XTC_2.7 {
-	global:
-		xtc_sim_io_sector_crash_enable;
-		xtc_sim_io_sector_reverted;
-} XTC_2.6;
-
-XTC_2.8 {
-	global:
-		xtc_err_is_timeout;
-		xtc_exit_pid_timeout;
-		xtc_proc_loop;
-		xtc_send_owned_dtor;
-		xtc_svr_cast_dtor;
-} XTC_2.7;
-
-XTC_2.9 {
-	global:
-		xtc_aio_fallocate;
-		xtc_aio_open_fd;
-		xtc_aio_read;
-		xtc_aio_readv;
-		xtc_aio_submitn;
-		xtc_aio_sync_dir;
-		xtc_aio_sync_range;
-		xtc_aio_write;
-		xtc_aio_writev;
-		xtc_batch_post;
-		xtc_batch_post_cancel;
-		xtc_batch_post_change;
-		xtc_batch_post_preempt;
-		xtc_batch_post_recharge;
-		xtc_batch_post_resume;
-		xtc_bdev_get_fd;
-		xtc_bdev_mem_align;
-		xtc_blocking_stat;
-		xtc_chan_broadcast_recv_set_waker;
-		xtc_chan_broadcast_recv_timeout;
-		xtc_chan_demand_recv;
-		xtc_chan_demand_send_timeout;
-		xtc_chan_mpmc_recv;
-		xtc_chan_mpmc_send;
-		xtc_chan_mpmc_set_recv_waker;
-		xtc_chan_mpmc_set_send_waker;
-		xtc_chan_mpsc_recv;
-		xtc_chan_mpsc_send;
-		xtc_chan_mpsc_set_send_waker;
-		xtc_chan_oneshot_recv;
-		xtc_cpu_quota;
-		xtc_down_info;
-		xtc_fs_fadvise;
-		xtc_fs_set_direct;
-		xtc_mem_map;
-		xtc_mem_unmap;
-		xtc_net_addr_get;
-		xtc_net_addr_set;
-		xtc_net_send_zc;
-		xtc_net_sendfile;
-		xtc_net_udp_recvn;
-		xtc_net_udp_sendn;
-		xtc_rcu_domain_current_epoch;
-		xtc_rcu_domain_read_lock;
-		xtc_rcu_domain_read_unlock;
-		xtc_rcu_domain_retire;
-		xtc_rcu_domain_retire_async;
-		xtc_rcu_domain_synchronize;
-		xtc_runtime_get_blocking_cpus;
-		xtc_runtime_get_blocking_sched;
-		xtc_runtime_get_metrics;
-		xtc_runtime_set_blocking_cpus;
-		xtc_runtime_set_blocking_sched;
-		xtc_runtime_set_metrics;
-		xtc_runtime_tuning_visit;
-		xtc_thread_join;
-		xtc_thread_set_sched;
-		xtc_thread_spawn;
-} XTC_2.8;

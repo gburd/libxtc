@@ -17,22 +17,25 @@
 #      against HEAD's libxtc.so (the dynamic-link swap a packager does).
 #
 # BASE_TAG defaults to the previous release of THIS tree's release line
-# (docs/abi-stability.md, "Long-term support and release lines"), in
-# this order:
+# (docs/abi-stability.md, "Long-term support and release lines"), and
+# always of this tree's ABI major (a CalVer tag counts at the major its
+# dist/version.in had), in this order:
 #   1. a development release tree (dist/release.in names a CalVer
 #      release) takes the newest CalVer tag in its history other than its
-#      own, or v2.2.0, the last SemVer release cut from main;
-#   2. otherwise the newest SemVer tag v2.MINOR.N older than the ABI
+#      own, or (on 2.x) v2.2.0, the last SemVer release cut from main
+#      before 2.9.0;
+#   2. otherwise the newest SemVer tag vMAJOR.MINOR.N older than the ABI
 #      level with the SAME minor (2.1.5 for 2.1.6).  A different minor is
 #      another line: a newer one (2.2.0 seen from lts/2.1) may use API
 #      this tree lacks, and an older one is not the N-1 of this line;
 #   3. otherwise the newest CalVer tag in its history: main between
 #      development releases, or a new LTS line's first release.  An LTS
 #      branch never has one, since development releases come from main;
-#   4. otherwise the newest v2.* tag older than the ABI level.
-# Until a 2.x tag exists there is nothing to be compatible WITH: 1.x ->
-# 2.0 is the major break (structs gained a size field, the symbols a
-# version node), so the job SKIPS (exit 0, says why).
+#   4. otherwise the newest vMAJOR.* tag older than the ABI level.
+# Until a release of this major exists there is nothing to be compatible
+# WITH: a major is the ABI break (1.x -> 2.0: structs gained a size
+# field, the symbols a version node; 2.x -> 3.0: the deprecated names
+# go), so the job SKIPS (exit 0, says why).
 #
 # Exit 0 pass or skip, 1 the consumer failed against HEAD, 2 setup error.
 # env: CC (default cc), JOBS, COMPAT_OUT (work dir, default a temp dir),
@@ -48,10 +51,14 @@ JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 head_ver=$(sh dist/release_name.sh dist)
 head_abi=$(tr -d '[:space:]' < dist/version.in)
 
+head_major=${head_abi%%.*}
+
 # newest_semver_below VERSION [MINOR]: the newest tag vMAJOR.MINOR.PATCH
-# older than VERSION, restricted to minor MINOR when given.
+# of this tree's MAJOR older than VERSION, restricted to minor MINOR when
+# given.  Another major is not a base: a major release breaks the ABI on
+# purpose.
 newest_semver_below() {
-	git tag -l 'v2.*' --sort=-v:refname 2>/dev/null |
+	git tag -l "v$head_major.*" --sort=-v:refname 2>/dev/null |
 	    awk -v h="$1" -v m="${2:-}" -F'[v.]' '
 		BEGIN { split(h, hv, "."); hk = hv[1] * 1000000 + hv[2] * 1000 + hv[3] }
 		/^v[0-9]+\.[0-9]+\.[0-9]+$/ {
@@ -60,18 +67,29 @@ newest_semver_below() {
 		}' || true
 }
 
+# calver_major TAG: the ABI major the CalVer release TAG was built at.
+calver_major() {
+	git show "$1:dist/version.in" 2>/dev/null | cut -d. -f1
+}
+
 # newest_calver_merged [EXCEPT]: the newest CalVer tag reachable from
-# HEAD, other than EXCEPT.
+# HEAD, other than EXCEPT, built at this tree's ABI major.
 newest_calver_merged() {
 	git tag --merged HEAD -l 'v20[0-9][0-9].*' --sort=-v:refname 2>/dev/null |
 	    grep -E '^v20[0-9]{2}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$' |
-	    grep -vxF "${1:-}" | head -n 1 || true
+	    grep -vxF "${1:-}" | while read -r t; do
+		if [ "$(calver_major "$t")" = "$head_major" ]; then
+			echo "$t"
+			break
+		fi
+	    done || true
 }
 
 base=${1:-}
 if [ -z "$base" ] && [ "$head_ver" != "$head_abi" ]; then
 	base=$(newest_calver_merged "v$head_ver")
-	if [ -z "$base" ] && git rev-parse --verify -q "v2.2.0^{commit}" >/dev/null; then
+	if [ -z "$base" ] && [ "$head_major" = 2 ] &&
+	    git rev-parse --verify -q "v2.2.0^{commit}" >/dev/null; then
 		base=v2.2.0
 	fi
 fi
@@ -85,10 +103,11 @@ if [ -z "$base" ]; then
 	base=$(newest_semver_below "$head_abi")
 fi
 if [ -z "$base" ]; then
-	echo "compat-check: SKIP: no 2.x release tag yet (HEAD is $head_ver)."
+	echo "compat-check: SKIP: no $head_major.x release yet (HEAD is $head_ver)."
 	echo "  The N-1 gate compares against the previous release of the SAME"
-	echo "  major; 1.x -> 2.0 is the major break and is not expected to pass."
-	echo "  It runs once v2.0.0 is tagged."
+	echo "  major; a major release is the ABI break and is not expected to"
+	echo "  pass against the one before.  It runs once the first"
+	echo "  $head_major.x release is tagged."
 	exit 0
 fi
 if ! git rev-parse --verify -q "$base^{commit}" >/dev/null; then
@@ -96,15 +115,15 @@ if ! git rev-parse --verify -q "$base^{commit}" >/dev/null; then
 	exit 2
 fi
 case "$base" in
-v2.*|v3.*|v20[0-9][0-9].*) ;;
-*)
-	if [ "${COMPAT_FORCE:-0}" != 1 ]; then
-		echo "compat-check: SKIP: $base is not a 2.x release; a 1.x consumer is not"
-		echo "  expected to run against 2.x (COMPAT_FORCE=1 to run it anyway)."
-		exit 0
-	fi
-	;;
+v20[0-9][0-9].*) base_major=$(calver_major "$base") ;;
+v*) base_major=$(echo "$base" | sed 's/^v\([0-9]*\).*/\1/') ;;
+*) base_major= ;;
 esac
+if [ "$base_major" != "$head_major" ] && [ "${COMPAT_FORCE:-0}" != 1 ]; then
+	echo "compat-check: SKIP: $base is not a $head_major.x release; a consumer of"
+	echo "  another major is not expected to run (COMPAT_FORCE=1 to run it anyway)."
+	exit 0
+fi
 consumer=test/abi/test_abi_sized.c
 if ! git cat-file -e "$base:$consumer" 2>/dev/null; then
 	echo "compat-check: $base has no $consumer; nothing to check" >&2

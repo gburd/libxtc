@@ -112,8 +112,15 @@ WRONG = re.compile(
     r"must be called from (?:a|within a) proc\w*)", re.I)
 
 
+SHIPPED = os.path.join(ROOT, "scripts", "shipped-2.x.txt")
+
+
 def map_nodes():
-    """{function name: (major, minor)} from dist/libxtc.map."""
+    """{function name: (major, minor)} from dist/libxtc.map.  3.0 restarted
+    the map at one XTC_3.0 node, so a name scripts/shipped-2.x.txt marks
+    "new" (v2.9.0 listed it in XTC_2.8 or later) keeps (2, 9), the node
+    the rule starts at, and a name not on the list at all is a 3.x
+    addition, (3, 0); both are held to the rule below."""
     out, node = {}, None
     for line in open(MAP, encoding="ascii"):
         m = re.match(r"^XTC_(\d+)\.(\d+)\s*\{", line)
@@ -123,6 +130,19 @@ def map_nodes():
         m = re.match(r"^\s+(xtc_[A-Za-z0-9_]+);", line)
         if m and node is not None:
             out[m.group(1)] = node
+    if node is not None and node[0] >= 3 and os.path.exists(SHIPPED):
+        old = {}
+        for line in open(SHIPPED, encoding="ascii"):
+            w = line.split()
+            if w and not line.startswith("#"):
+                old[w[-1]] = w[0] == "new"
+        for h in ct.installed_headers():
+            text = open(os.path.join(ct.INC, h), encoding="ascii").read()
+            for (_, _, name) in ct.declarations(text.split("\n")):
+                if name not in old:
+                    out.setdefault(name, (3, 0))
+                elif old[name]:
+                    out.setdefault(name, FIRST_NODE)
     return out
 
 

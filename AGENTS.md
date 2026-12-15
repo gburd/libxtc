@@ -394,9 +394,9 @@ as pre-releases with source artefacts only (no .deb/.rpm).  v2.2.0 was
 the last SemVer release from `main` before v2.9.0, which starts the
 2.9 LTS line (docs/PUBLISHING.md, "Cutting a new LTS line").  A
 development release keeps two
-versions: dist/version.in holds the ABI level (2.3.0: the
-XTC_VERSION_MAJOR/_MINOR/_PATCH macros, the SONAME libxtc.so.2, the
-symbol nodes XTC_2.N), and dist/release.in, committed only on the
+versions: dist/version.in holds the ABI level (3.0.0 on main since
+2.9.0: the XTC_VERSION_MAJOR/_MINOR/_PATCH macros, the SONAME
+libxtc.so.MAJOR, the symbol nodes XTC_MAJOR.N), and dist/release.in, committed only on the
 release commit, holds the date name (XTC_VERSION_STRING, pkg-config's
 Version, the tag); dist/release_name.sh is the rule every reader
 uses.  The procedures for both kinds are in docs/PUBLISHING.md.

@@ -247,11 +247,12 @@ xtc ships two kinds of release line.  The LTS lines get fixes only:
 2.9.x on `lts/2.9`, the newest, whose release is marked Latest, and
 2.1.x on `lts/2.1`, supported until 2029-10-29.  Development releases
 from `main`, named by date (vYYYY.MM.DD) and published as
-pre-releases, carry the new API; `main` is at ABI level **2.9**
-(`xtc_version_components()`, SONAME libxtc.so.2), and
-`xtc_version_string()` gives the release name.  The compatibility
-promise for 2.x is in `docs/abi-stability.md`; the names renamed in 2.2 keep working as
-deprecated aliases until 3.0 (`docs/deprecations.md`).
+pre-releases, carry the new API; `main` is at ABI level **3.0**
+(`xtc_version_components()`, SONAME libxtc.so.3), and
+`xtc_version_string()` gives the release name.  3.0 removes the names
+2.x deprecated and gives each outcome one code
+(`docs/upgrading-3.0.md`; `scripts/migrate-3.0.sed` does the renames).
+The compatibility promise for each line is in `docs/abi-stability.md`.
 
 **Binary compatibility, from 2.0.**  Every caller-allocated option,
 info and stats struct starts with a `size_t size` the caller sets

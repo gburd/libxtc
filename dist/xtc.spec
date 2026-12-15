@@ -9,7 +9,7 @@
 #       --define "version 2.1.0"
 # (or set Version: below and point Source0 at a release tarball).
 
-%global sover 2
+%global sover 3
 
 Name:           libxtc
 Version:        2.9.0

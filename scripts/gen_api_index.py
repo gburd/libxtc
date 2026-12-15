@@ -10,7 +10,7 @@ drift from the code:
   function, header  the `XTC_API ... xtc_name(` declarations in src/inc/xtc*.h.
   tier              the header's `@stability` line.
   version           the dist/libxtc.map node that names the function; a name
-                    in no explicit node came in the XTC_2.0 wildcard.
+                    in no explicit node came in the base node's wildcard (XTC_3.0).
   deprecated        an XTC_DEPRECATED("...") line just above the declaration;
                     its message replaces the example column.
   man page          the man3 page whose NAME list (.Nm, or .SH NAME for the
@@ -79,13 +79,15 @@ def declarations():
 
 
 def version_nodes():
-    """Map each function named in an explicit dist/libxtc.map node to it."""
+    """Map each function named in an explicit dist/libxtc.map node to it,
+    and None to the base node, the one the xtc_* glob is in."""
     out = {}
     node = None
     for line in open(MAP, encoding="ascii"):
         m = re.match(r"^(XTC_[0-9.]+)\s*\{", line)
         if m:
             node = m.group(1)
+            out.setdefault(None, node)
             continue
         m = re.match(r"^\s+(xtc_[A-Za-z0-9_]+);", line)
         if m and node is not None:
@@ -198,7 +200,7 @@ def table():
             ex = "deprecated: %s" % dep
         rows.append(
             "| `%s` | `%s` | %s | %s | %s | %s |"
-            % (fn, hdr, tier, nodes.get(fn, "XTC_2.0"), man, ex)
+            % (fn, hdr, tier, nodes.get(fn, nodes[None]), man, ex)
         )
     head = [
         BEGIN,
