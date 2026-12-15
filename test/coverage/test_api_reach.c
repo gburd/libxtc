@@ -248,6 +248,8 @@ test_inject_check(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_inject_has_attachment("ar.other"), ==, 0);
 	munit_assert_int(xtc_inject_detach("ar.point"), ==, XTC_OK);
 	munit_assert_int(xtc_inject_has_attachment("ar.point"), ==, 0);
+	munit_assert_int(xtc_inject_detach("ar.never"), ==, XTC_E_NOTFOUND);
+	munit_assert_int(xtc_inject_wakeup("ar.point"), ==, XTC_E_NOTFOUND);
 	return MUNIT_OK;
 }
 

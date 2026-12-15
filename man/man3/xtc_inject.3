@@ -84,6 +84,43 @@ elides all
 calls to a no-op.  No libxtc build defines it, so release builds
 keep every injection point, at the cost of one function call and
 one atomic load each when nothing is attached.
+.Sh RETURN VALUES
+.Fn xtc_inject_attach
+and
+.Fn xtc_inject_attach_wait
+return
+.Dv XTC_OK ,
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+name (or callback), or
+.Dv XTC_E_RESOURCE
+when the name table or the name's four slots are full.
+.Fn xtc_inject_detach
+returns
+.Dv XTC_OK ,
+or
+.Dv XTC_E_NOTFOUND
+for a name no attach has named;
+.Fn xtc_inject_wakeup
+returns
+.Dv XTC_OK ,
+or
+.Dv XTC_E_NOTFOUND
+when the name has no wait attachment.
+Both return
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+name.
+Before 3.0 both returned
+.Dv XTC_E_INVAL
+where they now return
+.Dv XTC_E_NOTFOUND .
+.Fn xtc_inject_has_attachment
+returns 1 or 0, and
+.Fn xtc_inject_attached_count
+the count.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 /* In production code: */

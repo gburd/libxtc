@@ -75,7 +75,8 @@ XTC_API int  xtc_inject_attach(const char *name, xtc_inject_fn fn, void *user);
  */
 XTC_API int  xtc_inject_attach_wait(const char *name);
 
-/* Detach all attachments for a name.
+/* Detach all attachments for a name.  XTC_OK; XTC_E_NOTFOUND for a
+ * name no attach has named; XTC_E_INVAL for a NULL name.
  *
  * @context ANY
  */
@@ -90,6 +91,8 @@ XTC_API int  xtc_inject_detach(const char *name);
 XTC_API void xtc_inject_trigger(const char *name);
 
 /* Release a "wait" attachment so the triggering thread can proceed.
+ * XTC_OK; XTC_E_NOTFOUND when the name has no wait attachment;
+ * XTC_E_INVAL for a NULL name.
  *
  * @context ANY
  */

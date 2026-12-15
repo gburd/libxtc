@@ -104,7 +104,7 @@ int
 xtc_inject_detach(const char *name)
 {
 	struct point *p;
-	int rc = XTC_E_INVAL;
+	int rc = XTC_E_NOTFOUND;
 	int i;
 	if (name == NULL) return XTC_E_INVAL;
 	(void)__xtc_mtx_lock(&__pts_lock);
@@ -173,7 +173,7 @@ int
 xtc_inject_wakeup(const char *name)
 {
 	struct point *p;
-	int rc = XTC_E_INVAL;
+	int rc = XTC_E_NOTFOUND;
 	if (name == NULL) return XTC_E_INVAL;
 	(void)__xtc_mtx_lock(&__pts_lock);
 	p = __inject_find_locked(name);

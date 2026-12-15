@@ -193,7 +193,9 @@ code.
 | 2.x name | 3.0 name | Kind | Notes |
 |---|---|---|---|
 | `xtc_inject_check()` | `xtc_inject_has_attachment()` | function | xtc_inject.h: has_ is the prefix of a boolean about what an object holds (rule N5); same arguments, 1 or 0 |
+| `xtc_inject_detach()` | `xtc_inject_detach()` | function | a name no attach has named is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged |
 | `xtc_inject_n_attached()` | `xtc_inject_attached_count()` | function | xtc_inject.h: count is the verb for a number of elements (rule N5); it counts attachments, not names, as its 2.x comment said; same arguments |
+| `xtc_inject_wakeup()` | `xtc_inject_wakeup()` | function | a name with no wait attachment is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged |
 | `XTC_PAR_IDLE` | `XTC_PAR_STATE_IDLE` | enum | xtc_par.h: the constants of xtc_par_state_t take its prefix (rule N4) |
 | `XTC_PAR_PARKED` | `XTC_PAR_STATE_PARKED` | enum | as XTC_PAR_IDLE |
 | `XTC_PAR_RUNNING` | `XTC_PAR_STATE_RUNNING` | enum | as XTC_PAR_IDLE |

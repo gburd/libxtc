@@ -19,6 +19,8 @@ xtc_exec_fini -> xtc_exec_destroy (function): the new name returns void; the old
 xtc_exec_init -> xtc_exec_create (function): arguments changed: (const xtc_exec_opts_t *opts, out), n_loops is opts->n_loops
 xtc_exit_pid_deadline -> xtc_exit_pid_timeout (function): 2.8: the name said deadline for a relative timeout; the old name checks once for a negative timeout, the new one waits (XTC_FOREVER)
 xtc_hll_init -> xtc_hll_create (function): arguments reordered: (precision, out)
+[same name] xtc_inject_detach (function): a name no attach has named is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged
+[same name] xtc_inject_wakeup (function): a name with no wait attachment is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged
 xtc_io_fini -> xtc_io_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK
 xtc_loop_fini -> xtc_loop_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK
 [also check] xtc_pg_leave -> xtc_pg_unsubscribe: a non-member is XTC_E_NOTFOUND (the old name: XTC_E_INVAL)
