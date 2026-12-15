@@ -861,8 +861,8 @@ test_pdict_outside_proc(const MunitParameter p[], void *d)
 {
 	void *v;
 	(void)p; (void)d;
-	munit_assert_int(xtc_pdict_put("k", (void *)1), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_pdict_get("k", &v), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_pdict_put("k", (void *)1), ==, XTC_E_STATE);
+	munit_assert_int(xtc_pdict_get("k", &v), ==, XTC_E_STATE);
 	munit_assert_int(xtc_pdict_count(), ==, 0);
 	return MUNIT_OK;
 }
@@ -1183,7 +1183,7 @@ test_inspect_name_label_crit(const MunitParameter p[], void *d)
 	(void)d;
 
 	g_nm_label_rc_off = xtc_proc_set_label("off a proc");
-	munit_assert_int(g_nm_label_rc_off, ==, XTC_E_INVAL);
+	munit_assert_int(g_nm_label_rc_off, ==, XTC_E_STATE);
 	/* Not "/tmp/...": on Windows that names a directory on the current
 	 * drive, and CI's D: has none. */
 	munit_assert_int(xtc_fs_tmpdir(tmpl, sizeof tmpl), ==, XTC_OK);

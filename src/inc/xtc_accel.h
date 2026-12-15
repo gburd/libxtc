@@ -140,7 +140,7 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * runs out.  timeout_ns: XTC_FOREVER waits until the fence signals,
  * XTC_NOWAIT tries once, a positive value bounds the wait.  On the
  * fence signalling, resumes the fiber and returns XTC_OK.  Returns
- * XTC_E_AGAIN when the wait runs out (the fence never
+ * XTC_E_TIMEDOUT when the wait runs out (the fence never
  * fired), XTC_E_INVAL on a bad fd, XTC_E_NOSYS when the build lacks
  * accelerator support or, on illumos, for a fence_fd this platform
  * cannot wait on.  On illumos that answer depends on the fd, and other
@@ -153,9 +153,9 @@ XTC_API int xtc_accel_probe(xtc_accel_dev_t *out, int max, int *out_n);
  * libxtc does NOT own, dup, or close `fence_fd` -- the caller retains
  * ownership and closes it after this returns.  This must be called
  * from within a fiber, a proc or a coroutine (it parks); calling it
- * off a fiber returns XTC_E_INVAL.  It holds NO OS thread while
- * waiting (that is the point vs run_blocking).  Through 2.7 a
- * coroutine got XTC_E_INVAL too.
+ * off a fiber returns XTC_E_STATE (XTC_E_INVAL through 2.x).  It holds
+ * NO OS thread while waiting (that is the point vs run_blocking).
+ * Through 2.7 a coroutine was refused too.
  *
  * @context FIBER
  */

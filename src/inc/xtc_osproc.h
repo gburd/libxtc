@@ -180,8 +180,8 @@ XTC_API int  xtc_osproc_try_wait(xtc_osproc_t *p, int *status);
  * the wait runs out), reap it, and store the raw waitpid status in
  * *status.  Never blocks the loop thread.  timeout_ns: XTC_FOREVER
  * waits until the child exits, XTC_NOWAIT tries once, a positive value
- * bounds the wait.  Returns XTC_OK (exited), XTC_E_AGAIN (the wait ran
- * out), or XTC_E_*.  Must be called from a loop fiber (it parks); off
+ * bounds the wait.  Returns XTC_OK (exited), XTC_E_TIMEDOUT (the wait
+ * ran out), XTC_E_AGAIN (XTC_NOWAIT and still running), or XTC_E_*.  Must be called from a loop fiber (it parks); off
  * a fiber it polls-and-sleeps.
  * PUBLIC: int  xtc_osproc_wait __P((xtc_osproc_t *, int *, int64_t));
  *
@@ -224,8 +224,8 @@ XTC_API int xtc_osproc_isolated_spawn(const char *name,
 
 /* Parent side: send a request frame to the worker and park for its
  * reply frame (allocated with the xtc allocator; free with xtc_free).
- * max_reply caps the reply (0 = uncapped).  Returns XTC_OK, XTC_E_AGAIN
- * on timeout, or XTC_E_*.  Requires a control socket.
+ * max_reply caps the reply (0 = uncapped).  Returns XTC_OK, XTC_E_TIMEDOUT
+ * when the wait runs out, or XTC_E_*.  Requires a control socket.
  *
  * PUBLIC: int xtc_osproc_call __P((xtc_osproc_t *, const void *, size_t, void **, size_t *, size_t, int64_t));
  *

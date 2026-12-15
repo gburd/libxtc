@@ -75,8 +75,9 @@ XTC_API int xtc_blocking_run(int (*fn)(void *), void *arg, int *out_result);
  * let a non-fiber caller do other work meanwhile.  To keep serving
  * other multiplexed tasks during a blocking call, make those tasks
  * fibers on a loop and use xtc_blocking_run (which yields).  Returns
- * XTC_E_INVAL if fn is NULL or if called from a fiber, a process or a
- * coroutine (use xtc_blocking_run there); XTC_E_AGAIN / XTC_E_RESOURCE
+ * XTC_E_INVAL if fn is NULL, XTC_E_STATE if called from a fiber, a
+ * process or a coroutine (use xtc_blocking_run there); XTC_E_AGAIN /
+ * XTC_E_RESOURCE
  * as for xtc_blocking_run, without running fn.
  *
  * PUBLIC: int  xtc_blocking_run_off_loop __P((int (*)(void *), void *, int *));

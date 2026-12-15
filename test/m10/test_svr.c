@@ -747,7 +747,7 @@ test_svr_off_loop_late_reply(const MunitParameter p[], void *d)
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 
 	munit_assert_int(xtc_atomic_load_i32(&a.rc, xtc_mo_seq_cst), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_int(xtc_atomic_load_i32(&a.corrupted, xtc_mo_seq_cst), ==,
 	    0);
 	/* The late reply found no caller and was discarded. */
@@ -914,7 +914,7 @@ inproc_late_caller(void *arg)
 				a->wrong++;
 			else
 				a->ok++;
-		} else if (rc == XTC_E_AGAIN)
+		} else if (rc == XTC_E_TIMEDOUT)
 			a->tmo++;
 		else
 			a->wrong++;

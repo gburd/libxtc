@@ -103,15 +103,16 @@ typedef enum xtc_err {
 } xtc_err_t;
 
 /*
- * Timeouts and closed objects (2.8).  A call added in 2.8 or later
- * returns XTC_E_TIMEDOUT when its timeout_ns or deadline_ns runs out,
- * and XTC_E_CLOSED when the object it waits on or sends to has been
- * shut down.  The calls that predate them keep their codes: XTC_E_AGAIN
- * when a wait runs out (each says so), and the code each documents for
- * a closed object.  xtc_err_is_timeout(rc) is nonzero for XTC_E_TIMEDOUT
- * and for XTC_E_AGAIN, so a caller can test a timeout one way for old
- * and new calls alike; it cannot tell a timeout from a full queue on a
- * call that returns XTC_E_AGAIN for both (xtc_send, a try_ call).
+ * Timeouts and closed objects (2.8).  Every timed call returns
+ * XTC_E_TIMEDOUT when its timeout_ns or deadline_ns runs out (3.0; in
+ * 2.x the calls that predate 2.8 returned XTC_E_AGAIN), and XTC_E_AGAIN
+ * means only "would block now": a try_ call, an XTC_NOWAIT attempt that
+ * found nothing, a full mailbox.  A call added in 2.8 or later returns
+ * XTC_E_CLOSED when the object it waits on or sends to has been shut
+ * down; an older one keeps the code it documents for a closed object.
+ * xtc_err_is_timeout(rc) is nonzero for XTC_E_TIMEDOUT and for
+ * XTC_E_AGAIN, so code that must build against 2.x as well tests a
+ * run-out one way on both majors.
  *
  * @context ANY
  */
@@ -295,9 +296,9 @@ XTC_API int64_t xtc_clock_real(void);
  * on xtc_clock_mono.  Any negative value waits like XTC_FOREVER.  An
  * absolute deadline is a parameter named `deadline_ns`, a time on
  * xtc_clock_mono, and the function that takes one is named _deadline;
- * a negative deadline_ns means no deadline.  The calls that predate
- * XTC_E_TIMEDOUT return XTC_E_AGAIN when the wait runs out, and each
- * says so; xtc_err_is_timeout accepts both.
+ * a negative deadline_ns means no deadline.  A wait that runs out
+ * returns XTC_E_TIMEDOUT; an XTC_NOWAIT attempt that finds nothing
+ * returns XTC_E_AGAIN.
  */
 #define XTC_FOREVER ((int64_t)-1)
 #define XTC_NOWAIT ((int64_t)0)

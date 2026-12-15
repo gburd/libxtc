@@ -75,9 +75,9 @@ test_timeout_and_ready(const MunitParameter p[], void *d)
 	munit_assert_int(ready, ==, 0);
 	/* 0-timeout poll on an unset future: AGAIN, not consumed. */
 	munit_assert_int(xtc_future_wait(fut, &out, 0), ==, XTC_E_AGAIN);
-	/* short bounded wait, still unset: AGAIN. */
+	/* short bounded wait, still unset: it runs out. */
 	munit_assert_int(xtc_future_wait(fut, &out, 5 * 1000 * 1000),
-	    ==, XTC_E_AGAIN);
+	    ==, XTC_E_TIMEDOUT);
 	/* now set it and observe ready + value. */
 	munit_assert_int(xtc_promise_set(prom, 7, XTC_OK), ==, XTC_OK);
 	munit_assert_int(xtc_future_ready(fut, &ready), ==, XTC_OK);

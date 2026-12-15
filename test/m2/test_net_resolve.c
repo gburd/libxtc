@@ -38,6 +38,12 @@
 
 #include "munit.h"
 
+#include "xtc.h"
+#include "xtc_net.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+#include "xtc_inject.h"
+
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
 #if XTC_VERSION_MAJOR >= 3
@@ -45,11 +51,6 @@
 #else
 # define V3_RUNOUT XTC_E_AGAIN
 #endif
-#include "xtc.h"
-#include "xtc_net.h"
-#include "xtc_loop.h"
-#include "xtc_proc.h"
-#include "xtc_inject.h"
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -198,7 +199,7 @@ test_resolve_deadline_on_fiber(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_inject_detach(POINT), ==, XTC_OK);
 	xtc_loop_destroy(loop);
 
-	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	munit_assert_int(s.rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int64(s.elapsed_ms, >=, EARLY_MS);
 	munit_assert_int64(s.elapsed_ms, <=, LATE_MS);
 	return MUNIT_OK;
@@ -219,7 +220,7 @@ test_resolve_deadline_off_fiber(const MunitParameter p[], void *d)
 
 	/* A plain thread is bounded too: the deadline path offloads from
 	 * either caller and waits on the same notify. */
-	munit_assert_int(s.rc, ==, XTC_E_AGAIN);
+	munit_assert_int(s.rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int64(s.elapsed_ms, >=, EARLY_MS);
 	munit_assert_int64(s.elapsed_ms, <=, LATE_MS);
 	return MUNIT_OK;

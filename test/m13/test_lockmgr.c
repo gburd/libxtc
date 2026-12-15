@@ -760,7 +760,7 @@ test_upgrade_honors_deadline(const MunitParameter p[], void *d)
 	(void)pthread_join(t, NULL);
 	munit_assert_int(i, <, 300);                 /* returned in time */
 	munit_assert_int(xtc_atomic_load_i32(&g_up_rc, xtc_mo_seq_cst), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	/* A still holds its S, unchanged: B's S is still compatible. */
 	munit_assert_int(xtc_lockmgr_n_held(g_rr_m), ==, 2);
 	xtc_lockmgr_destroy(g_rr_m);

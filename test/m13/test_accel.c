@@ -32,6 +32,13 @@
 
 #include "munit.h"
 
+#include "xtc.h"
+#include "xtc_accel.h"
+#include "xtc_async.h"
+#include "xtc_log.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
 #if XTC_VERSION_MAJOR >= 3
@@ -39,12 +46,6 @@
 #else
 # define V3_RUNOUT XTC_E_AGAIN
 #endif
-#include "xtc.h"
-#include "xtc_accel.h"
-#include "xtc_async.h"
-#include "xtc_log.h"
-#include "xtc_loop.h"
-#include "xtc_proc.h"
 
 /*
  * The fence-fd wait tests stand a real accelerator completion fence in
@@ -286,7 +287,7 @@ test_wait_fence_coroutine(const MunitParameter p[], void *d)
 	    (void *)(intptr_t)fd2, NULL), ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	xtc_loop_destroy(loop);
-	munit_assert_int(g_coro_to_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_coro_to_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int64(g_coro_to_ns, >=, 25LL * 1000 * 1000);
 	munit_assert_int(g_coro_sig_rc, ==, XTC_OK);
 	(void)close(fd);
@@ -440,7 +441,7 @@ test_wait_fence_mailbox(const MunitParameter p[], void *d)
 #if HAVE_EVENTFD
 	/* Timeout honoured exactly, loop not starved, mail untouched. */
 	mb_run(0);
-	munit_assert_int(g_mb_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_mb_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_double(g_mb_elapsed, >=, 0.299);
 	munit_assert_double(g_mb_elapsed, <, 1.0);
 	munit_assert_int(xtc_atomic_load_i32(&g_beats, xtc_mo_seq_cst), >=, 10);
@@ -469,7 +470,7 @@ test_wait_fence_stray_wake(const MunitParameter p[], void *d)
 		return MUNIT_SKIP;
 #if HAVE_EVENTFD
 	mb_run(2);
-	munit_assert_int(g_mb_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_mb_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_double(g_mb_elapsed, >=, 0.299);
 	return MUNIT_OK;
 #else

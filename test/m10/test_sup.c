@@ -16,13 +16,6 @@
 
 #include "munit.h"
 
-/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
- * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
-#if XTC_VERSION_MAJOR >= 3
-# define V3_RUNOUT XTC_E_TIMEDOUT
-#else
-# define V3_RUNOUT XTC_E_AGAIN
-#endif
 #include "xtc.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
@@ -35,6 +28,14 @@
 #include "xtc_int.h"
 #include "loop_int.h" /* task->pinned: a spec's migratable */
 #include "coro_int.h" /* __xtc_current_task */
+
+/* The code a timed wait returns when it runs out: XTC_E_AGAIN through
+ * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
+#if XTC_VERSION_MAJOR >= 3
+# define V3_RUNOUT XTC_E_TIMEDOUT
+#else
+# define V3_RUNOUT XTC_E_AGAIN
+#endif
 
 /* Shared counter that flapping children bump on each spawn. */
 static int g_spawn_count;
@@ -2058,8 +2059,8 @@ test_reg_send_wait(const MunitParameter p[], void *d)
 	munit_assert_int(g_rs_fail, ==, 0);
 	munit_assert_int(g_rs_got, ==, 30);
 	munit_assert_int(g_rs_runs, >=, 2);   /* at least one restart */
-	munit_assert_int(g_rs_never_thread_rc, ==, XTC_E_AGAIN);
-	munit_assert_int(g_rs_never_proc_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_rs_never_thread_rc, ==, XTC_E_TIMEDOUT);
+	munit_assert_int(g_rs_never_proc_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int64(g_rs_never_thread_ns, >=, 50 * NM_MS);
 	munit_assert_int64(g_rs_never_thread_ns, <, 1000 * NM_MS);
 	munit_assert_int64(g_rs_never_proc_ns, >=, 50 * NM_MS);

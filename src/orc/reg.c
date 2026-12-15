@@ -787,8 +787,10 @@ xtc_reg_whereis_wait(xtc_reg_t *r, const char *name, xtc_pid_t not_pid,
 			break;
 		if (timeout_ns > 0) {
 			(void)__os_clock_mono(&now);
-			if (now >= deadline)
+			if (now >= deadline) {
+				rc = XTC_E_TIMEDOUT;
 				break;
+			}
 			wait_ns = deadline - now;
 		}
 		(void)xtc_notify_wait(w->wake, wait_ns);
@@ -833,7 +835,7 @@ xtc_reg_send_wait(xtc_reg_t *r, const char *name, const void *data,
 		if (timeout_ns > 0) {
 			(void)__os_clock_mono(&now);
 			if (now >= deadline)
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 			left = deadline - now;
 		}
 		if ((rc = xtc_reg_whereis_wait(r, name, dead, left, &to)) !=

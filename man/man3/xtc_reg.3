@@ -248,8 +248,8 @@ waits for a holder,
 .Dv XTC_NOWAIT
 looks once.  It returns
 .Dv XTC_OK ,
-.Er XTC_E_AGAIN
-when the time ran out,
+.Er XTC_E_TIMEDOUT
+when the wait runs out,
 .Er XTC_E_INVAL
 for a NULL argument,
 .Er XTC_E_NOMEM
@@ -276,7 +276,7 @@ or during the send is skipped and the next one waited for.
 .Dv XTC_OK
 means the message is in a live incarnation's mailbox; one that dies
 before taking it loses it with its mailbox, as for any message.
-.Er XTC_E_AGAIN
+.Er XTC_E_TIMEDOUT
 means
 .Fa timeout_ns
 (one deadline for the whole call) ran out, and
@@ -316,13 +316,18 @@ find no entry;
 on allocation failure.
 The waits are described above.
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 xtc_reg_t *r = xtc_app_registry(app);

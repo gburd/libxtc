@@ -226,7 +226,7 @@ XTC_API void    xtc_arena_group_destroy(xtc_arena_group_t *g);
 XTC_API xtc_mctx_t *xtc_arena_group_mctx(xtc_arena_group_t *g);
 
 /* Register the CALLING fiber as a member.  Must be called from a proc
- * (xtc_self() != NONE); XTC_E_INVAL off a proc.  Idempotent per pid.
+ * (xtc_self() != NONE); XTC_E_STATE off a proc.  Idempotent per pid.
  * XTC_E_NOMEM if the member list cannot grow.
  *
  * XTC_E_AGAIN if a discard is in flight (the group is sealed): the
@@ -261,11 +261,12 @@ XTC_API int     xtc_arena_group_add(xtc_arena_group_t *g);
  * (the caller may retry, or just wait for that one's verdict).
  * Callable from a fiber or a plain thread (the wait yields on a fiber,
  * sleeps the OS thread off one), but NOT from a member of the group
- * itself (that would be suicide mid-wait); XTC_E_INVAL if the caller is
- * a member.  timeout_ns is an exception to the rule in xtc_base.h: any
- * negative value, XTC_FOREVER included, checks each member once, as
- * XTC_NOWAIT does.  That is the contract the call has had since it was
- * added, and it is kept.
+ * itself (that would be suicide mid-wait); XTC_E_STATE if the caller is
+ * a member.  timeout_ns: XTC_FOREVER waits for each member until it is
+ * gone (a member masked with the kill deferred is waited for until its
+ * mask drops), XTC_NOWAIT checks each member once, a positive value
+ * bounds the wait per member.  Through 2.x it treated any negative value
+ * as XTC_NOWAIT.
  *
  * @context FIBER
  */

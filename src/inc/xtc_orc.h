@@ -235,7 +235,7 @@ XTC_API int  xtc_sup_stop(xtc_supervisor_t *sup);
  * SIMPLE_ONE_FOR_ONE pattern: a pool of identical children spawned on
  * demand).  Routed through the supervisor proc so it owns the
  * monitor; returns the new child's pid.  Must be called from within a
- * proc (it awaits the supervisor's reply): XTC_E_INVAL off a proc.  Keep
+ * proc (it awaits the supervisor's reply): XTC_E_STATE off a proc.  Keep
  * spec->name alive for the child's lifetime.  XTC_E_AGAIN when the
  * supervisor's mailbox is full (the request was not queued: retry) or no
  * reply came within 5 s; through 2.7 a full mailbox returned
@@ -249,7 +249,7 @@ XTC_API int  xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *sp
 /* Wait for the supervisor to actually exit, then free its handle.
  * Must be called from outside the supervisor's loop thread.
  * timeout_ns: XTC_FOREVER waits until it exits, XTC_NOWAIT tries once,
- * a positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * a positive value bounds the wait (XTC_E_TIMEDOUT when it runs out).
  * After a successful join the handle is invalid.
  *
  * @context FIBER

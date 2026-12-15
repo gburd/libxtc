@@ -26,6 +26,13 @@
 
 #include "munit.h"
 
+#include "xtc.h"
+#include "xtc_net.h"
+#include "xtc_async.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+#include "os_alloc.h"
+
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
 #if XTC_VERSION_MAJOR >= 3
@@ -33,12 +40,6 @@
 #else
 # define V3_RUNOUT XTC_E_AGAIN
 #endif
-#include "xtc.h"
-#include "xtc_net.h"
-#include "xtc_async.h"
-#include "xtc_loop.h"
-#include "xtc_proc.h"
-#include "os_alloc.h"
 
 struct fr_state {
 	int  sv0, sv1;

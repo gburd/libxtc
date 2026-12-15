@@ -87,8 +87,9 @@ It returns
 if
 .Fa fn
 is
-.Dv NULL
-or if it is called from a fiber (use
+.Dv NULL ,
+.Dv XTC_E_STATE
+if it is called from a fiber (use
 .Fn xtc_blocking_run
 there), and the queue errors listed under
 .Sx RETURN VALUES .

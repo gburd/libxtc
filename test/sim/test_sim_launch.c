@@ -18,7 +18,7 @@
  *	  (a) a fn that finishes within the deadline returns XTC_OK with
  *	      the correct value;
  *	  (b) a fn that would run past the deadline is cancelled and the
- *	      launch returns XTC_E_AGAIN, and the fn's at-exit cleanup ran
+ *	      launch returns XTC_E_TIMEDOUT, and the fn's at-exit cleanup ran
  *	      (no resource leak) -- deterministically for the seed;
  *	  (c) clean quiescence;
  *	  (d) REPLAY: the same seed reproduces the exact per-launcher
@@ -50,7 +50,7 @@
 #define DEADLINE_NS (20 * 1000 * 1000LL)   /* 20 ms */
 
 static int g_finished;           /* launches that returned XTC_OK */
-static int g_timed_out;          /* launches that returned XTC_E_AGAIN */
+static int g_timed_out;          /* launches that returned XTC_E_TIMEDOUT */
 static int g_cleanups;           /* at-exit cleanups the cancel path ran */
 static int g_bad;                /* an unexpected outcome (BUG) */
 static int g_done;               /* launchers finished */
@@ -150,7 +150,7 @@ launcher(void *arg)
 
 	if (la->id & 1) {
 		/* Slow -> must have timed out (cancelled). */
-		if (rc == XTC_E_AGAIN)
+		if (rc == XTC_E_TIMEDOUT)
 			xtc_atomic_fetch_add_i32(&g_timed_out, 1,
 			    xtc_mo_seq_cst);
 		else

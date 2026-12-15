@@ -104,7 +104,7 @@ xtc_pool_checkout(xtc_pool_t *p, int64_t timeout_ns, void **out)
 	else
 		rc = xtc_sem_acquire(p->sem, 1, timeout_ns);
 	if (rc != XTC_OK)
-		return rc;   /* XTC_E_AGAIN on timeout/empty, propagated */
+		return rc;   /* XTC_E_TIMEDOUT on timeout, XTC_E_AGAIN empty */
 	/* We hold one unit; there is guaranteed to be a free slot. */
 	(void)__xtc_mtx_lock(&p->lock);
 	for (i = 0; i < p->n_added; i++) {

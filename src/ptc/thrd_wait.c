@@ -469,5 +469,7 @@ xtc_thrd_wait(xtc_wait_item_t *items, int n, int64_t timeout_ns, int *out_ready)
 		*out_ready = ready;
 	if (rc != XTC_OK)
 		return rc;
-	return ready > 0 ? XTC_OK : XTC_E_AGAIN;
+	if (ready > 0)
+		return XTC_OK;
+	return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 }

@@ -366,7 +366,7 @@ __xtc_accel_fence_wait(int fence_fd, int64_t deadline_ns,
 		rc = xtc_proc_wait_fd(fence_fd, interest | XTC_WAIT_FD_ONLY,
 		    remaining, &revents);
 		if (rc != XTC_OK)
-			return rc;          /* AGAIN = deadline, INVAL = bad fd */
+			return rc;          /* TIMEDOUT = deadline, INVAL = bad fd */
 		if (revents & interest)
 			return XTC_OK;      /* the fence signalled */
 		/* A stray wake or a stop request: re-evaluate. */
@@ -385,6 +385,7 @@ xtc_accel_wait_fence(int fence_fd, int64_t timeout_ns)
 {
 #if defined(XTC_HAVE_ACCEL)
 	int64_t deadline = -1;
+	int rc;
 
 	/*
 	 * A dma-fence exported as a sync_file becomes READABLE when it
@@ -398,7 +399,12 @@ xtc_accel_wait_fence(int fence_fd, int64_t timeout_ns)
 		deadline = timeout_ns > INT64_MAX - deadline ? INT64_MAX :
 		    deadline + timeout_ns;
 	}
-	return __xtc_accel_fence_wait(fence_fd, deadline, NULL, NULL);
+	rc = __xtc_accel_fence_wait(fence_fd, deadline, NULL, NULL);
+	/* A wait clamped to 0 at the deadline polls; the caller's own
+	 * XTC_NOWAIT is the only "would block now". */
+	if (xtc_err_is_timeout(rc))
+		rc = timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
+	return rc;
 #else
 	(void)fence_fd;
 	(void)timeout_ns;

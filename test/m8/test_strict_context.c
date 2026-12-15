@@ -81,14 +81,14 @@ count(const char *needle)
 	return n;
 }
 
-/* Three PROC calls off a proc: the 2.x codes are kept either way. */
+/* Three PROC calls off a proc: XTC_E_STATE, logged or not. */
 static void
 three_off_proc(void)
 {
 	void *v = NULL;
 
-	munit_assert_int(xtc_proc_sleep(1000), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_pdict_get("k", &v), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_proc_sleep(1000), ==, XTC_E_STATE);
+	munit_assert_int(xtc_pdict_get("k", &v), ==, XTC_E_STATE);
 	munit_assert_int(xtc_demonitor(1, 0), ==, XTC_E_STATE);
 }
 
@@ -121,8 +121,8 @@ test_refusals(const MunitParameter p[], void *d)
 	    "@context PROC"), ==, 1);
 	munit_assert_int(count("xtc_demonitor refused a call outside "
 	    "@context PROC"), ==, 1);
-	munit_assert_int(count("XTC_E_INVAL, which 3.0 makes XTC_E_STATE"),
-	    ==, 2);
+	munit_assert_int(count("@context PROC (from "), ==, 3);
+	munit_assert_int(count("): XTC_E_STATE"), ==, 3);
 #else
 	munit_assert_int(count("strict-context"), ==, 0);
 	munit_assert_size(g_n, ==, 0);
@@ -161,7 +161,7 @@ test_blocks_loop(const MunitParameter p[], void *d)
 	(void)d;
 	munit_assert_int(xtc_notify_create(&g_notify), ==, XTC_OK);
 	log = logger_on();
-	munit_assert_int(xtc_notify_wait(g_notify, 1000000), ==, XTC_E_AGAIN);
+	munit_assert_int(xtc_notify_wait(g_notify, 1000000), ==, XTC_E_TIMEDOUT);
 	(void)xtc_log_drain(log);
 	munit_assert_int(count("strict-context"), ==, 0);
 
@@ -169,7 +169,7 @@ test_blocks_loop(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_task_spawn(loop, step_waits, NULL, NULL), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-	munit_assert_int(g_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_rc, ==, XTC_E_TIMEDOUT);
 	(void)xtc_log_drain(log);
 #if defined(XTC_STRICT_CONTEXT)
 	munit_assert_int(count("xtc_notify_wait (@context FIBER) blocked a "

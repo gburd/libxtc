@@ -203,7 +203,7 @@ XTC_API void xtc_proc_critical_leave(void);
  * faulted session releases what it held -- e.g. register
  * xtc_lock_release_all so no lock-manager lock outlives the proc, or
  * a memory-context reset.  Up to a small fixed number per proc;
- * returns XTC_E_RESOURCE past the limit, XTC_E_INVAL off a proc.
+ * returns XTC_E_RESOURCE past the limit, XTC_E_STATE off a proc.
  *
  * @context PROC
  */
@@ -284,9 +284,9 @@ XTC_API struct xtc_mctx *xtc_proc_mctx(void);
  * (see the note on xtc_exit_pid).
  *
  * Each registration returns XTC_OK, XTC_E_RESOURCE past the per-proc
- * limit, or XTC_E_INVAL off a proc / on a bad argument.  An untrack
- * returns XTC_OK, XTC_E_NOTFOUND when no such record is held, or
- * XTC_E_INVAL off a proc.  All of these act on the CALLING proc only.
+ * limit, XTC_E_INVAL on a bad argument, or XTC_E_STATE off a proc.  An
+ * untrack returns XTC_OK, XTC_E_NOTFOUND when no such record is held, or
+ * XTC_E_STATE off a proc.  All of these act on the CALLING proc only.
  *
  * @context PROC
  */

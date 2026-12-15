@@ -32,6 +32,12 @@
 
 #include "munit.h"
 
+#include "xtc_int.h"
+#include "xtc_tls.h"
+#include "xtc_async.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
 #if XTC_VERSION_MAJOR >= 3
@@ -39,11 +45,6 @@
 #else
 # define V3_RUNOUT XTC_E_AGAIN
 #endif
-#include "xtc_int.h"
-#include "xtc_tls.h"
-#include "xtc_async.h"
-#include "xtc_loop.h"
-#include "xtc_proc.h"
 
 /* =========================================================================
  * TLS-enabled branch -- full implementation (any backend).
@@ -612,7 +613,7 @@ test_server_handshake_deadline(const MunitParameter params[], void *data)
                      XTC_OK);
     munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
     xtc_loop_destroy(loop);
-    munit_assert_int(h.rc, ==, XTC_E_AGAIN);
+    munit_assert_int(h.rc, ==, XTC_E_TIMEDOUT);
     munit_assert_int64(h.took, >=, 90LL * 1000 * 1000);
     munit_assert_int64(h.took, <, 2000LL * 1000 * 1000);
     munit_assert_int(h.peer_ran, ==, 1);
@@ -625,7 +626,7 @@ test_server_handshake_deadline(const MunitParameter params[], void *data)
                      XTC_OK);
     munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
     xtc_loop_destroy(loop);
-    munit_assert_int(h.rc, ==, XTC_E_AGAIN);
+    munit_assert_int(h.rc, ==, XTC_E_TIMEDOUT);
     munit_assert_int64(h.took, >=, 90LL * 1000 * 1000);
     munit_assert_int(h.peer_ran, >, 1);
     /* Off a proc: poll(2), the same deadline. */

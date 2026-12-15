@@ -210,7 +210,8 @@ XTC_API int  xtc_lockmgr_id_set_timeout(xtc_lockmgr_t *mgr, xtc_locker_t l,
 
 /* Single acquire.  timeout_ns: XTC_FOREVER waits until granted,
  * XTC_NOWAIT tries once, a positive value bounds the wait.  Returns
- * XTC_OK, XTC_E_AGAIN (not granted when the wait runs out), XTC_E_DEADLK,
+ * XTC_OK, XTC_E_TIMEDOUT (not granted when the wait runs out), XTC_E_AGAIN
+ * (XTC_NOWAIT and not grantable now), XTC_E_DEADLK,
  * XTC_E_INVAL, or XTC_E_NOMEM.
  *
  * A locker that already holds a lock on obj and asks for another mode
@@ -242,7 +243,7 @@ XTC_API int  xtc_lock_release_all(xtc_lockmgr_t *mgr, xtc_locker_t locker);
  * exclude at least / at most what it excludes -- else XTC_E_INVAL.
  * Upgrade waits if another holder conflicts.  The API has no timeout
  * argument, so the wait is bounded by the locker's deadline
- * (xtc_lockmgr_id_set_timeout): past it, XTC_E_AGAIN; with none it waits
+ * (xtc_lockmgr_id_set_timeout): past it, XTC_E_TIMEDOUT; with none it waits
  * until granted or chosen as a deadlock victim (XTC_E_DEADLK).  A
  * granted upgrade replaces the held lock (one xtc_lock_put releases it).
  * Downgrade is always non-blocking and promotes any waiters that the new
@@ -267,7 +268,7 @@ XTC_API int  xtc_lock_downgrade(xtc_lockmgr_t *mgr, xtc_locker_t locker,
  * On success returns XTC_OK and *out_executed == n_reqs.
  *
  * If an op fails (a GET that would block past its timeout_ns ->
- * XTC_E_AGAIN, deadlock victim -> XTC_E_DEADLK, XTC_E_NOMEM, or a
+ * XTC_E_TIMEDOUT, or XTC_E_AGAIN for one with XTC_NOWAIT, deadlock victim -> XTC_E_DEADLK, XTC_E_NOMEM, or a
  * PUT/UPGRADE/DOWNGRADE that is rejected) the call ROLLS BACK: every
  * GET this call performed AFTER the last non-GET op is undone, newest
  * first -- a newly granted lock is released, a mode this call raised on

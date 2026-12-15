@@ -404,7 +404,7 @@ test_pg_wake_recv(const MunitParameter p[], void *d)
 	    ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	munit_assert_int(g_pgr_woken, ==, 1);
-	munit_assert_int(g_pgr_rc, ==, XTC_E_AGAIN);
+	munit_assert_int(g_pgr_rc, ==, XTC_E_TIMEDOUT);
 	munit_assert_int64(g_pgr_ns, >=, 250LL * 1000 * 1000);
 	xtc_reg_destroy(g_pgr_reg);
 	xtc_loop_destroy(loop);

@@ -869,7 +869,7 @@ test_off_loop(const MunitParameter p[], void *d)
 	xtc_loop_destroy(loop);
 	munit_assert_int(xtc_atomic_load_i32(&g_off_from_fiber_rc,
 	                     xtc_mo_seq_cst),
-	    ==, XTC_E_INVAL);
+	    ==, XTC_E_STATE);
 	return MUNIT_OK;
 }
 
@@ -1306,7 +1306,7 @@ co_caller(void *arg)
 	    n == sizeof buf &&
 	    out2 == 7 &&
 	    buf[0] == 'Z' && out == 7 &&
-	    xtc_blocking_run_off_loop(co_where_fn, NULL, NULL) == XTC_E_INVAL,
+	    xtc_blocking_run_off_loop(co_where_fn, NULL, NULL) == XTC_E_STATE,
 	    xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_co_in_call, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_co_done, 1, xtc_mo_seq_cst);

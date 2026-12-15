@@ -2666,7 +2666,7 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 	if (XTC_UNLIKELY(loop == NULL || fn == NULL)) return XTC_E_INVAL;
 	/* link/monitor require a calling process to be the other end. */
 	if (rel != 0 && self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		return __XTC_CTX_REFUSED(XTC_E_STATE,
 		    rel == 1 ? "xtc_proc_spawn_link" : "xtc_proc_spawn_monitor",
 		    "PROC");
 	/* Read the caller's opts only up to its .size: unset fields default. */
@@ -3049,7 +3049,7 @@ int
 xtc_proc_set_userdata(void *ud)
 {
 	if (__current_proc == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		return __XTC_CTX_REFUSED(XTC_E_STATE,
 		    "xtc_proc_set_userdata", "PROC");
 	__current_proc->userdata = ud;
 	return XTC_OK;
@@ -3067,7 +3067,7 @@ xtc_proc_set_label(const char *label)
 {
 	struct xtc_proc *p = __current_proc;
 	if (p == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_set_label",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_proc_set_label",
 		    "PROC");
 	__str_publish(p->label, sizeof p->label, label);
 	__xtc_tail_emit_str(XTC_TAIL_SCHED, XTC_TAIL_LABEL, p->pid, 0,
@@ -3093,7 +3093,7 @@ xtc_proc_set_class(xtc_exec_class_t cls)
 	ptrdiff_t idx;
 
 	if (p == NULL || p->task == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_set_class",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_proc_set_class",
 		    "PROC");
 	loop = p->task->loop;
 	if (cls == NULL) {
@@ -3431,7 +3431,7 @@ xtc_proc_sleep(int64_t ns)
 	 * stale proc destroys another fiber's timer (see __proc_reanchor). */
 	self = __proc_reanchor(self);
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_sleep", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_proc_sleep", "PROC");
 	if (ns <= 0)
 		return XTC_OK;
 	(void)__os_clock_mono(&deadline);
@@ -3829,7 +3829,7 @@ xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
 		if (deadline >= 0) {
 			(void)__os_clock_mono(&now);
 			if (now >= deadline)
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 		}
 		if ((p = __resolve(to, NULL)) == NULL)
 			return XTC_E_INVAL;
@@ -4520,7 +4520,7 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  * condition is the mailbox -- which the pop just found empty under the
  * very lock that clears the flag.  So a wake visible there was stored
  * before that check and has already been answered.  Returning for it
- * would have to invent either a message (there is none) or XTC_E_AGAIN
+ * would have to invent either a message (there is none) or XTC_E_TIMEDOUT
  * (which means the caller's deadline passed); both would lie.  Clearing
  * it is what keeps one stored wake from ending every later park.
  * xtc_proc_wait_fd differs, and must: it cannot re-check a caller's
@@ -4551,13 +4551,13 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 	 */
 	self = __proc_reanchor(self);
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_recv", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_recv", "PROC");
 	if (out == NULL || out_size == NULL) return XTC_E_INVAL;
 
 	/* Defensive zero: the contract is that callers may pass
 	 * uninitialised storage and check for non-NULL after a
 	 * successful return.  Without this, a recv that returns
-	 * XTC_E_AGAIN (timeout) would leave *out as garbage stack
+	 * XTC_E_TIMEDOUT (timeout) would leave *out as garbage stack
 	 * memory, and a caller doing `if (m) free(m)` would crash. */
 	*out = NULL;
 	*out_size = 0;
@@ -4702,7 +4702,7 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 				 * that brought us here may have been a sender's
 				 * poke, leaving the timer armed-but-unfired. */
 				__xtc_task_cancel_park_timer(self->task);
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 			}
 			/* Cancel any stale park timer before re-arming: a
 			 * migratable fiber resumed (work-stolen / spuriously) on a
@@ -5051,7 +5051,7 @@ xtc_recv_correlate(const void *corr_value, size_t corr_size,
 	struct corr_ctx ctx;
 	int64_t deadline = -1;
 	int collected = 0;
-	int rc;
+	int rc = XTC_OK;
 
 	if (corr_value == NULL || corr_size == 0 ||
 	    n_expected <= 0 || out_msgs == NULL || out_n == NULL)
@@ -5083,13 +5083,19 @@ xtc_recv_correlate(const void *corr_value, size_t corr_size,
 		if (rc == XTC_OK) {
 			collected++;
 		} else {
-			/* AGAIN (timeout) or other error: stop. */
+			/* The run-out or another error: stop. */
 			break;
 		}
 	}
 
 	*out_n = collected;
-	return (collected == n_expected) ? XTC_OK : XTC_E_AGAIN;
+	if (collected == n_expected)
+		return XTC_OK;
+	/* Past the deadline the last receive polled (per_call_to 0), and
+	 * its "nothing now" is this call's run-out. */
+	if (rc == XTC_E_AGAIN && timeout_ns != 0)
+		rc = XTC_E_TIMEDOUT;
+	return rc;
 }
 
 #if !defined(_WIN32)
@@ -5145,7 +5151,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	interest &= ~XTC_WAIT_FD_ONLY;
 	if (out_revents == NULL || fd < 0 || interest == 0) return XTC_E_INVAL;
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_wait_fd", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_proc_wait_fd", "PROC");
 
 	/*
 	 * Re-anchor onto the fiber that is ACTUALLY RUNNING.
@@ -5307,7 +5313,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 		 * A CLOSED fd is a caller bug; report it as one.  Backends
 		 * disagree on it: epoll refuses the add (EBADF, which surfaced
 		 * as XTC_E_INTERNAL), io_uring accepts the POLL_ADD and then
-		 * completes it with an error CQE (XTC_E_AGAIN + TIMEOUT when
+		 * completes it with an error CQE (XTC_E_TIMEDOUT + TIMEOUT when
 		 * the deadline won the race, else XTC_OK + XTC_IO_ERR), and
 		 * select would fail its whole poll set.  None of those says
 		 * "bad fd".  The fcntl probe used to run before EVERY
@@ -5608,7 +5614,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	__xtc_proc_kill_deliver(self); /* may not return */
 
 	/*
-	 * Decide return code: XTC_E_AGAIN means the DEADLINE EXPIRED and
+	 * Decide return code: XTC_E_TIMEDOUT means the DEADLINE EXPIRED and
 	 * nothing else fired, so it is gated on the TIMEOUT BIT actually
 	 * being set -- not merely on a timeout having been SUPPLIED.
 	 *
@@ -5620,7 +5626,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 	 * XTC_E_AGAIN with revents == 0, and a consumer that reads
 	 * XTC_E_AGAIN as "my deadline expired" then abandoned the wait ~990ms
 	 * early.  The header contract (xtc_proc.h) is explicit: XTC_OK on a
-	 * non-timeout wakeup, XTC_E_AGAIN only when "timeout fired with
+	 * non-timeout wakeup, XTC_E_TIMEDOUT only when "timeout fired with
 	 * nothing else" and *out_revents carries XTC_WAIT_TIMEOUT.
 	 *
 	 * A bit-less wake now returns XTC_OK with *out_revents == 0, which is
@@ -5637,8 +5643,9 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 		*out_revents = 0;
 		return XTC_E_INVAL;
 	}
+	/* XTC_NOWAIT found nothing: "would block now", not a run-out. */
 	if (revents == (uint32_t)XTC_WAIT_TIMEOUT)
-		return XTC_E_AGAIN;
+		return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 	return XTC_OK;
 }
 
@@ -5649,7 +5656,8 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
  * for interest or timeout_ns passes (< 0: no limit).  The task-level
  * half of xtc_proc_wait_fd: no mailbox, no kill, no wake to consume, so
  * the only wake sources are the fd and the timer.  XTC_OK when the fd
- * fired, XTC_E_AGAIN at the timeout, or the registration's error.
+ * fired, XTC_E_TIMEDOUT at the timeout (XTC_E_AGAIN for a timeout of 0),
+ * or the registration's error.
  *
  * Registers on the loop the coroutine runs on.  A coroutine is pinned
  * (xtc_coro_spawn), so it resumes there; the claim on park_fd decides
@@ -5695,14 +5703,17 @@ __coro_wait_fd(xtc_task_t *t, int fd, uint32_t interest, int64_t timeout_ns)
 	__xtc_task_cancel_park_timer(t);
 	if ((revents & XTC_IO_ERR) != 0 && __wait_fd_closed(fd))
 		return XTC_E_INVAL;
-	return revents == (uint32_t)XTC_WAIT_TIMEOUT ? XTC_E_AGAIN : XTC_OK;
+	if (revents != (uint32_t)XTC_WAIT_TIMEOUT)
+		return XTC_OK;
+	return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 }
 
 /*
  * Wait for fd on whatever fiber is running: a proc parks in
  * xtc_proc_wait_fd (mail-blind), a coroutine parks its task.  XTC_OK
  * when the fd may be ready (a proc's kill or xtc_proc_wake also ends
- * the wait: re-check and retry), XTC_E_AGAIN at the timeout, the wait's
+ * the wait: re-check and retry), XTC_E_TIMEDOUT at the timeout (XTC_E_AGAIN
+ * for a timeout of 0), the wait's
  * error otherwise.  XTC_E_STATE off any fiber, where the caller blocks
  * its own thread (poll(2)).  For the library's own fd waits, which
  * through 2.7 asked for a pid and so made a coroutine poll(2) on its
@@ -5767,7 +5778,7 @@ xtc_exit_self(int reason)
 	 * __proc_reanchor). */
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
 	if (self == NULL || !self->exit_jb_set || self->not_proc > 0)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_exit_self", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_exit_self", "PROC");
 	__recov_run_pre(self);
 	self->exit_req = reason;
 	EXIT_LONGJMP(self);
@@ -6348,7 +6359,7 @@ xtc_proc_at_exit(void (*fn)(void *), void *arg)
 {
 	struct xtc_proc *p = __current_proc;
 	if (p == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_at_exit",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_proc_at_exit",
 		    "PROC");
 	if (fn == NULL)
 		return XTC_E_INVAL;
@@ -6491,7 +6502,7 @@ static int
 __recov_push(struct xtc_proc *p, struct xtc_recov_rec r)
 {
 	if (p == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		return __XTC_CTX_REFUSED(XTC_E_STATE,
 		    "xtc_proc_recovery_track", "PROC");
 	if (p->n_recov >= XTC_PROC_MAX_RECOVERY)
 		return XTC_E_RESOURCE;
@@ -6706,7 +6717,7 @@ xtc_proc_recovery_untrack_fd(int fd)
 	struct xtc_proc *p = __current_proc;
 	int i;
 	if (p == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		return __XTC_CTX_REFUSED(XTC_E_STATE,
 		    "xtc_proc_recovery_untrack_fd", "PROC");
 	for (i = p->n_recov - 1; i >= 0; i--) {
 		if (p->recov[i].kind == XTC_RECOV_FD && p->recov[i].fd == fd) {
@@ -6776,7 +6787,7 @@ xtc_proc_recovery_untrack(void (*fn)(void *), void *arg)
 	int i, j;
 
 	if (p == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL,
+		return __XTC_CTX_REFUSED(XTC_E_STATE,
 		    "xtc_proc_recovery_untrack", "PROC");
 	if (fn == NULL)
 		return XTC_E_INVAL;
@@ -6848,7 +6859,7 @@ xtc_mask_enter(void)
 	 * (see __proc_reanchor).  Bump the mask on the RUNNING fiber. */
 	struct xtc_proc *p = __proc_reanchor(__current_proc);
 	if (p == NULL)
-		return XTC_E_INVAL;     /* off a proc: nothing to mask */
+		return XTC_E_STATE;     /* off a proc: nothing to mask */
 	__mask_depth_inc(p);
 	return XTC_OK;
 }
@@ -6859,7 +6870,7 @@ xtc_mask_leave(void)
 {
 	struct xtc_proc *p = __proc_reanchor(__current_proc);
 	if (p == NULL)
-		return XTC_E_INVAL;
+		return XTC_E_STATE;
 	__mask_depth_dec(p);
 	/* Once fully unmasked, honor any kill latched while masked -- this
 	 * is the tail of xtc_uncancelable() decomposed, and like it, it may
@@ -7389,7 +7400,7 @@ xtc_link(xtc_pid_t other)
 	struct xtc_proc *peer;
 	struct link_entry *le;
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_link", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_link", "PROC");
 	peer = __resolve(other, NULL);
 	if (peer == NULL ||
 	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
@@ -7425,7 +7436,7 @@ xtc_unlink(xtc_pid_t other)
 {
 	struct xtc_proc *self = __current_proc;
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_unlink", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_unlink", "PROC");
 	/* A link is two entries, ours and the peer's; with only ours gone
 	 * the peer's exit still reached this proc. */
 	__peer_drop_link(self->pid, other);
@@ -7444,7 +7455,7 @@ xtc_proc_trap_exit(int on)
 {
 	struct xtc_proc *self = __proc_reanchor(__current_proc);
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_proc_trap_exit",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_proc_trap_exit",
 		    "PROC");
 	return xtc_atomic_exchange_i32(&self->trap_exit, on ? 1 : 0,
 	    xtc_mo_relaxed);
@@ -7458,7 +7469,7 @@ xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 	struct xtc_proc *peer;
 	struct mon_entry *me;
 	if (self == NULL)
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_monitor", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_monitor", "PROC");
 	peer = __resolve(target, NULL);
 	if (peer == NULL ||
 	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {

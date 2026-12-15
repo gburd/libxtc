@@ -93,10 +93,11 @@ and
 .Fn xtc_pdict_clear
 return
 .Dv XTC_OK
-on success and
+on success,
+.Dv XTC_E_STATE
+when called outside a proc, and
 .Dv XTC_E_INVAL
-when called outside a proc, for a NULL argument, or (get and erase)
-when
+for a NULL argument or (get and erase) when
 .Fa key
 is absent.
 The puts return

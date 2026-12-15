@@ -539,7 +539,7 @@ test_recovery_untrack_fd(const MunitParameter p[], void *d)
 	struct untrack_st s;
 	int a[2], b[2];
 	(void)p; (void)d;
-	munit_assert_int(xtc_proc_recovery_untrack_fd(0), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_proc_recovery_untrack_fd(0), ==, XTC_E_STATE);
 	munit_assert_int(pipe(a), ==, 0);
 	munit_assert_int(pipe(b), ==, 0);
 	s.keep_fd = a[1]; s.drop_fd = b[1];
@@ -590,7 +590,7 @@ test_proc_set_class(const MunitParameter p[], void *d)
 	struct class_st s;
 	(void)p; (void)d;
 	memset(&s, 0, sizeof s);
-	munit_assert_int(xtc_proc_set_class(NULL), ==, XTC_E_INVAL); /* off proc */
+	munit_assert_int(xtc_proc_set_class(NULL), ==, XTC_E_STATE); /* off proc */
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&other), ==, XTC_OK);
 	munit_assert_int(xtc_exec_class_create(loop, 100, 0, &s.mine),

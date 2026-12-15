@@ -105,7 +105,8 @@ tries once
 On completion it writes
 .Fa out ,
 returns the status, and consumes the future; on wait-timeout it returns
-.Dv XTC_E_AGAIN
+.Dv XTC_E_TIMEDOUT
+.Po Dv XTC_E_AGAIN No for Dv XTC_NOWAIT Pc
 and does
 .Em not
 consume the future (it may be awaited again).  A wait-timeout is
@@ -148,9 +149,11 @@ functions return
 .Dv XTC_OK
 on success,
 .Dv XTC_E_INVAL
-on a bad argument (NULL handle, already-set promise, or
+on a bad argument (NULL handle, already-set promise),
+.Dv XTC_E_STATE
+for
 .Fn xtc_future_await
-called outside a fiber),
+called outside a fiber,
 .Dv XTC_E_NOMEM
 on allocation failure, or -- for
 .Fn xtc_future_await
@@ -158,13 +161,18 @@ and
 .Fn xtc_future_wait
 -- the promise's stored status once completed.
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 Await a producer's result from within a fiber:
 .Bd -literal -offset indent

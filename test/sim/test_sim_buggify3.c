@@ -216,12 +216,15 @@ b_client(void *arg)
 			memcpy(&val, rep, sizeof val);
 			xtc_atomic_fetch_add_i32(&g_b_calls, 1, xtc_mo_relaxed);
 			b_fold(val);
-		} else if (rc == XTC_E_AGAIN) {
-			/* Timed out: the delay-dispatch buggify can push a call
-			 * past its deadline.  A LEGAL outcome (xtc_svr_call
-			 * documents XTC_E_AGAIN on timeout); count it so the
-			 * completion invariant is replies + timeouts == total
-			 * (no lost/duplicated reply, no error). */
+		} else if (rc == XTC_E_TIMEDOUT || rc == XTC_E_AGAIN) {
+			/* Timed out, or the request was refused: the
+			 * delay-dispatch buggify can push a call past its
+			 * deadline, and the spurious-full one can refuse the
+			 * request at once.  Both are LEGAL outcomes
+			 * (xtc_svr_call documents XTC_E_TIMEDOUT on timeout and
+			 * xtc_send's XTC_E_AGAIN for a full server); count them
+			 * so the completion invariant is replies + timeouts ==
+			 * total (no lost/duplicated reply, no error). */
 			xtc_atomic_fetch_add_i32(&g_b_timeouts, 1,
 			    xtc_mo_relaxed);
 		} else {

@@ -12,7 +12,7 @@
  *	exceeds the deadline it is CANCELLED at the deadline (its recovery
  *	/ at-exit cleanup runs, so locks, fds, and memory contexts it
  *	registered are released -- no leak) and xtc_launch returns
- *	XTC_E_AGAIN.  This is the statement-timeout / bounded-untrusted-
+ *	XTC_E_TIMEDOUT.  This is the statement-timeout / bounded-untrusted-
  *	work primitive.
  *
  *	Precise-timeout on a RUNAWAY (a fn that never reaches a cooperative
@@ -25,7 +25,7 @@
  *
  *	Composable: a launched fn may itself xtc_launch.  Must be called
  *	from a process (it parks the caller waiting on the child); off a
- *	process it returns XTC_E_INVAL.
+ *	process it returns XTC_E_STATE.
  */
 
 #ifndef XTC_LAUNCH_H
@@ -72,8 +72,7 @@ typedef struct xtc_launch_opts {
  * != NULL, stores fn's return value.
  *
  * On deadline: cancels the child (xtc_exit_pid -> its recovery/at-exit
- * cleanup releases resources) and returns XTC_E_AGAIN (the runtime's
- * timeout/try-again code, as xtc_recv / xtc_svr_call use).
+ * cleanup releases resources) and returns XTC_E_TIMEDOUT.
  *
  * On a fault inside fn (contained by the per-fiber recovery): returns
  * XTC_E_ABORTED.
@@ -85,7 +84,8 @@ typedef struct xtc_launch_opts {
  * was read and freed, each message restarted the timeout, and a killed
  * caller left the child running.
  *
- * Other returns: XTC_E_INVAL (bad args, or not called from a process),
+ * Other returns: XTC_E_INVAL (bad args), XTC_E_STATE (not called from a
+ * process),
  * XTC_E_RESOURCE (the caller's recovery registry is full),
  * XTC_E_NOMEM / spawn failure.
  *

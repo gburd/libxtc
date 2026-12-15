@@ -461,7 +461,7 @@ test_fsm_join_off_proc(const MunitParameter p[], void *d)
 	munit_assert_int(pthread_create(&lt, NULL, jo_loop_thread, loop), ==, 0);
 	t0 = xtc_clock_mono();
 	munit_assert_int(xtc_fsm_join(g_jo_fsm, 50LL * 1000 * 1000), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_int64(xtc_clock_mono() - t0, >=, 40LL * 1000 * 1000);
 	munit_assert_int(pthread_create(&st, NULL, jo_stopper, NULL), ==, 0);
 	c0 = jo_thread_cpu();

@@ -35,7 +35,7 @@
  *	      its stack, which the exit unwinds.
  *	  (h) a run stopped while a dispatching fiber is parked in fn,
  *	      and its exec destroyed, leaves the pool usable.
- *	  (i) xtc_exit_self in a worker's fn returns XTC_E_INVAL, as on
+ *	  (i) xtc_exit_self in a worker's fn returns XTC_E_STATE, as on
  *	      a pool thread (which is no proc).
  *
  *	The stepper drives the same worker and caller machines the pool
@@ -246,7 +246,7 @@ kill_fn(void *arg, int worker, int start, int end)
 	 * flag): on a pool thread that is not a proc, so it is refused and
 	 * fn goes on, and a virtual worker must behave the same. */
 	if (a != NULL && g_exited && worker != 0 &&
-	    xtc_exit_self(1) != XTC_E_INVAL)
+	    xtc_exit_self(1) != XTC_E_STATE)
 		g_worker_exit++;
 	if (++g_kill_calls == g_kill_at) {
 		if (!g_teardown && xtc_sim_rand(2) == 0) {
