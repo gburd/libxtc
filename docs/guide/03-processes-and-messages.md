@@ -87,9 +87,9 @@ plain byte queue and lets you design your own protocols on top.
 ## Selective receive
 
 Sometimes a process wants the *next message that matches a predicate*,
-leaving others in the mailbox for later. `xtc_recv_match(match_fn,
-user_data, &buf, &size, timeout)` scans the mailbox and returns the
-first message for which `match_fn` returns non-zero, preserving the
+leaving others in the mailbox for later. `xtc_recv_match(0, match_fn,
+user_data, &buf, &size, NULL, timeout)` scans the mailbox and returns
+the first message for which `match_fn` returns non-zero, preserving the
 arrival order of the rest. This is how you implement a request/response
 correlation (pull the reply with *your* request id) without draining
 unrelated traffic. See

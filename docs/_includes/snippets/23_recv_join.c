@@ -47,24 +47,25 @@ part_get(const void *data, size_t size, struct part *p)
 
 /* The part *user names exactly: kind, sender and key. */
 static int
-match_part(const void *data, size_t size, void *user)
+match_part(const xtc_msg_info_t *msg, void *user)
 {
 	const struct part *want = user;
 	struct part p;
 
-	return part_get(data, size, &p) && p.kind == want->kind &&
+	return part_get(msg->data, msg->data_size, &p) &&
+	    p.kind == want->kind &&
 	    xtc_pid_eq(p.from, want->from) && p.key == want->key;
 }
 
 /* !region wrong */
 /* Any A. */
 static int
-match_any_a(const void *data, size_t size, void *user)
+match_any_a(const xtc_msg_info_t *msg, void *user)
 {
 	struct part p;
 
 	(void)user;
-	return part_get(data, size, &p) && p.kind == 'A';
+	return part_get(msg->data, msg->data_size, &p) && p.kind == 'A';
 }
 
 /* WRONG: take the first A, then wait for the B that goes with it. */
@@ -76,7 +77,7 @@ join_nested(int64_t timeout_ns, struct part *a, struct part *b)
 	size_t n;
 	int rc;
 
-	rc = xtc_recv_match(match_any_a, NULL, &m, &n, timeout_ns);
+	rc = xtc_recv_match(0, match_any_a, NULL, &m, &n, NULL, timeout_ns);
 	if (rc != XTC_OK)
 		return rc;
 	memcpy(a, m, sizeof *a);
@@ -85,7 +86,7 @@ join_nested(int64_t timeout_ns, struct part *a, struct part *b)
 	want.kind = 'B';
 	/* The A is consumed.  If its B never comes this times out holding
 	 * it, and a kill delivered at this receive unwinds holding it. */
-	rc = xtc_recv_match(match_part, &want, &m, &n, timeout_ns);
+	rc = xtc_recv_match(0, match_part, &want, &m, &n, NULL, timeout_ns);
 	if (rc != XTC_OK)
 		return rc;
 	memcpy(b, m, sizeof *b);
@@ -117,17 +118,17 @@ struct join {
  * queue.
  */
 static int
-match_pair(const void *data, size_t size, void *user)
+match_pair(const xtc_msg_info_t *msg, void *user)
 {
 	struct join *j = user;
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 	struct part p;
 	int i, dup = 0;
 
-	if (size > 0 && *(const uint8_t *)data == 'D' &&
-	    xtc_down_info(data, size, &di) == XTC_OK)
+	if ((msg->flags & XTC_MSG_SYS) &&
+	    xtc_down_info(msg->data, msg->data_size, &di) == XTC_OK)
 		return di.ref == j->ref;
-	if (!part_get(data, size, &p))
+	if (!part_get(msg->data, msg->data_size, &p))
 		return 0;
 	for (i = 0; i < j->n_seen; i++) {
 		if (!xtc_pid_eq(j->seen[i].from, p.from) ||
@@ -161,7 +162,7 @@ join_pair(struct join *j, int64_t timeout_ns, struct part *a, struct part *b)
 	int rc;
 
 	j->n_seen = 0;
-	rc = xtc_recv_match(match_pair, j, &m, &n, timeout_ns);
+	rc = xtc_recv_match(0, match_pair, j, &m, &n, NULL, timeout_ns);
 	if (rc != XTC_OK)
 		return rc;
 	if (!part_get(m, n, &first)) {
@@ -180,7 +181,7 @@ join_pair(struct join *j, int64_t timeout_ns, struct part *a, struct part *b)
 	 * finds it without parking.
 	 */
 	(void)xtc_mask_enter();
-	rc = xtc_recv_match(match_part, &want, &m, &n, 0);
+	rc = xtc_recv_match(0, match_part, &want, &m, &n, NULL, 0);
 	if (rc == XTC_OK) {
 		memcpy(first.kind == 'A' ? b : a, m, sizeof *a);
 		xtc_free(m);

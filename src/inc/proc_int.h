@@ -62,6 +62,23 @@ int __xtc_proc_start_ack_wanted(void);
 void __xtc_proc_start_ack(void);
 
 /*
+ * The library's own selective receives test the payload alone: the
+ * public xtc_match_fn's xtc_msg_info_t is built per message tested,
+ * which the receive core's plain walk does not pay.  Returns 1 to take
+ * the message, 0 to leave it queued.
+ */
+typedef int (*__xtc_payload_match_fn)(const void *data, size_t size,
+    void *u);
+
+/*
+ * xtc_recv_match with a payload predicate and no mark: the library's
+ * receives of its own replies (sup.c's add_child, the planted bug in
+ * launch.c).  Codes as xtc_recv_match; XTC_E_INVAL for a NULL fn.
+ */
+int __xtc_recv_match_payload(__xtc_payload_match_fn fn, void *u, void **out,
+    size_t *out_size, int64_t timeout_ns);
+
+/*
  * xtc_recv_match restricted to the messages the library sent: a DOWN, a
  * link EXIT, a ROOM, a start ack.  fn sees only those; every other
  * message stays queued untested.  For the library's own receivers of
@@ -70,7 +87,7 @@ void __xtc_proc_start_ack(void);
  * the bytes alone takes an ordinary xtc_send for a death.  Codes as
  * xtc_recv_match; XTC_E_INVAL for a NULL fn or off a proc.
  */
-int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
+int __xtc_recv_match_sys(__xtc_payload_match_fn fn, void *u, void **out,
     size_t *out_size, int64_t timeout_ns);
 
 /* xtc_recv_match whose predicate is also told whether the library sent
@@ -247,7 +264,7 @@ void __xtc_fswatch_proc_exit(xtc_pid_t pid);
  * xtc_xproc relays' delivery call (src/orc/xproc.c).  On XTC_OK the
  * message is queued and both the buffer and the fd are the library's; on
  * any error the caller still owns both.  A receiver takes the fd through
- * xtc_recv_match_ex with an out_info covering xtc_msg_info_t.fd, and
+ * xtc_recv_match with an out_info covering xtc_msg_info_t.fd, and
  * every other path closes it.  fd_sock: closing needs closesocket()
  * rather than CloseHandle() on Windows (no difference on POSIX).
  *

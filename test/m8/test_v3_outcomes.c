@@ -260,16 +260,7 @@ launch_slow(void *arg)
 }
 
 static int
-match_none(const void *data, size_t size, void *user)
-{
-	(void)data;
-	(void)size;
-	(void)user;
-	return 0;
-}
-
-static int
-match_ex_none(const xtc_msg_info_t *msg, void *user)
+match_none(const xtc_msg_info_t *msg, void *user)
 {
 	(void)msg;
 	(void)user;
@@ -295,13 +286,11 @@ proc_runouts(void *arg)
 	(void)arg;
 	munit_assert_int(xtc_recv(&out, &n, 2 * MS), ==,
 	    V3_RUNOUT); /* 3.0: xtc_recv */
-	munit_assert_int(xtc_recv_match(match_none, NULL, &out, &n, 2 * MS),
-	    ==, V3_RUNOUT); /* 3.0: xtc_recv_match */
+	munit_assert_int(xtc_recv_match(0, match_none, NULL, &out, &n, NULL,
+	    2 * MS), ==, V3_RUNOUT); /* 3.0: xtc_recv_match */
 	munit_assert_int(xtc_recv_mark(&mark), ==, XTC_OK);
-	munit_assert_int(xtc_recv_match_since(mark, match_none, NULL, &out, &n,
-	    2 * MS), ==, V3_RUNOUT); /* 3.0: xtc_recv_match_since */
-	munit_assert_int(xtc_recv_match_ex(0, match_ex_none, NULL, &out, &n,
-	    &mi, 2 * MS), ==, V3_RUNOUT); /* 3.0: xtc_recv_match_ex */
+	munit_assert_int(xtc_recv_match(mark, match_none, NULL, &out, &n, &mi,
+	    2 * MS), ==, V3_RUNOUT); /* 3.0: xtc_recv_match */
 	munit_assert_int(xtc_recv_correlate("c", 1, 1, msgs, &got, 2 * MS), ==,
 	    V3_RUNOUT); /* 3.0: xtc_recv_correlate */
 	munit_assert_int(xtc_test_make_pipe(&rfd, &wfd), ==, 0);
@@ -501,8 +490,8 @@ test_offctx_thread(const MunitParameter p[], void *d)
 	    V3_OFFCTX(XTC_E_INVAL)); /* 3.0: xtc_proc_sleep */
 	munit_assert_int(xtc_recv(&out, &n, 0), ==,
 	    V3_OFFCTX(XTC_E_INVAL)); /* 3.0: xtc_recv */
-	munit_assert_int(xtc_recv_match(match_none, NULL, &out, &n, 0), ==,
-	    V3_OFFCTX(XTC_E_INVAL)); /* 3.0: xtc_recv_match */
+	munit_assert_int(xtc_recv_match(0, match_none, NULL, &out, &n, NULL, 0),
+	    ==, XTC_E_STATE); /* 3.0: xtc_recv_match */
 	munit_assert_int(xtc_recv_correlate("c", 1, 1, msgs, &got, 0), ==,
 	    V3_OFFCTX(XTC_E_AGAIN)); /* 3.0: xtc_recv_correlate */
 	munit_assert_int(xtc_proc_wait_fd(0, XTC_IO_READABLE, 0, &rev), ==,

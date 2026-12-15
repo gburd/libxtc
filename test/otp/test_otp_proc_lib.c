@@ -84,8 +84,10 @@ static int g_link_signal_reason;
 struct link_state { xtc_pid_t target; };
 
 static int
-__match_exit(const void *data, size_t size, void *u)
+__match_exit(const xtc_msg_info_t *msg, void *u)
 {
+	const void *data = msg->data;
+	size_t size = msg->data_size;
 	(void)u;
 	if (size < 1) return 0;
 	return ((const uint8_t *)data)[0] == 'E';
@@ -100,7 +102,7 @@ link_observer(void *arg)
 	(void)xtc_proc_trap_exit(1);   /* receive the EXIT, do not die of it */
 #endif
 	if (xtc_link(st->target) != XTC_OK) return;
-	if (xtc_recv_match(__match_exit, NULL, &m, &sz,
+	if (xtc_recv_match(0, __match_exit, NULL, &m, &sz, NULL,
 	    1000LL * 1000 * 1000) == XTC_OK) {
 		const uint8_t *e = m;
 		xtc_atomic_store_i32(&g_link_signal_seen, 1, xtc_mo_seq_cst);
@@ -152,8 +154,10 @@ test_spawn_link_abnormal(const MunitParameter p[], void *d)
 static int g_monitor_down_seen;
 
 static int
-__match_down(const void *data, size_t size, void *u)
+__match_down(const xtc_msg_info_t *msg, void *u)
 {
+	const void *data = msg->data;
+	size_t size = msg->data_size;
 	(void)u;
 	if (size < 1) return 0;
 	return ((const uint8_t *)data)[0] == 'D';
@@ -170,7 +174,7 @@ monitor_observer(void *arg)
 		    xtc_mo_seq_cst);
 		return;
 	}
-	if (xtc_recv_match(__match_down, NULL, &m, &sz,
+	if (xtc_recv_match(0, __match_down, NULL, &m, &sz, NULL,
 	    1000LL * 1000 * 1000) == XTC_OK) {
 		xtc_atomic_fetch_add_i32(&g_monitor_down_seen, 1,
 		    xtc_mo_seq_cst);
@@ -333,8 +337,10 @@ test_recv_timeout(const MunitParameter p[], void *d)
 struct selective_state { int n; int order_seen[5]; };
 
 static int
-__match_42(const void *data, size_t sz, void *u)
+__match_42(const xtc_msg_info_t *msg, void *u)
 {
+	const void *data = msg->data;
+	size_t sz = msg->data_size;
 	(void)u;
 	if (sz != sizeof(int)) return 0;
 	return *(const int *)data == 42;
@@ -349,7 +355,7 @@ selective_proc(void *arg)
 
 	/* First receive: only accept 42.  All other messages stay in
 	 * the save queue. */
-	if (xtc_recv_match(__match_42, NULL, &m, &sz,
+	if (xtc_recv_match(0, __match_42, NULL, &m, &sz, NULL,
 	    1000LL * 1000 * 1000) != XTC_OK) return;
 	st->order_seen[st->n++] = *(const int *)m;
 	__os_free(m);

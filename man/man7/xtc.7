@@ -268,7 +268,7 @@ Never from a fiber; some refuse with
 .El
 .Bl -column "xtc_amutex_lock, xtc_arwlock_rd/wrlock" "THREAD"
 .It Sy Call Ta Sy Rule Ta Sy Page
-.It Fn xtc_recv , Fn xtc_recv_match , Fn xtc_recv_correlate , Fn xtc_recv_match_ex Ta PROC Ta Xr xtc_proc 3
+.It Fn xtc_recv , Fn xtc_recv_match , Fn xtc_recv_correlate Ta PROC Ta Xr xtc_proc 3
 .It Fn xtc_proc_sleep , Fn xtc_proc_wait_fd Ta PROC Ta Xr xtc_proc 3
 .It Fn xtc_launch Ta PROC Ta Xr xtc_launch 3
 .It Fn xtc_accel_wait_fence Ta FIBER Ta Xr xtc_accel 3
@@ -577,7 +577,7 @@ under ADMISSION.
 .Pp
 .Dv XTC_MSG_SYS
 on a received message
-.Pq Fn xtc_recv_match_ex
+.Pq Fn xtc_recv_match Ns 's Fa out_info
 means the library sent it: a DOWN, a link EXIT, a ROOM or a start
 acknowledgement.
 .Sh CONVENTIONS

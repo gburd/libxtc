@@ -80,8 +80,10 @@ static int g_notified, g_notes, g_stuck, g_tx_done, g_sent;
 static uint64_t g_trace;
 
 static int
-match_odd(const void *d, size_t sz, void *u)
+match_odd(const xtc_msg_info_t *msg, void *u)
 {
+	const void *d = msg->data;
+	size_t sz = msg->data_size;
 	(void)u;
 	return sz == sizeof(int) && (*(const int *)d & 1) == 1;
 }
@@ -99,7 +101,7 @@ receiver(void *arg)
 		/* Selective: an odd value if one is queued now (from the save
 		 * queue when an even one is ahead of it), else the next. */
 		if ((!r->selective ||
-		        xtc_recv_match(match_odd, NULL, &m, &sz, 0) !=
+		        xtc_recv_match(0, match_odd, NULL, &m, &sz, NULL, 0) !=
 		            XTC_OK) &&
 		    xtc_recv(&m, &sz, -1) != XTC_OK)
 			continue;

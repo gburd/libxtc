@@ -71,7 +71,7 @@ behaviourally identical to OTP:
 | `Pid = spawn(Fun)` | `xtc_proc_spawn(loop, fn, arg, NULL, &pid)` |
 | `Pid ! Msg` | `xtc_send(pid, msg, size)` |
 | `receive ... end` | `xtc_recv(&m, &sz, timeout)` |
-| `receive Pat -> ... end` | `xtc_recv_match(match_fn, &m, &sz, timeout)` |
+| `receive Pat -> ... end` | `xtc_recv_match(0, match_fn, u, &m, &sz, NULL, timeout)` |
 | `link(Pid)` | `xtc_link(pid)` |
 | `Ref = monitor(process, Pid)` | `xtc_monitor(pid, &ref)` |
 | `exit(Pid, Reason)` | `xtc_exit_pid(pid, reason)` |

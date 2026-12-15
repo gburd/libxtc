@@ -142,7 +142,7 @@ wfc_child_root(void *arg)
 		size_t n = 0;
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    5000LL * 1000 * 1000) != XTC_OK)
 			xtc_exit_self(90);
 		if (m) xtc_free(m);
@@ -202,7 +202,7 @@ wf_parent_fiber(void *a)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    15000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if (mi.fd >= 0) {
@@ -1202,7 +1202,7 @@ ps_parent_fiber(void *a)
 		size_t n = 0;
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    10000LL * 1000 * 1000) != XTC_OK)
 			break;                  /* timed out: counts below */
 		if (ps_is_down(m, n)) {
@@ -1662,7 +1662,7 @@ fp_parent_fiber(void *a)
 		char buf[FD_MARK_N];
 		size_t off = 0;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    10000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if (mi.fd < 0) {           /* the DOWN, or a plain message */
@@ -1735,7 +1735,7 @@ fc_child_root(void *arg)
 		size_t n = 0;
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    5000LL * 1000 * 1000) != XTC_OK)
 			xtc_exit_self(90);          /* nothing arrived */
 		if (m) xtc_free(m);
@@ -1772,7 +1772,7 @@ fce_child_read(void)
 		size_t n = 0;
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    5000LL * 1000 * 1000) != XTC_OK)
 			xtc_exit_self(90);          /* nothing arrived */
 		if (m) xtc_free(m);
@@ -2160,7 +2160,7 @@ fg_parent_fiber(void *a)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    10000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if (mi.fd >= 0) {
@@ -2328,7 +2328,7 @@ al_parent_fiber(void *a)
 				size_t n = 0;
 				xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
-				if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+				if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 				    2000LL * 1000 * 1000) != XTC_OK)
 					break;
 				if (mi.fd >= 0) {
@@ -2550,7 +2550,7 @@ fo_parent_fiber(void *a)
 				break;
 		} else {
 			xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
-			if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+			if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 			    10000LL * 1000 * 1000) != XTC_OK)
 				break;
 			if (mi.fd >= 0)
@@ -2683,7 +2683,7 @@ fq_parent_fiber(void *a)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    10000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if (xtc_down_info(m, n, &di) == XTC_OK &&
@@ -4324,7 +4324,7 @@ fr_parent_fiber(void *a)
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    15000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if ((mi.flags & XTC_MSG_SYS) != 0 &&
@@ -4427,7 +4427,7 @@ ffwd_child_root(void *arg)
 		size_t off = 0;
 		int k;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
 			continue;
 		xtc_free(m);
 		if (mi.fd < 0) {
@@ -4646,7 +4646,7 @@ f8_receiver(void *a)
 		size_t n = 0;
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi,
+		if (xtc_recv_match(0, NULL, NULL, &m, &n, &mi,
 		    1000LL * 1000 * 1000) != XTC_OK)
 			break;
 		if (mi.fd >= 0)
