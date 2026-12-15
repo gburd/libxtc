@@ -50,8 +50,12 @@ prop_apply_order(hegel_test_case *tc, void *u)
 	const struct counter *rd;
 	(void)u;
 	n = (int)hegel_draw_int(tc, hegel_integers(1, 32));
-	hegel_assume(xtc_lrlock_create(sizeof(struct counter), apply_add,
-	    sync_counter, "pbt", &lr) == XTC_OK);
+	hegel_assume(xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	    .size = sizeof(xtc_lrlock_opts_t),
+	    .data_size = sizeof(struct counter),
+	    .apply_fn = apply_add,
+	    .sync_fn = sync_counter,
+	    .name = "pbt" }, &lr) == XTC_OK);
 	{
 		struct counter *wr = xtc_lrlock_write_begin(lr);
 		(void)wr;
@@ -84,12 +88,16 @@ prop_cow_equivalent(hegel_test_case *tc, void *u)
 	for (i = 0; i < n; i++)
 		deltas[i] = (int)hegel_draw_int(tc, hegel_integers(-50, 50));
 
-	hegel_assume(xtc_lrlock_create(sizeof(struct counter), apply_add,
-	    sync_counter, "def", &lr_def) == XTC_OK);
+	hegel_assume(xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	    .size = sizeof(xtc_lrlock_opts_t),
+	    .data_size = sizeof(struct counter),
+	    .apply_fn = apply_add,
+	    .sync_fn = sync_counter,
+	    .name = "def" }, &lr_def) == XTC_OK);
 	opts_cow.name = "cow"; opts_cow.data_size = sizeof(struct counter);
 	opts_cow.apply_fn = apply_add; opts_cow.sync_fn = sync_counter;
 	opts_cow.flags = XTC_LRLOCK_COW;
-	hegel_assume(xtc_lrlock_create_ex(&opts_cow, &lr_cow) == XTC_OK);
+	hegel_assume(xtc_lrlock_create(&opts_cow, &lr_cow) == XTC_OK);
 
 	{
 		struct counter *wd = xtc_lrlock_write_begin(lr_def);

@@ -772,7 +772,7 @@ g6_locks(void)
 	ro->size = sizeof *ro;
 	ro->name = "abi-lr";
 	ro->data_size = 64;
-	CHECK(xtc_lrlock_create_ex((const xtc_lrlock_opts_t *)(void *)ro,
+	CHECK(xtc_lrlock_create((const xtc_lrlock_opts_t *)(void *)ro,
 	    &lr) == XTC_OK);
 	free(ro);
 	if (lr != NULL) {
@@ -784,9 +784,9 @@ g6_locks(void)
 	/* A size that stops inside data_size, or 0, is refused. */
 	rz.data_size = 64;
 	rz.size = offsetof(xtc_lrlock_opts_t, data_size);
-	CHECK(xtc_lrlock_create_ex(&rz, &lr) == XTC_E_INVAL);
+	CHECK(xtc_lrlock_create(&rz, &lr) == XTC_E_INVAL);
 	rz.size = 0;
-	CHECK(xtc_lrlock_create_ex(&rz, &lr) == XTC_E_INVAL);
+	CHECK(xtc_lrlock_create(&rz, &lr) == XTC_E_INVAL);
 }
 
 int

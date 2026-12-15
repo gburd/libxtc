@@ -211,7 +211,7 @@ run_oom(uint64_t seed, int *out_done, int *out_torn, int *out_lost,
 	o.apply_fn = pl_apply;
 	o.sync_fn = pl_sync;
 	o.oplog_capacity = 32; /* two ops */
-	if (xtc_lrlock_create_ex(&o, &g_lr) != XTC_OK) {
+	if (xtc_lrlock_create(&o, &g_lr) != XTC_OK) {
 		xtc_exec_destroy(e);
 		return -1;
 	}
@@ -295,8 +295,12 @@ run_lr(uint64_t seed, int *out_done, int *out_torn, int *out_no_slot,
 
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK) return -1;
-	if (xtc_lrlock_create(sizeof(struct payload), pl_apply, pl_sync,
-	    "lr.dst", &g_lr) != XTC_OK) {
+	if (xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	    .size = sizeof(xtc_lrlock_opts_t),
+	    .data_size = sizeof(struct payload),
+	    .apply_fn = pl_apply,
+	    .sync_fn = pl_sync,
+	    .name = "lr.dst" }, &g_lr) != XTC_OK) {
 		xtc_exec_destroy(e); return -1;
 	}
 	/* Initialise both copies to a consistent zero payload, then mark

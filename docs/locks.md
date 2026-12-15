@@ -322,7 +322,7 @@ cost of doubled storage.  Writers update the off-line buffer,
 then publish (atomic index swap) and wait for readers on the
 old buffer to finish; the reader-side cost is one atomic load.
 
-    int          xtc_lrlock_create_ex     (const xtc_lrlock_opts_t *opts,
+    int          xtc_lrlock_create        (const xtc_lrlock_opts_t *opts,
                                            xtc_lrlock_t **out);
     void         xtc_lrlock_destroy       (xtc_lrlock_t *lr);
     const void  *xtc_lrlock_read_begin    (xtc_lrlock_t *lr);

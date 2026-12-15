@@ -156,8 +156,11 @@ lock_init(lock_t *l, int prim)
 		return 0;
 
 	case PRIM_LRLOCK:
-		if (xtc_lrlock_create(sizeof(long), NULL, lr_sync,
-		    "w5", &l->lr) != XTC_OK) {
+		if (xtc_lrlock_create(&(xtc_lrlock_opts_t){
+		    .size = sizeof(xtc_lrlock_opts_t),
+		    .data_size = sizeof(long),
+		    .sync_fn = lr_sync,
+		    .name = "w5" }, &l->lr) != XTC_OK) {
 			fprintf(stderr, "w5/xtc: xtc_lrlock_create failed\n");
 			return -1;
 		}
