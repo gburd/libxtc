@@ -150,9 +150,9 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_inject_attach ,
 .Fn xtc_inject_attach_wait ,
-.Fn xtc_inject_has_attachment ,
-.Fn xtc_inject_detach ,
 .Fn xtc_inject_attached_count ,
+.Fn xtc_inject_detach ,
+.Fn xtc_inject_has_attachment ,
 .Fn xtc_inject_wakeup
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
