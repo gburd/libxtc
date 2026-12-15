@@ -4520,7 +4520,7 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  * condition is the mailbox -- which the pop just found empty under the
  * very lock that clears the flag.  So a wake visible there was stored
  * before that check and has already been answered.  Returning for it
- * would have to invent either a message (there is none) or XTC_E_AGAIN
+ * would have to invent either a message (there is none) or XTC_E_TIMEDOUT
  * (which means the caller's deadline passed); both would lie.  Clearing
  * it is what keeps one stored wake from ending every later park.
  * xtc_proc_wait_fd differs, and must: it cannot re-check a caller's
@@ -4557,7 +4557,7 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o, void **out,
 	/* Defensive zero: the contract is that callers may pass
 	 * uninitialised storage and check for non-NULL after a
 	 * successful return.  Without this, a recv that returns
-	 * XTC_E_AGAIN (timeout) would leave *out as garbage stack
+	 * XTC_E_TIMEDOUT (timeout) would leave *out as garbage stack
 	 * memory, and a caller doing `if (m) free(m)` would crash. */
 	*out = NULL;
 	*out_size = 0;
@@ -5313,7 +5313,7 @@ xtc_proc_wait_fd(int fd, uint32_t interest, int64_t timeout_ns,
 		 * A CLOSED fd is a caller bug; report it as one.  Backends
 		 * disagree on it: epoll refuses the add (EBADF, which surfaced
 		 * as XTC_E_INTERNAL), io_uring accepts the POLL_ADD and then
-		 * completes it with an error CQE (XTC_E_AGAIN + TIMEOUT when
+		 * completes it with an error CQE (XTC_E_TIMEDOUT + TIMEOUT when
 		 * the deadline won the race, else XTC_OK + XTC_IO_ERR), and
 		 * select would fail its whole poll set.  None of those says
 		 * "bad fd".  The fcntl probe used to run before EVERY
