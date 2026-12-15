@@ -41,9 +41,12 @@ test_wakeup_basic(const MunitParameter p[], void *d)
 
 	munit_assert_int(xtc_io_create(&io), ==, XTC_OK);
 	c.io = io; c.delay_ms = 20;
-	munit_assert_int(__os_thread_create(&thr, w1_waker, &c), ==, XTC_OK);
-
+	/* Read the clock before the waker starts: it sleeps 20 ms from its
+	 * own start, and this thread may be descheduled between the create
+	 * and the next line for most of that, which a clock read after the
+	 * create would not count. */
 	munit_assert_int(__os_clock_mono(&before), ==, XTC_OK);
+	munit_assert_int(__os_thread_create(&thr, w1_waker, &c), ==, XTC_OK);
 	munit_assert_int(xtc_io_poll(io, evs, 8, -1, &n_out), ==, XTC_OK);
 	munit_assert_int(__os_clock_mono(&after), ==, XTC_OK);
 
