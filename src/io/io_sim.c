@@ -479,7 +479,7 @@ xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 				 * meanwhile.  Opt-in by inject point so no
 				 * other test's BUGGIFY stream moves.
 				 */
-				if (xtc_inject_check(
+				if (xtc_inject_has_attachment(
 				        "sim.aio.wake_after_done") &&
 				    XTC_SIM_BUGGIFY("io.aio.wake_after_done") &&
 				    xtc_sim_buggify_fault(500)) {

@@ -60,6 +60,10 @@ s/(^|[^A-Za-z0-9_])xtc_gate_close([^A-Za-z0-9_]|$)/\1xtc_gate_shutdown\2/g
 s/(^|[^A-Za-z0-9_])xtc_gate_close([^A-Za-z0-9_]|$)/\1xtc_gate_shutdown\2/g
 s/(^|[^A-Za-z0-9_])xtc_hll_fini([^A-Za-z0-9_]|$)/\1xtc_hll_destroy\2/g
 s/(^|[^A-Za-z0-9_])xtc_hll_fini([^A-Za-z0-9_]|$)/\1xtc_hll_destroy\2/g
+s/(^|[^A-Za-z0-9_])xtc_inject_check([^A-Za-z0-9_]|$)/\1xtc_inject_has_attachment\2/g
+s/(^|[^A-Za-z0-9_])xtc_inject_check([^A-Za-z0-9_]|$)/\1xtc_inject_has_attachment\2/g
+s/(^|[^A-Za-z0-9_])xtc_inject_n_attached([^A-Za-z0-9_]|$)/\1xtc_inject_attached_count\2/g
+s/(^|[^A-Za-z0-9_])xtc_inject_n_attached([^A-Za-z0-9_]|$)/\1xtc_inject_attached_count\2/g
 s/(^|[^A-Za-z0-9_])xtc_io_init([^A-Za-z0-9_]|$)/\1xtc_io_create\2/g
 s/(^|[^A-Za-z0-9_])xtc_io_init([^A-Za-z0-9_]|$)/\1xtc_io_create\2/g
 s/(^|[^A-Za-z0-9_])xtc_io_set_iowq_max_workers([^A-Za-z0-9_]|$)/\1xtc_runtime_set_iowq_workers\2/g

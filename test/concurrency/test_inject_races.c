@@ -93,7 +93,7 @@ publish_reader_thread(void *arg)
 	const struct dict *r;
 	(void)arg;
 	/* Wait until the writer is parked at post_swap, then read. */
-	while (xtc_inject_n_attached() == 0) sched_yield();
+	while (xtc_inject_attached_count() == 0) sched_yield();
 	r = xtc_lrlock_read_begin(g_lr);
 	/* The value must be either the pre-publish (100) or the
 	 * post-publish (200) value -- never torn/garbage.  Because the

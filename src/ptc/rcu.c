@@ -795,7 +795,7 @@ __rcu_rec_alloc(xtc_slab_t *slab, size_t sz, const char *oom_point, int *heap)
 {
 	void *r = NULL;
 
-	if (xtc_inject_check(oom_point))
+	if (xtc_inject_has_attachment(oom_point))
 		return NULL;
 	if (slab != NULL)
 		r = xtc_slab_alloc(slab);

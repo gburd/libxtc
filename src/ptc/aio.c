@@ -1273,9 +1273,11 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 			 * ring cannot recover from, which no native backend
 			 * produces on demand.  It is the only way to reach the
 			 * remainder-to-the-pool path from a test. */
-			rc = xtc_inject_check("aio.preadn.submit_hard_fail") &&
-			    next > 0 ? XTC_E_INVAL
-			    : xtc_io_aio_submit(loop->io, &as[next]);
+			if (next > 0 && xtc_inject_has_attachment(
+			    "aio.preadn.submit_hard_fail"))
+				rc = XTC_E_INVAL;
+			else
+				rc = xtc_io_aio_submit(loop->io, &as[next]);
 			if (rc == XTC_OK) {
 				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[next],
 				    XTC_AIO_PREAD, as[next].fd, as[next].len);

@@ -187,19 +187,19 @@ xtc_inject_wakeup(const char *name)
 }
 
 int
-xtc_inject_n_attached(void)
+xtc_inject_attached_count(void)
 {
 	return xtc_atomic_load_i32(&__pts_attached_count, xtc_mo_relaxed);
 }
 
 /*
- * PUBLIC: int xtc_inject_check __P((const char *));
+ * PUBLIC: int xtc_inject_has_attachment __P((const char *));
  *
  * Lock-free check: returns 1 if `name` has any attachments
  * (callbacks or wait), 0 otherwise.  Used by fault-injection sites
  * in production code that want to substitute an error path:
  *
- *   if (xtc_inject_check("io.calloc_fail")) {
+ *   if (xtc_inject_has_attachment("io.calloc_fail")) {
  *       xtc_inject_trigger("io.calloc_fail");
  *       return XTC_E_NOMEM;
  *   }
@@ -208,7 +208,7 @@ xtc_inject_n_attached(void)
  * 0 in production builds with no attached injection points.
  */
 int
-xtc_inject_check(const char *name)
+xtc_inject_has_attachment(const char *name)
 {
 	struct point *p;
 	int hit = 0;

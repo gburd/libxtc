@@ -61,7 +61,7 @@ xtc_io_create(xtc_io_t **out)
 
 	if (out == NULL)
 		return XTC_E_INVAL;
-	if (xtc_inject_check("io.init.calloc_fail")) {
+	if (xtc_inject_has_attachment("io.init.calloc_fail")) {
 		xtc_inject_trigger("io.init.calloc_fail");
 		return XTC_E_NOMEM;
 	}
@@ -84,7 +84,7 @@ xtc_io_create(xtc_io_t **out)
 		int p[2];
 		int pipe_rc;
 		/* The wakeup self-pipe.  Reads on rfd, writes on wfd. */
-		if (xtc_inject_check("io.init.pipe_fail")) {
+		if (xtc_inject_has_attachment("io.init.pipe_fail")) {
 			xtc_inject_trigger("io.init.pipe_fail");
 			pipe_rc = -1;
 		} else {
@@ -94,7 +94,7 @@ xtc_io_create(xtc_io_t **out)
 			__os_free(io);
 			return XTC_E_INTERNAL;
 		}
-		if (xtc_inject_check("io.init.fcntl_fail")) {
+		if (xtc_inject_has_attachment("io.init.fcntl_fail")) {
 			xtc_inject_trigger("io.init.fcntl_fail");
 			(void)close(p[0]); (void)close(p[1]);
 			__os_free(io);
@@ -111,7 +111,7 @@ xtc_io_create(xtc_io_t **out)
 	}
 #endif
 
-	if (xtc_inject_check("io.init.backend_fail")) {
+	if (xtc_inject_has_attachment("io.init.backend_fail")) {
 		xtc_inject_trigger("io.init.backend_fail");
 		rc = XTC_E_INTERNAL;
 	} else {

@@ -8,9 +8,9 @@
 .Nm xtc_inject_attach_wait ,
 .Nm xtc_inject_detach ,
 .Nm xtc_inject_trigger ,
-.Nm xtc_inject_check ,
+.Nm xtc_inject_has_attachment ,
 .Nm xtc_inject_wakeup ,
-.Nm xtc_inject_n_attached ,
+.Nm xtc_inject_attached_count ,
 .Nm XTC_INJECTION_POINT
 .Nd fault-injection points
 .Sh SYNOPSIS
@@ -25,11 +25,11 @@
 .Ft void
 .Fn xtc_inject_trigger "const char *name"
 .Ft int
-.Fn xtc_inject_check "const char *name"
+.Fn xtc_inject_has_attachment "const char *name"
 .Ft int
 .Fn xtc_inject_wakeup "const char *name"
 .Ft int
-.Fn xtc_inject_n_attached "void"
+.Fn xtc_inject_attached_count "void"
 .Sh DESCRIPTION
 .Nm xtc_inject
 is a fault-injection framework modeled on PostgreSQL's
@@ -45,9 +45,10 @@ callback runs (or the trigger blocks until
 .Fn xtc_inject_wakeup
 is called from the test).
 .Pp
-.Fn xtc_inject_n_attached
-returns the number of injection-point names that currently have
-attachments -- a diagnostic for tests to confirm setup or teardown.
+.Fn xtc_inject_attached_count
+returns the number of live attachments over every name (each callback
+one, a wait attachment one): a diagnostic for tests to confirm setup or
+teardown.
 .Pp
 .Sy Three operations :
 .Bl -tag -width "TRIGGER" -offset indent
@@ -61,12 +62,12 @@ Fire the point.  No-op if nothing attached
 .Pq production fast path .
 .El
 .Pp
-.Fn xtc_inject_check
+.Fn xtc_inject_has_attachment
 is a lock-free probe: returns 1 if the name has any attachments,
 0 otherwise.  Production code uses this to substitute an error
 path:
 .Bd -literal -offset indent
-if (xtc_inject_check("io.calloc_fail")) {
+if (xtc_inject_has_attachment("io.calloc_fail")) {
     xtc_inject_trigger("io.calloc_fail");
     return XTC_E_NOMEM;
 }
@@ -88,7 +89,7 @@ one atomic load each when nothing is attached.
 /* In production code: */
 int xtc_io_create(xtc_io_t **out) {
     XTC_INJECTION_POINT("io.init.calloc_fail");
-    if (xtc_inject_check("io.init.calloc_fail"))
+    if (xtc_inject_has_attachment("io.init.calloc_fail"))
         return XTC_E_NOMEM;
     /* ... real code ... */
 }
@@ -112,9 +113,9 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_inject_attach ,
 .Fn xtc_inject_attach_wait ,
-.Fn xtc_inject_check ,
+.Fn xtc_inject_has_attachment ,
 .Fn xtc_inject_detach ,
-.Fn xtc_inject_n_attached ,
+.Fn xtc_inject_attached_count ,
 .Fn xtc_inject_wakeup
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.

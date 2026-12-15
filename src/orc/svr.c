@@ -951,7 +951,7 @@ xtc_svr_reply(xtc_svr_call_t *call, const void *reply, size_t size)
 	/* Fault-injection: force the reply-copy allocation to fail on the
 	 * non-empty-payload path, whichever branch (slot or in-proc
 	 * reply_pid) this call uses.  Covers the XTC_E_NOMEM edge in both. */
-	if (size > 0 && xtc_inject_check("svr.reply.oom")) {
+	if (size > 0 && xtc_inject_has_attachment("svr.reply.oom")) {
 		xtc_inject_trigger("svr.reply.oom");
 		return XTC_E_NOMEM;
 	}

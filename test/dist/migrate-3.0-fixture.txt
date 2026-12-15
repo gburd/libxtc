@@ -20,3 +20,8 @@ xtc_par.h:
 	if (w->state == XTC_PAR_IDLE || w->state == XTC_PAR_PARKED ||
 	    w->state == XTC_PAR_RUNNING) {}
 	/* keep: xtc_par_stats_t st = XTC_PAR_STATS_INIT; xtc_inspect_pars */
+
+xtc_inject.h:
+	if (xtc_inject_check("io.init.calloc_fail")) return XTC_E_NOMEM;
+	assert(xtc_inject_n_attached() == 0);
+	/* keep: xtc_inject_attach xtc_inject_attach_wait xtc_inject_detach */
