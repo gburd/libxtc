@@ -197,7 +197,7 @@ XTC_API void xtc_par_destroy(xtc_par_t *p);
  * "late" and is not waited for.  The ns counters read the monotonic
  * clock off the simulator only (they are 0 under it).
  */
-typedef struct xtc_par_stats {
+typedef struct xtc_par_stat {
 	size_t   size;          /* sizeof(xtc_par_stats_t): XTC_PAR_STATS_INIT */
 	uint64_t dispatches;    /* xtc_par_run calls that started work */
 	uint64_t inline_runs;   /* of those, run on the caller alone (one chunk) */
@@ -250,9 +250,9 @@ typedef struct xtc_par_stats {
  * One worker, as xtc_inspect_pars reports it.
  */
 typedef enum xtc_par_state {
-	XTC_PAR_IDLE    = 0,   /* polling for the next dispatch */
-	XTC_PAR_PARKED  = 1,   /* asleep until the next dispatch */
-	XTC_PAR_RUNNING = 2    /* inside a dispatch */
+	XTC_PAR_STATE_IDLE    = 0,   /* polling for the next dispatch */
+	XTC_PAR_STATE_PARKED  = 1,   /* asleep until the next dispatch */
+	XTC_PAR_STATE_RUNNING = 2    /* inside a dispatch */
 } xtc_par_state_t;
 
 #define XTC_PAR_NAME_MAX 16
@@ -275,7 +275,7 @@ typedef struct xtc_par_info {
 typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
 
 /*
- * PUBLIC: int  xtc_par_stats __P((xtc_par_t *, xtc_par_stats_t *));
+ * PUBLIC: int  xtc_par_stat __P((xtc_par_t *, xtc_par_stats_t *));
  * PUBLIC: int  xtc_inspect_pars __P((xtc_inspect_par_fn, void *));
  */
 
@@ -283,7 +283,7 @@ typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
  *
  * @context ANY
  */
-XTC_API int  xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out);
+XTC_API int  xtc_par_stat(xtc_par_t *p, xtc_par_stats_t *out);
 
 /*
  * Call cb once per worker of every live pool, pool by pool in creation

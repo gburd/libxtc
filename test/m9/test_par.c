@@ -158,7 +158,7 @@ test_many(const MunitParameter p[], void *d)
 		for (i = 0; i < 64; i++)
 			munit_assert_int(c->hits[i], ==, 1);
 	}
-	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
+	munit_assert_int(xtc_par_stat(pool, &st), ==, XTC_OK);
 	munit_assert_llong((long long)st.dispatches, ==, 20000);
 	munit_assert_llong((long long)st.chunks, ==, 20000LL * 64);
 	munit_assert_int(c->overlap, ==, 0);
@@ -223,7 +223,7 @@ test_steal_busy_core(const MunitParameter p[], void *d)
 	}
 	xtc_atomic_store_i32(&g_hog_stop, 1, xtc_mo_relaxed);
 	(void)pthread_join(th, NULL);
-	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
+	munit_assert_int(xtc_par_stat(pool, &st), ==, XTC_OK);
 	munit_assert_llong((long long)st.steals, >, 0);
 	xtc_par_destroy(pool);
 	free(c);
@@ -298,7 +298,7 @@ win_counts_of(const int *cpus, int hog_cpu, int64_t contended_ns,
 		xtc_atomic_store_i32(&g_hog_stop, 1, xtc_mo_relaxed);
 		(void)pthread_join(th, NULL);
 	}
-	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
+	munit_assert_int(xtc_par_stat(pool, &st), ==, XTC_OK);
 	xtc_par_destroy(pool);
 	out.preempts = st.preempts;
 	out.windows = st.windows;
@@ -433,7 +433,7 @@ test_api(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_inspect_pars(NULL, NULL), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_inspect_pars(count_cb, &seen), >=, 3);
 	munit_assert_int(seen, ==, 3);
-	munit_assert_int(xtc_par_stats(pool, &st), ==, XTC_OK);
+	munit_assert_int(xtc_par_stat(pool, &st), ==, XTC_OK);
 	munit_assert_llong((long long)st.dispatches, ==, 1);
 	munit_assert_llong((long long)st.loop_dispatches, ==, 0);
 	xtc_par_destroy(pool);
@@ -493,7 +493,7 @@ test_fiber_exit(const MunitParameter p[], void *d)
 	for (i = 0; i < 3000; i++)
 		munit_assert_int(c->hits[i], ==, 1);
 	/* Two dispatches, the first from a proc on the loop thread. */
-	munit_assert_int(xtc_par_stats(g_ep, &st), ==, XTC_OK);
+	munit_assert_int(xtc_par_stat(g_ep, &st), ==, XTC_OK);
 	munit_assert_llong((long long)st.dispatches, ==, 2);
 	munit_assert_llong((long long)st.loop_dispatches, ==, 1);
 	xtc_par_destroy(g_ep);

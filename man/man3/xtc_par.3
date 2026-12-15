@@ -7,7 +7,7 @@
 .Nm xtc_par_create ,
 .Nm xtc_par_run ,
 .Nm xtc_par_destroy ,
-.Nm xtc_par_stats ,
+.Nm xtc_par_stat ,
 .Nm xtc_inspect_pars
 .Nd data-parallel fork-join pool for compute
 .Sh SYNOPSIS
@@ -19,7 +19,7 @@
 .Ft void
 .Fn xtc_par_destroy "xtc_par_t *p"
 .Ft int
-.Fn xtc_par_stats "xtc_par_t *p" "xtc_par_stats_t *out"
+.Fn xtc_par_stat "xtc_par_t *p" "xtc_par_stats_t *out"
 .Ft int
 .Fn xtc_inspect_pars "xtc_inspect_par_fn cb" "void *user"
 .Sh DESCRIPTION
@@ -148,7 +148,7 @@ job.
 A dispatch from a loop thread is allowed, and counted in
 .Va loop_dispatches
 of
-.Fn xtc_par_stats ,
+.Fn xtc_par_stat ,
 so the cost can be seen: no other fiber of the loop runs until the
 dispatch ends, a supervisor or a killer on that loop included.
 .Pp
@@ -245,7 +245,7 @@ registry's lock is leaked instead).
 A loop destroyed in the child leaves a dispatch inherited from the
 parent as it is, without waiting for threads the child does not have.
 .Pp
-.Fn xtc_par_stats
+.Fn xtc_par_stat
 fills a size-first
 .Vt xtc_par_stats_t :
 dispatches, those run on the caller alone (one chunk or one worker),
@@ -348,7 +348,7 @@ renewal decides.
 .Sh MEASURING THE WINDOW
 .Va windows
 of
-.Fn xtc_par_stats
+.Fn xtc_par_stat
 counts the times a pool thread's trigger ARMED, i.e. saw two gaps close
 enough together to mean a competitor rather than a stray, whether or not
 the window is on.
@@ -556,7 +556,7 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_inspect_pars ,
 .Fn xtc_par_create ,
-.Fn xtc_par_stats
+.Fn xtc_par_stat
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
 .br

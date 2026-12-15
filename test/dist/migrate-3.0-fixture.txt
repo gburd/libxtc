@@ -14,3 +14,9 @@ xtc_thread.h:
 	(void)xtc_thread_set_sched(XTC_SCHED_BATCH);
 	po.sched = XTC_SCHED_IDLE; if (got == XTC_SCHED_NORMAL) {}
 	/* keep: XTC_SCHED_DEFAULT XTC_SCHED_YIELD xtc_topology_cpu_t */
+
+xtc_par.h:
+	(void)xtc_par_stats(p, &st);
+	if (w->state == XTC_PAR_IDLE || w->state == XTC_PAR_PARKED ||
+	    w->state == XTC_PAR_RUNNING) {}
+	/* keep: xtc_par_stats_t st = XTC_PAR_STATS_INIT; xtc_inspect_pars */

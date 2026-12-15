@@ -825,7 +825,7 @@ par_worker_step(struct xtc_par *p, int w)
 				break;
 		}
 		par_inc(&me->joins);
-		xtc_atomic_store_i32(&me->state, XTC_PAR_RUNNING,
+		xtc_atomic_store_i32(&me->state, XTC_PAR_STATE_RUNNING,
 		    xtc_mo_relaxed);
 		me->t0 = p->virt ? 0 : par_now();
 		me->left = 0;
@@ -874,7 +874,7 @@ par_worker_step(struct xtc_par *p, int w)
 		return 0;
 	}
 	/* Left the dispatch. */
-	xtc_atomic_store_i32(&me->state, XTC_PAR_IDLE, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&me->state, XTC_PAR_STATE_IDLE, xtc_mo_relaxed);
 	if (!p->virt)
 		xtc_atomic_store_i64(&me->busy_ns,
 		    me->busy_ns + par_now() - me->t0, xtc_mo_relaxed);
@@ -928,13 +928,13 @@ par_wait_dispatch(struct xtc_par *p, struct par_worker *me)
 {
 	if (par_spin(p, me, par_moved, me->seen))
 		return 1;
-	xtc_atomic_store_i32(&me->state, XTC_PAR_PARKED, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&me->state, XTC_PAR_STATE_PARKED, xtc_mo_relaxed);
 	while (!par_moved(p, me->seen)) {
 		if (par_park_enter(p, me))
 			(void)__os_futex_wait(&p->seq, me->seen, -1);
 		par_park_leave(p);
 	}
-	xtc_atomic_store_i32(&me->state, XTC_PAR_IDLE, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&me->state, XTC_PAR_STATE_IDLE, xtc_mo_relaxed);
 	return 0;
 }
 
@@ -1716,7 +1716,7 @@ xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 /* ---- stats and inspection ---- */
 
 int
-xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out)
+xtc_par_stat(xtc_par_t *p, xtc_par_stats_t *out)
 {
 	xtc_par_stats_t s;
 	struct par_worker *w;
@@ -1764,8 +1764,8 @@ par_info(struct xtc_par *p, int i, xtc_par_info_t *out)
 	out->cpu = w->cpu;
 	if (i == 0)
 		out->state = xtc_atomic_load_i32(&p->running, xtc_mo_relaxed) ?
-		    XTC_PAR_RUNNING :
-		    XTC_PAR_IDLE;
+		    XTC_PAR_STATE_RUNNING :
+		    XTC_PAR_STATE_IDLE;
 	else
 		out->state = xtc_atomic_load_i32(&w->state, xtc_mo_relaxed);
 	out->chunks = xtc_atomic_load_u64(&w->chunks, xtc_mo_relaxed);

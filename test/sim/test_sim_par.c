@@ -188,7 +188,7 @@ driver(void *arg)
 				g_r.lost++;
 		}
 		if (round % 10 == 9) {
-			(void)xtc_par_stats(p, &st);
+			(void)xtc_par_stat(p, &st);
 			g_r.late += st.late;
 			g_r.steals += st.steals;
 			xtc_par_destroy(p);
@@ -491,7 +491,7 @@ window_seed(uint64_t seed)
 	    "long after it is %lld, want %lld", (long long)b,
 	    (long long)spin);
 	/* Four gaps seen, of which one ARMED. */
-	WIN_CHECK(xtc_par_stats(p, &st) == XTC_OK && st.preempts == 4 &&
+	WIN_CHECK(xtc_par_stat(p, &st) == XTC_OK && st.preempts == 4 &&
 	        st.windows == 1,
 	    "preempts=%llu windows=%llu, want 4 and 1",
 	    (unsigned long long)st.preempts, (unsigned long long)st.windows);
@@ -526,7 +526,7 @@ window_seed(uint64_t seed)
 	b = __xtc_par_sim_window(p, w, t1 + gap, rd, 1);
 	WIN_CHECK(b == spin, "contended_ns -1 still shortened the poll to "
 	    "%lld, want %lld", (long long)b, (long long)spin);
-	WIN_CHECK(xtc_par_stats(p, &st) == XTC_OK && st.preempts == 2 &&
+	WIN_CHECK(xtc_par_stat(p, &st) == XTC_OK && st.preempts == 2 &&
 	        st.windows == 1,
 	    "window off: preempts=%llu windows=%llu, want 2 and 1",
 	    (unsigned long long)st.preempts, (unsigned long long)st.windows);
