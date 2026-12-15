@@ -95,8 +95,24 @@ fi
 # 2.3 caller of xtc_exec_create sent .size 16 with bytes 12-15 holding
 # stack garbage, and a 2.4 qos field there read it (compat-check caught
 # it; this check catches the class before a consumer does).
+#
+# The table belongs to one major: its first line, "# major N", names the
+# ABI major of the release it came from.  A major release breaks the ABI
+# on purpose (a caller built against N-1 cannot load libxtc.so.N), so the
+# rule binds only a tree of the same major; across a major it is skipped
+# until the new major's first release replaces the table.
 RELEASED="$SRC/test/abi/layout-released.txt"
-if [ -f "$RELEASED" ]; then
+rmajor=$(sed -n '1s/^# major \([0-9][0-9]*\)$/\1/p' "$RELEASED" 2>/dev/null)
+tmajor=$(sed -e 's/^\([0-9]*\).*/\1/' "$SRC/dist/version.in")
+if [ -f "$RELEASED" ] && [ -z "$rmajor" ]; then
+	echo "  [abi-layout] FAIL: test/abi/layout-released.txt has no" \
+	    "'# major N' first line" >&2
+	exit 1
+fi
+if [ -f "$RELEASED" ] && [ "$rmajor" != "$tmajor" ]; then
+	echo "  [abi-layout] SKIP: the append rule (layout-released.txt is" \
+	    "major $rmajor's, this tree is $tmajor.x: no $tmajor.x release yet)"
+elif [ -f "$RELEASED" ]; then
 	bad=$(awk '
 	    NR == FNR {
 		if ($2 ~ /^size=/ && $3 ~ /^align=/) {
