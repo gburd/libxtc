@@ -32,10 +32,12 @@
 
 #define _GNU_SOURCE
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "munit.h"
@@ -287,29 +289,37 @@ test_bounds(const MunitParameter p[], void *d)
 }
 
 /*
- * A caller built against 2.5 to 2.8, where xtc_aio_req_t was 40 bytes
- * (no op or flags), passes its array at that stride.  The call must read
- * each request at the caller's size and write only its res: the word
- * past the last element (where a 48-byte write would land) stays as it
- * was.  An array whose sizes differ is refused, and a request sized for
- * 2.5 is too small for xtc_aio_submitn, which reads flags.
+ * A caller whose requests are a prefix of this library's, shorter than
+ * ours, passes its array at its own stride.  The shortest prefix
+ * xtc_aio_preadn takes ends at res (it reads neither op nor flags): the
+ * 3.0 layout up to res, 48 bytes.  The call must read each request at
+ * the caller's size and write only its res: the word past the last
+ * element (where a full-size write would land) stays as it was.  An
+ * array whose sizes differ is refused, and a request without flags is
+ * too small for xtc_aio_submitn, which reads them.
  */
-struct req25 {
+struct req_short {
 	size_t    size;
 	int       fd;
-	uint32_t  len;
+	size_t    len;
 	void     *buf;
 	int64_t   off;
 	int64_t   res;
 };
+_Static_assert(sizeof(struct req_short) ==
+    offsetof(xtc_aio_req_t, res) + sizeof(int64_t) &&
+    offsetof(struct req_short, len) == offsetof(xtc_aio_req_t, len) &&
+    offsetof(struct req_short, res) == offsetof(xtc_aio_req_t, res) &&
+    sizeof(struct req_short) < sizeof(xtc_aio_req_t),
+    "req_short is xtc_aio_req_t up to res");
 
-struct old_ctx { int rc; int ok; int rc_mixed; int rc_submitn; };
+struct short_ctx { int rc; int ok; int rc_mixed; int rc_submitn; };
 
 static void
-old_proc(void *arg)
+short_proc(void *arg)
 {
-	struct old_ctx *c = arg;
-	struct { struct req25 r[12]; uint64_t guard[2]; } a;
+	struct short_ctx *c = arg;
+	struct { struct req_short r[12]; uint64_t guard[2]; } a;
 	unsigned char buf[12][BLK];
 	int i;
 
@@ -325,8 +335,7 @@ old_proc(void *arg)
 	a.guard[0] = a.guard[1] = 0x6a6a6a6a6a6a6a6aULL;
 	/* 12 requests: past the call's on-stack batch. */
 	c->rc = xtc_aio_preadn((xtc_aio_req_t *)(void *)a.r, 12);
-	c->ok = sizeof a.r[0] == 40 &&
-	    a.guard[0] == 0x6a6a6a6a6a6a6a6aULL &&
+	c->ok = a.guard[0] == 0x6a6a6a6a6a6a6a6aULL &&
 	    a.guard[1] == 0x6a6a6a6a6a6a6a6aULL;
 	for (i = 0; i < 12; i++)
 		c->ok &= a.r[i].res == BLK &&
@@ -337,15 +346,15 @@ old_proc(void *arg)
 }
 
 static MunitResult
-test_old_stride(const MunitParameter p[], void *d)
+test_short_stride(const MunitParameter p[], void *d)
 {
-	struct old_ctx c;
+	struct short_ctx c;
 	(void)p;
 	(void)d;
 
 	make_file();
 	memset(&c, 0, sizeof c);
-	run_on_loop(old_proc, &c);
+	run_on_loop(short_proc, &c);
 	munit_assert_int(c.rc, ==, XTC_OK);
 	munit_assert_int(c.ok, ==, 1);
 	munit_assert_int(c.rc_mixed, ==, XTC_E_INVAL);
@@ -354,10 +363,13 @@ test_old_stride(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-struct eof_ctx { int rc; int64_t res_in; int64_t res_past; };
+struct eof_ctx { int rc; int64_t res_in; int64_t res_past;
+	int rc_big; int64_t res_big; };
 
 /* A read that straddles end of file is short, and one wholly past it is
- * 0 -- each in its own res, neither failing the call. */
+ * 0 -- each in its own res, neither failing the call.  A len past
+ * XTC_AIO_MAX_LEN is a short transfer too, not a length truncated to 32
+ * bits (1 << 32 would read nothing). */
 static void
 eof_proc(void *arg)
 {
@@ -365,6 +377,10 @@ eof_proc(void *arg)
 	xtc_aio_req_t r[2];
 	unsigned char buf[2][BLK];
 	int i;
+#if SIZE_MAX > UINT32_MAX
+	size_t big = (size_t)1 << 32;   /* (uint32_t)big would be 0 */
+	void *m;
+#endif
 
 	for (i = 0; i < 2; i++) {
 		memset(&r[i], 0, sizeof r[i]);
@@ -378,6 +394,24 @@ eof_proc(void *arg)
 	c->rc = xtc_aio_preadn(r, 2);
 	c->res_in = r[0].res;
 	c->res_past = r[1].res;
+	c->rc_big = XTC_OK;
+	c->res_big = BLK;
+#if SIZE_MAX > UINT32_MAX
+	/* Reserved and never touched past the last block read: a 4 GiB len
+	 * must name memory the caller owns, or valgrind rightly objects. */
+	m = mmap(NULL, big, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (m == MAP_FAILED) {
+		c->rc_big = XTC_E_NOMEM;
+		return;
+	}
+	r[0].buf = m;
+	r[0].len = big;
+	r[0].off = (int64_t)(NBLK - 1) * BLK;       /* the last block */
+	c->rc_big = xtc_aio_preadn(r, 1);
+	c->res_big = r[0].res;
+	(void)munmap(m, big);
+#endif
 }
 
 static MunitResult
@@ -393,6 +427,8 @@ test_short_at_eof(const MunitParameter p[], void *d)
 	munit_assert_int(c.rc, ==, XTC_OK);
 	munit_assert_int64(c.res_in, ==, BLK / 2);
 	munit_assert_int64(c.res_past, ==, 0);
+	munit_assert_int(c.rc_big, ==, XTC_OK);
+	munit_assert_int64(c.res_big, ==, BLK);
 	drop_file();
 	return MUNIT_OK;
 }
@@ -708,7 +744,7 @@ static MunitTest tests[] = {
 	{ "/bad_rejects_all", test_bad_rejects_all, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/bounds", test_bounds, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
-	{ "/old_stride", test_old_stride, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	{ "/short_stride", test_short_stride, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	  NULL },
 	{ "/short_at_eof", test_short_at_eof, NULL, NULL,
 	  MUNIT_TEST_OPTION_NONE, NULL },

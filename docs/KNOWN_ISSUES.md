@@ -126,8 +126,8 @@ The rest of `xtc_aio` already fits the rule (`fsync`, `fdatasync`,
 `XTC_OK` with a result per request), and so does all of `xtc_net` and
 `xtc_tls`: their descriptor calls take `int *out_fd`, their sends
 succeed only whole, and their reads take a `size_t *` count.
-`xtc_aio_req_t.len` stays `uint32_t`: it is a field of a shipped
-layout, left for 3.0.
+`xtc_aio_req_t.len` stays `uint32_t` in 2.x: it is a field of a
+shipped layout.  3.0 makes it a `size_t` (CHANGED (3.0) below).
 
 ## CHANGED (3.0): the deprecated 2.x names are removed
 
@@ -154,6 +154,16 @@ rather than a fiber lock; the thread lock's struct tag is now
 `test_deprecated` checks that migrate-3.0.sed leaves exactly the names
 migrate-3.0.txt lists, and that no installed header declares an old
 name.
+
+With the five `xtc_aio` forms gone, `xtc_aio_req_t.len` is a `size_t`,
+the type the scalar calls take, so a batched request takes the length a
+scalar call does.  The struct is 56 bytes (it was 48): `len` moved to
+offset 16 and every later field by 8, so a 2.x binary must be rebuilt.
+A request longer than `XTC_AIO_MAX_LEN` is a short transfer, as with
+`xtc_aio_read`, not a length truncated to 32 bits, and `xtc_aio_submitn`
+refuses one that is linked (`XTC_E_INVAL`: it could never move all its
+bytes, so its link would never be followed).  `test_aio_preadn`
+(`/short_at_eof`) and `test_aio` (`/submitn`) cover them.
 
 ## CHANGED (3.0, planned): a timed wait returns `XTC_E_TIMEDOUT`, and a wrong context `XTC_E_STATE`
 

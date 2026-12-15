@@ -312,6 +312,13 @@ on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or
 2.7-sized opts alike; no layout changed, and -1 is the way to ask for
 off, as 2.6 documented.
 
+3.0 is a major, so a layout may change in place, and the append rule
+(`test/abi/layout-released.txt`, which names its major on its first
+line) is skipped until the first 3.x release.  `xtc_aio_req_t.len` is a
+`size_t` in 3.0 (it was a `uint32_t` through 2.x), so the struct is 56
+bytes: `len` at offset 16 and every later field 8 further on, with `op`
+and `flags` still at its end.  A 2.x caller rebuilds against 3.0.
+
 ## Symbol versions and the export set (ENFORCED)
 
 `dist/libxtc.map` is an ELF version script whose base node, `XTC_3.0`,

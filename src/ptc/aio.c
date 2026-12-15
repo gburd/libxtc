@@ -1177,7 +1177,7 @@ preadn_offload(xtc_aio_req_t *reqs, int from, int n, struct preadn_job *jobs)
 	if (__xtc_sim_active()) {
 		for (i = from; i < n; i++)
 			jobs[i].rc = aio_offload_raw(XTC_AIO_PREAD, reqs[i].fd,
-			    reqs[i].buf, reqs[i].len, reqs[i].off);
+			    reqs[i].buf, aio_len(reqs[i].len), reqs[i].off);
 		goto publish;
 	}
 	for (i = from; i < n; i++) {
@@ -1185,7 +1185,7 @@ preadn_offload(xtc_aio_req_t *reqs, int from, int n, struct preadn_job *jobs)
 		jobs[i].blk.fd = reqs[i].fd;
 		jobs[i].blk.op = XTC_AIO_PREAD;
 		jobs[i].blk.buf = reqs[i].buf;
-		jobs[i].blk.len = reqs[i].len;
+		jobs[i].blk.len = aio_len(reqs[i].len);
 		jobs[i].blk.off = reqs[i].off;
 	}
 	for (i = from; i < n; i++) {
@@ -1259,7 +1259,7 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 		as[i].fd = reqs[i].fd;
 		as[i].op = XTC_AIO_PREAD;
 		as[i].buf = reqs[i].buf;
-		as[i].len = reqs[i].len;
+		as[i].len = aio_len(reqs[i].len);
 		as[i].off = reqs[i].off;
 		as[i].tag = t;
 		as[i].done = 1;   /* not submitted yet: see the wait below */
@@ -1380,11 +1380,11 @@ preadn_run(xtc_aio_req_t *reqs, int n, unsigned flags)
 			    (la && ((uint64_t)reqs[i].len & (la - 1)))) {
 				fprintf(stderr, "XTC DIAGNOSTIC: unaligned "
 				    "direct I/O in xtc_aio_preadn request %d: "
-				    "fd %d buf=%p off=%lld len=%u "
+				    "fd %d buf=%p off=%lld len=%zu "
 				    "(require mem%%%zu off%%%zu len%%%zu)\n",
 				    i, reqs[i].fd, reqs[i].buf,
 				    (long long)reqs[i].off,
-				    (unsigned)reqs[i].len, ma, oa, la);
+				    reqs[i].len, ma, oa, la);
 				abort();
 			}
 		}
@@ -1395,7 +1395,8 @@ preadn_run(xtc_aio_req_t *reqs, int n, unsigned flags)
 	if (t == NULL || loop == NULL || loop->io == NULL) {
 		for (i = 0; i < n; i++)
 			reqs[i].res = aio_offload(XTC_AIO_PREAD,
-			    reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
+			    reqs[i].fd, reqs[i].buf, aio_len(reqs[i].len),
+			    reqs[i].off);
 		return XTC_OK;
 	}
 
@@ -1457,7 +1458,7 @@ submitn_whole(const xtc_aio_req_t *q, int r)
 	if (r < 0)
 		return 0;
 	return (q->op != XTC_AIO_OP_READ && q->op != XTC_AIO_OP_WRITE) ||
-	    (uint32_t)r >= q->len;
+	    (size_t)r >= q->len;
 }
 
 static int
@@ -1475,8 +1476,13 @@ submitn_check(const xtc_aio_req_t *reqs, int n, unsigned flags)
 		    (q->flags & ~XTC_AIO_LINK) != 0 ||
 		    (i == n - 1 && (q->flags & XTC_AIO_LINK) != 0))
 			return XTC_E_INVAL;
+		/* A linked read or write past XTC_AIO_MAX_LEN could never
+		 * move len bytes, so its link could never be followed; the
+		 * native backends would judge it on the capped length. */
 		if ((q->op == XTC_AIO_OP_READ || q->op == XTC_AIO_OP_WRITE) &&
-		    (q->off < 0 || (q->buf == NULL && q->len != 0)))
+		    (q->off < 0 || (q->buf == NULL && q->len != 0) ||
+		    ((q->flags & XTC_AIO_LINK) != 0 &&
+		    q->len > XTC_AIO_MAX_LEN)))
 			return XTC_E_INVAL;
 	}
 	return XTC_OK;
@@ -1517,7 +1523,8 @@ submitn_chain_fn(void *arg)
 			continue;
 		}
 		memset(&b, 0, sizeof b);
-		b.fd = q->fd; b.op = q->op; b.buf = q->buf; b.len = q->len;
+		b.fd = q->fd; b.op = q->op; b.buf = q->buf;
+		b.len = aio_len(q->len);
 		b.off = q->off;
 		ch->jobs[i].rc = aio_blk_fn(&b);
 		broken = !submitn_whole(q, ch->jobs[i].rc);
@@ -1586,7 +1593,7 @@ submitn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 		as[i].fd = reqs[i].fd;
 		as[i].op = reqs[i].op;
 		as[i].buf = reqs[i].buf;
-		as[i].len = reqs[i].len;
+		as[i].len = aio_len(reqs[i].len);
 		as[i].off = reqs[i].off;
 		as[i].tag = t;
 		as[i].done = 1;   /* not submitted yet */
@@ -1661,10 +1668,10 @@ submitn_run(xtc_aio_req_t *reqs, int n, unsigned flags)
 			    (la && ((uint64_t)reqs[i].len & (la - 1)))) {
 				fprintf(stderr, "XTC DIAGNOSTIC: unaligned "
 				    "direct I/O in xtc_aio_submitn request %d: "
-				    "fd %d buf=%p off=%lld len=%u\n", i,
+				    "fd %d buf=%p off=%lld len=%zu\n", i,
 				    reqs[i].fd, reqs[i].buf,
 				    (long long)reqs[i].off,
-				    (unsigned)reqs[i].len);
+				    reqs[i].len);
 				abort();
 			}
 		}
@@ -1702,10 +1709,10 @@ submitn_run(xtc_aio_req_t *reqs, int n, unsigned flags)
 
 /*
  * The batch calls read the caller's array at its own stride, reqs[0].size,
- * as the datagram batches do (xtc_net_udp_sendn): xtc_aio_req_t grew from
- * 40 bytes (2.5) to 48 (2.9: op and flags), and a caller built against an
- * older or a newer xtc_aio.h passes an array whose elements are that
- * size, which indexing at this library's size would misread.  An array
+ * as the datagram batches do (xtc_net_udp_sendn): a later 3.x may append
+ * a field to xtc_aio_req_t, and a caller built against an older or a
+ * newer xtc_aio.h passes an array whose elements are that size, which
+ * indexing at this library's size would misread.  An array
  * at this library's size runs in place.  Any other is copied into one
  * (a field the caller's request does not have reads as zero: a read, no
  * flags), run, and its results copied back; the library writes only res.

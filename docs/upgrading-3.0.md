@@ -61,6 +61,12 @@ it (test/dist/test_deprecated.sh).
   the typedef.
 - The `XTC_PARK_*` enumerators are gone; `XTC_PROC_PARK_*` have the
   same values.
+- `xtc_aio_req_t.len` is a `size_t` (it was a `uint32_t`), as the
+  scalar calls take it, and the struct's layout changed with it (56
+  bytes, was 48): rebuild.  A request longer than `XTC_AIO_MAX_LEN` is
+  a short transfer, as with `xtc_aio_read`; `xtc_aio_submitn` refuses
+  one with `XTC_AIO_LINK` (`XTC_E_INVAL`), since it could never move
+  all its bytes.
 - `XTC_DEPRECATED` and `XTC_NO_DEPRECATION_WARNINGS` stay, for names a
   later 3.x release deprecates.
 

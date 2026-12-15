@@ -169,33 +169,35 @@ XTC_API int xtc_aio_sync_range(int fd, int64_t off, int64_t len,
     unsigned flags);
 
 /*
- * BATCHED REQUESTS (2.5; op and flags 2.9).  One request: a read of len
- * bytes into buf at file offset off, with the result left in res; from
- * 2.9 xtc_aio_submitn also takes a write of len bytes from buf, an fsync
- * or an fdatasync (op), and the XTC_AIO_LINK flag.  Size-first, as every
- * public struct here is: set .size, or start from XTC_AIO_REQ_INIT,
- * which makes a read with no flags.
+ * BATCHED REQUESTS (2.5; op and flags 2.9; len a size_t 3.0).  One
+ * request: a read of len bytes into buf at file offset off, with the
+ * result left in res; from 2.9 xtc_aio_submitn also takes a write of len
+ * bytes from buf, an fsync or an fdatasync (op), and the XTC_AIO_LINK
+ * flag.  Size-first, as every public struct here is: set .size, or start
+ * from XTC_AIO_REQ_INIT, which makes a read with no flags.
  *
  * res carries each request's own outcome in the same form the scalar
  * calls return: the byte count (>= 0, possibly short; 0 for a sync) or
  * XTC_E_SYS(errno).  The library writes only res; the other fields are
  * the caller's.
  *
- * res is 64 bits so a field appended in a later minor starts at an
- * 8-aligned offset rather than in this struct's tail padding, where a
- * caller built against 2.5 would never have set it.  op and flags are
- * that field.  The batch calls step through reqs by reqs[0].size, the
- * caller's own sizeof, and every request in the array must have that
- * size, so an array built against an older or newer xtc_aio.h is read
- * as the caller laid it out (a field it lacks reads as zero).
- * xtc_aio_preadn reads neither op nor flags (every request it takes is
- * a read), so a 40-byte request sized for 2.5 to 2.8 still works there;
- * xtc_aio_submitn refuses one, since it reads both.
+ * len is a size_t, as the scalar calls take it.  One request moves at
+ * most XTC_AIO_MAX_LEN bytes, and a larger len is a short transfer, as
+ * with xtc_aio_read (xtc_aio_submitn refuses one that is linked).  A
+ * field appended in a later minor goes past the struct's size, never
+ * into its padding, where a caller built against the older layout
+ * would never have set it.  The batch calls step through reqs by
+ * reqs[0].size, the caller's own sizeof, and every request in the
+ * array must have that size, so an array built against an older or
+ * newer xtc_aio.h is read as the caller laid it out (a field it lacks
+ * reads as zero).  xtc_aio_preadn reads neither op nor flags (every
+ * request it takes is a read), so a request that ends at res works
+ * there; xtc_aio_submitn refuses one, since it reads both.
  */
 typedef struct xtc_aio_req {
 	size_t    size;     /* sizeof(xtc_aio_req_t): XTC_AIO_REQ_INIT */
 	int       fd;
-	uint32_t  len;      /* bytes to read into (or write from) buf */
+	size_t    len;      /* bytes to read into (or write from) buf */
 	void     *buf;
 	int64_t   off;      /* file offset */
 	int64_t   res;      /* OUT: bytes moved, or XTC_E_SYS(errno) */
@@ -310,7 +312,9 @@ XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
  * [1, XTC_AIO_PREADN_MAX], flags is not 0, or some request has a .size
  * that does not cover flags or differs from reqs[0].size, a negative fd, an op that is not an
  * XTC_AIO_OP_*, an unknown flag bit, XTC_AIO_LINK on the last request,
- * or (a read or write) a NULL buf with a non-zero len or a negative off;
+ * or (a read or write) a NULL buf with a non-zero len, a negative off,
+ * or XTC_AIO_LINK with a len past XTC_AIO_MAX_LEN (it could never move
+ * all len bytes, so its link would never be followed);
  * and with XTC_E_NOMEM when n > 8 and its one allocation failed.
  *
  * KILL and DIRECT I/O as for xtc_aio_preadn: a kill is held until every

@@ -648,14 +648,16 @@ test_aio_space_offload(const MunitParameter p[], void *d)
  * xtc_aio_submitn (2.9): a group commit's [write LINK, fdatasync] and an
  * independent read in one call, then a chain whose write cannot complete
  * (a write to a read-only descriptor) so the sync linked behind it is
- * cancelled, and every bad argument.  Native on io_uring (one submit for
- * the batch); the offload run takes the pool path.
+ * cancelled, and every bad argument (a linked read or write longer than
+ * XTC_AIO_MAX_LEN among them: it could never move all its bytes).
+ * Native on io_uring (one submit for the batch); the offload run takes
+ * the pool path.
  */
 struct submitn_ctx {
 	int fd, rofd;
 	int rc, rc2;
 	int64_t res[3], res2[2];
-	int bad[6];
+	int bad[7];
 	int match;
 };
 
@@ -708,9 +710,13 @@ submitn_proc(void *arg)
 	q[0] = r[2];
 	q[0].flags = 0x80;
 	c->bad[4] = xtc_aio_submitn(q, 1, 0);
-	old.size = offsetof(xtc_aio_req_t, op);       /* a 2.5-sized request */
+	old.size = offsetof(xtc_aio_req_t, op);       /* ends at res */
 	old.fd = c->fd;
 	c->bad[5] = xtc_aio_submitn(&old, 1, 0);
+	q[0] = r[0];                                  /* linked, too long */
+	q[0].len = XTC_AIO_MAX_LEN + 1;
+	q[1] = r[1];
+	c->bad[6] = xtc_aio_submitn(q, 2, 0);
 }
 
 static MunitResult
@@ -749,7 +755,7 @@ run_submitn(int force_offload)
 	munit_assert_int(c.rc2, ==, XTC_OK);
 	munit_assert_int((int)c.res2[0], ==, XTC_E_SYS(EBADF));
 	munit_assert_int((int)c.res2[1], ==, XTC_E_SYS(ECANCELED));
-	for (i = 0; i < 6; i++)
+	for (i = 0; i < 7; i++)
 		munit_assert_int(c.bad[i], ==, XTC_E_INVAL);
 	return MUNIT_OK;
 }
