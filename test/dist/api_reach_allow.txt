@@ -6,3 +6,4 @@
 # test fails the gate as stale, so remove the line when a test lands.
 #
 # Empty as of PLAN 19.27.15: every exported function has a test.
+xtc_lwlock_acquire_cond the frozen alias of xtc_lwlock_try_acquire (test_lwlock); the 3.0 lock-layer change removes it, and this line with it

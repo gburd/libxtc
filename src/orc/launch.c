@@ -10,7 +10,7 @@
  *	fn(arg), the launcher monitors it and parks on a timed receive for
  *	the DOWN.  Finish-first delivers fn's result; deadline-first cancels
  *	the child (xtc_exit_pid, whose recovery/at-exit path releases the
- *	child's held resources) and reports XTC_E_AGAIN.  A runaway CPU fn
+ *	child's held resources) and reports XTC_E_TIMEDOUT.  A runaway CPU fn
  *	is time-sliced to a safe point by involuntary preemption (when
  *	enabled) so the launcher's deadline can fire; a cooperating fn is
  *	bounded at its next yield/recv/IO point regardless.
@@ -166,7 +166,7 @@ xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
 	if (loop == NULL)
 		return XTC_E_INVAL;   /* no loop given and not on one */
 	if (xtc_pid_is_none(xtc_self()))
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_launch", "PROC");
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_launch", "PROC");
 
 	if (__os_calloc(1, sizeof *box, (void **)&box) != XTC_OK)
 		return XTC_E_NOMEM;
@@ -220,7 +220,9 @@ xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
 		rc = __xtc_recv_match_sys(launch_match_down, &mref, &m, &n,
 		    wait);
 #endif
-		if (rc == XTC_E_AGAIN && !timed_out) {
+		/* A wait of 0 (the deadline already passed) polls, and its
+		 * "nothing now" is XTC_E_AGAIN: a run-out either way. */
+		if (xtc_err_is_timeout(rc) && !timed_out) {
 			/* Deadline fired before the child exited: cancel it,
 			 * then wait (unbounded) for the cancel's DOWN: the
 			 * child is already dying and the box is not freed
@@ -253,7 +255,7 @@ xtc_launch(xtc_loop_t *loop, xtc_launch_fn fn, void *arg,
 	xtc_scope_leave(scope);
 
 	if (timed_out)
-		return XTC_E_AGAIN;     /* deadline: cancelled, try-again/timeout */
+		return XTC_E_TIMEDOUT;  /* deadline: the child was cancelled */
 	/* A nonzero reason without a finish means the child faulted (or
 	 * exited with an error): its recovery path unwound it. */
 	if (!finished && di.reason != 0)

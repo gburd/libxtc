@@ -291,8 +291,8 @@ socket; `xtc_net_udp_sendn` and `xtc_net_udp_recvn`, datagram
 batches, with `xtc_net_addr_set` and `xtc_net_addr_get` for their
 binary peer address (two new structs, `xtc_net_dgram_t` and
 `xtc_net_addr_t`); and fourteen new names for calls with a `_d`, `_mt`, or `_ex`
-suffix, whose old names stay as deprecated bridges (KNOWN_ISSUES
-`## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
+suffix, whose old names stayed as deprecated bridges through 2.x
+(KNOWN_ISSUES `## DEPRECATED (2.9)`).  It appends eight fields to `xtc_loop_stats_t` past its 2.8 size
 of 24 bytes (`busy_ns` through `cq_overflow`, 88 bytes);
 `xtc_exec_loop_stats` fills only what a caller's `.size` covers, so a
 2.8-built caller is unaffected.  `xtc_exec_opts_t` grows from 24 to 40
@@ -311,6 +311,13 @@ From 2.7 that zero `contended_ns` means the window's default, which is
 on under Linux (KNOWN_ISSUES `## CHANGED (2.7)`), for a 2.5-, 2.6- or
 2.7-sized opts alike; no layout changed, and -1 is the way to ask for
 off, as 2.6 documented.
+
+3.0 is a major, so a layout may change in place, and the append rule
+(`test/abi/layout-released.txt`, which names its major on its first
+line) is skipped until the first 3.x release.  `xtc_aio_req_t.len` is a
+`size_t` in 3.0 (it was a `uint32_t` through 2.x), so the struct is 56
+bytes: `len` at offset 16 and every later field 8 further on, with `op`
+and `flags` still at its end.  A 2.x caller rebuilds against 3.0.
 
 ## Symbol versions and the export set (ENFORCED)
 
@@ -552,14 +559,14 @@ alias (clang only).  `test/dist/test_deprecated.sh` (in `make check`)
 proves a use compiles, warns with the message in C and C++, and can be
 silenced.
 
-A renamed function keeps its old symbol, in the version node it shipped
-in, as an out-of-line wrapper that calls the new one: a binary built
-against an older 2.x keeps linking against a newer 2.x, while a rebuild
-warns.  The library, its tests and its examples build with
-`-Werror=deprecated-declarations`; the one exception is
-`test/abi/test_deprecated_bridge.c`, which calls every bridge once.
-[Deprecations]({{ '/reference/deprecations/' | relative_url }}) lists
-every deprecated name, its replacement, and the removal (3.0).
+A renamed function keeps its old symbol for the rest of its major, in
+the version node it shipped in, as an out-of-line wrapper that calls
+the new one: a binary built against an older release of the major
+keeps linking against a newer one, while a rebuild warns.  The library,
+its tests and its examples build with
+`-Werror=deprecated-declarations`.  3.0 removed every name 2.x
+deprecated; [Deprecations]({{ '/reference/deprecations/' | relative_url
+}}) lists each one and its replacement.
 
 The lifecycle:
 
@@ -576,8 +583,8 @@ any minor.  Nothing was deprecated in 2.0 or 2.1; 2.2 deprecates the
 names in the rename map, 2.8 deprecates `xtc_exit_pid_deadline`
 (its replacement is `xtc_exit_pid_timeout`), and 2.9 deprecates
 fourteen names with a `_d`, `_mt`, or `_ex` suffix (the rcu domain,
-cross-loop batch, DOWN decode, and tuning-check calls), all removed in
-3.0.
+cross-loop batch, DOWN decode, and tuning-check calls); 3.0 removed
+them all.
 
 ## Conventions (ENFORCED for new names)
 

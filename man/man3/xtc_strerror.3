@@ -75,29 +75,30 @@ and
 .Dv XTC_E_CLOSED
 in xtc 2.8.
 .Ss Timeouts
-A call added in 2.8 or later returns
+Every timed call returns
 .Dv XTC_E_TIMEDOUT
 when its
 .Fa timeout_ns
 or
 .Fa deadline_ns
 runs out, and
+.Dv XTC_E_AGAIN
+only for "would block now": a try_ call, an
+.Dv XTC_NOWAIT
+attempt that found nothing, a full mailbox.
+Through 2.x the calls that predate 2.8 returned
+.Dv XTC_E_AGAIN
+for a wait that ran out as well.
+A call added in 2.8 or later returns
 .Dv XTC_E_CLOSED
 when the object it waits on or sends to has been shut down.
-The calls that predate them keep their codes: a wait that runs out
-returns
-.Dv XTC_E_AGAIN ,
-and each page says so.
 .Fn xtc_err_is_timeout
 returns nonzero for
 .Dv XTC_E_TIMEDOUT
 and for
 .Dv XTC_E_AGAIN ,
-so one test covers old and new calls; on a call that returns
-.Dv XTC_E_AGAIN
-for a full queue as well
-.Pq Fn xtc_send , a try_ call
-it cannot tell the two apart.
+so code that must also build against 2.x tests a run-out one way on
+both majors.
 .Ss The system-error band
 A call that fails with an operating system error that no
 .Dv XTC_E_*

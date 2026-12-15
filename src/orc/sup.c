@@ -1303,7 +1303,7 @@ __sup_entry(void *arg)
 		 * selective match would pile the others into the (capped)
 		 * save queue. */
 		rc = __xtc_recv_sys(&msg, &sz, &sys, __next_wait(sup));
-		if (rc == XTC_E_AGAIN) continue;
+		if (xtc_err_is_timeout(rc)) continue;
 		if (rc != XTC_OK) break;
 		if (sz < 1) { __os_free(msg); continue; }
 		kind = *(const uint8_t *)msg;
@@ -1586,7 +1586,7 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 	if ((rc = __sup_spec_in(&a.spec, spec)) != XTC_OK)
 		return rc;
 	if (xtc_pid_is_none(xtc_self()))
-		return __XTC_CTX_REFUSED(XTC_E_INVAL, "xtc_sup_add_child",
+		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_sup_add_child",
 		    "PROC");
 	/* From the supervisor's own fiber (its on_child_down hook, or a
 	 * child fn the supervisor runs inline -- it runs none) the request
@@ -1664,7 +1664,7 @@ xtc_sup_stop(xtc_supervisor_t *sup)
  * make progress during the wait).
  *
  * XTC_OK: the supervisor exited and is freed; the pointer is invalid.
- * XTC_E_AGAIN: it is STILL RUNNING -- nothing was freed, the pointer
+ * XTC_E_TIMEDOUT: it is STILL RUNNING -- nothing was freed, the pointer
  * stays valid, and the caller may stop it and join again.
  *
  * Before 1.50 the wait's result was discarded and the supervisor freed
@@ -1699,8 +1699,9 @@ xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns)
 	int rc;
 
 	if (sup == NULL) return XTC_E_INVAL;
+	/* XTC_E_AGAIN is a poll (timeout_ns 0) that found it running. */
 	if ((rc = xtc_notify_wait(sup->stopped, timeout_ns)) != XTC_OK)
-		return (rc == XTC_E_AGAIN) ? XTC_E_AGAIN : rc;   /* still running */
+		return rc;
 	__sup_release(sup);
 	return XTC_OK;
 }

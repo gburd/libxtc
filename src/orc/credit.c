@@ -76,7 +76,7 @@ xtc_credit_acquire(xtc_credit_t *c, int64_t timeout_ns)
 	else
 		rc = xtc_sem_acquire(c->sem, 1, timeout_ns);
 	if (rc != XTC_OK)
-		return rc;   /* XTC_E_AGAIN on timeout, propagated */
+		return rc;   /* XTC_E_TIMEDOUT on timeout, propagated */
 	credit_took_one(c);
 	return XTC_OK;
 }

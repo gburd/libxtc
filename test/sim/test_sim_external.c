@@ -257,7 +257,7 @@ static struct {
 
 /* The other waits a delivery fn could try: none can be ended by the
  * run, so each must return at once.  A timed notify and future wait
- * expire (XTC_E_AGAIN); a name wait and an off-proc server call are
+ * expire (XTC_E_TIMEDOUT); a name wait and an off-proc server call are
  * XTC_E_STATE.  Run in the first delivery; any other result is bad. */
 static int
 full_other_waits(void)
@@ -276,8 +276,8 @@ full_other_waits(void)
 	    xtc_future_create(&pr, &fu) != XTC_OK ||
 	    xtc_reg_create(&reg) != XTC_OK)
 		return 1;
-	bad |= xtc_notify_wait(n, 50 * MS) != XTC_E_AGAIN;
-	bad |= xtc_future_wait(fu, &v, 50 * MS) != XTC_E_AGAIN;
+	bad |= xtc_notify_wait(n, 50 * MS) != XTC_E_TIMEDOUT;
+	bad |= xtc_future_wait(fu, &v, 50 * MS) != XTC_E_TIMEDOUT;
 	bad |= xtc_reg_whereis_wait(reg, "nobody", XTC_PID_NONE, -1, &pid) !=
 	    XTC_E_STATE;
 	bad |= xtc_svr_call(g_f.rx, "q", 1, &reply, &rsize, -1) != XTC_E_STATE;

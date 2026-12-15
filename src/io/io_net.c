@@ -712,7 +712,7 @@ __net_lookup_sync_fn(void *arg)
 }
 
 /*
- * The deadline path.  XTC_OK with *out set, XTC_E_AGAIN at the deadline,
+ * The deadline path.  XTC_OK with *out set, XTC_E_TIMEDOUT at the deadline,
  * XTC_E_INVAL for a lookup that failed, or XTC_E_NOSYS when the pool
  * could not take the work (the caller then resolves inline).
  */
@@ -749,7 +749,7 @@ __net_getaddrinfo_pool(const char *host, const char *serv,
 	 * negative timeout means "forever" to xtc_notify_wait, so passing
 	 * deadline_ns - now straight through would wait out the whole lookup
 	 * for a caller whose deadline was already spent.  Clamp to 0, which
-	 * returns XTC_E_AGAIN at once unless the pool thread has somehow
+	 * returns XTC_E_TIMEDOUT at once unless the pool thread has somehow
 	 * already finished.
 	 */
 	rc = xtc_notify_wait(j->done,
@@ -758,7 +758,7 @@ __net_getaddrinfo_pool(const char *host, const char *serv,
 		/* The deadline won.  The pool thread still owns j and its
 		 * result; dropping our reference hands both to it. */
 		__net_lookup_release(j);
-		return XTC_E_AGAIN;
+		return XTC_E_TIMEDOUT;
 	}
 	if (j->rc != 0 || j->res == NULL) {
 		__net_lookup_release(j);
@@ -772,7 +772,7 @@ __net_getaddrinfo_pool(const char *host, const char *serv,
 
 /*
  * Resolve host:serv under the hints, bounded by deadline_ns when it is
- * not negative.  XTC_OK (the caller freeaddrinfo's *out), XTC_E_AGAIN
+ * not negative.  XTC_OK (the caller freeaddrinfo's *out), XTC_E_TIMEDOUT
  * when the deadline passed before the lookup finished, XTC_E_INVAL when
  * the lookup failed or answered nothing.
  */
@@ -1636,7 +1636,7 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 /*
  * Wait for fd to become ready for interest (XTC_IO_READABLE or
  * XTC_IO_WRITABLE), until the absolute deadline deadline_ns
- * (xtc_clock_mono; < 0 = forever).  XTC_OK when it is, XTC_E_AGAIN at
+ * (xtc_clock_mono; < 0 = forever).  XTC_OK when it is, XTC_E_TIMEDOUT at
  * the deadline, XTC_E_IO if the wait itself failed.
  *
  * Separate from __net_wait_fd above, which folds the deadline and a
@@ -1653,12 +1653,12 @@ __net_wait_ready(int fd, uint32_t interest, int64_t deadline_ns)
 	if (deadline_ns >= 0) {
 		(void)__os_clock_mono(&now);
 		if ((to = deadline_ns - now) <= 0)
-			return XTC_E_AGAIN;
+			return XTC_E_TIMEDOUT;
 	}
 	/* On a fiber, park it (see __net_wait_fd); off one, poll(2). */
 	r = __xtc_fiber_wait_fd(fd, interest, to);
-	if (r == XTC_E_AGAIN)
-		return XTC_E_AGAIN;
+	if (r == XTC_E_TIMEDOUT)
+		return XTC_E_TIMEDOUT;
 	if (r != XTC_E_STATE)
 		return r == XTC_OK ? XTC_OK : XTC_E_IO;
 	{
@@ -1685,7 +1685,7 @@ __net_wait_ready(int fd, uint32_t interest, int64_t deadline_ns)
 #endif
 		if (r < 0)
 			return XTC_E_IO;
-		return r == 0 ? XTC_E_AGAIN : XTC_OK;
+		return r == 0 ? XTC_E_TIMEDOUT : XTC_OK;
 	}
 }
 
@@ -1756,7 +1756,7 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 	 * by making the socket writable; SO_ERROR then holds the verdict.
 	 * The kernel's own connect timeout arrives the same way, as
 	 * ETIMEDOUT in SO_ERROR, so a caller can tell it from this
-	 * function's deadline (XTC_E_AGAIN).
+	 * function's deadline (XTC_E_TIMEDOUT).
 	 */
 	if ((rc = __net_wait_ready(fd, XTC_IO_WRITABLE, deadline_ns)) !=
 	    XTC_OK) {
@@ -2077,8 +2077,6 @@ xtc_net_udp_recvn(int fd, xtc_net_dgram_t *d, int n, int64_t timeout_ns,
 		if (r != XTC_E_AGAIN || timeout_ns == 0)
 			return r;
 		r = __net_wait_ready(fd, XTC_IO_READABLE, deadline);
-		if (r == XTC_E_AGAIN)
-			return XTC_E_TIMEDOUT;
 		if (r != XTC_OK)
 			return r;
 	}
@@ -3302,7 +3300,8 @@ xtc_net_recv_frame(int fd, void **out, size_t *out_len, size_t max_len,
 		if (r == 0) return XTC_E_INVAL;        /* peer closed */
 		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0)
-				return XTC_E_AGAIN;
+				return timeout_ns == 0 ? XTC_E_AGAIN :
+				                         XTC_E_TIMEDOUT;
 			continue;
 		}
 		if (r < 0 && errno == EINTR) continue;
@@ -3322,7 +3321,8 @@ xtc_net_recv_frame(int fd, void **out, size_t *out_len, size_t max_len,
 		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
 				__os_free(frame);
-				return XTC_E_AGAIN;
+				return timeout_ns == 0 ? XTC_E_AGAIN :
+				                         XTC_E_TIMEDOUT;
 			}
 			continue;
 		}

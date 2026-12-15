@@ -295,34 +295,6 @@ XTC_API int xtc_batch_router_create(xtc_batch_t **groups, int n,
 XTC_API void xtc_batch_router_destroy(xtc_batch_router_t *r);
 /* @context ANY */
 XTC_API xtc_batch_t *xtc_batch_route(xtc_batch_router_t *r, uint64_t key);
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context LOOP
- */
-XTC_DEPRECATED("use xtc_batch_shutdown")
-XTC_API int xtc_batch_close(xtc_batch_t *b, enum xtc_batch_close_mode mode);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_batch_post")
-XTC_API int xtc_batch_submit_mt(xtc_batch_t *b, void *request,
-    uint64_t charge, uint64_t *out);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_batch_post_cancel")
-XTC_API int xtc_batch_cancel_mt(xtc_batch_t *b, uint64_t handle);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_batch_post_resume")
-XTC_API int xtc_batch_resume_mt(xtc_batch_t *b, uint64_t handle);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_batch_post_change")
-XTC_API int xtc_batch_change_mt(xtc_batch_t *b, const xtc_batch_change_t *v,
-    size_t n);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_batch_post_recharge")
-XTC_API int xtc_batch_recharge_mt(xtc_batch_t *b, uint64_t handle,
-    uint64_t charge);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_batch_post_preempt")
-XTC_API int xtc_batch_preempt_mt(xtc_batch_t *b, uint64_t handle);
 
 #ifdef __cplusplus
 }

@@ -597,8 +597,8 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 			 * spun and its timeout passed at once. */
 			int prc = __xtc_fiber_wait_fd(p->pidfd,
 			    XTC_IO_READABLE, timeout_ns);
-			if (prc == XTC_E_AGAIN)
-				return XTC_E_AGAIN; /* timeout */
+			if (prc == XTC_E_TIMEDOUT)
+				return XTC_E_TIMEDOUT;
 			if (prc == XTC_OK)
 				continue;           /* woken: reap */
 			if (prc != XTC_E_INVAL && prc != XTC_E_STATE)
@@ -609,7 +609,7 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 		 * by the deadline) and retry; a fiber parks, so this never
 		 * blocks a loop thread. */
 		if (timeout_ns >= 0 && waited >= timeout_ns)
-			return XTC_E_AGAIN;
+			return timeout_ns == 0 ? XTC_E_AGAIN : XTC_E_TIMEDOUT;
 		{
 			int64_t nap = slice;
 			if (timeout_ns >= 0 && timeout_ns - waited < nap)
@@ -1141,7 +1141,8 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 			left -= now - prev;
 			prev = now;
 			if (left <= 0)
-				return XTC_E_AGAIN;
+				return timeout_ns == 0 ? XTC_E_AGAIN :
+				                         XTC_E_TIMEDOUT;
 		}
 		if (p->wait != NULL) {
 			/* Park on the registration's notify: on a fiber it
@@ -1149,8 +1150,8 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 			 * this thread.  A spurious wake re-checks and re-parks,
 			 * so the loop is correct either way. */
 			rc = xtc_notify_wait(p->exited, left);
-			if (rc == XTC_E_AGAIN)
-				return XTC_E_AGAIN;     /* timeout */
+			if (rc == XTC_E_TIMEDOUT)
+				return XTC_E_TIMEDOUT;
 			if (rc != XTC_OK)
 				return rc;              /* killed while parked */
 			continue;

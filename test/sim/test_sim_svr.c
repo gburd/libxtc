@@ -54,7 +54,7 @@
  * expired while the server was still running, xtc_svr_join would free
  * the struct out from under the live server -- exactly the use-after-
  * free this test + ASan surfaced and the fix in svr.c prevents (a
- * timed-out join now returns XTC_E_AGAIN and leaves the server intact).
+ * timed-out join now returns XTC_E_TIMEDOUT and leaves the server intact).
  */
 
 #define N_LOOPS   4

@@ -555,26 +555,6 @@ XTC_API void xtc_xproc_child_body(void *arg);
  */
 XTC_API int  xtc_xproc_win_child_maybe(int argc, char **argv);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- * @context PROC xtc_xmonitor xtc_xlink
- */
-XTC_DEPRECATED("use xtc_xproc_spawn")
-XTC_API int xtc_xspawn(xtc_loop_t *loop, const char *name,
-    xtc_xproc_root_fn root_fn, const void *arg, size_t arg_len,
-    xtc_xproc_t **out);
-XTC_DEPRECATED("use xtc_xproc_spawn_entry")
-XTC_API int xtc_xspawn_entry(xtc_loop_t *loop, const char *name,
-    const char *entry, const void *arg, size_t arg_len, xtc_xproc_t **out);
-XTC_DEPRECATED("use xtc_xproc_send")
-XTC_API int xtc_xsend(xtc_xproc_t *p, const void *msg, size_t len);
-XTC_DEPRECATED("use xtc_xproc_monitor")
-XTC_API int xtc_xmonitor(xtc_xproc_t *p, uint64_t *out_ref);
-XTC_DEPRECATED("use xtc_xproc_link")
-XTC_API int xtc_xlink(xtc_xproc_t *p);
-
 #ifdef __cplusplus
 }
 #endif

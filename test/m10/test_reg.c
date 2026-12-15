@@ -771,7 +771,7 @@ test_reg_whereis_wait(const MunitParameter p[], void *d)
 	munit_assert_int(pthread_join(th, NULL), ==, 0);
 	munit_assert_int(w.rc_dead, ==, XTC_E_AGAIN);
 	munit_assert_int(w.rc_none, ==, XTC_E_AGAIN);
-	munit_assert_int(w.rc_bounded, ==, XTC_E_AGAIN);
+	munit_assert_int(w.rc_bounded, ==, XTC_E_TIMEDOUT);
 	munit_assert_int(w.rc_fiber, ==, XTC_OK);
 	munit_assert_true(xtc_pid_eq(w.got_fiber, w.holder));
 	munit_assert_int(w.rc_thread, ==, XTC_OK);

@@ -461,7 +461,7 @@ test_fsm_join_off_proc(const MunitParameter p[], void *d)
 	munit_assert_int(pthread_create(&lt, NULL, jo_loop_thread, loop), ==, 0);
 	t0 = xtc_clock_mono();
 	munit_assert_int(xtc_fsm_join(g_jo_fsm, 50LL * 1000 * 1000), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_int64(xtc_clock_mono() - t0, >=, 40LL * 1000 * 1000);
 	munit_assert_int(pthread_create(&st, NULL, jo_stopper, NULL), ==, 0);
 	c0 = jo_thread_cpu();
@@ -841,11 +841,13 @@ test_fsm_wait_init(const MunitParameter p[], void *data)
 	    XTC_E_STATE);
 	munit_assert_ptr_null(f);
 	munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+	munit_assert_int(xtc_runtime_get_alloc_audit(), ==, 1);
 	munit_assert_int(xtc_proc_spawn(w.loop, fsm_wait_driver, &w, NULL,
 	                     NULL),
 	    ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(w.loop), ==, XTC_OK);
 	(void)xtc_runtime_set_alloc_audit(0);
+	munit_assert_int(xtc_runtime_get_alloc_audit(), ==, 0);
 	munit_assert_int(w.bad_rc, ==, XTC_E_NOMEM);
 	munit_assert_ptr_null(w.bad);
 	munit_assert_size(w.live1, ==, w.live0);

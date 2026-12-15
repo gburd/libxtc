@@ -9,6 +9,12 @@
 
 #include "munit.h"
 
+#include "xtc.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+#include "xtc_osproc.h"
+#include "xtc_io.h"
+
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
 #if XTC_VERSION_MAJOR >= 3
@@ -16,11 +22,6 @@
 #else
 # define V3_RUNOUT XTC_E_AGAIN
 #endif
-#include "xtc.h"
-#include "xtc_loop.h"
-#include "xtc_proc.h"
-#include "xtc_osproc.h"
-#include "xtc_io.h"
 
 #include <signal.h>
 #include <fcntl.h>
@@ -381,7 +382,7 @@ test_wait_off_fiber(const MunitParameter p[], void *d)
 	 * then stop it and reap it. */
 	c0 = mw_cpu_secs();
 	munit_assert_int(xtc_osproc_wait(h, &status, 300LL * 1000 * 1000), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_double(mw_cpu_secs() - c0, <, 0.1);
 	munit_assert_int(xtc_osproc_signal(h, SIGKILL), ==, XTC_OK);
 	munit_assert_int(xtc_osproc_wait(h, &status, 5000LL * 1000 * 1000), ==,

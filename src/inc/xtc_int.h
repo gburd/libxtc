@@ -241,8 +241,8 @@ __xtc_sized_out(void *dst, const void *src, size_t full)
  * XTC_STRICT_CONTEXT (configure --enable-strict-context, meson
  * -Dstrict_context=true; on in a DIAGNOSTIC build): report a call made
  * where its @context tag does not allow it, so a consumer finds its
- * off-context calls before 3.0 makes every such refusal XTC_E_STATE
- * (docs/upgrading-3.0.md).
+ * off-context calls (every one of them is refused with XTC_E_STATE;
+ * docs/upgrading-3.0.md).
  *
  * __XTC_CTX_REFUSED(rc, fn, tag) is `rc`, the code public function `fn`
  * (a string) returns for a wrong context, in every build; under the

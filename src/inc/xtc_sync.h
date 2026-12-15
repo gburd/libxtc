@@ -96,8 +96,9 @@ XTC_API int  xtc_notify_signal(xtc_notify_t *n);
 
 /* Block (yield) the calling task until a signal arrives.  timeout_ns:
  * XTC_FOREVER waits for the signal, XTC_NOWAIT tries once, a positive
- * value bounds the wait.  Returns XTC_E_AGAIN when it runs out, XTC_OK
- * on signal received.
+ * value bounds the wait.  Returns XTC_E_TIMEDOUT when it runs out,
+ * XTC_E_AGAIN when XTC_NOWAIT found no signal, XTC_OK on signal
+ * received.
  *
  * @context FIBER
  */
@@ -130,7 +131,7 @@ XTC_API int  xtc_sem_post(xtc_sem_t *s, unsigned n);
 /* Take `n` units, blocking up to timeout_ns.  A parked fiber stays
  * queued until it takes its units, times out or is killed.  timeout_ns:
  * XTC_FOREVER waits until it takes them, XTC_NOWAIT tries once, a
- * positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * positive value bounds the wait (XTC_E_TIMEDOUT when it runs out).
  *
  * @context FIBER
  */
@@ -246,8 +247,8 @@ XTC_API xtc_amutex_t *xtc_amutex_static(unsigned slot);
 /* @context ANY */
 XTC_API void xtc_amutex_destroy(xtc_amutex_t *m);
 /* Take the mutex.  timeout_ns: XTC_FOREVER waits until granted,
- * XTC_NOWAIT tries once, a positive value bounds the wait (XTC_E_AGAIN
- * when it runs out).
+ * XTC_NOWAIT tries once, a positive value bounds the wait
+ * (XTC_E_TIMEDOUT when it runs out).
  *
  * @context FIBER
  */
@@ -270,7 +271,7 @@ typedef struct xtc_arwlock xtc_arwlock_t;
  * block on a condvar.  FIFO fairness: an acquirer that finds a waiter
  * queued ahead queues too, so a read stream cannot starve a writer.
  * timeout_ns: XTC_FOREVER waits until granted, XTC_NOWAIT tries once, a
- * positive value bounds the wait (XTC_E_AGAIN when it runs out).
+ * positive value bounds the wait (XTC_E_TIMEDOUT when it runs out).
  * Release with xtc_arwlock_unlock regardless of mode.
  *
  * PUBLIC: int  xtc_arwlock_create __P((xtc_arwlock_t **));
@@ -290,7 +291,7 @@ XTC_API int  xtc_arwlock_unlock(xtc_arwlock_t *r);
 
 /* ----- rwlock ----------------------------------------------------- */
 
-typedef struct xtc_rwlock xtc_thrd_rwlock_t;
+typedef struct xtc_thrd_rwlock xtc_thrd_rwlock_t;
 
 /*
  * Reader/writer lock with writer priority (writers don't starve).  A
@@ -300,10 +301,10 @@ typedef struct xtc_rwlock xtc_thrd_rwlock_t;
  * (a sleep, I/O, a receive): the waiter blocks the thread the holder
  * needs to run.  On a loop use xtc_arwlock, the parking reader/writer
  * lock above; this one is for plain threads.  The _thrd_ in the name
- * says so (2.2); the old xtc_rwlock_* names are deprecated, and 3.0
+ * says so (2.2); 3.0 removed the old xtc_rwlock_* names, and 3.1
  * gives the xtc_rwlock name to the fiber lock.  timeout_ns: XTC_FOREVER
  * waits until granted, XTC_NOWAIT tries once, a positive value bounds
- * the wait (XTC_E_AGAIN when it runs out).
+ * the wait (XTC_E_TIMEDOUT when it runs out).
  *
  * PUBLIC: int  xtc_thrd_rwlock_create __P((xtc_thrd_rwlock_t **));
  * PUBLIC: void xtc_thrd_rwlock_destroy __P((xtc_thrd_rwlock_t *));
@@ -377,7 +378,7 @@ typedef struct xtc_gate xtc_gate_t;
  *
  * xtc_gate_drain's timeout_ns: XTC_FOREVER waits until the count is
  * zero, XTC_NOWAIT tries once, a positive value bounds the wait
- * (XTC_E_AGAIN when it runs out).
+ * (XTC_E_TIMEDOUT when it runs out).
  *
  * PUBLIC: int  xtc_gate_create __P((xtc_gate_t **));
  * PUBLIC: void xtc_gate_destroy __P((xtc_gate_t *));
@@ -397,33 +398,6 @@ XTC_API int  xtc_gate_leave(xtc_gate_t *g);
 XTC_API int  xtc_gate_shutdown(xtc_gate_t *g);
 XTC_API int  xtc_gate_drain(xtc_gate_t *g, int64_t timeout_ns);
 XTC_API int  xtc_gate_count(const xtc_gate_t *g);
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_gate_shutdown")
-XTC_API int xtc_gate_close(xtc_gate_t *g);
-XTC_DEPRECATED("use xtc_amutex_create_flags")
-XTC_API int xtc_amutex_create_ex(xtc_amutex_t **out, unsigned flags);
-XTC_DEPRECATED("use xtc_thrd_rwlock_t (blocks the OS thread) or xtc_arwlock_t")
-typedef xtc_thrd_rwlock_t xtc_rwlock_t;
-/* @context ANY */
-XTC_DEPRECATED("use xtc_thrd_rwlock_create")
-XTC_API int xtc_rwlock_create(xtc_thrd_rwlock_t **out);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_thrd_rwlock_destroy")
-XTC_API void xtc_rwlock_destroy(xtc_thrd_rwlock_t *r);
-/* @context THREAD */
-XTC_DEPRECATED("use xtc_thrd_rwlock_rdlock")
-XTC_API int xtc_rwlock_rdlock(xtc_thrd_rwlock_t *r, int64_t timeout_ns);
-/* @context THREAD */
-XTC_DEPRECATED("use xtc_thrd_rwlock_wrlock")
-XTC_API int xtc_rwlock_wrlock(xtc_thrd_rwlock_t *r, int64_t timeout_ns);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_thrd_rwlock_unlock")
-XTC_API int xtc_rwlock_unlock(xtc_thrd_rwlock_t *r);
 
 #ifdef __cplusplus
 }

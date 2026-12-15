@@ -774,7 +774,7 @@ XTC_API int  xtc_tls_handshake(xtc_tls_t *tls);
  *	(POSIX; XTC_E_NOSYS on Windows).  Through 2.7 a coroutine blocked
  *	its loop thread in poll(2).
  *
- *	Returns XTC_OK, XTC_E_AGAIN when the deadline passed first (tear
+ *	Returns XTC_OK, XTC_E_TIMEDOUT when the deadline passed first (tear
  *	the connection down), XTC_E_NOSYS for a custom-transport session
  *	(no fd to wait on) or with no TLS compiled in, or the handshake's
  *	own error, as xtc_tls_handshake.
@@ -1005,13 +1005,6 @@ XTC_API int  xtc_tls_get_peer_serial(const xtc_tls_t *tls, char *buf, size_t len
  */
 XTC_API int  xtc_tls_get_server_cert_hash(const xtc_tls_t *tls,
                 unsigned char *buf, size_t buflen, size_t *out_len);
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-XTC_DEPRECATED("use xtc_tls_passphrase_fn")
-typedef xtc_tls_passphrase_fn xtc_tls_passphrase_cb_t;
-XTC_DEPRECATED("use xtc_tls_sni_fn") typedef xtc_tls_sni_fn xtc_tls_sni_cb_t;
 
 #ifdef __cplusplus
 }

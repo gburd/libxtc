@@ -181,8 +181,8 @@ blocking_acquire_proc(void *arg)
 	/* Two blocking acquires succeed immediately (window has room). */
 	if (xtc_credit_acquire(c, 100LL * 1000000) != XTC_OK) goto out;
 	if (xtc_credit_acquire(c, 100LL * 1000000) != XTC_OK) goto out;
-	/* Window full: a timed acquire gives up with XTC_E_AGAIN. */
-	if (xtc_credit_acquire(c, 20LL * 1000000) != XTC_E_AGAIN) goto out;
+	/* Window full: a timed acquire gives up with XTC_E_TIMEDOUT. */
+	if (xtc_credit_acquire(c, 20LL * 1000000) != XTC_E_TIMEDOUT) goto out;
 	/* timeout_ns == 0 is the non-blocking try path -- also XTC_E_AGAIN. */
 	if (xtc_credit_acquire(c, 0) != XTC_E_AGAIN) goto out;
 	/* NULL guard. */

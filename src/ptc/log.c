@@ -733,22 +733,16 @@ __ctx_should_log(const char *fn, void *site)
 
 /*
  * A call refused for its calling context: report it, then return rc
- * unchanged.  3.0 returns XTC_E_STATE for every such refusal, so a
- * refusal that is XTC_E_INVAL in 2.x says so.
+ * unchanged.
  */
 int
 __xtc_ctx_report(const char *fn, const char *tag, int rc, void *site)
 {
 	if (!__ctx_should_log(fn, site))
 		return rc;
-	if (rc == XTC_E_INVAL)
-		xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} refused a call "
-		    "outside @context {} (from {:p}): XTC_E_INVAL, which 3.0 "
-		    "makes XTC_E_STATE", fn, tag, site);
-	else
-		xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} refused a call "
-		    "outside @context {} (from {:p}): {}", fn, tag, site,
-		    rc == XTC_E_STATE ? "XTC_E_STATE" : xtc_strerror(rc));
+	xtc_logf(XTC_LOG_WARN, "xtc strict-context: {} refused a call "
+	    "outside @context {} (from {:p}): {}", fn, tag, site,
+	    rc == XTC_E_STATE ? "XTC_E_STATE" : xtc_strerror(rc));
 	return rc;
 }
 

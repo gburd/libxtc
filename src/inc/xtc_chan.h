@@ -489,18 +489,6 @@ XTC_API int    xtc_chan_demand_set_consumer_waker(xtc_chan_demand_t *c,
  */
 XTC_API int    xtc_chan_demand_shutdown(xtc_chan_demand_t *c);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_chan_mpsc_shutdown")
-XTC_API int xtc_chan_mpsc_close(xtc_chan_mpsc_t *c);
-XTC_DEPRECATED("use xtc_chan_mpmc_shutdown")
-XTC_API int xtc_chan_mpmc_close(xtc_chan_mpmc_t *c);
-XTC_DEPRECATED("use xtc_chan_demand_shutdown")
-XTC_API int xtc_chan_demand_close(xtc_chan_demand_t *c);
-
 #ifdef __cplusplus
 }
 #endif

@@ -1621,7 +1621,7 @@ batch_await(xtc_batch_t *b)
 		    batch_deadline(b), batch_await_stop, b);
 		if (rc == XTC_OK)
 			return XTC_BATCH_EXEC_OK;
-		if (rc == XTC_E_AGAIN)
+		if (xtc_err_is_timeout(rc))
 			return XTC_BATCH_EXEC_TIMEOUT;
 		if (rc == XTC_E_ABORTED)
 			return XTC_BATCH_EXEC_ABORTED;

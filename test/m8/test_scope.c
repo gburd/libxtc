@@ -852,12 +852,12 @@ test_recovery_untrack_nested(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	xtc_loop_destroy(loop);
 
-	/* Off a proc it is XTC_E_INVAL, as xtc_proc_recovery_untrack_fd
-	 * reports there; a NULL callback is XTC_E_INVAL too. */
+	/* Off a proc it is XTC_E_STATE, as xtc_proc_recovery_untrack_fd
+	 * reports there, whatever the arguments. */
 	munit_assert_int(xtc_proc_recovery_untrack(tu_unlock, NULL), ==,
-	    XTC_E_INVAL);
+	    XTC_E_STATE);
 	munit_assert_int(xtc_proc_recovery_untrack(NULL, NULL), ==,
-	    XTC_E_INVAL);
+	    XTC_E_STATE);
 	return MUNIT_OK;
 }
 

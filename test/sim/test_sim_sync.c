@@ -82,12 +82,12 @@ sem_worker(void *arg)
 	int rc, tries;
 
 	/* Positive timeout so a conflict PARKS the fiber in the wait loop.
-	 * Retry on XTC_E_AGAIN (the sync.sem.spurious_timeout buggify may
+	 * Retry on XTC_E_TIMEDOUT (the sync.sem.spurious_timeout buggify may
 	 * decline a satisfiable acquire; a fresh draw lets us succeed). */
 	for (tries = 0; tries < 100000; tries++) {
 		rc = xtc_sem_acquire(g_sem, 1, 1000000000LL);
 		if (rc == XTC_OK) break;
-		if (rc != XTC_E_AGAIN) return;   /* unexpected */
+		if (rc != XTC_E_TIMEDOUT) return;   /* unexpected */
 		xtc_yield();
 	}
 	if (rc != XTC_OK) return;

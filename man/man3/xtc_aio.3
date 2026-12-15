@@ -19,12 +19,7 @@
 .Nm xtc_aio_rename ,
 .Nm xtc_aio_unlink ,
 .Nm xtc_aio_sync_dir ,
-.Nm xtc_aio_dir_read ,
-.Nm xtc_aio_pread ,
-.Nm xtc_aio_pwrite ,
-.Nm xtc_aio_preadv ,
-.Nm xtc_aio_pwritev ,
-.Nm xtc_aio_open
+.Nm xtc_aio_dir_read
 .Nd async file I/O for fibers
 .Sh SYNOPSIS
 .In xtc.h
@@ -316,7 +311,7 @@ finished, leaving each one's outcome in its own
 typedef struct xtc_aio_req {
         size_t    size;   /* sizeof(xtc_aio_req_t): XTC_AIO_REQ_INIT */
         int       fd;
-        uint32_t  len;    /* bytes to read into buf */
+        size_t    len;    /* bytes to read into buf */
         void     *buf;
         int64_t   off;    /* file offset */
         int64_t   res;    /* OUT: bytes moved, or XTC_E_SYS(errno) */
@@ -340,7 +335,9 @@ reads neither
 .Va op
 nor
 .Va flags ,
-so a 40-byte request sized for 2.5 to 2.8 still works there;
+so a request that ends at
+.Va res
+still works there;
 .Fn xtc_aio_submitn
 refuses one with
 .Dv XTC_E_INVAL ,
@@ -510,10 +507,17 @@ on the last request, or, for a read or write, a
 .Dv NULL
 .Va buf
 with a non-zero
+.Va len ,
+a negative
+.Va off ,
+or
+.Dv XTC_AIO_LINK
+with a
 .Va len
-or a negative
-.Va off ;
-and with
+past
+.Dv XTC_AIO_MAX_LEN
+(it could never move all its bytes, so its link would never be
+followed); and with
 .Dv XTC_E_NOMEM
 when a batch of more than 8 cannot get its one allocation.
 A kill and direct I/O are as for
@@ -848,13 +852,8 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_fallocate ,
 .Fn xtc_aio_fdatasync ,
 .Fn xtc_aio_fsync ,
-.Fn xtc_aio_open ,
 .Fn xtc_aio_open_fd ,
-.Fn xtc_aio_pread ,
 .Fn xtc_aio_preadn ,
-.Fn xtc_aio_preadv ,
-.Fn xtc_aio_pwrite ,
-.Fn xtc_aio_pwritev ,
 .Fn xtc_aio_read ,
 .Fn xtc_aio_readv ,
 .Fn xtc_aio_rename ,
@@ -939,49 +938,6 @@ satisfies the address and the length, and offset 0 satisfies any
 alignment.
 See
 .Xr xtc_fs 3 .
-.Sh DEPRECATED
-These names still work through the rest of 2.x and are
-removed in 3.0; see
-.Lk https://codeberg.org/gregburd/libxtc/src/branch/main/docs/deprecations.md docs/deprecations.md .
-A rebuild that uses one warns.
-Each returns its result
-.Pq Ar >= 0 : No a byte count, or the descriptor
-in the int instead of
-.Dv XTC_OK ,
-and the scalar pair takes a
-.Vt uint32_t
-.Fa len .
-.Bl -tag -width Ds
-.It Fn xtc_aio_open
-Use
-.Fn xtc_aio_open_fd ,
-which stores the descriptor through a third argument and returns
-.Dv XTC_OK
-(2.9).
-The old name returns the descriptor.
-.It Fn xtc_aio_pread
-Use
-.Fn xtc_aio_read ,
-which takes a
-.Vt size_t
-.Fa len
-and the count's address as a fifth argument (2.9).
-.It Fn xtc_aio_preadv
-Use
-.Fn xtc_aio_readv ,
-which takes the count's address as a fifth argument (2.9).
-.It Fn xtc_aio_pwrite
-Use
-.Fn xtc_aio_write ,
-which takes a
-.Vt size_t
-.Fa len
-and the count's address as a fifth argument (2.9).
-.It Fn xtc_aio_pwritev
-Use
-.Fn xtc_aio_writev ,
-which takes the count's address as a fifth argument (2.9).
-.El
 .Sh SEE ALSO
 .Xr xtc_io 3 ,
 .Xr xtc_blocking 3 ,
@@ -1028,7 +984,24 @@ appeared in 2.9; the calls they replace,
 .Fn xtc_aio_preadv ,
 and
 .Fn xtc_aio_pwritev ,
-returned the byte count in the int and are deprecated.
+returned the byte count in the int; 3.0 removed them, and
+.Fn xtc_aio_open
+with them.
+In 3.0 the
+.Va len
+of
+.Vt xtc_aio_req_t
+became a
+.Vt size_t
+(it was a
+.Vt uint32_t ) ,
+so the struct is 56 bytes and a request longer than
+.Dv XTC_AIO_MAX_LEN
+is a short transfer, as with
+.Fn xtc_aio_read ,
+or, linked in
+.Fn xtc_aio_submitn ,
+refused.
 .Sh AUTHORS
 The
 .Nm xtc

@@ -23,7 +23,7 @@
  *	xtc_err_errno(rc) gives the errno and xtc_strerror(rc) its text.
  *	A byte count or a descriptor comes back through an out-parameter,
  *	written only on XTC_OK (2.9; the 2.8 data calls and xtc_aio_open
- *	returned it in the int, and are deprecated).  (Through 2.1 a
+ *	returned it in the int, and 3.0 removed them).  (Through 2.1 a
  *	failure was a raw negative errno, which collides with the XTC_E_*
  *	codes: -EIO is XTC_E_AGAIN.)  See xtc_aio(3).
  */
@@ -59,8 +59,8 @@ extern "C" {
  * NULL out_n (rule E2) and XTC_E_SYS(EBADF) for a negative fd, before anything
  * runs; otherwise the operation's own XTC_E_SYS(errno).  *out_n is
  * written only on XTC_OK.  2.9: they replace xtc_aio_pread and
- * xtc_aio_pwrite, which return the count in the int and take a
- * uint32_t len.
+ * xtc_aio_pwrite, which returned the count in the int and took a
+ * uint32_t len (removed in 3.0).
  *
  * @context FIBER
  */
@@ -101,7 +101,7 @@ XTC_API int xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
  * WSABUF/OVERLAPPED-scatter port is future work, so these are not
  * declared there.  The scalar xtc_aio_read/write remain available on
  * every platform.  2.9: they replace xtc_aio_preadv and xtc_aio_pwritev,
- * which return the count in the int.
+ * which returned the count in the int (removed in 3.0).
  *
  * @context FIBER
  */
@@ -169,33 +169,35 @@ XTC_API int xtc_aio_sync_range(int fd, int64_t off, int64_t len,
     unsigned flags);
 
 /*
- * BATCHED REQUESTS (2.5; op and flags 2.9).  One request: a read of len
- * bytes into buf at file offset off, with the result left in res; from
- * 2.9 xtc_aio_submitn also takes a write of len bytes from buf, an fsync
- * or an fdatasync (op), and the XTC_AIO_LINK flag.  Size-first, as every
- * public struct here is: set .size, or start from XTC_AIO_REQ_INIT,
- * which makes a read with no flags.
+ * BATCHED REQUESTS (2.5; op and flags 2.9; len a size_t 3.0).  One
+ * request: a read of len bytes into buf at file offset off, with the
+ * result left in res; from 2.9 xtc_aio_submitn also takes a write of len
+ * bytes from buf, an fsync or an fdatasync (op), and the XTC_AIO_LINK
+ * flag.  Size-first, as every public struct here is: set .size, or start
+ * from XTC_AIO_REQ_INIT, which makes a read with no flags.
  *
  * res carries each request's own outcome in the same form the scalar
  * calls return: the byte count (>= 0, possibly short; 0 for a sync) or
  * XTC_E_SYS(errno).  The library writes only res; the other fields are
  * the caller's.
  *
- * res is 64 bits so a field appended in a later minor starts at an
- * 8-aligned offset rather than in this struct's tail padding, where a
- * caller built against 2.5 would never have set it.  op and flags are
- * that field.  The batch calls step through reqs by reqs[0].size, the
- * caller's own sizeof, and every request in the array must have that
- * size, so an array built against an older or newer xtc_aio.h is read
- * as the caller laid it out (a field it lacks reads as zero).
- * xtc_aio_preadn reads neither op nor flags (every request it takes is
- * a read), so a 40-byte request sized for 2.5 to 2.8 still works there;
- * xtc_aio_submitn refuses one, since it reads both.
+ * len is a size_t, as the scalar calls take it.  One request moves at
+ * most XTC_AIO_MAX_LEN bytes, and a larger len is a short transfer, as
+ * with xtc_aio_read (xtc_aio_submitn refuses one that is linked).  A
+ * field appended in a later minor goes past the struct's size, never
+ * into its padding, where a caller built against the older layout
+ * would never have set it.  The batch calls step through reqs by
+ * reqs[0].size, the caller's own sizeof, and every request in the
+ * array must have that size, so an array built against an older or
+ * newer xtc_aio.h is read as the caller laid it out (a field it lacks
+ * reads as zero).  xtc_aio_preadn reads neither op nor flags (every
+ * request it takes is a read), so a request that ends at res works
+ * there; xtc_aio_submitn refuses one, since it reads both.
  */
 typedef struct xtc_aio_req {
 	size_t    size;     /* sizeof(xtc_aio_req_t): XTC_AIO_REQ_INIT */
 	int       fd;
-	uint32_t  len;      /* bytes to read into (or write from) buf */
+	size_t    len;      /* bytes to read into (or write from) buf */
 	void     *buf;
 	int64_t   off;      /* file offset */
 	int64_t   res;      /* OUT: bytes moved, or XTC_E_SYS(errno) */
@@ -310,7 +312,9 @@ XTC_API int xtc_aio_preadn(xtc_aio_req_t *reqs, int n);
  * [1, XTC_AIO_PREADN_MAX], flags is not 0, or some request has a .size
  * that does not cover flags or differs from reqs[0].size, a negative fd, an op that is not an
  * XTC_AIO_OP_*, an unknown flag bit, XTC_AIO_LINK on the last request,
- * or (a read or write) a NULL buf with a non-zero len or a negative off;
+ * or (a read or write) a NULL buf with a non-zero len, a negative off,
+ * or XTC_AIO_LINK with a len past XTC_AIO_MAX_LEN (it could never move
+ * all len bytes, so its link would never be followed);
  * and with XTC_E_NOMEM when n > 8 and its one allocation failed.
  *
  * KILL and DIRECT I/O as for xtc_aio_preadn: a kill is held until every
@@ -341,7 +345,7 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *                    XTC_E_SYS(ELOOP) on every platform; a NULL path is
  *                    XTC_E_SYS(EINVAL), as xtc_aio_open, and a NULL
  *                    out_fd XTC_E_INVAL.  2.9: it replaces
- *                    xtc_aio_open, which returns the fd in the int.
+ *                    xtc_aio_open, which returned the fd in the int.
  *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
  *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.
  *   xtc_aio_rename   atomically replaces to with from (as xtc_fs_rename); 0.
@@ -393,29 +397,6 @@ XTC_API int xtc_aio_sync_dir(const char *path);
  * stable API; it lives in "aio_int.h", not in this installed public
  * header.
  */
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.  Through 2.8
- * the data calls returned the byte count in the int and took a uint32_t
- * len, and xtc_aio_open returned the fd there; each is its 2.9
- * replacement with the count or the fd put back in the int.
- *
- * @context FIBER
- */
-XTC_DEPRECATED("use xtc_aio_read")
-XTC_API int xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off);
-XTC_DEPRECATED("use xtc_aio_write")
-XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
-#if !defined(_WIN32)
-XTC_DEPRECATED("use xtc_aio_readv")
-XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt,
-    int64_t off);
-XTC_DEPRECATED("use xtc_aio_writev")
-XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt,
-    int64_t off);
-#endif
-XTC_DEPRECATED("use xtc_aio_open_fd")
-XTC_API int xtc_aio_open(const char *path, uint32_t flags);
 
 #ifdef __cplusplus
 }

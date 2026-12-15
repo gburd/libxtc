@@ -49,14 +49,14 @@ typedef void (*xtc_pdict_dtor_fn)(void *value);
  */
 
 /* All operations apply to the calling proc's dict.  When called
- * outside any proc, all return XTC_E_INVAL. */
+ * outside any proc, all but xtc_pdict_count return XTC_E_STATE. */
 
-/* Store value under key.  XTC_E_INVAL off a proc.
+/* Store value under key.  XTC_E_STATE off a proc.
  *
  * @context PROC
  */
 XTC_API int  xtc_pdict_put(const char *key, void *value);
-/* As xtc_pdict_put, with a destructor.  XTC_E_INVAL off a proc.
+/* As xtc_pdict_put, with a destructor.  XTC_E_STATE off a proc.
  *
  * @context PROC
  */
@@ -64,14 +64,14 @@ XTC_API int  xtc_pdict_put_with_dtor(const char *key, void *value,
                                      xtc_pdict_dtor_fn dtor);
 
 /* Retrieve.  Sets *value if found; returns XTC_E_INVAL if no entry,
- * and XTC_E_INVAL off a proc.
+ * and XTC_E_STATE off a proc.
  *
  * @context PROC
  */
 XTC_API int  xtc_pdict_get(const char *key, void **value);
 
 /* Remove (and run destructor if any).  Returns XTC_OK if erased,
- * XTC_E_INVAL if absent, and XTC_E_INVAL off a proc.
+ * XTC_E_INVAL if absent, and XTC_E_STATE off a proc.
  *
  * @context PROC
  */
@@ -82,7 +82,7 @@ XTC_API int  xtc_pdict_erase(const char *key);
  * @context PROC
  */
 XTC_API int  xtc_pdict_count(void);
-/* Remove every entry.  XTC_E_INVAL off a proc.
+/* Remove every entry.  XTC_E_STATE off a proc.
  *
  * @context PROC
  */

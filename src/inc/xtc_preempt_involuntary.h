@@ -96,14 +96,6 @@ XTC_API int xtc_preempt_involuntary_supported(void);
  */
 XTC_API int xtc_preempt_region_add(const void *start, const void *end);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_runtime_set_preempt_involuntary")
-XTC_API int xtc_preempt_set_involuntary(int on);
-
 #ifdef __cplusplus
 }
 #endif

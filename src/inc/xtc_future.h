@@ -104,8 +104,8 @@ XTC_API void xtc_promise_destroy(xtc_promise_t *prom);
  * NULL) and returns the promise's status.  Consumes the future (frees
  * the read half); the handle must not be reused.  Returns the stored
  * status (XTC_OK or an XTC_E_* the producer set, or XTC_E_ABORTED for a
- * dropped promise), or XTC_E_INVAL for a NULL future / call outside a
- * fiber.
+ * dropped promise), XTC_E_INVAL for a NULL future, or XTC_E_STATE for a
+ * call outside a fiber.
  *
  * @context FIBER
  */
@@ -116,8 +116,9 @@ XTC_API int  xtc_future_await(xtc_future_t *fut, intptr_t *out);
  *
  * Like xtc_future_await but usable from a plain OS thread (e.g. main)
  * as well as a fiber.  timeout_ns: XTC_FOREVER waits for the result,
- * XTC_NOWAIT tries once, a positive value bounds the wait.  On timeout
- * returns XTC_E_AGAIN and does NOT consume the
+ * XTC_NOWAIT tries once, a positive value bounds the wait.  When the
+ * wait runs out it returns XTC_E_TIMEDOUT (XTC_E_AGAIN for XTC_NOWAIT
+ * with no result yet) and does NOT consume the
  * future (it may be awaited again).  On completion writes *out, returns
  * the status, and consumes the future.
  *
@@ -219,16 +220,6 @@ XTC_API int  xtc_future_when_any(xtc_future_t **futs, int n,
  */
 XTC_API int  xtc_future_with_timeout(xtc_future_t *src, int64_t timeout_ns,
              xtc_future_t **out_fut);
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_future_create")
-XTC_API int xtc_future_new_pair(xtc_promise_t **out_prom, xtc_future_t **out_fut);
-XTC_DEPRECATED("use xtc_promise_destroy")
-XTC_API void xtc_promise_drop(xtc_promise_t *prom);
 
 #ifdef __cplusplus
 }

@@ -227,8 +227,8 @@ route via tag-and-pid through the caller's mailbox; external
 threads use slot-and-notify.  Both paths return the same way:
 .Dv XTC_OK
 with the reply,
-.Dv XTC_E_AGAIN
-on timeout,
+.Dv XTC_E_TIMEDOUT
+when the wait runs out,
 .Dv XTC_E_NOTFOUND
 if the server exits before replying, or
 .Dv XTC_E_INVAL
@@ -390,13 +390,18 @@ on success or a negative
 code; see
 .Xr xtc_strerror 3 .
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 struct kv_state { /* ... */ };

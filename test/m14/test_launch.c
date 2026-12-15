@@ -170,9 +170,9 @@ test_launch(const MunitParameter p[], void *d)
 	munit_assert_long(xtc_atomic_load_long(&g_finish_val, xtc_mo_seq_cst),
 	    ==, 42);
 
-	/* (b) timeout -> XTC_E_AGAIN, and the fn's at-exit cleanup ran. */
+	/* (b) timeout -> XTC_E_TIMEDOUT, and the fn's at-exit cleanup ran. */
 	munit_assert_int(xtc_atomic_load_i32(&g_timeout_rc, xtc_mo_seq_cst), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_int(xtc_atomic_load_i32(&g_cleanup_ran, xtc_mo_seq_cst),
 	    ==, 1);
 
@@ -290,7 +290,7 @@ test_launch_keeps_mail(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	xtc_loop_destroy(loop);
 	munit_assert_int(xtc_atomic_load_i32(&g_mail_rc, xtc_mo_seq_cst), ==,
-	    XTC_E_AGAIN);
+	    XTC_E_TIMEDOUT);
 	munit_assert_int64(xtc_atomic_load_i64(&g_mail_ms, xtc_mo_seq_cst), <,
 	    250);
 	munit_assert_int(xtc_atomic_load_i32(&g_mail_sent, xtc_mo_seq_cst), ==,

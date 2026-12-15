@@ -6,7 +6,7 @@
  *	After a run that a FIBER stopped (xtc_exec_stop from inside a proc,
  *	the "crash the run here" idiom of the composition-crash DST), the
  *	calling thread is no longer on a proc: xtc_self() is XTC_PID_NONE,
- *	xtc_mask_enter / xtc_mask_leave return XTC_E_INVAL (no-ops), and
+ *	xtc_mask_enter / xtc_mask_leave return XTC_E_STATE (no-ops), and
  *	none of them touches the stopped proc -- which xtc_exec_destroy frees.
  *
  *	The scheduler left this thread's current-proc pointer naming the
@@ -60,11 +60,11 @@ check(const char *when)
 		fprintf(stderr, "  %s: xtc_self() is a proc, not NONE\n", when);
 		bad = 1;
 	}
-	if (xtc_mask_enter() != XTC_E_INVAL) {
+	if (xtc_mask_enter() != XTC_E_STATE) {
 		fprintf(stderr, "  %s: xtc_mask_enter acted on a proc\n", when);
 		bad = 1;
 	}
-	if (xtc_mask_leave() != XTC_E_INVAL) {
+	if (xtc_mask_leave() != XTC_E_STATE) {
 		fprintf(stderr, "  %s: xtc_mask_leave acted on a proc\n", when);
 		bad = 1;
 	}

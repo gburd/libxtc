@@ -34,7 +34,7 @@
  * latch, ...) shares the same timed-wait shape for callers outside any
  * process: compute an absolute deadline from a relative timeout, then
  * loop pthread_cond_timedwait while the wake predicate is unmet,
- * returning XTC_E_AGAIN once the deadline passes.  Factor the two
+ * returning XTC_E_TIMEDOUT once the deadline passes.  Factor the two
  * mechanical pieces out so each primitive keeps only its own predicate.
  *
  * deadline_from_timeout fills *ts with now + timeout_ns (CLOCK_REALTIME,
@@ -44,7 +44,7 @@
  * cv_wait_until does one bounded wait against that deadline and returns
  * 0 if the cond was
  * signaled (the caller re-tests its predicate) or 1 if the deadline
- * has passed (the caller maps that to XTC_E_AGAIN).
+ * has passed (the caller maps that to XTC_E_TIMEDOUT).
  * ----------------------------------------------------------------------- */
 static void
 deadline_from_timeout(int64_t timeout_ns, struct timespec *ts)
@@ -902,7 +902,7 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 			}
 			if (w.granted) { rc = XTC_OK; break; }
 			if (NT_STORED(n)) { NT_SET(n, 0); rc = XTC_OK; break; }
-			if (fw_expired(deadline, &now)) { rc = XTC_E_AGAIN; break; }
+			if (fw_expired(deadline, &now)) { rc = XTC_E_TIMEDOUT; break; }
 			fw_enqueue(&n->wq, &w);
 			fw_park_unlocked(&n->lock, cur, &w.waker, deadline);
 			if (w.handed && !fw_kill_pending(masked)) {
@@ -962,7 +962,7 @@ xtc_notify_wait(xtc_notify_t *n, int64_t timeout_ns)
 		while (!NT_STORED(n)) {
 			n->off_parks++;
 			if (cv_wait_until(&n->cv, &n->lock, &ts)) {
-				rc = XTC_E_AGAIN;
+				rc = XTC_E_TIMEDOUT;
 				break;
 			}
 		}
@@ -1142,19 +1142,19 @@ xtc_sem_acquire(xtc_sem_t *s, unsigned n, int64_t timeout_ns)
 				 * satisfiable acquire and report a spurious
 				 * timeout instead -- a legal pessimal outcome
 				 * ONLY when the caller passed a finite timeout
-				 * (XTC_E_AGAIN is documented there and the
+				 * (XTC_E_TIMEDOUT is documented there and the
 				 * caller must retry).  A fresh per-call fault
 				 * draw so a retrying caller eventually
 				 * succeeds; the site coin gates liveness. */
 				if (deadline >= 0 &&
 				    XTC_SIM_BUGGIFY("sync.sem.spurious_timeout") &&
 				    xtc_sim_fault(250)) {
-					rc = XTC_E_AGAIN;
+					rc = XTC_E_TIMEDOUT;
 					break;
 				}
 				s->count -= n; rc = XTC_OK; break;
 			}
-			if (fw_expired(deadline, &now)) { rc = XTC_E_AGAIN; break; }
+			if (fw_expired(deadline, &now)) { rc = XTC_E_TIMEDOUT; break; }
 			/* Beaten to the units: pass what is left to a waiter
 			 * it does satisfy before parking again. */
 			sem_wake_locked(s);
@@ -1180,7 +1180,7 @@ xtc_sem_acquire(xtc_sem_t *s, unsigned n, int64_t timeout_ns)
 		deadline_from_timeout(timeout_ns, &ts);
 		while (s->count < n) {
 			if (cv_wait_until(&s->cv, &s->lock, &ts)) {
-				rc = XTC_E_AGAIN;
+				rc = XTC_E_TIMEDOUT;
 				goto out;
 			}
 		}
@@ -1569,7 +1569,7 @@ __amutex_lock_thread(xtc_amutex_t *m, int64_t timeout_ns)
 		m->off_wakes += !expired;
 		spun = 0;
 		if (expired && AM_HELD(m))
-			return XTC_E_AGAIN; /* the holder's release wakes the next */
+			return XTC_E_TIMEDOUT; /* the holder's release wakes the next */
 	}
 	AM_SET(m, 1);
 	if (m->recursive) {
@@ -1666,7 +1666,7 @@ xtc_amutex_lock(xtc_amutex_t *m, int64_t timeout_ns)
 			if (m->wq.head == &w)
 				m->handoff = 0;
 			fw_remove(&m->wq, &w);
-			rc = XTC_E_AGAIN;
+			rc = XTC_E_TIMEDOUT;
 			break;
 		}
 		XTC_PROBE_LOCK_WAIT_START((uintptr_t)m, XTC_PROBE_LOCK_AMUTEX, 0,
@@ -1937,7 +1937,7 @@ __arw_lock_thread(xtc_arwlock_t *r, int mode, int64_t timeout_ns)
 		r->off_wakes += !expired;
 		spun = 0;
 		if (expired && !ARW_THREAD_OK(r, mode))
-			return XTC_E_AGAIN;
+			return XTC_E_TIMEDOUT;
 	}
 	__arw_take(r, mode);
 	/* A reader that got in lets in readers that fell asleep after the
@@ -2013,7 +2013,7 @@ __arwlock_lock(xtc_arwlock_t *r, int mode, int64_t timeout_ns)
 		if (fw_expired(deadline, &now)) {
 			fw_remove(&r->wq, &w);
 			__arw_grant_locked(r);
-			rc = XTC_E_AGAIN;
+			rc = XTC_E_TIMEDOUT;
 			break;
 		}
 		XTC_PROBE_LOCK_WAIT_START((uintptr_t)r, XTC_PROBE_LOCK_ARWLOCK,
@@ -2066,7 +2066,7 @@ __xtc_arwlock_offloop_stats(xtc_arwlock_t *r, unsigned *parks, unsigned *wakes,
 
 /* ----- rwlock (writer-priority) -------------------------------- */
 
-struct xtc_rwlock {
+struct xtc_thrd_rwlock {
 	pthread_mutex_t lock;
 	pthread_cond_t  cv;
 	int             readers;       /* current readers */
@@ -2110,7 +2110,7 @@ __rwlock_wait(xtc_thrd_rwlock_t *r, int64_t timeout_ns,
 		deadline_from_timeout(timeout_ns, &ts);
 		while (!ready(r)) {
 			if (cv_wait_until(&r->cv, &r->lock, &ts))
-				return XTC_E_AGAIN;
+				return XTC_E_TIMEDOUT;
 		}
 		return XTC_OK;
 	}
@@ -2403,7 +2403,7 @@ xtc_gate_drain(xtc_gate_t *g, int64_t timeout_ns)
 				continue;
 			}
 			if (g->count == 0) { rc = XTC_OK; break; }
-			if (fw_expired(deadline, &now)) { rc = XTC_E_AGAIN; break; }
+			if (fw_expired(deadline, &now)) { rc = XTC_E_TIMEDOUT; break; }
 			fw_enqueue(&g->wq, &w);
 			fw_park(&g->lock, cur, &w.waker, deadline);
 		}
@@ -2423,7 +2423,7 @@ xtc_gate_drain(xtc_gate_t *g, int64_t timeout_ns)
 		deadline_from_timeout(timeout_ns, &ts);
 		while (g->count > 0) {
 			if (cv_wait_until(&g->cv, &g->lock, &ts)) {
-				rc = XTC_E_AGAIN; break;
+				rc = XTC_E_TIMEDOUT; break;
 			}
 		}
 	}

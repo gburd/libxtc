@@ -360,7 +360,7 @@ for (;;) {
 		  .events = XTC_IO_READABLE },
 		{ .kind = XTC_WAIT_NOTIFY, .notify = kick },
 	};
-	if (xtc_thrd_wait(it, 2, 100 * 1000 * 1000, NULL) == XTC_E_AGAIN)
+	if (xtc_thrd_wait(it, 2, 100 * 1000 * 1000, NULL) == XTC_E_TIMEDOUT)
 		continue;              /* poll the runtime */
 	if (it[0].revents)
 		xtc_promise_set(pending, read_result(dev_fd), XTC_OK);
@@ -389,8 +389,9 @@ of 0.
 returns
 .Er XTC_OK
 when an item fired,
-.Er XTC_E_AGAIN
-on timeout,
+.Er XTC_E_TIMEDOUT
+when the wait runs out
+.Po Er XTC_E_AGAIN No for Dv XTC_NOWAIT Pc ,
 .Er XTC_E_INVAL
 for no items, more than 1024, an fd item with a negative fd or no
 events, or a notify item with no notify,
@@ -507,15 +508,16 @@ from a fiber, from
 own thread, or from the simulator's own thread while a simulation is
 active.
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait of
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out.
+Through 2.x
 .Fn xtc_thrd_wait
-that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+returned
+.Dv XTC_E_AGAIN
+there;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 One pool thread per performance core, skipping SMT siblings:
 .Bd -literal -offset indent

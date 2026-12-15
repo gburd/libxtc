@@ -676,7 +676,7 @@ xtc_tnt_courier_main(void *arg)
 		}
 		if (rc == XTC_OK)
 			break;
-		if (rc != XTC_E_AGAIN) {
+		if (rc != XTC_E_TIMEDOUT) {
 			c.result = -EIO;
 			goto post;
 		}
@@ -726,7 +726,7 @@ xtc_tnt_courier_main(void *arg)
 					c.result = -ECANCELED;
 					goto post;
 				}
-				if (rc != XTC_OK && rc != XTC_E_AGAIN) {
+				if (rc != XTC_OK && rc != XTC_E_TIMEDOUT) {
 					c.result = -EIO;
 					goto post;
 				}

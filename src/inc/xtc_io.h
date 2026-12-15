@@ -211,19 +211,6 @@ XTC_API int          xtc_io_wakeup(xtc_io_t *io);
  * xtc_runtime_set_iowq_workers (xtc_runtime.h).
  */
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- * @context LOOP xtc_io_fini
- */
-XTC_DEPRECATED("use xtc_io_create")
-XTC_API int xtc_io_init(xtc_io_t **out);
-XTC_DEPRECATED("use xtc_io_destroy")
-XTC_API int xtc_io_fini(xtc_io_t *io);
-XTC_DEPRECATED("use xtc_runtime_set_iowq_workers")
-XTC_API void xtc_io_set_iowq_max_workers(unsigned bound, unsigned unbound);
-
 #ifdef __cplusplus
 }
 #endif

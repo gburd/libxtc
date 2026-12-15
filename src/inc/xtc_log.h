@@ -427,12 +427,6 @@ XTC__LOGARG_INTS(XTC__LOGARG_C_DEF)
 
 #endif /* !__cplusplus */
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-#define XTC_LOG_OPTS_DEFAULT XTC_LOG_OPTS_INIT
-XTC_DEPRECATED_MACRO(clang deprecated(XTC_LOG_OPTS_DEFAULT, "use XTC_LOG_OPTS_INIT"))
-
 #ifdef __cplusplus
 }
 #endif

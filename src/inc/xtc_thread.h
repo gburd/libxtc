@@ -289,8 +289,8 @@ typedef struct xtc_wait_item {
  *	revents says whether it fired, and *out_ready (may be NULL) counts
  *	the items that did.  A notify that fired had its signal CONSUMED,
  *	as xtc_notify_wait would; an fd is level-checked and left as is.
- *	Returns XTC_OK when at least one item fired, XTC_E_AGAIN on
- *	timeout, XTC_E_INVAL for a bad item, XTC_E_STATE from a fiber
+ *	Returns XTC_OK when at least one item fired, XTC_E_TIMEDOUT when
+ *	the wait runs out, XTC_E_INVAL for a bad item, XTC_E_STATE from a fiber
  *	(use xtc_proc_wait_fd and xtc_notify_wait there) or from the
  *	simulator's own thread while a simulation is active, in any build
  *	(nothing could end the wait).

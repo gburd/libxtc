@@ -425,14 +425,6 @@ XTC_API void xtc_tnt_stop(void);
 XTC_API xtc_tnt_spawn_error_t xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id,
     const void *args, size_t args_size);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context THREAD
- */
-XTC_DEPRECATED("use xtc_tnt_run")
-XTC_API int xtc_tnt_start(const xtc_tnt_spec_t *spec);
-
 #ifdef __cplusplus
 }
 #endif

@@ -133,10 +133,9 @@ does not own, duplicate, or close
 the caller retains ownership.
 It must be called from within a fiber, a proc or a coroutine; off a fiber
 it returns
-.Dv XTC_E_INVAL .
-Through 2.7 a coroutine got
-.Dv XTC_E_INVAL
-too.
+.Dv XTC_E_STATE
+.Po Dv XTC_E_INVAL No through 2.x Pc .
+Through 2.7 a coroutine was refused too.
 .Pp
 The timeout is measured against a deadline, so spurious wakes (for
 example
@@ -178,8 +177,8 @@ on a bad argument.
 returns
 .Dv XTC_OK
 when the fence signals,
-.Dv XTC_E_AGAIN
-on timeout (the fence never fired),
+.Dv XTC_E_TIMEDOUT
+when the wait runs out (the fence never fired),
 .Dv XTC_E_INVAL
 on a bad file descriptor, or
 .Dv XTC_E_NOSYS
@@ -210,13 +209,18 @@ or an
 error if the work could not be dispatched.  It works regardless of
 whether accelerator support was built in.
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh AVAILABILITY
 Accelerator support is selected at configure time with
 .Fl -with-accel Ns = Ns Ar auto Ns | Ns Ar yes Ns | Ns Ar no

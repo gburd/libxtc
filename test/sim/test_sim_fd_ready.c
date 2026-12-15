@@ -18,7 +18,7 @@
  *   MOVE    the device reschedules one job's fence to a later time
  *           before it is due: the waiter wakes at the later time.
  *   CANCEL  one job's fence is withdrawn (revents 0); its waiter's
- *           deadline ends the wait with XTC_E_AGAIN.
+ *           deadline ends the wait with XTC_E_TIMEDOUT.
  *
  * Every seed runs twice and must replay (the wake times, the order, the
  * scheduler state hash).  Planted bug (src/inc/xtc_dst_inject.h):
@@ -153,7 +153,7 @@ check(const struct run *r)
 	for (a = 0; a < N_JOBS; a++) {
 		const struct job *ja = &r->j[a];
 		if (a == r->cancel_job) {
-			if (ja->rc != XTC_E_AGAIN || ja->woke != 60 * MS)
+			if (ja->rc != XTC_E_TIMEDOUT || ja->woke != 60 * MS)
 				return "a withdrawn fence still fired";
 			continue;
 		}

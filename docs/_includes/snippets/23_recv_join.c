@@ -149,7 +149,7 @@ match_pair(const xtc_msg_info_t *msg, void *user)
  *   XTC_OK          both parts consumed, in *a and *b;
  *   XTC_E_NOTFOUND  the DOWN of j->ref came first: it is consumed, no
  *                   part is;
- *   XTC_E_AGAIN     the time ran out: nothing was consumed;
+ *   XTC_E_TIMEDOUT  the time ran out: nothing was consumed;
  *   XTC_E_NOMEM     copying the partner out failed: the first part is in
  *                   *a or *b and the partner is still queued.
  */
@@ -330,7 +330,7 @@ joiner(void *arg)
 	printf("nested: %s holding the A of %s, %zu left queued\n",
 	    xtc_strerror(rc), xtc_pid_eq(a.from, g_s1) ? "s1" : "?",
 	    queued());
-	expect(rc == XTC_E_AGAIN && xtc_pid_eq(a.from, g_s1) &&
+	expect(rc == XTC_E_TIMEDOUT && xtc_pid_eq(a.from, g_s1) &&
 	    queued() == 3, "nested: times out holding s1's A");
 
 	refill(loop);
@@ -345,7 +345,7 @@ joiner(void *arg)
 
 	rc = join_pair(&j, 5 * MS, &a, &b);
 	printf("join:   %s, %zu left queued\n", xtc_strerror(rc), queued());
-	expect(rc == XTC_E_AGAIN && queued() == 2,
+	expect(rc == XTC_E_TIMEDOUT && queued() == 2,
 	    "join: a timeout takes nothing");
 
 	(void)xtc_proc_spawn_monitor(loop, s3, NULL, NULL, &s3_pid, &j.ref);

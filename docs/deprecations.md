@@ -3,53 +3,47 @@ title: Deprecations
 parent: Reference
 nav_order: 14
 lede: >-
-  Every name deprecated in 2.x, what replaces it, and when it goes.
+  Every name 2.x deprecated, what replaced it, and its removal in 3.0.
 permalink: /reference/deprecations/
 ---
-libxtc 2.2 renames part of its API so that one verb has one meaning
+libxtc 2.2 renamed part of its API so that one verb has one meaning
 (the conventions in [ABI stability]({{ '/reference/abi-stability/' |
-relative_url }})), and 2.8 and 2.9 rename more as the conventions
-reach them.  Each old name below still works through the rest of
-2.x and is **removed in 3.0**.  Moving a program to the new names is a
-search and replace, except where the table says the arguments changed.
+relative_url }})), and 2.8 and 2.9 renamed more as the conventions
+reached them.  Each old name kept working through the rest of 2.x, as
+a deprecated bridge to the new one, and **3.0 removed it**: a 3.0 build
+of a program that still uses one fails to compile.  Moving a program to
+the new names is a search and replace, except where the table says the
+arguments changed (see "Moving to 3.0" below).
 
-How an old name keeps working:
+While 2.x carried them:
 
-- **A function** stays an exported symbol in its original version node
-  (`XTC_2.0` for most), so a binary built against 2.1 links and runs
-  against 2.2 with no rebuild.  It is a thin wrapper that calls the new function,
-  and its declaration carries `XTC_DEPRECATED("use xtc_new_name")`, so a
-  rebuild warns (`-Wdeprecated-declarations` on gcc and clang, C4996 on
-  MSVC).  The new name is a new symbol in the node of the release that
-  renamed it (`XTC_2.2`, `XTC_2.8`, or `XTC_2.9`).
-- **A type name** is a `typedef` of the new one, marked deprecated where
-  the compiler can mark a typedef (gcc, clang, MSVC).
-- **An enumerator** is an alias of the new one with the same value,
-  marked `XTC_DEPRECATED_ENUM` (gcc and clang; MSVC accepts it silently).
-- **A macro** is a `#define` of the new one, marked
-  `XTC_DEPRECATED_MACRO` (clang only: no other compiler can mark a
-  macro).
-- **Frozen** names (the lock layer: `docs/abi-stability.md`, "Frozen
-  surfaces") get the new spelling as an alias and keep the old one with
-  no warning.  3.0 makes the alias the name.
+- **A function** stayed an exported symbol in its original version node
+  (`XTC_2.0` for most), as a thin wrapper that called the new function,
+  and its declaration carried `XTC_DEPRECATED("use xtc_new_name")`, so a
+  rebuild warned (`-Wdeprecated-declarations` on gcc and clang, C4996 on
+  MSVC).
+- **A type name** was a `typedef` of the new one.
+- **An enumerator** was an alias of the new one with the same value,
+  marked `XTC_DEPRECATED_ENUM` (gcc and clang).
+- **A macro** was a `#define` of the new one, marked
+  `XTC_DEPRECATED_MACRO` (clang only).
+- **Frozen** names (the lock layer) got the new spelling as an alias
+  and kept the old one with no warning.
 
-`XTC_NO_DEPRECATION_WARNINGS`, defined before the first libxtc include,
-silences every one of these marks while a large codebase migrates.
-libxtc's own build compiles with `-Werror=deprecated-declarations`, so
-nothing in the library, its tests, its benches or its examples uses an
-old name, apart from `test/abi/test_deprecated_bridge.c`, which calls
-each old name once to prove it still works.
+`XTC_DEPRECATED`, `XTC_DEPRECATED_ENUM`, `XTC_DEPRECATED_MACRO`, and
+`XTC_NO_DEPRECATION_WARNINGS` stay in `xtc_export.h` for names a later
+3.x release deprecates.  libxtc's own build compiles with
+`-Werror=deprecated-declarations`.
 
 **Destructors.**  A new `*_destroy` returns `void`, and `NULL` is a
 no-op: a destructor cannot fail, so there is nothing to check.  The old
-`int`-returning `*_fini` keeps its contract exactly, including
-`XTC_E_INVAL` for `NULL` and `XTC_OK` otherwise, so code that tests its
-result keeps working until it moves to the new name.
+`int`-returning `*_fini` returned `XTC_E_INVAL` for `NULL` and `XTC_OK`
+otherwise; code that tested its result drops the test when it moves.
 
-## Renamed in 2.2 and later (removed in 3.0)
+## Removed in 3.0
 
 <!-- renames:begin -->
-| Old (deprecated in 2.2 unless noted) | New (2.2 unless noted) | Kind | Notes |
+| Old (deprecated in 2.2 unless noted, removed in 3.0) | New (2.2 unless noted) | Kind | Notes |
 |---|---|---|---|
 | `xtc_aio_open()` | `xtc_aio_open_fd()` | function | 2.9: the fd in a third argument: xtc_aio_open_fd(path, flags, &fd) returns XTC_OK (rule E1; the old name returned the fd) |
 | `xtc_aio_pread()` | `xtc_aio_read()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_read(fd, buf, len, off, &n) returns XTC_OK (rule E1; the old name returned the count) |
@@ -57,10 +51,14 @@ result keeps working until it moves to the new name.
 | `xtc_aio_pwrite()` | `xtc_aio_write()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_write(fd, buf, len, off, &n) returns XTC_OK |
 | `xtc_aio_pwritev()` | `xtc_aio_writev()` | function | 2.9: the count in a fifth argument: xtc_aio_writev(fd, iov, iovcnt, off, &n) returns XTC_OK |
 | `xtc_alloc_audit_enable()` | `xtc_runtime_set_alloc_audit()` | function |  |
+| `xtc_alrlock_create()` | `xtc_alrlock_create()` | changed | 3.0: arguments changed, as xtc_lrlock_create |
+| `xtc_alrlock_create_ex()` | `xtc_alrlock_create()` | function | 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT |
 | `xtc_amutex_create_ex()` | `xtc_amutex_create_flags()` | function | arguments reordered: (flags, out) |
 | `XTC_APP_OPTS_DEFAULT` | `XTC_APP_OPTS_INIT` | macro |  |
 | `xtc_async()` | `xtc_coro_spawn()` | function |  |
 | `xtc_await()` | `xtc_coro_join()` | function |  |
+| `xtc_barrier_create()` | `xtc_barrier_create()` | changed | 3.0: arguments changed: a 2.x call xtc_barrier_create(n, &b) takes an xtc_barrier_opts_t from XTC_BARRIER_OPTS_INIT with parties = n (a NULL opts is XTC_E_INVAL) |
+| `xtc_barrier_create_opts()` | `xtc_barrier_create()` | function | 3.0: the base name takes the options; same arguments |
 | `xtc_batch_cancel_mt()` | `xtc_batch_post_cancel()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
 | `xtc_batch_change_mt()` | `xtc_batch_post_change()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
 | `xtc_batch_close()` | `xtc_batch_shutdown()` | function |  |
@@ -93,12 +91,23 @@ result keeps working until it moves to the new name.
 | `xtc_io_init()` | `xtc_io_create()` | function |  |
 | `xtc_io_set_iowq_max_workers()` | `xtc_runtime_set_iowq_workers()` | function |  |
 | `XTC_LOCKMGR_OPTS_DEFAULT` | `XTC_LOCKMGR_OPTS_INIT` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LOCKMGR_OPTS_INIT |
+| `xtc_lockmgr_opts_t` | `xtc_lockmgr_opts_t` | changed | 3.0: size-first: start it from XTC_LOCKMGR_OPTS_INIT (a zeroed one is XTC_E_INVAL) |
+| `xtc_lockmgr_stat_t` | `xtc_lockmgr_stat_t` | changed | 3.0: size-first: start it from XTC_LOCKMGR_STAT_INIT before xtc_lockmgr_stat fills it |
 | `XTC_LOG_OPTS_DEFAULT` | `XTC_LOG_OPTS_INIT` | macro |  |
 | `xtc_loop_fini()` | `xtc_loop_destroy()` | function | the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK |
 | `xtc_loop_init()` | `xtc_loop_create()` | function |  |
+| `xtc_lrlock_create()` | `xtc_lrlock_create()` | changed | 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) takes an xtc_lrlock_opts_t from XTC_LRLOCK_OPTS_INIT with data_size, apply_fn, sync_fn and name set |
+| `xtc_lrlock_create_ex()` | `xtc_lrlock_create()` | function | 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT |
+| `xtc_lrlock_opts_t` | `xtc_lrlock_opts_t` | changed | 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL) |
 | `XTC_LW_EXCLUSIVE` | `XTC_LWLOCK_EXCLUSIVE` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LWLOCK_EXCLUSIVE |
 | `XTC_LW_SHARED` | `XTC_LWLOCK_SHARED` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LWLOCK_SHARED |
 | `xtc_lwlock_acquire_cond` | `xtc_lwlock_try_acquire` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only xtc_lwlock_try_acquire |
+| `xtc_match_ex_fn` | `xtc_match_fn` | type | 3.0: the xtc_msg_info_t predicate is named xtc_match_fn |
+| `xtc_match_fn` | `xtc_match_fn` | changed | 3.0: the predicate takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size |
+| `xtc_net_apply_tcp_opts()` | `xtc_net_apply_tcp_opts()` | changed | 3.0: arguments changed: a 2.x call xtc_net_apply_tcp_opts(fd, opts) is xtc_net_apply_tcp_opts(fd, opts, NULL) |
+| `xtc_net_apply_tcp_opts_ex()` | `xtc_net_apply_tcp_opts()` | function | 3.0: the base name takes out_applied; same arguments, but a NULL out_applied succeeds (the old name: XTC_E_INVAL) |
+| `xtc_notify_create()` | `xtc_notify_create()` | changed | 3.0: arguments changed: a 2.x call xtc_notify_create(&n) is xtc_notify_create(NULL, &n) |
+| `xtc_notify_create_opts()` | `xtc_notify_create()` | function | 3.0: the base name takes the options; same arguments |
 | `XTC_PARK_FD` | `XTC_PROC_PARK_FD` | enum | same value |
 | `XTC_PARK_MAILBOX` | `XTC_PROC_PARK_MAILBOX` | enum | same value |
 | `XTC_PARK_NONE` | `XTC_PROC_PARK_NONE` | enum | same value |
@@ -113,6 +122,9 @@ result keeps working until it moves to the new name.
 | `xtc_rcu_retire_async_d()` | `xtc_rcu_domain_retire_async()` | function | 2.9: the handle names the call first (rule N1); same arguments |
 | `xtc_rcu_retire_d()` | `xtc_rcu_domain_retire()` | function | 2.9: the handle names the call first (rule N1); same arguments |
 | `xtc_rcu_synchronize_d()` | `xtc_rcu_domain_synchronize()` | function | 2.9: the handle names the call first (rule N1); same arguments |
+| `xtc_recv_match()` | `xtc_recv_match()` | changed | 3.0: arguments changed: a 2.x call xtc_recv_match(fn, user, &m, &n, timeout_ns) is xtc_recv_match(0, fn, user, &m, &n, NULL, timeout_ns), and fn takes (const xtc_msg_info_t *msg, void *user) |
+| `xtc_recv_match_ex()` | `xtc_recv_match()` | function | 3.0: the base name takes the mark, the predicate and out_info; same arguments |
+| `xtc_recv_match_since()` | `xtc_recv_match()` | function | 3.0: call it as xtc_recv_match(mark, fn, user, &m, &n, NULL, timeout_ns); fn takes (const xtc_msg_info_t *msg, void *user) |
 | `xtc_reg_register()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, 0); a taken name is XTC_E_EXIST (the old name: XTC_E_INVAL) |
 | `xtc_reg_register_dup()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, key, pid, NULL, XTC_REG_DUP) |
 | `xtc_reg_register_mon()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, XTC_REG_MONITOR) |
@@ -185,18 +197,18 @@ keeps its arguments and result; `scripts/migrate-3.0.txt` lists the
 others with how to call the new name.  See
 [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}).
 
+## The `xtc_rwlock` name
+
+3.0 removed the `xtc_rwlock_*` bridges and the `xtc_rwlock_t` typedef
+with the rest of the table, and does not reuse the name: a 2.x program
+that still calls them fails to build against 3.0, instead of silently
+changing from a thread lock to a fiber lock.  The blocking OS-thread
+lock is `xtc_thrd_rwlock_*`, and its struct tag is now
+`struct xtc_thrd_rwlock` (it was `struct xtc_rwlock`).  3.1 gives the
+name to the fiber-parking reader/writer lock, `xtc_arwlock_*` today.
+
 ## Planned for 3.0 (not done in 2.x)
 
-- Every name in the table above is removed, and `src/xtc_deprecated.c`
-  with it.
-- `xtc_arwlock_*` / `xtc_arwlock_t` (the fiber-parking reader/writer
-  lock) becomes `xtc_rwlock_*` / `xtc_rwlock_t`, reusing the name the
-  blocking OS-thread lock gave up in 2.2 (it is `xtc_thrd_rwlock_*`
-  now).  3.0 removes the deprecated `xtc_rwlock_*` bridges first, so a
-  2.x program that still calls them fails to build against 3.0 instead
-  of silently changing from a thread lock to a fiber lock.  The struct
-  tag of the thread lock (`struct xtc_rwlock`) is renamed then too; in
-  2.x it stays, so the old and new typedef names are one type.
 - The frozen lock-layer aliases (`XTC_LWLOCK_*`, `xtc_lwlock_try_acquire`,
   `XTC_LOCKMGR_OPTS_INIT`) become the only names.
 - `xtc_notify_create` and `xtc_barrier_create` take their options:
@@ -223,10 +235,3 @@ others with how to call the new name.  See
     `xtc_lrlock_opts_t` with an `XTC_LRLOCK_OPTS_INIT` when the lock
     layer is unfrozen; the positional creates go.  In 2.x the lock
     layer is frozen, and a new name could only be the plain create.
-- `xtc_aio_pread`, `xtc_aio_pwrite`, `xtc_aio_preadv`, `xtc_aio_pwritev`
-  and `xtc_aio_open` go with the rest of the table, leaving
-  `xtc_aio_read`, `_write`, `_readv`, `_writev` and `_open_fd` as the
-  only forms, so no `xtc_aio` call returns a count or a descriptor in
-  its int.  `xtc_aio_req_t.len` becomes `size_t` (and the struct's
-  layout changes with it), so a batched request takes the length a
-  scalar call does.

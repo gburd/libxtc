@@ -104,12 +104,18 @@ return
 or a negative
 .Dv XTC_E_*
 code;
-.Fn xtc_credit_acquire
-and
 .Fn xtc_credit_try_acquire
+(and
+.Fn xtc_credit_acquire
+with
+.Dv XTC_NOWAIT )
 return
 .Dv XTC_E_AGAIN
-when no credit is available, and
+when no credit is available,
+.Fn xtc_credit_acquire
+returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
 .Fn xtc_credit_release
 returns
 .Dv XTC_E_INVAL
@@ -124,13 +130,18 @@ return counts.
 .Fn xtc_credit_destroy
 returns no value.
 .Pp
-The timed waits on this page predate
-.Dv XTC_E_TIMEDOUT :
-a wait that runs out returns
-.Dv XTC_E_AGAIN ,
-which
+A timed wait on this page returns
+.Dv XTC_E_TIMEDOUT
+when its wait runs out, and
+.Dv XTC_E_AGAIN
+only for an
+.Dv XTC_NOWAIT
+attempt that found nothing.
+Through 2.x it returned
+.Dv XTC_E_AGAIN
+for both;
 .Xr xtc_err_is_timeout 3
-accepts.
+accepts either.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 xtc_credit_t *cw;
