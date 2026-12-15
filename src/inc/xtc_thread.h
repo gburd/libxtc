@@ -32,8 +32,8 @@ typedef struct xtc_notify xtc_notify_t;
  * or an L3 exactly when the ids match.  -1 is "the platform does not
  * say"; nothing is guessed.
  */
-typedef struct xtc_topo_cpu {
-	size_t size;    /* sizeof(xtc_topo_cpu_t): XTC_TOPO_CPU_INIT */
+typedef struct xtc_topology_cpu {
+	size_t size;    /* sizeof(xtc_topology_cpu_t): XTC_TOPOLOGY_CPU_INIT */
 	int cpu;        /* logical CPU id (what xtc_thread_set_cpus takes) */
 	int core;       /* lowest CPU of its SMT sibling set */
 	int package;    /* socket / package id */
@@ -42,9 +42,9 @@ typedef struct xtc_topo_cpu {
 	int node;       /* NUMA node */
 	int capacity;   /* speed vs the fastest CPU, 1..1024; 0 unknown */
 	int perf_class; /* 0 the fastest class (P-cores), 1 the next */
-} xtc_topo_cpu_t;
+} xtc_topology_cpu_t;
 
-#define XTC_TOPO_CPU_INIT { .size = sizeof(xtc_topo_cpu_t) }
+#define XTC_TOPOLOGY_CPU_INIT { .size = sizeof(xtc_topology_cpu_t) }
 
 /*
  * xtc_topology --
@@ -67,11 +67,11 @@ typedef struct xtc_topo_cpu {
  *	Linux): call it at start-up and cache the result.  Under the
  *	simulator it is a fixed synthetic 8-CPU host (xtc_thread(3)).
  *
- * PUBLIC: int xtc_topology __P((xtc_topo_cpu_t *, int));
+ * PUBLIC: int xtc_topology __P((xtc_topology_cpu_t *, int));
  *
  * @context ANY
  */
-XTC_API int xtc_topology(xtc_topo_cpu_t *out, int max);
+XTC_API int xtc_topology(xtc_topology_cpu_t *out, int max);
 
 /*
  * xtc_thread_set_cpus --
@@ -95,11 +95,11 @@ XTC_API int xtc_thread_set_cpus(const int *cpus, int n);
  * A thread's power/performance class, for xtc_thread_set_qos and the
  * opts fields that apply one to the threads libxtc starts.
  */
-typedef enum xtc_qos_class {
+typedef enum xtc_qos {
 	XTC_QOS_DEFAULT     = 0,  /* let the system decide (the default) */
 	XTC_QOS_EFFICIENT   = 1,  /* prefer efficiency over speed */
 	XTC_QOS_PERFORMANCE = 2   /* ask not to be throttled or demoted */
-} xtc_qos_class_t;
+} xtc_qos_t;
 
 /*
  * xtc_thread_set_qos --
@@ -143,9 +143,9 @@ XTC_API int xtc_thread_set_qos(int cls);
  * opts fields that apply one to the threads libxtc starts (2.9).
  */
 typedef enum xtc_thread_sched {
-	XTC_SCHED_NORMAL = 0,   /* the default time-sharing policy */
-	XTC_SCHED_BATCH  = 1,   /* CPU-bound: no wake-up preemption */
-	XTC_SCHED_IDLE   = 2    /* runs only when nothing else wants the CPU */
+	XTC_THREAD_SCHED_NORMAL = 0, /* the default time-sharing policy */
+	XTC_THREAD_SCHED_BATCH  = 1, /* CPU-bound: no wake-up preemption */
+	XTC_THREAD_SCHED_IDLE   = 2  /* runs only on CPU time nothing else wants */
 } xtc_thread_sched_t;
 
 /*
@@ -206,7 +206,7 @@ typedef struct xtc_thread_opts {
 	                      * (xtc_thread_set_cpus); NULL: not pinned */
 	int         n_cpus;
 	int         sched;   /* xtc_thread_sched_t; 0 (NORMAL) changes nothing */
-	int         qos;     /* xtc_qos_class_t; 0 (DEFAULT) changes nothing */
+	int         qos;     /* xtc_qos_t; 0 (DEFAULT) changes nothing */
 	/* NB: a field appended here starts at offset 40, not 36: bytes 36
 	 * to 39 are this struct's tail padding, which a caller need not
 	 * have zeroed. */

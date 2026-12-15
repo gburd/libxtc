@@ -132,7 +132,7 @@ test_qos_hint(const MunitParameter p[], void *d)
 static int
 usable_cpu(int which)
 {
-	xtc_topo_cpu_t t[256];
+	xtc_topology_cpu_t t[256];
 	int n, i;
 
 	n = xtc_topology(NULL, 0);
@@ -286,7 +286,7 @@ test_affinity_enforced(const MunitParameter p[], void *d)
 static MunitResult
 test_topology(const MunitParameter p[], void *d)
 {
-	xtc_topo_cpu_t t[256], one[2];
+	xtc_topology_cpu_t t[256], one[2];
 	int n, m, i, j, top = 0;
 
 	(void)p;
@@ -392,8 +392,8 @@ test_topology(const MunitParameter p[], void *d)
 		int cpu1;
 		memset(odd, 0, sizeof odd);
 		memcpy(odd, &sz, sizeof sz);
-		munit_assert_int(xtc_topology((xtc_topo_cpu_t *)(void *)odd, 4),
-		    ==, n);
+		munit_assert_int(xtc_topology(
+		    (xtc_topology_cpu_t *)(void *)odd, 4), ==, n);
 		if (n >= 2) {
 			memcpy(&got, odd + sz, sizeof got);
 			memcpy(&cpu1, odd + sz + sizeof(size_t), sizeof cpu1);
@@ -411,7 +411,7 @@ static int g_fiber_topo_rc;
 static void
 topo_in_fiber(void *arg)
 {
-	xtc_topo_cpu_t t[4];
+	xtc_topology_cpu_t t[4];
 
 	(void)arg;
 	memset(t, 0, sizeof t);
@@ -638,12 +638,14 @@ test_set_sched(const MunitParameter p[], void *d)
 	(void)d;
 	munit_assert_int(xtc_thread_set_sched(-1), ==, XTC_E_INVAL);
 	munit_assert_int(xtc_thread_set_sched(3), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_thread_set_sched(XTC_SCHED_NORMAL), ==, XTC_OK);
+	munit_assert_int(xtc_thread_set_sched(XTC_THREAD_SCHED_NORMAL), ==,
+	    XTC_OK);
 #if defined(__linux__)
 	{
-		static const int pol[3][2] = { { XTC_SCHED_NORMAL, SCHED_OTHER },
-			{ XTC_SCHED_BATCH, SCHED_BATCH },
-			{ XTC_SCHED_IDLE, SCHED_IDLE } };
+		static const int pol[3][2] = {
+			{ XTC_THREAD_SCHED_NORMAL, SCHED_OTHER },
+			{ XTC_THREAD_SCHED_BATCH, SCHED_BATCH },
+			{ XTC_THREAD_SCHED_IDLE, SCHED_IDLE } };
 		xtc_par_opts_t po = XTC_PAR_OPTS_INIT;
 		xtc_par_t *pl = NULL;
 		pthread_t th;
@@ -661,7 +663,7 @@ test_set_sched(const MunitParameter p[], void *d)
 		po.n_workers = 3;
 		po.sched = 9;
 		munit_assert_int(xtc_par_create(&po, &pl), ==, XTC_E_INVAL);
-		po.sched = XTC_SCHED_IDLE;
+		po.sched = XTC_THREAD_SCHED_IDLE;
 		po.spin_ns = 0;
 		munit_assert_int(xtc_par_create(&po, &pl), ==, XTC_OK);
 		for (i = 0; i < 4; i++)

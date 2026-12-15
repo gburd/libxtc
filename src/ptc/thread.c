@@ -84,7 +84,7 @@ th_body(void *arg)
 	(void)xtc_thread_register(t->name, NULL);
 	if (t->n_cpus > 0)
 		rc = xtc_thread_set_cpus(t->cpus, t->n_cpus);
-	if (rc == XTC_OK && t->sched != XTC_SCHED_NORMAL)
+	if (rc == XTC_OK && t->sched != XTC_THREAD_SCHED_NORMAL)
 		rc = xtc_thread_set_sched(t->sched);
 	/* A class is a request the platform may not have (Linux): ignored,
 	 * as xtc_exec_opts_t.qos and xtc_par_opts_t.qos are. */

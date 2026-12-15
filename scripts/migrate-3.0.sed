@@ -92,6 +92,10 @@ s/(^|[^A-Za-z0-9_])xtc_preempt_set_involuntary([^A-Za-z0-9_]|$)/\1xtc_runtime_se
 s/(^|[^A-Za-z0-9_])xtc_preempt_set_involuntary([^A-Za-z0-9_]|$)/\1xtc_runtime_set_preempt_involuntary\2/g
 s/(^|[^A-Za-z0-9_])xtc_promise_drop([^A-Za-z0-9_]|$)/\1xtc_promise_destroy\2/g
 s/(^|[^A-Za-z0-9_])xtc_promise_drop([^A-Za-z0-9_]|$)/\1xtc_promise_destroy\2/g
+s/(^|[^A-Za-z0-9_])xtc_qos_class([^A-Za-z0-9_]|$)/\1xtc_qos\2/g
+s/(^|[^A-Za-z0-9_])xtc_qos_class([^A-Za-z0-9_]|$)/\1xtc_qos\2/g
+s/(^|[^A-Za-z0-9_])xtc_qos_class_t([^A-Za-z0-9_]|$)/\1xtc_qos_t\2/g
+s/(^|[^A-Za-z0-9_])xtc_qos_class_t([^A-Za-z0-9_]|$)/\1xtc_qos_t\2/g
 s/(^|[^A-Za-z0-9_])xtc_rcu_current_epoch_d([^A-Za-z0-9_]|$)/\1xtc_rcu_domain_current_epoch\2/g
 s/(^|[^A-Za-z0-9_])xtc_rcu_current_epoch_d([^A-Za-z0-9_]|$)/\1xtc_rcu_domain_current_epoch\2/g
 s/(^|[^A-Za-z0-9_])xtc_rcu_read_lock_d([^A-Za-z0-9_]|$)/\1xtc_rcu_domain_read_lock\2/g
@@ -122,6 +126,12 @@ s/(^|[^A-Za-z0-9_])xtc_rwlock_unlock([^A-Za-z0-9_]|$)/\1xtc_thrd_rwlock_unlock\2
 s/(^|[^A-Za-z0-9_])xtc_rwlock_unlock([^A-Za-z0-9_]|$)/\1xtc_thrd_rwlock_unlock\2/g
 s/(^|[^A-Za-z0-9_])xtc_rwlock_wrlock([^A-Za-z0-9_]|$)/\1xtc_thrd_rwlock_wrlock\2/g
 s/(^|[^A-Za-z0-9_])xtc_rwlock_wrlock([^A-Za-z0-9_]|$)/\1xtc_thrd_rwlock_wrlock\2/g
+s/(^|[^A-Za-z0-9_])XTC_SCHED_BATCH([^A-Za-z0-9_]|$)/\1XTC_THREAD_SCHED_BATCH\2/g
+s/(^|[^A-Za-z0-9_])XTC_SCHED_BATCH([^A-Za-z0-9_]|$)/\1XTC_THREAD_SCHED_BATCH\2/g
+s/(^|[^A-Za-z0-9_])XTC_SCHED_IDLE([^A-Za-z0-9_]|$)/\1XTC_THREAD_SCHED_IDLE\2/g
+s/(^|[^A-Za-z0-9_])XTC_SCHED_IDLE([^A-Za-z0-9_]|$)/\1XTC_THREAD_SCHED_IDLE\2/g
+s/(^|[^A-Za-z0-9_])XTC_SCHED_NORMAL([^A-Za-z0-9_]|$)/\1XTC_THREAD_SCHED_NORMAL\2/g
+s/(^|[^A-Za-z0-9_])XTC_SCHED_NORMAL([^A-Za-z0-9_]|$)/\1XTC_THREAD_SCHED_NORMAL\2/g
 s/(^|[^A-Za-z0-9_])xtc_scope_close([^A-Za-z0-9_]|$)/\1xtc_scope_leave\2/g
 s/(^|[^A-Za-z0-9_])xtc_scope_close([^A-Za-z0-9_]|$)/\1xtc_scope_leave\2/g
 s/(^|[^A-Za-z0-9_])xtc_scope_open([^A-Za-z0-9_]|$)/\1xtc_scope_enter\2/g
@@ -150,6 +160,12 @@ s/(^|[^A-Za-z0-9_])xtc_tls_sni_cb_t([^A-Za-z0-9_]|$)/\1xtc_tls_sni_fn\2/g
 s/(^|[^A-Za-z0-9_])xtc_tls_sni_cb_t([^A-Za-z0-9_]|$)/\1xtc_tls_sni_fn\2/g
 s/(^|[^A-Za-z0-9_])xtc_tnt_start([^A-Za-z0-9_]|$)/\1xtc_tnt_run\2/g
 s/(^|[^A-Za-z0-9_])xtc_tnt_start([^A-Za-z0-9_]|$)/\1xtc_tnt_run\2/g
+s/(^|[^A-Za-z0-9_])xtc_topo_cpu([^A-Za-z0-9_]|$)/\1xtc_topology_cpu\2/g
+s/(^|[^A-Za-z0-9_])xtc_topo_cpu([^A-Za-z0-9_]|$)/\1xtc_topology_cpu\2/g
+s/(^|[^A-Za-z0-9_])XTC_TOPO_CPU_INIT([^A-Za-z0-9_]|$)/\1XTC_TOPOLOGY_CPU_INIT\2/g
+s/(^|[^A-Za-z0-9_])XTC_TOPO_CPU_INIT([^A-Za-z0-9_]|$)/\1XTC_TOPOLOGY_CPU_INIT\2/g
+s/(^|[^A-Za-z0-9_])xtc_topo_cpu_t([^A-Za-z0-9_]|$)/\1xtc_topology_cpu_t\2/g
+s/(^|[^A-Za-z0-9_])xtc_topo_cpu_t([^A-Za-z0-9_]|$)/\1xtc_topology_cpu_t\2/g
 s/(^|[^A-Za-z0-9_])xtc_tuning_check([^A-Za-z0-9_]|$)/\1xtc_runtime_tuning_check\2/g
 s/(^|[^A-Za-z0-9_])xtc_tuning_check([^A-Za-z0-9_]|$)/\1xtc_runtime_tuning_check\2/g
 s/(^|[^A-Za-z0-9_])xtc_xlink([^A-Za-z0-9_]|$)/\1xtc_xproc_link\2/g

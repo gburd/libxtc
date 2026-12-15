@@ -192,6 +192,14 @@ code.
 <!-- renames3:begin -->
 | 2.x name | 3.0 name | Kind | Notes |
 |---|---|---|---|
+| `XTC_SCHED_BATCH` | `XTC_THREAD_SCHED_BATCH` | enum | xtc_thread.h: the policy's constants take its type's prefix (rule N4); XTC_SCHED_* is xtc_sched.h's family |
+| `XTC_SCHED_IDLE` | `XTC_THREAD_SCHED_IDLE` | enum | as XTC_SCHED_BATCH |
+| `XTC_SCHED_NORMAL` | `XTC_THREAD_SCHED_NORMAL` | enum | as XTC_SCHED_BATCH |
+| `xtc_qos_class` | `xtc_qos` | tag | the tag of xtc_qos_class_t (enum xtc_qos_class) |
+| `xtc_qos_class_t` | `xtc_qos_t` | type | xtc_thread.h: the type takes its constants' prefix, XTC_QOS_* (rule N4) |
+| `xtc_topo_cpu` | `xtc_topology_cpu` | tag | the tag of xtc_topo_cpu_t (struct xtc_topo_cpu) |
+| `xtc_topo_cpu_t` | `xtc_topology_cpu_t` | type | xtc_thread.h: one spelling of the noun, the one xtc_topology uses (rule N2) |
+| `XTC_TOPO_CPU_INIT` | `XTC_TOPOLOGY_CPU_INIT` | macro | as xtc_topo_cpu_t |
 <!-- renames3:end -->
 
 ## Moving to 3.0

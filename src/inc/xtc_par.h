@@ -61,7 +61,7 @@ typedef struct xtc_par_opts {
 	int         chunks_per_worker; /* chunk count per worker when xtc_par_run's
 	                                * chunk is 0; default 8 */
 	const char *name;              /* thread names, xtc_inspect; default "par" */
-	int         qos;               /* xtc_qos_class_t for the pool threads;
+	int         qos;               /* xtc_qos_t for the pool threads;
 	                                * 0 (XTC_QOS_DEFAULT) leaves them as the
 	                                * system decides.  See xtc_thread_set_qos
 	                                * (xtc_thread.h). */
@@ -114,8 +114,8 @@ typedef struct xtc_par_opts {
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
 	/* xtc_thread_sched_t for the pool threads (2.9), each applying it to
-	 * itself as it starts; 0 (XTC_SCHED_NORMAL) changes nothing.
-	 * XTC_SCHED_IDLE makes the pool yield its cores to every other
+	 * itself as it starts; 0 (XTC_THREAD_SCHED_NORMAL) changes nothing.
+	 * XTC_THREAD_SCHED_IDLE makes the pool yield its cores to every other
 	 * thread, which is how a batch pool shares cores with loops; a
 	 * platform without the policy is XTC_E_NOSYS at create
 	 * (xtc_thread_set_sched, xtc_thread.h).  The caller, worker 0,

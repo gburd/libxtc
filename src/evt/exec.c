@@ -41,7 +41,7 @@ static inline int64_t __xtc_io_sim_next_due(xtc_io_t *io)
 
 struct xtc_exec {
 	int           n_loops;
-	int           qos;             /* xtc_qos_class_t for the worker
+	int           qos;             /* xtc_qos_t for the worker
 	                                * threads, applied by each worker to
 	                                * itself at start-up */
 	xtc_loop_t  **loops;
@@ -442,7 +442,7 @@ __xtc_exec_worker(void *arg)
 static int
 exec_place_plan(const xtc_exec_opts_t *o, int *n_loops, int **out)
 {
-	xtc_topo_cpu_t *t;
+	xtc_topology_cpu_t *t;
 	int *plan, n, i, j, k, rc, cap;
 
 	*out = NULL;

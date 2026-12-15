@@ -5,3 +5,12 @@ one.  Not compiled.  A line holding "keep:" must come out unchanged.
 Every row of that table has a use here.
 
 	/* keep: xtc_sim_buggify_active_count() is not a renamed name */
+
+xtc_thread.h:
+	xtc_topo_cpu_t cpus[64];
+	struct xtc_topo_cpu *c = &cpus[0];
+	cpus[0] = (xtc_topo_cpu_t)XTC_TOPO_CPU_INIT;
+	xtc_qos_class_t q = XTC_QOS_PERFORMANCE; enum xtc_qos_class e;
+	(void)xtc_thread_set_sched(XTC_SCHED_BATCH);
+	po.sched = XTC_SCHED_IDLE; if (got == XTC_SCHED_NORMAL) {}
+	/* keep: XTC_SCHED_DEFAULT XTC_SCHED_YIELD xtc_topology_cpu_t */

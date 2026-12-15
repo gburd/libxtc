@@ -45,7 +45,7 @@ typedef struct xtc_run_class *xtc_exec_class_t;
 typedef struct xtc_exec_opts {
 	size_t  size;    /* sizeof(xtc_exec_opts_t): XTC_EXEC_OPTS_INIT */
 	int     n_loops; /* loops (one OS thread each); <= 0: one per CPU */
-	/* xtc_qos_class_t for the loop threads; 0 (XTC_QOS_DEFAULT) keeps
+	/* xtc_qos_t for the loop threads; 0 (XTC_QOS_DEFAULT) keeps
 	 * the library's own choice (xtc_thread_set_qos, xtc_thread.h); 2.4.
 	 * 64 bits so it lies past the 2.3 struct's tail padding: a caller
 	 * built against 2.3 passes .size 16 with bytes 12 to 15 unset, and

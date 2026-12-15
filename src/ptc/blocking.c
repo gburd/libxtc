@@ -284,7 +284,7 @@ blk_place_self(void)
 	if (n > 0 && (rc = xtc_thread_set_cpus(g_cpus, n)) != XTC_OK)
 		XTC_LOG_WARN_F("xtc_blocking: a pool thread could not pin to "
 		    "its %d CPUs (rc %d); it runs unpinned", n, rc);
-	if (sched != XTC_SCHED_NORMAL &&
+	if (sched != XTC_THREAD_SCHED_NORMAL &&
 	    (rc = xtc_thread_set_sched(sched)) != XTC_OK)
 		XTC_LOG_WARN_F("xtc_blocking: a pool thread could not take "
 		    "scheduling policy %d (rc %d)", sched, rc);
@@ -417,7 +417,7 @@ xtc_runtime_set_blocking_threads(int nthreads)
 static int
 blk_cpus_valid(const int *cpus, int n)
 {
-	xtc_topo_cpu_t *t;
+	xtc_topology_cpu_t *t;
 	int nt, i, j, rc = XTC_OK;
 
 	if ((nt = xtc_topology(NULL, 0)) < 0)

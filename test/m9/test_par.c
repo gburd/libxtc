@@ -183,7 +183,7 @@ hog(void *arg)
 static MunitResult
 test_steal_busy_core(const MunitParameter p[], void *d)
 {
-	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
+	xtc_topology_cpu_t t[64] = { XTC_TOPOLOGY_CPU_INIT };
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
 	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
 	struct cover *c = calloc(1, sizeof *c);
@@ -308,7 +308,7 @@ win_counts_of(const int *cpus, int hog_cpu, int64_t contended_ns,
 static MunitResult
 test_contended_window(const MunitParameter p[], void *d)
 {
-	xtc_topo_cpu_t t[64] = { XTC_TOPO_CPU_INIT };
+	xtc_topology_cpu_t t[64] = { XTC_TOPOLOGY_CPU_INIT };
 	struct cover *c = calloc(1, sizeof *c);
 	struct win_counts hogged, quiet, hog_off;
 	int64_t win = 0; /* the default lease */

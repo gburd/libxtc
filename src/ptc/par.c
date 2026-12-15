@@ -217,7 +217,7 @@ struct xtc_par {
 	xtc_loop_t *home; /* a fiber's dispatch: the fiber's loop (atomic) */
 	int n_workers;
 	int cpw;
-	int qos;          /* xtc_qos_class_t for the pool threads */
+	int qos;          /* xtc_qos_t for the pool threads */
 	int sched;        /* xtc_thread_sched_t for the pool threads */
 	int virt;         /* no threads (simulator) */
 	int caller_phase; /* PC_* (par_caller_step) */
@@ -963,7 +963,7 @@ par_thread(void *arg)
 	if (p->qos != XTC_QOS_DEFAULT)
 		(void)xtc_thread_set_qos(p->qos);
 	/* A refused policy fails the create, like a refused pin. */
-	if (me->pin_rc == XTC_OK && p->sched != XTC_SCHED_NORMAL)
+	if (me->pin_rc == XTC_OK && p->sched != XTC_THREAD_SCHED_NORMAL)
 		me->pin_rc = xtc_thread_set_sched(p->sched);
 	/* The thread's own run-delay counter, for its contended lease; a
 	 * kernel that has none leaves -1 and the lease simply expires. */

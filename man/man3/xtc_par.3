@@ -106,7 +106,7 @@ Each thread registers itself
 .Pq Fn xtc_thread_register , Xr xtc_proc 3 .
 .It Va qos
 an
-.Vt xtc_qos_class_t
+.Vt xtc_qos_t
 for the pool threads, which each apply it to themselves as they start
 .Pq Xr xtc_thread 3 ;
 0
@@ -127,9 +127,9 @@ for the pool threads (2.9), which each apply it to themselves as they
 start
 .Pq Xr xtc_thread_set_sched 3 ;
 0
-.Pq Dv XTC_SCHED_NORMAL
+.Pq Dv XTC_THREAD_SCHED_NORMAL
 changes nothing.
-.Dv XTC_SCHED_IDLE
+.Dv XTC_THREAD_SCHED_IDLE
 makes the pool take only CPU time no other thread wants, which is how a
 batch pool shares cores with a server's loops; the caller, worker 0,
 keeps its own policy.

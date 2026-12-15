@@ -1484,7 +1484,7 @@ place_run(xtc_exec_t *e)
 static MunitResult
 test_place(const MunitParameter p[], void *d)
 {
-	xtc_topo_cpu_t t[PL_MAX];
+	xtc_topology_cpu_t t[PL_MAX];
 	xtc_exec_opts_t o = XTC_EXEC_OPTS_INIT;
 	xtc_exec_t *e = NULL;
 	int cpus[2], bad[2], n, i, j, cores = 0, other = -1;

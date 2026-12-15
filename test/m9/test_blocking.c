@@ -1122,26 +1122,26 @@ test_pool_sched(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_runtime_get_blocking_sched(NULL), ==,
 	    XTC_E_INVAL);
 	munit_assert_int(xtc_runtime_get_blocking_sched(&pol), ==, XTC_OK);
-	munit_assert_int(pol, ==, XTC_SCHED_NORMAL);
+	munit_assert_int(pol, ==, XTC_THREAD_SCHED_NORMAL);
 #if defined(__linux__)
 	{
 		int seen = -1, r = -1;
 
-		munit_assert_int(xtc_runtime_set_blocking_sched(XTC_SCHED_BATCH),
-		    ==, XTC_OK);
+		munit_assert_int(xtc_runtime_set_blocking_sched(
+		    XTC_THREAD_SCHED_BATCH), ==, XTC_OK);
 		munit_assert_int(xtc_runtime_get_blocking_sched(&pol), ==,
 		    XTC_OK);
-		munit_assert_int(pol, ==, XTC_SCHED_BATCH);
+		munit_assert_int(pol, ==, XTC_THREAD_SCHED_BATCH);
 		munit_assert_int(xtc_blocking_run_off_loop(sched_of_fn, &seen,
 		    &r), ==, XTC_OK);
 		munit_assert_int(seen, ==, SCHED_BATCH);
-		munit_assert_int(xtc_runtime_set_blocking_sched(XTC_SCHED_IDLE),
-		    ==, XTC_E_STATE);
+		munit_assert_int(xtc_runtime_set_blocking_sched(
+		    XTC_THREAD_SCHED_IDLE), ==, XTC_E_STATE);
 	}
 #endif
 	xtc_blocking_shutdown();
-	munit_assert_int(xtc_runtime_set_blocking_sched(XTC_SCHED_NORMAL), ==,
-	    XTC_OK);
+	munit_assert_int(xtc_runtime_set_blocking_sched(
+	    XTC_THREAD_SCHED_NORMAL), ==, XTC_OK);
 	return MUNIT_OK;
 }
 

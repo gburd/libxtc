@@ -41,7 +41,7 @@ batch_step(void *arg, int worker, int start, int end)
 int
 main(void)
 {
-	static xtc_topo_cpu_t t[MAXCPU];
+	static xtc_topology_cpu_t t[MAXCPU];
 	static int loop_cpus[MAXCPU], other[MAXCPU];
 	xtc_exec_opts_t eo = XTC_EXEC_OPTS_INIT;
 	xtc_par_opts_t po = XTC_PAR_OPTS_INIT;
@@ -82,10 +82,10 @@ main(void)
 
 	/* 4. A batch pool on the loops' cores, yielding to them. */
 	po.n_workers = cores;
-	po.sched = XTC_SCHED_IDLE;
+	po.sched = XTC_THREAD_SCHED_IDLE;
 	rc = xtc_par_create(&po, &batch);
 	if (rc == XTC_E_NOSYS) {
-		po.sched = XTC_SCHED_NORMAL;   /* no idle policy here */
+		po.sched = XTC_THREAD_SCHED_NORMAL;   /* no idle policy here */
 		rc = xtc_par_create(&po, &batch);
 	}
 	if (rc != XTC_OK || xtc_par_run(batch, batch_step, NULL, 64, 0) !=
