@@ -656,11 +656,11 @@ link and one atomics layer, are that gate's own numbering, not these.)
       domain `_d` calls (xtc_rcu_domain_*), the batch `_mt` calls
       (xtc_batch_post*), xtc_down_decode_ex (xtc_down_info) and
       xtc_runtime_tuning_check_ex (xtc_runtime_tuning_visit), with
-      deprecated bridges that 3.0 removed.  The ones that stay until
-      3.0, where each folds into its base call: xtc_notify_create_opts,
-      xtc_barrier_create_opts, xtc_recv_match_ex,
-      xtc_net_apply_tcp_opts_ex, xtc_lrlock_create_ex,
-      xtc_alrlock_create_ex (docs/deprecations.md, "Planned for 3.0").
+      deprecated bridges that 3.0 removed.  3.0 folded the rest into
+      their base calls: xtc_notify_create_opts, xtc_barrier_create_opts,
+      xtc_recv_match_ex (and _since), xtc_net_apply_tcp_opts_ex,
+      xtc_lrlock_create_ex and xtc_alrlock_create_ex
+      (docs/upgrading-3.0.md, "Folded names").
 
 7. LIFECYCLE (one meaning per verb)
    L1 create/destroy: the library allocates and frees a handle.
@@ -723,7 +723,7 @@ link and one atomics layer, are that gate's own numbering, not these.)
 10. CONFIGURATION
    G1 [GATE] Creation-time options are a size-first xtc_<h>_opts_t
       (`size_t size` first) with exactly one initializer,
-      XTC_<H>_OPTS_INIT; NULL means defaults.  The five structs that
+      XTC_<H>_OPTS_INIT; NULL means defaults.  The three structs that
       shipped otherwise are listed in scripts/api_conventions.py.
    G2 [REVIEW] Run-time knobs on a handle are set_/get_ pairs, both or
       neither; each says "any time" or "before <event>", and too late is

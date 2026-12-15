@@ -29,6 +29,13 @@ While 2.x carried them:
   `XTC_DEPRECATED_MACRO` (clang only).
 - **Frozen** names (the lock layer) got the new spelling as an alias
   and kept the old one with no warning.
+- **Folded** calls kept an `_ex` or `_create_opts` twin, undeprecated,
+  because the one name the conventions allow was the base call's, which
+  a 2.x signature held.  3.0 gives the base name the twin's arguments
+  and removes the twin.  The base name's own row is a `changed` row: it
+  stays, with a new signature (or, for the three lock-layer structs, a
+  size-first layout), so `scripts/migrate-3.0.txt` lists it as a hand
+  move.
 
 `XTC_DEPRECATED`, `XTC_DEPRECATED_ENUM`, `XTC_DEPRECATED_MACRO`, and
 `XTC_NO_DEPRECATION_WARNINGS` stay in `xtc_export.h` for names a later
@@ -90,7 +97,7 @@ otherwise; code that tested its result drops the test when it moves.
 | `xtc_io_fini()` | `xtc_io_destroy()` | function | the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK |
 | `xtc_io_init()` | `xtc_io_create()` | function |  |
 | `xtc_io_set_iowq_max_workers()` | `xtc_runtime_set_iowq_workers()` | function |  |
-| `XTC_LOCKMGR_OPTS_DEFAULT` | `XTC_LOCKMGR_OPTS_INIT` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LOCKMGR_OPTS_INIT |
+| `XTC_LOCKMGR_OPTS_DEFAULT` | `XTC_LOCKMGR_OPTS_INIT` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LOCKMGR_OPTS_INIT |
 | `xtc_lockmgr_opts_t` | `xtc_lockmgr_opts_t` | changed | 3.0: size-first: start it from XTC_LOCKMGR_OPTS_INIT (a zeroed one is XTC_E_INVAL) |
 | `xtc_lockmgr_stat_t` | `xtc_lockmgr_stat_t` | changed | 3.0: size-first: start it from XTC_LOCKMGR_STAT_INIT before xtc_lockmgr_stat fills it |
 | `XTC_LOG_OPTS_DEFAULT` | `XTC_LOG_OPTS_INIT` | macro |  |
@@ -99,9 +106,9 @@ otherwise; code that tested its result drops the test when it moves.
 | `xtc_lrlock_create()` | `xtc_lrlock_create()` | changed | 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) takes an xtc_lrlock_opts_t from XTC_LRLOCK_OPTS_INIT with data_size, apply_fn, sync_fn and name set |
 | `xtc_lrlock_create_ex()` | `xtc_lrlock_create()` | function | 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT |
 | `xtc_lrlock_opts_t` | `xtc_lrlock_opts_t` | changed | 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL) |
-| `XTC_LW_EXCLUSIVE` | `XTC_LWLOCK_EXCLUSIVE` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LWLOCK_EXCLUSIVE |
-| `XTC_LW_SHARED` | `XTC_LWLOCK_SHARED` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only XTC_LWLOCK_SHARED |
-| `xtc_lwlock_acquire_cond` | `xtc_lwlock_try_acquire` | frozen | frozen lock layer: an alias, no warning; 3.0 keeps only xtc_lwlock_try_acquire |
+| `XTC_LW_EXCLUSIVE` | `XTC_LWLOCK_EXCLUSIVE` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LWLOCK_EXCLUSIVE |
+| `XTC_LW_SHARED` | `XTC_LWLOCK_SHARED` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LWLOCK_SHARED |
+| `xtc_lwlock_acquire_cond` | `xtc_lwlock_try_acquire` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only xtc_lwlock_try_acquire |
 | `xtc_match_ex_fn` | `xtc_match_fn` | type | 3.0: the xtc_msg_info_t predicate is named xtc_match_fn |
 | `xtc_match_fn` | `xtc_match_fn` | changed | 3.0: the predicate takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size |
 | `xtc_net_apply_tcp_opts()` | `xtc_net_apply_tcp_opts()` | changed | 3.0: arguments changed: a 2.x call xtc_net_apply_tcp_opts(fd, opts) is xtc_net_apply_tcp_opts(fd, opts, NULL) |
@@ -194,7 +201,7 @@ names, and so do the calls whose purpose is to be a thread's body
 
 `scripts/migrate-3.0.sed` rewrites every row of the table whose call
 keeps its arguments and result; `scripts/migrate-3.0.txt` lists the
-others with how to call the new name.  See
+others, and every `changed` row, with how to call the 3.0 name.  See
 [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}).
 
 ## The `xtc_rwlock` name
@@ -206,32 +213,3 @@ changing from a thread lock to a fiber lock.  The blocking OS-thread
 lock is `xtc_thrd_rwlock_*`, and its struct tag is now
 `struct xtc_thrd_rwlock` (it was `struct xtc_rwlock`).  3.1 gives the
 name to the fiber-parking reader/writer lock, `xtc_arwlock_*` today.
-
-## Planned for 3.0 (not done in 2.x)
-
-- The frozen lock-layer aliases (`XTC_LWLOCK_*`, `xtc_lwlock_try_acquire`,
-  `XTC_LOCKMGR_OPTS_INIT`) become the only names.
-- `xtc_notify_create` and `xtc_barrier_create` take their options:
-  `xtc_notify_create(const xtc_notify_opts_t *opts, xtc_notify_t **out)`
-  and `xtc_barrier_create(const xtc_barrier_opts_t *opts,
-  xtc_barrier_t **out)`, a NULL `opts` meaning the defaults (for the
-  barrier, `parties` is required, so NULL is `XTC_E_INVAL`).
-  `xtc_notify_create_opts` and `xtc_barrier_create_opts` go.  2.x keeps
-  both pairs undeprecated: the one name the conventions allow for the
-  options form is the plain create, which the no-options form holds
-  until 3.0, so there is no replacement to point a warning at.
-- The remaining `_ex` names fold into their base, for the same reason
-  (the base name is the only one the conventions allow, and its 2.x
-  signature cannot take the extra argument):
-  - `xtc_recv_match_ex` becomes `xtc_recv_match`: one selective receive
-    taking the start mark, the `xtc_msg_info_t` predicate, and
-    `out_info`.  `xtc_recv_match_since` and the `xtc_match_ex_fn`
-    spelling go.
-  - `xtc_net_apply_tcp_opts_ex` becomes `xtc_net_apply_tcp_opts`, which
-    gains the `out_applied` mask as its last argument (`NULL`: not
-    wanted).
-  - `xtc_lrlock_create_ex` and `xtc_alrlock_create_ex` become
-    `xtc_lrlock_create` and `xtc_alrlock_create`, taking a size-first
-    `xtc_lrlock_opts_t` with an `XTC_LRLOCK_OPTS_INIT` when the lock
-    layer is unfrozen; the positional creates go.  In 2.x the lock
-    layer is frozen, and a new name could only be the plain create.
