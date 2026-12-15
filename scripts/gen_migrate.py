@@ -3,7 +3,8 @@
 # Use of this source code is governed by the ISC License.
 #
 # scripts/gen_migrate.py -- write scripts/migrate-3.0.sed and
-# scripts/migrate-3.0.txt from the renames table in docs/deprecations.md.
+# scripts/migrate-3.0.txt from the renames tables in docs/deprecations.md
+# (the 2.x deprecations, and the names 3.0 renamed with no deprecation).
 #
 # 3.0 removes every deprecated 2.x name.  A rename whose call keeps its
 # arguments and its result is a word-for-word substitution, so the sed
@@ -44,19 +45,24 @@ FAILCODE = re.compile(r"is XTC_E_[A-Z]+ under the new name|"
 
 
 def rows():
+    """(old, new, kind, note) for every row of the 2.x renames table and
+    of the "Renamed in 3.0" table (renames the 3.0 stable-tier audit made
+    with no 2.x deprecation).  A 3.0 row whose two names match keeps its
+    name and changes a type or a code."""
     text = open(TABLE, encoding="ascii").read()
-    m = re.search(r"<!-- renames:begin -->\n(.*?)<!-- renames:end -->",
-                  text, re.S)
-    if m is None:
-        sys.exit("gen_migrate: no renames table in " + TABLE)
-    for line in m.group(1).splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) != 4 or not cells[0].startswith("`"):
-            continue
-        old, new, kind, note = cells
-        old = old.strip("`").rstrip("()")
-        new = new.strip("`").rstrip("()")
-        yield old, new, kind, note
+    for tag in ("renames", "renames3"):
+        m = re.search(r"<!-- %s:begin -->\n(.*?)<!-- %s:end -->" % (tag, tag),
+                      text, re.S)
+        if m is None:
+            sys.exit("gen_migrate: no %s table in %s" % (tag, TABLE))
+        for line in m.group(1).splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) != 4 or not cells[0].startswith("`"):
+                continue
+            old, new, kind, note = cells
+            old = old.strip("`").rstrip("()")
+            new = new.strip("`").rstrip("()")
+            yield old, new, kind, note
 
 
 def plain(old, new, kind, note):
@@ -81,9 +87,13 @@ def build():
            "rewrite them: move each call by hand, as its note says.  Names",
            "marked [also check] are substituted by the sed script, but their",
            "failure codes differ: check the error handling at each call.",
+           "Names marked [same name] keep their name in 3.0 and change a type",
+           "or a code: read each call.",
            ""]
     for old, new, kind, note in sorted(rows(), key=lambda r: r[0].lower()):
-        if plain(old, new, kind, note):
+        if old == new:
+            txt.append("[same name] %s (%s): %s" % (old, kind, note))
+        elif plain(old, new, kind, note):
             sub = ("s/(^|[^A-Za-z0-9_])%s([^A-Za-z0-9_]|$)/\\1%s\\2/g"
                    % (re.escape(old).replace("\\_", "_"), new))
             sed.extend([sub, sub])

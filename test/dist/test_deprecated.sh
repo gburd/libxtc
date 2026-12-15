@@ -157,4 +157,35 @@ if command -v python3 >/dev/null 2>&1; then
 	nhand=$(grep -c ' -> ' "$SRC/scripts/migrate-3.0.txt" || true)
 	echo "  [deprecated] OK: migrate-3.0.sed rewrites every plain rename;" \
 		"migrate-3.0.txt lists the $nhand to move or check by hand"
+
+	# The "Renamed in 3.0" table has no bridge to call, so a fixture of
+	# 2.x code stands in: it uses every renamed name, and its lines
+	# marked "keep:" use names the sed script must leave alone (a
+	# longer name that contains an old one, a same-prefix constant of
+	# another header).  After the sed script, no old name of that table
+	# is left, every new one is there, and the keep lines are unchanged.
+	fix="$SRC/test/dist/migrate-3.0-fixture.txt"
+	sed -E -f "$SRC/scripts/migrate-3.0.sed" "$fix" > "$work/fix.out"
+	# shellcheck disable=SC2016  # the backquotes are literal
+	sed -n '/<!-- renames3:begin -->/,/<!-- renames3:end -->/s/^| `\([A-Za-z0-9_]*\)\(()\)\{0,1\}` | `\([A-Za-z0-9_]*\)\(()\)\{0,1\}` |.*/\1 \3/p' \
+	    "$tbl" > "$work/r3"
+	bad3=""
+	n3=0
+	while read -r o n; do
+		[ "$o" = "$n" ] && continue
+		n3=$((n3 + 1))
+		grep -qw "$o" "$fix" || bad3="$bad3 $o(not-in-fixture)"
+		grep -qw "$o" "$work/fix.out" && bad3="$bad3 $o(left)"
+		grep -qw "$n" "$work/fix.out" || bad3="$bad3 $n(missing)"
+	done < "$work/r3"
+	grep 'keep:' "$fix" > "$work/keep.in" || :
+	grep 'keep:' "$work/fix.out" > "$work/keep.out" || :
+	cmp -s "$work/keep.in" "$work/keep.out" || bad3="$bad3 (a-keep-line-changed)"
+	if [ -n "$bad3" ]; then
+		echo "  [deprecated] FAIL: migrate-3.0.sed on the 3.0 renames" \
+			"fixture:$bad3" >&2
+		exit 1
+	fi
+	echo "  [deprecated] OK: migrate-3.0.sed moves the fixture's uses of" \
+		"the $n3 names renamed in 3.0"
 fi

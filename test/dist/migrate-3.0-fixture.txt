@@ -1,0 +1,7 @@
+test/dist/migrate-3.0-fixture.txt -- 2.x code that uses the names the
+"Renamed in 3.0" table of docs/deprecations.md lists, for
+test/dist/test_deprecated.sh: scripts/migrate-3.0.sed must move every
+one.  Not compiled.  A line holding "keep:" must come out unchanged.
+Every row of that table has a use here.
+
+	/* keep: xtc_sim_buggify_active_count() is not a renamed name */

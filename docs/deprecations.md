@@ -178,11 +178,27 @@ called off one (`xtc_osproc_wait`, the `xtc_lockmgr_*` waits,
 names, and so do the calls whose purpose is to be a thread's body
 (`xtc_loop_run`, `xtc_exec_run`, `xtc_app_run`, `xtc_tnt_run`).
 
+## Renamed in 3.0
+
+3.0 promoted `xtc_sim.h`, `xtc_inject.h`, `xtc_thread.h` and
+`xtc_par.h` to the stable tier, after checking every declaration in them
+against the naming rules.  The names below are the ones that check
+changed.  They had no 2.x deprecation (the four headers were
+experimental, so any minor could change them): a 2.x program that uses
+one fails to build against 3.0, and `scripts/migrate-3.0.sed` moves it.
+A row whose two names match keeps its name and changes a type or a
+code.
+
+<!-- renames3:begin -->
+| 2.x name | 3.0 name | Kind | Notes |
+|---|---|---|---|
+<!-- renames3:end -->
+
 ## Moving to 3.0
 
-`scripts/migrate-3.0.sed` rewrites every row of the table whose call
-keeps its arguments and result; `scripts/migrate-3.0.txt` lists the
-others with how to call the new name.  See
+`scripts/migrate-3.0.sed` rewrites every row of the two tables whose
+call keeps its arguments and result; `scripts/migrate-3.0.txt` lists
+the others with how to call the new name.  See
 [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}).
 
 ## Planned for 3.0 (not done in 2.x)
