@@ -7,7 +7,7 @@
 .Nm xtc_par_create ,
 .Nm xtc_par_run ,
 .Nm xtc_par_destroy ,
-.Nm xtc_par_stats ,
+.Nm xtc_par_stat ,
 .Nm xtc_inspect_pars
 .Nd data-parallel fork-join pool for compute
 .Sh SYNOPSIS
@@ -19,7 +19,7 @@
 .Ft void
 .Fn xtc_par_destroy "xtc_par_t *p"
 .Ft int
-.Fn xtc_par_stats "xtc_par_t *p" "xtc_par_stats_t *out"
+.Fn xtc_par_stat "xtc_par_t *p" "xtc_par_stats_t *out"
 .Ft int
 .Fn xtc_inspect_pars "xtc_inspect_par_fn cb" "void *user"
 .Sh DESCRIPTION
@@ -106,7 +106,7 @@ Each thread registers itself
 .Pq Fn xtc_thread_register , Xr xtc_proc 3 .
 .It Va qos
 an
-.Vt xtc_qos_class_t
+.Vt xtc_qos_t
 for the pool threads, which each apply it to themselves as they start
 .Pq Xr xtc_thread 3 ;
 0
@@ -127,9 +127,9 @@ for the pool threads (2.9), which each apply it to themselves as they
 start
 .Pq Xr xtc_thread_set_sched 3 ;
 0
-.Pq Dv XTC_SCHED_NORMAL
+.Pq Dv XTC_THREAD_SCHED_NORMAL
 changes nothing.
-.Dv XTC_SCHED_IDLE
+.Dv XTC_THREAD_SCHED_IDLE
 makes the pool take only CPU time no other thread wants, which is how a
 batch pool shares cores with a server's loops; the caller, worker 0,
 keeps its own policy.
@@ -148,7 +148,7 @@ job.
 A dispatch from a loop thread is allowed, and counted in
 .Va loop_dispatches
 of
-.Fn xtc_par_stats ,
+.Fn xtc_par_stat ,
 so the cost can be seen: no other fiber of the loop runs until the
 dispatch ends, a supervisor or a killer on that loop included.
 .Pp
@@ -245,7 +245,7 @@ registry's lock is leaked instead).
 A loop destroyed in the child leaves a dispatch inherited from the
 parent as it is, without waiting for threads the child does not have.
 .Pp
-.Fn xtc_par_stats
+.Fn xtc_par_stat
 fills a size-first
 .Vt xtc_par_stats_t :
 dispatches, those run on the caller alone (one chunk or one worker),
@@ -348,7 +348,7 @@ renewal decides.
 .Sh MEASURING THE WINDOW
 .Va windows
 of
-.Fn xtc_par_stats
+.Fn xtc_par_stat
 counts the times a pool thread's trigger ARMED, i.e. saw two gaps close
 enough together to mean a competitor rather than a stray, whether or not
 the window is on.
@@ -556,7 +556,7 @@ any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_inspect_pars ,
 .Fn xtc_par_create ,
-.Fn xtc_par_stats
+.Fn xtc_par_stat
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
 .br
@@ -579,3 +579,4 @@ appeared, off by default.
 In 2.7 the window became a per-thread lease renewed by the thread's run
 delay, on by default on Linux
 .Pq Va contended_ns No 0 .
+The header moved from the experimental tier to the stable one in 3.0.

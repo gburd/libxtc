@@ -9,7 +9,7 @@
  *	the installed header carries only the API a test of an application
  *	uses, and no __-prefixed name.  Library code and libxtc's own DST
  *	tests include this; an application uses xtc_sim.h alone (its
- *	xtc_sim_active and xtc_sim_rand cover what a test needs from here).
+ *	xtc_sim_is_active and xtc_sim_rand cover what a test needs from here).
  */
 
 #ifndef XTC_SIM_INT_H
@@ -35,7 +35,7 @@ enum xtc_sim_stream {
 };
 
 /* 1 while a deterministic simulation run is active (the public
- * xtc_sim_active reads the same flag).  Hot-path call sites branch on
+ * xtc_sim_is_active reads the same flag).  Hot-path call sites branch on
  * this to decide between seeded and ad-hoc randomness. */
 XTC_API int      __xtc_sim_active(void);
 

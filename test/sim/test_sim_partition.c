@@ -197,7 +197,7 @@ run_once(uint64_t seed, int partition, int *out_arrived, long *out_hash,
 				}
 		/* Seeded per-message latency so delivery ORDER across the
 		 * surviving pairs is part of the replayable schedule. */
-		xtc_sim_net_latency(10 * 1000LL, 500 * 1000LL);
+		xtc_sim_net_latency_enable(10 * 1000LL, 500 * 1000LL);
 	}
 
 	/* Spawn a sender for every ordered distinct loop pair (i -> j). */
@@ -303,7 +303,7 @@ sys_run_once(uint64_t seed, int latency)
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
 		return 1;
 	if (latency)
-		xtc_sim_net_latency(10 * 1000LL, 500 * 1000LL);
+		xtc_sim_net_latency_enable(10 * 1000LL, 500 * 1000LL);
 	if (xtc_proc_spawn(xtc_exec_loop(e, 0), sys_victim, NULL, NULL,
 	        &g_sys_victim) != XTC_OK ||
 	    xtc_proc_spawn(xtc_exec_loop(e, 1), sys_watcher, NULL, NULL,

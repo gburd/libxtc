@@ -61,7 +61,11 @@ import glob, os, re, subprocess, sys
 src, work = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(src, "scripts"))
 import gen_migrate  # noqa: E402
-rows = list(gen_migrate.rows())
+# A row whose old name is its new name keeps the name and changes a type
+# or a code ("[same name]" in migrate-3.0.txt): it is still declared,
+# the sed script leaves it, and it is no hand move.
+same = {r[0] for r in gen_migrate.rows() if r[0] == r[1]}
+rows = [r for r in gen_migrate.rows() if r[0] != r[1]]
 fix = os.path.join(work, "fixture.c")
 with open(fix, "w") as f:
     for old, _, _, _ in rows:
@@ -94,8 +98,43 @@ if still:
 if gone:
     sys.exit("  [deprecated] FAIL: migrate-3.0 rewrites to names no"
              " installed header declares: " + " ".join(gone))
+missing = sorted(same - words)
+if missing:
+    sys.exit("  [deprecated] FAIL: [same name] rows no installed header"
+             " declares: " + " ".join(missing))
 print("  [deprecated] OK: %d table names; migrate-3.0.sed rewrites the"
-      " plain renames, migrate-3.0.txt lists the %d to move by hand"
-      % (len(rows), len(hand)))
+      " plain renames, migrate-3.0.txt lists the %d to move by hand and"
+      " the %d that keep their name" % (len(rows), len(hand), len(same)))
 EOF_PY
+
+	# The "Renamed in 3.0" table has no bridge to call, so a fixture of
+	# 2.x code stands in: it uses every renamed name, and its lines
+	# marked "keep:" use names the sed script must leave alone (a
+	# longer name that contains an old one, a same-prefix constant of
+	# another header).  After the sed script, no old name of that table
+	# is left, every new one is there, and the keep lines are unchanged.
+	fix="$SRC/test/dist/migrate-3.0-fixture.txt"
+	sed -E -f "$SRC/scripts/migrate-3.0.sed" "$fix" > "$work/fix.out"
+	# shellcheck disable=SC2016  # the backquotes are literal
+	sed -n '/<!-- renames3:begin -->/,/<!-- renames3:end -->/s/^| `\([A-Za-z0-9_]*\)\(()\)\{0,1\}` | `\([A-Za-z0-9_]*\)\(()\)\{0,1\}` |.*/\1 \3/p' \
+	    "$SRC/docs/deprecations.md" > "$work/r3"
+	bad3=""
+	n3=0
+	while read -r o n; do
+		[ "$o" = "$n" ] && continue
+		n3=$((n3 + 1))
+		grep -qw "$o" "$fix" || bad3="$bad3 $o(not-in-fixture)"
+		grep -qw "$o" "$work/fix.out" && bad3="$bad3 $o(left)"
+		grep -qw "$n" "$work/fix.out" || bad3="$bad3 $n(missing)"
+	done < "$work/r3"
+	grep 'keep:' "$fix" > "$work/keep.in" || :
+	grep 'keep:' "$work/fix.out" > "$work/keep.out" || :
+	cmp -s "$work/keep.in" "$work/keep.out" || bad3="$bad3 (a-keep-line-changed)"
+	if [ -n "$bad3" ]; then
+		echo "  [deprecated] FAIL: migrate-3.0.sed on the 3.0 renames" \
+			"fixture:$bad3" >&2
+		exit 1
+	fi
+	echo "  [deprecated] OK: migrate-3.0.sed moves the fixture's uses of" \
+		"the $n3 names renamed in 3.0"
 fi

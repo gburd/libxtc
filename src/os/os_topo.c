@@ -85,7 +85,7 @@
 #endif
 
 /* The library's full view of one CPU (the public struct, all fields). */
-typedef xtc_topo_cpu_t topo_cpu;
+typedef xtc_topology_cpu_t topo_cpu;
 
 #define TOPO_MAX_CPUS 4096
 
@@ -868,10 +868,10 @@ topo_simulated(void)
 }
 
 /*
- * PUBLIC: int xtc_topology __P((xtc_topo_cpu_t *, int));
+ * PUBLIC: int xtc_topology __P((xtc_topology_cpu_t *, int));
  */
 int
-xtc_topology(xtc_topo_cpu_t *out, int max)
+xtc_topology(xtc_topology_cpu_t *out, int max)
 {
 	struct topo_scratch *s;
 	topo_cpu *t;
@@ -986,15 +986,16 @@ xtc_thread_set_qos(int cls)
 int
 __os_thread_sched_check(int policy)
 {
-	if (policy != XTC_SCHED_NORMAL && policy != XTC_SCHED_BATCH &&
-	    policy != XTC_SCHED_IDLE)
+	if (policy != XTC_THREAD_SCHED_NORMAL &&
+	    policy != XTC_THREAD_SCHED_BATCH &&
+	    policy != XTC_THREAD_SCHED_IDLE)
 		return XTC_E_INVAL;
-	if (topo_simulated() || policy == XTC_SCHED_NORMAL)
+	if (topo_simulated() || policy == XTC_THREAD_SCHED_NORMAL)
 		return XTC_OK;
 #if defined(__linux__)
 	return XTC_OK;
 #elif defined(_WIN32)
-	return policy == XTC_SCHED_IDLE ? XTC_OK : XTC_E_NOSYS;
+	return policy == XTC_THREAD_SCHED_IDLE ? XTC_OK : XTC_E_NOSYS;
 #else
 	return XTC_E_NOSYS;
 #endif
@@ -1021,14 +1022,14 @@ xtc_thread_set_sched(int policy)
 		return XTC_OK;
 #endif
 #if defined(__linux__)
-	pol = policy == XTC_SCHED_IDLE ? SCHED_IDLE :
-	    policy == XTC_SCHED_BATCH ? SCHED_BATCH : SCHED_OTHER;
+	pol = policy == XTC_THREAD_SCHED_IDLE ? SCHED_IDLE :
+	    policy == XTC_THREAD_SCHED_BATCH ? SCHED_BATCH : SCHED_OTHER;
 	memset(&sp, 0, sizeof sp);   /* these policies take priority 0 */
 	e = pthread_setschedparam(pthread_self(), pol, &sp);
 	return e == 0 ? XTC_OK : XTC_E_SYS(e);
 #elif defined(_WIN32)
 	return SetThreadPriority(GetCurrentThread(),
-	    policy == XTC_SCHED_IDLE ? THREAD_PRIORITY_IDLE :
+	    policy == XTC_THREAD_SCHED_IDLE ? THREAD_PRIORITY_IDLE :
 	    THREAD_PRIORITY_NORMAL) ? XTC_OK : XTC_E_NOSYS;
 #else
 	return XTC_OK;   /* NORMAL: the check refused the others */

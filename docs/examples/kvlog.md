@@ -33,10 +33,10 @@ bugs live, and a random test almost never stops in it.
 a put there (`xtc_inject_attach_wait`, released by `xtc_inject_wakeup`
 from a controller thread) and checks the record is in the file while
 the put has not returned.  Then it makes the fsync fail
-(`xtc_inject_check` plus `xtc_inject_trigger` in the engine), and checks
-the put reports EIO and the store refuses further puts until reopened:
-after a failed fsync a retried one can succeed without writing what the
-kernel dropped.
+(`xtc_inject_has_attachment` plus `xtc_inject_trigger` in the engine),
+and checks the put reports EIO and the store refuses further puts until
+reopened: after a failed fsync a retried one can succeed without
+writing what the kernel dropped.
 
 ## Deterministic simulation: dst.c
 

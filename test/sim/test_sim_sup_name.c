@@ -260,9 +260,9 @@ run_one(uint64_t seed, uint64_t *out_trace, uint64_t *out_state)
 	for (i = 0; i < N_CLIENTS; i++)
 		(void)xtc_proc_spawn(xtc_exec_loop(e, 1 + i % (N_LOOPS - 1)),
 		    client, (void *)(intptr_t)i, NULL, NULL);
-	xtc_sim_net_latency(10 * 1000LL, 300 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 300 * 1000LL);
 	rc = xtc_sim_exec_run(e, seed, 20000000);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	/* The stop took the last incarnation down: its name is gone. */
 	probe = XTC_PID_NONE;
 	if (xtc_reg_visit(g_reg, "engine", stale_fn, &probe, NULL) == XTC_OK)

@@ -19,7 +19,7 @@
  *   - the critical-section fault points planted in the runtime
  *     (sched.steal.pre_cas, sched.inbox.pre_push,
  *     sched.enqueue.post_deque_push) are actually REACHED (coverage:
- *     fault_points_seen > 0) -- the workload exercises those sections;
+ *     fault_point_reached_count > 0): the workload exercises those sections;
  *   - the fire pattern is DETERMINISTIC: the same seed fires the same
  *     points the same number of times across two runs;
  *   - enabling fault points does NOT break determinism: the run still
@@ -123,11 +123,11 @@ run_once(uint64_t seed, unsigned pct, struct run_result *r)
 	r->rc = xtc_sim_exec_run(e, seed, 5000000);
 	r->replies = xtc_atomic_load_i32(&g_replies, xtc_mo_seq_cst);
 	r->app_hash = xtc_atomic_load_long(&g_app_hash, xtc_mo_seq_cst);
-	r->steal_fires = xtc_sim_fault_point_fires("sched.steal.pre_cas");
-	r->inbox_fires = xtc_sim_fault_point_fires("sched.inbox.pre_push");
+	r->steal_fires = xtc_sim_fault_point_fire_count("sched.steal.pre_cas");
+	r->inbox_fires = xtc_sim_fault_point_fire_count("sched.inbox.pre_push");
 	r->enqueue_fires =
-	    xtc_sim_fault_point_fires("sched.enqueue.post_deque_push");
-	r->points_seen = xtc_sim_fault_points_seen();
+	    xtc_sim_fault_point_fire_count("sched.enqueue.post_deque_push");
+	r->points_seen = xtc_sim_fault_point_reached_count();
 
 	xtc_sim_fault_points_disable();
 	xtc_exec_destroy(e);
@@ -166,10 +166,10 @@ run_steal(uint64_t seed, unsigned pct, struct run_result *r)
 		(void)xtc_task_spawn(l0, steal_task, NULL, NULL);
 	r->rc = xtc_sim_exec_run(e, seed, 5000000);
 	r->replies = xtc_atomic_load_i32(&g_steal_done, xtc_mo_seq_cst);
-	r->steal_fires = xtc_sim_fault_point_fires("sched.steal.pre_cas");
+	r->steal_fires = xtc_sim_fault_point_fire_count("sched.steal.pre_cas");
 	r->enqueue_fires =
-	    xtc_sim_fault_point_fires("sched.enqueue.post_deque_push");
-	r->points_seen = xtc_sim_fault_points_seen();
+	    xtc_sim_fault_point_fire_count("sched.enqueue.post_deque_push");
+	r->points_seen = xtc_sim_fault_point_reached_count();
 	xtc_sim_fault_points_disable();
 	xtc_exec_destroy(e);
 }

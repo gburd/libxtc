@@ -559,7 +559,7 @@ test_spawn(const MunitParameter p[], void *d)
 	struct spawn_seen s;
 	xtc_thread_t *t = NULL;
 	int bad = 1 << 20, cpu = -1, n;
-	xtc_topo_cpu_t topo[1];
+	xtc_topology_cpu_t topo[1];
 
 	(void)p;
 	(void)d;
@@ -595,7 +595,7 @@ test_spawn(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_thread_spawn(&o, spawn_body, &s, &t), ==,
 	    XTC_E_INVAL);
 	munit_assert_int(s.ran, ==, 0);
-	o.sched = XTC_SCHED_NORMAL;
+	o.sched = XTC_THREAD_SCHED_NORMAL;
 
 	/* A placed thread: one CPU, a name, and a bounded join that runs out
 	 * while fn waits, then a join that frees it. */

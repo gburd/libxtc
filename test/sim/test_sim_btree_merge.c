@@ -234,7 +234,7 @@ run_once(uint64_t seed, int adversarial, struct run_out *out)
 	xtc_sim_io_faults_enable(20 * 1000LL, 200 * 1000LL, 0);
 
 	if (adversarial) {
-		xtc_sim_sched_pessimal(600);   /* 60% pessimal (starve) picks */
+		xtc_sim_sched_pessimal_enable(600); /* 60% starving picks */
 		xtc_sim_buggify_enable(300);   /* 30% per buggify site,
 		                                 * incl. btree.split.eager */
 	}
@@ -277,7 +277,7 @@ run_once(uint64_t seed, int adversarial, struct run_out *out)
 	out->bug_active = xtc_sim_buggify_active_count();
 
 	xtc_sim_io_faults_disable();
-	xtc_sim_sched_pessimal(0);
+	xtc_sim_sched_pessimal_enable(0);
 	xtc_sim_buggify_disable();
 	xtc_exec_destroy(exec);
 

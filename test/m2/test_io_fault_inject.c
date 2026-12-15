@@ -6,7 +6,7 @@
  *
  * test/m2/test_io_fault_inject.c
  *	Fault-injection coverage for io_common.c error paths.
- *	Uses xtc_inject_attach + xtc_inject_check to trip the
+ *	Uses xtc_inject_attach + xtc_inject_has_attachment to trip the
  *	conditional bypasses added in io_common.c.
  */
 

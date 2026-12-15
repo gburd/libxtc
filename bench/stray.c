@@ -69,7 +69,7 @@ burn_ns(int64_t ns)
 static int
 pick_cpus(int *cpus, int want)
 {
-	xtc_topo_cpu_t t[1024] = { XTC_TOPO_CPU_INIT };
+	xtc_topology_cpu_t t[1024] = { XTC_TOPOLOGY_CPU_INIT };
 	cpu_set_t allowed;
 	int n = xtc_topology(t, 1024), k = 0, i, pass;
 

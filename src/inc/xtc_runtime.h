@@ -145,8 +145,8 @@ XTC_API int xtc_runtime_info(xtc_runtime_info_t *out);
  *                   the pool's first use like blocking_cpus (XTC_E_STATE
  *                   after); XTC_E_INVAL for an unknown policy,
  *                   XTC_E_NOSYS where the platform lacks it.
- *                   XTC_SCHED_IDLE makes offloads yield their CPU to the
- *                   loops.  Default XTC_SCHED_NORMAL; the getter writes
+ *                   XTC_THREAD_SCHED_IDLE makes offloads yield their CPU to the
+ *                   loops.  Default XTC_THREAD_SCHED_NORMAL; the getter writes
  *                   *out_policy.
  * metrics           on != 0 adds the runtime's own families to
  *                   xtc_metrics_write_prometheus (xtc_stats.h): each

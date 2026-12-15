@@ -129,6 +129,33 @@ succeed only whole, and their reads take a `size_t *` count.
 `xtc_aio_req_t.len` stays `uint32_t` in 2.x: it is a field of a
 shipped layout.  3.0 makes it a `size_t` (CHANGED (3.0) below).
 
+## CHANGED (3.0): xtc_sim, xtc_inject, xtc_thread and xtc_par are stable
+
+The four headers move from the experimental tier to the stable one, and
+`<xtc.h>` includes them.  The simulator's application API, the
+injection points, the placement and plain-thread calls, and the compute
+pool all have users (the DST tiers and the examples' DST programs, the
+placement examples, the pools of outside programs), and their shape had
+settled, so they now carry the promise the rest of the stable tier
+does: no incompatible change within the 3 line.
+
+Each declaration was checked against the naming and outcome rules
+first; 22 names and six calls' codes or types changed with it, with no
+2.x deprecation (the headers were experimental): the scheduling policies are
+`XTC_THREAD_SCHED_*`, `xtc_topo_cpu_t` is `xtc_topology_cpu_t`,
+`xtc_par_stats` is `xtc_par_stat`, `xtc_inject_check` is
+`xtc_inject_has_attachment`, `xtc_sim_active` is `xtc_sim_is_active`,
+and the rest are in [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' |
+relative_url }}) under "Promoted headers".  `scripts/migrate-3.0.sed`
+rewrites the renames; `scripts/migrate-3.0.txt` lists the calls that
+keep their names and change a code or a type (`xtc_inject_detach` and
+`_wakeup` return `XTC_E_NOTFOUND` for an unknown name,
+`xtc_sim_io_ns_crash` returns `XTC_E_RESOURCE` past its bounds,
+`xtc_sim_exec_run` takes an `int64_t` step budget).
+`test/dist/test_deprecated.sh` runs the sed script over a fixture of
+2.x uses of every renamed name.  `xtc_par_fn` keeps its cookie-first
+argument order, an exception to rule N3 the same page explains.
+
 ## CHANGED (3.0): the deprecated 2.x names are removed
 
 Every name 2.x deprecated is gone from the 3.0 headers and from

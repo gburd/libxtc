@@ -19,7 +19,7 @@ functions) that the deterministic simulator can execute:
       every function whose address it takes (a callback), and every
       function that a variable it uses holds in its initializer (a static
       ops table), transitively.
-  R3  Simulation gates: __xtc_sim_active() and xtc_sim_active() are true
+  R3  Simulation gates: __xtc_sim_active() and xtc_sim_is_active() are true
       under the simulator, so a block that only the "not simulating"
       outcome of a test of one of them reaches is cut, with its lines and
       calls.  That is the thread-pool offload in xtc_blocking_run, the aio
@@ -60,7 +60,7 @@ import subprocess
 import sys
 import tempfile
 
-GATES = ("__xtc_sim_active", "xtc_sim_active")
+GATES = ("__xtc_sim_active", "xtc_sim_is_active")
 THREAD_CREATE = re.compile(
     r"(?<![\w.>])(__os_thread_create|__os_pthread_create_masked|pthread_create) \(")
 NODE_RE = re.compile(r"^(\S+)/\d+ \(.*\)$")
@@ -381,7 +381,7 @@ def rule_text(rec):
         "R1 configuration: %s" % rec["configure"],
         "R2 edges: direct calls, address-taken functions, and functions held by"
         " the initializers of variables used, transitively",
-        "R3 __xtc_sim_active()/xtc_sim_active() are true: the not-simulating"
+        "R3 __xtc_sim_active()/xtc_sim_is_active() are true: the not-simulating"
         " side of a gate is cut (%d gate(s) on reached paths)" % rec["gates_cut"],
         "R4 a function passed to a thread-creating call runs on an OS thread"
         " and is cut (%d creating call(s))" % rec["thread_calls"],

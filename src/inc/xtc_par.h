@@ -1,6 +1,6 @@
 /*-
  * Copyright (c) 2026, The XTC Project
- * @stability experimental
+ * @stability stable
  * Use of this source code is governed by the ISC License.
  *
  * src/inc/xtc_par.h
@@ -24,7 +24,7 @@
  *	    threads (xtc_thread_register), and show in xtc_inspect_pars and
  *	    xtc_dump.
  *
- *	Under the simulator (a sim build, or any run while xtc_sim_active)
+ *	Under the simulator (a sim build, or any run while xtc_sim_is_active)
  *	there are no threads: xtc_par_run steps the caller and N-1 virtual
  *	workers through the same join, claim, steal and leave code on the
  *	calling thread, in an order drawn from the run's seed, and some
@@ -61,7 +61,7 @@ typedef struct xtc_par_opts {
 	int         chunks_per_worker; /* chunk count per worker when xtc_par_run's
 	                                * chunk is 0; default 8 */
 	const char *name;              /* thread names, xtc_inspect; default "par" */
-	int         qos;               /* xtc_qos_class_t for the pool threads;
+	int         qos;               /* xtc_qos_t for the pool threads;
 	                                * 0 (XTC_QOS_DEFAULT) leaves them as the
 	                                * system decides.  See xtc_thread_set_qos
 	                                * (xtc_thread.h). */
@@ -114,8 +114,8 @@ typedef struct xtc_par_opts {
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
 	/* xtc_thread_sched_t for the pool threads (2.9), each applying it to
-	 * itself as it starts; 0 (XTC_SCHED_NORMAL) changes nothing.
-	 * XTC_SCHED_IDLE makes the pool yield its cores to every other
+	 * itself as it starts; 0 (XTC_THREAD_SCHED_NORMAL) changes nothing.
+	 * XTC_THREAD_SCHED_IDLE makes the pool yield its cores to every other
 	 * thread, which is how a batch pool shares cores with loops; a
 	 * platform without the policy is XTC_E_NOSYS at create
 	 * (xtc_thread_set_sched, xtc_thread.h).  The caller, worker 0,
@@ -197,7 +197,7 @@ XTC_API void xtc_par_destroy(xtc_par_t *p);
  * "late" and is not waited for.  The ns counters read the monotonic
  * clock off the simulator only (they are 0 under it).
  */
-typedef struct xtc_par_stats {
+typedef struct xtc_par_stat {
 	size_t   size;          /* sizeof(xtc_par_stats_t): XTC_PAR_STATS_INIT */
 	uint64_t dispatches;    /* xtc_par_run calls that started work */
 	uint64_t inline_runs;   /* of those, run on the caller alone (one chunk) */
@@ -250,9 +250,9 @@ typedef struct xtc_par_stats {
  * One worker, as xtc_inspect_pars reports it.
  */
 typedef enum xtc_par_state {
-	XTC_PAR_IDLE    = 0,   /* polling for the next dispatch */
-	XTC_PAR_PARKED  = 1,   /* asleep until the next dispatch */
-	XTC_PAR_RUNNING = 2    /* inside a dispatch */
+	XTC_PAR_STATE_IDLE    = 0,   /* polling for the next dispatch */
+	XTC_PAR_STATE_PARKED  = 1,   /* asleep until the next dispatch */
+	XTC_PAR_STATE_RUNNING = 2    /* inside a dispatch */
 } xtc_par_state_t;
 
 #define XTC_PAR_NAME_MAX 16
@@ -275,7 +275,7 @@ typedef struct xtc_par_info {
 typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
 
 /*
- * PUBLIC: int  xtc_par_stats __P((xtc_par_t *, xtc_par_stats_t *));
+ * PUBLIC: int  xtc_par_stat __P((xtc_par_t *, xtc_par_stats_t *));
  * PUBLIC: int  xtc_inspect_pars __P((xtc_inspect_par_fn, void *));
  */
 
@@ -283,7 +283,7 @@ typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
  *
  * @context ANY
  */
-XTC_API int  xtc_par_stats(xtc_par_t *p, xtc_par_stats_t *out);
+XTC_API int  xtc_par_stat(xtc_par_t *p, xtc_par_stats_t *out);
 
 /*
  * Call cb once per worker of every live pool, pool by pool in creation

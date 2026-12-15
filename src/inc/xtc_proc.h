@@ -586,7 +586,7 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  * The order is of arrival in the mailbox: xtc_recv takes the oldest
  * message, xtc_recv_match the oldest that matches, so a selective
  * receiver may take a pair's messages out of order on purpose.  The
- * simulator keeps 1 and 2: xtc_sim_net_latency delays a cross-loop
+ * simulator keeps 1 and 2: xtc_sim_net_latency_enable delays a cross-loop
  * message by a seeded latency, but never past a later one of the same
  * pair.  Through 2.7 it could reorder a pair, and a DOWN could overtake
  * the dead proc's last message.

@@ -265,7 +265,7 @@ __oplog_grow(xtc_lrlock_t *lr, size_t needed)
 	while (new_cap < lr->oplog_used + needed) new_cap *= 2;
 	/* test_sim_lrlock fails the grow this way (a failing allocator
 	 * would fail the simulator too). */
-	if (xtc_inject_check("lrlock.oplog.grow_fail"))
+	if (xtc_inject_has_attachment("lrlock.oplog.grow_fail"))
 		return XTC_E_RESOURCE;
 	if (__os_realloc(lr->oplog, new_cap, &p) != XTC_OK) return XTC_E_RESOURCE;
 	lr->oplog = p;

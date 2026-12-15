@@ -258,7 +258,7 @@ run_once(uint64_t seed, int adversarial, struct run_out *out)
 		return -1;
 	xtc_sim_io_faults_enable(20 * 1000LL, 200 * 1000LL, 0);
 	if (adversarial) {
-		xtc_sim_sched_pessimal(600);
+		xtc_sim_sched_pessimal_enable(600);
 		xtc_sim_buggify_enable(300);
 	}
 	for (w = 0; w < N_CHURNERS; w++) {
@@ -276,7 +276,7 @@ run_once(uint64_t seed, int adversarial, struct run_out *out)
 	out->state = xtc_sim_state_hash(exec);
 	out->bug_active = xtc_sim_buggify_active_count();
 	xtc_sim_io_faults_disable();
-	xtc_sim_sched_pessimal(0);
+	xtc_sim_sched_pessimal_enable(0);
 	xtc_sim_buggify_disable();
 	xtc_exec_destroy(exec);
 	if (rc != XTC_OK) {

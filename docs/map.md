@@ -122,7 +122,7 @@ Grouped by cost and contract, cheapest first.
 | `xtc_launch` | `xtc_launch.h` | Work that must finish by a deadline or be cancelled at it, with its cleanup run.  From a proc.  [xtc_launch(3)]({{ '/reference/api/xtc_launch/' | relative_url }}) |
 | `xtc_dispatch` | `xtc_dispatch.h` | Start work *on* a loop from a foreign thread or a C library callback, and get a future and a cancel handle back.  [xtc_dispatch(3)]({{ '/reference/api/xtc_dispatch/' | relative_url }}) |
 | `xtc_blocking_run`, `xtc_blocking_submit` | `xtc_blocking.h` | A call that blocks the OS thread (a C library with no async API, a slow syscall): the fiber parks while a pool thread runs it.  `xtc_blocking_submit` does not wait for the result; `xtc_blocking_run_off_loop` is the same for a plain thread.  [xtc_blocking(3)]({{ '/reference/api/xtc_blocking/' | relative_url }}) |
-| `xtc_par_run` | `xtc_par.h` | Experimental.  Data-parallel compute split over pinned threads, a few microseconds per dispatch; blocks its caller.  Not the blocking pool, which takes one call per thread.  [xtc_par(3)]({{ '/reference/api/xtc_par/' | relative_url }}) |
+| `xtc_par_run` | `xtc_par.h` | Data-parallel compute split over pinned threads, a few microseconds per dispatch; blocks its caller.  Not the blocking pool, which takes one call per thread.  [xtc_par(3)]({{ '/reference/api/xtc_par/' | relative_url }}) |
 | `xtc_batch_submit` | `xtc_batch.h` | Experimental.  Requests a device serves in batches (continuous batching).  [xtc_batch(3)]({{ '/reference/api/xtc_batch/' | relative_url }}) |
 | `xtc_tnt_spawn[_on]` | `xtc_tnt.h` | Experimental.  Millions of small actors with a 96-byte message limit.  Not procs when a stack per actor costs too much.  [xtc_tnt(3)]({{ '/reference/api/xtc_tnt/' | relative_url }}) |
 | `xtc_xproc_spawn[_entry]` | `xtc_xproc.h` | A libxtc child process that speaks messages, linked and monitored like a proc: fault isolation by address space.  [xtc_xproc(3)]({{ '/reference/api/xtc_xproc/' | relative_url }}) |
@@ -248,8 +248,8 @@ proc and reached only by messages needs no lock at all.
 
 ## Test
 
-- [xtc_sim(3)]({{ '/reference/api/xtc_sim/' | relative_url }})
-  (experimental): a library configured `--with-io-backend=sim` installs
+- [xtc_sim(3)]({{ '/reference/api/xtc_sim/' | relative_url }}):
+  a library configured `--with-io-backend=sim` installs
   as `libxtc-sim.a` (pkg-config `xtc-sim`).  Spawn the program's procs
   on an executor and call `xtc_sim_exec_run(exec, seed, steps)`: one
   thread, virtual time, and seeded scheduling and faults (disk, network
@@ -259,8 +259,8 @@ proc and reached only by messages needs no lock at all.
 - Mark decision points with `XTC_SIM_BUGGIFY("name")` and plant a known
   bug behind `XTC_DST_BUG(n)` to measure how fast a seed sweep finds it;
   pin every seed that fails.
-- [xtc_inject(3)]({{ '/reference/api/xtc_inject/' | relative_url }})
-  (experimental): named fault points a test attaches to in any build.
+- [xtc_inject(3)]({{ '/reference/api/xtc_inject/' | relative_url }}):
+  named fault points a test attaches to in any build.
 - [xtc_alloc_audit(3)]({{ '/reference/api/xtc_alloc_audit/' | relative_url }}):
   per-proc leak checks.
 
@@ -283,8 +283,8 @@ What a message send promises in this release:
   it runs, migrated or not) or a plain thread; a DOWN counts as sent by
   the proc that died, a reply by the server.  There is no order across
   senders.  The simulator keeps the same order: its network latency
-  (`xtc_sim_net_latency`) never moves a message past a later one of the
-  same pair.  The full rule is in
+  (`xtc_sim_net_latency_enable`) never moves a message past a later one
+  of the same pair.  The full rule is in
   [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) under
   DELIVERY.
 - **Loss.**  A message accepted with `XTC_OK` is delivered unless the
@@ -387,10 +387,10 @@ Tier S is stable, X experimental.
 | `xtc_future.h` | S | [xtc_future(3)]({{ '/reference/api/xtc_future/' | relative_url }}) | futures and promises |
 | `xtc_dispatch.h` | S | [xtc_dispatch(3)]({{ '/reference/api/xtc_dispatch/' | relative_url }}) | work onto a loop from outside |
 | `xtc_blocking.h` | S | [xtc_blocking(3)]({{ '/reference/api/xtc_blocking/' | relative_url }}) | the blocking pool |
-| `xtc_par.h` | X | [xtc_par(3)]({{ '/reference/api/xtc_par/' | relative_url }}) | fork-join compute pool |
+| `xtc_par.h` | S | [xtc_par(3)]({{ '/reference/api/xtc_par/' | relative_url }}) | fork-join compute pool |
 | `xtc_accel.h` | X | [xtc_accel(3)]({{ '/reference/api/xtc_accel/' | relative_url }}) | park on an accelerator fence |
 | `xtc_batch.h` | X | [xtc_batch(3)]({{ '/reference/api/xtc_batch/' | relative_url }}) | continuous batching |
-| `xtc_thread.h` | X | [xtc_thread(3)]({{ '/reference/api/xtc_thread/' | relative_url }}) | CPU topology, placement, plain-thread wait |
+| `xtc_thread.h` | S | [xtc_thread(3)]({{ '/reference/api/xtc_thread/' | relative_url }}) | CPU topology, placement, plain-thread wait |
 | `xtc_res.h` | S | [xtc_res(3)]({{ '/reference/api/xtc_res/' | relative_url }}) | resource caps |
 | `xtc_mctx.h` | S | [xtc_mctx(3)]({{ '/reference/api/xtc_mctx/' | relative_url }}) | memory contexts |
 | `xtc_slab.h` | S | [xtc_slab(3)]({{ '/reference/api/xtc_slab/' | relative_url }}) | slab allocator |
@@ -425,8 +425,8 @@ Tier S is stable, X experimental.
 | `xtc_trace.h` | S | [xtc_trace(3)]({{ '/reference/api/xtc_trace/' | relative_url }}) | causal tracing |
 | `xtc_inspect.h` | S | [xtc_inspect(3)]({{ '/reference/api/xtc_inspect/' | relative_url }}) | live introspection |
 | `xtc_dump.h` | S | [xtc_dump(3)]({{ '/reference/api/xtc_dump/' | relative_url }}) | crash dumps |
-| `xtc_sim.h` | X | [xtc_sim(3)]({{ '/reference/api/xtc_sim/' | relative_url }}) | the deterministic simulator |
-| `xtc_inject.h` | X | [xtc_inject(3)]({{ '/reference/api/xtc_inject/' | relative_url }}) | fault-injection points |
+| `xtc_sim.h` | S | [xtc_sim(3)]({{ '/reference/api/xtc_sim/' | relative_url }}) | the deterministic simulator |
+| `xtc_inject.h` | S | [xtc_inject(3)]({{ '/reference/api/xtc_inject/' | relative_url }}) | fault-injection points |
 | `xtc_tailcall.h` | X | none | a must-tail-call marker for build checks |
 
 `xtc_version.h` is generated by configure and holds the version macros

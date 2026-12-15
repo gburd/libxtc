@@ -15,7 +15,7 @@
 .Sh SYNOPSIS
 .In xtc_thread.h
 .Ft int
-.Fn xtc_topology "xtc_topo_cpu_t *out" "int max"
+.Fn xtc_topology "xtc_topology_cpu_t *out" "int max"
 .Ft int
 .Fn xtc_thread_set_cpus "const int *cpus" "int n"
 .Ft int
@@ -63,8 +63,8 @@ accepts, so a plan built over the list can be pinned.
 Set
 .Fa out Ns [0].size
 to
-.Li sizeof(xtc_topo_cpu_t)
-.Pq or use Dv XTC_TOPO_CPU_INIT ;
+.Li sizeof(xtc_topology_cpu_t)
+.Pq or use Dv XTC_TOPOLOGY_CPU_INIT ;
 the array strides by that size, and the library writes every
 element's
 .Va size .
@@ -186,12 +186,12 @@ thread at full speed anyway, and nothing here bounds CPU time.
 .Em calling
 OS thread under an OS scheduling policy, which is how batch work says it
 yields to serving work on a shared core:
-.Dv XTC_SCHED_NORMAL
+.Dv XTC_THREAD_SCHED_NORMAL
 (the default time-sharing policy),
-.Dv XTC_SCHED_BATCH
+.Dv XTC_THREAD_SCHED_BATCH
 (CPU-bound work, not scheduled in ahead of a running thread when it
 wakes), or
-.Dv XTC_SCHED_IDLE
+.Dv XTC_THREAD_SCHED_IDLE
 (runs only on CPU time no other thread wants).
 Linux maps them onto
 .Dv SCHED_OTHER ,
@@ -211,17 +211,17 @@ Note that an unprivileged Linux thread cannot leave
 again unless its
 .Dv RLIMIT_NICE
 allows its nice value: a thread that must come back should take
-.Dv XTC_SCHED_BATCH .
+.Dv XTC_THREAD_SCHED_BATCH .
 Measured on a 2-socket, 224-thread Linux host, twice: a loopback
 request/response server on 20 loops (one per core), driven well below
 saturation, served 1.86 to 1.88 M requests/s at a p99.9 of 56 to 61 us.
 A compute pool with one thread on each loop's CPU cut that to 0.88 M
 with a p99.9 of 3 ms under
-.Dv XTC_SCHED_NORMAL ,
+.Dv XTC_THREAD_SCHED_NORMAL ,
 and did the same under
-.Dv XTC_SCHED_BATCH
+.Dv XTC_THREAD_SCHED_BATCH
 (an always-runnable pool still costs a loop a slice); under
-.Dv XTC_SCHED_IDLE
+.Dv XTC_THREAD_SCHED_IDLE
 the server kept 1.86 to 1.91 M at a p99.9 of 70 to 78 us while the pool
 did 38% of the work it did under NORMAL, on the CPU the loops left.
 It is a different lever from
@@ -521,7 +521,7 @@ accepts either.
 .Sh EXAMPLES
 One pool thread per performance core, skipping SMT siblings:
 .Bd -literal -offset indent
-xtc_topo_cpu_t t[256] = { XTC_TOPO_CPU_INIT };
+xtc_topology_cpu_t t[256] = { XTC_TOPOLOGY_CPU_INIT };
 int n = xtc_topology(t, 256), cpus[256], k = 0, i;
 
 for (i = 0; i < n && i < 256; i++)
@@ -675,3 +675,4 @@ the reported CPU ids were 0..n-1 rather than the set's own ids.
 A plan built from either then named CPUs
 .Fn xtc_thread_set_cpus
 refused.
+The header moved from the experimental tier to the stable one in 3.0.

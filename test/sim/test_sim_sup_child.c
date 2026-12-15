@@ -272,9 +272,9 @@ run_one(uint64_t seed, int crashy, uint64_t *out_state)
 	}
 	exec = xtc_app_exec(g_app);
 	(void)xtc_proc_spawn(xtc_exec_loop(exec, 0), drainer, NULL, NULL, NULL);
-	xtc_sim_net_latency(10 * 1000LL, 300 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 300 * 1000LL);
 	rc = xtc_sim_exec_run(exec, seed, 20000000);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	*out_state = xtc_sim_state_hash(exec);
 	xtc_app_destroy(g_app);
 	g_app = NULL;

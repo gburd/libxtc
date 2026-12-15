@@ -1,0 +1,35 @@
+test/dist/migrate-3.0-fixture.txt -- 2.x code that uses the names the
+"Renamed in 3.0" table of docs/deprecations.md lists, for
+test/dist/test_deprecated.sh: scripts/migrate-3.0.sed must move every
+one.  Not compiled.  A line holding "keep:" must come out unchanged.
+Every row of that table has a use here.
+
+	/* keep: xtc_sim_buggify_active_count() is not a renamed name */
+
+xtc_thread.h:
+	xtc_topo_cpu_t cpus[64];
+	struct xtc_topo_cpu *c = &cpus[0];
+	cpus[0] = (xtc_topo_cpu_t)XTC_TOPO_CPU_INIT;
+	xtc_qos_class_t q = XTC_QOS_PERFORMANCE; enum xtc_qos_class e;
+	(void)xtc_thread_set_sched(XTC_SCHED_BATCH);
+	po.sched = XTC_SCHED_IDLE; if (got == XTC_SCHED_NORMAL) {}
+	/* keep: XTC_SCHED_DEFAULT XTC_SCHED_YIELD xtc_topology_cpu_t */
+
+xtc_par.h:
+	(void)xtc_par_stats(p, &st);
+	if (w->state == XTC_PAR_IDLE || w->state == XTC_PAR_PARKED ||
+	    w->state == XTC_PAR_RUNNING) {}
+	/* keep: xtc_par_stats_t st = XTC_PAR_STATS_INIT; xtc_inspect_pars */
+
+xtc_inject.h:
+	if (xtc_inject_check("io.init.calloc_fail")) return XTC_E_NOMEM;
+	assert(xtc_inject_n_attached() == 0);
+	/* keep: xtc_inject_attach xtc_inject_attach_wait xtc_inject_detach */
+
+xtc_sim.h:
+	if (xtc_sim_active() && xtc_sim_clock_active()) {}
+	xtc_sim_ext_t *tok; struct xtc_sim_ext *raw;
+	n = xtc_sim_fault_points_seen(); f = xtc_sim_fault_point_fires("x");
+	xtc_sim_net_latency(1000, 5000); xtc_sim_sched_pessimal(500);
+	/* keep: __xtc_sim_active() xtc_sim_external_begin xtc_sim_activate */
+	/* keep: __xtc_sim_net_latency() xtc_sim_buggify_active_count() */

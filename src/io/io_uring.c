@@ -494,7 +494,7 @@ static struct io_uring_sqe *
 __get_sqe(xtc_io_t *io)
 {
 	struct io_uring_sqe *sqe;
-	if (xtc_inject_check("io.uring.sq_full"))
+	if (xtc_inject_has_attachment("io.uring.sq_full"))
 		return NULL;
 	sqe = io_uring_get_sqe(&io->ring);
 	if (sqe == NULL) {
@@ -716,10 +716,10 @@ __tier_injected(unsigned fl)
 {
 	if (fl == 0u)
 		return 0;
-	if (xtc_inject_check("io.uring.setup_einval"))
+	if (xtc_inject_has_attachment("io.uring.setup_einval"))
 		return 1;
 	return (fl & IORING_SETUP_DEFER_TASKRUN) != 0 &&
-	    xtc_inject_check("io.uring.no_defer");
+	    xtc_inject_has_attachment("io.uring.no_defer");
 }
 
 /*
@@ -1707,7 +1707,7 @@ __aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n, int flush)
 	if (io_uring_sq_space_left(&io->ring) < (unsigned)n)
 		(void)__ring_submit(io);
 	if (io_uring_sq_space_left(&io->ring) < (unsigned)n ||
-	    xtc_inject_check("io.uring.sq_full"))
+	    xtc_inject_has_attachment("io.uring.sq_full"))
 		return XTC_E_AGAIN;
 	for (i = 0; i < n; i++) {
 		sqe = io_uring_get_sqe(&io->ring);   /* space checked above */
@@ -2111,7 +2111,8 @@ __aio_drain(xtc_io_t *io, int bounded)
 	while (io->n_aio > 0 && !io->ring_dead) {
 		if (!cancelled && __os_clock_mono(&now) == XTC_OK &&
 		    (now - t0 >= XTC_URING_AIO_DRAIN_NS ||
-		        xtc_inject_check("io.uring.aio_drain_cancel"))) {
+		        xtc_inject_has_attachment(
+		            "io.uring.aio_drain_cancel"))) {
 			cancelled = 1;
 #if defined(IORING_ASYNC_CANCEL_ANY)
 			if ((sqe = __get_sqe(io)) != NULL) {

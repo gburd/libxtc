@@ -114,7 +114,7 @@ int xtc_mem_map __P((size_t, int, unsigned, void **));
 int xtc_thread_set_cpus __P((const int *, int));
 int xtc_thread_set_qos __P((int));
 int xtc_thread_set_sched __P((int));
-int xtc_topology __P((xtc_topo_cpu_t *, int));
+int xtc_topology __P((xtc_topology_cpu_t *, int));
 int64_t __os_mem_avail __P((int64_t *));
 int64_t __os_mem_max __P((void));
 size_t __os_msize __P((void *));

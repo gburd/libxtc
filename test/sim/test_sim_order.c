@@ -9,7 +9,7 @@
  *	(davros report 40).
  *
  *	The unit cases pin the latencies instead of drawing them: with
- *	xtc_sim_net_latency(x, x) every message takes exactly x, and no
+ *	xtc_sim_net_latency_enable(x, x) every message takes exactly x, and no
  *	coin is drawn.  A sender on loop 1 sends 'A' with 5 ms of latency,
  *	then 'B', then exits (its DOWN goes to the receiver on loop 0,
  *	which monitors it):
@@ -69,9 +69,9 @@ tx(void *arg)
 {
 	const char a = 'A', b = 'B';
 	(void)arg;
-	xtc_sim_net_latency(5 * MS, 5 * MS);
+	xtc_sim_net_latency_enable(5 * MS, 5 * MS);
 	(void)xtc_send(g_rx, &a, 1);
-	xtc_sim_net_latency(g_second_lat, g_second_lat);
+	xtc_sim_net_latency_enable(g_second_lat, g_second_lat);
 	(void)xtc_send(g_rx, &b, 1);
 }
 
@@ -124,7 +124,7 @@ run_case(const char *name, int64_t second_lat, uint64_t seed)
 	(void)xtc_proc_spawn(xtc_exec_loop(ex, 0), rx, ex, NULL, NULL);
 	rc = xtc_sim_exec_run(ex, seed, 1000000);
 	xtc_exec_destroy(ex);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	xtc_sim_deactivate();
 	if (rc != XTC_OK || g_n != 3 || memcmp(g_got, "ABD", 3) != 0) {
 		printf("FAIL: %s: the receiver took \"%.*s\" (rc %d), not "
@@ -260,15 +260,15 @@ sweep_once(uint64_t seed, struct sweep_out *o)
 	for (i = 0; i < N_RX; i++)
 		(void)xtc_proc_spawn(xtc_exec_loop(g_ex, (unsigned)i), sweep_rx,
 		    (void *)(intptr_t)i, NULL, NULL);
-	xtc_sim_net_latency(10 * US, 2 * MS);
+	xtc_sim_net_latency_enable(10 * US, 2 * MS);
 	xtc_sim_swizzle_enable(300);
-	xtc_sim_sched_pessimal(200);
+	xtc_sim_sched_pessimal_enable(200);
 	xtc_sim_buggify_enable(1000);
 	o->rc = xtc_sim_exec_run(g_ex, seed, 5000000);
 	xtc_sim_buggify_disable();
-	xtc_sim_sched_pessimal(0);
+	xtc_sim_sched_pessimal_enable(0);
 	xtc_sim_swizzle_disable();
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	for (i = 0; i < N_RX; i++) {
 		o->misorder += g_rx_st[i].misorder;
 		o->down_early += g_rx_st[i].down_early;

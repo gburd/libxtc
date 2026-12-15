@@ -59,4 +59,4 @@ across threads; the HLC does.
 
 An admin process reads `xtc_inspect_loops` while the service is busy.
 The end-of-run report ranks the requests on an `xtc_par` pool, and
-`xtc_par_stats` and `xtc_inspect_pars` account for the work.
+`xtc_par_stat` and `xtc_inspect_pars` account for the work.

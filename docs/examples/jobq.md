@@ -91,9 +91,10 @@ been shown to fail on a known bug has not been shown to test anything.
 
 **A fault mix per seed.**  Each fault class is on or off per seed (swarm
 testing), so some runs see one class alone and others see all of them:
-cross-loop latency (`xtc_sim_net_latency`), delivery reordering
-(`xtc_sim_swizzle_enable`), loop starvation (`xtc_sim_sched_pessimal`),
-clock jitter (`xtc_sim_clock_skew`), and buggify.
+cross-loop latency (`xtc_sim_net_latency_enable`), delivery reordering
+(`xtc_sim_swizzle_enable`), loop starvation
+(`xtc_sim_sched_pessimal_enable`), clock jitter (`xtc_sim_clock_skew`),
+and buggify.
 
 **A nemesis.**  A proc that runs beside the service and, at seeded
 times, kills the queue (`xtc_exit_pid`; its supervisor restarts it from

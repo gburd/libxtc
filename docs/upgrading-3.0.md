@@ -74,6 +74,66 @@ it (test/dist/test_deprecated.sh).
 - `XTC_DEPRECATED` and `XTC_NO_DEPRECATION_WARNINGS` stay, for names a
   later 3.x release deprecates.
 
+## Promoted headers
+
+`xtc_sim.h`, `xtc_inject.h`, `xtc_thread.h` and `xtc_par.h` are stable
+in 3.0: no incompatible change within the 3 line, and `<xtc.h>`
+includes them, so a program that named one of them after `<xtc.h>`
+can drop that line.  Before the promotion every declaration in them was
+checked against the naming and outcome rules, and the names that
+failed were changed then, since a stable name can only change in a
+major.  They were experimental in 2.x, so none of them was deprecated
+first: a 2.x program that uses one fails to build against 3.0, and
+`scripts/migrate-3.0.sed` rewrites it.  The
+[Deprecations]({{ '/reference/deprecations/' | relative_url }}) page
+lists them under "Renamed in 3.0":
+
+- `xtc_thread.h`: the scheduling policies `XTC_SCHED_NORMAL`, `_BATCH`
+  and `_IDLE` are `XTC_THREAD_SCHED_*` (`XTC_SCHED_*` is `xtc_sched.h`'s
+  family), `xtc_qos_class_t` is `xtc_qos_t`, and `xtc_topo_cpu_t` with
+  `XTC_TOPO_CPU_INIT` is `xtc_topology_cpu_t` with
+  `XTC_TOPOLOGY_CPU_INIT`.
+- `xtc_par.h`: `xtc_par_stats` is `xtc_par_stat` (the struct keeps its
+  name, `xtc_par_stats_t`), and `XTC_PAR_IDLE`, `_PARKED` and
+  `_RUNNING` are `XTC_PAR_STATE_*`.
+- `xtc_inject.h`: `xtc_inject_check` is `xtc_inject_has_attachment`,
+  and `xtc_inject_n_attached` is `xtc_inject_attached_count`.
+- `xtc_sim.h`: `xtc_sim_active` and `xtc_sim_clock_active` are
+  `xtc_sim_is_active` and `xtc_sim_clock_is_active`;
+  `xtc_sim_fault_point_fires` and `xtc_sim_fault_points_seen` are
+  `xtc_sim_fault_point_fire_count` and
+  `xtc_sim_fault_point_reached_count`; `xtc_sim_net_latency` and
+  `xtc_sim_sched_pessimal` are `xtc_sim_net_latency_enable` and
+  `xtc_sim_sched_pessimal_enable`; `xtc_sim_ext_t` is
+  `xtc_sim_external_t`.
+
+A few calls keep their names and change a type or a code.  The sed
+script cannot see those, so `scripts/migrate-3.0.txt` lists each as a
+`[same name]` line; read the caller at each one:
+
+- `xtc_inject_detach` on a name nothing attached to, and
+  `xtc_inject_wakeup` on a name with no wait attachment, return
+  `XTC_E_NOTFOUND` (2.x: `XTC_E_INVAL`, which stays the code for a
+  `NULL` name).
+- `xtc_sim_io_ns_crash` returns `XTC_E_RESOURCE` (2.x: `XTC_E_RANGE`)
+  when a change was past the crash model's bounds.
+- `xtc_sim_exec_run` takes an `int64_t max_steps` (2.x: a `long`, 32
+  bits on Windows), `xtc_sim_clock_skew` an `int64_t jitter_ns` (2.x:
+  `int`), and `xtc_sim_io_durable_end` returns an `int64_t` offset
+  (2.x: `uint64_t`).  An int or long argument converts, so the first
+  two need no edit; compare the third against a signed offset.
+- `xtc_sim_external_complete` takes an `xtc_sim_external_fn`, the
+  same type as its 2.x `void (*)(void *)`, so a call needs no edit.
+
+One name was checked and kept against a rule.  Rule N3 puts a
+callback's cookie last, and `xtc_par_fn` is `void (*)(void *arg, int
+worker, int start, int end)`, cookie first.  Moving it would make every
+pool user rewrite every chunk function, and the compiler's only defence
+is a pointer-type diagnostic at the call: a program that casts its
+callback to `xtc_par_fn`, or a compiler that only warns, would run with
+its arguments in the wrong places.  `xtc_par_fn` keeps its order in
+3.x.
+
 ## Timed waits
 
 A wait takes `int64_t timeout_ns` (relative) or `int64_t deadline_ns`

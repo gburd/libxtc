@@ -55,8 +55,9 @@ struct __xtc_sim_ev {
 	int aio_done; /* done already published; only the WAKE is left */
 	int aio_gone; /* the submitter left its wait: aio is a dead frame */
 	/* Generic deferred callback (non-NULL for a deferred cross-loop
-	 * message delivery driven by xtc_sim_net_latency): invoked when the
-	 * event becomes due instead of publishing readiness / an AIO. */
+	 * message delivery driven by xtc_sim_net_latency_enable): invoked
+	 * when the event becomes due instead of publishing readiness / an
+	 * AIO. */
 	void    (*cb)(void *);
 	void (*cb_drop)(void *); /* releases cb_arg if cb never runs */
 	void     *cb_arg;
@@ -298,7 +299,7 @@ sim_events_insert(struct __xtc_sim_io *s, struct __xtc_sim_ev *ev)
 /*
  * Enqueue a generic callback to run at virtual time `due_ns` on this
  * loop's poll drain (in due order).  Used by the cross-loop message-
- * latency path (proc.c __mbox_deliver under xtc_sim_net_latency): the
+ * latency path (proc.c __mbox_deliver under xtc_sim_net_latency_enable): the
  * callback pushes the deferred envelope into the target mailbox and
  * fires the receiver's waker when it becomes due.  Because the event
  * sits on the target loop's event store, __xtc_io_sim_next_due reports
@@ -479,7 +480,7 @@ xtc_io_poll(xtc_io_t *io, xtc_io_event_t *events, int max,
 				 * meanwhile.  Opt-in by inject point so no
 				 * other test's BUGGIFY stream moves.
 				 */
-				if (xtc_inject_check(
+				if (xtc_inject_has_attachment(
 				        "sim.aio.wake_after_done") &&
 				    XTC_SIM_BUGGIFY("io.aio.wake_after_done") &&
 				    xtc_sim_buggify_fault(500)) {

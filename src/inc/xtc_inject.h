@@ -1,6 +1,6 @@
 /*-
  * Copyright (c) 2026, The XTC Project
- * @stability experimental
+ * @stability stable
  * Use of this source code is governed by the ISC License.
  *
  * src/inc/xtc_inject.h
@@ -57,8 +57,8 @@ typedef void (*xtc_inject_fn)(const char *name, void *user);
  * PUBLIC: int  xtc_inject_detach __P((const char *));
  * PUBLIC: void xtc_inject_trigger __P((const char *));
  * PUBLIC: int  xtc_inject_wakeup __P((const char *));
- * PUBLIC: int  xtc_inject_n_attached __P((void));
- * PUBLIC: int  xtc_inject_check __P((const char *));
+ * PUBLIC: int  xtc_inject_attached_count __P((void));
+ * PUBLIC: int  xtc_inject_has_attachment __P((const char *));
  */
 
 /* Attach a callback.  Multiple attaches accumulate (up to 4 per
@@ -75,7 +75,8 @@ XTC_API int  xtc_inject_attach(const char *name, xtc_inject_fn fn, void *user);
  */
 XTC_API int  xtc_inject_attach_wait(const char *name);
 
-/* Detach all attachments for a name.
+/* Detach all attachments for a name.  XTC_OK; XTC_E_NOTFOUND for a
+ * name no attach has named; XTC_E_INVAL for a NULL name.
  *
  * @context ANY
  */
@@ -90,16 +91,19 @@ XTC_API int  xtc_inject_detach(const char *name);
 XTC_API void xtc_inject_trigger(const char *name);
 
 /* Release a "wait" attachment so the triggering thread can proceed.
+ * XTC_OK; XTC_E_NOTFOUND when the name has no wait attachment;
+ * XTC_E_INVAL for a NULL name.
  *
  * @context ANY
  */
 XTC_API int  xtc_inject_wakeup(const char *name);
 
-/* Diagnostics: how many names currently have attachments.
+/* Diagnostics: how many attachments are live, over every name (each
+ * callback counts one, a "wait" attachment one).
  *
  * @context ANY
  */
-XTC_API int  xtc_inject_n_attached(void);
+XTC_API int  xtc_inject_attached_count(void);
 
 /* Lock-free check: 1 if `name` has any attachments, 0 otherwise.
  * Hot-path-friendly: when no inject points are attached anywhere,
@@ -107,7 +111,7 @@ XTC_API int  xtc_inject_n_attached(void);
  *
  * @context ANY
  */
-XTC_API int  xtc_inject_check(const char *name);
+XTC_API int  xtc_inject_has_attachment(const char *name);
 
 /* The macro production code uses.  In PG-style this is INJECTION_POINT;
  * we use XTC_INJECTION_POINT so caller code reading a stack trace

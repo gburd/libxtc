@@ -165,7 +165,7 @@ pct(int64_t *v, int n, double p)
 static int
 pick_cpus(int *cpus, int want)
 {
-	xtc_topo_cpu_t t[1024] = { XTC_TOPO_CPU_INIT };
+	xtc_topology_cpu_t t[1024] = { XTC_TOPOLOGY_CPU_INIT };
 	cpu_set_t allowed;
 	int n = xtc_topology(t, 1024), k = 0, i, pass;
 
@@ -312,7 +312,7 @@ main(int argc, char **argv)
 	    pct(wake, nd, .99), pct(allup, nd, .5), pct(allup, nd, .99),
 	    pct(tail, nd, .5), pct(tail, nd, .99), pct(wall, nd, .5),
 	    pct(wall, nd, .99));
-	if (is_par && xtc_par_stats(p, &st) == XTC_OK)
+	if (is_par && xtc_par_stat(p, &st) == XTC_OK)
 		printf(
 		    "  stats: joins=%llu late=%llu steals=%llu spin_hits=%llu "
 		    "parks=%llu caller_parks=%llu\n",

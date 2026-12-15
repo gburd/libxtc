@@ -274,7 +274,7 @@ in priority order:
    real time of the warm-up, and two runs of one seed minted different
    stamps (about 5% of test_sim_sqlxtc_ckpt replays failed once the
    B-tree's separators depended on the stamp bytes).  The rule: under
-   the virtual clock (xtc_sim_clock_active()) a wall-clock-like value
+   the virtual clock (xtc_sim_clock_is_active()) a wall-clock-like value
    is the virtual time plus a FIXED constant, never an offset sampled
    from real time; off the simulator it may anchor to the wall clock.
    hlc_phys_ms and vxf_now_ms ('now') now do that, and the state a run
@@ -633,11 +633,14 @@ link and one atomics layer, are that gate's own numbering, not these.)
       sets are exceptions, and adding to one needs a line here:
       the ambient process (xtc_self, xtc_send[_owned|_wait],
       xtc_recv[_match|_correlate], xtc_link, xtc_unlink, xtc_monitor,
-      xtc_demonitor, xtc_exit_self, xtc_exit_pid[_timeout], xtc_yield);
+      xtc_demonitor, xtc_exit_self, xtc_exit_pid[_timeout], xtc_yield)
+      and the calling OS thread (xtc_thread_set_cpus, _set_qos,
+      _set_sched, xtc_thrd_wait);
       the base (alloc, clocks, sleep, strerror, err_*, version, strl*,
-      rand, env, ncpus, cpu_quota, numa, mem); the process-global facilities
-      (xtc_runtime_*, xtc_rcu_*, xtc_tail_*, xtc_trace_*,
-      xtc_blocking_*, xtc_inspect_*, xtc_dump, xtc_metrics_*).
+      rand, env, ncpus, cpu_quota, numa, mem, topology); the
+      process-global facilities (xtc_runtime_*, xtc_rcu_*, xtc_tail_*,
+      xtc_trace_*, xtc_blocking_*, xtc_inspect_*, xtc_dump,
+      xtc_metrics_*, xtc_sim_*, xtc_inject_*).
    N2 [REVIEW] One spelling per noun (session, never ssn).  The header
       that declares a handle is named for its prefix.
    N3 [GATE] Callback types are typedefs that end in _fn; a parameter is

@@ -42,8 +42,8 @@
 #include "xtc_chan.h"
 #include "xtc_sync.h"
 
-/* A no-op inject callback: attaching it makes xtc_inject_check() return
- * 1 for the name, so the library takes the injected branch. */
+/* A no-op inject callback: attaching it makes xtc_inject_has_attachment()
+ * return 1 for the name, so the library takes the injected branch. */
 static void
 noop_inject(const char *name, void *user)
 {

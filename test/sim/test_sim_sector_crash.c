@@ -29,7 +29,7 @@
  *	  REPORT    xtc_sim_io_sector_reverted counts what the crash put back.
  *	  REPLAY    the same seed gives the same image.
  *	  RANGE     past the 65536-sector bound the crash returns
- *	            XTC_E_RANGE, and still applies the model to what it
+ *	            XTC_E_RESOURCE, and still applies the model to what it
  *	            recorded.
  *	  OFF       disarmed (and with the write-back model off) the crash
  *	            changes nothing.
@@ -296,9 +296,9 @@ check_range(void)
 		return;
 	}
 	rc = xtc_sim_io_ns_crash();
-	if (rc != XTC_E_RANGE)
+	if (rc != XTC_E_RESOURCE)
 		FAILF("RANGE: the crash past the bound returned %d, want "
-		    "XTC_E_RANGE", rc);
+		    "XTC_E_RESOURCE", rc);
 	if (read_image() != 0 || g_size != 0)
 		FAILF("RANGE: survive 0 left %ld bytes of what it recorded",
 		    g_size);

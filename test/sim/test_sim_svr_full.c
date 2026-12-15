@@ -290,11 +290,11 @@ run_once(uint64_t seed, struct out *o)
 	(void)xtc_proc_spawn(g_loops[0], winder, NULL, NULL, NULL);
 
 	xtc_sim_buggify_enable(1000);
-	xtc_sim_net_latency(10 * 1000LL, 500 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 500 * 1000LL);
 	xtc_sim_partition_set(1, N_LOOPS, 1);   /* loop 0 -> the last loop */
 	o->rc = xtc_sim_exec_run(e, seed, 5000000);
 	xtc_sim_partition_clear();
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	xtc_sim_buggify_disable();
 
 	o->unanswered = g_unanswered;

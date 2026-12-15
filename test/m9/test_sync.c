@@ -2310,7 +2310,7 @@ static MunitResult
 test_notify_opts_pinned(const MunitParameter p[], void *d)
 {
 	xtc_notify_opts_t o = XTC_NOTIFY_OPTS_INIT;
-	xtc_topo_cpu_t t[64];
+	xtc_topology_cpu_t t[64];
 	xtc_notify_t *n;
 	int cpus[64], k, m;
 	unsigned parks;

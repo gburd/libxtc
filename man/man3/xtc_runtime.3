@@ -137,7 +137,7 @@ Put every blocking-pool thread under scheduling policy
 .Fa policy
 .Pq Vt xtc_thread_sched_t , Xr xtc_thread_set_sched 3 ,
 which each applies to itself as it starts (2.9).
-.Dv XTC_SCHED_IDLE
+.Dv XTC_THREAD_SCHED_IDLE
 makes offloads yield their CPU to every other thread, so a pool that
 shares cores with the loops does not slow them.
 Before the pool's first use, as
@@ -153,7 +153,7 @@ under its own.
 .Fn xtc_runtime_get_blocking_sched
 writes the policy in force to
 .Fa *out_policy
-.Pq Dv XTC_SCHED_NORMAL No by default .
+.Pq Dv XTC_THREAD_SCHED_NORMAL No by default .
 The getter returns 0 while the pool sizes itself, the default.
 .It Fn xtc_runtime_set_preempt_involuntary
 Turn signal-context preemption on or off

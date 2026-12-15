@@ -4,6 +4,8 @@ arguments or their result, so scripts/migrate-3.0.sed does not
 rewrite them: move each call by hand, as its note says.  Names
 marked [also check] are substituted by the sed script, but their
 failure codes differ: check the error handling at each call.
+Names marked [same name] keep their name in 3.0 and change a type
+or a code: read each call.
 
 xtc_aio_open -> xtc_aio_open_fd (function): 2.9: the fd in a third argument: xtc_aio_open_fd(path, flags, &fd) returns XTC_OK (rule E1; the old name returned the fd)
 xtc_aio_pread -> xtc_aio_read (function): 2.9: a size_t len, and the count in a fifth argument: xtc_aio_read(fd, buf, len, off, &n) returns XTC_OK (rule E1; the old name returned the count)
@@ -17,6 +19,8 @@ xtc_exec_fini -> xtc_exec_destroy (function): the new name returns void; the old
 xtc_exec_init -> xtc_exec_create (function): arguments changed: (const xtc_exec_opts_t *opts, out), n_loops is opts->n_loops
 xtc_exit_pid_deadline -> xtc_exit_pid_timeout (function): 2.8: the name said deadline for a relative timeout; the old name checks once for a negative timeout, the new one waits (XTC_FOREVER)
 xtc_hll_init -> xtc_hll_create (function): arguments reordered: (precision, out)
+[same name] xtc_inject_detach (function): a name no attach has named is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged
+[same name] xtc_inject_wakeup (function): a name with no wait attachment is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged
 xtc_io_fini -> xtc_io_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK
 xtc_loop_fini -> xtc_loop_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK
 [also check] xtc_pg_leave -> xtc_pg_unsubscribe: a non-member is XTC_E_NOTFOUND (the old name: XTC_E_INVAL)
@@ -27,6 +31,10 @@ xtc_reg_unregister -> xtc_reg_del (function): call it as xtc_reg_del(r, name, XT
 [also check] xtc_reg_unregister_pid -> xtc_reg_del: same arguments; a miss is XTC_E_NOTFOUND (the old name: XTC_E_INVAL)
 [also check] xtc_reg_whereis -> xtc_reg_get: same arguments; a miss is XTC_E_NOTFOUND (the old name: XTC_E_INVAL)
 xtc_runtime_tuning_check_ex -> xtc_runtime_tuning_visit (function): 2.9: call it as xtc_runtime_tuning_visit(fn, user, &n); it returns XTC_OK and stores the count in n (the old name returned the count)
+[same name] xtc_sim_clock_skew (function): jitter_ns is an int64_t, as every duration (rule A3); an int argument converts, so a call compiles unchanged
+[same name] xtc_sim_exec_run (function): max_steps is an int64_t, not a long (32 bits on Windows); a long or int argument converts, so a call compiles unchanged
+[same name] xtc_sim_io_durable_end (function): returns an int64_t, an offset (rule A3), not a uint64_t; check a comparison against an unsigned size
+[same name] xtc_sim_io_ns_crash (function): a change past the model's bounds is XTC_E_RESOURCE, a configured cap (rule E2), XTC_E_RANGE in 2.x
 xtc_slab_pressure_listen -> xtc_slab_pressure_create (function): the handle is now returned: pass an out pointer and keep (or never destroy) it
 xtc_slab_pressure_stop -> xtc_slab_pressure_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, XTC_E_NOSYS without PSI, else XTC_OK
 xtc_stack_reclaim_disable -> xtc_runtime_set_stack_reclaim (function): call it with 0

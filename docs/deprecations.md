@@ -172,11 +172,55 @@ called off one (`xtc_osproc_wait`, the `xtc_lockmgr_*` waits,
 names, and so do the calls whose purpose is to be a thread's body
 (`xtc_loop_run`, `xtc_exec_run`, `xtc_app_run`, `xtc_tnt_run`).
 
+## Renamed in 3.0
+
+3.0 promoted `xtc_sim.h`, `xtc_inject.h`, `xtc_thread.h` and
+`xtc_par.h` to the stable tier, after checking every declaration in them
+against the naming rules.  The names below are the ones that check
+changed.  They had no 2.x deprecation (the four headers were
+experimental, so any minor could change them): a 2.x program that uses
+one fails to build against 3.0, and `scripts/migrate-3.0.sed` moves it.
+A row whose two names match keeps its name and changes a type or a
+code.
+
+<!-- renames3:begin -->
+| 2.x name | 3.0 name | Kind | Notes |
+|---|---|---|---|
+| `xtc_inject_check()` | `xtc_inject_has_attachment()` | function | xtc_inject.h: has_ is the prefix of a boolean about what an object holds (rule N5); same arguments, 1 or 0 |
+| `xtc_inject_detach()` | `xtc_inject_detach()` | function | a name no attach has named is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged |
+| `xtc_inject_n_attached()` | `xtc_inject_attached_count()` | function | xtc_inject.h: count is the verb for a number of elements (rule N5); it counts attachments, not names, as its 2.x comment said; same arguments |
+| `xtc_inject_wakeup()` | `xtc_inject_wakeup()` | function | a name with no wait attachment is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged |
+| `XTC_PAR_IDLE` | `XTC_PAR_STATE_IDLE` | enum | xtc_par.h: the constants of xtc_par_state_t take its prefix (rule N4) |
+| `XTC_PAR_PARKED` | `XTC_PAR_STATE_PARKED` | enum | as XTC_PAR_IDLE |
+| `XTC_PAR_RUNNING` | `XTC_PAR_STATE_RUNNING` | enum | as XTC_PAR_IDLE |
+| `xtc_par_stats()` | `xtc_par_stat()` | function | xtc_par.h: stat is the verb that fills a size-first struct (rule N5), as xtc_slab_stat and xtc_blocking_stat; the struct keeps its name, xtc_par_stats_t; same arguments |
+| `xtc_qos_class` | `xtc_qos` | tag | the tag of xtc_qos_class_t (enum xtc_qos_class) |
+| `xtc_qos_class_t` | `xtc_qos_t` | type | xtc_thread.h: the type takes its constants' prefix, XTC_QOS_* (rule N4) |
+| `XTC_SCHED_BATCH` | `XTC_THREAD_SCHED_BATCH` | enum | xtc_thread.h: the policy's constants take its type's prefix (rule N4); XTC_SCHED_* is xtc_sched.h's family |
+| `XTC_SCHED_IDLE` | `XTC_THREAD_SCHED_IDLE` | enum | as XTC_SCHED_BATCH |
+| `XTC_SCHED_NORMAL` | `XTC_THREAD_SCHED_NORMAL` | enum | as XTC_SCHED_BATCH |
+| `xtc_sim_active()` | `xtc_sim_is_active()` | function | xtc_sim.h: is_ is the prefix of a boolean (rule N5); same arguments |
+| `xtc_sim_clock_active()` | `xtc_sim_clock_is_active()` | function | as xtc_sim_active |
+| `xtc_sim_clock_skew()` | `xtc_sim_clock_skew()` | function | jitter_ns is an int64_t, as every duration (rule A3); an int argument converts, so a call compiles unchanged |
+| `xtc_sim_exec_run()` | `xtc_sim_exec_run()` | function | max_steps is an int64_t, not a long (32 bits on Windows); a long or int argument converts, so a call compiles unchanged |
+| `xtc_sim_ext` | `xtc_sim_external` | tag | the tag of xtc_sim_ext_t (struct xtc_sim_ext) |
+| `xtc_sim_ext_t` | `xtc_sim_external_t` | type | xtc_sim.h: one spelling of the noun, the one xtc_sim_external_begin and _complete use (rule N2) |
+| `xtc_sim_fault_point_fires()` | `xtc_sim_fault_point_fire_count()` | function | xtc_sim.h: count is the verb for a number of elements (rule N5); same arguments |
+| `xtc_sim_fault_points_seen()` | `xtc_sim_fault_point_reached_count()` | function | xtc_sim.h: as xtc_sim_buggify_reached_count, its buggify twin (rule N5); same arguments |
+| `xtc_sim_io_durable_end()` | `xtc_sim_io_durable_end()` | function | returns an int64_t, an offset (rule A3), not a uint64_t; check a comparison against an unsigned size |
+| `xtc_sim_io_ns_crash()` | `xtc_sim_io_ns_crash()` | function | a change past the model's bounds is XTC_E_RESOURCE, a configured cap (rule E2), XTC_E_RANGE in 2.x |
+| `xtc_sim_net_latency()` | `xtc_sim_net_latency_enable()` | function | xtc_sim.h: a knob is named for its verb, enable, as every other xtc_sim knob (rule N1); same arguments |
+| `xtc_sim_sched_pessimal()` | `xtc_sim_sched_pessimal_enable()` | function | as xtc_sim_net_latency |
+| `xtc_topo_cpu` | `xtc_topology_cpu` | tag | the tag of xtc_topo_cpu_t (struct xtc_topo_cpu) |
+| `XTC_TOPO_CPU_INIT` | `XTC_TOPOLOGY_CPU_INIT` | macro | as xtc_topo_cpu_t |
+| `xtc_topo_cpu_t` | `xtc_topology_cpu_t` | type | xtc_thread.h: one spelling of the noun, the one xtc_topology uses (rule N2) |
+<!-- renames3:end -->
+
 ## Moving to 3.0
 
-`scripts/migrate-3.0.sed` rewrites every row of the table whose call
-keeps its arguments and result; `scripts/migrate-3.0.txt` lists the
-others with how to call the new name.  See
+`scripts/migrate-3.0.sed` rewrites every row of the two tables whose
+call keeps its arguments and result; `scripts/migrate-3.0.txt` lists
+the others with how to call the new name.  See
 [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}).
 
 ## The `xtc_rwlock` name

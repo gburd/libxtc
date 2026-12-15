@@ -795,7 +795,7 @@ __rcu_rec_alloc(xtc_slab_t *slab, size_t sz, const char *oom_point, int *heap)
 {
 	void *r = NULL;
 
-	if (xtc_inject_check(oom_point))
+	if (xtc_inject_has_attachment(oom_point))
 		return NULL;
 	if (slab != NULL)
 		r = xtc_slab_alloc(slab);
@@ -2006,7 +2006,7 @@ __rcu_drain(struct rcu_state *d, uint64_t old, int yield_to_others)
 	while (__rcu_readers_in(d, old)) {
 		if (__xtc_current_task() != NULL) {
 			void *proc_ctx = __xtc_proc_ctx_save();
-			if (xtc_sim_clock_active())
+			if (xtc_sim_clock_is_active())
 				xtc_sim_clock_advance(1000);
 			xtc_yield();
 			__xtc_proc_ctx_restore(proc_ctx);

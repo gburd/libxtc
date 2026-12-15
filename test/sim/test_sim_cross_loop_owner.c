@@ -88,7 +88,7 @@ run_seed(uint64_t seed)
 	xtc_atomic_store_i32(&g_done, 0, xtc_mo_seq_cst);
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK) return -1;
-	xtc_sim_sched_pessimal(500);   /* 50% pessimal (starve/monopolize) */
+	xtc_sim_sched_pessimal_enable(500); /* 50%: starve/monopolize */
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), spawner, e, NULL, NULL);
 	/* Drive deterministically.  If a cross-loop owner violation occurs
 	 * the DIAGNOSTIC guard aborts here; otherwise the run must reach

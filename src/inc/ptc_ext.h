@@ -73,7 +73,7 @@ int xtc_fs_watch_open __P((const char *, xtc_fs_watch_t **));
 int xtc_fs_watch_wait __P((xtc_fs_watch_t *, int64_t));
 int xtc_hist_create_bounds __P((const char *, const double *, int, void xtc_hist_record_value __P((xtc_hist_t *, double));
 int xtc_hist_quantiles __P((const xtc_hist_t *, const double *, int, int xtc_hist_iterate __P((const xtc_hist_t *, xtc_hist_bucket_fn, int xtc_hist_set_scale __P((xtc_hist_t *, double));
-int xtc_inject_check __P((const char *));
+int xtc_inject_has_attachment __P((const char *));
 int xtc_link __P((xtc_pid_t));
 int xtc_mask_enter __P((void));
 int xtc_mask_leave __P((void));

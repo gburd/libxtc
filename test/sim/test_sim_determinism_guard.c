@@ -224,7 +224,7 @@ thread_policy(void)
 static int
 check_sim_topology(void)
 {
-	xtc_topo_cpu_t t[16];
+	xtc_topology_cpu_t t[16];
 	int i, before, cpus[2] = { 0, 1 }, big = 8;
 #if defined(__linux__)
 	cpu_set_t m0, m1;
@@ -267,7 +267,7 @@ check_sim_topology(void)
 #if defined(__linux__)
 	i = thread_policy();
 #endif
-	if (xtc_thread_set_sched(XTC_SCHED_IDLE) != XTC_OK ||
+	if (xtc_thread_set_sched(XTC_THREAD_SCHED_IDLE) != XTC_OK ||
 	    xtc_thread_set_sched(9) != XTC_E_INVAL)
 		return topo_fail("xtc_thread_set_sched does not validate "
 		    "under the simulator");

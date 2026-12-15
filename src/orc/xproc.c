@@ -808,7 +808,7 @@ __xproc_gc_anchor(int ch)
 #if defined(__APPLE__)
 	int sv[2];
 
-	if (xtc_inject_check("xproc.gc_anchor.fail")) {
+	if (xtc_inject_has_attachment("xproc.gc_anchor.fail")) {
 		xtc_logf(XTC_LOG_WARN, "xtc_xproc: no gc anchor for the "
 		    "channel (refused by an injection point)");
 		return -1;
@@ -1273,7 +1273,7 @@ shadow_proc(void *a)
 	/* Park until the child exits (never blocks the loop thread).  `os`
 	 * stays valid for the whole wait: this proc holds its own reference
 	 * and drops it only below, after the last access. */
-	if (xtc_inject_check("xproc.shadow.wait_fail")) {
+	if (xtc_inject_has_attachment("xproc.shadow.wait_fail")) {
 		wrc = XTC_E_INTERNAL;
 	} else if (xtc_pid_is_none(s->inbox_to)) {
 		/* In slices, so a linked caller's exit is read between them:
@@ -2279,7 +2279,8 @@ win_shadow_proc(void *a)
 	while (!xtc_pid_is_none(p->inbox_to) && __win_relay_one(p, 0))
 		continue;
 	__os_free(s);
-	if (p->wait_failed || xtc_inject_check("xproc.shadow.wait_fail")) {
+	if (p->wait_failed ||
+	    xtc_inject_has_attachment("xproc.shadow.wait_fail")) {
 		/* As shadow_proc: the child's fate is unknowable. */
 		(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
 		    XTC_DOWN_KIND_NOCONNECTION);

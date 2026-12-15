@@ -202,7 +202,7 @@ run_one(uint64_t seed, int pessimal, int *out_mok, int *out_np,
 	/* Stress the atomicity: force the child to often run to completion
 	 * the instant it is enqueued (before the parent yields again). */
 	if (pessimal)
-		xtc_sim_sched_pessimal(700);
+		xtc_sim_sched_pessimal_enable(700);
 
 	rc = xtc_sim_exec_run(e, seed, 20000000);
 

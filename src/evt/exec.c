@@ -41,7 +41,7 @@ static inline int64_t __xtc_io_sim_next_due(xtc_io_t *io)
 
 struct xtc_exec {
 	int           n_loops;
-	int           qos;             /* xtc_qos_class_t for the worker
+	int           qos;             /* xtc_qos_t for the worker
 	                                * threads, applied by each worker to
 	                                * itself at start-up */
 	xtc_loop_t  **loops;
@@ -442,7 +442,7 @@ __xtc_exec_worker(void *arg)
 static int
 exec_place_plan(const xtc_exec_opts_t *o, int *n_loops, int **out)
 {
-	xtc_topo_cpu_t *t;
+	xtc_topology_cpu_t *t;
 	int *plan, n, i, j, k, rc, cap;
 
 	*out = NULL;
@@ -1128,10 +1128,10 @@ xtc_sim_state_hash(xtc_exec_t *e)
  * still alive but all parked (a deadlock: no waker can arrive), or a
  * negative code on a loop-step error / invariant violation.
  */
-static int __sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps);
+static int __sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps);
 
 int
-xtc_sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
+xtc_sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps)
 {
 #if defined(XTC_IO_BACKEND_SIM)
 	return __sim_exec_run(e, seed, max_steps);
@@ -1149,7 +1149,7 @@ xtc_sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
 }
 
 static int
-__sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
+__sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps)
 {
 	long steps = 0;
 	xtc_loop_t *saved;
@@ -1259,8 +1259,9 @@ __sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
 		}
 
 		/* Seeded pick among the runnable loops.  Default: uniform over
-		 * the SCHED stream.  Adversarial (xtc_sim_sched_pessimal): on a
-		 * seeded coin take the PESSIMAL pick -- keep running the pinned
+		 * the SCHED stream.  Adversarial
+		 * (xtc_sim_sched_pessimal_enable): on a seeded coin take the
+		 * PESSIMAL pick -- keep running the pinned
 		 * loop as long as it stays runnable, monopolizing the executor
 		 * and STARVING every peer (the classic worst interleaving: a
 		 * fiber that holds a resource a peer is blocked on never yields

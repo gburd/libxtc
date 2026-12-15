@@ -323,7 +323,7 @@ run_one(uint64_t seed, int adversarial, int *out_committed, int *out_received,
 	 * reports collected, replay) must still hold -- that is the point.
 	 * Seeded, so each adversarial run still replays. */
 	if (adversarial) {
-		xtc_sim_sched_pessimal(700);   /* 70% pessimal (starve) picks */
+		xtc_sim_sched_pessimal_enable(700); /* 70% starving picks */
 		xtc_sim_swizzle_enable(500);   /* 50% completion/message reorder */
 		xtc_sim_buggify_enable(400);   /* 40% per buggify site */
 		/* Verify the B-tree is still well formed after all the chaos. */

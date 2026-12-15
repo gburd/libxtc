@@ -192,7 +192,7 @@ costs its share of the step, not the step.
 
 **`xtc_par_run` blocks its caller**, which is the one sharp edge: on a
 loop thread it stalls every fiber of that loop for the dispatch, and
-`xtc_par_stats` counts those dispatches as `loop_dispatches`. Dispatch
+`xtc_par_stat` counts those dispatches as `loop_dispatches`. Dispatch
 from a plain thread, or accept the stall deliberately. One dispatch at a
 time per pool; a second while one runs is `XTC_E_STATE`. Under the
 simulator there are no threads at all: the caller steps itself and
