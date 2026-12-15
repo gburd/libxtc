@@ -460,8 +460,7 @@ xtc_cfg_ssn_set_enum(xtc_cfg_session_t *s, const char *name, int v,
 	return xtc_cfg_session_set_enum(s, name, v, src);
 }
 
-/* Group (tier B): futures, amutex flags, yield budget, tuning check, and
- * the frozen lwlock alias. */
+/* Group (tier B): futures, amutex flags, yield budget, tuning check. */
 
 int
 xtc_future_new_pair(xtc_promise_t **out_prom, xtc_future_t **out_fut)
@@ -491,14 +490,6 @@ void
 xtc_tuning_check(void)
 {
 	xtc_runtime_tuning_check();
-}
-
-/* Frozen (the lock layer): an alias with no deprecation mark.  3.0 keeps
- * only xtc_lwlock_try_acquire. */
-int
-xtc_lwlock_acquire_cond(xtc_lwlock_t *lock, xtc_lwlock_mode_t mode)
-{
-	return xtc_lwlock_try_acquire(lock, mode);
 }
 
 /* Group (D9): the OS-thread-blocking calls with a fiber twin take _thrd_. */

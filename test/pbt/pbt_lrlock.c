@@ -76,7 +76,7 @@ static void
 prop_cow_equivalent(hegel_test_case *tc, void *u)
 {
 	xtc_lrlock_t *lr_def, *lr_cow;
-	xtc_lrlock_opts_t opts_cow = { 0 };
+	xtc_lrlock_opts_t opts_cow = XTC_LRLOCK_OPTS_INIT;
 	int n, i, deltas[32];
 	const struct counter *rd_def, *rd_cow;
 	(void)u;

@@ -41,8 +41,6 @@ GRANDFATHERED = {
     "xtc_batch_opts_t": "uint32_t size (experimental)",
     "xtc_batch_async_opts_t": "uint32_t size (experimental)",
     "xtc_iosched_opts_t": "not size-first, no _INIT",
-    "xtc_lockmgr_opts_t": "not size-first (frozen lock layer)",
-    "xtc_lrlock_opts_t": "not size-first, no _INIT",
 }
 FNPTR = re.compile(r"\(\s*\*\s*\w*\s*\)\s*\(")
 NAME = re.compile(r"\b(xtc_[A-Za-z0-9_]+)\s*\(")

@@ -411,13 +411,17 @@ static void *__detector_thread(void *arg);
 int
 xtc_lockmgr_create(const xtc_lockmgr_opts_t *opts, xtc_lockmgr_t **out)
 {
+	static const xtc_lockmgr_opts_t dflt = XTC_LOCKMGR_OPTS_INIT;
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
 	xtc_lockmgr_t *m;
-	xtc_lockmgr_opts_t defaults = XTC_LOCKMGR_OPTS_INIT;
 	int rc, i;
 	if (out == NULL) return XTC_E_INVAL;
-	if (opts == NULL) opts = &defaults;
+	if (opts != NULL &&
+	    (rc = __xtc_sized_in(&o, &dflt, sizeof o, opts, sizeof(size_t))) !=
+	    XTC_OK)
+		return rc;
 	if ((rc = __os_calloc(1, sizeof *m, (void **)&m)) != XTC_OK) return rc;
-	m->opts = *opts;
+	m->opts = o;
 	if (m->opts.n_partitions <= 0) m->opts.n_partitions = 64;
 	if (m->opts.detect_interval_ns <= 0)
 		m->opts.detect_interval_ns = 100LL * 1000 * 1000;
@@ -1569,17 +1573,18 @@ int
 xtc_lockmgr_stat(const xtc_lockmgr_t *m, xtc_lockmgr_stat_t *out)
 {
 	xtc_lockmgr_t *mm = (xtc_lockmgr_t *)m;
-	if (m == NULL || out == NULL) return XTC_E_INVAL;
-	out->n_held = xtc_atomic_load_i32(&mm->n_held, xtc_mo_relaxed);
-	out->n_waiting = xtc_atomic_load_i32(&mm->n_waiting, xtc_mo_relaxed);
-	out->n_objects = xtc_atomic_load_i32(&mm->n_objects, xtc_mo_relaxed);
-	out->n_lockers = xtc_atomic_load_i32(&mm->n_lockers, xtc_mo_relaxed);
-	out->n_acquires = xtc_atomic_load_u64(&mm->n_acquires, xtc_mo_relaxed);
-	out->n_releases = xtc_atomic_load_u64(&mm->n_releases, xtc_mo_relaxed);
-	out->n_deadlocks_found =
+	xtc_lockmgr_stat_t full = XTC_LOCKMGR_STAT_INIT;
+	if (m == NULL || !__XTC_SIZED_OUT_OK(out)) return XTC_E_INVAL;
+	full.n_held = xtc_atomic_load_i32(&mm->n_held, xtc_mo_relaxed);
+	full.n_waiting = xtc_atomic_load_i32(&mm->n_waiting, xtc_mo_relaxed);
+	full.n_objects = xtc_atomic_load_i32(&mm->n_objects, xtc_mo_relaxed);
+	full.n_lockers = xtc_atomic_load_i32(&mm->n_lockers, xtc_mo_relaxed);
+	full.n_acquires = xtc_atomic_load_u64(&mm->n_acquires, xtc_mo_relaxed);
+	full.n_releases = xtc_atomic_load_u64(&mm->n_releases, xtc_mo_relaxed);
+	full.n_deadlocks_found =
 	    xtc_atomic_load_u64(&mm->n_deadlocks_found, xtc_mo_relaxed);
-	out->n_timeouts = xtc_atomic_load_u64(&mm->n_timeouts, xtc_mo_relaxed);
-	return XTC_OK;
+	full.n_timeouts = xtc_atomic_load_u64(&mm->n_timeouts, xtc_mo_relaxed);
+	return __xtc_sized_out(out, &full, sizeof full);
 }
 
 int xtc_lockmgr_n_held(const xtc_lockmgr_t *m) {

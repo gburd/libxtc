@@ -412,7 +412,7 @@ xtc_lrlock_create(size_t data_size, xtc_lrlock_apply_fn apply_fn,
                   xtc_lrlock_sync_fn sync_fn, const char *name,
                   xtc_lrlock_t **out)
 {
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	o.name           = name;
 	o.data_size      = data_size;
 	o.apply_fn       = apply_fn;
@@ -426,11 +426,19 @@ xtc_lrlock_create(size_t data_size, xtc_lrlock_apply_fn apply_fn,
 int
 xtc_lrlock_create_ex(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
 {
+	xtc_lrlock_opts_t o;
 	xtc_lrlock_t *lr;
 	int rc, max_readers, nb;
 	size_t oplog_cap;
 
-	if (out == NULL || opts == NULL || opts->data_size == 0)
+	if (out == NULL || opts == NULL)
+		return XTC_E_INVAL;
+	if ((rc = __xtc_sized_in(&o, NULL, sizeof o, opts,
+	         offsetof(xtc_lrlock_opts_t, data_size) + sizeof o.data_size)) !=
+	    XTC_OK)
+		return rc;
+	opts = &o;
+	if (opts->data_size == 0)
 		return XTC_E_INVAL;
 
 	max_readers = opts->max_readers > 0 ? opts->max_readers : 64;

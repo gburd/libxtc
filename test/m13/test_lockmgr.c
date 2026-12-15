@@ -403,7 +403,7 @@ test_stats_failchk(const MunitParameter p[], void *d)
 {
 	xtc_lockmgr_t *m;
 	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
-	xtc_lockmgr_stat_t s;
+	xtc_lockmgr_stat_t s = XTC_LOCKMGR_STAT_INIT;
 	xtc_locker_t l1, l2;
 	(void)p; (void)d;
 	o.detect_mode = XTC_LOCK_DETECT_NONE;
@@ -482,7 +482,7 @@ test_victim_cycle(const MunitParameter p[], void *d)
 	static int idx[3] = { 0, 1, 2 };
 	const char *policy = munit_parameters_get(p, "policy");
 	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
-	xtc_lockmgr_stat_t s;
+	xtc_lockmgr_stat_t s = XTC_LOCKMGR_STAT_INIT;
 	xtc_locker_t junk;
 	pthread_t th[3];
 	int i, j, found, n_aborted = 0;

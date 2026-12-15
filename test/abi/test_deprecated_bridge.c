@@ -348,8 +348,6 @@ static void
 bridge_init(void)
 {
 	xtc_app_opts_t a0 = XTC_APP_OPTS_DEFAULT, a1 = XTC_APP_OPTS_INIT;
-	xtc_lockmgr_opts_t l0 = XTC_LOCKMGR_OPTS_DEFAULT;
-	xtc_lockmgr_opts_t l1 = XTC_LOCKMGR_OPTS_INIT;
 	xtc_log_opts_t g0 = XTC_LOG_OPTS_DEFAULT, g1 = XTC_LOG_OPTS_INIT;
 	xtc_tcp_opts_t t0 = XTC_TCP_OPTS_DEFAULT, t1 = XTC_TCP_OPTS_INIT;
 	xtc_sup_opts_t s0 = XTC_SUP_OPTS_DEFAULT, s1 = XTC_SUP_OPTS_INIT;
@@ -357,7 +355,6 @@ bridge_init(void)
 	xtc_slab_opts_t b0 = XTC_SLAB_OPTS_DEFAULT, b1 = XTC_SLAB_OPTS_INIT;
 
 	CHECK(a0.size == a1.size && a0.n_loops == a1.n_loops);
-	CHECK(l0.n_partitions == l1.n_partitions);
 	CHECK(g0.size == g1.size && g0.ring_size == g1.ring_size);
 	CHECK(t0.size == t1.size && t0.nodelay == t1.nodelay);
 	CHECK(s0.size == s1.size && s0.max_restarts == s1.max_restarts);
@@ -431,24 +428,19 @@ bridge_fn_types(void)
 	CHECK(s2 == stall_cb && p2 == NULL && n2 == NULL);
 }
 
-/* enum constants: XTC_PARK_* -> XTC_PROC_PARK_* (deprecated) and the
- * frozen XTC_LW_* -> XTC_LWLOCK_* (aliases, no warning). */
+/* enum constants: XTC_PARK_* -> XTC_PROC_PARK_* (deprecated). */
 static void
 bridge_enums(void)
 {
-	xtc_lwlock_mode_t m = XTC_LW_SHARED;
 	enum xtc_proc_park pk = XTC_PARK_MAILBOX;
 
 	CHECK(XTC_PARK_NONE == XTC_PROC_PARK_NONE);
 	CHECK(XTC_PARK_FD == XTC_PROC_PARK_FD);
 	CHECK(XTC_PARK_TIMER == XTC_PROC_PARK_TIMER);
 	CHECK(pk == XTC_PROC_PARK_MAILBOX);
-	CHECK(m == XTC_LWLOCK_SHARED);
-	CHECK(XTC_LW_EXCLUSIVE == XTC_LWLOCK_EXCLUSIVE);
 }
 
-/* futures, amutex flags, yield budget, tuning check, and the frozen
- * lwlock alias. */
+/* futures, amutex flags, yield budget, tuning check. */
 static void
 bridge_misc_b(void)
 {
@@ -456,7 +448,6 @@ bridge_misc_b(void)
 	xtc_future_t *f = NULL;
 	xtc_amutex_t *m = NULL;
 	xtc_loop_t *loop = NULL;
-	xtc_lwlock_t lw;
 
 	CHECK(xtc_future_new_pair(&p, &f) == XTC_OK && p != NULL);
 	xtc_promise_drop(p);
@@ -472,10 +463,6 @@ bridge_misc_b(void)
 	CHECK(xtc_loop_get_yield_budget(loop) == 5000);
 	xtc_loop_destroy(loop);
 	xtc_tuning_check();
-	CHECK(xtc_lwlock_init(&lw, 1) == XTC_OK);
-	CHECK(xtc_lwlock_acquire_cond(&lw, XTC_LWLOCK_EXCLUSIVE) == XTC_OK);
-	xtc_lwlock_release(&lw);
-	xtc_lwlock_destroy(&lw);
 }
 
 /* 2.8: xtc_exit_pid_deadline -> xtc_exit_pid_timeout.  The old name

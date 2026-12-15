@@ -495,7 +495,9 @@ A *lock mode* describes the access being requested.  The
 default conflict matrix is the nine-mode matrix of Berkeley DB's
 `db_riw_conflicts` (NL, S, X, WT, IX, IS, IWR, RU, WW; see
 `xtc_lockmgr.h`); applications can install a custom matrix
-through `xtc_lockmgr_opts_t.conflicts`.
+through `xtc_lockmgr_opts_t.conflicts`.  The options struct is
+size-first: start from `XTC_LOCKMGR_OPTS_INIT` and change what you
+need.
 
 ### API
 
@@ -628,7 +630,9 @@ is negligible.  In a workload with many contention points the
 overhead can be observed; tune `detect_interval_ns` upward to
 amortize.
 
-`xtc_lockmgr_stat_t` exposes:
+`xtc_lockmgr_stat_t` is size-first, like the options: start it from
+`XTC_LOCKMGR_STAT_INIT` and the call fills it up to its `size`.  It
+exposes:
 
     n_held               granted lock entries now
     n_waiting            waiting requests now

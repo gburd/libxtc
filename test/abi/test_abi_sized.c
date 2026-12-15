@@ -43,6 +43,8 @@
 #include "xtc_log.h"
 #include "xtc_cfg.h"
 #include "xtc_tnt.h"
+#include "xtc_lockmgr.h"
+#include "xtc_lrlock.h"
 
 static int fails;
 
@@ -111,6 +113,13 @@ struct old_tls_opts {             /* ends at ca_file */
 	const char *cert_file;
 	const char *key_file;
 	const char *ca_file;
+};
+struct old_lockmgr_opts { size_t size; int n_partitions; };
+struct old_lockmgr_stat { size_t size; int n_held; };
+struct old_lrlock_opts {          /* ends at data_size, the required one */
+	size_t      size;
+	const char *name;
+	size_t      data_size;
 };
 struct old_tnt_spec { /* ends at boot_type: spin_ns defaults */
 	size_t size;
@@ -660,6 +669,126 @@ g5_tnt(void)
 	    (unsigned long long)g_tnt_steps);
 }
 
+/* ---- G6: the lock layer (size-first since 3.0) ---------------------- */
+
+static void
+g6_locks(void)
+{
+	uint8_t every[XTC_LOCK_NMODES * XTC_LOCK_NMODES];
+	struct old_lockmgr_opts *mo;
+	struct old_lockmgr_stat *ms;
+	struct old_lrlock_opts *ro;
+	xtc_lockmgr_opts_t mz = XTC_LOCKMGR_OPTS_INIT;
+	xtc_lockmgr_stat_t sz = XTC_LOCKMGR_STAT_INIT;
+	xtc_lrlock_opts_t rz = XTC_LRLOCK_OPTS_INIT;
+	xtc_lockmgr_t *m = NULL;
+	xtc_lrlock_t *lr = NULL;
+	xtc_locker_t a, b;
+	unsigned char *big;
+	size_t i, bigsz;
+	int all_zero = 1;
+
+	memset(every, 1, sizeof every);
+
+	/* lockmgr opts ending at n_partitions, allocated at exactly that. */
+	mo = xalloc(sizeof *mo);
+	mo->size = sizeof *mo;
+	mo->n_partitions = 8;
+	CHECK(xtc_lockmgr_create((const xtc_lockmgr_opts_t *)(void *)mo,
+	    &m) == XTC_OK);
+	free(mo);
+	if (m != NULL)
+		xtc_lockmgr_destroy(m);
+	m = NULL;
+
+	/* A full struct cut before `conflicts`: the every-mode-conflicts
+	 * matrix past .size must not be read, so two S locks share. */
+	mz.detect_mode = XTC_LOCK_DETECT_NONE;
+	mz.conflicts = every;
+	mz.n_modes = XTC_LOCK_NMODES;
+	mz.size = offsetof(xtc_lockmgr_opts_t, conflicts);
+	CHECK(xtc_lockmgr_create(&mz, &m) == XTC_OK);
+	if (m != NULL) {
+		CHECK(xtc_lockmgr_id(m, &a) == XTC_OK);
+		CHECK(xtc_lockmgr_id(m, &b) == XTC_OK);
+		CHECK(xtc_lock_get(m, a, "o", 1, XTC_LOCK_S, XTC_NOWAIT) ==
+		    XTC_OK);
+		CHECK(xtc_lock_get(m, b, "o", 1, XTC_LOCK_S, XTC_NOWAIT) ==
+		    XTC_OK);
+
+		/* stat: an older struct is written only up to its size. */
+		ms = xalloc(sizeof *ms);
+		ms->size = sizeof *ms;
+		CHECK(xtc_lockmgr_stat(m, (xtc_lockmgr_stat_t *)(void *)ms) ==
+		    XTC_OK);
+		CHECK(ms->n_held == 2 && ms->size == sizeof *ms);
+		free(ms);
+
+		/* A newer one: the bytes this library does not know are 0. */
+		bigsz = sizeof(xtc_lockmgr_stat_t) + 16;
+		big = xalloc(bigsz);
+		memset(big, 0xA5, bigsz);
+		memcpy(big, &bigsz, sizeof bigsz);
+		CHECK(xtc_lockmgr_stat(m, (xtc_lockmgr_stat_t *)(void *)big) ==
+		    XTC_OK);
+		for (i = sizeof(xtc_lockmgr_stat_t); i < bigsz; i++)
+			if (big[i] != 0)
+				all_zero = 0;
+		CHECK(all_zero);
+		free(big);
+
+		sz.size = 0;
+		sz.n_held = 12345;
+		CHECK(xtc_lockmgr_stat(m, &sz) == XTC_E_INVAL);
+		CHECK(sz.n_held == 12345);
+		CHECK(xtc_lock_release_all(m, a) == 1);
+		CHECK(xtc_lock_release_all(m, b) == 1);
+		xtc_lockmgr_destroy(m);
+	}
+
+	/* lockmgr opts: size 0 refused; a newer struct with a nonzero
+	 * unknown tail is XTC_E_VERSION, an all-zero one accepted. */
+	m = NULL;
+	mz = (xtc_lockmgr_opts_t)XTC_LOCKMGR_OPTS_INIT;
+	mz.size = 0;
+	CHECK(xtc_lockmgr_create(&mz, &m) == XTC_E_INVAL);
+	bigsz = sizeof(xtc_lockmgr_opts_t) + 16;
+	big = xalloc(bigsz);
+	memset(big, 0, bigsz);
+	memcpy(big, &bigsz, sizeof bigsz);
+	big[bigsz - 1] = 1;
+	CHECK(xtc_lockmgr_create((const xtc_lockmgr_opts_t *)(void *)big,
+	    &m) == XTC_E_VERSION);
+	big[bigsz - 1] = 0;
+	CHECK(xtc_lockmgr_create((const xtc_lockmgr_opts_t *)(void *)big,
+	    &m) == XTC_OK);
+	free(big);
+	if (m != NULL)
+		xtc_lockmgr_destroy(m);
+
+	/* lrlock opts ending at data_size: max_readers, the oplog and the
+	 * flags past it take their defaults. */
+	ro = xalloc(sizeof *ro);
+	ro->size = sizeof *ro;
+	ro->name = "abi-lr";
+	ro->data_size = 64;
+	CHECK(xtc_lrlock_create_ex((const xtc_lrlock_opts_t *)(void *)ro,
+	    &lr) == XTC_OK);
+	free(ro);
+	if (lr != NULL) {
+		CHECK(xtc_lrlock_read_begin(lr) != NULL);
+		xtc_lrlock_read_end(lr);
+		xtc_lrlock_destroy(lr);
+	}
+
+	/* A size that stops inside data_size, or 0, is refused. */
+	rz.data_size = 64;
+	rz.size = offsetof(xtc_lrlock_opts_t, data_size);
+	CHECK(xtc_lrlock_create_ex(&rz, &lr) == XTC_E_INVAL);
+	rz.size = 0;
+	CHECK(xtc_lrlock_create_ex(&rz, &lr) == XTC_E_INVAL);
+}
+
 int
 main(void)
 {
@@ -715,6 +844,7 @@ main(void)
 	g3_io();
 	g4_ptc();
 	g5_tnt();
+	g6_locks();
 	if (fails != 0) {
 		fprintf(stderr, "  [abi] FAIL: %d size-contract check(s)\n",
 		    fails);

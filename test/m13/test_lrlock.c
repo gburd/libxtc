@@ -243,7 +243,7 @@ static MunitResult
 test_lrlock_cow_basic(const MunitParameter p[], void *d)
 {
 	xtc_lrlock_t *lr;
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	struct op_set s;
 	const struct dict *rd;
 	struct dict *wr;
@@ -301,7 +301,7 @@ cow_reader_thread(void *arg)
 static MunitResult
 test_lrlock_cow_concurrent(const MunitParameter p[], void *d)
 {
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	pthread_t readers[3];
 	int i;
 	struct op_set s;
@@ -346,7 +346,7 @@ static MunitResult
 test_lrlock_oplog_grow(const MunitParameter p[], void *d)
 {
 	xtc_lrlock_t *lr;
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	struct op_set s;
 	const struct dict *rd;
 	int i;
@@ -436,7 +436,7 @@ static MunitResult
 test_lrlock_oplog_oom(const MunitParameter p[], void *d)
 {
 	xtc_lrlock_t *lr;
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	(void)p;
 	(void)d;
 	o.name = "oom";
@@ -544,7 +544,7 @@ static MunitResult
 test_lrlock_max_readers(const MunitParameter p[], void *d)
 {
 	xtc_lrlock_t *lr;
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	const struct dict *rd;
 	(void)p; (void)d;
 	o.name = "mr"; o.data_size = sizeof(struct dict);
@@ -592,7 +592,7 @@ test_alrlock_alias(const MunitParameter p[], void *d)
 	/* Also exercise the opts-taking alias xtc_alrlock_create_ex. */
 	{
 		xtc_lrlock_t *lr2;
-		xtc_lrlock_opts_t o = { 0 };
+		xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 		const struct dict *rd2;
 		struct op_set s2 = { 3, 99 };
 		void *w2;
@@ -651,7 +651,7 @@ static MunitResult
 test_lrlock_replay_aligned(const MunitParameter p[], void *d)
 {
 	xtc_lrlock_t *lr;
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	union {
 		struct al_op  op;
 		unsigned char b[sizeof(struct al_op) + 8];

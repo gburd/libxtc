@@ -101,12 +101,13 @@ if [ -n "${XTC_BUILD_DIR:-}" ] && [ -f "$XTC_BUILD_DIR/libxtc.a" ]; then
 		exit 1
 	fi
 	# Every row has a DEPRECATED entry in a man page and a man3 alias
-	# (`man 3 old` must resolve).
+	# (`man 3 old` must resolve), except the frozen lock-layer aliases,
+	# which 3.0 removed: their rows stay for scripts/migrate-3.0.sed.
 	for p in "$SRC"/man/man3/*.3; do
 		awk '/^\.S[hH] DEPRECATED/ { f = 1; next } /^\.S[hH] / { f = 0 }
 		    f && /^\.(It Fn|It Dv|It Vt|B) / { print $NF }' "$p"
 	done | sort -u > "$work/mandep"
-	awk '{ print $1 }' "$work/old" | sort -u > "$work/allrows"
+	awk '$2 != "frozen" { print $1 }' "$work/old" | sort -u > "$work/allrows"
 	if ! cmp -s "$work/mandep" "$work/allrows"; then
 		echo "  [deprecated] FAIL: man DEPRECATED entries and the" \
 			"docs/deprecations.md rows differ (< man, > table):" >&2

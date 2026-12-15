@@ -108,7 +108,11 @@ typedef enum xtc_lock_detect_mode {
 	XTC_LOCK_DETECT_NONE      = 2     /* no detection; caller must drive */
 } xtc_lock_detect_mode_t;
 
+/* Creation options, size-first (docs/abi-stability.md): start from
+ * XTC_LOCKMGR_OPTS_INIT.  Every field is optional; NULL opts means the
+ * defaults. */
 typedef struct xtc_lockmgr_opts {
+	size_t   size;                    /* sizeof(xtc_lockmgr_opts_t): XTC_LOCKMGR_OPTS_INIT */
 	int      n_partitions;            /* hash buckets; 0 = default 64 */
 	int64_t  detect_interval_ns;      /* default 100 ms (PERIODIC mode) */
 	xtc_lock_victim_policy_t victim;
@@ -127,6 +131,7 @@ typedef struct xtc_lockmgr_opts {
 } xtc_lockmgr_opts_t;
 
 #define XTC_LOCKMGR_OPTS_INIT { \
+	.size               = sizeof(xtc_lockmgr_opts_t), \
 	.n_partitions       = 64, \
 	.detect_interval_ns = 100LL * 1000 * 1000, \
 	.victim             = XTC_LOCK_VICTIM_DEFAULT, \
@@ -154,7 +159,10 @@ typedef struct xtc_lock_req {
 	int64_t         timeout_ns;       /* ignored for non-GET ops */
 } xtc_lock_req_t;
 
+/* Counters, size-first: set size (XTC_LOCKMGR_STAT_INIT) before
+ * xtc_lockmgr_stat fills it, up to that size. */
 typedef struct xtc_lockmgr_stat {
+	size_t    size;               /* sizeof(xtc_lockmgr_stat_t): XTC_LOCKMGR_STAT_INIT */
 	int       n_held;             /* total granted entries */
 	int       n_waiting;          /* total waiters */
 	int       n_objects;          /* live lock objects */
@@ -164,6 +172,8 @@ typedef struct xtc_lockmgr_stat {
 	uint64_t  n_deadlocks_found;  /* victim-aborts performed */
 	uint64_t  n_timeouts;         /* timed-out waits */
 } xtc_lockmgr_stat_t;
+
+#define XTC_LOCKMGR_STAT_INIT { .size = sizeof(xtc_lockmgr_stat_t) }
 
 /*
  * PUBLIC: int  xtc_lockmgr_create __P((const xtc_lockmgr_opts_t *, xtc_lockmgr_t **));
@@ -187,7 +197,12 @@ typedef struct xtc_lockmgr_stat {
  * PUBLIC: int  xtc_lockmgr_n_waiting __P((const xtc_lockmgr_t *));
  */
 
-/* @context ANY */
+/* opts: NULL for the defaults.  XTC_E_INVAL for a NULL out or an opts
+ * whose size is 0; XTC_E_VERSION for a larger opts with a nonzero tail
+ * this library does not know.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lockmgr_create(const xtc_lockmgr_opts_t *opts, xtc_lockmgr_t **out);
 /* @context ANY */
 XTC_API void xtc_lockmgr_destroy(xtc_lockmgr_t *mgr);
@@ -300,17 +315,16 @@ XTC_API int  xtc_lockmgr_check_deadlocks(xtc_lockmgr_t *mgr, int *n_aborted);
  */
 XTC_API int  xtc_lockmgr_failchk(xtc_lockmgr_t *mgr, xtc_locker_t locker);
 
-/* @context ANY */
+/* Fill *out (its size set first) with the manager's counters.
+ * XTC_E_INVAL for a NULL mgr or out, or an out whose size is 0.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lockmgr_stat(const xtc_lockmgr_t *mgr, xtc_lockmgr_stat_t *out);
 /* @context ANY */
 XTC_API int  xtc_lockmgr_n_held(const xtc_lockmgr_t *mgr);
 /* @context ANY */
 XTC_API int  xtc_lockmgr_n_waiting(const xtc_lockmgr_t *mgr);
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-#define XTC_LOCKMGR_OPTS_DEFAULT XTC_LOCKMGR_OPTS_INIT
 
 #ifdef __cplusplus
 }

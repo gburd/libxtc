@@ -191,7 +191,7 @@ static int
 run_oom(uint64_t seed, int *out_done, int *out_torn, int *out_lost,
     long *out_hash, uint64_t *out_state)
 {
-	xtc_lrlock_opts_t o = { 0 };
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	xtc_exec_t *e = NULL;
 	const struct payload *p;
 	int i, rc, copy, next = 0;
