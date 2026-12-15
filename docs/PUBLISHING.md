@@ -240,10 +240,13 @@ how the two versions reach the build.
 5. Remove dist/release.in and dist/release-notes.md in the next commit
    on `main`, and set the MSVC header's XTC_VERSION_STRING back to the
    ABI level, so a tree between releases is named by its ABI level and
-   cannot be mistaken for the release.  In the same commit, copy
-   `test/abi/layout.txt` over `test/abi/layout-released.txt`: the layout
+   cannot be mistaken for the release.  In the same commit, replace
+   `test/abi/layout-released.txt` with a `# major N` line (N: the
+   release's ABI major) followed by `test/abi/layout.txt`: the layout
    gate refuses a new field inside a struct's last released size, and
-   the released size is now this release's.
+   the released size is now this release's.  The gate applies the rule
+   only while the line names the tree's own major, so after a major
+   bump it is skipped until that major's first release.
 6. Check CI on the tag, as for an LTS release, and check that the
    newest release of the newest LTS line (v2.9.N) is still "Latest" on
    both forges.
@@ -261,8 +264,8 @@ is when the previous line's end date is fixed.  Add the branch to
 ci.yml's push filter in the same commit.  The release commit also
 carries what an LTS release does (debian/changelog, dist/xtc.spec,
 the README badge), and the commit after it on `main` copies
-`test/abi/layout.txt` over `test/abi/layout-released.txt`, as after a
-development release.  2.9 was cut this way on 2026-12-14.
+`test/abi/layout.txt` into `test/abi/layout-released.txt` under its
+`# major N` line, as after a development release.  2.9 was cut this way on 2026-12-14.
 
 ## Debian / Ubuntu
 
