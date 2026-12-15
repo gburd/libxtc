@@ -168,31 +168,6 @@ typedef struct xtc_pt {
 #define XTC_PT_DONE     2
 #define XTC_PT_YIELDED  0
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- * @context LOOP xtc_yield_set_budget
- * @context FIBER xtc_await
- */
-XTC_DEPRECATED("use xtc_runtime_set_stack_size")
-XTC_API int xtc_set_stack_size(size_t bytes);
-XTC_DEPRECATED("use xtc_runtime_get_stack_size")
-XTC_API size_t xtc_stack_size(void);
-XTC_DEPRECATED("use xtc_runtime_set_stack_reclaim")
-XTC_API int xtc_stack_reclaim_enable(size_t keep_bytes);
-XTC_DEPRECATED("use xtc_runtime_set_stack_reclaim")
-XTC_API void xtc_stack_reclaim_disable(void);
-XTC_DEPRECATED("use xtc_runtime_get_stack_reclaim")
-XTC_API int xtc_stack_reclaim_enabled(void);
-XTC_DEPRECATED("use xtc_coro_spawn")
-XTC_API int xtc_async(xtc_loop_t *loop, xtc_coro_fn fn, void *arg,
-    xtc_task_t **out_task);
-XTC_DEPRECATED("use xtc_coro_join")
-XTC_API int xtc_await(xtc_task_t *t, intptr_t *result);
-XTC_DEPRECATED("use xtc_loop_set_yield_budget")
-XTC_API void xtc_yield_set_budget(xtc_loop_t *loop, int64_t budget_ns);
-
 #ifdef __cplusplus
 }
 #endif

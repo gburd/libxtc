@@ -128,16 +128,6 @@ XTC_API int xtc_pg_send_owned(xtc_reg_t *reg, const char *group,
  */
 XTC_API int xtc_pg_wake(xtc_reg_t *reg, const char *group);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_pg_subscribe")
-XTC_API int xtc_pg_join(xtc_reg_t *reg, const char *group, xtc_pid_t pid);
-XTC_DEPRECATED("use xtc_pg_unsubscribe")
-XTC_API int xtc_pg_leave(xtc_reg_t *reg, const char *group, xtc_pid_t pid);
-
 #ifdef __cplusplus
 }
 #endif

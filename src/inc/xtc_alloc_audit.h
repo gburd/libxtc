@@ -52,14 +52,6 @@ XTC_API void xtc_alloc_audit_stats(size_t *out_count, size_t *out_bytes);
 XTC_API void xtc_alloc_audit_proc_leaks(xtc_pid_t pid, size_t *out_count,
                                         size_t *out_bytes);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_runtime_set_alloc_audit")
-XTC_API int xtc_alloc_audit_enable(int on);
-
 #ifdef __cplusplus
 }
 #endif

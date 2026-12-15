@@ -160,21 +160,6 @@ XTC_API int      xtc_hll_merge(xtc_hll_t *dst, const xtc_hll_t *src);
  */
 XTC_API void     xtc_hll_destroy(xtc_hll_t *h);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_bloom_create")
-XTC_API int xtc_bloom_init(xtc_bloom_t **out, size_t n_expected,
-    double fp_rate);
-XTC_DEPRECATED("use xtc_bloom_destroy")
-XTC_API void xtc_bloom_fini(xtc_bloom_t *b);
-XTC_DEPRECATED("use xtc_hll_create")
-XTC_API int xtc_hll_init(xtc_hll_t **out, int precision);
-XTC_DEPRECATED("use xtc_hll_destroy")
-XTC_API void xtc_hll_fini(xtc_hll_t *h);
-
 #ifdef __cplusplus
 }
 #endif

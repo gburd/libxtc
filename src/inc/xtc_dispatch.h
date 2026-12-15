@@ -117,14 +117,6 @@ XTC_API int  xtc_dispatch_cancel(xtc_dispatch_handle_t *h);
  */
 XTC_API void xtc_dispatch_detach(xtc_dispatch_handle_t *h);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_dispatch_detach")
-XTC_API void xtc_dispatch_handle_free(xtc_dispatch_handle_t *h);
-
 #ifdef __cplusplus
 }
 #endif

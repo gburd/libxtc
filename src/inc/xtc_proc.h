@@ -342,8 +342,7 @@ typedef enum xtc_kill_status {
  * enum xtc_kill_status values to *out_status (out_status may be NULL
  * if only the wait is wanted).  timeout_ns: XTC_FOREVER waits until
  * the kill lands or is deferred, XTC_NOWAIT checks once and reports at
- * once, a positive value bounds the wait.  (The deprecated
- * xtc_exit_pid_deadline checks once for any negative timeout.)
+ * once, a positive value bounds the wait.
  * The CALLER MUST NOT be the target (killing yourself is
  * xtc_exit_self); returns XTC_E_INVAL for that, for XTC_PID_NONE, and
  * for an unknown pid.  A target that is already dead reports
@@ -1374,24 +1373,6 @@ static inline int xtc_down_is_exit_reason(int reason)
  * (__xtc_proc_ctx_save / __xtc_proc_ctx_restore) is library-internal
  * (the __ prefix) and lives in "proc_int.h", not in this installed
  * public header. */
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context PROC
- * @context FIBER xtc_exit_pid_deadline
- */
-XTC_DEPRECATED("use xtc_exit_pid_timeout")
-XTC_API int xtc_exit_pid_deadline(xtc_pid_t target, int reason,
-                                  int64_t timeout_ns, int *out_status);
-XTC_DEPRECATED("use xtc_scope_enter")
-XTC_API xtc_scope_t *xtc_scope_open(void);
-XTC_DEPRECATED("use xtc_scope_leave")
-XTC_API void xtc_scope_close(xtc_scope_t *s);
-/* @context ANY */
-XTC_DEPRECATED("use xtc_down_info")
-XTC_API int xtc_down_decode_ex(const void *msg, size_t len,
-                               xtc_down_info_t *out);
 
 #ifdef __cplusplus
 }

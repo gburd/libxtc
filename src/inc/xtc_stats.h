@@ -478,23 +478,13 @@ XTC_API void      xtc_runtime_tuning_check(void);
  * on a well-tuned host and on every non-Linux host), counting one fn
  * stopped at.  fn may be NULL to only count.  The probes read /proc and
  * /sys: call it off a loop thread (the blocking pool) in a server.  2.9;
- * through 2.8 it was xtc_runtime_tuning_check_ex, which returns the
+ * through 2.8 it was xtc_runtime_tuning_check_ex, which returned the
  * count instead (rule E1: a count goes through an out-parameter).
  *
  * @context THREAD
  */
 XTC_API int xtc_runtime_tuning_visit(xtc_tuning_fn fn, void *user,
     int *out_n);
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context THREAD
- */
-XTC_DEPRECATED("use xtc_runtime_tuning_check")
-XTC_API void xtc_tuning_check(void);
-XTC_DEPRECATED("use xtc_runtime_tuning_visit")
-XTC_API int xtc_runtime_tuning_check_ex(xtc_tuning_fn fn, void *user);
 
 #ifdef __cplusplus
 }

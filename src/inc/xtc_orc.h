@@ -316,12 +316,6 @@ typedef struct xtc_sup_child {
 /* @context HANDLER */
 XTC_API void xtc_sup_child_main(void *arg);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-#define XTC_SUP_OPTS_DEFAULT XTC_SUP_OPTS_INIT
-XTC_DEPRECATED_MACRO(clang deprecated(XTC_SUP_OPTS_DEFAULT, "use XTC_SUP_OPTS_INIT"))
-
 #ifdef __cplusplus
 }
 #endif

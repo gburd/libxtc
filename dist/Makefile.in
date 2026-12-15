@@ -153,7 +153,6 @@ CFLAGS		= $(XTC_INCLUDES) $(XTC_DEPRECATION_GATE) @CFLAGS@ -Wall -Wextra -Wpedan
 # Nothing in the tree may use a deprecated libxtc name (docs/deprecations.md):
 # a use is a build error.  Ahead of @CFLAGS@, so a packager whose system
 # headers deprecate something can still pass -Wno-error=deprecated-declarations.
-# The one exception, test_deprecated_bridge, defines XTC_NO_DEPRECATION_WARNINGS.
 XTC_DEPRECATION_GATE = -Werror=deprecated-declarations
 # The configure-supplied CFLAGS/LDFLAGS verbatim (this is where a
 # -fsanitize=* build carries its flag), passed to the doc-snippet gate so a
@@ -613,7 +612,7 @@ TESTS_SH	= \
 # echo-test) and test/tnt/test_tnt_echo.sh by hand.
 
 TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_header test_errors \
-		  test_abi_sized test_deprecated_bridge \
+		  test_abi_sized \
 		  test_atomic test_xtc_atomic test_xtc_atomic_c11 test_alloc test_time \
 		  test_errno \
 		  test_sharp_edges \
@@ -2146,11 +2145,6 @@ test_version: $(srcdir)/../test/m0/test_version.c \
 test_abi_sized: $(srcdir)/../test/abi/test_abi_sized.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../test/abi/test_abi_sized.c \
-		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
-
-test_deprecated_bridge: $(srcdir)/../test/abi/test_deprecated_bridge.c $(STATIC_LIB)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -DXTC_NO_DEPRECATION_WARNINGS \
-		-o $@ $(srcdir)/../test/abi/test_deprecated_bridge.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_header: $(srcdir)/../test/m0/test_header.c \

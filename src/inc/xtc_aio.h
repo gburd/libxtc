@@ -23,7 +23,7 @@
  *	xtc_err_errno(rc) gives the errno and xtc_strerror(rc) its text.
  *	A byte count or a descriptor comes back through an out-parameter,
  *	written only on XTC_OK (2.9; the 2.8 data calls and xtc_aio_open
- *	returned it in the int, and are deprecated).  (Through 2.1 a
+ *	returned it in the int, and 3.0 removed them).  (Through 2.1 a
  *	failure was a raw negative errno, which collides with the XTC_E_*
  *	codes: -EIO is XTC_E_AGAIN.)  See xtc_aio(3).
  */
@@ -59,8 +59,8 @@ extern "C" {
  * NULL out_n (rule E2) and XTC_E_SYS(EBADF) for a negative fd, before anything
  * runs; otherwise the operation's own XTC_E_SYS(errno).  *out_n is
  * written only on XTC_OK.  2.9: they replace xtc_aio_pread and
- * xtc_aio_pwrite, which return the count in the int and take a
- * uint32_t len.
+ * xtc_aio_pwrite, which returned the count in the int and took a
+ * uint32_t len (removed in 3.0).
  *
  * @context FIBER
  */
@@ -101,7 +101,7 @@ XTC_API int xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
  * WSABUF/OVERLAPPED-scatter port is future work, so these are not
  * declared there.  The scalar xtc_aio_read/write remain available on
  * every platform.  2.9: they replace xtc_aio_preadv and xtc_aio_pwritev,
- * which return the count in the int.
+ * which returned the count in the int (removed in 3.0).
  *
  * @context FIBER
  */
@@ -341,7 +341,7 @@ XTC_API int xtc_aio_submitn(xtc_aio_req_t *reqs, int n, unsigned flags);
  *                    XTC_E_SYS(ELOOP) on every platform; a NULL path is
  *                    XTC_E_SYS(EINVAL), as xtc_aio_open, and a NULL
  *                    out_fd XTC_E_INVAL.  2.9: it replaces
- *                    xtc_aio_open, which returns the fd in the int.
+ *                    xtc_aio_open, which returned the fd in the int.
  *   xtc_aio_stat     fills out (XTC_FS_STAT_INIT) as xtc_fs_stat, or as
  *                    xtc_fs_lstat when flags is XTC_FS_NOFOLLOW; 0.
  *   xtc_aio_rename   atomically replaces to with from (as xtc_fs_rename); 0.
@@ -393,29 +393,6 @@ XTC_API int xtc_aio_sync_dir(const char *path);
  * stable API; it lives in "aio_int.h", not in this installed public
  * header.
  */
-
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.  Through 2.8
- * the data calls returned the byte count in the int and took a uint32_t
- * len, and xtc_aio_open returned the fd there; each is its 2.9
- * replacement with the count or the fd put back in the int.
- *
- * @context FIBER
- */
-XTC_DEPRECATED("use xtc_aio_read")
-XTC_API int xtc_aio_pread(int fd, void *buf, uint32_t len, int64_t off);
-XTC_DEPRECATED("use xtc_aio_write")
-XTC_API int xtc_aio_pwrite(int fd, const void *buf, uint32_t len, int64_t off);
-#if !defined(_WIN32)
-XTC_DEPRECATED("use xtc_aio_readv")
-XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt,
-    int64_t off);
-XTC_DEPRECATED("use xtc_aio_writev")
-XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt,
-    int64_t off);
-#endif
-XTC_DEPRECATED("use xtc_aio_open_fd")
-XTC_API int xtc_aio_open(const char *path, uint32_t flags);
 
 #ifdef __cplusplus
 }

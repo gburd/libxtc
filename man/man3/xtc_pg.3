@@ -10,9 +10,7 @@
 .Nm xtc_pg_count ,
 .Nm xtc_pg_send ,
 .Nm xtc_pg_wake ,
-.Nm xtc_pg_send_owned ,
-.Nm xtc_pg_join ,
-.Nm xtc_pg_leave
+.Nm xtc_pg_send_owned
 .Nd process groups (pub/sub and fan-out)
 .Sh LIBRARY
 .Lb libxtc
@@ -192,20 +190,6 @@ if (xtc_pg_count(r, "chat:lobby") >= MAX_SUBSCRIBERS)
  * instead of copying the change into every mailbox. */
 xtc_pg_wake(r, "chat:lobby");
 .Ed
-.Sh DEPRECATED
-These names still work through the rest of 2.x and are
-removed in 3.0; see
-.Lk https://codeberg.org/gregburd/libxtc/src/branch/main/docs/deprecations.md docs/deprecations.md .
-A rebuild that uses one warns.
-.Bl -tag -width Ds
-.It Fn xtc_pg_join
-Use
-.Fn xtc_pg_subscribe .
-.It Fn xtc_pg_leave
-Use
-.Fn xtc_pg_unsubscribe ;
-a non-member is XTC_E_NOTFOUND (the old name: XTC_E_INVAL).
-.El
 .Sh HISTORY
 .Fn xtc_pg_count
 and
@@ -223,8 +207,6 @@ CONVENTIONS):
 any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_pg_count ,
-.Fn xtc_pg_join ,
-.Fn xtc_pg_leave ,
 .Fn xtc_pg_members ,
 .Fn xtc_pg_send ,
 .Fn xtc_pg_send_owned ,

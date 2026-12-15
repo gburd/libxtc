@@ -2073,7 +2073,7 @@ __xtc_arwlock_offloop_stats(xtc_arwlock_t *r, unsigned *parks, unsigned *wakes,
 
 /* ----- rwlock (writer-priority) -------------------------------- */
 
-struct xtc_rwlock {
+struct xtc_thrd_rwlock {
 	pthread_mutex_t lock;
 	pthread_cond_t  cv;
 	int             readers;       /* current readers */

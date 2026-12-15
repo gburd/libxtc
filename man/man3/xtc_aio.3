@@ -19,12 +19,7 @@
 .Nm xtc_aio_rename ,
 .Nm xtc_aio_unlink ,
 .Nm xtc_aio_sync_dir ,
-.Nm xtc_aio_dir_read ,
-.Nm xtc_aio_pread ,
-.Nm xtc_aio_pwrite ,
-.Nm xtc_aio_preadv ,
-.Nm xtc_aio_pwritev ,
-.Nm xtc_aio_open
+.Nm xtc_aio_dir_read
 .Nd async file I/O for fibers
 .Sh SYNOPSIS
 .In xtc.h
@@ -848,13 +843,8 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Fn xtc_aio_fallocate ,
 .Fn xtc_aio_fdatasync ,
 .Fn xtc_aio_fsync ,
-.Fn xtc_aio_open ,
 .Fn xtc_aio_open_fd ,
-.Fn xtc_aio_pread ,
 .Fn xtc_aio_preadn ,
-.Fn xtc_aio_preadv ,
-.Fn xtc_aio_pwrite ,
-.Fn xtc_aio_pwritev ,
 .Fn xtc_aio_read ,
 .Fn xtc_aio_readv ,
 .Fn xtc_aio_rename ,
@@ -939,49 +929,6 @@ satisfies the address and the length, and offset 0 satisfies any
 alignment.
 See
 .Xr xtc_fs 3 .
-.Sh DEPRECATED
-These names still work through the rest of 2.x and are
-removed in 3.0; see
-.Lk https://codeberg.org/gregburd/libxtc/src/branch/main/docs/deprecations.md docs/deprecations.md .
-A rebuild that uses one warns.
-Each returns its result
-.Pq Ar >= 0 : No a byte count, or the descriptor
-in the int instead of
-.Dv XTC_OK ,
-and the scalar pair takes a
-.Vt uint32_t
-.Fa len .
-.Bl -tag -width Ds
-.It Fn xtc_aio_open
-Use
-.Fn xtc_aio_open_fd ,
-which stores the descriptor through a third argument and returns
-.Dv XTC_OK
-(2.9).
-The old name returns the descriptor.
-.It Fn xtc_aio_pread
-Use
-.Fn xtc_aio_read ,
-which takes a
-.Vt size_t
-.Fa len
-and the count's address as a fifth argument (2.9).
-.It Fn xtc_aio_preadv
-Use
-.Fn xtc_aio_readv ,
-which takes the count's address as a fifth argument (2.9).
-.It Fn xtc_aio_pwrite
-Use
-.Fn xtc_aio_write ,
-which takes a
-.Vt size_t
-.Fa len
-and the count's address as a fifth argument (2.9).
-.It Fn xtc_aio_pwritev
-Use
-.Fn xtc_aio_writev ,
-which takes the count's address as a fifth argument (2.9).
-.El
 .Sh SEE ALSO
 .Xr xtc_io 3 ,
 .Xr xtc_blocking 3 ,
@@ -1028,7 +975,9 @@ appeared in 2.9; the calls they replace,
 .Fn xtc_aio_preadv ,
 and
 .Fn xtc_aio_pwritev ,
-returned the byte count in the int and are deprecated.
+returned the byte count in the int; 3.0 removed them, and
+.Fn xtc_aio_open
+with them.
 .Sh AUTHORS
 The
 .Nm xtc

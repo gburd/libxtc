@@ -1006,13 +1006,6 @@ XTC_API int  xtc_tls_get_peer_serial(const xtc_tls_t *tls, char *buf, size_t len
 XTC_API int  xtc_tls_get_server_cert_hash(const xtc_tls_t *tls,
                 unsigned char *buf, size_t buflen, size_t *out_len);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- */
-XTC_DEPRECATED("use xtc_tls_passphrase_fn")
-typedef xtc_tls_passphrase_fn xtc_tls_passphrase_cb_t;
-XTC_DEPRECATED("use xtc_tls_sni_fn") typedef xtc_tls_sni_fn xtc_tls_sni_cb_t;
-
 #ifdef __cplusplus
 }
 #endif

@@ -983,12 +983,14 @@ test_magazine_preempt(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_exec_set_preempt(e, 10LL * 1000 * 1000 * 1000),
 	    ==, XTC_OK);
 	xtc_runtime_set_preempt_involuntary(1);
+	munit_assert_int(xtc_runtime_get_preempt_involuntary(), ==, 1);
 	munit_assert_int(xtc_proc_spawn(l, mp_owner, NULL, NULL, NULL), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_proc_spawn(l, mp_peer, NULL, NULL, NULL), ==,
 	    XTC_OK);
 	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
 	xtc_runtime_set_preempt_involuntary(0);
+	munit_assert_int(xtc_runtime_get_preempt_involuntary(), ==, 0);
 	xtc_exec_destroy(e);
 	(void)xtc_inject_detach("slab.magazine_window");
 	xtc_slab_destroy(g_slab);

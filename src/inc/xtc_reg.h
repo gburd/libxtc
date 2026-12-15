@@ -198,25 +198,6 @@ XTC_API int xtc_reg_whereis_wait(xtc_reg_t *r, const char *name,
 XTC_API int xtc_reg_send_wait(xtc_reg_t *r, const char *name,
     const void *data, size_t size, int64_t timeout_ns);
 
-/*
- * Deprecated names (docs/deprecations.md): removed in 3.0.
- *
- * @context ANY
- */
-XTC_DEPRECATED("use xtc_reg_put")
-XTC_API int xtc_reg_register(xtc_reg_t *r, const char *name, xtc_pid_t pid);
-XTC_DEPRECATED("use xtc_reg_put")
-XTC_API int xtc_reg_register_dup(xtc_reg_t *r, const char *key, xtc_pid_t pid);
-XTC_DEPRECATED("use xtc_reg_put")
-XTC_API int xtc_reg_register_mon(xtc_reg_t *r, const char *name, xtc_pid_t pid);
-XTC_DEPRECATED("use xtc_reg_del")
-XTC_API int xtc_reg_unregister(xtc_reg_t *r, const char *name);
-XTC_DEPRECATED("use xtc_reg_del")
-XTC_API int xtc_reg_unregister_pid(xtc_reg_t *r, const char *key,
-    xtc_pid_t pid);
-XTC_DEPRECATED("use xtc_reg_get")
-XTC_API int xtc_reg_whereis(xtc_reg_t *r, const char *name, xtc_pid_t *out_pid);
-
 #ifdef __cplusplus
 }
 #endif

@@ -552,14 +552,14 @@ alias (clang only).  `test/dist/test_deprecated.sh` (in `make check`)
 proves a use compiles, warns with the message in C and C++, and can be
 silenced.
 
-A renamed function keeps its old symbol, in the version node it shipped
-in, as an out-of-line wrapper that calls the new one: a binary built
-against an older 2.x keeps linking against a newer 2.x, while a rebuild
-warns.  The library, its tests and its examples build with
-`-Werror=deprecated-declarations`; the one exception is
-`test/abi/test_deprecated_bridge.c`, which calls every bridge once.
-[Deprecations]({{ '/reference/deprecations/' | relative_url }}) lists
-every deprecated name, its replacement, and the removal (3.0).
+A renamed function keeps its old symbol for the rest of its major, in
+the version node it shipped in, as an out-of-line wrapper that calls
+the new one: a binary built against an older release of the major
+keeps linking against a newer one, while a rebuild warns.  The library,
+its tests and its examples build with
+`-Werror=deprecated-declarations`.  3.0 removed every name 2.x
+deprecated; [Deprecations]({{ '/reference/deprecations/' | relative_url
+}}) lists each one and its replacement.
 
 The lifecycle:
 
@@ -576,8 +576,8 @@ any minor.  Nothing was deprecated in 2.0 or 2.1; 2.2 deprecates the
 names in the rename map, 2.8 deprecates `xtc_exit_pid_deadline`
 (its replacement is `xtc_exit_pid_timeout`), and 2.9 deprecates
 fourteen names with a `_d`, `_mt`, or `_ex` suffix (the rcu domain,
-cross-loop batch, DOWN decode, and tuning-check calls), all removed in
-3.0.
+cross-loop batch, DOWN decode, and tuning-check calls); 3.0 removed
+them all.
 
 ## Conventions (ENFORCED for new names)
 
