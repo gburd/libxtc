@@ -282,8 +282,8 @@ XTC_API int      xtc_sim_io_ns_crash(void);
  * made with a raw syscall is not seen: such a sync can make the crash revert
  * bytes a device would have kept.  xtc_sim_io_sector_reverted(path,
  * &out_dirty) returns how many sectors of path's file the last crash
- * reverted (and in out_dirty, when not NULL, how many it decided).  POSIX sim builds only (Windows: no-ops that
- * return XTC_OK and 0).
+ * reverted (and in out_dirty, when not NULL, how many it decided).
+ * POSIX sim builds only (Windows: no-ops that return XTC_OK and 0).
  *
  * PUBLIC: int      xtc_sim_io_sector_crash_enable __P((int, unsigned));
  * PUBLIC: int      xtc_sim_io_sector_reverted __P((const char *, unsigned *));
