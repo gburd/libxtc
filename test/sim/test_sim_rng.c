@@ -34,7 +34,7 @@ test_inactive_by_default(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 	xtc_sim_deactivate();
 	munit_assert_int(__xtc_sim_active(), ==, 0);
-	munit_assert_int(xtc_sim_active(), ==, 0);
+	munit_assert_int(xtc_sim_is_active(), ==, 0);
 	/* Outside a run the application draw is xtc_rand_u64 % bound. */
 	munit_assert_uint64(xtc_sim_rand(0), ==, 0);
 	munit_assert_uint64(xtc_sim_rand(10), <, 10);
@@ -55,7 +55,7 @@ static MunitResult
 test_native_build(const MunitParameter p[], void *d)
 {
 	xtc_exec_t *e = NULL;
-	xtc_sim_ext_t *t = NULL;
+	xtc_sim_external_t *t = NULL;
 	int hits = 0;
 	(void)p; (void)d;
 
@@ -64,7 +64,7 @@ test_native_build(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = 1 }, &e), ==, XTC_OK);
 	munit_assert_int(xtc_sim_exec_run(e, 7, 1000), ==, XTC_E_NOSYS);
-	munit_assert_int(xtc_sim_active(), ==, 0);
+	munit_assert_int(xtc_sim_is_active(), ==, 0);
 	xtc_exec_destroy(e);
 	munit_assert_int(xtc_sim_fd_ready_at(0, 1, XTC_IO_READABLE), ==,
 	    XTC_E_NOSYS);
@@ -89,7 +89,7 @@ test_app_rand(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 
 	xtc_sim_activate(0xA99);
-	munit_assert_int(xtc_sim_active(), ==, 1);
+	munit_assert_int(xtc_sim_is_active(), ==, 1);
 	for (i = 0; i < N; i++) a[i] = xtc_sim_rand(1000);
 	xtc_sim_activate(0xA99);
 	for (i = 0; i < N; i++)

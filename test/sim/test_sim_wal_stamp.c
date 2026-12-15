@@ -350,7 +350,7 @@ commit_run(uint64_t seed, uint32_t seq0, uint32_t quota)
 	xtc_sim_io_faults_enable(20 * 1000LL, 300 * 1000LL, 0);
 	xtc_sim_buggify_enable(400);
 	if (seed >> 3 & 1)
-		xtc_sim_sched_pessimal(400);
+		xtc_sim_sched_pessimal_enable(400);
 	rc = xtc_sim_exec_run(ex, seed, MAX_STEPS);
 	xtc_sim_buggify_disable();
 	xtc_sim_io_faults_disable();

@@ -477,13 +477,13 @@ run_once(uint64_t seed, const struct scenario *sc, uint64_t *out_state,
 		xtc_sim_partition_set(CUT_LOOP_B + 1, CUT_LOOP_A + 1, 1);
 	}
 	if (sc->latency)
-		xtc_sim_net_latency(10 * 1000LL, sc->lat_hi);
+		xtc_sim_net_latency_enable(10 * 1000LL, sc->lat_hi);
 	if (sc->buggify)
 		xtc_sim_buggify_enable((unsigned)sc->buggify_pct);
 	/* Adversarial scheduler bias + completion/message swizzle, both
 	 * seed-varied in magnitude (0 for some seeds = benign uniform). */
 	if (sc->sched_pess > 0)
-		xtc_sim_sched_pessimal((unsigned)sc->sched_pess);
+		xtc_sim_sched_pessimal_enable((unsigned)sc->sched_pess);
 	if (sc->swizzle_pct > 0)
 		xtc_sim_swizzle_enable((unsigned)sc->swizzle_pct);
 	if (sc->machine_death) {

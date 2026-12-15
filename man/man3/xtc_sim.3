@@ -5,7 +5,7 @@
 .Os
 .Sh NAME
 .Nm xtc_sim_exec_run ,
-.Nm xtc_sim_active ,
+.Nm xtc_sim_is_active ,
 .Nm xtc_sim_rand ,
 .Nm xtc_sim_activate ,
 .Nm xtc_sim_deactivate ,
@@ -28,8 +28,8 @@
 .Nm xtc_sim_fault_points_enable ,
 .Nm xtc_sim_fault_points_disable ,
 .Nm xtc_sim_fault_point ,
-.Nm xtc_sim_fault_point_fires ,
-.Nm xtc_sim_fault_points_seen ,
+.Nm xtc_sim_fault_point_fire_count ,
+.Nm xtc_sim_fault_point_reached_count ,
 .Nm xtc_sim_io_faults_enable ,
 .Nm xtc_sim_io_faults_disable ,
 .Nm xtc_sim_io_corrupt_enable ,
@@ -46,15 +46,15 @@
 .Nm xtc_sim_partition_set ,
 .Nm xtc_sim_partition_isolate ,
 .Nm xtc_sim_partition_clear ,
-.Nm xtc_sim_net_latency ,
-.Nm xtc_sim_sched_pessimal ,
+.Nm xtc_sim_net_latency_enable ,
+.Nm xtc_sim_sched_pessimal_enable ,
 .Nm xtc_sim_swizzle_enable ,
 .Nm xtc_sim_swizzle_disable ,
 .Nm xtc_sim_clock_enable ,
 .Nm xtc_sim_clock_disable ,
 .Nm xtc_sim_clock_advance ,
 .Nm xtc_sim_clock_set ,
-.Nm xtc_sim_clock_active ,
+.Nm xtc_sim_clock_is_active ,
 .Nm xtc_sim_clock_skew ,
 .Nm XTC_SIM_BUGGIFY ,
 .Nm XTC_SIM_FAULT_POINT ,
@@ -73,7 +73,7 @@ pkg-config
 .Ft int
 .Fn xtc_sim_exec_run "struct xtc_exec *e" "uint64_t seed" "long max_steps"
 .Ft int
-.Fn xtc_sim_active "void"
+.Fn xtc_sim_is_active "void"
 .Ft uint64_t
 .Fn xtc_sim_rand "uint64_t bound"
 .Ft void
@@ -93,9 +93,9 @@ pkg-config
 .Ft int
 .Fn xtc_sim_fd_ready_at "int fd" "int64_t due_ns" "uint32_t revents"
 .Ft int
-.Fn xtc_sim_external_begin "int lane" "int64_t max_delay_ns" "xtc_sim_ext_t **out"
+.Fn xtc_sim_external_begin "int lane" "int64_t max_delay_ns" "xtc_sim_external_t **out"
 .Ft int
-.Fn xtc_sim_external_complete "xtc_sim_ext_t *tok" "void (*fn)(void *)" "void *arg"
+.Fn xtc_sim_external_complete "xtc_sim_external_t *tok" "xtc_sim_external_fn fn" "void *user"
 .Ft void
 .Fn xtc_sim_buggify_enable "unsigned pct_per_1000"
 .Ft void
@@ -119,9 +119,9 @@ pkg-config
 .Ft int
 .Fn xtc_sim_fault_point "const char *name"
 .Ft uint64_t
-.Fn xtc_sim_fault_point_fires "const char *name"
+.Fn xtc_sim_fault_point_fire_count "const char *name"
 .Ft int
-.Fn xtc_sim_fault_points_seen "void"
+.Fn xtc_sim_fault_point_reached_count "void"
 .Ft void
 .Fn xtc_sim_io_faults_enable "int64_t lat_min_ns" "int64_t lat_max_ns" "unsigned fault_pct_per_1000"
 .Ft void
@@ -155,9 +155,9 @@ pkg-config
 .Ft void
 .Fn xtc_sim_partition_clear "void"
 .Ft void
-.Fn xtc_sim_net_latency "int64_t min_ns" "int64_t max_ns"
+.Fn xtc_sim_net_latency_enable "int64_t min_ns" "int64_t max_ns"
 .Ft void
-.Fn xtc_sim_sched_pessimal "unsigned pct_per_1000"
+.Fn xtc_sim_sched_pessimal_enable "unsigned pct_per_1000"
 .Ft void
 .Fn xtc_sim_swizzle_enable "unsigned pct_per_1000"
 .Ft void
@@ -171,7 +171,7 @@ pkg-config
 .Ft void
 .Fn xtc_sim_clock_set "int64_t ns"
 .Ft int
-.Fn xtc_sim_clock_active "void"
+.Fn xtc_sim_clock_is_active "void"
 .Ft void
 .Fn xtc_sim_clock_skew "int64_t offset_ns" "int jitter_ns"
 .Fd #define XTC_SIM_BUGGIFY(name)
@@ -222,7 +222,7 @@ is called.
 It deactivates the simulator before it returns.
 Spawn the procs before the call.
 .Pp
-.Fn xtc_sim_active
+.Fn xtc_sim_is_active
 is 1 while a run (or
 .Fn xtc_sim_activate )
 is active.
@@ -310,7 +310,7 @@ The thread calls
 when its work is done.
 At the due time the simulator waits, in real time, for that call if it
 has not happened, then runs
-.Fa fn Ns Pq Fa arg
+.Fa fn Ns Pq Fa user
 on its own thread, outside any proc (a
 .Fn xtc_send
 from there is a send from a foreign thread).
@@ -353,7 +353,7 @@ stores NULL in
 and
 .Fn xtc_sim_external_complete
 with a NULL token calls
-.Fa fn Ns Pq Fa arg
+.Fa fn Ns Pq Fa user
 at once, so production code calls both unconditionally.
 .Ss Pessimal paths and faults
 .Fn XTC_SIM_BUGGIFY
@@ -379,9 +379,9 @@ is a per-call coin on the fault stream.
 .Pq Fn xtc_sim_fault_point
 marks a critical section;
 .Fn xtc_sim_fault_points_enable ,
-.Fn xtc_sim_fault_point_fires
+.Fn xtc_sim_fault_point_fire_count
 and
-.Fn xtc_sim_fault_points_seen
+.Fn xtc_sim_fault_point_reached_count
 arm and count them.
 .Pp
 .Fn xtc_sim_io_faults_enable
@@ -518,7 +518,7 @@ and
 drop messages between loops (identified by executor slot + 1).
 A monitor's DOWN and a link's EXIT still cross a cut, as they would in a
 real process;
-.Fn xtc_sim_net_latency
+.Fn xtc_sim_net_latency_enable
 delays each cross-loop message by a seeded latency, but keeps the order
 of
 .Xr xtc_proc 3 Ns 's
@@ -528,7 +528,7 @@ the dead proc's last message to that watcher.
 Messages of different senders still interleave in seeded order.
 Through 2.7 each message took its own latency, so a pair could arrive
 out of order.
-.Fn xtc_sim_sched_pessimal
+.Fn xtc_sim_sched_pessimal_enable
 starves loops on purpose;
 .Fn xtc_sim_swizzle_enable
 reorders deliveries one slot.
@@ -549,7 +549,7 @@ drives the virtual clock itself.
 and
 .Fn xtc_sim_clock_set
 drive it by hand outside a run;
-.Fn xtc_sim_clock_active
+.Fn xtc_sim_clock_is_active
 says whether it is on.
 Under the virtual clock,
 .Fn xtc_clock_mono
@@ -667,7 +667,6 @@ CONVENTIONS):
 any thread, on or off a loop; does not wait long.
 .br
 .Fn xtc_sim_activate ,
-.Fn xtc_sim_active ,
 .Fn xtc_sim_buggify ,
 .Fn xtc_sim_buggify_active_count ,
 .Fn xtc_sim_buggify_disable ,
@@ -676,20 +675,20 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_sim_buggify_reached_count ,
 .Fn xtc_sim_buggify_site ,
 .Fn xtc_sim_check ,
-.Fn xtc_sim_clock_active ,
 .Fn xtc_sim_clock_advance ,
 .Fn xtc_sim_clock_disable ,
 .Fn xtc_sim_clock_enable ,
+.Fn xtc_sim_clock_is_active ,
 .Fn xtc_sim_clock_set ,
 .Fn xtc_sim_clock_skew ,
 .Fn xtc_sim_deactivate ,
 .Fn xtc_sim_external_complete ,
 .Fn xtc_sim_fault ,
 .Fn xtc_sim_fault_point ,
-.Fn xtc_sim_fault_point_fires ,
+.Fn xtc_sim_fault_point_fire_count ,
+.Fn xtc_sim_fault_point_reached_count ,
 .Fn xtc_sim_fault_points_disable ,
 .Fn xtc_sim_fault_points_enable ,
-.Fn xtc_sim_fault_points_seen ,
 .Fn xtc_sim_fd_ready_at ,
 .Fn xtc_sim_io_corrupt_disable ,
 .Fn xtc_sim_io_corrupt_enable ,
@@ -704,13 +703,14 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_sim_io_sector_reverted ,
 .Fn xtc_sim_io_stale_enable ,
 .Fn xtc_sim_io_wb_enable ,
-.Fn xtc_sim_net_latency ,
+.Fn xtc_sim_is_active ,
+.Fn xtc_sim_net_latency_enable ,
 .Fn xtc_sim_nondeterminism_count ,
 .Fn xtc_sim_partition_clear ,
 .Fn xtc_sim_partition_isolate ,
 .Fn xtc_sim_partition_set ,
 .Fn xtc_sim_rand ,
-.Fn xtc_sim_sched_pessimal ,
+.Fn xtc_sim_sched_pessimal_enable ,
 .Fn xtc_sim_set_consistency_check ,
 .Fn xtc_sim_state_hash ,
 .Fn xtc_sim_strict ,
@@ -735,7 +735,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Sh HISTORY
 The simulator appeared in xtc 1.0.
 The header was installed, and
-.Fn xtc_sim_active ,
+.Fn xtc_sim_is_active ,
 .Fn xtc_sim_rand ,
 .Fn xtc_sim_fd_ready_at ,
 .Fn xtc_sim_external_begin ,

@@ -44,7 +44,7 @@ extern "C" {
  * xtc_sim_activate, and so by xtc_sim_exec_run; cleared by
  * xtc_sim_deactivate), else 0.  Always 0 off a sim build.
  *
- * PUBLIC: int      xtc_sim_active __P((void));
+ * PUBLIC: int      xtc_sim_is_active __P((void));
  * PUBLIC: uint64_t xtc_sim_rand __P((uint64_t));
  * PUBLIC: void     xtc_sim_strict __P((int));
  * PUBLIC: int      xtc_sim_nondeterminism_count __P((void));
@@ -54,11 +54,11 @@ extern "C" {
  * PUBLIC: void     xtc_sim_clock_disable __P((void));
  * PUBLIC: void     xtc_sim_clock_advance __P((int64_t));
  * PUBLIC: void     xtc_sim_clock_set __P((int64_t));
- * PUBLIC: int      xtc_sim_clock_active __P((void));
+ * PUBLIC: int      xtc_sim_clock_is_active __P((void));
  *
  * @context ANY
  */
-XTC_API int      xtc_sim_active(void);
+XTC_API int      xtc_sim_is_active(void);
 
 /* An application draw: a uniform value in [0, bound) from the run's
  * application stream, which no runtime decision draws from, so adding a
@@ -125,22 +125,23 @@ XTC_API int      xtc_sim_fault(unsigned pct_per_1000);
  * sensitive critical section; under sim, when points are enabled,
  * reaching one draws from the FAULT stream and, on a hit, records the
  * fire.  Enable with a per-1000 fire probability; query coverage with
- * the fires/seen accessors.  Production never
- * reaches a fire (sim inactive); the call is a single relaxed load.
+ * the two counts: how many times one name fired, and how many distinct
+ * names were reached since the enable.  Production never reaches a
+ * fire (sim inactive); the call is a single relaxed load.
  *
  * PUBLIC: void     xtc_sim_fault_points_enable __P((unsigned));
  * PUBLIC: void     xtc_sim_fault_points_disable __P((void));
  * PUBLIC: int      xtc_sim_fault_point __P((const char *));
- * PUBLIC: uint64_t xtc_sim_fault_point_fires __P((const char *));
- * PUBLIC: int      xtc_sim_fault_points_seen __P((void));
+ * PUBLIC: uint64_t xtc_sim_fault_point_fire_count __P((const char *));
+ * PUBLIC: int      xtc_sim_fault_point_reached_count __P((void));
  *
  * @context ANY
  */
 XTC_API void     xtc_sim_fault_points_enable(unsigned pct_per_1000);
 XTC_API void     xtc_sim_fault_points_disable(void);
 XTC_API int      xtc_sim_fault_point(const char *name);
-XTC_API uint64_t xtc_sim_fault_point_fires(const char *name);
-XTC_API int      xtc_sim_fault_points_seen(void);
+XTC_API uint64_t xtc_sim_fault_point_fire_count(const char *name);
+XTC_API int      xtc_sim_fault_point_reached_count(void);
 
 /*
  * Simulated I/O faults (DST).  When enabled, the sim I/O backend defers
@@ -336,14 +337,14 @@ XTC_API void     xtc_sim_io_ns_eio_applied_enable(unsigned pct_per_1000);
  * PUBLIC: void    xtc_sim_partition_set __P((int, int, int));
  * PUBLIC: void    xtc_sim_partition_isolate __P((int));
  * PUBLIC: void    xtc_sim_partition_clear __P((void));
- * PUBLIC: void    xtc_sim_net_latency __P((int64_t, int64_t));
+ * PUBLIC: void    xtc_sim_net_latency_enable __P((int64_t, int64_t));
  *
  * @context ANY
  */
 XTC_API void    xtc_sim_partition_set(int src_loop_id, int dst_loop_id, int blocked);
 XTC_API void    xtc_sim_partition_isolate(int loop_id);
 XTC_API void    xtc_sim_partition_clear(void);
-XTC_API void    xtc_sim_net_latency(int64_t min_ns, int64_t max_ns);
+XTC_API void    xtc_sim_net_latency_enable(int64_t min_ns, int64_t max_ns);
 
 /* Plant a critical-section fault point in runtime code.  A single
  * relaxed load in production (sim inactive); under sim with points
@@ -413,7 +414,7 @@ XTC_API void     xtc_sim_clock_set(int64_t ns);
  *
  * @context ANY
  */
-XTC_API int      xtc_sim_clock_active(void);
+XTC_API int      xtc_sim_clock_is_active(void);
 
 /*
  * Run an executor's loops deterministically (DST scheduler).  Activates
@@ -464,11 +465,11 @@ XTC_API uint64_t xtc_sim_state_hash(struct xtc_exec *e);
  * -- the default uniform pick keeps existing tests' schedules stable;
  * opt in from an adversarial test / swarm.  A no-op outside a sim run.
  *
- * PUBLIC: void xtc_sim_sched_pessimal __P((unsigned));
+ * PUBLIC: void xtc_sim_sched_pessimal_enable __P((unsigned));
  *
  * @context ANY
  */
-XTC_API void xtc_sim_sched_pessimal(unsigned pct_per_1000);
+XTC_API void xtc_sim_sched_pessimal_enable(unsigned pct_per_1000);
 
 /*
  * Completion / message SWIZZLE (reorder), independent of latency.  The
@@ -535,7 +536,7 @@ XTC_API int xtc_sim_fd_ready_at(int fd, int64_t due_ns, uint32_t revents);
  * seeded virtual time, so the application's real thread code runs under
  * a simulation and its delivery still replays.
  *
- *     xtc_sim_ext_t *tok;
+ *     xtc_sim_external_t *tok;
  *     xtc_sim_external_begin(0, 2 * MS, &tok);  // on the engine fiber
  *     hand_to_device_thread(job, tok);
  *     ...                                       // on the device thread
@@ -545,9 +546,9 @@ XTC_API int xtc_sim_fd_ready_at(int fd, int64_t due_ns, uint32_t revents);
  * begin, on a fiber of the run, fixes the delivery's due time: now plus
  * a seeded delay in [0, max_delay_ns].  lane 0..15 keeps one lane's
  * deliveries in begin order (a FIFO device queue); -1 draws each delay
- * freely.  complete, from any thread, records fn(arg); at the due time
+ * freely.  complete, from any thread, records fn(user); at the due time
  * the simulator waits (in real time) for complete if the thread has not
- * called it yet, then runs fn(arg) on its own thread, outside any proc
+ * called it yet, then runs fn(user) on its own thread, outside any proc
  * (xtc_send from there is a send from a foreign thread).  Call complete
  * exactly once per token, also when the work failed.
  *
@@ -562,22 +563,24 @@ XTC_API int xtc_sim_fd_ready_at(int fd, int64_t due_ns, uint32_t revents);
  * sleeps: virtual time cannot pass while the only thread is blocked, so
  * it expires at once (XTC_E_AGAIN) without reading the wall clock.
  *
- * Outside a run, begin stores NULL and complete(NULL, fn, arg) calls
- * fn(arg) at once on the calling thread: production code calls both
+ * Outside a run, begin stores NULL and complete(NULL, fn, user) calls
+ * fn(user) at once on the calling thread: production code calls both
  * unconditionally.  begin returns XTC_E_INVAL (NULL out, a negative
  * delay, a lane past 15), XTC_E_STATE (under a run but not on one of its
  * fibers), or XTC_E_NOMEM.
  *
- * PUBLIC: int xtc_sim_external_begin __P((int, int64_t, xtc_sim_ext_t **));
- * PUBLIC: int xtc_sim_external_complete __P((xtc_sim_ext_t *, void (*)(void *), void *));
+ * PUBLIC: int xtc_sim_external_begin __P((int, int64_t, xtc_sim_external_t **));
+ * PUBLIC: int xtc_sim_external_complete __P((xtc_sim_external_t *, xtc_sim_external_fn, void *));
  */
-typedef struct xtc_sim_ext xtc_sim_ext_t;
+typedef struct xtc_sim_external xtc_sim_external_t;
+/* The delivery xtc_sim_external_complete records; `user` is its cookie. */
+typedef void (*xtc_sim_external_fn)(void *user);
 /* @context FIBER */
 XTC_API int xtc_sim_external_begin(int lane, int64_t max_delay_ns,
-                xtc_sim_ext_t **out);
+                xtc_sim_external_t **out);
 /* @context ANY */
-XTC_API int xtc_sim_external_complete(xtc_sim_ext_t *tok,
-                void (*fn)(void *), void *arg);
+XTC_API int xtc_sim_external_complete(xtc_sim_external_t *tok,
+                xtc_sim_external_fn fn, void *user);
 
 /*
  * Planted bugs (the "bug-detection latency" yardstick).  Guard a

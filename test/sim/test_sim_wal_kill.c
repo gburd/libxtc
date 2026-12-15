@@ -321,7 +321,7 @@ run_one(uint64_t seed, struct result *res)
 	/* Adversarial scheduling on part of the sweep (reset per run by
 	 * xtc_sim_deactivate, so set after nothing else can clear it). */
 	if (seed >> 3 & 1)
-		xtc_sim_sched_pessimal(400);
+		xtc_sim_sched_pessimal_enable(400);
 	if (seed >> 5 & 1)
 		xtc_sim_swizzle_enable(200);
 	rc = xtc_sim_exec_run(g_exec, seed, MAX_STEPS);

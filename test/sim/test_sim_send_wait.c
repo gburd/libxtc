@@ -224,9 +224,9 @@ run_one(uint64_t seed, uint64_t *out_trace, uint64_t *out_state)
 		    notifier, &g_nt[i], NULL, NULL);
 	}
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), watchdog, NULL, NULL, NULL);
-	xtc_sim_net_latency(10 * 1000LL, 300 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 300 * 1000LL);
 	rc = xtc_sim_exec_run(e, seed, 50000000);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	*out_trace = g_trace;
 	*out_state = xtc_sim_state_hash(e);
 	xtc_exec_destroy(e);
@@ -319,9 +319,9 @@ if_run(uint64_t seed, long max_steps, int *grew)
 	    &short_pid);
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), if_late_sender, &short_pid,
 	    NULL, NULL);
-	xtc_sim_net_latency(10 * 1000LL, 200 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 200 * 1000LL);
 	rc = xtc_sim_exec_run(e, seed, max_steps);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	xtc_exec_destroy(e);
 	xtc_alloc_audit_stats(&c1, NULL);
 	*grew = c1 > c0 ? (int)(c1 - c0) : 0;

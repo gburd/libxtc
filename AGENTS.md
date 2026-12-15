@@ -274,7 +274,7 @@ in priority order:
    real time of the warm-up, and two runs of one seed minted different
    stamps (about 5% of test_sim_sqlxtc_ckpt replays failed once the
    B-tree's separators depended on the stamp bytes).  The rule: under
-   the virtual clock (xtc_sim_clock_active()) a wall-clock-like value
+   the virtual clock (xtc_sim_clock_is_active()) a wall-clock-like value
    is the virtual time plus a FIXED constant, never an offset sampled
    from real time; off the simulator it may anchor to the wall clock.
    hlc_phys_ms and vxf_now_ms ('now') now do that, and the state a run

@@ -283,8 +283,8 @@ What a message send promises in this release:
   it runs, migrated or not) or a plain thread; a DOWN counts as sent by
   the proc that died, a reply by the server.  There is no order across
   senders.  The simulator keeps the same order: its network latency
-  (`xtc_sim_net_latency`) never moves a message past a later one of the
-  same pair.  The full rule is in
+  (`xtc_sim_net_latency_enable`) never moves a message past a later one
+  of the same pair.  The full rule is in
   [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) under
   DELIVERY.
 - **Loss.**  A message accepted with `XTC_OK` is delivered unless the

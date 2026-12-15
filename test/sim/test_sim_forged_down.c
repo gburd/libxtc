@@ -232,7 +232,7 @@ run_one(uint64_t seed, int *out_restarts, uint64_t *out_state)
 		return -1;
 	if (xtc_reg_create(&g_reg) != XTC_OK)
 		return -1;
-	xtc_sim_net_latency(10 * 1000LL, 600 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 600 * 1000LL);
 	/* The crash plan is a function of the seed, picked before the run. */
 	g_crash_kid = (int)((seed >> 7) % N_KIDS);
 	g_crash_at = (int64_t)(3 + (seed >> 11) % 7) * MS;
@@ -261,7 +261,7 @@ run_one(uint64_t seed, int *out_restarts, uint64_t *out_state)
 	(void)xtc_proc_spawn(xtc_exec_loop(g_e, 2), coordinator, NULL, NULL,
 	    NULL);
 	rc = xtc_sim_exec_run(g_e, seed, 20000000);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	*out_restarts = xtc_sup_n_restarts(g_sup);
 	*out_state = xtc_sim_state_hash(g_e);
 	(void)xtc_sup_join(g_sup, 0);

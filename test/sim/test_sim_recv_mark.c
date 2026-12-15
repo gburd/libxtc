@@ -280,7 +280,7 @@ run_one(uint64_t seed, uint64_t *out_trace, uint64_t *out_state)
 	                        .n_loops = N_LOOPS },
 	        &e) != XTC_OK)
 		return -1;
-	xtc_sim_net_latency(10 * 1000LL, 800 * 1000LL);
+	xtc_sim_net_latency_enable(10 * 1000LL, 800 * 1000LL);
 	for (i = 0; i < N_CALLERS; i++) {
 		g_c[i].exec = e;
 		g_c[i].id = i;
@@ -290,7 +290,7 @@ run_one(uint64_t seed, uint64_t *out_trace, uint64_t *out_state)
 		    &g_c[i], NULL, NULL);
 	}
 	rc = xtc_sim_exec_run(e, seed, 20000000);
-	xtc_sim_net_latency(0, 0);
+	xtc_sim_net_latency_enable(0, 0);
 	for (i = 0; i < N_CALLERS; i++)
 		tr = tr * 31u + g_c[i].trace;
 	*out_trace = tr;

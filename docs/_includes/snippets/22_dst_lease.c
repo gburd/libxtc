@@ -139,7 +139,7 @@ run(uint64_t seed, uint64_t *out_trace)
 	    &server_pid);
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), worker, NULL, NULL, NULL);
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 2), worker, NULL, NULL, NULL);
-	xtc_sim_net_latency(MS / 10, 3 * MS);
+	xtc_sim_net_latency_enable(MS / 10, 3 * MS);
 	xtc_sim_buggify_enable(500);
 	rc = xtc_sim_exec_run(e, seed, 1000000);
 	xtc_sim_buggify_disable();

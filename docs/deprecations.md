@@ -205,6 +205,14 @@ code.
 | `XTC_SCHED_BATCH` | `XTC_THREAD_SCHED_BATCH` | enum | xtc_thread.h: the policy's constants take its type's prefix (rule N4); XTC_SCHED_* is xtc_sched.h's family |
 | `XTC_SCHED_IDLE` | `XTC_THREAD_SCHED_IDLE` | enum | as XTC_SCHED_BATCH |
 | `XTC_SCHED_NORMAL` | `XTC_THREAD_SCHED_NORMAL` | enum | as XTC_SCHED_BATCH |
+| `xtc_sim_active()` | `xtc_sim_is_active()` | function | xtc_sim.h: is_ is the prefix of a boolean (rule N5); same arguments |
+| `xtc_sim_clock_active()` | `xtc_sim_clock_is_active()` | function | as xtc_sim_active |
+| `xtc_sim_ext` | `xtc_sim_external` | tag | the tag of xtc_sim_ext_t (struct xtc_sim_ext) |
+| `xtc_sim_ext_t` | `xtc_sim_external_t` | type | xtc_sim.h: one spelling of the noun, the one xtc_sim_external_begin and _complete use (rule N2) |
+| `xtc_sim_fault_point_fires()` | `xtc_sim_fault_point_fire_count()` | function | xtc_sim.h: count is the verb for a number of elements (rule N5); same arguments |
+| `xtc_sim_fault_points_seen()` | `xtc_sim_fault_point_reached_count()` | function | xtc_sim.h: as xtc_sim_buggify_reached_count, its buggify twin (rule N5); same arguments |
+| `xtc_sim_net_latency()` | `xtc_sim_net_latency_enable()` | function | xtc_sim.h: a knob is named for its verb, enable, as every other xtc_sim knob (rule N1); same arguments |
+| `xtc_sim_sched_pessimal()` | `xtc_sim_sched_pessimal_enable()` | function | as xtc_sim_net_latency |
 | `xtc_topo_cpu` | `xtc_topology_cpu` | tag | the tag of xtc_topo_cpu_t (struct xtc_topo_cpu) |
 | `XTC_TOPO_CPU_INIT` | `XTC_TOPOLOGY_CPU_INIT` | macro | as xtc_topo_cpu_t |
 | `xtc_topo_cpu_t` | `xtc_topology_cpu_t` | type | xtc_thread.h: one spelling of the noun, the one xtc_topology uses (rule N2) |

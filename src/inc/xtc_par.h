@@ -24,7 +24,7 @@
  *	    threads (xtc_thread_register), and show in xtc_inspect_pars and
  *	    xtc_dump.
  *
- *	Under the simulator (a sim build, or any run while xtc_sim_active)
+ *	Under the simulator (a sim build, or any run while xtc_sim_is_active)
  *	there are no threads: xtc_par_run steps the caller and N-1 virtual
  *	workers through the same join, claim, steal and leave code on the
  *	calling thread, in an order drawn from the run's seed, and some

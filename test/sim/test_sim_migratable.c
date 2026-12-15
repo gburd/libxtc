@@ -169,7 +169,7 @@ run_once(uint64_t seed, int migratable, uint64_t *out_state_hash,
 	/* Crank the steal + pessimal-placement knobs so the deterministic
 	 * scheduler actively moves runnable work onto idle loops -- this is
 	 * what turns "migratable" into observed migrations. */
-	xtc_sim_sched_pessimal(500);   /* 50% pessimal picks */
+	xtc_sim_sched_pessimal_enable(500);   /* 50% pessimal picks */
 
 	/* Drive from a monitor proc so DOWN collection has a mailbox; the
 	 * monitor spawns the workers with opts.migratable = the flag under

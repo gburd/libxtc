@@ -75,7 +75,7 @@
 struct wq {
 	pthread_mutex_t lock;
 	pthread_cond_t cv;
-	xtc_sim_ext_t *tok[N_JOBS];
+	xtc_sim_external_t *tok[N_JOBS];
 	int id[N_JOBS];
 	int head, tail, stop;
 };
@@ -114,7 +114,7 @@ worker(void *arg)
 	struct timespec ts = { 0, 3 * 1000 * 1000 };
 	(void)arg;
 	for (;;) {
-		xtc_sim_ext_t *t;
+		xtc_sim_external_t *t;
 		int id;
 		(void)pthread_mutex_lock(&g_q.lock);
 		while (g_q.head == g_q.tail && !g_q.stop)
@@ -139,7 +139,7 @@ engine(void *arg)
 	struct run *r = arg;
 	int k;
 	for (k = 0; k < N_JOBS; k++) {
-		xtc_sim_ext_t *t = NULL;
+		xtc_sim_external_t *t = NULL;
 		if (xtc_sim_external_begin(k % 2 == 0 ? 0 : -1, MAX_DLY, &t) !=
 		        XTC_OK ||
 		    t == NULL)
@@ -246,7 +246,7 @@ run_one(uint64_t seed, uint64_t *out)
 
 static struct {
 	xtc_pid_t rx;
-	xtc_sim_ext_t *tok[N_FULL];
+	xtc_sim_external_t *tok[N_FULL];
 	int id[N_FULL];
 	int rc[N_FULL];
 	int64_t timeout_ns;
@@ -318,7 +318,7 @@ full_dev(void *arg)
 static void
 full_rx(void *arg)
 {
-	xtc_sim_ext_t *t;
+	xtc_sim_external_t *t;
 	void *m;
 	size_t n;
 	int i;
@@ -420,7 +420,7 @@ count_call(void *arg)
 static int
 production_path(void)
 {
-	xtc_sim_ext_t *t = (xtc_sim_ext_t *)&g_q;
+	xtc_sim_external_t *t = (xtc_sim_external_t *)&g_q;
 	int hits = 0;
 	if (xtc_sim_external_begin(0, MAX_DLY, &t) != XTC_OK || t != NULL)
 		return 1;

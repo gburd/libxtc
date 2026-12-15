@@ -85,10 +85,10 @@ __xtc_sim_active(void)
 	return xtc_atomic_load_i32(&g_sim_active, xtc_mo_relaxed);
 }
 
-/* PUBLIC: int xtc_sim_active __P((void)); */
+/* PUBLIC: int xtc_sim_is_active __P((void)); */
 /* The public spelling of __xtc_sim_active, for application tests. */
 int
-xtc_sim_active(void)
+xtc_sim_is_active(void)
 {
 	return __xtc_sim_active();
 }
@@ -441,10 +441,10 @@ xtc_sim_fault_point(const char *name)
 	return hit;
 }
 
-/* PUBLIC: uint64_t xtc_sim_fault_point_fires __P((const char *)); */
+/* PUBLIC: uint64_t xtc_sim_fault_point_fire_count __P((const char *)); */
 /* Total fires recorded for `name` since the last enable.  0 if unknown. */
 uint64_t
-xtc_sim_fault_point_fires(const char *name)
+xtc_sim_fault_point_fire_count(const char *name)
 {
 	int i, n;
 	uint64_t v = 0;
@@ -461,12 +461,12 @@ xtc_sim_fault_point_fires(const char *name)
 	return v;
 }
 
-/* PUBLIC: int xtc_sim_fault_points_seen __P((void)); */
+/* PUBLIC: int xtc_sim_fault_point_reached_count __P((void)); */
 /* Number of distinct fault-point names reached since the last enable
  * (the coverage breadth: how many distinct critical sections the run
  * actually executed). */
 int
-xtc_sim_fault_points_seen(void)
+xtc_sim_fault_point_reached_count(void)
 {
 	return xtc_atomic_load_i32(&g_fp_n, xtc_mo_relaxed);
 }
@@ -500,9 +500,9 @@ static pthread_mutex_t  g_bug_lock = PTHREAD_MUTEX_INITIALIZER;
  * xtc_sim.h).  State defined near the top (xtc_sim_deactivate resets
  * it); the accessors follow. */
 
-/* PUBLIC: void xtc_sim_sched_pessimal __P((unsigned)); */
+/* PUBLIC: void xtc_sim_sched_pessimal_enable __P((unsigned)); */
 void
-xtc_sim_sched_pessimal(unsigned pct_per_1000)
+xtc_sim_sched_pessimal_enable(unsigned pct_per_1000)
 {
 	if (pct_per_1000 > 1000) pct_per_1000 = 1000;
 	xtc_atomic_store_i32(&g_sched_pessimal_pct, (int)pct_per_1000,
@@ -2387,7 +2387,7 @@ __xtc_sim_partition_blocked(int src_loop_id, int dst_loop_id)
 	return b;
 }
 
-/* PUBLIC: void xtc_sim_net_latency __P((int64_t, int64_t)); */
+/* PUBLIC: void xtc_sim_net_latency_enable __P((int64_t, int64_t)); */
 /*
  * Set the per-message cross-loop latency window [min,max] ns.  When
  * nonzero, __mbox_deliver defers each surviving (not-partitioned) cross-
@@ -2397,7 +2397,7 @@ __xtc_sim_partition_blocked(int src_loop_id, int dst_loop_id)
  * min==max==0 (the default) delivers inline.  Seeded on the IO stream.
  */
 void
-xtc_sim_net_latency(int64_t min_ns, int64_t max_ns)
+xtc_sim_net_latency_enable(int64_t min_ns, int64_t max_ns)
 {
 	if (min_ns < 0) min_ns = 0;
 	if (max_ns < min_ns) max_ns = min_ns;
@@ -2475,9 +2475,9 @@ __xtc_sim_vclock(int64_t *out_ns)
 	return 1;
 }
 
-/* PUBLIC: int xtc_sim_clock_active __P((void)); */
+/* PUBLIC: int xtc_sim_clock_is_active __P((void)); */
 int
-xtc_sim_clock_active(void)
+xtc_sim_clock_is_active(void)
 {
 	return __xtc_sim_vclock(NULL);
 }
@@ -2660,7 +2660,7 @@ __xtc_sim_fd_ready(int fd, int64_t *out_due_ns, uint32_t *out_revents)
  * token that complete() recognizes as inert: fn(arg) runs at once on the
  * calling thread, which is the production behaviour.
  */
-struct xtc_sim_ext {
+struct xtc_sim_external {
 	pthread_mutex_t lock;
 	int done; /* complete() has run */
 	void (*fn)(void *);
@@ -2686,7 +2686,7 @@ int __xtc_sim_ext_schedule(int64_t due_ns, void (*run)(void *),
  * reported and the process aborts, the way a determinism violation is.
  */
 static void
-__ext_wait(struct xtc_sim_ext *x, void (**fn)(void *), void **arg)
+__ext_wait(struct xtc_sim_external *x, void (**fn)(void *), void **arg)
 {
 	int waited_ms = 0;
 	for (;;) {
@@ -2715,7 +2715,7 @@ __ext_wait(struct xtc_sim_ext *x, void (**fn)(void *), void **arg)
 static void
 __ext_due(void *a)
 {
-	struct xtc_sim_ext *x = a;
+	struct xtc_sim_external *x = a;
 	void (*fn)(void *) = NULL;
 	void *arg = NULL;
 #if XTC_DST_BUG(XTC_DST_BUG_EXT_NOWAIT)
@@ -2742,7 +2742,7 @@ __ext_due(void *a)
 static void
 __ext_drop(void *a)
 {
-	struct xtc_sim_ext *x = a;
+	struct xtc_sim_external *x = a;
 	void (*fn)(void *) = NULL;
 	void *arg = NULL;
 	__ext_wait(x, &fn, &arg);
@@ -2750,7 +2750,7 @@ __ext_drop(void *a)
 	__os_free(x);
 }
 
-/* PUBLIC: int xtc_sim_external_begin __P((int, int64_t, xtc_sim_ext_t **)); */
+/* PUBLIC: int xtc_sim_external_begin __P((int, int64_t, xtc_sim_external_t **)); */
 /*
  * Announce an external completion.  Under a run (a sim build, called on
  * a fiber of the run), its delivery is due at now + a seeded delay in
@@ -2763,9 +2763,9 @@ __ext_drop(void *a)
  * the delivery on); XTC_E_NOMEM.
  */
 int
-xtc_sim_external_begin(int lane, int64_t max_delay_ns, xtc_sim_ext_t **out)
+xtc_sim_external_begin(int lane, int64_t max_delay_ns, xtc_sim_external_t **out)
 {
-	struct xtc_sim_ext *x;
+	struct xtc_sim_external *x;
 	int64_t now = 0, due;
 	int rc;
 
@@ -2803,27 +2803,28 @@ xtc_sim_external_begin(int lane, int64_t max_delay_ns, xtc_sim_ext_t **out)
 	return XTC_OK;
 }
 
-/* PUBLIC: int xtc_sim_external_complete __P((xtc_sim_ext_t *, void (*)(void *), void *)); */
+/* PUBLIC: int xtc_sim_external_complete __P((xtc_sim_external_t *, xtc_sim_external_fn, void *)); */
 /*
  * Deliver an external completion, from any thread.  A NULL token (begun
- * outside a run) runs fn(arg) now, on the calling thread.  A token begun
- * under a run records fn(arg) and returns; the sim runs fn(arg) on its
+ * outside a run) runs fn(user) now, on the calling thread.  A token begun
+ * under a run records fn(user) and returns; the sim runs fn(user) on its
  * own thread at the due time (fn may be NULL: the event is only a point
  * in virtual time).  Call it exactly once per begun token, including
  * when the work failed (deliver the failure through fn): until it is
  * called the run waits at the due time.  The token is invalid after.
  */
 int
-xtc_sim_external_complete(xtc_sim_ext_t *t, void (*fn)(void *), void *arg)
+xtc_sim_external_complete(xtc_sim_external_t *t, xtc_sim_external_fn fn,
+    void *user)
 {
 	if (t == NULL) {
 		if (fn != NULL)
-			fn(arg);
+			fn(user);
 		return XTC_OK;
 	}
 	(void)pthread_mutex_lock(&t->lock);
 	t->fn = fn;
-	t->arg = arg;
+	t->arg = user;
 	t->done = 1;
 	(void)pthread_mutex_unlock(&t->lock);
 	return XTC_OK;

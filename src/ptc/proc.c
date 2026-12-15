@@ -87,7 +87,7 @@ void __xtc_blocking_loop_fini(xtc_loop_t *loop);
  * sim I/O backend enqueues a callback on the target loop's event store
  * to run at a virtual-time deadline; a non-sim build has no such backend,
  * so a stub reports "unavailable" and the delay path is never taken
- * (xtc_sim_net_latency only fires under sim anyway).  This keeps proc.c
+ * (xtc_sim_net_latency_enable only fires under sim anyway).  This keeps proc.c
  * linkable in every build -- mirrors exec.c's __xtc_io_sim_next_due. */
 #if defined(XTC_IO_BACKEND_SIM)
 extern int __xtc_io_sim_defer_cb(xtc_io_t *io, int64_t due_ns,
@@ -1984,7 +1984,7 @@ __mbox_deliver_locked(struct xtc_proc *p, struct envelope *e, int control,
 /*
  * DST net-latency: deferred cross-loop deliveries, kept in per-pair order.
  *
- * Under xtc_sim_net_latency a cross-loop message is held in flight for a
+ * Under xtc_sim_net_latency_enable a cross-loop message is held in flight for a
  * seeded latency and then pushed into the mailbox through
  * __mbox_deliver_locked, the production path, so a delayed message
  * behaves like an on-time one observed later in virtual time.  The

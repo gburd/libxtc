@@ -1259,8 +1259,9 @@ __sim_exec_run(xtc_exec_t *e, uint64_t seed, long max_steps)
 		}
 
 		/* Seeded pick among the runnable loops.  Default: uniform over
-		 * the SCHED stream.  Adversarial (xtc_sim_sched_pessimal): on a
-		 * seeded coin take the PESSIMAL pick -- keep running the pinned
+		 * the SCHED stream.  Adversarial
+		 * (xtc_sim_sched_pessimal_enable): on a seeded coin take the
+		 * PESSIMAL pick -- keep running the pinned
 		 * loop as long as it stays runnable, monopolizing the executor
 		 * and STARVING every peer (the classic worst interleaving: a
 		 * fiber that holds a resource a peer is blocked on never yields

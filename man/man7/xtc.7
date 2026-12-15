@@ -524,7 +524,7 @@ thread; a DOWN counts as sent by the proc that died, a reply by the
 server.
 There is no order across senders.
 The simulator keeps the same order: its network latency
-.Pq Fn xtc_sim_net_latency
+.Pq Fn xtc_sim_net_latency_enable
 never moves a message past a later one of the same pair.
 The full rule is in
 .Xr xtc_proc 3

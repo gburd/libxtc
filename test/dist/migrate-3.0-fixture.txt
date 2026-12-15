@@ -25,3 +25,11 @@ xtc_inject.h:
 	if (xtc_inject_check("io.init.calloc_fail")) return XTC_E_NOMEM;
 	assert(xtc_inject_n_attached() == 0);
 	/* keep: xtc_inject_attach xtc_inject_attach_wait xtc_inject_detach */
+
+xtc_sim.h:
+	if (xtc_sim_active() && xtc_sim_clock_active()) {}
+	xtc_sim_ext_t *tok; struct xtc_sim_ext *raw;
+	n = xtc_sim_fault_points_seen(); f = xtc_sim_fault_point_fires("x");
+	xtc_sim_net_latency(1000, 5000); xtc_sim_sched_pessimal(500);
+	/* keep: __xtc_sim_active() xtc_sim_external_begin xtc_sim_activate */
+	/* keep: __xtc_sim_net_latency() xtc_sim_buggify_active_count() */
