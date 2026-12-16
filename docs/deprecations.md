@@ -64,8 +64,8 @@ otherwise; code that tested its result drops the test when it moves.
 | `XTC_APP_OPTS_DEFAULT` | `XTC_APP_OPTS_INIT` | macro |  |
 | `xtc_async()` | `xtc_coro_spawn()` | function |  |
 | `xtc_await()` | `xtc_coro_join()` | function |  |
-| `xtc_barrier_create()` | `xtc_barrier_create()` | changed | 3.0: arguments changed: a 2.x call xtc_barrier_create(n, &b) takes an xtc_barrier_opts_t from XTC_BARRIER_OPTS_INIT with parties = n (a NULL opts is XTC_E_INVAL) |
-| `xtc_barrier_create_opts()` | `xtc_barrier_create()` | function | 3.0: the base name takes the options; same arguments |
+| `xtc_barrier_create()` | `xtc_barrier_create()` | changed | 3.0: arguments changed: a 2.x call xtc_barrier_create(n, &b) is xtc_barrier_create(n, NULL, &b), the options in the middle (NULL for the defaults) |
+| `xtc_barrier_create_opts()` | `xtc_barrier_create()` | function | 3.0: call it as xtc_barrier_create(o.parties, &o, &b): the count is the first argument, and xtc_barrier_opts_t no longer holds it (drop the parties line) |
 | `xtc_batch_cancel_mt()` | `xtc_batch_post_cancel()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
 | `xtc_batch_change_mt()` | `xtc_batch_post_change()` | function | 2.9 (experimental header): a cross-loop call posts a record for the owner loop; same arguments |
 | `xtc_batch_close()` | `xtc_batch_shutdown()` | function |  |

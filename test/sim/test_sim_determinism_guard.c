@@ -386,9 +386,8 @@ check_sim_thread_spin(void)
 	int i, n;
 
 	xtc_sim_deactivate();
-	bo.parties = 2;
 	bo.spin_ns = no.spin_ns = 1000 * 1000;
-	if (xtc_barrier_create(&bo, (xtc_barrier_t **)&o[0]) != XTC_OK ||
+	if (xtc_barrier_create(2, &bo, (xtc_barrier_t **)&o[0]) != XTC_OK ||
 	    xtc_notify_create(&no, (xtc_notify_t **)&o[1]) != XTC_OK)
 		return topo_fail("xtc_barrier/notify_create failed");
 	xtc_sim_activate(0xD371E511u);
@@ -446,9 +445,8 @@ check_spin_across_activate(void)
 	int c;
 
 	xtc_sim_deactivate();
-	bo.parties = 2;
 	bo.spin_ns = no.spin_ns = 200 * 1000 * 1000;
-	if (xtc_barrier_create(&bo, &b) != XTC_OK ||
+	if (xtc_barrier_create(2, &bo, &b) != XTC_OK ||
 	    xtc_notify_create(&no, &n) != XTC_OK)
 		return topo_fail("xtc_barrier/notify_create failed");
 	if (pthread_create(&t1, NULL, across_notify, n) != 0 ||

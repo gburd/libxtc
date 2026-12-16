@@ -2178,25 +2178,24 @@ struct xtc_barrier {
 };
 
 int
-xtc_barrier_create(const xtc_barrier_opts_t *opts, xtc_barrier_t **out)
+xtc_barrier_create(unsigned parties, const xtc_barrier_opts_t *opts,
+    xtc_barrier_t **out)
 {
 	static const xtc_barrier_opts_t dflt = XTC_BARRIER_OPTS_INIT;
-	xtc_barrier_opts_t o;
+	xtc_barrier_opts_t o = XTC_BARRIER_OPTS_INIT;
 	xtc_barrier_t *b;
 	int rc;
 
-	if (out == NULL || opts == NULL)
+	if (out == NULL || parties == 0)
 		return XTC_E_INVAL;
-	if ((rc = __xtc_sized_in(&o, &dflt, sizeof o, opts,
-	         offsetof(xtc_barrier_opts_t, parties) + sizeof o.parties)) !=
+	if (opts != NULL &&
+	    (rc = __xtc_sized_in(&o, &dflt, sizeof o, opts, sizeof(size_t))) !=
 	    XTC_OK)
 		return rc;
-	if (o.parties == 0)
-		return XTC_E_INVAL;
 	if ((rc = __os_calloc(1, sizeof *b, (void **)&b)) != XTC_OK) return rc;
 	(void)pthread_mutex_init(&b->lock, NULL);
 	(void)pthread_cond_init(&b->cv, NULL);
-	b->target = o.parties;
+	b->target = parties;
 	b->spin_rounds = sync_own_spin_rounds(o.spin_ns);
 	b->spin_ns = o.spin_ns;
 	*out = b;

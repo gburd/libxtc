@@ -16,7 +16,8 @@ xtc_aio_open -> xtc_aio_open_fd (function): 2.9: the fd in a third argument: xtc
 [same name] xtc_alrlock_create (changed): 3.0: arguments changed, as xtc_lrlock_create
 [also check] xtc_alrlock_create_ex -> xtc_alrlock_create: 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT
 xtc_amutex_create_ex -> xtc_amutex_create_flags (function): arguments reordered: (flags, out)
-[same name] xtc_barrier_create (changed): 3.0: arguments changed: a 2.x call xtc_barrier_create(n, &b) takes an xtc_barrier_opts_t from XTC_BARRIER_OPTS_INIT with parties = n (a NULL opts is XTC_E_INVAL)
+[same name] xtc_barrier_create (changed): 3.0: arguments changed: a 2.x call xtc_barrier_create(n, &b) is xtc_barrier_create(n, NULL, &b), the options in the middle (NULL for the defaults)
+xtc_barrier_create_opts -> xtc_barrier_create (function): 3.0: call it as xtc_barrier_create(o.parties, &o, &b): the count is the first argument, and xtc_barrier_opts_t no longer holds it (drop the parties line)
 [also check] xtc_blocking_pool_size -> xtc_runtime_set_blocking_threads: "too late" is XTC_E_STATE under the new name, XTC_E_INVAL under the old
 xtc_bloom_init -> xtc_bloom_create (function): arguments reordered: (n_expected, fp_rate, out)
 xtc_exec_fini -> xtc_exec_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK

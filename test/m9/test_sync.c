@@ -207,9 +207,7 @@ test_barrier(const MunitParameter p[], void *d)
 	pthread_t th[BR_N];
 	int i;
 	(void)p; (void)d;
-	munit_assert_int(xtc_barrier_create(&(xtc_barrier_opts_t){
-	    .size = sizeof(xtc_barrier_opts_t), .parties = BR_N }, &br_b), ==,
-	    XTC_OK);
+	munit_assert_int(xtc_barrier_create(BR_N, NULL, &br_b), ==, XTC_OK);
 	xtc_atomic_store_i32(&br_phase, 0, xtc_mo_seq_cst);
 	for (i = 0; i < BR_N; i++) pthread_create(&th[i], NULL, br_worker, (void *)(intptr_t)i);
 	for (i = 0; i < BR_N; i++) pthread_join(th[i], NULL);
@@ -1016,9 +1014,7 @@ kw_run(xtc_proc_fn driver)
 	munit_assert_int(xtc_arwlock_create(&g_kw_rw), ==, XTC_OK);
 	munit_assert_int(xtc_sem_create(0, &g_kw_sem), ==, XTC_OK);
 	munit_assert_int(xtc_notify_create(NULL, &g_kw_n), ==, XTC_OK);
-	munit_assert_int(xtc_barrier_create(&(xtc_barrier_opts_t){
-	    .size = sizeof(xtc_barrier_opts_t), .parties = 2 }, &g_kw_b), ==,
-	    XTC_OK);
+	munit_assert_int(xtc_barrier_create(2, NULL, &g_kw_b), ==, XTC_OK);
 	munit_assert_int(xtc_gate_create(&g_kw_g), ==, XTC_OK);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	g_kw_loop = loop;
@@ -2390,9 +2386,8 @@ bs_run(int64_t spin_ns)
 	unsigned parks;
 	int i;
 
-	o.parties = 2;
 	o.spin_ns = spin_ns;
-	munit_assert_int(xtc_barrier_create(&o, &b), ==, XTC_OK);
+	munit_assert_int(xtc_barrier_create(2, &o, &b), ==, XTC_OK);
 	xtc_atomic_store_i32(&g_bs_late, 0, xtc_mo_relaxed);
 	munit_assert_int(pthread_create(&th, NULL, bs_party, b), ==, 0);
 	for (i = 0; i < BS_N; i++)
@@ -2411,8 +2406,12 @@ test_barrier_opts(const MunitParameter p[], void *d)
 	unsigned p0, p1;
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_barrier_create(&o, &b), ==, XTC_E_INVAL);
-	munit_assert_int(xtc_barrier_create(NULL, &b), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_barrier_create(0, &o, &b), ==, XTC_E_INVAL);
+	o.size = 0;
+	munit_assert_int(xtc_barrier_create(2, &o, &b), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_barrier_create(2, NULL, NULL), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_barrier_create(2, NULL, &b), ==, XTC_OK);
+	xtc_barrier_destroy(b);
 	if (getenv("XTC_UNDER_VALGRIND") != NULL)
 		return MUNIT_SKIP;
 	if (xtc_ncpus() < 2)

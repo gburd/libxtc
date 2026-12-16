@@ -239,8 +239,11 @@ base name held a signature that could not take the extra argument.
   `XTC_LOCKMGR_OPTS_DEFAULT` are gone; their 2.x replacements are the
   only names.
 - `xtc_notify_create` and `xtc_barrier_create` take their options
-  (`xtc_notify_create_opts` and `xtc_barrier_create_opts` are gone); a
-  NULL notify opts is the defaults, a NULL barrier opts `XTC_E_INVAL`.
+  (`xtc_notify_create_opts` and `xtc_barrier_create_opts` are gone),
+  and a NULL opts is the defaults.  The barrier keeps its required
+  count as the first argument, `xtc_barrier_create(parties, opts, &b)`,
+  as `pthread_barrier_init` does, so `xtc_barrier_opts_t` lost its
+  `parties` field.
 - `xtc_recv_match` is the one selective receive: it takes the receive
   mark, an `xtc_match_fn` shown an `xtc_msg_info_t` (the 2.x
   `xtc_match_ex_fn`), and `out_info`.  `xtc_recv_match_since` and

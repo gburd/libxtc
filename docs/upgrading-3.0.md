@@ -192,8 +192,8 @@ build reports every call left with the old arguments.
 |---|---|
 | `xtc_notify_create(&n)` | `xtc_notify_create(NULL, &n)` (or an `xtc_notify_opts_t`) |
 | `xtc_notify_create_opts(&o, &n)` | `xtc_notify_create(&o, &n)` |
-| `xtc_barrier_create(k, &b)` | `xtc_barrier_create(&o, &b)`, `o` from `XTC_BARRIER_OPTS_INIT` with `o.parties = k` |
-| `xtc_barrier_create_opts(&o, &b)` | `xtc_barrier_create(&o, &b)` |
+| `xtc_barrier_create(k, &b)` | `xtc_barrier_create(k, NULL, &b)` (or an `xtc_barrier_opts_t`) |
+| `xtc_barrier_create_opts(&o, &b)` | `xtc_barrier_create(k, &o, &b)`, the count out of `o` |
 | `xtc_recv_match(fn, u, &m, &n, t)` | `xtc_recv_match(0, fn, u, &m, &n, NULL, t)` |
 | `xtc_recv_match_since(mark, fn, u, &m, &n, t)` | `xtc_recv_match(mark, fn, u, &m, &n, NULL, t)` |
 | `xtc_recv_match_ex(mark, fn, u, &m, &n, &info, t)` | `xtc_recv_match(mark, fn, u, &m, &n, &info, t)` |
@@ -213,8 +213,10 @@ Three of them change more than the argument list:
   2.x plain call returned `XTC_E_INVAL`).
 - A NULL `out_applied` is not an error: the 2.x `_ex` name refused it
   with `XTC_E_INVAL`.
-- A NULL notify opts takes the defaults; a NULL barrier opts is
-  `XTC_E_INVAL`, since `parties` has no default.
+- A NULL notify or barrier opts takes the defaults.  The barrier's
+  count is its first argument, as `pthread_barrier_init` takes it, and
+  `xtc_barrier_opts_t` holds only `spin_ns`: its `parties` field is
+  gone (the layout changed).
 
 ## Timed waits
 
@@ -455,3 +457,7 @@ the C library's conventions; a program already built against
 - `xtc_par_stat` fills an `xtc_par_stat_t` (it was `xtc_par_stats_t`),
   started from `XTC_PAR_STAT_INIT` (it was `XTC_PAR_STATS_INIT`): the
   struct takes its function's name.  Same layout.
+- `xtc_barrier_create(parties, opts, &b)` takes the count as its first
+  argument and the options (NULL for the defaults) after it; the
+  2026.12.15 form `xtc_barrier_create(&o, &b)` with `o.parties` is
+  gone, and so is the field.  A call in the old form fails to compile.

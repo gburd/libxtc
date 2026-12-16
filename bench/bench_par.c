@@ -232,10 +232,9 @@ main(int argc, char **argv)
 		}
 	} else {
 		xtc_barrier_opts_t bo = XTC_BARRIER_OPTS_INIT;
-		bo.parties = (unsigned)W;
 		bo.spin_ns = 100 * 1000;
-		(void)xtc_barrier_create(&bo, &g_bstart);
-		(void)xtc_barrier_create(&bo, &g_bend);
+		(void)xtc_barrier_create((unsigned)W, &bo, &g_bstart);
+		(void)xtc_barrier_create((unsigned)W, &bo, &g_bend);
 		g_bw = W;
 		g_bn = n_items;
 		for (i = 1; i < W; i++) {

@@ -24,8 +24,6 @@ s/(^|[^A-Za-z0-9_])xtc_async([^A-Za-z0-9_]|$)/\1xtc_coro_spawn\2/g
 s/(^|[^A-Za-z0-9_])xtc_async([^A-Za-z0-9_]|$)/\1xtc_coro_spawn\2/g
 s/(^|[^A-Za-z0-9_])xtc_await([^A-Za-z0-9_]|$)/\1xtc_coro_join\2/g
 s/(^|[^A-Za-z0-9_])xtc_await([^A-Za-z0-9_]|$)/\1xtc_coro_join\2/g
-s/(^|[^A-Za-z0-9_])xtc_barrier_create_opts([^A-Za-z0-9_]|$)/\1xtc_barrier_create\2/g
-s/(^|[^A-Za-z0-9_])xtc_barrier_create_opts([^A-Za-z0-9_]|$)/\1xtc_barrier_create\2/g
 s/(^|[^A-Za-z0-9_])xtc_batch_cancel_mt([^A-Za-z0-9_]|$)/\1xtc_batch_post_cancel\2/g
 s/(^|[^A-Za-z0-9_])xtc_batch_cancel_mt([^A-Za-z0-9_]|$)/\1xtc_batch_post_cancel\2/g
 s/(^|[^A-Za-z0-9_])xtc_batch_change_mt([^A-Za-z0-9_]|$)/\1xtc_batch_post_change\2/g

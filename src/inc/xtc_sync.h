@@ -326,15 +326,13 @@ XTC_API int  xtc_thrd_rwlock_unlock(xtc_thrd_rwlock_t *r);
 typedef struct xtc_barrier xtc_barrier_t;
 
 /*
- * Barrier options (2.4).  parties is the barrier's N, required.
- * spin_ns is how long an OS-thread party (a fiber parks at once) polls
- * for the release before it sleeps; 0 (the default) sleeps at once.
- * The poller holds its CPU that long per wait, so give each party its
- * own core.
+ * Barrier options (2.4).  spin_ns is how long an OS-thread party (a
+ * fiber parks at once) polls for the release before it sleeps; 0 (the
+ * default) sleeps at once.  The poller holds its CPU that long per wait,
+ * so give each party its own core.
  */
 typedef struct xtc_barrier_opts {
 	size_t   size;      /* sizeof(xtc_barrier_opts_t): XTC_BARRIER_OPTS_INIT */
-	unsigned parties;   /* required, > 0 */
 	int64_t  spin_ns;   /* 0 no spin (default), > 0 poll budget */
 } xtc_barrier_opts_t;
 
@@ -343,18 +341,20 @@ typedef struct xtc_barrier_opts {
 /*
  * N-task rendezvous.  Reusable: after the Nth waiter arrives, all
  * are released and the barrier resets to wait for another N.
- * xtc_barrier_create takes the options above; parties is required, so
- * a NULL opts, a parties of 0, or a size that does not cover parties is
+ * xtc_barrier_create makes a barrier of `parties` (> 0), as
+ * pthread_barrier_init takes its count; opts may be NULL for the
+ * defaults.  A parties of 0, a NULL out, or an opts whose size is 0 is
  * XTC_E_INVAL.
  *
- * PUBLIC: int  xtc_barrier_create __P((const xtc_barrier_opts_t *, xtc_barrier_t **));
+ * PUBLIC: int  xtc_barrier_create __P((unsigned, const xtc_barrier_opts_t *, xtc_barrier_t **));
  * PUBLIC: void xtc_barrier_destroy __P((xtc_barrier_t *));
  * PUBLIC: int  xtc_barrier_wait __P((xtc_barrier_t *));
  *
  * @context ANY
  * @context FIBER xtc_barrier_wait
  */
-XTC_API int  xtc_barrier_create(const xtc_barrier_opts_t *opts,
+XTC_API int  xtc_barrier_create(unsigned parties,
+                                const xtc_barrier_opts_t *opts,
                                 xtc_barrier_t **out);
 XTC_API void xtc_barrier_destroy(xtc_barrier_t *b);
 XTC_API int  xtc_barrier_wait(xtc_barrier_t *b);

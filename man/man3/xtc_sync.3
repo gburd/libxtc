@@ -114,7 +114,7 @@
 .Ft int
 .Fn xtc_sem_count "const xtc_sem_t *s"
 .Ft int
-.Fn xtc_barrier_create "const xtc_barrier_opts_t *opts" "xtc_barrier_t **out"
+.Fn xtc_barrier_create "unsigned parties" "const xtc_barrier_opts_t *opts" "xtc_barrier_t **out"
 .Ft void
 .Fn xtc_barrier_destroy "xtc_barrier_t *b"
 .Ft int
@@ -295,7 +295,7 @@ never parks; and
 reports the current permit count.
 .It Vt xtc_barrier
 Synchronisation point:
-.Va parties
+.Fa parties
 participants of a barrier made by
 .Fn xtc_barrier_create
 call
@@ -304,25 +304,30 @@ until all have arrived; then all proceed.
 .Fn xtc_barrier_destroy
 frees it.
 .Fn xtc_barrier_create
-takes a size-first
+takes the number of parties, as
+.Xr pthread_barrier_init 3
+takes its count, and an optional size-first
 .Vt xtc_barrier_opts_t
-.Pq start from Dv XTC_BARRIER_OPTS_INIT
-with the required
-.Va parties
-and a
+.Po start from
+.Dv XTC_BARRIER_OPTS_INIT ,
+or pass
+.Dv NULL
+for the defaults
+.Pc
+with a
 .Va spin_ns
 budget: an OS-thread party polls for the release that long before it
 sleeps (0, the default, sleeps at once).
 A
+.Fa parties
+of 0, a
 .Dv NULL
-.Fa opts ,
-a
-.Va parties
-of 0, or a
+.Fa out ,
+or an
+.Fa opts
+whose
 .Va size
-that does not cover
-.Va parties
-is
+is 0 is
 .Dv XTC_E_INVAL .
 A party that never arrives holds every other one.
 .It Vt xtc_gate
@@ -522,3 +527,6 @@ in 3.0
 and
 .Fn xtc_barrier_create
 take the options, and those two names are gone.
+.Fn xtc_barrier_create
+keeps the count as its first argument, as in 2.x, and the options
+struct no longer holds it.
