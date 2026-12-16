@@ -64,7 +64,15 @@ or a designated initializer can: `{ .size = sizeof(xtc_proc_opts_t),
   library does not know -- is `XTC_E_VERSION`.  A `size` of 0, or one
   that does not cover the struct's required fields, is `XTC_E_INVAL`.
 - **Output structs.**  The library writes at most `size` bytes, and
-  zeroes any part of a newer caller's struct beyond what it knows.
+  zeroes any part of a newer caller's struct beyond what it knows.  A
+  `size` of 0 is `XTC_E_INVAL`, and nothing is written.  The `stat(2)`
+  idiom, `xtc_fs_stat_t st = { 0 }; xtc_fs_stat(path, &st);`, cannot be
+  made safe here: a program built against one minor runs against the
+  libxtc.so of a later one, whose struct may have grown, and a library
+  that took size 0 to mean "the whole struct" would write its larger
+  struct past the caller's object.  Start the struct from its
+  initializer instead, which is as short:
+  `xtc_fs_stat_t st = XTC_FS_STAT_INIT;`.
 - **Structs the library hands out** (an `xtc_proc_info_t` passed to an
   `xtc_inspect_proc_fn`) carry the library's size; check
   `XTC_FIELD_OK(p, field)` (`xtc.h`) before reading a field newer than

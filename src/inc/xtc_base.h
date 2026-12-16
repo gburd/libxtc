@@ -157,6 +157,12 @@ XTC_API int xtc_err_from_errno(int neg_or_pos_errno);
  * their defaults) and writes an output struct only up to `size`; size 0 is
  * XTC_E_INVAL.  Fields are only ever APPENDED in a minor release.
  *
+ * Note that an output struct zeroed by hand (`= { 0 }`, as for stat(2))
+ * is refused too, and nothing is written.  A binary built against one
+ * minor runs against the shared library of a later one, whose struct may
+ * be larger, so size 0 cannot mean "the whole struct": the library would
+ * write past the caller's object.  The struct's XTC_*_INIT is as short.
+ *
  * XTC_FIELD_OK(p, field) -- nonzero when `field` lies inside p's declared
  * size.  A consumer reading a struct the LIBRARY sized (one handed to a
  * callback) checks it before using a field newer than its oldest supported
