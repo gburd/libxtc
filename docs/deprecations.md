@@ -155,7 +155,7 @@ otherwise; code that tested its result drops the test when it moves.
 | `xtc_slab_pressure_stop()` | `xtc_slab_pressure_destroy()` | function | the new name returns void; the old one returns XTC_E_INVAL for NULL, XTC_E_NOSYS without PSI, else XTC_OK |
 | `xtc_sleep_ns()` | `xtc_thrd_sleep_ns()` | function | same arguments; blocks the OS thread (in a fiber use xtc_proc_sleep) |
 | `xtc_stack_reclaim_disable()` | `xtc_runtime_set_stack_reclaim()` | function | call it with 0 |
-| `xtc_stack_reclaim_enable()` | `xtc_runtime_set_stack_reclaim()` | function | keep_bytes 0 now means off; the old 0 (one page) is the page size |
+| `xtc_stack_reclaim_enable()` | `xtc_runtime_set_stack_reclaim()` | function | call it with the page size where the old call passed 0: the old 0 meant a one-page margin, and 0 turns reclaim off under the new name (as it has since 2.2); a nonzero keep_bytes means the same |
 | `xtc_stack_reclaim_enabled()` | `xtc_runtime_get_stack_reclaim()` | function | nonzero (the keep margin) when on |
 | `xtc_stack_size()` | `xtc_runtime_get_stack_size()` | function |  |
 | `xtc_stall_cb` | `xtc_stall_fn` | type |  |
