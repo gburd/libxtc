@@ -117,14 +117,14 @@ page_worker(void *arg)
 		size_t n = 0;
 		int w, r;
 		build_page(page, id, attempt);
-		w = xtc_aio_write(g_fd, page, PAGE, off, &n);
+		w = xtc_aio_pwrite(g_fd, page, PAGE, off, &n);
 		w = w == XTC_OK ? (int)n : w;
 		fold(w);
 		if (w < 0)
 			continue;             /* rare EIO-style: retry */
 		(void)xtc_aio_fsync(g_fd);
 		memset(rd, 0, sizeof rd);
-		r = xtc_aio_read(g_fd, rd, PAGE, off, &n);
+		r = xtc_aio_pread(g_fd, rd, PAGE, off, &n);
 		r = r == XTC_OK ? (int)n : r;
 		fold(r);
 		if (r < PAGE)

@@ -557,7 +557,7 @@ one_read(void *arg)
 {
 	int i = (int)(intptr_t)arg;
 	size_t n = 0;
-	int rc = xtc_aio_read(g_fd, g_fbuf + (size_t)i * BLK, BLK,
+	int rc = xtc_aio_pread(g_fd, g_fbuf + (size_t)i * BLK, BLK,
 	    (int64_t)((i * 37) % NBLK) * BLK, &n);
 
 	if (rc != XTC_OK || n != BLK ||

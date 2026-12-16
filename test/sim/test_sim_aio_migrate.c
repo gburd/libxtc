@@ -82,7 +82,7 @@ commit_worker(void *arg)
 
 	memset(buf, 'c', sizeof buf);
 	for (i = 0; i < N_COMMITS; i++) {
-		if (xtc_aio_write(g_fd, buf, sizeof buf,
+		if (xtc_aio_pwrite(g_fd, buf, sizeof buf,
 		    off_base + (int64_t)i * 512, &n) != XTC_OK)
 			return;
 		if (xtc_aio_fdatasync(g_fd) != XTC_OK)

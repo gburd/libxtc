@@ -85,7 +85,7 @@ slot_worker(void *arg)
 		int w, r;
 		memset(page, (int)(slot & 0xff), PAGE);
 		memcpy(page + VOFF, &ver, sizeof ver);
-		w = xtc_aio_write(g_fd, page, PAGE, off, &n);
+		w = xtc_aio_pwrite(g_fd, page, PAGE, off, &n);
 		w = w == XTC_OK ? (int)n : w;
 		fold(w);
 		if (w < 0)
@@ -95,7 +95,7 @@ slot_worker(void *arg)
 			highest = (uint64_t)v;   /* durably written now */
 
 		memset(page, 0, sizeof page);
-		r = xtc_aio_read(g_fd, page, PAGE, off, &n);
+		r = xtc_aio_pread(g_fd, page, PAGE, off, &n);
 		r = r == XTC_OK ? (int)n : r;
 		fold(r);
 		if (r < PAGE)

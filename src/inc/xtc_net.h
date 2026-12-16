@@ -503,7 +503,7 @@ XTC_API int xtc_net_send_zc(int fd, const void *buf, size_t len,
  * range that is not in the page cache stalls the loop for the disk read.
  * It suits files that are cached (a log segment just written, a hot
  * static file); ask for the read ahead first (xtc_fs_fadvise WILLNEED)
- * or read cold data with xtc_aio_read and send it.
+ * or read cold data with xtc_aio_pread and send it.
  *
  * @context FIBER
  */

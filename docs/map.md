@@ -160,7 +160,7 @@ A wait follows one of three rules, the `@context` tag of its declaration
 | `xtc_reg_whereis_wait`, `xtc_reg_send_wait`, `xtc_send_wait` | FIBER | [xtc_reg(3)]({{ '/reference/api/xtc_reg/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_svr_call` | FIBER | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}) |
 | `xtc_fsm_call` | PROC | [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |
-| `xtc_aio_read` and the other `xtc_aio_*` | FIBER | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |
+| `xtc_aio_pread` and the other `xtc_aio_*` | FIBER | [xtc_aio(3)]({{ '/reference/api/xtc_aio/' | relative_url }}) |
 | `xtc_net_recv_frame`, `xtc_net_dial_deadline`, `xtc_tls_handshake_deadline` | FIBER | [xtc_net(3)]({{ '/reference/api/xtc_net/' | relative_url }}), [xtc_tls(3)]({{ '/reference/api/xtc_tls/' | relative_url }}) |
 | `xtc_osproc_wait`, `xtc_fs_watch_wait`, `xtc_exit_pid_timeout` | FIBER | [xtc_osproc(3)]({{ '/reference/api/xtc_osproc/' | relative_url }}), [xtc_fs(3)]({{ '/reference/api/xtc_fs/' | relative_url }}), [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) |
 | `xtc_svr_join`, `xtc_sup_join`, `xtc_fsm_join` | FIBER | [xtc_svr(3)]({{ '/reference/api/xtc_svr/' | relative_url }}), [xtc_supervisor(3)]({{ '/reference/api/xtc_supervisor/' | relative_url }}), [xtc_fsm(3)]({{ '/reference/api/xtc_fsm/' | relative_url }}) |

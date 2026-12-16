@@ -6,6 +6,12 @@ Every row of that table has a use here.
 
 	/* keep: xtc_sim_buggify_active_count() is not a renamed name */
 
+xtc_aio.h (2.9):
+	rc = xtc_aio_read(fd, buf, len, off, &n);
+	rc = xtc_aio_write(fd, buf, len, off, &n);
+	rc = xtc_aio_readv(fd, iov, 2, off, &n); rc = xtc_aio_writev(fd, iov, 2, off, &n);
+	/* keep: xtc_aio_preadn xtc_aio_dir_read xtc_aio_pread(fd, b, l, o) */
+
 xtc_thread.h:
 	xtc_topo_cpu_t cpus[64];
 	struct xtc_topo_cpu *c = &cpus[0];

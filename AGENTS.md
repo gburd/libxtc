@@ -702,9 +702,10 @@ link and one atomics layer, are that gate's own numbering, not these.)
       written only on XTC_OK; a new name never returns a count, an fd or
       a bool in the int.  OS errors become XTC_E_SYS(errno).  The shipped
       names that broke this got an out-parameter twin in 2.9, and 3.0
-      removed the old ones (xtc_aio_read/_write/_readv/_writev for the
-      p-named data calls, xtc_aio_open_fd for xtc_aio_open,
-      xtc_runtime_tuning_visit);
+      removed the old ones (xtc_aio_open_fd for xtc_aio_open,
+      xtc_runtime_tuning_visit), except the p-named data calls, which
+      keep their names with the twin's out-parameter
+      (xtc_aio_pread/_pwrite/_preadv/_pwritev);
       xtc_net and xtc_tls already comply.  The diagnostics (xtc_pg_count,
       xtc_pg_wake, xtc_inspect_pars, xtc_tls_session_reused,
       xtc_tls_wants_read/_write) keep their form (3.0 decision 4).

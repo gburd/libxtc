@@ -6,6 +6,14 @@
 # for the renames this cannot do.  The word boundaries are spelled
 # out (BSD sed has no \b); the substitution runs twice so that two
 # adjacent uses (one character between them) are both rewritten.
+s/(^|[^A-Za-z0-9_])xtc_aio_read([^A-Za-z0-9_]|$)/\1xtc_aio_pread\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_read([^A-Za-z0-9_]|$)/\1xtc_aio_pread\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_readv([^A-Za-z0-9_]|$)/\1xtc_aio_preadv\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_readv([^A-Za-z0-9_]|$)/\1xtc_aio_preadv\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_write([^A-Za-z0-9_]|$)/\1xtc_aio_pwrite\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_write([^A-Za-z0-9_]|$)/\1xtc_aio_pwrite\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_writev([^A-Za-z0-9_]|$)/\1xtc_aio_pwritev\2/g
+s/(^|[^A-Za-z0-9_])xtc_aio_writev([^A-Za-z0-9_]|$)/\1xtc_aio_pwritev\2/g
 s/(^|[^A-Za-z0-9_])xtc_alloc_audit_enable([^A-Za-z0-9_]|$)/\1xtc_runtime_set_alloc_audit\2/g
 s/(^|[^A-Za-z0-9_])xtc_alloc_audit_enable([^A-Za-z0-9_]|$)/\1xtc_runtime_set_alloc_audit\2/g
 s/(^|[^A-Za-z0-9_])xtc_alrlock_create_ex([^A-Za-z0-9_]|$)/\1xtc_alrlock_create\2/g

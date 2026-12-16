@@ -3,7 +3,7 @@
  * Use of this source code is governed by the ISC License.
  *
  * src/ptc/aio.c
- *	Async file I/O for fibers (xtc_aio_read/write/fsync).  See
+ *	Async file I/O for fibers (xtc_aio_pread/pwrite/fsync).  See
  *	src/inc/xtc_aio.h.
  *
  *	On a loop with the io_uring backend, the op is submitted natively
@@ -526,7 +526,7 @@ aio_do(int op, int fd, void *buf, uint32_t len, int64_t off)
 }
 
 /*
- * The xtc_aio_read / _write result for an op's xtc_* result: XTC_OK with
+ * The xtc_aio_pread / _pwrite result for an op's xtc_* result: XTC_OK with
  * the byte count in *out_n, or the failure unchanged (*out_n untouched).
  */
 static int
@@ -548,9 +548,9 @@ aio_len(size_t len)
 	    : (uint32_t)len;
 }
 
-/* PUBLIC: int xtc_aio_read __P((int, void *, size_t, int64_t, size_t *)); */
+/* PUBLIC: int xtc_aio_pread __P((int, void *, size_t, int64_t, size_t *)); */
 int
-xtc_aio_read(int fd, void *buf, size_t len, int64_t off, size_t *out_n)
+xtc_aio_pread(int fd, void *buf, size_t len, int64_t off, size_t *out_n)
 {
 	if (out_n == NULL)
 		return XTC_E_INVAL;
@@ -558,9 +558,9 @@ xtc_aio_read(int fd, void *buf, size_t len, int64_t off, size_t *out_n)
 	    out_n);
 }
 
-/* PUBLIC: int xtc_aio_write __P((int, const void *, size_t, int64_t, size_t *)); */
+/* PUBLIC: int xtc_aio_pwrite __P((int, const void *, size_t, int64_t, size_t *)); */
 int
-xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
+xtc_aio_pwrite(int fd, const void *buf, size_t len, int64_t off,
     size_t *out_n)
 {
 	if (out_n == NULL)
@@ -772,9 +772,9 @@ aio_do_v(int op, int fd, const struct iovec *iov, int iovcnt, int64_t off)
 	return aio_result(a.res);
 }
 
-/* PUBLIC: int xtc_aio_readv __P((int, const struct iovec *, int, int64_t, size_t *)); */
+/* PUBLIC: int xtc_aio_preadv __P((int, const struct iovec *, int, int64_t, size_t *)); */
 int
-xtc_aio_readv(int fd, const struct iovec *iov, int iovcnt, int64_t off,
+xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt, int64_t off,
     size_t *out_n)
 {
 	if (out_n == NULL)
@@ -783,9 +783,9 @@ xtc_aio_readv(int fd, const struct iovec *iov, int iovcnt, int64_t off,
 	    out_n);
 }
 
-/* PUBLIC: int xtc_aio_writev __P((int, const struct iovec *, int, int64_t, size_t *)); */
+/* PUBLIC: int xtc_aio_pwritev __P((int, const struct iovec *, int, int64_t, size_t *)); */
 int
-xtc_aio_writev(int fd, const struct iovec *iov, int iovcnt, int64_t off,
+xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt, int64_t off,
     size_t *out_n)
 {
 	if (out_n == NULL)

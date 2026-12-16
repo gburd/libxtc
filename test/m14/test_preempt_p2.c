@@ -1415,7 +1415,7 @@ sw_peer(void *arg)
 		    !xtc_atomic_load_i32(&g_sw_peer_wrote, xtc_mo_seq_cst)) {
 			xtc_atomic_store_i32(&g_sw_peer_wrote, 1,
 			    xtc_mo_seq_cst);
-			g_sw_b_rc = xtc_aio_write(g_sw_fd, b, SW_LEN, SW_LEN,
+			g_sw_b_rc = xtc_aio_pwrite(g_sw_fd, b, SW_LEN, SW_LEN,
 			    &g_sw_b_n);
 		}
 		xtc_yield();
@@ -1438,9 +1438,9 @@ sw_writer(void *arg)
 	if (xtc_atomic_load_long(&g_sw_peer_runs, xtc_mo_seq_cst) != before)
 		xtc_atomic_store_i32(&g_sw_ctrl_preempted, 1, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_sw_arm, 1, xtc_mo_seq_cst);
-	if (xtc_aio_write(g_sw_fd, out, SW_LEN, 0, &n) == XTC_OK &&
+	if (xtc_aio_pwrite(g_sw_fd, out, SW_LEN, 0, &n) == XTC_OK &&
 	    n == SW_LEN &&
-	    xtc_aio_read(g_sw_fd, in, SW_LEN, 0, &n) == XTC_OK && n == SW_LEN)
+	    xtc_aio_pread(g_sw_fd, in, SW_LEN, 0, &n) == XTC_OK && n == SW_LEN)
 		g_sw_a_ok = memcmp(in, out, SW_LEN) == 0;
 	/* The fd-registration producer (POLL_ADD from xtc_io_reg_fd): a
 	 * readable pipe, so the wait returns at once. */

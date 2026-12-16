@@ -264,7 +264,7 @@ XTC_API int      xtc_sim_io_ns_crash(void);
  * of the sectors written since then, each 512-byte sector (aligned to the
  * file offset) whole or not at all; the rest hold what was there
  * before.  While armed, with the write-back model (xtc_sim_io_wb_enable) on
- * too, every xtc_aio_write / xtc_aio_writev and xtc_fs_pwrite records the
+ * too, every xtc_aio_pwrite / xtc_aio_pwritev and xtc_fs_pwrite records the
  * sectors it dirties and their pre-write bytes (a sector written twice keeps
  * the oldest), and an xtc_aio_fsync / xtc_aio_fdatasync, xtc_fs_fsync or
  * xtc_fs_fdatasync of the file makes them durable.  xtc_sim_io_ns_crash then,

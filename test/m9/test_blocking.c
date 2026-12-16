@@ -1247,7 +1247,7 @@ test_no_fd_per_call(const MunitParameter p[], void *d)
  * xtc_blocking_run took "no pid" for "no fiber" and ran fn inline on the
  * loop thread, so every offloaded xtc_aio_* from a coroutine stalled its
  * loop.  Here a proc and a coroutine each offload fn, which must run off
- * the loop thread, and the coroutine then does an xtc_aio_read on a loop
+ * the loop thread, and the coroutine then does an xtc_aio_pread on a loop
  * that offloads file I/O.  A ticker coroutine on the same loop counts
  * its turns during each call: it gets one only if the caller parked.
  * xtc_blocking_run_off_loop refuses a coroutine as it refuses a proc. */
@@ -1302,7 +1302,7 @@ co_caller(void *arg)
 	xtc_atomic_store_i32(&g_co_in_call, 2, xtc_mo_seq_cst);
 	(void)xtc_blocking_run(co_where_fn, &phase2, &out2);
 	xtc_atomic_store_i32(&g_co_aio_ok,
-	    xtc_aio_read(fd, buf, sizeof buf, 0, &n) == XTC_OK &&
+	    xtc_aio_pread(fd, buf, sizeof buf, 0, &n) == XTC_OK &&
 	    n == sizeof buf &&
 	    out2 == 7 &&
 	    buf[0] == 'Z' && out == 7 &&

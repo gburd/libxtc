@@ -35,9 +35,8 @@ changed has none.
 [Deprecations]({{ '/reference/deprecations/' | relative_url }}) table
 except its `changed` rows:
 the 2.2 renames, `xtc_exit_pid_deadline` (2.8), the 2.9 `_d`, `_mt`,
-and `_ex` renames, the five `xtc_aio` calls that returned a count or a
-descriptor in the int, the `xtc_rwlock_*` bridges, the lock layer's
-aliases, and the twins of the folded calls (below).  Their symbols
+and `_ex` renames, `xtc_aio_open`, the `xtc_rwlock_*` bridges, the
+lock layer's aliases, and the twins of the folded calls (below).  Their symbols
 are gone from libxtc.so.3 and their declarations from the headers, so a
 program that still uses one fails to compile.  Most of them are
 renames that keep their arguments and their result, and
@@ -68,10 +67,18 @@ it (test/dist/test_deprecated.sh).
   the typedef.
 - The `XTC_PARK_*` enumerators are gone; `XTC_PROC_PARK_*` have the
   same values.
+- `xtc_aio_pread`, `xtc_aio_pwrite`, `xtc_aio_preadv`, and
+  `xtc_aio_pwritev` keep their names and take the 2.9 out-parameter
+  form: a `size_t` length and the bytes moved in a fifth argument,
+  `xtc_aio_pread(fd, buf, len, off, &n)` returning `XTC_OK`, where the
+  2.x call returned the count.  The 2.9 names of that form,
+  `xtc_aio_read`, `_write`, `_readv`, and `_writev`, are gone, and
+  `scripts/migrate-3.0.sed` renames them; a 2.x call of a p-name is a
+  hand move (`scripts/migrate-3.0.txt`).
 - `xtc_aio_req_t.len` is a `size_t` (it was a `uint32_t`), as the
   scalar calls take it, and the struct's layout changed with it (56
   bytes, was 48): rebuild.  A request longer than `XTC_AIO_MAX_LEN` is
-  a short transfer, as with `xtc_aio_read`; `xtc_aio_submitn` refuses
+  a short transfer, as with `xtc_aio_pread`; `xtc_aio_submitn` refuses
   one with `XTC_AIO_LINK` (`XTC_E_INVAL`), since it could never move
   all its bytes.
 - `XTC_DEPRECATED` and `XTC_NO_DEPRECATION_WARNINGS` stay, for names a
@@ -432,3 +439,15 @@ call sites.  A default build compiles every report out.
 Tagged PROC, an int result, and no code named for a call off a proc: `xtc_bracket`, `xtc_cancel_poll`, `xtc_cancel_requested`, `xtc_pdict_count`, `xtc_scope_defer`, `xtc_uncancelable`, `xtc_xproc_link`, `xtc_xproc_monitor`.
 
 <!-- census:context:end -->
+
+## Changed since 2026.12.15
+
+The development release 2026.12.15 is the first of the 3 line.  These
+changes came after it, from a review of the 3.0 API against 2.9 and
+the C library's conventions; a program already built against
+2026.12.15 needs them.
+
+- `xtc_aio_read`, `_write`, `_readv`, and `_writev` are
+  `xtc_aio_pread`, `_pwrite`, `_preadv`, and `_pwritev`, with the same
+  arguments: the calls take an offset, as `pread(2)` and
+  `xtc_fs_pread` do.  `scripts/migrate-3.0.sed` renames them.

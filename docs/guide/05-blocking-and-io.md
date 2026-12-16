@@ -39,7 +39,7 @@ wake it. You do not manage readiness yourself:
 File reads and writes do not have a clean readiness model on every OS,
 so libxtc presents one portable async file API, `xtc_aio_*`
 ([`xtc_aio(3)`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_aio.3)):
-`xtc_aio_read`, `xtc_aio_write`, `xtc_aio_fsync`, `xtc_aio_fdatasync`.
+`xtc_aio_pread`, `xtc_aio_pwrite`, `xtc_aio_fsync`, `xtc_aio_fdatasync`.
 Where the platform has a native completion mechanism (io_uring on Linux,
 IOCP on Windows, kqueue AIO on FreeBSD and DragonFly, event-port AIO on illumos) the
 operation completes with **zero extra threads**. Everywhere else it

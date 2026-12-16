@@ -15,7 +15,7 @@
  *	  /blocking_run  a proc parked in xtc_blocking_run is masked by design
  *	                 (the pool worker writes into its frame): the DOWN
  *	                 arrives only once the offload returns.
- *	  /aio           a proc doing back-to-back xtc_aio_write + fsync is
+ *	  /aio           a proc doing back-to-back xtc_aio_pwrite + fsync is
  *	                 killed: the DOWN arrives once the operation in flight
  *	                 completes (the kernel owns the buffer and the request
  *	                 until then).  Before 2.0 it never arrived: the woken
@@ -116,7 +116,7 @@ aio_victim(void *arg)
 	xtc_atomic_store_i32(&g_victim_parked, 1, xtc_mo_seq_cst);
 	while (!xtc_atomic_load_i32(&g_stop, xtc_mo_seq_cst)) {
 		for (j = 0; j < g_aio_mib; j++)
-			(void)xtc_aio_write(g_aio_fd, buf, sizeof buf,
+			(void)xtc_aio_pwrite(g_aio_fd, buf, sizeof buf,
 			    (int64_t)j * (int64_t)sizeof buf, &n);
 		(void)xtc_aio_fsync(g_aio_fd);
 	}

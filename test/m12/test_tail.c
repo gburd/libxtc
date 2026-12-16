@@ -495,7 +495,7 @@ reap_worker(void *arg)
 	if (fd < 0) { c->rc = XTC_E_INTERNAL; return; }
 	(void)unlink(path);
 	for (i = 0; i < 3; i++) {
-		if (xtc_aio_write(fd, buf, sizeof buf,
+		if (xtc_aio_pwrite(fd, buf, sizeof buf,
 		    (int64_t)i * (int64_t)sizeof buf, &n) != XTC_OK) {
 			c->rc = XTC_E_INTERNAL; close(fd); return;
 		}

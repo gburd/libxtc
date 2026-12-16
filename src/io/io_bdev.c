@@ -382,7 +382,7 @@ xtc_bdev_pread(xtc_bdev_t *b, void *buf, size_t n, uint64_t off)
 	if (n > 0xffffffffu || off > (uint64_t)INT64_MAX)
 		return XTC_E_INVAL;
 
-	r = xtc_aio_read(b->fd, buf, n, (int64_t)off, &done);
+	r = xtc_aio_pread(b->fd, buf, n, (int64_t)off, &done);
 	if (r != XTC_OK)
 		return errno_to_xtc(xtc_err_errno(r));
 	return (ssize_t)done;
@@ -403,7 +403,7 @@ xtc_bdev_pwrite(xtc_bdev_t *b, const void *buf, size_t n, uint64_t off)
 	if (n > 0xffffffffu || off > (uint64_t)INT64_MAX)
 		return XTC_E_INVAL;
 
-	r = xtc_aio_write(b->fd, buf, n, (int64_t)off, &done);
+	r = xtc_aio_pwrite(b->fd, buf, n, (int64_t)off, &done);
 	if (r != XTC_OK)
 		return errno_to_xtc(xtc_err_errno(r));
 	return (ssize_t)done;

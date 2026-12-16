@@ -5,7 +5,7 @@
  * test/sim/test_sim_netbatch.c
  *	xtc_net_sendfile, xtc_net_send_zc and xtc_net_udp_sendn/_recvn
  *	under the simulator, which runs all of them as copies: sendfile
- *	reads the file through xtc_aio_read (so the sim's seeded short
+ *	reads the file through xtc_aio_pread (so the sim's seeded short
  *	reads and its completion latency reach it), send_zc is a copying
  *	send, and the UDP batches move one datagram per system call.
  *

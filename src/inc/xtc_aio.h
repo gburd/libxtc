@@ -45,39 +45,39 @@ extern "C" {
 #endif
 
 /*
- * PUBLIC: int xtc_aio_read __P((int, void *, size_t, int64_t, size_t *));
- * PUBLIC: int xtc_aio_write __P((int, const void *, size_t, int64_t, size_t *));
+ * PUBLIC: int xtc_aio_pread __P((int, void *, size_t, int64_t, size_t *));
+ * PUBLIC: int xtc_aio_pwrite __P((int, const void *, size_t, int64_t, size_t *));
  * PUBLIC: int xtc_aio_fsync __P((int));
  * PUBLIC: int xtc_aio_fdatasync __P((int));
  *
- * xtc_aio_read reads up to len bytes of fd at file offset off into buf;
- * xtc_aio_write writes up to len bytes of buf to fd at off.  XTC_OK
+ * xtc_aio_pread reads up to len bytes of fd at file offset off into buf;
+ * xtc_aio_pwrite writes up to len bytes of buf to fd at off.  XTC_OK
  * with the bytes moved in *out_n, which may be less than len, as with
  * pread(2) and pwrite(2): a read at end of file is short, and 0 is end
  * of file.  One call moves at most XTC_AIO_MAX_LEN bytes; a larger len
  * is a short transfer, never a truncated length.  XTC_E_INVAL for a
  * NULL out_n (rule E2) and XTC_E_SYS(EBADF) for a negative fd, before anything
  * runs; otherwise the operation's own XTC_E_SYS(errno).  *out_n is
- * written only on XTC_OK.  2.9: they replace xtc_aio_pread and
- * xtc_aio_pwrite, which returned the count in the int and took a
- * uint32_t len (removed in 3.0).
+ * written only on XTC_OK.  3.0: before it, these names returned the
+ * count in the int and took a uint32_t len; 2.9 added this form as
+ * xtc_aio_read and xtc_aio_write, which 3.0 renamed to the p-names.
  *
  * @context FIBER
  */
-XTC_API int xtc_aio_read(int fd, void *buf, size_t len, int64_t off,
+XTC_API int xtc_aio_pread(int fd, void *buf, size_t len, int64_t off,
     size_t *out_n);
-XTC_API int xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
+XTC_API int xtc_aio_pwrite(int fd, const void *buf, size_t len, int64_t off,
     size_t *out_n);
 
-/* The most bytes one xtc_aio_read or xtc_aio_write moves: Linux's own
+/* The most bytes one xtc_aio_pread or xtc_aio_pwrite moves: Linux's own
  * limit for one read(2), 2 GiB less a page, and a multiple of every
  * direct-I/O alignment. */
 #define XTC_AIO_MAX_LEN ((size_t)0x7ffff000)
 
 #if !defined(_WIN32)
 /*
- * PUBLIC: int xtc_aio_readv __P((int, const struct iovec *, int, int64_t, size_t *));
- * PUBLIC: int xtc_aio_writev __P((int, const struct iovec *, int, int64_t, size_t *));
+ * PUBLIC: int xtc_aio_preadv __P((int, const struct iovec *, int, int64_t, size_t *));
+ * PUBLIC: int xtc_aio_pwritev __P((int, const struct iovec *, int, int64_t, size_t *));
  *
  * Vectored (scatter/gather) variants: read into / write from the
  * iovcnt buffers described by iov, at file offset off, as one atomic
@@ -99,15 +99,16 @@ XTC_API int xtc_aio_write(int fd, const void *buf, size_t len, int64_t off,
  *
  * POSIX only: Windows lacks preadv/pwritev and struct iovec; a
  * WSABUF/OVERLAPPED-scatter port is future work, so these are not
- * declared there.  The scalar xtc_aio_read/write remain available on
- * every platform.  2.9: they replace xtc_aio_preadv and xtc_aio_pwritev,
- * which returned the count in the int (removed in 3.0).
+ * declared there.  The scalar xtc_aio_pread/pwrite remain available on
+ * every platform.  3.0: before it, these names returned the count in
+ * the int; 2.9 added this form as xtc_aio_readv and xtc_aio_writev,
+ * which 3.0 renamed to the p-names.
  *
  * @context FIBER
  */
-XTC_API int xtc_aio_readv(int fd, const struct iovec *iov, int iovcnt,
+XTC_API int xtc_aio_preadv(int fd, const struct iovec *iov, int iovcnt,
     int64_t off, size_t *out_n);
-XTC_API int xtc_aio_writev(int fd, const struct iovec *iov, int iovcnt,
+XTC_API int xtc_aio_pwritev(int fd, const struct iovec *iov, int iovcnt,
     int64_t off, size_t *out_n);
 #endif /* !_WIN32 */
 
@@ -183,7 +184,7 @@ XTC_API int xtc_aio_sync_range(int fd, int64_t off, int64_t len,
  *
  * len is a size_t, as the scalar calls take it.  One request moves at
  * most XTC_AIO_MAX_LEN bytes, and a larger len is a short transfer, as
- * with xtc_aio_read (xtc_aio_submitn refuses one that is linked).  A
+ * with xtc_aio_pread (xtc_aio_submitn refuses one that is linked).  A
  * field appended in a later minor goes past the struct's size, never
  * into its padding, where a caller built against the older layout
  * would never have set it.  The batch calls step through reqs by

@@ -2,7 +2,7 @@
  * Copyright (c) 2026, The XTC Project
  * Use of this source code is governed by the ISC License.
  *
- * test/m4/test_aio.c -- async file I/O (xtc_aio_read/write/fsync):
+ * test/m4/test_aio.c -- async file I/O (xtc_aio_pread/pwrite/fsync):
  * a fiber writes, fsyncs, and reads back a file without blocking its
  * loop, via the native io_uring completion path (or the blocking-pool
  * fallback on a readiness-only backend).
@@ -44,8 +44,8 @@
 
 struct aio_ctx {
 	int   fd;
-	int   wrote;     /* bytes xtc_aio_write moved, or its error */
-	int   read;      /* bytes xtc_aio_read moved, or its error */
+	int   wrote;     /* bytes xtc_aio_pwrite moved, or its error */
+	int   read;      /* bytes xtc_aio_pread moved, or its error */
 	int   fsynced;   /* xtc_aio_fsync return */
 	int   match;     /* read-back content matched */
 	int   loop_ran;  /* a peer fiber ran while the I/O was outstanding */
@@ -77,11 +77,11 @@ aio_proc(void *arg)
 	/* yield once so the peer proc is scheduled too. */
 	xtc_yield();
 
-	rc = xtc_aio_write(c->fd, out, AIO_LEN, 0, &n);
+	rc = xtc_aio_pwrite(c->fd, out, AIO_LEN, 0, &n);
 	c->wrote   = rc == XTC_OK ? (int)n : rc;
 	c->fsynced = xtc_aio_fsync(c->fd);
 	memset(in, 0, AIO_LEN);
-	rc = xtc_aio_read(c->fd, in, AIO_LEN, 0, &n);
+	rc = xtc_aio_pread(c->fd, in, AIO_LEN, 0, &n);
 	c->read    = rc == XTC_OK ? (int)n : rc;
 	c->match   = (c->read == AIO_LEN && memcmp(in, out, AIO_LEN) == 0);
 	c->loop_ran = xtc_atomic_load_i32(&g_peer_ran, xtc_mo_seq_cst);
@@ -190,7 +190,7 @@ vec_proc(void *arg)
 
 	xtc_yield();   /* let the peer run while the I/O is outstanding */
 
-	rc = xtc_aio_writev(c->fd, wv, 3, 0, &n);
+	rc = xtc_aio_pwritev(c->fd, wv, 3, 0, &n);
 	c->wrote = rc == XTC_OK ? (int)n : rc;
 	(void)xtc_aio_fdatasync(c->fd);
 
@@ -199,7 +199,7 @@ vec_proc(void *arg)
 	rv[0].iov_base = r0; rv[0].iov_len = sizeof r0;
 	rv[1].iov_base = r1; rv[1].iov_len = sizeof r1;
 	rv[2].iov_base = r2; rv[2].iov_len = sizeof r2;
-	rc = xtc_aio_readv(c->fd, rv, 3, 0, &n);
+	rc = xtc_aio_preadv(c->fd, rv, 3, 0, &n);
 	c->rd = rc == XTC_OK ? (int)n : rc;
 
 	/* Flatten both sides and compare the whole 4096-byte stream. */
@@ -270,9 +270,9 @@ badv_proc(void *arg)
 	struct vec_ctx *c = arg;
 	struct iovec v = { (void *)"x", 1 };
 	size_t n = 0;
-	c->wrote = xtc_aio_writev(c->fd, &v, 0, 0, &n);   /* iovcnt < 1 */
-	c->rd = xtc_aio_writev(c->fd, NULL, 1, 0, &n);    /* NULL iov */
-	c->match = xtc_aio_readv(c->fd, &v, 1, 0, NULL);  /* NULL out_n */
+	c->wrote = xtc_aio_pwritev(c->fd, &v, 0, 0, &n);   /* iovcnt < 1 */
+	c->rd = xtc_aio_pwritev(c->fd, NULL, 1, 0, &n);    /* NULL iov */
+	c->match = xtc_aio_preadv(c->fd, &v, 1, 0, NULL);  /* NULL out_n */
 }
 
 static MunitResult
@@ -321,7 +321,7 @@ eof_proc(void *arg)
 	void *m;
 #endif
 
-	g_eof_rc[0] = xtc_aio_read(c->fd, buf, sizeof buf, 0, &g_eof_n[0]);
+	g_eof_rc[0] = xtc_aio_pread(c->fd, buf, sizeof buf, 0, &g_eof_n[0]);
 #if SIZE_MAX > UINT32_MAX && !defined(_WIN32)
 	/* Reserved and never touched past the 10 bytes read: a 4 GiB len
 	 * must name memory the caller owns, or valgrind rightly objects. */
@@ -330,15 +330,15 @@ eof_proc(void *arg)
 	if (m == MAP_FAILED) {
 		g_eof_rc[1] = XTC_E_NOMEM;
 	} else {
-		g_eof_rc[1] = xtc_aio_read(c->fd, m, big, 0, &g_eof_n[1]);
+		g_eof_rc[1] = xtc_aio_pread(c->fd, m, big, 0, &g_eof_n[1]);
 		(void)munmap(m, big);
 	}
 #else
-	g_eof_rc[1] = xtc_aio_read(c->fd, buf, sizeof buf, 0, &g_eof_n[1]);
+	g_eof_rc[1] = xtc_aio_pread(c->fd, buf, sizeof buf, 0, &g_eof_n[1]);
 #endif
 	g_eof_n[2] = 99;
-	g_eof_rc[2] = xtc_aio_read(-1, buf, sizeof buf, 0, &g_eof_n[2]);
-	c->fsynced = xtc_aio_write(c->fd, buf, sizeof buf, 0, NULL);
+	g_eof_rc[2] = xtc_aio_pread(-1, buf, sizeof buf, 0, &g_eof_n[2]);
+	c->fsynced = xtc_aio_pwrite(c->fd, buf, sizeof buf, 0, NULL);
 }
 
 static MunitResult
@@ -415,7 +415,7 @@ churn_writer(void *arg)
 	memset(buf, 0x5a, sizeof buf);
 	for (i = 0; i < CHURN_WRITES &&
 	    xtc_clock_mono() - g_churn_start < CHURN_BOUND_NS; i++)
-		if (xtc_aio_write(fd, buf, sizeof buf,
+		if (xtc_aio_pwrite(fd, buf, sizeof buf,
 		    (int64_t)i * (int64_t)sizeof buf, &n) == XTC_OK &&
 		    n == sizeof buf)
 			xtc_atomic_fetch_add_i32(&g_churn_wrote, 1,
@@ -474,8 +474,8 @@ badfd_proc(void *arg)
 	int fd = (int)(intptr_t)arg;
 	char b[16];
 	size_t n = 0;
-	g_badfd_rc[0] = xtc_aio_read(fd, b, sizeof b, 0, &n);
-	g_badfd_rc[1] = xtc_aio_write(fd, b, sizeof b, 0, &n);
+	g_badfd_rc[0] = xtc_aio_pread(fd, b, sizeof b, 0, &n);
+	g_badfd_rc[1] = xtc_aio_pwrite(fd, b, sizeof b, 0, &n);
 	g_badfd_rc[2] = xtc_aio_fdatasync(fd);
 }
 
@@ -555,16 +555,16 @@ space_proc(void *arg)
 	c->size_keep = fstat(c->fd, &st) == 0 ? (int64_t)st.st_size : -1;
 	c->blocks_keep = (int64_t)st.st_blocks * 512;
 	memset(buf, 0xAB, sizeof buf);
-	(void)xtc_aio_write(c->fd, buf, sizeof buf, 8192, &n);
+	(void)xtc_aio_pwrite(c->fd, buf, sizeof buf, 8192, &n);
 	c->punch = xtc_aio_fallocate(c->fd, 8192, 4096,
 	    XTC_AIO_FALLOC_PUNCH_HOLE);
 	memset(buf, 0x11, sizeof buf);
-	c->zeros = xtc_aio_read(c->fd, buf, sizeof buf, 8192, &n) == XTC_OK &&
+	c->zeros = xtc_aio_pread(c->fd, buf, sizeof buf, 8192, &n) == XTC_OK &&
 	    n == sizeof buf;
 	for (i = 0; i < (int)sizeof buf; i++)
 		if (buf[i] != 0)
 			c->zeros = 0;
-	(void)xtc_aio_write(c->fd, buf, sizeof buf, 0, &n);
+	(void)xtc_aio_pwrite(c->fd, buf, sizeof buf, 0, &n);
 	c->range = xtc_aio_sync_range(c->fd, 0, 4096, 0);
 	c->wait = xtc_aio_sync_range(c->fd, 0, 0, XTC_AIO_RANGE_WAIT);
 	c->bad[0] = xtc_aio_fallocate(-1, 0, 4096, 0);
@@ -675,7 +675,7 @@ submitn_proc(void *arg)
 
 	for (i = 0; i < (int)sizeof out; i++)
 		out[i] = (unsigned char)(i * 13 + 1);
-	(void)xtc_aio_write(c->fd, out, sizeof out, 8192, &n);
+	(void)xtc_aio_pwrite(c->fd, out, sizeof out, 8192, &n);
 	r[0].op = XTC_AIO_OP_WRITE;
 	r[0].fd = c->fd;
 	r[0].buf = out;
@@ -848,7 +848,7 @@ ns_proc(void *arg)
 	    XTC_FS_EXCL);
 	if (c->open_fd < 0)
 		return;
-	rc = xtc_aio_write(c->open_fd, "hdr!", 4, 0, &n);
+	rc = xtc_aio_pwrite(c->open_fd, "hdr!", 4, 0, &n);
 	c->wrote = rc == XTC_OK ? (int)n : rc;
 	(void)xtc_aio_fsync(c->open_fd);
 	(void)xtc_fs_close(c->open_fd);
@@ -1556,7 +1556,7 @@ lcr_reader(void *arg)
 	}
 	for (r = 0; r < LCR_ROUNDS; r++)
 		for (i = first; i < first + n; i++)
-			if (xtc_aio_read(g_lcr_fd, buf, LCR_LEN,
+			if (xtc_aio_pread(g_lcr_fd, buf, LCR_LEN,
 			    (int64_t)i * LCR_LEN, &got) != XTC_OK ||
 			    got != LCR_LEN ||
 			    buf[LCR_LEN - 1] != (char)('a' + i))

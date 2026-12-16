@@ -190,11 +190,11 @@ b_worker(void *arg)
 	long h;
 
 	memset(buf, (int)(id & 0xff), sizeof buf);
-	w = xtc_aio_write(g_b_fd, buf, B_REGION, off, &n);
+	w = xtc_aio_pwrite(g_b_fd, buf, B_REGION, off, &n);
 	w = w == XTC_OK ? (int)n : w;
 	(void)xtc_aio_fsync(g_b_fd);
 	memset(buf, 0, sizeof buf);
-	r = xtc_aio_read(g_b_fd, buf, B_REGION, off, &n);
+	r = xtc_aio_pread(g_b_fd, buf, B_REGION, off, &n);
 	r = r == XTC_OK ? (int)n : r;
 	h = xtc_atomic_load_long(&g_b_hash, xtc_mo_relaxed);
 	h = (long)((unsigned long)h * 1000003UL +

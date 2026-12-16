@@ -113,7 +113,7 @@ preadn_worker(void *arg)
 	/* Lay down the region, one block at a time, each naming itself. */
 	for (b = 0; b < NREQ; b++) {
 		memset(w + (size_t)b * BLK, blk_byte(id, b), BLK);
-		(void)xtc_aio_write(g_fd, w + (size_t)b * BLK, BLK,
+		(void)xtc_aio_pwrite(g_fd, w + (size_t)b * BLK, BLK,
 		    base + (int64_t)b * BLK, &n);
 	}
 	(void)xtc_aio_fdatasync(g_fd);

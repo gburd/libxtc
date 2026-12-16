@@ -102,12 +102,12 @@ pol_proc(void *arg)
 	}
 	for (i = 0; i < POL_LEN; i++)
 		out[i] = (unsigned char)(i * 11 + 5);
-	rc = xtc_aio_write(c->fd, out, POL_LEN, 0, &n);
+	rc = xtc_aio_pwrite(c->fd, out, POL_LEN, 0, &n);
 	c->wrote = rc == XTC_OK ? (int)n : rc;
 	(void)xtc_aio_fsync(c->fd);
 	memset(in, 0, POL_LEN);
 	c->sub_before = aio_submits(__xtc_current_loop->io);
-	rc = xtc_aio_read(c->fd, in, POL_LEN, 0, &n);
+	rc = xtc_aio_pread(c->fd, in, POL_LEN, 0, &n);
 	c->read = rc == XTC_OK ? (int)n : rc;
 	c->sub_after = aio_submits(__xtc_current_loop->io);
 	c->match = c->read == POL_LEN && memcmp(in, out, POL_LEN) == 0;

@@ -54,7 +54,7 @@ struct ctx {
 	int      misaligned_len;   /* XTC_E_INVAL expected */
 	size_t   mem_align;        /* xtc_bdev_mem_align */
 	int      fd_rc, fd;        /* xtc_bdev_get_fd */
-	int      fd_rd, fd_match;  /* an xtc_aio_read on that fd */
+	int      fd_rd, fd_match;  /* an xtc_aio_pread on that fd */
 };
 
 static void
@@ -89,7 +89,7 @@ bdev_proc(void *arg)
 	c->mem_align = xtc_bdev_mem_align(b);
 	c->fd_rc = xtc_bdev_get_fd(b, &c->fd);
 	c->fd_rd = c->fd_rc == XTC_OK ?
-	    xtc_aio_read(c->fd, in, SECT, 0, &n) : -1;   /* borrowed: same file */
+	    xtc_aio_pread(c->fd, in, SECT, 0, &n) : -1; /* borrowed: same file */
 	c->fd_match = c->fd_rd == XTC_OK && n == SECT &&
 	    memcmp(in, out, SECT) == 0;
 

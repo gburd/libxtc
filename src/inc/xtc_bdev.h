@@ -22,7 +22,7 @@
  *	is close-on-exec, as xtc_fs_open's is (2.6).
  *
  *	xtc_bdev_pread / xtc_bdev_pwrite route through
- *	xtc_aio_read / xtc_aio_write: on a fiber loop the call parks the
+ *	xtc_aio_pread / xtc_aio_pwrite: on a fiber loop the call parks the
  *	fiber and the loop keeps running other work.  The offset and the
  *	length must both be multiples of the logical sector size, else the
  *	call returns XTC_E_INVAL.  On a real device, where the open took

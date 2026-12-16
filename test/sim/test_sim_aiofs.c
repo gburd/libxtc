@@ -161,7 +161,7 @@ store_one(struct writer *w, int id, uint32_t seq)
 	/* A kill between here and the close must not leak the fd: the
 	 * proc's recovery registry closes it on that unwind. */
 	(void)xtc_proc_recovery_track_fd(fd);
-	rc = xtc_aio_write(fd, &seq, sizeof seq, 0, &n) == XTC_OK &&
+	rc = xtc_aio_pwrite(fd, &seq, sizeof seq, 0, &n) == XTC_OK &&
 	    n == sizeof seq && xtc_aio_fsync(fd) == 0 ? 0 : -1;
 	(void)xtc_proc_recovery_untrack_fd(fd);
 	(void)xtc_fs_close(fd);
@@ -367,7 +367,7 @@ gen_writer(void *arg)
 	for (i = 0; i < GEN_WRITES; i++) {
 		(void)xtc_proc_sleep(GEN_STEP);
 		v = (uint32_t)i;
-		(void)xtc_aio_write(g_gen_fd, &v, sizeof v, 0, &n);
+		(void)xtc_aio_pwrite(g_gen_fd, &v, sizeof v, 0, &n);
 		(void)futimens(g_gen_fd, pin);
 	}
 	g_gen_done = 1;

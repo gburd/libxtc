@@ -2234,7 +2234,7 @@ __net_send_all(int fd, const void *buf, size_t len, size_t *out_sent)
 }
 
 /*
- * The copy: read a buffer of the file with xtc_aio_read (the fiber parks
+ * The copy: read a buffer of the file with xtc_aio_pread (the fiber parks
  * for it on a loop) and send it, parking on a full socket.  The platforms
  * without sendfile(2), and the simulator, whose file reads must go
  * through its own crash and fault models.
@@ -2254,7 +2254,8 @@ __net_sendfile_copy(int sock, int file_fd, int64_t off, size_t len,
 
 		if (want > __NET_SENDFILE_BUF)
 			want = __NET_SENDFILE_BUF;
-		rc = xtc_aio_read(file_fd, buf, want, off + (int64_t)done, &got);
+		rc = xtc_aio_pread(file_fd, buf, want, off + (int64_t)done,
+		    &got);
 		if (rc != XTC_OK || got == 0)
 			break;
 		rc = __net_send_all(sock, buf, got, &sent);

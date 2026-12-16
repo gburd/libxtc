@@ -178,14 +178,15 @@ argument order, an exception to rule N3 the same page explains.
 ## CHANGED (3.0): the deprecated 2.x names are removed
 
 Every name 2.x deprecated is gone from the 3.0 headers and from
-libxtc.so.3: the 98 rows of docs/deprecations.md's table other than the
-lock layer's four frozen aliases (84 functions, 4 type names, 6
+libxtc.so.3: the 94 rows of docs/deprecations.md's table other than the
+lock layer's four frozen aliases (80 functions, 4 type names, 6
 initializer macros, and the 4 `XTC_PARK_*` enumerators).  That covers
 the 2.2 renames, `xtc_exit_pid_deadline`, the 2.9 `_d`, `_mt`, and `_ex`
-renames, the five `xtc_aio` calls that returned a count or a descriptor
-in the int (`xtc_aio_pread`, `_pwrite`, `_preadv`, `_pwritev`, and
-`xtc_aio_open`), and the `xtc_rwlock_*` bridges with the
-`xtc_rwlock_t` typedef.  The lock layer's four aliases went with its
+renames, `xtc_aio_open`, which returned a descriptor in the int, and
+the `xtc_rwlock_*` bridges with the `xtc_rwlock_t` typedef.  The four
+`xtc_aio` data calls that returned a count in the int,
+`xtc_aio_pread`, `_pwrite`, `_preadv`, and `_pwritev`, keep their
+names with the 2.9 out-parameter form (below).  The lock layer's four aliases went with its
 own 3.0 change (below), and `src/xtc_deprecated.c` with them.
 
 A program that still uses an old name fails to build against 3.0.
@@ -201,12 +202,19 @@ rather than a fiber lock; the thread lock's struct tag is now
 migrate-3.0.txt lists, and that no installed header declares an old
 name.
 
-With the five `xtc_aio` forms gone, `xtc_aio_req_t.len` is a `size_t`,
+The p-names take the 2.9 out-parameter form, so
+`xtc_aio_pread(fd, buf, len, off, &n)` returns `XTC_OK` with the count
+in `n`, and the 2.9 names of that form (`xtc_aio_read`, `_write`,
+`_readv`, and `_writev`) are gone: a call that takes an offset keeps
+the `p`, as `pread(2)` and `xtc_fs_pread` do.  `scripts/migrate-3.0.sed`
+renames a 2.9 caller; a 2.x caller of a p-name is a hand move.
+
+With the count-returning forms gone, `xtc_aio_req_t.len` is a `size_t`,
 the type the scalar calls take, so a batched request takes the length a
 scalar call does.  The struct is 56 bytes (it was 48): `len` moved to
 offset 16 and every later field by 8, so a 2.x binary must be rebuilt.
 A request longer than `XTC_AIO_MAX_LEN` is a short transfer, as with
-`xtc_aio_read`, not a length truncated to 32 bits, and `xtc_aio_submitn`
+`xtc_aio_pread`, not a length truncated to 32 bits, and `xtc_aio_submitn`
 refuses one that is linked (`XTC_E_INVAL`: it could never move all its
 bytes, so its link would never be followed).  `test_aio_preadn`
 (`/short_at_eof`) and `test_aio` (`/submitn`) cover them.

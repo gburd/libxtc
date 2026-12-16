@@ -53,10 +53,10 @@ otherwise; code that tested its result drops the test when it moves.
 | Old (deprecated in 2.2 unless noted, removed in 3.0) | New (2.2 unless noted) | Kind | Notes |
 |---|---|---|---|
 | `xtc_aio_open()` | `xtc_aio_open_fd()` | function | 2.9: the fd in a third argument: xtc_aio_open_fd(path, flags, &fd) returns XTC_OK (rule E1; the old name returned the fd) |
-| `xtc_aio_pread()` | `xtc_aio_read()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_read(fd, buf, len, off, &n) returns XTC_OK (rule E1; the old name returned the count) |
-| `xtc_aio_preadv()` | `xtc_aio_readv()` | function | 2.9: the count in a fifth argument: xtc_aio_readv(fd, iov, iovcnt, off, &n) returns XTC_OK |
-| `xtc_aio_pwrite()` | `xtc_aio_write()` | function | 2.9: a size_t len, and the count in a fifth argument: xtc_aio_write(fd, buf, len, off, &n) returns XTC_OK |
-| `xtc_aio_pwritev()` | `xtc_aio_writev()` | function | 2.9: the count in a fifth argument: xtc_aio_writev(fd, iov, iovcnt, off, &n) returns XTC_OK |
+| `xtc_aio_pread()` | `xtc_aio_pread()` | changed | 3.0: a size_t len, and the count in a fifth argument: xtc_aio_pread(fd, buf, len, off, &n) returns XTC_OK (rule E1; the 2.x call returned the count) |
+| `xtc_aio_preadv()` | `xtc_aio_preadv()` | changed | 3.0: the count in a fifth argument: xtc_aio_preadv(fd, iov, iovcnt, off, &n) returns XTC_OK (the 2.x call returned the count) |
+| `xtc_aio_pwrite()` | `xtc_aio_pwrite()` | changed | 3.0: a size_t len, and the count in a fifth argument: xtc_aio_pwrite(fd, buf, len, off, &n) returns XTC_OK (the 2.x call returned the count) |
+| `xtc_aio_pwritev()` | `xtc_aio_pwritev()` | changed | 3.0: the count in a fifth argument: xtc_aio_pwritev(fd, iov, iovcnt, off, &n) returns XTC_OK (the 2.x call returned the count) |
 | `xtc_alloc_audit_enable()` | `xtc_runtime_set_alloc_audit()` | function |  |
 | `xtc_alrlock_create()` | `xtc_alrlock_create()` | changed | 3.0: arguments changed, as xtc_lrlock_create |
 | `xtc_alrlock_create_ex()` | `xtc_alrlock_create()` | function | 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT |
@@ -211,6 +211,10 @@ code.
 <!-- renames3:begin -->
 | 2.x name | 3.0 name | Kind | Notes |
 |---|---|---|---|
+| `xtc_aio_read()` | `xtc_aio_pread()` | function | xtc_aio.h: 2.9's out-parameter form takes the p-name, as pread(2) and xtc_fs_pread, since it takes an offset; same arguments |
+| `xtc_aio_readv()` | `xtc_aio_preadv()` | function | as xtc_aio_read |
+| `xtc_aio_write()` | `xtc_aio_pwrite()` | function | as xtc_aio_read |
+| `xtc_aio_writev()` | `xtc_aio_pwritev()` | function | as xtc_aio_read |
 | `xtc_inject_check()` | `xtc_inject_has_attachment()` | function | xtc_inject.h: has_ is the prefix of a boolean about what an object holds (rule N5); same arguments, 1 or 0 |
 | `xtc_inject_detach()` | `xtc_inject_detach()` | function | a name no attach has named is XTC_E_NOTFOUND (rule E2), XTC_E_INVAL in 2.x; XTC_OK is unchanged |
 | `xtc_inject_n_attached()` | `xtc_inject_attached_count()` | function | xtc_inject.h: count is the verb for a number of elements (rule N5); it counts attachments, not names, as its 2.x comment said; same arguments |

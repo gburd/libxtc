@@ -545,7 +545,7 @@ without copying them through user space:
 on Linux and FreeBSD.
 Elsewhere, and under the simulator, it reads the file into a buffer of
 its own
-.Pq Xr xtc_aio_read 3
+.Pq Xr xtc_aio_pread 3
 and sends that: the same bytes and outcome, at the cost of the copy.
 It returns when all
 .Fa len
@@ -578,7 +578,7 @@ unwritten.
 The kernel reads a page that is not cached on the calling thread, so a
 cold range stalls the loop for the disk: use it for cached data (a log
 segment just written, a hot static file), or read cold data with
-.Xr xtc_aio_read 3
+.Xr xtc_aio_pread 3
 and send it.
 For a kernel-TLS connection use
 .Xr xtc_tls_sendfile 3 .
