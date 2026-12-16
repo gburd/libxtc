@@ -19,7 +19,7 @@
 .Ft void
 .Fn xtc_par_destroy "xtc_par_t *p"
 .Ft int
-.Fn xtc_par_stat "xtc_par_t *p" "xtc_par_stats_t *out"
+.Fn xtc_par_stat "xtc_par_t *p" "xtc_par_stat_t *out"
 .Ft int
 .Fn xtc_inspect_pars "xtc_inspect_par_fn cb" "void *user"
 .Sh DESCRIPTION
@@ -247,7 +247,7 @@ parent as it is, without waiting for threads the child does not have.
 .Pp
 .Fn xtc_par_stat
 fills a size-first
-.Vt xtc_par_stats_t :
+.Vt xtc_par_stat_t :
 dispatches, those run on the caller alone (one chunk or one worker),
 chunks, steals, pool-thread joins, late wakes (a thread that woke after
 the work ran out), spin hits, sleeps, the caller's sleeps, and the time

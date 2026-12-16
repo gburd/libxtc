@@ -196,7 +196,7 @@ main(int argc, char **argv)
 	void *gate = NULL;
 	int64_t *wake, *allup, *tail, *wall, t_begin, t_end, t1;
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	xtc_par_t *p = NULL;
 	pthread_t th[MAXW], hogt;
 	double ideal_ns, secs;

@@ -206,7 +206,9 @@ changed.  They had no 2.x deprecation (the four headers were
 experimental, so any minor could change them): a 2.x program that uses
 one fails to build against 3.0, and `scripts/migrate-3.0.sed` moves it.
 A row whose two names match keeps its name and changes a type or a
-code.
+code.  The table also holds the four 2.9 names of the `xtc_aio` offset
+calls (`xtc_aio_read` and the rest), which 3.0 renamed to the p-names
+with the same arguments.
 
 <!-- renames3:begin -->
 | 2.x name | 3.0 name | Kind | Notes |
@@ -222,7 +224,9 @@ code.
 | `XTC_PAR_IDLE` | `XTC_PAR_STATE_IDLE` | enum | xtc_par.h: the constants of xtc_par_state_t take its prefix (rule N4) |
 | `XTC_PAR_PARKED` | `XTC_PAR_STATE_PARKED` | enum | as XTC_PAR_IDLE |
 | `XTC_PAR_RUNNING` | `XTC_PAR_STATE_RUNNING` | enum | as XTC_PAR_IDLE |
-| `xtc_par_stats()` | `xtc_par_stat()` | function | xtc_par.h: stat is the verb that fills a size-first struct (rule N5), as xtc_slab_stat and xtc_blocking_stat; the struct keeps its name, xtc_par_stats_t; same arguments |
+| `xtc_par_stats()` | `xtc_par_stat()` | function | xtc_par.h: stat is the verb that fills a size-first struct (rule N5), as xtc_slab_stat and xtc_blocking_stat; same arguments |
+| `xtc_par_stats_t` | `xtc_par_stat_t` | type | xtc_par.h: the struct takes its function's name, as xtc_blocking_stat_t and xtc_lockmgr_stat_t (its tag, struct xtc_par_stats, moves with the function's rename) |
+| `XTC_PAR_STATS_INIT` | `XTC_PAR_STAT_INIT` | macro | as xtc_par_stats_t |
 | `xtc_qos_class` | `xtc_qos` | tag | the tag of xtc_qos_class_t (enum xtc_qos_class) |
 | `xtc_qos_class_t` | `xtc_qos_t` | type | xtc_thread.h: the type takes its constants' prefix, XTC_QOS_* (rule N4) |
 | `XTC_SCHED_BATCH` | `XTC_THREAD_SCHED_BATCH` | enum | xtc_thread.h: the policy's constants take its type's prefix (rule N4); XTC_SCHED_* is xtc_sched.h's family |

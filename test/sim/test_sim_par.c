@@ -158,7 +158,7 @@ static void
 driver(void *arg)
 {
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	xtc_par_t *p;
 	int round, i, n, chunk;
 
@@ -415,7 +415,7 @@ window_seed(uint64_t seed)
 {
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
 	xtc_par_t *p = NULL;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	int64_t spin = 300 * 1000, lease = 50 * 1000 * 1000;
 	int64_t arm = 50 * 1000 * 1000;      /* PAR_CONTENDED_ARM_NS */
 	int64_t armin = 5 * 1000 * 1000;     /* PAR_CONTENDED_ARM_MIN_NS */

@@ -1716,9 +1716,9 @@ xtc_par_run(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 /* ---- stats and inspection ---- */
 
 int
-xtc_par_stat(xtc_par_t *p, xtc_par_stats_t *out)
+xtc_par_stat(xtc_par_t *p, xtc_par_stat_t *out)
 {
-	xtc_par_stats_t s;
+	xtc_par_stat_t s;
 	struct par_worker *w;
 	int i;
 

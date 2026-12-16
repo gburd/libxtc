@@ -103,9 +103,10 @@ lists them under "Renamed in 3.0":
   family), `xtc_qos_class_t` is `xtc_qos_t`, and `xtc_topo_cpu_t` with
   `XTC_TOPO_CPU_INIT` is `xtc_topology_cpu_t` with
   `XTC_TOPOLOGY_CPU_INIT`.
-- `xtc_par.h`: `xtc_par_stats` is `xtc_par_stat` (the struct keeps its
-  name, `xtc_par_stats_t`), and `XTC_PAR_IDLE`, `_PARKED` and
-  `_RUNNING` are `XTC_PAR_STATE_*`.
+- `xtc_par.h`: `xtc_par_stats` is `xtc_par_stat`, and it fills an
+  `xtc_par_stat_t` from `XTC_PAR_STAT_INIT` (2.x: `xtc_par_stats_t`
+  and `XTC_PAR_STATS_INIT`); `XTC_PAR_IDLE`, `_PARKED` and `_RUNNING`
+  are `XTC_PAR_STATE_*`.
 - `xtc_inject.h`: `xtc_inject_check` is `xtc_inject_has_attachment`,
   and `xtc_inject_n_attached` is `xtc_inject_attached_count`.
 - `xtc_sim.h`: `xtc_sim_active` and `xtc_sim_clock_active` are
@@ -451,3 +452,6 @@ the C library's conventions; a program already built against
   `xtc_aio_pread`, `_pwrite`, `_preadv`, and `_pwritev`, with the same
   arguments: the calls take an offset, as `pread(2)` and
   `xtc_fs_pread` do.  `scripts/migrate-3.0.sed` renames them.
+- `xtc_par_stat` fills an `xtc_par_stat_t` (it was `xtc_par_stats_t`),
+  started from `XTC_PAR_STAT_INIT` (it was `XTC_PAR_STATS_INIT`): the
+  struct takes its function's name.  Same layout.

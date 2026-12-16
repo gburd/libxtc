@@ -108,7 +108,7 @@ typedef struct xtc_par_opts {
 	 * spin_ns (100 us) the window almost never opens: a 100 us poll
 	 * rarely contains a 200 us gap.  Each pool thread holds one
 	 * descriptor for its run delay while the window is on.
-	 * xtc_par_stats_t.windows and .preempts report it, and both count
+	 * xtc_par_stat_t.windows and .preempts report it, and both count
 	 * with the window off too.
 	 */
 	int64_t     contended_ns;
@@ -198,7 +198,7 @@ XTC_API void xtc_par_destroy(xtc_par_t *p);
  * clock off the simulator only (they are 0 under it).
  */
 typedef struct xtc_par_stat {
-	size_t   size;          /* sizeof(xtc_par_stats_t): XTC_PAR_STATS_INIT */
+	size_t   size;          /* sizeof(xtc_par_stat_t): XTC_PAR_STAT_INIT */
 	uint64_t dispatches;    /* xtc_par_run calls that started work */
 	uint64_t inline_runs;   /* of those, run on the caller alone (one chunk) */
 	uint64_t chunks;        /* fn calls */
@@ -242,9 +242,9 @@ typedef struct xtc_par_stat {
 	 */
 	uint64_t preempts;
 	uint64_t windows;
-} xtc_par_stats_t;
+} xtc_par_stat_t;
 
-#define XTC_PAR_STATS_INIT { .size = sizeof(xtc_par_stats_t) }
+#define XTC_PAR_STAT_INIT { .size = sizeof(xtc_par_stat_t) }
 
 /*
  * One worker, as xtc_inspect_pars reports it.
@@ -275,7 +275,7 @@ typedef struct xtc_par_info {
 typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
 
 /*
- * PUBLIC: int  xtc_par_stat __P((xtc_par_t *, xtc_par_stats_t *));
+ * PUBLIC: int  xtc_par_stat __P((xtc_par_t *, xtc_par_stat_t *));
  * PUBLIC: int  xtc_inspect_pars __P((xtc_inspect_par_fn, void *));
  */
 
@@ -283,7 +283,7 @@ typedef int (*xtc_inspect_par_fn)(const xtc_par_info_t *info, void *user);
  *
  * @context ANY
  */
-XTC_API int  xtc_par_stat(xtc_par_t *p, xtc_par_stats_t *out);
+XTC_API int  xtc_par_stat(xtc_par_t *p, xtc_par_stat_t *out);
 
 /*
  * Call cb once per worker of every live pool, pool by pool in creation

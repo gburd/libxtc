@@ -25,7 +25,8 @@ xtc_par.h:
 	(void)xtc_par_stats(p, &st);
 	if (w->state == XTC_PAR_IDLE || w->state == XTC_PAR_PARKED ||
 	    w->state == XTC_PAR_RUNNING) {}
-	/* keep: xtc_par_stats_t st = XTC_PAR_STATS_INIT; xtc_inspect_pars */
+	xtc_par_stats_t st = XTC_PAR_STATS_INIT; struct xtc_par_stats *sp = &st;
+	/* keep: xtc_inspect_pars xtc_par_stat_t XTC_PAR_STAT_INIT */
 
 xtc_inject.h:
 	if (xtc_inject_check("io.init.calloc_fail")) return XTC_E_NOMEM;

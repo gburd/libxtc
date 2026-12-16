@@ -159,10 +159,11 @@ settled, so they now carry the promise the rest of the stable tier
 does: no incompatible change within the 3 line.
 
 Each declaration was checked against the naming and outcome rules
-first; 22 names and six calls' codes or types changed with it, with no
+first; 24 names and six calls' codes or types changed with it, with no
 2.x deprecation (the headers were experimental): the scheduling policies are
 `XTC_THREAD_SCHED_*`, `xtc_topo_cpu_t` is `xtc_topology_cpu_t`,
-`xtc_par_stats` is `xtc_par_stat`, `xtc_inject_check` is
+`xtc_par_stats` is `xtc_par_stat` (filling an `xtc_par_stat_t`),
+`xtc_inject_check` is
 `xtc_inject_has_attachment`, `xtc_sim_active` is `xtc_sim_is_active`,
 and the rest are in [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' |
 relative_url }}) under "Promoted headers".  `scripts/migrate-3.0.sed`

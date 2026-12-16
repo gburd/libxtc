@@ -108,6 +108,10 @@ s/(^|[^A-Za-z0-9_])XTC_PAR_RUNNING([^A-Za-z0-9_]|$)/\1XTC_PAR_STATE_RUNNING\2/g
 s/(^|[^A-Za-z0-9_])XTC_PAR_RUNNING([^A-Za-z0-9_]|$)/\1XTC_PAR_STATE_RUNNING\2/g
 s/(^|[^A-Za-z0-9_])xtc_par_stats([^A-Za-z0-9_]|$)/\1xtc_par_stat\2/g
 s/(^|[^A-Za-z0-9_])xtc_par_stats([^A-Za-z0-9_]|$)/\1xtc_par_stat\2/g
+s/(^|[^A-Za-z0-9_])XTC_PAR_STATS_INIT([^A-Za-z0-9_]|$)/\1XTC_PAR_STAT_INIT\2/g
+s/(^|[^A-Za-z0-9_])XTC_PAR_STATS_INIT([^A-Za-z0-9_]|$)/\1XTC_PAR_STAT_INIT\2/g
+s/(^|[^A-Za-z0-9_])xtc_par_stats_t([^A-Za-z0-9_]|$)/\1xtc_par_stat_t\2/g
+s/(^|[^A-Za-z0-9_])xtc_par_stats_t([^A-Za-z0-9_]|$)/\1xtc_par_stat_t\2/g
 s/(^|[^A-Za-z0-9_])XTC_PARK_FD([^A-Za-z0-9_]|$)/\1XTC_PROC_PARK_FD\2/g
 s/(^|[^A-Za-z0-9_])XTC_PARK_FD([^A-Za-z0-9_]|$)/\1XTC_PROC_PARK_FD\2/g
 s/(^|[^A-Za-z0-9_])XTC_PARK_MAILBOX([^A-Za-z0-9_]|$)/\1XTC_PROC_PARK_MAILBOX\2/g

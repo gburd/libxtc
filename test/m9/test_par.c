@@ -145,7 +145,7 @@ test_many(const MunitParameter p[], void *d)
 {
 	struct cover *c = calloc(1, sizeof *c);
 	xtc_par_t *pool = mkpool(4, -1);
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	int r, i;
 
 	(void)p;
@@ -185,7 +185,7 @@ test_steal_busy_core(const MunitParameter p[], void *d)
 {
 	xtc_topology_cpu_t t[64] = { XTC_TOPOLOGY_CPU_INIT };
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	struct cover *c = calloc(1, sizeof *c);
 	xtc_par_t *pool;
 	pthread_t th;
@@ -265,7 +265,7 @@ win_counts_of(const int *cpus, int hog_cpu, int64_t contended_ns,
     struct cover *c)
 {
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	struct win_counts out;
 	xtc_par_t *pool;
 	pthread_t th;
@@ -411,7 +411,7 @@ static MunitResult
 test_api(const MunitParameter p[], void *d)
 {
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	struct cover *c = calloc(1, sizeof *c);
 	xtc_par_t *pool;
 	int seen = 0;
@@ -475,7 +475,7 @@ exit_proc(void *arg)
 static MunitResult
 test_fiber_exit(const MunitParameter p[], void *d)
 {
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	struct cover *c = calloc(1, sizeof *c);
 	xtc_loop_t *loop;
 	int i;

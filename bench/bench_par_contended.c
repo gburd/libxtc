@@ -172,7 +172,7 @@ main(int argc, char **argv)
 	int cpus[MAXW], n_items, k;
 	int64_t *wall, t_begin, t_end, t0, t1, e;
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
-	xtc_par_stats_t st = XTC_PAR_STATS_INIT;
+	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
 	xtc_par_t *p = NULL;
 	pthread_t hogt;
 	double secs;
