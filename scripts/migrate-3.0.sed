@@ -16,8 +16,6 @@ s/(^|[^A-Za-z0-9_])xtc_aio_writev([^A-Za-z0-9_]|$)/\1xtc_aio_pwritev\2/g
 s/(^|[^A-Za-z0-9_])xtc_aio_writev([^A-Za-z0-9_]|$)/\1xtc_aio_pwritev\2/g
 s/(^|[^A-Za-z0-9_])xtc_alloc_audit_enable([^A-Za-z0-9_]|$)/\1xtc_runtime_set_alloc_audit\2/g
 s/(^|[^A-Za-z0-9_])xtc_alloc_audit_enable([^A-Za-z0-9_]|$)/\1xtc_runtime_set_alloc_audit\2/g
-s/(^|[^A-Za-z0-9_])xtc_alrlock_create_ex([^A-Za-z0-9_]|$)/\1xtc_alrlock_create\2/g
-s/(^|[^A-Za-z0-9_])xtc_alrlock_create_ex([^A-Za-z0-9_]|$)/\1xtc_alrlock_create\2/g
 s/(^|[^A-Za-z0-9_])XTC_APP_OPTS_DEFAULT([^A-Za-z0-9_]|$)/\1XTC_APP_OPTS_INIT\2/g
 s/(^|[^A-Za-z0-9_])XTC_APP_OPTS_DEFAULT([^A-Za-z0-9_]|$)/\1XTC_APP_OPTS_INIT\2/g
 s/(^|[^A-Za-z0-9_])xtc_async([^A-Za-z0-9_]|$)/\1xtc_coro_spawn\2/g
@@ -84,8 +82,6 @@ s/(^|[^A-Za-z0-9_])XTC_LOG_OPTS_DEFAULT([^A-Za-z0-9_]|$)/\1XTC_LOG_OPTS_INIT\2/g
 s/(^|[^A-Za-z0-9_])XTC_LOG_OPTS_DEFAULT([^A-Za-z0-9_]|$)/\1XTC_LOG_OPTS_INIT\2/g
 s/(^|[^A-Za-z0-9_])xtc_loop_init([^A-Za-z0-9_]|$)/\1xtc_loop_create\2/g
 s/(^|[^A-Za-z0-9_])xtc_loop_init([^A-Za-z0-9_]|$)/\1xtc_loop_create\2/g
-s/(^|[^A-Za-z0-9_])xtc_lrlock_create_ex([^A-Za-z0-9_]|$)/\1xtc_lrlock_create\2/g
-s/(^|[^A-Za-z0-9_])xtc_lrlock_create_ex([^A-Za-z0-9_]|$)/\1xtc_lrlock_create\2/g
 s/(^|[^A-Za-z0-9_])XTC_LW_EXCLUSIVE([^A-Za-z0-9_]|$)/\1XTC_LWLOCK_EXCLUSIVE\2/g
 s/(^|[^A-Za-z0-9_])XTC_LW_EXCLUSIVE([^A-Za-z0-9_]|$)/\1XTC_LWLOCK_EXCLUSIVE\2/g
 s/(^|[^A-Za-z0-9_])XTC_LW_SHARED([^A-Za-z0-9_]|$)/\1XTC_LWLOCK_SHARED\2/g

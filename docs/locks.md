@@ -322,7 +322,8 @@ cost of doubled storage.  Writers update the off-line buffer,
 then publish (atomic index swap) and wait for readers on the
 old buffer to finish; the reader-side cost is one atomic load.
 
-    int          xtc_lrlock_create        (const xtc_lrlock_opts_t *opts,
+    int          xtc_lrlock_create        (size_t data_size,
+                                           const xtc_lrlock_opts_t *opts,
                                            xtc_lrlock_t **out);
     void         xtc_lrlock_destroy       (xtc_lrlock_t *lr);
     const void  *xtc_lrlock_read_begin    (xtc_lrlock_t *lr);
@@ -346,9 +347,9 @@ its single writer mutex; it is not lock-free for writers.
 When the writer runs inside a fiber, its publish wait yields the
 *fiber* back to the loop rather than spinning the OS thread, so reader
 fibers advance and the loop keeps serving other work.  This is
-automatic; the `xtc_alrlock_create` / `xtc_alrlock_create_ex` aliases
-name that fiber-awareness explicitly at the call site (an object created
-with either family works with either family's calls).
+automatic; the `xtc_alrlock_create` alias names that fiber-awareness
+explicitly at the call site (an object created with either family
+works with either family's calls).
 
 ### `xtc_rcu`: read-copy-update with epoch reclamation
 

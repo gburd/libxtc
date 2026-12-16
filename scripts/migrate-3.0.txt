@@ -14,7 +14,7 @@ xtc_aio_open -> xtc_aio_open_fd (function): 2.9: the fd in a third argument: xtc
 [same name] xtc_aio_pwrite (changed): 3.0: a size_t len, and the count in a fifth argument: xtc_aio_pwrite(fd, buf, len, off, &n) returns XTC_OK (the 2.x call returned the count)
 [same name] xtc_aio_pwritev (changed): 3.0: the count in a fifth argument: xtc_aio_pwritev(fd, iov, iovcnt, off, &n) returns XTC_OK (the 2.x call returned the count)
 [same name] xtc_alrlock_create (changed): 3.0: arguments changed, as xtc_lrlock_create
-[also check] xtc_alrlock_create_ex -> xtc_alrlock_create: 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT
+xtc_alrlock_create_ex -> xtc_alrlock_create (function): 3.0: call it as xtc_alrlock_create(o.data_size, &o, &lr), as xtc_lrlock_create_ex
 xtc_amutex_create_ex -> xtc_amutex_create_flags (function): arguments reordered: (flags, out)
 [same name] xtc_barrier_create (changed): 3.0: arguments changed: a 2.x call xtc_barrier_create(n, &b) is xtc_barrier_create(n, NULL, &b), the options in the middle (NULL for the defaults)
 xtc_barrier_create_opts -> xtc_barrier_create (function): 3.0: call it as xtc_barrier_create(o.parties, &o, &b): the count is the first argument, and xtc_barrier_opts_t no longer holds it (drop the parties line)
@@ -30,9 +30,9 @@ xtc_io_fini -> xtc_io_destroy (function): the new name returns void; the old one
 [same name] xtc_lockmgr_opts_t (changed): 3.0: size-first: start it from XTC_LOCKMGR_OPTS_INIT (a zeroed one is XTC_E_INVAL)
 [same name] xtc_lockmgr_stat_t (changed): 3.0: size-first: start it from XTC_LOCKMGR_STAT_INIT before xtc_lockmgr_stat fills it
 xtc_loop_fini -> xtc_loop_destroy (function): the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK
-[same name] xtc_lrlock_create (changed): 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) takes an xtc_lrlock_opts_t from XTC_LRLOCK_OPTS_INIT with data_size, apply_fn, sync_fn and name set
-[also check] xtc_lrlock_create_ex -> xtc_lrlock_create: 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT
-[same name] xtc_lrlock_opts_t (changed): 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL)
+[same name] xtc_lrlock_create (changed): 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) is xtc_lrlock_create(size, &o, &lr), o from XTC_LRLOCK_OPTS_INIT with apply_fn, sync_fn and name set (or NULL when all three are NULL)
+xtc_lrlock_create_ex -> xtc_lrlock_create (function): 3.0: call it as xtc_lrlock_create(o.data_size, &o, &lr): data_size is the first argument, and xtc_lrlock_opts_t no longer holds it; the struct is size-first, so start it from XTC_LRLOCK_OPTS_INIT
+[same name] xtc_lrlock_opts_t (changed): 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL); data_size is xtc_lrlock_create's first argument, not a field
 [same name] xtc_match_fn (changed): 3.0: the predicate takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size
 [same name] xtc_net_apply_tcp_opts (changed): 3.0: arguments changed: a 2.x call xtc_net_apply_tcp_opts(fd, opts) is xtc_net_apply_tcp_opts(fd, opts, NULL)
 [also check] xtc_net_apply_tcp_opts_ex -> xtc_net_apply_tcp_opts: 3.0: the base name takes out_applied; same arguments, but a NULL out_applied succeeds (the old name: XTC_E_INVAL)

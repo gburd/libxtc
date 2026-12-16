@@ -59,7 +59,7 @@ otherwise; code that tested its result drops the test when it moves.
 | `xtc_aio_pwritev()` | `xtc_aio_pwritev()` | changed | 3.0: the count in a fifth argument: xtc_aio_pwritev(fd, iov, iovcnt, off, &n) returns XTC_OK (the 2.x call returned the count) |
 | `xtc_alloc_audit_enable()` | `xtc_runtime_set_alloc_audit()` | function |  |
 | `xtc_alrlock_create()` | `xtc_alrlock_create()` | changed | 3.0: arguments changed, as xtc_lrlock_create |
-| `xtc_alrlock_create_ex()` | `xtc_alrlock_create()` | function | 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT |
+| `xtc_alrlock_create_ex()` | `xtc_alrlock_create()` | function | 3.0: call it as xtc_alrlock_create(o.data_size, &o, &lr), as xtc_lrlock_create_ex |
 | `xtc_amutex_create_ex()` | `xtc_amutex_create_flags()` | function | arguments reordered: (flags, out) |
 | `XTC_APP_OPTS_DEFAULT` | `XTC_APP_OPTS_INIT` | macro |  |
 | `xtc_async()` | `xtc_coro_spawn()` | function |  |
@@ -103,9 +103,9 @@ otherwise; code that tested its result drops the test when it moves.
 | `XTC_LOG_OPTS_DEFAULT` | `XTC_LOG_OPTS_INIT` | macro |  |
 | `xtc_loop_fini()` | `xtc_loop_destroy()` | function | the new name returns void; the old one returns XTC_E_INVAL for NULL, else XTC_OK |
 | `xtc_loop_init()` | `xtc_loop_create()` | function |  |
-| `xtc_lrlock_create()` | `xtc_lrlock_create()` | changed | 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) takes an xtc_lrlock_opts_t from XTC_LRLOCK_OPTS_INIT with data_size, apply_fn, sync_fn and name set |
-| `xtc_lrlock_create_ex()` | `xtc_lrlock_create()` | function | 3.0: same arguments; xtc_lrlock_opts_t is size-first, so a zeroed one is XTC_E_INVAL under the new name: start it from XTC_LRLOCK_OPTS_INIT |
-| `xtc_lrlock_opts_t` | `xtc_lrlock_opts_t` | changed | 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL) |
+| `xtc_lrlock_create()` | `xtc_lrlock_create()` | changed | 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) is xtc_lrlock_create(size, &o, &lr), o from XTC_LRLOCK_OPTS_INIT with apply_fn, sync_fn and name set (or NULL when all three are NULL) |
+| `xtc_lrlock_create_ex()` | `xtc_lrlock_create()` | function | 3.0: call it as xtc_lrlock_create(o.data_size, &o, &lr): data_size is the first argument, and xtc_lrlock_opts_t no longer holds it; the struct is size-first, so start it from XTC_LRLOCK_OPTS_INIT |
+| `xtc_lrlock_opts_t` | `xtc_lrlock_opts_t` | changed | 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL); data_size is xtc_lrlock_create's first argument, not a field |
 | `XTC_LW_EXCLUSIVE` | `XTC_LWLOCK_EXCLUSIVE` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LWLOCK_EXCLUSIVE |
 | `XTC_LW_SHARED` | `XTC_LWLOCK_SHARED` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LWLOCK_SHARED |
 | `xtc_lwlock_acquire_cond` | `xtc_lwlock_try_acquire` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only xtc_lwlock_try_acquire |

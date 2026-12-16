@@ -118,9 +118,9 @@ test_lrlock_publish_drain_window(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&g_writer_released, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_reader_done, 0, xtc_mo_seq_cst);
 
-	munit_assert_int(xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict),
+	    &(xtc_lrlock_opts_t){
 	    .size = sizeof(xtc_lrlock_opts_t),
-	    .data_size = sizeof(struct dict),
 	    .apply_fn = apply_set,
 	    .sync_fn = sync_dict,
 	    .name = "inj" }, &g_lr), ==, XTC_OK);

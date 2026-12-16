@@ -50,10 +50,9 @@ dict_lock(const char *name, xtc_lrlock_t **out)
 	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 
 	o.name = name;
-	o.data_size = sizeof(struct dict);
 	o.apply_fn = apply_set;
 	o.sync_fn = sync_dict;
-	return xtc_lrlock_create(&o, out);
+	return xtc_lrlock_create(sizeof(struct dict), &o, out);
 }
 
 static MunitResult
@@ -258,10 +257,11 @@ test_lrlock_cow_basic(const MunitParameter p[], void *d)
 	struct dict *wr;
 	int i;
 	(void)p; (void)d;
-	o.name = "cow"; o.data_size = sizeof(struct dict);
+	o.name = "cow";
 	o.apply_fn = apply_set; o.sync_fn = sync_dict;
 	o.flags = XTC_LRLOCK_COW;
-	munit_assert_int(xtc_lrlock_create(&o, &lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), &o, &lr),
+	    ==, XTC_OK);
 
 	/* Reader path works on the (single) copy. */
 	rd = xtc_lrlock_read_begin(lr);
@@ -317,10 +317,11 @@ test_lrlock_cow_concurrent(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 	xtc_atomic_store_i32(&g_cow_stop, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_cow_inconsistent, 0, xtc_mo_seq_cst);
-	o.name = "cowc"; o.data_size = sizeof(struct dict);
+	o.name = "cowc";
 	o.apply_fn = apply_set; o.sync_fn = sync_dict;
 	o.flags = XTC_LRLOCK_COW;
-	munit_assert_int(xtc_lrlock_create(&o, &g_cow_lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), &o,
+	    &g_cow_lr), ==, XTC_OK);
 
 	/* Pre-populate. */
 	{ struct dict *wr = xtc_lrlock_write_begin(g_cow_lr); (void)wr;
@@ -360,10 +361,11 @@ test_lrlock_oplog_grow(const MunitParameter p[], void *d)
 	const struct dict *rd;
 	int i;
 	(void)p; (void)d;
-	o.name = "grow"; o.data_size = sizeof(struct dict);
+	o.name = "grow";
 	o.apply_fn = apply_set; o.sync_fn = sync_dict;
 	o.oplog_capacity = 64;   /* tiny; will grow */
-	munit_assert_int(xtc_lrlock_create(&o, &lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), &o, &lr),
+	    ==, XTC_OK);
 
 	{
 		struct dict *wr = xtc_lrlock_write_begin(lr);
@@ -449,11 +451,11 @@ test_lrlock_oplog_oom(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	o.name = "oom";
-	o.data_size = sizeof(struct dict);
 	o.apply_fn = apply_set;
 	o.sync_fn = sync_dict;
 	o.oplog_capacity = 32; /* two ops; the third needs a grow */
-	munit_assert_int(xtc_lrlock_create(&o, &lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), &o, &lr),
+	    ==, XTC_OK);
 	lost_write(lr, 100); /* before the first publish */
 	lost_check(lr, 100);
 	lost_write(lr, 200); /* after it */
@@ -555,10 +557,11 @@ test_lrlock_max_readers(const MunitParameter p[], void *d)
 	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	const struct dict *rd;
 	(void)p; (void)d;
-	o.name = "mr"; o.data_size = sizeof(struct dict);
+	o.name = "mr";
 	o.apply_fn = apply_set; o.sync_fn = sync_dict;
 	o.max_readers = 16;
-	munit_assert_int(xtc_lrlock_create(&o, &lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), &o, &lr),
+	    ==, XTC_OK);
 
 	rd = xtc_lrlock_read_begin(lr);
 	munit_assert_not_null(rd);
@@ -582,10 +585,10 @@ test_alrlock_alias(const MunitParameter p[], void *d)
 	(void)p; (void)d;
 
 	o.name = "a";
-	o.data_size = sizeof(struct dict);
 	o.apply_fn = apply_set;
 	o.sync_fn = sync_dict;
-	munit_assert_int(xtc_alrlock_create(&o, &lr), ==, XTC_OK);
+	munit_assert_int(xtc_alrlock_create(sizeof(struct dict), &o, &lr), ==,
+	    XTC_OK);
 
 	w = xtc_lrlock_write_begin(lr);
 	munit_assert_not_null(w);
@@ -648,9 +651,10 @@ test_lrlock_replay_aligned(const MunitParameter p[], void *d)
 	size_t off;
 	(void)p; (void)d;
 	g_al_applied = g_al_bad = 0;
-	o.name = "aligned"; o.data_size = sizeof(struct al_data);
+	o.name = "aligned";
 	o.apply_fn = al_apply;
-	munit_assert_int(xtc_lrlock_create(&o, &lr), ==, XTC_OK);
+	munit_assert_int(xtc_lrlock_create(sizeof(struct al_data), &o, &lr), ==,
+	    XTC_OK);
 	(void)xtc_lrlock_write_begin(lr);
 	for (off = 0; off < 8; off++) {
 		memset(&src, 0, sizeof src);

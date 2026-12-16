@@ -22,9 +22,9 @@
 .In xtc.h
 .In xtc_lrlock.h
 .Ft int
-.Fn xtc_lrlock_create "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
+.Fn xtc_lrlock_create "size_t data_size" "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
 .Ft int
-.Fn xtc_alrlock_create "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
+.Fn xtc_alrlock_create "size_t data_size" "const xtc_lrlock_opts_t *opts" "xtc_lrlock_t **out"
 .Ft void
 .Fn xtc_lrlock_destroy "xtc_lrlock_t *lr"
 .Ft "const void *"
@@ -100,18 +100,28 @@ releases the writer mutex.
 .El
 .Pp
 .Fn xtc_lrlock_create
-opens a lock from a size-first
-.Vt xtc_lrlock_opts_t :
-start from
-.Dv XTC_LRLOCK_OPTS_INIT
-and set
-.Va data_size ,
-the one required field, and the
+opens a lock over two copies of
+.Fa data_size
+bytes, with an optional size-first
+.Vt xtc_lrlock_opts_t
+.Po start from
+.Dv XTC_LRLOCK_OPTS_INIT ,
+or pass
+.Dv NULL
+for the defaults
+.Pc
+that names the
 .Va apply_fn ,
 .Va sync_fn
 and
 .Va name
 the lock uses.
+Without an
+.Va apply_fn
+an operation is not replayed, and without a
+.Va sync_fn
+a copy is a
+.Fn memcpy .
 The other knobs default when left 0: 64 reader slots
 .Pq Va max_readers ,
 a 4 KiB oplog
@@ -123,15 +133,15 @@ which lazily allocates the second copy and
 .Xr madvise 2 's
 it back to the OS after each publish in COW mode .
 A
+.Fa data_size
+of 0, a
 .Dv NULL
-.Fa opts ,
-a
-.Va data_size
-of 0, or a
+.Fa out ,
+or an
+.Fa opts
+whose
 .Va size
-that does not cover
-.Va data_size
-is
+is 0 is
 .Dv XTC_E_INVAL ;
 a larger
 .Fa opts
@@ -213,10 +223,9 @@ static void copy_config(void *dst, const void *src, size_t sz) {
 xtc_lrlock_t *cfg_lock;
 xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 o.name = "config";
-o.data_size = sizeof(struct config);
 o.apply_fn = apply_set_max;
 o.sync_fn = copy_config;
-xtc_lrlock_create(&o, &cfg_lock);
+xtc_lrlock_create(sizeof(struct config), &o, &cfg_lock);
 
 /* Reader -- wait-free. */
 const struct config *c = xtc_lrlock_read_begin(cfg_lock);
@@ -273,7 +282,10 @@ became size-first with
 .Fn xtc_lrlock_create
 and
 .Fn xtc_alrlock_create
-took it in place of their positional arguments, and
+took it in place of their positional callbacks and name, keeping the
+required
+.Fa data_size
+as their first argument, and
 .Fn xtc_lrlock_create_ex
 and
 .Fn xtc_alrlock_create_ex

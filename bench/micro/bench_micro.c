@@ -138,9 +138,8 @@ bench_lrlock_read(void)
 	int64_t t0, t1;
 	volatile int64_t sink = 0;
 
-	if (xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	if (xtc_lrlock_create(sizeof(int64_t), &(xtc_lrlock_opts_t){
 	    .size = sizeof(xtc_lrlock_opts_t),
-	    .data_size = sizeof(int64_t),
 	    .sync_fn = lr_sync,
 	    .name = "bench" }, &lr) != XTC_OK)
 		return -1.0;

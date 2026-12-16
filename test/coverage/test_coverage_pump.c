@@ -373,9 +373,9 @@ test_lrlock_admin(const MunitParameter p[], void *d)
 	const void *rd;
 	void *wr;
 	(void)p; (void)d;
-	munit_assert_int(xtc_lrlock_create(&(xtc_lrlock_opts_t){
+	munit_assert_int(xtc_lrlock_create(sizeof(struct simple_dict),
+	    &(xtc_lrlock_opts_t){
 	    .size = sizeof(xtc_lrlock_opts_t),
-	    .data_size = sizeof(struct simple_dict),
 	    .sync_fn = sync_simple,
 	    .name = "simple" }, &lr), ==, XTC_OK);
 

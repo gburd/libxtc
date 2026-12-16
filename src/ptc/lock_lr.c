@@ -408,22 +408,21 @@ __cow_ensure_write_copy(xtc_lrlock_t *lr)
 /* ---- creation / destruction ---- */
 
 int
-xtc_lrlock_create(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
+xtc_lrlock_create(size_t data_size, const xtc_lrlock_opts_t *opts,
+    xtc_lrlock_t **out)
 {
-	xtc_lrlock_opts_t o;
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	xtc_lrlock_t *lr;
 	int rc, max_readers, nb;
 	size_t oplog_cap;
 
-	if (out == NULL || opts == NULL)
+	if (out == NULL || data_size == 0)
 		return XTC_E_INVAL;
-	if ((rc = __xtc_sized_in(&o, NULL, sizeof o, opts,
-	         offsetof(xtc_lrlock_opts_t, data_size) + sizeof o.data_size)) !=
+	if (opts != NULL &&
+	    (rc = __xtc_sized_in(&o, NULL, sizeof o, opts, sizeof(size_t))) !=
 	    XTC_OK)
 		return rc;
 	opts = &o;
-	if (opts->data_size == 0)
-		return XTC_E_INVAL;
 
 	max_readers = opts->max_readers > 0 ? opts->max_readers : 64;
 	if (max_readers > XTC_LRLOCK_MAX_GLOBAL_SLOTS)
@@ -439,7 +438,7 @@ xtc_lrlock_create(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
 		__os_free(lr);
 		return rc;
 	}
-	lr->data_size      = opts->data_size;
+	lr->data_size      = data_size;
 	lr->apply_fn       = opts->apply_fn;
 	lr->sync_fn        = opts->sync_fn;
 	lr->max_readers    = max_readers;
@@ -490,9 +489,10 @@ fail:
  * publish -- is already fiber-aware (see __wait_for_readers), so this is
  * an exact alias that lets a fiber-based consumer express intent. */
 int
-xtc_alrlock_create(const xtc_lrlock_opts_t *opts, xtc_lrlock_t **out)
+xtc_alrlock_create(size_t data_size, const xtc_lrlock_opts_t *opts,
+    xtc_lrlock_t **out)
 {
-	return xtc_lrlock_create(opts, out);
+	return xtc_lrlock_create(data_size, opts, out);
 }
 
 void

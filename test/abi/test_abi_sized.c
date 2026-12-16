@@ -116,10 +116,9 @@ struct old_tls_opts {             /* ends at ca_file */
 };
 struct old_lockmgr_opts { size_t size; int n_partitions; };
 struct old_lockmgr_stat { size_t size; int n_held; };
-struct old_lrlock_opts {          /* ends at data_size, the required one */
+struct old_lrlock_opts {          /* ends at name: the rest defaults */
 	size_t      size;
 	const char *name;
-	size_t      data_size;
 };
 struct old_tnt_spec { /* ends at boot_type: spin_ns defaults */
 	size_t size;
@@ -766,13 +765,12 @@ g6_locks(void)
 	if (m != NULL)
 		xtc_lockmgr_destroy(m);
 
-	/* lrlock opts ending at data_size: max_readers, the oplog and the
-	 * flags past it take their defaults. */
+	/* lrlock opts ending at name: the callbacks, max_readers, the
+	 * oplog and the flags past it take their defaults. */
 	ro = xalloc(sizeof *ro);
 	ro->size = sizeof *ro;
 	ro->name = "abi-lr";
-	ro->data_size = 64;
-	CHECK(xtc_lrlock_create((const xtc_lrlock_opts_t *)(void *)ro,
+	CHECK(xtc_lrlock_create(64, (const xtc_lrlock_opts_t *)(void *)ro,
 	    &lr) == XTC_OK);
 	free(ro);
 	if (lr != NULL) {
@@ -781,12 +779,10 @@ g6_locks(void)
 		xtc_lrlock_destroy(lr);
 	}
 
-	/* A size that stops inside data_size, or 0, is refused. */
-	rz.data_size = 64;
-	rz.size = offsetof(xtc_lrlock_opts_t, data_size);
-	CHECK(xtc_lrlock_create(&rz, &lr) == XTC_E_INVAL);
+	/* A size of 0 is refused, and so is a data_size of 0. */
 	rz.size = 0;
-	CHECK(xtc_lrlock_create(&rz, &lr) == XTC_E_INVAL);
+	CHECK(xtc_lrlock_create(64, &rz, &lr) == XTC_E_INVAL);
+	CHECK(xtc_lrlock_create(0, NULL, &lr) == XTC_E_INVAL);
 }
 
 int

@@ -164,17 +164,18 @@ better name could only be added beside the old one.  3.0 unfreezes it.
   Use `XTC_LWLOCK_EXCLUSIVE`, `XTC_LWLOCK_SHARED`,
   `xtc_lwlock_try_acquire`, and `XTC_LOCKMGR_OPTS_INIT`;
   `scripts/migrate-3.0.sed` rewrites all four.
-- `xtc_lrlock_create` and `xtc_alrlock_create` take the options (below).
+- `xtc_lrlock_create` and `xtc_alrlock_create` take the data size and
+  then the options (below); `xtc_lrlock_opts_t` holds the optional
+  fields only.
 
 <!-- fragment -->
 ```c
 xtc_lockmgr_stat_t st = XTC_LOCKMGR_STAT_INIT;
 xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 
-o.data_size = sizeof(struct config);
 o.apply_fn = apply;
 o.sync_fn = sync;
-rc = xtc_lrlock_create(&o, &lr);
+rc = xtc_lrlock_create(sizeof(struct config), &o, &lr);
 rc = xtc_lockmgr_stat(mgr, &st);
 ```
 
@@ -199,8 +200,8 @@ build reports every call left with the old arguments.
 | `xtc_recv_match_ex(mark, fn, u, &m, &n, &info, t)` | `xtc_recv_match(mark, fn, u, &m, &n, &info, t)` |
 | `xtc_net_apply_tcp_opts(fd, &o)` | `xtc_net_apply_tcp_opts(fd, &o, NULL)` |
 | `xtc_net_apply_tcp_opts_ex(fd, &o, &mask)` | `xtc_net_apply_tcp_opts(fd, &o, &mask)` |
-| `xtc_lrlock_create(size, apply, sync, name, &lr)` | `xtc_lrlock_create(&o, &lr)`, `o` from `XTC_LRLOCK_OPTS_INIT` |
-| `xtc_lrlock_create_ex(&o, &lr)` | `xtc_lrlock_create(&o, &lr)` |
+| `xtc_lrlock_create(size, apply, sync, name, &lr)` | `xtc_lrlock_create(size, &o, &lr)`, `o` from `XTC_LRLOCK_OPTS_INIT` (or `NULL`) |
+| `xtc_lrlock_create_ex(&o, &lr)` | `xtc_lrlock_create(size, &o, &lr)`, the size out of `o` |
 | `xtc_alrlock_create`, `xtc_alrlock_create_ex` | as `xtc_lrlock_create` |
 
 Three of them change more than the argument list:
@@ -461,3 +462,8 @@ the C library's conventions; a program already built against
   argument and the options (NULL for the defaults) after it; the
   2026.12.15 form `xtc_barrier_create(&o, &b)` with `o.parties` is
   gone, and so is the field.  A call in the old form fails to compile.
+- `xtc_lrlock_create(data_size, opts, &lr)` and `xtc_alrlock_create`
+  take the data size as their first argument and the options (NULL
+  for the defaults) after it; `xtc_lrlock_opts_t` lost its `data_size`
+  field (the layout changed).  A call in the 2026.12.15 form fails to
+  compile.

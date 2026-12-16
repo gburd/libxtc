@@ -233,7 +233,9 @@ base name held a signature that could not take the extra argument.
   start with `size_t size` and follow the size-first contract.  Their
   initializers are `XTC_LOCKMGR_OPTS_INIT`, `XTC_LOCKMGR_STAT_INIT`
   (new), and `XTC_LRLOCK_OPTS_INIT` (new); a zeroed struct is
-  `XTC_E_INVAL`.  The layouts changed (8 bytes longer each, on x86-64).
+  `XTC_E_INVAL`.  The layouts changed (the lockmgr structs 8 bytes
+  longer each on x86-64; `xtc_lrlock_opts_t` keeps its 56 bytes, since
+  `data_size` left it for `xtc_lrlock_create`'s first argument).
   `test_abi_sized` covers the three.
 - `XTC_LW_EXCLUSIVE`, `XTC_LW_SHARED`, `xtc_lwlock_acquire_cond`, and
   `XTC_LOCKMGR_OPTS_DEFAULT` are gone; their 2.x replacements are the
@@ -251,9 +253,11 @@ base name held a signature that could not take the extra argument.
 - `xtc_net_apply_tcp_opts` takes `out_applied` as its last argument,
   NULL when the mask is not wanted; `xtc_net_apply_tcp_opts_ex` is
   gone.
-- `xtc_lrlock_create` and `xtc_alrlock_create` take an
-  `xtc_lrlock_opts_t`; the positional forms and the two `_ex` creates
-  are gone.
+- `xtc_lrlock_create` and `xtc_alrlock_create` take the required data
+  size and then an optional `xtc_lrlock_opts_t`
+  (`xtc_lrlock_create(data_size, opts, &lr)`, NULL for the defaults);
+  the positional callbacks and the two `_ex` creates are gone, and the
+  opts struct holds no `data_size`.
 
 The removed names are in docs/deprecations.md's table, so
 `scripts/migrate-3.0.sed` rewrites the plain renames.  A name 3.0 keeps
