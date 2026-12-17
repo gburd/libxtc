@@ -125,10 +125,8 @@ match_reply(const xtc_msg_info_t *msg, void *u)
 }
 
 static int
-match_noise(const xtc_msg_info_t *msg, void *u)
+match_noise(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	(void)u;
 	return size == sizeof(struct rmsg) &&
 	    ((const struct rmsg *)data)->kind == 'N';
@@ -237,8 +235,7 @@ caller(void *arg)
 		if (gap > 0)
 			(void)xtc_proc_sleep(gap); /* the reply may land now */
 		if (extra == 1 &&
-		    xtc_recv_match(0, match_noise, NULL, &raw, &sz, NULL, 0) ==
-		    XTC_OK) {
+		    xtc_recv_match(match_noise, NULL, &raw, &sz, 0) == XTC_OK) {
 			xtc_free(raw);
 			c->noise_taken++;
 		}
@@ -248,8 +245,8 @@ caller(void *arg)
 		}
 		want.c = c;
 		want.round = round;
-		rc = xtc_recv_match(mark, match_reply, &want, &raw, &sz, NULL,
-		    20 * MS);
+		rc = xtc_recv_match_info(mark, match_reply, &want, &raw, &sz,
+		    NULL, 20 * MS);
 		if (rc != XTC_OK) {
 			c->missed++;
 		} else {

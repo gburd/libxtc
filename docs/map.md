@@ -322,7 +322,7 @@ library sends on its own account.  The full rule is in
 [xtc_proc(3)]({{ '/reference/api/xtc_proc/' | relative_url }}) under
 ADMISSION.
 
-`XTC_MSG_SYS` on a received message (`xtc_recv_match`'s `out_info`) means the
+`XTC_MSG_SYS` on a received message (`xtc_recv_match_info`'s `out_info`) means the
 library sent it: a DOWN, a link EXIT, a ROOM, or a start
 acknowledgement.
 

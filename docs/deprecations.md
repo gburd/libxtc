@@ -109,8 +109,7 @@ otherwise; code that tested its result drops the test when it moves.
 | `XTC_LW_EXCLUSIVE` | `XTC_LWLOCK_EXCLUSIVE` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LWLOCK_EXCLUSIVE |
 | `XTC_LW_SHARED` | `XTC_LWLOCK_SHARED` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only XTC_LWLOCK_SHARED |
 | `xtc_lwlock_acquire_cond` | `xtc_lwlock_try_acquire` | frozen | 2.x lock-layer alias with no warning; 3.0 keeps only xtc_lwlock_try_acquire |
-| `xtc_match_ex_fn` | `xtc_match_fn` | type | 3.0: the xtc_msg_info_t predicate is named xtc_match_fn |
-| `xtc_match_fn` | `xtc_match_fn` | changed | 3.0: the predicate takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size |
+| `xtc_match_ex_fn` | `xtc_match_info_fn` | type | 3.0: the xtc_msg_info_t predicate, named for xtc_recv_match_info |
 | `xtc_net_apply_tcp_opts()` | `xtc_net_apply_tcp_opts()` | changed | 3.0: arguments changed: a 2.x call xtc_net_apply_tcp_opts(fd, opts) is xtc_net_apply_tcp_opts(fd, opts, NULL) |
 | `xtc_net_apply_tcp_opts_ex()` | `xtc_net_apply_tcp_opts()` | function | 3.0: the base name takes out_applied; same arguments, but a NULL out_applied succeeds (the old name: XTC_E_INVAL) |
 | `xtc_notify_create()` | `xtc_notify_create()` | changed | 3.0: arguments changed: a 2.x call xtc_notify_create(&n) is xtc_notify_create(NULL, &n) |
@@ -129,9 +128,8 @@ otherwise; code that tested its result drops the test when it moves.
 | `xtc_rcu_retire_async_d()` | `xtc_rcu_domain_retire_async()` | function | 2.9: the handle names the call first (rule N1); same arguments |
 | `xtc_rcu_retire_d()` | `xtc_rcu_domain_retire()` | function | 2.9: the handle names the call first (rule N1); same arguments |
 | `xtc_rcu_synchronize_d()` | `xtc_rcu_domain_synchronize()` | function | 2.9: the handle names the call first (rule N1); same arguments |
-| `xtc_recv_match()` | `xtc_recv_match()` | changed | 3.0: arguments changed: a 2.x call xtc_recv_match(fn, user, &m, &n, timeout_ns) is xtc_recv_match(0, fn, user, &m, &n, NULL, timeout_ns), and fn takes (const xtc_msg_info_t *msg, void *user) |
-| `xtc_recv_match_ex()` | `xtc_recv_match()` | function | 3.0: the base name takes the mark, the predicate and out_info; same arguments |
-| `xtc_recv_match_since()` | `xtc_recv_match()` | function | 3.0: call it as xtc_recv_match(mark, fn, user, &m, &n, NULL, timeout_ns); fn takes (const xtc_msg_info_t *msg, void *user) |
+| `xtc_recv_match_ex()` | `xtc_recv_match_info()` | function | 3.0: same arguments; its predicate type is xtc_match_info_fn |
+| `xtc_recv_match_since()` | `xtc_recv_match_info()` | function | 3.0: call it as xtc_recv_match_info(mark, fn, user, &m, &n, NULL, timeout_ns); fn takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size |
 | `xtc_reg_register()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, 0); a taken name is XTC_E_EXIST (the old name: XTC_E_INVAL) |
 | `xtc_reg_register_dup()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, key, pid, NULL, XTC_REG_DUP) |
 | `xtc_reg_register_mon()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, XTC_REG_MONITOR) |

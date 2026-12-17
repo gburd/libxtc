@@ -33,13 +33,11 @@ xtc_loop_fini -> xtc_loop_destroy (function): the new name returns void; the old
 [same name] xtc_lrlock_create (changed): 3.0: arguments changed: a 2.x call xtc_lrlock_create(size, apply, sync, name, &lr) is xtc_lrlock_create(size, &o, &lr), o from XTC_LRLOCK_OPTS_INIT with apply_fn, sync_fn and name set (or NULL when all three are NULL)
 xtc_lrlock_create_ex -> xtc_lrlock_create (function): 3.0: call it as xtc_lrlock_create(o.data_size, &o, &lr): data_size is the first argument, and xtc_lrlock_opts_t no longer holds it; the struct is size-first, so start it from XTC_LRLOCK_OPTS_INIT
 [same name] xtc_lrlock_opts_t (changed): 3.0: size-first: start it from XTC_LRLOCK_OPTS_INIT (a zeroed one is XTC_E_INVAL); data_size is xtc_lrlock_create's first argument, not a field
-[same name] xtc_match_fn (changed): 3.0: the predicate takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size
 [same name] xtc_net_apply_tcp_opts (changed): 3.0: arguments changed: a 2.x call xtc_net_apply_tcp_opts(fd, opts) is xtc_net_apply_tcp_opts(fd, opts, NULL)
 [also check] xtc_net_apply_tcp_opts_ex -> xtc_net_apply_tcp_opts: 3.0: the base name takes out_applied; same arguments, but a NULL out_applied succeeds (the old name: XTC_E_INVAL)
 [same name] xtc_notify_create (changed): 3.0: arguments changed: a 2.x call xtc_notify_create(&n) is xtc_notify_create(NULL, &n)
 [also check] xtc_pg_leave -> xtc_pg_unsubscribe: a non-member is XTC_E_NOTFOUND (the old name: XTC_E_INVAL)
-[same name] xtc_recv_match (changed): 3.0: arguments changed: a 2.x call xtc_recv_match(fn, user, &m, &n, timeout_ns) is xtc_recv_match(0, fn, user, &m, &n, NULL, timeout_ns), and fn takes (const xtc_msg_info_t *msg, void *user)
-xtc_recv_match_since -> xtc_recv_match (function): 3.0: call it as xtc_recv_match(mark, fn, user, &m, &n, NULL, timeout_ns); fn takes (const xtc_msg_info_t *msg, void *user)
+xtc_recv_match_since -> xtc_recv_match_info (function): 3.0: call it as xtc_recv_match_info(mark, fn, user, &m, &n, NULL, timeout_ns); fn takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size
 xtc_reg_register -> xtc_reg_put (function): call it as xtc_reg_put(r, name, pid, NULL, 0); a taken name is XTC_E_EXIST (the old name: XTC_E_INVAL)
 xtc_reg_register_dup -> xtc_reg_put (function): call it as xtc_reg_put(r, key, pid, NULL, XTC_REG_DUP)
 xtc_reg_register_mon -> xtc_reg_put (function): call it as xtc_reg_put(r, name, pid, NULL, XTC_REG_MONITOR)

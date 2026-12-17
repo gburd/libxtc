@@ -191,7 +191,7 @@ and non-inheritable on Windows, so it does not leak into a further child.
 .Pp
 THE RECEIVER OWNS IT ONLY IF IT ASKS.  The descriptor arrives WITH its
 message, in
-.Fn xtc_recv_match Ns 's
+.Fn xtc_recv_match_info Ns 's
 .Vt xtc_msg_info_t.fd ,
 and only a receive through that call with an
 .Fa out_info
@@ -206,8 +206,9 @@ for a socket and
 for a handle; the fd-passing section below gives the test that tells
 them apart).  A message taken by
 .Fn xtc_recv ,
+.Fn xtc_recv_match ,
 an
-.Fn xtc_recv_match
+.Fn xtc_recv_match_info
 with no
 .Fa out_info ,
 or an
@@ -217,7 +218,7 @@ receiver died or its mailbox was torn down, all have their descriptor
 closed by the library.  So a receiver that knows nothing about descriptors
 leaks none, and one that wants a descriptor asks for it explicitly.  The
 field is -1 on every other message, and inside an
-.Vt xtc_match_fn
+.Vt xtc_match_info_fn
 predicate: a predicate may decline the message it is shown, so it never
 owns the descriptor.  Read the descriptor from the
 .Fa out_info
@@ -457,7 +458,7 @@ the child sent.  Tell them apart the usual way:
 .Fn xtc_down_info
 accepts the DOWN and rejects a child message, and only the DOWN carries
 .Dv XTC_MSG_SYS
-.Pq Fn xtc_recv_match Ns 's Vt xtc_msg_info_t .
+.Pq Fn xtc_recv_match_info Ns 's Vt xtc_msg_info_t .
 A child message is never confused with another process's, because no
 other process has that pid.
 .Pp

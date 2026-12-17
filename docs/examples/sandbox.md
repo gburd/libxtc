@@ -48,7 +48,7 @@ supervisor's counters come from `xtc_app_supervisor`.
 ## Limits it shows
 
 A received descriptor belongs to the receiver only when it takes the
-message with `xtc_recv_match` and a full `xtc_msg_info_t`; otherwise the
+message with `xtc_recv_match_info` and a full `xtc_msg_info_t`; otherwise the
 library closes it.  A proc has no public way to learn its own loop, so the
 root of `xtc_xproc_child_main` cannot spawn helper procs.  And the
 renderer's process is ended by the session's at-exit hook rather than by

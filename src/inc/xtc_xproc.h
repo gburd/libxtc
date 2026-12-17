@@ -212,12 +212,13 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
  *
  * THE RECEIVER OWNS IT ONLY IF IT ASKS.  The descriptor arrives WITH its
  * message, in xtc_msg_info_t.fd, and only a receive through
- * xtc_recv_match with an out_info whose size covers that field takes
+ * xtc_recv_match_info with an out_info whose size covers that field takes
  * ownership (close it with xtc_fs_close, or closesocket on Windows for a
- * socket).  A message taken by xtc_recv, an xtc_recv_match with no
- * out_info or an older one -- or freed unread because the receiver died or its mailbox
- * was torn down -- has its descriptor closed by the library.  So a
- * receiver that knows nothing about descriptors leaks none.
+ * socket).  A message taken by xtc_recv, xtc_recv_match, an
+ * xtc_recv_match_info with no out_info or an older one -- or freed
+ * unread because the receiver died or its mailbox was torn down -- has
+ * its descriptor closed by the library.  So a receiver that knows
+ * nothing about descriptors leaks none.
  *
  * TYPE.  The fd is an int, the type every libxtc descriptor has
  * (xtc_fs.h, xtc_io.h, xtc_net.h).  On Windows it is a SOCKET or a
@@ -267,7 +268,7 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  * necessarily LAST -- a receiver that sees the DOWN has already seen
  * every message the child sent.  Tell them apart the usual way:
  * xtc_down_info accepts the DOWN and rejects a child message, and
- * only the DOWN carries XTC_MSG_SYS (xtc_recv_match's msg_info).  A
+ * only the DOWN carries XTC_MSG_SYS (xtc_recv_match_info's msg_info).  A
  * child message is never confused with one from another proc, because no
  * other proc has that pid.
  *

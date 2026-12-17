@@ -19,10 +19,10 @@
 #include <xtc.h>
 
 static int
-is_priority(const xtc_msg_info_t *msg, void *u)
+is_priority(const void *data, size_t sz, void *u)
 {
     (void)u;
-    return msg->data_size >= 9 && memcmp(msg->data, "PRIORITY:", 9) == 0;
+    return sz >= 9 && memcmp(data, "PRIORITY:", 9) == 0;
 }
 
 static void
@@ -32,8 +32,7 @@ worker(void *arg)
     (void)arg;
 
     /* Pick the priority message first, even if not the FIFO head. */
-    if (xtc_recv_match(0, is_priority, NULL, &m1, &s1, NULL, -1) ==
-        XTC_OK) {
+    if (xtc_recv_match(is_priority, NULL, &m1, &s1, -1) == XTC_OK) {
         printf("priority: %.*s\n", (int)s1, (char *)m1);
         xtc_free(m1);
     }

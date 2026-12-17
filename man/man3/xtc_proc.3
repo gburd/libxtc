@@ -21,6 +21,7 @@
 .Nm xtc_recv_match ,
 .Nm xtc_recv_correlate ,
 .Nm xtc_recv_mark ,
+.Nm xtc_recv_match_info ,
 .Nm xtc_proc_wait_fd ,
 .Nm xtc_proc_sleep ,
 .Nm xtc_exit_self ,
@@ -83,11 +84,13 @@
 .Ft int
 .Fn xtc_recv "void **out" "size_t *out_size" "int64_t timeout_ns"
 .Ft int
-.Fn xtc_recv_match "uint64_t mark" "xtc_match_fn match_fn" "void *user_data" "void **out" "size_t *out_size" "xtc_msg_info_t *out_info" "int64_t timeout_ns"
+.Fn xtc_recv_match "xtc_match_fn match_fn" "void *user_data" "void **out" "size_t *out_size" "int64_t timeout_ns"
 .Ft int
 .Fn xtc_recv_correlate "const void *corr_value" "size_t corr_size" "int n_expected" "xtc_msg_t *out_msgs" "int *out_n" "int64_t timeout_ns"
 .Ft int
 .Fn xtc_recv_mark "uint64_t *out_mark"
+.Ft int
+.Fn xtc_recv_match_info "uint64_t mark" "xtc_match_info_fn match_fn" "void *user" "void **out" "size_t *out_size" "xtc_msg_info_t *out_info" "int64_t timeout_ns"
 .Ft int
 .Fn xtc_proc_wait_fd "int fd" "uint32_t interest" "int64_t timeout_ns" "uint32_t *out_revents"
 .Ft int
@@ -533,18 +536,24 @@ replaced, so releasing it through the C library would be a mismatched
 free.
 .Pp
 .Fn xtc_recv_match
-performs selective receive: the callback
-.Fa match_fn
-is shown each envelope in arrival order, as an
-.Vt xtc_msg_info_t
-(below), starting after receive mark
-.Fa mark
-.Pq 0: the whole queue ;
-the first one for which it returns 1 is delivered.  Non-matching
-envelopes are parked in a save queue.
-.Fa out_info
-and the codes are described under
-.Sx Seeing the sender and system messages .
+performs selective receive: the callback,
+.Ft int
+.Fn (*xtc_match_fn) "const void *data" "size_t size" "void *user_data" ,
+is invoked for each envelope in arrival order; the first one for
+which it returns 1 is delivered.  Non-matching envelopes are
+parked in a save queue.
+It returns the codes of
+.Fn xtc_recv ,
+and
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa match_fn .
+.Fn xtc_recv_match_info
+is the same receive with a receive mark
+.Pq below ,
+a predicate that sees the sender, and the taken message's envelope
+.Pq Sx Seeing the sender and system messages .
 Every unmarked call tests the whole save queue against its predicate
 first, so a call whose predicate value differs
 from the previous call's (even through the same
@@ -590,7 +599,7 @@ messages queued ahead of it.
 added in 2.3, records in
 .Fa *out_mark
 the position of the last message that has arrived.
-.Fn xtc_recv_match
+.Fn xtc_recv_match_info
 given that mark starts after that position:
 .Fa match_fn
 sees only messages that arrived after the mark.
@@ -606,7 +615,8 @@ receives.
 uint64_t mark;
 xtc_recv_mark(&mark);
 xtc_send(server, &req, sizeof req);     /* req.tag is new */
-rc = xtc_recv_match(mark, match_tag, &req.tag, &m, &n, NULL, timeout_ns);
+rc = xtc_recv_match_info(mark, match_tag, &req.tag, &m, &n, NULL,
+    timeout_ns);
 .Ed
 .Pp
 A process has one mark.
@@ -616,7 +626,7 @@ it exact, until the process calls
 again.
 A mark that is not the process's current one (a later mark replaced it,
 or another process made it) and a mark of 0 make
-.Fn xtc_recv_match
+.Fn xtc_recv_match_info
 walk the whole queue: a marked wait nested inside another costs the
 outer wait one full walk, never a message.
 .Fn xtc_recv_mark
@@ -663,9 +673,9 @@ starts with
 .Sq D
 decodes as a DOWN.
 So the predicate of
-.Fn xtc_recv_match ,
+.Fn xtc_recv_match_info ,
 .Ft int
-.Fn (*xtc_match_fn) "const xtc_msg_info_t *msg" "void *user" ,
+.Fn (*xtc_match_info_fn) "const xtc_msg_info_t *msg" "void *user" ,
 is shown the envelope:
 .Bd -literal -offset indent
 typedef struct xtc_msg_info {
@@ -772,8 +782,9 @@ first
 and it is written up to that size.
 It returns
 .Dv XTC_OK ,
-.Dv XTC_E_AGAIN
-when the wait runs out with no match,
+.Dv XTC_E_TIMEDOUT
+when the wait runs out with no match
+.Pq Dv XTC_E_AGAIN No for Dv XTC_NOWAIT ,
 .Dv XTC_E_STATE
 off a process, and
 .Dv XTC_E_INVAL
@@ -2030,6 +2041,7 @@ the calling proc's own identity (mailbox, links, cancellation, recovery); off a 
 .Fn xtc_recv_correlate ,
 .Fn xtc_recv_mark ,
 .Fn xtc_recv_match ,
+.Fn xtc_recv_match_info ,
 .Fn xtc_send_notify ,
 .Fn xtc_unlink
 .El
@@ -2054,19 +2066,17 @@ and
 .Fn xtc_recv_match_ex
 appeared in xtc 2.3.
 In 3.0
-.Fn xtc_recv_match
-took the mark, the
-.Vt xtc_msg_info_t
-predicate and
-.Fa out_info
-of
-.Fn xtc_recv_match_ex ,
-and
-.Fn xtc_recv_match_since ,
 .Fn xtc_recv_match_ex
-and the
-.Vt xtc_match_ex_fn
-spelling were removed.
+became
+.Fn xtc_recv_match_info
+and its predicate type
+.Vt xtc_match_info_fn ,
+and
+.Fn xtc_recv_match_since
+was removed: a marked receive is
+.Fn xtc_recv_match_info .
+.Fn xtc_recv_match
+keeps its 2.x arguments.
 .Vt xtc_msg_info_t.fd
 appeared in xtc 2.5, with
 .Xr xtc_xproc 3 Ns 's

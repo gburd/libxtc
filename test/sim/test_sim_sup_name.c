@@ -117,10 +117,8 @@ struct want {
 };
 
 static int
-match_reply_or_down(const xtc_msg_info_t *msg, void *u)
+match_reply_or_down(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	const struct want *w = u;
 	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 	if (size == sizeof(int))
@@ -174,8 +172,7 @@ client(void *arg)
 			dead = eng;
 			continue;
 		}
-		rc = xtc_recv_match(0, match_reply_or_down, &w, &m, &sz, NULL,
-		    -1);
+		rc = xtc_recv_match(match_reply_or_down, &w, &m, &sz, -1);
 		if (rc == XTC_OK && sz == sizeof(int)) {
 			free(m);
 			(void)xtc_demonitor(w.ref, XTC_DEMONITOR_FLUSH);

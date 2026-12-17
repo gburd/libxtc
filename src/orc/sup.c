@@ -1612,8 +1612,8 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 		(void)__os_clock_mono(&now);
 		if (now >= deadline)
 			return XTC_E_AGAIN;
-		rc = __xtc_recv_match_payload(__match_add_reply, NULL, &msg,
-		    &sz, deadline - now);
+		rc = xtc_recv_match(__match_add_reply, NULL, &msg, &sz,
+		    deadline - now);
 		if (rc != XTC_OK)
 			return XTC_E_AGAIN;
 		memcpy(&rep, msg, sizeof rep);

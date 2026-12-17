@@ -67,19 +67,15 @@ fold(long v)
 }
 
 static int
-match_exit(const xtc_msg_info_t *msg, void *u)
+match_exit(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	(void)u;
 	return size >= 1 && ((const uint8_t *)data)[0] == 'E';
 }
 
 static int
-match_down(const xtc_msg_info_t *msg, void *u)
+match_down(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	(void)u;
 	return size >= 1 && ((const uint8_t *)data)[0] == 'D';
 }
@@ -124,7 +120,7 @@ observer(void *arg)
 	(void)xtc_monitor(oa->target, NULL);
 
 	/* Await the 'E' link-exit signal (bounded). */
-	if (xtc_recv_match(0, match_exit, NULL, &m, &n, NULL,
+	if (xtc_recv_match(match_exit, NULL, &m, &n,
 	    100 * 1000 * 1000LL) == XTC_OK && m != NULL) {
 		xtc_atomic_fetch_add_i32(&g_exit_seen, 1, xtc_mo_relaxed);
 		fold(1);
@@ -132,7 +128,7 @@ observer(void *arg)
 		m = NULL;
 	}
 	/* Await the 'D' monitor DOWN (bounded). */
-	if (xtc_recv_match(0, match_down, NULL, &m, &n, NULL,
+	if (xtc_recv_match(match_down, NULL, &m, &n,
 	    100 * 1000 * 1000LL) == XTC_OK && m != NULL) {
 		xtc_atomic_fetch_add_i32(&g_down_seen, 1, xtc_mo_relaxed);
 		fold(2);

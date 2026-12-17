@@ -120,17 +120,15 @@ static const int s_sel_sent[5] = { 1, 2, 42, 3, 4 };
 static int s_sel_seen[5];
 static int s_sel_n;
 static int
-smoke_match_42(const xtc_msg_info_t *msg, void *user)
+smoke_match_42(const void *data, size_t size, void *user)
 {
-	const void *data = msg->data;
-	(void)user;
+	(void)size; (void)user;
 	return *(const int *)data == 42;
 }
 static int
-smoke_match_any(const xtc_msg_info_t *msg, void *user)
+smoke_match_any(const void *data, size_t size, void *user)
 {
-	(void)msg;
-	(void)user;
+	(void)data; (void)size; (void)user;
 	return 1;
 }
 static void
@@ -140,13 +138,13 @@ smoke_selective_proc(void *arg)
 	(void)arg;
 	/* Pick 42 specifically first, even though it is third in the
 	 * mailbox, then drain the rest in arrival order. */
-	rc = xtc_recv_match(0, smoke_match_42, NULL, &msg, &sz, NULL,
+	rc = xtc_recv_match(smoke_match_42, NULL, &msg, &sz,
 	    1000LL * 1000 * 1000);
 	if (rc != XTC_OK) { (void)xtc_exit_self(1); return; }
 	s_sel_seen[s_sel_n++] = *(int *)msg;
 	xtc_free(msg);
 	while (s_sel_n < 5) {
-		rc = xtc_recv_match(0, smoke_match_any, NULL, &msg, &sz, NULL,
+		rc = xtc_recv_match(smoke_match_any, NULL, &msg, &sz,
 		    100LL * 1000 * 1000);
 		if (rc != XTC_OK) break;
 		s_sel_seen[s_sel_n++] = *(int *)msg;

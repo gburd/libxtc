@@ -246,10 +246,12 @@ base name held a signature that could not take the extra argument.
   count as the first argument, `xtc_barrier_create(parties, opts, &b)`,
   as `pthread_barrier_init` does, so `xtc_barrier_opts_t` lost its
   `parties` field.
-- `xtc_recv_match` is the one selective receive: it takes the receive
-  mark, an `xtc_match_fn` shown an `xtc_msg_info_t` (the 2.x
-  `xtc_match_ex_fn`), and `out_info`.  `xtc_recv_match_since` and
-  `xtc_recv_match_ex` are gone.
+- `xtc_recv_match` keeps its 2.x arguments and payload predicate.  The
+  receive that takes a mark, shows its predicate an `xtc_msg_info_t`,
+  and fills `out_info` is `xtc_recv_match_info` (the 2.x
+  `xtc_recv_match_ex`, its predicate `xtc_match_info_fn` the 2.x
+  `xtc_match_ex_fn`); `xtc_recv_match_since` is gone (a marked receive
+  is `xtc_recv_match_info`).
 - `xtc_net_apply_tcp_opts` takes `out_applied` as its last argument,
   NULL when the mask is not wanted; `xtc_net_apply_tcp_opts_ex` is
   gone.

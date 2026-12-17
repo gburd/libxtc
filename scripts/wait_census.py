@@ -71,7 +71,9 @@ FIRST_NODE = (2, 9)
 
 # The v2.9.0 census, frozen: the calls 3.0 keeps whose code 3.0 changed.
 # A 3.x header states only the 3.0 code, so the 3.x tables read the 2.x
-# one here.  Never edited, except to delete a name 3.0 removes.
+# one here.  Never edited, except to delete a name 3.0 removes, or to add
+# the 3.0 name of a 2.x call 3.0 renamed (xtc_recv_match_info is the 2.x
+# xtc_recv_match_ex).
 V2_RUNOUT_AGAIN = set("""
 xtc_accel_wait_fence xtc_amutex_lock xtc_arwlock_rdlock xtc_arwlock_wrlock
 xtc_credit_acquire xtc_dns_resolve_deadline xtc_fs_watch_wait xtc_fsm_call
@@ -79,6 +81,7 @@ xtc_fsm_join xtc_future_wait xtc_gate_drain xtc_launch xtc_lock_get
 xtc_net_dial_deadline xtc_net_recv_frame xtc_notify_wait xtc_osproc_call
 xtc_osproc_wait xtc_pool_checkout xtc_proc_wait_fd xtc_recv
 xtc_recv_correlate xtc_recv_match xtc_recv_match_ex xtc_recv_match_since
+xtc_recv_match_info
 xtc_reg_send_wait xtc_reg_whereis_wait xtc_sem_acquire xtc_send_wait
 xtc_sup_join xtc_svr_call xtc_svr_call_abortable xtc_svr_call_name
 xtc_svr_join xtc_thrd_rwlock_rdlock xtc_thrd_rwlock_wrlock xtc_thrd_wait

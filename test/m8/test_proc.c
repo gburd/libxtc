@@ -110,20 +110,17 @@ struct sel_state {
 };
 
 static int
-__match_42(const xtc_msg_info_t *msg, void *u)
+__match_42(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	(void)u;
 	if (size != sizeof(int)) return 0;
 	return *(const int *)data == 42;
 }
 
 static int
-__match_any(const xtc_msg_info_t *msg, void *u)
+__match_any(const void *data, size_t size, void *u)
 {
-	(void)msg;
-	(void)u;
+	(void)data; (void)size; (void)u;
 	return 1;
 }
 
@@ -135,8 +132,7 @@ selective_proc(void *arg)
 	int v;
 	/* First grab the "42" message specifically, even though it's
 	 * not the first in the mailbox. */
-	rc = xtc_recv_match(0, __match_42, NULL, &msg, &sz, NULL,
-	    1000LL * 1000 * 1000);
+	rc = xtc_recv_match(__match_42, NULL, &msg, &sz, 1000LL * 1000 * 1000);
 	if (rc != XTC_OK) return;
 	v = *(int *)msg;
 	s->order_seen[s->n++] = v;
@@ -144,7 +140,7 @@ selective_proc(void *arg)
 
 	/* Then drain the rest in order. */
 	while (s->n < 5) {
-		rc = xtc_recv_match(0, __match_any, NULL, &msg, &sz, NULL,
+		rc = xtc_recv_match(__match_any, NULL, &msg, &sz,
 		    100LL * 1000 * 1000);
 		if (rc != XTC_OK) break;
 		v = *(int *)msg;
@@ -600,10 +596,8 @@ struct sw_state {
 };
 
 static int
-sw_match_odd(const xtc_msg_info_t *msg, void *u)
+sw_match_odd(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	(void)u;
 	return size == sizeof(int) && (*(const int *)data & 1) == 1;
 }
@@ -618,7 +612,7 @@ sw_rx(void *arg)
 	while (total < 2 * SW_N) {
 		/* Odd values first, from the save queue when they are behind
 		 * an even one. */
-		if (xtc_recv_match(0, sw_match_odd, NULL, &m, &sz, NULL,
+		if (xtc_recv_match(sw_match_odd, NULL, &m, &sz,
 		        2000LL * 1000) != XTC_OK &&
 		    xtc_recv(&m, &sz, 2000LL * 1000) != XTC_OK)
 			continue;
@@ -1316,10 +1310,9 @@ test_mailbox_stats(const MunitParameter p[], void *d)
  * sent to it lands in its save queue; a flooder confirms that once
  * depth+saved reaches cap, further sends are rejected. */
 static int
-never_match(const xtc_msg_info_t *msg, void *user)
+never_match(const void *data, size_t size, void *user)
 {
-	(void)msg;
-	(void)user;
+	(void)data; (void)size; (void)user;
 	return 0;
 }
 
@@ -1338,8 +1331,7 @@ sqc_saver(void *arg)
 	(void)arg;
 	/* Never matches: pulls every delivered message into the save
 	 * queue, re-parking on each, until the timeout. */
-	(void)xtc_recv_match(0, never_match, NULL, &m, &n, NULL,
-	    400LL * 1000 * 1000);
+	(void)xtc_recv_match(never_match, NULL, &m, &n, 400LL * 1000 * 1000);
 }
 
 static void
@@ -3738,10 +3730,8 @@ test_at_exit_park_clean_control(const MunitParameter p[], void *d)
  * keyed on the (fn, user) pointer pair) and timed out. ---- */
 struct b2_want { char c; };
 static int
-b2_match(const xtc_msg_info_t *msg, void *u)
+b2_match(const void *d, size_t n, void *u)
 {
-	const void *d = msg->data;
-	size_t n = msg->data_size;
 	return n == 1 && *(const char *)d == ((struct b2_want *)u)->c;
 }
 static xtc_pid_t b2_self;
@@ -3760,7 +3750,7 @@ b2_wait(xtc_loop_t *loop, struct b2_want *w, char which)
 	void *m = NULL; size_t n = 0; int rc;
 	(void)loop;
 	w->c = which;
-	rc = xtc_recv_match(0, b2_match, w, &m, &n, NULL, 500 * F155_MS);
+	rc = xtc_recv_match(b2_match, w, &m, &n, 500 * F155_MS);
 	if (m) xtc_free(m);
 	return rc;
 }
@@ -3804,18 +3794,17 @@ nm_malloc(size_t sz)
 }
 
 static int
-nm_match_c(const xtc_msg_info_t *msg, void *u)
+nm_match_c(const void *d, size_t n, void *u)
 {
-	const void *d = msg->data;
-	size_t n = msg->data_size;
 	(void)u;
 	return n == 1 && *(const char *)d == 'c';
 }
 
 static int
-nm_match_none(const xtc_msg_info_t *msg, void *u)
+nm_match_none(const void *d, size_t n, void *u)
 {
-	(void)msg;
+	(void)d;
+	(void)n;
 	(void)u;
 	return 0;
 }
@@ -3837,8 +3826,8 @@ nm_run(int c_in_mailbox)
 	for (i = 0; i < 3 - c_in_mailbox; i++)
 		munit_assert_int(xtc_send(xtc_self(), abc + i, 1), ==, XTC_OK);
 	/* Everything queued is now saved. */
-	munit_assert_int(xtc_recv_match(0, nm_match_none, NULL, &m, &n, NULL,
-	    0), ==, XTC_E_AGAIN);
+	munit_assert_int(xtc_recv_match(nm_match_none, NULL, &m, &n, 0), ==,
+	    XTC_E_AGAIN);
 	if (c_in_mailbox)
 		munit_assert_int(xtc_send(xtc_self(), abc + 2, 1), ==, XTC_OK);
 	munit_assert_int(__os_alloc_get_hook(&nm_down), ==, XTC_OK);
@@ -3846,8 +3835,7 @@ nm_run(int c_in_mailbox)
 	h.malloc = nm_malloc;
 	munit_assert_int(__os_alloc_set_hook(&h), ==, XTC_OK);
 	nm_fail = 1;
-	nm_rc[c_in_mailbox] =
-	    xtc_recv_match(0, nm_match_c, NULL, &m, &n, NULL, 0);
+	nm_rc[c_in_mailbox] = xtc_recv_match(nm_match_c, NULL, &m, &n, 0);
 	nm_fail = 0;
 	(void)__os_alloc_set_hook(&nm_down);
 	for (i = 0; i < 3 && xtc_recv(&m, &n, 0) == XTC_OK; i++) {
@@ -3909,7 +3897,7 @@ rm_send(char c)
 	munit_assert_int(xtc_send(xtc_self(), &c, 1), ==, XTC_OK);
 }
 
-/* Take one c with xtc_recv_match(mark, ...), 0 timeout; count the
+/* Take one c with xtc_recv_match_info(mark, ...), 0 timeout; count the
  * predicate calls in rm_calls. */
 static int
 rm_take(uint64_t mark, char c)
@@ -3919,7 +3907,7 @@ rm_take(uint64_t mark, char c)
 	int rc;
 
 	rm_calls = 0;
-	rc = xtc_recv_match(mark, rm_count, &c, &m, &n, NULL, 0);
+	rc = xtc_recv_match_info(mark, rm_count, &c, &m, &n, NULL, 0);
 	xtc_free(m);
 	return rc;
 }
@@ -4008,8 +3996,8 @@ test_recv_mark(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 	munit_assert_int(xtc_recv_mark(&mark), ==, XTC_E_STATE);
-	munit_assert_int(xtc_recv_match(1, rm_match, &c, &m, &n, NULL, 0), ==,
-	    XTC_E_STATE);
+	munit_assert_int(xtc_recv_match_info(1, rm_match, &c, &m, &n, NULL, 0),
+	    ==, XTC_E_STATE);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, rm_main, NULL, NULL, NULL), ==,
 	    XTC_OK);
@@ -4019,7 +4007,7 @@ test_recv_mark(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-/* ---- 2.3: xtc_recv_match shows the predicate the sender and whether
+/* ---- 2.3: xtc_recv_match_info shows the predicate the sender and whether
  * the library sent the message.  A user payload shaped like a DOWN
  * decodes as one with xtc_down_info (the layout is public); only
  * XTC_MSG_SYS tells the real DOWN apart. ---- */
@@ -4101,7 +4089,7 @@ ex_main(void *a)
 	                     &child, &ref),
 	    ==, XTC_OK);
 	memset(&seen, 0, sizeof seen);
-	munit_assert_int(xtc_recv_match(0, ex_down, &seen, &m, &n, &mi,
+	munit_assert_int(xtc_recv_match_info(0, ex_down, &seen, &m, &n, &mi,
 	                     1000 * F155_MS),
 	    ==, XTC_OK);
 	munit_assert_int(xtc_down_info(m, n, &di), ==, XTC_OK);
@@ -4113,7 +4101,7 @@ ex_main(void *a)
 	munit_assert_uint32(seen.flags[0], ==, 0);
 	munit_assert_true(xtc_pid_eq(seen.from[0], self));
 	/* The fake is still queued, an ordinary message from self. */
-	munit_assert_int(xtc_recv_match(0, NULL, NULL, &m, &n, &mi, 0), ==,
+	munit_assert_int(xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi, 0), ==,
 	    XTC_OK);
 	munit_assert_size(n, ==, sizeof fake);
 	munit_assert_uint32(mi.flags, ==, 0);
@@ -4123,7 +4111,7 @@ ex_main(void *a)
 	munit_assert_int(xtc_send(self, &c, 1), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, ex_sender, &self, NULL, &other),
 	    ==, XTC_OK);
-	munit_assert_int(xtc_recv_match(0, ex_from, &other, &m, &n, &mi,
+	munit_assert_int(xtc_recv_match_info(0, ex_from, &other, &m, &n, &mi,
 	                     1000 * F155_MS),
 	    ==, XTC_OK);
 	munit_assert_char(*(char *)m, ==, 's');
@@ -4133,23 +4121,23 @@ ex_main(void *a)
 	xtc_free(m);
 	/* A 0 out_info size is rejected; out_info NULL is fine. */
 	mi.size = 0;
-	munit_assert_int(xtc_recv_match(0, NULL, NULL, &m, &n, &mi, 0), ==,
+	munit_assert_int(xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi, 0), ==,
 	    XTC_E_INVAL);
-	munit_assert_int(xtc_recv_match(0, NULL, NULL, &m, &n, NULL, 0), ==,
-	    XTC_E_AGAIN);
+	munit_assert_int(xtc_recv_match_info(0, NULL, NULL, &m, &n, NULL, 0),
+	    ==, XTC_E_AGAIN);
 	ex_done = 1;
 }
 
 static MunitResult
-test_recv_match_ex(const MunitParameter p[], void *d)
+test_recv_match_info(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop;
 	void *m = NULL;
 	size_t n = 0;
 	(void)p;
 	(void)d;
-	munit_assert_int(xtc_recv_match(0, NULL, NULL, &m, &n, NULL, 0), ==,
-	    XTC_E_STATE);
+	munit_assert_int(xtc_recv_match_info(0, NULL, NULL, &m, &n, NULL, 0),
+	    ==, XTC_E_STATE);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, ex_main, loop, NULL, NULL), ==,
 	    XTC_OK);
@@ -4449,10 +4437,8 @@ alm_ok(const void *data, size_t size)
 }
 
 static int
-alm_match(const xtc_msg_info_t *msg, void *u)
+alm_match(const void *data, size_t size, void *u)
 {
-	const void *data = msg->data;
-	size_t size = msg->data_size;
 	(void)u;
 	if (!alm_ok(data, size))
 		g_alm_bad++;
@@ -4465,7 +4451,7 @@ alm_receiver(void *arg)
 	void *m;
 	size_t n;
 	(void)arg;
-	while (g_alm_got < 16 && xtc_recv_match(0, alm_match, NULL, &m, &n, NULL,
+	while (g_alm_got < 16 && xtc_recv_match(alm_match, NULL, &m, &n,
 	    1000LL * 1000 * 1000) == XTC_OK) {
 		if (!alm_ok(m, n))
 			g_alm_bad++;
@@ -4562,7 +4548,7 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/recv_mark", test_recv_mark, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
-	{ "/recv_match_ex", test_recv_match_ex, NULL, NULL,
+	{ "/recv_match_info", test_recv_match_info, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/down_bypasses_full_mailbox", test_down_bypasses_full_mailbox, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/link_semantics", test_link_semantics, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
