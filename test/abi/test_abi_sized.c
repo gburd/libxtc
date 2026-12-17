@@ -494,7 +494,7 @@ g4_ptc(void)
 		CHECK(obj != NULL);
 		ss = xalloc(sizeof *ss);
 		ss->size = sizeof *ss;
-		CHECK(xtc_slab_stat(slab, (xtc_slab_stats_t *)(void *)ss) ==
+		CHECK(xtc_slab_stat(slab, (xtc_slab_stat_t *)(void *)ss) ==
 		    XTC_OK);
 		free(ss);
 		xtc_slab_free(slab, obj);

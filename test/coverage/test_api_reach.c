@@ -736,7 +736,7 @@ static void
 reap_watch(void *arg)
 {
 	struct reap_st *s = arg;
-	xtc_slab_stats_t st = XTC_SLAB_STATS_INIT;
+	xtc_slab_stat_t st = XTC_SLAB_STAT_INIT;
 	munit_assert_int(xtc_slab_stat(s->slab, &st), ==, XTC_OK);
 	s->before = st.reaps;
 	(void)xtc_proc_sleep(30 * MS);

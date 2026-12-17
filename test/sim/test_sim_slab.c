@@ -104,7 +104,7 @@ run_slab(uint64_t seed, int *out_done, int *out_dbl,
 {
 	xtc_exec_t *e = NULL;
 	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
-	xtc_slab_stats_t st;
+	xtc_slab_stat_t st;
 	int i, rc;
 
 	xtc_atomic_store_i32(&g_dbl, 0, xtc_mo_seq_cst);

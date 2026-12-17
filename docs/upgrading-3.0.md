@@ -125,6 +125,12 @@ lists them under "Renamed in 3.0":
   `xtc_sim_sched_pessimal_enable`; `xtc_sim_ext_t` is
   `xtc_sim_external_t`.
 
+One stable 2.x header has a rename of the same kind, so that a struct
+takes the name of the function that fills it: `xtc_slab.h`'s
+`xtc_slab_stats_t` and `XTC_SLAB_STATS_INIT` are `xtc_slab_stat_t` and
+`XTC_SLAB_STAT_INIT` (the layout is the same).  A stable name changes
+only in a major, so this is the one chance; the sed script renames it.
+
 A few calls keep their names and change a type or a code.  The sed
 script cannot see those, so `scripts/migrate-3.0.txt` lists each as a
 `[same name]` line; read the caller at each one:
@@ -487,7 +493,8 @@ arguments.  Before 3.0.0 a development release may make such a change
   `xtc_recv_match` under a new name, which an old binary never calls:
   it calls `xtc_recv_match` (above).  `xtc_par_stats_t` and
   `XTC_PAR_STATS_INIT` keep their layout under their new names, so
-  only the source changes.
+  only the source changes, and so do `xtc_slab_stats_t` and
+  `XTC_SLAB_STATS_INIT`.
 
 The changes, one by one:
 
@@ -498,6 +505,10 @@ The changes, one by one:
 - `xtc_par_stat` fills an `xtc_par_stat_t` (it was `xtc_par_stats_t`),
   started from `XTC_PAR_STAT_INIT` (it was `XTC_PAR_STATS_INIT`): the
   struct takes its function's name.  Same layout.
+- `xtc_slab_stat` fills an `xtc_slab_stat_t` (it was `xtc_slab_stats_t`
+  in 2.x and in 2026.12.15), started from `XTC_SLAB_STAT_INIT` (it was
+  `XTC_SLAB_STATS_INIT`), for the same reason.  Same layout;
+  `scripts/migrate-3.0.sed` renames both.
 - `xtc_barrier_create(parties, opts, &b)` takes the count as its first
   argument and the options (NULL for the defaults) after it; the
   2026.12.15 form `xtc_barrier_create(&o, &b)` with `o.parties` is

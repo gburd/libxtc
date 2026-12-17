@@ -192,6 +192,12 @@ s/(^|[^A-Za-z0-9_])XTC_SLAB_OPTS_DEFAULT([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)
 s/(^|[^A-Za-z0-9_])XTC_SLAB_OPTS_DEFAULT([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1XTC_SLAB_OPTS_INIT\2/g
 s/(^|[^A-Za-z0-9_])xtc_slab_pressure_listen_ex([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_slab_pressure_create\2/g
 s/(^|[^A-Za-z0-9_])xtc_slab_pressure_listen_ex([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_slab_pressure_create\2/g
+s/(^|[^A-Za-z0-9_])xtc_slab_stats([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_slab_stat\2/g
+s/(^|[^A-Za-z0-9_])xtc_slab_stats([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_slab_stat\2/g
+s/(^|[^A-Za-z0-9_])XTC_SLAB_STATS_INIT([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1XTC_SLAB_STAT_INIT\2/g
+s/(^|[^A-Za-z0-9_])XTC_SLAB_STATS_INIT([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1XTC_SLAB_STAT_INIT\2/g
+s/(^|[^A-Za-z0-9_])xtc_slab_stats_t([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_slab_stat_t\2/g
+s/(^|[^A-Za-z0-9_])xtc_slab_stats_t([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_slab_stat_t\2/g
 s/(^|[^A-Za-z0-9_])xtc_sleep_ns([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_thrd_sleep_ns\2/g
 s/(^|[^A-Za-z0-9_])xtc_sleep_ns([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_thrd_sleep_ns\2/g
 s/(^|[^A-Za-z0-9_])xtc_stack_size([^A-Za-z0-9_.]|\.([^h]|h[A-Za-z0-9_]|$)|$)/\1xtc_runtime_get_stack_size\2/g

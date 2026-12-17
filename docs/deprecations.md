@@ -206,7 +206,8 @@ one fails to build against 3.0, and `scripts/migrate-3.0.sed` moves it.
 A row whose two names match keeps its name and changes a type or a
 code.  The table also holds the four 2.9 names of the `xtc_aio` offset
 calls (`xtc_aio_read` and the rest), which 3.0 renamed to the p-names
-with the same arguments.
+with the same arguments, and the struct `xtc_slab_stat` fills, renamed
+for its function in a stable header (`xtc_slab_stats_t`).
 
 <!-- renames3:begin -->
 | 2.x name | 3.0 name | Kind | Notes |
@@ -242,6 +243,9 @@ with the same arguments.
 | `xtc_sim_io_ns_crash()` | `xtc_sim_io_ns_crash()` | function | a change past the model's bounds is XTC_E_RESOURCE, a configured cap (rule E2), XTC_E_RANGE in 2.x |
 | `xtc_sim_net_latency()` | `xtc_sim_net_latency_enable()` | function | xtc_sim.h: a knob is named for its verb, enable, as every other xtc_sim knob (rule N1); same arguments |
 | `xtc_sim_sched_pessimal()` | `xtc_sim_sched_pessimal_enable()` | function | as xtc_sim_net_latency |
+| `xtc_slab_stats` | `xtc_slab_stat` | tag | the tag of xtc_slab_stats_t (struct xtc_slab_stats) |
+| `XTC_SLAB_STATS_INIT` | `XTC_SLAB_STAT_INIT` | macro | as xtc_slab_stats_t |
+| `xtc_slab_stats_t` | `xtc_slab_stat_t` | type | xtc_slab.h: the struct takes its function's name, xtc_slab_stat, as xtc_par_stat_t, xtc_blocking_stat_t and xtc_lockmgr_stat_t do (rule N2); same layout |
 | `xtc_topo_cpu` | `xtc_topology_cpu` | tag | the tag of xtc_topo_cpu_t (struct xtc_topo_cpu) |
 | `XTC_TOPO_CPU_INIT` | `XTC_TOPOLOGY_CPU_INIT` | macro | as xtc_topo_cpu_t |
 | `xtc_topo_cpu_t` | `xtc_topology_cpu_t` | type | xtc_thread.h: one spelling of the noun, the one xtc_topology uses (rule N2) |

@@ -1295,7 +1295,7 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 	slot = __slot_from_obj(s, obj);
 
 	if (XTC_UNLIKELY(__rz_check(s, slot))) {
-		/* Redzone violation: counted in xtc_slab_stats
+		/* Redzone violation: counted in xtc_slab_stat_t
 		 * (redzone_violations) and reported through the library
 		 * logger -- a no-op until the application installs one with
 		 * xtc_log_set_default.  Library code never writes to the
@@ -1422,9 +1422,9 @@ xtc_slab_reap(xtc_slab_t *s)
 }
 
 int
-xtc_slab_stat(const xtc_slab_t *s, xtc_slab_stats_t *uout)
+xtc_slab_stat(const xtc_slab_t *s, xtc_slab_stat_t *uout)
 {
-	xtc_slab_stats_t full, *out = &full;
+	xtc_slab_stat_t full, *out = &full;
 	uint64_t ctor_fail = 0, live;
 	int i;
 	if (s == NULL || !__XTC_SIZED_OUT_OK(uout)) return XTC_E_INVAL;

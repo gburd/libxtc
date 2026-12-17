@@ -23,6 +23,10 @@ xtc_thread.h:
 	po.sched = XTC_SCHED_IDLE; if (got == XTC_SCHED_NORMAL) {}
 	/* keep: XTC_SCHED_DEFAULT XTC_SCHED_YIELD xtc_topology_cpu_t */
 
+xtc_slab.h:
+	xtc_slab_stats_t st = XTC_SLAB_STATS_INIT; struct xtc_slab_stats *ss = &st;
+	/* keep: xtc_slab_stat(s, &st) xtc_slab_stat_t XTC_SLAB_STAT_INIT */
+
 xtc_par.h:
 	(void)xtc_par_stats(p, &st);
 	if (w->state == XTC_PAR_IDLE || w->state == XTC_PAR_PARKED ||

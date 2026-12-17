@@ -180,8 +180,8 @@ typedef struct xtc_slab_opts {
 	.node = -1 \
 }
 
-typedef struct xtc_slab_stats {
-	size_t   size;              /* sizeof(xtc_slab_stats_t): XTC_SLAB_STATS_INIT */
+typedef struct xtc_slab_stat {
+	size_t   size;              /* sizeof(xtc_slab_stat_t): XTC_SLAB_STAT_INIT */
 	uint64_t alloc_fast;        /* magazine hit */
 	uint64_t alloc_slow;        /* magazine miss -> cache lock */
 	uint64_t free_fast;
@@ -194,9 +194,9 @@ typedef struct xtc_slab_stats {
 	uint64_t reaps;
 	uint64_t oom_fails;
 	uint64_t redzone_violations;
-} xtc_slab_stats_t;
+} xtc_slab_stat_t;
 
-#define XTC_SLAB_STATS_INIT { .size = sizeof(xtc_slab_stats_t) }
+#define XTC_SLAB_STAT_INIT { .size = sizeof(xtc_slab_stat_t) }
 
 /*
  * PUBLIC: int  xtc_slab_create __P((const xtc_slab_opts_t *, xtc_slab_t **));
@@ -206,7 +206,7 @@ typedef struct xtc_slab_stats {
  * PUBLIC: void  xtc_slab_free __P((xtc_slab_t *, void *));
  *
  * PUBLIC: int  xtc_slab_reap __P((xtc_slab_t *));
- * PUBLIC: int  xtc_slab_stat __P((const xtc_slab_t *, xtc_slab_stats_t *));
+ * PUBLIC: int  xtc_slab_stat __P((const xtc_slab_t *, xtc_slab_stat_t *));
  *
  * PUBLIC: xtc_slab_off_t xtc_slab_offset __P((const xtc_slab_t *, const void *));
  * PUBLIC: void *xtc_slab_resolve __P((const xtc_slab_t *, xtc_slab_off_t));
@@ -233,7 +233,7 @@ XTC_API void  xtc_slab_free(xtc_slab_t *slab, void *obj);
 XTC_API int   xtc_slab_reap(xtc_slab_t *slab);
 
 /* @context ANY */
-XTC_API int   xtc_slab_stat(const xtc_slab_t *slab, xtc_slab_stats_t *out);
+XTC_API int   xtc_slab_stat(const xtc_slab_t *slab, xtc_slab_stat_t *out);
 
 /* Shared-memory helpers -- convert between process-local pointer
  * and a stable offset.  In PROCESS_LOCAL mode these are still

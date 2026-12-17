@@ -33,7 +33,7 @@
 .Ft int
 .Fn xtc_slab_reap_all "void"
 .Ft int
-.Fn xtc_slab_stat "const xtc_slab_t *slab" "xtc_slab_stats_t *out"
+.Fn xtc_slab_stat "const xtc_slab_t *slab" "xtc_slab_stat_t *out"
 .Ft xtc_slab_off_t
 .Fn xtc_slab_offset "const xtc_slab_t *slab" "const void *p"
 .Ft "void *"
@@ -191,7 +191,7 @@ or the call returns
 writes at most
 .Fa out->size
 bytes; initialize the stats with
-.Dv XTC_SLAB_STATS_INIT .
+.Dv XTC_SLAB_STAT_INIT .
 .Pp
 .Fn xtc_slab_alloc
 returns a fresh object pointer or NULL on OOM.
