@@ -81,6 +81,13 @@ it (test/dist/test_deprecated.sh).
   a short transfer, as with `xtc_aio_pread`; `xtc_aio_submitn` refuses
   one with `XTC_AIO_LINK` (`XTC_E_INVAL`), since it could never move
   all its bytes.
+- `xtc_reg_register(r, name, pid)`, deprecated in 2.2, stays in 3.0 as
+  the short form of `xtc_reg_put(r, name, pid, NULL, 0)`.  Its arguments
+  are the 2.x ones, but a taken name is `XTC_E_EXIST`, as from
+  `xtc_reg_put` (2.x: `XTC_E_INVAL`); `scripts/migrate-3.0.txt` lists it
+  as a `[same name]` line.  `xtc_reg_register_dup` and
+  `xtc_reg_register_mon` are gone: they are `xtc_reg_put` with
+  `XTC_REG_DUP` or `XTC_REG_MONITOR`.
 - `XTC_DEPRECATED` and `XTC_NO_DEPRECATION_WARNINGS` stay, for names a
   later 3.x release deprecates.
 
@@ -480,3 +487,6 @@ the C library's conventions; a program already built against
   arguments, and its predicate type is `xtc_match_info_fn`.  A call in
   the 2026.12.15 form fails to compile; rename it, and rename its
   predicate's type.
+- `xtc_reg_register(r, name, pid)` is back, as the short form of
+  `xtc_reg_put(r, name, pid, NULL, 0)`.  Nothing to change; a program
+  may use it where it puts a unique name with no value.

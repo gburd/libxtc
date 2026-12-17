@@ -179,12 +179,15 @@ argument order, an exception to rule N3 the same page explains.
 ## CHANGED (3.0): the deprecated 2.x names are removed
 
 Every name 2.x deprecated is gone from the 3.0 headers and from
-libxtc.so.3: the 94 rows of docs/deprecations.md's table other than the
-lock layer's four frozen aliases (80 functions, 4 type names, 6
+libxtc.so.3: the 93 rows of docs/deprecations.md's table other than the
+lock layer's four frozen aliases (79 functions, 4 type names, 6
 initializer macros, and the 4 `XTC_PARK_*` enumerators).  That covers
 the 2.2 renames, `xtc_exit_pid_deadline`, the 2.9 `_d`, `_mt`, and `_ex`
 renames, `xtc_aio_open`, which returned a descriptor in the int, and
-the `xtc_rwlock_*` bridges with the `xtc_rwlock_t` typedef.  The four
+the `xtc_rwlock_*` bridges with the `xtc_rwlock_t` typedef.
+`xtc_reg_register` stays, as the short form of a unique
+`xtc_reg_put` (a taken name is `XTC_E_EXIST` under it, `XTC_E_INVAL` in
+2.x).  The four
 `xtc_aio` data calls that returned a count in the int,
 `xtc_aio_pread`, `_pwrite`, `_preadv`, and `_pwritev`, keep their
 names with the 2.9 out-parameter form (below).  The lock layer's four aliases went with its

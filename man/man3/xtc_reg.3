@@ -7,6 +7,7 @@
 .Nm xtc_reg_create ,
 .Nm xtc_reg_destroy ,
 .Nm xtc_reg_put ,
+.Nm xtc_reg_register ,
 .Nm xtc_reg_get ,
 .Nm xtc_reg_del ,
 .Nm xtc_reg_visit ,
@@ -26,6 +27,8 @@
 .Fn xtc_reg_destroy "xtc_reg_t *r"
 .Ft int
 .Fn xtc_reg_put "xtc_reg_t *r" "const char *name" "xtc_pid_t pid" "void *value" "unsigned flags"
+.Ft int
+.Fn xtc_reg_register "xtc_reg_t *r" "const char *name" "xtc_pid_t pid"
 .Ft int
 .Fn xtc_reg_get "xtc_reg_t *r" "const char *name" "xtc_pid_t *out_pid"
 .Ft int
@@ -169,6 +172,12 @@ Retry, or put without the flag and call
 yourself.
 If the reaper itself cannot establish the monitor, it drops the pid's
 names at once rather than leave them to outlive it.
+.Pp
+.Fn xtc_reg_register
+is
+.Fn xtc_reg_put
+with no value and no flags, the common case of binding a unique name,
+with the same codes.
 .Pp
 .Fn xtc_reg_visit
 calls
@@ -334,7 +343,7 @@ xtc_reg_t *r = xtc_app_registry(app);
 xtc_pid_t pid;
 
 /* Bind a name to my process. */
-xtc_reg_put(r, "metrics_proc", xtc_self(), NULL, 0);
+xtc_reg_register(r, "metrics_proc", xtc_self());
 
 /* From elsewhere: */
 if (xtc_reg_get(r, "metrics_proc", &pid) == XTC_OK)
@@ -359,6 +368,7 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_reg_get ,
 .Fn xtc_reg_members ,
 .Fn xtc_reg_put ,
+.Fn xtc_reg_register ,
 .Fn xtc_reg_visit
 .It Dv FIBER
 parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its description says it refuses.
@@ -378,3 +388,10 @@ only inside the callback or handler its description names; must not park.
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Fn xtc_reg_register
+was deprecated in 2.2 for
+.Fn xtc_reg_put ;
+3.0 keeps it as the short form of a unique put, and a taken name is
+.Dv XTC_E_EXIST
+under it, where the 2.x name returned
+.Dv XTC_E_INVAL .

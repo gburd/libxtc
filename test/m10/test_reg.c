@@ -45,11 +45,13 @@ test_reg_basic(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_reg_count(r), ==, 0);
 
 	munit_assert_int(xtc_reg_put(r, "alpha", pid_a, NULL, 0), ==, XTC_OK);
-	munit_assert_int(xtc_reg_put(r, "beta", pid_b, NULL, 0), ==, XTC_OK);
+	munit_assert_int(xtc_reg_register(r, "beta", pid_b), ==, XTC_OK);
 	munit_assert_int(xtc_reg_count(r), ==, 2);
 
 	/* Duplicate name rejected. */
 	munit_assert_int(xtc_reg_put(r, "alpha", pid_b, NULL, 0), ==, XTC_E_EXIST);
+	munit_assert_int(xtc_reg_register(r, "beta", pid_a), ==, XTC_E_EXIST);
+	munit_assert_int(xtc_reg_register(NULL, "beta", pid_a), ==, XTC_E_INVAL);
 
 	/* whereis */
 	munit_assert_int(xtc_reg_get(r, "alpha", &got), ==, XTC_OK);

@@ -584,6 +584,17 @@ out:
 }
 
 /*
+ * PUBLIC: int       xtc_reg_register __P((xtc_reg_t *, const char *, xtc_pid_t));
+ *
+ * The common put: a unique name, no value, no monitor.
+ */
+int
+xtc_reg_register(xtc_reg_t *r, const char *name, xtc_pid_t pid)
+{
+	return xtc_reg_put(r, name, pid, NULL, 0);
+}
+
+/*
  * PUBLIC: int       xtc_reg_visit __P((xtc_reg_t *, const char *, xtc_reg_visit_fn, void *, int *));
  *
  * Call fn(pid, value, user) for each entry under `name`, holding the

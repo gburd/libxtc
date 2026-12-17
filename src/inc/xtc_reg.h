@@ -45,6 +45,7 @@ typedef int (*xtc_reg_visit_fn)(xtc_pid_t pid, void *value, void *user);
  * PUBLIC: int       xtc_svr_call_name __P((xtc_reg_t *, const char *, const void *, size_t, void **, size_t *, int64_t));
  * PUBLIC: int       xtc_reg_members __P((xtc_reg_t *, const char *, int (*)(xtc_pid_t, void *), void *));
  * PUBLIC: int       xtc_reg_put __P((xtc_reg_t *, const char *, xtc_pid_t, void *, unsigned));
+ * PUBLIC: int       xtc_reg_register __P((xtc_reg_t *, const char *, xtc_pid_t));
  * PUBLIC: int       xtc_reg_visit __P((xtc_reg_t *, const char *, xtc_reg_visit_fn, void *, int *));
  * PUBLIC: int       xtc_reg_whereis_wait __P((xtc_reg_t *, const char *, xtc_pid_t, int64_t, xtc_pid_t *));
  * PUBLIC: int       xtc_reg_send_wait __P((xtc_reg_t *, const char *, const void *, size_t, int64_t));
@@ -155,6 +156,12 @@ XTC_API int  xtc_reg_members(xtc_reg_t *r, const char *key,
 /* @context ANY */
 XTC_API int  xtc_reg_put(xtc_reg_t *r, const char *name, xtc_pid_t pid,
                          void *value, unsigned flags);
+/* xtc_reg_put(r, name, pid, NULL, 0): register a unique name, the common
+ * case.  Codes as xtc_reg_put (XTC_E_EXIST for a taken name).
+ *
+ * @context ANY
+ */
+XTC_API int  xtc_reg_register(xtc_reg_t *r, const char *name, xtc_pid_t pid);
 /* @context ANY */
 XTC_API int  xtc_reg_visit(xtc_reg_t *r, const char *name,
                            xtc_reg_visit_fn fn, void *user, int *out_n);

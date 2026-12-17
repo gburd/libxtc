@@ -6,6 +6,7 @@
 int       xtc_reg_del __P((xtc_reg_t *, const char *, xtc_pid_t));
 int       xtc_reg_get __P((xtc_reg_t *, const char *, xtc_pid_t *));
 int       xtc_reg_put __P((xtc_reg_t *, const char *, xtc_pid_t, void *, unsigned));
+int       xtc_reg_register __P((xtc_reg_t *, const char *, xtc_pid_t));
 int       xtc_reg_send_wait __P((xtc_reg_t *, const char *, const void *, size_t, int64_t));
 int       xtc_reg_visit __P((xtc_reg_t *, const char *, xtc_reg_visit_fn, void *, int *));
 int __xtc_orc_start_wait __P((xtc_notify_t *, void (*)(void *), void *));

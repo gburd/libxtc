@@ -130,7 +130,7 @@ otherwise; code that tested its result drops the test when it moves.
 | `xtc_rcu_synchronize_d()` | `xtc_rcu_domain_synchronize()` | function | 2.9: the handle names the call first (rule N1); same arguments |
 | `xtc_recv_match_ex()` | `xtc_recv_match_info()` | function | 3.0: same arguments; its predicate type is xtc_match_info_fn |
 | `xtc_recv_match_since()` | `xtc_recv_match_info()` | function | 3.0: call it as xtc_recv_match_info(mark, fn, user, &m, &n, NULL, timeout_ns); fn takes (const xtc_msg_info_t *msg, void *user) and reads msg->data and msg->data_size |
-| `xtc_reg_register()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, 0); a taken name is XTC_E_EXIST (the old name: XTC_E_INVAL) |
+| `xtc_reg_register()` | `xtc_reg_register()` | changed | 3.0 keeps it, as xtc_reg_put(r, name, pid, NULL, 0); a taken name is XTC_E_EXIST under it (2.x: XTC_E_INVAL), so check the error handling |
 | `xtc_reg_register_dup()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, key, pid, NULL, XTC_REG_DUP) |
 | `xtc_reg_register_mon()` | `xtc_reg_put()` | function | call it as xtc_reg_put(r, name, pid, NULL, XTC_REG_MONITOR) |
 | `xtc_reg_unregister()` | `xtc_reg_del()` | function | call it as xtc_reg_del(r, name, XTC_PID_NONE); a miss is XTC_E_NOTFOUND (the old name: XTC_E_INVAL) |
