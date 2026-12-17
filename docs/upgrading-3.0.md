@@ -221,7 +221,10 @@ Three of them change more than the argument list:
   *user)`.  A 2.x `xtc_recv_match_since` predicate, an `xtc_match_fn`,
   reads `msg->data` and `msg->data_size` where it took `data` and
   `size`.  `xtc_match_fn` itself is unchanged.  Off a proc,
-  `xtc_recv_match` returns `XTC_E_STATE` (2.x: `XTC_E_INVAL`).
+  `xtc_recv_match` returns `XTC_E_STATE` (2.x: `XTC_E_INVAL`).  Build
+  the move with `-Werror=incompatible-pointer-types`, since gcc 13 and
+  older and clang 15 and older only warn when a predicate's type does
+  not match (and the call then never matches).
 - A NULL `out_applied` is not an error: the 2.x `_ex` name refused it
   with `XTC_E_INVAL`.
 - A NULL notify or barrier opts takes the defaults.  The barrier's
@@ -511,7 +514,10 @@ The changes, one by one:
   shown an `xtc_msg_info_t`, is `xtc_recv_match_info` with the same
   arguments, and its predicate type is `xtc_match_info_fn`.  A call in
   the 2026.12.15 form fails to compile; rename it, and rename its
-  predicate's type.
+  predicate's type.  Build the move with
+  `-Werror=incompatible-pointer-types`, since gcc 13 and older and
+  clang 15 and older only warn when a predicate's type does not match
+  (and the call then never matches).
 - `xtc_reg_register(r, name, pid)` is back, as the short form of
   `xtc_reg_put(r, name, pid, NULL, 0)`.  Nothing to change; a program
   may use it where it puts a unique name with no value.
