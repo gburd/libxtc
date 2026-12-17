@@ -37,6 +37,16 @@
 # field, the symbols a version node; 2.x -> 3.0: the deprecated names
 # go), so the job SKIPS (exit 0, says why).
 #
+# Before 3.0.0, the first LTS release of the 3 line, a development release
+# may change a signature or a layout in place (docs/abi-stability.md,
+# "Breaks between development releases before 3.0.0"), and the base's
+# consumer then fails where it tests the old form.  For such a base,
+# test/abi/compat-breaks/BASE_TAG.sed (taken from THIS tree) cuts exactly
+# those checks from the consumer before it is built, and the script prints
+# the break each "# break:" line of it names.  An exception applies only
+# while its tag is the base: once a later release is the base, the file
+# is not read, and it should be deleted.
+#
 # Exit 0 pass or skip, 1 the consumer failed against HEAD, 2 setup error.
 # env: CC (default cc), JOBS, COMPAT_OUT (work dir, default a temp dir),
 #      COMPAT_FORCE=1 runs even against a 1.x base (expected to FAIL; for
@@ -151,6 +161,23 @@ git archive "$base" | tar x -C "$out/base-src"
 }
 libs=$(sed -n 's/^LIBS[[:space:]]*=//p' "$out/head-build/Makefile")
 git show "$base:$consumer" > "$out/consumer.c"
+
+# Cut the base's documented breaks, if any (see the header).  A file that
+# names no break or cuts nothing is stale, and it is refused rather than
+# reported as a cut.
+breaks="$src/test/abi/compat-breaks/$base.sed"
+if [ -f "$breaks" ]; then
+	nbreaks=$(grep -c '^# break: ' "$breaks" || true)
+	sed -f "$breaks" "$out/consumer.c" > "$out/consumer-cut.c"
+	if [ "$nbreaks" -eq 0 ] || cmp -s "$out/consumer.c" "$out/consumer-cut.c"; then
+		echo "compat-check: $breaks names no break or cuts nothing from" \
+		    "$base's consumer" >&2
+		exit 2
+	fi
+	mv "$out/consumer-cut.c" "$out/consumer.c"
+	echo "compat-check: $base: $nbreaks documented break(s) cut from the consumer:" \
+	    "$(sed -n 's/^# break: //p' "$breaks" | paste -s -d ';' - | sed 's/;/; /g')"
+fi
 
 # The consumer's NEWER-struct cases play a caller whose struct is larger
 # than the library's: `bigsz = sizeof(T) + slack`, with an unknown tail

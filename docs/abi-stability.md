@@ -351,7 +351,11 @@ POLICY for later releases, written into the map's header:
   node it inherits from (GNU ld needs the parent defined first; an
   explicit name still binds before the `xtc_*` glob).
 - A symbol never moves out of the node it shipped in, and a released
-  node is never edited.  A changed signature is a new name (or a major).
+  node is never edited.  From 3.0.0 on, a changed signature is a new
+  name (or a major).  Before 3.0.0, a development release may change a
+  signature under the same symbol and node ("Breaks between
+  development releases before 3.0.0", under
+  [Long-term support and release lines](#long-term-support-and-release-lines-policy)).
 - A major release starts over with one `XTC_<MAJOR>.0` node and a new
   SONAME (`libxtc.so.MAJOR`).
 
@@ -750,6 +754,22 @@ A development release's body is the dist/release-notes.md committed
 with it, and the workflow refuses a CalVer tag without one; an LTS
 release's body is its debian/changelog entry.
 
+**Breaks between development releases before 3.0.0.**  Until 3.0.0,
+the first LTS release of the 3 line, a development release may change
+a function's signature or a struct's layout under the same symbol and
+the same node, XTC_3.0.  Its release notes and
+[Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }})
+name each such change, and a program built against the earlier
+development release must be rebuilt.  An old binary is not refused: the
+library is still libxtc.so.3 with the same node, so it loads, calls the
+changed function with the old arguments or hands it a struct of the old
+layout, and misbehaves (it can crash, get a wrong result, or have the
+library store through a garbage pointer).  A function that was renamed
+or removed fails with a symbol lookup error instead, at its first call
+(or at load, for a binary that binds every symbol at start).  The rule
+under "Symbol versions" above, that a changed signature is a new name
+or a major, binds from 3.0.0 on.
+
 **What an LTS patch may change.**  Fixes only.  A patch release (a
 2.9.x or a 2.1.x):
 
@@ -823,6 +843,14 @@ v2.2.0 (the last SemVer release from `main`) when there is none.  An
 LTS tree takes the previous release of its minor (2.1.5 for 2.1.6).
 `main` between development releases, and a new LTS line's first
 release, take the newest CalVer tag in their history.
+
+A break between development releases before 3.0.0 (above) fails the
+previous release's consumer where it tests the old form.  For such a
+base, `test/abi/compat-breaks/<tag>.sed` cuts exactly those checks from
+the consumer, with a header naming the change and the commit that made
+it, and compat-check prints each cut it makes; every other check still
+runs.  The file applies only while its tag is the base, and goes once
+a later release is.
 
 **Security fixes** follow the process in SECURITY.md: private report,
 fix on every supported line, coordinated release.

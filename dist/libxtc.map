@@ -56,8 +56,10 @@
  *     the xtc_* glob), so they carry @@XTC_2.N and a consumer that uses
  *     them cannot load against a 2.(N-1) library.
  *   - Symbols are never moved out of the node they shipped in, and a
- *     node is never edited after its release.  A changed signature is a
- *     NEW function name (or a MAJOR).
+ *     node is never edited after its release.  From 3.0.0 on, a changed
+ *     signature is a NEW function name (or a MAJOR); before it, a
+ *     development release may change one in place (docs/abi-stability.md,
+ *     "Breaks between development releases before 3.0.0").
  *   - A MAJOR release starts over with a single XTC_<MAJOR>.0 node and a
  *     new SONAME (libxtc.so.MAJOR), as 3.0 did: the 2.x nodes XTC_2.0 to
  *     XTC_2.9 are gone with the SONAME libxtc.so.2; test/m0/test_symbols.sh [C9] checks

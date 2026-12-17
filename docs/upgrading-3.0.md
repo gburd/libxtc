@@ -460,8 +460,33 @@ Tagged PROC, an int result, and no code named for a call off a proc: `xtc_bracke
 
 The development release 2026.12.15 is the first of the 3 line.  These
 changes came after it, from a review of the 3.0 API against 2.9 and
-the C library's conventions; a program already built against
-2026.12.15 needs them.
+the C library's conventions.  A program built against 2026.12.15 must
+be rebuilt, not only recompiled where the compiler stops it: the
+library is still libxtc.so.3 with the one node XTC_3.0, so an old
+binary loads, and the calls below that kept their names take different
+arguments.  Before 3.0.0 a development release may make such a change
+([ABI stability]({{ '/reference/abi-stability/' | relative_url }}),
+"Breaks between development releases before 3.0.0").
+
+- Four functions keep their names and take different arguments:
+  `xtc_barrier_create`, `xtc_lrlock_create`, `xtc_alrlock_create`, and
+  `xtc_recv_match`, whose predicate type `xtc_match_fn` changed with
+  it.  An old binary calls them with the 2026.12.15 arguments: a
+  marked `xtc_recv_match` calls the mark as its predicate and crashes,
+  and the creates read their options from where the old call passed
+  its out pointer, and can store the handle through a garbage pointer.
+- Two structs changed layout: `xtc_barrier_opts_t` lost `parties` (24
+  bytes to 16), and `xtc_lrlock_opts_t` lost `data_size` (64 bytes to
+  56, every field after `name` 8 bytes earlier).
+- The renames: `xtc_aio_read`, `_write`, `_readv`, and `_writev` are
+  gone from the library, so an old binary that calls one fails with a
+  symbol lookup error.  `xtc_recv_match_info` is the 2026.12.15
+  `xtc_recv_match` under a new name, which an old binary never calls:
+  it calls `xtc_recv_match` (above).  `xtc_par_stats_t` and
+  `XTC_PAR_STATS_INIT` keep their layout under their new names, so
+  only the source changes.
+
+The changes, one by one:
 
 - `xtc_aio_read`, `_write`, `_readv`, and `_writev` are
   `xtc_aio_pread`, `_pwrite`, `_preadv`, and `_pwritev`, with the same
