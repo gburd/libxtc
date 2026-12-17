@@ -223,12 +223,15 @@ refuses one that is linked (`XTC_E_INVAL`: it could never move all its
 bytes, so its link would never be followed).  `test_aio_preadn`
 (`/short_at_eof`) and `test_aio` (`/submitn`) cover them.
 
-## CHANGED (3.0): the lock layer is unfrozen, and six `_ex` and `_create_opts` names fold into their base
+## CHANGED (3.0): the lock layer is unfrozen, five `_ex` and `_create_opts` names fold into their base, and `xtc_recv_match_ex` is renamed
 
 Through 2.x the lock layer was frozen (its structs kept the 1.0 layout,
 and a better name was added beside the old one), and six calls had an
 `_ex` or `_create_opts` twin the conventions do not allow, because the
-base name held a signature that could not take the extra argument.
+base name held a signature that could not take the extra argument.  In
+3.0 five of them fold into their base call, and the sixth,
+`xtc_recv_match_ex`, is renamed `xtc_recv_match_info`, since
+`xtc_recv_match` keeps its 2.x arguments.
 [Upgrading to 3.0]({{ '/reference/upgrading-3.0/' | relative_url }}),
 "Lock layer" and "Folded names", has the before and after of each call.
 
