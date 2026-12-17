@@ -571,6 +571,40 @@ test_lrlock_max_readers(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* NULL opts takes the defaults: the lock works with no name or callbacks. */
+static MunitResult
+test_lrlock_null_opts(const MunitParameter p[], void *d)
+{
+	xtc_lrlock_t *lr;
+	const struct dict *rd;
+	struct dict *wr;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), NULL, &lr),
+	    ==, XTC_OK);
+
+	rd = xtc_lrlock_read_begin(lr);
+	munit_assert_not_null(rd);
+	munit_assert_int(rd->n, ==, 0);
+	xtc_lrlock_read_end(lr);
+
+	wr = xtc_lrlock_write_begin(lr);
+	munit_assert_not_null(wr);
+	wr->items[0].key = 3;
+	wr->items[0].value = 30;
+	wr->n = 1;
+	xtc_lrlock_publish_full_sync(lr);
+	xtc_lrlock_write_end(lr);
+
+	rd = xtc_lrlock_read_begin(lr);
+	munit_assert_int(rd->n, ==, 1);
+	munit_assert_int(rd->items[0].value, ==, 30);
+	xtc_lrlock_read_end(lr);
+
+	xtc_lrlock_destroy(lr);
+	return MUNIT_OK;
+}
+
 static MunitResult
 test_alrlock_alias(const MunitParameter p[], void *d)
 {
@@ -683,6 +717,7 @@ static MunitTest tests[] = {
 	{ "/lrlock_oplog_grow", test_lrlock_oplog_grow, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_oplog_oom", test_lrlock_oplog_oom, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_max_readers", test_lrlock_max_readers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/lrlock_null_opts", test_lrlock_null_opts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/alrlock_alias", test_alrlock_alias, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_thread_churn", test_lrlock_thread_churn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_replay_aligned", test_lrlock_replay_aligned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
