@@ -632,8 +632,9 @@ link and one atomics layer, are that gate's own numbering, not these.)
       the type of its first argument minus xtc_ and _t.  Three closed
       sets are exceptions, and adding to one needs a line here:
       the ambient process (xtc_self, xtc_send[_owned|_wait],
-      xtc_recv[_match|_correlate], xtc_link, xtc_unlink, xtc_monitor,
-      xtc_demonitor, xtc_exit_self, xtc_exit_pid[_timeout], xtc_yield)
+      xtc_recv[_match|_match_info|_correlate], xtc_link, xtc_unlink,
+      xtc_monitor, xtc_demonitor, xtc_exit_self, xtc_exit_pid[_timeout],
+      xtc_yield)
       and the calling OS thread (xtc_thread_set_cpus, _set_qos,
       _set_sched, xtc_thrd_wait);
       the base (alloc, clocks, sleep, strerror, err_*, version, strl*,
@@ -659,10 +660,11 @@ link and one atomics layer, are that gate's own numbering, not these.)
       domain `_d` calls (xtc_rcu_domain_*), the batch `_mt` calls
       (xtc_batch_post*), xtc_down_decode_ex (xtc_down_info) and
       xtc_runtime_tuning_check_ex (xtc_runtime_tuning_visit), with
-      deprecated bridges that 3.0 removed.  3.0 folded the rest into
-      their base calls: xtc_notify_create_opts, xtc_barrier_create_opts,
-      xtc_recv_match_ex (and _since), xtc_net_apply_tcp_opts_ex,
-      xtc_lrlock_create_ex and xtc_alrlock_create_ex
+      deprecated bridges that 3.0 removed.  3.0 folded five more into
+      their base calls (xtc_notify_create_opts, xtc_barrier_create_opts,
+      xtc_net_apply_tcp_opts_ex, xtc_lrlock_create_ex and
+      xtc_alrlock_create_ex), renamed xtc_recv_match_ex to
+      xtc_recv_match_info, and removed xtc_recv_match_since
       (docs/upgrading-3.0.md, "Folded names").
 
 7. LIFECYCLE (one meaning per verb)
