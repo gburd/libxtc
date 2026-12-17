@@ -5,6 +5,8 @@ one.  Not compiled.  A line holding "keep:" must come out unchanged.
 Every row of that table has a use here.
 
 	/* keep: xtc_sim_buggify_active_count() is not a renamed name */
+	#include "xtc_async.h"	/* keep: a header's file name, not a call */
+	#include <xtc_async.h>	/* keep: the same in angle brackets */
 
 xtc_aio.h (2.9):
 	rc = xtc_aio_read(fd, buf, len, off, &n);
