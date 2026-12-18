@@ -144,6 +144,18 @@ be deterministic
 For non-deterministic mutations, use
 .Fn xtc_lrlock_publish_full_sync
 which copies the entire data block instead of replaying ops.
+The copy is the lock's
+.Fa sync_fn ,
+or
+.Xr memcpy 3
+when it has none, as it is for the first publish; through 2.9.0 a lock
+without a
+.Fa sync_fn
+copied nothing there, so its writer's copy lagged by one publish.
+.Fn xtc_lrlock_publish
+replays the operations and copies nothing else, so a writer that
+changes the data directly publishes with
+.Fn xtc_lrlock_publish_full_sync .
 If the operation log cannot grow to hold an operation (out of memory),
 the operation is still applied to the writer's copy, and the next
 publish copies the whole data block, with the lock's

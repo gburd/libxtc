@@ -74,7 +74,10 @@ typedef struct xtc_lrlock xtc_lrlock_t;
 typedef void (*xtc_lrlock_apply_fn)(void *data, const void *op, size_t op_size);
 
 /* Synchronize destination from source -- used during first publish
- * and during full-sync publishes. */
+ * and during full-sync publishes.  Optional: a lock without one copies
+ * with memcpy.  xtc_lrlock_publish replays the ops apply_op logged and
+ * copies nothing else, so a writer that changes the data directly
+ * publishes with xtc_lrlock_publish_full_sync. */
 typedef void (*xtc_lrlock_sync_fn)(void *dst, const void *src, size_t data_size);
 
 /* Flags for xtc_lrlock_create_ex(). */

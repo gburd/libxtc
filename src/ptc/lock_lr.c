@@ -661,9 +661,7 @@ __publish_common(xtc_lrlock_t *lr, int force_full_sync)
 		 * the writer's state to the now-stale buffer. */
 		old_idx =
 		    (int)xtc_atomic_load_u32(&lr->read_idx, xtc_mo_relaxed);
-		if (lr->sync_fn != NULL)
-			lr->sync_fn(lr->data[1 - old_idx], lr->data[old_idx],
-			    lr->data_size);
+		__full_sync(lr, lr->data[1 - old_idx], lr->data[old_idx]);
 		if (lr->oplog_used > 0)
 			__replay_oplog(lr, lr->data[1 - old_idx]);
 	}
@@ -693,9 +691,7 @@ __publish_common(xtc_lrlock_t *lr, int force_full_sync)
 	if (lr->oplog_lost) {
 		__full_sync(lr, lr->data[old_idx], lr->data[new_idx]);
 	} else if (force_full_sync) {
-		if (lr->sync_fn != NULL)
-			lr->sync_fn(lr->data[old_idx], lr->data[new_idx],
-			    lr->data_size);
+		__full_sync(lr, lr->data[old_idx], lr->data[new_idx]);
 	} else if (lr->oplog_used > 0) {
 		/* Hybrid: replay if oplog small, else full sync. */
 		if ((size_t)lr->oplog_count * 256 <= lr->data_size) {
