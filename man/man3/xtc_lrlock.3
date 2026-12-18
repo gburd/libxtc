@@ -118,20 +118,18 @@ and
 the lock uses.
 Without an
 .Va apply_fn
-an operation is not replayed.
-Without a
+an operation is not replayed, and without a
 .Va sync_fn
-the lock copies one copy over the other only when the operation log
-could not hold an operation;
-.Fn xtc_lrlock_publish_full_sync
-and the first publish copy nothing, so a writer that changes the data
+a copy of one copy over the other is a
+.Xr memcpy 3 .
+.Fn xtc_lrlock_publish
+replays the operations
+.Fn xtc_lrlock_apply_op
+logged and copies nothing else, so a writer that changes the data
 directly, through the pointer
 .Fn xtc_lrlock_write_begin
-returns rather than with
-.Fn xtc_lrlock_apply_op ,
-needs a
-.Va sync_fn ,
-or the stale copy keeps its old contents.
+returns, publishes with
+.Fn xtc_lrlock_publish_full_sync .
 The other knobs default when left 0: 64 reader slots
 .Pq Va max_readers ,
 a 4 KiB oplog

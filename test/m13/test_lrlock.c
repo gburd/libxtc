@@ -571,36 +571,68 @@ test_lrlock_max_readers(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-/* NULL opts takes the defaults: the lock works with no name or callbacks. */
+/*
+ * NULL opts takes the defaults: no name, no apply_fn, no sync_fn, and a
+ * copy of one copy over the other is a memcpy.  Three rounds, so a
+ * publish that left the stale copy behind shows on the next one: a
+ * writer that changes the data directly and publishes with
+ * publish_full_sync reads back 1, 2, 3, and so does one that logs an op
+ * whose apply_fn makes the change (without the memcpy these read 1, 1, 2
+ * and 2, 2, 4: the first publish did not copy the read copy into the
+ * write copy before replaying on it).
+ */
+static void
+apply_inc(void *data, const void *op, size_t op_size)
+{
+	(void)op;
+	(void)op_size;
+	((struct dict *)data)->n++;
+}
+
 static MunitResult
 test_lrlock_null_opts(const MunitParameter p[], void *d)
 {
+	xtc_lrlock_opts_t o = XTC_LRLOCK_OPTS_INIT;
 	xtc_lrlock_t *lr;
 	const struct dict *rd;
 	struct dict *wr;
+	int r;
 	(void)p; (void)d;
 
 	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), NULL, &lr),
 	    ==, XTC_OK);
-
 	rd = xtc_lrlock_read_begin(lr);
 	munit_assert_not_null(rd);
 	munit_assert_int(rd->n, ==, 0);
 	xtc_lrlock_read_end(lr);
+	for (r = 1; r <= 3; r++) {
+		wr = xtc_lrlock_write_begin(lr);
+		munit_assert_not_null(wr);
+		munit_assert_int(wr->n, ==, r - 1);   /* the other copy caught up */
+		wr->items[0].key = 3;
+		wr->items[0].value = 30 * r;
+		wr->n = r;
+		xtc_lrlock_publish_full_sync(lr);
+		xtc_lrlock_write_end(lr);
+		rd = xtc_lrlock_read_begin(lr);
+		munit_assert_int(rd->n, ==, r);
+		munit_assert_int(rd->items[0].value, ==, 30 * r);
+		xtc_lrlock_read_end(lr);
+	}
+	xtc_lrlock_destroy(lr);
 
-	wr = xtc_lrlock_write_begin(lr);
-	munit_assert_not_null(wr);
-	wr->items[0].key = 3;
-	wr->items[0].value = 30;
-	wr->n = 1;
-	xtc_lrlock_publish_full_sync(lr);
-	xtc_lrlock_write_end(lr);
-
-	rd = xtc_lrlock_read_begin(lr);
-	munit_assert_int(rd->n, ==, 1);
-	munit_assert_int(rd->items[0].value, ==, 30);
-	xtc_lrlock_read_end(lr);
-
+	o.apply_fn = apply_inc;               /* no sync_fn */
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), &o, &lr), ==,
+	    XTC_OK);
+	for (r = 1; r <= 3; r++) {
+		(void)xtc_lrlock_write_begin(lr);
+		xtc_lrlock_apply_op(lr, "i", 1);
+		xtc_lrlock_publish(lr);
+		xtc_lrlock_write_end(lr);
+		rd = xtc_lrlock_read_begin(lr);
+		munit_assert_int(rd->n, ==, r);
+		xtc_lrlock_read_end(lr);
+	}
 	xtc_lrlock_destroy(lr);
 	return MUNIT_OK;
 }

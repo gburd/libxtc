@@ -74,7 +74,8 @@ typedef struct xtc_lrlock xtc_lrlock_t;
 typedef void (*xtc_lrlock_apply_fn)(void *data, const void *op, size_t op_size);
 
 /* Synchronize destination from source -- used during first publish
- * and during full-sync publishes. */
+ * and during full-sync publishes.  Optional: a lock without one copies
+ * with memcpy. */
 typedef void (*xtc_lrlock_sync_fn)(void *dst, const void *src, size_t data_size);
 
 /* Flags for xtc_lrlock_opts_t.flags. */
@@ -115,14 +116,13 @@ typedef struct xtc_lrlock_opts {
 
 /* Create a lock over two copies of data_size bytes (> 0), with opts, or
  * NULL for the defaults: no name, no apply_fn (an op is not replayed),
- * no sync_fn, 64 reader slots, a 4096-byte oplog, no flags.  NB: without
- * a sync_fn the lock copies one copy to the other only when the oplog
- * could not hold an op; xtc_lrlock_publish_full_sync and the first
- * publish copy nothing, so a writer that changes the data directly
- * (write_begin's pointer, not apply_op) needs a sync_fn, or the stale
- * copy keeps its old contents.  XTC_E_INVAL for a data_size of 0, a NULL out, or an opts
- * of size 0; XTC_E_VERSION for a larger opts with a nonzero tail this
- * library does not know.
+ * no sync_fn (a copy of one copy over the other is a memcpy), 64 reader
+ * slots, a 4096-byte oplog, no flags.  NB: xtc_lrlock_publish replays
+ * the ops apply_op logged and copies nothing else, so a writer that
+ * changes the data directly (through write_begin's pointer) publishes
+ * with xtc_lrlock_publish_full_sync.  XTC_E_INVAL for a data_size of 0,
+ * a NULL out, or an opts of size 0; XTC_E_VERSION for a larger opts
+ * with a nonzero tail this library does not know.
  *
  * @context ANY
  */
