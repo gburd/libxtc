@@ -670,6 +670,65 @@ test_lrlock_replay_aligned(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A lock without a sync_fn copies one copy over the other with memcpy
+ * (2.1.16).  Three rounds, so a publish that left the stale copy behind
+ * shows on the next one: a writer that changes the data directly and
+ * publishes with publish_full_sync reads back 1, 2, 3, and so does one
+ * that logs an op whose apply_fn makes the change (through 2.1.15 these
+ * read 1, 1, 2 and 2, 2, 4: the first publish did not copy the read copy
+ * into the write copy before replaying on it).
+ */
+static void
+apply_inc(void *data, const void *op, size_t op_size)
+{
+	(void)op;
+	(void)op_size;
+	((struct dict *)data)->n++;
+}
+
+static MunitResult
+test_lrlock_no_sync_fn(const MunitParameter p[], void *d)
+{
+	xtc_lrlock_t *lr;
+	const struct dict *rd;
+	struct dict *wr;
+	int r;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), NULL, NULL,
+	    "nosync", &lr), ==, XTC_OK);
+	for (r = 1; r <= 3; r++) {
+		wr = xtc_lrlock_write_begin(lr);
+		munit_assert_not_null(wr);
+		munit_assert_int(wr->n, ==, r - 1);   /* the other copy caught up */
+		wr->items[0].key = 3;
+		wr->items[0].value = 30 * r;
+		wr->n = r;
+		xtc_lrlock_publish_full_sync(lr);
+		xtc_lrlock_write_end(lr);
+		rd = xtc_lrlock_read_begin(lr);
+		munit_assert_int(rd->n, ==, r);
+		munit_assert_int(rd->items[0].value, ==, 30 * r);
+		xtc_lrlock_read_end(lr);
+	}
+	xtc_lrlock_destroy(lr);
+
+	munit_assert_int(xtc_lrlock_create(sizeof(struct dict), apply_inc, NULL,
+	    "nosync-op", &lr), ==, XTC_OK);
+	for (r = 1; r <= 3; r++) {
+		(void)xtc_lrlock_write_begin(lr);
+		xtc_lrlock_apply_op(lr, "i", 1);
+		xtc_lrlock_publish(lr);
+		xtc_lrlock_write_end(lr);
+		rd = xtc_lrlock_read_begin(lr);
+		munit_assert_int(rd->n, ==, r);
+		xtc_lrlock_read_end(lr);
+	}
+	xtc_lrlock_destroy(lr);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/lrlock_basic",      test_lrlock_basic,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_concurrent", test_lrlock_concurrent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -683,6 +742,7 @@ static MunitTest tests[] = {
 	{ "/alrlock_alias", test_alrlock_alias, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_thread_churn", test_lrlock_thread_churn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_replay_aligned", test_lrlock_replay_aligned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/lrlock_no_sync_fn", test_lrlock_no_sync_fn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lrlock", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

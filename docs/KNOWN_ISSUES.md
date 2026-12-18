@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): an `xtc_lrlock` without a `sync_fn` lost or doubled updates
+
+`xtc_lrlock_publish_full_sync` and a lock's first publish copied one of
+its two copies over the other only through the lock's `sync_fn`, and
+copied nothing when it had none.  The writer's copy then lagged the
+readers' by one publish: a writer that changed the data directly and
+published with `xtc_lrlock_publish_full_sync` read back 1, 1, 2 over
+three rounds of `n++`, and one that logged each change with
+`xtc_lrlock_apply_op` read back 2, 2, 4, the first op applied twice.
+A lock without a `sync_fn` now copies with `memcpy`, as the path for an
+operation log that could not grow already did, and both read back 1,
+2, 3.  A lock with a `sync_fn` is unchanged.  `xtc_lrlock_publish`
+still replays the logged operations and copies nothing else, so a
+writer that changes the data directly publishes with
+`xtc_lrlock_publish_full_sync`.
+
 ## FIXED (2.1.15): a timed wait on Windows could time out early
 
 On Windows a timed off-loop wait (`xtc_amutex`, `xtc_arwlock`,
