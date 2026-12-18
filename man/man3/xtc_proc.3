@@ -1880,7 +1880,9 @@ and its
 .Fn xtc_tail_app
 events carry it as their pid.
 .Fa name
-is recorded as a tail SPAWN of the pseudo-pid.
+is recorded as a tail SPAWN of the pseudo-pid, and a dial9 dump
+.Pq Xr xtc_tail 3
+names the thread until it exits.
 The pseudo-pid reaches no proc: a send to it returns
 .Dv XTC_E_INVAL .
 .Fn xtc_self

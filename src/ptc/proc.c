@@ -2961,6 +2961,7 @@ xtc_thread_register(const char *name, xtc_pid_t *out_pid)
 	pid.local_id = n;
 	pid.gen = 1;
 	__foreign_self = pid;
+	__xtc_tail_thread_name(pid, name);
 	__xtc_tail_emit_str(XTC_TAIL_SCHED, XTC_TAIL_SPAWN, pid, 0, name);
 	if (out_pid != NULL)
 		*out_pid = pid;
@@ -7987,6 +7988,45 @@ xtc_inspect_procs(xtc_inspect_proc_fn cb, void *user)
 	__os_free(buf);
 	(void)rc;
 	return (int)n;
+}
+
+/*
+ * Copy the pid and name of up to cap live named procs into out, for the
+ * dial9 dump (tail.c), and return how many.  It walks the tables under
+ * the locks xtc_inspect_procs takes and allocates nothing, so a dump
+ * from a fault handler is best-effort exactly as the crash dump's proc
+ * list is: a fault taken while one of these locks was held blocks here.
+ * A name is written before its proc is published and never changes, so
+ * a plain copy under the table lock is enough.
+ */
+size_t
+__xtc_proc_names(struct __xtc_tail_name *out, size_t cap)
+{
+	size_t n = 0, s;
+	int i;
+
+	(void) __proc_mtx_lock(&__lt_lock);
+	for (i = 0; i < LOOP_TABLE_MAX && n < cap; i++) {
+		struct xtc_proc_table *tbl =
+		    xtc_atomic_load_ptr(&__lt[i].tbl, xtc_mo_relaxed);
+		if (xtc_atomic_load_ptr(&__lt[i].loop, xtc_mo_relaxed) ==
+		        NULL ||
+		    tbl == NULL)
+			continue;
+		(void) __pt_lock_all(tbl);
+		for (s = 0; s < tbl->cap && n < cap; s++) {
+			struct xtc_proc *p = tbl->slots[s].proc;
+			if (p == NULL || p->name[0] == '\0')
+				continue;
+			out[n].pid = p->pid;
+			(void)xtc_strlcpy(out[n].name, p->name,
+			    sizeof out[n].name);
+			n++;
+		}
+		(void) __pt_unlock_all(tbl);
+	}
+	(void) __proc_mtx_unlock(&__lt_lock);
+	return n;
 }
 
 int

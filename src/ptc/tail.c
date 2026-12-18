@@ -27,7 +27,8 @@
 #include <unistd.h>
 
 #define XTC_TAIL_RING 16384u
-#define XTC_TAIL_STR_MAX 48u /* a name or label, NUL included */
+#define XTC_TAIL_THREADS 512u /* registered threads whose names are kept */
+#define XTC_TAIL_LIVE_MAX 4096u /* live names one dial9 dump carries */
 #define XTC_TAIL_APP_KINDS 256u
 #define XTC_TAIL_APP_NAME_MAX 32u
 
@@ -46,9 +47,17 @@ static char (*__tail_str)[XTC_TAIL_STR_MAX];
 /* xtc_tail_app_name's table, under __tail_lock. */
 static char __tail_app_names[XTC_TAIL_APP_KINDS][XTC_TAIL_APP_NAME_MAX];
 
-/* Serializes dial9 dumps, which share one static copy of that table
- * (8 KiB: too big for a fiber stack). */
+/* The names of the registered threads that are still running, under
+ * __tail_lock; an unused entry has a none pid.  xtc_thread_register
+ * fills an entry whether or not the tail is on, and the thread's exit
+ * clears it.  When all are in use a newly registered thread's name is
+ * carried by its SPAWN record alone. */
+static struct __xtc_tail_name __tail_threads[XTC_TAIL_THREADS];
+
+/* Serializes dial9 dumps, which share one static copy of the app-name
+ * table (8 KiB: too big for a fiber stack) and of the live names. */
 static pthread_mutex_t __tail_dump_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct __xtc_tail_name __tail_live[XTC_TAIL_LIVE_MAX];
 
 static uint64_t
 __tail_now_ns(void)
@@ -128,6 +137,41 @@ xtc_tail_app(unsigned kind, uint64_t detail)
 		return XTC_E_INVAL;
 	__xtc_tail_emit(XTC_TAIL_APP, kind, __xtc_sender_pid(), detail);
 	return XTC_OK;
+}
+
+/* Clear a registered thread's entry when the thread exits. */
+static void
+__tail_thread_exit(void *arg)
+{
+	size_t i = (size_t)(uintptr_t)arg;
+
+	(void)__xtc_mtx_lock(&__tail_lock);
+	__tail_threads[i].pid = XTC_PID_NONE;
+	(void)__xtc_mtx_unlock(&__tail_lock);
+}
+
+void
+__xtc_tail_thread_name(xtc_pid_t pid, const char *name)
+{
+	size_t i;
+
+	if (name == NULL || name[0] == '\0')
+		return;
+	(void)__xtc_mtx_lock(&__tail_lock);
+	for (i = 0; i < XTC_TAIL_THREADS; i++)
+		if (xtc_pid_is_none(__tail_threads[i].pid))
+			break;
+	if (i < XTC_TAIL_THREADS) {
+		__tail_threads[i].pid = pid;
+		(void)xtc_strlcpy(__tail_threads[i].name, name,
+		    XTC_TAIL_STR_MAX);
+	}
+	(void)__xtc_mtx_unlock(&__tail_lock);
+	/* An entry nothing would clear would name a dead thread. */
+	if (i < XTC_TAIL_THREADS &&
+	    __os_thread_atexit(__tail_thread_exit, (void *)(uintptr_t)i) !=
+	        XTC_OK)
+		__tail_thread_exit((void *)(uintptr_t)i);
 }
 
 /* PUBLIC: int xtc_tail_app_name __P((unsigned, const char *)); */
@@ -615,41 +659,116 @@ __xtc_d9_evhdr(uint8_t *buf, uint16_t type_id, uint64_t delta)
 
 /* PUBLIC: int xtc_tail_dump_dial9 __P((int)); */
 /*
- * The pool id of a record's string (a SPAWN's name, a LABEL's label), or
- * POOL_LOC ("xtc-proc") when it has none.  Each distinct string is
+ * The pool id of a record's string (a SPAWN's name, a LABEL's label) or
+ * a live name, or `fallback` when it has none.  Each distinct string is
  * written once, as its own String Pool frame, before the first event
- * that references it; ids are dense from POOL_FIRST.  A linear search
- * over the strings already written: a dump is an explicit diagnostic
- * call, and a ring holds at most XTC_TAIL_RING records.
+ * that references it; ids are dense from 3.  A linear search over the
+ * strings already written: a dump is an explicit diagnostic call, and
+ * holds at most XTC_TAIL_RING records and XTC_TAIL_LIVE_MAX live names.
  */
 struct d9_pool {
-	const char (*strs)[XTC_TAIL_STR_MAX]; /* the snapshot's strings */
-	size_t *first; /* per pool id - POOL_FIRST: a snapshot index */
+	const char **first; /* per pool id - 3: the string written for it */
 	size_t n;
-	int nomem;
 };
 
+/* The pool's strings, under __tail_dump_lock: static, so a dump from a
+ * fault handler allocates nothing for them. */
+static const char *__tail_pool[XTC_TAIL_RING + XTC_TAIL_LIVE_MAX];
+
 static int
-__d9_pool_id(int fd, struct d9_pool *pl, size_t i, uint32_t *out_id,
+__d9_pool_id(int fd, struct d9_pool *pl, const char *s, uint32_t *out_id,
     uint32_t fallback)
 {
 	size_t k;
 	int rc;
 
-	if (pl->strs == NULL || pl->first == NULL || pl->strs[i][0] == '\0') {
+	if (s == NULL || s[0] == '\0') {
 		*out_id = fallback;
 		return XTC_OK;
 	}
 	for (k = 0; k < pl->n; k++)
-		if (strcmp(pl->strs[pl->first[k]], pl->strs[i]) == 0) {
+		if (strcmp(pl->first[k], s) == 0) {
 			*out_id = 3u + (uint32_t)k;
 			return XTC_OK;
 		}
-	if ((rc = __xtc_d9_write_strpool(fd, 3u + (uint32_t)pl->n,
-	         pl->strs[i])) != XTC_OK)
+	if ((rc = __xtc_d9_write_strpool(fd, 3u + (uint32_t)pl->n, s)) !=
+	    XTC_OK)
 		return rc;
-	pl->first[pl->n] = i;
+	pl->first[pl->n] = s;
 	*out_id = 3u + (uint32_t)pl->n++;
+	return XTC_OK;
+}
+
+/*
+ * Copy the names of the registered threads and the live named procs
+ * into __tail_live (the caller holds __tail_dump_lock) and return how
+ * many.  Threads first, so a process with more than XTC_TAIL_LIVE_MAX
+ * named procs still names its threads.  Taken before the ring snapshot,
+ * so every name is of a pid that existed when the snapshot was taken.
+ *
+ * Nothing is allocated.  The proc walk takes the proc table locks, as
+ * the crash dump's xtc_inspect_procs does, so from a fault handler it is
+ * best-effort in the same way: a fault taken while one of them was held
+ * blocks here.
+ */
+static size_t
+__d9_live_names(void)
+{
+	size_t nlive = 0, i;
+
+	(void)__xtc_mtx_lock(&__tail_lock);
+	for (i = 0; i < XTC_TAIL_THREADS; i++)
+		if (!xtc_pid_is_none(__tail_threads[i].pid))
+			__tail_live[nlive++] = __tail_threads[i];
+	(void)__xtc_mtx_unlock(&__tail_lock);
+	return nlive + __xtc_proc_names(__tail_live + nlive,
+	    XTC_TAIL_LIVE_MAX - nlive);
+}
+
+/*
+ * Write a TaskSpawnEvent, at the trace's base time, for each of the
+ * nlive names in __tail_live whose pid has no SPAWN in the snapshot, so
+ * a dump names a live proc or thread after the ring overwrote its SPAWN.
+ * `seen` is the dump's per-kind "schema written" flags.
+ */
+static int
+__d9_live_spawns(int fd, const xtc_tail_rec_t *snap, size_t n,
+    size_t nlive, struct d9_pool *pl, uint8_t *seen)
+{
+	size_t i, k, off;
+	uint8_t buf[32];
+	uint32_t str_id;
+	int rc;
+
+	for (i = 0; i < n; i++) {
+		if (snap[i].source != XTC_TAIL_SCHED ||
+		    snap[i].kind != XTC_TAIL_SPAWN)
+			continue;
+		for (k = 0; k < nlive; k++)
+			if (xtc_pid_eq(__tail_live[k].pid, snap[i].pid))
+				__tail_live[k].name[0] = '\0';
+	}
+	for (k = 0; k < nlive; k++) {
+		if (__tail_live[k].name[0] == '\0')
+			continue;
+		if (!seen[XTC_TAIL_SPAWN]) {
+			if ((rc = __xtc_d9_write_schema(fd,
+			         (uint16_t)XTC_TAIL_SPAWN,
+			         __xtc_d9_kind_schema(XTC_TAIL_SPAWN))) != XTC_OK)
+				return rc;
+			seen[XTC_TAIL_SPAWN] = 1;
+		}
+		if ((rc = __d9_pool_id(fd, pl, __tail_live[k].name, &str_id,
+		         1u)) != XTC_OK)
+			return rc;
+		off = __xtc_d9_evhdr(buf, (uint16_t)XTC_TAIL_SPAWN, 0);
+		__leb128(buf, &off, __xtc_d9_task_id(__tail_live[k].pid));
+		__tail_le32(buf + off, str_id);
+		off += 4;
+		buf[off++] = 0; /* instrumented */
+		if ((rc = __tail_write_all(fd, buf, off)) != XTC_OK)
+			return rc;
+	}
 	return XTC_OK;
 }
 
@@ -661,7 +780,7 @@ xtc_tail_dump_dial9(int fd)
 	static char app_names[XTC_TAIL_APP_KINDS][XTC_TAIL_APP_NAME_MAX];
 	uint32_t app_pool[XTC_TAIL_APP_KINDS];
 	struct d9_pool pl;
-	size_t n = 0, i;
+	size_t n = 0, nlive, i;
 	uint8_t hdr[5];
 	uint8_t seen[XTC_D9_MAX_KIND];
 	uint64_t base_ts = 0;
@@ -669,11 +788,12 @@ xtc_tail_dump_dial9(int fd)
 	int rc;
 	/* Pool id 1 = the spawn_loc/service string for a proc with no name.
 	 * Pool id 2 = the backend name.  Emitted up front.  Ids from 3 are
-	 * the records' own strings, then the app kinds' names. */
+	 * the records' strings and the live names, then the app kinds'. */
 	const uint32_t POOL_LOC = 1, POOL_BACKEND = 2;
 
 	if (fd < 0) return XTC_E_INVAL;
 	(void)__xtc_mtx_lock(&__tail_dump_lock);
+	nlive = __d9_live_names();
 	if ((rc = __tail_snapshot_ex(&snap, &n, &strs, app_names)) != XTC_OK) {
 		(void)__xtc_mtx_unlock(&__tail_dump_lock);
 		return rc;
@@ -681,11 +801,7 @@ xtc_tail_dump_dial9(int fd)
 	memset(seen, 0, sizeof seen);
 	memset(app_pool, 0, sizeof app_pool);
 	memset(&pl, 0, sizeof pl);
-	pl.strs = (const char(*)[XTC_TAIL_STR_MAX])strs;
-	/* At most one distinct string per record (n <= XTC_TAIL_RING). */
-	if (strs != NULL &&
-	    __os_malloc(n * sizeof *pl.first, (void **)&pl.first) != XTC_OK)
-		pl.first = NULL; /* names are dropped, the trace is not */
+	pl.first = __tail_pool;
 
 	/* Header. */
 	hdr[0] = XTC_D9_MAGIC0; hdr[1] = XTC_D9_MAGIC1;
@@ -739,6 +855,9 @@ xtc_tail_dump_dial9(int fd)
 		if ((rc = __tail_write_all(fd, buf, off)) != XTC_OK) goto out;
 	}
 
+	if ((rc = __d9_live_spawns(fd, snap, n, nlive, &pl, seen)) != XTC_OK)
+		goto out;
+
 	for (i = 0; i < n; i++) {
 		unsigned kind = snap[i].kind;
 		const struct xtc_d9_schema_def *def;
@@ -761,7 +880,8 @@ xtc_tail_dump_dial9(int fd)
 			}
 			if (kind < XTC_TAIL_APP_KINDS && app_pool[kind] == 0 &&
 			    app_names[kind][0] != '\0') {
-				app_pool[kind] = 3u + (uint32_t)n + kind;
+				app_pool[kind] = 3u + XTC_TAIL_RING +
+				    XTC_TAIL_LIVE_MAX + kind;
 				if ((rc = __xtc_d9_write_strpool(fd,
 				         app_pool[kind], app_names[kind])) !=
 				    XTC_OK)
@@ -783,8 +903,8 @@ xtc_tail_dump_dial9(int fd)
 		}
 		if ((kind == XTC_TAIL_SPAWN || kind == XTC_TAIL_LABEL) &&
 		    snap[i].source == XTC_TAIL_SCHED &&
-		    (rc = __d9_pool_id(fd, &pl, i, &str_id, POOL_LOC)) !=
-		        XTC_OK)
+		    (rc = __d9_pool_id(fd, &pl, strs != NULL ? strs[i] : NULL,
+		         &str_id, POOL_LOC)) != XTC_OK)
 			goto out;
 
 		/* Timestamp base + reset (spec's three triggers). */
@@ -868,8 +988,6 @@ out:
 	if (snap != NULL) __os_free(snap);
 	if (strs != NULL)
 		__os_free(strs);
-	if (pl.first != NULL)
-		__os_free(pl.first);
 	(void)__xtc_mtx_unlock(&__tail_dump_lock);
 	return rc;
 }
@@ -888,7 +1006,10 @@ out:
  * when to spill -- at shutdown, on a signal, on a health-check trigger, or
  * periodically from its own timer.  A crash-surviving trace is the caller
  * spilling from a fault handler; xtc_tail_spill_dial9 only writes and never
- * allocates beyond the one snapshot the dump already takes.
+ * allocates beyond the one snapshot the dump already takes.  Naming the
+ * live procs takes the proc table locks, as the crash dump's proc list
+ * does (see __d9_live_names), so from a fault handler that part is
+ * best-effort.
  * ------------------------------------------------------------------ */
 
 

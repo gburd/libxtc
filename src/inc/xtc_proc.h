@@ -495,7 +495,8 @@ XTC_API int   xtc_proc_set_label(const char *label);
  * xtc_send carries it as the sender (an xtc_trace SEND/RECV peer, the
  * tail's records), and xtc_tail_app records it as the pid, so the hop
  * from that thread joins the traces.  `name` goes to the tail as a SPAWN
- * of that pid.  The pid reaches no proc: a send to it fails with
+ * of that pid, and a dial9 dump names the thread until it exits (see
+ * xtc_tail_dump_dial9).  The pid reaches no proc: a send to it fails with
  * XTC_E_INVAL.  xtc_self() stays XTC_PID_NONE on the thread.  Calling it
  * again returns the same pid.  XTC_OK, XTC_E_STATE on a proc, or
  * XTC_E_RESOURCE after 2^32 registrations.

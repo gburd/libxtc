@@ -142,7 +142,9 @@ fixed-size and wraps; `xtc_tail_dropped()` reports how many records were
 overwritten, and you should check it before trusting the *absence* of an event
 -- in a wrapped ring, "this fiber has no events" may only mean they were
 evicted. For a busy service, spill frequently and keep the capture window
-short.
+short. A dial9 dump still names every live named proc and registered thread
+after the ring overwrote its spawn record: it writes their `TaskSpawnEvent`s
+at the start of the trace.
 
 ## Statistics: what we include, and what we deliberately do not
 

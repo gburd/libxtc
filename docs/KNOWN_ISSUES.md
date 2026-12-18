@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
+
+A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`
+name reached the tail only on its SPAWN record, and the ring holds the
+last 16384 records.  Once later records overwrote the SPAWN, every
+record of that proc or thread in `xtc_tail_dump_dial9` (and so in
+`xtc_tail_spill_dial9`) showed a pid with no name, and the viewer could
+not tell which thread it was.  Found by davros (report 55): a server's
+device thread lost its name after one long stream, and its engine and
+listener procs lost theirs in any long run.
+
+The library now keeps the name of each running registered thread (up
+to 512 at a time, dropped at the thread's exit), and a dial9 dump
+writes a `TaskSpawnEvent` at the trace's first timestamp for every live
+named proc and registered thread whose SPAWN the ring no longer holds.
+The dump still allocates nothing beyond its snapshot.  A label is not
+kept, and the XTCL dump (`xtc_tail_dump`, read by `tools/xtc-tail.py`)
+and `xtc_tail_read` are unchanged: they carry the ring's records,
+which have no strings.  `test_tail_dial9` wraps the ring under a live
+named proc and a registered thread and checks that both are named.
+
 ## FIXED (main, 2.9.1, 2.1.16): an `xtc_lrlock` without a `sync_fn` lost or doubled updates
 
 `xtc_lrlock_publish_full_sync` and a lock's first publish copied one of

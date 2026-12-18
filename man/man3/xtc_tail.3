@@ -199,6 +199,29 @@ reads
 .Fn xtc_tail_dump
 output.
 .Pp
+A name rides only on its proc's or thread's SPAWN record, which a busy
+ring overwrites, so
+.Fn xtc_tail_dump_dial9
+also keeps the names outside the ring: it names every live proc spawned
+with a name and every running thread that called
+.Fn xtc_thread_register ,
+even after the ring wrapped.
+Before the records it writes a
+.Dv TaskSpawnEvent ,
+at the trace's first timestamp, for each one whose SPAWN the ring no
+longer holds; a pid whose SPAWN is still there gets no second one.
+A dump carries up to 4096 such names, the threads' first.
+A thread's name is kept from its registration to its exit, for up to 512
+threads at a time; a thread registered while 512 are kept is named by
+its SPAWN record only.
+A label is not kept: once its
+.Li XtcLabelEvent
+is overwritten it is gone.
+.Fn xtc_tail_dump
+and
+.Fn xtc_tail_read
+carry the ring's records only.
+.Pp
 For a DEPLOYED application, two helpers make xtc_tail usable in production
 with no code change and a trace you can retrieve after the fact.
 .Fn xtc_tail_from_env
@@ -559,3 +582,5 @@ blocks the calling OS thread; not from a fiber, where it would stall every other
 .Dv XTC_TAIL_APP ,
 .Dv XTC_TAIL_LABEL
 and the names in SPAWN records appeared in xtc 2.2.
+Since 3.0 a dial9 dump names the live procs and registered threads whose
+SPAWN records the ring overwrote.

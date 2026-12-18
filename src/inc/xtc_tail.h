@@ -364,6 +364,17 @@ XTC_API int      xtc_tail_dump(int fd);
  * io_uring reap/submit chain), which the viewer shows as a custom event.
  * See the dial9 project for the viewer; the format is dial9's, pinned to v1.
  *
+ * The dump names every live proc spawned with a name and every running
+ * thread that called xtc_thread_register, even after the ring wrapped
+ * past their SPAWN records: before the records it writes a
+ * TaskSpawnEvent, at the trace's first timestamp, for each one whose
+ * SPAWN the ring no longer holds.  It carries up to 4096 such names,
+ * the threads' first.  A thread's name is kept from its registration to
+ * its exit, for up to 512 threads at a time; a thread registered while
+ * 512 are kept is named by its SPAWN record only.  A label is not kept:
+ * once its XtcLabelEvent is overwritten it is gone.  xtc_tail_dump and
+ * xtc_tail_read carry the ring's records only.
+ *
  * @context THREAD
  */
 XTC_API int      xtc_tail_dump_dial9(int fd);

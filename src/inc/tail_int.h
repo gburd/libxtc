@@ -31,6 +31,22 @@ void __xtc_tail_emit_str(unsigned source, unsigned kind, xtc_pid_t pid,
  * pid, its xtc_thread_register pseudo-pid, or XTC_PID_NONE (proc.c). */
 xtc_pid_t __xtc_sender_pid(void);
 
+#define XTC_TAIL_STR_MAX 48u /* a record's name or label, NUL included */
+
+/* A live proc's or registered thread's name, kept outside the ring so a
+ * dial9 dump can name it after the ring overwrote its SPAWN. */
+struct __xtc_tail_name {
+	xtc_pid_t pid;
+	char name[XTC_TAIL_STR_MAX];
+};
+
+/* Keep a registered thread's name until the thread exits (tail.c, called
+ * by xtc_thread_register). */
+void __xtc_tail_thread_name(xtc_pid_t pid, const char *name);
+
+/* Copy up to cap live named procs into out; the number copied (proc.c). */
+size_t __xtc_proc_names(struct __xtc_tail_name *out, size_t cap);
+
 /* 1 if `source` is currently enabled.  A hook point uses this to guard
  * extra work (e.g. a clock read) so a disabled tail costs one branch
  * and has no side effects. */
