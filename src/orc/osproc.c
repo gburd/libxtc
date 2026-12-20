@@ -1009,7 +1009,8 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	si.lpAttributeList = list;
 	memset(&pi, 0, sizeof pi);
 	if (!CreateProcessA(prog, cmd, NULL, NULL, TRUE,
-	    EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi)) {
+	    EXTENDED_STARTUPINFO_PRESENT | (o.no_window ? CREATE_NO_WINDOW : 0),
+	    NULL, NULL, &si.StartupInfo, &pi)) {
 		rc = win_err(GetLastError());
 		goto out;
 	}

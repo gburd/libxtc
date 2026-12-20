@@ -90,6 +90,20 @@ and the child end is delivered to a forked callback as its
 argument or, for an exec'd program, in the environment variable
 .Ev XTC_CTRL_FD .
 .Pp
+On Windows, a non-zero
+.Va opts->no_window
+starts the program with
+.Dv CREATE_NO_WINDOW :
+a console program gets a console that shows no window.
+By default a console program shares the parent's console, or, when the
+parent has none (a service, a detached process, a GUI program), gets a
+new console whose window shows on the desktop while it runs.
+The child keeps the standard handles it is given either way; one that
+opens
+.Pa CONOUT$
+itself writes to the hidden console.
+The field is ignored on POSIX.
+.Pp
 .Fn xtc_osproc_signal
 sends
 .Fa sig

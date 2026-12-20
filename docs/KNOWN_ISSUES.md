@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): `xtc_osproc_spawn` could not start a console child without a console window on Windows
+
+A console program started by a parent with no console of its own (a
+service, a detached process, a GUI program) gets a new console, and in
+an interactive session its window shows on the desktop while the child
+runs.  `CreateProcess` avoids that with `CREATE_NO_WINDOW`, which
+`xtc_osproc_spawn` had no way to pass.  Found by davros (report 49):
+its update check runs curl.exe and could not move onto
+`xtc_osproc_spawn` without a window per check.  `xtc_osproc_opts_t`
+has a new field, `no_window`; non-zero adds `CREATE_NO_WINDOW` on
+Windows and is ignored on POSIX.  The default is unchanged, because a
+child that opens `CONOUT$` itself would write to a hidden console.
+`test_osproc` (`/m10/osproc/win_no_window`) checks that a child spawned
+with the field has no console window and one spawned without it has
+one.
+
 ## FIXED (main): on Windows a parent got a live child's `xtc_xproc_parent_send` only when the child exited
 
 A parent that called `xtc_xproc_recv_from` received the child's
