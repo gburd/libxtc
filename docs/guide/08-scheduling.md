@@ -333,10 +333,11 @@ the summary:
   to the executor loop whose carrier is on the device's NUMA node
   (best-effort, loop 0 fallback). An executor created with a placement
   (`xtc_exec_opts_t.cpus` or `XTC_EXEC_PLACE_CORES`, 2.9) knows each
-  loop's node from the plan, so it answers before the executor has run,
-  the only time a group can be created; an unplaced executor's carriers
-  record their node only when they start, so before the run it returns
-  loop 0. `xtc_batch_router_create` /
+  loop's node from the plan, so it answers before the executor has run;
+  an unplaced executor's carriers record their node only when they
+  start, so before the run it returns loop 0, and a group created at run
+  time (2.2) is placed from the nodes the started carriers recorded.
+  `xtc_batch_router_create` /
   `_route` / `_destroy` shard one logical model across N caller-created
   groups by a stable key. These are advisory glue, not a scheduler:
   there is no automatic migration of a live group.

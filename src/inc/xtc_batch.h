@@ -267,10 +267,12 @@ XTC_API int xtc_batch_post_preempt(xtc_batch_t *b, uint64_t handle);
  * index in [0, xtc_exec_n_loops) to *out_loop_idx and returns XTC_OK.
  * Falls back to loop 0 (still XTC_OK -- absence is not an error, matching
  * xtc_accel's convention) when the device numa_node is -1/unknown, the
- * executor's loops record no known node, or numa_nodes <= 1. A carrier
- * records its node when it starts, so before the executor has run (when a
- * group can be created) this currently always returns loop 0. Returns
- * XTC_E_INVAL on a NULL argument. See xtc_batch(3).
+ * executor's loops record no known node, or numa_nodes <= 1. A loop's node
+ * is known before the run when the executor was created with a placement
+ * (xtc_exec_opts_t.cpus or XTC_EXEC_PLACE_CORES), and otherwise once its
+ * carrier has started, so a group created at run time is placed as well
+ * as one created before the run on a placed executor.  Returns
+ * XTC_E_INVAL on a NULL argument. See xtc_batch(3) PLACEMENT.
  *
  * @context ANY
  */
