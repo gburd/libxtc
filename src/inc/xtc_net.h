@@ -43,6 +43,13 @@ typedef enum xtc_net_family {
 /* TCP-level knobs.  Defaults pick reasonable server-side values:
  * TCP_NODELAY=1, SO_REUSEADDR=1, KEEPALIVE off (caller opts in).
  *
+ * reuseaddr means the POSIX thing everywhere: a listener may bind a port
+ * held only by connections in TIME_WAIT, and no second socket binds the
+ * address and port it listens on.  On Windows it sets
+ * SO_EXCLUSIVEADDRUSE, since Windows SO_REUSEADDR lets a second socket
+ * bind a port in use; XTC_TCP_APPLIED_REUSEADDR reports that option
+ * there.
+ *
  * The keepalive fields are mapped per platform (macOS spells the idle
  * knob TCP_KEEPALIVE, Windows takes SIO_KEEPALIVE_VALS); only
  * user_timeout_ms is Linux-only.  xtc_net_apply_tcp_opts reports
@@ -50,7 +57,7 @@ typedef enum xtc_net_family {
 typedef struct xtc_tcp_opts {
 	size_t size;           /* sizeof(xtc_tcp_opts_t): XTC_TCP_OPTS_INIT */
 	int  nodelay;          /* TCP_NODELAY: 1 = disable Nagle */
-	int  reuseaddr;        /* SO_REUSEADDR */
+	int  reuseaddr;        /* SO_REUSEADDR (Windows: SO_EXCLUSIVEADDRUSE) */
 	int  reuseport;        /* SO_REUSEPORT (Linux/BSD; falls back to no-op) */
 	int  keepalive;        /* SO_KEEPALIVE */
 	int  keepidle_s;       /* idle before the first probe, seconds; 0 = OS default */

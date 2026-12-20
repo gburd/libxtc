@@ -6,6 +6,21 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): on Windows the default `reuseaddr` let a second listener bind a port in use
+
+`XTC_TCP_OPTS_INIT` sets `reuseaddr`, which set `SO_REUSEADDR` on
+every platform.  On POSIX that lets a listener bind a port held only by
+connections in TIME_WAIT and still refuses one another socket listens
+on.  Windows `SO_REUSEADDR` lets a second socket bind a port in use,
+and which listener got a connection was undefined: two servers started
+on one port both came up.  Found by davros (report 46).  On Windows
+`reuseaddr` now sets `SO_EXCLUSIVEADDRUSE`, so the second listen fails
+as it does on POSIX, and a socket asking for `SO_REUSEADDR` itself
+cannot take the port either.  Windows rebinds a port whose connections
+are in TIME_WAIT without any option, so nothing is lost there.
+`XTC_TCP_APPLIED_REUSEADDR` reports `SO_EXCLUSIVEADDRUSE` on Windows.
+`test_net` (`/m2/net/tcp_port_in_use`) runs on every platform.
+
 ## FIXED (main): `xtc_aio_preadn` and `xtc_aio_submitn` parked for good on reads that finished at submit
 
 The native batch paths counted every accepted submit as in flight and

@@ -558,9 +558,19 @@ __net_apply_opts(int fd, const xtc_tcp_opts_t *uopts, uint32_t *out_applied)
 	if (opts->nodelay)
 		__net_set_int(fd, IPPROTO_TCP, TCP_NODELAY, 1,
 		    XTC_TCP_APPLIED_NODELAY, &mask);
+#if defined(_WIN32)
+	/* Windows SO_REUSEADDR lets a second socket bind a port that one
+	 * is listening on, and Windows already rebinds a port held only by
+	 * TIME_WAIT connections, so the POSIX meaning is
+	 * SO_EXCLUSIVEADDRUSE. */
+	if (opts->reuseaddr)
+		__net_set_int(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1,
+		    XTC_TCP_APPLIED_REUSEADDR, &mask);
+#else
 	if (opts->reuseaddr)
 		__net_set_int(fd, SOL_SOCKET, SO_REUSEADDR, 1,
 		    XTC_TCP_APPLIED_REUSEADDR, &mask);
+#endif
 #if SO_REUSEPORT
 	if (opts->reuseport)
 		__net_set_int(fd, SOL_SOCKET, SO_REUSEPORT, 1,

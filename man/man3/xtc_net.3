@@ -304,7 +304,19 @@ include:
 .Dv TCP_NODELAY :
 disable Nagle's algorithm.  Default 1.
 .It Fa reuseaddr
-.Dv SO_REUSEADDR .
+.Dv SO_REUSEADDR :
+a listener may bind a port held only by connections in TIME_WAIT, and
+no second socket binds the address and port it listens on.  Default 1.
+On Windows it sets
+.Dv SO_EXCLUSIVEADDRUSE
+instead, which means the same there: Windows
+.Dv SO_REUSEADDR
+lets a second socket bind a port in use, and Windows rebinds a port
+held only by TIME_WAIT connections without any option.
+.Dv XTC_TCP_APPLIED_REUSEADDR
+reports
+.Dv SO_EXCLUSIVEADDRUSE
+there.
 .It Fa reuseport
 .Dv SO_REUSEPORT
 on Linux/BSD; no-op elsewhere.
