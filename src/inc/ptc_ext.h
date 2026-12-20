@@ -41,6 +41,7 @@ int xtc_batch_create __P((xtc_loop_t *, const xtc_batch_opts_t *, xtc_batch_t **
 int xtc_batch_create_async __P((xtc_loop_t *, const xtc_batch_async_opts_t *, xtc_batch_t **));
 int xtc_batch_destroy __P((xtc_batch_t *));
 int xtc_batch_get_async_stats __P((xtc_batch_t *, xtc_batch_async_stats_t *));
+int xtc_batch_get_free_units __P((xtc_batch_t *, uint64_t *));
 int xtc_batch_get_stats __P((xtc_batch_t *, xtc_batch_stats_t *));
 int xtc_batch_loop_for_device __P((xtc_exec_t *, const xtc_accel_dev_t *, int *));
 int xtc_batch_post __P((xtc_batch_t *, void *, uint64_t, uint64_t *));

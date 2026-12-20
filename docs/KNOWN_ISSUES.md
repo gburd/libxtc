@@ -6,6 +6,26 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## ADDED (main): `xtc_batch_get_free_units` answers from any thread
+
+davros report 47, item 1.  A planner on a device thread packs the step
+it is about to launch while the previous one runs, and needs to know
+whether a growth fits as it packs.  `xtc_batch_post_change` returns
+before the change is applied, and `xtc_batch_get_stats` may be called
+only from the group's loop, so the planner kept its own count and the
+group's was a mirror.  `xtc_batch_get_free_units(group, &out)` writes
+`resource_capacity` less the group's reservation, and may be called
+from any thread: the reservation has one writer, the group's loop,
+which now stores it atomically.  The answer is a snapshot, so a growth
+it says fits can still be refused (`charge_refused` reports that); it
+is the group's view, not a lease.  The same report's item 2, a
+reference-counted shared charge, is not added: xtc_batch(3) SHARED UNITS
+now says the group does not count shared units, and how to charge them.
+Item 3, what `@stability experimental` means for this header, is now
+said in the header and in xtc_batch(3) DESCRIPTION, from the tier's
+definition in `docs/abi-stability.md`: any minor release may change or
+remove it, and says so in its notes.
+
 ## FIXED (main): `xtc_batch_loop_for_device` answered loop 0 before a placed executor ran
 
 davros report 47, item 4.  Since 2.9 an executor created with a

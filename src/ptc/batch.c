@@ -434,6 +434,26 @@ batch_inc_atomic(uint64_t *n)
 	(void)xtc_atomic_fetch_add_u64(n, 1, xtc_mo_relaxed);
 }
 
+/*
+ * Reserve or release units of the group's reservation.  Only the owner
+ * loop writes it, under the bracket, so each is a plain read-modify-
+ * write; the store is atomic because xtc_batch_get_free_units reads the
+ * count from any thread.
+ */
+static void
+batch_reserve(xtc_batch_t *b, uint64_t units)
+{
+	xtc_atomic_store_u64(&b->stats.reserved_units,
+	    b->stats.reserved_units + units, xtc_mo_relaxed);
+}
+
+static void
+batch_release(xtc_batch_t *b, uint64_t units)
+{
+	xtc_atomic_store_u64(&b->stats.reserved_units,
+	    b->stats.reserved_units - units, xtc_mo_relaxed);
+}
+
 static int
 batch_error(int rc)
 {
@@ -531,7 +551,7 @@ batch_terminal(xtc_batch_t *b, struct batch_slot *s, int outcome)
 #endif
 	) {
 #if !XTC_DST_BUG(XTC_DST_BUG_BATCHRES)
-		b->stats.reserved_units -= s->charge;
+		batch_release(b, s->charge);
 #endif
 	}
 	if (s->refused != 0) {
@@ -901,7 +921,7 @@ batch_vector(xtc_batch_t *b)
 		                    - b->stats.reserved_units)
 			break;
 		batch_move(b, s, B_READY);
-		b->stats.reserved_units += s->charge;
+		batch_reserve(b, s->charge);
 		s->preempted = 0;
 	}
 	/* The vector is the READY members in admission order: one walk of the
@@ -1152,7 +1172,7 @@ batch_mt_preempt(xtc_batch_t *b, struct batch_slot *s)
 		return;
 	if (s->state != B_INFLIGHT && s->state != B_READY)
 		return;
-	b->stats.reserved_units -= s->charge;
+	batch_release(b, s->charge);
 	s->mt_preempt = 1;
 	batch_inc(&b->stats.preemptions);
 }
@@ -1942,9 +1962,9 @@ batch_recharge_locked(xtc_batch_t *b, struct batch_slot *s, uint64_t charge)
 		if (delta > b->opts.resource_capacity - b->stats.reserved_units)
 			return XTC_E_AGAIN;
 #endif
-		b->stats.reserved_units += delta;
+		batch_reserve(b, delta);
 	} else
-		b->stats.reserved_units -= s->charge - charge;
+		batch_release(b, s->charge - charge);
 	s->charge = charge;
 	return XTC_OK;
 }
@@ -1979,7 +1999,7 @@ batch_preempt_locked(xtc_batch_t *b, struct batch_slot *s)
 		return XTC_E_INVAL; /* waiting (holds nothing) or terminal */
 	}
 #if !XTC_DST_BUG(XTC_DST_BUG_BATCH_PREEMPT_KEEP)
-	b->stats.reserved_units -= s->charge;
+	batch_release(b, s->charge);
 #endif
 	batch_move_preempted(b, s);
 	batch_inc(&b->stats.preemptions);
@@ -2949,6 +2969,35 @@ xtc_batch_get_async_stats(xtc_batch_t *b, xtc_batch_async_stats_t *out)
 	}
 	__xtc_unsafe_leave();
 	return rc;
+#else
+	(void)b;
+	(void)out;
+	return XTC_E_NOSYS;
+#endif
+}
+
+/* PUBLIC: int xtc_batch_get_free_units __P((xtc_batch_t *, uint64_t *)); */
+/*
+ * resource_capacity less the units the group has reserved, from any
+ * thread.  The reservation has one writer, the owner loop, and is read
+ * here with a relaxed load: the answer is a snapshot, already old when
+ * the caller looks at it, and nothing else it reads is ordered with it.
+ * The group's own fields read here are set at create and kept until
+ * destroy, so the caller's obligation is the one every cross-loop call
+ * has: the group outlives the call.
+ */
+int
+xtc_batch_get_free_units(xtc_batch_t *b, uint64_t *out)
+{
+#ifdef XTC_ENABLE_SCHED_POLICY
+	uint64_t held;
+	if (b == NULL || out == NULL)
+		return XTC_E_INVAL;
+	held = xtc_atomic_load_u64(&b->stats.reserved_units, xtc_mo_relaxed);
+	*out = held < b->opts.resource_capacity ?
+	    b->opts.resource_capacity - held :
+	    0;
+	return XTC_OK;
 #else
 	(void)b;
 	(void)out;

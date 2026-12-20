@@ -6,7 +6,7 @@ xtc_batch_create, xtc_batch_create_async, xtc_batch_submit,
 xtc_batch_post, xtc_batch_cancel, xtc_batch_post_cancel,
 xtc_batch_resume, xtc_batch_post_resume,
 xtc_batch_shutdown, xtc_batch_destroy, xtc_batch_get_stats,
-xtc_batch_get_async_stats,
+xtc_batch_get_async_stats, xtc_batch_get_free_units,
 xtc_batch_recharge, xtc_batch_preempt,
 xtc_batch_post_change, xtc_batch_post_recharge, xtc_batch_post_preempt,
 xtc_batch_loop_for_device, xtc_batch_router_create,
@@ -32,6 +32,7 @@ int xtc_batch_destroy(xtc_batch_t *group);
 int xtc_batch_get_stats(xtc_batch_t *group, xtc_batch_stats_t *out);
 int xtc_batch_get_async_stats(xtc_batch_t *group,
                     xtc_batch_async_stats_t *out);
+int xtc_batch_get_free_units(xtc_batch_t *group, uint64_t *out);
 int xtc_batch_recharge(xtc_batch_t *group, uint64_t handle,
                     uint64_t charge);
 int xtc_batch_preempt(xtc_batch_t *group, uint64_t handle);
@@ -53,6 +54,19 @@ step callback receives one immutable vector of ready members, not one call per
 request. Finished members leave; waiting members refill at subsequent iteration
 boundaries. No scheduling policy is required. The API is available when built
 with --enable-sched-policy; disabled builds return XTC_E_NOSYS.
+.PP
+<xtc_batch.h> is in the experimental tier (docs/abi-stability.md, Stability
+tiers), and the 3.0 line keeps it there. For a program that means what the
+tier says and nothing more: any minor release may change a function, a
+struct, a constant or a documented behaviour of this header, or remove it,
+and the release notes say what changed. Pin the minor you build against and
+read the notes before moving. The stable tier's promise (no incompatible
+change within a major, and an LTS line that keeps the header for its window)
+does not cover it, and <xtc.h> includes it only for a program that defines
+XTC_EXPERIMENTAL. Where this page says that a struct size from an older
+release is still accepted (the 2.2 statistics, the 2.3 async options), that
+is how the change was made, not a promise that the next change will be made
+the same way.
 .PP
 Initialize the size and version fields of options and statistics descriptors
 to sizeof the descriptor and XTC_BATCH_VERSION. The descriptor is copied;
@@ -655,7 +669,11 @@ for the case where the group's view and the planner's differ.
 .SH SHARED UNITS
 Charges are additive: an admitted member's charge is reserved for it
 alone, and the group admits a member when the free units cover its charge.
-There is no shared or reference-counted charge. A consumer whose units are
+The group does not count shared units: there is no shared or
+reference-counted charge, so two members charged for the same units hold
+them twice in reserved_units and in
+.BR xtc_batch_get_free_units .
+A consumer whose units are
 shared between members, such as KV-cache blocks of a common prompt prefix,
 models the sharing in which member it charges: charge each member for the
 units only it holds, and charge the shared units once, to the member that
@@ -850,6 +868,23 @@ build;
 .B xtc_batch_route
 returns NULL on a NULL router.
 .SH STATISTICS
+.B xtc_batch_get_free_units
+(3.0) writes the units free for admission, resource_capacity less
+reserved_units, to *out, the count every admission and every recharge
+growth is tested against. Unlike the other statistics it may be called
+from any thread, on or off a loop, at any time between create and
+destroy: the reservation has one writer, the group's own loop, and is
+read here with an atomic load, so a planner on a device thread can ask
+whether the growth it is about to post fits without a round trip to the
+owner loop. The answer is a snapshot. The driver may admit a waiting
+member, apply another thread's change, or release an ending member's
+units the moment after the read, so a growth the read says fits can still
+be refused (charge_refused reports that), and one it says does not may fit
+by the time the change is applied. It is the group's view, not a lease:
+nothing is reserved by reading it. A planner that must never be refused
+keeps its own count, as davros does, and uses this read to check that
+count against the group's. XTC_E_INVAL for a NULL argument.
+.PP
 The snapshot includes queued, ready, blocked, reserved_units, iterations,
 completed, cancelled, failed, rejections, max_vector, total_members, and
 (2.2) preemptions, the
@@ -887,7 +922,7 @@ above its declaration (see xtc(7), CONVENTIONS):
 .B ANY
 any thread, on or off a loop; does not wait long.
 .br
-xtc_batch_loop_for_device, xtc_batch_post, xtc_batch_post_cancel, xtc_batch_post_change, xtc_batch_post_preempt, xtc_batch_post_recharge, xtc_batch_post_resume, xtc_batch_route, xtc_batch_router_create, xtc_batch_router_destroy.
+xtc_batch_get_free_units, xtc_batch_loop_for_device, xtc_batch_post, xtc_batch_post_cancel, xtc_batch_post_change, xtc_batch_post_preempt, xtc_batch_post_recharge, xtc_batch_post_resume, xtc_batch_route, xtc_batch_router_create, xtc_batch_router_destroy.
 .TP
 .B LOOP
 on the loop's own thread (its tasks, coroutines and procs, or the thread that will run it); does not park.
