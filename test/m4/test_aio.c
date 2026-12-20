@@ -461,6 +461,103 @@ test_aio_timer_churn(const MunitParameter p[], void *d)
 }
 
 /*
+ * xtc_aio_preadn on reads that finish at submit.  IOCP completes a read
+ * inline, and posts nothing to the port, when ReadFile returns TRUE:
+ * always for a handle opened without FILE_FLAG_OVERLAPPED (mkstemp's),
+ * and for a read the file cache satisfies.  The batch parked on them
+ * anyway and never woke (davros report 45).  A watchdog on the same loop
+ * stops the loop after PREADN_BOUND_NS, so that fails the case rather
+ * than hanging it.
+ */
+#define PREADN_N        3
+#define PREADN_BLK      4096
+#define PREADN_BOUND_NS (5LL * 1000 * 1000 * 1000)
+static int g_pn_fd, g_pn_rc, g_pn_done, g_pn_timedout;
+static int64_t g_pn_res[PREADN_N];
+static unsigned char g_pn_buf[PREADN_N][PREADN_BLK];
+static xtc_loop_t *g_pn_loop;
+
+static void
+preadn_reader(void *arg)
+{
+	xtc_aio_req_t r[PREADN_N];
+	int i;
+	(void)arg;
+
+	for (i = 0; i < PREADN_N; i++) {
+		memset(&r[i], 0, sizeof r[i]);
+		r[i].size = sizeof r[i];
+		r[i].fd = g_pn_fd;
+		r[i].buf = g_pn_buf[i];
+		r[i].len = PREADN_BLK;
+		r[i].off = (int64_t)i * PREADN_BLK;
+	}
+	g_pn_rc = xtc_aio_preadn(r, PREADN_N);
+	for (i = 0; i < PREADN_N; i++)
+		g_pn_res[i] = r[i].res;
+	xtc_atomic_store_i32(&g_pn_done, 1, xtc_mo_seq_cst);
+}
+
+static void
+preadn_watchdog(void *arg)
+{
+	int64_t t0 = xtc_clock_mono();
+	(void)arg;
+
+	while (!xtc_atomic_load_i32(&g_pn_done, xtc_mo_seq_cst)) {
+		if (xtc_clock_mono() - t0 > PREADN_BOUND_NS) {
+			xtc_atomic_store_i32(&g_pn_timedout, 1, xtc_mo_seq_cst);
+			(void)xtc_loop_stop(g_pn_loop);
+			return;
+		}
+		(void)xtc_proc_sleep(10LL * 1000 * 1000);
+	}
+}
+
+static MunitResult
+test_aio_preadn_inline(const MunitParameter p[], void *d)
+{
+	unsigned char blk[PREADN_BLK];
+	char tmpdir[512], tmpl[600];
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_aio4_XXXXXX", tmpdir);
+	g_pn_fd = mkstemp(tmpl);
+	munit_assert_int(g_pn_fd, >=, 0);
+	for (i = 0; i < PREADN_N; i++) {
+		memset(blk, 'a' + i, sizeof blk);
+		munit_assert_int((int)write(g_pn_fd, blk, sizeof blk), ==,
+		    PREADN_BLK);
+	}
+	g_pn_rc = 1;
+	xtc_atomic_store_i32(&g_pn_done, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_pn_timedout, 0, xtc_mo_seq_cst);
+
+	munit_assert_int(xtc_loop_create(&g_pn_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_pn_loop, preadn_reader, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_pn_loop, preadn_watchdog, NULL,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(g_pn_loop), ==, XTC_OK);
+	/* A reader still parked would be freed under it: leak the loop. */
+	munit_assert_int(xtc_atomic_load_i32(&g_pn_timedout, xtc_mo_seq_cst),
+	    ==, 0);
+	xtc_loop_destroy(g_pn_loop);
+	close(g_pn_fd);
+	unlink(tmpl);
+
+	munit_assert_int(g_pn_rc, ==, XTC_OK);
+	for (i = 0; i < PREADN_N; i++) {
+		munit_assert_int64(g_pn_res[i], ==, PREADN_BLK);
+		munit_assert_uchar(g_pn_buf[i][0], ==, 'a' + i);
+		munit_assert_uchar(g_pn_buf[i][PREADN_BLK - 1], ==, 'a' + i);
+	}
+	return MUNIT_OK;
+}
+
+/*
  * A failed op returns XTC_E_SYS(errno), native and offloaded alike.  An
  * op on fd -1 fails with EBADF; through 2.1 it returned -EBADF, which is
  * XTC_E_VERSION ("version mismatch").  NB: not a just-closed fd -- the
@@ -1774,6 +1871,7 @@ static MunitTest tests[] = {
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/preadn_inline",     test_aio_preadn_inline,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd",             test_aio_badfd,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd_offload",     test_aio_badfd_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(__linux__)

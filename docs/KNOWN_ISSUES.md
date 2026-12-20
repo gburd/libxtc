@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): `xtc_aio_preadn` and `xtc_aio_submitn` parked for good on reads that finished at submit
+
+The native batch paths counted every accepted submit as in flight and
+parked until a completion woke them.  IOCP finishes a `ReadFile` that
+returns at once (any read on a handle opened without
+`FILE_FLAG_OVERLAPPED`, and a read the file cache satisfies) inline
+and posts nothing to the port, so a batch of such reads parked with
+nothing left to wake it: on Windows `xtc_aio_preadn` of a file just
+written never returned.  The simulator's I/O backend with faults off
+also completes inline, and there both calls ended the run with
+`XTC_E_DEADLK`.  Found by davros (report 45): every expert read of
+`--expert-stream` hung its fiber.  Both calls now count what is still
+in flight before they park, as the scalar calls always did.
+`test_aio` (`/aio/preadn_inline`) reads a just-written file in one
+batch, with a watchdog on the loop, and runs in the MSVC set.
+
 ## FIXED (main): clang-cl warned about five unused statics on Windows
 
 A clang-cl build of the library at `/W3` printed five

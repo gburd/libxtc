@@ -1284,7 +1284,6 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 				aio_owner_inc(&loop->aio_native, 1);
 				aio_started(loop, 1);
 				next++;
-				live++;
 				continue;
 			}
 			if (rc == XTC_E_AGAIN)
@@ -1300,6 +1299,13 @@ preadn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 			as[next].done = 1;
 			break;
 		}
+		/* A submit may finish inline and post no completion (IOCP on
+		 * a read the file cache satisfies), so park only on what is
+		 * still in flight. */
+		live = 0;
+		for (i = 0; i < next; i++)
+			if (!__xtc_aio_done_get(&as[i]))
+				live++;
 		if (live == 0)
 			break;
 		/*
@@ -1615,9 +1621,14 @@ submitn_native(xtc_aio_req_t *reqs, int n, xtc_aio_t *as, xtc_loop_t *loop,
 			for (i = next; i < e; i++)
 				XTC_PROBE_AIO_SUBMIT((uintptr_t)&as[i], as[i].op,
 				    as[i].fd, as[i].len);
-			live += e - next;
 			next = e;
 		}
+		/* As in preadn_native: a request done at submit posts no
+		 * wake. */
+		live = 0;
+		for (i = 0; i < next; i++)
+			if (!__xtc_aio_done_get(&as[i]))
+				live++;
 		if (live == 0)
 			break;
 		t->park_requested = 1;

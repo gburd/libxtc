@@ -22,6 +22,9 @@
  *	            whole.
  *	  ALONE     an unlinked request is never cancelled.
  *	  REPLAY    the same seed gives the same results, request by request.
+ *	  INLINE    one more run with the faults off, where every request
+ *	            completes at submit and posts no wake, finishes with
+ *	            LINK, DURABLE and ALONE intact (davros report 45).
  *
  *	usage: test_sim_aiolink [base [count]]   (default 0 64)
  */
@@ -50,6 +53,7 @@ static int g_bad;
 static int g_acked[F][C];
 static int64_t g_res[F][C][3];
 static int g_cancels, g_breaks;
+static int g_faults = 1;   /* 0: every completion inline, for INLINE */
 
 #define FAILF(...) do { printf("  FAIL: " __VA_ARGS__); printf("\n"); \
 	g_bad++; } while (0)
@@ -111,7 +115,8 @@ run(uint64_t seed)
 		return -1;
 	xtc_sim_io_wb_enable(1);
 	(void)xtc_sim_io_sector_crash_enable(1, 0);
-	xtc_sim_io_faults_enable(1000, 50000, 150);
+	if (g_faults)
+		xtc_sim_io_faults_enable(1000, 50000, 150);
 	for (f = 0; f < F; f++)
 		(void)xtc_proc_spawn(xtc_exec_loop(e, 0), committer,
 		    (void *)(intptr_t)f, NULL, NULL);
@@ -194,6 +199,13 @@ main(int argc, char **argv)
 	if (count >= 16 && g_breaks == 0)
 		FAILF("COVERAGE: no chain broke in %d seeds (the faults never "
 		    "reached a linked write)", count);
+	g_faults = 0;
+	seed = 0x9E3779B97F4A7C15ull * (base + 1);
+	if (run(seed) != 0)
+		FAILF("INLINE: the run with every request completing at "
+		    "submit failed");
+	else
+		check(seed);
 	(void)xtc_sim_io_sector_crash_enable(0, 0);
 	xtc_sim_io_wb_enable(0);
 	(void)close(g_fd);
