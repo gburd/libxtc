@@ -1583,6 +1583,103 @@ test_xproc_send_full_socket(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A reply reaches the receiver as it arrives (davros report 44).  The
+ * child answers each request after RL_DELAY_MS.  The relay used to
+ * alternate a 20 ms read of the channel with a 20 ms wait for the
+ * child's exit that did not watch the channel, so a reply due 20 to 40
+ * ms after the previous one waited out the exit check: every round
+ * trip here took 40 ms.  Each round starts right after the previous
+ * reply, which is where that phase put it.  The fastest of the rounds
+ * must now be close to the delay; the bound leaves a loaded runner
+ * about 10 ms. */
+#define RL_DELAY_MS  25
+#define RL_ROUNDS    5
+
+static void
+rl_child_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		int stop;
+		if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+			xtc_exit_self(94);
+		stop = n != 1;
+		xtc_free(m);
+		if (stop)
+			xtc_exit_self(0);
+		(void)xtc_proc_sleep(RL_DELAY_MS * 1000LL * 1000);
+		(void)xtc_xproc_parent_send("r", 1);
+	}
+}
+
+struct rl_ctx { xtc_loop_t *loop; int rc; int replies; int64_t best_ns; };
+
+static void
+rl_parent_fiber(void *a)
+{
+	struct rl_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	void *m = NULL;
+	size_t n = 0;
+	int i;
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "rl", "rl_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	/* One round first, so the timed ones start right after a reply. */
+	for (i = 0; i <= RL_ROUNDS; i++) {
+		int64_t t0 = xtc_clock_mono(), dt;
+		(void)xtc_xproc_send(child, "q", 1);
+		if (xtc_recv(&m, &n, 2000LL * 1000 * 1000) != XTC_OK)
+			break;
+		dt = xtc_clock_mono() - t0;
+		xtc_free(m);
+		if (i == 0)
+			continue;
+		c->replies++;
+		if (c->best_ns == 0 || dt < c->best_ns)
+			c->best_ns = dt;
+	}
+	(void)xtc_xproc_send(child, "stop", 4);
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_reply_latency(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct rl_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("rl_root", rl_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, rl_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "reply due at %d ms: fastest of %d "
+	    "round trips %.2f ms", RL_DELAY_MS, c.replies, c.best_ns / 1e6);
+	munit_assert_int(c.replies, ==, RL_ROUNDS);
+	munit_assert_int64(c.best_ns, >=, RL_DELAY_MS * 1000LL * 1000);
+	munit_assert_int64(c.best_ns, <, 35LL * 1000 * 1000);
+	return MUNIT_OK;
+}
+
 /* A child that sends and then dies AT ONCE must not lose its message.
  * Its frames sit unread in the socket buffer at the instant the child
  * dies, so the parent's relay sees a readable channel and a dead child
@@ -5011,6 +5108,8 @@ static MunitTest tests[] = {
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_full_socket", test_xproc_send_full_socket, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reply_latency", test_xproc_reply_latency, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_edges", test_xproc_parent_send_edges, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_fd",      test_xproc_send_fd,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_fd_to_child", test_xproc_send_fd_to_child, NULL, NULL,
@@ -5095,6 +5194,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
 	(void)xtc_xproc_register_entry("fsk_root", fsk_child_root);
 	(void)xtc_xproc_register_entry("fsb_root", fsb_child_root);
+	(void)xtc_xproc_register_entry("rl_root", rl_child_root);
 	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
 	(void)xtc_xproc_register_entry("supk_root", supk_child_root);
 	(void)xtc_xproc_register_entry("dr_root", dr_child_root);

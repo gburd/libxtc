@@ -659,9 +659,9 @@ xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd)
 }
 
 /*
- * How long the parent's shadow spends on one side of its alternation
- * before checking the other: it bounds how long a relayed message waits
- * behind an exit check, and how long an exit waits behind a read.
+ * How long a relaying shadow waits on the channel before it checks
+ * whether the child has exited: the longest an exit waits to be seen
+ * while something other than the child holds the channel open.
  */
 #define XPROC_INBOX_SLICE_NS  (20LL * 1000 * 1000)
 
@@ -1140,6 +1140,7 @@ struct shadow_ctx {
 	int                ctrl_fd;
 	xtc_pid_t          inbox_to;  /* NONE = relay nothing */
 	int                unlinked;  /* the write side is shut */
+	int                ended;     /* the channel has nothing more */
 };
 
 /*
@@ -1243,10 +1244,18 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
  * Returns 1 once the wait is done (status in *status, its rc in *wrc), 0
  * to be called again.
  *
- * The shadow alternates: take a frame if one is there, else give the
- * child a slice to exit in.  The slice bounds each side's wait on the
- * other, so neither starves.  Without an inbox the caller parks in
- * xtc_osproc_wait forever instead, as it always did.
+ * The shadow waits on the channel for up to a slice and checks the exit
+ * after every read, with a waitpid(WNOHANG) that every POSIX platform
+ * has.  So a frame is relayed as it arrives, and an exit is seen at the
+ * end-of-channel the dead child's close produces, or within a slice when
+ * something else still holds the channel open (a descendant that
+ * inherited it).  Through v2026.12.18 the shadow alternated a slice on
+ * the channel with a slice on the exit that did not watch the channel,
+ * so a reply sent in the second waited it out (davros report 44).  Once
+ * the channel has ended there is nothing to read, and the shadow waits
+ * on the exit alone: on the pidfd where there is one, which also covers
+ * the moment between the child's close and its exit.  Without an inbox
+ * the caller parks in xtc_osproc_wait instead, as it always did.
  *
  * NB: once the child HAS exited, the channel is drained before the step
  * reports done.  A child that sends and then dies at once -- the shape a
@@ -1263,21 +1272,19 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
 static int
 __shadow_relay_step(struct shadow_ctx *s, int *status, int *wrc)
 {
-	int eof = 0;
+	int eof = s->ended;
 
 	__shadow_end_link(s);
-	if (__shadow_relay_one(s, XPROC_INBOX_SLICE_NS, &eof)) {
-		*wrc = xtc_osproc_try_wait(s->hold->os, status);
-		if (*wrc != XTC_OK)
-			return 0;            /* still running: keep relaying */
-	} else {
-		/* Nothing to relay this slice: give the child a slice to
-		 * exit in. */
+	if (s->ended) {
 		*wrc = xtc_osproc_wait(s->hold->os, status,
 		    XPROC_INBOX_SLICE_NS);
-		if (*wrc != XTC_OK)
-			return 0;
+	} else {
+		(void)__shadow_relay_one(s, XPROC_INBOX_SLICE_NS, &eof);
+		s->ended = eof;
+		*wrc = xtc_osproc_try_wait(s->hold->os, status);
 	}
+	if (*wrc == XTC_E_AGAIN || *wrc == XTC_E_TIMEDOUT)
+		return 0;                    /* still running: keep relaying */
 	/*
 	 * The child has exited.  Take everything it left behind before
 	 * saying so.  The loop ends on the first read that yields no frame:
@@ -1320,8 +1327,8 @@ shadow_proc(void *a)
 		    XPROC_LINK_SLICE_NS)) == XTC_E_TIMEDOUT)
 			__shadow_end_link(s);
 	} else {
-		/* Relaying: alternate reading the channel with checking the
-		 * child, until its exit is in hand.  Every message delivered
+		/* Relaying: read the channel and check the child, until
+		 * its exit is in hand.  Every message delivered
 		 * here is queued in the receiver's mailbox BEFORE this proc
 		 * exits, so the DOWN its exit sends necessarily arrives after
 		 * all of them. */

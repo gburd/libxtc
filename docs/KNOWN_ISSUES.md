@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an `xtc_xproc` child's reply could wait 20 ms in the parent
+
+The parent relays a child's `xtc_xproc_parent_send` frames to the
+receiver named by `xtc_xproc_recv_from`.  The relay alternated a 20 ms
+wait for a frame with a 20 ms wait for the child's exit that did not
+watch the channel, so a frame sent during the second sat in the socket
+until it ran out: a reply due 20 to 40 ms after the previous one
+arrived at 40 ms.  Found by davros (report 44): an isolated engine's
+decode steps took about 20 or about 40 ms and nothing between.
+
+The relay now waits only on the channel and checks the exit after each
+read, so a frame is delivered as it arrives at any delay.  An exit is
+still seen at once, from the end of the channel the dead child leaves,
+or within 20 ms if a descendant that inherited the channel holds it
+open, as before.  `test_xproc` (`/m10.10/xproc/reply_latency`) times a
+reply due at 25 ms.
+
 ## FIXED (main): an `xtc_xproc` send from a fiber failed on a full channel
 
 `xtc_xproc_parent_send` promises that a fiber sender parks when the
