@@ -107,8 +107,8 @@
  * The attribute is not placement alone: gcc also optimizes a hot
  * function for speed and inlines more into it.  On the round trip that
  * removes about 130 of 7,000 instructions a round, for about 1 KiB more
- * text in total.  __proc_reanchor stays unmarked: inlined into __do_recv
- * it draws a false -Wstringop-overflow from gcc 14.
+ * text in total.  __proc_reanchor qualifies but stays unmarked until
+ * marking it is measured.
  *
  * The list is the library functions with at least 0.1% of the retired
  * instructions in either round-trip cell of bench/PERF_GATE.md

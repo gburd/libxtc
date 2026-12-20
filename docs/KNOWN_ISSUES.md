@@ -6,6 +6,20 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): gcc warned at -O3 in libxtc's own build
+
+Built with gcc 14 or later at `-O3` (with or without `-march=native`),
+libxtc drew ten warnings that `-O2` does not: `-Wstringop-truncation` on
+each `strncpy` of a metric's name in `src/ptc/stats.c`, and
+`-Wstringop-overflow` on the kill check in `__do_recv` (gcc followed a
+path where the proc was NULL after a resume, which cannot happen: a proc
+resumes on its own coroutine).  Neither was a defect, but a packager
+building with `-Werror` could not build at all.  Found by davros
+(report 52).  The names are copied with a bounded copy that always
+terminates, as the Unix socket paths in `src/io/io_net.c` now are too,
+and `__do_recv` aborts if the invariant ever fails.  The gcc and clang
+CI jobs now also build the library at `-O3 -Werror`.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`

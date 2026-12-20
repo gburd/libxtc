@@ -49,6 +49,7 @@
 #include "xtc_blocking.h"  /* xtc_blocking_stat: the runtime metrics */
 #include "loop_int.h"      /* __xtc_loop_live_snapshot: the runtime metrics */
 #include "os_tuning.h"   /* __os_tuning_check: xtc_runtime_tuning_check wraps it */
+#include "os_sharp.h"    /* __os_strlcpy */
 #include "xtc_dst_inject.h"
 
 #include <errno.h>
@@ -122,7 +123,7 @@ __reg_add(const void *handle, xtc_metric_kind_t kind, const char *name)
 	if (__os_calloc(1, sizeof *e, (void **)&e) != XTC_OK) return;
 	e->handle = handle;
 	e->kind = kind;
-	strncpy(e->name, name, XTC_STATS_NAME_MAX - 1);
+	(void)__os_strlcpy(e->name, name, sizeof e->name);
 	(void)__xtc_mtx_lock(&__stats_reg_lock);
 	e->next = __reg_head;
 	__reg_head = e;
@@ -234,7 +235,7 @@ __counter_new(const char *name, int reg, xtc_counter_t **out)
 	xtc_counter_t *c;
 	int rc;
 	if ((rc = __os_calloc(1, sizeof *c, (void **)&c)) != XTC_OK) return rc;
-	strncpy(c->name, name, XTC_STATS_NAME_MAX - 1);
+	(void)__os_strlcpy(c->name, name, sizeof c->name);
 	c->n_cpus = __ncpus();
 	c->scale_bits = __scale_one_bits();
 	/* counter_shard is _Alignas(XTC_CACHE_LINE); the array base must
@@ -458,7 +459,7 @@ __hist_new(const char *name, int reg, xtc_hist_t **out)
 	xtc_hist_t *h;
 	int rc;
 	if ((rc = __os_calloc(1, sizeof *h, (void **)&h)) != XTC_OK) return rc;
-	strncpy(h->name, name, XTC_STATS_NAME_MAX - 1);
+	(void)__os_strlcpy(h->name, name, sizeof h->name);
 	h->n_cpus = __ncpus();
 	h->scale_bits = __scale_one_bits();
 	/* hist_shard is _Alignas(XTC_CACHE_LINE); same as the counter
@@ -510,7 +511,7 @@ __hist_new_bounds(const char *name, const double *upper_bounds, int n_bounds,
 
 	if ((rc = __os_calloc(1, sizeof *h, (void **)&h)) != XTC_OK)
 		return rc;
-	strncpy(h->name, name, XTC_STATS_NAME_MAX - 1);
+	(void)__os_strlcpy(h->name, name, sizeof h->name);
 	h->n_cpus = __ncpus();
 	h->scale_bits = __scale_one_bits();
 	h->n_bounds = n_bounds;
@@ -910,7 +911,7 @@ xtc_dist_create(const char *name, xtc_dist_t **out)
 	int rc, i;
 	if (name == NULL || out == NULL) return XTC_E_INVAL;
 	if ((rc = __os_calloc(1, sizeof *d, (void **)&d)) != XTC_OK) return rc;
-	strncpy(d->name, name, XTC_STATS_NAME_MAX - 1);
+	(void)__os_strlcpy(d->name, name, sizeof d->name);
 	d->n_cpus = __ncpus();
 	/* dist_shard is _Alignas(XTC_CACHE_LINE); like the counter and
 	 * hist shards the array base must be cache-line aligned or
@@ -1564,7 +1565,7 @@ xtc_metric_family_create(const xtc_metric_family_opts_t *uopts,
 	if ((rc = __os_calloc(1, sizeof *f, (void **)&f)) != XTC_OK)
 		return rc;
 	f->kind = o.kind;
-	strncpy(f->name, o.name, XTC_STATS_NAME_MAX - 1);
+	(void)__os_strlcpy(f->name, o.name, sizeof f->name);
 	f->max = o.max_children != 0                         ? o.max_children :
 	    o.kind == XTC_METRIC_HIST && o.hist_bounds == NULL ?
 	                                     XTC_FAMILY_CHILDREN_DEFAULT_LOGHIST :
