@@ -148,8 +148,6 @@ static XTC_THREAD_LOCAL preempt_tls_t g_pt;
  * handlers never collide. */
 #define XTC_PREEMPT_SIGNAL SIGVTALRM
 
-static int g_handler_installed;
-
 /* Phase 2 (signal-context involuntary yield) opt-in.  When 0 (the
  * default, and Phase 1) the handler only records a tick and the yield
  * happens cooperatively at the next xtc_yield_if_due.  When 1, the
@@ -458,6 +456,8 @@ xtc_preempt_region_add(const void *start, const void *end)
 }
 
 #if defined(XTC_HAVE_POSIX_TIMERS) || defined(XTC_HAVE_KQUEUE_TIMER)
+
+static int g_handler_installed;
 
 /*
  * preempt_handler / ensure_handler_installed are SHARED by every tick

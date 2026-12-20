@@ -6,6 +6,18 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): clang-cl warned about five unused statics on Windows
+
+A clang-cl build of the library at `/W3` printed five
+`-Wunused-function` and `-Wunused-variable` warnings, for definitions
+whose only users sit under a POSIX guard: `child_pump_proc` in
+xproc.c, `topo_scale_capacity` in os_topo.c, `g_handler_installed` in
+preempt.c, and `__slab_tls_once` and `__slab_tls_key_init` in slab.c.
+cl.exe does not warn about unused statics, so the MSVC build was
+already clean.  Found by davros (report 48), whose Windows build
+counts warnings.  Each definition now sits under its users' guard;
+nothing else changed.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`

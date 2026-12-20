@@ -263,6 +263,7 @@ __win_fiber_mags(void)
 static XTC_THREAD_LOCAL struct tls_mag *__tls_mags;
 #endif
 
+#if !defined(_WIN32)
 /*
  * Thread-exit reclamation for per-thread magazines.  Each thread
  * that frees into a slab lazily allocates a magazine slots buffer
@@ -281,18 +282,12 @@ static pthread_once_t __slab_tls_once = PTHREAD_ONCE_INIT;
 static void
 __slab_tls_cleanup(void *arg)
 {
-#if !defined(_WIN32)
 	struct tls_mag *mags = arg;
 	int i;
 	for (i = 0; i < TLS_MAGS; i++)
 		if (mags[i].mag.slots != NULL)
 			__os_free(mags[i].mag.slots);
 	__os_free(mags);
-#else
-	/* Windows frees per-fiber magazines via the FlsAlloc callback
-	 * (__slab_fls_free); this pthread-key destructor is a no-op. */
-	(void)arg;
-#endif
 }
 
 static void
@@ -301,7 +296,6 @@ __slab_tls_key_init(void)
 	(void)pthread_key_create(&__slab_tls_key, __slab_tls_cleanup);
 }
 
-#if !defined(_WIN32)
 /* This thread's magazine array, allocated on first use with its
  * thread-exit destructor armed (the key's value is the array), or NULL
  * when either fails (the caller takes the locked slow path). */

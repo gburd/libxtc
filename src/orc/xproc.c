@@ -420,6 +420,7 @@ child_watch_parent(void)
 	return rc;
 }
 
+#if !defined(_WIN32)
 static void
 child_pump_proc(void *a)
 {
@@ -585,6 +586,7 @@ child_pump_proc(void *a)
 		return;
 	}
 }
+#endif
 
 /* ---- child-to-parent messages (2.4) --------------------------------
  *
