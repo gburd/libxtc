@@ -318,6 +318,8 @@ with a
 .Va spin_ns
 budget: an OS-thread party polls for the release that long before it
 sleeps (0, the default, sleeps at once).
+The poll starts after the party has arrived under the barrier's mutex,
+so it shortens the wake, not the arrival.
 A
 .Fa parties
 of 0, a
@@ -330,6 +332,16 @@ whose
 is 0 is
 .Dv XTC_E_INVAL .
 A party that never arrives holds every other one.
+Every
+.Fn xtc_barrier_wait
+takes the barrier's mutex to arrive, so the arrivals of a round take
+one lock in turn, and the release waits for the last of them: a party
+that has lost its CPU holds up the others.
+A round's cost therefore grows with the number of parties.
+For fork-join compute on OS threads use
+.Xr xtc_par 3
+instead: its join waits only for the workers that took part, and an
+idle worker takes a slow one's work.
 .It Vt xtc_gate
 A counting gate.
 .Fn xtc_gate_create
@@ -420,6 +432,9 @@ For "wait until N producers have all signalled":
 .Vt xtc_barrier
 or
 .Vt xtc_sem .
+.It
+For fork-join compute on OS threads:
+.Xr xtc_par 3 .
 .It
 For cancellation propagation:
 .Vt xtc_abort_source .
@@ -514,6 +529,7 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc_lwlock 3 ,
 .Xr xtc_lrlock 3 ,
 .Xr xtc_lockmgr 3 ,
+.Xr xtc_par 3 ,
 .Xr xtc_rcu 3 ,
 .Xr xtc 7
 .Sh HISTORY

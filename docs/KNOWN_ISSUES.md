@@ -672,6 +672,21 @@ power of two, and then linked free slots through misaligned pointers;
 it now raises one below 8 to 8 and refuses the other with
 `XTC_E_INVAL`, as it does a shared-memory `shm_base` off that alignment.
 
+## FIXED (main): `xtc_barrier` did not say what a wait costs, or point compute pools at `xtc_par`
+
+A program that builds a fork-join compute pool from OS threads reaches
+for `xtc_barrier`, and neither `xtc_sync.h` nor xtc_sync(3) said what
+that costs: every `xtc_barrier_wait` takes the barrier's mutex to
+arrive, so a round's arrivals take one lock in turn, and the release
+waits for the last party, so one that has lost its CPU holds up the
+rest.  The `spin_ns` budget polls only after that locked arrival.  A
+round's cost grows with the number of parties; davros (report 58)
+measured a barrier pool several times slower than `xtc_par` at 12 and
+48 threads, with or without a spin budget.  The barrier is unchanged,
+and both documents now say this and send fork-join compute on OS
+threads to `xtc_par`, whose join waits only for the workers that took
+part.
+
 ## FIXED (main): `xtc_pg_wake` was documented to end a member's `xtc_recv`
 
 xtc_pg(3) and `xtc_pg.h` said `xtc_pg_wake` makes each member's
