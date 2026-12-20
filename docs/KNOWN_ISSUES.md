@@ -6,6 +6,32 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): the memory-pressure listener reported pressure when nothing stalled
+
+`xtc_slab_pressure_create`'s listener, in a process without
+`CAP_SYS_RESOURCE`, could call its callback (after reaping every slab
+cache) one or two times in its first seconds on a host that was not
+stalling at all.  It needed only a host whose memory stall since boot
+had passed the trigger's 150 ms, which a long-running host has.  The
+kernel seeds a new unprivileged trigger's window from one stall total
+and then updates it from another, and the two differ by most of the
+stall since boot; every kernel from 6.4 on does this.  Found by davros
+(report 38), which dropped its prompt snapshots at every start.
+
+The listener now reads the file's `some` total when it is created and
+at each event (a trigger descriptor reads the file back from offset
+0), and passes an event on only when the total grew by 150 ms since the
+reading before.  The kernel sends at most one event per 2 s window, so
+that span is a window or more, except for a first event.  It does not
+read the file on a timer: a read runs the kernel's averaging step
+without its trigger step, and reads once a second kept a real 0.4 s
+stall from raising any event.  `test_slab`
+(`/m11/slab/pressure_event_needs_stall`) drives the check with recorded
+totals.  On a host up 8 days with 82 s of stall since boot, the
+report's probe saw an event with no stall in 4 of 20 runs before and in
+none of 20 after, and a real stall under a 32 MiB `memory.high` is
+still reported.
+
 ## FIXED (main): gcc warned at -O3 in libxtc's own build
 
 Built with gcc 14 or later at `-O3` (with or without `-march=native`),

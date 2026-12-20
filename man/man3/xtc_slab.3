@@ -235,6 +235,14 @@ The trigger is
 .Ql some 150000 2000000 :
 150 ms of memory stall in a 2 s window, the shortest window the kernel
 lets an unprivileged process use.
+The kernel can report an unprivileged trigger when nothing stalls, on
+a group whose stall since boot has passed 150 ms, so the listener also
+reads the file's
+.Ql some
+total, when it is created and at each event, and passes an event on
+only when that total grew by 150 ms since the reading before.
+The kernel sends at most one event per window, so that span is at least
+2 s, except for a first event.
 With
 .Fa psi_path
 .Dv NULL

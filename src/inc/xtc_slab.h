@@ -248,8 +248,14 @@ XTC_API void          *xtc_slab_resolve(const xtc_slab_t *slab, xtc_slab_off_t o
  * in *out (*out must be non-NULL).  On Linux it registers the PSI
  * trigger "some 150000 2000000" (150 ms of memory stall in a 2 s window,
  * the shortest window an unprivileged process may use) and polls it on a
- * thread of its own.  When pressure fires, all registered slab caches
- * are reaped, then fn(2, user) runs ON THAT THREAD (never on a loop): it
+ * thread of its own.  The kernel can report an unprivileged trigger with
+ * no stall at all (on a group whose stall since boot passed 150 ms), so
+ * the listener also reads the file's "some" total, at create and at
+ * each event, and passes an event on only when that total grew by
+ * 150 ms since the reading before.  The kernel sends at most one event
+ * a window, so that span is at least 2 s except for a first event.
+ * When pressure fires, all registered slab caches are
+ * reaped, then fn(2, user) runs ON THAT THREAD (never on a loop): it
  * may block briefly, must not park.  Since 2.6 that thread has the
  * synchronous fault signals open, so a fault inside fn reaches
  * xtc_crash_handler_install's dump.  `psi_path` NULL tries the calling
