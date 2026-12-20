@@ -13,7 +13,8 @@
  *	usable, and a forked child's pool refuses to run and frees cleanly.
  *	An exit inside fn drains the pool threads before it unwinds the
  *	stack their arg lives on, and a fault inside fn kills the process.
- *	A pool thread's poll reads no clock once a simulation is active.
+ *	A pool thread's poll reads no clock once a simulation is active,
+ *	and a pool with threads refuses to run inside one.
  */
 
 #ifndef _GNU_SOURCE
@@ -993,6 +994,47 @@ test_sim_active_poll(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A pool made with threads and used while a simulation is active is
+ * refused, not run: its threads would run fn outside the seed.  So is
+ * a pool made while one was active (it has no threads) once it is off.
+ * Both run again on the other side.
+ */
+static MunitResult
+test_sim_refused(const MunitParameter p[], void *d)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	struct cover *c = calloc(1, sizeof *c);
+	xtc_par_t *pool = mkpool(4, -1), *virt = NULL;
+	int i, ran = 0;
+
+	(void)p;
+	(void)d;
+	o.n_workers = 4;
+	xtc_sim_activate(1);
+	munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==,
+	    XTC_E_STATE);
+	munit_assert_int(xtc_par_create(&o, &virt), ==, XTC_OK);
+	xtc_sim_deactivate();
+	for (i = 0; i < 64; i++)
+		ran += c->hits[i];
+	munit_assert_int(ran, ==, 0);
+	munit_assert_int(xtc_par_run(virt, cover_fn, c, 64, 1), ==,
+	    XTC_E_STATE);
+	munit_assert_int(xtc_par_run(pool, cover_fn, c, 64, 1), ==, XTC_OK);
+	for (i = 0; i < 64; i++)
+		munit_assert_int(c->hits[i], ==, 1);
+	xtc_sim_activate(1);
+	munit_assert_int(xtc_par_run(virt, cover_fn, c, 64, 1), ==, XTC_OK);
+	xtc_par_destroy(virt);
+	xtc_sim_deactivate();
+	for (i = 0; i < 64; i++)
+		munit_assert_int(c->hits[i], ==, 2);
+	xtc_par_destroy(pool);
+	free(c);
+	return MUNIT_OK;
+}
+
 /* fork: the child's pool refuses to run and frees without joining. */
 static MunitResult
 test_fork(const MunitParameter p[], void *d)
@@ -1106,6 +1148,8 @@ static MunitTest tests[] = { { "/cover", test_cover, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalates", test_fault_escalates, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sim_refused", test_sim_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE,
+	    NULL },
 	{ "/sim_active_poll", test_sim_active_poll, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL } };

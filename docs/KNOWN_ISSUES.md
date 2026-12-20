@@ -6,6 +6,33 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a virtual `xtc_par` pool kept its workers' state across simulator runs
+
+davros report 51.  A pool made while the simulator is active, or in a
+sim build, has no threads: its virtual workers step the pool's own
+machines on the calling thread, and keep them between dispatches so a
+worker can wake late or straddle two dispatches.  They also kept them
+from one activation to the next.  A pool made once per process and used
+by several seeds started each run with the last run's parked, late and
+half-finished workers, so a seed dispatched in a different order
+depending on the seeds run before it in the process, and replayed
+differently (davros saw seed 0xb48152b0967f2953 dispatch 0,2,1,3 on its
+first run and 0,1,3,2 on its replay).  Measured on main, 110 of 200
+seeds dispatched four items differently on a pool that had first run
+another seed.
+
+The first dispatch, or the destroy, of a virtual pool under a new
+activation now puts its workers back as `xtc_par_create` left them, so
+a kept pool replays each seed as a new one would (0 of 200).  The
+counters carry on.  Resetting was chosen over refusing such a pool,
+which would have made every harness that keeps one pool for the process
+make it again per seed.  A pool made with threads is still refused
+(`XTC_E_STATE`) while the simulator is active, and runs nothing; that
+already held.  `test_sim_par` runs each seed on a pool that first ran
+another seed, against a new pool, and the first seed again in a fresh
+process; planted bug 285 keeps the old state and fails it at the first
+seed.  `test_par` (`/m9/par/sim_refused`) checks the refusal.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`

@@ -30,7 +30,12 @@
  *	calling thread, in an order drawn from the run's seed, and some
  *	virtual workers wake late or not at all.  So a DST test of the
  *	consumer covers its partitioning (every worker index, every chunk
- *	boundary) and replays from the seed.
+ *	boundary) and replays from the seed.  The virtual workers keep
+ *	their state between the dispatches of one activation and start
+ *	afresh under the next (xtc_sim_activate, or xtc_sim_exec_run), so a
+ *	pool kept from run to run replays each seed as a new pool would.
+ *	A pool made with threads, off the simulator, refuses to run while it
+ *	is active (XTC_E_STATE): its threads would run fn outside the seed.
  */
 
 #ifndef XTC_PAR_H
@@ -174,9 +179,11 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * NB: fn on a pool thread must not wait on anything the dispatching
  * fiber releases (a recovery record, a lock it holds, a message): the
  * drain of a destroy, which runs no record, waits for it forever.
- * In a forked child the pool refuses (XTC_E_STATE).  XTC_OK;
- * XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0; XTC_E_INTERNAL
- * under the simulator for a dispatch that would hang on threads.
+ * In a forked child the pool refuses (XTC_E_STATE), and so does a pool
+ * with threads while the simulator is active, or a pool made under it
+ * once it is off.  XTC_OK; XTC_E_INVAL for a NULL pool or fn, or n or
+ * chunk < 0; XTC_E_INTERNAL under the simulator for a dispatch that
+ * would hang on threads.
  *
  * @context THREAD
  */

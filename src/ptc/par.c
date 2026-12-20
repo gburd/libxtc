@@ -84,6 +84,9 @@
  *	worker straddling two dispatches all happen under DST, from the
  *	seed.  A state where the caller waits and no worker can move is a
  *	dispatch that would hang on threads, reported (par_violation).
+ *	The machines carry across the dispatches of one activation only: a
+ *	pool used under a later one starts it as a new pool would
+ *	(par_virt_renew), so a run depends on its seed alone.
  *
  *	Kills, exits and faults.  On a proc, xtc_par_run masks kills and
  *	holds a pre-unwind recovery record (par_abandon).  A kill fires
@@ -220,6 +223,7 @@ struct xtc_par {
 	int qos;          /* xtc_qos_t for the pool threads */
 	int sched;        /* xtc_thread_sched_t for the pool threads */
 	int virt;         /* no threads (simulator) */
+	uint64_t sim_act; /* virtual: the activation it last stepped under */
 	int caller_phase; /* PC_* (par_caller_step) */
 	int64_t t_own;    /* the caller ran out of chunks (join_ns) */
 	long owner_pid;   /* the creating process (fork) */
@@ -1233,6 +1237,57 @@ par_run_virtual(struct xtc_par *p)
 }
 
 /*
+ * Put a virtual pool's machines back as xtc_par_create left them when
+ * the simulator was activated since they last moved, before anything
+ * steps them.  Within one activation they carry from dispatch to
+ * dispatch, which is what lets a worker straddle two; across two they
+ * would make a run depend on the runs before it in the process (davros
+ * report 51), since a pool made in one run and used in the next would
+ * start with the old run's parked, late and mid-dispatch workers and
+ * draw its seeded turns from there.  Restarting, and not refusing the
+ * pool, keeps a long-lived pool usable: one made before a run, or kept
+ * from run to run, replays each seed as a new pool would.  The counters
+ * (xtc_par_stat) and the options are kept.  Called only between
+ * dispatches: xtc_par_run holds `running`, and destroy refuses a
+ * running pool.
+ */
+static void
+par_virt_renew(struct xtc_par *p)
+{
+	struct par_worker *me;
+	uint64_t act = __xtc_sim_activation();
+	int i;
+
+	if (p->sim_act == act)
+		return;
+	p->sim_act = act;
+#if XTC_DST_BUG(XTC_DST_BUG_PAR_SIM_CARRY)
+	return; /* planted bug: the new run starts from the old one's state */
+#endif
+	xtc_atomic_store_u64(&p->gate, 0, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&p->seq, 0, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&p->sleepers, 0, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&p->done_seq, 0, xtc_mo_relaxed);
+	xtc_atomic_store_u32(&p->caller_parked, 0, xtc_mo_relaxed);
+	/* A woken worker's delay is drawn from the last dispatch's shape. */
+	p->fn = NULL;
+	p->arg = NULL;
+	p->n = p->chunk = p->nchunks = 0;
+	p->sim_rd = 0;
+	for (i = 0; i < p->n_workers; i++) {
+		me = &p->w[i];
+		xtc_atomic_store_u64(&me->range, 0, xtc_mo_relaxed);
+		xtc_atomic_store_i32(&me->state, XTC_PAR_STATE_IDLE,
+		    xtc_mo_relaxed);
+		me->phase = PW_IDLE;
+		me->seen = 0;
+		me->chunk = me->left = 0;
+		me->vdelay = me->vparked = 0;
+		me->win_to = me->last_gap = me->rd_at = me->rd = 0;
+	}
+}
+
+/*
  * Shut the virtual workers down; 0 when a thread pool would hang: no
  * worker can move, or they keep moving without exiting.  A worker
  * needs its wake delay plus a few steps to exit, so PAR_STOP_TURNS per
@@ -1376,6 +1431,7 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 #else
 	p->virt = __xtc_sim_active();
 #endif
+	p->sim_act = __xtc_sim_activation();
 	/* contended_ns < 0 is OFF, as 2.6 documented it; 0 the default. */
 	p->contended_ns = o.contended_ns > 0 ? o.contended_ns :
 	    o.contended_ns < 0 ? 0 : par_lease_default(p->virt);
@@ -1444,6 +1500,7 @@ xtc_par_destroy(xtc_par_t *p)
 		return;
 	}
 	if (p->virt) {
+		par_virt_renew(p);
 		if (!par_stop_virtual(p))
 			par_violation(p,
 			    "xtc_par_destroy would hang (a "
@@ -1632,6 +1689,8 @@ par_dispatch(xtc_par_t *p, xtc_par_fn fn, void *arg, int n, int chunk)
 	int rc = XTC_OK, c, last;
 
 	t0 = p->virt ? 0 : par_now();
+	if (p->virt)
+		par_virt_renew(p);
 	/* Counted at the start: an exit inside fn does not come back. */
 	par_inc(&p->dispatches);
 	if (__xtc_current_loop_get() != NULL)

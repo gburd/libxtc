@@ -249,6 +249,23 @@ xtc_sim_nondeterminism_count(void)
 static void __ext_reset(void);
 static void file_reset(void);
 
+/* xtc_sim_activate calls made in this process (__xtc_sim_activation). */
+static uint64_t g_sim_activations;
+
+/* PUBLIC: uint64_t __xtc_sim_activation __P((void)); */
+/*
+ * The number of xtc_sim_activate calls made in this process, which
+ * names the current activation while the simulator is active.  State
+ * that outlives a run (a virtual xtc_par pool's workers) compares it
+ * with the value it saw last to learn that a new run began, and starts
+ * afresh, so the new run depends on its seed alone.
+ */
+uint64_t
+__xtc_sim_activation(void)
+{
+	return xtc_atomic_load_u64(&g_sim_activations, xtc_mo_relaxed);
+}
+
 /* PUBLIC: void xtc_sim_activate __P((uint64_t)); */
 void
 xtc_sim_activate(uint64_t seed)
@@ -264,6 +281,7 @@ xtc_sim_activate(uint64_t seed)
 	xtc_atomic_store_i32(&g_nondet_count, 0, xtc_mo_relaxed);
 	__ext_reset();
 	file_reset();
+	(void)xtc_atomic_fetch_add_u64(&g_sim_activations, 1, xtc_mo_relaxed);
 	g_sim_thread = 1;
 	xtc_atomic_store_i32(&g_sim_active, 1, xtc_mo_release);
 }
