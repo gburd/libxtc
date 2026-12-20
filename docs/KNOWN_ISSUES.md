@@ -6,6 +6,28 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an `xtc_xproc` send from a fiber failed on a full channel
+
+`xtc_xproc_parent_send` promises that a fiber sender parks when the
+channel is full.  It returned `XTC_E_INTERNAL` instead and the message
+was not sent, after about 220 kB the receiver had not read (the default
+AF_UNIX socket buffer on Linux).  The child's pump waits on the channel
+for reading, on the same loop as the sender, and every io backend keys
+a registration by descriptor number, so the sender's wait for
+writability on the same descriptor was refused.  The parent's
+`xtc_xproc_send` failed the same way when it met a full socket while
+the relay was waiting on the channel.  Found by davros (report 57): a
+300 kB request ended the sender proc, and with it the engine process.
+
+Each side's senders now write through a close-on-exec `dup(2)` of the
+channel, the same socket under its own number, so the two waits never
+share a registration.  `test_xproc` (`/m10.10/xproc/send_full_socket`)
+sends 1 MiB from the child to an idle receiver and three 512 KiB
+frames from the parent just after its relay starts.  Two procs that
+wait on one descriptor on one loop are still refused, as
+`xtc_proc_wait_fd` documents ("one fd, one waiter"); a program with a
+reader and a writer on one socket gives the writer a `dup(2)` too.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`

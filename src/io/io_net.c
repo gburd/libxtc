@@ -2780,18 +2780,6 @@ __xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd)
 			 * again, and only the receiver TAKING descriptors ever
 			 * clears it.
 			 *
-			 * Worse, the wait is actively harmful on the xproc
-			 * channel.  The reader of that channel is parked on
-			 * the SAME fd for readability (the child's pump, the
-			 * parent's relay), and the loop keeps one registration
-			 * per fd, so a second park for writability collides
-			 * with it: the park fails and this returned
-			 * XTC_E_INTERNAL, which reached the caller as "a bug
-			 * in libxtc" for what is ordinary back-pressure.  That
-			 * is what the 1000-descriptor test caught under ASan,
-			 * failing at message 610 to 914 of 1000 depending on
-			 * timing.
-			 *
 			 * So report XTC_E_AGAIN and let the caller pace
 			 * itself.  Safe only while NOTHING of the frame has
 			 * gone out -- which is the case here, since the

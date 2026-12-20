@@ -1395,6 +1395,194 @@ test_xproc_parent_send_backpressure(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A FULL CHANNEL parks the sender (davros report 57).  The child sends
+ * far more than the socket holds while the parent's receiver, behind a
+ * mailbox of 4, does not read, so the relay stops reading and the socket
+ * fills.  The child's pump is parked on the same channel for reading, on
+ * the same loop as the sender, and the loop keeps one registration per
+ * descriptor, so the sender's park for writability used to be refused:
+ * xtc_xproc_parent_send returned XTC_E_INTERNAL after about 16 frames
+ * and the child exited 92.  Now every frame arrives, in order. */
+#define FS_N      64
+#define FS_FRAME  (16 * 1024)
+
+static void
+fsk_child_root(void *arg)
+{
+	static char buf[FS_FRAME];
+	int i;
+	(void)arg;
+	for (i = 0; i < FS_N; i++) {
+		memset(buf, 'a' + i % 26, sizeof buf);
+		memcpy(buf, &i, sizeof i);
+		if (xtc_xproc_parent_send(buf, sizeof buf) != XTC_OK)
+			xtc_exit_self(92);
+	}
+	xtc_exit_self(0);
+}
+
+/* The parent's side of the same collision.  Its reader is the shadow,
+ * parked on the channel during its read slice; a send that meets a full
+ * socket then (a frame bigger than the socket buffer, sent just after
+ * the shadow starts) failed the same way.  The child echoes each
+ * frame's length. */
+#define FS_BIG  (512 * 1024)
+
+static void
+fsb_child_root(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		int len;
+		if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+			xtc_exit_self(93);
+		xtc_free(m);
+		len = (int)n;
+		(void)xtc_xproc_parent_send(&len, sizeof len);
+		if (n == 1)
+			xtc_exit_self(0);
+	}
+}
+
+struct fsk_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int n_msgs;
+	int in_order;
+	int down_code;
+	int big_rc[3];
+	int big_echo[3];
+};
+
+static void
+fsk_reader(void *a)
+{
+	struct fsk_ctx *c = a;
+	int want = 0;
+
+	c->in_order = 1;
+	(void)xtc_proc_sleep(200LL * 1000 * 1000);
+	while (c->n_msgs < FS_N) {
+		void *m = NULL;
+		size_t n = 0;
+		int got = -1;
+		if (xtc_recv(&m, &n, 10000LL * 1000 * 1000) != XTC_OK)
+			return;
+		if (n == FS_FRAME) {
+			memcpy(&got, m, sizeof got);
+			if (got != want)
+				c->in_order = 0;
+			want++;
+			c->n_msgs++;
+		}
+		xtc_free(m);
+	}
+}
+
+static void
+fsk_parent_fiber(void *a)
+{
+	struct fsk_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_proc_opts_t po = XTC_PROC_OPTS_INIT;
+	xtc_pid_t reader = XTC_PID_NONE;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	uint64_t ref = 0;
+	void *m = NULL;
+	size_t n = 0;
+	char *big = NULL;
+	int i;
+
+	c->down_code = -1;
+	po.mailbox_cap = 4;
+	if (xtc_proc_spawn(c->loop, fsk_reader, c, &po, &reader) != XTC_OK)
+		return;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "fsk", "fsk_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_recv_from(child, reader, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		return;
+	}
+	if (xtc_recv(&m, &n, 20000LL * 1000 * 1000) == XTC_OK) {
+		if (xtc_down_info(m, n, &di) == XTC_OK)
+			c->down_code = di.exit_code;
+		xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+
+	if ((big = xtc_malloc(FS_BIG)) == NULL) {
+		c->rc = XTC_E_NOMEM;
+		return;
+	}
+	memset(big, 'b', FS_BIG);
+	for (i = 0; i < 3; i++) {
+		child = NULL;
+		c->big_echo[i] = -1;
+		c->rc = xtc_xproc_spawn_entry(c->loop, "fsb", "fsb_root", NULL,
+		    0, &child);
+		if (c->rc != XTC_OK)
+			break;
+		if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK) {
+			c->rc = XTC_E_STATE;
+			xtc_xproc_destroy(child);
+			break;
+		}
+		/* Let the shadow start and park on the channel. */
+		(void)xtc_proc_sleep(2LL * 1000 * 1000);
+		c->big_rc[i] = xtc_xproc_send(child, big, FS_BIG);
+		if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK) {
+			if (n == sizeof(int))
+				memcpy(&c->big_echo[i], m, sizeof(int));
+			xtc_free(m);
+		}
+		(void)xtc_xproc_send(child, "x", 1);
+		xtc_xproc_destroy(child);
+	}
+	xtc_free(big);
+}
+
+static MunitResult
+test_xproc_send_full_socket(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct fsk_ctx c;
+	int i;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("fsk_root", fsk_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_xproc_register_entry("fsb_root", fsb_child_root),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, fsk_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "child sends: %d of %d, child exit %d; "
+	    "parent sends: rc %d %d %d", c.n_msgs, FS_N, c.down_code,
+	    c.big_rc[0], c.big_rc[1], c.big_rc[2]);
+	munit_assert_int(c.down_code, ==, 0);
+	munit_assert_int(c.n_msgs, ==, FS_N);
+	munit_assert_int(c.in_order, ==, 1);
+	for (i = 0; i < 3; i++) {
+		munit_assert_int(c.big_rc[i], ==, XTC_OK);
+		munit_assert_int(c.big_echo[i], ==, FS_BIG);
+	}
+	return MUNIT_OK;
+}
+
 /* A child that sends and then dies AT ONCE must not lose its message.
  * Its frames sit unread in the socket buffer at the instant the child
  * dies, so the parent's relay sees a readable channel and a dead child
@@ -4821,6 +5009,8 @@ static MunitTest tests[] = {
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_then_die", test_xproc_parent_send_then_die, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_full_socket", test_xproc_send_full_socket, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_edges", test_xproc_parent_send_edges, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_fd",      test_xproc_send_fd,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_fd_to_child", test_xproc_send_fd_to_child, NULL, NULL,
@@ -4903,6 +5093,8 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("fh_root", fh_root);
 	(void)xtc_xproc_register_entry("ps_root", ps_child_root);
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
+	(void)xtc_xproc_register_entry("fsk_root", fsk_child_root);
+	(void)xtc_xproc_register_entry("fsb_root", fsb_child_root);
 	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
 	(void)xtc_xproc_register_entry("supk_root", supk_child_root);
 	(void)xtc_xproc_register_entry("dr_root", dr_child_root);

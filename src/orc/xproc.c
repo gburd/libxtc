@@ -205,6 +205,14 @@ struct child_root_ctx {
  * xtc_xproc_child_main for xtc_xproc_parent_send (2.4).  A child process
  * has exactly one, and only its own runtime writes this, so a plain
  * atomic is enough; -1 means "this process is not an xtc_xproc child".
+ *
+ * On POSIX this is a dup(2) of the channel, not the pump's own fd: a
+ * sender that finds the socket full parks for writability, the pump is
+ * parked on the channel for readability on the same loop, and the loop
+ * keeps one registration per fd number.  With the pump's fd the
+ * sender's park was refused and the send failed (davros report 57).
+ * The dup is the same socket under its own number, so the two waits do
+ * not collide.
  */
 static int64_t __xproc_child_ctrl = -1;
 
@@ -770,6 +778,23 @@ __xproc_fd_sock(int fd)
 }
 
 /*
+ * The descriptor a channel's senders write through: a close-on-exec
+ * dup(2) of the channel, or -1.  A sender that meets a full socket parks
+ * for writability while the channel's reader (the child's pump, the
+ * parent's shadow) may be parked on the channel for readability on the
+ * same loop, and every io backend keys its registrations by descriptor
+ * number, so one number cannot carry both waits.  The dup is the same
+ * socket, so frames, SCM_RIGHTS, a shutdown and end-of-channel behave as
+ * they do on the original; end-of-channel needs both of an end's
+ * descriptors closed, which its owner does.
+ */
+static int
+__xproc_sender_fd(int ch)
+{
+	return fcntl(ch, F_DUPFD_CLOEXEC, 0); /* XTC_BLOCKING_OK: dup */
+}
+
+/*
  * Keep a channel end visible to macOS's unix socket garbage collector.
  *
  * XNU's unp_gc() marks reachable files starting only from files that are
@@ -870,6 +895,7 @@ struct xtc_xproc {
 	xtc_osproc_t      *os;       /* == hold->os; kept for the accessors */
 	struct __xproc_os *hold;     /* refcounted owner of os */
 	int                ctrl_fd;  /* parent end (owned by os) */
+	int                send_fd;  /* __xproc_sender_fd of it (ours) */
 	xtc_pid_t          shadow;   /* local proc mirroring the child's fate */
 	int                have_shadow;
 	/* xtc_xproc_recv_from: the proc the shadow relays child messages to
@@ -919,6 +945,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	struct child_pump_ctx pctx;
 	int exit_code = 0;
 	int gc_anchor;
+	int send_fd;
 	int rc;
 	int64_t nap = 1000 * 1000LL;          /* start-up retry: 1 ms, doubling */
 	int64_t slept = 0;
@@ -971,8 +998,15 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	/* Publish the channel for xtc_xproc_parent_send (2.4): from here on
 	 * any proc in this child can answer the parent.  The pump below owns
 	 * the inbound direction; a socketpair is bidirectional, so the two
-	 * do not contend. */
-	xtc_atomic_store_i64(&__xproc_child_ctrl, (int64_t)ctrl_fd,
+	 * do not contend.  The senders get their own descriptor (see
+	 * __xproc_child_ctrl). */
+	if ((send_fd = __xproc_sender_fd(ctrl_fd)) < 0) {
+		xtc_loop_destroy(loop);
+		if (gc_anchor >= 0)
+			(void)close(gc_anchor);
+		return 5;
+	}
+	xtc_atomic_store_i64(&__xproc_child_ctrl, (int64_t)send_fd,
 	    xtc_mo_release);
 
 	rctx.root_fn = root_fn;
@@ -991,9 +1025,13 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 		return 5;
 	}
 
-	/* Run until both the root and the pump finish (loop goes idle). */
+	/* Run until both the root and the pump finish (loop goes idle).
+	 * No fiber is left to send, so the senders' descriptor goes with
+	 * the loop. */
 	(void)xtc_loop_run(loop);
 	xtc_loop_destroy(loop);
+	xtc_atomic_store_i64(&__xproc_child_ctrl, -1, xtc_mo_release);
+	(void)close(send_fd);
 	if (gc_anchor >= 0)
 		(void)close(gc_anchor);
 	if (pctx.spawn_rc != XTC_OK)
@@ -1383,6 +1421,11 @@ xtc_xproc_spawn(xtc_loop_t *loop, const char *name, xtc_xproc_root_fn root_fn,
 
 	p->loop = loop;
 	p->ctrl_fd = xtc_osproc_ctrl_fd(p->os);
+	if ((p->send_fd = __xproc_sender_fd(p->ctrl_fd)) < 0) {
+		rc = XTC_E_SYS(errno);
+		xtc_xproc_destroy(p);   /* terminates + reaps the child */
+		return rc;
+	}
 	*out = p;
 	return XTC_OK;
 
@@ -1515,9 +1558,14 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 	p->hold->gc_anchor = __xproc_gc_anchor(xtc_osproc_ctrl_fd(p->os));
 	p->loop = loop;
 	p->ctrl_fd = xtc_osproc_ctrl_fd(p->os);
+	if ((p->send_fd = __xproc_sender_fd(p->ctrl_fd)) < 0) {
+		rc = XTC_E_SYS(errno);
+		xtc_xproc_destroy(p);
+		return rc;
+	}
 
 	/* Ship the copied arg as the first frame (the child waits for it). */
-	if ((rc = xtc_net_send_frame(p->ctrl_fd, arg, arg_len)) != XTC_OK) {
+	if ((rc = xtc_net_send_frame(p->send_fd, arg, arg_len)) != XTC_OK) {
 		xtc_xproc_destroy(p);   /* terminates + reaps the child */
 		return rc;
 	}
@@ -1563,6 +1611,8 @@ xtc_xproc_destroy(xtc_xproc_t *p)
 	 */
 	if (p->os != NULL)
 		__xproc_terminate_and_reap(p->os);
+	if (p->send_fd >= 0)
+		(void)close(p->send_fd);
 	if (p->hold != NULL)
 		__xproc_os_release(p->hold);
 	else if (p->os != NULL)
@@ -1583,7 +1633,7 @@ xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len)
 	if (p == NULL || p->ctrl_fd < 0) return XTC_E_INVAL;
 	if (len > 0 && msg == NULL) return XTC_E_INVAL;
 	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
-	return xtc_net_send_frame(p->ctrl_fd, msg, len);
+	return xtc_net_send_frame(p->send_fd, msg, len);
 }
 
 int
@@ -1594,7 +1644,7 @@ xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len, int fd)
 	if (len > XTC_XPROC_MSG_MAX) return XTC_E_RANGE;
 	/* One sender here (the proc that owns the handle), so no lock: the
 	 * child's side needs one because any of its procs may send. */
-	return __xproc_fd_send(p->ctrl_fd, msg, len, fd, NULL);
+	return __xproc_fd_send(p->send_fd, msg, len, fd, NULL);
 }
 
 /* Ensure the local shadow proc (mirroring the child's fate) is spawned.

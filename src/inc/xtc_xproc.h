@@ -158,10 +158,10 @@ XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
  * XTC_XPROC_MSG_MAX.  Back-pressure reaches the PARENT: the child's pump
  * waits for room in a full root mailbox instead of dropping the message,
  * which stops it reading the channel, so the channel fills and this call
- * blocks in turn (a message carrying a descriptor is offered once, as
- * xtc_xproc(3) says).  Through 2.1.13 and v2026.12.04 the pump dropped
- * every message past the root's mailbox_cap after this call returned
- * XTC_OK.
+ * waits in turn, with no timeout: a fiber parks, a plain thread blocks
+ * (a message carrying a descriptor is offered once, as xtc_xproc(3)
+ * says).  Through 2.1.13 and v2026.12.04 the pump dropped every message
+ * past the root's mailbox_cap after this call returned XTC_OK.
  *
  * @context ANY
  */
@@ -251,7 +251,12 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  * named with xtc_xproc_recv_from; until the parent calls that, the
  * message waits in the channel.  Any proc in the child may call it (its
  * senders are serialized), and from a fiber it parks rather than blocking
- * the child's loop thread.  Returns XTC_OK; XTC_E_STATE in a process
+ * the child's loop thread.  A receiver that does not read fills the
+ * channel, and the send then waits until it reads, with no timeout: a
+ * fiber parks, a plain thread blocks.  Through v2026.12.18 a fiber's
+ * send on a full channel failed with XTC_E_INTERNAL instead (davros
+ * report 57), and so did the parent's xtc_xproc_send when the relay was
+ * waiting on the channel.  Returns XTC_OK; XTC_E_STATE in a process
  * that is not an xtc_xproc child; XTC_E_RANGE above XTC_XPROC_MSG_MAX;
  * XTC_E_INVAL for a NULL msg with a nonzero len.
  *

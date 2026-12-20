@@ -120,7 +120,7 @@ Back-pressure reaches the parent: the child's pump waits for room in a
 full root mailbox instead of dropping the message, which stops it reading
 the channel, so the channel fills and the next
 .Fn xtc_xproc_send
-blocks in turn.
+waits in turn, with no timeout: a fiber parks, a plain thread blocks.
 Through 2.1.13 and v2026.12.04 the pump dropped every message past the
 root's
 .Va mailbox_cap
@@ -436,6 +436,13 @@ called in the CHILD, sends a byte payload (copied) back to the parent
 .Pq Fn xtc_xproc_parent_send_fd No with a descriptor, above .
 Any proc in the child may call it (its senders are serialized), and from
 a fiber it yields rather than blocking the child's loop thread.
+A receiver that does not read fills the channel, and the send then waits
+until it reads, with no timeout: a fiber parks, a plain thread blocks.
+Through v2026.12.18 a fiber's send on a full channel failed with
+.Dv XTC_E_INTERNAL
+instead (davros report 57), and so did the parent's
+.Fn xtc_xproc_send
+when the relay was waiting on the channel.
 .Fn xtc_xproc_recv_from ,
 called in the PARENT, names the proc
 .Fa to
