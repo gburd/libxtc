@@ -4917,6 +4917,8 @@ __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
 	if (t == NULL)
 		return XTC_E_INVAL;
 	memset(t, 0, sizeof *t);
+	o.out_sys = &t->sys;
+	o.out_from = &t->from;
 	return __do_recv(__match_first, NULL, &o, out, out_size, timeout_ns);
 }
 

@@ -95,13 +95,16 @@ int __xtc_recv_sys(void **out, size_t *out_size, int *out_sys,
  * never takes an ordinary message for one.  __xtc_recv_dtor is xtc_recv
  * that also hands over the taken message's destructor (fn NULL for a
  * message sent without one); the receiver then owns it, and runs it if
- * it never dispatches the message.  Codes as xtc_send_owned_dtor and
- * xtc_recv; XTC_E_INVAL for a NULL t.
+ * it never dispatches the message.  It reports the envelope's sender and
+ * its sys flag too.  Codes as xtc_send_owned_dtor and xtc_recv;
+ * XTC_E_INVAL for a NULL t.
  */
 struct __xtc_dtor_take {
 	void (*fn)(void *buf, void *ud);
 	void *ud;
 	int cast;
+	int sys;          /* the library sent it (ENV_F_SYS) */
+	xtc_pid_t from;   /* the envelope's sender */
 };
 int __xtc_send_cast_dtor(xtc_pid_t to, void *buf, size_t size,
     void (*dtor)(void *buf, void *ud), void *ud, int cast);

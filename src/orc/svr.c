@@ -384,6 +384,47 @@ __xtc_orc_start_wait(xtc_notify_t *started, void (*orphan)(void *), void *obj)
 	return rc;
 }
 
+/* Whether the server has a cast callback of either form. */
+static int
+__svr_has_cast(const struct xtc_svr *s)
+{
+	return s->cb.handle_cast_info != NULL || s->cb.handle_cast != NULL;
+}
+
+/* Whether the server has an info callback of either form. */
+static int
+__svr_has_info(const struct xtc_svr *s)
+{
+	return s->cb.handle_info_info != NULL || s->cb.handle_info != NULL;
+}
+
+/*
+ * Hand a message to the server's cast callback: handle_cast_info, which
+ * is also shown the envelope, when it is set, else handle_cast.  The
+ * caller has checked that one is set (__svr_has_cast).  From here the
+ * message is the callback's, not its destructor's.
+ */
+static int
+__svr_do_cast(struct xtc_svr *s, const void *msg, size_t size,
+    const xtc_msg_info_t *mi)
+{
+	s->inflight_dtor = NULL;
+	if (s->cb.handle_cast_info != NULL)
+		return s->cb.handle_cast_info(s->state, msg, size, mi);
+	return s->cb.handle_cast(s->state, msg, size);
+}
+
+/* Like __svr_do_cast, for handle_info_info and handle_info. */
+static int
+__svr_do_info(struct xtc_svr *s, const void *msg, size_t size,
+    const xtc_msg_info_t *mi)
+{
+	s->inflight_dtor = NULL;
+	if (s->cb.handle_info_info != NULL)
+		return s->cb.handle_info_info(s->state, msg, size, mi);
+	return s->cb.handle_info(s->state, msg, size);
+}
+
 static void
 __svr_entry(void *arg)
 {
@@ -419,10 +460,13 @@ __svr_entry(void *arg)
 		int    cont = XTC_SVR_CONTINUE;
 		uint8_t kind;
 		struct __xtc_dtor_take dt;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 
 		rc = __xtc_recv_dtor(&msg, &size, &dt, 100LL * 1000 * 1000);
 		if (xtc_err_is_timeout(rc)) continue;
 		if (rc != XTC_OK) break;
+		mi.from = dt.from;
+		mi.flags = dt.sys ? XTC_MSG_SYS : 0;
 		/* In hand from here: an exit frees it (__svr_exited). */
 		s->inflight = msg;
 		s->inflight_dtor = dt.fn;
@@ -458,13 +502,10 @@ __svr_entry(void *arg)
 			 * Handed to a callback, it is no longer the
 			 * destructor's. */
 			__svr_cur = s;
-			if (s->cb.handle_cast != NULL) {
-				s->inflight_dtor = NULL;
-				cont = s->cb.handle_cast(s->state, msg, size);
-			} else if (s->cb.handle_info != NULL) {
-				s->inflight_dtor = NULL;
-				cont = s->cb.handle_info(s->state, msg, size);
-			}
+			if (__svr_has_cast(s))
+				cont = __svr_do_cast(s, msg, size, &mi);
+			else if (__svr_has_info(s))
+				cont = __svr_do_info(s, msg, size, &mi);
 		} else if (kind == 'C') {
 			/* Call: byte 1 is the routing tag.
 			 *   's' = slot routing (the slot id at SVR_SCALL_ID,
@@ -505,20 +546,16 @@ __svr_entry(void *arg)
 			}
 		} else if (kind == 'X' && size >= SVR_CAST_HDR) {
 			__svr_cur = s;
-			if (s->cb.handle_cast != NULL) {
-				s->inflight_dtor = NULL;
-				cont = s->cb.handle_cast(s->state,
+			if (__svr_has_cast(s))
+				cont = __svr_do_cast(s,
 				    (uint8_t *)msg + SVR_CAST_HDR,
-				    size - SVR_CAST_HDR);
-			} else if (s->cb.handle_info != NULL) {
-				s->inflight_dtor = NULL;
-				cont = s->cb.handle_info(s->state, msg, size);
-			}
+				    size - SVR_CAST_HDR, &mi);
+			else if (__svr_has_info(s))
+				cont = __svr_do_info(s, msg, size, &mi);
 		} else {
 			__svr_cur = s;
-			if (s->cb.handle_info != NULL) {
-				s->inflight_dtor = NULL;
-				cont = s->cb.handle_info(s->state, msg, size);
+			if (__svr_has_info(s)) {
+				cont = __svr_do_info(s, msg, size, &mi);
 			} else if (s->child &&
 			    size == sizeof XTC_APP_SHUTDOWN_MSG &&
 			    memcmp(msg, XTC_APP_SHUTDOWN_MSG, size) == 0)

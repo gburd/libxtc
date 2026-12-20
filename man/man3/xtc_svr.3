@@ -111,7 +111,61 @@ Raw mailbox message
 not call/cast .
 .It Va terminate
 Called on graceful shutdown; cleanup hook.
+.It Va handle_cast_info , Va handle_info_info
+.Pq 3.0
+Like
+.Va handle_cast
+and
+.Va handle_info ,
+with a fourth argument, the message's envelope
+.Pq Vt const xtc_msg_info_t * ,
+valid during the call.
+A server that sets one is given it instead of the plain callback of the
+same kind; a caller built with an earlier, smaller struct gets the plain
+callbacks.
 .El
+.Pp
+The envelope's
+.Va from
+is the pid that sent the message, and a server can trust it, since a
+sender cannot choose it.
+A cast or a send from a proc shows that proc; from a plain thread, its
+.Xr xtc_thread_register 3
+pseudo-pid (an
+.Fn xtc_thread_create
+thread registers itself), or
+.Dv XTC_PID_NONE
+for a thread that never registered.
+A DOWN or link EXIT shows the proc whose exit sent it (the server itself
+for a NOPROC DOWN).
+.Va flags
+is
+.Dv XTC_MSG_SYS
+for a message the library sent (a DOWN, link EXIT, ROOM notice or start
+ack) and 0 for any other.
+A message one proc received and sent on shows the proc that sent it on;
+an
+.Xr xtc_xproc 3
+child's frame shows the pid
+.Fn xtc_xproc_recv_from
+reported.
+A send from an
+.Fn xtc_timer_set
+callback runs on the loop thread, not on a proc, and shows as from a
+plain thread.
+.Va data
+and
+.Va data_size
+are
+.Dv NULL
+and 0 (the callback has
+.Fa msg
+and
+.Fa size ) ,
+and
+.Va fd
+is \-1.
+A call needs no envelope: the reply handle names its caller.
 .Pp
 The
 .Fa req
@@ -482,3 +536,7 @@ only inside the callback or handler its description names; must not park.
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Va handle_cast_info
+and
+.Va handle_info_info
+appeared in 3.0.

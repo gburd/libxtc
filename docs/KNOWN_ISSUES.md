@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an `xtc_svr` cast or info callback could not see the message's sender
+
+`handle_cast` and `handle_info` are passed the message's bytes and
+nothing else, so a server that had to know who sent a cast trusted a
+pid the sender wrote into the payload, which any proc can forge.  The
+library records the sender in every envelope (the `from` that
+`xtc_recv_match_info` reports) but never handed it to a server.  Found
+by davros (report 39): its disk store takes a write completion only
+from the writer proc it monitors, and a stray completion from another
+proc freed a record the writer was still using.
+
+`xtc_svr_callbacks_t` has two more callbacks, `handle_cast_info` and
+`handle_info_info`, which are also passed the envelope as an
+`xtc_msg_info_t`.  A server that sets one is given it instead of the
+plain callback of the same kind, and a server built with the smaller
+struct gets the plain callbacks as before.  xtc_svr(3) and `xtc_svr.h`
+say what `from` is for each kind of message a server receives.  The
+struct grew from 56 to 72 bytes on a 64-bit target, at its end.
+`test_svr` (`/m10.5/svr/callbacks_see_sender`) casts from two procs and
+a registered thread and checks each sender, and checks a DOWN's.
+
 ## FIXED (main): the memory-pressure listener reported pressure when nothing stalled
 
 `xtc_slab_pressure_create`'s listener, in a process without
