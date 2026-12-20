@@ -3612,6 +3612,87 @@ placement_loop_for_device(void)
 	puts("batch-place: loop_for_device valid index + loop-0 fallback OK");
 }
 
+/* loop_for_device on a host of two NUMA nodes whose device is on node 1
+ * (both test-only seams: this host may have one node and no device).  A
+ * loop whose node is unknown never matches, so an unplaced executor
+ * answers loop 0 before its run; a loop the placement plan put on node 1
+ * matches before the executor has run, which is when a group is
+ * created; and at run time, code on a loop sees the node a started
+ * carrier recorded, so a group created then is placed too. */
+extern void __xtc_batch_place_host(int nodes, int dev_node);
+extern void __xtc_exec_loop_node_set(xtc_exec_t *e, int idx, int node);
+
+struct place_rt {
+	xtc_exec_t *exec;
+	int idx;
+	int loop0_set; /* xtc_atomic */
+};
+
+/* On loop 0, after its carrier recorded its node: say it is node 0. */
+static void
+place_rt_loop0(void *arg)
+{
+	struct place_rt *p = arg;
+	__xtc_exec_loop_node_set(p->exec, 0, 0);
+	xtc_atomic_store_i32(&p->loop0_set, 1, xtc_mo_release);
+}
+
+/* On loop 1: say its carrier is on node 1, then ask, as code creating a
+ * group at run time would. */
+static void
+place_rt_loop1(void *arg)
+{
+	struct place_rt *p = arg;
+	xtc_accel_dev_t dev;
+	memset(&dev, 0, sizeof dev);
+	snprintf(dev.name, sizeof dev.name, "renderD128");
+	while (!xtc_atomic_load_i32(&p->loop0_set, xtc_mo_acquire))
+		(void)xtc_proc_sleep(100 * 1000);
+	__xtc_exec_loop_node_set(p->exec, 1, 1);
+	assert(xtc_batch_loop_for_device(p->exec, &dev, &p->idx) == XTC_OK);
+}
+
+static void
+placement_numa(void)
+{
+	xtc_exec_t *exec;
+	xtc_accel_dev_t dev;
+	struct place_rt rt = { NULL, -42, 0 };
+	int idx;
+	memset(&dev, 0, sizeof dev);
+	snprintf(dev.name, sizeof dev.name, "renderD128");
+	__xtc_batch_place_host(2, 1);
+	assert(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 3 }, &exec) == XTC_OK);
+	idx = -42;
+	assert(xtc_batch_loop_for_device(exec, &dev, &idx) == XTC_OK);
+	assert(idx == 0); /* no loop's node is known yet */
+	__xtc_exec_loop_node_set(exec, 2, 1);
+	idx = -42;
+	assert(xtc_batch_loop_for_device(exec, &dev, &idx) == XTC_OK);
+	if (idx != 2) {
+		fprintf(stderr,
+		    "FAIL: a loop placed on the device's node before "
+		    "the run was not chosen (loop %d, want 2)\n",
+		    idx);
+		exit(1);
+	}
+	xtc_exec_destroy(exec);
+	assert(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &rt.exec) ==
+	    XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(rt.exec, 0), place_rt_loop0, &rt,
+	           NULL, NULL) == XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(rt.exec, 1), place_rt_loop1, &rt,
+	           NULL, NULL) == XTC_OK);
+	assert(xtc_exec_run(rt.exec) == XTC_OK);
+	assert(rt.idx == 1);
+	xtc_exec_destroy(rt.exec);
+	__xtc_batch_place_host(0, 0);
+	puts("batch-place: loop_for_device picks the device's node before and "
+	     "during the run OK");
+}
+
 /* Controller that closes 4 real groups once each has drained, so the
  * executor stops and the groups can be destroyed. Used by the router
  * test to prove the groups stay usable after the router is destroyed. */
@@ -3708,6 +3789,7 @@ static void
 placement_tests(void)
 {
 	placement_loop_for_device();
+	placement_numa();
 	placement_router();
 }
 

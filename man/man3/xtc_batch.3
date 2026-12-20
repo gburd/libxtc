@@ -805,9 +805,17 @@ fallback) and still returns XTC_OK: absence of topology is not an error,
 matching xtc_accel's convention. An executor created with a placement
 (xtc_exec_opts_t.cpus or XTC_EXEC_PLACE_CORES, 2.9; see xtc_exec(3)) knows
 each loop's node from the plan, so the helper answers before the executor has
-run, which is when a group can be created. Without a placement a carrier
-records its node when it starts, so a loop that has not run has no known
-node, and before the run the helper returns loop 0. It never returns
+run, when a group is created ahead of the run (before 3.0 it still returned
+loop 0 then, because it skipped every loop that had not run). Without a
+placement a carrier records its node when it starts, before its loop runs
+any code, so a loop that has not started has no known node, and before the
+run the helper returns loop 0. A group created at run time (RUN-TIME
+CREATION) is created by code on a loop that has started, and the helper
+then sees the node of every loop whose carrier has started, so it places
+that group too: a restarted engine that asks again before it creates its
+group gets the loop nearest the device. Every carrier starts at the
+beginning of xtc_exec_run, but not at the same instant, so code at the very
+start of the run can still find a loop with no node yet. It never returns
 an out-of-range index. A NULL argument returns XTC_E_INVAL. The read is a
 one-shot static-topology probe and touches no sim-nondeterministic source,
 so it is safe to call under the deterministic simulator; it is not meant for

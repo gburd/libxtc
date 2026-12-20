@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): `xtc_batch_loop_for_device` answered loop 0 before a placed executor ran
+
+davros report 47, item 4.  Since 2.9 an executor created with a
+placement (`xtc_exec_opts_t.cpus` or `XTC_EXEC_PLACE_CORES`) knows each
+loop's NUMA node from its plan before it runs, and xtc_batch(3)
+PLACEMENT said the helper then answers before the run, when a group is
+created ahead of it.  It did not: the helper also skipped every loop
+that had not yet been stepped, a test from before the node table
+started at -1 for an unknown node, so before the run it always
+answered loop 0.  The test is gone; a loop whose node is -1 still never
+matches, so an unplaced executor answers loop 0 before its run as
+before.  The report's question, whether a group created at run time
+gets the loop nearest its device: yes, and it already did, since a
+started loop's carrier records its node before the loop runs any code.
+`test_batch` checks both on a host of two nodes that a test-only seam
+describes (this one may have a single node and no device).
+
 ## FIXED (main): a virtual `xtc_par` pool kept its workers' state across simulator runs
 
 davros report 51.  A pool made while the simulator is active, or in a

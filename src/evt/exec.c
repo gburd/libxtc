@@ -1465,11 +1465,12 @@ xtc_exec_loop(xtc_exec_t *e, int idx)
 /*
  * Internal (NOT public): the NUMA node loop `idx`'s carrier thread
  * runs on, as recorded by __xtc_exec_worker at startup (the same
- * steal-placement hint pass-1 uses).  Returns -1 for a bad index or
- * before the workers have run (loop_node unallocated).  Used by the
- * advisory xtc_batch_loop_for_device placement helper; it only reads a
- * static-after-startup topology hint, never a sim-nondeterministic
- * source.
+ * steal-placement hint pass-1 uses), or the node the executor's
+ * placement plan gave it at create.  Returns -1 for a bad index, or for
+ * a loop of an unplaced executor whose carrier has not started.  Used
+ * by the advisory xtc_batch_loop_for_device placement helper; it only
+ * reads a static-after-startup topology hint, never a
+ * sim-nondeterministic source.
  */
 int
 __xtc_exec_loop_node(xtc_exec_t *e, int idx)
@@ -1478,6 +1479,19 @@ __xtc_exec_loop_node(xtc_exec_t *e, int idx)
 	    || e->loop_node == NULL)
 		return -1;
 	return xtc_atomic_load_i32((int *)&e->loop_node[idx], xtc_mo_relaxed);
+}
+
+/* Test-only (not PUBLIC): record `node` as loop idx's NUMA node, as a
+ * placement plan or the loop's carrier would, so a test on a one-node
+ * host can place a loop on another node. */
+void __xtc_exec_loop_node_set(xtc_exec_t *e, int idx, int node);
+
+void
+__xtc_exec_loop_node_set(xtc_exec_t *e, int idx, int node)
+{
+	if (e != NULL && idx >= 0 && idx < e->n_loops && e->loop_node != NULL)
+		xtc_atomic_store_i32((int *)&e->loop_node[idx], node,
+		    xtc_mo_relaxed);
 }
 
 /* PUBLIC: int xtc_exec_loop_stats __P((xtc_exec_t *, int, xtc_loop_stats_t *)); */
