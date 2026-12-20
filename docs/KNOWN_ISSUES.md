@@ -6,6 +6,26 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a supervised child process's `recv_to` never learned that it died
+
+An `xtc_xproc_child_body` child sends its messages to the spec's
+`recv_to`, but the body itself armed the monitor whose DOWN is ordered
+after them, and discarded the pid they come from.  So `recv_to` could
+not tell when it had a dead incarnation's last message, nor which
+incarnation sent one; a monitor of the body does not help, since its
+DOWN comes from another sender.  Found by davros (report 56), whose
+router must answer a dead engine's streamed requests only once it has
+every piece.
+
+`xtc_xproc_sup_t` gains `notify_down`.  When it is nonzero, `recv_to`
+also receives each incarnation's DOWN, from the pid that incarnation's
+messages come from and after the last of them, which is the ordering
+`xtc_xproc_recv_from` gives its own caller; the next incarnation's
+messages come from a new pid.  The struct grows from 64 to 72 bytes,
+and zero is the old behaviour.  `test_xproc`
+(`/m10.10/xproc/supervised_backoff`) checks three incarnations, each
+three messages and then one DOWN from the same pid.
+
 ## FIXED (main): an `xtc_xproc` child's reply could wait 20 ms in the parent
 
 The parent relays a child's `xtc_xproc_parent_send` frames to the

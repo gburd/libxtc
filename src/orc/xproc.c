@@ -3060,6 +3060,7 @@ xtc_xproc_child_body(void *arg)
 	xtc_xproc_t *child = NULL;
 	xtc_loop_t *loop;
 	xtc_pid_t to;
+	xtc_pid_t from = XTC_PID_NONE;
 	uint64_t ref = 0;
 	int rc;
 
@@ -3111,8 +3112,23 @@ xtc_xproc_child_body(void *arg)
 	 * then forwards nothing -- a caller that wants them names a
 	 * receiver.  Armed BEFORE the monitor, as recv_from requires. */
 	to = xtc_pid_is_none(sc.recv_to) ? xtc_self() : sc.recv_to;
-	if (!xtc_pid_is_none(sc.recv_to))
-		(void)xtc_xproc_recv_from(child, to, NULL);
+	if (!xtc_pid_is_none(sc.recv_to) &&
+	    xtc_xproc_recv_from(child, to, &from) == XTC_OK &&
+	    sc.notify_down != 0) {
+		/*
+		 * The receiver also watches the shadow the frames come from,
+		 * so its DOWN reaches the receiver from the same pid after
+		 * the last of them (davros report 56).  A copy sent by this
+		 * body would come from another sender, which nothing orders
+		 * after the shadow's frames.  The shadow is on this loop and
+		 * has not run yet, so it cannot have exited.  The hook
+		 * destroys the child if this fails.
+		 */
+		if ((rc = __xtc_monitor_for(to, from)) != XTC_OK) {
+			(void)xtc_exit_self(rc);
+			return;
+		}
+	}
 	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
 		/* The hook destroys the child on the way out. */
 		(void)xtc_exit_self(rc);

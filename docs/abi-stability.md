@@ -328,6 +328,8 @@ line) is skipped until the first 3.x release.  `xtc_aio_req_t.len` is a
 `size_t` in 3.0 (it was a `uint32_t` through 2.x), so the struct is 56
 bytes: `len` at offset 16 and every later field 8 further on, with `op`
 and `flags` still at its end.  A 2.x caller rebuilds against 3.0.
+`xtc_xproc_sup_t` grows from 64 to 72 bytes with `notify_down` at its
+end, which a 64-byte struct reads as 0 (no DOWN for `recv_to`).
 
 ## Symbol versions and the export set (ENFORCED)
 

@@ -3183,6 +3183,10 @@ test_xproc_parent_send_edges(const MunitParameter p[], void *d)
  *    the third no sooner than 80 ms after the second -- and then gives
  *    up, which ends the supervisor.  That is the backoff of 2.4 applying
  *    unchanged to a process, which is the whole point of this shape.
+ *    With notify_down set, the receiver also gets each incarnation's
+ *    DOWN, after its frames and from their pid (davros report 56): a
+ *    proc holding a child's results can tell when it has the last of
+ *    them, and which incarnation sent each.
  *
  * 2. A child process that exits NORMALLY.  With a TRANSIENT spec a clean
  *    exit must be left alone: exactly one incarnation, no restart.  This
@@ -3193,17 +3197,21 @@ test_xproc_parent_send_edges(const MunitParameter p[], void *d)
 #define SUPK_MS  (1000LL * 1000)
 
 /* The supervised child process.  It reports its own incarnation to the
- * parent, so the parent counts processes rather than guessing from
- * timings, then meets its fate: mode 0 crashes, mode 1 exits cleanly. */
+ * parent in SUPK_FRAMES numbered messages, so the parent counts processes
+ * rather than guessing from timings, then meets its fate: mode 0
+ * crashes, mode 1 exits cleanly. */
+#define SUPK_FRAMES  3
+
 static void
 supk_child_root(void *arg)
 {
 	int mode = 0;
-	int tag = 1;
+	int tag;
 
 	if (arg != NULL)
 		memcpy(&mode, arg, sizeof mode);
-	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	for (tag = 1; tag <= SUPK_FRAMES; tag++)
+		(void)xtc_xproc_parent_send(&tag, sizeof tag);
 	if (mode == 0) {
 		signal(SIGSEGV, SIG_DFL);
 		(void)raise(SIGSEGV);      /* a real process crash */
@@ -3227,6 +3235,15 @@ struct supk_ctx {
 	int      n_down;
 	int      dk[6];
 	int      dr[6];
+	/* What the receiver saw per incarnation: its frames, and the DOWNs
+	 * from the pid they came from.  `misorder` counts a frame after its
+	 * incarnation's DOWN, a DOWN from any other pid, and an incarnation
+	 * whose pid repeats the previous one's. */
+	xtc_pid_t from[4];
+	int      frames[4];
+	int      downs[4];
+	int      down_kind[4];
+	int      misorder;
 };
 
 static void
@@ -3253,12 +3270,38 @@ supk_counter(void *a)
 		int64_t now = xtc_clock_mono();
 		if (now >= deadline)
 			return;
-		if (xtc_recv(&m, &n, deadline - now) != XTC_OK)
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+		int i, tag = 0;
+		if (xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi,
+		    deadline - now) != XTC_OK)
 			continue;
-		if (n == sizeof(int)) {
-			if (c->n < 4)
-				c->at[c->n] = xtc_clock_mono();
-			c->n++;
+		i = c->n - 1;
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_info(m, n, &di) == XTC_OK) {
+			if (i < 0 || i >= 4 || !xtc_pid_eq(mi.from, c->from[i]))
+				c->misorder++;
+			else if (c->downs[i]++ == 0)
+				c->down_kind[i] = (int)di.kind;
+		} else if (n == sizeof(int)) {
+			memcpy(&tag, m, sizeof tag);
+			if (tag == 1) {
+				if (c->n < 4) {
+					c->at[c->n] = xtc_clock_mono();
+					c->from[c->n] = mi.from;
+					if (c->n > 0 && xtc_pid_eq(mi.from,
+					    c->from[c->n - 1]))
+						c->misorder++;
+				}
+				c->n++;
+				i++;
+			}
+			if (i >= 0 && i < 4) {
+				if (c->downs[i] > 0 ||
+				    !xtc_pid_eq(mi.from, c->from[i]))
+					c->misorder++;
+				c->frames[i]++;
+			}
 		}
 		xtc_free(m);
 	}
@@ -3294,6 +3337,7 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	xs.arg = &mode;
 	xs.arg_len = sizeof mode;
 	xs.recv_to = counter;
+	xs.notify_down = 1;
 
 	opts.max_restarts = 2;
 	opts.on_child_down = supk_on_down;
@@ -3330,6 +3374,18 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	 * gap between one child dying and the next one running. */
 	munit_assert_int64(c.at[1] - c.at[0], >=, 40 * SUPK_MS);
 	munit_assert_int64(c.at[2] - c.at[1], >=, 80 * SUPK_MS);
+	/* notify_down: every frame of an incarnation, then exactly one DOWN
+	 * from the same pid, carrying the crash; each incarnation from a new
+	 * pid. */
+	munit_logf(MUNIT_LOG_INFO, "receiver: frames %d %d %d, downs %d %d "
+	    "%d, misordered %d", c.frames[0], c.frames[1], c.frames[2],
+	    c.downs[0], c.downs[1], c.downs[2], c.misorder);
+	munit_assert_int(c.misorder, ==, 0);
+	for (i = 0; i < 3; i++) {
+		munit_assert_int(c.frames[i], ==, SUPK_FRAMES);
+		munit_assert_int(c.downs[i], ==, 1);
+		munit_assert_int(c.down_kind[i], ==, XTC_DOWN_KIND_SIGNAL);
+	}
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
@@ -3404,6 +3460,9 @@ test_xproc_supervised_clean_exit(const MunitParameter p[], void *d)
 	 * spec to make this decision. */
 	munit_assert_int(c.n, ==, 1);
 	munit_assert_int(nrs, ==, 0);
+	/* Without notify_down the receiver gets the frames and no DOWN. */
+	munit_assert_int(c.frames[0], ==, SUPK_FRAMES);
+	munit_assert_int(c.downs[0], ==, 0);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }

@@ -471,6 +471,17 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     It must be a proc that outlives the restarts, since each
  *     incarnation re-arms it; XTC_PID_NONE = the child's messages are not
  *     relayed.
+ *   - notify_down (optional, 3.0): when nonzero and recv_to is set,
+ *     recv_to also receives each incarnation's DOWN, an XTC_MSG_SYS
+ *     message from the pid that incarnation's messages come from, after
+ *     the last of them.  So a receiver that sees the DOWN has every
+ *     message the dead child sent, and the next incarnation's arrive
+ *     from a new pid.  It is xtc_xproc_recv_from's ordering, given to the
+ *     receiver rather than to the body.  The DOWN carries the child's
+ *     fate (the kind and code the body exits with) and a monitor ref
+ *     the receiver did not ask for, which xtc_demonitor does not know.
+ *     Through v2026.12.18 recv_to never learned that a child had died
+ *     (davros report 56).
  *   - forward (optional, 2.5): when nonzero, every message the body
  *     receives that is not its child's DOWN is passed to the child
  *     process with xtc_xproc_send, in arrival order.  The body is the
@@ -540,6 +551,7 @@ typedef struct xtc_xproc_sup {
 	 * padding to reuse, so a 32-bit field would leave 4 bytes of
 	 * padding that a later field could not portably claim. */
 	int64_t     forward;
+	int64_t     notify_down; /* recv_to gets each child's DOWN (3.0) */
 } xtc_xproc_sup_t;
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }

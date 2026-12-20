@@ -817,7 +817,26 @@ if set, is the process that receives this child's
 messages, exactly as
 .Fn xtc_xproc_recv_from
 would arrange; it must outlive the restarts, since each incarnation
-re-arms the relay to it.  A supervisor started with
+re-arms the relay to it.
+With
+.Va notify_down
+nonzero
+.Pq 3.0
+it also receives each incarnation's DOWN, an
+.Dv XTC_MSG_SYS
+message from the pid that incarnation's messages come from, after the
+last of them: the ordering
+.Fn xtc_xproc_recv_from
+gives its caller, given to the receiver rather than to the body.  A
+receiver that sees the DOWN has every message the dead child sent, and
+the next incarnation's arrive from a new pid.  The DOWN carries the
+child's fate, as the body's own exit does, and a monitor reference the
+receiver did not ask for, which
+.Fn xtc_demonitor
+does not know.  Through v2026.12.18
+.Va recv_to
+never learned that a child had died (davros report 56).
+A supervisor started with
 .Va wait_children
 waits for this child, which is up once its process exists and is
 monitored.
