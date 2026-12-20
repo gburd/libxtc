@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): on Windows a parent got a live child's `xtc_xproc_parent_send` only when the child exited
+
+A parent that called `xtc_xproc_recv_from` received the child's
+messages only once the child exited, and the parent's loop ran nothing
+else in the meantime.  The parent's end of the control socket was left
+blocking, so the relay's read stalled the loop thread until the child
+wrote or exited; and the Windows frame readers and senders tested
+`errno` for a would-block, which Winsock leaves alone (it reports
+`WSAEWOULDBLOCK` through `WSAGetLastError()`), so on a non-blocking
+socket the first empty read ended the relay.  Found by davros (report
+50): an isolated engine's first message, and so the server's start,
+waited for the child's exit.  The parent's end is now non-blocking,
+the readers and senders test Winsock's own code, and the relay polls
+the socket and sleeps its proc between polls, so other procs run.
+Off a fiber the frame calls wait in `WSAPoll`.  The message now
+arrives within milliseconds of the send.  `test_xproc`
+(`/m10.10/xproc/parent_send_live`) checks that the message arrives
+while the child lives and that another proc on the loop keeps running.
+
 ## FIXED (main): on Windows the default `reuseaddr` let a second listener bind a port in use
 
 `XTC_TCP_OPTS_INIT` sets `reuseaddr`, which set `SO_REUSEADDR` on

@@ -1639,7 +1639,18 @@ __net_wait_fd(int fd, uint32_t interest, int64_t deadline_ns)
 		return r > 0 ? 0 : -1;
 	}
 #else
-	return -1;   /* off-loop wait on a non-blocking fd: unsupported */
+	{
+		WSAPOLLFD p;
+		int ms = (to < 0) ? -1 : (int)(to / 1000000);
+		p.fd = (SOCKET)fd;
+		p.events = (short)(((interest & XTC_IO_READABLE) ? POLLIN : 0) |
+		           ((interest & XTC_IO_WRITABLE) ? POLLOUT : 0));
+		p.revents = 0;
+		do {
+			r = WSAPoll(&p, 1, ms); /* XTC_BLOCKING_OK: off a fiber */
+		} while (r < 0 && WSAGetLastError() == WSAEINTR);
+		return r > 0 ? 0 : -1;
+	}
 #endif
 }
 
@@ -2125,13 +2136,26 @@ __net_send_err(void)
 #endif
 }
 
+/* Did the last socket call fail because it would block, or because a
+ * signal interrupted it?  Winsock reports through WSAGetLastError() and
+ * leaves errno alone, so a test of errno there is always false. */
 static int
-__net_send_would_block(void)
+__net_would_block(void)
 {
 #if defined(_WIN32)
 	return WSAGetLastError() == WSAEWOULDBLOCK;
 #else
 	return errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+}
+
+static int
+__net_interrupted(void)
+{
+#if defined(_WIN32)
+	return WSAGetLastError() == WSAEINTR;
+#else
+	return errno == EINTR;
 #endif
 }
 
@@ -2225,7 +2249,7 @@ __net_send_all(int fd, const void *buf, size_t len, size_t *out_sent)
 			sent += (size_t)w;
 			continue;
 		}
-		if (w < 0 && __net_send_would_block()) {
+		if (w < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0) {
 				rc = XTC_E_IO;
 				break;
@@ -2564,6 +2588,26 @@ xtc_net_sendfile(int sock, int file_fd, int64_t off, size_t len,
 #endif
 }
 
+/*
+ * The deadline for finishing a frame already in flight, as against
+ * waiting for a new one to start.  A caller's receive timeout answers
+ * "how long do I wait for a message"; once part of a frame has been
+ * read, abandoning the rest leaves the stream mid frame with no way to
+ * put the bytes back, so the two need separate budgets.  One second is
+ * far longer than any real socket needs for a frame of
+ * XTC_XPROC_MSG_MAX, and only an error path asks for it.
+ */
+#define XTC_NET_DRAIN_NS  (1000LL * 1000 * 1000)
+
+static int64_t
+__net_frame_deadline(void)
+{
+	int64_t now = 0;
+
+	(void)__os_clock_mono(&now);
+	return now + XTC_NET_DRAIN_NS;
+}
+
 #if !defined(_WIN32)
 #include <sys/uio.h>     /* struct iovec, sendmsg */
 /* Payload pieces per frame: the prefix + 63 fit one 1 KiB on-stack
@@ -2824,26 +2868,6 @@ __xtc_net_send_frame_fd(int fd, const void *buf, size_t len, int pass_fd)
 		return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
-}
-
-/*
- * The deadline for finishing a frame already in flight, as against
- * waiting for a new one to start.  A caller's receive timeout answers
- * "how long do I wait for a message"; once part of a frame has been
- * read, abandoning the rest leaves the stream mid frame with no way to
- * put the bytes back, so the two need separate budgets.  One second is
- * far longer than any real socket needs for a frame of
- * XTC_XPROC_MSG_MAX, and only an error path asks for it.
- */
-#define XTC_NET_DRAIN_NS  (1000LL * 1000 * 1000)
-
-static int64_t
-__net_frame_deadline(void)
-{
-	int64_t now = 0;
-
-	(void)__os_clock_mono(&now);
-	return now + XTC_NET_DRAIN_NS;
 }
 
 /*
@@ -3122,24 +3146,24 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 		ssize_t w = send(fd, (const char *)hdr + off, (int)(4 - off),
 		    __NET_NOSIG);
 		if (w > 0) { off += (size_t)w; continue; }
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		if (w < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
 				return XTC_E_INTERNAL;
 			continue;
 		}
-		if (w < 0 && errno == EINTR) continue;
+		if (w < 0 && __net_interrupted()) continue;
 		return XTC_E_INTERNAL;
 	}
 	for (off = 0; off < len; ) {
 		ssize_t w = send(fd, (const char *)p + off,
 		    __net_io_chunk(len - off), __NET_NOSIG);
 		if (w > 0) { off += (size_t)w; continue; }
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		if (w < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
 				return XTC_E_INTERNAL;
 			continue;
 		}
-		if (w < 0 && errno == EINTR) continue;
+		if (w < 0 && __net_interrupted()) continue;
 		return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
@@ -3196,24 +3220,24 @@ __xtc_net_send_frame_marked(int fd, const void *buf, size_t len)
 		ssize_t w = send(fd, (const char *)hdr + off, (int)(4 - off),
 		    __NET_NOSIG);
 		if (w > 0) { off += (size_t)w; continue; }
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		if (w < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
 				return XTC_E_INTERNAL;
 			continue;
 		}
-		if (w < 0 && errno == EINTR) continue;
+		if (w < 0 && __net_interrupted()) continue;
 		return XTC_E_INTERNAL;
 	}
 	for (off = 0; off < len; ) {
 		ssize_t w = send(fd, (const char *)p + off,
 		    __net_io_chunk(len - off), __NET_NOSIG);
 		if (w > 0) { off += (size_t)w; continue; }
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		if (w < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
 				return XTC_E_INTERNAL;
 			continue;
 		}
-		if (w < 0 && errno == EINTR) continue;
+		if (w < 0 && __net_interrupted()) continue;
 		return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
@@ -3221,6 +3245,49 @@ __xtc_net_send_frame_marked(int fd, const void *buf, size_t len)
 #endif /* _WIN32 */
 
 #if defined(_WIN32)
+/* How often __net_win_wait_readable polls. */
+#define __NET_WIN_POLL_STEP_NS  (1000LL * 1000)
+
+/*
+ * Wait until fd is readable or the absolute deadline_ns (xtc_clock_mono;
+ * < 0: forever) passes: 0 when it is readable, -1 at the deadline or if
+ * the poll failed.
+ *
+ * Unlike __net_wait_fd this never registers fd with the loop.  Its one
+ * caller is the xproc parent's shadow proc, which reads the control
+ * socket while another proc may be parked on the same socket's
+ * writability in xtc_xproc_send, and the IOCP backend takes one
+ * registration per socket.  So it polls with a zero timeout and sleeps
+ * the fiber a step between polls (off a fiber, the thread).
+ */
+static int
+__net_win_wait_readable(int fd, int64_t deadline_ns)
+{
+	WSAPOLLFD p;
+	int64_t now = 0, step;
+	int r;
+
+	for (;;) {
+		p.fd = (SOCKET)fd;
+		p.events = POLLIN;
+		p.revents = 0;
+		r = WSAPoll(&p, 1, 0);
+		if (r > 0)
+			return 0;
+		if (r < 0 && WSAGetLastError() != WSAEINTR)
+			return -1;
+		step = __NET_WIN_POLL_STEP_NS;
+		if (deadline_ns >= 0) {
+			(void)__os_clock_mono(&now);
+			if (now >= deadline_ns)
+				return -1;
+			if (deadline_ns - now < step)
+				step = deadline_ns - now;
+		}
+		(void)__xtc_fiber_sleep(step);
+	}
+}
+
 /* PUBLIC: int __xtc_net_recv_frame_mark __P((int, void **, size_t *, size_t, int64_t, int *)); */
 /*
  * xtc_net_recv_frame that also reports the marker: *out_marked is 1 when
@@ -3255,12 +3322,15 @@ __xtc_net_recv_frame_mark(int fd, void **out, size_t *out_len, size_t max_len,
 		ssize_t r = recv(fd, (char *)hdr + off, (int)(4 - off), 0);
 		if (r > 0) { off += (size_t)r; continue; }
 		if (r == 0) return XTC_E_INVAL;        /* peer closed */
-		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0)
-				return XTC_E_AGAIN;
+		if (r < 0 && __net_would_block()) {
+			/* As __xtc_net_recv_frame_fd: the caller's timeout
+			 * until the first byte, then the frame deadline. */
+			if (__net_win_wait_readable(fd, off == 0 ? deadline :
+			    __net_frame_deadline()) != 0)
+				return off == 0 ? XTC_E_AGAIN : XTC_E_RANGE;
 			continue;
 		}
-		if (r < 0 && errno == EINTR) continue;
+		if (r < 0 && __net_interrupted()) continue;
 		return XTC_E_INTERNAL;
 	}
 	*out_marked = __xtc_net_frame_marked(hdr, &len);
@@ -3272,14 +3342,15 @@ __xtc_net_recv_frame_mark(int fd, void **out, size_t *out_len, size_t max_len,
 		    __net_io_chunk(len - off), 0);
 		if (r > 0) { off += (size_t)r; continue; }
 		if (r == 0) { __os_free(frame); return XTC_E_INVAL; }
-		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
+		if (r < 0 && __net_would_block()) {
+			if (__net_win_wait_readable(fd,
+			    __net_frame_deadline()) != 0) {
 				__os_free(frame);
-				return XTC_E_AGAIN;
+				return XTC_E_RANGE;
 			}
 			continue;
 		}
-		if (r < 0 && errno == EINTR) continue;
+		if (r < 0 && __net_interrupted()) continue;
 		__os_free(frame);
 		return XTC_E_INTERNAL;
 	}
@@ -3309,13 +3380,13 @@ xtc_net_recv_frame(int fd, void **out, size_t *out_len, size_t max_len,
 		ssize_t r = recv(fd, (char *)hdr + off, (int)(4 - off), 0);
 		if (r > 0) { off += (size_t)r; continue; }
 		if (r == 0) return XTC_E_INVAL;        /* peer closed */
-		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		if (r < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0)
 				return timeout_ns == 0 ? XTC_E_AGAIN :
 				                         XTC_E_TIMEDOUT;
 			continue;
 		}
-		if (r < 0 && errno == EINTR) continue;
+		if (r < 0 && __net_interrupted()) continue;
 		return XTC_E_INTERNAL;
 	}
 	len = ((size_t)hdr[0] << 24) | ((size_t)hdr[1] << 16) |
@@ -3329,7 +3400,7 @@ xtc_net_recv_frame(int fd, void **out, size_t *out_len, size_t max_len,
 		    __net_io_chunk(len - off), 0);
 		if (r > 0) { off += (size_t)r; continue; }
 		if (r == 0) { __os_free(frame); return XTC_E_INVAL; }
-		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		if (r < 0 && __net_would_block()) {
 			if (__net_wait_fd(fd, XTC_IO_READABLE, deadline) != 0) {
 				__os_free(frame);
 				return timeout_ns == 0 ? XTC_E_AGAIN :
@@ -3337,7 +3408,7 @@ xtc_net_recv_frame(int fd, void **out, size_t *out_len, size_t max_len,
 			}
 			continue;
 		}
-		if (r < 0 && errno == EINTR) continue;
+		if (r < 0 && __net_interrupted()) continue;
 		__os_free(frame);
 		return XTC_E_INTERNAL;
 	}

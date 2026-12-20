@@ -2376,6 +2376,14 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 		closesocket(p->ctrl); CloseHandle(p->proc);
 		__os_free(p); return XTC_E_IO;
 	}
+	/* Non-blocking from here, as the POSIX parent's end is: the shadow
+	 * reads it with a bounded wait, and a blocking recv there would
+	 * stall the whole loop until the child wrote or exited. */
+	if ((rc = xtc_net_setnonblock(p->ctrl_fd)) != XTC_OK) {
+		TerminateProcess(p->proc, 1);
+		closesocket(p->ctrl); CloseHandle(p->proc);
+		__os_free(p); return rc;
+	}
 
 	p->loop = loop;
 	*out = p;

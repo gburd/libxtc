@@ -494,6 +494,136 @@ test_xproc_win_send_fd_plain_recv(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A live child's xtc_xproc_parent_send reaches the parent while the child
+ * still runs, and the parent's loop keeps running meanwhile (davros
+ * report 50).  The parent's end of the channel was left blocking, so the
+ * shadow's read stalled the loop thread until the child wrote or exited,
+ * and its Winsock would-block tested errno, which Winsock leaves alone,
+ * so the first empty read ended the relay.  The child sends, then waits
+ * for the parent's reply; the parent replies only once it has the
+ * message, so a message held back until the exit would stall the child
+ * to its 5 s bound.  A ticker proc on the parent's loop must wake in the
+ * meantime.
+ */
+#define WLV_MARK    "live"
+#define WLV_MARK_N  4
+
+struct wlv_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int got;           /* the child's message arrived before its DOWN */
+	int child_code;    /* the child's exit reason */
+	int64_t got_ms;    /* when, from the spawn */
+	int ticks;         /* the ticker's wakes before the message */
+	int done;
+};
+
+static void
+wlv_child_root(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+
+	if (xtc_xproc_parent_send(WLV_MARK, WLV_MARK_N) != XTC_OK)
+		xtc_exit_self(91);
+	/* Live until the parent answers; 5 s is the hang bound. */
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+		xtc_exit_self(92);
+	xtc_free(m);
+	xtc_exit_self(0);
+}
+
+static void
+wlv_ticker(void *a)
+{
+	struct wlv_ctx *c = a;
+
+	while (!xtc_atomic_load_i32(&c->done, xtc_mo_seq_cst)) {
+		(void)xtc_proc_sleep(10LL * 1000 * 1000);
+		xtc_atomic_fetch_add_i32(&c->ticks, 1, xtc_mo_seq_cst);
+	}
+}
+
+static void
+wlv_parent_fiber(void *a)
+{
+	struct wlv_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	uint64_t ref = 0;
+	int64_t t0 = xtc_clock_mono();
+	int ticks = 0, go = 1;
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wlv", "wlv_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		goto out;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		goto out;
+	}
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
+			c->child_code = di.reason;
+			xtc_free(m);
+			break;
+		}
+		if (n == WLV_MARK_N && memcmp(m, WLV_MARK, WLV_MARK_N) == 0 &&
+		    !c->got) {
+			c->got = 1;
+			c->got_ms = (xtc_clock_mono() - t0) / 1000000;
+			ticks = xtc_atomic_load_i32(&c->ticks, xtc_mo_seq_cst);
+			(void)xtc_xproc_send(child, &go, sizeof go);
+		}
+		xtc_free(m);
+	}
+	c->ticks = ticks;
+	xtc_xproc_destroy(child);
+out:
+	xtc_atomic_store_i32(&c->done, 1, xtc_mo_seq_cst);
+}
+
+static MunitResult
+test_xproc_win_parent_send_live(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct wlv_ctx c;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wlv_root", wlv_child_root),
+	    ==, XTC_OK);
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, wlv_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wlv_ticker, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "message after %lld ms, %d ticks; child "
+	    "exit %d", (long long)c.got_ms, c.ticks, c.child_code);
+	/* Received while the child lived (it exits 0 only after the
+	 * parent's answer to it), and the loop ran other procs meanwhile. */
+	munit_assert_int(c.got, ==, 1);
+	munit_assert_int(c.child_code, ==, 0);
+	munit_assert_int(c.ticks, >, 0);
+	return MUNIT_OK;
+}
+
 /* The rest of this suite is POSIX behaviour with no Windows analogue. */
 static MunitResult
 test_xproc_skip(const MunitParameter p[], void *d)
@@ -512,6 +642,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_fd_plain_recv", test_xproc_win_send_fd_plain_recv, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/parent_send_live", test_xproc_win_parent_send_live, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -4938,6 +5070,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("wfs_root", wfs_child_root);
 	(void)xtc_xproc_register_entry("wfc_root", wfc_child_root);
 	(void)xtc_xproc_register_entry("wfo_root", wfo_child_root);
+	(void)xtc_xproc_register_entry("wlv_root", wlv_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);
