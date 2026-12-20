@@ -115,6 +115,24 @@ typedef struct xtc_par_opts {
 	 * descriptor for its run delay while the window is on.
 	 * xtc_par_stat_t.windows and .preempts report it, and both count
 	 * with the window off too.
+	 *
+	 * The lease is tuned, and measured, for a PINNED pool (cpus set):
+	 * there the thread that shares a core with another process is
+	 * always the same one, and its run delay keeps its lease alive.  In
+	 * an unpinned pool the scheduler moves the threads among the CPUs,
+	 * so which thread shares the busy core changes; a thread that was
+	 * elsewhere for half a lease sees no run delay at its renewal and
+	 * goes back to the long poll, and when it lands on the busy core
+	 * again it needs a new arming pair, 5 to 50 ms apart, before it
+	 * polls short.  So an unpinned pool on a shared core keeps less of
+	 * the gain than a pinned one, and less than 2.6's pool-wide window
+	 * kept at the same length: davros report 43 measured a decode 0.5%
+	 * slower (median, a third of rounds 1-2.7% slower) on 2.7 than on
+	 * 2.6, with a 1 s window, 7 unpinned workers on 8 CPUs and a busy
+	 * loop on one of them; bench/bench_par_contended with PIN=0 shows no
+	 * difference between any setting.  For such a pool, pin it (cpus) if
+	 * it owns its cores, or give it a longer contended_ns, which leaves
+	 * more time between renewals for the moving thread to come back.
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;

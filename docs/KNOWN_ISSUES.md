@@ -1671,6 +1671,19 @@ at most once per half lease: at most 0.03% of one thread's time.
 `xtc_par_stats_t.windows` still counts armings whether or not the
 window is on; to size a pool's contention, read it with the window off.
 
+**An unpinned pool.**  Every measurement above is of a pinned pool.  In
+an unpinned one the scheduler moves the threads, so the thread sharing
+the busy core changes, and a thread that was elsewhere for half a lease
+lets its lease lapse and must re-arm from two fresh gaps.  davros
+report 43 measured its decode 0.5% slower (median) on 2.7 than on 2.6
+at the same 1 s window, with 7 unpinned workers and a busy loop on one
+of their 8 CPUs, and bisected it to the lease; `bench_par_contended`
+with `PIN=0` shows no difference between any arms.  The lease is not
+changed for it: an effect that size needs a dedicated host and the
+unpinned cell measured against 2.6 before any change can claim it.
+xtc_par(3) says what to set meanwhile: pin the pool when it owns its
+cores, or give it a longer `contended_ns`.
+
 ## FIXED (2.7.0, 2.1.11): a verifying SChannel client failed every handshake
 
 Since 1.51 an SChannel (Windows) CLIENT verifies the server by default,
