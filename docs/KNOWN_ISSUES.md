@@ -90,9 +90,19 @@ and which listener got a connection was undefined: two servers started
 on one port both came up.  Found by davros (report 46).  On Windows
 `reuseaddr` now sets `SO_EXCLUSIVEADDRUSE`, so the second listen fails
 as it does on POSIX, and a socket asking for `SO_REUSEADDR` itself
-cannot take the port either.  Windows rebinds a port whose connections
-are in TIME_WAIT without any option, so nothing is lost there.
-`XTC_TCP_APPLIED_REUSEADDR` reports `SO_EXCLUSIVEADDRUSE` on Windows.
+cannot take the port either.  A restart that finds only idle
+connections in TIME_WAIT on the port rebinds, with the option or
+without it, as measured on loopback, and so did one after the old
+server's accepted end closed with 2 MiB unread by a peer that never
+read.  Microsoft documents one case that differs from POSIX
+`SO_REUSEADDR`: after an `SO_EXCLUSIVEADDRUSE` listener that accepted a
+connection closes, another exclusive socket cannot bind the port until
+that connection is inactive, and a connection with unacknowledged data
+or a peer that never closes may stay active indefinitely; a server
+that shuts its connections down gracefully (shutdown, then read to the
+end) avoids it.  `XTC_TCP_APPLIED_REUSEADDR` reports
+`SO_EXCLUSIVEADDRUSE` on Windows, on a dialled or accepted socket as
+well as a listener (measured: Windows takes the option on each).
 `test_net` (`/m2/net/tcp_port_in_use`) runs on every platform.
 
 ## FIXED (main): `xtc_aio_preadn` and `xtc_aio_submitn` parked for good on reads that finished at submit

@@ -43,12 +43,15 @@ typedef enum xtc_net_family {
 /* TCP-level knobs.  Defaults pick reasonable server-side values:
  * TCP_NODELAY=1, SO_REUSEADDR=1, KEEPALIVE off (caller opts in).
  *
- * reuseaddr means the POSIX thing everywhere: a listener may bind a port
- * held only by connections in TIME_WAIT, and no second socket binds the
- * address and port it listens on.  On Windows it sets
- * SO_EXCLUSIVEADDRUSE, since Windows SO_REUSEADDR lets a second socket
- * bind a port in use; XTC_TCP_APPLIED_REUSEADDR reports that option
- * there.
+ * reuseaddr: a listener may bind a port held only by connections in
+ * TIME_WAIT, and no second socket binds the address and port it listens
+ * on.  On Windows it sets SO_EXCLUSIVEADDRUSE, since Windows SO_REUSEADDR
+ * lets a second socket bind a port in use.  One case differs from POSIX
+ * there: after a listener that accepted a connection closes, Microsoft
+ * documents that another exclusive bind of the port fails until that
+ * connection is inactive (idle TIME_WAIT connections, the case measured,
+ * do not block it).  XTC_TCP_APPLIED_REUSEADDR reports the option on
+ * Windows, on a dialled or accepted socket as well as a listener.
  *
  * The keepalive fields are mapped per platform (macOS spells the idle
  * knob TCP_KEEPALIVE, Windows takes SIO_KEEPALIVE_VALS); only
