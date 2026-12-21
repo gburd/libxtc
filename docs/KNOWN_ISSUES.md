@@ -4402,9 +4402,10 @@ other end.
 `xtc_xproc_spawn` stays POSIX-only, as the pointer form must, but
 everything built on `xtc_xproc_spawn_entry`, including both of these,
 works on Windows too; the Windows shadow already woke on a 20 ms timeout
-to re-check the child's exit latch, so its relay reads with a bounded
-wait rather than parking, because the IOCP backend cannot yet park a
-fiber on an arbitrary socket's readability.  The Windows halves are
+to re-check the child's exit latch, and its relay reads with a bounded
+wait rather than parking, because the IOCP backend keeps one
+registration per socket and a parent's send may be parked on the same
+socket's writability.  The Windows halves are
 compiled by the MSVC targets of the header gate but were NOT run on a
 Windows host this round.  None of this surface is reachable by the
 simulator, measured rather than assumed: under a simulator build

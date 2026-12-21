@@ -2210,8 +2210,9 @@ __xproc_exit_cb(PVOID ctx, BOOLEAN timedout)
  * xtc_xproc_parent_send frames into that proc's mailbox between latch
  * checks, exactly as the POSIX shadow does -- and, as there, every
  * delivery is queued before this proc exits, so the DOWN comes last.
- * The IOCP loop cannot park a fiber on an arbitrary socket's readability
- * (see KNOWN_ISSUES), so the read is a bounded wait, not a park.
+ * The read polls rather than parks on the socket: the IOCP backend keeps
+ * one registration per socket, and a proc in xtc_xproc_send may be
+ * parked on its writability (see __net_win_wait_readable).
  */
 struct win_shadow_ctx {
 	struct __xproc_win_os *hold;   /* the shadow's OWN reference */
