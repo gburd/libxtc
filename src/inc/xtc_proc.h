@@ -898,9 +898,10 @@ XTC_API int xtc_recv_match_info(uint64_t mark, xtc_match_info_fn match_fn,
  *                because ANOTHER waiter already holds a live
  *                registration for it on this loop's io.  One fd, one
  *                waiter: two procs cannot wait on the same fd on the
- *                same loop at the same time.  A closed fd was reported
- *                as XTC_E_INTERNAL (epoll) or as a timeout / XTC_IO_ERR
- *                wake (io_uring) before 1.50.
+ *                same loop at the same time; give the second a dup(2)
+ *                of it, which has its own number.  A closed fd was
+ *                reported as XTC_E_INTERNAL (epoll) or as a timeout /
+ *                XTC_IO_ERR wake (io_uring) before 1.50.
  *   XTC_E_NOMEM / XTC_E_RESOURCE / XTC_E_NOSYS
  *                propagated unchanged from the fd registration.
  *   XTC_E_INTERNAL

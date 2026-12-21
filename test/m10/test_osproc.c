@@ -392,6 +392,74 @@ test_wait_off_fiber(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A pidfd the io backend cannot register: the wait must poll for the
+ * exit instead of failing.  Every number below 1024 is taken before
+ * the spawn, so the pidfd lands past FD_SETSIZE, which the select
+ * backend refuses with XTC_E_RESOURCE (the other backends take it, and
+ * the case passes there either way).  Through v2026.12.18 that code
+ * ended the wait; the xtc_xproc relay that waits on a child this way
+ * then reported a live child as NOCONNECTION. */
+#define HI_FD_FLOOR 1024
+static int g_hi_rc = 1;
+static int g_hi_status = -1;
+static int g_hi_pidfd_high;
+
+static void
+high_pidfd_proc(void *arg)
+{
+	xtc_osproc_t *h = NULL;
+	xtc_osproc_opts_t o;
+	char *const argv[] = { "/bin/sh", "-c", "sleep 0.1", NULL };
+	int fill[HI_FD_FLOOR];
+	int n = 0, fd, probe;
+	(void)arg;
+
+	while (n < HI_FD_FLOOR && (fd = open("/dev/null", O_RDONLY)) >= 0 &&
+	    fd < HI_FD_FLOOR)
+		fill[n++] = fd;
+	if (fd >= HI_FD_FLOOR)
+		(void)close(fd);
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	g_hi_rc = xtc_osproc_spawn(&o, &h);
+	/* The next free number tells where the pidfd went: past the floor
+	 * if nothing below it was free. */
+	probe = open("/dev/null", O_RDONLY);
+	g_hi_pidfd_high = probe >= HI_FD_FLOOR;
+	if (probe >= 0)
+		(void)close(probe);
+	while (n > 0)
+		(void)close(fill[--n]);
+	if (g_hi_rc != XTC_OK)
+		return;
+	g_hi_rc = xtc_osproc_wait(h, &g_hi_status, 5000LL * 1000 * 1000);
+	xtc_osproc_destroy(h);
+}
+
+static MunitResult
+test_wait_high_pidfd(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_pid_t pid;
+	(void)p;
+	(void)d;
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, high_pidfd_proc, NULL, NULL,
+	    &pid), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_logf(MUNIT_LOG_INFO, "wait rc %d status 0x%x, pidfd past %d: %d",
+	    g_hi_rc, (unsigned)g_hi_status, HI_FD_FLOOR, g_hi_pidfd_high);
+	if (!g_hi_pidfd_high)
+		return MUNIT_SKIP;   /* RLIMIT_NOFILE too low to get there */
+	munit_assert_int(g_hi_rc, ==, XTC_OK);
+	munit_assert_true(WIFEXITED(g_hi_status) &&
+	    WEXITSTATUS(g_hi_status) == 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/bad_opts",     test_bad_opts,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exec",         test_exec_true_false, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -400,6 +468,7 @@ static MunitTest tests[] = {
 	{ "/signal",       test_signal,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_with_mail", test_wait_with_mail, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_off_fiber", test_wait_off_fiber, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wait_high_pidfd", test_wait_high_pidfd, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

@@ -6,6 +6,77 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a supervised child process's `recv_to` never learned that it died
+
+An `xtc_xproc_child_body` child sends its messages to the spec's
+`recv_to`, but the body itself armed the monitor whose DOWN is ordered
+after them, and discarded the pid they come from.  So `recv_to` could
+not tell when it had a dead incarnation's last message, nor which
+incarnation sent one; a monitor of the body does not help, since its
+DOWN comes from another sender.  Found by davros (report 56), whose
+router must answer a dead engine's streamed requests only once it has
+every piece.
+
+`xtc_xproc_sup_t` gains `notify_down`.  When it is nonzero, `recv_to`
+also receives each incarnation's DOWN, from the pid that incarnation's
+messages come from and after the last of them, which is the ordering
+`xtc_xproc_recv_from` gives its own caller; the next incarnation's
+messages come from a new pid.  The struct grows from 64 to 72 bytes,
+and zero is the old behaviour.  `test_xproc`
+(`/m10.10/xproc/supervised_backoff`) checks three incarnations, each
+three messages and then one DOWN from the same pid.
+
+## FIXED (main): an `xtc_xproc` child's reply could wait 20 ms in the parent
+
+The parent relays a child's `xtc_xproc_parent_send` frames to the
+receiver named by `xtc_xproc_recv_from`.  The relay alternated a 20 ms
+wait for a frame with a 20 ms wait for the child's exit that did not
+watch the channel, so a frame sent during the second sat in the socket
+until it ran out: a reply due 20 to 40 ms after the previous one
+arrived at 40 ms.  Found by davros (report 44): an isolated engine's
+decode steps took about 20 or about 40 ms and nothing between.
+
+The relay now waits only on the channel and checks the exit after each
+read, so a frame is delivered as it arrives at any delay.  An exit is
+still seen at once, from the end of the channel the dead child leaves,
+or within 20 ms if a descendant that inherited the channel holds it
+open, as before.  `test_xproc` (`/m10.10/xproc/reply_latency`) times a
+reply due at 25 ms.
+
+Once the channel has ended, the relay waits for the exit in
+`xtc_osproc_wait`, and an error there ends the relay with a DOWN of
+kind `XTC_DOWN_KIND_NOCONNECTION`, which a supervised child's body
+treats as the child's death.  The relay used to retry such an error
+without end.  `xtc_osproc_wait` itself polls when it cannot register
+the child's pidfd (`XTC_E_RESOURCE`, as for a pidfd past `FD_SETSIZE`
+on the select backend), so that is not one of them.  What is left is
+an allocation that fails in the wait, and a `waitpid` that fails, as it
+does when the program ignores `SIGCHLD` or something else reaps the
+child, when no status exists to report.  `test_osproc` (`/m10/osproc/wait_high_pidfd`) waits on a
+pidfd past 1024.
+
+## FIXED (main): an `xtc_xproc` send from a fiber failed on a full channel
+
+`xtc_xproc_parent_send` promises that a fiber sender parks when the
+channel is full.  It returned `XTC_E_INTERNAL` instead and the message
+was not sent, after about 220 kB the receiver had not read (the default
+AF_UNIX socket buffer on Linux).  The child's pump waits on the channel
+for reading, on the same loop as the sender, and every io backend keys
+a registration by descriptor number, so the sender's wait for
+writability on the same descriptor was refused.  The parent's
+`xtc_xproc_send` failed the same way when it met a full socket while
+the relay was waiting on the channel.  Found by davros (report 57): a
+300 kB request ended the sender proc, and with it the engine process.
+
+Each side's senders now write through a close-on-exec `dup(2)` of the
+channel, the same socket under its own number, so the two waits never
+share a registration.  `test_xproc` (`/m10.10/xproc/send_full_socket`)
+sends 1 MiB from the child to an idle receiver and three 512 KiB
+frames from the parent just after its relay starts.  Two procs that
+wait on one descriptor on one loop are still refused, as
+`xtc_proc_wait_fd` documents ("one fd, one waiter"); a program with a
+reader and a writer on one socket gives the writer a `dup(2)` too.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`

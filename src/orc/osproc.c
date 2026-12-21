@@ -590,8 +590,10 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 		if (p->pidfd >= 0) {
 			/* Park on the pidfd: readable once the child exits.
 			 * XTC_E_INVAL (another fiber already waits on this
-			 * pidfd: xtc_xproc_destroy's reap beside the shadow)
-			 * and XTC_E_STATE (not on a fiber) fall through to the
+			 * pidfd: xtc_xproc_destroy's reap beside the shadow),
+			 * XTC_E_RESOURCE (a pidfd the io backend cannot take,
+			 * such as one past FD_SETSIZE on select) and
+			 * XTC_E_STATE (not on a fiber) fall through to the
 			 * poll.  Until 2.8 that poll called xtc_proc_sleep,
 			 * which refuses a plain thread, so a wait off a fiber
 			 * spun and its timeout passed at once. */
@@ -601,7 +603,8 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 				return XTC_E_TIMEDOUT;
 			if (prc == XTC_OK)
 				continue;           /* woken: reap */
-			if (prc != XTC_E_INVAL && prc != XTC_E_STATE)
+			if (prc != XTC_E_INVAL && prc != XTC_E_RESOURCE &&
+			    prc != XTC_E_STATE)
 				return prc;
 		}
 

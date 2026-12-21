@@ -157,6 +157,18 @@ int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
 int __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
     size_t size, void *owned, unsigned flags);
 
+/*
+ * Monitor `target` on behalf of `watcher`: when target exits, watcher
+ * gets the DOWN, from target, after every message target sent it, as if
+ * watcher had called xtc_monitor itself.  Callable from any context.
+ * Nothing can cancel such a monitor (it is on no proc's list), and the
+ * target's exit frees it.  Returns XTC_OK, XTC_E_NOMEM, or XTC_E_INVAL
+ * for a NONE watcher or a target that exited during the call; a target
+ * already gone sends watcher an XTC_DOWN_NOPROC DOWN, as xtc_monitor
+ * does.
+ */
+int __xtc_monitor_for(xtc_pid_t watcher, xtc_pid_t target);
+
 /* Waits for any fiber (see proc.c): a proc parks as the xtc_proc_* call
  * does, a coroutine parks its task, and off a fiber __xtc_fiber_wait_fd
  * returns XTC_E_STATE (the caller polls) and __xtc_fiber_sleep sleeps

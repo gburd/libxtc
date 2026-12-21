@@ -158,12 +158,12 @@ XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
  * XTC_XPROC_MSG_MAX.  Back-pressure reaches the PARENT: the child's pump
  * waits for room in a full root mailbox instead of dropping the message,
  * which stops it reading the channel, so the channel fills and this call
- * blocks in turn (a message carrying a descriptor is offered once, as
- * xtc_xproc(3) says).  Through 2.1.13 and v2026.12.04 the pump dropped
- * every message past the root's mailbox_cap after this call returned
- * XTC_OK.
+ * waits in turn, with no timeout: a fiber parks, a plain thread blocks
+ * (a message carrying a descriptor is offered once, as xtc_xproc(3)
+ * says).  Through 2.1.13 and v2026.12.04 the pump dropped every message
+ * past the root's mailbox_cap after this call returned XTC_OK.
  *
- * @context ANY
+ * @context FIBER
  */
 XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
 
@@ -189,7 +189,10 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
  * XTC_XPROC_MSG_MAX as the plain calls are.  Codes are theirs, plus
  * XTC_E_INVAL for a negative fd, XTC_E_IO when the platform would not
  * duplicate it (a Windows handle whose type refuses duplication), and
- * XTC_E_AGAIN when TOO MANY DESCRIPTORS ARE ALREADY IN FLIGHT.
+ * XTC_E_AGAIN when TOO MANY DESCRIPTORS ARE ALREADY IN FLIGHT.  They do
+ * not wait out a full channel as the plain calls do: on POSIX one the
+ * receiver has stopped reading also returns XTC_E_AGAIN, with nothing
+ * sent, for the reason below.
  *
  * That last code is a real limit, not a theoretical one: an AF_UNIX
  * socket caps how many SCM_RIGHTS descriptors may be sent but not yet
@@ -251,7 +254,12 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  * named with xtc_xproc_recv_from; until the parent calls that, the
  * message waits in the channel.  Any proc in the child may call it (its
  * senders are serialized), and from a fiber it parks rather than blocking
- * the child's loop thread.  Returns XTC_OK; XTC_E_STATE in a process
+ * the child's loop thread.  A receiver that does not read fills the
+ * channel, and the send then waits until it reads, with no timeout: a
+ * fiber parks, a plain thread blocks.  Through v2026.12.18 a fiber's
+ * send on a full channel failed with XTC_E_INTERNAL instead (davros
+ * report 57), and so did the parent's xtc_xproc_send when the relay was
+ * waiting on the channel.  Returns XTC_OK; XTC_E_STATE in a process
  * that is not an xtc_xproc child; XTC_E_RANGE above XTC_XPROC_MSG_MAX;
  * XTC_E_INVAL for a NULL msg with a nonzero len.
  *
@@ -466,6 +474,17 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     It must be a proc that outlives the restarts, since each
  *     incarnation re-arms it; XTC_PID_NONE = the child's messages are not
  *     relayed.
+ *   - notify_down (optional, 3.0): when nonzero and recv_to is set,
+ *     recv_to also receives each incarnation's DOWN, an XTC_MSG_SYS
+ *     message from the pid that incarnation's messages come from, after
+ *     the last of them.  So a receiver that sees the DOWN has every
+ *     message the dead child sent, and the next incarnation's arrive
+ *     from a new pid.  It is xtc_xproc_recv_from's ordering, given to the
+ *     receiver rather than to the body.  The DOWN carries the child's
+ *     fate (the kind and code the body exits with) and a monitor ref
+ *     the receiver did not ask for, which xtc_demonitor does not know.
+ *     Through v2026.12.18 recv_to never learned that a child had died
+ *     (davros report 56).
  *   - forward (optional, 2.5): when nonzero, every message the body
  *     receives that is not its child's DOWN is passed to the child
  *     process with xtc_xproc_send, in arrival order.  The body is the
@@ -535,6 +554,7 @@ typedef struct xtc_xproc_sup {
 	 * padding to reuse, so a 32-bit field would leave 4 bytes of
 	 * padding that a later field could not portably claim. */
 	int64_t     forward;
+	int64_t     notify_down; /* recv_to gets each child's DOWN (3.0) */
 } xtc_xproc_sup_t;
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }

@@ -7453,15 +7453,41 @@ xtc_proc_trap_exit(int on)
 	    xtc_mo_relaxed);
 }
 
+static int __monitor(struct xtc_proc *, xtc_pid_t, xtc_pid_t, uint64_t *);
+
 /* PUBLIC: int xtc_monitor __P((xtc_pid_t, uint64_t *)); */
 int
 xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 {
 	struct xtc_proc *self = __current_proc;
-	struct xtc_proc *peer;
-	struct mon_entry *me;
 	if (self == NULL)
 		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_monitor", "PROC");
+	return __monitor(self, self->pid, target, out_ref);
+}
+
+/* A monitor whose DOWN goes to another proc: see proc_int.h. */
+int
+__xtc_monitor_for(xtc_pid_t watcher, xtc_pid_t target)
+{
+	if (xtc_pid_is_none(watcher))
+		return XTC_E_INVAL;
+	return __monitor(NULL, watcher, target, NULL);
+}
+
+/*
+ * Monitor `target` for `watcher`.  With `self` (the caller, and the
+ * watcher) the watcher's entry goes on self's list, where xtc_demonitor
+ * finds it.  Without one the target's entry is the only holder of the
+ * watcher's, so nothing can cancel the monitor and the target's exit
+ * frees it; that form fails with XTC_E_NOMEM rather than arm a monitor
+ * that never fires.
+ */
+static int
+__monitor(struct xtc_proc *self, xtc_pid_t watcher, xtc_pid_t target,
+    uint64_t *out_ref)
+{
+	struct xtc_proc *peer;
+	struct mon_entry *me;
 	peer = __resolve(target, NULL);
 	if (peer == NULL ||
 	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
@@ -7471,7 +7497,7 @@ xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 		 * target is spawned cross-loop onto an already-running loop
 		 * and finishes immediately).  Erlang semantics: a monitor of
 		 * a dead process delivers an immediate DOWN rather than
-		 * failing.  Deliver it to self so the caller's normal DOWN
+		 * failing.  Deliver it to the watcher so its normal DOWN
 		 * path runs; we missed the real exit reason (it is reaped),
 		 * so report it as XTC_DOWN_NOPROC -- a DISTINCT reason (not a
 		 * signal number and not an XTC_E_ code) so a supervisor can
@@ -7492,9 +7518,10 @@ xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 			uint8_t exit_kind;
 		} XTC_PACKED down = { 'D', ref, target, XTC_DOWN_NOPROC, 3 };
 		XTC_PACK_POP
-		/* XTC_CONTROL_BOUND: one per xtc_monitor of a dead pid, to
-		 * the caller itself, which is alive. */
-		(void)__xtc_send_control(NULL, self->pid, &down, sizeof down,
+		/* XTC_CONTROL_BOUND: one per monitor of a dead pid, to the
+		 * watcher (the caller itself for xtc_monitor); a watcher
+		 * already gone has no use for it. */
+		(void)__xtc_send_control(NULL, watcher, &down, sizeof down,
 		    NULL, XTC_SEND_F_SYS);
 		if (out_ref) *out_ref = ref;
 		if (peer) __proc_release(peer);
@@ -7508,31 +7535,40 @@ xtc_monitor(xtc_pid_t target, uint64_t *out_ref)
 	me->ref =
 	    xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1, xtc_mo_relaxed) + 1;
 	me->target = target;
-	me->watcher = self->pid;
+	me->watcher = watcher;
 	me->peer = NULL;
 	me->down_queued = me->cancelled = 0;
-	xtc_atomic_store_i32(&me->refs, 1, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&me->refs, self != NULL, xtc_mo_relaxed);
 	{
 		struct mon_entry *m2 = __mon_alloc();
+		if (m2 == NULL && self == NULL) {
+			__mon_free(me);
+			return XTC_E_NOMEM;
+		}
 		if (m2 != NULL) {
 			m2->ref = me->ref;
 			m2->target = target;
-			m2->watcher = self->pid;
+			m2->watcher = watcher;
 			m2->peer = me;
 			xtc_atomic_store_i32(&m2->refs, 0, xtc_mo_relaxed);
 			/* The target holds `me` once m2 is on its list (it may
 			 * exit and drop it at once), so count it first.
 			 * Cross-loop-safe push onto the peer's monitored_by
 			 * list; drop the entry if the peer exited meanwhile. */
-			xtc_atomic_store_i32(&me->refs, 2, xtc_mo_relaxed);
+			xtc_atomic_fetch_add_i32(&me->refs, 1, xtc_mo_relaxed);
 			if (!__peer_push_monitored_by(target, m2)) {
-				xtc_atomic_store_i32(&me->refs, 1,
+				xtc_atomic_fetch_sub_i32(&me->refs, 1,
 				    xtc_mo_relaxed);
 				__mon_free(m2);
+				if (self == NULL) {
+					__mon_free(me);
+					return XTC_E_INVAL;
+				}
 			}
 		}
 	}
-	__mon_watch_push(self, me);
+	if (self != NULL)
+		__mon_watch_push(self, me);
 	if (out_ref) *out_ref = me->ref;
 	return XTC_OK;
 }
