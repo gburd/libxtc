@@ -346,8 +346,8 @@ competitor that comes and goes, since both are a core lost repeatedly
 for a while; what differs is how long it lasts, and that is what the
 renewal decides.
 .Pp
-The lease is tuned, and every measurement below was taken, on a
-PINNED pool
+The lease is tuned, and every measurement of the window below was
+taken, on a PINNED pool
 .Pq Va cpus .
 There the thread that shares a core with another process is always the
 same one, and its own run delay keeps its lease alive.
@@ -358,10 +358,11 @@ delay at its renewal, and its lease lapses: it goes back to polling
 .Va spin_ns ,
 and when it lands on the busy core again it needs a new arming pair,
 5 to 50 ms apart, before it polls short again.
-So an unpinned pool on a shared core keeps less of the gain than a
+So an unpinned pool on a shared core can keep less of the gain than a
 pinned one, and less than the 2.6 pool-wide window kept at the same
 length, which marked every thread whichever one lost its core.
-One consumer measured its decode 0.5% slower (median, with a third of
+That is a plausible cause, not a verified one, of what one consumer saw.
+It measured its decode 0.5% slower (median, with a third of
 its rounds 1 to 2.7% slower) on 2.7 than on 2.6, both with a 1 s
 window, 7 unpinned workers on 8 CPUs and a busy loop on one of them;
 .Pa bench/bench_par_contended.c

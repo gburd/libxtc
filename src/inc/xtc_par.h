@@ -124,9 +124,10 @@ typedef struct xtc_par_opts {
 	 * elsewhere for half a lease sees no run delay at its renewal and
 	 * goes back to the long poll, and when it lands on the busy core
 	 * again it needs a new arming pair, 5 to 50 ms apart, before it
-	 * polls short.  So an unpinned pool on a shared core keeps less of
-	 * the gain than a pinned one, and less than 2.6's pool-wide window
-	 * kept at the same length: davros report 43 measured a decode 0.5%
+	 * polls short.  So an unpinned pool on a shared core can keep less
+	 * of the gain than a pinned one, and less than 2.6's pool-wide
+	 * window kept at the same length.  That is a plausible cause, not a
+	 * verified one, of what davros report 43 measured: a decode 0.5%
 	 * slower (median, a third of rounds 1-2.7% slower) on 2.7 than on
 	 * 2.6, with a 1 s window, 7 unpinned workers on 8 CPUs and a busy
 	 * loop on one of them; bench/bench_par_contended with PIN=0 shows no
