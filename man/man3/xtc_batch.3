@@ -58,15 +58,15 @@ with --enable-sched-policy; disabled builds return XTC_E_NOSYS.
 <xtc_batch.h> is in the experimental tier (docs/abi-stability.md, Stability
 tiers), and the 3.0 line keeps it there. For a program that means what the
 tier says and nothing more: any minor release may change a function, a
-struct, a constant or a documented behaviour of this header, or remove it,
-and the release notes say what changed. Pin the minor you build against and
-read the notes before moving. The stable tier's promise (no incompatible
-change within a major, and an LTS line that keeps the header for its window)
-does not cover it, and <xtc.h> includes it only for a program that defines
-XTC_EXPERIMENTAL. Where this page says that a struct size from an older
-release is still accepted (the 2.2 statistics, the 2.3 async options), that
-is how the change was made, not a promise that the next change will be made
-the same way.
+struct, a constant or a documented behaviour of this header, or remove it.
+Pin the minor you build against and read its release notes before moving.
+The stable tier's promise (no incompatible change within a major, and an
+LTS line that keeps the header for its window) does not cover it, and
+<xtc.h> includes it only for a program that defines XTC_EXPERIMENTAL.
+Where this page says that a struct size from an older release is still
+accepted (the 2.1-sized statistics, the 2.3 async options), that is how
+the change was made, not a promise that the next change will be made the
+same way.
 .PP
 Initialize the size and version fields of options and statistics descriptors
 to sizeof the descriptor and XTC_BATCH_VERSION. The descriptor is copied;

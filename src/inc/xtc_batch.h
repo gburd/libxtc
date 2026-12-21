@@ -9,10 +9,11 @@
  *	xtc_batch(3).
  *
  *	Experimental, as docs/abi-stability.md defines the tier: any minor
- *	release may change or remove what this header declares, and says so
- *	in its release notes; the stable tier's promise does not cover it.
- *	The older struct sizes the functions below still accept show how
- *	past changes were made, not a promise about the next one.
+ *	release may change or remove what this header declares, so pin the
+ *	minor and read its release notes; the stable tier's promise does
+ *	not cover it.  The older struct sizes the functions below still
+ *	accept show how past changes were made, not a promise about the
+ *	next one.
  */
 #ifndef XTC_BATCH_H
 #define XTC_BATCH_H
