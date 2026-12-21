@@ -332,16 +332,13 @@ a field added since must start at or past the struct's released size.
 field 8 further on, with `op` and `flags` still at its end.  A 2.x
 caller rebuilds against 3.0.  `xtc_xproc_sup_t` grows from 64 to 72
 bytes with `notify_down` at its end, past its v2026.12.18 size, which a
-64-byte struct reads as 0 (no DOWN for `recv_to`).
-3.0 is a major, so a layout may change in place, and the append rule
-(`test/abi/layout-released.txt`, which names its major on its first
-line) is skipped until the first 3.x release.  `xtc_aio_req_t.len` is a
-`size_t` in 3.0 (it was a `uint32_t` through 2.x), so the struct is 56
-bytes: `len` at offset 16 and every later field 8 further on, with `op`
-and `flags` still at its end.  A 2.x caller rebuilds against 3.0.
-`xtc_osproc_opts_t` grows from 48 to 56 bytes with `no_window`, an
-`int64_t` at offset 48 so it lies past the 48-byte struct's tail
-padding; a 48-byte struct reads it as 0 (a console window as before).
+64-byte struct reads as 0 (no DOWN for `recv_to`).  `xtc_osproc_opts_t`
+grows from 48 to 56 bytes with `no_window`, an `int64_t` at offset 48
+so it lies past the 48-byte struct's tail padding; a 48-byte struct
+reads it as 0 (a console window as before).  `xtc_svr_callbacks_t`
+grows from 56 to 72 bytes with `handle_cast_info` and
+`handle_info_info` at its end; a 56-byte struct gets the plain
+callbacks.
 
 ## Symbol versions and the export set (ENFORCED)
 
