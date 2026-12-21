@@ -39,7 +39,9 @@
  *	      a pool thread (which is no proc).
  *	  (j) a pool kept from one run to the next replays: seed S on a
  *	      pool that already ran another seed dispatches exactly as S on
- *	      a new pool, here and in a freshly exec'd copy of this test.
+ *	      a new pool, here and in a freshly exec'd copy of this test;
+ *	      and when the kept pool's first call in S is its destroy, the
+ *	      dispatches after it in S trace as after a new pool's destroy.
  *
  *	The stepper drives the same worker and caller machines the pool
  *	threads run (par_worker_step, par_caller_step), and keeps each
@@ -547,10 +549,12 @@ window_seed(uint64_t seed)
  * (j): one pool kept across runs, as a harness that makes it once per
  * process does.  carry_run drives `rounds` seeded dispatches on pool p
  * in one xtc_sim_exec_run of seed and returns the (worker, start, end)
- * trace hash, or 0 if the run failed.
+ * trace hash, or 0 if the run failed.  A non-NULL doomed pool is
+ * destroyed inside the run, before the first dispatch.
  */
 struct carry {
 	xtc_par_t *p;
+	xtc_par_t *doomed;
 	int rounds;
 	int bad;
 	uint64_t trace;
@@ -573,6 +577,8 @@ carry_driver(void *arg)
 	int k, n, chunk;
 
 	(void)arg;
+	if (g_c.doomed != NULL)
+		xtc_par_destroy(g_c.doomed);
 	for (k = 0; k < g_c.rounds; k++) {
 		n = 1 + (int)xtc_sim_rand(64);
 		chunk = 1 + (int)xtc_sim_rand(4);
@@ -582,12 +588,13 @@ carry_driver(void *arg)
 }
 
 static uint64_t
-carry_run(xtc_par_t *p, uint64_t seed, int rounds)
+carry_run(xtc_par_t *p, xtc_par_t *doomed, uint64_t seed, int rounds)
 {
 	xtc_exec_t *e;
 	int rc;
 
 	g_c.p = p;
+	g_c.doomed = doomed;
 	g_c.rounds = rounds;
 	g_c.bad = 0;
 	g_c.trace = 1;
@@ -623,7 +630,27 @@ carry_fresh(uint64_t seed)
 
 	if (p == NULL)
 		return 0;
-	t = carry_run(p, seed, 8);
+	t = carry_run(p, NULL, seed, 8);
+	xtc_par_destroy(p);
+	return t;
+}
+
+/*
+ * Seed's trace on a new pool after the run's first act destroyed
+ * another pool: one that ran the seed after it first when kept is set,
+ * or an unused one.  0 if a run failed.
+ */
+static uint64_t
+carry_doomed(uint64_t seed, int kept)
+{
+	xtc_par_t *d = carry_pool(seed), *p = carry_pool(seed);
+	uint64_t t = 0;
+
+	if (d != NULL && p != NULL &&
+	    (!kept || carry_run(d, NULL, seed + 0x9E3779B97F4A7C15ull, 3) != 0))
+		t = carry_run(p, d, seed, 8);
+	else
+		xtc_par_destroy(d);
 	xtc_par_destroy(p);
 	return t;
 }
@@ -676,15 +703,15 @@ carry_child(const char *self, uint64_t seed)
 static int
 carry_seed(const char *self, uint64_t seed, int first)
 {
-	uint64_t fresh = carry_fresh(seed), kept, child;
+	uint64_t fresh = carry_fresh(seed), kept, child, doomed;
 	xtc_par_t *p = carry_pool(seed);
 
 	if (fresh == 0 || p == NULL) {
 		printf("  carry: FAIL (a run failed)\n");
 		return -1;
 	}
-	kept = carry_run(p, seed + 0x9E3779B97F4A7C15ull, 3) != 0 ?
-	    carry_run(p, seed, 8) :
+	kept = carry_run(p, NULL, seed + 0x9E3779B97F4A7C15ull, 3) != 0 ?
+	    carry_run(p, NULL, seed, 8) :
 	    0;
 	xtc_par_destroy(p);
 	if (kept != fresh) {
@@ -692,6 +719,14 @@ carry_seed(const char *self, uint64_t seed, int first)
 		       "dispatched differently: trace %016llx, %016llx on a "
 		       "new pool)\n",
 		    (unsigned long long)kept, (unsigned long long)fresh);
+		return -1;
+	}
+	doomed = carry_doomed(seed, 0);
+	if (doomed == 0 || (kept = carry_doomed(seed, 1)) != doomed) {
+		printf("  carry: FAIL (destroying a pool kept from an earlier "
+		       "run moved the run's later dispatches: trace %016llx, "
+		       "%016llx after a new pool's destroy)\n",
+		    (unsigned long long)kept, (unsigned long long)doomed);
 		return -1;
 	}
 	if (first && (child = carry_child(self, seed)) != fresh) {
