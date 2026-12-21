@@ -14,8 +14,9 @@ pid the sender wrote into the payload, which any proc can forge.  The
 library records the sender in every envelope (the `from` that
 `xtc_recv_match_info` reports) but never handed it to a server.  Found
 by davros (report 39): its disk store takes a write completion only
-from the writer proc it monitors, and a stray completion from another
-proc freed a record the writer was still using.
+from the writer proc it monitors, and in davros's review, with its
+payload guard removed, a stray completion from another proc freed a
+record the writer was still using.
 
 `xtc_svr_callbacks_t` has two more callbacks, `handle_cast_info` and
 `handle_info_info`, which are also passed the envelope as an
@@ -59,17 +60,18 @@ still reported.
 
 ## FIXED (main): gcc warned at -O3 in libxtc's own build
 
-Built with gcc 14 or later at `-O3` (with or without `-march=native`),
-libxtc drew ten warnings that `-O2` does not: `-Wstringop-truncation` on
-each `strncpy` of a metric's name in `src/ptc/stats.c`, and
-`-Wstringop-overflow` on the kill check in `__do_recv` (gcc followed a
-path where the proc was NULL after a resume, which cannot happen: a proc
-resumes on its own coroutine).  Neither was a defect, but a packager
-building with `-Werror` could not build at all.  Found by davros
-(report 52).  The names are copied with a bounded copy that always
-terminates, as the Unix socket paths in `src/io/io_net.c` now are too,
-and `__do_recv` aborts if the invariant ever fails.  The gcc and clang
-CI jobs now also build the library at `-O3 -Werror`.
+Built with gcc 12 or later at `-O3` (with or without `-march=native`),
+libxtc drew eight to ten warnings that `-O2` does not:
+`-Wstringop-truncation` on the `strncpy` copies of a metric's name in
+`src/ptc/stats.c`, and `-Wstringop-overflow` on the kill check in
+`__do_recv` (gcc followed a path where the proc was NULL after a
+resume, which cannot happen: a proc resumes on its own coroutine).
+Neither was a defect, but a packager building with `-Werror` could not
+build at all.  Found by davros (report 52).  The names are copied with
+a bounded copy that always terminates, as the Unix socket paths in
+`src/io/io_net.c` now are too, and `__do_recv` aborts if the invariant
+ever fails.  The gcc and clang CI jobs now also build the library at
+`-O3 -Werror`.
 
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
@@ -730,7 +732,10 @@ for `xtc_barrier`, and neither `xtc_sync.h` nor xtc_sync(3) said what
 that costs: every `xtc_barrier_wait` takes the barrier's mutex to
 arrive, so a round's arrivals take one lock in turn, and the release
 waits for the last party, so one that has lost its CPU holds up the
-rest.  The `spin_ns` budget polls only after that locked arrival.  A
+rest.  Every party but the last takes the mutex again when it is
+released, so a round's wakes take the lock in turn too.  The `spin_ns`
+budget polls only after the locked arrival, and a party that polled
+takes the mutex again after the poll, even when it saw the release.  A
 round's cost grows with the number of parties; davros (report 58)
 measured a barrier pool several times slower than `xtc_par` at 12 and
 48 threads, with or without a spin budget.  The barrier is unchanged,

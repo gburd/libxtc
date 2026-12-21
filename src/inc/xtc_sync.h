@@ -329,9 +329,10 @@ typedef struct xtc_barrier xtc_barrier_t;
  * Barrier options (2.4).  spin_ns is how long an OS-thread party (a
  * fiber parks at once) polls for the release before it sleeps; 0 (the
  * default) sleeps at once.  The poll starts after the party's arrival
- * under the barrier's mutex, so it shortens the wake, not the arrival.
- * The poller holds its CPU that long per wait, so give each party its
- * own core.
+ * under the barrier's mutex, so it shortens the wake, not the arrival,
+ * and the party takes the mutex again after the poll, even when it saw
+ * the release.  The poller holds its CPU that long per wait, so give
+ * each party its own core.
  */
 typedef struct xtc_barrier_opts {
 	size_t   size;      /* sizeof(xtc_barrier_opts_t): XTC_BARRIER_OPTS_INIT */
@@ -348,13 +349,14 @@ typedef struct xtc_barrier_opts {
  * defaults.  A parties of 0, a NULL out, or an opts whose size is 0 is
  * XTC_E_INVAL.
  *
- * Every xtc_barrier_wait takes the barrier's mutex to arrive, so the N
- * arrivals of a round take one lock in turn, and the release waits for
- * the last of them: a party that has lost its CPU holds up all the
- * others.  A round's cost therefore grows with N.  For fork-join compute
- * on OS threads use xtc_par (xtc_par.h) instead: its join waits only for
- * the workers that took part, and an idle worker takes a slow one's
- * work.
+ * Every xtc_barrier_wait takes the barrier's mutex to arrive, and every
+ * party but the last takes it again when it is released (after its
+ * spin, if it has a budget), so the N arrivals of a round take one lock
+ * in turn and so do the N - 1 wakes.  The release waits for the last
+ * arrival: a party that has lost its CPU holds up all the others.  A
+ * round's cost therefore grows with N.  For fork-join compute on OS
+ * threads use xtc_par (xtc_par.h) instead: its join waits only for the
+ * workers that took part, and an idle worker takes a slow one's work.
  *
  * PUBLIC: int  xtc_barrier_create __P((unsigned, const xtc_barrier_opts_t *, xtc_barrier_t **));
  * PUBLIC: void xtc_barrier_destroy __P((xtc_barrier_t *));

@@ -319,7 +319,8 @@ with a
 budget: an OS-thread party polls for the release that long before it
 sleeps (0, the default, sleeps at once).
 The poll starts after the party has arrived under the barrier's mutex,
-so it shortens the wake, not the arrival.
+so it shortens the wake, not the arrival, and the party takes the mutex
+again after the poll, even when it saw the release.
 A
 .Fa parties
 of 0, a
@@ -334,9 +335,11 @@ is 0 is
 A party that never arrives holds every other one.
 Every
 .Fn xtc_barrier_wait
-takes the barrier's mutex to arrive, so the arrivals of a round take
-one lock in turn, and the release waits for the last of them: a party
-that has lost its CPU holds up the others.
+takes the barrier's mutex to arrive, and every party but the last takes
+it again when it is released (after its spin, if it has a budget), so
+the arrivals of a round take one lock in turn and so do the wakes.
+The release waits for the last arrival: a party that has lost its CPU
+holds up the others.
 A round's cost therefore grows with the number of parties.
 For fork-join compute on OS threads use
 .Xr xtc_par 3
