@@ -1288,6 +1288,59 @@ test_pressure_listen_ex_stop(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The listener's check of a kernel event against the file's own stall
+ * total (davros report 38).  An unprivileged trigger on a long-running
+ * host fired with no stall at all; the listener now passes an event on
+ * only when the "some" total grew by 150 ms since its reading before
+ * (at create, or at the event before).  Totals are microseconds.
+ */
+extern int __xtc_slab_psi_replay(int64_t first_us, const int64_t *total_us,
+    int n);
+extern int64_t __xtc_slab_psi_parse_total(const char *buf);
+
+static MunitResult
+test_pressure_event_needs_stall(const MunitParameter p[], void *d)
+{
+	/* 81 s of stall since boot and none since: both events refused. */
+	static const int64_t idle[] = { 81664270, 81664271 };
+	/* 200 ms of stall since create: passed on. */
+	static const int64_t stall[] = { 200500 };
+	/* 100 ms before each of two events: never 150 ms, both refused. */
+	static const int64_t slow[] = { 100000, 200000 };
+	/* A refused event, then 160 ms more: the second is passed on. */
+	static const int64_t late[] = { 0, 160000 };
+	/* A file with no readable total: every event passed on. */
+	static const int64_t unread[] = { -1, -1 };
+	(void)p; (void)d;
+
+	munit_assert_int(__xtc_slab_psi_replay(81664270, idle, 2), ==, 0);
+	munit_assert_int(__xtc_slab_psi_replay(500, stall, 1), ==, 1);
+	munit_assert_int(__xtc_slab_psi_replay(0, slow, 2), ==, 0);
+	munit_assert_int(__xtc_slab_psi_replay(0, late, 2), ==, 1);
+	munit_assert_int(__xtc_slab_psi_replay(-1, unread, 2), ==, 2);
+
+	/* The "some" total, from a trigger descriptor's read-back. */
+	munit_assert_int64(__xtc_slab_psi_parse_total(
+	    "some avg10=0.00 avg60=0.00 avg300=0.00 total=81664270\n"
+	    "full avg10=0.00 avg60=0.00 avg300=0.00 total=78810780\n"),
+	    ==, 81664270);
+	munit_assert_int64(__xtc_slab_psi_parse_total(
+	    "full avg10=0.00 avg60=0.00 avg300=0.00 total=78810780\n"
+	    "some avg10=0.00 avg60=0.00 avg300=0.00 total=12\n"), ==, 12);
+	munit_assert_int64(__xtc_slab_psi_parse_total(
+	    "full avg10=0.00 avg60=0.00 avg300=0.00 total=78810780\n"),
+	    ==, -1);
+	munit_assert_int64(__xtc_slab_psi_parse_total(
+	    "some avg10=0.00\nfull total=5\n"), ==, -1);
+	munit_assert_int64(__xtc_slab_psi_parse_total("some total=x\n"),
+	    ==, -1);
+	munit_assert_int64(__xtc_slab_psi_parse_total(
+	    "some total=99999999999999999999\n"), ==, -1);
+	munit_assert_int64(__xtc_slab_psi_parse_total(""), ==, -1);
+	return MUNIT_OK;
+}
+
 /* ----- SHARED_MEMORY cross-process reclamation ----------------- *
  *
  * The shared region's free list is threaded through region-relative
@@ -1343,6 +1396,7 @@ static MunitTest tests[] = {
 	{ "/basic_alloc_free", test_basic_alloc_free, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reject_bad_obj_size", test_reject_bad_obj_size, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pressure_listen_ex_stop", test_pressure_listen_ex_stop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/pressure_event_needs_stall", test_pressure_event_needs_stall, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/placed",           test_placed,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/magazine_fastpath", test_magazine_fastpath, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ctor_dtor",        test_ctor_dtor,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

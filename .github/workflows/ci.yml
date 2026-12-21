@@ -69,6 +69,15 @@ jobs:
       - name: Build
         run: make -C build_ci -j"$(nproc)"
 
+      - name: Build the library at -O3, as packagers do
+        # gcc warns at -O3 where it does not at -O2 (davros report 52).
+        run: |
+          mkdir -p build_o3
+          cd build_o3
+          CC=${{ matrix.compiler }} CFLAGS="-O3 -Werror" \
+            ../dist/configure --with-tls=auto
+          make -j"$(nproc)" libxtc.a
+
       - name: Test
         run: make -C build_ci check
 

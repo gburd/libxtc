@@ -6,6 +6,7 @@
  */
 
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1739,6 +1740,219 @@ test_svr_payload_aligned(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * handle_cast_info / handle_info_info see the envelope's sender (davros
+ * report 39): two procs and a registered plain thread cast, each seen
+ * with its own pid, a raw send reaches handle_info_info, and a DOWN is
+ * marked XTC_MSG_SYS and comes from the dead proc.  A server built with
+ * the struct as it was before the two fields gets the plain callbacks.
+ */
+#define SI_MAX 16
+static struct {
+	char kind;          /* 'c' cast_info, 'i' info_info, 'C', 'I' plain */
+	xtc_pid_t from;
+	uint32_t flags;
+	int tag;
+} g_si[SI_MAX];
+static int g_si_n;
+static xtc_pid_t g_si_a, g_si_b, g_si_thr;
+static xtc_atomic_pid_t g_si_srv;
+
+static void
+si_note(char kind, const void *msg, size_t size, const xtc_msg_info_t *mi)
+{
+	int tag = -1;
+	if (g_si_n >= SI_MAX)
+		return;
+	if (size == sizeof tag)
+		memcpy(&tag, msg, sizeof tag);
+	g_si[g_si_n].kind = kind;
+	g_si[g_si_n].from = mi != NULL ? mi->from : XTC_PID_NONE;
+	g_si[g_si_n].flags = mi != NULL ? mi->flags : 0;
+	g_si[g_si_n].tag = tag;
+	g_si_n++;
+}
+
+static int
+si_cast_info(void *st, const void *msg, size_t size,
+    const xtc_msg_info_t *mi)
+{
+	(void)st;
+	si_note('c', msg, size, mi);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+si_info_info(void *st, const void *msg, size_t size,
+    const xtc_msg_info_t *mi)
+{
+	(void)st;
+	si_note('i', msg, size, mi);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+si_cast(void *st, const void *msg, size_t size)
+{
+	(void)st;
+	si_note('C', msg, size, NULL);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+si_info(void *st, const void *msg, size_t size)
+{
+	(void)st;
+	si_note('I', msg, size, NULL);
+	return XTC_SVR_CONTINUE;
+}
+
+/* A caster proc: cast its tag, then wait to be told to exit. */
+static void
+si_caster(void *arg)
+{
+	int tag = (int)(intptr_t)arg;
+	void *m = NULL;
+	size_t n = 0;
+	(void)xtc_svr_cast(xtc_atomic_pid_load(&g_si_srv), &tag, sizeof tag);
+	(void)xtc_recv(&m, &n, 5LL * 1000 * 1000 * 1000);
+	xtc_free(m);
+}
+
+static void *
+si_thread(void *arg)
+{
+	int tag = 3;
+	(void)arg;
+	if (xtc_thread_register("si-thread", &g_si_thr) == XTC_OK)
+		(void)xtc_svr_cast(xtc_atomic_pid_load(&g_si_srv), &tag,
+		    sizeof tag);
+	return NULL;
+}
+
+static int
+si_seen(int from_n)
+{
+	return g_si_n >= from_n;
+}
+
+/* Wait (parked) until the server has noted n messages. */
+static void
+si_wait(int n)
+{
+	int i;
+	for (i = 0; i < 5000 && !si_seen(n); i++)
+		(void)xtc_proc_sleep(1000 * 1000LL);
+}
+
+static void
+si_driver(void *arg)
+{
+	xtc_svr_t *svr = arg;
+	xtc_pid_t srv = xtc_svr_pid(svr);
+	pthread_t th;
+	void *r = NULL;
+	size_t rn = 0;
+	int tag = 4, go = 0;
+
+	xtc_atomic_pid_store(&g_si_srv, srv);
+	(void)xtc_proc_spawn(xtc_proc_loop(), si_caster, (void *)(intptr_t)1,
+	    NULL, &g_si_a);
+	(void)xtc_proc_spawn(xtc_proc_loop(), si_caster, (void *)(intptr_t)2,
+	    NULL, &g_si_b);
+	si_wait(2);
+	if (pthread_create(&th, NULL, si_thread, NULL) == 0) {
+		(void)pthread_join(th, NULL);
+		si_wait(3);
+	}
+	(void)xtc_send(srv, &tag, sizeof tag);   /* raw: an info */
+	si_wait(4);
+	/* The server monitors caster a, which then exits: a DOWN. */
+	if (xtc_svr_call(srv, &go, sizeof go, &r, &rn,
+	    5LL * 1000 * 1000 * 1000) == XTC_OK)
+		xtc_free(r);
+	(void)xtc_send(g_si_a, &go, sizeof go);
+	si_wait(5);
+	(void)xtc_send(g_si_b, &go, sizeof go);
+	(void)xtc_svr_stop(svr);
+}
+
+/* The call asks the server to monitor caster a. */
+static int
+si_call(void *st, const void *req, size_t sz, xtc_svr_call_t *call)
+{
+	uint64_t ref;
+	(void)st; (void)req; (void)sz;
+	(void)xtc_monitor(g_si_a, &ref);
+	(void)xtc_svr_reply(call, NULL, 0);
+	return XTC_SVR_CONTINUE;
+}
+
+static void
+si_run(const xtc_svr_callbacks_t *cb)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_svr_t *svr = NULL;
+
+	memset(g_si, 0, sizeof g_si);
+	g_si_n = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_start(loop, cb, NULL, NULL, &svr), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, si_driver, svr, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_join(svr, 1LL * 1000 * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_loop_destroy(loop);
+}
+
+static MunitResult
+test_svr_callbacks_see_sender(const MunitParameter p[], void *d)
+{
+	xtc_svr_callbacks_t cb = XTC_SVR_CALLBACKS_INIT;
+	int i;
+	(void)p; (void)d;
+
+	/* The envelope callbacks, with the plain ones set too: the
+	 * envelope ones win. */
+	cb.handle_call = si_call;
+	cb.handle_cast = si_cast;
+	cb.handle_info = si_info;
+	cb.handle_cast_info = si_cast_info;
+	cb.handle_info_info = si_info_info;
+	si_run(&cb);
+	munit_assert_int(g_si_n, ==, 5);
+	for (i = 0; i < 2; i++) {
+		munit_assert_char(g_si[i].kind, ==, 'c');
+		munit_assert_int(g_si[i].flags, ==, 0);
+		munit_assert_true(xtc_pid_eq(g_si[i].from,
+		    g_si[i].tag == 1 ? g_si_a : g_si_b));
+	}
+	munit_assert_true(!xtc_pid_eq(g_si_a, g_si_b));
+	munit_assert_char(g_si[2].kind, ==, 'c');
+	munit_assert_int(g_si[2].tag, ==, 3);
+	munit_assert_false(xtc_pid_is_none(g_si_thr));
+	munit_assert_true(xtc_pid_eq(g_si[2].from, g_si_thr));
+	munit_assert_char(g_si[3].kind, ==, 'i');
+	munit_assert_int(g_si[3].tag, ==, 4);
+	munit_assert_int(g_si[3].flags, ==, 0);
+	munit_assert_char(g_si[4].kind, ==, 'i');
+	munit_assert_int(g_si[4].flags, ==, XTC_MSG_SYS);
+	munit_assert_true(xtc_pid_eq(g_si[4].from, g_si_a));
+
+	/* A server built with the struct before the two fields: plain
+	 * callbacks, whatever lies past its size. */
+	cb.size = offsetof(xtc_svr_callbacks_t, handle_cast_info);
+	si_run(&cb);
+	munit_assert_int(g_si_n, ==, 5);
+	for (i = 0; i < 3; i++)
+		munit_assert_char(g_si[i].kind, ==, 'C');
+	munit_assert_char(g_si[3].kind, ==, 'I');
+	munit_assert_char(g_si[4].kind, ==, 'I');
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/svr_basic", test_svr_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/call_name", test_svr_call_name, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1764,6 +1978,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/payload_aligned", test_svr_payload_aligned, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/callbacks_see_sender", test_svr_callbacks_see_sender, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m10.5/svr", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

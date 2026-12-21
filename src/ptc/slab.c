@@ -1599,6 +1599,118 @@ xtc_slab_reap_all(void)
 
 /* ---- Linux PSI memory-pressure listener ---- */
 
+/*
+ * The trigger: PSI_STALL_US of memory stall within PSI_WINDOW_US.  An
+ * unprivileged process (no CAP_SYS_RESOURCE) may only use a window that
+ * is a multiple of 2 s; the kernel refused the 1 s window this used
+ * through 2.2.  PSI_LINE is the trigger's line ("some") and also the
+ * line whose total the listener checks.
+ */
+#define PSI_LINE       "some"
+#define PSI_STALL_US   150000
+#define PSI_WINDOW_US  2000000
+#define PSI_STR_(x)    #x
+#define PSI_STR(x)     PSI_STR_(x)
+
+/*
+ * The listener checks each event the kernel reports against the stall
+ * total the file itself shows, because an unprivileged trigger can fire
+ * with no stall at all.  The kernel seeds a new trigger's window from
+ * its real-time poller's total but then updates it from the averaging
+ * aggregator's, and on a group no privileged trigger has watched the
+ * two differ by most of the stall since boot, which the first update
+ * reads as growth and the next window carries over (davros report 38).
+ * So the listener reads the total when it is created and at each event,
+ * and passes an event on only when the total grew by PSI_STALL_US since
+ * the reading before.  The kernel's events are a window or more apart;
+ * the readings, taken when the listener's thread wakes, can be a little
+ * closer.  Stall already counted at the previous event is not counted
+ * again, so a second burst within about a window of a reported one is
+ * passed on only if its own new stall reaches PSI_STALL_US; a sustained
+ * stall at the trigger's rate and the first burst after create are
+ * always passed on.
+ *
+ * NB: the total is read only then.  Reading the file runs the kernel's
+ * averaging step without its trigger step, so a listener that read it
+ * on a timer could consume the update that would have raised a real
+ * event (measured: a 0.4 s stall under a 32 MiB memory.high raised no
+ * event in 4 of 4 runs with a read every second).
+ */
+
+/*
+ * The PSI_LINE line's total= value (microseconds of stall since boot)
+ * in the file text `buf`, or -1 when it has none.
+ */
+static int64_t
+__psi_parse_total(const char *buf)
+{
+	const char *line, *eol, *t;
+	int64_t v;
+
+	for (line = buf; *line != '\0'; line = eol + 1) {
+		eol = strchr(line, '\n');
+		if (eol == NULL)
+			eol = line + strlen(line) - 1;
+		if (strncmp(line, PSI_LINE " ", sizeof PSI_LINE) != 0)
+			continue;
+		t = strstr(line, "total=");
+		if (t == NULL || t > eol)
+			return -1;
+		t += 6;
+		if (*t < '0' || *t > '9')
+			return -1;
+		for (v = 0; *t >= '0' && *t <= '9'; t++) {
+			if (v > (INT64_MAX - 9) / 10)
+				return -1;
+			v = v * 10 + (*t - '0');
+		}
+		return v;
+	}
+	return -1;
+}
+
+/*
+ * 1 if a kernel event is real: the total, total_us now, grew by
+ * PSI_STALL_US since *last_us, the reading before.  *last_us becomes
+ * total_us either way.  A total that cannot be read (negative, not
+ * expected of a PSI file) passes the event on as the kernel sent it.
+ */
+static int
+__psi_event_is_real(int64_t *last_us, int64_t total_us)
+{
+	int real;
+
+	if (total_us < 0 || *last_us < 0)
+		real = 1;
+	else
+		real = total_us - *last_us >= PSI_STALL_US;
+	*last_us = total_us;
+	return real;
+}
+
+/*
+ * Test-only (not PUBLIC): the listener's decision without a PSI file.
+ * first_us is the total read at create and total_us[0..n) the totals
+ * read at n kernel events; returns how many events it passes on.
+ */
+int
+__xtc_slab_psi_replay(int64_t first_us, const int64_t *total_us, int n)
+{
+	int64_t last = first_us;
+	int i, fired = 0;
+
+	for (i = 0; i < n; i++)
+		fired += __psi_event_is_real(&last, total_us[i]);
+	return fired;
+}
+
+/* Test-only (not PUBLIC): __psi_parse_total, for test_slab. */
+int64_t
+__xtc_slab_psi_parse_total(const char *buf)
+{
+	return __psi_parse_total(buf);
+}
+
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
@@ -1612,13 +1724,32 @@ struct psi_listener {
 	int                    stop_fd;     /* read end of stop pipe */
 	int                    stop_wfd;    /* write end; close()'d to signal stop */
 	int                    psi_fd;
+	int64_t                first_total; /* PSI_LINE total at create, or -1 */
 };
+
+/*
+ * The trigger descriptor's PSI_LINE total, or -1 when it cannot be read.
+ * A trigger descriptor reads back the whole file from offset 0.
+ */
+static int64_t
+__psi_read_total(int fd)
+{
+	char buf[256];
+	ssize_t n;
+
+	n = pread(fd, buf, sizeof buf - 1, 0); /* XTC_BLOCKING_OK: procfs */
+	if (n <= 0)
+		return -1;
+	buf[n] = '\0';
+	return __psi_parse_total(buf);
+}
 
 static void *
 __psi_thread(void *arg)
 {
 	struct psi_listener *l = arg;
 	struct pollfd        pfds[2];
+	int64_t              last = l->first_total;
 
 	/*
 	 * This thread calls the caller's pressure fn below, so it needs the
@@ -1634,7 +1765,8 @@ __psi_thread(void *arg)
 		int rc = poll(pfds, 2, -1);
 		if (rc <= 0) continue;
 		if (pfds[1].revents & (POLLIN | POLLHUP)) break;
-		if (pfds[0].revents & POLLPRI) {
+		if ((pfds[0].revents & POLLPRI) &&
+		    __psi_event_is_real(&last, __psi_read_total(l->psi_fd))) {
 			(void)xtc_slab_reap_all();
 			if (l->fn) l->fn(2, l->user);   /* level 2 = critical */
 		}
@@ -1689,12 +1821,10 @@ __psi_cgroup_path(char *buf, size_t n)
 static int
 __psi_open(const char *path)
 {
-	/* 150 ms of stall in a 2 s window.  An unprivileged process (no
-	 * CAP_SYS_RESOURCE) may only use a window that is a multiple of
-	 * 2 s; the kernel refused the 1 s window this used through 2.2.
-	 * The newline matters: the kernel overwrites the last byte written
+	/* The newline matters: the kernel overwrites the last byte written
 	 * with NUL. */
-	static const char trigger[] = "some 150000 2000000\n";
+	static const char trigger[] = PSI_LINE " " PSI_STR(PSI_STALL_US) " "
+	    PSI_STR(PSI_WINDOW_US) "\n";
 	int fd, e;
 
 	fd = open(path, O_RDWR | O_CLOEXEC);
@@ -1750,6 +1880,7 @@ xtc_slab_pressure_create(const char *psi_path,
 	(void)fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);  /* XTC_BLOCKING_OK: fd flag set */
 	(void)fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);  /* XTC_BLOCKING_OK: fd flag set */
 	l->psi_fd = fd;
+	l->first_total = __psi_read_total(fd);
 	l->stop_fd = pipefd[0];
 	l->stop_wfd = pipefd[1];   /* write a byte + close to signal stop */
 	l->fn = fn; l->user = user;

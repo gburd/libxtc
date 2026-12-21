@@ -74,7 +74,42 @@ typedef struct xtc_svr_callbacks {
 	 * continuation with no handler is dropped). */
 	void (*terminate)   (void *state, int reason);                  /* OK to be NULL */
 	int  (*handle_continue)(void *state, void *cont);               /* OK to be NULL */
+	/*
+	 * 3.0: handle_cast and handle_info that are also shown the message's
+	 * envelope (see the comment below).  A server that sets one is given
+	 * it instead of the plain callback of the same kind; a caller built
+	 * with an earlier, smaller struct gets the plain callbacks.  OK to
+	 * be NULL.
+	 */
+	int  (*handle_cast_info)(void *state, const void *msg, size_t size,
+	                         const xtc_msg_info_t *info);
+	int  (*handle_info_info)(void *state, const void *msg, size_t size,
+	                         const xtc_msg_info_t *info);
 } xtc_svr_callbacks_t;
+
+/*
+ * The envelope a handle_cast_info or handle_info_info is shown, valid
+ * during the call only: info->from is the pid that sent the message, and
+ * the server can trust it, since a sender cannot choose it.  From each
+ * source a server can receive:
+ *
+ *   xtc_svr_cast, xtc_svr_cast_dtor or xtc_send from a proc: that proc.
+ *   The same from a plain thread: its xtc_thread_register pseudo-pid
+ *     (an xtc_thread_create thread registers itself), or XTC_PID_NONE
+ *     for a thread that never registered.
+ *   A DOWN or link EXIT: the proc whose exit sent it (or the server
+ *     itself for a NOPROC DOWN).
+ *   A message one proc received and sent on: the proc that sent it
+ *     on, not the first sender.  An xtc_xproc child's frame, relayed
+ *     by xtc_xproc_recv_from, shows the pid that call reported.
+ *   A send from an xtc_timer_set callback, which runs on the loop thread
+ *     and not on a proc: as from a plain thread.
+ *
+ * info->flags is XTC_MSG_SYS for a message the library sent (a DOWN,
+ * link EXIT, ROOM or start ack) and 0 otherwise.  info->data and
+ * info->data_size are NULL and 0 (the callback has msg and size), and
+ * info->fd is -1.
+ */
 
 /* Set the callbacks with designated initializers after it:
  * { .size = sizeof(xtc_svr_callbacks_t), .handle_call = f }. */

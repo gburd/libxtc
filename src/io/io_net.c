@@ -1028,7 +1028,7 @@ __net_unix_listen_raw(const char *path, int *out_fd)
 	}
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
-	strncpy(sa.sun_path, path, sizeof sa.sun_path - 1);
+	(void)__os_strlcpy(sa.sun_path, path, sizeof sa.sun_path);
 	(void)unlink(path);
 	if (bind(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
 		(void)close(fd); return XTC_E_INTERNAL;
@@ -1055,7 +1055,7 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	}
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
-	strncpy(sa.sun_path, path, sizeof sa.sun_path - 1);
+	(void)__os_strlcpy(sa.sun_path, path, sizeof sa.sun_path);
 	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
 		if (errno != EINPROGRESS && errno != EAGAIN) {
 			(void)close(fd); return XTC_E_INTERNAL;
@@ -1173,7 +1173,7 @@ __net_unix_listen_raw(const char *path, int *out_fd)
 	}
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
-	strncpy(sa.sun_path, path, sizeof sa.sun_path - 1);
+	(void)__os_strlcpy(sa.sun_path, path, sizeof sa.sun_path);
 	(void)DeleteFileA(path);            /* bind refuses to reuse a path */
 	if (bind(fd, (struct sockaddr *)&sa, (int)sizeof sa) != 0) {
 		(void)close(fd); return XTC_E_INTERNAL;
@@ -1200,7 +1200,7 @@ __net_unix_dial_raw(const char *path, int *out_fd)
 	}
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
-	strncpy(sa.sun_path, path, sizeof sa.sun_path - 1);
+	(void)__os_strlcpy(sa.sun_path, path, sizeof sa.sun_path);
 	if (connect(fd, (struct sockaddr *)&sa, (int)sizeof sa) != 0) {
 		int we = WSAGetLastError();
 		if (we != WSAEWOULDBLOCK && we != WSAEINPROGRESS) {

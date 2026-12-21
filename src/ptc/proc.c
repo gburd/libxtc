@@ -4767,6 +4767,11 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o,
 		__current_proc = self;
 		prev_self = self;
 		self = __proc_reanchor(self);
+		/* A proc resumes on its own coroutine, so the re-anchor finds
+		 * one and returns a proc.  NULL here is a broken invariant:
+		 * fail-stop rather than go on with no proc. */
+		if (self == NULL)
+			abort();
 		if (self != prev_self)
 			mark = NULL;   /* a different proc's save queue */
 
@@ -4912,6 +4917,8 @@ __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
 	if (t == NULL)
 		return XTC_E_INVAL;
 	memset(t, 0, sizeof *t);
+	o.out_sys = &t->sys;
+	o.out_from = &t->from;
 	return __do_recv(__match_first, NULL, &o, out, out_size, timeout_ns);
 }
 

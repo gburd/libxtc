@@ -77,6 +77,73 @@ wait on one descriptor on one loop are still refused, as
 `xtc_proc_wait_fd` documents ("one fd, one waiter"); a program with a
 reader and a writer on one socket gives the writer a `dup(2)` too.
 
+## FIXED (main): an `xtc_svr` cast or info callback could not see the message's sender
+
+`handle_cast` and `handle_info` are passed the message's bytes and
+nothing else, so a server that had to know who sent a cast trusted a
+pid the sender wrote into the payload, which any proc can forge.  The
+library records the sender in every envelope (the `from` that
+`xtc_recv_match_info` reports) but never handed it to a server.  Found
+by davros (report 39): its disk store takes a write completion only
+from the writer proc it monitors, and in davros's review, with its
+payload guard removed, a stray completion from another proc freed a
+record the writer was still using.
+
+`xtc_svr_callbacks_t` has two more callbacks, `handle_cast_info` and
+`handle_info_info`, which are also passed the envelope as an
+`xtc_msg_info_t`.  A server that sets one is given it instead of the
+plain callback of the same kind, and a server built with the smaller
+struct gets the plain callbacks as before.  xtc_svr(3) and `xtc_svr.h`
+say what `from` is for each kind of message a server receives.  The
+struct grew from 56 to 72 bytes on a 64-bit target, at its end.
+`test_svr` (`/m10.5/svr/callbacks_see_sender`) casts from two procs and
+a registered thread and checks each sender, and checks a DOWN's.
+
+## FIXED (main): the memory-pressure listener reported pressure when nothing stalled
+
+`xtc_slab_pressure_create`'s listener, in a process without
+`CAP_SYS_RESOURCE`, could call its callback (after reaping every slab
+cache) one or two times in its first seconds on a host that was not
+stalling at all.  It needed only a host whose memory stall since boot
+had passed the trigger's 150 ms, which a long-running host has.  The
+kernel seeds a new unprivileged trigger's window from one stall total
+and then updates it from another, and the two differ by most of the
+stall since boot; every kernel from 6.4 on does this.  Found by davros
+(report 38), which dropped its prompt snapshots at every start.
+
+The listener now reads the file's `some` total when it is created and
+at each event (a trigger descriptor reads the file back from offset
+0), and passes an event on only when the total grew by 150 ms since the
+reading before.  The kernel's events are at least 2 s apart; the
+readings, taken when the listener's thread wakes, can be a little
+closer.  Stall already counted at the previous event is not counted
+again, so a second burst within about 2 s of a reported one is passed
+on only if its own new stall reaches 150 ms; a sustained stall at the
+trigger's rate and the first burst after create are always passed on.
+It does not read the file on a timer: a read runs the kernel's
+averaging step without its trigger step, and reads once a second kept a
+real 0.4 s stall from raising any event.  `test_slab`
+(`/m11/slab/pressure_event_needs_stall`) drives the check with recorded
+totals.  On a host up 8 days with 82 s of stall since boot, the
+report's probe saw an event with no stall in 4 of 20 runs before and in
+none of 20 after, and a real stall under a 32 MiB `memory.high` is
+still reported.
+
+## FIXED (main): gcc warned at -O3 in libxtc's own build
+
+Built with gcc 12 or later at `-O3` (with or without `-march=native`),
+libxtc drew eight to ten warnings that `-O2` does not:
+`-Wstringop-truncation` on the `strncpy` copies of a metric's name in
+`src/ptc/stats.c`, and `-Wstringop-overflow` on the kill check in
+`__do_recv` (gcc followed a path where the proc was NULL after a
+resume, which cannot happen: a proc resumes on its own coroutine).
+Neither was a defect, but a packager building with `-Werror` could not
+build at all.  Found by davros (report 52).  The names are copied with
+a bounded copy that always terminates, as the Unix socket paths in
+`src/io/io_net.c` now are too, and `__do_recv` aborts if the invariant
+ever fails.  The gcc and clang CI jobs now also build the library at
+`-O3 -Werror`.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`
@@ -728,6 +795,24 @@ send from every source offset 0..7 and read a `uint64_t` and a
 power of two, and then linked free slots through misaligned pointers;
 it now raises one below 8 to 8 and refuses the other with
 `XTC_E_INVAL`, as it does a shared-memory `shm_base` off that alignment.
+
+## FIXED (main): `xtc_barrier` did not say what a wait costs, or point compute pools at `xtc_par`
+
+A program that builds a fork-join compute pool from OS threads reaches
+for `xtc_barrier`, and neither `xtc_sync.h` nor xtc_sync(3) said what
+that costs: every `xtc_barrier_wait` takes the barrier's mutex to
+arrive, so a round's arrivals take one lock in turn, and the release
+waits for the last party, so one that has lost its CPU holds up the
+rest.  Every party but the last takes the mutex again when it is
+released, so a round's wakes take the lock in turn too.  The `spin_ns`
+budget polls only after the locked arrival, and a party that polled
+takes the mutex again after the poll, even when it saw the release.  A
+round's cost grows with the number of parties; davros (report 58)
+measured a barrier pool several times slower than `xtc_par` at 12 and
+48 threads, with or without a spin budget.  The barrier is unchanged,
+and both documents now say this and send fork-join compute on OS
+threads to `xtc_par`, whose join waits only for the workers that took
+part.
 
 ## FIXED (main): `xtc_pg_wake` was documented to end a member's `xtc_recv`
 
