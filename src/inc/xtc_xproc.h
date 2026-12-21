@@ -163,7 +163,7 @@ XTC_API long xtc_xproc_os_pid(const xtc_xproc_t *p);
  * says).  Through 2.1.13 and v2026.12.04 the pump dropped every message
  * past the root's mailbox_cap after this call returned XTC_OK.
  *
- * @context ANY
+ * @context FIBER
  */
 XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
 

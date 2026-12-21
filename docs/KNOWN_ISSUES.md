@@ -43,6 +43,18 @@ or within 20 ms if a descendant that inherited the channel holds it
 open, as before.  `test_xproc` (`/m10.10/xproc/reply_latency`) times a
 reply due at 25 ms.
 
+Once the channel has ended, the relay waits for the exit in
+`xtc_osproc_wait`, and an error there ends the relay with a DOWN of
+kind `XTC_DOWN_KIND_NOCONNECTION`, which a supervised child's body
+treats as the child's death.  The relay used to retry such an error
+without end.  `xtc_osproc_wait` itself polls when it cannot register
+the child's pidfd (`XTC_E_RESOURCE`, as for a pidfd past `FD_SETSIZE`
+on the select backend), so that is not one of them.  What is left is
+an allocation that fails in the wait, and a `waitpid` that fails, as it
+does when the program ignores `SIGCHLD` or something else reaps the
+child, when no status exists to report.  `test_osproc` (`/m10/osproc/wait_high_pidfd`) waits on a
+pidfd past 1024.
+
 ## FIXED (main): an `xtc_xproc` send from a fiber failed on a full channel
 
 `xtc_xproc_parent_send` promises that a fiber sender parks when the
