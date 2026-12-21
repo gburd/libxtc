@@ -199,10 +199,10 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * fiber releases (a recovery record, a lock it holds, a message): the
  * drain of a destroy, which runs no record, waits for it forever.
  * In a forked child the pool refuses (XTC_E_STATE), and so does a pool
- * with threads while the simulator is active, or a pool made under it
- * once it is off.  XTC_OK; XTC_E_INVAL for a NULL pool or fn, or n or
- * chunk < 0; XTC_E_INTERNAL under the simulator for a dispatch that
- * would hang on threads.
+ * with threads while the simulator is active, or, in a native build, a
+ * pool made under it once it is off.  XTC_OK; XTC_E_INVAL for a NULL
+ * pool or fn, or n or chunk < 0; XTC_E_INTERNAL under the simulator for
+ * a dispatch that would hang on threads.
  *
  * @context THREAD
  */
