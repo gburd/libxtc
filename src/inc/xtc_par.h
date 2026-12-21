@@ -30,7 +30,12 @@
  *	calling thread, in an order drawn from the run's seed, and some
  *	virtual workers wake late or not at all.  So a DST test of the
  *	consumer covers its partitioning (every worker index, every chunk
- *	boundary) and replays from the seed.
+ *	boundary) and replays from the seed.  The virtual workers keep
+ *	their state between the dispatches of one activation and start
+ *	afresh under the next (xtc_sim_activate, or xtc_sim_exec_run), so a
+ *	pool kept from run to run replays each seed as a new pool would.
+ *	A pool made with threads, off the simulator, refuses to run while it
+ *	is active (XTC_E_STATE): its threads would run fn outside the seed.
  */
 
 #ifndef XTC_PAR_H
@@ -110,6 +115,25 @@ typedef struct xtc_par_opts {
 	 * descriptor for its run delay while the window is on.
 	 * xtc_par_stat_t.windows and .preempts report it, and both count
 	 * with the window off too.
+	 *
+	 * The lease is tuned, and measured, for a PINNED pool (cpus set):
+	 * there the thread that shares a core with another process is
+	 * always the same one, and its run delay keeps its lease alive.  In
+	 * an unpinned pool the scheduler moves the threads among the CPUs,
+	 * so which thread shares the busy core changes; a thread that was
+	 * elsewhere for half a lease sees no run delay at its renewal and
+	 * goes back to the long poll, and when it lands on the busy core
+	 * again it needs a new arming pair, 5 to 50 ms apart, before it
+	 * polls short.  So an unpinned pool on a shared core can keep less
+	 * of the gain than a pinned one, and less than 2.6's pool-wide
+	 * window kept at the same length.  That is a plausible cause, not a
+	 * verified one, of what davros report 43 measured: a decode 0.5%
+	 * slower (median, a third of rounds 1-2.7% slower) on 2.7 than on
+	 * 2.6, with a 1 s window, 7 unpinned workers on 8 CPUs and a busy
+	 * loop on one of them; bench/bench_par_contended with PIN=0 shows no
+	 * difference between any setting.  For such a pool, pin it (cpus) if
+	 * it owns its cores, or give it a longer contended_ns, which leaves
+	 * more time between renewals for the moving thread to come back.
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
@@ -174,9 +198,11 @@ XTC_API int  xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out);
  * NB: fn on a pool thread must not wait on anything the dispatching
  * fiber releases (a recovery record, a lock it holds, a message): the
  * drain of a destroy, which runs no record, waits for it forever.
- * In a forked child the pool refuses (XTC_E_STATE).  XTC_OK;
- * XTC_E_INVAL for a NULL pool or fn, or n or chunk < 0; XTC_E_INTERNAL
- * under the simulator for a dispatch that would hang on threads.
+ * In a forked child the pool refuses (XTC_E_STATE), and so does a pool
+ * with threads while the simulator is active, or, in a native build, a
+ * pool made under it once it is off.  XTC_OK; XTC_E_INVAL for a NULL
+ * pool or fn, or n or chunk < 0; XTC_E_INTERNAL under the simulator for
+ * a dispatch that would hang on threads.
  *
  * @context THREAD
  */

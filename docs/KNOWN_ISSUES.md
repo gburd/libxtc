@@ -144,6 +144,70 @@ a bounded copy that always terminates, as the Unix socket paths in
 ever fails.  The gcc and clang CI jobs now also build the library at
 `-O3 -Werror`.
 
+## ADDED (main): `xtc_batch_get_free_units` answers from any thread
+
+davros report 47, item 1.  A planner on a device thread packs the step
+it is about to launch while the previous one runs, and needs to know
+whether a growth fits as it packs.  `xtc_batch_post_change` returns
+before the change is applied, and `xtc_batch_get_stats` may be called
+only from the group's loop, so the planner kept its own count and the
+group's was a mirror.  `xtc_batch_get_free_units(group, &out)` writes
+`resource_capacity` less the group's reservation, and may be called
+from any thread: the reservation has one writer, the group's loop,
+which now stores it atomically.  The answer is a snapshot, so a growth
+it says fits can still be refused (`charge_refused` reports that); it
+is the group's view, not a lease.  The same report's item 2, a
+reference-counted shared charge, is not added: xtc_batch(3) SHARED UNITS
+now says the group does not count shared units, and how to charge them.
+Item 3, what `@stability experimental` means for this header, is now
+said in the header and in xtc_batch(3) DESCRIPTION, from the tier's
+definition in `docs/abi-stability.md`: any minor release may change or
+remove it, and says so in its notes.
+
+## FIXED (main): `xtc_batch_loop_for_device` answered loop 0 before a placed executor ran
+
+davros report 47, item 4.  Since 2.9 an executor created with a
+placement (`xtc_exec_opts_t.cpus` or `XTC_EXEC_PLACE_CORES`) knows each
+loop's NUMA node from its plan before it runs, and xtc_batch(3)
+PLACEMENT said the helper then answers before the run, when a group is
+created ahead of it.  It did not: the helper also skipped every loop
+that had not yet been stepped, a test from before the node table
+started at -1 for an unknown node, so before the run it always
+answered loop 0.  The test is gone; a loop whose node is -1 still never
+matches, so an unplaced executor answers loop 0 before its run as
+before.  The report's question, whether a group created at run time
+gets the loop nearest its device: yes, and it already did, since a
+started loop's carrier records its node before the loop runs any code.
+`test_batch` checks both on a host of two nodes that a test-only seam
+describes (this one may have a single node and no device).
+
+## FIXED (main): a virtual `xtc_par` pool kept its workers' state across simulator runs
+
+davros report 51.  A pool made while the simulator is active, or in a
+sim build, has no threads: its virtual workers step the pool's own
+machines on the calling thread, and keep them between dispatches so a
+worker can wake late or straddle two dispatches.  They also kept them
+from one activation to the next.  A pool made once per process and used
+by several seeds started each run with the last run's parked, late and
+half-finished workers, so a seed dispatched in a different order
+depending on the seeds run before it in the process, and replayed
+differently (davros saw seed 0xb48152b0967f2953 dispatch 0,2,1,3 on its
+first run and 0,1,3,2 on its replay).  Measured on main, 110 of 200
+seeds dispatched four items differently on a pool that had first run
+another seed.
+
+The first dispatch, or the destroy, of a virtual pool under a new
+activation now puts its workers back as `xtc_par_create` left them, so
+a kept pool replays each seed as a new one would (0 of 200).  The
+counters carry on.  Resetting was chosen over refusing such a pool,
+which would have made every harness that keeps one pool for the process
+make it again per seed.  A pool made with threads is still refused
+(`XTC_E_STATE`) while the simulator is active, and runs nothing; that
+already held.  `test_sim_par` runs each seed on a pool that first ran
+another seed, against a new pool, and the first seed again in a fresh
+process; planted bug 285 keeps the old state and fails it at the first
+seed.  `test_par` (`/m9/par/sim_refused`) checks the refusal.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`
@@ -1762,6 +1826,19 @@ at most once per half lease: at most 0.03% of one thread's time.
 
 `xtc_par_stats_t.windows` still counts armings whether or not the
 window is on; to size a pool's contention, read it with the window off.
+
+**An unpinned pool.**  Every measurement above is of a pinned pool.  In
+an unpinned one the scheduler moves the threads, so the thread sharing
+the busy core changes, and a thread that was elsewhere for half a lease
+lets its lease lapse and must re-arm from two fresh gaps.  davros
+report 43 measured its decode 0.5% slower (median) on 2.7 than on 2.6
+at the same 1 s window, with 7 unpinned workers and a busy loop on one
+of their 8 CPUs, and bisected it to the lease; `bench_par_contended`
+with `PIN=0` shows no difference between any arms.  The lease is not
+changed for it: an effect that size needs a dedicated host and the
+unpinned cell measured against 2.6 before any change can claim it.
+xtc_par(3) says what to set meanwhile: pin the pool when it owns its
+cores, or give it a longer `contended_ns`.
 
 ## FIXED (2.7.0, 2.1.11): a verifying SChannel client failed every handshake
 

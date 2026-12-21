@@ -37,6 +37,11 @@
  *	      and its exec destroyed, leaves the pool usable.
  *	  (i) xtc_exit_self in a worker's fn returns XTC_E_STATE, as on
  *	      a pool thread (which is no proc).
+ *	  (j) a pool kept from one run to the next replays: seed S on a
+ *	      pool that already ran another seed dispatches exactly as S on
+ *	      a new pool, here and in a freshly exec'd copy of this test;
+ *	      and when the kept pool's first call in S is its destroy, the
+ *	      dispatches after it in S trace as after a new pool's destroy.
  *
  *	The stepper drives the same worker and caller machines the pool
  *	threads run (par_worker_step, par_caller_step), and keeps each
@@ -70,6 +75,8 @@
  *	                        lease.
  *	  233 PAR_LEASE_STICKY  a lease is renewed with no run delay behind it.
  *	  234 PAR_LEASE_NORENEW a lease is never renewed.
+ *	  285 PAR_SIM_CARRY     a pool used under a later activation keeps
+ *	                        the old run's worker state.
  *
  *	Known blind spots (mutants that pass this test, and why that is
  *	acceptable).  A worker that parks without the Dekker re-check, or
@@ -80,16 +87,20 @@
  *	(par_thread, par_wait_dispatch, par_run_threads' futex sleep) do
  *	not run here; native test_par covers them.
  *
- *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 24).
+ *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 24);
+ *	or "carry <seed>", the child side of (j)'s fresh-process check.
  */
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "xtc.h"
 #include "xtc_async.h"
@@ -534,6 +545,199 @@ window_seed(uint64_t seed)
 	return rc;
 }
 
+/*
+ * (j): one pool kept across runs, as a harness that makes it once per
+ * process does.  carry_run drives `rounds` seeded dispatches on pool p
+ * in one xtc_sim_exec_run of seed and returns the (worker, start, end)
+ * trace hash, or 0 if the run failed.  A non-NULL doomed pool is
+ * destroyed inside the run, before the first dispatch.
+ */
+struct carry {
+	xtc_par_t *p;
+	xtc_par_t *doomed;
+	int rounds;
+	int bad;
+	uint64_t trace;
+};
+
+static struct carry g_c;
+
+static void
+carry_fn(void *arg, int worker, int start, int end)
+{
+	struct carry *c = arg;
+
+	c->trace = mix(c->trace,
+	    ((uint64_t)worker << 40) | ((uint64_t)start << 20) | (uint64_t)end);
+}
+
+static void
+carry_driver(void *arg)
+{
+	int k, n, chunk;
+
+	(void)arg;
+	if (g_c.doomed != NULL)
+		xtc_par_destroy(g_c.doomed);
+	for (k = 0; k < g_c.rounds; k++) {
+		n = 1 + (int)xtc_sim_rand(64);
+		chunk = 1 + (int)xtc_sim_rand(4);
+		if (xtc_par_run(g_c.p, carry_fn, &g_c, n, chunk) != XTC_OK)
+			g_c.bad++;
+	}
+}
+
+static uint64_t
+carry_run(xtc_par_t *p, xtc_par_t *doomed, uint64_t seed, int rounds)
+{
+	xtc_exec_t *e;
+	int rc;
+
+	g_c.p = p;
+	g_c.doomed = doomed;
+	g_c.rounds = rounds;
+	g_c.bad = 0;
+	g_c.trace = 1;
+	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
+	                                             sizeof(xtc_exec_opts_t),
+	                        .n_loops = 1 },
+	        &e) != XTC_OK)
+		return 0;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), carry_driver, NULL, NULL,
+	    NULL);
+	rc = xtc_sim_exec_run(e, seed, 10000000);
+	xtc_exec_destroy(e);
+	return rc == XTC_OK && g_c.bad == 0 ? g_c.trace : 0;
+}
+
+/* A new pool for (j), of 2..8 workers by seed. */
+static xtc_par_t *
+carry_pool(uint64_t seed)
+{
+	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
+	xtc_par_t *p = NULL;
+
+	o.n_workers = 2 + (int)((seed >> 33) % 7);
+	return xtc_par_create(&o, &p) == XTC_OK ? p : NULL;
+}
+
+/* Seed's trace on a new pool; 0 if it failed. */
+static uint64_t
+carry_fresh(uint64_t seed)
+{
+	xtc_par_t *p = carry_pool(seed);
+	uint64_t t;
+
+	if (p == NULL)
+		return 0;
+	t = carry_run(p, NULL, seed, 8);
+	xtc_par_destroy(p);
+	return t;
+}
+
+/*
+ * Seed's trace on a new pool after the run's first act destroyed
+ * another pool: one that ran the seed after it first when kept is set,
+ * or an unused one.  0 if a run failed.
+ */
+static uint64_t
+carry_doomed(uint64_t seed, int kept)
+{
+	xtc_par_t *d = carry_pool(seed), *p = carry_pool(seed);
+	uint64_t t = 0;
+
+	if (d != NULL && p != NULL &&
+	    (!kept || carry_run(d, NULL, seed + 0x9E3779B97F4A7C15ull, 3) != 0))
+		t = carry_run(p, d, seed, 8);
+	else
+		xtc_par_destroy(d);
+	xtc_par_destroy(p);
+	return t;
+}
+
+/*
+ * The trace of seed on a new pool in a freshly exec'd copy of this
+ * program ("carry" mode), so that no state of this process reaches it;
+ * 0 if the child failed.
+ */
+static uint64_t
+carry_child(const char *self, uint64_t seed)
+{
+	char sarg[32], line[128];
+	uint64_t got = 0;
+	int pfd[2], st;
+	FILE *f;
+	pid_t pid;
+
+	(void)snprintf(sarg, sizeof sarg, "%" PRIu64, seed);
+	fflush(stdout);
+	if (pipe(pfd) != 0)
+		return 0;
+	pid = fork();
+	if (pid == 0) {
+		(void)dup2(pfd[1], 1);
+		close(pfd[0]);
+		close(pfd[1]);
+		execl(self, self, "carry", sarg, (char *)NULL);
+		_exit(127);
+	}
+	close(pfd[1]);
+	if (pid < 0 || (f = fdopen(pfd[0], "r")) == NULL) {
+		close(pfd[0]);
+		return 0;
+	}
+	while (fgets(line, sizeof line, f) != NULL)
+		(void)sscanf(line, "carry %" SCNx64, &got);
+	fclose(f);
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)
+		return 0;
+	return got;
+}
+
+/*
+ * (j) for one seed: the pool first runs the seed after it, then this
+ * one, which must trace as it does on a new pool.  The first seed of a
+ * sweep is also run in a fresh process.  0, or -1 after a FAIL line.
+ */
+static int
+carry_seed(const char *self, uint64_t seed, int first)
+{
+	uint64_t fresh = carry_fresh(seed), kept, child, doomed;
+	xtc_par_t *p = carry_pool(seed);
+
+	if (fresh == 0 || p == NULL) {
+		printf("  carry: FAIL (a run failed)\n");
+		return -1;
+	}
+	kept = carry_run(p, NULL, seed + 0x9E3779B97F4A7C15ull, 3) != 0 ?
+	    carry_run(p, NULL, seed, 8) :
+	    0;
+	xtc_par_destroy(p);
+	if (kept != fresh) {
+		printf("  carry: FAIL (a pool kept from an earlier run "
+		       "dispatched differently: trace %016llx, %016llx on a "
+		       "new pool)\n",
+		    (unsigned long long)kept, (unsigned long long)fresh);
+		return -1;
+	}
+	doomed = carry_doomed(seed, 0);
+	if (doomed == 0 || (kept = carry_doomed(seed, 1)) != doomed) {
+		printf("  carry: FAIL (destroying a pool kept from an earlier "
+		       "run moved the run's later dispatches: trace %016llx, "
+		       "%016llx after a new pool's destroy)\n",
+		    (unsigned long long)kept, (unsigned long long)doomed);
+		return -1;
+	}
+	if (first && (child = carry_child(self, seed)) != fresh) {
+		printf("  carry: FAIL (a new pool dispatched differently in a "
+		       "fresh process: trace %016llx, %016llx here)\n",
+		    (unsigned long long)child, (unsigned long long)fresh);
+		return -1;
+	}
+	return 0;
+}
+
 /* Noise fibers that run while a dispatch yields. */
 static void
 noise(void *arg)
@@ -577,6 +781,12 @@ main(int argc, char **argv)
 	uint64_t s, seed, t1, t2, h1, h2, late = 0, steals = 0, strad0;
 	int fails = 0, rc;
 
+	if (argc == 3 && strcmp(argv[1], "carry") == 0) {
+		seed = strtoull(argv[2], NULL, 0);
+		printf("carry %016llx\n",
+		    (unsigned long long)carry_fresh(seed));
+		return 0;
+	}
 	strad0 = __xtc_par_sim_straddles();
 	for (s = base; s < base + count; s++) {
 		seed = 0x9E3779B97F4A7C15ull * (s + 1);
@@ -622,6 +832,13 @@ main(int argc, char **argv)
 			    (unsigned long long)(s + 1));
 			fails++;
 			break;
+		}
+	for (s = base; s < base + count; s++)
+		if (carry_seed(argv[0], 0x9E3779B97F4A7C15ull * (s + 1),
+		        s == base) != 0) {
+			printf("  seed %llu: FAIL (a pool kept across runs)\n",
+			    (unsigned long long)(s + 1));
+			fails++;
 		}
 	for (s = base; s < base + count; s++) {
 		rc = run_kill_seed(0x9E3779B97F4A7C15ull * (s + 1), 1);
@@ -671,7 +888,7 @@ main(int argc, char **argv)
 	printf("OK: xtc_par under DST -- %llu seeds x %d dispatches, every "
 	       "item ran once, %llu late joins, %llu steals, %llu "
 	       "straddles, the contended window opens and closes, every "
-	       "seed replays\n",
+	       "seed replays, on a kept pool and in a fresh process\n",
 	    (unsigned long long)count, ROUNDS, (unsigned long long)late,
 	    (unsigned long long)steals, (unsigned long long)strad0);
 	return 0;

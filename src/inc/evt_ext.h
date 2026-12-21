@@ -93,6 +93,7 @@ int64_t xtc_exec_class_latency __P((xtc_exec_class_t));
 int64_t xtc_loop_get_yield_budget __P((const xtc_loop_t *));
 int64_t xtc_sim_io_durable_end __P((int));
 struct xtc_res *xtc_loop_res __P((xtc_loop_t *));
+uint64_t __xtc_sim_activation __P((void));
 uint64_t __xtc_sim_io_path_gen __P((const char *));
 uint64_t __xtc_sim_rng __P((int));
 uint64_t __xtc_sim_rng_range __P((int, uint64_t));

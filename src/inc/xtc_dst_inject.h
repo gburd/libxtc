@@ -1039,4 +1039,14 @@
  */
 #define XTC_DST_BUG_RECVN_COUNT_ALL 267
 
+/*
+ * 285 PAR_SIM_CARRY: a virtual xtc_par pool used under a later simulator
+ * activation keeps the machines its workers had at the end of the last
+ * run (parked, late, half way through a dispatch), so a seed dispatches
+ * differently on a pool kept from an earlier run than on a new one
+ * (test_sim_par: "a pool kept from an earlier run dispatched
+ * differently").
+ */
+#define XTC_DST_BUG_PAR_SIM_CARRY 285
+
 #endif /* XTC_DST_INJECT_H */

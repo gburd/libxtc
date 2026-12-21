@@ -216,6 +216,7 @@ write_cases() {
 		"232;test_sim_par;0;1;one thread's gaps opened another thread's window" \
 		"233;test_sim_par;0;1;a lease with no run delay was renewed" \
 		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
+		"285;test_sim_par;0;1;a pool kept from an earlier run dispatched differently" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"243;test_sim_svr_full;0;1;a stop was not prompt" \
@@ -328,6 +329,9 @@ write_cases() {
 #               shared
 # 234 PAR_LEASE_NORENEW a lease is never renewed -> a thread whose run delay
 #               says its core is still shared keeps its short poll
+# 285 PAR_SIM_CARRY par.c: a virtual pool used under a later activation keeps
+#               its workers' state -> a seed dispatches on a pool kept from
+#               an earlier run as it does on a new pool
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

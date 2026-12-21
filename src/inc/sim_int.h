@@ -144,6 +144,9 @@ XTC_API int __xtc_sim_offloop_wait(void);
 /* 1 on the thread that called xtc_sim_activate while it is active, in
  * every build (sim.c). */
 XTC_API int __xtc_sim_thread(void);
+/* The number of xtc_sim_activate calls so far: the current activation's
+ * identity while the simulator is active (sim.c). */
+XTC_API uint64_t __xtc_sim_activation(void);
 XTC_API int __xtc_sim_cond_deadline(int64_t timeout_ns, struct timespec *ts);
 
 /* XTC_OK during a run, XTC_E_STATE (said once on stderr) outside one on

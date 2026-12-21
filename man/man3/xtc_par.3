@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026, The XTC Project
 .\" Use of this source code is governed by the ISC License.
-.Dd December 3, 2026
+.Dd December 20, 2026
 .Dt XTC_PAR 3
 .Os
 .Sh NAME
@@ -345,6 +345,38 @@ No rule at the opening can tell a shared core from a burst train or a
 competitor that comes and goes, since both are a core lost repeatedly
 for a while; what differs is how long it lasts, and that is what the
 renewal decides.
+.Pp
+The lease is tuned, and every measurement of the window below was
+taken, on a PINNED pool
+.Pq Va cpus .
+There the thread that shares a core with another process is always the
+same one, and its own run delay keeps its lease alive.
+In an unpinned pool the scheduler moves the threads among the CPUs, so
+which thread shares the busy core changes.
+A thread that spent the last half lease on another CPU sees no run
+delay at its renewal, and its lease lapses: it goes back to polling
+.Va spin_ns ,
+and when it lands on the busy core again it needs a new arming pair,
+5 to 50 ms apart, before it polls short again.
+So an unpinned pool on a shared core can keep less of the gain than a
+pinned one, and less than the 2.6 pool-wide window kept at the same
+length, which marked every thread whichever one lost its core.
+That is a plausible cause, not a verified one, of what one consumer saw.
+It measured its decode 0.5% slower (median, with a third of
+its rounds 1 to 2.7% slower) on 2.7 than on 2.6, both with a 1 s
+window, 7 unpinned workers on 8 CPUs and a busy loop on one of them;
+.Pa bench/bench_par_contended.c
+with
+.Ev PIN=0
+shows no difference between any setting, and an effect of that size
+has not been measured on an unpinned pool by libxtc itself.
+For a pool that shares cores, pin it
+.Pq Va cpus
+when it owns them, or give it a longer
+.Va contended_ns ,
+which leaves more time between renewals for the moving thread to come
+back to the busy core; the same consumer's 1 s lease still beat the
+50 ms default by 2.6% and the window off by 4.0%.
 .Sh MEASURING THE WINDOW
 .Va windows
 of
@@ -464,6 +496,17 @@ dispatch's epoch may try to join after the next one opened.
 So a deterministic-simulation test of the consumer sees every worker
 index and chunk boundary its partitioning can produce, late, stolen and
 straddling work included, and replays from the seed.
+.Pp
+The workers keep their state only between the dispatches of one
+activation.
+The first dispatch, or the destroy, under a later activation
+.Pq Fn xtc_sim_activate , or Fn xtc_sim_exec_run , Xr xtc_sim 3
+puts every virtual worker back as a new pool's are, so a pool made
+once per process, or before the run, replays each seed exactly as a
+pool made inside the run would, whatever ran before it.
+Its counters
+.Pq Fn xtc_par_stat
+carry on.
 When a dispatch would hang on threads (the caller waits and no worker
 can move),
 .Fn xtc_par_run
@@ -472,12 +515,14 @@ says so on stderr and returns
 .Fn xtc_par_destroy
 says so when shutdown would hang.
 .Pp
-A pool made off the simulator refuses
+A pool made off the simulator, which has threads, refuses
 .Pq Er XTC_E_STATE
-to run while the simulator is active: its threads would run outside the
-seed.
+to run while the simulator is active, and runs nothing: its threads
+would run outside the seed.
+It runs again once the simulator is off.
 A pool made while the simulator was active, in a native build, has no
-threads and refuses to run once the simulator is off.
+threads and refuses to run once the simulator is off, and runs again
+under the next activation.
 .Sh RETURN VALUES
 .Fn xtc_par_create
 returns
@@ -580,3 +625,8 @@ In 2.7 the window became a per-thread lease renewed by the thread's run
 delay, on by default on Linux
 .Pq Va contended_ns No 0 .
 The header moved from the experimental tier to the stable one in 3.0.
+Also in 3.0, a virtual pool's workers began to start afresh under each
+simulator activation; before, a pool kept from one run to the next
+started the new run with the old one's parked, late and mid-dispatch
+workers, so a seed could dispatch differently depending on the seeds
+run before it in the process.

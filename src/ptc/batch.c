@@ -434,6 +434,26 @@ batch_inc_atomic(uint64_t *n)
 	(void)xtc_atomic_fetch_add_u64(n, 1, xtc_mo_relaxed);
 }
 
+/*
+ * Reserve or release units of the group's reservation.  Only the owner
+ * loop writes it, under the bracket, so each is a plain read-modify-
+ * write; the store is atomic because xtc_batch_get_free_units reads the
+ * count from any thread.
+ */
+static void
+batch_reserve(xtc_batch_t *b, uint64_t units)
+{
+	xtc_atomic_store_u64(&b->stats.reserved_units,
+	    b->stats.reserved_units + units, xtc_mo_relaxed);
+}
+
+static void
+batch_release(xtc_batch_t *b, uint64_t units)
+{
+	xtc_atomic_store_u64(&b->stats.reserved_units,
+	    b->stats.reserved_units - units, xtc_mo_relaxed);
+}
+
 static int
 batch_error(int rc)
 {
@@ -531,7 +551,7 @@ batch_terminal(xtc_batch_t *b, struct batch_slot *s, int outcome)
 #endif
 	) {
 #if !XTC_DST_BUG(XTC_DST_BUG_BATCHRES)
-		b->stats.reserved_units -= s->charge;
+		batch_release(b, s->charge);
 #endif
 	}
 	if (s->refused != 0) {
@@ -901,7 +921,7 @@ batch_vector(xtc_batch_t *b)
 		                    - b->stats.reserved_units)
 			break;
 		batch_move(b, s, B_READY);
-		b->stats.reserved_units += s->charge;
+		batch_reserve(b, s->charge);
 		s->preempted = 0;
 	}
 	/* The vector is the READY members in admission order: one walk of the
@@ -1152,7 +1172,7 @@ batch_mt_preempt(xtc_batch_t *b, struct batch_slot *s)
 		return;
 	if (s->state != B_INFLIGHT && s->state != B_READY)
 		return;
-	b->stats.reserved_units -= s->charge;
+	batch_release(b, s->charge);
 	s->mt_preempt = 1;
 	batch_inc(&b->stats.preemptions);
 }
@@ -1942,9 +1962,9 @@ batch_recharge_locked(xtc_batch_t *b, struct batch_slot *s, uint64_t charge)
 		if (delta > b->opts.resource_capacity - b->stats.reserved_units)
 			return XTC_E_AGAIN;
 #endif
-		b->stats.reserved_units += delta;
+		batch_reserve(b, delta);
 	} else
-		b->stats.reserved_units -= s->charge - charge;
+		batch_release(b, s->charge - charge);
 	s->charge = charge;
 	return XTC_OK;
 }
@@ -1979,7 +1999,7 @@ batch_preempt_locked(xtc_batch_t *b, struct batch_slot *s)
 		return XTC_E_INVAL; /* waiting (holds nothing) or terminal */
 	}
 #if !XTC_DST_BUG(XTC_DST_BUG_BATCH_PREEMPT_KEEP)
-	b->stats.reserved_units -= s->charge;
+	batch_release(b, s->charge);
 #endif
 	batch_move_preempted(b, s);
 	batch_inc(&b->stats.preemptions);
@@ -2194,6 +2214,23 @@ __xtc_batch_mt_inject(xtc_batch_t *b, int op_cancel_resume_submit,
  * independent caller-owned groups + a modulo. Neither touches a group's
  * slots or a sim-nondeterministic source. */
 
+/* A host the placement test describes (__xtc_batch_place_host): its
+ * NUMA node count and every device's node, or 0 nodes for the real one. */
+static int g_place_nodes, g_place_dev_node;
+
+/* Test-only (not PUBLIC): make xtc_batch_loop_for_device see a host of
+ * `nodes` NUMA nodes whose every device is on `dev_node`, so a test on a
+ * one-node host reaches the matching code; 0 nodes restores the real
+ * host.  Pre-run setup only. */
+void __xtc_batch_place_host(int nodes, int dev_node);
+
+void
+__xtc_batch_place_host(int nodes, int dev_node)
+{
+	g_place_nodes = nodes;
+	g_place_dev_node = dev_node;
+}
+
 /* Read a drm/accel device's NUMA node from sysfs. `name` is e.g.
  * "renderD128" (class "drm") or "accel0" (class "accel"); the node lives
  * at /sys/class/<cls>/<name>/device/numa_node. Returns the node (>= 0),
@@ -2209,6 +2246,10 @@ batch_device_node(const char *name)
 	FILE *f;
 	long node;
 	char *end;
+#endif
+	if (g_place_nodes > 0)
+		return g_place_dev_node;
+#if defined(__linux__)
 	if (name == NULL || name[0] == '\0')
 		return -1;
 	if (strncmp(name, "renderD", 7) == 0)
@@ -2935,6 +2976,35 @@ xtc_batch_get_async_stats(xtc_batch_t *b, xtc_batch_async_stats_t *out)
 #endif
 }
 
+/* PUBLIC: int xtc_batch_get_free_units __P((xtc_batch_t *, uint64_t *)); */
+/*
+ * resource_capacity less the units the group has reserved, from any
+ * thread.  The reservation has one writer, the owner loop, and is read
+ * here with a relaxed load: the answer is a snapshot, already old when
+ * the caller looks at it, and nothing else it reads is ordered with it.
+ * The group's own fields read here are set at create and kept until
+ * destroy, so the caller's obligation is the one every cross-loop call
+ * has: the group outlives the call.
+ */
+int
+xtc_batch_get_free_units(xtc_batch_t *b, uint64_t *out)
+{
+#ifdef XTC_ENABLE_SCHED_POLICY
+	uint64_t held;
+	if (b == NULL || out == NULL)
+		return XTC_E_INVAL;
+	held = xtc_atomic_load_u64(&b->stats.reserved_units, xtc_mo_relaxed);
+	*out = held < b->opts.resource_capacity ?
+	    b->opts.resource_capacity - held :
+	    0;
+	return XTC_OK;
+#else
+	(void)b;
+	(void)out;
+	return XTC_E_NOSYS;
+#endif
+}
+
 /* PUBLIC: int xtc_batch_loop_for_device __P((xtc_exec_t *, const xtc_accel_dev_t *, int *)); */
 int
 xtc_batch_loop_for_device(xtc_exec_t *exec, const xtc_accel_dev_t *dev,
@@ -2952,18 +3022,17 @@ xtc_batch_loop_for_device(xtc_exec_t *exec, const xtc_accel_dev_t *dev,
 		return XTC_OK;
 	/* Device NUMA node from sysfs (static topology). -1 => unknown. */
 	dev_node = batch_device_node(dev->name);
-	if (dev_node < 0 || __os_numa_nnodes() <= 1)
+	if (dev_node < 0 ||
+	    (g_place_nodes > 0 ? g_place_nodes : __os_numa_nnodes()) <= 1)
 		return XTC_OK;
-	/* First loop whose carrier recorded that node wins. A carrier
-	 * records its node only when it starts, so a loop that has never
-	 * run has no known node (the executor's table reads 0 then, which
-	 * would falsely match a node-0 device) and is skipped: before the
-	 * executor runs, every call falls back to loop 0. */
+	/* First loop whose node is known and is the device's wins.  A loop's
+	 * node is -1 until its carrier records it as it starts, unless the
+	 * executor's placement plan named it at create, so a loop of an
+	 * unplaced executor that has not started never matches, and a
+	 * placed one answers before the run.  Note that a loop's having run
+	 * is not the test: a placed loop's node is known before it does. */
 	for (i = 0; i < n_loops; ++i) {
 		extern int __xtc_exec_loop_node(xtc_exec_t *, int);
-		if (xtc_atomic_load_i32(&xtc_exec_loop(exec, i)->sched.phase,
-		        xtc_mo_acquire) == 0)
-			continue;
 		if (__xtc_exec_loop_node(exec, i) == dev_node) {
 			*out_loop_idx = i;
 			return XTC_OK;

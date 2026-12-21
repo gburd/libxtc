@@ -2498,6 +2498,11 @@ cm_end(struct cm *c)
 static void
 cm_grow_during(struct cm *c)
 {
+	uint64_t room = 99;
+	/* Two members at charge 1 of a 4-unit pool: 2 units free, read from
+	 * the group's own loop as from any thread. */
+	assert(xtc_batch_get_free_units(c->g, &room) == XTC_OK);
+	assert(room == 2);
 	assert(xtc_batch_post_recharge(c->g, c->r[0].h, 3) == XTC_OK);
 	assert(xtc_batch_post_recharge(c->g, c->r[1].h, 2) == XTC_OK);
 }
@@ -2507,9 +2512,14 @@ cm_fit_and_refuse(void)
 {
 	static const int left[4] = { 3, 3, 1, 1 };
 	struct cm c = { 0 };
+	uint64_t room = 99;
 	cm_setup(&c, left);
+	assert(xtc_batch_get_free_units(NULL, &room) == XTC_E_INVAL);
+	assert(xtc_batch_get_free_units(c.g, NULL) == XTC_E_INVAL);
+	assert(xtc_batch_get_free_units(c.g, &room) == XTC_OK && room == 4);
 	c.during = cm_grow_during;
 	cm_go(&c);
+	assert(xtc_batch_get_free_units(c.g, &room) == XTC_OK && room == 4);
 	assert(c.res_at_during == 4);
 	assert(c.r[0].refusals == 0);
 	assert(c.r[1].refusals == 1 && c.r[1].want == 2 && c.r[1].kept == 1);
@@ -2877,9 +2887,10 @@ cm_contract(void)
 
 /* (h) Stress: 8 plain threads hammer post_recharge, post_preempt and
  * post_change at the members of a running group while a ninth resolves
- * nothing (SYNC ops).  Every member completes once, the reservation never
- * passes the pool, and it is 0 at the end.  Run under TSan for the data
- * race check. */
+ * nothing (SYNC ops), and read the free units the way a planner would
+ * (xtc_batch_get_free_units, never above the pool).  Every member
+ * completes once, the reservation never passes the pool, and it is 0 at
+ * the end.  Run under TSan for the data race check. */
 #define ST_MEMBERS 16
 #define ST_THREADS 8
 struct st_ctx {
@@ -2887,6 +2898,7 @@ struct st_ctx {
 	uint64_t h[ST_MEMBERS];
 	int left[ST_MEMBERS], completions[ST_MEMBERS];
 	int completed, stop, refusals, over;
+	int free_over; /* xtc_atomic: a free-units read above the pool */
 	uint64_t pool;
 };
 static struct st_ctx g_st;
@@ -2952,11 +2964,15 @@ st_thread(void *arg)
 	uintptr_t t = (uintptr_t)arg;
 	uint64_t x = 0x9E3779B97F4A7C15ull * (t + 1);
 	xtc_batch_change_t v[2];
+	uint64_t room;
 	int rc;
 	while (!xtc_atomic_load_i32(&g_st.stop, xtc_mo_acquire)) {
 		x ^= x << 13;
 		x ^= x >> 7;
 		x ^= x << 17;
+		assert(xtc_batch_get_free_units(g_st.g, &room) == XTC_OK);
+		if (room > g_st.pool)
+			xtc_atomic_store_i32(&g_st.free_over, 1, xtc_mo_relaxed);
 		v[0].handle = g_st.h[x % ST_MEMBERS];
 		v[1].handle = g_st.h[(x >> 8) % ST_MEMBERS];
 		v[0].op = XTC_BATCH_CHANGE_PREEMPT;
@@ -3036,6 +3052,7 @@ cm_stress(void)
 	for (t = 0; t < ST_THREADS; ++t)
 		assert(pthread_join(th[t], NULL) == 0);
 	assert(g_st.completed == ST_MEMBERS && g_st.over == 0);
+	assert(g_st.free_over == 0);
 	assert(xtc_batch_get_stats(g_st.g, &s) == XTC_OK);
 	assert(s.reserved_units == 0 && s.completed == ST_MEMBERS);
 	assert(xtc_batch_destroy(g_st.g) == XTC_OK);
@@ -3612,6 +3629,87 @@ placement_loop_for_device(void)
 	puts("batch-place: loop_for_device valid index + loop-0 fallback OK");
 }
 
+/* loop_for_device on a host of two NUMA nodes whose device is on node 1
+ * (both test-only seams: this host may have one node and no device).  A
+ * loop whose node is unknown never matches, so an unplaced executor
+ * answers loop 0 before its run; a loop the placement plan put on node 1
+ * matches before the executor has run, which is when a group is
+ * created; and at run time, code on a loop sees the node a started
+ * carrier recorded, so a group created then is placed too. */
+extern void __xtc_batch_place_host(int nodes, int dev_node);
+extern void __xtc_exec_loop_node_set(xtc_exec_t *e, int idx, int node);
+
+struct place_rt {
+	xtc_exec_t *exec;
+	int idx;
+	int loop0_set; /* xtc_atomic */
+};
+
+/* On loop 0, after its carrier recorded its node: say it is node 0. */
+static void
+place_rt_loop0(void *arg)
+{
+	struct place_rt *p = arg;
+	__xtc_exec_loop_node_set(p->exec, 0, 0);
+	xtc_atomic_store_i32(&p->loop0_set, 1, xtc_mo_release);
+}
+
+/* On loop 1: say its carrier is on node 1, then ask, as code creating a
+ * group at run time would. */
+static void
+place_rt_loop1(void *arg)
+{
+	struct place_rt *p = arg;
+	xtc_accel_dev_t dev;
+	memset(&dev, 0, sizeof dev);
+	snprintf(dev.name, sizeof dev.name, "renderD128");
+	while (!xtc_atomic_load_i32(&p->loop0_set, xtc_mo_acquire))
+		(void)xtc_proc_sleep(100 * 1000);
+	__xtc_exec_loop_node_set(p->exec, 1, 1);
+	assert(xtc_batch_loop_for_device(p->exec, &dev, &p->idx) == XTC_OK);
+}
+
+static void
+placement_numa(void)
+{
+	xtc_exec_t *exec;
+	xtc_accel_dev_t dev;
+	struct place_rt rt = { NULL, -42, 0 };
+	int idx;
+	memset(&dev, 0, sizeof dev);
+	snprintf(dev.name, sizeof dev.name, "renderD128");
+	__xtc_batch_place_host(2, 1);
+	assert(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 3 }, &exec) == XTC_OK);
+	idx = -42;
+	assert(xtc_batch_loop_for_device(exec, &dev, &idx) == XTC_OK);
+	assert(idx == 0); /* no loop's node is known yet */
+	__xtc_exec_loop_node_set(exec, 2, 1);
+	idx = -42;
+	assert(xtc_batch_loop_for_device(exec, &dev, &idx) == XTC_OK);
+	if (idx != 2) {
+		fprintf(stderr,
+		    "FAIL: a loop placed on the device's node before "
+		    "the run was not chosen (loop %d, want 2)\n",
+		    idx);
+		exit(1);
+	}
+	xtc_exec_destroy(exec);
+	assert(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &rt.exec) ==
+	    XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(rt.exec, 0), place_rt_loop0, &rt,
+	           NULL, NULL) == XTC_OK);
+	assert(xtc_proc_spawn(xtc_exec_loop(rt.exec, 1), place_rt_loop1, &rt,
+	           NULL, NULL) == XTC_OK);
+	assert(xtc_exec_run(rt.exec) == XTC_OK);
+	assert(rt.idx == 1);
+	xtc_exec_destroy(rt.exec);
+	__xtc_batch_place_host(0, 0);
+	puts("batch-place: loop_for_device picks the device's node before and "
+	     "during the run OK");
+}
+
 /* Controller that closes 4 real groups once each has drained, so the
  * executor stops and the groups can be destroyed. Used by the router
  * test to prove the groups stay usable after the router is destroyed. */
@@ -3708,6 +3806,7 @@ static void
 placement_tests(void)
 {
 	placement_loop_for_device();
+	placement_numa();
 	placement_router();
 }
 
@@ -4713,6 +4812,7 @@ main(int argc, char **argv)
 	assert(xtc_batch_shutdown(NULL, XTC_BATCH_CANCEL) == XTC_E_NOSYS);
 	assert(xtc_batch_destroy(NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_get_stats(NULL, NULL) == XTC_E_NOSYS);
+	assert(xtc_batch_get_free_units(NULL, NULL) == XTC_E_NOSYS);
 	assert(xtc_batch_recharge(NULL, 1, 1) == XTC_E_NOSYS);
 	assert(xtc_batch_preempt(NULL, 1) == XTC_E_NOSYS);
 	assert(xtc_batch_post_change(NULL, NULL, 0) == XTC_E_NOSYS);

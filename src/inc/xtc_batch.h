@@ -2,6 +2,18 @@
  * Copyright (c) 2026, The XTC Project
  * @stability experimental
  * Use of this source code is governed by the ISC License.
+ *
+ * src/inc/xtc_batch.h
+ *	Bounded continuous batching: a group admits requests to a fixed
+ *	unit budget and steps the admitted ones as one vector.  See
+ *	xtc_batch(3).
+ *
+ *	Experimental, as docs/abi-stability.md defines the tier: any minor
+ *	release may change or remove what this header declares, so pin the
+ *	minor and read its release notes; the stable tier's promise does
+ *	not cover it.  The older struct sizes the functions below still
+ *	accept show how past changes were made, not a promise about the
+ *	next one.
  */
 #ifndef XTC_BATCH_H
 #define XTC_BATCH_H
@@ -204,6 +216,19 @@ xtc_batch_create_async(xtc_loop_t *loop, const xtc_batch_async_opts_t *opts,
     xtc_batch_t **out);
 XTC_API int xtc_batch_get_async_stats(xtc_batch_t *b,
     xtc_batch_async_stats_t *out);
+/* 3.0.  The units free for admission, resource_capacity less the
+ * group's reservation (xtc_batch_stats_t.reserved_units), into *out:
+ * the count every admission and every recharge growth tests.  From any
+ * thread, a planner's included, while the group exists.  A snapshot: the
+ * driver may admit a member, apply another change or release a member's
+ * units the moment after, so a growth it says fits can still be refused
+ * (charge_refused reports that).  XTC_OK; XTC_E_INVAL for a NULL
+ * argument; XTC_E_NOSYS without --enable-sched-policy.  See xtc_batch(3)
+ * STATISTICS.
+ *
+ * @context ANY
+ */
+XTC_API int xtc_batch_get_free_units(xtc_batch_t *b, uint64_t *out);
 /* Cross-loop admission (--enable-sched-policy, mt_queue_cap > 0 in
  * xtc_batch_create_async opts).  xtc_batch_post and xtc_batch_post_<verb> post
  * a record for the owner loop: they are callable from ANY loop or a plain OS
@@ -267,10 +292,12 @@ XTC_API int xtc_batch_post_preempt(xtc_batch_t *b, uint64_t handle);
  * index in [0, xtc_exec_n_loops) to *out_loop_idx and returns XTC_OK.
  * Falls back to loop 0 (still XTC_OK -- absence is not an error, matching
  * xtc_accel's convention) when the device numa_node is -1/unknown, the
- * executor's loops record no known node, or numa_nodes <= 1. A carrier
- * records its node when it starts, so before the executor has run (when a
- * group can be created) this currently always returns loop 0. Returns
- * XTC_E_INVAL on a NULL argument. See xtc_batch(3).
+ * executor's loops record no known node, or numa_nodes <= 1. A loop's node
+ * is known before the run when the executor was created with a placement
+ * (xtc_exec_opts_t.cpus or XTC_EXEC_PLACE_CORES), and otherwise once its
+ * carrier has started, so a group created at run time is placed as well
+ * as one created before the run on a placed executor.  Returns
+ * XTC_E_INVAL on a NULL argument. See xtc_batch(3) PLACEMENT.
  *
  * @context ANY
  */
