@@ -57,10 +57,28 @@ socket the first empty read ended the relay.  Found by davros (report
 waited for the child's exit.  The parent's end is now non-blocking,
 the readers and senders test Winsock's own code, and the relay polls
 the socket and sleeps its proc between polls, so other procs run.
-Off a fiber the frame calls wait in `WSAPoll`.  The message now
-arrives within milliseconds of the send.  `test_xproc`
-(`/m10.10/xproc/parent_send_live`) checks that the message arrives
-while the child lives and that another proc on the loop keeps running.
+The sleep asks for 1 ms but lasts one Windows timer tick, about
+15.6 ms unless some process has raised the timer resolution, so a
+message now arrives within about a tick of the send; an idle relay
+measured 1.4 to 2.9 ms of CPU a second over a 10 s child.
+
+The same errno tests were in the public `xtc_net_recv_frame` and
+`xtc_net_send_frame`, so on Windows both failed with `XTC_E_INTERNAL`
+at the first would-block on any socket, and every `xtc_net` socket is
+non-blocking: a frame that did not arrive or leave in one call failed
+on a listened, accepted, or dialled socket alike.  Off a fiber their
+wait failed at once.  Both now wait, parking a fiber and in `WSAPoll`
+off one.  The parent's `xtc_xproc_send` into a full channel used to
+block the loop thread; it now parks the sending proc.  The errno tests
+in `xtc_net_recv_frame`, which is shared code, go through the same
+helpers on POSIX, which make the tests they always made.
+
+`test_xproc` (`/m10.10/xproc/parent_send_live`) checks that the
+message arrives while the child lives and that another proc on the
+loop keeps running; `/m10.10/xproc/to_child_full` sends 6000 messages
+of 1 KiB to a child whose root reads only after 1.5 s, past its
+mailbox cap and the socket buffers, and checks that every message
+arrives and that another proc ran during the sends.
 
 ## FIXED (main): on Windows the default `reuseaddr` let a second listener bind a port in use
 
