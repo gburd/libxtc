@@ -895,6 +895,17 @@ unwinds the fiber, and the park's scheduler resources
 are released before the unwind completes, so a killed waiter does not
 leave the fd registered.
 .Pp
+One fd, one waiter: a loop keeps one registration per descriptor number,
+so while one proc or coroutine waits on
+.Fa fd ,
+a second wait on the same number on the same loop is refused with
+.Dv XTC_E_INVAL .
+A reader and a writer that share a socket on one loop give the writer
+its own
+.Xr dup 2
+of it: the same socket under another number, which the two waits do not
+share.
+.Pp
 A closed
 .Fa fd
 is a programming error and returns

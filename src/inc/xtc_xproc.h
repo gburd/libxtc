@@ -189,7 +189,10 @@ XTC_API int  xtc_xproc_send(xtc_xproc_t *p, const void *msg, size_t len);
  * XTC_XPROC_MSG_MAX as the plain calls are.  Codes are theirs, plus
  * XTC_E_INVAL for a negative fd, XTC_E_IO when the platform would not
  * duplicate it (a Windows handle whose type refuses duplication), and
- * XTC_E_AGAIN when TOO MANY DESCRIPTORS ARE ALREADY IN FLIGHT.
+ * XTC_E_AGAIN when TOO MANY DESCRIPTORS ARE ALREADY IN FLIGHT.  They do
+ * not wait out a full channel as the plain calls do: on POSIX one the
+ * receiver has stopped reading also returns XTC_E_AGAIN, with nothing
+ * sent, for the reason below.
  *
  * That last code is a real limit, not a theoretical one: an AF_UNIX
  * socket caps how many SCM_RIGHTS descriptors may be sent but not yet

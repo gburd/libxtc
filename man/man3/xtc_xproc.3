@@ -167,6 +167,10 @@ for a negative
 when the platform would not duplicate it, and
 .Dv XTC_E_AGAIN
 when too many descriptors are already in flight.
+They do not wait out a full channel as the plain calls do: on POSIX a
+channel the receiver has stopped reading also returns
+.Dv XTC_E_AGAIN ,
+with nothing sent, for the reason below.
 .Pp
 That last code is a real limit rather than a theoretical one.  An
 .Dv AF_UNIX
