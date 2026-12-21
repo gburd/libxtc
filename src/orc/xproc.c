@@ -2863,20 +2863,62 @@ done:
 	return 0;
 }
 
+/* The parent-death proc's context; see win_pdeath_proc below. */
+struct win_pdeath_ctx { xtc_pid_t root; };
+static void win_pdeath_proc(void *a);
+
 /*
- * Monitor proc: watch the root, record its exit reason, stop the loop.
- * It does NOT link the root: it has to outlive the root's exit in order
- * to report it, and a link would kill it (or, trapping, complicate the
- * one job it has).
+ * Monitor proc: start the root, the parent-death proc and the reader
+ * thread, then record the root's exit reason and stop the loop.  It
+ * does NOT link the root: it has to outlive the root's exit in order to
+ * report it, and a link would kill it (or, trapping, complicate the one
+ * job it has).  start_rc is the child's exit status when a start fails,
+ * else 0; reader is the thread xtc_xproc_child_main joins.
  */
-struct win_rootmon_ctx { xtc_pid_t root; xtc_loop_t *loop; int *exit_code; };
+struct win_rootmon_ctx {
+	xtc_loop_t *loop;
+	int *exit_code;
+	struct child_root_ctx *rctx;
+	struct win_pdeath_ctx *pctx;
+	struct win_reader_ctx *reader_ctx;
+	HANDLE reader;
+	int start_rc;
+};
 static void
 win_rootmon_proc(void *a)
 {
 	struct win_rootmon_ctx *m = a;
 	void *msg = NULL; size_t n = 0;
 	uint64_t ref = 0;
-	(void)xtc_monitor(m->root, &ref);
+	xtc_pid_t root;
+
+	/*
+	 * Spawn the root AND monitor it atomically, as child_pump_proc does
+	 * on POSIX, where its comment gives the race: a root that exits
+	 * before a later xtc_monitor is reported as XTC_DOWN_NOPROC, and
+	 * the child exits 96.  The parent-death proc goes first, so a
+	 * failure to start it leaves no root running.  Neither runs before
+	 * this proc parks (all three are pinned to this loop), so the
+	 * parent-death proc and the reader read the root's pid after it is
+	 * set.
+	 */
+	if (xtc_proc_spawn(m->loop, win_pdeath_proc, m->pctx, NULL,
+	    NULL) != XTC_OK) {
+		m->start_rc = 7;
+		(void)xtc_loop_stop(m->loop);
+		return;
+	}
+	if (xtc_proc_spawn_monitor(m->loop, child_root_proc, m->rctx, NULL,
+	    &root, &ref) != XTC_OK) {
+		m->start_rc = 4;
+		(void)xtc_loop_stop(m->loop);
+		return;
+	}
+	m->pctx->root = root;
+	/* The blocking control-socket reader, on its own OS thread. */
+	m->reader_ctx->root = root;
+	m->reader = CreateThread(NULL, 0, win_reader_thread, m->reader_ctx,
+	    0, NULL);
 	if (xtc_recv(&msg, &n, -1) == XTC_OK) {
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
 		if (xtc_down_info(msg, n, &di) == XTC_OK && m->exit_code) {
@@ -2927,8 +2969,6 @@ win_rootmon_proc(void *a)
  * root's own exit arrives as a message this proc ignores on its way
  * out, rather than killing it early.
  */
-struct win_pdeath_ctx { xtc_pid_t root; };
-
 static void
 win_pdeath_proc(void *a)
 {
@@ -2992,7 +3032,6 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	struct win_rootmon_ctx mctx;
 	struct win_pdeath_ctx pctx;
 	struct win_reader_ctx *rctxp = NULL;
-	xtc_pid_t root;
 	HANDLE reader = NULL;
 	int exit_code = 0;
 	int rc;
@@ -3041,35 +3080,26 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 
 	rctx.root_fn = root_fn;
 	rctx.arg = arg;
-	if (xtc_proc_spawn(loop, child_root_proc, &rctx, NULL, &root) != XTC_OK) {
-		xtc_loop_destroy(loop);
-		return 4;
-	}
-	/* Monitor the root so the loop stops when it exits. */
-	memset(&mctx, 0, sizeof mctx);
-	mctx.root = root; mctx.loop = loop; mctx.exit_code = &exit_code;
-	if (xtc_proc_spawn(loop, win_rootmon_proc, &mctx, NULL, NULL) != XTC_OK) {
-		xtc_loop_destroy(loop);
-		return 5;
-	}
-	/* The parent-death side (report 28): links the root and exits with
-	 * NOCONNECTION when the reader thread reports the parent gone. */
-	memset(&pctx, 0, sizeof pctx);
-	pctx.root = root;
-	if (xtc_proc_spawn(loop, win_pdeath_proc, &pctx, NULL, NULL) != XTC_OK) {
-		xtc_loop_destroy(loop);
-		return 7;
-	}
-	/* Start the blocking control-socket reader on its own OS thread. */
 	if (__os_calloc(1, sizeof *rctxp, (void **)&rctxp) != XTC_OK) {
 		xtc_loop_destroy(loop);
 		return 6;
 	}
 	rctxp->sock = (SOCKET)ctrl_fd;
-	rctxp->root = root;
-	reader = CreateThread(NULL, 0, win_reader_thread, rctxp, 0, NULL);
+	/* The parent-death side (report 28) links the root and exits with
+	 * NOCONNECTION when the reader thread reports the parent gone. */
+	memset(&pctx, 0, sizeof pctx);
+	/* The monitor proc starts the root, that side, and the reader. */
+	memset(&mctx, 0, sizeof mctx);
+	mctx.loop = loop; mctx.exit_code = &exit_code;
+	mctx.rctx = &rctx; mctx.pctx = &pctx; mctx.reader_ctx = rctxp;
+	if (xtc_proc_spawn(loop, win_rootmon_proc, &mctx, NULL, NULL) != XTC_OK) {
+		__os_free(rctxp);
+		xtc_loop_destroy(loop);
+		return 5;
+	}
 
 	(void)xtc_loop_run(loop);
+	reader = mctx.reader;
 
 	/*
 	 * The root has exited.  Stop the reader, and do not free what it
@@ -3116,6 +3146,8 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 		__os_free(rctxp);   /* the thread never started */
 	}
 	xtc_loop_destroy(loop);
+	if (mctx.start_rc != 0)
+		return mctx.start_rc;
 	return exit_code;
 }
 
