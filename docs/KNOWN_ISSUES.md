@@ -6,6 +6,20 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): on Windows a child whose root ended at once was reported as exit 96
+
+The Windows `xtc_xproc_child_main` spawned the child's root proc and
+only then had another proc monitor it, so a root that ended before that
+proc first ran was already gone when `xtc_monitor` was called.  The
+monitor then got a synthesized `XTC_DOWN_NOPROC` DOWN, and the child
+exited with that reason truncated to 8 bits, 96, whatever the root's
+own code.  POSIX fixed the same race in 1.50 with
+`xtc_proc_spawn_monitor`; the Windows child now spawns its root the
+same way, so the monitor exists before the root can run.
+`test_xproc` (`/m10.10/xproc/exit_at_once`) spawns children whose roots
+end at once with codes 0, 1, and 11 and expects each code in the
+parent's DOWN; on the unfixed library all three arrived as 96.
+
 ## FIXED (main): on Windows `xtc_xproc_destroy` freed the handle a monitor's shadow still read
 
 `xtc_xproc.h` says `xtc_xproc_destroy` is safe while the child is

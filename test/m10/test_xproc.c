@@ -649,12 +649,9 @@ wdm_child_root(void *arg)
 	void *m = NULL;
 	size_t n = 0;
 
-	/* With an arg, exit 3 after a moment: a root that ends before the
-	 * Windows child's monitor of it is armed is reported as 96. */
-	if (arg != NULL) {
-		(void)xtc_proc_sleep(100LL * 1000 * 1000);
+	/* With an arg, exit 3 at once. */
+	if (arg != NULL)
 		xtc_exit_self(3);
-	}
 	(void)xtc_recv(&m, &n, 30000LL * 1000 * 1000);
 	xtc_exit_self(0);
 }
@@ -763,6 +760,90 @@ test_xproc_win_destroy_monitored(const MunitParameter p[], void *d)
 		 * is the shadow having lost the child. */
 		munit_assert_int(c.kind, ==, XTC_DOWN_KIND_EXIT);
 		munit_assert_int(c.reason, ==, i ? 3 : 1);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * A child whose root ends at once: the parent must see the root's own
+ * code.  The Windows child monitored its root only after spawning it,
+ * so a root that ended first was reported as XTC_DOWN_NOPROC, which
+ * reached the parent as exit code 96.  Code 0 is a plain return.
+ */
+static void
+weo_child_root(void *arg)
+{
+	int code = 0;
+
+	if (arg != NULL)
+		memcpy(&code, arg, sizeof code);
+	if (code != 0)
+		xtc_exit_self(code);
+}
+
+struct weo_ctx {
+	xtc_loop_t *loop;
+	int code;
+	int rc;
+	int kind;          /* the DOWN's kind and reason, or -1 */
+	int reason;
+};
+
+static void
+weo_parent_fiber(void *a)
+{
+	struct weo_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	void *m = NULL;
+	size_t n = 0;
+	uint64_t ref = 0;
+
+	c->kind = c->reason = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "weo", "weo_root", &c->code,
+	    sizeof c->code, &child);
+	if (c->rc != XTC_OK)
+		return;
+	if (xtc_xproc_monitor(child, &ref) == XTC_OK &&
+	    xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK &&
+	    xtc_down_info(m, n, &di) == XTC_OK) {
+		c->kind = (int)di.kind;
+		c->reason = di.reason;
+	}
+	xtc_free(m);
+	xtc_xproc_destroy(child);
+}
+
+static MunitResult
+test_xproc_win_exit_at_once(const MunitParameter p[], void *d)
+{
+	static const int codes[] = { 0, 1, 11 };
+	struct weo_ctx c[3];
+	size_t i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("weo_root", weo_child_root),
+	    ==, XTC_OK);
+	for (i = 0; i < 3; i++) {
+		xtc_loop_t *loop = NULL;
+
+		memset(&c[i], 0, sizeof c[i]);
+		c[i].code = codes[i];
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		c[i].loop = loop;
+		munit_assert_int(xtc_proc_spawn(loop, weo_parent_fiber, &c[i],
+		    NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		munit_assert_int(c[i].rc, ==, XTC_OK);
+		munit_logf(MUNIT_LOG_INFO, "code %d: DOWN kind %d reason %d",
+		    c[i].code, c[i].kind, c[i].reason);
+	}
+	/* Logged first, so a failure shows what each code became. */
+	for (i = 0; i < 3; i++) {
+		munit_assert_int(c[i].kind, ==, c[i].code == 0 ?
+		    XTC_DOWN_KIND_CLEAN : XTC_DOWN_KIND_EXIT);
+		munit_assert_int(c[i].reason, ==, c[i].code);
 	}
 	return MUNIT_OK;
 }
@@ -922,6 +1003,8 @@ static MunitTest tests[] = {
 	{ "/destroy_monitored", test_xproc_win_destroy_monitored, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/to_child_full", test_xproc_win_to_child_full, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/exit_at_once", test_xproc_win_exit_at_once, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
@@ -5352,6 +5435,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("wlv_root", wlv_child_root);
 	(void)xtc_xproc_register_entry("wdm_root", wdm_child_root);
 	(void)xtc_xproc_register_entry("wtf_root", wtf_child_root);
+	(void)xtc_xproc_register_entry("weo_root", weo_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);
