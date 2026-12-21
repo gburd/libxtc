@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): on Windows `xtc_xproc_destroy` freed the handle a monitor's shadow still read
+
+`xtc_xproc.h` says `xtc_xproc_destroy` is safe while the child is
+monitored, and on POSIX the shadow proc that reports the DOWN holds its
+own reference to what it reads.  The Windows destroy had no such hold:
+it unregistered the exit wait, closed the process handle and the
+socket, and freed the handle while the shadow, parked between its polls
+of the channel, still pointed at it.  The shadow then read freed memory
+when it woke, and with the exit wait gone nothing set the exit latch it
+waits for, so the monitor got a wrong DOWN or none.  The shadow and the
+handle now share a reference-counted owner of the process handle, the
+socket, and the exit latch, freed by whichever lets go last; destroy
+waits up to 2 s for the terminated child and latches its exit code
+itself, so a parked shadow reports the child's end and then frees the
+owner.  `test_xproc` (`/m10.10/xproc/destroy_monitored`) destroys a
+monitored live child while the shadow is parked, with a free hook that
+poisons each freed block, and expects a DOWN with the terminated
+child's code; it also lets a child exit before the destroy.  On the
+unfixed library the DOWN came as `XTC_DOWN_KIND_NOCONNECTION`, the
+shadow having read the poisoned latch.
+
 ## FIXED (main): `xtc_osproc_spawn` could not start a console child without a console window on Windows
 
 A console program started by a parent with no console of its own (a

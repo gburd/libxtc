@@ -49,6 +49,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <malloc.h>   /* _msize: the poisoning free of /destroy_monitored */
 #include "xtc_fs.h"
 
 #define FD_MARK  "r27"
@@ -624,6 +625,148 @@ test_xproc_win_parent_send_live(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * xtc_xproc_destroy while the shadow is parked between polls of the
+ * channel, and the reverse order.  The Windows destroy freed the handle
+ * the shadow was still reading and unregistered the exit wait that
+ * would have ended it, so the shadow read freed memory and the monitor
+ * never got a DOWN.  The destroy runs with a free hook that poisons and
+ * keeps each block, so a read of a freed one sees the poison rather
+ * than the old contents.
+ */
+static struct __os_alloc_hook g_wdm_real;
+
+static void
+wdm_poison_free(void *p)
+{
+	/* Kept, not freed, so nothing reuses the block while poisoned. */
+	memset(p, 0xa5, _msize(p));
+}
+
+static void
+wdm_child_root(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+
+	/* With an arg, exit 3 after a moment: a root that ends before the
+	 * Windows child's monitor of it is armed is reported as 96. */
+	if (arg != NULL) {
+		(void)xtc_proc_sleep(100LL * 1000 * 1000);
+		xtc_exit_self(3);
+	}
+	(void)xtc_recv(&m, &n, 30000LL * 1000 * 1000);
+	xtc_exit_self(0);
+}
+
+struct wdm_ctx {
+	xtc_loop_t *loop;
+	int exit_first;    /* the child exits before the destroy */
+	int rc;
+	int kind;          /* the DOWN's kind and reason, or -1 */
+	int reason;
+	int done;
+};
+
+static void
+wdm_watchdog(void *a)
+{
+	struct wdm_ctx *c = a;
+	int i;
+
+	for (i = 0; i < 1000; i++) {
+		if (xtc_atomic_load_i32(&c->done, xtc_mo_seq_cst))
+			return;
+		(void)xtc_proc_sleep(10LL * 1000 * 1000);
+	}
+	(void)xtc_loop_stop(c->loop);
+}
+
+static void
+wdm_parent_fiber(void *a)
+{
+	struct wdm_ctx *c = a;
+	struct __os_alloc_hook poison;
+	xtc_xproc_t *child = NULL;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	void *m = NULL;
+	size_t n = 0;
+	uint64_t ref = 0;
+	int one = 1;
+
+	c->kind = c->reason = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wdm", "wdm_root",
+	    c->exit_first ? &one : NULL, c->exit_first ? sizeof one : 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		goto out;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		goto out;
+	}
+	if (!c->exit_first) {
+		/* The shadow is now parked in its poll step. */
+		(void)xtc_proc_sleep(50LL * 1000 * 1000);
+		if (__os_alloc_get_hook(&g_wdm_real) != XTC_OK) {
+			c->rc = XTC_E_STATE;
+			goto out;
+		}
+		poison = g_wdm_real;
+		poison.free = wdm_poison_free;
+		if ((c->rc = __os_alloc_set_hook(&poison)) != XTC_OK)
+			goto out;
+		xtc_xproc_destroy(child);
+		child = NULL;
+	}
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK &&
+	    xtc_down_info(m, n, &di) == XTC_OK) {
+		c->kind = (int)di.kind;
+		c->reason = di.reason;
+	}
+	if (child == NULL)
+		(void)__os_alloc_set_hook(&g_wdm_real);
+	xtc_free(m);
+	xtc_xproc_destroy(child);
+out:
+	xtc_atomic_store_i32(&c->done, 1, xtc_mo_seq_cst);
+}
+
+static MunitResult
+test_xproc_win_destroy_monitored(const MunitParameter p[], void *d)
+{
+	struct wdm_ctx c;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wdm_root", wdm_child_root),
+	    ==, XTC_OK);
+	for (i = 0; i < 2; i++) {
+		xtc_loop_t *loop = NULL;
+
+		memset(&c, 0, sizeof c);
+		c.exit_first = i;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		c.loop = loop;
+		munit_assert_int(xtc_proc_spawn(loop, wdm_parent_fiber, &c,
+		    NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, wdm_watchdog, &c, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		munit_assert_int(c.rc, ==, XTC_OK);
+		munit_logf(MUNIT_LOG_INFO, "exit_first=%d: DOWN kind %d "
+		    "reason %d", i, c.kind, c.reason);
+		/* Destroy terminates the child with code 1; the child that
+		 * goes first exits 3.  Kind NOCONNECTION, or no DOWN at all,
+		 * is the shadow having lost the child. */
+		munit_assert_int(c.kind, ==, XTC_DOWN_KIND_EXIT);
+		munit_assert_int(c.reason, ==, i ? 3 : 1);
+	}
+	return MUNIT_OK;
+}
+
 /* The rest of this suite is POSIX behaviour with no Windows analogue. */
 static MunitResult
 test_xproc_skip(const MunitParameter p[], void *d)
@@ -643,6 +786,8 @@ static MunitTest tests[] = {
 	{ "/send_fd_plain_recv", test_xproc_win_send_fd_plain_recv, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_live", test_xproc_win_parent_send_live, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_monitored", test_xproc_win_destroy_monitored, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
@@ -5071,6 +5216,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("wfc_root", wfc_child_root);
 	(void)xtc_xproc_register_entry("wfo_root", wfo_child_root);
 	(void)xtc_xproc_register_entry("wlv_root", wlv_child_root);
+	(void)xtc_xproc_register_entry("wdm_root", wdm_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);
