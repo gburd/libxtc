@@ -4556,6 +4556,113 @@ test_xproc_frame_over_cap(const MunitParameter p[], void *d)
 }
 
 /*
+ * A plain OS thread in the child that is still inside
+ * xtc_xproc_parent_send when xtc_xproc_child_main tears down.  The
+ * child's senders write through a dup of the channel that child_main
+ * closes on its way out; a thread blocked on a full channel had already
+ * loaded that number, so it then wrote to a closed descriptor, or to
+ * whatever reused the number.  The harness owns the channel, as
+ * /frame_over_cap's does, so the parent reads only once child_main has
+ * finished, and the child refills its descriptor table before the
+ * thread wakes.  The thread's frame must arrive whole, and its next send
+ * must be refused with XTC_E_STATE.
+ *
+ * FAIL BEFORE (measured, this tree, with only the library change
+ * reverted): the parent met end-of-channel inside the frame
+ * (XTC_E_INVAL), and the thread's send failed with XTC_E_INTERNAL
+ * (child exit 16).
+ */
+static pthread_t g_tdn_thr;
+static int g_tdn_started;
+static int g_tdn_rc1 = 1, g_tdn_rc2 = 1;
+
+static void *
+tdn_sender(void *a)
+{
+	static char buf[FS_BIG];
+	(void)a;
+	memset(buf, 't', sizeof buf);
+	g_tdn_rc1 = xtc_xproc_parent_send(buf, sizeof buf);
+	g_tdn_rc2 = xtc_xproc_parent_send("y", 1);
+	return NULL;
+}
+
+static void
+tdn_child_root(void *arg)
+{
+	(void)arg;
+	if (pthread_create(&g_tdn_thr, NULL, tdn_sender, NULL) != 0)
+		xtc_exit_self(0);
+	g_tdn_started = 1;
+	(void)xtc_proc_sleep(200LL * 1000 * 1000);  /* the thread is blocked */
+	xtc_exit_self(0);
+}
+
+static int
+tdn_child_fn(int ctrl_fd, void *arg)
+{
+	int i, r;
+	(void)arg;
+	r = xtc_xproc_child_main(ctrl_fd, tdn_child_root, NULL);
+	/* Take every low number child_main freed, its senders' one too. */
+	for (i = 0; i < 64; i++)
+		(void)open("/dev/null", O_RDONLY);
+	if (r != 0 || !g_tdn_started)
+		return 3;
+	(void)pthread_join(g_tdn_thr, NULL);
+	if (g_tdn_rc1 != XTC_OK)
+		return 10 + (-g_tdn_rc1 & 0x1f);
+	if (g_tdn_rc2 != XTC_E_STATE)
+		return 50 + (-g_tdn_rc2 & 0x1f);
+	return 0;
+}
+
+static MunitResult
+test_xproc_teardown_thread_send(const MunitParameter p[], void *d)
+{
+	xtc_osproc_opts_t oo;
+	xtc_osproc_t *os = NULL;
+	void *m = NULL;
+	size_t n = 0;
+	int64_t waited = 0;
+	int fd, rc, frc, status = 0, wrc;
+	(void)p; (void)d;
+
+	memset(&oo, 0, sizeof oo);
+	oo.size = sizeof oo;
+	oo.name = "tdn";
+	oo.fn = tdn_child_fn;
+	oo.ctrl_socket = 1;
+	rc = xtc_osproc_spawn(&oo, &os);
+	if (rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;   /* no fork-a-callback child here */
+	munit_assert_int(rc, ==, XTC_OK);
+	fd = xtc_osproc_ctrl_fd(os);
+	/* The root exits at 200 ms and child_main tears down behind it. */
+	(void)usleep(500 * 1000);
+	frc = xtc_net_recv_frame(fd, &m, &n, XTC_XPROC_MSG_MAX,
+	    5000LL * 1000 * 1000);
+	if (m != NULL)
+		xtc_free(m);
+	while ((wrc = xtc_osproc_try_wait(os, &status)) != XTC_OK &&
+	    waited < 10000LL * 1000 * 1000) {
+		(void)usleep(20 * 1000);
+		waited += 20LL * 1000 * 1000;
+	}
+	if (wrc != XTC_OK)
+		(void)xtc_osproc_signal(os, SIGKILL);
+	munit_logf(MUNIT_LOG_INFO, "frame rc %d len %zu; child status 0x%x",
+	    frc, n, (unsigned)status);
+	munit_assert_int(wrc, ==, XTC_OK);
+	munit_assert_int(frc, ==, XTC_OK);
+	munit_assert_size(n, ==, FS_BIG);
+	munit_assert_int(WIFEXITED(status), !=, 0);
+	munit_assert_int(WEXITSTATUS(status), ==, 0);
+	xtc_osproc_destroy(os);
+	return MUNIT_OK;
+}
+
+/*
  * The parent's side of the same condition (the lead's steer on F1): a
  * PARENT at RLIMIT_NOFILE receiving a descriptor from its child.  The
  * shadow relay reads the same frames the pump does, so XTC_E_IO must
@@ -5224,6 +5331,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/frame_over_cap", test_xproc_frame_over_cap, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/teardown_thread_send", test_xproc_teardown_thread_send, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/frame_io_relay", test_xproc_frame_io_relay, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/body_forward_fd", test_xproc_body_forward_fd, NULL, NULL,

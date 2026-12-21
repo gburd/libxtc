@@ -629,8 +629,7 @@ __xproc_child_send(const void *msg, size_t len, int fd)
 		return XTC_E_INVAL;
 	if (len > XTC_XPROC_MSG_MAX)
 		return XTC_E_RANGE;
-	ch = xtc_atomic_load_i64(&__xproc_child_ctrl, xtc_mo_acquire);
-	if (ch < 0)
+	if (xtc_atomic_load_i64(&__xproc_child_ctrl, xtc_mo_acquire) < 0)
 		return XTC_E_STATE;   /* not an xtc_xproc child */
 	(void)__os_call_once(&__xproc_child_send_once,
 	    __xproc_child_send_lock_init);
@@ -638,8 +637,16 @@ __xproc_child_send(const void *msg, size_t len, int fd)
 		return XTC_E_NOMEM;
 	if ((rc = xtc_amutex_lock(__xproc_child_send_lock, -1)) != XTC_OK)
 		return rc;
-	rc = fd < 0 ? xtc_net_send_frame((int)ch, msg, len)
-	            : __xproc_fd_send((int)ch, msg, len, fd, NULL);
+	/* Again under the lock: __xproc_child_unpublish closes the number only
+	 * while it holds the lock, so a sender never writes to a closed
+	 * (or reused) descriptor. */
+	ch = xtc_atomic_load_i64(&__xproc_child_ctrl, xtc_mo_acquire);
+	if (ch < 0)
+		rc = XTC_E_STATE;     /* the child is ending */
+	else if (fd < 0)
+		rc = xtc_net_send_frame((int)ch, msg, len);
+	else
+		rc = __xproc_fd_send((int)ch, msg, len, fd, NULL);
 	(void)xtc_amutex_unlock(__xproc_child_send_lock);
 	return rc;
 }
@@ -933,6 +940,36 @@ struct xtc_xproc {
  * now every POSIX platform takes one code path.
  */
 
+/*
+ * Withdraw the senders' descriptor published by xtc_xproc_child_main and
+ * close it.  A plain OS thread may still be inside a send (blocked on a
+ * full channel) after the loop has ended, so the close waits for the lock
+ * that send holds; the -1 goes in first, so a sender queued behind it
+ * finds XTC_E_STATE instead of the number.
+ *
+ * shortcut: the wait is bounded by XPROC_TERM_WAIT_NS, and a send still
+ * blocked after that keeps the descriptor, which then stays open until
+ * the process exits (every library path exits right after this); a
+ * caller of xtc_xproc_child_main that goes on running would need the
+ * send to be interruptible to get it back.
+ */
+static void
+__xproc_child_unpublish(int send_fd)
+{
+	xtc_atomic_store_i64(&__xproc_child_ctrl, -1, xtc_mo_release);
+	(void)__os_call_once(&__xproc_child_send_once,
+	    __xproc_child_send_lock_init);
+	if (__xproc_child_send_lock == NULL) {
+		(void)close(send_fd);  /* no sender can have loaded it */
+		return;
+	}
+	if (xtc_amutex_lock(__xproc_child_send_lock, XPROC_TERM_WAIT_NS) !=
+	    XTC_OK)
+		return;
+	(void)close(send_fd);
+	(void)xtc_amutex_unlock(__xproc_child_send_lock);
+}
+
 /* Runs in the fork'd child (from the osproc fn trampoline).  Stands up a
  * child runtime, spawns the root proc + a pump proc that forwards parent
  * frames into the root's mailbox and watches for the root's exit, then
@@ -1020,6 +1057,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	 * child_pump_proc. */
 	if (xtc_proc_spawn(loop, child_pump_proc, &pctx, NULL, NULL) != XTC_OK) {
 		xtc_loop_destroy(loop);
+		__xproc_child_unpublish(send_fd);
 		if (gc_anchor >= 0)
 			(void)close(gc_anchor);
 		return 5;
@@ -1030,8 +1068,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	 * the loop. */
 	(void)xtc_loop_run(loop);
 	xtc_loop_destroy(loop);
-	xtc_atomic_store_i64(&__xproc_child_ctrl, -1, xtc_mo_release);
-	(void)close(send_fd);
+	__xproc_child_unpublish(send_fd);
 	if (gc_anchor >= 0)
 		(void)close(gc_anchor);
 	if (pctx.spawn_rc != XTC_OK)
