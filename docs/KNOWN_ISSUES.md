@@ -42,11 +42,15 @@ stall since boot; every kernel from 6.4 on does this.  Found by davros
 The listener now reads the file's `some` total when it is created and
 at each event (a trigger descriptor reads the file back from offset
 0), and passes an event on only when the total grew by 150 ms since the
-reading before.  The kernel sends at most one event per 2 s window, so
-that span is a window or more, except for a first event.  It does not
-read the file on a timer: a read runs the kernel's averaging step
-without its trigger step, and reads once a second kept a real 0.4 s
-stall from raising any event.  `test_slab`
+reading before.  The kernel's events are at least 2 s apart; the
+readings, taken when the listener's thread wakes, can be a little
+closer.  Stall already counted at the previous event is not counted
+again, so a second burst within about 2 s of a reported one is passed
+on only if its own new stall reaches 150 ms; a sustained stall at the
+trigger's rate and the first burst after create are always passed on.
+It does not read the file on a timer: a read runs the kernel's
+averaging step without its trigger step, and reads once a second kept a
+real 0.4 s stall from raising any event.  `test_slab`
 (`/m11/slab/pressure_event_needs_stall`) drives the check with recorded
 totals.  On a host up 8 days with 82 s of stall since boot, the
 report's probe saw an event with no stall in 4 of 20 runs before and in

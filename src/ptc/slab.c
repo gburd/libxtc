@@ -1622,9 +1622,13 @@ xtc_slab_reap_all(void)
  * reads as growth and the next window carries over (davros report 38).
  * So the listener reads the total when it is created and at each event,
  * and passes an event on only when the total grew by PSI_STALL_US since
- * the reading before.  The kernel sends at most one event a window, so
- * that span is a window or more, except for a first event that comes
- * sooner.
+ * the reading before.  The kernel's events are a window or more apart;
+ * the readings, taken when the listener's thread wakes, can be a little
+ * closer.  Stall already counted at the previous event is not counted
+ * again, so a second burst within about a window of a reported one is
+ * passed on only if its own new stall reaches PSI_STALL_US; a sustained
+ * stall at the trigger's rate and the first burst after create are
+ * always passed on.
  *
  * NB: the total is read only then.  Reading the file runs the kernel's
  * averaging step without its trigger step, so a listener that read it

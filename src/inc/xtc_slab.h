@@ -252,8 +252,13 @@ XTC_API void          *xtc_slab_resolve(const xtc_slab_t *slab, xtc_slab_off_t o
  * no stall at all (on a group whose stall since boot passed 150 ms), so
  * the listener also reads the file's "some" total, at create and at
  * each event, and passes an event on only when that total grew by
- * 150 ms since the reading before.  The kernel sends at most one event
- * a window, so that span is at least 2 s except for a first event.
+ * 150 ms since the reading before.  The kernel's events are at least
+ * 2 s apart; the readings, taken when the listener's thread wakes, can
+ * be a little closer.  Stall already counted at the previous event is
+ * not counted again, so a second burst within about 2 s of a reported
+ * one is passed on only if its own new stall reaches 150 ms; a sustained
+ * stall at the trigger's rate and the first burst after create are
+ * always passed on.
  * When pressure fires, all registered slab caches are
  * reaped, then fn(2, user) runs ON THAT THREAD (never on a loop): it
  * may block briefly, must not park.  Since 2.6 that thread has the
