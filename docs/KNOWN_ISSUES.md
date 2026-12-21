@@ -208,6 +208,133 @@ another seed, against a new pool, and the first seed again in a fresh
 process; planted bug 285 keeps the old state and fails it at the first
 seed.  `test_par` (`/m9/par/sim_refused`) checks the refusal.
 
+## FIXED (main): on Windows `xtc_xproc_destroy` freed the handle a monitor's shadow still read
+
+`xtc_xproc.h` says `xtc_xproc_destroy` is safe while the child is
+monitored, and on POSIX the shadow proc that reports the DOWN holds its
+own reference to what it reads.  The Windows destroy had no such hold:
+it unregistered the exit wait, closed the process handle and the
+socket, and freed the handle while the shadow, parked between its polls
+of the channel, still pointed at it.  The shadow then read freed memory
+when it woke, and with the exit wait gone nothing set the exit latch it
+waits for, so the monitor got a wrong DOWN or none.  The shadow and the
+handle now share a reference-counted owner of the process handle, the
+socket, and the exit latch, freed by whichever lets go last; destroy
+waits up to 2 s for the terminated child and latches its exit code
+itself, so a parked shadow reports the child's end and then frees the
+owner.  `test_xproc` (`/m10.10/xproc/destroy_monitored`) destroys a
+monitored live child while the shadow is parked, with a free hook that
+poisons each freed block, and expects a DOWN with the terminated
+child's code; it also lets a child exit before the destroy.  On the
+unfixed library the DOWN came as `XTC_DOWN_KIND_NOCONNECTION`, the
+shadow having read the poisoned latch.
+
+## FIXED (main): `xtc_osproc_spawn` could not start a console child without a console window on Windows
+
+A console program started by a parent with no console of its own (a
+service, a detached process, a GUI program) gets a new console, and in
+an interactive session its window shows on the desktop while the child
+runs.  `CreateProcess` avoids that with `CREATE_NO_WINDOW`, which
+`xtc_osproc_spawn` had no way to pass.  Found by davros (report 49):
+its update check runs curl.exe and could not move onto
+`xtc_osproc_spawn` without a window per check.  `xtc_osproc_opts_t`
+has a new field, `no_window`; non-zero adds `CREATE_NO_WINDOW` on
+Windows and is ignored on POSIX.  The default is unchanged, because a
+child that opens `CONOUT$` itself would write to a hidden console.
+`test_osproc` (`/m10/osproc/win_no_window`) checks that a child spawned
+with the field has no console window and one spawned without it has
+one.
+
+## FIXED (main): on Windows a parent got a live child's `xtc_xproc_parent_send` only when the child exited
+
+A parent that called `xtc_xproc_recv_from` received the child's
+messages only once the child exited, and the parent's loop ran nothing
+else in the meantime.  The parent's end of the control socket was left
+blocking, so the relay's read stalled the loop thread until the child
+wrote or exited; and the Windows frame readers and senders tested
+`errno` for a would-block, which Winsock leaves alone (it reports
+`WSAEWOULDBLOCK` through `WSAGetLastError()`), so on a non-blocking
+socket the first empty read ended the relay.  Found by davros (report
+50): an isolated engine's first message, and so the server's start,
+waited for the child's exit.  The parent's end is now non-blocking,
+the readers and senders test Winsock's own code, and the relay polls
+the socket and sleeps its proc between polls, so other procs run.
+The sleep asks for 1 ms but lasts one Windows timer tick, about
+15.6 ms unless some process has raised the timer resolution, so a
+message now arrives within about a tick of the send; an idle relay
+measured 1.4 to 2.9 ms of CPU a second over a 10 s child.
+
+The same errno tests were in the public `xtc_net_recv_frame` and
+`xtc_net_send_frame`, so on Windows both failed with `XTC_E_INTERNAL`
+at the first would-block on any socket, and every `xtc_net` socket is
+non-blocking: a frame that did not arrive or leave in one call failed
+on a listened, accepted, or dialled socket alike.  Off a fiber their
+wait failed at once.  Both now wait, parking a fiber and in `WSAPoll`
+off one.  The parent's `xtc_xproc_send` into a full channel used to
+block the loop thread; it now parks the sending proc.  The errno tests
+in `xtc_net_recv_frame`, which is shared code, go through the same
+helpers on POSIX, which make the tests they always made.
+
+`test_xproc` (`/m10.10/xproc/parent_send_live`) checks that the
+message arrives while the child lives and that another proc on the
+loop keeps running; `/m10.10/xproc/to_child_full` sends 6000 messages
+of 1 KiB to a child whose root reads only after 1.5 s, past its
+mailbox cap and the socket buffers, and checks that every message
+arrives and that another proc ran during the sends.
+
+## FIXED (main): on Windows the default `reuseaddr` let a second listener bind a port in use
+
+`XTC_TCP_OPTS_INIT` sets `reuseaddr`, which set `SO_REUSEADDR` on
+every platform.  On POSIX that lets a listener bind a port held only by
+connections in TIME_WAIT and still refuses one another socket listens
+on.  Windows `SO_REUSEADDR` lets a second socket bind a port in use,
+and which listener got a connection was undefined: two servers started
+on one port both came up.  Found by davros (report 46).  On Windows
+`reuseaddr` now sets `SO_EXCLUSIVEADDRUSE`, so the second listen fails
+as it does on POSIX, and a socket asking for `SO_REUSEADDR` itself
+cannot take the port either.  A restart that finds only idle
+connections in TIME_WAIT on the port rebinds, with the option or
+without it, as measured on loopback, and so did one after the old
+server's accepted end closed with 2 MiB unread by a peer that never
+read.  Microsoft documents one case that differs from POSIX
+`SO_REUSEADDR`: after an `SO_EXCLUSIVEADDRUSE` listener that accepted a
+connection closes, another exclusive socket cannot bind the port until
+that connection is inactive, and a connection with unacknowledged data
+or a peer that never closes may stay active indefinitely; a server
+that shuts its connections down gracefully (shutdown, then read to the
+end) avoids it.  `XTC_TCP_APPLIED_REUSEADDR` reports
+`SO_EXCLUSIVEADDRUSE` on Windows, on a dialled or accepted socket as
+well as a listener (measured: Windows takes the option on each).
+`test_net` (`/m2/net/tcp_port_in_use`) runs on every platform.
+
+## FIXED (main): `xtc_aio_preadn` and `xtc_aio_submitn` parked for good on reads that finished at submit
+
+The native batch paths counted every accepted submit as in flight and
+parked until a completion woke them.  IOCP finishes a `ReadFile` that
+returns at once (any read on a handle opened without
+`FILE_FLAG_OVERLAPPED`, and a read the file cache satisfies) inline
+and posts nothing to the port, so a batch of such reads parked with
+nothing left to wake it: on Windows `xtc_aio_preadn` of a file just
+written never returned.  The simulator's I/O backend with faults off
+also completes inline, and there both calls ended the run with
+`XTC_E_DEADLK`.  Found by davros (report 45): every expert read of
+`--expert-stream` hung its fiber.  Both calls now count what is still
+in flight before they park, as the scalar calls always did.
+`test_aio` (`/aio/preadn_inline`) reads a just-written file in one
+batch, with a watchdog on the loop, and runs in the MSVC set.
+
+## FIXED (main): clang-cl warned about five unused statics on Windows
+
+A clang-cl build of the library at `/W3` printed five
+`-Wunused-function` and `-Wunused-variable` warnings, for definitions
+whose only users sit under a POSIX guard: `child_pump_proc` in
+xproc.c, `topo_scale_capacity` in os_topo.c, `g_handler_installed` in
+preempt.c, and `__slab_tls_once` and `__slab_tls_key_init` in slab.c.
+cl.exe does not warn about unused statics, so the MSVC build was
+already clean.  Found by davros (report 48), whose Windows build
+counts warnings.  Each definition now sits under its users' guard;
+nothing else changed.
+
 ## FIXED (main): a dial9 dump lost a thread's or proc's name once the tail ring wrapped
 
 A proc's `xtc_proc_opts_t.name` and a thread's `xtc_thread_register`
@@ -4508,9 +4635,10 @@ other end.
 `xtc_xproc_spawn` stays POSIX-only, as the pointer form must, but
 everything built on `xtc_xproc_spawn_entry`, including both of these,
 works on Windows too; the Windows shadow already woke on a 20 ms timeout
-to re-check the child's exit latch, so its relay reads with a bounded
-wait rather than parking, because the IOCP backend cannot yet park a
-fiber on an arbitrary socket's readability.  The Windows halves are
+to re-check the child's exit latch, and its relay reads with a bounded
+wait rather than parking, because the IOCP backend keeps one
+registration per socket and a parent's send may be parked on the same
+socket's writability.  The Windows halves are
 compiled by the MSVC targets of the header gate but were NOT run on a
 Windows host this round.  None of this surface is reachable by the
 simulator, measured rather than assumed: under a simulator build

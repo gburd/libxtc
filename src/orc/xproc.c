@@ -428,6 +428,7 @@ child_watch_parent(void)
 	return rc;
 }
 
+#if !defined(_WIN32)
 static void
 child_pump_proc(void *a)
 {
@@ -593,6 +594,7 @@ child_pump_proc(void *a)
 		return;
 	}
 }
+#endif
 
 /* ---- child-to-parent messages (2.4) --------------------------------
  *
@@ -1804,16 +1806,34 @@ xtc_xproc_link(xtc_xproc_t *p)
  * the sentinel is present).
  */
 
-struct xtc_xproc {
+/*
+ * What the shadow proc and the exit-wait callback read, shared by the
+ * xtc_xproc handle and the shadow and freed by whichever releases it
+ * last: the Windows counterpart of struct __xproc_os, for the same
+ * reason.  xtc_xproc_destroy may run while the shadow is parked between
+ * polls of the channel, and the shadow must then still find the process
+ * handle, the socket, and the exit latch when it wakes.  Destroy latches
+ * the child's fate itself, because it unregisters the exit wait.
+ */
+struct __xproc_win_os {
 	xtc_loop_t   *loop;
 	HANDLE        proc;        /* child process handle */
 	HANDLE        wait;        /* RegisterWaitForSingleObject handle */
 	SOCKET        ctrl;        /* parent end of the loopback control pair */
 	int           ctrl_fd;     /* ctrl as an int for xtc_net_* framing */
-	long          os_pid;
 	DWORD         exit_code;
-	int exited; /* set by the wait callback */
+	int           exited;      /* set by the wait callback or destroy */
 	int           wait_failed; /* exit code unknowable: NOCONNECTION */
+	int           refs;
+};
+
+struct xtc_xproc {
+	xtc_loop_t   *loop;
+	struct __xproc_win_os *hold; /* refcounted owner of the three below */
+	HANDLE        proc;        /* == hold->proc */
+	SOCKET        ctrl;        /* == hold->ctrl */
+	int           ctrl_fd;     /* == hold->ctrl_fd */
+	long          os_pid;
 	xtc_pid_t     shadow;
 	int           have_shadow;
 	/* xtc_xproc_recv_from: the proc the shadow relays child messages to
@@ -2253,7 +2273,7 @@ __xproc_accept(SOCKET listener, uint32_t nonce)
 static VOID CALLBACK
 __xproc_exit_cb(PVOID ctx, BOOLEAN timedout)
 {
-	struct xtc_xproc *p = ctx;
+	struct __xproc_win_os *p = ctx;
 	DWORD code = 0;
 	(void)timedout;
 	if (GetExitCodeProcess(p->proc, &code))
@@ -2284,17 +2304,36 @@ __xproc_exit_cb(PVOID ctx, BOOLEAN timedout)
  * xtc_xproc_parent_send frames into that proc's mailbox between latch
  * checks, exactly as the POSIX shadow does -- and, as there, every
  * delivery is queued before this proc exits, so the DOWN comes last.
- * The IOCP loop cannot park a fiber on an arbitrary socket's readability
- * (see KNOWN_ISSUES), so the read is a bounded wait, not a park.
+ * The read polls rather than parks on the socket: the IOCP backend keeps
+ * one registration per socket, and a proc in xtc_xproc_send may be
+ * parked on its writability (see __net_win_wait_readable).
  */
-struct win_shadow_ctx { struct xtc_xproc *p; };
+struct win_shadow_ctx {
+	struct __xproc_win_os *hold;   /* the shadow's OWN reference */
+	xtc_pid_t              inbox_to;  /* NONE = relay nothing */
+};
+
+/* Drop one reference to `h`; the last closes the process handle and the
+ * socket.  The exit wait is already unregistered by then: only
+ * xtc_xproc_destroy, which drops the handle's reference, unregisters it,
+ * and the shadow's reference cannot be the last until destroy has run. */
+static void
+__xproc_win_os_release(struct __xproc_win_os *h)
+{
+	if (xtc_atomic_fetch_sub_i32(&h->refs, 1, xtc_mo_acq_rel) != 1)
+		return;
+	(void)CloseHandle(h->proc);
+	(void)closesocket(h->ctrl);
+	__os_free(h);
+}
 
 /* Deliver one child frame to the inbox; 1 if one was taken, 0 if there
  * was none.  The Windows half of __shadow_relay_one, with the same
  * wait-for-room and stop-relaying rules. */
 static int
-__win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
+__win_relay_one(struct win_shadow_ctx *s, int64_t timeout_ns)
 {
+	struct __xproc_win_os *p = s->hold;
 	void *frame = NULL;
 	size_t flen = 0;
 	int ffd = -1, fsock = 0;
@@ -2311,10 +2350,10 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 		 * see __xproc_relay_deliver.  A full mailbox (XTC_E_AGAIN)
 		 * costs that message and no more -- see __shadow_relay_one,
 		 * which carries the reasoning. */
-		drc = __xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
+		drc = __xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
 		    fsock, ffd < 0);
 		if (drc != XTC_OK && drc != XTC_E_AGAIN)
-			p->inbox_to = XTC_PID_NONE;   /* really gone */
+			s->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
 			__os_free(frame);
 		return 1;
@@ -2336,7 +2375,7 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 	/* Out of step or the channel has ended: stop relaying.  The exit is
 	 * still reported by the caller. */
 	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_INTERNAL)
-		p->inbox_to = XTC_PID_NONE;
+		s->inbox_to = XTC_PID_NONE;
 	return rc == XTC_OK;
 }
 
@@ -2344,8 +2383,8 @@ static void
 win_shadow_proc(void *a)
 {
 	struct win_shadow_ctx *s = a;
-	struct xtc_xproc *p = s->p;
-	int reason, sig;
+	struct __xproc_win_os *p = s->hold;
+	int reason, sig, lost;
 	int died, unlinked = 0;
 #ifdef XTC_HAVE_PROC_TRAP_EXIT
 	/* As shadow_proc: a linked caller's abnormal exit must not kill the
@@ -2353,8 +2392,8 @@ win_shadow_proc(void *a)
 	(void)xtc_proc_trap_exit(1);
 #endif
 	while (!xtc_atomic_load_i32(&p->exited, xtc_mo_seq_cst)) {
-		if (!xtc_pid_is_none(p->inbox_to)) {
-			(void)__win_relay_one(p, XPROC_INBOX_SLICE_NS);
+		if (!xtc_pid_is_none(s->inbox_to)) {
+			(void)__win_relay_one(s, XPROC_INBOX_SLICE_NS);
 			died = __shadow_linker_died(0);
 		} else {
 			died = __shadow_linker_died(XPROC_INBOX_SLICE_NS);
@@ -2370,18 +2409,20 @@ win_shadow_proc(void *a)
 	 * it, for the reason __shadow_relay_step drains on POSIX -- a child
 	 * that sends and dies at once must not lose its last messages, or
 	 * the ordering this relay promises is false. */
-	while (!xtc_pid_is_none(p->inbox_to) && __win_relay_one(p, 0))
+	while (!xtc_pid_is_none(s->inbox_to) && __win_relay_one(s, 0))
 		continue;
+	lost = p->wait_failed ||
+	    xtc_inject_has_attachment("xproc.shadow.wait_fail");
+	sig = __ntstatus_to_signal(p->exit_code);
+	reason = (sig != 0) ? sig : (int)(p->exit_code & 0xff);
 	__os_free(s);
-	if (p->wait_failed ||
-	    xtc_inject_has_attachment("xproc.shadow.wait_fail")) {
+	__xproc_win_os_release(p);   /* last access to p was above */
+	if (lost) {
 		/* As shadow_proc: the child's fate is unknowable. */
 		(void)__xtc_exit_self_kind(XTC_DOWN_KIND_NOCONNECTION,
 		    XTC_DOWN_KIND_NOCONNECTION);
 		return;
 	}
-	sig = __ntstatus_to_signal(p->exit_code);
-	reason = (sig != 0) ? sig : (int)(p->exit_code & 0xff);
 	xtc_exit_self(reason);
 }
 
@@ -2418,7 +2459,7 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 	if (arg_len > 0 && arg == NULL) return XTC_E_INVAL;
 
 	if ((rc = __os_calloc(1, sizeof *p, (void **)&p)) != XTC_OK) return rc;
-	p->proc = NULL; p->wait = NULL; p->ctrl = INVALID_SOCKET;
+	p->proc = NULL; p->ctrl = INVALID_SOCKET;
 	p->ctrl_fd = -1; p->os_pid = -1;
 
 	if ((rc = __xproc_listen(&listener, &port, &nonce)) != XTC_OK) {
@@ -2468,24 +2509,72 @@ xtc_xproc_spawn_entry(xtc_loop_t *loop, const char *name, const char *entry,
 		closesocket(p->ctrl); CloseHandle(p->proc);
 		__os_free(p); return XTC_E_IO;
 	}
+	/* Non-blocking from here, as the POSIX parent's end is: the shadow
+	 * reads it with a bounded wait, and a blocking recv there would
+	 * stall the whole loop until the child wrote or exited. */
+	if ((rc = xtc_net_setnonblock(p->ctrl_fd)) != XTC_OK) {
+		TerminateProcess(p->proc, 1);
+		closesocket(p->ctrl); CloseHandle(p->proc);
+		__os_free(p); return rc;
+	}
+	if ((rc = __os_calloc(1, sizeof *p->hold, (void **)&p->hold))
+	    != XTC_OK) {
+		TerminateProcess(p->proc, 1);
+		closesocket(p->ctrl); CloseHandle(p->proc);
+		__os_free(p); return rc;
+	}
+	p->hold->loop = loop;
+	p->hold->proc = p->proc;
+	p->hold->ctrl = p->ctrl;
+	p->hold->ctrl_fd = p->ctrl_fd;
+	p->hold->refs = 1;
 
 	p->loop = loop;
 	*out = p;
 	return XTC_OK;
 }
 
+/* How often xtc_xproc_destroy looks for a terminated child's end. */
+#define XPROC_WIN_REAP_STEP_NS  (1000LL * 1000)
+
 void
 xtc_xproc_destroy(xtc_xproc_t *p)
 {
+	struct __xproc_win_os *h;
+	DWORD code = 0;
+
 	if (p == NULL) return;
-	if (p->wait != NULL) UnregisterWaitEx(p->wait, INVALID_HANDLE_VALUE);
-	if (p->proc != NULL) {
-		DWORD code = 0;
-		if (GetExitCodeProcess(p->proc, &code) && code == STILL_ACTIVE)
-			TerminateProcess(p->proc, 1);
-		CloseHandle(p->proc);
+	h = p->hold;
+	/* INVALID_HANDLE_VALUE waits for a callback already running, so
+	 * none runs after this and the latch below is ours to set. */
+	if (h->wait != NULL) {
+		(void)UnregisterWaitEx(h->wait, INVALID_HANDLE_VALUE);
+		h->wait = NULL;
 	}
-	if (p->ctrl != INVALID_SOCKET) closesocket(p->ctrl);
+	if (GetExitCodeProcess(h->proc, &code) && code == STILL_ACTIVE)
+		TerminateProcess(h->proc, 1);
+	/* Wait for the end, as on POSIX, and leave the child's fate for a
+	 * shadow still parked: it reports the DOWN, then drops the last
+	 * reference.  The wait sleeps the fiber in steps, so a caller on a
+	 * loop does not stall it. */
+	if (!xtc_atomic_load_i32(&h->exited, xtc_mo_seq_cst)) {
+		int64_t now = 0, end;
+
+		(void)__os_clock_mono(&now);
+		end = now + XPROC_TERM_WAIT_NS;
+		while (WaitForSingleObject(h->proc, 0) != WAIT_OBJECT_0 &&
+		    now < end) {
+			(void)__xtc_fiber_sleep(XPROC_WIN_REAP_STEP_NS);
+			(void)__os_clock_mono(&now);
+		}
+		if (WaitForSingleObject(h->proc, 0) == WAIT_OBJECT_0 &&
+		    GetExitCodeProcess(h->proc, &code))
+			h->exit_code = code;
+		else
+			h->wait_failed = 1;
+		xtc_atomic_store_i32(&h->exited, 1, xtc_mo_seq_cst);
+	}
+	__xproc_win_os_release(h);
 	__os_free(p);
 }
 
@@ -2520,26 +2609,31 @@ static int
 __xproc_ensure_shadow_win(xtc_xproc_t *p)
 {
 	struct win_shadow_ctx *s = NULL;
+	struct __xproc_win_os *h = p->hold;
 	int rc;
 	if (p->have_shadow) return XTC_OK;
 	if ((rc = __os_calloc(1, sizeof *s, (void **)&s)) != XTC_OK) return rc;
-	s->p = p;
+	xtc_atomic_fetch_add_i32(&h->refs, 1, xtc_mo_relaxed);
+	s->hold = h;
+	s->inbox_to = p->inbox_to;
 	/* Spawn the shadow and publish p->shadow BEFORE arming the wait, so
 	 * the shadow is parked and ready when the exit callback wakes the
 	 * loop; the shadow's recv re-check covers the residual race. */
 	if ((rc = xtc_proc_spawn(p->loop, win_shadow_proc, s, NULL,
 	    &p->shadow)) != XTC_OK) {
-		__os_free(s); return rc;
+		__os_free(s);
+		__xproc_win_os_release(h);   /* undo the shadow's ref */
+		return rc;
 	}
-	if (p->wait == NULL) {
-		if (!RegisterWaitForSingleObject(&p->wait, p->proc,
-		    __xproc_exit_cb, p, INFINITE, WT_EXECUTEONLYONCE)) {
+	if (h->wait == NULL) {
+		if (!RegisterWaitForSingleObject(&h->wait, h->proc,
+		    __xproc_exit_cb, h, INFINITE, WT_EXECUTEONLYONCE)) {
 			/* No exit wait: release the shadow, which reports
 			 * NOCONNECTION, instead of leaving it parked forever.
 			 */
-			p->wait = NULL;
-			p->wait_failed = 1;
-			xtc_atomic_store_i32(&p->exited, 1, xtc_mo_seq_cst);
+			h->wait = NULL;
+			h->wait_failed = 1;
+			xtc_atomic_store_i32(&h->exited, 1, xtc_mo_seq_cst);
 		}
 	}
 	p->have_shadow = 1;

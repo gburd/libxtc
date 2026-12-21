@@ -138,7 +138,10 @@ topo_find(const topo_cpu *t, int n, int cpu)
 			return i;
 	return -1;
 }
+#endif
 
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__sun) || \
+    defined(__illumos__)
 /*
  * Scale each CPU's raw speed (max frequency) to a capacity of at most
  * 1024, the fastest CPU's.  raw[i] <= 0 leaves the CPU unknown.

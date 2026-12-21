@@ -110,6 +110,15 @@ typedef struct xtc_osproc_opts {
 	void        *arg;
 
 	int          ctrl_socket;     /* 1: create the control socketpair */
+
+	/* Windows: 1 starts a console program with CREATE_NO_WINDOW, a
+	 * console that shows no window, where by default a parent with no
+	 * console of its own gives the child a new console and its window.
+	 * The child keeps its standard handles either way, but one that
+	 * opens CONOUT$ itself writes to the hidden console.  Ignored on
+	 * POSIX.  64 bits so it lies past the 48-byte struct's tail
+	 * padding, which a caller built before it passes unset. */
+	int64_t      no_window;
 } xtc_osproc_opts_t;
 
 #define XTC_OSPROC_OPTS_INIT { .size = sizeof(xtc_osproc_opts_t) }

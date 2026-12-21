@@ -953,8 +953,10 @@ __xtc_io_defer_del_fd(xtc_io_t *io, int fd)
  * GetQueuedCompletionStatusEx like every socket event -- no pool
  * thread, no hEvent.  fsync has no async form (FlushFileBuffers is
  * synchronous) so it returns XTC_E_NOSYS and xtc_aio offloads it.  An
- * op that completes synchronously (cached data) still posts a
- * completion to the port (we do not skip it), so reaping is uniform.
+ * op that completes synchronously (cached data, any op on a handle
+ * opened without FILE_FLAG_OVERLAPPED, or a read at end of file) posts
+ * NO completion to the port: it is finished here, with a->done set
+ * before this returns, so a caller must look at done before it parks.
  */
 int
 xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)

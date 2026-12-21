@@ -29,6 +29,9 @@
  *	      batch lost its wakeup).
  *	  (d) REPLAY: the same seed reproduces the result hash and the
  *	      scheduler state hash.
+ *	  (e) INLINE: one more run with the faults off, where every read
+ *	      completes at submit and posts no wake (as IOCP does for a
+ *	      cached read), passes (a) to (c) too (davros report 45).
  *
  *	A short read is legal here (the seeded fault model reports one), so
  *	(a) checks the bytes a request actually got, and (b) is about the
@@ -64,6 +67,7 @@ static int  g_done;
 static int  g_early;    /* requests that reported 0 bytes */
 static int  g_wrong;    /* requests whose bytes were not their own */
 static long g_hash;     /* fold of byte counts (replay check) */
+static int  g_faults = 1; /* 0: every completion inline, for (e) */
 
 static void
 fold(long v)
@@ -222,7 +226,8 @@ run_one(uint64_t seed, int *out_ok, int *out_early, int *out_wrong,
 	 * replayable order instead of inline -- the state the park loop has
 	 * to survive.  A small error share, so a short read and an EIO are
 	 * both reached. */
-	xtc_sim_io_faults_enable(50 * 1000LL, 500 * 1000LL, 20);
+	if (g_faults)
+		xtc_sim_io_faults_enable(50 * 1000LL, 500 * 1000LL, 20);
 
 	for (i = 0; i < N_WORKERS; i++)
 		(void)xtc_proc_spawn(xtc_exec_loop(e, i % N_LOOPS),
@@ -252,7 +257,10 @@ int
 main(int argc, char **argv)
 {
 	uint64_t base = 0x70726e; /* "prn" */
-	int n = 16, i, fails = 0;
+	int n = 16, i, fails = 0, in_ok = 0, in_early = 0, in_wrong = 0;
+	int in_rc;
+	long in_h = 0;
+	uint64_t in_st = 0;
 
 	if (argc > 1)
 		base = strtoull(argv[1], NULL, 0);
@@ -300,12 +308,24 @@ main(int argc, char **argv)
 		}
 	}
 
-	if (fails == 0) {
+	/* (e) INLINE: the faults off, so every read completes at submit. */
+	g_faults = 0;
+	in_rc = run_one(base, &in_ok, &in_early, &in_wrong, &in_h, &in_st);
+	if (in_rc != XTC_OK || in_early != 0 || in_wrong != 0 ||
+	    in_ok != N_WORKERS) {
+		printf("  FAIL INLINE: batches whose reads all completed at "
+		    "submit: rc=%d ok=%d/%d early=%d wrong=%d\n", in_rc,
+		    in_ok, N_WORKERS, in_early, in_wrong);
+		in_ok = -1;
+	}
+
+	if (fails == 0 && in_ok == N_WORKERS) {
 		printf("OK: batched-preadn DST -- %d seeds, every request's "
 		    "own bytes and own result under seeded completion order, "
-		    "all replay\n", n);
+		    "all replay, and under inline completion\n", n);
 		return 0;
 	}
-	printf("FAIL: %d/%d batched-preadn seeds failed\n", fails, n);
+	if (fails != 0)
+		printf("FAIL: %d/%d batched-preadn seeds failed\n", fails, n);
 	return 1;
 }

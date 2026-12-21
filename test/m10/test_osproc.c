@@ -786,6 +786,55 @@ win_echo_argv_child(int argc, char **argv)
 }
 
 /*
+ * ---- no_window: a console child without a console window ----
+ * The child is this test binary again, which exits 0 when it has no
+ * console window and 1 when it has one (davros report 49).  Without the
+ * flag the child shares this process's console, or gets a new one with
+ * a window when this process has none, so it has a window either way;
+ * the one exception is a parent whose own console has no window (a
+ * parent started with CREATE_NO_WINDOW), where that half is skipped.
+ */
+static int
+win_console_child(int no_window)
+{
+	char self[MAX_PATH];
+	char *argv[3];
+	xtc_osproc_opts_t o;
+	xtc_osproc_t *h = NULL;
+	int st = -1, spins;
+
+	munit_assert_int(GetModuleFileNameA(NULL, self, MAX_PATH), >, 0);
+	argv[0] = self;
+	argv[1] = (char *)"--console-window";
+	argv[2] = NULL;
+	memset(&o, 0, sizeof o);
+	o.size = sizeof o;
+	o.argv = argv;
+	o.no_window = no_window;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+	for (spins = 0; spins < 10000; spins++) {
+		if (xtc_osproc_try_wait(h, &st) == XTC_OK)
+			break;
+		Sleep(1);
+	}
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFEXITED(st));
+	return WEXITSTATUS(st);
+}
+
+static MunitResult
+test_win_no_window(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+
+	munit_assert_int(win_console_child(1), ==, 0);
+	if (GetConsoleCP() != 0 && GetConsoleWindow() == NULL)
+		return MUNIT_OK;   /* our own console is windowless */
+	munit_assert_int(win_console_child(0), ==, 1);
+	return MUNIT_OK;
+}
+
+/*
  * ---- no handle leak into the child (25.1's other half) ----
  * A listening socket the parent holds must not reach the child: with
  * bInheritHandles TRUE and no handle list it would, and the child
@@ -959,6 +1008,7 @@ static MunitTest tests[] = {
 	{ "/win_no_cwd_search", test_win_no_cwd_search, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_exec",    test_win_exec,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_quoting", test_win_argv_quoting, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/win_no_window", test_win_no_window, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_no_handle_leak", test_win_no_handle_leak, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_signal_wait", test_win_signal_wait, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/win_destroy", test_win_destroy_running, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -980,6 +1030,9 @@ main(int argc, char *argv[])
 	 * before munit sees an argument it does not know. */
 	if (argc > 1 && strcmp(argv[1], "--echo-argv") == 0)
 		return win_echo_argv_child(argc, argv);
+	/* The /win_no_window child: 1 if it has a console window. */
+	if (argc > 1 && strcmp(argv[1], "--console-window") == 0)
+		return GetConsoleWindow() != NULL;
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);
 }

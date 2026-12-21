@@ -49,6 +49,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <malloc.h>   /* _msize: the poisoning free of /destroy_monitored */
 #include "xtc_fs.h"
 
 #define FD_MARK  "r27"
@@ -494,6 +495,410 @@ test_xproc_win_send_fd_plain_recv(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A live child's xtc_xproc_parent_send reaches the parent while the child
+ * still runs, and the parent's loop keeps running meanwhile (davros
+ * report 50).  The parent's end of the channel was left blocking, so the
+ * shadow's read stalled the loop thread until the child wrote or exited,
+ * and its Winsock would-block tested errno, which Winsock leaves alone,
+ * so the first empty read ended the relay.  The child sends, then waits
+ * for the parent's reply; the parent replies only once it has the
+ * message, so a message held back until the exit would stall the child
+ * to its 5 s bound.  A ticker proc on the parent's loop must wake in the
+ * meantime.
+ */
+#define WLV_MARK    "live"
+#define WLV_MARK_N  4
+
+struct wlv_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int got;           /* the child's message arrived before its DOWN */
+	int child_code;    /* the child's exit reason */
+	int64_t got_ms;    /* when, from the spawn */
+	int ticks;         /* the ticker's wakes before the message */
+	int done;
+};
+
+static void
+wlv_child_root(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+	(void)arg;
+
+	if (xtc_xproc_parent_send(WLV_MARK, WLV_MARK_N) != XTC_OK)
+		xtc_exit_self(91);
+	/* Live until the parent answers; 5 s is the hang bound. */
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) != XTC_OK)
+		xtc_exit_self(92);
+	xtc_free(m);
+	xtc_exit_self(0);
+}
+
+static void
+wlv_ticker(void *a)
+{
+	struct wlv_ctx *c = a;
+
+	while (!xtc_atomic_load_i32(&c->done, xtc_mo_seq_cst)) {
+		(void)xtc_proc_sleep(10LL * 1000 * 1000);
+		xtc_atomic_fetch_add_i32(&c->ticks, 1, xtc_mo_seq_cst);
+	}
+}
+
+static void
+wlv_parent_fiber(void *a)
+{
+	struct wlv_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	uint64_t ref = 0;
+	int64_t t0 = xtc_clock_mono();
+	int ticks = 0, go = 1;
+
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wlv", "wlv_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		goto out;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		goto out;
+	}
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+		if (xtc_recv(&m, &n, 15000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
+			c->child_code = di.reason;
+			xtc_free(m);
+			break;
+		}
+		if (n == WLV_MARK_N && memcmp(m, WLV_MARK, WLV_MARK_N) == 0 &&
+		    !c->got) {
+			c->got = 1;
+			c->got_ms = (xtc_clock_mono() - t0) / 1000000;
+			ticks = xtc_atomic_load_i32(&c->ticks, xtc_mo_seq_cst);
+			(void)xtc_xproc_send(child, &go, sizeof go);
+		}
+		xtc_free(m);
+	}
+	c->ticks = ticks;
+	xtc_xproc_destroy(child);
+out:
+	xtc_atomic_store_i32(&c->done, 1, xtc_mo_seq_cst);
+}
+
+static MunitResult
+test_xproc_win_parent_send_live(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct wlv_ctx c;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wlv_root", wlv_child_root),
+	    ==, XTC_OK);
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, wlv_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wlv_ticker, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "message after %lld ms, %d ticks; child "
+	    "exit %d", (long long)c.got_ms, c.ticks, c.child_code);
+	/* Received while the child lived (it exits 0 only after the
+	 * parent's answer to it), and the loop ran other procs meanwhile. */
+	munit_assert_int(c.got, ==, 1);
+	munit_assert_int(c.child_code, ==, 0);
+	munit_assert_int(c.ticks, >, 0);
+	return MUNIT_OK;
+}
+
+/*
+ * xtc_xproc_destroy while the shadow is parked between polls of the
+ * channel, and the reverse order.  The Windows destroy freed the handle
+ * the shadow was still reading and unregistered the exit wait that
+ * would have ended it, so the shadow read freed memory and the monitor
+ * never got a DOWN.  The destroy runs with a free hook that poisons and
+ * keeps each block, so a read of a freed one sees the poison rather
+ * than the old contents.
+ */
+static struct __os_alloc_hook g_wdm_real;
+
+static void
+wdm_poison_free(void *p)
+{
+	/* Kept, not freed, so nothing reuses the block while poisoned. */
+	memset(p, 0xa5, _msize(p));
+}
+
+static void
+wdm_child_root(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+
+	/* With an arg, exit 3 after a moment: a root that ends before the
+	 * Windows child's monitor of it is armed is reported as 96. */
+	if (arg != NULL) {
+		(void)xtc_proc_sleep(100LL * 1000 * 1000);
+		xtc_exit_self(3);
+	}
+	(void)xtc_recv(&m, &n, 30000LL * 1000 * 1000);
+	xtc_exit_self(0);
+}
+
+struct wdm_ctx {
+	xtc_loop_t *loop;
+	int exit_first;    /* the child exits before the destroy */
+	int rc;
+	int kind;          /* the DOWN's kind and reason, or -1 */
+	int reason;
+	int done;
+};
+
+static void
+wdm_watchdog(void *a)
+{
+	struct wdm_ctx *c = a;
+	int i;
+
+	for (i = 0; i < 1000; i++) {
+		if (xtc_atomic_load_i32(&c->done, xtc_mo_seq_cst))
+			return;
+		(void)xtc_proc_sleep(10LL * 1000 * 1000);
+	}
+	(void)xtc_loop_stop(c->loop);
+}
+
+static void
+wdm_parent_fiber(void *a)
+{
+	struct wdm_ctx *c = a;
+	struct __os_alloc_hook poison;
+	xtc_xproc_t *child = NULL;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	void *m = NULL;
+	size_t n = 0;
+	uint64_t ref = 0;
+	int one = 1;
+
+	c->kind = c->reason = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wdm", "wdm_root",
+	    c->exit_first ? &one : NULL, c->exit_first ? sizeof one : 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		goto out;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		goto out;
+	}
+	if (!c->exit_first) {
+		/* The shadow is now parked in its poll step. */
+		(void)xtc_proc_sleep(50LL * 1000 * 1000);
+		if (__os_alloc_get_hook(&g_wdm_real) != XTC_OK) {
+			c->rc = XTC_E_STATE;
+			goto out;
+		}
+		poison = g_wdm_real;
+		poison.free = wdm_poison_free;
+		if ((c->rc = __os_alloc_set_hook(&poison)) != XTC_OK)
+			goto out;
+		xtc_xproc_destroy(child);
+		child = NULL;
+	}
+	if (xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK &&
+	    xtc_down_info(m, n, &di) == XTC_OK) {
+		c->kind = (int)di.kind;
+		c->reason = di.reason;
+	}
+	if (child == NULL)
+		(void)__os_alloc_set_hook(&g_wdm_real);
+	xtc_free(m);
+	xtc_xproc_destroy(child);
+out:
+	xtc_atomic_store_i32(&c->done, 1, xtc_mo_seq_cst);
+}
+
+static MunitResult
+test_xproc_win_destroy_monitored(const MunitParameter p[], void *d)
+{
+	struct wdm_ctx c;
+	int i;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wdm_root", wdm_child_root),
+	    ==, XTC_OK);
+	for (i = 0; i < 2; i++) {
+		xtc_loop_t *loop = NULL;
+
+		memset(&c, 0, sizeof c);
+		c.exit_first = i;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		c.loop = loop;
+		munit_assert_int(xtc_proc_spawn(loop, wdm_parent_fiber, &c,
+		    NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, wdm_watchdog, &c, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		munit_assert_int(c.rc, ==, XTC_OK);
+		munit_logf(MUNIT_LOG_INFO, "exit_first=%d: DOWN kind %d "
+		    "reason %d", i, c.kind, c.reason);
+		/* Destroy terminates the child with code 1; the child that
+		 * goes first exits 3.  Kind NOCONNECTION, or no DOWN at all,
+		 * is the shadow having lost the child. */
+		munit_assert_int(c.kind, ==, XTC_DOWN_KIND_EXIT);
+		munit_assert_int(c.reason, ==, i ? 3 : 1);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * The parent's xtc_xproc_send into a full channel, from a fiber.  The
+ * child's root sleeps while the parent sends more than its mailbox cap
+ * holds (4096) and, past the cap, more than a socket buffer, so the
+ * child's reader thread stops reading and the parent's sends must wait.
+ * On a non-blocking channel the wait parks the sending proc, so a
+ * ticker on the parent's loop runs during the sends, and every message
+ * still arrives.  Like POSIX's /to_child_backpressure.
+ */
+#define WTF_N    6000
+#define WTF_LEN  1024
+
+struct wtf_ctx {
+	xtc_loop_t *loop;
+	int rc;
+	int sent;
+	int got;           /* the child's count, or -1 */
+	int ticks;         /* the ticker's wakes during the sends */
+	int64_t send_ms;
+	int done;
+	int sending;
+};
+
+static void
+wtf_child_root(void *arg)
+{
+	int got = 0;
+	(void)arg;
+
+	(void)xtc_proc_sleep(1500LL * 1000 * 1000);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+
+		if (xtc_recv(&m, &n, 500LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (n == WTF_LEN)
+			got++;
+		xtc_free(m);
+	}
+	(void)xtc_xproc_parent_send(&got, sizeof got);
+	xtc_exit_self(0);
+}
+
+static void
+wtf_ticker(void *a)
+{
+	struct wtf_ctx *c = a;
+
+	while (!xtc_atomic_load_i32(&c->done, xtc_mo_seq_cst)) {
+		(void)xtc_proc_sleep(10LL * 1000 * 1000);
+		if (xtc_atomic_load_i32(&c->sending, xtc_mo_seq_cst))
+			xtc_atomic_fetch_add_i32(&c->ticks, 1, xtc_mo_seq_cst);
+	}
+}
+
+static void
+wtf_parent_fiber(void *a)
+{
+	struct wtf_ctx *c = a;
+	static char buf[WTF_LEN];
+	xtc_xproc_t *child = NULL;
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	uint64_t ref = 0;
+	int64_t t0;
+	int i;
+
+	c->got = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wtf", "wtf_root", NULL, 0,
+	    &child);
+	if (c->rc != XTC_OK)
+		goto out;
+	if (xtc_xproc_recv_from(child, XTC_PID_NONE, NULL) != XTC_OK ||
+	    xtc_xproc_monitor(child, &ref) != XTC_OK) {
+		c->rc = XTC_E_STATE;
+		xtc_xproc_destroy(child);
+		goto out;
+	}
+	t0 = xtc_clock_mono();
+	xtc_atomic_store_i32(&c->sending, 1, xtc_mo_seq_cst);
+	for (i = 0; i < WTF_N; i++)
+		if (xtc_xproc_send(child, buf, sizeof buf) == XTC_OK)
+			c->sent++;
+	xtc_atomic_store_i32(&c->sending, 0, xtc_mo_seq_cst);
+	c->send_ms = (xtc_clock_mono() - t0) / 1000000;
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+
+		if (xtc_recv(&m, &n, 20000LL * 1000 * 1000) != XTC_OK)
+			break;
+		if (xtc_down_info(m, n, &di) == XTC_OK) {
+			xtc_free(m);
+			break;
+		}
+		if (n == sizeof(int))
+			memcpy(&c->got, m, sizeof c->got);
+		xtc_free(m);
+	}
+	xtc_xproc_destroy(child);
+out:
+	xtc_atomic_store_i32(&c->done, 1, xtc_mo_seq_cst);
+}
+
+static MunitResult
+test_xproc_win_to_child_full(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	struct wtf_ctx c;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wtf_root", wtf_child_root),
+	    ==, XTC_OK);
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	c.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, wtf_parent_fiber, &c, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wtf_ticker, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "%d of %d sent in %lld ms, %d ticks; child "
+	    "got %d", c.sent, WTF_N, (long long)c.send_ms, c.ticks, c.got);
+	munit_assert_int(c.sent, ==, WTF_N);
+	munit_assert_int(c.got, ==, WTF_N);
+	munit_assert_int(c.ticks, >, 0);
+	return MUNIT_OK;
+}
+
 /* The rest of this suite is POSIX behaviour with no Windows analogue. */
 static MunitResult
 test_xproc_skip(const MunitParameter p[], void *d)
@@ -512,6 +917,12 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_fd_plain_recv", test_xproc_win_send_fd_plain_recv, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/parent_send_live", test_xproc_win_parent_send_live, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_monitored", test_xproc_win_destroy_monitored, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/to_child_full", test_xproc_win_to_child_full, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
@@ -5398,6 +5809,9 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("wfs_root", wfs_child_root);
 	(void)xtc_xproc_register_entry("wfc_root", wfc_child_root);
 	(void)xtc_xproc_register_entry("wfo_root", wfo_child_root);
+	(void)xtc_xproc_register_entry("wlv_root", wlv_child_root);
+	(void)xtc_xproc_register_entry("wdm_root", wdm_child_root);
+	(void)xtc_xproc_register_entry("wtf_root", wtf_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);

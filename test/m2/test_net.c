@@ -94,6 +94,37 @@ test_tcp_listen_dial(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ----- a port in use ------------------------------------------
+ * A second listen on a port another socket listens on fails, with the
+ * default opts (reuseaddr = 1) and without.  On Windows the default used
+ * to set SO_REUSEADDR, which there lets the second socket bind, and
+ * which listener got a connection was undefined (davros report 46).
+ */
+static MunitResult
+test_tcp_port_in_use(const MunitParameter p[], void *d)
+{
+	xtc_tcp_opts_t opts = XTC_TCP_OPTS_INIT;
+	xtc_tcp_opts_t noreuse = XTC_TCP_OPTS_INIT;
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof sa;
+	int lfd = -1, fd = -1, port;
+	(void)p; (void)d;
+
+	noreuse.reuseaddr = 0;
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", 0, &opts,
+	    &lfd), ==, XTC_OK);
+	memset(&sa, 0, sizeof sa);
+	munit_assert_int(getsockname(lfd, (struct sockaddr *)&sa, &salen),
+	    ==, 0);
+	port = ntohs(sa.sin_port);
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", port,
+	    &opts, &fd), !=, XTC_OK);
+	munit_assert_int(xtc_net_listen(XTC_NET_INET, "127.0.0.1", port,
+	    &noreuse, &fd), !=, XTC_OK);
+	xtc_net_close(lfd);
+	return MUNIT_OK;
+}
+
 /* ----- listen backlog ------------------------------------------
  * xtc_net_listen hard-coded listen(fd, 128): a burst of connections
  * beyond that overflowed the accept queue (20k clients: 5926 had not
@@ -922,6 +953,7 @@ test_send_zc(const MunitParameter p[], void *d)
 static MunitTest tests[] = {
 	{ "/tcp_listen_dial", test_tcp_listen_dial, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tcp_knobs",       test_tcp_knobs,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/tcp_port_in_use", test_tcp_port_in_use, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tcp_applied_mask", test_tcp_applied_mask, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/tcp_applied_failure", test_tcp_applied_failure, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
