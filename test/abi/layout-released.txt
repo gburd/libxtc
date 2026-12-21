@@ -344,13 +344,14 @@ xtc_net_dgram_t.addr off=40 size=136
 xtc_notify_opts_t size=16 align=8
 xtc_notify_opts_t.size off=0 size=8
 xtc_notify_opts_t.spin_ns off=8 size=8
-xtc_osproc_opts_t size=48 align=8
+xtc_osproc_opts_t size=56 align=8
 xtc_osproc_opts_t.size off=0 size=8
 xtc_osproc_opts_t.name off=8 size=8
 xtc_osproc_opts_t.argv off=16 size=8
 xtc_osproc_opts_t.fn off=24 size=8
 xtc_osproc_opts_t.arg off=32 size=8
 xtc_osproc_opts_t.ctrl_socket off=40 size=4
+xtc_osproc_opts_t.no_window off=48 size=8
 xtc_par_info_t size=80 align=8
 xtc_par_info_t.size off=0 size=8
 xtc_par_info_t.name off=8 size=16
@@ -532,7 +533,7 @@ xtc_sup_opts_t.on_child_down off=40 size=8
 xtc_sup_opts_t.on_child_down_user off=48 size=8
 xtc_sup_opts_t.registry off=56 size=8
 xtc_sup_opts_t.wait_children off=64 size=4
-xtc_svr_callbacks_t size=56 align=8
+xtc_svr_callbacks_t size=72 align=8
 xtc_svr_callbacks_t.size off=0 size=8
 xtc_svr_callbacks_t.init off=8 size=8
 xtc_svr_callbacks_t.handle_call off=16 size=8
@@ -540,6 +541,8 @@ xtc_svr_callbacks_t.handle_cast off=24 size=8
 xtc_svr_callbacks_t.handle_info off=32 size=8
 xtc_svr_callbacks_t.terminate off=40 size=8
 xtc_svr_callbacks_t.handle_continue off=48 size=8
+xtc_svr_callbacks_t.handle_cast_info off=56 size=8
+xtc_svr_callbacks_t.handle_info_info off=64 size=8
 xtc_svr_child_t size=24 align=8
 xtc_svr_child_t.size off=0 size=8
 xtc_svr_child_t.cb off=8 size=8
@@ -668,7 +671,7 @@ xtc_waker_t.task off=8 size=8
 xtc_xpid_t size=24 align=8
 xtc_xpid_t.child off=0 size=8
 xtc_xpid_t.local_pid off=8 size=16
-xtc_xproc_sup_t size=64 align=8
+xtc_xproc_sup_t size=72 align=8
 xtc_xproc_sup_t.size off=0 size=8
 xtc_xproc_sup_t.entry off=8 size=8
 xtc_xproc_sup_t.name off=16 size=8
@@ -676,3 +679,4 @@ xtc_xproc_sup_t.arg off=24 size=8
 xtc_xproc_sup_t.arg_len off=32 size=8
 xtc_xproc_sup_t.recv_to off=40 size=16
 xtc_xproc_sup_t.forward off=56 size=8
+xtc_xproc_sup_t.notify_down off=64 size=8
