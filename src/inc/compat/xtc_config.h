@@ -30,7 +30,7 @@
 #define XTC_VERSION_MAJOR  3
 #define XTC_VERSION_MINOR  0
 #define XTC_VERSION_PATCH 0
-#define XTC_VERSION_STRING "3.0.0"
+#define XTC_VERSION_STRING "2026.12.21"
 
 /* Completion-based I/O backend for Windows. */
 #define XTC_IO_BACKEND_IOCP 1
