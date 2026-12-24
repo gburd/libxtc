@@ -7481,6 +7481,21 @@ __xtc_monitor_for(xtc_pid_t watcher, xtc_pid_t target)
 	return __monitor(NULL, watcher, target, NULL);
 }
 
+/* Whether the caller's monitor `ref` is yet to fire: see proc_int.h. */
+int
+__xtc_monitor_pending(uint64_t ref)
+{
+	struct xtc_proc *self = __proc_reanchor(__current_proc);
+	struct mon_entry *w;
+
+	if (self == NULL || ref == 0)
+		return 0;
+	for (w = self->monitors; w != NULL; w = w->next)
+		if (w->ref == ref)
+			return xtc_atomic_load_i32(&w->refs, xtc_mo_acquire) > 1;
+	return 0;
+}
+
 /*
  * Monitor `target` for `watcher`.  With `self` (the caller, and the
  * watcher) the watcher's entry goes on self's list, where xtc_demonitor

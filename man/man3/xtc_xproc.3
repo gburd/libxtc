@@ -12,12 +12,15 @@
 .Nm xtc_xproc_send ,
 .Nm xtc_xproc_send_fd ,
 .Nm xtc_xproc_recv_from ,
+.Nm xtc_xproc_notify_end ,
+.Nm xtc_xproc_end_info ,
 .Nm xtc_xproc_parent_send ,
 .Nm xtc_xproc_parent_send_fd ,
 .Nm xtc_xproc_monitor ,
 .Nm xtc_xproc_link ,
 .Nm xtc_xproc_child_main ,
 .Nm xtc_xproc_child_body ,
+.Nm xtc_xproc_up_info ,
 .Nm xtc_xproc_win_child_maybe
 .Nd cross-fork spawn, send, and monitor
 .Sh LIBRARY
@@ -41,6 +44,10 @@
 .Ft int
 .Fn xtc_xproc_recv_from "xtc_xproc_t *p" "xtc_pid_t to" "xtc_pid_t *out_from"
 .Ft int
+.Fn xtc_xproc_notify_end "xtc_xproc_t *p"
+.Ft int
+.Fn xtc_xproc_end_info "const void *msg" "size_t len" "xtc_pid_t *out_from"
+.Ft int
 .Fn xtc_xproc_parent_send "const void *msg" "size_t len"
 .Ft int
 .Fn xtc_xproc_parent_send_fd "const void *msg" "size_t len" "int fd"
@@ -52,6 +59,8 @@
 .Fn xtc_xproc_child_main "int ctrl_fd" "xtc_xproc_root_fn root_fn" "void *arg"
 .Ft void
 .Fn xtc_xproc_child_body "void *arg"
+.Ft int
+.Fn xtc_xproc_up_info "const void *msg" "size_t len" "xtc_pid_t *out_from"
 .Ft int
 .Fn xtc_xproc_win_child_maybe "int argc" "char **argv"
 .Sh DESCRIPTION
@@ -504,7 +513,6 @@ returns
 and the child's own pump shuts the child PROCESS down; see
 .Sx When the parent dies
 below.
-.Pp
 .Fn xtc_xproc_monitor
 monitors the child from the calling fiber.  When the child exits,
 crashes, or its control channel dies, the caller receives a normal xtc
@@ -588,6 +596,52 @@ is the child-side entry that
 .Fn xtc_xproc_spawn
 arranges automatically; it is public so a re-exec'd child can re-enter
 its runtime.
+.Ss When the child crashes
+A dying process keeps its descriptors open until the kernel has written
+its core, and for a large process that takes minutes.  So the end of
+the channel, the exit and the DOWN all wait for the core, and a parent
+that reads only those keeps sending work to a child that is already
+gone.
+.Fn xtc_crash_handler_install ,
+called in the child, closes the child's side of the channel when a
+fatal signal arrives, before the dump and the core: the relay then sees
+the end of the channel at once.
+.Fn xtc_xproc_notify_end ,
+called before
+.Fn xtc_xproc_recv_from ,
+asks for the receiver to be told: it gets one
+.Dv XTC_MSG_SYS
+message, from the pid the child's messages come from, when the child's
+end of the channel closes, after the last message and before the DOWN.
+.Fn xtc_xproc_end_info
+decodes it, returning
+.Dv XTC_OK
+and the pid in
+.Fa *out_from
+.Pq which may be Dv NULL ,
+or
+.Dv XTC_E_INVAL
+for any other message.
+Every child sends one, however it ends; a child that crashes under the
+handler sends it as the signal arrives, and the DOWN, with the real
+signal, follows when the child is reaped.
+A receiver that sees it knows the child will send nothing more and
+should get no more work.
+A child without the handler sends it with the DOWN.
+.Fn xtc_xproc_notify_end
+returns
+.Dv XTC_OK ,
+.Dv XTC_E_STATE
+once a
+.Fn xtc_xproc_recv_from ,
+monitor or link has started the relay,
+.Dv XTC_E_INVAL
+for a NULL or destroyed handle, and
+.Dv XTC_E_NOSYS
+on Windows, where there is no crash handler to close the channel early
+yet; there a crashed child's end still waits for its dump.
+Through v2026.12.21 the receiver learned of a crash only from the DOWN,
+after the core (davros report 63).
 .Ss When the parent dies
 Since 2.5 a child does not outlive its parent.  Whatever ends the parent
 -- a crash, a
@@ -840,6 +894,77 @@ receiver did not ask for, which
 does not know.  Through v2026.12.18
 .Va recv_to
 never learned that a child had died (davros report 56).
+.Pp
+With
+.Va notify_up
+nonzero
+.Pq 3.0
+.Va recv_to
+also receives an
+.Dv XTC_MSG_SYS
+message when each incarnation starts, naming the pid that
+incarnation's messages and DOWN will come from.
+.Fn xtc_xproc_up_info
+decodes it: it returns
+.Dv XTC_OK
+and stores the pid in
+.Fa *out_from
+.Pq which may be Dv NULL ,
+or
+.Dv XTC_E_INVAL
+for any other message.
+The start reaches
+.Va recv_to
+before the first message of its incarnation, and after every message
+and the DOWN of the incarnation before, so a router can send a new child
+its work, or monitor it, before the child has said anything, and can
+reject a message from a pid that is neither the current incarnation nor
+one whose DOWN it has had.
+The start comes from the body, not from the pid it names.
+Like
+.Fn xtc_down_info ,
+the decoder reads bytes only; a receiver that must not be fooled by its
+peers takes the message with
+.Fn xtc_recv_match_info
+and checks
+.Dv XTC_MSG_SYS .
+When the body is killed
+.Po
+.Fn xtc_exit_pid ,
+.Fn xtc_sup_stop ,
+a group restart
+.Pc
+rather than ending on its child's DOWN, its exit waits for the dying
+incarnation's last message to reach
+.Va recv_to ,
+for up to 4 seconds from the kill
+.Po the longest
+.Fn xtc_xproc_destroy
+takes
+.Pc ,
+before the supervisor can start the next one.
+A
+.Va recv_to
+that takes nothing for longer than that, while the dead child's messages
+wait for room in its mailbox, may see the next start before them.
+Through v2026.12.21
+.Va recv_to
+learned an incarnation's pid only from its first message (davros report
+59).
+.Pp
+With
+.Va notify_end
+nonzero
+.Pq 3.0
+.Va recv_to
+also receives each incarnation's end notice, as
+.Fn xtc_xproc_notify_end
+describes
+.Pq see Sx When the child crashes :
+with all three fields set it sees, for each incarnation, its start, its
+messages, its end notice and its DOWN.
+It is ignored on Windows.
+.Pp
 A supervisor started with
 .Va wait_children
 waits for this child, which is up once its process exists and is
@@ -953,6 +1078,13 @@ which its monitor sees as an
 The I/O backend is chosen at configure time, so a child cannot fall back
 to another one.
 .Pp
+.Fn xtc_xproc_up_info
+returns
+.Dv XTC_OK
+for an incarnation-start message and
+.Dv XTC_E_INVAL
+for any other.
+.Pp
 .Fn xtc_xproc_destroy
 returns no value.
 .Sh NOTES
@@ -990,11 +1122,14 @@ CONVENTIONS):
 .It Dv ANY
 any thread, on or off a loop; does not wait long.
 .br
+.Fn xtc_xproc_end_info ,
+.Fn xtc_xproc_notify_end ,
 .Fn xtc_xproc_os_pid ,
 .Fn xtc_xproc_register_entry ,
 .Fn xtc_xproc_send_fd ,
 .Fn xtc_xproc_spawn ,
-.Fn xtc_xproc_spawn_entry
+.Fn xtc_xproc_spawn_entry ,
+.Fn xtc_xproc_up_info
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
 .br
@@ -1062,3 +1197,12 @@ also appeared in 2.5; before it a supervised child process could receive
 only the
 .Xr xtc_app 3
 drain, and killing its body left the process running.
+.Va xtc_xproc_sup_t.notify_down ,
+.Va notify_up
+and
+.Va notify_end ,
+.Fn xtc_xproc_up_info ,
+.Fn xtc_xproc_notify_end
+and
+.Fn xtc_xproc_end_info
+appeared in 3.0.

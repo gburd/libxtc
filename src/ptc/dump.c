@@ -281,7 +281,51 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 
 #include <poll.h>
 #include <pthread.h>
+#include <sys/socket.h>   /* shutdown: ending an xproc child's channel */
 #include <time.h>
+
+/*
+ * This process's xtc_xproc channel to its parent: the process id that
+ * set it in the high 32 bits and the descriptor in the low 32, or -1.
+ * Set by xtc_xproc_child_main once the channel is up, cleared before the
+ * descriptor is closed (see proc_int.h).  The crash handler shuts the
+ * channel's write side before anything else, so the parent learns that
+ * this child is ending while the dump and the kernel's core are still
+ * being written: the kernel keeps a dumping process's descriptors open
+ * until its core is out, which for a large process takes minutes
+ * (davros report 63).
+ *
+ * The process id is there for a fork(): a child of this process inherits
+ * the value and, unless it closed it, the socket, and its crash must not
+ * end the channel of the healthy process that forked it.  Only the write
+ * side is shut: shutting the read side too would make the child's own
+ * pump read end-of-channel and take its orderly exit (240), which can
+ * end the process before the re-raise, so the parent would get exit 240
+ * and no core instead of the signal.  getpid, shutdown and a lock-free
+ * atomic load are async-signal-safe.
+ */
+static int64_t dump_xproc_channel = -1;
+
+void
+__xtc_crash_channel_set(int fd)
+{
+	int64_t v = -1;
+
+	if (fd >= 0)
+		v = (int64_t)((uint64_t)(uint32_t)getpid() << 32 |
+		    (uint32_t)fd);
+	xtc_atomic_store_i64(&dump_xproc_channel, v, xtc_mo_release);
+}
+
+static void
+dump_end_channel(void)
+{
+	int64_t v = xtc_atomic_load_i64(&dump_xproc_channel,
+	    xtc_mo_acquire);
+
+	if (v >= 0 && (uint32_t)((uint64_t)v >> 32) == (uint32_t)getpid())
+		(void)shutdown((int)(uint32_t)v, SHUT_WR);
+}
 
 /*
  * Who is in the handler, kept with no thread-local storage: in a shared
@@ -394,6 +438,8 @@ crash_handler(int sig)
 	void *frames[64];
 	int n, waiters, me, again, owner = -1;
 
+	/* Tell an xproc parent first: nothing below may delay that. */
+	dump_end_channel();
 	/* Re-entrancy guard: a fault inside the dump must not loop. */
 	me = dump_slot_of(&again);
 	if (me < 0) {
@@ -476,6 +522,13 @@ int
 xtc_crash_handler_install(void)
 {
 	return XTC_E_NOSYS;
+}
+
+/* No crash handler here to end the channel from. */
+void
+__xtc_crash_channel_set(int fd)
+{
+	(void)fd;
 }
 
 #endif

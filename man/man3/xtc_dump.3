@@ -106,6 +106,12 @@ other fault (one on a plain thread, in a critical section, a stack
 overflow) to this handler, which dumps and dies;
 .Dv SIGABRT
 is always this handler's.
+In an
+.Xr xtc_xproc 3
+child it first shuts the write side of the child's channel to its
+parent, so the parent sees the child end at once rather than once the
+dump and the core are written, which for a large process takes minutes
+.Pq Fn xtc_xproc_notify_end ; davros report 63 .
 It is idempotent and installs handlers only
 for faults -- never for
 .Dv SIGCHLD , SIGTERM ,
