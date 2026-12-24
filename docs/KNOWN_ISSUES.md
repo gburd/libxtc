@@ -26,7 +26,7 @@ accepted and ignored on Windows, so every transfer there is buffered
 and takes any alignment, but `xtc_fs.h` and `xtc_fs(3)` did not say
 that the 4096 is advisory there, and gave a reason for the ignored flag
 that no longer holds (`xtc_fs_open` has opened through `CreateFile`
-since 2.9).  Both now say it.  The answer itself stays 4096: the
+since 2.4).  Both now say it.  The answer itself stays 4096: the
 contract is what a direct transfer would need, whether or not the
 descriptor is direct, and 4096 covers the physical sector size of every
 common device, which is what Windows asks an unbuffered transfer to
