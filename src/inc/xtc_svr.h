@@ -106,9 +106,9 @@ typedef struct xtc_svr_callbacks {
  *     and not on a proc: as from a plain thread.
  *
  * info->flags is XTC_MSG_SYS for a message the library sent (a DOWN,
- * link EXIT, ROOM or start ack) and 0 otherwise.  info->data and
- * info->data_size are NULL and 0 (the callback has msg and size), and
- * info->fd is -1.
+ * link EXIT, ROOM, start ack, or xtc_xproc incarnation start) and 0
+ * otherwise.  info->data and info->data_size are NULL and 0 (the
+ * callback has msg and size), and info->fd is -1.
  */
 
 /* Set the callbacks with designated initializers after it:

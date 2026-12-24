@@ -82,6 +82,7 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * PUBLIC: int  xtc_xproc_link __P((xtc_xproc_t *));
  * PUBLIC: int  xtc_xproc_child_main __P((int, xtc_xproc_root_fn, void *));
  * PUBLIC: void xtc_xproc_child_body __P((void *));
+ * PUBLIC: int  xtc_xproc_up_info __P((const void *, size_t, xtc_pid_t *));
  * PUBLIC: int  xtc_xproc_win_child_maybe __P((int, char **));
  */
 
@@ -485,6 +486,21 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     the receiver did not ask for, which xtc_demonitor does not know.
  *     Through v2026.12.18 recv_to never learned that a child had died
  *     (davros report 56).
+ *   - notify_up (optional, 3.0): when nonzero and recv_to is set, recv_to
+ *     also receives an XTC_MSG_SYS message at the start of each
+ *     incarnation, naming the pid that incarnation's messages and DOWN
+ *     will come from; decode it with xtc_xproc_up_info.  It arrives
+ *     before the first of them, and after every message and the DOWN of
+ *     the incarnation before, so a receiver can tell an incarnation that
+ *     has started and not yet spoken (to send it work, or monitor it)
+ *     from one it has not heard of.  It comes from the body, not from
+ *     that pid.  When the body is killed (xtc_exit_pid, xtc_sup_stop, a
+ *     group restart) it waits for the dying incarnation's last message
+ *     to reach recv_to before it ends, for up to 2 s: a recv_to that
+ *     takes nothing for longer than that, while the dead child's
+ *     messages wait for room, may see the next start before them.
+ *     Through v2026.12.21 recv_to learned an incarnation's pid only from
+ *     its first message (davros report 59).
  *   - forward (optional, 2.5): when nonzero, every message the body
  *     receives that is not its child's DOWN is passed to the child
  *     process with xtc_xproc_send, in arrival order.  The body is the
@@ -555,12 +571,26 @@ typedef struct xtc_xproc_sup {
 	 * padding that a later field could not portably claim. */
 	int64_t     forward;
 	int64_t     notify_down; /* recv_to gets each child's DOWN (3.0) */
+	int64_t     notify_up;   /* recv_to gets each child's pid first (3.0) */
 } xtc_xproc_sup_t;
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }
 
 /* @context HANDLER */
 XTC_API void xtc_xproc_child_body(void *arg);
+
+/*
+ * Decode the incarnation-start message xtc_xproc_sup_t.notify_up sends
+ * recv_to: XTC_OK with the pid the incarnation's messages and DOWN come
+ * from in *out_from (out_from may be NULL), or XTC_E_INVAL for any other
+ * message.  Like xtc_down_info it reads bytes only, so a receiver that
+ * must not be fooled by its peers takes the message with
+ * xtc_recv_match_info and checks XTC_MSG_SYS.
+ *
+ * @context ANY
+ */
+XTC_API int  xtc_xproc_up_info(const void *msg, size_t len,
+                               xtc_pid_t *out_from);
 
 /*
  * The re-exec'd child image's entry point, on every platform (the name

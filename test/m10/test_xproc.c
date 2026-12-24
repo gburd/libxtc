@@ -3680,7 +3680,9 @@ test_xproc_parent_send_edges(const MunitParameter p[], void *d)
  *    With notify_down set, the receiver also gets each incarnation's
  *    DOWN, after its frames and from their pid (davros report 56): a
  *    proc holding a child's results can tell when it has the last of
- *    them, and which incarnation sent each.
+ *    them, and which incarnation sent each.  With notify_up set, it gets
+ *    each incarnation's start first, naming that pid (davros report 59),
+ *    so the order is start, frames, DOWN, start, and so on.
  *
  * 2. A child process that exits NORMALLY.  With a TRANSIENT spec a clean
  *    exit must be left alone: exactly one incarnation, no restart.  This
@@ -3738,6 +3740,13 @@ struct supk_ctx {
 	int      downs[4];
 	int      down_kind[4];
 	int      misorder;
+	/* With notify_up: each incarnation's start message, the pid it
+	 * named, and whether a start must precede every incarnation.  A
+	 * start that comes before the previous incarnation's DOWN, or a
+	 * first frame from a pid no start named, is a misorder. */
+	int      want_up;
+	int      n_up;
+	xtc_pid_t up_from[4];
 };
 
 static void
@@ -3766,12 +3775,21 @@ supk_counter(void *a)
 			return;
 		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+		xtc_pid_t up = XTC_PID_NONE;
 		int i, tag = 0;
 		if (xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi,
 		    deadline - now) != XTC_OK)
 			continue;
 		i = c->n - 1;
 		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_xproc_up_info(m, n, &up) == XTC_OK) {
+			if (c->n_up != c->n ||
+			    (c->n > 0 && (i >= 4 || c->downs[i] != 1)))
+				c->misorder++;
+			if (c->n_up < 4)
+				c->up_from[c->n_up] = up;
+			c->n_up++;
+		} else if ((mi.flags & XTC_MSG_SYS) != 0 &&
 		    xtc_down_info(m, n, &di) == XTC_OK) {
 			if (i < 0 || i >= 4 || !xtc_pid_eq(mi.from, c->from[i]))
 				c->misorder++;
@@ -3785,6 +3803,11 @@ supk_counter(void *a)
 					c->from[c->n] = mi.from;
 					if (c->n > 0 && xtc_pid_eq(mi.from,
 					    c->from[c->n - 1]))
+						c->misorder++;
+					if (c->want_up &&
+					    (c->n_up != c->n + 1 ||
+					    !xtc_pid_eq(mi.from,
+					    c->up_from[c->n])))
 						c->misorder++;
 				}
 				c->n++;
@@ -3832,6 +3855,8 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	xs.arg_len = sizeof mode;
 	xs.recv_to = counter;
 	xs.notify_down = 1;
+	xs.notify_up = 1;
+	c.want_up = 1;
 
 	opts.max_restarts = 2;
 	opts.on_child_down = supk_on_down;
@@ -3868,13 +3893,15 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	 * gap between one child dying and the next one running. */
 	munit_assert_int64(c.at[1] - c.at[0], >=, 40 * SUPK_MS);
 	munit_assert_int64(c.at[2] - c.at[1], >=, 80 * SUPK_MS);
-	/* notify_down: every frame of an incarnation, then exactly one DOWN
-	 * from the same pid, carrying the crash; each incarnation from a new
-	 * pid. */
-	munit_logf(MUNIT_LOG_INFO, "receiver: frames %d %d %d, downs %d %d "
-	    "%d, misordered %d", c.frames[0], c.frames[1], c.frames[2],
-	    c.downs[0], c.downs[1], c.downs[2], c.misorder);
+	/* notify_up and notify_down: each incarnation's start naming its
+	 * pid, then every frame of it, then exactly one DOWN from the same
+	 * pid, carrying the crash; each incarnation from a new pid. */
+	munit_logf(MUNIT_LOG_INFO, "receiver: starts %d, frames %d %d %d, "
+	    "downs %d %d %d, misordered %d", c.n_up, c.frames[0],
+	    c.frames[1], c.frames[2], c.downs[0], c.downs[1], c.downs[2],
+	    c.misorder);
 	munit_assert_int(c.misorder, ==, 0);
+	munit_assert_int(c.n_up, ==, 3);
 	for (i = 0; i < 3; i++) {
 		munit_assert_int(c.frames[i], ==, SUPK_FRAMES);
 		munit_assert_int(c.downs[i], ==, 1);
@@ -3954,10 +3981,207 @@ test_xproc_supervised_clean_exit(const MunitParameter p[], void *d)
 	 * spec to make this decision. */
 	munit_assert_int(c.n, ==, 1);
 	munit_assert_int(nrs, ==, 0);
-	/* Without notify_down the receiver gets the frames and no DOWN. */
+	/* Without notify_down and notify_up the receiver gets the frames,
+	 * no DOWN and no start. */
 	munit_assert_int(c.frames[0], ==, SUPK_FRAMES);
 	munit_assert_int(c.downs[0], ==, 0);
+	munit_assert_int(c.n_up, ==, 0);
 	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
+/*
+ * notify_up when the BODY is killed (davros report 59).  A body that ends
+ * on its child's DOWN has relayed everything first; a killed one has not,
+ * and the next incarnation's start is a library message that no full
+ * mailbox holds back.  Here the receiver sleeps with a mailbox cap of 2
+ * while the child's frames wait for room, the body is killed, and the
+ * supervisor restarts it.  The receiver must still see the first
+ * incarnation's start, all its frames and its DOWN before the second
+ * incarnation's start, and that start before the second's frames.
+ */
+#define SUPKO_FRAMES 8
+#define SUPKO_EVENTS 48
+
+static void
+supko_child_root(void *arg)
+{
+	int tag;
+
+	(void)arg;
+	for (tag = 1; tag <= SUPKO_FRAMES; tag++)
+		(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	for (;;) {
+		void *m = NULL;
+		size_t n = 0;
+		if (xtc_recv(&m, &n, -1) == XTC_OK)
+			xtc_free(m);
+	}
+}
+
+struct supko_ctx {
+	xtc_loop_t       *loop;
+	xtc_reg_t        *reg;
+	xtc_supervisor_t *sup;
+	xtc_xproc_sup_t  *xs;
+	xtc_pid_t         router;
+	int               sup_rc;
+	int               n;            /* events the router recorded */
+	char              ev[SUPKO_EVENTS];        /* 'U', 'F' or 'D' */
+	xtc_pid_t         ev_pid[SUPKO_EVENTS];    /* named or sender */
+};
+
+/* The receiver: asleep long enough for the kill and the restart to
+ * happen behind it, then records every message in arrival order until
+ * the second incarnation's DOWN. */
+static void
+supko_router(void *a)
+{
+	struct supko_ctx *c = a;
+	int64_t deadline;
+	int downs = 0;
+
+	(void)xtc_proc_sleep(600 * SUPK_MS);
+	deadline = xtc_clock_mono() + 5000 * SUPK_MS;
+	while (downs < 2 && c->n < SUPKO_EVENTS) {
+		void *m = NULL;
+		size_t n = 0;
+		int64_t now = xtc_clock_mono();
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+		xtc_pid_t up = XTC_PID_NONE;
+		char kind = 0;
+
+		if (now >= deadline)
+			return;
+		if (xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi,
+		    deadline - now) != XTC_OK)
+			continue;
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_xproc_up_info(m, n, &up) == XTC_OK) {
+			kind = 'U';
+			mi.from = up;
+		} else if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_info(m, n, &di) == XTC_OK) {
+			kind = 'D';
+			downs++;
+		} else if (n == sizeof(int)) {
+			kind = 'F';
+		}
+		if (kind != 0) {
+			c->ev[c->n] = kind;
+			c->ev_pid[c->n] = mi.from;
+			c->n++;
+		}
+		xtc_free(m);
+	}
+}
+
+static void
+supko_driver(void *a)
+{
+	struct supko_ctx *c = a;
+	xtc_child_spec_t spec = XTC_CHILD_SPEC_INIT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
+	xtc_pid_t body = XTC_PID_NONE, next = XTC_PID_NONE;
+
+	spec.name = "supko";
+	spec.fn = xtc_xproc_child_body;
+	spec.arg = c->xs;
+	spec.policy = XTC_RESTART_TRANSIENT;
+	spec.reg_name = "supko";
+	so.registry = c->reg;
+	so.max_restarts = 1;
+	c->sup_rc = xtc_sup_start(c->loop, &so, &spec, 1, &c->sup);
+	if (c->sup_rc != XTC_OK)
+		return;
+	if (xtc_reg_whereis_wait(c->reg, "supko", XTC_PID_NONE,
+	    5000 * SUPK_MS, &body) != XTC_OK)
+		return;
+	/* The child has sent its frames; two fill the receiver's mailbox
+	 * and the shadow waits for room with the rest. */
+	(void)xtc_proc_sleep(200 * SUPK_MS);
+	(void)xtc_exit_pid(body, 1);
+	(void)xtc_reg_whereis_wait(c->reg, "supko", body, 5000 * SUPK_MS,
+	    &next);
+	(void)xtc_proc_sleep(1000 * SUPK_MS);
+	(void)xtc_sup_stop(c->sup);
+}
+
+static MunitResult
+test_xproc_supervised_kill_order(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	xtc_proc_opts_t ro = XTC_PROC_OPTS_INIT;
+	struct supko_ctx c;
+	int i, inc = -1, frames = 0, misorder = 0, ups = 0, downs = 0;
+	xtc_pid_t cur = XTC_PID_NONE;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_xproc_register_entry("supko_root",
+	    supko_child_root), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_reg_create(&c.reg), ==, XTC_OK);
+	c.loop = loop;
+	c.xs = &xs;
+	ro.mailbox_cap = 2;
+	munit_assert_int(xtc_proc_spawn(loop, supko_router, &c, &ro,
+	    &c.router), ==, XTC_OK);
+	xs.entry = "supko_root";
+	xs.recv_to = c.router;
+	xs.notify_down = 1;
+	xs.notify_up = 1;
+	munit_assert_int(xtc_proc_spawn(loop, supko_driver, &c, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	if (c.sup != NULL)
+		(void)xtc_sup_join(c.sup, 1000 * SUPK_MS);
+	xtc_loop_destroy(loop);
+	xtc_reg_destroy(c.reg);
+	if (c.sup_rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;   /* no process spawn on this build */
+	munit_assert_int(c.sup_rc, ==, XTC_OK);
+
+	/* Walk the record: a start opens an incarnation, and must follow
+	 * the previous one's DOWN; every frame and the DOWN come from the
+	 * pid the start named. */
+	for (i = 0; i < c.n; i++) {
+		switch (c.ev[i]) {
+		case 'U':
+			if (inc >= 0 && (frames != SUPKO_FRAMES || downs !=
+			    inc + 1))
+				misorder++;
+			inc++;
+			ups++;
+			frames = 0;
+			cur = c.ev_pid[i];
+			break;
+		case 'F':
+			if (inc < 0 || downs != inc ||
+			    !xtc_pid_eq(c.ev_pid[i], cur))
+				misorder++;
+			frames++;
+			break;
+		default:
+			if (inc < 0 || !xtc_pid_eq(c.ev_pid[i], cur))
+				misorder++;
+			downs++;
+			break;
+		}
+	}
+	{
+		char seq[SUPKO_EVENTS + 1];
+		for (i = 0; i < c.n; i++)
+			seq[i] = c.ev[i];
+		seq[c.n] = '\0';
+		munit_logf(MUNIT_LOG_INFO, "kill order: %s (%d starts, %d "
+		    "downs, %d misordered)", seq, ups, downs, misorder);
+	}
+	munit_assert_int(misorder, ==, 0);
+	munit_assert_int(ups, ==, 2);
+	munit_assert_int(downs, ==, 2);
 	return MUNIT_OK;
 }
 
@@ -5759,6 +5983,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_clean_exit", test_xproc_supervised_clean_exit, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/supervised_kill_order", test_xproc_supervised_kill_order, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_bad_spec", test_xproc_supervised_bad_spec, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -5859,6 +6085,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("rl_root", rl_child_root);
 	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
 	(void)xtc_xproc_register_entry("supk_root", supk_child_root);
+	(void)xtc_xproc_register_entry("supko_root", supko_child_root);
 	(void)xtc_xproc_register_entry("dr_root", dr_child_root);
 	(void)xtc_xproc_register_entry("fp_root", fp_child_root);
 	(void)xtc_xproc_register_entry("fc_root", fc_child_root);

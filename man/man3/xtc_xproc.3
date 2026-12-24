@@ -18,6 +18,7 @@
 .Nm xtc_xproc_link ,
 .Nm xtc_xproc_child_main ,
 .Nm xtc_xproc_child_body ,
+.Nm xtc_xproc_up_info ,
 .Nm xtc_xproc_win_child_maybe
 .Nd cross-fork spawn, send, and monitor
 .Sh LIBRARY
@@ -52,6 +53,8 @@
 .Fn xtc_xproc_child_main "int ctrl_fd" "xtc_xproc_root_fn root_fn" "void *arg"
 .Ft void
 .Fn xtc_xproc_child_body "void *arg"
+.Ft int
+.Fn xtc_xproc_up_info "const void *msg" "size_t len" "xtc_pid_t *out_from"
 .Ft int
 .Fn xtc_xproc_win_child_maybe "int argc" "char **argv"
 .Sh DESCRIPTION
@@ -840,6 +843,59 @@ receiver did not ask for, which
 does not know.  Through v2026.12.18
 .Va recv_to
 never learned that a child had died (davros report 56).
+.Pp
+With
+.Va notify_up
+nonzero
+.Pq 3.0
+.Va recv_to
+also receives an
+.Dv XTC_MSG_SYS
+message when each incarnation starts, naming the pid that
+incarnation's messages and DOWN will come from.
+.Fn xtc_xproc_up_info
+decodes it: it returns
+.Dv XTC_OK
+and stores the pid in
+.Fa *out_from
+.Pq which may be Dv NULL ,
+or
+.Dv XTC_E_INVAL
+for any other message.
+The start reaches
+.Va recv_to
+before the first message of its incarnation, and after every message
+and the DOWN of the incarnation before, so a router can send a new child
+its work, or monitor it, before the child has said anything, and can
+reject a message from a pid that is neither the current incarnation nor
+one whose DOWN it has had.
+The start comes from the body, not from the pid it names.
+Like
+.Fn xtc_down_info ,
+the decoder reads bytes only; a receiver that must not be fooled by its
+peers takes the message with
+.Fn xtc_recv_match_info
+and checks
+.Dv XTC_MSG_SYS .
+When the body is killed
+.Po
+.Fn xtc_exit_pid ,
+.Fn xtc_sup_stop ,
+a group restart
+.Pc
+rather than ending on its child's DOWN, its exit waits for the dying
+incarnation's last message to reach
+.Va recv_to ,
+for up to 2 seconds, before the supervisor can start the next one.
+A
+.Va recv_to
+that takes nothing for longer than that, while the dead child's messages
+wait for room in its mailbox, may see the next start before them.
+Through v2026.12.21
+.Va recv_to
+learned an incarnation's pid only from its first message (davros report
+59).
+.Pp
 A supervisor started with
 .Va wait_children
 waits for this child, which is up once its process exists and is
@@ -953,6 +1009,13 @@ which its monitor sees as an
 The I/O backend is chosen at configure time, so a child cannot fall back
 to another one.
 .Pp
+.Fn xtc_xproc_up_info
+returns
+.Dv XTC_OK
+for an incarnation-start message and
+.Dv XTC_E_INVAL
+for any other.
+.Pp
 .Fn xtc_xproc_destroy
 returns no value.
 .Sh NOTES
@@ -994,7 +1057,8 @@ any thread, on or off a loop; does not wait long.
 .Fn xtc_xproc_register_entry ,
 .Fn xtc_xproc_send_fd ,
 .Fn xtc_xproc_spawn ,
-.Fn xtc_xproc_spawn_entry
+.Fn xtc_xproc_spawn_entry ,
+.Fn xtc_xproc_up_info
 .It Dv THREAD
 blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop.
 .br
@@ -1062,3 +1126,9 @@ also appeared in 2.5; before it a supervised child process could receive
 only the
 .Xr xtc_app 3
 drain, and killing its body left the process running.
+.Va xtc_xproc_sup_t.notify_down
+and
+.Va notify_up ,
+and
+.Fn xtc_xproc_up_info ,
+appeared in 3.0.

@@ -3173,6 +3173,27 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
  * xtc_xproc_spawn_entry does.
  */
 
+/* The incarnation-start message: see xtc_xproc_child_body. */
+int
+xtc_xproc_up_info(const void *msg, size_t len, xtc_pid_t *out_from)
+{
+	XTC_PACK_PUSH
+	struct {
+		uint8_t   kind;
+		xtc_pid_t from;
+	} XTC_PACKED up;
+	XTC_PACK_POP
+
+	if (msg == NULL || len != sizeof up)
+		return XTC_E_INVAL;
+	memcpy(&up, msg, sizeof up);
+	if (up.kind != 'U' || xtc_pid_is_none(up.from))
+		return XTC_E_INVAL;
+	if (out_from != NULL)
+		*out_from = up.from;
+	return XTC_OK;
+}
+
 /*
  * The body's handle on its child process, reached from two places: the
  * body itself, and the exit hook below.  Heap-allocated and owned by the
@@ -3180,6 +3201,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
  */
 struct body_child {
 	xtc_xproc_t *child;
+	uint64_t     ref;   /* with notify_up: the body's monitor of the shadow */
 };
 
 /*
@@ -3207,9 +3229,29 @@ static void
 body_destroy_child(void *a)
 {
 	struct body_child *h = a;
+	int64_t start = 0, now = 0;
 
 	if (h->child != NULL)
 		xtc_xproc_destroy(h->child);
+	/*
+	 * With notify_up, the next incarnation's start message must reach
+	 * recv_to after this one's last message and DOWN.  A body that ends
+	 * on its child's DOWN has that already.  A killed body does not: its
+	 * shadow may still be relaying, or parked for room in recv_to's
+	 * mailbox, when the supervisor starts the next body.  So wait until
+	 * the shadow has fired this body's monitor, which it does after it
+	 * has sent recv_to everything (recv_to's monitor of it is armed
+	 * later, so its DOWN is sent first).  The bound is the one
+	 * xtc_xproc_destroy gives SIGTERM: a receiver that takes nothing
+	 * for that long may see the next start first.
+	 */
+	if (h->ref != 0) {
+		(void)__os_clock_mono(&start);
+		while (__xtc_monitor_pending(h->ref) &&
+		    __os_clock_mono(&now) == XTC_OK &&
+		    now - start < XPROC_TERM_WAIT_NS)
+			(void)xtc_proc_sleep(1000LL * 1000);
+	}
 	__os_free(h);
 }
 
@@ -3276,26 +3318,58 @@ xtc_xproc_child_body(void *arg)
 	 * receiver.  Armed BEFORE the monitor, as recv_from requires. */
 	to = xtc_pid_is_none(sc.recv_to) ? xtc_self() : sc.recv_to;
 	if (!xtc_pid_is_none(sc.recv_to) &&
-	    xtc_xproc_recv_from(child, to, &from) == XTC_OK &&
-	    sc.notify_down != 0) {
+	    xtc_xproc_recv_from(child, to, &from) != XTC_OK)
+		from = XTC_PID_NONE;
+	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
+		/* The hook destroys the child on the way out. */
+		(void)xtc_exit_self(rc);
+		return;
+	}
+	if (!xtc_pid_is_none(from) && sc.notify_down != 0) {
 		/*
 		 * The receiver also watches the shadow the frames come from,
 		 * so its DOWN reaches the receiver from the same pid after
 		 * the last of them (davros report 56).  A copy sent by this
 		 * body would come from another sender, which nothing orders
-		 * after the shadow's frames.  The shadow is on this loop and
-		 * has not run yet, so it cannot have exited.  The hook
-		 * destroys the child if this fails.
+		 * after the shadow's frames.  Armed after this body's own
+		 * monitor, so the shadow's exit sends the receiver's DOWN
+		 * first.  The shadow is on this loop and has not run yet, so
+		 * it cannot have exited.  The hook destroys the child if this
+		 * fails.
 		 */
 		if ((rc = __xtc_monitor_for(to, from)) != XTC_OK) {
 			(void)xtc_exit_self(rc);
 			return;
 		}
 	}
-	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
-		/* The hook destroys the child on the way out. */
-		(void)xtc_exit_self(rc);
-		return;
+	if (!xtc_pid_is_none(from) && sc.notify_up != 0) {
+		XTC_PACK_PUSH
+		struct {
+			uint8_t   kind;
+			xtc_pid_t from;
+		} XTC_PACKED up;
+		XTC_PACK_POP
+
+		/*
+		 * Name the shadow to the receiver before it relays anything
+		 * (davros report 59).  The shadow has not run yet, so this is
+		 * queued before its first frame; the hook orders it after the
+		 * previous incarnation's last message.  A receiver already
+		 * gone has no use for it; any other failure ends the
+		 * incarnation, which the supervisor retries, rather than leave
+		 * the receiver unaware of a child that may then speak.
+		 */
+		up.kind = 'U';
+		up.from = from;
+		/* XTC_CONTROL_BOUND: one per incarnation. */
+		rc = __xtc_send_control(NULL, to, &up, sizeof up, NULL,
+		    XTC_SEND_F_SYS);
+		if (rc == XTC_OK)
+			hold->ref = ref;
+		else if (rc != XTC_E_INVAL) {
+			(void)xtc_exit_self(rc);
+			return;
+		}
 	}
 	/* Up: tell a supervisor started with wait_children that this child
 	 * has started, now that its process exists and is monitored. */

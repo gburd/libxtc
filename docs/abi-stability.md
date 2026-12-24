@@ -332,7 +332,9 @@ a field added since must start at or past the struct's released size.
 field 8 further on, with `op` and `flags` still at its end.  A 2.x
 caller rebuilds against 3.0.  `xtc_xproc_sup_t` grows from 64 to 72
 bytes with `notify_down` at its end, past its v2026.12.18 size, which a
-64-byte struct reads as 0 (no DOWN for `recv_to`).  `xtc_osproc_opts_t`
+64-byte struct reads as 0 (no DOWN for `recv_to`), and from 72 to 80
+bytes with `notify_up`, past its v2026.12.21 size, which a 72-byte
+struct reads as 0 (no incarnation start for `recv_to`).  `xtc_osproc_opts_t`
 grows from 48 to 56 bytes with `no_window`, an `int64_t` at offset 48
 so it lies past the 48-byte struct's tail padding; a 48-byte struct
 reads it as 0 (a console window as before).  `xtc_svr_callbacks_t`

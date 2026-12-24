@@ -62,6 +62,30 @@ steady competitor and uses a long `contended_ns`, as davros's decode
 does; leave it 0 on a host busy with bursty load, and at the default
 lease, where it buys nothing measured.  xtc_par(3) has the tables.
 
+## FIXED (main): a supervised child process's `recv_to` could not learn its pid in time
+
+`recv_to` of an `xtc_xproc_child_body` child learned each incarnation's
+pid only from that incarnation's first message.  Before it, nothing
+`recv_to` could read named the pid: the body kept it to itself, the
+spec's registered name names the body, and a monitor of the body is not
+ordered with the messages.  Found by davros (report 59), whose router
+must send a new child the jobs it holds, monitor it while it loads, and
+reject a message from a pid that is neither the current child nor a
+dead one.
+
+`xtc_xproc_sup_t` gains `notify_up`.  When it is nonzero, `recv_to`
+receives an `XTC_MSG_SYS` message at the start of each incarnation,
+which `xtc_xproc_up_info` decodes to the pid that incarnation's messages
+and DOWN will come from.  It arrives before the first of them and after
+every message and the DOWN of the incarnation before.  A body that is
+killed rather than ending on its child's DOWN now waits, for up to 2 s,
+until its dying child's last message has reached `recv_to`, so the next
+start cannot overtake it.  The struct grows from 72 to 80 bytes, and
+zero is the old behaviour.  `test_xproc` checks the order start,
+messages, DOWN for three crashing incarnations
+(`/m10.10/xproc/supervised_backoff`) and for a killed body whose
+`recv_to` is full (`/m10.10/xproc/supervised_kill_order`).
+
 ## FIXED (main): a supervised child process's `recv_to` never learned that it died
 
 An `xtc_xproc_child_body` child sends its messages to the spec's

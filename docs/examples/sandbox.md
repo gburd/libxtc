@@ -43,7 +43,11 @@ engine by its registered name (`xtc_reg_send_wait`), a crash restarts it,
 the client waits for the next incarnation (`xtc_reg_whereis_wait` with
 the dead pid), and an operator drains the service (`xtc_app_shutdown`),
 which the body forwards to the process as `XTC_APP_SHUTDOWN_MSG`.  The
-supervisor's counters come from `xtc_app_supervisor`.
+supervisor's counters come from `xtc_app_supervisor`.  The answers go to
+a router proc (`recv_to`) that learns each incarnation's pid as it starts
+(`notify_up`, decoded with `xtc_xproc_up_info`) and its end after its
+last answer (`notify_down`), so it can count every answer against the
+engine that gave it.
 
 ## Limits it shows
 
