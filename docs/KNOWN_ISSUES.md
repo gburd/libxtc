@@ -78,9 +78,10 @@ receives an `XTC_MSG_SYS` message at the start of each incarnation,
 which `xtc_xproc_up_info` decodes to the pid that incarnation's messages
 and DOWN will come from.  It arrives before the first of them and after
 every message and the DOWN of the incarnation before.  A body that is
-killed rather than ending on its child's DOWN now waits, for up to 2 s,
-until its dying child's last message has reached `recv_to`, so the next
-start cannot overtake it.  The struct grows from 72 to 80 bytes, and
+killed rather than ending on its child's DOWN now waits, for up to 4 s
+from the kill (the longest `xtc_xproc_destroy` takes), until its dying
+child's last message has reached `recv_to`, so the next start cannot
+overtake it.  The struct grows from 72 to 80 bytes, and
 zero is the old behaviour.  `test_xproc` checks the order start,
 messages, DOWN for three crashing incarnations
 (`/m10.10/xproc/supervised_backoff`) and for a killed body whose

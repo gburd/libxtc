@@ -3231,6 +3231,7 @@ body_destroy_child(void *a)
 	struct body_child *h = a;
 	int64_t start = 0, now = 0;
 
+	(void)__os_clock_mono(&start);
 	if (h->child != NULL)
 		xtc_xproc_destroy(h->child);
 	/*
@@ -3241,15 +3242,17 @@ body_destroy_child(void *a)
 	 * mailbox, when the supervisor starts the next body.  So wait until
 	 * the shadow has fired this body's monitor, which it does after it
 	 * has sent recv_to everything (recv_to's monitor of it is armed
-	 * later, so its DOWN is sent first).  The bound is the one
-	 * xtc_xproc_destroy gives SIGTERM: a receiver that takes nothing
-	 * for that long may see the next start first.
+	 * later, so its DOWN is sent first).  The bound counts from the
+	 * start of the hook and is the longest the destroy itself can take
+	 * (SIGTERM, then SIGKILL), so the hook never outlasts what a group
+	 * restart already waits for (sup.c, XTC_SUP_CLEANUP_WAIT_NS).  A
+	 * receiver that takes nothing for that long may see the next start
+	 * first.
 	 */
 	if (h->ref != 0) {
-		(void)__os_clock_mono(&start);
 		while (__xtc_monitor_pending(h->ref) &&
 		    __os_clock_mono(&now) == XTC_OK &&
-		    now - start < XPROC_TERM_WAIT_NS)
+		    now - start < 2 * XPROC_TERM_WAIT_NS)
 			(void)xtc_proc_sleep(1000LL * 1000);
 	}
 	__os_free(h);

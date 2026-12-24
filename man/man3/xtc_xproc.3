@@ -886,7 +886,12 @@ a group restart
 rather than ending on its child's DOWN, its exit waits for the dying
 incarnation's last message to reach
 .Va recv_to ,
-for up to 2 seconds, before the supervisor can start the next one.
+for up to 4 seconds from the kill
+.Po the longest
+.Fn xtc_xproc_destroy
+takes
+.Pc ,
+before the supervisor can start the next one.
 A
 .Va recv_to
 that takes nothing for longer than that, while the dead child's messages

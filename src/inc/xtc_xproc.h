@@ -496,9 +496,10 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     from one it has not heard of.  It comes from the body, not from
  *     that pid.  When the body is killed (xtc_exit_pid, xtc_sup_stop, a
  *     group restart) it waits for the dying incarnation's last message
- *     to reach recv_to before it ends, for up to 2 s: a recv_to that
- *     takes nothing for longer than that, while the dead child's
- *     messages wait for room, may see the next start before them.
+ *     to reach recv_to before it ends, for up to 4 s from the kill (the
+ *     longest xtc_xproc_destroy takes): a recv_to that takes nothing
+ *     for longer than that, while the dead child's messages wait for
+ *     room, may see the next start before them.
  *     Through v2026.12.21 recv_to learned an incarnation's pid only from
  *     its first message (davros report 59).
  *   - forward (optional, 2.5): when nonzero, every message the body
