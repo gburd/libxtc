@@ -31,7 +31,7 @@ service notices, reaps the child, and starts another.
 | parser pool | a forked worker behind framed calls; a crash and a hang survived | `xtc_osproc_isolated_spawn`, `xtc_osproc_serve`, `xtc_osproc_call`, `xtc_osproc_try_wait`, `xtc_osproc_signal`, `xtc_osproc_wait` |
 | external tool | an exec'd program reading and writing its control socket | `xtc_osproc_spawn` (argv, `ctrl_socket`), `XTC_CTRL_FD`, `xtc_osproc_ctrl_fd` |
 | archive expander | a worker that needs timers and a mailbox inside | `xtc_xproc_child_main`, `xtc_xproc_parent_send` |
-| thumbnailer | a whole runtime in a re-exec'd child, sent images by descriptor | `xtc_xproc_register_entry`, `xtc_xproc_win_child_maybe`, `xtc_xproc_spawn_entry`, `xtc_xproc_recv_from`, `xtc_xproc_monitor`, `xtc_xproc_send_fd`, `xtc_xproc_parent_send_fd` |
+| thumbnailer | a whole runtime in a re-exec'd child, sent images by descriptor, whose end the service hears before a crash's core is written | `xtc_xproc_register_entry`, `xtc_xproc_win_child_maybe`, `xtc_xproc_spawn_entry`, `xtc_xproc_notify_end`, `xtc_xproc_recv_from`, `xtc_xproc_monitor`, `xtc_xproc_end_info`, `xtc_crash_handler_install`, `xtc_xproc_send_fd`, `xtc_xproc_parent_send_fd` |
 | preview renderer | a forked renderer per session, linked, ended with its session | `xtc_xproc_spawn`, `xtc_xproc_link`, `xtc_proc_at_exit`, `xtc_xproc_destroy` |
 
 ## ocrd

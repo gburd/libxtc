@@ -3682,7 +3682,8 @@ test_xproc_parent_send_edges(const MunitParameter p[], void *d)
  *    proc holding a child's results can tell when it has the last of
  *    them, and which incarnation sent each.  With notify_up set, it gets
  *    each incarnation's start first, naming that pid (davros report 59),
- *    so the order is start, frames, DOWN, start, and so on.
+ *    and with notify_end its end notice before the DOWN (davros report
+ *    63), so the order is start, frames, end, DOWN, start, and so on.
  *
  * 2. A child process that exits NORMALLY.  With a TRANSIENT spec a clean
  *    exit must be left alone: exactly one incarnation, no restart.  This
@@ -3747,6 +3748,10 @@ struct supk_ctx {
 	int      want_up;
 	int      n_up;
 	xtc_pid_t up_from[4];
+	/* With notify_end: each incarnation's end notice, which must come
+	 * from its pid after all its frames and before its DOWN. */
+	int      want_end;
+	int      ends[4];
 };
 
 static void
@@ -3790,8 +3795,17 @@ supk_counter(void *a)
 				c->up_from[c->n_up] = up;
 			c->n_up++;
 		} else if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_xproc_end_info(m, n, &up) == XTC_OK) {
+			if (i < 0 || i >= 4 || !xtc_pid_eq(up, c->from[i]) ||
+			    c->frames[i] != SUPK_FRAMES || c->downs[i] != 0)
+				c->misorder++;
+			else
+				c->ends[i]++;
+		} else if ((mi.flags & XTC_MSG_SYS) != 0 &&
 		    xtc_down_info(m, n, &di) == XTC_OK) {
-			if (i < 0 || i >= 4 || !xtc_pid_eq(mi.from, c->from[i]))
+			if (i < 0 || i >= 4 ||
+			    !xtc_pid_eq(mi.from, c->from[i]) ||
+			    (c->want_end && c->ends[i] != 1))
 				c->misorder++;
 			else if (c->downs[i]++ == 0)
 				c->down_kind[i] = (int)di.kind;
@@ -3856,7 +3870,9 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	xs.recv_to = counter;
 	xs.notify_down = 1;
 	xs.notify_up = 1;
+	xs.notify_end = 1;
 	c.want_up = 1;
+	c.want_end = 1;
 
 	opts.max_restarts = 2;
 	opts.on_child_down = supk_on_down;
@@ -3893,9 +3909,10 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	 * gap between one child dying and the next one running. */
 	munit_assert_int64(c.at[1] - c.at[0], >=, 40 * SUPK_MS);
 	munit_assert_int64(c.at[2] - c.at[1], >=, 80 * SUPK_MS);
-	/* notify_up and notify_down: each incarnation's start naming its
-	 * pid, then every frame of it, then exactly one DOWN from the same
-	 * pid, carrying the crash; each incarnation from a new pid. */
+	/* notify_up, notify_end and notify_down: each incarnation's start
+	 * naming its pid, then every frame of it, then its end notice, then
+	 * exactly one DOWN from the same pid, carrying the crash; each
+	 * incarnation from a new pid. */
 	munit_logf(MUNIT_LOG_INFO, "receiver: starts %d, frames %d %d %d, "
 	    "downs %d %d %d, misordered %d", c.n_up, c.frames[0],
 	    c.frames[1], c.frames[2], c.downs[0], c.downs[1], c.downs[2],
@@ -3904,6 +3921,7 @@ test_xproc_supervised_backoff(const MunitParameter p[], void *d)
 	munit_assert_int(c.n_up, ==, 3);
 	for (i = 0; i < 3; i++) {
 		munit_assert_int(c.frames[i], ==, SUPK_FRAMES);
+		munit_assert_int(c.ends[i], ==, 1);
 		munit_assert_int(c.downs[i], ==, 1);
 		munit_assert_int(c.down_kind[i], ==, XTC_DOWN_KIND_SIGNAL);
 	}
@@ -3981,11 +3999,12 @@ test_xproc_supervised_clean_exit(const MunitParameter p[], void *d)
 	 * spec to make this decision. */
 	munit_assert_int(c.n, ==, 1);
 	munit_assert_int(nrs, ==, 0);
-	/* Without notify_down and notify_up the receiver gets the frames,
-	 * no DOWN and no start. */
+	/* Without notify_down, notify_up and notify_end the receiver gets
+	 * the frames and nothing else. */
 	munit_assert_int(c.frames[0], ==, SUPK_FRAMES);
 	munit_assert_int(c.downs[0], ==, 0);
 	munit_assert_int(c.n_up, ==, 0);
+	munit_assert_int(c.ends[0], ==, 0);
 	xtc_loop_destroy(loop);
 	return MUNIT_OK;
 }
@@ -4182,6 +4201,259 @@ test_xproc_supervised_kill_order(const MunitParameter p[], void *d)
 	munit_assert_int(misorder, ==, 0);
 	munit_assert_int(ups, ==, 2);
 	munit_assert_int(downs, ==, 2);
+	return MUNIT_OK;
+}
+
+/*
+ * A crashing child tells the parent at once (davros report 63).  The
+ * kernel holds a dumping process's descriptors open until its core is
+ * written, so without help the channel's end, the exit and the DOWN all
+ * wait for the core.  A child with xtc_crash_handler_install's handler
+ * closes its side of the channel when the signal arrives, so the shadow
+ * sees the end and sends the receiver that asked (xtc_xproc_notify_end)
+ * its end notice, and the DOWN follows when the child is reaped.
+ *
+ * The core write is stood in for by a crash handler that cannot finish:
+ * the child points its stderr at a pipe nobody reads and fills it, so
+ * the handler's banner blocks after the channel is closed and the
+ * process stays alive, dying, for as long as the test likes.  The parent must
+ * get the end notice while the child is stuck there, then nothing more
+ * until the test kills the child, then the DOWN.  The same run with a
+ * real core is crash_end_core below.
+ */
+#define CE_FRAMES 3
+
+/* Make stderr a full pipe, so the crash handler's first write blocks,
+ * then crash.  A child that cannot set that up sends no frames, and the
+ * case fails on the count. */
+static void
+ce_stall_root(void *arg)
+{
+	static char junk[4096];
+	int tag, pv[2];
+
+	(void)arg;
+	(void)xtc_crash_handler_install();
+	if (pipe(pv) != 0 || fcntl(pv[1], F_SETFL, O_NONBLOCK) != 0)
+		abort();
+	while (write(pv[1], junk, sizeof junk) > 0)
+		continue;
+	if (fcntl(pv[1], F_SETFL, 0) != 0 || dup2(pv[1], 2) < 0)
+		abort();
+	for (tag = 1; tag <= CE_FRAMES; tag++)
+		(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	(void)xtc_proc_sleep(50 * 1000 * 1000);
+	abort();
+}
+
+/* Fill `mb` MiB, so the core has something to write, then crash. */
+static void
+ce_core_root(void *arg)
+{
+	size_t mb = 0, i;
+	char *p = NULL;
+	int tag;
+
+	if (arg != NULL)
+		memcpy(&mb, arg, sizeof mb);
+	(void)xtc_crash_handler_install();
+	if (mb > 0 && (p = xtc_malloc(mb << 20)) != NULL)
+		for (i = 0; i < (mb << 20); i += 4096)
+			p[i] = (char)i;
+	for (tag = 1; tag <= CE_FRAMES; tag++)
+		(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	(void)xtc_proc_sleep(50 * 1000 * 1000);
+	abort();
+}
+
+struct ce_ctx {
+	const char *entry;
+	const void *arg;
+	size_t      arg_len;
+	int         stall;       /* the child's handler blocks: kill it */
+	int64_t     run_ns;      /* how long to wait for the DOWN */
+	int         rc;
+	int         frames;
+	int         frames_after_end;
+	int         ends;
+	int         downs;
+	int         end_from_shadow;
+	int         alive_at_end;   /* the child had not exited at the end */
+	int         quiet_after_end; /* nothing for 300 ms after it */
+	int         down_kind;
+	int         down_signal;
+	int64_t     t_last_frame;
+	int64_t     t_end;
+	int64_t     t_down;
+};
+
+static void
+ce_parent(void *a)
+{
+	struct ce_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_pid_t from = XTC_PID_NONE;
+	int64_t deadline;
+	siginfo_t si;
+
+	c->rc = xtc_xproc_spawn_entry(xtc_proc_loop(), "ce", c->entry,
+	    c->arg, c->arg_len, &child);
+	if (c->rc != XTC_OK)
+		return;
+	if ((c->rc = xtc_xproc_notify_end(child)) != XTC_OK ||
+	    (c->rc = xtc_xproc_recv_from(child, XTC_PID_NONE, &from)) !=
+	    XTC_OK ||
+	    (c->rc = xtc_xproc_monitor(child, NULL)) != XTC_OK) {
+		xtc_xproc_destroy(child);
+		return;
+	}
+	/* Asked too late: the shadow has its receiver already. */
+	if (xtc_xproc_notify_end(child) != XTC_E_STATE)
+		c->rc = XTC_E_INTERNAL;
+	deadline = xtc_clock_mono() + c->run_ns;
+	while (c->downs == 0) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+		xtc_pid_t ef = XTC_PID_NONE;
+		int64_t now = xtc_clock_mono();
+		int64_t wait = deadline - now;
+
+		/* After the notice from a stuck child, nothing may come until
+		 * the child is killed. */
+		if (c->stall && c->ends == 1 && wait > 300 * SUPK_MS)
+			wait = 300 * SUPK_MS;
+		if (wait <= 0)
+			break;
+		if (xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi, wait) !=
+		    XTC_OK) {
+			if (c->stall && c->ends == 1 && !c->quiet_after_end) {
+				c->quiet_after_end = 1;
+				(void)kill((pid_t)xtc_xproc_os_pid(child),
+				    SIGKILL);
+				continue;
+			}
+			break;
+		}
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_xproc_end_info(m, n, &ef) == XTC_OK) {
+			c->ends++;
+			c->t_end = xtc_clock_mono();
+			c->end_from_shadow = xtc_pid_eq(ef, from) &&
+			    xtc_pid_eq(mi.from, from);
+			/* Not yet exited: waitid without reaping it. */
+			memset(&si, 0, sizeof si);
+			c->alive_at_end = waitid(P_PID,
+			    (id_t)xtc_xproc_os_pid(child), &si,
+			    WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == 0;
+		} else if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_info(m, n, &di) == XTC_OK) {
+			c->downs++;
+			c->t_down = xtc_clock_mono();
+			c->down_kind = (int)di.kind;
+			c->down_signal = di.signal;
+		} else if (n == sizeof(int)) {
+			c->frames++;
+			c->t_last_frame = xtc_clock_mono();
+			if (c->ends > 0)
+				c->frames_after_end++;
+		}
+		xtc_free(m);
+	}
+	/* A child still stuck has to go: the destroy only signals it. */
+	if (c->downs == 0)
+		(void)kill((pid_t)xtc_xproc_os_pid(child), SIGKILL);
+	xtc_xproc_destroy(child);
+}
+
+static void
+ce_run(struct ce_ctx *c)
+{
+	xtc_loop_t *loop = NULL;
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ce_parent, c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_logf(MUNIT_LOG_INFO, "crash end: rc %d, frames %d, ends %d, "
+	    "downs %d (kind %d signal %d), alive at the end %d; end at last "
+	    "frame +%.3f s, DOWN at end +%.3f s", c->rc, c->frames, c->ends,
+	    c->downs, c->down_kind, c->down_signal, c->alive_at_end,
+	    (double)(c->t_end - c->t_last_frame) / 1e9,
+	    (double)(c->t_down - c->t_end) / 1e9);
+}
+
+static MunitResult
+test_xproc_crash_end_stalled(const MunitParameter p[], void *d)
+{
+	struct ce_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	c.entry = "ce_stall_root";
+	c.stall = 1;
+	c.run_ns = 5000 * SUPK_MS;
+	ce_run(&c);
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	/* Every frame, then one notice from the frames' pid while the child
+	 * is still alive and stuck in its handler, then nothing until it is
+	 * killed, then the DOWN with the kill's signal. */
+	munit_assert_int(c.frames, ==, CE_FRAMES);
+	munit_assert_int(c.frames_after_end, ==, 0);
+	munit_assert_int(c.ends, ==, 1);
+	munit_assert_int(c.end_from_shadow, ==, 1);
+	munit_assert_int(c.alive_at_end, ==, 1);
+	munit_assert_int(c.quiet_after_end, ==, 1);
+	munit_assert_int(c.downs, ==, 1);
+	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
+	munit_assert_int(c.down_signal, ==, SIGKILL);
+	munit_assert_int64(c.t_down - c.t_end, >=, 300 * SUPK_MS);
+	return MUNIT_OK;
+}
+
+/*
+ * The same with a real core: a child that fills XTC_TEST_XPROC_CORE_MB
+ * MiB and aborts under the core limit the test inherits.  It is a
+ * measurement more than a check, so it runs only when that is set: a
+ * test cannot see how long the host's core_pattern handler takes.  The
+ * check is the order, every frame, the notice, then the DOWN with
+ * SIGABRT; the log line has the times.
+ */
+static MunitResult
+test_xproc_crash_end_core(const MunitParameter p[], void *d)
+{
+	struct ce_ctx c;
+	char *env = getenv("XTC_TEST_XPROC_CORE_MB");
+	size_t mb;
+	(void)p; (void)d;
+
+	if (env == NULL || *env == '\0')
+		return MUNIT_SKIP;    /* a measurement: XTC_TEST_XPROC_CORE_MB */
+	mb = (size_t)strtoul(env, NULL, 10);
+	memset(&c, 0, sizeof c);
+	c.entry = "ce_core_root";
+	c.arg = &mb;
+	c.arg_len = sizeof mb;
+	c.run_ns = 600000 * SUPK_MS;
+	ce_run(&c);
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	/* The measurement, shown with --show-stderr. */
+	fprintf(stderr, "crash_end_core %zu MiB: end notice at last frame "
+	    "+%.3f s, DOWN at end notice +%.3f s\n", mb,
+	    (double)(c.t_end - c.t_last_frame) / 1e9,
+	    (double)(c.t_down - c.t_end) / 1e9);
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.frames, ==, CE_FRAMES);
+	munit_assert_int(c.frames_after_end, ==, 0);
+	munit_assert_int(c.ends, ==, 1);
+	munit_assert_int(c.downs, ==, 1);
+	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
+	munit_assert_int(c.down_signal, ==, SIGABRT);
 	return MUNIT_OK;
 }
 
@@ -5985,6 +6257,10 @@ static MunitTest tests[] = {
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_kill_order", test_xproc_supervised_kill_order, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crash_end_stalled", test_xproc_crash_end_stalled, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crash_end_core", test_xproc_crash_end_core, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_bad_spec", test_xproc_supervised_bad_spec, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -6086,6 +6362,8 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("edge_root", edge_noop_root);
 	(void)xtc_xproc_register_entry("supk_root", supk_child_root);
 	(void)xtc_xproc_register_entry("supko_root", supko_child_root);
+	(void)xtc_xproc_register_entry("ce_stall_root", ce_stall_root);
+	(void)xtc_xproc_register_entry("ce_core_root", ce_core_root);
 	(void)xtc_xproc_register_entry("dr_root", dr_child_root);
 	(void)xtc_xproc_register_entry("fp_root", fp_child_root);
 	(void)xtc_xproc_register_entry("fc_root", fc_child_root);

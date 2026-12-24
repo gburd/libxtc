@@ -559,6 +559,7 @@ XTC_API int   xtc_proc_set_class(xtc_exec_class_t cls);
  *     ROOM notice              one per xtc_send_notify   XTC_MSG_SYS
  *     start acknowledgement    one per start             XTC_MSG_SYS
  *     xproc incarnation start  one per incarnation       XTC_MSG_SYS
+ *     xproc end notice         one per child             XTC_MSG_SYS
  *     svr/fsm/add_child reply  one per call
  *     app/supervisor drain     one per child per shutdown
  *     svr/fsm/sup stop kick    one per stop
@@ -796,8 +797,8 @@ XTC_API int xtc_recv_mark(uint64_t *out_mark);
  *              For a DOWN or link EXIT it is the proc whose exit sent it
  *              (or the watcher itself for a NOPROC DOWN).
  *   flags      XTC_MSG_SYS: the library sent it (a DOWN, link EXIT,
- *              ROOM, start ack, or xtc_xproc incarnation start).  No
- *              xtc_send can set it.
+ *              ROOM, start ack, or xtc_xproc incarnation start or end
+ *              notice).  No xtc_send can set it.
  *   data, data_size  the payload.
  *   fd         a file descriptor the message carries (2.5), or -1.  Only
  *              xtc_xproc_send_fd / xtc_xproc_parent_send_fd produce one;

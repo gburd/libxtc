@@ -313,6 +313,7 @@ passes the cap, and its protocol bounds it instead.
 | ROOM notice | one per `xtc_send_notify` | never |
 | start acknowledgement | one per start | never |
 | `xtc_xproc` incarnation start (`notify_up`) | one per incarnation | never |
+| `xtc_xproc` end notice (`xtc_xproc_notify_end`, `notify_end`) | one per child | never |
 | svr, fsm, and add_child replies | one per call | never |
 | drain request (`XTC_APP_SHUTDOWN_MSG`) | one per child per shutdown | never |
 | svr, fsm, and sup stop kick | one per stop | never |

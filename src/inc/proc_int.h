@@ -75,8 +75,8 @@ int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
 
 /* xtc_recv_match whose predicate is also told whether the library sent
  * the message (sys 1: a DOWN, link EXIT, ROOM, start ack, or xproc
- * incarnation start; 0: an xtc_send), for a wait that takes one of each
- * kind. */
+ * incarnation start or end notice; 0: an xtc_send), for a wait that
+ * takes one of each kind. */
 typedef int (*__xtc_match_flag_fn)(const void *data, size_t size,
     int sys, void *u);
 int __xtc_recv_match_flag(__xtc_match_flag_fn fn, void *u, void **out,
@@ -84,10 +84,10 @@ int __xtc_recv_match_flag(__xtc_match_flag_fn fn, void *u, void **out,
 
 /* xtc_recv that also says whether the message is one the library sent:
  * *out_sys is 1 for a DOWN, link EXIT, ROOM, start ack, or xproc
- * incarnation start, 0 for anything an xtc_send made, whatever its
- * bytes.  For a receiver that takes every message (a supervisor, the
- * registry reaper) and acts on the library's.  Codes as xtc_recv;
- * XTC_E_INVAL for a NULL out_sys. */
+ * incarnation start or end notice, 0 for anything an xtc_send made,
+ * whatever its bytes.  For a receiver that takes every message (a
+ * supervisor, the registry reaper) and acts on the library's.  Codes as
+ * xtc_recv; XTC_E_INVAL for a NULL out_sys. */
 int __xtc_recv_sys(void **out, size_t *out_size, int *out_sys,
     int64_t timeout_ns);
 
@@ -136,9 +136,9 @@ int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
  * buggify and by a sim partition, and the sender decides what to do.
  * CONTROL is a message the library originates for a receiver that must
  * get it: a DOWN, a link EXIT, a ROOM notice, a start ack, an xtc_xproc
- * incarnation start, an svr/fsm/sup reply, the app and supervisor drain
- * request, the svr, fsm and sup stop kicks, the registry reaper's
- * enrolment, the tnt sim wake.
+ * incarnation start or end notice, an svr/fsm/sup reply, the app and
+ * supervisor drain request, the svr, fsm and sup stop kicks, the
+ * registry reaper's enrolment, the tnt sim wake.
  * CONTROL passes the cap, the buggify and the partition, and takes no
  * mbox_inflight slot; what refuses it is a dead or unknown receiver
  * (XTC_E_INVAL), or an allocation (XTC_E_NOMEM).
@@ -157,8 +157,8 @@ int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
  * xtc_send_owned does (the library's on XTC_OK, still the caller's on
  * any error).  flags: XTC_SEND_F_SYS marks the message XTC_MSG_SYS for
  * the receiver, which is public meaning (a DOWN, link EXIT, ROOM, start
- * ack, or xtc_xproc incarnation start only); admission and that flag are
- * independent.
+ * ack, or xtc_xproc incarnation start or end notice only); admission and
+ * that flag are independent.
  */
 #define XTC_SEND_F_SYS 1u
 int __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
@@ -184,6 +184,16 @@ int __xtc_monitor_for(xtc_pid_t watcher, xtc_pid_t target);
  * DOWN is refused but the target still fires it.
  */
 int __xtc_monitor_pending(uint64_t ref);
+
+/*
+ * Name the descriptor of this process's xtc_xproc channel to its parent
+ * (-1: none), for xtc_crash_handler_install's handler to shut its write
+ * side before the dump, so the parent sees the child ending while the
+ * core is written (dump.c).  Set by xtc_xproc_child_main once the
+ * channel is up and cleared before the descriptor is closed.  A no-op
+ * where there is no crash handler (Windows).
+ */
+void __xtc_crash_channel_set(int fd);
 
 /* Waits for any fiber (see proc.c): a proc parks as the xtc_proc_* call
  * does, a coroutine parks its task, and off a fiber __xtc_fiber_wait_fd

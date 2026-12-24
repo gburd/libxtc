@@ -76,6 +76,8 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * PUBLIC: int  xtc_xproc_send __P((xtc_xproc_t *, const void *, size_t));
  * PUBLIC: int  xtc_xproc_send_fd __P((xtc_xproc_t *, const void *, size_t, int));
  * PUBLIC: int  xtc_xproc_recv_from __P((xtc_xproc_t *, xtc_pid_t, xtc_pid_t *));
+ * PUBLIC: int  xtc_xproc_notify_end __P((xtc_xproc_t *));
+ * PUBLIC: int  xtc_xproc_end_info __P((const void *, size_t, xtc_pid_t *));
  * PUBLIC: int  xtc_xproc_parent_send __P((const void *, size_t));
  * PUBLIC: int  xtc_xproc_parent_send_fd __P((const void *, size_t, int));
  * PUBLIC: int  xtc_xproc_monitor __P((xtc_xproc_t *, uint64_t *));
@@ -309,6 +311,47 @@ XTC_API int  xtc_xproc_parent_send(const void *msg, size_t len);
 XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
 
 /*
+ * Ask for an end notice (3.0): the receiver that xtc_xproc_recv_from
+ * names then gets one XTC_MSG_SYS message, from the pid its messages
+ * come from, when the child's end of the channel closes, after the last
+ * message and before the DOWN.  xtc_xproc_end_info decodes it.  Call it
+ * before xtc_xproc_recv_from, xtc_xproc_monitor or xtc_xproc_link;
+ * afterwards it returns XTC_E_STATE, and without xtc_xproc_recv_from no
+ * notice is sent.  XTC_E_INVAL for a NULL or destroyed handle,
+ * XTC_E_NOSYS on Windows.
+ *
+ * Every child sends one, whatever its end: a clean exit, a crash, a
+ * kill, or a channel the parent shut.  What it adds is time.  The kernel
+ * holds a dying process's descriptors open until its core is written,
+ * so the end of the channel, the exit and the DOWN all wait for the
+ * core, which for a large process can take minutes.  A child that has
+ * called xtc_crash_handler_install instead closes its side of the
+ * channel when the fatal signal arrives, before the dump and the core,
+ * so the notice comes at once and the DOWN, with the real signal, when
+ * the child is reaped.  A receiver that sees the notice knows the child
+ * will send nothing more and should get no more work.  A child without
+ * the handler sends it with the DOWN, as the channel ends then.  Through
+ * v2026.12.21 the receiver learned of a crash only from the DOWN, after
+ * the core (davros report 63).
+ *
+ * @context ANY
+ */
+XTC_API int  xtc_xproc_notify_end(xtc_xproc_t *p);
+
+/*
+ * Decode the end notice of xtc_xproc_notify_end (or
+ * xtc_xproc_sup_t.notify_end): XTC_OK with the pid it came from, the
+ * pid the child's messages and DOWN come from, in *out_from (out_from
+ * may be NULL), or XTC_E_INVAL for any other message.  It reads bytes
+ * only, so a receiver that must not be fooled by its peers checks
+ * XTC_MSG_SYS.
+ *
+ * @context ANY
+ */
+XTC_API int  xtc_xproc_end_info(const void *msg, size_t len,
+                                xtc_pid_t *out_from);
+
+/*
  * Monitor the child from the calling fiber: when the child exits or
  * crashes -- or its control channel dies -- the caller receives a normal
  * xtc DOWN message (decode with xtc_down_info).  The DOWN's kind is
@@ -502,6 +545,13 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     room, may see the next start before them.
  *     Through v2026.12.21 recv_to learned an incarnation's pid only from
  *     its first message (davros report 59).
+ *   - notify_end (optional, 3.0): when nonzero and recv_to is set,
+ *     recv_to also receives each incarnation's end notice, as
+ *     xtc_xproc_notify_end describes: after its last message, before its
+ *     DOWN, and long before the DOWN when the child crashes with
+ *     xtc_crash_handler_install's handler and writes a core (davros
+ *     report 63).  So with all three set recv_to sees, per incarnation,
+ *     start, messages, end, DOWN.  Ignored on Windows.
  *   - forward (optional, 2.5): when nonzero, every message the body
  *     receives that is not its child's DOWN is passed to the child
  *     process with xtc_xproc_send, in arrival order.  The body is the
@@ -573,6 +623,7 @@ typedef struct xtc_xproc_sup {
 	int64_t     forward;
 	int64_t     notify_down; /* recv_to gets each child's DOWN (3.0) */
 	int64_t     notify_up;   /* recv_to gets each child's pid first (3.0) */
+	int64_t     notify_end;  /* recv_to gets each child's end notice (3.0) */
 } xtc_xproc_sup_t;
 
 #define XTC_XPROC_SUP_INIT { .size = sizeof(xtc_xproc_sup_t) }

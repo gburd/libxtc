@@ -62,6 +62,33 @@ steady competitor and uses a long `contended_ns`, as davros's decode
 does; leave it 0 on a host busy with bursty load, and at the default
 lease, where it buys nothing measured.  xtc_par(3) has the tables.
 
+## FIXED (main): an `xtc_xproc` child's crash reached its parent only after its core
+
+The kernel keeps a dying process's descriptors open until its core is
+written, so an `xtc_xproc` child that crashed with cores enabled gave
+its parent no sign for as long as that took: no message, no end of the
+channel, and the DOWN only once the child was reaped.  Found by davros
+(report 63): a 360 MB engine process took 66 to 126 s to dump, and all
+that time the server kept sending requests into it.
+
+`xtc_crash_handler_install`'s handler now shuts the write side of an
+`xtc_xproc` child's channel to its parent before it writes the dump, so
+the parent's relay sees the end of the channel at once.  A parent asks
+to be told with `xtc_xproc_notify_end` (or `xtc_xproc_sup_t.notify_end`
+for a supervised child; the struct grows from 80 to 88 bytes, and zero
+is the old behaviour): its receiver gets one `XTC_MSG_SYS` end notice,
+which `xtc_xproc_end_info` decodes, after the child's last message and
+before its DOWN.  The DOWN keeps its contract: it still comes when the
+child is reaped, with the real signal.  A child without the handler
+sends the notice with the DOWN.  On Windows nothing changes:
+`xtc_xproc_notify_end` returns `XTC_E_NOSYS` until a crash handler
+exists there (davros report 64).  `test_xproc`
+(`/m10.10/xproc/crash_end_stalled`) holds a child in its crash handler
+and checks that the notice arrives while the child is alive and the
+DOWN only once it is killed; `/m10.10/xproc/crash_end_core`, with
+`XTC_TEST_XPROC_CORE_MB` set, measures a real core write (2 GiB: the
+notice 3.1 s before the DOWN with cores on, 0.23 s with them off).
+
 ## FIXED (main): a supervised child process's `recv_to` could not learn its pid in time
 
 `recv_to` of an `xtc_xproc_child_body` child learned each incarnation's
