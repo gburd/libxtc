@@ -873,14 +873,17 @@
 #define XTC_DST_BUG_PAR_CONTENDED_HAIRTRIGGER 217
 
 /*
- * 232 PAR_POOLWIDE: one thread's arming opens EVERY thread's lease, the
- * shape 2.6 shipped (as davros's own pool did), instead of only the
- * thread that lost its core.  The pool's other threads are on cores
- * nobody wants, and a short poll there costs a futex wake per dispatch:
- * measured, a pool-wide window kept half the shared-core gain of a
- * per-thread one and LOST 15% below 50 us of work per dispatch, where a
- * per-thread one gains 16% (test_sim_par: "one thread's gaps opened
- * another thread's window").
+ * 232 PAR_POOLWIDE: one thread's arming opens EVERY thread's lease in
+ * every pool, whatever its contended_pool and its pinning, instead of
+ * only the thread that lost its core (2.6's shape, as davros's own pool
+ * did).  A pinned pool's other threads are on cores nobody wants, and a
+ * short poll there costs a futex wake per dispatch: measured, a
+ * pool-wide window kept half the shared-core gain of a per-thread one
+ * and LOST 15% below 50 us of work per dispatch, where a per-thread one
+ * gains 16%; and an unpinned pool on a busy host pays every false
+ * opening on every thread (test_sim_par: "one thread's gaps opened
+ * another thread's window", on a default pool, and "a pinned pool's
+ * arming opened another thread's window", on a pinned one that asked).
  */
 #define XTC_DST_BUG_PAR_POOLWIDE 232
 
@@ -1048,5 +1051,16 @@
  * differently").
  */
 #define XTC_DST_BUG_PAR_SIM_CARRY 285
+
+/*
+ * 288 PAR_UNPINNED_ONE: an UNPINNED pool that asked for the pool-wide
+ * window (contended_pool 1) opens only the arming thread's lease, the
+ * default rule.  The scheduler moves an unpinned pool's threads, so the
+ * one that lands beside the other process next polls the full spin_ns
+ * against it until two gaps of its own arm it: measured, about 4% of an
+ * unpinned decode on a shared core (davros report 43; test_sim_par:
+ * "a pool-wide arming left another thread's window closed").
+ */
+#define XTC_DST_BUG_PAR_UNPINNED_ONE 288
 
 #endif /* XTC_DST_INJECT_H */

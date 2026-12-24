@@ -59,13 +59,18 @@
  *	while that grew by PAR_CONTENDED_RENEW_PCT of the elapsed time.  A
  *	false opening (an interrupt burst, a competitor that came and went)
  *	therefore costs one thread one lease, not the pool a fixed window.
- *	par_preempted says why the trigger needs two gaps and a band,
- *	par_renew why run delay and not the gaps keeps the lease, and
+ *	An unpinned pool that asked for it (contended_pool, kept as
+ *	`poolwide`) opens every worker's lease on an arming instead, and
+ *	each thread still renews its own.  par_preempted says why the scope
+ *	is the caller's choice and why the trigger needs two gaps and a
+ *	band, par_renew why run delay and not the gaps keeps the lease, and
  *	KNOWN_ISSUES has the measurement behind each choice.  A deadline,
  *	not a flag, is the state: a read past it is already the
  *	uncontended answer, so nothing has to clear it.  Every field of it
  *	is written only by the thread that is that worker (worker 0's by
- *	the caller, one dispatch at a time), so none needs to be atomic.
+ *	the caller, one dispatch at a time), except that a `poolwide`
+ *	pool's arming also stores every worker's `win_to`; so `win_to` is
+ *	read and written with relaxed atomics, and the rest is plain.
  *
  *	The two machines.  A pool worker is par_worker_step (wait for a
  *	new epoch, read it, join, claim, run, leave) and the caller is
@@ -193,8 +198,10 @@ struct par_worker {
 	int vparked;   /* simulator: still counted in `sleepers` */
 	int64_t t0;    /* start of the joined dispatch (busy_ns) */
 	/* The contended window (par_preempted, par_renew), on the pool
-	 * clock: written only by the thread that is this worker. */
-	int64_t win_to;   /* the lease's end; at or past it: closed */
+	 * clock: written only by the thread that is this worker, but for
+	 * win_to. */
+	int64_t win_to;   /* the lease's end; at or past it: closed
+	                   * (atomic: any thread of a poolwide pool) */
 	int64_t last_gap; /* the arming strike */
 	int64_t rd_at;    /* the last run-delay sample's time; 0: none */
 	int64_t rd;       /* ... and its value; -1: not reported */
@@ -230,6 +237,9 @@ struct xtc_par {
 	int64_t spin_ns;
 	int64_t spin_contended_ns; /* the poll while a thread is contended */
 	int64_t contended_ns;      /* the lease's length; 0: off */
+	int poolwide;              /* contended_pool and no pool thread
+	                            * pinned: an arming opens every
+	                            * worker's lease */
 	_Alignas(XTC_CACHE_LINE) uint64_t preempts; /* gaps a poller saw
 	                            * (stats); every pool thread writes it */
 	uint64_t windows;          /* armings (stats), likewise */
@@ -484,7 +494,8 @@ par_renew(struct xtc_par *p, struct par_worker *me, int64_t now)
 	int64_t rd, dt = now - me->rd_at;
 
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_LEASE_STICKY)
-	me->win_to = par_deadline(now, p->contended_ns); /* planted bug */
+	xtc_atomic_store_i64(&me->win_to, par_deadline(now, p->contended_ns),
+	    xtc_mo_relaxed); /* planted bug */
 	return;
 #endif
 	if (dt < p->contended_ns / 2)
@@ -497,7 +508,8 @@ par_renew(struct xtc_par *p, struct par_worker *me, int64_t now)
 #endif
 	/* dt / 100 first: both are non-negative, so nothing overflows. */
 	if (me->rd - rd >= dt / 100 * PAR_CONTENDED_RENEW_PCT)
-		me->win_to = par_deadline(now, p->contended_ns);
+		xtc_atomic_store_i64(&me->win_to,
+		    par_deadline(now, p->contended_ns), xtc_mo_relaxed);
 }
 
 /*
@@ -511,30 +523,53 @@ par_budget(struct xtc_par *p, struct par_worker *me, int64_t now)
 	if (p->contended_ns == 0)
 		return p->spin_ns;
 #if XTC_DST_BUG(XTC_DST_BUG_PAR_CONTENDED_STICKY)
-	if (me->win_to != 0) /* planted bug: the window never expires */
+	/* planted bug: the window never expires */
+	if (xtc_atomic_load_i64(&me->win_to, xtc_mo_relaxed) != 0)
 		return p->spin_contended_ns;
 #endif
-	if (now >= me->win_to)
+	if (now >= xtc_atomic_load_i64(&me->win_to, xtc_mo_relaxed))
 		return p->spin_ns;
 	par_renew(p, me, now);
-	return now < me->win_to ? p->spin_contended_ns : p->spin_ns;
+	return now < xtc_atomic_load_i64(&me->win_to, xtc_mo_relaxed) ?
+	    p->spin_contended_ns :
+	    p->spin_ns;
 }
 
 /*
  * Worker w's poller saw a gap that means it lost its core.  Count it,
  * and when a SECOND gap of its own lands inside the arming band after
  * the previous one, open its lease until now + contended_ns, so it
- * shortens its own polls.
+ * shortens its own polls; in a `poolwide` pool, open every worker's.
  *
- * Per thread, and not for the whole pool as davros's own pool did,
- * because the pool's other threads are on cores nobody else wants: a
- * pool-wide window parked all eight threads between dispatches (about
- * ten times the futex sleeps of a per-thread one, measured) and so made
- * every dispatch pay the wakes on seven quiet cores to help one shared
- * one.  Per thread the shared-core gain doubled (+47% against +23% at
- * 100 us of work per dispatch), a pool-wide window's LOSS below 50 us
- * per dispatch became a gain (+16% against -15% at 20 us), and a false
- * opening costs one thread's polls instead of every thread's.
+ * Per thread by default, and not for the whole pool as davros's own
+ * pool did, because in a pinned pool the other threads are on cores
+ * nobody else wants: a pool-wide window parked all eight threads
+ * between dispatches (about ten times the futex sleeps of a per-thread
+ * one, measured) and so made every dispatch pay the wakes on seven
+ * quiet cores to help one shared one.  Per thread the shared-core gain
+ * doubled (+47% against +23% at 100 us of work per dispatch), a
+ * pool-wide window's LOSS below 50 us per dispatch became a gain (+16%
+ * against -15% at 20 us), and a false opening costs one thread's polls
+ * instead of every thread's.
+ *
+ * In an unpinned pool that premise can fail: the scheduler moves the
+ * threads, so the one beside the other process changes, and a thread
+ * that lands there with its lease closed polls the full spin_ns against
+ * it until it has seen two gaps of its own.  An unpinned decode on a
+ * core shared with a busy loop ran about 4% slower per thread than with
+ * 2.6's pool-wide window, and about 1% slower pool-wide (davros report
+ * 43).  But pool-wide, a false opening on a busy host opens every
+ * thread's lease, which cost an unpinned bench pool there about what it
+ * cost 2.6, and at the 50 ms default lease the decode gained 0.4%.  So
+ * pool-wide is the caller's choice (contended_pool), and only an
+ * unpinned pool takes it.  Renewal stays
+ * each thread's own: a thread whose run delay says its core is no
+ * longer shared lets its lease lapse, and any thread's next arming
+ * opens them all again.  A thread's run-delay sample is its own to
+ * write, so an opening leaves the others' alone: a thread whose lease
+ * another thread opened measures, at its first renewal check, the run
+ * delay since its own last sample, which may renew the lease but never
+ * closes it early.
  *
  * Two gaps and not one because an isolated gap must not buy a lease:
  * an idle host produces them (an interrupt, a kernel thread, another
@@ -563,7 +598,8 @@ par_budget(struct xtc_par *p, struct par_worker *me, int64_t now)
 static void
 par_preempted(struct xtc_par *p, struct par_worker *me, int64_t now)
 {
-	int64_t prev;
+	int64_t prev, to;
+	int all, i;
 
 	/* Several threads lose their cores at once on a shared core, which
 	 * is the case these counters exist to report, so they are
@@ -586,16 +622,20 @@ par_preempted(struct xtc_par *p, struct par_worker *me, int64_t now)
 #endif
 	/* An opening starts the run-delay clock, so the first renewal
 	 * measures the lease's own first half. */
-	if (now >= me->win_to)
+	if (now >= xtc_atomic_load_i64(&me->win_to, xtc_mo_relaxed))
 		(void)par_rd_sample(p, me, now);
-#if XTC_DST_BUG(XTC_DST_BUG_PAR_POOLWIDE)
-	{ /* planted bug: one thread's gaps open every thread's lease */
-		int i;
-		for (i = 0; i < p->n_workers; i++)
-			p->w[i].win_to = par_deadline(now, p->contended_ns);
+	to = par_deadline(now, p->contended_ns);
+	all = p->poolwide;
+	if (XTC_DST_BUG(XTC_DST_BUG_PAR_UNPINNED_ONE))
+		all = 0; /* planted bug: a poolwide pool opens one lease */
+	if (XTC_DST_BUG(XTC_DST_BUG_PAR_POOLWIDE))
+		all = 1; /* planted bug: every pool opens every lease */
+	if (!all) {
+		xtc_atomic_store_i64(&me->win_to, to, xtc_mo_relaxed);
+		return;
 	}
-#endif
-	me->win_to = par_deadline(now, p->contended_ns);
+	for (i = 0; i < p->n_workers; i++)
+		xtc_atomic_store_i64(&p->w[i].win_to, to, xtc_mo_relaxed);
 }
 
 /*
@@ -1283,7 +1323,8 @@ par_virt_renew(struct xtc_par *p)
 		me->seen = 0;
 		me->chunk = me->left = 0;
 		me->vdelay = me->vparked = 0;
-		me->win_to = me->last_gap = me->rd_at = me->rd = 0;
+		xtc_atomic_store_i64(&me->win_to, 0, xtc_mo_relaxed);
+		me->last_gap = me->rd_at = me->rd = 0;
 	}
 }
 
@@ -1395,6 +1436,8 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	 * and unbounded it would overflow the addition. */
 	if (o.contended_ns > PAR_MAX_NS || o.spin_contended_ns > PAR_MAX_NS)
 		return XTC_E_INVAL;
+	if (o.contended_pool != 0 && o.contended_pool != 1)
+		return XTC_E_INVAL;
 	if (o.qos != XTC_QOS_DEFAULT && o.qos != XTC_QOS_EFFICIENT &&
 	    o.qos != XTC_QOS_PERFORMANCE)
 		return XTC_E_INVAL;
@@ -1435,6 +1478,12 @@ xtc_par_create(const xtc_par_opts_t *opts, xtc_par_t **out)
 	/* contended_ns < 0 is OFF, as 2.6 documented it; 0 the default. */
 	p->contended_ns = o.contended_ns > 0 ? o.contended_ns :
 	    o.contended_ns < 0 ? 0 : par_lease_default(p->virt);
+	/* Decided from opts, not from the threads, so a virtual pool (which
+	 * starts none) takes the scope a thread pool would. */
+	p->poolwide = o.contended_pool == 1;
+	for (i = 0; o.cpus != NULL && i < o.n_workers - 1; i++)
+		if (o.cpus[i] >= 0)
+			p->poolwide = 0;
 	for (i = 0; i < p->n_workers; i++) {
 		p->w[i].pool = p;
 		p->w[i].id = i;

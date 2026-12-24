@@ -338,7 +338,10 @@ so it lies past the 48-byte struct's tail padding; a 48-byte struct
 reads it as 0 (a console window as before).  `xtc_svr_callbacks_t`
 grows from 56 to 72 bytes with `handle_cast_info` and
 `handle_info_info` at its end; a 56-byte struct gets the plain
-callbacks.
+callbacks.  `xtc_par_opts_t` grows from 80 to 88 bytes with
+`contended_pool`, an `int64_t` at offset 80 so it lies past the tail
+padding after `sched`; an 80-byte struct reads it as 0 (the per-thread
+contended window, as before).
 
 ## Symbol versions and the export set (ENFORCED)
 

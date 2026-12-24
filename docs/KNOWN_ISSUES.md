@@ -6,6 +6,62 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an unpinned `xtc_par` pool lost about 4% on a shared core
+
+davros report 43.  Since 2.7 the contended window has been a lease per
+THREAD: a poller's own two gaps open its own lease, and only it polls
+`spin_contended_ns`.  That rule was measured on pinned pools, where the
+thread beside another process is always the same one.  In an unpinned
+pool (no `cpus`) the scheduler keeps moving the threads, so the one that
+lands on the busy core is often not one whose lease is open, and it
+polls the full `spin_ns` against the other process until two gaps of
+its own arm it.  davros's decode (8 unpinned threads on 8 CPUs, a busy
+loop on one of them, a 1 s lease) ran about 4.4% slower on 2.7 and later
+than on 2.6, whose window marked the whole pool.  A bisect with the
+window really off on both sides put all of it in the commit that made
+the lease per thread (7eb08b80), and 2.8 rebuilt with one arming opening
+every lease came back to within 0.6% of 2.6.
+
+`xtc_par_opts_t` gains `contended_pool`.  At 1, an unpinned pool (`cpus`
+NULL, or no entry at or above 0) opens EVERY thread's lease when any
+thread arms, so the thread the scheduler moves onto the busy core next
+polls short at once; the trigger is still two gaps of one thread, and
+each thread still renews its own lease by its own run delay.  A pinned
+pool ignores it and keeps the per-thread lease, for the reason the 2.7
+entry gives, so one opts struct can serve both kinds of pool.  0, the
+default, is the per-thread lease unchanged, and so is any opts struct
+built before the field (80 bytes; it is an `int64_t` at offset 80).
+Other values are `XTC_E_INVAL`.  `test_sim_par` checks three pools: an
+unpinned default and a pinned one that asked keep the lease per thread
+(planted bug 232, every pool pool-wide, fails both), and an unpinned one
+that asked opens every lease (288 `PAR_UNPINNED_ONE` fails it) while a
+renewal extends only the renewing thread's.
+
+It is opt-in because its cost is 2.6's.  Measured on a 48-core
+bare-metal x86-64 host, turbo off:
+
+- davros's decode in that shape, 20 rounds paired against 2.6 in each
+  round (2.6 against itself: -0.14%), at the 1 s lease: per thread
+  -4.60%, pool-wide -1.05%, about 1% below 2.6 and +3.80% over per
+  thread (95% interval of the paired median +3.24 to +4.00), every round
+  above it.  Quiet (no busy loop) it changes nothing (-0.01%).  At the
+  50 ms default lease the same decode gained 0.4% (-0.6 to +1.2, 10
+  rounds): the gain needs a long lease.
+- `bench_par_contended`, an unpinned pool at 20 us per dispatch, 50 runs
+  per arm, on a host busy with 40 bursty threads on CPUs that include
+  the pool's own (harsher than the 2.7 table's busy condition: the
+  window-off pool armed in 45 of 50 runs, not 6): at a 1 s lease,
+  pool-wide lost a median 19.9% against the window off (39 of 50 runs
+  below its band, the worst -20.6%), where per thread lost 10.1% (37 of
+  50, the worst -10.8%) and 2.6 21.5%.  At the 50 ms default, pool-wide
+  lost 2.7% (17 of 50, the worst -15.4%), where per thread lost 0.3% (2
+  of 50, the worst -0.7%).
+
+So set `contended_pool` for an unpinned pool that shares a core with one
+steady competitor and uses a long `contended_ns`, as davros's decode
+does; leave it 0 on a host busy with bursty load, and at the default
+lease, where it buys nothing measured.  xtc_par(3) has the tables.
+
 ## FIXED (main): a supervised child process's `recv_to` never learned that it died
 
 An `xtc_xproc_child_body` child sends its messages to the spec's
@@ -1882,14 +1938,18 @@ that reason.  A positive value is the lease's length.
   pool, as the consumer's own pool did, so all eight threads parked
   between dispatches to help the one whose core was shared: about ten
   times the futex sleeps, and a futex wake on seven quiet cores per
-  dispatch.
+  dispatch.  Since `contended_pool` (see "an unpinned `xtc_par` pool
+  lost about 4% on a shared core" above), an unpinned pool may ask for
+  the pool-wide opening; the per-thread lease is still the default and
+  a pinned pool's rule.
 - The window is a 50 ms LEASE, renewed by the thread's RUN DELAY.  While
   it is open the thread reads its own run delay (the kernel's count of
   the time it was runnable and not running) at most once per half
   lease, and renews only while that grew by 30% of the elapsed time.  So
   it outlives the contention by at most one lease, and a false opening
   costs one thread 50 ms of short polls instead of every thread a
-  second.  Run delay and not the gaps renew it, because a short poll
+  second (in a pool that set `contended_pool`, every thread one
+  lease).  Run delay and not the gaps renew it, because a short poll
   hides the gaps (renewing on them kept half the gain) and an
   involuntary-switch count with them (it fell from 236 to 10 on one
   hogged thread with the window open), while a woken thread on a shared
@@ -1968,18 +2028,11 @@ at most once per half lease: at most 0.03% of one thread's time.
 `xtc_par_stats_t.windows` still counts armings whether or not the
 window is on; to size a pool's contention, read it with the window off.
 
-**An unpinned pool.**  Every measurement above is of a pinned pool.  In
-an unpinned one the scheduler moves the threads, so the thread sharing
-the busy core changes, and a thread that was elsewhere for half a lease
-lets its lease lapse and must re-arm from two fresh gaps.  davros
-report 43 measured its decode 0.5% slower (median) on 2.7 than on 2.6
-at the same 1 s window, with 7 unpinned workers and a busy loop on one
-of their 8 CPUs, and bisected it to the lease; `bench_par_contended`
-with `PIN=0` shows no difference between any arms.  The lease is not
-changed for it: an effect that size needs a dedicated host and the
-unpinned cell measured against 2.6 before any change can claim it.
-xtc_par(3) says what to set meanwhile: pin the pool when it owns its
-cores, or give it a longer `contended_ns`.
+**An unpinned pool.**  Every measurement above is of a pinned pool.  An
+unpinned one lost about 4.4% of a decode on a shared core under the
+per-thread lease (davros report 43); `contended_pool` is the opt-in for
+it (see "an unpinned `xtc_par` pool lost about 4% on a shared core"
+above).
 
 ## FIXED (2.7.0, 2.1.11): a verifying SChannel client failed every handshake
 
@@ -3248,7 +3301,9 @@ story.
 
 Superseded in 2.7: the window is per thread, a lease renewed by the
 thread's run delay, and on by default on Linux (`## CHANGED (2.7)`
-above).  What follows is the 2.6 shape and why it shipped off.
+above).  An unpinned pool can ask for this entry's pool-wide opening
+again with `contended_pool`, renewed per thread.  What follows is the
+2.6 shape and why it shipped off.
 
 `xtc_par`'s poll before a pool thread sleeps was a fixed `spin_ns`, so
 one value had to serve two cases that want opposite answers.  A thread

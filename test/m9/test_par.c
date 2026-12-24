@@ -1097,6 +1097,10 @@ test_window_bounds(const MunitParameter p[], void *d)
 	o.contended_ns = -1;
 	o.spin_contended_ns = INT64_MAX;
 	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+	o.spin_contended_ns = -1;
+	o.contended_pool = 2;
+	munit_assert_int(xtc_par_create(&o, &pool), ==, XTC_E_INVAL);
+	o.contended_pool = 0;
 
 	/* The bound itself is accepted, and a run at it computes the
 	 * deadline every gap a poller sees opens. */

@@ -77,6 +77,9 @@
  *	  234 PAR_LEASE_NORENEW a lease is never renewed.
  *	  285 PAR_SIM_CARRY     a pool used under a later activation keeps
  *	                        the old run's worker state.
+ *	  288 PAR_UNPINNED_ONE  an unpinned pool that asked for the
+ *	                        pool-wide window opens only the arming
+ *	                        thread's lease.
  *
  *	Known blind spots (mutants that pass this test, and why that is
  *	acceptable).  A worker that parks without the Dekker re-check, or
@@ -404,7 +407,10 @@ run_kill_seed(uint64_t seed, int teardown)
  *   (2) ONE gap opens nothing (217), nor two too far apart or too close
  *       together (one burst observed twice);
  *   (3) a pair inside the band opens THAT worker's lease (216) and no
- *       other worker's (232);
+ *       other worker's (232), unless the pool is unpinned and asked for
+ *       the pool-wide window (contended_pool): then it opens every
+ *       worker's (288), and each still renews only its own; a pinned
+ *       pool that asked keeps the lease per thread (232);
  *   (4) a lease whose thread kept waiting for its CPU (run delay grew
  *       by at least 30% of the half lease) is renewed (234), and one
  *       whose thread did not wait is not (233), so it CLOSES one lease
@@ -427,6 +433,7 @@ window_seed(uint64_t seed)
 	xtc_par_opts_t o = XTC_PAR_OPTS_INIT;
 	xtc_par_t *p = NULL;
 	xtc_par_stat_t st = XTC_PAR_STAT_INIT;
+	int cpus[7] = { 1, 2, 3, 4, 5, 6, 7 };
 	int64_t spin = 300 * 1000, lease = 50 * 1000 * 1000;
 	int64_t arm = 50 * 1000 * 1000;      /* PAR_CONTENDED_ARM_NS */
 	int64_t armin = 5 * 1000 * 1000;     /* PAR_CONTENDED_ARM_MIN_NS */
@@ -507,6 +514,42 @@ window_seed(uint64_t seed)
 	    "preempts=%llu windows=%llu, want 4 and 1",
 	    (unsigned long long)st.preempts, (unsigned long long)st.windows);
 	xtc_par_destroy(p);
+
+	/* (3) an unpinned pool that asked for the pool-wide window: the
+	 * pair opens v's lease too, and w's renewal does not extend it. */
+	o.contended_pool = 1;
+	if (xtc_par_create(&o, &p) != XTC_OK) {
+		printf("  window: FAIL (xtc_par_create, pool-wide)\n");
+		return -1;
+	}
+	(void)__xtc_par_sim_window(p, w, t2 - gap, rd, 1);
+	(void)__xtc_par_sim_window(p, w, t2, rd, 1);
+	b = __xtc_par_sim_window(p, v, t2, rd, 0);
+	WIN_CHECK(b == shrt, "a pool-wide arming left another thread's "
+	    "window closed: worker %d polls %lld, want %lld", v,
+	    (long long)b, (long long)shrt);
+	(void)__xtc_par_sim_window(p, w, t2 + half, rd + half / 10 * 4, 0);
+	b = __xtc_par_sim_window(p, v, t2 + lease, rd + half / 10 * 4, 0);
+	WIN_CHECK(b == spin, "one thread's renewal kept another thread's "
+	    "lease open: worker %d polls %lld, want %lld", v, (long long)b,
+	    (long long)spin);
+	xtc_par_destroy(p);
+
+	/* ... which a pinned pool ignores. */
+	o.cpus = cpus;
+	if (xtc_par_create(&o, &p) != XTC_OK) {
+		printf("  window: FAIL (xtc_par_create, pinned)\n");
+		return -1;
+	}
+	(void)__xtc_par_sim_window(p, w, t2 - gap, rd, 1);
+	(void)__xtc_par_sim_window(p, w, t2, rd, 1);
+	b = __xtc_par_sim_window(p, v, t2, rd, 0);
+	WIN_CHECK(b == spin, "a pinned pool's arming opened another thread's "
+	    "window: worker %d polls %lld, want %lld", v, (long long)b,
+	    (long long)spin);
+	xtc_par_destroy(p);
+	o.cpus = NULL;
+	o.contended_pool = 0;
 
 	/* A kernel that reports no run delay (rd -1): a lease opens and
 	 * simply expires. */

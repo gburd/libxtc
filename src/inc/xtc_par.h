@@ -79,12 +79,13 @@ typedef struct xtc_par_opts {
 	 * futex round trip.  The window lets each pool thread tell the two
 	 * apart for itself: when a poller sees a gap between two clock reads
 	 * that means it lost its core, and a SECOND such gap lands 5 to 50 ms
-	 * after it, that thread (not the pool) opens a lease of contended_ns
-	 * and polls spin_contended_ns instead of spin_ns.  While the lease is
-	 * open the thread reads its own run delay (the kernel's count of the
-	 * time it was runnable and not running) at most once per half lease,
-	 * and renews the lease only while that grew by 30% of the elapsed
-	 * time, so a lease outlives the contention by at most one lease.
+	 * after it, that thread (not the pool, unless contended_pool below
+	 * says so) opens a lease of contended_ns and polls spin_contended_ns
+	 * instead of spin_ns.  While the lease is open the thread reads its
+	 * own run delay (the kernel's count of the time it was runnable and
+	 * not running) at most once per half lease, and renews the lease
+	 * only while that grew by 30% of the elapsed time, so a lease
+	 * outlives the contention by at most one lease.
 	 *
 	 * Measured on a 32-vCPU x86-64 Linux host, 8 pinned workers polling
 	 * 300 us, 50 runs per arm: +47% throughput at 100 us of work per
@@ -120,20 +121,11 @@ typedef struct xtc_par_opts {
 	 * there the thread that shares a core with another process is
 	 * always the same one, and its run delay keeps its lease alive.  In
 	 * an unpinned pool the scheduler moves the threads among the CPUs,
-	 * so which thread shares the busy core changes; a thread that was
-	 * elsewhere for half a lease sees no run delay at its renewal and
-	 * goes back to the long poll, and when it lands on the busy core
-	 * again it needs a new arming pair, 5 to 50 ms apart, before it
-	 * polls short.  So an unpinned pool on a shared core can keep less
-	 * of the gain than a pinned one, and less than 2.6's pool-wide
-	 * window kept at the same length.  That is a plausible cause, not a
-	 * verified one, of what davros report 43 measured: a decode 0.5%
-	 * slower (median, a third of rounds 1-2.7% slower) on 2.7 than on
-	 * 2.6, with a 1 s window, 7 unpinned workers on 8 CPUs and a busy
-	 * loop on one of them; bench/bench_par_contended with PIN=0 shows no
-	 * difference between any setting.  For such a pool, pin it (cpus) if
-	 * it owns its cores, or give it a longer contended_ns, which leaves
-	 * more time between renewals for the moving thread to come back.
+	 * so the thread beside the other process keeps changing, and one
+	 * that lands there with its lease closed polls the full spin_ns
+	 * against it until two gaps of its own arm it.  contended_pool
+	 * (below) is the remedy for such a pool when it shares a core with
+	 * one steady competitor.
 	 */
 	int64_t     contended_ns;
 	int64_t     spin_contended_ns;
@@ -143,9 +135,37 @@ typedef struct xtc_par_opts {
 	 * thread, which is how a batch pool shares cores with loops; a
 	 * platform without the policy is XTC_E_NOSYS at create
 	 * (xtc_thread_set_sched, xtc_thread.h).  The caller, worker 0,
-	 * keeps its own policy.  NB: a field appended after sched starts
-	 * at offset 80, not 76 (tail padding a caller need not have zeroed). */
+	 * keeps its own policy.  NB: contended_pool, appended after sched,
+	 * is 64 bits so it starts at offset 80, not 76 (tail padding a
+	 * caller built before it need not have zeroed). */
 	int         sched;
+	/*
+	 * The contended window's scope in an UNPINNED pool (3.0).  0, the
+	 * default: every pool's lease is per thread, as above.  1: in a pool
+	 * with no pinned thread (cpus NULL, or no entry >= 0), one thread's
+	 * arming opens EVERY thread's lease, so the thread the scheduler
+	 * moves onto the busy core next polls short at once; each thread
+	 * still renews its own lease by its own run delay.  A pinned pool
+	 * ignores it and keeps the per-thread lease, because there the
+	 * shared core is always the same thread's, and a pool-wide opening
+	 * measured half the per-thread gain and lost 15% below 50 us of
+	 * work per dispatch; so one opts struct can serve a caller's pinned
+	 * and unpinned pools alike.  Any other value is XTC_E_INVAL.  A
+	 * caller built before the field (an 80-byte opts) reads as 0.
+	 *
+	 * Measured with davros report 43's decode (8 unpinned threads on 8
+	 * CPUs, a busy loop on one, a 1 s lease) on a 48-core x86-64 Linux
+	 * host: 1 decoded 3.8% faster than 0, and about 1% slower than 2.6,
+	 * whose window was pool-wide; at the 50 ms default lease it gained
+	 * 0.4%.  Its cost is 2.6's: a false opening opens every lease.  On a
+	 * host busy with bursty load on the pool's own CPUs, an unpinned
+	 * bench pool at a 1 s lease lost a median 19.9% against the window
+	 * off, where the per-thread lease lost 10.1%.  So set it for an
+	 * unpinned pool that shares a core with a steady competitor and
+	 * uses a long contended_ns; xtc_par(3) has the tables.  NB: a field
+	 * appended after this one starts at offset 88.
+	 */
+	int64_t     contended_pool;
 } xtc_par_opts_t;
 
 #define XTC_PAR_OPTS_INIT \
@@ -162,8 +182,9 @@ typedef struct xtc_par_opts {
  * Start n_workers - 1 threads (pinned to cpus[i] when given) and return
  * the pool.  XTC_OK; XTC_E_INVAL for a bad option (n_workers < 1 or over
  * 1024, chunks_per_worker < 0, contended_ns or spin_contended_ns over an
- * hour); XTC_E_INVAL or XTC_E_NOSYS from pinning (xtc_thread_set_cpus)
- * when a CPU cannot be used; XTC_E_NOMEM.
+ * hour, contended_pool other than 0 or 1); XTC_E_INVAL or XTC_E_NOSYS
+ * from pinning (xtc_thread_set_cpus) when a CPU cannot be used;
+ * XTC_E_NOMEM.
  *
  * @context ANY
  */

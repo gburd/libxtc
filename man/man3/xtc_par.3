@@ -83,7 +83,7 @@ participants, 1 to 1024, the caller included.
 .Va n_workers
 \- 1 CPUs, one per pool thread, or
 .Dv NULL
-to leave them unpinned.
+to leave them unpinned; a negative entry leaves that thread unpinned.
 See
 .Sx PINNING .
 .It Va spin_ns
@@ -133,6 +133,11 @@ changes nothing.
 makes the pool take only CPU time no other thread wants, which is how a
 batch pool shares cores with a server's loops; the caller, worker 0,
 keeps its own policy.
+.It Va contended_pool
+1 makes an unpinned pool's contended window open for every thread at
+once (3.0); 0, the default, keeps it per thread, and a pinned pool
+ignores it:
+.Sx THE CONTENDED WINDOW .
 .El
 .Pp
 One dispatch runs at a time: a second
@@ -279,7 +284,9 @@ run time, for itself.
 .Pp
 A poller that sees a gap of 200 us between two clock reads has lost its
 core, and when a SECOND gap of its own lands 5 to 50 ms after the first,
-that thread (not the pool) opens a LEASE of
+that thread (not the pool, unless
+.Va contended_pool
+says so, below) opens a LEASE of
 .Va contended_ns
 and polls
 .Va spin_contended_ns
@@ -352,31 +359,71 @@ taken, on a PINNED pool
 There the thread that shares a core with another process is always the
 same one, and its own run delay keeps its lease alive.
 In an unpinned pool the scheduler moves the threads among the CPUs, so
-which thread shares the busy core changes.
-A thread that spent the last half lease on another CPU sees no run
-delay at its renewal, and its lease lapses: it goes back to polling
-.Va spin_ns ,
-and when it lands on the busy core again it needs a new arming pair,
-5 to 50 ms apart, before it polls short again.
-So an unpinned pool on a shared core can keep less of the gain than a
-pinned one, and less than the 2.6 pool-wide window kept at the same
-length, which marked every thread whichever one lost its core.
-That is a plausible cause, not a verified one, of what one consumer saw.
-It measured its decode 0.5% slower (median, with a third of
-its rounds 1 to 2.7% slower) on 2.7 than on 2.6, both with a 1 s
-window, 7 unpinned workers on 8 CPUs and a busy loop on one of them;
-.Pa bench/bench_par_contended.c
-with
-.Ev PIN=0
-shows no difference between any setting, and an effect of that size
-has not been measured on an unpinned pool by libxtc itself.
-For a pool that shares cores, pin it
-.Pq Va cpus
-when it owns them, or give it a longer
-.Va contended_ns ,
-which leaves more time between renewals for the moving thread to come
-back to the busy core; the same consumer's 1 s lease still beat the
-50 ms default by 2.6% and the window off by 4.0%.
+which thread shares the busy core changes, and a thread that lands
+there with its lease closed polls the full
+.Va spin_ns
+against the other process until two gaps of its own arm it.
+One consumer's decode, 8 unpinned threads on 8 CPUs with a busy loop on
+one of them and a 1 s lease, ran 4.4% slower for that on 2.7 and later
+than on 2.6, whose window opened for the whole pool.
+.Pp
+.Va contended_pool
+1 is the remedy for such a pool: when the pool has no pinned thread
+.Pq Va cpus No is Dv NULL No or has no entry at or above 0 ,
+one thread's arming opens EVERY thread's lease, so whichever thread the
+scheduler moves onto the busy core next polls short at once.
+The trigger stays per thread (two gaps of one thread), and so does the
+renewal: each thread renews its own lease by its own run delay, and a
+lease on a thread whose core stopped being shared lapses after one
+lease.
+A pinned pool ignores the option and keeps the per-thread lease,
+because there the shared core is always the same thread's, and a
+pool-wide opening makes the threads on the quiet cores sleep sooner, so
+every dispatch pays their wakes (the 2.6 column of the tables below);
+so one
+.Vt xtc_par_opts_t
+can serve a caller's pinned and unpinned pools alike.
+Any value other than 0 and 1 is
+.Er XTC_E_INVAL .
+.Pp
+On a 48-core bare-metal x86-64 host (Linux 6.12, turbo off), 20 rounds
+of that decode paired with 2.6 in each round (2.6 against itself:
+\-0.14%), at the 1 s lease: the per-thread lease \-4.60% against 2.6,
+.Va contended_pool
+1 \-1.05% (95% interval of the paired median \-1.40 to \-0.69), so
++3.80% over per thread (+3.24 to +4.00), every round above it.
+At the 50 ms default lease the same decode gained 0.4% from it (10
+rounds, \-0.6 to +1.2), which that run cannot tell from nothing: the
+gain needs a long lease.
+.Pp
+The cost is the 2.6 window's: a false opening opens every thread's
+lease.
+It was measured with
+.Pa bench/bench_par_contended.c ,
+an unpinned pool at 20 us per dispatch, 50 runs per arm, under a
+harsher busy condition than the table below: the same 40 bursty
+threads, but on CPUs that include the pool's own, which armed the
+window-off pool in 45 of its 50 runs.
+Against the window off: the median, the runs below its minimum, and the
+worst run against that minimum:
+.Bl -column "contended_pool 1" "\-19.9%, 39 of 50, \-20.6%" -offset indent
+.It Em lease, scope Ta Em busy
+.It 50 ms, per thread Ta \-0.3%, 2 of 50, \-0.7%
+.It 50 ms, pool-wide Ta \-2.7%, 17 of 50, \-15.4%
+.It 1 s, per thread Ta \-10.1%, 37 of 50, \-10.8%
+.It 1 s, pool-wide Ta \-19.9%, 39 of 50, \-20.6%
+.It 2.6, 1 s Ta \-21.5%, 44 of 50, \-21.2%
+.El
+.Pp
+On an idle host it changed nothing (at most 1 run of 50 below the
+band, the worst \-0.7%).
+So set
+.Va contended_pool
+for an unpinned pool that shares a core with one steady competitor and
+uses a long
+.Va contended_ns ;
+leave it 0 for a pool on a host busy with bursty load, and at the
+default lease, where it buys nothing measured.
 .Sh MEASURING THE WINDOW
 .Va windows
 of
@@ -541,8 +588,10 @@ or
 An undefined
 .Va qos
 or
-.Va sched
-is
+.Va sched ,
+or a
+.Va contended_pool
+other than 0 or 1, is
 .Er XTC_E_INVAL ,
 and a
 .Va sched
@@ -625,6 +674,10 @@ In 2.7 the window became a per-thread lease renewed by the thread's run
 delay, on by default on Linux
 .Pq Va contended_ns No 0 .
 The header moved from the experimental tier to the stable one in 3.0.
+Also in 3.0,
+.Va contended_pool
+made the pool-wide opening of 2.6 a caller's choice for an unpinned
+pool.
 Also in 3.0, a virtual pool's workers began to start afresh under each
 simulator activation; before, a pool kept from one run to the next
 started the new run with the old one's parked, late and mid-dispatch

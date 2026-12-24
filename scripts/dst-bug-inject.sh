@@ -217,6 +217,7 @@ write_cases() {
 		"233;test_sim_par;0;1;a lease with no run delay was renewed" \
 		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
 		"285;test_sim_par;0;1;a pool kept from an earlier run dispatched differently" \
+		"288;test_sim_par;0;1;a pool-wide arming left another thread's window closed" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"243;test_sim_svr_full;0;1;a stop was not prompt" \
@@ -321,9 +322,10 @@ write_cases() {
 # 217 PAR_CONTENDED_HAIRTRIGGER the window opens on the FIRST gap, with no
 #               second one to confirm -> one stray gap on an idle host must
 #               not buy a lease
-# 232 PAR_POOLWIDE one thread's arming opens every thread's lease (2.6's
-#               shape) -> only the thread that lost its core shortens its
-#               poll
+# 232 PAR_POOLWIDE every pool's arming opens every thread's lease,
+#               whatever its contended_pool and pinning (2.6's shape) ->
+#               by default, and in any pinned pool, only the thread that
+#               lost its core shortens its poll
 # 233 PAR_LEASE_STICKY a lease is renewed whatever the run delay says ->
 #               a lease ends one lease after the thread's core stops being
 #               shared
@@ -332,6 +334,9 @@ write_cases() {
 # 285 PAR_SIM_CARRY par.c: a virtual pool used under a later activation keeps
 #               its workers' state -> a seed dispatches on a pool kept from
 #               an earlier run as it does on a new pool
+# 288 PAR_UNPINNED_ONE an unpinned pool that asked for the pool-wide
+#               window (contended_pool 1) opens only the arming thread's
+#               lease -> in such a pool every thread shortens its poll
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that
