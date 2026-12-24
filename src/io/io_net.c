@@ -1811,8 +1811,19 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 #define __NET_DG(d, stride, i) \
 	((xtc_net_dgram_t *)(void *)((char *)(d) + (size_t)(i) * (stride)))
 
-_Static_assert(sizeof(struct sockaddr_storage) <=
-    sizeof(((xtc_net_addr_t *)0)->sa), "xtc_net_addr_t holds a sockaddr");
+/*
+ * The 128 bytes of an xtc_net_addr_t's sa are the contract: any AF_INET,
+ * AF_INET6, or AF_UNIX address, on every platform.  A sockaddr_storage
+ * is not the measure (illumos's is 256 bytes), so every use below is
+ * sized by sizeof sa.  A received sender gets that much room and the
+ * kernel writes no more; Linux and illumos then report a longer
+ * address's full length, so xtc_net_addr_get and a send refuse a len
+ * past sa as XTC_E_INVAL rather than read past it.
+ */
+_Static_assert(sizeof(struct sockaddr_in6) <=
+    sizeof(((xtc_net_addr_t *)0)->sa) && sizeof(struct sockaddr_un) <=
+    sizeof(((xtc_net_addr_t *)0)->sa),
+    "xtc_net_addr_t holds an AF_INET6 or AF_UNIX address");
 
 /* PUBLIC: int xtc_net_addr_set __P((xtc_net_addr_t *, const char *, int)); */
 int
@@ -1854,7 +1865,7 @@ xtc_net_addr_get(const xtc_net_addr_t *addr, char *out_host,
 	int af, port;
 
 	WSA_INIT_ONCE();
-	if (addr == NULL || addr->len > sizeof ss)
+	if (addr == NULL || addr->len > sizeof addr->sa)
 		return XTC_E_INVAL;
 	memset(&ss, 0, sizeof ss);
 	memcpy(&ss, addr->sa, addr->len);
@@ -1903,7 +1914,7 @@ __net_dg_check(int fd, xtc_net_dgram_t *d, int n, size_t *out_n, int send)
 		if (g->size != stride || (g->buf == NULL && g->len != 0) ||
 		    g->len > (size_t)INT_MAX)
 			return XTC_E_INVAL;
-		if (send && g->addr.len > sizeof(struct sockaddr_storage))
+		if (send && g->addr.len > sizeof g->addr.sa)
 			return XTC_E_INVAL;
 	}
 	return XTC_OK;
@@ -1923,7 +1934,7 @@ __net_dg_hdr(xtc_net_dgram_t *g, struct msghdr *mh, struct iovec *v,
 	mh->msg_iovlen = 1;
 	if (recv) {
 		mh->msg_name = g->addr.sa;
-		mh->msg_namelen = (socklen_t)sizeof(struct sockaddr_storage);
+		mh->msg_namelen = (socklen_t)sizeof g->addr.sa;
 	} else if (g->addr.len > 0) {
 		mh->msg_name = g->addr.sa;
 		mh->msg_namelen = (socklen_t)g->addr.len;
@@ -1991,7 +2002,7 @@ __net_dg_move(int fd, xtc_net_dgram_t *d, size_t stride, int at, int k,
 	for (i = 0; i < k; i++) {
 		xtc_net_dgram_t *g = __NET_DG(d, stride, at + i);
 #if defined(_WIN32)
-		int r, we, alen = (int)sizeof(struct sockaddr_storage);
+		int r, we, alen = (int)sizeof g->addr.sa;
 
 		if (recv) {
 			g->flags = 0;
