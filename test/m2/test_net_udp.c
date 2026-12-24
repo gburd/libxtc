@@ -12,20 +12,32 @@
 #include "xtc_net.h"
 #include "xtc_int.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #else
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <afunix.h>
 #endif
+
+/* The contract of xtc_net_addr_t (davros report 62): its 128 bytes hold
+ * any AF_INET6 or AF_UNIX address on every platform, whatever the size
+ * of the platform's sockaddr_storage. */
+_Static_assert(sizeof(((xtc_net_addr_t *)0)->sa) == 128 &&
+    sizeof(struct sockaddr_in6) <= sizeof(((xtc_net_addr_t *)0)->sa) &&
+    sizeof(struct sockaddr_un) <= sizeof(((xtc_net_addr_t *)0)->sa),
+    "xtc_net_addr_t holds an AF_INET6 or AF_UNIX address");
 
 /* Portable 1ms-granularity sleep for the UDP receive retry loop.
  * nanosleep is POSIX-only (absent under the Clang64/MinGW runtime). */
@@ -237,9 +249,120 @@ test_udp_batch(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ----- batches on an AF_UNIX datagram pair ------------------------
+ * davros report 62.  The sender is bound to a path that fills sun_path,
+ * the longest address a datagram can come from; the receiver must get
+ * it whole in the datagram's addr, and a reply sent to that addr as it
+ * is must reach the sender, whose recvn reports the receiver's path.  An
+ * addr longer than its 128 bytes is refused, not read past.  (Windows
+ * has no AF_UNIX datagrams.)
+ */
+#if !defined(_WIN32)
+static void
+ub_unix_bind(int *out_fd, struct sockaddr_un *out_sa, const char *dir,
+    size_t fill)
+{
+	size_t at = strlen(dir) + 1;
+
+	memset(out_sa, 0, sizeof *out_sa);
+	out_sa->sun_family = AF_UNIX;
+	munit_assert_size(at + fill, <, sizeof out_sa->sun_path);
+	memcpy(out_sa->sun_path, dir, at - 1);
+	out_sa->sun_path[at - 1] = '/';
+	memset(out_sa->sun_path + at, 'u', fill);
+	*out_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+	munit_assert_int(*out_fd, >=, 0);
+	munit_assert_int(bind(*out_fd, (struct sockaddr *)out_sa,
+	    sizeof *out_sa), ==, 0);
+}
+
+/* d's sender, which must be the AF_UNIX address sa. */
+static void
+ub_unix_from(const xtc_net_dgram_t *d, const struct sockaddr_un *sa)
+{
+	struct sockaddr_un got;
+
+	munit_assert_uint32(d->addr.len, >, offsetof(struct sockaddr_un,
+	    sun_path));
+	munit_assert_uint32(d->addr.len, <=, sizeof got);
+	memset(&got, 0, sizeof got);
+	memcpy(&got, d->addr.sa, d->addr.len);
+	munit_assert_int(got.sun_family, ==, AF_UNIX);
+	munit_assert_int(strncmp(got.sun_path, sa->sun_path,
+	    sizeof got.sun_path), ==, 0);
+}
+#endif
+
+static MunitResult
+test_udp_batch_unix(const MunitParameter p[], void *d)
+{
+#if defined(_WIN32)
+	(void)p; (void)d;
+	return MUNIT_SKIP;
+#else
+	static char ping[] = "ping", pong[] = "pong";
+	xtc_net_dgram_t sd = XTC_NET_DGRAM_INIT, rd = XTC_NET_DGRAM_INIT;
+	struct sockaddr_un rsa, ssa;
+	const char *td = getenv("TMPDIR");
+	char dir[96], buf[16];
+	int r, s;
+	size_t n = 0;
+	(void)p; (void)d;
+
+	/* A short directory leaves room for a long name under it. */
+	if (td == NULL || *td == '\0' || strlen(td) > 60)
+		td = "/tmp";
+	(void)snprintf(dir, sizeof dir, "%s/xtc_udpXXXXXX", td);
+	munit_assert_not_null(mkdtemp(dir));
+	ub_unix_bind(&r, &rsa, dir, 1);
+	ub_unix_bind(&s, &ssa, dir,
+	    sizeof ssa.sun_path - strlen(dir) - 2);
+
+	/* The request, to the receiver's address. */
+	memcpy(sd.addr.sa, &rsa, sizeof rsa);
+	sd.addr.len = (uint32_t)sizeof rsa;
+	sd.buf = ping;
+	sd.len = 4;
+	munit_assert_int(xtc_net_udp_sendn(s, &sd, 1, &n), ==, XTC_OK);
+	rd.buf = buf;
+	rd.len = sizeof buf;
+	munit_assert_int(xtc_net_udp_recvn(r, &rd, 1, 2LL * 1000000000, &n),
+	    ==, XTC_OK);
+	munit_assert_size(rd.n, ==, 4);
+	ub_unix_from(&rd, &ssa);
+
+	/* The reply goes to the received address as it is. */
+	sd.addr = rd.addr;
+	sd.buf = pong;
+	munit_assert_int(xtc_net_udp_sendn(r, &sd, 1, &n), ==, XTC_OK);
+	rd.addr.len = 0;
+	munit_assert_int(xtc_net_udp_recvn(s, &rd, 1, 2LL * 1000000000, &n),
+	    ==, XTC_OK);
+	munit_assert_size(rd.n, ==, 4);
+	munit_assert_memory_equal(4, buf, "pong");
+	ub_unix_from(&rd, &rsa);
+
+	/* An address past the struct's 128 bytes is refused. */
+	munit_assert_int(xtc_net_addr_set(&sd.addr, "127.0.0.1", 9), ==,
+	    XTC_OK);
+	sd.addr.len = (uint32_t)sizeof sd.addr.sa + 1;
+	munit_assert_int(xtc_net_udp_sendn(r, &sd, 1, &n), ==, XTC_E_INVAL);
+	munit_assert_int(xtc_net_addr_get(&sd.addr, NULL, 0, NULL), ==,
+	    XTC_E_INVAL);
+
+	xtc_net_close(r);
+	xtc_net_close(s);
+	(void)unlink(rsa.sun_path);
+	(void)unlink(ssa.sun_path);
+	(void)rmdir(dir);
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/udp_send_recv",          test_udp_send_recv,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/udp_batch",              test_udp_batch,              NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/udp_batch_unix",         test_udp_batch_unix,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dns_resolve_localhost",  test_dns_resolve_localhost,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dns_resolve_bad",        test_dns_resolve_bad,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

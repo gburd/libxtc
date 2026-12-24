@@ -10,7 +10,7 @@
  *	send, and the UDP batches move one datagram per system call.
  *
  *	Per seed, on one loop, over socketpairs (real kernel sockets,
- *	which the sim polls like any fd):
+ *	with small buffers, so the writers fill them and park):
  *	  FILE   a sender proc streams a seeded-size range of a file with
  *	         xtc_net_sendfile while a reader proc drains the other end;
  *	         the reader must get exactly the range, byte for byte.  The
@@ -64,6 +64,7 @@ static struct {
 	int      n_dg;
 	int      sbatch[DG_MAX], rbatch[DG_MAX];
 	int      tcp[2], udp[2];
+	xtc_pid_t tcp_tx, udp_tx;   /* the writers, which the readers wake */
 	/* results */
 	int      sf_rc, zc_rc, sn_rc, rn_rc;
 	size_t   sf_n, got, bad, dg_got, dg_bad;
@@ -122,6 +123,7 @@ tcp_reader(void *arg)
 			g.bad += buf[i] != want;
 		}
 		g.got += (size_t)r;
+		(void)xtc_proc_wake(g.tcp_tx);
 	}
 }
 
@@ -186,6 +188,7 @@ dg_server(void *arg)
 				g.dg_bad += buf[i][j] != (uint8_t)k;
 		}
 		g.dg_got += n;
+		(void)xtc_proc_wake(g.udp_tx);
 	}
 }
 
@@ -196,7 +199,7 @@ run(uint64_t seed)
 	xtc_exec_t *e = NULL;
 	xtc_loop_t *l;
 	uint64_t r = seed;
-	int i, rc, big = 2 * 1024 * 1024;
+	int i, rc, small = 8192;
 
 	memset(&g, 0, sizeof g);
 	/* The inputs, from the seed (a splitmix step per draw). */
@@ -222,20 +225,26 @@ run(uint64_t seed)
 	    socketpair(AF_UNIX, SOCK_DGRAM, 0, g.udp) != 0)
 		return -1;
 	/*
-	 * The simulator does not watch the kernel's sockets (a wait on one
-	 * parks until its timeout), so nothing here may wait on one: the
-	 * stream's buffers hold the whole stream, the datagram queue all
-	 * the datagrams, and the readers poll with a virtual-time sleep in
-	 * between.  The seeded schedule and the file reads' seeded latency
-	 * and short transfers decide the interleaving.
+	 * The simulator does not watch the kernel's sockets: a writer parked
+	 * on a full one wakes only by its timeout (here none) or by
+	 * xtc_proc_wake.  So the readers poll with a virtual-time sleep in
+	 * between, and after each read wake their writer, which is the
+	 * writable edge a kernel poller would deliver.  No buffer may be
+	 * assumed to hold a whole stream: illumos fills an AF_UNIX stream at
+	 * 128 KiB or less whatever SO_SNDBUF says.  The buffers are small,
+	 * so the writers fill them and park on every platform.  The seeded
+	 * schedule and the file reads' seeded latency and short transfers
+	 * decide the interleaving.
 	 */
 	for (i = 0; i < 2; i++)
 		if (xtc_net_setnonblock(g.tcp[i]) != XTC_OK ||
 		    xtc_net_setnonblock(g.udp[i]) != XTC_OK ||
-		    setsockopt(g.tcp[i], SOL_SOCKET, SO_SNDBUF, &big,
-		    sizeof big) != 0 ||
-		    setsockopt(g.tcp[i], SOL_SOCKET, SO_RCVBUF, &big,
-		    sizeof big) != 0)
+		    setsockopt(g.tcp[i], SOL_SOCKET, SO_SNDBUF, &small,
+		    sizeof small) != 0 ||
+		    setsockopt(g.tcp[i], SOL_SOCKET, SO_RCVBUF, &small,
+		    sizeof small) != 0 ||
+		    setsockopt(g.udp[i], SOL_SOCKET, SO_SNDBUF, &small,
+		    sizeof small) != 0)
 			return -1;
 	if (xtc_exec_create(&(xtc_exec_opts_t){ .size = sizeof(xtc_exec_opts_t),
 	    .n_loops = 1 }, &e) != XTC_OK)
@@ -243,9 +252,9 @@ run(uint64_t seed)
 	l = xtc_exec_loop(e, 0);
 	xtc_sim_io_faults_enable(1000, 50000, 300);
 	(void)xtc_proc_spawn(l, tcp_reader, NULL, NULL, NULL);
-	(void)xtc_proc_spawn(l, tcp_sender, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(l, tcp_sender, NULL, NULL, &g.tcp_tx);
 	(void)xtc_proc_spawn(l, dg_server, NULL, NULL, NULL);
-	(void)xtc_proc_spawn(l, dg_client, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(l, dg_client, NULL, NULL, &g.udp_tx);
 	rc = xtc_sim_exec_run(e, seed, 1000000);
 	xtc_sim_io_faults_disable();
 	xtc_exec_destroy(e);

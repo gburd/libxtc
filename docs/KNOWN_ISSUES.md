@@ -6,6 +6,55 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): libxtc did not build on illumos
+
+davros report 62.  `src/io/io_net.c` asserted that a whole `struct
+sockaddr_storage` fits in the 128 bytes of an `xtc_net_addr_t`'s `sa`,
+and sized a received sender's room, the send-side length check, and
+`xtc_net_addr_get`'s copy by that struct.  It is 128 bytes on Linux,
+the BSDs, macOS, and Windows, but 256 on illumos, so the assertion
+failed and no illumos build of the library has compiled since 2.9.0
+(v2026.12.15, .17, .18, and .21 too), the release that added the UDP
+batches.
+
+The struct keeps its size; its 128 bytes are now the contract, in
+xtc_net.h and xtc_net(3): they hold any `AF_INET`, `AF_INET6`, or
+`AF_UNIX` address on every platform (the largest, `sockaddr_un`, is
+110 bytes on Linux and illumos), which is what a datagram socket
+receives from.  Every use is sized by `sizeof sa`, the Windows receive
+path included, and the static assertion checks `sockaddr_in6` and
+`sockaddr_un`.  A received sender gets 128 bytes of room: the kernel
+writes no more than that, and when an address is longer it reports the
+full length (Linux and illumos alike, measured with a 16-byte room), so
+such an `addr` carries a `len` past 128, which `xtc_net_addr_get` and
+`xtc_net_udp_sendn` refuse with `XTC_E_INVAL` rather than read past
+`sa`.  Growing `sa` to 256 bytes was the alternative; it changes the
+size of `xtc_net_addr_t` and `xtc_net_dgram_t` for every platform to
+make room that no family a datagram arrives from needs.
+`test_net_udp` `/m2/net_udp/udp_batch_unix` sends a batch from an
+`AF_UNIX` datagram socket whose path fills `sun_path`, checks that the
+receiver gets the whole address, replies to it as received, and that a
+`len` of 129 is refused; a file-scope static assertion states the
+contract on every platform.
+
+## FIXED (main): `test_sim_netbatch` failed on illumos
+
+Found with davros report 62: on illumos 22 or 23 of the 32 seeds ended
+"run failed".  The test streams up to 296 KiB over an `AF_UNIX` stream
+pair and assumed that a 2 MiB `SO_SNDBUF` and `SO_RCVBUF` hold it all,
+because the simulator does not watch a kernel socket and a sender
+parked on a full one is never woken.  illumos accepts the setting and
+reads it back, but a non-blocking send gets `EAGAIN` once 128 KiB or
+less is queued (21 KiB of small sends); the sender parked and the run
+used up its step budget.
+The library assumes no buffer size here, so the fix is in the test:
+each reader now wakes its writer (`xtc_proc_wake`) after every read,
+which is the writable edge a kernel poller would deliver, and both
+pairs get 8 KiB buffers so the writers fill them and park on every
+platform, not only on illumos.  The 1000-seed sweep passes, replayed,
+on Linux and illumos; planted bugs 266 and 267 are still caught (seeds
+4 and 0).
+
 ## FIXED (main): an unpinned `xtc_par` pool lost about 4% on a shared core
 
 davros report 43.  Since 2.7 the contended window has been a lease per

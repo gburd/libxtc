@@ -250,6 +250,26 @@ a binary socket address, so the hot path neither resolves nor prints
 it: copy a received datagram's
 .Fa addr
 into the reply as it is.
+Its
+.Fa sa
+is 128 bytes on every platform and holds any
+.Dv AF_INET ,
+.Dv AF_INET6 ,
+or
+.Dv AF_UNIX
+address, which is what a datagram socket receives from; it is not a
+.Vt struct sockaddr_storage ,
+which is 256 bytes on illumos.
+A received sender gets those 128 bytes of room, and an
+.Fa addr
+whose
+.Fa len
+exceeds them is refused with
+.Dv XTC_E_INVAL
+by
+.Fn xtc_net_addr_get
+and by a send, never read past
+.Fa sa .
 .Fn xtc_net_addr_set
 fills one from a numeric IPv4 or IPv6
 .Fa host
