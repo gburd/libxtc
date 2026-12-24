@@ -528,7 +528,14 @@ window_seed(uint64_t seed)
 	WIN_CHECK(b == shrt, "a pool-wide arming left another thread's "
 	    "window closed: worker %d polls %lld, want %lld", v,
 	    (long long)b, (long long)shrt);
-	(void)__xtc_par_sim_window(p, w, t2 + half, rd + half / 10 * 4, 0);
+	b = __xtc_par_sim_window(p, w, t2 + half, rd + half / 10 * 4, 0);
+	WIN_CHECK(b == shrt, "a pool-wide pool's arming thread lost its own "
+	    "lease at its half: worker %d polls %lld, want %lld", w,
+	    (long long)b, (long long)shrt);
+	b = __xtc_par_sim_window(p, w, t2 + lease, rd + half / 10 * 4, 0);
+	WIN_CHECK(b == shrt, "a pool-wide pool's lease was not renewed: "
+	    "worker %d polls %lld, want %lld", w, (long long)b,
+	    (long long)shrt);
 	b = __xtc_par_sim_window(p, v, t2 + lease, rd + half / 10 * 4, 0);
 	WIN_CHECK(b == spin, "one thread's renewal kept another thread's "
 	    "lease open: worker %d polls %lld, want %lld", v, (long long)b,

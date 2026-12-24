@@ -61,7 +61,8 @@ typedef struct xtc_par_opts {
 	size_t      size;              /* sizeof(xtc_par_opts_t): XTC_PAR_OPTS_INIT */
 	int         n_workers;         /* required, >= 1: threads + the caller */
 	const int  *cpus;              /* n_workers - 1 CPUs, one per pool thread
-	                                * (workers 1..n-1), or NULL: not pinned */
+	                                * (workers 1..n-1), or NULL: not pinned;
+	                                * an entry < 0 leaves that thread unpinned */
 	int64_t     spin_ns;           /* poll before sleeping; < 0: 100 us; 0: none */
 	int         chunks_per_worker; /* chunk count per worker when xtc_par_run's
 	                                * chunk is 0; default 8 */
