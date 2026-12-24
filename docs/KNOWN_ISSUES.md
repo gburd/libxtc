@@ -37,6 +37,24 @@ receiver gets the whole address, replies to it as received, and that a
 `len` of 129 is refused; a file-scope static assertion states the
 contract on every platform.
 
+## FIXED (main): `test_sim_netbatch` failed on illumos
+
+Found with davros report 62: on illumos 22 or 23 of the 32 seeds ended
+"run failed".  The test streams up to 296 KiB over an `AF_UNIX` stream
+pair and assumed that a 2 MiB `SO_SNDBUF` and `SO_RCVBUF` hold it all,
+because the simulator does not watch a kernel socket and a sender
+parked on a full one is never woken.  illumos accepts the setting and
+reads it back, but a non-blocking send gets `EAGAIN` once 128 KiB or
+less is queued (21 KiB of small sends); the sender parked and the run
+used up its step budget.
+The library assumes no buffer size here, so the fix is in the test:
+each reader now wakes its writer (`xtc_proc_wake`) after every read,
+which is the writable edge a kernel poller would deliver, and both
+pairs get 8 KiB buffers so the writers fill them and park on every
+platform, not only on illumos.  The 1000-seed sweep passes, replayed,
+on Linux and illumos; planted bugs 266 and 267 are still caught (seeds
+4 and 0).
+
 ## FIXED (main): an unpinned `xtc_par` pool lost about 4% on a shared core
 
 davros report 43.  Since 2.7 the contended window has been a lease per
