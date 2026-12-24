@@ -6,7 +6,7 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
-## FIXED (main): on Windows `xtc_fs_dio_align` did not say its answer is advisory
+## FIXED (main): on Windows `xtc_fs_dio_align` answered 4096 where the volume says 512
 
 davros report 61 found that on Windows some of its expert reads, on a
 file opened `XTC_FS_READ | XTC_FS_DIRECT`, were served from its mapping
@@ -15,22 +15,36 @@ davros's test every `xtc_aio_preadn` returned within a millisecond with
 all of its bytes, and a probe that adds what the test lacks (the file
 also mapped by the process, spans of up to 64 MiB, a refused submit
 whose remainder goes to the pool) finished every batch as well.  The
-fallbacks came from the cache running out of slots: it sizes each slot
-for the alignment `xtc_fs_dio_align` reports, which on Windows is the
-4096 fallback, so the test's budget held 3 slots where Linux's 512 left
-room for 7, and a batched prefill wanted more experts of one layer than
-3.  A Linux build with the alignment forced to 4096 fails the same way.
+fallbacks came from the cache running out of slots.  It sizes each slot
+for the alignment `xtc_fs_dio_align` reports, and its test budgets
+`(top-k + 1)` slots at a 4096 alignment.  On Windows the answer was
+4096, a constant, so the budget held 3 slots; on Linux the same device
+class reports 512 and the budget holds 7.  A batched prefill pins more
+experts of one layer than 3, so the Windows runs fell back, and a Linux
+build with the alignment forced to 4096 fails the same way.  The
+budget's premise, that top-k + 1 slots leave room for every read, does
+not hold for a batched prefill at any alignment; at 512 the test passes
+only because the same bytes buy 7 slots.
 
-What was wrong in libxtc is the documentation.  `XTC_FS_DIRECT` is
-accepted and ignored on Windows, so every transfer there is buffered
-and takes any alignment, but `xtc_fs.h` and `xtc_fs(3)` did not say
-that the 4096 is advisory there, and gave a reason for the ignored flag
-that no longer holds (`xtc_fs_open` has opened through `CreateFile`
-since 2.4).  Both now say it.  The answer itself stays 4096: the
-contract is what a direct transfer would need, whether or not the
-descriptor is direct, and 4096 covers the physical sector size of every
-common device, which is what Windows asks an unbuffered transfer to
-align to.
+`xtc_fs_dio_align` on Windows now asks the volume, as the statx query
+does on Linux: `GetFileInformationByHandleEx` with `FileStorageInfo`
+gives the logical sector size, which an unbuffered transfer's offset
+and length must be whole multiples of, for `*off` and `*len`, and
+`FileAlignmentInfo` gives the file system's buffer alignment for
+`*mem`, raised to `sizeof(void *)`.  A handle for which either query
+fails still gets 4096.  `xtc_fs_dio_alloc`, which aligned to a
+hardcoded 4096, uses the same answer.  On a 512-byte-logical NVMe
+volume the answer is 512 for the offset and length and 8 for the
+buffer, where it was 4096 on every axis; with only that change,
+davros's test passes on Windows (130 of 130, 7 slots).  The contract
+is unchanged: the values describe what a direct transfer on the fd
+would need, whether or not it is direct.  `XTC_FS_DIRECT` is still
+accepted and ignored on Windows, so the open is buffered and any
+alignment works on the descriptor itself; `xtc_fs.h` and `xtc_fs(3)`
+now say both, and no longer give a reason for the ignored flag that
+did not hold (`xtc_fs_open` has opened through `CreateFile` since 2.4).
+`test_dio` (`/m1/dio/align`) checks on every platform that the answer
+is a power of two no larger than 4096.
 
 ## FIXED (main): an offloaded read or write on Windows could move another's bytes
 

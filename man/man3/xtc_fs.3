@@ -422,9 +422,20 @@ On Linux 6.1 and later the values come from the kernel, per file
 Where the kernel is older, the file system reports no alignment, or the
 C library's header predates the constant, the answer is 4096 on every
 axis, which every common device accepts.
-On Windows that answer is advisory: no descriptor this interface opens
-is direct there, so any buffer, offset and length work, and a caller
-that widens its reads to 4096 reads bytes it does not need.
+On Windows the values come from the volume
+.Pq Fn GetFileInformationByHandleEx :
+the logical sector size for
+.Fa *off
+and
+.Fa *len ,
+which is what an unbuffered transfer's offset and length must be whole
+multiples of, and the file system's alignment requirement for
+.Fa *mem ;
+4096 when either query fails.
+Because a Windows open ignores
+.Dv XTC_FS_DIRECT ,
+the answer there is what an unbuffered transfer on the volume would
+need, and any buffer, offset and length work on the descriptor itself.
 A fallback can only ask for more alignment than the device needs, never
 less, with one exception: a device whose own requirement exceeds 4096
 (some NVMe namespaces formatted with a larger block, some device-mapper
@@ -784,6 +795,11 @@ A caller that honours what
 .Fn xtc_fs_dio_align
 returns needs no change; one that assumed 4096 still works, since 4096
 satisfies a smaller requirement.
+The same holds on Windows, where
+.Fn xtc_fs_dio_align
+answered 4096 on every axis through v2026.12.21, and
+.Fn xtc_fs_dio_alloc
+aligned to 4096.
 .Pp
 In 2.6 every descriptor these functions return became close-on-exec;
 before that release a child inherited every open one.

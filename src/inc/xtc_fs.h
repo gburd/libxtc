@@ -127,15 +127,17 @@ XTC_API int xtc_fs_fsize(int fd, int64_t *out_size);
  * mode, so callers can align proactively.  Returns XTC_OK.
  *
  * On Linux 6.1 and later these come from the kernel per file
- * (statx STATX_DIOALIGN); elsewhere, and where the file system reports
- * no alignment, they are 4096.  On Windows that is advisory: the open
- * ignores XTC_FS_DIRECT, so every transfer is buffered and any
- * alignment works, and a caller that widens its reads to 4096 there
- * reads bytes it does not need.  *mem is never below sizeof(void *),
- * which xtc_fs_dio_alloc needs and the kernel can report under.  Ask
- * rather than assume: widening a read to 4096 where the device wants
- * 512 reads bytes the caller does not need.  2.5 on Linux; before that
- * the answer was always 4096 there.
+ * (statx STATX_DIOALIGN), and on Windows from the volume
+ * (GetFileInformationByHandleEx: the logical sector size for *off and
+ * *len, the file system's alignment requirement for *mem); elsewhere,
+ * and where the query fails, they are 4096.  Note that Windows ignores
+ * XTC_FS_DIRECT (the open is buffered), so there the answer is what an
+ * unbuffered transfer would need, and any alignment works on the fd
+ * itself.  *mem is never below sizeof(void *), which xtc_fs_dio_alloc
+ * needs and the kernel can report under.  Ask rather than assume:
+ * widening a read to 4096 where the device wants 512 reads bytes the
+ * caller does not need.  2.5 on Linux, 3.0 on Windows; before that the
+ * answer was always 4096 there.
  *
  * NB: the answer is per-FD, and a raw-device fd and a file ON that
  * device legitimately differ.  The kernel reports what the fd's own
