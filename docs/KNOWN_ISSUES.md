@@ -6,6 +6,32 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): on Windows `xtc_fs_dio_align` did not say its answer is advisory
+
+davros report 61 found that on Windows some of its expert reads, on a
+file opened `XTC_FS_READ | XTC_FS_DIRECT`, were served from its mapping
+instead, and asked what parks a direct batch there.  None does.  In
+davros's test every `xtc_aio_preadn` returned within a millisecond with
+all of its bytes, and a probe that adds what the test lacks (the file
+also mapped by the process, spans of up to 64 MiB, a refused submit
+whose remainder goes to the pool) finished every batch as well.  The
+fallbacks came from the cache running out of slots: it sizes each slot
+for the alignment `xtc_fs_dio_align` reports, which on Windows is the
+4096 fallback, so the test's budget held 3 slots where Linux's 512 left
+room for 7, and a batched prefill wanted more experts of one layer than
+3.  A Linux build with the alignment forced to 4096 fails the same way.
+
+What was wrong in libxtc is the documentation.  `XTC_FS_DIRECT` is
+accepted and ignored on Windows, so every transfer there is buffered
+and takes any alignment, but `xtc_fs.h` and `xtc_fs(3)` did not say
+that the 4096 is advisory there, and gave a reason for the ignored flag
+that no longer holds (`xtc_fs_open` has opened through `CreateFile`
+since 2.9).  Both now say it.  The answer itself stays 4096: the
+contract is what a direct transfer would need, whether or not the
+descriptor is direct, and 4096 covers the physical sector size of every
+common device, which is what Windows asks an unbuffered transfer to
+align to.
+
 ## FIXED (main): an offloaded read or write on Windows could move another's bytes
 
 The blocking pool ran a Windows `xtc_aio_pread` or `xtc_aio_pwrite` as

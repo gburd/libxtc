@@ -797,10 +797,10 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 }
 
 /* ---- direct I/O alignment (Windows) ----
- * NB: FILE_FLAG_NO_BUFFERING requires CreateFile and does not compose
- * with the CRT _open() fd path used above, so XTC_FS_DIRECT is not yet
- * honored on Windows (the open is buffered).  These helpers exist for
- * link parity and report the NTFS sector granularity. */
+ * NB: win_open does not set FILE_FLAG_NO_BUFFERING, so XTC_FS_DIRECT is
+ * not honored on Windows (the open is buffered).  xtc_fs_dio_align
+ * reports the 4096 fallback the other platforms use, which is advisory
+ * here: a buffered transfer takes any alignment. */
 /* PUBLIC: int __xtc_dio_is_direct __P((int)); */
 int __xtc_dio_is_direct(int fd) { (void)fd; return 0; }
 

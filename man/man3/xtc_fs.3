@@ -392,12 +392,10 @@ and
 .Fn directio
 on an illumos release without
 .Dv O_DIRECT .
-On Windows it is accepted and ignored: the flag needs
+On Windows it is accepted and ignored, and the open is buffered: the
+flag would need
 .Dv FILE_FLAG_NO_BUFFERING ,
-which requires
-.Fn CreateFile
-and does not compose with the C run-time descriptors this interface
-returns, so the open is buffered there.
+which this interface does not set.
 .Pp
 Direct mode constrains every transfer on the descriptor.
 The buffer address, the file offset and the transfer length must each
@@ -424,6 +422,9 @@ On Linux 6.1 and later the values come from the kernel, per file
 Where the kernel is older, the file system reports no alignment, or the
 C library's header predates the constant, the answer is 4096 on every
 axis, which every common device accepts.
+On Windows that answer is advisory: no descriptor this interface opens
+is direct there, so any buffer, offset and length work, and a caller
+that widens its reads to 4096 reads bytes it does not need.
 A fallback can only ask for more alignment than the device needs, never
 less, with one exception: a device whose own requirement exceeds 4096
 (some NVMe namespaces formatted with a larger block, some device-mapper

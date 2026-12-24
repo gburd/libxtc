@@ -52,12 +52,11 @@ extern "C" {
 #define XTC_FS_DIRECT  0x40u   /* bypass the OS page cache (direct I/O):
                                 * O_DIRECT (Linux and BSD), F_NOCACHE (macOS),
                                 * directio() (illumos); accepted and ignored
-                                * on Windows, where the flag would need
-                                * CreateFile.  Buffer address, file offset and
-                                * transfer length must satisfy
-                                * xtc_fs_dio_align().  Took effect on Linux
-                                * with glibc in 2.5; before that the open was
-                                * buffered there. */
+                                * on Windows, where the open is buffered.
+                                * Buffer address, file offset and transfer
+                                * length must satisfy xtc_fs_dio_align().
+                                * Took effect on Linux with glibc in 2.5;
+                                * before that the open was buffered there. */
 /* Refuse a symlink as the last path component (O_NOFOLLOW): the open
  * fails with XTC_E_INVAL instead of following it.  A symlink among the
  * directories of the path is still followed.  On Windows the refused
@@ -129,7 +128,10 @@ XTC_API int xtc_fs_fsize(int fd, int64_t *out_size);
  *
  * On Linux 6.1 and later these come from the kernel per file
  * (statx STATX_DIOALIGN); elsewhere, and where the file system reports
- * no alignment, they are 4096.  *mem is never below sizeof(void *),
+ * no alignment, they are 4096.  On Windows that is advisory: the open
+ * ignores XTC_FS_DIRECT, so every transfer is buffered and any
+ * alignment works, and a caller that widens its reads to 4096 there
+ * reads bytes it does not need.  *mem is never below sizeof(void *),
  * which xtc_fs_dio_alloc needs and the kernel can report under.  Ask
  * rather than assume: widening a read to 4096 where the device wants
  * 512 reads bytes the caller does not need.  2.5 on Linux; before that
