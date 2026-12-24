@@ -55,6 +55,65 @@ platform, not only on illumos.  The 1000-seed sweep passes, replayed,
 on Linux and illumos; planted bugs 266 and 267 are still caught (seeds
 4 and 0).
 
+## FIXED (main): on Windows `xtc_fs_dio_align` did not say its answer is advisory
+
+davros report 61 found that on Windows some of its expert reads, on a
+file opened `XTC_FS_READ | XTC_FS_DIRECT`, were served from its mapping
+instead, and asked what parks a direct batch there.  None does.  In
+davros's test every `xtc_aio_preadn` returned within a millisecond with
+all of its bytes, and a probe that adds what the test lacks (the file
+also mapped by the process, spans of up to 64 MiB, a refused submit
+whose remainder goes to the pool) finished every batch as well.  The
+fallbacks came from the cache running out of slots: it sizes each slot
+for the alignment `xtc_fs_dio_align` reports, which on Windows is the
+4096 fallback, so the test's budget held 3 slots where Linux's 512 left
+room for 7, and a batched prefill wanted more experts of one layer than
+3.  A Linux build with the alignment forced to 4096 fails the same way.
+
+What was wrong in libxtc is the documentation.  `XTC_FS_DIRECT` is
+accepted and ignored on Windows, so every transfer there is buffered
+and takes any alignment, but `xtc_fs.h` and `xtc_fs(3)` did not say
+that the 4096 is advisory there, and gave a reason for the ignored flag
+that no longer holds (`xtc_fs_open` has opened through `CreateFile`
+since 2.4).  Both now say it.  The answer itself stays 4096: the
+contract is what a direct transfer would need, whether or not the
+descriptor is direct, and 4096 covers the physical sector size of every
+common device, which is what Windows asks an unbuffered transfer to
+align to.
+
+## FIXED (main): an offloaded read or write on Windows could move another's bytes
+
+The blocking pool ran a Windows `xtc_aio_pread` or `xtc_aio_pwrite` as
+a `_lseeki64` of the C run-time descriptor and then a `_read` or
+`_write`.  The descriptor has one file pointer, which every pool job on
+it shares, so two jobs at once could each seek before either read, and
+one then read (or wrote) at the other's offset and reported the full
+count.  `xtc_aio_preadn` runs one pool job per request on that path,
+so a single batch raced itself.  It is the path every call takes under
+`xtc_loop_set_aio_offload` or `XTC_AIO_FORCE_OFFLOAD=1`, and the path
+for what the IOCP backend refuses.  Found by davros (report 60): with
+the offload forced, 95 to 111 of 270 reads of 16 KiB at random offsets
+came back with another offset's bytes, and its expert cache served
+wrong weights.
+
+A pool job now reads and writes with `ReadFile` and `WriteFile` on the
+descriptor's handle, the offset in an `OVERLAPPED`, as `xtc_fs_pread`
+already did.  The `OVERLAPPED` carries an event of the job's own, with
+its low bit set so that Windows queues no packet to the completion port
+the handle may be associated with, and the job waits on it with
+`GetOverlappedResult` when the handle answers `ERROR_IO_PENDING`.  The
+MSVC shim of `pread` and `pwrite` for the library's tests did the same
+seek and read, and does the same `ReadFile` now.  `test_aio`
+(`/aio/offload_offsets`), in the MSVC set, writes and reads back 512
+blocks of 16 KiB from 8 fibers on an offloaded loop; before the fix 445
+of them came back wrong.
+
+On Windows a read or write of an `xtc_fs_open` descriptor still leaves
+its file pointer at the end of the transfer, as a synchronous handle
+does, so a program that mixes these calls with `_read` or `_write` on
+one descriptor seeks first.  `xtc_fs(3)` said that `xtc_fs_pread` did
+not disturb the pointer, and now says that it does.
+
 ## FIXED (main): an unpinned `xtc_par` pool lost about 4% on a shared core
 
 davros report 43.  Since 2.7 the contended window has been a lease per

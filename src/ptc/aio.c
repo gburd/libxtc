@@ -56,8 +56,8 @@ extern int __xtc_dio_is_direct(int fd);
 #  define AIO_HAVE_POSIX_FALLOCATE 1
 #endif
 #if defined(_WIN32)
-#  include <stdio.h>       /* SEEK_SET */
-#  include <io.h>          /* _read/_write/_lseeki64/_commit */
+#  include <windows.h>     /* ReadFile/WriteFile, OVERLAPPED */
+#  include <io.h>          /* _get_osfhandle/_commit */
 #else
 #  include <unistd.h>
 #  include <sys/uio.h>     /* preadv/pwritev, struct iovec */
@@ -166,20 +166,64 @@ aio_iov_len(const void *iov, int iovcnt)
 }
 #endif
 
+#if defined(_WIN32)
+/*
+ * A pread or pwrite of b on the calling pool thread, on Windows: the
+ * byte count, or a negative errno.
+ *
+ * The CRT has no positional read or write, and a seek followed by a
+ * _read moves the one file pointer every pool job on the descriptor
+ * shares, so two jobs at once read or write at each other's offsets.
+ * ReadFile and WriteFile take the offset in the OVERLAPPED instead, per
+ * call.  On a handle opened with FILE_FLAG_OVERLAPPED the call may
+ * answer ERROR_IO_PENDING, so the OVERLAPPED carries an event of its
+ * own to wait on; its low bit is set, which tells Windows to queue no
+ * completion packet to a port the handle is associated with (the IOCP
+ * backend associates a file on its first native op), where nothing
+ * would take it.  FILE_SKIP_COMPLETION_PORT_ON_SUCCESS does not cover
+ * that case: it skips only a call that succeeds at once.
+ */
+static int
+aio_win_rw(const struct aio_blk *b)
+{
+	OVERLAPPED ov;
+	HANDLE fh, ev;
+	DWORD n = 0, err = 0;
+	BOOL ok;
+
+	fh = (HANDLE)_get_osfhandle(b->fd);
+	if (fh == INVALID_HANDLE_VALUE)
+		return -EBADF;
+	if ((ev = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL)
+		return -ENOMEM;
+	memset(&ov, 0, sizeof ov);
+	ov.Offset = (DWORD)((uint64_t)b->off & 0xFFFFFFFFu);
+	ov.OffsetHigh = (DWORD)((uint64_t)b->off >> 32);
+	ov.hEvent = (HANDLE)((uintptr_t)ev | 1);
+	if (b->op == XTC_AIO_PWRITE)
+		ok = WriteFile(fh, b->buf, b->len, NULL, &ov);
+	else
+		ok = ReadFile(fh, b->buf, b->len, NULL, &ov);
+	if (ok || GetLastError() == ERROR_IO_PENDING)
+		ok = GetOverlappedResult(fh, &ov, &n, TRUE);
+	if (!ok)
+		err = GetLastError();
+	(void)CloseHandle(ev);
+	if (ok)
+		return (int)n;
+	/* A read that starts at or past the end of the file. */
+	return err == ERROR_HANDLE_EOF ? 0 : -EIO;
+}
+#endif
+
 static int
 aio_blk_fn(void *arg)
 {
 	struct aio_blk *b = arg;
 #if defined(_WIN32)
-	int n;
 	if (b->op == XTC_AIO_FSYNC || b->op == XTC_AIO_FDATASYNC)
 		return _commit(b->fd) == 0 ? 0 : -EIO;  /* Windows: one durability level */
-	if (_lseeki64(b->fd, (long long)b->off, SEEK_SET) < 0)
-		return -EIO;
-	n = (b->op == XTC_AIO_PWRITE)
-	    ? _write(b->fd, b->buf, b->len)
-	    : _read(b->fd, b->buf, b->len);
-	return n < 0 ? -EIO : n;
+	return aio_win_rw(b);
 #else
 	ssize_t n;
 	switch (b->op) {
