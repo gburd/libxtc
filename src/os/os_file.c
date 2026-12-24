@@ -798,32 +798,59 @@ __xtc_fs_ns_exec(struct __xtc_fs_ns *ns)
 
 /* ---- direct I/O alignment (Windows) ----
  * NB: win_open does not set FILE_FLAG_NO_BUFFERING, so XTC_FS_DIRECT is
- * not honored on Windows (the open is buffered).  xtc_fs_dio_align
- * reports the 4096 fallback the other platforms use, which is advisory
- * here: a buffered transfer takes any alignment. */
+ * not honored on Windows (the open is buffered). */
 /* PUBLIC: int __xtc_dio_is_direct __P((int)); */
 int __xtc_dio_is_direct(int fd) { (void)fd; return 0; }
 
+/*
+ * What an unbuffered transfer on fd's volume must meet, as the statx
+ * query answers it on Linux.  Windows requires the offset and length of
+ * a FILE_FLAG_NO_BUFFERING transfer in whole logical sectors, and the
+ * buffer at the file system's alignment requirement (FileAlignmentInfo
+ * is a mask: 3 asks for 4 bytes), raised to sizeof(void *) for the
+ * reason the POSIX version gives.  A handle for which either query
+ * fails gets the 4096 fallback.
+ */
 int
 xtc_fs_dio_align(int fd, size_t *mem, size_t *off, size_t *len)
 {
-	(void)fd;
-	if (mem) *mem = 4096;
-	if (off) *off = 4096;
-	if (len) *len = 4096;
+	FILE_STORAGE_INFO si;
+	FILE_ALIGNMENT_INFO ai;
+	HANDLE h = INVALID_HANDLE_VALUE;
+	size_t m = 4096, o = 4096;
+
+	/* The CRT ends the process for a negative descriptor. */
+	if (fd >= 0)
+		h = (HANDLE)_get_osfhandle(fd);
+	if (h != INVALID_HANDLE_VALUE &&
+	    GetFileInformationByHandleEx(h, FileStorageInfo, &si, sizeof si) &&
+	    GetFileInformationByHandleEx(h, FileAlignmentInfo, &ai,
+	    sizeof ai) &&
+	    si.LogicalBytesPerSector != 0 &&
+	    (si.LogicalBytesPerSector & (si.LogicalBytesPerSector - 1)) == 0 &&
+	    (ai.AlignmentRequirement & (ai.AlignmentRequirement + 1)) == 0) {
+		o = (size_t)si.LogicalBytesPerSector;
+		m = (size_t)ai.AlignmentRequirement + 1;
+		if (m < sizeof(void *))
+			m = sizeof(void *);
+	}
+	if (mem) *mem = m;
+	if (off) *off = o;
+	if (len) *len = o;
 	return XTC_OK;
 }
 
 int
 xtc_fs_dio_alloc(int fd, size_t size, void **out)
 {
-	size_t rounded = (size + 4095) & ~(size_t)4095;
+	size_t mem = 4096, len = 4096, rounded;
 	void *p = NULL;
 	int rc;
-	(void)fd;
 	if (out == NULL) return XTC_E_INVAL;
-	if (rounded == 0) rounded = 4096;
-	if ((rc = __os_aligned_alloc(4096, rounded, &p)) != XTC_OK) return rc;
+	(void)xtc_fs_dio_align(fd, &mem, NULL, &len);
+	rounded = (size + len - 1) & ~(len - 1);
+	if (rounded == 0) rounded = len;
+	if ((rc = __os_aligned_alloc(mem, rounded, &p)) != XTC_OK) return rc;
 	*out = p;
 	return XTC_OK;
 }

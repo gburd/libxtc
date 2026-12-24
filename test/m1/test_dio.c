@@ -40,7 +40,13 @@ is_pow2(size_t x)
 	return x != 0 && (x & (x - 1)) == 0;
 }
 
-/* Alignment query returns power-of-two, non-zero values. */
+/*
+ * Alignment query returns power-of-two, non-zero values, no larger than
+ * the 4096 fallback for a file in the temporary directory: every file
+ * system the suite runs on has 512- or 4096-byte sectors, so a larger
+ * answer is a query gone wrong.  On Windows this is the volume's answer
+ * (FileStorageInfo, FileAlignmentInfo), not the constant it used to be.
+ */
 static MunitResult
 test_align(const MunitParameter p[], void *d)
 {
@@ -54,9 +60,13 @@ test_align(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_fs_mkstemp(tmpl, &fd), ==, XTC_OK);
 
 	munit_assert_int(xtc_fs_dio_align(fd, &mem, &off, &len), ==, XTC_OK);
+	munit_logf(MUNIT_LOG_INFO, "mem %zu off %zu len %zu", mem, off, len);
 	munit_assert_true(is_pow2(mem));
 	munit_assert_true(is_pow2(off));
 	munit_assert_true(is_pow2(len));
+	munit_assert_size(mem, <=, 4096);
+	munit_assert_size(off, <=, 4096);
+	munit_assert_size(len, <=, 4096);
 
 	(void)xtc_fs_close(fd);
 	(void)xtc_fs_unlink(tmpl);

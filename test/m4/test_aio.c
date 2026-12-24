@@ -25,6 +25,9 @@
 #define MAP_NORESERVE 0   /* FreeBSD dropped it; it only skips Linux's
                            * overcommit charge for the reservation */
 #endif
+#else
+#include <windows.h>      /* /aio/offload_overlapped: CreateFile */
+#include <io.h>           /* _open_osfhandle */
 #endif
 #if defined(__linux__)
 #include <sys/syscall.h>  /* SYS_cachestat */
@@ -657,6 +660,84 @@ test_aio_offload_offsets(const MunitParameter p[], void *d)
 	    ==, 0);
 	return MUNIT_OK;
 }
+
+#if defined(_WIN32)
+/*
+ * The same blocks through a descriptor whose handle was opened with
+ * FILE_FLAG_OVERLAPPED and has been associated with the loop's
+ * completion port by one native read.  An offloaded ReadFile or
+ * WriteFile on it may answer ERROR_IO_PENDING, and unless the pool
+ * job's own event has its low bit set Windows also queues the
+ * completion to the port, where the loop takes the job's stack
+ * OVERLAPPED for one of its own and crashes.  xtc_fs_open never opens
+ * a handle overlapped, so /aio/offload_offsets cannot reach this.
+ */
+#define OVL_BYTES ((int64_t)OFFS_FIBERS * OFFS_N * OFFS_ROUNDS * OFFS_BLK)
+static xtc_loop_t *g_ovl_loop;
+static int g_ovl_native;
+
+static void
+ovl_first(void *arg)
+{
+	size_t n = 0;
+	int f;
+	(void)arg;
+
+	if (xtc_aio_pread(g_offs_fd, g_offs_buf[0][0], OFFS_BLK, 0, &n) ==
+	    XTC_OK)
+		g_ovl_native = (int)n;
+	(void)xtc_loop_set_aio_offload(g_ovl_loop, 1);
+	for (f = 0; f < OFFS_FIBERS; f++)
+		(void)xtc_proc_spawn(g_ovl_loop, offs_fiber,
+		    (void *)(intptr_t)f, NULL, NULL);
+}
+
+static MunitResult
+test_aio_offload_overlapped(const MunitParameter p[], void *d)
+{
+	char tmpdir[512], path[600];
+	LARGE_INTEGER sz;
+	HANDLE h;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(path, sizeof path, "%s/xtc_aio_ovl_%d", tmpdir,
+	    (int)getpid());
+	h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	    CREATE_ALWAYS, FILE_FLAG_OVERLAPPED, NULL);
+	munit_assert_true(h != INVALID_HANDLE_VALUE);
+	/* Sized first, so the native read has bytes to read and no write
+	 * extends the file (an extending write never pends). */
+	sz.QuadPart = OVL_BYTES;
+	munit_assert_true(SetFilePointerEx(h, sz, NULL, FILE_BEGIN));
+	munit_assert_true(SetEndOfFile(h));
+	g_offs_fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
+	munit_assert_int(g_offs_fd, >=, 0);
+	xtc_atomic_store_i32(&g_offs_bad, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_offs_short, 0, xtc_mo_seq_cst);
+	g_ovl_native = -1;
+
+	munit_assert_int(xtc_loop_create(&g_ovl_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_ovl_loop, ovl_first, NULL, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(g_ovl_loop), ==, XTC_OK);
+	xtc_loop_destroy(g_ovl_loop);
+	munit_assert_int(xtc_fs_close(g_offs_fd), ==, XTC_OK);
+	(void)xtc_fs_unlink(path);
+
+	munit_logf(MUNIT_LOG_INFO, "native %d; %d short, %d wrong of %d",
+	    g_ovl_native, xtc_atomic_load_i32(&g_offs_short, xtc_mo_seq_cst),
+	    xtc_atomic_load_i32(&g_offs_bad, xtc_mo_seq_cst),
+	    OFFS_FIBERS * OFFS_ROUNDS * OFFS_N);
+	munit_assert_int(g_ovl_native, ==, OFFS_BLK);
+	munit_assert_int(xtc_atomic_load_i32(&g_offs_short, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_offs_bad, xtc_mo_seq_cst),
+	    ==, 0);
+	return MUNIT_OK;
+}
+#endif
 
 /*
  * A failed op returns XTC_E_SYS(errno), native and offloaded alike.  An
@@ -1974,6 +2055,9 @@ static MunitTest tests[] = {
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/preadn_inline",     test_aio_preadn_inline,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/offload_offsets",   test_aio_offload_offsets,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(_WIN32)
+	{ "/offload_overlapped", test_aio_offload_overlapped, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/badfd",             test_aio_badfd,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd_offload",     test_aio_badfd_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(__linux__)

@@ -220,7 +220,14 @@ or
 on the same descriptor seeks first.
 Either way each call reads or writes at its own
 .Fa off ,
-however many run on the descriptor at once.
+however many run on the descriptor at once, with one exception: a write
+on an
+.Dv XTC_FS_APPEND
+descriptor appends on Linux, as
+.Xr pwrite 2
+does there, and writes at
+.Fa off
+on Windows, as the native IOCP path always did.
 .Ss Space and write-back
 .Fn xtc_aio_fallocate
 and
