@@ -98,14 +98,19 @@ __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg)
  * stack.  The scheduler threads pass 1; the compute pools pass 0.
  *
  * Idempotent and cheap (one pthread_sigmask), so a caller may invoke it
- * unconditionally at the top of a thread body.  A no-op on Windows,
- * which has no signal mask.
+ * unconditionally at the top of a thread body.  Windows has no signal
+ * mask; there it reserves the stack the crash handler needs to report a
+ * stack overflow on this thread (by default an overflow leaves none, and
+ * the process ends with no dump).
  */
 void
 __os_thread_open_fault_signals(int with_preempt)
 {
 #if defined(_WIN32)
+	ULONG guarantee = 32 * 1024;
+
 	(void)with_preempt;
+	(void)SetThreadStackGuarantee(&guarantee);
 #else
 	sigset_t s;
 

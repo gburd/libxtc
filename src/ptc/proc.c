@@ -6184,6 +6184,30 @@ __xtc_veh(EXCEPTION_POINTERS *ep)
 	}
 	return EXCEPTION_CONTINUE_SEARCH;       /* escalate */
 }
+
+/*
+ * The POSIX signal number the crash handler (dump.c) names an exception
+ * by: the guard's set, as above, plus a stack overflow, which the guard
+ * never contains; 0 for any other exception.
+ */
+int
+__xtc_exception_signo(DWORD code)
+{
+	switch (code) {
+	case EXCEPTION_ACCESS_VIOLATION:
+	case EXCEPTION_DATATYPE_MISALIGNMENT:
+	case EXCEPTION_IN_PAGE_ERROR:
+	case EXCEPTION_INT_DIVIDE_BY_ZERO:
+	case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+	case EXCEPTION_ILLEGAL_INSTRUCTION:
+	case EXCEPTION_PRIV_INSTRUCTION:
+		return __xtc_veh_code_to_signo(code);
+	case EXCEPTION_STACK_OVERFLOW:
+		return SIGSEGV;
+	default:
+		return 0;
+	}
+}
 #endif /* _WIN32 */
 
 /* PUBLIC: int xtc_fault_guard_install __P((void)); */
@@ -7894,16 +7918,9 @@ __proc_free(struct xtc_proc *p)
 
 /* ---------- live introspection (xtc_inspect.h) ---------- */
 
-/*
- * Fill *info from a proc.  Called with no lock held by the caller; we
- * take the proc's mbox_lock for the mailbox counters (consistent with
- * push/pop, which hold it).  The run state is sampled from the task
- * without a lock -- a best-effort snapshot, as documented.  Link and
- * monitor lists are deliberately not traversed (the owner mutates them
- * lock-free; a cross-thread walk would race).
- */
+/* The half of a proc's info read without a lock (see __fill_proc_info). */
 static void
-__fill_proc_info(struct xtc_proc *p, xtc_proc_info_t *info)
+__fill_proc_state(struct xtc_proc *p, xtc_proc_info_t *info)
 {
 	xtc_task_t *task;
 
@@ -7955,7 +7972,13 @@ __fill_proc_info(struct xtc_proc *p, xtc_proc_info_t *info)
 			 * reads as the latter. */
 		}
 	}
-	(void) __proc_mtx_lock(&p->mbox_lock);
+	info->mbox_saved = xtc_atomic_load_size(&p->mbox_saved, xtc_mo_relaxed);
+}
+
+/* The mailbox half of a proc's info, read under p->mbox_lock. */
+static void
+__fill_proc_mbox(struct xtc_proc *p, xtc_proc_info_t *info)
+{
 	/* Mailbox park: waker_armed is the DURABLE fact (set under this lock
 	 * before parking in __do_recv, cleared after resuming), so it means
 	 * "parked waiting for a mailbox wake" for the whole park -- unlike
@@ -7968,8 +7991,23 @@ __fill_proc_info(struct xtc_proc *p, xtc_proc_info_t *info)
 	info->mbox_cap = p->mbox_cap;
 	info->mbox_recv_total = p->mbox_recv_total;
 	info->mbox_drop_total = p->mbox_drop_total;
+}
+
+/*
+ * Fill *info from a proc.  Called with no lock held by the caller; we
+ * take the proc's mbox_lock for the mailbox counters (consistent with
+ * push/pop, which hold it).  The run state is sampled from the task
+ * without a lock -- a best-effort snapshot, as documented.  Link and
+ * monitor lists are deliberately not traversed (the owner mutates them
+ * lock-free; a cross-thread walk would race).
+ */
+static void
+__fill_proc_info(struct xtc_proc *p, xtc_proc_info_t *info)
+{
+	__fill_proc_state(p, info);
+	(void) __proc_mtx_lock(&p->mbox_lock);
+	__fill_proc_mbox(p, info);
 	(void) __proc_mtx_unlock(&p->mbox_lock);
-	info->mbox_saved = xtc_atomic_load_size(&p->mbox_saved, xtc_mo_relaxed);
 }
 
 int
@@ -8072,6 +8110,21 @@ __xtc_proc_names(struct __xtc_tail_name *out, size_t cap)
 	return n;
 }
 
+/* One loop's snapshot, with its proc count counted by the caller. */
+static void
+__fill_loop_info(xtc_loop_t *loop, size_t procs, xtc_loop_info_t *info)
+{
+	info->size = sizeof *info;
+	info->loop_id = (int)loop->id;
+	info->n_procs = (int)procs;
+	info->n_alive = xtc_atomic_load_i32(&loop->n_alive, xtc_mo_relaxed);
+	info->tasks_run =
+	    xtc_atomic_load_u64(&loop->n_tasks_run, xtc_mo_relaxed);
+	info->steals = xtc_atomic_load_u64(&loop->n_steals, xtc_mo_relaxed);
+	info->timers_held =
+	    xtc_atomic_load_i32(&loop->n_timer_handles, xtc_mo_relaxed);
+}
+
 int
 xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user)
 {
@@ -8098,17 +8151,7 @@ xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user)
 			if (tbl->slots[s].proc != NULL)
 				procs++;
 		(void) __pt_unlock_all(tbl);
-		infos[n].size = sizeof infos[n];
-		infos[n].loop_id = (int)loop->id;
-		infos[n].n_procs = (int)procs;
-		infos[n].n_alive =
-		    xtc_atomic_load_i32(&loop->n_alive, xtc_mo_relaxed);
-		infos[n].tasks_run =
-		    xtc_atomic_load_u64(&loop->n_tasks_run, xtc_mo_relaxed);
-		infos[n].steals =
-		    xtc_atomic_load_u64(&loop->n_steals, xtc_mo_relaxed);
-		infos[n].timers_held =
-		    xtc_atomic_load_i32(&loop->n_timer_handles, xtc_mo_relaxed);
+		__fill_loop_info(loop, procs, &infos[n]);
 		n++;
 	}
 	(void) __proc_mtx_unlock(&__lt_lock);
@@ -8119,6 +8162,92 @@ xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user)
 	__os_free(infos);
 	return n;
 }
+
+#if defined(_WIN32)
+/*
+ * Take m for the crash dump, or give up: a lock still held after a
+ * hundred tries is likely one a faulted thread holds and will never
+ * release.  1 if taken.
+ */
+static int
+__crash_trylock(pthread_mutex_t *m)
+{
+	int i;
+
+	for (i = 0; i < 100; i++) {
+		if (pthread_mutex_trylock(m) == 0)
+			return 1;
+		(void)SwitchToThread();
+	}
+	return 0;
+}
+
+/*
+ * The crash dump's walk of the loops (loop_cb) or the procs (proc_cb),
+ * for the Windows crash handler (dump.c): the walks of xtc_inspect_loops
+ * and xtc_inspect_procs, without their heap buffer, and without waiting
+ * on a lock.  A loop whose table it cannot lock is left out, and a proc
+ * whose mailbox it cannot lock is shown without its mailbox counters;
+ * the result counts both, or is -1 when even the loop registry was busy.
+ * The callbacks run under the table locks, so they must not call into
+ * the proc layer.  One callback per call; the other is NULL.
+ */
+int
+__xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb, xtc_inspect_proc_fn proc_cb,
+    void *user)
+{
+	xtc_loop_info_t li;
+	xtc_proc_info_t pi;
+	unsigned st;
+	size_t s, procs;
+	int i, skipped = 0;
+
+	if (!__crash_trylock(&__lt_lock))
+		return -1;
+	for (i = 0; i < LOOP_TABLE_MAX; i++) {
+		struct xtc_proc_table *tbl =
+		    xtc_atomic_load_ptr(&__lt[i].tbl, xtc_mo_relaxed);
+		xtc_loop_t *loop =
+		    xtc_atomic_load_ptr(&__lt[i].loop, xtc_mo_relaxed);
+		if (loop == NULL || tbl == NULL)
+			continue;
+		for (st = 0; st < XTC_PT_NSTRIPES; st++)
+			if (!__crash_trylock(&tbl->stripes[st]))
+				break;
+		if (st < XTC_PT_NSTRIPES) {
+			while (st-- > 0)
+				(void)pthread_mutex_unlock(&tbl->stripes[st]);
+			skipped++;
+			continue;
+		}
+		procs = 0;
+		for (s = 0; s < tbl->cap; s++) {
+			struct xtc_proc *p = tbl->slots[s].proc;
+			if (p == NULL)
+				continue;
+			procs++;
+			if (proc_cb == NULL)
+				continue;
+			__fill_proc_state(p, &pi);
+			if (__crash_trylock(&p->mbox_lock)) {
+				__fill_proc_mbox(p, &pi);
+				(void)pthread_mutex_unlock(&p->mbox_lock);
+			} else {
+				skipped++;
+			}
+			(void)proc_cb(&pi, user);
+		}
+		if (loop_cb != NULL) {
+			__fill_loop_info(loop, procs, &li);
+			(void)loop_cb(&li, user);
+		}
+		for (st = XTC_PT_NSTRIPES; st-- > 0; )
+			(void)pthread_mutex_unlock(&tbl->stripes[st]);
+	}
+	(void)pthread_mutex_unlock(&__lt_lock);
+	return skipped;
+}
+#endif /* _WIN32 */
 
 int
 xtc_proc_info(xtc_pid_t pid, xtc_proc_info_t *out)

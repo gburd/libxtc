@@ -6,6 +6,59 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a crash on Windows wrote no crash dump
+
+davros report 64.  `xtc_crash_handler_install` returned `XTC_E_NOSYS` on
+Windows, so a crash the fault guard does not contain (a fault on a plain
+thread or a pool thread, one in a critical section, an `abort()` from a
+failed assertion) printed nothing: no banner, no backtrace, and no loop
+or proc listing.  davros installs the handler in every server and in
+every isolated engine process, whose dump is the only record in the
+server's log of why the engine died, and on Windows that log held only
+the child's exit status.
+
+On Windows the call now sets an unhandled-exception filter and a C
+runtime `SIGABRT` handler.  The filter dumps the faults the guard's
+vectored handler contains in a proc (an access violation, a misaligned
+access, an in-page error, a divide by zero, an illegal or privileged
+instruction) and a stack overflow.  It runs only for an exception no
+handler took, so it composes with the guard in either install order,
+and it then passes the exception on to the filter it displaced, so the
+process still ends with the exception code as its exit status
+(`0xC0000005`, which `xtc_xproc` reports as signal 11 in the DOWN).
+`abort()` raises `SIGABRT` before it ends the process with `__fastfail`,
+which no filter sees; the handler dumps there, then restores the default
+action and calls `abort()` again, so the exit status stays `0xC0000409`.
+The dump is the POSIX one (the banner names the POSIX signal, 11, 8, 4,
+or 6) with a line naming the exception code and where it was raised.
+It allocates nothing after the fault: it writes to the standard-error
+handle with `WriteFile`, not through the C runtime's descriptor, names
+each frame by its module and offset rather than through DbgHelp, and
+walks the loops and procs without the heap buffer `xtc_inspect` uses,
+leaving out (and saying so) a loop or proc whose lock stays held.
+Several threads crashing at once follow report 37's rule: the first
+writes the dump, and the others wait up to 10 seconds for it.
+
+A stack overflow leaves a thread no stack for a handler unless it
+reserved some with `SetThreadStackGuarantee`.  libxtc's own threads (the
+`xtc_par` and `xtc_blocking` pools, `xtc_thread_spawn`'s threads, and
+the library's background threads) now reserve 32 KiB and get the dump.
+A fiber's stack does not: each reservation is committed memory, about
+25 KiB more per fiber measured over 4000 fibers, which a process with
+hundreds of thousands of procs cannot spend.  So an overflow on a proc's
+stack, on a loop thread, or on an application thread still ends the
+process with no dump and with `0xC0000005`, as it did before; xtc_dump(3)
+says so.
+
+`test/msvc/test_crash_dump.c`, in the MSVC gate, runs itself as a child
+for each case and checks the child's exit status and standard error: a
+fault on a plain thread with the handler installed before and after the
+guard, `abort()`, a divide by zero, a stack overflow on an
+`xtc_thread_spawn` thread, a fault beside a loop with a parked and a
+running proc (both listed), a proc fault the guard contains (no dump),
+and four threads faulting at once (one whole dump, ten runs).  On the
+unfixed library every case but the contained one fails.
+
 ## FIXED (main): an unpinned `xtc_par` pool lost about 4% on a shared core
 
 davros report 43.  Since 2.7 the contended window has been a lease per

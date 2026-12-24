@@ -112,8 +112,69 @@ for faults -- never for
 or other signals an embedder may manage.  It returns
 .Dv XTC_OK ,
 or
-.Dv XTC_E_NOSYS
-on a platform without POSIX signals.
+.Dv XTC_E_INTERNAL
+on Windows if the C runtime refused the
+.Dv SIGABRT
+handler.
+.Ss Windows
+On Windows there are no fault signals, and
+.Fn xtc_crash_handler_install
+sets an unhandled-exception filter
+.Pq Fn SetUnhandledExceptionFilter
+and a C runtime
+.Dv SIGABRT
+handler instead.
+The filter dumps an access violation, a misaligned access, an in-page
+error, an integer or floating-point divide by zero, an illegal or
+privileged instruction, and a stack overflow, the faults the fault
+guard's vectored handler contains in a proc, and names each by the
+POSIX signal number a contained fault reports
+.Pq 11, 8, or 4 .
+It runs only for an exception no handler took, after the guard
+declined it, so the two compose in either install order.  It then
+passes the exception on to the filter it displaced, and so to the
+system's default, which ends the process with the exception code as
+its exit status, as without the handler
+.Pq Dv 0xC0000005 for an access violation ,
+which is what
+.Xr xtc_xproc 3
+reports as a child's signal.
+.Pp
+.Xr abort 3
+raises
+.Dv SIGABRT
+before it ends the process with
+.Dv STATUS_STACK_BUFFER_OVERRUN
+.Pq Dv 0xC0000409 ,
+so the handler dumps there, under the banner
+.Dq *** xtc fatal signal 6 *** ,
+then restores the default action and calls
+.Fn abort
+again, which ends the process with that status.
+The dump is the POSIX one, plus a line naming the exception code and
+the module and offset it was raised at; each frame of the backtrace is
+named by its module and offset, not by a symbol, because resolving a
+symbol allocates.
+.Pp
+A stack overflow is dumped only on a thread that reserved stack for its
+handler with
+.Fn SetThreadStackGuarantee :
+the threads of the
+.Xr xtc_par 3
+and
+.Xr xtc_blocking 3
+pools, those of
+.Xr xtc_thread_spawn 3 ,
+and the library's background threads reserve 32 KiB.  An overflow on a
+fiber
+.Pq a proc's stack ,
+on an
+.Xr xtc_exec 3
+loop thread, or on a thread of the application's own leaves no stack
+for the handler, and the process ends with no dump and with
+.Dv 0xC0000005
+as its exit status, which is what the system does with or without the
+handler.
 .Sh SCOPE AND LIMITS
 A
 .Em parked
@@ -157,7 +218,10 @@ dump that hangs still ends in a core whenever a second thread
 faulted.  A second fatal signal on the thread that is writing the
 dump (a fault inside the dump, an
 .Xr abort 3 )
-ends the process at once.  A fault on a thread that blocks the fault
+ends the process at once.
+On Windows the same rule holds, and the loop and proc walk waits on no
+lock: a loop or proc whose lock stays held is left out, and the dump
+says so in a line of its own.  A fault on a thread that blocks the fault
 signals never reaches the handler: the kernel's default action kills
 the process at once and cuts a dump another thread is writing
 .Pq libxtc's own threads keep them open .
@@ -180,10 +244,8 @@ compiled and reviewed but not yet runtime-verified on a Windows host;
 and otherwise a no-op stub.  Where no backend is present the dump omits
 the C stack but still reports the full proc/loop/mailbox state.
 .Fn xtc_crash_handler_install
-returns
-.Dv XTC_E_NOSYS
-on Windows
-.Pq SEH is future work .
+covers Windows with an unhandled-exception filter
+.Pq see Sx Windows above .
 .Sh RETURN VALUES
 .Fn xtc_dump
 returns nothing.
@@ -193,8 +255,10 @@ does not return.
 returns
 .Dv XTC_OK ,
 or
-.Dv XTC_E_NOSYS
-where unsupported.
+.Dv XTC_E_INTERNAL
+if the C runtime refused the Windows
+.Dv SIGABRT
+handler.
 .Sh EXAMPLES
 Install the crash handler at startup, then assert an invariant:
 .Bd -literal -offset indent
@@ -227,6 +291,11 @@ any thread, on or off a loop; does not wait long.
 In 2.7 and 2.1.11 a thread that faults while another writes the dump
 began to wait for it; before, it ended the process with the default
 action and the dump stopped after its banner.
+Through v2026.12.21
+.Fn xtc_crash_handler_install
+returned
+.Dv XTC_E_NOSYS
+on Windows, and a crash there printed nothing.
 .Sh AUTHORS
 The
 .Nm xtc
