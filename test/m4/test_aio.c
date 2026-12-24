@@ -558,6 +558,107 @@ test_aio_preadn_inline(const MunitParameter p[], void *d)
 }
 
 /*
+ * Offloaded reads and writes of one descriptor, many at once: each must
+ * move its own offset's bytes.  The pool ran a Windows pread as a seek
+ * and then a _read of the CRT descriptor, whose one file pointer every
+ * job shares, so a job read or wrote at another's offset and reported
+ * the full count (davros report 60).  Each fiber writes then reads back
+ * blocks of OFFS_BLK bytes, one batch of OFFS_N per fiber, with every
+ * byte of block b equal to b, and the reads go through xtc_aio_preadn,
+ * whose offload runs one pool job per request.
+ */
+#define OFFS_FIBERS 8
+#define OFFS_N      8
+#define OFFS_BLK    16384
+#define OFFS_ROUNDS 8
+static int g_offs_fd, g_offs_bad, g_offs_short;
+static unsigned char g_offs_buf[OFFS_FIBERS][OFFS_N][OFFS_BLK];
+
+static void
+offs_fiber(void *arg)
+{
+	int f = (int)(intptr_t)arg, r, i, b;
+	xtc_aio_req_t req[OFFS_N];
+	size_t n;
+
+	for (r = 0; r < OFFS_ROUNDS; r++) {
+		/* Fiber f's blocks of this round, interleaved with the
+		 * other fibers' so that neighbours run at once. */
+		for (i = 0; i < OFFS_N; i++) {
+			b = (r * OFFS_N + i) * OFFS_FIBERS + f;
+			memset(g_offs_buf[f][i], b & 0xff, OFFS_BLK);
+			n = 0;
+			if (xtc_aio_pwrite(g_offs_fd, g_offs_buf[f][i], OFFS_BLK,
+			    (int64_t)b * OFFS_BLK, &n) != XTC_OK || n != OFFS_BLK)
+				xtc_atomic_fetch_add_i32(&g_offs_short, 1,
+				    xtc_mo_seq_cst);
+		}
+		for (i = 0; i < OFFS_N; i++) {
+			b = (r * OFFS_N + i) * OFFS_FIBERS + f;
+			memset(&req[i], 0, sizeof req[i]);
+			req[i].size = sizeof req[i];
+			req[i].fd = g_offs_fd;
+			req[i].buf = g_offs_buf[f][i];
+			req[i].len = OFFS_BLK;
+			req[i].off = (int64_t)b * OFFS_BLK;
+			memset(g_offs_buf[f][i], 0xee, OFFS_BLK);
+		}
+		if (xtc_aio_preadn(req, OFFS_N) != XTC_OK) {
+			xtc_atomic_fetch_add_i32(&g_offs_short, 1,
+			    xtc_mo_seq_cst);
+			continue;
+		}
+		for (i = 0; i < OFFS_N; i++) {
+			b = (r * OFFS_N + i) * OFFS_FIBERS + f;
+			if (req[i].res != OFFS_BLK)
+				xtc_atomic_fetch_add_i32(&g_offs_short, 1,
+				    xtc_mo_seq_cst);
+			else if (g_offs_buf[f][i][0] != (b & 0xff) ||
+			    g_offs_buf[f][i][OFFS_BLK - 1] != (b & 0xff))
+				xtc_atomic_fetch_add_i32(&g_offs_bad, 1,
+				    xtc_mo_seq_cst);
+		}
+	}
+}
+
+static MunitResult
+test_aio_offload_offsets(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512], path[600];
+	int f;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(path, sizeof path, "%s/xtc_aio_offs_%d", tmpdir,
+	    (int)getpid());
+	munit_assert_int(xtc_fs_open(path, XTC_FS_READ | XTC_FS_WRITE |
+	    XTC_FS_CREATE | XTC_FS_TRUNC, &g_offs_fd), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_offs_bad, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_offs_short, 0, xtc_mo_seq_cst);
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_loop_set_aio_offload(loop, 1), ==, XTC_OK);
+	for (f = 0; f < OFFS_FIBERS; f++)
+		munit_assert_int(xtc_proc_spawn(loop, offs_fiber,
+		    (void *)(intptr_t)f, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(xtc_fs_close(g_offs_fd), ==, XTC_OK);
+	(void)xtc_fs_unlink(path);
+
+	munit_logf(MUNIT_LOG_INFO, "%d short, %d wrong of %d blocks",
+	    xtc_atomic_load_i32(&g_offs_short, xtc_mo_seq_cst),
+	    xtc_atomic_load_i32(&g_offs_bad, xtc_mo_seq_cst),
+	    OFFS_FIBERS * OFFS_ROUNDS * OFFS_N);
+	munit_assert_int(xtc_atomic_load_i32(&g_offs_short, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_offs_bad, xtc_mo_seq_cst),
+	    ==, 0);
+	return MUNIT_OK;
+}
+
+/*
  * A failed op returns XTC_E_SYS(errno), native and offloaded alike.  An
  * op on fd -1 fails with EBADF; through 2.1 it returned -EBADF, which is
  * XTC_E_VERSION ("version mismatch").  NB: not a just-closed fd -- the
@@ -1872,6 +1973,7 @@ static MunitTest tests[] = {
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/preadn_inline",     test_aio_preadn_inline,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/offload_offsets",   test_aio_offload_offsets,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd",             test_aio_badfd,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/badfd_offload",     test_aio_badfd_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(__linux__)

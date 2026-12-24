@@ -803,8 +803,15 @@ On Windows the file descriptors are C run-time descriptors;
 .Fn xtc_fs_pread
 and
 .Fn xtc_fs_pwrite
-use overlapped I/O internally for positioned access and do not disturb
-a file pointer.
+take the offset in an
+.Vt OVERLAPPED ,
+per call, so concurrent calls on one descriptor do not interfere.
+The handle is synchronous, and Windows moves its file pointer to the
+end of each transfer, so a
+.Fn _read
+or
+.Fn _write
+after one starts there.
 .Fn xtc_fs_fdatasync
 and
 .Fn xtc_fs_fsync

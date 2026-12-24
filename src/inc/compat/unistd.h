@@ -21,9 +21,12 @@
 #  error "compat/unistd.h is the MSVC-only shim"
 #endif
 
-#include <io.h>          /* _read, _write, _close, _pipe */
+#include <io.h>          /* _read, _write, _close, _pipe, _get_osfhandle */
 #include <fcntl.h>       /* _O_BINARY for the pipe shim */
-#include <stdio.h>       /* SEEK_SET / SEEK_CUR for the pread/pwrite shim */
+#include <stdio.h>       /* SEEK_SET, which POSIX unistd.h provides */
+#include <errno.h>
+#include <string.h>
+#include <windows.h>     /* ReadFile/WriteFile for the pread/pwrite shim */
 #include <sys/types.h>   /* off_t (UCRT provides it -- do not redefine) */
 #include <BaseTsd.h>     /* SSIZE_T */
 
@@ -35,28 +38,34 @@ static __inline ssize_t xtc__write(int fd, const void *buf, size_t n)
 { return _write(fd, buf, (unsigned)n); }
 
 /* pread/pwrite: positional I/O over Win32.  The CRT has no positional
- * read/write, so seek-then-read; NOT atomic w.r.t. the file's shared
- * position (unlike POSIX pread), which is fine for the single-threaded
- * per-fd test use that reaches this shim.  Restores the prior position
- * so an interleaved sequential caller is not disturbed. */
+ * read or write, so ReadFile/WriteFile take the offset in an OVERLAPPED,
+ * per call, and two threads at once each get their own offset.  On a
+ * synchronous handle the call still moves the file pointer to the end
+ * of the transfer, as xtc_fs_pread does; only a _read/_write on the
+ * same descriptor sees that. */
+static __inline ssize_t
+xtc__prw(int fd, void *buf, size_t n, off_t off, int wr)
+{
+	HANDLE h = (HANDLE)_get_osfhandle(fd);
+	OVERLAPPED ov;
+	DWORD got = 0;
+	BOOL ok;
+
+	if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }
+	memset(&ov, 0, sizeof ov);
+	ov.Offset = (DWORD)((unsigned __int64)off & 0xFFFFFFFFu);
+	ov.OffsetHigh = (DWORD)((unsigned __int64)off >> 32);
+	ok = wr ? WriteFile(h, buf, (DWORD)n, &got, &ov)
+	    : ReadFile(h, buf, (DWORD)n, &got, &ov);
+	if (ok) return (ssize_t)got;
+	if (!wr && GetLastError() == ERROR_HANDLE_EOF) return 0;
+	errno = EIO;
+	return -1;
+}
 static __inline ssize_t xtc__pread(int fd, void *buf, size_t n, off_t off)
-{
-	__int64 prev = _lseeki64(fd, 0, SEEK_CUR);
-	ssize_t r;
-	if (_lseeki64(fd, off, SEEK_SET) < 0) return -1;
-	r = _read(fd, buf, (unsigned)n);
-	(void)_lseeki64(fd, prev, SEEK_SET);
-	return r;
-}
+{ return xtc__prw(fd, buf, n, off, 0); }
 static __inline ssize_t xtc__pwrite(int fd, const void *buf, size_t n, off_t off)
-{
-	__int64 prev = _lseeki64(fd, 0, SEEK_CUR);
-	ssize_t r;
-	if (_lseeki64(fd, off, SEEK_SET) < 0) return -1;
-	r = _write(fd, buf, (unsigned)n);
-	(void)_lseeki64(fd, prev, SEEK_SET);
-	return r;
-}
+{ return xtc__prw(fd, (void *)buf, n, off, 1); }
 /* POSIX pipe(fds) -> a binary CRT pipe; the blocking pool's wakeup
  * channel.  4 KiB is ample for the single wakeup byte it carries. */
 static __inline int xtc__pipe(int fds[2])

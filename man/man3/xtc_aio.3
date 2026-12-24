@@ -207,7 +207,20 @@ On macOS, which has no
 .Fn fdatasync ,
 the data-only call falls back to
 .Fn fsync .
-None of them moves the file's seek pointer.
+On POSIX none of these calls moves the file's seek pointer; on Windows a
+read or write of a handle opened without
+.Dv FILE_FLAG_OVERLAPPED ,
+as every
+.Xr xtc_fs_open 3
+handle is, leaves it at the end of that transfer, so a program that
+mixes them with
+.Fn _read
+or
+.Fn _write
+on the same descriptor seeks first.
+Either way each call reads or writes at its own
+.Fa off ,
+however many run on the descriptor at once.
 .Ss Space and write-back
 .Fn xtc_aio_fallocate
 and
@@ -1007,6 +1020,13 @@ is a short transfer, as with
 or, linked in
 .Fn xtc_aio_submitn ,
 refused.
+Through v2026.12.21 the offload path on Windows ran a read or write as a
+seek of the C run-time descriptor and then a
+.Fn _read
+or
+.Fn _write ,
+so two offloaded calls on one descriptor at once could each move the
+bytes at the other's offset.
 .Sh AUTHORS
 The
 .Nm xtc

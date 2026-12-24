@@ -6,6 +6,39 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an offloaded read or write on Windows could move another's bytes
+
+The blocking pool ran a Windows `xtc_aio_pread` or `xtc_aio_pwrite` as
+a `_lseeki64` of the C run-time descriptor and then a `_read` or
+`_write`.  The descriptor has one file pointer, which every pool job on
+it shares, so two jobs at once could each seek before either read, and
+one then read (or wrote) at the other's offset and reported the full
+count.  `xtc_aio_preadn` runs one pool job per request on that path,
+so a single batch raced itself.  It is the path every call takes under
+`xtc_loop_set_aio_offload` or `XTC_AIO_FORCE_OFFLOAD=1`, and the path
+for what the IOCP backend refuses.  Found by davros (report 60): with
+the offload forced, 95 to 111 of 270 reads of 16 KiB at random offsets
+came back with another offset's bytes, and its expert cache served
+wrong weights.
+
+A pool job now reads and writes with `ReadFile` and `WriteFile` on the
+descriptor's handle, the offset in an `OVERLAPPED`, as `xtc_fs_pread`
+already did.  The `OVERLAPPED` carries an event of the job's own, with
+its low bit set so that Windows queues no packet to the completion port
+the handle may be associated with, and the job waits on it with
+`GetOverlappedResult` when the handle answers `ERROR_IO_PENDING`.  The
+MSVC shim of `pread` and `pwrite` for the library's tests did the same
+seek and read, and does the same `ReadFile` now.  `test_aio`
+(`/aio/offload_offsets`), in the MSVC set, writes and reads back 512
+blocks of 16 KiB from 8 fibers on an offloaded loop; before the fix 445
+of them came back wrong.
+
+On Windows a read or write of an `xtc_fs_open` descriptor still leaves
+its file pointer at the end of the transfer, as a synchronous handle
+does, so a program that mixes these calls with `_read` or `_write` on
+one descriptor seeks first.  `xtc_fs(3)` said that `xtc_fs_pread` did
+not disturb the pointer, and now says that it does.
+
 ## FIXED (main): an unpinned `xtc_par` pool lost about 4% on a shared core
 
 davros report 43.  Since 2.7 the contended window has been a lease per
