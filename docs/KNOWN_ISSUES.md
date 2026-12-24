@@ -57,9 +57,10 @@ count.  `xtc_aio_preadn` runs one pool job per request on that path,
 so a single batch raced itself.  It is the path every call takes under
 `xtc_loop_set_aio_offload` or `XTC_AIO_FORCE_OFFLOAD=1`, and the path
 for what the IOCP backend refuses.  Found by davros (report 60): with
-the offload forced, 95 to 111 of 270 reads of 16 KiB at random offsets
-came back with another offset's bytes, and its expert cache served
-wrong weights.
+the offload forced, 38 (buffered) and 51 (direct) of 270 reads of
+16 KiB at random offsets came back with another offset's bytes (95 to
+115 in libxtc's own runs of the same probe), and its expert cache
+served wrong weights.
 
 A pool job now reads and writes with `ReadFile` and `WriteFile` on the
 descriptor's handle, the offset in an `OVERLAPPED`, as `xtc_fs_pread`
@@ -71,7 +72,15 @@ MSVC shim of `pread` and `pwrite` for the library's tests did the same
 seek and read, and does the same `ReadFile` now.  `test_aio`
 (`/aio/offload_offsets`), in the MSVC set, writes and reads back 512
 blocks of 16 KiB from 8 fibers on an offloaded loop; before the fix 445
-of them came back wrong.
+of them came back wrong.  `/aio/offload_overlapped`, on Windows only,
+does the same through a handle opened `FILE_FLAG_OVERLAPPED` that a
+native read has tied to the loop's completion port; without the event's
+low bit the loop takes the job's packet and crashes.
+
+An offloaded Windows write on an `XTC_FS_APPEND` descriptor changed
+with the fix: the CRT `_write` appended there, and `WriteFile` writes
+at `off`, as the native IOCP path always did.  On Linux `pwrite(2)`
+appends on such a descriptor on both paths.
 
 On Windows a read or write of an `xtc_fs_open` descriptor still leaves
 its file pointer at the end of the transfer, as a synchronous handle
