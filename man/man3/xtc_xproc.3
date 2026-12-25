@@ -948,6 +948,16 @@ A
 .Va recv_to
 that takes nothing for longer than that, while the dead child's messages
 wait for room in its mailbox, may see the next start before them.
+That wait is the body's exit, so with a
+.Va recv_to
+that does not drain, a killed body takes up to those 4 seconds to leave
+the proc table instead of milliseconds: a group restart and
+.Fn xtc_sup_stop
+wait for it (within their 5 second cleanup bound), and
+.Fn xtc_app_shutdown
+with a
+.Fa force_ns
+under 4 seconds may report it as a survivor.
 Through v2026.12.21
 .Va recv_to
 learned an incarnation's pid only from its first message (davros report

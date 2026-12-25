@@ -542,7 +542,12 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     to reach recv_to before it ends, for up to 4 s from the kill (the
  *     longest xtc_xproc_destroy takes): a recv_to that takes nothing
  *     for longer than that, while the dead child's messages wait for
- *     room, may see the next start before them.
+ *     room, may see the next start before them.  That wait is the
+ *     body's exit, so with a recv_to that does not drain, a killed body
+ *     takes up to those 4 s to leave the proc table instead of
+ *     milliseconds: a group restart and xtc_sup_stop wait for it (within
+ *     their 5 s cleanup bound), and xtc_app_shutdown with a force_ns
+ *     under 4 s may report it as a survivor.
  *     Through v2026.12.21 recv_to learned an incarnation's pid only from
  *     its first message (davros report 59).
  *   - notify_end (optional, 3.0): when nonzero and recv_to is set,
