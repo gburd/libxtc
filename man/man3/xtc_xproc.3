@@ -604,11 +604,14 @@ the channel, the exit and the DOWN all wait for the core, and a parent
 that reads only those keeps sending work to a child that is already
 gone.
 .Fn xtc_crash_handler_install ,
-called in the child, closes the child's side of the channel when a
-fatal signal arrives (on Windows, a fault it dumps, or
+called in the child, closes the child's side of the channel when one of
+the signals it handles arrives (on Windows, an exception it dumps, or
 .Fn abort ) ,
 before the dump and the core: the relay then sees the end of the channel
 at once.
+.Fn xtc_panic
+.Pq Fn XTC_PANIC , Fn XTC_ASSERT
+does the same before its dump, with or without the handler.
 .Fn xtc_xproc_notify_end ,
 called before
 .Fn xtc_xproc_recv_from ,
@@ -631,6 +634,8 @@ signal, follows when the child is reaped.
 A receiver that sees it knows the child will send nothing more and
 should get no more work.
 A child without the handler sends it with the DOWN.
+The notice also comes, with the child alive, when the relay stops on a
+channel that is out of step.
 .Fn xtc_xproc_notify_end
 returns
 .Dv XTC_OK ,

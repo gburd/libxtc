@@ -189,10 +189,10 @@ int __xtc_monitor_pending(uint64_t ref);
 /*
  * Name the descriptor of this process's xtc_xproc channel to its parent
  * (-1: none; on Windows the socket), for xtc_crash_handler_install's
- * handler to shut its write side before the dump, so the parent sees the
- * child ending while the dump and the core are written (dump.c).  Set
- * by xtc_xproc_child_main once the channel is up and cleared before the
- * descriptor is closed.
+ * handler and xtc_panic to shut its write side before the dump, so the
+ * parent sees the child ending while the dump and the core are written
+ * (dump.c).  Set by xtc_xproc_child_main once the channel is up and
+ * cleared before the descriptor is closed.
  */
 void __xtc_crash_channel_set(int fd);
 

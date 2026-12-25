@@ -355,14 +355,14 @@ dump_end_channel(void)
 /*
  * This process's xtc_xproc channel to its parent, the loopback socket
  * (its number as xtc_xproc_child_main takes it), or -1.  As on POSIX the
- * crash handler shuts its send side first, so the parent sees the child
- * end while the dump is written.  No process id goes with it: Windows
- * has no fork(), so a process that finds the slot set is the one that
- * set it.  SD_SEND for the reason POSIX uses SHUT_WR:
- * the child's reader thread must not see the end of the channel and
- * take its orderly exit before the crash ends the process with its own
- * status.  shutdown() is a Winsock call that takes no CRT lock and
- * allocates nothing of its own.
+ * crash handler and xtc_panic shut its send side first, so the parent
+ * sees the child end while the dump is written.  No process id goes with
+ * it: Windows has no fork(), so a process that finds the slot set is the
+ * one that set it.  SD_SEND for the reason POSIX uses SHUT_WR: the
+ * child's reader thread must not see the end of the channel and take its
+ * orderly exit before the crash ends the process with its own status.
+ * shutdown() is a Winsock call that takes no CRT lock and allocates
+ * nothing of its own.
  */
 static int32_t dump_xproc_sock = -1;
 
@@ -393,6 +393,8 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 	char msg[256];
 	va_list ap;
 
+	/* As the crash handler does: the dump below may take long. */
+	dump_end_channel();
 	va_start(ap, fmt);
 	(void)vsnprintf(msg, sizeof msg, fmt, ap);
 	va_end(ap);

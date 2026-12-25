@@ -64,7 +64,9 @@ extern "C" {
 XTC_API void xtc_dump(int fd);
 
 /* Emit `fmt`/... as a panic banner, then xtc_dump(STDERR_FILENO), then
- * abort().  Use the XTC_PANIC macro rather than calling directly.
+ * abort().  Use the XTC_PANIC macro rather than calling directly.  In an
+ * xtc_xproc child it first closes the child's side of the channel, as
+ * xtc_crash_handler_install's handler does (below).
  *
  * @context ANY
  */

@@ -325,12 +325,15 @@ XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
  * so the end of the channel, the exit and the DOWN all wait for the
  * core, which for a large process can take minutes.  A child that has
  * called xtc_crash_handler_install instead closes its side of the
- * channel when the fatal signal arrives (on Windows, a fault it dumps,
- * or abort()), before the dump and the core, so the notice comes at once
- * and the DOWN, with the real signal, when the child is reaped.  A
- * receiver that sees the notice knows the child will send nothing more
- * and should get no more work.  A child without the handler sends it
- * with the DOWN, as the channel ends then.  Through v2026.12.21 the
+ * channel when one of the signals that handler takes arrives (on
+ * Windows, an exception it dumps, or abort()), before the dump and the
+ * core, and so does xtc_panic (XTC_PANIC, XTC_ASSERT) with or without
+ * the handler.  So the notice comes at once, and the DOWN, with the real
+ * signal, when the child is reaped.  A receiver that sees the notice
+ * knows the child will send nothing more and should get no more work.
+ * A child without the handler sends it with the DOWN, as the channel
+ * ends then.  The notice also comes, with the child alive, when the
+ * relay stops on a channel that is out of step.  Through v2026.12.21 the
  * receiver learned of a crash only from the DOWN, after the core (davros
  * report 63).
  *

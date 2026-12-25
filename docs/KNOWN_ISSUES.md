@@ -269,7 +269,9 @@ filter and the `SIGABRT` handler that davros report 64 added shut the
 send side of the child's loopback socket first, so the notice works
 there too, and the DOWN of a Windows child that calls `abort()` now
 carries reason 6, as a POSIX one's signal does (it was 9, the low byte
-of `0xC0000409`).  `test_xproc`
+of `0xC0000409`).  `xtc_panic` (`XTC_PANIC`, `XTC_ASSERT`) ends the
+channel the same way before its dump, with or without the handler.
+`test_xproc`
 (`/m10.10/xproc/crash_end_stalled`) holds a child in its crash handler
 and checks that the notice arrives while the child is alive and the
 DOWN only once it is killed; `/m10.10/xproc/crash_end_core`, with

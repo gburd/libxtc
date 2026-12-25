@@ -4418,16 +4418,17 @@ test_xproc_supervised_kill_order(const MunitParameter p[], void *d)
 #define CE_FRAMES 3
 
 /* Make stderr a full pipe, so the crash handler's first write blocks,
- * then crash.  A child that cannot set that up sends no frames, and the
- * case fails on the count. */
+ * then crash: by abort(), or with an arg by XTC_PANIC with no handler,
+ * which ends the channel itself.  A child that cannot set that up sends
+ * no frames, and the case fails on the count. */
 static void
 ce_stall_root(void *arg)
 {
 	static char junk[4096];
 	int tag, pv[2];
 
-	(void)arg;
-	(void)xtc_crash_handler_install();
+	if (arg == NULL)
+		(void)xtc_crash_handler_install();
 	if (pipe(pv) != 0 || fcntl(pv[1], F_SETFL, O_NONBLOCK) != 0)
 		abort();
 	while (write(pv[1], junk, sizeof junk) > 0)
@@ -4437,6 +4438,8 @@ ce_stall_root(void *arg)
 	for (tag = 1; tag <= CE_FRAMES; tag++)
 		(void)xtc_xproc_parent_send(&tag, sizeof tag);
 	(void)xtc_proc_sleep(50 * 1000 * 1000);
+	if (arg != NULL)
+		XTC_PANIC("ce_stall_root");
 	abort();
 }
 
@@ -4583,29 +4586,36 @@ static MunitResult
 test_xproc_crash_end_stalled(const MunitParameter p[], void *d)
 {
 	struct ce_ctx c;
+	int panic;
 	(void)p; (void)d;
 
-	memset(&c, 0, sizeof c);
-	c.entry = "ce_stall_root";
-	c.stall = 1;
-	c.run_ns = 5000 * SUPK_MS;
-	ce_run(&c);
-	if (c.rc == XTC_E_NOSYS)
-		return MUNIT_SKIP;
-	munit_assert_int(c.rc, ==, XTC_OK);
-	/* Every frame, then one notice from the frames' pid while the child
-	 * is still alive and stuck in its handler, then nothing until it is
-	 * killed, then the DOWN with the kill's signal. */
-	munit_assert_int(c.frames, ==, CE_FRAMES);
-	munit_assert_int(c.frames_after_end, ==, 0);
-	munit_assert_int(c.ends, ==, 1);
-	munit_assert_int(c.end_from_shadow, ==, 1);
-	munit_assert_int(c.alive_at_end, ==, 1);
-	munit_assert_int(c.quiet_after_end, ==, 1);
-	munit_assert_int(c.downs, ==, 1);
-	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
-	munit_assert_int(c.down_signal, ==, SIGKILL);
-	munit_assert_int64(c.t_down - c.t_end, >=, 300 * SUPK_MS);
+	/* An abort under the handler, then an XTC_PANIC without it. */
+	for (panic = 0; panic < 2; panic++) {
+		memset(&c, 0, sizeof c);
+		c.entry = "ce_stall_root";
+		c.arg = panic ? &panic : NULL;
+		c.arg_len = panic ? sizeof panic : 0;
+		c.stall = 1;
+		c.run_ns = 5000 * SUPK_MS;
+		ce_run(&c);
+		if (c.rc == XTC_E_NOSYS)
+			return MUNIT_SKIP;
+		munit_assert_int(c.rc, ==, XTC_OK);
+		/* Every frame, then one notice from the frames' pid while
+		 * the child is still alive and stuck in its dump, then
+		 * nothing until it is killed, then the DOWN with the kill's
+		 * signal. */
+		munit_assert_int(c.frames, ==, CE_FRAMES);
+		munit_assert_int(c.frames_after_end, ==, 0);
+		munit_assert_int(c.ends, ==, 1);
+		munit_assert_int(c.end_from_shadow, ==, 1);
+		munit_assert_int(c.alive_at_end, ==, 1);
+		munit_assert_int(c.quiet_after_end, ==, 1);
+		munit_assert_int(c.downs, ==, 1);
+		munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
+		munit_assert_int(c.down_signal, ==, SIGKILL);
+		munit_assert_int64(c.t_down - c.t_end, >=, 300 * SUPK_MS);
+	}
 	return MUNIT_OK;
 }
 
