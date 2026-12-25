@@ -320,46 +320,55 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 #include <time.h>
 
 /*
- * This process's xtc_xproc channel to its parent: the process id that
- * set it in the high 32 bits and the descriptor in the low 32, or -1.
- * Set by xtc_xproc_child_main once the channel is up, cleared before the
- * descriptor is closed (see proc_int.h).  The crash handler shuts the
- * channel's write side before anything else, so the parent learns that
- * this child is ending while the dump and the kernel's core are still
- * being written: the kernel keeps a dumping process's descriptors open
- * until its core is out, which for a large process takes minutes
- * (davros report 63).
+ * This process's xtc_xproc channel to its parent: the descriptor, and
+ * the process id that set it (0: none).  Set by xtc_xproc_child_main
+ * once the channel is up, cleared before the descriptor is closed (see
+ * proc_int.h).  The crash handler shuts the channel's write side before
+ * anything else, so the parent learns that this child is ending while
+ * the dump and the kernel's core are still being written: the kernel
+ * keeps a dumping process's descriptors open until its core is out,
+ * which for a large process takes minutes (davros report 63).
  *
  * The process id is there for a fork(): a child of this process inherits
  * the value and, unless it closed it, the socket, and its crash must not
- * end the channel of the healthy process that forked it.  Only the write
- * side is shut: shutting the read side too would make the child's own
- * pump read end-of-channel and take its orderly exit (240), which can
- * end the process before the re-raise, so the parent would get exit 240
- * and no core instead of the signal.  getpid, shutdown and a lock-free
- * atomic load are async-signal-safe.
+ * end the channel of the healthy process that forked it.  The two are
+ * separate 32-bit atomics, which are lock-free wherever a signal handler
+ * runs, where a 64-bit one need not be.  The descriptor is stored before
+ * the pid and the pid cleared first, so a handler that finds its own pid
+ * finds the descriptor set with it.  Only the write side is shut:
+ * shutting the read side too would make the child's own pump read
+ * end-of-channel and take its orderly exit (240), which can end the
+ * process before the re-raise, so the parent would get exit 240 and no
+ * core instead of the signal.  getpid, shutdown and lock-free atomic
+ * loads are async-signal-safe.
  */
-static int64_t dump_xproc_channel = -1;
+static int32_t dump_xproc_pid;
+static int32_t dump_xproc_fd = -1;
 
 void
 __xtc_crash_channel_set(int fd)
 {
-	int64_t v = -1;
-
-	if (fd >= 0)
-		v = (int64_t)((uint64_t)(uint32_t)getpid() << 32 |
-		    (uint32_t)fd);
-	xtc_atomic_store_i64(&dump_xproc_channel, v, xtc_mo_release);
+	xtc_atomic_store_i32(&dump_xproc_pid, 0, xtc_mo_release);
+	if (fd < 0) {
+		xtc_atomic_store_i32(&dump_xproc_fd, -1, xtc_mo_relaxed);
+		return;
+	}
+	xtc_atomic_store_i32(&dump_xproc_fd, (int32_t)fd, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&dump_xproc_pid, (int32_t)getpid(),
+	    xtc_mo_release);
 }
 
 static void
 dump_end_channel(void)
 {
-	int64_t v = xtc_atomic_load_i64(&dump_xproc_channel,
-	    xtc_mo_acquire);
+	int fd;
 
-	if (v >= 0 && (uint32_t)((uint64_t)v >> 32) == (uint32_t)getpid())
-		(void)shutdown((int)(uint32_t)v, SHUT_WR);
+	if (xtc_atomic_load_i32(&dump_xproc_pid, xtc_mo_acquire) !=
+	    (int32_t)getpid())
+		return;
+	fd = xtc_atomic_load_i32(&dump_xproc_fd, xtc_mo_relaxed);
+	if (fd >= 0)
+		(void)shutdown(fd, SHUT_WR);
 }
 
 /*
