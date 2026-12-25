@@ -8204,8 +8204,9 @@ __crash_trylock(pthread_mutex_t *m)
  * for the Windows crash handler (dump.c): the walks of xtc_inspect_loops
  * and xtc_inspect_procs, without their heap buffer, and without waiting
  * on a lock.  A loop whose table it cannot lock is left out, and a proc
- * whose mailbox it cannot lock is shown without its mailbox counters;
- * the result counts both, or is -1 when even the loop registry was busy.
+ * whose mailbox it cannot lock is shown without its mailbox counters
+ * (mbox_cap 0, which a live proc's never is); the result counts both, or
+ * is -1 when even the loop registry was busy.
  * The callbacks run under the table locks, so they must not call into
  * the proc layer.  One callback per call; the other is NULL.
  */

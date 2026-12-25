@@ -173,20 +173,33 @@ dump_par_cb(const xtc_par_info_t *pi, void *user)
 	return 0;
 }
 
-/* A proc's state line, and its name and label under it. */
+/*
+ * A proc's state line, and its name and label under it.  An mbox_cap of
+ * 0 means the Windows crash walk could not read the mailbox (a live
+ * proc's cap is never 0), so its counters print as "mbox=?", and so does
+ * a park whose reason only the mailbox can tell.
+ */
 static void
 dump_proc_line(int fd, const xtc_proc_info_t *pi)
 {
-	dump_fmt(fd,
-	    "  <%u.%u.%llu> %-9s park=%-7s mbox=%zu/%zu peak=%zu "
-	    "recv=%llu drop=%llu%s%s%s\n",
+	int mbox = pi->mbox_cap != 0;
+	const char *park = "-";
+
+	if (pi->run_state == XTC_PROC_PARKED)
+		park = !mbox && pi->park_reason == XTC_PROC_PARK_NONE ? "?" :
+		    park_name(pi->park_reason);
+	dump_fmt(fd, "  <%u.%u.%llu> %-9s park=%-7s ",
 	    (unsigned)pi->pid.loop_id, (unsigned)pi->pid.local_id,
 	    (unsigned long long)pi->pid.gen,
-	    run_state_name(pi->run_state),
-	    pi->run_state == XTC_PROC_PARKED ? park_name(pi->park_reason) : "-",
-	    pi->mbox_len, pi->mbox_cap, pi->mbox_peak,
-	    (unsigned long long)pi->mbox_recv_total,
-	    (unsigned long long)pi->mbox_drop_total,
+	    run_state_name(pi->run_state), park);
+	if (mbox)
+		dump_fmt(fd, "mbox=%zu/%zu peak=%zu recv=%llu drop=%llu",
+		    pi->mbox_len, pi->mbox_cap, pi->mbox_peak,
+		    (unsigned long long)pi->mbox_recv_total,
+		    (unsigned long long)pi->mbox_drop_total);
+	else
+		dump_str(fd, "mbox=?");
+	dump_fmt(fd, "%s%s%s\n",
 	    pi->kill_pending ? " KILL" : "",
 	    /* A2 mask state.  MASKED alone is a fiber inside
 	     * xtc_uncancelable(); WEDGED is the one that matters -- masked
@@ -710,12 +723,23 @@ dump_where(char *buf, size_t cap, const void *pc)
 	}
 }
 
+/* The Windows crash dump's proc walk: where it writes, and how many
+ * procs it showed without their mailbox counters. */
+struct dump_win_walk {
+	int fd;
+	int no_mbox;
+};
+
 /* A proc line without the causal trace, which locks the proc's table
  * slot again while the crash walk holds it. */
 static int
 dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
 {
-	dump_proc_line(*(int *)user, pi);
+	struct dump_win_walk *w = user;
+
+	dump_proc_line(w->fd, pi);
+	if (pi->mbox_cap == 0)
+		w->no_mbox++;
 	return 0;
 }
 
@@ -724,7 +748,8 @@ dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
  * the calling thread's backtrace from the faulting frame on, and the
  * loops and procs.  Like dump_fmt it formats into stack buffers and
  * makes no heap allocation of its own, and it waits on no lock of the
- * library's: a loop or proc whose lock is held is left out and counted.
+ * library's: a loop whose lock is held is left out with its procs, and
+ * a proc whose mailbox lock is held is shown without the mailbox.
  * The C runtime's snprintf may take the locale lock, and allocate the
  * thread's runtime data on its first use, once the process has called
  * setlocale, and dump_where may take the loader's lock.
@@ -735,6 +760,7 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 	void *frames[64];
 	char where[96];
 	int fd = DUMP_FD_STDERR_HANDLE;
+	struct dump_win_walk w = { DUMP_FD_STDERR_HANDLE, 0 };
 	int i, n, first = 0, skipped, waiters;
 
 	dump_fmt(fd, "\n*** xtc fatal signal %d ***\n", sig);
@@ -759,14 +785,21 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 			    (unsigned long long)(uintptr_t)frames[i], where);
 		}
 	}
+	/* Each walk counts the busy loops it left out (-1: the registry
+	 * itself was busy); the proc walk also counts the procs it showed
+	 * without their mailbox, which the callback counts too. */
 	dump_str(fd, "loops:\n");
 	skipped = __xtc_proc_crash_walk(dump_loop_cb, NULL, &fd);
 	dump_str(fd, "procs:\n");
 	if (skipped >= 0)
-		skipped += __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &fd);
+		skipped += __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &w) -
+		    w.no_mbox;
 	if (skipped != 0)
-		dump_str(fd, "*** some loops or procs were busy and are "
-		    "not shown ***\n");
+		dump_str(fd, "*** some loops were busy and are not shown, "
+		    "nor are their procs ***\n");
+	if (w.no_mbox > 0)
+		dump_fmt(fd, "*** %d proc(s) had a busy mailbox and are shown "
+		    "without its counters (mbox=?) ***\n", w.no_mbox);
 	waiters = xtc_atomic_load_i32(&dump_waiters, xtc_mo_relaxed);
 	if (waiters > 0)
 		dump_fmt(fd, "*** %d more thread(s) faulted while this dump "

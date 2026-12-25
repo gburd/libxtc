@@ -166,8 +166,9 @@ It makes no heap allocation of its own after the fault: it writes to
 the standard-error handle with `WriteFile`, not through the C runtime's
 descriptor, names each frame by its module and offset rather than
 through DbgHelp, and walks the loops and procs without the heap buffer
-`xtc_inspect` uses, leaving out (and saying so) a loop or proc whose
-lock stays held.  It formats with the C runtime's `snprintf`, which may
+`xtc_inspect` uses, leaving out (and saying so) a loop whose lock stays
+held, and showing a proc whose mailbox lock does without its mailbox
+counters (`mbox=?`).  It formats with the C runtime's `snprintf`, which may
 take the locale lock, and allocate a thread's runtime data the first
 time that thread uses it, if the process changed its locale with
 `setlocale`.  Naming a frame's module may take the loader's lock, so a

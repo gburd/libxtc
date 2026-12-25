@@ -250,10 +250,13 @@ dump (a fault inside the dump, an
 .Xr abort 3 )
 ends the process at once.
 On Windows the same rule holds, and the loop and proc walk waits on no
-lock: a loop or proc whose lock stays held is left out, and the dump
-says so in a line of its own.  A fault on a thread that blocks the fault
-signals never reaches the handler: the kernel's default action kills
-the process at once and cuts a dump another thread is writing
+lock: a loop whose lock stays held is left out with its procs, a proc
+whose mailbox lock stays held is shown without its mailbox counters
+.Pq Li mbox=?\& ,
+and the dump says so in a line of its own.
+A fault on a thread that blocks the fault signals never reaches the
+handler: the kernel's default action kills the process at once and
+cuts a dump another thread is writing
 .Pq libxtc's own threads keep them open .
 .Sh PORTABILITY
 The C backtrace uses the
