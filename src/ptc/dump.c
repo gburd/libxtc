@@ -377,8 +377,9 @@ dump_end_channel(void)
  * one that set it.  SD_SEND for the reason POSIX uses SHUT_WR: the
  * child's reader thread must not see the end of the channel and take its
  * orderly exit before the crash ends the process with its own status.
- * shutdown() is a Winsock call that takes no CRT lock and allocates
- * nothing of its own.
+ * shutdown() is a Winsock call that, in practice, takes no CRT lock and
+ * allocates nothing of its own; a crash inside Winsock itself could
+ * still block it.
  */
 static int32_t dump_xproc_sock = -1;
 
@@ -761,7 +762,7 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 	char where[96];
 	int fd = DUMP_FD_STDERR_HANDLE;
 	struct dump_win_walk w = { DUMP_FD_STDERR_HANDLE, 0 };
-	int i, n, first = 0, skipped, waiters;
+	int i, n, first = 0, skipped, walked, waiters;
 
 	dump_fmt(fd, "\n*** xtc fatal signal %d ***\n", sig);
 	if (er != NULL) {
@@ -791,9 +792,12 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 	dump_str(fd, "loops:\n");
 	skipped = __xtc_proc_crash_walk(dump_loop_cb, NULL, &fd);
 	dump_str(fd, "procs:\n");
-	if (skipped >= 0)
-		skipped += __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &w) -
-		    w.no_mbox;
+	/* The callback counts w.no_mbox, so read it after the walk: C does
+	 * not order the read against the call in one expression. */
+	if (skipped >= 0) {
+		walked = __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &w);
+		skipped += walked - w.no_mbox;
+	}
 	if (skipped != 0)
 		dump_str(fd, "*** some loops were busy and are not shown, "
 		    "nor are their procs ***\n");

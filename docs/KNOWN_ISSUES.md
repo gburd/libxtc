@@ -172,9 +172,9 @@ counters (`mbox=?`).  It formats with the C runtime's `snprintf`, which may
 take the locale lock, and allocate a thread's runtime data the first
 time that thread uses it, if the process changed its locale with
 `setlocale`.  Naming a frame's module may take the loader's lock, so a
-crash inside the loader may hang the dump until a second crashing
-thread's wait ends the process.
-Several threads crashing at once follow report 37's rule: the first
+crash inside the loader may hang the dump: a second crashing thread's
+wait ends the process, and with none it hangs until something kills
+it.  Several threads crashing at once follow report 37's rule: the first
 writes the dump, and the others wait up to 10 seconds for it.
 
 A stack overflow leaves a thread no stack for a handler unless it
@@ -275,9 +275,12 @@ sends the notice with the DOWN.  On Windows, the unhandled-exception
 filter and the `SIGABRT` handler that davros report 64 added shut the
 send side of the child's loopback socket first, so the notice works
 there too, and the DOWN of a Windows child that calls `abort()` now
-carries reason 6, as a POSIX one's signal does (it was 9, the low byte
-of `0xC0000409`).  `xtc_panic` (`XTC_PANIC`, `XTC_ASSERT`) ends the
-channel the same way before its dump, with or without the handler.
+carries reason 6 (it was 9, the low byte of `0xC0000409`).  It is an
+exit code: a Windows crash DOWN has kind `XTC_DOWN_KIND_EXIT`, with the
+NTSTATUS mapped to a signal number as its `exit_code`, where a POSIX one
+has kind `XTC_DOWN_KIND_SIGNAL`.  `xtc_panic` (`XTC_PANIC`,
+`XTC_ASSERT`) ends the channel the same way before its dump, with or
+without the handler.
 `test_xproc`
 (`/m10.10/xproc/crash_end_stalled`) holds a child in its crash handler
 and checks that the notice arrives while the child is alive and the

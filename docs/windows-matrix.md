@@ -564,8 +564,9 @@ libuv and the BEAM do:
   - Exit monitoring: `RegisterWaitForSingleObject` on the process HANDLE
     -> `GetExitCodeProcess`.  There are no signals; an unhandled-exception
     exit (an NTSTATUS like `0xC0000005` ACCESS_VIOLATION) is mapped to a
-    POSIX signal number via the Cygwin de-facto table, so a Windows crash
-    surfaces as the same SIGNAL-kind DOWN as a POSIX `WIFSIGNALED`.
+    POSIX signal number via the Cygwin de-facto table.  The DOWN's kind is
+    `XTC_DOWN_KIND_EXIT` with that number as its `exit_code` (and as the
+    legacy `reason`), not the SIGNAL kind a POSIX `WIFSIGNALED` gives.
 
 Prior art consulted: Cygwin's WriteProcessMemory fork emulation
 (rejected -- rebase/ASLR fragility), libuv's uv_spawn +

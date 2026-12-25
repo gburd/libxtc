@@ -183,8 +183,9 @@ with
 Naming a frame's module may take the loader's lock, so a crash inside
 the loader (a fault in a
 .Fn DllMain )
-may hang the dump, until a second thread that crashed ends the process
-after its 10 second wait.
+may hang the dump.
+If another thread crashes meanwhile, it ends the process after its 10
+second wait; otherwise the process hangs until something kills it.
 .Pp
 A stack overflow is dumped only on a thread that reserved stack for its
 handler with
