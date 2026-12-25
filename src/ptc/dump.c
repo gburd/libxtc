@@ -625,6 +625,8 @@ int __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb,
 static int dump_owner;
 static int dump_waiters;
 static LPTOP_LEVEL_EXCEPTION_FILTER dump_prev_filter;
+static int dump_filter_set;     /* the filter is installed (once) */
+static int dump_in_prev;        /* thread calling dump_prev_filter, or 0 */
 
 /* How long a waiter waits for the owner, as on POSIX. */
 #define DUMP_WAIT_MS 10000
@@ -779,6 +781,8 @@ crash_filter(EXCEPTION_POINTERS *ep)
 {
 	const EXCEPTION_RECORD *er = ep != NULL ? ep->ExceptionRecord : NULL;
 	int sig = er != NULL ? __xtc_exception_signo(er->ExceptionCode) : 0;
+	int me = (int)GetCurrentThreadId(), in_prev = 0;
+	LONG verdict;
 
 	/* The channel first, by every thread that crashes, as on POSIX;
 	 * with no stack left even that call would fault again. */
@@ -788,9 +792,22 @@ crash_filter(EXCEPTION_POINTERS *ep)
 		if (dump_claim())
 			dump_crash(sig, er);
 	}
-	if (dump_prev_filter != NULL)
+	if (dump_prev_filter == NULL)
+		return EXCEPTION_CONTINUE_SEARCH;
+	/* The filter it displaced may lead back here on this thread, if
+	 * something set its own filter after this one and chains to it:
+	 * the second call passes the exception straight to the system,
+	 * which ends the process with its code.  Another thread that
+	 * crashes meanwhile passes it on as usual. */
+	if (!xtc_atomic_cas_i32(&dump_in_prev, &in_prev, me, xtc_mo_acq_rel,
+	    xtc_mo_acquire)) {
+		if (in_prev == me)
+			return EXCEPTION_CONTINUE_SEARCH;
 		return dump_prev_filter(ep);
-	return EXCEPTION_CONTINUE_SEARCH;
+	}
+	verdict = dump_prev_filter(ep);
+	xtc_atomic_store_i32(&dump_in_prev, 0, xtc_mo_release);
+	return verdict;
 }
 
 /*
@@ -819,13 +836,19 @@ crash_abort(int sig)
 int
 xtc_crash_handler_install(void)
 {
-	LPTOP_LEVEL_EXCEPTION_FILTER prev;
+	int expect = 0;
 
-	/* Again on a second call, so that a filter set in between is kept
-	 * as the one to pass to, and never this one. */
-	prev = SetUnhandledExceptionFilter(crash_filter);
-	if (prev != crash_filter)
-		dump_prev_filter = prev;
+	/*
+	 * Once.  A filter set after this one, which chains to the filter it
+	 * displaced (this one), would otherwise be what a second call
+	 * displaces and chains to in turn, and the two would call each
+	 * other until the stack ran out.  Windows cannot read the current
+	 * filter without replacing it, so a flag is the only test.  A
+	 * filter set later runs first, and reaches this one if it chains.
+	 */
+	if (xtc_atomic_cas_i32(&dump_filter_set, &expect, 1, xtc_mo_acq_rel,
+	    xtc_mo_acquire))
+		dump_prev_filter = SetUnhandledExceptionFilter(crash_filter);
 	if (signal(SIGABRT, crash_abort) == SIG_ERR)
 		return XTC_E_INTERNAL;
 	return XTC_OK;

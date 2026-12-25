@@ -145,7 +145,11 @@ It runs only for an exception no handler took, after the guard
 declined it, so the two compose in either install order.  It then
 passes the exception on to the filter it displaced, and so to the
 system's default, which ends the process with the exception code as
-its exit status, as without the handler
+its exit status, as without the handler.
+The filter is set on the first call only: a filter the application sets
+later runs first, and reaches this one if it passes the exception on
+to the filter it displaced, as it should.
+The exit status stays the exception code
 .Pq Dv 0xC0000005 for an access violation ,
 which is what
 .Xr xtc_xproc 3

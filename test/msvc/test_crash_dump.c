@@ -88,6 +88,24 @@ fault_all(void)
 	(void)WaitForMultipleObjects(ALL_THREADS, h, TRUE, INFINITE);
 }
 
+/*
+ * An application's own unhandled-exception filter, set between two
+ * installs of the crash handler, that passes on to the filter it
+ * displaced, as a well-behaved one does.  It says each time it runs.
+ */
+static LPTOP_LEVEL_EXCEPTION_FILTER g_app_prev;
+
+static LONG WINAPI
+app_filter(EXCEPTION_POINTERS *ep)
+{
+	static const char line[] = "app filter called\n";
+	DWORD w;
+
+	(void)WriteFile(GetStdHandle(STD_ERROR_HANDLE), line,
+	    sizeof line - 1, &w, NULL);
+	return g_app_prev != NULL ? g_app_prev(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+
 /* Each frame keeps 512 bytes live across the call, so the recursion is
  * neither a loop nor a tail call.  Unbounded on purpose (C4717). */
 #pragma warning(push)
@@ -165,6 +183,14 @@ child(const char *how)
 	if (strcmp(how, "guard_first") == 0) {
 		(void)xtc_fault_guard_install();
 		(void)xtc_crash_handler_install();
+		on_plain_thread(segv_thread);
+		return 96;
+	}
+	if (strcmp(how, "cycle") == 0) {
+		fprintf(stderr, "install rc %d\n", xtc_crash_handler_install());
+		g_app_prev = SetUnhandledExceptionFilter(app_filter);
+		fprintf(stderr, "install rc %d\n", xtc_crash_handler_install());
+		fflush(stderr);
 		on_plain_thread(segv_thread);
 		return 96;
 	}
@@ -349,5 +375,13 @@ main(int argc, char **argv)
 	if (sys.dwNumberOfProcessors >= 2)
 		expect(counted > 0, "all", "waiters counted in some run");
 	printf("all: %d of 10 runs counted waiters\n", counted);
+
+	/* An application filter between two installs: the second install
+	 * must not make the filters call each other.  One banner, and the
+	 * application's filter runs once. */
+	crash_case("cycle", 0xC0000005, "*** xtc fatal signal 11 ***");
+	expect(count(g_out, "app filter called") == 1, "cycle",
+	    "application filter called once");
+
 	return g_fail;
 }
