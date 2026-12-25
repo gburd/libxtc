@@ -73,7 +73,11 @@ XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NOR
 /* Install a fatal-signal handler (SIGSEGV, SIGBUS, SIGABRT, SIGFPE,
  * SIGILL) that emits a backtrace + best-effort runtime dump to stderr,
  * then re-raises the signal with the default disposition (so a core is
- * still produced).  Returns XTC_OK, or XTC_E_NOSYS where unsupported.
+ * still produced).  On Windows an unhandled-exception filter and a CRT
+ * SIGABRT handler write the same dump, and the process still ends with
+ * the exception's own exit status; a stack overflow is dumped only on
+ * libxtc's own threads (see xtc_dump(3)).  Returns XTC_OK, or
+ * XTC_E_INTERNAL if the Windows CRT refused the SIGABRT handler.
  * Idempotent.  Does NOT install SIGCHLD/SIGTERM/etc. -- only faults.
  * Composes with xtc_fault_guard_install in either order: the guard keeps
  * SIGSEGV/SIGBUS/SIGFPE/SIGILL and contains proc faults, and a fault it

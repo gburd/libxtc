@@ -30,6 +30,13 @@ void __xtc_par_walk_locked(xtc_inspect_par_fn cb, void *user);
 #include <unistd.h>   /* read/write/close + ssize_t; the MSVC build maps
                       * these to the CRT via src/inc/compat/unistd.h */
 
+#if defined(_WIN32)
+#include <windows.h>
+
+/* dump_write's name for the standard-error HANDLE (no CRT fd is < 0). */
+#define DUMP_FD_STDERR_HANDLE (-2)
+#endif
+
 #ifndef STDERR_FILENO
 #  define STDERR_FILENO 2
 #endif
@@ -39,6 +46,26 @@ void __xtc_par_walk_locked(xtc_inspect_par_fn cb, void *user);
 static void
 dump_write(int fd, const char *s, size_t n)
 {
+#if defined(_WIN32)
+	/*
+	 * The crash handler writes to the process's standard-error handle
+	 * with WriteFile, not through the CRT's descriptor 2: it may run on
+	 * a thread that faulted holding that descriptor's lock.
+	 */
+	if (fd == DUMP_FD_STDERR_HANDLE) {
+		HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+		DWORD w;
+
+		while (n > 0 && h != NULL && h != INVALID_HANDLE_VALUE) {
+			if (!WriteFile(h, s, n > 65536 ? 65536 : (DWORD)n, &w,
+			    NULL) || w == 0)
+				break;
+			s += w;
+			n -= w;
+		}
+		return;
+	}
+#endif
 	while (n > 0) {
 		ssize_t w = write(fd, s, n);  /* XTC_BLOCKING_OK: diagnostic dump to a caller-chosen fd (stderr/file); blocking is intended and acceptable on the crash path */
 		if (w <= 0)
@@ -142,10 +169,10 @@ dump_par_cb(const xtc_par_info_t *pi, void *user)
 	return 0;
 }
 
-static int
-dump_proc_cb(const xtc_proc_info_t *pi, void *user)
+/* A proc's state line, and its name and label under it. */
+static void
+dump_proc_line(int fd, const xtc_proc_info_t *pi)
 {
-	int fd = *(int *)user;
 	dump_fmt(fd,
 	    "  <%u.%u.%llu> %-9s park=%-7s mbox=%zu/%zu peak=%zu "
 	    "recv=%llu drop=%llu%s%s%s\n",
@@ -176,6 +203,14 @@ dump_proc_cb(const xtc_proc_info_t *pi, void *user)
 		dump_fmt(fd, "    label=%s", pi->label);
 	if (pi->crit_depth != 0 || pi->name[0] != '\0' || pi->label[0] != '\0')
 		dump_str(fd, "\n");
+}
+
+static int
+dump_proc_cb(const xtc_proc_info_t *pi, void *user)
+{
+	int fd = *(int *)user;
+
+	dump_proc_line(fd, pi);
 
 	/* A3 async causal trace: splice "how did this fiber get here" --
 	 * the recent park/resume chain -- onto the state line above, when
@@ -516,12 +551,227 @@ xtc_crash_handler_install(void)
 	return XTC_OK;
 }
 
-#else /* _WIN32: no POSIX signals -- SEH would be the path, future work */
+#else /* _WIN32 */
 
+/* proc.c: the signal number of a fault exception (0 if not one), and the
+ * crash dump's allocation-free walk of the loops and procs. */
+int __xtc_exception_signo(DWORD code);
+int __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb,
+    xtc_inspect_proc_fn proc_cb, void *user);
+
+/*
+ * Who is in the handler.  Windows has no signal handlers to interrupt a
+ * thread, so the crash handler runs as an ordinary call on the faulting
+ * thread (the unhandled-exception filter, or the CRT's SIGABRT handler
+ * inside abort()), and the thread id says who it is.  As on POSIX
+ * (report 37's rule), `dump_owner` is the id of the thread that writes
+ * the dump, claimed with one compare-and-swap, 0 while none does; every
+ * other thread that crashes meanwhile counts itself in `dump_waiters`
+ * and waits for the owner to end the process.  A second crash on the
+ * owner (a fault inside the dump, an abort() under it) ends the process
+ * at once.
+ */
+static int dump_owner;
+static int dump_waiters;
+static LPTOP_LEVEL_EXCEPTION_FILTER dump_prev_filter;
+
+/* How long a waiter waits for the owner, as on POSIX. */
+#define DUMP_WAIT_MS 10000
+
+/* The banner names a fault by its POSIX signal number, as a contained
+ * one is reported (xtc_proc_recovery_arm), and the CRT's SIGABRT is 22. */
+#define DUMP_SIGABRT 6
+
+/*
+ * The stack a stack-overflow dump needs.  A thread overflows into the
+ * stack its SetThreadStackGuarantee reserved (see
+ * __os_thread_open_fault_signals), and with less than this left the
+ * handler writes nothing, so the process still ends with
+ * EXCEPTION_STACK_OVERFLOW rather than a second fault inside the dump.
+ */
+#define DUMP_STACK_MIN (16 * 1024)
+
+/* Bytes of stack left below the caller's frame. */
+static size_t
+dump_stack_left(void)
+{
+	volatile char here;
+	NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+
+	return (size_t)((uintptr_t)&here - (uintptr_t)tib->StackLimit);
+}
+
+/*
+ * Claim the dump for the calling thread.  1 if it now owns it; 0 if this
+ * thread already did (a crash inside its own dump), and the caller must
+ * end the process at once; and if another thread owns it, wait for that
+ * thread to end the process, then return 0 if it has not in
+ * DUMP_WAIT_MS.
+ */
+static int
+dump_claim(void)
+{
+	int me = (int)GetCurrentThreadId();
+	int owner = 0, waited;
+
+	if (xtc_atomic_cas_i32(&dump_owner, &owner, me, xtc_mo_acq_rel,
+	    xtc_mo_acquire))
+		return 1;
+	if (owner == me)
+		return 0;
+	xtc_atomic_fetch_add_i32(&dump_waiters, 1, xtc_mo_relaxed);
+	for (waited = 0; waited < DUMP_WAIT_MS; waited += 100)
+		Sleep(100);
+	return 0;
+}
+
+/* The module that holds `pc` and pc's offset in it, as "name+0x1f2a"
+ * into buf, or the bare address. */
+static void
+dump_where(char *buf, size_t cap, const void *pc)
+{
+	WCHAR path[MAX_PATH];
+	char name[64];
+	PVOID base = NULL;
+	DWORD n, i, k;
+
+	/* The wide call, as the narrow one converts through the heap.  A
+	 * name past the plain ASCII range prints as '?'. */
+	if (RtlPcToFileHeader((PVOID)pc, &base) != NULL &&
+	    (n = GetModuleFileNameW((HMODULE)base, path, MAX_PATH)) > 0 &&
+	    n < MAX_PATH) {
+		for (i = n; i > 0 && path[i - 1] != L'\\'; i--)
+			;
+		for (k = 0; i < n && k + 1 < sizeof name; i++, k++)
+			name[k] = path[i] >= 0x20 && path[i] < 0x7f ?
+			    (char)path[i] : '?';
+		name[k] = '\0';
+		(void)snprintf(buf, cap, "%s+0x%llx", name,
+		    (unsigned long long)((uintptr_t)pc - (uintptr_t)base));
+	} else {
+		(void)snprintf(buf, cap, "0x%llx",
+		    (unsigned long long)(uintptr_t)pc);
+	}
+}
+
+/* A proc line without the causal trace, which locks the proc's table
+ * slot again while the crash walk holds it. */
+static int
+dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
+{
+	dump_proc_line(*(int *)user, pi);
+	return 0;
+}
+
+/*
+ * The dump itself: the banner, the exception line when there is one,
+ * the calling thread's backtrace from the faulting frame on, and the
+ * loops and procs.  Like dump_fmt it formats into stack buffers and
+ * allocates nothing, and it waits on no lock: a loop or proc whose lock
+ * is held is left out and counted.
+ */
+static void
+dump_crash(int sig, const EXCEPTION_RECORD *er)
+{
+	void *frames[64];
+	char where[96];
+	int fd = DUMP_FD_STDERR_HANDLE;
+	int i, n, first = 0, skipped, waiters;
+
+	dump_fmt(fd, "\n*** xtc fatal signal %d ***\n", sig);
+	if (er != NULL) {
+		dump_where(where, sizeof where, er->ExceptionAddress);
+		dump_fmt(fd, "exception 0x%08lx at %s\n",
+		    (unsigned long)er->ExceptionCode, where);
+	}
+	n = __os_backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
+	/* The frames below the faulting one are this handler and the
+	 * system's exception dispatch. */
+	for (i = 0; er != NULL && i < n; i++)
+		if (frames[i] == er->ExceptionAddress) {
+			first = i;
+			break;
+		}
+	if (n > first) {
+		dump_fmt(fd, "thread backtrace (%d frames):\n", n - first);
+		for (i = first; i < n; i++) {
+			dump_where(where, sizeof where, frames[i]);
+			dump_fmt(fd, "#%d 0x%llx %s\n", i - first,
+			    (unsigned long long)(uintptr_t)frames[i], where);
+		}
+	}
+	dump_str(fd, "loops:\n");
+	skipped = __xtc_proc_crash_walk(dump_loop_cb, NULL, &fd);
+	dump_str(fd, "procs:\n");
+	if (skipped >= 0)
+		skipped += __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &fd);
+	if (skipped != 0)
+		dump_str(fd, "*** some loops or procs were busy and are "
+		    "not shown ***\n");
+	waiters = xtc_atomic_load_i32(&dump_waiters, xtc_mo_relaxed);
+	if (waiters > 0)
+		dump_fmt(fd, "*** %d more thread(s) faulted while this dump "
+		    "was written ***\n", waiters);
+}
+
+/*
+ * The unhandled-exception filter.  It runs only for an exception that
+ * no handler took, after the fault guard's vectored handler declined
+ * it, so the two compose in either install order.  It dumps a fault and
+ * then lets the exception go on to the filter it displaced, and so to
+ * the system's default, which ends the process with the exception code
+ * as its exit status (xtc_xproc reads that status as the child's
+ * signal).
+ */
+static LONG WINAPI
+crash_filter(EXCEPTION_POINTERS *ep)
+{
+	const EXCEPTION_RECORD *er = ep != NULL ? ep->ExceptionRecord : NULL;
+	int sig = er != NULL ? __xtc_exception_signo(er->ExceptionCode) : 0;
+
+	if (sig != 0 && (er->ExceptionCode != EXCEPTION_STACK_OVERFLOW ||
+	    dump_stack_left() >= DUMP_STACK_MIN) && dump_claim())
+		dump_crash(sig, er);
+	if (dump_prev_filter != NULL)
+		return dump_prev_filter(ep);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/*
+ * abort() raises SIGABRT before it ends the process with __fastfail,
+ * which no exception filter sees.  The CRT resets the action to SIG_DFL
+ * before it calls this handler, so the handler first installs itself
+ * again: an abort() on another thread while the dump is written then
+ * waits here instead of ending the process under it.  Then, as the
+ * POSIX handler re-raises, it restores SIG_DFL and aborts, which ends the
+ * process with STATUS_STACK_BUFFER_OVERRUN, as it would have without the
+ * handler (also for a raise(SIGABRT), which would otherwise return).
+ */
+static void
+crash_abort(int sig)
+{
+	(void)sig;
+	(void)signal(SIGABRT, crash_abort);
+	if (dump_claim())
+		dump_crash(DUMP_SIGABRT, NULL);
+	(void)signal(SIGABRT, SIG_DFL);
+	abort();
+}
+
+/* PUBLIC: int xtc_crash_handler_install __P((void)); */
 int
 xtc_crash_handler_install(void)
 {
-	return XTC_E_NOSYS;
+	LPTOP_LEVEL_EXCEPTION_FILTER prev;
+
+	/* Again on a second call, so that a filter set in between is kept
+	 * as the one to pass to, and never this one. */
+	prev = SetUnhandledExceptionFilter(crash_filter);
+	if (prev != crash_filter)
+		dump_prev_filter = prev;
+	if (signal(SIGABRT, crash_abort) == SIG_ERR)
+		return XTC_E_INTERNAL;
+	return XTC_OK;
 }
 
 /* No crash handler here to end the channel from. */

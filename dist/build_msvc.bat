@@ -135,7 +135,7 @@ rem         needs <sys/wait.h>).  Each has its own main() and exits 0
 rem         on pass. ---
 echo [4c/5] cl msvc standalone drivers
 set MSVC_DRV_FAIL=
-for %%T in (test_alarm_shim test_dns_winsock) do call :run_msvc_drv %%T
+for %%T in (test_alarm_shim test_dns_winsock test_crash_dump) do call :run_msvc_drv %%T
 rem  test_schannel_sni and test_schannel_loopback need the SChannel
 rem  backend, which xtc.lib does not carry (no TLS backend is wired into
 rem  this build): build tls_schannel.c into the drivers.  It names its
