@@ -170,6 +170,21 @@ The dump is the POSIX one, plus a line naming the exception code and
 the module and offset it was raised at; each frame of the backtrace is
 named by its module and offset, not by a symbol, because resolving a
 symbol allocates.
+The dump makes no heap allocation of its own and writes to the
+standard-error handle with
+.Fn WriteFile ,
+not through the C runtime's descriptor.
+It formats with the C runtime's
+.Fn snprintf ,
+which may take the locale lock, and allocate a thread's runtime data
+the first time that thread uses it, if the process changed its locale
+with
+.Fn setlocale .
+Naming a frame's module may take the loader's lock, so a crash inside
+the loader (a fault in a
+.Fn DllMain )
+may hang the dump, until a second thread that crashed ends the process
+after its 10 second wait.
 .Pp
 A stack overflow is dumped only on a thread that reserved stack for its
 handler with

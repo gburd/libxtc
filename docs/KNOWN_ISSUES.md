@@ -162,11 +162,17 @@ which no filter sees; the handler dumps there, then restores the default
 action and calls `abort()` again, so the exit status stays `0xC0000409`.
 The dump is the POSIX one (the banner names the POSIX signal, 11, 8, 4,
 or 6) with a line naming the exception code and where it was raised.
-It allocates nothing after the fault: it writes to the standard-error
-handle with `WriteFile`, not through the C runtime's descriptor, names
-each frame by its module and offset rather than through DbgHelp, and
-walks the loops and procs without the heap buffer `xtc_inspect` uses,
-leaving out (and saying so) a loop or proc whose lock stays held.
+It makes no heap allocation of its own after the fault: it writes to
+the standard-error handle with `WriteFile`, not through the C runtime's
+descriptor, names each frame by its module and offset rather than
+through DbgHelp, and walks the loops and procs without the heap buffer
+`xtc_inspect` uses, leaving out (and saying so) a loop or proc whose
+lock stays held.  It formats with the C runtime's `snprintf`, which may
+take the locale lock, and allocate a thread's runtime data the first
+time that thread uses it, if the process changed its locale with
+`setlocale`.  Naming a frame's module may take the loader's lock, so a
+crash inside the loader may hang the dump until a second crashing
+thread's wait ends the process.
 Several threads crashing at once follow report 37's rule: the first
 writes the dump, and the others wait up to 10 seconds for it.
 

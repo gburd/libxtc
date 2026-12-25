@@ -8,8 +8,11 @@
  *
  *	Everything here writes through a fixed stack buffer with
  *	raw writes -- no malloc, no stdio buffering -- so the dump path is
- *	usable from a crash handler and never perturbs the heap it may be
- *	trying to diagnose.
+ *	usable from a crash handler and does not perturb the heap it may be
+ *	trying to diagnose.  The formatting is the C runtime's vsnprintf,
+ *	which in the Windows C runtime may take the locale lock, and
+ *	allocate a thread's runtime data on its first use, once the process
+ *	has called setlocale.
  */
 
 #include "xtc_int.h"
@@ -720,8 +723,11 @@ dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
  * The dump itself: the banner, the exception line when there is one,
  * the calling thread's backtrace from the faulting frame on, and the
  * loops and procs.  Like dump_fmt it formats into stack buffers and
- * allocates nothing, and it waits on no lock: a loop or proc whose lock
- * is held is left out and counted.
+ * makes no heap allocation of its own, and it waits on no lock of the
+ * library's: a loop or proc whose lock is held is left out and counted.
+ * The C runtime's snprintf may take the locale lock, and allocate the
+ * thread's runtime data on its first use, once the process has called
+ * setlocale, and dump_where may take the loader's lock.
  */
 static void
 dump_crash(int sig, const EXCEPTION_RECORD *er)
