@@ -175,7 +175,15 @@ time that thread uses it, if the process changed its locale with
 crash inside the loader may hang the dump: a second crashing thread's
 wait ends the process, and with none it hangs until something kills
 it.  Several threads crashing at once follow report 37's rule: the first
-writes the dump, and the others wait up to 10 seconds for it.
+writes the dump, and the others wait up to 10 seconds for it.  Threads
+that call `abort()` at the same instant are the exception: the C
+runtime resets `SIGABRT` to its default before it calls the handler,
+and an `abort()` that finds the default ends the process at once, so
+the dump may stop short, even before its banner, and the exit status
+may be the runtime's default for `SIGABRT`, exit code 3, rather than
+`0xC0000409` (2 of 20 runs of four threads aborting together on a
+loaded host).  No handler closes that window, which the C runtime opens
+by resetting the action before it calls the handler.
 
 A stack overflow leaves a thread no stack for a handler unless it
 reserved some with `SetThreadStackGuarantee`.  libxtc's own threads (the

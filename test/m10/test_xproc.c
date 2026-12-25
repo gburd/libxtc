@@ -2229,7 +2229,12 @@ fsk_parent_fiber(void *a)
 				memcpy(&c->big_echo[i], m, sizeof(int));
 			xtc_free(m);
 		}
-		(void)xtc_xproc_send(child, "x", 1);
+		/* Take the echo of "x" before the destroy: the shadow relays
+		 * what a dead child left behind, so an echo still in flight
+		 * would land in the next round's mailbox. */
+		if (xtc_xproc_send(child, "x", 1) == XTC_OK &&
+		    xtc_recv(&m, &n, 5000LL * 1000 * 1000) == XTC_OK)
+			xtc_free(m);
 		xtc_xproc_destroy(child);
 	}
 	xtc_free(big);

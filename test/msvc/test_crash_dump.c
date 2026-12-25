@@ -454,9 +454,20 @@ main(int argc, char **argv)
 		expect(counted > 0, "all", "waiters counted in some run");
 	printf("all: %d of 10 runs counted waiters\n", counted);
 
-	/* Every thread aborts at once: one dump, and abort()'s status. */
-	for (run = 0; run < 10; run++)
-		crash_case("abort_all", 0xC0000409, "*** xtc fatal signal 6 ***");
+	/* Every thread aborts at once: never two dumps, and one of the two
+	 * ends the C runtime allows.  The dump itself is not checked: a
+	 * thread that calls abort() while the runtime has SIGABRT at its
+	 * default ends the process at once, under the dump and even before
+	 * its banner, with 0xC0000409, or with exit code 3 when it finds
+	 * the default inside raise() (see crash_abort in dump.c). */
+	for (run = 0; run < 10; run++) {
+		long long code = run_child("abort_all");
+
+		expect(code == 0xC0000409LL || code == 3, "abort_all",
+		    "exit status");
+		expect(count(g_out, "*** xtc fatal signal") <= 1, "abort_all",
+		    "at most one banner");
+	}
 
 	/* An application filter between two installs: the second install
 	 * must not make the filters call each other.  One banner, and the

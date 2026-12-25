@@ -255,6 +255,18 @@ lock: a loop whose lock stays held is left out with its procs, a proc
 whose mailbox lock stays held is shown without its mailbox counters
 .Pq Li mbox=?\& ,
 and the dump says so in a line of its own.
+Threads that call
+.Xr abort 3
+at the same instant on Windows are the exception: the C runtime resets
+.Dv SIGABRT
+to its default before it calls the handler, and an
+.Fn abort
+that finds the default ends the process at once, so the dump may stop
+short, even before its banner, and the exit status may be the runtime's
+default for
+.Dv SIGABRT ,
+exit code 3, rather than
+.Dv 0xC0000409 .
 A fault on a thread that blocks the fault signals never reaches the
 handler: the kernel's default action kills the process at once and
 cuts a dump another thread is writing

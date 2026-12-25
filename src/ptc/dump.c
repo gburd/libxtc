@@ -858,9 +858,12 @@ crash_filter(EXCEPTION_POINTERS *ep)
  * which no exception filter sees.  The CRT resets the action to SIG_DFL
  * before it calls this handler, so the handler first installs itself
  * again: an abort() on another thread while the dump is written then
- * nearly always waits here instead of ending the process under it (one
- * that reads the action between the reset and the re-arm, a window of a
- * few hundred instructions, still ends it at once).  Then, as the
+ * waits here instead of ending the process under it.  One that reads
+ * the action between the reset and the re-arm ends the process at once,
+ * and threads that call abort() at the same instant usually do, so
+ * then the dump may stop short, even before its banner: abort() that
+ * finds the default skips raise() and fails fast (0xC0000409), and a
+ * raise() that finds it calls _exit(3).  Then, as the
  * POSIX handler re-raises, it restores SIG_DFL and aborts, which ends the
  * process with STATUS_STACK_BUFFER_OVERRUN, as it would have without the
  * handler (also for a raise(SIGABRT), which would otherwise return).
