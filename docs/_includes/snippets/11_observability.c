@@ -10,6 +10,7 @@
  * Compiled AND run by test/docs/test_doc_snippets.sh (a release gate): it
  * must exit 0.
  */
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,29 @@ task(void *arg)
 	(void)arg;
 	/* a park/run cycle so the trace has scheduler events to show */
 	(void)xtc_proc_sleep(1000);
+}
+
+/* Unlink every file in `dir`, then the directory.  Returns 0, or -1. */
+static int
+reap_dir(const char *dir)
+{
+	DIR *d;
+	struct dirent *e;
+	char path[512];
+
+	if ((d = opendir(dir)) == NULL)
+		return -1;
+	while ((e = readdir(d)) != NULL) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+			continue;
+		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+		if (unlink(path) != 0) {
+			(void)closedir(d);
+			return -1;
+		}
+	}
+	(void)closedir(d);
+	return rmdir(dir);
 }
 
 int
@@ -71,8 +95,11 @@ main(void)
 		return 1;
 	if (xtc_tail_spill_dial9(dir) != XTC_OK)
 		return 1;
-	/* A real deployment leaves the segment for its sidecar / rotation to
-	 * ship and reap; this snippet just proves the call succeeds. */
+	/* A real deployment leaves the segment for its sidecar or rotation
+	 * to ship and reap.  This snippet is its own sidecar: it removes the
+	 * segment and the directory, so a test run leaves nothing behind. */
+	if (reap_dir(dir) != 0)
+		return 1;
 
 	xtc_tail_disable();
 	printf("observability: dial9 trace written and segment spilled\n");
