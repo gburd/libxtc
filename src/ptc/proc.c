@@ -3970,8 +3970,9 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
 /* xtc_send resolved in `owner`'s table (NULL: by pid alone).  how:
  * SEND_CONTROL for a library message the receiver must get (bypasses
  * mailbox_cap, see __mbox_refuses_locked), XTC_SEND_F_SYS for a DOWN,
- * link EXIT, ROOM or start ack (marked ENV_F_SYS); every delivery step
- * below reads only the admission.
+ * link EXIT, ROOM, start ack, or xproc incarnation start or end notice
+ * (marked ENV_F_SYS); every delivery step below reads only the
+ * admission.
  * owned != NULL (== data): xtc_send_owned -- the buffer itself becomes the
  * payload; it is the library's only if the message is queued.  mon: a
  * monitor DOWN's watcher entry (the caller holds a ref), else NULL.
@@ -4510,9 +4511,10 @@ __env_match_opt(const struct envelope *e, xtc_match_fn match,
  * The receive core.  match(payload, size, u) picks the envelope.  With
  * o->fmatch set instead, fmatch(payload, size, sys, u) picks it, sys
  * being 1 iff the library sent the envelope (ENV_F_SYS: a DOWN, a link
- * EXIT, a ROOM or a start ack), so a user message whose bytes look like
- * one can be told from it; o->sys_only tests only such envelopes.  o may
- * be NULL (see struct __recv_opt).
+ * EXIT, a ROOM, a start ack, or an xproc incarnation start or end
+ * notice), so a user message whose bytes look like one can be told from
+ * it; o->sys_only tests only such envelopes.  o may be NULL (see struct
+ * __recv_opt).
  *
  * A STORED xtc_proc_wake (wake_stored, set when a wake found no armed
  * waker) is consumed at the park point below and the park happens

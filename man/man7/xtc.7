@@ -563,6 +563,8 @@ must get it, passes the cap, and its protocol bounds it instead.
 .It DOWN, link EXIT Ta one per link or monitor Ta never
 .It ROOM notice Ta one per Fn xtc_send_notify Ta never
 .It start acknowledgement Ta one per start Ta never
+.It Xr xtc_xproc 3 incarnation start Pq Fa notify_up Ta one per incarnation Ta never
+.It Xr xtc_xproc 3 end notice Pq Fn xtc_xproc_notify_end , Fa notify_end Ta one per child Ta never
 .It svr, fsm, and add_child replies Ta one per call Ta never
 .It drain request Pq Dv XTC_APP_SHUTDOWN_MSG Ta one per child per shutdown Ta never
 .It svr, fsm, and sup stop kick Ta one per stop Ta never
@@ -578,8 +580,10 @@ under ADMISSION.
 .Dv XTC_MSG_SYS
 on a received message
 .Pq Fn xtc_recv_match_info Ns 's Fa out_info
-means the library sent it: a DOWN, a link EXIT, a ROOM or a start
-acknowledgement.
+means the library sent it: a DOWN, a link EXIT, a ROOM, a start
+acknowledgement, or an
+.Xr xtc_xproc 3
+incarnation start or end notice.
 .Sh CONVENTIONS
 The rules every name follows (the full list, for contributors, is in
 the source tree's

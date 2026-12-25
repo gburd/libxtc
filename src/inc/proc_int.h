@@ -63,11 +63,12 @@ void __xtc_proc_start_ack(void);
 
 /*
  * xtc_recv_match restricted to the messages the library sent: a DOWN, a
- * link EXIT, a ROOM, a start ack.  fn sees only those; every other
- * message stays queued untested.  For the library's own receivers of
- * those messages (supervisor, registry reaper, xtc_svr_call,
- * xtc_fsm_call, xtc_launch): their byte layouts are public, so a test of
- * the bytes alone takes an ordinary xtc_send for a death.  Codes as
+ * link EXIT, a ROOM, a start ack, an xproc incarnation start or end
+ * notice.  fn sees only those; every other message stays queued
+ * untested.  For the library's own receivers of those messages
+ * (supervisor, registry reaper, xtc_svr_call, xtc_fsm_call, xtc_launch):
+ * their byte layouts are public, so a test of the bytes alone takes an
+ * ordinary xtc_send for a death.  Codes as
  * xtc_recv_match; XTC_E_INVAL for a NULL fn or off a proc.
  */
 int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
