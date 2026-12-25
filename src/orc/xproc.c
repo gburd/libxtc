@@ -3418,7 +3418,12 @@ xtc_xproc_child_body(void *arg)
 	    xtc_xproc_recv_from(child, to, &from) != XTC_OK)
 		from = XTC_PID_NONE;
 	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
-		/* The hook destroys the child on the way out. */
+		/* The hook destroys the child on the way out.  The shadow
+		 * relays to the receiver until then, so arm the receiver's
+		 * monitor of it anyway, so that a DOWN still follows the last
+		 * frame: best effort, as this is out of memory. */
+		if (!xtc_pid_is_none(from) && sc.notify_down != 0)
+			(void)__xtc_monitor_for(to, from);
 		(void)xtc_exit_self(rc);
 		return;
 	}
