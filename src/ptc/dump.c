@@ -854,7 +854,9 @@ crash_filter(EXCEPTION_POINTERS *ep)
  * which no exception filter sees.  The CRT resets the action to SIG_DFL
  * before it calls this handler, so the handler first installs itself
  * again: an abort() on another thread while the dump is written then
- * waits here instead of ending the process under it.  Then, as the
+ * nearly always waits here instead of ending the process under it (one
+ * that reads the action between the reset and the re-arm, a window of a
+ * few hundred instructions, still ends it at once).  Then, as the
  * POSIX handler re-raises, it restores SIG_DFL and aborts, which ends the
  * process with STATUS_STACK_BUFFER_OVERRUN, as it would have without the
  * handler (also for a raise(SIGABRT), which would otherwise return).
