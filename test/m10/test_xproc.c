@@ -4457,6 +4457,64 @@ test_xproc_crash_end_core(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A fork() of an xproc child inherits its channel, and shutdown() acts
+ * on the socket, not on the descriptor, so a crash in the forked process
+ * must not end the channel of the healthy child that forked it.  The
+ * child installs the crash handler, sends a frame, and forks a process
+ * that aborts under that handler; once it has reaped it, the child sends
+ * a second frame and exits.  The parent must get both frames, then the
+ * end notice, then a clean DOWN.  With the handler's process check
+ * removed, the abort shuts the shared socket: the second frame is lost
+ * and the notice comes after the first.
+ */
+static void
+ce_fork_root(void *arg)
+{
+	struct rlimit nocore = { 0, 0 };
+	int tag = 1, st = 0, nul;
+	pid_t pid;
+
+	(void)arg;
+	(void)xtc_crash_handler_install();
+	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	pid = fork();
+	if (pid == 0) {
+		/* No core, no dump on the suite's stderr, no hang. */
+		(void)setrlimit(RLIMIT_CORE, &nocore);
+		if ((nul = open("/dev/null", O_WRONLY)) >= 0)
+			(void)dup2(nul, 2);
+		(void)alarm(10);
+		abort();
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFSIGNALED(st))
+		xtc_exit_self(91);
+	tag = 2;
+	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	xtc_exit_self(0);
+}
+
+static MunitResult
+test_xproc_crash_end_fork(const MunitParameter p[], void *d)
+{
+	struct ce_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	c.entry = "ce_fork_root";
+	c.run_ns = 5000 * SUPK_MS;
+	ce_run(&c);
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.frames, ==, 2);
+	munit_assert_int(c.frames_after_end, ==, 0);
+	munit_assert_int(c.ends, ==, 1);
+	munit_assert_int(c.downs, ==, 1);
+	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_CLEAN);
+	return MUNIT_OK;
+}
+
 /* A bad xtc_xproc_sup_t ends the incarnation with the error rather than
  * wedging the supervisor: the contract xtc_svr_child_main also has. */
 static MunitResult
@@ -6261,6 +6319,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_end_core", test_xproc_crash_end_core, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crash_end_fork", test_xproc_crash_end_fork, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_bad_spec", test_xproc_supervised_bad_spec, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -6364,6 +6424,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("supko_root", supko_child_root);
 	(void)xtc_xproc_register_entry("ce_stall_root", ce_stall_root);
 	(void)xtc_xproc_register_entry("ce_core_root", ce_core_root);
+	(void)xtc_xproc_register_entry("ce_fork_root", ce_fork_root);
 	(void)xtc_xproc_register_entry("dr_root", dr_child_root);
 	(void)xtc_xproc_register_entry("fp_root", fp_child_root);
 	(void)xtc_xproc_register_entry("fc_root", fc_child_root);
