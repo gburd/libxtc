@@ -31,6 +31,7 @@ void __xtc_par_walk_locked(xtc_inspect_par_fn cb, void *user);
                       * these to the CRT via src/inc/compat/unistd.h */
 
 #if defined(_WIN32)
+#include <winsock2.h>   /* shutdown: ending an xproc child's channel */
 #include <windows.h>
 
 /* dump_write's name for the standard-error HANDLE (no CRT fd is < 0). */
@@ -291,33 +292,11 @@ xtc_dump(int fd)
 	dump_str(fd, "=== end dump ===\n");
 }
 
-/* ---- public: panic ---- */
-
-/* PUBLIC: void xtc_panic __P((const char *, int, const char *, ...)); */
-void
-xtc_panic(const char *file, int line, const char *fmt, ...)
-{
-	char msg[256];
-	va_list ap;
-
-	va_start(ap, fmt);
-	(void)vsnprintf(msg, sizeof msg, fmt, ap);
-	va_end(ap);
-
-	dump_fmt(STDERR_FILENO, "\n*** xtc panic: %s\n*** at %s:%d\n",
-	    msg, file ? file : "?", line);
-	xtc_dump(STDERR_FILENO);
-	abort();
-}
-
-/* ---- public: fatal-signal handler ---- */
+/* ---- an xtc_xproc child's channel, for a crash to end ---- */
 
 #if !defined(_WIN32)
 
-#include <poll.h>
-#include <pthread.h>
-#include <sys/socket.h>   /* shutdown: ending an xproc child's channel */
-#include <time.h>
+#include <sys/socket.h>   /* shutdown */
 
 /*
  * This process's xtc_xproc channel to its parent: the descriptor, and
@@ -370,6 +349,67 @@ dump_end_channel(void)
 	if (fd >= 0)
 		(void)shutdown(fd, SHUT_WR);
 }
+
+#else /* _WIN32 */
+
+/*
+ * This process's xtc_xproc channel to its parent, the loopback socket
+ * (its number as xtc_xproc_child_main takes it), or -1.  As on POSIX the
+ * crash handler shuts its send side first, so the parent sees the child
+ * end while the dump is written.  No process id goes with it: Windows
+ * has no fork(), so a process that finds the slot set is the one that
+ * set it.  SD_SEND for the reason POSIX uses SHUT_WR:
+ * the child's reader thread must not see the end of the channel and
+ * take its orderly exit before the crash ends the process with its own
+ * status.  shutdown() is a Winsock call that takes no CRT lock and
+ * allocates nothing of its own.
+ */
+static int32_t dump_xproc_sock = -1;
+
+void
+__xtc_crash_channel_set(int fd)
+{
+	xtc_atomic_store_i32(&dump_xproc_sock, fd < 0 ? -1 : (int32_t)fd,
+	    xtc_mo_release);
+}
+
+static void
+dump_end_channel(void)
+{
+	int fd = xtc_atomic_load_i32(&dump_xproc_sock, xtc_mo_acquire);
+
+	if (fd >= 0)
+		(void)shutdown((SOCKET)fd, SD_SEND);
+}
+
+#endif
+
+/* ---- public: panic ---- */
+
+/* PUBLIC: void xtc_panic __P((const char *, int, const char *, ...)); */
+void
+xtc_panic(const char *file, int line, const char *fmt, ...)
+{
+	char msg[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	(void)vsnprintf(msg, sizeof msg, fmt, ap);
+	va_end(ap);
+
+	dump_fmt(STDERR_FILENO, "\n*** xtc panic: %s\n*** at %s:%d\n",
+	    msg, file ? file : "?", line);
+	xtc_dump(STDERR_FILENO);
+	abort();
+}
+
+/* ---- public: fatal-signal handler ---- */
+
+#if !defined(_WIN32)
+
+#include <poll.h>
+#include <pthread.h>
+#include <time.h>
 
 /*
  * Who is in the handler, kept with no thread-local storage: in a shared
@@ -738,9 +778,14 @@ crash_filter(EXCEPTION_POINTERS *ep)
 	const EXCEPTION_RECORD *er = ep != NULL ? ep->ExceptionRecord : NULL;
 	int sig = er != NULL ? __xtc_exception_signo(er->ExceptionCode) : 0;
 
+	/* The channel first, by every thread that crashes, as on POSIX;
+	 * with no stack left even that call would fault again. */
 	if (sig != 0 && (er->ExceptionCode != EXCEPTION_STACK_OVERFLOW ||
-	    dump_stack_left() >= DUMP_STACK_MIN) && dump_claim())
-		dump_crash(sig, er);
+	    dump_stack_left() >= DUMP_STACK_MIN)) {
+		dump_end_channel();
+		if (dump_claim())
+			dump_crash(sig, er);
+	}
 	if (dump_prev_filter != NULL)
 		return dump_prev_filter(ep);
 	return EXCEPTION_CONTINUE_SEARCH;
@@ -761,6 +806,7 @@ crash_abort(int sig)
 {
 	(void)sig;
 	(void)signal(SIGABRT, crash_abort);
+	dump_end_channel();
 	if (dump_claim())
 		dump_crash(DUMP_SIGABRT, NULL);
 	(void)signal(SIGABRT, SIG_DFL);
@@ -781,13 +827,6 @@ xtc_crash_handler_install(void)
 	if (signal(SIGABRT, crash_abort) == SIG_ERR)
 		return XTC_E_INTERNAL;
 	return XTC_OK;
-}
-
-/* No crash handler here to end the channel from. */
-void
-__xtc_crash_channel_set(int fd)
-{
-	(void)fd;
 }
 
 #endif

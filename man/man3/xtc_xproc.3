@@ -605,8 +605,10 @@ that reads only those keeps sending work to a child that is already
 gone.
 .Fn xtc_crash_handler_install ,
 called in the child, closes the child's side of the channel when a
-fatal signal arrives, before the dump and the core: the relay then sees
-the end of the channel at once.
+fatal signal arrives (on Windows, a fault it dumps, or
+.Fn abort ) ,
+before the dump and the core: the relay then sees the end of the channel
+at once.
 .Fn xtc_xproc_notify_end ,
 called before
 .Fn xtc_xproc_recv_from ,
@@ -635,12 +637,9 @@ returns
 .Dv XTC_E_STATE
 once a
 .Fn xtc_xproc_recv_from ,
-monitor or link has started the relay,
+monitor or link has started the relay, and
 .Dv XTC_E_INVAL
-for a NULL or destroyed handle, and
-.Dv XTC_E_NOSYS
-on Windows, where there is no crash handler to close the channel early
-yet; there a crashed child's end still waits for its dump.
+for a NULL or destroyed handle.
 Through v2026.12.21 the receiver learned of a crash only from the DOWN,
 after the core (davros report 63).
 .Ss When the parent dies
@@ -974,7 +973,6 @@ describes
 .Pq see Sx When the child crashes :
 with all three fields set it sees, for each incarnation, its start, its
 messages, its end notice and its DOWN.
-It is ignored on Windows.
 .Pp
 A supervisor started with
 .Va wait_children
@@ -1094,7 +1092,16 @@ returns
 .Dv XTC_OK
 for an incarnation-start message and
 .Dv XTC_E_INVAL
-for any other.
+for any other;
+.Fn xtc_xproc_end_info
+does the same for an end notice.
+.Fn xtc_xproc_notify_end
+returns
+.Dv XTC_OK ,
+.Dv XTC_E_STATE
+once the relay has started, or
+.Dv XTC_E_INVAL
+for a NULL or destroyed handle.
 .Pp
 .Fn xtc_xproc_destroy
 returns no value.
