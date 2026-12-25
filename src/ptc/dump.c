@@ -8,8 +8,11 @@
  *
  *	Everything here writes through a fixed stack buffer with
  *	raw writes -- no malloc, no stdio buffering -- so the dump path is
- *	usable from a crash handler and never perturbs the heap it may be
- *	trying to diagnose.
+ *	usable from a crash handler and does not perturb the heap it may be
+ *	trying to diagnose.  The formatting is the C runtime's vsnprintf,
+ *	which in the Windows C runtime may take the locale lock, and
+ *	allocate a thread's runtime data on its first use, once the process
+ *	has called setlocale.
  */
 
 #include "xtc_int.h"
@@ -31,6 +34,7 @@ void __xtc_par_walk_locked(xtc_inspect_par_fn cb, void *user);
                       * these to the CRT via src/inc/compat/unistd.h */
 
 #if defined(_WIN32)
+#include <winsock2.h>   /* shutdown: ending an xproc child's channel */
 #include <windows.h>
 
 /* dump_write's name for the standard-error HANDLE (no CRT fd is < 0). */
@@ -169,20 +173,33 @@ dump_par_cb(const xtc_par_info_t *pi, void *user)
 	return 0;
 }
 
-/* A proc's state line, and its name and label under it. */
+/*
+ * A proc's state line, and its name and label under it.  An mbox_cap of
+ * 0 means the Windows crash walk could not read the mailbox (a live
+ * proc's cap is never 0), so its counters print as "mbox=?", and so does
+ * a park whose reason only the mailbox can tell.
+ */
 static void
 dump_proc_line(int fd, const xtc_proc_info_t *pi)
 {
-	dump_fmt(fd,
-	    "  <%u.%u.%llu> %-9s park=%-7s mbox=%zu/%zu peak=%zu "
-	    "recv=%llu drop=%llu%s%s%s\n",
+	int mbox = pi->mbox_cap != 0;
+	const char *park = "-";
+
+	if (pi->run_state == XTC_PROC_PARKED)
+		park = !mbox && pi->park_reason == XTC_PROC_PARK_NONE ? "?" :
+		    park_name(pi->park_reason);
+	dump_fmt(fd, "  <%u.%u.%llu> %-9s park=%-7s ",
 	    (unsigned)pi->pid.loop_id, (unsigned)pi->pid.local_id,
 	    (unsigned long long)pi->pid.gen,
-	    run_state_name(pi->run_state),
-	    pi->run_state == XTC_PROC_PARKED ? park_name(pi->park_reason) : "-",
-	    pi->mbox_len, pi->mbox_cap, pi->mbox_peak,
-	    (unsigned long long)pi->mbox_recv_total,
-	    (unsigned long long)pi->mbox_drop_total,
+	    run_state_name(pi->run_state), park);
+	if (mbox)
+		dump_fmt(fd, "mbox=%zu/%zu peak=%zu recv=%llu drop=%llu",
+		    pi->mbox_len, pi->mbox_cap, pi->mbox_peak,
+		    (unsigned long long)pi->mbox_recv_total,
+		    (unsigned long long)pi->mbox_drop_total);
+	else
+		dump_str(fd, "mbox=?");
+	dump_fmt(fd, "%s%s%s\n",
 	    pi->kill_pending ? " KILL" : "",
 	    /* A2 mask state.  MASKED alone is a fiber inside
 	     * xtc_uncancelable(); WEDGED is the one that matters -- masked
@@ -291,6 +308,98 @@ xtc_dump(int fd)
 	dump_str(fd, "=== end dump ===\n");
 }
 
+/* ---- an xtc_xproc child's channel, for a crash to end ---- */
+
+#if !defined(_WIN32)
+
+#include <sys/socket.h>   /* shutdown */
+
+/*
+ * This process's xtc_xproc channel to its parent: the descriptor, and
+ * the process id that set it (0: none).  Set by xtc_xproc_child_main
+ * once the channel is up, cleared before the descriptor is closed (see
+ * proc_int.h).  The crash handler shuts the channel's write side before
+ * anything else, so the parent learns that this child is ending while
+ * the dump and the kernel's core are still being written: the kernel
+ * keeps a dumping process's descriptors open until its core is out,
+ * which for a large process takes minutes (davros report 63).
+ *
+ * The process id is there for a fork(): a child of this process inherits
+ * the value and, unless it closed it, the socket, and its crash must not
+ * end the channel of the healthy process that forked it.  The two are
+ * separate 32-bit atomics, which are lock-free wherever a signal handler
+ * runs, where a 64-bit one need not be.  The descriptor is stored before
+ * the pid and the pid cleared first, so a handler that finds its own pid
+ * finds the descriptor set with it.  Only the write side is shut:
+ * shutting the read side too would make the child's own pump read
+ * end-of-channel and take its orderly exit (240), which can end the
+ * process before the re-raise, so the parent would get exit 240 and no
+ * core instead of the signal.  getpid, shutdown and lock-free atomic
+ * loads are async-signal-safe.
+ */
+static int32_t dump_xproc_pid;
+static int32_t dump_xproc_fd = -1;
+
+void
+__xtc_crash_channel_set(int fd)
+{
+	xtc_atomic_store_i32(&dump_xproc_pid, 0, xtc_mo_release);
+	if (fd < 0) {
+		xtc_atomic_store_i32(&dump_xproc_fd, -1, xtc_mo_relaxed);
+		return;
+	}
+	xtc_atomic_store_i32(&dump_xproc_fd, (int32_t)fd, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&dump_xproc_pid, (int32_t)getpid(),
+	    xtc_mo_release);
+}
+
+static void
+dump_end_channel(void)
+{
+	int fd;
+
+	if (xtc_atomic_load_i32(&dump_xproc_pid, xtc_mo_acquire) !=
+	    (int32_t)getpid())
+		return;
+	fd = xtc_atomic_load_i32(&dump_xproc_fd, xtc_mo_relaxed);
+	if (fd >= 0)
+		(void)shutdown(fd, SHUT_WR);
+}
+
+#else /* _WIN32 */
+
+/*
+ * This process's xtc_xproc channel to its parent, the loopback socket
+ * (its number as xtc_xproc_child_main takes it), or -1.  As on POSIX the
+ * crash handler and xtc_panic shut its send side first, so the parent
+ * sees the child end while the dump is written.  No process id goes with
+ * it: Windows has no fork(), so a process that finds the slot set is the
+ * one that set it.  SD_SEND for the reason POSIX uses SHUT_WR: the
+ * child's reader thread must not see the end of the channel and take its
+ * orderly exit before the crash ends the process with its own status.
+ * shutdown() is a Winsock call that takes no CRT lock and allocates
+ * nothing of its own.
+ */
+static int32_t dump_xproc_sock = -1;
+
+void
+__xtc_crash_channel_set(int fd)
+{
+	xtc_atomic_store_i32(&dump_xproc_sock, fd < 0 ? -1 : (int32_t)fd,
+	    xtc_mo_release);
+}
+
+static void
+dump_end_channel(void)
+{
+	int fd = xtc_atomic_load_i32(&dump_xproc_sock, xtc_mo_acquire);
+
+	if (fd >= 0)
+		(void)shutdown((SOCKET)fd, SD_SEND);
+}
+
+#endif
+
 /* ---- public: panic ---- */
 
 /* PUBLIC: void xtc_panic __P((const char *, int, const char *, ...)); */
@@ -300,6 +409,8 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 	char msg[256];
 	va_list ap;
 
+	/* As the crash handler does: the dump below may take long. */
+	dump_end_channel();
 	va_start(ap, fmt);
 	(void)vsnprintf(msg, sizeof msg, fmt, ap);
 	va_end(ap);
@@ -316,51 +427,7 @@ xtc_panic(const char *file, int line, const char *fmt, ...)
 
 #include <poll.h>
 #include <pthread.h>
-#include <sys/socket.h>   /* shutdown: ending an xproc child's channel */
 #include <time.h>
-
-/*
- * This process's xtc_xproc channel to its parent: the process id that
- * set it in the high 32 bits and the descriptor in the low 32, or -1.
- * Set by xtc_xproc_child_main once the channel is up, cleared before the
- * descriptor is closed (see proc_int.h).  The crash handler shuts the
- * channel's write side before anything else, so the parent learns that
- * this child is ending while the dump and the kernel's core are still
- * being written: the kernel keeps a dumping process's descriptors open
- * until its core is out, which for a large process takes minutes
- * (davros report 63).
- *
- * The process id is there for a fork(): a child of this process inherits
- * the value and, unless it closed it, the socket, and its crash must not
- * end the channel of the healthy process that forked it.  Only the write
- * side is shut: shutting the read side too would make the child's own
- * pump read end-of-channel and take its orderly exit (240), which can
- * end the process before the re-raise, so the parent would get exit 240
- * and no core instead of the signal.  getpid, shutdown and a lock-free
- * atomic load are async-signal-safe.
- */
-static int64_t dump_xproc_channel = -1;
-
-void
-__xtc_crash_channel_set(int fd)
-{
-	int64_t v = -1;
-
-	if (fd >= 0)
-		v = (int64_t)((uint64_t)(uint32_t)getpid() << 32 |
-		    (uint32_t)fd);
-	xtc_atomic_store_i64(&dump_xproc_channel, v, xtc_mo_release);
-}
-
-static void
-dump_end_channel(void)
-{
-	int64_t v = xtc_atomic_load_i64(&dump_xproc_channel,
-	    xtc_mo_acquire);
-
-	if (v >= 0 && (uint32_t)((uint64_t)v >> 32) == (uint32_t)getpid())
-		(void)shutdown((int)(uint32_t)v, SHUT_WR);
-}
 
 /*
  * Who is in the handler, kept with no thread-local storage: in a shared
@@ -574,6 +641,8 @@ int __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb,
 static int dump_owner;
 static int dump_waiters;
 static LPTOP_LEVEL_EXCEPTION_FILTER dump_prev_filter;
+static int dump_filter_set;     /* the filter is installed (once) */
+static int dump_in_prev;        /* thread calling dump_prev_filter, or 0 */
 
 /* How long a waiter waits for the owner, as on POSIX. */
 #define DUMP_WAIT_MS 10000
@@ -654,12 +723,23 @@ dump_where(char *buf, size_t cap, const void *pc)
 	}
 }
 
+/* The Windows crash dump's proc walk: where it writes, and how many
+ * procs it showed without their mailbox counters. */
+struct dump_win_walk {
+	int fd;
+	int no_mbox;
+};
+
 /* A proc line without the causal trace, which locks the proc's table
  * slot again while the crash walk holds it. */
 static int
 dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
 {
-	dump_proc_line(*(int *)user, pi);
+	struct dump_win_walk *w = user;
+
+	dump_proc_line(w->fd, pi);
+	if (pi->mbox_cap == 0)
+		w->no_mbox++;
 	return 0;
 }
 
@@ -667,8 +747,12 @@ dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
  * The dump itself: the banner, the exception line when there is one,
  * the calling thread's backtrace from the faulting frame on, and the
  * loops and procs.  Like dump_fmt it formats into stack buffers and
- * allocates nothing, and it waits on no lock: a loop or proc whose lock
- * is held is left out and counted.
+ * makes no heap allocation of its own, and it waits on no lock of the
+ * library's: a loop whose lock is held is left out with its procs, and
+ * a proc whose mailbox lock is held is shown without the mailbox.
+ * The C runtime's snprintf may take the locale lock, and allocate the
+ * thread's runtime data on its first use, once the process has called
+ * setlocale, and dump_where may take the loader's lock.
  */
 static void
 dump_crash(int sig, const EXCEPTION_RECORD *er)
@@ -676,6 +760,7 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 	void *frames[64];
 	char where[96];
 	int fd = DUMP_FD_STDERR_HANDLE;
+	struct dump_win_walk w = { DUMP_FD_STDERR_HANDLE, 0 };
 	int i, n, first = 0, skipped, waiters;
 
 	dump_fmt(fd, "\n*** xtc fatal signal %d ***\n", sig);
@@ -700,14 +785,21 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 			    (unsigned long long)(uintptr_t)frames[i], where);
 		}
 	}
+	/* Each walk counts the busy loops it left out (-1: the registry
+	 * itself was busy); the proc walk also counts the procs it showed
+	 * without their mailbox, which the callback counts too. */
 	dump_str(fd, "loops:\n");
 	skipped = __xtc_proc_crash_walk(dump_loop_cb, NULL, &fd);
 	dump_str(fd, "procs:\n");
 	if (skipped >= 0)
-		skipped += __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &fd);
+		skipped += __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &w) -
+		    w.no_mbox;
 	if (skipped != 0)
-		dump_str(fd, "*** some loops or procs were busy and are "
-		    "not shown ***\n");
+		dump_str(fd, "*** some loops were busy and are not shown, "
+		    "nor are their procs ***\n");
+	if (w.no_mbox > 0)
+		dump_fmt(fd, "*** %d proc(s) had a busy mailbox and are shown "
+		    "without its counters (mbox=?) ***\n", w.no_mbox);
 	waiters = xtc_atomic_load_i32(&dump_waiters, xtc_mo_relaxed);
 	if (waiters > 0)
 		dump_fmt(fd, "*** %d more thread(s) faulted while this dump "
@@ -728,13 +820,33 @@ crash_filter(EXCEPTION_POINTERS *ep)
 {
 	const EXCEPTION_RECORD *er = ep != NULL ? ep->ExceptionRecord : NULL;
 	int sig = er != NULL ? __xtc_exception_signo(er->ExceptionCode) : 0;
+	int me = (int)GetCurrentThreadId(), in_prev = 0;
+	LONG verdict;
 
+	/* The channel first, by every thread that crashes, as on POSIX;
+	 * with no stack left even that call would fault again. */
 	if (sig != 0 && (er->ExceptionCode != EXCEPTION_STACK_OVERFLOW ||
-	    dump_stack_left() >= DUMP_STACK_MIN) && dump_claim())
-		dump_crash(sig, er);
-	if (dump_prev_filter != NULL)
+	    dump_stack_left() >= DUMP_STACK_MIN)) {
+		dump_end_channel();
+		if (dump_claim())
+			dump_crash(sig, er);
+	}
+	if (dump_prev_filter == NULL)
+		return EXCEPTION_CONTINUE_SEARCH;
+	/* The filter it displaced may lead back here on this thread, if
+	 * something set its own filter after this one and chains to it:
+	 * the second call passes the exception straight to the system,
+	 * which ends the process with its code.  Another thread that
+	 * crashes meanwhile passes it on as usual. */
+	if (!xtc_atomic_cas_i32(&dump_in_prev, &in_prev, me, xtc_mo_acq_rel,
+	    xtc_mo_acquire)) {
+		if (in_prev == me)
+			return EXCEPTION_CONTINUE_SEARCH;
 		return dump_prev_filter(ep);
-	return EXCEPTION_CONTINUE_SEARCH;
+	}
+	verdict = dump_prev_filter(ep);
+	xtc_atomic_store_i32(&dump_in_prev, 0, xtc_mo_release);
+	return verdict;
 }
 
 /*
@@ -742,7 +854,9 @@ crash_filter(EXCEPTION_POINTERS *ep)
  * which no exception filter sees.  The CRT resets the action to SIG_DFL
  * before it calls this handler, so the handler first installs itself
  * again: an abort() on another thread while the dump is written then
- * waits here instead of ending the process under it.  Then, as the
+ * nearly always waits here instead of ending the process under it (one
+ * that reads the action between the reset and the re-arm, a window of a
+ * few hundred instructions, still ends it at once).  Then, as the
  * POSIX handler re-raises, it restores SIG_DFL and aborts, which ends the
  * process with STATUS_STACK_BUFFER_OVERRUN, as it would have without the
  * handler (also for a raise(SIGABRT), which would otherwise return).
@@ -752,6 +866,7 @@ crash_abort(int sig)
 {
 	(void)sig;
 	(void)signal(SIGABRT, crash_abort);
+	dump_end_channel();
 	if (dump_claim())
 		dump_crash(DUMP_SIGABRT, NULL);
 	(void)signal(SIGABRT, SIG_DFL);
@@ -762,23 +877,22 @@ crash_abort(int sig)
 int
 xtc_crash_handler_install(void)
 {
-	LPTOP_LEVEL_EXCEPTION_FILTER prev;
+	int expect = 0;
 
-	/* Again on a second call, so that a filter set in between is kept
-	 * as the one to pass to, and never this one. */
-	prev = SetUnhandledExceptionFilter(crash_filter);
-	if (prev != crash_filter)
-		dump_prev_filter = prev;
+	/*
+	 * Once.  A filter set after this one, which chains to the filter it
+	 * displaced (this one), would otherwise be what a second call
+	 * displaces and chains to in turn, and the two would call each
+	 * other until the stack ran out.  Windows cannot read the current
+	 * filter without replacing it, so a flag is the only test.  A
+	 * filter set later runs first, and reaches this one if it chains.
+	 */
+	if (xtc_atomic_cas_i32(&dump_filter_set, &expect, 1, xtc_mo_acq_rel,
+	    xtc_mo_acquire))
+		dump_prev_filter = SetUnhandledExceptionFilter(crash_filter);
 	if (signal(SIGABRT, crash_abort) == SIG_ERR)
 		return XTC_E_INTERNAL;
 	return XTC_OK;
-}
-
-/* No crash handler here to end the channel from. */
-void
-__xtc_crash_channel_set(int fd)
-{
-	(void)fd;
 }
 
 #endif

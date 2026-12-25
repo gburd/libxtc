@@ -162,11 +162,18 @@ which no filter sees; the handler dumps there, then restores the default
 action and calls `abort()` again, so the exit status stays `0xC0000409`.
 The dump is the POSIX one (the banner names the POSIX signal, 11, 8, 4,
 or 6) with a line naming the exception code and where it was raised.
-It allocates nothing after the fault: it writes to the standard-error
-handle with `WriteFile`, not through the C runtime's descriptor, names
-each frame by its module and offset rather than through DbgHelp, and
-walks the loops and procs without the heap buffer `xtc_inspect` uses,
-leaving out (and saying so) a loop or proc whose lock stays held.
+It makes no heap allocation of its own after the fault: it writes to
+the standard-error handle with `WriteFile`, not through the C runtime's
+descriptor, names each frame by its module and offset rather than
+through DbgHelp, and walks the loops and procs without the heap buffer
+`xtc_inspect` uses, leaving out (and saying so) a loop whose lock stays
+held, and showing a proc whose mailbox lock does without its mailbox
+counters (`mbox=?`).  It formats with the C runtime's `snprintf`, which may
+take the locale lock, and allocate a thread's runtime data the first
+time that thread uses it, if the process changed its locale with
+`setlocale`.  Naming a frame's module may take the loader's lock, so a
+crash inside the loader may hang the dump until a second crashing
+thread's wait ends the process.
 Several threads crashing at once follow report 37's rule: the first
 writes the dump, and the others wait up to 10 seconds for it.
 
@@ -264,14 +271,23 @@ is the old behaviour): its receiver gets one `XTC_MSG_SYS` end notice,
 which `xtc_xproc_end_info` decodes, after the child's last message and
 before its DOWN.  The DOWN keeps its contract: it still comes when the
 child is reaped, with the real signal.  A child without the handler
-sends the notice with the DOWN.  On Windows nothing changes:
-`xtc_xproc_notify_end` returns `XTC_E_NOSYS` until a crash handler
-exists there (davros report 64).  `test_xproc`
+sends the notice with the DOWN.  On Windows, the unhandled-exception
+filter and the `SIGABRT` handler that davros report 64 added shut the
+send side of the child's loopback socket first, so the notice works
+there too, and the DOWN of a Windows child that calls `abort()` now
+carries reason 6, as a POSIX one's signal does (it was 9, the low byte
+of `0xC0000409`).  `xtc_panic` (`XTC_PANIC`, `XTC_ASSERT`) ends the
+channel the same way before its dump, with or without the handler.
+`test_xproc`
 (`/m10.10/xproc/crash_end_stalled`) holds a child in its crash handler
 and checks that the notice arrives while the child is alive and the
 DOWN only once it is killed; `/m10.10/xproc/crash_end_core`, with
 `XTC_TEST_XPROC_CORE_MB` set, measures a real core write (2 GiB: the
 notice 3.1 s before the DOWN with cores on, 0.23 s with them off).
+`/m10.10/xproc/crash_end_fork` checks that a crash in a process an
+xproc child forks does not end the child's channel, and on Windows
+`/m10.10/xproc/crash_end` holds an aborting and a faulting child in the
+handler and checks the notice comes while each is alive.
 
 ## FIXED (main): a supervised child process's `recv_to` could not learn its pid in time
 

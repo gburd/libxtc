@@ -88,6 +88,67 @@ fault_all(void)
 	(void)WaitForMultipleObjects(ALL_THREADS, h, TRUE, INFINITE);
 }
 
+/* As all_thread, but each thread calls abort(). */
+static DWORD WINAPI
+abort_thread(LPVOID arg)
+{
+	(void)arg;
+	(void)InterlockedIncrement(&g_in);
+	while (g_in < ALL_THREADS)
+		;
+	abort();
+	return 0;
+}
+
+/*
+ * An application's own unhandled-exception filter, set between two
+ * installs of the crash handler, that passes on to the filter it
+ * displaced, as a well-behaved one does.  It says each time it runs.
+ */
+static LPTOP_LEVEL_EXCEPTION_FILTER g_app_prev;
+
+static LONG WINAPI
+app_filter(EXCEPTION_POINTERS *ep)
+{
+	static const char line[] = "app filter called\n";
+	DWORD w;
+
+	(void)WriteFile(GetStdHandle(STD_ERROR_HANDLE), line,
+	    sizeof line - 1, &w, NULL);
+	return g_app_prev != NULL ? g_app_prev(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+/*
+ * The stall case's standard error: a pipe this program reads itself,
+ * passing on what it reads to the parent until the banner has gone by,
+ * and then nothing more, so the rest of the dump fills the pipe and the
+ * thread writing it blocks for good.
+ */
+static HANDLE g_stall_rd;
+static HANDLE g_stall_to;
+
+static DWORD WINAPI
+stall_reader(LPVOID arg)
+{
+	static char seen[4096];
+	DWORD got, w, n = 0;
+
+	(void)arg;
+	while (n < sizeof seen - 1 &&
+	    ReadFile(g_stall_rd, seen + n, 1, &got, NULL) && got == 1) {
+		n++;
+		seen[n] = '\0';
+		if (strstr(seen, "fatal signal") != NULL && seen[n - 1] == '\n')
+			break;
+	}
+	(void)WriteFile(g_stall_to, seen, n, &w, NULL);
+	Sleep(INFINITE);
+	return 0;
+}
+
+/* Enough parked procs that their listing overfills the pipe. */
+#define STALL_PROCS 200
+
 /* Each frame keeps 512 bytes live across the call, so the recursion is
  * neither a loop nor a tail call.  Unbounded on purpose (C4717). */
 #pragma warning(push)
@@ -124,6 +185,15 @@ starter(void *arg)
 	(void)arg;
 	(void)xtc_proc_sleep(100LL * 1000 * 1000);
 	on_plain_thread(segv_thread);
+}
+
+/* A proc that has every thread fault at once while the loop runs. */
+static void
+all_starter(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(100LL * 1000 * 1000);
+	fault_all();
 }
 
 /* A proc that faults itself: the guard contains it. */
@@ -168,6 +238,31 @@ child(const char *how)
 		on_plain_thread(segv_thread);
 		return 96;
 	}
+	if (strcmp(how, "cycle") == 0) {
+		fprintf(stderr, "install rc %d\n", xtc_crash_handler_install());
+		g_app_prev = SetUnhandledExceptionFilter(app_filter);
+		fprintf(stderr, "install rc %d\n", xtc_crash_handler_install());
+		fflush(stderr);
+		on_plain_thread(segv_thread);
+		return 96;
+	}
+	if (strcmp(how, "stall") == 0) {
+		HANDLE wr;
+		int i;
+
+		(void)xtc_crash_handler_install();
+		g_stall_to = GetStdHandle(STD_ERROR_HANDLE);
+		if (!CreatePipe(&g_stall_rd, &wr, NULL, 4096) ||
+		    !SetStdHandle(STD_ERROR_HANDLE, wr) ||
+		    CreateThread(NULL, 0, stall_reader, NULL, 0, NULL) == NULL ||
+		    xtc_loop_create(&loop) != XTC_OK)
+			return 97;
+		for (i = 0; i < STALL_PROCS; i++)
+			(void)xtc_proc_spawn(loop, sleeper, NULL, NULL, NULL);
+		(void)xtc_proc_spawn(loop, all_starter, NULL, NULL, NULL);
+		(void)xtc_loop_run(loop);
+		return 96;
+	}
 	/* davros's order, with a second install, which must not chain the
 	 * handler to itself.  The result goes to the parent, which checks
 	 * it, and the crash goes ahead either way, so that a library with
@@ -185,6 +280,13 @@ child(const char *how)
 		(void)x;
 	} else if (strcmp(how, "all") == 0) {
 		fault_all();
+	} else if (strcmp(how, "abort_all") == 0) {
+		HANDLE h[ALL_THREADS];
+		int i;
+
+		for (i = 0; i < ALL_THREADS; i++)
+			h[i] = CreateThread(NULL, 0, abort_thread, NULL, 0, NULL);
+		(void)WaitForMultipleObjects(ALL_THREADS, h, TRUE, INFINITE);
 	} else if (strcmp(how, "overflow") == 0) {
 		if (xtc_thread_spawn(NULL, overflow_fn, NULL, &t) == XTC_OK)
 			(void)xtc_thread_join(t, XTC_FOREVER);
@@ -313,6 +415,8 @@ int
 main(int argc, char **argv)
 {
 	int run, counted = 0;
+	long long code, ms;
+	ULONGLONG t0;
 	SYSTEM_INFO sys;
 
 	if (argc > 1)
@@ -349,5 +453,28 @@ main(int argc, char **argv)
 	if (sys.dwNumberOfProcessors >= 2)
 		expect(counted > 0, "all", "waiters counted in some run");
 	printf("all: %d of 10 runs counted waiters\n", counted);
+
+	/* Every thread aborts at once: one dump, and abort()'s status. */
+	for (run = 0; run < 10; run++)
+		crash_case("abort_all", 0xC0000409, "*** xtc fatal signal 6 ***");
+
+	/* An application filter between two installs: the second install
+	 * must not make the filters call each other.  One banner, and the
+	 * application's filter runs once. */
+	crash_case("cycle", 0xC0000005, "*** xtc fatal signal 11 ***");
+	expect(count(g_out, "app filter called") == 1, "cycle",
+	    "application filter called once");
+
+	/* The thread writing the dump blocks on a full standard error; the
+	 * threads waiting for it end the process after their 10 s, with the
+	 * fault's status, and nothing else is printed. */
+	t0 = GetTickCount64();
+	code = run_child("stall");
+	ms = (long long)(GetTickCount64() - t0);
+	expect(code == 0xC0000005, "stall", "exit status");
+	expect(count(g_out, "*** xtc fatal signal 11 ***") == 1, "stall",
+	    "one banner");
+	expect(ms >= 9000 && ms < 30000, "stall", "ends after the wait");
+	printf("stall: exit 0x%08llx after %lld ms\n", code, ms);
 	return g_fail;
 }

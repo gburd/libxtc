@@ -63,11 +63,12 @@ void __xtc_proc_start_ack(void);
 
 /*
  * xtc_recv_match restricted to the messages the library sent: a DOWN, a
- * link EXIT, a ROOM, a start ack.  fn sees only those; every other
- * message stays queued untested.  For the library's own receivers of
- * those messages (supervisor, registry reaper, xtc_svr_call,
- * xtc_fsm_call, xtc_launch): their byte layouts are public, so a test of
- * the bytes alone takes an ordinary xtc_send for a death.  Codes as
+ * link EXIT, a ROOM, a start ack, an xproc incarnation start or end
+ * notice.  fn sees only those; every other message stays queued
+ * untested.  For the library's own receivers of those messages
+ * (supervisor, registry reaper, xtc_svr_call, xtc_fsm_call, xtc_launch):
+ * their byte layouts are public, so a test of the bytes alone takes an
+ * ordinary xtc_send for a death.  Codes as
  * xtc_recv_match; XTC_E_INVAL for a NULL fn or off a proc.
  */
 int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
@@ -187,11 +188,11 @@ int __xtc_monitor_pending(uint64_t ref);
 
 /*
  * Name the descriptor of this process's xtc_xproc channel to its parent
- * (-1: none), for xtc_crash_handler_install's handler to shut its write
- * side before the dump, so the parent sees the child ending while the
- * core is written (dump.c).  Set by xtc_xproc_child_main once the
- * channel is up and cleared before the descriptor is closed.  A no-op
- * where there is no crash handler (Windows).
+ * (-1: none; on Windows the socket), for xtc_crash_handler_install's
+ * handler and xtc_panic to shut its write side before the dump, so the
+ * parent sees the child ending while the dump and the core are written
+ * (dump.c).  Set by xtc_xproc_child_main once the channel is up and
+ * cleared before the descriptor is closed.
  */
 void __xtc_crash_channel_set(int fd);
 

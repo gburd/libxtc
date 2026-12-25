@@ -63,6 +63,10 @@ as a panic banner, then
 .Fn xtc_dump STDERR_FILENO ,
 then calls
 .Xr abort 3 .
+In an
+.Xr xtc_xproc 3
+child it first shuts the write side of the child's channel, as the
+crash handler does (below).
 It does not return.  Call it through the
 .Fn XTC_PANIC
 macro, which supplies
@@ -109,8 +113,9 @@ is always this handler's.
 In an
 .Xr xtc_xproc 3
 child it first shuts the write side of the child's channel to its
-parent, so the parent sees the child end at once rather than once the
-dump and the core are written, which for a large process takes minutes
+parent, on Windows too, so the parent sees the child end at once rather
+than once the dump and the core are written, which for a large process
+takes minutes
 .Pq Fn xtc_xproc_notify_end ; davros report 63 .
 It is idempotent and installs handlers only
 for faults -- never for
@@ -140,7 +145,11 @@ It runs only for an exception no handler took, after the guard
 declined it, so the two compose in either install order.  It then
 passes the exception on to the filter it displaced, and so to the
 system's default, which ends the process with the exception code as
-its exit status, as without the handler
+its exit status, as without the handler.
+The filter is set on the first call only: a filter the application sets
+later runs first, and reaches this one if it passes the exception on
+to the filter it displaced, as it should.
+The exit status stays the exception code
 .Pq Dv 0xC0000005 for an access violation ,
 which is what
 .Xr xtc_xproc 3
@@ -161,6 +170,21 @@ The dump is the POSIX one, plus a line naming the exception code and
 the module and offset it was raised at; each frame of the backtrace is
 named by its module and offset, not by a symbol, because resolving a
 symbol allocates.
+The dump makes no heap allocation of its own and writes to the
+standard-error handle with
+.Fn WriteFile ,
+not through the C runtime's descriptor.
+It formats with the C runtime's
+.Fn snprintf ,
+which may take the locale lock, and allocate a thread's runtime data
+the first time that thread uses it, if the process changed its locale
+with
+.Fn setlocale .
+Naming a frame's module may take the loader's lock, so a crash inside
+the loader (a fault in a
+.Fn DllMain )
+may hang the dump, until a second thread that crashed ends the process
+after its 10 second wait.
 .Pp
 A stack overflow is dumped only on a thread that reserved stack for its
 handler with
@@ -226,10 +250,13 @@ dump (a fault inside the dump, an
 .Xr abort 3 )
 ends the process at once.
 On Windows the same rule holds, and the loop and proc walk waits on no
-lock: a loop or proc whose lock stays held is left out, and the dump
-says so in a line of its own.  A fault on a thread that blocks the fault
-signals never reaches the handler: the kernel's default action kills
-the process at once and cuts a dump another thread is writing
+lock: a loop whose lock stays held is left out with its procs, a proc
+whose mailbox lock stays held is shown without its mailbox counters
+.Pq Li mbox=?\& ,
+and the dump says so in a line of its own.
+A fault on a thread that blocks the fault signals never reaches the
+handler: the kernel's default action kills the process at once and
+cuts a dump another thread is writing
 .Pq libxtc's own threads keep them open .
 .Sh PORTABILITY
 The C backtrace uses the

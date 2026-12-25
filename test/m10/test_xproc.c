@@ -980,6 +980,198 @@ test_xproc_win_to_child_full(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A crashing child tells the parent at once (davros report 63), on
+ * Windows as on POSIX (/crash_end_stalled there).  The child installs
+ * the crash handler, sends its frames and crashes, by abort() or by a
+ * fault on its root proc, with its standard error a pipe that is full and
+ * that nobody reads, so the handler blocks in its first write after it
+ * has shut the channel and the process stays alive, dying, until the
+ * test ends it.  The parent must get every frame, then the end notice
+ * while the child is alive, then nothing for 300 ms, then the DOWN with
+ * the code the test ended it with.  The third run lets an abort() finish:
+ * the DOWN then carries SIGABRT's 6, as on POSIX.
+ */
+#define WCE_FRAMES 3
+#define WCE_MS     (1000LL * 1000)
+#define WCE_KILL   77
+
+static void
+wce_child_root(void *arg)
+{
+	static char junk[4096];
+	HANDLE rd = NULL, wr = NULL;
+	DWORD mode = PIPE_NOWAIT, w = 0;
+	volatile ULONG_PTR bad = 16;
+	int how = 0, tag;
+
+	if (arg != NULL)
+		memcpy(&how, arg, sizeof how);
+	(void)SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+	if (xtc_crash_handler_install() != XTC_OK)
+		xtc_exit_self(91);
+	if (how == 2) {
+		/* Keep the dump out of the suite's output. */
+		wr = CreateFileA("NUL", GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+		    0, NULL);
+		if (wr == INVALID_HANDLE_VALUE ||
+		    !SetStdHandle(STD_ERROR_HANDLE, wr))
+			xtc_exit_self(92);
+	} else {
+		/* Fill the pipe without blocking, then make writes block. */
+		if (!CreatePipe(&rd, &wr, NULL, sizeof junk) ||
+		    !SetNamedPipeHandleState(wr, &mode, NULL, NULL))
+			xtc_exit_self(92);
+		while (WriteFile(wr, junk, sizeof junk, &w, NULL) && w > 0)
+			continue;
+		mode = PIPE_WAIT;
+		if (!SetNamedPipeHandleState(wr, &mode, NULL, NULL) ||
+		    !SetStdHandle(STD_ERROR_HANDLE, wr))
+			xtc_exit_self(93);
+	}
+	for (tag = 1; tag <= WCE_FRAMES; tag++)
+		(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	(void)xtc_proc_sleep(50 * WCE_MS);
+	if (how == 1)
+		*(volatile int *)bad = 1;
+	abort();
+}
+
+struct wce_ctx {
+	xtc_loop_t *loop;
+	int how;            /* 0 abort, 1 fault, 2 abort left to finish */
+	int rc;
+	int frames;
+	int frames_after_end;
+	int ends;
+	int end_from_shadow;
+	int alive_at_end;
+	int quiet_after_end;
+	int downs;
+	int down_kind;
+	int down_reason;
+	int done;
+};
+
+static void
+wce_parent_fiber(void *a)
+{
+	struct wce_ctx *c = a;
+	xtc_xproc_t *child = NULL;
+	xtc_pid_t from = XTC_PID_NONE;
+	HANDLE h = NULL;
+	int64_t deadline;
+
+	c->down_reason = -1;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "wce", "wce_root", &c->how,
+	    sizeof c->how, &child);
+	if (c->rc != XTC_OK)
+		goto out;
+	if ((c->rc = xtc_xproc_notify_end(child)) != XTC_OK ||
+	    (c->rc = xtc_xproc_recv_from(child, XTC_PID_NONE, &from)) !=
+	    XTC_OK ||
+	    (c->rc = xtc_xproc_monitor(child, NULL)) != XTC_OK) {
+		xtc_xproc_destroy(child);
+		goto out;
+	}
+	if (xtc_xproc_notify_end(child) != XTC_E_STATE)
+		c->rc = XTC_E_INTERNAL;
+	h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE,
+	    (DWORD)xtc_xproc_os_pid(child));
+	if (h == NULL)
+		c->rc = XTC_E_IO;
+	deadline = xtc_clock_mono() + 10000 * WCE_MS;
+	while (c->rc == XTC_OK && c->downs == 0) {
+		void *m = NULL;
+		size_t n = 0;
+		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
+		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+		xtc_pid_t ef = XTC_PID_NONE;
+		int64_t wait = deadline - xtc_clock_mono();
+
+		if (c->how != 2 && c->ends == 1 && wait > 300 * WCE_MS)
+			wait = 300 * WCE_MS;
+		if (wait <= 0)
+			break;
+		if (xtc_recv_match_info(0, NULL, NULL, &m, &n, &mi, wait) !=
+		    XTC_OK) {
+			if (c->how != 2 && c->ends == 1 && !c->quiet_after_end) {
+				c->quiet_after_end = 1;
+				(void)TerminateProcess(h, WCE_KILL);
+				continue;
+			}
+			break;
+		}
+		if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_xproc_end_info(m, n, &ef) == XTC_OK) {
+			c->ends++;
+			c->end_from_shadow = xtc_pid_eq(ef, from) &&
+			    xtc_pid_eq(mi.from, from);
+			c->alive_at_end = WaitForSingleObject(h, 0) ==
+			    WAIT_TIMEOUT;
+		} else if ((mi.flags & XTC_MSG_SYS) != 0 &&
+		    xtc_down_info(m, n, &di) == XTC_OK) {
+			c->downs++;
+			c->down_kind = (int)di.kind;
+			c->down_reason = di.reason;
+		} else if (n == sizeof(int)) {
+			c->frames++;
+			if (c->ends > 0)
+				c->frames_after_end++;
+		}
+		xtc_free(m);
+	}
+	/* A child still stuck in its handler has to go. */
+	if (h != NULL && c->downs == 0)
+		(void)TerminateProcess(h, WCE_KILL);
+	xtc_xproc_destroy(child);
+out:
+	if (h != NULL)
+		(void)CloseHandle(h);
+	xtc_atomic_store_i32(&c->done, 1, xtc_mo_seq_cst);
+}
+
+static MunitResult
+test_xproc_win_crash_end(const MunitParameter p[], void *d)
+{
+	struct wce_ctx c;
+	int how;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_xproc_register_entry("wce_root", wce_child_root),
+	    ==, XTC_OK);
+	for (how = 0; how < 3; how++) {
+		xtc_loop_t *loop = NULL;
+
+		memset(&c, 0, sizeof c);
+		c.how = how;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		c.loop = loop;
+		munit_assert_int(xtc_proc_spawn(loop, wce_parent_fiber, &c,
+		    NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		munit_logf(MUNIT_LOG_INFO, "how %d: rc %d, frames %d, ends %d "
+		    "(alive %d, quiet after %d), downs %d (kind %d reason %d)",
+		    how, c.rc, c.frames, c.ends, c.alive_at_end,
+		    c.quiet_after_end, c.downs, c.down_kind, c.down_reason);
+		munit_assert_int(c.rc, ==, XTC_OK);
+		munit_assert_int(c.frames, ==, WCE_FRAMES);
+		munit_assert_int(c.frames_after_end, ==, 0);
+		munit_assert_int(c.ends, ==, 1);
+		munit_assert_int(c.end_from_shadow, ==, 1);
+		munit_assert_int(c.downs, ==, 1);
+		if (how == 2) {
+			munit_assert_int(c.down_reason, ==, 6);
+			continue;
+		}
+		munit_assert_int(c.alive_at_end, ==, 1);
+		munit_assert_int(c.quiet_after_end, ==, 1);
+		munit_assert_int(c.down_reason, ==, WCE_KILL);
+	}
+	return MUNIT_OK;
+}
+
 /* The rest of this suite is POSIX behaviour with no Windows analogue. */
 static MunitResult
 test_xproc_skip(const MunitParameter p[], void *d)
@@ -1005,6 +1197,8 @@ static MunitTest tests[] = {
 	{ "/to_child_full", test_xproc_win_to_child_full, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_at_once", test_xproc_win_exit_at_once, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crash_end", test_xproc_win_crash_end, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
@@ -4224,16 +4418,17 @@ test_xproc_supervised_kill_order(const MunitParameter p[], void *d)
 #define CE_FRAMES 3
 
 /* Make stderr a full pipe, so the crash handler's first write blocks,
- * then crash.  A child that cannot set that up sends no frames, and the
- * case fails on the count. */
+ * then crash: by abort(), or with an arg by XTC_PANIC with no handler,
+ * which ends the channel itself.  A child that cannot set that up sends
+ * no frames, and the case fails on the count. */
 static void
 ce_stall_root(void *arg)
 {
 	static char junk[4096];
 	int tag, pv[2];
 
-	(void)arg;
-	(void)xtc_crash_handler_install();
+	if (arg == NULL)
+		(void)xtc_crash_handler_install();
 	if (pipe(pv) != 0 || fcntl(pv[1], F_SETFL, O_NONBLOCK) != 0)
 		abort();
 	while (write(pv[1], junk, sizeof junk) > 0)
@@ -4243,6 +4438,8 @@ ce_stall_root(void *arg)
 	for (tag = 1; tag <= CE_FRAMES; tag++)
 		(void)xtc_xproc_parent_send(&tag, sizeof tag);
 	(void)xtc_proc_sleep(50 * 1000 * 1000);
+	if (arg != NULL)
+		XTC_PANIC("ce_stall_root");
 	abort();
 }
 
@@ -4389,29 +4586,36 @@ static MunitResult
 test_xproc_crash_end_stalled(const MunitParameter p[], void *d)
 {
 	struct ce_ctx c;
+	int panic;
 	(void)p; (void)d;
 
-	memset(&c, 0, sizeof c);
-	c.entry = "ce_stall_root";
-	c.stall = 1;
-	c.run_ns = 5000 * SUPK_MS;
-	ce_run(&c);
-	if (c.rc == XTC_E_NOSYS)
-		return MUNIT_SKIP;
-	munit_assert_int(c.rc, ==, XTC_OK);
-	/* Every frame, then one notice from the frames' pid while the child
-	 * is still alive and stuck in its handler, then nothing until it is
-	 * killed, then the DOWN with the kill's signal. */
-	munit_assert_int(c.frames, ==, CE_FRAMES);
-	munit_assert_int(c.frames_after_end, ==, 0);
-	munit_assert_int(c.ends, ==, 1);
-	munit_assert_int(c.end_from_shadow, ==, 1);
-	munit_assert_int(c.alive_at_end, ==, 1);
-	munit_assert_int(c.quiet_after_end, ==, 1);
-	munit_assert_int(c.downs, ==, 1);
-	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
-	munit_assert_int(c.down_signal, ==, SIGKILL);
-	munit_assert_int64(c.t_down - c.t_end, >=, 300 * SUPK_MS);
+	/* An abort under the handler, then an XTC_PANIC without it. */
+	for (panic = 0; panic < 2; panic++) {
+		memset(&c, 0, sizeof c);
+		c.entry = "ce_stall_root";
+		c.arg = panic ? &panic : NULL;
+		c.arg_len = panic ? sizeof panic : 0;
+		c.stall = 1;
+		c.run_ns = 5000 * SUPK_MS;
+		ce_run(&c);
+		if (c.rc == XTC_E_NOSYS)
+			return MUNIT_SKIP;
+		munit_assert_int(c.rc, ==, XTC_OK);
+		/* Every frame, then one notice from the frames' pid while
+		 * the child is still alive and stuck in its dump, then
+		 * nothing until it is killed, then the DOWN with the kill's
+		 * signal. */
+		munit_assert_int(c.frames, ==, CE_FRAMES);
+		munit_assert_int(c.frames_after_end, ==, 0);
+		munit_assert_int(c.ends, ==, 1);
+		munit_assert_int(c.end_from_shadow, ==, 1);
+		munit_assert_int(c.alive_at_end, ==, 1);
+		munit_assert_int(c.quiet_after_end, ==, 1);
+		munit_assert_int(c.downs, ==, 1);
+		munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
+		munit_assert_int(c.down_signal, ==, SIGKILL);
+		munit_assert_int64(c.t_down - c.t_end, >=, 300 * SUPK_MS);
+	}
 	return MUNIT_OK;
 }
 
@@ -4454,6 +4658,64 @@ test_xproc_crash_end_core(const MunitParameter p[], void *d)
 	munit_assert_int(c.downs, ==, 1);
 	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_SIGNAL);
 	munit_assert_int(c.down_signal, ==, SIGABRT);
+	return MUNIT_OK;
+}
+
+/*
+ * A fork() of an xproc child inherits its channel, and shutdown() acts
+ * on the socket, not on the descriptor, so a crash in the forked process
+ * must not end the channel of the healthy child that forked it.  The
+ * child installs the crash handler, sends a frame, and forks a process
+ * that aborts under that handler; once it has reaped it, the child sends
+ * a second frame and exits.  The parent must get both frames, then the
+ * end notice, then a clean DOWN.  With the handler's process check
+ * removed, the abort shuts the shared socket: the second frame is lost
+ * and the notice comes after the first.
+ */
+static void
+ce_fork_root(void *arg)
+{
+	struct rlimit nocore = { 0, 0 };
+	int tag = 1, st = 0, nul;
+	pid_t pid;
+
+	(void)arg;
+	(void)xtc_crash_handler_install();
+	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	pid = fork();
+	if (pid == 0) {
+		/* No core, no dump on the suite's stderr, no hang. */
+		(void)setrlimit(RLIMIT_CORE, &nocore);
+		if ((nul = open("/dev/null", O_WRONLY)) >= 0)
+			(void)dup2(nul, 2);
+		(void)alarm(10);
+		abort();
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFSIGNALED(st))
+		xtc_exit_self(91);
+	tag = 2;
+	(void)xtc_xproc_parent_send(&tag, sizeof tag);
+	xtc_exit_self(0);
+}
+
+static MunitResult
+test_xproc_crash_end_fork(const MunitParameter p[], void *d)
+{
+	struct ce_ctx c;
+	(void)p; (void)d;
+
+	memset(&c, 0, sizeof c);
+	c.entry = "ce_fork_root";
+	c.run_ns = 5000 * SUPK_MS;
+	ce_run(&c);
+	if (c.rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	munit_assert_int(c.rc, ==, XTC_OK);
+	munit_assert_int(c.frames, ==, 2);
+	munit_assert_int(c.frames_after_end, ==, 0);
+	munit_assert_int(c.ends, ==, 1);
+	munit_assert_int(c.downs, ==, 1);
+	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_CLEAN);
 	return MUNIT_OK;
 }
 
@@ -6261,6 +6523,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_end_core", test_xproc_crash_end_core, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crash_end_fork", test_xproc_crash_end_fork, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervised_bad_spec", test_xproc_supervised_bad_spec, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -6364,6 +6628,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("supko_root", supko_child_root);
 	(void)xtc_xproc_register_entry("ce_stall_root", ce_stall_root);
 	(void)xtc_xproc_register_entry("ce_core_root", ce_core_root);
+	(void)xtc_xproc_register_entry("ce_fork_root", ce_fork_root);
 	(void)xtc_xproc_register_entry("dr_root", dr_child_root);
 	(void)xtc_xproc_register_entry("fp_root", fp_child_root);
 	(void)xtc_xproc_register_entry("fc_root", fc_child_root);
@@ -6401,6 +6666,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("wdm_root", wdm_child_root);
 	(void)xtc_xproc_register_entry("wtf_root", wtf_child_root);
 	(void)xtc_xproc_register_entry("weo_root", weo_child_root);
+	(void)xtc_xproc_register_entry("wce_root", wce_child_root);
 	(void)xtc_xproc_win_child_maybe(argc, argv);
 #endif
 	return munit_suite_main(&suite, NULL, argc, argv);

@@ -720,6 +720,36 @@ __shadow_linker_died(int64_t timeout_ns)
 	}
 }
 
+/*
+ * Send the receiver that asked for it (xtc_xproc_notify_end) the
+ * channel's end notice, once: *end_to is the receiver, set to NONE once
+ * it is sent.  A shadow calls it when its relay reads the end of the
+ * channel, and again just before it exits, which is a no-op if the first
+ * call sent it.  The notice comes from the shadow, as the frames and the
+ * DOWN do, so it is queued after the last frame and before the DOWN
+ * (DELIVERY rules 1 and 2 in xtc_proc.h).  A receiver already gone has
+ * no use for it.
+ */
+static void
+__shadow_send_end(xtc_pid_t *end_to)
+{
+	XTC_PACK_PUSH
+	struct {
+		uint8_t   kind;
+		xtc_pid_t from;
+	} XTC_PACKED end;
+	XTC_PACK_POP
+
+	if (xtc_pid_is_none(*end_to))
+		return;
+	end.kind = 'H';
+	end.from = xtc_self();
+	/* XTC_CONTROL_BOUND: one per child, to the receiver that asked. */
+	(void)__xtc_send_control(NULL, *end_to, &end, sizeof end, NULL,
+	    XTC_SEND_F_SYS);
+	*end_to = XTC_PID_NONE;
+}
+
 #if !defined(_WIN32)
 
 #include <sys/wait.h>
@@ -1192,35 +1222,6 @@ struct shadow_ctx {
 };
 
 /*
- * Send the receiver that asked for it (xtc_xproc_notify_end) the
- * channel's end notice, once.  Called when the relay reads the end of
- * the channel, and again just before the shadow exits, which is a no-op
- * if the first call sent it.  The notice comes from this shadow, as the
- * frames and the DOWN do, so it is queued after the last frame and
- * before the DOWN (DELIVERY rules 1 and 2 in xtc_proc.h).  A receiver
- * already gone has no use for it.
- */
-static void
-__shadow_send_end(struct shadow_ctx *s)
-{
-	XTC_PACK_PUSH
-	struct {
-		uint8_t   kind;
-		xtc_pid_t from;
-	} XTC_PACKED end;
-	XTC_PACK_POP
-
-	if (xtc_pid_is_none(s->end_to))
-		return;
-	end.kind = 'H';
-	end.from = xtc_self();
-	/* XTC_CONTROL_BOUND: one per child, to the receiver that asked. */
-	(void)__xtc_send_control(NULL, s->end_to, &end, sizeof end, NULL,
-	    XTC_SEND_F_SYS);
-	s->end_to = XTC_PID_NONE;
-}
-
-/*
  * A linked proc died abnormally: end the child the way its parent's
  * death would.  Shutting the parent's write side gives the child's pump
  * end-of-channel, and the child takes the orderly path
@@ -1361,7 +1362,7 @@ __shadow_relay_step(struct shadow_ctx *s, int *status, int *wrc)
 		/* The child's end is closed: it sends nothing more, and may
 		 * still be writing a core (davros report 63). */
 		if (s->ended)
-			__shadow_send_end(s);
+			__shadow_send_end(&s->end_to);
 		*wrc = xtc_osproc_try_wait(s->hold->os, status);
 	}
 	if (*wrc == XTC_E_AGAIN || *wrc == XTC_E_TIMEDOUT)
@@ -1418,7 +1419,7 @@ shadow_proc(void *a)
 	}
 	/* The end notice, if the channel outlived the child (a descendant
 	 * holds it) or the wait failed: still before the DOWN. */
-	__shadow_send_end(s);
+	__shadow_send_end(&s->end_to);
 	if (wrc != XTC_OK) {
 		/* The child's fate is unknowable: report NOCONNECTION as a
 		 * kind, not as exit code 4. */
@@ -1897,6 +1898,7 @@ struct xtc_xproc {
 	/* xtc_xproc_recv_from: the proc the shadow relays child messages to
 	 * (XTC_PID_NONE = none, the shadow only waits for the exit). */
 	xtc_pid_t     inbox_to;
+	int           notify_end;  /* xtc_xproc_notify_end was called */
 };
 
 /* ---- Windows fd passing (2.5, report 27) ---------------------------
@@ -2261,6 +2263,7 @@ __ntstatus_to_signal(DWORD code)
 	case 0xC000008E: return 8;    /* FLT_DIVIDE_BY_ZERO    -> SIGFPE  */
 	case 0xC0000090: return 8;    /* FLT_INVALID_OPERATION -> SIGFPE  */
 	case 0xC000008C: return 11;   /* ARRAY_BOUNDS_EXCEEDED -> SIGSEGV */
+	case 0xC0000409: return 6;    /* abort(), __fastfail   -> SIGABRT */
 	case 0x80000003: return 5;    /* BREAKPOINT            -> SIGTRAP */
 	case 0xC000013A: return 2;    /* CONTROL_C_EXIT        -> SIGINT  */
 	default:         return 0;    /* not a recognized fault */
@@ -2369,6 +2372,7 @@ __xproc_exit_cb(PVOID ctx, BOOLEAN timedout)
 struct win_shadow_ctx {
 	struct __xproc_win_os *hold;   /* the shadow's OWN reference */
 	xtc_pid_t              inbox_to;  /* NONE = relay nothing */
+	xtc_pid_t              end_to;    /* owed the end notice (NONE: not) */
 };
 
 /* Drop one reference to `h`; the last closes the process handle and the
@@ -2431,9 +2435,12 @@ __win_relay_one(struct win_shadow_ctx *s, int64_t timeout_ns)
 		return 1;
 	}
 	/* Out of step or the channel has ended: stop relaying.  The exit is
-	 * still reported by the caller. */
-	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_INTERNAL)
+	 * still reported by the caller.  The child's end is closed, and it
+	 * may still be writing its crash dump (davros report 63). */
+	if (rc == XTC_E_RANGE || rc == XTC_E_INVAL || rc == XTC_E_INTERNAL) {
 		s->inbox_to = XTC_PID_NONE;
+		__shadow_send_end(&s->end_to);
+	}
 	return rc == XTC_OK;
 }
 
@@ -2469,6 +2476,9 @@ win_shadow_proc(void *a)
 	 * the ordering this relay promises is false. */
 	while (!xtc_pid_is_none(s->inbox_to) && __win_relay_one(s, 0))
 		continue;
+	/* The end notice, if the channel outlived the child: still before
+	 * the DOWN. */
+	__shadow_send_end(&s->end_to);
 	lost = p->wait_failed ||
 	    xtc_inject_has_attachment("xproc.shadow.wait_fail");
 	sig = __ntstatus_to_signal(p->exit_code);
@@ -2674,6 +2684,7 @@ __xproc_ensure_shadow_win(xtc_xproc_t *p)
 	xtc_atomic_fetch_add_i32(&h->refs, 1, xtc_mo_relaxed);
 	s->hold = h;
 	s->inbox_to = p->inbox_to;
+	s->end_to = p->notify_end ? p->inbox_to : XTC_PID_NONE;
 	/* Spawn the shadow and publish p->shadow BEFORE arming the wait, so
 	 * the shadow is parked and ready when the exit callback wakes the
 	 * loop; the shadow's recv re-check covers the residual race. */
@@ -2698,15 +2709,16 @@ __xproc_ensure_shadow_win(xtc_xproc_t *p)
 	return XTC_OK;
 }
 
-/* No end notice here: without a crash handler to end the child's side
- * of the channel early, it would come with the DOWN (davros report 63
- * waits on report 64's handler). */
 int
 xtc_xproc_notify_end(xtc_xproc_t *p)
 {
 	if (p == NULL || p->proc == NULL || p->ctrl_fd < 0)
 		return XTC_E_INVAL;
-	return XTC_E_NOSYS;
+	/* The shadow takes its receiver when it starts. */
+	if (p->have_shadow)
+		return XTC_E_STATE;
+	p->notify_end = 1;
+	return XTC_OK;
 }
 
 int
@@ -3153,6 +3165,10 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 		xtc_loop_destroy(loop);
 		return 6;
 	}
+	/* As on POSIX: a crash ends the parent's view of this child at
+	 * once, not when its dump is written (davros report 63).  Cleared
+	 * below, before the caller closes the socket. */
+	__xtc_crash_channel_set(ctrl_fd);
 	rctxp->sock = (SOCKET)ctrl_fd;
 	/* The parent-death side (report 28) links the root and exits with
 	 * NOCONNECTION when the reader thread reports the parent gone. */
@@ -3162,6 +3178,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 	mctx.loop = loop; mctx.exit_code = &exit_code;
 	mctx.rctx = &rctx; mctx.pctx = &pctx; mctx.reader_ctx = rctxp;
 	if (xtc_proc_spawn(loop, win_rootmon_proc, &mctx, NULL, NULL) != XTC_OK) {
+		__xtc_crash_channel_set(-1);
 		__os_free(rctxp);
 		xtc_loop_destroy(loop);
 		return 5;
@@ -3169,6 +3186,7 @@ xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *arg)
 
 	(void)xtc_loop_run(loop);
 	reader = mctx.reader;
+	__xtc_crash_channel_set(-1);
 
 	/*
 	 * The root has exited.  Stop the reader, and do not free what it
@@ -3410,15 +3428,19 @@ xtc_xproc_child_body(void *arg)
 	 * then forwards nothing -- a caller that wants them names a
 	 * receiver.  Armed BEFORE the monitor, as recv_from requires. */
 	to = xtc_pid_is_none(sc.recv_to) ? xtc_self() : sc.recv_to;
-	/* XTC_E_NOSYS on Windows, which sends no end notice; nothing else
-	 * can refuse a fresh handle. */
+	/* Nothing can refuse a fresh handle. */
 	if (!xtc_pid_is_none(sc.recv_to) && sc.notify_end != 0)
 		(void)xtc_xproc_notify_end(child);
 	if (!xtc_pid_is_none(sc.recv_to) &&
 	    xtc_xproc_recv_from(child, to, &from) != XTC_OK)
 		from = XTC_PID_NONE;
 	if ((rc = xtc_xproc_monitor(child, &ref)) != XTC_OK) {
-		/* The hook destroys the child on the way out. */
+		/* The hook destroys the child on the way out.  The shadow
+		 * relays to the receiver until then, so arm the receiver's
+		 * monitor of it anyway, so that a DOWN still follows the last
+		 * frame: best effort, as this is out of memory. */
+		if (!xtc_pid_is_none(from) && sc.notify_down != 0)
+			(void)__xtc_monitor_for(to, from);
 		(void)xtc_exit_self(rc);
 		return;
 	}

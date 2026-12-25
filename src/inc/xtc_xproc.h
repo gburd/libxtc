@@ -317,8 +317,7 @@ XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
  * message and before the DOWN.  xtc_xproc_end_info decodes it.  Call it
  * before xtc_xproc_recv_from, xtc_xproc_monitor or xtc_xproc_link;
  * afterwards it returns XTC_E_STATE, and without xtc_xproc_recv_from no
- * notice is sent.  XTC_E_INVAL for a NULL or destroyed handle,
- * XTC_E_NOSYS on Windows.
+ * notice is sent.  XTC_E_INVAL for a NULL or destroyed handle.
  *
  * Every child sends one, whatever its end: a clean exit, a crash, a
  * kill, or a channel the parent shut.  What it adds is time.  The kernel
@@ -326,13 +325,17 @@ XTC_API int  xtc_xproc_parent_send_fd(const void *msg, size_t len, int fd);
  * so the end of the channel, the exit and the DOWN all wait for the
  * core, which for a large process can take minutes.  A child that has
  * called xtc_crash_handler_install instead closes its side of the
- * channel when the fatal signal arrives, before the dump and the core,
- * so the notice comes at once and the DOWN, with the real signal, when
- * the child is reaped.  A receiver that sees the notice knows the child
- * will send nothing more and should get no more work.  A child without
- * the handler sends it with the DOWN, as the channel ends then.  Through
- * v2026.12.21 the receiver learned of a crash only from the DOWN, after
- * the core (davros report 63).
+ * channel when one of the signals that handler takes arrives (on
+ * Windows, an exception it dumps, or abort()), before the dump and the
+ * core, and so does xtc_panic (XTC_PANIC, XTC_ASSERT) with or without
+ * the handler.  So the notice comes at once, and the DOWN, with the real
+ * signal, when the child is reaped.  A receiver that sees the notice
+ * knows the child will send nothing more and should get no more work.
+ * A child without the handler sends it with the DOWN, as the channel
+ * ends then.  The notice also comes, with the child alive, when the
+ * relay stops on a channel that is out of step.  Through v2026.12.21 the
+ * receiver learned of a crash only from the DOWN, after the core (davros
+ * report 63).
  *
  * @context ANY
  */
@@ -542,7 +545,12 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     to reach recv_to before it ends, for up to 4 s from the kill (the
  *     longest xtc_xproc_destroy takes): a recv_to that takes nothing
  *     for longer than that, while the dead child's messages wait for
- *     room, may see the next start before them.
+ *     room, may see the next start before them.  That wait is the
+ *     body's exit, so with a recv_to that does not drain, a killed body
+ *     takes up to those 4 s to leave the proc table instead of
+ *     milliseconds: a group restart and xtc_sup_stop wait for it (within
+ *     their 5 s cleanup bound), and xtc_app_shutdown with a force_ns
+ *     under 4 s may report it as a survivor.
  *     Through v2026.12.21 recv_to learned an incarnation's pid only from
  *     its first message (davros report 59).
  *   - notify_end (optional, 3.0): when nonzero and recv_to is set,
@@ -551,7 +559,7 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     DOWN, and long before the DOWN when the child crashes with
  *     xtc_crash_handler_install's handler and writes a core (davros
  *     report 63).  So with all three set recv_to sees, per incarnation,
- *     start, messages, end, DOWN.  Ignored on Windows.
+ *     start, messages, end, DOWN.
  *   - forward (optional, 2.5): when nonzero, every message the body
  *     receives that is not its child's DOWN is passed to the child
  *     process with xtc_xproc_send, in arrival order.  The body is the

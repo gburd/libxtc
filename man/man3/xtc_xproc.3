@@ -513,6 +513,7 @@ returns
 and the child's own pump shuts the child PROCESS down; see
 .Sx When the parent dies
 below.
+.Pp
 .Fn xtc_xproc_monitor
 monitors the child from the calling fiber.  When the child exits,
 crashes, or its control channel dies, the caller receives a normal xtc
@@ -603,9 +604,14 @@ the channel, the exit and the DOWN all wait for the core, and a parent
 that reads only those keeps sending work to a child that is already
 gone.
 .Fn xtc_crash_handler_install ,
-called in the child, closes the child's side of the channel when a
-fatal signal arrives, before the dump and the core: the relay then sees
-the end of the channel at once.
+called in the child, closes the child's side of the channel when one of
+the signals it handles arrives (on Windows, an exception it dumps, or
+.Fn abort ) ,
+before the dump and the core: the relay then sees the end of the channel
+at once.
+.Fn xtc_panic
+.Pq Fn XTC_PANIC , Fn XTC_ASSERT
+does the same before its dump, with or without the handler.
 .Fn xtc_xproc_notify_end ,
 called before
 .Fn xtc_xproc_recv_from ,
@@ -628,18 +634,17 @@ signal, follows when the child is reaped.
 A receiver that sees it knows the child will send nothing more and
 should get no more work.
 A child without the handler sends it with the DOWN.
+The notice also comes, with the child alive, when the relay stops on a
+channel that is out of step.
 .Fn xtc_xproc_notify_end
 returns
 .Dv XTC_OK ,
 .Dv XTC_E_STATE
 once a
 .Fn xtc_xproc_recv_from ,
-monitor or link has started the relay,
+monitor or link has started the relay, and
 .Dv XTC_E_INVAL
-for a NULL or destroyed handle, and
-.Dv XTC_E_NOSYS
-on Windows, where there is no crash handler to close the channel early
-yet; there a crashed child's end still waits for its dump.
+for a NULL or destroyed handle.
 Through v2026.12.21 the receiver learned of a crash only from the DOWN,
 after the core (davros report 63).
 .Ss When the parent dies
@@ -947,6 +952,16 @@ A
 .Va recv_to
 that takes nothing for longer than that, while the dead child's messages
 wait for room in its mailbox, may see the next start before them.
+That wait is the body's exit, so with a
+.Va recv_to
+that does not drain, a killed body takes up to those 4 seconds to leave
+the proc table instead of milliseconds: a group restart and
+.Fn xtc_sup_stop
+wait for it (within their 5 second cleanup bound), and
+.Fn xtc_app_shutdown
+with a
+.Fa force_ns
+under 4 seconds may report it as a survivor.
 Through v2026.12.21
 .Va recv_to
 learned an incarnation's pid only from its first message (davros report
@@ -963,7 +978,6 @@ describes
 .Pq see Sx When the child crashes :
 with all three fields set it sees, for each incarnation, its start, its
 messages, its end notice and its DOWN.
-It is ignored on Windows.
 .Pp
 A supervisor started with
 .Va wait_children
@@ -1083,7 +1097,16 @@ returns
 .Dv XTC_OK
 for an incarnation-start message and
 .Dv XTC_E_INVAL
-for any other.
+for any other;
+.Fn xtc_xproc_end_info
+does the same for an end notice.
+.Fn xtc_xproc_notify_end
+returns
+.Dv XTC_OK ,
+.Dv XTC_E_STATE
+once the relay has started, or
+.Dv XTC_E_INVAL
+for a NULL or destroyed handle.
 .Pp
 .Fn xtc_xproc_destroy
 returns no value.
