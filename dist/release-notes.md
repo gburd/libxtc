@@ -77,12 +77,15 @@ LTS release, marked Latest.
   installs an unhandled-exception filter and a `SIGABRT` handler that
   write the banner, the backtrace, and the loop and proc listing to
   stderr, then let the process end with the status it would have had
-  (0xC0000005, 0xC0000409, 0xC0000094), so `xtc_xproc` still maps it to
-  the DOWN's signal.  When several threads fault at once, the first
-  writes the dump and the others wait.  libxtc's own threads get room to
-  dump a stack overflow; fibers and other threads do not.  The filter is
-  installed once.  The DOWN of a Windows child that calls `abort()` now
-  carries 6, as on POSIX (it was 9).
+  (0xC0000005, 0xC0000409, 0xC0000094), so `xtc_xproc` still maps it.
+  When several threads fault at once, the first writes the dump and the
+  others wait.  libxtc's own threads get room to dump a stack overflow;
+  fibers and other threads do not.  The filter is installed once.  The
+  DOWN of a Windows child that calls `abort()` now carries 6 (it was 9),
+  as an exit code: a Windows crash DOWN has kind `XTC_DOWN_KIND_EXIT`.
+  Threads that call `abort()` at the same instant may cut the dump short
+  and may exit 3, because the C runtime resets `SIGABRT` to its default
+  before it calls the handler.
 
 ## Added
 
