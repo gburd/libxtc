@@ -12,16 +12,16 @@ davros report 62.  `src/io/io_net.c` asserted that a whole `struct
 sockaddr_storage` fits in the 128 bytes of an `xtc_net_addr_t`'s `sa`,
 and sized a received sender's room, the send-side length check, and
 `xtc_net_addr_get`'s copy by that struct.  It is 128 bytes on Linux,
-the BSDs, macOS, and Windows, but 256 on illumos, so the assertion
-failed and no illumos build of the library has compiled since 2.9.0
-(v2026.12.15, .17, .18, and .21 too), the release that added the UDP
-batches.
+FreeBSD, NetBSD, macOS, and Windows, but 256 on illumos and OpenBSD,
+so the assertion failed and no illumos build of the library has
+compiled since 2.9.0 (v2026.12.15, .17, .18, and .21 too), the release
+that added the UDP batches.
 
 The struct keeps its size; its 128 bytes are now the contract, in
 xtc_net.h and xtc_net(3): they hold any `AF_INET`, `AF_INET6`, or
 `AF_UNIX` address on every platform (the largest, `sockaddr_un`, is
-110 bytes on Linux and illumos), which is what a datagram socket
-receives from.  Every use is sized by `sizeof sa`, the Windows receive
+110 bytes on Linux and illumos), the families the datagram batches
+are for.  Every use is sized by `sizeof sa`, the Windows receive
 path included, and the static assertion checks `sockaddr_in6` and
 `sockaddr_un`.  A received sender gets 128 bytes of room: the kernel
 writes no more than that, and when an address is longer it reports the
@@ -50,8 +50,8 @@ used up its step budget.
 The library assumes no buffer size here, so the fix is in the test:
 each reader now wakes its writer (`xtc_proc_wake`) after every read,
 which is the writable edge a kernel poller would deliver, and both
-pairs get 8 KiB buffers so the writers fill them and park on every
-platform, not only on illumos.  The 1000-seed sweep passes, replayed,
+pairs get 8 KiB buffers so the writers can fill them and park on
+Linux too, not only on illumos.  The 1000-seed sweep passes, replayed,
 on Linux and illumos; planted bugs 266 and 267 are still caught (seeds
 4 and 0).
 

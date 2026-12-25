@@ -232,9 +232,9 @@ run(uint64_t seed)
 	 * writable edge a kernel poller would deliver.  No buffer may be
 	 * assumed to hold a whole stream: illumos fills an AF_UNIX stream at
 	 * 128 KiB or less whatever SO_SNDBUF says.  The buffers are small,
-	 * so the writers fill them and park on every platform.  The seeded
-	 * schedule and the file reads' seeded latency and short transfers
-	 * decide the interleaving.
+	 * so the writers can fill them and park (measured on Linux and
+	 * illumos).  The seeded schedule and the file reads' seeded
+	 * latency and short transfers decide the interleaving.
 	 */
 	for (i = 0; i < 2; i++)
 		if (xtc_net_setnonblock(g.tcp[i]) != XTC_OK ||

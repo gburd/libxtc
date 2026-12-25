@@ -280,11 +280,12 @@ XTC_API int xtc_net_udp_recvfrom(int fd, void *buf, size_t buflen,
  * xtc_net_addr_set, read it with xtc_net_addr_get, or copy it whole.
  *
  * NB: sa is 128 bytes on every platform, and that is the contract: it
- * holds any AF_INET, AF_INET6, or AF_UNIX socket address, which is what
- * a datagram socket receives from.  It is not a struct sockaddr_storage,
- * which is 256 bytes on illumos; a received sender gets 128 bytes of
- * room, and an address the kernel reports longer than that is refused
- * (XTC_E_INVAL) by xtc_net_addr_get and by a send, never read past sa. */
+ * holds any AF_INET, AF_INET6, or AF_UNIX socket address, the families
+ * the datagram batches are for.  It is not a struct sockaddr_storage,
+ * which is 256 bytes on illumos and OpenBSD; a received sender gets 128
+ * bytes of room, and an address the kernel reports longer than that is
+ * refused (XTC_E_INVAL) by xtc_net_addr_get and by a send, never read
+ * past sa. */
 typedef struct xtc_net_addr {
 	uint32_t len;          /* bytes of `sa` in use; 0 = no address */
 	uint32_t pad_;         /* zero */

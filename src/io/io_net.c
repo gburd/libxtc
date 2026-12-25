@@ -1814,11 +1814,11 @@ xtc_net_dial_deadline(xtc_net_family_t fam, const char *host, int port,
 /*
  * The 128 bytes of an xtc_net_addr_t's sa are the contract: any AF_INET,
  * AF_INET6, or AF_UNIX address, on every platform.  A sockaddr_storage
- * is not the measure (illumos's is 256 bytes), so every use below is
- * sized by sizeof sa.  A received sender gets that much room and the
- * kernel writes no more; Linux and illumos then report a longer
- * address's full length, so xtc_net_addr_get and a send refuse a len
- * past sa as XTC_E_INVAL rather than read past it.
+ * is not the measure (illumos's and OpenBSD's are 256 bytes), so every
+ * use below is sized by sizeof sa.  A received sender gets that much
+ * room and the kernel writes no more; Linux and illumos then report a
+ * longer address's full length, so xtc_net_addr_get and a send refuse
+ * a len past sa as XTC_E_INVAL rather than read past it.
  */
 _Static_assert(sizeof(struct sockaddr_in6) <=
     sizeof(((xtc_net_addr_t *)0)->sa) && sizeof(struct sockaddr_un) <=

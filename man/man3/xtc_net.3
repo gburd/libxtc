@@ -257,9 +257,9 @@ is 128 bytes on every platform and holds any
 .Dv AF_INET6 ,
 or
 .Dv AF_UNIX
-address, which is what a datagram socket receives from; it is not a
+address, the families the datagram batches are for; it is not a
 .Vt struct sockaddr_storage ,
-which is 256 bytes on illumos.
+which is 256 bytes on illumos and OpenBSD.
 A received sender gets those 128 bytes of room, and an
 .Fa addr
 whose
