@@ -208,9 +208,18 @@ with
 the handle the receiver sees as the sender
 .Pq Dv XTC_TNT_HANDLE_NONE No for none .
 It is thread-safe, goes through the destination shard's external ring,
-and is valid only while the system runs.
+and is valid only while the system runs: with none it returns
+.Dv XTC_TNT_SEND_STALE_HANDLE .
 It was added in 2.2
 .Pq symbol version XTC_2.2 .
+A call of
+.Fn xtc_tnt_send_from ,
+.Fn xtc_tnt_spawn_on ,
+or
+.Fn xtc_tnt_stop
+that is in progress on another thread when the system stops is safe:
+.Fn xtc_tnt_run
+waits for it before it frees the system.
 .Fn xtc_tnt_submit_recv ,
 .Fn xtc_tnt_io_send ,
 and
@@ -471,4 +480,11 @@ after it, and
 did nothing unless the system was fully up: a stop made before
 .Fn xtc_tnt_run ,
 or while it was starting the system, was lost and the system ran until
-the next one.
+the next one; and a call of
+.Fn xtc_tnt_send_from ,
+.Fn xtc_tnt_spawn_on ,
+or
+.Fn xtc_tnt_stop
+still in progress when
+.Fn xtc_tnt_run
+returned could use the freed system.

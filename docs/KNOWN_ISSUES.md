@@ -175,8 +175,20 @@ once, having started nothing; that run uses the request up, and a run
 that ends clears any request made during it, so the next one starts.
 The shard, not only the caller of `xtc_tnt_stop`, now stops the
 executor, from inside its run, which is what closes the second
-stretch.  `xtc_tnt_run` also waits for a stop in progress on another
-thread before it frees the runtime that stop is using.
+stretch.
+
+`xtc_tnt_stop`, `xtc_tnt_send_from`, and `xtc_tnt_spawn_on` read the
+running system from any thread, and `xtc_tnt_run` frees it when it
+returns, so a call still in progress then went on in freed memory.
+With four threads that share one CPU calling `xtc_tnt_send_from` across
+20 short runs, AddressSanitizer reported a use after free in 12 of 12
+tries, and a plain build crashed in 12 of 12.  Each of the three calls
+now holds the system while it uses it, and `xtc_tnt_run` waits for the
+holders before it frees anything.  A call that finds no system holds
+nothing, so callers that keep calling cannot delay the return.
+`test_tnt_stop` holds an `xtc_tnt_spawn_on` at the allocation it makes
+and stops the system there (`xtc_tnt_run` must not return meanwhile),
+and runs the four `xtc_tnt_send_from` threads across 30 runs.
 `xtc_tnt_stop` takes no lock and allocates nothing (atomic stores and
 a `write` per shard and per loop) and preserves `errno`.
 

@@ -3,7 +3,9 @@
  * Use of this source code is governed by the ISC License.
  *
  * test/tnt/test_tnt_stop.c
- *	xtc_tnt_stop before the system runs, and while it starts, stops it.
+ *	xtc_tnt_stop before the system runs, and while it starts, stops it;
+ *	a call from outside that is using the system when it ends is waited
+ *	for.
  *
  *	A program installs its signal handler before it calls xtc_tnt_run,
  *	which blocks, so a stop can arrive at any point from then on.  Two
@@ -29,6 +31,20 @@
  *	    so that is checked for the earlier ones only.  The sweep ends
  *	    at the first k the start does not reach: the boot Isolate then
  *	    finds no stop was made and stops the run.
+ *	  - END: xtc_tnt_spawn_on, xtc_tnt_send_from, and xtc_tnt_stop read
+ *	    the running system from any thread, and xtc_tnt_run frees it
+ *	    when it returns.  A thread makes an xtc_tnt_spawn_on, and at
+ *	    the allocation that call makes, which is after it has found
+ *	    the system and before it uses the shard, stops the system and
+ *	    holds the call for END_HOLD_MS.  xtc_tnt_run must not return
+ *	    while it is held: it used to, and the call then went on in
+ *	    freed memory.  xtc_tnt_send_from allocates nothing, so there
+ *	    is no point to hold it at; instead END_THREADS threads that
+ *	    share one CPU call it in a loop across END_RUNS short runs.
+ *	    All but one of them are off the CPU at any moment, most of them
+ *	    inside the call, for milliseconds: an xtc_tnt_run that does not
+ *	    wait frees the system under one of them (the test crashes, or
+ *	    AddressSanitizer reports it; 12 of 12 tries on the old code).
  *	A lost stop leaves the run up; a watchdog stops it after
  *	LOST_MS and the test fails.
  *
@@ -39,6 +55,7 @@
 #include <string.h>
 
 #include "xtc.h"
+#include "xtc_thread.h"
 #include "xtc_tnt.h"
 #include "os_alloc.h"
 
@@ -47,9 +64,13 @@ int main(void) { return 77; }
 #else
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 #define LOST_MS 5000
 #define MAX_K   4096
+#define END_HOLD_MS 100
+#define END_THREADS 4
+#define END_RUNS    30
 
 static struct __os_alloc_hook g_down;
 static pthread_t g_main;
@@ -60,6 +81,34 @@ static int g_published;       /* ... with a runtime already published */
 static int g_booted;          /* the boot Isolate's init ran */
 static int g_returned;        /* xtc_tnt_run returned */
 static int g_lost;            /* the watchdog had to stop the run */
+static int g_late;            /* END: the boot Isolate leaves the run up */
+static int g_held;            /* END: the outside call was held */
+static int g_hammer_quit;     /* END: the xtc_tnt_send_from threads end */
+static _Thread_local int tl_ext; /* END: this thread is in its spawn_on */
+
+/* END: the allocation xtc_tnt_spawn_on makes on the outside thread.  Stop
+ * the system from here and hold the call: xtc_tnt_run may not return
+ * until the call has. */
+static void
+ext_hold(void)
+{
+	int ms;
+
+	tl_ext = 0;
+	xtc_atomic_store_i32(&g_held, 1, xtc_mo_seq_cst);
+	xtc_tnt_stop();
+	for (ms = 0; ms < END_HOLD_MS; ms++) {
+		if (xtc_atomic_load_i32(&g_returned, xtc_mo_seq_cst)) {
+			/* The call would go on in freed memory: end here. */
+			printf("FAIL: END: xtc_tnt_run returned while an "
+			    "xtc_tnt_spawn_on on another thread was using "
+			    "the system\n");
+			(void)fflush(stdout);
+			_exit(1);
+		}
+		xtc_thrd_sleep_ns(1000 * 1000);
+	}
+}
 
 /* The k-th allocation of the run's thread calls xtc_tnt_stop.  It takes
  * no lock and allocates nothing, so it may run here.  Whether a runtime
@@ -70,6 +119,10 @@ static int g_lost;            /* the watchdog had to stop the run */
 static void
 on_alloc(void)
 {
+	if (tl_ext) {
+		ext_hold();
+		return;
+	}
 	if (!pthread_equal(pthread_self(), g_main) || !g_hook_on)
 		return;
 	/* The start is over once the boot Isolate has run: an allocation
@@ -103,7 +156,7 @@ boot_init(void *self, const void *args, size_t n)
 {
 	(void)self; (void)args; (void)n;
 	xtc_atomic_store_i32(&g_booted, 1, xtc_mo_seq_cst);
-	if (!xtc_atomic_load_i32(&g_fired, xtc_mo_seq_cst))
+	if (!g_late && !xtc_atomic_load_i32(&g_fired, xtc_mo_seq_cst))
 		xtc_tnt_stop();
 	return XTC_TNT_TRANSITION_WAIT_MESSAGE;
 }
@@ -167,6 +220,45 @@ run_once(long stop_at)
 	return rc;
 }
 
+/* END: once the system is up, one xtc_tnt_spawn_on from this thread.
+ * The type does not exist, so nothing is spawned; the call still takes
+ * the system and allocates its request, which is where it is held. */
+static void *
+ext_thread(void *arg)
+{
+	int ms;
+
+	(void)arg;
+	for (ms = 0; !xtc_atomic_load_i32(&g_booted, xtc_mo_seq_cst); ms++) {
+		if (ms == LOST_MS)
+			return NULL;
+		xtc_thrd_sleep_ns(1000 * 1000);
+	}
+	tl_ext = 1;
+	(void)xtc_tnt_spawn_on(0, 9, NULL, 0);
+	tl_ext = 0;
+	return NULL;
+}
+
+/* END: xtc_tnt_send_from in a loop, on the one CPU these threads share
+ * (the first this process may run on; where a thread cannot be pinned
+ * the loop still runs, and proves less).  The handle names a type the
+ * spec lacks, so the shard drops what it is sent. */
+static void *
+hammer(void *arg)
+{
+	xtc_topology_cpu_t cpu = XTC_TOPOLOGY_CPU_INIT;
+	xtc_tnt_handle_t h = xtc_tnt_handle_make(0, 9, 0, 1);
+
+	(void)arg;
+	if (xtc_topology(&cpu, 1) >= 1)
+		(void)xtc_thread_set_cpus(&cpu.cpu, 1);
+	while (!xtc_atomic_load_i32(&g_hammer_quit, xtc_mo_seq_cst))
+		(void)xtc_tnt_send_from(XTC_TNT_HANDLE_NONE, h,
+		    XTC_TNT_USER_TAG_BASE, NULL, 0);
+	return NULL;
+}
+
 static void
 on_signal(int sig)
 {
@@ -178,8 +270,9 @@ int
 main(void)
 {
 	struct __os_alloc_hook h;
+	pthread_t ext, ham[END_THREADS];
 	long k, early = 0;
-	int rc;
+	int rc, i;
 
 	g_main = pthread_self();
 	if (__os_alloc_get_hook(&g_down) != XTC_OK)
@@ -243,15 +336,47 @@ main(void)
 			return 1;
 		}
 	}
-	(void)__os_alloc_set_hook(&g_down);
 	if (k < 8 || k > MAX_K || early < 4 || early == k - 1) {
 		printf("FAIL: DURING: the sweep made %ld stops, %ld before "
 		    "the runtime was published\n", k - 1, early);
 		return 1;
 	}
+
+	/* END. */
+	g_late = 1;
+	xtc_atomic_store_i32(&g_booted, 0, xtc_mo_seq_cst);
+	if (pthread_create(&ext, NULL, ext_thread, NULL) != 0)
+		return 1;
+	rc = run_once(0);
+	(void)pthread_join(ext, NULL);
+	(void)__os_alloc_set_hook(&g_down);
+	if (rc != XTC_OK || xtc_atomic_load_i32(&g_lost, xtc_mo_seq_cst) ||
+	    !xtc_atomic_load_i32(&g_held, xtc_mo_seq_cst)) {
+		printf("FAIL: END: rc=%d, the outside call was held: %d\n", rc,
+		    xtc_atomic_load_i32(&g_held, xtc_mo_seq_cst));
+		return 1;
+	}
+	/* The boot Isolate stops each of these runs as soon as it is up. */
+	g_late = 0;
+	for (i = 0; i < END_THREADS; i++)
+		if (pthread_create(&ham[i], NULL, hammer, NULL) != 0)
+			return 1;
+	for (i = 0; i < END_RUNS; i++) {
+		rc = run_once(0);
+		if (rc != XTC_OK ||
+		    xtc_atomic_load_i32(&g_lost, xtc_mo_seq_cst)) {
+			printf("FAIL: END: run %d beside xtc_tnt_send_from "
+			    "callers returned %d\n", i, rc);
+			return 1;
+		}
+	}
+	xtc_atomic_store_i32(&g_hammer_quit, 1, xtc_mo_seq_cst);
+	for (i = 0; i < END_THREADS; i++)
+		(void)pthread_join(ham[i], NULL);
 	printf("PASS: a stop before xtc_tnt_run and at each of %ld points "
 	    "of its start (%ld before the runtime was published) stopped "
-	    "the run\n", k - 1, early);
+	    "the run; calls in progress at a run's end were waited for\n",
+	    k - 1, early);
 	return 0;
 }
 #endif

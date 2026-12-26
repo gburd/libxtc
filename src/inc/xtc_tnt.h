@@ -297,8 +297,11 @@ XTC_API xtc_tnt_send_result_t xtc_tnt_send(xtc_tnt_handle_t to, uint16_t tag,
  * `source` is what the receiver sees as msg->body.user.source.  The
  * message goes into the target shard's external ring and reaches the
  * mailbox on the target's next tick; a full ring drops it with
- * XTC_TNT_SEND_MAILBOX_FULL.  Valid only while the system is running
- * (between xtc_tnt_run and its return).
+ * XTC_TNT_SEND_MAILBOX_FULL.  With no system running it is refused
+ * (XTC_TNT_SEND_STALE_HANDLE).  A call in progress when the system
+ * stops is safe: xtc_tnt_run waits for it before it frees the system
+ * (3.0; before, such a call could use freed memory).  The same holds
+ * for xtc_tnt_spawn_on and xtc_tnt_stop.
  *
  * @context ANY
  */
