@@ -220,6 +220,7 @@ write_cases() {
 		"288;test_sim_par;0;1;a pool-wide arming left another thread's window closed" \
 		"289;test_sim_tnt;0;1;FAIL LIVENESS: an Isolate with queued messages was not dispatched" \
 		"290;test_sim_tnt;0;1;FAIL FAIRNESS: the always-READY spinners' turns were" \
+		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
 		"292;test_sim_tnt;0;1;FAIL STARVE: a READY Isolate ahead of an ended pass got" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
@@ -347,6 +348,9 @@ write_cases() {
 # 290 TNT_CURSOR_REWIND tnt.c's tick rewinds an arena's cursor after a
 #               pass the budget ended -> more READY Isolates than the
 #               budget share the turns round-robin
+# 291 TNT_STOP_UNLATCHED tnt.c's xtc_tnt_stop does not record a request
+#               that finds no running system -> a stop made before the
+#               run stops that run
 # 292 TNT_PASS_AHEAD tnt.c counts the slots made READY ahead of a pass
 #               as behind it -> a pass does not end while a READY Isolate
 #               is ahead of it

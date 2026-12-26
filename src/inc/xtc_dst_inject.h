@@ -1082,6 +1082,13 @@
 #define XTC_DST_BUG_TNT_CURSOR_REWIND 290
 
 /*
+ * 291 TNT_STOP_UNLATCHED: xtc_tnt_stop does not record a request that
+ * finds no running system, so a stop made before xtc_tnt_run (a signal
+ * during start-up) is lost and the system runs (test_sim_tnt: "STOP").
+ */
+#define XTC_DST_BUG_TNT_STOP_UNLATCHED 291
+
+/*
  * 292 TNT_PASS_AHEAD: tnt.c's count of the slots made READY behind a
  * running pass counts the ones made READY ahead of it instead.  A pass
  * ends once every READY slot is accounted for as behind it, so one that

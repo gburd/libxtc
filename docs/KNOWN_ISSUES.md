@@ -148,6 +148,59 @@ keeps running, and that a stop with idle and waiting couriers frees
 them (under LeakSanitizer).  Not reachable under the simulator, which
 does not model socket I/O, so there is no planted bug for it.
 
+## FIXED (main): `xtc_tnt_stop` was lost until the system was fully up
+
+`xtc_tnt_run` blocks, so a program installs its signal handler before
+it calls it, and the handler's `xtc_tnt_stop` can come at any point
+from then on.  Two stretches lost it.  Until `xtc_tnt_run` had built
+its shards and published the runtime, `xtc_tnt_stop` found no runtime
+and returned.  From there until the executor's threads ran, the stop
+reached the executor, and `xtc_exec_run` begins by clearing its stop
+flag.  Either way the system came up and ran until the next stop.
+Measured on the old library by making the stop at each allocation of
+`xtc_tnt_run`'s start in turn: all 45 points before the publication
+lost it, and 2 of the 4 after; and examples/08_tnt's echo server, sent
+SIGTERM the moment its port accepted, kept running in 20 of 20 starts.
+xtc_tnt(3) called `xtc_tnt_stop` safe from a signal handler and said
+nothing of this.
+
+A stop request is now kept until a run honors it.  `xtc_tnt_stop`
+records the request before it looks for a runtime, and `xtc_tnt_run`
+looks for a request after it has published one, so one of the two
+sees the other.  A request made while the system starts stops it as
+soon as it is up; one that comes before the shards have started also
+keeps the boot Isolate from being spawned.  A request made
+with no system at all makes the next `xtc_tnt_run` return `XTC_OK` at
+once, having started nothing; that run uses the request up, and a run
+that ends clears any request made during it, so the next one starts.
+The shard, not only the caller of `xtc_tnt_stop`, now stops the
+executor, from inside its run, which is what closes the second
+stretch.  `xtc_tnt_run` also waits for a stop in progress on another
+thread before it frees the runtime that stop is using.
+`xtc_tnt_stop` takes no lock and allocates nothing (atomic stores and
+a `write` per shard and per loop) and preserves `errno`.
+
+The same echo server on the new library: SIGTERM at start-up stops it
+in 20 of 20 starts.  `test/tnt/test_tnt_stop.c` raises a signal whose
+handler stops, before `xtc_tnt_run`, and then makes a stop at every
+allocation of the start in turn (49 points on Linux with io_uring, 45
+of them before the runtime is published);
+it fails on the old `tnt.c` at the first of each.  Planted bug 291
+(`TNT_STOP_UNLATCHED`) is caught by `test_sim_tnt` at its first seed.
+
+`xtc_tnt_spawn_on` has the same window and is NOT changed: with no
+system it spawns nothing and returns
+`XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED`.  xtc_tnt(3) and xtc_tnt.h gave
+"main before xtc_tnt_run" as a place to call it from, which was never
+true; they now say it is valid only while the system runs, and that
+the place to spawn the first Isolates, and to start whatever will
+call `xtc_tnt_spawn_on` or `xtc_tnt_send_from`, is the init of the
+boot Isolate (`spec.boot_type`), which runs once every shard exists.
+Keeping such requests for the next run was the alternative: it needs
+storage that outlives a run that may never come, and it cannot report
+a bad shard or type to the caller, who has returned by the time the
+spec is known.
+
 ## FIXED (main): libxtc did not build on illumos
 
 davros report 62.  `src/io/io_net.c` asserted that a whole `struct
