@@ -1211,8 +1211,10 @@ jobs:
     #
     # timeout-minutes is belt-and-braces: an informational step that
     # hangs must not silently consume the 6h default and cancel the job.
+    # The memcheck pass over the DST suite alone takes 26 to 42 minutes
+    # on the hosted runner, so the bound sits well above a good run.
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
