@@ -161,8 +161,9 @@ struct audit_event {
 	uint8_t  op;        /* 'A'=alloc, 'F'=free */
 	int64_t  ts_ns;
 	/* When XTC_SLAB_BACKTRACE is set, capture up to 8 frames
-	 * via __os_backtrace (execinfo on glibc/macOS/BSD, libunwind on
-	 * musl, DbgHelp on Windows; a no-op stub where none is present). */
+	 * via __os_backtrace (execinfo on glibc/macOS, an unwinder on musl
+	 * and the BSDs, DbgHelp on Windows; a no-op stub where none is
+	 * present). */
 	void    *bt[XTC_AUDIT_BTSZ];
 	int      bt_n;
 };

@@ -500,10 +500,17 @@ dump and a `gdb` session read alike:
 The indented line under a proc appears only when it has a name, a label
 or a critical section open.
 
-The C backtrace is symbolized on glibc, macOS, and the BSDs (execinfo)
-and on musl via the compiler's builtin `_Unwind_Backtrace` (frames
-symbolized best-effort via `dladdr`), which needs no third-party
-library.  The optional libunwind backend (`--with-libunwind=yes`) is a
+The C backtrace is symbolized on glibc, macOS, and illumos (execinfo)
+and on musl and the BSDs via the compiler's builtin `_Unwind_Backtrace`
+(frames symbolized best-effort via `dladdr`), which needs no
+third-party library.  The BSDs have execinfo too, in libexecinfo, but
+its `backtrace_symbols_fd` allocates, which a crash handler must not,
+so libxtc does not use it there.  `dladdr` names only what is in the
+dynamic symbol table: on musl and the BSDs a frame in a static
+function, or in an executable not linked with `-rdynamic`, prints as an
+address (or as the nearest exported symbol plus an offset), which
+`addr2line -f -e program address` resolves.
+The optional libunwind backend (`--with-libunwind=yes`) is a
 fallback for the rare target whose toolchain ships neither execinfo nor
 a working `_Unwind_Backtrace`.  Where none is available the frames are
 addresses-only, and on a platform with no backend at all the
