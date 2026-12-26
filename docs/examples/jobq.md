@@ -127,9 +127,9 @@ make check-jobq-sweep JOBQ_SEEDS=100000       # a longer sweep
 `make check` runs `check-jobq`: the service once on threads, then 300
 seeds, each twice, in about a second.  A native build makes its own
 simulation library in `jobq-sim/` the first time.  A sweep of 20,000
-seeds passes, with 92,688 kills and 32,194 network cuts, and the store
-fenced a stale write in 10,705 of those seeds (2026-11-22, libxtc 2.3
-development; the counts move when libxtc's own buggify sites change).
+seeds passes, with 92,693 kills and 32,255 network cuts, and the store
+fenced a stale write in 10,701 of those seeds (2026-12-25, libxtc
+v2026.12.25; the counts move when libxtc's own buggify sites change).
 
 ## What it catches
 

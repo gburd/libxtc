@@ -1627,6 +1627,10 @@ EX_OPS_DIR = $(srcdir)/../examples
 # simulation library 20_jobq_dst builds (jobq-sim/, or this build when
 # it is one).  40 seeds, each crashed, recovered and replayed.
 KVLOG_SRCS = $(EX_OPS_DIR)/35_kvlog/kvlog.c $(EX_OPS_DIR)/35_kvlog/kvlog.h
+# The harness's store is built with a replay block of 4 records, as the
+# example's own Makefile builds it, so that a replay crosses blocks; the
+# pinned seeds are that Makefile's PINNED and hold for that build only.
+KVLOG_PINNED = 70 3050
 35_kvlog: $(EX_OPS_DIR)/35_kvlog/main.c $(KVLOG_SRCS) $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(EX_OPS_DIR)/35_kvlog/main.c \
 		$(EX_OPS_DIR)/35_kvlog/kvlog.c $(STATIC_LIB) $(LDFLAGS) $(LIBS)
@@ -1638,7 +1642,8 @@ KVLOG_SRCS = $(EX_OPS_DIR)/35_kvlog/kvlog.c $(EX_OPS_DIR)/35_kvlog/kvlog.h
 35_kvlog_dst: $(EX_OPS_DIR)/35_kvlog/dst.c $(KVLOG_SRCS) 20_jobq_dst
 	@if grep -q '^#define XTC_IO_BACKEND_SIM 1' xtc_config.h; then \
 		sim=.; else sim=jobq-sim; fi; \
-	$(CC) -std=c11 -D_GNU_SOURCE $(SNIPPET_SAN_CFLAGS) -I$$sim \
+	$(CC) -std=c11 -D_GNU_SOURCE -DKV_REPLAY_RECS=4 $(SNIPPET_SAN_CFLAGS) \
+	    -I$$sim \
 	    -I$(srcdir)/../src/inc -o $@ $(EX_OPS_DIR)/35_kvlog/dst.c \
 	    $(EX_OPS_DIR)/35_kvlog/kvlog.c $$sim/libxtc.a \
 	    $(SNIPPET_SAN_LDFLAGS) -pthread $(LIBS)
@@ -1706,6 +1711,12 @@ check-kvlog: 35_kvlog 35_kvlog_inject 35_kvlog_dst
 	grep -q '^OK: 40 seeds' 35_kvlog_dst.out || \
 	    { cat 35_kvlog_dst.out; \
 	    echo "  [examples] FAIL: 35_kvlog_dst did not simulate"; exit 1; }; \
+	for s in $(KVLOG_PINNED); do \
+		./35_kvlog_dst --replay $$s >35_kvlog_dst.out 2>&1 || \
+		    { cat 35_kvlog_dst.out; \
+		    echo "  [examples] FAIL: 35_kvlog_dst pinned seed $$s"; \
+		    exit 1; }; \
+	done; \
 	$(RM) 35_kvlog_dst.out; \
 	sh $(EX_OPS_DIR)/check_help.sh ./35_kvlog_dst || exit 1; \
 	echo "  [examples] OK: 35_kvlog_dst, 40 DST seeds crashed and replayed"

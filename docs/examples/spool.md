@@ -37,7 +37,7 @@ make 26_spool && ./26_spool        # deterministic output, compared by make chec
 |---|---|---|
 | setup | `xtc_fs_mkdir_mode(path, 0700)`, `xtc_fs_stat` | a spool private to its owner |
 | recovery | `xtc_fs_dir_open`/`_next`/`_close`, `xtc_fs_lstat`, `xtc_fs_unlink` | remove what a crash left in `tmp/`, a link itself and never its target |
-| deliver | `xtc_aio_open_fd(XTC_FS_EXCL)`, `xtc_aio_pwrite`, `xtc_aio_fsync`, `xtc_aio_rename`, then `xtc_fs_sync_dir` through `xtc_blocking_run` | the file is whole before it has its name, and the name is durable before the delivery is acknowledged |
+| deliver | `xtc_aio_open_fd(XTC_FS_EXCL)`, one `xtc_aio_submitn` of each file's write linked (`XTC_AIO_LINK`) to its fsync, `xtc_aio_rename`, then one `xtc_aio_sync_dir` | a group of four files is whole before any has its name, and the names are durable before the group is acknowledged; the group shares its syncs |
 | wake | `xtc_fs_watch_open`, `_wait`, `_close` | park until `new/` changes instead of polling |
 | consume | `xtc_aio_dir_read`, `xtc_aio_stat(XTC_FS_NOFOLLOW)`, `xtc_aio_rename`, `xtc_aio_open_fd(XTC_FS_NOFOLLOW)`, `xtc_aio_unlink` | list, refuse what is not a regular file, claim, read, delete |
 
@@ -48,7 +48,7 @@ make 26_spool && ./26_spool        # deterministic output, compared by make chec
 partial message.  But a rename lives in the directory, not in the file:
 a crash before the directory reaches disk can undo it although the
 file's own fsync returned.  The producer counts a delivery as
-acknowledged only after `xtc_fs_sync_dir(new/)`.  This is the step
+acknowledged only after `xtc_aio_sync_dir(new/)`.  This is the step
 [sqlxtc]({{ '/examples/sqlxtc/' | relative_url }})'s log once got wrong
 (a failed directory fsync was ignored), which lost acknowledged commits
 on a crash.
@@ -66,8 +66,9 @@ which closes the window between the two calls.
 **Only the fiber waits.**  The `xtc_aio` namespace calls are native ring
 operations on io_uring (open, stat, rename, unlink) and blocking-pool
 jobs elsewhere; the directory read is always a pool job.
-`xtc_fs_sync_dir` has no asynchronous form, so the producer runs it with
-`xtc_blocking_run`.
+`xtc_aio_sync_dir` parks the producer while a pool thread opens and
+syncs the directory; recovery, which runs before the loop, uses the
+blocking `xtc_fs_sync_dir`.
 
 ## What libxtc made easy or hard
 
@@ -78,5 +79,3 @@ jobs elsewhere; the directory read is always a pool job.
   `XTC_FS_EXCL` open) as `XTC_E_INVAL`, the same code as a bad path,
   although `XTC_E_EXIST` exists for exactly this.  The setup bounds its
   retries instead of retrying on that code.
-- Hard: there is no `xtc_aio` form of the directory sync, so a fiber
-  that needs one goes through the blocking pool by hand.

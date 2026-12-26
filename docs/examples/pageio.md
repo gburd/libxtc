@@ -36,11 +36,11 @@ make 25_pageio && ./25_pageio      # deterministic output, compared by make chec
 
 | Phase | Calls | Why |
 |---|---|---|
-| setup | `xtc_fs_mkstemp`, `xtc_fs_open(XTC_FS_DIRECT)`, `xtc_fs_ftruncate`, `xtc_fs_fdatasync`, `xtc_fs_fstat`, `xtc_fs_dio_alloc` | a unique page file that bypasses the page cache, sized durably, with frames aligned for that descriptor |
+| setup | `xtc_fs_mkstemp`, `xtc_fs_open(XTC_FS_DIRECT)`, `xtc_aio_fallocate` (`xtc_fs_ftruncate` where it fails), `xtc_fs_fdatasync`, `xtc_fs_fstat`, `xtc_fs_dio_alloc` | a unique page file that bypasses the page cache, sized and preallocated durably, with frames aligned for that descriptor |
 | load | `xtc_iosched_create`, `_write`, `_flush`, `_get_stats`, `_destroy`, then `xtc_aio_fdatasync` | a write-behind queue on one descriptor; the queue writes, the caller syncs |
 | scan | `xtc_aio_preadn`, `xtc_dio_sched_create`, `_current`, `_report`, `_best`, `_generation`, `_mutation_rate` | a batch of reads in flight at once, its size chosen by a genetic tuner from measured pages per second |
 | scatter | `xtc_aio_preadv` | consecutive pages into frames that are not adjacent, in one call |
-| backup | `xtc_bdev_open`, `_logical_sector`, `_physical_sector`, `_capacity`, `_pwrite`, `_flush`, `_pread`, `_close` | the same code for a block device and an image file; the geometry decides the transfer unit |
+| backup | `xtc_bdev_open`, `_logical_sector`, `_physical_sector`, `_capacity`, `_mem_align`, `_get_fd`, `_pwrite`, `_flush`, `_pread`, `_close` | the same code for a block device and an image file; the geometry decides the transfer unit |
 
 ## Design decisions
 
@@ -72,11 +72,12 @@ devices must do.
 - Easy: every read and write parks only the fiber, so the loop stays
   live; the same file calls work on io_uring, the readiness backends and
   the simulator.
-- Hard: `xtc_iosched` issues a batch's writes one after another, each
-  its own `xtc_aio_pwrite`, so a bigger batch defers the writes but does
-  not overlap them.  For overlap, use one `xtc_aio_pwritev` for a
-  contiguous run, or several fibers.
-- Hard: `xtc_bdev` reports neither its descriptor nor the memory
-  alignment it needs, so the program aligns the backup buffers to the
-  physical sector (a multiple of every device's DMA alignment) and cannot
-  hand the device to an `xtc_iosched`, which takes a descriptor.
+- Easy: `xtc_iosched` issues a batch as one `xtc_aio_submitn`, so the
+  batch's writes are in flight together and the batch size is the queue
+  depth; `xtc_bdev_get_fd` lends the device's descriptor to such a
+  queue, and `xtc_bdev_mem_align` says how to align its buffers.
+- Hard: a direct write into a hole makes the file system allocate
+  blocks under the file's lock, so the writes of one batch wait for
+  each other.  The program preallocates with `xtc_aio_fallocate` for
+  that reason; a file sized with `xtc_fs_ftruncate` alone loads at less
+  than half the rate.

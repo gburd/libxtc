@@ -77,7 +77,8 @@ expressed with lightweight processes instead of OS threads.
   retention, and torn-tail truncation on restart.
 - **`group.c`** -- the consumer-group coordinator process; sole owner of
   committed offsets, each commit fdatasync'ed before it is acked and
-  replayed on restart. Reached through the COMMIT / OFFSETS requests.
+  replayed on restart; commits queued together (up to 64) share one
+  fdatasync. Reached through the COMMIT / OFFSETS requests.
 - **`frame.c`** -- the wire codec (PROTOCOL.md).
 
 ### What an ack means
@@ -85,8 +86,8 @@ expressed with lightweight processes instead of OS threads.
 A PRODUCE ack means the records are **on disk**. The partition drains its
 mailbox in batches: it appends every queued PRODUCE, issues **one**
 `xtc_aio_fdatasync` for the whole batch, and only then acks each producer
-(group commit -- the in-process test queues 64 produces and sees them
-share one fdatasync). If the fsync fails, every produce in the batch gets
+(group commit -- up to 256 produces a batch; the in-process test queues
+200 and sees them share at most two fdatasyncs). If the fsync fails, every produce in the batch gets
 a `STORAGE` error and the partition refuses further writes (fail-stop:
 after a failed fsync the kernel may have dropped the dirty pages, so
 retrying would ack data that is gone). `--fsync-interval-ms=N` trades
