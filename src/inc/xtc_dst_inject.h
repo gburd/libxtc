@@ -1063,4 +1063,31 @@
  */
 #define XTC_DST_BUG_PAR_UNPINNED_ONE 288
 
+/*
+ * 289 TNT_READY_UNCOUNTED: tnt.c's delivery marks a waiting Isolate
+ * READY without counting it in its arena's n_ready.  A tick visits an
+ * arena's slots only while the count says a READY one is ahead, so the
+ * Isolate is never dispatched and its messages are never handled: a
+ * lost wakeup (test_sim_tnt: "LIVENESS").
+ */
+#define XTC_DST_BUG_TNT_READY_UNCOUNTED 289
+
+/*
+ * 290 TNT_CURSOR_REWIND: tnt.c's tick puts an arena's dispatch cursor
+ * back where the pass began even when the budget ended the pass, so
+ * every tick starts at the same slot and the READY Isolates past the
+ * first budget_weight of them never get a turn (test_sim_tnt:
+ * "FAIRNESS").
+ */
+#define XTC_DST_BUG_TNT_CURSOR_REWIND 290
+
+/*
+ * 292 TNT_PASS_AHEAD: tnt.c's count of the slots made READY behind a
+ * running pass counts the ones made READY ahead of it instead.  A pass
+ * ends once every READY slot is accounted for as behind it, so one that
+ * miscounts ends with a READY Isolate still ahead, on every tick, and
+ * that Isolate never runs (test_sim_tnt: "STARVE").
+ */
+#define XTC_DST_BUG_TNT_PASS_AHEAD 292
+
 #endif /* XTC_DST_INJECT_H */

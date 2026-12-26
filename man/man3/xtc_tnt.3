@@ -255,6 +255,23 @@ commit the staged I/O and park on it.
 voluntary failure; the slot is torn down
 .Pq let it crash .
 .El
+.Pp
+An Isolate with a queued message, or one that returned
+.Dv XTC_TNT_YIELD ,
+is ready.
+Each tick a shard runs, for each type in table order, up to
+.Va budget_weight
+of that type's ready Isolates
+.Pq 0: all of them ,
+one handler call each, in slot order starting where the budget stopped
+the tick before, so ready Isolates beyond the budget take their turns
+round-robin.
+A tick's cost follows the Isolates that are ready, not the type's
+.Va slot_count :
+a shard keeps a count of them per type, and a type with none costs a
+tick nothing.
+Keeping the count costs a shard whose Isolates are all ready about a
+nanosecond a handler call, and saves that shard nothing.
 .Sh RETURN VALUES
 .Fn xtc_tnt_run
 returns
@@ -402,3 +419,6 @@ and gained
 .Va spin_ns ;
 the header is in the experimental tier, so a minor release may change its
 layout.
+Before 3.0 a tick examined every slot of every type, and a shard did so
+again before it parked, so an idle Isolate cost every tick a little and
+4096 of them put about 100 microseconds between ticks.

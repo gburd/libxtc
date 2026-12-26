@@ -218,6 +218,9 @@ write_cases() {
 		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
 		"285;test_sim_par;0;1;a pool kept from an earlier run dispatched differently" \
 		"288;test_sim_par;0;1;a pool-wide arming left another thread's window closed" \
+		"289;test_sim_tnt;0;1;FAIL LIVENESS: an Isolate with queued messages was not dispatched" \
+		"290;test_sim_tnt;0;1;FAIL FAIRNESS: the always-READY spinners' turns were" \
+		"292;test_sim_tnt;0;1;FAIL STARVE: a READY Isolate ahead of an ended pass got" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"243;test_sim_svr_full;0;1;a stop was not prompt" \
@@ -337,6 +340,16 @@ write_cases() {
 # 288 PAR_UNPINNED_ONE an unpinned pool that asked for the pool-wide
 #               window (contended_pool 1) opens only the arming thread's
 #               lease -> in such a pool every thread shortens its poll
+# 289 TNT_READY_UNCOUNTED tnt.c's delivery marks a waiting Isolate READY
+#               without counting it in its arena's n_ready -> an Isolate
+#               with a queued message is dispatched (a tick skips an arena
+#               whose count says no slot is READY)
+# 290 TNT_CURSOR_REWIND tnt.c's tick rewinds an arena's cursor after a
+#               pass the budget ended -> more READY Isolates than the
+#               budget share the turns round-robin
+# 292 TNT_PASS_AHEAD tnt.c counts the slots made READY ahead of a pass
+#               as behind it -> a pass does not end while a READY Isolate
+#               is ahead of it
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

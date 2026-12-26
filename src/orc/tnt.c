@@ -61,6 +61,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -72,6 +73,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "sim_int.h"
+#include "xtc_dst_inject.h" /* planted bugs 289, 290, 292 (no-op in prod) */
 #include "xtc_slab.h"
 #include "os_alloc.h"
 #include "os_time.h"
@@ -124,6 +126,16 @@ typedef struct xtc_tnt_arena {
 	uint32_t          slot_count;
 	/* Round-robin dispatch cursor across READY slots. */
 	uint32_t          cursor;
+	/* Slots in XTC_TNT_SLOT_READY, so a tick skips an arena with none.
+	 * While shard_tick's pass over this arena runs, pass_start is where
+	 * it began, pass_scanned the slots it has visited (0 outside a
+	 * pass), and pass_behind the visited slots that became READY after
+	 * their visit, which this pass will not reach again.  All kept by
+	 * slot_set_state().  Owner-thread only, like the slots. */
+	uint32_t          n_ready;
+	uint32_t          pass_start;
+	uint32_t          pass_scanned;
+	uint32_t          pass_behind;
 } xtc_tnt_arena_t;
 
 /* A completion posted by a courier, drained by the shard. */
@@ -326,6 +338,36 @@ slot_isolate(xtc_tnt_arena_t *ar, uint32_t slot)
 	return ar->store + (size_t)slot * ar->type->stride;
 }
 
+/* Change a slot's state.  NB: every write of ->state after arena_init
+ * goes through here: it keeps the arena's count of READY slots, and a
+ * slot that is READY but not counted is never dispatched. */
+static inline void
+slot_set_state(xtc_tnt_arena_t *ar, uint32_t slot, uint8_t state)
+{
+	xtc_tnt_slot_t *meta = &ar->slots[slot];
+	int was = meta->state == XTC_TNT_SLOT_READY;
+	int is = state == XTC_TNT_SLOT_READY;
+	uint32_t dist, behind;
+
+	meta->state = state;
+	if (was == is)
+		return;
+	/* How far past the running pass's start the slot is: behind the
+	 * pass when the pass has visited that many slots. */
+	dist = slot >= ar->pass_start ? slot - ar->pass_start :
+	    slot + ar->slot_count - ar->pass_start;
+	behind = dist < ar->pass_scanned;
+	if (XTC_DST_BUG(XTC_DST_BUG_TNT_PASS_AHEAD))
+		behind = dist > ar->pass_scanned;
+	if (is) {
+		ar->n_ready++;
+		ar->pass_behind += behind;
+	} else {
+		ar->n_ready--;
+		ar->pass_behind -= behind;
+	}
+}
+
 /* ---- Completion ring ---------------------------------------------- */
 
 static int
@@ -470,7 +512,7 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	iso = slot_isolate(ar, slot);
 
 	memset(iso, 0, ar->type->stride);
-	meta->state = XTC_TNT_SLOT_READY;
+	slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 	meta->type_id = ar->type->id;
 	meta->mbox_head = meta->mbox_tail = NULL;
 	meta->mbox_depth = 0;
@@ -495,7 +537,7 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	if (tr.kind == XTC_TNT_CRASH) {
 		/* init failed: reclaim the slot, bump gen. */
 		frame_drop_staged(&frame);
-		meta->state = XTC_TNT_SLOT_FREE;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_FREE);
 		meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
 		ar->free_list[ar->free_top++] = slot;
 		*err = XTC_TNT_SPAWN_INIT_FAILED;
@@ -508,24 +550,24 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	switch (tr.kind) {
 	case XTC_TNT_DONE:
 		/* init says done immediately: tear down. */
-		meta->state = XTC_TNT_SLOT_FREE;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_FREE);
 		meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
 		ar->free_list[ar->free_top++] = slot;
 		break;
 	case XTC_TNT_WAIT_MESSAGE:
 		/* If init queued a message into our own mailbox (a self-send),
 		 * we are immediately READY; otherwise park. */
-		meta->state = (meta->mbox_depth > 0)
-		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
+		slot_set_state(ar, slot, (meta->mbox_depth > 0)
+		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE);
 		break;
 	case XTC_TNT_WAIT_IO:
 		/* init staged I/O; commit it (handled by caller-side commit
 		 * below via the frame).  We commit here using the frame copy. */
-		meta->state = XTC_TNT_SLOT_WAIT_IO;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_WAIT_IO);
 		break;
 	case XTC_TNT_YIELD:
 	default:
-		meta->state = XTC_TNT_SLOT_READY;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 		break;
 	}
 
@@ -556,7 +598,7 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 	}
 	meta->mbox_head = meta->mbox_tail = NULL;
 	meta->mbox_depth = 0;
-	meta->state = XTC_TNT_SLOT_FREE;
+	slot_set_state(ar, slot, XTC_TNT_SLOT_FREE);
 	/* Generation bump: any handle to the old generation is now stale. */
 	meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
 	ar->free_list[ar->free_top++] = slot;
@@ -929,8 +971,12 @@ xtc_tnt_deliver(xtc_tnt_shard_t *sh, xtc_tnt_handle_t to, const xtc_tnt_message_
 	meta->mbox_depth++;
 
 	/* A parked WAIT_MESSAGE slot becomes READY. */
-	if (meta->state == XTC_TNT_SLOT_WAIT_MESSAGE)
-		meta->state = XTC_TNT_SLOT_READY;
+	if (meta->state == XTC_TNT_SLOT_WAIT_MESSAGE) {
+		if (XTC_DST_BUG(XTC_DST_BUG_TNT_READY_UNCOUNTED))
+			meta->state = XTC_TNT_SLOT_READY;
+		else
+			slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
+	}
 
 	/* If the target is on another shard's thread, wake it. */
 	if (sh != tl_shard)
@@ -1201,16 +1247,16 @@ dispatch_slot(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
 		slot_teardown(ar, slot);
 		return 1;
 	case XTC_TNT_WAIT_IO:
-		meta->state = XTC_TNT_SLOT_WAIT_IO;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_WAIT_IO);
 		commit_staged_io(sh, &frame, meta);
 		return 0;
 	case XTC_TNT_WAIT_MESSAGE:
-		meta->state = (meta->mbox_depth > 0)
-		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
+		slot_set_state(ar, slot, (meta->mbox_depth > 0)
+		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE);
 		return 0;
 	case XTC_TNT_YIELD:
 	default:
-		meta->state = XTC_TNT_SLOT_READY;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 		return 0;
 	}
 }
@@ -1315,20 +1361,57 @@ drain_completions(xtc_tnt_shard_t *sh)
 				slot_teardown(ar, slot);
 				break;
 			case XTC_TNT_WAIT_IO:
-				meta->state = XTC_TNT_SLOT_WAIT_IO;
+				slot_set_state(ar, slot, XTC_TNT_SLOT_WAIT_IO);
 				commit_staged_io(sh, &frame, meta);
 				break;
 			case XTC_TNT_WAIT_MESSAGE:
-				meta->state = (meta->mbox_depth > 0)
-				    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
+				slot_set_state(ar, slot, (meta->mbox_depth > 0)
+				    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE);
 				break;
 			default:
-				meta->state = XTC_TNT_SLOT_READY;
+				slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 				break;
 			}
 		}
 	}
 }
+
+#if defined(XTC_DIAGNOSTIC)
+/*
+ * DIAGNOSTIC: recount an arena's READY slots, and those of them among
+ * the first `scanned` slots from pass_start, and compare with n_ready
+ * and with `behind`.  A difference means some write of a slot's state
+ * did not go through slot_set_state(); abort at the tick that shows it
+ * rather than leave a READY slot that no tick will dispatch.  Compiled
+ * out in a normal build.
+ */
+static void
+arena_check_ready(const xtc_tnt_shard_t *sh, const xtc_tnt_arena_t *ar,
+    uint32_t scanned, uint32_t behind)
+{
+	uint32_t i, ready = 0, visited = 0;
+
+	for (i = 0; i < ar->slot_count; i++) {
+		uint32_t dist = i >= ar->pass_start ? i - ar->pass_start :
+		    i + ar->slot_count - ar->pass_start;
+
+		if (ar->slots[i].state != XTC_TNT_SLOT_READY)
+			continue;
+		ready++;
+		if (dist < scanned)
+			visited++;
+	}
+	if (ready != ar->n_ready || visited != behind) {
+		fprintf(stderr,
+		    "XTC DIAGNOSTIC: tnt shard %u arena \"%s\": n_ready %u "
+		    "with %u behind the pass, but %u slots are READY and %u "
+		    "of them behind it\n", (unsigned)sh->id, ar->type->name,
+		    (unsigned)ar->n_ready, (unsigned)behind, (unsigned)ready,
+		    (unsigned)visited);
+		abort();
+	}
+}
+#endif
 
 /* One scheduler tick: drain external inputs, then for each type, for
  * each READY slot (budgeted), pop the head message and dispatch.
@@ -1349,16 +1432,31 @@ shard_tick(xtc_tnt_shard_t *sh)
 		    ? ar->type->budget_weight : ar->slot_count;
 		uint32_t scanned = 0;
 		uint32_t dispatched = 0;
+		uint32_t again = 0;   /* dispatched, and READY again */
+		uint32_t cursor = ar->cursor;
 
-		while (scanned < ar->slot_count && dispatched < budget) {
-			uint32_t slot = ar->cursor;
-			xtc_tnt_slot_t *meta;
+		/* A pass visits each slot once, from the cursor, and ends
+		 * at the budget or once no slot it has yet to visit is
+		 * READY: the READY ones it has passed are those it left
+		 * READY (again) and those made READY behind it since
+		 * (pass_behind).  The slot_count bound keeps a count that
+		 * is too high to the cost of the full circle. */
+		ar->pass_start = cursor;
+		while (dispatched < budget &&
+		    ar->n_ready > again + ar->pass_behind &&
+		    scanned < ar->slot_count) {
+			uint32_t slot = cursor;
+			xtc_tnt_slot_t *meta = &ar->slots[slot];
 
-			ar->cursor = (ar->cursor + 1) % ar->slot_count;
-			scanned++;
-			meta = &ar->slots[slot];
-			if (meta->state != XTC_TNT_SLOT_READY)
+			if (++cursor == ar->slot_count)
+				cursor = 0;
+			if (meta->state != XTC_TNT_SLOT_READY) {
+				scanned++;
 				continue;
+			}
+			/* The slots before this one are behind the pass
+			 * for whatever its handler does. */
+			ar->pass_scanned = scanned++;
 
 			if (meta->mbox_depth > 0) {
 				/* Pop head message, dispatch. */
@@ -1378,10 +1476,26 @@ shard_tick(xtc_tnt_shard_t *sh)
 				memset(&msg, 0, sizeof(msg));
 				(void)dispatch_slot(sh, ar, slot, &msg);
 			}
+			if (meta->state == XTC_TNT_SLOT_READY)
+				again++;
 			ran++;
 			dispatched++;
 		}
+#if defined(XTC_DIAGNOSTIC)
+		arena_check_ready(sh, ar, scanned, again + ar->pass_behind);
+#endif
+		/* Only the budget moves the cursor: a pass that ran out of
+		 * READY slots would have come round to where it began. */
+		if (dispatched == budget &&
+		    !XTC_DST_BUG(XTC_DST_BUG_TNT_CURSOR_REWIND))
+			ar->cursor = cursor;
+		ar->pass_scanned = 0;
+		ar->pass_behind = 0;
 	}
+#if defined(XTC_DIAGNOSTIC)
+	for (ai = 0; ai < sh->n_arenas; ai++)
+		arena_check_ready(sh, &sh->arenas[ai], 0, 0);
+#endif
 	return ran;
 }
 
@@ -1407,13 +1521,9 @@ shard_has_ready(xtc_tnt_shard_t *sh)
 			return 1;
 	if (xring_pending(sh->ext))
 		return 1;
-	for (ai = 0; ai < sh->n_arenas; ai++) {
-		xtc_tnt_arena_t *ar = &sh->arenas[ai];
-		uint32_t i;
-		for (i = 0; i < ar->slot_count; i++)
-			if (ar->slots[i].state == XTC_TNT_SLOT_READY)
-				return 1;
-	}
+	for (ai = 0; ai < sh->n_arenas; ai++)
+		if (sh->arenas[ai].n_ready > 0)
+			return 1;
 	return 0;
 }
 

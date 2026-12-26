@@ -6,6 +6,73 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an `xtc_tnt` shard examined every Isolate slot on every tick
+
+A shard's tick walked all `slot_count` slots of every Isolate type
+looking for READY ones, with a division per slot to wrap its cursor,
+and the shard walked them again to decide whether to park.  The cost
+did not depend on how many Isolates had anything to do.  Isolates
+that wait for I/O are never READY (a completion calls the handler
+directly), so a server's tick found nothing and still paid for every
+slot: examples/08_tnt's echo server, with 4096 slots, spent 69% of its
+cycles in that walk at one connection, and no round trip could finish
+in less than one walk, about 99 microseconds.
+
+Each type's arena now counts its READY slots.  A tick skips an arena
+with none, stops its pass once no slot ahead of it can be READY, and
+the park test reads the counts.  The order in which handlers run is
+unchanged: the pass still starts at the cursor, and only a pass that
+the budget ended moves it, to the same slot as before.  A program
+that sends, spawns, yields, waits, and exits at random across three
+types with different budgets ran its handlers in the same order on
+both libraries for 600 seeds.  Built with `--enable-diagnostic`, a
+shard recounts after every pass and aborts on a difference.
+
+Measured on a 2-socket 112-core x86-64 Linux host, turbo off, with the
+08_tnt echo server on nine cores and a closed-loop load generator on
+nine others, 64-byte messages, five 30 s runs per point with the two
+libraries interleaved (median, and the paired change with its range):
+
+| shards x connections | before | after | change | p50 before -> after |
+|---|---|---|---|---|
+| 1 x 1 | 9.93k round trips/s | 40.6k | +310% (+306 to +311) | 99.3 -> 24.3 us |
+| 1 x 8 | 30.0k | 62.6k | +107% (+61 to +125) | 283 -> 126 us |
+| 1 x 64 | 62.3k | 67.6k | +8.5% (+7.1 to +19.2) | 1024 -> 942 us |
+| 8 x 1 | 9.86k | 39.8k | +303% (+297 to +309) | 99.3 -> 24.6 us |
+| 8 x 8 | 78.9k | 310k | +293% (+288 to +293) | 100 -> 25.3 us |
+| 8 x 64 | 265k | 489k | +84% (+79 to +106) | 209 -> 129 us |
+| 8 x 512 | 482k | 534k | +10.9% (+8.4 to +13.5) | 1040 -> 950 us |
+
+The same library against itself moved by 0.2% at 1 x 1 and by up to
+2.7% at 8 x 512.  At 1 x 8 and 8 x 64 the old library settles on two
+or three walks per round trip from run to run, which is the wide range
+there.  With 512 or more connections on one shard another cost
+dominated and this change did nothing (-0.6% to -0.2%, inside the
+noise; the next entry).
+
+The count is not free.  Where every Isolate is READY on every tick
+nothing is skipped and the bookkeeping is all cost, about 1 ns a
+handler call: 4096 Isolates that yield every turn took 27.2 ns a turn
+before and 28.4 after (+4.4%), and 4096 that each pass a message to
+the next, 39.2 and 40.3 (+2.8%).  With one of 4096 READY per tick a
+turn fell from 27.4 us to 2.64 us.  (One pinned core of a 48-core
+x86-64 Linux host, five runs each, every run within 0.2 ns of its
+median.)
+
+Planted bugs 289 (`TNT_READY_UNCOUNTED`: a delivery marks an Isolate
+READY without counting it, so it never runs), 290
+(`TNT_CURSOR_REWIND`: the cursor goes back after a pass the budget
+ended, so Isolates past the budget never run), and 292
+(`TNT_PASS_AHEAD`: the pass takes a slot made READY ahead of it for
+one behind it, ends early, and an Isolate that is READY ahead of it
+never runs) are each caught by `test_sim_tnt` at its first seed, on a
+build without the recount.  The test gained a bound on how long a
+queued message may wait, more always-READY Isolates than their budget,
+a check of the order two slots are served in, an Isolate woken behind
+the pass and one that stays READY ahead of it, and the count's three
+updates outside a pass: an init that fails, and a timer's turn that
+finds mail queued and returns to waiting for a message or for I/O.
+
 ## FIXED (main): libxtc did not build on illumos
 
 davros report 62.  `src/io/io_net.c` asserted that a whole `struct
