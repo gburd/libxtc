@@ -62,6 +62,29 @@ the place to spawn the first Isolates, and to start whatever will
 call `xtc_tnt_spawn_on` or `xtc_tnt_send_from`, is the init of the
 boot Isolate (`spec.boot_type`), which runs once every shard exists.
 
+## FIXED (main, 2.9.1): a call from another thread could use an `xtc_tnt` system after `xtc_tnt_run` freed it
+
+`xtc_tnt_stop`, `xtc_tnt_send_from`, and `xtc_tnt_spawn_on` read the
+running system from any thread, and `xtc_tnt_run` frees it when it
+returns, so a call still in progress then went on in freed memory: it
+takes a shard's lock, writes its ring, and wakes it.  A caller is only
+at risk while it is off its CPU inside the call.  Measured on 2.9.0
+with four threads that share one CPU calling `xtc_tnt_send_from` across
+20 short runs: AddressSanitizer reported a use after free in 12 of 12
+tries, and a plain build crashed in 12 of 12.  `xtc_tnt_spawn_on`
+reported the same way (10 of 12).
+
+Each of the three calls now holds the system while it uses it, and
+`xtc_tnt_run` waits for the holders before it frees anything.  A call
+that finds no system holds nothing, so callers that keep calling
+cannot delay the return.  `xtc_tnt_stop` stays free of locks and
+allocation.  `test_tnt_stop` holds an `xtc_tnt_spawn_on` at the
+allocation it makes and stops the system there (`xtc_tnt_run` must not
+return meanwhile), and runs the four `xtc_tnt_send_from` threads across
+30 runs.  xtc_tnt(3) and xtc_tnt.h now say that such a call is safe,
+and that `xtc_tnt_send_from` with no system returns
+`XTC_TNT_SEND_STALE_HANDLE`.
+
 ## FIXED (main, 2.9.1): `xtc_batch_loop_for_device` answered loop 0 before a placed executor ran
 
 davros report 47, item 4.  Since 2.9 an executor created with a
