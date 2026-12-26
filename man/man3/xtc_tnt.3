@@ -135,6 +135,13 @@ is the
 of the boot Isolate
 .Pq Va boot_type ,
 which runs on shard 0 once every shard exists.
+A call of
+.Fn xtc_tnt_spawn_on
+or
+.Fn xtc_tnt_stop
+that is in progress on another thread when the system stops is safe:
+.Fn xtc_tnt_start
+waits for it before it frees the system.
 .Ss Ambient handler API
 The remaining functions are
 .Em ambient :
@@ -361,4 +368,10 @@ Through 2.1.15
 did nothing unless the system was fully up: a stop made before
 .Fn xtc_tnt_start ,
 or while it was starting the system, was lost and the system ran until
-the next one.
+the next one; and a call of
+.Fn xtc_tnt_spawn_on
+or
+.Fn xtc_tnt_stop
+still in progress when
+.Fn xtc_tnt_start
+returned could use the freed system.

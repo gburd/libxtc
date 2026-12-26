@@ -330,6 +330,28 @@ that the place to spawn the first Isolates, and to start whatever will
 call `xtc_tnt_spawn_on`, is the init of the boot Isolate
 (`spec.boot_type`), which runs once every shard exists.
 
+## FIXED (2.1.16): a call from another thread could use an `xtc_tnt` system after `xtc_tnt_start` freed it
+
+`xtc_tnt_stop` and `xtc_tnt_spawn_on` read the running system from any
+thread, and `xtc_tnt_start` frees it when it returns, so a call still
+in progress then went on in freed memory: it takes a shard's lock,
+queues on it, and wakes it.  A caller is only at risk while it is off
+its CPU inside the call.  Measured on 2.1.15 with four threads that
+share one CPU calling `xtc_tnt_spawn_on` across 20 short runs:
+AddressSanitizer reported a use after free in 12 of 12 tries, and a
+plain build failed in 12 of 12.  The same threads calling
+`xtc_tnt_stop` died of SIGPIPE in 12 of 12 (the stop wrote a shard's
+wake pipe after the run had closed it), and with SIGPIPE ignored
+AddressSanitizer reported a use after free in 11 of 12.
+
+Both calls now hold the system while they use it, and `xtc_tnt_start`
+waits for the holders before it frees anything.  A call that finds no
+system holds nothing, so callers that keep calling cannot delay the
+return.  `xtc_tnt_stop` stays free of locks and allocation.
+`test_tnt_stop` holds an `xtc_tnt_spawn_on` at the allocation it makes
+and stops the system there; `xtc_tnt_start` must not return meanwhile.
+xtc_tnt(3) and xtc_tnt.h now say that such a call is safe.
+
 ## FIXED (2.1.16): an `xtc_lrlock` without a `sync_fn` lost or doubled updates
 
 `xtc_lrlock_publish_full_sync` and a lock's first publish copied one of

@@ -371,7 +371,11 @@ XTC_API void xtc_tnt_stop(void);
  * so the request is not kept.  A caller outside the system cannot see
  * when it is up.  The place to spawn a system's first Isolates, and to
  * start whatever will call this, is the init of the boot Isolate
- * (spec.boot_type): it runs on shard 0 once every shard exists. */
+ * (spec.boot_type): it runs on shard 0 once every shard exists.
+ *
+ * A call in progress when the system stops is safe: xtc_tnt_start waits
+ * for it before it frees the system (2.1.16; before, such a call could
+ * use freed memory).  The same holds for xtc_tnt_stop. */
 XTC_API xtc_tnt_spawn_error_t xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id,
     const void *args, size_t args_size);
 

@@ -272,10 +272,37 @@ static _Atomic(xtc_tnt_runtime_t *) g_rt = NULL;
  * The run it stops clears it. */
 static atomic_int g_stop_req;
 
-/* Calls of xtc_tnt_stop in progress.  A run that has unpublished its
- * runtime waits for 0 before it frees it, so a stop on another thread
- * never uses a freed runtime. */
-static atomic_int g_stoppers;
+/* Calls from outside the system that hold the published runtime: an
+ * xtc_tnt_stop or xtc_tnt_spawn_on between its rt_get() and rt_put().
+ * A run that has unpublished its runtime waits for 0 before it frees
+ * it, so such a call on another thread never uses a freed runtime. */
+static atomic_int g_rt_users;
+
+/* The published runtime, held until rt_put(), or NULL (nothing held)
+ * when no system runs.  A call that finds none does not touch the
+ * count, so once a run has unpublished its runtime the count only
+ * falls, however many threads keep calling.  The second load is the
+ * caller's half of a Dekker pair with run_unpublish(): it stores NULL
+ * and then reads the count, this counts and then reads the pointer. */
+static xtc_tnt_runtime_t *
+rt_get(void)
+{
+	xtc_tnt_runtime_t *rt;
+
+	if (atomic_load(&g_rt) == NULL)
+		return NULL;
+	atomic_fetch_add(&g_rt_users, 1);
+	rt = atomic_load(&g_rt);
+	if (rt == NULL)
+		atomic_fetch_sub(&g_rt_users, 1);
+	return rt;
+}
+
+static void
+rt_put(void)
+{
+	atomic_fetch_sub(&g_rt_users, 1);
+}
 
 /* The start of a run, common to xtc_tnt_start and __xtc_tnt_run_sim: 1
  * if a stop was requested before it, which the run honors by not
@@ -297,13 +324,13 @@ run_publish(xtc_tnt_runtime_t *rt)
 }
 
 /* The end of a run, before anything of the runtime is freed: unpublish
- * it, so a stop from now on finds none (a signal handler on this thread
- * included), and wait for the stops that found it. */
+ * it, so a call from now on finds none (a signal handler on this thread
+ * included), and wait for the calls that hold it. */
 static void
 run_unpublish(void)
 {
 	atomic_store(&g_rt, NULL);
-	while (atomic_load(&g_stoppers) != 0)
+	while (atomic_load(&g_rt_users) != 0)
 		__os_thread_yield();
 }
 
@@ -1086,21 +1113,23 @@ xtc_tnt_spawn_error_t
 xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id, const void *args,
              size_t args_size)
 {
-	xtc_tnt_runtime_t *rt = atomic_load(&g_rt);
+	xtc_tnt_runtime_t *rt = rt_get();
 	xtc_tnt_shard_t *sh;
 	xtc_tnt_spawn_req_t *req = NULL;
 
-	if (rt == NULL || shard >= rt->shard_count)
+	if (rt == NULL)
 		return XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED;
-	sh = rt->shards[shard];
-	if (sh == NULL)
+	if (shard >= rt->shard_count || (sh = rt->shards[shard]) == NULL) {
+		rt_put();
 		return XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED;
+	}
 	if (args_size > XTC_TNT_MAX_INIT_ARGS_SIZE)
 		args_size = XTC_TNT_MAX_INIT_ARGS_SIZE;
 
-	if (__os_calloc(1, sizeof(*req), (void **)&req) != XTC_OK ||
-	    req == NULL)
+	if (__os_calloc(1, sizeof(*req), (void **)&req) != XTC_OK) {
+		rt_put();
 		return XTC_TNT_SPAWN_ARENA_FULL;
+	}
 	req->type_id = type_id;
 	req->args_size = args_size;
 	if (args && args_size)
@@ -1115,6 +1144,7 @@ xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id, const void *args,
 	sh->spawn_tail = req;
 	(void)__xtc_mtx_unlock(&sh->spawn_lock);
 	shard_wake(sh);
+	rt_put();
 	return XTC_TNT_SPAWN_OK;
 }
 
@@ -1869,12 +1899,10 @@ xtc_tnt_stop(void)
 	int saved_errno = errno;
 	int i;
 
-	atomic_fetch_add(&g_stoppers, 1);
 	/* Record the request before looking for a runtime: see g_stop_req. */
 	if (!XTC_DST_BUG(XTC_DST_BUG_TNT_STOP_UNLATCHED))
 		atomic_store(&g_stop_req, 1);
-	rt = atomic_load(&g_rt);
-	if (rt != NULL) {
+	if ((rt = rt_get()) != NULL) {
 		atomic_store(&rt->stop, 1);
 		for (i = 0; i < rt->shard_count; i++) {
 			if (rt->shards[i]) {
@@ -1883,8 +1911,8 @@ xtc_tnt_stop(void)
 			}
 		}
 		(void)xtc_exec_stop(rt->exec);
+		rt_put();
 	}
-	atomic_fetch_sub(&g_stoppers, 1);
 	errno = saved_errno;
 }
 
