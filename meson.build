@@ -77,8 +77,13 @@ endforeach
 
 # -- backtrace substrate (execinfo / builtin unwind / libunwind) -------------
 # Priority mirrors configure.ac: execinfo wins; else builtin _Unwind_Backtrace;
-# else libunwind (only probed when the two above are absent).
-have_execinfo = cc.has_header('execinfo.h') and cc.has_function('backtrace', prefix : '#include <execinfo.h>')
+# else libunwind (only probed when the two above are absent).  As there,
+# execinfo needs both functions and is never taken on the BSDs, whose
+# backtrace_symbols_fd allocates.
+have_execinfo = (host_sys not in ['freebsd', 'netbsd', 'openbsd', 'dragonfly'] and
+  cc.has_header('execinfo.h') and
+  cc.has_function('backtrace', prefix : '#include <execinfo.h>') and
+  cc.has_function('backtrace_symbols_fd', prefix : '#include <execinfo.h>'))
 if have_execinfo
   cdata.set('XTC_HAVE_EXECINFO', 1)
 endif

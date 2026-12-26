@@ -323,15 +323,28 @@ AC_CHECK_HEADER([sys/epoll.h], [have_epoll=yes], [have_epoll=no])
 AC_CHECK_HEADER([sys/event.h], [have_kqueue=yes], [have_kqueue=no])
 
 # execinfo (backtrace/backtrace_symbols_fd) for native stack dumps in
-# the panic/abort facility.  glibc, macOS, and the BSDs have it; musl
-# does not.  The backtrace seam then falls back to libunwind (below)
-# and finally to a no-op stub.
-AC_CHECK_HEADER([execinfo.h],
-  [AC_CHECK_FUNC([backtrace],
-    [AC_DEFINE([XTC_HAVE_EXECINFO], 1,
-       [Define to 1 if <execinfo.h> backtrace() is available])
-     xtc_have_execinfo=yes])],
-  [xtc_have_execinfo=no])
+# the panic/abort facility.  This tier is taken only where both
+# functions link with the libraries this configure uses and where
+# backtrace_symbols_fd is safe in a signal handler: glibc, macOS, and
+# illumos, whose versions format each line into a buffer on the stack.
+# The libexecinfo of FreeBSD, NetBSD, OpenBSD, and DragonFly builds the
+# lines with calloc and realloc, and a crash handler that allocates
+# hangs when the fault is inside the allocator, so those hosts take the
+# builtin unwinder below, as musl does for want of the header.
+#
+# Both functions are checked because one says nothing about the other:
+# a sanitizer runtime exports a backtrace of its own, which this check
+# finds on a host whose libc has neither.
+xtc_have_execinfo=no
+AS_CASE([$host_os],
+  [freebsd*|netbsd*|openbsd*|dragonfly*], [],
+  [AC_CHECK_HEADER([execinfo.h],
+    [AC_CHECK_FUNC([backtrace],
+      [AC_CHECK_FUNC([backtrace_symbols_fd],
+        [AC_DEFINE([XTC_HAVE_EXECINFO], 1,
+           [Define to 1 if <execinfo.h> backtrace() and
+            backtrace_symbols_fd() link and are safe in a signal handler])
+         xtc_have_execinfo=yes])])])])
 
 # mkostemp(template, O_CLOEXEC): mkstemp with open(2) flags, so a
 # temporary file is close-on-exec from the moment it exists.  glibc, musl,

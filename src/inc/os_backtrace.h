@@ -7,8 +7,10 @@
  *	stack of the CALLING OS thread and emits human-readable frames.
  *	The implementation is selected at configure time, in priority order:
  *
- *	  - execinfo  (glibc/macOS/BSD): symbolized frames, async-signal-safe.
- *	  - libunwind (musl and other execinfo-less libc's): frame addresses
+ *	  - execinfo  (glibc/macOS/illumos): symbolized frames,
+ *	    async-signal-safe.
+ *	  - the compiler's unwinder or libunwind (musl, the BSDs, and other
+ *	    libc's without a signal-safe execinfo): frame addresses
  *	    via the unwinder, symbolized best-effort with dladdr when present
  *	    (else addresses only).  Frame walking + address emission are
  *	    async-signal-safe; the dladdr name lookup is best-effort.

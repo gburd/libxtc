@@ -6,6 +6,76 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.1): a gcc `-fsanitize=address` build on FreeBSD could not be linked
+
+davros report 65.  `dist/configure` took the execinfo backtrace tier
+wherever `<execinfo.h>` exists and `backtrace()` links, and
+`src/os/os_backtrace.c` then calls `backtrace_symbols_fd()` as well.
+FreeBSD keeps both in libexecinfo, not in libc, so a plain build found
+neither and used the compiler's unwinder.  An AddressSanitizer runtime
+exports a `backtrace` of its own, so a sanitizer build took the tier on
+the strength of that one, and nothing on its link line had
+`backtrace_symbols_fd()`.  With gcc no program could link against that
+libxtc.a (`undefined reference to backtrace_symbols_fd`); with clang it
+linked only because clang's driver adds `-lexecinfo` to a sanitizer
+link.
+
+configure (and meson.build) now take the execinfo tier only when both
+functions link, and never on FreeBSD, NetBSD, OpenBSD, or DragonFly.
+The check and `os_backtrace.c` are the same on 2.9 and on main, and
+every FreeBSD figure in this entry was taken on main, on FreeBSD 15.1.
+There all four builds of the report (gcc and clang, with and without
+`-fsanitize=address`) use the compiler's unwinder with `dladdr`, link,
+and pass `test_backtrace`; a program that installs the crash handler
+and faults prints all of its frames in each.
+
+The report asked for a search of libexecinfo, so that every FreeBSD
+build would take the execinfo tier.  That is not done, because the
+crash handler must not allocate: a fault often comes from inside the
+allocator, with its lock held, or from a corrupted heap.  FreeBSD's
+`backtrace_symbols_fd()` allocates: one call for three frames made 13
+`malloc`, 42 `calloc`, and 56 `free` calls, opened the executable, and
+read its symbol table (counted with DTrace).  With a fault delivered
+while the thread was inside `malloc` or `free`, a clang build on the
+execinfo tier wrote no frame in 66 of 200 runs (the one examined was
+waiting in `calloc` for the allocator's lock), and the same build on
+the compiler's unwinder wrote every frame in 200 of 200.  NetBSD,
+OpenBSD, and DragonFly carry the same libexecinfo code (read, not
+run).  glibc, macOS, and illumos format each line into a buffer on the
+stack and keep the tier.
+
+For a consumer of libxtc.a on FreeBSD: no new library.  `Libs.private`
+in xtc.pc (xtc-sim.pc for a sim build) is where a static consumer reads
+the libraries libxtc.a needs, and this change adds none to it.  On
+Linux with glibc configure decides what it did: with gcc and with
+clang, with and without `-fsanitize=address`, xtc.pc and every define
+in xtc_config.h are the same before and after on 2.9.
+
+What the FreeBSD dump does without: `dladdr` names only what is in the
+dynamic symbol table, so a frame in a static function, or any frame of
+an executable not linked with `-rdynamic`, prints as an address (or as
+the nearest exported symbol plus an offset), where libexecinfo would
+have read the name from the symbol table.  `addr2line -f -e program
+address` resolves it for an executable linked at a fixed address; for
+a position-independent executable or a shared object, subtract the
+object's load address from the printed address first.  A plain FreeBSD
+build never had those names; only the sanitizer builds change tier,
+and of those only clang's could be linked before.
+
+Still open on FreeBSD: the system unwinder itself calls `malloc` when
+it replays a `DW_CFA_remember_state`, which gcc emits and clang, in
+these measurements, did not.  A gcc-built program that faulted inside
+the allocator lost its backtrace in 45 of 200 runs, and in 50 of 200
+before this change, which does not touch that path; clang-built, 0 of
+200.  libexecinfo's `backtrace()` is the same unwinder, so the other
+tier would not avoid it.
+
+`test/dist/test_backtrace_tier.sh` answers configure's two checks
+through its cache variables and reads the decision, on any host:
+`backtrace()` alone does not take the tier, and a FreeBSD host never
+does.  It fails on 2.9.0's configure on both.  The failing build
+itself needs FreeBSD and gcc with a sanitizer, which no CI job has.
+
 ## FIXED (main, 2.9.1): `xtc_tnt_stop` was lost until the system was fully up
 
 `xtc_tnt_run` blocks, so a program installs its signal handler before

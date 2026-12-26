@@ -7,11 +7,14 @@
  *
  *	The backend is chosen in this priority order:
  *
- *	1. execinfo (XTC_HAVE_EXECINFO): glibc, macOS, and the BSDs ship
+ *	1. execinfo (XTC_HAVE_EXECINFO): glibc, macOS, and illumos ship
  *	   <execinfo.h> with backtrace()/backtrace_symbols_fd().  The _fd
  *	   variant does not allocate and is async-signal-safe, so the emit
  *	   path is usable from a crash handler.  Produces SYMBOLIZED frames
  *	   (the loader+dladdr machinery inside libc resolves names).
+ *	   NB: the BSDs ship the header too, but their libexecinfo builds
+ *	   each line with calloc and realloc, so configure never takes this
+ *	   tier there; they get the builtin unwinder below.
  *
  *	2. builtin unwind (XTC_HAVE_BUILTIN_UNWIND): the compiler's own
  *	   _Unwind_Backtrace from <unwind.h> (the C++ EH personality ABI,
@@ -157,7 +160,7 @@ __os_backtrace(void **frames, int max)
 	}
 	return n;
 }
-#else /* non-Apple execinfo (Linux glibc, the BSDs) */
+#else /* non-Apple execinfo (Linux glibc, illumos) */
 /* PUBLIC: int __os_backtrace __P((void **, int)); */
 int
 __os_backtrace(void **frames, int max)

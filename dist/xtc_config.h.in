@@ -86,7 +86,8 @@
 /* Define to 1 to build the USDT probes from dtrace -h (src/xtc_probes.d). */
 #undef XTC_HAVE_DTRACE
 
-/* Define to 1 if <execinfo.h> backtrace() is available */
+/* Define to 1 if <execinfo.h> backtrace() and backtrace_symbols_fd() link and
+   are safe in a signal handler */
 #undef XTC_HAVE_EXECINFO
 
 /* hegel property tests enabled */

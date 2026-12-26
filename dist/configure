@@ -4752,26 +4752,43 @@ fi
 
 
 # execinfo (backtrace/backtrace_symbols_fd) for native stack dumps in
-# the panic/abort facility.  glibc, macOS, and the BSDs have it; musl
-# does not.  The backtrace seam then falls back to libunwind (below)
-# and finally to a no-op stub.
-ac_fn_c_check_header_compile "$LINENO" "execinfo.h" "ac_cv_header_execinfo_h" "$ac_includes_default"
+# the panic/abort facility.  This tier is taken only where both
+# functions link with the libraries this configure uses and where
+# backtrace_symbols_fd is safe in a signal handler: glibc, macOS, and
+# illumos, whose versions format each line into a buffer on the stack.
+# The libexecinfo of FreeBSD, NetBSD, OpenBSD, and DragonFly builds the
+# lines with calloc and realloc, and a crash handler that allocates
+# hangs when the fault is inside the allocator, so those hosts take the
+# builtin unwinder below, as musl does for want of the header.
+#
+# Both functions are checked because one says nothing about the other:
+# a sanitizer runtime exports a backtrace of its own, which this check
+# finds on a host whose libc has neither.
+xtc_have_execinfo=no
+case $host_os in #(
+  freebsd*|netbsd*|openbsd*|dragonfly*) :
+     ;; #(
+  *) :
+    ac_fn_c_check_header_compile "$LINENO" "execinfo.h" "ac_cv_header_execinfo_h" "$ac_includes_default"
 if test "x$ac_cv_header_execinfo_h" = xyes
 then :
   ac_fn_c_check_func "$LINENO" "backtrace" "ac_cv_func_backtrace"
 if test "x$ac_cv_func_backtrace" = xyes
 then :
+  ac_fn_c_check_func "$LINENO" "backtrace_symbols_fd" "ac_cv_func_backtrace_symbols_fd"
+if test "x$ac_cv_func_backtrace_symbols_fd" = xyes
+then :
 
 printf "%s\n" "#define XTC_HAVE_EXECINFO 1" >>confdefs.h
 
-     xtc_have_execinfo=yes
+         xtc_have_execinfo=yes
 fi
 
-else case e in #(
-  e) xtc_have_execinfo=no ;;
+fi
+
+fi
+ ;;
 esac
-fi
-
 
 # mkostemp(template, O_CLOEXEC): mkstemp with open(2) flags, so a
 # temporary file is close-on-exec from the moment it exists.  glibc, musl,
