@@ -216,6 +216,7 @@ write_cases() {
 		"232;test_sim_par;0;1;one thread's gaps opened another thread's window" \
 		"233;test_sim_par;0;1;a lease with no run delay was renewed" \
 		"234;test_sim_par;0;1;a shared core's lease was not renewed" \
+		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"243;test_sim_svr_full;0;1;a stop was not prompt" \
@@ -328,6 +329,9 @@ write_cases() {
 #               shared
 # 234 PAR_LEASE_NORENEW a lease is never renewed -> a thread whose run delay
 #               says its core is still shared keeps its short poll
+# 291 TNT_STOP_UNLATCHED tnt.c's xtc_tnt_stop does not record a request
+#               that finds no running system -> a stop made before the
+#               run stops that run
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

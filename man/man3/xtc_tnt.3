@@ -123,14 +123,48 @@ on clean shutdown or a negative
 on a boot failure.
 .Fn xtc_tnt_stop
 requests shutdown and is safe to call from any thread or a signal
-handler.
+handler, at any time.
+A request made while
+.Fn xtc_tnt_run
+is starting the system stops it as soon as it is up; one that comes
+before the shards have started also keeps the boot Isolate from being
+spawned.
+A request made while no system runs is kept: the next
+.Fn xtc_tnt_run
+returns
+.Dv XTC_OK
+at once, having started nothing, and uses the request up, so the call
+after it starts normally.
+A run that started clears, as it ends, any request made during it, so a
+second stop that arrives while a run is ending is not carried to the
+next call.
+A program therefore installs its signal handler before it calls
+.Fn xtc_tnt_run
+and need not know how far the start has got.
+.Pp
 .Fn xtc_tnt_spawn_on
 spawns an Isolate from outside any handler
-.Po e.g. a listener proc or
-.Fn main
-before start
-.Pc
+.Pq a listener thread, a proc on another loop
 and routes it onto the target shard; it is thread-safe.
+It is valid only while the system runs.
+With no system, before
+.Fn xtc_tnt_run
+has built it or after it has stopped, nothing is spawned and the result
+is
+.Dv XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED :
+the request is not kept, because the spec that says whether the shard
+and the type exist is not known yet.
+Code outside the system cannot see when it is up.
+The place to spawn a system's first Isolates, and to start the thread or
+proc that will call
+.Fn xtc_tnt_spawn_on
+or
+.Fn xtc_tnt_send_from ,
+is the
+.Va init_fn
+of the boot Isolate
+.Pq Va boot_type ,
+which runs on shard 0 once every shard exists.
 .Ss Ambient handler API
 The remaining functions are
 .Em ambient :
@@ -415,3 +449,9 @@ and gained
 .Va spin_ns ;
 the header is in the experimental tier, so a minor release may change its
 layout.
+Through 2.9.0
+.Fn xtc_tnt_stop
+did nothing unless the system was fully up: a stop made before
+.Fn xtc_tnt_run ,
+or while it was starting the system, was lost and the system ran until
+the next one.

@@ -72,6 +72,7 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "sim_int.h"
+#include "xtc_dst_inject.h" /* planted bug 291 (no-op in prod) */
 #include "xtc_slab.h"
 #include "os_alloc.h"
 #include "os_time.h"
@@ -265,8 +266,52 @@ typedef struct xtc_tnt_runtime {
 	int stop;
 } xtc_tnt_runtime_t;
 
-/* The live runtime (one per process; xtc_tnt_run is not re-entrant). */
+/* The live runtime (one per process; xtc_tnt_run is not re-entrant).
+ * Published and read atomically: xtc_tnt_stop, xtc_tnt_send_from, and
+ * xtc_tnt_spawn_on read it from any thread. */
 static xtc_tnt_runtime_t *g_rt = NULL;
+
+/* A stop request no run has honored yet.  xtc_tnt_stop sets it before it
+ * looks for a runtime, and a run reads it after it has published its
+ * own (both seq_cst), so a stop that finds no runtime is seen by the run
+ * that is starting; one made with no run at all is kept for the next.
+ * The run it stops clears it. */
+static int g_stop_req;
+
+/* Calls of xtc_tnt_stop in progress.  A run that has unpublished its
+ * runtime waits for 0 before it frees it, so a stop on another thread
+ * never uses a freed runtime. */
+static int g_stoppers;
+
+/* The start of a run, common to xtc_tnt_run and __xtc_tnt_run_sim: 1 if
+ * a stop was requested before it, which the run honors by not starting
+ * (the request is consumed). */
+static int
+run_stopped_early(void)
+{
+	return xtc_atomic_exchange_i32(&g_stop_req, 0, xtc_mo_seq_cst);
+}
+
+/* Publish a run's runtime, then pass on a stop that was requested since
+ * run_stopped_early(): its xtc_tnt_stop found no runtime to tell. */
+static void
+run_publish(xtc_tnt_runtime_t *rt)
+{
+	xtc_atomic_store_ptr(&g_rt, rt, xtc_mo_seq_cst);
+	if (xtc_atomic_load_i32(&g_stop_req, xtc_mo_seq_cst))
+		xtc_atomic_store_i32(&rt->stop, 1, xtc_mo_seq_cst);
+}
+
+/* The end of a run, before anything of the runtime is freed: unpublish
+ * it, so a stop from now on finds none (a signal handler on this thread
+ * included), and wait for the stops that found it. */
+static void
+run_unpublish(void)
+{
+	xtc_atomic_store_ptr(&g_rt, NULL, xtc_mo_seq_cst);
+	while (xtc_atomic_load_i32(&g_stoppers, xtc_mo_seq_cst) != 0)
+		__os_thread_yield();
+}
 
 /* Thread-local current turn frame.  Set while a handler runs. */
 typedef struct xtc_tnt_frame {
@@ -867,7 +912,7 @@ xtc_tnt_send_result_t
 xtc_tnt_send_from(xtc_tnt_handle_t source, xtc_tnt_handle_t to,
     uint16_t tag, const void *payload, size_t payload_size)
 {
-	xtc_tnt_runtime_t *rt = g_rt;
+	xtc_tnt_runtime_t *rt = xtc_atomic_load_ptr(&g_rt, xtc_mo_seq_cst);
 	xtc_tnt_shard_t *dst;
 	xtc_tnt_message_t m;
 	xtc_tnt_send_result_t r;
@@ -1123,7 +1168,7 @@ xtc_tnt_spawn_error_t
 xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id, const void *args,
              size_t args_size)
 {
-	xtc_tnt_runtime_t *rt = g_rt;
+	xtc_tnt_runtime_t *rt = xtc_atomic_load_ptr(&g_rt, xtc_mo_seq_cst);
 	xtc_tnt_shard_t *sh;
 	xtc_tnt_spawn_req_t *req = NULL;
 
@@ -1428,8 +1473,10 @@ xtc_tnt_shard_main(void *arg)
 	tl_shard = sh;
 
 	/* Boot isolate: shard 0 auto-spawns one instance of spec.boot_type
-	 * (Tina's boot spec spawns a root).  boot_type < 0 disables it. */
-	if (sh->id == 0 && sh->spec->boot_type >= 0) {
+	 * (Tina's boot spec spawns a root).  boot_type < 0 disables it, and
+	 * a system stopped before this shard started does not boot. */
+	if (sh->id == 0 && sh->spec->boot_type >= 0 &&
+	    !xtc_atomic_load_i32(&sh->rt->stop, xtc_mo_seq_cst)) {
 		xtc_tnt_arena_t *ar = shard_arena(sh,
 		    (uint8_t)sh->spec->boot_type);
 		if (ar != NULL) {
@@ -1529,6 +1576,10 @@ xtc_tnt_shard_main(void *arg)
 		xtc_atomic_store_i32(&sh->sleeping, 0, xtc_mo_seq_cst);
 	}
 
+	/* Stop the executor from inside its run: xtc_exec_run starts by
+	 * clearing a stop that reached the executor before it, which is
+	 * where a stop made while the system was starting went. */
+	(void)xtc_exec_stop(sh->rt->exec);
 	tl_shard = NULL;
 }
 
@@ -1826,6 +1877,8 @@ xtc_tnt_run(const xtc_tnt_spec_t *uspec)
 
 	if ((rc = spec_in(&spec, uspec)) != XTC_OK)
 		return rc;
+	if (run_stopped_early())
+		return XTC_OK;
 
 	if (__os_calloc(1, sizeof(*rt), (void **)&rt) != XTC_OK)
 		return XTC_E_NOMEM;
@@ -1848,7 +1901,7 @@ xtc_tnt_run(const xtc_tnt_spec_t *uspec)
 		}
 	}
 
-	g_rt = rt;
+	run_publish(rt);
 
 	/* Place one shard bootstrap task on each loop.  Each bootstrap
 	 * runs on its target loop and spawns that loop's long-lived shard
@@ -1865,11 +1918,12 @@ xtc_tnt_run(const xtc_tnt_spec_t *uspec)
 	/* Run.  Blocks until xtc_tnt_stop / exec stop. */
 	rc = xtc_exec_run(rt->exec);
 
+	run_unpublish();
 	xtc_exec_destroy(rt->exec);
-	g_rt = NULL;
 	for (i = 0; i < rt->shard_count; i++)
 		shard_destroy(rt->shards[i]);
 	__os_free(rt);
+	xtc_atomic_store_i32(&g_stop_req, 0, xtc_mo_seq_cst);
 	return rc;
 }
 
@@ -1903,6 +1957,8 @@ __xtc_tnt_run_sim(const xtc_tnt_spec_t *uspec, uint64_t seed, long max_steps)
 
 	if ((rc = spec_in(&spec, uspec)) != XTC_OK)
 		return rc;
+	if (run_stopped_early())
+		return XTC_OK;
 
 	if (__os_calloc(1, sizeof(*rt), (void **)&rt) != XTC_OK)
 		return XTC_E_NOMEM;
@@ -1925,7 +1981,7 @@ __xtc_tnt_run_sim(const xtc_tnt_spec_t *uspec, uint64_t seed, long max_steps)
 		}
 	}
 
-	g_rt = rt;
+	run_publish(rt);
 
 	for (i = 0; i < spec.shard_count; i++) {
 		xtc_task_t *t = NULL;
@@ -1938,30 +1994,45 @@ __xtc_tnt_run_sim(const xtc_tnt_spec_t *uspec, uint64_t seed, long max_steps)
 
 	rc = xtc_sim_exec_run(rt->exec, seed, max_steps);
 
+	run_unpublish();
 	xtc_exec_destroy(rt->exec);
-	g_rt = NULL;
 	for (i = 0; i < rt->shard_count; i++)
 		shard_destroy(rt->shards[i]);
 	__os_free(rt);
+	xtc_atomic_store_i32(&g_stop_req, 0, xtc_mo_seq_cst);
 	return rc;
 }
 
+/* NB: a signal handler calls this.  It takes no lock and allocates
+ * nothing: atomic stores, and one system call per shard and per loop to
+ * wake them (a write(2); a kevent(2) for a loop of the kqueue backend).
+ * Under the simulator, where no signal comes, the shard's wake is a
+ * message instead.  It leaves errno as it found it. */
 void
 xtc_tnt_stop(void)
 {
-	xtc_tnt_runtime_t *rt = g_rt;
+	xtc_tnt_runtime_t *rt;
+	int saved_errno = errno;
 	int i;
-	if (rt == NULL)
-		return;
-	xtc_atomic_store_i32(&rt->stop, 1, xtc_mo_seq_cst);
-	for (i = 0; i < rt->shard_count; i++) {
-		if (rt->shards[i]) {
-			xtc_atomic_store_i32(&rt->shards[i]->stop, 1,
-			    xtc_mo_seq_cst);
-			shard_wake(rt->shards[i]);
+
+	xtc_atomic_fetch_add_i32(&g_stoppers, 1, xtc_mo_seq_cst);
+	/* Record the request before looking for a runtime: see g_stop_req. */
+	if (!XTC_DST_BUG(XTC_DST_BUG_TNT_STOP_UNLATCHED))
+		xtc_atomic_store_i32(&g_stop_req, 1, xtc_mo_seq_cst);
+	rt = xtc_atomic_load_ptr(&g_rt, xtc_mo_seq_cst);
+	if (rt != NULL) {
+		xtc_atomic_store_i32(&rt->stop, 1, xtc_mo_seq_cst);
+		for (i = 0; i < rt->shard_count; i++) {
+			if (rt->shards[i]) {
+				xtc_atomic_store_i32(&rt->shards[i]->stop, 1,
+				    xtc_mo_seq_cst);
+				shard_wake(rt->shards[i]);
+			}
 		}
+		(void)xtc_exec_stop(rt->exec);
 	}
-	(void)xtc_exec_stop(rt->exec);
+	xtc_atomic_fetch_sub_i32(&g_stoppers, 1, xtc_mo_seq_cst);
+	errno = saved_errno;
 }
 
 #else  /* _WIN32: tnt is a POSIX feature (raw socket I/O in the couriers) */
