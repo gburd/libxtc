@@ -28,13 +28,15 @@
  *
  *	I/O MODEL.  A handler stages recv/send/close into the current
  *	turn frame.  If it returns XTC_TNT_WAIT_IO, the shard commits each
- *	staged op by spawning a short-lived COURIER fiber that parks on
- *	the fd (xtc_proc_wait_fd), performs the non-blocking syscall,
- *	posts a completion record to the shard's ring, and wakes the
- *	shard.  The courier is the shard's I/O mechanism -- NOT an
- *	Isolate.  The Isolate stays a stackless arena struct; only the
- *	courier (bounded by outstanding ops) carries a stack.  This uses
- *	purely public libxtc APIs.
+ *	staged op by handing it to a COURIER fiber that parks on the fd
+ *	(xtc_proc_wait_fd), performs the non-blocking syscall, posts a
+ *	completion record to the shard's ring, and wakes the shard.  A
+ *	courier that has posted waits for the shard's next op; the shard
+ *	spawns one only when none waits, and lets those its recent load
+ *	has not needed exit (courier_trim).  The courier is
+ *	the shard's I/O mechanism -- NOT an Isolate.  The Isolate stays a
+ *	stackless arena struct; only the courier (bounded by outstanding
+ *	ops) carries a stack.  This uses purely public libxtc APIs.
  */
 
 #ifndef _GNU_SOURCE
@@ -61,6 +63,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -72,7 +75,9 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "sim_int.h"
+#include "xtc_dst_inject.h" /* planted bugs 289-292 (no-op in prod) */
 #include "xtc_slab.h"
+#include "xtc_sync.h"
 #include "os_alloc.h"
 #include "os_time.h"
 
@@ -81,6 +86,10 @@
 #define XTC_TNT_MAX_TYPES        16
 #define XTC_TNT_MAX_STAGED_IO    8     /* staged I/O ops per turn frame */
 #define XTC_TNT_COMPLETION_CAP   4096  /* per-shard completion ring depth */
+/* courier_trim(): the least time between two trims, and the ticks a
+ * shard that does not park runs between two tries (a power of two). */
+#define XTC_TNT_COURIER_IDLE_NS  (100LL * 1000 * 1000)
+#define XTC_TNT_COURIER_TRIM_TICKS 1024
 #define XTC_TNT_XSHARD_CAP       1024  /* per-(src,dst) cross-shard ring; pow2 */
 #define XTC_TNT_DEFAULT_RECVBUF  65536
 
@@ -124,6 +133,16 @@ typedef struct xtc_tnt_arena {
 	uint32_t          slot_count;
 	/* Round-robin dispatch cursor across READY slots. */
 	uint32_t          cursor;
+	/* Slots in XTC_TNT_SLOT_READY, so a tick skips an arena with none.
+	 * While shard_tick's pass over this arena runs, pass_start is where
+	 * it began, pass_scanned the slots it has visited (0 outside a
+	 * pass), and pass_behind the visited slots that became READY after
+	 * their visit, which this pass will not reach again.  All kept by
+	 * slot_set_state().  Owner-thread only, like the slots. */
+	uint32_t          n_ready;
+	uint32_t          pass_start;
+	uint32_t          pass_scanned;
+	uint32_t          pass_behind;
 } xtc_tnt_arena_t;
 
 /* A completion posted by a courier, drained by the shard. */
@@ -237,11 +256,20 @@ typedef struct xtc_tnt_shard {
 	 * one whose fiber never ran to completion: a loop stopped with a timer
 	 * pending frees the fiber, not its arg.  Guarded by comp_lock. */
 	struct xtc_tnt_timer_arg *timers;
-	/* Couriers' args (staged I/O in flight), for the same reason: a
-	 * courier parked on its fd when the runtime stops is freed with the
-	 * loop, not its arg or its io_send_owned buffer.  Guarded by
-	 * comp_lock. */
+	/* Every live courier's arg, for the same reason: a courier parked
+	 * on its fd or idle when the runtime stops is freed with the loop,
+	 * not its arg or its io_send_owned buffer.  Guarded by comp_lock. */
 	struct xtc_tnt_courier_arg *couriers;
+	/* The couriers of that list that have no op, newest first: the next
+	 * staged op goes to one of them instead of a new proc.  idle_low is
+	 * the fewest that were idle since the last courier_trim() (at
+	 * trim_at), which lets that many exit: an idle courier is kept only
+	 * while the shard's recent load has needed it.  Guarded by
+	 * comp_lock; trim_at is the shard fiber's own. */
+	struct xtc_tnt_courier_arg *idle;
+	uint32_t           n_idle;
+	uint32_t           idle_low;
+	int64_t            trim_at;
 
 	int stop;
 	uint64_t           ticks;
@@ -265,8 +293,80 @@ typedef struct xtc_tnt_runtime {
 	int stop;
 } xtc_tnt_runtime_t;
 
-/* The live runtime (one per process; xtc_tnt_run is not re-entrant). */
+/* The live runtime (one per process; xtc_tnt_run is not re-entrant).
+ * Published and read atomically: xtc_tnt_stop, xtc_tnt_send_from, and
+ * xtc_tnt_spawn_on read it from any thread. */
 static xtc_tnt_runtime_t *g_rt = NULL;
+
+/* A stop request no run has honored yet.  xtc_tnt_stop sets it before it
+ * looks for a runtime, and a run reads it after it has published its
+ * own (both seq_cst), so a stop that finds no runtime is seen by the run
+ * that is starting; one made with no run at all is kept for the next.
+ * The run it stops clears it. */
+static int g_stop_req;
+
+/* Calls from outside the system that hold the published runtime: an
+ * xtc_tnt_stop, xtc_tnt_send_from, or xtc_tnt_spawn_on between its
+ * rt_get() and rt_put().  A run that has unpublished its runtime waits
+ * for 0 before it frees it, so such a call on another thread never uses
+ * a freed runtime. */
+static int g_rt_users;
+
+/* The published runtime, held until rt_put(), or NULL (nothing held)
+ * when no system runs.  A call that finds none does not touch the
+ * count, so once a run has unpublished its runtime the count only
+ * falls, however many threads keep calling.  The second load is the
+ * caller's half of a Dekker pair with run_unpublish(): it stores NULL
+ * and then reads the count, this counts and then reads the pointer. */
+static xtc_tnt_runtime_t *
+rt_get(void)
+{
+	xtc_tnt_runtime_t *rt;
+
+	if (xtc_atomic_load_ptr(&g_rt, xtc_mo_seq_cst) == NULL)
+		return NULL;
+	xtc_atomic_fetch_add_i32(&g_rt_users, 1, xtc_mo_seq_cst);
+	rt = xtc_atomic_load_ptr(&g_rt, xtc_mo_seq_cst);
+	if (rt == NULL)
+		xtc_atomic_fetch_sub_i32(&g_rt_users, 1, xtc_mo_seq_cst);
+	return rt;
+}
+
+static void
+rt_put(void)
+{
+	xtc_atomic_fetch_sub_i32(&g_rt_users, 1, xtc_mo_seq_cst);
+}
+
+/* The start of a run, common to xtc_tnt_run and __xtc_tnt_run_sim: 1 if
+ * a stop was requested before it, which the run honors by not starting
+ * (the request is consumed). */
+static int
+run_stopped_early(void)
+{
+	return xtc_atomic_exchange_i32(&g_stop_req, 0, xtc_mo_seq_cst);
+}
+
+/* Publish a run's runtime, then pass on a stop that was requested since
+ * run_stopped_early(): its xtc_tnt_stop found no runtime to tell. */
+static void
+run_publish(xtc_tnt_runtime_t *rt)
+{
+	xtc_atomic_store_ptr(&g_rt, rt, xtc_mo_seq_cst);
+	if (xtc_atomic_load_i32(&g_stop_req, xtc_mo_seq_cst))
+		xtc_atomic_store_i32(&rt->stop, 1, xtc_mo_seq_cst);
+}
+
+/* The end of a run, before anything of the runtime is freed: unpublish
+ * it, so a call from now on finds none (a signal handler on this thread
+ * included), and wait for the calls that hold it. */
+static void
+run_unpublish(void)
+{
+	xtc_atomic_store_ptr(&g_rt, NULL, xtc_mo_seq_cst);
+	while (xtc_atomic_load_i32(&g_rt_users, xtc_mo_seq_cst) != 0)
+		__os_thread_yield();
+}
 
 /* Thread-local current turn frame.  Set while a handler runs. */
 typedef struct xtc_tnt_frame {
@@ -324,6 +424,36 @@ static inline void *
 slot_isolate(xtc_tnt_arena_t *ar, uint32_t slot)
 {
 	return ar->store + (size_t)slot * ar->type->stride;
+}
+
+/* Change a slot's state.  NB: every write of ->state after arena_init
+ * goes through here: it keeps the arena's count of READY slots, and a
+ * slot that is READY but not counted is never dispatched. */
+static inline void
+slot_set_state(xtc_tnt_arena_t *ar, uint32_t slot, uint8_t state)
+{
+	xtc_tnt_slot_t *meta = &ar->slots[slot];
+	int was = meta->state == XTC_TNT_SLOT_READY;
+	int is = state == XTC_TNT_SLOT_READY;
+	uint32_t dist, behind;
+
+	meta->state = state;
+	if (was == is)
+		return;
+	/* How far past the running pass's start the slot is: behind the
+	 * pass when the pass has visited that many slots. */
+	dist = slot >= ar->pass_start ? slot - ar->pass_start :
+	    slot + ar->slot_count - ar->pass_start;
+	behind = dist < ar->pass_scanned;
+	if (XTC_DST_BUG(XTC_DST_BUG_TNT_PASS_AHEAD))
+		behind = dist > ar->pass_scanned;
+	if (is) {
+		ar->n_ready++;
+		ar->pass_behind += behind;
+	} else {
+		ar->n_ready--;
+		ar->pass_behind -= behind;
+	}
 }
 
 /* ---- Completion ring ---------------------------------------------- */
@@ -470,7 +600,7 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	iso = slot_isolate(ar, slot);
 
 	memset(iso, 0, ar->type->stride);
-	meta->state = XTC_TNT_SLOT_READY;
+	slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 	meta->type_id = ar->type->id;
 	meta->mbox_head = meta->mbox_tail = NULL;
 	meta->mbox_depth = 0;
@@ -495,7 +625,7 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	if (tr.kind == XTC_TNT_CRASH) {
 		/* init failed: reclaim the slot, bump gen. */
 		frame_drop_staged(&frame);
-		meta->state = XTC_TNT_SLOT_FREE;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_FREE);
 		meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
 		ar->free_list[ar->free_top++] = slot;
 		*err = XTC_TNT_SPAWN_INIT_FAILED;
@@ -508,24 +638,24 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	switch (tr.kind) {
 	case XTC_TNT_DONE:
 		/* init says done immediately: tear down. */
-		meta->state = XTC_TNT_SLOT_FREE;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_FREE);
 		meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
 		ar->free_list[ar->free_top++] = slot;
 		break;
 	case XTC_TNT_WAIT_MESSAGE:
 		/* If init queued a message into our own mailbox (a self-send),
 		 * we are immediately READY; otherwise park. */
-		meta->state = (meta->mbox_depth > 0)
-		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
+		slot_set_state(ar, slot, (meta->mbox_depth > 0)
+		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE);
 		break;
 	case XTC_TNT_WAIT_IO:
 		/* init staged I/O; commit it (handled by caller-side commit
 		 * below via the frame).  We commit here using the frame copy. */
-		meta->state = XTC_TNT_SLOT_WAIT_IO;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_WAIT_IO);
 		break;
 	case XTC_TNT_YIELD:
 	default:
-		meta->state = XTC_TNT_SLOT_READY;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 		break;
 	}
 
@@ -556,7 +686,7 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 	}
 	meta->mbox_head = meta->mbox_tail = NULL;
 	meta->mbox_depth = 0;
-	meta->state = XTC_TNT_SLOT_FREE;
+	slot_set_state(ar, slot, XTC_TNT_SLOT_FREE);
 	/* Generation bump: any handle to the old generation is now stale. */
 	meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
 	ar->free_list[ar->free_top++] = slot;
@@ -565,9 +695,14 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 /* ---- I/O commit (spawn couriers) ---------------------------------- */
 
 /* Courier argument: heap-allocated, owned by the courier while it runs,
- * and on shard->couriers until then so a stopped runtime frees it. */
+ * and on shard->couriers until then so a stopped runtime frees it.  The
+ * op fields describe the op the courier is running; the shard writes the
+ * next one after taking the courier off shard->idle, then signals wake. */
 typedef struct xtc_tnt_courier_arg {
 	struct xtc_tnt_courier_arg *prev, *next; /* on shard->couriers */
+	struct xtc_tnt_courier_arg *idle_next;   /* on shard->idle */
+	xtc_notify_t     *wake;          /* ends the courier's idle wait */
+	int               quit;          /* woken to exit, not for an op */
 	xtc_tnt_shard_t  *shard;
 	xtc_tnt_handle_t  target;
 	uint16_t      kind;
@@ -604,19 +739,32 @@ courier_unlink(xtc_tnt_courier_arg_t *ca)
 	pthread_mutex_unlock(&sh->comp_lock);
 }
 
-/* Commit a single staged op by spawning a courier. */
+/* Commit a single staged op: hand it to an idle courier, or to a new
+ * one when none is idle. */
 static void
 xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target, xtc_tnt_staged_io_t *s,
                   xtc_tnt_slot_t *meta)
 {
-	xtc_tnt_courier_arg_t *ca = NULL;
+	xtc_tnt_courier_arg_t *ca;
 	xtc_proc_opts_t popts = XTC_PROC_OPTS_INIT;
 	xtc_pid_t pid;
+	int spawn = 0;
 
-	if (__os_calloc(1, sizeof(*ca), (void **)&ca) != XTC_OK) {
-		if (s->owned != NULL)
-			__os_free(s->owned);
-		return;
+	(void)__xtc_mtx_lock(&sh->comp_lock);
+	if ((ca = sh->idle) != NULL) {
+		sh->idle = ca->idle_next;
+		if (--sh->n_idle < sh->idle_low)
+			sh->idle_low = sh->n_idle;
+	}
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
+
+	if (ca == NULL) {
+		if (__os_calloc(1, sizeof(*ca), (void **)&ca) != XTC_OK) {
+			if (s->owned != NULL)
+				__os_free(s->owned);
+			return;
+		}
+		spawn = 1;
 	}
 	ca->shard = sh;
 	ca->target = target;
@@ -626,26 +774,66 @@ xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target, xtc_tnt_stag
 	ca->send_len = s->send_len;
 	ca->owned = s->owned;
 
-	popts.name = "tnt-io";
-	courier_link(ca);
-	if (xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts, &pid)
-	    != XTC_OK) {
-		courier_unlink(ca);
-		if (ca->owned != NULL)
-			__os_free(ca->owned);
-		__os_free(ca);
-		return;
+	if (!spawn) {
+		(void)xtc_notify_signal(ca->wake);
+	} else {
+		popts.name = "tnt-io";
+		courier_link(ca);
+		if (xtc_notify_create(NULL, &ca->wake) != XTC_OK ||
+		    xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts,
+		        &pid) != XTC_OK) {
+			courier_unlink(ca);
+			if (ca->owned != NULL)
+				__os_free(ca->owned);
+			xtc_notify_destroy(ca->wake);
+			__os_free(ca);
+			return;
+		}
 	}
 	if (meta != NULL)
 		meta->io_pending++;
 }
 
-/* Courier fiber: park on the fd, perform the op, post a completion,
- * wake the shard. */
+/* Let the idle couriers the shard's load has stopped needing exit:
+ * those that have had no op since the last trim, which are the oldest
+ * idle_low of the list.  At most one trim per XTC_TNT_COURIER_IDLE_NS;
+ * the shard calls this before each park and every
+ * XTC_TNT_COURIER_TRIM_TICKS ticks, so the couriers a burst needed
+ * outlive it by two such periods at most on a parking shard. */
 static void
-xtc_tnt_courier_main(void *arg)
+courier_trim(xtc_tnt_shard_t *sh)
 {
-	xtc_tnt_courier_arg_t *ca = arg;
+	xtc_tnt_courier_arg_t *ca, **link;
+	uint32_t keep;
+	int64_t now = 0;
+
+	(void)__os_clock_mono(&now);
+	if (now - sh->trim_at < XTC_TNT_COURIER_IDLE_NS)
+		return;
+	sh->trim_at = now;
+
+	(void)__xtc_mtx_lock(&sh->comp_lock);
+	keep = sh->n_idle - sh->idle_low;
+	sh->idle_low = sh->n_idle = keep;
+	for (link = &sh->idle; keep > 0; keep--)
+		link = &(*link)->idle_next;
+	ca = *link;
+	*link = NULL;
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
+	while (ca != NULL) {
+		xtc_tnt_courier_arg_t *next = ca->idle_next;
+
+		ca->quit = 1;
+		(void)xtc_notify_signal(ca->wake);
+		ca = next;
+	}
+}
+
+/* Run a courier's op: park on the fd, perform the op, post a
+ * completion, wake the shard. */
+static void
+courier_run_op(xtc_tnt_courier_arg_t *ca)
+{
 	xtc_tnt_shard_t *sh = ca->shard;
 	xtc_tnt_completion_t c;
 	uint32_t interest;
@@ -740,11 +928,37 @@ xtc_tnt_courier_main(void *arg)
 	}
 
 post:
-	if (ca->owned != NULL)
+	if (ca->owned != NULL) {
 		__os_free(ca->owned);              /* io_send_owned: sent */
+		ca->owned = NULL;
+	}
 	(void)comp_push(sh, &c);
 	shard_wake(sh);
+}
+
+/* Courier fiber: run the op it was spawned for, then wait on shard->idle
+ * for the shard to hand it the next one.  A proc per op costs a spawn
+ * and an exit, and a stack mapped and unmapped for each op once more
+ * are in flight than the thread keeps stacks for. */
+static void
+xtc_tnt_courier_main(void *arg)
+{
+	xtc_tnt_courier_arg_t *ca = arg;
+	xtc_tnt_shard_t *sh = ca->shard;
+
+	do {
+		courier_run_op(ca);
+		(void)__xtc_mtx_lock(&sh->comp_lock);
+		ca->idle_next = sh->idle;
+		sh->idle = ca;
+		sh->n_idle++;
+		(void)__xtc_mtx_unlock(&sh->comp_lock);
+		/* Signalled only once this courier is off the idle list,
+		 * with its next op written or quit set. */
+		(void)xtc_notify_wait(ca->wake, XTC_FOREVER);
+	} while (!ca->quit);
 	courier_unlink(ca);
+	xtc_notify_destroy(ca->wake);
 	__os_free(ca);
 }
 
@@ -867,17 +1081,19 @@ xtc_tnt_send_result_t
 xtc_tnt_send_from(xtc_tnt_handle_t source, xtc_tnt_handle_t to,
     uint16_t tag, const void *payload, size_t payload_size)
 {
-	xtc_tnt_runtime_t *rt = g_rt;
+	xtc_tnt_runtime_t *rt;
 	xtc_tnt_shard_t *dst;
 	xtc_tnt_message_t m;
 	xtc_tnt_send_result_t r;
 	uint8_t d;
 
-	if (rt == NULL || tag < XTC_TNT_USER_TAG_BASE)
+	if (tag < XTC_TNT_USER_TAG_BASE || (rt = rt_get()) == NULL)
 		return XTC_TNT_SEND_STALE_HANDLE;
 	d = xtc_tnt_handle_shard(to);
-	if (d >= rt->shard_count || (dst = rt->shards[d]) == NULL)
+	if (d >= rt->shard_count || (dst = rt->shards[d]) == NULL) {
+		rt_put();
 		return XTC_TNT_SEND_STALE_HANDLE;
+	}
 	if (payload_size > XTC_TNT_MAX_PAYLOAD_SIZE)
 		payload_size = XTC_TNT_MAX_PAYLOAD_SIZE;
 	memset(&m, 0, sizeof(m));
@@ -889,6 +1105,7 @@ xtc_tnt_send_from(xtc_tnt_handle_t source, xtc_tnt_handle_t to,
 	(void)__xtc_mtx_lock(&dst->ext_lock);
 	r = xring_push(dst->ext, dst, to, &m);
 	(void)__xtc_mtx_unlock(&dst->ext_lock);
+	rt_put();
 	return r;
 }
 
@@ -929,8 +1146,12 @@ xtc_tnt_deliver(xtc_tnt_shard_t *sh, xtc_tnt_handle_t to, const xtc_tnt_message_
 	meta->mbox_depth++;
 
 	/* A parked WAIT_MESSAGE slot becomes READY. */
-	if (meta->state == XTC_TNT_SLOT_WAIT_MESSAGE)
-		meta->state = XTC_TNT_SLOT_READY;
+	if (meta->state == XTC_TNT_SLOT_WAIT_MESSAGE) {
+		if (XTC_DST_BUG(XTC_DST_BUG_TNT_READY_UNCOUNTED))
+			meta->state = XTC_TNT_SLOT_READY;
+		else
+			slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
+	}
 
 	/* If the target is on another shard's thread, wake it. */
 	if (sh != tl_shard)
@@ -1123,21 +1344,23 @@ xtc_tnt_spawn_error_t
 xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id, const void *args,
              size_t args_size)
 {
-	xtc_tnt_runtime_t *rt = g_rt;
+	xtc_tnt_runtime_t *rt = rt_get();
 	xtc_tnt_shard_t *sh;
 	xtc_tnt_spawn_req_t *req = NULL;
 
-	if (rt == NULL || shard >= rt->shard_count)
+	if (rt == NULL)
 		return XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED;
-	sh = rt->shards[shard];
-	if (sh == NULL)
+	if (shard >= rt->shard_count || (sh = rt->shards[shard]) == NULL) {
+		rt_put();
 		return XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED;
+	}
 	if (args_size > XTC_TNT_MAX_INIT_ARGS_SIZE)
 		args_size = XTC_TNT_MAX_INIT_ARGS_SIZE;
 
-	if (__os_calloc(1, sizeof(*req), (void **)&req) != XTC_OK ||
-	    req == NULL)
+	if (__os_calloc(1, sizeof(*req), (void **)&req) != XTC_OK) {
+		rt_put();
 		return XTC_TNT_SPAWN_ARENA_FULL;
+	}
 	req->type_id = type_id;
 	req->args_size = args_size;
 	if (args && args_size)
@@ -1152,6 +1375,7 @@ xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id, const void *args,
 	sh->spawn_tail = req;
 	(void)__xtc_mtx_unlock(&sh->spawn_lock);
 	shard_wake(sh);
+	rt_put();
 	return XTC_TNT_SPAWN_OK;
 }
 
@@ -1201,16 +1425,16 @@ dispatch_slot(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
 		slot_teardown(ar, slot);
 		return 1;
 	case XTC_TNT_WAIT_IO:
-		meta->state = XTC_TNT_SLOT_WAIT_IO;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_WAIT_IO);
 		commit_staged_io(sh, &frame, meta);
 		return 0;
 	case XTC_TNT_WAIT_MESSAGE:
-		meta->state = (meta->mbox_depth > 0)
-		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
+		slot_set_state(ar, slot, (meta->mbox_depth > 0)
+		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE);
 		return 0;
 	case XTC_TNT_YIELD:
 	default:
-		meta->state = XTC_TNT_SLOT_READY;
+		slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 		return 0;
 	}
 }
@@ -1315,20 +1539,57 @@ drain_completions(xtc_tnt_shard_t *sh)
 				slot_teardown(ar, slot);
 				break;
 			case XTC_TNT_WAIT_IO:
-				meta->state = XTC_TNT_SLOT_WAIT_IO;
+				slot_set_state(ar, slot, XTC_TNT_SLOT_WAIT_IO);
 				commit_staged_io(sh, &frame, meta);
 				break;
 			case XTC_TNT_WAIT_MESSAGE:
-				meta->state = (meta->mbox_depth > 0)
-				    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
+				slot_set_state(ar, slot, (meta->mbox_depth > 0)
+				    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE);
 				break;
 			default:
-				meta->state = XTC_TNT_SLOT_READY;
+				slot_set_state(ar, slot, XTC_TNT_SLOT_READY);
 				break;
 			}
 		}
 	}
 }
+
+#if defined(XTC_DIAGNOSTIC)
+/*
+ * DIAGNOSTIC: recount an arena's READY slots, and those of them among
+ * the first `scanned` slots from pass_start, and compare with n_ready
+ * and with `behind`.  A difference means some write of a slot's state
+ * did not go through slot_set_state(); abort at the tick that shows it
+ * rather than leave a READY slot that no tick will dispatch.  Compiled
+ * out in a normal build.
+ */
+static void
+arena_check_ready(const xtc_tnt_shard_t *sh, const xtc_tnt_arena_t *ar,
+    uint32_t scanned, uint32_t behind)
+{
+	uint32_t i, ready = 0, visited = 0;
+
+	for (i = 0; i < ar->slot_count; i++) {
+		uint32_t dist = i >= ar->pass_start ? i - ar->pass_start :
+		    i + ar->slot_count - ar->pass_start;
+
+		if (ar->slots[i].state != XTC_TNT_SLOT_READY)
+			continue;
+		ready++;
+		if (dist < scanned)
+			visited++;
+	}
+	if (ready != ar->n_ready || visited != behind) {
+		fprintf(stderr,
+		    "XTC DIAGNOSTIC: tnt shard %u arena \"%s\": n_ready %u "
+		    "with %u behind the pass, but %u slots are READY and %u "
+		    "of them behind it\n", (unsigned)sh->id, ar->type->name,
+		    (unsigned)ar->n_ready, (unsigned)behind, (unsigned)ready,
+		    (unsigned)visited);
+		abort();
+	}
+}
+#endif
 
 /* One scheduler tick: drain external inputs, then for each type, for
  * each READY slot (budgeted), pop the head message and dispatch.
@@ -1349,16 +1610,31 @@ shard_tick(xtc_tnt_shard_t *sh)
 		    ? ar->type->budget_weight : ar->slot_count;
 		uint32_t scanned = 0;
 		uint32_t dispatched = 0;
+		uint32_t again = 0;   /* dispatched, and READY again */
+		uint32_t cursor = ar->cursor;
 
-		while (scanned < ar->slot_count && dispatched < budget) {
-			uint32_t slot = ar->cursor;
-			xtc_tnt_slot_t *meta;
+		/* A pass visits each slot once, from the cursor, and ends
+		 * at the budget or once no slot it has yet to visit is
+		 * READY: the READY ones it has passed are those it left
+		 * READY (again) and those made READY behind it since
+		 * (pass_behind).  The slot_count bound keeps a count that
+		 * is too high to the cost of the full circle. */
+		ar->pass_start = cursor;
+		while (dispatched < budget &&
+		    ar->n_ready > again + ar->pass_behind &&
+		    scanned < ar->slot_count) {
+			uint32_t slot = cursor;
+			xtc_tnt_slot_t *meta = &ar->slots[slot];
 
-			ar->cursor = (ar->cursor + 1) % ar->slot_count;
-			scanned++;
-			meta = &ar->slots[slot];
-			if (meta->state != XTC_TNT_SLOT_READY)
+			if (++cursor == ar->slot_count)
+				cursor = 0;
+			if (meta->state != XTC_TNT_SLOT_READY) {
+				scanned++;
 				continue;
+			}
+			/* The slots before this one are behind the pass
+			 * for whatever its handler does. */
+			ar->pass_scanned = scanned++;
 
 			if (meta->mbox_depth > 0) {
 				/* Pop head message, dispatch. */
@@ -1378,10 +1654,26 @@ shard_tick(xtc_tnt_shard_t *sh)
 				memset(&msg, 0, sizeof(msg));
 				(void)dispatch_slot(sh, ar, slot, &msg);
 			}
+			if (meta->state == XTC_TNT_SLOT_READY)
+				again++;
 			ran++;
 			dispatched++;
 		}
+#if defined(XTC_DIAGNOSTIC)
+		arena_check_ready(sh, ar, scanned, again + ar->pass_behind);
+#endif
+		/* Only the budget moves the cursor: a pass that ran out of
+		 * READY slots would have come round to where it began. */
+		if (dispatched == budget &&
+		    !XTC_DST_BUG(XTC_DST_BUG_TNT_CURSOR_REWIND))
+			ar->cursor = cursor;
+		ar->pass_scanned = 0;
+		ar->pass_behind = 0;
 	}
+#if defined(XTC_DIAGNOSTIC)
+	for (ai = 0; ai < sh->n_arenas; ai++)
+		arena_check_ready(sh, &sh->arenas[ai], 0, 0);
+#endif
 	return ran;
 }
 
@@ -1407,13 +1699,9 @@ shard_has_ready(xtc_tnt_shard_t *sh)
 			return 1;
 	if (xring_pending(sh->ext))
 		return 1;
-	for (ai = 0; ai < sh->n_arenas; ai++) {
-		xtc_tnt_arena_t *ar = &sh->arenas[ai];
-		uint32_t i;
-		for (i = 0; i < ar->slot_count; i++)
-			if (ar->slots[i].state == XTC_TNT_SLOT_READY)
-				return 1;
-	}
+	for (ai = 0; ai < sh->n_arenas; ai++)
+		if (sh->arenas[ai].n_ready > 0)
+			return 1;
 	return 0;
 }
 
@@ -1428,8 +1716,10 @@ xtc_tnt_shard_main(void *arg)
 	tl_shard = sh;
 
 	/* Boot isolate: shard 0 auto-spawns one instance of spec.boot_type
-	 * (Tina's boot spec spawns a root).  boot_type < 0 disables it. */
-	if (sh->id == 0 && sh->spec->boot_type >= 0) {
+	 * (Tina's boot spec spawns a root).  boot_type < 0 disables it, and
+	 * a system stopped before this shard started does not boot. */
+	if (sh->id == 0 && sh->spec->boot_type >= 0 &&
+	    !xtc_atomic_load_i32(&sh->rt->stop, xtc_mo_seq_cst)) {
 		xtc_tnt_arena_t *ar = shard_arena(sh,
 		    (uint8_t)sh->spec->boot_type);
 		if (ar != NULL) {
@@ -1440,6 +1730,9 @@ xtc_tnt_shard_main(void *arg)
 
 	for (;;) {
 		(void)shard_tick(sh);
+		/* For a shard that never parks. */
+		if ((++sh->ticks & (XTC_TNT_COURIER_TRIM_TICKS - 1)) == 0)
+			courier_trim(sh);
 
 		if (xtc_atomic_load_i32(&sh->stop, xtc_mo_seq_cst) ||
 		    xtc_atomic_load_i32(&sh->rt->stop, xtc_mo_seq_cst)) {
@@ -1517,6 +1810,7 @@ xtc_tnt_shard_main(void *arg)
 			xtc_atomic_store_i32(&sh->sleeping, 0, xtc_mo_seq_cst);
 			continue;
 		}
+		courier_trim(sh);
 		{
 			uint32_t revents = 0;
 			(void)xtc_proc_wait_fd(sh->wake_rd,
@@ -1529,6 +1823,10 @@ xtc_tnt_shard_main(void *arg)
 		xtc_atomic_store_i32(&sh->sleeping, 0, xtc_mo_seq_cst);
 	}
 
+	/* Stop the executor from inside its run: xtc_exec_run starts by
+	 * clearing a stop that reached the executor before it, which is
+	 * where a stop made while the system was starting went. */
+	(void)xtc_exec_stop(sh->rt->exec);
 	tl_shard = NULL;
 }
 
@@ -1760,12 +2058,13 @@ shard_destroy(xtc_tnt_shard_t *sh)
 		sh->timers = ta->next;
 		__os_free(ta);
 	}
-	/* Couriers parked on their fds when it stopped, likewise. */
+	/* Couriers parked on their fds or idle when it stopped, likewise. */
 	while (sh->couriers != NULL) {
 		xtc_tnt_courier_arg_t *ca = sh->couriers;
 		sh->couriers = ca->next;
 		if (ca->owned != NULL)
 			__os_free(ca->owned);
+		xtc_notify_destroy(ca->wake);
 		__os_free(ca);
 	}
 
@@ -1826,6 +2125,8 @@ xtc_tnt_run(const xtc_tnt_spec_t *uspec)
 
 	if ((rc = spec_in(&spec, uspec)) != XTC_OK)
 		return rc;
+	if (run_stopped_early())
+		return XTC_OK;
 
 	if (__os_calloc(1, sizeof(*rt), (void **)&rt) != XTC_OK)
 		return XTC_E_NOMEM;
@@ -1848,7 +2149,7 @@ xtc_tnt_run(const xtc_tnt_spec_t *uspec)
 		}
 	}
 
-	g_rt = rt;
+	run_publish(rt);
 
 	/* Place one shard bootstrap task on each loop.  Each bootstrap
 	 * runs on its target loop and spawns that loop's long-lived shard
@@ -1865,11 +2166,12 @@ xtc_tnt_run(const xtc_tnt_spec_t *uspec)
 	/* Run.  Blocks until xtc_tnt_stop / exec stop. */
 	rc = xtc_exec_run(rt->exec);
 
+	run_unpublish();
 	xtc_exec_destroy(rt->exec);
-	g_rt = NULL;
 	for (i = 0; i < rt->shard_count; i++)
 		shard_destroy(rt->shards[i]);
 	__os_free(rt);
+	xtc_atomic_store_i32(&g_stop_req, 0, xtc_mo_seq_cst);
 	return rc;
 }
 
@@ -1903,6 +2205,8 @@ __xtc_tnt_run_sim(const xtc_tnt_spec_t *uspec, uint64_t seed, long max_steps)
 
 	if ((rc = spec_in(&spec, uspec)) != XTC_OK)
 		return rc;
+	if (run_stopped_early())
+		return XTC_OK;
 
 	if (__os_calloc(1, sizeof(*rt), (void **)&rt) != XTC_OK)
 		return XTC_E_NOMEM;
@@ -1925,7 +2229,7 @@ __xtc_tnt_run_sim(const xtc_tnt_spec_t *uspec, uint64_t seed, long max_steps)
 		}
 	}
 
-	g_rt = rt;
+	run_publish(rt);
 
 	for (i = 0; i < spec.shard_count; i++) {
 		xtc_task_t *t = NULL;
@@ -1938,30 +2242,43 @@ __xtc_tnt_run_sim(const xtc_tnt_spec_t *uspec, uint64_t seed, long max_steps)
 
 	rc = xtc_sim_exec_run(rt->exec, seed, max_steps);
 
+	run_unpublish();
 	xtc_exec_destroy(rt->exec);
-	g_rt = NULL;
 	for (i = 0; i < rt->shard_count; i++)
 		shard_destroy(rt->shards[i]);
 	__os_free(rt);
+	xtc_atomic_store_i32(&g_stop_req, 0, xtc_mo_seq_cst);
 	return rc;
 }
 
+/* NB: a signal handler calls this.  It takes no lock and allocates
+ * nothing: atomic stores, and one system call per shard and per loop to
+ * wake them (a write(2); a kevent(2) for a loop of the kqueue backend).
+ * Under the simulator, where no signal comes, the shard's wake is a
+ * message instead.  It leaves errno as it found it. */
 void
 xtc_tnt_stop(void)
 {
-	xtc_tnt_runtime_t *rt = g_rt;
+	xtc_tnt_runtime_t *rt;
+	int saved_errno = errno;
 	int i;
-	if (rt == NULL)
-		return;
-	xtc_atomic_store_i32(&rt->stop, 1, xtc_mo_seq_cst);
-	for (i = 0; i < rt->shard_count; i++) {
-		if (rt->shards[i]) {
-			xtc_atomic_store_i32(&rt->shards[i]->stop, 1,
-			    xtc_mo_seq_cst);
-			shard_wake(rt->shards[i]);
+
+	/* Record the request before looking for a runtime: see g_stop_req. */
+	if (!XTC_DST_BUG(XTC_DST_BUG_TNT_STOP_UNLATCHED))
+		xtc_atomic_store_i32(&g_stop_req, 1, xtc_mo_seq_cst);
+	if ((rt = rt_get()) != NULL) {
+		xtc_atomic_store_i32(&rt->stop, 1, xtc_mo_seq_cst);
+		for (i = 0; i < rt->shard_count; i++) {
+			if (rt->shards[i]) {
+				xtc_atomic_store_i32(&rt->shards[i]->stop, 1,
+				    xtc_mo_seq_cst);
+				shard_wake(rt->shards[i]);
+			}
 		}
+		(void)xtc_exec_stop(rt->exec);
+		rt_put();
 	}
-	(void)xtc_exec_stop(rt->exec);
+	errno = saved_errno;
 }
 
 #else  /* _WIN32: tnt is a POSIX feature (raw socket I/O in the couriers) */

@@ -297,8 +297,11 @@ XTC_API xtc_tnt_send_result_t xtc_tnt_send(xtc_tnt_handle_t to, uint16_t tag,
  * `source` is what the receiver sees as msg->body.user.source.  The
  * message goes into the target shard's external ring and reaches the
  * mailbox on the target's next tick; a full ring drops it with
- * XTC_TNT_SEND_MAILBOX_FULL.  Valid only while the system is running
- * (between xtc_tnt_run and its return).
+ * XTC_TNT_SEND_MAILBOX_FULL.  With no system running it is refused
+ * (XTC_TNT_SEND_STALE_HANDLE).  A call in progress when the system
+ * stops is safe: xtc_tnt_run waits for it before it frees the system
+ * (3.0; before, such a call could use freed memory).  The same holds
+ * for xtc_tnt_spawn_on and xtc_tnt_stop.
  *
  * @context ANY
  */
@@ -399,26 +402,47 @@ XTC_API void *xtc_tnt_scratch_arena(size_t size);
 /* ---- Boot ---------------------------------------------------------
  *
  * Validate the spec, carve all arenas from boot-time slab caches, pin
- * one shard proc per loop, and enter the run loop.  Blocks until the
- * system stops (xtc_tnt_stop from any thread, or all shards idle).  Returns
+ * one shard proc per loop, and enter the run loop.  Blocks until
+ * xtc_tnt_stop (an idle system keeps running).  Returns
  * XTC_OK-style 0 on clean shutdown, negative on a boot failure: XTC_E_INVAL
- * for a spec whose .size is 0 or that names no types or shards.
+ * for a spec whose .size is 0 or that names no types or shards.  A stop
+ * requested before the call makes it return XTC_OK at once, having
+ * started nothing (see xtc_tnt_stop).
  *
  * @context THREAD
  */
 XTC_API int xtc_tnt_run(const xtc_tnt_spec_t *spec);
 
-/* Request the running system to stop (kicks every shard).  Safe to
- * call from a signal handler or another thread.
+/* Request the system to stop (kicks every shard); xtc_tnt_run then
+ * returns XTC_OK.  Safe to call from a signal handler or another thread,
+ * and at any time (3.0).  A request made while xtc_tnt_run is starting
+ * the system stops it as soon as it is up; one that comes before the
+ * shards have started also keeps the boot Isolate from being spawned.
+ * A request made while no system runs is kept: the next
+ * xtc_tnt_run returns XTC_OK at once and uses the request up, so the
+ * call after that one starts.  A run that started clears, as it ends,
+ * any request made during it: a second stop that arrives while a run is
+ * ending is not carried to the next call.  Before 3.0 both were lost,
+ * and a signal handler installed before xtc_tnt_run could not stop a
+ * system that was still starting.
  *
  * @context ANY
  */
 XTC_API void xtc_tnt_stop(void);
 
-/* Spawn an Isolate from OUTSIDE the shard fibers (e.g. from main before
- * xtc_tnt_run, or from a non-isolate listener).  Routes the spawn onto
- * the target shard and runs the init synchronously on that shard's next
- * tick.  shard is 0..shard_count-1.  Thread-safe.
+/* Spawn an Isolate from OUTSIDE the shard fibers (a listener thread, a
+ * proc on another loop).  Routes the spawn onto the target shard and
+ * runs the init synchronously on that shard's next tick.  shard is
+ * 0..shard_count-1.  Thread-safe.
+ *
+ * Valid only while the system runs.  With no system (before xtc_tnt_run
+ * has built it, or after it has stopped) nothing is spawned and the
+ * result is XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED; the spec that would say
+ * whether the shard and the type exist is not known yet, so the request
+ * is not kept.  A caller outside the system cannot see when it is up.
+ * The place to spawn a system's first Isolates, and to start whatever
+ * will call this, is the init of the boot Isolate (spec.boot_type): it
+ * runs on shard 0 once every shard exists.
  *
  * @context ANY
  */

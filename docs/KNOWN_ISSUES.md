@@ -6,6 +6,213 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an `xtc_tnt` shard examined every Isolate slot on every tick
+
+A shard's tick walked all `slot_count` slots of every Isolate type
+looking for READY ones, with a division per slot to wrap its cursor,
+and the shard walked them again to decide whether to park.  The cost
+did not depend on how many Isolates had anything to do.  Isolates
+that wait for I/O are never READY (a completion calls the handler
+directly), so a server's tick found nothing and still paid for every
+slot: examples/08_tnt's echo server, with 4096 slots, spent 69% of its
+cycles in that walk at one connection, and no round trip could finish
+in less than one walk, about 99 microseconds.
+
+Each type's arena now counts its READY slots.  A tick skips an arena
+with none, stops its pass once no slot ahead of it can be READY, and
+the park test reads the counts.  The order in which handlers run is
+unchanged: the pass still starts at the cursor, and only a pass that
+the budget ended moves it, to the same slot as before.  A program
+that sends, spawns, yields, waits, and exits at random across three
+types with different budgets ran its handlers in the same order on
+both libraries for 600 seeds.  Built with `--enable-diagnostic`, a
+shard recounts after every pass and aborts on a difference.
+
+Measured on a 2-socket 112-core x86-64 Linux host, turbo off, with the
+08_tnt echo server on nine cores and a closed-loop load generator on
+nine others, 64-byte messages, five 30 s runs per point with the two
+libraries interleaved (median, and the paired change with its range):
+
+| shards x connections | before | after | change | p50 before -> after |
+|---|---|---|---|---|
+| 1 x 1 | 9.93k round trips/s | 40.6k | +310% (+306 to +311) | 99.3 -> 24.3 us |
+| 1 x 8 | 30.0k | 62.6k | +107% (+61 to +125) | 283 -> 126 us |
+| 1 x 64 | 62.3k | 67.6k | +8.5% (+7.1 to +19.2) | 1024 -> 942 us |
+| 8 x 1 | 9.86k | 39.8k | +303% (+297 to +309) | 99.3 -> 24.6 us |
+| 8 x 8 | 78.9k | 310k | +293% (+288 to +293) | 100 -> 25.3 us |
+| 8 x 64 | 265k | 489k | +84% (+79 to +106) | 209 -> 129 us |
+| 8 x 512 | 482k | 534k | +10.9% (+8.4 to +13.5) | 1040 -> 950 us |
+
+The same library against itself moved by 0.2% at 1 x 1 and by up to
+2.7% at 8 x 512.  At 1 x 8 and 8 x 64 the old library settles on two
+or three walks per round trip from run to run, which is the wide range
+there.  With 512 or more connections on one shard another cost
+dominated and this change did nothing (-0.6% to -0.2%, inside the
+noise; the next entry).
+
+The count is not free.  Where every Isolate is READY on every tick
+nothing is skipped and the bookkeeping is all cost, about 1 ns a
+handler call: 4096 Isolates that yield every turn took 27.2 ns a turn
+before and 28.4 after (+4.4%), and 4096 that each pass a message to
+the next, 39.2 and 40.3 (+2.8%).  With one of 4096 READY per tick a
+turn fell from 27.4 us to 2.64 us.  (One pinned core of a 48-core
+x86-64 Linux host, five runs each, every run within 0.2 ns of its
+median.)
+
+Planted bugs 289 (`TNT_READY_UNCOUNTED`: a delivery marks an Isolate
+READY without counting it, so it never runs), 290
+(`TNT_CURSOR_REWIND`: the cursor goes back after a pass the budget
+ended, so Isolates past the budget never run), and 292
+(`TNT_PASS_AHEAD`: the pass takes a slot made READY ahead of it for
+one behind it, ends early, and an Isolate that is READY ahead of it
+never runs) are each caught by `test_sim_tnt` at its first seed, on a
+build without the recount.  The test gained a bound on how long a
+queued message may wait, more always-READY Isolates than their budget,
+a check of the order two slots are served in, an Isolate woken behind
+the pass and one that stays READY ahead of it, and the count's three
+updates outside a pass: an init that fails, and a timer's turn that
+finds mail queued and returns to waiting for a message or for I/O.
+
+## FIXED (main): an `xtc_tnt` shard spawned a proc for every I/O operation
+
+Every staged recv, send, and close was carried out by a courier proc
+spawned for it, which exited after the one operation: a spawn and an
+exit per operation.  A thread also keeps only 64 fiber stacks for
+reuse, so a shard with more than 64 operations in flight (more than 64
+connections waiting in a recv) mapped and unmapped a stack for most of
+them; with several shards those calls queue on the process's
+address-space lock.  The 08_tnt echo server did 62k round trips a
+second with 64 connections on one shard and 29k with 512, and eight
+shards did 482k at 512 connections and 36k at 4096.
+
+A courier that has posted its completion now waits for the shard's
+next operation; the shard spawns one only when none is waiting.  A
+shard therefore holds as many couriers as it has had operations in
+flight at once, which is what it held at its peak before, and no more.
+Couriers that have had no operation since the last check are let go:
+the shard checks at most every 100 ms, before each park and every 1024
+ticks, and a courier goes at the second check after its last
+operation.  Measured, that is 0.2 s after a burst on a shard that
+keeps running and 0.4 s on one that parks (it parks 200 ms at a
+time).  The change is inside `src/orc/tnt.c`; nothing else that
+spawns pays for it or gains from it.
+
+Measured as in the entry above (same host, same runs, the libraries
+interleaved; this change alone against the old library):
+
+| shards x connections | before | after | change | p50 before -> after |
+|---|---|---|---|---|
+| 1 x 64 | 62.3k round trips/s | 75.5k | +23% (+19 to +31) | 1.02 -> 0.84 ms |
+| 1 x 512 | 29.3k | 74.4k | +150% (+144 to +156) | 17.3 -> 6.8 ms |
+| 1 x 4096 | 27.4k | 59.0k | +117% (+108 to +122) | 149 -> 69 ms |
+| 2 x 512 | 39.1k | 160k | +311% (+229 to +319) | 13.1 -> 3.1 ms |
+| 4 x 512 | 65.9k | 316k | +373% (+324 to +406) | 7.9 -> 1.6 ms |
+| 8 x 512 | 482k | 604k | +23.5% (+22.0 to +26.7) | 1.04 -> 0.84 ms |
+| 8 x 4096 | 36.5k | 613k | +1529% (+1495 to +1599) | 112 -> 6.6 ms |
+
+It also helps below 64 connections a shard, where no stack was being
+mapped, because the spawn and exit are gone: 1 x 1 and 8 x 8 +3.2% and
++3.4% (every run above the old library's).  With both this and the
+READY count: 1 x 1 43.7k round trips a second (p50 22.5 us), 8 x 64
+613k, 8 x 512 678k, 8 x 4096 625k.
+
+Memory: the peak is unchanged, and the dips are gone.  A connection
+waiting in a recv holds a courier, with its 64 KiB stack and guard
+page, in both libraries, so 4096 idle connections on one shard are
+32.4 MiB resident and 8268 mappings before and 33.0 MiB and 8268
+after (the 0.6 MiB is each courier's wake-up object).  Peak resident
+memory over the 30 s runs above: 33.2 MiB before and 33.4 after at
+1 x 4096, 35.1 and 34.2 at 8 x 4096.  Under load the old library,
+unmapping a stack on every operation, sat lower between its peaks
+(20.0 to 25.6 MiB and 1013 to 4154 mappings in three samples, 8 s
+into a 4096-connection load); the new one stays at 33.6 to 33.9 MiB
+and 8268.  Once the connections close both are back to 207 mappings.
+(The idle and under-load figures are from a 48-core x86-64 Linux
+host, three runs each.)
+
+Two alternatives were measured first, in three 10 s runs each, against
+the same points and an earlier version of the reuse (it released idle
+couriers only when the shard parked).  Raising the thread's stack pool
+from 64 to 4096 stacks removes the mapping and not the spawn: 1 x 512
++104% (the reuse: +150%), 8 x 512 -2.9% (+20%), 1 x 64 +7.5% (+33%),
+and it changes what every thread of every program may keep.  Giving
+couriers a small stack made every point worse (1 x 64 -52%, 8 x 512
+-94%): the pool keeps stacks of the default size only, so a courier
+with its own size maps one on every operation.
+
+`test/tnt/test_tnt_courier.c` runs 96 echo connections for 30 rounds
+and counts the couriers through `xtc_inspect_procs`: 96 distinct
+couriers with the reuse, 2881 without; then that none is left once the
+connections close, on a parked shard and on one a yielding Isolate
+keeps running, and that a stop with idle and waiting couriers frees
+them (under LeakSanitizer).  Not reachable under the simulator, which
+does not model socket I/O, so there is no planted bug for it.
+
+## FIXED (main): `xtc_tnt_stop` was lost until the system was fully up
+
+`xtc_tnt_run` blocks, so a program installs its signal handler before
+it calls it, and the handler's `xtc_tnt_stop` can come at any point
+from then on.  Two stretches lost it.  Until `xtc_tnt_run` had built
+its shards and published the runtime, `xtc_tnt_stop` found no runtime
+and returned.  From there until the executor's threads ran, the stop
+reached the executor, and `xtc_exec_run` begins by clearing its stop
+flag.  Either way the system came up and ran until the next stop.
+Measured on the old library by making the stop at each allocation of
+`xtc_tnt_run`'s start in turn: all 45 points before the publication
+lost it, and 2 of the 4 after; and examples/08_tnt's echo server, sent
+SIGTERM the moment its port accepted, kept running in 20 of 20 starts.
+xtc_tnt(3) called `xtc_tnt_stop` safe from a signal handler and said
+nothing of this.
+
+A stop request is now kept until a run honors it.  `xtc_tnt_stop`
+records the request before it looks for a runtime, and `xtc_tnt_run`
+looks for a request after it has published one, so one of the two
+sees the other.  A request made while the system starts stops it as
+soon as it is up; one that comes before the shards have started also
+keeps the boot Isolate from being spawned.  A request made
+with no system at all makes the next `xtc_tnt_run` return `XTC_OK` at
+once, having started nothing; that run uses the request up, and a run
+that ends clears any request made during it, so the next one starts.
+The shard, not only the caller of `xtc_tnt_stop`, now stops the
+executor, from inside its run, which is what closes the second
+stretch.
+
+`xtc_tnt_stop`, `xtc_tnt_send_from`, and `xtc_tnt_spawn_on` read the
+running system from any thread, and `xtc_tnt_run` frees it when it
+returns, so a call still in progress then went on in freed memory.
+With four threads that share one CPU calling `xtc_tnt_send_from` across
+20 short runs, AddressSanitizer reported a use after free in 12 of 12
+tries, and a plain build crashed in 12 of 12.  Each of the three calls
+now holds the system while it uses it, and `xtc_tnt_run` waits for the
+holders before it frees anything.  A call that finds no system holds
+nothing, so callers that keep calling cannot delay the return.
+`test_tnt_stop` holds an `xtc_tnt_spawn_on` at the allocation it makes
+and stops the system there (`xtc_tnt_run` must not return meanwhile),
+and runs the four `xtc_tnt_send_from` threads across 30 runs.
+`xtc_tnt_stop` takes no lock and allocates nothing (atomic stores and
+a `write` per shard and per loop) and preserves `errno`.
+
+The same echo server on the new library: SIGTERM at start-up stops it
+in 20 of 20 starts.  `test/tnt/test_tnt_stop.c` raises a signal whose
+handler stops, before `xtc_tnt_run`, and then makes a stop at every
+allocation of the start in turn (49 points on Linux with io_uring, 45
+of them before the runtime is published);
+it fails on the old `tnt.c` at the first of each.  Planted bug 291
+(`TNT_STOP_UNLATCHED`) is caught by `test_sim_tnt` at its first seed.
+
+`xtc_tnt_spawn_on` has the same window and is NOT changed: with no
+system it spawns nothing and returns
+`XTC_TNT_SPAWN_TYPE_NOT_ALLOCATED`.  xtc_tnt(3) and xtc_tnt.h gave
+"main before xtc_tnt_run" as a place to call it from, which was never
+true; they now say it is valid only while the system runs, and that
+the place to spawn the first Isolates, and to start whatever will
+call `xtc_tnt_spawn_on` or `xtc_tnt_send_from`, is the init of the
+boot Isolate (`spec.boot_type`), which runs once every shard exists.
+Keeping such requests for the next run was the alternative: it needs
+storage that outlives a run that may never come, and it cannot report
+a bad shard or type to the caller, who has returned by the time the
+spec is known.
+
 ## FIXED (main): libxtc did not build on illumos
 
 davros report 62.  `src/io/io_net.c` asserted that a whole `struct
