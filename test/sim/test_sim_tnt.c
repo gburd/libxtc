@@ -31,7 +31,10 @@
  *	  (d) a CROSS-SHARD send is delivered to a peer on another shard;
  *	  (e) a one-shot TIMER fires (delivered on the sim virtual clock);
  *	  (f) clean quiescence (XTC_OK), no deadlock / livelock;
- *	  (g) REPLAY: identical result fingerprint for a repeated seed.
+ *	  (g) REPLAY: identical result fingerprint for a repeated seed;
+ *	  (h) STOP: an xtc_tnt_stop made before the run is honored by it
+ *	      (the run returns XTC_OK and no Isolate runs), and by that run
+ *	      only.
  *
  *	NOT covered here, deliberately: the socket courier I/O (raw
  *	recv/send) needs a real kernel, not-coverable-by-design; no isolate
@@ -375,6 +378,18 @@ main(int argc, char **argv)
 		uint64_t seed = base + (uint64_t)i * 0x9E3779B97F4A7C15ull;
 		int pass = 0, rc = 0, pass2 = 0, rc2 = 0;
 		uint64_t fp, fp2;
+
+		/* STOP: requested with no system up, so the next run must
+		 * not start; the run after it (below) must. */
+		xtc_tnt_stop();
+		(void)run_one(seed, &pass, &rc);
+		if (rc != XTC_OK || atomic_load(&g_res.counter_msgs)) {
+			printf("  seed 0x%016llx: FAIL STOP: a stop requested "
+			    "before the run did not stop it (rc=%d, the "
+			    "system ran)\n", (unsigned long long)seed, rc);
+			fails++;
+			continue;
+		}
 
 		fp = run_one(seed, &pass, &rc);
 		if (rc != XTC_OK) {

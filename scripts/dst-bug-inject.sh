@@ -118,6 +118,7 @@ write_cases() {
 		"251;test_sim_lockmgr;0;0;a lock released before its aborted waiter ran was lost" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
+		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
@@ -196,6 +197,9 @@ write_cases() {
 # 229 REPLYCAP proc.c a library reply to a waiting in-proc caller obeys the
 #               caller's cap and the spurious-full buggify -> a refused reply
 #               is lost and an svr/fsm call with timeout -1 never returns
+# 291 TNT_STOP_UNLATCHED tnt.c's xtc_tnt_stop does not record a request
+#               that finds no running system -> a stop made before the
+#               run stops that run
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a timed wait off a fiber reads the wall

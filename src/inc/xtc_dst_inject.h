@@ -376,4 +376,11 @@
  */
 #define XTC_DST_BUG_ABORTGRANT 251
 
+/*
+ * 291 TNT_STOP_UNLATCHED: xtc_tnt_stop does not record a request that
+ * finds no running system, so a stop made before xtc_tnt_start (a signal
+ * during start-up) is lost and the system runs (test_sim_tnt: "STOP").
+ */
+#define XTC_DST_BUG_TNT_STOP_UNLATCHED 291
+
 #endif /* XTC_DST_INJECT_H */
