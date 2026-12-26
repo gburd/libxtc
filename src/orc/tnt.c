@@ -28,13 +28,15 @@
  *
  *	I/O MODEL.  A handler stages recv/send/close into the current
  *	turn frame.  If it returns XTC_TNT_WAIT_IO, the shard commits each
- *	staged op by spawning a short-lived COURIER fiber that parks on
- *	the fd (xtc_proc_wait_fd), performs the non-blocking syscall,
- *	posts a completion record to the shard's ring, and wakes the
- *	shard.  The courier is the shard's I/O mechanism -- NOT an
- *	Isolate.  The Isolate stays a stackless arena struct; only the
- *	courier (bounded by outstanding ops) carries a stack.  This uses
- *	purely public libxtc APIs.
+ *	staged op by handing it to a COURIER fiber that parks on the fd
+ *	(xtc_proc_wait_fd), performs the non-blocking syscall, posts a
+ *	completion record to the shard's ring, and wakes the shard.  A
+ *	courier that has posted waits for the shard's next op; the shard
+ *	spawns one only when none waits, and lets those its recent load
+ *	has not needed exit (courier_trim).  The courier is
+ *	the shard's I/O mechanism -- NOT an Isolate.  The Isolate stays a
+ *	stackless arena struct; only the courier (bounded by outstanding
+ *	ops) carries a stack.  This uses purely public libxtc APIs.
  */
 
 #ifndef _GNU_SOURCE
@@ -75,6 +77,7 @@
 #include "sim_int.h"
 #include "xtc_dst_inject.h" /* planted bugs 289, 290, 292 (no-op in prod) */
 #include "xtc_slab.h"
+#include "xtc_sync.h"
 #include "os_alloc.h"
 #include "os_time.h"
 
@@ -83,6 +86,10 @@
 #define XTC_TNT_MAX_TYPES        16
 #define XTC_TNT_MAX_STAGED_IO    8     /* staged I/O ops per turn frame */
 #define XTC_TNT_COMPLETION_CAP   4096  /* per-shard completion ring depth */
+/* courier_trim(): the least time between two trims, and the ticks a
+ * shard that does not park runs between two tries (a power of two). */
+#define XTC_TNT_COURIER_IDLE_NS  (100LL * 1000 * 1000)
+#define XTC_TNT_COURIER_TRIM_TICKS 1024
 #define XTC_TNT_XSHARD_CAP       1024  /* per-(src,dst) cross-shard ring; pow2 */
 #define XTC_TNT_DEFAULT_RECVBUF  65536
 
@@ -249,11 +256,20 @@ typedef struct xtc_tnt_shard {
 	 * one whose fiber never ran to completion: a loop stopped with a timer
 	 * pending frees the fiber, not its arg.  Guarded by comp_lock. */
 	struct xtc_tnt_timer_arg *timers;
-	/* Couriers' args (staged I/O in flight), for the same reason: a
-	 * courier parked on its fd when the runtime stops is freed with the
-	 * loop, not its arg or its io_send_owned buffer.  Guarded by
-	 * comp_lock. */
+	/* Every live courier's arg, for the same reason: a courier parked
+	 * on its fd or idle when the runtime stops is freed with the loop,
+	 * not its arg or its io_send_owned buffer.  Guarded by comp_lock. */
 	struct xtc_tnt_courier_arg *couriers;
+	/* The couriers of that list that have no op, newest first: the next
+	 * staged op goes to one of them instead of a new proc.  idle_low is
+	 * the fewest that were idle since the last courier_trim() (at
+	 * trim_at), which lets that many exit: an idle courier is kept only
+	 * while the shard's recent load has needed it.  Guarded by
+	 * comp_lock; trim_at is the shard fiber's own. */
+	struct xtc_tnt_courier_arg *idle;
+	uint32_t           n_idle;
+	uint32_t           idle_low;
+	int64_t            trim_at;
 
 	int stop;
 	uint64_t           ticks;
@@ -607,9 +623,14 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 /* ---- I/O commit (spawn couriers) ---------------------------------- */
 
 /* Courier argument: heap-allocated, owned by the courier while it runs,
- * and on shard->couriers until then so a stopped runtime frees it. */
+ * and on shard->couriers until then so a stopped runtime frees it.  The
+ * op fields describe the op the courier is running; the shard writes the
+ * next one after taking the courier off shard->idle, then signals wake. */
 typedef struct xtc_tnt_courier_arg {
 	struct xtc_tnt_courier_arg *prev, *next; /* on shard->couriers */
+	struct xtc_tnt_courier_arg *idle_next;   /* on shard->idle */
+	xtc_notify_t     *wake;          /* ends the courier's idle wait */
+	int               quit;          /* woken to exit, not for an op */
 	xtc_tnt_shard_t  *shard;
 	xtc_tnt_handle_t  target;
 	uint16_t      kind;
@@ -646,19 +667,32 @@ courier_unlink(xtc_tnt_courier_arg_t *ca)
 	pthread_mutex_unlock(&sh->comp_lock);
 }
 
-/* Commit a single staged op by spawning a courier. */
+/* Commit a single staged op: hand it to an idle courier, or to a new
+ * one when none is idle. */
 static void
 xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target, xtc_tnt_staged_io_t *s,
                   xtc_tnt_slot_t *meta)
 {
-	xtc_tnt_courier_arg_t *ca = NULL;
+	xtc_tnt_courier_arg_t *ca;
 	xtc_proc_opts_t popts = XTC_PROC_OPTS_INIT;
 	xtc_pid_t pid;
+	int spawn = 0;
 
-	if (__os_calloc(1, sizeof(*ca), (void **)&ca) != XTC_OK) {
-		if (s->owned != NULL)
-			__os_free(s->owned);
-		return;
+	(void)__xtc_mtx_lock(&sh->comp_lock);
+	if ((ca = sh->idle) != NULL) {
+		sh->idle = ca->idle_next;
+		if (--sh->n_idle < sh->idle_low)
+			sh->idle_low = sh->n_idle;
+	}
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
+
+	if (ca == NULL) {
+		if (__os_calloc(1, sizeof(*ca), (void **)&ca) != XTC_OK) {
+			if (s->owned != NULL)
+				__os_free(s->owned);
+			return;
+		}
+		spawn = 1;
 	}
 	ca->shard = sh;
 	ca->target = target;
@@ -668,26 +702,66 @@ xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target, xtc_tnt_stag
 	ca->send_len = s->send_len;
 	ca->owned = s->owned;
 
-	popts.name = "tnt-io";
-	courier_link(ca);
-	if (xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts, &pid)
-	    != XTC_OK) {
-		courier_unlink(ca);
-		if (ca->owned != NULL)
-			__os_free(ca->owned);
-		__os_free(ca);
-		return;
+	if (!spawn) {
+		(void)xtc_notify_signal(ca->wake);
+	} else {
+		popts.name = "tnt-io";
+		courier_link(ca);
+		if (xtc_notify_create(NULL, &ca->wake) != XTC_OK ||
+		    xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts,
+		        &pid) != XTC_OK) {
+			courier_unlink(ca);
+			if (ca->owned != NULL)
+				__os_free(ca->owned);
+			xtc_notify_destroy(ca->wake);
+			__os_free(ca);
+			return;
+		}
 	}
 	if (meta != NULL)
 		meta->io_pending++;
 }
 
-/* Courier fiber: park on the fd, perform the op, post a completion,
- * wake the shard. */
+/* Let the idle couriers the shard's load has stopped needing exit:
+ * those that have had no op since the last trim, which are the oldest
+ * idle_low of the list.  At most one trim per XTC_TNT_COURIER_IDLE_NS;
+ * the shard calls this before each park and every
+ * XTC_TNT_COURIER_TRIM_TICKS ticks, so the couriers a burst needed
+ * outlive it by two such periods at most on a parking shard. */
 static void
-xtc_tnt_courier_main(void *arg)
+courier_trim(xtc_tnt_shard_t *sh)
 {
-	xtc_tnt_courier_arg_t *ca = arg;
+	xtc_tnt_courier_arg_t *ca, **link;
+	uint32_t keep;
+	int64_t now = 0;
+
+	(void)__os_clock_mono(&now);
+	if (now - sh->trim_at < XTC_TNT_COURIER_IDLE_NS)
+		return;
+	sh->trim_at = now;
+
+	(void)__xtc_mtx_lock(&sh->comp_lock);
+	keep = sh->n_idle - sh->idle_low;
+	sh->idle_low = sh->n_idle = keep;
+	for (link = &sh->idle; keep > 0; keep--)
+		link = &(*link)->idle_next;
+	ca = *link;
+	*link = NULL;
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
+	while (ca != NULL) {
+		xtc_tnt_courier_arg_t *next = ca->idle_next;
+
+		ca->quit = 1;
+		(void)xtc_notify_signal(ca->wake);
+		ca = next;
+	}
+}
+
+/* Run a courier's op: park on the fd, perform the op, post a
+ * completion, wake the shard. */
+static void
+courier_run_op(xtc_tnt_courier_arg_t *ca)
+{
 	xtc_tnt_shard_t *sh = ca->shard;
 	xtc_tnt_completion_t c;
 	uint32_t interest;
@@ -782,11 +856,37 @@ xtc_tnt_courier_main(void *arg)
 	}
 
 post:
-	if (ca->owned != NULL)
+	if (ca->owned != NULL) {
 		__os_free(ca->owned);              /* io_send_owned: sent */
+		ca->owned = NULL;
+	}
 	(void)comp_push(sh, &c);
 	shard_wake(sh);
+}
+
+/* Courier fiber: run the op it was spawned for, then wait on shard->idle
+ * for the shard to hand it the next one.  A proc per op costs a spawn
+ * and an exit, and a stack mapped and unmapped for each op once more
+ * are in flight than the thread keeps stacks for. */
+static void
+xtc_tnt_courier_main(void *arg)
+{
+	xtc_tnt_courier_arg_t *ca = arg;
+	xtc_tnt_shard_t *sh = ca->shard;
+
+	do {
+		courier_run_op(ca);
+		(void)__xtc_mtx_lock(&sh->comp_lock);
+		ca->idle_next = sh->idle;
+		sh->idle = ca;
+		sh->n_idle++;
+		(void)__xtc_mtx_unlock(&sh->comp_lock);
+		/* Signalled only once this courier is off the idle list,
+		 * with its next op written or quit set. */
+		(void)xtc_notify_wait(ca->wake, XTC_FOREVER);
+	} while (!ca->quit);
 	courier_unlink(ca);
+	xtc_notify_destroy(ca->wake);
 	__os_free(ca);
 }
 
@@ -1550,6 +1650,9 @@ xtc_tnt_shard_main(void *arg)
 
 	for (;;) {
 		(void)shard_tick(sh);
+		/* For a shard that never parks. */
+		if ((++sh->ticks & (XTC_TNT_COURIER_TRIM_TICKS - 1)) == 0)
+			courier_trim(sh);
 
 		if (xtc_atomic_load_i32(&sh->stop, xtc_mo_seq_cst) ||
 		    xtc_atomic_load_i32(&sh->rt->stop, xtc_mo_seq_cst)) {
@@ -1627,6 +1730,7 @@ xtc_tnt_shard_main(void *arg)
 			xtc_atomic_store_i32(&sh->sleeping, 0, xtc_mo_seq_cst);
 			continue;
 		}
+		courier_trim(sh);
 		{
 			uint32_t revents = 0;
 			(void)xtc_proc_wait_fd(sh->wake_rd,
@@ -1870,12 +1974,13 @@ shard_destroy(xtc_tnt_shard_t *sh)
 		sh->timers = ta->next;
 		__os_free(ta);
 	}
-	/* Couriers parked on their fds when it stopped, likewise. */
+	/* Couriers parked on their fds or idle when it stopped, likewise. */
 	while (sh->couriers != NULL) {
 		xtc_tnt_courier_arg_t *ca = sh->couriers;
 		sh->couriers = ca->next;
 		if (ca->owned != NULL)
 			__os_free(ca->owned);
+		xtc_notify_destroy(ca->wake);
 		__os_free(ca);
 	}
 

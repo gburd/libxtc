@@ -183,9 +183,18 @@ and
 .Fn xtc_tnt_submit_close
 .Em stage
 an I/O operation into the current turn frame; the shard commits it
-.Pq via a short-lived courier fiber
 only if the handler then returns
 .Dv XTC_TNT_WAIT_IO .
+A committed operation is carried out by a courier, a fiber of the shard's
+loop that waits for the descriptor, makes the call, and posts the
+completion.
+A courier that has posted waits for the shard's next operation, so a
+shard holds about as many couriers, each with a fiber stack, as it has
+had operations in flight at once; those its load stops needing exit
+within about half a second.
+An Isolate waiting for a
+.Fn xtc_tnt_submit_recv
+to complete holds one for as long as it waits.
 A staged
 .Fn xtc_tnt_io_send
 buffer must live inside the Isolate struct, since it is read at commit
@@ -422,3 +431,5 @@ layout.
 Before 3.0 a tick examined every slot of every type, and a shard did so
 again before it parked, so an idle Isolate cost every tick a little and
 4096 of them put about 100 microseconds between ticks.
+Also before 3.0 every staged I/O operation spawned a courier that exited
+after it.

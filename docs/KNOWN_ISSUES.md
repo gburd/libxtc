@@ -73,6 +73,81 @@ the pass and one that stays READY ahead of it, and the count's three
 updates outside a pass: an init that fails, and a timer's turn that
 finds mail queued and returns to waiting for a message or for I/O.
 
+## FIXED (main): an `xtc_tnt` shard spawned a proc for every I/O operation
+
+Every staged recv, send, and close was carried out by a courier proc
+spawned for it, which exited after the one operation: a spawn and an
+exit per operation.  A thread also keeps only 64 fiber stacks for
+reuse, so a shard with more than 64 operations in flight (more than 64
+connections waiting in a recv) mapped and unmapped a stack for most of
+them; with several shards those calls queue on the process's
+address-space lock.  The 08_tnt echo server did 62k round trips a
+second with 64 connections on one shard and 29k with 512, and eight
+shards did 482k at 512 connections and 36k at 4096.
+
+A courier that has posted its completion now waits for the shard's
+next operation; the shard spawns one only when none is waiting.  A
+shard therefore holds as many couriers as it has had operations in
+flight at once, which is what it held at its peak before, and no more.
+Couriers that have had no operation since the last check are let go:
+the shard checks at most every 100 ms, before each park and every 1024
+ticks, and a courier goes at the second check after its last
+operation.  Measured, that is 0.2 s after a burst on a shard that
+keeps running and 0.4 s on one that parks (it parks 200 ms at a
+time).  The change is inside `src/orc/tnt.c`; nothing else that
+spawns pays for it or gains from it.
+
+Measured as in the entry above (same host, same runs, the libraries
+interleaved; this change alone against the old library):
+
+| shards x connections | before | after | change | p50 before -> after |
+|---|---|---|---|---|
+| 1 x 64 | 62.3k round trips/s | 75.5k | +23% (+19 to +31) | 1.02 -> 0.84 ms |
+| 1 x 512 | 29.3k | 74.4k | +150% (+144 to +156) | 17.3 -> 6.8 ms |
+| 1 x 4096 | 27.4k | 59.0k | +117% (+108 to +122) | 149 -> 69 ms |
+| 2 x 512 | 39.1k | 160k | +311% (+229 to +319) | 13.1 -> 3.1 ms |
+| 4 x 512 | 65.9k | 316k | +373% (+324 to +406) | 7.9 -> 1.6 ms |
+| 8 x 512 | 482k | 604k | +23.5% (+22.0 to +26.7) | 1.04 -> 0.84 ms |
+| 8 x 4096 | 36.5k | 613k | +1529% (+1495 to +1599) | 112 -> 6.6 ms |
+
+It also helps below 64 connections a shard, where no stack was being
+mapped, because the spawn and exit are gone: 1 x 1 and 8 x 8 +3.2% and
++3.4% (every run above the old library's).  With both this and the
+READY count: 1 x 1 43.7k round trips a second (p50 22.5 us), 8 x 64
+613k, 8 x 512 678k, 8 x 4096 625k.
+
+Memory: the peak is unchanged, and the dips are gone.  A connection
+waiting in a recv holds a courier, with its 64 KiB stack and guard
+page, in both libraries, so 4096 idle connections on one shard are
+32.4 MiB resident and 8268 mappings before and 33.0 MiB and 8268
+after (the 0.6 MiB is each courier's wake-up object).  Peak resident
+memory over the 30 s runs above: 33.2 MiB before and 33.4 after at
+1 x 4096, 35.1 and 34.2 at 8 x 4096.  Under load the old library,
+unmapping a stack on every operation, sat lower between its peaks
+(20.0 to 25.6 MiB and 1013 to 4154 mappings in three samples, 8 s
+into a 4096-connection load); the new one stays at 33.6 to 33.9 MiB
+and 8268.  Once the connections close both are back to 207 mappings.
+(The idle and under-load figures are from a 48-core x86-64 Linux
+host, three runs each.)
+
+Two alternatives were measured first, in three 10 s runs each, against
+the same points and an earlier version of the reuse (it released idle
+couriers only when the shard parked).  Raising the thread's stack pool
+from 64 to 4096 stacks removes the mapping and not the spawn: 1 x 512
++104% (the reuse: +150%), 8 x 512 -2.9% (+20%), 1 x 64 +7.5% (+33%),
+and it changes what every thread of every program may keep.  Giving
+couriers a small stack made every point worse (1 x 64 -52%, 8 x 512
+-94%): the pool keeps stacks of the default size only, so a courier
+with its own size maps one on every operation.
+
+`test/tnt/test_tnt_courier.c` runs 96 echo connections for 30 rounds
+and counts the couriers through `xtc_inspect_procs`: 96 distinct
+couriers with the reuse, 2881 without; then that none is left once the
+connections close, on a parked shard and on one a yielding Isolate
+keeps running, and that a stop with idle and waiting couriers frees
+them (under LeakSanitizer).  Not reachable under the simulator, which
+does not model socket I/O, so there is no planted bug for it.
+
 ## FIXED (main): libxtc did not build on illumos
 
 davros report 62.  `src/io/io_net.c` asserted that a whole `struct
