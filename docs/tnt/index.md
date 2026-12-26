@@ -76,7 +76,9 @@ slab-carved at boot) and runs a dispatch loop: pull the next message, run
 the target Isolate's handler, apply the transition it returns, and commit
 any staged I/O through the reactor. Thousands of Isolates share the one
 shard fiber; each is ~hundreds of bytes of arena struct rather than a
-~kilobyte fiber stack. Isolates are referenced by **generational
+~kilobyte fiber stack (an Isolate that waits on I/O also holds a
+courier fiber for that operation, about 7 KiB resident while it
+waits). Isolates are referenced by **generational
 handle**, so a stale handle to a reclaimed slot is rejected rather than
 aliasing a new entity.
 
@@ -120,7 +122,8 @@ you.
 **Benefits**
 
 - **Enormous populations in modest memory** -- hundreds of bytes per
-  Isolate instead of a per-fiber stack.
+  Isolate instead of a per-fiber stack, for Isolates that wait for
+  messages. An Isolate parked on I/O costs about what a fiber does.
 - **One runtime, not two** -- Isolates use libxtc's event loop, timers,
   and I/O; only the shard is a fiber.
 - **Generational-handle safety** against use-after-reclaim.

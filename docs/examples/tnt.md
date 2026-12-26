@@ -61,7 +61,11 @@ straight-line code. tnt is the opposite trade: a **shard** is one
 long-lived fiber per core, and it runs thousands of **stackless
 Isolates** out of a dense arena (~hundreds of bytes each) rather than
 giving each a ~kilobyte fiber stack. You write state-machine handlers
-that return transitions, not linear code.
+that return transitions, not linear code. That figure is an Isolate at
+rest or waiting for a message. One that waits on I/O also holds a
+courier, a small fiber that carries the operation: an idle echo
+connection parked in a receive measured 6.8 KiB resident, about what a
+fiber per connection costs.
 
 ## How the echo example works
 
