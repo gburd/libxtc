@@ -6,6 +6,86 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.1): a crash with the allocator's lock held wrote no backtrace on Linux
+
+The crash handler `xtc_crash_handler_install` installs takes its C
+backtrace with `backtrace()` on glibc.  The first `backtrace()` call
+in a process loads libgcc_s with `dlopen`, and `dlopen` allocates.
+When that first call was the handler's, on a thread that held the
+allocator's lock, the handler waited for the lock for good: the dump
+ended at its banner, with no frame, and the process stayed until
+something else killed it.  Those are the crashes a backtrace is most
+wanted for: a fault inside `malloc` or `free` on a corrupted heap, and
+the `abort()` glibc makes from one of `free`'s own checks (a double
+free).  Every release with the crash handler had this, from 0.6.0
+through 2.9.0; lts/2.1 has the same code and is not changed here.
+
+Measured on 2.9 with glibc 2.40 and a program whose main thread
+allocates and frees in bursts while another thread sends it a
+`SIGSEGV`, 200 runs: every frame written in 21, none in 179.  With the
+fix: every frame in 200 of 200.
+
+`xtc_crash_handler_install` now takes one backtrace itself before it
+installs the handler, so the library is loaded by then and the
+handler's capture allocates nothing (counted: 8 allocator calls in
+the first capture of a process, 0 in the second; and in the handler,
+between its banner and the end of its frames, 8 before and 0 after).
+The compiler's unwinder, which musl and the BSDs use, makes no such
+first call, so the extra capture changes nothing there: counted for
+main's fix, on glibc and on FreeBSD 15.1, 0 allocator calls and, on
+FreeBSD, 0 system calls in the first capture, and `os_backtrace.c` is
+the same file on 2.9.  macOS and musl were not measured.
+
+`test_dump` `/dump/allocator_lock_held` frees a chunk twice in a
+process with two threads, so that glibc aborts inside `free` with the
+arena's lock held, and requires one line for each frame the dump
+counts.  On 2.9.0's library it fails every time (30 of 30: the dump is
+glibc's message and the banner); with the fix it passes 1000 of 1000,
+and 300 of 300 with 96 running at once.  It runs on glibc only, and
+not under AddressSanitizer or ThreadSanitizer, which have a `free` of
+their own.
+
+Not fixed: what the handler does after the backtrace (the next entry),
+and on FreeBSD the system unwinder can itself allocate (the entry
+after it).
+
+## OPEN: a crash with the allocator's lock held can leave the process stopped in its handler
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+After the banner and the backtrace, the crash handler lists the loops
+and the procs with `xtc_inspect_loops` and `xtc_inspect_procs`.  The
+first allocates its buffer before anything else, the second as soon as
+it finds a proc, and both take the loop registry's lock and each proc
+table's locks.  When the faulting thread already holds the allocator's
+lock (a fault inside `malloc` or `free`, the `abort()` from a double
+free) or one of those locks, the handler waits for it for good.  It
+has written its frames, but it never reaches the re-raise: the process
+does not exit and writes no core.  The faulting thread stays in the
+handler and the other threads run on until they need the same lock.
+
+Measured on 2.9 with glibc 2.40 and a `SIGSEGV` delivered while the
+thread was inside `malloc` or `free`: 179 of 200 runs were still there
+2 seconds later, and one left alone was still there after 25, its last
+line `loops:`.  As many, 179 of 200, were still there before the fix
+above, stopped one step earlier with no frame written.  Measured for
+main on FreeBSD 15.1, where the listing is the same: 61 of 264 were
+still there after 5 seconds.  The listing has allocated since the
+handler was added in 0.6.0 (the proc listing's buffer; the loop
+listing's since 1.56.0), by reading the history, not by running those
+releases.  xtc_dump(3) and xtc_dump.h said that the re-raised signal
+still yields a core, and that the listing may be skipped; neither was
+true of this case, and both now say what happens.
+
+What to do today: bound the wait in whatever supervises the process.
+The handler writes its banner to standard error before it allocates or
+takes a lock, so a supervisor that reads the process's standard error
+learns of the crash at once; give the process a few seconds to exit by
+itself and then send `SIGKILL`.  A watchdog that only waits for the
+crashed process to exit waits for ever.  That includes the parent of
+an `xtc_xproc` child: in 2.9 the handler does nothing to the child's
+channel, which ends only when the process does.
+
 ## FIXED (main, 2.9.1): a gcc `-fsanitize=address` build on FreeBSD could not be linked
 
 davros report 65.  `dist/configure` took the execinfo backtrace tier
