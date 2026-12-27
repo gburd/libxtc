@@ -443,7 +443,9 @@ A proc freed by loop finalization
 .Pq Fn xtc_loop_destroy No with the proc still on the loop
 runs no
 .Fn xtc_proc_at_exit
-hook, and the plain owned payloads queued for it are freed unread;
+hook, no recovery record, and no scope finalizer
+.Pq see Xr xtc_loop 3 , LIFECYCLE ,
+and the plain owned payloads queued for it are freed unread;
 .Fn xtc_send_owned_dtor
 is the way to learn of them.
 Across loops a small owned message costs a little more than a copied
@@ -1343,6 +1345,10 @@ when the time runs out, and
 for a dead target, at once or when the target exits while the sender
 waits.  It is for a plain thread reporting to a process, such as a
 device worker.
+A process still parked in the wait when its loop is finalized
+.Pq Xr xtc_loop_destroy 3 , Xr xtc_exec_destroy 3 , Xr xtc_app_destroy 3
+never returns from it; the loop takes it off the target's mailbox,
+whichever of the two loops is finalized first.
 Under a simulation run, on the simulator's own thread outside a process
 (the delivery function of
 .Xr xtc_sim_external_complete 3 ) ,

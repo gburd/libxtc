@@ -600,6 +600,11 @@ xtc_exec_destroy(xtc_exec_t *e)
 	int i;
 	if (e == NULL)
 		return;
+	/* A proc parked on one loop can be linked on, or woken through,
+	 * another: unlink them all while every loop still exists. */
+	for (i = 0; i < e->n_loops; i++)
+		if (e->loops[i] != NULL && __xtc_loop_unwait_hook != NULL)
+			__xtc_loop_unwait_hook(e->loops[i]);
 	for (i = 0; i < e->n_loops; i++)
 		if (e->loops[i] != NULL)
 			xtc_loop_destroy(e->loops[i]);

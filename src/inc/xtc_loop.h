@@ -71,6 +71,28 @@ typedef void (*xtc_timer_fn)(void *user);
  * PUBLIC: int  xtc_timer_cancel __P((xtc_timer_t *));
  * PUBLIC: int  xtc_timer_detach __P((xtc_timer_t *));
  *
+ * A PROC STILL ON THE LOOP AT xtc_loop_destroy IS FREED, NOT UNWOUND.
+ * Its fiber never runs again, so nothing it registered runs: no scope
+ * finalizer (xtc_scope_defer, xtc_bracket's release), no recovery record
+ * (xtc_proc_recovery_track and friends), no xtc_proc_at_exit hook, and
+ * whatever those would have released stays held.  The library frees
+ * what is its own (the scopes themselves, queued messages, the wait
+ * state of a proc parked in xtc_send_wait or xtc_reg_whereis_wait), and
+ * reports the count at debug level.  So end such procs first, while the
+ * loop still runs: tell each to return, or xtc_exit_pid_timeout it, and
+ * wait until it has left (a DOWN from xtc_monitor, xtc_proc_info no
+ * longer finding the pid, a supervisor's xtc_sup_join, or
+ * xtc_app_shutdown for an app's static children).  A proc parked in
+ * xtc_blocking_run defers a kill until fn returns: wait for it.
+ *
+ * NB: a proc parked on a synchronization object (xtc_notify_wait,
+ * xtc_sem_acquire, xtc_amutex_lock, an xtc_arwlock, xtc_barrier_wait,
+ * xtc_gate_drain, a channel, a future, an xtc_lwlock, the lock manager;
+ * and a coroutine parked in xtc_send_wait or xtc_reg_whereis_wait) is
+ * still queued on that object when it is freed.  After the destroy the
+ * object may only be destroyed: signalling, posting, unlocking, sending
+ * on, or completing it wakes the freed fiber.
+ *
  * @context ANY
  * @context THREAD xtc_loop_destroy xtc_loop_run
  */

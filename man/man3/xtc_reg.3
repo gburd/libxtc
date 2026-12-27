@@ -270,6 +270,14 @@ where it would wait on the simulator's own thread outside a process
 (the delivery function of
 .Xr xtc_sim_external_complete 3 ,
 which no registration can reach while it waits).
+A process still parked in the wait when its loop is finalized
+.Pq Xr xtc_loop_destroy 3 , Xr xtc_exec_destroy 3 , Xr xtc_app_destroy 3
+never returns from it; the loop takes it off the registry, which may
+be used, or destroyed, before or after the loop.
+A coroutine
+.Pq Xr xtc_coro_spawn 3
+parked there is not taken off: destroy such a registry without
+registering the name again.
 .Pp
 .Fn xtc_reg_send_wait ,
 also added in 2.2, sends

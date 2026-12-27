@@ -852,6 +852,10 @@ extern void  (*__xtc_fiber_kill_poll)(void);
  * NULL when no process layer is in use, so a bare-coroutine loop has
  * nothing to clean up. */
 extern void  (*__xtc_loop_fini_hook)(xtc_loop_t *loop);
+/* Its companion (proc.c __proc_loop_unwait_early): xtc_exec_destroy
+ * calls it for every loop before it finalizes the first, to unlink the
+ * wait state of procs that will be freed without unwinding. */
+extern void  (*__xtc_loop_unwait_hook)(xtc_loop_t *loop);
 
 /* Forward declaration for back-pointer in xtc_loop. */
 struct xtc_exec;

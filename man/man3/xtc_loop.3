@@ -150,19 +150,72 @@ Processes still alive on the loop
 are torn down with it: their queued messages, link and monitor
 entries,
 .Xr xtc_pdict 3
-entries (each destructor runs) and memory context are released, but their
-.Fn xtc_proc_at_exit
-callbacks are not run and no
+entries (each destructor runs) and memory context are released, but
+nothing they registered runs and no
 .Dq DOWN
-or exit signal is sent, because their fibers never resume.
-A process that must release an external resource on shutdown should
-be told to exit, for example with
-.Fn xtc_exit_pid
+or exit signal is sent, because their fibers never resume: not the
+finalizers of an open scope
+.Pq Xr xtc_scope 3 ,
+not the records of
+.Fn xtc_proc_recovery_track
+and its siblings, not the
+.Fn xtc_proc_at_exit
+callbacks.
+Whatever those would have released stays held.
+The loop frees what is the library's own: the scopes themselves, and
+the wait state of a process parked in
+.Fn xtc_send_wait
+or
+.Fn xtc_reg_whereis_wait .
+When a process is freed this way the loop writes one line to the
+default logger at debug level, with the number of processes, recovery
+records, open scopes, and at-exit callbacks that did not run.
+.Pp
+A process that must release something on shutdown is ended before the
+loop stops: tell it to return, or kill it with
+.Fn xtc_exit_pid_timeout
 .Pq see Xr xtc_proc 3 ,
-and allowed to finish before the loop is finalized.
-Messages sent to such a process after
+and wait until it has left, which a
+.Dq DOWN
+from
+.Fn xtc_monitor ,
+an
+.Fn xtc_proc_info
+that no longer finds the pid,
+.Fn xtc_sup_join ,
+or
+.Fn xtc_app_shutdown
+.Pq for an app's static children
+reports.
+A process parked in
+.Fn xtc_blocking_run
+defers a kill until its function returns; wait for it.
+Messages sent to a process after
 .Fn xtc_loop_destroy
 are dropped.
+.Pp
+A process freed while parked on a synchronization object
+.Po
+.Fn xtc_notify_wait ,
+.Fn xtc_sem_acquire ,
+.Fn xtc_amutex_lock ,
+an
+.Vt xtc_arwlock_t ,
+.Fn xtc_barrier_wait ,
+.Fn xtc_gate_drain ,
+a channel, a future, an
+.Vt xtc_lwlock_t ,
+the lock manager;
+and a coroutine, which has no recovery registry, parked in
+.Fn xtc_send_wait
+or
+.Fn xtc_reg_whereis_wait
+.Pc
+is still queued on that object.
+After
+.Fn xtc_loop_destroy
+such an object may only be destroyed: signalling, posting, unlocking,
+sending on, or completing it wakes the freed fiber.
 .Pp
 Before it frees anything,
 .Fn xtc_loop_destroy

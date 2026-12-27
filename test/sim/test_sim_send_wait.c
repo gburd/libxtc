@@ -31,6 +31,14 @@
  *	  (f) a message in flight to a proc that dies, or still in flight
  *	      when a run stops at its step budget, is freed (the allocation
  *	      auditor sees no growth over the run).
+ *	A third run per seed stops an executor under senders that are
+ *	parked for room and under procs parked in xtc_reg_whereis_wait:
+ *	  (g) a waiter freed with its loop, which never unwinds, leaves no
+ *	      wait state behind: its node comes off the mailbox or the
+ *	      registry it was linked on, so no later wake can follow it to
+ *	      the freed fiber (planted as FINI_WAIT_LINKED: "a waiter freed
+ *	      with its loop left its wait state").  The auditor counts what
+ *	      is left; test_proc and test_reg make the later wake.
  *
  *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 16).
  */
@@ -47,6 +55,7 @@
 #include "xtc_alloc_audit.h"
 #include "xtc_exec.h"
 #include "xtc_proc.h"
+#include "xtc_reg.h"
 #include "xtc_runtime.h"
 #include "sim_int.h"
 
@@ -367,6 +376,116 @@ if_check(uint64_t k, uint64_t seed)
 	return pass;
 }
 
+/*
+ * Waiters freed with their loops, (g).  A sink on loop 0 with a cap-1
+ * mailbox takes nothing.  On each of FW_LOOPS loops FW_TX senders park
+ * in xtc_send_wait to it, and one proc parks in xtc_reg_whereis_wait
+ * for a name nobody registers.  A stopper ends the run with all of them
+ * parked, and the executor and then the registry are destroyed.
+ */
+#define FW_LOOPS 3
+#define FW_TX 2
+
+static xtc_reg_t *g_fw_reg;
+static xtc_pid_t g_fw_sink;
+static int g_fw_parked, g_fw_returned;
+
+static void
+fw_sink(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(3600LL * 1000 * MS);
+}
+
+static void
+fw_sender(void *arg)
+{
+	(void)arg;
+	(void)xtc_send(g_fw_sink, "a", 1); /* the first one fills it */
+	g_fw_parked++;
+	(void)xtc_send_wait(g_fw_sink, "b", 1, XTC_FOREVER);
+	g_fw_returned++;
+}
+
+static void
+fw_name_waiter(void *arg)
+{
+	xtc_pid_t pid;
+	(void)arg;
+	g_fw_parked++;
+	(void)xtc_reg_whereis_wait(g_fw_reg, "never", XTC_PID_NONE,
+	    XTC_FOREVER, &pid);
+	g_fw_returned++;
+}
+
+static void
+fw_stopper(void *arg)
+{
+	(void)xtc_proc_sleep(50 * MS);
+	(void)xtc_exec_stop(arg);
+}
+
+/* One run; *grew = live allocations left once the executor and the
+ * registry are gone. */
+static int
+fw_run(uint64_t seed, int *grew)
+{
+	xtc_exec_t *e;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	size_t c0 = 0, c1 = 0;
+	int i, j, rc;
+
+	g_fw_parked = g_fw_returned = 0;
+	xtc_alloc_audit_stats(&c0, NULL);
+	if (xtc_reg_create(&g_fw_reg) != XTC_OK)
+		return -1;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = FW_LOOPS }, &e) !=
+	    XTC_OK)
+		return -1;
+	xtc_exec_set_service_mode(e, 1);
+	o.mailbox_cap = 1;
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), fw_sink, NULL, &o,
+	    &g_fw_sink);
+	for (i = 0; i < FW_LOOPS; i++) {
+		for (j = 0; j < FW_TX; j++)
+			(void)xtc_proc_spawn(xtc_exec_loop(e, i), fw_sender,
+			    NULL, NULL, NULL);
+		(void)xtc_proc_spawn(xtc_exec_loop(e, i), fw_name_waiter, NULL,
+		    NULL, NULL);
+	}
+	(void)xtc_proc_spawn(xtc_exec_loop(e, 0), fw_stopper, e, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 50000000);
+	xtc_exec_destroy(e);
+	xtc_reg_destroy(g_fw_reg);
+	xtc_alloc_audit_stats(&c1, NULL);
+	*grew = c1 > c0 ? (int)(c1 - c0) : 0;
+	return rc;
+}
+
+static int
+fw_check(uint64_t k, uint64_t seed)
+{
+	int grew = 0, rc, pass = 1;
+
+	rc = fw_run(seed, &grew);
+	if (rc != XTC_OK || g_fw_parked != FW_LOOPS * (FW_TX + 1) ||
+	    g_fw_returned != 0) {
+		printf("  seed %llu: freed-waiter run rc=%d, %d of %d parked, "
+		       "%d returned\n",
+		    (unsigned long long)k, rc, g_fw_parked,
+		    FW_LOOPS * (FW_TX + 1), g_fw_returned);
+		pass = 0;
+	}
+	if (grew != 0) {
+		printf("  seed %llu: a waiter freed with its loop left its "
+		       "wait state (%d allocations)\n",
+		    (unsigned long long)k, grew);
+		pass = 0;
+	}
+	return pass;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -385,6 +504,7 @@ main(int argc, char **argv)
 		return 1;
 	}
 	(void)if_run(0x9E3779B97F4A7C15ull, 50000000, &i);
+	(void)fw_run(0x9E3779B97F4A7C15ull, &i);
 	for (k = 1; k <= n; k++) {
 		int pass = 1, got = 0, dup = 0, sfail = 0;
 		seed = 0x9E3779B97F4A7C15ull * (base + (uint64_t)k);
@@ -421,6 +541,8 @@ main(int argc, char **argv)
 		}
 		if (!if_check(base + (uint64_t)k, seed))
 			pass = 0;
+		if (!fw_check(base + (uint64_t)k, seed))
+			pass = 0;
 		if (pass) {
 			rc2 = run_one(seed, &tr2, &st2);
 			if (rc2 != rc || tr2 != tr || st2 != st) {
@@ -441,7 +563,8 @@ main(int argc, char **argv)
 	       "cap-%d mailboxes (mailbox and save-queue takes) under net "
 	       "latency, every message once, no lost room wakeup, every "
 	       "notify answered, nothing sent with XTC_OK lost or leaked in "
-	       "flight, all replay\n",
+	       "flight, no wait state left by a waiter freed with its loop, "
+	       "all replay\n",
 	    n, N_RX * N_TX, N_MSG, CAP);
 	return 0;
 }

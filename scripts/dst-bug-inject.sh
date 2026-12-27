@@ -222,6 +222,7 @@ write_cases() {
 		"290;test_sim_tnt;0;1;FAIL FAIRNESS: the always-READY spinners' turns were" \
 		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
 		"292;test_sim_tnt;0;1;FAIL STARVE: a READY Isolate ahead of an ended pass got" \
+		"293;test_sim_send_wait;0;1;a waiter freed with its loop left its wait state" \
 		"160;test_sim_svr_stop_race;0;1;applied its update and lost its reply" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"243;test_sim_svr_full;0;1;a stop was not prompt" \
@@ -354,6 +355,11 @@ write_cases() {
 # 292 TNT_PASS_AHEAD tnt.c counts the slots made READY ahead of a pass
 #               as behind it -> a pass does not end while a READY Isolate
 #               is ahead of it
+# 293 FINI_WAIT_LINKED proc.c frees the scopes of a proc freed with its
+#               loop without running the finalizers the library deferred
+#               for its own wait state -> a waiter freed with its loop
+#               (parked in xtc_send_wait or xtc_reg_whereis_wait) leaves
+#               no node linked on the mailbox or the registry
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

@@ -108,6 +108,16 @@ typedef struct xtc_app_opts {
  * frozen before its cleanup completes; it is then reported as a
  * SURVIVOR (never falsely as forced) and the call still returns on time.
  * Children that drain cooperatively in step 2 are unaffected.
+ *
+ * PROCS THE APP DID NOT START ARE NOT DRAINED.  A proc spawned on the
+ * app's loop or executor by a child or by the application (a request
+ * proc, an xtc_svr outside the tree) is neither told nor killed by the
+ * shutdown; one still there when xtc_app_destroy finalizes the loops is
+ * freed without unwinding, so its scope finalizers, recovery records,
+ * and xtc_proc_at_exit hooks do not run (xtc_loop_destroy, xtc_loop.h).
+ * End those procs before the shutdown, from the child that owns them
+ * when it takes XTC_APP_SHUTDOWN_MSG: wake or xtc_exit_pid_timeout each
+ * and wait until it has left.
  */
 #define XTC_APP_SHUTDOWN_MSG     "$xtc_shutdown"
 #define XTC_APP_SHUTDOWN_REASON  1     /* force-cancel exit reason */

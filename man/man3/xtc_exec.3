@@ -210,6 +210,11 @@ frees every loop (call it after
 .Fn xtc_exec_run
 has returned); it returns nothing and does nothing on
 .Dv NULL .
+A process still on one of the loops is freed without unwinding, so its
+scope finalizers, recovery records, and
+.Fn xtc_proc_at_exit
+callbacks do not run; end such processes before the executor stops
+.Pq see Xr xtc_loop 3 , LIFECYCLE .
 .Pp
 .Fn xtc_exec_run
 spawns

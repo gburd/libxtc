@@ -83,6 +83,7 @@ void  (*__xtc_fiber_kill_poll)(void) = NULL;
  * can release its per-loop proc table at fini without depending on the
  * L3 proc layer directly.  NULL until a process is spawned. */
 void  (*__xtc_loop_fini_hook)(xtc_loop_t *loop) = NULL;
+void  (*__xtc_loop_unwait_hook)(xtc_loop_t *loop) = NULL;
 
 /* --- inbox ---------------------------------------------------------- */
 

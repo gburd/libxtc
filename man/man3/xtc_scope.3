@@ -214,6 +214,26 @@ the calling proc's own identity (mailbox, links, cancellation, recovery); off a 
 .Sh HISTORY
 Appeared in xtc 0.1.
 .Sh CAVEATS
+.Dq Every exit path
+means every path on which the process exits.
+A process still on its loop when the loop is finalized
+.Po
+.Xr xtc_loop_destroy 3 ,
+.Xr xtc_exec_destroy 3 ,
+.Xr xtc_app_destroy 3
+.Pc
+does not exit: it is freed, its open scopes are freed with it, and
+their finalizers, an
+.Fn xtc_bracket
+release among them, do not run.
+What they would have released stays held, and a sanitizer's leak check
+reports it.
+End the process before its loop stops if a finalizer must run: tell
+it to return, or kill it with
+.Xr xtc_exit_pid_timeout 3
+and wait until it has left
+.Pq see Xr xtc_loop 3 , LIFECYCLE .
+.Pp
 Scopes and masking are per-process
 .Pq per-fiber :
 they require a running process
