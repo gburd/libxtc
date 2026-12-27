@@ -1,3 +1,56 @@
+libxtc (2.9.1-1) unstable; urgency=medium
+
+  * PATCH release on the 2.9 LTS line: fixes only.  ABI-compatible
+    with 2.0.0 to 2.9.0 (abidiff against 2.9.0: no change; the same
+    exported symbols; SONAME libxtc.so.2).
+  * xtc_tnt: a stop request is kept until a run honors it.  A stop made
+    while xtc_tnt_run was starting (a signal handler's xtc_tnt_stop
+    during start-up) was lost and the system ran until the next stop:
+    at 45 of 45 points before the runtime was published and 2 of 4
+    after.  One case behaves differently, and it is the fix: a stop
+    made while no system runs is no longer dropped, so the next
+    xtc_tnt_run returns XTC_OK at once, having started nothing.
+    xtc_tnt(3) and xtc_tnt.h no longer name "main before xtc_tnt_run"
+    as a place to call xtc_tnt_spawn_on from, which never worked: the
+    first Isolates are spawned from the boot Isolate's init.
+  * xtc_tnt: xtc_tnt_run waits for calls of xtc_tnt_stop,
+    xtc_tnt_send_from, and xtc_tnt_spawn_on that are still in progress
+    on other threads before it frees the system.  Such a call could go
+    on in freed memory (a use after free in 12 of 12 tries under
+    AddressSanitizer with four callers sharing one CPU).
+  * xtc_batch: a group is placed before a placed executor runs.
+    xtc_batch_loop_for_device answered loop 0 for every device until
+    the loops had been stepped, although the placement was known at
+    create.
+  * xtc_lrlock: a lock without a sync_fn copies with memcpy.
+    xtc_lrlock_publish_full_sync and a lock's first publish copied
+    nothing when there was no sync_fn, so the writer's copy lagged the
+    readers' by one publish and a logged operation could run twice.
+  * Crash dump: xtc_crash_handler_install takes one backtrace before
+    it installs the handler.  glibc's first backtrace() in a process
+    loads libgcc_s and allocates, and the handler made that first
+    call, so a crash under the allocator's lock hung before a frame
+    was written (19 of 200 dumps complete; now 200 of 200).  The
+    install can therefore open a file: call it before the process
+    enters a sandbox that kills on open(2).  Still open, and now
+    documented: after its backtrace the handler lists loops and
+    procs, which allocates, so such a crash can leave the process in
+    its handler, with no core, until it is killed.
+  * FreeBSD: a gcc -fsanitize=address build links again.  configure
+    took the execinfo backtrace tier when backtrace() linked and the
+    code then called backtrace_symbols_fd(), which libc does not
+    have there.  The tier is now taken only where both link, and
+    never on the BSDs, whose backtrace_symbols_fd allocates; they
+    stay on the compiler's unwinder.  No new library is needed.
+  * sqlxtc example: an open waits for the late writes of a killed
+    process.  A process killed with an io_uring write in flight is
+    reaped before the write reaches the file; an open that ran in
+    between could lose commits it had acknowledged.
+  * test_kill_late /await_masked orders the DOWN after the task and no
+    longer by elapsed time (it failed on a slow host).
+
+ -- Greg Burd <greg@burd.me>  Sat, 26 Dec 2026 18:00:00 -0500
+
 libxtc (2.9.0-1) unstable; urgency=medium
 
   * MINOR release on 2.x, and the first release of the 2.9 LTS line

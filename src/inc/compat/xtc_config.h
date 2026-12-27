@@ -29,8 +29,8 @@
  * test/m0/test_config_header.sh [B7] fails when they disagree. */
 #define XTC_VERSION_MAJOR  2
 #define XTC_VERSION_MINOR  9
-#define XTC_VERSION_PATCH 0
-#define XTC_VERSION_STRING "2.9.0"
+#define XTC_VERSION_PATCH 1
+#define XTC_VERSION_STRING "2.9.1"
 
 /* Completion-based I/O backend for Windows. */
 #define XTC_IO_BACKEND_IOCP 1

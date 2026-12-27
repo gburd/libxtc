@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.9.0
+Version:        2.9.1
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -82,6 +82,17 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Sat Dec 26 2026 Greg Burd <greg@burd.me> - 2.9.1-1
+- Fixes only; ABI unchanged from 2.9.0.  xtc_tnt: a stop made while
+  xtc_tnt_run starts is kept until a run honors it, and xtc_tnt_run
+  waits for calls from other threads before it frees the system (a
+  use after free).  xtc_batch: a group is placed before a placed
+  executor runs.  xtc_lrlock: a lock without a sync_fn copies with
+  memcpy.  Crash dump: the handler's install takes one backtrace, so
+  a crash under the allocator's lock writes its frames.  FreeBSD: a
+  gcc sanitizer build links again.  sqlxtc example: an open waits
+  for the late writes of a killed process.
+
 * Mon Dec 14 2026 Greg Burd <greg@burd.me> - 2.9.0-1
 - MINOR on 2.x and the first release of the 2.9 LTS line; SONAME
   libxtc.so.2, new exports in XTC_2.9, none removed.  New: loop,
