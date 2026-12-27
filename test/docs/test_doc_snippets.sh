@@ -242,8 +242,6 @@ batch pool ran/'
 
 # The names this user's snippets could have left in /tmp: the ones that
 # start with xtc, which is what every snippet's own temporary names do.
-# Another run's files come and go between the two listings only if two
-# gates run at once, and then the gate fails loudly, not silently.
 leftovers() {
 	find /tmp -maxdepth 1 -name 'xtc*' -user "$(id -u)" \
 	    ! -name 'xtc-docsnip.*' ! -name 'xtc-docpage.*' 2>/dev/null | sort
@@ -278,11 +276,25 @@ for f in "$SNIP"/*.c; do
 	fi
 	# A snippet runs on every make check, so one that leaves a file in
 	# /tmp fills it: 11_observability left a directory per run.
+	#
+	# Another make check on this host (a second build tree, a CI
+	# runner's neighbour) runs the same snippets, and its files are
+	# in /tmp for as long as its snippet runs.  So a name that is new
+	# here counts only if it is still there a while later: a file
+	# this snippet left stays, one a live snippet owns goes.
 	leftovers >"$tmp/$base.after"
-	if ! cmp -s "$tmp/$base.before" "$tmp/$base.after"; then
+	comm -13 "$tmp/$base.before" "$tmp/$base.after" >"$tmp/$base.new"
+	tries=0
+	while [ -s "$tmp/$base.new" ] && [ "$tries" -lt 10 ]; do
+		sleep 1
+		tries=$((tries + 1))
+		leftovers >"$tmp/$base.after"
+		comm -12 "$tmp/$base.new" "$tmp/$base.after" >"$tmp/$base.still"
+		mv "$tmp/$base.still" "$tmp/$base.new"
+	done
+	if [ -s "$tmp/$base.new" ]; then
 		echo "[docs] FAIL: $base left files behind in /tmp:" >&2
-		comm -13 "$tmp/$base.before" "$tmp/$base.after" |
-		    sed 's/^/    /' >&2
+		sed 's/^/    /' "$tmp/$base.new" >&2
 		fail=$((fail + 1))
 		continue
 	fi
