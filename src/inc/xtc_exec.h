@@ -118,7 +118,10 @@ typedef enum xtc_exec_place {
  * simulator the plan is checked against the synthetic host and nothing
  * is pinned (xtc_sim_exec_run starts no threads).
  * xtc_exec_destroy joins nothing (call it after xtc_exec_run returns),
- * frees every loop, and is a no-op on NULL.
+ * frees every loop, and is a no-op on NULL.  A proc still on one of the
+ * loops is freed, not unwound, as xtc_loop_destroy describes
+ * (xtc_loop.h): its finalizers, recovery records, and at-exit hooks do
+ * not run, so end such procs before the executor stops.
  *
  * `xtc_exec_run` blocks the calling thread until the executor stops:
  *   - all spawned tasks DONE and all timers fired/cancelled, or

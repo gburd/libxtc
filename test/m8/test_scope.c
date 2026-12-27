@@ -21,6 +21,9 @@
 #include "xtc_loop.h"
 #include "xtc_async.h"
 #include "xtc_proc.h"
+#include "xtc_alloc_audit.h"  /* /scope_loop_destroyed: nothing left */
+#include "xtc_log.h"
+#include "xtc_runtime.h"
 
 /* ---------- shared observation state ---------- */
 
@@ -861,6 +864,130 @@ test_recovery_untrack_nested(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---------- a proc freed with its loop does not unwind ----------
+ *
+ * A loop finalized with a proc still parked on it frees the proc without
+ * running what it registered: no scope finalizer, no recovery record, no
+ * at-exit hook (davros report 67).  They would run off their fiber, on
+ * the destroying thread.  What the teardown does do: it frees the scope
+ * itself (the allocation auditor sees nothing left; the finalizers here
+ * own no memory), it says at debug level what did not run, and it leaves
+ * alone a proc that did unwind (killed before the stop), whose finalizer
+ * ran once and only once.
+ */
+#define LD_MS (1000LL * 1000)
+static int g_ld_fin, g_ld_rec, g_ld_hook, g_ld_victim_fin;
+static xtc_pid_t g_ld_victim;
+static char g_ld_log[2048];
+static size_t g_ld_log_n;
+
+static void
+ld_fin(void *arg)
+{
+	xtc_atomic_fetch_add_i32(arg, 1, xtc_mo_seq_cst);
+}
+
+static int
+ld_sink(void *user, xtc_log_level_t lvl, const char *line, size_t len)
+{
+	(void)user;
+	(void)lvl;
+	if (g_ld_log_n + len < sizeof g_ld_log) {
+		memcpy(g_ld_log + g_ld_log_n, line, len);
+		g_ld_log_n += len;
+		g_ld_log[g_ld_log_n] = '\0';
+	}
+	return 0;
+}
+
+/* One open scope, one recovery record, one at-exit hook; then parks for
+ * good.  arg: the counter its scope's finalizer bumps. */
+static void
+ld_parked_proc(void *arg)
+{
+	xtc_scope_t *s = xtc_scope_enter();
+	void *m;
+	size_t n;
+
+	if (s == NULL || xtc_scope_defer(s, ld_fin, arg) != XTC_OK)
+		return;
+	if (arg == &g_ld_fin &&
+	    (xtc_proc_recovery_track(ld_fin, &g_ld_rec) != XTC_OK ||
+	     xtc_proc_at_exit(ld_fin, &g_ld_hook) != XTC_OK))
+		return;
+	(void)xtc_recv(&m, &n, XTC_FOREVER);
+}
+
+static void
+ld_stopper(void *arg)
+{
+	(void)xtc_proc_sleep(5 * LD_MS);  /* both parked */
+	(void)xtc_exit_pid(g_ld_victim, 1);
+	(void)xtc_proc_sleep(5 * LD_MS);  /* the victim has unwound */
+	(void)xtc_loop_stop(arg);
+}
+
+static void
+ld_run(void)
+{
+	xtc_loop_t *loop = NULL;
+
+	xtc_atomic_store_i32(&g_ld_fin, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ld_rec, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ld_hook, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ld_victim_fin, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ld_parked_proc, &g_ld_fin, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ld_parked_proc, &g_ld_victim_fin,
+	    NULL, &g_ld_victim), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ld_stopper, loop, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+}
+
+static MunitResult
+test_scope_loop_destroyed(const MunitParameter p[], void *d)
+{
+	xtc_log_opts_t lo = XTC_LOG_OPTS_INIT;
+	xtc_log_t *log = NULL;
+	size_t c0 = 0, c1 = 0;
+	(void)p; (void)d;
+
+	ld_run();   /* unaudited: the process-wide caches are made once */
+	lo.sink = ld_sink;
+	lo.sink_fd = -1;
+	lo.floor = XTC_LOG_DEBUG;
+	munit_assert_int(xtc_log_create(&lo, &log), ==, XTC_OK);
+	munit_assert_int(xtc_log_set_default(log), ==, XTC_OK);
+	munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+	xtc_alloc_audit_stats(&c0, NULL);
+	ld_run();
+	xtc_alloc_audit_stats(&c1, NULL);
+	(void)xtc_runtime_set_alloc_audit(0);
+	(void)xtc_log_drain(log);
+	munit_assert_int(xtc_log_set_default(NULL), ==, XTC_OK);
+	xtc_log_destroy(log);
+
+	/* Nothing the parked proc registered ran. */
+	munit_assert_int(xtc_atomic_load_i32(&g_ld_fin, xtc_mo_seq_cst), ==,
+	    0);
+	munit_assert_int(xtc_atomic_load_i32(&g_ld_rec, xtc_mo_seq_cst), ==,
+	    0);
+	munit_assert_int(xtc_atomic_load_i32(&g_ld_hook, xtc_mo_seq_cst), ==,
+	    0);
+	/* The killed one unwound, once. */
+	munit_assert_int(xtc_atomic_load_i32(&g_ld_victim_fin, xtc_mo_seq_cst),
+	    ==, 1);
+	/* The scope went with the loop. */
+	munit_assert_size(c1, ==, c0);
+	munit_assert_not_null(strstr(g_ld_log,
+	    "freed 1 proc(s) that had not unwound; their 2 recovery "
+	    "record(s) (1 open scope(s)) and 1 at-exit hook(s) did not run"));
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/scope_normal_lifo",     test_scope_normal_lifo,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/scope_exit_self",       test_scope_exit_self,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -884,6 +1011,8 @@ static MunitTest tests[] = {
 	{ "/recovery_untrack_no_double", test_recovery_untrack_no_double, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/recovery_untrack_nested", test_recovery_untrack_nested, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/scope_loop_destroyed", test_scope_loop_destroyed, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

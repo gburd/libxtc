@@ -62,6 +62,7 @@ struct xtc_reg {
 	int has_reaper; /* 1 once a reaper proc has registered */
 	xtc_pid_t         reaper;       /* the reaper's pid (valid if has_reaper) */
 	struct reg_waiter *waiters;     /* xtc_reg_whereis_wait callers */
+	int dead; /* destroyed with waiters listed: the last frees it */
 };
 
 /* Wire message a caller sends to the reaper proc: "monitor `pid`; when
@@ -104,11 +105,24 @@ xtc_reg_create(xtc_reg_t **out)
 	return XTC_OK;
 }
 
+/* Free the emptied registry, once no waiter is linked on it. */
+static void
+__reg_free(struct xtc_reg *r)
+{
+	(void)pthread_mutex_destroy(&r->lock);
+	__os_free(r);
+}
+
 void
 xtc_reg_destroy(xtc_reg_t *r)
 {
 	uint32_t b;
+	int listed;
 	if (r == NULL) return;
+	/* A proc still parked in xtc_reg_whereis_wait unlinks its waiter
+	 * later, when it is killed or freed with its loop: the struct and
+	 * its lock stay for that, and the last waiter frees them. */
+	(void)__xtc_mtx_lock(&r->lock);
 	for (b = 0; b < r->nbuckets; b++) {
 		struct reg_node *node = r->buckets[b], *next;
 		while (node != NULL) {
@@ -119,8 +133,14 @@ xtc_reg_destroy(xtc_reg_t *r)
 		}
 	}
 	__os_free(r->buckets);
-	(void)pthread_mutex_destroy(&r->lock);
-	__os_free(r);
+	r->buckets = NULL;
+	r->nbuckets = 0;
+	r->n = 0;
+	r->dead = 1;
+	listed = r->waiters != NULL;
+	(void)__xtc_mtx_unlock(&r->lock);
+	if (!listed)
+		__reg_free(r);
 }
 
 /* Bucket head for hash h.  Called with r->lock held. */
@@ -683,6 +703,8 @@ __reg_pick_live_locked(struct xtc_reg *r, const char *name, uint32_t h,
     xtc_pid_t not_pid, xtc_pid_t *out)
 {
 	struct reg_node *node;
+	if (r->dead)
+		return 0; /* a waiter that outlived xtc_reg_destroy */
 	for (node = *__reg_bucket(r, h); node != NULL; node = node->next)
 		if (node->hash == h && strcmp(node->name, name) == 0 &&
 		    !xtc_pid_eq(node->pid, not_pid) &&
@@ -696,19 +718,26 @@ __reg_pick_live_locked(struct xtc_reg *r, const char *name, uint32_t h,
 /* Unlink and free a waiter: the normal return of xtc_reg_whereis_wait,
  * and its scope finalizer when the waiting proc is killed or faults.
  * NB: the argument is the heap waiter itself, never a stack struct of
- * the waiting frame -- a kill runs the finalizer after unwinding it. */
+ * the waiting frame -- a kill runs the finalizer after unwinding it.
+ * NB: it also runs off the waiter's fiber, on the thread that finalizes
+ * the waiter's loop (__xtc_scope_defer_own), by when xtc_reg_destroy
+ * may have run: the waiter keeps the registry's struct until here. */
 static void
 __reg_waiter_drop(void *arg)
 {
 	struct reg_waiter *w = arg, **pp;
 	struct xtc_reg *r = w->reg;
+	int last;
 	(void)__xtc_mtx_lock(&r->lock);
 	for (pp = &r->waiters; *pp != NULL; pp = &(*pp)->next)
 		if (*pp == w) {
 			*pp = w->next;
 			break;
 		}
+	last = r->dead && r->waiters == NULL;
 	(void)__xtc_mtx_unlock(&r->lock);
+	if (last)
+		__reg_free(r);
 	xtc_notify_destroy(w->wake);
 	__os_free(w);
 }
@@ -774,7 +803,8 @@ xtc_reg_whereis_wait(xtc_reg_t *r, const char *name, xtc_pid_t not_pid,
 			__reg_waiter_drop(w);
 			return XTC_E_RESOURCE;
 		}
-		if (xtc_scope_defer(sc, __reg_waiter_drop, w) != XTC_OK) {
+		if (__xtc_scope_defer_own(sc, __reg_waiter_drop, w) !=
+		    XTC_OK) {
 			xtc_scope_leave(sc);
 			__reg_waiter_drop(w);
 			return XTC_E_RESOURCE;

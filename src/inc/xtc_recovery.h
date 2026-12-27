@@ -283,6 +283,12 @@ XTC_API struct xtc_mctx *xtc_proc_mctx(void);
  * half-updated structure.  The same caveat applies to a killed proc
  * (see the note on xtc_exit_pid).
  *
+ * NB: the records run when the proc exits or recovers.  A proc still
+ * on its loop when the loop is finalized (xtc_loop_destroy,
+ * xtc_exec_destroy, xtc_app_destroy) does neither: it is freed, and its
+ * records, like its xtc_proc_at_exit hooks, do NOT run.  End the proc
+ * before its loop stops if a record must run (xtc_loop.h).
+ *
  * Each registration returns XTC_OK, XTC_E_RESOURCE past the per-proc
  * limit, XTC_E_INVAL on a bad argument, or XTC_E_STATE off a proc.  An
  * untrack returns XTC_OK, XTC_E_NOTFOUND when no such record is held, or

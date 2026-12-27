@@ -6,6 +6,87 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a waiter freed with its loop was woken after the free
+
+davros report 67, and what its probe led to.  A process still on its
+loop when the loop is finalized (`xtc_loop_destroy`, and so
+`xtc_exec_destroy` and `xtc_app_destroy`) is freed without unwinding:
+its fiber never runs again.  Two library waits keep a heap node linked
+outside the process while it is parked, and unlink it from a scope
+finalizer, which therefore never ran:
+
+- `xtc_send_wait` links the sender on the target's mailbox.  With the
+  sender on one loop of an executor and the full mailbox on a loop
+  finalized later, the target's teardown woke the sender through its
+  freed task.
+- `xtc_reg_whereis_wait` links the waiter on the registry.  A
+  registration of that name after the loop was gone, on a registry that
+  outlived it, did the same.
+
+Both are a heap-use-after-free in `notify_give_locked` under
+AddressSanitizer (5 of 5 runs each), and both also leaked the node, its
+notify, and for `xtc_send_wait` the target's 2104-byte process struct,
+which the node pinned.  The same code is in 2.9.
+
+The teardown now closes what a process it frees left open, newest
+first: an open scope runs the finalizers the library deferred for its
+own wait state (these two) and is freed, and nothing of the caller's
+runs.  `xtc_exec_destroy` does this for all of its loops before it
+finalizes the first, so the order of the loops does not matter.  A
+registry destroyed while a waiter is still listed on it keeps its
+emptied struct until the last such waiter has unlinked, so it may be
+destroyed before or after the loop (a waiter killed after
+`xtc_reg_destroy` used to lock the freed registry).  A process that
+did unwind is not touched: its exit emptied its registry and took it
+out of the table.  `/m8/proc/send_wait_exec_destroyed`,
+`/m10.5/reg/reg_whereis_wait_loop_destroyed`, and
+`/m8/scope/scope_loop_destroyed` fail before and pass now, without a
+sanitizer as well (the allocation auditor counts what was left), and
+`test_sim_send_wait` checks it per seed (planted as 293).
+
+## BY DESIGN: a process freed with its loop does not unwind
+
+davros report 67.  The scope finalizers (`xtc_scope_defer`, an
+`xtc_bracket` release), the recovery records
+(`xtc_proc_recovery_track` and its siblings), and the
+`xtc_proc_at_exit` hooks of a process still on its loop at
+`xtc_loop_destroy`, `xtc_exec_destroy`, or `xtc_app_destroy` do not
+run, wherever the process is parked (a receive, a sleep, a lock, a
+notify, a descriptor wait, a registry or mailbox wait, the blocking
+pool): 0 of 1 each in all 32 combinations of eight parks and four
+teardown paths, against 1 of 1 when the process is killed first.  What
+they would have released stays held, and a sanitizer's leak check
+reports it.  They are written to run on the process's fiber, with the
+process current and able to park; at the destroy there is no fiber to
+run them on, the objects they release may already be gone, and a
+finalizer of one loop that wakes a fiber of a loop already freed would
+turn a leak into a use-after-free.  So the library frees only what is
+its own (the entry above), and reports the rest: one line at debug
+level per loop, with the number of processes, recovery records, open
+scopes, and at-exit hooks that did not run.
+
+What an application does: end such processes before the loop stops.
+Tell each to return, or kill it with `xtc_exit_pid_timeout`, and wait
+until it has left (a DOWN from `xtc_monitor`, `xtc_proc_info` no longer
+finding the pid, `xtc_sup_join`).  `xtc_app_shutdown` does this for an
+app's static children only; a process a child spawned (a request
+process) is the child's to end when it takes the shutdown message.  A
+process parked in `xtc_blocking_run` defers a kill until its function
+returns: wait for it.
+
+Not fixed: a process freed while parked on a synchronization object of
+the application's (`xtc_notify_wait`, `xtc_sem_acquire`,
+`xtc_amutex_lock`, an `xtc_arwlock`, `xtc_barrier_wait`,
+`xtc_gate_drain`) is still queued on it, through a record on its
+fiber's stack, and so is a coroutine, which has no recovery registry,
+parked in `xtc_send_wait` or `xtc_reg_whereis_wait`.  After the
+destroy such an object may only be destroyed; signalling, posting, or
+unlocking it wakes the freed fiber (a heap-use-after-free under
+AddressSanitizer for `xtc_notify_signal` and `xtc_amutex_unlock`, 2.9
+included).  Closing that, and running the finalizers themselves, needs
+the processes unwound on their own fibers before any loop is freed, a
+change to what a destroy does that is not made here.
+
 ## FIXED (main): an `xtc_tnt` shard examined every Isolate slot on every tick
 
 A shard's tick walked all `slot_count` slots of every Isolate type

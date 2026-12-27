@@ -30,6 +30,7 @@
 #include "xtc_tailcall.h"
 #include "xtc_slab.h"
 #include "xtc_inspect.h"
+#include "xtc_log.h"       /* a loop finalized with procs that never unwound */
 #include "xtc_runtime.h"
 #include "os_cpu.h"
 #include "xtc_trace.h"
@@ -1295,6 +1296,76 @@ __lt_remove_locked(xtc_loop_t *loop)
 /* Tables of finalized loops, kept for reuse (under __lt_lock). */
 static struct xtc_proc_table *__lt_tbl_free;
 static void __proc_release(struct xtc_proc *p);
+static void __scope_recover_cb(void *arg);
+struct xtc_scope;
+static void __scope_abandon(struct xtc_scope *s);
+
+/*
+ * `loop` is about to be finalized with procs still on it.  None of them
+ * will unwind (see __xtc_proc_loop_unregister), so drop what each one
+ * registered, newest first: an open scope gives up the wait state the
+ * library holds outside the proc on its behalf (__scope_abandon; the
+ * heap node of a proc parked in xtc_send_wait or xtc_reg_whereis_wait,
+ * which a later wake would otherwise follow to the freed fiber) and is
+ * freed; every other record, and every at-exit hook, is dropped unrun.
+ *
+ * Called by __xtc_proc_loop_unregister, and by xtc_exec_destroy for all
+ * of its loops before it finalizes the first (__proc_loop_unwait_early):
+ * a migratable waiter parked on another loop of the executor is woken
+ * through that loop, so its node must go while every loop still exists.
+ * A second call finds nothing.  A proc that unwound is not here: its
+ * exit emptied its registry and took it out of the table.  The caller
+ * has ended the pool work of the loop's fibers (xtc_par,
+ * xtc_blocking_run), which may use a waiting proc's scope.
+ *
+ * No table lock is held across a proc: a finalizer takes the lock of
+ * the object it unlinks from.  The loop is stopped, so nothing else
+ * reads or writes these procs' registries, and none of them can exit.
+ */
+static void
+__proc_loop_unwait(xtc_loop_t *loop)
+{
+	struct xtc_proc_table *tbl;
+	struct xtc_proc *p;
+	struct xtc_recov_rec r;
+	size_t k;
+	unsigned st;
+	int done, n_procs = 0, n_recs = 0, n_scopes = 0, n_hooks = 0;
+
+	if ((tbl = __lt_find(loop)) == NULL)
+		return;
+	for (k = 0;; k++) {
+		st = __pt_stripe((uint32_t)k);
+		(void) __proc_mtx_lock(&tbl->stripes[st]);
+		done = k >= tbl->cap;
+		p = done ? NULL : tbl->slots[k].proc;
+		(void) __proc_mtx_unlock(&tbl->stripes[st]);
+		if (done)
+			break;
+		if (p == NULL)
+			continue;
+		if (p->n_recov > 0 || p->n_at_exit > 0)
+			n_procs++;
+		n_hooks += p->n_at_exit;
+		p->n_at_exit = 0;
+		while (p->n_recov > 0) {
+			r = p->recov[--p->n_recov];
+			n_recs++;
+			if (r.kind == XTC_RECOV_CB &&
+			    r.fn == __scope_recover_cb) {
+				n_scopes++;
+				__scope_abandon(r.ptr);
+			}
+		}
+	}
+	/* Silent otherwise: what these would have released is still held. */
+	if (n_procs > 0)
+		xtc_log_write(xtc_log_default(), XTC_LOG_DEBUG,
+		    "loop %u: freed %d proc(s) that had not unwound; their "
+		    "%d recovery record(s) (%d open scope(s)) and %d at-exit "
+		    "hook(s) did not run",
+		    loop->id, n_procs, n_recs, n_scopes, n_hooks);
+}
 
 /*
  * M11.5b: invalidate the registry entry for `loop` and tear down its
@@ -1307,7 +1378,8 @@ static void __proc_release(struct xtc_proc *p);
  * link and monitor entries, the proc's memory context -- then drop the
  * owner reference (a sender still holding a resolver reference frees the
  * struct when it lets go).  At-exit callbacks are NOT run: they would
- * run off their fiber, after their loop stopped.
+ * run off their fiber, after their loop stopped.  Nor are the recovery
+ * registry's records, for the same reason (__proc_loop_unwait).
  *
  * The table itself is not freed: __lt_find is lock-free, so a reader on
  * another thread may hold the table pointer across this removal.  The
@@ -1326,6 +1398,7 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 	 * running a parked fiber's offload writes into that fiber's frame
 	 * and wakes its task when it finishes. */
 	__xtc_blocking_loop_fini(loop);
+	__proc_loop_unwait(loop);
 	(void) __proc_mtx_lock(&__lt_lock);
 	tbl = __lt_remove_locked(loop);
 	(void) __proc_mtx_unlock(&__lt_lock);
@@ -2556,6 +2629,21 @@ static int __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
     const xtc_proc_opts_t *opts, xtc_pid_t *out_pid, int rel,
     uint64_t *out_ref);
 
+/*
+ * xtc_exec_destroy, for each of its loops before it finalizes the
+ * first.  The pool work of the loop's parked fibers ends first, as in
+ * xtc_loop_destroy: an fn still running may be deferring into a scope
+ * of the proc that waits for it (xtc_scope_defer works on any thread),
+ * and the pass frees that scope.
+ */
+static void
+__proc_loop_unwait_early(xtc_loop_t *loop)
+{
+	__xtc_par_loop_fini(loop);
+	__xtc_blocking_loop_fini(loop);
+	__proc_loop_unwait(loop);
+}
+
 static __os_once_t __proc_hooks_once = XTC_OS_ONCE_INIT;
 static void
 __proc_hooks_install(void)
@@ -2565,6 +2653,7 @@ __proc_hooks_install(void)
 	__xtc_fiber_kill_check = __xtc_proc_kill_check;
 	__xtc_fiber_kill_poll = __xtc_proc_kill_poll;
 	__xtc_loop_fini_hook = __xtc_proc_loop_unregister;
+	__xtc_loop_unwait_hook = __proc_loop_unwait_early;
 }
 
 /*
@@ -3713,7 +3802,9 @@ __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
 
 /* The kill-path cleanup of an xtc_send_wait waiter (scope finalizer),
  * and its normal one: unlink from the target, unpin it, free.  The
- * argument is the heap node, never the waiting frame. */
+ * argument is the heap node, never the waiting frame.  NB: it also runs
+ * off the waiter's fiber, on the thread that finalizes the waiter's loop
+ * (__xtc_scope_defer_own), so it must not need the calling proc. */
 static void
 __room_wait_drop(void *arg)
 {
@@ -3768,7 +3859,7 @@ __room_wait(struct xtc_proc *p, int64_t deadline)
 	(void) __proc_mtx_unlock(&p->mbox_lock);
 	if (__current_proc != NULL) {
 		if ((sc = xtc_scope_enter()) == NULL ||
-		    xtc_scope_defer(sc, __room_wait_drop, w) != XTC_OK) {
+		    __xtc_scope_defer_own(sc, __room_wait_drop, w) != XTC_OK) {
 			xtc_scope_leave(sc);
 			__room_wait_drop(w);
 			return XTC_E_RESOURCE;
@@ -6963,7 +7054,9 @@ struct xtc_scope {
 #define XTC_SCOPE_MAX_DEFER 32
 	struct { xtc_finalizer_fn fn; void *arg; } fin[XTC_SCOPE_MAX_DEFER];
 	int              n_fin;
+	uint32_t         own;        /* bit i: fin[i] is __xtc_scope_defer_own's */
 };
+_Static_assert(XTC_SCOPE_MAX_DEFER <= 32, "own holds a bit per finalizer");
 
 /*
  * Run a scope's deferred finalizers LIFO, each once.  Shared by the
@@ -7003,6 +7096,30 @@ __scope_recover_cb(void *arg)
 	if (s->closing)
 		__mask_depth_dec(s->owner);
 	__scope_run(s);
+	__os_free(s);
+}
+
+/*
+ * Close a scope whose proc is freed with its loop without unwinding
+ * (__proc_loop_unwait): run, newest first, only the finalizers the
+ * library deferred for its own wait state (__xtc_scope_defer_own), and
+ * free the scope.  The others are dropped unrun: they are the caller's,
+ * written to run on the proc's fiber, and no fiber is left to run them.
+ * Each is popped before it runs, as in __scope_run.  Planted bug 293
+ * (FINI_WAIT_LINKED) runs none, which leaves the wait state linked.
+ */
+static void
+__scope_abandon(struct xtc_scope *s)
+{
+	int i;
+
+	s->closed = 1;
+	while (s->n_fin > 0) {
+		i = --s->n_fin;
+		if ((s->own & ((uint32_t)1 << i)) != 0 &&
+		    !XTC_DST_BUG(XTC_DST_BUG_FINI_WAIT_LINKED))
+			s->fin[i].fn(s->fin[i].arg);
+	}
 	__os_free(s);
 }
 
@@ -7068,6 +7185,17 @@ xtc_scope_defer(xtc_scope_t *s, xtc_finalizer_fn fn, void *arg)
 	s->fin[s->n_fin].arg = arg;
 	s->n_fin++;
 	return XTC_OK;
+}
+
+/* See proc_int.h. */
+int
+__xtc_scope_defer_own(xtc_scope_t *s, void (*fn)(void *), void *arg)
+{
+	int rc;
+
+	if ((rc = xtc_scope_defer(s, fn, arg)) == XTC_OK)
+		s->own |= (uint32_t)1 << (s->n_fin - 1);
+	return rc;
 }
 
 /*

@@ -1097,4 +1097,16 @@
  */
 #define XTC_DST_BUG_TNT_PASS_AHEAD 292
 
+/*
+ * 293 FINI_WAIT_LINKED: proc.c's __scope_abandon, which closes the
+ * scopes of a proc freed with its loop without unwinding, frees them
+ * without running the finalizers the library deferred for its own wait
+ * state.  The heap node of a proc parked in xtc_send_wait or
+ * xtc_reg_whereis_wait then stays linked on the target's mailbox or on
+ * the registry, where a later wake follows it to the freed fiber
+ * (davros report 67; test_sim_send_wait: "a waiter freed with its loop
+ * left its wait state").
+ */
+#define XTC_DST_BUG_FINI_WAIT_LINKED 293
+
 #endif /* XTC_DST_INJECT_H */

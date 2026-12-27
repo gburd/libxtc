@@ -29,6 +29,16 @@ int __xtc_proc_at_exit_cancel(void (*fn)(void *), void *arg);
  * exist (proc.c).  Untracked by xtc_proc_recovery_untrack. */
 int __xtc_proc_recovery_track_pre(void (*fn)(void *), void *arg);
 
+/* xtc_scope_defer for the heap wait state the library links outside the
+ * calling proc (a waiter node on a registry, on a mailbox) (proc.c).
+ * Like any finalizer fn(arg) runs when the scope closes or the proc
+ * unwinds; unlike the caller's own it ALSO runs, off the fiber and on
+ * the finalizing thread, when the proc is freed with its loop without
+ * unwinding, so that no later wake follows the node to the freed fiber.
+ * NB: fn must not need the calling proc, park, or touch the loop; it
+ * may take the lock of the object the node is linked on. */
+int __xtc_scope_defer_own(xtc_scope_t *s, void (*fn)(void *), void *arg);
+
 /* enter 1 / 0: bracket code the calling fiber runs for a non-proc (an
  * xtc_par virtual worker's fn under DST); xtc_exit_self refuses inside
  * with XTC_E_INVAL, as on a pool thread (proc.c).  Nests. */

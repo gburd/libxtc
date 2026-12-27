@@ -279,6 +279,30 @@ returns on time.  Children that drain cooperatively in step 2 are not
 affected.  Children added later with
 .Fn xtc_sup_add_child
 are not drained or reported; the supervisor stop in step 3 kills them.
+.Pp
+Processes the app did not start are not drained.
+A process spawned on the app's loop or executor by a child or by the
+application
+.Po
+a request process, an
+.Xr xtc_svr 3
+outside the tree
+.Pc
+is neither told nor killed by the shutdown.
+One still there when
+.Fn xtc_app_destroy
+finalizes the loops is freed without unwinding: its scope finalizers
+.Pq Xr xtc_scope 3 ,
+recovery records, and
+.Fn xtc_proc_at_exit
+callbacks do not run, and what they would have released stays held
+.Pq see Xr xtc_loop 3 , LIFECYCLE .
+End those processes before the shutdown, from the child that owns
+them when it takes
+.Dv XTC_APP_SHUTDOWN_MSG :
+wake each, or kill it with
+.Xr xtc_exit_pid_timeout 3 ,
+and wait until it has left.
 .Ss Signals
 The library installs no signal handler by default.
 .Fn xtc_app_drain_on_signal

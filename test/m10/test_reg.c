@@ -10,6 +10,8 @@
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_reg.h"
+#include "xtc_alloc_audit.h" /* /reg_whereis_wait_loop_destroyed */
+#include "xtc_runtime.h"
 #include "xtc_int.h"
 #include "os_thread.h"   /* the visit-lifetime test's second thread */
 #include <pthread.h>
@@ -787,6 +789,103 @@ test_reg_whereis_wait(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A proc parked in xtc_reg_whereis_wait when its loop is destroyed
+ * (davros report 67).  It never unwinds, so the scope finalizer that
+ * unlinks its heap waiter from the registry never ran: the waiter and
+ * its notify leaked, and a later registration of the name on a registry
+ * that outlived the loop woke the waiter through its freed task
+ * (AddressSanitizer: a heap-use-after-free in notify_give_locked).  The
+ * loop's teardown now unlinks and frees the waiter.  Three orders: the
+ * registry outlives the loop and the name is registered afterwards; the
+ * registry is destroyed first, and the teardown must then not use what
+ * the destroy freed; the registry is destroyed and the waiter is then
+ * killed, so that it unwinds and unlinks itself.  The allocation auditor
+ * sees nothing left, which also fails this test on the old library
+ * without a sanitizer.
+ */
+enum { WD_LOOP_FIRST, WD_REG_FIRST, WD_REG_THEN_KILL, WD_ORDERS };
+static xtc_reg_t *g_wd_reg;
+static xtc_pid_t g_wd_waiter;
+static int g_wd_parked, g_wd_returned, g_wd_order;
+
+static void
+wd_waiter(void *arg)
+{
+	xtc_pid_t p;
+	(void)arg;
+	xtc_atomic_store_i32(&g_wd_parked, 1, xtc_mo_seq_cst);
+	(void)xtc_reg_whereis_wait(g_wd_reg, "late", XTC_PID_NONE, XTC_FOREVER,
+	    &p);
+	xtc_atomic_store_i32(&g_wd_returned, 1, xtc_mo_seq_cst);
+}
+
+static void
+wd_stopper(void *arg)
+{
+	(void)xtc_proc_sleep(5 * WW_MS); /* the waiter is parked */
+	if (g_wd_order == WD_REG_THEN_KILL) {
+		xtc_reg_destroy(g_wd_reg);
+		(void)xtc_exit_pid(g_wd_waiter, 1);
+		(void)xtc_proc_sleep(5 * WW_MS); /* it has unwound */
+	}
+	(void)xtc_loop_stop(arg);
+}
+
+static void
+wd_run(int order)
+{
+	xtc_loop_t *loop;
+	xtc_pid_t stopper;
+
+	g_wd_order = order;
+	xtc_atomic_store_i32(&g_wd_parked, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_wd_returned, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_reg_create(&g_wd_reg), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wd_waiter, NULL, NULL,
+	    &g_wd_waiter), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wd_stopper, loop, NULL,
+	    &stopper), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	if (order == WD_LOOP_FIRST) {
+		xtc_loop_destroy(loop);
+		/* Wakes the name's waiters: none may be left. */
+		munit_assert_int(xtc_reg_put(g_wd_reg, "late", stopper, NULL,
+		    0), ==, XTC_OK);
+		xtc_reg_destroy(g_wd_reg);
+	} else {
+		if (order == WD_REG_FIRST)
+			xtc_reg_destroy(g_wd_reg);
+		xtc_loop_destroy(loop);
+	}
+	munit_assert_int(xtc_atomic_load_i32(&g_wd_parked, xtc_mo_seq_cst), ==,
+	    1);
+	munit_assert_int(xtc_atomic_load_i32(&g_wd_returned, xtc_mo_seq_cst),
+	    ==, 0);
+}
+
+static MunitResult
+test_reg_whereis_wait_loop_destroyed(const MunitParameter p[], void *d)
+{
+	size_t c0 = 0, c1 = 0;
+	int order;
+	(void)p;
+	(void)d;
+
+	/* Unaudited: the process-wide caches are made once. */
+	wd_run(WD_LOOP_FIRST);
+	for (order = 0; order < WD_ORDERS; order++) {
+		munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+		xtc_alloc_audit_stats(&c0, NULL);
+		wd_run(order);
+		xtc_alloc_audit_stats(&c1, NULL);
+		(void)xtc_runtime_set_alloc_audit(0);
+		munit_assert_size(c1, ==, c0);
+	}
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/reg_basic", test_reg_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reg_collisions", test_reg_collisions, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -798,6 +897,9 @@ static MunitTest tests[] = {
 	{ "/reg_put_visit", test_reg_put_visit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reg_visit_lifetime", test_reg_visit_lifetime, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reg_whereis_wait", test_reg_whereis_wait, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reg_whereis_wait_loop_destroyed",
+	    test_reg_whereis_wait_loop_destroyed, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

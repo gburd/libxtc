@@ -35,6 +35,7 @@
 #include "xtc_inject.h"   /* drive the wait_fd check/arm window deterministically */
 #include "xtc_exec.h"     /* >64-loop executor (M10) */
 #include "xtc_runtime.h"
+#include "xtc_alloc_audit.h"  /* /send_wait_exec_destroyed: nothing left */
 
 #if !defined(__has_feature)
 #  define __has_feature(x) 0     /* non-clang: the sanitizer probes are 0 */
@@ -4380,6 +4381,99 @@ test_kill_interrupts_park(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A proc parked in xtc_send_wait when its executor is destroyed (davros
+ * report 67).  It never unwinds, so the scope finalizer that unlinks its
+ * heap wait node from the target's mailbox never ran: the node, its
+ * notify, and the target it pinned leaked, and when the waiter's loop
+ * was finalized before the target's, the target's teardown woke the
+ * node's waiter through its freed task (AddressSanitizer: a
+ * heap-use-after-free in notify_give_locked).  The teardown now unlinks
+ * and frees the node first, for every loop of the executor before any
+ * of them is finalized.  Both orders: the waiter on loop 0 with the
+ * full mailbox on loop 1, and the reverse.  The allocation auditor sees
+ * nothing left, which also fails this test on the old library without a
+ * sanitizer.
+ */
+#define FWD_MS (1000LL * 1000)
+static xtc_pid_t g_fwd_sink;
+static int g_fwd_parked, g_fwd_returned;
+
+static void
+fwd_sink(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(3600LL * 1000 * FWD_MS);
+}
+
+static void
+fwd_waiter(void *arg)
+{
+	(void)arg;
+	(void)xtc_send(g_fwd_sink, "a", 1); /* the cap is 1: now full */
+	xtc_atomic_store_i32(&g_fwd_parked, 1, xtc_mo_seq_cst);
+	(void)xtc_send_wait(g_fwd_sink, "b", 1, XTC_FOREVER);
+	xtc_atomic_store_i32(&g_fwd_returned, 1, xtc_mo_seq_cst);
+}
+
+static void
+fwd_stopper(void *arg)
+{
+	int i;
+	for (i = 0; i < 2000 &&
+	    !xtc_atomic_load_i32(&g_fwd_parked, xtc_mo_seq_cst); i++)
+		(void)xtc_proc_sleep(1 * FWD_MS);
+	(void)xtc_proc_sleep(20 * FWD_MS); /* parked in the wait */
+	(void)xtc_exec_stop(arg);
+}
+
+/* One executor: the waiter on loop `wl`, the full mailbox on the other. */
+static void
+fwd_run(int wl)
+{
+	xtc_exec_t *e;
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+
+	xtc_atomic_store_i32(&g_fwd_parked, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_fwd_returned, 0, xtc_mo_seq_cst);
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e), ==, XTC_OK);
+	xtc_exec_set_service_mode(e, 1);
+	o.mailbox_cap = 1;
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 1 - wl), fwd_sink,
+	    NULL, &o, &g_fwd_sink), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, wl), fwd_waiter, NULL,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, wl), fwd_stopper, e,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	xtc_exec_destroy(e);
+	munit_assert_int(xtc_atomic_load_i32(&g_fwd_parked, xtc_mo_seq_cst),
+	    ==, 1);
+	munit_assert_int(xtc_atomic_load_i32(&g_fwd_returned, xtc_mo_seq_cst),
+	    ==, 0);
+}
+
+static MunitResult
+test_send_wait_exec_destroyed(const MunitParameter p[], void *d)
+{
+	size_t c0 = 0, c1 = 0;
+	int wl;
+	(void)p; (void)d;
+
+	fwd_run(0); /* unaudited: the process-wide caches are made once */
+	fwd_run(1);
+	for (wl = 0; wl < 2; wl++) {
+		munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+		xtc_alloc_audit_stats(&c0, NULL);
+		fwd_run(wl);
+		xtc_alloc_audit_stats(&c1, NULL);
+		(void)xtc_runtime_set_alloc_audit(0);
+		munit_assert_size(c1, ==, c0);
+	}
+	return MUNIT_OK;
+}
+
 /* ---- M10: procs on more than 64 loops.  Pre-fix the 65th loop's spawn
  * failed with XTC_E_NOMEM. ---- */
 #define M10_NL 80
@@ -4501,6 +4595,8 @@ static MunitTest tests[] = {
 	    NULL },
 	{ "/send_wait", test_send_wait, NULL, NULL, MUNIT_TEST_OPTION_NONE,
 	    NULL },
+	{ "/send_wait_exec_destroyed", test_send_wait_exec_destroyed, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/spawn_monitor_atomic", test_spawn_monitor_atomic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/spawn_link_atomic",  test_spawn_link_atomic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/spawn_rel_needs_proc", test_spawn_rel_needs_proc, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

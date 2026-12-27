@@ -1262,6 +1262,12 @@ XTC_API int xtc_mask_leave(void);
  * on the same recovery registry that releases fds and locks on unwind.
  * Scopes nest; an outer unwind closes inner-then-outer LIFO.
  *
+ * NB: "every exit path" is every path on which the proc exits.  A proc
+ * still on its loop when the loop is finalized (xtc_loop_destroy,
+ * xtc_exec_destroy, xtc_app_destroy) does not exit: it is freed, its
+ * open scopes are freed with it, and their finalizers do NOT run.  End
+ * the proc before its loop stops if a finalizer must run (xtc_loop.h).
+ *
  * xtc_scope_enter returns NULL off a proc or on resource exhaustion.
  */
 typedef struct xtc_scope xtc_scope_t;
