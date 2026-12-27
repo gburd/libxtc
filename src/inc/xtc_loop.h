@@ -87,10 +87,11 @@ typedef void (*xtc_timer_fn)(void *user);
  *
  * NB: a proc parked on a synchronization object (xtc_notify_wait,
  * xtc_sem_acquire, xtc_amutex_lock, an xtc_arwlock, xtc_barrier_wait,
- * xtc_gate_drain, and a coroutine parked in xtc_send_wait or
- * xtc_reg_whereis_wait) is still queued on that object when it is freed.
- * After the destroy the object may only be destroyed: signalling,
- * posting, or unlocking it wakes the freed fiber.
+ * xtc_gate_drain, a channel, a future, an xtc_lwlock, the lock manager;
+ * and a coroutine parked in xtc_send_wait or xtc_reg_whereis_wait) is
+ * still queued on that object when it is freed.  After the destroy the
+ * object may only be destroyed: signalling, posting, unlocking, sending
+ * on, or completing it wakes the freed fiber.
  *
  * @context ANY
  * @context THREAD xtc_loop_destroy xtc_loop_run

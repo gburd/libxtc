@@ -82,13 +82,16 @@ returns: wait for it.
 Not fixed: a process freed while parked on a synchronization object of
 the application's (`xtc_notify_wait`, `xtc_sem_acquire`,
 `xtc_amutex_lock`, an `xtc_arwlock`, `xtc_barrier_wait`,
-`xtc_gate_drain`) is still queued on it, through a record on its
-fiber's stack, and so is a coroutine, which has no recovery registry,
-parked in `xtc_send_wait` or `xtc_reg_whereis_wait`.  After the
-destroy such an object may only be destroyed; signalling, posting, or
-unlocking it wakes the freed fiber (a heap-use-after-free under
-AddressSanitizer for `xtc_notify_signal` and `xtc_amutex_unlock`, 2.9
-included).  Closing that, and running the finalizers themselves, needs
+`xtc_gate_drain`, a channel, a future, an `xtc_lwlock`, the lock
+manager) is still queued on it, through a wait record that names its
+task, and so is a coroutine, which has no recovery registry, parked in
+`xtc_send_wait` or `xtc_reg_whereis_wait`.  After the destroy such an
+object may only be destroyed; signalling, posting, unlocking, sending
+on, or completing it wakes the freed fiber.  Measured for
+`xtc_notify_signal` and `xtc_amutex_unlock` (a heap-use-after-free
+under AddressSanitizer, 2.9 included); the others keep the same kind
+of record and are listed from reading the code.  Closing that, and
+running the finalizers themselves, needs
 the processes unwound on their own fibers before any loop is freed, a
 change to what a destroy does that is not made here.
 
