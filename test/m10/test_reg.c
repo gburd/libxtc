@@ -799,14 +799,17 @@ test_reg_whereis_wait(const MunitParameter p[], void *d)
  * loop's teardown now unlinks and frees the waiter.  Three orders: the
  * registry outlives the loop and the name is registered afterwards; the
  * registry is destroyed first, and the teardown must then not use what
- * the destroy freed; the registry is destroyed and the waiter is then
- * killed, so that it unwinds and unlinks itself.  The allocation auditor
+ * the destroy freed; the registry is destroyed and the waiters are then
+ * killed, so that they unwind and unlink themselves.  Two procs wait:
+ * a destroyed registry is freed by the LAST waiter to leave it, and one
+ * waiter cannot tell the last from the first.  The allocation auditor
  * sees nothing left, which also fails this test on the old library
  * without a sanitizer.
  */
 enum { WD_LOOP_FIRST, WD_REG_FIRST, WD_REG_THEN_KILL, WD_ORDERS };
+#define WD_WAITERS 2
 static xtc_reg_t *g_wd_reg;
-static xtc_pid_t g_wd_waiter;
+static xtc_pid_t g_wd_waiter[WD_WAITERS];
 static int g_wd_parked, g_wd_returned, g_wd_order;
 
 static void
@@ -814,20 +817,23 @@ wd_waiter(void *arg)
 {
 	xtc_pid_t p;
 	(void)arg;
-	xtc_atomic_store_i32(&g_wd_parked, 1, xtc_mo_seq_cst);
+	(void)xtc_atomic_fetch_add_i32(&g_wd_parked, 1, xtc_mo_seq_cst);
 	(void)xtc_reg_whereis_wait(g_wd_reg, "late", XTC_PID_NONE, XTC_FOREVER,
 	    &p);
-	xtc_atomic_store_i32(&g_wd_returned, 1, xtc_mo_seq_cst);
+	(void)xtc_atomic_fetch_add_i32(&g_wd_returned, 1, xtc_mo_seq_cst);
 }
 
 static void
 wd_stopper(void *arg)
 {
-	(void)xtc_proc_sleep(5 * WW_MS); /* the waiter is parked */
+	int i;
+
+	(void)xtc_proc_sleep(5 * WW_MS); /* the waiters are parked */
 	if (g_wd_order == WD_REG_THEN_KILL) {
 		xtc_reg_destroy(g_wd_reg);
-		(void)xtc_exit_pid(g_wd_waiter, 1);
-		(void)xtc_proc_sleep(5 * WW_MS); /* it has unwound */
+		for (i = 0; i < WD_WAITERS; i++)
+			(void)xtc_exit_pid(g_wd_waiter[i], 1);
+		(void)xtc_proc_sleep(5 * WW_MS); /* they have unwound */
 	}
 	(void)xtc_loop_stop(arg);
 }
@@ -837,14 +843,16 @@ wd_run(int order)
 {
 	xtc_loop_t *loop;
 	xtc_pid_t stopper;
+	int i;
 
 	g_wd_order = order;
 	xtc_atomic_store_i32(&g_wd_parked, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_wd_returned, 0, xtc_mo_seq_cst);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
 	munit_assert_int(xtc_reg_create(&g_wd_reg), ==, XTC_OK);
-	munit_assert_int(xtc_proc_spawn(loop, wd_waiter, NULL, NULL,
-	    &g_wd_waiter), ==, XTC_OK);
+	for (i = 0; i < WD_WAITERS; i++)
+		munit_assert_int(xtc_proc_spawn(loop, wd_waiter, NULL, NULL,
+		    &g_wd_waiter[i]), ==, XTC_OK);
 	munit_assert_int(xtc_proc_spawn(loop, wd_stopper, loop, NULL,
 	    &stopper), ==, XTC_OK);
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
@@ -860,7 +868,7 @@ wd_run(int order)
 		xtc_loop_destroy(loop);
 	}
 	munit_assert_int(xtc_atomic_load_i32(&g_wd_parked, xtc_mo_seq_cst), ==,
-	    1);
+	    WD_WAITERS);
 	munit_assert_int(xtc_atomic_load_i32(&g_wd_returned, xtc_mo_seq_cst),
 	    ==, 0);
 }

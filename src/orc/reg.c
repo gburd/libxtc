@@ -718,7 +718,7 @@ __reg_pick_live_locked(struct xtc_reg *r, const char *name, uint32_t h,
 /* Unlink and free a waiter: the normal return of xtc_reg_whereis_wait,
  * and its scope finalizer when the waiting proc is killed or faults.
  * NB: the argument is the heap waiter itself, never a stack struct of
- * the waiting frame -- a kill runs the finalizer after unwinding it.
+ * the waiting frame: a kill runs the finalizer after unwinding it.
  * NB: it also runs off the waiter's fiber, on the thread that finalizes
  * the waiter's loop (__xtc_scope_defer_own), by when xtc_reg_destroy
  * may have run: the waiter keeps the registry's struct until here. */
