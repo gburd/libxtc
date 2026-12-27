@@ -27,7 +27,8 @@
  *	Signal-safety: xtc_dump takes the per-loop inspection locks (via
  *	xtc_inspect), so it is fully reliable from an explicit XTC_PANIC /
  *	XTC_ASSERT in normal context.  From the fatal-signal handler the
- *	backtrace (async-signal-safe) is always emitted; the proc/loop walk
+ *	backtrace comes first and is async-signal-safe (but for FreeBSD's
+ *	unwinder in gcc-built frames, see xtc_dump(3)); the proc/loop walk
  *	is attempted best-effort.  It allocates and takes locks, so if the
  *	faulting thread held the allocator's lock or a loop lock the handler
  *	blocks in it after the backtrace: no re-raise, no core, and the

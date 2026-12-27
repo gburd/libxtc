@@ -509,7 +509,10 @@ so libxtc does not use it there.  `dladdr` names only what is in the
 dynamic symbol table: on musl and the BSDs a frame in a static
 function, or in an executable not linked with `-rdynamic`, prints as an
 address (or as the nearest exported symbol plus an offset), which
-`addr2line -f -e program address` resolves.
+`addr2line -f -e program address` resolves for an executable linked
+at a fixed address.  For a position-independent executable or a
+shared object the printed address is the run-time one: subtract the
+object's load address first.
 The optional libunwind backend (`--with-libunwind=yes`) is a
 fallback for the rare target whose toolchain ships neither execinfo nor
 a working `_Unwind_Backtrace`.  Where none is available the frames are

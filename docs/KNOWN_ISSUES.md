@@ -129,7 +129,10 @@ dynamic symbol table, so a frame in a static function, or any frame of
 an executable not linked with `-rdynamic`, prints as an address (or as
 the nearest exported symbol plus an offset), where libexecinfo would
 have read the name from the symbol table.  `addr2line -f -e program
-address` resolves it.  A plain FreeBSD build never had those names;
+address` resolves it for an executable linked at a fixed address; for
+a position-independent executable or a shared object, subtract the
+object's load address from the printed address first.  A plain FreeBSD
+build never had those names;
 only the sanitizer builds change tier, and of those only clang's
 could be linked before.
 

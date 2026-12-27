@@ -231,9 +231,10 @@ so it is fully reliable from an explicit
 .Fn XTC_PANIC
 or
 .Fn XTC_ASSERT
-in normal context.  From the fatal-signal handler the banner and
-backtrace are always emitted -- they use only async-signal-safe
-primitives -- but the proc/loop walk is attempted best-effort: it
+in normal context.  From the fatal-signal handler the banner comes
+first, then the backtrace, and both use only async-signal-safe
+primitives on every platform but the one named below; the proc/loop
+walk is attempted best-effort: it
 allocates and takes the inspection locks, so it blocks if the fault
 happened while the faulting thread held the allocator's lock
 .Pq a fault inside Fn malloc , an abort from one of Fn free Ns 's checks
@@ -316,7 +317,10 @@ a frame in a static function, or in an executable not linked with
 prints as an address
 .Pq or as the nearest exported symbol plus an offset ;
 .Xr addr2line 1
-resolves it.
+resolves it for an executable linked at a fixed address.
+For a position-independent executable or a shared object the address
+printed is the run-time one, so subtract the object's load address
+first.
 libxtc needs no extra library for any backend but libunwind and
 DbgHelp: on FreeBSD it does not link libexecinfo.
 .Fn xtc_crash_handler_install

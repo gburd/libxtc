@@ -561,7 +561,9 @@ crash_handler(int sig)
 		return;
 	}
 
-	/* Always emit the banner + backtrace: async-signal-safe. */
+	/* The banner and the backtrace come first: async-signal-safe (the
+	 * unwinder was loaded at install), so they are out before the
+	 * listing below can block. */
 	dump_fmt(STDERR_FILENO, "\n*** xtc fatal signal %d ***\n", sig);
 	n = __os_backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
 	if (n > 0) {
