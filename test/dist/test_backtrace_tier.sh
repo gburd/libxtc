@@ -56,14 +56,15 @@ tier() {
 
 # A configure that cannot finish here (a cross compiler, a sanitizer
 # runtime that will not start) is the build's own failure to report, and
-# says nothing about the tier.
+# says nothing about the tier: that case is a SKIP, and the others are
+# still judged.
 bad=0
+skipped=0
 expect() {
 	if [ "$2" = unknown ]; then
-		echo "  [backtrace-tier] SKIP: configure did not finish in a scratch directory"
-		exit 0
-	fi
-	if [ "$2" != "$3" ]; then
+		echo "  [backtrace-tier] SKIP: $1: configure did not finish in a scratch directory"
+		skipped=1
+	elif [ "$2" != "$3" ]; then
 		echo "  [backtrace-tier] FAIL: $1: XTC_HAVE_EXECINFO $2, want $3" >&2
 		bad=1
 	fi
@@ -83,4 +84,5 @@ expect "both link on this host" \
     "$want"
 
 [ "$bad" -eq 0 ] || exit 1
+[ "$skipped" -eq 0 ] || exit 0
 echo "  [backtrace-tier] OK: execinfo only where both functions link, never on the BSDs"
