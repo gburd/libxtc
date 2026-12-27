@@ -6,6 +6,151 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a crash with the allocator's lock held wrote no backtrace on Linux
+
+The crash handler `xtc_crash_handler_install` installs takes its C
+backtrace with `backtrace()` on glibc.  The first `backtrace()` call
+in a process loads libgcc_s with `dlopen`, and `dlopen` allocates.
+When that first call was the handler's, on a thread that held the
+allocator's lock, the handler waited for the lock for good: the dump
+ended at its banner, with no frame, and the process stayed until
+something else killed it.  Those are the crashes a backtrace is most
+wanted for: a fault inside `malloc` or `free` on a corrupted heap, and
+the `abort()` glibc makes from one of `free`'s own checks (a double
+free).  Every release with the crash handler had this, from 0.6.0 on;
+lts/2.9 and lts/2.1 have the same code.
+
+Measured on glibc 2.40 with a program whose main thread allocates and
+frees in bursts while another thread sends it a `SIGSEGV`, 200 runs:
+every frame written in 19, none in 181.  With the fix: every frame in
+200 of 200.
+
+`xtc_crash_handler_install` now takes one backtrace itself before it
+installs the handler, so the library is loaded by then and the
+handler's capture allocates nothing (counted: 8 allocator calls in
+the first capture of a process, 0 in the second).  The compiler's
+unwinder, which musl and the BSDs use, makes no such first call
+(counted on glibc and on FreeBSD 15.1: 0 allocator calls and, on
+FreeBSD, 0 system calls in the first capture), so the extra capture
+changes nothing there.  libunwind, macOS, and musl were not measured.
+On Windows the handler's own capture is unchanged.
+
+`test_dump` `/dump/allocator_lock_held` frees a chunk twice in a
+process with two threads, so that glibc aborts inside `free` with the
+arena's lock held, and requires one line for each frame the dump
+counts.  It fails on the old library every time (30 of 30: the dump is
+glibc's message and the banner) and passes 1000 of 1000 with the fix.
+It runs on glibc only.
+
+Not fixed: what the handler does after the backtrace (the next entry),
+and on FreeBSD the system unwinder can itself allocate (the entry
+after it).
+
+## OPEN: a crash with the allocator's lock held can leave the process stopped in its handler
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+After the banner and the backtrace, the POSIX crash handler lists the
+loops and the procs with `xtc_inspect_loops` and `xtc_inspect_procs`.
+Both allocate a buffer and take the loop registry's and the proc
+tables' locks.  When the faulting thread already holds the allocator's
+lock (a fault inside `malloc` or `free`, the `abort()` from a double
+free) or one of those locks, the handler waits for it for good.  It
+has written its frames, but it never reaches the re-raise: the process
+does not exit and writes no core.  The faulting thread stays in the
+handler and the other threads run on until they need the same lock.
+
+Measured on glibc 2.40 with a `SIGSEGV` delivered while the thread was
+inside `malloc` or `free`: 183 of 200 runs were still there 2 seconds
+later, and one left alone was still there after 25.  On FreeBSD 15.1,
+61 of 264 were still there after 5 seconds.  The listing has
+allocated since the handler was added in
+0.6.0 (the proc listing's buffer; the loop listing's since 1.56.0), by
+reading the history, not by running those releases.  xtc_dump(3) and
+xtc_dump.h said that the re-raised signal still yields a core, and
+that the listing may be skipped; neither was true of this case, and
+both now say what happens.
+
+What to do today: bound the wait in whatever supervises the process.
+The handler writes its banner to standard error before anything can
+block, and on main an `xtc_xproc` child ends the channel to its parent
+before that, so the supervisor learns of the crash at once; give the
+process a few seconds to exit by itself and then send `SIGKILL`.  A
+watchdog that only waits for the crashed process to exit waits for
+ever.
+
+The Windows handler does not have this: its listing
+(`__xtc_proc_crash_walk`) allocates nothing and gives up on a lock it
+cannot take.
+
+## FIXED (main): a gcc `-fsanitize=address` build on FreeBSD could not be linked
+
+davros report 65.  `dist/configure` took the execinfo backtrace tier
+wherever `<execinfo.h>` exists and `backtrace()` links, and
+`src/os/os_backtrace.c` then calls `backtrace_symbols_fd()` as well.
+FreeBSD keeps both in libexecinfo, not in libc, so a plain build found
+neither and used the compiler's unwinder.  An AddressSanitizer runtime
+exports a `backtrace` of its own, so a sanitizer build took the tier on
+the strength of that one, and nothing on its link line had
+`backtrace_symbols_fd()`.  With gcc no program could link against that
+libxtc.a (`undefined reference to backtrace_symbols_fd`); with clang it
+linked only because clang's driver adds `-lexecinfo` to a sanitizer
+link.
+
+configure (and meson.build) now take the execinfo tier only when both
+functions link, and never on FreeBSD, NetBSD, OpenBSD, or DragonFly.
+All four builds of the report (gcc and clang, with and without
+`-fsanitize=address`) use the compiler's unwinder with `dladdr`, link,
+and pass `test_backtrace`; a program that installs the crash handler
+and faults prints all of its frames in each.
+
+The report asked for a search of libexecinfo, so that every FreeBSD
+build would take the execinfo tier.  That is not done, because the
+crash handler must not allocate: a fault often comes from inside the
+allocator, with its lock held, or from a corrupted heap.  FreeBSD's
+`backtrace_symbols_fd()` allocates: one call for three frames made 13
+`malloc`, 42 `calloc`, and 56 `free` calls, opened the executable, and
+read its symbol table (FreeBSD 15.1, counted with DTrace).  With a
+fault delivered while the thread was inside `malloc` or `free`, a
+clang build on the execinfo tier wrote no frame in 66 of 200 runs (the
+one examined was waiting in `calloc` for the allocator's lock), and
+the same build on the compiler's unwinder wrote every frame in 200 of
+200.  NetBSD, OpenBSD, and DragonFly carry
+the same libexecinfo code (read, not run).  glibc, macOS, and illumos
+format each line into a buffer on the stack and keep the tier.
+
+For a consumer of libxtc.a on FreeBSD: no new library.  `Libs.private`
+in xtc.pc (xtc-sim.pc for a sim build) is where a static consumer reads
+the libraries libxtc.a needs, and it is unchanged: `-pthread -lrt
+-lpthread` for a plain build without TLS.
+
+What the FreeBSD dump does without: `dladdr` names only what is in the
+dynamic symbol table, so a frame in a static function, or any frame of
+an executable not linked with `-rdynamic`, prints as an address (or as
+the nearest exported symbol plus an offset), where libexecinfo would
+have read the name from the symbol table.  `addr2line -f -e program
+address` resolves it for an executable linked at a fixed address; for
+a position-independent executable or a shared object, subtract the
+object's load address from the printed address first.  A plain FreeBSD
+build never had those names;
+only the sanitizer builds change tier, and of those only clang's
+could be linked before.
+
+Still open on FreeBSD: the system unwinder itself calls `malloc` when
+it replays a `DW_CFA_remember_state`, which gcc emits and clang, in
+these measurements, did not.  A gcc-built program that faulted inside
+the allocator lost its backtrace in 45 of 200 runs, and in 50 of 200
+before this change, which does not touch that path; clang-built, 0 of
+200.
+libexecinfo's `backtrace()` is the same unwinder, so the other tier
+would not avoid it.
+
+`test/dist/test_backtrace_tier.sh` answers configure's two checks
+through its cache variables and reads the decision, on any host:
+`backtrace()` alone does not take the tier, and a FreeBSD host never
+does.  It fails on the old configure.  The failing build itself needs
+FreeBSD and gcc with a sanitizer, which no CI job has.
+
 ## FIXED (main): an `xtc_tnt` shard examined every Isolate slot on every tick
 
 A shard's tick walked all `slot_count` slots of every Isolate type

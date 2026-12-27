@@ -500,10 +500,20 @@ dump and a `gdb` session read alike:
 The indented line under a proc appears only when it has a name, a label
 or a critical section open.
 
-The C backtrace is symbolized on glibc, macOS, and the BSDs (execinfo)
-and on musl via the compiler's builtin `_Unwind_Backtrace` (frames
-symbolized best-effort via `dladdr`), which needs no third-party
-library.  The optional libunwind backend (`--with-libunwind=yes`) is a
+The C backtrace is symbolized on glibc, macOS, and illumos (execinfo)
+and on musl and the BSDs via the compiler's builtin `_Unwind_Backtrace`
+(frames symbolized best-effort via `dladdr`), which needs no
+third-party library.  The BSDs have execinfo too, in libexecinfo, but
+its `backtrace_symbols_fd` allocates, which a crash handler must not,
+so libxtc does not use it there.  `dladdr` names only what is in the
+dynamic symbol table: on musl and the BSDs a frame in a static
+function, or in an executable not linked with `-rdynamic`, prints as an
+address (or as the nearest exported symbol plus an offset), which
+`addr2line -f -e program address` resolves for an executable linked
+at a fixed address.  For a position-independent executable or a
+shared object the printed address is the run-time one: subtract the
+object's load address first.
+The optional libunwind backend (`--with-libunwind=yes`) is a
 fallback for the rare target whose toolchain ships neither execinfo nor
 a working `_Unwind_Backtrace`.  Where none is available the frames are
 addresses-only, and on a platform with no backend at all the
@@ -522,6 +532,13 @@ macros (always compiled in -- they are diagnostics, not debug-only):
 To dump automatically on a fault, install the crash handler at startup:
 
     xtc_crash_handler_install();   /* SIGSEGV/SIGBUS/SIGABRT -> dump -> core */
+
+One case ends in neither an exit nor a core: a crash while the
+faulting thread holds the allocator's lock (a fault inside `malloc` or
+`free`, a double free).  The handler writes its banner and backtrace
+and then blocks in the loop listing, which allocates.  Whatever
+supervises the process should give it a few seconds after the banner
+and then kill it; `xtc_dump(3)`, SIGNAL SAFETY, has the details.
 
 The dump reports each proc's *state* and *mailbox*, not the C stack of
 every parked fiber (those live in saved coroutine contexts, not on a

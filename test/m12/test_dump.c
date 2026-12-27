@@ -13,6 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <time.h>
@@ -694,6 +695,114 @@ test_stalled_dump(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A crash with the allocator's lock held still prints its frames.
+ * glibc's backtrace() loads libgcc_s with dlopen the first time a
+ * process calls it, and dlopen allocates.  When that first call was the
+ * crash handler's, on a thread that held the allocator's lock, the
+ * handler waited for the lock for good and the dump ended at its
+ * banner.  xtc_crash_handler_install now captures once itself, so the
+ * handler's capture is never the first.
+ *
+ * The child has glibc abort with the lock held: free() takes the
+ * arena's lock (once the process has a second thread) before it checks
+ * a large chunk, and a chunk freed twice fails that check.  The dump
+ * then goes on to its loop listing, which allocates and so never ends
+ * here: the parent reads as far as the "loops:" line and kills the
+ * child.  An allocator that lets the second free pass leaves the plain
+ * abort(), whose dump must have its frames too.
+ */
+#if defined(__GLIBC__) && !defined(DUMP_SANITIZER)
+static void *
+al_park(void *arg)
+{
+	(void)arg;
+	for (;;)
+		(void)pause();
+	return NULL;
+}
+
+static void
+al_child(void)
+{
+	void *volatile chunk, *volatile next;
+	pthread_t t;
+
+	(void)xtc_crash_handler_install();
+	(void)pthread_create(&t, NULL, al_park, NULL);
+	chunk = malloc(4000);
+	next = malloc(4000);   /* keeps `chunk` off the top of the heap */
+	free(chunk);
+	free(chunk);
+	(void)next;
+	abort();
+}
+
+static void
+al_check(void)
+{
+	static char buf[16384];
+	struct pollfd pfd;
+	const char *bt, *loops = NULL, *s;
+	int pipefd[2], status = 0, want = 0, got = 0;
+	int64_t deadline, left;
+	size_t off = 0;
+	ssize_t r;
+	pid_t pid;
+
+	munit_assert_int(pipe(pipefd), ==, 0);
+	pid = fork();
+	munit_assert_int(pid, >=, 0);
+	if (pid == 0) {
+		struct rlimit nocore = { 0, 0 };
+		(void)setrlimit(RLIMIT_CORE, &nocore);
+		(void)alarm(60);
+		close(pipefd[0]);
+		dup2(pipefd[1], STDERR_FILENO);
+		al_child();
+	}
+	close(pipefd[1]);
+	buf[0] = '\0';
+	pfd.fd = pipefd[0];
+	pfd.events = POLLIN;
+	deadline = gc_now_ms() + 10000;
+	while ((loops = strstr(buf, "\nloops:")) == NULL &&
+	    off < sizeof buf - 1 && (left = deadline - gc_now_ms()) > 0 &&
+	    poll(&pfd, 1, (int)left) > 0 &&
+	    (r = read(pipefd[0], buf + off, sizeof buf - 1 - off)) > 0) {
+		off += (size_t)r;
+		buf[off] = '\0';
+	}
+	(void)kill(pid, SIGKILL);
+	munit_assert_int(waitpid(pid, &status, 0), ==, pid);
+	close(pipefd[0]);
+
+	/* One line for each frame the dump counted, before the listing. */
+	bt = strstr(buf, "thread backtrace (");
+	if (bt == NULL || loops == NULL ||
+	    sscanf(bt, "thread backtrace (%d frames)", &want) != 1)
+		munit_errorf("no backtrace within 10 s; the dump:\n%s", buf);
+	for (s = strchr(bt, '\n'); s != NULL && s < loops;
+	    s = strchr(s + 1, '\n'))
+		got++;
+	munit_assert_int(want, >, 0);
+	munit_assert_int(got, ==, want);
+}
+#endif
+
+static MunitResult
+test_allocator_lock_held(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+#if !defined(__GLIBC__) || defined(DUMP_SANITIZER)
+	return MUNIT_SKIP; /* glibc's first capture; the sanitizer owns free */
+#else
+	al_check();
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/dump/basic",    test_dump_basic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_handler", test_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -703,6 +812,7 @@ static MunitTest tests[] = {
 	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/allocator_lock_held", test_allocator_lock_held, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
