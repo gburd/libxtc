@@ -571,10 +571,11 @@ crash_handler(int sig)
 
 	/*
 	 * The proc/loop walk takes locks and is therefore best-effort from
-	 * a signal: if the fault happened while a loop lock was held it may
-	 * block.  We attempt it anyway -- a hung handler still leaves the
-	 * banner + backtrace above, and a core (default disposition below)
-	 * remains available for deep inspection.
+	 * a signal: if the fault happened while a loop lock or the
+	 * allocator's lock was held it blocks.  We attempt it anyway -- a
+	 * hung handler still leaves the banner + backtrace above.  NB: it
+	 * never reaches the re-raise below, so it leaves no core and the
+	 * process stays until something else ends it.
 	 */
 	{
 		int fd = STDERR_FILENO;
@@ -602,7 +603,18 @@ xtc_crash_handler_install(void)
 {
 	static const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL };
 	struct sigaction sa;
+	void *warm[4];
 	size_t i;
+
+	/*
+	 * Capture once, so that the handler's capture is never the first in
+	 * the process.  glibc's backtrace() loads libgcc_s with dlopen on
+	 * its first call, and dlopen allocates: a handler that made that
+	 * call on a thread holding the allocator's lock (a fault inside
+	 * malloc, an abort from one of free's checks) waited for the lock
+	 * for good and wrote no frame.
+	 */
+	(void)__os_backtrace(warm, (int)(sizeof warm / sizeof warm[0]));
 
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = crash_handler;

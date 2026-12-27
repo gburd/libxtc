@@ -28,8 +28,10 @@
  *	xtc_inspect), so it is fully reliable from an explicit XTC_PANIC /
  *	XTC_ASSERT in normal context.  From the fatal-signal handler the
  *	backtrace (async-signal-safe) is always emitted; the proc/loop walk
- *	is attempted best-effort and may be skipped if a lock was held at
- *	the moment of the fault.  See docs/guide/debugging.md.
+ *	is attempted best-effort.  It allocates and takes locks, so if the
+ *	faulting thread held the allocator's lock or a loop lock the handler
+ *	blocks in it after the backtrace: no re-raise, no core, and the
+ *	process stays until it is killed.  See xtc_dump(3).
  */
 
 #ifndef XTC_DUMP_H
@@ -81,6 +83,9 @@ XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NOR
  * libxtc's own threads (see xtc_dump(3)).  Returns XTC_OK, or
  * XTC_E_INTERNAL if the Windows CRT refused the SIGABRT handler.
  * Idempotent.  Does NOT install SIGCHLD/SIGTERM/etc. -- only faults.
+ * It takes one backtrace of its own before installing, so whatever the
+ * platform loads or allocates on the first one (glibc loads libgcc_s)
+ * is done here and not in the handler.
  * Composes with xtc_fault_guard_install in either order: the guard keeps
  * SIGSEGV/SIGBUS/SIGFPE/SIGILL and contains proc faults, and a fault it
  * cannot contain is dumped by this handler.  When several threads fault

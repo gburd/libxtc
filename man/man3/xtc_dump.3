@@ -233,10 +233,28 @@ or
 .Fn XTC_ASSERT
 in normal context.  From the fatal-signal handler the banner and
 backtrace are always emitted -- they use only async-signal-safe
-primitives -- but the proc/loop walk is attempted best-effort and may
-block if the fault happened while a loop lock was held.  A hung
-handler still leaves the banner and backtrace, and the re-raised
-signal still yields a core.
+primitives -- but the proc/loop walk is attempted best-effort: it
+allocates and takes the inspection locks, so it blocks if the fault
+happened while the faulting thread held the allocator's lock
+.Pq a fault inside Fn malloc , an abort from one of Fn free Ns 's checks
+or a loop lock.
+A handler blocked there has written the banner and the backtrace, but
+it never re-raises the signal: there is no core, the faulting thread
+stays in the handler, the other threads run on until they need the
+same lock, and the process stays until something else ends it.
+Whatever supervises the process should therefore bound its wait: once
+the banner is on standard error
+.Pq or an Xr xtc_xproc 3 channel has ended, which the handler does first ,
+give the process a few seconds to exit and then kill it.
+.Pp
+The first backtrace a process takes may load or allocate
+.Pq glibc loads libgcc_s with Fn dlopen ,
+so
+.Fn xtc_crash_handler_install
+takes one itself before it installs the handler.
+On FreeBSD the system unwinder allocates when it unwinds through some
+frames compiled by gcc, so there the backtrace itself can still block
+in the same way.
 .Pp
 When several threads fault at once (a bad index in a data-parallel
 kernel faults on every
