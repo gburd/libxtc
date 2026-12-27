@@ -38,8 +38,14 @@
  *	    the system and before it uses the shard, stops the system and
  *	    holds the call for END_HOLD_MS.  xtc_tnt_run must not return
  *	    while it is held: it used to, and the call then went on in
- *	    freed memory.  xtc_tnt_send_from allocates nothing, so there
- *	    is no point to hold it at; instead END_THREADS threads that
+ *	    freed memory.  An xtc_tnt_stop allocates nothing, so one on
+ *	    such a thread is held at the first write(2) it makes, which
+ *	    wakes a shard of the system it has found: xtc_tnt_run must
+ *	    not return then either.  The test defines its own write for
+ *	    that, on Linux only; where the library's write is not the
+ *	    test's, this check prints SKIP.  xtc_tnt_send_from allocates
+ *	    nothing and writes only if the shard sleeps, so there is no
+ *	    sure point to hold it at; instead END_THREADS threads that
  *	    share one CPU call it in a loop across END_RUNS short runs.
  *	    All but one of them are off the CPU at any moment, most of them
  *	    inside the call, for milliseconds: an xtc_tnt_run that does not
@@ -65,12 +71,17 @@ int main(void) { return 77; }
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #define LOST_MS 5000
 #define MAX_K   4096
 #define END_HOLD_MS 100
 #define END_THREADS 4
 #define END_RUNS    30
+#define EXT_SPAWN   1         /* tl_ext: an xtc_tnt_spawn_on to hold */
+#define EXT_STOP    2         /* tl_ext: an xtc_tnt_stop to hold */
 
 static struct __os_alloc_hook g_down;
 static pthread_t g_main;
@@ -83,14 +94,15 @@ static int g_returned;        /* xtc_tnt_run returned */
 static int g_lost;            /* the watchdog had to stop the run */
 static int g_late;            /* END: the boot Isolate leaves the run up */
 static int g_held;            /* END: the outside call was held */
+static int g_ext_stop;        /* END: the outside call is an xtc_tnt_stop */
 static int g_hammer_quit;     /* END: the xtc_tnt_send_from threads end */
-static _Thread_local int tl_ext; /* END: this thread is in its spawn_on */
+static _Thread_local int tl_ext; /* END: the call this thread is in */
 
-/* END: the allocation xtc_tnt_spawn_on makes on the outside thread.  Stop
- * the system from here and hold the call: xtc_tnt_run may not return
- * until the call has. */
+/* END: the allocation xtc_tnt_spawn_on makes on the outside thread, or
+ * the first write xtc_tnt_stop makes there.  Stop the system from here
+ * and hold the call: xtc_tnt_run may not return until the call has. */
 static void
-ext_hold(void)
+ext_hold(const char *call)
 {
 	int ms;
 
@@ -101,14 +113,28 @@ ext_hold(void)
 		if (xtc_atomic_load_i32(&g_returned, xtc_mo_seq_cst)) {
 			/* The call would go on in freed memory: end here. */
 			printf("FAIL: END: xtc_tnt_run returned while an "
-			    "xtc_tnt_spawn_on on another thread was using "
-			    "the system\n");
+			    "%s on another thread was using the system\n",
+			    call);
 			(void)fflush(stdout);
 			_exit(1);
 		}
 		xtc_thrd_sleep_ns(1000 * 1000);
 	}
 }
+
+#if defined(__linux__)
+/* END: the write(2) the library calls: the program's own definition is
+ * found before libc's.  The first one an xtc_tnt_stop makes wakes a
+ * shard, once it has found the system; the outside thread's is held
+ * there.  Every other write of the process passes straight through. */
+ssize_t
+write(int fd, const void *buf, size_t n)
+{
+	if (tl_ext == EXT_STOP)
+		ext_hold("xtc_tnt_stop");
+	return (ssize_t)syscall(SYS_write, fd, buf, n);
+}
+#endif
 
 /* The k-th allocation of the run's thread calls xtc_tnt_stop.  It takes
  * no lock and allocates nothing, so it may run here.  Whether a runtime
@@ -119,8 +145,8 @@ ext_hold(void)
 static void
 on_alloc(void)
 {
-	if (tl_ext) {
-		ext_hold();
+	if (tl_ext == EXT_SPAWN) {
+		ext_hold("xtc_tnt_spawn_on");
 		return;
 	}
 	if (!pthread_equal(pthread_self(), g_main) || !g_hook_on)
@@ -222,7 +248,9 @@ run_once(long stop_at)
 
 /* END: once the system is up, one xtc_tnt_spawn_on from this thread.
  * The type does not exist, so nothing is spawned; the call still takes
- * the system and allocates its request, which is where it is held. */
+ * the system and allocates its request, which is where it is held.  With
+ * g_ext_stop the call is an xtc_tnt_stop instead, held at its first
+ * write. */
 static void *
 ext_thread(void *arg)
 {
@@ -234,8 +262,13 @@ ext_thread(void *arg)
 			return NULL;
 		xtc_thrd_sleep_ns(1000 * 1000);
 	}
-	tl_ext = 1;
-	(void)xtc_tnt_spawn_on(0, 9, NULL, 0);
+	if (g_ext_stop) {
+		tl_ext = EXT_STOP;
+		xtc_tnt_stop();
+	} else {
+		tl_ext = EXT_SPAWN;
+		(void)xtc_tnt_spawn_on(0, 9, NULL, 0);
+	}
 	tl_ext = 0;
 	return NULL;
 }
@@ -356,6 +389,24 @@ main(void)
 		    xtc_atomic_load_i32(&g_held, xtc_mo_seq_cst));
 		return 1;
 	}
+	/* The same with an xtc_tnt_stop as the outside call.  Where it is
+	 * not held, it only ends the run. */
+	g_ext_stop = 1;
+	xtc_atomic_store_i32(&g_held, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_booted, 0, xtc_mo_seq_cst);
+	if (pthread_create(&ext, NULL, ext_thread, NULL) != 0)
+		return 1;
+	rc = run_once(0);
+	(void)pthread_join(ext, NULL);
+	if (rc != XTC_OK || xtc_atomic_load_i32(&g_lost, xtc_mo_seq_cst)) {
+		printf("FAIL: END: the run beside an xtc_tnt_stop on another "
+		    "thread returned %d\n", rc);
+		return 1;
+	}
+	if (!xtc_atomic_load_i32(&g_held, xtc_mo_seq_cst))
+		printf("SKIP: END: an xtc_tnt_stop on another thread cannot "
+		    "be held at its write(2) in this build, so that "
+		    "xtc_tnt_run waits for it is not checked\n");
 	/* The boot Isolate stops each of these runs as soon as it is up. */
 	g_late = 0;
 	for (i = 0; i < END_THREADS; i++)
