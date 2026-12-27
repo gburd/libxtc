@@ -18,15 +18,18 @@ finalizer, which therefore never ran:
 - `xtc_send_wait` links the sender on the target's mailbox.  With the
   sender on one loop of an executor and the full mailbox on a loop
   finalized later, the target's teardown woke the sender through its
-  freed task.
+  freed task.  A migratable sender that a third loop had stolen was
+  woken through that loop: with it finalized first, the wake was a
+  write into the freed loop's inbox (`__inbox_stack_push`).
 - `xtc_reg_whereis_wait` links the waiter on the registry.  A
   registration of that name after the loop was gone, on a registry that
   outlived it, did the same.
 
-Both are a heap-use-after-free in `notify_give_locked` under
-AddressSanitizer (5 of 5 runs each), and both also leaked the node, its
-notify, and for `xtc_send_wait` the target's 2104-byte process struct,
-which the node pinned.  The same code is in 2.9.
+Each is a heap-use-after-free under AddressSanitizer in every run (in
+`notify_give_locked`; the stolen sender's in `__inbox_stack_push`), and
+each also leaked the node, its notify, and for `xtc_send_wait` the
+target's 2104-byte process struct, which the node pinned.  The same
+code is in 2.9.
 
 The teardown now closes what a process it frees left open, newest
 first: an open scope runs the finalizers the library deferred for its
@@ -43,6 +46,8 @@ out of the table.  `/m8/proc/send_wait_exec_destroyed`,
 `/m8/scope/scope_loop_destroyed` fail before and pass now, without a
 sanitizer as well (the allocation auditor counts what was left), and
 `test_sim_send_wait` checks it per seed (planted as 293).
+`/m8/proc/send_wait_exec_destroyed_stolen` is the stolen sender; it
+fails before only under AddressSanitizer.
 
 ## BY DESIGN: a process freed with its loop does not unwind
 
