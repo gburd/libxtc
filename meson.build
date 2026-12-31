@@ -512,6 +512,7 @@ lib_sources = files(
   # Coroutine + preempt assembly.  Each .S self-guards on the target arch,
   # so the whole set is compiled and the non-matching ones are empty.
   'src/os/asm/fctx_x86_64_sysv.S',
+  'src/os/asm/fctx_x86_64_sysv_macho.S',
   'src/os/asm/fctx_x86_64_ms_pe.S',
   'src/os/asm/fctx_aarch64_aapcs.S',
   'src/os/asm/fctx_aarch64_aapcs_macho.S',

@@ -329,6 +329,7 @@ LIB_SRCS	= \
 	$(srcdir)/../src/ptc/lock_lw.c \
 	$(srcdir)/../src/ptc/lock_mgr.c \
 	$(srcdir)/../src/os/asm/fctx_x86_64_sysv.S \
+	$(srcdir)/../src/os/asm/fctx_x86_64_sysv_macho.S \
 	$(srcdir)/../src/os/asm/fctx_x86_64_ms_pe.S \
 	$(srcdir)/../src/os/asm/fctx_aarch64_aapcs.S \
 	$(srcdir)/../src/os/asm/fctx_aarch64_aapcs_macho.S \
@@ -434,6 +435,7 @@ LIB_OBJS	= \
 	lock_lw.o \
 	lock_mgr.o \
 	fctx_x86_64_sysv.o \
+	fctx_x86_64_sysv_macho.o \
 	fctx_x86_64_ms_pe.o \
 	fctx_aarch64_aapcs.o \
 	fctx_aarch64_aapcs_macho.o \
@@ -1110,6 +1112,9 @@ lock_mgr.o: $(srcdir)/../src/ptc/lock_mgr.c xtc_config.h $(LIB_HDRS_ALL)
 
 fctx_x86_64_sysv.o: $(srcdir)/../src/os/asm/fctx_x86_64_sysv.S
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/asm/fctx_x86_64_sysv.S
+
+fctx_x86_64_sysv_macho.o: $(srcdir)/../src/os/asm/fctx_x86_64_sysv_macho.S
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/asm/fctx_x86_64_sysv_macho.S
 
 fctx_x86_64_ms_pe.o: $(srcdir)/../src/os/asm/fctx_x86_64_ms_pe.S
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $(srcdir)/../src/os/asm/fctx_x86_64_ms_pe.S
