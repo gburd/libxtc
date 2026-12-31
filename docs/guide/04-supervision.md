@@ -99,8 +99,10 @@ offers the classic OTP strategies:
 
 A restart budget (max restarts within a window) prevents a
 crash-restart-crash storm: exceed it and the supervisor itself gives up
-and escalates to *its* supervisor. This is the tree that makes BEAM
-systems self-heal, and
+and escalates to *its* supervisor. By default it kills its remaining
+children at once; with `give_up_drain_ns` it first asks them to finish,
+the way an application drain does, and waits that long. This is the
+tree that makes BEAM systems self-heal, and
 [`examples/03_supervised_app.c`](https://codeberg.org/gregburd/libxtc-examples/src/branch/main/03_supervised_app.c)
 shows a whole application built as one -- walked through in the
 [Examples]({{ '/examples/' | relative_url }}) section. That example also

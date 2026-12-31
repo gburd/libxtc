@@ -357,7 +357,8 @@ xtc_app_run(xtc_app_t *a)
 	rc = a->exec != NULL ? xtc_exec_run(a->exec) : xtc_loop_run(a->loop);
 	xtc_atomic_store_i32(&a->running, 0, xtc_mo_release);
 	/* With wait_children, a child that failed to start stopped the
-	 * supervisor: that failure is the run's result. */
+	 * supervisor: that failure is the run's result.  So is a give-up,
+	 * with give_up_drain_ns. */
 	if (rc == XTC_OK && a->root != NULL && !xtc_sup_alive(a->root))
 		rc = __xtc_sup_start_rc(a->root);
 	/* A signal-triggered drain runs on its own thread (so an executor

@@ -172,6 +172,27 @@ app borrowed
 .Pq Fa opts.loop
 is the embedder's and is not stopped.
 .Pp
+When the root supervisor gives up, it kills its children at once and
+.Fn xtc_app_run
+returns
+.Dv XTC_OK ,
+as after a stop: no child is asked to finish, and a process a child
+spawned (a request process) is still parked when the loop stops.
+Set
+.Fa opts.sup->give_up_drain_ns
+.Pq Xr xtc_supervisor 3
+to have the supervisor send its live children
+.Dv XTC_APP_SHUTDOWN_MSG
+first, as
+.Fn xtc_app_shutdown
+does, and wait up to that long for them to end before it stops them;
+.Fn xtc_app_run
+then returns
+.Dv XTC_E_RESOURCE ,
+which tells a give-up from a stop.
+A child that already handles the drain request needs no other code
+for it.
+.Pp
 .Fn xtc_app_stop
 is NOT a drain.  It asks the root supervisor to stop and returns at
 once; the supervisor then
@@ -409,6 +430,19 @@ returns with the report untouched
 .Pq Fa n_children No is 0 ,
 so the program's main thread learns of it without a signal of its own.
 .Sh RETURN VALUES
+.Fn xtc_app_run
+returns
+.Dv XTC_OK
+when the app stopped, the first failure of a
+.Va wait_children
+start, and, when
+.Fa opts.sup->give_up_drain_ns
+is set,
+.Dv XTC_E_RESOURCE
+when the root supervisor gave up.
+Without that option a give-up returns
+.Dv XTC_OK .
+.Pp
 .Fn xtc_app_shutdown
 returns
 .Dv XTC_OK
@@ -487,3 +521,9 @@ there.
 on an app that owns its loop no longer waits for a root supervisor that
 has not exited; through v2026.12.26 it waited 5 seconds and left the
 supervisor allocated.
+.Fn xtc_app_run
+returns
+.Dv XTC_E_RESOURCE
+for a give-up, with
+.Va give_up_drain_ns
+set, since the release after v2026.12.26.

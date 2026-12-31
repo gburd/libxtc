@@ -6,6 +6,73 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## ADDED (main): a supervisor that gives up can drain its children first
+
+davros report 68.  When a supervisor's restart budget ran out it killed
+its remaining children at once and exited, and an app whose root it was
+stopped its loop in the same millisecond, with `xtc_app_run` returning
+`XTC_OK` as after a stop.  A child had no chance to end what it owns.
+A process a child spawned that is not itself a child (a request
+process of a listener) was neither told nor killed: it was still
+parked when the loop stopped and was freed without unwinding (the
+entry "a process freed with its loop does not unwind" below).  The
+report's probe has one such process in `xtc_reg_whereis_wait`: it
+never left its wait, 5 of 5 runs.
+
+The report offers three shapes.  The first two are a notice on the
+supervisor's fiber: a give-up callback, or a "no restart follows" field
+on `on_child_down`.  A variant of the report's probe acts on such a
+notice from the `on_child_down` call that the give-up follows, 10 runs
+each.  Setting a flag that the waiter re-reads every 100 ms, as the
+report describes: the waiter answered in 0 of 10, because the hook may
+not park and the loop stops before the waiter's fiber runs again.
+Killing the waiter from the hook: it answered in 0 of 10 (a killed
+process does not reach its reply), and it unwound in 10 of 10 when
+another child was alive to hold the supervisor in its cleanup wait and
+in 0 of 10 when none was.  So a notice alone lets an application kill
+what it owns, sometimes, and never lets it answer.  Something has to
+hold the supervisor while the others finish, and only a child can.  So
+the library takes the third shape, and as an option:
+
+`xtc_sup_opts_t.give_up_drain_ns`, when positive, makes a supervisor
+that gives up send every live child `XTC_APP_SHUTDOWN_MSG`, the request
+`xtc_app_shutdown` sends, restart nothing more, and wait up to that
+long for them to end, serving its mailbox meanwhile.  Then it stops as
+before: a child still there is killed.  `xtc_sup_stop` and
+`xtc_app_stop` end the drain at once, and `xtc_sup_add_child` returns
+`XTC_E_STATE` while it lasts.  An app whose root supervisor
+gave up with the option set returns `XTC_E_RESOURCE` from
+`xtc_app_run`, the code a nested supervisor already exits with, so a
+caller can tell a give-up from a stop.  A child that already handles
+the drain request needs no new code.  With the probe's listener
+ending its request on that message, the waiter answers in 10 of 10
+runs.
+
+This is also what an Erlang/OTP supervisor does at its restart
+intensity: it terminates, and termination sends each child the
+shutdown exit signal and kills it only after the shutdown time in its
+child spec (at once only for a spec that says `brutal_kill`).  The
+immediate kill for every child was libxtc's own.  It stays the
+default, because a child that is asked to finish and one that is
+killed are different things to an application that was written
+against the kill, and because the return value of `xtc_app_run`
+changes with it: an
+`xtc_sup_opts_t` of the v2026.12.26 size, or one that leaves the field
+0, behaves as before in both.  `xtc_sup_opts_t` grows from 72 to 80
+bytes.
+
+`/m10/sup/give_up_drain` and `/m10.5/app/giveup_drain` cover a child
+that finishes, one that ignores the request and is killed at the
+bound, a stop and an `xtc_app_shutdown` during the drain, a nested
+supervisor, the option off, and a caller built before the field.
+`test_sim_sup_strategy` checks under DST that every child alive at a
+give-up is asked before any is stopped and that a deaf one is stopped
+at the bound (planted as 294 and 295).
+
+Not done: a callback at the give-up (the report's first shape).  It
+would tell an application the reason a moment before the drain request
+does, and nothing uses that yet.
+
 ## FIXED (main): xtc_app_destroy waited 5 seconds for a supervisor that could not exit, then leaked it
 
 davros report 69.  `xtc_app_destroy` joined the root supervisor for up

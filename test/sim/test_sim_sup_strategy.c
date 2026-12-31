@@ -26,6 +26,13 @@
  *	    receive loop, so a kill left the children running and alive=1
  *	    (planted as SUP_NOHOOK).
  *
+ *	  - GIVE-UP DRAIN (xtc_sup_opts_t.give_up_drain_ns, davros report
+ *	    68): a supervisor that gives up with children alive asks each of
+ *	    them to finish before it stops them (planted as
+ *	    SUP_GIVEUP_NODRAIN), restarts nothing meanwhile, and stops a
+ *	    child that ignores the request when the bound has passed, not
+ *	    before and not later (planted as SUP_GIVEUP_NOBOUND).
+ *
  *	  - on_child_down (2.2): every child death the supervisor owns is
  *	    reported to the hook exactly once -- the crashed child, the
  *	    siblings a one_for_all / rest_for_one restart kills, and the
@@ -48,6 +55,7 @@
 #include <string.h>
 
 #include "xtc.h"
+#include "xtc_app.h" /* XTC_APP_SHUTDOWN_MSG: the give-up drain */
 #include "xtc_exec.h"
 #include "xtc_proc.h"
 #include "xtc_orc.h"
@@ -68,12 +76,28 @@ static int g_report_late;    /* a report after its slot's respawn */
 static xtc_pid_t  g_pids[N_KIDS];
 static xtc_supervisor_t *g_sup;
 
+/* The give-up drain scenario (g_drain_ns > 0; virtual time): slot 0
+ * spends the restart budget, and the give-up is its third death. */
+#define DRAIN_NS (50 * 1000 * 1000LL)
+#define DRAIN_SLACK_NS (10 * 1000 * 1000LL)
+static int64_t g_drain_ns;
+static int64_t g_gave_up_at;      /* the give-up, from on_child_down */
+static int64_t g_dead_at[N_KIDS]; /* each slot's exit after it */
+static int g_asked[N_KIDS];       /* drain requests the slot took */
+static int g_unasked;             /* died after it, never asked */
+static int g_kind[N_KIDS];        /* the slot's last DOWN kind */
+
 static void
 kid_gone(void *arg)
 {
 	int idx = (int)(intptr_t)arg;
 	xtc_atomic_fetch_sub_i32(&g_running, 1, xtc_mo_seq_cst);
 	xtc_atomic_fetch_add_i32(&g_deaths[idx], 1, xtc_mo_seq_cst);
+	if (g_gave_up_at != 0) {
+		g_dead_at[idx] = xtc_clock_mono();
+		if (g_asked[idx] == 0)
+			g_unasked++;
+	}
 }
 
 /* on_child_down: count by slot (spec->arg is the slot -- the per-child
@@ -85,12 +109,16 @@ on_down(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 {
 	int idx = (int)(intptr_t)spec->arg;
 	int nth;
-	(void)sup; (void)info; (void)user;
+	(void)sup;
+	(void)user;
 	if (idx < 0 || idx >= N_KIDS)
 		return;
 	nth = xtc_atomic_fetch_add_i32(&g_reports[idx], 1, xtc_mo_seq_cst) + 1;
 	if (xtc_atomic_load_i32(&g_spawns[idx], xtc_mo_seq_cst) != nth)
 		xtc_atomic_fetch_add_i32(&g_report_late, 1, xtc_mo_seq_cst);
+	g_kind[idx] = (int)info->kind;
+	if (g_drain_ns > 0 && idx == 0 && nth == 3)
+		g_gave_up_at = xtc_clock_mono();
 }
 
 /* A supervised child: record pid, bump my spawn counter, park forever
@@ -109,6 +137,36 @@ kid(void *arg)
 		(void)xtc_recv(&m, &sz, 50 * 1000 * 1000LL);
 		if (m != NULL)
 			free(m);
+	}
+}
+
+/* The give-up drain's child: as kid, but it takes the drain request.
+ * The last slot ignores it; the others finish after a seeded 1..3 ms. */
+static void
+drain_kid(void *arg)
+{
+	int idx = (int)(intptr_t)arg;
+	g_pids[idx] = xtc_self();
+	xtc_atomic_fetch_add_i32(&g_spawns[idx], 1, xtc_mo_seq_cst);
+	if (xtc_proc_at_exit(kid_gone, arg) == XTC_OK)
+		xtc_atomic_fetch_add_i32(&g_running, 1, xtc_mo_seq_cst);
+	for (;;) {
+		void *m = NULL;
+		size_t sz = 0;
+		int asked;
+		if (xtc_recv(&m, &sz, 50 * 1000 * 1000LL) != XTC_OK)
+			continue;
+		asked = xtc_app_is_shutdown_msg(m, sz);
+		xtc_free(m);
+		if (!asked)
+			continue;
+		g_asked[idx]++;
+		if (idx == N_KIDS - 1)
+			continue;
+		(void)xtc_proc_sleep(
+		    (int64_t)(1 + __xtc_sim_rng_range(XTC_SIM_RNG_APP, 3)) *
+		    1000 * 1000LL);
+		return;
 	}
 }
 
@@ -145,7 +203,11 @@ reaper(void *arg)
 }
 
 /* Kill the SAME child repeatedly to blow the restart-intensity budget. */
-struct hammer_arg { int victim; int times; };
+struct hammer_arg {
+	int victim;
+	int times;
+	int64_t settle_ns;
+};
 
 static void
 hammer(void *arg)
@@ -170,7 +232,7 @@ hammer(void *arg)
 	}
 	/* Give the supervisor time to exceed intensity and exit on its own;
 	 * if it survived (should not for the intensity case) stop it. */
-	(void)xtc_proc_sleep(30 * 1000 * 1000LL);
+	(void)xtc_proc_sleep(ha->settle_ns);
 	if (g_sup != NULL && xtc_sup_alive(g_sup))
 		(void)xtc_sup_stop(g_sup);
 }
@@ -248,6 +310,11 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 	xtc_atomic_store_i32(&g_running, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_report_late, 0, xtc_mo_seq_cst);
 	g_sup = NULL;
+	g_gave_up_at = 0;
+	g_unasked = 0;
+	memset(g_dead_at, 0, sizeof g_dead_at);
+	memset(g_asked, 0, sizeof g_asked);
+	memset(g_kind, 0, sizeof g_kind);
 
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK)
@@ -257,7 +324,7 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 		memset(&kids[i], 0, sizeof(kids[i]));
 		kids[i].size = sizeof kids[i];
 		kids[i].name = "kid";
-		kids[i].fn = kid;
+		kids[i].fn = g_drain_ns > 0 ? drain_kid : kid;
 		kids[i].arg = (void *)(intptr_t)i;
 		kids[i].policy = policy;
 		kids[i].loop = i % N_LOOPS;
@@ -268,6 +335,7 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 	opts.period_ns = 1000LL * 1000 * 1000;   /* 1 s window */
 	opts.exec = e;
 	opts.on_child_down = on_down;
+	opts.give_up_drain_ns = g_drain_ns;
 
 	if (xtc_sup_start(xtc_exec_loop(e, 0), &opts, kids, N_KIDS,
 	    &g_sup) != XTC_OK) {
@@ -281,6 +349,8 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 	} else if (hammer_times > 0) {
 		ha.victim = victim;
 		ha.times = hammer_times;
+		/* A drain that never ends is stopped long after its bound. */
+		ha.settle_ns = (g_drain_ns > 0 ? 500 : 30) * 1000 * 1000LL;
 		(void)xtc_proc_spawn(xtc_exec_loop(e, 1), hammer, &ha,
 		    NULL, NULL);
 	} else {
@@ -342,6 +412,74 @@ hook_ok(uint64_t seed, const char *what)
 	return 1;
 }
 
+/*
+ * The give-up drain: slot 0 is killed until the budget of 2 is spent.
+ * At its third death the three other children are alive; each is asked
+ * to finish before any is stopped, slots 1 and 2 end by themselves, and
+ * slot 3, which ignores the request, is stopped when the bound has
+ * passed.  Returns 1 when all of it held, and the run's fingerprint.
+ */
+static int
+drain_ok(uint64_t seed, uint64_t *out_fp)
+{
+	int alive = 0, restarts = 0, rc, i, ok = 1;
+	uint64_t st = 0, fp;
+	int64_t took;
+
+	g_drain_ns = DRAIN_NS;
+	rc = run_scenario(seed, XTC_SUP_ONE_FOR_ONE, XTC_RESTART_PERMANENT, 0,
+	    99, 2, 5, 0, &alive, &restarts, &st);
+	g_drain_ns = 0;
+	took = g_dead_at[N_KIDS - 1] - g_gave_up_at;
+	fp = st * 1099511628211ull ^ (uint64_t)took;
+	for (i = 0; i < N_KIDS; i++)
+		fp = (fp ^ (uint64_t)g_dead_at[i]) * 1099511628211ull;
+	*out_fp = fp;
+	if (rc != XTC_OK || alive != 0 || restarts != 2 || g_gave_up_at == 0) {
+		printf("  seed 0x%016llx: give-up drain: rc=%d alive=%d "
+		       "restarts=%d gave up at %lld\n",
+		    (unsigned long long)seed, rc, alive, restarts,
+		    (long long)g_gave_up_at);
+		return 0;
+	}
+	if (g_unasked != 0) {
+		printf("  seed 0x%016llx: a give-up killed a child it had not "
+		       "asked to drain (%d of %d)\n",
+		    (unsigned long long)seed, g_unasked, N_KIDS - 1);
+		return 0;
+	}
+	for (i = 1; i < N_KIDS; i++) {
+		int want = i == N_KIDS - 1 ? XTC_DOWN_KIND_KILLED :
+		                             XTC_DOWN_KIND_CLEAN;
+		if (g_asked[i] != 1 || g_kind[i] != want ||
+		    xtc_atomic_load_i32(&g_spawns[i], xtc_mo_seq_cst) != 1) {
+			printf("  seed 0x%016llx: give-up drain: slot %d asked "
+			       "%d times, ended with kind %d (want %d), "
+			       "spawned %d times\n",
+			    (unsigned long long)seed, i, g_asked[i], g_kind[i],
+			    want,
+			    xtc_atomic_load_i32(&g_spawns[i], xtc_mo_seq_cst));
+			ok = 0;
+		}
+	}
+	if (took > DRAIN_NS + DRAIN_SLACK_NS) {
+		printf("  seed 0x%016llx: a give-up's drain outlasted its "
+		       "bound (the deaf child was stopped after %lld us, "
+		       "bound %lld us)\n",
+		    (unsigned long long)seed, (long long)(took / 1000),
+		    (long long)(DRAIN_NS / 1000));
+		ok = 0;
+	} else if (took < DRAIN_NS) {
+		printf("  seed 0x%016llx: a give-up's drain ended before its "
+		       "bound (the deaf child was stopped after %lld us, "
+		       "bound %lld us)\n",
+		    (unsigned long long)seed, (long long)(took / 1000),
+		    (long long)(DRAIN_NS / 1000));
+		ok = 0;
+	}
+	return hook_ok(seed, "give-up drain") && ok;
+}
+
 static uint64_t
 fingerprint(int alive, int restarts, uint64_t state, int rc)
 {
@@ -370,7 +508,7 @@ main(int argc, char **argv)
 	for (i = 0; i < n; i++) {
 		uint64_t seed = base + (uint64_t)i * 0x9E3779B97F4A7C15ull;
 		int alive = 0, restarts = 0, pass = 1, rc;
-		uint64_t st = 0, fp, fp2;
+		uint64_t st = 0, fp, fp2, dfp = 0, dfp2 = 0;
 		int s0, s1, s2, s3;
 
 		/* --- ONE_FOR_ALL: crash child 1 -> ALL restart. --- */
@@ -445,6 +583,17 @@ main(int argc, char **argv)
 			pass = 0;
 		}
 
+		/* --- GIVE-UP DRAIN: the children alive at a give-up are
+		 * asked to finish, within the bound; and it replays. --- */
+		if (!drain_ok(seed, &dfp))
+			pass = 0;
+		else if (!drain_ok(seed, &dfp2) || dfp2 != dfp) {
+			printf("  seed 0x%016llx: the give-up drain did not "
+			       "replay\n",
+			    (unsigned long long)seed);
+			pass = 0;
+		}
+
 		/* --- SUPERVISOR KILLED at a seeded step: it takes its
 		 * children with it, reports !alive, and the run quiesces. */
 		rc = run_scenario(seed, XTC_SUP_ONE_FOR_ALL,
@@ -486,7 +635,9 @@ main(int argc, char **argv)
 	if (fails == 0) {
 		printf(
 		    "OK: supervisor-strategy DST -- %d seeds, all strategy/"
-		    "policy/intensity invariants hold, a supervisor killed at "
+		    "policy/intensity invariants hold, a give-up with a drain "
+		    "asks its children first and keeps its bound, a "
+		    "supervisor killed at "
 		    "a seeded step takes its children with it, every child "
 		    "death reaches on_child_down once and before its "
 		    "respawn, and replay\n",

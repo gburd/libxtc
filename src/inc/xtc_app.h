@@ -187,6 +187,12 @@ XTC_API int        xtc_app_start(xtc_app_t *app,
  * procs still parked on the app's loop do not keep it running.  On
  * return, xtc_app_destroy may be called.
  *
+ * Returns XTC_OK when the app stopped; the first failure of a
+ * wait_children start; and XTC_E_RESOURCE when the root supervisor gave
+ * up, if opts.sup->give_up_drain_ns is set (xtc_orc.h: the children are
+ * then asked to finish first, as xtc_app_shutdown asks them).  Without
+ * that option a give-up kills the children at once and returns XTC_OK.
+ *
  * @context THREAD
  */
 XTC_API int        xtc_app_run(xtc_app_t *app);
