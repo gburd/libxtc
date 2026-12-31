@@ -184,6 +184,37 @@ never observes that kill; the supervisor exits after the 5 seconds,
 returns, and
 .Fn xtc_app_destroy
 frees the still-parked child with the loop.
+.Ss Destroying
+.Fn xtc_app_destroy
+frees the app, its registry, and the loop or executor it owns.
+Call it once
+.Fn xtc_app_run
+has returned, or on an app that was started and never run (a caller
+whose next step after
+.Fn xtc_app_start
+failed).
+A root supervisor that has not exited by then, because the app never
+ran or because its loop was stopped under it
+.Po
+.Fn xtc_loop_stop
+on
+.Fn xtc_app_loop ,
+not
+.Fn xtc_app_stop
+.Pc ,
+is freed with the loop, like any process still there, and the destroy
+does not wait for it.
+Through v2026.12.26 the destroy waited 5 seconds for such a supervisor
+and then left it allocated.
+.Pp
+On a loop the app borrowed
+.Pq Fa opts.loop
+a supervisor that has not exited can still run when the embedder next
+runs the loop.
+The destroy waits up to 5 seconds for it to exit and, if it has not,
+leaves the app allocated rather than free it under the supervisor:
+stop the app and run the loop until the supervisor has exited before
+the destroy.
 .Ss Graceful drain
 .Fn xtc_app_shutdown
 is the bounded, reported drain:
@@ -452,3 +483,7 @@ Appeared in xtc 0.1.
 works on Windows since 2.7; before, it returned
 .Dv XTC_E_NOSYS
 there.
+.Fn xtc_app_destroy
+on an app that owns its loop no longer waits for a root supervisor that
+has not exited; through v2026.12.26 it waited 5 seconds and left the
+supervisor allocated.
