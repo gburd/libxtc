@@ -264,6 +264,162 @@ time, and timing has nothing to do with it.  The test now fails in
 that case, except on a macOS ucontext build, where it skips and says
 why.
 
+## ADDED (main): a supervisor that gives up can drain its children first
+
+davros report 68.  When a supervisor's restart budget ran out it killed
+its remaining children at once and exited, and an app whose root it was
+stopped its loop in the same millisecond, with `xtc_app_run` returning
+`XTC_OK` as after a stop.  A child had no chance to end what it owns.
+A process a child spawned that is not itself a child (a request
+process of a listener) was neither told nor killed: it was still
+parked when the loop stopped and was freed without unwinding (the
+entry "a process freed with its loop does not unwind" below).  The
+report's probe has one such process in `xtc_reg_whereis_wait`: it
+never left its wait, 5 of 5 runs.
+
+The report offers three shapes.  The first two are a notice on the
+supervisor's fiber: a give-up callback, or a "no restart follows" field
+on `on_child_down`.  The hook may not park, and the supervisor then
+stops its children and the loop.  The only time another fiber gets in
+between is the supervisor's wait for a child that was still alive to
+finish its cleanup: about a millisecond in the probe, and none when no
+other child is alive.  A variant of the report's probe acts on such a
+notice from the `on_child_down` call that the give-up follows, 10 runs
+of each:
+
+- setting a flag that the waiter re-reads every 100 ms, as the report
+  describes: the waiter answered in 0 of 10, with another child alive
+  or without;
+- killing the waiter: it answered in 0 of 10 (a killed process does
+  not reach its reply), and unwound in 10 of 10 with another child
+  alive and in 0 of 10 without;
+- sending a message to a waiter parked in `xtc_recv`, a wait that a
+  message ends, which the report's registry wait is not: it answered
+  in 10 of 10 with another child alive, in 0 of 10 without, and in 0 of
+  10 with another child alive when its answer parked for 2 ms on the
+  way.
+
+So a notice helps only a process that can be woken from outside, only
+when some other child happens to be alive, and only if it is done
+within that child's cleanup.  An application cannot set any of the
+three.  Something has to hold the supervisor while the others finish,
+for a time the application chooses, and only a child can.  So the
+library takes the third shape, and as an option:
+
+`xtc_sup_opts_t.give_up_drain_ns`, when positive, makes a supervisor
+that gives up send every live child `XTC_APP_SHUTDOWN_MSG`, the request
+`xtc_app_shutdown` sends, restart nothing more, and wait up to that
+long for them to end, serving its mailbox meanwhile.  Then it stops as
+before: a child still there is killed.  `xtc_sup_stop` and
+`xtc_app_stop` end the drain at once, and `xtc_sup_add_child` returns
+`XTC_E_STATE` while it lasts.  An `xtc_app_shutdown` that arrives
+during the drain, or the one a signal starts, takes it over: the
+children are asked again and get the shutdown's `drain_ns`, whichever
+of the two bounds is the shorter.  (Without that the supervisor killed
+them at its own bound while the shutdown was still waiting, and the
+shutdown reported them as drained: a give-up bound of 1 s, a 30 s
+shutdown, and a child that needs 1.5 s gave a child killed at 1 s and
+a report of 2 drained, 0 forced.)  An app whose root supervisor
+gave up with the option set returns `XTC_E_RESOURCE` from
+`xtc_app_run`, the code a nested supervisor already exits with, so a
+caller can tell a give-up from a stop.  A child that already handles
+the drain request needs no new code.  With the probe's listener
+ending its request on that message, the waiter answers in 10 of 10
+runs.
+
+This is also what an Erlang/OTP supervisor does at its restart
+intensity: it terminates, and termination sends each child the
+shutdown exit signal and kills it only after the shutdown time in its
+child spec (at once only for a spec that says `brutal_kill`).  The
+immediate kill for every child was libxtc's own.  It stays the
+default, because a child that is asked to finish and one that is
+killed are different things to an application that was written
+against the kill, and because the return value of `xtc_app_run`
+changes with it: an
+`xtc_sup_opts_t` of the v2026.12.26 size, or one that leaves the field
+0, behaves as before in both.  `xtc_sup_opts_t` grows from 72 to 80
+bytes.
+
+`/m10/sup/give_up_drain` and `/m10.5/app/giveup_drain` cover a child
+that finishes, one that ignores the request and is killed at the
+bound, a stop during the drain, an `xtc_app_shutdown` during it that
+is shorter than the drain and one that is longer (from a thread and
+from `SIGTERM`), a nested supervisor, the option off, and a caller
+built before the field.  `test_sim_sup_strategy` checks under DST that
+every child alive at a give-up is asked before any is stopped, that a
+deaf one is stopped at the bound, and that a drain a shutdown took
+over ends at the shutdown's stop (planted as 294, 295, and 296).
+
+Not covered, and stated in the header and the man pages:
+
+- A nested supervisor (`xtc_sup_child_main`) that is in a give-up
+  drain of its own is not taken over by a shutdown.  It stops its
+  children at its own bound: with a bound of 300 ms, a grandchild that
+  needs 1 s, and a 30 s shutdown, the grandchild is killed 300 ms after
+  it was asked.
+- Only an exceeded restart intensity drains.  A supervisor that stops
+  itself because a group restart could not finish (a sibling it killed
+  is still there after the 5 second cleanup wait, or a respawn failed)
+  kills its children at once, and as an app's root returns `XTC_OK`
+  from `xtc_app_run`.
+- A child cannot tell a give-up from an ordinary shutdown: the message
+  is the same.  Only `xtc_app_run`'s return says it, afterwards.
+
+Not done: a callback at the give-up (the report's first shape).  It
+would tell an application the reason a moment before the drain request
+does, and nothing uses that yet.
+
+## FIXED (main): xtc_app_destroy waited 5 seconds for a supervisor that could not exit, then leaked it
+
+davros report 69.  `xtc_app_destroy` joined the root supervisor for up
+to 5 seconds before it freed the loop.  The supervisor exits on its own
+fiber, and only that exit ends the join and releases the supervisor's
+half of its handle.  When no thread ran the app's loop any more and the
+supervisor had not exited, the join could not end: the destroy took its
+whole 5 seconds, then freed the loop, and the supervisor's process with
+it, and left the handle allocated (684 bytes in 5 allocations with one
+child, which LeakSanitizer reports).  That is every app destroyed
+without a completed run: one started and never run (a caller whose
+next step after `xtc_app_start` failed), with or without an
+`xtc_app_stop`, on one loop or on an executor; one run on a loop that
+was stopped before its first step; and one whose loop was stopped
+under the live supervisor with `xtc_loop_stop`.  The report's probe
+has three of these (never run, stopped and never run, a loop stopped
+before its first step) and measured 5000 ms in each, 5 of 5 runs.  A
+variant of it measured the same 5000 ms and 684 bytes for the other
+two, the executor and the loop stopped under the live supervisor.
+
+When the app owns its loop or executor and no thread is running it,
+`xtc_app_destroy` now tries the join once and, if the supervisor has
+not exited, frees it after the loop.  Nothing else can hold it: its
+process is freed with the loop, unrun, like any other still there
+(the entry "a process freed with its loop does not unwind" below).  A
+supervisor frozen inside a child-cleanup wait also holds the list of
+the children it is waiting for.  A group restart already kept that
+list on the handle; a stop kept it in a local variable, and now keeps
+it on the handle too, so that the destroy frees it.
+
+Unchanged: an app that ran and stopped (the join succeeds at once), a
+failed `xtc_app_start` (there is no supervisor), an owned loop that
+another thread is still running (the 5 seconds), and an app on a
+borrowed loop, where a supervisor that has not exited can still run
+when the embedder runs the loop again, so the destroy waits 5 seconds
+and then leaves the app allocated.
+
+Not fixed: a nested supervisor (`xtc_sup_child_main`) whose loop is
+stopped under it.  It is a process like any other on the loop, freed
+without unwinding, and its handle is its own to free at its exit,
+which never comes: 716 bytes in 5 allocations for each, with one
+child, which LeakSanitizer reports.  The root's handle no longer
+leaks beside it, and the destroy no longer waits.
+
+`/m10.5/app/destroy_unrun` destroys an app in each of seven such
+states, bounds each destroy at 1 second, and requires the allocation
+auditor to find nothing left.  It fails before (5000 ms in all seven;
+5 allocations left in five of them, and 6 in the two whose loop was
+stopped inside a child-cleanup wait) and passes now.  The same code is
+in 2.9.
+
 ## FIXED (main): a crash with the allocator's lock held wrote no backtrace on Linux
 
 The crash handler `xtc_crash_handler_install` installs takes its C

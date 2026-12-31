@@ -2493,6 +2493,234 @@ test_restart_backoff(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A give-up with opts.give_up_drain_ns (davros report 68).  A supervisor
+ * whose restart budget runs out asks its live children to finish with
+ * XTC_APP_SHUTDOWN_MSG and waits up to the bound before it stops them.
+ * One child spends the budget (2 deaths, budget 1); the other, the
+ * listener, is alive at the give-up.  Without the option, and for a
+ * caller whose xtc_sup_opts_t ends before the field, the listener is
+ * killed unasked, as before.
+ */
+enum {
+	GD_DRAIN,   /* the listener finishes when asked */
+	GD_DEAF,    /* it ignores the request: the bound ends the drain */
+	GD_STOP,    /* it ignores it, and xtc_sup_stop ends the drain */
+	GD_OFF,     /* give_up_drain_ns 0 */
+	GD_OLDSIZE, /* an xtc_sup_opts_t that ends before the field */
+	GD_NESTED   /* GD_DRAIN in a nested supervisor */
+};
+#define GD_MS (1000LL * 1000)
+static int g_gd_how, g_gd_told, g_gd_kind, g_gd_add_rc, g_gd_deaths;
+static int g_gd_sub_code;
+static int64_t g_gd_gave_up_at, g_gd_down_at, g_gd_sub_down_at;
+static xtc_supervisor_t *g_gd_sup;
+static xtc_sup_child_t g_gd_sub = XTC_SUP_CHILD_INIT;
+
+static void
+gd_flapper(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(2 * GD_MS);
+	(void)xtc_exit_self(7);
+}
+
+static void
+gd_idle(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(1000 * GD_MS);
+}
+
+static void
+gd_listener(void *arg)
+{
+	void *m;
+	size_t sz;
+	int drain;
+	(void)arg;
+	for (;;) {
+		if (xtc_recv(&m, &sz, -1) != XTC_OK)
+			continue;
+		drain = xtc_app_is_shutdown_msg(m, sz);
+		xtc_free(m);
+		if (!drain)
+			continue;
+		g_gd_told++;
+		if (g_gd_how != GD_DRAIN)
+			continue;
+		/* What it owns takes a while to end. */
+		(void)xtc_proc_sleep(20 * GD_MS);
+		return;
+	}
+}
+
+/* The flapper's second death is the give-up; the listener's DOWN says
+ * how it ended. */
+static void
+gd_hook(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
+    const xtc_down_info_t *info, void *user)
+{
+	(void)sup;
+	(void)user;
+	if (spec->fn == gd_flapper) {
+		if (++g_gd_deaths == 2)
+			g_gd_gave_up_at = xtc_clock_mono();
+		return;
+	}
+	g_gd_kind = (int)info->kind;
+	g_gd_down_at = xtc_clock_mono();
+}
+
+/* GD_NESTED: the parent's hook; the nested supervisor's exit ends the
+ * case. */
+static void
+gd_parent_hook(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
+    const xtc_down_info_t *info, void *user)
+{
+	(void)spec;
+	(void)user;
+	g_gd_sub_code = info->kind == XTC_DOWN_KIND_EXIT ? info->exit_code : 0;
+	g_gd_sub_down_at = xtc_clock_mono();
+	(void)xtc_sup_stop(sup);
+}
+
+/* GD_STOP: once the supervisor is draining, it takes no new child, and
+ * a stop ends the drain. */
+static void
+gd_stopper(void *arg)
+{
+	xtc_child_spec_t s = XTC_CHILD_SPEC_INIT;
+	(void)arg;
+	while (g_gd_told == 0)
+		(void)xtc_proc_sleep(1 * GD_MS);
+	s.name = "late";
+	s.fn = gd_idle;
+	s.policy = XTC_RESTART_TEMPORARY;
+	g_gd_add_rc = xtc_sup_add_child(g_gd_sup, &s, NULL);
+	(void)xtc_sup_stop(g_gd_sup);
+}
+
+/* One case; returns the time from the give-up to the listener's DOWN. */
+static int64_t
+gd_run(int how)
+{
+	union {
+		xtc_sup_opts_t o;
+		unsigned char b[sizeof(xtc_sup_opts_t)];
+	} u;
+	xtc_sup_opts_t init = XTC_SUP_OPTS_INIT, po = init;
+	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
+	xtc_child_spec_t sub = XTC_CHILD_SPEC_INIT;
+	xtc_loop_t *loop;
+	int rc;
+
+	g_gd_how = how == GD_NESTED ? GD_DRAIN : how;
+	g_gd_told = g_gd_add_rc = g_gd_deaths = g_gd_sub_code = 0;
+	g_gd_kind = -1;
+	g_gd_gave_up_at = g_gd_down_at = g_gd_sub_down_at = 0;
+	u.o = init;
+	u.o.max_restarts = 1;
+	u.o.period_ns = 60LL * 1000 * GD_MS;
+	u.o.on_child_down = gd_hook;
+	u.o.give_up_drain_ns = 10LL * 1000 * GD_MS;
+	if (how == GD_DEAF)
+		u.o.give_up_drain_ns = 50 * GD_MS;
+	if (how == GD_OFF)
+		u.o.give_up_drain_ns = 0;
+	if (how == GD_OLDSIZE)
+		u.o.size = offsetof(xtc_sup_opts_t, give_up_drain_ns);
+	kids[0].name = "flapper";
+	kids[0].fn = gd_flapper;
+	kids[0].policy = XTC_RESTART_TRANSIENT;
+	kids[1].name = "listener";
+	kids[1].fn = gd_listener;
+	kids[1].policy = XTC_RESTART_TRANSIENT;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	if (how == GD_NESTED) {
+		g_gd_sub.opts = &u.o;
+		g_gd_sub.children = kids;
+		g_gd_sub.n_children = 2;
+		sub.name = "sub";
+		sub.fn = xtc_sup_child_main;
+		sub.arg = &g_gd_sub;
+		sub.policy = XTC_RESTART_TEMPORARY;
+		po.on_child_down = gd_parent_hook;
+		munit_assert_int(xtc_sup_start(loop, &po, &sub, 1, &g_gd_sup),
+		    ==, XTC_OK);
+	} else {
+		munit_assert_int(xtc_sup_start(loop, &u.o, kids, 2, &g_gd_sup),
+		    ==, XTC_OK);
+	}
+	if (how == GD_STOP) {
+		rc = xtc_proc_spawn(loop, gd_stopper, NULL, NULL, NULL);
+		munit_assert_int(rc, ==, XTC_OK);
+	}
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_sup_alive(g_gd_sup), ==, 0);
+	munit_assert_int(xtc_sup_n_restarts(g_gd_sup), ==,
+	    how == GD_NESTED ? 0 : 1);
+	munit_assert_int(xtc_sup_join(g_gd_sup, 0), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int64(g_gd_gave_up_at, !=, 0);
+	return g_gd_down_at - g_gd_gave_up_at;
+}
+
+static MunitResult
+test_give_up_drain(const MunitParameter p[], void *d)
+{
+	xtc_sup_opts_t opts = XTC_SUP_OPTS_INIT;
+	xtc_supervisor_t *sup = NULL;
+	xtc_loop_t *loop;
+	int64_t took;
+	(void)p;
+	(void)d;
+
+	/* Asked, and waited for: it ends by itself, long before the 10 s. */
+	took = gd_run(GD_DRAIN);
+	munit_assert_int(g_gd_told, ==, 1);
+	munit_assert_int(g_gd_kind, ==, XTC_DOWN_KIND_CLEAN);
+	munit_assert_int64(took, >=, 20 * GD_MS);
+	munit_assert_int64(took, <, 5000 * GD_MS);
+
+	/* Asked, deaf: killed when the 50 ms have passed, not before. */
+	took = gd_run(GD_DEAF);
+	munit_assert_int(g_gd_told, ==, 1);
+	munit_assert_int(g_gd_kind, ==, XTC_DOWN_KIND_KILLED);
+	munit_assert_int64(took, >=, 50 * GD_MS);
+	munit_assert_int64(took, <, 5000 * GD_MS);
+
+	/* A stop ends the drain; a child added meanwhile is refused. */
+	took = gd_run(GD_STOP);
+	munit_assert_int(g_gd_told, ==, 1);
+	munit_assert_int(g_gd_kind, ==, XTC_DOWN_KIND_KILLED);
+	munit_assert_int(g_gd_add_rc, ==, XTC_E_STATE);
+	munit_assert_int64(took, <, 5000 * GD_MS);
+
+	/* Off, and a caller built before the field: killed unasked. */
+	(void)gd_run(GD_OFF);
+	munit_assert_int(g_gd_told, ==, 0);
+	munit_assert_int(g_gd_kind, ==, XTC_DOWN_KIND_KILLED);
+	(void)gd_run(GD_OLDSIZE);
+	munit_assert_int(g_gd_told, ==, 0);
+	munit_assert_int(g_gd_kind, ==, XTC_DOWN_KIND_KILLED);
+
+	/* A nested supervisor drains its own children, and only then
+	 * fails to its parent. */
+	(void)gd_run(GD_NESTED);
+	munit_assert_int(g_gd_told, ==, 1);
+	munit_assert_int(g_gd_kind, ==, XTC_DOWN_KIND_CLEAN);
+	munit_assert_int(g_gd_sub_code, ==, XTC_E_RESOURCE);
+	munit_assert_int64(g_gd_sub_down_at, >=, g_gd_down_at);
+
+	opts.give_up_drain_ns = -1;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_sup_start(loop, &opts, NULL, 0, &sup), ==,
+	    XTC_E_INVAL);
+	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/add_child_other_loop", test_add_child_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervisor_restarts",   test_supervisor_restarts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -2536,6 +2764,8 @@ static MunitTest tests[] = {
 	{ "/forged_down_ignored", test_forged_down_ignored, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/nested_drain", test_sup_nested_drain, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/give_up_drain", test_give_up_drain, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

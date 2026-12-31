@@ -186,6 +186,36 @@ typedef struct xtc_sup_opts {
 	 * xtc_app_run returns the failure.  0 = start them all at once.
 	 */
 	int wait_children;
+	/*
+	 * 3.0: > 0 = when the supervisor gives up (the restart intensity is
+	 * exceeded), it first asks every live child to finish, with the
+	 * message an xtc_app drain sends (XTC_APP_SHUTDOWN_MSG, xtc_app.h;
+	 * never refused for a full mailbox), restarts nothing more, and
+	 * waits up to this long for them to end, serving its mailbox
+	 * meanwhile.  When the last has ended, or the time is up, it stops
+	 * as without a drain: the children still there are killed.  So a
+	 * child that owns other procs (a listener and its request procs)
+	 * can end them before the supervisor's loop stops; without a drain
+	 * such procs are never told.  xtc_sup_stop and xtc_app_stop end
+	 * the drain at once.  An xtc_app_shutdown meanwhile (a signal's
+	 * too, xtc_app_drain_on_signal) takes the drain over: the children
+	 * are asked a second time and get the shutdown's drain_ns, not what
+	 * is left of this bound, whichever is the shorter.  A nested
+	 * supervisor (xtc_sup_child_main) drains its own children first and
+	 * then exits with XTC_E_RESOURCE; NB: no shutdown takes that drain
+	 * over, so a nested supervisor still kills its children at its own
+	 * bound, however long the app's shutdown would have waited.
+	 *
+	 * Only an exceeded restart intensity drains.  A supervisor that
+	 * stops itself for another reason (a group restart that cannot
+	 * finish, because a killed sibling is still there after the 5 s
+	 * cleanup wait or a respawn failed) kills its children at once, as
+	 * xtc_sup_stop does.
+	 *
+	 * 0 = no drain: the children are killed at once, as through
+	 * v2026.12.26.  Negative is XTC_E_INVAL.
+	 */
+	int64_t give_up_drain_ns;
 } xtc_sup_opts_t;
 
 #define XTC_SUP_OPTS_INIT { \
@@ -239,7 +269,8 @@ XTC_API int  xtc_sup_stop(xtc_supervisor_t *sup);
  * spec->name alive for the child's lifetime.  XTC_E_AGAIN when the
  * supervisor's mailbox is full (the request was not queued: retry) or no
  * reply came within 5 s; through 2.7 a full mailbox returned
- * XTC_E_INTERNAL.
+ * XTC_E_INTERNAL.  XTC_E_STATE also while the supervisor drains its
+ * children after a give-up (opts.give_up_drain_ns).
  *
  * @context PROC
  */

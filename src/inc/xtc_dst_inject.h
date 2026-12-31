@@ -1109,4 +1109,31 @@
  */
 #define XTC_DST_BUG_FINI_WAIT_LINKED 293
 
+/*
+ * 294 SUP_GIVEUP_NODRAIN: a supervisor with opts.give_up_drain_ns set
+ * gives up as one without it does: it kills its children at once and
+ * never asks them to finish, so a child that would have ended the procs
+ * it owns never gets the chance (davros report 68;
+ * test_sim_sup_strategy: "a give-up killed a child it had not asked to
+ * drain").
+ */
+#define XTC_DST_BUG_SUP_GIVEUP_NODRAIN 294
+
+/*
+ * 295 SUP_GIVEUP_NOBOUND: a give-up's drain is not held to
+ * opts.give_up_drain_ns, so a child that ignores the request keeps the
+ * supervisor, and the app whose root it is, from stopping
+ * (test_sim_sup_strategy: "a give-up's drain outlasted its bound").
+ */
+#define XTC_DST_BUG_SUP_GIVEUP_NOBOUND 295
+
+/*
+ * 296 SUP_GIVEUP_KEEPBOUND: a give-up's drain that an xtc_app_shutdown
+ * took over still ends at the give-up's bound, so the supervisor kills
+ * children the shutdown is still waiting for, and the shutdown's report
+ * counts them as drained (test_sim_sup_strategy: "a drain that a
+ * shutdown took over was cut at the give-up's bound").
+ */
+#define XTC_DST_BUG_SUP_GIVEUP_KEEPBOUND 296
+
 #endif /* XTC_DST_INJECT_H */

@@ -336,7 +336,11 @@ bytes with `notify_down` at its end, past its v2026.12.18 size, which a
 bytes with `notify_up`, past its v2026.12.21 size, which a 72-byte
 struct reads as 0 (no incarnation start for `recv_to`), and from 80 to
 88 bytes with `notify_end`, which an 80-byte struct reads as 0 (no end
-notice for `recv_to`).  `xtc_osproc_opts_t`
+notice for `recv_to`).  `xtc_sup_opts_t` grows from 72 to 80 bytes with
+`give_up_drain_ns`, an `int64_t` at offset 72, past the tail padding
+that follows `wait_children` in the v2026.12.26 struct; a 72-byte
+struct reads it as 0 (no drain at a give-up, and `xtc_app_run` returns
+`XTC_OK` for one, as before).  `xtc_osproc_opts_t`
 grows from 48 to 56 bytes with `no_window`, an `int64_t` at offset 48
 so it lies past the 48-byte struct's tail padding; a 48-byte struct
 reads it as 0 (a console window as before).  `xtc_svr_callbacks_t`

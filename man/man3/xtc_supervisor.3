@@ -180,6 +180,74 @@ exhausts the supervisor; it gives up and exits.  Default
 .Pq Dv XTC_SUP_OPTS_INIT :
 3 restarts in 5 seconds.
 .Pp
+.Sy Draining at a give-up:
+a supervisor that gives up kills its children at once, as a stop does,
+so a child gets no chance to end what it owns: a process it spawned
+that is not a child of the supervisor (a request process of a
+listener) is neither told nor killed, and is still parked when the
+supervisor's exit stops an
+.Xr xtc_app 3 .
+With
+.Va opts.give_up_drain_ns No > 0
+the supervisor first sends every live child the drain request an
+.Xr xtc_app 3
+shutdown sends,
+.Dv XTC_APP_SHUTDOWN_MSG
+(test for it with
+.Fn xtc_app_is_shutdown_msg ;
+it is never refused for a full mailbox), restarts nothing more, and
+goes on serving its mailbox until the last child has ended or
+.Va give_up_drain_ns
+have passed.
+Then it stops as without a drain: the children still there are killed
+and waited for.
+.Fn xtc_sup_stop
+ends the drain at once, and
+.Fn xtc_sup_add_child
+returns
+.Er XTC_E_STATE
+while it lasts.
+An
+.Xr xtc_app_shutdown 3
+that arrives meanwhile, a signal's included, takes the drain over:
+the children get the request a second time and have the shutdown's
+.Fa drain_ns ,
+not what is left of
+.Va give_up_drain_ns ,
+whichever of the two is the shorter.
+A nested supervisor
+.Pq Fn xtc_sup_child_main
+drains its own children the same way before it exits with
+.Er XTC_E_RESOURCE .
+No shutdown takes that drain over: a nested supervisor stops its
+children at its own bound, however long the app's shutdown would have
+waited.
+The default, 0, is no drain; a negative value is
+.Er XTC_E_INVAL .
+.Pp
+Only an exceeded restart intensity drains.
+A supervisor also stops itself when a group restart
+.Pq one_for_all, rest_for_one
+cannot finish, because a sibling it killed is still there after the
+5 second cleanup wait or because a respawn failed.
+It then kills its children at once, as
+.Fn xtc_sup_stop
+does, with
+.Va give_up_drain_ns
+set or not.
+The hook
+.Va on_child_down
+sees a child that finished on the request as
+.Dv XTC_DOWN_KIND_CLEAN
+and one killed at the bound as
+.Dv XTC_DOWN_KIND_KILLED .
+An Erlang/OTP supervisor that reaches its restart intensity ends its
+children as any terminating supervisor does: each is sent the shutdown
+exit signal and killed only after the shutdown time in its child spec
+.Pq at once for Li brutal_kill .
+The drain is that step; OTP's bound is per child and its children go
+one at a time, where this is one bound for all of them, asked at once.
+.Pp
 .Sy Bounded dynamic pool:
 for the
 .Dv XTC_SUP_SIMPLE_OFO
@@ -612,3 +680,6 @@ only inside the callback or handler its description names; must not park.
 .Xr xtc 7
 .Sh HISTORY
 Appeared in xtc 0.1.
+.Va opts.give_up_drain_ns
+was added after v2026.12.26; through that release a supervisor that
+gave up always killed its children at once.

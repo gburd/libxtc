@@ -113,7 +113,12 @@ struct xtc_supervisor {
 	 * frees. */
 	int release;
 	int nested;   /* xtc_sup_child_main: a supervisor that is a child */
-	int draining; /* nested: a drain arrived; restart nothing */
+	int draining; /* a drain (nested, or a give-up's): restart nothing */
+	int64_t give_up_at; /* a give-up's drain ends then; 0 = none */
+	int gave_up;        /* the restart budget ran out */
+	/* __xtc_sup_keep_draining: give_up_at no longer ends the drain.
+	 * Atomic: stored by the thread of an xtc_app_shutdown. */
+	int keep_draining;
 	int n_pending; /* children whose restart waits (backoff) */
 #if XTC_DST_BUG(XTC_DST_BUG_SUP_LOCKPARK)
 	pthread_mutex_t        plant_lock;     /* 2.1.1's sup->lock shape */
@@ -497,17 +502,35 @@ __group_due(const struct xtc_supervisor *sup, int lo, int hi, int64_t due)
 	return due;
 }
 
+/*
+ * Whether a give-up's drain still ends at its bound (give_up_at).  Not
+ * once an xtc_app_shutdown has taken the drain over
+ * (__xtc_sup_keep_draining): its own drain and force phases bound the
+ * wait from then on, and it always ends in xtc_sup_stop.  Planted bug
+ * 296 (SUP_GIVEUP_KEEPBOUND) keeps the bound.
+ */
+static int
+__give_up_bounded(struct xtc_supervisor *sup)
+{
+	if (sup->give_up_at == 0)
+		return 0;
+	return XTC_DST_BUG(XTC_DST_BUG_SUP_GIVEUP_KEEPBOUND) ||
+	    !xtc_atomic_load_i32(&sup->keep_draining, xtc_mo_acquire);
+}
+
 /* How long the main loop may wait for mail: its 100 ms tick, or less
- * when a waiting restart falls due sooner. */
+ * when a waiting restart falls due, or a give-up's drain ends, sooner. */
 static int64_t
-__next_wait(const struct xtc_supervisor *sup)
+__next_wait(struct xtc_supervisor *sup)
 {
 	int64_t now = 0, t = 100LL * 1000 * 1000;
 	int i;
 
-	if (sup->n_pending == 0)
+	if (sup->n_pending == 0 && !__give_up_bounded(sup))
 		return t;
 	(void)__os_clock_mono(&now);
+	if (__give_up_bounded(sup) && sup->give_up_at - now < t)
+		t = sup->give_up_at > now ? sup->give_up_at - now : 0;
 	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].pending && sup->children[i].due - now < t)
 			t = sup->children[i].due > now ?
@@ -546,6 +569,14 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	memset(&rep, 0, sizeof rep);
 	rep.tag = a->tag;
 	memcpy(rep.magic, SUP_REPLY_MAGIC, sizeof rep.magic);
+	/* A supervisor that gave up and is draining its children takes no
+	 * new one: nothing would ask it to finish, and the drain would
+	 * wait for it. */
+	if (sup->gave_up) {
+		rep.ok = 3; /* -> XTC_E_STATE */
+		__add_child_reply(a, &rep);
+		return;
+	}
 	/* Bounded dynamic pool: enforce max_children (0 = unbounded).  Count
 	 * only live children so a slot freed by a DOWN can be reused. */
 	if (sup->opts.max_children > 0) {
@@ -658,11 +689,11 @@ __wait_children_gone(struct xtc_supervisor *sup, int lo, int hi,
 }
 
 /*
- * __wait_children_gone for a group restart, which owns `old` (freed
- * here; calloc'd, so the slots outside [lo, hi) are XTC_PID_NONE).  The
- * wait sleeps, and a kill of the supervisor unwinds out of it: `old` is
- * published in sup->restart_old meanwhile, so the exit hook waits for
- * those children too and frees it.
+ * __wait_children_gone for a group restart or a stop, which owns `old`
+ * (freed here; calloc'd, so the slots outside [lo, hi) are
+ * XTC_PID_NONE).  The wait sleeps, and a kill of the supervisor unwinds
+ * out of it: `old` is published in sup->restart_old meanwhile, so the
+ * exit hook waits for those children too and frees it.
  */
 static int
 __wait_children_gone_owned(struct xtc_supervisor *sup, int lo, int hi,
@@ -688,6 +719,7 @@ __kill_sibling(struct xtc_supervisor *sup, struct child *c)
 
 static void __mark_killed(struct xtc_supervisor *sup, int lo, int hi);
 static void __drain_killed_downs(struct xtc_supervisor *sup);
+static int __sup_drain(struct xtc_supervisor *sup);
 
 /* For one_for_all: after a child crash, kill every sibling that's
  * still alive, drain pending DOWN signals, then respawn all in
@@ -904,9 +936,9 @@ __sup_stop_children(struct xtc_supervisor *sup)
 	xtc_pid_t *old = NULL, *rold = sup->restart_old;
 	int k;
 
-	/* Killed inside a group restart's wait (rold != NULL): the children
-	 * that restart killed are marked dead but may still be cleaning up,
-	 * so they are waited for too. */
+	/* Killed inside the wait of a group restart or of the body's stop
+	 * (rold != NULL): the children it killed are marked dead but may
+	 * still be cleaning up, so they are waited for too. */
 	sup->restart_old = NULL;
 
 	/*
@@ -939,10 +971,8 @@ __sup_stop_children(struct xtc_supervisor *sup)
 	}
 	if (rold != NULL)
 		__os_free(rold);
-	if (old != NULL) {
-		(void)__wait_children_gone(sup, 0, sup->n_children, old);
-		__os_free(old);
-	}
+	if (old != NULL)
+		(void)__wait_children_gone_owned(sup, 0, sup->n_children, old);
 	/* Children killed by this stop (and by an interrupted group
 	 * restart): report their DOWNs before announcing the stop.  Only a
 	 * live mailbox receives them, so this reports on the body's stop
@@ -972,6 +1002,8 @@ __sup_free(struct xtc_supervisor *sup)
 	__os_free(sup->child_restarts);
 	__os_free(sup->children);
 	__os_free(sup->recent_restarts);
+	/* Set only in a supervisor frozen inside a cleanup wait. */
+	__os_free(sup->restart_old);
 	__os_free(sup);
 }
 
@@ -1032,10 +1064,47 @@ __sup_exited(void *arg)
 }
 
 /*
+ * The restart budget is spent at `now`.  Returns 1 to stop at once, or
+ * 0 to go on serving the mailbox while the children drain
+ * (opts.give_up_drain_ns): each live child is asked as a nested
+ * supervisor's drain asks it (__sup_drain), nothing is restarted from
+ * here on, and the main loop stops when the last child has ended or the
+ * bound has passed (__give_up_over).  Planted bug 294
+ * (SUP_GIVEUP_NODRAIN) stops at once; 295 (SUP_GIVEUP_NOBOUND) sets no
+ * bound.
+ */
+static int
+__give_up(struct xtc_supervisor *sup, int64_t now)
+{
+	int64_t wait = sup->opts.give_up_drain_ns;
+
+	if (wait <= 0 || XTC_DST_BUG(XTC_DST_BUG_SUP_GIVEUP_NODRAIN))
+		return 1;
+	if (!XTC_DST_BUG(XTC_DST_BUG_SUP_GIVEUP_NOBOUND))
+		sup->give_up_at =
+		    wait > INT64_MAX - now ? INT64_MAX : now + wait;
+	return __sup_drain(sup);
+}
+
+/* Whether a give-up's drain has used its bound, if it still has one
+ * (__give_up_bounded): the children still there are then stopped like
+ * any others. */
+static int
+__give_up_over(struct xtc_supervisor *sup)
+{
+	int64_t now = 0;
+
+	if (!__give_up_bounded(sup))
+		return 0;
+	(void)__os_clock_mono(&now);
+	return now >= sup->give_up_at;
+}
+
+/*
  * A child's DOWN, d, in the main loop: mark it dead, unname it, report
  * it, then restart it as its policy and the strategy say.  Returns 0 to
  * keep supervising, 1 to stop (a stop was requested, or the restart
- * budget is spent).  Supervisor fiber.
+ * budget is spent and no child is left to drain).  Supervisor fiber.
  */
 static int
 __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
@@ -1063,8 +1132,8 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 
 	if (xtc_atomic_load_i32(&sup->stop_requested, xtc_mo_acquire))
 		return 1;
-	/* A draining nested supervisor restarts nothing, and is done when
-	 * the last child has ended. */
+	/* A draining supervisor restarts nothing, and is done when the
+	 * last child has ended. */
 	if (sup->draining)
 		return xtc_atomic_load_i32(&sup->n_alive, xtc_mo_relaxed) == 0;
 
@@ -1092,7 +1161,8 @@ __child_down(struct xtc_supervisor *sup, const xtc_down_info_t *d)
 		 * (SUP_NESTED_CLEAN) exits cleanly instead. */
 		if (sup->nested && !XTC_DST_BUG(XTC_DST_BUG_SUP_NESTED_CLEAN))
 			sup->start_rc = XTC_E_RESOURCE;
-		return 1;
+		sup->gave_up = 1;
+		return __give_up(sup, now);
 	}
 	/* The intensity window has the death; an immediate restart counts
 	 * now (the hooks of a group restart's siblings see it), one that
@@ -1225,13 +1295,14 @@ __start_children(struct xtc_supervisor *sup)
 	return XTC_OK;
 }
 
-/* A nested supervisor's drain: pass XTC_APP_SHUTDOWN_MSG to every live
- * child, and restart nothing from now on.  Returns 1 when no child is
- * left to wait for.  As in xtc_app_shutdown, a child at its mailbox_cap
- * must still be asked, so the request takes CONTROL admission; only
- * the first drain sends it, which bounds it at one per child however
- * many requests reach this supervisor.  Planted bug 240 (DRAINCAP) sends
- * it as an ordinary message. */
+/* A nested supervisor's drain, and a give-up's: pass
+ * XTC_APP_SHUTDOWN_MSG to every live child, and restart nothing from
+ * now on.  Returns 1 when no child is left to wait for.  As in
+ * xtc_app_shutdown, a child at its mailbox_cap must still be asked, so
+ * the request takes CONTROL admission; only the first drain sends it,
+ * which bounds it at one per child however many requests reach this
+ * supervisor.  Planted bug 240 (DRAINCAP) sends it as an ordinary
+ * message. */
 static int
 __sup_drain(struct xtc_supervisor *sup)
 {
@@ -1296,7 +1367,8 @@ __sup_entry(void *arg)
 		 * longer than the next one's time: the receive's timeout is
 		 * the backoff timer, so the mailbox is served meanwhile. */
 		__run_due(sup);
-		if (xtc_atomic_load_i32(&sup->stop_requested, xtc_mo_acquire))
+		if (xtc_atomic_load_i32(&sup->stop_requested, xtc_mo_acquire) ||
+		    __give_up_over(sup))
 			break;
 		/* Receive ANY message (not a selective match): DOWN signals
 		 * AND ADD_CHILD control messages share this mailbox, and a
@@ -1416,6 +1488,8 @@ __sup_build(xtc_loop_t *loop, const xtc_sup_opts_t *o,
 	    o->strategy != XTC_SUP_REST_FOR_ONE &&
 	    o->strategy != XTC_SUP_SIMPLE_OFO)
 		return XTC_E_NOSYS;
+	if (o->give_up_drain_ns < 0)
+		return XTC_E_INVAL;
 	/* The array strides at its elements' own size, which all agree. */
 	if (n_children > 0) {
 		stride = children[0].size;
@@ -1622,6 +1696,8 @@ xtc_sup_add_child(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
 			continue; /* a late reply: drop */
 		if (rep.ok == 2)
 			return XTC_E_RESOURCE; /* pool at max_children */
+		if (rep.ok == 3)
+			return XTC_E_STATE; /* draining after a give-up */
 		if (!rep.ok)
 			return XTC_E_NOMEM;
 		if (out_pid != NULL)
@@ -1693,6 +1769,26 @@ __xtc_sup_abandon_wait(xtc_supervisor_t *sup)
 	return XTC_OK;
 }
 
+/*
+ * Internal, for xtc_app_shutdown: the caller takes over a drain that
+ * the supervisor may be running after a give-up (opts.give_up_drain_ns).
+ * From here on the give-up's bound does not end that drain; the caller
+ * does, with the xtc_sup_stop its force phase begins with.  Without
+ * this the supervisor killed, at its own bound, children that the
+ * shutdown was still waiting for, and the shutdown then counted them as
+ * drained.  Any thread.  No effect on a supervisor that is not in such
+ * a drain, nor on one whose bound has already passed: it is stopping.
+ * NB: the root only.  A nested supervisor in its own give-up drain
+ * still ends it at its own bound.
+ *
+ * PUBLIC: void __xtc_sup_keep_draining __P((xtc_supervisor_t *));
+ */
+void
+__xtc_sup_keep_draining(xtc_supervisor_t *sup)
+{
+	xtc_atomic_store_i32(&sup->keep_draining, 1, xtc_mo_release);
+}
+
 int
 xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns)
 {
@@ -1704,6 +1800,22 @@ xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns)
 		return rc;
 	__sup_release(sup);
 	return XTC_OK;
+}
+
+/*
+ * Internal, for xtc_app_destroy: free a supervisor that has not exited
+ * and whose loop has been destroyed.  Its proc was freed with the loop,
+ * unrun, so the exit hook that signals `stopped` and releases the other
+ * half of the handle never runs: a join would wait for nothing and free
+ * nothing.  NB: only when no thread could have run the supervisor
+ * between the caller's last failed join and the destroy of its loop.
+ *
+ * PUBLIC: void __xtc_sup_loop_gone __P((xtc_supervisor_t *));
+ */
+void
+__xtc_sup_loop_gone(xtc_supervisor_t *sup)
+{
+	__sup_free(sup);
 }
 
 int xtc_sup_n_children(const xtc_supervisor_t *sup) {
@@ -1735,12 +1847,21 @@ xtc_sup_child_restarts(const xtc_supervisor_t *sup, int index, int *out)
 }
 
 /* PUBLIC: int __xtc_sup_start_rc __P((const xtc_supervisor_t *)); */
-/* The root supervisor's start failure (wait_children), for xtc_app_run:
- * XTC_OK while none.  Read after the supervisor has exited. */
+/* The root supervisor's failure, for xtc_app_run: a start that failed
+ * (wait_children), or XTC_E_RESOURCE for a give-up when the caller
+ * asked for its drain (give_up_drain_ns; without it a give-up is
+ * XTC_OK, as it always was).  XTC_OK while none.  Read after the
+ * supervisor has exited. */
 int
 __xtc_sup_start_rc(const xtc_supervisor_t *sup)
 {
-	return sup != NULL && sup->opts.wait_children ? sup->start_rc : XTC_OK;
+	if (sup == NULL)
+		return XTC_OK;
+	if (sup->opts.wait_children && sup->start_rc != XTC_OK)
+		return sup->start_rc;
+	if (sup->gave_up && sup->opts.give_up_drain_ns > 0)
+		return XTC_E_RESOURCE;
+	return XTC_OK;
 }
 
 /* PUBLIC: void xtc_sup_child_main __P((void *)); */

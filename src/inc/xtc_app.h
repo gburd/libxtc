@@ -109,6 +109,13 @@ typedef struct xtc_app_opts {
  * SURVIVOR (never falsely as forced) and the call still returns on time.
  * Children that drain cooperatively in step 2 are unaffected.
  *
+ * DURING A GIVE-UP'S DRAIN (xtc_sup_opts_t.give_up_drain_ns) the root
+ * supervisor has already asked the children once, with its own bound.
+ * The shutdown takes that drain over: it asks them again, and they get
+ * drain_ns from here, not what was left of the supervisor's bound.  The
+ * children of a nested supervisor (xtc_sup_child_main) that is in a
+ * give-up drain of its own are not covered: it stops them at its bound.
+ *
  * PROCS THE APP DID NOT START ARE NOT DRAINED.  A proc spawned on the
  * app's loop or executor by a child or by the application (a request
  * proc, an xtc_svr outside the tree) is neither told nor killed by the
@@ -158,7 +165,19 @@ typedef struct xtc_app_drain_report {
 
 /* @context ANY */
 XTC_API int        xtc_app_create(const xtc_app_opts_t *opts, xtc_app_t **out);
-/* @context THREAD */
+
+/* Free the app, its registry, and the loop or executor it owns.  Call it
+ * once xtc_app_run has returned, or on an app that was never run (a
+ * start whose next step failed).  A root supervisor that has not exited
+ * by then (it never ran, or the app's loop was stopped under it) is
+ * freed with the loop, like any proc still there, without a wait;
+ * through v2026.12.26 the destroy waited 5 s for it and left it
+ * allocated.  On a BORROWED loop (opts.loop) such a supervisor can still
+ * run when the embedder next runs the loop: the destroy waits up to 5 s
+ * for it to exit and, if it has not, leaves the app allocated.
+ *
+ * @context THREAD
+ */
 XTC_API void       xtc_app_destroy(xtc_app_t *app);
 
 /* Start the root supervisor with `n_children` initial children, and the
@@ -174,6 +193,16 @@ XTC_API int        xtc_app_start(xtc_app_t *app,
  * intensity give-up, a kill) or an xtc_app_shutdown completes.  Other
  * procs still parked on the app's loop do not keep it running.  On
  * return, xtc_app_destroy may be called.
+ *
+ * Returns XTC_OK when the app stopped; the first failure of a
+ * wait_children start; and XTC_E_RESOURCE when the root supervisor gave
+ * up, if opts.sup->give_up_drain_ns is set (xtc_orc.h: the children are
+ * then asked to finish first, as xtc_app_shutdown asks them).  Without
+ * that option a give-up kills the children at once and returns XTC_OK.
+ * NB: a give-up is an exceeded restart intensity.  A root supervisor
+ * that stops itself because a group restart could not finish kills its
+ * children at once and the run returns XTC_OK, with the option or
+ * without.
  *
  * @context THREAD
  */

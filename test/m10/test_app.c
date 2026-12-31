@@ -1302,6 +1302,422 @@ test_app_wait_children_fail(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- a give-up drains the children first (davros report 68) ---- */
+
+/*
+ * The root supervisor gives up (budget 1, the worker dies twice) while
+ * a child, the listener, owns a plain proc parked in a registry wait: a
+ * request.  With xtc_sup_opts_t.give_up_drain_ns the listener is asked
+ * to finish first, ends its request and waits until it has left, and
+ * xtc_app_run returns XTC_E_RESOURCE.  Without it nothing tells the
+ * listener: it is killed, the request is still parked when the loop
+ * stops and is freed without unwinding, and the run returns XTC_OK.
+ * An xtc_app_shutdown that arrives during the supervisor's drain asks
+ * the children again and takes that drain over: the children get the
+ * shutdown's drain_ns, not what is left of give_up_drain_ns, whichever
+ * is the shorter.
+ */
+enum {
+	GQ_DRAIN,    /* the listener finishes when the give-up asks it */
+	GQ_OFF,      /* give_up_drain_ns 0 */
+	GQ_SHUTDOWN, /* a deaf listener; a shutdown shorter than the drain */
+	GQ_TAKEOVER, /* a shutdown longer than the drain; the listener needs
+	              * longer than the drain's bound */
+	GQ_SIGNAL    /* GQ_TAKEOVER by xtc_app_drain_on_signal */
+};
+/* The last two: give_up_drain_ns, and how long after the give-up asked
+ * it their listener ends. */
+#define GQ_BOUND (1000 * MS)
+#define GQ_WORK (1500 * MS)
+static xtc_app_t *g_gq_app;
+static int g_gq_how, g_gq_shutdown_rc, g_gq_kind;
+static int64_t g_gq_asked_at, g_gq_down_at; /* the listener's */
+static xtc_app_drain_report_t g_gq_rep;
+static int g_gq_told, g_gq_left; /* g_gq_left: the request's exit hook ran */
+
+static void
+gq_worker(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(2 * MS);
+	(void)xtc_exit_self(7);
+}
+
+static void
+gq_request_left(void *arg)
+{
+	(void)arg;
+	xtc_atomic_fetch_add_i32(&g_gq_left, 1, xtc_mo_seq_cst);
+}
+
+/* Waits for a name nobody registers. */
+static void
+gq_request(void *arg)
+{
+	xtc_pid_t p;
+	(void)arg;
+	(void)xtc_proc_at_exit(gq_request_left, NULL);
+	(void)xtc_reg_whereis_wait(xtc_app_registry(g_gq_app), "nobody",
+	    XTC_PID_NONE, XTC_FOREVER, &p);
+}
+
+/* GQ_TAKEOVER, GQ_SIGNAL: the give-up has asked the listener.  Wait for
+ * the shutdown's request, which comes once the shutdown has taken the
+ * drain over, then work until well past the give-up's bound. */
+static void
+gq_work_past_bound(void)
+{
+	void *m;
+	size_t sz;
+	int64_t left;
+	int drain = 0;
+
+#if !defined(_WIN32)
+	if (g_gq_how == GQ_SIGNAL)
+		(void)kill(getpid(), SIGTERM);
+#endif
+	while (!drain) {
+		if (xtc_recv(&m, &sz, -1) != XTC_OK)
+			continue;
+		drain = xtc_app_is_shutdown_msg(m, sz);
+		__os_free(m);
+	}
+	xtc_atomic_fetch_add_i32(&g_gq_told, 1, xtc_mo_seq_cst);
+	left = g_gq_asked_at + GQ_WORK - xtc_clock_mono();
+	if (left > 0)
+		(void)xtc_proc_sleep(left);
+}
+
+static void
+gq_listener(void *arg)
+{
+	xtc_pid_t req;
+	uint64_t ref;
+	void *m;
+	size_t sz;
+	int drain;
+	(void)arg;
+	if (xtc_proc_spawn_monitor(xtc_app_loop(g_gq_app), gq_request, NULL,
+	        NULL, &req, &ref) != XTC_OK)
+		return;
+	for (;;) {
+		if (xtc_recv(&m, &sz, -1) != XTC_OK)
+			continue;
+		drain = xtc_app_is_shutdown_msg(m, sz);
+		__os_free(m);
+		if (!drain)
+			continue;
+		xtc_atomic_fetch_add_i32(&g_gq_told, 1, xtc_mo_seq_cst);
+		/* GQ_SHUTDOWN: deaf, so both drains run to their ends. */
+		if (g_gq_how != GQ_SHUTDOWN)
+			break;
+	}
+	g_gq_asked_at = xtc_clock_mono();
+	if (g_gq_how == GQ_TAKEOVER || g_gq_how == GQ_SIGNAL)
+		gq_work_past_bound();
+	/* End the request, and wait until it has left (its DOWN). */
+	(void)xtc_exit_pid(req, 1);
+	if (xtc_recv(&m, &sz, -1) == XTC_OK)
+		__os_free(m);
+}
+
+/* How the listener ended. */
+static void
+gq_down(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
+    const xtc_down_info_t *info, void *user)
+{
+	(void)sup;
+	(void)user;
+	if (spec->fn != gq_listener)
+		return;
+	g_gq_kind = (int)info->kind;
+	g_gq_down_at = xtc_clock_mono();
+}
+
+/* Once the supervisor's drain has asked the listener, shut the app
+ * down: with 500 ms for its own drain (GQ_SHUTDOWN: long enough for the
+ * listener to read the second request on a loaded host), or with 30 s
+ * (GQ_TAKEOVER). */
+static void *
+gq_shutdown_thread(void *arg)
+{
+	int64_t drain_ns = g_gq_how == GQ_SHUTDOWN ? 500 * MS : 30000 * MS;
+	(void)arg;
+	while (xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst) == 0)
+		(void)xtc_thrd_sleep_ns(1 * MS);
+	g_gq_shutdown_rc =
+	    xtc_app_shutdown(g_gq_app, drain_ns, 5000 * MS, &g_gq_rep);
+	return NULL;
+}
+
+static int
+gq_run(int how)
+{
+	xtc_app_opts_t ao = XTC_APP_OPTS_INIT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
+	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
+	xtc_app_drain_report_t init = XTC_APP_DRAIN_REPORT_INIT;
+	pthread_t th;
+	int rc, threaded = how == GQ_SHUTDOWN || how == GQ_TAKEOVER;
+
+	g_gq_how = how;
+	g_gq_shutdown_rc = g_gq_kind = -1;
+	g_gq_asked_at = g_gq_down_at = 0;
+	g_gq_rep = init;
+	xtc_atomic_store_i32(&g_gq_told, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_gq_left, 0, xtc_mo_seq_cst);
+	ao.no_tuning_check = 1;
+	so.max_restarts = 1;
+	so.period_ns = 60LL * 1000 * MS;
+	so.on_child_down = gq_down;
+	so.give_up_drain_ns = 60LL * 1000 * MS;
+	if (how == GQ_OFF)
+		so.give_up_drain_ns = 0;
+	if (how == GQ_TAKEOVER || how == GQ_SIGNAL)
+		so.give_up_drain_ns = GQ_BOUND;
+	ao.sup = &so;
+	kids[0].name = "listener";
+	kids[0].fn = gq_listener;
+	kids[0].policy = XTC_RESTART_TRANSIENT;
+	kids[1].name = "worker";
+	kids[1].fn = gq_worker;
+	kids[1].policy = XTC_RESTART_TRANSIENT;
+	munit_assert_int(xtc_app_create(&ao, &g_gq_app), ==, XTC_OK);
+	munit_assert_int(xtc_app_start(g_gq_app, kids, 2), ==, XTC_OK);
+	if (how == GQ_SIGNAL) {
+		rc = xtc_app_drain_on_signal(g_gq_app, 30000 * MS, 5000 * MS,
+		    &g_gq_rep);
+		munit_assert_int(rc, ==, XTC_OK);
+	}
+	if (threaded) {
+		rc = pthread_create(&th, NULL, gq_shutdown_thread, NULL);
+		munit_assert_int(rc, ==, 0);
+	}
+	rc = xtc_app_run(g_gq_app);
+	if (threaded)
+		munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(xtc_sup_n_restarts(xtc_app_supervisor(g_gq_app)), ==,
+	    1);
+	xtc_app_destroy(g_gq_app);
+	return rc;
+}
+
+/* The shutdown's drain, not the give-up's bound, decided when the
+ * listener ended: it was asked twice, finished by itself after that
+ * bound, and both children (the worker died before) are reported
+ * drained. */
+static void
+gq_took_over(void)
+{
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst), ==,
+	    2);
+	munit_assert_int(g_gq_kind, ==, XTC_DOWN_KIND_CLEAN);
+	munit_assert_int64(g_gq_down_at - g_gq_asked_at, >, GQ_BOUND);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_left, xtc_mo_seq_cst), ==,
+	    1);
+	munit_assert_int(g_gq_rep.n_children, ==, 2);
+	munit_assert_int(g_gq_rep.n_drained, ==, 2);
+	munit_assert_int(g_gq_rep.n_forced, ==, 0);
+	munit_assert_int(g_gq_rep.n_survivors, ==, 0);
+	munit_assert_int64(g_gq_rep.elapsed_ns, <, 20000 * MS);
+}
+
+static MunitResult
+test_app_giveup_drain(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	munit_assert_int(gq_run(GQ_DRAIN), ==, XTC_E_RESOURCE);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst), ==,
+	    1);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_left, xtc_mo_seq_cst), ==,
+	    1);
+
+	/* Off: as through v2026.12.26. */
+	munit_assert_int(gq_run(GQ_OFF), ==, XTC_OK);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst), ==,
+	    0);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_left, xtc_mo_seq_cst), ==,
+	    0);
+
+	/* A shutdown during the 60 s drain: the deaf listener is asked a
+	 * second time, forced after the shutdown's own 500 ms, and the
+	 * supervisor's drain ends with it. */
+	munit_assert_int(gq_run(GQ_SHUTDOWN), ==, XTC_E_RESOURCE);
+	munit_assert_int(g_gq_shutdown_rc, ==, XTC_OK);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst), ==,
+	    2);
+	munit_assert_int(g_gq_rep.n_forced, ==, 1);
+	munit_assert_int(g_gq_rep.n_survivors, ==, 0);
+	munit_assert_int64(g_gq_rep.elapsed_ns, <, 5000 * MS);
+
+	/* A 30 s shutdown during a 1 s drain: the listener, which needs
+	 * 1.5 s, is not killed at the 1 s.  It finishes, and the report
+	 * that calls it drained is true. */
+	munit_assert_int(gq_run(GQ_TAKEOVER), ==, XTC_E_RESOURCE);
+	munit_assert_int(g_gq_shutdown_rc, ==, XTC_OK);
+	gq_took_over();
+#if !defined(_WIN32)
+	/* The same when a signal starts the shutdown. */
+	munit_assert_int(gq_run(GQ_SIGNAL), ==, XTC_E_RESOURCE);
+	gq_took_over();
+#endif
+	return MUNIT_OK;
+}
+
+/* ---- destroy with no thread running the app's loop (davros report 69) ---- */
+
+/*
+ * xtc_app_destroy on an app that owns its loop, while no thread runs
+ * it.  The root supervisor exits on its own fiber, so one that has not
+ * exited by then never will: the destroy must not wait its 5 s for it,
+ * and must free it.  The cases are what came between xtc_app_start and
+ * the destroy.
+ */
+enum {
+	UD_RAN,      /* a run ended by xtc_app_stop: the control */
+	UD_NORUN,    /* nothing */
+	UD_STOPONLY, /* xtc_app_stop, and no run */
+	UD_LOOPSTOP, /* a run on a loop stopped before its first step */
+	UD_MIDSTOP,  /* a run whose loop a proc stopped under the supervisor */
+	UD_MIDGROUP, /* the same, inside a group restart's cleanup wait */
+	UD_MIDEXIT,  /* the same, inside the cleanup wait of its stop */
+	UD_NORUN2,   /* nothing, on an app that owns an executor */
+	UD_BADSTART, /* an xtc_app_start that failed */
+	UD_CASES
+};
+static xtc_app_t *g_ud_app;
+static int g_ud_ran, g_ud_crashed;
+
+static void
+ud_kid(void *arg)
+{
+	void *m;
+	size_t s;
+	(void)arg;
+	xtc_atomic_fetch_add_i32(&g_ud_ran, 1, xtc_mo_seq_cst);
+	for (;;)
+		if (xtc_recv(&m, &s, -1) == XTC_OK)
+			__os_free(m);
+}
+
+/* Masked forever, so a group restart's kill of it is deferred and the
+ * supervisor stays in its cleanup wait. */
+static void
+ud_masked(void *arg)
+{
+	(void)xtc_mask_enter();
+	ud_kid(arg);
+}
+
+/* Crashes once the masked sibling is up: a one_for_all restart. */
+static void
+ud_crasher(void *arg)
+{
+	(void)arg;
+	while (xtc_atomic_load_i32(&g_ud_ran, xtc_mo_seq_cst) == 0)
+		(void)xtc_proc_sleep(1 * MS);
+	xtc_atomic_store_i32(&g_ud_crashed, 1, xtc_mo_seq_cst);
+	(void)xtc_exit_self(7);
+}
+
+/* Ends the run once the child is up: stops the app, or (UD_MIDSTOP) the
+ * loop under the supervisor, or (UD_MIDGROUP, UD_MIDEXIT) the loop once
+ * the supervisor is waiting for the masked child. */
+static void
+ud_stopper(void *arg)
+{
+	int how = (int)(intptr_t)arg;
+	int *up = how == UD_MIDGROUP ? &g_ud_crashed : &g_ud_ran;
+	while (xtc_atomic_load_i32(up, xtc_mo_seq_cst) == 0)
+		(void)xtc_proc_sleep(1 * MS);
+	if (how == UD_RAN || how == UD_MIDEXIT)
+		(void)xtc_app_stop(g_ud_app);
+	if (how == UD_MIDGROUP || how == UD_MIDEXIT)
+		(void)xtc_proc_sleep(20 * MS);
+	if (how != UD_RAN)
+		(void)xtc_loop_stop(xtc_app_loop(g_ud_app));
+}
+
+/* One case; returns how long xtc_app_destroy took. */
+static int64_t
+ud_run(int how)
+{
+	xtc_app_opts_t ao = XTC_APP_OPTS_INIT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
+	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
+	xtc_loop_t *loop;
+	int64_t t0 = 0, t1 = 0;
+	int masked = how == UD_MIDGROUP || how == UD_MIDEXIT;
+	int ran = how == UD_RAN || how == UD_MIDSTOP || masked;
+	int rc;
+
+	xtc_atomic_store_i32(&g_ud_ran, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_ud_crashed, 0, xtc_mo_seq_cst);
+	ao.no_tuning_check = 1;
+	if (how == UD_NORUN2)
+		ao.n_loops = 2;
+	so.strategy = XTC_SUP_ONE_FOR_ALL;
+	ao.sup = &so;
+	kids[0].name = "kid";
+	kids[0].fn = masked ? ud_masked : ud_kid;
+	kids[0].policy = XTC_RESTART_PERMANENT;
+	if (how == UD_BADSTART)
+		kids[0].restart_delay_ns = -1;
+	kids[1].name = "crasher";
+	kids[1].fn = ud_crasher;
+	kids[1].policy = XTC_RESTART_TRANSIENT;
+	munit_assert_int(xtc_app_create(&ao, &g_ud_app), ==, XTC_OK);
+	loop = xtc_app_loop(g_ud_app);
+	rc = xtc_app_start(g_ud_app, kids, how == UD_MIDGROUP ? 2 : 1);
+	munit_assert_int(rc, ==, how == UD_BADSTART ? XTC_E_INVAL : XTC_OK);
+	if (ran) {
+		rc = xtc_proc_spawn(loop, ud_stopper, (void *)(intptr_t)how,
+		    NULL, NULL);
+		munit_assert_int(rc, ==, XTC_OK);
+	}
+	if (how == UD_STOPONLY)
+		munit_assert_int(xtc_app_stop(g_ud_app), ==, XTC_OK);
+	if (how == UD_LOOPSTOP)
+		munit_assert_int(xtc_loop_stop(loop), ==, XTC_OK);
+	if (ran || how == UD_LOOPSTOP)
+		munit_assert_int(xtc_app_run(g_ud_app), ==, XTC_OK);
+	(void)__os_clock_mono(&t0);
+	xtc_app_destroy(g_ud_app);
+	(void)__os_clock_mono(&t1);
+	munit_assert_int(xtc_atomic_load_i32(&g_ud_ran, xtc_mo_seq_cst), ==,
+	    ran);
+	munit_assert_int(xtc_atomic_load_i32(&g_ud_crashed, xtc_mo_seq_cst), ==,
+	    how == UD_MIDGROUP);
+	return t1 - t0;
+}
+
+static MunitResult
+test_app_destroy_unrun(const MunitParameter p[], void *d)
+{
+	size_t c0 = 0, c1 = 0;
+	int64_t took;
+	int how;
+	(void)p;
+	(void)d;
+
+	/* Unaudited: the process-wide caches are made once. */
+	(void)ud_run(UD_RAN);
+	for (how = 0; how < UD_CASES; how++) {
+		munit_assert_int(xtc_runtime_set_alloc_audit(1), ==, XTC_OK);
+		xtc_alloc_audit_stats(&c0, NULL);
+		took = ud_run(how);
+		xtc_alloc_audit_stats(&c1, NULL);
+		(void)xtc_runtime_set_alloc_audit(0);
+		munit_logf(MUNIT_LOG_INFO,
+		    "case %d: destroy took %lld ms, %zu allocation(s) left",
+		    how, (long long)(took / MS), c1 - c0);
+		munit_assert_int64(took, <, 1000 * MS);
+		munit_assert_size(c1, ==, c0);
+	}
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/app_basic", test_app_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/app_multiloop", test_app_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1326,6 +1742,10 @@ static MunitTest tests[] = {
 	{ "/svr_and_sub_children", test_app_svr_and_sub_children, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_children_fail", test_app_wait_children_fail, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/giveup_drain", test_app_giveup_drain, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_unrun", test_app_destroy_unrun, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
