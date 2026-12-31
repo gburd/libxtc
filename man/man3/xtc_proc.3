@@ -1467,6 +1467,15 @@ Every faulting thread reaches that action, not only the first: through
 action while the first was still in it, which cut the crash handler's
 dump short.
 .Pp
+An application handler installed over the guard's, which calls the
+guard's for a fault it does not want, must return after that call.
+On macOS the guard's handler returns from a fault it has contained
+(the fiber resumes in its recovery path when the application's
+handler returns in turn); on the other platforms it does not return
+from one.
+A handler that takes the return to mean the fault was not handled, and
+ends the process, ends it for a fault that was contained.
+.Pp
 Fault containment is PER-OS-THREAD:
 .Fn xtc_fault_guard_install
 must have run on every OS thread that hosts a loop before a fiber
@@ -1484,7 +1493,12 @@ fault returns control there).  On such a fault the handler identifies
 the faulting process -- it is the faulting thread's running process --
 and, if it armed a recovery frame and is not in a critical section,
 unwinds only that fiber back to the frame; siblings on the loop are
-untouched.  The recovered process releases its resources and calls
+untouched.  On POSIX the thread's signal mask is then the one it had
+when the frame was armed.  On macOS the frame must be armed on the
+stack libxtc gave the process, with at least 4 KiB of it left below
+the arming function's frame; a fault on a frame armed with less is
+not contained.  The recovered process releases its resources and
+calls
 .Fn xtc_exit_self ,
 so a supervisor observes the fault as a normal
 .Sq DOWN .
@@ -2130,3 +2144,47 @@ appeared in xtc 2.8.
 is the 2.9 name of
 .Fn xtc_down_decode_ex ,
 which appeared in xtc 1.3 and was removed in 3.0.
+.Pp
+Through v2026.12.26 a proc that ended through
+.Fn xtc_exit_self
+or a kill set the signal mask of every thread of the process to its
+loop thread's on macOS, where
+.Xr longjmp 3
+restores the mask with
+.Xr sigprocmask 2
+and that call acts on every thread.
+So did a fault contained on a recovery frame, through
+.Xr siglongjmp 3 .
+Neither changes any thread's mask now.
+Since then, on macOS, the guard's handler returns from a fault it
+contains, and a frame armed with less than 4 KiB of stack left is not
+honoured; before, the handler did not return and such a frame was
+honoured.
+On a macOS build whose fibers run on ucontext
+.Pq every Intel Mac, and Fl -with-coro=ucontext
+every fiber switch still does; see
+.Sx CAVEATS .
+.Sh CAVEATS
+On macOS
+.Xr sigprocmask 2
+sets the signal mask of every thread of the process, and
+.Xr swapcontext 3
+calls it.
+A build whose fibers run on the ucontext substrate switches them with
+.Xr swapcontext 3 :
+every x86-64 build
+.Pq every Intel Mac ,
+any build configured
+.Fl -with-coro=ucontext ,
+and the single-file amalgamation.
+On such a build, once a fiber has run, every thread of the process has
+the loop thread's mask: the signals an application handles are blocked
+in all of them, and a signal handler does not run.
+A thread that takes its signals with
+.Xr sigwait 3 ,
+or a
+.Xr kqueue 2
+.Dv EVFILT_SIGNAL
+filter, still receives them.
+A default build on Apple silicon switches fibers on fcontext and is
+not affected.

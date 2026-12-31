@@ -55,8 +55,10 @@ struct xtc_mctx;
  * the same loop untouched -- the runtime support PG's "let it crash"
  * session containment needs.
  *
- * POSIX: sigaltstack + sigaction + siglongjmp.  Windows: a Vectored
- * Exception Handler restores the CONTEXT captured at
+ * POSIX: sigaltstack + sigaction + siglongjmp (on macOS the handler
+ * returns and the fiber resumes in a function that makes the jump,
+ * because siglongjmp there sets every thread's signal mask).  Windows:
+ * a Vectored Exception Handler restores the CONTEXT captured at
  * xtc_proc_recovery_arm() (no stack unwind).  Both paths are
  * runtime-verified on their hosts: a contained fault outside a
  * critical section unwinds the one proc and delivers DOWN to its
@@ -144,6 +146,11 @@ XTC_API int __xtc_recovery_result(void);
  * The frame is disarmed automatically when a fault fires it (so a
  * fault during recovery escalates to process abort); re-arm or
  * xtc_proc_recovery_disarm() as needed.
+ *
+ * On POSIX a recovery finds the signal mask of the thread that armed
+ * the frame, as it was then.  On macOS the frame must be armed on the
+ * proc's own stack with 4 KiB of it left below the arming function's
+ * frame, or a fault on it is not contained.
  *
  * A proc that leaves after a contained fault without re-arming --
  * xtc_exit_self with any code, a return, a kill -- reports

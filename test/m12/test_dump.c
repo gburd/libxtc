@@ -28,6 +28,7 @@
 #include "xtc_loop.h"
 #include "xtc_par.h"
 #include "xtc_proc.h"
+#include "xtc_runtime.h"   /* xtc_runtime_get_stack_size */
 #include "xtc_dump.h"
 
 /* ---------- /dump/basic: dump shows loops, procs, mailbox ---------- */
@@ -234,6 +235,154 @@ gc_watcher(void *arg)
 		gc_down = 1;
 		xtc_free(m);
 	}
+}
+
+/*
+ * A stack overflow after a contained fault.  The first fault is
+ * contained on the proc's own frame.  The proc arms the frame again, so
+ * that what refuses the second fault is that it is an overflow, and
+ * recurses off the end of its stack.  The frames are smaller than a
+ * page, so the fault is on the guard page.  It cannot be contained, and
+ * its dump is written on the thread's alternate signal stack, the
+ * fiber's own being used up.
+ */
+static int gc_recovered;
+static volatile int gc_sink;
+static void (*volatile gc_recurse_fn)(int);
+
+/* Through a volatile pointer, and with a use after the call, so that it
+ * is neither inlined nor made a loop. */
+static void
+gc_recurse(int depth)
+{
+	volatile char pad[512];
+
+	pad[0] = (char)depth;
+	gc_recurse_fn(depth + 1);
+	gc_sink = pad[0];
+}
+
+static void
+gc_fault_then_overflow(void *arg)
+{
+	(void)arg;
+	if (xtc_proc_recovery_arm() != 0)
+		gc_recovered = 1;
+	if (!gc_recovered)
+		gc_fault();
+	if (xtc_proc_recovery_arm() != 0)
+		_exit(93);   /* the overflow was contained: wrong */
+	gc_recurse_fn = gc_recurse;
+	gc_recurse(0);
+	_exit(94);   /* unreached: the guard page faults first */
+}
+
+/*
+ * A fault taken with a stack pointer that points nowhere, in a proc that
+ * armed a frame.  It is contained like any other: the recovery never
+ * runs at the faulting stack pointer.
+ */
+static void
+gc_wild_sp(void *arg)
+{
+	(void)arg;
+	if (xtc_proc_recovery_arm() != 0)
+		_exit(42);   /* contained: the recovery path ran */
+#if defined(__aarch64__)
+	__asm__ volatile("mov x9, #0x1000\n\tmov sp, x9\n\tstr xzr, [sp]\n");
+#elif defined(__x86_64__)
+	__asm__ volatile("movq $0x1000, %rsp\n\tmovq $0, (%rsp)\n");
+#endif
+	_exit(94);   /* unreached where the store above exists */
+}
+
+/*
+ * A frame armed with almost no stack under it.  gc_low_arm recurses
+ * until less than gc_low_want bytes of the fiber's stack are left, arms
+ * there, and faults.  The recovery path makes no call down there: it
+ * sets a flag and returns to a frame that has stack to call from.  (A
+ * call with so little left can overflow by itself: the first call of a
+ * libc function goes through the dynamic linker's resolver.)
+ */
+static size_t gc_low_want;
+static char *gc_low_end;      /* about the low end of the fiber's stack */
+static void (*volatile gc_low_fn)(void);
+static volatile int gc_low_contained;
+
+static void
+gc_low_arm(void)
+{
+	volatile char pad[256];
+	char here;
+
+	pad[0] = 1;
+	if ((size_t)(&here - gc_low_end) > gc_low_want) {
+		gc_low_fn();
+		gc_sink = pad[0];
+		return;
+	}
+	if (xtc_proc_recovery_arm() != 0) {
+		gc_low_contained = 1;
+		return;
+	}
+	gc_fault();
+	gc_sink = pad[0];
+}
+
+static void
+gc_low_stack(void *arg)
+{
+	char here;
+
+	(void)arg;
+	gc_low_end = &here - xtc_runtime_get_stack_size() + 1024;
+	gc_low_fn = gc_low_arm;
+	gc_low_arm();
+	_exit(gc_low_contained ? 42 : 94);
+}
+
+/*
+ * A second fault in the recovery path of the first.  The frame fires
+ * once: the second fault is not contained, whatever armed the frame.
+ */
+static void
+gc_fault_in_recovery(void *arg)
+{
+	(void)arg;
+	if (xtc_proc_recovery_arm() != 0) {
+		if (gc_recovered++ > 0)
+			_exit(93);   /* the frame fired twice: wrong */
+		gc_fault();
+		_exit(94);   /* unreached */
+	}
+	gc_fault();
+}
+
+/* One loop with one proc, under the guard and the crash handler. */
+static void
+gc_one_proc(void (*fn)(void *))
+{
+	xtc_loop_t *loop = NULL;
+
+	(void)xtc_fault_guard_install();
+	(void)xtc_crash_handler_install();
+	if (xtc_loop_create(&loop) != XTC_OK)
+		_exit(97);
+	if (xtc_proc_spawn(loop, fn, NULL, NULL, NULL) != XTC_OK)
+		_exit(97);
+	(void)xtc_loop_run(loop);
+	_exit(95);   /* unreached: every body exits or dies */
+}
+
+/* A fault in a plain task on a loop: a loop thread, but no fiber and no
+ * proc, so nothing to contain it. */
+static int
+gc_task_fault(xtc_task_t *t, void *user)
+{
+	(void)t;
+	(void)user;
+	gc_fault();
+	return XTC_TASK_DONE;
 }
 
 static void
@@ -476,6 +625,46 @@ gc_child(int which)
 		gc_fill_stderr();
 		gc_par_all();
 		break;
+	case 10:
+		/* A contained fault, then a stack overflow in the same
+		 * proc: the second must dump and end the process. */
+		(void)xtc_fault_guard_install();
+		(void)xtc_crash_handler_install();
+		if (xtc_loop_create(&loop) != XTC_OK)
+			_exit(97);
+		if (xtc_proc_spawn(loop, gc_fault_then_overflow, NULL, NULL,
+		        NULL) != XTC_OK)
+			_exit(97);
+		(void)xtc_loop_run(loop);
+		_exit(95);   /* unreached */
+	case 11:
+		/* A fault on a loop thread that is not on a fiber. */
+		(void)xtc_fault_guard_install();
+		(void)xtc_crash_handler_install();
+		if (xtc_loop_create(&loop) != XTC_OK)
+			_exit(97);
+		if (xtc_task_spawn(loop, gc_task_fault, NULL, NULL) != XTC_OK)
+			_exit(97);
+		(void)xtc_loop_run(loop);
+		_exit(95);   /* unreached */
+	case 12:
+		/* A fault with a wild stack pointer is contained. */
+		gc_one_proc(gc_wild_sp);
+		break;
+	case 13:
+		/* A frame armed with 6000 bytes of stack left is honoured. */
+		gc_low_want = 6000;
+		gc_one_proc(gc_low_stack);
+		break;
+	case 14:
+		/* The same with 1500 bytes left. */
+		gc_low_want = 1500;
+		gc_one_proc(gc_low_stack);
+		break;
+	case 15:
+		/* A fault in the recovery path of another is not contained. */
+		gc_one_proc(gc_fault_in_recovery);
+		break;
 	case 9: {
 		/* One thread faults, its dump blocks, and then it gets a
 		 * SIGABRT: a signal on the thread that owns the dump must end
@@ -550,6 +739,99 @@ test_guard_and_crash_handler(const MunitParameter p[], void *d)
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
 	munit_assert_not_null(strstr(buf, "app handler ran"));
+	return MUNIT_OK;
+#endif
+}
+
+/*
+ * What the fault guard cannot contain still dumps after it has contained
+ * something.  A contained fault leaves its signal handler without
+ * returning from it on most platforms, and on macOS a jump that restores
+ * no signal mask leaves the kernel treating the thread as still on its
+ * alternate signal stack: the next handler then runs on the faulting
+ * stack, and for a stack overflow that stack is gone, so the process
+ * dies of a second fault with no dump (measured: SIGILL, nothing
+ * written).  macOS therefore returns from the handler and resumes the
+ * fiber in a landing.  The second child is a fault on a loop thread that
+ * is not on a fiber at all: nothing contains it, and it must dump.
+ */
+static MunitResult
+test_uncontained_after_contained(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)st;
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	st = gc_run(10, buf, sizeof buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+
+	st = gc_run(11, buf, sizeof buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+	return MUNIT_OK;
+#endif
+}
+
+/*
+ * Where a contained fault is recovered, and when it is not.
+ *
+ * A fault taken with a wild stack pointer is contained: nothing of the
+ * recovery may run at the stack pointer the fault had.  On macOS the
+ * fiber resumes in a landing below the frame that armed recovery, never
+ * at the faulting stack pointer.
+ *
+ * A frame armed with 6000 bytes of stack under it is honoured.  One
+ * armed with 1500 is honoured too, except on macOS, where the landing
+ * wants 4 KiB under the frame and refuses: there the fault ends the
+ * process, with a dump.
+ *
+ * A fault in the recovery path of another one is never contained: the
+ * frame fires once.
+ */
+static MunitResult
+test_contained_fault_landing(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)st;
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+#if defined(__aarch64__) || defined(__x86_64__)
+	st = gc_run(12, buf, sizeof buf);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 42);
+#endif
+
+	st = gc_run(13, buf, sizeof buf);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 42);
+
+	st = gc_run(14, buf, sizeof buf);
+#if defined(__APPLE__)
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+#else
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 42);
+#endif
+
+	st = gc_run(15, buf, sizeof buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
 	return MUNIT_OK;
 #endif
 }
@@ -809,6 +1091,8 @@ static MunitTest tests[] = {
 	{ "/assert/pass",   test_assert_pass,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/panic/aborts",  test_panic_aborts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/guard_and_crash_handler", test_guard_and_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/uncontained_after_contained", test_uncontained_after_contained, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/contained_fault_landing", test_contained_fault_landing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

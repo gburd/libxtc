@@ -6,6 +6,264 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
+
+A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
+link) unwound to its entry with `setjmp` and `longjmp`.  On macOS
+those two save and restore the signal mask, `longjmp` restores it with
+`sigprocmask`, and `sigprocmask` there sets the mask of every thread
+of the process, not only the caller's.  A loop thread blocks every
+signal but the faults, `SIGABRT`, and the preemption signal, so the
+first such exit blocked `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGCHLD`, and
+the rest in every thread, the embedder's own signal-handling thread
+included.  It was reported from PostgreSQL running on libxtc: the
+server started and answered queries, and could not be stopped.  The
+unwind has been `setjmp` and `longjmp` since 0.1.0, and libxtc's own
+threads have blocked every signal since 1.4.2; before that an exit
+spread whatever mask the loop's thread had.  lts/2.9 and lts/2.1 have
+the same code.
+
+This entry is about a build whose fibers run on fcontext, which on
+macOS is arm64 by default.  On a ucontext build, which is every Intel
+Mac, the OPEN entry below applies and the masks are still lost.
+
+Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
+and one loop on a second thread: the main thread's mask became the
+loop thread's after `xtc_exit_self(0)`, after `xtc_exit_self(7)`,
+after the proc's own `xtc_exit_pid` took effect at a receive, and
+after a kill from another proc.  A proc that returned from its
+function did not change it, and neither did a hundred yields (on the
+fcontext substrate, the default there, which touches no mask).
+Checked with a program that uses no libxtc: `sigprocmask` on one
+thread changes another thread's mask there, `pthread_sigmask` does
+not; `setjmp` with `longjmp` and `sigsetjmp(buf, 1)` with `siglongjmp`
+change it, `_setjmp` with `_longjmp` and `sigsetjmp(buf, 0)` with
+`siglongjmp` do not.
+
+The unwind is now `_setjmp` and `_longjmp` on every POSIX platform,
+which save and restore no mask.  The buffer is still a `jmp_buf`, so
+a proc's size did not change.  Under ThreadSanitizer on x86-64 it
+stays the compiler's builtin pair, which saves no mask either, and
+Windows, which has no mask, keeps `setjmp`.
+
+Elsewhere the old unwind was not wrong.  glibc's `setjmp` is
+`_setjmp` and musl's is the same function, so Linux is unchanged.
+FreeBSD's `setjmp` and `longjmp` call `sigprocmask` as macOS's do, but
+its `sigprocmask` changes the calling thread only, so there the old
+unwind cost a system call for every proc and a second for each one
+that unwound, and broke nothing (read in FreeBSD's source, not run).
+On macOS the same calls cost time too: 200,000 procs spawned and
+ended on one loop took 3.89 to 3.94 us each before and 3.62 to 3.70
+after when they returned, and 4.20 to 4.26 before and 3.65 to 3.72
+after when they called `xtc_exit_self` (an 8-CPU arm64 host that was
+not otherwise idle, the best of five rounds in each run, six runs of
+each build interleaved).
+
+`sigsetjmp(buf, 0)` with `siglongjmp` was the other choice.  It is
+the same code as `_setjmp` on glibc, musl, macOS, and FreeBSD, and it
+is in POSIX, which marked `_setjmp` obsolescent in 2008 and left it
+out in 2024.  It lost on illumos, read in its source and not run:
+on amd64 a `sigjmp_buf` there is 1024 bytes against a `jmp_buf`'s 64
+(152 against 96 on sparcv9), and `siglongjmp` is `setcontext`, a
+system call, so every proc would have grown and every unwinding exit
+would have made a system call.  The libcs libxtc builds on all still
+have `_setjmp`; on one that does not, the build fails at this line.
+
+`test_proc` `/exit_keeps_signal_mask` opens `SIGTERM` on the main
+thread, runs a loop on a thread that has every signal blocked, ends
+one proc on it each of five ways, and requires both threads' masks
+unchanged after each.  On macOS it fails on the old library every
+time (30 of 30, at the first `xtc_exit_self`) and passes 200 of 200
+with the fix.  On glibc the old library passes it (30 of 30): its
+`setjmp` saved no mask, so there was nothing to tell apart.  So that
+the test holds the property on Linux as well, the proc also opens
+`SIGUSR2` before it ends and a hook that runs after the unwind
+requires it to be open still.  An unwind made of `sigsetjmp(buf, 1)`
+and `siglongjmp`, which puts back the mask saved at the proc's entry,
+fails that on glibc 30 of 30.  The test is skipped, with the reason,
+on a macOS ucontext build.
+
+Not fixed by this change: a contained fault, which did the same (the
+next entry), and a macOS ucontext build (the entry after it).
+
+## FIXED (main), fcontext builds only: on macOS a contained fault blocked every signal in every thread
+
+A fault the guard contains (`xtc_fault_guard_install`) returns to the
+proc's recovery frame, the one `xtc_proc_recovery_arm` arms or the one
+every proc is given.  The frame is `sigsetjmp(buf, 1)`, and the fault
+handler reached it with `siglongjmp`, which restores the signal mask
+the frame saved.  On macOS it does so with `sigprocmask`, which sets
+the mask of every thread there (the entry above).  So one contained
+fault on a loop thread blocked `SIGTERM`, `SIGINT`, `SIGQUIT`,
+`SIGCHLD`, and the rest in every thread.  The frame and the jump
+date from 0.4.0, and libxtc's own threads have blocked every signal
+since 1.4.2; before that a contained fault spread whatever mask the
+loop's thread had at the arm.  lts/2.9 and lts/2.1 have the same
+code.
+
+Measured on macOS 26.7 on arm64 as in the entry above: the main
+thread's mask became the loop thread's after a fault contained on the
+frame every proc is given, and after one contained on the proc's own
+frame, whether the proc then called `xtc_exit_self` or returned.
+
+On macOS the handler no longer jumps.  It changes the context it was
+given so that, when it returns, the fiber resumes in a small function
+of libxtc's, on its own stack just below the frame that armed
+recovery, and that function jumps to the frame with `_longjmp`.  The
+return from the handler is what puts the thread right, for that
+thread alone: the kernel sets the thread's mask, and whether it
+counts as on its alternate signal stack, from the context the handler
+returns with.  The mask there is the one the thread had at the fault.
+The handler writes "not on the alternate stack" into it, because the
+fiber resumes on its own stack whatever the fault interrupted.  The
+function then sets the mask the thread had when the frame was armed,
+which `xtc_proc_recovery_arm` now records, with `pthread_sigmask`, so
+a recovery finds the same mask as on every other platform.
+
+Two frames that were honoured before are not honoured on macOS now,
+and a fault that would have been contained on them ends the process,
+with the crash dump if the crash handler is installed:
+
+- A frame armed with less than 4 KiB of the fiber's stack under it.
+  The function the fiber resumes in needs room below the frame, and
+  the handler refuses to resume it without.  Measured: a frame armed
+  with 4000 bytes or more left is honoured, one with 3000 or fewer is
+  not, where the previous release honoured one with 600.  A proc that
+  arms deep in a small stack (the minimum is 16 KiB) can meet this.
+- A frame armed while the proc runs on a stack other than the one
+  libxtc gave it.  No test reaches this one.
+
+Every other platform keeps `sigsetjmp(buf, 1)` and the jump from the
+handler.
+Where it was checked, `siglongjmp` changes the calling thread's mask
+only: run on glibc, read for musl, FreeBSD, and illumos, and not
+checked for the other BSDs.
+
+The header's macro did not change, and the fix is in the library
+alone: a program compiled against an older `xtc_recovery.h` gets it
+from the new library without being recompiled.  Checked with a
+program compiled against the previous release's headers and linked,
+statically, with the fixed library: no contained fault changes
+another thread's mask.
+
+An application's own fault handler, installed over the guard's, sees
+one difference on macOS.  The guard's handler used never to return
+from a fault it contained; now it does.  A handler that calls the
+guard's and then simply returns works as before.  One that calls it
+and takes its return to mean "not handled" (and then exits, aborts,
+or re-raises) now ends a process whose fault had been contained:
+measured, exit where the previous release contained.  Such a handler
+must return after calling the guard's.
+
+The first form of this change, in the tree for a few hours and in no
+release, did not write the alternate-stack state.  A fault taken
+while the thread was already on its alternate stack (inside a
+handler installed with `SA_ONSTACK`, or re-raised by an application's
+handler that had been installed over the guard's) then left the
+thread marked as on it after the recovery, with the consequence the
+next paragraph describes for the rejected change.  Review found it.
+
+The change the report asked for, `sigsetjmp(buf, 0)` with the jump
+still made from the handler, was measured and rejected.  A jump out
+of a handler that restores no mask leaves the macOS kernel treating
+the thread as still on its alternate signal stack.  `sigaltstack`
+then reports `SS_ONSTACK` and refuses a new stack with `EPERM`, and
+the next fault's handler runs on the stack that faulted.  When that
+fault is a stack overflow there is no stack to run on: with a jump
+of that kind in the handler, a proc that overflowed its stack after a
+contained fault killed the process with `SIGILL` and no crash dump,
+where it now ends with the fault's signal and the dump.  Of the jumps
+macOS has, only the one that restores a saved mask clears that state,
+and it is the one that sets every thread's mask.
+
+Cost on macOS: recording the mask is one `pthread_sigmask` call at
+each arm, and every proc arms the frame it is given.  With 200,000
+procs spawned and ended on one loop, a proc that returned took 3.88
+to 3.93 us in the previous release, 3.63 to 3.65 with the exit fix
+alone, and 3.77 to 3.86 with this (the same host and method as the
+entry above, six runs of each build interleaved, on a host that was
+not idle).  So this gives back most of what the exit fix gained for a
+proc that returns; one that calls `xtc_exit_self` took 4.19 to 4.24
+before and 3.79 to 3.88 now.  A macro that expanded to
+`sigsetjmp(buf, 0)` on macOS would drop the two system calls
+`sigsetjmp(buf, 1)` makes there: in an earlier run of the same kind
+it measured 3.51 to 3.56 where the macro as it is measured 3.79 to
+3.83.  It is not done, because a program compiled with it and run
+against an older library would make the rejected jump.
+
+`test_proc` `/fault_keeps_signal_mask` takes two contained faults in
+a row on a proc's own frame, the first of them inside a handler that
+runs on the alternate stack, and one on the given frame, on a loop
+thread with every signal blocked while the main thread has `SIGTERM`
+open.  It requires both threads' masks unchanged, the armed mask in
+place at each recovery, each handler to have run on the thread's
+alternate stack, and the thread to be off that stack at each
+recovery.  On macOS it fails on the library before this change every
+time (30 of 30: the main thread's mask) and with the rejected change
+every time (30 of 30: the thread still on its alternate stack at the
+first recovery, the second and third handlers on the fiber's stack),
+and passes 200 of 200 with the fix.  On Linux, where
+nothing changed, it passes before and after.  `test_dump`
+`/dump/uncontained_after_contained` is the overflow after a contained
+fault, and a fault on a loop thread that is not on a fiber; it fails
+with the rejected change (20 of 20) and passes otherwise.  Under
+AddressSanitizer the fault tests are skipped as before, and
+`/fault_recovery_unpoisons`, which contains a fault under it, passes
+through the new path.
+
+The x86-64 half of the macOS change was run only under Rosetta 2 on
+an arm64 host, where the fault tests pass; an Intel Mac has the next
+entry's defect in any case.
+
+## OPEN: on a macOS ucontext build every fiber switch blocks every signal in every thread
+
+**Status:** open on main, lts/2.9, and lts/2.1.
+
+A build whose fibers run on the ucontext substrate switches them with
+`swapcontext`.  On macOS `swapcontext` puts the incoming context's
+signal mask in place through `setcontext`, which calls `sigprocmask`,
+and `sigprocmask` there sets the mask of every thread of the process
+(the entry above).  Both sides of a switch block the signals an
+application handles: a fiber's context blocks every signal but the
+faults, `SIGABRT`, and the preemption signal, and the loop's own
+context, restored on the way back, has its thread's mask.  So the
+first fiber to run blocks `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGCHLD`,
+and the rest in every thread, the embedder's signal-handling thread
+included.  No proc has to exit or fault, and the two fixes above do
+not help.
+
+The builds that have it: macOS on x86-64 by default, so every Intel
+Mac (libxtc has no fcontext for Mach-O on x86-64); macOS on arm64 when
+configured `--with-coro=ucontext`; and the single-file amalgamation on
+macOS, which always uses ucontext.  A default build on Apple silicon
+has used fcontext since 1.23.1 and does not have it.
+
+Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
+and one loop on a second thread that has every signal blocked.  On a
+`--with-coro=ucontext` build the main thread ended with every signal
+blocked after a proc that only returned, after one that yielded a
+hundred times and returned, and after each kind of exit.  An x86-64
+build of the same tree, which takes ucontext by default, did the same
+when run under Rosetta 2 on that host.  It was not run on an Intel
+Mac.
+
+Nothing libxtc does after `swapcontext` can put the other threads'
+masks back.  The cure is to not switch fibers with it: an fcontext
+for Mach-O on x86-64, which libxtc does not have.  Until then an
+application on such a build cannot keep a signal open in any thread
+once a fiber has run, so a signal handler does not run.  Two ways of
+taking a signal do not need it open, and both received a
+process-directed `SIGTERM` on the arm64 ucontext build after a fiber
+had run, where a handler on the main thread did not: `sigwait` on a
+thread of the application's own, and a kqueue `EVFILT_SIGNAL` filter.
+
+`test_thread_sigmask` printed "SKIP: no signals were delivered
+(timing)" when none of its 200 signals reached the main thread.  On
+the arm64 ucontext build that is what this defect produces every
+time, and timing has nothing to do with it.  The test now fails in
+that case, except on a macOS ucontext build, where it skips and says
+why.
+
 ## FIXED (main): a crash with the allocator's lock held wrote no backtrace on Linux
 
 The crash handler `xtc_crash_handler_install` installs takes its C
