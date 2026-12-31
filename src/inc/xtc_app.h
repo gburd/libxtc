@@ -120,10 +120,13 @@ typedef struct xtc_app_opts {
  *
  * DURING A GIVE-UP'S DRAIN (xtc_sup_opts_t.give_up_drain_ns) the root
  * supervisor has already asked the children once, with its own bound.
- * The shutdown takes that drain over: it asks them again, and they get
- * drain_ns from here, not what was left of the supervisor's bound.  The
- * children of a nested supervisor (xtc_sup_child_main) that is in a
- * give-up drain of its own are not covered: it stops them at its bound.
+ * The shutdown takes that drain over: it asks the static children
+ * again, and they get drain_ns from here, not what was left of the
+ * supervisor's bound.  A give-up that comes after the shutdown began
+ * is taken over likewise.  A dynamic child is not asked again; step 3
+ * kills it.  The children of a nested supervisor (xtc_sup_child_main)
+ * that is in a give-up drain of its own are not covered: it stops them
+ * at its bound.
  *
  * PROCS THE APP DID NOT START ARE NOT DRAINED.  A proc spawned on the
  * app's loop or executor by a child or by the application (a request

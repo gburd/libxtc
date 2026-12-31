@@ -196,10 +196,14 @@ An
 .Fn xtc_app_shutdown
 during that drain, or the one a signal starts
 .Pq Fn xtc_app_drain_on_signal ,
-takes it over: the children are asked again and get the shutdown's
+takes it over: the static children are asked again and get the
+shutdown's
 .Fa drain_ns ,
 whichever of the two bounds is the shorter, and the report is about
 that drain.
+So does a give-up that comes after the shutdown has begun.
+A dynamic child is not asked again; the shutdown's stop kills it, as
+it kills every dynamic child.
 The children of a nested supervisor that is in a give-up drain of its
 own are not covered; it stops them at its own bound
 .Pq Xr xtc_supervisor 3 .

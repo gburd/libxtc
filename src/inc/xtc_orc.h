@@ -198,9 +198,12 @@ typedef struct xtc_sup_opts {
 	 * can end them before the supervisor's loop stops; without a drain
 	 * such procs are never told.  xtc_sup_stop and xtc_app_stop end
 	 * the drain at once.  An xtc_app_shutdown meanwhile (a signal's
-	 * too, xtc_app_drain_on_signal) takes the drain over: the children
-	 * are asked a second time and get the shutdown's drain_ns, not what
-	 * is left of this bound, whichever is the shorter.  A nested
+	 * too, xtc_app_drain_on_signal) takes the drain over: the static
+	 * children (xtc_app_start's) are asked a second time and get the
+	 * shutdown's drain_ns, not what is left of this bound, whichever
+	 * is the shorter; a dynamic child (xtc_sup_add_child) is not asked
+	 * again and is killed at the shutdown's stop.  A give-up that
+	 * comes after a shutdown has begun is taken over likewise.  A nested
 	 * supervisor (xtc_sup_child_main) drains its own children first and
 	 * then exits with XTC_E_RESOURCE; NB: no shutdown takes that drain
 	 * over, so a nested supervisor still kills its children at its own

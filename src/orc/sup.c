@@ -1778,8 +1778,10 @@ __xtc_sup_abandon_wait(xtc_supervisor_t *sup)
  * does, with the xtc_sup_stop its force phase begins with.  Without
  * this the supervisor killed, at its own bound, children that the
  * shutdown was still waiting for, and the shutdown then counted them as
- * drained.  Any thread.  No effect on a supervisor that is not in such
- * a drain, nor on one whose bound has already passed: it is stopping.
+ * drained.  Any thread.  The flag stays set, so a give-up that comes
+ * after this call is not ended by its bound either: the shutdown is
+ * already draining the same children.  No effect on a supervisor whose
+ * bound has already passed: it is stopping.
  * NB: the root only.  A nested supervisor in its own give-up drain
  * still ends it at its own bound.
  *

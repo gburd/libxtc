@@ -86,13 +86,15 @@ before: a child still there is killed.  `xtc_sup_stop` and
 `xtc_app_stop` end the drain at once, and `xtc_sup_add_child` returns
 `XTC_E_STATE` while it lasts.  An `xtc_app_shutdown` that arrives
 during the drain, or the one a signal starts, takes it over: the
-children are asked again and get the shutdown's `drain_ns`, whichever
-of the two bounds is the shorter.  (Without that the supervisor killed
-them at its own bound while the shutdown was still waiting, and the
-shutdown reported them as drained: a give-up bound of 1 s, a 30 s
-shutdown, and a child that needs 1.5 s gave a child killed at 1 s and
-a report of 2 drained, 0 forced.)  An app whose root supervisor
-gave up with the option set returns `XTC_E_RESOURCE` from
+static children are asked again and get the shutdown's `drain_ns`,
+whichever of the two bounds is the shorter; a give-up that comes after
+the shutdown has begun is taken over in the same way, and a dynamic
+child is killed at the shutdown's stop, as always.  (Without that the
+supervisor killed them at its own bound while the shutdown was still
+waiting, and the shutdown reported them as drained: a give-up bound
+of 1 s, a 30 s shutdown, and a child that needs 1.5 s gave a child
+killed at 1 s and a report of 2 drained, 0 forced.)  An app whose root
+supervisor gave up with the option set returns `XTC_E_RESOURCE` from
 `xtc_app_run`, the code a nested supervisor already exits with, so a
 caller can tell a give-up from a stop.  A child that already handles
 the drain request needs no new code.  With the probe's listener
