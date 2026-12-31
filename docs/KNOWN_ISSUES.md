@@ -6,6 +6,75 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): on macOS a proc's exit blocked every signal in every thread
+
+A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
+link) unwound to its entry with `setjmp` and `longjmp`.  On macOS
+those two save and restore the signal mask, `longjmp` restores it with
+`sigprocmask`, and `sigprocmask` there sets the mask of every thread
+of the process, not only the caller's.  A loop thread blocks every
+signal but the faults, `SIGABRT`, and the preemption signal, so the
+first such exit blocked `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGCHLD`, and
+the rest in every thread, the embedder's own signal-handling thread
+included.  It was reported from PostgreSQL running on libxtc: the
+server started and answered queries, and could not be stopped.  Every
+release had this, from 0.1.0 through 2.9.1; lts/2.1 has the same
+code.
+
+Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
+and one loop on a second thread: the main thread's mask became the
+loop thread's after `xtc_exit_self(0)`, after `xtc_exit_self(7)`,
+after the proc's own `xtc_exit_pid` took effect at a receive, and
+after a kill from another proc.  A proc that returned from its
+function did not change it, and neither did a hundred yields (on the
+fcontext substrate, the default there, which touches no mask).
+Checked with a program that uses no libxtc: `sigprocmask` on one
+thread changes another thread's mask there, `pthread_sigmask` does
+not; `setjmp` with `longjmp` and `sigsetjmp(buf, 1)` with `siglongjmp`
+change it, `_setjmp` with `_longjmp` and `sigsetjmp(buf, 0)` with
+`siglongjmp` do not.
+
+The unwind is now `_setjmp` and `_longjmp` on every POSIX platform,
+which save and restore no mask.  The buffer is still a `jmp_buf`, so
+a proc's size did not change.  Under ThreadSanitizer on x86-64 it
+stays the compiler's builtin pair, which saves no mask either, and
+Windows, which has no mask, keeps `setjmp`.
+
+Elsewhere the old unwind was not wrong.  glibc's `setjmp` is
+`_setjmp` and musl's is the same function, so Linux is unchanged.
+FreeBSD's `setjmp` and `longjmp` call `sigprocmask` as macOS's do, but
+its `sigprocmask` changes the calling thread only, so there the old
+unwind cost a system call for every proc and a second for each one
+that unwound, and broke nothing (read in FreeBSD's source, not run).
+On macOS the same calls cost time too: 200,000 procs spawned and
+ended on one loop took 3.89 to 3.94 us each before and 3.62 to 3.70
+after when they returned, and 4.20 to 4.26 before and 3.65 to 3.72
+after when they called `xtc_exit_self` (an 8-CPU arm64 host that was
+not otherwise idle, the best of five rounds in each run, six runs of
+each build interleaved).
+
+`sigsetjmp(buf, 0)` with `siglongjmp` was the other choice.  It is
+the same code as `_setjmp` on glibc, musl, macOS, and FreeBSD, and it
+is in POSIX, which marked `_setjmp` obsolescent in 2008 and left it
+out in 2024.  It lost on illumos, read in its source and not run:
+a `sigjmp_buf` there is 1024 bytes against a `jmp_buf`'s 64, and
+`siglongjmp` is `setcontext`, a system call, so every proc would have
+grown by 960 bytes and every unwinding exit by a system call.  The
+libcs libxtc builds on all still have `_setjmp`; on one that does not,
+the build fails at this line.
+
+`test_proc` `/exit_keeps_signal_mask` opens `SIGTERM` on the main
+thread, runs a loop on a thread that has every signal blocked, ends
+one proc on it each of five ways, and requires both threads' masks
+unchanged after each.  On macOS it fails on the old library every
+time (30 of 30, at the first `xtc_exit_self`) and passes 200 of 200
+with the fix.  On glibc the old library passes it too (30 of 30),
+so there it only holds the property for later changes.
+
+Not fixed by this change: a contained fault (`xtc_proc_recovery_arm`,
+and the frame every proc is given) still sets every thread's mask on
+macOS, because its frame is `sigsetjmp(buf, 1)`.
+
 ## FIXED (main, 2.9.1): a crash with the allocator's lock held wrote no backtrace on Linux
 
 The crash handler `xtc_crash_handler_install` installs takes its C

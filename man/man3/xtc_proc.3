@@ -2112,3 +2112,13 @@ appeared in xtc 2.8.
 is the 2.9 name of
 .Fn xtc_down_decode_ex ,
 which appeared in xtc 1.3 and is deprecated.
+.Pp
+Through 2.9.1 a proc that ended through
+.Fn xtc_exit_self
+or a kill set the signal mask of every thread of the process to its
+loop thread's on macOS, where
+.Xr longjmp 3
+restores the mask with
+.Xr sigprocmask 2
+and that call acts on every thread.
+A proc's exit now changes no thread's mask.

@@ -52,15 +52,23 @@ int __xtc_net_close_charged(int fd);
 void __xtc_blocking_loop_fini(xtc_loop_t *loop);
 
 /*
- * The exit unwind (xtc_exit_self -> __proc_entry).  glibc 2.44 changed
- * setjmp's pointer mangling and TSan's longjmp interceptor no longer
- * finds the buffer ("can't find longjmp buf", llvm-project#228263), so
- * every kill or exit aborts a TSan run.  Under TSan on x86-64 the unwind
- * uses the compiler's builtin pair instead, which TSan does not
- * intercept.  It carries only 1, and so does the libc pair here: the
- * exit code travels in the proc (exit_req), because a longjmp value of
- * 0 arrives as 1 and so cannot carry every int.  aarch64 clang has no
- * __builtin_longjmp and keeps the libc pair.
+ * The exit unwind (xtc_exit_self -> __proc_entry).  It must leave the
+ * signal mask alone, so on POSIX it is _setjmp and _longjmp, which never
+ * save or restore one.  setjmp and longjmp do on macOS and the BSDs, and
+ * macOS's longjmp restores the mask with sigprocmask, which there sets
+ * the mask of every thread in the process: an exit on a loop thread,
+ * which blocks nearly every signal, blocked them in the embedder's
+ * signal-handling thread too.  Windows has no mask and keeps setjmp.
+ *
+ * glibc 2.44 changed setjmp's pointer mangling and TSan's longjmp
+ * interceptor no longer finds the buffer ("can't find longjmp buf",
+ * llvm-project#228263), so every kill or exit aborts a TSan run.  Under
+ * TSan on x86-64 the unwind uses the compiler's builtin pair instead,
+ * which TSan does not intercept and which saves no mask either.  It
+ * carries only 1, and so does the libc pair here: the exit code travels
+ * in the proc (exit_req), because a longjmp value of 0 arrives as 1 and
+ * so cannot carry every int.  aarch64 clang has no __builtin_longjmp and
+ * keeps the libc pair.
  */
 #if !defined(__has_feature)
 #  define __has_feature(x) 0     /* non-clang: the sanitizer probes are 0 */
@@ -75,9 +83,12 @@ void __xtc_blocking_loop_fini(xtc_loop_t *loop);
 #if defined(XTC_EXIT_BUILTIN_JMP)
 #define EXIT_SETJMP(p) __builtin_setjmp((p)->exit_jb)
 #define EXIT_LONGJMP(p) __builtin_longjmp((p)->exit_jb, 1)
-#else
+#elif defined(_WIN32)
 #define EXIT_SETJMP(p) setjmp((p)->exit_jb)
 #define EXIT_LONGJMP(p) longjmp((p)->exit_jb, 1)
+#else
+#define EXIT_SETJMP(p) _setjmp((p)->exit_jb)
+#define EXIT_LONGJMP(p) _longjmp((p)->exit_jb, 1)
 #endif
 
 /* ---------- envelope ---------- */
