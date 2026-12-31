@@ -857,8 +857,9 @@ xtc_app_destroy(xtc_app_t *a)
 	    !xtc_atomic_load_i32(&a->loop->running, xtc_mo_acquire);
 	/* Best-effort: if the supervisor is still alive we let the
 	 * caller handle that.  Join with a generous timeout. */
-	if (a->root != NULL && xtc_sup_join(a->root, idle ? XTC_NOWAIT :
-	    5LL * 1000 * 1000 * 1000) != XTC_OK)
+	if (a->root != NULL &&
+	    xtc_sup_join(a->root,
+	        idle ? XTC_NOWAIT : 5LL * 1000 * 1000 * 1000) != XTC_OK)
 		joined = 0;
 	/* A supervisor that did not exit on a BORROWED loop can still run
 	 * when the embedder next runs that loop, and its exit callback

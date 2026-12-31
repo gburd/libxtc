@@ -1329,11 +1329,13 @@ static int g_ud_ran, g_ud_crashed;
 static void
 ud_kid(void *arg)
 {
-	void *m; size_t s;
+	void *m;
+	size_t s;
 	(void)arg;
 	xtc_atomic_fetch_add_i32(&g_ud_ran, 1, xtc_mo_seq_cst);
 	for (;;)
-		if (xtc_recv(&m, &s, -1) == XTC_OK) __os_free(m);
+		if (xtc_recv(&m, &s, -1) == XTC_OK)
+			__os_free(m);
 }
 
 /* Masked forever, so a group restart's kill of it is deferred and the
@@ -1363,8 +1365,8 @@ static void
 ud_stopper(void *arg)
 {
 	int how = (int)(intptr_t)arg;
-	while (xtc_atomic_load_i32(how == UD_MIDGROUP ? &g_ud_crashed :
-	    &g_ud_ran, xtc_mo_seq_cst) == 0)
+	int *up = how == UD_MIDGROUP ? &g_ud_crashed : &g_ud_ran;
+	while (xtc_atomic_load_i32(up, xtc_mo_seq_cst) == 0)
 		(void)xtc_proc_sleep(1 * MS);
 	if (how == UD_RAN || how == UD_MIDEXIT)
 		(void)xtc_app_stop(g_ud_app);
@@ -1380,12 +1382,12 @@ ud_run(int how)
 {
 	xtc_app_opts_t ao = XTC_APP_OPTS_INIT;
 	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
-	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT,
-		XTC_CHILD_SPEC_INIT };
+	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
 	xtc_loop_t *loop;
 	int64_t t0 = 0, t1 = 0;
 	int masked = how == UD_MIDGROUP || how == UD_MIDEXIT;
 	int ran = how == UD_RAN || how == UD_MIDSTOP || masked;
+	int rc;
 
 	xtc_atomic_store_i32(&g_ud_ran, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_ud_crashed, 0, xtc_mo_seq_cst);
@@ -1404,12 +1406,13 @@ ud_run(int how)
 	kids[1].policy = XTC_RESTART_TRANSIENT;
 	munit_assert_int(xtc_app_create(&ao, &g_ud_app), ==, XTC_OK);
 	loop = xtc_app_loop(g_ud_app);
-	munit_assert_int(xtc_app_start(g_ud_app, kids,
-	    how == UD_MIDGROUP ? 2 : 1), ==,
-	    how == UD_BADSTART ? XTC_E_INVAL : XTC_OK);
-	if (ran)
-		munit_assert_int(xtc_proc_spawn(loop, ud_stopper,
-		    (void *)(intptr_t)how, NULL, NULL), ==, XTC_OK);
+	rc = xtc_app_start(g_ud_app, kids, how == UD_MIDGROUP ? 2 : 1);
+	munit_assert_int(rc, ==, how == UD_BADSTART ? XTC_E_INVAL : XTC_OK);
+	if (ran) {
+		rc = xtc_proc_spawn(loop, ud_stopper, (void *)(intptr_t)how,
+		    NULL, NULL);
+		munit_assert_int(rc, ==, XTC_OK);
+	}
 	if (how == UD_STOPONLY)
 		munit_assert_int(xtc_app_stop(g_ud_app), ==, XTC_OK);
 	if (how == UD_LOOPSTOP)
@@ -1421,8 +1424,8 @@ ud_run(int how)
 	(void)__os_clock_mono(&t1);
 	munit_assert_int(xtc_atomic_load_i32(&g_ud_ran, xtc_mo_seq_cst), ==,
 	    ran);
-	munit_assert_int(xtc_atomic_load_i32(&g_ud_crashed, xtc_mo_seq_cst),
-	    ==, how == UD_MIDGROUP);
+	munit_assert_int(xtc_atomic_load_i32(&g_ud_crashed, xtc_mo_seq_cst), ==,
+	    how == UD_MIDGROUP);
 	return t1 - t0;
 }
 
@@ -1443,9 +1446,9 @@ test_app_destroy_unrun(const MunitParameter p[], void *d)
 		took = ud_run(how);
 		xtc_alloc_audit_stats(&c1, NULL);
 		(void)xtc_runtime_set_alloc_audit(0);
-		munit_logf(MUNIT_LOG_INFO, "case %d: destroy took %lld ms, "
-		    "%zu allocation(s) left", how, (long long)(took / MS),
-		    c1 - c0);
+		munit_logf(MUNIT_LOG_INFO,
+		    "case %d: destroy took %lld ms, %zu allocation(s) left",
+		    how, (long long)(took / MS), c1 - c0);
 		munit_assert_int64(took, <, 1000 * MS);
 		munit_assert_size(c1, ==, c0);
 	}
