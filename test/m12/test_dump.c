@@ -236,6 +236,57 @@ gc_watcher(void *arg)
 	}
 }
 
+/*
+ * A stack overflow after a contained fault.  The first fault is
+ * contained on the proc's own frame.  The proc arms the frame again, so
+ * that what refuses the second fault is that it is an overflow, and
+ * recurses off the end of its stack.  The frames are smaller than a
+ * page, so the fault is on the guard page.  It cannot be contained, and
+ * its dump is written on the thread's alternate signal stack, the
+ * fiber's own being used up.
+ */
+static int gc_recovered;
+static volatile int gc_sink;
+static void (*volatile gc_recurse_fn)(int);
+
+/* Through a volatile pointer, and with a use after the call, so that it
+ * is neither inlined nor made a loop. */
+static void
+gc_recurse(int depth)
+{
+	volatile char pad[512];
+
+	pad[0] = (char)depth;
+	gc_recurse_fn(depth + 1);
+	gc_sink = pad[0];
+}
+
+static void
+gc_fault_then_overflow(void *arg)
+{
+	(void)arg;
+	if (xtc_proc_recovery_arm() != 0)
+		gc_recovered = 1;
+	if (!gc_recovered)
+		gc_fault();
+	if (xtc_proc_recovery_arm() != 0)
+		_exit(93);   /* the overflow was contained: wrong */
+	gc_recurse_fn = gc_recurse;
+	gc_recurse(0);
+	_exit(94);   /* unreached: the guard page faults first */
+}
+
+/* A fault in a plain task on a loop: a loop thread, but no fiber and no
+ * proc, so nothing to contain it. */
+static int
+gc_task_fault(xtc_task_t *t, void *user)
+{
+	(void)t;
+	(void)user;
+	gc_fault();
+	return XTC_TASK_DONE;
+}
+
 static void
 gc_app_handler(int sig)
 {
@@ -476,6 +527,28 @@ gc_child(int which)
 		gc_fill_stderr();
 		gc_par_all();
 		break;
+	case 10:
+		/* A contained fault, then a stack overflow in the same
+		 * proc: the second must dump and end the process. */
+		(void)xtc_fault_guard_install();
+		(void)xtc_crash_handler_install();
+		if (xtc_loop_create(&loop) != XTC_OK)
+			_exit(97);
+		if (xtc_proc_spawn(loop, gc_fault_then_overflow, NULL, NULL,
+		        NULL) != XTC_OK)
+			_exit(97);
+		(void)xtc_loop_run(loop);
+		_exit(95);   /* unreached */
+	case 11:
+		/* A fault on a loop thread that is not on a fiber. */
+		(void)xtc_fault_guard_install();
+		(void)xtc_crash_handler_install();
+		if (xtc_loop_create(&loop) != XTC_OK)
+			_exit(97);
+		if (xtc_task_spawn(loop, gc_task_fault, NULL, NULL) != XTC_OK)
+			_exit(97);
+		(void)xtc_loop_run(loop);
+		_exit(95);   /* unreached */
 	case 9: {
 		/* One thread faults, its dump blocks, and then it gets a
 		 * SIGABRT: a signal on the thread that owns the dump must end
@@ -550,6 +623,43 @@ test_guard_and_crash_handler(const MunitParameter p[], void *d)
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
 	munit_assert_not_null(strstr(buf, "app handler ran"));
+	return MUNIT_OK;
+#endif
+}
+
+/*
+ * What the fault guard cannot contain still dumps after it has contained
+ * something.  A contained fault leaves its signal handler without
+ * returning from it on most platforms, and on macOS a jump that restores
+ * no signal mask leaves the kernel treating the thread as still on its
+ * alternate signal stack: the next handler then runs on the faulting
+ * stack, and for a stack overflow that stack is gone, so the process
+ * dies of a second fault with no dump (measured: SIGILL, nothing
+ * written).  macOS therefore returns from the handler and resumes the
+ * fiber in a landing.  The second child is a fault on a loop thread that
+ * is not on a fiber at all: nothing contains it, and it must dump.
+ */
+static MunitResult
+test_uncontained_after_contained(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)st;
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	st = gc_run(10, buf, sizeof buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+
+	st = gc_run(11, buf, sizeof buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
 	return MUNIT_OK;
 #endif
 }
@@ -809,6 +919,7 @@ static MunitTest tests[] = {
 	{ "/assert/pass",   test_assert_pass,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/panic/aborts",  test_panic_aborts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/guard_and_crash_handler", test_guard_and_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/uncontained_after_contained", test_uncontained_after_contained, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
