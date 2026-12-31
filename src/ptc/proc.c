@@ -4564,8 +4564,10 @@ __fault_landing(struct xtc_proc *p, int sig)
  * signal stack, so the next fault's handler runs on the fiber's stack
  * (the one a stack overflow has used up) and sigaltstack fails with
  * EPERM.  Returning from the handler does both jobs for this thread
- * alone: sigreturn puts back the mask the thread had at the fault and
- * clears the alternate-stack state.
+ * alone: sigreturn puts back the mask and the alternate-stack state the
+ * context holds.  The mask is the one at the fault; the state is cleared
+ * here, because a fault taken inside a handler that already ran on the
+ * alternate stack saved it as set, and the landing is off that stack.
  *
  * The landing runs just below the frame that armed recovery, at the
  * address __xtc_proc_recovery_slot recorded, never at the faulting stack
@@ -4591,6 +4593,7 @@ __fault_land(struct xtc_proc *p, const struct xtc_coro *c, int sig,
 #endif
 	struct __darwin_mcontext64 *mc;
 	char *ssp;
+	int onstack = 0;
 	long pg = sysconf(_SC_PAGESIZE);
 	uintptr_t lo, sp = p->recovery_sp & ~(uintptr_t)15;
 
@@ -4635,6 +4638,8 @@ __fault_land(struct xtc_proc *p, const struct xtc_coro *c, int sig,
 	ss.__rflags &= ~(uint64_t)0x400;
 #endif
 	memcpy(ssp, &ss, sizeof ss);
+	memcpy((char *)uctx + offsetof(ucontext_t, uc_onstack), &onstack,
+	    sizeof onstack);
 	return 1;
 }
 #endif /* XTC_FAULT_LAND */
