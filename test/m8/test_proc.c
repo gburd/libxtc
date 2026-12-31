@@ -1479,6 +1479,172 @@ test_fault_escalate(const MunitParameter p[], void *d)
 #endif /* !_WIN32 */
 }
 
+/*
+ * A proc's exit changes no thread's signal mask.
+ *
+ * The exit unwind was setjmp and longjmp, which save and restore the
+ * signal mask on macOS, and macOS's longjmp restores it with sigprocmask,
+ * which there sets the mask of EVERY thread.  A loop thread blocks nearly
+ * every signal, so the first proc to end through xtc_exit_self or a kill
+ * blocked them in the embedder's signal-handling thread as well: a
+ * PostgreSQL postmaster stopped seeing SIGTERM.
+ *
+ * The main thread opens SIGTERM, as an embedder's signal thread would.  A
+ * loop runs on a second thread that has every signal blocked, and one
+ * proc ends on it, once for each way a proc can end.  Neither thread's
+ * mask may differ afterwards.  On a libc whose setjmp saves no mask
+ * (glibc, musl) the old unwind passed this too; there it holds the
+ * property for whatever the unwind becomes.
+ */
+#if !defined(_WIN32)
+enum {
+	EM_RETURN,     /* the body returns */
+	EM_EXIT0,      /* xtc_exit_self(0) */
+	EM_EXIT7,      /* xtc_exit_self(7) */
+	EM_KILL_SELF,  /* its own xtc_exit_pid, delivered at a recv */
+	EM_KILLED,     /* another proc's xtc_exit_pid, while parked */
+	EM_NWAYS
+};
+
+static xtc_pid_t g_em_victim;
+
+static void
+em_killer(void *arg)
+{
+	(void)arg;
+	(void)xtc_exit_pid(g_em_victim, 9);
+}
+
+static void
+em_body(void *arg)
+{
+	void *m = NULL;
+	size_t n = 0;
+
+	switch (*(int *)arg) {
+	case EM_EXIT0:
+		(void)xtc_exit_self(0);
+		break;
+	case EM_EXIT7:
+		(void)xtc_exit_self(7);
+		break;
+	case EM_KILL_SELF:
+		(void)xtc_exit_pid(xtc_self(), 9);
+		(void)xtc_recv(&m, &n, -1);
+		break;
+	case EM_KILLED:
+		(void)xtc_recv(&m, &n, -1);
+		break;
+	default:
+		break;
+	}
+}
+
+/* The calling thread's blocked signals, one bit per signal 1..63. */
+static uint64_t
+em_blocked(void)
+{
+	sigset_t m;
+	uint64_t w = 0;
+	int sig;
+
+	(void)sigemptyset(&m);
+	(void)pthread_sigmask(SIG_BLOCK, NULL, &m);
+	for (sig = 1; sig < 64; sig++)
+		if (sigismember(&m, sig) == 1)
+			w |= UINT64_C(1) << sig;
+	return w;
+}
+
+/* One loop on the calling thread, with one proc that ends `way`. */
+static int
+em_run_loop(int way)
+{
+	xtc_loop_t *loop = NULL;
+	int rc;
+
+	if ((rc = xtc_loop_init(&loop)) != XTC_OK)
+		return rc;
+	rc = xtc_proc_spawn(loop, em_body, &way, NULL, &g_em_victim);
+	if (rc == XTC_OK && way == EM_KILLED)
+		rc = xtc_proc_spawn(loop, em_killer, NULL, NULL, NULL);
+	if (rc == XTC_OK)
+		rc = xtc_loop_run(loop);
+	xtc_loop_fini(loop);
+	return rc;
+}
+
+struct em_run {
+	int      way;
+	int      rc;
+	uint64_t before, after;   /* the loop thread's own mask */
+};
+
+static void *
+em_loop_thread(void *arg)
+{
+	struct em_run *r = arg;
+	sigset_t all;
+
+	(void)sigfillset(&all);
+	(void)pthread_sigmask(SIG_SETMASK, &all, NULL);
+	/* A first loop opens the fault signals a fiber must be able to
+	 * take on this thread; the mask after it is the one to keep. */
+	r->rc = em_run_loop(EM_RETURN);
+	r->before = em_blocked();
+	if (r->rc == XTC_OK)
+		r->rc = em_run_loop(r->way);
+	r->after = em_blocked();
+	return NULL;
+}
+#endif
+
+static MunitResult
+test_exit_keeps_signal_mask(const MunitParameter p[], void *d)
+{
+#if defined(_WIN32)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;   /* no signal mask */
+#else
+	sigset_t term, saved;
+	struct em_run r;
+	pthread_t t;
+	uint64_t before;
+	int way;
+	(void)p;
+	(void)d;
+
+	(void)sigemptyset(&term);
+	(void)sigaddset(&term, SIGTERM);
+	munit_assert_int(pthread_sigmask(SIG_UNBLOCK, &term, &saved), ==, 0);
+	before = em_blocked();
+	munit_assert_uint64(before & (UINT64_C(1) << SIGTERM), ==, 0);
+	for (way = 0; way < EM_NWAYS; way++) {
+		memset(&r, 0, sizeof r);
+		r.way = way;
+		munit_assert_int(pthread_create(&t, NULL, em_loop_thread, &r),
+		    ==, 0);
+		munit_assert_int(pthread_join(t, NULL), ==, 0);
+		munit_logf(MUNIT_LOG_INFO, "way %d: main %#llx -> %#llx, "
+		    "loop thread %#llx -> %#llx", way,
+		    (unsigned long long)before,
+		    (unsigned long long)em_blocked(),
+		    (unsigned long long)r.before, (unsigned long long)r.after);
+		munit_assert_int(r.rc, ==, XTC_OK);
+		/* The loop thread still blocks SIGTERM, and what it blocks
+		 * did not change. */
+		munit_assert_uint64(r.before & (UINT64_C(1) << SIGTERM), !=,
+		    0);
+		munit_assert_uint64(r.after, ==, r.before);
+		/* THE property: SIGTERM is still open on this thread. */
+		munit_assert_uint64(em_blocked(), ==, before);
+	}
+	(void)pthread_sigmask(SIG_SETMASK, &saved, NULL);
+	return MUNIT_OK;
+#endif
+}
+
 /* at-exit hooks run LIFO on a normal proc exit. */
 static _Atomic int g_atx_order;
 static _Atomic int g_atx_a, g_atx_b;
@@ -3619,6 +3785,8 @@ static MunitTest tests[] = {
 	{ "/recovery_registry", test_recovery_registry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalate",    test_fault_escalate,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_guard_altstack", test_fault_guard_altstack, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/exit_keeps_signal_mask", test_exit_keeps_signal_mask, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/proc_at_exit",      test_proc_at_exit,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pid_local_id_ceiling", test_pid_local_id_ceiling, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pid_gen_no_wrap", test_pid_gen_no_wrap, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -1131,3 +1131,13 @@ xtc_proc_spawn(loop, server, NULL, NULL, &pid);
 .Sh HISTORY
 .Nm
 appeared in xtc 0.1.
+.Pp
+Through 2.1.15 a proc that ended through
+.Fn xtc_exit_self
+or a kill set the signal mask of every thread of the process to its
+loop thread's on macOS, where
+.Xr longjmp 3
+restores the mask with
+.Xr sigprocmask 2
+and that call acts on every thread.
+A proc's exit now changes no thread's mask.
