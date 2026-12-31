@@ -21,18 +21,32 @@ never left its wait, 5 of 5 runs.
 
 The report offers three shapes.  The first two are a notice on the
 supervisor's fiber: a give-up callback, or a "no restart follows" field
-on `on_child_down`.  A variant of the report's probe acts on such a
+on `on_child_down`.  The hook may not park, and the supervisor then
+stops its children and the loop.  The only time another fiber gets in
+between is the supervisor's wait for a child that was still alive to
+finish its cleanup: about a millisecond in the probe, and none when no
+other child is alive.  A variant of the report's probe acts on such a
 notice from the `on_child_down` call that the give-up follows, 10 runs
-each.  Setting a flag that the waiter re-reads every 100 ms, as the
-report describes: the waiter answered in 0 of 10, because the hook may
-not park and the loop stops before the waiter's fiber runs again.
-Killing the waiter from the hook: it answered in 0 of 10 (a killed
-process does not reach its reply), and it unwound in 10 of 10 when
-another child was alive to hold the supervisor in its cleanup wait and
-in 0 of 10 when none was.  So a notice alone lets an application kill
-what it owns, sometimes, and never lets it answer.  Something has to
-hold the supervisor while the others finish, and only a child can.  So
-the library takes the third shape, and as an option:
+of each:
+
+- setting a flag that the waiter re-reads every 100 ms, as the report
+  describes: the waiter answered in 0 of 10, with another child alive
+  or without;
+- killing the waiter: it answered in 0 of 10 (a killed process does
+  not reach its reply), and unwound in 10 of 10 with another child
+  alive and in 0 of 10 without;
+- sending a message to a waiter parked in `xtc_recv`, a wait that a
+  message ends, which the report's registry wait is not: it answered
+  in 10 of 10 with another child alive, in 0 of 10 without, and in 0 of
+  10 with another child alive when its answer parked for 2 ms on the
+  way.
+
+So a notice helps only a process that can be woken from outside, only
+when some other child happens to be alive, and only if it is done
+within that child's cleanup.  An application cannot set any of the
+three.  Something has to hold the supervisor while the others finish,
+for a time the application chooses, and only a child can.  So the
+library takes the third shape, and as an option:
 
 `xtc_sup_opts_t.give_up_drain_ns`, when positive, makes a supervisor
 that gives up send every live child `XTC_APP_SHUTDOWN_MSG`, the request
