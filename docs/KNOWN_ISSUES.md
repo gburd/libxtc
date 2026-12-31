@@ -126,10 +126,10 @@ with the crash dump if the crash handler is installed:
 
 - A frame armed with less than 4 KiB of the fiber's stack under it.
   The function the fiber resumes in needs room below the frame, and
-  the handler refuses to resume it without.  Measured: a frame armed
-  with 4000 bytes or more left is honoured, one with 3000 or fewer is
-  not, where the previous release honoured one with 600.  A proc that
-  arms deep in a small stack (the minimum is 16 KiB) can meet this.
+  the handler refuses to resume it without.  Measured: a frame with
+  4168 bytes left is honoured and one with 4104 is not, where the
+  previous release honoured one with about 1300.  A proc that arms
+  deep in a small stack (the minimum is 16 KiB) can meet this.
 - A frame armed while the proc runs on a stack other than the one
   libxtc gave it.  No test reaches this one.
 
@@ -154,14 +154,6 @@ and takes its return to mean "not handled" (and then exits, aborts,
 or re-raises) now ends a process whose fault had been contained:
 measured, exit where the previous release contained.  Such a handler
 must return after calling the guard's.
-
-The first form of this change, in the tree for a few hours and in no
-release, did not write the alternate-stack state.  A fault taken
-while the thread was already on its alternate stack (inside a
-handler installed with `SA_ONSTACK`, or re-raised by an application's
-handler that had been installed over the guard's) then left the
-thread marked as on it after the recovery, with the consequence the
-next paragraph describes for the rejected change.  Review found it.
 
 The change the report asked for, `sigsetjmp(buf, 0)` with the jump
 still made from the handler, was measured and rejected.  A jump out
@@ -206,10 +198,18 @@ and passes 200 of 200 with the fix.  On Linux, where
 nothing changed, it passes before and after.  `test_dump`
 `/dump/uncontained_after_contained` is the overflow after a contained
 fault, and a fault on a loop thread that is not on a fiber; it fails
-with the rejected change (20 of 20) and passes otherwise.  Under
-AddressSanitizer the fault tests are skipped as before, and
-`/fault_recovery_unpoisons`, which contains a fault under it, passes
-through the new path.
+with the rejected change (20 of 20) and passes otherwise.
+`/dump/contained_fault_landing` is about where a fault is recovered
+and when it is not: a fault taken with a wild stack pointer must be
+contained; a frame armed well above the 4 KiB limit must be honoured,
+and one armed below it must be refused on macOS, with a dump, and
+honoured elsewhere; and a fault in the recovery path of another must
+not be contained.  It fails on macOS with the recovery moved to the
+faulting stack pointer, with the limit's check removed, and with the
+frame left armed after it fires (10 of 10 each), and the last of
+those fails it on Linux too.  Under AddressSanitizer the fault tests
+are skipped as before, and `/fault_recovery_unpoisons`, which
+contains a fault under it, passes through the new path.
 
 The x86-64 half of the macOS change was run only under Rosetta 2 on
 an arm64 host, where the fault tests pass; an Intel Mac has the next
