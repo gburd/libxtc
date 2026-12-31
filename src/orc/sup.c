@@ -505,9 +505,11 @@ __group_due(const struct xtc_supervisor *sup, int lo, int hi, int64_t due)
 /*
  * Whether a give-up's drain still ends at its bound (give_up_at).  Not
  * once an xtc_app_shutdown has taken the drain over
- * (__xtc_sup_keep_draining): its own drain and force phases bound the
- * wait from then on, and it always ends in xtc_sup_stop.  Planted bug
- * 296 (SUP_GIVEUP_KEEPBOUND) keeps the bound.
+ * (__xtc_sup_keep_draining): its own drain phase bounds the wait from
+ * then on, and the xtc_sup_stop after it ends the drain.  NB: that
+ * holds only because xtc_app_shutdown masks its calling proc; a caller
+ * killed half way would leave this drain with no bound at all.  Planted
+ * bug 296 (SUP_GIVEUP_KEEPBOUND) keeps the bound.
  */
 static int
 __give_up_bounded(struct xtc_supervisor *sup)

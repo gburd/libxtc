@@ -1565,6 +1565,146 @@ test_app_giveup_drain(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- a kill of the proc that runs xtc_app_shutdown ---- */
+
+/*
+ * xtc_app_shutdown called from a proc, a request, that its own listener
+ * ends when the listener is asked to finish, which is what xtc_app.h
+ * tells a listener to do.  The kill used to unwind the request out of
+ * the shutdown's wait: the supervisor was never stopped, a second
+ * shutdown was refused, and xtc_app_run did not return.  The shutdown
+ * now masks its caller, so the kill takes effect when the shutdown is
+ * done: the report is written, the app stops, and the call does not
+ * return.  SK_WAITS: a listener that waits for the request to leave
+ * cannot finish before the shutdown does, and is forced after its
+ * drain_ns.
+ */
+enum { SK_KILLS, SK_WAITS };
+static xtc_app_t *g_sk_app;
+static int g_sk_how, g_sk_returned, g_sk_left;
+static xtc_app_drain_report_t g_sk_rep;
+
+static void
+sk_left(void *arg)
+{
+	(void)arg;
+	xtc_atomic_fetch_add_i32(&g_sk_left, 1, xtc_mo_seq_cst);
+}
+
+static void
+sk_request(void *arg)
+{
+	int64_t drain_ns = g_sk_how == SK_WAITS ? 500 * MS : 5000 * MS;
+	(void)arg;
+	(void)xtc_proc_at_exit(sk_left, NULL);
+	(void)xtc_proc_sleep(5 * MS);
+	(void)xtc_app_shutdown(g_sk_app, drain_ns, 5000 * MS, &g_sk_rep);
+	/* Not reached: the listener's kill is honored as the call ends. */
+	xtc_atomic_fetch_add_i32(&g_sk_returned, 1, xtc_mo_seq_cst);
+}
+
+static void
+sk_listener(void *arg)
+{
+	xtc_pid_t req;
+	uint64_t ref;
+	void *m;
+	size_t sz;
+	int drain = 0;
+	(void)arg;
+	if (xtc_proc_spawn_monitor(xtc_app_loop(g_sk_app), sk_request, NULL,
+	        NULL, &req, &ref) != XTC_OK)
+		return;
+	while (!drain) {
+		if (xtc_recv(&m, &sz, -1) != XTC_OK)
+			continue;
+		drain = xtc_app_is_shutdown_msg(m, sz);
+		__os_free(m);
+	}
+	(void)xtc_exit_pid(req, 1);
+	/* SK_WAITS: its DOWN, which cannot come before the shutdown ends. */
+	if (g_sk_how == SK_WAITS && xtc_recv(&m, &sz, -1) == XTC_OK)
+		__os_free(m);
+}
+
+/* A second child, so that the shutdown is still waiting when the
+ * listener's kill comes: it needs 20 ms once it is asked. */
+static void
+sk_other(void *arg)
+{
+	void *m;
+	size_t sz;
+	int drain = 0;
+	(void)arg;
+	while (!drain) {
+		if (xtc_recv(&m, &sz, -1) != XTC_OK)
+			continue;
+		drain = xtc_app_is_shutdown_msg(m, sz);
+		__os_free(m);
+	}
+	(void)xtc_proc_sleep(20 * MS);
+}
+
+static void
+sk_run(int how)
+{
+	xtc_app_opts_t ao = XTC_APP_OPTS_INIT;
+	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
+	xtc_app_drain_report_t init = XTC_APP_DRAIN_REPORT_INIT;
+	struct gu_run r;
+	pthread_t th;
+	int i;
+
+	memset(&r, 0, sizeof r);
+	g_sk_how = how;
+	g_sk_rep = init;
+	xtc_atomic_store_i32(&g_sk_returned, 0, xtc_mo_seq_cst);
+	xtc_atomic_store_i32(&g_sk_left, 0, xtc_mo_seq_cst);
+	ao.no_tuning_check = 1;
+	kids[0].name = "listener";
+	kids[0].fn = sk_listener;
+	kids[0].policy = XTC_RESTART_TRANSIENT;
+	kids[1].name = "other";
+	kids[1].fn = sk_other;
+	kids[1].policy = XTC_RESTART_TRANSIENT;
+	munit_assert_int(xtc_app_create(&ao, &g_sk_app), ==, XTC_OK);
+	munit_assert_int(xtc_app_start(g_sk_app, kids, 2), ==, XTC_OK);
+	r.app = g_sk_app;
+	munit_assert_int(pthread_create(&th, NULL, gu_thread, &r), ==, 0);
+	/* 10 s: a run that never returns fails here instead of hanging. */
+	for (i = 0; i < 1000 && !xtc_atomic_load_i32(&r.done, xtc_mo_seq_cst);
+	     i++)
+		(void)__os_sleep_ns(10 * MS);
+	munit_assert_int(xtc_atomic_load_i32(&r.done, xtc_mo_seq_cst), ==, 1);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(r.rc, ==, XTC_OK);
+	xtc_app_destroy(g_sk_app);
+	/* The kill took effect, after the shutdown and not inside it. */
+	munit_assert_int(xtc_atomic_load_i32(&g_sk_returned, xtc_mo_seq_cst),
+	    ==, 0);
+	munit_assert_int(xtc_atomic_load_i32(&g_sk_left, xtc_mo_seq_cst), ==,
+	    1);
+	munit_assert_int(g_sk_rep.n_children, ==, 2);
+	munit_assert_int(g_sk_rep.n_survivors, ==, 0);
+}
+
+static MunitResult
+test_app_shutdown_caller_killed(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	sk_run(SK_KILLS);
+	munit_assert_int(g_sk_rep.n_drained, ==, 2);
+	munit_assert_int(g_sk_rep.n_forced, ==, 0);
+
+	sk_run(SK_WAITS);
+	munit_assert_int(g_sk_rep.n_drained, ==, 1);
+	munit_assert_int(g_sk_rep.n_forced, ==, 1);
+	munit_assert_uint64(g_sk_rep.forced_mask, ==, 1);
+	munit_assert_int64(g_sk_rep.elapsed_ns, >=, 500 * MS);
+	return MUNIT_OK;
+}
+
 /* ---- destroy with no thread running the app's loop (davros report 69) ---- */
 
 /*
@@ -1745,6 +1885,8 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/giveup_drain", test_app_giveup_drain, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/shutdown_caller_killed", test_app_shutdown_caller_killed, NULL,
+	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_unrun", test_app_destroy_unrun, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
