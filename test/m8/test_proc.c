@@ -2324,17 +2324,40 @@ fm_fault(void)
 	*(volatile int *)addr = 1;     /* boom */
 }
 
+/* SIGUSR1, on the alternate stack: the fault it takes starts with the
+ * thread already there. */
+static void
+fm_usr1(int sig)
+{
+	(void)sig;
+	fm_fault();
+}
+
 /* Two contained faults on a frame the proc arms: each pass arms it
- * anew, and a recovery comes back to the arm. */
+ * anew, and a recovery comes back to the arm.  The first is taken inside
+ * a handler that runs on the alternate stack. */
 static void
 fm_own_frame(void *arg)
 {
 	struct fm_state *s = arg;
+	struct sigaction sa;
+	sigset_t u;
 
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = fm_usr1;
+	sa.sa_flags = SA_ONSTACK;
+	(void)sigemptyset(&sa.sa_mask);
+	(void)sigaction(SIGUSR1, &sa, NULL);
+	(void)sigemptyset(&u);
+	(void)sigaddset(&u, SIGUSR1);
 	while (s->n < 2) {
 		if (xtc_proc_recovery_arm() != 0) {
 			fm_note(s);
 			continue;
+		}
+		if (s->n == 0) {
+			(void)pthread_sigmask(SIG_UNBLOCK, &u, NULL);
+			(void)raise(SIGUSR1);
 		}
 		fm_fault();
 	}
