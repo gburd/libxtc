@@ -95,8 +95,11 @@ handler reached it with `siglongjmp`, which restores the signal mask
 the frame saved.  On macOS it does so with `sigprocmask`, which sets
 the mask of every thread there (the entry above).  So one contained
 fault on a loop thread blocked `SIGTERM`, `SIGINT`, `SIGQUIT`,
-`SIGCHLD`, and the rest in every thread.  It has been so since
-containment arrived in 0.4.0; lts/2.9 and lts/2.1 have the same code.
+`SIGCHLD`, and the rest in every thread.  The frame and the jump
+date from 0.4.0, and libxtc's own threads have blocked every signal
+since 1.4.2; before that a contained fault spread whatever mask the
+loop's thread had at the arm.  lts/2.9 and lts/2.1 have the same
+code.
 
 Measured on macOS 26.7 on arm64 as in the entry above: the main
 thread's mask became the loop thread's after a fault contained on the
@@ -107,17 +110,31 @@ On macOS the handler no longer jumps.  It changes the context it was
 given so that, when it returns, the fiber resumes in a small function
 of libxtc's, on its own stack just below the frame that armed
 recovery, and that function jumps to the frame with `_longjmp`.  The
-return from the handler is what puts the thread right: the kernel
-restores the mask the thread had at the fault and takes it off its
-alternate signal stack, for that thread alone.  The function then
-sets the mask the thread had when the frame was armed, which
-`xtc_proc_recovery_arm` now records, with `pthread_sigmask`, so a
-recovery finds the same mask as on every other platform.  The frame's
-address must lie inside the running fiber's stack, or the fault
-escalates as an uncontained one does.  So on macOS a frame armed
-while a proc runs on a stack of its own making, not the one libxtc
-gave it, is not honoured; no test reaches that refusal.  Every other
-platform keeps `sigsetjmp(buf, 1)` and the jump from the handler.
+return from the handler is what puts the thread right, for that
+thread alone: the kernel sets the thread's mask, and whether it
+counts as on its alternate signal stack, from the context the handler
+returns with.  The mask there is the one the thread had at the fault.
+The handler writes "not on the alternate stack" into it, because the
+fiber resumes on its own stack whatever the fault interrupted.  The
+function then sets the mask the thread had when the frame was armed,
+which `xtc_proc_recovery_arm` now records, with `pthread_sigmask`, so
+a recovery finds the same mask as on every other platform.
+
+Two frames that were honoured before are not honoured on macOS now,
+and a fault that would have been contained on them ends the process,
+with the crash dump if the crash handler is installed:
+
+- A frame armed with less than 4 KiB of the fiber's stack under it.
+  The function the fiber resumes in needs room below the frame, and
+  the handler refuses to resume it without.  Measured: a frame armed
+  with 4000 bytes or more left is honoured, one with 3000 or fewer is
+  not, where the previous release honoured one with 600.  A proc that
+  arms deep in a small stack (the minimum is 16 KiB) can meet this.
+- A frame armed while the proc runs on a stack other than the one
+  libxtc gave it.  No test reaches this one.
+
+Every other platform keeps `sigsetjmp(buf, 1)` and the jump from the
+handler.
 Where it was checked, `siglongjmp` changes the calling thread's mask
 only: run on glibc, read for musl, FreeBSD, and illumos, and not
 checked for the other BSDs.
@@ -128,6 +145,23 @@ from the new library without being recompiled.  Checked with a
 program compiled against the previous release's headers and linked,
 statically, with the fixed library: no contained fault changes
 another thread's mask.
+
+An application's own fault handler, installed over the guard's, sees
+one difference on macOS.  The guard's handler used never to return
+from a fault it contained; now it does.  A handler that calls the
+guard's and then simply returns works as before.  One that calls it
+and takes its return to mean "not handled" (and then exits, aborts,
+or re-raises) now ends a process whose fault had been contained:
+measured, exit where the previous release contained.  Such a handler
+must return after calling the guard's.
+
+The first form of this change, in the tree for a few hours and in no
+release, did not write the alternate-stack state.  A fault taken
+while the thread was already on its alternate stack (inside a
+handler installed with `SA_ONSTACK`, or re-raised by an application's
+handler that had been installed over the guard's) then left the
+thread marked as on it after the recovery, with the consequence the
+next paragraph describes for the rejected change.  Review found it.
 
 The change the report asked for, `sigsetjmp(buf, 0)` with the jump
 still made from the handler, was measured and rejected.  A jump out
@@ -158,7 +192,8 @@ it measured 3.51 to 3.56 where the macro as it is measured 3.79 to
 against an older library would make the rejected jump.
 
 `test_proc` `/fault_keeps_signal_mask` takes two contained faults in
-a row on a proc's own frame and one on the given frame, on a loop
+a row on a proc's own frame, the first of them inside a handler that
+runs on the alternate stack, and one on the given frame, on a loop
 thread with every signal blocked while the main thread has `SIGTERM`
 open.  It requires both threads' masks unchanged, the armed mask in
 place at each recovery, each handler to have run on the thread's
