@@ -446,6 +446,15 @@ __mon_put(struct mon_entry *w)
 		__mon_free(w);
 }
 
+/*
+ * On macOS a contained fault does not jump out of its signal handler:
+ * the handler returns, and the kernel resumes the fiber in
+ * __fault_landing, which makes the jump (see __fault_land).
+ */
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__x86_64__))
+#define XTC_FAULT_LAND 1
+#endif
+
 struct xtc_proc {
 	xtc_pid_t   pid;
 	xtc_loop_t *loop;
@@ -545,6 +554,13 @@ struct xtc_proc {
 	 * (crit_depth == 0); inside one the fault escalates to process
 	 * abort, preserving PG's critical-section PANIC semantics. */
 	xtc_recovery_buf_t recovery_buf;
+#if defined(XTC_FAULT_LAND)
+	/* Recorded by the proc at each arm for __fault_landing: a stack
+	 * address just below the arming frame, where it runs, and the
+	 * thread's signal mask, which it puts back. */
+	uintptr_t recovery_sp;
+	sigset_t recovery_mask;
+#endif
 	volatile sig_atomic_t recovery_armed;
 	volatile sig_atomic_t recovery_fired;   /* Windows: set by the VEH */
 	volatile sig_atomic_t crit_depth;
@@ -4486,6 +4502,9 @@ __xtc_fault_sig_install(int sig, const struct sigaction *act)
  * disposition is restored and the signal re-raised so the whole process
  * dies (a torn critical section cannot be unwound).
  *
+ * On macOS the handler does not jump: it points the interrupted
+ * context at __fault_landing and returns (__fault_land).
+ *
  * Async-signal-safety of the handler->siglongjmp window.  Every
  * operation here is async-signal-safe (POSIX.1 "Signal Concepts"):
  * reads of __current_proc (a thread-local pointer) and of the proc's
@@ -4504,6 +4523,122 @@ __xtc_fault_sig_install(int sig, const struct sigaction *act)
  * that re-enters before the siglongjmp from looping: recovery_armed
  * is already cleared, so it escalates.
  */
+#if defined(XTC_FAULT_LAND)
+/*
+ * The stack __fault_landing needs below the frame that armed recovery,
+ * for itself and the two calls it makes.  Those two calls, measured in
+ * a program of their own on macOS arm64, reach 32 bytes below their
+ * caller's frame, and 2160 through the sanitizers' interceptors.
+ */
+#define XTC_FAULT_LAND_ROOM 4096
+
+/*
+ * Where a contained fault resumes on macOS: on the faulting fiber's own
+ * stack, in ordinary context, after the fault handler has returned.  It
+ * puts back the signal mask the thread had when the frame was armed, as
+ * a siglongjmp to a sigsetjmp(buf, 1) does, but with pthread_sigmask,
+ * which changes this thread only, and jumps to the frame.
+ *
+ * _longjmp, not siglongjmp: the frame was armed with sigsetjmp(buf, 1),
+ * so siglongjmp would restore the mask itself, with sigprocmask, into
+ * every thread.  On macOS sigsetjmp fills the buffer _setjmp fills, and
+ * _longjmp restores the registers alone.
+ */
+__attribute__((noinline, noreturn))
+static void
+__fault_landing(struct xtc_proc *p, int sig)
+{
+	(void)pthread_sigmask(SIG_SETMASK, &p->recovery_mask, NULL);
+	_longjmp(p->recovery_buf, sig);
+}
+
+/*
+ * Make the fault handler's return resume the fiber in __fault_landing(p,
+ * sig) instead of at the faulting instruction.  Returns 1 if the context
+ * was changed, 0 if the fault cannot be landed and must escalate.
+ *
+ * On macOS a jump out of the handler is wrong either way.  siglongjmp
+ * with a saved mask restores it with sigprocmask, which there sets the
+ * mask of every thread in the process.  A jump that restores no mask
+ * leaves the kernel believing the thread is still on its alternate
+ * signal stack, so the next fault's handler runs on the fiber's stack
+ * (the one a stack overflow has used up) and sigaltstack fails with
+ * EPERM.  Returning from the handler does both jobs for this thread
+ * alone: sigreturn puts back the mask the thread had at the fault and
+ * clears the alternate-stack state.
+ *
+ * The landing runs just below the frame that armed recovery, at the
+ * address __xtc_proc_recovery_slot recorded, never at the faulting stack
+ * pointer: the jump discards everything below that frame anyway, so a
+ * fault with a wild stack pointer is contained like any other.  That
+ * address must lie in the running fiber's stack with room under it.
+ * That refuses a frame armed on any other stack: another fiber's, which
+ * a stale current-proc pointer would name (see __proc_reanchor), or one
+ * the proc switched to by itself.
+ *
+ * no_sanitize: the x86-64 store below goes to stack the fault skipped,
+ * which may still carry the redzones of the frames that were there.
+ */
+__attribute__((no_sanitize("address")))
+static int
+__fault_land(struct xtc_proc *p, const struct xtc_coro *c, int sig,
+    void *uctx)
+{
+#if defined(__aarch64__)
+	struct __darwin_arm_thread_state64 ss;
+#else
+	struct __darwin_x86_thread_state64 ss;
+#endif
+	struct __darwin_mcontext64 *mc;
+	char *ssp;
+	long pg = sysconf(_SC_PAGESIZE);
+	uintptr_t lo, sp = p->recovery_sp & ~(uintptr_t)15;
+
+	if (c == NULL || c->stack == NULL)
+		return 0;   /* not on a fiber: no stack of ours to land on */
+	/* c->stack is the guard page; the stack is the stack_sz above it. */
+	lo = (uintptr_t)c->stack + (pg > 0 ? (uintptr_t)pg : 4096u);
+	if (sp < lo + XTC_FAULT_LAND_ROOM || sp > lo + c->stack_sz)
+		return 0;
+
+	/*
+	 * The thread state is copied out and back.  The kernel puts the
+	 * context it passes at an address only 8-byte aligned, where the
+	 * C type, which under _XOPEN_SOURCE embeds the vector state, asks
+	 * for 16: a member access through the pointer is misaligned.
+	 */
+	memcpy(&mc, (char *)uctx + offsetof(ucontext_t, uc_mcontext),
+	    sizeof mc);
+	ssp = (char *)mc + offsetof(struct __darwin_mcontext64, __ss);
+	memcpy(&ss, ssp, sizeof ss);
+#if defined(__aarch64__)
+	/* A function is entered with sp 16-byte aligned.  A zero frame
+	 * pointer and return address end a backtrace at the landing. */
+	__darwin_arm_thread_state64_set_sp(ss, sp);
+	__darwin_arm_thread_state64_set_fp(ss, 0);
+	__darwin_arm_thread_state64_set_lr_fptr(ss, NULL);
+	__darwin_arm_thread_state64_set_pc_fptr(ss, &__fault_landing);
+	ss.__x[0] = (uintptr_t)p;
+	ss.__x[1] = (uint64_t)sig;
+#else
+	/* A function is entered as a call leaves the stack: 8 below a
+	 * 16-byte boundary, the return address (none: zero) at rsp, and
+	 * the direction flag clear, which a fault inside a backward string
+	 * operation would otherwise carry in. */
+	sp -= 8;
+	*(uintptr_t *)sp = 0;
+	ss.__rsp = sp;
+	ss.__rbp = 0;
+	ss.__rip = (uintptr_t)&__fault_landing;
+	ss.__rdi = (uintptr_t)p;
+	ss.__rsi = (uint64_t)sig;
+	ss.__rflags &= ~(uint64_t)0x400;
+#endif
+	memcpy(ssp, &ss, sizeof ss);
+	return 1;
+}
+#endif /* XTC_FAULT_LAND */
+
 static void
 __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 {
@@ -4535,12 +4670,20 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 
 	if (!stack_overflow && p != NULL && p->recovery_armed &&
 	    p->crit_depth == 0) {
+#if defined(XTC_FAULT_LAND)
+		if (__fault_land(p, c, sig, uctx)) {
+			p->recovery_armed = 0;   /* one-shot, as below */
+			p->fault_sig = sig;
+			return;
+		}
+#else
 		/* One-shot: a fault during recovery/cleanup must escalate
 		 * rather than loop back here. */
 		p->recovery_armed = 0;
 		p->fault_sig = sig;
 		siglongjmp(p->recovery_buf, sig);
 		/* NOTREACHED */
+#endif
 	}
 	__fault_escalate(sig, si, uctx);
 }
@@ -4709,7 +4852,15 @@ xtc_fault_guard_install(void)
  * calling proc's recovery frame armed and returns it, so the macro's
  * sigsetjmp records the caller's frame.  Off a proc it returns a
  * thread-local throwaway (the macro stays well-formed; nothing arms).
+ *
+ * On macOS it also records what a contained fault's landing needs
+ * (__fault_landing): the thread's signal mask and the stack address.
+ * NB: there it must be CALLED from the arming frame, never inlined into
+ * it: its own frame base is the address just below that frame.
  */
+#if defined(XTC_FAULT_LAND)
+__attribute__((noinline))
+#endif
 xtc_recovery_buf_t *
 __xtc_proc_recovery_slot(void)
 {
@@ -4717,6 +4868,10 @@ __xtc_proc_recovery_slot(void)
 	if (p == NULL)
 		return &__recovery_dummy;
 	p->fault_sig = 0; /* re-armed: the proc left its recovery path */
+#if defined(XTC_FAULT_LAND)
+	p->recovery_sp = (uintptr_t)__builtin_frame_address(0);
+	(void)pthread_sigmask(SIG_SETMASK, NULL, &p->recovery_mask);
+#endif
 	p->recovery_armed = 1;
 	return &p->recovery_buf;
 }

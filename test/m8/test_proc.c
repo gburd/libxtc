@@ -1686,6 +1686,226 @@ test_exit_keeps_signal_mask(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A contained fault changes no other thread's signal mask, and leaves
+ * its own thread as a later fault needs it.
+ *
+ * The recovery frame is sigsetjmp(buf, 1), and the fault handler used to
+ * siglongjmp to it.  On macOS that restores the mask with sigprocmask,
+ * into every thread, so a contained fault did what an exit did (see
+ * /exit_keeps_signal_mask).  The handler there now returns instead, and
+ * the fiber resumes in a landing that makes the jump.
+ *
+ * As in the exit test, the main thread opens SIGTERM and a loop runs on
+ * a thread with every signal blocked.  One proc on it takes two contained
+ * faults in a row on a frame it arms itself; a second takes one on the
+ * frame every proc is given.  Required, on every platform:
+ *   - neither thread's mask differs afterwards;
+ *   - each recovery finds the thread's mask as it was when the frame was
+ *     armed: the body opens SIGUSR2 between the arm and the fault, and it
+ *     must be blocked again in the recovery path;
+ *   - the fault signal is deliverable again (the second and third faults
+ *     are contained, not fatal);
+ *   - every fault's handler ran on the thread's alternate signal stack,
+ *     and at each recovery the thread is off it again.  The thread gives
+ *     the guard a stack of its own, painted, and looks for writes to it
+ *     after each fault.  A jump out of the handler that restores no mask
+ *     fails this on macOS: the kernel keeps the thread marked as on that
+ *     stack, so the next fault's handler runs on the fiber's stack, which
+ *     is the one a stack overflow has used up.
+ *
+ * Skipped under a sanitizer (it owns SIGSEGV) and on a macOS ucontext
+ * build (the mask is lost at each fiber switch there).
+ */
+#if !defined(_WIN32)
+#define FM_NREC 3   /* two on the proc's own frame, one on the default */
+
+#define FM_PAINT 0xA5
+
+struct fm_state {
+	int      n;                 /* recoveries recorded */
+	int      altused[FM_NREC];  /* the handler ran on the alternate stack */
+	int      onstack[FM_NREC];  /* still on it at the recovery */
+	int      usr2[FM_NREC];     /* SIGUSR2 blocked at the recovery */
+	int      rc;
+	uint64_t before, after;     /* the loop thread's own mask */
+};
+
+/* The loop thread's alternate signal stack.  The guard keeps a stack a
+ * thread already has (/fault_guard_altstack), so the test can see who
+ * wrote to it. */
+static unsigned char fm_alt[65536];
+
+/* Record, in a recovery path, what the fault left of the thread, and
+ * paint the alternate stack again for the next fault. */
+static void
+fm_note(struct fm_state *s)
+{
+	stack_t ss;
+	size_t i;
+
+	if (s->n >= FM_NREC)
+		return;
+	for (i = 0; i < sizeof fm_alt && fm_alt[i] == FM_PAINT; i++)
+		;
+	s->altused[s->n] = i < sizeof fm_alt;
+	memset(fm_alt, FM_PAINT, sizeof fm_alt);
+	memset(&ss, 0, sizeof ss);
+	s->onstack[s->n] = sigaltstack(NULL, &ss) != 0 ? -1 :
+	    (ss.ss_flags & SS_ONSTACK) != 0;
+	s->usr2[s->n] = (int)((em_blocked() >> SIGUSR2) & 1);
+	s->n++;
+}
+
+/* Open SIGUSR2 on the calling thread, then write through a wild pointer. */
+static void
+fm_fault(void)
+{
+	volatile uintptr_t addr = 0x10;
+	sigset_t u;
+
+	(void)sigemptyset(&u);
+	(void)sigaddset(&u, SIGUSR2);
+	(void)pthread_sigmask(SIG_UNBLOCK, &u, NULL);
+	*(volatile int *)addr = 1;     /* boom */
+}
+
+/* Two contained faults on a frame the proc arms: each pass arms it
+ * anew, and a recovery comes back to the arm. */
+static void
+fm_own_frame(void *arg)
+{
+	struct fm_state *s = arg;
+
+	while (s->n < 2) {
+		if (xtc_proc_recovery_arm() != 0) {
+			fm_note(s);
+			continue;
+		}
+		fm_fault();
+	}
+}
+
+static void
+fm_at_exit(void *arg)
+{
+	fm_note(arg);
+}
+
+/* One contained fault on the frame __proc_entry arms: its recovery runs
+ * the at-exit hooks. */
+static void
+fm_default_frame(void *arg)
+{
+	(void)xtc_proc_at_exit(fm_at_exit, arg);
+	fm_fault();
+}
+
+static void *
+fm_loop_thread(void *arg)
+{
+	struct fm_state *s = arg;
+	xtc_loop_t *loop = NULL;
+	sigset_t all;
+	stack_t ss;
+
+	(void)sigfillset(&all);
+	(void)pthread_sigmask(SIG_SETMASK, &all, NULL);
+	memset(fm_alt, FM_PAINT, sizeof fm_alt);
+	memset(&ss, 0, sizeof ss);
+	ss.ss_sp = fm_alt;
+	ss.ss_size = sizeof fm_alt;
+	s->rc = sigaltstack(&ss, NULL) == 0 ? xtc_fault_guard_install() :
+	    XTC_E_INTERNAL;
+	/* As in em_loop_thread: the mask after a first loop is the one
+	 * to keep. */
+	if (s->rc == XTC_OK)
+		s->rc = em_run_loop(EM_RETURN);
+	s->before = em_blocked();
+	if (s->rc == XTC_OK)
+		s->rc = xtc_loop_init(&loop);
+	if (s->rc == XTC_OK) {
+		s->rc = xtc_proc_spawn(loop, fm_own_frame, s, NULL, NULL);
+		if (s->rc == XTC_OK)
+			s->rc = xtc_proc_spawn(loop, fm_default_frame, s,
+			    NULL, NULL);
+		if (s->rc == XTC_OK)
+			s->rc = xtc_loop_run(loop);
+		xtc_loop_fini(loop);
+	}
+	s->after = em_blocked();
+	ss.ss_flags = SS_DISABLE;
+	(void)sigaltstack(&ss, NULL);
+	return NULL;
+}
+#endif
+
+static MunitResult
+test_fault_keeps_signal_mask(const MunitParameter p[], void *d)
+{
+#if defined(_WIN32)
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;   /* no signal mask */
+#else
+	sigset_t term, saved;
+	struct fm_state s;
+	pthread_t t;
+	uint64_t before;
+	int i;
+	(void)p;
+	(void)d;
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+	return MUNIT_SKIP;   /* the sanitizer owns SIGSEGV */
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;
+#  endif
+#endif
+#if defined(__APPLE__) && !defined(XTC_CORO_FCTX)
+	munit_log(MUNIT_LOG_WARNING, "skipping: this build switches fibers "
+	    "with swapcontext, which on macOS sets every thread's signal "
+	    "mask at each switch; the fault cannot be checked apart from it");
+	return MUNIT_SKIP;
+#endif
+	memset(&s, 0, sizeof s);
+	for (i = 0; i < FM_NREC; i++)
+		s.altused[i] = s.onstack[i] = s.usr2[i] = -1;
+	(void)sigemptyset(&term);
+	(void)sigaddset(&term, SIGTERM);
+	munit_assert_int(pthread_sigmask(SIG_UNBLOCK, &term, &saved), ==, 0);
+	before = em_blocked();
+	munit_assert_int(pthread_create(&t, NULL, fm_loop_thread, &s), ==, 0);
+	munit_assert_int(pthread_join(t, NULL), ==, 0);
+	munit_logf(MUNIT_LOG_INFO, "main %#llx -> %#llx, loop thread %#llx "
+	    "-> %#llx; %d recoveries: handler on the alternate stack %d %d "
+	    "%d, still on it %d %d %d, SIGUSR2 blocked %d %d %d",
+	    (unsigned long long)before, (unsigned long long)em_blocked(),
+	    (unsigned long long)s.before, (unsigned long long)s.after, s.n,
+	    s.altused[0], s.altused[1], s.altused[2],
+	    s.onstack[0], s.onstack[1], s.onstack[2],
+	    s.usr2[0], s.usr2[1], s.usr2[2]);
+	munit_assert_int(s.rc, ==, XTC_OK);
+	/* All three faults were contained. */
+	munit_assert_int(s.n, ==, FM_NREC);
+	for (i = 0; i < FM_NREC; i++) {
+		/* The fault's handler ran on the alternate stack. */
+		munit_assert_int(s.altused[i], ==, 1);
+		/* The thread has left it: the next handler can use it. */
+		munit_assert_int(s.onstack[i], ==, 0);
+		/* The mask is the one the frame was armed under. */
+		munit_assert_int(s.usr2[i], ==, 1);
+	}
+	/* The loop thread's mask is what it was. */
+	munit_assert_uint64(s.after, ==, s.before);
+	/* THE property: SIGTERM is still open on this thread. */
+	munit_assert_uint64(em_blocked(), ==, before);
+	(void)pthread_sigmask(SIG_SETMASK, &saved, NULL);
+	return MUNIT_OK;
+#endif
+}
+
 /* at-exit hooks run LIFO on a normal proc exit. */
 static _Atomic int g_atx_order;
 static _Atomic int g_atx_a, g_atx_b;
@@ -3827,6 +4047,8 @@ static MunitTest tests[] = {
 	{ "/fault_escalate",    test_fault_escalate,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_guard_altstack", test_fault_guard_altstack, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_keeps_signal_mask", test_exit_keeps_signal_mask, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fault_keeps_signal_mask", test_fault_keeps_signal_mask, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/proc_at_exit",      test_proc_at_exit,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pid_local_id_ceiling", test_pid_local_id_ceiling, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
