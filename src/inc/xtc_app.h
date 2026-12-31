@@ -109,6 +109,13 @@ typedef struct xtc_app_opts {
  * SURVIVOR (never falsely as forced) and the call still returns on time.
  * Children that drain cooperatively in step 2 are unaffected.
  *
+ * DURING A GIVE-UP'S DRAIN (xtc_sup_opts_t.give_up_drain_ns) the root
+ * supervisor has already asked the children once, with its own bound.
+ * The shutdown takes that drain over: it asks them again, and they get
+ * drain_ns from here, not what was left of the supervisor's bound.  The
+ * children of a nested supervisor (xtc_sup_child_main) that is in a
+ * give-up drain of its own are not covered: it stops them at its bound.
+ *
  * PROCS THE APP DID NOT START ARE NOT DRAINED.  A proc spawned on the
  * app's loop or executor by a child or by the application (a request
  * proc, an xtc_svr outside the tree) is neither told nor killed by the
@@ -192,6 +199,10 @@ XTC_API int        xtc_app_start(xtc_app_t *app,
  * up, if opts.sup->give_up_drain_ns is set (xtc_orc.h: the children are
  * then asked to finish first, as xtc_app_shutdown asks them).  Without
  * that option a give-up kills the children at once and returns XTC_OK.
+ * NB: a give-up is an exceeded restart intensity.  A root supervisor
+ * that stops itself because a group restart could not finish kills its
+ * children at once and the run returns XTC_OK, with the option or
+ * without.
  *
  * @context THREAD
  */

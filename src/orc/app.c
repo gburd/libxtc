@@ -18,8 +18,10 @@
 #include "loop_int.h" /* loop->running: xtc_app_destroy */
 
 /* sup.c, internal: stop the root supervisor's child-cleanup wait, start
- * it with an exit callback, and free it once its loop is destroyed. */
+ * it with an exit callback, free it once its loop is destroyed, and
+ * take over the drain of its give-up. */
 void __xtc_sup_loop_gone(xtc_supervisor_t *sup);
+void __xtc_sup_keep_draining(xtc_supervisor_t *sup);
 int __xtc_sup_abandon_wait(xtc_supervisor_t *sup);
 int __xtc_sup_start_rc(const xtc_supervisor_t *sup);
 int __xtc_sup_start_ex(xtc_loop_t *loop, const xtc_sup_opts_t *opts,
@@ -470,7 +472,12 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	/* 1-2. Cooperative phase: ask, then wait for return or exit.  A
 	 * child at its mailbox_cap must still be asked, so the request takes
 	 * CONTROL admission: one per child, and the CAS above admits one
-	 * shutdown per app.  Only a dead child refuses it. */
+	 * shutdown per app.  Only a dead child refuses it.
+	 *
+	 * A root supervisor that gave up may be draining the same children
+	 * with its own, shorter bound (give_up_drain_ns): this drain takes
+	 * that one over first, so the children get drain_ns. */
+	__xtc_sup_keep_draining(a->root);
 	xtc_atomic_store_i32(&ks->draining, 1, xtc_mo_seq_cst);
 	for (i = 0; i < ks->n; i++) {
 		xtc_pid_t v = xtc_atomic_pid_load(&ks->k[i].pid);

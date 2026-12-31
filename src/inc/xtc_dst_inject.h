@@ -1127,4 +1127,13 @@
  */
 #define XTC_DST_BUG_SUP_GIVEUP_NOBOUND 295
 
+/*
+ * 296 SUP_GIVEUP_KEEPBOUND: a give-up's drain that an xtc_app_shutdown
+ * took over still ends at the give-up's bound, so the supervisor kills
+ * children the shutdown is still waiting for, and the shutdown's report
+ * counts them as drained (test_sim_sup_strategy: "a drain that a
+ * shutdown took over was cut at the give-up's bound").
+ */
+#define XTC_DST_BUG_SUP_GIVEUP_KEEPBOUND 296
+
 #endif /* XTC_DST_INJECT_H */

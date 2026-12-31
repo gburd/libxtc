@@ -97,8 +97,11 @@ test_sim_sup_strategy   2          1   bug27 SUP_NOHOOK: a killed supervisor lef
 # p182/d68 (davros report 68).  Seed 1 FAILS on the tree before
 # xtc_sup_opts_t.give_up_drain_ns ("a give-up killed a child it had not
 # asked to drain (3 of 3)") and on each planted build: bug 294
-# SUP_GIVEUP_NODRAIN, bug 295 SUP_GIVEUP_NOBOUND.
-test_sim_sup_strategy   1          1   bug294/295: a give-up with a drain asks its live children first and stops a deaf one at the bound; added with "sup: drain the children before a give-up stops them"
+# SUP_GIVEUP_NODRAIN, bug 295 SUP_GIVEUP_NOBOUND, and bug 296
+# SUP_GIVEUP_KEEPBOUND (a drain that a shutdown took over was cut at the
+# give-up's bound: the tree before "sup: a shutdown takes over a
+# give-up's drain" fails the same way).
+test_sim_sup_strategy   1          1   bug294/295/296: a give-up with a drain asks its live children first, stops a deaf one at the bound, and leaves the bound to a shutdown that took the drain over; added with "sup: drain the children before a give-up stops them"
 test_sim_launch         1          1   bug28 LAUNCH_EATMAIL: xtc_launch freed the caller's queued DOWN and mail; fixed "orc: library calls take only their own reply from the caller's mailbox"
 # p166/sup (2.2).  The send-wait DST runs under the simulator's net latency;
 # seed 1 FAILED on db5a2408 (a send told XTC_OK dropped at its deferred

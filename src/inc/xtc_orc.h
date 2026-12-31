@@ -197,12 +197,23 @@ typedef struct xtc_sup_opts {
 	 * child that owns other procs (a listener and its request procs)
 	 * can end them before the supervisor's loop stops; without a drain
 	 * such procs are never told.  xtc_sup_stop and xtc_app_stop end
-	 * the drain at once; an xtc_app_shutdown meanwhile runs its own
-	 * drain (a child may be asked twice) and ends this one with its
-	 * stop.  A nested supervisor (xtc_sup_child_main) drains its own
-	 * children first and then exits with XTC_E_RESOURCE.  0 = no drain:
-	 * the children are killed at once, as through v2026.12.26.
-	 * Negative is XTC_E_INVAL.
+	 * the drain at once.  An xtc_app_shutdown meanwhile (a signal's
+	 * too, xtc_app_drain_on_signal) takes the drain over: the children
+	 * are asked a second time and get the shutdown's drain_ns, not what
+	 * is left of this bound, whichever is the shorter.  A nested
+	 * supervisor (xtc_sup_child_main) drains its own children first and
+	 * then exits with XTC_E_RESOURCE; NB: no shutdown takes that drain
+	 * over, so a nested supervisor still kills its children at its own
+	 * bound, however long the app's shutdown would have waited.
+	 *
+	 * Only an exceeded restart intensity drains.  A supervisor that
+	 * stops itself for another reason (a group restart that cannot
+	 * finish, because a killed sibling is still there after the 5 s
+	 * cleanup wait or a respawn failed) kills its children at once, as
+	 * xtc_sup_stop does.
+	 *
+	 * 0 = no drain: the children are killed at once, as through
+	 * v2026.12.26.  Negative is XTC_E_INVAL.
 	 */
 	int64_t give_up_drain_ns;
 } xtc_sup_opts_t;

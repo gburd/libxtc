@@ -31,7 +31,10 @@
  *	    them to finish before it stops them (planted as
  *	    SUP_GIVEUP_NODRAIN), restarts nothing meanwhile, and stops a
  *	    child that ignores the request when the bound has passed, not
- *	    before and not later (planted as SUP_GIVEUP_NOBOUND).
+ *	    before and not later (planted as SUP_GIVEUP_NOBOUND).  A drain
+ *	    that a shutdown has taken over (what xtc_app_shutdown does
+ *	    first) no longer ends at that bound, but at the shutdown's stop
+ *	    (planted as SUP_GIVEUP_KEEPBOUND).
  *
  *	  - on_child_down (2.2): every child death the supervisor owns is
  *	    reported to the hook exactly once -- the crashed child, the
@@ -80,6 +83,10 @@ static xtc_supervisor_t *g_sup;
  * spends the restart budget, and the give-up is its third death. */
 #define DRAIN_NS (50 * 1000 * 1000LL)
 #define DRAIN_SLACK_NS (10 * 1000 * 1000LL)
+/* The takeover: 10 ms into the drain, and its stop 150 ms into it. */
+#define TAKE_AT_NS (10 * 1000 * 1000LL)
+#define TAKE_STOP_NS (150 * 1000 * 1000LL)
+static int g_takeover;
 static int64_t g_drain_ns;
 static int64_t g_gave_up_at;      /* the give-up, from on_child_down */
 static int64_t g_dead_at[N_KIDS]; /* each slot's exit after it */
@@ -168,6 +175,24 @@ drain_kid(void *arg)
 		    1000 * 1000LL);
 		return;
 	}
+}
+
+/* sup.c, internal: what xtc_app_shutdown calls before its own drain.
+ * A simulated run has no xtc_app_run, so no xtc_app_shutdown. */
+void __xtc_sup_keep_draining(xtc_supervisor_t *sup);
+
+/* A shutdown that arrives during the give-up's drain: it takes the
+ * drain over, and stops the supervisor long after the drain's bound. */
+static void
+taker(void *arg)
+{
+	(void)arg;
+	while (g_gave_up_at == 0)
+		(void)xtc_proc_sleep(1000 * 1000LL);
+	(void)xtc_proc_sleep(TAKE_AT_NS);
+	__xtc_sup_keep_draining(g_sup);
+	(void)xtc_proc_sleep(TAKE_STOP_NS - TAKE_AT_NS);
+	(void)xtc_sup_stop(g_sup);
 }
 
 /* Kill child `victim` after a seeded delay, then settle and stop the
@@ -353,6 +378,9 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 		ha.settle_ns = (g_drain_ns > 0 ? 500 : 30) * 1000 * 1000LL;
 		(void)xtc_proc_spawn(xtc_exec_loop(e, 1), hammer, &ha,
 		    NULL, NULL);
+		if (g_takeover)
+			(void)xtc_proc_spawn(xtc_exec_loop(e, 1), taker, NULL,
+			    NULL, NULL);
 	} else {
 		ra.victim = victim;
 		ra.reason = reason;
@@ -417,19 +445,23 @@ hook_ok(uint64_t seed, const char *what)
  * At its third death the three other children are alive; each is asked
  * to finish before any is stopped, slots 1 and 2 end by themselves, and
  * slot 3, which ignores the request, is stopped when the bound has
- * passed.  Returns 1 when all of it held, and the run's fingerprint.
+ * passed; or, with `takeover`, when the shutdown that took the drain
+ * over stops the supervisor, 150 ms into a drain bounded at 50 ms.
+ * Returns 1 when all of it held, and the run's fingerprint.
  */
 static int
-drain_ok(uint64_t seed, uint64_t *out_fp)
+drain_ok(uint64_t seed, int takeover, uint64_t *out_fp)
 {
 	int alive = 0, restarts = 0, rc, i, ok = 1;
 	uint64_t st = 0, fp;
-	int64_t took;
+	int64_t took, want = takeover ? TAKE_STOP_NS : DRAIN_NS;
 
 	g_drain_ns = DRAIN_NS;
+	g_takeover = takeover;
 	rc = run_scenario(seed, XTC_SUP_ONE_FOR_ONE, XTC_RESTART_PERMANENT, 0,
 	    99, 2, 5, 0, &alive, &restarts, &st);
 	g_drain_ns = 0;
+	g_takeover = 0;
 	took = g_dead_at[N_KIDS - 1] - g_gave_up_at;
 	fp = st * 1099511628211ull ^ (uint64_t)took;
 	for (i = 0; i < N_KIDS; i++)
@@ -462,12 +494,20 @@ drain_ok(uint64_t seed, uint64_t *out_fp)
 			ok = 0;
 		}
 	}
-	if (took > DRAIN_NS + DRAIN_SLACK_NS) {
+	if (takeover && took < want) {
+		printf("  seed 0x%016llx: a drain that a shutdown took over "
+		       "was cut at the give-up's bound (the deaf child was "
+		       "stopped after %lld us, the shutdown's stop came at "
+		       "%lld us)\n",
+		    (unsigned long long)seed, (long long)(took / 1000),
+		    (long long)(want / 1000));
+		ok = 0;
+	} else if (took > want + DRAIN_SLACK_NS) {
 		printf("  seed 0x%016llx: a give-up's drain outlasted its "
 		       "bound (the deaf child was stopped after %lld us, "
 		       "bound %lld us)\n",
 		    (unsigned long long)seed, (long long)(took / 1000),
-		    (long long)(DRAIN_NS / 1000));
+		    (long long)(want / 1000));
 		ok = 0;
 	} else if (took < DRAIN_NS) {
 		printf("  seed 0x%016llx: a give-up's drain ended before its "
@@ -585,11 +625,21 @@ main(int argc, char **argv)
 
 		/* --- GIVE-UP DRAIN: the children alive at a give-up are
 		 * asked to finish, within the bound; and it replays. --- */
-		if (!drain_ok(seed, &dfp))
+		if (!drain_ok(seed, 0, &dfp))
 			pass = 0;
-		else if (!drain_ok(seed, &dfp2) || dfp2 != dfp) {
+		else if (!drain_ok(seed, 0, &dfp2) || dfp2 != dfp) {
 			printf("  seed 0x%016llx: the give-up drain did not "
 			       "replay\n",
+			    (unsigned long long)seed);
+			pass = 0;
+		}
+		/* ... and one a shutdown takes over ends at the shutdown's
+		 * stop, not at the give-up's bound. */
+		if (!drain_ok(seed, 1, &dfp))
+			pass = 0;
+		else if (!drain_ok(seed, 1, &dfp2) || dfp2 != dfp) {
+			printf("  seed 0x%016llx: the taken-over drain did "
+			       "not replay\n",
 			    (unsigned long long)seed);
 			pass = 0;
 		}
@@ -636,7 +686,8 @@ main(int argc, char **argv)
 		printf(
 		    "OK: supervisor-strategy DST -- %d seeds, all strategy/"
 		    "policy/intensity invariants hold, a give-up with a drain "
-		    "asks its children first and keeps its bound, a "
+		    "asks its children first and keeps its bound unless a "
+		    "shutdown took the drain over, a "
 		    "supervisor killed at "
 		    "a seeded step takes its children with it, every child "
 		    "death reaches on_child_down once and before its "

@@ -116,6 +116,9 @@ struct xtc_supervisor {
 	int draining; /* a drain (nested, or a give-up's): restart nothing */
 	int64_t give_up_at; /* a give-up's drain ends then; 0 = none */
 	int gave_up;        /* the restart budget ran out */
+	/* __xtc_sup_keep_draining: give_up_at no longer ends the drain.
+	 * Atomic: stored by the thread of an xtc_app_shutdown. */
+	int keep_draining;
 	int n_pending; /* children whose restart waits (backoff) */
 #if XTC_DST_BUG(XTC_DST_BUG_SUP_LOCKPARK)
 	pthread_mutex_t        plant_lock;     /* 2.1.1's sup->lock shape */
@@ -499,18 +502,34 @@ __group_due(const struct xtc_supervisor *sup, int lo, int hi, int64_t due)
 	return due;
 }
 
+/*
+ * Whether a give-up's drain still ends at its bound (give_up_at).  Not
+ * once an xtc_app_shutdown has taken the drain over
+ * (__xtc_sup_keep_draining): its own drain and force phases bound the
+ * wait from then on, and it always ends in xtc_sup_stop.  Planted bug
+ * 296 (SUP_GIVEUP_KEEPBOUND) keeps the bound.
+ */
+static int
+__give_up_bounded(struct xtc_supervisor *sup)
+{
+	if (sup->give_up_at == 0)
+		return 0;
+	return XTC_DST_BUG(XTC_DST_BUG_SUP_GIVEUP_KEEPBOUND) ||
+	    !xtc_atomic_load_i32(&sup->keep_draining, xtc_mo_acquire);
+}
+
 /* How long the main loop may wait for mail: its 100 ms tick, or less
- * when a waiting restart falls due sooner. */
+ * when a waiting restart falls due, or a give-up's drain ends, sooner. */
 static int64_t
-__next_wait(const struct xtc_supervisor *sup)
+__next_wait(struct xtc_supervisor *sup)
 {
 	int64_t now = 0, t = 100LL * 1000 * 1000;
 	int i;
 
-	if (sup->n_pending == 0 && sup->give_up_at == 0)
+	if (sup->n_pending == 0 && !__give_up_bounded(sup))
 		return t;
 	(void)__os_clock_mono(&now);
-	if (sup->give_up_at != 0 && sup->give_up_at - now < t)
+	if (__give_up_bounded(sup) && sup->give_up_at - now < t)
 		t = sup->give_up_at > now ? sup->give_up_at - now : 0;
 	for (i = 0; i < sup->n_children; i++)
 		if (sup->children[i].pending && sup->children[i].due - now < t)
@@ -1067,14 +1086,15 @@ __give_up(struct xtc_supervisor *sup, int64_t now)
 	return __sup_drain(sup);
 }
 
-/* Whether a give-up's drain has used its bound: the children still
- * there are then stopped like any others. */
+/* Whether a give-up's drain has used its bound, if it still has one
+ * (__give_up_bounded): the children still there are then stopped like
+ * any others. */
 static int
-__give_up_over(const struct xtc_supervisor *sup)
+__give_up_over(struct xtc_supervisor *sup)
 {
 	int64_t now = 0;
 
-	if (sup->give_up_at == 0)
+	if (!__give_up_bounded(sup))
 		return 0;
 	(void)__os_clock_mono(&now);
 	return now >= sup->give_up_at;
@@ -1278,11 +1298,11 @@ __start_children(struct xtc_supervisor *sup)
 /* A nested supervisor's drain, and a give-up's: pass
  * XTC_APP_SHUTDOWN_MSG to every live child, and restart nothing from
  * now on.  Returns 1 when no child is left to wait for.  As in
- * xtc_app_shutdown, a child at its mailbox_cap
- * must still be asked, so the request takes CONTROL admission; only
- * the first drain sends it, which bounds it at one per child however
- * many requests reach this supervisor.  Planted bug 240 (DRAINCAP) sends
- * it as an ordinary message. */
+ * xtc_app_shutdown, a child at its mailbox_cap must still be asked, so
+ * the request takes CONTROL admission; only the first drain sends it,
+ * which bounds it at one per child however many requests reach this
+ * supervisor.  Planted bug 240 (DRAINCAP) sends it as an ordinary
+ * message. */
 static int
 __sup_drain(struct xtc_supervisor *sup)
 {
@@ -1747,6 +1767,26 @@ __xtc_sup_abandon_wait(xtc_supervisor_t *sup)
 	if (sup == NULL) return XTC_E_INVAL;
 	xtc_atomic_store_i32(&sup->abandon_wait, 1, xtc_mo_release);
 	return XTC_OK;
+}
+
+/*
+ * Internal, for xtc_app_shutdown: the caller takes over a drain that
+ * the supervisor may be running after a give-up (opts.give_up_drain_ns).
+ * From here on the give-up's bound does not end that drain; the caller
+ * does, with the xtc_sup_stop its force phase begins with.  Without
+ * this the supervisor killed, at its own bound, children that the
+ * shutdown was still waiting for, and the shutdown then counted them as
+ * drained.  Any thread.  No effect on a supervisor that is not in such
+ * a drain, nor on one whose bound has already passed: it is stopping.
+ * NB: the root only.  A nested supervisor in its own give-up drain
+ * still ends it at its own bound.
+ *
+ * PUBLIC: void __xtc_sup_keep_draining __P((xtc_supervisor_t *));
+ */
+void
+__xtc_sup_keep_draining(xtc_supervisor_t *sup)
+{
+	xtc_atomic_store_i32(&sup->keep_draining, 1, xtc_mo_release);
 }
 
 int

@@ -192,6 +192,27 @@ then returns
 which tells a give-up from a stop.
 A child that already handles the drain request needs no other code
 for it.
+An
+.Fn xtc_app_shutdown
+during that drain, or the one a signal starts
+.Pq Fn xtc_app_drain_on_signal ,
+takes it over: the children are asked again and get the shutdown's
+.Fa drain_ns ,
+whichever of the two bounds is the shorter, and the report is about
+that drain.
+The children of a nested supervisor that is in a give-up drain of its
+own are not covered; it stops them at its own bound
+.Pq Xr xtc_supervisor 3 .
+.Pp
+A give-up is an exceeded restart intensity.
+A root supervisor that stops itself for another reason, a group
+restart that could not finish, kills its children at once, and
+.Fn xtc_app_run
+returns
+.Dv XTC_OK ,
+with
+.Va give_up_drain_ns
+set or not.
 .Pp
 .Fn xtc_app_stop
 is NOT a drain.  It asks the root supervisor to stop and returns at
@@ -439,9 +460,11 @@ start, and, when
 .Fa opts.sup->give_up_drain_ns
 is set,
 .Dv XTC_E_RESOURCE
-when the root supervisor gave up.
+when the root supervisor gave up (its restart intensity was exceeded).
 Without that option a give-up returns
-.Dv XTC_OK .
+.Dv XTC_OK ,
+and so does a root supervisor that stopped itself because a group
+restart could not finish.
 .Pp
 .Fn xtc_app_shutdown
 returns

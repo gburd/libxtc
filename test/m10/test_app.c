@@ -1313,11 +1313,25 @@ test_app_wait_children_fail(const MunitParameter p[], void *d)
  * listener: it is killed, the request is still parked when the loop
  * stops and is freed without unwinding, and the run returns XTC_OK.
  * An xtc_app_shutdown that arrives during the supervisor's drain asks
- * the children again and ends that drain with its own stop.
+ * the children again and takes that drain over: the children get the
+ * shutdown's drain_ns, not what is left of give_up_drain_ns, whichever
+ * is the shorter.
  */
-enum { GQ_DRAIN, GQ_OFF, GQ_SHUTDOWN };
+enum {
+	GQ_DRAIN,    /* the listener finishes when the give-up asks it */
+	GQ_OFF,      /* give_up_drain_ns 0 */
+	GQ_SHUTDOWN, /* a deaf listener; a shutdown shorter than the drain */
+	GQ_TAKEOVER, /* a shutdown longer than the drain; the listener needs
+	              * longer than the drain's bound */
+	GQ_SIGNAL    /* GQ_TAKEOVER by xtc_app_drain_on_signal */
+};
+/* The last two: give_up_drain_ns, and how long after the give-up asked
+ * it their listener ends. */
+#define GQ_BOUND (1000 * MS)
+#define GQ_WORK (1500 * MS)
 static xtc_app_t *g_gq_app;
-static int g_gq_how, g_gq_shutdown_rc;
+static int g_gq_how, g_gq_shutdown_rc, g_gq_kind;
+static int64_t g_gq_asked_at, g_gq_down_at; /* the listener's */
 static xtc_app_drain_report_t g_gq_rep;
 static int g_gq_told, g_gq_left; /* g_gq_left: the request's exit hook ran */
 
@@ -1347,6 +1361,33 @@ gq_request(void *arg)
 	    XTC_PID_NONE, XTC_FOREVER, &p);
 }
 
+/* GQ_TAKEOVER, GQ_SIGNAL: the give-up has asked the listener.  Wait for
+ * the shutdown's request, which comes once the shutdown has taken the
+ * drain over, then work until well past the give-up's bound. */
+static void
+gq_work_past_bound(void)
+{
+	void *m;
+	size_t sz;
+	int64_t left;
+	int drain = 0;
+
+#if !defined(_WIN32)
+	if (g_gq_how == GQ_SIGNAL)
+		(void)kill(getpid(), SIGTERM);
+#endif
+	while (!drain) {
+		if (xtc_recv(&m, &sz, -1) != XTC_OK)
+			continue;
+		drain = xtc_app_is_shutdown_msg(m, sz);
+		__os_free(m);
+	}
+	xtc_atomic_fetch_add_i32(&g_gq_told, 1, xtc_mo_seq_cst);
+	left = g_gq_asked_at + GQ_WORK - xtc_clock_mono();
+	if (left > 0)
+		(void)xtc_proc_sleep(left);
+}
+
 static void
 gq_listener(void *arg)
 {
@@ -1371,24 +1412,41 @@ gq_listener(void *arg)
 		if (g_gq_how != GQ_SHUTDOWN)
 			break;
 	}
+	g_gq_asked_at = xtc_clock_mono();
+	if (g_gq_how == GQ_TAKEOVER || g_gq_how == GQ_SIGNAL)
+		gq_work_past_bound();
 	/* End the request, and wait until it has left (its DOWN). */
 	(void)xtc_exit_pid(req, 1);
 	if (xtc_recv(&m, &sz, -1) == XTC_OK)
 		__os_free(m);
 }
 
-/* GQ_SHUTDOWN: once the supervisor's drain has asked the listener,
- * shut the app down, with 20 ms for its own drain. */
+/* How the listener ended. */
+static void
+gq_down(xtc_supervisor_t *sup, const xtc_child_spec_t *spec,
+    const xtc_down_info_t *info, void *user)
+{
+	(void)sup;
+	(void)user;
+	if (spec->fn != gq_listener)
+		return;
+	g_gq_kind = (int)info->kind;
+	g_gq_down_at = xtc_clock_mono();
+}
+
+/* Once the supervisor's drain has asked the listener, shut the app
+ * down: with 500 ms for its own drain (GQ_SHUTDOWN: long enough for the
+ * listener to read the second request on a loaded host), or with 30 s
+ * (GQ_TAKEOVER). */
 static void *
 gq_shutdown_thread(void *arg)
 {
-	xtc_app_drain_report_t init = XTC_APP_DRAIN_REPORT_INIT;
+	int64_t drain_ns = g_gq_how == GQ_SHUTDOWN ? 500 * MS : 30000 * MS;
 	(void)arg;
 	while (xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst) == 0)
 		(void)xtc_thrd_sleep_ns(1 * MS);
-	g_gq_rep = init;
 	g_gq_shutdown_rc =
-	    xtc_app_shutdown(g_gq_app, 20 * MS, 5000 * MS, &g_gq_rep);
+	    xtc_app_shutdown(g_gq_app, drain_ns, 5000 * MS, &g_gq_rep);
 	return NULL;
 }
 
@@ -1398,17 +1456,25 @@ gq_run(int how)
 	xtc_app_opts_t ao = XTC_APP_OPTS_INIT;
 	xtc_sup_opts_t so = XTC_SUP_OPTS_INIT;
 	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
+	xtc_app_drain_report_t init = XTC_APP_DRAIN_REPORT_INIT;
 	pthread_t th;
-	int rc;
+	int rc, threaded = how == GQ_SHUTDOWN || how == GQ_TAKEOVER;
 
 	g_gq_how = how;
-	g_gq_shutdown_rc = -1;
+	g_gq_shutdown_rc = g_gq_kind = -1;
+	g_gq_asked_at = g_gq_down_at = 0;
+	g_gq_rep = init;
 	xtc_atomic_store_i32(&g_gq_told, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_gq_left, 0, xtc_mo_seq_cst);
 	ao.no_tuning_check = 1;
 	so.max_restarts = 1;
 	so.period_ns = 60LL * 1000 * MS;
-	so.give_up_drain_ns = how == GQ_OFF ? 0 : 60LL * 1000 * MS;
+	so.on_child_down = gq_down;
+	so.give_up_drain_ns = 60LL * 1000 * MS;
+	if (how == GQ_OFF)
+		so.give_up_drain_ns = 0;
+	if (how == GQ_TAKEOVER || how == GQ_SIGNAL)
+		so.give_up_drain_ns = GQ_BOUND;
 	ao.sup = &so;
 	kids[0].name = "listener";
 	kids[0].fn = gq_listener;
@@ -1418,17 +1484,42 @@ gq_run(int how)
 	kids[1].policy = XTC_RESTART_TRANSIENT;
 	munit_assert_int(xtc_app_create(&ao, &g_gq_app), ==, XTC_OK);
 	munit_assert_int(xtc_app_start(g_gq_app, kids, 2), ==, XTC_OK);
-	if (how == GQ_SHUTDOWN) {
+	if (how == GQ_SIGNAL) {
+		rc = xtc_app_drain_on_signal(g_gq_app, 30000 * MS, 5000 * MS,
+		    &g_gq_rep);
+		munit_assert_int(rc, ==, XTC_OK);
+	}
+	if (threaded) {
 		rc = pthread_create(&th, NULL, gq_shutdown_thread, NULL);
 		munit_assert_int(rc, ==, 0);
 	}
 	rc = xtc_app_run(g_gq_app);
-	if (how == GQ_SHUTDOWN)
+	if (threaded)
 		munit_assert_int(pthread_join(th, NULL), ==, 0);
 	munit_assert_int(xtc_sup_n_restarts(xtc_app_supervisor(g_gq_app)), ==,
 	    1);
 	xtc_app_destroy(g_gq_app);
 	return rc;
+}
+
+/* The shutdown's drain, not the give-up's bound, decided when the
+ * listener ended: it was asked twice, finished by itself after that
+ * bound, and both children (the worker died before) are reported
+ * drained. */
+static void
+gq_took_over(void)
+{
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_told, xtc_mo_seq_cst), ==,
+	    2);
+	munit_assert_int(g_gq_kind, ==, XTC_DOWN_KIND_CLEAN);
+	munit_assert_int64(g_gq_down_at - g_gq_asked_at, >, GQ_BOUND);
+	munit_assert_int(xtc_atomic_load_i32(&g_gq_left, xtc_mo_seq_cst), ==,
+	    1);
+	munit_assert_int(g_gq_rep.n_children, ==, 2);
+	munit_assert_int(g_gq_rep.n_drained, ==, 2);
+	munit_assert_int(g_gq_rep.n_forced, ==, 0);
+	munit_assert_int(g_gq_rep.n_survivors, ==, 0);
+	munit_assert_int64(g_gq_rep.elapsed_ns, <, 20000 * MS);
 }
 
 static MunitResult
@@ -1450,7 +1541,7 @@ test_app_giveup_drain(const MunitParameter p[], void *d)
 	    0);
 
 	/* A shutdown during the 60 s drain: the deaf listener is asked a
-	 * second time, forced after the shutdown's own 20 ms, and the
+	 * second time, forced after the shutdown's own 500 ms, and the
 	 * supervisor's drain ends with it. */
 	munit_assert_int(gq_run(GQ_SHUTDOWN), ==, XTC_E_RESOURCE);
 	munit_assert_int(g_gq_shutdown_rc, ==, XTC_OK);
@@ -1459,6 +1550,18 @@ test_app_giveup_drain(const MunitParameter p[], void *d)
 	munit_assert_int(g_gq_rep.n_forced, ==, 1);
 	munit_assert_int(g_gq_rep.n_survivors, ==, 0);
 	munit_assert_int64(g_gq_rep.elapsed_ns, <, 5000 * MS);
+
+	/* A 30 s shutdown during a 1 s drain: the listener, which needs
+	 * 1.5 s, is not killed at the 1 s.  It finishes, and the report
+	 * that calls it drained is true. */
+	munit_assert_int(gq_run(GQ_TAKEOVER), ==, XTC_E_RESOURCE);
+	munit_assert_int(g_gq_shutdown_rc, ==, XTC_OK);
+	gq_took_over();
+#if !defined(_WIN32)
+	/* The same when a signal starts the shutdown. */
+	munit_assert_int(gq_run(GQ_SIGNAL), ==, XTC_E_RESOURCE);
+	gq_took_over();
+#endif
 	return MUNIT_OK;
 }
 

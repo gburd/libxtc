@@ -115,6 +115,7 @@ write_cases() {
 		"35;test_sim_sup_strategy;0;1;on_child_down missed deaths" \
 		"294;test_sim_sup_strategy;0;1;a give-up killed a child it had not asked to drain" \
 		"295;test_sim_sup_strategy;0;1;a give-up's drain outlasted its bound" \
+		"296;test_sim_sup_strategy;0;1;a drain that a shutdown took over was cut at the give-up's bound" \
 		"44;test_sim_app;0;1;a monitored name outlived its proc" \
 		"45;test_sim_demonitor;0;1;a DOWN arrived after xtc_demonitor returned XTC_OK" \
 		"46;test_sim_sup_name;0;1;a name wait was not woken by the registration" \
@@ -368,6 +369,9 @@ write_cases() {
 # 295 SUP_GIVEUP_NOBOUND sup.c sets no end to a give-up's drain -> a
 #               child that ignores the request is stopped when the bound
 #               has passed
+# 296 SUP_GIVEUP_KEEPBOUND sup.c ends a give-up's drain at its bound
+#               although a shutdown took the drain over -> such a drain
+#               ends at the shutdown's stop
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

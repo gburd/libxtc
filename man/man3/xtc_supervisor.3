@@ -209,14 +209,32 @@ returns
 while it lasts.
 An
 .Xr xtc_app_shutdown 3
-that arrives meanwhile runs its own drain, so a child may get the
-request twice, and its stop ends this one.
+that arrives meanwhile, a signal's included, takes the drain over:
+the children get the request a second time and have the shutdown's
+.Fa drain_ns ,
+not what is left of
+.Va give_up_drain_ns ,
+whichever of the two is the shorter.
 A nested supervisor
 .Pq Fn xtc_sup_child_main
 drains its own children the same way before it exits with
 .Er XTC_E_RESOURCE .
+No shutdown takes that drain over: a nested supervisor stops its
+children at its own bound, however long the app's shutdown would have
+waited.
 The default, 0, is no drain; a negative value is
 .Er XTC_E_INVAL .
+.Pp
+Only an exceeded restart intensity drains.
+A supervisor also stops itself when a group restart
+.Pq one_for_all, rest_for_one
+cannot finish, because a sibling it killed is still there after the
+5 second cleanup wait or because a respawn failed.
+It then kills its children at once, as
+.Fn xtc_sup_stop
+does, with
+.Va give_up_drain_ns
+set or not.
 The hook
 .Va on_child_down
 sees a child that finished on the request as

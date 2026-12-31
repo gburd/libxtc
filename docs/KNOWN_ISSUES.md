@@ -54,7 +54,14 @@ that gives up send every live child `XTC_APP_SHUTDOWN_MSG`, the request
 long for them to end, serving its mailbox meanwhile.  Then it stops as
 before: a child still there is killed.  `xtc_sup_stop` and
 `xtc_app_stop` end the drain at once, and `xtc_sup_add_child` returns
-`XTC_E_STATE` while it lasts.  An app whose root supervisor
+`XTC_E_STATE` while it lasts.  An `xtc_app_shutdown` that arrives
+during the drain, or the one a signal starts, takes it over: the
+children are asked again and get the shutdown's `drain_ns`, whichever
+of the two bounds is the shorter.  (Without that the supervisor killed
+them at its own bound while the shutdown was still waiting, and the
+shutdown reported them as drained: a give-up bound of 1 s, a 30 s
+shutdown, and a child that needs 1.5 s gave a child killed at 1 s and
+a report of 2 drained, 0 forced.)  An app whose root supervisor
 gave up with the option set returns `XTC_E_RESOURCE` from
 `xtc_app_run`, the code a nested supervisor already exits with, so a
 caller can tell a give-up from a stop.  A child that already handles
@@ -77,11 +84,28 @@ bytes.
 
 `/m10/sup/give_up_drain` and `/m10.5/app/giveup_drain` cover a child
 that finishes, one that ignores the request and is killed at the
-bound, a stop and an `xtc_app_shutdown` during the drain, a nested
-supervisor, the option off, and a caller built before the field.
-`test_sim_sup_strategy` checks under DST that every child alive at a
-give-up is asked before any is stopped and that a deaf one is stopped
-at the bound (planted as 294 and 295).
+bound, a stop during the drain, an `xtc_app_shutdown` during it that
+is shorter than the drain and one that is longer (from a thread and
+from `SIGTERM`), a nested supervisor, the option off, and a caller
+built before the field.  `test_sim_sup_strategy` checks under DST that
+every child alive at a give-up is asked before any is stopped, that a
+deaf one is stopped at the bound, and that a drain a shutdown took
+over ends at the shutdown's stop (planted as 294, 295, and 296).
+
+Not covered, and stated in the header and the man pages:
+
+- A nested supervisor (`xtc_sup_child_main`) that is in a give-up
+  drain of its own is not taken over by a shutdown.  It stops its
+  children at its own bound: with a bound of 300 ms, a grandchild that
+  needs 1 s, and a 30 s shutdown, the grandchild is killed 300 ms after
+  it was asked.
+- Only an exceeded restart intensity drains.  A supervisor that stops
+  itself because a group restart could not finish (a sibling it killed
+  is still there after the 5 second cleanup wait, or a respawn failed)
+  kills its children at once, and as an app's root returns `XTC_OK`
+  from `xtc_app_run`.
+- A child cannot tell a give-up from an ordinary shutdown: the message
+  is the same.  Only `xtc_app_run`'s return says it, afterwards.
 
 Not done: a callback at the give-up (the report's first shape).  It
 would tell an application the reason a moment before the drain request
