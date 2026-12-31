@@ -126,7 +126,10 @@ next step after `xtc_app_start` failed), with or without an
 `xtc_app_stop`, on one loop or on an executor; one run on a loop that
 was stopped before its first step; and one whose loop was stopped
 under the live supervisor with `xtc_loop_stop`.  The report's probe
-measured 5000 ms in each, 5 of 5 runs.
+has three of these (never run, stopped and never run, a loop stopped
+before its first step) and measured 5000 ms in each, 5 of 5 runs.  A
+variant of it measured the same 5000 ms and 684 bytes for the other
+two, the executor and the loop stopped under the live supervisor.
 
 When the app owns its loop or executor and no thread is running it,
 `xtc_app_destroy` now tries the join once and, if the supervisor has
@@ -144,6 +147,13 @@ another thread is still running (the 5 seconds), and an app on a
 borrowed loop, where a supervisor that has not exited can still run
 when the embedder runs the loop again, so the destroy waits 5 seconds
 and then leaves the app allocated.
+
+Not fixed: a nested supervisor (`xtc_sup_child_main`) whose loop is
+stopped under it.  It is a process like any other on the loop, freed
+without unwinding, and its handle is its own to free at its exit,
+which never comes: 716 bytes in 5 allocations for each, with one
+child, which LeakSanitizer reports.  The root's handle no longer
+leaks beside it, and the destroy no longer waits.
 
 `/m10.5/app/destroy_unrun` destroys an app in each of seven such
 states, bounds each destroy at 1 second, and requires the allocation
