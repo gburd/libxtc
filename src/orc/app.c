@@ -15,9 +15,11 @@
 #include "xtc_proc.h"
 #include "os_tuning.h"
 #include "xtc_dst_inject.h"
+#include "loop_int.h" /* loop->running: xtc_app_destroy */
 
-/* sup.c, internal: stop the root supervisor's child-cleanup wait, and
- * start it with an exit callback. */
+/* sup.c, internal: stop the root supervisor's child-cleanup wait, start
+ * it with an exit callback, and free it once its loop is destroyed. */
+void __xtc_sup_loop_gone(xtc_supervisor_t *sup);
 int __xtc_sup_abandon_wait(xtc_supervisor_t *sup);
 int __xtc_sup_start_rc(const xtc_supervisor_t *sup);
 int __xtc_sup_start_ex(xtc_loop_t *loop, const xtc_sup_opts_t *opts,
@@ -839,17 +841,24 @@ out:
 void
 xtc_app_destroy(xtc_app_t *a)
 {
-	int joined = 1;
+	int joined = 1, idle;
 	if (a == NULL) return;
 	if (a->sig_armed) {
 		(void)pthread_mutex_lock(&g_sig_lock);
 		__drain_disarm();
 		(void)pthread_mutex_unlock(&g_sig_lock);
 	}
+	/* The supervisor exits on its own fiber, so a join can end only
+	 * while a thread runs its loop.  When none does and the loop is the
+	 * app's own, nothing will run it again (the app was never run, or
+	 * its loop was stopped under the supervisor): try once, and free
+	 * the supervisor below, after its loop. */
+	idle = (a->owns_loop || a->exec != NULL) &&
+	    !xtc_atomic_load_i32(&a->loop->running, xtc_mo_acquire);
 	/* Best-effort: if the supervisor is still alive we let the
 	 * caller handle that.  Join with a generous timeout. */
-	if (a->root != NULL &&
-	    xtc_sup_join(a->root, 5LL * 1000 * 1000 * 1000) != XTC_OK)
+	if (a->root != NULL && xtc_sup_join(a->root, idle ? XTC_NOWAIT :
+	    5LL * 1000 * 1000 * 1000) != XTC_OK)
 		joined = 0;
 	/* A supervisor that did not exit on a BORROWED loop can still run
 	 * when the embedder next runs that loop, and its exit callback
@@ -862,6 +871,8 @@ xtc_app_destroy(xtc_app_t *a)
 	 * reaper, frozen by the stop) holds it. */
 	if (a->exec) xtc_exec_destroy(a->exec);
 	if (a->loop && a->owns_loop) xtc_loop_destroy(a->loop);
+	if (!joined && idle)
+		__xtc_sup_loop_gone(a->root);
 	if (a->reg)
 		xtc_reg_destroy(a->reg);
 	if (a->specs) __os_free(a->specs);

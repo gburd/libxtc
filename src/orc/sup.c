@@ -658,11 +658,11 @@ __wait_children_gone(struct xtc_supervisor *sup, int lo, int hi,
 }
 
 /*
- * __wait_children_gone for a group restart, which owns `old` (freed
- * here; calloc'd, so the slots outside [lo, hi) are XTC_PID_NONE).  The
- * wait sleeps, and a kill of the supervisor unwinds out of it: `old` is
- * published in sup->restart_old meanwhile, so the exit hook waits for
- * those children too and frees it.
+ * __wait_children_gone for a group restart or a stop, which owns `old`
+ * (freed here; calloc'd, so the slots outside [lo, hi) are
+ * XTC_PID_NONE).  The wait sleeps, and a kill of the supervisor unwinds
+ * out of it: `old` is published in sup->restart_old meanwhile, so the
+ * exit hook waits for those children too and frees it.
  */
 static int
 __wait_children_gone_owned(struct xtc_supervisor *sup, int lo, int hi,
@@ -904,9 +904,9 @@ __sup_stop_children(struct xtc_supervisor *sup)
 	xtc_pid_t *old = NULL, *rold = sup->restart_old;
 	int k;
 
-	/* Killed inside a group restart's wait (rold != NULL): the children
-	 * that restart killed are marked dead but may still be cleaning up,
-	 * so they are waited for too. */
+	/* Killed inside the wait of a group restart or of the body's stop
+	 * (rold != NULL): the children it killed are marked dead but may
+	 * still be cleaning up, so they are waited for too. */
 	sup->restart_old = NULL;
 
 	/*
@@ -939,10 +939,8 @@ __sup_stop_children(struct xtc_supervisor *sup)
 	}
 	if (rold != NULL)
 		__os_free(rold);
-	if (old != NULL) {
-		(void)__wait_children_gone(sup, 0, sup->n_children, old);
-		__os_free(old);
-	}
+	if (old != NULL)
+		(void)__wait_children_gone_owned(sup, 0, sup->n_children, old);
 	/* Children killed by this stop (and by an interrupted group
 	 * restart): report their DOWNs before announcing the stop.  Only a
 	 * live mailbox receives them, so this reports on the body's stop
@@ -972,6 +970,8 @@ __sup_free(struct xtc_supervisor *sup)
 	__os_free(sup->child_restarts);
 	__os_free(sup->children);
 	__os_free(sup->recent_restarts);
+	/* Set only in a supervisor frozen inside a cleanup wait. */
+	__os_free(sup->restart_old);
 	__os_free(sup);
 }
 
@@ -1703,6 +1703,22 @@ xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns)
 		return (rc == XTC_E_AGAIN) ? XTC_E_AGAIN : rc;   /* still running */
 	__sup_release(sup);
 	return XTC_OK;
+}
+
+/*
+ * Internal, for xtc_app_destroy: free a supervisor that has not exited
+ * and whose loop has been destroyed.  Its proc was freed with the loop,
+ * unrun, so the exit hook that signals `stopped` and releases the other
+ * half of the handle never runs: a join would wait for nothing and free
+ * nothing.  NB: only when no thread could have run the supervisor
+ * between the caller's last failed join and the destroy of its loop.
+ *
+ * PUBLIC: void __xtc_sup_loop_gone __P((xtc_supervisor_t *));
+ */
+void
+__xtc_sup_loop_gone(xtc_supervisor_t *sup)
+{
+	__sup_free(sup);
 }
 
 int xtc_sup_n_children(const xtc_supervisor_t *sup) {
