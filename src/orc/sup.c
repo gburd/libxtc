@@ -505,9 +505,11 @@ __group_due(const struct xtc_supervisor *sup, int lo, int hi, int64_t due)
 /*
  * Whether a give-up's drain still ends at its bound (give_up_at).  Not
  * once an xtc_app_shutdown has taken the drain over
- * (__xtc_sup_keep_draining): its own drain and force phases bound the
- * wait from then on, and it always ends in xtc_sup_stop.  Planted bug
- * 296 (SUP_GIVEUP_KEEPBOUND) keeps the bound.
+ * (__xtc_sup_keep_draining): its own drain phase bounds the wait from
+ * then on, and the xtc_sup_stop after it ends the drain.  NB: that
+ * holds only because xtc_app_shutdown masks its calling proc; a caller
+ * killed half way would leave this drain with no bound at all.  Planted
+ * bug 296 (SUP_GIVEUP_KEEPBOUND) keeps the bound.
  */
 static int
 __give_up_bounded(struct xtc_supervisor *sup)
@@ -1776,8 +1778,10 @@ __xtc_sup_abandon_wait(xtc_supervisor_t *sup)
  * does, with the xtc_sup_stop its force phase begins with.  Without
  * this the supervisor killed, at its own bound, children that the
  * shutdown was still waiting for, and the shutdown then counted them as
- * drained.  Any thread.  No effect on a supervisor that is not in such
- * a drain, nor on one whose bound has already passed: it is stopping.
+ * drained.  Any thread.  The flag stays set, so a give-up that comes
+ * after this call is not ended by its bound either: the shutdown is
+ * already draining the same children.  No effect on a supervisor whose
+ * bound has already passed: it is stopping.
  * NB: the root only.  A nested supervisor in its own give-up drain
  * still ends it at its own bound.
  *

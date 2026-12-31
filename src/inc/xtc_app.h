@@ -103,6 +103,15 @@ typedef struct xtc_app_opts {
  * (xtc_sup_add_child) are not drained or reported: the supervisor stop
  * in step 3 kills them.
  *
+ * CALLED FROM A PROC, the shutdown masks that proc (as xtc_mask_enter)
+ * until it is done: a kill of the caller meanwhile is deferred, and
+ * takes effect as the call ends, so the call then does not return
+ * (*report is written first).  Through v2026.12.26 such a kill ended
+ * the shutdown half way: the supervisor was never stopped, no second
+ * shutdown was admitted, and xtc_app_run did not return.  A child that
+ * waits for the calling proc to leave before it finishes cannot be
+ * seen to drain, and is force-cancelled after drain_ns.
+ *
  * MULTI-LOOP LIMIT: the supervisor stops the executor the moment it
  * exits (step 3), so a child force-cancelled on a multi-loop app may be
  * frozen before its cleanup completes; it is then reported as a
@@ -111,10 +120,13 @@ typedef struct xtc_app_opts {
  *
  * DURING A GIVE-UP'S DRAIN (xtc_sup_opts_t.give_up_drain_ns) the root
  * supervisor has already asked the children once, with its own bound.
- * The shutdown takes that drain over: it asks them again, and they get
- * drain_ns from here, not what was left of the supervisor's bound.  The
- * children of a nested supervisor (xtc_sup_child_main) that is in a
- * give-up drain of its own are not covered: it stops them at its bound.
+ * The shutdown takes that drain over: it asks the static children
+ * again, and they get drain_ns from here, not what was left of the
+ * supervisor's bound.  A give-up that comes after the shutdown began
+ * is taken over likewise.  A dynamic child is not asked again; step 3
+ * kills it.  The children of a nested supervisor (xtc_sup_child_main)
+ * that is in a give-up drain of its own are not covered: it stops them
+ * at its bound.
  *
  * PROCS THE APP DID NOT START ARE NOT DRAINED.  A proc spawned on the
  * app's loop or executor by a child or by the application (a request

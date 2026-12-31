@@ -264,6 +264,36 @@ time, and timing has nothing to do with it.  The test now fails in
 that case, except on a macOS ucontext build, where it skips and says
 why.
 
+## FIXED (main): a kill of the process that runs xtc_app_shutdown left the app running
+
+`xtc_app_shutdown` may be called from a process on the app's loop (on
+a single-loop app, from any process that is not one of its children).
+It parks while it waits for the children.  A kill of the caller during
+that wait unwound it out of the shutdown: the supervisor was never
+stopped, the loop never halted, and a second shutdown is refused, so
+`xtc_app_run` did not return.  A child that ends the processes it owns
+when it takes `XTC_APP_SHUTDOWN_MSG`, which is what `xtc_app.h` tells
+such a child to do, kills a request process that called the shutdown
+in just that way: the app ran on for good, 3 of 3 runs.  This is older
+than the give-up drain (the entry below); 2.9.1 does the same.  With
+the give-up drain it reached one more case: a shutdown that had taken
+over a give-up's drain and was then killed left that drain with no
+bound.
+
+`xtc_app_shutdown` now masks a calling process from the moment it is
+admitted until it is done, as `xtc_mask_enter` does.  A kill meanwhile
+is deferred and takes effect as the call ends: the shutdown completes,
+the report is written, `xtc_app_run` returns, and the call itself does
+not return.  A child that waits for the caller to leave before it
+finishes is no longer seen to drain, and is force-cancelled after
+`drain_ns`; before, it could not be seen to drain either, since the
+shutdown that would have seen it was gone.
+
+`/m10.5/app/shutdown_caller_killed` is that listener and its request,
+with the listener returning at once and with it waiting for the
+request.  It fails before (the run does not return within 10 seconds)
+and passes now.
+
 ## ADDED (main): a supervisor that gives up can drain its children first
 
 davros report 68.  When a supervisor's restart budget ran out it killed
@@ -314,13 +344,15 @@ before: a child still there is killed.  `xtc_sup_stop` and
 `xtc_app_stop` end the drain at once, and `xtc_sup_add_child` returns
 `XTC_E_STATE` while it lasts.  An `xtc_app_shutdown` that arrives
 during the drain, or the one a signal starts, takes it over: the
-children are asked again and get the shutdown's `drain_ns`, whichever
-of the two bounds is the shorter.  (Without that the supervisor killed
-them at its own bound while the shutdown was still waiting, and the
-shutdown reported them as drained: a give-up bound of 1 s, a 30 s
-shutdown, and a child that needs 1.5 s gave a child killed at 1 s and
-a report of 2 drained, 0 forced.)  An app whose root supervisor
-gave up with the option set returns `XTC_E_RESOURCE` from
+static children are asked again and get the shutdown's `drain_ns`,
+whichever of the two bounds is the shorter; a give-up that comes after
+the shutdown has begun is taken over in the same way, and a dynamic
+child is killed at the shutdown's stop, as always.  (Without that the
+supervisor killed them at its own bound while the shutdown was still
+waiting, and the shutdown reported them as drained: a give-up bound
+of 1 s, a 30 s shutdown, and a child that needs 1.5 s gave a child
+killed at 1 s and a report of 2 drained, 0 forced.)  An app whose root
+supervisor gave up with the option set returns `XTC_E_RESOURCE` from
 `xtc_app_run`, the code a nested supervisor already exits with, so a
 caller can tell a give-up from a stop.  A child that already handles
 the drain request needs no new code.  With the probe's listener

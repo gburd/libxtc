@@ -99,8 +99,10 @@ test_sim_sup_strategy   2          1   bug27 SUP_NOHOOK: a killed supervisor lef
 # asked to drain (3 of 3)") and on each planted build: bug 294
 # SUP_GIVEUP_NODRAIN, bug 295 SUP_GIVEUP_NOBOUND, and bug 296
 # SUP_GIVEUP_KEEPBOUND (a drain that a shutdown took over was cut at the
-# give-up's bound: the tree before "sup: a shutdown takes over a
-# give-up's drain" fails the same way).
+# give-up's bound).  The tree before "sup: a shutdown takes over a
+# give-up's drain" does not link this test, which calls the internal
+# that commit added; its native test /m10.5/app/giveup_drain fails
+# there instead.
 test_sim_sup_strategy   1          1   bug294/295/296: a give-up with a drain asks its live children first, stops a deaf one at the bound, and leaves the bound to a shutdown that took the drain over; added with "sup: drain the children before a give-up stops them"
 test_sim_launch         1          1   bug28 LAUNCH_EATMAIL: xtc_launch freed the caller's queued DOWN and mail; fixed "orc: library calls take only their own reply from the caller's mailbox"
 # p166/sup (2.2).  The send-wait DST runs under the simulator's net latency;

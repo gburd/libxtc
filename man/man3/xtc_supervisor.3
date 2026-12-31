@@ -210,11 +210,21 @@ while it lasts.
 An
 .Xr xtc_app_shutdown 3
 that arrives meanwhile, a signal's included, takes the drain over:
-the children get the request a second time and have the shutdown's
+the static children, the ones given to
+.Xr xtc_app_start 3 ,
+get the request a second time and have the shutdown's
 .Fa drain_ns ,
 not what is left of
 .Va give_up_drain_ns ,
 whichever of the two is the shorter.
+A dynamic child
+.Pq Fn xtc_sup_add_child
+is not asked again, and is killed at the shutdown's stop, when the
+last static child has finished or
+.Fa drain_ns
+has passed.
+A give-up that comes after a shutdown has begun is taken over in the
+same way.
 A nested supervisor
 .Pq Fn xtc_sup_child_main
 drains its own children the same way before it exits with
