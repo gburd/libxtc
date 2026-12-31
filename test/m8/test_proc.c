@@ -32,6 +32,7 @@
 #include "xtc_int.h"
 #include "os_alloc.h"   /* __os_alloc_set_hook: fail the recv copy-out */
 #include "proc_int.h"   /* __xtc_proc_slot_gen_set: the gen-wrap seam */
+#include "coro_select.h"   /* XTC_CORO_FCTX: /exit_keeps_signal_mask */
 #include "xtc_res.h"
 #include "xtc_inject.h"   /* drive the wait_fd check/arm window deterministically */
 #include "xtc_exec.h"     /* >64-loop executor (M10) */
@@ -1491,10 +1492,17 @@ test_fault_escalate(const MunitParameter p[], void *d)
  *
  * The main thread opens SIGTERM, as an embedder's signal thread would.  A
  * loop runs on a second thread that has every signal blocked, and one
- * proc ends on it, once for each way a proc can end.  Neither thread's
- * mask may differ afterwards.  On a libc whose setjmp saves no mask
- * (glibc, musl) the old unwind passed this too; there it holds the
- * property for whatever the unwind becomes.
+ * proc ends on it, once for each way below (a contained fault is not one
+ * of them).  Neither thread's mask may differ afterwards.  That much
+ * tells the old unwind from the new one only where a restored mask
+ * reaches other threads, which is macOS.  So the proc also opens SIGUSR2
+ * before it ends, and a hook that runs after the unwind requires it to be
+ * open still: an unwind that puts back the mask it saved at the proc's
+ * entry fails that on every platform.
+ *
+ * Skipped on a macOS build whose fibers run on ucontext: there
+ * swapcontext sets every thread's mask at each fiber switch, whatever the
+ * exit does (docs/KNOWN_ISSUES.md).
  */
 #if !defined(_WIN32)
 enum {
@@ -1507,6 +1515,24 @@ enum {
 };
 
 static xtc_pid_t g_em_victim;
+static int g_em_usr2_blocked;   /* SIGUSR2 as the at-exit hook found it */
+
+static uint64_t em_blocked(void);
+
+/* Runs after the unwind, on the proc's stack: records whether the
+ * SIGUSR2 its body opened is still open, then blocks it again so the
+ * loop thread's mask ends as it began. */
+static void
+em_at_exit(void *arg)
+{
+	sigset_t u;
+
+	(void)arg;
+	g_em_usr2_blocked = (em_blocked() >> SIGUSR2) & 1;
+	(void)sigemptyset(&u);
+	(void)sigaddset(&u, SIGUSR2);
+	(void)pthread_sigmask(SIG_BLOCK, &u, NULL);
+}
 
 static void
 em_killer(void *arg)
@@ -1515,12 +1541,19 @@ em_killer(void *arg)
 	(void)xtc_exit_pid(g_em_victim, 9);
 }
 
+/* Opens SIGUSR2 on its thread, then ends the way *arg says. */
 static void
 em_body(void *arg)
 {
 	void *m = NULL;
 	size_t n = 0;
+	sigset_t u;
 
+	g_em_usr2_blocked = -1;
+	(void)xtc_proc_at_exit(em_at_exit, NULL);
+	(void)sigemptyset(&u);
+	(void)sigaddset(&u, SIGUSR2);
+	(void)pthread_sigmask(SIG_UNBLOCK, &u, NULL);
 	switch (*(int *)arg) {
 	case EM_EXIT0:
 		(void)xtc_exit_self(0);
@@ -1615,6 +1648,12 @@ test_exit_keeps_signal_mask(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 
+#if defined(__APPLE__) && !defined(XTC_CORO_FCTX)
+	munit_log(MUNIT_LOG_WARNING, "skipping: this build switches fibers "
+	    "with swapcontext, which on macOS sets every thread's signal "
+	    "mask at each switch; the exit cannot be checked apart from it");
+	return MUNIT_SKIP;
+#endif
 	(void)sigemptyset(&term);
 	(void)sigaddset(&term, SIGTERM);
 	munit_assert_int(pthread_sigmask(SIG_UNBLOCK, &term, &saved), ==, 0);
@@ -1637,6 +1676,8 @@ test_exit_keeps_signal_mask(const MunitParameter p[], void *d)
 		munit_assert_uint64(r.before & (UINT64_C(1) << SIGTERM), !=,
 		    0);
 		munit_assert_uint64(r.after, ==, r.before);
+		/* The unwind put no saved mask back on its own thread. */
+		munit_assert_int(g_em_usr2_blocked, ==, 0);
 		/* THE property: SIGTERM is still open on this thread. */
 		munit_assert_uint64(em_blocked(), ==, before);
 	}

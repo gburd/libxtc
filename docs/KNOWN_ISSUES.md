@@ -6,7 +6,7 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
-## FIXED (2.1.16): on macOS a proc's exit blocked every signal in every thread
+## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
 link) unwound to its entry with `setjmp` and `longjmp`.  On macOS
@@ -17,8 +17,15 @@ signal but the faults, `SIGABRT`, and the preemption signal, so the
 first such exit blocked `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGCHLD`, and
 the rest in every thread, the embedder's own signal-handling thread
 included.  It was reported from PostgreSQL running on libxtc: the
-server started and answered queries, and could not be stopped.  Every
-release had this, from 0.1.0 through 2.1.15.
+server started and answered queries, and could not be stopped.  The
+unwind has been `setjmp` and `longjmp` since 0.1.0, and libxtc's own
+threads have blocked every signal since 1.4.2; before that an exit
+spread whatever mask the loop's thread had.  2.1.15 and every
+release before it had it.
+
+This entry is about a build whose fibers run on fcontext, which on
+macOS is arm64 by default.  On a ucontext build, which is every Intel
+Mac, the next entry applies and the masks are still lost.
 
 Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
 and one loop on a second thread: the main thread's mask became the
@@ -57,11 +64,11 @@ interleaved).
 the same code as `_setjmp` on glibc, musl, macOS, and FreeBSD, and it
 is in POSIX, which marked `_setjmp` obsolescent in 2008 and left it
 out in 2024.  It lost on illumos, read in its source and not run:
-a `sigjmp_buf` there is 1024 bytes against a `jmp_buf`'s 64, and
-`siglongjmp` is `setcontext`, a system call, so every proc would have
-grown by 960 bytes and every unwinding exit by a system call.  The
-libcs libxtc builds on all still have `_setjmp`; on one that does not,
-the build fails at this line.
+on amd64 a `sigjmp_buf` there is 1024 bytes against a `jmp_buf`'s 64
+(152 against 96 on sparcv9), and `siglongjmp` is `setcontext`, a
+system call, so every proc would have grown and every unwinding exit
+would have made a system call.  The libcs libxtc builds on all still
+have `_setjmp`; on one that does not, the build fails at this line.
 
 `test_proc` `/exit_keeps_signal_mask` opens `SIGTERM` on the main
 thread, runs a loop on a thread that has every signal blocked, ends
@@ -69,12 +76,68 @@ one proc on it each of five ways, and requires both threads' masks
 unchanged after each.  On macOS it fails on the old library every
 time (30 of 30, at the first `xtc_exit_self`) and passes 200 of 200
 with the fix; both were run on 2.1.  On glibc the old library passes
-it too (30 of 30, run on main), so there it only holds the property
-for later changes.
+it (30 of 30, run on main): its `setjmp` saved no mask, so there was
+nothing to tell apart.  So that the test holds the property on Linux
+as well, the proc also opens `SIGUSR2` before it ends and a hook that
+runs after the unwind requires it to be open still.  An unwind made
+of `sigsetjmp(buf, 1)` and `siglongjmp`, which puts back the mask
+saved at the proc's entry, fails that on glibc 30 of 30 (run on
+main).  The test is skipped, with the reason, on a macOS ucontext
+build.
 
 Not fixed by this change: a contained fault (`xtc_proc_recovery_arm`,
 and the frame every proc is given) still sets every thread's mask on
-macOS, because its frame is `sigsetjmp(buf, 1)`.
+macOS, because its frame is `sigsetjmp(buf, 1)`; and a macOS ucontext
+build (the next entry).
+
+## OPEN: on a macOS ucontext build every fiber switch blocks every signal in every thread
+
+**Status:** open on 2.1, as on main and lts/2.9.
+
+A build whose fibers run on the ucontext substrate switches them with
+`swapcontext`.  On macOS `swapcontext` puts the incoming context's
+signal mask in place through `setcontext`, which calls `sigprocmask`,
+and `sigprocmask` there sets the mask of every thread of the process
+(the entry above).  Both sides of a switch block the signals an
+application handles: a fiber's context blocks every signal but the
+faults, `SIGABRT`, and the preemption signal, and the loop's own
+context, restored on the way back, has its thread's mask.  So the
+first fiber to run blocks `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGCHLD`,
+and the rest in every thread, the embedder's signal-handling thread
+included.  No proc has to exit, and the fix above does not help.
+
+The builds that have it: macOS on x86-64 by default, so every Intel
+Mac (libxtc has no fcontext for Mach-O on x86-64); macOS on arm64 when
+configured `--with-coro=ucontext`; and the single-file amalgamation on
+macOS, which always uses ucontext.  A default build on Apple silicon
+has used fcontext since 1.23.1 and does not have it.
+
+Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
+and one loop on a second thread that has every signal blocked.  On a
+`--with-coro=ucontext` build the main thread ended with every signal
+blocked after a proc that only returned, after one that yielded a
+hundred times and returned, and after each kind of exit.  An x86-64
+build of the same tree, which takes ucontext by default, did the same
+when run under Rosetta 2 on that host.  It was not run on an Intel
+Mac.  Both were measured on main; 2.1 has the same substrate code and
+the same default on macOS.
+
+Nothing libxtc does after `swapcontext` can put the other threads'
+masks back.  The cure is to not switch fibers with it: an fcontext
+for Mach-O on x86-64, which libxtc does not have.  Until then an
+application on such a build cannot keep a signal open in any thread
+once a fiber has run, so a signal handler does not run.  Two ways of
+taking a signal do not need it open, and both received a
+process-directed `SIGTERM` on the arm64 ucontext build after a fiber
+had run, where a handler on the main thread did not: `sigwait` on a
+thread of the application's own, and a kqueue `EVFILT_SIGNAL` filter.
+
+`test_thread_sigmask` printed "SKIP: no signals were delivered
+(timing)" when none of its 200 signals reached the main thread.  On
+the arm64 ucontext build that is what this defect produces every
+time, and timing has nothing to do with it.  The test now fails in
+that case, except on a macOS ucontext build, where it skips and says
+why.
 
 ## FIXED (2.1.16): an `xtc_lrlock` without a `sync_fn` lost or doubled updates
 

@@ -1140,4 +1140,37 @@ loop thread's on macOS, where
 restores the mask with
 .Xr sigprocmask 2
 and that call acts on every thread.
-A proc's exit now changes no thread's mask.
+The exit itself now changes no thread's mask.
+Two things on macOS still do: a contained fault
+.Pq Fn xtc_proc_recovery_arm ,
+and, on a build whose fibers run on ucontext
+.Pq every Intel Mac, and Fl -with-coro=ucontext ,
+every fiber switch; see
+.Sx CAVEATS .
+.Sh CAVEATS
+On macOS
+.Xr sigprocmask 2
+sets the signal mask of every thread of the process, and two things
+libxtc does there reach it.
+A contained fault returns to its recovery frame through
+.Xr siglongjmp 3 ,
+which restores the mask that way.
+And on a build whose fibers run on the ucontext substrate, which is
+every x86-64 build
+.Pq every Intel Mac ,
+any build configured
+.Fl -with-coro=ucontext ,
+and the single-file amalgamation, each fiber switch is a
+.Xr swapcontext 3 ,
+which does the same.
+After either, every thread of the process has the loop thread's mask:
+the signals an application handles are blocked in all of them, and a
+signal handler does not run.
+A thread that takes its signals with
+.Xr sigwait 3 ,
+or a
+.Xr kqueue 2
+.Dv EVFILT_SIGNAL
+filter, still receives them.
+A default build on Apple silicon switches fibers on fcontext, so there
+only the contained fault does this.

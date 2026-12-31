@@ -28,6 +28,7 @@
  * load; fault containment + fork/exec + preemption all still pass.
  */
 
+#include "coro_select.h"   /* XTC_CORO_FCTX: the macOS ucontext skip */
 #include "xtc.h"
 #include "xtc_exec.h"
 #include "xtc_proc.h"
@@ -170,8 +171,21 @@ main(void)
 			return 1;
 		}
 		if (m == 0) {
-			printf("SKIP: no signals were delivered (timing)\n");
+			/* Nothing took any of the signals: they are blocked
+			 * in the main thread too, which only something that
+			 * sets another thread's mask can do. */
+#if defined(__APPLE__) && !defined(XTC_CORO_FCTX)
+			printf("SKIP: this build switches fibers with "
+			    "swapcontext, which on macOS sets every thread's "
+			    "signal mask at each switch, so SIGUSR1 is blocked "
+			    "in the main thread as well (KNOWN_ISSUES.md)\n");
 			return 77;
+#else
+			printf("FAIL: none of %d process-directed SIGUSR1s was "
+			    "delivered: the main thread's mask was changed "
+			    "from another thread\n", N_SIG);
+			return 1;
+#endif
 		}
 		printf("OK: all %d process-directed SIGUSR1s handled on the "
 		    "designated (main) thread; no libxtc thread stole one\n", m);
