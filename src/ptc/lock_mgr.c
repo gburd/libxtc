@@ -65,6 +65,13 @@ static const uint8_t XTC_DEFAULT_CONFLICTS_9[9 * 9] = {
 
 /* ----- structures -------------------------------------------- */
 
+/*
+ * A wait ends in two steps.  The release that grants it moves the entry
+ * to the granted list; `owned` is set later, when the waiter itself runs
+ * and returns XTC_OK.  In between the entry keeps others out, but the
+ * caller still has a pointer to it and has been promised nothing, so
+ * every other call for that locker treats it as a wait, not as a lock.
+ */
 struct lock_entry {
 	xtc_locker_t       locker;
 	xtc_lock_mode_t    mode;
@@ -72,6 +79,7 @@ struct lock_entry {
 	xtc_waker_t        waker;         /* fiber waiter (is_fiber == 1) */
 	int                is_fiber;      /* 0 = thread/cv, 1 = fiber/waker */
 	int                granted;
+	int                owned;         /* the granted lock is the caller's */
 	_Atomic int        aborted;
 	int                from_pool;     /* 1 = recycle to slab, 0 = free() */
 	struct lock_entry *prev;
@@ -396,12 +404,23 @@ __has_waiters(struct lock_obj *o)
 	return 0;
 }
 
+/* The newest entry granted to locker on o, owned or not, or NULL. */
 static struct lock_entry *
 __find_granted(struct lock_obj *o, xtc_locker_t locker)
 {
 	struct lock_entry *e;
 	for (e = o->granted; e != NULL; e = e->next)
 		if (e->locker == locker) return e;
+	return NULL;
+}
+
+/* The newest lock that locker owns on o, or NULL. */
+static struct lock_entry *
+__find_owned(struct lock_obj *o, xtc_locker_t locker)
+{
+	struct lock_entry *e;
+	for (e = o->granted; e != NULL; e = e->next)
+		if (e->locker == locker && e->owned) return e;
 	return NULL;
 }
 
@@ -548,7 +567,8 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	 *   - anything else takes the normal path below, as a CONVERSION.
 	 */
 	prior = __find_granted(o, locker);
-	if (prior != NULL && !__conflicts(m, prior->mode, mode)) {
+	if (prior != NULL && prior->owned &&
+	    !__conflicts(m, prior->mode, mode)) {
 		if (__dominates(m, prior->mode, mode))
 			return XTC_OK;
 		if (__dominates(m, mode, prior->mode) &&
@@ -590,6 +610,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 		e->locker = locker;
 		e->mode = mode;
 		e->granted = 1;
+		e->owned = 1;
 		e->obj = o;
 		e->next = o->granted;
 		if (o->granted) o->granted->prev = e;
@@ -782,6 +803,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 		__promote_waiters_locked(m, o);
 		__obj_maybe_free(m, p, o);
 	} else {
+		e->owned = 1;
 		atomic_fetch_sub_explicit(&m->n_waiting, 1,
 		    memory_order_relaxed);
 		atomic_fetch_add_explicit(&m->n_held, 1, memory_order_relaxed);
@@ -941,6 +963,63 @@ __release_entry_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	__obj_maybe_free(m, p, o);
 }
 
+/*
+ * Take back a lock whose waiter has not run since it was granted: the
+ * entry goes back to the queue as an aborted wait, which its owner then
+ * unlinks and frees.  The lock is free at once, not when that owner runs.
+ */
+static void
+__ungrant_locked(xtc_lockmgr_t *m, struct lock_obj *o, struct lock_entry *e)
+{
+	if (e->prev) e->prev->next = e->next;
+	else         o->granted    = e->next;
+	if (e->next) e->next->prev = e->prev;
+	e->granted = 0;
+	e->next = NULL;
+	e->prev = o->waiting_tail;
+	if (o->waiting_tail) o->waiting_tail->next = e;
+	else                 o->waiting            = e;
+	o->waiting_tail = e;
+	atomic_store_explicit(&e->aborted, 1, memory_order_release);
+	__entry_wake(e);
+	__promote_waiters_locked(m, o);
+}
+
+/*
+ * Abort every wait and release every lock of locker in partition p, whose
+ * lock the caller holds.  Returns the number of locks released.
+ */
+static int
+__drop_locker_locked(xtc_lockmgr_t *m, struct lock_partition *p,
+                     xtc_locker_t locker)
+{
+	struct lock_obj *o, *no;
+	struct lock_entry *e, *ne;
+	int rel = 0;
+
+	for (o = p->table; o != NULL; o = no) {
+		no = o->next;
+		/* The waits first.  That only sets the aborted flag and wakes;
+		 * the last release below may free o. */
+		for (e = o->waiting; e != NULL; e = e->next) {
+			if (e->locker != locker) continue;
+			atomic_store_explicit(&e->aborted, 1, memory_order_release);
+			__entry_wake(e);
+		}
+		for (e = o->granted; e != NULL; e = ne) {
+			ne = e->next;
+			if (e->locker != locker) continue;
+			if (e->owned || XTC_DST_BUG(XTC_DST_BUG_UNSEENGRANT)) {
+				__release_entry_locked(m, p, o, e);
+				rel++;
+			} else {
+				__ungrant_locked(m, o, e);
+			}
+		}
+	}
+	return rel;
+}
+
 int
 xtc_lock_put(xtc_lockmgr_t *m, xtc_locker_t locker,
              const void *obj, size_t obj_size)
@@ -956,14 +1035,9 @@ xtc_lock_put(xtc_lockmgr_t *m, xtc_locker_t locker,
 	p = &m->parts[h % (uint32_t)m->n_parts];
 	(void)__xtc_mtx_lock(&p->lock);
 	o = __obj_lookup(p, obj, obj_size, h);
-	if (o != NULL) {
-		for (e = o->granted; e != NULL; e = e->next) {
-			if (e->locker == locker) {
-				__release_entry_locked(m, p, o, e);
-				rc = XTC_OK;
-				break;
-			}
-		}
+	if (o != NULL && (e = __find_owned(o, locker)) != NULL) {
+		__release_entry_locked(m, p, o, e);
+		rc = XTC_OK;
 	}
 	(void)__xtc_mtx_unlock(&p->lock);
 	return rc;
@@ -976,33 +1050,8 @@ xtc_lock_release_all(xtc_lockmgr_t *m, xtc_locker_t locker)
 	if (m == NULL) return XTC_E_INVAL;
 	for (i = 0; i < m->n_parts; i++) {
 		struct lock_partition *p = &m->parts[i];
-		struct lock_obj *o, *no;
 		(void)__xtc_mtx_lock(&p->lock);
-		for (o = p->table; o != NULL; o = no) {
-			struct lock_entry *e, *ne;
-			no = o->next;
-			/* Abort this locker's waiters first.  This only sets
-			 * the aborted flag and signals; it does not free o.
-			 * The granted-release loop runs last because its final
-			 * __release_entry_locked may free o via __obj_maybe_free
-			 * -- so nothing may touch o afterward.  (Same ordering
-			 * the deadlock-victim path uses.) */
-			for (e = o->waiting; e != NULL; e = ne) {
-				ne = e->next;
-				if (e->locker == locker) {
-					atomic_store_explicit(&e->aborted, 1,
-					    memory_order_release);
-					__entry_wake(e);
-				}
-			}
-			for (e = o->granted; e != NULL; e = ne) {
-				ne = e->next;
-				if (e->locker == locker) {
-					__release_entry_locked(m, p, o, e);
-					rel++;
-				}
-			}
-		}
+		rel += __drop_locker_locked(m, p, locker);
 		(void)__xtc_mtx_unlock(&p->lock);
 	}
 	return rel;
@@ -1029,7 +1078,7 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 		(void)__xtc_mtx_unlock(&p->lock);
 		return XTC_E_INVAL;
 	}
-	cur = __find_granted(o, locker);
+	cur = __find_owned(o, locker);
 	if (cur == NULL) {
 		(void)__xtc_mtx_unlock(&p->lock);
 		return XTC_E_INVAL;
@@ -1069,10 +1118,10 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 			 * new mode and silently kept the old one.  Drop the
 			 * next-newest entry, the one that was upgraded.
 			 */
-			ne = __find_granted(o, locker);
+			ne = __find_owned(o, locker);
 			for (e = (ne != NULL) ? ne->next : NULL; e != NULL;
 			    e = e->next)
-				if (e->locker == locker)
+				if (e->locker == locker && e->owned)
 					break;
 			if (e != NULL)
 				__release_entry_locked(m, p, o, e);
@@ -1117,7 +1166,7 @@ xtc_lock_downgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 	(void)__xtc_mtx_lock(&p->lock);
 	o = __obj_lookup(p, obj, obj_size, h);
 	if (o == NULL) { (void)__xtc_mtx_unlock(&p->lock); return XTC_E_INVAL; }
-	cur = __find_granted(o, locker);
+	cur = __find_owned(o, locker);
 	if (cur == NULL) { (void)__xtc_mtx_unlock(&p->lock); return XTC_E_INVAL; }
 	if (!__dominates(m, cur->mode, new_mode)) {
 		/* Not a downgrade by the matrix: new_mode would exclude
@@ -1160,7 +1209,7 @@ __held_snapshot(xtc_lockmgr_t *m, xtc_locker_t locker, const void *obj,
 	(void)__xtc_mtx_lock(&p->lock);
 	o = __obj_lookup(p, obj, obj_size, h);
 	for (e = (o != NULL) ? o->granted : NULL; e != NULL; e = e->next) {
-		if (e->locker != locker) continue;
+		if (e->locker != locker || !e->owned) continue;
 		if (n++ == 0) mode = e->mode;
 	}
 	(void)__xtc_mtx_unlock(&p->lock);
@@ -1508,26 +1557,8 @@ xtc_lockmgr_check_deadlocks(xtc_lockmgr_t *m, int *n_aborted)
 		{
 			xtc_locker_t vid = st->nodes[victim].id;
 			int j;
-			for (j = 0; j < m->n_parts; j++) {
-				struct lock_obj *o, *no;
-				for (o = m->parts[j].table; o != NULL; o = no) {
-					struct lock_entry *e, *ne;
-					no = o->next;
-					for (e = o->waiting; e != NULL; e = ne) {
-						ne = e->next;
-						if (e->locker != vid) continue;
-						atomic_store_explicit(&e->aborted, 1,
-						    memory_order_release);
-						__entry_wake(e);
-					}
-					for (e = o->granted; e != NULL; e = ne) {
-						ne = e->next;
-						if (e->locker == vid)
-							__release_entry_locked(m,
-							    &m->parts[j], o, e);
-					}
-				}
-			}
+			for (j = 0; j < m->n_parts; j++)
+				(void)__drop_locker_locked(m, &m->parts[j], vid);
 			st->nodes[victim].out_first = -1;
 			n_killed++;
 			atomic_fetch_add_explicit(&m->n_deadlocks_found, 1,

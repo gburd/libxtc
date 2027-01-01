@@ -153,7 +153,16 @@ under the EXPIRE policy.  A negative value disables expiry.
 .Fn xtc_lock_release_all
 drops every lock held by
 .Fa locker
-in one call, the normal end-of-transaction sweep.
+in one call, the normal end-of-transaction sweep, and aborts the
+locker's pending waits, which return
+.Dv XTC_E_DEADLK .
+A wait that was granted but has not returned yet is aborted as well,
+and its lock is free at once.
+It returns the number of locks it released (0 if none), or
+.Dv XTC_E_INVAL
+for a
+.Dv NULL
+.Fa m .
 .Pp
 .Fn xtc_lock_upgrade
 and

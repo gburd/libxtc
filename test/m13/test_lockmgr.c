@@ -934,6 +934,83 @@ test_aborted_waiter_not_granted(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The other order: the release comes first and grants the lock to the
+ * waiter, and then, before the waiter runs, somebody else ends its
+ * locker's locks.  The entry used to be freed under the waiter, which
+ * read it, returned XTC_OK, and was one of two holders of an exclusive
+ * lock.  The wait must end with XTC_E_DEADLK and the lock be free at
+ * once.  Only the locker's owner can put a lock, so a put for it by
+ * somebody else finds none, and the wait is granted.
+ */
+static const char *g_ug_how;
+static int g_ug_end_rc, g_ug_held, g_ug_waiting;
+
+static void
+ug_boss(void *arg)
+{
+	(void)arg;
+	while (xtc_lockmgr_n_waiting(g_ab) < 1)
+		(void)xtc_proc_sleep(100000);
+	munit_assert_int(xtc_lock_put(g_ab, g_ab_holder, &g_ab_obj,
+	    sizeof g_ab_obj), ==, XTC_OK);
+	if (strcmp(g_ug_how, "release_all") == 0)
+		g_ug_end_rc = xtc_lock_release_all(g_ab, g_ab_victim);
+	else if (strcmp(g_ug_how, "failchk") == 0)
+		g_ug_end_rc = xtc_lockmgr_failchk(g_ab, g_ab_victim);
+	else
+		g_ug_end_rc = xtc_lock_put(g_ab, g_ab_victim, &g_ab_obj,
+		    sizeof g_ab_obj);
+	g_ug_held = xtc_lockmgr_n_held(g_ab);
+	g_ug_waiting = xtc_lockmgr_n_waiting(g_ab);
+	g_ab_free_rc = xtc_lock_get(g_ab, g_ab_next, &g_ab_obj,
+	    sizeof g_ab_obj, XTC_LOCK_X, 0);
+	(void)xtc_lock_release_all(g_ab, g_ab_next);
+}
+
+static MunitResult
+test_grant_not_seen(const MunitParameter p[], void *d)
+{
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_DEFAULT;
+	xtc_loop_t *loop = NULL;
+	int put;
+	(void)d;
+
+	g_ug_how = munit_parameters_get(p, "how");
+	put = strcmp(g_ug_how, "put") == 0;
+	o.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_ab_rc = g_ab_free_rc = g_ug_end_rc = 1;
+	munit_assert_int(xtc_lockmgr_create(&o, &g_ab), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_id(g_ab, &g_ab_holder), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_id(g_ab, &g_ab_victim), ==, XTC_OK);
+	munit_assert_int(xtc_lockmgr_id(g_ab, &g_ab_next), ==, XTC_OK);
+	munit_assert_int(xtc_lock_get(g_ab, g_ab_holder, &g_ab_obj,
+	    sizeof g_ab_obj, XTC_LOCK_X, 0), ==, XTC_OK);
+	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ab_victim, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ug_boss, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	(void)xtc_loop_fini(loop);
+	munit_assert_int(g_ab_rc, ==, put ? XTC_OK : XTC_E_DEADLK);
+	munit_assert_int(g_ab_free_rc, ==, put ? XTC_E_AGAIN : XTC_OK);
+	munit_assert_int(g_ug_end_rc, ==, put ? XTC_E_INVAL : XTC_OK);
+	munit_assert_int(g_ug_held, ==, 0);
+	munit_assert_int(g_ug_waiting, ==, 1);
+	munit_assert_int(xtc_lockmgr_n_held(g_ab), ==, 0);
+	munit_assert_int(xtc_lockmgr_n_waiting(g_ab), ==, 0);
+	xtc_lockmgr_destroy(g_ab);
+	return MUNIT_OK;
+}
+
+static char *ug_hows[] = { (char *)"release_all", (char *)"failchk",
+	(char *)"put", NULL };
+static MunitParameterEnum ug_params[] = {
+	{ (char *)"how", ug_hows },
+	{ NULL, NULL }
+};
+
 static char *km_waits[] = { (char *)"inf", (char *)"timed", NULL };
 static MunitParameterEnum km_params[] = {
 	{ (char *)"wait", km_waits },
@@ -960,6 +1037,7 @@ static MunitTest tests[] = {
 	{ "/upgrade_folds_entry",        test_upgrade_folds_entry,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/kill_then_release",          test_kill_then_release,          NULL, NULL, MUNIT_TEST_OPTION_NONE, km_params },
 	{ "/aborted_waiter_not_granted", test_aborted_waiter_not_granted, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/grant_not_seen",             test_grant_not_seen,             NULL, NULL, MUNIT_TEST_OPTION_NONE, ug_params },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lockmgr", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

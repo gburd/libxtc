@@ -242,10 +242,14 @@ run_deadlock(uint64_t seed, int *out_done, int *out_deadlk, int *out_ok,
  * Every seed varies only the schedule around that: the oracle is that
  * the boss gets the lock, V sees XTC_E_DEADLK, and the manager ends with
  * nothing held and nothing waiting.
+ *
+ * With `granted` the boss releases first, so the lock is granted to V,
+ * and then marks V failed before V runs.  The oracle is the same: V has
+ * not been told that it holds the lock, so it must not be.
  */
 static xtc_lockmgr_t *g_ab_mgr;
 static xtc_locker_t g_ab_h, g_ab_v, g_ab_n;
-static int g_ab_vrc, g_ab_nrc;
+static int g_ab_vrc, g_ab_nrc, g_ab_granted;
 static const uint64_t g_ab_obj = 0xAB0;
 
 static void
@@ -263,8 +267,11 @@ ab_boss(void *arg)
 	(void)arg;
 	while (xtc_lockmgr_n_waiting(g_ab_mgr) < 1)
 		(void)xtc_proc_sleep(100000);
-	(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
+	if (!g_ab_granted)
+		(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
 	(void)xtc_lock_put(g_ab_mgr, g_ab_h, &g_ab_obj, sizeof g_ab_obj);
+	if (g_ab_granted)
+		(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
 	g_ab_nrc = xtc_lock_get(g_ab_mgr, g_ab_n, &g_ab_obj, sizeof g_ab_obj,
 	    XTC_LOCK_X, 0);
 	(void)xtc_lock_release_all(g_ab_mgr, g_ab_n);
@@ -272,7 +279,7 @@ ab_boss(void *arg)
 
 /* Returns 1 iff the oracle held for this seed. */
 static int
-run_aborted(uint64_t seed, uint64_t *out_state)
+run_aborted(uint64_t seed, int granted, uint64_t *out_state)
 {
 	xtc_exec_t *e = NULL;
 	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_DEFAULT;
@@ -280,6 +287,7 @@ run_aborted(uint64_t seed, uint64_t *out_state)
 
 	opts.detect_mode = XTC_LOCK_DETECT_NONE;
 	g_ab_vrc = g_ab_nrc = 1;
+	g_ab_granted = granted;
 	if (xtc_exec_init(&e, 1) != XTC_OK)
 		return 0;
 	if (xtc_lockmgr_create(&opts, &g_ab_mgr) != XTC_OK ||
@@ -504,7 +512,7 @@ main(int argc, char **argv)
 	{
 		int seed_i;
 		for (seed_i = 0; seed_i < 16; seed_i++) {
-			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, &s1)) {
+			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, 0, &s1)) {
 				printf("FAIL: seed 0x%llx: a lock released before "
 				    "its aborted waiter ran was lost (victim "
 				    "rc=%d, next locker rc=%d)\n",
@@ -512,15 +520,24 @@ main(int argc, char **argv)
 				    (uint64_t)seed_i), g_ab_vrc, g_ab_nrc);
 				return 1;
 			}
+			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, 1, &s1)) {
+				printf("FAIL: seed 0x%llx: a wait granted and then "
+				    "released for its locker returned the lock "
+				    "(victim rc=%d, next locker rc=%d)\n",
+				    (unsigned long long)(0xAB000ULL +
+				    (uint64_t)seed_i), g_ab_vrc, g_ab_nrc);
+				return 1;
+			}
 		}
-		(void)run_aborted(0xAB000ULL, &s1);
-		(void)run_aborted(0xAB000ULL, &s2);
+		(void)run_aborted(0xAB000ULL, 1, &s1);
+		(void)run_aborted(0xAB000ULL, 1, &s2);
 		if (s1 != s2) {
 			printf("FAIL: aborted-waiter run did not replay\n");
 			return 1;
 		}
 		printf("aborted: 16 seeds, the lock released before its "
-		    "aborted waiter ran went to the next locker\n");
+		    "aborted waiter ran went to the next locker, whichever "
+		    "of the two came first\n");
 	}
 
 	/* --- re-request: mutual-exclusion oracle over many seeds --- */
