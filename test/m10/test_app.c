@@ -1326,7 +1326,7 @@ enum {
 	GQ_SIGNAL,   /* GQ_TAKEOVER by xtc_app_drain_on_signal */
 	GQ_LATE      /* GQ_TAKEOVER with the give-up after the shutdown began */
 };
-/* The last two: give_up_drain_ns, and how long after the give-up asked
+/* The last three: give_up_drain_ns, and how long after the give-up asked
  * it their listener ends. */
 #define GQ_BOUND (1000 * MS)
 #define GQ_WORK (1500 * MS)

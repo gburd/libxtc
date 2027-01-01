@@ -201,7 +201,8 @@ shutdown's
 .Fa drain_ns ,
 whichever of the two bounds is the shorter, and the report is about
 that drain.
-So does a give-up that comes after the shutdown has begun.
+A give-up that comes after the shutdown has begun is taken over in the
+same way.
 A dynamic child is not asked again; the shutdown's stop kills it, as
 it kills every dynamic child.
 The children of a nested supervisor that is in a give-up drain of its
@@ -335,6 +336,11 @@ among them, is the usual way to meet this.
 A child that waits for the caller to leave before it finishes is not
 seen to drain, and is force-cancelled after
 .Fa drain_ns .
+Call it from a process outside the supervision tree: a dynamic child,
+or a child of a nested supervisor, is stopped with the tree, and the
+supervisor and the shutdown then wait for each other until
+.Fa force_ns
+or the supervisor's 5-second cleanup wait ends.
 .Pp
 The report is size-versioned: set
 .Fa report->size

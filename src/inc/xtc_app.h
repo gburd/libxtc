@@ -110,7 +110,11 @@ typedef struct xtc_app_opts {
  * the shutdown half way: the supervisor was never stopped, no second
  * shutdown was admitted, and xtc_app_run did not return.  A child that
  * waits for the calling proc to leave before it finishes cannot be
- * seen to drain, and is force-cancelled after drain_ns.
+ * seen to drain, and is force-cancelled after drain_ns.  Call it from a
+ * proc outside the supervision tree: a dynamic child, or a child of a
+ * nested supervisor, is stopped in step 3, and the supervisor and the
+ * shutdown then wait for each other until force_ns or the supervisor's
+ * 5-second cleanup wait ends.
  *
  * MULTI-LOOP LIMIT: the supervisor stops the executor the moment it
  * exits (step 3), so a child force-cancelled on a multi-loop app may be
