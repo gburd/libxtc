@@ -962,6 +962,62 @@ test_magazine_outlives_cache(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A thread that exits gives the slots in its magazines back, so a reap
+ * can release every chunk once nothing is in use.  So does an object
+ * that a key destructor of the program's own frees after libxtc's has
+ * emptied the magazines (libxtc's key is the older one, which glibc
+ * runs first).
+ */
+static pthread_key_t g_te_key;
+
+static void
+te_free_late(void *o)
+{
+	xtc_slab_free(g_slab, o);
+}
+
+static void *
+te_worker(void *arg)
+{
+	void *o[16];
+	int i;
+	(void)arg;
+	for (i = 0; i < 16; i++)
+		o[i] = xtc_slab_alloc(g_slab);
+	for (i = 1; i < 16; i++)
+		xtc_slab_free(g_slab, o[i]);
+	(void)pthread_setspecific(g_te_key, o[0]);
+	return NULL;
+}
+
+static MunitResult
+test_thread_exit_returns_slots(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	xtc_slab_stats_t st = XTC_SLAB_STATS_INIT;
+	pthread_t th;
+	int i;
+	(void)p; (void)d;
+	opts.name = "thread-exit"; opts.obj_size = 1024;
+	munit_assert_int(xtc_slab_create(&opts, &g_slab), ==, XTC_OK);
+	xtc_slab_free(g_slab, xtc_slab_alloc(g_slab));
+	munit_assert_int(pthread_key_create(&g_te_key, te_free_late), ==, 0);
+	for (i = 0; i < 50; i++) {
+		munit_assert_int(pthread_create(&th, NULL, te_worker, NULL), ==,
+		    0);
+		munit_assert_int(pthread_join(th, NULL), ==, 0);
+	}
+	(void)xtc_slab_reap(g_slab);
+	(void)xtc_slab_stat(g_slab, &st);
+	munit_assert_uint64(st.n_inuse, ==, 0);
+	munit_assert_uint64(st.n_free, ==, 0);
+	munit_assert_uint64(st.n_chunks, ==, 0);
+	(void)pthread_key_delete(g_te_key);
+	xtc_slab_destroy(g_slab);
+	return MUNIT_OK;
+}
+
 /* ----- Magazine fast path vs involuntary preemption ---------- */
 
 /*
@@ -1486,6 +1542,7 @@ static MunitTest tests[] = {
 	{ "/shm_reclaim_single_process", test_shm_reclaim_single_process, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent",       test_concurrent,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/magazine_outlives_cache", test_magazine_outlives_cache, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/thread_exit_returns_slots", test_thread_exit_returns_slots, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_cross_thread", test_stats_cross_thread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_ctor_refused", test_stats_ctor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_scale",      test_stats_scale,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
