@@ -151,7 +151,8 @@ park is the classic trap.
   * Exceptions do not cross the C ABI or the fiber boundary.  Do not
     let an exception propagate out of a proc function into libxtc.
   * Large objects on the fiber stack blow the (bounded) fiber stack;
-    heap-allocate them.
+    heap-allocate them.  See [Sharp edges]({{ '/guide/07-sharp-edges/' | relative_url }})
+    for the compiler flag that makes an overflow fault every time.
 
 ### For Rust programmers
 

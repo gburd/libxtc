@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## OPEN: a large local array on a fiber can write into another fiber's stack
+
+**Status:** open on this line, with a compiler flag that closes it; main has
+a wider guard after 2026.12.31.
+
+Below each fiber's stack libxtc keeps one page that no one may touch, so
+that an overflow faults.  A compiler does not by default touch every page
+of a large frame, so a function whose array is larger than what is left
+of the stack and that page uses memory beyond it, which usually is the
+next fiber's stack, and nothing faults.  Found in a review of the whole
+library; every release has it.
+
+Measured on Linux with 2.9.1 and the default 64 KiB stack: of eight sizes
+from 66,000 to 200,000 bytes, only the smallest faulted, and a 71,000-byte
+array of which only the low end was used overwrote 64 bytes of another
+fiber's array.
+
+Build the code that runs on fibers with `-fstack-clash-protection`: with
+it, all eight sizes faulted.  The guide (Sharp edges) and `xtc_async(3)`
+say which compilers have it.  No function of the library itself has a frame
+of more than 2,700 bytes.
+Windows is not affected, because its compilers touch every page.
+
 ## FIXED (main, 2.9.2): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
 
 The fault guard (`xtc_fault_guard_install`) unwinds a process that
