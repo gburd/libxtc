@@ -103,14 +103,34 @@ driver(void *arg)
  * A call that stopped waiting ends the handle's use for calls.  Through
  * 2.9.1 the call after a timeout sent its request and then took the
  * next frame, which was the earlier request's reply: XTC_OK with someone
- * else's answer.  The same for a caller killed in its wait.
+ * else's answer.  The same for a caller killed in its wait, and for a
+ * reply over max_reply, whose bytes stay in the socket.  A failed call
+ * clears both outputs, so its caller may free the reply whatever it held
+ * before.
  */
 struct after {
 	xtc_osproc_t *p;
 	int rc[3];        /* the slow call, the next, and one after that */
-	int got;          /* bytes the next two calls were given */
+	int dirty;        /* failed calls that left an output as it was */
 	int killed_rc;    /* the call after one whose caller was killed */
+	int range_rc[2];  /* a call whose reply is too long, and the next */
 };
+
+static int
+after_call(struct after *a, const char *req, size_t max_reply, int64_t wait_ns)
+{
+	char was;
+	void *reply = &was;
+	size_t n = 99;
+	int rc;
+
+	rc = xtc_osproc_call(a->p, req, 4, &reply, &n, max_reply, wait_ns);
+	if (rc == XTC_OK)
+		__os_free(reply);
+	else
+		a->dirty += reply != NULL || n != 0;
+	return rc;
+}
 
 static void
 after_victim(void *arg)
@@ -136,22 +156,20 @@ after_driver(void *arg)
 {
 	struct after *a = arg;
 	xtc_pid_t v;
-	void *reply;
-	size_t n;
 	int i;
 
-	for (i = 0; i < 3; i++) {
-		if (i == 1)        /* the slow reply is now in the socket */
-			(void)xtc_proc_sleep(500LL * 1000 * 1000);
-		reply = NULL;
-		n = 0;
-		a->rc[i] = xtc_osproc_call(a->p, i == 0 ? "slow" : "next", 4,
-		    &reply, &n, 4096,
-		    i == 0 ? 20LL * 1000 * 1000 : 2000LL * 1000 * 1000);
-		if (i > 0)
-			a->got += (int)n;
-		__os_free(reply);
-	}
+	a->rc[0] = after_call(a, "slow", 4096, 20LL * 1000 * 1000);
+	(void)xtc_proc_sleep(500LL * 1000 * 1000); /* its reply arrives */
+	a->rc[1] = after_call(a, "next", 4096, 2000LL * 1000 * 1000);
+	a->rc[2] = after_call(a, "next", 4096, 2000LL * 1000 * 1000);
+	after_end(a);
+
+	if (xtc_osproc_isolated_spawn("upcase", worker_main, NULL, &a->p) !=
+	    XTC_OK)
+		return;
+	for (i = 0; i < 2; i++)
+		a->range_rc[i] = after_call(a, "next", i == 0 ? 2 : 4096,
+		    2000LL * 1000 * 1000);
 	after_end(a);
 
 	if (xtc_osproc_isolated_spawn("upcase", worker_main, NULL, &a->p) !=
@@ -162,10 +180,7 @@ after_driver(void *arg)
 	(void)xtc_proc_sleep(50LL * 1000 * 1000);
 	(void)xtc_exit_pid(v, 1);
 	(void)xtc_proc_sleep(500LL * 1000 * 1000);
-	reply = NULL;
-	a->killed_rc = xtc_osproc_call(a->p, "next", 4, &reply, &n, 4096,
-	    2000LL * 1000 * 1000);
-	__os_free(reply);
+	a->killed_rc = after_call(a, "next", 4096, 2000LL * 1000 * 1000);
 	after_end(a);
 }
 
@@ -187,10 +202,12 @@ test_call_after_timeout(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	xtc_loop_destroy(loop);
 	munit_assert_int(a.rc[0], ==, V3_RUNOUT);
-	munit_assert_int(a.got, ==, 0);
 	munit_assert_int(a.rc[1], ==, XTC_E_STATE);
 	munit_assert_int(a.rc[2], ==, XTC_E_STATE);
 	munit_assert_int(a.killed_rc, ==, XTC_E_STATE);
+	munit_assert_int(a.range_rc[0], ==, XTC_E_RANGE);
+	munit_assert_int(a.range_rc[1], ==, XTC_E_STATE);
+	munit_assert_int(a.dirty, ==, 0);
 	return MUNIT_OK;
 }
 
