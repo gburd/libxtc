@@ -35,6 +35,7 @@
 #include "xtc_int.h"
 #include "xtc_tls.h"
 #ifndef XTC_TLS_NO_STRUCT
+#include "fs_int.h"      /* __xtc_fs_ns: a directory's names, sorted */
 #include "os_crypto.h"   /* __os_crypto_blake3, in every build */
 #include "os_sharp.h"    /* __os_rand_u64 */
 #include "os_time.h"     /* __os_clock_mono */
@@ -150,9 +151,48 @@ xtc_tls_id_mix_file(unsigned char id[XTC_TLS_ID_LEN], const char *path)
 }
 
 /*
+ * Mix in the names and contents of a directory's files, in name order.
+ * Returns 0 if the directory, or anything in it, cannot be read as a
+ * file.  Every name counts, because OpenSSL takes CA certificates from a
+ * CRL directory as well as CRLs.
+ */
+static inline int
+xtc_tls_id_mix_dir(unsigned char id[XTC_TLS_ID_LEN], const char *dir)
+{
+	struct __xtc_fs_ns ns;
+	const char *name;
+	char *path;
+	size_t dlen = strlen(dir), nlen;
+	int i, n, ok;
+
+	memset(&ns, 0, sizeof ns);
+	ns.op = __XTC_FS_NS_DIRREAD;
+	ns.path = dir;
+	if ((n = __xtc_fs_ns_exec(&ns)) < 0)
+		return 0;
+	ok = 1;
+	for (i = 0, name = ns.names; ok && i < n; i++, name += nlen + 1) {
+		nlen = strlen(name);
+		xtc_tls_id_mix(id, name, nlen);
+		if (__os_malloc(dlen + nlen + 2, (void **)&path) != XTC_OK) {
+			ok = 0;
+			break;
+		}
+		memcpy(path, dir, dlen);
+		path[dlen] = '/';
+		memcpy(path + dlen + 1, name, nlen + 1);
+		ok = xtc_tls_id_mix_file(id, path);
+		__os_free(path);
+	}
+	if (ns.names != NULL)
+		__os_free(ns.names);
+	return ok;
+}
+
+/*
  * Compute the trust id of a context with these options.  Call it before
  * the TLS library reads the files, and xtc_tls_trust_settle after.  All
- * zeros if a file's contents cannot be had.
+ * zeros if the contents of a file or of crl_dir cannot be had.
  */
 static inline void
 xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_verify_mode_t vm,
@@ -185,21 +225,22 @@ xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_verify_mode_t vm,
 		if (s[i] != NULL)
 			xtc_tls_id_mix(id, s[i], strlen(s[i]));
 	for (i = 0; i < 3; i++)
-		if (f[i] != NULL && !xtc_tls_id_mix_file(id, f[i])) {
-			memset(id, 0, XTC_TLS_ID_LEN);
-			return;
-		}
-	/* Its files are read at each verification, so only its name is a
-	 * setting. */
-	if (dir != NULL)
-		xtc_tls_id_mix(id, dir, strlen(dir));
+		if (f[i] != NULL && !xtc_tls_id_mix_file(id, f[i]))
+			goto unknown;
+	if (dir != NULL && !xtc_tls_id_mix_dir(id, dir))
+		goto unknown;
+	return;
+unknown:
+	memset(id, 0, XTC_TLS_ID_LEN);
 }
 
 /*
  * Make id final, now that the library has read the files.  If they could
  * not be hashed, or changed while the library read them, the id might not
  * describe what was loaded, so the context gets one of its own: it still
- * resumes its own sessions, and no other context's.
+ * resumes its own sessions, and no other context's.  crl_dir is read
+ * again at each verification, so the id says what was in it when the
+ * context was made.
  */
 static inline void
 xtc_tls_trust_settle(unsigned char id[XTC_TLS_ID_LEN],

@@ -46,6 +46,8 @@
  *	                            the same settings, and not at one that
  *	                            differs in any single setting that
  *	                            decides trust
+ *	  revoked_client            a session does not carry a client past a
+ *	                            CRL that a new context has
  *	  returning_client          a client with a certificate comes back to
  *	                            a server that checks it
  *	  session_other_peer        a client does not trade its own checks
@@ -81,6 +83,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -94,6 +97,9 @@ static char KEY_PATH[256];
  * sends a certificate only if the server names its issuer, sends it. */
 static char CLI_CERT[2][256];
 static char CLI_KEY[2][256];
+
+/* A directory for the tests that revoke a certificate. */
+static char CRL_DIR[256];
 
 #define NAME_A   "a.example"     /* what CERT_PATH is issued for */
 #define NAME_B   "b.example"
@@ -158,6 +164,8 @@ paths_init(void)
 	    "%s/xtc-resume-%ld-cli1-cert.pem", td, pid);
 	(void)snprintf(CLI_KEY[1], sizeof CLI_KEY[1],
 	    "%s/xtc-resume-%ld-cli1-key.pem", td, pid);
+	(void)snprintf(CRL_DIR, sizeof CRL_DIR, "%s/xtc-resume-%ld-crl", td,
+	    pid);
 }
 
 /* A self-signed certificate for `name', which is also its own CA. */
@@ -1042,6 +1050,8 @@ struct srv {
 	const char           *cipher_list;
 	const char           *ciphersuites_13;
 	const char           *groups;
+	const char           *crl_file;
+	const char           *crl_dir;
 };
 
 static int
@@ -1056,6 +1066,8 @@ srv_ctx(const struct srv *s, xtc_tls_ctx_t **out)
 	o.cipher_list = s->cipher_list;
 	o.ciphersuites_13 = s->ciphersuites_13;
 	o.groups = s->groups;
+	o.crl_file = s->crl_file;
+	o.crl_dir = s->crl_dir;
 	o.verify_peer_mode = s->vm;
 	o.max_version = s->max;
 	o.session_tickets = 3600;
@@ -1177,7 +1189,7 @@ static MunitResult
 test_trust_scope(const MunitParameter p[], void *d)
 {
 	struct srv pub = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL };
+	    NULL, NULL, NULL, NULL };
 	struct srv req[2], ask;
 	xtc_tls_ctx_t *none, *cert0, *sc = NULL;
 	struct saved ps, rs;
@@ -1257,6 +1269,22 @@ lax_ctx(int max)
 	return c;
 }
 
+/* Whether two contexts with the settings `s' can resume each other here,
+ * and say so: the backend takes the settings and a ticket key, and reports
+ * a resumption. */
+static int
+can_cross(const struct srv *s)
+{
+	xtc_tls_ctx_t *sc = NULL;
+	int keys;
+
+	if (!REUSE_REPORTED || srv_ctx(s, &sc) != XTC_OK)
+		return 0;
+	keys = xtc_tls_ctx_set_ticket_keys(sc, KEY_A, sizeof KEY_A);
+	xtc_tls_ctx_destroy(sc);
+	return keys == XTC_OK;
+}
+
 /*
  * Save a session at a server with the settings `a' and offer it to a new
  * one with the settings `b'.  Returns 1 if it resumed, 0 if the client got
@@ -1289,7 +1317,7 @@ static MunitResult
 test_trust_settings(const MunitParameter p[], void *d)
 {
 	struct srv a = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL };
+	    NULL, NULL, NULL, NULL };
 	struct srv b;
 	int i, rc;
 
@@ -1297,10 +1325,9 @@ test_trust_settings(const MunitParameter p[], void *d)
 	a.ca = CLI_CERT[0];
 	for (i = 0; i < 2; i++) {
 		a.max = i == 1 ? XTC_TLS_VER_12 : 0;
-		/* The control, and what says that this backend shares ticket
-		 * keys and can report a resumption at all. */
-		if (crosses(&a, &a) != 1)
+		if (!can_cross(&a))
 			return MUNIT_SKIP;
+		munit_assert_int(crosses(&a, &a), ==, 1);   /* the control */
 
 		b = a; b.vm = XTC_TLS_VERIFY_REQUEST;
 		munit_assert_int(crosses(&a, &b), ==, 0);
@@ -1322,6 +1349,166 @@ test_trust_settings(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* Write a file in CRL_DIR, or with a NULL text remove it. */
+static void
+crl_dir_file(const char *name, const char *text)
+{
+	char path[300];
+	FILE *f;
+
+	(void)snprintf(path, sizeof path, "%s/%s", CRL_DIR, name);
+	if (text == NULL) {
+		munit_assert_int(unlink(path), ==, 0);
+		return;
+	}
+	munit_assert_not_null(f = fopen(path, "w"));
+	munit_assert_int(fputs(text, f), >=, 0);
+	munit_assert_int(fclose(f), ==, 0);
+}
+
+/*
+ * A CRL directory is what is in it, not where it is.  OpenSSL looks in it
+ * only to check a certificate, which these servers do not ask for, so the
+ * files can hold anything.
+ */
+static MunitResult
+test_crl_dir_contents(const MunitParameter p[], void *d)
+{
+	struct srv a = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL, NULL, NULL };
+	xtc_tls_ctx_t *cc, *own = NULL;
+	struct saved s;
+	int r, can;
+
+	(void)p; (void)d;
+	munit_assert_int(mkdir(CRL_DIR, 0700), ==, 0);
+	crl_dir_file("b", "one");
+	crl_dir_file("a", "two");
+	a.crl_dir = CRL_DIR;
+	can = can_cross(&a);
+	if (can) {
+		munit_assert_int(crosses(&a, &a), ==, 1);   /* the control */
+		cc = lax_ctx(0);
+#define CHANGED(change) do {                                              \
+		munit_assert_int(visit(&a, cc, NAME_A, NULL, &s, &r), ==, \
+		    XTC_OK);                                              \
+		change;                                                   \
+		munit_assert_int(visit(&a, cc, NAME_A, &s, NULL, &r), ==, \
+		    XTC_OK);                                              \
+		munit_assert_int(r, ==, 0);                               \
+	} while (0)
+		CHANGED(crl_dir_file("a", "TWO"));
+		CHANGED(crl_dir_file("c", ""));
+		CHANGED((crl_dir_file("c", NULL), crl_dir_file("d", "")));
+		CHANGED(crl_dir_file("d", NULL));
+#undef CHANGED
+		/* A directory that cannot be read says nothing about what two
+		 * contexts trust, so neither takes the other's session, and
+		 * each still takes its own. */
+		a.crl_dir = "/nonexistent/xtc-crl";
+		munit_assert_int(crosses(&a, &a), ==, 0);
+		munit_assert_int(srv_ctx(&a, &own), ==, XTC_OK);
+		a.ctx = own;
+		munit_assert_int(visit(&a, cc, NAME_A, NULL, &s, &r), ==,
+		    XTC_OK);
+		munit_assert_int(visit(&a, cc, NAME_A, &s, NULL, &r), ==,
+		    XTC_OK);
+		munit_assert_int(r, ==, 1);
+		xtc_tls_ctx_destroy(own);
+		xtc_tls_ctx_destroy(cc);
+	}
+	crl_dir_file("a", NULL);
+	crl_dir_file("b", NULL);
+	munit_assert_int(rmdir(CRL_DIR), ==, 0);
+	return can ? MUNIT_OK : MUNIT_SKIP;
+}
+
+/* Run a shell command in CRL_DIR. */
+static void
+in_crl_dir(const char *cmd)
+{
+	char all[2048];
+
+	(void)snprintf(all, sizeof all, "{ cd %s && %s; } >/dev/null 2>&1",
+	    CRL_DIR, cmd);
+	munit_assert_int(system(all), ==, 0);
+}
+
+/*
+ * A certificate is revoked after its client saved a session.  A server
+ * context made afterwards refuses the client, with the session or without
+ * it, whether the CRL is a file or in a directory.
+ */
+static MunitResult
+test_revoked_client(const MunitParameter p[], void *d)
+{
+	struct srv s = { NULL, XTC_TLS_VERIFY_REQUIRE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL, NULL, NULL };
+	char ca[300], cert[300], key[300], crl[300], hdir[300];
+	xtc_tls_opts_t o;
+	xtc_tls_ctx_t *cc = NULL;
+	struct saved ses;
+	int i, r;
+
+	(void)p; (void)d;
+	(void)snprintf(ca, sizeof ca, "%s/ca.pem", CRL_DIR);
+	(void)snprintf(cert, sizeof cert, "%s/c.pem", CRL_DIR);
+	(void)snprintf(key, sizeof key, "%s/c.key", CRL_DIR);
+	(void)snprintf(crl, sizeof crl, "%s/crl.pem", CRL_DIR);
+	(void)snprintf(hdir, sizeof hdir, "%s/h", CRL_DIR);
+	munit_assert_int(mkdir(CRL_DIR, 0700), ==, 0);
+	/* OpenSSL checks no CRL for a self-signed certificate, so this client
+	 * has one from a CA. */
+	in_crl_dir("mkdir h && cp ../$(basename \"$PWD\" -crl)-cli0-cert.pem "
+	    "ca.pem && cp ../$(basename \"$PWD\" -crl)-cli0-key.pem ca.key");
+	in_crl_dir("printf '[req]\nprompt=no\ndistinguished_name=d\n[d]\n"
+	    "CN=c\n[ca]\ndefault_ca=x\n[x]\ndatabase=db\n"
+	    "default_md=sha256\ndefault_crl_days=1\n' > cnf && : > db && "
+	    "openssl req -config cnf -newkey rsa:2048 -nodes -keyout c.key "
+	    "-out c.csr && openssl x509 -req -in c.csr -CA ca.pem "
+	    "-CAkey ca.key -set_serial 7 -days 1 -out c.pem");
+#define GENCRL "openssl ca -config cnf -keyfile ca.key -cert ca.pem "     \
+	"-gencrl -out crl.pem && "                                        \
+	"cp crl.pem h/$(openssl crl -hash -noout -in crl.pem).r0"
+	s.ca = ca;
+
+	for (i = 0; i < 4; i++) {
+		in_crl_dir(": > db && " GENCRL);
+		s.max = i & 1 ? XTC_TLS_VER_12 : 0;
+		s.crl_file = i & 2 ? NULL : crl;
+		s.crl_dir = i & 2 ? hdir : NULL;
+		if (srv_ctx(&s, &cc) != XTC_OK)
+			break;          /* no CRLs here */
+		xtc_tls_ctx_destroy(cc);
+		o = (xtc_tls_opts_t)XTC_TLS_OPTS_INIT;
+		o.ca_file = CERT_PATH;
+		o.cert_file = cert;
+		o.key_file = key;
+		o.max_version = s.max;
+		o.session_tickets = 3600;
+		munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &cc),
+		    ==, XTC_OK);
+		munit_assert_int(visit(&s, cc, NAME_A, NULL, &ses, &r), ==,
+		    XTC_OK);
+		munit_assert_int(visit(&s, cc, NAME_A, &ses, NULL, &r), ==,
+		    XTC_OK);
+
+		in_crl_dir("openssl ca -config cnf -keyfile ca.key -cert "
+		    "ca.pem -revoke c.pem && " GENCRL);
+		munit_assert_int(visit(&s, cc, NAME_A, NULL, NULL, &r), !=,
+		    XTC_OK);
+		munit_assert_int(visit(&s, cc, NAME_A, &ses, NULL, &r), !=,
+		    XTC_OK);
+		xtc_tls_ctx_destroy(cc);
+	}
+#undef GENCRL
+	in_crl_dir("find h -type f -exec rm {} + && rmdir h && rm -f ca.pem "
+	    "ca.key cnf db db.old db.attr db.attr.old c.key c.csr c.pem "
+	    "crl.pem");
+	munit_assert_int(rmdir(CRL_DIR), ==, 0);
+	return i == 4 ? MUNIT_OK : MUNIT_SKIP;
+}
+
 /*
  * A client with a certificate comes back to a server that checks it, with
  * the session it saved, and is served.
@@ -1336,7 +1523,7 @@ test_returning_client(const MunitParameter p[], void *d)
 	xtc_tls_ctx_t *sc = NULL, *cc;
 	unsigned char sess[8192];
 	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL };
+	    NULL, NULL, NULL, NULL };
 	int i;
 
 	(void)p; (void)d;
@@ -1370,7 +1557,7 @@ static MunitResult
 test_session_other_peer(const MunitParameter p[], void *d)
 {
 	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL };
+	    NULL, NULL, NULL, NULL };
 	xtc_tls_opts_t o;
 	xtc_tls_ctx_t *cc, *lax = NULL, *strict = NULL;
 	struct saved a, l;
@@ -1436,6 +1623,10 @@ static MunitTest tests[] = {
 	{ "/trust_scope", test_trust_scope,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/trust_settings", test_trust_settings,
+	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crl_dir_contents", test_crl_dir_contents,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/revoked_client", test_revoked_client,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/returning_client", test_returning_client,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

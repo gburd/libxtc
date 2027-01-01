@@ -124,8 +124,9 @@ same way at 1.2, and so did a cipher the second server does not allow.
 
 Each context now has an identifier, a hash of its verify mode,
 `cipher_list`, `ciphersuites_13`, and `groups`, the contents of
-`cert_file`, `ca_file`, and `crl_file`, and the `crl_dir` path.  OpenSSL
-puts it in every session as the session id context.  mbedTLS and GnuTLS, which have no such field, derive their
+`cert_file`, `ca_file`, and `crl_file`, and the names and contents of the
+files in `crl_dir`.  OpenSSL puts it in every session as the session id
+context.  mbedTLS and GnuTLS, which have no such field, derive their
 ticket key from it and the key the caller loads.  A client's saved
 session carries it with a hash of the host name, and is offered only
 where both are the same.  In every other case the client gets a full
@@ -135,9 +136,13 @@ still resume each other's sessions.
 What changes for a caller: tickets issued before the upgrade do not
 resume after it, and a session saved with `xtc_tls_session_get` before
 it is `XTC_E_INVAL` from `xtc_tls_session_set`.  A process that replaces
-its certificate or CA file and builds a new context stops resuming the
-old one's sessions.  If a file cannot be read twice, or changes while
-the context is made, the context resumes only its own sessions.
+its certificate, CA, or CRL file, or changes a file in `crl_dir`, and
+builds a new context stops resuming the old one's sessions.  That is how
+a revocation reaches a client that has a saved session: the context that
+made the session goes on resuming it until it expires, because a resumed
+handshake checks no CRL.  If a file cannot be read twice, or changes
+while the context is made, or `crl_dir` holds something that is not a
+readable file, the context resumes only its own sessions.
 
 lts/2.9 has all of this.  lts/2.1 has no resumption options and is not
 affected, apart from wolfSSL's shared cache (below).

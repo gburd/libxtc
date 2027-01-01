@@ -391,6 +391,15 @@ OpenSSL backend only, and BoringSSL has no
 .It Va crl_file , crl_dir
 CRL file / hashed directory; either enables full-chain revocation checking.
 OpenSSL backend only.
+A resumed handshake shows no certificate and checks no CRL.
+So a client that saved a session before its certificate was revoked is
+let in with that session until the session expires
+.Pq Va session_tickets ,
+or until the context is replaced by one made after the revocation was
+in place.
+That holds for
+.Va crl_dir
+too, although OpenSSL reads the directory again for each full handshake.
 .It Va prefer_server_ciphers
 Honor the server's cipher order over the client's.
 OpenSSL backend and wolfSSL, which always does.
@@ -519,7 +528,13 @@ CRL settings,
 .Va ciphersuites_13 ,
 and
 .Va groups .
-What counts is the contents of the files, not their paths.
+What counts is what the files, and the files in
+.Va crl_dir ,
+held when the context was made, not their paths.
+A context with a
+.Va crl_dir
+that cannot be read, or that has anything but readable files in it,
+resumes only its own sessions.
 A server resumes only a session from a context that would have made the
 same checks, so a client that proved nothing to one listener cannot use
 its session to skip the client certificate another one requires.
