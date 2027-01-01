@@ -296,7 +296,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
-	xtc_tls_trust_id(c->trust, role, c->verify, opts);
+	xtc_tls_trust_id(c->trust, c->verify, opts);
 	c->priority = version_priority(vmin, vmax);
 	(void)pthread_mutex_init(&c->ticket_lock, NULL);
 	/*
@@ -367,7 +367,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 done:
-	xtc_tls_trust_settle(c->trust, role, c->verify, opts);
+	xtc_tls_trust_settle(c->trust, c->verify, opts);
 	*out = c;
 	return XTC_OK;
 

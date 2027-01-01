@@ -310,7 +310,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role = role;
 	vm = resolve_verify(role, opts);
-	xtc_tls_trust_id(c->trust, role, vm, opts);
+	xtc_tls_trust_id(c->trust, vm, opts);
 
 	/* wolfSSL has no call outside its OpenSSL-compat layer that lowers
 	 * the maximum, so a maximum of TLS 1.2 picks the 1.2-only method.
@@ -415,7 +415,7 @@ done:
 
 	/* Session resumption (2.5, report 29.5).  Off unless asked; after
 	 * `done:` so a NULL opts lands here too. */
-	xtc_tls_trust_settle(c->trust, role, vm, opts);
+	xtc_tls_trust_settle(c->trust, vm, opts);
 	if ((rc = wolf_apply_resumption(c, opts)) != XTC_OK)
 		goto fail;
 

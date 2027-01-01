@@ -434,10 +434,11 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  * other's tickets: give every process the same keys.  Without that each
  * process has its own randomly generated key (whatever the backend
  * chose) and a client that lands on a different process cannot resume.
- * The processes must also have the same role, verify mode, cert_file,
- * ca_file, and CRL settings (the files' contents count, not their
- * paths): a session is resumed only by a context that would have made
- * the same checks, and any other runs a full handshake.
+ * The processes must also have the same verify mode, cert_file, ca_file,
+ * CRL settings, cipher_list, ciphersuites_13, and groups (the files'
+ * contents count, not their paths): a session is resumed only by a
+ * context that would have made the same checks, and any other runs a full
+ * handshake.
  * The keys are secret key material: derive or distribute them the way
  * you would a private key, and never log them.  NB: bytes 0..15, the
  * key NAME, are the exception -- a server puts them in the clear in
@@ -507,10 +508,11 @@ XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
  * server again.  The session is therefore offered only if it was saved
  * under the checks this connection would make: the same
  * xtc_tls_set_hostname name, given before or after this call, and a
- * context with the same verify mode, ca_file, CRL settings, and
- * cert_file.  Otherwise the call is still XTC_OK and the handshake is a
- * full one.  The platform trust store, used when ca_file is NULL, is not
- * compared.
+ * context with the same verify mode, ca_file, CRL settings, cert_file,
+ * cipher_list, ciphersuites_13, and groups.  Otherwise the call is still
+ * XTC_OK and the handshake is a full one.  The platform trust store,
+ * used when ca_file is NULL, and the TLS library's own configuration
+ * file are not compared.
  *
  * XTC_E_INVAL (NULL / empty, a SERVER connection, the handshake already
  * started, or bytes that do not begin as this backend's saved sessions

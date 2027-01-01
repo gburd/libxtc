@@ -109,10 +109,18 @@ and wolfSSL did both at TLS 1.2 and 1.3, BoringSSL and mbedTLS at 1.2,
 and LibreSSL the second at 1.2.  `xtc_tls.h` said a session from another
 server is `XTC_E_INVAL`; no backend checked.
 
-Each context now has an identifier, a hash of its role, verify mode, and
-the contents of `cert_file`, `ca_file`, and `crl_file`, and the
-`crl_dir` path.  OpenSSL puts it in every session as the session id
-context.  mbedTLS and GnuTLS, which have no such field, derive their
+On OpenSSL the cipher and group lists belong to what a context trusts.
+`@SECLEVEL` in `cipher_list` sets the weakest certificate it accepts, and
+at TLS 1.2 a certificate on a curve that `groups` leaves out is refused.
+A client whose 1024-bit certificate one server refused came in with a
+session from another that had `@SECLEVEL=0` and was otherwise the same,
+at TLS 1.2 and 1.3.  A P-256 certificate passed a P-384-only server the
+same way at 1.2, and so did a cipher the second server does not allow.
+
+Each context now has an identifier, a hash of its verify mode,
+`cipher_list`, `ciphersuites_13`, and `groups`, the contents of
+`cert_file`, `ca_file`, and `crl_file`, and the `crl_dir` path.  OpenSSL
+puts it in every session as the session id context.  mbedTLS and GnuTLS, which have no such field, derive their
 ticket key from it and the key the caller loads.  A client's saved
 session carries it with a hash of the host name, and is offered only
 where both are the same.  In every other case the client gets a full
