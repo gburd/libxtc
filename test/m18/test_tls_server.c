@@ -89,6 +89,8 @@ static char TEST_SNI_CERT_BUF[256];
 static char TEST_SNI_KEY_BUF[256];
 static char TEST_PSS_CERT_BUF[256];
 static char TEST_PSS_KEY_BUF[256];
+static char TEST_ENC_CERT_BUF[256];
+static char TEST_ENC_KEY_BUF[256];
 
 static void
 __m18_paths_init(void)
@@ -107,6 +109,8 @@ __m18_paths_init(void)
 	(void)snprintf(TEST_SNI_KEY_BUF, sizeof TEST_SNI_KEY_BUF, "%s/xtc-tls2-%ld-sni-key.pem", td, pid);
 	(void)snprintf(TEST_PSS_CERT_BUF, sizeof TEST_PSS_CERT_BUF, "%s/xtc-tls2-%ld-pss-cert.pem", td, pid);
 	(void)snprintf(TEST_PSS_KEY_BUF, sizeof TEST_PSS_KEY_BUF, "%s/xtc-tls2-%ld-pss-key.pem", td, pid);
+	(void)snprintf(TEST_ENC_CERT_BUF, sizeof TEST_ENC_CERT_BUF, "%s/xtc-tls2-%ld-enc-cert.pem", td, pid);
+	(void)snprintf(TEST_ENC_KEY_BUF, sizeof TEST_ENC_KEY_BUF, "%s/xtc-tls2-%ld-enc-key.pem", td, pid);
 }
 
 /* -------------------------------------------------------------------------
@@ -131,11 +135,16 @@ __m18_paths_init(void)
 #define TEST_PSS_CERT ((const char *)TEST_PSS_CERT_BUF)
 #define TEST_PSS_KEY ((const char *)TEST_PSS_KEY_BUF)
 #define SNI_HOSTNAME    "tenant.example"
+/* A certificate whose key file is encrypted with ENC_PASSPHRASE. */
+#define TEST_ENC_CERT ((const char *)TEST_ENC_CERT_BUF)
+#define TEST_ENC_KEY ((const char *)TEST_ENC_KEY_BUF)
+#define ENC_PASSPHRASE  "xtc-test"
 
-/* Generate a self-signed RSA-2048 cert+key via the openssl CLI.
- * Returns 0 on success. */
+/* Generate a self-signed RSA-2048 cert+key via the openssl CLI, the key
+ * file protected as `keyopt' says.  Returns 0 on success. */
 static int
-generate_cert(const char *cert_path, const char *key_path, const char *cn)
+generate_cert_opt(const char *cert_path, const char *key_path, const char *cn,
+                  const char *keyopt)
 {
     char cmd[1024];
     char cnf_path[300];   /* path buffers are 256; +".cnf" */
@@ -153,12 +162,18 @@ generate_cert(const char *cert_path, const char *key_path, const char *cn)
         fclose(cnf_fp);
     }
     snprintf(cmd, sizeof(cmd),
-             "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+             "openssl req -x509 -newkey rsa:2048 %s -days 1 "
              "-config %s -keyout %s -out %s -subj /CN=%s 2>/dev/null",
-             cnf_path, key_path, cert_path, cn);
+             keyopt, cnf_path, key_path, cert_path, cn);
     int rc = system(cmd);
     (void)unlink(cnf_path);
     return rc;
+}
+
+static int
+generate_cert(const char *cert_path, const char *key_path, const char *cn)
+{
+    return generate_cert_opt(cert_path, key_path, cn, "-nodes");
 }
 
 /* Generate an RSA-PSS-signed self-signed cert whose message digest is
@@ -2013,6 +2028,9 @@ suite_setup(const MunitParameter params[], void *user_data)
         return NULL;
     if (generate_cert(TEST_FAKE_CA, TEST_FAKE_KEY, "xtc-client") != 0)
         return NULL;
+    if (generate_cert_opt(TEST_ENC_CERT, TEST_ENC_KEY, "localhost",
+                          "-passout pass:" ENC_PASSPHRASE) != 0)
+        return NULL;
     return (void *)(uintptr_t)1;   /* non-NULL: setup succeeded */
 }
 
@@ -2028,6 +2046,8 @@ suite_teardown(void *fixture)
     unlink(TEST_SNI_KEY);
     unlink(TEST_FAKE_CA);
     unlink(TEST_FAKE_KEY);
+    unlink(TEST_ENC_CERT);
+    unlink(TEST_ENC_KEY);
 }
 
 /* =========================================================================
