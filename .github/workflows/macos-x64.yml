@@ -72,7 +72,38 @@ jobs:
             echo "libxtc.a calls swapcontext: not the fcontext substrate"; exit 1
           fi
       - name: Check (full C + shell suite)
-        run: CHECK_KEEP_GOING=1 make -C build_ci check
+        run: make -C build_ci CHECK_KEEP_GOING=1 check
+      - name: Extra - registers, red zone, and repeats
+        if: ${{ !cancelled() }}
+        run: |
+          cd build_ci; fail=0
+          if [ "$(uname -m)" = x86_64 ]; then
+            cc -O2 -Wall -Wextra -o regs ../regs.c libxtc.a
+            for i in 1 2 3; do ./regs || fail=1; done
+          fi
+          rep() { # N CMD...: run N times, count the failures
+            n=$1; shift; bad=0; i=0
+            while [ "$i" -lt "$n" ]; do "$@" >rep.out 2>&1 || { bad=$((bad+1)); cp rep.out rep.bad; }; i=$((i+1)); done
+            echo "$*: $bad of $n failed"; [ "$bad" -eq 0 ] || { tail -20 rep.bad; fail=1; }; }
+          rep 50 ./test_fctx
+          rep 50 ./test_proc /m8/proc/exit_keeps_signal_mask
+          rep 50 ./test_proc /m8/proc/fault_keeps_signal_mask
+          rep 20 ./test_dump /dump/contained_fault_landing
+          rep 20 ./test_dump /dump/uncontained_after_contained
+          rep 20 ./test_thread_sigmask
+          rep 20 ./test_stack_guard
+          rep 20 ./test_async
+          exit "$fail"
+      - name: Extra - ASan and UBSan over the fiber suites
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p build_san && cd build_san
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1' \
+            LDFLAGS='-fsanitize=address,undefined' ../dist/configure --with-tls=none
+          make -j3 libxtc.a test_fctx test_async test_exec test_proc test_dump; fail=0
+          for t in test_fctx test_async test_exec test_proc test_dump; do
+            echo "== $t"; UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./$t || fail=1
+          done; exit "$fail"
       - name: Install + consumer-link smoke
         # Prove `make install` ships a usable header+lib+pkg-config set
         # on macOS: install into a DESTDIR, then compile+link+run a tiny
