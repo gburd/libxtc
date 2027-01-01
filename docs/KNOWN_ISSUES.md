@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): an encrypted key with no `passphrase_cb` stopped a server at a prompt
+
+`xtc_tls.h` says that an encrypted `key_file` with no `passphrase_cb`
+fails to load and never prompts.  On the OpenSSL backend
+`xtc_tls_ctx_create` printed "Enter PEM pass phrase:" on the terminal and
+waited, so a server started from a shell did not start and reported
+nothing.  The backend installed its callback, which answers "no
+passphrase" when the caller has none, only when the caller had one.  It
+always installs it now, and the create fails with `XTC_E_INVAL`.
+LibreSSL prompted too.  BoringSSL has no prompt, and the other backends
+do not prompt either.  2.9.1 and 2.1.15 have the defect.
+
+`test_tls_server` `/encrypted_key_no_prompt` loads such a key in a
+process whose terminal is a pty.  On the old code it fails on OpenSSL
+and LibreSSL.
+
 ## FIXED (main, 2.9.2): every TLS backend but OpenSSL ignored `crl_file` and `crl_dir`
 
 On GnuTLS, mbedTLS, and wolfSSL a client whose `crl_file` revoked the
