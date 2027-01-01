@@ -611,8 +611,9 @@ XTC_API int       xtc_exit_self(int reason);
  *
  * xtc_link returns XTC_OK when the link is made: the peer's exit then
  * reaches the caller, however soon it comes, and the caller's reaches the
- * peer.  That holds while either of them runs its at-exit callbacks: its
- * exit is reported after they end.  A peer that is gone, or whose exit
+ * peer.  A proc that is running its at-exit callbacks still reports its
+ * exit, after they end, but hears of no other: its mailbox takes no more
+ * messages.  A peer that is gone, or whose exit
  * completes during the call, is XTC_E_INVAL and no link; XTC_E_NOMEM
  * makes none either.
  *
