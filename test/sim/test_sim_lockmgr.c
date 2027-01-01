@@ -316,6 +316,72 @@ run_aborted(uint64_t seed, int granted, uint64_t *out_state)
 	return ok;
 }
 
+/* ---- a grant out of order must not strand a waiter ----
+ *
+ * A and B share the lock.  A asks for it exclusively, which waits for B
+ * alone and goes to the head of the queue; X and S queue behind it.  When
+ * B leaves, A can be granted.  The simulator may pass A over for a later
+ * waiter (buggify lock.grant.skip_head), but X cannot be granted beside
+ * A's shared lock and S is behind X, so then nobody is, and no release
+ * is left to try again.  The oracle: every locker finishes.
+ */
+static xtc_lockmgr_t *g_po_mgr;
+static xtc_locker_t g_po_l[4];
+static int g_po_done;
+static const uint64_t g_po_obj = 0xC0;
+
+static void
+po_worker(void *arg)
+{
+	static const xtc_lock_mode_t mode[4] = { XTC_LOCK_X, XTC_LOCK_NL,
+		XTC_LOCK_X, XTC_LOCK_S };
+	static const int turn[4] = { 0, 3, 1, 2 };
+	int i = (int)(intptr_t)arg;
+
+	while (xtc_lockmgr_n_waiting(g_po_mgr) < turn[i])
+		(void)xtc_proc_sleep(1000);
+	if (mode[i] == XTC_LOCK_NL ||
+	    xtc_lock_get(g_po_mgr, g_po_l[i], &g_po_obj, sizeof g_po_obj,
+	    mode[i], -1) == XTC_OK)
+		g_po_done++;
+	(void)xtc_lock_release_all(g_po_mgr, g_po_l[i]);
+}
+
+/* Returns 1 iff all four lockers finished. */
+static int
+run_passed_over(uint64_t seed)
+{
+	xtc_exec_t *e = NULL;
+	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_INIT;
+	int i, ok;
+
+	opts.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_po_done = 0;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
+		return 0;
+	if (xtc_lockmgr_create(&opts, &g_po_mgr) != XTC_OK) {
+		xtc_exec_destroy(e);
+		return 0;
+	}
+	for (i = 0; i < 4; i++) {
+		(void)xtc_lockmgr_id(g_po_mgr, &g_po_l[i]);
+		if (i < 2)
+			(void)xtc_lock_get(g_po_mgr, g_po_l[i], &g_po_obj,
+			    sizeof g_po_obj, XTC_LOCK_S, 0);
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)(i % 2)),
+		    po_worker, (void *)(intptr_t)i, NULL, NULL);
+	}
+	xtc_sim_buggify_enable(1000);
+	ok = xtc_sim_exec_run(e, seed, 5000000) == XTC_OK;
+	xtc_sim_buggify_disable();
+	ok = ok && g_po_done == 4 && xtc_lockmgr_n_held(g_po_mgr) == 0 &&
+	    xtc_lockmgr_n_waiting(g_po_mgr) == 0;
+	xtc_lockmgr_destroy(g_po_mgr);
+	xtc_exec_destroy(e);
+	return ok;
+}
+
 /* ---- re-request workload: the MUTUAL-EXCLUSION oracle ----
  *
  * N procs share ONE object.  Each takes a first mode, yields, then
@@ -548,6 +614,20 @@ main(int argc, char **argv)
 		printf("aborted: 16 seeds, the lock released before its "
 		    "aborted waiter ran went to the next locker, whichever "
 		    "of the two came first\n");
+	}
+
+	/* --- a waiter passed over by a grant is not stranded --- */
+	{
+		int seed_i;
+		for (seed_i = 0; seed_i < 64; seed_i++)
+			if (!run_passed_over(0xC0000ULL + (uint64_t)seed_i)) {
+				printf("FAIL: seed 0x%llx: a waiter passed over "
+				    "by a grant was stranded (%d of 4 lockers "
+				    "finished)\n", (unsigned long long)
+				    (0xC0000ULL + (uint64_t)seed_i), g_po_done);
+				return 1;
+			}
+		printf("passed over: 64 seeds, every locker finished\n");
 	}
 
 	/* --- re-request: mutual-exclusion oracle over many seeds --- */
