@@ -313,6 +313,10 @@ struct xtc_io {
 	struct io_uring  preempt_ring;
 	int              preempt_armed;
 	struct __kernel_timespec preempt_ts;   /* the rearm interval */
+	/* The process's ios, under io_uring.c's __rings_lock: a forked
+	 * child finds every ring it must not share (__xtc_io_forked). */
+	xtc_io_t *rings_next;
+	xtc_io_t *rings_prev;
 #elif defined(XTC_IO_BACKEND_POLL)
 	struct pollfd *pfds;
 	void         **tags;

@@ -40,6 +40,7 @@ int __xtc_io_aio_submits __P((xtc_io_t *, unsigned long *));
 int __xtc_io_apply_iowq __P((xtc_io_t *));
 int __xtc_io_backend_init __P((xtc_io_t *));
 int __xtc_io_cq_overflows __P((xtc_io_t *, uint64_t *));
+int __xtc_io_forked __P((void));
 int __xtc_io_iowq_kernel __P((xtc_io_t *, unsigned *, unsigned *));
 int __xtc_io_register_wakeup __P((xtc_io_t *, int));
 int __xtc_io_send_zc __P((xtc_io_t *, xtc_aio_t *));
