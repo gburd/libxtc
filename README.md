@@ -171,7 +171,7 @@ pkg-config does not find xtc.
 That's a one-process actor system in about 50 lines.  Note the shape:
 `xtc_self()` and `xtc_recv()` are **proc-context** calls -- off a proc
 `xtc_self()` returns `XTC_PID_NONE` and `xtc_recv()` rejects with
-`XTC_E_INVAL`, so the receive lives inside a proc and `main()` only
+`XTC_E_STATE`, so the receive lives inside a proc and `main()` only
 spawns and runs the loop.  This exact program is
 [`docs/_includes/snippets/00_readme_taste.c`](docs/_includes/snippets/00_readme_taste.c),
 compiled and run by `make check` -- doc code is a release gate here.

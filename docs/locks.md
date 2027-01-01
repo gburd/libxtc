@@ -189,7 +189,7 @@ The fast path takes the lock's internal mutex, finds it free, and
 marks it held.  Under contention, the caller registers a waker on the
 lock's queue and yields; the unlocking coroutine wakes the head of the
 queue.  `timeout_ns` is relative: below 0 waits forever, 0 only tries,
-and a wait that runs out returns `XTC_E_AGAIN`.
+and a wait that runs out returns `XTC_E_TIMEDOUT`.
 
 Use `xtc_amutex_t` when the critical section may yield, perform
 async I/O, or take a long time.  On the uncontended fast path it
@@ -611,7 +611,7 @@ Independently of the deadlock detector, an acquisition can fail
 because its own timeout has expired.  The `timeout_ns`
 argument to `xtc_lock_get` is relative: below 0 waits forever and 0
 does not wait.  When it elapses without the
-lock being granted, the call returns `XTC_E_AGAIN`.
+lock being granted, the call returns `XTC_E_TIMEDOUT`.
 
 Timeouts are independent of deadlock detection but interact
 with it.  The `XTC_LOCK_VICTIM_EXPIRE` policy makes the

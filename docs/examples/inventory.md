@@ -46,7 +46,7 @@ needs.
 **An upgrade is bounded by the locker's deadline.**  `xtc_lock_upgrade`
 takes no timeout, so the stock check sets one on its locker
 (`xtc_lockmgr_id_set_timeout`): while a reader shares the row the
-upgrade returns `XTC_E_AGAIN` at the deadline instead of waiting
+upgrade returns `XTC_E_TIMEDOUT` at the deadline instead of waiting
 without end.  After correcting the count it downgrades back to shared, so readers are
 held off only for the write itself.
 
