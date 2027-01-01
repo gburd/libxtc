@@ -192,7 +192,24 @@ __env_fd_close(struct envelope *e)
 
 /* ---------- proc ---------- */
 
-struct link_entry { struct link_entry *next; xtc_pid_t peer; };
+/*
+ * A link is one block with two entries, one on each proc's `links` list,
+ * each naming the other proc.  refs counts the entries not yet let go: an
+ * entry with refs == 1 is the last, because the other proc has exited (and
+ * reported to this one), and the next push onto its list sweeps it out
+ * (__link_sweep_locked).  So a list tracks the live links of its proc, not
+ * every link it ever had.
+ */
+struct link;
+struct link_entry {
+	struct link_entry *next;
+	xtc_pid_t          peer;
+	struct link       *link;
+};
+struct link {
+	struct link_entry end[2];
+	int refs;
+};
 /*
  * A monitor is two entries: the watcher's (on watcher->monitors) and the
  * target's (on target->monitored_by, peer = the watcher's entry).  The
@@ -314,7 +331,7 @@ __proc_slabs_ensure(void)
 	if (xtc_atomic_load_ptr(&__link_slab, xtc_mo_relaxed) == NULL) {
 		xtc_slab_opts_t o = XTC_SLAB_OPTS_INIT;
 		xtc_slab_t *sl = NULL;
-		o.name = "proc.link"; o.obj_size = sizeof(struct link_entry);
+		o.name = "proc.link"; o.obj_size = sizeof(struct link);
 		if (xtc_slab_create(&o, &sl) == XTC_OK)
 			xtc_atomic_store_ptr(&__link_slab, sl, xtc_mo_release);
 	}
@@ -574,22 +591,30 @@ __trace_active(void)
 
 static uint64_t __mon_ref_seq = 0;
 
-static struct link_entry *
-__link_alloc(void)
+/* A link of procs a and b, on neither list yet: end[0] goes on a's. */
+static struct link *
+__link_alloc(xtc_pid_t a, xtc_pid_t b)
 {
+	struct link *l;
 	__proc_slabs_ensure();
 	if (xtc_atomic_load_ptr(&__link_slab, xtc_mo_seq_cst) == NULL)
 		return NULL;
-	return xtc_slab_alloc(
-	    xtc_atomic_load_ptr(&__link_slab, xtc_mo_seq_cst));
+	l = xtc_slab_alloc(xtc_atomic_load_ptr(&__link_slab, xtc_mo_seq_cst));
+	if (l == NULL)
+		return NULL;
+	l->end[0].peer = b;
+	l->end[1].peer = a;
+	l->end[0].link = l->end[1].link = l;
+	xtc_atomic_store_i32(&l->refs, 2, xtc_mo_relaxed);
+	return l;
 }
-static void __link_free(struct link_entry *e) {
-	if (e == NULL) return;
-	if (xtc_atomic_load_ptr(&__link_slab, xtc_mo_seq_cst))
-		xtc_slab_free(xtc_atomic_load_ptr(&__link_slab, xtc_mo_seq_cst),
-		    e);
-	else
-		free(e); /* XTC_RAW_OK: unchanged; never reached */
+/* Let go of one entry, which is on no list; the second frees the link. */
+static void
+__link_put(struct link_entry *e)
+{
+	if (xtc_atomic_fetch_sub_i32(&e->link->refs, 1, xtc_mo_acq_rel) == 1)
+		xtc_slab_free(
+		    xtc_atomic_load_ptr(&__link_slab, xtc_mo_seq_cst), e->link);
 }
 static struct mon_entry *
 __mon_alloc(void)
@@ -956,6 +981,10 @@ struct xtc_proc {
 
 	/* Links & monitors. */
 	struct link_entry *links;
+	/* Under the table lock, as `links`: its length, and the length at
+	 * which the next push sweeps out entries whose peer has exited. */
+	size_t             link_n;
+	size_t             link_sweep_at;
 	struct mon_entry  *monitors;     /* monitors WE created (we are watcher) */
 	struct mon_entry  *monitored_by; /* monitors others created on us */
 	/* Owner-only: entries on `monitors`, and the length at which the
@@ -1490,7 +1519,7 @@ __xtc_proc_loop_unregister(xtc_loop_t *loop)
 		xtc_atomic_store_size(&p->mbox_saved, 0, xtc_mo_relaxed);
 		for (le = p->links; le != NULL; le = next_le) {
 			next_le = le->next;
-			__link_free(le);
+			__link_put(le);
 		}
 		p->links = NULL;
 		for (me = p->monitors; me != NULL; me = next_me) {
@@ -2152,7 +2181,8 @@ struct __mbox_deferred {
 static struct xtc_proc *__resolve(xtc_pid_t pid, xtc_loop_t **out);
 /* Link-list edits under a proc's table lock (defined with xtc_link). */
 static int  __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e);
-static void __peer_drop_link(xtc_pid_t peer_pid, xtc_pid_t self_pid);
+static struct link_entry *__peer_take_link(xtc_pid_t, xtc_pid_t,
+    const struct link *);
 
 /* The pair e travels on: its sender.  Planted bug 247 (ORDER_DOWN) puts
  * a DOWN or link EXIT on a pair of its own, so it overtakes. */
@@ -2782,6 +2812,7 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 	xtc_task_t *t;
 	xtc_pid_t spawned_pid;
 	struct xtc_proc *self = (rel != 0) ? __current_proc : NULL;
+	struct link *ln = NULL;
 	int rc;
 	int pinned;
 	xtc_proc_opts_t o;
@@ -2867,26 +2898,23 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 	 * already returned NOMEM for the same failure).
 	 */
 	if (rel == 1) {   /* link: symmetric on both link lists */
-		struct link_entry *lc = __link_alloc();  /* on child */
-		struct link_entry *lp = __link_alloc();  /* on parent */
-		if (lc == NULL || lp == NULL) {
-			if (lc != NULL) __link_free(lc);
-			if (lp != NULL) __link_free(lp);
+		ln = __link_alloc(self->pid, spawned_pid);
+		if (ln == NULL) {
 			rc = XTC_E_NOMEM;
 			goto undo_slot;
 		}
-		lp->peer = spawned_pid;
 		/* Under the table lock: a peer's unlink drops from it.  Like
 		 * xtc_link, it fails only past the caller's own exit. */
-		if (!__peer_push_link(self->pid, lp)) {
-			__link_free(lc);
-			__link_free(lp);
+		if (!__peer_push_link(self->pid, &ln->end[0])) {
+			__link_put(&ln->end[0]);
+			__link_put(&ln->end[1]);
 			rc = XTC_E_STATE;
 			goto undo_slot;
 		}
-		lc->peer = self->pid;
-		lc->next = p->links;
-		p->links = lc;
+		/* p is still ours alone. */
+		ln->end[1].next = NULL;
+		p->links = &ln->end[1];
+		p->link_n = 1;
 	} else if (rel >= 2) { /* monitor: DOWN flows child -> parent */
 		uint64_t ref;
 		struct mon_entry *mw = __mon_alloc();  /* on watcher (parent) */
@@ -2940,7 +2968,11 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 		 * "the child-side entries die with p", but __os_free(p) does
 		 * not free p's lists: each failed spawn leaked one entry. */
 		if (rel == 1) {
-			__peer_drop_link(self->pid, spawned_pid);
+			if (__peer_take_link(self->pid, spawned_pid, ln) !=
+			    NULL)
+				__link_put(&ln->end[0]);
+			p->links = NULL;
+			__link_put(&ln->end[1]);
 		} else if (rel >= 2) {
 			struct mon_entry **pp = &self->monitors;
 			while (*pp != NULL) {
@@ -2952,11 +2984,6 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 				}
 				pp = &(*pp)->next;
 			}
-		}
-		while (p->links != NULL) {
-			struct link_entry *e = p->links;
-			p->links = e->next;
-			__link_free(e);
 		}
 		while (p->monitored_by != NULL) {
 			struct mon_entry *e = p->monitored_by;
@@ -7607,6 +7634,35 @@ xtc_down_info(const void *msg, size_t len, xtc_down_info_t *out)
 }
 
 /*
+ * Take the entries whose peer has exited off p's list and return them, for
+ * the caller to let go once it has dropped p's table lock, which it holds.
+ * Acts only when the list has doubled since the last time, so the list stays
+ * within twice the live links plus a constant, and each push costs amortized
+ * O(1).  (Taking an entry off at its peer's exit would search the list: a
+ * proc with many links would pay its length at every exit.)
+ */
+static struct link_entry *
+__link_sweep_locked(struct xtc_proc *p)
+{
+	struct link_entry **pp = &p->links, *e, *gone = NULL;
+
+	if (p->link_n < p->link_sweep_at)
+		return NULL;
+	while ((e = *pp) != NULL) {
+		if (xtc_atomic_load_i32(&e->link->refs, xtc_mo_acquire) == 1) {
+			*pp = e->next;
+			e->next = gone;
+			gone = e;
+			p->link_n--;
+		} else {
+			pp = &e->next;
+		}
+	}
+	p->link_sweep_at = p->link_n < 32 ? 64 : 2 * p->link_n;
+	return gone;
+}
+
+/*
  * Cross-loop link/monitor safety.
  *
  * self->links / self->monitors are mutated only by the owning fiber, so
@@ -7640,6 +7696,7 @@ __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e)
 	xtc_loop_t *lp = NULL;
 	struct xtc_proc_table *tbl;
 	struct xtc_proc *peer;
+	struct link_entry *gone = NULL, *next;
 	int pushed = 0;
 	peer = __resolve(peer_pid, &lp);
 	if (peer == NULL || lp == NULL) { if (peer) __proc_release(peer); return 0; }
@@ -7649,49 +7706,64 @@ __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e)
 	if (peer_pid.local_id < tbl->cap &&
 	    tbl->slots[peer_pid.local_id].proc == peer &&
 	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen) {
+		gone = __link_sweep_locked(peer);
 		e->next = peer->links;
 		peer->links = e;
+		peer->link_n++;
 		pushed = 1;
 	}
 	(void) __proc_mtx_unlock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	__proc_release(peer);
+	for (; gone != NULL; gone = next) {
+		next = gone->next;
+		__link_put(gone);
+	}
 	return pushed;
 }
 
 /*
- * Drop the entry naming `self_pid` from proc `peer_pid`'s link list, under
- * that proc's table lock, as __peer_push_link adds one: a proc on another
- * loop adds and drops entries in the same list.  A proc that is gone (or
- * exiting: __notify detached its lists) has nothing to drop.  The entry is
- * freed after the lock is released.
+ * Take one entry off proc `peer_pid`'s link list, under that proc's table
+ * lock, as __peer_push_link puts one on: a proc on another loop adds and
+ * takes entries in the same list.  The entry is the one of link `which`, or
+ * without one the newest that names `named`.  Returns it, for the caller to
+ * let go, or NULL: a proc that is gone (or exiting: __notify detached its
+ * lists) has none.
  */
-static void
-__peer_drop_link(xtc_pid_t peer_pid, xtc_pid_t self_pid)
+static struct link_entry *
+__peer_take_link(xtc_pid_t peer_pid, xtc_pid_t named, const struct link *which)
 {
 	xtc_loop_t *lp = NULL;
 	struct xtc_proc_table *tbl;
 	struct xtc_proc *peer;
-	struct link_entry **pp, *gone = NULL;
+	struct link_entry **pp, *e = NULL;
 	peer = __resolve(peer_pid, &lp);
-	if (peer == NULL || lp == NULL) { if (peer) __proc_release(peer); return; }
+	if (peer == NULL || lp == NULL) {
+		if (peer)
+			__proc_release(peer);
+		return NULL;
+	}
 	tbl = __table_for(lp, 0);
-	if (tbl == NULL) { __proc_release(peer); return; }
+	if (tbl == NULL) {
+		__proc_release(peer);
+		return NULL;
+	}
 	(void) __proc_mtx_lock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	if (peer_pid.local_id < tbl->cap &&
 	    tbl->slots[peer_pid.local_id].proc == peer &&
 	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen) {
 		for (pp = &peer->links; *pp != NULL; pp = &(*pp)->next) {
-			if (xtc_pid_eq((*pp)->peer, self_pid)) {
-				gone = *pp;
-				*pp = gone->next;
+			if (which != NULL ? (*pp)->link == which :
+			                    xtc_pid_eq((*pp)->peer, named)) {
+				e = *pp;
+				*pp = e->next;
+				peer->link_n--;
 				break;
 			}
 		}
 	}
 	(void) __proc_mtx_unlock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	__proc_release(peer);
-	if (gone != NULL)
-		__link_free(gone);
+	return e;
 }
 
 static int
@@ -7723,26 +7795,21 @@ int
 xtc_link(xtc_pid_t other)
 {
 	struct xtc_proc *self = __current_proc;
+	struct link *l;
 	struct link_entry *mine, *theirs;
 	if (self == NULL)
 		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_link", "PROC");
-	mine = __link_alloc();
-	theirs = __link_alloc();
-	if (mine == NULL || theirs == NULL) {
-		if (mine != NULL)
-			__link_free(mine);
-		if (theirs != NULL)
-			__link_free(theirs);
+	l = __link_alloc(self->pid, other);
+	if (l == NULL)
 		return XTC_E_NOMEM;
-	}
-	mine->peer = other;
-	theirs->peer = self->pid;
+	mine = &l->end[0];
+	theirs = &l->end[1];
 	/* Our own list under the lock too: a peer's unlink drops from it.
 	 * It fails only in a payload destructor that runs as this proc's
 	 * mailbox is freed, past the exit that would report the link. */
 	if (!__peer_push_link(self->pid, mine)) {
-		__link_free(mine);
-		__link_free(theirs);
+		__link_put(mine);
+		__link_put(theirs);
 		return XTC_E_STATE;
 	}
 	/*
@@ -7752,8 +7819,9 @@ xtc_link(xtc_pid_t other)
 	 * decides nothing.
 	 */
 	if (!__peer_push_link(other, theirs)) {
-		__link_free(theirs);
-		__peer_drop_link(self->pid, other);
+		if (__peer_take_link(self->pid, other, l) != NULL)
+			__link_put(mine);
+		__link_put(theirs);
 		return XTC_DST_BUG(XTC_DST_BUG_LINK_UNREPORTED) ? XTC_OK :
 		                                                  XTC_E_INVAL;
 	}
@@ -7765,12 +7833,18 @@ int
 xtc_unlink(xtc_pid_t other)
 {
 	struct xtc_proc *self = __current_proc;
+	struct link_entry *e, *theirs;
 	if (self == NULL)
 		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_unlink", "PROC");
-	/* A link is two entries, ours and the peer's; with only ours gone
+	/* Both entries of one link, ours and the peer's: with only ours gone
 	 * the peer's exit still reached this proc. */
-	__peer_drop_link(self->pid, other);
-	__peer_drop_link(other, self->pid);
+	e = __peer_take_link(self->pid, other, NULL);
+	if (e != NULL) {
+		theirs = __peer_take_link(other, self->pid, e->link);
+		if (theirs != NULL)
+			__link_put(theirs);
+		__link_put(e);
+	}
 	return XTC_OK;
 }
 
@@ -8145,7 +8219,8 @@ __notify_links_and_monitors(struct xtc_proc *p)
 				    p->exit_reason);
 			}
 		}
-		__link_free(le);
+		/* The peer's next link push sweeps its entry out. */
+		__link_put(le);
 	}
 
 	for (me = monitored_by; me != NULL; me = next_me) {
