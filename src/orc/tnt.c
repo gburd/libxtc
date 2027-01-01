@@ -183,6 +183,7 @@ typedef struct xtc_tnt_staged_io {
 	const void   *send_buf;      /* for send: points into the Isolate */
 	size_t        send_len;
 	void         *owned;         /* io_send_owned: freed by the runtime */
+	struct xtc_tnt_courier_arg *ca; /* the courier that will run it */
 } xtc_tnt_staged_io_t;
 
 /*
@@ -408,25 +409,13 @@ typedef struct xtc_tnt_frame {
 static _Thread_local xtc_tnt_frame_t *tl_frame = NULL;
 static _Thread_local xtc_tnt_shard_t *tl_shard = NULL;
 
-/* The handler did not return XTC_TNT_WAIT_IO: its staged ops are never
- * committed.  Free the buffers xtc_tnt_io_send_owned handed over. */
-static void
-frame_drop_staged(xtc_tnt_frame_t *fr)
-{
-	int i;
-	for (i = 0; i < fr->n_staged; i++)
-		if (fr->staged[i].owned != NULL) {
-			__os_free(fr->staged[i].owned);
-			fr->staged[i].owned = NULL;
-		}
-}
-
 /* ---- Forward decls ------------------------------------------------ */
 static void xtc_tnt_shard_main(void *arg);
 static void xtc_tnt_courier_main(void *arg);
 static xtc_tnt_send_result_t xtc_tnt_deliver(xtc_tnt_shard_t *sh, xtc_tnt_handle_t to,
                                      const xtc_tnt_message_t *m);
 static void commit_staged_io(xtc_tnt_shard_t *sh, xtc_tnt_frame_t *fr);
+static void frame_drop_staged(xtc_tnt_frame_t *fr);
 static void slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot);
 
 /* ---- Small helpers ------------------------------------------------ */
@@ -787,6 +776,31 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 			op_cancel(op);
 }
 
+/* ca has no op: the next staged one may go to it. */
+static void
+courier_put(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *ca)
+{
+	ca->idle_next = sh->idle;
+	sh->idle = ca;
+	sh->n_idle++;
+}
+
+/* The handler did not return XTC_TNT_WAIT_IO: its staged ops are never
+ * committed.  Give back their couriers, and free the buffers
+ * xtc_tnt_io_send_owned handed over. */
+static void
+frame_drop_staged(xtc_tnt_frame_t *fr)
+{
+	int i;
+
+	for (i = 0; i < fr->n_staged; i++) {
+		courier_put(fr->shard, fr->staged[i].ca);
+		if (fr->staged[i].owned != NULL)
+			__os_free(fr->staged[i].owned);
+	}
+	fr->n_staged = 0;
+}
+
 /* The chain of sh's undelivered ops that fd is on. */
 static xtc_tnt_courier_arg_t **
 fd_chain(xtc_tnt_shard_t *sh, int fd)
@@ -832,9 +846,7 @@ op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 		ar->n_dying--;
 		ar->free_list[ar->free_top++] = op->slot;
 	}
-	op->idle_next = sh->idle;
-	sh->idle = op;
-	sh->n_idle++;
+	courier_put(sh, op);
 	return 1;
 }
 
@@ -937,19 +949,14 @@ op_order(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 		}
 }
 
-/* Commit a single staged op of slot: hand it to a courier. */
+/* Commit a single staged op of slot: hand it to its courier. */
 static void
 xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
     xtc_tnt_handle_t target, xtc_tnt_staged_io_t *s)
 {
 	xtc_tnt_slot_t *meta = &ar->slots[slot];
-	xtc_tnt_courier_arg_t *ca = courier_get(sh), **chain;
+	xtc_tnt_courier_arg_t *ca = s->ca, **chain;
 
-	if (ca == NULL) {
-		if (s->owned != NULL)
-			__os_free(s->owned);
-		return;
-	}
 	ca->arena = ar;
 	ca->slot = slot;
 	ca->target = target;
@@ -1347,40 +1354,41 @@ xtc_tnt_spawn(uint8_t type_id, const void *args, size_t args_size,
 	return err;
 }
 
-xtc_tnt_io_result_t
-xtc_tnt_submit_recv(int fd)
+/* Stage an op into the current frame.  It gets its courier here, and not
+ * at the commit, so that the handler hears of it when there is none to be
+ * had: an op the commit could not start would never complete. */
+static xtc_tnt_io_result_t
+stage_io(uint16_t kind, int fd, const void *buf, size_t len)
 {
 	xtc_tnt_frame_t *fr = tl_frame;
 	xtc_tnt_staged_io_t *s;
+	xtc_tnt_courier_arg_t *ca;
+
 	if (fr == NULL || fd < 0)
 		return XTC_TNT_IO_BAD_FD;
-	if (fr->n_staged >= XTC_TNT_MAX_STAGED_IO)
+	if (fr->n_staged >= XTC_TNT_MAX_STAGED_IO ||
+	    (ca = courier_get(fr->shard)) == NULL)
 		return XTC_TNT_IO_TOO_MANY;
 	s = &fr->staged[fr->n_staged++];
-	s->kind = XTC_TNT_IO_TAG_RECV_COMPLETE;
+	s->kind = kind;
 	s->fd = fd;
-	s->send_buf = NULL;
-	s->send_len = 0;
+	s->send_buf = buf;
+	s->send_len = len;
 	s->owned = NULL;
+	s->ca = ca;
 	return XTC_TNT_IO_OK;
+}
+
+xtc_tnt_io_result_t
+xtc_tnt_submit_recv(int fd)
+{
+	return stage_io(XTC_TNT_IO_TAG_RECV_COMPLETE, fd, NULL, 0);
 }
 
 xtc_tnt_io_result_t
 xtc_tnt_io_send(int fd, const void *buffer, size_t len)
 {
-	xtc_tnt_frame_t *fr = tl_frame;
-	xtc_tnt_staged_io_t *s;
-	if (fr == NULL || fd < 0)
-		return XTC_TNT_IO_BAD_FD;
-	if (fr->n_staged >= XTC_TNT_MAX_STAGED_IO)
-		return XTC_TNT_IO_TOO_MANY;
-	s = &fr->staged[fr->n_staged++];
-	s->kind = XTC_TNT_IO_TAG_SEND_COMPLETE;
-	s->fd = fd;
-	s->send_buf = buffer;
-	s->send_len = len;
-	s->owned = NULL;
-	return XTC_TNT_IO_OK;
+	return stage_io(XTC_TNT_IO_TAG_SEND_COMPLETE, fd, buffer, len);
 }
 
 xtc_tnt_io_result_t
@@ -1411,19 +1419,7 @@ xtc_tnt_recv_take(xtc_tnt_message_t *msg)
 xtc_tnt_io_result_t
 xtc_tnt_submit_close(int fd)
 {
-	xtc_tnt_frame_t *fr = tl_frame;
-	xtc_tnt_staged_io_t *s;
-	if (fr == NULL || fd < 0)
-		return XTC_TNT_IO_BAD_FD;
-	if (fr->n_staged >= XTC_TNT_MAX_STAGED_IO)
-		return XTC_TNT_IO_TOO_MANY;
-	s = &fr->staged[fr->n_staged++];
-	s->kind = XTC_TNT_IO_TAG_CLOSE_COMPLETE;
-	s->fd = fd;
-	s->send_buf = NULL;
-	s->send_len = 0;
-	s->owned = NULL;
-	return XTC_TNT_IO_OK;
+	return stage_io(XTC_TNT_IO_TAG_CLOSE_COMPLETE, fd, NULL, 0);
 }
 
 /* Timer: arm a one-shot timer that delivers `tag` back to this Isolate.

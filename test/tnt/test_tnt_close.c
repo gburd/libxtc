@@ -39,6 +39,8 @@
  *	  - MAIL: a message sent to the shard's procs, a courier in a recv
  *	    and the shard itself, ends no wait of theirs: the timers go
  *	    on, and the recv completes with the peer's byte;
+ *	  - NOMEM: the allocation that an operation's start needs fails.
+ *	    The call that stages it says so, and the same call then works;
  *	  - TIMERS: more timers than the completion ring holds fire at
  *	    once, and every one is delivered.
  *
@@ -52,6 +54,7 @@
 #include "xtc.h"
 #include "xtc_inspect.h"
 #include "xtc_tnt.h"
+#include "os_alloc.h"
 
 #if defined(_WIN32)
 int main(void) { return 77; }
@@ -77,10 +80,11 @@ int main(void) { return 77; }
 #define TAG_STOP (XTC_TNT_USER_TAG_BASE + 3)
 #define TAG_SLOW (XTC_TNT_USER_TAG_BASE + 4)
 
-enum { SEND, DUPLEX, RECV, AFTER, SLOT, STOP, HUB, MAIL, TIMERS,
-	NCASES };
+enum { SEND, DUPLEX, RECV, AFTER, SLOT, STOP, HUB, MAIL, NOMEM,
+	TIMERS, NCASES };
 static const char *const names[] = { "SEND", "DUPLEX", "RECV", "AFTER",
-	"SLOT", "STOP", "HUB", "MAIL", "TIMERS" };
+	"SLOT", "STOP", "HUB", "MAIL", "NOMEM",
+	"TIMERS" };
 
 static int g_case;
 static uint64_t g_ctl;        /* the boot Isolate, once it ran */
@@ -336,6 +340,55 @@ hub_client(void)
 	return bad;
 }
 
+/* NOMEM: the allocator, with the next allocation of a thread failing once
+ * that thread has set tl_fail. */
+static struct __os_alloc_hook g_down;
+static _Thread_local int tl_fail;
+
+static int
+fails(void)
+{
+	return tl_fail && tl_fail-- > 0;
+}
+
+static void *c_malloc(size_t n) { return fails() ? NULL : g_down.malloc(n); }
+static void *c_calloc(size_t k, size_t n)
+{ return fails() ? NULL : g_down.calloc(k, n); }
+static void *c_realloc(void *q, size_t n)
+{ return fails() ? NULL : g_down.realloc(q, n); }
+static void *c_aligned(size_t a, size_t n)
+{ return fails() ? NULL : g_down.aligned(a, n); }
+
+static xtc_tnt_transition_t
+nomem_init(void *self, const void *args, size_t n)
+{
+	xtc_tnt_io_result_t r;
+
+	(void)self; (void)args; (void)n;
+	tl_fail = 1;
+	r = xtc_tnt_submit_recv(g_near[0]);
+	if (r != XTC_TNT_IO_OK)
+		r = xtc_tnt_submit_recv(g_near[0]);
+	g_failed = r != XTC_TNT_IO_OK;
+	return XTC_TNT_TRANSITION_WAIT_IO;
+}
+
+static xtc_tnt_transition_t
+nomem_handler(void *self, xtc_tnt_message_t *msg)
+{
+	(void)self;
+	xtc_atomic_store_i32(&g_ready, msg->body.io.result, xtc_mo_seq_cst);
+	return XTC_TNT_TRANSITION_DONE;
+}
+
+static const char *
+nomem_client(void)
+{
+	(void)send(g_far[0], "B", 1, MSG_NOSIGNAL);
+	return wait_for(&g_ready, 1, 2000) ? NULL :
+	    "an operation was staged and never completed";
+}
+
 /* MAIL: a tick each ms, and one recv. */
 static xtc_tnt_transition_t
 mail_init(void *self, const void *args, size_t n)
@@ -500,6 +553,8 @@ client_run(void)
 		return hub_client();
 	case MAIL:
 		return mail_client();
+	case NOMEM:
+		return nomem_client();
 	default:
 		return NULL;
 	}
@@ -557,6 +612,10 @@ run_case(int which)
 		types[1].init_fn = mail_init;
 		types[1].handler_fn = mail_handler;
 	}
+	if (which == NOMEM) {
+		types[1].init_fn = nomem_init;
+		types[1].handler_fn = nomem_handler;
+	}
 	spec.name = names[which];
 	spec.types = types;
 	spec.n_types = 2;
@@ -598,9 +657,17 @@ run_case(int which)
 int
 main(int argc, char **argv)
 {
+	struct __os_alloc_hook hook;
 	int i, bad = 0;
 
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
+	(void)__os_alloc_get_hook(&g_down);
+	hook = g_down;
+	hook.malloc = c_malloc;
+	hook.calloc = c_calloc;
+	hook.realloc = c_realloc;
+	hook.aligned = c_aligned;
+	(void)__os_alloc_set_hook(&hook);
 	for (i = 0; i < NCASES; i++)
 		if (argc < 2 || strcmp(argv[1], names[i]) == 0)
 			bad += run_case(i);

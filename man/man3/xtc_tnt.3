@@ -406,9 +406,13 @@ and
 return
 .Dv XTC_TNT_IO_OK ,
 .Dv XTC_TNT_IO_TOO_MANY
-.Pq turn-frame staging slots exhausted ,
+.Pq turn-frame staging slots exhausted, or no memory for one more operation ,
 or
 .Dv XTC_TNT_IO_BAD_FD .
+An operation is staged, and completes, only if the result is
+.Dv XTC_TNT_IO_OK .
+The handler of a completion can always stage one more: it uses the
+memory of the operation that ended.
 .Fn xtc_tnt_self
 returns
 .Dv XTC_TNT_HANDLE_NONE

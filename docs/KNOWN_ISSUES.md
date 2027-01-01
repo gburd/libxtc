@@ -153,6 +153,17 @@ neither anything, but `xtc_inspect_procs` shows both (`tnt-shard`,
 it.  Both now wait with `XTC_WAIT_FD_ONLY`.  `test_tnt_close`'s `MAIL`
 fails before.
 
+## FIXED (main): an `xtc_tnt` operation that could not start never completed
+
+A shard runs a staged operation on a courier, and made a new one for it
+after the handler had returned.  With no memory for the courier the
+operation was dropped: the handler had been told `XTC_TNT_IO_OK`, no
+completion came, and the Isolate waited for good, or a close left its
+descriptor open.  The call that stages the operation now takes the
+courier, and returns `XTC_TNT_IO_TOO_MANY` when there is none to be
+had.  Code that handled that result for a full turn needs no change.
+`test_tnt_close`'s `NOMEM` fails before.
+
 ## FIXED (main): a child process could answer an `xtc_svr_call` made in its parent
 
 A security fix.  An `xtc_svr_call` from a process took for its reply any

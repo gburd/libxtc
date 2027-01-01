@@ -275,7 +275,8 @@ typedef enum xtc_tnt_spawn_error {
 /* I/O submit results. */
 typedef enum xtc_tnt_io_result {
 	XTC_TNT_IO_OK = 0,
-	XTC_TNT_IO_TOO_MANY,        /* turn frame staging slots exhausted */
+	XTC_TNT_IO_TOO_MANY,        /* turn frame staging slots exhausted,
+	                             * or no memory for one more operation */
 	XTC_TNT_IO_BAD_FD
 } xtc_tnt_io_result_t;
 
@@ -320,7 +321,9 @@ XTC_API xtc_tnt_spawn_error_t xtc_tnt_spawn(uint8_t type_id, const void *args,
 
 /* I/O effects.  These stage an operation into the current turn frame;
  * the shard commits it into xtc_aio / the net layer only if the
- * handler returns XTC_TNT_WAIT_IO.  This is Tina's stage-then-commit. */
+ * handler returns XTC_TNT_WAIT_IO.  This is Tina's stage-then-commit.
+ * An operation whose call did not return XTC_TNT_IO_OK is not staged and
+ * never completes, so a handler with no other must not wait for it. */
 
 /* Stage a recv on fd into a reactor buffer; on completion the Isolate
  * receives a XTC_TNT_IO_TAG_RECV_COMPLETE message.
