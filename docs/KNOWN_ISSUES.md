@@ -6,6 +6,32 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): every TLS backend but OpenSSL ignored `crl_file` and other options
+
+`xtc_tls_ctx_create` accepted options its backend never read.  On GnuTLS,
+mbedTLS, and wolfSSL a client whose `crl_file` revoked the server's
+certificate connected to it, and so did one whose `crl_file` did not
+exist.  `cipher_list`, `ciphersuites_13`, and `groups` were dropped the
+same way, whatever they held, and `passphrase_cb` was never called, so an
+encrypted key failed as a bad one.  GnuTLS, and mbedTLS at TLS 1.3, used
+the client's cipher order with `prefer_server_ciphers` set.  BoringSSL
+ignored `ciphersuites_13` and `groups`.  SChannel read none of them, nor
+`alpn_protos`, nor a client's `cert_file` (read in the code, not run).
+The header said that `crl_file` enables revocation checking.
+
+Each backend now refuses, with `XTC_E_NOSYS`, every option it does not
+implement, as it already did for the two resumption options; xtc_tls(3)
+says which those are.  BoringSSL honors `groups` now.  No option was
+added to a backend: revocation checking is still on the OpenSSL backend
+only.
+
+A program that sets one of these options on a backend without it now
+fails at startup, where before it ran without what it had asked for.
+lts/2.9 and lts/2.1 have the defect.
+
+`test_tls_server` `/no_option_ignored` fails on the old code on
+BoringSSL, GnuTLS, mbedTLS, and wolfSSL.
+
 ## FIXED (main): a resumed TLS session skipped the checks of the context it resumed on
 
 A resumed handshake carries no certificate, so what was checked is

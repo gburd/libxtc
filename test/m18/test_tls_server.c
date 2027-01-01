@@ -37,6 +37,9 @@
 #include "xtc_async.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+#include <openssl/ssl.h>   /* OPENSSL_IS_BORINGSSL */
+#endif
 
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
@@ -86,6 +89,8 @@ static char TEST_SNI_CERT_BUF[256];
 static char TEST_SNI_KEY_BUF[256];
 static char TEST_PSS_CERT_BUF[256];
 static char TEST_PSS_KEY_BUF[256];
+static char TEST_ENC_CERT_BUF[256];
+static char TEST_ENC_KEY_BUF[256];
 
 static void
 __m18_paths_init(void)
@@ -104,6 +109,8 @@ __m18_paths_init(void)
 	(void)snprintf(TEST_SNI_KEY_BUF, sizeof TEST_SNI_KEY_BUF, "%s/xtc-tls2-%ld-sni-key.pem", td, pid);
 	(void)snprintf(TEST_PSS_CERT_BUF, sizeof TEST_PSS_CERT_BUF, "%s/xtc-tls2-%ld-pss-cert.pem", td, pid);
 	(void)snprintf(TEST_PSS_KEY_BUF, sizeof TEST_PSS_KEY_BUF, "%s/xtc-tls2-%ld-pss-key.pem", td, pid);
+	(void)snprintf(TEST_ENC_CERT_BUF, sizeof TEST_ENC_CERT_BUF, "%s/xtc-tls2-%ld-enc-cert.pem", td, pid);
+	(void)snprintf(TEST_ENC_KEY_BUF, sizeof TEST_ENC_KEY_BUF, "%s/xtc-tls2-%ld-enc-key.pem", td, pid);
 }
 
 /* -------------------------------------------------------------------------
@@ -128,11 +135,16 @@ __m18_paths_init(void)
 #define TEST_PSS_CERT ((const char *)TEST_PSS_CERT_BUF)
 #define TEST_PSS_KEY ((const char *)TEST_PSS_KEY_BUF)
 #define SNI_HOSTNAME    "tenant.example"
+/* A certificate whose key file is encrypted with ENC_PASSPHRASE. */
+#define TEST_ENC_CERT ((const char *)TEST_ENC_CERT_BUF)
+#define TEST_ENC_KEY ((const char *)TEST_ENC_KEY_BUF)
+#define ENC_PASSPHRASE  "xtc-test"
 
-/* Generate a self-signed RSA-2048 cert+key via the openssl CLI.
- * Returns 0 on success. */
+/* Generate a self-signed RSA-2048 cert+key via the openssl CLI, the key
+ * file protected as `keyopt' says.  Returns 0 on success. */
 static int
-generate_cert(const char *cert_path, const char *key_path, const char *cn)
+generate_cert_opt(const char *cert_path, const char *key_path, const char *cn,
+                  const char *keyopt)
 {
     char cmd[1024];
     char cnf_path[300];   /* path buffers are 256; +".cnf" */
@@ -150,12 +162,18 @@ generate_cert(const char *cert_path, const char *key_path, const char *cn)
         fclose(cnf_fp);
     }
     snprintf(cmd, sizeof(cmd),
-             "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+             "openssl req -x509 -newkey rsa:2048 %s -days 1 "
              "-config %s -keyout %s -out %s -subj /CN=%s 2>/dev/null",
-             cnf_path, key_path, cert_path, cn);
+             keyopt, cnf_path, key_path, cert_path, cn);
     int rc = system(cmd);
     (void)unlink(cnf_path);
     return rc;
+}
+
+static int
+generate_cert(const char *cert_path, const char *key_path, const char *cn)
+{
+    return generate_cert_opt(cert_path, key_path, cn, "-nodes");
 }
 
 /* Generate an RSA-PSS-signed self-signed cert whose message digest is
@@ -745,10 +763,15 @@ test_server_extended_opts(const MunitParameter params[], void *data)
     opts.min_version      = XTC_TLS_VER_12;
     /* tri-state: request a client cert but do not require one */
     opts.verify_peer_mode = XTC_TLS_VERIFY_REQUEST;
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+    /* The other backends refuse these (test_server_no_option_ignored). */
     opts.cipher_list      = "HIGH:!aNULL:!MD5";
+#if !defined(OPENSSL_IS_BORINGSSL)
     opts.ciphersuites_13  = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
+#endif
     opts.groups           = "X25519:prime256v1";
     opts.prefer_server_ciphers = 1;
+#endif
 
     rc = xtc_tls_ctx_create(XTC_TLS_SERVER, &opts, &ctx);
     munit_assert_int(rc, ==, XTC_OK);
@@ -1896,6 +1919,89 @@ test_server_sni_session_scope(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_no_option_ignored:
+ *   An option a backend cannot honour is XTC_E_NOSYS from
+ *   xtc_tls_ctx_create, never dropped.  Where it can, a case sets a value
+ *   that must fail or have an effect if the backend reads the option.
+ * ----------------------------------------------------------------------- */
+static int g_pass_calls;
+
+static int
+test_passphrase(char *buf, int size, void *userdata)
+{
+    (void)userdata;
+    g_pass_calls++;
+    return snprintf(buf, (size_t)size, "%s", ENC_PASSPHRASE);
+}
+
+/* xtc_tls_ctx_create's answer for a server with these options. */
+static int
+server_create_rc(const xtc_tls_opts_t *o)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    int rc = xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx);
+
+    munit_assert_true((rc == XTC_OK) == (ctx != NULL));
+    xtc_tls_ctx_destroy(ctx);
+    return rc;
+}
+
+static MunitResult
+test_server_no_option_ignored(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT, x;
+    int rc;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    munit_assert_int(server_create_rc(&o), ==, XTC_OK);   /* the control */
+
+    /* Values no library knows: refused one way or the other. */
+    x = o; x.cipher_list = "NO-SUCH-CIPHER";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+    x = o; x.ciphersuites_13 = "NO-SUCH-SUITE";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+    x = o; x.groups = "NO-SUCH-GROUP";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+    x = o; x.crl_file = "/nonexistent/xtc-crl.pem";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+
+    /* A CRL directory is read at each verification, so any name is taken
+     * where it is supported. */
+    x = o; x.crl_dir = "/nonexistent";
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+    munit_assert_int(server_create_rc(&x), ==, XTC_OK);
+#else
+    munit_assert_int(server_create_rc(&x), ==, XTC_E_NOSYS);
+#endif
+
+    /* An encrypted key: loaded with the callback, or refused as
+     * unsupported, not as a bad key. */
+    x = o;
+    x.cert_file = TEST_ENC_CERT;
+    x.key_file = TEST_ENC_KEY;
+    x.passphrase_cb = test_passphrase;
+    g_pass_calls = 0;
+    rc = server_create_rc(&x);
+    if (rc == XTC_OK)
+        munit_assert_int(g_pass_calls, >, 0);
+    else
+        munit_assert_int(rc, ==, XTC_E_NOSYS);
+
+    /* GnuTLS, and mbedTLS at TLS 1.3, follow the client's order. */
+    x = o; x.prefer_server_ciphers = 1;
+#if defined(XTC_TLS_BACKEND_GNUTLS) || defined(XTC_TLS_BACKEND_MBEDTLS)
+    munit_assert_int(server_create_rc(&x), ==, XTC_E_NOSYS);
+#else
+    munit_assert_int(server_create_rc(&x), ==, XTC_OK);
+#endif
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -1912,6 +2018,9 @@ suite_setup(const MunitParameter params[], void *user_data)
         return NULL;
     if (generate_cert(TEST_FAKE_CA, TEST_FAKE_KEY, "xtc-client") != 0)
         return NULL;
+    if (generate_cert_opt(TEST_ENC_CERT, TEST_ENC_KEY, "localhost",
+                          "-passout pass:" ENC_PASSPHRASE) != 0)
+        return NULL;
     return (void *)(uintptr_t)1;   /* non-NULL: setup succeeded */
 }
 
@@ -1927,6 +2036,8 @@ suite_teardown(void *fixture)
     unlink(TEST_SNI_KEY);
     unlink(TEST_FAKE_CA);
     unlink(TEST_FAKE_KEY);
+    unlink(TEST_ENC_CERT);
+    unlink(TEST_ENC_KEY);
 }
 
 /* =========================================================================
@@ -2576,6 +2687,8 @@ static MunitTest tests[] = {
     { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/sni_session_scope",    test_server_sni_session_scope,   suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/no_option_ignored",    test_server_no_option_ignored,   suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

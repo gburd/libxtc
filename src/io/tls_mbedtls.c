@@ -322,17 +322,13 @@ resolve_verify(xtc_tls_role_t role, const xtc_tls_opts_t *opts)
  * entry limit, but mbedTLS in a libxtc build is the one backend with no
  * platform trust store and the smallest footprint, and wiring a second
  * optional module for the TLS 1.2 half of resumption is more surface
- * than the ask needs: opts.session_cache_size is refused here, as the
- * rule requires, rather than ignored.
+ * than the ask needs: xtc_tls_ctx_create refuses opts.session_cache_size.
  * ----------------------------------------------------------------------- */
 static int
 mbed_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 {
 	int64_t life;
-	int rc;
 
-	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
-		return rc;
 	if (opts == NULL || opts->session_tickets == 0)
 		return XTC_OK;                 /* the default: off */
 	life = opts->session_tickets;
@@ -385,7 +381,11 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_opts_nosys(opts, XTC_TLS_NO_CIPHER_LIST |
+	    XTC_TLS_NO_CIPHERSUITES | XTC_TLS_NO_GROUPS | XTC_TLS_NO_CRL |
+	    XTC_TLS_NO_SERVER_ORDER | XTC_TLS_NO_PASSPHRASE |
+	    XTC_TLS_NO_SESSION_CACHE)) != XTC_OK)
 		return rc;
 
 	if ((rc = __os_calloc(1, sizeof(*c), (void **)&c)) != XTC_OK)

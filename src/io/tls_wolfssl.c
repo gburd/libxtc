@@ -230,15 +230,11 @@ resolve_verify(xtc_tls_role_t role, const xtc_tls_opts_t *opts)
  * encryption callback and wolfSSL_CTX_set_TicketHint carries the
  * lifetime; a client asks per session with wolfSSL_UseSessionTicket.
  * The server's session cache has no settable entry count in the public
- * API, so opts.session_cache_size is refused rather than ignored.
+ * API, so xtc_tls_ctx_create refuses opts.session_cache_size.
  * ----------------------------------------------------------------------- */
 static int
 wolf_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 {
-	int rc;
-
-	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
-		return rc;
 	/*
 	 * wolfSSL keeps ONE session cache for the whole process and resumes
 	 * from it without being asked, so a TLS 1.2 session ID a client got
@@ -299,6 +295,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		return XTC_E_INVAL;
 	*out = NULL;
 	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_opts_nosys(opts, XTC_TLS_NO_CIPHER_LIST |
+	    XTC_TLS_NO_CIPHERSUITES | XTC_TLS_NO_GROUPS | XTC_TLS_NO_CRL |
+	    XTC_TLS_NO_PASSPHRASE | XTC_TLS_NO_SESSION_CACHE)) != XTC_OK ||
 	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 

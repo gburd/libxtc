@@ -245,6 +245,17 @@ for (;;) {
 .Fn xtc_clock_mono
 is virtualised under the simulator, so the deadline replays.
 .Sh OPTIONS
+An option the backend does not implement is
+.Dv XTC_E_NOSYS
+from
+.Fn xtc_tls_ctx_create
+when it is set, never ignored.
+Which ones those are is said with each option.
+Through 2026.12.31 only the two resumption options followed this rule,
+and a
+.Va crl_file
+that no backend but OpenSSL reads was accepted without an error.
+.Pp
 .Vt xtc_tls_opts_t
 fields:
 .Bl -tag -width "verify_peer" -offset indent
@@ -290,6 +301,14 @@ SChannel uses the Windows certificate store, and with
 .Va ca_file
 (since 2.7; before, it was ignored) only the file's certificates.
 A server never trusts the platform store for client certificates.
+An SChannel client does not present a certificate: a
+.Dv XTC_TLS_CLIENT
+context with
+.Va cert_file
+or
+.Va key_file
+is
+.Dv XTC_E_NOSYS .
 An SChannel server does not check client certificates: a
 .Dv XTC_TLS_SERVER
 context with
@@ -343,6 +362,8 @@ past the end of the string) is
 from
 .Fn xtc_tls_ctx_create ,
 on every backend and both roles.
+SChannel does not implement it
+.Pq Dv XTC_E_NOSYS .
 .It Va min_version , max_version
 .Dv XTC_TLS_VER_12
 or
@@ -365,14 +386,21 @@ ignored
 until the release after 2026.12.31.
 .It Va cipher_list , ciphersuites_13 , groups
 TLS 1.2 cipher list, TLS 1.3 ciphersuites, and key-exchange groups.
+OpenSSL backend only, and BoringSSL has no
+.Va ciphersuites_13 .
 .It Va crl_file , crl_dir
 CRL file / hashed directory; either enables full-chain revocation checking.
+OpenSSL backend only.
 .It Va prefer_server_ciphers
 Honor the server's cipher order over the client's.
+OpenSSL backend and wolfSSL, which always does.
+GnuTLS follows the client's order, and mbedTLS does at TLS 1.3, so both
+refuse it.
 .It Va passphrase_cb , passphrase_userdata
 Supply the passphrase for an encrypted
 .Va key_file
 without an interactive prompt.
+OpenSSL backend only: the others cannot load an encrypted key.
 .It Va session_tickets
 Ticket lifetime in seconds; 0 (the default) keeps resumption off.
 See

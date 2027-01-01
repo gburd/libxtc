@@ -509,6 +509,19 @@ ctx_cases(void)
 	CHECK(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &c) == XTC_E_NOSYS,
 	    "a server verifying clients not NOSYS");
 	o.verify_peer_mode = XTC_TLS_VERIFY_DEFAULT;
+	/* What SChannel does not implement is refused, not ignored. */
+	CHECK(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &c) == XTC_E_NOSYS,
+	    "a client certificate not NOSYS");
+	o.cert_file = NULL;
+	o.key_file = NULL;
+	o.crl_file = "C:\\nonexistent\\xtc-crl.pem";
+	CHECK(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &c) == XTC_E_NOSYS,
+	    "crl_file not NOSYS");
+	o.crl_file = NULL;
+	o.alpn_protos = "\x02h2";
+	CHECK(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &c) == XTC_E_NOSYS,
+	    "alpn_protos not NOSYS");
+	o.alpn_protos = NULL;
 	o.ca_file = "C:\\nonexistent\\xtc-ca.pem";
 	CHECK(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &c) == XTC_E_INVAL,
 	    "missing ca_file not INVAL");
@@ -516,6 +529,7 @@ ctx_cases(void)
 
 	/* A key that is not the certificate's. */
 	o.ca_file = NULL;
+	o.cert_file = a_cert;
 	o.key_file = b_key;
 	rc = xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &c);
 	hs = -1;

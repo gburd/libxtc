@@ -285,6 +285,10 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		return XTC_E_INVAL;
 	*out = NULL;
 	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_opts_nosys(opts, XTC_TLS_NO_CIPHER_LIST |
+	    XTC_TLS_NO_CIPHERSUITES | XTC_TLS_NO_GROUPS | XTC_TLS_NO_CRL |
+	    XTC_TLS_NO_SERVER_ORDER | XTC_TLS_NO_PASSPHRASE |
+	    XTC_TLS_NO_SESSION_CACHE)) != XTC_OK ||
 	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
@@ -303,13 +307,8 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	 * per session in xtc_tls_create) but its server session CACHE is a
 	 * set of database callbacks the caller must implement, with no
 	 * "cache N entries" knob, so opts.session_cache_size is refused
-	 * rather than ignored.
+	 * above.
 	 */
-	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK) {
-		(void)pthread_mutex_destroy(&c->ticket_lock);
-		__os_free(c);
-		return rc;
-	}
 	if (opts != NULL) {
 		if (opts->session_tickets < 0) {
 			(void)pthread_mutex_destroy(&c->ticket_lock);

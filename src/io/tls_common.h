@@ -413,9 +413,7 @@ xtc_tls_offer_take(struct xtc_tls_offer *o,
 /*
  * Session-resumption stubs for a backend that does not implement the
  * 2.5 resumption calls.  The knobs themselves are refused in that
- * backend's xtc_tls_ctx_create (report 29.5's rule: a knob a backend
- * cannot honour is XTC_E_NOSYS from the create, never silently
- * ignored), so these four only have to answer honestly: nothing was
+ * backend's xtc_tls_ctx_create (xtc_tls_opts_nosys), so these four only have to answer honestly: nothing was
  * resumed, and there is no session to save or offer.  No struct
  * dependency, so tls_none.c and tls_schannel.c can use it too.
  */
@@ -475,23 +473,47 @@ xtc_tls_version_window(const xtc_tls_opts_t *opts, int *min, int *max)
 }
 
 /*
- * The 2.5 resumption knobs a backend cannot honour.  Report 29.5's
- * rule: xtc_tls_ctx_create refuses such a knob with XTC_E_NOSYS rather
- * than ignoring it, so a caller that asked for resumption and got
- * XTC_OK really has it.  Zero (the default) is always honoured, since
- * "off" is what every backend does anyway.  `tickets` and `cache` are
- * the two fields; pass 0 for a knob the backend DOES implement.
+ * The options a backend does not implement.  Each xtc_tls_ctx_create
+ * names its own, and one that the caller set is XTC_E_NOSYS: an option is
+ * honoured or refused, never ignored.  A new option gets a bit here and
+ * in every backend that does not read it.
  */
+#define XTC_TLS_NO_CIPHER_LIST    0x001u
+#define XTC_TLS_NO_CIPHERSUITES   0x002u
+#define XTC_TLS_NO_GROUPS         0x004u
+#define XTC_TLS_NO_CRL            0x008u   /* crl_file and crl_dir */
+#define XTC_TLS_NO_SERVER_ORDER   0x010u   /* prefer_server_ciphers */
+#define XTC_TLS_NO_PASSPHRASE     0x020u
+#define XTC_TLS_NO_ALPN           0x040u
+#define XTC_TLS_NO_TICKETS        0x080u
+#define XTC_TLS_NO_SESSION_CACHE  0x100u
+
 static inline int
-xtc_tls_resumption_nosys(const xtc_tls_opts_t *opts, int tickets, int cache)
+xtc_tls_opts_nosys(const xtc_tls_opts_t *o, unsigned int no)
 {
-	if (opts == NULL)
+	unsigned int set = 0;
+
+	if (o == NULL)
 		return XTC_OK;
-	if (tickets && opts->session_tickets != 0)
-		return XTC_E_NOSYS;
-	if (cache && opts->session_cache_size != 0)
-		return XTC_E_NOSYS;
-	return XTC_OK;
+	if (o->cipher_list != NULL)
+		set |= XTC_TLS_NO_CIPHER_LIST;
+	if (o->ciphersuites_13 != NULL)
+		set |= XTC_TLS_NO_CIPHERSUITES;
+	if (o->groups != NULL)
+		set |= XTC_TLS_NO_GROUPS;
+	if (o->crl_file != NULL || o->crl_dir != NULL)
+		set |= XTC_TLS_NO_CRL;
+	if (o->prefer_server_ciphers)
+		set |= XTC_TLS_NO_SERVER_ORDER;
+	if (o->passphrase_cb != NULL)
+		set |= XTC_TLS_NO_PASSPHRASE;
+	if (o->alpn_protos != NULL && o->alpn_protos[0] != '\0')
+		set |= XTC_TLS_NO_ALPN;
+	if (o->session_tickets != 0)
+		set |= XTC_TLS_NO_TICKETS;
+	if (o->session_cache_size != 0)
+		set |= XTC_TLS_NO_SESSION_CACHE;
+	return (set & no) != 0 ? XTC_E_NOSYS : XTC_OK;
 }
 
 #endif /* XTC_TLS_COMMON_H */

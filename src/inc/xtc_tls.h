@@ -184,6 +184,14 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  * xtc_tls_ctx_create call only; the implementation copies any data
  * it needs before returning.
  *
+ * An option the backend does not implement is XTC_E_NOSYS from
+ * xtc_tls_ctx_create when it is set, never ignored.  cipher_list,
+ * groups, crl_file, and crl_dir are implemented on the OpenSSL backend
+ * only, and ciphersuites_13 and passphrase_cb too (BoringSSL has no
+ * ciphersuites_13).  prefer_server_ciphers is implemented there and on
+ * wolfSSL, which always uses the server's order.  SChannel also lacks
+ * alpn_protos, a CLIENT's cert_file, and the two resumption options.
+ *
  * Fields:
  *   cert_file    Path to the PEM certificate file.  Required for
  *                SERVER role; ignored (may be NULL) for CLIENT role
@@ -335,7 +343,8 @@ typedef struct xtc_tls_opts {
  *	                or (mbedTLS only: no platform trust store) a
  *	                verifying CLIENT has no ca_file
  *	  XTC_E_NOMEM   on allocation failure
- *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *	  XTC_E_NOSYS   if TLS support was not compiled in, or opts sets an
+ *	                option this backend does not implement
  *
  * @context ANY
  */
