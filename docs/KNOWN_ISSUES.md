@@ -150,6 +150,23 @@ an at-exit callback, `test_oom_sweep` fails each allocation, and
 `test_sim_composition` counts every DOWN and EXIT under the simulator
 (planted as 297 and 298).
 
+## FIXED (2.1.16): a process that outlived many links kept an entry for each
+
+A link is an entry on each of the two processes.  When one of them
+exited, the other's entry stayed until that one exited too, so a
+long-lived process that links many short-lived ones, or is linked by
+them, grew by an entry a link for as long as it ran.  Every release
+through 2.1.15 has it.  Found in a review of the next one.
+
+Measured: of 200,000 links, each ended by the other process's exit, the
+second half left 98 blocks with the allocator, and now leaves none.
+
+The two entries are now one block, and each process's next link clears
+out the ones whose other end is gone, once their number has doubled.
+Clearing an entry at the exit itself was tried first: it searches the
+list, and on main, for a process with 30,000 links, it took an exit from
+5 to 62 microseconds.  `test_proc_link_race` `/link_ended` counts the blocks.
+
 ## FIXED (2.1.16): under kTLS, a fault in the application's SNI callback would have ended the program
 
 The OpenSSL backend brackets each call that can write to the socket of a
