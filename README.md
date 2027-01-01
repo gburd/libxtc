@@ -421,7 +421,9 @@ follow-up).
 
 ## License
 
-ISC.  See [LICENSE](LICENSE).
+ISC.  See [LICENSE](LICENSE).  The lwlock and the left-right lock hold
+code ported from PostgreSQL, which is under the PostgreSQL License;
+`debian/copyright` lists those files and has the text.
 
 ## Contributing
 
