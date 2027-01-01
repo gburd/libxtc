@@ -89,8 +89,8 @@ typedef enum xtc_lock_victim_policy {
  * XTC_LOCK_VICTIM_CUSTOM and the deadlock detector finds a cycle.
  * The implementation receives the IDs of every locker on the cycle
  * (n_candidates >= 2, with no upper limit; a locker with two waits on it
- * is there twice) and returns an index in [0, n_candidates).  Any other value leaves the choice to
- * XTC_LOCK_VICTIM_DEFAULT.
+ * is there twice) and returns an index in [0, n_candidates).  Any other
+ * value leaves the choice to XTC_LOCK_VICTIM_DEFAULT.
  *
  * It runs with the whole lock manager locked.  It must return promptly,
  * must not park (no xtc_recv, no xtc_proc_sleep, no lock that parks),
