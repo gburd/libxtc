@@ -389,6 +389,7 @@ XTC_API unsigned xtc_tail_from_env(void);
 /* Spill the current ring to a new dial9 segment file in `dir` (which must
  * exist), named xtc-tail-<pid>-<ns>.d9.  The way to get a trace off a
  * deployed box; rotation/budget is the operator's (a dir + a cleanup rule).
+ * NB: not from a signal handler; it allocates and takes locks.
  *
  * @context THREAD
  */
