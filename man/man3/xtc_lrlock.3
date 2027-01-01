@@ -105,6 +105,47 @@ copy so both sides are in sync.
 releases the writer mutex.
 .El
 .Pp
+A writer that runs in a fiber gives its loop back for both of its waits,
+for another writer and for the readers, and may park between
+.Fn xtc_lrlock_write_begin
+and
+.Fn xtc_lrlock_write_end
+itself; off a fiber it blocks its thread.
+In a process
+.Pq Xr xtc_proc 3
+those two calls also bracket a critical section, in which a fault is not
+contained and ends the program, and a region in which a kill is deferred.
+A kill that arrived while the writer waited is delivered by
+.Fn xtc_lrlock_write_end ,
+which then does not return, with the lock released.
+The process that called
+.Fn xtc_lrlock_write_begin
+must be the one that calls
+.Fn xtc_lrlock_write_end .
+.Pp
+A reader is not protected that way.
+A fault in a process between
+.Fn xtc_lrlock_read_begin
+and
+.Fn xtc_lrlock_read_end
+is contained, and the process ends with its thread's reader slot still
+active, so the next
+.Fn xtc_lrlock_publish
+waits for ever.
+Where that can happen, register the
+.Fn xtc_lrlock_read_end
+with
+.Fn xtc_proc_recovery_track
+for the length of the read, or put the read in a critical section
+.Pq Fn xtc_proc_critical_enter ,
+in which a fault ends the program.
+.Pp
+Through 2.9.1 a second writer on a loop blocked
+the loop's thread, for good when the first one waited there for a reader,
+and a process killed in
+.Fn xtc_lrlock_publish
+left the lock held.
+.Pp
 .Fn xtc_lrlock_create
 opens a lock with default options
 .Pq 64 reader slots, 4 KiB oplog .

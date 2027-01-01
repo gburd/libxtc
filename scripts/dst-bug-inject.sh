@@ -114,6 +114,7 @@ write_cases() {
 		"34;test_sim_down_kind;0;1;INIT\\(code 0\\): want kind 1 code -2, got kind 0 " \
 		"297;test_sim_composition;0;0;INV1 monitors fire" \
 		"298;test_sim_composition;0;0;INV2 links fire" \
+		"300;test_sim_lrlock;0;0;a fiber yielded holding an internal lock" \
 		"35;test_sim_sup_strategy;0;1;on_child_down missed deaths" \
 		"44;test_sim_app;0;1;a monitored name outlived its proc" \
 		"45;test_sim_demonitor;0;1;a DOWN arrived after xtc_demonitor returned XTC_OK" \
@@ -338,6 +339,9 @@ write_cases() {
 #               gone and sends no DOWN -> every monitor fires exactly once
 # 298 LINK_UNREPORTED proc.c xtc_link returns XTC_OK for a peer that is gone
 #               -> every link that was made fires exactly once
+# 300 LRLOCK_YIELD_LOCKED lock_lr.c a writer waits for the readers with the
+#               thread's count of held locks raised -> no fiber yields
+#               holding an internal lock (the simulator's own check)
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that
