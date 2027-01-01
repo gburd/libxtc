@@ -1682,7 +1682,8 @@ test_server_first_io_checks_client(const MunitParameter params[], void *data)
  * closed connection.
  */
 static int
-answer_to_hello(const xtc_tls_opts_t *sopts, unsigned char minor)
+answer_to_hello_from(const xtc_tls_opts_t *sopts, unsigned char minor,
+                     size_t first_suite)
 {
     static const unsigned char exts[] = {
         0x00, 0x0a, 0, 6, 0, 4, 0, 0x17, 0, 0x1d,  /* P-256, X25519 */
@@ -1706,8 +1707,9 @@ answer_to_hello(const xtc_tls_opts_t *sopts, unsigned char minor)
     for (i = 0; i < 32; i++)
         h[n++] = (unsigned char)(i + 1);               /* random */
     h[n++] = 0;                                        /* no session id */
-    h[n++] = 0; h[n++] = sizeof suites;
-    memcpy(h + n, suites, sizeof suites); n += sizeof suites;
+    h[n++] = 0; h[n++] = (unsigned char)(sizeof suites - 2 * first_suite);
+    memcpy(h + n, suites + 2 * first_suite, sizeof suites - 2 * first_suite);
+    n += sizeof suites - 2 * first_suite;
     h[n++] = 1; h[n++] = 0;                            /* no compression */
     h[n++] = 0; h[n++] = sizeof exts;
     memcpy(h + n, exts, sizeof exts); n += sizeof exts;
@@ -1733,6 +1735,12 @@ answer_to_hello(const xtc_tls_opts_t *sopts, unsigned char minor)
     close(sv[0]);
     close(sv[1]);
     return r[0];
+}
+
+static int
+answer_to_hello(const xtc_tls_opts_t *sopts, unsigned char minor)
+{
+    return answer_to_hello_from(sopts, minor, 0);
 }
 
 /* client_thread, with a client that accepts nothing below TLS 1.3. */
@@ -1806,6 +1814,66 @@ test_server_version_floor(const MunitParameter params[], void *data)
     munit_assert_ptr_null(ctx);
     return MUNIT_OK;
 }
+
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+/* From gnutls.h: NULL if the library is older than the argument. */
+extern const char *gnutls_check_version(const char *);
+
+static const char *g_self;      /* argv[0] */
+
+/* The child of test_server_system_policy: exits 0 if the server answers a
+ * hello that offers AES-CBC only, and 1 if it refuses it. */
+static int
+policy_child(const char *cert, const char *key)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+
+    o.cert_file = cert;
+    o.key_file  = key;
+    if (answer_to_hello(&o, 3) != 22)
+        return 2;               /* AES-GCM must work either way */
+    return answer_to_hello_from(&o, 3, 2) == 22 ? 0 : 1;
+}
+
+/* GnuTLS reads the system's policy when it is loaded, hence a child. */
+static MunitResult
+test_server_system_policy(const MunitParameter params[], void *data)
+{
+    char path[300], cmd[1400];
+    FILE *f;
+    int i, st;
+
+    (void)params;
+    (void)data;
+    if (gnutls_check_version("3.7.3") == NULL)
+        return MUNIT_SKIP;      /* no allowlist mode */
+    (void)snprintf(path, sizeof path, "%s.policy", TEST_CERT_PATH);
+    munit_assert_not_null(f = fopen(path, "w"));
+    fputs("[global]\noverride-mode = allowlist\n[overrides]\n"
+          "secure-hash = SHA256\nsecure-hash = SHA384\n"
+          "secure-sig = RSA-SHA256\nsecure-sig-for-cert = RSA-SHA256\n"
+          "secure-sig = RSA-PSS-RSAE-SHA256\n"
+          "enabled-curve = X25519\nenabled-curve = SECP256R1\n"
+          "enabled-version = TLS1.2\nenabled-version = TLS1.3\n"
+          "tls-enabled-cipher = AES-256-GCM\n"
+          "tls-enabled-cipher = AES-128-GCM\ntls-enabled-mac = AEAD\n"
+          "tls-enabled-group = GROUP-X25519\n"
+          "tls-enabled-group = GROUP-SECP256R1\n"
+          "tls-enabled-kx = ECDHE-RSA\n", f);
+    munit_assert_int(fclose(f), ==, 0);
+    for (i = 0; i < 2; i++) {
+        (void)snprintf(cmd, sizeof cmd,
+            "GNUTLS_SYSTEM_PRIORITY_FILE='%s' '%s' --policy-child '%s' '%s'",
+            i == 0 ? "/nonexistent" : path, g_self, TEST_CERT_PATH,
+            TEST_KEY_PATH);
+        st = system(cmd);
+        munit_assert_true(WIFEXITED(st));
+        munit_assert_int(WEXITSTATUS(st), ==, i);
+    }
+    (void)unlink(path);
+    return MUNIT_OK;
+}
+#endif
 
 /* -------------------------------------------------------------------------
  * test_server_session_id_scope:
@@ -2893,6 +2961,10 @@ static MunitTest tests[] = {
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/first_io_checks_client", test_server_first_io_checks_client,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    { "/system_policy",        test_server_system_policy,       suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+#endif
     { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,
@@ -2950,6 +3022,11 @@ main(int argc, char *argv[])
 {
 #if defined(XTC_TLS_ENABLED)
     __m18_paths_init();   /* defined only with TLS */
+#endif
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    g_self = argv[0];
+    if (argc == 4 && strcmp(argv[1], "--policy-child") == 0)
+        return policy_child(argv[2], argv[3]);
 #endif
     return munit_suite_main(&suite, NULL, argc, argv);
 }
