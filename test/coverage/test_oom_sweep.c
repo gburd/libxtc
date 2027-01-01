@@ -849,12 +849,6 @@ test_io(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-#define T(name, fn) { name, fn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
-/* A KNOWN, reported bug can be listed as
- *   { name, fn, NULL, NULL, MUNIT_TEST_OPTION_TODO, NULL }
- * munit TODO passes while the case FAILS and errors ("marked TODO, but was
- * successful") once the fix lands, so the fixer must drop the mark; the
- * make check SKIP SUMMARY lists TODO cases as not-passing.  None today. */
 /* ---- lock manager ---------------------------------------------------- */
 
 static int
@@ -886,6 +880,12 @@ test_lockmgr(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#define T(name, fn) { name, fn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
+/* A KNOWN, reported bug can be listed as
+ *   { name, fn, NULL, NULL, MUNIT_TEST_OPTION_TODO, NULL }
+ * munit TODO passes while the case FAILS and errors ("marked TODO, but was
+ * successful") once the fix lands, so the fixer must drop the mark; the
+ * make check SKIP SUMMARY lists TODO cases as not-passing.  None today. */
 static MunitTest tests[] = {
 	T("/loop_init_fini",   test_loop_init),
 	T("/proc_spawn",       test_proc_spawn),
