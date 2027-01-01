@@ -27,9 +27,12 @@
  *	Signal-safety: xtc_dump takes the per-loop inspection locks (via
  *	xtc_inspect), so it is fully reliable from an explicit XTC_PANIC /
  *	XTC_ASSERT in normal context.  From the fatal-signal handler the
- *	backtrace (async-signal-safe) is always emitted; the proc/loop walk
- *	is attempted best-effort and may be skipped if a lock was held at
- *	the moment of the fault.  See docs/guide/debugging.md.
+ *	backtrace comes first and is async-signal-safe (but for FreeBSD's
+ *	unwinder in gcc-built frames, see xtc_dump(3)); the proc/loop walk
+ *	is attempted best-effort.  It allocates and takes locks, so if the
+ *	faulting thread held the allocator's lock or a loop lock the handler
+ *	blocks in it after the backtrace: no re-raise, no core, and the
+ *	process stays until it is killed.  See xtc_dump(3).
  */
 
 #ifndef XTC_DUMP_H
@@ -69,6 +72,9 @@ XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NOR
  * then re-raises the signal with the default disposition (so a core is
  * still produced).  Returns XTC_OK, or XTC_E_NOSYS where unsupported.
  * Idempotent.  Does NOT install SIGCHLD/SIGTERM/etc. -- only faults.
+ * It takes one backtrace of its own before installing, so whatever the
+ * platform loads or allocates on the first one (glibc loads libgcc_s)
+ * is done here and not in the handler.
  * Composes with xtc_fault_guard_install in either order: the guard keeps
  * SIGSEGV/SIGBUS/SIGFPE/SIGILL and contains proc faults, and a fault it
  * cannot contain is dumped by this handler.  When several threads fault

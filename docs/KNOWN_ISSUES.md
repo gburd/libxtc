@@ -84,6 +84,33 @@ an at-exit callback, `test_oom_sweep` fails each allocation, and
 `test_sim_composition` counts every DOWN and EXIT under the simulator
 (planted as 297 and 298).
 
+## FIXED (2.1.16): a crash with the allocator's lock held wrote no backtrace on Linux
+
+The crash handler `xtc_crash_handler_install` installs takes its C
+backtrace with `backtrace()` on glibc.  The first `backtrace()` call
+in a process loads libgcc_s with `dlopen`, and `dlopen` allocates.
+When that first call was the handler's, on a thread that held the
+allocator's lock, the handler waited for the lock for good: the dump
+ended at its banner, with no frame, and the process stayed until
+something else killed it.  Those are the crashes a backtrace is most
+wanted for: a fault inside `malloc` or `free` on a corrupted heap, and
+the `abort()` glibc makes from one of `free`'s own checks (a double
+free).  Every release with the crash handler through 2.1.15 had this.
+
+`xtc_crash_handler_install` now takes one backtrace itself before it
+installs the handler, so the library is loaded by then and the
+handler's capture allocates nothing.  `test_dump`
+`/dump/allocator_lock_held` frees a chunk twice in a process with two
+threads, so that glibc aborts inside `free` with the arena's lock held,
+and requires one line for each frame the dump counts.  It runs on glibc
+only, and not under a sanitizer, which has a `free` of its own.
+
+Not fixed: after the backtrace the handler lists the loops and the
+processes, which allocates and takes locks, and it can block there in the
+same way.  It has written its frames then, but the process neither exits
+nor leaves a core until something else ends it (`xtc_dump(3)`, SIGNAL
+SAFETY).
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
