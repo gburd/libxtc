@@ -6,6 +6,45 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): the lock manager missed deadlocks, aborted lockers in none, and could overflow a fiber's stack
+
+The deadlock detector had five faults.  2.1.15 has them.
+
+- It saw that a waiter waits for the holders of a lock, and not that it
+  waits for the waiters queued ahead of it.  T1 shares k1, T2 waits for
+  k1 exclusively, T3 holds k2 and queues behind T2 to share k1, and T1
+  waits for k2.  It was never found, and with no timeout all three
+  waited for good.
+- It chose the victim among all lockers its search had passed on the way
+  to the cycle.  A locker that only waited for a deadlocked one could be
+  aborted and lose its locks for nothing: that broke no deadlock, and
+  the same pass then aborted a second locker to break it.  It happened
+  in 99 of 200 rounds under `XTC_LOCK_VICTIM_OLDEST` when that locker
+  was the oldest.
+- It recursed once per locker, so a pass over about 1,000 chained
+  waiters ran off a fiber's stack.  With `XTC_LOCK_DETECT_ON_BLOCK` a
+  plain `xtc_lock_get` runs a pass.
+- It kept at most 32,768 wait-for edges and 4,096 lockers and dropped
+  the rest without a word.  200 holders and 200 waiters on one lock hid
+  a deadlock over two others.
+- `xtc_lockmgr.h` said that a custom victim picker might call
+  `xtc_recv`.  The picker runs with the whole manager locked, so that
+  hung the loop when the other process used the manager.  A picker was
+  also shown at most 64 candidates.
+
+The detector now follows the queue as well, chooses among the lockers on
+the cycle alone, and keeps its search in the waiting entries, so the
+search needs no memory, no recursion, and has no limit.  The header and
+xtc_lockmgr(3) say what a picker may do.  A program that hung in the
+first case now gets `XTC_E_DEADLK` from one of its waits, which it must
+handle as for any other deadlock.
+
+`test_lockmgr` covers each fault but the last
+(`/m13/lockmgr/deadlock_through_queue`, `deadlock_bystander`,
+`deadlock_beside_crowd`, and `deadlock_long_cycle`).  `test_sim_lockmgr`
+adds seeded storms of lockers that wait without a timeout, so a deadlock
+that is missed stops the run, with planted bugs 302 and 303.
+
 ## FIXED (2.1.16): releasing another locker's locks could leave an exclusive lock with two holders
 
 `xtc_lock_release_all` and `xtc_lockmgr_failchk` may be called for a
