@@ -246,6 +246,14 @@ It does not keep a secret from the code it runs: that takes a fresh
 image
 .Pq Va opts->argv , No or Xr xtc_xproc_spawn_entry 3 .
 .Pp
+It is a copy: what the child writes there the parent does not see.
+The exception is memory that the program itself mapped shared, such as
+an
+.Xr xtc_slab 3
+in shared memory.
+Through 2026.12.31 the loops' io_uring rings were shared as well, and a
+child that wrote over them could crash the parent.
+.Pp
 Of the parent's descriptors it has 0, 1, 2, its control socket, and the
 ones the parent named:
 .Va opts->keep_fds
@@ -255,7 +263,7 @@ numbers above 2 to leave open, and
 .Dv XTC_OSPROC_KEEP_ALL
 in
 .Va n_keep_fds
-leaves every one open.
+leaves every one open but the loops' io_uring rings.
 Both apply to the
 .Va argv
 form too, where an exec still closes a descriptor marked close-on-exec.

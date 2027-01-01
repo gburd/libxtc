@@ -47,9 +47,15 @@
  *	  A COPY OF ITS MEMORY, as fork(2) gives it: keys, passwords, other
  *	  clients' data.  Code that must not read those needs a fresh image:
  *	  opts.argv, or xtc_xproc_spawn_entry.  The callback (fn) form
- *	  isolates a crash and a runaway, not a secret.
+ *	  isolates a crash and a runaway, not a secret.  It is a copy:
+ *	  what the child writes there the parent does not see, except in
+ *	  memory the program itself mapped shared (an xtc_slab in shared
+ *	  memory, say).  Through 2026.12.31 the loops' io_uring rings were
+ *	  shared as well, and a child that wrote over them could crash the
+ *	  parent.
  *	  Of the descriptors the child keeps 0, 1, 2, its control socket,
- *	  and the ones named in opts.keep_fds (3.0; through 2026.12.31 a
+ *	  and the ones named in opts.keep_fds, but never an io_uring ring's
+ *	  (3.0; through 2026.12.31 a
  *	  callback kept every one, other children's control sockets
  *	  included).  A number the parent's code remembers may name
  *	  something else in the child.  The library forgets its own: the

@@ -48,8 +48,9 @@ extern char **environ;   /* POSIX: the application declares it */
 #include <sys/syscall.h>
 #endif
 
-/* What the library remembers of the parent's descriptors, by number:
- * app.c, xproc.c, tls_fd.c, log.c. */
+/* What the library remembers of the parent's descriptors, by number
+ * (app.c, xproc.c, tls_fd.c, log.c), and the io_uring rings. */
+int __xtc_io_forked(void);
 void __xtc_app_forked(void);
 void __xtc_xproc_forked(void);
 void __xtc_tls_fd_forked(unsigned lo, unsigned hi);
@@ -508,6 +509,8 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			(void)close(sv[0]);     /* parent end */
 		__xtc_app_forked();
 		__xtc_xproc_forked();
+		if (opts->fn != NULL && __xtc_io_forked() != XTC_OK)
+			_exit(127);
 		if (opts->n_keep_fds != XTC_OSPROC_KEEP_ALL)
 			__child_close_fds(keep, n_keep);
 		/* Start the child from an empty signal mask.  A proc fiber's
