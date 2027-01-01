@@ -377,6 +377,157 @@ run_passed_over(uint64_t seed)
 	return ok;
 }
 
+/* ---- an upgrade, with a second proc of its locker ----
+ *
+ * L and H share the lock, and L asks for it exclusively, which waits for
+ * H.  H puts its lock and another proc of L asks for a shared one, in
+ * whichever order the seed runs them.  Between the grant and the upgrade's
+ * return that is a second lock, which the proc puts again on half the
+ * seeds; at any other time L's own lock covers it and nothing is added.
+ * W tries to share the lock all along.  The oracle: nobody else holds the
+ * lock while L was told that it has it exclusively.
+ */
+static xtc_lockmgr_t *g_up_mgr;
+static xtc_locker_t g_up_l, g_up_h, g_up_w;
+static int g_up_rc, g_up_excl, g_up_shared, g_up_viol, g_up_drop;
+static int g_up_seconds;             /* runs in which L had a second lock */
+static const uint64_t g_up_obj = 0xD0;
+
+static void
+up_upgrade(void *arg)
+{
+	int i;
+	(void)arg;
+
+	g_up_rc = xtc_lock_upgrade(g_up_mgr, g_up_l, &g_up_obj,
+	    sizeof g_up_obj, XTC_LOCK_X);
+	g_up_excl = g_up_rc == XTC_OK;
+	for (i = 0; i < 16; i++) {
+		g_up_viol += g_up_excl && g_up_shared;
+		xtc_yield();
+	}
+	g_up_excl = 0;
+	(void)xtc_lock_release_all(g_up_mgr, g_up_l);
+}
+
+static void
+up_holder(void *arg)
+{
+	(void)arg;
+	while (xtc_lockmgr_n_waiting(g_up_mgr) < 1)
+		xtc_yield();
+	(void)xtc_lock_put(g_up_mgr, g_up_h, &g_up_obj, sizeof g_up_obj);
+}
+
+static void
+up_second(void *arg)
+{
+	int held;
+	(void)arg;
+	while (xtc_lockmgr_n_waiting(g_up_mgr) < 1 && g_up_rc == 1)
+		xtc_yield();
+	held = xtc_lockmgr_n_held(g_up_mgr);
+	if (xtc_lock_get(g_up_mgr, g_up_l, &g_up_obj, sizeof g_up_obj,
+	    XTC_LOCK_S, 0) != XTC_OK || xtc_lockmgr_n_held(g_up_mgr) == held)
+		return;
+	g_up_seconds++;
+	xtc_yield();
+	if (g_up_drop)
+		(void)xtc_lock_put(g_up_mgr, g_up_l, &g_up_obj,
+		    sizeof g_up_obj);
+}
+
+static void
+up_other(void *arg)
+{
+	(void)arg;
+	while (g_up_rc == 1 || g_up_excl) {
+		if (xtc_lock_get(g_up_mgr, g_up_w, &g_up_obj, sizeof g_up_obj,
+		    XTC_LOCK_S, 0) == XTC_OK) {
+			g_up_shared = 1;
+			g_up_viol += g_up_excl;
+			xtc_yield();
+			g_up_shared = 0;
+			(void)xtc_lock_put(g_up_mgr, g_up_w, &g_up_obj,
+			    sizeof g_up_obj);
+		}
+		xtc_yield();
+	}
+}
+
+/* Returns 1 iff the oracle held for this seed. */
+static int
+run_upgrade(uint64_t seed, uint64_t *out_state)
+{
+	static void (*const fn[4])(void *) = { up_upgrade, up_holder,
+		up_second, up_other };
+	xtc_exec_t *e = NULL;
+	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_DEFAULT;
+	int i, ok;
+
+	opts.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_up_rc = 1;
+	g_up_excl = g_up_shared = g_up_viol = 0;
+	g_up_drop = (int)(seed & 1);
+	if (xtc_exec_init(&e, N_LOOPS) != XTC_OK)
+		return 0;
+	if (xtc_lockmgr_create(&opts, &g_up_mgr) != XTC_OK) {
+		(void)xtc_exec_fini(e);
+		return 0;
+	}
+	(void)xtc_lockmgr_id(g_up_mgr, &g_up_l);
+	(void)xtc_lockmgr_id(g_up_mgr, &g_up_h);
+	(void)xtc_lockmgr_id(g_up_mgr, &g_up_w);
+	(void)xtc_lock_get(g_up_mgr, g_up_l, &g_up_obj, sizeof g_up_obj,
+	    XTC_LOCK_S, 0);
+	(void)xtc_lock_get(g_up_mgr, g_up_h, &g_up_obj, sizeof g_up_obj,
+	    XTC_LOCK_S, 0);
+	for (i = 0; i < 4; i++)
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)i), fn[i], NULL,
+		    NULL, NULL);
+	ok = xtc_sim_exec_run(e, seed, 5000000) == XTC_OK;
+	(void)xtc_lock_release_all(g_up_mgr, g_up_l);
+	ok = ok && g_up_rc == XTC_OK && g_up_viol == 0 &&
+	    xtc_lockmgr_n_held(g_up_mgr) == 0 &&
+	    xtc_lockmgr_n_waiting(g_up_mgr) == 0;
+	*out_state = xtc_sim_state_hash(e);
+	xtc_lockmgr_destroy(g_up_mgr);
+	(void)xtc_exec_fini(e);
+	return ok;
+}
+
+/* Returns 0 when every seed held the oracle. */
+static int
+check_upgrade(uint64_t base, int n_seeds)
+{
+	uint64_t sd, s1 = 0, s2 = 0;
+	int i;
+
+	g_up_seconds = 0;
+	for (i = 0; i < n_seeds; i++) {
+		sd = base + (uint64_t)i;
+		if (!run_upgrade(sd, &s1)) {
+			printf("FAIL: seed 0x%llx: an upgrade returned XTC_OK "
+			    "without the lock (rc %d, shared %d times)\n",
+			    (unsigned long long)sd, g_up_rc, g_up_viol);
+			return 1;
+		}
+		if (i == 0 && (!run_upgrade(sd, &s2) || s1 != s2)) {
+			printf("FAIL: seed 0x%llx: an upgrade did not replay\n",
+			    (unsigned long long)sd);
+			return 1;
+		}
+	}
+	if (g_up_seconds == 0 && n_seeds >= 64) {
+		printf("FAIL: no upgrade met a second lock of its locker\n");
+		return 1;
+	}
+	printf("upgrade: %d seeds, nobody shared the lock with an upgrade that "
+	    "returned XTC_OK (%d met a second lock of its locker)\n",
+	    n_seeds, g_up_seconds);
+	return 0;
+}
+
 /* ---- re-request workload: the MUTUAL-EXCLUSION oracle ----
  *
  * N procs share ONE object.  Each takes a first mode, yields, then
@@ -872,7 +1023,8 @@ main(int argc, char **argv)
 		printf("reget: %d seeds x %d lockers, %d grants, 0 "
 		    "mutual-exclusion violations\n", n_seeds, RR_WORK,
 		    total_grants);
-		if (check_detector(base, n_seeds) != 0)
+		if (check_upgrade(base, n_seeds) != 0 ||
+		    check_detector(base, n_seeds) != 0)
 			return 1;
 	}
 

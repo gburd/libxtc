@@ -1119,6 +1119,17 @@ __upgrade_finish_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 {
 	struct lock_entry *held;
 
+#if XTC_DST_BUG(XTC_DST_BUG_UPGRADE_DROPS_SECOND)
+	int n = 0;
+
+	(void)id;
+	for (held = o->granted; held != NULL; held = held->next)
+		if (held->locker == e->locker && held->owned && n++ == 1)
+			break;
+	if (held != NULL)
+		__release_entry_locked(m, p, o, held);
+	return;
+#endif
 	for (held = o->granted; held != NULL; held = held->next)
 		if (held->id == id)
 			break;

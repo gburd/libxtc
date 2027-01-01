@@ -117,6 +117,7 @@ write_cases() {
 		"301;test_sim_lockmgr;0;0;a wait granted and then released for its locker returned the lock" \
 		"302;test_sim_lockmgr;0;0;a deadlock through the queue was not found" \
 		"303;test_sim_lockmgr;0;0;the victim was not on the cycle" \
+		"309;test_sim_lockmgr;0;0;an upgrade returned XTC_OK without the lock" \
 		"252;test_sim_lwlock;0;0;a fiber saw another fiber's hold as its own" \
 		"251;test_sim_lockmgr;0;0;a lock released before its aborted waiter ran was lost" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
@@ -199,6 +200,8 @@ write_cases() {
 #               -> a deadlock that closes through a queue is found
 # 303 VICTIM_PASTCYCLE lock_mgr.c the victim may be any locker the search
 #               passed -> the victim is on the cycle
+# 309 UPGRADE_DROPS_SECOND lock_mgr.c an upgrade that waited drops its
+#               locker's second newest lock -> it has the lock exclusively
 # 252 LWHELD lock_lw.c the lwlock held-list is keyed by the thread again
 #               -> a fiber sees and releases only its own holds
 # 251 ABORTGRANT lock_mgr.c a release grants the lock to an aborted waiter
