@@ -112,6 +112,8 @@ write_cases() {
 		"32;test_sim_down_kind;0;1;FRAME\\(code [0-9]+\\): want kind 2 code 11, got kind [01] " \
 		"33;test_sim_down_kind;0;1;M?KILL\\(code -?[0-9]+\\): want kind 5 code -?[0-9]+, got kind [01] " \
 		"34;test_sim_down_kind;0;1;INIT\\(code 0\\): want kind 1 code -2, got kind 0 " \
+		"297;test_sim_composition;0;0;INV1 monitors fire" \
+		"298;test_sim_composition;0;0;INV2 links fire" \
 		"35;test_sim_sup_strategy;0;1;on_child_down missed deaths" \
 		"44;test_sim_app;0;1;a monitored name outlived its proc" \
 		"45;test_sim_demonitor;0;1;a DOWN arrived after xtc_demonitor returned XTC_OK" \
@@ -332,6 +334,10 @@ write_cases() {
 # 291 TNT_STOP_UNLATCHED tnt.c's xtc_tnt_stop does not record a request
 #               that finds no running system -> a stop made before the
 #               run stops that run
+# 297 MON_UNREPORTED proc.c xtc_monitor returns XTC_OK for a target that is
+#               gone and sends no DOWN -> every monitor fires exactly once
+# 298 LINK_UNREPORTED proc.c xtc_link returns XTC_OK for a peer that is gone
+#               -> every link that was made fires exactly once
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

@@ -84,6 +84,7 @@ static struct __os_alloc_hook g_real;
 static int g_armed;
 static long g_seq;                /* armed allocations this step */
 static long         g_fail_n;     /* fail the Nth armed one; 0 = never */
+static int          g_fail_rest;  /* and every armed one after it */
 static long g_failed;             /* injected failures this step */
 static long g_live;               /* successful allocs minus frees */
 
@@ -105,7 +106,7 @@ should_fail(void)
 	if (!xtc_atomic_load_i32(&g_armed, xtc_mo_seq_cst))
 		return 0;
 	n = xtc_atomic_fetch_add_long(&g_seq, 1, xtc_mo_seq_cst) + 1;
-	if (g_fail_n > 0 && n == g_fail_n) {
+	if (g_fail_n > 0 && (n == g_fail_n || (g_fail_rest && n > g_fail_n))) {
 		xtc_atomic_fetch_add_long(&g_failed, 1, xtc_mo_seq_cst);
 		trace_site();
 		return 1;
@@ -717,6 +718,56 @@ test_spawn_link(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- monitor of a proc that is gone: XTC_OK means a DOWN comes ------- */
+
+static void
+gone_watcher(void *a)
+{
+	struct mon_st *s = a;
+	xtc_pid_t c = XTC_PID_NONE;
+	void *m = NULL;
+	size_t n = 0;
+
+	munit_assert_int(xtc_proc_spawn(s->loop, mon_child, NULL, NULL, &c),
+	    ==, XTC_OK);
+	(void)xtc_proc_sleep(MS);   /* the child runs and exits */
+	(void)xtc_slab_reap_all();
+	arm();
+	s->spawn_rc = xtc_monitor(c, NULL);
+	disarm();
+	if (xtc_recv(&m, &n, 0) == XTC_OK) {
+		s->got_down = 1;
+		xtc_free(m);
+	}
+}
+
+static int
+step_monitor_gone(int *ok)
+{
+	xtc_loop_t *loop = NULL;
+	struct mon_st s;
+	memset(&s, 0, sizeof s);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	s.loop = loop;
+	munit_assert_int(xtc_proc_spawn(loop, gone_watcher, &s, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	*ok = s.got_down == (s.spawn_rc == XTC_OK);
+	return s.spawn_rc;
+}
+
+static MunitResult
+test_monitor_gone(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	/* The DOWN's envelope has a fallback for one failed allocation. */
+	g_fail_rest = 1;
+	sweep("monitor_gone", step_monitor_gone);
+	g_fail_rest = 0;
+	return MUNIT_OK;
+}
+
 /* ---- mctx create / alloc / destroy ---------------------------------- */
 
 static int
@@ -873,6 +924,7 @@ static MunitTest tests[] = {
 	 * leaked the child-side entry when the coro alloc failed. */
 	T("/spawn_monitor",    test_spawn_monitor),
 	T("/spawn_link",       test_spawn_link),
+	T("/monitor_gone",     test_monitor_gone),
 	T("/mctx",             test_mctx),
 	T("/slab",             test_slab),
 	/* KI-059: the per-backend xtc_io_create/destroy cleanup edges.
