@@ -160,23 +160,63 @@ map_again(struct xtc_tls *t, int rc)
 }
 
 /* -------------------------------------------------------------------------
- * What to append to GnuTLS's default priority for a version window (see
- * xtc_tls_version_window).  GnuTLS's own defaults still accept TLS 1.0 and
- * 1.1, so those are always removed.  Removing versions, rather than
- * naming a whole priority string, keeps whatever the system's GnuTLS
- * policy has already taken out.
+ * The priority string for a version window (see xtc_tls_version_window).
+ * GnuTLS's own defaults still accept TLS 1.0 and 1.1, so those are always
+ * removed.  Removing versions, rather than naming a whole priority
+ * string, keeps whatever the system's GnuTLS policy has already taken out.
  * ----------------------------------------------------------------------- */
 
-#define VERS_FLOOR "-VERS-TLS1.0:-VERS-TLS1.1"
+#define SYSTEM_PRIO "@SYSTEM"
+#define VERS_FLOOR  SYSTEM_PRIO ":-VERS-TLS1.0:-VERS-TLS1.1"
 
+/*
+ * Whether GnuTLS's default priority is the one named SYSTEM.  It is under
+ * a policy file in allowlist mode, and gnutls_set_default_priority_append
+ * then starts from the built-in default instead, which drops the policy
+ * (GnuTLS 3.8.9).  A file can also define SYSTEM without making it the
+ * default, so compare what the two allow.
+ */
+static int
+default_is_system(void)
+{
+	static int (*const list[])(gnutls_priority_t, const unsigned int **) = {
+		gnutls_priority_cipher_list, gnutls_priority_mac_list,
+		gnutls_priority_kx_list, gnutls_priority_group_list,
+		gnutls_priority_sign_list, gnutls_priority_protocol_list
+	};
+	gnutls_priority_t def, sys;
+	const unsigned int *a, *b;
+	size_t i;
+	int n, same;
+
+	if (gnutls_priority_init(&def, NULL, NULL) != GNUTLS_E_SUCCESS)
+		return 0;
+	same = gnutls_priority_init(&sys, SYSTEM_PRIO, NULL) ==
+	    GNUTLS_E_SUCCESS;
+	if (same) {
+		for (i = 0; same && i < sizeof list / sizeof list[0]; i++) {
+			n = list[i](def, &a);
+			same = n == list[i](sys, &b) && (n <= 0 ||
+			    memcmp(a, b, (size_t)n * sizeof *a) == 0);
+		}
+		gnutls_priority_deinit(sys);
+	}
+	gnutls_priority_deinit(def);
+	return same;
+}
+
+/* A whole priority string, which begins with '@', or what to append to
+ * the default one, which begins with ':'. */
 static const char *
 version_priority(int min_version, int max_version)
 {
+	const char *p = VERS_FLOOR;
+
 	if (min_version == XTC_TLS_VER_13)
-		return VERS_FLOOR ":-VERS-TLS1.2";
-	if (max_version == XTC_TLS_VER_12)
-		return VERS_FLOOR ":-VERS-TLS1.3";
-	return VERS_FLOOR;
+		p = VERS_FLOOR ":-VERS-TLS1.2";
+	else if (max_version == XTC_TLS_VER_12)
+		p = VERS_FLOOR ":-VERS-TLS1.3";
+	return default_is_system() ? p : p + sizeof SYSTEM_PRIO - 1;
 }
 
 /* -------------------------------------------------------------------------
@@ -611,8 +651,12 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 		return XTC_E_INTERNAL;
 	}
 
-	rc = gnutls_set_default_priority_append(t->session, ctx->priority,
-	    NULL, 0);
+	if (ctx->priority[0] == '@')
+		rc = gnutls_priority_set_direct(t->session, ctx->priority,
+		    NULL);
+	else
+		rc = gnutls_set_default_priority_append(t->session,
+		    ctx->priority + 1, NULL, 0);
 	if (rc != GNUTLS_E_SUCCESS)
 		goto fail;
 
