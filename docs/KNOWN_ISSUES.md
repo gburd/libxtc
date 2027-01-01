@@ -71,7 +71,8 @@ The reader slot of `xtc_lrlock_read_begin` belongs to the thread.  A
 migratable process that yields between it and `xtc_lrlock_read_end`, and
 is moved to another loop there, ends the read on the wrong thread.  The
 slot of the first thread stays active, and the next `xtc_lrlock_publish`
-waits for ever.  Seen with 12 such readers on 4 loops, 10 of which moved.
+waits for ever.  Seen with 12 such readers on 4 loops, 8 to 12 of which
+moved.
 
 What to do today: do not yield inside a read, or do not make a process
 that does so migratable.  `xtc_lrlock(3)` says so now.
@@ -282,7 +283,7 @@ until the lock is released.  Both are the process's own and say nothing
 about its neighbours.  A write with no reader and no other writer went
 from 61 to 94 ns on a 32-CPU x86-64 host; reads are unchanged.
 `xtc_proc_critical_enter` and `xtc_proc_critical_leave`, which now look
-the running process up as `xtc_mask_enter` does, went from 5 to 9 ns for
+the running process up as `xtc_mask_enter` does, went from 4 to 9 ns for
 the pair.
 
 `test_lrlock` has two writers on one loop, a fault and a kill beside a
