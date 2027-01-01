@@ -208,6 +208,7 @@ struct tls_mag {
 struct tls_mags {
 	struct tls_mag   e[TLS_MAGS];
 	uint64_t         swept;   /* __slab_destroys at the last sweep */
+	int              full;    /* no entry was unused at the last look */
 	int              exiting; /* macOS: the exit destructor has run once */
 };
 
@@ -504,7 +505,8 @@ __tls_mags_sweep(struct tls_mags *mags)
  * entry belongs to another live cache (the caller takes the slow path).
  * A full table is swept once for each destroy since the last sweep, so
  * a thread that really uses more than TLS_MAGS caches does not pay for
- * one on every call.  Called with preemption held off, as __tls_mag_for.
+ * one, or for another look at the table, on every call.  Called with
+ * preemption held off, as __tls_mag_for.
  */
 SLAB_SLOW static struct magazine *
 __tls_mag_claim(struct tls_mags *mags, const xtc_slab_t *cache)
@@ -515,6 +517,10 @@ __tls_mag_claim(struct tls_mags *mags, const xtc_slab_t *cache)
 	if (mags == &__tls_mags_gone)
 		return NULL;
 #endif
+	if (mags->full && atomic_load_explicit(&__slab_destroys,
+	        memory_order_relaxed) == mags->swept)
+		return NULL;
+	mags->full = 0;
 	for (pass = 0; pass < 2; pass++) {
 		for (i = 0; i < TLS_MAGS; i++)
 			if (mags->e[i].id == 0) {
@@ -522,8 +528,10 @@ __tls_mag_claim(struct tls_mags *mags, const xtc_slab_t *cache)
 				return &mags->e[i].mag;
 			}
 		if (atomic_load_explicit(&__slab_destroys, memory_order_relaxed) ==
-		    mags->swept)
+		    mags->swept) {
+			mags->full = 1;
 			break;
+		}
 		__tls_mags_sweep(mags);
 	}
 	return NULL;
