@@ -381,12 +381,14 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
+	/* mbedTLS always uses the server's cipher order at TLS 1.2, and the
+	 * client's at 1.3. */
 	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
 	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK ||
 	    (rc = xtc_tls_opts_nosys(opts, XTC_TLS_NO_CIPHER_LIST |
 	    XTC_TLS_NO_CIPHERSUITES | XTC_TLS_NO_GROUPS | XTC_TLS_NO_CRL |
-	    XTC_TLS_NO_SERVER_ORDER | XTC_TLS_NO_PASSPHRASE |
-	    XTC_TLS_NO_SESSION_CACHE)) != XTC_OK)
+	    (vmax == XTC_TLS_VER_12 ? 0 : XTC_TLS_NO_SERVER_ORDER) |
+	    XTC_TLS_NO_PASSPHRASE | XTC_TLS_NO_SESSION_CACHE)) != XTC_OK)
 		return rc;
 
 	if ((rc = __os_calloc(1, sizeof(*c), (void **)&c)) != XTC_OK)

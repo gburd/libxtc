@@ -406,9 +406,11 @@ That holds for
 too, although OpenSSL reads the directory again for each full handshake.
 .It Va prefer_server_ciphers
 Honor the server's cipher order over the client's.
-OpenSSL backend and wolfSSL, which always does.
-GnuTLS follows the client's order, and mbedTLS does at TLS 1.3, so both
-refuse it.
+OpenSSL backend and wolfSSL, which always does, and mbedTLS with a
+.Va max_version
+of TLS 1.2, which then always does too.
+GnuTLS follows the client's order, and mbedTLS does at TLS 1.3, so there
+it is refused.
 .It Va passphrase_cb , passphrase_userdata
 Supply the passphrase for an encrypted
 .Va key_file

@@ -2165,6 +2165,12 @@ test_server_no_option_ignored(const MunitParameter params[], void *data)
 #else
     munit_assert_int(server_create_rc(&x), ==, XTC_OK);
 #endif
+    x.max_version = XTC_TLS_VER_12;
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    munit_assert_int(server_create_rc(&x), ==, XTC_E_NOSYS);
+#else
+    munit_assert_int(server_create_rc(&x), ==, XTC_OK);
+#endif
     return MUNIT_OK;
 }
 

@@ -188,8 +188,9 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  * xtc_tls_ctx_create when it is set, never ignored.  cipher_list,
  * groups, crl_file, and crl_dir are implemented on the OpenSSL backend
  * only, and ciphersuites_13 and passphrase_cb too (BoringSSL has no
- * ciphersuites_13).  prefer_server_ciphers is implemented there and on
- * wolfSSL, which always uses the server's order.  SChannel also lacks
+ * ciphersuites_13).  prefer_server_ciphers is implemented there, on
+ * wolfSSL, and on mbedTLS with a max_version of TLS 1.2; the last two
+ * then use the server's order with or without it.  SChannel also lacks
  * alpn_protos, a CLIENT's cert_file, and the two resumption options.
  *
  * Fields:
