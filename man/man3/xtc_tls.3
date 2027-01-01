@@ -621,12 +621,26 @@ callback fires with the requested
 (or NULL if the client sent none) and may return a DIFFERENT,
 pre-created server
 .Vt xtc_tls_ctx_t
-whose certificate, key, CA, and verify mode are used for the rest of
-that handshake -- the multi-tenant / multi-host TLS case (mirrors
+for the rest of that handshake: the multi-tenant / multi-host TLS case
+(mirrors
 OpenSSL's
 .Fn SSL_CTX_set_client_hello_cb
 plus
 .Fn SSL_set_SSL_CTX ) .
+The returned context decides the certificate and key, the CA and verify
+mode, the CRLs,
+.Va cipher_list
+and
+.Va ciphersuites_13 ,
+and the ALPN list.
+Its
+.Va min_version
+and
+.Va max_version
+apply where they are stricter than the listener's; through 2026.12.31
+they were ignored.
+.Va groups
+and the session cache and ticket keys stay the listener's.
 Returning NULL keeps the current context.  Registering on a client
 context, or on a backend that cannot swap mid-handshake, returns
 .Dv XTC_E_NOSYS .
