@@ -199,20 +199,6 @@ alpn_to_csv(const char *wire, char **out)
 }
 #endif /* HAVE_ALPN */
 
-/* -------------------------------------------------------------------------
- * Version mapping to wolfSSL's WOLFSSL_TLSV1_x enum.
- * ----------------------------------------------------------------------- */
-
-static int
-xtc_ver_to_wolfssl(int v, int *out)
-{
-	switch (v) {
-	case XTC_TLS_VER_12:  *out = WOLFSSL_TLSV1_2; return XTC_OK;
-	case XTC_TLS_VER_13:  *out = WOLFSSL_TLSV1_3; return XTC_OK;
-	default:              return XTC_E_INVAL;
-	}
-}
-
 /*
  * Resolve the effective peer-verification mode.  verify_peer_mode wins
  * when set; otherwise the legacy verify_peer int (non-zero = REQUIRE);
@@ -298,12 +284,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	struct xtc_tls_ctx    *c;
 	WOLFSSL_METHOD        *method;
 	xtc_tls_verify_mode_t  vm;
-	int                    rc;
+	int                    rc, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
 	pthread_once(&s_init_once, wolfssl_global_init); /* XTC_BLOCKING_OK */
@@ -313,11 +300,18 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role = role;
 
-	/* Negotiable TLS method: accepts TLS 1.2 and 1.3, narrowed below
-	 * by SetMinVersion when min_version is requested. */
-	method = (role == XTC_TLS_SERVER)
-	    ? wolfSSLv23_server_method()
-	    : wolfSSLv23_client_method();
+	/* wolfSSL has no call outside its OpenSSL-compat layer that lowers
+	 * the maximum, so a maximum of TLS 1.2 picks the 1.2-only method.
+	 * The v23 method negotiates up to 1.3, and down to 1.1 in a build
+	 * with old TLS, which is what the minimum set below is for. */
+	if (vmax == XTC_TLS_VER_12)
+		method = (role == XTC_TLS_SERVER)
+		    ? wolfTLSv1_2_server_method()
+		    : wolfTLSv1_2_client_method();
+	else
+		method = (role == XTC_TLS_SERVER)
+		    ? wolfSSLv23_server_method()
+		    : wolfSSLv23_client_method();
 	if (method == NULL) {
 		__os_free(c);
 		return XTC_E_INTERNAL;
@@ -327,6 +321,11 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	if (c->ctx == NULL) {
 		__os_free(c);
 		return XTC_E_NOMEM;
+	}
+	if (wolfSSL_CTX_SetMinVersion(c->ctx, vmin == XTC_TLS_VER_13
+	    ? WOLFSSL_TLSV1_3 : WOLFSSL_TLSV1_2) != WOLFSSL_SUCCESS) {
+		rc = XTC_E_INVAL;
+		goto fail;
 	}
 
 	if (opts == NULL)
@@ -350,19 +349,6 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		}
 	}
 	c->has_cert = opts->cert_file != NULL && opts->key_file != NULL;
-
-	/* ---- Minimum TLS version ---- */
-	if (opts->min_version != 0) {
-		int wv;
-		if (xtc_ver_to_wolfssl(opts->min_version, &wv) != XTC_OK) {
-			rc = XTC_E_INVAL;
-			goto fail;
-		}
-		if (wolfSSL_CTX_SetMinVersion(c->ctx, wv) != WOLFSSL_SUCCESS) {
-			rc = XTC_E_INVAL;
-			goto fail;
-		}
-	}
 
 	/* ---- CA bundle ---- */
 	if (opts->ca_file != NULL) {

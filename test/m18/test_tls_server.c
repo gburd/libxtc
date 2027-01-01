@@ -1551,6 +1551,148 @@ test_server_verify_modes(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_version_floor:
+ *   No backend's server accepts a TLS 1.0 or 1.1 client, and a version
+ *   window is honoured at both ends.  Before, a GnuTLS server took both
+ *   whatever min_version said, a wolfSSL one took 1.1 with min_version 0
+ *   and ignored max_version, and a GnuTLS client with min_version 1.3
+ *   completed a 1.1 handshake against a server whose maximum was 1.2.
+ *   The old client is a raw ClientHello, since xtc_tls cannot be one.
+ * ----------------------------------------------------------------------- */
+
+/*
+ * Send a server from `sopts' a ClientHello whose highest version is
+ * 3.`minor' and return the type of the first record it answers with: 22
+ * is a ServerHello (the version was accepted), 21 an alert, and 0 a
+ * closed connection.
+ */
+static int
+answer_to_hello(const xtc_tls_opts_t *sopts, unsigned char minor)
+{
+    static const unsigned char exts[] = {
+        0x00, 0x0a, 0, 6, 0, 4, 0, 0x17, 0, 0x1d,  /* P-256, X25519 */
+        0x00, 0x0b, 0, 2, 1, 0,                    /* uncompressed */
+        0x00, 0x0d, 0, 6, 0, 4, 4, 1, 8, 4,        /* RSA-SHA256, PSS */
+        0xff, 0x01, 0, 1, 0                        /* renegotiation_info */
+    };
+    /* ECDHE-RSA and RSA, AES-CBC-SHA (1.0 on) and AES-GCM (1.2). */
+    static const unsigned char suites[] = {
+        0xc0, 0x2f, 0xc0, 0x30, 0xc0, 0x13, 0xc0, 0x14, 0, 0x2f, 0, 0x35
+    };
+    unsigned char h[128], r[5] = { 0 };
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    size_t n = 0, body;
+    int sv[2], i;
+
+    h[n++] = 22; h[n++] = 3; h[n++] = 1; n += 2;       /* record */
+    h[n++] = 1; h[n++] = 0; n += 2;                    /* ClientHello */
+    h[n++] = 3; h[n++] = minor;
+    for (i = 0; i < 32; i++)
+        h[n++] = (unsigned char)(i + 1);               /* random */
+    h[n++] = 0;                                        /* no session id */
+    h[n++] = 0; h[n++] = sizeof suites;
+    memcpy(h + n, suites, sizeof suites); n += sizeof suites;
+    h[n++] = 1; h[n++] = 0;                            /* no compression */
+    h[n++] = 0; h[n++] = sizeof exts;
+    memcpy(h + n, exts, sizeof exts); n += sizeof exts;
+    body = n - 5;
+    h[3] = 0; h[4] = (unsigned char)body;
+    h[7] = 0; h[8] = (unsigned char)(body - 4);
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, sopts, &ctx),
+                     ==, XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
+    munit_assert_int((int)write(sv[1], h, n), ==, (int)n);
+    /* The hello is already there, so a few steps reach the answer. */
+    for (i = 0; i < 20; i++)
+        if (xtc_tls_handshake(tls) != XTC_E_AGAIN)
+            break;
+    if (read(sv[1], r, sizeof r) <= 0)
+        r[0] = 0;
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    close(sv[0]);
+    close(sv[1]);
+    return r[0];
+}
+
+/* client_thread, with a client that accepts nothing below TLS 1.3. */
+static void *
+client_thread_min13(void *arg)
+{
+    struct client_args *a = arg;
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+
+    a->rc = 1;
+    o.verify_peer_mode = XTC_TLS_VERIFY_NONE;
+    o.min_version = XTC_TLS_VER_13;
+    if (xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &ctx) == XTC_OK &&
+        xtc_tls_create(ctx, a->fd, &tls) == XTC_OK &&
+        poll_until_done(tls, a->fd, xtc_tls_handshake, 5000) == XTC_OK &&
+        tls_read_exact(tls, a->fd, a->echoed, CLIENT_MSG_LEN, 5000) ==
+            XTC_OK &&
+        tls_write_all(tls, a->fd, a->echoed, CLIENT_MSG_LEN, 5000) ==
+            XTC_OK)
+        a->rc = 0;
+    if (a->rc != 0)
+        (void)shutdown(a->fd, SHUT_WR);   /* the server reads EOF */
+    if (tls != NULL) xtc_tls_destroy(tls);
+    if (ctx != NULL) xtc_tls_ctx_destroy(ctx);
+    return arg;
+}
+
+static MunitResult
+test_server_version_floor(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    int i, cli_rc;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    for (i = 0; i < 2; i++) {
+        o.min_version = i == 0 ? 0 : XTC_TLS_VER_12;
+        munit_assert_int(answer_to_hello(&o, 1), !=, 22);   /* TLS 1.0 */
+        munit_assert_int(answer_to_hello(&o, 2), !=, 22);   /* TLS 1.1 */
+        /* The control: the same hello at TLS 1.2 is answered. */
+        munit_assert_int(answer_to_hello(&o, 3), ==, 22);
+    }
+    o.min_version = XTC_TLS_VER_13;
+    munit_assert_int(answer_to_hello(&o, 3), !=, 22);
+
+    /* No version in common: a 1.2-only server and a 1.3-only client. */
+    o.min_version = 0;
+    o.max_version = XTC_TLS_VER_12;
+    munit_assert_int(serve_one(&o, client_thread_min13, &cli_rc), !=,
+                     XTC_OK);
+    munit_assert_int(cli_rc, !=, 0);
+    /* The controls: each end still works with one it shares a version
+     * with. */
+    munit_assert_int(serve_one(&o, client_thread, &cli_rc), ==, XTC_OK);
+    munit_assert_int(cli_rc, ==, 0);
+    o.max_version = 0;
+    munit_assert_int(serve_one(&o, client_thread_min13, &cli_rc), ==,
+                     XTC_OK);
+    munit_assert_int(cli_rc, ==, 0);
+
+    /* A version xtc_tls.h does not name is refused, not ignored. */
+    o.min_version = 0x7777;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     XTC_E_INVAL);
+    munit_assert_ptr_null(ctx);
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -2225,6 +2367,8 @@ static MunitTest tests[] = {
     { "/transport_roundtrip",  test_server_transport_roundtrip, suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/verify_modes",         test_server_verify_modes,        suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

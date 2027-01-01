@@ -344,6 +344,22 @@ on every backend and both roles.
 .Dv XTC_TLS_VER_12
 or
 .Dv XTC_TLS_VER_13 .
+A
+.Va min_version
+of 0 is TLS 1.2, except on OpenSSL, where it is the library's own
+default, which a system's
+.Pa openssl.cnf
+can set.
+A
+.Va max_version
+of 0 is the newest version the backend has.
+Another value is
+.Dv XTC_E_INVAL ;
+OpenSSL also takes the other versions it knows.
+GnuTLS and wolfSSL accepted versions below the minimum, and wolfSSL
+ignored
+.Va max_version ,
+until 2.9.2.
 .It Va cipher_list , ciphersuites_13 , groups
 TLS 1.2 cipher list, TLS 1.3 ciphersuites, and key-exchange groups.
 .It Va crl_file , crl_dir
