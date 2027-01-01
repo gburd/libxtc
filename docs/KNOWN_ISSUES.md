@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): a context chosen by SNI did not keep its own TLS version limits
+
+A server context with `min_version` `XTC_TLS_VER_13` refused a TLS 1.2
+client that connected to it directly, and accepted the same client when
+the listener's `xtc_tls_ctx_set_sni_cb` callback chose it.  A
+`max_version` was ignored in the same way.  OpenSSL's `SSL_set_SSL_CTX`
+leaves the connection's version range as it was.  The header listed only
+the certificate, key, CA, and verify mode as following the swap, so this
+was also a gap in what it said.
+
+The connection now takes the chosen context's limits where they are
+stricter than the listener's.  They cannot loosen the listener's: with a
+listener at 1.3 and a tenant that sets no minimum, 1.2 stays refused, as
+before.  xtc_tls(3) lists what follows a swap and what does not; `groups`
+does not (measured on OpenSSL 3.5).  Only OpenSSL has the callback.
+2.9.1 and 2.1.15 have the defect.
+
+`test_tls_server` `/sni_version` fails on the old code on OpenSSL.
+
 ## FIXED (main, 2.9.2): an encrypted key with no `passphrase_cb` stopped a server at a prompt
 
 `xtc_tls.h` says that an encrypted `key_file` with no `passphrase_cb`

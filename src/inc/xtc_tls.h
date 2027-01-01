@@ -565,9 +565,14 @@ XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
  * During the handshake, after the ClientHello is parsed but before the
  * certificate is chosen, the callback fires with the requested
  * server_name (the SNI host, or NULL if the client sent none) and may
- * return a DIFFERENT, pre-created xtc_tls_ctx_t whose certificate / key /
- * CA / verify-mode is then used for the rest of THIS handshake -- exactly
- * OpenSSL's SSL_CTX_set_client_hello_cb + SSL_set_SSL_CTX shape.
+ * return a DIFFERENT, pre-created xtc_tls_ctx_t for the rest of THIS
+ * handshake -- OpenSSL's SSL_CTX_set_client_hello_cb + SSL_set_SSL_CTX
+ * shape.  What follows from the returned context: its certificate and
+ * key, CA and verify mode, CRLs, cipher_list and ciphersuites_13, ALPN
+ * list, and its min_version and max_version where they are stricter than
+ * the listener's.  What stays the listener's: groups, and the session
+ * cache and ticket keys (a session still resumes only under the settings
+ * it was made under).
  *
  * Contract:
  *   - Return a pointer to one of your pre-created SERVER xtc_tls_ctx_t to

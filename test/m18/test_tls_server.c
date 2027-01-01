@@ -2012,6 +2012,63 @@ test_server_encrypted_key_no_prompt(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_sni_version:
+ *   A context chosen by SNI keeps its version limits, and cannot loosen
+ *   the listener's.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_sni_version(const MunitParameter params[], void *data)
+{
+    /* listener min, tenant min and max, and whether the tenant's clients
+     * get in at 1.2 and at 1.3. */
+    static const struct {
+        int lmin, tmin, tmax, ok12, ok13;
+    } tc[] = {
+        { 0, 0, 0, 1, 1 },                              /* the control */
+        { 0, XTC_TLS_VER_13, 0, 0, 1 },
+        { 0, 0, XTC_TLS_VER_12, 1, 0 },
+        { XTC_TLS_VER_13, 0, 0, 0, 1 },
+        { XTC_TLS_VER_13, XTC_TLS_VER_12, 0, 0, 1 },
+    };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT, t;
+    xtc_tls_ctx_t *ctx;
+    size_t i;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    t = o;
+    t.cert_file = TEST_SNI_CERT;
+    t.key_file  = TEST_SNI_KEY;
+    for (i = 0; i < sizeof tc / sizeof tc[0]; i++) {
+        ctx = NULL;
+        o.min_version = tc[i].lmin;
+        t.min_version = tc[i].tmin;
+        t.max_version = tc[i].tmax;
+        munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                         XTC_OK);
+        if (xtc_tls_ctx_set_sni_cb(ctx, sni_selector, NULL) != XTC_OK) {
+            xtc_tls_ctx_destroy(ctx);
+            return MUNIT_SKIP;   /* no context selection */
+        }
+        munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &t,
+                         &g_sni_alt_ctx), ==, XTC_OK);
+        munit_assert_int(serve_s_client_ctx(ctx,
+                         "-tls1_2 -servername " SNI_HOSTNAME) == XTC_OK, ==,
+                         tc[i].ok12);
+        munit_assert_int(serve_s_client_ctx(ctx,
+                         "-tls1_3 -servername " SNI_HOSTNAME) == XTC_OK, ==,
+                         tc[i].ok13);
+        xtc_tls_ctx_destroy(ctx);
+        xtc_tls_ctx_destroy(g_sni_alt_ctx);
+        g_sni_alt_ctx = NULL;
+    }
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -2702,6 +2759,8 @@ static MunitTest tests[] = {
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/encrypted_key_no_prompt", test_server_encrypted_key_no_prompt,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+    { "/sni_version",          test_server_sni_version,         suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
