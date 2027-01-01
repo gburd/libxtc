@@ -125,7 +125,7 @@ __keep_list(const xtc_osproc_opts_t *o, int child_fd, int **out, size_t *n)
 			return XTC_E_INVAL;
 	if (nk == 0 && child_fd < 0)
 		return XTC_OK;
-	if ((rc = __os_malloc((nk + 1) * sizeof **out, (void **)out)) != XTC_OK)
+	if ((rc = __os_calloc(nk + 1, sizeof **out, (void **)out)) != XTC_OK)
 		return rc;
 	if (nk > 0)
 		memcpy(*out, o->keep_fds, nk * sizeof **out);
