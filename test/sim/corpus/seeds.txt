@@ -333,3 +333,6 @@ test_sim_sqlxtc_rot     379        1   p173 Q8 rot: a flipped bit in the newest 
 # of order) and under planted bugs 246, 247 and 248; passes after 3f045468.
 test_sim_order          0          1   bug246/247/248 ORDER: one sender's messages in send order, its DOWN last, under latency+swizzle; fixed "sim: keep per-pair order under net latency"
 test_sim_order          0          16  smoke: per-pair order sweep, 16 seeds from base 0
+# p183/orc.  Seed 1 FAILS on the tree before the fix (all four checks) and on
+# each planted build (-DXTC_DST_INJECT_BUG=304, 305, 306, 307).
+test_sim_forged_down    0          1   bug304/305/306/307: a user message shaped like an svr or fsm reply, a call, or an add_child request was taken for one; fixed "orc: tell the library's messages from others by the envelope"

@@ -12,6 +12,12 @@
  *	  - info:  any other message that lands in the mailbox
  *	           (timer ticks, monitor DOWNs, raw sends, etc.)
  *
+ *	Only xtc_svr_call makes a call and only xtc_svr_cast and
+ *	xtc_svr_cast_dtor make a cast: the message's envelope says which it
+ *	is, not its bytes.  Any other message, an xtc_send of any bytes or
+ *	a frame from a child process (xtc_xproc_recv_from), is an info.
+ *	An empty one is dropped.
+ *
  *	The server runs as an xtc_proc.  Behaviour is supplied via a
  *	vtable of callbacks.  All callbacks run in the server's
  *	process; they may use any xtc_proc / xtc_sync API.
@@ -167,10 +173,11 @@ XTC_API xtc_pid_t xtc_svr_pid(const xtc_svr_t *svr);
  * A timed-out, aborted or server-gone call only stops the CALLER
  * waiting.  A reply the server sends afterwards to an off-proc caller is
  * discarded (that xtc_svr_reply returns XTC_E_NOTFOUND); to an in-proc
- * caller it is delivered to the caller's mailbox as an internally framed
- * reply envelope (never confused with an application message), which the
- * caller's next xtc_svr_call discards; a proc that makes no further call
- * can still see it with a plain xtc_recv.
+ * caller it is delivered to the caller's mailbox (the reply's bytes and
+ * the call's 8-byte tag), and the caller's next xtc_svr_call discards it;
+ * a proc that makes no further call can still see it with a plain
+ * xtc_recv.  No message but the server's reply answers a call, whatever
+ * its bytes.
  *
  * @context FIBER
  */

@@ -487,7 +487,7 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 			    xtc_atomic_load_ptr(&ks->k[i].owner,
 			        xtc_mo_seq_cst),
 			    v, XTC_APP_SHUTDOWN_MSG,
-			    sizeof XTC_APP_SHUTDOWN_MSG, NULL, 0);
+			    sizeof XTC_APP_SHUTDOWN_MSG, NULL, XTC_MK_APP);
 	}
 	__wait_kids(a, t0 + drain_ns, 0);
 	if ((rc = __os_calloc((size_t)ks->n + 1, 1, (void **)&forced)) != XTC_OK)
