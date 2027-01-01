@@ -1575,19 +1575,66 @@ test_server_verify_modes(const MunitParameter params[], void *data)
  * test_server_first_io_checks_client:
  *   As test_tls_client's first_io_checks_name, for the server: a handshake
  *   that a read or a write runs must refuse the client certificates that
- *   xtc_tls_handshake refuses.
+ *   xtc_tls_handshake refuses, in that same call: the read hands over
+ *   nothing from a refused client, and the write sends it nothing.
  * ----------------------------------------------------------------------- */
+struct talker {
+    int    fd;
+    size_t got;     /* bytes the server sent */
+};
+
+/* A client with a certificate that sends without being asked, as one whose
+ * handshake went well may, and then takes what it gets. */
+static void *
+client_thread_talks(void *arg)
+{
+    struct talker *a = arg;
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    struct pollfd  pfd;
+    char           buf[CLIENT_MSG_LEN];
+    size_t         n;
+    int            rc;
+
+    o.verify_peer_mode = XTC_TLS_VERIFY_NONE;
+    o.cert_file = TEST_CLI_CERT;
+    o.key_file  = TEST_CLI_KEY;
+    if (xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &ctx) == XTC_OK &&
+        xtc_tls_create(ctx, a->fd, &tls) == XTC_OK &&
+        poll_until_done(tls, a->fd, xtc_tls_handshake, 5000) == XTC_OK &&
+        tls_write_all(tls, a->fd, "hello", CLIENT_MSG_LEN, 5000) == XTC_OK)
+        while (a->got < sizeof buf) {
+            rc = xtc_tls_read(tls, buf, sizeof buf - a->got, &n);
+            if (rc == XTC_OK && n > 0) {
+                a->got += n;
+                continue;
+            }
+            pfd.fd = a->fd;
+            pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+            if (rc != XTC_E_AGAIN || poll(&pfd, 1, 5000) <= 0)
+                break;
+        }
+    (void)shutdown(a->fd, SHUT_WR);   /* the server reads EOF */
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    return arg;
+}
+
+/* A server whose first call is a read or a write.  Returns its first
+ * error; *took is what it read and *gave what reached the client. */
 static int
-serve_by_io(const xtc_tls_opts_t *o, int read_first)
+serve_by_io(const xtc_tls_opts_t *o, int read_first, size_t *took,
+            size_t *gave)
 {
     xtc_tls_ctx_t *ctx = NULL;
     xtc_tls_t     *tls = NULL;
-    struct client_args ca;
+    struct talker  cli;
     struct pollfd  pfd;
     pthread_t      tid;
     char           rbuf[CLIENT_MSG_LEN];
     size_t         n;
-    int            sv[2], rc = XTC_OK;
+    int            sv[2], i, rc = XTC_OK;
 
     munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
                      XTC_OK);
@@ -1595,29 +1642,31 @@ serve_by_io(const xtc_tls_opts_t *o, int read_first)
     munit_assert_int(set_nonblock(sv[0]), ==, 0);
     munit_assert_int(set_nonblock(sv[1]), ==, 0);
     munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
-    memset(&ca, 0, sizeof ca);
-    ca.fd = sv[1];
-    munit_assert_int(pthread_create(&tid, NULL, client_thread_with_cert,
-                     &ca), ==, 0);
+    cli.fd = sv[1];
+    cli.got = 0;
+    *took = 0;
+    munit_assert_int(pthread_create(&tid, NULL, client_thread_talks, &cli),
+                     ==, 0);
 
-    /* The client waits for the server to speak, so a read that got through
-     * the handshake waits for good: give it half a second. */
-    while (read_first) {
-        if ((rc = xtc_tls_read(tls, rbuf, sizeof rbuf, &n)) != XTC_E_AGAIN)
-            break;
-        pfd.fd = sv[0];
-        pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
-        if (poll(&pfd, 1, 500) <= 0) {
-            rc = XTC_OK;
-            break;
+    for (i = 0; i < 2 && rc == XTC_OK; i++) {
+        if (i == read_first) {
+            rc = tls_write_all(tls, sv[0], "hello", CLIENT_MSG_LEN, 5000);
+            continue;
         }
+        while ((rc = xtc_tls_read(tls, rbuf, sizeof rbuf, &n)) ==
+               XTC_E_AGAIN) {
+            pfd.fd = sv[0];
+            pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+            if (poll(&pfd, 1, 5000) <= 0)
+                break;
+        }
+        *took += n;
+        if (rc == XTC_OK && n != CLIENT_MSG_LEN)
+            rc = XTC_E_IO;
     }
-    if (rc == XTC_OK)
-        rc = tls_write_all(tls, sv[0], "hello", CLIENT_MSG_LEN, 5000);
-    if (rc == XTC_OK)
-        rc = tls_read_exact(tls, sv[0], rbuf, CLIENT_MSG_LEN, 5000);
     (void)shutdown(sv[0], SHUT_WR);   /* the client reads EOF */
     (void)pthread_join(tid, NULL);
+    *gave = cli.got;
     xtc_tls_destroy(tls);
     xtc_tls_ctx_destroy(ctx);
     (void)close(sv[0]);
@@ -1632,6 +1681,7 @@ test_server_first_io_checks_client(const MunitParameter params[], void *data)
         XTC_TLS_VERIFY_REQUEST, XTC_TLS_VERIFY_REQUIRE
     };
     xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    size_t took, gave;
     int i, ran = 0;
 
     (void)params;
@@ -1642,10 +1692,13 @@ test_server_first_io_checks_client(const MunitParameter params[], void *data)
         o.verify_peer_mode = vm[i >> 2];
         o.max_version = i & 2 ? XTC_TLS_VER_12 : 0;
         o.ca_file = TEST_FAKE_CA;    /* did not issue the client's */
-        munit_assert_int(serve_by_io(&o, i & 1), !=, XTC_OK);
+        munit_assert_int(serve_by_io(&o, i & 1, &took, &gave), !=, XTC_OK);
+        munit_assert_size(took, ==, 0);
+        munit_assert_size(gave, ==, 0);
         /* The control, where a read or a write runs the handshake. */
         o.ca_file = TEST_CLI_CERT;
-        ran += serve_by_io(&o, i & 1) == XTC_OK;
+        ran += serve_by_io(&o, i & 1, &took, &gave) == XTC_OK &&
+               took == CLIENT_MSG_LEN && gave == CLIENT_MSG_LEN;
     }
 #if defined(XTC_TLS_BACKEND_GNUTLS)
     munit_assert_int(ran, ==, 0);
