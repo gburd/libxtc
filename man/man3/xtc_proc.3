@@ -1211,6 +1211,20 @@ Through 2.4 nothing was stored and such a wake was dropped, which is
 why a consumer that could not know whether its target had parked had to
 send a payload-free message instead.
 .Pp
+This is a guarantee to build on: a proc that checks a condition and then
+calls
+.Fn xtc_proc_wait_fd
+does not sleep through a
+.Fn xtc_proc_wake
+made after the condition became true, whichever thread made it and
+wherever between the check and the park it landed.
+The proc must check again after every return, and two calls use up a
+stored wake without reporting it, so check again after them too: an
+.Fn xtc_recv
+of any form that finds no message and parks, and an
+.Fn xtc_proc_wait_fd
+that returns an error because the fd could not be registered.
+.Pp
 Relying on
 fd readiness alone to wake a loop is correct for a condition libxtc
 itself produces, but when the readiness is produced by a fully foreign
