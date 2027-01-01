@@ -33,21 +33,25 @@ new connection ran the handshake without it.  The header did not say that
 - On wolfSSL the name given to `xtc_tls_set_hostname` was neither sent
   nor checked, so a client set to one name completed with a server whose
   certificate was for another.  The chain was still checked.
-- On the OpenSSL family, GnuTLS, and mbedTLS `xtc_tls_set_hostname` took
-  a name in the middle of the handshake, and used it.  It is
-  `XTC_E_INVAL` there now, as it was on wolfSSL and SChannel.
 - On mbedTLS a server with `XTC_TLS_VERIFY_REQUEST` accepted a client
   whose certificate did not verify, which that mode refuses.
   `XTC_TLS_VERIFY_REQUIRE` was not affected.
 
-Both measured at TLS 1.2 and 1.3.  Reads and writes now go through the
-same steps.  On OpenSSL, LibreSSL, and BoringSSL they always did, and
-GnuTLS and SChannel fail a read or a write before the handshake is done.
-A wolfSSL name that could not be applied is also no longer skipped when
-the call is repeated.  lts/2.9 and lts/2.1 have the defect.
+Both were measured at TLS 1.2 and 1.3.  Reads and writes now go through
+the same steps.  On OpenSSL, LibreSSL, and BoringSSL they always did, and
+GnuTLS and SChannel fail a read or a write before the handshake is done
+(SChannel read in the code, not run).  A wolfSSL name that could not be
+applied is also no longer skipped when the call is repeated.
+
+`xtc_tls_set_hostname` itself returned `XTC_OK` in the middle of a
+handshake on OpenSSL, LibreSSL, BoringSSL, GnuTLS, and mbedTLS, and the
+new name could decide the handshake (OpenSSL at TLS 1.2 and 1.3, mbedTLS
+at 1.2).  It is `XTC_E_INVAL` there now, as it was on wolfSSL and
+SChannel.  lts/2.9 and lts/2.1 have the defect.
 
 `test_tls_client` `/first_io_checks_name` fails on the old code on
-wolfSSL, and `test_tls_server` `/first_io_checks_client` on mbedTLS.
+wolfSSL, `test_tls_server` `/first_io_checks_client` on mbedTLS, and
+`test_tls_client` `/name_fixed_at_start` on all but wolfSSL.
 
 ## FIXED (main): an OpenSSL context from NULL opts missed part of the hardening
 
@@ -289,8 +293,8 @@ ignores it (3.8.9).
 A peer that speaks only TLS 1.0 or 1.1 can no longer connect, and a
 GnuTLS server with a `min_version` of TLS 1.3 now accepts a client that
 speaks only 1.3, which it refused.  OpenSSL, LibreSSL, BoringSSL, and
-mbedTLS passed the same test before the change.
-lts/2.9 and lts/2.1 have both defects.
+mbedTLS passed the same test before the change.  lts/2.9 and lts/2.1
+have both defects.
 
 `test_tls_server` `/version_floor` sends a server a TLS 1.0, 1.1, and
 1.2 ClientHello and pairs a 1.2-only server with a 1.3-only client.  On
