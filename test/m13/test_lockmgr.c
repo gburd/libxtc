@@ -1277,7 +1277,8 @@ test_deadlock_long_cycle(const MunitParameter p[], void *d)
  * in whichever order they are found.  Then two that share a locker, A with
  * B and A with C: whichever of B and C has expired is the victim, and A and
  * the other stay deadlocked.  And D, expired, only waits for A and is not
- * aborted.
+ * aborted.  Last the deadlock of test_deadlock_through_queue, which closes
+ * through a queue, with T3 expired.
  */
 static MunitResult
 test_deadlock_expired_only(const MunitParameter p[], void *d)
@@ -1320,6 +1321,18 @@ test_deadlock_expired_only(const MunitParameter p[], void *d)
 			munit_assert_int(g_dl_rc[w[i]], ==,
 			    i == which && which < 3 ? XTC_E_DEADLK : 1);
 	}
+	dl_open(XTC_LOCK_VICTIM_EXPIRE, NULL);
+	for (i = 0; i < 3; i++)
+		l[i] = dl_locker();
+	dl_hold(l[0], "k1", XTC_LOCK_S);
+	dl_hold(l[2], "k2", XTC_LOCK_X);
+	(void)dl_want(l[1], "k1", XTC_LOCK_X);
+	w[2] = dl_want(l[2], "k1", XTC_LOCK_S);
+	(void)dl_want(l[0], "k2", XTC_LOCK_X);
+	munit_assert_int(xtc_lockmgr_id_set_timeout(g_dl, l[2], 0), ==, XTC_OK);
+	dl_run();
+	munit_assert_int(g_dl_aborted, ==, 1);
+	munit_assert_int(g_dl_rc[w[2]], ==, XTC_E_DEADLK);
 	return MUNIT_OK;
 }
 
@@ -1368,7 +1381,9 @@ test_deadlock_expired_bystanders(const MunitParameter p[], void *d)
  *   second   the other takes a second shared lock once the upgrade is
  *            granted.  The upgrade used to drop its own exclusive lock;
  *   upgrade  the other waits in the same upgrade: one lock, upgraded;
- *   put      the other puts the shared lock while the upgrade waits.
+ *   put      the other puts the shared lock while the upgrade waits;
+ *   drop     as second, and then the other puts its shared lock, which
+ *            must not be the one that was raised.
  */
 static const char *g_ux_how;
 static xtc_locker_t g_ux_l[3];       /* the holder, the two procs', another */
@@ -1384,7 +1399,8 @@ ux_upgrade(void *arg)
 static void
 ux_boss(void *arg)
 {
-	int second = strcmp(g_ux_how, "second") == 0;
+	int drop = strcmp(g_ux_how, "drop") == 0;
+	int second = strcmp(g_ux_how, "second") == 0 || drop;
 	int n = strcmp(g_ux_how, "upgrade") == 0 ? 2 : 1;
 	(void)arg;
 
@@ -1400,6 +1416,9 @@ ux_boss(void *arg)
 		    sizeof g_ab_obj, XTC_LOCK_S, 0), ==, XTC_OK);
 	while (xtc_lockmgr_n_waiting(g_ab) > 0)
 		(void)xtc_proc_sleep(100000);
+	if (drop)
+		munit_assert_int(xtc_lock_put(g_ab, g_ux_l[1], &g_ab_obj,
+		    sizeof g_ab_obj), ==, XTC_OK);
 	g_ux_other = xtc_lock_get(g_ab, g_ux_l[2], &g_ab_obj, sizeof g_ab_obj,
 	    XTC_LOCK_S, 0);
 	g_ux_locks = xtc_lock_release_all(g_ab, g_ux_l[1]);
@@ -1442,7 +1461,7 @@ test_upgrade_shared_locker(const MunitParameter p[], void *d)
 }
 
 static char *ux_hows[] = { (char *)"second", (char *)"upgrade",
-	(char *)"put", NULL };
+	(char *)"put", (char *)"drop", NULL };
 static MunitParameterEnum ux_params[] = {
 	{ (char *)"how", ux_hows },
 	{ NULL, NULL }
