@@ -6,6 +6,73 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): an `xtc_tnt` send went on after the close, to the next connection
+
+A security fix, in the experimental `xtc_tnt`.  `xtc_tnt_submit_close`
+closed the descriptor at once, whatever else the Isolate had in flight
+on it.  The kernel gives the lowest free number to the next connection,
+so an operation that had not finished went on there.  A server that
+times a connection out while a send waits for its client sent the rest
+of that client's reply to the next client.  Measured on epoll: 1 MiB of
+one client's reply reached a client that had asked for nothing, every
+time.  On io_uring the next connection's first recv failed with `-EIO`
+in the same test, and in a test that timed out half of its connections
+at random, 400,000 bytes crossed in one 8-second run there and 2 to 10
+million on epoll.  `examples/08_tnt` closes only after the operation has
+completed and was not affected.
+
+The same held for the Isolate's memory.  An Isolate that returned
+`XTC_TNT_DONE` with an `xtc_tnt_io_send` in flight gave its slot back at
+once, and the send went on reading it: the peer received 829,312 bytes
+of the next Isolate's state.
+
+A close now cancels the shard's other operations on the descriptor,
+whichever Isolates staged them, which complete with `-ECANCELED`, and
+closes it once each has been delivered.  A handler that answers such a
+completion with another close is common, and by then the number may be
+someone else's, so a second close of a descriptor that is closing closes
+nothing.  An operation staged on it meanwhile is cancelled and delivered
+before the close as well, for the same reason.  An Isolate that ends has
+its operations cancelled, and its slot is free once they are over.  What
+a program can see: completions with `-ECANCELED` where there were none
+or `-EIO`, a send staged in one turn with the close is cancelled
+(before, the close won that race as well: the peer read nothing), and
+`xtc_tnt_spawn` may report a full arena for the moment that a dying
+Isolate's operations need.  A request of `xtc_tnt_spawn_on` waits that
+moment out instead.
+
+Three smaller losses went with it.  A close staged in the turn that
+stops the system never ran, and the descriptor stayed open; the stop now
+closes it.  The buffer of a recv that completed after the shard had
+looked for completions for the last time was not freed; it now is.  A
+completion that found the ring of 4096 full was dropped, and its Isolate
+waited for good; it now waits for room.
+
+NOT fixed: an operation of an Isolate on another shard.  The close does
+not see it, and it goes on with the next connection that gets the
+number, as above: measured with a reader that closes on one shard while
+a writer's send waits on another, 4 MB of one client's reply reached the
+next, on io_uring and epoll.  Only a program that shares one connection
+between shards can meet this.  Keep a connection's Isolates on one
+shard, or close once the others have told that their operations are
+over.
+
+`test_tnt_close` covers each of these but the last, and fails before on
+io_uring and epoll alike.  kqueue was not run.
+
+## FIXED (2.1.16): one message to an `xtc_tnt` shard's process stopped the shard
+
+A shard and each of its I/O couriers is a process, and waits for a
+descriptor with `xtc_proc_wait_fd`, which returns at once while the
+process has mail.  Neither reads its mail.  So one `xtc_send` to a
+shard's process made every later wait of it return at once without
+yielding, and its loop ran nothing else again: 0 timer messages in the
+next second where there had been about 950.  One to a courier ended its
+recv with -1, as if the connection had failed.  The library sends
+neither anything, but `xtc_inspect_procs` shows both, so a program that
+messages every process it finds could do it.  Mail no longer ends their waits.  `test_tnt_close`'s `MAIL` fails
+before.
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
