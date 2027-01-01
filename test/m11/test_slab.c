@@ -1272,6 +1272,58 @@ test_sweep_keeps_inherited(const MunitParameter p[], void *d)
 		xtc_slab_destroy(g_ke[i]);
 	return MUNIT_OK;
 }
+
+/*
+ * A fork while another thread holds the lock of the list of caches, which
+ * a reap of every cache does for its whole walk.  The child has no such
+ * thread, and creating a cache, a thread's exit, and a destroy each take
+ * that lock there.  A child that waits for it is killed by its alarm.
+ */
+static void *
+fk_user(void *arg)
+{
+	xtc_slab_free(arg, xtc_slab_alloc(arg));
+	return NULL;
+}
+
+static MunitResult
+test_fork_while_reaping(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	xtc_slab_t *s[100], *c;
+	pthread_t th;
+	pid_t pid;
+	int i, st;
+	(void)p; (void)d;
+#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;   /* its runtime allows no thread after this fork */
+#endif
+	opts.name = "fork-reaping"; opts.obj_size = 64;
+	for (i = 0; i < 100; i++)
+		munit_assert_int(xtc_slab_create(&opts, &s[i]), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_ra_stop, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, ra_reaper, NULL), ==, 0);
+	for (i = 0; i < 20; i++) {
+		(void)xtc_thrd_sleep_ns(200000);
+		munit_assert_int((int)(pid = fork()), >=, 0);
+		if (pid == 0) {
+			(void)alarm(10);
+			if (xtc_slab_create(&opts, &c) != XTC_OK ||
+			    pthread_create(&th, NULL, fk_user, c) != 0 ||
+			    pthread_join(th, NULL) != 0)
+				_exit(1);
+			xtc_slab_destroy(c);
+			_exit(0);
+		}
+		munit_assert_int((int)waitpid(pid, &st, 0), ==, (int)pid);
+		munit_assert_int(st, ==, 0);
+	}
+	xtc_atomic_store_i32(&g_ra_stop, 1, xtc_mo_seq_cst);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	for (i = 0; i < 100; i++)
+		xtc_slab_destroy(s[i]);
+	return MUNIT_OK;
+}
 #endif
 
 /* ----- Magazine fast path vs involuntary preemption ---------- */
@@ -1804,6 +1856,7 @@ static MunitTest tests[] = {
 	{ "/sweep_keeps_live", test_sweep_keeps_live, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/sweep_keeps_inherited", test_sweep_keeps_inherited, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fork_while_reaping", test_fork_while_reaping, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 	{ "/stats_cross_thread", test_stats_cross_thread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_ctor_refused", test_stats_ctor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
