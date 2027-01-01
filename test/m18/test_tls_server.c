@@ -1593,22 +1593,19 @@ run_command(void *cmd)
 }
 
 /* Serve one `openssl s_client' run with the extra arguments `args' from
- * a context made of `o'.  Returns the server's handshake rc. */
+ * `ctx'.  Returns the server's handshake rc. */
 static int
-serve_s_client(const xtc_tls_opts_t *o, const char *args)
+serve_s_client_ctx(xtc_tls_ctx_t *ctx, const char *args)
 {
-    xtc_tls_ctx_t *ctx = NULL;
     xtc_tls_t     *tls = NULL;
     struct pollfd  pfd;
     pthread_t      tid;
     char           cmd[1024];
     int            lfd, fd, port, rc;
 
-    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
-                     XTC_OK);
     lfd = listen_loopback(&port);
     (void)snprintf(cmd, sizeof cmd,
-                   "openssl s_client -tls1_2 -ign_eof "
+                   "openssl s_client -ign_eof "
                    "-connect 127.0.0.1:%d %s </dev/null >/dev/null 2>&1",
                    port, args);
     munit_assert_int(pthread_create(&tid, NULL, run_command, cmd), ==, 0);
@@ -1625,6 +1622,21 @@ serve_s_client(const xtc_tls_opts_t *o, const char *args)
     close(fd);
     close(lfd);
     (void)pthread_join(tid, NULL);
+    return rc;
+}
+
+/* The same at TLS 1.2, from a context made of `o' for this one client. */
+static int
+serve_s_client(const xtc_tls_opts_t *o, const char *args)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    char           all[800];
+    int            rc;
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
+                     XTC_OK);
+    (void)snprintf(all, sizeof all, "-tls1_2 %s", args);
+    rc = serve_s_client_ctx(ctx, all);
     xtc_tls_ctx_destroy(ctx);
     return rc;
 }
@@ -1768,6 +1780,63 @@ test_server_encrypted_key_no_prompt(const MunitParameter params[], void *data)
     munit_assert_int(rc, ==, 1);
     munit_assert_true(WIFEXITED(st));
     munit_assert_int(WEXITSTATUS(st), ==, 0);
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_sni_version:
+ *   A context chosen by SNI keeps its version limits, and cannot loosen
+ *   the listener's.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_sni_version(const MunitParameter params[], void *data)
+{
+    /* listener min, tenant min and max, and whether the tenant's clients
+     * get in at 1.2 and at 1.3. */
+    static const struct {
+        int lmin, tmin, tmax, ok12, ok13;
+    } tc[] = {
+        { 0, 0, 0, 1, 1 },                              /* the control */
+        { 0, XTC_TLS_VER_13, 0, 0, 1 },
+        { 0, 0, XTC_TLS_VER_12, 1, 0 },
+        { XTC_TLS_VER_13, 0, 0, 0, 1 },
+        { XTC_TLS_VER_13, XTC_TLS_VER_12, 0, 0, 1 },
+    };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT, t;
+    xtc_tls_ctx_t *ctx;
+    size_t i;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    t = o;
+    t.cert_file = TEST_SNI_CERT;
+    t.key_file  = TEST_SNI_KEY;
+    for (i = 0; i < sizeof tc / sizeof tc[0]; i++) {
+        ctx = NULL;
+        o.min_version = tc[i].lmin;
+        t.min_version = tc[i].tmin;
+        t.max_version = tc[i].tmax;
+        munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                         XTC_OK);
+        if (xtc_tls_ctx_set_sni_cb(ctx, sni_selector, NULL) != XTC_OK) {
+            xtc_tls_ctx_destroy(ctx);
+            return MUNIT_SKIP;   /* no context selection */
+        }
+        munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &t,
+                         &g_sni_alt_ctx), ==, XTC_OK);
+        munit_assert_int(serve_s_client_ctx(ctx,
+                         "-tls1_2 -servername " SNI_HOSTNAME) == XTC_OK, ==,
+                         tc[i].ok12);
+        munit_assert_int(serve_s_client_ctx(ctx,
+                         "-tls1_3 -servername " SNI_HOSTNAME) == XTC_OK, ==,
+                         tc[i].ok13);
+        xtc_tls_ctx_destroy(ctx);
+        xtc_tls_ctx_destroy(g_sni_alt_ctx);
+        g_sni_alt_ctx = NULL;
+    }
     return MUNIT_OK;
 }
 
@@ -2457,6 +2526,8 @@ static MunitTest tests[] = {
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/encrypted_key_no_prompt", test_server_encrypted_key_no_prompt,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+    { "/sni_version",          test_server_sni_version,         suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

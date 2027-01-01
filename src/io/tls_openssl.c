@@ -286,6 +286,28 @@ clienthello_sni(SSL *ssl, char *out, size_t outsz)
 	return 1;
 }
 
+/*
+ * Narrow ssl's version range to what ctx also allows; SSL_set_SSL_CTX
+ * leaves it at the listener's.  Never widen it: a listener that takes
+ * only TLS 1.3 stays that way when the chosen context sets no minimum.
+ * (0, no limit, is below every version.)  Returns 0 on failure.
+ */
+static int
+narrow_versions(SSL *ssl, SSL_CTX *ctx)
+{
+	long lo = SSL_CTX_get_min_proto_version(ctx);
+	long hi = SSL_CTX_get_max_proto_version(ctx);
+	long cur = SSL_get_max_proto_version(ssl);
+
+	if (lo > SSL_get_min_proto_version(ssl) &&
+	    SSL_set_min_proto_version(ssl, lo) != 1)
+		return 0;
+	if (hi != 0 && (cur == 0 || hi < cur) &&
+	    SSL_set_max_proto_version(ssl, hi) != 1)
+		return 0;
+	return 1;
+}
+
 static int
 client_hello_cb(SSL *ssl, int *al, void *arg)
 {
@@ -295,7 +317,6 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	char                name[256];
 	int                 have_name;
 
-	(void)al;
 	if (c == NULL || c->sni_cb == NULL)
 		return SSL_CLIENT_HELLO_SUCCESS;
 
@@ -318,6 +339,10 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 			return SSL_CLIENT_HELLO_SUCCESS;  /* keep current */
 		SSL_set_options(ssl, SSL_CTX_get_options(chosen->ssl_ctx));
 		SSL_set_verify(ssl, vmode, NULL);
+		if (!narrow_versions(ssl, chosen->ssl_ctx)) {
+			*al = SSL_AD_INTERNAL_ERROR;
+			return SSL_CLIENT_HELLO_ERROR;
+		}
 	}
 	return SSL_CLIENT_HELLO_SUCCESS;
 }
