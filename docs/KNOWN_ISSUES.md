@@ -53,9 +53,9 @@ not see it, and it goes on with the next connection that gets the
 number, as above: measured with a reader that closes on one shard while
 a writer's send waits on another, 4 MB of one client's reply reached the
 next, on io_uring and epoll.  Only a program that shares one connection
-between shards can meet this.  Keep a connection's Isolates on one
-shard, or close once the others have told that their operations are
-over.
+between shards can meet this.  Give each Isolate that shares a
+connection a `dup(2)` of its descriptor, to use and to close: the same
+test then sends the next client nothing.
 
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
