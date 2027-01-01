@@ -1570,10 +1570,12 @@ xtc_slab_resolve(const xtc_slab_t *s, xtc_slab_off_t off)
  *
  * What that costs the child: xtc_slab_reap_all and the memory-pressure
  * listener reach only the slabs the child itself creates, never an
- * inherited one.  Nothing else reads the registry: xtc_slab_destroy
- * only unlinks, and it walks from the head, so an inherited slab it
- * destroys is simply not found.  The slabs themselves still work in the
- * child, allocation and free included.
+ * inherited one, and a thread that exits there leaves the slots of its
+ * magazines for an inherited slab stranded (__tls_mags_retire).  Two
+ * other readers allow for it: __tls_mags_sweep keeps every entry with a
+ * number up to __slab_inherited, and xtc_slab_destroy, which walks from
+ * the head to unlink, simply does not find an inherited slab.  The slabs
+ * themselves still work in the child, allocation and free included.
  *
  * NB: this handler makes no libc call.  FreeBSD runs child handlers in
  * registration order, so this one, registered at load, runs before the
