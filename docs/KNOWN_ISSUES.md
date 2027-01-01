@@ -531,8 +531,8 @@ and the buffer.  LeakSanitizer reported it on main for an example's
 self-test.  The shard now keeps its couriers' blocks on a list and frees
 what is left when it is destroyed.  `test_tnt_courier_stop` stops with a
 recv in flight; it failed under LeakSanitizer before.  A timer still
-armed by `xtc_tnt_register_timer` at the stop leaks its argument block
-the same way on 2.1; that one is fixed on main only.
+armed by `xtc_tnt_register_timer` at the stop leaked its argument block
+(32 bytes) the same way; that one is fixed in 2.1.16.
 
 ## FIXED (2.1.14): the allocation auditor charged a process for the library's own caches
 
