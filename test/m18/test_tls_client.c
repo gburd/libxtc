@@ -765,6 +765,88 @@ test_client_default_verifies(const MunitParameter params[], void *data)
 }
 
 /* -------------------------------------------------------------------------
+ * test_client_first_io_checks_name:
+ *   A read or a write on a new connection runs the handshake on most
+ *   backends.  It must make the checks xtc_tls_handshake makes: here, that
+ *   the server is the one named.
+ * ----------------------------------------------------------------------- */
+static int
+connect_by_io(const char *expect, int read_first, int max)
+{
+    xtc_tls_opts_t  opts = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t  *ctx = NULL;
+    xtc_tls_t      *tls = NULL;
+    struct server_args sa;
+    struct pollfd   pfd;
+    pthread_t       tid;
+    char            rbuf[SERVER_MSG_LEN];
+    size_t          n;
+    int             sv[2], rc = XTC_OK;
+
+    opts.ca_file = NAME_CERT_PATH;
+    opts.max_version = max;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT, &opts, &ctx), ==,
+                     XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[1], &tls), ==, XTC_OK);
+    munit_assert_int(xtc_tls_set_hostname(tls, expect), ==, XTC_OK);
+    memset(&sa, 0, sizeof sa);
+    sa.fd = sv[0];
+    sa.cert = NAME_CERT_PATH;
+    sa.key = NAME_KEY_PATH;
+    munit_assert_int(pthread_create(&tid, NULL, server_thread, &sa), ==, 0);
+
+    /* The server speaks only when spoken to, so a read that got through
+     * the handshake waits for good: give it half a second. */
+    while (read_first) {
+        if ((rc = xtc_tls_read(tls, rbuf, sizeof rbuf, &n)) != XTC_E_AGAIN)
+            break;
+        pfd.fd = sv[1];
+        pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+        if (poll(&pfd, 1, 500) <= 0) {
+            rc = XTC_OK;
+            break;
+        }
+    }
+    if (rc == XTC_OK)
+        rc = tls_write_all(tls, sv[1], "hello", SERVER_MSG_LEN, 5000);
+    if (rc == XTC_OK)
+        rc = tls_read_exact(tls, sv[1], rbuf, SERVER_MSG_LEN, 5000);
+    (void)shutdown(sv[1], SHUT_WR);   /* the server reads EOF */
+    (void)pthread_join(tid, NULL);
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    return rc;
+}
+
+static MunitResult
+test_client_first_io_checks_name(const MunitParameter params[], void *data)
+{
+    int i, rd, max, ran = 0;
+
+    (void)params;
+    (void)data;
+    for (i = 0; i < 4; i++) {
+        rd = i & 1;
+        max = i & 2 ? XTC_TLS_VER_12 : 0;
+        munit_assert_int(connect_by_io(NAME_OTHER, rd, max), !=, XTC_OK);
+        /* The control, where a read or a write runs the handshake. */
+        ran += connect_by_io(NAME_CERT, rd, max) == XTC_OK;
+    }
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    munit_assert_int(ran, ==, 0);
+    return MUNIT_SKIP;   /* it fails both calls: nothing to check */
+#else
+    munit_assert_int(ran, ==, 4);
+    return MUNIT_OK;
+#endif
+}
+
+/* -------------------------------------------------------------------------
  * test_client_null_opts_moved_write:
  *   A client context from NULL opts has the same defaults as one from
  *   XTC_TLS_OPTS_INIT.  One of them is that a write which would block may
@@ -925,6 +1007,8 @@ static MunitTest tests[] = {
     { "/hostname_check",      test_client_hostname_check,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/default_verifies",    test_client_default_verifies,
+      suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+    { "/first_io_checks_name", test_client_first_io_checks_name,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/null_opts_moved_write", test_client_null_opts_moved_write,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
