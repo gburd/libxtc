@@ -22,15 +22,19 @@ descriptor is closed.
 
 The child now puts blank private memory over each ring, and closes the
 ring's descriptor, before the callback runs.  It does so whether or not
-`XTC_OSPROC_CLOSE_FDS` is set.  A loop that came with the fork can be
-destroyed there, as before, and the child can create and run its own.  A
-program that calls `fork(2)` itself is not changed: its child shares the
-rings until it execs, so it must not use the parent's loops.  Memory
-that the program itself maps shared is still shared with a callback.
+`XTC_OSPROC_CLOSE_FDS` is set.  The child can create and run loops of
+its own, and can destroy one that came with the fork, before or after
+that.  With the variable set it cannot run an inherited one, whose
+descriptors it no longer has.  (Through 2.9.1 a child that destroyed a
+loop on which the parent had file I/O in flight aborted.)  A program
+that calls `fork(2)` itself is not changed: its child shares the rings
+until it execs, so it must not use the parent's loops.  Memory that the
+program itself maps shared is still shared with a callback.
 
 `test_osproc` `/fn_no_ring_share` counts the rings a child holds, for a
 running executor with preemption and while other threads create and
-destroy loops, and fails before.
+destroy loops, and fails before.  `/fn_old_loop` and `/fn_old_loop_aio`
+destroy inherited loops in both orders.
 
 ## FIXED (main, 2.9.2): a child process could end a server or a supervisor in its parent
 
@@ -99,8 +103,10 @@ may use a descriptor it inherited.  With the environment variable
 above 2 but its control socket before the callback runs.  A program that
 runs code it does not trust in such a child should set it, or use the
 exec form.  The 3.0 library always closes them.  The library then
-forgets what it remembered by number (TLS sessions, the parent's
-channel, a default logger's `sink_fd`, which becomes standard error).
+forgets what it remembered by number: TLS sessions, the parent's
+channel, the descriptors of inherited loops and of inherited
+`xtc_osproc_t` and `xtc_xproc_t` handles, the thread's `xtc_thrd_wait`
+channel, and a default logger's `sink_fd`, which becomes standard error.
 
 One part is fixed without the variable.  An app armed with
 `xtc_app_drain_on_signal` passed its handler and its pipe to the child,

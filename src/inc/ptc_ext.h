@@ -160,6 +160,7 @@ void __xtc_blocking_loop_fini __P((xtc_loop_t *));
 void __xtc_log_forked __P((unsigned, unsigned));
 void __xtc_proc_start_ack __P((void));
 void __xtc_rcu_task_gone __P((xtc_task_t *));
+void __xtc_thrd_wait_forked __P((void));
 void __xtc_unsafe_enter __P((void));
 void __xtc_unsafe_leave __P((void));
 void xtc_alloc_audit_proc_leaks __P((xtc_pid_t, size_t *, size_t *));

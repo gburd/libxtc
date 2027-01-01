@@ -625,94 +625,30 @@ __flush_pending(xtc_io_t *io)
 	/* The caller's __submit_wait submits these. */
 }
 
-/*
- * Every xtc_io of the process, for __xtc_io_forked.  __rings_lock guards
- * the list and is held while a ring is mapped or unmapped, which happens
- * in the xtc_io itself and never in a local, and across every fork (the
- * handlers below).  So a child's list names every ring mapped in it, and
- * a child of any fork can create and destroy loops of its own.  NB: it is
- * a leaf lock, so nothing that can take another one runs under it, the
- * allocator included.
- */
-static pthread_mutex_t __rings_lock = PTHREAD_MUTEX_INITIALIZER;
-struct ring_io {
-	xtc_io_t *io;
-	struct ring_io *next;
-};
-static struct ring_io *__rings;
-static int __rings_atfork_rc; /* written by the constructor only */
-
-static void
-__rings_atfork_prepare(void)
-{
-	(void)__xtc_mtx_lock(&__rings_lock);
-}
-
-static void
-__rings_atfork_done(void)
-{
-	(void)__xtc_mtx_unlock(&__rings_lock);
-}
-
-__attribute__((constructor)) static void
-__rings_atfork_register(void)
-{
-	__rings_atfork_rc = pthread_atfork(__rings_atfork_prepare,
-	    __rings_atfork_done, __rings_atfork_done);
-}
-
-static int
-__rings_link(xtc_io_t *io)
-{
-	struct ring_io *r;
-	int rc;
-
-	if ((rc = __os_calloc(1, sizeof *r, (void **)&r)) != XTC_OK)
-		return rc;
-	r->io = io;
-	(void)__xtc_mtx_lock(&__rings_lock);
-	r->next = __rings;
-	__rings = r;
-	(void)__xtc_mtx_unlock(&__rings_lock);
-	return XTC_OK;
-}
-
-static void
-__rings_unlink(const xtc_io_t *io)
-{
-	struct ring_io **pp, *r;
-
-	(void)__xtc_mtx_lock(&__rings_lock);
-	for (pp = &__rings; (r = *pp) != NULL && r->io != io; pp = &r->next)
-		;
-	if (r != NULL)
-		*pp = r->next;
-	(void)__xtc_mtx_unlock(&__rings_lock);
-	__os_free(r);
-}
-
-/* io_uring_queue_init_params for a ring of a linked xtc_io; a ring that
- * is not mapped is all zero. */
+/* io_uring_queue_init_params for a ring in a listed xtc_io, never in a
+ * local, and under the list's lock: so a forked child finds every ring
+ * mapped in it (__xtc_io_forked).  A ring that is not mapped is all
+ * zero. */
 static int
 __ring_map(struct io_uring *ring, unsigned entries, struct io_uring_params *prm)
 {
 	int rc;
 
-	(void)__xtc_mtx_lock(&__rings_lock);
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
 	rc = io_uring_queue_init_params(entries, ring, prm);
 	if (rc < 0)
 		memset(ring, 0, sizeof *ring);
-	(void)__xtc_mtx_unlock(&__rings_lock);
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
 	return rc;
 }
 
 static void
 __ring_unmap(struct io_uring *ring)
 {
-	(void)__xtc_mtx_lock(&__rings_lock);
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
 	io_uring_queue_exit(ring);
 	memset(ring, 0, sizeof *ring);
-	(void)__xtc_mtx_unlock(&__rings_lock);
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
 }
 
 /* Put blank private pages where the n bytes at p are mapped. */
@@ -746,30 +682,22 @@ __ring_take(struct io_uring *ring)
 }
 
 /*
- * In a child that xtc_osproc_spawn forked to run a callback: take away
- * the parent's rings.  They are shared mappings, so a fork does not copy
- * them, and a child that writes there forges the parent's completions,
- * whose user_data the parent follows as a pointer.  Anything but XTC_OK:
- * a ring may still be shared, and the callback must not run.  Takes no
- * lock and makes system calls only.
+ * Take an io's rings from a forked child (__xtc_io_forked).  They are
+ * shared mappings, so a fork does not copy them, and a child that writes
+ * there forges the parent's completions, whose user_data the parent
+ * follows as a pointer.  Anything but XTC_OK: one may still be shared.
+ * System calls only.
  *
- * NB: for the library's own fork only.  A program that forks by itself
- * keeps the rings shared, as it always had them.
- *
- * PUBLIC: int __xtc_io_forked __P((void));
+ * PUBLIC: int __xtc_io_rings_take __P((xtc_io_t *));
  */
 int
-__xtc_io_forked(void)
+__xtc_io_rings_take(xtc_io_t *io)
 {
-	struct ring_io *r;
-	int rc = __rings_atfork_rc == 0 ? XTC_OK : XTC_E_RESOURCE;
+	int rc = __ring_take(&io->ring);
 
-	for (r = __rings; r != NULL && rc == XTC_OK; r = r->next) {
-		rc = __ring_take(&r->io->ring);
-		if (rc == XTC_OK)
-			rc = __ring_take(&r->io->preempt_ring);
-	}
-	return rc;
+	/* File I/O in flight is the parent's, and ends in its memory. */
+	io->n_aio = io->n_aio_queued = io->n_aio_rd = 0;
+	return rc == XTC_OK ? __ring_take(&io->preempt_ring) : rc;
 }
 
 /*
@@ -1210,9 +1138,6 @@ __xtc_io_backend_init(xtc_io_t *io)
 {
 	int rc;
 
-	if ((rc = __rings_link(io)) != XTC_OK)
-		return rc;
-
 	/* Ring memory comes from a per-user budget (RLIMIT_MEMLOCK, commonly
 	 * 8 MiB).  The default geometry (CQ = 2 x SQ) fits ~200 rings; a
 	 * 4096-entry CQ fits only ~67 and, once the budget fragments, a
@@ -1224,7 +1149,6 @@ __xtc_io_backend_init(xtc_io_t *io)
 	    XTC_URING_INIT_RETRIES, __xtc_uring_init_tiers,
 	    XTC_URING_N_INIT_TIERS, &io->ring_flags);
 	if (rc < 0) {
-		__rings_unlink(io);
 		errno = -rc;
 		return rc == -ENOMEM ? XTC_E_NOMEM : XTC_E_INTERNAL;
 	}
@@ -1266,7 +1190,6 @@ __xtc_io_backend_init(xtc_io_t *io)
 	io->tail_loop_id = XTC_TAIL_LOOP_NONE; /* label; the loop sets it */
 	if (pthread_mutex_init(&io->del_lock, NULL) != 0) {
 		__ring_unmap(&io->ring);
-		__rings_unlink(io);
 		return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
@@ -1328,7 +1251,6 @@ __xtc_io_backend_fini(xtc_io_t *io)
 	(void)pthread_mutex_destroy(&io->del_lock);
 	if (!io->ring_dead)
 		__ring_unmap(&io->ring);
-	__rings_unlink(io);
 }
 
 /*
@@ -2983,13 +2905,6 @@ void
 __xtc_io_owner_leave(xtc_io_t *io)
 {
 	(void)io;
-}
-
-/* No ring: nothing a child shares with its parent. */
-int
-__xtc_io_forked(void)
-{
-	return XTC_OK;
 }
 
 void

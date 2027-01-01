@@ -726,6 +726,8 @@ __shadow_linker_died(int64_t timeout_ns)
 #include <mach-o/dyld.h>   /* _NSGetExecutablePath */
 #endif
 
+int __xtc_osproc_fds_gone(const xtc_osproc_t *p); /* osproc.c */
+
 /*
  * POSIX fd passing: the kernel does the duplicating, in SCM_RIGHTS
  * ancillary data on the channel's AF_UNIX socketpair.  So there is no
@@ -864,9 +866,9 @@ __xproc_os_release(struct __xproc_os *h)
 	if (h == NULL)
 		return;
 	if (xtc_atomic_fetch_sub_i32(&h->refs, 1, xtc_mo_acq_rel) == 1) {
-		xtc_osproc_destroy(h->os);
-		if (h->gc_anchor >= 0)
+		if (h->gc_anchor >= 0 && !__xtc_osproc_fds_gone(h->os))
 			(void)close(h->gc_anchor);
+		xtc_osproc_destroy(h->os);
 		__os_free(h);
 	}
 }

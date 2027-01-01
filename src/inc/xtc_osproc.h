@@ -62,6 +62,12 @@
  *	  number the parent's code remembers may then name something
  *	  else in the child; the library forgets its own, and the
  *	  default logger, if its sink_fd was closed, writes to stderr.
+ *	  A loop or an xtc_osproc_t that the parent made can be destroyed
+ *	  there (2.9.2) but not used.  Do not destroy an inherited
+ *	  xtc_xproc_t: that ends the child it names, which is the parent's.
+ *	  Leave any other inherited handle that holds a descriptor alone
+ *	  (an xtc_fs_watch_t or an xtc_bdev_t, say): closing it closes
+ *	  what the child has under that number.
  *	  Signal handlers are inherited too, except that an app armed with
  *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  *
