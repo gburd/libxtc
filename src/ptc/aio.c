@@ -33,6 +33,12 @@
 
 #include <errno.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <sys/types.h>
+/* Offsets are int64_t here and cast to off_t for the system call. */
+_Static_assert(sizeof(off_t) == 8,
+    "libxtc needs a 64-bit off_t: build with -D_FILE_OFFSET_BITS=64");
+#endif
 #if defined(XTC_DIAGNOSTIC)
 #  include <stdio.h>
 #  include <stdlib.h>

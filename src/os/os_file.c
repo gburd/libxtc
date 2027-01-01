@@ -391,6 +391,10 @@ void xtc_fs_dio_free(void *p) { __os_aligned_free(p); }
 #include <sys/stat.h>
 #include <sys/types.h>
 
+/* Offsets are int64_t here and cast to off_t for the system call. */
+_Static_assert(sizeof(off_t) == 8,
+    "libxtc needs a 64-bit off_t: build with -D_FILE_OFFSET_BITS=64");
+
 #define FS_RETRY(expr, rc) do {                                  \
 	for (;;) {                                               \
 		(rc) = (expr);                                   \
