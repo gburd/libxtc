@@ -34,9 +34,12 @@ main(void)
 	xtc_loop_t *loop;
 	xtc_task_t *task;
 	intptr_t    result = 0;
+	int         rc;
 
-	if (xtc_loop_create(&loop) != XTC_OK)
+	if ((rc = xtc_loop_create(&loop)) != XTC_OK) {
+		fprintf(stderr, "xtc_loop_create: %s\n", xtc_strerror(rc));
 		return 1;
+	}
 
 	/* Spawn the coroutine.  It does not run yet -- it is queued on the
 	 * loop and will run when we call xtc_loop_run(). */
