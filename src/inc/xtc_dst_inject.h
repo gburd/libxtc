@@ -1072,4 +1072,14 @@
  */
 #define XTC_DST_BUG_VICTIM_PASTCYCLE 303
 
+/*
+ * 309 UPGRADE_DROPS_SECOND: an upgrade that waited keeps the lock it was
+ * granted and drops its locker's second newest lock on the object for the
+ * old one.  When another proc of the locker took a lock there after the
+ * grant, the second newest is the grant itself, so the upgrade returns
+ * XTC_OK and its locker holds only shared locks (test_sim_lockmgr: "an
+ * upgrade returned XTC_OK without the lock").
+ */
+#define XTC_DST_BUG_UPGRADE_DROPS_SECOND 309
+
 #endif /* XTC_DST_INJECT_H */
