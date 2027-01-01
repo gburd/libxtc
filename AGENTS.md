@@ -441,8 +441,9 @@ green run:
    SWARM BY HAND at release time:
 
    ```sh
-   # 4 disjoint shards x 25k, the same split CI uses
-   for base in 0 25000 50000 75000; do
+   # 4 disjoint shards x 25k, the split CI uses, from a base of today's
+   b=$(( $(date +%s) / 86400 * 100000 ))
+   for base in $b $((b+25000)) $((b+50000)) $((b+75000)); do
        ./build_sim/test_sim_swarm 25000 "$base" > "swarm-$base.log" 2>&1 &
    done; wait; grep -l FAIL swarm-*.log
    ```

@@ -605,7 +605,9 @@ jobs:
   sim-swarm-nightly:
     # Large-scale DST swarm/soak: 4 disjoint shards x 25k = 100k seeds
     # over the combined fault set (partition + latency + buggify +
-    # machine-death).  Nightly (schedule) or on demand (workflow_dispatch);
+    # machine-death).  The base is the workflow's run number x
+    # 100000, which a re-run keeps, so at the default size no two runs
+    # sweep the same seeds.  Nightly (schedule) or on demand (workflow_dispatch);
     # NOT on every push -- the bounded 300-seed swarm in the sim-dst job
     # already gates each commit.  See test/sim/README.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -638,12 +640,15 @@ jobs:
           N='${{ github.event.inputs.swarm_shard_seeds || 25000 }}'
           set -e
           rc=0
-          for base in 0 $N $((N*2)) $((N*3)); do
+          B=$((GITHUB_RUN_NUMBER * 100000))
+          bases="$B $((B+N)) $((B+N*2)) $((B+N*3))"
+          echo "run $GITHUB_RUN_NUMBER: $N seeds from each of: $bases"
+          for base in $bases; do
             ( ./build_sim/test_sim_swarm "$N" "$base" \
                 > "swarm-$base.log" 2>&1 ; echo "$? $base" > "swarm-$base.rc" ) &
           done
           wait
-          for base in 0 $N $((N*2)) $((N*3)); do
+          for base in $bases; do
             echo "--- shard base=$base ---"; tail -3 "swarm-$base.log"
             read -r code _ < "swarm-$base.rc"
             if [ "$code" != 0 ]; then
