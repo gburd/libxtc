@@ -584,6 +584,35 @@ Not fixed: what the handler does after the backtrace (the next entry),
 and on FreeBSD the system unwinder can itself allocate (the entry
 after it).
 
+## OPEN: a forked callback that makes a loop can spin for good if the parent was starting loops
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+The library keeps a table of the loops that host procs, and a counter
+that is odd while a thread changes it.  A lookup that finds it odd tries
+again until the change is done.  When one thread of a program forks
+while another is in such a change (a loop's first proc, or the
+destruction of a loop that had one), the child gets the odd counter but
+not the thread, so its first `xtc_proc_spawn` never returns and uses a
+whole CPU.  It concerns a child of `xtc_osproc_spawn` that runs a
+callback and a child of `xtc_xproc_spawn`, which always makes a loop, and
+the child of a program's own `fork(2)`.  A parent whose loops all have
+their first proc before it forks, and that destroys none meanwhile, does
+not meet it.
+
+Measured with 4 threads that do nothing but start and destroy loops: 4
+of 1,670 callback children hung on io_uring and 1 of 2,000 on epoll. On
+main it was 4 of 1,786 and 1 of 2,000; on lts/2.1 none of 4,000, and 3
+of 24,000 children of a plain `fork(2)`.  Each of the 8 stacks taken, on
+main and lts/2.1, was in that lookup (`__lt_find`).  By reading, the
+table's lock can be copied held in the same way.
+
+What to do today: start the loops before the first such child, or use a
+form whose child is a fresh image (`opts.argv`,
+`xtc_xproc_spawn_entry`), which has none of this.  Where neither is
+possible, bound the wait for the child's first message and replace a
+child that does not send it.
+
 ## OPEN: a crash with the allocator's lock held can leave the process stopped in its handler
 
 **Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
