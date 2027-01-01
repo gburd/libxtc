@@ -413,9 +413,10 @@ xtc_tls_offer_take(struct xtc_tls_offer *o,
 /*
  * Session-resumption stubs for a backend that does not implement the
  * 2.5 resumption calls.  The knobs themselves are refused in that
- * backend's xtc_tls_ctx_create (xtc_tls_opts_nosys), so these four only have to answer honestly: nothing was
- * resumed, and there is no session to save or offer.  No struct
- * dependency, so tls_none.c and tls_schannel.c can use it too.
+ * backend's xtc_tls_ctx_create (xtc_tls_opts_nosys), so these four only
+ * have to answer honestly: nothing was resumed, and there is no session
+ * to save or offer.  No struct dependency, so tls_none.c and
+ * tls_schannel.c can use it too.
  */
 #define XTC_TLS_DEFINE_RESUMPTION_STUBS                                   \
 	int xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *c,                \

@@ -484,9 +484,9 @@ XTC_API int  xtc_tls_session_reused(const xtc_tls_t *tls);
  * credential, and should honour opts.session_tickets as their expiry.
  *
  * XTC_E_NOTFOUND when there is no session to save (no completed
- * handshake, a server connection, or resumption off); XTC_E_RANGE when buf is too
- * small (*out_len then holds the size needed); XTC_E_INVAL on a NULL
- * argument; XTC_E_NOSYS on a backend without this call.
+ * handshake, a server connection, or resumption off); XTC_E_RANGE when
+ * buf is too small (*out_len then holds the size needed); XTC_E_INVAL
+ * on a NULL argument; XTC_E_NOSYS on a backend without this call.
  *
  * @context ANY
  */
