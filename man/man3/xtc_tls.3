@@ -93,6 +93,10 @@ follow the same pattern: return
 on progress,
 .Dv XTC_E_AGAIN
 when the fd needs more poll iterations.
+Complete the handshake first: on an unfinished one GnuTLS and SChannel
+fail these calls, and the other backends run it from them, with the same
+checks as
+.Fn xtc_tls_handshake .
 .Pp
 .Fn xtc_tls_shutdown
 performs the bidirectional close-notify dance; same WANT_*

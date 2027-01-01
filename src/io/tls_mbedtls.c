@@ -644,8 +644,11 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 		return XTC_E_INVAL;
 
 	*out_n           = 0;
-	xtc_tls_clear_wants(tls);
-
+	/* mbedtls_ssl_read would run an unfinished handshake itself, without
+	 * the check of a client's certificate that follows one.  A finished
+	 * one costs this call nothing but that check. */
+	if ((rc = xtc_tls_handshake(tls)) != XTC_OK)
+		return rc;
 	rc = mbedtls_ssl_read(&tls->ssl, (unsigned char *)buf, buflen);
 	if (rc == 0 && buflen > 0)
 		return XTC_E_IO;   /* transport EOF without close_notify */
@@ -670,8 +673,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 		return XTC_E_INVAL;
 
 	*out_n           = 0;
-	xtc_tls_clear_wants(tls);
-
+	if ((rc = xtc_tls_handshake(tls)) != XTC_OK)   /* as in xtc_tls_read */
+		return rc;
 	rc = mbedtls_ssl_write(&tls->ssl, (const unsigned char *)buf, buflen);
 	if (rc >= 0) {
 		*out_n = (size_t)rc;

@@ -581,6 +581,11 @@ XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
  *	                reset, send/recv error); tear the connection down
  *	  (other)       backend-specific hard error; connection must be torn down
  *
+ *	Complete the handshake before the first xtc_tls_read or
+ *	xtc_tls_write.  On an unfinished one GnuTLS and SChannel fail those
+ *	calls; the other backends run the handshake from them, with the
+ *	same checks and the same errors as here.
+ *
  *	There is no built-in handshake deadline: pass the time left before
  *	your own deadline as the xtc_proc_wait_fd timeout (xtc_tls(3)).
  *
