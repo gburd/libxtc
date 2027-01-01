@@ -174,7 +174,8 @@ xtc_tls_id_mix_dir(unsigned char id[XTC_TLS_ID_LEN], const char *dir)
 	for (i = 0, name = ns.names; ok && i < n; i++, name += nlen + 1) {
 		nlen = strlen(name);
 		xtc_tls_id_mix(id, name, nlen);
-		if (__os_malloc(dlen + nlen + 2, (void **)&path) != XTC_OK) {
+		if (nlen > SIZE_MAX - 2 - dlen ||
+		    __os_malloc(dlen + nlen + 2, (void **)&path) != XTC_OK) {
 			ok = 0;
 			break;
 		}
