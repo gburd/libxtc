@@ -63,6 +63,9 @@ struct xtc_task {
 	 * by the scheduler when loop->yield_budget_ns > 0.  xtc_yield_check
 	 * compares against it; 0 means not yet recorded this quantum. */
 	int64_t      run_start_ns;
+	/* The time bound between two polls had passed when this task's last
+	 * run ended, so its next run may be long too (loop.c). */
+	int          ran_long;
 	/* Pinned tasks run only on their home loop -- they go on the
 	 * owner-only FIFO, never the stealable deque.  Used for explicit
 	 * placement (xtc_exec_spawn_on) and for processes, which keep a
@@ -762,7 +765,8 @@ void __xtc_io_owner_leave(xtc_io_t *io);
 void __xtc_io_aio_drain(xtc_io_t *io);
 /* io_uring only (submission is deferred to the poll): submit the io's
  * queued SQEs now.  Owner thread only; a no-op otherwise.  The loop calls
- * it after a yield and every few runs (io_uring.c __submit_wait). */
+ * it after a yield, every few runs, and before a run that may be long
+ * (io_uring.c __submit_wait). */
 void __xtc_io_flush(xtc_io_t *io);
 
 /* Implemented in proc.c.  Called from loop_fini to release the

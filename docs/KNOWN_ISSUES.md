@@ -23,7 +23,11 @@ computing fiber, which had been queued again before the poll.
 The loop now polls after 64 runs or about 1 ms, whichever comes first,
 and when the time is up it polls before it queues the fiber that has
 just run.  That poll also takes in wakes from other threads, and up to
-256 events instead of 16.  Measured on one loop, on an x86-64 Linux
+256 events instead of 16.  On io_uring a request queued for the next
+poll is now submitted before the computing fiber runs again; it would
+have sat through that run and completed during the one after, so of two
+or more file operations at once each would have taken two runs.
+Measured on one loop, on an x86-64 Linux
 host, before and after:
 
 | beside a fiber that yields every | 10 ms | 1 ms | 100 us |
@@ -62,7 +66,9 @@ beside one that yields.
 `test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
 take beside 10 ms runs, with and without a yield budget.  Before the
 fix the sleeps took 605 on io_uring and 604 on epoll, against a bound
-of 30; now they take 10 or 11.  `test_sim_fd_ready`
+of 30; now they take 10 or 11.  `/busy_wide` counts them for what one
+poll has to take in at once: a wake from a plain thread, 80 pipes, and
+four direct writes.  `test_sim_fd_ready`
 checks under the simulator that a ready fd and a due timer are served
 when the run they came due in ends (planted bugs 310 and 311).  No
 other simulator test's output changed.  lts/2.9 and lts/2.1 have the
