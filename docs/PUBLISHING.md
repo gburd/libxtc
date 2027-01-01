@@ -292,8 +292,8 @@ on a Debian or Ubuntu machine to confirm.
 ## RPM (Fedora / RHEL / openSUSE)
 
 `dist/xtc.spec` builds `libxtc` (shared library) and `libxtc-devel`
-(header, static lib, pkg-config, man pages), tags `License: ISC`, and
-runs the test suite in `%check`.  Build from a release tarball with:
+(header, static lib, pkg-config, man pages), tags
+`License: ISC AND PostgreSQL`, and runs the test suite in `%check`.  Build from a release tarball with:
 
     rpmbuild -ba dist/xtc.spec
 

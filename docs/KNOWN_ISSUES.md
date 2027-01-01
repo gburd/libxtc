@@ -32,8 +32,9 @@ they were ported from PostgreSQL code, and `AUTHORS` said that each such
 file carries the upstream notice.  Neither file did, and neither did
 `xtc_lwlock.h` or `xtc_lrlock.h`, which are installed.  All four now carry
 PostgreSQL's copyright lines and license text, and a sentence that says
-what was taken: the state word's layout, its flag names, and the sequence
-of an acquire for the lwlock, and the algorithm for the left-right lock.
+what was taken: the state word's layout, two of its three flag names, and
+the sequence of an acquire for the lwlock, and the algorithm for the
+left-right lock.
 
 `debian/copyright` lists the four files, and also what it left out: munit
 (MIT, in the tests), `install-sh`, `config.guess`, `config.sub`, and
