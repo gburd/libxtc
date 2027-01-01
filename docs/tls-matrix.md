@@ -57,14 +57,14 @@ All certs are generated at runtime with an explicit `-config`, so the
 suite is backend-agnostic.  The counts are of cases that passed, and a
 SKIP is named rather than counted as a pass.
 
-| Backend             | Build | basic (12) | client (7) | server (24) | resume (17) | Notes |
+| Backend             | Build | basic (12) | client (7) | server (24) | resume (19) | Notes |
 |---------------------|:-----:|:----------:|:----------:|:-----------:|:-----------:|-------|
-| OpenSSL 3.5.10      |  OK   |   12/12    |    7/7     |    24/24    |    17/17    | default; the reference backend |
-| LibreSSL 4.2.1      |  OK   |   12/12    | 6/6 +1 skip | 19/19 +5 skip | 11/11 +6 skip | OpenSSL-API; see the skip list below |
-| BoringSSL 698c3e8   |  OK   |   12/12    |    7/7     | 20/20 +4 skip | 11/11 +6 skip | OpenSSL-API; SSL_read_ex shim; no ticket-key callback |
-| mbedTLS 3.6.2       |  OK   |   12/12    | 6/6 +1 skip | 18/18 +6 skip | 13/13 +4 skip | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
-| GnuTLS 3.8.9        |  OK   |   12/12    | 5/5 +2 skip | 18/18 +7 skip | 14/14 +3 skip | native backend; its server suite has a 25th case, `system_policy` |
-| wolfSSL 5.7.2       |  OK   |   12/12    | 6/6 +1 skip | 18/18 +6 skip | 11/11 +6 skip | native backend; its session cache is ON by default and libxtc keeps every server out of it |
+| OpenSSL 3.5.10      |  OK   |   12/12    |    7/7     |    24/24    |    19/19    | default; the reference backend |
+| LibreSSL 4.2.1      |  OK   |   12/12    | 6/6 +1 skip | 19/19 +5 skip | 11/11 +8 skip | OpenSSL-API; see the skip list below |
+| BoringSSL 698c3e8   |  OK   |   12/12    |    7/7     | 20/20 +4 skip | 11/11 +8 skip | OpenSSL-API; SSL_read_ex shim; no ticket-key callback |
+| mbedTLS 3.6.2       |  OK   |   12/12    | 6/6 +1 skip | 18/18 +6 skip | 13/13 +6 skip | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
+| GnuTLS 3.8.9        |  OK   |   12/12    | 5/5 +2 skip | 18/18 +7 skip | 14/14 +5 skip | native backend; its server suite has a 25th case, `system_policy` |
+| wolfSSL 5.7.2       |  OK   |   12/12    | 6/6 +1 skip | 18/18 +6 skip | 11/11 +8 skip | native backend; its session cache is ON by default and libxtc keeps every server out of it |
 | SChannel (Windows)  |  OK   | -- | -- | -- | -- | own loopback driver; the m18 suites do not run (below) |
 
 All rows but SChannel's were run on 2027-01-01, on Debian 13.
@@ -85,7 +85,7 @@ without an edit here.
 | `tls_server/transport_yield_isolation` | skip | runs | LibreSSL writes no fatal alert for the rejected handshake this case feeds it.  Through an identical custom BIO, OpenSSL 3.3's stack hands the write callback 7 bytes and LibreSSL's hands it 0, so the attacker never enters its write callback and there is no suspension to isolate |
 | `tls_server/pss_channel_binding` | skip | skip | `X509_get_signature_info` is absent, so a PSS certificate's real digest cannot be resolved; tls_openssl.c documents the fallback |
 | `tls_resume/forged_ticket_refused` | skip | skip | The same `XTC_E_NOSYS` |
-| `tls_resume/trust_settings`, `crl_dir_contents` | skip | skip | The same: they compare contexts that share a ticket key |
+| `tls_resume/trust_settings`, `sni_settings`, `crl_dir_contents`, `crl_swapped` | skip | skip | The same: they compare contexts that share a ticket key |
 | `tls_client/null_opts_moved_write` | skip | runs | NULL opts verify against the platform trust store, and LibreSSL does not let `SSL_CERT_FILE` name another one for the test |
 | `tls_server/sni_select`, `sni_version`, `sni_session_scope` | skip | skip | `xtc_tls_ctx_set_sni_cb` answers `XTC_E_NOSYS`: neither has `SSL_CTX_set_client_hello_cb` / `SSL_client_hello_get0_ext` |
 
@@ -172,7 +172,7 @@ finds them, so pointing PKG_CONFIG_PATH at it is enough:
     ./test_tls_basic     # 12/12
     ./test_tls_client    # 6/6 + 1 skip
     ./test_tls_server    # 19/19 + 5 skip
-    ./test_tls_resume    # 11/11 + 6 skip
+    ./test_tls_resume    # 11/11 + 8 skip
     ./test_tls_ktls      # 1/1 + 3 skip
 
 NB: a nixpkgs LibreSSL and the liburing configure picks up can be built
