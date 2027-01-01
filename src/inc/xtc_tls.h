@@ -255,7 +255,10 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *   crl_file          PEM CRL file for revocation checking.  NULL = none.
  *   crl_dir           Hashed CRL directory.  NULL = none.  When either
  *                crl_file or crl_dir is set, full-chain CRL checking is
- *                enabled.
+ *                enabled.  A resumed handshake checks no CRL: a session
+ *                made before its certificate was revoked resumes until
+ *                it expires, or until the context is replaced by one
+ *                made after the revocation was in place.
  *
  *   prefer_server_ciphers  Non-zero: honor the server's cipher order
  *                over the client's (SSL_OP_CIPHER_SERVER_PREFERENCE).
@@ -435,10 +438,10 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  * process has its own randomly generated key (whatever the backend
  * chose) and a client that lands on a different process cannot resume.
  * The processes must also have the same verify mode, cert_file, ca_file,
- * CRL settings, cipher_list, ciphersuites_13, and groups (the files'
- * contents count, not their paths): a session is resumed only by a
- * context that would have made the same checks, and any other runs a full
- * handshake.
+ * CRL settings, cipher_list, ciphersuites_13, and groups: a session is
+ * resumed only by a context that would have made the same checks, and any
+ * other runs a full handshake.  What counts is what the files, and the
+ * files in crl_dir, held when the context was made, not their paths.
  * The keys are secret key material: derive or distribute them the way
  * you would a private key, and never log them.  NB: bytes 0..15, the
  * key NAME, are the exception -- a server puts them in the clear in
