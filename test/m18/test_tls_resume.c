@@ -46,6 +46,9 @@
  *	                            the same settings, and not at one that
  *	                            differs in any single setting that
  *	                            decides trust
+ *	  sni_settings              a session made through an SNI callback
+ *	                            resumes only behind a listener like the
+ *	                            one it was made behind
  *	  crl_dir_contents          the same for the files in crl_dir
  *	  revoked_client            a session does not carry a client past a
  *	                            CRL that a new context has
@@ -173,9 +176,11 @@ paths_init(void)
 	    pid);
 }
 
-/* A self-signed certificate for `name', which is also its own CA. */
+/* A self-signed certificate for `name', which is also its own CA, with a
+ * key that openssl's -newkey calls `newkey'. */
 static int
-generate_cert(const char *cert, const char *key, const char *name)
+generate_cert_key(const char *cert, const char *key, const char *name,
+    const char *newkey)
 {
 	char cmd[1024], cnf[300];
 	FILE *f;
@@ -192,11 +197,18 @@ generate_cert(const char *cert, const char *key, const char *name)
 	    name, name);
 	(void)fclose(f);
 	(void)snprintf(cmd, sizeof cmd,
-	    "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
-	    "-config %s -keyout %s -out %s 2>/dev/null", cnf, key, cert);
+	    "openssl req -x509 -newkey %s -nodes -days 1 "
+	    "-config %s -keyout %s -out %s 2>/dev/null", newkey, cnf, key,
+	    cert);
 	rc = system(cmd);
 	(void)unlink(cnf);
 	return rc;
+}
+
+static int
+generate_cert(const char *cert, const char *key, const char *name)
+{
+	return generate_cert_key(cert, key, name, "rsa:2048");
 }
 
 /* Per-test setup: each case gets its own certificate, so a case that
@@ -223,10 +235,14 @@ suite_setup_mtls(const MunitParameter p[], void *user)
 	return NULL;
 }
 
+static xtc_tls_ctx_t *g_tenant;   /* struct srv's tenant, for pick_tenant */
+
 static void
 suite_teardown(void *fixture)
 {
 	(void)fixture;
+	xtc_tls_ctx_destroy(g_tenant);
+	g_tenant = NULL;
 	(void)unlink(CERT_PATH);
 	(void)unlink(KEY_PATH);
 	(void)unlink(CLI_CERT[0]);
@@ -1057,7 +1073,15 @@ struct srv {
 	const char           *groups;
 	const char           *crl_file;
 	const char           *crl_dir;
+	const struct srv     *tenant;   /* an SNI callback selects this one */
 };
+
+static xtc_tls_ctx_t *
+pick_tenant(xtc_tls_t *tls, const char *name, void *ud)
+{
+	(void)tls; (void)name; (void)ud;
+	return g_tenant;
+}
 
 static int
 srv_ctx(const struct srv *s, xtc_tls_ctx_t **out)
@@ -1083,7 +1107,18 @@ srv_ctx(const struct srv *s, xtc_tls_ctx_t **out)
 	 * backend that cannot load one has nothing to share. */
 	rc = xtc_tls_ctx_set_ticket_keys(*out, KEY_A, sizeof KEY_A);
 	munit_assert_true(rc == XTC_OK || rc == XTC_E_NOSYS);
-	return XTC_OK;
+	if (s->tenant == NULL)
+		return XTC_OK;
+	/* It lives until the next one is made, or the test ends. */
+	xtc_tls_ctx_destroy(g_tenant);
+	g_tenant = NULL;
+	if ((rc = xtc_tls_ctx_set_sni_cb(*out, pick_tenant, NULL)) == XTC_OK)
+		rc = srv_ctx(s->tenant, &g_tenant);
+	if (rc != XTC_OK) {
+		xtc_tls_ctx_destroy(*out);
+		*out = NULL;
+	}
+	return rc;
 }
 
 /* A client context that trusts the server's certificate and presents the
@@ -1194,7 +1229,7 @@ static MunitResult
 test_trust_scope(const MunitParameter p[], void *d)
 {
 	struct srv pub = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	struct srv req[2], ask;
 	xtc_tls_ctx_t *none, *cert0, *sc = NULL;
 	struct saved ps, rs;
@@ -1322,7 +1357,7 @@ static MunitResult
 test_trust_settings(const MunitParameter p[], void *d)
 {
 	struct srv a = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	struct srv b;
 	int i, rc;
 
@@ -1360,7 +1395,7 @@ static MunitResult
 test_damaged_session(const MunitParameter p[], void *d)
 {
 	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	xtc_tls_ctx_t *cc;
 	xtc_tls_t *tls = NULL;
 	struct saved ses;
@@ -1401,7 +1436,7 @@ static MunitResult
 test_session_mid_handshake(const MunitParameter p[], void *d)
 {
 	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	struct server_args sa;
 	struct pollfd pfd;
 	pthread_t tid;
@@ -1453,6 +1488,114 @@ test_session_mid_handshake(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * An SNI callback moves a connection to another context, the tenant, and
+ * groups stays with the listener.  At TLS 1.2 a list of groups refuses a
+ * certificate on a curve it does not name.  So a session made through a
+ * listener says nothing about a server with the tenant's settings, nor
+ * about the tenant behind a stricter listener.
+ */
+static MunitResult
+test_sni_settings(const MunitParameter p[], void *d)
+{
+#define EC_P256 "ec -pkeyopt ec_paramgen_curve:P-256"
+#define STRONG  "DEFAULT:@SECLEVEL=3"   /* refuses a 2048-bit RSA key */
+	enum second { DIRECT, STRICT, OTHER_CA };
+	/* The client saves a session at a tenant behind a listener, and
+	 * offers it to the same tenant with no listener (DIRECT) or behind
+	 * one that allows P-384 only (STRICT), or to one that trusts another
+	 * CA, behind the same listener (OTHER_CA). */
+	static const struct {
+		const char *newkey;              /* the client's key */
+		const char *groups, *ciphers;    /* the listener's */
+		const char *tgroups, *tciphers;  /* the tenant's */
+		enum second second;
+		int         in[2], in2[2];   /* who takes it, at 1.2 and 1.3 */
+	} tc[] = {
+		{ EC_P256, "P-256:P-384", NULL, "P-384", NULL, DIRECT,
+		  { 1, 1 }, { 0, 1 } },
+		{ EC_P256, "P-256:P-384", NULL, NULL, NULL, STRICT,
+		  { 1, 1 }, { 0, 1 } },
+		{ EC_P256, NULL, NULL, NULL, NULL, OTHER_CA,
+		  { 1, 1 }, { 0, 0 } },
+		/* @SECLEVEL is the tenant's, whatever the listener's is. */
+		{ "rsa:2048", NULL, NULL, NULL, STRONG, DIRECT,
+		  { 0, 0 }, { 0, 0 } },
+		{ "rsa:2048", NULL, STRONG, NULL, NULL, DIRECT,
+		  { 1, 1 }, { 1, 1 } },
+	};
+	const struct srv plain = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0,
+	    NULL, NULL, NULL, NULL, NULL, NULL };
+	struct srv ten, ten2, one, two;
+	xtc_tls_opts_t o;
+	xtc_tls_ctx_t *cc;
+	struct saved ses;
+	size_t i;
+	int v, proc, r;
+
+	(void)p; (void)d;
+	one = plain;
+	one.tenant = &plain;
+	if (!can_cross(&one))
+		return MUNIT_SKIP;
+	/* One that @SECLEVEL=3 lets the server itself present. */
+	munit_assert_int(generate_cert_key(CERT_PATH, KEY_PATH, NAME_A,
+	    "rsa:3072"), ==, 0);
+	for (i = 0; i < sizeof tc / sizeof tc[0]; i++) {
+		munit_assert_int(generate_cert_key(CLI_CERT[0], CLI_KEY[0],
+		    "client", tc[i].newkey), ==, 0);
+		for (v = 0; v < 2; v++) {
+			ten = plain;
+			ten.ca = CLI_CERT[0];
+			ten.vm = XTC_TLS_VERIFY_REQUIRE;
+			ten.groups = tc[i].tgroups;
+			ten.cipher_list = tc[i].tciphers;
+			one = plain;
+			one.groups = tc[i].groups;
+			one.cipher_list = tc[i].ciphers;
+			one.tenant = &ten;
+			ten2 = ten;
+			two = one;
+			two.tenant = &ten2;
+			if (tc[i].second == DIRECT)
+				two = ten;
+			else if (tc[i].second == STRICT)
+				two.groups = "P-384";
+			else
+				ten2.ca = CLI_CERT[1];
+			o = (xtc_tls_opts_t)XTC_TLS_OPTS_INIT;
+			o.ca_file = CERT_PATH;
+			o.cert_file = CLI_CERT[0];
+			o.key_file = CLI_KEY[0];
+			o.session_tickets = 3600;
+			o.max_version = v == 0 ? XTC_TLS_VER_12 : 0;
+			cc = NULL;
+			munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT,
+			    &o, &cc), ==, XTC_OK);
+
+			munit_assert_int(visit(&one, cc, NAME_A, NULL, &ses,
+			    &r) == XTC_OK, ==, tc[i].in[v]);
+			munit_assert_int(visit(&two, cc, NAME_A, NULL, NULL,
+			    &r) == XTC_OK, ==, tc[i].in2[v]);
+			for (proc = 0; proc < 2 && tc[i].in[v]; proc++) {
+				/* The control: servers like the first one,
+				 * in this process and in another. */
+				one.other_process = two.other_process = proc;
+				munit_assert_int(visit(&one, cc, NAME_A, &ses,
+				    NULL, &r), ==, XTC_OK);
+				munit_assert_int(r, ==, 1);
+				munit_assert_int(visit(&two, cc, NAME_A, &ses,
+				    NULL, &r) == XTC_OK, ==, tc[i].in2[v]);
+				munit_assert_int(r, ==, 0);
+			}
+			xtc_tls_ctx_destroy(cc);
+		}
+	}
+	return MUNIT_OK;
+#undef EC_P256
+#undef STRONG
+}
+
 /* Write a file in CRL_DIR, or with a NULL text remove it. */
 static void
 crl_dir_file(const char *name, const char *text)
@@ -1479,7 +1622,7 @@ static MunitResult
 test_crl_dir_contents(const MunitParameter p[], void *d)
 {
 	struct srv a = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	xtc_tls_ctx_t *cc, *own = NULL;
 	struct saved s;
 	int r, can;
@@ -1547,7 +1690,7 @@ static MunitResult
 test_revoked_client(const MunitParameter p[], void *d)
 {
 	struct srv s = { NULL, XTC_TLS_VERIFY_REQUIRE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	char ca[300], cert[300], key[300], crl[300], hdir[300];
 	xtc_tls_opts_t o;
 	xtc_tls_ctx_t *cc = NULL;
@@ -1627,7 +1770,7 @@ test_returning_client(const MunitParameter p[], void *d)
 	xtc_tls_ctx_t *sc = NULL, *cc;
 	unsigned char sess[8192];
 	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	int i;
 
 	(void)p; (void)d;
@@ -1661,7 +1804,7 @@ static MunitResult
 test_session_other_peer(const MunitParameter p[], void *d)
 {
 	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL };
+	    NULL, NULL, NULL, NULL, NULL };
 	xtc_tls_opts_t o;
 	xtc_tls_ctx_t *cc, *lax = NULL, *strict = NULL;
 	struct saved a, l;
@@ -1727,6 +1870,8 @@ static MunitTest tests[] = {
 	{ "/trust_scope", test_trust_scope,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/trust_settings", test_trust_settings,
+	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sni_settings", test_sni_settings,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crl_dir_contents", test_crl_dir_contents,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

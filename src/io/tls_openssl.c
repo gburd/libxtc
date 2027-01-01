@@ -391,11 +391,21 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 		 * mode does NOT follow SSL_set_SSL_CTX in all OpenSSL
 		 * versions, so re-apply it explicitly from the new ctx. */
 		int vmode = SSL_CTX_get_verify_mode(chosen->ssl_ctx);
+		unsigned char id[XTC_TLS_ID_LEN];
+
 		if (SSL_set_SSL_CTX(ssl, chosen->ssl_ctx) == NULL)
 			return SSL_CLIENT_HELLO_SUCCESS;  /* keep current */
 		SSL_set_options(ssl, SSL_CTX_get_options(chosen->ssl_ctx));
 		SSL_set_verify(ssl, vmode, NULL);
-		if (!narrow_versions(ssl, chosen->ssl_ctx)) {
+		/* The peer is checked under the settings of both contexts,
+		 * since groups stays with the one the connection was made
+		 * from.  So a session made here resumes only through two
+		 * contexts like these, and not at either one alone. */
+		memcpy(id, chosen->trust, sizeof id);
+		xtc_tls_id_mix(id, (t != NULL ? t->ctx : c)->trust,
+		    XTC_TLS_ID_LEN);
+		if (SSL_set_session_id_context(ssl, id, sizeof id) != 1 ||
+		    !narrow_versions(ssl, chosen->ssl_ctx)) {
 			*al = SSL_AD_INTERNAL_ERROR;
 			return SSL_CLIENT_HELLO_ERROR;
 		}
