@@ -6,6 +6,31 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a thread that outlived a slab cache could be handed the next cache's memory from the old one
+
+Each thread keeps a small magazine of free slots for a cache it uses,
+and found it by the cache's address.  `xtc_slab_destroy` emptied only
+the calling thread's magazine.  A thread that lived on kept its
+magazine for the dead cache, with slots in chunks that were unmapped,
+and when the next cache was given the same address its
+`xtc_slab_alloc` returned one of those slots.
+
+Every lock manager has a slab for its lock entries, so the public lock
+API was enough: a worker that takes and drops 8 locks in each of a
+series of managers that another thread creates and destroys died with
+SIGSEGV in the second manager, 3 runs of 3.  When the worker itself
+destroyed each manager, 2,000 passed.  lts/2.9 and lts/2.1 have the
+same code.
+
+A cache now has a number that is never used again, and a magazine is
+found by that number, so one that outlives its cache matches nothing.
+A thread's table holds 8 magazines; when it is full, the ones of
+destroyed caches are dropped to make room.  The fast path compares a
+number where it compared an address, and costs the same.  `test_slab`
+(`/m11/slab/magazine_outlives_cache`) gives every cache one address,
+and on the old library a long-lived thread's second cache hands it
+four objects that are not the cache's.
+
 ## FIXED (main): a reap of every slab cache could walk into one being destroyed
 
 `xtc_slab_reap_all` walks the list of live caches and reaps each one.

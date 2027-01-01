@@ -193,6 +193,11 @@ writes at most
 bytes; initialize the stats with
 .Dv XTC_SLAB_STAT_INIT .
 .Pp
+.Fn xtc_slab_destroy
+frees the cache and every chunk, so every object still held is gone.
+No other thread may be in a call on the cache or make one later.
+Threads that used the cache may live on and use other caches.
+.Pp
 .Fn xtc_slab_alloc
 returns a fresh object pointer or NULL on OOM.
 .Fn xtc_slab_free
