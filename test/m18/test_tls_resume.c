@@ -42,6 +42,10 @@
  *	                            not resume where more is asked; one from
  *	                            a context with the same settings in
  *	                            another process does
+ *	  trust_settings            a session resumes at a new context with
+ *	                            the same settings, and not at one that
+ *	                            differs in any single setting that
+ *	                            decides trust
  *	  returning_client          a client with a certificate comes back to
  *	                            a server that checks it
  *	  session_other_peer        a client does not trade its own checks
@@ -1034,6 +1038,10 @@ struct srv {
 	int64_t               cache;
 	int                   other_process;   /* serve from a forked child */
 	xtc_tls_ctx_t        *ctx;    /* serve from this one; NULL = a new one */
+	int                   own_cert;   /* present CLI_CERT[0] instead */
+	const char           *cipher_list;
+	const char           *ciphersuites_13;
+	const char           *groups;
 };
 
 static int
@@ -1042,9 +1050,12 @@ srv_ctx(const struct srv *s, xtc_tls_ctx_t **out)
 	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
 	int rc;
 
-	o.cert_file = CERT_PATH;
-	o.key_file = KEY_PATH;
+	o.cert_file = s->own_cert ? CLI_CERT[0] : CERT_PATH;
+	o.key_file = s->own_cert ? CLI_KEY[0] : KEY_PATH;
 	o.ca_file = s->ca;
+	o.cipher_list = s->cipher_list;
+	o.ciphersuites_13 = s->ciphersuites_13;
+	o.groups = s->groups;
 	o.verify_peer_mode = s->vm;
 	o.max_version = s->max;
 	o.session_tickets = 3600;
@@ -1165,8 +1176,9 @@ visit(const struct srv *s, xtc_tls_ctx_t *cc, const char *host,
 static MunitResult
 test_trust_scope(const MunitParameter p[], void *d)
 {
-	struct srv pub = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL };
-	struct srv req[2];
+	struct srv pub = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL };
+	struct srv req[2], ask;
 	xtc_tls_ctx_t *none, *cert0, *sc = NULL;
 	struct saved ps, rs;
 	int i, r, shares;
@@ -1194,6 +1206,15 @@ test_trust_scope(const MunitParameter p[], void *d)
 		    XTC_OK);
 		munit_assert_int(visit(&req[0], none, NAME_A, NULL, NULL, &r),
 		    !=, XTC_OK);
+		munit_assert_int(visit(&req[0], none, NAME_A, &ps, NULL, &r),
+		    !=, XTC_OK);
+
+		/* A server that only asks for a certificate lets the client
+		 * in without one, and its session says no more than that. */
+		ask = req[0];
+		ask.vm = XTC_TLS_VERIFY_REQUEST;
+		munit_assert_int(visit(&ask, none, NAME_A, NULL, &ps, &r), ==,
+		    XTC_OK);
 		munit_assert_int(visit(&req[0], none, NAME_A, &ps, NULL, &r),
 		    !=, XTC_OK);
 
@@ -1226,6 +1247,81 @@ test_trust_scope(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A client context that checks nothing and keeps sessions. */
+static xtc_tls_ctx_t *
+lax_ctx(int max)
+{
+	xtc_tls_ctx_t *c = NULL;
+
+	munit_assert_int(client_ctx_max(3600, max, &c), ==, XTC_OK);
+	return c;
+}
+
+/*
+ * Save a session at a server with the settings `a' and offer it to a new
+ * one with the settings `b'.  Returns 1 if it resumed, 0 if the client got
+ * a full handshake, and a negative XTC_E_* if the backend does not
+ * implement the settings.
+ */
+static int
+crosses(const struct srv *a, const struct srv *b)
+{
+	xtc_tls_ctx_t *cc, *sc = NULL;
+	struct saved s;
+	int rc, r;
+
+	if ((rc = srv_ctx(b, &sc)) != XTC_OK)
+		return rc;
+	xtc_tls_ctx_destroy(sc);
+	cc = lax_ctx(a->max);
+	munit_assert_int(visit(a, cc, NAME_A, NULL, &s, &r), ==, XTC_OK);
+	munit_assert_int(visit(b, cc, NAME_A, &s, NULL, &r), ==, XTC_OK);
+	xtc_tls_ctx_destroy(cc);
+	return r;
+}
+
+/*
+ * The settings that decide whom a server trusts, one at a time.  The
+ * client is one that every one of these servers accepts, so only whether
+ * the session resumed tells them apart.
+ */
+static MunitResult
+test_trust_settings(const MunitParameter p[], void *d)
+{
+	struct srv a = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL };
+	struct srv b;
+	int i, rc;
+
+	(void)p; (void)d;
+	a.ca = CLI_CERT[0];
+	for (i = 0; i < 2; i++) {
+		a.max = i == 1 ? XTC_TLS_VER_12 : 0;
+		/* The control, and what says that this backend shares ticket
+		 * keys and can report a resumption at all. */
+		if (crosses(&a, &a) != 1)
+			return MUNIT_SKIP;
+
+		b = a; b.vm = XTC_TLS_VERIFY_REQUEST;
+		munit_assert_int(crosses(&a, &b), ==, 0);
+		b = a; b.ca = CLI_CERT[1];
+		munit_assert_int(crosses(&a, &b), ==, 0);
+		b = a; b.own_cert = 1;
+		munit_assert_int(crosses(&a, &b), ==, 0);
+		b = a; b.cipher_list = "ALL:@SECLEVEL=0";
+		rc = crosses(&a, &b);
+		munit_assert_true(rc == 0 || rc == XTC_E_NOSYS);
+		b = a; b.ciphersuites_13 =
+		    "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
+		rc = crosses(&a, &b);
+		munit_assert_true(rc == 0 || rc == XTC_E_NOSYS);
+		b = a; b.groups = "P-256:P-384";
+		rc = crosses(&a, &b);
+		munit_assert_true(rc == 0 || rc == XTC_E_NOSYS);
+	}
+	return MUNIT_OK;
+}
+
 /*
  * A client with a certificate comes back to a server that checks it, with
  * the session it saved, and is served.
@@ -1239,7 +1335,8 @@ test_returning_client(const MunitParameter p[], void *d)
 	struct conn_result r1, r2;
 	xtc_tls_ctx_t *sc = NULL, *cc;
 	unsigned char sess[8192];
-	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL };
+	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL };
 	int i;
 
 	(void)p; (void)d;
@@ -1272,7 +1369,8 @@ test_returning_client(const MunitParameter p[], void *d)
 static MunitResult
 test_session_other_peer(const MunitParameter p[], void *d)
 {
-	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL };
+	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL };
 	xtc_tls_opts_t o;
 	xtc_tls_ctx_t *cc, *lax = NULL, *strict = NULL;
 	struct saved a, l;
@@ -1336,6 +1434,8 @@ static MunitTest tests[] = {
 	{ "/restarted_server", test_restarted_server,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/trust_scope", test_trust_scope,
+	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/trust_settings", test_trust_settings,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/returning_client", test_returning_client,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

@@ -458,8 +458,12 @@ checks the new connection would make: the same
 name, and a context with the same
 .Va verify_peer_mode ,
 .Va ca_file ,
-CRL settings, and
-.Va cert_file .
+CRL settings,
+.Va cert_file ,
+.Va cipher_list ,
+.Va ciphersuites_13 ,
+and
+.Va groups .
 Otherwise
 .Fn xtc_tls_session_set
 still returns
@@ -469,7 +473,7 @@ The platform trust store, used when
 .Va ca_file
 is
 .Dv NULL ,
-is not compared.
+and the TLS library's own configuration file are not compared.
 Bytes that do not begin as the backend's saved sessions do, which
 includes one saved by 2026.12.31 or earlier, are
 .Dv XTC_E_INVAL .
@@ -507,10 +511,14 @@ Loading the same keys into several server processes behind one address
 is how they resume each other's tickets.
 Without that, each process generates its own key and a client that lands
 on a different process cannot resume.
-The processes must also have the same role, verify mode,
+The processes must also have the same verify mode,
 .Va cert_file ,
 .Va ca_file ,
-and CRL settings.
+CRL settings,
+.Va cipher_list ,
+.Va ciphersuites_13 ,
+and
+.Va groups .
 What counts is the contents of the files, not their paths.
 A server resumes only a session from a context that would have made the
 same checks, so a client that proved nothing to one listener cannot use

@@ -393,7 +393,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
-	xtc_tls_trust_id(c->trust, role, c->verify, opts);
+	xtc_tls_trust_id(c->trust, c->verify, opts);
 	mbedtls_ssl_config_init(&c->conf);
 	mbedtls_x509_crt_init(&c->cert);
 	mbedtls_pk_init(&c->pkey);
@@ -528,7 +528,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 done:
 	/* Session resumption (2.5, report 29.5).  Off unless asked; after
 	 * `done:` so a NULL opts lands here too. */
-	xtc_tls_trust_settle(c->trust, role, c->verify, opts);
+	xtc_tls_trust_settle(c->trust, c->verify, opts);
 	if ((rc = mbed_apply_resumption(c, opts)) != XTC_OK)
 		goto fail;
 	*out = c;

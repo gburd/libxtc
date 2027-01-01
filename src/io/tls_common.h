@@ -99,9 +99,12 @@ xtc_tls_alpn_wire_ok(const char *wire)
  * whom it trusts and who it is, and a session is resumed only where the
  * id is the same: a server context seals the id into its sessions or its
  * ticket keys, and a client connection compares it before it offers a
- * saved session.  The id comes from the files' contents, so processes
- * with the same settings have the same one.  The platform's trust store
- * is not in it.
+ * saved session.  The cipher and group lists are in it because they
+ * decide which certificates are strong enough: @SECLEVEL in OpenSSL's
+ * cipher_list does, and at TLS 1.2 so does a list of groups without a
+ * certificate's curve.  The id comes from the files' contents, so
+ * processes with the same settings have the same one.  The platform's
+ * trust store and the library's own configuration file are not in it.
  * ----------------------------------------------------------------------- */
 #ifndef XTC_TLS_NO_STRUCT
 
@@ -152,27 +155,35 @@ xtc_tls_id_mix_file(unsigned char id[XTC_TLS_ID_LEN], const char *path)
  * zeros if a file's contents cannot be had.
  */
 static inline void
-xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_role_t role,
-    xtc_tls_verify_mode_t vm, const xtc_tls_opts_t *opts)
+xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_verify_mode_t vm,
+    const xtc_tls_opts_t *opts)
 {
-	const char *f[3] = { NULL, NULL, NULL };
+	const char *f[3] = { NULL, NULL, NULL };   /* files: their contents */
+	const char *s[3] = { NULL, NULL, NULL };   /* lists: their text */
 	const char *dir = NULL;
-	unsigned char h[6];
+	unsigned char h[8];
 	int i;
 
 	if (opts != NULL) {
 		f[0] = opts->cert_file;
 		f[1] = opts->ca_file;
 		f[2] = opts->crl_file;
+		s[0] = opts->cipher_list;
+		s[1] = opts->ciphersuites_13;
+		s[2] = opts->groups;
 		dir = opts->crl_dir;
 	}
-	h[0] = (unsigned char)role;
-	h[1] = (unsigned char)vm;
-	for (i = 0; i < 3; i++)
-		h[2 + i] = f[i] != NULL;
-	h[5] = dir != NULL;
+	h[0] = (unsigned char)vm;
+	for (i = 0; i < 3; i++) {
+		h[1 + i] = f[i] != NULL;
+		h[4 + i] = s[i] != NULL;
+	}
+	h[7] = dir != NULL;
 	memset(id, 0, XTC_TLS_ID_LEN);
 	xtc_tls_id_mix(id, h, sizeof h);
+	for (i = 0; i < 3; i++)
+		if (s[i] != NULL)
+			xtc_tls_id_mix(id, s[i], strlen(s[i]));
 	for (i = 0; i < 3; i++)
 		if (f[i] != NULL && !xtc_tls_id_mix_file(id, f[i])) {
 			memset(id, 0, XTC_TLS_ID_LEN);
@@ -191,7 +202,7 @@ xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_role_t role,
  * resumes its own sessions, and no other context's.
  */
 static inline void
-xtc_tls_trust_settle(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_role_t role,
+xtc_tls_trust_settle(unsigned char id[XTC_TLS_ID_LEN],
     xtc_tls_verify_mode_t vm, const xtc_tls_opts_t *opts)
 {
 	static const unsigned char none[XTC_TLS_ID_LEN];
@@ -199,7 +210,7 @@ xtc_tls_trust_settle(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_role_t role,
 	uint64_t own[3];
 	int64_t ns = 0;
 
-	xtc_tls_trust_id(now, role, vm, opts);
+	xtc_tls_trust_id(now, vm, opts);
 	if (memcmp(now, id, sizeof now) == 0 &&
 	    memcmp(now, none, sizeof now) != 0)
 		return;

@@ -922,7 +922,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	(void)pthread_mutex_init(&c->ticket_lock, NULL);
 
 	vm = resolve_verify(role, opts);
-	xtc_tls_trust_id(c->trust, role, vm, opts);
+	xtc_tls_trust_id(c->trust, vm, opts);
 
 	method = (role == XTC_TLS_SERVER)
 	    ? TLS_server_method()
@@ -1109,7 +1109,7 @@ done:
 	 * the hardening default stays, and a NULL opts lands here too, which
 	 * is why this is after `done:` rather than in the block above.
 	 */
-	xtc_tls_trust_settle(c->trust, role, vm, opts);
+	xtc_tls_trust_settle(c->trust, vm, opts);
 	if ((rc = openssl_apply_resumption(c, opts)) != XTC_OK) {
 		xtc_tls_ctx_destroy(c);
 		return rc;
