@@ -1789,6 +1789,15 @@ alt_thread(void *arg)
 	if (have && (ss.ss_flags & SS_DISABLE) == 0 && after.ss_sp != ss.ss_sp)
 		return (void *)3; /* replaced */
 	alt_guards = after.ss_sp == ss.ss_sp ? NULL : after.ss_sp;
+	if (alt_guards != NULL) {
+		/* Out of use, then installed again: the same stack. */
+		after.ss_flags = SS_DISABLE;
+		(void)sigaltstack(&after, NULL);
+		if (xtc_fault_guard_install() != XTC_OK ||
+		    sigaltstack(NULL, &after) != 0 ||
+		    after.ss_sp != alt_guards)
+			return (void *)5;
+	}
 	if ((after.ss_flags & SS_DISABLE) != 0 || after.ss_size < 16384)
 		return (void *)4; /* no usable stack */
 	if (have) {

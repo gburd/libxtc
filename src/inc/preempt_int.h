@@ -30,8 +30,8 @@
  * yield while it is > 0 (it defers).  __xtc_unsafe_enter/leave bracket
  * such a region; __xtc_unsafe_depth reads the current depth.  The fault
  * handler uses it too, so a fault inside the allocator or under a library
- * lock is not contained, and so does the crash dump, which then leaves out
- * the listing that needs those locks.
+ * lock is not contained, and so does the crash dump, whose listing of the
+ * loops and procs then waits on none of those locks.
  *
  * PUBLIC: void __xtc_unsafe_enter __P((void));
  * PUBLIC: void __xtc_unsafe_leave __P((void));

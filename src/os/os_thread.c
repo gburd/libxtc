@@ -143,7 +143,6 @@ __os_thread_altstack(void)
 	size_t guard = altstack_guard();
 	stack_t ss;
 	char *base;
-	int rc;
 
 	if (sigaltstack(NULL, &ss) == 0 && (ss.ss_flags & SS_DISABLE) == 0 &&
 	    ss.ss_size >= ALTSTACK_MIN)
@@ -151,25 +150,25 @@ __os_thread_altstack(void)
 	(void)__os_call_once(&altstack_once, altstack_key_init);
 	if (!altstack_key_ok)
 		return XTC_E_INTERNAL;
-	base = mmap(NULL, guard + ALTSTACK_SIZE, PROT_NONE,
-	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (base == MAP_FAILED)
-		return XTC_E_NOMEM;
+	/* One mapping for a thread: it is here already if something took the
+	 * stack out of use since. */
+	base = pthread_getspecific(altstack_key);
+	if (base == NULL) {
+		base = mmap(NULL, guard + ALTSTACK_SIZE, PROT_NONE,
+		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (base == MAP_FAILED)
+			return XTC_E_NOMEM;
+		if (mprotect(base + guard, ALTSTACK_SIZE,
+		        PROT_READ | PROT_WRITE) != 0 ||
+		    pthread_setspecific(altstack_key, base) != 0) {
+			(void)munmap(base, guard + ALTSTACK_SIZE);
+			return XTC_E_NOMEM;
+		}
+	}
 	memset(&ss, 0, sizeof ss);
 	ss.ss_sp = base + guard;
 	ss.ss_size = ALTSTACK_SIZE;
-	rc = mprotect(ss.ss_sp, ALTSTACK_SIZE, PROT_READ | PROT_WRITE) != 0 ?
-	    XTC_E_NOMEM :
-	    sigaltstack(&ss, NULL) != 0 ? XTC_E_INTERNAL : XTC_OK;
-	if (rc != XTC_OK) {
-		(void)munmap(base, guard + ALTSTACK_SIZE);
-		return rc;
-	}
-	if (pthread_setspecific(altstack_key, base) != 0) {
-		altstack_free(base);
-		return XTC_E_NOMEM;
-	}
-	return XTC_OK;
+	return sigaltstack(&ss, NULL) == 0 ? XTC_OK : XTC_E_INTERNAL;
 #endif
 }
 
