@@ -48,6 +48,7 @@ int __xtc_net_close_charged __P((int));
 int __xtc_net_frame_marked __P((const uint8_t *, size_t *));
 int __xtc_net_recv_frame_fd __P((int, void **, size_t *, size_t, int64_t, int *));
 int __xtc_net_recv_frame_mark __P((int, void **, size_t *, size_t, int64_t, int *));
+int __xtc_net_send_frame_deadline __P((int, const void *, size_t, int64_t));
 int __xtc_net_send_frame_fd __P((int, const void *, size_t, int));
 int __xtc_net_send_frame_marked __P((int, const void *, size_t));
 int __xtc_tls_fd __P((const xtc_tls_t *));
