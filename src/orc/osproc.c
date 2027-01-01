@@ -90,6 +90,7 @@ struct xtc_osproc {
 	int   pidfd;       /* Linux pidfd for pollable exit, or -1 */
 	int   reaped;      /* 1 once waitpid has collected the child */
 	int   status;      /* raw waitpid status, valid when reaped */
+	_Atomic int in_call; /* see xtc_osproc_call */
 
 	/* Deterministic-simulation model.  Under sim there is no real OS
 	 * process (a fork'd child runs on the real scheduler/clock, outside
@@ -636,18 +637,53 @@ xtc_osproc_isolated_spawn(const char *name, int (*fn)(int, void *),
 	return xtc_osproc_spawn(&o, out);
 }
 
+/* io_net.c */
+int __xtc_net_send_frame_deadline(int fd, const void *buf, size_t len,
+    int64_t deadline_ns);
+
+/*
+ * The frames carry no request id (a worker may write them by hand), so
+ * the only thing that pairs a reply with its request is that the channel
+ * holds no other.  p->in_call is therefore set from before the first
+ * byte is sent until the reply is complete.  Any other way out of the
+ * call, the caller killed in its wait included, leaves it set, and the
+ * handle answers XTC_E_INVAL from then on rather than hand a later
+ * request an earlier one's reply.
+ */
 int
 xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
                 void **reply, size_t *reply_len, size_t max_reply,
                 int64_t timeout_ns)
 {
+	int64_t deadline = -1, now = 0, left = timeout_ns;
 	int fd, rc;
-	if (p == NULL) return XTC_E_INVAL;
+
+	if (p == NULL || reply == NULL || reply_len == NULL ||
+	    (req == NULL && req_len > 0) || req_len > 0xFFFFFFFFu)
+		return XTC_E_INVAL;
+	*reply = NULL;
+	*reply_len = 0;
 	fd = xtc_osproc_ctrl_fd(p);
 	if (fd < 0) return XTC_E_INVAL;
-	if ((rc = xtc_net_send_frame(fd, req, req_len)) != XTC_OK)
-		return rc;
-	return xtc_net_recv_frame(fd, reply, reply_len, max_reply, timeout_ns);
+	if (atomic_exchange_explicit(&p->in_call, 1,
+	        memory_order_acq_rel))
+		return XTC_E_INVAL;
+	if (timeout_ns >= 0) {
+		(void)__os_clock_mono(&now);
+		deadline = timeout_ns > INT64_MAX - now ? INT64_MAX :
+		    now + timeout_ns;
+	}
+	rc = __xtc_net_send_frame_deadline(fd, req, req_len, deadline);
+	if (rc == XTC_OK) {
+		if (timeout_ns > 0) {
+			(void)__os_clock_mono(&now);
+			left = deadline > now ? deadline - now : 0;
+		}
+		rc = xtc_net_recv_frame(fd, reply, reply_len, max_reply, left);
+	}
+	if (rc == XTC_OK)
+		atomic_store_explicit(&p->in_call, 0, memory_order_release);
+	return rc;
 }
 
 int

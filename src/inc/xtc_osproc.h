@@ -158,8 +158,26 @@ XTC_API int xtc_osproc_isolated_spawn(const char *name,
 
 /* Parent side: send a request frame to the worker and park for its
  * reply frame (allocated with the xtc allocator; free with xtc_free).
- * max_reply caps the reply (0 = uncapped).  Returns XTC_OK, XTC_E_AGAIN
- * on timeout, or XTC_E_*.  Requires a control socket.
+ * max_reply caps the reply (0 = uncapped).  timeout_ns: -1 waits until
+ * the reply is complete, 0 tries once, a positive value bounds the whole
+ * call, the send of the request included.  0 is of little use here: the
+ * worker has had no time to answer, so the call nearly always fails, and
+ * then costs the worker (below).  Requires a control socket.  Returns
+ * XTC_OK, XTC_E_AGAIN when the wait runs out, XTC_E_INVAL for a bad
+ * argument, a worker that has closed the socket, and as below,
+ * XTC_E_RANGE for a reply over max_reply, or XTC_E_*.  After a failure
+ * *reply is NULL and *reply_len is 0, unless one of the two was NULL or
+ * req was bad.
+ *
+ * NB: a call that fails once it has begun to send, by its timeout above
+ * all, ends the handle's use for calls: the worker may still answer, and
+ * nothing in the frames would tell that reply from the next one.  Every
+ * later call returns XTC_E_INVAL.  Replace the worker (xtc_osproc_signal,
+ * _wait, _destroy, and a new spawn).  A caller killed in the call
+ * counts, and so does a second fiber that calls while the first one's
+ * call is in progress: that second call is XTC_E_INVAL and the first is
+ * not disturbed.  Through 2.1.15 the next call returned the earlier
+ * request's reply, and the timeout did not bound the send.
  *
  * PUBLIC: int xtc_osproc_call __P((xtc_osproc_t *, const void *, size_t, void **, size_t *, size_t, int64_t));
  */
