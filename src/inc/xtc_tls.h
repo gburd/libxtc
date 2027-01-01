@@ -228,7 +228,8 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *   min_version  Minimum TLS version to accept.  Use XTC_TLS_VER_12
  *                or XTC_TLS_VER_13.  0 means TLS 1.2; on OpenSSL it
  *                means the library's own default, which a system's
- *                openssl.cnf can set.
+ *                openssl.cnf can set, and @SECLEVEL=0 in cipher_list
+ *                lowers to TLS 1.0.
  *
  *   max_version  Maximum TLS version to offer.  0 means the newest the
  *                backend has (TLS 1.3; 1.2 on SChannel).  A value that
@@ -273,7 +274,10 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *                a server sends (see xtc_tls_session_get).  A ticket
  *                older than this is refused and the client falls back to
  *                a full handshake, so it bounds how long a stolen ticket
- *                is worth anything.  SECURITY: read the "Session
+ *                is worth anything.  But on wolfSSL, and on mbedTLS at
+ *                TLS 1.3, a resumed connection gets a ticket with a new
+ *                lifetime, so a client that keeps coming back is never
+ *                checked again.  SECURITY: read the "Session
  *                resumption" notes in xtc_tls(3) before turning this on.
  *
  *   session_cache_size  Entries in a SERVER's session-ID cache; 0 (the

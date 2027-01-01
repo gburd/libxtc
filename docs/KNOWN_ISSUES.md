@@ -6,6 +6,23 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## OPEN: on wolfSSL, and on mbedTLS at TLS 1.3, resuming renews a ticket's lifetime
+
+`session_tickets` is how long a ticket is good for.  A connection that
+resumes can get a new ticket, and on these two the new one starts a new
+lifetime.  With 3 seconds, a client that saved each new session was still
+resuming after 9 to 10 seconds.  A resumed handshake shows no
+certificate, so such a client is never checked again, although its
+certificate has expired or been revoked since.  OpenSSL, GnuTLS, and
+mbedTLS at TLS 1.2 stop at the first ticket's end.
+
+Both libraries write the ticket themselves and put the current time in
+it.  Carrying the first ticket's time along would take a ticket callback
+of our own on each, which is not written.  Until then, a server that must
+check again makes a new context with new ticket keys; `xtc_tls.h` and
+xtc_tls(3) say so.  lts/2.9 has it as well.  lts/2.1 has no
+`session_tickets`.
+
 ## FIXED (main): a TLS handshake started by a read or a write skipped a check
 
 On two backends part of the peer's check was in `xtc_tls_handshake`
@@ -169,7 +186,9 @@ and not a change made on purpose.
 What changes for a caller: tickets issued before the upgrade do not
 resume after it, and a session saved with `xtc_tls_session_get` before
 it is `XTC_E_INVAL` from `xtc_tls_session_set`.  Saved sessions are 68
-bytes longer.  A process that replaces its
+bytes longer.  Servers that share ticket keys but not every setting in
+the list above, for instance because each has its own certificate, run
+full handshakes for each other's clients.  A process that replaces its
 certificate, CA, or CRL file, or changes a file in `crl_dir`, and
 builds a new context stops resuming the old one's sessions.  That is how
 a revocation reaches a client that has a saved session: the context that
@@ -267,8 +286,10 @@ in an allowlist policy file as well.  `test_tls_server` `/system_policy`
 checks the allowlist, because GnuTLS's call for appending to the default
 ignores it (3.8.9).
 
-A peer that speaks only TLS 1.0 or 1.1 can no longer connect.  OpenSSL,
-LibreSSL, BoringSSL, and mbedTLS passed the same test before the change.
+A peer that speaks only TLS 1.0 or 1.1 can no longer connect, and a
+GnuTLS server with a `min_version` of TLS 1.3 now accepts a client that
+speaks only 1.3, which it refused.  OpenSSL, LibreSSL, BoringSSL, and
+mbedTLS passed the same test before the change.
 lts/2.9 and lts/2.1 have both defects.
 
 `test_tls_server` `/version_floor` sends a server a TLS 1.0, 1.1, and
