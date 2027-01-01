@@ -344,7 +344,7 @@ A timed wait made on that thread outside a fiber
 .Po Fn xtc_notify_wait , Fn xtc_future_wait , a lock with a timeout Pc
 never sleeps, because virtual time cannot pass while the only thread is
 blocked: it expires at once with
-.Er XTC_E_AGAIN
+.Er XTC_E_TIMEDOUT
 and reads no wall clock.
 Outside a run
 .Fn xtc_sim_external_begin

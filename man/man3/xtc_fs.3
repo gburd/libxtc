@@ -600,15 +600,15 @@ with its attributes changed.
 .Fn xtc_fs_watch_wait
 returns
 .Dv XTC_OK
-when something changed since the last wait (or the open), and
-.Dv XTC_E_AGAIN
+when something changed since the last wait (or the open),
+.Dv XTC_E_TIMEDOUT
 when
 .Fa timeout_ns
-.Po Dv XTC_FOREVER ,
-.Dv XTC_NOWAIT ,
-or a bound
-.Pc
-ran out first.
+ran out first, and
+.Dv XTC_E_AGAIN
+for an
+.Dv XTC_NOWAIT
+that found no change.
 Once the watched directory is removed or renamed away, the wait returns
 .Dv XTC_E_NOTFOUND ,
 on every platform, and so does every later wait on that watch; a
