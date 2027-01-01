@@ -53,6 +53,7 @@ win_mmap_anon(size_t sz)
 #  define munmap(p, sz)  ((void)(sz), _aligned_free(p), 0)
 #else
 #  include <sys/mman.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #endif
 
@@ -460,6 +461,72 @@ test_reap(const MunitParameter p[], void *d)
 	xtc_slab_destroy(s);
 	return MUNIT_OK;
 }
+
+#if !defined(_WIN32)
+/* Reaps every cache in a loop until told to stop. */
+static _Atomic int g_ra_stop;
+
+static void *
+ra_reaper(void *arg)
+{
+	(void)arg;
+	while (!atomic_load_explicit(&g_ra_stop, memory_order_seq_cst))
+		(void)xtc_slab_reap_all();
+	return NULL;
+}
+
+/*
+ * A fork while another thread holds the lock of the list of caches, which
+ * a reap of every cache does for its whole walk.  The child has no such
+ * thread, and creating a cache, a thread's exit, and a destroy each take
+ * that lock there.  A child that waits for it is killed by its alarm.
+ */
+static void *
+fk_user(void *arg)
+{
+	xtc_slab_free(arg, xtc_slab_alloc(arg));
+	return NULL;
+}
+
+static MunitResult
+test_fork_while_reaping(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_DEFAULT;
+	xtc_slab_t *s[100], *c;
+	pthread_t th;
+	pid_t pid;
+	int i, st;
+	(void)p; (void)d;
+#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;   /* its runtime allows no thread after this fork */
+#endif
+	opts.name = "fork-reaping"; opts.obj_size = 64;
+	for (i = 0; i < 100; i++)
+		munit_assert_int(xtc_slab_create(&opts, &s[i]), ==, XTC_OK);
+	atomic_store_explicit(&g_ra_stop, 0, memory_order_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, ra_reaper, NULL), ==, 0);
+	for (i = 0; i < 20; i++) {
+		(void)__os_sleep_ns(200000);
+		munit_assert_int((int)(pid = fork()), >=, 0);
+		if (pid == 0) {
+			(void)alarm(10);
+			if (xtc_slab_create(&opts, &c) != XTC_OK ||
+			    pthread_create(&th, NULL, fk_user, c) != 0 ||
+			    pthread_join(th, NULL) != 0)
+				_exit(1);
+			xtc_slab_destroy(c);
+			_exit(0);
+		}
+		munit_assert_int((int)waitpid(pid, &st, 0), ==, (int)pid);
+		munit_assert_int(st, ==, 0);
+	}
+	atomic_store_explicit(&g_ra_stop, 1, memory_order_seq_cst);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	for (i = 0; i < 100; i++)
+		xtc_slab_destroy(s[i]);
+	return MUNIT_OK;
+}
+#endif
 
 /* ----- Redzone catches overrun -------------------------------- */
 
@@ -1217,6 +1284,9 @@ static MunitTest tests[] = {
 	{ "/oom_fail",         test_oom_fail,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lock_hold_preempt_safe", test_lock_hold_preempt_safe, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reap",             test_reap,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/fork_while_reaping", test_fork_while_reaping, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/redzone",          test_redzone,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/redzone_alignment", test_redzone_alignment, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/audit",            test_audit,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -6,6 +6,22 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a forked child could hang when it created or destroyed a slab cache
+
+The list of live slab caches has a lock, which a create, a destroy, and
+a reap of every cache take.  If another thread held it when a process
+forked, the child inherited it locked, and the thread that would unlock
+it does not exist there.  The child then hung at the first cache it
+created or destroyed, or at the first loop or lock manager, which have
+caches of their own.  A process that runs `xtc_slab_reaper_spawn` or the
+memory-pressure listener is the likely one.  2.1.15 has it, and 2.9 and
+later do not.
+
+A child now starts with a fresh lock and an empty list.  So a reap of
+every cache in the child reaches only the caches the child created;
+caches it inherited still work.  `test_slab`
+(`/m11/slab/fork_while_reaping`) covers it.
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
