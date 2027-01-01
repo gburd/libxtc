@@ -2160,10 +2160,11 @@ Since then, on macOS, the guard's handler returns from a fault it
 contains, and a frame armed with less than 4 KiB of stack left is not
 honoured; before, the handler did not return and such a frame was
 honoured.
-On a macOS build whose fibers run on ucontext
-.Pq every Intel Mac, and Fl -with-coro=ucontext
-every fiber switch still does; see
+On a macOS build whose fibers run on ucontext every fiber switch
+still does; see
 .Sx CAVEATS .
+Through v2026.12.31 that was every x86-64 macOS build; the
+default there is now fcontext, as on arm64.
 .Sh CAVEATS
 On macOS
 .Xr sigprocmask 2
@@ -2172,9 +2173,7 @@ sets the signal mask of every thread of the process, and
 calls it.
 A build whose fibers run on the ucontext substrate switches them with
 .Xr swapcontext 3 :
-every x86-64 build
-.Pq every Intel Mac ,
-any build configured
+a build configured
 .Fl -with-coro=ucontext ,
 and the single-file amalgamation.
 On such a build, once a fiber has run, every thread of the process has
@@ -2186,5 +2185,5 @@ or a
 .Xr kqueue 2
 .Dv EVFILT_SIGNAL
 filter, still receives them.
-A default build on Apple silicon switches fibers on fcontext and is
-not affected.
+A default build, on arm64 or x86-64, switches fibers on fcontext and
+is not affected.

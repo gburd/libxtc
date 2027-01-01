@@ -24,8 +24,10 @@ spread whatever mask the loop's thread had.  lts/2.9 and lts/2.1 have
 the same code.
 
 This entry is about a build whose fibers run on fcontext, which on
-macOS is arm64 by default.  On a ucontext build, which is every Intel
-Mac, the OPEN entry below applies and the masks are still lost.
+macOS is the default.  Through v2026.12.31 the default on x86-64 was
+ucontext.  On a ucontext build the entry "on a macOS ucontext build
+every fiber switch blocks every signal in every thread" below applies,
+and the masks are still lost.
 
 Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
 and one loop on a second thread: the main thread's mask became the
@@ -212,12 +214,16 @@ are skipped as before, and `/fault_recovery_unpoisons`, which
 contains a fault under it, passes through the new path.
 
 The x86-64 half of the macOS change was run only under Rosetta 2 on
-an arm64 host, where the fault tests pass; an Intel Mac has the next
-entry's defect in any case.
+an arm64 host, where the fault tests pass.  Through v2026.12.31 an
+Intel Mac had the next entry's defect in any case.
 
-## OPEN: on a macOS ucontext build every fiber switch blocks every signal in every thread
+## FIXED (main) for the default build, OPEN where ucontext is chosen: on a macOS ucontext build every fiber switch blocks every signal in every thread
 
-**Status:** open on main, lts/2.9, and lts/2.1.
+**Status:** on main, after v2026.12.31, a default macOS build no longer
+uses ucontext on either architecture (below); that release and every one
+before it have the defect on x86-64.  Still open on main for a build
+configured `--with-coro=ucontext` and for the single-file
+amalgamation, and open on lts/2.9 and lts/2.1.
 
 A build whose fibers run on the ucontext substrate switches them with
 `swapcontext`.  On macOS `swapcontext` puts the incoming context's
@@ -232,11 +238,12 @@ and the rest in every thread, the embedder's signal-handling thread
 included.  No proc has to exit or fault, and the two fixes above do
 not help.
 
-The builds that have it: macOS on x86-64 by default, so every Intel
-Mac (libxtc has no fcontext for Mach-O on x86-64); macOS on arm64 when
-configured `--with-coro=ucontext`; and the single-file amalgamation on
-macOS, which always uses ucontext.  A default build on Apple silicon
-has used fcontext since 1.23.1 and does not have it.
+The builds that had it: macOS on x86-64 by default, so every Intel
+Mac (libxtc had no fcontext for Mach-O on x86-64); either
+architecture when configured `--with-coro=ucontext`; and the
+single-file amalgamation on macOS, which always uses ucontext.  A
+default build on Apple silicon has used fcontext since 1.23.1 and
+does not have it.
 
 Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
 and one loop on a second thread that has every signal blocked.  On a
@@ -244,18 +251,41 @@ and one loop on a second thread that has every signal blocked.  On a
 blocked after a proc that only returned, after one that yielded a
 hundred times and returned, and after each kind of exit.  An x86-64
 build of the same tree, which takes ucontext by default, did the same
-when run under Rosetta 2 on that host.  It was not run on an Intel
-Mac.
+when run under Rosetta 2 on that host.  On CI's x86-64 macOS runner the
+same tree's `test_thread_sigmask` got none of its 200 signals on the
+main thread.
 
 Nothing libxtc does after `swapcontext` can put the other threads'
-masks back.  The cure is to not switch fibers with it: an fcontext
-for Mach-O on x86-64, which libxtc does not have.  Until then an
-application on such a build cannot keep a signal open in any thread
-once a fiber has run, so a signal handler does not run.  Two ways of
-taking a signal do not need it open, and both received a
-process-directed `SIGTERM` on the arm64 ucontext build after a fiber
-had run, where a handler on the main thread did not: `sigwait` on a
-thread of the application's own, and a kqueue `EVFILT_SIGNAL` filter.
+masks back.  The cure is to not switch fibers with it.
+`src/os/asm/fctx_x86_64_sysv_macho.S` is an fcontext for Mach-O on
+x86-64: the instructions and the saved-context layout of the ELF
+file, in the Mach-O assembler dialect.  `src/inc/coro_select.h` now
+picks fcontext on macOS x86-64 as it does on arm64, so a default
+macOS build makes no `swapcontext` call.
+
+Run as an x86-64 build under Rosetta 2 on an arm64 host, since no
+Intel Mac was to hand: the library imports no `swapcontext`; none of
+the nine ways a proc can end changes the main thread's mask, where
+all nine did on that build before; a `SIGTERM` handler on the main
+thread runs after a fiber has run; `test_proc`'s two mask tests,
+which skip on ucontext, run and pass 200 of 200 each;
+`test_thread_sigmask` sees its 200 signals on the main thread in 20
+of 20 runs, where it saw none; and `test_fctx`, the test of the bare
+primitives, which was a skip on macOS, passes 30 of 30.  Rosetta 2
+translates the instructions and builds the signal frames itself, so
+those runs say nothing of a real processor or the x86-64 kernel.  CI's
+x86-64 macOS runner then ran the whole suite once on this substrate and
+passed: the two mask tests run, `test_thread_sigmask` gets its 200
+signals on the main thread where the release before got none, and the
+contained-fault, stack-guard, and floating-point-state tests pass.
+
+A build that still chooses ucontext on macOS keeps the defect: an
+application on it cannot keep a signal open in any thread once a
+fiber has run, so a signal handler does not run.  Two ways of taking
+a signal do not need it open, and both received a process-directed
+`SIGTERM` on the arm64 ucontext build after a fiber had run, where a
+handler on the main thread did not: `sigwait` on a thread of the
+application's own, and a kqueue `EVFILT_SIGNAL` filter.
 
 `test_thread_sigmask` printed "SKIP: no signals were delivered
 (timing)" when none of its 200 signals reached the main thread.  On
@@ -3446,14 +3476,15 @@ of `xtc_xproc_spawn`, was never large.
 A fiber's rounding mode, flush-to-zero and denormals-are-zero settings,
 and the sticky exception flags it raised, leaked to whichever fiber ran
 next on the thread, and the fiber came back with that fiber's modes.  On
-macOS x86-64 libxtc runs fibers on `swapcontext` (there is no Mach-O
-x86-64 fcontext), and Darwin's x86-64 `swapcontext`, unlike glibc's,
+macOS x86-64 libxtc ran fibers on `swapcontext` (there was no Mach-O
+x86-64 fcontext then), and Darwin's x86-64 `swapcontext`, unlike
+glibc's,
 keeps neither MXCSR nor the x87 control word: a plain
 `getcontext`/`makecontext`/`swapcontext` program with no libxtc shows a
 fresh context starting with its resumer's modes.  So
 `xtc_preempt_involuntary(3)`'s "per fiber on both substrates" was false
 there, and `test_async /C10_fp_env_per_fiber` failed on every release
-that ran on it; CI's macOS job runs on arm64 only, where fibers use
+that ran on it; CI's macOS job ran on arm64 only then, where fibers use
 fcontext, which saves FPCR and FPSR.
 
 The ucontext substrate now saves MXCSR and the x87 control word on each
@@ -10227,28 +10258,29 @@ decision, not a TODO.
 
 ## RESOLVED: macOS now in CI
 
-The `macos` GitHub Actions job (macos-latest, Apple Silicon) builds and
+The `macos` GitHub Actions job (macos-latest on arm64 and
+macos-15-intel on x86-64) builds and
 runs the full C munit suite every commit -- kqueue backend, fcontext
-substrate (the runner is arm64), GCD dispatch semaphores.  Standing it
+substrate, GCD dispatch semaphores.  Standing it
 up fixed six real portability bugs (Darwin feature macro, rwlock
 storage size, unnamed semaphores, _SC_NPROCESSORS_ONLN, hardcoded -lrt,
 lrlock slot reclamation teardown order).
 
 
-## Apple Silicon (macOS arm64): now defaults to the fcontext substrate (macOS x86-64 still ucontext)
+## Apple Silicon (macOS arm64): now defaults to the fcontext substrate
 
 **Status:** RESOLVED for Apple Silicon as of 1.23.x -- macOS/arm64 now
 defaults to the hand-written fcontext coroutine substrate, closing the
-per-switch performance gap.  macOS *x86-64* still uses ucontext (there
-is no Mach-O x86-64 fcontext assembly), and involuntary preemption
-remains Linux-only everywhere on macOS (see below).
+per-switch performance gap.  macOS *x86-64* used ucontext until main
+gained a Mach-O x86-64 fcontext (the entry named above), and
+involuntary preemption remains Linux-only everywhere on macOS (see
+below).
 
 `src/os/asm/fctx_aarch64_aapcs_macho.S` provides the AAPCS64
 make/jump_fcontext in the Mach-O assembler dialect (leading-underscore
 symbols, `.p2align`, no ELF-only directives), byte-identical in register
-discipline to the ELF variant.  `src/evt/coro_fctx.c` and
-`src/evt/coro_uctx.c` select it as the default on `__APPLE__ &&
-__aarch64__` (equivalent to `-DXTC_CORO_FORCE_FCTX`); build with
+discipline to the ELF variant.  `src/inc/coro_select.h` selects it as
+the default on macOS (equivalent to `-DXTC_CORO_FORCE_FCTX`); build with
 `-DXTC_CORO_FORCE_UCONTEXT` to fall back to `swapcontext`.  This removes
 the per-switch `sigprocmask` syscall (measured on Apple M-series:
 ~34 us/task-switch on ucontext under `bench_million_tasks.c` at 1M
@@ -10265,14 +10297,18 @@ Linux-only: it needs a per-thread `SIGVTALRM`-class timer
 yield point will not be involuntarily interrupted.  See
 `man/man3/xtc_preempt.3` for the per-platform statement.
 
-**Deliberately not done.**  A macOS x86-64 Mach-O fcontext variant: the
-ucontext path there is correct, only slower per switch, and Apple has
-moved to arm64, so the assembly would be written for a shrinking
-platform (CI's `macos-latest` is arm64, so it would also need a host to
-verify on).  A GCD dispatch-timer or kqueue `EVFILT_TIMER` per-worker
-tick to give Phase-2 preemption a signal source on macOS: possible, and
+**Done since.**  A macOS x86-64 Mach-O fcontext variant was left out
+here on the grounds that the ucontext path was correct and only
+slower.  It was not correct: `swapcontext` on macOS sets every
+thread's signal mask (see "on a macOS ucontext build every fiber
+switch blocks every signal in every thread" above), and the variant
+now exists.
+
+**Deliberately not done.**  A GCD dispatch-timer or kqueue
+`EVFILT_TIMER` per-worker tick to give Phase-2 preemption a signal
+source on macOS: possible, and
 tracked in PLAN.md, but it is a substitute for a primitive the OS does
-not offer rather than a fix to something broken.  Neither changes
+not offer rather than a fix to something broken.  It does not change
 correctness, and the cooperative fallback is honest about what it does.
 
 
@@ -10673,7 +10709,7 @@ src/io/io_kqueue.c).  macOS is deliberately excluded and falls through
 to the blocking-pool offload (the XTC_E_NOSYS path), which is correct
 and never blocks the loop -- Darwin's POSIX AIO does not reliably
 support SIGEV_KEVENT completion on regular files anyway.  The macOS CI
-job (macos-latest, Apple Silicon) builds and runs the full C suite
+job (arm64 and x86-64) builds and runs the full C suite
 green on every commit.
 
 ## RESOLVED: pbt-hegel CI job failed on ubuntu-24.04 with no output

@@ -66,7 +66,7 @@ start with libxtc, it's exqusite!"** -everyone who uses it.
   Windows.
   Linux is exercised on every commit by CI (gcc and clang, plus
   AddressSanitizer, UBSan, and the forced-fcontext substrate that
-  musl uses), as are macOS (Apple Silicon, the kqueue backend +
+  musl uses), as are macOS (arm64 and x86-64, the kqueue backend +
   fcontext substrate, full C munit suite) and Windows/MSVC (xtc.lib,
   a smoke test, and a munit subset on IOCP).  macOS was also
   runtime-verified on a native Apple Silicon host for the first time in
@@ -273,7 +273,7 @@ What's working today:
 |---|---|
 | L0 OS substrate | Linux, macOS, FreeBSD, illumos runtime-verified (macOS natively on Apple Silicon since 2026-11); Windows (MinGW/Clang64/MSVC) runtime-verified on IOCP.  (An AIX/ppc64 OS-layer port compiles in-tree but AIX is NOT supported/maintained -- unverified, off the roadmap.) |
 | L1 I/O | io_uring, epoll, kqueue, poll, select, and illumos event-ports (port_*) runtime-verified (the last on big-endian sparcv9, including its native SIGEV_PORT file-AIO path).  IOCP (Windows) runtime-verified on real hosts: first with MinGW in 2026-06 (loop/task/timer/wakeup/socket-poll/file-AIO), then under MSVC on Windows Server 2022 through 2026-07 to 2026-09, on santorini for native ARM64 and emulated x64 in 2026-11, and on Windows Server 2025 x64 in 2026-11; `docs/KNOWN_ISSUES.md` carries the per-run detail.  AIX pollset COMPILES and is code-reviewed but not yet runtime-verified.  Per-commit CI runs Linux, macOS, FreeBSD, and riscv64 at runtime; Windows CI runs an MSVC smoke test and a munit subset on IOCP. |
-| L2 event runtime | Done.  Single + multi-loop, work stealing, hand-written `fcontext` asm for 7 CPU families (x86_64, aarch64, arm, ppc64le, riscv64, s390x, sparc64; 10 `.S` + 2 MASM variants covering the SysV / MS-PE / Mach-O ABIs) + the ucontext substrate (the default on targets without a selected `fcontext`) + Win32 fibers.  The bare `__xtc_jump_fcontext` swap is ~4.4 ns on x86_64; a full `xtc_yield` -- the consumer-visible cost, including run-queue turn and per-fiber TLS -- measures ~93 ns/op in `bench_micro` (both on a two-socket x86-64 host, libxtc 2.1.1-37). |
+| L2 event runtime | Done.  Single + multi-loop, work stealing, hand-written `fcontext` asm for 7 CPU families (x86_64, aarch64, arm, ppc64le, riscv64, s390x, sparc64; 11 `.S` + 2 MASM variants covering the SysV / MS-PE / Mach-O ABIs) + the ucontext substrate (the default on targets without a selected `fcontext`) + Win32 fibers.  The bare `__xtc_jump_fcontext` swap is ~4.4 ns on x86_64; a full `xtc_yield` -- the consumer-visible cost, including run-queue turn and per-fiber TLS -- measures ~93 ns/op in `bench_micro` (both on a two-socket x86-64 host, libxtc 2.1.1-37). |
 | L3 primitives | Done.  Channels, processes, sync, RCU (with `xtc_rcu_retire_async`, reclaim without a later synchronize), lwlock, lrlock, lockmgr, slab, resource caps, observability (including labelled metric families), a data-parallel fork-join compute pool (`xtc_par`), CPU topology, thread pinning and a thread power class (`xtc_topology`, `xtc_thread_set_cpus`, `xtc_thread_set_qos`), and async path operations (`xtc_aio_open_fd` and the rest) with a directory watch (`xtc_fs_watch_open`). |
 | L4 orchestration | Done.  Supervisors (4 strategies, with a per-child restart backoff, and `xtc_xproc_child_body` to supervise a child PROCESS under the same policy), gen_server, registry, app bringup, hierarchical mctx. |
 | Process groups | Done.  `xtc_pg` (Erlang `:pg`): named, single-node pid groups with join/leave/broadcast; tested in `test/m10/test_pg.c` and under DST.  Cross-node groups await the unbuilt distributed module. |
@@ -307,7 +307,7 @@ GitHub CI runs, on every push to `main` or an `lts/*` branch and on every pull
 request: gcc and clang `make
 check`, AddressSanitizer, UndefinedBehaviorSanitizer, ThreadSanitizer,
 Valgrind, a forced-fcontext (musl coroutine path) build, the DST sim
-tier, the five TLS backends, the examples, **macOS** (Apple Silicon:
+tier, the five TLS backends, the examples, **macOS** (arm64 and x86-64:
 kqueue + fcontext + GCD dispatch semaphores, full C munit suite),
 **FreeBSD** in a VM (clang + kqueue, `gmake check` -- this job gates
 again since the 1.48.0 strand fix), **riscv64** under qemu-user (C +

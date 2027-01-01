@@ -3801,7 +3801,7 @@ are in progress; `BLOCKED` items list their gating dependency.
 | Linux musl      | full pass   | coro_fctx.c (fcontext substrate) covers the missing ucontext; full coroutine stack runs + passes |
 | FreeBSD 15      | full pass   | Re-verified against the current tree: 283/283 munit (clang 19, kqueue, ucontext, OpenSSL); two mdoc errors that FreeBSD mandoc caught were fixed |
 | illumos         | full pass   | Re-verified: 51/52 C suites pass, 0 fail (SunOS 5.11, gcc 13.4, solaris port backend, ucontext, OpenSSL); the earlier TLS-link drift is gone with --with-tls=auto |
-| macOS           | full pass   | In per-commit CI (macos-latest, Apple Silicon): kqueue backend, full munit + DST suite. macOS/arm64 defaults to the hand-written Mach-O fcontext substrate as of 1.23.x (closing the per-switch gap; see (S)19.24 / docs/KNOWN_ISSUES.md); macOS x86-64 still ucontext. |
+| macOS           | full pass   | In per-commit CI (macos-latest, Apple Silicon): kqueue backend, full munit + DST suite. macOS/arm64 defaults to the hand-written Mach-O fcontext substrate as of 1.23.x (closing the per-switch gap; see (S)19.24 / docs/KNOWN_ISSUES.md); macOS x86-64 since the release after v2026.12.31. |
 | AIX             | unsupported | OFF THE ROADMAP -- the in-tree ppc64 port compiles but is never built/run in CI and carries no support commitment (see (S)3.1 and docs/KNOWN_ISSUES.md). |
 
 ### Windows toolchains (santorini host)

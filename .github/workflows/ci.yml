@@ -196,7 +196,7 @@ jobs:
     # Force the ucontext coroutine substrate.  fcontext is the default
     # on Linux x86-64 glibc (and the musl path), so every other job runs
     # it; this keeps the ucontext substrate -- still the default on the
-    # BSDs, illumos, macOS x86-64 and in the amalgamation, and selectable
+    # BSDs and illumos and in the amalgamation, and selectable
     # with --with-coro=ucontext -- tested every commit.
     runs-on: ubuntu-latest
     steps:
@@ -1605,8 +1605,9 @@ jobs:
 
   macos:
     # macOS runtime coverage: kqueue I/O backend + the fcontext coroutine
-    # substrate (macos-latest is arm64, and src/inc/coro_select.h picks
-    # fcontext on Apple arm64: fctx_aarch64_aapcs_macho.S; the other
+    # substrate (src/inc/coro_select.h picks fcontext on macOS:
+    # fctx_aarch64_aapcs_macho.S on arm64, fctx_x86_64_sysv_macho.S on
+    # x86-64; the other
     # fcontext .S files self-gate to empty).  Runs the FULL `make check`
     # (an external Apple-Silicon reviewer confirmed it is green on a
     # stock macOS box once the autoreconf skip-guards landed), under
@@ -1615,10 +1616,12 @@ jobs:
     # packaging regressions (a warning, a shell gate, an install-header
     # gap) are caught in CI instead of by a human on a Mac.
     #
-    # Two legs: arm64 (macos-latest, fcontext) and x86-64 (macos-15-intel),
-    # where fibers run on Darwin's ucontext, whose swapcontext keeps no FP
-    # control state and whose stack probe overshoots a large frame by its
-    # own size.  Three defects lived there because only arm64 ran.
+    # Two legs: arm64 (macos-latest) and x86-64 (macos-15-intel), both on
+    # fcontext.  x86-64 ran on Darwin's ucontext until its swapcontext
+    # was found to set every thread's signal mask at each switch; the
+    # compiler's stack probe there still overshoots a large frame by its
+    # own size.  Three defects lived there because only arm64 ran; the
+    # fourth, the signal masks, showed on this leg as a skipped test.
     strategy:
       fail-fast: false
       matrix:
@@ -1644,9 +1647,8 @@ jobs:
       - name: Coroutine substrate is fcontext
         # Fails if the build fell back to ucontext: the selector says
         # fcontext, the archive defines the Mach-O jump_fcontext, and
-        # nothing in it calls swapcontext.  arm64 only: there is no
-        # Mach-O x86-64 fcontext, so x86-64 runs on ucontext.
-        if: ${{ matrix.os == 'macos-latest' }}
+        # nothing in it calls swapcontext.  Both legs: on macOS
+        # swapcontext sets every thread's signal mask.
         run: |
           printf '%s\n' '#include "coro_select.h"' '#include <stdio.h>' \
             'int main(void) {' '#if defined(XTC_CORO_FCTX)' \

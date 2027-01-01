@@ -15,7 +15,8 @@
  *	  - the libc has no ucontext (musl), or
  *	  - forced: -DXTC_CORO_FORCE_FCTX / configure --with-coro=fctx, or
  *	  - by default on Linux x86-64 and aarch64 with glibc, and on
- *	    Apple arm64.  ucontext's swapcontext makes a rt_sigprocmask
+ *	    macOS (arm64 and x86-64).  ucontext's swapcontext makes a
+ *	    rt_sigprocmask
  *	    system call on every switch (two per round trip), and on Linux
  *	    that call takes the PROCESS-wide sighand lock: with many loops
  *	    every fiber switch in the process serializes on one kernel
@@ -26,7 +27,10 @@
  *	    one switch 1091 -> 136 ns, 16 loops 2.08M -> 8.91M round
  *	    trips/s (ucontext fell from 2.45M at 8 loops).  fcontext has
  *	    the same involuntary-preemption redirect on both
- *	    (coro_preempt.h).
+ *	    (coro_preempt.h).  On macOS the reason is correctness: there
+ *	    swapcontext sets the signal mask with sigprocmask, which
+ *	    changes EVERY thread of the process, so each fiber switch
+ *	    blocked the application's signals in all of its threads.
  *	ucontext is kept by -DXTC_CORO_FORCE_UCONTEXT / --with-coro=ucontext
  *	and in the single-file amalgamation (it cannot carry the .S files).
  */
@@ -39,7 +43,8 @@
 #if !defined(_WIN32) && \
     (!defined(XTC_HAVE_UCONTEXT) || defined(XTC_CORO_FORCE_FCTX) || \
      (!defined(XTC_CORO_FORCE_UCONTEXT) && !defined(XTC_AMALGAMATION) && \
-      ((defined(__APPLE__) && defined(__aarch64__)) || \
+      ((defined(__APPLE__) && \
+        (defined(__aarch64__) || defined(__x86_64__))) || \
        (defined(__linux__) && \
         (defined(__x86_64__) || defined(__aarch64__)) && \
         defined(__GLIBC__)))))
