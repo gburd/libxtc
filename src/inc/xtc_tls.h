@@ -216,11 +216,15 @@ typedef int (*xtc_tls_passphrase_cb_t)(char *buf, int size, void *userdata);
  *                negotiation.
  *
  *   min_version  Minimum TLS version to accept.  Use XTC_TLS_VER_12
- *                or XTC_TLS_VER_13.  0 means "backend default"
- *                (typically TLS 1.2).
+ *                or XTC_TLS_VER_13.  0 means TLS 1.2; on OpenSSL it
+ *                means the library's own default, which a system's
+ *                openssl.cnf can set.
  *
- *   max_version  Maximum TLS version to offer.  0 means "backend
- *                default" (typically TLS 1.3).
+ *   max_version  Maximum TLS version to offer.  0 means the newest the
+ *                backend has (TLS 1.3; 1.2 on SChannel).  A value that
+ *                is not one of the two, in either field, is
+ *                XTC_E_INVAL; OpenSSL also takes the other versions it
+ *                knows.
  *
  * Additions (all optional; a zeroed addition behaves as before 1.24 --
  * except that since 1.50 a zeroed CLIENT opts verifies the server):

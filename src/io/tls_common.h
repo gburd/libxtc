@@ -168,4 +168,23 @@ __xtc_tls_opts_in(const xtc_tls_opts_t **opts, xtc_tls_opts_t *full)
 	return XTC_OK;
 }
 
+/*
+ * The version window opts asks for: min_version 0 is TLS 1.2 and
+ * max_version 0 is TLS 1.3.  XTC_E_INVAL for a value xtc_tls.h does not
+ * name, or a minimum above the maximum.  For the backends whose library
+ * has a lower floor of its own, or would ignore a value it cannot map.
+ */
+static inline int
+xtc_tls_version_window(const xtc_tls_opts_t *opts, int *min, int *max)
+{
+	*min = opts != NULL && opts->min_version != 0 ? opts->min_version
+	                                              : XTC_TLS_VER_12;
+	*max = opts != NULL && opts->max_version != 0 ? opts->max_version
+	                                              : XTC_TLS_VER_13;
+	if ((*min != XTC_TLS_VER_12 && *min != XTC_TLS_VER_13) ||
+	    (*max != XTC_TLS_VER_12 && *max != XTC_TLS_VER_13))
+		return XTC_E_INVAL;
+	return *min <= *max ? XTC_OK : XTC_E_INVAL;
+}
+
 #endif /* XTC_TLS_COMMON_H */

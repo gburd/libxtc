@@ -44,7 +44,7 @@
  *	  struct xtc_tls_ctx {
  *	      xtc_tls_role_t                       role;
  *	      gnutls_certificate_credentials_t     cred;
- *	      char                                *priority;  // or NULL
+ *	      const char                          *priority;
  *	      gnutls_datum_t                      *alpn;       // or NULL
  *	      unsigned int                         alpn_count;
  *	      xtc_tls_verify_mode_t                verify;
@@ -84,7 +84,7 @@
 struct xtc_tls_ctx {
 	xtc_tls_role_t                    role;
 	gnutls_certificate_credentials_t  cred;
-	char                             *priority;     /* NULL = default */
+	const char                       *priority;     /* version_priority */
 	gnutls_datum_t                   *alpn;         /* NULL if unset */
 	unsigned int                      alpn_count;
 	xtc_tls_verify_mode_t             verify;       /* resolved; never DEFAULT */
@@ -145,41 +145,23 @@ map_again(struct xtc_tls *t, int rc)
 }
 
 /* -------------------------------------------------------------------------
- * Build a GnuTLS priority string from min/max version.  Returns XTC_OK
- * and sets *out (malloc'd, free with __os_free) or NULL when the
- * defaults suffice.
+ * What to append to GnuTLS's default priority for a version window (see
+ * xtc_tls_version_window).  GnuTLS's own defaults still accept TLS 1.0 and
+ * 1.1, so those are always removed.  Removing versions, rather than
+ * naming a whole priority string, keeps whatever the system's GnuTLS
+ * policy has already taken out.
  * ----------------------------------------------------------------------- */
 
-static int
-build_priority(int min_version, int max_version, char **out)
+#define VERS_FLOOR "-VERS-TLS1.0:-VERS-TLS1.1"
+
+static const char *
+version_priority(int min_version, int max_version)
 {
-	char  buf[128];
-	int   n;
-	char *copy;
-	int   rc;
-
-	*out = NULL;
-	if (min_version == 0 && max_version == 0)
-		return XTC_OK;   /* use library default priority */
-
-	/*
-	 * Start from NORMAL and disable the versions outside the range.
-	 * GnuTLS priority tokens: -VERS-TLS1.2 / -VERS-TLS1.3 remove a
-	 * version; we keep only what the [min,max] window allows.
-	 */
-	n = snprintf(buf, sizeof(buf), "NORMAL");
 	if (min_version == XTC_TLS_VER_13)
-		n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":-VERS-TLS1.2");
+		return VERS_FLOOR ":-VERS-TLS1.2";
 	if (max_version == XTC_TLS_VER_12)
-		n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":-VERS-TLS1.3");
-	if (n < 0 || (size_t)n >= sizeof(buf))
-		return XTC_E_INVAL;
-
-	if ((rc = __os_malloc((size_t)n + 1, (void **)&copy)) != XTC_OK)
-		return rc;
-	memcpy(copy, buf, (size_t)n + 1);
-	*out = copy;
-	return XTC_OK;
+		return VERS_FLOOR ":-VERS-TLS1.3";
+	return VERS_FLOOR;
 }
 
 /* -------------------------------------------------------------------------
@@ -282,12 +264,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 {
 	xtc_tls_opts_t        opts_full;
 	struct xtc_tls_ctx *c;
-	int                 rc;
+	int                 rc, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
 	pthread_once(&s_init_once, gnutls_global_setup); /* XTC_BLOCKING_OK */
@@ -297,6 +280,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
+	c->priority = version_priority(vmin, vmax);
 
 	if (gnutls_certificate_allocate_credentials(&c->cred) != 0) {
 		__os_free(c);
@@ -336,11 +320,6 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		}
 	}
 
-	/* ---- Priority string from min/max version ---- */
-	if ((rc = build_priority(opts->min_version, opts->max_version,
-	                         &c->priority)) != XTC_OK)
-		goto fail;
-
 	/* ---- ALPN ---- */
 	if (opts->alpn_protos != NULL && opts->alpn_protos[0] != '\0') {
 		if ((rc = alpn_decode(opts->alpn_protos, &c->alpn,
@@ -355,8 +334,6 @@ done:
 fail:
 	if (c->cred != NULL)
 		gnutls_certificate_free_credentials(c->cred);
-	if (c->priority != NULL)
-		__os_free(c->priority);
 	alpn_free(c->alpn, c->alpn_count);
 	__os_free(c);
 	return rc;
@@ -368,8 +345,6 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 	if (ctx == NULL)
 		return;
 	alpn_free(ctx->alpn, ctx->alpn_count);
-	if (ctx->priority != NULL)
-		__os_free(ctx->priority);
 	if (ctx->cred != NULL)
 		gnutls_certificate_free_credentials(ctx->cred);
 	__os_free(ctx);
@@ -413,12 +388,8 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 		return XTC_E_INTERNAL;
 	}
 
-	/* Priority: explicit window or library default. */
-	if (ctx->priority != NULL)
-		rc = gnutls_priority_set_direct(t->session, ctx->priority,
-		                                NULL);
-	else
-		rc = gnutls_set_default_priority(t->session);
+	rc = gnutls_set_default_priority_append(t->session, ctx->priority,
+	    NULL, 0);
 	if (rc != GNUTLS_E_SUCCESS)
 		goto fail;
 
