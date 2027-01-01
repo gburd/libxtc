@@ -15,7 +15,7 @@ trap 'rm -f "$TMP"/* 2>/dev/null; rmdir "$TMP" 2>/dev/null' EXIT
 if command -v mmdc >/dev/null 2>&1; then
 	MMDC="mmdc"
 elif command -v npx >/dev/null 2>&1; then
-	MMDC="npx --yes @mermaid-js/mermaid-cli"
+	MMDC="npx --yes @mermaid-js/mermaid-cli@12.2.0"
 else
 	echo "[mermaid] SKIP: neither mmdc nor npx on PATH" >&2
 	exit 0
