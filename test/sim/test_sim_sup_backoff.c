@@ -28,7 +28,16 @@
  *	  gstop   rest_for_one: the last child waits its 50 ms delay when
  *	          the first, with no delay of its own, dies; its group
  *	          waits for the last child's time, and an xtc_sup_stop
- *	          meanwhile restarts nothing and counts nothing.
+ *	          meanwhile restarts nothing and counts nothing;
+ *	  retry   one_for_one, a child that runs 150 ms and dies, and the
+ *	          allocation of its next two incarnations fails: each
+ *	          failure is another death of the child, so the third try
+ *	          comes after 10 + 20 + 40 ms (or, without a delay, after
+ *	          twice 100 ms) and one restart is counted (planted as
+ *	          SUP_RESPAWN_LOST: "a child whose restart failed was
+ *	          lost");
+ *	  nomem   every respawn fails: the supervisor gives up once the
+ *	          failures have spent its budget, with no restart counted.
  *	Every scenario replays from its seed (a fingerprint of the virtual
  *	spawn times).
  *
@@ -47,6 +56,7 @@
 #include "xtc_exec.h"
 #include "xtc_orc.h"
 #include "xtc_proc.h"
+#include "os_alloc.h" /* __os_alloc_set_hook: fail a respawn */
 #include "sim_int.h"
 
 #define N_LOOPS 2
@@ -61,9 +71,38 @@ static int g_n_order;  /* spawns so far, all slots */
 static int g_add_late; /* the add_child reply took longer than 5 ms */
 static int g_add_rc;
 static xtc_supervisor_t *g_sup;
+static int g_stopped; /* nomem: it had to be stopped */
 
-enum scen { SC_DELAY, SC_RESET, SC_GROUP, SC_STOP, SC_GSTOP };
+enum scen {
+	SC_DELAY,
+	SC_RESET,
+	SC_GROUP,
+	SC_STOP,
+	SC_GSTOP,
+	SC_RETRY,  /* two respawns fail, with a restart delay */
+	SC_RETRY0, /* the same without one */
+	SC_NOMEM   /* every respawn fails */
+};
 static enum scen g_scen;
+
+/* Respawns still to fail, and how many have.  A spawn's first allocation
+ * is its proc, whose size run() learns from a spawn, so nothing else
+ * fails (a park timer, a stack pool). */
+static size_t g_proc_size;
+static int g_fail, g_failed;
+
+static void *
+fail_calloc(size_t n, size_t sz)
+{
+	if (g_proc_size == 0)
+		g_proc_size = n * sz;
+	if (g_fail > 0 && n * sz == g_proc_size) {
+		g_fail--;
+		g_failed++;
+		return NULL;
+	}
+	return calloc(n, sz);
+}
 
 static int64_t
 now_ns(void)
@@ -110,6 +149,16 @@ kid(void *arg)
 			    (int64_t)(1 +
 			        __xtc_sim_rng_range(XTC_SIM_RNG_APP, 3)) *
 			    MS);
+			(void)xtc_exit_self(1);
+		}
+		idle(NULL);
+		break;
+	case SC_RETRY:
+	case SC_RETRY0:
+	case SC_NOMEM:
+		if (k == 0) {
+			(void)xtc_proc_sleep(150 * MS);
+			g_fail = g_scen == SC_NOMEM ? 1000 : 2;
 			(void)xtc_exit_self(1);
 		}
 		idle(NULL);
@@ -163,6 +212,18 @@ ender(void *arg)
 	switch (g_scen) {
 	case SC_DELAY:
 		return; /* the supervisor gives up by itself */
+	case SC_NOMEM:
+		/* So does this one, which ends the run with this fiber still
+		 * here; a supervisor that does not is stopped. */
+		for (i = 0; i < 2000; i++)
+			(void)xtc_proc_sleep(MS);
+		g_stopped = 1;
+		break;
+	case SC_RETRY:
+	case SC_RETRY0:
+		for (i = 0; i < 1000 && g_n[0] < 2; i++)
+			(void)xtc_proc_sleep(MS);
+		break;
 	case SC_RESET:
 		for (i = 0; i < 1000 && g_n[0] < 5; i++)
 			(void)xtc_proc_sleep(MS);
@@ -194,7 +255,8 @@ run(uint64_t seed, enum scen sc, struct result *r)
 	xtc_exec_t *e = NULL;
 	xtc_sup_opts_t opts = XTC_SUP_OPTS_INIT;
 	xtc_child_spec_t kids[N_KIDS];
-	int i, j, n = sc == SC_DELAY || sc == SC_RESET ? 1 : N_KIDS;
+	int i, j;
+	int n = sc == SC_GROUP || sc == SC_STOP || sc == SC_GSTOP ? N_KIDS : 1;
 	uint64_t fp = 1469598103934665603ULL;
 
 	memset(g_at, 0, sizeof g_at);
@@ -202,6 +264,7 @@ run(uint64_t seed, enum scen sc, struct result *r)
 	g_n_order = 0;
 	g_add_late = 0;
 	g_add_rc = -1;
+	g_fail = g_failed = g_stopped = 0;
 	g_scen = sc;
 	if (xtc_exec_create(&(xtc_exec_opts_t) { .size =
 	                                             sizeof(xtc_exec_opts_t),
@@ -223,7 +286,7 @@ run(uint64_t seed, enum scen sc, struct result *r)
 		kids[i].restart_delay_max_ns = 40 * MS;
 		kids[i].restart_reset_ns = 100 * MS;
 	}
-	if (sc == SC_GSTOP)
+	if (sc == SC_GSTOP || sc == SC_RETRY0)
 		kids[0].restart_delay_ns = 0;
 	opts.strategy = sc == SC_GROUP ? XTC_SUP_ONE_FOR_ALL :
 	    sc == SC_GSTOP             ? XTC_SUP_REST_FOR_ONE :
@@ -236,6 +299,7 @@ run(uint64_t seed, enum scen sc, struct result *r)
 		xtc_exec_destroy(e);
 		return -1;
 	}
+	g_proc_size = 0;
 	(void)xtc_proc_spawn(xtc_exec_loop(e, 1), ender, NULL, NULL, NULL);
 	if (sc == SC_DELAY)
 		(void)xtc_proc_spawn(xtc_exec_loop(e, 1), adder, NULL, NULL,
@@ -397,6 +461,57 @@ check_gstop(uint64_t seed)
 	return 0;
 }
 
+/* A respawn that fails is another death of the child: tried again after
+ * its next delay, and counted as a restart only when it succeeds. */
+static int
+check_retry(uint64_t seed, enum scen sc)
+{
+	int64_t want = (150 + (sc == SC_RETRY ? 10 + 20 + 40 : 100 + 100)) * MS;
+	struct result r;
+
+	if (run(seed, sc, &r) != 0 || r.rc != XTC_OK)
+		return printf("FAIL: retry: run rc %d\n", r.rc), 1;
+	if (g_n[0] != 2) {
+		printf("FAIL: retry seed %llx: a child whose restart failed "
+		       "was lost (starts %d, restarts %d)\n",
+		    (unsigned long long)seed, g_n[0], r.restarts);
+		return 1;
+	}
+	if (g_failed != 2)
+		return printf("FAIL: retry: %d respawns failed, want 2\n",
+		           g_failed),
+		       1;
+	if (!gap_ok(0, want) || r.restarts != 1) {
+		printf("FAIL: retry seed %llx: back after %lld us, want %lld; "
+		       "restarts %d, want 1\n",
+		    (unsigned long long)seed,
+		    (long long)((g_at[0][1] - g_at[0][0]) / 1000),
+		    (long long)(want / 1000), r.restarts);
+		return 1;
+	}
+	return 0;
+}
+
+/* The budget of 5: the death and four failures fit, the fifth failure
+ * does not. */
+static int
+check_nomem(uint64_t seed)
+{
+	struct result r;
+
+	if (run(seed, SC_NOMEM, &r) != 0 || r.rc != XTC_OK)
+		return printf("FAIL: nomem: run rc %d\n", r.rc), 1;
+	if (g_stopped || r.alive || g_failed != 5 || g_n[0] != 1 ||
+	    r.restarts != 0) {
+		printf("FAIL: nomem seed %llx: gave up %d after %d failed "
+		       "respawns, want 1 after 5 (starts %d, restarts %d)\n",
+		    (unsigned long long)seed, !g_stopped && !r.alive, g_failed,
+		    g_n[0], r.restarts);
+		return 1;
+	}
+	return 0;
+}
+
 /* Run the scenario twice: same fingerprint. */
 static int
 replays(uint64_t seed, enum scen sc)
@@ -412,20 +527,28 @@ main(int argc, char **argv)
 {
 	uint64_t base = argc > 1 ? strtoull(argv[1], NULL, 0) : 0;
 	int n = argc > 2 ? atoi(argv[2]) : 8, i, fails = 0;
+	struct __os_alloc_hook hook;
 	enum scen sc;
+
+	if (__os_alloc_get_hook(&hook) != XTC_OK)
+		return 1;
+	hook.calloc = fail_calloc;
+	if (__os_alloc_set_hook(&hook) != XTC_OK)
+		return 1;
 
 	for (i = 1; i <= n; i++) {
 		uint64_t seed = (base + (uint64_t)i) * 0x9E3779B97F4A7C15ULL;
 		if (check_delay(seed) || check_reset(seed) ||
 		    check_group(seed) || check_stop(seed) ||
-		    check_gstop(seed)) {
+		    check_gstop(seed) || check_retry(seed, SC_RETRY) ||
+		    check_retry(seed, SC_RETRY0) || check_nomem(seed)) {
 			printf("  seed %llx (base offset %llu)\n",
 			    (unsigned long long)seed,
 			    (unsigned long long)(base + (uint64_t)i));
 			fails++;
 			continue;
 		}
-		for (sc = SC_DELAY; sc <= SC_GSTOP; sc++)
+		for (sc = SC_DELAY; sc <= SC_NOMEM; sc++)
 			if (!replays(seed, sc)) {
 				printf("FAIL: scenario %d did not replay (seed "
 				       "%llx)\n",
@@ -443,7 +566,8 @@ main(int argc, char **argv)
 	       "healthy run, a one_for_all group comes back together after "
 	       "the delay, a stop during a delay restarts nothing and "
 	       "counts nothing (a group's too), the mailbox is served "
-	       "meanwhile; all replay\n",
+	       "meanwhile, a failed respawn is tried again and spends the "
+	       "budget; all replay\n",
 	    n);
 	return 0;
 }

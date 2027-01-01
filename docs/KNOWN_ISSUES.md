@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): a supervised child whose restart failed was gone, and nothing said so
+
+Under `XTC_SUP_ONE_FOR_ONE` and `XTC_SUP_SIMPLE_OFO`, when a child died
+and the spawn of its replacement failed for want of memory, the
+supervisor dropped the error.  It stayed alive with the child missing
+for good, and `xtc_sup_n_restarts` counted the restart that had not
+happened.  Measured with one permanent child and one failed allocation:
+a second later the supervisor was alive, no child was running, and the
+count read 1.
+
+A failed restart now counts as another death of that child.  It takes
+its place in the restart budget (`max_restarts` within `period_ns`) and
+is tried again after the child's next backoff delay, or after 100 ms for
+a child without one.  The child comes back once there is memory, or the
+supervisor gives up, which its parent or `xtc_app_run` sees.  So under
+lasting memory pressure a supervisor now ends where it used to go on
+without the child.  A restart counts only when its spawn succeeds.
+Group restarts (`one_for_all`, `rest_for_one`) already stopped the
+supervisor on a failed spawn and still do.
+
+`test_sup` `/respawn_fails` and `test_sim_sup_backoff` (planted bug 308)
+fail before.
+
 ## FIXED (main, 2.9.2): a forked "isolated" child held the parent's sockets and other children's channels
 
 A security fix.  A child of `xtc_osproc_spawn` that runs a callback
