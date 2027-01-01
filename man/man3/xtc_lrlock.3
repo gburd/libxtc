@@ -116,14 +116,18 @@ The process that called
 .Fn xtc_lrlock_write_begin
 must be the one that calls
 .Fn xtc_lrlock_write_end .
+While it waits for the readers a writer in a fiber lets its loop run
+other work, but is itself run again each time around, so a loop with
+nothing else to do uses a whole CPU until the last reader leaves.
+Keep read sections short.
 .Pp
 A reader is not protected that way.
-A fault in a process between
+A process that ends between
 .Fn xtc_lrlock_read_begin
 and
-.Fn xtc_lrlock_read_end
-is contained, and the process ends with its thread's reader slot still
-active, so the next
+.Fn xtc_lrlock_read_end ,
+by a contained fault, or by a kill if it yields there, leaves its
+thread's reader slot active, so the next
 .Fn xtc_lrlock_publish
 waits for ever.
 Where that can happen, register the
@@ -133,6 +137,9 @@ with
 for the length of the read, or put the read in a critical section
 .Pq Fn xtc_proc_critical_enter ,
 in which a fault ends the program.
+The reader slot is the thread's, so a fiber that yields between the two
+calls must not be migratable: one that has moved ends the read on the
+wrong thread, and the slot it left stays active, with the same result.
 .Pp
 Through 2026.12.31, 2.9.1, and 2.1.15 a second writer on a loop blocked
 the loop's thread, for good when the first one waited there for a reader,
