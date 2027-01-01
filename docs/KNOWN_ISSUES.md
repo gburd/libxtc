@@ -6,6 +6,40 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a forked "isolated" child held the parent's sockets and other children's channels
+
+A security fix.  A child of `xtc_osproc_spawn` that runs a callback
+(`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xproc_spawn` kept
+every descriptor the parent had open; only a child that execs closed
+them.  `xtc_osproc(3)` recommends these calls for untrusted work and
+said that a POSIX child does not inherit the parent's descriptors,
+without saying that this was true of the exec form only.  Measured with
+two children of one parent: the second found the parent's listening
+socket, an open file, and the first child's control channel, sent the
+first child a request on it, and read the answer.
+
+The child now closes every descriptor above 2 before the callback runs,
+except its control socket.  A program whose callback uses a descriptor
+of the parent's names it in the new `xtc_osproc_opts_t.keep_fds`, or
+keeps them all with `XTC_OSPROC_KEEP_ALL`.  This is a behaviour change:
+a callback that relied on an inherited descriptor finds it closed.
+
+Two things follow from the numbers being free again in the child.  The
+library forgets what it remembered by number (TLS sessions, the parent's
+channel, a default logger's `sink_fd`, which becomes standard error).
+And an app armed with `xtc_app_drain_on_signal` passed its handler and
+its pipe to the child, so a `SIGTERM` for the child drained the parent's
+app and left the child running.  `xtc_xproc_destroy` ends a child with
+that signal, so in such an app destroying one live child shut the whole
+app down.  The child now has the disposition from before.
+
+What the fork still shares is memory: the child has a copy of all of it,
+keys included.  Both man pages now say so and name the forms whose child
+is a fresh image (`opts.argv`, `xtc_xproc_spawn_entry`).
+
+`test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
+`/drain_child_sigterm`, fail before.
+
 ## FIXED (main): after a timeout, `xtc_osproc_call` returned the previous request's reply
 
 A security fix.  `xtc_osproc_call` sends a request to a worker process

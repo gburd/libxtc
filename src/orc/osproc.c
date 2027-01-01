@@ -44,51 +44,96 @@ extern char **environ;   /* POSIX: the application declares it */
 #include <sys/types.h>
 #include <sys/wait.h>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <sys/syscall.h>
 #endif
 
-/* Close every file descriptor at or above `from`, EXCEPT `keep` (or -1
- * for none), just before execvp() so the exec'd image does not inherit
- * the parent's event-loop fds, listening/connected sockets, TLS
- * connections, or any descriptor the embedder happened to have open
- * (CWE-403, fd leak to child).  The runtime CLOEXEC-marks its own fds,
- * but a general spawn primitive cannot assume the same of embedder fds,
- * so this is defense in depth at the exec trust boundary.
- *
- * Must be async-signal-safe: it runs post-fork, pre-exec.  Prefers the
- * close_range(2) syscall (Linux 5.9+, one call); otherwise a bounded
- * close() loop.  close() and the raw syscall are async-signal-safe. */
-static void
-__child_close_fds_from(int from, int keep)
-{
-	long maxfd;
+/* What the library remembers of the parent's descriptors, by number:
+ * app.c, xproc.c, tls_fd.c, log.c. */
+void __xtc_app_forked(void);
+void __xtc_xproc_forked(void);
+void __xtc_tls_fd_forked(unsigned lo, unsigned hi);
+void __xtc_log_forked(unsigned lo, unsigned hi);
 
-#if defined(__linux__) && defined(SYS_close_range)
-	if (keep < from) {
-		/* No fd to preserve in range: one syscall closes it all. */
-		if (syscall(SYS_close_range, (unsigned)from, ~0U, 0U) == 0)
-			return;
-		/* else fall through to the portable loop (old kernel). */
-	} else {
-		/* Preserve `keep`: close [from, keep) and (keep, MAX]. */
-		if (keep > from &&
-		    syscall(SYS_close_range, (unsigned)from,
-		        (unsigned)(keep - 1), 0U) != 0)
-			goto loop;
-		if (syscall(SYS_close_range, (unsigned)(keep + 1), ~0U, 0U) == 0)
-			return;
-	}
-loop:
+/* Close the descriptors lo to hi, which the child may then reuse.
+ * Async-signal-safe. */
+static void
+__child_close_range(unsigned lo, unsigned hi)
+{
+	long fd, maxfd;
+
+	__xtc_tls_fd_forked(lo, hi);
+	__xtc_log_forked(lo, hi);
+#if defined(SYS_close_range)
+	if (syscall(SYS_close_range, lo, hi, 0) == 0)
+		return;            /* else a kernel without it */
 #endif
 	maxfd = sysconf(_SC_OPEN_MAX);
 	if (maxfd < 0 || maxfd > 1 << 20)
 		maxfd = 1 << 20;   /* sane cap if unlimited/unknown */
-	for (long fd = from; fd < maxfd; fd++) {
-		if ((int)fd == keep)
-			continue;
+	for (fd = (long)lo; fd < maxfd && fd <= (long)hi; fd++)
 		(void)close((int)fd);
+}
+
+/*
+ * In the child: close every descriptor above stderr but keep[0..n),
+ * which is sorted.  The child must not hold the parent's loop, its
+ * listening and connected sockets, another child's control channel, or
+ * whatever else the embedder has open (CWE-403), and close-on-exec
+ * covers neither a child that does not exec nor a descriptor the
+ * embedder did not mark.  Async-signal-safe.
+ */
+static void
+__child_close_fds(const int *keep, size_t n)
+{
+	unsigned lo = STDERR_FILENO + 1;
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		if ((unsigned)keep[i] < lo)
+			continue;        /* a standard one, or a duplicate */
+		if ((unsigned)keep[i] > lo)
+			__child_close_range(lo, (unsigned)keep[i] - 1);
+		lo = (unsigned)keep[i] + 1;
 	}
+	__child_close_range(lo, ~0U);
+}
+
+static int
+__fd_cmp(const void *a, const void *b)
+{
+	int x = *(const int *)a, y = *(const int *)b;
+
+	return (x > y) - (x < y);
+}
+
+/* The child's sorted keep list: the caller's and child_fd (-1: none).
+ * *out is the caller's to free, NULL for none. */
+static int
+__keep_list(const xtc_osproc_opts_t *o, int child_fd, int **out, size_t *n)
+{
+	size_t i, nk = o->n_keep_fds > 0 ? (size_t)o->n_keep_fds : 0;
+	int rc;
+
+	*out = NULL;
+	*n = 0;
+	if (nk > 1 << 20 || (nk > 0 && o->keep_fds == NULL) ||
+	    o->n_keep_fds < XTC_OSPROC_KEEP_ALL)
+		return XTC_E_INVAL;
+	for (i = 0; i < nk; i++)
+		if (o->keep_fds[i] < 0)
+			return XTC_E_INVAL;
+	if (nk == 0 && child_fd < 0)
+		return XTC_OK;
+	if ((rc = __os_malloc((nk + 1) * sizeof **out, (void **)out)) != XTC_OK)
+		return rc;
+	if (nk > 0)
+		memcpy(*out, o->keep_fds, nk * sizeof **out);
+	if (child_fd >= 0)
+		(*out)[nk++] = child_fd;
+	qsort(*out, nk, sizeof **out, __fd_cmp);
+	*n = nk;
+	return XTC_OK;
 }
 
 struct xtc_osproc {
@@ -340,7 +385,10 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	const xtc_osproc_opts_t *opts = &o;
 	struct xtc_osproc *p;
 	struct exec_prep xp;
+	sigset_t all, empty, old;
 	int sv[2] = { -1, -1 };
+	int *keep = NULL;
+	size_t n_keep = 0;
 	int rc;
 	pid_t pid;
 
@@ -429,57 +477,56 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	 * legal there, so everything the child needs -- the envp and the
 	 * resolved program path -- is prepared here and it just execve()s.
 	 */
-	if (opts->argv != NULL &&
-	    (rc = __exec_prep(opts->argv[0], opts->ctrl_socket ? sv[1] : -1,
-	    &xp)) != XTC_OK) {
+	if ((rc = __keep_list(opts, sv[1], &keep, &n_keep)) != XTC_OK ||
+	    (opts->argv != NULL &&
+	        (rc = __exec_prep(opts->argv[0], sv[1], &xp)) != XTC_OK)) {
 		if (sv[0] >= 0) { (void)close(sv[0]); (void)close(sv[1]); }
+		__os_free(keep);
 		__os_free(p);
 		return rc;
 	}
 
+	/* No signal reaches the child before it has forgotten the parent's
+	 * handlers (__xtc_app_forked). */
+	sigfillset(&all);
+	sigemptyset(&empty);
+	(void)pthread_sigmask(SIG_SETMASK, &all, &old);
 	pid = fork();
+	if (pid != 0)
+		(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
 	if (pid < 0) {
 		if (sv[0] >= 0) { (void)close(sv[0]); (void)close(sv[1]); }
 		__exec_prep_free(&xp);
+		__os_free(keep);
 		__os_free(p);
 		return XTC_E_INTERNAL;
 	}
 
 	if (pid == 0) {
 		/* ---- child ---- async-signal-safe only until exec/fn ---- */
-		int child_fd = -1;
-		/* Reset the signal mask to a clean default.  The parent was a
-		 * proc fiber, whose ucontext uc_sigmask blocks all signals
-		 * (except the preemption timer) so process-directed signals do
-		 * not land on runtime scheduler threads; that mask is inherited
-		 * across fork and would leave this child (and any image it
-		 * exec's) with everything blocked -- breaking its own signal
-		 * handling and any wait that relies on delivery.  A fresh child
-		 * process must start from an empty mask.  pthread_sigmask is
-		 * async-signal-safe. */
-		{
-			sigset_t empty;
-			sigemptyset(&empty);
-			(void)pthread_sigmask(SIG_SETMASK, &empty, NULL);
-		}
-		if (opts->ctrl_socket) {
+		if (sv[0] >= 0)
 			(void)close(sv[0]);     /* parent end */
-			child_fd = sv[1];
-		}
+		__xtc_app_forked();
+		__xtc_xproc_forked();
+		if (opts->n_keep_fds != XTC_OSPROC_KEEP_ALL)
+			__child_close_fds(keep, n_keep);
+		/* Start the child from an empty signal mask.  A proc fiber's
+		 * blocks all signals (except the preemption timer) so
+		 * process-directed ones do not land on runtime scheduler
+		 * threads; inherited, it would leave this child (and any image
+		 * it exec's) with everything blocked. */
+		(void)pthread_sigmask(SIG_SETMASK, &empty, NULL);
 		if (opts->fn != NULL) {
-			int r = opts->fn(child_fd, opts->arg);
+			int r = opts->fn(sv[1], opts->arg);
 			_exit(r & 0xff);
 		}
 		/* exec path.  The control fd (intentionally not CLOEXEC) is
 		 * published as XTC_CTRL_FD in xp.envp, built by the parent. */
-		/* Do not leak the parent's fds (loop/epoll/uring, sockets, TLS,
-		 * embedder fds) into the exec'd image; keep only std{in,out,err}
-		 * and the control fd.  Defense in depth at the exec boundary. */
-		__child_close_fds_from(3, child_fd);
 		__exec_child(&xp, opts->argv);  /* execve only; never returns */
 		_exit(127);                     /* exec failed */
 	}
 	__exec_prep_free(&xp);
+	__os_free(keep);
 
 	/* ---- parent ---- */
 	p->pid = pid;
@@ -985,7 +1032,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 		return XTC_E_INVAL;
 	/* The fork-a-callback child, and the control socket that exists to
 	 * talk to one, have no Windows form: see xtc_osproc.h. */
-	if (o.fn != NULL || o.ctrl_socket)
+	if (o.fn != NULL || o.ctrl_socket || o.n_keep_fds != 0)
 		return XTC_E_NOSYS;
 	if (o.argv[0] == NULL)
 		return XTC_E_INVAL;

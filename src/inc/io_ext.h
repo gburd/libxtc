@@ -86,6 +86,7 @@ uint64_t xtc_bdev_capacity __P((const xtc_bdev_t *));
 void __xtc_io_backend_fini __P((xtc_io_t *));
 void __xtc_io_sim_aio_release __P((xtc_io_t *, const xtc_aio_t *));
 void __xtc_net_ktls_seen __P((void));
+void __xtc_tls_fd_forked __P((unsigned, unsigned));
 void __xtc_tls_fd_unbind __P((int, const xtc_tls_t *));
 void xtc_bdev_close __P((xtc_bdev_t *));
 void xtc_io_destroy __P((xtc_io_t *));

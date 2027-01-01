@@ -974,6 +974,19 @@ struct xtc_xproc {
  */
 
 /*
+ * In a child that xtc_osproc_spawn forked: this process's parent is not
+ * the one that __xproc_child_ctrl leads to, so xtc_xproc_parent_send
+ * refuses until xtc_xproc_child_main publishes a channel of its own.
+ *
+ * PUBLIC: void __xtc_xproc_forked __P((void));
+ */
+void
+__xtc_xproc_forked(void)
+{
+	xtc_atomic_store_i64(&__xproc_child_ctrl, -1, xtc_mo_relaxed);
+}
+
+/*
  * Withdraw the senders' descriptor published by xtc_xproc_child_main and
  * close it.  A plain OS thread may still be inside a send (blocked on a
  * full channel) after the loop has ended, so the close waits for the lock

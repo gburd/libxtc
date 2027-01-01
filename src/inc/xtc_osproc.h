@@ -37,10 +37,25 @@
  *
  *	Everything else behaves the same, including the status encoding
  *	(see xtc_osproc_try_wait) and the handle hygiene: the POSIX child
- *	closes every descriptor at or above 3 before the exec, and the
- *	Windows child gets a PROC_THREAD_ATTRIBUTE_HANDLE_LIST holding
- *	nothing but the three standard handles, so neither inherits the
- *	loop's descriptors, a listening socket or a TLS connection.
+ *	closes every descriptor at or above 3 before the exec or the
+ *	callback, and the Windows child gets a
+ *	PROC_THREAD_ATTRIBUTE_HANDLE_LIST holding nothing but the three
+ *	standard handles, so neither inherits the loop's descriptors, a
+ *	listening socket or a TLS connection.
+ *
+ *	What a forked callback still has of the parent
+ *	  A COPY OF ITS MEMORY, as fork(2) gives it: keys, passwords, other
+ *	  clients' data.  Code that must not read those needs a fresh image:
+ *	  opts.argv, or xtc_xproc_spawn_entry.  The callback (fn) form
+ *	  isolates a crash and a runaway, not a secret.
+ *	  Of the descriptors the child keeps 0, 1, 2, its control socket,
+ *	  and the ones named in opts.keep_fds (3.0; through 2026.12.31 a
+ *	  callback kept every one, other children's control sockets
+ *	  included).  A number the parent's code remembers may name
+ *	  something else in the child.  The library forgets its own: the
+ *	  default logger, if its sink_fd was closed, writes to stderr.
+ *	  Signal handlers are inherited too, except that an app armed with
+ *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  *
  *	Control socket
  *	  When opts.ctrl_socket is set, spawn creates an AF_UNIX
@@ -119,18 +134,30 @@ typedef struct xtc_osproc_opts {
 	 * POSIX.  64 bits so it lies past the 48-byte struct's tail
 	 * padding, which a caller built before it passes unset. */
 	int64_t      no_window;
+
+	/* 3.0: descriptors above 2 the child keeps, beside its control
+	 * socket: the n_keep_fds numbers at keep_fds, or every one with
+	 * n_keep_fds XTC_OSPROC_KEEP_ALL.  The child has them under the
+	 * same numbers, except that an exec still closes one marked
+	 * close-on-exec.  Each is the parent's open file, socket, or
+	 * channel, so name only what this child may use.  XTC_E_NOSYS on
+	 * Windows when set. */
+	const int   *keep_fds;
+	int64_t      n_keep_fds;
 } xtc_osproc_opts_t;
+
+#define XTC_OSPROC_KEEP_ALL (-1)
 
 #define XTC_OSPROC_OPTS_INIT { .size = sizeof(xtc_osproc_opts_t) }
 
 /*
  * Spawn an OS process.  Callable from a loop fiber; never blocks the
  * loop.  Returns XTC_OK and *out on success; XTC_E_INVAL (bad opts:
- * neither or both of argv/fn), XTC_E_NOMEM, XTC_E_NOTFOUND (no such
- * program, on Windows, where the parent resolves the name), XTC_E_NOSYS
- * (on Windows: opts.fn or opts.ctrl_socket; under the simulator:
- * opts.argv or opts.ctrl_socket), or XTC_E_INTERNAL (fork/socketpair/
- * exec setup failed).
+ * neither or both of argv/fn, or a bad keep list), XTC_E_NOMEM,
+ * XTC_E_NOTFOUND (no such program, on Windows, where the parent resolves
+ * the name), XTC_E_NOSYS (on Windows: opts.fn, opts.ctrl_socket, or
+ * opts.n_keep_fds; under the simulator: opts.argv or opts.ctrl_socket),
+ * or XTC_E_INTERNAL (fork/socketpair/exec setup failed).
  *
  * PUBLIC: int  xtc_osproc_spawn __P((const xtc_osproc_opts_t *, xtc_osproc_t **));
  *
@@ -219,7 +246,9 @@ XTC_API void xtc_osproc_destroy(xtc_osproc_t *p);
  */
 
 /* Spawn a forked isolated worker running fn(ctrl_fd, arg), with a
- * control socket always created.  Equivalent to xtc_osproc_spawn with
+ * control socket always created.  The worker has a copy of this
+ * process's memory and none of its descriptors (see "What a forked
+ * callback still has of the parent" above).  Equivalent to xtc_osproc_spawn with
  * opts{.name, .fn, .arg, .ctrl_socket=1}, so it is XTC_E_NOSYS on
  * Windows and under the simulator.
  *
