@@ -1276,16 +1276,19 @@ test_deadlock_long_cycle(const MunitParameter p[], void *d)
 }
 
 /*
- * Two deadlocks, and under XTC_LOCK_VICTIM_EXPIRE only one of them has a
- * locker past its deadline.  That one is broken and the other left alone,
- * in whichever order they are found.
+ * Under XTC_LOCK_VICTIM_EXPIRE.  First two deadlocks, of which only one has
+ * a locker past its deadline: that one is broken and the other left alone,
+ * in whichever order they are found.  Then two that share a locker, A with
+ * B and A with C: whichever of B and C has expired is the victim, and A and
+ * the other stay deadlocked.  And D, expired, only waits for A and is not
+ * aborted.
  */
 static MunitResult
 test_deadlock_expired_only(const MunitParameter p[], void *d)
 {
 	static const char *k[4] = { "a", "b", "c", "e" };
 	xtc_locker_t l[4];
-	int i, which;
+	int i, which, w[4];
 	(void)p; (void)d;
 
 	for (which = 0; which < 4; which++) {
@@ -1303,6 +1306,60 @@ test_deadlock_expired_only(const MunitParameter p[], void *d)
 		for (i = 0; i < 4; i++)
 			munit_assert_int(g_dl_rc[i], ==, i == which ?
 			    XTC_E_DEADLK : i == (which ^ 1) ? XTC_OK : 1);
+	}
+	for (which = 1; which < 4; which++) {
+		dl_open(XTC_LOCK_VICTIM_EXPIRE, NULL);
+		for (i = 0; i < 4; i++)
+			l[i] = dl_locker();
+		dl_hold(l[0], "a", XTC_LOCK_X);
+		dl_hold(l[1], "b", XTC_LOCK_S);
+		dl_hold(l[2], "b", XTC_LOCK_S);
+		for (i = 0; i < 4; i++)
+			w[i] = dl_want(l[i], i == 0 ? "b" : "a", XTC_LOCK_X);
+		munit_assert_int(xtc_lockmgr_id_set_timeout(g_dl, l[which], 0),
+		    ==, XTC_OK);
+		dl_run();
+		munit_assert_int(g_dl_aborted, ==, which < 3);
+		for (i = 0; i < 4; i++)
+			munit_assert_int(g_dl_rc[w[i]], ==,
+			    i == which && which < 3 ? XTC_E_DEADLK : 1);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * A and B deadlock and have not expired.  X and Y have, and only wait for
+ * them: X for A and for Y, which waits for one of the two.  So X meets the
+ * deadlock twice, the second time through Y, when the detector is done
+ * with it.  X and Y are on no cycle, and nobody may be aborted.
+ */
+static MunitResult
+test_deadlock_expired_bystanders(const MunitParameter p[], void *d)
+{
+	xtc_locker_t x, y, a, b;
+	int i, w;
+	(void)p; (void)d;
+
+	for (i = 0; i < 2; i++) {
+		dl_open(XTC_LOCK_VICTIM_EXPIRE, NULL);
+		x = dl_locker(); y = dl_locker();
+		a = dl_locker(); b = dl_locker();
+		dl_hold(a, "a", XTC_LOCK_X);
+		dl_hold(b, "b", XTC_LOCK_X);
+		dl_hold(y, "s", XTC_LOCK_S);
+		dl_hold(a, "s", XTC_LOCK_S);
+		(void)dl_want(a, "b", XTC_LOCK_X);
+		(void)dl_want(b, "a", XTC_LOCK_X);
+		(void)dl_want(x, "s", XTC_LOCK_X);
+		(void)dl_want(y, i ? "a" : "b", XTC_LOCK_X);
+		munit_assert_int(xtc_lockmgr_id_set_timeout(g_dl, x, 0), ==,
+		    XTC_OK);
+		munit_assert_int(xtc_lockmgr_id_set_timeout(g_dl, y, 0), ==,
+		    XTC_OK);
+		dl_run();
+		munit_assert_int(g_dl_aborted, ==, 0);
+		for (w = 0; w < 4; w++)
+			munit_assert_int(g_dl_rc[w], ==, 1);
 	}
 	return MUNIT_OK;
 }
@@ -1435,6 +1492,7 @@ static MunitTest tests[] = {
 	{ "/deadlock_beside_crowd",      test_deadlock_beside_crowd,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/deadlock_long_cycle",        test_deadlock_long_cycle,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/deadlock_expired_only",      test_deadlock_expired_only,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deadlock_expired_bystanders", test_deadlock_expired_bystanders, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lockmgr", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
