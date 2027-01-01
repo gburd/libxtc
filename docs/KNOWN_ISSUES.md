@@ -6,6 +6,39 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): GnuTLS and wolfSSL accepted TLS versions below the minimum
+
+`xtc_tls_opts_t.min_version` was not a minimum on two backends.
+
+On GnuTLS, a server with `min_version` `XTC_TLS_VER_12` completed a
+handshake with a TLS 1.0 client and with a TLS 1.1 one, and so did a
+server with `min_version` 0.  A client with `min_version`
+`XTC_TLS_VER_13` completed a TLS 1.1 handshake with a server whose
+maximum was 1.2.  The backend started from GnuTLS's `NORMAL` priority,
+which includes TLS 1.0 and 1.1, and removed only 1.2 or 1.3.  A value
+`xtc_tls.h` does not name was accepted without an error.
+
+On wolfSSL, a `min_version` of 0 left wolfSSL's own floor, which took a
+TLS 1.1 client in the build measured (5.7.2), and `max_version` was
+never read, so a server limited to TLS 1.2 negotiated 1.3.
+
+Both now keep the window.  A `min_version` of 0 means TLS 1.2, and a
+value that is not `XTC_TLS_VER_12` or `XTC_TLS_VER_13`, or a minimum
+above the maximum, is `XTC_E_INVAL` from `xtc_tls_ctx_create`.  SChannel
+makes the same check; there a minimum above the maximum had selected the
+system's default versions (read in the code, not run).  The GnuTLS
+backend appends the removals to the library's default priority, so what
+a system's GnuTLS policy has already disabled stays disabled.
+
+A peer that speaks only TLS 1.0 or 1.1 can no longer connect.  OpenSSL,
+LibreSSL, BoringSSL, and mbedTLS passed the same test before the change.
+lts/2.9 and lts/2.1 have both defects.
+
+`test_tls_server` `/version_floor` sends a server a TLS 1.0, 1.1, and
+1.2 ClientHello and pairs a 1.2-only server with a 1.3-only client.  On
+the old code it fails on GnuTLS at the 1.0 hello and on wolfSSL at the
+1.1 one.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
