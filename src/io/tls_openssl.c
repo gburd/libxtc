@@ -888,6 +888,48 @@ openssl_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 	return XTC_OK;
 }
 
+/*
+ * Load crl_file into the store, as X509_STORE_load_locations would, and mix
+ * what was loaded into `id'.  Returns 0 if the file holds no CRL or
+ * certificate.  The file is read once, so a CRL that is replaced while the
+ * context is made cannot differ from the one the id stands for.
+ */
+static int
+load_crl_file(X509_STORE *store, const char *path,
+    unsigned char id[XTC_TLS_ID_LEN])
+{
+	unsigned char md[EVP_MAX_MD_SIZE];
+	unsigned int len;
+	STACK_OF(X509_INFO) *all = NULL;
+	X509_INFO *xi;
+	BIO *in;
+	int i, n = 0, ok = 1;
+
+	/* With no callback the last argument is the passphrase: no prompt. */
+	if ((in = BIO_new_file(path, "r")) != NULL)
+		all = PEM_X509_INFO_read_bio(in, NULL, NULL, (void *)"");
+	for (i = 0; ok && i < (int)sk_X509_INFO_num(all); i++) {
+		xi = sk_X509_INFO_value(all, i);
+		if (xi->crl != NULL) {
+			ok = X509_STORE_add_crl(store, xi->crl) == 1 &&
+			    X509_CRL_digest(xi->crl, EVP_sha256(), md, &len) == 1;
+			if (ok)
+				xtc_tls_id_mix(id, md, len);
+			n++;
+		}
+		if (ok && xi->x509 != NULL) {
+			ok = X509_STORE_add_cert(store, xi->x509) == 1 &&
+			    X509_digest(xi->x509, EVP_sha256(), md, &len) == 1;
+			if (ok)
+				xtc_tls_id_mix(id, md, len);
+			n++;
+		}
+	}
+	sk_X509_INFO_pop_free(all, X509_INFO_free);
+	BIO_free(in);
+	return ok && n > 0;
+}
+
 /* -------------------------------------------------------------------------
  * PUBLIC: int  xtc_tls_ctx_create __P((xtc_tls_role_t,
  * PUBLIC:                              const xtc_tls_opts_t *,
@@ -904,6 +946,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	struct xtc_tls_ctx    *c;
 	const SSL_METHOD      *method;
 	xtc_tls_verify_mode_t  vm;
+	unsigned char          crls[XTC_TLS_ID_LEN] = { 0 };
 	int                    rc;
 
 	if (out == NULL)
@@ -1072,9 +1115,11 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	/* ---- CRL-based revocation checking ---- */
 	if (opts->crl_file != NULL || opts->crl_dir != NULL) {
 		X509_STORE *store = SSL_CTX_get_cert_store(c->ssl_ctx);
-		if (store == NULL ||
-		    X509_STORE_load_locations(store, opts->crl_file,
-		                              opts->crl_dir) != 1)
+		if (store == NULL || (opts->crl_file != NULL &&
+		    !load_crl_file(store, opts->crl_file, crls)))
+			goto cfg_fail;
+		if (opts->crl_dir != NULL &&
+		    X509_STORE_load_locations(store, NULL, opts->crl_dir) != 1)
 			goto cfg_fail;
 		X509_STORE_set_flags(store,
 		    X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
@@ -1127,6 +1172,7 @@ done:
 	 * is why this is after `done:` rather than in the block above.
 	 */
 	xtc_tls_trust_settle(c->trust, vm, opts);
+	xtc_tls_id_mix(c->trust, crls, sizeof crls);
 	if ((rc = openssl_apply_resumption(c, opts)) != XTC_OK) {
 		xtc_tls_ctx_destroy(c);
 		return rc;

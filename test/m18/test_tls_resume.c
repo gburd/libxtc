@@ -52,6 +52,8 @@
  *	  crl_dir_contents          the same for the files in crl_dir
  *	  revoked_client            a session does not carry a client past a
  *	                            CRL that a new context has
+ *	  crl_swapped               ... nor past one that replaces another
+ *	                            while the context is made
  *	  returning_client          a client with a certificate comes back to
  *	                            a server that checks it
  *	  session_other_peer        a client does not trade its own checks
@@ -86,6 +88,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1681,28 +1684,24 @@ in_crl_dir(const char *cmd)
 	munit_assert_int(system(all), ==, 0);
 }
 
-/*
- * A certificate is revoked after its client saved a session.  A server
- * context made afterwards refuses the client, with the session or without
- * it, whether the CRL is a file or in a directory.
- */
-static MunitResult
-test_revoked_client(const MunitParameter p[], void *d)
-{
-	struct srv s = { NULL, XTC_TLS_VERIFY_REQUIRE, 0, 0, 0, NULL, 0, NULL,
-	    NULL, NULL, NULL, NULL, NULL };
-	char ca[300], cert[300], key[300], crl[300], hdir[300];
-	xtc_tls_opts_t o;
-	xtc_tls_ctx_t *cc = NULL;
-	struct saved ses;
-	int i, r;
+/* Files for the tests below: in CRL_DIR a CA, a client certificate from it,
+ * and crl.pem, which is also in the hashed directory h. */
+static char P_CA[300], P_CERT[300], P_KEY[300], P_CRL[300], P_HDIR[300];
 
-	(void)p; (void)d;
-	(void)snprintf(ca, sizeof ca, "%s/ca.pem", CRL_DIR);
-	(void)snprintf(cert, sizeof cert, "%s/c.pem", CRL_DIR);
-	(void)snprintf(key, sizeof key, "%s/c.key", CRL_DIR);
-	(void)snprintf(crl, sizeof crl, "%s/crl.pem", CRL_DIR);
-	(void)snprintf(hdir, sizeof hdir, "%s/h", CRL_DIR);
+#define GENCRL "openssl ca -config cnf -keyfile ca.key -cert ca.pem "     \
+	"-gencrl -out crl.pem && "                                        \
+	"cp crl.pem h/$(openssl crl -hash -noout -in crl.pem).r0"
+#define REVOKE "openssl ca -config cnf -keyfile ca.key -cert ca.pem "     \
+	"-revoke c.pem && " GENCRL
+
+static void
+crl_files_make(void)
+{
+	(void)snprintf(P_CA, sizeof P_CA, "%s/ca.pem", CRL_DIR);
+	(void)snprintf(P_CERT, sizeof P_CERT, "%s/c.pem", CRL_DIR);
+	(void)snprintf(P_KEY, sizeof P_KEY, "%s/c.key", CRL_DIR);
+	(void)snprintf(P_CRL, sizeof P_CRL, "%s/crl.pem", CRL_DIR);
+	(void)snprintf(P_HDIR, sizeof P_HDIR, "%s/h", CRL_DIR);
 	munit_assert_int(mkdir(CRL_DIR, 0700), ==, 0);
 	/* OpenSSL checks no CRL for a self-signed certificate, so this client
 	 * has one from a CA. */
@@ -1713,48 +1712,143 @@ test_revoked_client(const MunitParameter p[], void *d)
 	    "default_md=sha256\ndefault_crl_days=1\n' > cnf && : > db && "
 	    "openssl req -config cnf -newkey rsa:2048 -nodes -keyout c.key "
 	    "-out c.csr && openssl x509 -req -in c.csr -CA ca.pem "
-	    "-CAkey ca.key -set_serial 7 -days 1 -out c.pem");
-#define GENCRL "openssl ca -config cnf -keyfile ca.key -cert ca.pem "     \
-	"-gencrl -out crl.pem && "                                        \
-	"cp crl.pem h/$(openssl crl -hash -noout -in crl.pem).r0"
-	s.ca = ca;
+	    "-CAkey ca.key -set_serial 7 -days 1 -out c.pem && " GENCRL);
+}
+
+static void
+crl_files_remove(void)
+{
+	in_crl_dir("find h -type f -exec rm {} + && rmdir h && rm -f ca.pem "
+	    "ca.key cnf db db.old db.attr db.attr.old c.key c.csr c.pem "
+	    "crl.pem good.pem revoked.pem next.pem");
+	munit_assert_int(rmdir(CRL_DIR), ==, 0);
+}
+
+/* A client context with the certificate above, that saves sessions. */
+static xtc_tls_ctx_t *
+crl_client_ctx(int max)
+{
+	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+	xtc_tls_ctx_t *cc = NULL;
+
+	o.ca_file = CERT_PATH;
+	o.cert_file = P_CERT;
+	o.key_file = P_KEY;
+	o.max_version = max;
+	o.session_tickets = 3600;
+	munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &cc), ==,
+	    XTC_OK);
+	return cc;
+}
+
+/*
+ * A certificate is revoked after its client saved a session.  A server
+ * context made afterwards refuses the client, with the session or without
+ * it, whether the CRL is a file or in a directory.
+ */
+static MunitResult
+test_revoked_client(const MunitParameter p[], void *d)
+{
+	struct srv s = { NULL, XTC_TLS_VERIFY_REQUIRE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL, NULL, NULL, NULL };
+	xtc_tls_ctx_t *cc = NULL;
+	struct saved ses;
+	int i, r;
+
+	(void)p; (void)d;
+	crl_files_make();
+	s.ca = P_CA;
 
 	for (i = 0; i < 4; i++) {
 		in_crl_dir(": > db && " GENCRL);
 		s.max = i & 1 ? XTC_TLS_VER_12 : 0;
-		s.crl_file = i & 2 ? NULL : crl;
-		s.crl_dir = i & 2 ? hdir : NULL;
+		s.crl_file = i & 2 ? NULL : P_CRL;
+		s.crl_dir = i & 2 ? P_HDIR : NULL;
 		if (srv_ctx(&s, &cc) != XTC_OK)
 			break;          /* no CRLs here */
 		xtc_tls_ctx_destroy(cc);
-		o = (xtc_tls_opts_t)XTC_TLS_OPTS_INIT;
-		o.ca_file = CERT_PATH;
-		o.cert_file = cert;
-		o.key_file = key;
-		o.max_version = s.max;
-		o.session_tickets = 3600;
-		munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &cc),
-		    ==, XTC_OK);
+		cc = crl_client_ctx(s.max);
 		munit_assert_int(visit(&s, cc, NAME_A, NULL, &ses, &r), ==,
 		    XTC_OK);
 		munit_assert_int(visit(&s, cc, NAME_A, &ses, NULL, &r), ==,
 		    XTC_OK);
 
-		in_crl_dir("openssl ca -config cnf -keyfile ca.key -cert "
-		    "ca.pem -revoke c.pem && " GENCRL);
+		in_crl_dir(REVOKE);
 		munit_assert_int(visit(&s, cc, NAME_A, NULL, NULL, &r), !=,
 		    XTC_OK);
 		munit_assert_int(visit(&s, cc, NAME_A, &ses, NULL, &r), !=,
 		    XTC_OK);
 		xtc_tls_ctx_destroy(cc);
 	}
-#undef GENCRL
-	in_crl_dir("find h -type f -exec rm {} + && rmdir h && rm -f ca.pem "
-	    "ca.key cnf db db.old db.attr db.attr.old c.key c.csr c.pem "
-	    "crl.pem");
-	munit_assert_int(rmdir(CRL_DIR), ==, 0);
+	crl_files_remove();
 	return i == 4 ? MUNIT_OK : MUNIT_SKIP;
 }
+
+/* Replace crl.pem with the one that revokes the client, and back, until
+ * told to stop. */
+static void *
+swap_crls(void *arg)
+{
+	char from[2][300], next[300];
+	int i;
+
+	(void)snprintf(from[0], sizeof from[0], "%s/good.pem", CRL_DIR);
+	(void)snprintf(from[1], sizeof from[1], "%s/revoked.pem", CRL_DIR);
+	(void)snprintf(next, sizeof next, "%s/next.pem", CRL_DIR);
+	for (i = 0; !atomic_load((atomic_int *)arg); i++)
+		if (link(from[i & 1], next) == 0)
+			(void)rename(next, P_CRL);
+	return NULL;
+}
+
+/*
+ * crl_file changes all the time while contexts are made, there and back
+ * within one create.  A context that refuses the client by its certificate
+ * has the CRL that revokes it, and so refuses its session too.
+ */
+static MunitResult
+test_crl_swapped(const MunitParameter p[], void *d)
+{
+	struct srv s = { NULL, XTC_TLS_VERIFY_REQUIRE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL, NULL, NULL, NULL };
+	xtc_tls_ctx_t *cc;
+	struct saved ses;
+	atomic_int stop = 0;
+	pthread_t tid;
+	int i, r, can, refused = 0;
+
+	(void)p; (void)d;
+	crl_files_make();
+	s.ca = P_CA;
+	s.crl_file = P_CRL;
+	if ((can = can_cross(&s)) != 0) {
+		cc = crl_client_ctx(0);
+		munit_assert_int(visit(&s, cc, NAME_A, NULL, &ses, &r), ==,
+		    XTC_OK);
+		in_crl_dir("cp crl.pem good.pem && " REVOKE
+		    " && cp crl.pem revoked.pem");
+		munit_assert_int(pthread_create(&tid, NULL, swap_crls, &stop),
+		    ==, 0);
+		for (i = 0; i < 200; i++) {
+			munit_assert_int(srv_ctx(&s, &s.ctx), ==, XTC_OK);
+			if (visit(&s, cc, NAME_A, NULL, NULL, &r) != XTC_OK) {
+				refused++;
+				munit_assert_int(visit(&s, cc, NAME_A, &ses,
+				    NULL, &r), !=, XTC_OK);
+			}
+			xtc_tls_ctx_destroy(s.ctx);
+			s.ctx = NULL;
+		}
+		atomic_store(&stop, 1);
+		(void)pthread_join(tid, NULL);
+		xtc_tls_ctx_destroy(cc);
+		munit_assert_int(refused, >, 0);
+	}
+	crl_files_remove();
+	return can ? MUNIT_OK : MUNIT_SKIP;
+}
+#undef GENCRL
+#undef REVOKE
 
 /*
  * A client with a certificate comes back to a server that checks it, with
@@ -1876,6 +1970,8 @@ static MunitTest tests[] = {
 	{ "/crl_dir_contents", test_crl_dir_contents,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/revoked_client", test_revoked_client,
+	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/crl_swapped", test_crl_swapped,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/returning_client", test_returning_client,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
