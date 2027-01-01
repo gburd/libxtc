@@ -95,6 +95,8 @@ struct lock_entry {
 	struct lock_entry *dd_wait;       /* that holder's wait it took last */
 	uint8_t            dd_state;      /* DD_NEW, DD_PATH, DD_DONE */
 	uint8_t            dd_queued;     /* dd_ahead has been taken */
+	uint8_t            dd_root;       /* reaches no wait seen before it */
+	uint32_t           dd_low;        /* the lowest number it reaches */
 };
 
 struct lock_obj {
@@ -1487,14 +1489,13 @@ __dd_next(xtc_lockmgr_t *m, struct lock_entry *w, int queue)
 }
 
 /*
- * Search from start for a cycle, or, with only_start set, for one that
- * start is on.  Returns the last wait of the cycle and sets *first to the
- * wait it leads back to: the cycle is the path from the one to the other
- * through dd_parent.  NULL if there is none.
+ * Search from start for a cycle.  Returns the last wait of the cycle and
+ * sets *first to the wait it leads back to: the cycle is the path from the
+ * one to the other through dd_parent.  NULL if there is none.
  */
 static struct lock_entry *
 __dd_search(xtc_lockmgr_t *m, struct lock_entry *start, int queue,
-    int only_start, struct lock_entry **first)
+    struct lock_entry **first)
 {
 	struct lock_entry *w = start, *n;
 
@@ -1507,8 +1508,7 @@ __dd_search(xtc_lockmgr_t *m, struct lock_entry *start, int queue,
 		} else if (n->dd_state == DD_NEW) {
 			__dd_enter(n, w);
 			w = n;
-		} else if (n->dd_state == DD_PATH &&
-		    (!only_start || n == start)) {
+		} else if (n->dd_state == DD_PATH) {
 			*first = n;
 			return w;
 		}
@@ -1617,6 +1617,91 @@ __dd_expired(xtc_lockmgr_t *m, xtc_locker_t id, int64_t now)
 	return expired;
 }
 
+/* Put w on the path of a search for expired waits, as number low. */
+static void
+__dd_enter_low(struct lock_entry *w, struct lock_entry *parent, uint32_t low)
+{
+	__dd_enter(w, parent);
+	w->dd_low = low;
+	w->dd_root = 1;
+}
+
+/* w leads to n: take n's number if it is lower. */
+static void
+__dd_take_low(struct lock_entry *w, const struct lock_entry *n)
+{
+	if (n->dd_low < w->dd_low) {
+		w->dd_low = n->dd_low;
+		w->dd_root = 0;
+	}
+}
+
+/*
+ * w leads nowhere else.  If it can reach a wait seen before it, set it
+ * aside on *aside, linked through dd_parent, which its caller has read.
+ * Otherwise w and the waits set aside since it was entered are all those
+ * that lead to each other, and if there is more than one, each is on a
+ * cycle: return one whose locker has expired, or NULL.
+ */
+static struct lock_entry *
+__dd_leave_low(xtc_lockmgr_t *m, struct lock_entry *w,
+    struct lock_entry **aside, int64_t now)
+{
+	struct lock_entry *n, *hit = NULL;
+
+	if (!w->dd_root) {
+		w->dd_parent = *aside;
+		*aside = w;
+		return NULL;
+	}
+	for (n = *aside; n != NULL && n->dd_low >= w->dd_low;
+	     n = n->dd_parent) {
+		if (hit == NULL && __dd_expired(m, n->locker, now))
+			hit = n;
+		n->dd_low = UINT32_MAX;
+	}
+	if (n != *aside && hit == NULL && __dd_expired(m, w->locker, now))
+		hit = w;
+	*aside = n;
+	w->dd_low = UINT32_MAX;
+	return hit;
+}
+
+/*
+ * Search from start for a wait that is on a cycle and whose locker has
+ * expired, or NULL.  It visits each wait once, however many are expired:
+ * Pearce's form of Tarjan's algorithm for strongly connected components,
+ * where a wait carries one number, the lowest of any wait it was found to
+ * reach, and UINT32_MAX once its component is known.
+ */
+static struct lock_entry *
+__dd_search_expired(xtc_lockmgr_t *m, struct lock_entry *start, int queue,
+    int64_t now)
+{
+	struct lock_entry *w = start, *n, *parent, *aside = NULL, *hit;
+	uint32_t next = 1;
+
+	__dd_enter_low(start, NULL, next++);
+	while (w != NULL) {
+		n = __dd_next(m, w, queue);
+		if (n != NULL && n->dd_state == DD_NEW) {
+			__dd_enter_low(n, w, next++);
+			w = n;
+		} else if (n != NULL) {
+			__dd_take_low(w, n);
+		} else {
+			parent = w->dd_parent;
+			hit = __dd_leave_low(m, w, &aside, now);
+			if (hit != NULL)
+				return hit;
+			if (parent != NULL)
+				__dd_take_low(parent, w);
+			w = parent;
+		}
+	}
+	return NULL;
+}
+
 /*
  * Find a cycle and the locker to abort for it.  0 if there is no cycle,
  * or, under XTC_LOCK_VICTIM_EXPIRE, none with an expired locker on it.
@@ -1624,36 +1709,27 @@ __dd_expired(xtc_lockmgr_t *m, xtc_locker_t id, int64_t now)
 static int
 __dd_find_victim(xtc_lockmgr_t *m, int queue, xtc_locker_t *victim)
 {
-	struct lock_entry *w, *last = NULL, *first = NULL;
-	int64_t now;
+	struct lock_entry *w, *last, *first;
+	int expire = m->opts.victim == XTC_LOCK_VICTIM_EXPIRE;
+	int64_t now = expire ? __lockmgr_now_ns() : 0;
 	int b;
 
 	__dd_reset(m);
-	for (b = 0; b < DD_BUCKETS && last == NULL; b++)
-		for (w = m->dd_waits[b]; w != NULL && last == NULL;
-		    w = w->dd_chain)
-			if (w->dd_state == DD_NEW)
-				last = __dd_search(m, w, queue, 0, &first);
-	if (last == NULL)
-		return 0;
-	if (m->opts.victim != XTC_LOCK_VICTIM_EXPIRE) {
-		*victim = __dd_pick_victim(m, last, first);
-		return 1;
-	}
-
-	/* The cycle found may have no expired locker while another has one:
-	 * ask of each expired wait whether it is on a cycle.
-	 * shortcut: a whole search for each of them, which matters only with
-	 * thousands of expired waiters and a deadlock that has none; finding
-	 * the graph's cycles once would do it in one pass. */
-	now = __lockmgr_now_ns();
 	for (b = 0; b < DD_BUCKETS; b++)
 		for (w = m->dd_waits[b]; w != NULL; w = w->dd_chain) {
-			if (!__dd_expired(m, w->locker, now))
+			if (w->dd_state != DD_NEW)
 				continue;
-			__dd_reset(m);
-			if (__dd_search(m, w, queue, 1, &first) != NULL) {
-				*victim = w->locker;
+			if (expire) {
+				last = __dd_search_expired(m, w, queue, now);
+				if (last != NULL) {
+					*victim = last->locker;
+					return 1;
+				}
+				continue;
+			}
+			last = __dd_search(m, w, queue, &first);
+			if (last != NULL) {
+				*victim = __dd_pick_victim(m, last, first);
 				return 1;
 			}
 		}
