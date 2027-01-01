@@ -435,4 +435,11 @@ int __xtc_io_uring_enter_stats(xtc_io_t *io, unsigned long *submits,
 #define __XTC_AIO_SIZE_2_0 (offsetof(xtc_aio_t, res) + sizeof(int32_t))
 #define __XTC_AIO_OK(a) ((a) != NULL && (a)->size >= __XTC_AIO_SIZE_2_0)
 
+#if !defined(_WIN32)
+/* io_common.c's lock of the list of ios; io_uring.c holds it while it
+ * maps or unmaps a ring (see __xtc_io_forked). */
+extern pthread_mutex_t __xtc_ios_lock;
+#endif
+int __xtc_io_rings_take(xtc_io_t *io); /* io_uring.c only */
+
 #endif /* XTC_IO_INT_H */

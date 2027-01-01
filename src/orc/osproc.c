@@ -43,9 +43,13 @@ extern char **environ;   /* POSIX: the application declares it */
 
 /* What the library remembers of the parent's (app.c, log.c), and the
  * io_uring rings. */
-int __xtc_io_forked(void);
+int __xtc_io_forked(int closed);
 void __xtc_app_forked(void);
 void __xtc_log_forked(unsigned lo, unsigned hi);
+
+/* Goes up in a child that closed its parent's descriptors: a handle made
+ * before that (xtc_osproc.fd_gen) holds numbers that are not its own. */
+static int g_fd_gen;
 
 /* Close every file descriptor at or above `from`, EXCEPT `keep` (or -1
  * for none), just before execvp() so the exec'd image does not inherit
@@ -109,6 +113,7 @@ struct xtc_osproc {
 	int   reaped;      /* 1 once waitpid has collected the child */
 	int   status;      /* raw waitpid status, valid when reaped */
 	_Atomic int in_call; /* see xtc_osproc_call */
+	int   fd_gen;      /* g_fd_gen when it was made */
 
 	/* Deterministic-simulation model.  Under sim there is no real OS
 	 * process (a fork'd child runs on the real scheduler/clock, outside
@@ -357,6 +362,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	p->pid = -1;
 	p->ctrl_fd = -1;
 	p->pidfd = -1;
+	p->fd_gen = g_fd_gen;
 
 	/* Deterministic simulation: model the fn-callback child as an
 	 * in-process fiber with a simulated lifecycle (FoundationDB's
@@ -472,14 +478,15 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			child_fd = sv[1];
 		}
 		if (close_fds) {
-			/* The callback may reuse the numbers, so the logger
-			 * must not remember one. */
+			/* The callback may reuse the numbers, so what
+			 * remembers one must forget it. */
 			__xtc_log_forked(3, ~0U);
+			g_fd_gen++;
 			__child_close_fds_from(3, child_fd);
 		}
 		if (opts->fn != NULL) {
 			int r;
-			if (__xtc_io_forked() != XTC_OK)
+			if (__xtc_io_forked(close_fds) != XTC_OK)
 				_exit(127);
 			r = opts->fn(child_fd, opts->arg);
 			_exit(r & 0xff);
@@ -634,6 +641,18 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 	}
 }
 
+/*
+ * Whether p came with the fork to a child that closed its descriptors:
+ * their numbers name whatever this process has opened since.
+ *
+ * PUBLIC: int __xtc_osproc_fds_gone __P((const xtc_osproc_t *));
+ */
+int
+__xtc_osproc_fds_gone(const xtc_osproc_t *p)
+{
+	return p->fd_gen != g_fd_gen;
+}
+
 void
 xtc_osproc_destroy(xtc_osproc_t *p)
 {
@@ -646,9 +665,9 @@ xtc_osproc_destroy(xtc_osproc_t *p)
 		__os_free(p);
 		return;
 	}
-	if (p->ctrl_fd >= 0)
+	if (p->ctrl_fd >= 0 && !__xtc_osproc_fds_gone(p))
 		(void)close(p->ctrl_fd);
-	if (p->pidfd >= 0)
+	if (p->pidfd >= 0 && !__xtc_osproc_fds_gone(p))
 		(void)close(p->pidfd);
 	/* Best-effort reap so an already-exited child does not linger as a
 	 * zombie; a still-running child is left for the caller. */
