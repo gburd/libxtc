@@ -146,23 +146,20 @@ if (rc <= 0) {
 }
 ```
 
-`xtc_tls_handshake` wraps this and exposes `wants_read/wants_write`.
-Caller pattern:
+`xtc_tls_handshake` wraps this and exposes `wants_read/wants_write`, for
+a caller that runs its own event loop.  On a fiber,
+`xtc_tls_handshake_deadline` does the whole handshake: it parks the fiber
+in the direction the backend asks for and gives up at the deadline.
 
-<!-- fragment -->
-```c
-xtc_tls_t *tls;
-xtc_tls_create(ctx, fd, &tls);
-for (;;) {
-    int rc = xtc_tls_handshake(tls);
-    if (rc == XTC_OK) break;
-    if (rc != XTC_E_AGAIN) abort();   /* hard error */
-    uint32_t want = xtc_tls_wants_read(tls)
-        ? XTC_IO_READABLE : XTC_IO_WRITABLE;
-    xtc_io_mod_fd(io, fd, want, tls);
-    /* await event ... */
-}
-```
+Any result but `XTC_OK` is about one connection.  A peer that sends
+something other than TLS, or a certificate that does not verify, is an
+ordinary event for a server: destroy the `xtc_tls_t`, close the socket,
+and go on serving the others.
+
+Here are a server and a client that verifies it, two processes on one
+loop:
+
+{% include snippet.html file="14_tls_echo.c" region="full" %}
 
 ## Memory + allocation strategy
 
@@ -181,9 +178,13 @@ installed.  TLS objects are not charged to `xtc_res`.
 - **SNI and ALPN** are supported: `xtc_tls_set_hostname` on a client,
   `xtc_tls_ctx_set_sni_cb` on a server, `opts.alpn_protos` on both, and
   `xtc_tls_get_alpn_selected` after the handshake.
-- **Session resumption and TLS 1.3 0-RTT** are not supported: the API
-  has no call for either, and the OpenSSL backend turns session
-  tickets and the session cache off.
+- **Session resumption** is opt-in since 2.5: `opts.session_tickets` and
+  `opts.session_cache_size` turn it on, a client saves and offers a
+  session with `xtc_tls_session_get` and `xtc_tls_session_set`, and
+  `xtc_tls_ctx_set_ticket_keys` shares ticket keys between servers.
+  Read "SESSION RESUMPTION" in `xtc_tls(3)` first: a ticket key needs
+  the same care as a private key.
+- **TLS 1.3 0-RTT** is not supported: the API has no call for it.
 - **BoringSSL** is not vendored; `--with-tls=boringssl` builds the
   OpenSSL-API backend against a BoringSSL the caller points
   `CPPFLAGS` at.

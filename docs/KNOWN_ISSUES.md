@@ -6,6 +6,25 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a client could end a server copied from the documentation
+
+Two programs in the documentation were wrong in a way that a remote peer
+decides.  Anyone who started a server from them should compare.
+
+The echo server of `docs/getting-started.md` did not ignore `SIGPIPE`, so
+clients that sent 8 KB and closed without reading ended it (4 of 5 runs of
+8,000 clients on an io_uring build, none of 5 on epoll).  At the
+descriptor limit `xtc_net_accept` returns `XTC_E_RESOURCE`, and the
+listener took that for the end: the program exited with status 0.  A
+short write closed the connection, so a client that read slowly lost its
+data.  It now ignores the signal, waits 10 ms and goes on at the limit,
+and writes the rest when the socket has room.
+
+`docs/tls.md` showed a handshake loop that called `abort()` on any result
+but `XTC_OK` and `XTC_E_AGAIN`, which a peer that does not speak TLS
+produces.  The page now shows the tested `14_tls_echo.c`, which closes
+that one connection.  lts/2.9 and lts/2.1 have both texts.
+
 ## FIXED (main): two lock files and two headers did not carry PostgreSQL's notice
 
 `src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
