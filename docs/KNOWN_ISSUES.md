@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): destroying a slab cache could run a destructor twice, or on a damaged object
+
+`xtc_slab_destroy` runs the cache's destructor on every object still
+allocated.  It took every slot that was on no free list for one, but
+a slot freed by another thread sits in that thread's magazine and is
+on none.  Its destructor had run at the free and ran again, so one that
+closes a descriptor closed it twice.  And to tell the slots apart,
+destroy wrote a marker into the second word of every slot, live ones
+too: a live object that held descriptor 7 reached its destructor
+holding 0.  lts/2.9 and lts/2.1 have the same code.
+
+In a cache with a destructor, a free slot now carries a mark, written
+when the object is freed and cleared when it is allocated, and destroy
+runs the destructor on the slots without one.  A cache without a
+destructor does nothing new.  `test_slab`
+(`/m11/slab/destroy_live_objects`) covers it.
+
+`xtc_slab.h` and xtc_slab(3) said that the constructor and destructor
+run once in an object's lifetime.  They run on every allocation and
+every free, as they always did; both now say so.
+
 ## FIXED (main): a thread that exited stranded the slab slots in its magazines
 
 A thread's exit freed its magazines and not the free slots in them, so

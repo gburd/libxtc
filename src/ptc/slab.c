@@ -28,7 +28,7 @@
  *	  - SHARED_MEMORY mode: chunks carved from caller-supplied
  *	    region; offset/resolve work
  *	  - Magazines: per-loop, lock-free fast path
- *	  - Constructor/destructor: called once per object lifetime
+ *	  - Constructor/destructor: called on every alloc and free
  *	  - Stats: full hit/miss/inuse/free/reap counters
  *	  - OOM policies: FAIL, BACKOFF (one-shot retry), ABORT
  *	  - REDZONE: 8-byte magic before+after every object
@@ -668,6 +668,32 @@ __rz_check(xtc_slab_t *s, void *slot)
 	return 0;
 }
 
+/* ---- free marks (caches with a destructor) ---- */
+
+/* Internal bit of opts.flags: the cache has a destructor.  The alloc
+ * fast path tests it together with XTC_SLAB_REDZONE. */
+#define SLAB_HAS_DTOR (1u << 31)
+
+/*
+ * The second word of every slot that holds no object, in a cache with a
+ * destructor: xtc_slab_destroy runs the destructor on each slot without
+ * it.  The free lists cannot tell destroy that, because a free slot may
+ * sit in the magazine of another live thread.  The value depends on the
+ * slot and the cache, so an object does not hold it by accident.
+ */
+static uintptr_t
+__free_mark(const xtc_slab_t *s, const void *slot)
+{
+	return (uintptr_t)slot ^ (uintptr_t)(s->id * 0x9E3779B97F4A7C15ULL);
+}
+
+/* Slots are aligned for pointers and hold two words at least. */
+static uintptr_t *
+__free_mark_at(void *slot)
+{
+	return (uintptr_t *)slot + 1;
+}
+
 /* ---- chunk management ---- */
 
 /* Chunks come from xtc_mem_map: the cache asked for a node or huge pages. */
@@ -787,6 +813,8 @@ __chunk_new(xtc_slab_t *s)
 			*slot = (i + 1 < s->objs_per_chunk)
 			    ? (void *)(p + s->slot_size)
 			    : NULL;
+			if (s->opts.dtor != NULL)
+				*__free_mark_at(slot) = __free_mark(s, slot);
 			p += s->slot_size;
 		}
 		c->free_head = base;
@@ -922,38 +950,6 @@ __tls_mags_retire(struct tls_mags *mags)
 		__tls_mag_drop(&mags->e[i]);
 }
 
-/*
- * Is this slot already on its chunk's free list?  O(free list), so this
- * is ONLY for the teardown drain below -- never the alloc/free hot path.
- *
- * The magazine and the chunk free lists are not disjoint in every state:
- * a slot can sit in the magazine while already being linked on its
- * chunk's list.  __push_slot_locked pushes unconditionally, so draining
- * such a slot links it to itself (*slot = free_head == slot), which makes
- * the list cyclic and drives n_inuse negative.  xtc_slab_destroy's own
- * free-list walk then never terminates.
- */
-static int
-__slot_on_free_list_locked(xtc_slab_t *s, void *slot)
-{
-	struct slab_chunk *c;
-	void *fh;
-	int guard;
-
-	for (c = s->chunks; c != NULL; c = c->next) {
-		if ((uint8_t *)slot < (uint8_t *)c->base ||
-		    (uint8_t *)slot >= (uint8_t *)c->base + c->size)
-			continue;
-		guard = c->n_total + 1;
-		for (fh = c->free_head; fh != NULL && guard-- > 0;
-		     fh = *(void **)fh)
-			if (fh == slot)
-				return 1;
-		return 0;
-	}
-	return 0;
-}
-
 /* ---- public API ---- */
 
 int
@@ -996,21 +992,19 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	memset(s, 0, sizeof *s);
 	s->opts = *opts;
 	if (s->opts.align == 0)         s->opts.align = 64;
-	/* A free slot holds pointers (the free-list link, the destroy pass's
-	 * marker), so a slot is never less aligned than one; below that the
-	 * links were misaligned stores, and so were the redzone words. */
+	/* A free slot holds pointers (the free-list link, the free mark), so
+	 * a slot is never less aligned than one; below that the links were
+	 * misaligned stores, and so were the redzone words. */
 	if (s->opts.align < sizeof(uint64_t))
 		s->opts.align = sizeof(uint64_t);
 	if (s->opts.chunk_size == 0)    s->opts.chunk_size = 64 * 1024;
 	if (s->opts.magazine_size <= 0) s->opts.magazine_size = 16;
+	if (s->opts.dtor != NULL)       s->opts.flags |= SLAB_HAS_DTOR;
 
 	/* Compute slot_size: obj + redzones, then aligned. */
 	slot = s->opts.obj_size;
-	/* Two words minimum: the first holds the free-list link, and
-	 * xtc_slab_destroy's live/free marker pass writes the SECOND word of
-	 * every slot.  With a one-word slot (e.g. align 8, obj_size <= 8)
-	 * that marker landed in the NEXT slot's link word and corrupted the
-	 * chunk free list. */
+	/* Two words minimum: a free slot's first holds the free-list link
+	 * and its second the free mark (__free_mark). */
 	if (slot < 2 * sizeof(void *)) slot = 2 * sizeof(void *);
 	s->rz_front = 0;
 	s->rz_back = 0;
@@ -1169,54 +1163,21 @@ xtc_slab_destroy(xtc_slab_t *s)
 	xtc_atomic_fetch_add_u64(&__slab_destroys, 1, xtc_mo_relaxed);
 	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 
-	/*
-	 * Return our magazine-cached slots to their chunk free lists before
-	 * dropping the magazine.  Simply freeing the slots array lost those
-	 * slots: destroy's "not on a free list => still live" scan below then
-	 * classified every magazine-cached slot as LIVE and ran its
-	 * destructor a SECOND time (xtc_slab_free already ran it before
-	 * caching the slot), so a dtor that closes an fd or drops a refcount
-	 * double-released it.
-	 */
+	/* This thread's magazine now; another thread's is found by nobody
+	 * once the cache is gone (see struct tls_mag). */
 	mags = __my_mags();
-	for (i = 0; mags != NULL && i < TLS_MAGS; i++) {
-		struct magazine *mag = &mags->e[i].mag;
-		if (mags->e[i].id != s->id)
-			continue;
-		(void)__xtc_mtx_lock(&s->lock);
-		while (mag->n > 0) {
-			void *sl = mag->slots[--mag->n];
-			if (!__slot_on_free_list_locked(s, sl))
-				__push_slot_locked(s, sl);
-		}
-		(void)__xtc_mtx_unlock(&s->lock);
-		__tls_mag_drop(&mags->e[i]);
-	}
+	for (i = 0; mags != NULL && i < TLS_MAGS; i++)
+		if (mags->e[i].id == s->id)
+			__tls_mag_drop(&mags->e[i]);
 
-	/* Run dtors on every still-live object?  We don't track which
-	 * are in-use vs free per se; for simplicity, run dtor on all
-	 * slots that are NOT on a free list.  (Caller is expected to
-	 * have freed everything before destroy; we just clean up.) */
-	for (c = s->chunks; c != NULL; c = c->next) {
+	/* The caller should have freed every object; destroy the ones it did
+	 * not. */
+	for (c = s->chunks; s->opts.dtor != NULL && c != NULL; c = c->next) {
 		uint8_t *p = c->base;
-		void   *fh;
-		int     j;
-		/* Mark all slots that are on the free list. */
-		/* Slots are aligned as in __chunk_new's free-list build. */
-		for (j = 0; j < s->objs_per_chunk; j++)
-			((void **)(void *)(p + (size_t)j * s->slot_size))[1] =
-			    (void *)0;   /* repurpose; we'll restore */
-		for (fh = c->free_head; fh != NULL; fh = *(void **)fh)
-			((void **)fh)[1] = (void *)(uintptr_t)0xfeedf00dUL;
-		if (s->opts.dtor != NULL) {
-			for (j = 0; j < s->objs_per_chunk; j++) {
-				void *slot = p + (size_t)j * s->slot_size;
-				if (((void **)slot)[1] != (void *)(uintptr_t)0xfeedf00dUL) {
-					void *obj = __obj_from_slot(s, slot);
-					s->opts.dtor(obj, s->opts.cb_user);
-				}
-			}
-		}
+		for (i = 0; i < s->objs_per_chunk; i++, p += s->slot_size)
+			if (*__free_mark_at(p) != __free_mark(s, p))
+				s->opts.dtor(__obj_from_slot(s, p),
+				    s->opts.cb_user);
 	}
 
 	for (c = s->chunks; c != NULL; c = next) {
@@ -1386,8 +1347,12 @@ xtc_slab_alloc(xtc_slab_t *s)
 	__STAT_INC(s, alloc_slow);
 
 have_slot:
-	if (s->opts.flags & XTC_SLAB_REDZONE) __rz_paint(s, slot);
-	obj = __obj_from_slot(s, slot);
+	obj = slot;
+	if (XTC_UNLIKELY(s->opts.flags & (XTC_SLAB_REDZONE | SLAB_HAS_DTOR))) {
+		if (s->opts.dtor != NULL) *__free_mark_at(slot) = 0;
+		__rz_paint(s, slot);
+		obj = __obj_from_slot(s, slot);
+	}
 	if (s->opts.ctor != NULL) {
 		if (s->opts.ctor(obj, s->opts.cb_user) != XTC_OK) {
 			/* Constructor refused; return slot to its free list. */
@@ -1395,6 +1360,9 @@ have_slot:
 				__shm_free_push(s, (uint64_t)
 				    ((uint8_t *)slot - (uint8_t *)s->opts.shm_base));
 			} else {
+				if (s->opts.dtor != NULL)
+					*__free_mark_at(slot) =
+					    __free_mark(s, slot);
 				(void)__xtc_mtx_lock(&s->lock);
 				__push_slot_locked(s, slot);
 				xtc_atomic_fetch_add_u64(&s->s_n_free, 1,
@@ -1430,7 +1398,10 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 		    s->opts.name != NULL ? s->opts.name : "(unnamed)", obj);
 	}
 
-	if (s->opts.dtor != NULL) s->opts.dtor(obj, s->opts.cb_user);
+	if (s->opts.dtor != NULL) {
+		s->opts.dtor(obj, s->opts.cb_user);
+		*__free_mark_at(slot) = __free_mark(s, slot);
+	}
 	__audit_record(s, obj, 'F');
 
 	/*

@@ -21,9 +21,9 @@
  *	    is refilled from a partial slab.
  *	  - On magazine overflow (free), the magazine spills back to
  *	    the cache's free list under the mutex.
- *	  - Constructor runs once per object lifetime (when first
- *	    pulled out of the slab); destructor runs once at cache
- *	    destroy or at slab reap.
+ *	  - Constructor runs on every alloc, destructor on every free.
+ *	    Destroying the cache runs the destructor on each object
+ *	    still allocated.
  *	  - Magazines flush on memory pressure; full slabs return to
  *	    the OS via munmap.
  *
@@ -100,7 +100,11 @@ typedef struct xtc_slab xtc_slab_t;
 typedef int64_t xtc_slab_off_t;
 #define XTC_SLAB_OFF_NONE  ((xtc_slab_off_t)-1)
 
-/* Per-object lifecycle hooks. */
+/* Per-object lifecycle hooks.  The constructor runs in xtc_slab_alloc,
+ * on memory whose contents are undefined; anything but XTC_OK makes the
+ * alloc return NULL, and the destructor does not run for that object.
+ * The destructor runs in xtc_slab_free, and in xtc_slab_destroy for each
+ * object of a process-local cache that is still allocated. */
 typedef int  (*xtc_slab_ctor_fn)(void *obj, void *user);
 typedef void (*xtc_slab_dtor_fn)(void *obj, void *user);
 
