@@ -28,7 +28,9 @@ worker(void *arg)
 {
 	(void)arg;
 	/* On the thread that runs this worker's loop, before anything can
-	 * fault.  A second call on a thread is harmless. */
+	 * fault.  A second call on a thread is harmless.  This is enough
+	 * because the worker stays on its loop; one with .migratable set
+	 * may not, and then every loop thread must make the call. */
 	if (xtc_fault_guard_install() != XTC_OK)
 		return;
 
