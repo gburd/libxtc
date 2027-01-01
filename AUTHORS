@@ -7,27 +7,32 @@ threaded PostgreSQL.
 
 - Greg Burd <greg@burd.me>
 
-## Acknowledgements
+## Code and designs from other projects
 
-xtc draws ideas from, and ports working code from, several other
-open-source projects.  Each port carries the upstream copyright
-notice in its source file header.
+`debian/copyright` lists the files that carry another project's notice.
 
-- The lock manager (`src/ptc/lock/mgr.c`, `dd.c`) takes its lock
-  modes, conflict matrix, and deadlock-detection algorithms from
-  Berkeley DB (Oracle's BSD-licensed releases).
-- The LRLock and LWLock implementations port from
-  `~/ws/postgres/lrlck` (PostgreSQL Global Development Group).
-- The protothread / Duff's-device coroutine substrate vendors
-  Adam Dunkels' `pt.h` (Contiki-OS BSD license).
-- The munit test framework is vendored from
-  https://github.com/nemequ/munit (MIT license).
-- The fiber `make_fcontext` / `jump_fcontext` assembly is
-  re-implemented from the Boost.context originals.
-- The build apparatus follows the BDB / DBSQL conventions
-  authored over decades by Sleepycat Software, Oracle, and the
-  DBSQL team.
+- The lwlock (`src/ptc/lock_lw.c`) is ported from PostgreSQL's
+  `lwlock.c`: its state-word layout, its flag names, and the sequence of
+  an acquire.
+- The left-right lock (`src/ptc/lock_lr.c`) is ported from `lrlock.c` in
+  a patch to PostgreSQL by the same author.  The technique is Pedro
+  Ramalhete and Andreia Correia's, and Jon Gjengset's `left-right`
+  crate was the model for the implementation.
+- The lock manager (`src/ptc/lock_mgr.c`) takes its lock modes, conflict
+  matrix, and deadlock-detection algorithms from Berkeley DB (Copyright
+  (c) 1990, 2013 Oracle and/or its affiliates; its license is the
+  `LICENSE` file of <https://github.com/berkeleydb/libdb>).
+- The fiber `make_fcontext` and `jump_fcontext` assembly
+  (`src/os/asm/fctx_*`) is re-implemented from the Boost.Context
+  originals.
+- The `XTC_PT_*` protothread macros of `xtc_async.h` take their names
+  and their idea from Adam Dunkels' `pt.h`, which is not in this tree.
+- The tests use munit, <https://github.com/nemequ/munit> (MIT license),
+  with a copy in most test directories.
+- `test/otp/` holds selected cases of Erlang/OTP's test suites,
+  written again in C for the xtc API.
+- The build follows the conventions of Berkeley DB and DBSQL, and
+  `dist/gen_inc.awk` is adapted from theirs.
 
-For a full list of upstream sources, see [`PLAN.md`](../PLAN.md)
-section 13.1 and the file headers of the relevant `src/`
-modules as they land.
+[`PLAN.md`](PLAN.md), the design document of 2026, says more about where
+the designs came from.

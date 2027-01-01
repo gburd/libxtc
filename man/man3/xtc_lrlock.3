@@ -52,7 +52,7 @@
 is a wait-free-read concurrency primitive that maintains two
 copies of the protected state and atomically swaps which copy is
 current on each writer publish.  Readers never block; writers
-serialise.  Ported from the PostgreSQL lrlck branch.
+serialise.
 .Pp
 Two copies of the user data live side by side.  An atomic
 .Vt read_idx
@@ -282,7 +282,10 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc_rcu 3 ,
 .Xr xtc 7
 .Sh HISTORY
-Ported from PostgreSQL's lrlck branch.  Appeared in xtc 0.1.
+Ported from a patch to PostgreSQL by the same author.
+Its notice is in
+.In xtc_lrlock.h .
+Appeared in xtc 0.1.
 In 3.0
 .Vt xtc_lrlock_opts_t
 became size-first with
