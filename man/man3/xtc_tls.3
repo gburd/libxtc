@@ -386,6 +386,11 @@ in place.
 That holds for
 .Va crl_dir
 too, although OpenSSL reads the directory again for each full handshake.
+.Fn xtc_tls_ctx_create
+reads every file in
+.Va crl_dir ,
+whether or not resumption is on, and blocks its thread meanwhile: about
+0.1 s for 10,000 files of 1 kB, and 5 s for 1,000 files of 1 MB.
 .It Va prefer_server_ciphers
 Honor the server's cipher order over the client's.
 wolfSSL always does.
