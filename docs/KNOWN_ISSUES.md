@@ -6,6 +6,47 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): an `xtc_tnt` send went on after the close, to the next connection
+
+A security fix, in the experimental `xtc_tnt`.  `xtc_tnt_submit_close`
+closed the descriptor at once, whatever else the Isolate had in flight
+on it.  The kernel gives the lowest free number to the next connection,
+so an operation that had not finished went on there.  A server that
+times a connection out while a send waits for its client sent the rest
+of that client's reply to the next client.  Measured on epoll: 1 MiB of
+one client's reply reached a client that had asked for nothing, every
+time.  On io_uring the next connection's first recv failed with `-EIO`
+in the same test, and in a test that timed out half of its connections
+at random, 400,000 bytes crossed in one 8-second run there and 2 to 10
+million on epoll.  `examples/08_tnt` closes only after the operation
+has completed and was not affected.
+
+The same held for the Isolate's memory.  An Isolate that returned
+`XTC_TNT_DONE` with an `xtc_tnt_io_send` in flight gave its slot back at
+once, and the send went on reading it: the peer received 829,312 bytes
+of the next Isolate's state.
+
+A close now cancels the Isolate's other operations on the descriptor,
+which complete with `-ECANCELED`, and closes it once each has been
+delivered.  A handler that answers such a completion with another close
+is common, and by then the number may be someone else's, so a second
+close of a descriptor that is closing closes nothing.  An Isolate that
+ends has its operations cancelled, and its slot is free once they are
+over.  What a program can see: completions with `-ECANCELED` where
+there were none or `-EIO`, a send staged in one turn with the close is
+cancelled (before, the close won that race as well: the peer read
+nothing), and `xtc_tnt_spawn` may report a full arena for the moment
+that a dying Isolate's operations need.  A request of
+`xtc_tnt_spawn_on` waits that moment out instead.
+
+Two smaller losses went with it.  A close staged in the turn that
+stops the system never ran, and the descriptor stayed open; the stop
+now closes it.  A completion that found the ring of 4096 full was
+dropped, and its Isolate waited for good; it now waits for room.
+
+`test_tnt_close` covers each of these and fails before on io_uring and
+epoll alike.  kqueue was not run.
+
 ## FIXED (main): a child process could answer an `xtc_svr_call` made in its parent
 
 A security fix.  An `xtc_svr_call` from a process took for its reply any

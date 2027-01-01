@@ -685,6 +685,7 @@ TESTS_C		= test_sched_policy test_sched_continuous test_batch test_version test_
 		  test_tnt_xshard \
 		  test_tnt_timer_stop \
 		  test_tnt_courier \
+		  test_tnt_close \
 		  test_tnt_stop \
 		  test_osproc \
 		  test_isolated \
@@ -2810,6 +2811,11 @@ test_tnt_timer_stop: $(srcdir)/../test/tnt/test_tnt_timer_stop.c $(STATIC_LIB)
 test_tnt_courier: $(srcdir)/../test/tnt/test_tnt_courier.c $(STATIC_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) \
 		-o $@ $(srcdir)/../test/tnt/test_tnt_courier.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
+
+test_tnt_close: $(srcdir)/../test/tnt/test_tnt_close.c $(STATIC_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) \
+		-o $@ $(srcdir)/../test/tnt/test_tnt_close.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LIBS)
 
 test_tnt_stop: $(srcdir)/../test/tnt/test_tnt_stop.c $(STATIC_LIB)

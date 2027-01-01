@@ -330,8 +330,9 @@ XTC_API xtc_tnt_spawn_error_t xtc_tnt_spawn(uint8_t type_id, const void *args,
 XTC_API xtc_tnt_io_result_t xtc_tnt_submit_recv(int fd);
 
 /* Stage a send of buffer[0..len) on fd; buffer must live inside the
- * Isolate struct (it is read at commit time, after the handler
- * returns).  On completion: XTC_TNT_IO_TAG_SEND_COMPLETE.
+ * Isolate struct and stay unchanged until the send completes: it is
+ * read as the peer takes the data.  On completion:
+ * XTC_TNT_IO_TAG_SEND_COMPLETE.
  *
  * @context HANDLER
  */
@@ -358,6 +359,19 @@ XTC_API xtc_tnt_io_result_t xtc_tnt_io_send_owned(int fd, void *buffer,
 XTC_API void *xtc_tnt_recv_take(xtc_tnt_message_t *msg);
 
 /* Stage a close of fd; on completion: XTC_TNT_IO_TAG_CLOSE_COMPLETE.
+ * The Isolate's other operations on fd end first: each completes as it
+ * would have, or with -ECANCELED (a send may then have written part of
+ * its buffer), and is delivered before the fd is closed.  So a send
+ * staged in the same turn as the close is cancelled: close after its
+ * SEND_COMPLETE.  Until the CLOSE_COMPLETE is delivered, another close
+ * of fd closes nothing and completes after the first, and any other
+ * operation staged on it completes with -ECANCELED.  After it, the
+ * number may belong to another connection.  Operations on fd that other
+ * Isolates staged are not touched.
+ *
+ * An Isolate that returns XTC_TNT_DONE or XTC_TNT_CRASH has its
+ * operations cancelled the same way, its closes excepted, and its slot
+ * is free once they have ended.
  *
  * @context HANDLER
  */
@@ -432,7 +446,9 @@ XTC_API void xtc_tnt_stop(void);
 
 /* Spawn an Isolate from OUTSIDE the shard fibers (a listener thread, a
  * proc on another loop).  Routes the spawn onto the target shard and
- * runs the init synchronously on that shard's next tick.  shard is
+ * runs the init synchronously on that shard's next tick, or, when the
+ * type's arena is full but an Isolate that has ended still has
+ * operations to cancel, once its slot is free.  shard is
  * 0..shard_count-1.  Thread-safe.
  *
  * Valid only while the system runs.  With no system (before xtc_tnt_run
