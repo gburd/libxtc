@@ -997,10 +997,13 @@ XTC_API int       xtc_exit_self(int reason);
  * waits for that 'E' must now call xtc_proc_trap_exit(1) first.
  *
  * xtc_link returns XTC_OK when the link is made: the peer's exit then
- * reaches the caller, however soon it comes.  A peer that is gone, or
- * that exits during the call, is XTC_E_INVAL and no link; XTC_E_NOMEM
- * makes none either.  In the caller's own at-exit callback it is
- * XTC_E_STATE.
+ * reaches the caller, however soon it comes, and the caller's reaches the
+ * peer.  That holds while either of them runs its at-exit callbacks: its
+ * exit is reported after they end.  A peer that is gone, or whose exit
+ * completes during the call, is XTC_E_INVAL and no link; XTC_E_NOMEM
+ * makes none either.  In an xtc_send_owned_dtor destructor that runs
+ * because the calling proc is gone, xtc_link and xtc_proc_spawn_link are
+ * XTC_E_STATE: its exit has been reported already.
  *
  * xtc_unlink removes both ends of the link (through 2.7 only the
  * caller's, so the peer's exit still reached the caller); an 'E' already
@@ -1064,7 +1067,9 @@ xtc_down_is_noproc(int reason)
  * when the monitored process exits (reason per the DOWN-reason space
  * above).  Registering a monitor on an ALREADY-dead target is not an
  * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC, and
- * so does a target that exits during the call.  XTC_OK therefore means
+ * so does a target whose exit completes during the call.  A target that
+ * is running its at-exit callbacks is not dead yet: its DOWN comes after
+ * them, with its real reason.  XTC_OK therefore means
  * that one DOWN is or will be sent.  XTC_E_NOMEM monitors nothing, and
  * XTC_E_STATE is off a proc.
  *

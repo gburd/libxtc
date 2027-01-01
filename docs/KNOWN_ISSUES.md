@@ -224,25 +224,41 @@ The registry was hit through the same call.  A name registered with
 process, so a DOWN that never came left the name of a dead process in
 the registry (173 of 100,000), and a restarted server was refused its
 own name with `XTC_E_EXIST`.  `xtc_svr_call` and `xtc_fsm_call` were not
-hit: their send fails for a target that is gone.  Neither were
-`xtc_proc_spawn_monitor` and `xtc_proc_spawn_link`, which make the
-relationship before the child can run.
+hit: their send fails for a target that is gone.
+
+`xtc_proc_spawn_monitor` and `xtc_proc_spawn_link` make the relationship
+before the child can run, so the child's exit was always reported.  The
+caller's was not, if it called `xtc_proc_spawn_link` in an at-exit
+callback of its own (`xtc_proc_at_exit`), and the same held for
+`xtc_link` there: both returned `XTC_OK`, and the other process never
+heard of the caller's exit, which was about to come.
 
 Now the one test that counts is the one made under the target's table
-lock as the entry goes on its list.  When it fails, `xtc_monitor` sends
-the caller the `XTC_DOWN_NOPROC` DOWN it has always sent for a target
-already gone, and `xtc_link` removes the caller's entry and returns
-`XTC_E_INVAL`, as it always did for one.  Three smaller cases of the
-same promise are fixed with it: a failed allocation of the target's
-entry, or of that DOWN, is now `XTC_E_NOMEM` instead of `XTC_OK`, and
-`xtc_link` in an at-exit callback of the caller, whose exit would not
-report the link, is `XTC_E_STATE`.
+lock as the entry goes on its list: whether the target's exit has still to
+report to that list.  If it has reported already, `xtc_monitor` sends the
+caller the `XTC_DOWN_NOPROC` DOWN it has always sent for a target already
+gone, and `xtc_link` removes the caller's entry and returns
+`XTC_E_INVAL`, as it always did for one.  A failed allocation of the
+target's entry, or of that DOWN, is now `XTC_E_NOMEM` instead of
+`XTC_OK`.  In the one place where a process can still run code after its
+exit was reported, an `xtc_send_owned_dtor` destructor for a message it
+left in its mailbox, `xtc_link` and `xtc_proc_spawn_link` are
+`XTC_E_STATE`.
+
+Change to note: a process that is running its at-exit callbacks has still
+to report, so it can link and monitor, and be linked and monitored.  A
+monitor taken then used to get `XTC_DOWN_NOPROC` at once, before the last
+messages those callbacks send, and while the process still held what they
+release.  It now gets the DOWN after them, with the real exit code.
 
 After the change: 0 lost of 120,000 monitors and of 100,000 links, and 0
 stale names of 300,000.  `test_proc_link_race` and `test_reg` race the
-exit with threads (both fail on the old code), `test_oom_sweep` fails
-each allocation, and `test_sim_composition` counts every DOWN and EXIT
-under the simulator (planted as 297 and 298).
+exit with threads (both fail on the old code), `test_proc`
+`/m8/proc/proc_at_exit` links, spawns, and is monitored during an at-exit
+callback, `test_send_owned` `/dtor_link` tries to link in such a
+destructor, `test_oom_sweep` fails each allocation, and
+`test_sim_composition` counts every DOWN and EXIT under the simulator
+(planted as 297 and 298).
 
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 

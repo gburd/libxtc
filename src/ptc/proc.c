@@ -2869,13 +2869,18 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 			rc = XTC_E_NOMEM;
 			goto undo_slot;
 		}
+		lp->peer = spawned_pid;
+		/* Under the table lock: a peer's unlink drops from it.  Like
+		 * xtc_link, it fails only past the caller's own exit. */
+		if (!__peer_push_link(self->pid, lp)) {
+			__link_free(lc);
+			__link_free(lp);
+			rc = XTC_E_STATE;
+			goto undo_slot;
+		}
 		lc->peer = self->pid;
 		lc->next = p->links;
 		p->links = lc;
-		lp->peer = spawned_pid;
-		/* Under the table lock: a peer's unlink drops from it.  The
-		 * caller is running, so its slot is live and this lands. */
-		(void)__peer_push_link(self->pid, lp);
 	} else if (rel >= 2) { /* monitor: DOWN flows child -> parent */
 		uint64_t ref;
 		struct mon_entry *mw = __mon_alloc();  /* on watcher (parent) */
@@ -7605,14 +7610,16 @@ xtc_down_info(const void *msg, size_t len, xtc_down_info_t *out)
  * The peer's TABLE lock (the per-loop slot table lock, which already
  * guards slot existence + generation) is the serialization point.  A
  * peer push takes that lock, re-validates the slot still holds the same
- * live proc (gen match), and pushes -- so it cannot run against a freed
- * or recycled struct.  __notify detaches the peer-visible lists AND
- * releases the slot under the same lock, so a push either lands before
- * the exit (and is notified) or finds the slot gone.
+ * proc (gen match), and pushes -- so it cannot run against a freed or
+ * recycled struct.  __notify detaches the peer-visible lists AND releases
+ * the slot under the same lock, so a push either lands before that (and is
+ * notified) or finds the slot gone.  `alive` is not asked: it goes to 0
+ * before the at-exit callbacks run, and a push that lands while they do is
+ * notified after them, as every other one is.
  * Only ONE table lock is ever held at a time (never nested with a send,
  * which takes a peer mbox_lock), so there is no lock-order cycle.
  *
- * Returns 1 if the entry was pushed (peer live), 0 if the peer is gone:
+ * Returns 1 if the entry was pushed, 0 if the peer is gone:
  * the caller frees the entry, and reports the death or refuses the call,
  * because the peer's exit will not.
  */
@@ -7630,8 +7637,7 @@ __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e)
 	(void) __proc_mtx_lock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	if (peer_pid.local_id < tbl->cap &&
 	    tbl->slots[peer_pid.local_id].proc == peer &&
-	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen &&
-	    xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
+	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen) {
 		e->next = peer->links;
 		peer->links = e;
 		pushed = 1;
@@ -7691,8 +7697,7 @@ __peer_push_monitored_by(xtc_pid_t peer_pid, struct mon_entry *m)
 	(void) __proc_mtx_lock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	if (peer_pid.local_id < tbl->cap &&
 	    tbl->slots[peer_pid.local_id].proc == peer &&
-	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen &&
-	    xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
+	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen) {
 		m->next = peer->monitored_by;
 		peer->monitored_by = m;
 		pushed = 1;
@@ -7722,7 +7727,8 @@ xtc_link(xtc_pid_t other)
 	mine->peer = other;
 	theirs->peer = self->pid;
 	/* Our own list under the lock too: a peer's unlink drops from it.
-	 * It takes no more entries once our at-exit callbacks run. */
+	 * It fails only in a payload destructor that runs as this proc's
+	 * mailbox is freed, past the exit that would report the link. */
 	if (!__peer_push_link(self->pid, mine)) {
 		__link_free(mine);
 		__link_free(theirs);
@@ -7731,8 +7737,8 @@ xtc_link(xtc_pid_t other)
 	/*
 	 * This push says, under the peer's table lock, whether the peer's
 	 * exit will see the link.  If not, the peer is gone: it was before
-	 * the call, or it exited during it.  Checking that it is alive any
-	 * earlier decides nothing.
+	 * the call, or it finished exiting during it.  Checking any earlier
+	 * decides nothing.
 	 */
 	if (!__peer_push_link(other, theirs)) {
 		__link_free(theirs);
@@ -7879,8 +7885,8 @@ __monitor(struct xtc_proc *self, xtc_pid_t watcher, xtc_pid_t target,
 	/*
 	 * The push says, under the target's table lock, whether the target's
 	 * exit will see the monitor.  If not, the target is gone: it was
-	 * before the call, or it exited during it.  Checking that it is alive
-	 * any earlier decides nothing.
+	 * before the call, or it finished exiting during it.  Checking any
+	 * earlier decides nothing.
 	 */
 	if (!__peer_push_monitored_by(target, m2)) {
 		__mon_free(m2);
