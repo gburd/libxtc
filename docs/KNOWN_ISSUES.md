@@ -180,6 +180,12 @@ where both are the same.  In every other case the client gets a full
 handshake.  Two processes with the same files, settings, and ticket keys
 still resume each other's sessions.
 
+A connection that an SNI callback moves to another context is checked
+under the settings of both, because `groups` stays the listener's, so its
+sessions carry a hash of both identifiers.  They resume through a
+listener and a context with the same settings as those two, and not at
+either one alone.
+
 A saved session also carries a hash of its own bytes now, and
 `xtc_tls_session_set` returns `XTC_E_INVAL` if they do not match it.
 Damaged bytes used to go to the TLS library: GnuTLS 3.8.9 crashes in the
@@ -204,12 +210,13 @@ readable file, the context resumes only its own sessions.
 lts/2.9 has all of this.  lts/2.1 has no resumption options and is not
 affected, apart from wolfSSL's shared cache (below).
 
-`test_tls_resume` `/trust_scope`, `/returning_client`, and
-`/session_other_peer`, and `test_tls_server` `/sni_session_scope`, cover
-each case on every backend.  On the old code `/trust_scope` fails on
-OpenSSL, GnuTLS, and mbedTLS, `/returning_client` on OpenSSL and
-LibreSSL, `/session_other_peer` on all but GnuTLS, and
-`/sni_session_scope` on OpenSSL, the only backend that runs it.
+`test_tls_resume` `/trust_scope`, `/returning_client`,
+`/session_other_peer`, and `/sni_settings`, and `test_tls_server`
+`/sni_session_scope`, cover each case on every backend that can run it.
+On the old code `/trust_scope` fails on OpenSSL, GnuTLS, and mbedTLS,
+`/returning_client` on OpenSSL and LibreSSL, `/session_other_peer` on all
+but GnuTLS, and `/sni_settings` and `/sni_session_scope` on OpenSSL, the
+only backend that runs those two.
 
 ## FIXED (main): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
 
