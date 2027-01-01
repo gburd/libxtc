@@ -118,13 +118,37 @@ spawns a worker running
 .Fa fn
 over a control socket, the setup for the request/reply protocol.
 The parent then ships a framed request with
-.Fn xtc_osproc_call
-.Pq which parks for the reply, capped at Fa max_reply No bytes, up to Fa timeout_ns ,
-while the child loops in
+.Fn xtc_osproc_call ,
+which parks for the reply, capped at
+.Fa max_reply
+bytes, while the child loops in
 .Fn xtc_osproc_serve
 handling framed requests with its
 .Fa handler
 until the control socket closes.
+.Fa timeout_ns
+bounds the whole call, the send of the request included.
+.Pp
+A
+.Fn xtc_osproc_call
+that fails once it has begun to send, by its timeout above all, ends the
+handle's use for calls: the worker may still answer, and nothing in the
+frames would tell that reply from the next one.
+Every later call on the handle returns
+.Dv XTC_E_STATE ;
+replace the worker
+.Po
+.Fn xtc_osproc_signal ,
+.Fn xtc_osproc_wait ,
+.Fn xtc_osproc_destroy ,
+and a new spawn
+.Pc .
+The same holds when the calling process is killed in the call.
+One call may be in progress on a handle at a time: a second is
+.Dv XTC_E_STATE
+too, and does not disturb the first.
+Through 2.9.1 the call after a timeout returned the earlier
+request's reply, and the timeout did not bound the send.
 .Sh IMPLEMENTATION NOTES
 On Linux (>= 5.3) a
 .Xr pidfd 2

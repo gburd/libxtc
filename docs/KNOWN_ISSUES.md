@@ -6,6 +6,30 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): after a timeout, `xtc_osproc_call` returned the previous request's reply
+
+A security fix.  `xtc_osproc_call` sends a request to a worker process
+and takes the next frame from the channel as its reply.  A call that
+timed out left its reply on the way, so the next call got that one, the
+call after it got the second request's, and so on: a caller asking
+about "bob" was told `XTC_OK` and "record of alice".  The man page did
+not say that a worker must be replaced after a timeout.  The timeout
+also did not bound the send: a 1 MiB request with a 100 ms timeout to a
+worker that had stopped reading was still waiting after 5 seconds.
+
+A call that fails once it has begun to send now ends the handle's use
+for calls.  Every later call returns `XTC_E_STATE`, and the program
+replaces the worker, as `examples/30_sandbox` always did.  That covers a
+caller killed in its wait, a reply longer than `max_reply`, and a second
+fiber that calls while the first is waiting, which used to share the
+channel and could take the other's reply.  The timeout bounds the whole
+call.  Request numbers in the frames would have let a handle live on,
+but a worker may write these frames by hand, and such a worker would
+stop working.
+
+`test_isolated` `/call_after_timeout` and `/call_timeout_covers_send`
+fail before.
+
 ## FIXED (main, 2.9.2): a child process could answer an `xtc_svr_call` made in its parent
 
 A security fix.  An `xtc_svr_call` from a process took for its reply any
