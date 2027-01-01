@@ -198,9 +198,12 @@ certificate, CA, or CRL file, or changes a file in `crl_dir`, and
 builds a new context stops resuming the old one's sessions.  That is how
 a revocation reaches a client that has a saved session: the context that
 made the session goes on resuming it until it expires, because a resumed
-handshake checks no CRL.  If a file cannot be read twice, or changes
-while the context is made, or `crl_dir` holds something that is not a
-readable file, the context resumes only its own sessions.
+handshake checks no CRL.  If `cert_file` or `ca_file` cannot be read
+twice, or changes while the context is made, or `crl_dir` holds something
+that is not a readable file, the context resumes only its own sessions.
+A `cert_file` or `ca_file` that is replaced and put back within one
+`xtc_tls_ctx_create` is not noticed.  `crl_file` is read once, so the
+identifier always stands for the CRLs the context has.
 
 2.9.1 has all of this.  lts/2.1 has no resumption options and is not
 affected, apart from wolfSSL's shared cache (below).

@@ -194,38 +194,39 @@ xtc_tls_id_mix_dir(unsigned char id[XTC_TLS_ID_LEN], const char *dir)
  * Compute the trust id of a context with these options.  Call it before
  * the TLS library reads the files, and xtc_tls_trust_settle after.  All
  * zeros if the contents of a file or of crl_dir cannot be had.
+ * crl_file is not in it: the one backend that reads CRLs adds those that it
+ * loaded.
  */
 static inline void
 xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_verify_mode_t vm,
     const xtc_tls_opts_t *opts)
 {
-	const char *f[3] = { NULL, NULL, NULL };   /* files: their contents */
+	const char *f[2] = { NULL, NULL };         /* files: their contents */
 	const char *s[3] = { NULL, NULL, NULL };   /* lists: their text */
 	const char *dir = NULL;
-	unsigned char h[8];
+	unsigned char h[7];
 	int i;
 
 	if (opts != NULL) {
 		f[0] = opts->cert_file;
 		f[1] = opts->ca_file;
-		f[2] = opts->crl_file;
 		s[0] = opts->cipher_list;
 		s[1] = opts->ciphersuites_13;
 		s[2] = opts->groups;
 		dir = opts->crl_dir;
 	}
 	h[0] = (unsigned char)vm;
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < 2; i++)
 		h[1 + i] = f[i] != NULL;
-		h[4 + i] = s[i] != NULL;
-	}
-	h[7] = dir != NULL;
+	for (i = 0; i < 3; i++)
+		h[3 + i] = s[i] != NULL;
+	h[6] = dir != NULL;
 	memset(id, 0, XTC_TLS_ID_LEN);
 	xtc_tls_id_mix(id, h, sizeof h);
 	for (i = 0; i < 3; i++)
 		if (s[i] != NULL)
 			xtc_tls_id_mix(id, s[i], strlen(s[i]));
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 2; i++)
 		if (f[i] != NULL && !xtc_tls_id_mix_file(id, f[i]))
 			goto unknown;
 	if (dir != NULL && !xtc_tls_id_mix_dir(id, dir))
