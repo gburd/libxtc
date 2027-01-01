@@ -476,12 +476,21 @@ struct xtc_loop {
 	struct xtc_loop *live_prev;
 	struct xtc_loop *live_next;
 
-	/* I/O fairness: counts task runs since the last I/O poll.  When the
+	/* I/O fairness: what has passed since the last I/O poll.  When the
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
-	 * poll I/O and parked completions would starve.  Every
-	 * IO_FAIRNESS_QUANTUM runs the step does a non-blocking poll. */
+	 * poll I/O and parked completions would starve.  The step polls,
+	 * without blocking, after IO_FAIRNESS_QUANTUM runs or about
+	 * IO_FAIRNESS_NS, whichever comes first (loop.c __poll_due).
+	 *
+	 * poll_ns is when the last poll ended; under the simulator it is the
+	 * virtual time spent inside runs since then, because the virtual
+	 * clock also jumps between runs.  poll_slow is above 0 while some
+	 * runs are long, so that the clock is read after each (loop.c
+	 * __poll_done). */
 	unsigned int     runs_since_poll;
+	int              poll_slow;
+	int64_t          poll_ns;
 
 	/* --- sched (fix155): owner-written, kept off the producer-written
 	 * inbox line ---

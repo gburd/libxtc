@@ -6,6 +6,60 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): beside a fiber that computes, I/O and timers waited for 64 of its runs
+
+Reported from PostgreSQL running on libxtc, where a query that
+computes yields about every 10 ms.  A query on the same loop that
+wrote a temporary file got 12 kB/s, and cancelling it took over a
+minute in 11 of 36 runs.
+
+A loop polls for I/O and fires due timers when its run queue is empty.
+A fiber that computes and yields keeps the queue from being empty, and
+then the loop polled after every 64 runs, however long those took: 64
+runs of 10 ms are 0.64 s.  What the poll woke also waited behind the
+computing fiber, which had been queued again before the poll.
+
+The loop now polls after 64 runs or about 1 ms, whichever comes first,
+and when the time is up it polls before it queues the fiber that has
+just run.  That poll also takes in wakes from other threads, and up to
+256 events instead of 16.  Measured on one loop, on an x86-64 Linux
+host, before and after:
+
+| beside a fiber that yields every | 10 ms | 1 ms | 100 us |
+|---|---|---|---|
+| 8 kB writes per second, io_uring | 1.6, 100 | 16, 997 | |
+| 8 kB writes per second, epoll | 50, 100 | 499, 998 | |
+| kill of the writer to its DOWN, io_uring, ms | 620, 20 | 62, 2.0 | |
+| a 1 ms sleep ends late by at most, ms | 629, 9.0 | 62, 0.0 | 5.3, 0.9 |
+| a ready socket is served after at most, ms | 626, 10 | 59, 1.0 | 6.3, 1.0 |
+
+The cost is a clock read after every run while some runs are long, and
+one every 8 runs while all are short.  A yield between two fibers that
+do nothing else went from 67.5 to 70.9 ns (5%), and a run of 180 ns
+grew by 1.7%; with a yield budget set, which reads the clock already,
+the yield went from 93.5 to 95.0 ns (1.6%).  Where the system has no
+cheaper coarse clock (everywhere but Linux) the 5% is 8%, measured on
+Linux with the coarse clock left out.
+
+What remains.  A run is never interrupted, so each file operation
+still takes one run of the computing fiber, or one of each when there
+are several.  At the rates measured, 256 MB in 8 kB blocks takes 5.5
+minutes beside one fiber with 10 ms runs, and 22 minutes beside four.
+A process that writes that much and should stop when asked needs a
+check in its own loop, or larger writes (in 128 kB blocks, 20 s beside
+one).  And when runs
+turn from short to long the first poll can come 8 runs late: 70 ms in
+the worst case seen with 10 ms runs (200 ms before), or 20 ms with a
+yield budget.
+
+`test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
+take beside 10 ms runs; before the fix they took 621 on io_uring, and
+the sleeps 620 on epoll, against a bound of 80.  `test_sim_fd_ready`
+checks under the simulator that a ready fd and a due timer are served
+when the run they came due in ends (planted bugs 310 and 311).  No
+other simulator test's output changed.  lts/2.9 and lts/2.1 have the
+old behaviour.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

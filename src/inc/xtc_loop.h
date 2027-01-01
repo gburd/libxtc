@@ -85,6 +85,11 @@ typedef void (*xtc_timer_fn)(void *user);
  * xtc_app_shutdown for an app's static children).  A proc parked in
  * xtc_blocking_run defers a kill until fn returns: wait for it.
  *
+ * xtc_loop_run polls for I/O and fires due timers when its run queue is
+ * empty, and while tasks keep it busy after 64 runs or about 1 ms,
+ * whichever comes first.  It never interrupts a run, so a completion, a
+ * ready fd, or a due timer waits at least for the run in progress.
+ *
  * NB: a proc parked on a synchronization object (xtc_notify_wait,
  * xtc_sem_acquire, xtc_amutex_lock, an xtc_arwlock, xtc_barrier_wait,
  * xtc_gate_drain, a channel, a future, an xtc_lwlock, the lock manager;

@@ -464,6 +464,103 @@ test_aio_timer_churn(const MunitParameter p[], void *d)
 }
 
 /*
+ * A loop whose fiber computes for BUSY_RUN_NS at a time still polls after
+ * each such run, not after 64 of them: a fiber that writes a file and one
+ * that sleeps 1 ms at a time both make a step per run, or close to it.
+ * Polled by count alone each step took 64 runs, 0.64 s (from a report:
+ * a query that spilled to disk beside one that computed wrote 12 kB/s and
+ * took over a minute to cancel).  Counted in runs, not in time, so that a
+ * slow host does not matter; the bound leaves a step four times the one
+ * or two runs it takes.
+ */
+#define BUSY_RUN_NS  (10LL * 1000 * 1000)
+#define BUSY_STEPS   10
+#define BUSY_MAX     (2 * 4 * BUSY_STEPS)
+static int g_busy_left;
+static int g_busy_runs, g_busy_wrote_at, g_busy_slept_at;
+
+static void
+busy_compute(void *arg)
+{
+	int64_t t0;
+	(void)arg;
+	while (g_busy_left > 0 && g_busy_runs < 16 * BUSY_MAX) {
+		t0 = xtc_clock_mono();
+		while (xtc_clock_mono() - t0 < BUSY_RUN_NS)
+			;
+		g_busy_runs++;
+		xtc_yield();
+	}
+}
+
+static void
+busy_writer(void *arg)
+{
+	int fd = *(int *)arg, i, ok = 1;
+	unsigned char buf[8192];
+	size_t n = 0;
+	memset(buf, 0x5a, sizeof buf);
+	for (i = 0; i < BUSY_STEPS && ok; i++)
+		ok = xtc_aio_pwrite(fd, buf, sizeof buf,
+		    (int64_t)i * (int64_t)sizeof buf, &n) == XTC_OK &&
+		    n == sizeof buf;
+	g_busy_wrote_at = ok ? g_busy_runs : -1;
+	g_busy_left--;
+}
+
+static void
+busy_sleeper(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_STEPS; i++)
+		(void)xtc_proc_sleep(1000 * 1000);
+	g_busy_slept_at = g_busy_runs;
+	g_busy_left--;
+}
+
+static MunitResult
+test_aio_busy_runs(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512], tmpl[600];
+	int fd, budget;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	/* Without and with a yield budget, which takes another clock path. */
+	for (budget = 0; budget < 2; budget++) {
+		snprintf(tmpl, sizeof tmpl, "%s/xtc_aio4_XXXXXX", tmpdir);
+		fd = mkstemp(tmpl);
+		munit_assert_int(fd, >=, 0);
+		g_busy_left = 2;
+		g_busy_runs = 0;
+		g_busy_wrote_at = g_busy_slept_at = -1;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		if (budget)
+			xtc_loop_set_yield_budget(loop, BUSY_RUN_NS);
+		munit_assert_int(xtc_proc_spawn(loop, busy_compute, NULL, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, busy_writer, &fd, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, busy_sleeper, NULL, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		close(fd);
+		unlink(tmpl);
+		munit_logf(MUNIT_LOG_INFO, "budget %d: %d writes in %d runs, "
+		    "%d sleeps in %d runs", budget, BUSY_STEPS,
+		    g_busy_wrote_at, BUSY_STEPS, g_busy_slept_at);
+		munit_assert_int(g_busy_wrote_at, >=, 0);
+		munit_assert_int(g_busy_wrote_at, <=, BUSY_MAX);
+		munit_assert_int(g_busy_slept_at, >=, 0);
+		munit_assert_int(g_busy_slept_at, <=, BUSY_MAX);
+	}
+	return MUNIT_OK;
+}
+
+/*
  * xtc_aio_preadn on reads that finish at submit.  IOCP completes a read
  * inline, and posts nothing to the port, when ReadFile returns TRUE:
  * always for a handle opened without FILE_FLAG_OVERLAPPED (mkstemp's),
@@ -2053,6 +2150,7 @@ static MunitTest tests[] = {
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_runs",         test_aio_busy_runs,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/preadn_inline",     test_aio_preadn_inline,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/offload_offsets",   test_aio_offload_offsets,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(_WIN32)
