@@ -527,6 +527,9 @@ is
 .Dv XTC_E_NOSYS :
 two wolfSSL servers cannot be made to resume each other's tickets
 through this API.
+wolfSSL's own session cache is shared by every context in the process,
+so a server context does not use it, and a TLS 1.2 client that takes no
+tickets does not resume.
 .Va session_cache_size
 is
 .Dv XTC_E_NOSYS .

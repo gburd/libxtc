@@ -236,21 +236,27 @@ wolf_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 
 	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
 		return rc;
-	if (opts == NULL || opts->session_tickets == 0) {
-		/*
-		 * The default: no resumption.  wolfSSL does NOT need asking --
-		 * it keeps a session cache and resumes from it on its own
-		 * (measured with wolfSSL 5.7.2: a second connection through
-		 * one ctx reported reused with every knob at 0, where the
-		 * other backends did not).  So the hardening posture the other
-		 * four get for free has to be asked for here: turn the cache
-		 * off, and refuse to issue 1.3 tickets.
-		 */
+	/*
+	 * wolfSSL keeps ONE session cache for the whole process and resumes
+	 * from it without being asked, so a TLS 1.2 session ID a client got
+	 * from one server context resumed on any other, a context that
+	 * requires a client certificate included.  A server therefore never
+	 * uses it, tickets on or off: a ticket is sealed under its own
+	 * context's key and needs no cache.
+	 */
+	if (c->role == XTC_TLS_SERVER || opts == NULL ||
+	    opts->session_tickets == 0)
 		(void)wolfSSL_CTX_set_session_cache_mode(c->ctx,
 		    WOLFSSL_SESS_CACHE_OFF);
-#if defined(HAVE_SESSION_TICKET) && defined(WOLFSSL_TLS13)
-		if (c->role == XTC_TLS_SERVER)
+	if (opts == NULL || opts->session_tickets == 0) {
+		/* The default: no resumption, so no tickets either. */
+#if defined(HAVE_SESSION_TICKET)
+		if (c->role == XTC_TLS_SERVER) {
+			(void)wolfSSL_CTX_NoTicketTLSv12(c->ctx);
+#if defined(WOLFSSL_TLS13)
 			(void)wolfSSL_CTX_no_ticket_TLSv13(c->ctx);
+#endif
+		}
 #endif
 		return XTC_OK;
 	}

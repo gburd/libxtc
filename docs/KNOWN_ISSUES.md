@@ -6,6 +6,33 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): on wolfSSL a session from one server context resumed on another
+
+wolfSSL keeps one session cache for the whole process, and a server
+resumes from it by session ID without being asked.  So a TLS 1.2 client
+that connected to one server context, and saved the session, resumed it
+on any other server context in the process.  When the second context
+required a client certificate (`XTC_TLS_VERIFY_REQUIRE`), it accepted
+the client without one.  Any TLS client can do this: it was measured
+with `openssl s_client -tls1_2 -no_ticket` and no shared ticket keys.
+
+On main and lts/2.9 it needs `session_tickets` above 0, because with
+both resumption options at 0 the backend already turned the cache off.
+On lts/2.1, which has no resumption options and left the cache alone, it
+happens with the default options.  The other backends refused the
+session in the same test.
+
+A wolfSSL server context now never uses that cache.  Resumption through
+tickets is unchanged: a ticket is sealed under the key of the context
+that issued it.  A TLS 1.2 client that does not take tickets no longer
+resumes on wolfSSL, where `session_cache_size` is `XTC_E_NOSYS`.
+
+With both options at 0 a wolfSSL server also still issued TLS 1.2
+tickets, though the page says tickets are off.  It no longer does.
+
+`test_tls_server` `/session_id_scope` runs that client against two
+contexts.  On the old code it fails on wolfSSL.
+
 ## FIXED (main, 2.9.2): GnuTLS and wolfSSL accepted TLS versions below the minimum
 
 `xtc_tls_opts_t.min_version` was not a minimum on two backends.
