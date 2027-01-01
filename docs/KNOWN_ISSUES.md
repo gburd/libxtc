@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): on wolfSSL a session from one server context resumed on another
+
+wolfSSL keeps one session cache for the whole process, and a server
+resumes from it by session ID without being asked.  So a TLS 1.2 client
+that connected to one server context, and saved the session, resumed it
+on any other server context in the process.  When the second context
+required a client certificate (`XTC_TLS_VERIFY_REQUIRE`), it accepted
+the client without one.  Any TLS client can do this: it was measured
+with `openssl s_client -tls1_2 -no_ticket` and no shared ticket keys.
+
+It happened with the default options.  xtc_tls(3) says that the session
+cache and tickets are off, and the wolfSSL backend had turned neither
+off.  The other backends refused the session in the same test.  2.1.15
+has the defect; 2.9.1 has it where `session_tickets` is above 0.
+
+A wolfSSL server context now uses neither.  A client that resumed on one
+gets a full handshake.
+
+`test_tls_server` `/session_id_scope` runs that client against two
+contexts.  On the old code it fails on wolfSSL.
+
 ## FIXED (2.1.16): GnuTLS and wolfSSL accepted TLS versions below the minimum
 
 `xtc_tls_opts_t.min_version` was not a minimum on two backends.

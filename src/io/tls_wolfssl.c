@@ -277,6 +277,22 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		rc = XTC_E_INVAL;
 		goto fail;
 	}
+	/*
+	 * No resumption on a server.  wolfSSL keeps ONE session cache for the
+	 * whole process and resumes from it without being asked, so a TLS 1.2
+	 * session ID a client got from one server context resumed on any
+	 * other, a context that requires a client certificate included.
+	 */
+	if (role == XTC_TLS_SERVER) {
+		(void)wolfSSL_CTX_set_session_cache_mode(c->ctx,
+		    WOLFSSL_SESS_CACHE_OFF);
+#if defined(HAVE_SESSION_TICKET)
+		(void)wolfSSL_CTX_NoTicketTLSv12(c->ctx);
+#if defined(WOLFSSL_TLS13)
+		(void)wolfSSL_CTX_no_ticket_TLSv13(c->ctx);
+#endif
+#endif
+	}
 
 	if (opts == NULL)
 		goto done;

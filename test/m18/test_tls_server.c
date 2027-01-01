@@ -52,6 +52,7 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
 #include <unistd.h>
 
 /*
@@ -1536,6 +1537,123 @@ test_server_version_floor(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_session_id_scope:
+ *   A TLS 1.2 session ID one server context gave a client must not resume
+ *   on another: here the first asks for no client certificate and the
+ *   second requires one.  wolfSSL keeps one session cache for the whole
+ *   process, so its second context accepted the client.  The client is
+ *   the openssl command, which saves a session and offers it again.
+ *   With the resumption knobs at 0 a server must issue no ticket either;
+ *   wolfSSL's issued TLS 1.2 ones.
+ * ----------------------------------------------------------------------- */
+
+/* A listening TCP socket on a kernel-picked loopback port. */
+static int
+listen_loopback(int *port)
+{
+    struct sockaddr_in sa;
+    socklen_t len = sizeof sa;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    munit_assert_int(fd, >=, 0);
+    munit_assert_int(bind(fd, (struct sockaddr *)&sa, sizeof sa), ==, 0);
+    munit_assert_int(listen(fd, 4), ==, 0);
+    munit_assert_int(getsockname(fd, (struct sockaddr *)&sa, &len), ==, 0);
+    *port = ntohs(sa.sin_port);
+    return fd;
+}
+
+static void *
+run_command(void *cmd)
+{
+    return system(cmd) == 0 ? cmd : NULL;
+}
+
+/* Serve one `openssl s_client' run with the extra arguments `args' from
+ * a context made of `o'.  Returns the server's handshake rc. */
+static int
+serve_s_client(const xtc_tls_opts_t *o, const char *args)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    struct pollfd  pfd;
+    pthread_t      tid;
+    char           cmd[1024];
+    int            lfd, fd, port, rc;
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
+                     XTC_OK);
+    lfd = listen_loopback(&port);
+    (void)snprintf(cmd, sizeof cmd,
+                   "openssl s_client -tls1_2 -ign_eof "
+                   "-connect 127.0.0.1:%d %s </dev/null >/dev/null 2>&1",
+                   port, args);
+    munit_assert_int(pthread_create(&tid, NULL, run_command, cmd), ==, 0);
+    pfd.fd = lfd;
+    pfd.events = POLLIN;
+    munit_assert_int(poll(&pfd, 1, 10000), ==, 1);
+    fd = accept(lfd, NULL, NULL);
+    munit_assert_int(fd, >=, 0);
+    munit_assert_int(set_nonblock(fd), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, fd, &tls), ==, XTC_OK);
+    rc = poll_until_done(tls, fd, xtc_tls_handshake, 5000);
+    (void)xtc_tls_shutdown(tls);
+    xtc_tls_destroy(tls);
+    close(fd);
+    close(lfd);
+    (void)pthread_join(tid, NULL);
+    xtc_tls_ctx_destroy(ctx);
+    return rc;
+}
+
+static MunitResult
+test_server_session_id_scope(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t pub = XTC_TLS_OPTS_INIT, req;
+    char sess[300], args[700];
+
+    (void)params;
+    (void)data;
+
+    pub.cert_file = TEST_CERT_PATH;
+    pub.key_file  = TEST_KEY_PATH;
+    (void)snprintf(sess, sizeof sess, "%s.sess", TEST_CERT_PATH);
+    req = pub;
+    req.ca_file = TEST_CLI_CERT;
+    req.verify_peer_mode = XTC_TLS_VERIFY_REQUIRE;
+
+    /* The controls: the second context takes a client with the certificate
+     * it asks for, and refuses one without. */
+    (void)snprintf(args, sizeof args, "-cert %s -key %s", TEST_CLI_CERT,
+                   TEST_CLI_KEY);
+    munit_assert_int(serve_s_client(&req, args), ==, XTC_OK);
+    munit_assert_int(serve_s_client(&req, ""), !=, XTC_OK);
+
+    (void)unlink(sess);
+    (void)snprintf(args, sizeof args, "-no_ticket -sess_out %s", sess);
+    munit_assert_int(serve_s_client(&pub, args), ==, XTC_OK);
+    /* No file: the server gave no session to save. */
+    if (access(sess, R_OK) == 0) {
+        (void)snprintf(args, sizeof args, "-no_ticket -sess_in %s", sess);
+        munit_assert_int(serve_s_client(&req, args), !=, XTC_OK);
+    }
+
+    /* The same client, now asking for a ticket. */
+    (void)unlink(sess);
+    (void)snprintf(args, sizeof args, "-sess_out %s", sess);
+    munit_assert_int(serve_s_client(&pub, args), ==, XTC_OK);
+    (void)snprintf(args, sizeof args,
+                   "openssl sess_id -in %s -noout -text 2>/dev/null | "
+                   "grep -q 'session ticket:'", sess);
+    munit_assert_int(system(args), !=, 0);
+    (void)unlink(sess);
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -2210,6 +2328,8 @@ static MunitTest tests[] = {
     { "/verify_modes",         test_server_verify_modes,        suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
