@@ -20,10 +20,11 @@
 #include <string.h>
 #if defined(__linux__)
 #include <fcntl.h>         /* open: __os_thread_run_delay_open */
-#include <unistd.h>
 #endif
 #if !defined(_WIN32)
 #include <signal.h>        /* pthread_sigmask -- block signals on spawned threads */
+#include <sys/mman.h>      /* the alternate signal stack */
+#include <unistd.h>
 #else
 #include <windows.h>       /* SetThreadAffinityMask: MinGW's winpthreads
                             * <pthread.h> does not pull it in */
@@ -77,6 +78,87 @@ __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg)
 	}
 	thr->opaque = st;
 	return XTC_OK;
+}
+
+#if !defined(_WIN32)
+/* Ample for a handler that writes a crash dump.  A fixed size, because
+ * recent glibc's SIGSTKSZ is not a compile-time constant. */
+#define ALTSTACK_SIZE ((size_t)64 * 1024)
+
+/* A smaller stack the thread already has is replaced: one of MINSIGSTKSZ's
+ * class does not hold the handlers the fault guard may chain to. */
+#define ALTSTACK_MIN  ((size_t)16 * 1024)
+
+static size_t
+altstack_guard(void)
+{
+	long pg = sysconf(_SC_PAGESIZE);
+
+	return pg > 0 ? (size_t)pg : 4096u;
+}
+
+/* Thread exit: the stack must be out of use before it is unmapped.  Any
+ * other stack in its place is somebody else's to remove. */
+static void
+altstack_free(void *base)
+{
+	size_t guard = altstack_guard();
+	stack_t ss;
+
+	if (sigaltstack(NULL, &ss) == 0 &&
+	    (char *)ss.ss_sp == (char *)base + guard) {
+		ss.ss_flags = SS_DISABLE;
+		(void)sigaltstack(&ss, NULL);
+	}
+	(void)munmap(base, guard + ALTSTACK_SIZE);
+}
+#endif
+
+/*
+ * PUBLIC: int __os_thread_altstack __P((void));
+ *
+ * See os_thread.h.  The stack is a mapping of its own, over a page that
+ * nobody may touch, and not thread-local storage: that is part of every
+ * thread of the process, whether or not the thread runs anything of
+ * libxtc's.
+ */
+int
+__os_thread_altstack(void)
+{
+#if defined(_WIN32)
+	return XTC_E_NOSYS;
+#else
+	size_t guard = altstack_guard();
+	stack_t ss;
+	char *base;
+	int rc;
+
+	if (sigaltstack(NULL, &ss) == 0 && (ss.ss_flags & SS_DISABLE) == 0 &&
+	    ss.ss_size >= ALTSTACK_MIN)
+		return XTC_OK;
+	base = mmap(NULL, guard + ALTSTACK_SIZE, PROT_NONE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (base == MAP_FAILED)
+		return XTC_E_NOMEM;
+	memset(&ss, 0, sizeof ss);
+	ss.ss_sp = base + guard;
+	ss.ss_size = ALTSTACK_SIZE;
+	rc = mprotect(ss.ss_sp, ALTSTACK_SIZE, PROT_READ | PROT_WRITE) != 0 ?
+	    XTC_E_NOMEM :
+	    sigaltstack(&ss, NULL) != 0 ? XTC_E_INTERNAL : XTC_OK;
+	if (rc != XTC_OK) {
+		(void)munmap(base, guard + ALTSTACK_SIZE);
+		return rc;
+	}
+	__os_alloc_unowned_enter();     /* the thread's, not a proc's */
+	rc = __os_thread_atexit(altstack_free, base);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK) {
+		altstack_free(base);
+		return XTC_E_NOMEM;
+	}
+	return XTC_OK;
+#endif
 }
 
 /*

@@ -14,6 +14,8 @@
 #if defined(_WIN32)
 #include <windows.h>          /* GetProcessTimes for the park-CPU check */
 #else
+#include <errno.h>
+#include <sys/mman.h>         /* msync: /fault_guard_altstack */
 #include <sys/wait.h>
 #include <pthread.h>          /* the foreign-thread sender below */
 #endif
@@ -1761,10 +1763,12 @@ test_fault_early_contain(const MunitParameter p[], void *d)
  * owner (ASan, a language runtime) unmaps it at thread exit, and ASan
  * aborts in UnsetAlternateSignalStack when it was replaced.  Through 2.2
  * the guard always installed its own.  A thread with none, or with one
- * too small for the handler, gets the guard's.  Runs under ASan too (no
- * fault is raised), where thread exit is the check. */
+ * too small for the handler, gets the guard's, which is unmapped when the
+ * thread exits.  Runs under ASan too (no fault is raised), where thread
+ * exit is the check. */
 #if !defined(_WIN32)
 static char alt_own[65536];
+static void *alt_guards;    /* the stack the guard gave the thread */
 
 static void *
 alt_thread(void *arg)
@@ -1784,6 +1788,7 @@ alt_thread(void *arg)
 		return (void *)2;
 	if (have && (ss.ss_flags & SS_DISABLE) == 0 && after.ss_sp != ss.ss_sp)
 		return (void *)3; /* replaced */
+	alt_guards = after.ss_sp == ss.ss_sp ? NULL : after.ss_sp;
 	if ((after.ss_flags & SS_DISABLE) != 0 || after.ss_size < 16384)
 		return (void *)4; /* no usable stack */
 	if (have) {
@@ -1813,10 +1818,60 @@ test_fault_guard_altstack(const MunitParameter p[], void *d)
 		    ==, 0);
 		munit_assert_int(pthread_join(t, &res), ==, 0);
 		munit_assert_ptr_null(res);
+		/* msync fails with ENOMEM for memory that is not mapped. */
+		if (alt_guards != NULL) {
+			munit_assert_int(msync(alt_guards, 4096, MS_ASYNC), ==,
+			    -1);
+			munit_assert_int(errno, ==, ENOMEM);
+		}
 	}
 	return MUNIT_OK;
 #endif
 }
+
+/*
+ * The library's thread-local storage is part of every thread of a program
+ * that links it, and glibc takes it out of the thread's own stack: with
+ * the guard's 64 KiB signal stack in it, pthread_create refused any stack
+ * of 64 KiB or less, and each idle thread took 64 KiB more.
+ */
+#if defined(_WIN32)
+static MunitResult
+test_small_thread_stack(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;   /* thread-locals are not in the stack there */
+}
+#else
+static void *
+small_thread(void *arg)
+{
+	return arg;
+}
+
+static MunitResult
+test_small_thread_stack(const MunitParameter p[], void *d)
+{
+	pthread_attr_t a;
+	pthread_t t;
+	size_t sz = 48 * 1024;
+	(void)p;
+	(void)d;
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;   /* the sanitizer has thread-locals of its own */
+#endif
+	munit_assert_int(pthread_attr_init(&a), ==, 0);
+	if (pthread_attr_setstacksize(&a, sz) != 0)
+		return MUNIT_SKIP;   /* below this system's PTHREAD_STACK_MIN */
+	munit_assert_int(pthread_create(&t, &a, small_thread, NULL), ==, 0);
+	munit_assert_int(pthread_join(t, NULL), ==, 0);
+	(void)pthread_attr_destroy(&a);
+	return MUNIT_OK;
+}
+#endif
 
 /*
  * ASan redzone cleanup after a contained fault (report 21.13(b)).
@@ -5217,6 +5272,8 @@ static MunitTest tests[] = {
 	{ "/recovery_registry", test_recovery_registry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalate",    test_fault_escalate,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_guard_altstack", test_fault_guard_altstack, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/small_thread_stack", test_small_thread_stack, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_recovery_unpoisons", test_fault_recovery_unpoisons, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_keeps_signal_mask", test_exit_keeps_signal_mask, NULL, NULL,

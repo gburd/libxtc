@@ -6481,27 +6481,10 @@ xtc_fault_guard_install(void)
 	return XTC_OK;
 #else
 	struct sigaction sa;
-	stack_t ss, cur;
-	int i, rc = XTC_OK;
-	/* 64 KiB is ample for a handler that only siglongjmps; a fixed
-	 * size avoids SIGSTKSZ (no longer a compile-time constant on
-	 * recent glibc).  Thread-local so each loop thread that installs
-	 * the guard gets its own stack. */
-	static XTC_THREAD_LOCAL char altstack[65536];
+	int i, rc;
 
-	/* Keep an alternate stack the thread already has (ASan's, a
-	 * language runtime's): its owner unmaps it at thread exit and
-	 * aborts if it was replaced.  The handler's own frames are small;
-	 * MINSIGSTKSZ-class stacks are refused as too small for the
-	 * displaced handler the guard may chain to. */
-	if (sigaltstack(NULL, &cur) != 0 || (cur.ss_flags & SS_DISABLE) ||
-	    cur.ss_size < 16384) {
-		memset(&ss, 0, sizeof ss);
-		ss.ss_sp = altstack;
-		ss.ss_size = sizeof altstack;
-		ss.ss_flags = 0;
-		(void)sigaltstack(&ss, NULL);
-	}
+	if ((rc = __os_thread_altstack()) != XTC_OK)
+		return rc;
 
 	(void)__xtc_mtx_lock(&__fault_lock);
 	if (__fault_guard_installed) {

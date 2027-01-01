@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): linking libxtc added 64 KiB to every thread of the program
+
+The alternate signal stack the fault guard installs was a 64 KiB
+thread-local array.  Thread-local storage is part of every thread of a
+process, whether the thread runs anything of libxtc's or not, and glibc
+takes it out of the thread's own stack and clears it.  So a program that
+linked libxtc paid 64 KiB of memory for each of its threads, and with
+libxtc.a `pthread_create` refused any stack of 64 KiB or less with
+`EINVAL`.  Found in a review of the whole library; lts/2.9 and lts/2.1
+have it too.
+
+Measured on Linux with glibc: 74.2 KiB resident for each idle thread
+before and 10.4 KiB after, which is what a program without libxtc uses
+(10.0 to 10.6), and a 16 KiB stack works again.  The library's
+thread-local storage went from 67,744 bytes to 2,208.
+
+`xtc_fault_guard_install` now maps the stack, over a page nobody may
+touch, and it is unmapped when the thread exits.  The call can therefore
+fail with `XTC_E_NOMEM`, which it could not before.  `test_proc`
+`/m8/proc/small_thread_stack` starts a thread with a 48 KiB stack, and
+`/m8/proc/fault_guard_altstack` checks that the stack goes with its
+thread.
+
 ## FIXED (main): a large local array on a fiber could write into another fiber's stack
 
 Below each fiber's stack libxtc kept one page that no one may touch, so

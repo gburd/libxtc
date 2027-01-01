@@ -92,7 +92,9 @@ typedef struct xtc_recovery_buf xtc_recovery_buf_t;
  * lists them) goes to the handler the guard displaced -- an application's, a
  * sanitizer's, or xtc_crash_handler_install's (in either install order)
  * -- and then to the default action.  On Windows it registers a
- * Vectored Exception Handler.  Returns XTC_OK on success.
+ * Vectored Exception Handler.  Returns XTC_OK; XTC_E_NOMEM when the
+ * alternate stack (64 KiB, unmapped when the thread exits) cannot be
+ * mapped; XTC_E_INTERNAL when the system refuses the stack or the handler.
  *
  * @context ANY
  */

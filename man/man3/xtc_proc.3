@@ -1482,7 +1482,10 @@ and
 on an alternate signal stack.
 A thread that already has an alternate signal stack of at least 16 KiB
 (AddressSanitizer's, a language runtime's) keeps it; otherwise the
-guard installs its own.
+guard maps one of 64 KiB, which is unmapped when the thread exits, and
+returns
+.Er XTC_E_NOMEM
+if it cannot.
 A fault the guard does not contain goes to the action it displaced
 when it was installed (an application's handler, a sanitizer's, or
 .Xr xtc_crash_handler_install 3 ,
