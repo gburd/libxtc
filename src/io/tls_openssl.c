@@ -942,12 +942,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		(void)SSL_CTX_set_ex_data(c->ssl_ctx, s_ctx_appdata_idx, c);
 #endif
 
-	if (opts == NULL)
-		goto done;
-
 	/*
-	 * ---- Server-safe hardening (applied unconditionally; documented
-	 * defaults, not knobs) ----
+	 * ---- Server-safe hardening (applied unconditionally, so also with
+	 * NULL opts; documented defaults, not knobs) ----
 	 *   - No TLS compression (CRIME).
 	 *   - No renegotiation (a DB server never needs it; disabling it
 	 *     removes a DoS / attack surface).  SSL_OP_NO_RENEGOTIATION
@@ -966,6 +963,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	SSL_CTX_set_options(c->ssl_ctx, SSL_OP_NO_RENEGOTIATION);
 #endif
 	SSL_CTX_set_mode(c->ssl_ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+
+	if (opts == NULL)
+		goto done;
 
 	/* ---- Passphrase callback for an encrypted key (must be set before
 	 * the key load below).  Set even when the caller has none: without
