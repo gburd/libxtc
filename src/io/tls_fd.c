@@ -116,6 +116,34 @@ __xtc_tls_fd_unbind(int fd, const xtc_tls_t *tls)
 	(void)__xtc_mtx_unlock(&__tls_fd_lock);
 }
 
+/*
+ * PUBLIC: void __xtc_tls_fd_forked __P((unsigned, unsigned));
+ *
+ * In a forked child that has closed the descriptors lo to hi: they name
+ * no session any more, and the child's next open may reuse the numbers.
+ * The sessions are left as they are.  Async-signal-safe; takes no lock,
+ * which another thread of the parent may have held at the fork.
+ */
+void
+__xtc_tls_fd_forked(unsigned lo, unsigned hi)
+{
+	xtc_tls_t **slot;
+	unsigned fd = lo;
+
+	if (hi >= (unsigned)TLS_FD_CHUNKS * TLS_FD_CHUNK)
+		hi = (unsigned)TLS_FD_CHUNKS * TLS_FD_CHUNK - 1;
+	while (fd <= hi) {
+		if ((slot = tls_fd_slot((int)fd)) == NULL) {
+			fd = (fd / TLS_FD_CHUNK + 1) * TLS_FD_CHUNK;
+			continue;
+		}
+		if (xtc_atomic_load_ptr(slot, xtc_mo_relaxed) != NULL)
+			xtc_atomic_store_ptr(slot, (xtc_tls_t *)NULL,
+			    xtc_mo_relaxed);
+		fd++;
+	}
+}
+
 /* PUBLIC: xtc_tls_t *xtc_tls_by_fd __P((int)); */
 xtc_tls_t *
 xtc_tls_by_fd(int fd)

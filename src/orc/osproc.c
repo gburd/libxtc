@@ -48,6 +48,13 @@ extern char **environ;   /* POSIX: the application declares it */
 #include <sys/syscall.h>
 #endif
 
+/* What the library remembers of the parent's descriptors, by number:
+ * app.c, xproc.c, tls_fd.c, log.c. */
+void __xtc_app_forked(void);
+void __xtc_xproc_forked(void);
+void __xtc_tls_fd_forked(unsigned lo, unsigned hi);
+void __xtc_log_forked(unsigned lo, unsigned hi);
+
 /* Close every file descriptor at or above `from`, EXCEPT `keep` (or -1
  * for none), just before execvp() so the exec'd image does not inherit
  * the parent's event-loop fds, listening/connected sockets, TLS
@@ -89,6 +96,32 @@ loop:
 			continue;
 		(void)close((int)fd);
 	}
+}
+
+/* Whether a forked callback closes the descriptors it inherited, which
+ * on this line the program asks for.  Called in the parent: a child may
+ * not read the environment before it execs. */
+static int
+__fn_closes_fds(void)
+{
+	char e[2];
+
+	return __os_env_get("XTC_OSPROC_CLOSE_FDS", e, sizeof e) == XTC_OK &&
+	    e[0] == '1';
+}
+
+/* In the child, before its callback: close the parent's descriptors but
+ * 0, 1, 2, and ctrl_fd.  The callback may reuse the numbers, so what the
+ * library remembers by number goes first.  Async-signal-safe. */
+static void
+__child_forget_fds(int ctrl_fd)
+{
+	__xtc_xproc_forked();
+#if !defined(XTC_AMALGAMATION) /* which has no TLS, and so no table */
+	__xtc_tls_fd_forked(3, ~0U);
+#endif
+	__xtc_log_forked(3, ~0U);
+	__child_close_fds_from(3, ctrl_fd);
 }
 
 struct xtc_osproc {
@@ -340,8 +373,9 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	const xtc_osproc_opts_t *opts = &o;
 	struct xtc_osproc *p;
 	struct exec_prep xp;
+	sigset_t all, old;
 	int sv[2] = { -1, -1 };
-	int rc;
+	int rc, close_fds;
 	pid_t pid;
 
 	memset(&xp, 0, sizeof xp);
@@ -437,7 +471,14 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 		return rc;
 	}
 
+	close_fds = opts->fn != NULL && __fn_closes_fds();
+	/* No signal reaches the child before it has forgotten the parent's
+	 * handlers (__xtc_app_forked). */
+	sigfillset(&all);
+	(void)pthread_sigmask(SIG_SETMASK, &all, &old);
 	pid = fork();
+	if (pid != 0)
+		(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
 	if (pid < 0) {
 		if (sv[0] >= 0) { (void)close(sv[0]); (void)close(sv[1]); }
 		__exec_prep_free(&xp);
@@ -448,6 +489,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	if (pid == 0) {
 		/* ---- child ---- async-signal-safe only until exec/fn ---- */
 		int child_fd = -1;
+		__xtc_app_forked();
 		/* Reset the signal mask to a clean default.  The parent was a
 		 * proc fiber, whose ucontext uc_sigmask blocks all signals
 		 * (except the preemption timer) so process-directed signals do
@@ -466,6 +508,8 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			(void)close(sv[0]);     /* parent end */
 			child_fd = sv[1];
 		}
+		if (close_fds)
+			__child_forget_fds(child_fd);
 		if (opts->fn != NULL) {
 			int r = opts->fn(child_fd, opts->arg);
 			_exit(r & 0xff);

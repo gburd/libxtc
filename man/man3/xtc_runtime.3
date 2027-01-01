@@ -270,6 +270,16 @@ or
 .Xr xtc_xproc 3 :
 the number of its inherited control socket.
 The parent sets it.
+.It Ev XTC_OSPROC_CLOSE_FDS
+.Ql 1
+makes a child of
+.Xr xtc_osproc 3
+or
+.Xr xtc_xproc 3
+that runs a callback close the descriptors it inherited before the
+callback runs
+.Pq 2.9.2 .
+Read at each spawn.
 .It Ev XTC_AIO_FORCE_OFFLOAD
 .Ql 1
 sends every

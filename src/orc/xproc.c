@@ -907,6 +907,20 @@ struct xtc_xproc {
  * now every POSIX platform takes one code path.
  */
 
+/*
+ * In a child that xtc_osproc_spawn forked and that closes its parent's
+ * descriptors: the one __xproc_child_ctrl names is gone, so
+ * xtc_xproc_parent_send refuses until xtc_xproc_child_main publishes a
+ * channel of its own.
+ *
+ * PUBLIC: void __xtc_xproc_forked __P((void));
+ */
+void
+__xtc_xproc_forked(void)
+{
+	xtc_atomic_store_i64(&__xproc_child_ctrl, -1, xtc_mo_relaxed);
+}
+
 /* Runs in the fork'd child (from the osproc fn trampoline).  Stands up a
  * child runtime, spawns the root proc + a pump proc that forwards parent
  * frames into the root's mailbox and watches for the root's exit, then

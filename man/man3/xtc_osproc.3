@@ -46,6 +46,12 @@ tier -- as opposed to
 which spawns an in-process fiber.
 Use this tier for un-cooperative or untrusted work that must not run in
 a loop thread, and for one-process-per-connection isolation.
+Code that must not read this process's memory needs the
+.Va argv
+form, or
+.Xr xtc_xproc_spawn_entry 3 :
+a forked callback has a copy of it, and by default every descriptor
+.Pq see Sx What a forked callback has of the parent .
 .Pp
 .Fn xtc_osproc_spawn
 forks a child described by
@@ -192,7 +198,7 @@ A
 (fork-only) callback runs in a half-initialised child and must
 restrict itself to async-signal-safe work until it re-initialises its
 own runtime.
-Neither the POSIX child nor the Windows one inherits the parent's
+Neither an exec'd POSIX child nor the Windows one inherits the parent's
 descriptors: the POSIX child closes every descriptor at or above 3
 before the exec, and the Windows child is given a
 .Dv PROC_THREAD_ATTRIBUTE_HANDLE_LIST
@@ -201,6 +207,50 @@ a listening socket and a TLS connection stay behind.
 Without that list a Windows child inherits every inheritable handle of
 the parent, and a child holding a listening socket keeps its port open
 after the parent exits.
+.Ss What a forked callback has of the parent
+A copy of the parent's memory, as
+.Xr fork 2
+gives it: keys, passwords, and other clients' data.
+The
+.Va fn
+form, and
+.Fn xtc_osproc_isolated_spawn
+with it, isolates a crash, a leak, or a loop that never ends.
+It does not keep a secret from the code it runs: that takes a fresh
+image
+.Pq Va opts->argv , No or Xr xtc_xproc_spawn_entry 3 .
+.Pp
+It also has every descriptor that the parent has open, the parent's
+sockets and the control sockets of its other children included, unless
+the environment variable
+.Ev XTC_OSPROC_CLOSE_FDS
+is
+.Ql 1
+in the parent when it spawns
+.Pq 2.9.2 .
+The child then has 0, 1, 2, and its control socket, as an exec'd child
+always does.
+Set it, with
+.Xr setenv 3
+before the first thread starts if need be, in a program that runs code
+it does not trust in this way.
+The 3.0 library closes them always, and has an option to keep some.
+.Pp
+With the variable set, a number that the parent's code remembers can
+name something else in the child, which reuses the numbers it closed.
+The library forgets its own; the default logger, if its
+.Va sink_fd
+was closed, writes to standard error.
+.Pp
+Signal handlers are inherited as well.
+An app armed with
+.Xr xtc_app_drain_on_signal 3
+is not drained by a
+.Dv SIGTERM
+or
+.Dv SIGINT
+sent to its child: the child has the disposition from before the drain
+was armed.
 .Ss Windows
 .Fn xtc_osproc_spawn
 runs the
