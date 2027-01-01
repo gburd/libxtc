@@ -104,7 +104,10 @@ typedef int64_t xtc_slab_off_t;
  * on memory whose contents are undefined; anything but XTC_OK makes the
  * alloc return NULL, and the destructor does not run for that object.
  * The destructor runs in xtc_slab_free, and in xtc_slab_destroy for each
- * object of a process-local cache that is still allocated. */
+ * object of a process-local cache that is still allocated, in no order.
+ * A destructor must not free another object of the same cache: at destroy
+ * that one may have been destroyed already, and its destructor would run
+ * twice. */
 typedef int  (*xtc_slab_ctor_fn)(void *obj, void *user);
 typedef void (*xtc_slab_dtor_fn)(void *obj, void *user);
 

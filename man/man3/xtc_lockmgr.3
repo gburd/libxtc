@@ -307,6 +307,17 @@ the list a custom picker is given; without that
 .Dv XTC_LOCK_VICTIM_DEFAULT
 chooses.
 .Pp
+.Dv XTC_LOCK_DETECT_ON_BLOCK
+looks for a deadlock only when a request blocks.
+When two procs of one locker wait at the same time, a grant to the one
+can close a cycle through the other, and that deadlock is found only
+when some later request blocks.
+Use
+.Dv XTC_LOCK_DETECT_PERIODIC ,
+or call
+.Fn xtc_lockmgr_check_deadlocks
+as well, if a locker can have more than one wait.
+.Pp
 .Fn xtc_lockmgr_stat
 fills
 .Fa out
@@ -381,7 +392,9 @@ typedef int (*xtc_lock_victim_pick_fn)(
 .Ed
 .Pp
 The callback receives the IDs of every locker on the cycle, with no
-upper limit on their number, and returns an index in
+upper limit on their number
+.Pq a locker with two waits on the cycle is there twice ,
+and returns an index in
 .Bq 0 , n_candidates Ns - Ns 1 .
 Any other value leaves the choice to
 .Dv XTC_LOCK_VICTIM_DEFAULT .

@@ -189,7 +189,7 @@ The fast path takes the lock's internal mutex, finds it free, and
 marks it held.  Under contention, the caller registers a waker on the
 lock's queue and yields; the unlocking coroutine wakes the head of the
 queue.  `timeout_ns` is relative: below 0 waits forever, 0 only tries,
-and a wait that runs out returns `XTC_E_AGAIN`.
+and a wait that runs out returns `XTC_E_TIMEDOUT`.
 
 Use `xtc_amutex_t` when the critical section may yield, perform
 async I/O, or take a long time.  On the uncontended fast path it
@@ -616,8 +616,9 @@ transaction.
 Independently of the deadlock detector, an acquisition can fail
 because its own timeout has expired.  The `timeout_ns`
 argument to `xtc_lock_get` is relative: below 0 waits forever and 0
-does not wait.  When it elapses without the
-lock being granted, the call returns `XTC_E_AGAIN`.
+does not wait.  When it elapses without the lock being granted, the
+call returns `XTC_E_TIMEDOUT`.  With 0, a lock that is not free is
+`XTC_E_AGAIN`.
 
 Timeouts are independent of deadlock detection but interact
 with it.  The `XTC_LOCK_VICTIM_EXPIRE` policy makes the
@@ -631,13 +632,16 @@ robust deadline handling.
 
 #### Performance and tuning
 
-The detector walks the waits-for graph each tick.  The walk is
-linear in the number of waiting lockers; idle lockers (those
-not currently waiting) cost nothing.  In a workload with many
-idle lockers and few contention points the detector's overhead
-is negligible.  In a workload with many contention points the
-overhead can be observed; tune `detect_interval_ns` upward to
-amortize.
+The detector walks the waits-for graph each tick.  The walk looks
+at each waiting request once, and for each at the holders of the
+lock it waits for, so many waiters on a lock with many holders cost
+their product.  It starts over after each deadlock it breaks.  It
+also passes over every lock object, so locks that are held and not
+waited for cost a little too; lockers that hold nothing and do not
+wait cost nothing.  In a workload with many idle lockers and few
+contention points the detector's overhead is negligible.  In a
+workload with many contention points the overhead can be observed;
+tune `detect_interval_ns` upward to amortize.
 
 `xtc_lockmgr_stat_t` is size-first, like the options: start it from
 `XTC_LOCKMGR_STAT_INIT` and the call fills it up to its `size`.  It

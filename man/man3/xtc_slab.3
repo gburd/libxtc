@@ -88,7 +88,11 @@ The destructor runs on every
 .Fn xtc_slab_free .
 .Fn xtc_slab_destroy
 runs it once on each object of a process-local cache that is still
-allocated, and leaves the object's contents alone before that.
+allocated, in no order, and leaves the object's contents alone before
+that.
+A destructor must not free another object of the same cache: at destroy
+that one may have been destroyed already, and its destructor would run
+twice.
 A reap runs neither.
 .Pp
 .Sy Storage modes:
