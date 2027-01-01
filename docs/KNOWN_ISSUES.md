@@ -6,6 +6,38 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a forked "isolated" child held the parent's sockets and other children's channels
+
+A security fix.  A child of `xtc_osproc_spawn` that runs a callback
+(`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xspawn` kept every
+descriptor the parent had open; only a child that execs closed them.
+`xtc_osproc(3)` recommends these calls for untrusted work and did not
+say so.  Measured with two children of one parent: the second found the
+parent's listening socket and the first child's control channel, sent
+the first child a request on it, and read the answer.
+
+On this line the child still does that by default, because a callback
+may use a descriptor it inherited.  With the environment variable
+`XTC_OSPROC_CLOSE_FDS` set to 1 in the parent it closes every descriptor
+above 2 but its control socket before the callback runs.  A program that
+runs code it does not trust in such a child should set it, or use the
+exec form.  The 3.0 library always closes them.  A default logger whose
+`sink_fd` the child closed writes to standard error there.
+
+One part is fixed without the variable.  An app armed with
+`xtc_app_drain_on_signal` passed its handler and its pipe to the child,
+so a `SIGTERM` for the child drained the parent's app and left the child
+running.  `xtc_xproc_destroy` ends a child with that signal, so in such
+an app destroying one live child shut the whole app down.  The child now
+has the disposition from before.
+
+What a fork always shares is memory: the child has a copy of all of it,
+keys included.  Both man pages now say so and name the forms whose child
+is a fresh image (`opts.argv`, `xtc_xspawn_entry`).
+
+`test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
+`/drain_child_sigterm`, fail before.
+
 ## FIXED (2.1.16): after a timeout, `xtc_osproc_call` returned the previous request's reply
 
 A security fix.  `xtc_osproc_call` sends a request to a worker process

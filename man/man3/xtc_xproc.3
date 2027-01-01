@@ -67,6 +67,17 @@ because a raw function pointer does not survive process creation there
 (a Windows child is a fresh image, not a clone of the parent) -- use
 .Fn xtc_xspawn_entry
 there, and portably.
+The child also has a copy of the parent's whole memory, as
+.Xr fork 2
+gives it, secrets included: run code that must not read them with
+.Fn xtc_xspawn_entry ,
+whose child is a fresh image.
+It has every descriptor of the parent as well, other children's channels
+included, unless the environment variable
+.Ev XTC_OSPROC_CLOSE_FDS
+is
+.Ql 1
+.Pq 2.1.16 , Xr xtc_osproc_spawn 3 .
 .Pp
 .Fn xtc_xproc_register_entry
 registers a child root function under a NAME in a process-global table.

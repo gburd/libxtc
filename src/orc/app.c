@@ -599,6 +599,30 @@ out:
 #endif
 }
 
+#if !defined(_WIN32)
+/*
+ * In a child that xtc_osproc_spawn forked: SIGTERM and SIGINT do again
+ * what they did before the drain was armed.  The child inherits the
+ * handler and the pipe, so a signal meant for it asked the PARENT's app
+ * to drain and left the child running.  The caller has every signal
+ * blocked.  Async-signal-safe; takes no lock, which another thread of
+ * the parent may have held at the fork.
+ *
+ * PUBLIC: void __xtc_app_forked __P((void));
+ */
+void
+__xtc_app_forked(void)
+{
+	if (g_sig_app != NULL) {
+		(void)sigaction(SIGTERM, &g_sig_old_term, NULL);
+		(void)sigaction(SIGINT, &g_sig_old_int, NULL);
+		g_sig_app = NULL;
+	}
+	/* The pipe is the parent's: an app of the child's makes its own. */
+	g_sig_pipe[0] = g_sig_pipe[1] = -1;
+}
+#endif
+
 void
 xtc_app_destroy(xtc_app_t *a)
 {

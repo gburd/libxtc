@@ -16,6 +16,11 @@
 #include "xtc_app.h"
 #include "xtc_proc.h"
 #include "xtc_int.h"
+#include "xtc_osproc.h"
+
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#endif
 
 static _Atomic int g_kid_ran;
 
@@ -564,6 +569,70 @@ test_app_drain_on_sigterm(const MunitParameter p[], void *d)
 	 * which -Wpedantic (CI's -Werror jobs) rejects for a function
 	 * pointer. */
 	munit_assert_true(after.sa_handler == before.sa_handler);
+	return MUNIT_OK;
+}
+
+/*
+ * A SIGTERM for a child process is the child's.  A child forked by
+ * xtc_osproc_spawn inherits the armed handler and its pipe: through
+ * 2.1.15 the signal drained the PARENT's app, and the child, which
+ * xtc_xproc_destroy sends that signal to end, ran on.
+ */
+static xtc_app_t *g_fk_app;
+static int g_fk_status;
+static int g_fk_drained;
+
+static int
+fk_child(int ctrl_fd, void *arg)
+{
+	(void)ctrl_fd;
+	(void)arg;
+	(void)xtc_sleep_ns(3000 * MS);
+	return 0;
+}
+
+static void
+fk_parent(void *arg)
+{
+	xtc_osproc_t *c = NULL;
+	void *m;
+	size_t n;
+
+	(void)arg;
+	if (xtc_osproc_isolated_spawn("fk", fk_child, NULL, &c) != XTC_OK)
+		return;
+	(void)xtc_osproc_signal(c, SIGTERM);
+	(void)xtc_osproc_wait(c, &g_fk_status, 10000 * MS);
+	xtc_osproc_destroy(c);
+	/* The watcher looks every 50 ms. */
+	if (xtc_recv(&m, &n, 200 * MS) == XTC_OK) {
+		g_fk_drained = xtc_app_is_shutdown_msg(m, n);
+		xtc_free(m);
+	}
+	(void)xtc_app_stop(g_fk_app);
+}
+
+static MunitResult
+test_app_drain_child_sigterm(const MunitParameter p[], void *d)
+{
+	xtc_app_opts_t opts = XTC_APP_OPTS_DEFAULT;
+	xtc_child_spec_t kid;
+
+	(void)p;
+	(void)d;
+	g_fk_status = -1;
+	g_fk_drained = 0;
+	opts.no_tuning_check = 1;
+	dr_spec(&kid, fk_parent, XTC_RESTART_TEMPORARY);
+	munit_assert_int(xtc_app_create(&opts, &g_fk_app), ==, XTC_OK);
+	munit_assert_int(xtc_app_start(g_fk_app, &kid, 1), ==, XTC_OK);
+	munit_assert_int(xtc_app_drain_on_signal(g_fk_app, 100 * MS, 2000 * MS,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_app_run(g_fk_app), ==, XTC_OK);
+	xtc_app_destroy(g_fk_app);
+	munit_assert_int(g_fk_drained, ==, 0);
+	munit_assert_true(WIFSIGNALED(g_fk_status));
+	munit_assert_int(WTERMSIG(g_fk_status), ==, SIGTERM);
 	return MUNIT_OK;
 }
 #else
@@ -1139,6 +1208,10 @@ static MunitTest tests[] = {
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_inval", test_app_shutdown_inval, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/drain_on_sigterm", test_app_drain_on_sigterm, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/drain_child_sigterm", test_app_drain_child_sigterm, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/stop_waits_cleanup_multiloop", test_app_stop_waits_cleanup_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_equal_pid_other_loop", test_app_shutdown_equal_pid_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/giveup_returns", test_app_giveup_returns, NULL, NULL,

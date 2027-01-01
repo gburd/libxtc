@@ -83,6 +83,13 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * The parent gets an xtc_xproc handle in *out.  Must be called from a
  * fiber on `loop` (it registers a monitor-relay proc there).
  *
+ * The child has a COPY OF THIS PROCESS'S MEMORY, secrets included, so
+ * root_fn must be code you trust with them; for code you do not, use
+ * xtc_xspawn_entry, whose child is a fresh image.  It also has
+ * every descriptor of this process, other children's channels included,
+ * unless XTC_OSPROC_CLOSE_FDS is 1 in the environment (2.1.16; see
+ * xtc_osproc.h).
+ *
  * POSIX ONLY (fork preserves the address space, so a raw function
  * pointer is meaningful in the child).  Returns XTC_E_NOSYS on Windows,
  * where a child is a fresh process image and a function pointer does not

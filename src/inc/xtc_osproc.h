@@ -54,6 +54,23 @@
  *	  (fork-only) path runs the callback in that half-initialised
  *	  child: the callback must restrict itself to async-signal-safe
  *	  work until it re-initialises its own runtime.
+ *
+ *	What a forked callback has of the parent
+ *	  A COPY OF ITS MEMORY, as fork(2) gives it: keys, passwords, other
+ *	  clients' data.  Code that must not read those needs a fresh image:
+ *	  opts.argv, or xtc_xspawn_entry.  The callback (fn) form
+ *	  isolates a crash and a runaway, not a secret.
+ *	  EVERY DESCRIPTOR the parent has open, its sockets and the control
+ *	  sockets of its other children included, unless the environment
+ *	  variable XTC_OSPROC_CLOSE_FDS is 1 in the parent when it spawns
+ *	  (2.1.16; the 3.0 library always closes them).  Then the child has
+ *	  0, 1, 2, and its control socket, as an exec'd child always does.
+ *	  Set it in a program that runs code it does not trust this way.  A
+ *	  number the parent's code remembers may then name something else in
+ *	  the child; the default logger, if its sink_fd was closed, writes to
+ *	  stderr.
+ *	  Signal handlers are inherited too, except that an app armed with
+ *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  */
 
 #ifndef XTC_OSPROC_H
