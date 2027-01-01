@@ -139,6 +139,20 @@ over.
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
 
+## FIXED (main): one message to an `xtc_tnt` shard's process stopped the shard
+
+A shard and each of its I/O couriers is a process, and waits for a
+descriptor with `xtc_proc_wait_fd`, which returns at once while the
+process has mail.  Neither reads its mail.  So one `xtc_send` to a
+shard's process made every later wait of it return at once without
+yielding, and its loop ran nothing else again: 0 timer messages in the
+next second where there had been about 950.  One to a courier ended its
+recv with -1, as if the connection had failed.  The library sends
+neither anything, but `xtc_inspect_procs` shows both (`tnt-shard`,
+`tnt-io`), so a program that messages every process it finds could do
+it.  Both now wait with `XTC_WAIT_FD_ONLY`.  `test_tnt_close`'s `MAIL`
+fails before.
+
 ## FIXED (main): a child process could answer an `xtc_svr_call` made in its parent
 
 A security fix.  An `xtc_svr_call` from a process took for its reply any

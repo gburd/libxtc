@@ -1019,9 +1019,11 @@ courier_wait(xtc_tnt_courier_arg_t *ca, uint32_t interest)
 		if (ca->cancel || xtc_atomic_load_i32(&ca->shard->stop,
 		        xtc_mo_seq_cst))
 			return -ECANCELED;
-		/* Bounded, to look at the stop flag again. */
-		rc = xtc_proc_wait_fd(ca->fd,
-		    interest | XTC_IO_HUP | XTC_IO_ERR, 1000LL * 1000 * 1000,
+		/* Bounded, to look at the stop flag again.  Mail-blind: a
+		 * courier reads no mail, so a message any proc sent it would
+		 * end every later wait at once. */
+		rc = xtc_proc_wait_fd(ca->fd, interest | XTC_IO_HUP |
+		    XTC_IO_ERR | XTC_WAIT_FD_ONLY, 1000LL * 1000 * 1000,
 		    &revents);
 		if (rc != XTC_OK && rc != XTC_E_TIMEDOUT)
 			return -EIO;
@@ -1999,8 +2001,9 @@ xtc_tnt_shard_main(void *arg)
 		courier_trim(sh);
 		{
 			uint32_t revents = 0;
+			/* Mail-blind, as courier_wait() is. */
 			(void)xtc_proc_wait_fd(sh->wake_rd,
-			    XTC_IO_READABLE,
+			    XTC_IO_READABLE | XTC_WAIT_FD_ONLY,
 			    200LL * 1000 * 1000, &revents);
 			/* Drain the pipe (coalesced wakeups). */
 			while (read(sh->wake_rd, drain, sizeof(drain)) > 0)  /* XTC_BLOCKING_OK: nonblocking pipe drain after a ready wait */

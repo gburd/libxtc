@@ -20,8 +20,9 @@
  *	  - DUPLEX: the same when the close comes from another Isolate of
  *	    the connection (a reader and a writer), on the same shard;
  *	  - RECV: a connection is closed with a recv in flight; the recv
- *	    completes -ECANCELED, before the close does, and the handler
- *	    answers it with a second close, as an echo server does.  A
+ *	    completes -ECANCELED, before the close does and sooner than a
+ *	    parked courier looks up by itself, and the handler answers it
+ *	    with a second close, as an echo server does.  A
  *	    descriptor opened when the first close completes gets the
  *	    number, and the second close leaves it open;
  *	  - AFTER: the same with the recv staged after the close, in one
@@ -35,6 +36,9 @@
  *	    at any close.  Each client gets its echo or the end of its
  *	    connection, and no operation fails: one on a new connection
  *	    does not count as one on the last that had its number;
+ *	  - MAIL: a message sent to the shard's procs, a courier in a recv
+ *	    and the shard itself, ends no wait of theirs: the timers go
+ *	    on, and the recv completes with the peer's byte;
  *	  - TIMERS: more timers than the completion ring holds fire at
  *	    once, and every one is delivered.
  *
@@ -46,6 +50,7 @@
 #include <string.h>
 
 #include "xtc.h"
+#include "xtc_inspect.h"
 #include "xtc_tnt.h"
 
 #if defined(_WIN32)
@@ -70,10 +75,12 @@ int main(void) { return 77; }
 #define TAG_LATE (XTC_TNT_USER_TAG_BASE + 1)
 #define TAG_HOLD (XTC_TNT_USER_TAG_BASE + 2)
 #define TAG_STOP (XTC_TNT_USER_TAG_BASE + 3)
+#define TAG_SLOW (XTC_TNT_USER_TAG_BASE + 4)
 
-enum { SEND, DUPLEX, RECV, AFTER, SLOT, STOP, HUB, TIMERS, NCASES };
+enum { SEND, DUPLEX, RECV, AFTER, SLOT, STOP, HUB, MAIL, TIMERS,
+	NCASES };
 static const char *const names[] = { "SEND", "DUPLEX", "RECV", "AFTER",
-	"SLOT", "STOP", "HUB", "TIMERS" };
+	"SLOT", "STOP", "HUB", "MAIL", "TIMERS" };
 
 static int g_case;
 static uint64_t g_ctl;        /* the boot Isolate, once it ran */
@@ -81,6 +88,7 @@ static int g_near[2], g_far[2]; /* two connections: our end, its client's */
 static int g_closed;          /* CLOSE_COMPLETEs seen */
 static int g_canceled;        /* ops that ended with -ECANCELED */
 static int g_canceled_first;  /* such an op was delivered before a close */
+static int g_slow;            /* no close completed for 500 ms */
 static int g_fired;
 static int g_lsn;             /* HUB: its listener, and what it did */
 static int g_accepted, g_served, g_failed;
@@ -192,6 +200,10 @@ conn_handler(void *self, xtc_tnt_message_t *msg)
 		xtc_atomic_store_i32(&g_ready, 1, xtc_mo_seq_cst);
 		return XTC_TNT_TRANSITION_DONE;
 	}
+	if (msg->tag == TAG_SLOW) {
+		g_slow |= g_closed == 0;
+		return XTC_TNT_TRANSITION_WAIT_IO;
+	}
 	if (msg->tag != TAG_GO)
 		return conn_done_io(c, msg);
 	if (g_case == SLOT) {
@@ -199,11 +211,22 @@ conn_handler(void *self, xtc_tnt_message_t *msg)
 		return XTC_TNT_TRANSITION_DONE;
 	}
 	(void)xtc_tnt_submit_close(c->fd);
+	if (g_case == RECV)
+		xtc_tnt_register_timer(500 * MS, TAG_SLOW);
 	if (g_case == AFTER)
 		(void)xtc_tnt_submit_recv(c->fd);
 	if (g_case == STOP)
 		xtc_tnt_stop();
 	return XTC_TNT_TRANSITION_WAIT_IO;
+}
+
+static int
+wait_for(const int *flag, int want, int ms)
+{
+	while (xtc_atomic_load_i32((int *)flag, xtc_mo_seq_cst) < want &&
+	    ms-- > 0)
+		xtc_thrd_sleep_ns(MS);
+	return ms > 0;
 }
 
 /* HUB: take the connections that wait, and refuse every other one. */
@@ -313,6 +336,59 @@ hub_client(void)
 	return bad;
 }
 
+/* MAIL: a tick each ms, and one recv. */
+static xtc_tnt_transition_t
+mail_init(void *self, const void *args, size_t n)
+{
+	(void)self; (void)args; (void)n;
+	(void)xtc_tnt_submit_recv(g_near[0]);
+	xtc_tnt_register_timer(MS, TAG_GO);
+	return XTC_TNT_TRANSITION_WAIT_IO;
+}
+
+static xtc_tnt_transition_t
+mail_handler(void *self, xtc_tnt_message_t *msg)
+{
+	(void)self;
+	if (msg->tag == TAG_GO) {
+		xtc_atomic_fetch_add_i32(&g_fired, 1, xtc_mo_seq_cst);
+		xtc_tnt_register_timer(MS, TAG_GO);
+	} else {
+		xtc_atomic_store_i32(&g_ready, msg->body.io.result,
+		    xtc_mo_seq_cst);
+	}
+	return XTC_TNT_TRANSITION_WAIT_IO;
+}
+
+static int
+mail_proc(const xtc_proc_info_t *pi, void *user)
+{
+	if (strcmp(pi->name, "tnt-io") == 0 ||
+	    strcmp(pi->name, "tnt-shard") == 0)
+		*(int *)user += xtc_send(pi->pid, "hi", 2) == XTC_OK;
+	return 0;
+}
+
+static const char *
+mail_client(void)
+{
+	int sent = 0;
+
+	(void)wait_for(&g_fired, 20, 5000);
+	(void)xtc_inspect_procs(mail_proc, &sent);
+	if (sent != 2)
+		return "the courier and the shard were not both found";
+	if (!wait_for(&g_fired, xtc_atomic_load_i32(&g_fired,
+	        xtc_mo_seq_cst) + 100, 5000)) {
+		/* The shard never runs again, to stop or for anything. */
+		printf("FAIL MAIL: a message to a proc of the shard stopped "
+		    "it\n");
+		_exit(1);
+	}
+	(void)send(g_far[0], "B", 1, MSG_NOSIGNAL);
+	return wait_for(&g_ready, 1, 5000) ? NULL : "the recv was lost";
+}
+
 static xtc_tnt_transition_t
 timer_init(void *self, const void *args, size_t n)
 {
@@ -377,15 +453,6 @@ drain(int fd, int quiet, char want, long *other)
 	return total;
 }
 
-static int
-wait_for(const int *flag, int want, int ms)
-{
-	while (xtc_atomic_load_i32((int *)flag, xtc_mo_seq_cst) < want &&
-	    ms-- > 0)
-		xtc_thrd_sleep_ns(MS);
-	return ms > 0;
-}
-
 /* The client's side of each case. */
 static const char *
 client_run(void)
@@ -414,6 +481,8 @@ client_run(void)
 		if (fcntl(g_near[1], F_GETFD) < 0 ||
 		    fcntl(g_far[1], F_GETFD) < 0)
 			return "a second close closed the next descriptor";
+		if (g_slow)
+			return "the recv waited for its courier's next look";
 		return g_canceled == 1 && g_canceled_first && g_closed == 2 ?
 		    NULL : "the recv did not end -ECANCELED before the close";
 	case SLOT:
@@ -429,6 +498,8 @@ client_run(void)
 		return n == NTIMERS ? NULL : "a timer was lost";
 	case HUB:
 		return hub_client();
+	case MAIL:
+		return mail_client();
 	default:
 		return NULL;
 	}
@@ -467,7 +538,7 @@ run_case(int which)
 
 	g_case = which;
 	g_closed = g_canceled = g_canceled_first = g_fired = g_ready = 0;
-	g_accepted = g_served = g_failed = 0;
+	g_accepted = g_served = g_failed = g_slow = 0;
 	g_fail = NULL;
 	xtc_atomic_store_u64(&g_ctl, 0, xtc_mo_seq_cst);
 	if (which == SLOT)
@@ -481,6 +552,10 @@ run_case(int which)
 	if (which == HUB) {
 		types[1].init_fn = hub_init;
 		types[1].handler_fn = hub_handler;
+	}
+	if (which == MAIL) {
+		types[1].init_fn = mail_init;
+		types[1].handler_fn = mail_handler;
 	}
 	spec.name = names[which];
 	spec.types = types;
