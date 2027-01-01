@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): every TLS backend but OpenSSL ignored `crl_file` and `crl_dir`
+
+On GnuTLS, mbedTLS, and wolfSSL a client whose `crl_file` revoked the
+server's certificate connected to it, and so did one whose `crl_file` did
+not exist.  Those backends never read `crl_file` or `crl_dir`, and
+neither does SChannel (read in the code, not run).  The header said that
+either one enables revocation checking.
+
+`xtc_tls_ctx_create` now returns `XTC_E_NOSYS` when one of the two is set
+on a backend other than OpenSSL.  Revocation checking itself is still on
+the OpenSSL backend only.  A program that sets one on another backend now
+fails at startup, where before it ran without the check it had asked for.
+2.9.1 and 2.1.15 have the defect.
+
+Other options are ignored too by a backend that does not implement them.
+That has not changed on this line, and the header and xtc_tls(3) now list
+them; the development releases refuse them.
+
+`test_tls_server` `/crl_not_ignored` fails on the old code on GnuTLS,
+mbedTLS, and wolfSSL.
+
 ## FIXED (main, 2.9.2): a resumed TLS session skipped the checks of the context it resumed on
 
 A resumed handshake carries no certificate, so what was checked is

@@ -184,6 +184,16 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  * xtc_tls_ctx_create call only; the implementation copies any data
  * it needs before returning.
  *
+ * Not every backend implements every option.  crl_file and crl_dir are
+ * implemented on the OpenSSL backend only, and are XTC_E_NOSYS from
+ * xtc_tls_ctx_create on the others.  The resumption options say below where
+ * they are refused.  Any other option is
+ * ignored where it is not implemented: cipher_list, ciphersuites_13,
+ * groups, and passphrase_cb on every backend but OpenSSL (BoringSSL also
+ * ignores ciphersuites_13 and groups), prefer_server_ciphers on GnuTLS,
+ * SChannel, and mbedTLS at TLS 1.3, and alpn_protos and a CLIENT's
+ * cert_file on SChannel.
+ *
  * Fields:
  *   cert_file    Path to the PEM certificate file.  Required for
  *                SERVER role; ignored (may be NULL) for CLIENT role
@@ -335,7 +345,8 @@ typedef struct xtc_tls_opts {
  *	                or (mbedTLS only: no platform trust store) a
  *	                verifying CLIENT has no ca_file
  *	  XTC_E_NOMEM   on allocation failure
- *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *	  XTC_E_NOSYS   if TLS support was not compiled in, or opts sets
+ *	                crl_file or crl_dir on a backend without them
  *
  * @context ANY
  */

@@ -509,6 +509,10 @@ ctx_cases(void)
 	CHECK(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &c) == XTC_E_NOSYS,
 	    "a server verifying clients not NOSYS");
 	o.verify_peer_mode = XTC_TLS_VERIFY_DEFAULT;
+	o.crl_file = "C:\\nonexistent\\xtc-crl.pem";
+	CHECK(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &c) == XTC_E_NOSYS,
+	    "crl_file not NOSYS");
+	o.crl_file = NULL;
 	o.ca_file = "C:\\nonexistent\\xtc-ca.pem";
 	CHECK(xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &c) == XTC_E_INVAL,
 	    "missing ca_file not INVAL");

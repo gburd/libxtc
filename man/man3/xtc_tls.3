@@ -362,14 +362,27 @@ ignored
 until 2.9.2.
 .It Va cipher_list , ciphersuites_13 , groups
 TLS 1.2 cipher list, TLS 1.3 ciphersuites, and key-exchange groups.
+OpenSSL backend only: the others ignore them, and BoringSSL ignores
+.Va ciphersuites_13
+and
+.Va groups .
 .It Va crl_file , crl_dir
 CRL file / hashed directory; either enables full-chain revocation checking.
+OpenSSL backend only: on the others
+.Fn xtc_tls_ctx_create
+returns
+.Dv XTC_E_NOSYS .
+Through 2.9.1 they ignored it.
 .It Va prefer_server_ciphers
 Honor the server's cipher order over the client's.
+wolfSSL always does.
+GnuTLS, SChannel, and mbedTLS at TLS 1.3 ignore it.
 .It Va passphrase_cb , passphrase_userdata
 Supply the passphrase for an encrypted
 .Va key_file
 without an interactive prompt.
+OpenSSL backend only: the others cannot load an encrypted key, and ignore
+the callback.
 .It Va session_tickets
 Ticket lifetime in seconds; 0 (the default) keeps resumption off.
 See
