@@ -298,7 +298,8 @@ The GnuTLS backend takes the versions out of the library's default
 priority, so what a system's GnuTLS policy has disabled stays disabled,
 in an allowlist policy file as well.  `test_tls_server` `/system_policy`
 checks the allowlist, because GnuTLS's call for appending to the default
-ignores it (3.8.9).
+ignores it (3.8.9).  The backend now needs GnuTLS 3.6.3, which has that
+call; configure and meson refuse an older one.
 
 A peer that speaks only TLS 1.0 or 1.1 can no longer connect, and a
 GnuTLS server with a `min_version` of TLS 1.3 now accepts a client that

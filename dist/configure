@@ -6016,6 +6016,36 @@ fi
        XTC_TLS_LIBS="-lgnutls" ;;
 esac
 fi
+    # tls_gnutls.c needs gnutls_set_default_priority_append.
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for GnuTLS 3.6.3 or later" >&5
+printf %s "checking for GnuTLS 3.6.3 or later... " >&6; }
+    ac_save_CPPFLAGS=$CPPFLAGS
+    CPPFLAGS="$CPPFLAGS $XTC_TLS_CFLAGS"
+    cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+#include <gnutls/gnutls.h>
+int
+main (void)
+{
+#if GNUTLS_VERSION_NUMBER < 0x030603
+           #error too old
+           #endif
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+else case e in #(
+  e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+       as_fn_error $? "--with-tls=gnutls needs GnuTLS 3.6.3 or later" "$LINENO" 5 ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+    CPPFLAGS=$ac_save_CPPFLAGS
     xtc_tls_backend=gnutls
     ;;
   wolfssl)

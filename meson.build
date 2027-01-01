@@ -312,6 +312,15 @@ elif tls_opt == 'gnutls'
   gt = dependency('gnutls', required : false)
   tls_dep = gt.found() ? gt : declare_dependency(dependencies :
     cc.find_library('gnutls', has_headers : ['gnutls/gnutls.h']))
+  # tls_gnutls.c needs gnutls_set_default_priority_append.
+  if not cc.compiles('''#include <gnutls/gnutls.h>
+      #if GNUTLS_VERSION_NUMBER < 0x030603
+      #error too old
+      #endif
+      int main(void) { return 0; }''', dependencies : tls_dep,
+      name : 'GnuTLS 3.6.3 or later')
+    error('tls=gnutls needs GnuTLS 3.6.3 or later')
+  endif
   tls_backend = 'gnutls'
 elif tls_opt == 'wolfssl'
   ws = dependency('wolfssl', required : false)
