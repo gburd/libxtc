@@ -2105,6 +2105,158 @@ test_xproc_child_cannot_forge(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A child cannot drain a part of its parent, and a drain of the parent's
+ * own still reaches everything that takes one, the parts inside a child
+ * process included.  Through 2026.12.31 each of these four ended on a
+ * child's "$xtc_shutdown" and was not restarted: a supervised server
+ * without handle_info, a nested supervisor, a registry's reaper, and the
+ * body of another supervised child process, which passed it on to that
+ * process.
+ */
+static int
+cd_call(void *st, const void *req, size_t n, xtc_svr_call_t *call)
+{
+	(void)st;
+	(void)req;
+	(void)n;
+	(void)xtc_svr_reply(call, NULL, 0);
+	return XTC_SVR_CONTINUE;
+}
+
+static xtc_svr_callbacks_t g_cd_cb = XTC_SVR_CALLBACKS_INIT;
+static xtc_svr_child_t g_cd_svr = XTC_SVR_CHILD_INIT;
+
+/* The hostile child: the request as a plain frame and as one that
+ * carries a descriptor, which the relay delivers by another call. */
+static void
+cd_child_root(void *arg)
+{
+	int fd = open("/dev/null", O_RDONLY);
+
+	(void)arg;
+	(void)xtc_xproc_parent_send(XTC_APP_SHUTDOWN_MSG,
+	    sizeof XTC_APP_SHUTDOWN_MSG);
+	(void)xtc_xproc_parent_send_fd(XTC_APP_SHUTDOWN_MSG,
+	    sizeof XTC_APP_SHUTDOWN_MSG, fd);
+}
+
+/* The other child process: a server that its parent's drain ends. */
+static void
+cd_server_root(void *arg)
+{
+	(void)arg;
+	xtc_svr_child_main(&g_cd_svr);
+}
+
+static int
+cd_is_down(const void *m, size_t n, void *ref)
+{
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+
+	return xtc_down_info(m, n, &di) == XTC_OK &&
+	    di.ref == *(const uint64_t *)ref;
+}
+
+/* Wait for the DOWN of monitor ref: its kind, or -1 when none came. */
+static int
+cd_down(uint64_t ref, int64_t timeout_ns)
+{
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	void *m = NULL;
+	size_t n = 0;
+
+	if (xtc_recv_match(cd_is_down, &ref, &m, &n, timeout_ns) != XTC_OK)
+		return -1;
+	(void)xtc_down_info(m, n, &di);
+	xtc_free(m);
+	return (int)di.kind;
+}
+
+struct cd_ctx {
+	xtc_loop_t *loop;
+	xtc_proc_fn fn; /* the target */
+	void *arg;
+	int rc;
+	int down_child; /* the target's DOWN after the child's request */
+	int down_own;   /* and after this process's */
+};
+
+static void
+cd_driver(void *a)
+{
+	struct cd_ctx *c = a;
+	xtc_xproc_t *x = NULL;
+	xtc_pid_t t;
+	uint64_t tref = 0, xref = 0;
+
+	c->down_child = c->down_own = -2;
+	if ((c->rc = xtc_proc_spawn(c->loop, c->fn, c->arg, NULL, &t)) !=
+	        XTC_OK ||
+	    (c->rc = xtc_monitor(t, &tref)) != XTC_OK)
+		return;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "cd", "cd_root", NULL, 0, &x);
+	if (c->rc == XTC_OK &&
+	    (c->rc = xtc_xproc_recv_from(x, t, NULL)) == XTC_OK &&
+	    (c->rc = xtc_xproc_monitor(x, &xref)) == XTC_OK &&
+	    cd_down(xref, 10000LL * 1000 * 1000) != XTC_DOWN_KIND_CLEAN)
+		c->rc = XTC_E_INTERNAL;
+	/* The child's messages are in the target's mailbox. */
+	c->down_child = cd_down(tref, 300LL * 1000 * 1000);
+	(void)xtc_send(t, XTC_APP_SHUTDOWN_MSG, sizeof XTC_APP_SHUTDOWN_MSG);
+	c->down_own = cd_down(tref, 10000LL * 1000 * 1000);
+	(void)xtc_exit_pid(t, 1); /* for a failed run: the loop must end */
+	if (x != NULL)
+		xtc_xproc_destroy(x);
+}
+
+static MunitResult
+test_xproc_child_cannot_drain(const MunitParameter p[], void *d)
+{
+	static const char *const name[] = { "server", "supervisor", "reaper",
+		"xproc body" };
+	xtc_sup_child_t sup = XTC_SUP_CHILD_INIT;
+	xtc_xproc_sup_t xs = XTC_XPROC_SUP_INIT;
+	xtc_reg_t *reg = NULL;
+	struct cd_ctx c[4];
+	int i;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_reg_create(&reg), ==, XTC_OK);
+	xs.entry = "cd_server_root";
+	xs.forward = 1;
+	memset(c, 0, sizeof c);
+	c[0].fn = xtc_svr_child_main;
+	c[0].arg = &g_cd_svr;
+	c[1].fn = xtc_sup_child_main;
+	c[1].arg = &sup;
+	c[2].fn = xtc_reg_reaper;
+	c[2].arg = reg;
+	c[3].fn = xtc_xproc_child_body;
+	c[3].arg = &xs;
+	for (i = 0; i < 4; i++) {
+		munit_assert_int(xtc_loop_create(&c[i].loop), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(c[i].loop, cd_driver, &c[i],
+		                     NULL, NULL),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(c[i].loop), ==, XTC_OK);
+		xtc_loop_destroy(c[i].loop);
+		munit_logf(MUNIT_LOG_INFO,
+		    "%s: DOWN kind %d after the child's request, %d after "
+		    "the parent's", name[i], c[i].down_child, c[i].down_own);
+	}
+	xtc_reg_destroy(reg);
+	if (c[0].rc == XTC_E_NOSYS)
+		return MUNIT_SKIP;
+	for (i = 0; i < 4; i++) {
+		munit_assert_int(c[i].rc, ==, XTC_OK);
+		munit_assert_int(c[i].down_child, ==, -1);
+		munit_assert_int(c[i].down_own, ==, XTC_DOWN_KIND_CLEAN);
+	}
+	return MUNIT_OK;
+}
+
 /* Back-pressure: the receiver has a mailbox of 4 and does not read for a
  * while, while the child sends far more than that.  Nothing may be lost
  * and nothing may be queued without bound -- the child blocks in its own
@@ -6261,7 +6413,7 @@ test_xproc_frame_io_relay(const MunitParameter p[], void *d)
  * open afterwards.  Both halves of the reviewer's finding, in one run.
  */
 int __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd,
-    int fd_sock);
+    int fd_sock, int kind);
 
 /* Reads what the descriptor names and answers with it, so the parent
  * learns the child really had the object and not just a number. */
@@ -6349,7 +6501,7 @@ ffwd_driver(void *a)
 	if ((payload = xtc_malloc(4)) == NULL)
 		goto out;
 	memcpy(payload, "ping", 4);
-	if (__xtc_send_owned_fd(body, payload, 4, pfd[0], 0) != XTC_OK) {
+	if (__xtc_send_owned_fd(body, payload, 4, pfd[0], 0, 0) != XTC_OK) {
 		(void)xtc_fs_close(pfd[0]);
 		goto out;
 	}
@@ -6678,6 +6830,8 @@ static MunitTest tests[] = {
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/child_cannot_forge", test_xproc_child_cannot_forge, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/child_cannot_drain", test_xproc_child_cannot_drain, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_backpressure", test_xproc_parent_send_backpressure,
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_then_die", test_xproc_parent_send_then_die, NULL,
@@ -6770,6 +6924,10 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("fh_root", fh_root);
 	(void)xtc_xproc_register_entry("ps_root", ps_child_root);
 	(void)xtc_xproc_register_entry("cf_root", cf_child_root);
+	g_cd_cb.handle_call = cd_call;
+	g_cd_svr.cb = &g_cd_cb;
+	(void)xtc_xproc_register_entry("cd_root", cd_child_root);
+	(void)xtc_xproc_register_entry("cd_server_root", cd_server_root);
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
 	(void)xtc_xproc_register_entry("fsk_root", fsk_child_root);
 	(void)xtc_xproc_register_entry("fsb_root", fsb_child_root);

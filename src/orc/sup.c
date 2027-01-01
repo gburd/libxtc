@@ -1434,7 +1434,7 @@ __sup_entry(void *arg)
 		 * AND ADD_CHILD control messages share this mailbox, and a
 		 * selective match would pile the others into the (capped)
 		 * save queue. */
-		rc = __xtc_recv_kind(&msg, &sz, &kind, __next_wait(sup));
+		rc = __xtc_recv_kind(&msg, &sz, &kind, NULL, __next_wait(sup));
 		if (xtc_err_is_timeout(rc)) continue;
 		if (rc != XTC_OK) break;
 
@@ -1449,8 +1449,7 @@ __sup_entry(void *arg)
 			continue;
 		}
 		/* Planted bug 62 (SUP_NESTED_NODRAIN) drops the drain. */
-		if (sup->nested && sz == sizeof XTC_APP_SHUTDOWN_MSG &&
-		    memcmp(msg, XTC_APP_SHUTDOWN_MSG, sz) == 0 &&
+		if (sup->nested && __xtc_app_is_drain(msg, sz, kind) &&
 		    !XTC_DST_BUG(XTC_DST_BUG_SUP_NESTED_NODRAIN)) {
 			__os_free(msg);
 			if (__sup_drain(sup))

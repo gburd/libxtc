@@ -190,6 +190,7 @@ write_cases() {
 		"305;test_sim_forged_down;0;1;a forged call reached handle_call" \
 		"306;test_sim_forged_down;0;1;a forged message passed for the machine's" \
 		"307;test_sim_forged_down;0;1;a forged add_child request started a child" \
+		"312;test_sim_forged_down;0;1;a relayed message drained" \
 		"106;test_sim_aiofs;0;1;FAIL RENAMED: a rename reported done but its target is missing" \
 		"107;test_sim_aiofs;0;1;FAIL NOLEAK: killed opens leaked fds" \
 		"212;test_sim_stats;0;0;the scrape reads dst_busy_seconds_total 12000000280, want dst_busy_seconds_total 12\\.00000028" \
@@ -583,6 +584,8 @@ write_cases() {
 #               caller one for the reply -> neither is ever forged
 # 307 SUP_FORGED_ADD sup.c a supervisor takes a user message the size of an
 #               add_child request for one -> it runs no function named there
+# 312 DRAIN_RELAYED app.c a child process's relayed message drains what it
+#               reaches -> only a request of this process's own drains
 # 308 SUP_RESPAWN_LOST sup.c forgets a child whose respawn failed -> a
 #               failed restart is tried again, or the supervisor gives up
 # 79 IDREUSE    xstore.c allocates ids from the live catalog rows only

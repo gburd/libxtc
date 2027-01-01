@@ -362,5 +362,5 @@ test_sim_down_kind      1          1   bug299 FAULT_LOCKED: a fault under a libr
 # the simulator does not preempt, so test_proc_link_race covers that one.
 test_sim_composition    -          -   bug297/298 MON_UNREPORTED+LINK_UNREPORTED: every accepted monitor and link is reported once
 # p183/orc.  Seed 1 FAILS on the tree before the fix (all four checks) and on
-# each planted build (-DXTC_DST_INJECT_BUG=304, 305, 306, 307).
+# each planted build (-DXTC_DST_INJECT_BUG=304, 305, 306, 307, 312).
 test_sim_forged_down    0          1   bug304/305/306/307: a user message shaped like an svr or fsm reply, a call, or an add_child request was taken for one; fixed "orc: tell the library's messages from others by the envelope"

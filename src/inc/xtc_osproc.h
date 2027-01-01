@@ -47,9 +47,15 @@
  *	  A COPY OF ITS MEMORY, as fork(2) gives it: keys, passwords, other
  *	  clients' data.  Code that must not read those needs a fresh image:
  *	  opts.argv, or xtc_xproc_spawn_entry.  The callback (fn) form
- *	  isolates a crash and a runaway, not a secret.
+ *	  isolates a crash and a runaway, not a secret.  It is a copy:
+ *	  what the child writes there the parent does not see, except in
+ *	  memory the program itself mapped shared (an xtc_slab in shared
+ *	  memory, say).  Through 2026.12.31 the loops' io_uring rings were
+ *	  shared as well, and a child that wrote over them could crash the
+ *	  parent.
  *	  Of the descriptors the child keeps 0, 1, 2, its control socket,
- *	  and the ones named in opts.keep_fds (3.0; through 2026.12.31 a
+ *	  and the ones named in opts.keep_fds, but never an io_uring ring's
+ *	  (3.0; through 2026.12.31 a
  *	  callback kept every one, other children's control sockets
  *	  included).  A number the parent's code remembers may name
  *	  something else in the child.  The library forgets its own: the
@@ -265,9 +271,13 @@ XTC_API int xtc_osproc_isolated_spawn(const char *name,
  * max_reply caps the reply (0 = uncapped).  timeout_ns: XTC_FOREVER
  * waits until the reply is complete, XTC_NOWAIT tries once, a positive
  * value bounds the whole call, the send of the request included.
- * Requires a control socket.  Returns XTC_OK, XTC_E_TIMEDOUT when the
- * wait runs out (XTC_E_AGAIN for XTC_NOWAIT), XTC_E_INVAL for a bad
- * argument, XTC_E_STATE as below, or XTC_E_*.
+ * XTC_NOWAIT is of little use here: the worker has had no time to
+ * answer, so the call nearly always fails, and then costs the worker
+ * (below).  Requires a control socket.  Returns XTC_OK, XTC_E_TIMEDOUT
+ * when the wait runs out (XTC_E_AGAIN for XTC_NOWAIT), XTC_E_INVAL for a
+ * bad argument, XTC_E_RANGE for a reply over max_reply, XTC_E_STATE as
+ * below, or XTC_E_*.  After a failure other than a bad argument *reply is
+ * NULL and *reply_len is 0.
  *
  * NB: a call that fails once it has begun to send, by its timeout above
  * all, ends the handle's use for calls: the worker may still answer, and

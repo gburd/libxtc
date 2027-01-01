@@ -280,6 +280,15 @@ XTC_API int  xtc_xproc_send_fd(xtc_xproc_t *p, const void *msg, size_t len,
  * message arrives as an ordinary xtc_recv message, so the receiver needs
  * nothing new to read them.
  *
+ * THE BYTES ARE THE CHILD'S CHOICE, so a receiver decides nothing by
+ * them that the child may not decide.  The library's own receivers take
+ * no child message for a call, a reply, a DOWN, or (3.0) a drain request
+ * (XTC_APP_SHUTDOWN_MSG): through 2026.12.31 a child that sent those
+ * bytes ended the server, nested supervisor, registry reaper, or other
+ * child process's body that `to` named.  xtc_app_is_shutdown_msg sees
+ * bytes alone, so a receiver of the program's own that both drains and
+ * hears from a child compares the sender with *out_from first.
+ *
  * That pid is the same one the child's DOWN comes from (the internal
  * shadow proc reports both), which is what makes the two ordered: the
  * messages and the DOWN sit in one mailbox from one sender, every
@@ -523,7 +532,8 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *   - XTC_APP_SHUTDOWN_MSG (an xtc_app drain) is forwarded to the child
  *     process, and the body then waits for it to end, so the drain covers
  *     the process; xtc_xproc_destroy's bounded SIGTERM/SIGKILL is the
- *     backstop for a child that ignores it.
+ *     backstop for a child that ignores it.  One that another child
+ *     process sent to this body is dropped, forward or not.
  *   - recv_to (optional) is the proc the child's xtc_xproc_parent_send
  *     messages are delivered to, exactly as xtc_xproc_recv_from would.
  *     It must be a proc that outlives the restarts, since each
@@ -576,6 +586,14 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     only handle on it is the body's pid (by spec.reg_name, or
  *     xtc_app_registry), and without this nothing sent to that pid
  *     reaches the child.  XTC_APP_SHUTDOWN_MSG is forwarded either way.
+ *
+ *     BYTES CROSS, NOT WHAT THEY WERE SENT AS (3.0).  An xtc_svr_cast or
+ *     xtc_fsm_send to the body reaches the child's root as a plain
+ *     message: a server there gets it in handle_info, where through
+ *     2026.12.31 handle_cast got it, and a machine drops it.  An
+ *     xtc_svr_call or xtc_fsm_call to the body times out, as it always
+ *     did, since a reply has no way back.  Send the child a plain message
+ *     and have it answer with xtc_xproc_parent_send.
  *
  *     A DESCRIPTOR GOES WITH ITS MESSAGE.  A forwarded message that
  *     carries one (xtc_msg_info_t.fd) is sent with xtc_xproc_send_fd, so

@@ -1246,4 +1246,13 @@
  */
 #define XTC_DST_BUG_SUP_RESPAWN_LOST 308
 
+/*
+ * 312 DRAIN_RELAYED: a message an xtc_xproc relay forwarded from a child
+ * process is a drain request when it has that request's bytes, so the
+ * child ends a server, a nested supervisor, or a registry reaper in its
+ * parent.  test_sim_forged_down's "a relayed message drained" check
+ * fires.
+ */
+#define XTC_DST_BUG_DRAIN_RELAYED 312
+
 #endif /* XTC_DST_INJECT_H */

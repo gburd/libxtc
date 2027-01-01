@@ -81,7 +81,7 @@
  * Declared here rather than including the internal header, as the other
  * sim tests that reach an internal entry point do. */
 int __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd,
-    int fd_sock);
+    int fd_sock, int kind);
 
 #define N_LOOPS   3
 #define N_CASES   5
@@ -290,8 +290,8 @@ driver(void *arg)
 		if ((payload = xtc_malloc(4)) == NULL)
 			continue;
 		memcpy(payload, "r27", 4);
-		c->send_rc = __xtc_send_owned_fd(rp[k], payload, 4,
-		    c->sent_fd, 0);
+		c->send_rc =
+		    __xtc_send_owned_fd(rp[k], payload, 4, c->sent_fd, 0, 0);
 		if (c->send_rc != XTC_OK) {
 			/*
 			 * Refused: both the buffer and the descriptor are

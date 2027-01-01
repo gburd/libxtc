@@ -48,8 +48,9 @@ extern char **environ;   /* POSIX: the application declares it */
 #include <sys/syscall.h>
 #endif
 
-/* What the library remembers of the parent's descriptors, by number:
- * app.c, xproc.c, tls_fd.c, log.c. */
+/* What the library remembers of the parent's descriptors, by number
+ * (app.c, xproc.c, tls_fd.c, log.c), and the io_uring rings. */
+int __xtc_io_forked(void);
 void __xtc_app_forked(void);
 void __xtc_xproc_forked(void);
 void __xtc_tls_fd_forked(unsigned lo, unsigned hi);
@@ -62,7 +63,9 @@ __child_close_range(unsigned lo, unsigned hi)
 {
 	long fd, maxfd;
 
+#if !defined(XTC_AMALGAMATION) /* which has no TLS, and so no table */
 	__xtc_tls_fd_forked(lo, hi);
+#endif
 	__xtc_log_forked(lo, hi);
 #if defined(SYS_close_range)
 	if (syscall(SYS_close_range, lo, hi, 0) == 0)
@@ -125,7 +128,7 @@ __keep_list(const xtc_osproc_opts_t *o, int child_fd, int **out, size_t *n)
 			return XTC_E_INVAL;
 	if (nk == 0 && child_fd < 0)
 		return XTC_OK;
-	if ((rc = __os_malloc((nk + 1) * sizeof **out, (void **)out)) != XTC_OK)
+	if ((rc = __os_calloc(nk + 1, sizeof **out, (void **)out)) != XTC_OK)
 		return rc;
 	if (nk > 0)
 		memcpy(*out, o->keep_fds, nk * sizeof **out);
@@ -508,6 +511,8 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			(void)close(sv[0]);     /* parent end */
 		__xtc_app_forked();
 		__xtc_xproc_forked();
+		if (opts->fn != NULL && __xtc_io_forked() != XTC_OK)
+			_exit(127);
 		if (opts->n_keep_fds != XTC_OSPROC_KEEP_ALL)
 			__child_close_fds(keep, n_keep);
 		/* Start the child from an empty signal mask.  A proc fiber's
@@ -1269,10 +1274,10 @@ int __xtc_net_send_frame_deadline(int fd, const void *buf, size_t len,
  * The frames carry no request id (a worker may write them by hand), so
  * the only thing that pairs a reply with its request is that the channel
  * holds no other.  p->in_call is therefore set from before the first
- * byte is sent until the reply is complete.  Any other way out of the call, the
- * caller killed in its wait included, leaves it set, and the handle
- * answers XTC_E_STATE from then on rather than hand a later request an
- * earlier one's reply.
+ * byte is sent until the reply is complete.  Any other way out of the
+ * call, the caller killed in its wait included, leaves it set, and the
+ * handle answers XTC_E_STATE from then on rather than hand a later
+ * request an earlier one's reply.
  */
 int
 xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
@@ -1285,6 +1290,8 @@ xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
 	if (p == NULL || reply == NULL || reply_len == NULL ||
 	    (req == NULL && req_len > 0) || req_len > 0xFFFFFFFFu)
 		return XTC_E_INVAL;
+	*reply = NULL;
+	*reply_len = 0;
 	fd = xtc_osproc_ctrl_fd(p);
 	if (fd < 0) return XTC_E_INVAL;
 	if (xtc_atomic_exchange_i32(&p->in_call, 1, xtc_mo_acq_rel))

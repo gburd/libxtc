@@ -268,6 +268,9 @@ XTC_API int        xtc_app_drain_on_signal(xtc_app_t *app, int64_t drain_ns,
                                            xtc_app_drain_report_t *report);
 
 /* 1 if (msg, len) is the XTC_APP_SHUTDOWN_MSG drain request, else 0.
+ * It sees bytes alone: a proc that also receives from a child process
+ * (xtc_xproc_recv_from) checks the sender as well, since a child can send
+ * the same bytes.
  *
  * @context ANY
  */
