@@ -124,6 +124,23 @@ handle as for any other deadlock.
 adds seeded storms of lockers that wait without a timeout, so a deadlock
 that is missed stops the run, with planted bugs 302 and 303.
 
+## FIXED (main): an upgrade could return XTC_OK and leave the locker without the new mode
+
+When `xtc_lock_upgrade` has to wait, its grant is a second lock of the
+locker on the object, and the call then dropped the older of the two.
+It took the locker's next-newest lock for that one.  Two procs may share
+a locker, as two procs of one transaction do.  If the other proc took
+another lock on the object after the grant and before the upgrade
+returned, the next-newest was the upgrade's own.  The call returned
+`XTC_OK`, the locker was left with two shared locks, and another locker
+could share what the caller thought it held exclusively.  lts/2.9 and
+lts/2.1 have the same code.  A program in which each locker belongs to
+one proc or thread could not meet it.
+
+An upgrade now raises the very lock it was called for, and drops the one
+it waited with.  `test_lockmgr` (`/m13/lockmgr/upgrade_shared_locker`)
+covers it, and two upgrades of one lock at once.
+
 ## FIXED (main): releasing another locker's locks could leave an exclusive lock with two holders
 
 `xtc_lock_release_all` and `xtc_lockmgr_failchk` may be called for a
