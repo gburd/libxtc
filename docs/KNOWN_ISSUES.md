@@ -6,6 +6,16 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a lock manager that could not be created leaked its slab
+
+`xtc_lockmgr_create` makes the slab for its lock entries and then
+allocates the array of partitions.  When that allocation failed it
+returned `XTC_E_NOMEM` and left the slab behind, in the process's list
+of caches, for as long as the process ran.  2.1.15 has it.  It now
+destroys the slab.  `test_oom_sweep` (`/coverage/oom_sweep/lockmgr`)
+fails each allocation of a create, a locker, and a first lock in turn,
+and requires that nothing is left.
+
 ## FIXED (2.1.16): an upgrade could return XTC_OK and leave the locker without the new mode
 
 When `xtc_lock_upgrade` has to wait, its grant is a second lock of the

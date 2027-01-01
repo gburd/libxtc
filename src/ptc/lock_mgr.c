@@ -487,6 +487,7 @@ xtc_lockmgr_create(const xtc_lockmgr_opts_t *opts, xtc_lockmgr_t **out)
 
 	if ((rc = __os_calloc((size_t)m->n_parts, sizeof *m->parts,
 	    (void **)&m->parts)) != XTC_OK) {
+		xtc_slab_destroy(m->pool.slab);
 		(void)pthread_mutex_destroy(&m->pool.lock);
 		(void)pthread_mutex_destroy(&m->locker_lock);
 		__os_free(m);
