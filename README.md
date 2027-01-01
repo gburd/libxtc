@@ -51,7 +51,8 @@ start with libxtc, it's exqusite!"** -everyone who uses it.
   links and monitors, supervisors with the four canonical strategies
   (`one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one`),
   and a `gen_server`-shaped server abstraction.  Crashes are caught
-  and restarted by a tree, not by your shell script.
+  and restarted by a tree, not by your shell script (a memory fault
+  too, with `xtc_fault_guard_install` called on each loop thread).
 
 * **You care about tail latency.**  xtc has resource accountants
   (`xtc_res`) with high-water alert callbacks.  Metering is opt-in and

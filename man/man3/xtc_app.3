@@ -159,6 +159,18 @@ Setting
 above 1 makes the app own an N-loop executor; the root supervisor runs
 on loop 0 and children are placed by
 .Fa xtc_child_spec_t.loop .
+.Pp
+A child that faults
+.Pq Dv SIGSEGV , SIGBUS , SIGFPE , No or Dv SIGILL
+ends the whole process, as in any C program, until
+.Fn xtc_fault_guard_install
+.Pq Xr xtc_proc 3
+has been called, which libxtc does not do by itself.
+With the guard the child alone dies, and the root supervisor sees it die with the signal
+.Pq Dv XTC_DOWN_KIND_SIGNAL
+and restarts it by the strategy.
+Each thread that runs a loop must make the call; making it first in each
+child covers every loop that runs one.
 .Ss Stopping
 .Fn xtc_app_run
 returns when the root supervisor exits: after
