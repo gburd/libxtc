@@ -24,6 +24,7 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_blocking.h"
+#include "xtc_exec.h"
 #include "xtc_lockmgr.h"
 #include "xtc_loop.h"
 #include "xtc_par.h"
@@ -279,7 +280,63 @@ gc_fault_then_overflow(void *arg)
 }
 
 /*
- * The same with one array larger than the stack, whose low end is the only
+ * Faults on an executor's loop thread, which the program did nothing to
+ * prepare: only the crash handler is installed, by the main thread.
+ * gc_exec_overflow uses up a proc's stack, which takes an alternate signal
+ * stack on that thread to report; the other two fault with no fiber ever
+ * having run there.
+ */
+static void
+gc_overflow(void *arg)
+{
+	(void)arg;
+	gc_recurse_fn = gc_recurse;
+	gc_recurse(0);
+}
+
+static int gc_task_fault(xtc_task_t *, void *);
+
+static void
+gc_timer_fault(void *arg)
+{
+	(void)arg;
+	gc_fault();
+}
+
+static void
+gc_on_exec(int how)
+{
+	xtc_exec_t *e = NULL;
+	xtc_loop_t *l;
+	int rc;
+
+	(void)xtc_crash_handler_install();
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	        .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
+		_exit(97);
+	l = xtc_exec_loop(e, 1);
+	if (how == 0)
+		rc = xtc_proc_spawn(l, gc_overflow, NULL, NULL, NULL);
+	else if (how == 1)
+		rc = xtc_task_spawn(l, gc_task_fault, NULL, NULL);
+	else
+		rc = xtc_timer_set(l, 1000000, gc_timer_fault, NULL, NULL);
+	if (rc != XTC_OK)
+		_exit(97);
+	(void)xtc_exec_run(e);
+	_exit(95);   /* unreached */
+}
+
+/* The same overflow on a loop that a thread of the program's runs. */
+static void *
+gc_loop_thread(void *arg)
+{
+	(void)xtc_loop_run(arg);
+	return NULL;
+}
+
+/*
+ * An overflow by one array larger than the stack, whose low end is the only
  * part used: the fault is well inside the guard, and is an overflow there
  * as much as on the guard's first page.
  */
@@ -756,6 +813,20 @@ gc_child(int which)
 		/* A stack overflow in one step, deep into the guard. */
 		gc_one_proc(gc_big_array);
 		break;
+	case 18:
+	case 19:
+	case 20:
+		gc_on_exec(which - 18);
+		break;
+	case 21:
+		(void)xtc_crash_handler_install();
+		if (xtc_loop_create(&loop) != XTC_OK ||
+		    xtc_proc_spawn(loop, gc_overflow, NULL, NULL, NULL) !=
+		        XTC_OK ||
+		    pthread_create(&t, NULL, gc_loop_thread, loop) != 0)
+			_exit(97);
+		(void)pthread_join(t, NULL);
+		_exit(95);   /* unreached */
 	case 9: {
 		/* One thread faults, its dump blocks, and then it gets a
 		 * SIGABRT: a signal on the thread that owns the dump must end
@@ -963,6 +1034,38 @@ test_pool_thread_crash_handler(const MunitParameter p[], void *d)
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
 	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+	return MUNIT_OK;
+#endif
+}
+
+/*
+ * A crash on a loop thread is dumped, whatever crashed there.  Through
+ * 2026.12.31 an executor's thread had every signal blocked until a fiber
+ * first ran on it, and no alternate signal stack at all, so a fault in a
+ * task or a timer callback, and any stack overflow, ended the process with
+ * nothing on standard error.
+ */
+static MunitResult
+test_loop_thread_crash(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int which, st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)which;
+	(void)st;
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	for (which = 18; which <= 21; which++) {
+		st = gc_run(which, buf, sizeof buf);
+		munit_logf(MUNIT_LOG_INFO, "case %d: status %#x", which, st);
+		munit_assert_true(WIFSIGNALED(st));
+		munit_assert_true(WTERMSIG(st) == SIGSEGV ||
+		    WTERMSIG(st) == SIGBUS);
+		munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+	}
 	return MUNIT_OK;
 #endif
 }
@@ -1195,6 +1298,8 @@ test_library_lock_held(const MunitParameter p[], void *d)
 	(void)p;
 	(void)d;
 #if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)st;
 	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
 #else
 	st = gc_run(16, buf, sizeof buf);
@@ -1217,6 +1322,7 @@ static MunitTest tests[] = {
 	{ "/uncontained_after_contained", test_uncontained_after_contained, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/contained_fault_landing", test_contained_fault_landing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/loop_thread_crash", test_loop_thread_crash, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/allocator_lock_held", test_allocator_lock_held, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

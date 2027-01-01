@@ -676,6 +676,10 @@ xtc_crash_handler_install(void)
 	 */
 	(void)__os_backtrace(warm, (int)(sizeof warm / sizeof warm[0]));
 
+	/* For a stack overflow on this thread.  The library's threads, and
+	 * every thread that runs a loop, get one of their own. */
+	(void)__os_thread_altstack();
+
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = crash_handler;
 	sigemptyset(&sa.sa_mask);

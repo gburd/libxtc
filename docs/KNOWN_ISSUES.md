@@ -6,6 +6,41 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a crash on a loop thread could end the process with no crash dump
+
+`xtc_crash_handler_install` promises a dump for a fatal signal.  On a
+loop's thread two things could keep the handler from running, and the
+process then ended with nothing on standard error.
+
+A fiber that overflows its stack leaves no stack for a handler, so the
+thread needs an alternate signal stack.  Only `xtc_fault_guard_install`
+made one, and only for the thread that called it, so an overflow on an
+executor's loop was never dumped unless a process there had made that
+call.  The crash handler alone gave no thread one.
+
+And an executor's thread starts with every signal blocked, and opened the
+fault signals when it first ran a fiber.  A fault in a plain task or a
+timer callback before that was not dumped either, and with
+`--with-coro=ucontext`, the default on FreeBSD and illumos, never, because
+there only the fibers' own masks are open.
+
+Found in a review of the whole library (the first) and while fixing it
+(the second).  lts/2.9 and lts/2.1 have both.
+
+Every thread that runs a loop now opens the fault signals and gets an
+alternate stack before it runs anything, and so do the library's other
+threads that run the application's code and the thread that installs the
+crash handler.  It is 64 KiB of address space for each, which only a
+crash touches.  `xtc_proc(3)` said that the fault guard had to be
+installed on each loop's thread for a fault there to be contained.  It did
+not: one call has always been enough for that, and the page now says so.
+`test_dump` `/dump/loop_thread_crash` overflows a fiber's stack on an
+executor and on a loop run by the program's own thread, and faults in a
+task and in a timer callback; the first fails on the old code.
+
+On Windows a stack overflow on a loop thread is still not dumped
+(`xtc_dump(3)`, Windows).
+
 ## FIXED (main): linking libxtc added 64 KiB to every thread of the program
 
 The alternate signal stack the fault guard installs was a 64 KiB

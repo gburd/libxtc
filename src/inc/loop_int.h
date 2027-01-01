@@ -785,6 +785,10 @@ void __xtc_inbox_sleep_end(xtc_loop_t *loop);
 #define LOOP_ST_WAIT  2
 #define LOOP_ST_BEGIN 3
 void __xtc_loop_time_mark(xtc_loop_t *loop, int next);
+
+/* Ready the calling thread to run a loop (loop.c): signals and the
+ * alternate signal stack.  Once per thread. */
+void __xtc_loop_thread_init(void);
 /* One loop's xtc_loop_stats_t, library-sized (exec.c). */
 void __xtc_loop_stats_fill(xtc_loop_t *loop, xtc_loop_stats_t *full);
 /* Every live loop's id and stats, for a metrics scrape: *out is an

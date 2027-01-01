@@ -128,7 +128,8 @@ XTC_API int  __os_thread_set_affinity(int cpu);
 /*
  * Unblock the synchronous fault signals (and, with with_preempt,
  * SIGVTALRM) on the calling thread, so a fault there reaches the crash
- * handler and the fault guard instead of killing the process outright.
+ * handler and the fault guard instead of killing the process outright,
+ * and give it the stack they need when it has used up its own.
  * The implementation in src/os/os_thread.c says why each signal is in
  * the set and why only a fiber-running thread wants the preemption one.
  */

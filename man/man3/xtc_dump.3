@@ -117,6 +117,14 @@ parent, on Windows too, so the parent sees the child end at once rather
 than once the dump and the core are written, which for a large process
 takes minutes
 .Pq Fn xtc_xproc_notify_end ; davros report 63 .
+A stack overflow is dumped on an alternate signal stack, which the thread
+that overflowed must have: every thread that runs a loop has one, for its
+fibers and for itself, and so do the threads libxtc creates and the thread
+that made this call.
+Any other thread of the application needs its own
+.Pq Xr sigaltstack 2 ,
+or the process ends with no dump.
+.Pp
 It is idempotent and installs handlers only
 for faults -- never for
 .Dv SIGCHLD , SIGTERM ,

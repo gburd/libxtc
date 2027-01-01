@@ -179,11 +179,14 @@ __os_thread_altstack(void)
  * fiber on it is at best wasted and at worst a redirect of the wrong
  * stack.  The scheduler threads pass 1; the compute pools pass 0.
  *
- * Idempotent and cheap (one pthread_sigmask), so a caller may invoke it
- * unconditionally at the top of a thread body.  Windows has no signal
- * mask; there it reserves the stack the crash handler needs to report a
- * stack overflow on this thread (by default an overflow leaves none, and
- * the process ends with no dump).
+ * It also gives the thread the stack the crash handler needs to report a
+ * stack overflow on it, without which the process ends with no dump: an
+ * alternate signal stack, or on Windows, which has no signal mask, a
+ * reserve at the end of the thread's own.  A thread that cannot have one
+ * runs all the same.
+ *
+ * Idempotent and cheap (a few system calls), so a caller may invoke it
+ * unconditionally at the top of a thread body.
  */
 void
 __os_thread_open_fault_signals(int with_preempt)
@@ -205,6 +208,7 @@ __os_thread_open_fault_signals(int with_preempt)
 	if (with_preempt)
 		(void)sigaddset(&s, SIGVTALRM);
 	(void)pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+	(void)__os_thread_altstack();
 #endif
 }
 

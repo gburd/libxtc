@@ -59,7 +59,6 @@
 #include "xtc_inject.h"   /* coro.switch_window test hook */
 
 #include <errno.h>
-#include <pthread.h>     /* pthread_sigmask: __coro_open_sync_signals */
 #include <signal.h>
 #include <string.h>
 #include <stdint.h>
@@ -330,32 +329,6 @@ __coro_entry(void *transfer)
 	(void)__xtc_jump_fcontext(&c->fctx, g_sched_fctx, NULL);
 }
 
-/*
- * The signals a fiber must be able to take wherever it runs, unblocked
- * once per scheduler thread (first step).  ucontext carried them in
- * every fiber's uc_sigmask (coro_uctx.c, __xtc_async_ex), restored on
- * each swapcontext; fcontext touches no mask, so a fiber runs with its
- * thread's.  Runtime threads start with EVERY signal blocked
- * (__os_pthread_create_masked), and a fault raised while blocked is
- * force-delivered with the default action: a contained fault (the R1
- * guard, xtc_fault_guard_install) on an xtc_exec worker killed the
- * process instead of the proc.  The set is exactly the ucontext fiber
- * mask's exemptions: the synchronous faults, SIGABRT, and the
- * preemption signal.  Process-directed signals stay blocked.
- *
- * __os_thread_open_fault_signals holds the set, shared with the compute
- * pools (xtc_par, the blocking pool), which open the same signals minus
- * the preemption one because they run no fibers.
- */
-static XTC_THREAD_LOCAL int g_sync_sigs_open;
-
-static void
-__coro_open_sync_signals(void)
-{
-	g_sync_sigs_open = 1;
-	__os_thread_open_fault_signals(1);   /* a fiber thread: + SIGVTALRM */
-}
-
 static void __coro_release_stack(struct xtc_coro *c); /* below */
 
 /*
@@ -372,8 +345,6 @@ __xtc_coro_step(xtc_task_t *self, void *user)
 	struct xtc_coro *saved;
 
 	c->self = self;   /* bind on the running thread; see coro_uctx.c */
-	if (XTC_UNLIKELY(!g_sync_sigs_open))
-		__coro_open_sync_signals();
 
 	/* Guard from here: once __xtc_current_coro == c a tick would take
 	 * the scheduler's own execution for fiber c.  The fiber clears the

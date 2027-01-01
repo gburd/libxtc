@@ -205,6 +205,7 @@ __xtc_exec_worker(void *arg)
 	long step_errs = 0;    /* failed steps (logged, never fatal) */
 	int pin_rc;
 
+	__xtc_loop_thread_init();
 	__xtc_current_loop = loop;
 	/*
 	 * This worker thread is the sole owner of `loop->io`.  Record it
@@ -1188,6 +1189,7 @@ __sim_exec_run(xtc_exec_t *e, uint64_t seed, int64_t max_steps)
 	 * xtc_loop_run already does.  Sim-only: this function only runs under
 	 * sim, so production current-loop handling is unchanged. */
 	saved = __xtc_current_loop;
+	__xtc_loop_thread_init();
 
 	xtc_sim_activate(seed);
 	xtc_sim_clock_enable(0);

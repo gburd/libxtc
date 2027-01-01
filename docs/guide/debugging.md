@@ -534,6 +534,10 @@ To dump automatically on a fault, install the crash handler at startup:
 
     xtc_crash_handler_install();   /* SIGSEGV/SIGBUS/SIGABRT -> dump -> core */
 
+A fiber that overflows its stack is dumped too: every thread that runs a
+loop has the alternate signal stack that takes.  A thread of your own that
+runs no loop needs a `sigaltstack` of its own for that.
+
 One case ends in neither an exit nor a core: a crash inside the
 application's own call to `malloc` or `free` (a corrupted heap, a double
 free), which holds the allocator's lock.  The handler writes its banner and backtrace

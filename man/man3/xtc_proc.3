@@ -1505,15 +1505,14 @@ from one.
 A handler that takes the return to mean the fault was not handled, and
 ends the process, ends it for a fault that was contained.
 .Pp
-Fault containment is PER-OS-THREAD:
-.Fn xtc_fault_guard_install
-must have run on every OS thread that hosts a loop before a fiber
-fault on that thread can be contained and turned into a DOWN.  A
-common idiom is to install it at the entry of one long-lived fiber per
-loop thread (a supervisor); the call is idempotent, so repeated
-installs are harmless.  A loop thread on which the guard was never
-installed lets a fiber fault take down the whole process rather than
-containing it.
+One call, from any thread, covers every loop of the process: the handler
+is process-wide, and each thread that runs a loop opens the fault signals
+and has an alternate signal stack of its own.
+Further calls are harmless.
+(Through 2026.12.31, 2.9.1, and 2.1.15 a loop thread had the alternate
+stack only if the guard was installed on that thread.  Without it a fault
+was contained all the same, but a stack overflow there ended the process
+without reaching any handler.)
 .Fn xtc_proc_recovery_arm
 arms a recovery frame for the calling process (used like
 .Xr sigsetjmp 3 :

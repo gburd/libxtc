@@ -82,9 +82,9 @@ struct xtc_mctx;
 typedef struct xtc_recovery_buf xtc_recovery_buf_t;
 
 /* Install the process-wide fault handler.  On POSIX it registers a
- * SIGSEGV/SIGBUS/SIGFPE/SIGILL handler on an alternate signal stack
- * (call once per loop thread for the alt stack; the handler is
- * installed once).  A thread that already has an alternate stack of at
+ * SIGSEGV/SIGBUS/SIGFPE/SIGILL handler on an alternate signal stack.
+ * One call, from any thread, covers every loop: each thread that runs one
+ * has an alternate stack of its own.  A thread that already has one of at
  * least 16 KiB (ASan's, a language runtime's) keeps it.  A fault the
  * guard cannot contain (no proc, a critical section, a stack overflow, or
  * one raised while the thread holds a lock of libxtc's or is inside its
