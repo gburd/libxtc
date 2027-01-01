@@ -12,8 +12,8 @@ threaded PostgreSQL.
 `debian/copyright` lists the files that carry another project's notice.
 
 - The lwlock (`src/ptc/lock_lw.c`) is ported from PostgreSQL's
-  `lwlock.c`: its state-word layout, its flag names, and the sequence of
-  an acquire.
+  `lwlock.c`: its state-word layout, two of its three flag names, and
+  the sequence of an acquire.
 - The left-right lock (`src/ptc/lock_lr.c`) is ported from `lrlock.c` in
   a patch to PostgreSQL by the same author.  The technique is Pedro
   Ramalhete and Andreia Correia's, and Jon Gjengset's `left-right`

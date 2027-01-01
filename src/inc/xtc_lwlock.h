@@ -40,8 +40,9 @@
  */
 
 /*
- * The state word's layout and the names of its flags are taken from
- * PostgreSQL's src/backend/storage/lmgr/lwlock.c, whose notice is:
+ * The state word's layout and the names of its flags (LW_FLAG_LOCKED is
+ * LW_FLAG_QUEUE_LOCKED here) are taken from PostgreSQL's
+ * src/backend/storage/lmgr/lwlock.c, whose notice is:
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California

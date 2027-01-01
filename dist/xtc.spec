@@ -16,7 +16,7 @@ Version:        2.1.15
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
-License:        ISC
+License:        ISC AND PostgreSQL
 URL:            https://codeberg.org/gregburd/libxtc
 Source0:        %{name}-%{version}.tar.gz
 
@@ -69,7 +69,9 @@ cd build_rpm
 make check
 
 %files
-%license LICENSE
+# debian/copyright holds the PostgreSQL notice of the lwlock and the
+# left-right lock.
+%license LICENSE debian/copyright
 %{_libdir}/libxtc.so.%{sover}
 %{_libdir}/libxtc.so.%{version}
 

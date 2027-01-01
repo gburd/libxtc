@@ -278,12 +278,11 @@ read-bias / write-cost / consistency-model trade-off.
 ### `xtc_lwlock_t`  --  lightweight reader-writer lock
 
 A reader-writer lock with shared and exclusive modes.  The layout
-of its state word (HAS_WAITERS, WAKE_IN_PROGRESS, and QUEUE_LOCKED
-in the high-order bits) and the sequence of an acquire are taken
-from PostgreSQL's LWLock.  The fast paths for shared-acquire and
-shared-release each compile to a single atomic increment when
-no exclusive waiter is present; the exclusive paths add a
-compare-exchange.
+of its state word (HAS_WAITERS, WAKE_IN_PROGRESS, and a lock bit
+for the wait queue in the high-order bits) and the sequence of an
+acquire are taken from PostgreSQL's LWLock.  The fast paths for
+shared and exclusive acquire and release are each one
+compare-exchange when uncontended.
 
     int  xtc_lwlock_init        (xtc_lwlock_t *lw);
     int  xtc_lwlock_acquire     (xtc_lwlock_t *lw, xtc_lwlock_mode_t mode);

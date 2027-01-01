@@ -29,8 +29,8 @@
 
 /*
  * Taken from that lwlock.c: the layout of the state word, the names of its
- * flags and values, and the sequence of an acquire (try, queue, try again,
- * sleep).  Its notice:
+ * flags and values (LW_FLAG_LOCKED is LW_FLAG_QUEUE_LOCKED here), and the
+ * sequence of an acquire (try, queue, try again, sleep).  Its notice:
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
