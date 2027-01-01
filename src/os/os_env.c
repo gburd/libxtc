@@ -44,8 +44,10 @@ static pthread_mutex_t __env_lock = PTHREAD_MUTEX_INITIALIZER;
 #else
 #include <windows.h>
 static SRWLOCK __env_lock = SRWLOCK_INIT;
-#define ENV_LOCK()    AcquireSRWLockExclusive(&__env_lock)
-#define ENV_UNLOCK()  ReleaseSRWLockExclusive(&__env_lock)
+#define ENV_LOCK()    do { __xtc_unsafe_enter(); \
+	AcquireSRWLockExclusive(&__env_lock); } while (0)
+#define ENV_UNLOCK()  do { ReleaseSRWLockExclusive(&__env_lock); \
+	__xtc_unsafe_leave(); } while (0)
 #endif
 
 /*

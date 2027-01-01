@@ -19,6 +19,7 @@
 #include "xtc_dump.h"
 #include "xtc_inspect.h"
 #include "xtc_par.h"
+#include "preempt_int.h" /* __xtc_unsafe_depth */
 
 /* par.c: the dump's allocation-free walk of the compute pools. */
 void __xtc_par_walk_locked(xtc_inspect_par_fn cb, void *user);
@@ -175,7 +176,7 @@ dump_par_cb(const xtc_par_info_t *pi, void *user)
 
 /*
  * A proc's state line, and its name and label under it.  An mbox_cap of
- * 0 means the Windows crash walk could not read the mailbox (a live
+ * 0 means the crash walk could not read the mailbox (a live
  * proc's cap is never 0), so its counters print as "mbox=?", and so does
  * a park whose reason only the mailbox can tell.
  */
@@ -306,6 +307,60 @@ xtc_dump(int fd)
 	__xtc_par_walk_locked(dump_par_cb, &fd);
 
 	dump_str(fd, "=== end dump ===\n");
+}
+
+/* ---- the listing of a thread that may hold the library's locks ---- */
+
+/* proc.c: the crash dump's allocation-free walk of the loops and procs. */
+int __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb,
+    xtc_inspect_proc_fn proc_cb, void *user);
+
+/* Where the walk's proc lines go, and how many procs it showed without
+ * their mailbox counters. */
+struct dump_walk {
+	int fd;
+	int no_mbox;
+};
+
+/* A proc line without the causal trace, which locks the proc's table
+ * slot again while the crash walk holds it. */
+static int
+dump_walk_proc_cb(const xtc_proc_info_t *pi, void *user)
+{
+	struct dump_walk *w = user;
+
+	dump_proc_line(w->fd, pi);
+	if (pi->mbox_cap == 0)
+		w->no_mbox++;
+	return 0;
+}
+
+/* The loops and the procs, with no heap allocation and no waiting on a
+ * lock: what a busy lock covers is left out, and counted. */
+static void
+dump_walk_nowait(int fd)
+{
+	struct dump_walk w = { fd, 0 };
+	int skipped, walked;
+
+	/* Each walk counts the busy loops it left out (-1: the registry
+	 * itself was busy); the proc walk also counts the procs it showed
+	 * without their mailbox, which the callback counts too. */
+	dump_str(fd, "loops:\n");
+	skipped = __xtc_proc_crash_walk(dump_loop_cb, NULL, &fd);
+	dump_str(fd, "procs:\n");
+	/* The callback counts w.no_mbox, so read it after the walk: C does
+	 * not order the read against the call in one expression. */
+	if (skipped >= 0) {
+		walked = __xtc_proc_crash_walk(NULL, dump_walk_proc_cb, &w);
+		skipped += walked - w.no_mbox;
+	}
+	if (skipped != 0)
+		dump_str(fd, "*** some loops were busy and are not shown, "
+		    "nor are their procs ***\n");
+	if (w.no_mbox > 0)
+		dump_fmt(fd, "*** %d proc(s) had a busy mailbox and are shown "
+		    "without its counters (mbox=?) ***\n", w.no_mbox);
 }
 
 /* ---- an xtc_xproc child's channel, for a crash to end ---- */
@@ -572,14 +627,17 @@ crash_handler(int sig)
 	}
 
 	/*
-	 * The proc/loop walk takes locks and is therefore best-effort from
-	 * a signal: if the fault happened while a loop lock or the
-	 * allocator's lock was held it blocks.  We attempt it anyway -- a
-	 * hung handler still leaves the banner + backtrace above.  NB: it
+	 * The full listing allocates and takes locks.  A thread that faulted
+	 * inside one of the library's locks, or in the allocator through the
+	 * library, may hold one of those, so it writes the listing that waits
+	 * for nothing.  The library cannot tell when the application's own
+	 * malloc faulted, and then the full listing blocks.  NB: blocked, it
 	 * never reaches the re-raise below, so it leaves no core and the
 	 * process stays until something else ends it.
 	 */
-	{
+	if (__xtc_unsafe_depth() > 0) {
+		dump_walk_nowait(STDERR_FILENO);
+	} else {
 		int fd = STDERR_FILENO;
 		dump_str(STDERR_FILENO, "loops:\n");
 		(void)xtc_inspect_loops(dump_loop_cb, &fd);
@@ -618,6 +676,10 @@ xtc_crash_handler_install(void)
 	 */
 	(void)__os_backtrace(warm, (int)(sizeof warm / sizeof warm[0]));
 
+	/* For a stack overflow on this thread.  The library's threads, and
+	 * every thread that runs a loop, get one of their own. */
+	(void)__os_thread_altstack();
+
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = crash_handler;
 	sigemptyset(&sa.sa_mask);
@@ -635,11 +697,8 @@ xtc_crash_handler_install(void)
 
 #else /* _WIN32 */
 
-/* proc.c: the signal number of a fault exception (0 if not one), and the
- * crash dump's allocation-free walk of the loops and procs. */
+/* proc.c: the signal number of a fault exception (0 if not one). */
 int __xtc_exception_signo(DWORD code);
-int __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb,
-    xtc_inspect_proc_fn proc_cb, void *user);
 
 /*
  * Who is in the handler.  Windows has no signal handlers to interrupt a
@@ -738,26 +797,6 @@ dump_where(char *buf, size_t cap, const void *pc)
 	}
 }
 
-/* The Windows crash dump's proc walk: where it writes, and how many
- * procs it showed without their mailbox counters. */
-struct dump_win_walk {
-	int fd;
-	int no_mbox;
-};
-
-/* A proc line without the causal trace, which locks the proc's table
- * slot again while the crash walk holds it. */
-static int
-dump_win_proc_cb(const xtc_proc_info_t *pi, void *user)
-{
-	struct dump_win_walk *w = user;
-
-	dump_proc_line(w->fd, pi);
-	if (pi->mbox_cap == 0)
-		w->no_mbox++;
-	return 0;
-}
-
 /*
  * The dump itself: the banner, the exception line when there is one,
  * the calling thread's backtrace from the faulting frame on, and the
@@ -775,8 +814,7 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 	void *frames[64];
 	char where[96];
 	int fd = DUMP_FD_STDERR_HANDLE;
-	struct dump_win_walk w = { DUMP_FD_STDERR_HANDLE, 0 };
-	int i, n, first = 0, skipped, walked, waiters;
+	int i, n, first = 0, waiters;
 
 	dump_fmt(fd, "\n*** xtc fatal signal %d ***\n", sig);
 	if (er != NULL) {
@@ -800,24 +838,7 @@ dump_crash(int sig, const EXCEPTION_RECORD *er)
 			    (unsigned long long)(uintptr_t)frames[i], where);
 		}
 	}
-	/* Each walk counts the busy loops it left out (-1: the registry
-	 * itself was busy); the proc walk also counts the procs it showed
-	 * without their mailbox, which the callback counts too. */
-	dump_str(fd, "loops:\n");
-	skipped = __xtc_proc_crash_walk(dump_loop_cb, NULL, &fd);
-	dump_str(fd, "procs:\n");
-	/* The callback counts w.no_mbox, so read it after the walk: C does
-	 * not order the read against the call in one expression. */
-	if (skipped >= 0) {
-		walked = __xtc_proc_crash_walk(NULL, dump_win_proc_cb, &w);
-		skipped += walked - w.no_mbox;
-	}
-	if (skipped != 0)
-		dump_str(fd, "*** some loops were busy and are not shown, "
-		    "nor are their procs ***\n");
-	if (w.no_mbox > 0)
-		dump_fmt(fd, "*** %d proc(s) had a busy mailbox and are shown "
-		    "without its counters (mbox=?) ***\n", w.no_mbox);
+	dump_walk_nowait(fd);
 	waiters = xtc_atomic_load_i32(&dump_waiters, xtc_mo_relaxed);
 	if (waiters > 0)
 		dump_fmt(fd, "*** %d more thread(s) faulted while this dump "

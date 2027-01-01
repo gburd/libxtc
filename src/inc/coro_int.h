@@ -17,6 +17,10 @@
 # include <ucontext.h>
 #endif
 
+#if !defined(_WIN32)
+# include <unistd.h>            /* sysconf */
+#endif
+
 #include "xtc_async.h"
 #include "loop_int.h"
 
@@ -36,6 +40,41 @@ struct xtc_uctx_fpenv {
 	uint32_t mxcsr;   /* control and status */
 	uint16_t x87cw;   /* control word */
 };
+#endif
+
+#if !defined(_WIN32)
+/*
+ * The size of the inaccessible area below a fiber's stack, in the mmap
+ * substrates: a fiber's mapping is [stack, stack + guard + stack_sz), and
+ * the usable stack is its upper stack_sz bytes.
+ *
+ * It is over 64 KiB, and not a page, because a compiler does not by default
+ * touch every page of a large frame: a local array bigger than what is left
+ * of the stack plus the guard is used past the guard, which usually is in
+ * the next fiber's stack.  64 KiB is also the guard gcc's
+ * -fstack-clash-protection assumes on AArch64.  The page on top keeps
+ * default stacks from lying exactly 128 KiB apart, where they compete for
+ * the same TLB sets and a fiber switch is measurably slower.  All of it is
+ * address space only.
+ *
+ * One page on an Intel Mac.  Apple's compiler does touch every page, but
+ * on a fiber stack Darwin's probe then reads one word more, about the
+ * frame's size below the frame (docs/KNOWN_ISSUES.md, "a large frame on a
+ * fiber stack probes past the guard page").  A wide guard would turn that
+ * harmless read into a crash for more frames, and catch nothing new.
+ */
+static inline size_t
+__xtc_stack_guard(void)
+{
+	long pg = sysconf(_SC_PAGESIZE);
+	size_t page = pg > 0 ? (size_t)pg : 4096u;
+
+#if defined(__APPLE__) && defined(__x86_64__)
+	return page;
+#else
+	return (size_t)64 * 1024 + page;
+#endif
+}
 #endif
 
 /*

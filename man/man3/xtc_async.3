@@ -55,9 +55,11 @@ as a stackful coroutine attached to
 The coroutine runs on its own stack (default 64\u00a0KiB; configurable
 via
 .Fn xtc_runtime_set_stack_size )
-guarded by an unmapped page so stack overflow surfaces as
+with an inaccessible guard below it, so that a stack overflow surfaces as
 .Dv SIGSEGV
-rather than silent memory corruption.
+rather than silent memory corruption; see
+.Sx STACK MANAGEMENT
+for the overflow a guard cannot catch.
 .Pp
 A coroutine may freely use stack-resident locals; they are preserved
 across
@@ -163,6 +165,23 @@ request returns
 .Dv XTC_E_INVAL .
 A process can have its own size instead
 .Pq Va xtc_proc_opts_t.stack_size , Xr xtc_proc 3 .
+.Pp
+The guard below each stack is 64 KiB and a page of address space, and no
+memory
+.Pq one page through 2026.12.31, and on macOS on x86-64 .
+A function whose locals are larger than what is left of the stack plus the
+guard can step over it: a compiler does not by default touch the pages in
+between, so the function writes into whatever lies below, usually the next
+fiber's stack, and nothing faults.
+Build the code that runs on fibers with
+.Fl fstack-clash-protection ,
+which touches every page of such a frame, so that it always meets the
+guard: gcc 8 and later, clang 11 and later on x86, and clang 18 and later
+on AArch64.
+A clang that does not support it for the target ignores it with a warning
+.Pq riscv64, as of clang 19 .
+On Windows the compilers do this by default, and so does Apple's.
+Better still, keep large buffers on the heap.
 .Sh RETURN VALUES
 .Dv XTC_OK
 on success;
@@ -173,7 +192,9 @@ on stack-allocation failure, including exhaustion of the process
 mapping limit (Linux
 .Va vm.max_map_count :
 each fiber stack is two mappings, so the stock 65530 admits about 32K
-live fibers);
+live fibers) or of the address space: a default fiber takes 132 KiB of
+it, so a 32-bit process holds about 31,000 of them in 4 GiB, and fewer
+where it has less;
 .Dv XTC_E_INTERNAL
 on any other platform failure
 .Pq getcontext / makecontext / mprotect .

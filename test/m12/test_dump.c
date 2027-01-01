@@ -24,12 +24,14 @@
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_blocking.h"
+#include "xtc_exec.h"
 #include "xtc_lockmgr.h"
 #include "xtc_loop.h"
 #include "xtc_par.h"
 #include "xtc_proc.h"
 #include "xtc_runtime.h"   /* xtc_runtime_get_stack_size */
 #include "xtc_dump.h"
+#include "os_alloc.h"      /* __os_alloc_set_hook: an allocator that faults */
 
 /* ---------- /dump/basic: dump shows loops, procs, mailbox ---------- */
 
@@ -278,6 +280,83 @@ gc_fault_then_overflow(void *arg)
 }
 
 /*
+ * Faults on an executor's loop thread, which the program did nothing to
+ * prepare: only the crash handler is installed, by the main thread.
+ * gc_exec_overflow uses up a proc's stack, which takes an alternate signal
+ * stack on that thread to report; the other two fault with no fiber ever
+ * having run there.
+ */
+static void
+gc_overflow(void *arg)
+{
+	(void)arg;
+	gc_recurse_fn = gc_recurse;
+	gc_recurse(0);
+}
+
+static int gc_task_fault(xtc_task_t *, void *);
+
+static void
+gc_timer_fault(void *arg)
+{
+	(void)arg;
+	gc_fault();
+}
+
+static void
+gc_on_exec(int how)
+{
+	xtc_exec_t *e = NULL;
+	xtc_loop_t *l;
+	int rc;
+
+	(void)xtc_crash_handler_install();
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	        .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
+		_exit(97);
+	l = xtc_exec_loop(e, 1);
+	if (how == 0)
+		rc = xtc_proc_spawn(l, gc_overflow, NULL, NULL, NULL);
+	else if (how == 1)
+		rc = xtc_task_spawn(l, gc_task_fault, NULL, NULL);
+	else
+		rc = xtc_timer_set(l, 1000000, gc_timer_fault, NULL, NULL);
+	if (rc != XTC_OK)
+		_exit(97);
+	(void)xtc_exec_run(e);
+	_exit(95);   /* unreached */
+}
+
+/* The same overflow on a loop that a thread of the program's runs. */
+static void *
+gc_loop_thread(void *arg)
+{
+	(void)xtc_loop_run(arg);
+	return NULL;
+}
+
+/*
+ * An overflow by one array larger than the stack, whose low end is the only
+ * part used: the fault is near the far end of the guard, and is an overflow
+ * there as much as on the guard's first page.
+ */
+static void
+gc_big_array(void *arg)
+{
+	size_t n = xtc_runtime_get_stack_size() + 60 * 1024;
+
+	(void)arg;
+	if (xtc_proc_recovery_arm() != 0)
+		_exit(93);   /* contained: wrong */
+	{
+		volatile char big[n];
+		big[0] = 1;
+		(void)big[0];
+	}
+	_exit(94);   /* no fault at all: it wrote past the guard */
+}
+
+/*
  * A fault taken with a stack pointer that points nowhere, in a proc that
  * armed a frame.  It is contained like any other: the recovery never
  * runs at the faulting stack pointer.
@@ -358,7 +437,13 @@ gc_fault_in_recovery(void *arg)
 	gc_fault();
 }
 
-/* One loop with one proc, under the guard and the crash handler. */
+static void
+gc_neighbour(void *arg)
+{
+	(void)arg;
+}
+
+/* One loop with fn on a proc, under the guard and the crash handler. */
 static void
 gc_one_proc(void (*fn)(void *))
 {
@@ -368,7 +453,9 @@ gc_one_proc(void (*fn)(void *))
 	(void)xtc_crash_handler_install();
 	if (xtc_loop_create(&loop) != XTC_OK)
 		_exit(97);
-	if (xtc_proc_spawn(loop, fn, NULL, NULL, NULL) != XTC_OK)
+	/* The second proc's stack is mapped next to fn's: see gc_big_array. */
+	if (xtc_proc_spawn(loop, fn, NULL, NULL, NULL) != XTC_OK ||
+	    xtc_proc_spawn(loop, gc_neighbour, NULL, NULL, NULL) != XTC_OK)
 		_exit(97);
 	(void)xtc_loop_run(loop);
 	_exit(95);   /* unreached: every body exits or dies */
@@ -507,6 +594,58 @@ gc_pick(const uint64_t *cand, int n, void *user)
 	(void)user;
 	gc_fault();
 	return n > 0 ? 0 : -1;
+}
+
+/* An allocator behind one lock, as an embedder's arena is, whose free
+ * faults while it holds that lock. */
+static pthread_mutex_t gc_heap_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct __os_alloc_hook gc_heap;
+
+static void *
+gc_heap_malloc(size_t n)
+{
+	void *m;
+
+	(void)pthread_mutex_lock(&gc_heap_lock);
+	m = gc_heap.malloc(n);
+	(void)pthread_mutex_unlock(&gc_heap_lock);
+	return m;
+}
+
+static void *
+gc_heap_realloc(void *o, size_t n)
+{
+	void *m;
+
+	(void)pthread_mutex_lock(&gc_heap_lock);
+	m = gc_heap.realloc(o, n);
+	(void)pthread_mutex_unlock(&gc_heap_lock);
+	return m;
+}
+
+static void
+gc_heap_free(void *m)
+{
+	(void)m;
+	(void)pthread_mutex_lock(&gc_heap_lock);
+	gc_fault();
+}
+
+static void
+gc_fault_in_free(void *arg)
+{
+	struct __os_alloc_hook h;
+	void *m = xtc_malloc(64);
+
+	(void)arg;
+	(void)__os_alloc_get_hook(&gc_heap);
+	h = gc_heap;
+	h.malloc = gc_heap_malloc;
+	h.realloc = gc_heap_realloc;
+	h.free = gc_heap_free;
+	(void)__os_alloc_set_hook(&h);
+	xtc_free(m);
+	_exit(99);   /* unreached */
 }
 
 static xtc_lockmgr_t *gc_mgr;
@@ -665,6 +804,29 @@ gc_child(int which)
 		/* A fault in the recovery path of another is not contained. */
 		gc_one_proc(gc_fault_in_recovery);
 		break;
+	case 16:
+		/* A fault in a proc with the allocator's lock held, which the
+		 * guard does not contain: the dump must not wait for it. */
+		gc_one_proc(gc_fault_in_free);
+		break;
+	case 17:
+		/* A stack overflow in one step, deep into the guard. */
+		gc_one_proc(gc_big_array);
+		break;
+	case 18:
+	case 19:
+	case 20:
+		gc_on_exec(which - 18);
+		break;
+	case 21:
+		(void)xtc_crash_handler_install();
+		if (xtc_loop_create(&loop) != XTC_OK ||
+		    xtc_proc_spawn(loop, gc_overflow, NULL, NULL, NULL) !=
+		        XTC_OK ||
+		    pthread_create(&t, NULL, gc_loop_thread, loop) != 0)
+			_exit(97);
+		(void)pthread_join(t, NULL);
+		_exit(95);   /* unreached */
 	case 9: {
 		/* One thread faults, its dump blocks, and then it gets a
 		 * SIGABRT: a signal on the thread that owns the dump must end
@@ -772,6 +934,12 @@ test_uncontained_after_contained(const MunitParameter p[], void *d)
 	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
 	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
 
+	st = gc_run(17, buf, sizeof buf);
+	munit_logf(MUNIT_LOG_INFO, "one-step overflow: status %#x", st);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+
 	st = gc_run(11, buf, sizeof buf);
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
@@ -866,6 +1034,38 @@ test_pool_thread_crash_handler(const MunitParameter p[], void *d)
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
 	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+	return MUNIT_OK;
+#endif
+}
+
+/*
+ * A crash on a loop thread is dumped, whatever crashed there.  Through
+ * 2026.12.31 an executor's thread had every signal blocked until a fiber
+ * first ran on it, and no alternate signal stack at all, so a fault in a
+ * task or a timer callback, and any stack overflow, ended the process with
+ * nothing on standard error.
+ */
+static MunitResult
+test_loop_thread_crash(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int which, st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)which;
+	(void)st;
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	for (which = 18; which <= 21; which++) {
+		st = gc_run(which, buf, sizeof buf);
+		munit_logf(MUNIT_LOG_INFO, "case %d: status %#x", which, st);
+		munit_assert_true(WIFSIGNALED(st));
+		munit_assert_true(WTERMSIG(st) == SIGSEGV ||
+		    WTERMSIG(st) == SIGBUS);
+		munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+	}
 	return MUNIT_OK;
 #endif
 }
@@ -1085,6 +1285,34 @@ test_allocator_lock_held(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A fault under a lock the dump's listing needs (here the allocator's,
+ * taken through the library) still ends the process: the listing waits on
+ * no lock then, and shows the loop and the proc all the same.
+ */
+static MunitResult
+test_library_lock_held(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	(void)buf;
+	(void)st;
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	st = gc_run(16, buf, sizeof buf);
+	munit_logf(MUNIT_LOG_INFO, "status %#x, dump:\n%s", st, buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+	munit_assert_not_null(strstr(buf, " procs=2 alive=2 "));
+	munit_assert_not_null(strstr(buf, "> running"));
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/dump/basic",    test_dump_basic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_handler", test_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1094,9 +1322,11 @@ static MunitTest tests[] = {
 	{ "/uncontained_after_contained", test_uncontained_after_contained, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/contained_fault_landing", test_contained_fault_landing, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/pool_thread_crash_handler", test_pool_thread_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/loop_thread_crash", test_loop_thread_crash, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/allocator_lock_held", test_allocator_lock_held, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/library_lock_held", test_library_lock_held, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

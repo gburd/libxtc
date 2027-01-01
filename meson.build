@@ -556,6 +556,14 @@ foreach fg : [['-Wframe-larger-than=4096', '-Werror=frame-larger-than=4096'],
 endforeach
 xtc_lib_c_args = xtc_c_args + xtc_frame_gate
 
+# -Dinitial_exec: see --enable-initial-exec in dist/configure.ac.
+if get_option('initial_exec')
+  if not cc.has_argument('-ftls-model=initial-exec')
+    error('initial_exec: the compiler does not accept -ftls-model=initial-exec')
+  endif
+  xtc_lib_c_args += '-ftls-model=initial-exec'
+endif
+
 build_shared = get_option('shared')
 # A sim build is the deterministic-simulation test library: it installs as
 # libxtc-sim.a with xtc-sim.pc, beside a native libxtc in the same prefix,

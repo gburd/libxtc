@@ -705,9 +705,10 @@ static MunitResult
 xs_run(int mode)
 {
 	xtc_loop_t *l;
-	long kept = 0;
+	long kept = 0, maps;
 	int i;
 
+	maps = life_maps();
 	xs_mode = mode;
 	xs_fail = -1;
 	xs_rss_grow = 0;
@@ -726,9 +727,11 @@ xs_run(int mode)
 		    xs_list_len(l->task_spare[1]);
 	}
 	xtc_exec_destroy(xs_exec);
+	maps = life_maps() - maps;
 	printf("  cross-loop mode %d: %d spawns, %ld task structs kept, "
-	    "rss +%ld kB from 10%% to the end (%.1f B/spawn)\n", mode, XS_N,
-	    kept, xs_rss_grow, xs_rss_grow * 1024.0 / (XS_N * 0.9));
+	    "rss +%ld kB from 10%% to the end (%.1f B/spawn), maps %+ld "
+	    "after\n", mode, XS_N,
+	    kept, xs_rss_grow, xs_rss_grow * 1024.0 / (XS_N * 0.9), maps);
 	fflush(stdout);
 	munit_assert_long(xs_fail, ==, -1);
 	/* Peak live per loop + the local free-list cap + slack; before
@@ -736,6 +739,11 @@ xs_run(int mode)
 	munit_assert_long(kept, <, 2 * (XS_LIVE + 64) + 64);
 	if (LIFE_CHECK_RSS)
 		munit_assert_long(xs_rss_grow, <, 8 * 1024);
+	/* The stacks the target loop kept for reuse, up to 64, are unmapped
+	 * whole: a remainder would be a mapping for each.  About 10 are the
+	 * allocator's. */
+	if (!life_under_qemu())
+		munit_assert_long(maps, <, LIFE_MAPS_SLACK / 2);
 	return MUNIT_OK;
 }
 

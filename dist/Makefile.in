@@ -149,7 +149,9 @@ LIB_HDRS_ALL	= \
 # target (mingw/cygwin; configure.ac already has cases for those),
 # where it selects __declspec(dllexport) instead of the dllimport a
 # consumer would request via -DXTC_DLL.
-CFLAGS		= $(XTC_INCLUDES) $(XTC_DEPRECATION_GATE) @CFLAGS@ -Wall -Wextra -Wpedantic -fPIC -pthread -DXTC_BUILDING_DLL @XTC_URING_CFLAGS@ @XTC_LIBUNWIND_CFLAGS@ @XTC_TLS_CFLAGS@ @XTC_ACCEL_CFLAGS@
+CFLAGS		= $(XTC_INCLUDES) $(XTC_DEPRECATION_GATE) @CFLAGS@ -Wall -Wextra -Wpedantic -fPIC $(XTC_TLS_MODEL_CFLAGS) -pthread -DXTC_BUILDING_DLL @XTC_URING_CFLAGS@ @XTC_LIBUNWIND_CFLAGS@ @XTC_TLS_CFLAGS@ @XTC_ACCEL_CFLAGS@
+# -ftls-model=initial-exec with --enable-initial-exec, else empty.
+XTC_TLS_MODEL_CFLAGS = @XTC_TLS_MODEL_CFLAGS@
 # Nothing in the tree may use a deprecated libxtc name (docs/deprecations.md):
 # a use is a build error.  Ahead of @CFLAGS@, so a packager whose system
 # headers deprecate something can still pass -Wno-error=deprecated-declarations.
@@ -591,6 +593,7 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/dist/test_lib_closure.sh \
 	$(abs_top_srcdir)/../test/dist/test_backtrace_tier.sh \
 	$(abs_top_srcdir)/../test/dist/test_gnu_stack.sh \
+	$(abs_top_srcdir)/../test/dist/test_tls_model.sh \
 	$(abs_top_srcdir)/../test/m14/test_preempt_static.sh \
 	$(abs_top_srcdir)/../test/dist/test_s_noalloc.sh \
 	$(abs_top_srcdir)/../test/dist/test_s_cfg.sh \

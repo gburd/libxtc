@@ -102,6 +102,7 @@ typedef pthread_once_t __os_once_t;
  * PUBLIC: void __os_thread_apply_default_qos __P((void));
  * PUBLIC: int  __os_thread_set_affinity __P((int));
  * PUBLIC: void __os_thread_open_fault_signals __P((int));
+ * PUBLIC: int  __os_thread_altstack __P((void));
  */
 XTC_API int  __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg);
 
@@ -127,11 +128,23 @@ XTC_API int  __os_thread_set_affinity(int cpu);
 /*
  * Unblock the synchronous fault signals (and, with with_preempt,
  * SIGVTALRM) on the calling thread, so a fault there reaches the crash
- * handler and the fault guard instead of killing the process outright.
+ * handler and the fault guard instead of killing the process outright,
+ * and give it the stack they need when it has used up its own.
  * The implementation in src/os/os_thread.c says why each signal is in
  * the set and why only a fiber-running thread wants the preemption one.
  */
 XTC_API void __os_thread_open_fault_signals(int with_preempt);
+
+/*
+ * Give the calling thread an alternate signal stack, which a handler
+ * needs to report that the thread, or a fiber on it, has used up its
+ * stack.  A stack of at least 16 KiB that the thread already has is kept:
+ * its owner (a sanitizer, a language runtime) unmaps it at thread exit and
+ * may abort if it was replaced.  Ours is unmapped at thread exit.  XTC_OK;
+ * XTC_E_NOMEM; XTC_E_INTERNAL when the system refuses the stack (a caller
+ * that runs on one); XTC_E_NOSYS on Windows, which has no such stack.
+ */
+int __os_thread_altstack(void);
 
 /*
  * --- TLS ---

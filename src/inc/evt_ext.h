@@ -104,6 +104,7 @@ uint64_t xtc_sim_fault_point_fire_count __P((const char *));
 uint64_t xtc_sim_rand __P((uint64_t));
 uint64_t xtc_sim_state_hash __P((xtc_exec_t *));
 uint64_t xtc_yield_due_count __P((const xtc_loop_t *));
+void __xtc_loop_thread_init __P((void));
 void __xtc_sim_io_dsync_wrote __P((int, uint64_t, uint64_t));
 void __xtc_sim_io_file_open __P((int, const char *, int, int));
 void __xtc_sim_io_file_renamed __P((const char *, const char *));

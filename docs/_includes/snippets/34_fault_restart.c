@@ -27,13 +27,6 @@ static void
 worker(void *arg)
 {
 	(void)arg;
-	/* On the thread that runs this worker's loop, before anything can
-	 * fault.  A second call on a thread is harmless.  This is enough
-	 * because the worker stays on its loop; one with .migratable set
-	 * may not, and then every loop thread must make the call. */
-	if (xtc_fault_guard_install() != XTC_OK)
-		return;
-
 	if (++runs == 1) {
 		volatile uintptr_t bad = 0x10;
 		*(volatile int *)bad = 1;            /* the bug */
@@ -59,6 +52,10 @@ main(void)
 	xtc_sup_opts_t   s = XTC_SUP_OPTS_INIT;
 	xtc_child_spec_t kid = XTC_CHILD_SPEC_INIT;
 	int              rc;
+
+	/* Once, before anything can fault: it covers every loop. */
+	if (xtc_fault_guard_install() != XTC_OK)
+		return 1;
 
 	s.on_child_down = on_down;
 	o.sup = &s;

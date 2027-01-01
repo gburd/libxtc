@@ -54,11 +54,8 @@ has been called, which libxtc does not do by itself.
 With the guard the child alone dies, and the supervisor sees it die with the signal
 .Pq Dv XTC_DOWN_KIND_SIGNAL
 and restarts it by the strategy.
-Each thread that runs a loop must make the call.
-Making it first in each child does that, except for a child whose
-.Va migratable
-is set: another loop's thread can take it over, so on an app or executor
-of several loops make the call from one pinned process on each loop.
+One call covers every loop of the process; make it before the children
+start.
 .Pp
 .Sy Strategies
 control which children get restarted on a child crash:

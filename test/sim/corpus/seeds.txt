@@ -349,3 +349,12 @@ test_sim_sqlxtc_rot     379        1   p173 Q8 rot: a flipped bit in the newest 
 # of order) and under planted bugs 246, 247 and 248; passes after 3f045468.
 test_sim_order          0          1   bug246/247/248 ORDER: one sender's messages in send order, its DOWN last, under latency+swizzle; fixed "sim: keep per-pair order under net latency"
 test_sim_order          0          16  smoke: per-pair order sweep, 16 seeds from base 0
+# p183/core: a fault raised under a library lock.  Seed 1 FAILED on d05d437a
+# once the test had that phase ("a fault under a library lock was
+# contained") and FAILS on its planted build (-DXTC_DST_INJECT_BUG=299).
+test_sim_down_kind      1          1   bug299 FAULT_LOCKED: a fault under a library lock ends the process instead of leaving the lock held; fixed "proc: do not contain a fault raised under a library lock"
+# Bugs 297 and 298 (a monitor or a link of a proc that is gone, accepted
+# and never reported) are caught on the built-in seeds.  The tree before the
+# fix passes here: it lost only a target that exited DURING the call, which
+# the simulator does not preempt, so test_proc_link_race covers that one.
+test_sim_composition    -          -   bug297/298 MON_UNREPORTED+LINK_UNREPORTED: every accepted monitor and link is reported once

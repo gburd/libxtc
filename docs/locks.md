@@ -347,7 +347,8 @@ its single writer mutex; it is not lock-free for writers.
 
 When the writer runs inside a fiber, its publish wait yields the
 *fiber* back to the loop rather than spinning the OS thread, so reader
-fibers advance and the loop keeps serving other work.  This is
+fibers advance and the loop keeps serving other work, and a second
+writer parks until the first is done.  This is
 automatic; the `xtc_alrlock_create` alias names that fiber-awareness
 explicitly at the call site (an object created with either family
 works with either family's calls).

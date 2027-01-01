@@ -22,6 +22,7 @@
 .Nm __os_futex_wake ,
 .Nm __os_thread_apply_default_qos ,
 .Nm __os_thread_open_fault_signals ,
+.Nm __os_thread_altstack ,
 .Nm __os_thread_atexit ,
 .Nm __os_call_once
 .Nd OS-thread primitives
@@ -63,6 +64,8 @@
 .Fn __os_thread_apply_default_qos "void"
 .Ft void
 .Fn __os_thread_open_fault_signals "int with_preempt"
+.Ft int
+.Fn __os_thread_altstack "void"
 .Ft int
 .Fn __os_thread_atexit "void (*fn)(void *)" "void *arg"
 .Ft int
@@ -271,10 +274,27 @@ to redirect; the scheduler threads pass 1 and the compute pools pass 0.
 A thread that arms its own timer with
 .Xr xtc_preempt_arm 3
 gets the signal unblocked by that call regardless.
-Idempotent, one
-.Xr pthread_sigmask 3 ,
-and a no-op on Windows, which has no signal mask.
-It returns no value.
+It also gives the thread the stack a handler needs when the thread has
+used up its own:
+.Fn __os_thread_altstack ,
+or on Windows, which has no signal mask, a reserve of 32 KiB.
+It is idempotent and returns no value.
+.Pp
+.Fn __os_thread_altstack
+gives the calling thread an alternate signal stack
+.Pq Xr sigaltstack 2 ,
+which a handler needs to report that the thread, or a fiber on it, has
+used up its stack.
+It is a 64 KiB mapping over a page that nobody may touch, unmapped when
+the thread exits.
+A stack of at least 16 KiB that the thread already has is kept.
+It returns
+.Dv XTC_OK ,
+.Dv XTC_E_NOMEM ,
+.Dv XTC_E_INTERNAL
+if the system refuses the stack, or
+.Dv XTC_E_NOSYS
+on Windows, which has no such stack.
 .Pp
 .Fn __os_thread_atexit
 registers

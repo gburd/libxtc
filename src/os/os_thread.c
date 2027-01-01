@@ -20,10 +20,11 @@
 #include <string.h>
 #if defined(__linux__)
 #include <fcntl.h>         /* open: __os_thread_run_delay_open */
-#include <unistd.h>
 #endif
 #if !defined(_WIN32)
 #include <signal.h>        /* pthread_sigmask -- block signals on spawned threads */
+#include <sys/mman.h>      /* the alternate signal stack */
+#include <unistd.h>
 #else
 #include <windows.h>       /* SetThreadAffinityMask: MinGW's winpthreads
                             * <pthread.h> does not pull it in */
@@ -79,6 +80,104 @@ __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg)
 	return XTC_OK;
 }
 
+#if !defined(_WIN32)
+/* Ample for a handler that writes a crash dump.  A fixed size, because
+ * recent glibc's SIGSTKSZ is not a compile-time constant. */
+#define ALTSTACK_SIZE ((size_t)64 * 1024)
+
+/* A smaller stack the thread already has is replaced: one of MINSIGSTKSZ's
+ * class does not hold the handlers the fault guard may chain to. */
+#define ALTSTACK_MIN  ((size_t)16 * 1024)
+
+static size_t
+altstack_guard(void)
+{
+	long pg = sysconf(_SC_PAGESIZE);
+
+	return pg > 0 ? (size_t)pg : 4096u;
+}
+
+/* A key of its own, not __os_thread_atexit: that allocates, and a loop's
+ * thread would leave an embedder's allocator with a block in use. */
+static pthread_key_t altstack_key;
+static __os_once_t altstack_once = XTC_OS_ONCE_INIT;
+static int altstack_key_ok;
+
+/*
+ * Thread exit: the stack must be out of use before it is unmapped.  Any
+ * other stack in its place is somebody else's to remove.  Where a signal
+ * handler ended the thread and the C library runs this on the handler's
+ * stack (musl, whose pthread_cancel can do that too), this is that stack:
+ * the system refuses to take it out of use, and it stays mapped.
+ */
+static void
+altstack_free(void *base)
+{
+	size_t guard = altstack_guard();
+	stack_t ss;
+
+	if (sigaltstack(NULL, &ss) == 0 &&
+	    (char *)ss.ss_sp == (char *)base + guard) {
+		ss.ss_flags = SS_DISABLE;
+		if (sigaltstack(&ss, NULL) != 0)
+			return;
+	}
+	(void)munmap(base, guard + ALTSTACK_SIZE);
+}
+
+static void
+altstack_key_init(void)
+{
+	altstack_key_ok = pthread_key_create(&altstack_key, altstack_free) == 0;
+}
+#endif
+
+/*
+ * PUBLIC: int __os_thread_altstack __P((void));
+ *
+ * See os_thread.h.  The stack is a mapping of its own, over a page that
+ * nobody may touch, and not thread-local storage: that is part of every
+ * thread of the process, whether or not the thread runs anything of
+ * libxtc's.
+ */
+int
+__os_thread_altstack(void)
+{
+#if defined(_WIN32)
+	return XTC_E_NOSYS;
+#else
+	size_t guard = altstack_guard();
+	stack_t ss;
+	char *base;
+
+	if (sigaltstack(NULL, &ss) == 0 && (ss.ss_flags & SS_DISABLE) == 0 &&
+	    ss.ss_size >= ALTSTACK_MIN)
+		return XTC_OK;
+	(void)__os_call_once(&altstack_once, altstack_key_init);
+	if (!altstack_key_ok)
+		return XTC_E_INTERNAL;
+	/* One mapping for a thread: it is here already if something took the
+	 * stack out of use since. */
+	base = pthread_getspecific(altstack_key);
+	if (base == NULL) {
+		base = mmap(NULL, guard + ALTSTACK_SIZE, PROT_NONE,
+		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (base == MAP_FAILED)
+			return XTC_E_NOMEM;
+		if (mprotect(base + guard, ALTSTACK_SIZE,
+		        PROT_READ | PROT_WRITE) != 0 ||
+		    pthread_setspecific(altstack_key, base) != 0) {
+			(void)munmap(base, guard + ALTSTACK_SIZE);
+			return XTC_E_NOMEM;
+		}
+	}
+	memset(&ss, 0, sizeof ss);
+	ss.ss_sp = base + guard;
+	ss.ss_size = ALTSTACK_SIZE;
+	return sigaltstack(&ss, NULL) == 0 ? XTC_OK : XTC_E_INTERNAL;
+#endif
+}
+
 /*
  * PUBLIC: void __os_thread_open_fault_signals __P((int));
  *
@@ -97,11 +196,14 @@ __os_thread_create(__os_thread_t *thr, __os_thread_fn fn, void *arg)
  * fiber on it is at best wasted and at worst a redirect of the wrong
  * stack.  The scheduler threads pass 1; the compute pools pass 0.
  *
- * Idempotent and cheap (one pthread_sigmask), so a caller may invoke it
- * unconditionally at the top of a thread body.  Windows has no signal
- * mask; there it reserves the stack the crash handler needs to report a
- * stack overflow on this thread (by default an overflow leaves none, and
- * the process ends with no dump).
+ * It also gives the thread the stack the crash handler needs to report a
+ * stack overflow on it, without which the process ends with no dump: an
+ * alternate signal stack, or on Windows, which has no signal mask, a
+ * reserve at the end of the thread's own.  A thread that cannot have one
+ * runs all the same.
+ *
+ * Idempotent and cheap (a few system calls), so a caller may invoke it
+ * unconditionally at the top of a thread body.
  */
 void
 __os_thread_open_fault_signals(int with_preempt)
@@ -123,6 +225,7 @@ __os_thread_open_fault_signals(int with_preempt)
 	if (with_preempt)
 		(void)sigaddset(&s, SIGVTALRM);
 	(void)pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+	(void)__os_thread_altstack();
 #endif
 }
 

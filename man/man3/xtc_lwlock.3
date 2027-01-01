@@ -59,7 +59,10 @@ returns the running count;
 .Fn xtc_lwlock_track_set_handler
 registers a callback fired with
 .Pq held_tranche , acquired_tranche
-on each inversion; and
+on each inversion, under the tracker's lock, so it must not park, and a
+fault in it ends the program
+.Pq Xr xtc_proc 3 ;
+and
 .Fn xtc_lwlock_track_reset
 clears the edge set and counter.  The tracker has overhead and is
 intended for test and staging builds, not production hot paths.

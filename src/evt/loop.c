@@ -1696,6 +1696,35 @@ __xtc_loop_step(xtc_loop_t *loop)
 	return XTC_OK;
 }
 
+/* PUBLIC: void __xtc_loop_thread_init __P((void)); */
+/*
+ * Ready the calling thread to run a loop: every function that drives one
+ * calls this first, and it acts once per thread.  Whatever runs on the
+ * loop, a fiber, a task, or a timer callback, must be able to take the
+ * synchronous fault signals, and the preemption signal.  A runtime thread
+ * starts with every signal blocked (__os_pthread_create_masked), and a
+ * fault raised while its signal is blocked is force-delivered with the
+ * default action: no crash dump, and no containment.  (The fibers of the
+ * ucontext substrate carry a mask of their own besides.)  A fiber that
+ * uses up its stack also needs the thread's alternate signal stack for the
+ * handler to run at all.
+ *
+ * Not on Windows: see __os_thread_open_fault_signals for what the call
+ * does there, which was never tried on a thread that becomes a fiber.
+ */
+void
+__xtc_loop_thread_init(void)
+{
+#if !defined(_WIN32)
+	static XTC_THREAD_LOCAL int ready;
+
+	if (ready)
+		return;
+	ready = 1;
+	__os_thread_open_fault_signals(1);
+#endif
+}
+
 /* PUBLIC: int xtc_loop_run __P((xtc_loop_t *)); */
 XTC_HOT
 int
@@ -1706,6 +1735,7 @@ xtc_loop_run(xtc_loop_t *loop)
 	if (loop == NULL) return XTC_E_INVAL;
 	if ((rc = __xtc_sim_require_run("xtc_loop_run")) != XTC_OK)
 		return rc;
+	__xtc_loop_thread_init();
 #ifdef XTC_ENABLE_SCHED_POLICY
 	__xtc_sched_freeze(loop);
 #endif

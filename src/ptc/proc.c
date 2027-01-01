@@ -41,6 +41,7 @@
 #include "xtc_probes.h"
 #include <stdio.h>
 #include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -2868,13 +2869,18 @@ __proc_spawn_core(xtc_loop_t *loop, xtc_proc_fn fn, void *arg,
 			rc = XTC_E_NOMEM;
 			goto undo_slot;
 		}
+		lp->peer = spawned_pid;
+		/* Under the table lock: a peer's unlink drops from it.  Like
+		 * xtc_link, it fails only past the caller's own exit. */
+		if (!__peer_push_link(self->pid, lp)) {
+			__link_free(lc);
+			__link_free(lp);
+			rc = XTC_E_STATE;
+			goto undo_slot;
+		}
 		lc->peer = self->pid;
 		lc->next = p->links;
 		p->links = lc;
-		lp->peer = spawned_pid;
-		/* Under the table lock: a peer's unlink drops from it.  The
-		 * caller is running, so its slot is live and this lands. */
-		(void)__peer_push_link(self->pid, lp);
 	} else if (rel >= 2) { /* monitor: DOWN flows child -> parent */
 		uint64_t ref;
 		struct mon_entry *mw = __mon_alloc();  /* on watcher (parent) */
@@ -5976,14 +5982,11 @@ __fault_unpoison_stack(void)
 {
 	const struct xtc_coro *c = __xtc_current_coro;
 	char *base = (char *)__builtin_frame_address(0);
-	long pg = sysconf(_SC_PAGESIZE);
 	char *lo;
 
 	if (c == NULL || c->stack == NULL)
 		return;   /* not on a fiber stack: nothing of ours to clear */
-	/* c->stack points at the guard page; the usable stack is the
-	 * stack_sz bytes above it (see __coro_release_stack). */
-	lo = (char *)c->stack + (pg > 0 ? (size_t)pg : 4096u);
+	lo = (char *)c->stack + __xtc_stack_guard();
 	if (base <= lo || (size_t)(base - lo) > c->stack_sz)
 		return;   /* the frame is not on this fiber's stack */
 	__asan_unpoison_memory_region(lo, (size_t)(base - lo));
@@ -6141,14 +6144,15 @@ __xtc_fault_sig_install(int sig, const struct sigaction *act)
  * Process-wide fault handler.  The faulting coroutine is the faulting
  * thread's current proc (__current_proc is thread-local and set while
  * a proc runs), so we identify it with no extra bookkeeping.  If that
- * proc armed a recovery frame and is not inside a critical section we
- * contain the fault by siglongjmp'ing back to the frame
+ * proc armed a recovery frame and is not inside a critical section or
+ * a library lock we contain the fault by siglongjmp'ing back to the frame
  * (async-signal-safe); the proc then runs its cleanup and
  * xtc_exit_self, delivering DOWN to its monitors.  Otherwise the
  * fault escalates (__fault_escalate): the action the guard displaced
  * runs (a crash handler's dump, a sanitizer's report), then the default
  * disposition is restored and the signal re-raised so the whole process
- * dies (a torn critical section cannot be unwound).
+ * dies (a torn critical section cannot be unwound, and a library lock
+ * left held would block the next fiber that takes it, and its loop).
  *
  * On macOS the handler does not jump: it points the interrupted
  * context at __fault_landing and returns (__fault_land).
@@ -6242,13 +6246,11 @@ __fault_land(struct xtc_proc *p, const struct xtc_coro *c, int sig,
 	struct __darwin_mcontext64 *mc;
 	char *ssp;
 	int onstack = 0;
-	long pg = sysconf(_SC_PAGESIZE);
 	uintptr_t lo, sp = p->recovery_sp & ~(uintptr_t)15;
 
 	if (c == NULL || c->stack == NULL)
 		return 0;   /* not on a fiber: no stack of ours to land on */
-	/* c->stack is the guard page; the stack is the stack_sz above it. */
-	lo = (uintptr_t)c->stack + (pg > 0 ? (uintptr_t)pg : 4096u);
+	lo = (uintptr_t)c->stack + __xtc_stack_guard();
 	if (sp < lo + XTC_FAULT_LAND_ROOM || sp > lo + c->stack_sz)
 		return 0;
 
@@ -6301,21 +6303,21 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 
 	/*
 	 * Stack-overflow detection.  A fault whose address lies in (or just
-	 * below) the running fiber's guard page is a stack overflow: the
-	 * guard is gone and the stack is unusable, so we must NOT contain
-	 * it (siglongjmp/cleanup would run on the broken stack) -- it
-	 * escalates like a critical-section fault.  Without this, the
-	 * default recovery frame auto-armed in __proc_entry would wrongly
-	 * swallow a genuine stack overflow.  The guard is the first page of
-	 * the fiber's mmap (c->stack .. c->stack + one page); a fault at or
-	 * just below it (within a page, covering a red-zone probe) is an
-	 * overflow.  Only SIGSEGV/SIGBUS carry a meaningful si_addr here. */
+	 * below) the running fiber's guard is a stack overflow: the stack is
+	 * used up, so we must NOT contain it (siglongjmp/cleanup would run on
+	 * the broken stack); it escalates like a critical-section fault.
+	 * Without this, the default recovery frame auto-armed in __proc_entry
+	 * would wrongly swallow a genuine stack overflow.  The guard is the
+	 * first __xtc_stack_guard() bytes of the fiber's mmap, and a large frame
+	 * can fault anywhere in it; a fault just below it (within a page,
+	 * covering a red-zone probe) is an overflow too.  Only SIGSEGV/SIGBUS
+	 * carry a meaningful si_addr here. */
 	if (c != NULL && c->stack != NULL && si != NULL &&
 	    (sig == SIGSEGV || sig == SIGBUS)) {
 		long pg = sysconf(_SC_PAGESIZE);
 		uintptr_t page = (pg > 0) ? (uintptr_t)pg : 4096u;
 		uintptr_t guard_lo = (uintptr_t)c->stack;
-		uintptr_t guard_hi = guard_lo + page;
+		uintptr_t guard_hi = guard_lo + __xtc_stack_guard();
 		uintptr_t fa = (uintptr_t)si->si_addr;
 		if (fa >= guard_lo - page && fa < guard_hi)
 			stack_overflow = 1;
@@ -6323,6 +6325,8 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 
 	if (!stack_overflow && p != NULL && p->recovery_armed &&
 	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0 &&
+	    (__xtc_unsafe_depth() == 0 ||
+	        XTC_DST_BUG(XTC_DST_BUG_FAULT_LOCKED)) &&
 	    !__recov_has_pre(p)) {
 #if defined(XTC_FAULT_LAND)
 		if (__fault_land(p, c, sig, uctx)) {
@@ -6362,8 +6366,9 @@ static volatile sig_atomic_t __fault_guard_installed_win;
  * from a VEH on a fiber stack).
  *
  * STACK_OVERFLOW is excluded (the guard page is gone; resuming is
- * unsafe) and escalates, as does any fault with no armed frame or
- * inside a critical section -- EXCEPTION_CONTINUE_SEARCH preserves the
+ * unsafe) and escalates, as does any fault with no armed frame, or
+ * inside a critical section or a library lock, as on POSIX:
+ * EXCEPTION_CONTINUE_SEARCH preserves the
  * process's default crash disposition (PG's PANIC).
  */
 /*
@@ -6425,7 +6430,7 @@ __xtc_veh(EXCEPTION_POINTERS *ep)
 	p = __current_proc;
 	if (p != NULL && p->recovery_armed &&
 	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0 &&
-	    !__recov_has_pre(p)) {
+	    __xtc_unsafe_depth() == 0 && !__recov_has_pre(p)) {
 		p->recovery_armed = 0;          /* one-shot */
 		p->fault_sig = __xtc_veh_code_to_signo(code);
 		p->recovery_fired = 1;          /* arm helper reads this */
@@ -6481,27 +6486,10 @@ xtc_fault_guard_install(void)
 	return XTC_OK;
 #else
 	struct sigaction sa;
-	stack_t ss, cur;
-	int i, rc = XTC_OK;
-	/* 64 KiB is ample for a handler that only siglongjmps; a fixed
-	 * size avoids SIGSTKSZ (no longer a compile-time constant on
-	 * recent glibc).  Thread-local so each loop thread that installs
-	 * the guard gets its own stack. */
-	static XTC_THREAD_LOCAL char altstack[65536];
+	int i, rc;
 
-	/* Keep an alternate stack the thread already has (ASan's, a
-	 * language runtime's): its owner unmaps it at thread exit and
-	 * aborts if it was replaced.  The handler's own frames are small;
-	 * MINSIGSTKSZ-class stacks are refused as too small for the
-	 * displaced handler the guard may chain to. */
-	if (sigaltstack(NULL, &cur) != 0 || (cur.ss_flags & SS_DISABLE) ||
-	    cur.ss_size < 16384) {
-		memset(&ss, 0, sizeof ss);
-		ss.ss_sp = altstack;
-		ss.ss_size = sizeof altstack;
-		ss.ss_flags = 0;
-		(void)sigaltstack(&ss, NULL);
-	}
+	if ((rc = __os_thread_altstack()) != XTC_OK)
+		return rc;
 
 	(void)__xtc_mtx_lock(&__fault_lock);
 	if (__fault_guard_installed) {
@@ -6604,7 +6592,9 @@ xtc_proc_recovery_disarm(void)
 void
 xtc_proc_critical_enter(void)
 {
-	struct xtc_proc *p = __current_proc;
+	/* Re-anchored, as in xtc_mask_enter: a yield may fall between the
+	 * enter and the leave (an lrlock writer waits for the readers). */
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
 	if (p != NULL)
 		xtc_atomic_store_i32(&p->crit_depth,
 		    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) + 1,
@@ -6615,7 +6605,7 @@ xtc_proc_critical_enter(void)
 void
 xtc_proc_critical_leave(void)
 {
-	struct xtc_proc *p = __current_proc;
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
 	int d;
 	if (p == NULL)
 		return;
@@ -7620,15 +7610,18 @@ xtc_down_info(const void *msg, size_t len, xtc_down_info_t *out)
  * The peer's TABLE lock (the per-loop slot table lock, which already
  * guards slot existence + generation) is the serialization point.  A
  * peer push takes that lock, re-validates the slot still holds the same
- * live proc (gen match), and pushes -- so it cannot run against a freed
- * or recycled struct.  __notify detaches the peer-visible lists AND
- * releases the slot under the same lock, so a push either lands before
- * the exit (and is notified) or finds the slot gone (and is dropped).
+ * proc (gen match), and pushes -- so it cannot run against a freed or
+ * recycled struct.  __notify detaches the peer-visible lists AND releases
+ * the slot under the same lock, so a push either lands before that (and is
+ * notified) or finds the slot gone.  `alive` is not asked: it goes to 0
+ * before the at-exit callbacks run, and a push that lands while they do is
+ * notified after them, as every other one is.
  * Only ONE table lock is ever held at a time (never nested with a send,
  * which takes a peer mbox_lock), so there is no lock-order cycle.
  *
- * Returns 1 if the entry was pushed (peer live), 0 if the peer is gone
- * (caller frees the entry).
+ * Returns 1 if the entry was pushed, 0 if the peer is gone:
+ * the caller frees the entry, and reports the death or refuses the call,
+ * because the peer's exit will not.
  */
 static int
 __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e)
@@ -7644,8 +7637,7 @@ __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e)
 	(void) __proc_mtx_lock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	if (peer_pid.local_id < tbl->cap &&
 	    tbl->slots[peer_pid.local_id].proc == peer &&
-	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen &&
-	    xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
+	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen) {
 		e->next = peer->links;
 		peer->links = e;
 		pushed = 1;
@@ -7705,8 +7697,7 @@ __peer_push_monitored_by(xtc_pid_t peer_pid, struct mon_entry *m)
 	(void) __proc_mtx_lock(&tbl->stripes[__pt_stripe(peer_pid.local_id)]);
 	if (peer_pid.local_id < tbl->cap &&
 	    tbl->slots[peer_pid.local_id].proc == peer &&
-	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen &&
-	    xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
+	    tbl->slots[peer_pid.local_id].gen == peer_pid.gen) {
 		m->next = peer->monitored_by;
 		peer->monitored_by = m;
 		pushed = 1;
@@ -7721,35 +7712,39 @@ int
 xtc_link(xtc_pid_t other)
 {
 	struct xtc_proc *self = __current_proc;
-	struct xtc_proc *peer;
-	struct link_entry *le;
+	struct link_entry *mine, *theirs;
 	if (self == NULL)
 		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_link", "PROC");
-	peer = __resolve(other, NULL);
-	if (peer == NULL ||
-	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
-		if (peer) __proc_release(peer);
-		return XTC_E_INVAL;
+	mine = __link_alloc();
+	theirs = __link_alloc();
+	if (mine == NULL || theirs == NULL) {
+		if (mine != NULL)
+			__link_free(mine);
+		if (theirs != NULL)
+			__link_free(theirs);
+		return XTC_E_NOMEM;
 	}
-	__proc_release(peer);   /* only liveness was needed; the symmetric
-	                         * push below re-resolves under the peer lock */
-	le = __link_alloc();
-	if (le == NULL) return XTC_E_NOMEM;
-	le->peer = other;
-	/* Our own list too, under the lock: a peer's unlink drops from it.
-	 * We are running, so our slot is live and this lands. */
-	(void)__peer_push_link(self->pid, le);
-	/* Symmetric: add ourselves to the peer's link list.  This may be a
-	 * cross-loop push, so it goes through __peer_push_link, which holds
-	 * the peer's table lock and re-validates liveness.  If the peer is
-	 * already gone, free the entry (no link to maintain). */
-	{
-		struct link_entry *pe = __link_alloc();
-		if (pe != NULL) {
-			pe->peer = self->pid;
-			if (!__peer_push_link(other, pe))
-				__link_free(pe);
-		}
+	mine->peer = other;
+	theirs->peer = self->pid;
+	/* Our own list under the lock too: a peer's unlink drops from it.
+	 * It fails only in a payload destructor that runs as this proc's
+	 * mailbox is freed, past the exit that would report the link. */
+	if (!__peer_push_link(self->pid, mine)) {
+		__link_free(mine);
+		__link_free(theirs);
+		return XTC_E_STATE;
+	}
+	/*
+	 * This push says, under the peer's table lock, whether the peer's
+	 * exit will see the link.  If not, the peer is gone: it was before
+	 * the call, or it finished exiting during it.  Checking any earlier
+	 * decides nothing.
+	 */
+	if (!__peer_push_link(other, theirs)) {
+		__link_free(theirs);
+		__peer_drop_link(self->pid, other);
+		return XTC_DST_BUG(XTC_DST_BUG_LINK_UNREPORTED) ? XTC_OK :
+		                                                  XTC_E_INVAL;
 	}
 	return XTC_OK;
 }
@@ -7822,101 +7817,88 @@ __xtc_monitor_pending(uint64_t ref)
 }
 
 /*
+ * Send `watcher` the DOWN for a monitor of a proc that is gone.  Erlang
+ * semantics: a monitor of a dead process delivers a DOWN at once rather
+ * than failing, which a target spawned on another running loop can meet
+ * by finishing first.  The real exit reason is lost with the proc, so the
+ * DOWN says XTC_DOWN_NOPROC, which is neither a signal number nor an
+ * XTC_E_ code: a supervisor can tell "already gone" from a fault.
+ * Returns XTC_E_NOMEM when the DOWN could not be sent, or XTC_OK, also
+ * for a watcher that is itself gone.
+ */
+static int
+__mon_noproc(xtc_pid_t watcher, xtc_pid_t target, uint64_t ref)
+{
+	XTC_PACK_PUSH
+	struct {
+		uint8_t kind;
+		uint64_t ref;
+		xtc_pid_t pid;
+		int     reason;
+		uint8_t exit_kind;
+	} XTC_PACKED down = { 'D', ref, target, XTC_DOWN_NOPROC, 3 };
+	XTC_PACK_POP
+
+	/* XTC_CONTROL_BOUND: one per monitor of a dead pid, to the watcher
+	 * (the caller itself for xtc_monitor). */
+	return __xtc_send_control(NULL, watcher, &down, sizeof down, NULL,
+	           XTC_SEND_F_SYS) == XTC_E_NOMEM ?
+	    XTC_E_NOMEM :
+	    XTC_OK;
+}
+
+/*
  * Monitor `target` for `watcher`.  With `self` (the caller, and the
  * watcher) the watcher's entry goes on self's list, where xtc_demonitor
  * finds it.  Without one the target's entry is the only holder of the
  * watcher's, so nothing can cancel the monitor and the target's exit
- * frees it; that form fails with XTC_E_NOMEM rather than arm a monitor
- * that never fires.
+ * frees it.  Either way XTC_OK means that one DOWN was or will be sent.
  */
 static int
 __monitor(struct xtc_proc *self, xtc_pid_t watcher, xtc_pid_t target,
     uint64_t *out_ref)
 {
-	struct xtc_proc *peer;
-	struct mon_entry *me;
-	peer = __resolve(target, NULL);
-	if (peer == NULL ||
-	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
-		/*
-		 * Target is already gone (it exited and was reaped between
-		 * the caller's spawn and this monitor -- a real race when the
-		 * target is spawned cross-loop onto an already-running loop
-		 * and finishes immediately).  Erlang semantics: a monitor of
-		 * a dead process delivers an immediate DOWN rather than
-		 * failing.  Deliver it to the watcher so its normal DOWN
-		 * path runs; we missed the real exit reason (it is reaped),
-		 * so report it as XTC_DOWN_NOPROC -- a DISTINCT reason (not a
-		 * signal number and not an XTC_E_ code) so a supervisor can
-		 * tell "target already gone" apart from a real fault exit
-		 * (whose reason is the positive signal number).  A supervisor
-		 * that restarts on a crash treats NOPROC as "re-establish if
-		 * you would restart" but does NOT misclassify it as SIGSEGV.
-		 */
-		uint64_t ref = xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1,
-		                   xtc_mo_relaxed) +
-		    1;
-		XTC_PACK_PUSH
-		struct {
-			uint8_t kind;
-			uint64_t ref;
-			xtc_pid_t pid;
-			int     reason;
-			uint8_t exit_kind;
-		} XTC_PACKED down = { 'D', ref, target, XTC_DOWN_NOPROC, 3 };
-		XTC_PACK_POP
-		/* XTC_CONTROL_BOUND: one per monitor of a dead pid, to the
-		 * watcher (the caller itself for xtc_monitor); a watcher
-		 * already gone has no use for it. */
-		(void)__xtc_send_control(NULL, watcher, &down, sizeof down,
-		    NULL, XTC_SEND_F_SYS);
-		if (out_ref) *out_ref = ref;
-		if (peer) __proc_release(peer);
-		return XTC_OK;
-	}
-	/* Liveness confirmed; the symmetric push below re-resolves under the
-	 * peer's table lock, so we no longer need to pin peer here. */
-	__proc_release(peer);
+	struct mon_entry *me, *m2;
+	uint64_t ref;
+	int rc;
+
 	me = __mon_alloc();
-	if (me == NULL) return XTC_E_NOMEM;
-	me->ref =
-	    xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1, xtc_mo_relaxed) + 1;
-	me->target = target;
-	me->watcher = watcher;
-	me->peer = NULL;
-	me->down_queued = me->cancelled = 0;
-	xtc_atomic_store_i32(&me->refs, self != NULL, xtc_mo_relaxed);
-	{
-		struct mon_entry *m2 = __mon_alloc();
-		if (m2 == NULL && self == NULL) {
+	m2 = __mon_alloc();
+	if (me == NULL || m2 == NULL) {
+		if (me != NULL)
 			__mon_free(me);
-			return XTC_E_NOMEM;
-		}
-		if (m2 != NULL) {
-			m2->ref = me->ref;
-			m2->target = target;
-			m2->watcher = watcher;
-			m2->peer = me;
-			xtc_atomic_store_i32(&m2->refs, 0, xtc_mo_relaxed);
-			/* The target holds `me` once m2 is on its list (it may
-			 * exit and drop it at once), so count it first.
-			 * Cross-loop-safe push onto the peer's monitored_by
-			 * list; drop the entry if the peer exited meanwhile. */
-			xtc_atomic_fetch_add_i32(&me->refs, 1, xtc_mo_relaxed);
-			if (!__peer_push_monitored_by(target, m2)) {
-				xtc_atomic_fetch_sub_i32(&me->refs, 1,
-				    xtc_mo_relaxed);
-				__mon_free(m2);
-				if (self == NULL) {
-					__mon_free(me);
-					return XTC_E_INVAL;
-				}
-			}
-		}
+		if (m2 != NULL)
+			__mon_free(m2);
+		return XTC_E_NOMEM;
 	}
-	if (self != NULL)
+	ref = xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1, xtc_mo_relaxed) + 1;
+	me->ref = m2->ref = ref;
+	me->target = m2->target = target;
+	me->watcher = m2->watcher = watcher;
+	me->peer = NULL;
+	m2->peer = me;
+	me->down_queued = me->cancelled = 0;
+	/* The target holds `me` once m2 is on its list (it may exit and drop
+	 * it at once), so that hold is counted before the push. */
+	xtc_atomic_store_i32(&me->refs, self != NULL ? 2 : 1, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&m2->refs, 0, xtc_mo_relaxed);
+	/*
+	 * The push says, under the target's table lock, whether the target's
+	 * exit will see the monitor.  If not, the target is gone: it was
+	 * before the call, or it finished exiting during it.  Checking any
+	 * earlier decides nothing.
+	 */
+	if (!__peer_push_monitored_by(target, m2)) {
+		__mon_free(m2);
+		__mon_free(me);
+		rc = XTC_DST_BUG(XTC_DST_BUG_MON_UNREPORTED) ? XTC_OK :
+		    __mon_noproc(watcher, target, ref);
+		if (rc != XTC_OK)
+			return rc;
+	} else if (self != NULL) {
 		__mon_watch_push(self, me);
-	if (out_ref) *out_ref = me->ref;
+	}
+	if (out_ref) *out_ref = ref;
 	return XTC_OK;
 }
 
@@ -8479,7 +8461,6 @@ xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user)
 	return n;
 }
 
-#if defined(_WIN32)
 /*
  * Take m for the crash dump, or give up: a lock still held after a
  * hundred tries is likely one a faulted thread holds and will never
@@ -8493,16 +8474,16 @@ __crash_trylock(pthread_mutex_t *m)
 	for (i = 0; i < 100; i++) {
 		if (pthread_mutex_trylock(m) == 0)
 			return 1;
-		(void)SwitchToThread();
+		(void)sched_yield();
 	}
 	return 0;
 }
 
 /*
  * The crash dump's walk of the loops (loop_cb) or the procs (proc_cb),
- * for the Windows crash handler (dump.c): the walks of xtc_inspect_loops
- * and xtc_inspect_procs, without their heap buffer, and without waiting
- * on a lock.  A loop whose table it cannot lock is left out, and a proc
+ * for the crash handlers (dump.c): the walks of xtc_inspect_loops and
+ * xtc_inspect_procs, without their heap buffer, and without waiting on a
+ * lock.  A loop whose table it cannot lock is left out, and a proc
  * whose mailbox it cannot lock is shown without its mailbox counters
  * (mbox_cap 0, which a live proc's never is); the result counts both, or
  * is -1 when even the loop registry was busy.
@@ -8564,7 +8545,6 @@ __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb, xtc_inspect_proc_fn proc_cb,
 	(void)pthread_mutex_unlock(&__lt_lock);
 	return skipped;
 }
-#endif /* _WIN32 */
 
 int
 xtc_proc_info(xtc_pid_t pid, xtc_proc_info_t *out)

@@ -180,10 +180,9 @@ int __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
  * gets the DOWN, from target, after every message target sent it, as if
  * watcher had called xtc_monitor itself.  Callable from any context.
  * Nothing can cancel such a monitor (it is on no proc's list), and the
- * target's exit frees it.  Returns XTC_OK, XTC_E_NOMEM, or XTC_E_INVAL
- * for a NONE watcher or a target that exited during the call; a target
- * already gone sends watcher an XTC_DOWN_NOPROC DOWN, as xtc_monitor
- * does.
+ * target's exit frees it.  A target already gone, or one that exits
+ * during the call, sends watcher an XTC_DOWN_NOPROC DOWN, as xtc_monitor
+ * does.  Returns XTC_OK, XTC_E_NOMEM, or XTC_E_INVAL for a NONE watcher.
  */
 int __xtc_monitor_for(xtc_pid_t watcher, xtc_pid_t target);
 

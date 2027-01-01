@@ -24,6 +24,7 @@
 
 #include "io_int.h"
 #include "aio_int.h"      /* __xtc_aio_done_set: cross-thread completion flag */
+#include "preempt_int.h"  /* __xtc_mtx_lock */
 
 #include <errno.h>
 #include <port.h>
@@ -93,7 +94,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 	s->cb.aio_reqprio = 0;
 	s->cb.aio_sigevent.sigev_notify = SIGEV_PORT;
 	s->cb.aio_sigevent.sigev_value.sival_ptr = &s->pn;
-	(void)pthread_mutex_lock(&sol_aio_submit_lock);
+	(void)__xtc_mtx_lock(&sol_aio_submit_lock);
 	switch (a->op) {
 	case XTC_AIO_PREAD:
 		s->cb.aio_buf = a->buf;
@@ -117,7 +118,7 @@ xtc_io_aio_submit(xtc_io_t *io, xtc_aio_t *a)
 		rc = -1;
 		break;
 	}
-	(void)pthread_mutex_unlock(&sol_aio_submit_lock);
+	(void)__xtc_mtx_unlock(&sol_aio_submit_lock);
 	if (rc != 0) {
 		__os_free(s);
 		return XTC_E_NOSYS;   /* AIO unavailable: offload instead */

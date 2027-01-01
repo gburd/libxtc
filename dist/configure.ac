@@ -1099,6 +1099,34 @@ AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[
    AC_MSG_RESULT([no])
    AC_MSG_ERROR([xtc requires a C11 compiler])])
 
+# -------------------------------------------------------------------------
+# How the library reaches its thread-local variables.  Position-independent
+# code calls a function for each access (__tls_get_addr, or on AArch64 the
+# one a TLS descriptor names).  The initial-exec model reads an offset and
+# adds the thread pointer, which is cheaper, but the
+# library's whole thread-local block must then be laid out when the
+# program starts: dlopen() of such a library fails on glibc unless the
+# block fits in what it keeps spare, and always on musl.  Hence off by
+# default.  Every object gets the flag, and both libraries are made of
+# them; in a program linked with libxtc.a the linker picks a cheaper model
+# still, with or without it.
+# -------------------------------------------------------------------------
+AC_ARG_ENABLE([initial-exec],
+  [AS_HELP_STRING([--enable-initial-exec],
+    [Compile with -ftls-model=initial-exec: a faster libxtc.so that programs can link but not dlopen() (default: no).])],
+  [xtc_enable_initial_exec=$enableval], [xtc_enable_initial_exec=no])
+XTC_TLS_MODEL_CFLAGS=
+AC_MSG_CHECKING([whether to use the initial-exec thread-local model])
+AC_MSG_RESULT([$xtc_enable_initial_exec])
+AS_IF([test "x$xtc_enable_initial_exec" = xyes],
+  [XTC_TLS_MODEL_CFLAGS=-ftls-model=initial-exec
+   saved_CFLAGS=$CFLAGS
+   CFLAGS="$CFLAGS -Werror $XTC_TLS_MODEL_CFLAGS"
+   AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])], [],
+     [AC_MSG_ERROR([--enable-initial-exec: $CC does not accept $XTC_TLS_MODEL_CFLAGS])])
+   CFLAGS=$saved_CFLAGS])
+AC_SUBST([XTC_TLS_MODEL_CFLAGS])
+
 # sync.o and preempt.o get -falign-functions=64 (XTC_ALIGN_CFLAGS in
 # dist/Makefile.in): the amutex lock/unlock path's cost follows where their
 # functions fall in a cache line.  -Werror makes a compiler that only warns

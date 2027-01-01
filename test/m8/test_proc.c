@@ -14,6 +14,8 @@
 #if defined(_WIN32)
 #include <windows.h>          /* GetProcessTimes for the park-CPU check */
 #else
+#include <errno.h>
+#include <sys/mman.h>         /* msync: /fault_guard_altstack */
 #include <sys/wait.h>
 #include <pthread.h>          /* the foreign-thread sender below */
 #endif
@@ -32,6 +34,8 @@
 #include "os_alloc.h"   /* __os_alloc_set_hook: fail the recv copy-out */
 #include "proc_int.h"   /* __xtc_proc_slot_gen_set: the gen-wrap seam */
 #include "coro_select.h"   /* XTC_CORO_FCTX: /exit_keeps_signal_mask */
+#include "xtc_lrlock.h"
+#include "xtc_reg.h"
 #include "xtc_res.h"
 #include "xtc_inject.h"   /* drive the wait_fd check/arm window deterministically */
 #include "xtc_exec.h"     /* >64-loop executor (M10) */
@@ -1760,10 +1764,12 @@ test_fault_early_contain(const MunitParameter p[], void *d)
  * owner (ASan, a language runtime) unmaps it at thread exit, and ASan
  * aborts in UnsetAlternateSignalStack when it was replaced.  Through 2.2
  * the guard always installed its own.  A thread with none, or with one
- * too small for the handler, gets the guard's.  Runs under ASan too (no
- * fault is raised), where thread exit is the check. */
+ * too small for the handler, gets the guard's, which is unmapped when the
+ * thread exits.  Runs under ASan too (no fault is raised), where thread
+ * exit is the check. */
 #if !defined(_WIN32)
 static char alt_own[65536];
+static void *alt_guards;    /* the stack the guard gave the thread */
 
 static void *
 alt_thread(void *arg)
@@ -1783,6 +1789,16 @@ alt_thread(void *arg)
 		return (void *)2;
 	if (have && (ss.ss_flags & SS_DISABLE) == 0 && after.ss_sp != ss.ss_sp)
 		return (void *)3; /* replaced */
+	alt_guards = after.ss_sp == ss.ss_sp ? NULL : after.ss_sp;
+	if (alt_guards != NULL) {
+		/* Out of use, then installed again: the same stack. */
+		after.ss_flags = SS_DISABLE;
+		(void)sigaltstack(&after, NULL);
+		if (xtc_fault_guard_install() != XTC_OK ||
+		    sigaltstack(NULL, &after) != 0 ||
+		    after.ss_sp != alt_guards)
+			return (void *)5;
+	}
 	if ((after.ss_flags & SS_DISABLE) != 0 || after.ss_size < 16384)
 		return (void *)4; /* no usable stack */
 	if (have) {
@@ -1791,6 +1807,34 @@ alt_thread(void *arg)
 	}
 	return NULL;
 }
+
+#if !(defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
+/* A thread that ends in a signal handler on the guard's stack, where some
+ * C libraries (musl) also run the destructor that frees that stack. */
+static void
+alt_exit(int sig)
+{
+	(void)sig;
+	pthread_exit(&alt_guards);
+}
+
+static void *
+alt_exit_thread(void *arg)
+{
+	struct sigaction sa;
+
+	(void)arg;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = alt_exit;
+	sa.sa_flags = SA_ONSTACK;
+	if (xtc_fault_guard_install() != XTC_OK ||
+	    sigaction(SIGUSR2, &sa, NULL) != 0)
+		return (void *)1;
+	(void)pthread_kill(pthread_self(), SIGUSR2);
+	return (void *)2;            /* unreached */
+}
+#endif
 #endif
 
 static MunitResult
@@ -1812,10 +1856,69 @@ test_fault_guard_altstack(const MunitParameter p[], void *d)
 		    ==, 0);
 		munit_assert_int(pthread_join(t, &res), ==, 0);
 		munit_assert_ptr_null(res);
+		/* msync fails with ENOMEM for memory that is not mapped. */
+		if (alt_guards != NULL) {
+			munit_assert_int(msync(alt_guards, 4096, MS_ASYNC), ==,
+			    -1);
+			munit_assert_int(errno, ==, ENOMEM);
+		}
 	}
+#if !(defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
+	/* A sanitizer has a stack of its own there, and a say in this. */
+	munit_assert_int(pthread_create(&t, NULL, alt_exit_thread, NULL), ==,
+	    0);
+	munit_assert_int(pthread_join(t, &res), ==, 0);
+	munit_assert_ptr_equal(res, &alt_guards);
+	(void)signal(SIGUSR2, SIG_DFL);
+#endif
 	return MUNIT_OK;
 #endif
 }
+
+/*
+ * The library's thread-local storage is part of every thread of a program
+ * that links it, and glibc takes it out of the thread's own stack: with
+ * the guard's 64 KiB signal stack in it, pthread_create refused any stack
+ * of 64 KiB or less, and each idle thread took 64 KiB more.
+ */
+#if defined(_WIN32)
+static MunitResult
+test_small_thread_stack(const MunitParameter p[], void *d)
+{
+	(void)p;
+	(void)d;
+	return MUNIT_SKIP;   /* thread-locals are not in the stack there */
+}
+#else
+static void *
+small_thread(void *arg)
+{
+	return arg;
+}
+
+static MunitResult
+test_small_thread_stack(const MunitParameter p[], void *d)
+{
+	pthread_attr_t a;
+	pthread_t t;
+	size_t sz = 48 * 1024;
+	(void)p;
+	(void)d;
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;   /* the sanitizer has thread-locals of its own */
+#endif
+	munit_assert_int(pthread_attr_init(&a), ==, 0);
+	if (pthread_attr_setstacksize(&a, sz) != 0)
+		return MUNIT_SKIP;   /* below this system's PTHREAD_STACK_MIN */
+	munit_assert_int(pthread_create(&t, &a, small_thread, NULL), ==, 0);
+	munit_assert_int(pthread_join(t, NULL), ==, 0);
+	(void)pthread_attr_destroy(&a);
+	return MUNIT_OK;
+}
+#endif
 
 /*
  * ASan redzone cleanup after a contained fault (report 21.13(b)).
@@ -1965,19 +2068,84 @@ test_fault_recovery_unpoisons(const MunitParameter p[], void *d)
 
 /* Escalate path: a fault INSIDE a critical section must NOT be
  * contained -- shared state may be torn -- so it takes the whole
- * process down.  Verified in a forked child: the child arms a
- * recovery frame, enters a critical section, then faults; the parent
- * confirms the child died by SIGSEGV rather than recovering. */
+ * process down.  Nor must one raised with a lock of the library's held,
+ * in a callback documented to run under one or inside the allocator: the
+ * lock would stay held and block the loop that next takes it.  Verified in
+ * a forked child per case: the child arms a recovery frame and faults; the
+ * parent confirms it died by SIGSEGV rather than recovering. */
+enum { ESC_CRIT, ESC_VISIT, ESC_MALLOC, ESC_ALIGNED, ESC_LRWRITE, ESC_N };
+
+static void
+esc_fault(void)
+{
+	volatile uintptr_t addr = 0x10;
+	*(volatile int *)addr = 1;
+}
+
+static int
+esc_visit(xtc_pid_t pid, void *user)
+{
+	(void)pid;
+	(void)user;
+	esc_fault();
+	return 0;
+}
+
+static void *
+esc_malloc(size_t n)
+{
+	esc_fault();
+	return malloc(n);
+}
+
+static void *
+esc_aligned(size_t align, size_t n)
+{
+	(void)align;
+	return esc_malloc(n);
+}
+
 static void
 esc_faulter(void *arg)
 {
-	(void)arg;
+	int how = *(int *)arg;
+	struct __os_alloc_hook h;
+	xtc_lrlock_t *lr = NULL;
+	xtc_reg_t *reg = NULL;
+	void *m;
+
+	if (xtc_reg_create(&reg) != XTC_OK ||
+	    xtc_reg_put(reg, "n", xtc_self(), NULL, 0) != XTC_OK ||
+	    __os_alloc_get_hook(&h) != XTC_OK)
+		_exit(95);
 	if (xtc_proc_recovery_arm() != 0)
-		_exit(99);     /* contained -- WRONG inside a critical section */
-	xtc_proc_critical_enter();
-	{
-		volatile uintptr_t addr = 0x10;
-		*(volatile int *)addr = 1;    /* fault in crit -> escalate */
+		_exit(99);     /* contained -- WRONG */
+	switch (how) {
+	case ESC_CRIT:
+		xtc_proc_critical_enter();
+		esc_fault();
+		break;
+	case ESC_VISIT:
+		(void)xtc_reg_members(reg, "n", esc_visit, NULL);
+		break;
+	case ESC_MALLOC:
+		h.malloc = esc_malloc;
+		(void)__os_alloc_set_hook(&h);
+		m = xtc_malloc(64);
+		(void)m;
+		break;
+	case ESC_LRWRITE:
+		if (xtc_lrlock_create(64, NULL, &lr) != XTC_OK)
+			_exit(95);
+		(void)xtc_lrlock_write_begin(lr);
+		esc_fault();
+		break;
+	default:
+		h.aligned = esc_aligned;
+		(void)__os_alloc_set_hook(&h);
+		m = xtc_aligned_alloc(64, 64);
+		(void)m;
+		break;
 	}
 	_exit(98);         /* survived the fault -- also wrong */
 }
@@ -1998,7 +2166,7 @@ test_fault_escalate(const MunitParameter p[], void *d)
 	return MUNIT_SKIP;
 #else
 	pid_t pid;
-	int st;
+	int st, how;
 	(void)p; (void)d;
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -2009,28 +2177,32 @@ test_fault_escalate(const MunitParameter p[], void *d)
 #  endif
 #endif
 
-	pid = fork();
-	munit_assert_int(pid, >=, 0);
-	if (pid == 0) {
-		/* Child: a single-loop process that faults in a critical
-		 * section.  Containment is armed but must be overridden. */
-		xtc_loop_t *loop = NULL;
-		xtc_proc_opts_t opts = XTC_PROC_OPTS_INIT;
-		xtc_pid_t fp;
-		(void)xtc_fault_guard_install();
-		if (xtc_loop_create(&loop) != XTC_OK) _exit(97);
-		opts.name = "esc";
-		if (xtc_proc_spawn(loop, esc_faulter, NULL, &opts, &fp)
-		    != XTC_OK) _exit(96);
-		(void)xtc_loop_run(loop);
-		_exit(0);     /* loop returned normally -> fault was contained */
+	for (how = 0; how < ESC_N; how++) {
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			/* Child: a single-loop process.  Containment is armed
+			 * but must be overridden. */
+			xtc_loop_t *loop = NULL;
+			xtc_proc_opts_t opts = XTC_PROC_OPTS_INIT;
+			xtc_pid_t fp;
+			(void)xtc_fault_guard_install();
+			if (xtc_loop_create(&loop) != XTC_OK) _exit(97);
+			opts.name = "esc";
+			if (xtc_proc_spawn(loop, esc_faulter, &how, &opts, &fp)
+			    != XTC_OK) _exit(96);
+			(void)xtc_loop_run(loop);
+			_exit(0);     /* loop returned -> fault was contained */
+		}
+		munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+		munit_logf(MUNIT_LOG_INFO, "case %d: status %#x", how, st);
+		/* The child must have been killed by the fault signal,
+		 * proving that the fault escalated instead of being
+		 * contained. */
+		munit_assert_true(WIFSIGNALED(st));
+		munit_assert_true(WTERMSIG(st) == SIGSEGV ||
+		    WTERMSIG(st) == SIGBUS);
 	}
-	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
-	/* The child must have been killed by the fault signal, proving
-	 * the critical-section fault escalated instead of being
-	 * contained. */
-	munit_assert_true(WIFSIGNALED(st));
-	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
 	return MUNIT_OK;
 #endif /* !_WIN32 */
 }
@@ -2484,52 +2656,107 @@ test_fault_keeps_signal_mask(const MunitParameter p[], void *d)
 #endif
 }
 
-/* at-exit hooks run LIFO on a normal proc exit. */
+/*
+ * At-exit hooks run LIFO on a normal proc exit, and the proc's exit is not
+ * reported until they have run.  So a link, a spawn_link, and a monitor
+ * made while one runs are all reported, after its last message and with
+ * the real exit code.
+ */
+#define ATX_CODE 7
 static int g_atx_order;
-static int g_atx_a, g_atx_b;
+static int g_atx_a, g_atx_b, g_atx_link, g_atx_spawn;
+static xtc_loop_t *g_atx_loop;
+static xtc_pid_t   g_atx_peer, g_atx_self;
+static char        g_atx_got[2][16];    /* what each process was told */
+
+/* Record messages until one says that the exiting process is down: 'l' the
+ * callback's last message, 'E' its EXIT, 'D' its DOWN, '?' a wrong one. */
+static void
+atx_listen(char *got, char until)
+{
+	xtc_down_info_t di;
+	void *m;
+	size_t n, i = strlen(got);
+
+	while (i < 15 && (i == 0 || got[i - 1] != until) &&
+	    xtc_recv(&m, &n, 2000LL * 1000 * 1000) == XTC_OK) {
+		di = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
+		if (xtc_down_info(m, n, &di) != XTC_OK)
+			got[i] = 'l';
+		else if (!xtc_pid_eq(di.pid, g_atx_self) ||
+		    di.kind != XTC_DOWN_KIND_EXIT || di.reason != ATX_CODE)
+			got[i] = '?';
+		else
+			got[i] = di.ref == 0 ? 'E' : 'D';
+		i++;
+		xtc_free(m);
+	}
+}
+static void
+atx_child(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_trap_exit(1);
+	atx_listen(g_atx_got[1], 'E');
+}
 static void
 atx_a(void *u)
 {
 	(void)u;
-	xtc_atomic_store_i32(&g_atx_a,
-	    xtc_atomic_fetch_add_i32(&g_atx_order, 1, xtc_mo_seq_cst) + 1,
-	    xtc_mo_seq_cst);
+	g_atx_a = ++g_atx_order;
 }
 static void
 atx_b(void *u)
 {
 	(void)u;
-	xtc_atomic_store_i32(&g_atx_b,
-	    xtc_atomic_fetch_add_i32(&g_atx_order, 1, xtc_mo_seq_cst) + 1,
-	    xtc_mo_seq_cst);
+	g_atx_link = xtc_link(g_atx_peer);
+	g_atx_spawn = xtc_proc_spawn_link(g_atx_loop, atx_child, NULL, NULL,
+	    NULL);
+	g_atx_b = ++g_atx_order;
+	(void)xtc_proc_sleep(20LL * 1000 * 1000);   /* the peer monitors us */
+	(void)xtc_send(g_atx_peer, "last", 4);
 }
-static void atx_proc(void *arg)
+static void
+atx_peer(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_trap_exit(1);
+	while (g_atx_b == 0)
+		(void)xtc_proc_sleep(1000 * 1000);
+	munit_assert_int(xtc_monitor(g_atx_self, NULL), ==, XTC_OK);
+	atx_listen(g_atx_got[0], 'D');
+}
+static void
+atx_proc(void *arg)
 {
 	(void)arg;
 	munit_assert_int(xtc_proc_at_exit(atx_a, NULL), ==, XTC_OK);
 	munit_assert_int(xtc_proc_at_exit(atx_b, NULL), ==, XTC_OK);
-	/* return -> normal exit -> hooks run */
+	(void)xtc_exit_self(ATX_CODE);
 }
 
 static MunitResult
 test_proc_at_exit(const MunitParameter p[], void *d)
 {
-	xtc_loop_t *loop = NULL;
 	xtc_proc_opts_t opts = XTC_PROC_OPTS_INIT;
-	xtc_pid_t pid;
 	(void)p; (void)d;
-	xtc_atomic_store_i32(&g_atx_order, 0, xtc_mo_seq_cst);
-	xtc_atomic_store_i32(&g_atx_a, 0, xtc_mo_seq_cst);
-	xtc_atomic_store_i32(&g_atx_b, 0, xtc_mo_seq_cst);
-	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	g_atx_order = g_atx_a = g_atx_b = 0;
+	memset(g_atx_got, 0, sizeof g_atx_got);
+	munit_assert_int(xtc_loop_create(&g_atx_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_atx_loop, atx_peer, NULL, NULL,
+	    &g_atx_peer), ==, XTC_OK);
 	opts.name = "atx";
-	munit_assert_int(xtc_proc_spawn(loop, atx_proc, NULL, &opts, &pid),
-	    ==, XTC_OK);
-	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-	xtc_loop_destroy(loop);
+	munit_assert_int(xtc_proc_spawn(g_atx_loop, atx_proc, NULL, &opts,
+	    &g_atx_self), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(g_atx_loop), ==, XTC_OK);
+	xtc_loop_destroy(g_atx_loop);
 	/* Both ran; LIFO -> b (registered second) ran first. */
-	munit_assert_int(xtc_atomic_load_i32(&g_atx_b, xtc_mo_seq_cst), ==, 1);
-	munit_assert_int(xtc_atomic_load_i32(&g_atx_a, xtc_mo_seq_cst), ==, 2);
+	munit_assert_int(g_atx_b, ==, 1);
+	munit_assert_int(g_atx_a, ==, 2);
+	munit_assert_int(g_atx_link, ==, XTC_OK);
+	munit_assert_int(g_atx_spawn, ==, XTC_OK);
+	munit_assert_string_equal(g_atx_got[0], "lED");
+	munit_assert_string_equal(g_atx_got[1], "E");
 	return MUNIT_OK;
 }
 
@@ -5143,6 +5370,8 @@ static MunitTest tests[] = {
 	{ "/recovery_registry", test_recovery_registry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_escalate",    test_fault_escalate,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_guard_altstack", test_fault_guard_altstack, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/small_thread_stack", test_small_thread_stack, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fault_recovery_unpoisons", test_fault_recovery_unpoisons, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exit_keeps_signal_mask", test_exit_keeps_signal_mask, NULL, NULL,

@@ -70,6 +70,260 @@ read on both sides of 4 GiB; on the 32-bit build they fail without the
 change, as do `/ns`, `/ns_offload`, and `/ns_kill_masked`, and all 27
 cases pass with it.  On a 64-bit host they passed before.
 
+## ADDED (main): `--enable-initial-exec` builds a libxtc.so with cheaper thread-local access
+
+Requested from PostgreSQL running on libxtc, where a profile showed
+`__tls_get_addr`: libxtc.so calls it, through `dlopen`-safe code, each
+time it reads one of its thread-local variables.  With
+`--enable-initial-exec` (meson: `-Dinitial_exec=true`) the library is
+compiled with `-ftls-model=initial-exec` and makes no such call.  Through
+libxtc.so on a 32-CPU x86-64 Linux host a fiber switch went from 102 to
+69 ns, and a message and its reply from 678 to 482 ns; those are the
+numbers of a program linked with libxtc.a, which gains nothing from the
+option.
+
+It is off by default, because such a library cannot be counted on to open
+with `dlopen()`: glibc 2.41 refuses it ("cannot allocate memory in static
+TLS block") unless the program runs with the tunable
+`glibc.rtld.optional_static_tls` at 2048 or more, and on musl 1.2.5 the
+attempt crashes the process.  Use it where programs link libxtc.so, and
+not in a distribution's package.  The library's thread-local block is
+2,208 bytes (67,744 through 2026.12.31; see the entry on 64 KiB for every
+thread).  docs/PUBLISHING.md has the table.
+
+`test/dist/test_tls_model.sh` checks a default build by opening it with
+`dlopen()`, and an initial-exec one by linking it.
+
+## FIXED (main): a crash on a loop thread could end the process with no crash dump
+
+`xtc_crash_handler_install` promises a dump for a fatal signal.  On a
+loop's thread two things could keep the handler from running, and the
+process then ended with nothing on standard error.
+
+A fiber that overflows its stack leaves no stack for a handler, so the
+thread needs an alternate signal stack.  Only `xtc_fault_guard_install`
+made one, and only for the thread that called it, so an overflow on an
+executor's loop was never dumped unless a process there had made that
+call.  The crash handler alone gave no thread one.
+
+And an executor's thread starts with every signal blocked, and opened the
+fault signals when it first ran a fiber.  A fault in a plain task or a
+timer callback before that was not dumped either, and with
+`--with-coro=ucontext`, the default on FreeBSD and illumos, never, because
+there only the fibers' own masks are open.
+
+Found in a review of the whole library (the first) and while fixing it
+(the second).  lts/2.9 and lts/2.1 have both.
+
+Every thread that runs a loop now opens the fault signals and gets an
+alternate stack before it runs anything, and so do the library's other
+threads that run the application's code and the thread that installs the
+crash handler.  It is 64 KiB of address space for each, which only a
+crash touches.  `xtc_proc(3)` said that the fault guard had to be
+installed on each loop's thread for a fault there to be contained.  It did
+not: one call has always been enough for that, and the page now says so.
+`test_dump` `/dump/loop_thread_crash` overflows a fiber's stack on an
+executor and on a loop run by the program's own thread, and faults in a
+task and in a timer callback; the first fails on the old code.
+
+On Windows a stack overflow on a loop thread is still not dumped
+(`xtc_dump(3)`, Windows).
+
+## FIXED (main): linking libxtc added 64 KiB to every thread of the program
+
+The alternate signal stack the fault guard installs was a 64 KiB
+thread-local array.  Thread-local storage is part of every thread of a
+process, whether the thread runs anything of libxtc's or not, and glibc
+takes it out of the thread's own stack and clears it.  So a program that
+linked libxtc paid 64 KiB of memory for each of its threads, and with
+libxtc.a `pthread_create` refused any stack of 64 KiB or less with
+`EINVAL`.  Found in a review of the whole library; lts/2.9 and lts/2.1
+have it too.
+
+Measured on Linux with glibc: 74.2 KiB resident for each idle thread
+before and 10.4 KiB after, which is what a program without libxtc uses
+(10.0 to 10.6), and a 16 KiB stack works again.  The library's
+thread-local storage went from 67,744 bytes to 2,208.
+
+`xtc_fault_guard_install` now maps the stack, over a page nobody may
+touch, and it is unmapped when the thread exits.  The call can therefore
+fail with `XTC_E_NOMEM`, which it could not before.  `test_proc`
+`/m8/proc/small_thread_stack` starts a thread with a 48 KiB stack, and
+`/m8/proc/fault_guard_altstack` checks that the stack goes with its
+thread.
+
+## FIXED (main): a large local array on a fiber could write into another fiber's stack
+
+Below each fiber's stack libxtc kept one page that no one may touch, so
+that an overflow faults.  A compiler does not by default touch every page
+of a large frame, so a function whose array is larger than what is left
+of the stack and that page used memory beyond it, which usually was the
+next fiber's stack, and nothing faulted.  Found in a review of the whole
+library; every release has it, lts/2.9 and lts/2.1 included.
+
+Measured on Linux with the default 64 KiB stack: a 71,000-byte array of
+which only the low end was used overwrote 64 bytes of another fiber's
+array in 10 of 10 runs, here, on 2.9.1, and on 2.1.15, and the process
+ended normally.  With the change it faults, as does every size tried from
+66,000 to 131,000 bytes.
+
+The guard is now 64 KiB and a page (still a page on an Intel Mac, where
+the compiler touches every page already and a wider guard would only make
+the libpthread bug below hit more frames).  The fault handler takes a
+fault anywhere in the guard for the overflow it is, and does not contain
+it.  The guard is address space, not memory: a default fiber takes
+132 KiB of it instead of 68, in the same two mappings, so the number of
+fibers a 64-bit process can hold does not change (524,272 before and
+after at a `vm.max_map_count` of 1,048,576), and a 32-bit one holds about
+31,000 in 4 GiB instead of 59,500.  Spawning within the 64 stacks a
+thread keeps costs the same; past them it is 1 to 4% slower, and a switch
+among 4,000 fibers took 174 ns instead of 162, because the page tables
+are sparser.  With up to 1,000 fibers it did not change.
+
+Not closed: a frame that is too large by more than the guard still steps
+over it (140,000 bytes did).  Only the compiler can prevent that:
+`-fstack-clash-protection` makes every size fault, and the guide (Sharp
+edges) and `xtc_async(3)` now say to build fiber code with it.  No
+function of libxtc's own has a frame over 4 KiB.  Windows is not affected,
+because its compilers touch every page.
+
+`test_stack_guard` `/m4/stack_guard/big_array_faults` and `test_dump`
+`/dump/uncontained_after_contained` overflow in one step; both fail on
+the old code, on either POSIX substrate.
+
+## FIXED (main): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
+
+The fault guard (`xtc_fault_guard_install`) unwinds a process that
+faults, unless it is in a critical section.  It did not ask whether the
+fault came while the thread held one of the library's own locks.  Such a
+fault was contained, the supervisor got its DOWN, and the lock stayed
+held, so the next process that needed it blocked its loop for good.  An
+application meets it in a callback that runs under a lock (the visitor of
+`xtc_reg_members` or `xtc_reg_visit`, a process-dictionary destructor, a
+`xtc_cfg` validator, an allocator hook) and in a fault inside the
+allocator.  Found in a review of the whole library; lts/2.9 and lts/2.1
+have it too.
+
+Measured: with a fault in an `xtc_reg_visit` visitor, the next registry
+call never returned, and with one in an allocator hook that holds a
+mutex, the next allocation never did.  Both on main and on 2.9.1, and
+the second on 2.1.15, which has no `xtc_reg_visit`.
+
+Such a fault now goes the way of one in a critical section: to the crash
+handler or whatever action the guard displaced, and then it ends the
+process.  This is a change of behaviour.  A fault that used to be
+"contained" there ends the process, and a supervisor of processes, not of
+fibers, has to restart it.  `xtc_proc(3)` lists the callbacks.
+
+The guard reads the count of held locks that the preemption timer has
+always used, and eight places did not count: `xtc_aligned_alloc` and
+`xtc_aligned_free`, the log drain (whose sink is the application's), the
+`xtc_tnt` courier and timer lists, the shared-memory slab's free list,
+`xtc_app_drain_on_signal`'s lock, the illumos AIO submission lock, and
+the environment lock on Windows.  They count now, which also keeps the
+preemption timer from stopping a fiber that holds one of them.
+
+The crash handler had to follow: its listing of the loops and processes
+takes those same locks.  After such a fault it now does the listing the
+Windows handler does, which allocates nothing and waits on no lock, so
+the process ends and leaves a core.
+
+`test_proc` `/m8/proc/fault_escalate` faults in a registry visitor, in
+`xtc_malloc`, and in `xtc_aligned_alloc`; `test_dump`
+`/dump/library_lock_held` checks the dump (on the old code it never
+ends); `test_unsafe_depth` checks the count in all six allocator hooks;
+and `test_sim_down_kind` checks under the simulator that the process ends
+(planted as 299).
+
+## FIXED (main): a second `xtc_lrlock` writer on a loop could block the loop for good
+
+`xtc_lrlock_publish` waits for the readers that are still in, and in a
+fiber it waits by giving the loop back.  The writer held a
+`pthread_mutex_t` meanwhile.  A second writer on the same loop then
+blocked the loop's thread on that mutex, the first one never ran again to
+see that the readers had left, and the loop was gone for good.  Two more
+things followed from the same mutex: a process killed while it waited left
+the lock held, and a migratable one that moved to another loop unlocked
+the mutex on a thread that had not locked it, which POSIX leaves
+undefined.
+
+Found in the review of the entry above, where it mattered more: the count
+of held locks belongs to the thread, and a waiting writer left it raised,
+so the fault of any other process on its loop would have ended the
+program.  No release has that.  The hang is on lts/2.9 and lts/2.1 too:
+with a reader that leaves after 100 ms and two writers on one loop, the
+loop never ran again on 2.9.1, 2.1.15, or main.
+
+The writer's lock is now an `xtc_amutex`: a fiber parks for it, and a
+plain thread blocks.  From `xtc_lrlock_write_begin` to
+`xtc_lrlock_write_end` the writer's process is in a critical section, so a
+fault there ends the program, as the entry above says, and a kill waits
+until the lock is released.  Both are the process's own and say nothing
+about its neighbours.  A write with no reader and no other writer went
+from 61 to 94 ns on a 32-CPU x86-64 host; reads are unchanged.
+
+`test_lrlock` has two writers on one loop, a fault and a kill beside a
+waiting writer, and a writer that migrates while it waits.
+`test_sim_lrlock`'s readers now yield inside their read sections, which
+none did, so its writers wait; the simulator refuses a run in which a
+fiber yields holding an internal lock (planted as 300).
+
+## FIXED (main): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
+
+`xtc_monitor` and `xtc_link` looked the target up, and then put an entry
+on the target's list.  A target on another loop that exited between the
+two had no list left to put it on.  The entry was dropped, the call
+returned `XTC_OK`, and no DOWN or EXIT ever came, so a caller that waited
+for one without a timeout waited for good.  Found in a review of the
+whole library; every release since 0.7.0 has it, lts/2.9 and lts/2.1
+included.
+
+Measured on a 32-CPU Linux host, with a target that exits at a random
+moment around the call: 746 of 20,000 deaths lost by `xtc_monitor`, and
+635 of 20,000 by `xtc_link`.  On 2.9.1 it was 250 and 53, and on 2.1.15
+120 and 167.
+
+The registry was hit through the same call.  A name registered with
+`XTC_REG_MONITOR` is dropped when the reaper gets the DOWN for its
+process, so a DOWN that never came left the name of a dead process in
+the registry (173 of 100,000), and a restarted server was refused its
+own name with `XTC_E_EXIST`.  `xtc_svr_call` and `xtc_fsm_call` were not
+hit: their send fails for a target that is gone.
+
+`xtc_proc_spawn_monitor` and `xtc_proc_spawn_link` make the relationship
+before the child can run, so the child's exit was always reported.  The
+caller's was not, if it called `xtc_proc_spawn_link` in an at-exit
+callback of its own (`xtc_proc_at_exit`), and the same held for
+`xtc_link` there: both returned `XTC_OK`, and the other process never
+heard of the caller's exit, which was about to come.
+
+Now the one test that counts is the one made under the target's table
+lock as the entry goes on its list: whether the target's exit has still to
+report to that list.  If it has reported already, `xtc_monitor` sends the
+caller the `XTC_DOWN_NOPROC` DOWN it has always sent for a target already
+gone, and `xtc_link` removes the caller's entry and returns
+`XTC_E_INVAL`, as it always did for one.  A failed allocation of the
+target's entry, or of that DOWN, is now `XTC_E_NOMEM` instead of
+`XTC_OK`.  In the one place where a process can still run code after its
+exit was reported, an `xtc_send_owned_dtor` destructor for a message it
+left in its mailbox, `xtc_link` and `xtc_proc_spawn_link` are
+`XTC_E_STATE`.
+
+Change to note: a process that is running its at-exit callbacks has still
+to report, so it can link and monitor, and be linked and monitored.  A
+monitor taken then used to get `XTC_DOWN_NOPROC` at once, before the last
+messages those callbacks send, and while the process still held what they
+release.  It now gets the DOWN after them, with the real exit code.
+
+After the change: 0 lost of 120,000 monitors and of 100,000 links, and 0
+stale names of 300,000.  `test_proc_link_race` and `test_reg` race the
+exit with threads (both fail on the old code), `test_proc`
+`/m8/proc/proc_at_exit` links, spawns, and is monitored during an at-exit
+callback, `test_send_owned` `/dtor_link` tries to link in such a
+destructor, `test_oom_sweep` fails each allocation, and
+`test_sim_composition` counts every DOWN and EXIT under the simulator
+(planted as 297 and 298).
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
@@ -589,6 +843,10 @@ after it).
 ## OPEN: a crash with the allocator's lock held can leave the process stopped in its handler
 
 **Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+On main it is down to a crash inside the application's own call to
+`malloc` or `free`: an allocation made through libxtc, and a fault under
+one of libxtc's locks, get a listing that waits for nothing (see "a fault
+raised under one of libxtc's own locks was contained", above).
 
 After the banner and the backtrace, the POSIX crash handler lists the
 loops and the procs with `xtc_inspect_loops` and `xtc_inspect_procs`.

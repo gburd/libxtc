@@ -389,7 +389,8 @@ records it:
 
 `fired=1` means the fault handler ran and the proc was unwound to its
 recovery point (or aborted if `crit_depth > 0`, preserving
-critical-section semantics).  The faulting backtrace is on the thread
+critical-section semantics, or if the fault was under one of libxtc's own
+locks).  The faulting backtrace is on the thread
 at fault time; in a core dump from the abort path it is the top frame.
 
 ## Recipe: who holds / waits on a lock
@@ -533,9 +534,13 @@ To dump automatically on a fault, install the crash handler at startup:
 
     xtc_crash_handler_install();   /* SIGSEGV/SIGBUS/SIGABRT -> dump -> core */
 
-One case ends in neither an exit nor a core: a crash while the
-faulting thread holds the allocator's lock (a fault inside `malloc` or
-`free`, a double free).  The handler writes its banner and backtrace
+A fiber that overflows its stack is dumped too: every thread that runs a
+loop has the alternate signal stack that takes.  A thread of your own that
+runs no loop needs a `sigaltstack` of its own for that.
+
+One case ends in neither an exit nor a core: a crash inside the
+application's own call to `malloc` or `free` (a corrupted heap, a double
+free), which holds the allocator's lock.  The handler writes its banner and backtrace
 and then blocks in the loop listing, which allocates.  Whatever
 supervises the process should give it a few seconds after the banner
 and then kill it; `xtc_dump(3)`, SIGNAL SAFETY, has the details.

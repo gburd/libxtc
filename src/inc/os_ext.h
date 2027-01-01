@@ -68,6 +68,7 @@ int __os_sem_trywait __P((__os_sem_t *));
 int __os_sem_wait __P((__os_sem_t *));
 int __os_sleep_ns __P((int64_t));
 int __os_strdup __P((const char *, char **));
+int __os_thread_altstack __P((void));
 int __os_thread_atexit __P((void (*)(void *), void *));
 int __os_thread_create __P((__os_thread_t *, __os_thread_fn, void *));
 int __os_thread_detach __P((__os_thread_t *));
