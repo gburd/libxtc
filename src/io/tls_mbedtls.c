@@ -817,6 +817,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->offer.started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name != NULL && name[0] == '\0')
 		name = NULL;
 	rc = mbedtls_ssl_set_hostname(&tls->ssl, name);

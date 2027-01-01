@@ -16,6 +16,9 @@ new connection ran the handshake without it.  The header did not say that
 - On wolfSSL the name given to `xtc_tls_set_hostname` was neither sent
   nor checked, so a client set to one name completed with a server whose
   certificate was for another.  The chain was still checked.
+- On the OpenSSL family, GnuTLS, and mbedTLS `xtc_tls_set_hostname` took
+  a name in the middle of the handshake, and used it.  It is
+  `XTC_E_INVAL` there now, as it was on wolfSSL and SChannel.
 - On mbedTLS a server with `XTC_TLS_VERIFY_REQUEST` accepted a client
   whose certificate did not verify, which that mode refuses.
   `XTC_TLS_VERIFY_REQUIRE` was not affected.

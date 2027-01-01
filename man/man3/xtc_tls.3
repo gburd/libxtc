@@ -664,6 +664,10 @@ to a trusted CA but is issued for a different host fails the handshake.
 The name is enforced only when the context verifies peers.  A NULL or
 empty name clears it (chain-only verification); it is a no-op on a
 server connection.
+Once the handshake has started it is
+.Dv XTC_E_INVAL ,
+with a name or without; through 2.9.1 only wolfSSL and SChannel
+refused it, and elsewhere the new name could decide the handshake.
 BoringSSL cannot remove a name once set: there, clearing a connection
 that already has one returns
 .Dv XTC_E_NOSYS

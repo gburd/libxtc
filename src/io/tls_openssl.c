@@ -1602,6 +1602,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx != NULL && tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->offer.started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name == NULL || name[0] == '\0') {
 		(void)SSL_set_tlsext_host_name(tls->ssl, NULL);
 		/* Clear the name check (tls_set1_peername with NULL).

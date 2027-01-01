@@ -314,13 +314,11 @@ struct xtc_tls_offer {
 	int            started;                /* the handshake has begun */
 };
 
-/* Record the name xtc_tls_set_hostname was given (NULL = none).  One
- * given after the handshake began was not checked, so it does not count. */
+/* Record the name xtc_tls_set_hostname was given (NULL = none), which it
+ * takes only before the handshake. */
 static inline void
 xtc_tls_offer_name(struct xtc_tls_offer *o, const char *name)
 {
-	if (o->started)
-		return;
 	memset(o->name, 0, sizeof o->name);
 	if (name != NULL && name[0] != '\0')
 		xtc_tls_id_mix(o->name, name, strlen(name));
