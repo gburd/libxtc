@@ -1218,12 +1218,23 @@ does not sleep through a
 .Fn xtc_proc_wake
 made after the condition became true, whichever thread made it and
 wherever between the check and the park it landed.
-The proc must check again after every return, and two calls use up a
-stored wake without reporting it, so check again after them too: an
-.Fn xtc_recv
-of any form that finds no message and parks, and an
+The proc must check again after every return, and also after any other
+libxtc call that may park, before it waits:
+every such call can use up a stored wake without reporting it.
+Only an
 .Fn xtc_proc_wait_fd
-that returns an error because the fd could not be registered.
+that returns
+.Dv XTC_OK
+reports the one it used.
+For example
+.Fn xtc_net_recv_frame
+waits for its socket inside, takes the wake, finds no data, and goes on
+waiting; it then returns
+.Dv XTC_OK
+and says nothing of the wake.
+A receive that parks does the same, and so does any call that receives
+or waits for an fd inside.
+So the check belongs after the last such call, directly before the wait.
 .Pp
 Relying on
 fd readiness alone to wake a loop is correct for a condition libxtc

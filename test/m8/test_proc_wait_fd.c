@@ -13,6 +13,7 @@
 #include "os_time.h"          /* __os_sleep_ns: the writer's delay */
 #include "xtc.h"
 #include "xtc_loop.h"
+#include "xtc_net.h"          /* xtc_net_recv_frame */
 #include "xtc_proc.h"
 #include "xtc_int.h"
 
@@ -24,6 +25,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/types.h>
+#include <sys/socket.h>         /* socketpair */
 #include <time.h>
 #endif
 
@@ -556,6 +558,89 @@ test_wake_recv_no_message(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * [wake_used_by_a_call] What xtc_proc(3) says of a stored wake and the
+ * calls that park.  xtc_net_recv_frame waits for its socket inside, so it
+ * uses up a wake stored before it and returns XTC_OK without a word: a
+ * wait_fd after it sleeps to its timeout.  A condition checked before
+ * such a call is therefore not covered; one checked after it is, because
+ * a wake that lands between that check and the wait is stored anew.
+ */
+#if !defined(_WIN32)
+static int g_wuc_sv[2], g_wuc_frame_rc[2], g_wuc_rc[2], g_wuc_rev[2];
+
+/* Runs once the waiter has parked in xtc_net_recv_frame, not before. */
+static void
+wuc_sender(void *arg)
+{
+	(void)arg;
+	munit_assert_int((int)write(g_wuc_sv[1], "\0\0\0\1x", 5), ==, 5);
+}
+
+static void
+wuc_waiter(void *arg)
+{
+	xtc_loop_t *loop = arg;
+	void *frame;
+	size_t n;
+	uint32_t revents;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		(void)xtc_proc_wake(xtc_self());
+		munit_assert_int(xtc_proc_spawn(loop, wuc_sender, NULL, NULL,
+		    NULL), ==, XTC_OK);
+		frame = NULL;
+		g_wuc_frame_rc[i] = xtc_net_recv_frame(g_wuc_sv[0], &frame, &n,
+		    16, WAKE_TIMEOUT_NS);
+		xtc_free(frame);
+		/* The condition is checked here; on the second round the wake
+		 * lands between that check and the wait. */
+		if (i == 1)
+			(void)xtc_proc_wake(xtc_self());
+		revents = 0;
+		g_wuc_rc[i] = xtc_proc_wait_fd(g_wbp_pipe[0], XTC_IO_READABLE,
+		    50LL * 1000 * 1000, &revents);
+		g_wuc_rev[i] = (int)revents;
+	}
+}
+
+static MunitResult
+test_wake_used_by_a_call(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_test_make_pipe(&g_wbp_pipe[0], &g_wbp_pipe[1]),
+	    ==, 0);
+	munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, g_wuc_sv), ==, 0);
+	munit_assert_int(fcntl(g_wuc_sv[0], F_SETFL, O_NONBLOCK), ==, 0);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wuc_waiter, loop, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_test_close_pipe(g_wbp_pipe[0], g_wbp_pipe[1]);
+	(void)close(g_wuc_sv[0]);
+	(void)close(g_wuc_sv[1]);
+	xtc_loop_destroy(loop);
+
+	munit_assert_int(g_wuc_frame_rc[0], ==, XTC_OK);
+	munit_assert_int(g_wuc_rc[0], ==, XTC_E_TIMEDOUT);
+	munit_assert_int(g_wuc_rev[0], ==, (int)XTC_WAIT_TIMEOUT);
+	munit_assert_int(g_wuc_frame_rc[1], ==, XTC_OK);
+	munit_assert_int(g_wuc_rc[1], ==, XTC_OK);
+	munit_assert_int(g_wuc_rev[1], ==, (int)XTC_WAIT_WAKE);
+	return MUNIT_OK;
+}
+#else
+static MunitResult
+test_wake_used_by_a_call(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return MUNIT_SKIP;   /* written with a POSIX socketpair */
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/wait_fd_readable",     test_wait_fd_readable,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_fd_timeout",      test_wait_fd_timeout,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -565,6 +650,7 @@ static MunitTest tests[] = {
 	{ "/wake_before_park_kept", test_wake_before_park_kept, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wake_coalesces",       test_wake_coalesces,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wake_recv_no_message", test_wake_recv_no_message, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/wake_used_by_a_call",  test_wake_used_by_a_call,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 
