@@ -102,10 +102,18 @@ for that.  In a fork child the slots of a cache the child inherited
 are still stranded, because the child does not keep the list.
 
 The same destructor freed the table of magazines at once.  A key
-destructor of the application's own that ran later and freed a slab
-object then used the freed table (AddressSanitizer: heap use after
-free).  The table now lives until the destructors' second round.
-`test_slab` (`/m11/slab/thread_exit_returns_slots`) covers both.
+destructor of the application's own that ran later and used a slab then
+used the freed table (AddressSanitizer: heap use after free).  Such a
+destructor now finds an empty table and takes the locked path, however
+many rounds of destructors it runs in.  `test_slab`
+(`/m11/slab/thread_exit_returns_slots`) covers both.
+
+What is left: on macOS a thread's exit may not write the pointer to the
+table, so there the table is freed in libxtc's second run, and a
+destructor that uses a slab after that, in the second round or a later
+one, still uses freed memory.  On Windows the table is freed when its
+fiber ends, and a fiber-local-storage callback of the application's that
+runs later may find it freed too (not run).
 
 ## FIXED (2.1.16): a thread that outlived a slab cache could be handed the next cache's memory from the old one
 

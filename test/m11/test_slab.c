@@ -987,14 +987,29 @@ test_destroy_live_objects(const MunitParameter p[], void *d)
  * can release every chunk once nothing is in use.  So does an object
  * that a key destructor of the program's own frees after libxtc's has
  * emptied the magazines (libxtc's key is the older one, which glibc
- * runs first).
+ * runs first), and one it frees in each later round of destructors, by
+ * when the thread's magazine table is gone.  macOS still has the table in
+ * the second round only, and Windows runs each destructor once.
  */
+#if defined(_WIN32)
+#  define TE_LATE 0
+#elif defined(__APPLE__)
+#  define TE_LATE 1
+#else
+#  define TE_LATE 3
+#endif
 static pthread_key_t g_te_key;
 
 static void
 te_free_late(void *o)
 {
+	int left = *(int *)o;
+
 	xtc_slab_free(g_slab, o);
+	if (left > 1 && (o = xtc_slab_alloc(g_slab)) != NULL) {
+		*(int *)o = left - 1;
+		(void)pthread_setspecific(g_te_key, o);
+	}
 }
 
 static void *
@@ -1005,9 +1020,12 @@ te_worker(void *arg)
 	(void)arg;
 	for (i = 0; i < 16; i++)
 		o[i] = xtc_slab_alloc(g_slab);
-	for (i = 1; i < 16; i++)
+	for (i = TE_LATE > 0; i < 16; i++)
 		xtc_slab_free(g_slab, o[i]);
-	(void)pthread_setspecific(g_te_key, o[0]);
+	if (TE_LATE > 0) {
+		*(int *)o[0] = TE_LATE;
+		(void)pthread_setspecific(g_te_key, o[0]);
+	}
 	return NULL;
 }
 

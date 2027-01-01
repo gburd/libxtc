@@ -208,7 +208,7 @@ struct tls_mag {
 struct tls_mags {
 	struct tls_mag   e[TLS_MAGS];
 	uint64_t         swept;   /* __slab_destroys at the last sweep */
-	int              exiting; /* the thread-exit destructor has run once */
+	int              exiting; /* macOS: the exit destructor has run once */
 };
 
 static void __tls_mags_retire(struct tls_mags *mags);
@@ -278,9 +278,10 @@ __tls_mags_create(void)
 /*
  * POSIX: the magazines are on the heap, the thread-local holds only
  * their address, and the thread-exit destructor gets that address as
- * its key value.  So the destructor never reads thread-local storage:
- * on macOS dyld frees a thread's _Thread_local block in a key
- * destructor of its own, which may run first (docs/M_LIBC_MATRIX.md).
+ * its key value, not from here: on macOS dyld frees a thread's
+ * _Thread_local block in a key destructor of its own, which may run
+ * first (docs/M_LIBC_MATRIX.md).  NB: the lock and allocator wrappers the
+ * destructor calls do count in a thread-local (g_unsafe_depth), there too.
  */
 static XTC_THREAD_LOCAL struct tls_mags *__tls_mags;
 #endif
@@ -291,13 +292,19 @@ static XTC_THREAD_LOCAL struct tls_mags *__tls_mags;
  * destructor gives the exiting thread's slots back to their caches and
  * frees its table.
  *
- * The table is freed on the destructor's second run, which setting the
- * key again asks for.  Another key's destructor, the application's own
- * for one, may free slab objects after this one has run, and it finds
- * the table through __tls_mags, which this one may not clear.
+ * Another key's destructor, the application's own for one, may use a slab
+ * after this one has run, in the same round or a later one.  So __tls_mags
+ * is left pointing at __tls_mags_gone, a table without a magazine, and the
+ * thread takes the slow path from then on.
+ *
+ * On macOS __tls_mags may not be written here (see above).  There the
+ * table is freed on this destructor's second run, which setting the key
+ * again asks for, and a destructor that uses a slab after that still
+ * finds the freed table.
  */
 static pthread_key_t  __slab_tls_key;
 static pthread_once_t __slab_tls_once = PTHREAD_ONCE_INIT;
+static struct tls_mags __tls_mags_gone;   /* never written */
 
 static void
 __slab_tls_cleanup(void *arg)
@@ -305,11 +312,15 @@ __slab_tls_cleanup(void *arg)
 	struct tls_mags *mags = arg;
 
 	__tls_mags_retire(mags);
+#if defined(__APPLE__)
 	if (!mags->exiting) {
 		mags->exiting = 1;
 		if (pthread_setspecific(__slab_tls_key, mags) == 0)
 			return;
 	}
+#else
+	__tls_mags = &__tls_mags_gone;   /* XTC_TLS_DTOR_OK: not on macOS */
+#endif
 	__os_free(mags);
 }
 
@@ -500,6 +511,10 @@ __tls_mag_claim(struct tls_mags *mags, const xtc_slab_t *cache)
 {
 	int i, pass;
 
+#if !defined(_WIN32)
+	if (mags == &__tls_mags_gone)
+		return NULL;
+#endif
 	for (pass = 0; pass < 2; pass++) {
 		for (i = 0; i < TLS_MAGS; i++)
 			if (mags->e[i].id == 0) {

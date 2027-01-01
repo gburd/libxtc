@@ -13,6 +13,9 @@
 # __thread) variable declared in the same file.  A destructor must take
 # what it frees from its own argument.
 #
+# A line marked XTC_TLS_DTOR_OK is exempt.  The one reason for it is that
+# the line is not compiled on macOS.
+#
 # Exit 0 = clean, 1 = a destructor touches thread-local storage.
 
 set -u
@@ -53,7 +56,8 @@ for f in $(find "$ROOT/src" \( -name '*.c' -o -name '*.h' \) | \
 		[ -n "$body" ] || continue
 		checked=$((checked + 1))
 		for v in $tls; do
-			if printf '%s\n' "$body" | grep -Ev '^[[:space:]]*/?[*]' |
+			if printf '%s\n' "$body" | grep -v 'XTC_TLS_DTOR_OK' |
+			    grep -Ev '^[[:space:]]*/?[*]' |
 			    grep -qE "(^|[^A-Za-z0-9_])$v([^A-Za-z0-9_]|$)"; then
 				echo "  [tls_dtor] FAIL: ${f#"$ROOT"/}: $d names" \
 				    "thread-local $v"
