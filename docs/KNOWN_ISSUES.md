@@ -25,9 +25,9 @@ a locker, as two procs of one transaction do.  If the other proc took
 another lock on the object after the grant and before the upgrade
 returned, the next-newest was the upgrade's own.  The call returned
 `XTC_OK`, the locker was left with two shared locks, and another locker
-could share what the caller thought it held exclusively.  lts/2.9 and
-lts/2.1 have the same code.  A program in which each locker belongs to
-one proc or thread could not meet it.
+could share what the caller thought it held exclusively.  2.9.1 has it,
+and lts/2.1 has the same code.  A program in which each locker belongs
+to one proc or thread could not meet it.
 
 An upgrade now raises the very lock it was called for, and drops the one
 it waited with.  `test_lockmgr` (`/m13/lockmgr/upgrade_shared_locker`)
