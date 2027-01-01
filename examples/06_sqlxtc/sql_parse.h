@@ -58,6 +58,14 @@ int sql_parse_ast(const char *sql, size_t len,
                   struct sql_arena **arena_out, struct sql_stmt **root_out,
                   const char **err_out);
 
+/* The deepest an expression may nest.  Every walk of an expression (the
+ * planner's, the compiler's, the evaluator's) calls itself once per
+ * level, and a level takes up to 1 KB of a fiber's stack, so the parser
+ * refuses a deeper one, with the error sql_err_depth.  "a + b + c" is a
+ * level per operator: the parser's own stack does not bound it. */
+#define SQL_MAX_EXPR_DEPTH 200
+extern const char sql_err_depth[];
+
 /* Statements parsed so far by sql_parse_ast / the Lime classifier
  * (metric: a cached statement must not be re-parsed per execution). */
 unsigned long long sql_parse_count(void);

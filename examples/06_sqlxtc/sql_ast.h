@@ -109,6 +109,11 @@ struct sql_expr {
 	 * expression select items. */
 	const char     *src;
 	uint32_t        srclen;
+	/* The longest chain of nodes from this one down, at most
+	 * SQL_MAX_EXPR_DEPTH in a tree the parser returns.  The expressions
+	 * inside a subquery start again from 1. */
+	int             depth;
+	sql_expr_t     *made_next;  /* parser only: next node not yet measured */
 };
 
 /* A list of expressions (select list items, VALUES row, IN list, args). */

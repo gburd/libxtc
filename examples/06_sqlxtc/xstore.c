@@ -556,6 +556,8 @@ typedef struct xstore_ctx {
 	 */
 	int              native_mode;       /* 1 == driver owns autocommit */
 	int              native_autocommit; /* 1 == autocommit (native_mode only) */
+	uintptr_t        stmt_sp;      /* stack address the statement began at */
+	int              stmt_deep;    /* it was refused a nested SELECT */
 
 	/* (tableid,rowid) -> newest wbuf index (O(1) read-your-writes) and
 	 * (unique index, key tuple hash) -> wbuf index (own-write UNIQUE
@@ -5675,6 +5677,8 @@ xstore_write_txn(struct xsql *db, uint32_t tableid, int64_t rowid,
 	xs_enter_ctx(cx, db);   /* sync in_txn with SQLite's autocommit flag */
 	cx->uniq_err[0] = '\0';
 	cx->last_conflict = 0;
+	if (cx->stmt_deep)
+		return -1;      /* the row may come from a refused subquery */
 	if (cx->in_txn) {
 		cx->touched = 1;
 		/* The row's write intent: wait for a concurrent writer of the
@@ -5748,6 +5752,8 @@ xstore_insert_txn(struct xsql *db, uint32_t tableid, int64_t rowid,
 		return rc;
 	}
 	cx->uniq_err[0] = '\0';
+	if (cx->stmt_deep)
+		return -1;      /* as in xstore_write_txn */
 	rc = xs_put_pruned(cx, tableid, rowid, rec, reclen, 0, 1);
 	if (rc == SX_OK) {
 		xs_wait_visible(cx->last_ts);
@@ -5764,6 +5770,26 @@ xstore_uniq_err(struct xsql *db)
 {
 	xstore_ctx_t *cx = xstore_ctx_of(db);
 	return cx != NULL ? cx->uniq_err : "";
+}
+
+/* Has the statement used more than max bytes of stack (see xstore.h)?
+ * Every stack libxtc runs a fiber on grows down. */
+int
+xstore_stmt_too_deep(struct xsql *db, size_t max)
+{
+	xstore_ctx_t *cx = xstore_ctx_of(db);
+	uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+	if (cx == NULL || cx->stmt_sp <= sp || cx->stmt_sp - sp <= max)
+		return 0;
+	cx->stmt_deep = 1;
+	return 1;
+}
+
+int
+xstore_stmt_was_too_deep(struct xsql *db)
+{
+	xstore_ctx_t *cx = xstore_ctx_of(db);
+	return cx != NULL && cx->stmt_deep;
 }
 
 /* Statement atomicity inside a transaction: a failed statement undoes
@@ -5876,6 +5902,8 @@ xs_stmt_pin(xstore_ctx_t *cx, struct xsql *db)
 {
 	xs_enter_ctx(cx, db);
 	cx->stmt_puts = 0;
+	cx->stmt_sp = (uintptr_t)__builtin_frame_address(0);
+	cx->stmt_deep = 0;
 	if (!cx->in_txn &&
 	    atomic_load_explicit(&cx->read_snap, memory_order_relaxed) == 0)
 		return snap_pin_visible(&cx->snap_slot, &cx->snap_ovf);
@@ -5909,6 +5937,7 @@ xstore_stmt_end(struct xsql *db)
 	xstore_ctx_t *cx = xstore_ctx_of(db);
 	if (cx == NULL) return;
 	cx->stmt_base = 0;
+	cx->stmt_sp = 0;
 	if (!cx->in_txn) {
 		xs_pin_recompute(cx);    /* drop the statement's pin */
 		/* A write's own commit queued index entries its pin kept

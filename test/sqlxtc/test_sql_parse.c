@@ -55,6 +55,32 @@ parse_nested(int depth, const char *tail, int *kind)
 	return rc;
 }
 
+/* Parses "SELECT <head>" followed by n times tail: 0 when it parsed, 1
+ * when the parser refused it for its depth, -1 on another error. */
+static int
+parse_chain(const char *head, const char *tail, int n)
+{
+	size_t hl = strlen(head), tl = strlen(tail), k;
+	char *sql = malloc(8 + hl + (size_t)n * tl);
+	struct sql_arena *a = NULL;
+	struct sql_stmt *root = NULL;
+	const char *err = NULL;
+	int rc, i;
+
+	if (sql == NULL)
+		return -1;
+	k = (size_t)sprintf(sql, "SELECT %s", head);
+	for (i = 0; i < n; i++, k += tl)
+		memcpy(sql + k, tail, tl);
+	rc = sql_parse_ast(sql, k, &a, &root, &err);
+	if (rc == 0)
+		sql_arena_destroy(a);
+	free(sql);
+	if (rc == 0)
+		return 0;
+	return err != NULL && strstr(err, "nested too deeply") != NULL ? 1 : -1;
+}
+
 /* 1 if the first column of CREATE TABLE sql has the declared type want. */
 static int
 coltype_is(const char *sql, const char *want)
@@ -212,6 +238,24 @@ main(void)
 	CHECK(bad == 0, "stack_overflow_is_error");
 	CHECK(parse_nested(40, "1" "))))))))))))))))))))))))))))))))))))))))",
 	    &k) == 0 && k == SQL_KIND_SELECT, "nested_40_ok");
+
+	/* Every walk of an expression recurses on its depth, and "1+1+1" is a
+	 * level per operator: 200 levels parse, and no more. */
+	CHECK(parse_chain("1", "+1", 199) == 0 &&
+	    parse_chain("1", "+1", 200) == 1, "expr_depth_200");
+	CHECK(parse_chain("1", "+1", 90000) == 1 &&
+	    parse_chain("'a'", "||'a'", 90000) == 1 &&
+	    parse_chain("1", " AND 1", 90000) == 1 &&
+	    parse_chain("1", " IS NOT 1", 90000) == 1 &&
+	    parse_chain("1", " IN (1,2)", 90000) == 1, "expr_depth_90000");
+	/* A wide expression is not a deep one. */
+	CHECK(parse_chain("1", ",1+1", 5000) == 0, "expr_wide_ok");
+	/* The operand of these is compiled twice, so each one nested in
+	 * another's doubles the work: they count for twenty levels. */
+	CHECK(parse_chain("1", " BETWEEN 0 AND 2", 9) == 0 &&
+	    parse_chain("1", " BETWEEN 0 AND 2", 10) == 1 &&
+	    parse_chain("1", " IN (SELECT 1)", 9) == 0 &&
+	    parse_chain("1", " IN (SELECT 1)", 10) == 1, "expr_depth_twice");
 
 	/* A span is a slice of the SQL text even when a quoted identifier
 	 * has a doubled quote (its value is then an arena copy): the span

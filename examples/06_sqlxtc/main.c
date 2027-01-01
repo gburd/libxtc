@@ -418,6 +418,20 @@ parse_args(int argc, char **argv, server_cfg_t *cfg)
 	return 0;
 }
 
+/* A fiber's stack.  It holds an expression SQL_MAX_EXPR_DEPTH deep in the
+ * last SELECT VX_NEST_STACK lets in (vexec.c).  A build without
+ * optimization, or with AddressSanitizer, has frames up to six times the
+ * size (gcc defines __SANITIZE_ADDRESS__ for it, clang a feature). */
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && \
+    !__has_feature(address_sanitizer)
+#define SQL_FIBER_STACK (512u * 1024u)
+#else
+#define SQL_FIBER_STACK (2048u * 1024u)
+#endif
+
 int
 main(int argc, char **argv)
 {
@@ -434,7 +448,7 @@ main(int argc, char **argv)
 	/* Parsing and execution have deeper stacks than a small actor,
 	 * particularly with sanitizer instrumentation. Set this before
 	 * creating any fibers (the runtime default is 64 KiB). */
-	if (xtc_set_stack_size(512u * 1024u) != XTC_OK) {
+	if (xtc_set_stack_size(SQL_FIBER_STACK) != XTC_OK) {
 		fprintf(stderr, "cannot configure SQL fiber stack\n");
 		return 1;
 	}

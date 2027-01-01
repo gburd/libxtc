@@ -172,6 +172,12 @@ byte-stable.  sql_parse_drv.c is the push-parser driver that turns the
 token stream into an AST, sql_ast.c holds the arena-allocated AST nodes,
 and sql_parse.c is the lexer and statement pre-classifier.
 
+An expression may be 200 levels deep (SQL_MAX_EXPR_DEPTH).  The planner,
+the compiler, and the evaluator walk it recursively on a connection's
+512 KiB stack, and "a + b + c" is a level per operator, so a client could
+otherwise overflow the stack with a kilobyte of SQL.  The driver sets
+each node's depth as the parser builds it and refuses a deeper one.
+
 5.2 The vectorized executor (vexec.c)
 
 vexec is a DuckDB-style vectorized executor: it works on column-oriented
@@ -184,7 +190,9 @@ entry point:
   - ORDER BY / LIMIT / OFFSET, including over a join and a view;
   - INNER and LEFT hash joins, two-table and N-way;
   - scalar and IN (SELECT) subqueries, correlation decided by parsing;
-  - derived tables (FROM (SELECT ...)) and CREATE / DROP VIEW expansion;
+  - derived tables (FROM (SELECT ...)) and CREATE / DROP VIEW expansion
+    (a SELECT in a SELECT, by either road, is refused once the statement
+    has used 192 KiB of stack: eight or nine levels);
   - FROM-less constant SELECT;
   - column affinity on INSERT and UPDATE, expression-RHS UPDATE;
   - scalar functions (LENGTH, UPPER, LOWER, ABS, COALESCE, IFNULL,

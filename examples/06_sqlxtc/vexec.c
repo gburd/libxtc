@@ -4529,6 +4529,14 @@ static int vx_prepare_select_body(struct xsql *db, sql_arena_t *ast,
     const sql_select_t *sel, const vx_cell_t *binds, int nbinds,
     vx_stmt_t **out, char **errmsg);
 
+/* The stack a statement may have used when it starts on a SELECT nested in
+ * it.  A subquery, a derived table and a view are each prepared, and run,
+ * inside the prepare of the statement that names them, and take about
+ * 20 KB a level.  The parser cannot bound that: a view may read a view,
+ * or itself.  What is left of the 512 KiB (main.c) is for the last
+ * SELECT let in, whose expressions may be SQL_MAX_EXPR_DEPTH deep. */
+#define VX_NEST_STACK (192u * 1024u)
+
 /* A prepare keeps all of its state in its own frames (the correlation
  * state is in struct namevec), so prepares run concurrently.  They ran
  * under one global recursive amutex while that state was file-scoped,
@@ -4541,6 +4549,12 @@ vx_prepare_select(struct xsql *db, sql_arena_t *ast, const sql_select_t *sel,
                   const vx_cell_t *binds, int nbinds,
                   vx_stmt_t **out, char **errmsg)
 {
+	if (xstore_stmt_too_deep(db, VX_NEST_STACK)) {
+		if (out) *out = NULL;
+		if (errmsg) *errmsg = NULL;
+		if (ast) sql_arena_destroy(ast);
+		return 0;
+	}
 	return vx_prepare_select_body(db, ast, sel, binds, nbinds, out, errmsg);
 }
 

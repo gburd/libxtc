@@ -128,6 +128,50 @@ def main():
     cols, rows, n = c.query("SELECT 42")
     check("survive after err", rows == [[42]])
 
+    # A statement nested too deeply is refused before it overflows the
+    # connection's stack, and the connection survives.
+    cols, rows, n = c.query("SELECT 1" + "+1" * 199)
+    check("expression 200 deep", rows == [[200]])
+    c.query("CREATE VIEW v0 AS SELECT 1 AS x")
+    for i in range(1, 30):
+        c.query("CREATE VIEW v%d AS SELECT x FROM v%d" % (i, i - 1))
+    c.query("CREATE VIEW loop AS SELECT x FROM loop")
+    cols, rows, n = c.query("SELECT x FROM v3")
+    check("view over views", rows == [[1]])
+    for name, sql in (
+            ("expression 201 deep", "SELECT 1" + "+1" * 200),
+            ("expression 90001 deep", "SELECT 1" + "+1" * 90000),
+            ("AND 90001 deep", "SELECT 1" + " AND 1" * 90000),
+            ("BETWEEN 30 deep", "SELECT 1" + " BETWEEN 0 AND 2" * 30),
+            ("SELECT 26 deep", "SELECT " + "(SELECT " * 25 + "1" + ")" * 25),
+            ("SELECT with a view 30 deep", "SELECT x FROM v29"),
+            ("SELECT with a view of itself", "SELECT x FROM loop"),
+            ("INSERT from a view of itself",
+             "INSERT INTO t SELECT x, x FROM loop")):
+        try:
+            c.query(sql)
+            check(name + " refused", False)
+        except RuntimeError as e:
+            check(name + " refused", "nested too deeply" in str(e))
+    # A subquery refused where its value is used reads as NULL there: the
+    # statement must fail all the same, and store nothing.
+    c.query("CREATE TABLE deep(id INTEGER PRIMARY KEY, v INT)")
+    c.query("INSERT INTO deep VALUES (1, 1)")
+    src = ("SELECT id, EXISTS (SELECT 1 FROM deep b WHERE b.id = deep.id)"
+           + "+1" * 198 + " AS x FROM deep")
+    wrong = 0
+    for n in range(12):
+        try:
+            c.query("INSERT INTO deep SELECT id + %d, x FROM (%s)"
+                    % (n + 1, src))
+        except RuntimeError as e:
+            wrong += "nested too deeply" not in str(e)
+        cols, rows, _ = c.query("SELECT v FROM deep WHERE id > 1")
+        wrong += any(r != [199] for r in rows)
+        c.query("DELETE FROM deep WHERE id > 1")
+        src = "SELECT id, x FROM (%s)" % src
+    check("no row from a refused subquery", wrong == 0)
+
     # Row size limit: a row just under it stores and reads back; one over
     # it is refused with an error that names the limit (not "unsupported
     # SQL"), and the connection survives.

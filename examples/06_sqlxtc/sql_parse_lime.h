@@ -44,6 +44,9 @@ typedef struct sql_parse_state {
 	int          nparam;      /* highest ordinal assigned so far */
 	int          npname;
 	struct { const char *p; int len; int ord; } pname[32];
+	/* The nodes made since the driver last set depths, oldest first. */
+	sql_expr_t  *made;
+	sql_expr_t **made_end;
 } sql_parse_state_t;
 
 #endif /* SQLXTC_SQL_PARSE_LIME_H */
