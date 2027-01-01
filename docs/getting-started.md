@@ -376,7 +376,7 @@ listener(void *arg)
          * the connection first.  Out of descriptors or memory, the
          * connection stays queued and the socket stays readable, so
          * wait a moment for some to come back instead of spinning.
-         * Any other error means the listening socket is no good. */
+         * Waiting cures no other error, so report it and stop. */
         rc = xtc_net_accept(listen_fd, &conn_fd);
         if (rc == XTC_E_AGAIN) continue;
         if (rc == XTC_E_RESOURCE || rc == XTC_E_NOMEM) {
