@@ -2018,7 +2018,9 @@ SKIP_AWK	= $(abs_top_srcdir)/../test/dist/skip_collect.awk
 # stops at its first failure unless CHECK_KEEP_GOING is non-empty; then it
 # runs every test and exits nonzero at the end.  scripts/coverage.sh sets it
 # (with make -k), so one failing test cannot cost the whole measurement.
-CHECK_KEEP_GOING =
+# ?= so that it can come from the environment as well as from make's
+# command line; a plain = would ignore the environment without a word.
+CHECK_KEEP_GOING ?=
 
 check: tests-c tests-pbt tests-sh $(XTC_CHECK_EXAMPLES)
 	@echo "== M0 test summary =="

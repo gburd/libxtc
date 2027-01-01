@@ -1060,28 +1060,35 @@ jobs:
           # atexit_sleep_ms=0: TSan sleeps 1 s before every exit by
           # default, and test_xproc's /entry_mt_parent starts 400 child
           # processes in a row (506 s with the sleep, 55 s without).
-          TSAN_OPTIONS: halt_on_error=1:exitcode=66:detect_deadlocks=0:atexit_sleep_ms=0
-          CHECK_KEEP_GOING: 1
+          # log_path: reports go to files of that name.  On stderr one can
+          # be lost: a report in a process that a test started need not
+          # fail the test, and munit drops the stderr of a test that
+          # passes.
+          TSAN_OPTIONS: halt_on_error=1:exitcode=66:detect_deadlocks=0:atexit_sleep_ms=0:log_path=${{ github.workspace }}/tsan-report
         run: |
           rc=0
-          # Builds the tests in parallel, then runs them one at a time; one
-          # that does not build fails the job.
-          make -C build_tsan -j"$(nproc)" tests-c > tsan.log 2>&1 || rc=1
-          # A report in a child process need not fail the test that ran it.
-          if grep -q "WARNING: ThreadSanitizer" tsan.log; then rc=1; fi
-          if [ "$rc" != 0 ]; then
-            cat build_tsan/check-fails-c.txt || true
-            grep -A40 "WARNING: ThreadSanitizer" tsan.log | head -200 || true
-          fi
+          # Builds the tests in parallel, then runs them all, one at a
+          # time; one that does not build fails the job.
+          make -C build_tsan -j"$(nproc)" CHECK_KEEP_GOING=1 tests-c \
+            > tsan.log 2>&1 || rc=1
+          for r in tsan-report.*; do
+            [ -e "$r" ] || continue
+            rc=1
+            echo "--- $r"
+            head -60 "$r"
+          done
+          if [ "$rc" != 0 ]; then cat build_tsan/check-fails-c.txt || true; fi
           echo "$(grep -c '^running C test' tsan.log) tests ran"
           tail -5 tsan.log
           exit $rc
-      - name: Upload the TSan log
+      - name: Upload the TSan log and reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-${{ matrix.backend }}-log
-          path: tsan.log
+          path: |
+            tsan.log
+            tsan-report.*
           if-no-files-found: warn
           retention-days: 30
 
@@ -1125,9 +1132,8 @@ jobs:
     # the full 6h job limit -- every scheduled run was CANCELLED at the
     # ceiling rather than reporting anything.  memcheck (which does not
     # serialize) still covers a broad subset, and test_exec's races are
-    # covered by the tsan job.  Same call as 52b26ce made for
-    # test_aio_migrate_wake under TSan: a heavy-migration test is not a
-    # useful race-detector target.
+    # covered by the tsan job, which runs it with the other
+    # heavy-migration tests: TSan does not serialize threads either.
     #
     # timeout-minutes is belt-and-braces: an informational step that
     # hangs must not silently consume the 6h default and cancel the job.
