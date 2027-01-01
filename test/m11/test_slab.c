@@ -462,8 +462,12 @@ test_reap(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
-#if !defined(_WIN32)
-/* Reaps every cache in a loop until told to stop. */
+/*
+ * A reap of every cache walks the registry, so a cache being destroyed
+ * on another thread must be out of it before its chunks are freed.
+ * Before, destroy freed the chunks and the lock first and left the
+ * registry last, and the walk released the chunks a second time.
+ */
 static _Atomic int g_ra_stop;
 
 static void *
@@ -475,6 +479,30 @@ ra_reaper(void *arg)
 	return NULL;
 }
 
+static MunitResult
+test_destroy_vs_reap_all(const MunitParameter p[], void *d)
+{
+	xtc_slab_t *s;
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_DEFAULT;
+	pthread_t th;
+	void *o;
+	int i;
+	(void)p; (void)d;
+	opts.name = "destroy-vs-reap"; opts.obj_size = 64;
+	atomic_store_explicit(&g_ra_stop, 0, memory_order_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, ra_reaper, NULL), ==, 0);
+	for (i = 0; i < 5000; i++) {
+		munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
+		munit_assert_not_null((o = xtc_slab_alloc(s)));
+		xtc_slab_free(s, o);
+		xtc_slab_destroy(s);
+	}
+	atomic_store_explicit(&g_ra_stop, 1, memory_order_seq_cst);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	return MUNIT_OK;
+}
+
+#if !defined(_WIN32)
 /*
  * A fork while another thread holds the lock of the list of caches, which
  * a reap of every cache does for its whole walk.  The child has no such
@@ -1284,6 +1312,7 @@ static MunitTest tests[] = {
 	{ "/oom_fail",         test_oom_fail,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lock_hold_preempt_safe", test_lock_hold_preempt_safe, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reap",             test_reap,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_vs_reap_all", test_destroy_vs_reap_all, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/fork_while_reaping", test_fork_while_reaping, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif

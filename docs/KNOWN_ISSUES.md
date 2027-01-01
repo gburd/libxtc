@@ -6,6 +6,24 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a reap of every slab cache could walk into one being destroyed
+
+`xtc_slab_reap_all` walks the list of live caches and reaps each one.
+`xtc_slab_destroy` freed the cache's chunks and its lock first and took
+the cache off that list last.  A reap on another thread in between found
+the cache, released its chunks a second time, and the process died on
+the double free.  `xtc_slab_reaper_spawn`'s proc and the memory-pressure
+listener (`xtc_slab_pressure_create`) both call `xtc_slab_reap_all`, so
+a program that uses either and destroys a cache, a loop, or a lock
+manager could meet it.  2.1.15 has it.
+
+Destroy now leaves the list first, under the list's lock, which a reap
+of every cache holds for its whole walk.  So a destroy can wait for a
+reap in progress.  The list runs through the caches themselves now, so
+a cache can no longer miss it because memory ran out.  `test_slab`
+(`/m11/slab/destroy_vs_reap_all`) creates and destroys 5,000 caches
+beside a thread that reaps in a loop; it aborts on the old library.
+
 ## FIXED (2.1.16): a forked child could hang when it created or destroyed a slab cache
 
 The list of live slab caches has a lock, which a create, a destroy, and

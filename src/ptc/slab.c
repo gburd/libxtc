@@ -166,13 +166,16 @@ struct audit_event {
 	int      bt_n;
 };
 
-/* ---- per-cache global registry (for reap_all + pressure) ---- */
-struct slab_registry_entry {
-	xtc_slab_t           *slab;
-	struct slab_registry_entry *next;
-};
+/*
+ * ---- the registry: every live cache (for reap_all + pressure) ----
+ *
+ * Linked through xtc_slab.reg_next.  A cache found here under
+ * __slab_reg_lock stays valid while the lock is held, because
+ * xtc_slab_destroy takes it off the list before it frees anything.  The
+ * registry lock comes before a cache's own lock.
+ */
 static pthread_mutex_t  __slab_reg_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct slab_registry_entry *__registry;
+static xtc_slab_t      *__registry;
 
 /* ---- per-loop magazine (TLS) ---- */
 struct magazine {
@@ -421,6 +424,7 @@ struct xtc_slab {
 	struct slab_chunk    *chunks;
 	int              n_chunks;
 	uint64_t         next_chunk_id; /* under lock; never reused */
+	xtc_slab_t      *reg_next;      /* under __slab_reg_lock */
 
 	/* Stats (atomic for lock-free read).  The per-alloc/free counters
 	 * live in `stripes` below; these are slow-path or rare. */
@@ -917,16 +921,10 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	}
 
 	/* Register globally for reap_all / pressure broadcasts. */
-	{
-		struct slab_registry_entry *re = NULL;
-		if (__os_calloc(1, sizeof *re, (void **)&re) == XTC_OK) {
-			(void)__xtc_mtx_lock(&__slab_reg_lock);
-			re->slab = s;
-			re->next = __registry;
-			__registry = re;
-			(void)__xtc_mtx_unlock(&__slab_reg_lock);
-		}
-	}
+	(void)__xtc_mtx_lock(&__slab_reg_lock);
+	s->reg_next = __registry;
+	__registry = s;
+	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 
 	*out = s;
 	return XTC_OK;
@@ -936,8 +934,21 @@ void
 xtc_slab_destroy(xtc_slab_t *s)
 {
 	struct slab_chunk *c, *next;
+	xtc_slab_t **link;
 	int i;
 	if (s == NULL) return;
+
+	/* Leave the registry before anything is freed: a reap_all on another
+	 * thread holds its lock for the whole walk, so once this has the
+	 * lock no walk is inside s and none can reach it. */
+	(void)__xtc_mtx_lock(&__slab_reg_lock);
+	for (link = &__registry; *link != NULL; link = &(*link)->reg_next) {
+		if (*link == s) {
+			*link = s->reg_next;
+			break;
+		}
+	}
+	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 
 	/*
 	 * Return our magazine-cached slots to their chunk free lists before
@@ -1021,21 +1032,6 @@ xtc_slab_destroy(xtc_slab_t *s)
 
 	if (s->audit_ring) __os_free(s->audit_ring);
 	(void)pthread_mutex_destroy(&s->lock);
-
-	/* Unlink from global registry. */
-	{
-		struct slab_registry_entry *re, **link;
-		(void)__xtc_mtx_lock(&__slab_reg_lock);
-		for (link = &__registry; (re = *link) != NULL; link = &re->next) {
-			if (re->slab == s) {
-				*link = re->next;
-				__os_free(re);
-				break;
-			}
-		}
-		(void)__xtc_mtx_unlock(&__slab_reg_lock);
-	}
-
 	__os_aligned_free(s);
 }
 
@@ -1465,20 +1461,19 @@ xtc_slab_resolve(const xtc_slab_t *s, xtc_slab_off_t off)
  * lock and an EMPTY registry.
  *
  * The inherited registry is untrusted, which is why it is dropped
- * rather than kept.  Its entries are linked with plain stores under the
- * lock, so a child whose fork caught another thread inside
- * xtc_slab_create can see the new head without the stores that filled
- * it in: an entry with a garbage slab pointer or next.  And an entry
- * that is intact names a slab whose own chunk lock may be inherited
- * held by a thread the child does not have, so reaping it would hang.
+ * rather than kept.  It is linked with plain stores under the lock, so
+ * a child whose fork caught another thread inside xtc_slab_create can
+ * see the new head without the stores that filled it in: a slab with a
+ * garbage reg_next.  And an intact slab's own chunk lock may be
+ * inherited held by a thread the child does not have, so reaping it
+ * would hang.
  *
  * What that costs the child: xtc_slab_reap_all and the memory-pressure
  * listener reach only the slabs the child itself creates, never an
- * inherited one, and the registry entries of the inherited slabs are
- * leaked (as the blocking pool leaks its inherited queue).  Nothing
- * else reads the registry: xtc_slab_destroy only unlinks, and an
- * inherited slab it destroys simply finds no entry.  The slabs
- * themselves still work in the child, allocation and free included.
+ * inherited one.  Nothing else reads the registry: xtc_slab_destroy
+ * only unlinks, and it walks from the head, so an inherited slab it
+ * destroys is simply not found.  The slabs themselves still work in the
+ * child, allocation and free included.
  *
  * NB: this handler makes no libc call.  FreeBSD runs child handlers in
  * registration order, so this one, registered at load, runs before the
@@ -1518,10 +1513,10 @@ int
 xtc_slab_reap_all(void)
 {
 	int total = 0;
-	struct slab_registry_entry *re;
+	xtc_slab_t *s;
 	(void)__xtc_mtx_lock(&__slab_reg_lock);
-	for (re = __registry; re != NULL; re = re->next)
-		total += xtc_slab_reap(re->slab);
+	for (s = __registry; s != NULL; s = s->reg_next)
+		total += xtc_slab_reap(s);
 	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 	return total;
 }
