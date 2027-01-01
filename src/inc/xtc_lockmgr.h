@@ -88,8 +88,8 @@ typedef enum xtc_lock_victim_policy {
 /* Custom victim-picker.  Called when victim policy is
  * XTC_LOCK_VICTIM_CUSTOM and the deadlock detector finds a cycle.
  * The implementation receives the IDs of every locker on the cycle
- * (n_candidates >= 2, with no upper limit) and returns an index in
- * [0, n_candidates).  Any other value leaves the choice to
+ * (n_candidates >= 2, with no upper limit; a locker with two waits on it
+ * is there twice) and returns an index in [0, n_candidates).  Any other value leaves the choice to
  * XTC_LOCK_VICTIM_DEFAULT.
  *
  * It runs with the whole lock manager locked.  It must return promptly,
@@ -113,6 +113,13 @@ typedef enum xtc_lock_detect_mode {
 	XTC_LOCK_DETECT_ON_BLOCK  = 1,    /* every conflict triggers detector synchronously */
 	XTC_LOCK_DETECT_NONE      = 2     /* no detection; caller must drive */
 } xtc_lock_detect_mode_t;
+
+/* NB: XTC_LOCK_DETECT_ON_BLOCK looks for a deadlock only when a request
+ * blocks.  When two procs of one locker wait at the same time, a grant to
+ * the one can close a cycle through the other, and that deadlock is found
+ * only when some later request blocks.  Use XTC_LOCK_DETECT_PERIODIC, or
+ * call xtc_lockmgr_check_deadlocks as well, if a locker can have more than
+ * one wait.  With one wait for each locker it cannot happen. */
 
 typedef struct xtc_lockmgr_opts {
 	int      n_partitions;            /* hash buckets; 0 = default 64 */

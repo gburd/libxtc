@@ -627,13 +627,16 @@ robust deadline handling.
 
 #### Performance and tuning
 
-The detector walks the waits-for graph each tick.  The walk is
-linear in the number of waiting lockers; idle lockers (those
-not currently waiting) cost nothing.  In a workload with many
-idle lockers and few contention points the detector's overhead
-is negligible.  In a workload with many contention points the
-overhead can be observed; tune `detect_interval_ns` upward to
-amortize.
+The detector walks the waits-for graph each tick.  The walk looks
+at each waiting request once, and for each at the holders of the
+lock it waits for, so many waiters on a lock with many holders cost
+their product.  It starts over after each deadlock it breaks.  It
+also passes over every lock object, so locks that are held and not
+waited for cost a little too; lockers that hold nothing and do not
+wait cost nothing.  In a workload with many idle lockers and few
+contention points the detector's overhead is negligible.  In a
+workload with many contention points the overhead can be observed;
+tune `detect_interval_ns` upward to amortize.
 
 `xtc_lockmgr_stat_t` exposes:
 
