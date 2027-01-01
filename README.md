@@ -381,6 +381,7 @@ Configure flags worth knowing:
 | `--with-tls=auto|openssl|libressl|boringssl|gnutls|wolfssl|mbedtls|schannel|none` | TLS backend (default `auto`) |
 | `--with-liburing=PATH` | Use a specific liburing install |
 | `--with-hegel[=PREFIX]` | Property-based tests via `libhegel` (in-process C ABI).  With no PREFIX, found by pkg-config; `nix develop` supplies it |
+| `--enable-initial-exec` | A faster `libxtc.so` that programs can link but not `dlopen()` (default off).  See [Publishing](docs/PUBLISHING.md) |
 | `--enable-dtrace[=yes\|sdt\|auto]` | Static (USDT) probes for DTrace on FreeBSD/illumos/macOS and perf/bpftrace/SystemTap on Linux (default off; the off build is the same machine code).  See `man xtc_usdt`, `tools/dtrace/`, `tools/bpftrace/` |
 
 The meson build (`meson.build` + `meson_options.txt`) is at parity with
@@ -396,7 +397,8 @@ The exported
 the `./configure` flags:  `-Dio-backend=` (auto/poll/epoll/uring/kqueue/
 iocp/solaris/aix/select/sim), `-Dtls=` (auto/openssl/libressl/boringssl/
 mbedtls/gnutls/wolfssl/schannel/none), `-Daccel=` (auto/yes/no),
-`-Dliburing=PATH`, `-Dshared=`, `-Ddiagnostic=`, `-Dsched_policy=`,
+`-Dliburing=PATH`, `-Dshared=`, `-Dinitial_exec=`, `-Ddiagnostic=`,
+`-Dsched_policy=`,
 and `-Ddtrace=` (no/auto/yes/sdt).  configure.ac /
 dist/Makefile.in remain the reference for WHAT is built; meson tracks
 them.  Not yet wired here: the shell-gate tests (`TESTS_SH`), the

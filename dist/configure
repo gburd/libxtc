@@ -647,6 +647,7 @@ XTC_PC_LIBS_PRIVATE
 XTC_INSTR_LDFLAGS
 XTC_FRAME_GATE
 XTC_ALIGN_CFLAGS
+XTC_TLS_MODEL_CFLAGS
 XTC_PROBES_OBJ
 XTC_PROBES_HDR
 XTC_PROBES_MODE
@@ -765,6 +766,7 @@ with_coro
 with_tls
 with_hegel
 enable_dtrace
+enable_initial_exec
 '
       ac_precious_vars='build_alias
 host_alias
@@ -1409,6 +1411,9 @@ Optional Features:
   --enable-dtrace[=yes|sdt|auto|no]
                           Build the USDT probes for DTrace, perf, bpftrace and
                           SystemTap (default: no).
+  --enable-initial-exec   Compile with -ftls-model=initial-exec: a faster
+                          libxtc.so that programs can link but not dlopen()
+                          (default: no).
 
 Optional Packages:
   --with-PACKAGE[=ARG]    use PACKAGE [ARG=yes]
@@ -6457,6 +6462,60 @@ printf "%s\n" "no" >&6; }
 esac
 fi
 rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+
+# -------------------------------------------------------------------------
+# How the library reaches its thread-local variables.  Position-independent
+# code calls a function for each access (__tls_get_addr, or on AArch64 the
+# one a TLS descriptor names).  The initial-exec model reads an offset and
+# adds the thread pointer, which is cheaper, but the
+# library's whole thread-local block must then be laid out when the
+# program starts: dlopen() of such a library fails on glibc unless the
+# block fits in what it keeps spare, and always on musl.  Hence off by
+# default.  Every object gets the flag, and both libraries are made of
+# them; in a program linked with libxtc.a the linker picks a cheaper model
+# still, with or without it.
+# -------------------------------------------------------------------------
+# Check whether --enable-initial-exec was given.
+if test ${enable_initial_exec+y}
+then :
+  enableval=$enable_initial_exec; xtc_enable_initial_exec=$enableval
+else case e in #(
+  e) xtc_enable_initial_exec=no ;;
+esac
+fi
+
+XTC_TLS_MODEL_CFLAGS=
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether to use the initial-exec thread-local model" >&5
+printf %s "checking whether to use the initial-exec thread-local model... " >&6; }
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $xtc_enable_initial_exec" >&5
+printf "%s\n" "$xtc_enable_initial_exec" >&6; }
+if test "x$xtc_enable_initial_exec" = xyes
+then :
+  XTC_TLS_MODEL_CFLAGS=-ftls-model=initial-exec
+   saved_CFLAGS=$CFLAGS
+   CFLAGS="$CFLAGS -Werror $XTC_TLS_MODEL_CFLAGS"
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+int
+main (void)
+{
+
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+
+else case e in #(
+  e) as_fn_error $? "--enable-initial-exec: $CC does not accept $XTC_TLS_MODEL_CFLAGS" "$LINENO" 5 ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+   CFLAGS=$saved_CFLAGS
+fi
+
 
 # sync.o and preempt.o get -falign-functions=64 (XTC_ALIGN_CFLAGS in
 # dist/Makefile.in): the amutex lock/unlock path's cost follows where their

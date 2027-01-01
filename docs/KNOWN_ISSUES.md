@@ -6,6 +6,30 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## ADDED (main): `--enable-initial-exec` builds a libxtc.so with cheaper thread-local access
+
+Requested from PostgreSQL running on libxtc, where a profile showed
+`__tls_get_addr`: libxtc.so calls it, through `dlopen`-safe code, each
+time it reads one of its thread-local variables.  With
+`--enable-initial-exec` (meson: `-Dinitial_exec=true`) the library is
+compiled with `-ftls-model=initial-exec` and makes no such call.  Through
+libxtc.so on a 32-CPU x86-64 Linux host a fiber switch went from 102 to
+69 ns, and a message and its reply from 678 to 482 ns; those are the
+numbers of a program linked with libxtc.a, which gains nothing from the
+option.
+
+It is off by default, because such a library cannot be counted on to open
+with `dlopen()`: glibc 2.41 refuses it ("cannot allocate memory in static
+TLS block") unless the program runs with the tunable
+`glibc.rtld.optional_static_tls` at 2048 or more, and on musl 1.2.5 the
+attempt crashes the process.  Use it where programs link libxtc.so, and
+not in a distribution's package.  The library's thread-local block is
+2,208 bytes (67,744 through 2026.12.31; see the entry on 64 KiB for every
+thread).  docs/PUBLISHING.md has the table.
+
+`test/dist/test_tls_model.sh` checks a default build by opening it with
+`dlopen()`, and an initial-exec one by linking it.
+
 ## FIXED (main): a crash on a loop thread could end the process with no crash dump
 
 `xtc_crash_handler_install` promises a dump for a fatal signal.  On a

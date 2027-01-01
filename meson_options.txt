@@ -35,6 +35,11 @@ option('shared',
   value : false,
   description : 'Also build and install a shared libxtc.so (mirrors --enable-shared).')
 
+option('initial_exec',
+  type : 'boolean',
+  value : false,
+  description : 'Compile with -ftls-model=initial-exec: a faster libxtc.so that programs can link but not dlopen() (mirrors --enable-initial-exec).')
+
 option('diagnostic',
   type : 'boolean',
   value : false,

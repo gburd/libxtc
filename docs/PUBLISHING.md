@@ -126,6 +126,30 @@ ld version script `dist/libxtc.map` controls the exported ABI:
   * local: everything else, notably the internal `__os_*`
     OS-abstraction layer.
 
+`--enable-initial-exec` (meson: `-Dinitial_exec=true`; off by default)
+compiles the library so that it reaches its thread-local variables
+without calling `__tls_get_addr`.  It is for a program that links
+libxtc.so and ships with its own copy.  Measured on a 32-CPU x86-64 Linux
+host with glibc 2.41, one loop on one thread, medians of 11 interleaved
+runs:
+
+| operation, through libxtc.so | default | initial-exec |
+|---|---|---|
+| fiber switch | 102 ns | 69 ns |
+| message and reply between two processes | 678 ns | 482 ns |
+| spawn a process and receive its DOWN | 1,217 ns | 925 ns |
+| two waits on a descriptor, each parked and woken | 2,227 ns | 2,056 ns |
+
+A program linked with libxtc.a has this already.  The price is
+`dlopen()`.  The library's thread-local block, 2,208 bytes, must then be
+part of the layout the C library makes when the program starts.  On glibc
+2.41 `dlopen()` of such a library fails with "cannot allocate memory in
+static TLS block", unless the program runs with
+`GLIBC_TUNABLES=glibc.rtld.optional_static_tls=2048` or more; on musl
+1.2.5 it is never possible, and the attempt crashed the process.  So do
+not use it for a distribution's package: a language binding or a plugin
+opens the library that way.
+
 Every export carries a symbol version: `XTC_2.0` for the 2.0 set, and
 `XTC_2.2` and `XTC_2.3` for the functions those minors added (`nm -D`
 shows `xtc_foo@@XTC_2.0`; checked by `test/m0/test_symbols.sh`
