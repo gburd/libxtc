@@ -51,7 +51,9 @@ win_mmap_anon(size_t sz)
       win_mmap_anon(sz))
 #  define munmap(p, sz)  ((void)(sz), _aligned_free(p), 0)
 #else
+#  include <sched.h>
 #  include <sys/mman.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #endif
 
@@ -1120,6 +1122,158 @@ test_thread_exit_returns_slots(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * Threads that exit while the cache they used is destroyed.  The exit
+ * gives slots back to the cache, so the two must not overlap, in either
+ * order.  The rounds differ in how long each side waits first.  They end
+ * after half a second: a busy host makes each one slow.
+ */
+#define XD_ROUNDS 600
+static int g_xd_here;
+
+static void
+xd_meet(void)
+{
+	(void)xtc_atomic_fetch_add_i32(&g_xd_here, 1, xtc_mo_seq_cst);
+	while (xtc_atomic_load_i32(&g_xd_here, xtc_mo_seq_cst) < 5)
+		(void)sched_yield();
+}
+
+static void *
+xd_worker(void *arg)
+{
+	void *o[8];
+	volatile int spin;
+	int i;
+	for (i = 0; i < 8; i++)
+		o[i] = xtc_slab_alloc(g_slab);
+	for (i = 0; i < 8; i++)
+		xtc_slab_free(g_slab, o[i]);
+	xd_meet();
+	for (spin = 0; spin < (int)(intptr_t)arg; spin++)
+		;
+	return NULL;
+}
+
+static MunitResult
+test_exit_vs_destroy(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	pthread_t th[4];
+	volatile int spin;
+	int64_t end = xtc_clock_mono() + 500 * 1000 * 1000;
+	int i, r;
+	(void)p; (void)d;
+	opts.name = "exit-vs-destroy"; opts.obj_size = 64;
+	for (r = 0; r < XD_ROUNDS && xtc_clock_mono() < end; r++) {
+		xtc_atomic_store_i32(&g_xd_here, 0, xtc_mo_seq_cst);
+		munit_assert_int(xtc_slab_create(&opts, &g_slab), ==, XTC_OK);
+		for (i = 0; i < 4; i++)
+			munit_assert_int(pthread_create(&th[i], NULL, xd_worker,
+			    (void *)(intptr_t)(r * (i + 1) % 40 * 100)), ==, 0);
+		xd_meet();
+		for (spin = 0; spin < r % 41 * 100; spin++)
+			;
+		xtc_slab_destroy(g_slab);
+		for (i = 0; i < 4; i++)
+			munit_assert_int(pthread_join(th[i], NULL), ==, 0);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * A full table gives up the entries of destroyed caches and no others: the
+ * seven live caches still serve the worker from its magazines, and the
+ * ninth, which found the table full before, has the entry of the eighth.  In a fork child the caches it inherited
+ * are not in its list of live ones, and keep their entries all the same.
+ */
+#define KE_N 8                 /* slab.c's TLS_MAGS */
+static xtc_slab_t *g_ke[KE_N + 1];
+
+static int
+ke_fast(int i)
+{
+	xtc_slab_stat_t st = XTC_SLAB_STAT_INIT;
+	(void)xtc_slab_stat(g_ke[i], &st);
+	return (int)st.alloc_fast;
+}
+
+static void *
+ke_worker(void *arg)
+{
+	int i, r;
+	(void)arg;
+	for (i = 0; i <= KE_N; i++)
+		xtc_slab_free(g_ke[i], xtc_slab_alloc(g_ke[i]));
+	xtc_atomic_store_i32(&g_sr_turn, 1, xtc_mo_seq_cst);
+	sr_wait_turn(2);
+	/* The ninth first: it is the one that makes the sweep happen. */
+	for (r = 0; r < 2; r++)
+		xtc_slab_free(g_ke[KE_N], xtc_slab_alloc(g_ke[KE_N]));
+	for (i = 1; i < KE_N; i++)
+		xtc_slab_free(g_ke[i], xtc_slab_alloc(g_ke[i]));
+	return NULL;
+}
+
+static MunitResult
+test_sweep_keeps_live(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	pthread_t th;
+	int i;
+	(void)p; (void)d;
+	opts.name = "sweep"; opts.obj_size = 64;
+	for (i = 0; i <= KE_N; i++)
+		munit_assert_int(xtc_slab_create(&opts, &g_ke[i]), ==, XTC_OK);
+	xtc_atomic_store_i32(&g_sr_turn, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, ke_worker, NULL), ==, 0);
+	sr_wait_turn(1);
+	xtc_slab_destroy(g_ke[0]);
+	xtc_atomic_store_i32(&g_sr_turn, 2, xtc_mo_seq_cst);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	for (i = 1; i <= KE_N; i++) {
+		munit_assert_int(ke_fast(i), ==, 1);
+		xtc_slab_destroy(g_ke[i]);
+	}
+	return MUNIT_OK;
+}
+
+#if !defined(_WIN32)
+static MunitResult
+test_sweep_keeps_inherited(const MunitParameter p[], void *d)
+{
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	xtc_slab_t *s;
+	pid_t pid;
+	int i, st, bad = 0;
+	(void)p; (void)d;
+	opts.name = "sweep-fork"; opts.obj_size = 64;
+	for (i = 0; i < KE_N; i++) {
+		munit_assert_int(xtc_slab_create(&opts, &g_ke[i]), ==, XTC_OK);
+		xtc_slab_free(g_ke[i], xtc_slab_alloc(g_ke[i]));
+	}
+	munit_assert_int((int)(pid = fork()), >=, 0);
+	if (pid == 0) {
+		if (xtc_slab_create(&opts, &s) != XTC_OK)
+			_exit(99);
+		xtc_slab_destroy(s);         /* so that a full table is swept */
+		if (xtc_slab_create(&opts, &s) != XTC_OK)
+			_exit(99);
+		xtc_slab_free(s, xtc_slab_alloc(s));
+		for (i = 0; i < KE_N; i++) {
+			xtc_slab_free(g_ke[i], xtc_slab_alloc(g_ke[i]));
+			bad += ke_fast(i) != 1;
+		}
+		_exit(bad);
+	}
+	munit_assert_int((int)waitpid(pid, &st, 0), ==, (int)pid);
+	munit_assert_int(st, ==, 0);
+	for (i = 0; i < KE_N; i++)
+		xtc_slab_destroy(g_ke[i]);
+	return MUNIT_OK;
+}
+#endif
+
 /* ----- Magazine fast path vs involuntary preemption ---------- */
 
 /*
@@ -1702,6 +1856,11 @@ static MunitTest tests[] = {
 	{ "/magazine_outlives_cache", test_magazine_outlives_cache, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/destroy_live_objects", test_destroy_live_objects, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/thread_exit_returns_slots", test_thread_exit_returns_slots, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/exit_vs_destroy",  test_exit_vs_destroy,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sweep_keeps_live", test_sweep_keeps_live, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/sweep_keeps_inherited", test_sweep_keeps_inherited, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/stats_cross_thread", test_stats_cross_thread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_ctor_refused", test_stats_ctor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_scale",      test_stats_scale,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
