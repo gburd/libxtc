@@ -133,7 +133,9 @@ into that process's death, which its supervisor sees as any other.
 Call it on every thread that runs a loop, since it also gives the thread
 the signal stack the handler runs on. The first line of each child is a
 good place: the children are what runs there, and a repeated call costs
-little. A contained fault releases what the process registered, not a
+little. A child with `migratable` set can move to a loop whose thread
+never made the call, so with several loops and such children make it from
+one pinned process on each loop. A contained fault releases what the process registered, not a
 plain mutex it held or memory it was changing; *A contained fault* in
 [Debugging]({{ '/guide/debugging/' | relative_url }}) and `xtc_proc(3)`
 say what that asks of you.
