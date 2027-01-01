@@ -1223,9 +1223,10 @@ decode with
 for every linked exit, normal or not.
 .Dv XTC_OK
 means that the link is made and that each end's exit will reach the
-other, however soon it comes.  That holds while either of them runs its
+other, however soon it comes.  A process that is running its
 .Fn xtc_proc_at_exit
-callbacks: its exit is reported after they end.
+callbacks still reports its exit, after they end, but hears of no other:
+its mailbox takes no more messages, and it is ending already.
 A process that is gone, or whose exit completes during the call, is
 .Er XTC_E_INVAL
 and no link.  (Through 2.9.1, one that exited during the call, and a
@@ -1567,7 +1568,13 @@ during an insert or a remove, a victim picker of
 the handler of
 .Fn xtc_lwlock_track_set_handler
 .Pq Xr xtc_lwlock 3 ,
-a log sink, and an allocator hook.
+an alert callback of
+.Xr xtc_res 3
+when a slab cache or a channel with that accountant makes the charge, a
+log sink, and an allocator hook.
+A bad pointer that libxtc reads under a lock, such as the key of
+.Fn xtc_pdict_put ,
+does the same.
 For the same reason none of them may park or yield, or end its process
 with
 .Fn xtc_exit_self :

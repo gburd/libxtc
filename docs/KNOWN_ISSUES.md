@@ -96,6 +96,9 @@ until the lock is released.  A fault or a kill there used to leave the
 lock held.  Both are the process's own and say nothing about its
 neighbours.  A write with no reader and no other writer went from 67 to
 107 ns on a 32-CPU x86-64 host; reads are unchanged.
+`xtc_proc_critical_enter` and `xtc_proc_critical_leave`, which now look
+the running process up as `xtc_mask_enter` does, went from 3.5 to 8.4 ns
+for the pair.
 
 `test_lrlock` has two writers on one loop, a fault and a kill beside a
 waiting writer, and a writer that migrates while it waits.
@@ -170,6 +173,59 @@ out the ones whose other end is gone, once their number has doubled.
 Clearing an entry at the exit itself was tried first: it searches the
 list, and on main, for a process with 30,000 links, it took an exit from
 5 to 62 microseconds.  `test_proc_link_race` `/link_ended` counts the blocks.
+
+## OPEN: a monitor can leave an entry behind on a long-lived process
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+Two cases, both old, of one or two entries (72 bytes each) a monitor:
+
+- A process that monitors another and exits first, without
+  `xtc_demonitor`, leaves its entry on the target until the target exits.
+  200,000 short-lived watchers of one process, one after another: the
+  second half left 391 blocks with the allocator.  `xtc_svr_call` and
+  `xtc_fsm_call` turn their monitor off, so a completed call leaves
+  nothing, but a caller that is killed while it waits does.
+- `xtc_monitor` and `xtc_proc_spawn_monitor`, called in the
+  `xtc_send_owned_dtor` destructor of a message left to a process that is
+  gone, return `XTC_OK` for a monitor of that process: nobody takes its
+  DOWN, and its entry is never freed.  (`xtc_link` and
+  `xtc_proc_spawn_link` are `XTC_E_INVAL` there.)
+
+What to do today: have a short-lived watcher call `xtc_demonitor` before
+it exits, from an `xtc_proc_at_exit` callback if it can be killed (then
+nothing was left), and do not monitor in such a destructor.
+
+## OPEN: an `xtc_lrlock` writer uses a whole CPU while it waits for a reader
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+`xtc_lrlock_publish` waits until the readers that were in have left.  In
+a fiber it yields and looks again each time around its loop, and off one
+it calls `sched_yield`, so it polls.  Other work on the loop runs
+meanwhile, but a loop with nothing else to do does not sleep: 1.00 s of
+CPU for a reader that stayed 1.00 s.  The wait for another writer does
+not poll.
+
+Sleeping between looks would cure that and was tried: under contention it
+cut the writes to a quarter (about 1,000,000 to 240,000 in 5 s).  A wake
+from the last reader would be right, and costs something in
+`xtc_lrlock_read_end`, which is the path the lock exists for.  Keep read
+sections short; the lock is not for a reader that waits for I/O.
+
+## OPEN: a migratable process that yields inside an `xtc_lrlock` read can block every later writer
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+The reader slot of `xtc_lrlock_read_begin` belongs to the thread.  A
+migratable process that yields between it and `xtc_lrlock_read_end`, and
+is moved to another loop there, ends the read on the wrong thread.  The
+slot of the first thread stays active, and the next `xtc_lrlock_publish`
+waits for ever.  Seen with 12 such readers on 4 loops, 8 to 12 of which
+moved.
+
+What to do today: do not yield inside a read, or do not make a process
+that does so migratable.  `xtc_lrlock(3)` says so now.
 
 ## FIXED (main, 2.9.2): under kTLS, a fault in the application's SNI callback would have ended the program
 
