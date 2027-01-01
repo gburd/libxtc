@@ -303,6 +303,67 @@ test_steal_with_pending_timer(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * The first unpinned task wakes a loop that blocked because nothing could
+ * be stolen.  While every task is pinned an idle loop skips the steal scan
+ * and blocks without a bound, so nothing but the up-edge in
+ * __xtc_exec_mig_alive brings it back: loop 1 is idle and blocked, loop 0's
+ * pinned proc spawns unpinned tasks and holds the loop until loop 1 has
+ * run one.  If the wake is lost it holds for UE_BOUND_NS and fails.
+ */
+#define UE_ROUNDS   200
+#define UE_BOUND_NS (5LL * 1000 * 1000 * 1000)
+static int ue_ran_on_1, ue_lost;
+
+static int
+ue_task(xtc_task_t *self, void *arg)
+{
+	xtc_exec_t *e = arg;
+	(void)self;
+	if (__xtc_current_loop == xtc_exec_loop(e, 1))
+		xtc_atomic_store_i32(&ue_ran_on_1, 1, xtc_mo_seq_cst);
+	return XTC_TASK_DONE;
+}
+
+static void
+ue_spawner(void *arg)
+{
+	xtc_exec_t *e = arg;
+	xtc_task_t *t;
+	int64_t t0;
+	int i;
+
+	for (i = 0; i < UE_ROUNDS && !ue_lost; i++) {
+		/* No unpinned task is alive here: loop 1 blocks.  A varying
+		 * gap, so that some spawns meet it on its way there. */
+		(void)xtc_proc_sleep((int64_t)(i % 20) * 10 * 1000);
+		xtc_atomic_store_i32(&ue_ran_on_1, 0, xtc_mo_seq_cst);
+		munit_assert_int(xtc_task_spawn(xtc_exec_loop(e, 0), ue_task,
+		    e, &t), ==, XTC_OK);
+		t0 = xtc_clock_mono();
+		while (!xtc_atomic_load_i32(&ue_ran_on_1, xtc_mo_seq_cst) &&
+		    !ue_lost)
+			ue_lost = xtc_clock_mono() - t0 > UE_BOUND_NS;
+	}
+}
+
+static MunitResult
+test_steal_wakes_blocked(const MunitParameter p[], void *d)
+{
+	xtc_exec_t *e;
+	(void)p; (void)d;
+
+	ue_lost = 0;
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(e, 0), ue_spawner, e,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(e), ==, XTC_OK);
+	xtc_exec_destroy(e);
+	munit_assert_int(ue_lost, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/St2_St3_no_loss_no_double_run", test_no_loss_no_double_run,
 	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -311,6 +372,8 @@ static MunitTest tests[] = {
 	{ "/M8_yield_fairness", test_yield_fairness,
 	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/M9_steal_with_pending_timer", test_steal_with_pending_timer,
+	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/steal_wakes_blocked_loop", test_steal_wakes_blocked,
 	  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

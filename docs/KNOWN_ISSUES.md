@@ -60,6 +60,25 @@ when the run they came due in ends (planted bugs 310 and 311).  No
 other simulator test's output changed.  lts/2.9 and lts/2.1 have the
 old behaviour.
 
+## FIXED (main): an idle loop looked for work to steal when there was none
+
+Reported from PostgreSQL running on libxtc.  A loop of an executor
+whose run queue empties looks at every other loop for work to steal,
+twice, before it waits.  It did so although no proc was migratable, so
+that nothing could be stolen, and on 64 loops that was the largest
+single function in the profile of libxtc.  It now returns at once
+when no unpinned task is alive.
+
+Measured with two procs on one loop that pass a byte back and forth
+through pipes, every proc pinned: one wait went from 1,645 to 1,375 ns
+on 64 loops and from 1,408 to 1,368 ns on 8.
+
+A task that becomes stealable just then is not missed: the loop
+publishes that it is about to block and counts again, and the spawn
+wakes it.  With that wake taken out, `test_exec`, `test_steal`, and four
+other tests of waking still passed; `test_steal`
+`/steal_wakes_blocked_loop` now fails.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
