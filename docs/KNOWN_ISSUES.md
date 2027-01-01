@@ -107,9 +107,9 @@ The same held for the Isolate's memory.  An Isolate that returned
 once, and the send went on reading it: the peer received 829,312 bytes
 of the next Isolate's state.
 
-A close now cancels the Isolate's other operations on the descriptor,
-which complete with `-ECANCELED`, and closes it once each has been
-delivered.  A handler that answers such a completion with another close
+A close now cancels the shard's other operations on the descriptor,
+whichever Isolates staged them, which complete with `-ECANCELED`, and
+closes it once each has been delivered.  A handler that answers such a completion with another close
 is common, and by then the number may be someone else's, so a second
 close of a descriptor that is closing closes nothing.  An operation
 staged on it meanwhile is cancelled and delivered before the close as
@@ -127,8 +127,17 @@ stops the system never ran, and the descriptor stayed open; the stop
 now closes it.  A completion that found the ring of 4096 full was
 dropped, and its Isolate waited for good; it now waits for room.
 
-`test_tnt_close` covers each of these and fails before on io_uring and
-epoll alike.  kqueue was not run.
+NOT fixed: an operation of an Isolate on another shard.  The close does
+not see it, and it goes on with the next connection that gets the
+number, as above: measured with a reader that closes on one shard while
+a writer's send waits on another, 4 MB of one client's reply reached the
+next, on io_uring and epoll.  Only a program that shares one connection
+between shards can meet this.  Keep a connection's Isolates on one
+shard, or close once the others have told that their operations are
+over.
+
+`test_tnt_close` covers each of these but the last, and fails before on
+io_uring and epoll alike.  kqueue was not run.
 
 ## FIXED (main): a child process could answer an `xtc_svr_call` made in its parent
 

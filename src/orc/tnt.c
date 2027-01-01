@@ -39,14 +39,17 @@
  *	ops) carries a stack.  This uses purely public libxtc APIs.
  *
  *	A courier uses the fd, and for xtc_tnt_io_send the Isolate's slot,
- *	until its completion is taken, so each slot lists its undelivered
- *	ops (slot->ops).  A close first cancels the ops on its fd and runs
- *	once they have been delivered: a descriptor number is free for the
- *	next connection the moment it is closed.  For the same reason the
- *	shard makes the close(2), not the courier, and only as it takes the
- *	close off the list: an op on the next connection would otherwise
- *	count as one on an fd that is closing.  An Isolate that ends cancels
- *	all of its ops, and its slot is free once they are gone.
+ *	until its completion is taken, so undelivered ops are listed twice:
+ *	by slot (slot->ops) and by fd (shard->fd_ops).  A close first
+ *	cancels the shard's ops on its fd, whichever Isolates staged them,
+ *	and runs once they have been delivered: a descriptor number is free
+ *	for the next connection the moment it is closed.  Ops of another
+ *	shard are on that shard's lists, and are missed.  For the same
+ *	reason the shard makes the close(2), not the courier, and only as
+ *	it takes the close off the lists: an op on the next connection
+ *	would otherwise count as one on an fd that is closing.  An Isolate
+ *	that ends cancels all of its ops, and its slot is free once they
+ *	are gone.
  */
 
 #ifndef _GNU_SOURCE
@@ -102,6 +105,10 @@
 #define XTC_TNT_COURIER_TRIM_TICKS 1024
 #define XTC_TNT_XSHARD_CAP       1024  /* per-(src,dst) cross-shard ring; pow2 */
 #define XTC_TNT_DEFAULT_RECVBUF  65536
+/* Chains of a shard's undelivered ops, by fd; a power of two.  Fixed:
+ * numbers are dense, and each op holds a fiber stack, so a shard does not
+ * get to the number of ops at which its chains would be long. */
+#define XTC_TNT_FD_CHAINS        4096
 
 /* ---- Slot states -------------------------------------------------- */
 enum xtc_tnt_slot_state {
@@ -272,12 +279,14 @@ typedef struct xtc_tnt_shard {
 	 * on its fd or idle when the runtime stops is freed with the loop,
 	 * not its arg or its io_send_owned buffer.  Guarded by comp_lock. */
 	struct xtc_tnt_courier_arg *couriers;
-	/* The couriers of that list that have no op, newest first: the next
-	 * staged op goes to one of them instead of a new proc.  idle_low is
-	 * the fewest that were idle since the last courier_trim() (at
-	 * trim_at), which lets that many exit: an idle courier is kept only
-	 * while the shard's recent load has needed it.  All the shard
-	 * fiber's own. */
+	/* The ops whose completions the shard has not taken, chained by
+	 * fd.  The shard fiber's own. */
+	struct xtc_tnt_courier_arg *fd_ops[XTC_TNT_FD_CHAINS];
+	/* The couriers that have no op, newest first: the next staged op
+	 * goes to one of them instead of a new proc.  idle_low is the
+	 * fewest that were idle since the last courier_trim() (at trim_at),
+	 * which lets that many exit: an idle courier is kept only while the
+	 * shard's recent load has needed it.  All the shard fiber's own. */
 	struct xtc_tnt_courier_arg *idle;
 	uint32_t           n_idle;
 	uint32_t           idle_low;
@@ -692,9 +701,10 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 /* Courier argument: heap-allocated, owned by the courier while it runs,
  * and on shard->couriers until then so a stopped runtime frees it.  The
  * op fields describe the op the courier is running, which is on its
- * slot's ops list until the shard has taken its completion; only then is
- * the courier idle, and the shard may write its next op.  The shard and
- * its couriers are pinned to one loop, so these are plain fields. */
+ * slot's list and its fd's chain until the shard has taken its
+ * completion; only then is the courier idle, and the shard may write its
+ * next op.  The shard and its couriers are pinned to one loop, so these
+ * are plain fields. */
 typedef struct xtc_tnt_courier_arg {
 	struct xtc_tnt_courier_arg *prev, *next; /* on shard->couriers */
 	struct xtc_tnt_courier_arg *idle_next;   /* on shard->idle */
@@ -704,7 +714,8 @@ typedef struct xtc_tnt_courier_arg {
 	int               quit;          /* exit */
 	xtc_tnt_shard_t  *shard;
 	/* The op. */
-	struct xtc_tnt_courier_arg *op_next;     /* on slot->ops */
+	struct xtc_tnt_courier_arg *op_prev, *op_next; /* on slot->ops */
+	struct xtc_tnt_courier_arg *fd_next;     /* on shard->fd_ops */
 	xtc_tnt_arena_t  *arena;
 	uint32_t          slot;
 	xtc_tnt_handle_t  target;
@@ -776,6 +787,13 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 			op_cancel(op);
 }
 
+/* The chain of sh's undelivered ops that fd is on. */
+static xtc_tnt_courier_arg_t **
+fd_chain(xtc_tnt_shard_t *sh, int fd)
+{
+	return &sh->fd_ops[(uint32_t)fd & (XTC_TNT_FD_CHAINS - 1)];
+}
+
 /* The shard has taken op's completion.  Returns 0 if op is a close that
  * has to wait for an op staged on its fd since it started: it will
  * complete again.  Otherwise op is over: closes the fd of a close, starts
@@ -786,16 +804,22 @@ op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 {
 	xtc_tnt_arena_t *ar = op->arena;
 	xtc_tnt_slot_t *meta = &ar->slots[op->slot];
-	xtc_tnt_courier_arg_t **link = &meta->ops;
+	xtc_tnt_courier_arg_t **link = fd_chain(sh, op->fd);
 
 	if (op->n_before > 0) {
 		op->started = 0;
 		return 0;
 	}
 	while (*link != op)
-		link = &(*link)->op_next;
-	*link = op->op_next;
-	/* Off the list first: the number may be the next connection's from
+		link = &(*link)->fd_next;
+	*link = op->fd_next;
+	if (op->op_prev != NULL)
+		op->op_prev->op_next = op->op_next;
+	else
+		meta->ops = op->op_next;
+	if (op->op_next != NULL)
+		op->op_next->op_prev = op->op_prev;
+	/* Off its chain first: the number may be the next connection's from
 	 * here on. */
 	if (op->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE && !op->again) {
 		op->closed = 1;
@@ -871,7 +895,7 @@ courier_get(xtc_tnt_shard_t *sh)
 }
 
 /*
- * Order op, not yet on its slot's list, against the slot's other ops on
+ * Order op, not yet on its fd's chain, against the shard's other ops on
  * its fd.  A close cancels those before it and waits until each has been
  * delivered.  While a close is undelivered its fd is closing: another
  * close waits for it and closes nothing, and any other op is cancelled
@@ -881,11 +905,11 @@ courier_get(xtc_tnt_shard_t *sh)
  * another connection.
  */
 static void
-op_order(const xtc_tnt_slot_t *meta, xtc_tnt_courier_arg_t *op)
+op_order(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 {
-	xtc_tnt_courier_arg_t *o;
+	xtc_tnt_courier_arg_t *chain = *fd_chain(sh, op->fd), *o;
 
-	for (o = meta->ops; o != NULL; o = o->op_next)
+	for (o = chain; o != NULL; o = o->fd_next)
 		if (o->fd == op->fd && !o->again &&
 		    o->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE)
 			break;                  /* fd is closing */
@@ -905,7 +929,7 @@ op_order(const xtc_tnt_slot_t *meta, xtc_tnt_courier_arg_t *op)
 		op->again = 1;
 		return;
 	}
-	for (o = meta->ops; o != NULL; o = o->op_next)
+	for (o = chain; o != NULL; o = o->fd_next)
 		if (o->fd == op->fd && o->then == NULL) {
 			o->then = op;
 			op->n_before++;
@@ -919,7 +943,7 @@ xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
     xtc_tnt_handle_t target, xtc_tnt_staged_io_t *s)
 {
 	xtc_tnt_slot_t *meta = &ar->slots[slot];
-	xtc_tnt_courier_arg_t *ca = courier_get(sh);
+	xtc_tnt_courier_arg_t *ca = courier_get(sh), **chain;
 
 	if (ca == NULL) {
 		if (s->owned != NULL)
@@ -937,8 +961,13 @@ xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
 	ca->cancel = ca->again = ca->closed = 0;
 	ca->n_before = ca->started = 0;
 	ca->then = NULL;
-	op_order(meta, ca);
-	ca->op_next = meta->ops;
+	op_order(sh, ca);
+	chain = fd_chain(sh, ca->fd);
+	ca->fd_next = *chain;
+	*chain = ca;
+	ca->op_prev = NULL;
+	if ((ca->op_next = meta->ops) != NULL)
+		meta->ops->op_prev = ca;
 	meta->ops = ca;
 	if (ca->n_before == 0)
 		courier_start(ca);

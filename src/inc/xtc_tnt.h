@@ -359,17 +359,24 @@ XTC_API xtc_tnt_io_result_t xtc_tnt_io_send_owned(int fd, void *buffer,
 XTC_API void *xtc_tnt_recv_take(xtc_tnt_message_t *msg);
 
 /* Stage a close of fd; on completion: XTC_TNT_IO_TAG_CLOSE_COMPLETE.
- * The Isolate's other operations on fd end first: each completes as it
- * would have, or with -ECANCELED (a send may then have written part of
- * its buffer), and is delivered before the fd is closed.  So a send
- * staged in the same turn as the close is cancelled: close after its
- * SEND_COMPLETE.  Until the CLOSE_COMPLETE is delivered, another close
- * of fd closes nothing and completes after the first, and any other
- * operation staged on it completes with -ECANCELED, before the close:
- * answer that with a close or with nothing, since one more operation is
- * cancelled as well and the close waits for it too.  After the
- * CLOSE_COMPLETE the number may belong to another connection.
- * Operations on fd that other Isolates staged are not touched.
+ * The shard's other operations on fd end first, whichever Isolates
+ * staged them: each completes as it would have, or with -ECANCELED (a
+ * send may then have written part of its buffer), and is delivered
+ * before the fd is closed.  So a send staged in the same turn as the
+ * close is cancelled: close after its SEND_COMPLETE.  Until the
+ * CLOSE_COMPLETE is delivered, another close of fd closes nothing and
+ * completes after the first, and any other operation staged on it
+ * completes with -ECANCELED, before the close: answer that with a close
+ * or with nothing, since one more operation is cancelled as well and the
+ * close waits for it too.  After the CLOSE_COMPLETE the number may belong
+ * to another connection.
+ *
+ * NB: an operation that an Isolate on ANOTHER shard has on fd is not
+ * seen: the close neither cancels it nor waits for it, and it goes on
+ * with whatever connection gets the number next, which may be sent the
+ * rest of a send or lose data to a recv.  Keep the Isolates of a
+ * connection on one shard, or close only once the others have told that
+ * their operations are over.
  *
  * An Isolate that returns XTC_TNT_DONE or XTC_TNT_CRASH has its
  * operations cancelled the same way, its closes excepted, and its slot

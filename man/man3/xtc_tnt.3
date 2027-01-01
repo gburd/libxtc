@@ -244,9 +244,9 @@ buffer must live inside the Isolate struct and stay unchanged until the
 send completes, since it is read as the peer takes the data.
 .Pp
 .Fn xtc_tnt_submit_close
-ends the Isolate's other operations on
+ends the shard's other operations on
 .Fa fd
-first: each completes as it would have, or with
+first, whichever Isolates staged them: each completes as it would have, or with
 .Li -ECANCELED
 .Pq a send may then have written part of its buffer ,
 and is delivered before the descriptor is closed, so none of them can
@@ -267,11 +267,19 @@ before the close.
 Answer that with a close or with nothing: one more operation on
 .Fa fd
 is cancelled as well, and the close waits for it too.
-Operations on
-.Fa fd
-that other Isolates staged are not touched.
 Through 2026.12.31 the close did not wait: a send in flight went on to
 the next connection with the same number.
+.Pp
+An operation that an Isolate on another shard has on
+.Fa fd
+is not seen: the close neither cancels it nor waits for it, and it goes
+on with whatever connection gets the number next.
+That connection may be sent the rest of a send meant for the last one,
+or lose data to its recv.
+Keep the Isolates of a connection on one shard
+.Pq Fn xtc_tnt_spawn No places a child on its parent's ,
+or close only once the others have sent a message that their operations
+are over.
 .Pp
 Zero copy: the reactor buffer of a
 .Dv XTC_TNT_IO_TAG_RECV_COMPLETE

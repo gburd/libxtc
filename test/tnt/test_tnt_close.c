@@ -17,6 +17,8 @@
  *	  - SEND: a connection is closed with a send in flight whose peer
  *	    does not read.  The next connection gets its number, echoes one
  *	    message, and its client reads that echo and nothing else;
+ *	  - DUPLEX: the same when the close comes from another Isolate of
+ *	    the connection (a reader and a writer), on the same shard;
  *	  - RECV: a connection is closed with a recv in flight; the recv
  *	    completes -ECANCELED, before the close does, and the handler
  *	    answers it with a second close, as an echo server does.  A
@@ -69,9 +71,9 @@ int main(void) { return 77; }
 #define TAG_HOLD (XTC_TNT_USER_TAG_BASE + 2)
 #define TAG_STOP (XTC_TNT_USER_TAG_BASE + 3)
 
-enum { SEND, RECV, AFTER, SLOT, STOP, HUB, TIMERS, NCASES };
-static const char *const names[] = { "SEND", "RECV", "AFTER", "SLOT",
-	"STOP", "HUB", "TIMERS" };
+enum { SEND, DUPLEX, RECV, AFTER, SLOT, STOP, HUB, TIMERS, NCASES };
+static const char *const names[] = { "SEND", "DUPLEX", "RECV", "AFTER",
+	"SLOT", "STOP", "HUB", "TIMERS" };
 
 static int g_case;
 static uint64_t g_ctl;        /* the boot Isolate, once it ran */
@@ -87,7 +89,8 @@ static int g_ready;           /* the shard's side is done: the client may
 static const char *g_fail;
 
 typedef struct {
-	int  nth;             /* the connection's or Isolate's number */
+	int  nth;             /* the connection's or Isolate's number;
+	                       * 2: DUPLEX's second Isolate of connection 0 */
 	int  fd;
 	char part[PART];
 } conn_t;
@@ -112,8 +115,8 @@ conn_init(void *self, const void *args, size_t n)
 
 	(void)n;
 	c->nth = *(const int *)args;
-	c->fd = g_near[c->nth];
-	if (c->nth == 0)
+	c->fd = g_near[c->nth == 1];
+	if (c->nth == (g_case == DUPLEX ? 2 : 0))
 		xtc_tnt_register_timer(50 * MS, TAG_GO);
 	memset(c->part, c->nth == 0 ? 'A' : 'S', sizeof c->part);
 	if (g_case == SLOT) {
@@ -122,11 +125,11 @@ conn_init(void *self, const void *args, size_t n)
 			return XTC_TNT_TRANSITION_WAIT_MESSAGE;
 		}
 		(void)xtc_tnt_io_send(c->fd, c->part, sizeof c->part);
-	} else if (g_case == SEND && c->nth == 0) {
+	} else if ((g_case == SEND || g_case == DUPLEX) && c->nth == 0) {
 		big = xtc_malloc(BIG);
 		memset(big, 'A', BIG);
 		(void)xtc_tnt_io_send_owned(c->fd, big, BIG);
-	} else if (g_case != AFTER) {
+	} else if (g_case != AFTER && c->nth != 2) {
 		(void)xtc_tnt_submit_recv(c->fd);
 	}
 	return XTC_TNT_TRANSITION_WAIT_IO;
@@ -139,7 +142,8 @@ next_conn(const conn_t *c)
 {
 	int nth = 1;
 
-	if (pair(1) != 0 || g_near[1] != c->fd || g_case != SEND)
+	if (pair(1) != 0 || g_near[1] != c->fd ||
+	    (g_case != SEND && g_case != DUPLEX))
 		return;
 	(void)xtc_tnt_spawn(T_CONN, &nth, sizeof nth, NULL);
 	xtc_atomic_store_i32(&g_ready, 1, xtc_mo_seq_cst);
@@ -328,11 +332,13 @@ timer_handler(void *self, xtc_tnt_message_t *msg)
 static xtc_tnt_transition_t
 boot_init(void *self, const void *args, size_t n)
 {
-	int i, nth = 0;
+	int i, nth = 0, closer = 2;
 
 	(void)self; (void)args; (void)n;
 	for (i = 0; i < (g_case == TIMERS ? NTIMERS : g_case != HUB); i++)
 		(void)xtc_tnt_spawn(T_CONN, &nth, sizeof nth, NULL);
+	if (g_case == DUPLEX)
+		(void)xtc_tnt_spawn(T_CONN, &closer, sizeof closer, NULL);
 	if (g_case == TIMERS)
 		xtc_tnt_register_timer(MS, TAG_HOLD);
 	xtc_atomic_store_u64(&g_ctl, xtc_tnt_self(), xtc_mo_seq_cst);
@@ -392,14 +398,15 @@ client_run(void)
 		    "the close did not complete, or its number was not free";
 	switch (g_case) {
 	case SEND:
+	case DUPLEX:
 		if (send(g_far[1], "B", 1, MSG_NOSIGNAL) != 1)
 			return "the next connection was closed";
 		/* Longer than the 1 s after which a parked courier looks
 		 * at its descriptor again: on epoll the stale send went on
 		 * then. */
 		n = drain(g_far[1], 1500, 'B', &other);
-		printf("  SEND: the next client read %ld bytes, %ld of them "
-		    "not its echo\n", n, other);
+		printf("  %s: the next client read %ld bytes, %ld of them "
+		    "not its echo\n", names[g_case], n, other);
 		return n == 1 && other == 0 ? NULL :
 		    "a closed connection's I/O reached the next one";
 	case RECV:
@@ -451,7 +458,7 @@ run_case(int which)
 {
 	xtc_tnt_type_t types[] = {
 		{ T_BOOT, "boot", 1, 8, 0, 4, 1, boot_init, boot_handler },
-		{ T_CONN, "conn", 2, sizeof(conn_t), 0, 4, 2, conn_init,
+		{ T_CONN, "conn", 3, sizeof(conn_t), 0, 4, 2, conn_init,
 		  conn_handler },
 	};
 	xtc_tnt_spec_t spec = XTC_TNT_SPEC_INIT;
@@ -497,7 +504,8 @@ run_case(int which)
 			g_fail = "an operation on a new connection failed";
 		(void)close(g_lsn);
 	}
-	if (which == SEND || which == RECV || which == AFTER) {
+	if (which == SEND || which == DUPLEX || which == RECV ||
+	    which == AFTER) {
 		(void)close(g_near[1]);
 		(void)close(g_far[1]);
 	} else if (which != STOP) {
