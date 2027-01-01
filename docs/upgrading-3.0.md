@@ -536,6 +536,16 @@ The changes, one by one:
   `xtc_xproc_send_fd`.
 - `xtc_osproc_call` on a handle whose earlier call timed out or failed
   returns `XTC_E_STATE`.  Replace the worker after any failed call.
+- A call, a cast, or a machine's event is told from other messages by
+  its envelope, no longer by its bytes, so it loses its meaning when its
+  bytes are passed on.  A process that takes one with `xtc_recv` and
+  sends the bytes to the real server with `xtc_send` now reaches
+  `handle_info`, and the caller times out.  Make such a router a server
+  whose `handle_call` calls the real one.  The same holds for
+  `xtc_xproc_sup_t.forward`: an `xtc_svr_cast` to the pid of a
+  supervised child process reaches a server at that process's root in
+  `handle_info`, not in `handle_cast`.  Send such a child plain
+  messages.  (An `xtc_svr_call` to that pid always timed out.)
 - `xtc_reg_register(r, name, pid)` is back, as the short form of
   `xtc_reg_put(r, name, pid, NULL, 0)`.  Nothing to change; a program
   may use it where it puts a unique name with no value.

@@ -587,6 +587,14 @@ XTC_API int  xtc_xproc_child_main(int ctrl_fd, xtc_xproc_root_fn root_fn, void *
  *     xtc_app_registry), and without this nothing sent to that pid
  *     reaches the child.  XTC_APP_SHUTDOWN_MSG is forwarded either way.
  *
+ *     BYTES CROSS, NOT WHAT THEY WERE SENT AS (3.0).  An xtc_svr_cast or
+ *     xtc_fsm_send to the body reaches the child's root as a plain
+ *     message: a server there gets it in handle_info, where through
+ *     2026.12.31 handle_cast got it, and a machine drops it.  An
+ *     xtc_svr_call or xtc_fsm_call to the body times out, as it always
+ *     did, since a reply has no way back.  Send the child a plain message
+ *     and have it answer with xtc_xproc_parent_send.
+ *
  *     A DESCRIPTOR GOES WITH ITS MESSAGE.  A forwarded message that
  *     carries one (xtc_msg_info_t.fd) is sent with xtc_xproc_send_fd, so
  *     a request may name a fence, a step buffer or any other object by
