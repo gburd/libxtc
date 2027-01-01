@@ -30,6 +30,9 @@
  *	this suite returns MUNIT_SKIP cleanly.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* posix_openpt and friends, under -std=c11 */
+#endif
 #include "munit.h"
 #include "xtc_int.h"
 #include "xtc_tls.h"
@@ -50,6 +53,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <sys/ioctl.h>    /* TIOCSCTTY */
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
@@ -77,6 +81,8 @@ static char TEST_SNI_CERT_BUF[256];
 static char TEST_SNI_KEY_BUF[256];
 static char TEST_PSS_CERT_BUF[256];
 static char TEST_PSS_KEY_BUF[256];
+static char TEST_ENC_CERT_BUF[256];
+static char TEST_ENC_KEY_BUF[256];
 
 static void
 __m18_paths_init(void)
@@ -95,6 +101,8 @@ __m18_paths_init(void)
 	(void)snprintf(TEST_SNI_KEY_BUF, sizeof TEST_SNI_KEY_BUF, "%s/xtc-tls2-%ld-sni-key.pem", td, pid);
 	(void)snprintf(TEST_PSS_CERT_BUF, sizeof TEST_PSS_CERT_BUF, "%s/xtc-tls2-%ld-pss-cert.pem", td, pid);
 	(void)snprintf(TEST_PSS_KEY_BUF, sizeof TEST_PSS_KEY_BUF, "%s/xtc-tls2-%ld-pss-key.pem", td, pid);
+	(void)snprintf(TEST_ENC_CERT_BUF, sizeof TEST_ENC_CERT_BUF, "%s/xtc-tls2-%ld-enc-cert.pem", td, pid);
+	(void)snprintf(TEST_ENC_KEY_BUF, sizeof TEST_ENC_KEY_BUF, "%s/xtc-tls2-%ld-enc-key.pem", td, pid);
 }
 
 /* -------------------------------------------------------------------------
@@ -119,11 +127,16 @@ __m18_paths_init(void)
 #define TEST_PSS_CERT ((const char *)TEST_PSS_CERT_BUF)
 #define TEST_PSS_KEY ((const char *)TEST_PSS_KEY_BUF)
 #define SNI_HOSTNAME    "tenant.example"
+/* A certificate whose key file is encrypted with ENC_PASSPHRASE. */
+#define TEST_ENC_CERT ((const char *)TEST_ENC_CERT_BUF)
+#define TEST_ENC_KEY ((const char *)TEST_ENC_KEY_BUF)
+#define ENC_PASSPHRASE  "xtc-test"
 
-/* Generate a self-signed RSA-2048 cert+key via the openssl CLI.
- * Returns 0 on success. */
+/* Generate a self-signed RSA-2048 cert+key via the openssl CLI, the key
+ * file protected as `keyopt' says.  Returns 0 on success. */
 static int
-generate_cert(const char *cert_path, const char *key_path, const char *cn)
+generate_cert_opt(const char *cert_path, const char *key_path, const char *cn,
+                  const char *keyopt)
 {
     char cmd[1024];
     char cnf_path[300];   /* path buffers are 256; +".cnf" */
@@ -141,12 +154,18 @@ generate_cert(const char *cert_path, const char *key_path, const char *cn)
         fclose(cnf_fp);
     }
     snprintf(cmd, sizeof(cmd),
-             "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+             "openssl req -x509 -newkey rsa:2048 %s -days 1 "
              "-config %s -keyout %s -out %s -subj /CN=%s 2>/dev/null",
-             cnf_path, key_path, cert_path, cn);
+             keyopt, cnf_path, key_path, cert_path, cn);
     int rc = system(cmd);
     (void)unlink(cnf_path);
     return rc;
+}
+
+static int
+generate_cert(const char *cert_path, const char *key_path, const char *cn)
+{
+    return generate_cert_opt(cert_path, key_path, cn, "-nodes");
 }
 
 /* Generate an RSA-PSS-signed self-signed cert whose message digest is
@@ -1689,6 +1708,69 @@ test_server_crl_not_ignored(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_encrypted_key_no_prompt:
+ *   An encrypted key_file with no passphrase_cb fails the create.  It must
+ *   not ask for the passphrase: a server started from a terminal would
+ *   wait there for good.  A library asks on the controlling terminal, so
+ *   the create runs in a child that has one, a pty nobody types on.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_encrypted_key_no_prompt(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    struct pollfd  pfd;
+    const char    *tty;
+    char           buf[256];
+    pid_t          pid;
+    int            m, s, st, rc, done[2];
+
+    (void)params;
+    (void)data;
+
+    if ((m = posix_openpt(O_RDWR | O_NOCTTY)) < 0)
+        return MUNIT_SKIP;   /* no ptys here */
+    if (grantpt(m) != 0 || unlockpt(m) != 0 || (tty = ptsname(m)) == NULL) {
+        (void)close(m);
+        return MUNIT_SKIP;
+    }
+    munit_assert_int(pipe(done), ==, 0);
+    o.cert_file = TEST_ENC_CERT;
+    o.key_file  = TEST_ENC_KEY;
+    if ((pid = fork()) == 0) {
+        (void)close(done[0]);
+        if (setsid() < 0 || (s = open(tty, O_RDWR)) < 0)
+            _exit(3);
+#if defined(TIOCSCTTY)
+        (void)ioctl(s, TIOCSCTTY, 0);
+#endif
+        (void)dup2(s, 0);
+        (void)dup2(s, 2);
+        rc = xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx);
+        _exit(rc == XTC_E_INVAL && ctx == NULL ? 0 : 4);
+    }
+    munit_assert_int(pid, >, 0);
+    (void)close(done[1]);
+
+    /* The child's end of the pipe closes when it exits. */
+    pfd.fd = done[0];
+    pfd.events = POLLIN;
+    rc = poll(&pfd, 1, 10000);
+    if (rc == 0)
+        (void)kill(pid, SIGKILL);   /* it is waiting for a passphrase */
+    munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+    /* ... and it wrote nothing to the terminal. */
+    munit_assert_int(set_nonblock(m), ==, 0);
+    munit_assert_int((int)read(m, buf, sizeof buf), <=, 0);
+    (void)close(m);
+    (void)close(done[0]);
+    munit_assert_int(rc, ==, 1);
+    munit_assert_true(WIFEXITED(st));
+    munit_assert_int(WEXITSTATUS(st), ==, 0);
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -1705,6 +1787,9 @@ suite_setup(const MunitParameter params[], void *user_data)
         return NULL;
     if (generate_cert(TEST_FAKE_CA, TEST_FAKE_KEY, "xtc-client") != 0)
         return NULL;
+    if (generate_cert_opt(TEST_ENC_CERT, TEST_ENC_KEY, "localhost",
+                          "-passout pass:" ENC_PASSPHRASE) != 0)
+        return NULL;
     return (void *)(uintptr_t)1;   /* non-NULL: setup succeeded */
 }
 
@@ -1720,6 +1805,8 @@ suite_teardown(void *fixture)
     unlink(TEST_SNI_KEY);
     unlink(TEST_FAKE_CA);
     unlink(TEST_FAKE_KEY);
+    unlink(TEST_ENC_CERT);
+    unlink(TEST_ENC_KEY);
 }
 
 /* =========================================================================
@@ -2368,6 +2455,8 @@ static MunitTest tests[] = {
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/crl_not_ignored",      test_server_crl_not_ignored,     suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
+    { "/encrypted_key_no_prompt", test_server_encrypted_key_no_prompt,
+      suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

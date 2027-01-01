@@ -662,13 +662,12 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 #endif
 
 	/* ---- Passphrase callback for an encrypted key (must be set before
-	 * the key load below). ---- */
-	if (opts->passphrase_cb != NULL) {
-		c->passphrase_cb       = opts->passphrase_cb;
-		c->passphrase_userdata = opts->passphrase_userdata;
-		SSL_CTX_set_default_passwd_cb(c->ssl_ctx, passphrase_shim);
-		SSL_CTX_set_default_passwd_cb_userdata(c->ssl_ctx, c);
-	}
+	 * the key load below).  Set even when the caller has none: without
+	 * one OpenSSL prompts on the terminal and waits. ---- */
+	c->passphrase_cb       = opts->passphrase_cb;
+	c->passphrase_userdata = opts->passphrase_userdata;
+	SSL_CTX_set_default_passwd_cb(c->ssl_ctx, passphrase_shim);
+	SSL_CTX_set_default_passwd_cb_userdata(c->ssl_ctx, c);
 
 	/* ---- Certificate (PEM chain file) ---- */
 	if (opts->cert_file != NULL) {
