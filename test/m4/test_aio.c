@@ -661,6 +661,100 @@ test_aio_offload_offsets(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if !defined(_WIN32)
+/*
+ * An offset past 4 GiB reaches the system call whole.  Where off_t was 32
+ * bits (a 32-bit Linux build without _FILE_OFFSET_BITS) the library cast
+ * it, so the write landed on the low 32 bits of its offset and returned
+ * XTC_OK.  The file is sparse.  Not on Windows: NTFS would write the 4 GiB
+ * of zeros, and the offset there is not an off_t.
+ */
+#define FAR_LOW  ((int64_t)4096)
+#define FAR_HIGH (((int64_t)4 << 30) + FAR_LOW)
+
+struct far_ctx {
+	int fd;
+	int bad;            /* calls that failed or moved a short count */
+	char low[2][4];     /* what FAR_LOW holds after each far write */
+	char high[2][4];
+};
+
+static void
+far_proc(void *arg)
+{
+	struct far_ctx *c = arg;
+	size_t n = 0;
+
+	c->bad += xtc_aio_pwrite(c->fd, "AAAA", 4, FAR_LOW, &n) != XTC_OK ||
+	    n != 4;
+	c->bad += xtc_aio_pwrite(c->fd, "BBBB", 4, FAR_HIGH, &n) != XTC_OK ||
+	    n != 4;
+	c->bad += xtc_aio_pread(c->fd, c->low[0], 4, FAR_LOW, &n) != XTC_OK ||
+	    n != 4;
+	c->bad += xtc_aio_pread(c->fd, c->high[0], 4, FAR_HIGH, &n) != XTC_OK ||
+	    n != 4;
+	/* The blocking calls make the same cast. */
+	c->bad += xtc_fs_pwrite(c->fd, "CCCC", 4, FAR_HIGH, &n) != XTC_OK ||
+	    n != 4;
+	c->bad += xtc_fs_pread(c->fd, c->low[1], 4, FAR_LOW, &n) != XTC_OK ||
+	    n != 4;
+	c->bad += xtc_fs_pread(c->fd, c->high[1], 4, FAR_HIGH, &n) != XTC_OK ||
+	    n != 4;
+}
+
+static MunitResult
+run_far_offset(int force_offload)
+{
+	xtc_loop_t *loop = NULL;
+	struct far_ctx c;
+	char tmpdir[512], path[600];
+	int64_t size = -1, cut = -1;
+
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(path, sizeof path, "%s/xtc_aio_far_%d", tmpdir, (int)getpid());
+	munit_assert_int(xtc_fs_open(path, XTC_FS_READ | XTC_FS_WRITE |
+	    XTC_FS_CREATE | XTC_FS_TRUNC, &c.fd), ==, XTC_OK);
+
+	__xtc_aio_force_offload(force_offload);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, far_proc, &c, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	__xtc_aio_force_offload(0);
+
+	(void)xtc_fs_fsize(c.fd, &size);
+	(void)xtc_fs_ftruncate(c.fd, FAR_HIGH + 1);
+	(void)xtc_fs_fsize(c.fd, &cut);
+	munit_assert_int(xtc_fs_close(c.fd), ==, XTC_OK);
+	(void)xtc_fs_unlink(path);
+
+	munit_assert_int(c.bad, ==, 0);
+	munit_assert_memory_equal(4, c.low[0], "AAAA");
+	munit_assert_memory_equal(4, c.high[0], "BBBB");
+	munit_assert_memory_equal(4, c.low[1], "AAAA");
+	munit_assert_memory_equal(4, c.high[1], "CCCC");
+	munit_assert_int64(size, ==, FAR_HIGH + 4);
+	munit_assert_int64(cut, ==, FAR_HIGH + 1);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_far_offset(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_far_offset(0);
+}
+
+static MunitResult
+test_aio_far_offset_offload(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	return run_far_offset(1);
+}
+#endif
+
 #if defined(_WIN32)
 /*
  * The same blocks through a descriptor whose handle was opened with
@@ -2036,6 +2130,8 @@ static MunitTest tests[] = {
 	{ "/vec_roundtrip",     test_aiov_roundtrip,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/vec_roundtrip_offload", test_aiov_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/vec_bounds",        test_aiov_bounds,           NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/far_offset",        test_aio_far_offset,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/far_offset_offload", test_aio_far_offset_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns",                test_aio_ns,                NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ns_offload",        test_aio_ns_offload,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(__linux__)
