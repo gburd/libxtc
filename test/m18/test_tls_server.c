@@ -1572,6 +1572,91 @@ test_server_verify_modes(const MunitParameter params[], void *data)
 }
 
 /* -------------------------------------------------------------------------
+ * test_server_first_io_checks_client:
+ *   As test_tls_client's first_io_checks_name, for the server: a handshake
+ *   that a read or a write runs must refuse the client certificates that
+ *   xtc_tls_handshake refuses.
+ * ----------------------------------------------------------------------- */
+static int
+serve_by_io(const xtc_tls_opts_t *o, int read_first)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    struct client_args ca;
+    struct pollfd  pfd;
+    pthread_t      tid;
+    char           rbuf[CLIENT_MSG_LEN];
+    size_t         n;
+    int            sv[2], rc = XTC_OK;
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
+                     XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
+    memset(&ca, 0, sizeof ca);
+    ca.fd = sv[1];
+    munit_assert_int(pthread_create(&tid, NULL, client_thread_with_cert,
+                     &ca), ==, 0);
+
+    /* The client waits for the server to speak, so a read that got through
+     * the handshake waits for good: give it half a second. */
+    while (read_first) {
+        if ((rc = xtc_tls_read(tls, rbuf, sizeof rbuf, &n)) != XTC_E_AGAIN)
+            break;
+        pfd.fd = sv[0];
+        pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+        if (poll(&pfd, 1, 500) <= 0) {
+            rc = XTC_OK;
+            break;
+        }
+    }
+    if (rc == XTC_OK)
+        rc = tls_write_all(tls, sv[0], "hello", CLIENT_MSG_LEN, 5000);
+    if (rc == XTC_OK)
+        rc = tls_read_exact(tls, sv[0], rbuf, CLIENT_MSG_LEN, 5000);
+    (void)shutdown(sv[0], SHUT_WR);   /* the client reads EOF */
+    (void)pthread_join(tid, NULL);
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    return rc;
+}
+
+static MunitResult
+test_server_first_io_checks_client(const MunitParameter params[], void *data)
+{
+    static const xtc_tls_verify_mode_t vm[] = {
+        XTC_TLS_VERIFY_REQUEST, XTC_TLS_VERIFY_REQUIRE
+    };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    int i, ran = 0;
+
+    (void)params;
+    (void)data;
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    for (i = 0; i < 8; i++) {
+        o.verify_peer_mode = vm[i >> 2];
+        o.max_version = i & 2 ? XTC_TLS_VER_12 : 0;
+        o.ca_file = TEST_FAKE_CA;    /* did not issue the client's */
+        munit_assert_int(serve_by_io(&o, i & 1), !=, XTC_OK);
+        /* The control, where a read or a write runs the handshake. */
+        o.ca_file = TEST_CLI_CERT;
+        ran += serve_by_io(&o, i & 1) == XTC_OK;
+    }
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    munit_assert_int(ran, ==, 0);
+    return MUNIT_SKIP;   /* it fails both calls: nothing to check */
+#else
+    munit_assert_int(ran, ==, 8);
+    return MUNIT_OK;
+#endif
+}
+
+/* -------------------------------------------------------------------------
  * test_server_version_floor:
  *   No backend's server accepts a TLS 1.0 or 1.1 client, and a version
  *   window is honoured at both ends.  Before, a GnuTLS server took both
@@ -2749,6 +2834,8 @@ static MunitTest tests[] = {
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/verify_modes",         test_server_verify_modes,        suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
+    { "/first_io_checks_client", test_server_first_io_checks_client,
+      suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,

@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): a TLS handshake started by a read or a write skipped a check
+
+On two backends part of the peer's check was in `xtc_tls_handshake`
+only, and a program that called `xtc_tls_write` or `xtc_tls_read` on a
+new connection ran the handshake without it.  The header did not say that
+`xtc_tls_handshake` has to come first.
+
+- On wolfSSL the name given to `xtc_tls_set_hostname` was neither sent
+  nor checked, so a client set to one name completed with a server whose
+  certificate was for another.  The chain was still checked.
+- On mbedTLS a server with `XTC_TLS_VERIFY_REQUEST` accepted a client
+  whose certificate did not verify, which that mode refuses.
+  `XTC_TLS_VERIFY_REQUIRE` was not affected.
+
+Both measured at TLS 1.2 and 1.3.  Reads and writes now go through the
+same steps.  On OpenSSL, LibreSSL, and BoringSSL they always did, and
+GnuTLS and SChannel fail a read or a write before the handshake is done.
+A wolfSSL name that could not be applied is also no longer skipped when
+the call is repeated.  2.9.1 and 2.1.15 have the defect.
+
+`test_tls_client` `/first_io_checks_name` fails on the old code on
+wolfSSL, and `test_tls_server` `/first_io_checks_client` on mbedTLS.
+
 ## FIXED (main, 2.9.2): an OpenSSL context from NULL opts missed part of the hardening
 
 `xtc_tls_ctx_create(role, NULL, ...)` returned a context without two of
