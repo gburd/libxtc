@@ -17,13 +17,18 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#if !defined(_WIN32)
+#include <pthread.h>      /* /busy_wide: the waking thread */
+#endif
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_async.h"     /* xtc_yield_if_due */
 #include "xtc_fs.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_aio.h"
+#include "xtc_io.h"        /* xtc_io_backend_name */
 #include "aio_int.h"        /* __xtc_aio_force_offload (internal test hook) */
 
 #define AIO_LEN 8192
@@ -397,6 +402,360 @@ test_aio_timer_churn(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A loop whose fiber computes for BUSY_RUN_NS at a time still polls after
+ * such a run, not after 64 of them: a fiber that writes a file and one that
+ * sleeps 1 ms at a time both make a step every run or two.  Polled by count
+ * alone each step took 64 runs, 0.64 s (from a report: a query that spilled
+ * to disk beside one that computed wrote 12 kB/s and took over a minute to
+ * cancel).
+ *
+ * The fiber makes BUSY_SHORT short runs first, so that the loop has stopped
+ * looking at the clock after each run and has to notice that they turn
+ * long, which takes it up to 8 runs.  On the second pass the loop has a
+ * yield budget, which it notices by another way, and the fiber computes
+ * until xtc_yield_if_due() yields for it, as the report's did.
+ *
+ * Progress is counted in runs, not in time, so a slow host does not matter.
+ * A write may need the disk or a pool thread as well, so its bound is wide;
+ * a sleep needs only the loop.
+ */
+#define BUSY_SHORT    2000
+#define BUSY_RUN_NS   (10LL * 1000 * 1000)
+#define BUSY_STEPS    10
+#define BUSY_MAX_WR   80   /* runs for all the writes */
+#define BUSY_MAX_SL   30   /* and for all the sleeps: 10 to 20 */
+#define BUSY_BOUND_NS (30LL * 1000 * 1000 * 1000)
+static int g_busy_left, g_busy_budget, g_busy_fd;
+static int g_busy_runs, g_busy_wrote_at, g_busy_slept_at;
+
+static void
+busy_writer(void *arg)
+{
+	int i, ok = 1;
+	unsigned char buf[8192];
+	(void)arg;
+	memset(buf, 0x5a, sizeof buf);
+	for (i = 0; i < BUSY_STEPS && ok; i++)
+		ok = xtc_aio_pwrite(g_busy_fd, buf, (uint32_t)sizeof buf,
+		    (int64_t)i * (int64_t)sizeof buf) == (int)sizeof buf;
+	g_busy_wrote_at = ok ? g_busy_runs : -1;
+	g_busy_left--;
+}
+
+static void
+busy_sleeper(void *arg)
+{
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_STEPS; i++)
+		(void)xtc_proc_sleep(1000 * 1000);
+	g_busy_slept_at = g_busy_runs;
+	g_busy_left--;
+}
+
+static void
+busy_compute(void *arg)
+{
+	xtc_loop_t *loop = arg;
+	int64_t t0, start;
+	int i;
+
+	for (i = 0; i < BUSY_SHORT; i++)
+		xtc_yield();
+	munit_assert_int(xtc_proc_spawn(loop, busy_writer, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, busy_sleeper, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	start = xtc_clock_mono();
+	while (g_busy_left > 0 && xtc_clock_mono() - start < BUSY_BOUND_NS) {
+		if (g_busy_budget) {
+			g_busy_runs += xtc_yield_if_due();
+			continue;
+		}
+		t0 = xtc_clock_mono();
+		while (xtc_clock_mono() - t0 < BUSY_RUN_NS)
+			;
+		g_busy_runs++;
+		xtc_yield();
+	}
+}
+
+static MunitResult
+test_aio_busy_runs(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	char tmpdir[512], tmpl[600];
+	(void)p; (void)d;
+
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	for (g_busy_budget = 0; g_busy_budget < 2; g_busy_budget++) {
+		snprintf(tmpl, sizeof tmpl, "%s/xtc_aio4_XXXXXX", tmpdir);
+		g_busy_fd = mkstemp(tmpl);
+		munit_assert_int(g_busy_fd, >=, 0);
+		g_busy_left = 2;
+		g_busy_runs = 0;
+		g_busy_wrote_at = g_busy_slept_at = -1;
+		munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+		if (g_busy_budget)
+			xtc_yield_set_budget(loop, BUSY_RUN_NS);
+		munit_assert_int(xtc_proc_spawn(loop, busy_compute, loop, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		(void)xtc_loop_fini(loop);
+		close(g_busy_fd);
+		unlink(tmpl);
+		munit_logf(MUNIT_LOG_INFO, "budget %d: %d writes in %d runs, "
+		    "%d sleeps in %d runs", g_busy_budget, BUSY_STEPS,
+		    g_busy_wrote_at, BUSY_STEPS, g_busy_slept_at);
+		munit_assert_int(g_busy_left, ==, 0);
+		munit_assert_int(g_busy_wrote_at, >=, 0);
+		munit_assert_int(g_busy_wrote_at, <=, BUSY_MAX_WR);
+		munit_assert_int(g_busy_slept_at, <=, BUSY_MAX_SL);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * What one poll after a long run has to take in, all of it ready during
+ * that run, and how many runs each takes to be served.  As in /busy_runs,
+ * progress is counted in runs of 10 ms.
+ *
+ *   wake    a plain thread wakes a parked proc.  The wake waits in the
+ *           loop's inbox; taken in only by the next step, it found the
+ *           computing fiber queued ahead of it, two runs each.  The
+ *           computing fiber asks for the wake, so that the proc has
+ *           parked by then (this line does not store a wake that comes
+ *           before the park), and its run lasts until the wake is made.
+ *   pipes   WIDE_PIPES fds become ready at once.  A poll returns up to 16
+ *           events; one poll per long run served the last ones after 5.
+ *   direct  WIDE_WRITERS direct writes are in flight at once (io_uring,
+ *           which defers submission).  All but the first stayed queued
+ *           during a long run and completed during the next, two runs
+ *           each.  Direct, because a buffered write completes when it is
+ *           submitted.  Left out on a disk that needs more than a quarter
+ *           of a run for one.
+ */
+#if !defined(_WIN32)
+#define WIDE_STEPS   10
+#define WIDE_MAX     15   /* runs for WIDE_STEPS steps: 10 or 11 */
+#define WIDE_PIPES   80
+#define WIDE_WRITERS 4
+static int g_wide_left, g_wide_runs, g_wide_at, g_wide_fd;
+static int g_wide_pipe[WIDE_PIPES][2];
+static xtc_pid_t g_wide_pid;
+static int g_wide_bad, g_wide_waits;
+static atomic_int g_wide_wake, g_wide_stop;
+
+static void
+wide_compute(void *arg)
+{
+	int64_t t0, start = xtc_clock_mono();
+	(void)arg;
+	while (g_wide_left > 0 && xtc_clock_mono() - start < BUSY_BOUND_NS) {
+		t0 = xtc_clock_mono();
+		if (g_wide_waits) {
+			g_wide_waits = 0;
+			atomic_store(&g_wide_wake, 1);
+		}
+		while (xtc_clock_mono() - t0 < BUSY_RUN_NS ||
+		    (atomic_load(&g_wide_wake) &&
+		     xtc_clock_mono() - start < BUSY_BOUND_NS))
+			;
+		g_wide_runs++;
+		xtc_yield();
+	}
+}
+
+/* A proc of the case is done: remember the run the last one ended in. */
+static void
+wide_done(void)
+{
+	g_wide_at = g_wide_runs;
+	g_wide_left--;
+}
+
+static void *
+wide_waker(void *arg)
+{
+	(void)arg;
+	while (!atomic_load(&g_wide_stop)) {
+		if (atomic_load(&g_wide_wake)) {
+			(void)xtc_proc_wake(g_wide_pid);
+			atomic_store(&g_wide_wake, 0);
+		}
+		(void)usleep(200);
+	}
+	return NULL;
+}
+
+static void
+wide_sleeper(void *arg)
+{
+	uint32_t rev;
+	int i;
+	(void)arg;
+	g_wide_pid = xtc_self();
+	for (i = 0; i < WIDE_STEPS; i++) {
+		g_wide_waits = 1;
+		rev = 0;
+		if (xtc_proc_wait_fd(g_wide_pipe[0][0], XTC_IO_READABLE, -1,
+		    &rev) != XTC_OK || rev != 0)
+			g_wide_bad++;
+	}
+	wide_done();
+}
+
+static void
+wide_reader(void *arg)
+{
+	int fd = g_wide_pipe[(int)(intptr_t)arg][0];
+	uint32_t rev;
+	char c;
+	if (xtc_proc_wait_fd(fd, XTC_IO_READABLE, -1, &rev) != XTC_OK ||
+	    read(fd, &c, 1) != 1)
+		g_wide_bad++;
+	wide_done();
+}
+
+/* Makes every pipe ready at once, and counts runs from there. */
+static void
+wide_pipe_writer(void *arg)
+{
+	int i;
+	(void)arg;
+	(void)xtc_proc_sleep(5 * 1000 * 1000);   /* the readers have parked */
+	for (i = 0; i < WIDE_PIPES; i++)
+		if (write(g_wide_pipe[i][1], "x", 1) != 1)
+			g_wide_bad++;
+	g_wide_runs = 0;
+	wide_done();
+}
+
+#if defined(__linux__)
+static void
+wide_direct_writer(void *arg)
+{
+	int64_t off = (int64_t)(intptr_t)arg * 4096;
+	void *b = NULL;
+	int i;
+	if (posix_memalign(&b, 4096, 4096) != 0) {
+		g_wide_bad++;
+		wide_done();
+		return;
+	}
+	memset(b, 0x5a, 4096);
+	for (i = 0; i < WIDE_STEPS; i++)
+		if (xtc_aio_pwrite(g_wide_fd, b, 4096, off) != 4096)
+			g_wide_bad++;
+	free(b);
+	wide_done();
+}
+
+/* The slowest of ten lone direct writes to fd, or -1 without direct I/O. */
+static int64_t
+wide_direct_ns(int fd)
+{
+	int64_t t0, worst = 0;
+	void *b = NULL;
+	int i;
+	if (fcntl(fd, F_SETFL, O_DIRECT) != 0 ||
+	    posix_memalign(&b, 4096, 4096) != 0)
+		return -1;
+	memset(b, 0x5a, 4096);
+	for (i = 0; i < 10 && worst >= 0; i++) {
+		t0 = xtc_clock_mono();
+		if (pwrite(fd, b, 4096, (off_t)(i % WIDE_WRITERS) * 4096) !=
+		    4096)
+			worst = -1;
+		else if (xtc_clock_mono() - t0 > worst)
+			worst = xtc_clock_mono() - t0;
+	}
+	free(b);
+	return worst;
+}
+#endif
+
+/* Run wide_compute beside n procs of fn and return the runs they took. */
+static int
+wide_run(xtc_proc_fn fn, int n, xtc_proc_fn extra)
+{
+	xtc_loop_t *loop = NULL;
+	int i;
+	g_wide_left = n + (extra != NULL);
+	g_wide_runs = g_wide_bad = 0;
+	g_wide_at = -1;
+	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, wide_compute, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	for (i = 0; i < n; i++)
+		munit_assert_int(xtc_proc_spawn(loop, fn, (void *)(intptr_t)i,
+		    NULL, NULL), ==, XTC_OK);
+	if (extra != NULL)
+		munit_assert_int(xtc_proc_spawn(loop, extra, NULL, NULL, NULL),
+		    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	(void)xtc_loop_fini(loop);
+	munit_assert_int(g_wide_left, ==, 0);
+	munit_assert_int(g_wide_bad, ==, 0);
+	return g_wide_at;
+}
+
+static MunitResult
+test_aio_busy_wide(const MunitParameter p[], void *d)
+{
+#if defined(__linux__)
+	char tmpdir[512], tmpl[600];
+	int64_t took;
+#endif
+	pthread_t waker;
+	int i, runs;
+	(void)p; (void)d;
+
+	for (i = 0; i < WIDE_PIPES; i++)
+		munit_assert_int(pipe(g_wide_pipe[i]), ==, 0);
+
+	atomic_store(&g_wide_stop, 0);
+	atomic_store(&g_wide_wake, 0);
+	munit_assert_int(pthread_create(&waker, NULL, wide_waker, NULL), ==, 0);
+	runs = wide_run(wide_sleeper, 1, NULL);
+	atomic_store(&g_wide_stop, 1);
+	munit_assert_int(pthread_join(waker, NULL), ==, 0);
+	munit_logf(MUNIT_LOG_INFO, "%d wakes in %d runs", WIDE_STEPS, runs);
+	munit_assert_int(runs, <=, WIDE_MAX);
+
+	runs = wide_run(wide_reader, WIDE_PIPES, wide_pipe_writer);
+	munit_logf(MUNIT_LOG_INFO, "%d pipes in %d runs", WIDE_PIPES, runs);
+	munit_assert_int(runs, <=, 2);
+	for (i = 0; i < WIDE_PIPES; i++) {
+		close(g_wide_pipe[i][0]);
+		close(g_wide_pipe[i][1]);
+	}
+
+#if defined(__linux__)
+	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
+	snprintf(tmpl, sizeof tmpl, "%s/xtc_aio5_XXXXXX", tmpdir);
+	g_wide_fd = mkstemp(tmpl);
+	munit_assert_int(g_wide_fd, >=, 0);
+	took = strcmp(xtc_io_backend_name(), "uring") != 0 ? -1 :
+	    wide_direct_ns(g_wide_fd);
+	if (took >= 0 && took < BUSY_RUN_NS / 4) {
+		/* The disk can be slow once: the best of three. */
+		for (i = 0, runs = WIDE_MAX + 1; i < 3 && runs > WIDE_MAX; i++)
+			runs = wide_run(wide_direct_writer, WIDE_WRITERS, NULL);
+		munit_logf(MUNIT_LOG_INFO, "%d x %d direct writes in %d runs",
+		    WIDE_WRITERS, WIDE_STEPS, runs);
+		munit_assert_int(runs, <=, WIDE_MAX);
+	} else
+		munit_logf(MUNIT_LOG_INFO, "direct writes left out (%lld ns)",
+		    (long long)took);
+	close(g_wide_fd);
+	unlink(tmpl);
+#endif
+	return MUNIT_OK;
+}
+#endif
+
 static MunitTest tests[] = {
 	{ "/roundtrip",         test_aio_roundtrip,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/roundtrip_offload", test_aio_roundtrip_offload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -407,6 +766,10 @@ static MunitTest tests[] = {
 #endif
 	{ "/short_read",        test_aio_short_read,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timer_churn",       test_aio_timer_churn,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_runs",         test_aio_busy_runs,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if !defined(_WIN32)
+	{ "/busy_wide",         test_aio_busy_wide,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/aio", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

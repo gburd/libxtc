@@ -70,6 +70,11 @@ typedef void (*xtc_timer_fn)(void *user);
  * PUBLIC: int  xtc_timer_set __P((xtc_loop_t *, int64_t, xtc_timer_fn, void *, xtc_timer_t **));
  * PUBLIC: int  xtc_timer_cancel __P((xtc_timer_t *));
  * PUBLIC: int  xtc_timer_release __P((xtc_timer_t *));
+ *
+ * xtc_loop_run polls for I/O and fires due timers when its run queue is
+ * empty, and while tasks keep it busy after 64 runs or about 1 ms,
+ * whichever comes first.  It never interrupts a run, so a completion, a
+ * ready fd, or a due timer waits at least for the run in progress.
  */
 XTC_API int  xtc_loop_init(xtc_loop_t **out);
 XTC_API int  xtc_loop_fini(xtc_loop_t *loop);

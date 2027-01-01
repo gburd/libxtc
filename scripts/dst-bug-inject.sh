@@ -119,6 +119,8 @@ write_cases() {
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
 		"229;test_sim_svr_full;0;1;a call was never answered" \
 		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
+		"310;test_sim_sched;0;0;a compute fiber held a timer" \
+		"311;test_sim_sched;0;0;a compute fiber held a timer" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
@@ -200,6 +202,11 @@ write_cases() {
 # 291 TNT_STOP_UNLATCHED tnt.c's xtc_tnt_stop does not record a request
 #               that finds no running system -> a stop made before the
 #               run stops that run
+# 310 POLL_RUNS_ONLY loop.c counts the runs between two fairness polls and
+#               not their time -> a due timer is served
+#               when the run they came due in ends, however long runs are
+# 311 POLL_AFTER_REQUEUE loop.c polls after it has queued the fiber whose
+#               long run just ended -> what the poll wakes runs before it
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a timed wait off a fiber reads the wall

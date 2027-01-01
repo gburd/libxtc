@@ -62,6 +62,9 @@ struct xtc_task {
 	 * by the scheduler when loop->yield_budget_ns > 0.  xtc_yield_check
 	 * compares against it; 0 means not yet recorded this quantum. */
 	int64_t      run_start_ns;
+	/* The time bound between two polls had passed when this task's last
+	 * run ended, so its next run may be long too (loop.c). */
+	int          ran_long;
 	/* Pinned tasks run only on their home loop -- they go on the
 	 * owner-only FIFO, never the stealable deque.  Used for explicit
 	 * placement (xtc_exec_spawn_on) and for processes, which keep a
@@ -425,12 +428,21 @@ struct xtc_loop {
 	_Atomic uint64_t n_tasks_run;
 	_Atomic uint64_t n_steals;
 
-	/* I/O fairness: counts task runs since the last I/O poll.  When the
+	/* I/O fairness: what has passed since the last I/O poll.  When the
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
-	 * poll I/O and parked completions would starve.  Every
-	 * IO_FAIRNESS_QUANTUM runs the step does a non-blocking poll. */
+	 * poll I/O and parked completions would starve.  The step polls,
+	 * without blocking, after IO_FAIRNESS_QUANTUM runs or about
+	 * IO_FAIRNESS_NS, whichever comes first (loop.c __poll_due).
+	 *
+	 * poll_ns is when the last poll ended; under the simulator it is the
+	 * virtual time spent inside runs since then, because the virtual
+	 * clock also jumps between runs.  poll_slow is above 0 while some
+	 * runs are long, so that the clock is read after each (loop.c
+	 * __poll_done). */
 	unsigned int     runs_since_poll;
+	int              poll_slow;
+	int64_t          poll_ns;
 
 	/* --- sched (fix155): owner-written, kept off the producer-written
 	 * inbox line ---
@@ -673,8 +685,14 @@ void __xtc_io_owner_leave(xtc_io_t *io);
 void __xtc_io_aio_drain(xtc_io_t *io);
 /* io_uring only (submission is deferred to the poll): submit the io's
  * queued SQEs now.  Owner thread only; a no-op otherwise.  The loop calls
- * it after a yield and every few runs (io_uring.c __submit_wait). */
+ * it after a yield, every few runs, and before a run that may be long
+ * (io_uring.c __submit_wait). */
 void __xtc_io_flush(xtc_io_t *io);
+/* A driver starts to run the loop, and the loop's poll has ended after a
+ * wait: the time bound on the next fairness poll counts from now.  Owner
+ * thread only. */
+void __xtc_loop_poll_begin(xtc_loop_t *loop);
+void __xtc_loop_polled(xtc_loop_t *loop);
 
 /* Implemented in proc.c.  Called from loop_fini to release the
  * proc-table side struct hashed against this loop pointer.  Must be
