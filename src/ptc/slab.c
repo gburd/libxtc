@@ -1377,8 +1377,8 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 		mag = __tls_mag_for(s);
 		if (XTC_LIKELY(mag != NULL)) {
 			if (XTC_UNLIKELY(mag->slots == NULL)) {
-				/* The array's destructor is armed by
-				 * __posix_thread_mags when it allocates it. */
+				/* Freed by the thread's exit destructor, which
+				 * __tls_mags_create arms. */
 				int mrc;
 				__os_alloc_unowned_enter();   /* the cache's */
 				mrc = __os_calloc((size_t)s->opts.magazine_size,
