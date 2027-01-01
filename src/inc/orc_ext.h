@@ -17,6 +17,7 @@ int xtc_tnt_start __P((const xtc_tnt_spec_t *));
 uint8_t xtc_tnt_shard_id __P((void));
 void *xtc_tnt_recv_take __P((xtc_tnt_message_t *));
 void *xtc_tnt_scratch_arena __P((size_t));
+void __xtc_sup_loop_gone __P((xtc_supervisor_t *));
 void xtc_tnt_register_timer __P((uint64_t, uint16_t));
 void xtc_tnt_stop __P((void));
 xtc_svr_call_t *xtc_svr_call_save __P((const xtc_svr_call_t *));

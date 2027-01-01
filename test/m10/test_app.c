@@ -12,6 +12,7 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_alloc_audit.h"
 #include "xtc_app.h"
 #include "xtc_proc.h"
 #include "xtc_int.h"
@@ -839,6 +840,157 @@ test_app_giveup_returns(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- destroy with no thread running the app's loop (davros report 69) ---- */
+
+/*
+ * xtc_app_destroy on an app that owns its loop, while no thread runs
+ * it.  The root supervisor exits on its own fiber, so one that has not
+ * exited by then never will: the destroy must not wait its 5 s for it,
+ * and must free it.  The cases are what came between xtc_app_start and
+ * the destroy.
+ */
+enum {
+	UD_RAN,      /* a run ended by xtc_app_stop: the control */
+	UD_NORUN,    /* nothing */
+	UD_STOPONLY, /* xtc_app_stop, and no run */
+	UD_LOOPSTOP, /* a run on a loop stopped before its first step */
+	UD_MIDSTOP,  /* a run whose loop a proc stopped under the supervisor */
+	UD_MIDGROUP, /* the same, inside a group restart's cleanup wait */
+	UD_MIDEXIT,  /* the same, inside the cleanup wait of its stop */
+	UD_NORUN2,   /* nothing, on an app that owns an executor */
+	UD_BADSTART, /* an xtc_app_start that failed */
+	UD_CASES
+};
+static xtc_app_t *g_ud_app;
+static _Atomic int g_ud_ran, g_ud_crashed;
+
+static void
+ud_kid(void *arg)
+{
+	void *m;
+	size_t s;
+	(void)arg;
+	(void)atomic_fetch_add(&g_ud_ran, 1);
+	for (;;)
+		if (xtc_recv(&m, &s, -1) == XTC_OK)
+			__os_free(m);
+}
+
+/* Masked forever, so a group restart's kill of it is deferred and the
+ * supervisor stays in its cleanup wait. */
+static void
+ud_masked(void *arg)
+{
+	(void)xtc_mask_enter();
+	ud_kid(arg);
+}
+
+/* Crashes once the masked sibling is up: a one_for_all restart. */
+static void
+ud_crasher(void *arg)
+{
+	(void)arg;
+	while (atomic_load(&g_ud_ran) == 0)
+		(void)xtc_proc_sleep(1 * MS);
+	atomic_store(&g_ud_crashed, 1);
+	(void)xtc_exit_self(7);
+}
+
+/* Ends the run once the child is up: stops the app, or (UD_MIDSTOP) the
+ * loop under the supervisor, or (UD_MIDGROUP, UD_MIDEXIT) the loop once
+ * the supervisor is waiting for the masked child. */
+static void
+ud_stopper(void *arg)
+{
+	int how = (int)(intptr_t)arg;
+	_Atomic int *up = how == UD_MIDGROUP ? &g_ud_crashed : &g_ud_ran;
+	while (atomic_load(up) == 0)
+		(void)xtc_proc_sleep(1 * MS);
+	if (how == UD_RAN || how == UD_MIDEXIT)
+		(void)xtc_app_stop(g_ud_app);
+	if (how == UD_MIDGROUP || how == UD_MIDEXIT)
+		(void)xtc_proc_sleep(20 * MS);
+	if (how != UD_RAN)
+		(void)xtc_loop_stop(xtc_app_loop(g_ud_app));
+}
+
+/* One case; returns how long xtc_app_destroy took. */
+static int64_t
+ud_run(int how)
+{
+	xtc_app_opts_t ao = XTC_APP_OPTS_DEFAULT;
+	xtc_sup_opts_t so = XTC_SUP_OPTS_DEFAULT;
+	xtc_child_spec_t kids[2] = { XTC_CHILD_SPEC_INIT, XTC_CHILD_SPEC_INIT };
+	xtc_loop_t *loop;
+	int64_t t0 = 0, t1 = 0;
+	int masked = how == UD_MIDGROUP || how == UD_MIDEXIT;
+	int ran = how == UD_RAN || how == UD_MIDSTOP || masked;
+	int rc;
+
+	atomic_store(&g_ud_ran, 0);
+	atomic_store(&g_ud_crashed, 0);
+	ao.no_tuning_check = 1;
+	if (how == UD_NORUN2)
+		ao.n_loops = 2;
+	so.strategy = XTC_SUP_ONE_FOR_ALL;
+	ao.sup = &so;
+	kids[0].name = "kid";
+	kids[0].fn = masked ? ud_masked : ud_kid;
+	kids[0].policy = XTC_RESTART_PERMANENT;
+	if (how == UD_BADSTART)
+		so.strategy = (xtc_restart_strategy_t)99;
+	kids[1].name = "crasher";
+	kids[1].fn = ud_crasher;
+	kids[1].policy = XTC_RESTART_TRANSIENT;
+	munit_assert_int(xtc_app_create(&ao, &g_ud_app), ==, XTC_OK);
+	loop = xtc_app_loop(g_ud_app);
+	rc = xtc_app_start(g_ud_app, kids, how == UD_MIDGROUP ? 2 : 1);
+	munit_assert_int(rc, ==, how == UD_BADSTART ? XTC_E_NOSYS : XTC_OK);
+	if (ran) {
+		rc = xtc_proc_spawn(loop, ud_stopper, (void *)(intptr_t)how,
+		    NULL, NULL);
+		munit_assert_int(rc, ==, XTC_OK);
+	}
+	if (how == UD_STOPONLY)
+		munit_assert_int(xtc_app_stop(g_ud_app), ==, XTC_OK);
+	if (how == UD_LOOPSTOP)
+		munit_assert_int(xtc_loop_stop(loop), ==, XTC_OK);
+	if (ran || how == UD_LOOPSTOP)
+		munit_assert_int(xtc_app_run(g_ud_app), ==, XTC_OK);
+	(void)__os_clock_mono(&t0);
+	xtc_app_destroy(g_ud_app);
+	(void)__os_clock_mono(&t1);
+	munit_assert_int(atomic_load(&g_ud_ran), ==, ran);
+	munit_assert_int(atomic_load(&g_ud_crashed), ==, how == UD_MIDGROUP);
+	return t1 - t0;
+}
+
+static MunitResult
+test_app_destroy_unrun(const MunitParameter p[], void *d)
+{
+	size_t c0 = 0, c1 = 0;
+	int64_t took;
+	int how;
+	(void)p;
+	(void)d;
+
+	/* Unaudited: the process-wide caches are made once. */
+	(void)ud_run(UD_RAN);
+	for (how = 0; how < UD_CASES; how++) {
+		munit_assert_int(xtc_alloc_audit_enable(1), ==, XTC_OK);
+		xtc_alloc_audit_stats(&c0, NULL);
+		took = ud_run(how);
+		xtc_alloc_audit_stats(&c1, NULL);
+		(void)xtc_alloc_audit_enable(0);
+		munit_logf(MUNIT_LOG_INFO,
+		    "case %d: destroy took %lld ms, %zu allocation(s) left",
+		    how, (long long)(took / MS), c1 - c0);
+		munit_assert_int64(took, <, 1000 * MS);
+		munit_assert_size(c1, ==, c0);
+	}
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/app_basic", test_app_basic, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/app_multiloop", test_app_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -853,6 +1005,8 @@ static MunitTest tests[] = {
 	{ "/stop_waits_cleanup_multiloop", test_app_stop_waits_cleanup_multiloop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shutdown_equal_pid_other_loop", test_app_shutdown_equal_pid_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/giveup_returns", test_app_giveup_returns, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_unrun", test_app_destroy_unrun, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

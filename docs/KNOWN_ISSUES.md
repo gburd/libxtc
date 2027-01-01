@@ -274,6 +274,46 @@ time, and timing has nothing to do with it.  The test now fails in
 that case, except on a macOS ucontext build, where it skips and says
 why.
 
+## FIXED (2.1.16): xtc_app_destroy waited 5 seconds for a supervisor that could not exit, then leaked it
+
+davros report 69.  `xtc_app_destroy` joined the root supervisor for up
+to 5 seconds before it freed the loop.  The supervisor exits on its own
+fiber, only that exit ends the join, and only a join that succeeds
+frees the supervisor's handle.  When no thread ran the app's loop any
+more and the supervisor had not exited, the join could not end: the
+destroy took its whole 5 seconds, then freed the loop, and the
+supervisor's process with it, and left the handle allocated (424 bytes
+in 4 allocations with one child, which LeakSanitizer reports).  That is
+every app destroyed without a completed run: one started and never run
+(a caller whose next step after `xtc_app_start` failed), with or without an
+`xtc_app_stop`, on one loop or on an executor; one run on a loop that
+was stopped before its first step; and one whose loop was stopped
+under the live supervisor with `xtc_loop_stop`.  The report's probe
+has three of these (never run, stopped and never run, a loop stopped
+before its first step); a variant of it has the other two.
+
+When the app owns its loop or executor and no thread is running it,
+`xtc_app_destroy` now tries the join once and, if the supervisor has
+not exited, frees it after the loop.  Nothing else can hold it: its
+process is freed with the loop, unrun, like any other still there.  A
+supervisor frozen inside a child-cleanup wait also holds the list of
+the children it is waiting for.  A group restart already kept that
+list on the handle; a stop kept it in a local variable, and now keeps
+it on the handle too, so that the destroy frees it.
+
+Unchanged: an app that ran and stopped (the join succeeds at once), a
+failed `xtc_app_start` (there is no supervisor), an owned loop that
+another thread is still running (the 5 seconds), and an app on a
+borrowed loop, where a supervisor that has not exited can still run
+when the embedder runs the loop again, so the destroy waits 5 seconds
+and then leaves the app allocated.
+
+`/m10.5/app/destroy_unrun` destroys an app in each of seven such
+states, bounds each destroy at 1 second, and requires the allocation
+auditor to find nothing left.  It fails before (5000 ms in all seven;
+4 allocations left in five of them, and 5 in the two whose loop was
+stopped inside a child-cleanup wait) and passes now.
+
 ## FIXED (2.1.16): `xtc_tnt_stop` was lost until the system was fully up
 
 `xtc_tnt_start` blocks, so a program installs its signal handler before

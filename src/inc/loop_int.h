@@ -494,6 +494,10 @@ struct xtc_loop {
 	 * only has to be seen eventually and its store must not tear. */
 	_Atomic int stop_requested;
 
+	/* A thread is running this loop now (xtc_loop_run or an executor
+	 * worker).  Written by that thread, read by any (xtc_app_destroy). */
+	_Atomic int running;
+
 	/* Cross-thread inbox: wakers and remote spawns deposit here;
 	 * the owner drains in __xtc_loop_drain_inbox. */
 	struct xtc_inbox inbox;

@@ -146,6 +146,16 @@ typedef struct xtc_app_drain_report {
  */
 
 XTC_API int        xtc_app_create(const xtc_app_opts_t *opts, xtc_app_t **out);
+
+/* Free the app, its registry, and the loop or executor it owns.  Call it
+ * once xtc_app_run has returned, or on an app that was never run (a
+ * start whose next step failed).  A root supervisor that has not exited
+ * by then (it never ran, or the app's loop was stopped under it) is
+ * freed with the loop, like any proc still there, without a wait;
+ * through 2.1.15 the destroy waited 5 s for it and left it
+ * allocated.  On a BORROWED loop (opts.loop) such a supervisor can still
+ * run when the embedder next runs the loop: the destroy waits up to 5 s
+ * for it to exit and, if it has not, leaves the app allocated. */
 XTC_API void       xtc_app_destroy(xtc_app_t *app);
 
 /* Start the root supervisor with `n_children` initial children. */

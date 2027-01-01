@@ -14,9 +14,11 @@
 #include "xtc_io.h"        /* XTC_IO_READABLE */
 #include "xtc_proc.h"
 #include "os_tuning.h"
+#include "loop_int.h"      /* loop->running: xtc_app_destroy */
 
-/* sup.c, internal: stop the root supervisor's child-cleanup wait, and
- * start it with an exit callback. */
+/* sup.c, internal: stop the root supervisor's child-cleanup wait, start
+ * it with an exit callback, and free it once its loop is finalized. */
+void __xtc_sup_loop_gone(xtc_supervisor_t *sup);
 int __xtc_sup_abandon_wait(xtc_supervisor_t *sup);
 int __xtc_sup_start_ex(xtc_loop_t *loop, const xtc_sup_opts_t *opts,
     const xtc_child_spec_t *children, int n_children, void (*exit_fn)(void *),
@@ -588,7 +590,7 @@ out:
 void
 xtc_app_destroy(xtc_app_t *a)
 {
-	int joined = 1;
+	int joined = 1, idle;
 	if (a == NULL) return;
 #if !defined(_WIN32)
 	if (a->sig_armed) {
@@ -599,10 +601,18 @@ xtc_app_destroy(xtc_app_t *a)
 		(void)pthread_mutex_unlock(&g_sig_lock);
 	}
 #endif
+	/* The supervisor exits on its own fiber, so a join can end only
+	 * while a thread runs its loop.  When none does and the loop is the
+	 * app's own, nothing will run it again (the app was never run, or
+	 * its loop was stopped under the supervisor): try once, and free
+	 * the supervisor below, after its loop. */
+	idle = (a->owns_loop || a->exec != NULL) &&
+	    !atomic_load_explicit(&a->loop->running, memory_order_acquire);
 	/* Best-effort: if the supervisor is still alive we let the
 	 * caller handle that.  Join with a generous timeout. */
 	if (a->root != NULL &&
-	    xtc_sup_join(a->root, 5LL * 1000 * 1000 * 1000) != XTC_OK)
+	    xtc_sup_join(a->root, idle ? 0 : 5LL * 1000 * 1000 * 1000) !=
+	        XTC_OK)
 		joined = 0;
 	/* A supervisor that did not exit on a BORROWED loop can still run
 	 * when the embedder next runs that loop, and its exit callback
@@ -615,6 +625,8 @@ xtc_app_destroy(xtc_app_t *a)
 	 * registry reaper parked when the loop stopped) holds it. */
 	if (a->exec) (void)xtc_exec_fini(a->exec);
 	if (a->loop && a->owns_loop) (void)xtc_loop_fini(a->loop);
+	if (!joined && idle)
+		__xtc_sup_loop_gone(a->root);
 	if (a->reg)
 		xtc_reg_destroy(a->reg);
 	if (a->specs) __os_free(a->specs);

@@ -1405,6 +1405,7 @@ xtc_loop_run(xtc_loop_t *loop)
 	loop->owner_tid = pthread_self();
 	loop->owner_set = 1;
 #endif
+	atomic_store_explicit(&loop->running, 1, memory_order_release);
 
 	while (!atomic_load_explicit(&loop->stop_requested,
 	    memory_order_relaxed)) {
@@ -1416,12 +1417,15 @@ xtc_loop_run(xtc_loop_t *loop)
 		    __xtc_timer_heap_next_deadline(loop) < 0)
 			break;
 		if ((rc = __xtc_loop_step(loop)) != XTC_OK) {
+			atomic_store_explicit(&loop->running, 0,
+			    memory_order_release);
 			__xtc_io_owner_leave(loop->io);
 			__xtc_current_loop = saved;
 			return rc;
 		}
 	}
 
+	atomic_store_explicit(&loop->running, 0, memory_order_release);
 	atomic_store_explicit(&loop->stop_requested, 0, memory_order_relaxed);
 	/* Hand the io back (see the matching call in the exec worker). */
 	__xtc_io_owner_leave(loop->io);
