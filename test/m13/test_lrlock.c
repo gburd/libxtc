@@ -8,11 +8,19 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <unistd.h>        /* alarm */
+#endif
 
 #include "munit.h"
 #include "xtc.h"
 #include "xtc_lrlock.h"
+#include "xtc_exec.h"
+#include "xtc_loop.h"
+#include "xtc_proc.h"
+#include "xtc_recovery.h"
 #include "xtc_int.h"
+#include "preempt_int.h"   /* __xtc_unsafe_depth */
 
 /* Protected data: a tiny dictionary of (key,value) pairs.  The op
  * descriptor is "set key=value". */
@@ -739,6 +747,261 @@ test_lrlock_replay_aligned(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A writer in a proc waits for the readers, and for another writer, without
+ * holding anything of its thread: it gives the loop back, and a fault in
+ * another proc meanwhile is still contained.  Each test has a reader on a
+ * plain thread that stays in its read section until told to leave.
+ */
+static xtc_lrlock_t *wy_lr;
+static xtc_exec_t   *wy_ex;
+static int wy_in, wy_out;      /* the reader is in; may leave */
+static int wy_published, wy_moved, wy_bad;
+
+static void *
+wy_reader(void *arg)
+{
+	(void)arg;
+	(void)xtc_lrlock_read_begin(wy_lr);
+	xtc_atomic_store_i32(&wy_in, 1, xtc_mo_release);
+	while (xtc_atomic_load_i32(&wy_out, xtc_mo_acquire) == 0)
+		xtc_thrd_sleep_ns(1000 * 1000);
+	xtc_lrlock_read_end(wy_lr);
+	return NULL;
+}
+
+/* Start the reader and wait, in a proc, until it is in. */
+static void
+wy_reader_start(pthread_t *t)
+{
+	xtc_atomic_store_i32(&wy_in, 0, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&wy_out, 0, xtc_mo_relaxed);
+	munit_assert_int(pthread_create(t, NULL, wy_reader, NULL), ==, 0);
+	while (xtc_atomic_load_i32(&wy_in, xtc_mo_acquire) == 0)
+		(void)xtc_proc_sleep(1000 * 1000);
+}
+
+static void
+wy_reader_stop(pthread_t t)
+{
+	xtc_atomic_store_i32(&wy_out, 1, xtc_mo_release);
+	(void)pthread_join(t, NULL);
+}
+
+static void
+wy_writer(void *arg)
+{
+	/* glibc declares pthread_self const, so a plain call after the wait
+	 * may reuse the value from before it. */
+	pthread_t (*volatile self)(void) = pthread_self;
+	pthread_t t0 = self();
+
+	(void)arg;
+	(void)xtc_lrlock_write_begin(wy_lr);
+	xtc_lrlock_publish(wy_lr);
+	if (!pthread_equal(t0, self()))
+		xtc_atomic_fetch_add_i32(&wy_moved, 1, xtc_mo_relaxed);
+	xtc_lrlock_write_end(wy_lr);
+	xtc_atomic_fetch_add_i32(&wy_published, 1, xtc_mo_relaxed);
+}
+
+/* Run fn as the first proc of a loop of its own; a hang ends the test. */
+static void
+wy_run(xtc_proc_fn fn)
+{
+	xtc_loop_t *loop;
+
+#if !defined(_WIN32)
+	(void)alarm(60);
+#endif
+	wy_published = 0;
+	munit_assert_int(dict_lock("wy", &wy_lr), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, fn, loop, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	(void)xtc_loop_destroy(loop);
+	xtc_lrlock_destroy(wy_lr);
+}
+
+static void
+wy_two_writers(void *loop)
+{
+	pthread_t t;
+	int i;
+
+	wy_reader_start(&t);
+	for (i = 0; i < 2; i++)
+		munit_assert_int(xtc_proc_spawn(loop, wy_writer, NULL, NULL,
+		    NULL), ==, XTC_OK);
+	(void)xtc_proc_sleep(20 * 1000 * 1000);
+	munit_assert_int(wy_published, ==, 0);
+	wy_reader_stop(t);
+}
+
+/* The second writer of a loop used to block its thread, which the first
+ * one needed to see that the reader had left. */
+static MunitResult
+test_lrlock_two_writers(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	wy_run(wy_two_writers);
+	munit_assert_int(wy_published, ==, 2);
+	return MUNIT_OK;
+}
+
+static void
+wy_fault(void *arg)
+{
+	volatile uintptr_t addr = 0x10;
+
+	(void)arg;
+	*(volatile int *)addr = 1;
+}
+
+/* Take one DOWN and return its kind, with its signal or code in *code. */
+static int
+wy_down(int *code)
+{
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	void *m;
+	size_t n;
+
+	munit_assert_int(xtc_recv(&m, &n, XTC_FOREVER), ==, XTC_OK);
+	munit_assert_int(xtc_down_info(m, n, &di), ==, XTC_OK);
+	xtc_free(m);
+	*code = di.reason;
+	return (int)di.kind;
+}
+
+static void
+wy_waiting(void *loop)
+{
+	pthread_t t;
+	xtc_pid_t w;
+	int code;
+
+	wy_reader_start(&t);
+	munit_assert_int(xtc_proc_spawn_monitor(loop, wy_writer, NULL, NULL,
+	    &w, NULL), ==, XTC_OK);
+	(void)xtc_proc_sleep(20 * 1000 * 1000);
+
+	/* Another proc's fault is contained while the writer waits. */
+	munit_assert_int(xtc_proc_spawn_monitor(loop, wy_fault, NULL, NULL,
+	    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(wy_down(&code), ==, XTC_DOWN_KIND_SIGNAL);
+
+	/* A kill of the writer waits until it has let the lock go. */
+	munit_assert_int(xtc_exit_pid(w, 9), ==, XTC_OK);
+	(void)xtc_proc_sleep(20 * 1000 * 1000);
+	wy_reader_stop(t);
+	munit_assert_int(wy_down(&code), ==, XTC_DOWN_KIND_KILLED);
+	munit_assert_int(code, ==, 9);
+	munit_assert_int(wy_published, ==, 0);
+	wy_writer(NULL);
+}
+
+static MunitResult
+test_lrlock_writer_waits(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+	return MUNIT_SKIP;       /* the sanitizer owns SIGSEGV */
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+	return MUNIT_SKIP;
+#  endif
+#endif
+	munit_assert_int(xtc_fault_guard_install(), ==, XTC_OK);
+	wy_run(wy_waiting);
+	munit_assert_int(wy_published, ==, 1);
+	return MUNIT_OK;
+}
+
+static void
+wy_busy(void *arg)
+{
+	int64_t t0 = xtc_clock_mono(), t;
+
+	(void)arg;
+	while ((t = xtc_clock_mono()) - t0 < 60 * 1000 * 1000) {
+		while (xtc_clock_mono() - t < 200 * 1000)
+			;
+		(void)xtc_yield();
+	}
+}
+
+static void
+wy_check_depth(void *arg)
+{
+	(void)arg;
+	if (__xtc_unsafe_depth() != 0)
+		xtc_atomic_fetch_add_i32(&wy_bad, 1, xtc_mo_relaxed);
+}
+
+/* Until a writer has waited through a move, 50 rounds at most: a
+ * migratable writer on a loop with more to do than its peers. */
+static void
+wy_migrate(void *arg)
+{
+	xtc_proc_opts_t o = XTC_PROC_OPTS_INIT;
+	pthread_t t;
+	int i, r;
+
+	(void)arg;
+	o.migratable = 1;
+	for (r = 0; r < 50 && xtc_atomic_load_i32(&wy_moved,
+	    xtc_mo_relaxed) == 0; r++) {
+		wy_reader_start(&t);
+		munit_assert_int(xtc_proc_spawn(xtc_exec_loop(wy_ex, 0),
+		    wy_writer, NULL, &o, NULL), ==, XTC_OK);
+		for (i = 0; i < 20; i++)
+			(void)xtc_proc_spawn(xtc_exec_loop(wy_ex, 0), wy_busy,
+			    NULL, &o, NULL);
+		(void)xtc_proc_sleep(80 * 1000 * 1000);
+		wy_reader_stop(t);
+		while (xtc_atomic_load_i32(&wy_published, xtc_mo_relaxed) <= r)
+			(void)xtc_proc_sleep(1000 * 1000);
+	}
+	for (i = 0; i < xtc_exec_n_loops(wy_ex); i++) {
+		xtc_pid_t c;
+		int code;
+
+		munit_assert_int(xtc_proc_spawn_monitor(xtc_exec_loop(wy_ex, i),
+		    wy_check_depth, NULL, NULL, &c, NULL), ==, XTC_OK);
+		(void)wy_down(&code);
+	}
+	(void)xtc_exec_stop(wy_ex);
+}
+
+/* A writer that changed threads while it waited used to leave the first
+ * one's count of held locks raised for good, and to unlock a mutex that
+ * the second had not locked. */
+static MunitResult
+test_lrlock_writer_migrates(const MunitParameter p[], void *d)
+{
+	xtc_exec_opts_t o = XTC_EXEC_OPTS_INIT;
+	(void)p; (void)d;
+
+#if !defined(_WIN32)
+	(void)alarm(60);
+#endif
+	wy_published = wy_moved = wy_bad = 0;
+	o.n_loops = 4;
+	munit_assert_int(dict_lock("wy", &wy_lr), ==, XTC_OK);
+	munit_assert_int(xtc_exec_create(&o, &wy_ex), ==, XTC_OK);
+	xtc_exec_set_service_mode(wy_ex, 1);
+	(void)xtc_exec_set_eager_rebalance(wy_ex, 1);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(wy_ex, 1), wy_migrate,
+	    NULL, NULL, NULL), ==, XTC_OK);
+	(void)xtc_exec_run(wy_ex);
+	xtc_exec_destroy(wy_ex);
+	xtc_lrlock_destroy(wy_lr);
+	munit_logf(MUNIT_LOG_INFO, "%d writers, %d moved", wy_published,
+	    wy_moved);
+	munit_assert_int(wy_bad, ==, 0);
+	return wy_moved > 0 ? MUNIT_OK : MUNIT_SKIP;
+}
+
 static MunitTest tests[] = {
 	{ "/lrlock_basic",      test_lrlock_basic,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_concurrent", test_lrlock_concurrent, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -753,6 +1016,9 @@ static MunitTest tests[] = {
 	{ "/alrlock_alias", test_alrlock_alias, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_thread_churn", test_lrlock_thread_churn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lrlock_replay_aligned", test_lrlock_replay_aligned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/lrlock_two_writers", test_lrlock_two_writers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/lrlock_writer_waits", test_lrlock_writer_waits, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/lrlock_writer_migrates", test_lrlock_writer_migrates, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lrlock", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

@@ -99,6 +99,29 @@ copy so both sides are in sync.
 releases the writer mutex.
 .El
 .Pp
+A writer that runs in a fiber gives its loop back for both of its waits,
+for another writer and for the readers, and may park between
+.Fn xtc_lrlock_write_begin
+and
+.Fn xtc_lrlock_write_end
+itself; off a fiber it blocks its thread.
+In a process
+.Pq Xr xtc_proc 3
+those two calls also bracket a critical section, in which a fault is not
+contained and ends the program, and a region in which a kill is deferred.
+A kill that arrived while the writer waited is delivered by
+.Fn xtc_lrlock_write_end ,
+which then does not return, with the lock released.
+The process that called
+.Fn xtc_lrlock_write_begin
+must be the one that calls
+.Fn xtc_lrlock_write_end .
+Through 2026.12.31, 2.9.1, and 2.1.15 a second writer on a loop blocked
+the loop's thread, for good when the first one waited there for a reader,
+and a process killed in
+.Fn xtc_lrlock_publish
+left the lock held.
+.Pp
 .Fn xtc_lrlock_create
 opens a lock over two copies of
 .Fa data_size

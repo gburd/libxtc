@@ -25,6 +25,9 @@
 #include "preempt_int.h"   /* __xtc_unsafe_* / __xtc_mtx_*: internal preemption brackets */
 #include "xtc_inject.h"
 #include "xtc_lrlock.h"
+#include "xtc_proc.h"      /* xtc_mask_enter / _leave */
+#include "xtc_recovery.h"  /* xtc_proc_critical_enter / _leave */
+#include "xtc_sync.h"      /* xtc_amutex: the write side */
 #include "coro_int.h"      /* __xtc_current_task: fiber-aware publish wait */
 #include "xtc_async.h"     /* xtc_yield */
 #include "xtc_dst_inject.h"
@@ -214,7 +217,8 @@ struct xtc_lrlock {
 	int                  oplog_count;
 	int oplog_lost; /* an op is not logged: full sync */
 
-	pthread_mutex_t      writer_mutex;
+	xtc_amutex_t        *writer;           /* held from write_begin to
+	                                        * write_end: __writer_enter */
 	int                  writer_owned;     /* debug aid */
 	int                  first_publish_done;
 	unsigned             flags;             /* XTC_LRLOCK_COW etc. */
@@ -432,12 +436,9 @@ xtc_lrlock_create(size_t data_size, const xtc_lrlock_opts_t *opts,
 	    ? opts->oplog_capacity : XTC_LRLOCK_OPLOG_INITIAL;
 
 	if ((rc = __os_calloc(1, sizeof *lr, (void **)&lr)) != XTC_OK) return rc;
-	/* Before writer_mutex is initialised, so not `goto fail`. */
+	if ((rc = xtc_amutex_create(&lr->writer)) != XTC_OK) goto fail;
 	if (opts->name != NULL &&
-	    (rc = __os_strdup(opts->name, &lr->name)) != XTC_OK) {
-		__os_free(lr);
-		return rc;
-	}
+	    (rc = __os_strdup(opts->name, &lr->name)) != XTC_OK) goto fail;
 	lr->data_size      = data_size;
 	lr->apply_fn       = opts->apply_fn;
 	lr->sync_fn        = opts->sync_fn;
@@ -445,8 +446,6 @@ xtc_lrlock_create(size_t data_size, const xtc_lrlock_opts_t *opts,
 	lr->nbitmask_words = nb;
 	lr->oplog_capacity = oplog_cap;
 	lr->flags          = opts->flags;
-
-	(void)pthread_mutex_init(&lr->writer_mutex, NULL);
 
 	/* Allocate the data copies.  In COW mode only data[0] is
 	 * allocated up front; data[1] is created lazily. */
@@ -479,7 +478,7 @@ fail:
 	if (lr->epochs) __os_free(lr->epochs);
 	if (lr->data[1]) __munmap_data(lr->data[1], lr->data_alloc[1]);
 	if (lr->data[0]) __munmap_data(lr->data[0], lr->data_alloc[0]);
-	(void)pthread_mutex_destroy(&lr->writer_mutex);
+	xtc_amutex_destroy(lr->writer);
 	if (lr->name) __os_free(lr->name);
 	__os_free(lr);
 	return rc;
@@ -505,7 +504,7 @@ xtc_lrlock_destroy(xtc_lrlock_t *lr)
 	__os_free(lr->epochs);
 	__munmap_data(lr->data[1], lr->data_alloc[1]);
 	__munmap_data(lr->data[0], lr->data_alloc[0]);
-	(void)pthread_mutex_destroy(&lr->writer_mutex);
+	xtc_amutex_destroy(lr->writer);
 	if (lr->name) __os_free(lr->name);
 	__os_free(lr);
 }
@@ -583,17 +582,52 @@ xtc_lrlock_read_end(xtc_lrlock_t *lr)
 
 /* ---- writer API ---- */
 
+/*
+ * Take the write side.  The writer waits in publish by yielding its fiber,
+ * so the lock must be one a fiber may hold across a yield: with a
+ * pthread_mutex_t a second writer on the loop blocked the thread the first
+ * one needed, and a writer that migrated unlocked it on another thread.
+ *
+ * The fault guard and a kill know nothing of that lock, so the writer's
+ * proc says both itself.  A fault in a critical section is not contained,
+ * which would leave the lock held and the copies apart; a kill is masked
+ * until write_end for the same reason, and from before the lock is taken,
+ * so that none can land between the two.  Both belong to the proc, so the
+ * other procs of its loop are not affected while it waits.
+ */
+static void
+__writer_enter(xtc_lrlock_t *lr)
+{
+	(void)xtc_mask_enter();
+	xtc_proc_critical_enter();
+	(void)xtc_amutex_lock(lr->writer, XTC_FOREVER);
+	if (XTC_DST_BUG(XTC_DST_BUG_LRLOCK_YIELD_LOCKED))
+		__xtc_unsafe_enter();
+	lr->writer_owned = 1;
+}
+
+/* Release the write side.  A kill that came meanwhile is delivered here,
+ * last, and then this does not return. */
+static void
+__writer_leave(xtc_lrlock_t *lr)
+{
+	lr->writer_owned = 0;
+	if (XTC_DST_BUG(XTC_DST_BUG_LRLOCK_YIELD_LOCKED))
+		__xtc_unsafe_leave();
+	(void)xtc_amutex_unlock(lr->writer);
+	xtc_proc_critical_leave();
+	(void)xtc_mask_leave();
+}
+
 void *
 xtc_lrlock_write_begin(xtc_lrlock_t *lr)
 {
 	int read_idx;
 	if (lr == NULL) return NULL;
-	(void)__xtc_mtx_lock(&lr->writer_mutex);
-	lr->writer_owned = 1;
+	__writer_enter(lr);
 	if ((lr->flags & XTC_LRLOCK_COW) || lr->data[1] == NULL) {
 		if (__cow_ensure_write_copy(lr) != XTC_OK) {
-			lr->writer_owned = 0;
-			(void)__xtc_mtx_unlock(&lr->writer_mutex);
+			__writer_leave(lr);
 			return NULL;
 		}
 	}
@@ -724,8 +758,7 @@ void
 xtc_lrlock_write_end(xtc_lrlock_t *lr)
 {
 	if (lr == NULL || !lr->writer_owned) return;
-	lr->writer_owned = 0;
-	(void)__xtc_mtx_unlock(&lr->writer_mutex);
+	__writer_leave(lr);
 }
 
 const void *

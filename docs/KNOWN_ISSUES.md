@@ -171,6 +171,39 @@ ends); `test_unsafe_depth` checks the count in all six allocator hooks;
 and `test_sim_down_kind` checks under the simulator that the process ends
 (planted as 299).
 
+## FIXED (main): a second `xtc_lrlock` writer on a loop could block the loop for good
+
+`xtc_lrlock_publish` waits for the readers that are still in, and in a
+fiber it waits by giving the loop back.  The writer held a
+`pthread_mutex_t` meanwhile.  A second writer on the same loop then
+blocked the loop's thread on that mutex, the first one never ran again to
+see that the readers had left, and the loop was gone for good.  Two more
+things followed from the same mutex: a process killed while it waited left
+the lock held, and a migratable one that moved to another loop unlocked
+the mutex on a thread that had not locked it, which POSIX leaves
+undefined.
+
+Found in the review of the entry above, where it mattered more: the count
+of held locks belongs to the thread, and a waiting writer left it raised,
+so the fault of any other process on its loop would have ended the
+program.  No release has that.  The hang is on lts/2.9 and lts/2.1 too:
+with a reader that leaves after 100 ms and two writers on one loop, the
+loop never ran again on 2.9.1, 2.1.15, or main.
+
+The writer's lock is now an `xtc_amutex`: a fiber parks for it, and a
+plain thread blocks.  From `xtc_lrlock_write_begin` to
+`xtc_lrlock_write_end` the writer's process is in a critical section, so a
+fault there ends the program, as the entry above says, and a kill waits
+until the lock is released.  Both are the process's own and say nothing
+about its neighbours.  A write with no reader and no other writer went
+from 61 to 94 ns on a 32-CPU x86-64 host; reads are unchanged.
+
+`test_lrlock` has two writers on one loop, a fault and a kill beside a
+waiting writer, and a writer that migrates while it waits.
+`test_sim_lrlock`'s readers now yield inside their read sections, which
+none did, so its writers wait; the simulator refuses a run in which a
+fiber yields holding an internal lock (planted as 300).
+
 ## FIXED (main): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
 
 `xtc_monitor` and `xtc_link` looked the target up, and then put an entry

@@ -1572,10 +1572,13 @@ or
 .Xr xtc_cskip 3
 during an insert or a remove, a victim picker of
 .Xr xtc_lockmgr 3 ,
-a log sink, an allocator hook, and the code between
+a log sink, and an allocator hook.
+The code between
 .Fn xtc_lrlock_write_begin
 and
-.Fn xtc_lrlock_write_end .
+.Fn xtc_lrlock_write_end
+.Pq Xr xtc_lrlock 3
+is a critical section of its process, with the same result.
 Copy what the callback needs, and work on the copy after the call.
 libxtc cannot see a lock that is not its own: a fault inside
 .Xr malloc 3

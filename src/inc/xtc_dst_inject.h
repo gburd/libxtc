@@ -1161,4 +1161,12 @@
  */
 #define XTC_DST_BUG_FAULT_LOCKED 299
 
+/*
+ * 300 LRLOCK_YIELD_LOCKED: an lrlock writer holds its lock the way a short
+ * internal critical section is held, with the thread's unsafe count raised,
+ * and then yields in publish to wait for the readers (test_sim_lrlock: "a
+ * fiber yielded holding an internal lock").
+ */
+#define XTC_DST_BUG_LRLOCK_YIELD_LOCKED 300
+
 #endif /* XTC_DST_INJECT_H */

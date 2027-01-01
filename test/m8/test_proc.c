@@ -34,6 +34,7 @@
 #include "os_alloc.h"   /* __os_alloc_set_hook: fail the recv copy-out */
 #include "proc_int.h"   /* __xtc_proc_slot_gen_set: the gen-wrap seam */
 #include "coro_select.h"   /* XTC_CORO_FCTX: /exit_keeps_signal_mask */
+#include "xtc_lrlock.h"
 #include "xtc_reg.h"
 #include "xtc_res.h"
 #include "xtc_inject.h"   /* drive the wait_fd check/arm window deterministically */
@@ -2035,7 +2036,7 @@ test_fault_recovery_unpoisons(const MunitParameter p[], void *d)
  * lock would stay held and block the loop that next takes it.  Verified in
  * a forked child per case: the child arms a recovery frame and faults; the
  * parent confirms it died by SIGSEGV rather than recovering. */
-enum { ESC_CRIT, ESC_VISIT, ESC_MALLOC, ESC_ALIGNED, ESC_N };
+enum { ESC_CRIT, ESC_VISIT, ESC_MALLOC, ESC_ALIGNED, ESC_LRWRITE, ESC_N };
 
 static void
 esc_fault(void)
@@ -2072,6 +2073,7 @@ esc_faulter(void *arg)
 {
 	int how = *(int *)arg;
 	struct __os_alloc_hook h;
+	xtc_lrlock_t *lr = NULL;
 	xtc_reg_t *reg = NULL;
 	void *m;
 
@@ -2094,6 +2096,12 @@ esc_faulter(void *arg)
 		(void)__os_alloc_set_hook(&h);
 		m = xtc_malloc(64);
 		(void)m;
+		break;
+	case ESC_LRWRITE:
+		if (xtc_lrlock_create(64, NULL, &lr) != XTC_OK)
+			_exit(95);
+		(void)xtc_lrlock_write_begin(lr);
+		esc_fault();
 		break;
 	default:
 		h.aligned = esc_aligned;

@@ -119,6 +119,7 @@ write_cases() {
 		"297;test_sim_composition;0;0;INV1 monitors fire" \
 		"298;test_sim_composition;0;0;INV2 links fire" \
 		"299;test_sim_down_kind;0;1;a fault under a library lock was contained" \
+		"300;test_sim_lrlock;0;0;a fiber yielded holding an internal lock" \
 		"44;test_sim_app;0;1;a monitored name outlived its proc" \
 		"45;test_sim_demonitor;0;1;a DOWN arrived after xtc_demonitor returned XTC_OK" \
 		"46;test_sim_sup_name;0;1;a name wait was not woken by the registration" \
@@ -381,6 +382,9 @@ write_cases() {
 #               -> every link that was made fires exactly once
 # 299 FAULT_LOCKED proc.c the fault guard contains a fault raised under one of
 #               the library's own locks -> such a fault ends the process
+# 300 LRLOCK_YIELD_LOCKED lock_lr.c a writer waits for the readers with the
+#               thread's count of held locks raised -> no fiber yields
+#               holding an internal lock (the simulator's own check)
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

@@ -6587,7 +6587,9 @@ xtc_proc_recovery_disarm(void)
 void
 xtc_proc_critical_enter(void)
 {
-	struct xtc_proc *p = __current_proc;
+	/* Re-anchored, as in xtc_mask_enter: a yield may fall between the
+	 * enter and the leave (an lrlock writer waits for the readers). */
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
 	if (p != NULL)
 		xtc_atomic_store_i32(&p->crit_depth,
 		    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) + 1,
@@ -6598,7 +6600,7 @@ xtc_proc_critical_enter(void)
 void
 xtc_proc_critical_leave(void)
 {
-	struct xtc_proc *p = __current_proc;
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
 	int d;
 	if (p == NULL)
 		return;
