@@ -252,7 +252,9 @@ Both now keep the window.  A `min_version` of 0 means TLS 1.2, and a
 value that is not `XTC_TLS_VER_12` or `XTC_TLS_VER_13`, or a minimum
 above the maximum, is `XTC_E_INVAL` from `xtc_tls_ctx_create`.  SChannel
 makes the same check; there a minimum above the maximum had selected the
-system's default versions (read in the code, not run).
+system's default versions (read in the code, not run).  OpenSSL,
+LibreSSL, BoringSSL, and mbedTLS refuse such a window too now; they had
+made a context that refused every peer.
 
 The GnuTLS backend takes the versions out of the library's default
 priority, so what a system's GnuTLS policy has disabled stays disabled,

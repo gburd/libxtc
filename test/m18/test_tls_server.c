@@ -1798,8 +1798,17 @@ test_server_version_floor(const MunitParameter params[], void *data)
                      XTC_OK);
     munit_assert_int(cli_rc, ==, 0);
 
-    /* A version xtc_tls.h does not name is refused, not ignored. */
+    /* A version xtc_tls.h does not name is refused, not ignored, and so
+     * is a window with nothing in it. */
     o.min_version = 0x7777;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     XTC_E_INVAL);
+    o.min_version = 0;
+    o.max_version = 0x7777;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     XTC_E_INVAL);
+    o.min_version = XTC_TLS_VER_13;
+    o.max_version = XTC_TLS_VER_12;
     munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
                      XTC_E_INVAL);
     munit_assert_ptr_null(ctx);
