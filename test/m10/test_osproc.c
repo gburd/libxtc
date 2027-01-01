@@ -9,12 +9,14 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_exec.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
 #include "xtc_osproc.h"
 #include "xtc_io.h"
 #include "xtc_log.h"
 
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <fcntl.h>
@@ -497,12 +499,207 @@ test_fn_fd_reuse(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+#if defined(__linux__)
+/*
+ * A forked callback does not share the parent's io_uring rings.  They
+ * are shared mappings, which a fork does not copy: through 2.1.15 a
+ * child that wrote there forged the parent's completions, and one that
+ * filled them with rubbish ended the parent with a SIGSEGV.
+ */
+static xtc_loop_t *g_ring_loop; /* created, never run */
+
+/* How many io_uring areas this process has mapped, plus how many
+ * descriptors with which it could map one; 100 or more: cannot tell. */
+static int
+rings_held(void)
+{
+	static char buf[1 << 19];
+	char path[32], to[64];
+	size_t n = 0;
+	ssize_t r;
+	char *l, *e;
+	int fd, held = 0;
+
+	if ((fd = open("/proc/self/maps", O_RDONLY)) < 0)
+		return 100;
+	while (n < sizeof buf - 1 &&
+	    (r = read(fd, buf + n, sizeof buf - 1 - n)) > 0)
+		n += (size_t)r;
+	(void)close(fd);
+	if (n == sizeof buf - 1)
+		return 101; /* not all of it */
+	buf[n] = '\0';
+	for (l = buf; (e = strchr(l, '\n')) != NULL; l = e + 1) {
+		*e = '\0';
+		held += strstr(l, " rw-s ") != NULL &&
+		    strstr(l, "[io_uring]") != NULL;
+	}
+	for (fd = 0; fd < 256; fd++) {
+		(void)snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+		if ((r = readlink(path, to, sizeof to - 1)) <= 0)
+			continue;
+		to[r] = '\0';
+		held += strstr(to, "[io_uring]") != NULL;
+	}
+	return held;
+}
+
+static int
+child_rings(int ctrl_fd, void *arg)
+{
+	(void)ctrl_fd;
+	(void)arg;
+	return rings_held();
+}
+
+static void
+ring_sleeper(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(1000LL * 1000);
+}
+
+/* Free the loop that came with the fork, and run and free another. */
+static int
+child_reloops(int ctrl_fd, void *arg)
+{
+	xtc_loop_t *l = NULL;
+
+	(void)ctrl_fd;
+	(void)arg;
+	if (xtc_loop_fini(g_ring_loop) != XTC_OK ||
+	    xtc_loop_init(&l) != XTC_OK ||
+	    xtc_proc_spawn(l, ring_sleeper, NULL, NULL, NULL) != XTC_OK ||
+	    xtc_loop_run(l) != XTC_OK)
+		return 102;
+	if (xtc_loop_fini(l) != XTC_OK)
+		return 103;
+	return rings_held();
+}
+
+static int
+ring_child(int (*fn)(int, void *))
+{
+	xtc_osproc_opts_t o = XTC_OSPROC_OPTS_INIT;
+	xtc_osproc_t *h = NULL;
+	int st = 0;
+
+	o.fn = fn;
+	if (xtc_osproc_spawn(&o, &h) != XTC_OK)
+		return -1;
+	if (xtc_osproc_wait(h, &st, 10000LL * 1000 * 1000) != XTC_OK ||
+	    !WIFEXITED(st))
+		st = -1;
+	xtc_osproc_destroy(h);
+	return st < 0 ? -1 : WEXITSTATUS(st);
+}
+
+struct ring_ctx {
+	xtc_exec_t *e;
+	int here;     /* rings_held in this process */
+	int there[2]; /* and in each child */
+	int after;    /* this process's loop still works: 1 */
+};
+
+static void
+ring_proc(void *arg)
+{
+	struct ring_ctx *c = arg;
+
+	c->here = rings_held();
+	c->there[0] = ring_child(child_rings);
+	(void)setenv("XTC_OSPROC_CLOSE_FDS", "1", 1);
+	c->there[1] = ring_child(child_rings);
+	(void)unsetenv("XTC_OSPROC_CLOSE_FDS");
+	c->after = xtc_proc_sleep(5LL * 1000 * 1000) == XTC_OK;
+	(void)xtc_exec_stop(c->e);
+}
+
+static _Atomic int g_ring_stop;
+
+static void *
+ring_churn(void *arg)
+{
+	xtc_loop_t *l;
+
+	(void)arg;
+	while (!atomic_load(&g_ring_stop)) {
+		l = NULL;
+		if (xtc_loop_init(&l) == XTC_OK)
+			(void)xtc_loop_fini(l);
+	}
+	return NULL;
+}
+
+static MunitResult
+test_fn_no_ring_share(const MunitParameter p[], void *d)
+{
+	struct ring_ctx c;
+	pthread_t t[2];
+	int i, n, st, held = 0;
+	pid_t pid;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_loop_init(&g_ring_loop), ==, XTC_OK);
+	n = rings_held();
+	if (strcmp(xtc_io_backend_name(), "uring") != 0 || n == 0 || n >= 100) {
+		(void)xtc_loop_fini(g_ring_loop);
+		return MUNIT_SKIP; /* not io_uring, or /proc cannot tell */
+	}
+	munit_assert_int(ring_child(child_reloops), ==, 0);
+
+	/* A child of two running loops, each with its preemption ring, and
+	 * the idle loop. */
+	memset(&c, 0, sizeof c);
+	munit_assert_int(xtc_exec_init(&c.e, 2), ==, XTC_OK);
+	munit_assert_int(xtc_exec_set_preempt(c.e, 1000LL * 1000), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(c.e, 0), ring_proc, &c,
+	                     NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(c.e), ==, XTC_OK);
+	munit_assert_int(xtc_exec_fini(c.e), ==, XTC_OK);
+	munit_assert_int(c.here, >, n);
+	munit_assert_int(c.there[0], ==, 0);
+	munit_assert_int(c.there[1], ==, 0);
+	munit_assert_int(c.after, ==, 1);
+
+	/* Children forked while other threads create and free rings. */
+	atomic_store(&g_ring_stop, 0);
+	for (i = 0; i < 2; i++)
+		munit_assert_int(pthread_create(&t[i], NULL, ring_churn, NULL),
+		    ==, 0);
+	for (i = 0; i < 150; i++)
+		held += ring_child(child_rings) != 0;
+	atomic_store(&g_ring_stop, 1);
+	for (i = 0; i < 2; i++)
+		munit_assert_int(pthread_join(t[i], NULL), ==, 0);
+	munit_assert_int(held, ==, 0);
+
+	/* A program's own fork is as it was: it has the rings, and may free
+	 * the loop and make another. */
+	munit_assert_int(pid = fork(), >=, 0);
+	if (pid == 0)
+		_exit(
+		    rings_held() == n && child_reloops(-1, NULL) == 0 ? 42 : 1);
+	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 42);
+	munit_assert_int(xtc_loop_fini(g_ring_loop), ==, XTC_OK);
+	return MUNIT_OK;
+}
+#endif /* __linux__ */
+
 static MunitTest tests[] = {
 	{ "/bad_opts",     test_bad_opts,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exec",         test_exec_true_false, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/no_fd_leak",   test_no_fd_leak,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fn_no_fd_leak", test_fn_no_fd_leak,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fn_fd_reuse",  test_fn_fd_reuse,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(__linux__)
+	{ "/fn_no_ring_share", test_fn_no_ring_share, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+#endif
 	{ "/fn_ctrl_wait", test_fn_ctrl_wait,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/signal",       test_signal,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_with_mail", test_wait_with_mail, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

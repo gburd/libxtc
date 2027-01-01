@@ -41,7 +41,9 @@ extern char **environ;   /* POSIX: the application declares it */
 #include <sys/syscall.h>
 #endif
 
-/* What the library remembers of the parent's: app.c, log.c. */
+/* What the library remembers of the parent's (app.c, log.c), and the
+ * io_uring rings. */
+int __xtc_io_forked(void);
 void __xtc_app_forked(void);
 void __xtc_log_forked(unsigned lo, unsigned hi);
 
@@ -476,7 +478,10 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			__child_close_fds_from(3, child_fd);
 		}
 		if (opts->fn != NULL) {
-			int r = opts->fn(child_fd, opts->arg);
+			int r;
+			if (__xtc_io_forked() != XTC_OK)
+				_exit(127);
+			r = opts->fn(child_fd, opts->arg);
 			_exit(r & 0xff);
 		}
 		/* exec path.  The control fd (intentionally not CLOEXEC) is

@@ -216,6 +216,13 @@ with it, isolates a crash, a leak, or a loop that never ends.
 It does not keep a secret from the code it runs: that takes a fresh
 image
 .Pq Va opts->argv , No or Xr xtc_xspawn_entry 3 .
+It is a copy: what the child writes there the parent does not see.
+The exception is memory that the program itself mapped shared, such as
+an
+.Xr xtc_slab 3
+in shared memory.
+Through 2.1.15 the loops' io_uring rings were shared as well, and a
+child that wrote over them could crash the parent.
 .Pp
 It also has every descriptor that the parent has open, the parent's
 sockets and the control sockets of its other children included, unless
@@ -227,6 +234,7 @@ in the parent when it spawns
 .Pq 2.1.16 .
 The child then has 0, 1, 2, and its control socket, as an exec'd child
 always does.
+(Of the loops' io_uring rings it has no descriptor either way.)
 Set it, with
 .Xr setenv 3
 before the first thread starts if need be, in a program that runs code

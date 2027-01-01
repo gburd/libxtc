@@ -59,16 +59,22 @@
  *	  A COPY OF ITS MEMORY, as fork(2) gives it: keys, passwords, other
  *	  clients' data.  Code that must not read those needs a fresh image:
  *	  opts.argv, or xtc_xspawn_entry.  The callback (fn) form
- *	  isolates a crash and a runaway, not a secret.
- *	  EVERY DESCRIPTOR the parent has open, its sockets and the control
- *	  sockets of its other children included, unless the environment
- *	  variable XTC_OSPROC_CLOSE_FDS is 1 in the parent when it spawns
- *	  (2.1.16; the 3.0 library always closes them).  Then the child has
- *	  0, 1, 2, and its control socket, as an exec'd child always does.
- *	  Set it in a program that runs code it does not trust this way.  A
- *	  number the parent's code remembers may then name something else in
- *	  the child; the default logger, if its sink_fd was closed, writes to
- *	  stderr.
+ *	  isolates a crash and a runaway, not a secret.  It is a copy:
+ *	  what the child writes there the parent does not see, except in
+ *	  memory the program itself mapped shared (an xtc_slab in shared
+ *	  memory, say).  Through 2.1.15 the loops' io_uring rings were
+ *	  shared as well, and a child that wrote over them could crash the
+ *	  parent.
+ *	  EVERY DESCRIPTOR the parent has open, its sockets and the
+ *	  control sockets of its other children included, but not its
+ *	  io_uring rings', unless the environment variable
+ *	  XTC_OSPROC_CLOSE_FDS is 1 in the parent when it spawns (2.1.16;
+ *	  the 3.0 library always closes them).  Then the child has 0, 1,
+ *	  2, and its control socket, as an exec'd child always does.  Set
+ *	  it in a program that runs code it does not trust this way.  A
+ *	  number the parent's code remembers may then name something
+ *	  else in the child; the default logger, if its sink_fd was
+ *	  closed, writes to stderr.
  *	  Signal handlers are inherited too, except that an app armed with
  *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  */

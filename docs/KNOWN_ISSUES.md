@@ -6,6 +6,32 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): on io_uring a forked "isolated" child could crash its parent
+
+A security fix, for the io_uring backend (the default on Linux with
+liburing).  A child of `xtc_osproc_spawn` that runs a callback
+(`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xspawn` is a
+fork, and a fork copies private memory but not shared mappings.  The
+submission and completion rings of every loop are shared mappings, so
+the child wrote in the same rings as its parent.  A completion holds an
+address that the loop follows.  Measured: a child that filled those
+areas with one byte value and exited ended its parent with a `SIGSEGV`
+at the loop's next wait, 3 of 3 times.  The entry on inherited
+descriptors below does not cover it, because a mapping stays when its
+descriptor is closed.
+
+The child now puts blank private memory over each ring, and closes the
+ring's descriptor, before the callback runs.  It does so whether or not
+`XTC_OSPROC_CLOSE_FDS` is set.  A loop that came with the fork can be
+destroyed there, as before, and the child can create and run its own.  A
+program that calls `fork(2)` itself is not changed: its child shares the
+rings until it execs, so it must not use the parent's loops.  Memory
+that the program itself maps shared is still shared with a callback.
+
+`test_osproc` `/fn_no_ring_share` counts the rings a child holds, for a
+running executor with preemption and while other threads create and
+destroy loops, and fails before.
+
 ## FIXED (2.1.16): a forked "isolated" child held the parent's sockets and other children's channels
 
 A security fix.  A child of `xtc_osproc_spawn` that runs a callback
