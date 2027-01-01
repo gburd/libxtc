@@ -13,7 +13,7 @@ decides.  Anyone who started a server from them should compare.
 
 The echo server of `docs/getting-started.md` did not ignore `SIGPIPE`, so
 clients that sent 8 KB and closed without reading ended it (4 of 5 runs of
-8,000 clients on an io_uring build, none of 5 on epoll).  At the
+8,000 clients on an io_uring build, 4 of 20 on epoll).  At the
 descriptor limit `xtc_net_accept` returns `XTC_E_RESOURCE`, and the
 listener took that for the end: the program exited with status 0.  A
 short write closed the connection, so a client that read slowly lost its
