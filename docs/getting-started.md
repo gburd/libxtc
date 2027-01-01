@@ -400,8 +400,8 @@ What's happening:
 
 A thousand idle connections cost a thousand sleeping fibers -- each
 proc reserves a fiber stack (64 KiB of address space by default, see
-`xtc_runtime_set_stack_size`, of which the kernel backs only the pages
-it touches), and there is no thread per connection.  When a connection
+`xtc_runtime_set_stack_size`, and a guard as large, of which the kernel
+backs only the pages it touches), and there is no thread per connection.  When a connection
 becomes active, only its proc wakes; others stay asleep.  This is
 the xtc model in one screen of code.
 

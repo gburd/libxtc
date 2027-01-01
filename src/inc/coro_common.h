@@ -30,6 +30,7 @@
  * madvise.  The includer usually has these already, but the amalgamation
  * emits this header before coro_uctx.c's own <sys/mman.h>, and macOS
  * rejects the implicit declaration (and then the late asm-labelled one). */
+#include <errno.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -93,13 +94,13 @@ __xtc_vg_deregister_slow(unsigned id)
 
 /* ---- Fiber-stack pool (per-thread) --------------------------------
  *
- * Every fresh fiber stack costs an mmap + an mprotect(PROT_NONE) for its
- * guard page, and mprotect write-locks the process-wide address-space
+ * Every fresh fiber stack costs an mmap + an mprotect to open the part
+ * above its guard, and mprotect write-locks the process-wide address-space
  * lock (mmap_lock) -- so many threads spawning fibers concurrently
  * serialize in the kernel, capping spawn throughput far below the core
  * count (192-core finding: spawn flat ~7 M/s while the scheduler
  * scales to 249 M/s).  A per-thread free list recycles freed stacks --
- * the guard page is already installed, so a reused stack skips BOTH the
+ * the guard is already in place, so a reused stack skips BOTH the
  * mmap and the mprotect, and the list is thread-local so the hot path
  * takes no lock.  Bounded so idle threads do not hoard memory.
  *
@@ -134,8 +135,7 @@ static void
 __stack_pool_drain(void *arg)
 {
 	struct stack_pool *p = arg;
-	long pg = sysconf(_SC_PAGESIZE);
-	size_t guard = pg > 0 ? (size_t)pg : 4096u;
+	size_t guard = __xtc_stack_guard();
 	while (p->n > 0)
 		(void)munmap(p->slots[--p->n], p->size + guard);
 	__os_free(p);
@@ -175,6 +175,40 @@ __stack_pool_put(void *base, size_t stack_sz)
 		return 0;
 	p->slots[p->n++] = base;
 	return 1;
+}
+
+/* ---- Fiber-stack mapping ------------------------------------------ */
+
+/*
+ * Map a fiber stack of `stack_sz` usable bytes above its guard.  Returns
+ * the mapping's base in *out_base.  The whole is mapped inaccessible and
+ * the stack opened, not the other way round, so that the guard never
+ * counts as writable memory where the system reserves backing for that.
+ *
+ * The mprotect SPLITS the mapping into two VMAs, so it is where the
+ * process map-count limit (Linux vm.max_map_count, 65530 by default: ~32 K
+ * fibers) fails, with ENOMEM.  That is memory exhaustion, reported like a
+ * failed mmap: not an internal error.
+ */
+static int
+__stack_map(size_t stack_sz, void **out_base)
+{
+	size_t guard = __xtc_stack_guard();
+	size_t total = guard + stack_sz;
+	char *base = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
+	    -1, 0);
+	int e;
+
+	if (base == MAP_FAILED)
+		return XTC_E_NOMEM;
+	if (mprotect(base + guard, stack_sz, PROT_READ | PROT_WRITE) != 0) {
+		e = errno;
+		(void)munmap(base, total);
+		return e == ENOMEM || e == EAGAIN ? XTC_E_NOMEM :
+		                                    XTC_E_INTERNAL;
+	}
+	*out_base = base;
+	return XTC_OK;
 }
 
 /* ---- Fiber-stack spare (per loop) ---------------------------------
@@ -265,8 +299,7 @@ __stack_spare_put(xtc_loop_t *l, void *base, size_t stack_sz)
 void
 __xtc_coro_stack_spare_fini(xtc_loop_t *l)
 {
-	long pg = sysconf(_SC_PAGESIZE);
-	size_t guard = pg > 0 ? (size_t)pg : 4096u;
+	size_t guard = __xtc_stack_guard();
 	int n = xtc_atomic_load_i32(&l->stack_spare_n, xtc_mo_relaxed);
 	while (n > 0)
 		(void)munmap(l->stack_spare[--n], l->stack_spare_sz + guard);
@@ -330,14 +363,13 @@ coro_stack_shrink_slow(struct xtc_coro *c)
 {
 	long pgl;
 	size_t page, keep;
-	uintptr_t lo, hi, guard, base;
+	uintptr_t lo, hi, base;
 
 	pgl = sysconf(_SC_PAGESIZE);
 	page = (pgl > 0) ? (size_t)pgl : 4096u;
-	guard = page;                    /* one guard page at the base */
 	keep = xtc_atomic_load_size(&g_reclaim_keep, xtc_mo_seq_cst);
 
-	base = (uintptr_t)c->stack + guard;      /* first usable byte */
+	base = (uintptr_t)c->stack + __xtc_stack_guard(); /* first usable byte */
 	hi = (uintptr_t)__builtin_frame_address(0);
 	if (hi >= base + c->stack_sz)
 		return; /* not on this fiber's stack */

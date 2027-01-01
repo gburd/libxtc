@@ -299,7 +299,7 @@ __coro_preempt_redirect_aarch64(void *uctx)
 	 * stack, declines). */
 	frame = (unsigned long long)(uintptr_t)uctx - sizeof(siginfo_t);
 	lo = (unsigned long long)(uintptr_t)c->stack;
-	hi = lo + c->stack_sz + 65536;   /* + the guard: at most a 64 KiB page */
+	hi = lo + __xtc_stack_guard() + c->stack_sz;
 	if ((frame & 15) != 0 || frame >= uc->uc_mcontext.sp || frame <= lo ||
 	    frame >= hi)
 		return 0;

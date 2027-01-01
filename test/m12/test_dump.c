@@ -279,6 +279,27 @@ gc_fault_then_overflow(void *arg)
 }
 
 /*
+ * The same with one array larger than the stack, whose low end is the only
+ * part used: the fault is well inside the guard, and is an overflow there
+ * as much as on the guard's first page.
+ */
+static void
+gc_big_array(void *arg)
+{
+	size_t n = xtc_runtime_get_stack_size() + 20 * 1024;
+
+	(void)arg;
+	if (xtc_proc_recovery_arm() != 0)
+		_exit(93);   /* contained: wrong */
+	{
+		volatile char big[n];
+		big[0] = 1;
+		(void)big[0];
+	}
+	_exit(94);   /* no fault at all: it wrote past the guard */
+}
+
+/*
  * A fault taken with a stack pointer that points nowhere, in a proc that
  * armed a frame.  It is contained like any other: the recovery never
  * runs at the faulting stack pointer.
@@ -359,7 +380,13 @@ gc_fault_in_recovery(void *arg)
 	gc_fault();
 }
 
-/* One loop with one proc, under the guard and the crash handler. */
+static void
+gc_neighbour(void *arg)
+{
+	(void)arg;
+}
+
+/* One loop with fn on a proc, under the guard and the crash handler. */
 static void
 gc_one_proc(void (*fn)(void *))
 {
@@ -369,7 +396,9 @@ gc_one_proc(void (*fn)(void *))
 	(void)xtc_crash_handler_install();
 	if (xtc_loop_create(&loop) != XTC_OK)
 		_exit(97);
-	if (xtc_proc_spawn(loop, fn, NULL, NULL, NULL) != XTC_OK)
+	/* The second proc's stack is mapped next to fn's: see gc_big_array. */
+	if (xtc_proc_spawn(loop, fn, NULL, NULL, NULL) != XTC_OK ||
+	    xtc_proc_spawn(loop, gc_neighbour, NULL, NULL, NULL) != XTC_OK)
 		_exit(97);
 	(void)xtc_loop_run(loop);
 	_exit(95);   /* unreached: every body exits or dies */
@@ -723,6 +752,10 @@ gc_child(int which)
 		 * guard does not contain: the dump must not wait for it. */
 		gc_one_proc(gc_fault_in_free);
 		break;
+	case 17:
+		/* A stack overflow in one step, deep into the guard. */
+		gc_one_proc(gc_big_array);
+		break;
 	case 9: {
 		/* One thread faults, its dump blocks, and then it gets a
 		 * SIGABRT: a signal on the thread that owns the dump must end
@@ -826,6 +859,12 @@ test_uncontained_after_contained(const MunitParameter p[], void *d)
 	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
 #else
 	st = gc_run(10, buf, sizeof buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
+
+	st = gc_run(17, buf, sizeof buf);
+	munit_logf(MUNIT_LOG_INFO, "one-step overflow: status %#x", st);
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
 	munit_assert_not_null(strstr(buf, "*** xtc fatal signal "));
@@ -1163,7 +1202,7 @@ test_library_lock_held(const MunitParameter p[], void *d)
 	munit_assert_true(WIFSIGNALED(st));
 	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
 	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
-	munit_assert_not_null(strstr(buf, " procs=1 alive=1 "));
+	munit_assert_not_null(strstr(buf, " procs=2 alive=2 "));
 	munit_assert_not_null(strstr(buf, "> running"));
 	return MUNIT_OK;
 #endif

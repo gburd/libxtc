@@ -6,6 +6,45 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a large local array on a fiber could write into another fiber's stack
+
+Below each fiber's stack libxtc kept one page that no one may touch, so
+that an overflow faults.  A compiler does not by default touch every page
+of a large frame, so a function whose array is larger than what is left
+of the stack and that page used memory beyond it, which usually was the
+next fiber's stack, and nothing faulted.  Found in a review of the whole
+library; every release has it, lts/2.9 and lts/2.1 included.
+
+Measured on Linux with the default 64 KiB stack: a 71,000-byte array of
+which only the low end was used overwrote 64 bytes of another fiber's
+array in 10 of 10 runs, here, on 2.9.1, and on 2.1.15, and the process
+ended normally.  With the change it faults, as does every size tried from
+66,000 to 131,000 bytes.
+
+The guard is now 64 KiB and a page (still a page on an Intel Mac, where
+the compiler touches every page already and a wider guard would only make
+the libpthread bug below hit more frames).  The fault handler takes a
+fault anywhere in the guard for the overflow it is, and does not contain
+it.  The guard is address space, not memory: a default fiber takes
+132 KiB of it instead of 68, in the same two mappings, so the number of
+fibers a 64-bit process can hold does not change (524,272 before and
+after at a `vm.max_map_count` of 1,048,576), and a 32-bit one holds about
+31,000 in 4 GiB instead of 59,500.  Spawning within the 64 stacks a
+thread keeps costs the same; past them it is 1 to 4% slower, and a switch
+among 4,000 fibers took 174 ns instead of 162, because the page tables
+are sparser.  With up to 1,000 fibers it did not change.
+
+Not closed: a frame that is too large by more than the guard still steps
+over it (140,000 bytes did).  Only the compiler can prevent that:
+`-fstack-clash-protection` makes every size fault, and the guide (Sharp
+edges) and `xtc_async(3)` now say to build fiber code with it.  No
+function of libxtc's own has a frame over 4 KiB.  Windows is not affected,
+because its compilers touch every page.
+
+`test_stack_guard` `/m4/stack_guard/big_array_faults` and `test_dump`
+`/dump/uncontained_after_contained` overflow in one step; both fail on
+the old code, on either POSIX substrate.
+
 ## FIXED (main): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
 
 The fault guard (`xtc_fault_guard_install`) unwinds a process that

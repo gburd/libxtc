@@ -5977,14 +5977,11 @@ __fault_unpoison_stack(void)
 {
 	const struct xtc_coro *c = __xtc_current_coro;
 	char *base = (char *)__builtin_frame_address(0);
-	long pg = sysconf(_SC_PAGESIZE);
 	char *lo;
 
 	if (c == NULL || c->stack == NULL)
 		return;   /* not on a fiber stack: nothing of ours to clear */
-	/* c->stack points at the guard page; the usable stack is the
-	 * stack_sz bytes above it (see __coro_release_stack). */
-	lo = (char *)c->stack + (pg > 0 ? (size_t)pg : 4096u);
+	lo = (char *)c->stack + __xtc_stack_guard();
 	if (base <= lo || (size_t)(base - lo) > c->stack_sz)
 		return;   /* the frame is not on this fiber's stack */
 	__asan_unpoison_memory_region(lo, (size_t)(base - lo));
@@ -6244,13 +6241,11 @@ __fault_land(struct xtc_proc *p, const struct xtc_coro *c, int sig,
 	struct __darwin_mcontext64 *mc;
 	char *ssp;
 	int onstack = 0;
-	long pg = sysconf(_SC_PAGESIZE);
 	uintptr_t lo, sp = p->recovery_sp & ~(uintptr_t)15;
 
 	if (c == NULL || c->stack == NULL)
 		return 0;   /* not on a fiber: no stack of ours to land on */
-	/* c->stack is the guard page; the stack is the stack_sz above it. */
-	lo = (uintptr_t)c->stack + (pg > 0 ? (uintptr_t)pg : 4096u);
+	lo = (uintptr_t)c->stack + __xtc_stack_guard();
 	if (sp < lo + XTC_FAULT_LAND_ROOM || sp > lo + c->stack_sz)
 		return 0;
 
@@ -6303,21 +6298,21 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 
 	/*
 	 * Stack-overflow detection.  A fault whose address lies in (or just
-	 * below) the running fiber's guard page is a stack overflow: the
-	 * guard is gone and the stack is unusable, so we must NOT contain
-	 * it (siglongjmp/cleanup would run on the broken stack) -- it
-	 * escalates like a critical-section fault.  Without this, the
-	 * default recovery frame auto-armed in __proc_entry would wrongly
-	 * swallow a genuine stack overflow.  The guard is the first page of
-	 * the fiber's mmap (c->stack .. c->stack + one page); a fault at or
-	 * just below it (within a page, covering a red-zone probe) is an
-	 * overflow.  Only SIGSEGV/SIGBUS carry a meaningful si_addr here. */
+	 * below) the running fiber's guard is a stack overflow: the stack is
+	 * used up, so we must NOT contain it (siglongjmp/cleanup would run on
+	 * the broken stack); it escalates like a critical-section fault.
+	 * Without this, the default recovery frame auto-armed in __proc_entry
+	 * would wrongly swallow a genuine stack overflow.  The guard is the
+	 * first __xtc_stack_guard() bytes of the fiber's mmap, and a large frame
+	 * can fault anywhere in it; a fault just below it (within a page,
+	 * covering a red-zone probe) is an overflow too.  Only SIGSEGV/SIGBUS
+	 * carry a meaningful si_addr here. */
 	if (c != NULL && c->stack != NULL && si != NULL &&
 	    (sig == SIGSEGV || sig == SIGBUS)) {
 		long pg = sysconf(_SC_PAGESIZE);
 		uintptr_t page = (pg > 0) ? (uintptr_t)pg : 4096u;
 		uintptr_t guard_lo = (uintptr_t)c->stack;
-		uintptr_t guard_hi = guard_lo + page;
+		uintptr_t guard_hi = guard_lo + __xtc_stack_guard();
 		uintptr_t fa = (uintptr_t)si->si_addr;
 		if (fa >= guard_lo - page && fa < guard_hi)
 			stack_overflow = 1;

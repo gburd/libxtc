@@ -206,15 +206,13 @@ __san_switch_done(void *saved)
 #endif
 
 /* A coro's usable stack low address, for the sanitizer bottom arg.  The
- * mapping is [stack, stack+guard+stack_sz); the usable region begins one
- * guard page in.  Kept simple: pass the coro's own stack base + a page. */
+ * mapping is [stack, stack+guard+stack_sz); the usable region begins above
+ * the guard. */
 #if defined(XTC_FIBER_SWITCH_ANNOTATE)
 static const void *
 __san_coro_bottom(const struct xtc_coro *c)
 {
-	long pg = sysconf(_SC_PAGESIZE);
-	size_t guard = pg > 0 ? (size_t)pg : 4096u;
-	return (const void *)((uintptr_t)c->stack + guard);
+	return (const void *)((uintptr_t)c->stack + __xtc_stack_guard());
 }
 #endif
 
@@ -472,24 +470,22 @@ __coro_release_stack(struct xtc_coro *c)
 	}
 #endif
 	if (c->stack != NULL) {
-		long pg = sysconf(_SC_PAGESIZE);
-		size_t total = c->stack_sz + (pg > 0 ? (size_t)pg : 4096);
 		__xtc_vg_stack_deregister(c->vg_stack_id);
 #if defined(XTC_FIBER_SWITCH_ANNOTATE)
 		/* A finished fiber leaves its last frames' redzones poisoned
 		 * (it never returned; a kill longjmp skipped more).  Clear them
 		 * so the next fiber on this stack starts clean. */
 		ASAN_UNPOISON_MEMORY_REGION((char *)c->stack +
-		    (total - c->stack_sz), c->stack_sz);
+		    __xtc_stack_guard(), c->stack_sz);
 #endif
-		/* Recycle the stack (guard page intact) into the per-thread
+		/* Recycle the stack (guard intact) into the per-thread
 		 * pool so the next spawn skips mmap+mprotect; munmap only if
 		 * the pool is full or the size no longer matches. */
 		if (!__stack_pool_put(c->stack, c->stack_sz) &&
 		    (c->self == NULL || c->self->loop == NULL ||
 		     !__stack_spare_put(c->self->loop, c->stack,
 		     c->stack_sz)))
-			(void)munmap(c->stack, total);
+			(void)munmap(c->stack, __xtc_stack_guard() + c->stack_sz);
 	}
 	c->stack = NULL;
 }
@@ -519,9 +515,8 @@ __xtc_async_ex(xtc_loop_t *loop, xtc_coro_fn fn, void *arg, int pinned,
 	struct xtc_coro *c;
 	xtc_task_t *t;
 	int rc;
-	long pg;
-	size_t guard, total;
-	char *base;
+	size_t guard = __xtc_stack_guard();
+	void *base;
 
 	if (loop == NULL || fn == NULL)
 		return XTC_E_INVAL;
@@ -529,40 +524,21 @@ __xtc_async_ex(xtc_loop_t *loop, xtc_coro_fn fn, void *arg, int pinned,
 	if ((rc = __os_calloc(1, sizeof *c, (void **)&c)) != XTC_OK)
 		return rc;
 
-	pg = sysconf(_SC_PAGESIZE);
-	if (pg <= 0) pg = 4096;
-	guard = (size_t)pg;
 	c->stack_sz = stack_sz != 0 ? stack_sz : __xtc_stack_size;
-	total = c->stack_sz + guard;
 
-	/* Fast path: reuse a pooled stack (guard page already installed),
+	/* Fast path: reuse a pooled stack (guard already in place),
 	 * skipping the mmap + the mmap_lock-serializing mprotect. */
 	base = __stack_pool_get(c->stack_sz);
 	if (base == NULL)
 		base = __stack_spare_get(loop, c->stack_sz);
-	if (base == NULL) {
-		base = mmap(NULL, total, PROT_READ | PROT_WRITE,
-		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-		if (base == MAP_FAILED) {
-			__os_free(c);
-			return XTC_E_NOMEM;
-		}
-		/* First page is the guard (installed once per mapping).  The
-		 * mprotect SPLITS the mapping into two VMAs, so it is where
-		 * the process map-count limit (Linux vm.max_map_count, 65530
-		 * by default: ~32 K fibers) fails, with ENOMEM.  That is
-		 * memory exhaustion, reported like the mmap failure above --
-		 * not an internal error. */
-		if (mprotect(base, guard, PROT_NONE) != 0) {
-			int e = errno;
-			(void)munmap(base, total);
-			__os_free(c);
-			return (e == ENOMEM || e == EAGAIN) ? XTC_E_NOMEM
-			    : XTC_E_INTERNAL;
-		}
+	if (base == NULL &&
+	    (rc = __stack_map(c->stack_sz, &base)) != XTC_OK) {
+		__os_free(c);
+		return rc;
 	}
 	c->stack = base;
-	c->vg_stack_id = __xtc_vg_stack_register(base + guard, c->stack_sz);
+	c->vg_stack_id = __xtc_vg_stack_register((char *)base + guard,
+	    c->stack_sz);
 	c->fn = fn;
 	c->arg = arg;
 	c->done = 0;
@@ -570,11 +546,11 @@ __xtc_async_ex(xtc_loop_t *loop, xtc_coro_fn fn, void *arg, int pinned,
 	c->detached = (out_task == NULL);
 	/* The usable stack is [base+guard, base+guard+stack_sz); stacks
 	 * grow down, so make_fcontext takes the HIGH end as stack_top. */
-	c->fctx = __xtc_make_fcontext(base + guard + c->stack_sz,
+	c->fctx = __xtc_make_fcontext((char *)base + guard + c->stack_sz,
 	    c->stack_sz, __coro_entry);
 	if (c->fctx == NULL) {
 		__xtc_vg_stack_deregister(c->vg_stack_id);
-		(void)munmap(base, total);
+		(void)munmap(base, guard + c->stack_sz);
 		__os_free(c);
 		return XTC_E_INTERNAL;
 	}
