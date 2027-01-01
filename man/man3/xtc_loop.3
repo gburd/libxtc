@@ -108,6 +108,32 @@ starving the other migratable tasks on its loop.
 The task is waiting on a wakeup; do not run it again until either
 its waker fires or the timer / fd it parked on becomes ready.
 .El
+.Pp
+The loop polls for I/O and fires due timers when its run queue is empty,
+and, while tasks keep it busy, after 64 runs or about 1 ms, whichever
+comes first.
+It never interrupts a run, so a completed file operation, a ready fd, or
+a due timer waits for the run that is in progress, and then for the
+tasks already queued ahead of the one it wakes.
+A task that yields after such a 1 ms is itself queued behind what the
+poll woke, if both are pinned or both are migratable: the loop takes
+pinned and migratable tasks in turn, so of many tasks of the other kind
+one runs after each of its runs.
+So beside one fiber that computes for 10 ms between yields, a file
+operation takes one such run and a 1 ms sleep up to 10 ms; beside four
+such fibers a file operation takes four runs.
+A process that makes many small file operations in a row pays that for
+each: fewer and larger ones are faster there.
+.Pp
+The time is looked at after every run while some runs are long, and
+every 8 runs while all are short, on Linux with a clock that advances
+once a kernel tick, so the first poll after runs turn from short to long
+can come up to 8 runs and a tick
+.Pq 1 to 10 ms
+late.
+With a yield budget
+.Pq Fn xtc_loop_set_yield_budget , Xr xtc_async 3
+it comes at most one run late.
 .Sh LIFECYCLE
 .Fn xtc_loop_create
 allocates a fresh loop with no spawned tasks.  Each loop owns a
@@ -519,3 +545,5 @@ appeared in libxtc 2.5.
 In 2.7 io_uring started sending large cached reads to io-wq when its
 ring is busy
 .Pq Xr xtc_aio 3 .
+Through 2.9.1 a busy loop polled every 64 runs, however long those
+took, and what the poll woke ran after the task whose run had just ended.

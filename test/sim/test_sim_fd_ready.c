@@ -19,11 +19,21 @@
  *           before it is due: the waiter wakes at the later time.
  *   CANCEL  one job's fence is withdrawn (revents 0); its waiter's
  *           deadline ends the wait with XTC_E_AGAIN.
+ *   BUSY    (a run of its own, one loop) a proc computes for a seeded
+ *           time per run and yields, for ever: its loop's run queue
+ *           never drains.  A scheduled readiness and a sleep must each
+ *           be served when the run they came due in ends, or, where runs
+ *           are shorter than the loop's 1 ms bound, within that bound
+ *           and one run.
  *
  * Every seed runs twice and must replay (the wake times, the order, the
- * scheduler state hash).  Planted bug (src/inc/xtc_dst_inject.h):
+ * scheduler state hash).  Planted bugs (src/inc/xtc_dst_inject.h):
  *   51 FDREADY_EDGE  the readiness fires once and is forgotten, so the
  *                    LATE waiter is never woken.
+ *  310 POLL_RUNS_ONLY     the loop polls every 64 runs however long they
+ *                         take, so BUSY is served up to 64 runs late.
+ *  311 POLL_AFTER_REQUEUE the computing proc runs once more before what
+ *                         the poll woke.
  *
  * Usage: test_sim_fd_ready [base [count]]
  */
@@ -202,6 +212,109 @@ run_one(uint64_t seed, uint64_t *out)
 	return 1;
 }
 
+/* BUSY: one computing proc, one fd waiter, and one sleeper on a loop. */
+#define BUSY_ROUNDS 4
+static struct {
+	int fd[2];
+	int64_t run_ns;             /* the computing proc's time per run */
+	int64_t fd_late, timer_late; /* the worst of BUSY_ROUNDS */
+	int left;                   /* procs that still wait */
+	long runs;
+} g_b;
+
+static void
+busy_compute(void *arg)
+{
+	(void)arg;
+	while (g_b.left > 0 && g_b.runs < 100000) {
+		xtc_sim_clock_advance(g_b.run_ns);
+		g_b.runs++;
+		xtc_yield();
+	}
+}
+
+static void
+busy_fd_waiter(void *arg)
+{
+	uint32_t rev;
+	int64_t due, late;
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		due = xtc_clock_mono() + (int64_t)xtc_sim_rand(30 * MS);
+		(void)xtc_sim_fd_ready_at(g_b.fd[0], due, XTC_IO_READABLE);
+		(void)xtc_proc_wait_fd(g_b.fd[0], XTC_IO_READABLE, -1, &rev);
+		late = xtc_clock_mono() - due;
+		if (late > g_b.fd_late)
+			g_b.fd_late = late;
+	}
+	g_b.left--;
+}
+
+static void
+busy_sleeper(void *arg)
+{
+	int64_t due, late, ns;
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		ns = 1 + (int64_t)xtc_sim_rand(30 * MS);
+		due = xtc_clock_mono() + ns;
+		(void)xtc_proc_sleep(ns);
+		late = xtc_clock_mono() - due;
+		if (late > g_b.timer_late)
+			g_b.timer_late = late;
+	}
+	g_b.left--;
+}
+
+/* One BUSY run.  0, or 1 after saying what failed. */
+static int
+busy_one(uint64_t seed, uint64_t *out)
+{
+	xtc_exec_t *e = NULL;
+	xtc_loop_t *l;
+	int64_t bound;
+	const char *what = NULL;
+	int rc;
+
+	memset(&g_b, 0, sizeof g_b);
+	/* 20 us to 10 ms, as many below the loop's 1 ms bound as above. */
+	g_b.run_ns = (seed & 1) ? (int64_t)(1 + (seed >> 8) % 10) * MS :
+	    (int64_t)(20 + (seed >> 8) % 900) * 1000;
+	g_b.left = 2;
+	bound = g_b.run_ns >= MS ? g_b.run_ns : MS + g_b.run_ns;
+	if (pipe(g_b.fd) != 0)
+		return 1;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 1 }, &e) != XTC_OK)
+		return 1;
+	l = xtc_exec_loop(e, 0);
+	(void)xtc_proc_spawn(l, busy_compute, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(l, busy_fd_waiter, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(l, busy_sleeper, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 2000000);
+	*out = xtc_sim_state_hash(e) ^ (uint64_t)g_b.fd_late * 31 ^
+	    (uint64_t)g_b.timer_late * 131 ^ (uint64_t)g_b.runs;
+	xtc_exec_destroy(e);
+	(void)close(g_b.fd[0]);
+	(void)close(g_b.fd[1]);
+	if (rc != XTC_OK || g_b.left != 0)
+		what = "the run did not finish";
+	else if (g_b.fd_late > bound)
+		what = "a compute fiber held the fd";
+	else if (g_b.timer_late > bound)
+		what = "a compute fiber held a timer";
+	if (what == NULL)
+		return 0;
+	printf("  seed 0x%016llx: FAIL %s (rc=%d, %lld us per run: fd %lld us "
+	    "late, timer %lld us late, bound %lld us)\n",
+	    (unsigned long long)seed, what, rc, (long long)(g_b.run_ns / 1000),
+	    (long long)(g_b.fd_late / 1000),
+	    (long long)(g_b.timer_late / 1000), (long long)(bound / 1000));
+	return 1;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -229,6 +342,14 @@ main(int argc, char **argv)
 			printf("  seed 0x%016llx: FAIL replay diverged\n",
 			    (unsigned long long)seed);
 			fails++;
+			continue;
+		}
+		if (busy_one(seed, &d1) != 0 || busy_one(seed, &d2) != 0) {
+			fails++;
+		} else if (d1 != d2) {
+			printf("  seed 0x%016llx: FAIL busy replay diverged\n",
+			    (unsigned long long)seed);
+			fails++;
 		}
 	}
 	if (fails == 0) {
@@ -236,7 +357,8 @@ main(int argc, char **argv)
 		       "through xtc_accel_wait_fence: each wakes at its due "
 		       "time in due order with mail queued, a late waiter sees "
 		       "the level, a moved fence wakes late, a withdrawn one "
-		       "times out, all replay\n",
+		       "times out, and a compute fiber holds neither an fd "
+		       "nor a timer past its own run, all replay\n",
 		    n, N_JOBS);
 		return 0;
 	}
