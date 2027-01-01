@@ -1307,6 +1307,94 @@ test_deadlock_expired_only(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * Two procs of one locker.  One waits in an upgrade of the locker's
+ * shared lock to exclusive, and the other does something with the same
+ * lock before the first returns.  The upgrade must leave the locker with
+ * the exclusive lock it reports, and with the right number of locks:
+ *   second   the other takes a second shared lock once the upgrade is
+ *            granted.  The upgrade used to drop its own exclusive lock;
+ *   upgrade  the other waits in the same upgrade: one lock, upgraded;
+ *   put      the other puts the shared lock while the upgrade waits.
+ */
+static const char *g_ux_how;
+static xtc_locker_t g_ux_l[3];       /* the holder, the two procs', another */
+static int g_ux_rc[2], g_ux_other, g_ux_locks;
+
+static void
+ux_upgrade(void *arg)
+{
+	g_ux_rc[(intptr_t)arg] = xtc_lock_upgrade(g_ab, g_ux_l[1], &g_ab_obj,
+	    sizeof g_ab_obj, XTC_LOCK_X);
+}
+
+static void
+ux_boss(void *arg)
+{
+	int second = strcmp(g_ux_how, "second") == 0;
+	int n = strcmp(g_ux_how, "upgrade") == 0 ? 2 : 1;
+	(void)arg;
+
+	while (xtc_lockmgr_n_waiting(g_ab) < n)
+		(void)xtc_proc_sleep(100000);
+	if (strcmp(g_ux_how, "put") == 0)
+		munit_assert_int(xtc_lock_put(g_ab, g_ux_l[1], &g_ab_obj,
+		    sizeof g_ab_obj), ==, XTC_OK);
+	munit_assert_int(xtc_lock_put(g_ab, g_ux_l[0], &g_ab_obj,
+	    sizeof g_ab_obj), ==, XTC_OK);
+	if (second)
+		munit_assert_int(xtc_lock_get(g_ab, g_ux_l[1], &g_ab_obj,
+		    sizeof g_ab_obj, XTC_LOCK_S, 0), ==, XTC_OK);
+	while (xtc_lockmgr_n_waiting(g_ab) > 0)
+		(void)xtc_proc_sleep(100000);
+	g_ux_other = xtc_lock_get(g_ab, g_ux_l[2], &g_ab_obj, sizeof g_ab_obj,
+	    XTC_LOCK_S, 0);
+	g_ux_locks = xtc_lock_release_all(g_ab, g_ux_l[1]);
+}
+
+static MunitResult
+test_upgrade_shared_locker(const MunitParameter p[], void *d)
+{
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
+	xtc_loop_t *loop = NULL;
+	int i, n;
+	(void)d;
+
+	g_ux_how = munit_parameters_get(p, "how");
+	n = strcmp(g_ux_how, "upgrade") == 0 ? 2 : 1;
+	o.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_ux_rc[0] = g_ux_rc[1] = g_ux_other = 1;
+	munit_assert_int(xtc_lockmgr_create(&o, &g_ab), ==, XTC_OK);
+	for (i = 0; i < 3; i++)
+		munit_assert_int(xtc_lockmgr_id(g_ab, &g_ux_l[i]), ==, XTC_OK);
+	for (i = 0; i < 2; i++)
+		munit_assert_int(xtc_lock_get(g_ab, g_ux_l[i], &g_ab_obj,
+		    sizeof g_ab_obj, XTC_LOCK_S, 0), ==, XTC_OK);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < n; i++)
+		munit_assert_int(xtc_proc_spawn(loop, ux_upgrade,
+		    (void *)(intptr_t)i, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, ux_boss, NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	for (i = 0; i < n; i++)
+		munit_assert_int(g_ux_rc[i], ==, XTC_OK);
+	munit_assert_int(g_ux_other, ==, XTC_E_AGAIN);
+	munit_assert_int(g_ux_locks, ==,
+	    strcmp(g_ux_how, "second") == 0 ? 2 : 1);
+	munit_assert_int(xtc_lockmgr_n_held(g_ab), ==, 0);
+	xtc_lockmgr_destroy(g_ab);
+	return MUNIT_OK;
+}
+
+static char *ux_hows[] = { (char *)"second", (char *)"upgrade",
+	(char *)"put", NULL };
+static MunitParameterEnum ux_params[] = {
+	{ (char *)"how", ux_hows },
+	{ NULL, NULL }
+};
+
 static char *ug_hows[] = { (char *)"release_all", (char *)"failchk",
 	(char *)"put", NULL };
 static MunitParameterEnum ug_params[] = {
@@ -1341,6 +1429,7 @@ static MunitTest tests[] = {
 	{ "/kill_then_release",          test_kill_then_release,          NULL, NULL, MUNIT_TEST_OPTION_NONE, km_params },
 	{ "/aborted_waiter_not_granted", test_aborted_waiter_not_granted, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/grant_not_seen",             test_grant_not_seen,             NULL, NULL, MUNIT_TEST_OPTION_NONE, ug_params },
+	{ "/upgrade_shared_locker",      test_upgrade_shared_locker,      NULL, NULL, MUNIT_TEST_OPTION_NONE, ux_params },
 	{ "/deadlock_through_queue",     test_deadlock_through_queue,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/deadlock_bystander",         test_deadlock_bystander,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/deadlock_beside_crowd",      test_deadlock_beside_crowd,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

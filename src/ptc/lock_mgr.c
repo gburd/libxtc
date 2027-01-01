@@ -72,6 +72,7 @@ static const uint8_t XTC_DEFAULT_CONFLICTS_9[9 * 9] = {
  * every other call for that locker treats it as a wait, not as a lock.
  */
 struct lock_entry {
+	uint64_t           id;            /* in its partition; never reused */
 	xtc_locker_t       locker;
 	xtc_lock_mode_t    mode;
 	pthread_cond_t     cv;            /* thread waiter (is_fiber == 0) */
@@ -109,6 +110,7 @@ struct lock_obj {
 struct lock_partition {
 	pthread_mutex_t  lock;
 	struct lock_obj *table;
+	uint64_t         last_id;          /* the newest lock_entry.id */
 };
 
 struct locker_rec {
@@ -237,11 +239,12 @@ __hash(const void *data, size_t size)
 #define POOL_HWM_LIMIT  4096   /* cap pool size to bound memory */
 
 static struct lock_entry *
-__entry_alloc(xtc_lockmgr_t *m)
+__entry_alloc(xtc_lockmgr_t *m, struct lock_partition *p)
 {
 	struct lock_entry *e = xtc_slab_alloc(m->pool.slab);
 	if (e == NULL) return NULL;
 	memset(e, 0, sizeof *e);
+	e->id = ++p->last_id;
 	(void)pthread_cond_init(&e->cv, NULL);
 	return e;
 }
@@ -554,10 +557,15 @@ static void __release_entry_locked(xtc_lockmgr_t *m,
     struct lock_partition *p, struct lock_obj *o, struct lock_entry *e);
 static void __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o);
 
+/*
+ * Get mode on o for locker, waiting up to timeout_ns.  The caller holds
+ * p->lock, which a wait drops.  When the call waited and returns XTC_OK,
+ * *waited is the entry it was granted; it is left alone otherwise.
+ */
 static int
 __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
-                    struct lock_obj *o, xtc_locker_t locker,
-                    xtc_lock_mode_t mode, int64_t timeout_ns)
+    struct lock_obj *o, xtc_locker_t locker, xtc_lock_mode_t mode,
+    int64_t timeout_ns, struct lock_entry **waited)
 {
 	struct lock_entry *e, *prior;
 	struct locker_rec *lr;
@@ -616,7 +624,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	 */
 	if (!__has_conflict_granted(m, o, locker, mode) &&
 	    (prior != NULL || !__has_waiters(o))) {
-		e = __entry_alloc(m);
+		e = __entry_alloc(m, p);
 		if (e == NULL) return XTC_E_NOMEM;
 		e->locker = locker;
 		e->mode = mode;
@@ -643,7 +651,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 
 	if (timeout_ns == 0) return XTC_E_AGAIN;
 
-	e = __entry_alloc(m);
+	e = __entry_alloc(m, p);
 	if (e == NULL) return XTC_E_NOMEM;
 	e->locker = locker;
 	e->mode = mode;
@@ -811,6 +819,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 		__obj_maybe_free(m, p, o);
 	} else {
 		e->owned = 1;
+		*waited = e;
 		xtc_atomic_fetch_sub_i32(&m->n_waiting, 1, xtc_mo_relaxed);
 		xtc_atomic_fetch_add_i32(&m->n_held, 1, xtc_mo_relaxed);
 		xtc_atomic_fetch_add_u64(&m->n_acquires, 1, xtc_mo_relaxed);
@@ -858,6 +867,7 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
 	uint32_t h;
 	struct lock_partition *p;
 	struct lock_obj *o;
+	struct lock_entry *waited;
 	int rc;
 
 	if (m == NULL || obj == NULL || obj_size == 0) return XTC_E_INVAL;
@@ -873,7 +883,7 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
 		(void)__xtc_mtx_unlock(&p->lock);
 		return XTC_E_NOMEM;
 	}
-	rc = __do_acquire_locked(m, p, o, locker, mode, timeout_ns);
+	rc = __do_acquire_locked(m, p, o, locker, mode, timeout_ns, &waited);
 	(void)__xtc_mtx_unlock(&p->lock);
 	if (rc == XTC_E_ABORTED) __lockmgr_kill_deliver();
 	return rc;
@@ -1063,6 +1073,52 @@ xtc_lock_release_all(xtc_lockmgr_t *m, xtc_locker_t locker)
 	return rel;
 }
 
+/* Change the mode of a lock its locker owns, and the locker's count of
+ * write locks with it. */
+static void
+__set_mode_locked(xtc_lockmgr_t *m, struct lock_entry *e,
+    xtc_lock_mode_t mode)
+{
+	struct locker_rec *lr;
+	int dw = __is_write_mode(mode) - __is_write_mode(e->mode);
+
+	e->mode = mode;
+	if (dw == 0)
+		return;
+	(void)__xtc_mtx_lock(&m->locker_lock);
+	lr = __locker_find(m, e->locker);
+	(void)__xtc_mtx_unlock(&m->locker_lock);
+	if (lr != NULL)
+		xtc_atomic_fetch_add_i32(&lr->n_write_held, dw, xtc_mo_relaxed);
+}
+
+/*
+ * An upgrade waited and was granted e, a second lock of its locker on o.
+ * An upgrade does not add a lock, it changes the mode of one: raise the
+ * lock it was called for, number id, and drop e.
+ *
+ * Another proc of the same locker may have put, upgraded, or converted
+ * that lock during the wait.  When it is gone e stands in for it, and when
+ * neither mode covers the other the locker needs both.
+ */
+static void
+__upgrade_finish_locked(xtc_lockmgr_t *m, struct lock_partition *p,
+    struct lock_obj *o, struct lock_entry *e, uint64_t id)
+{
+	struct lock_entry *held;
+
+	for (held = o->granted; held != NULL; held = held->next)
+		if (held->id == id)
+			break;
+	if (held == NULL)
+		return;
+	if (__dominates(m, e->mode, held->mode))
+		__set_mode_locked(m, held, e->mode);
+	else if (!__dominates(m, held->mode, e->mode))
+		return;
+	__release_entry_locked(m, p, o, e);
+}
+
 int
 xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
                  const void *obj, size_t obj_size, xtc_lock_mode_t new_mode)
@@ -1104,7 +1160,8 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 		 * the deadline.
 		 */
 		struct locker_rec *lr;
-		struct lock_entry *ne, *e;
+		struct lock_entry *e = NULL;
+		uint64_t id = cur->id;
 		int64_t bound = -1;
 		(void)__xtc_mtx_lock(&m->locker_lock);
 		lr = __locker_find(m, locker);
@@ -1113,43 +1170,15 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 			bound = (lr->deadline_ns > now) ? lr->deadline_ns - now : 0;
 		}
 		(void)__xtc_mtx_unlock(&m->locker_lock);
-		rc = __do_acquire_locked(m, p, o, locker, new_mode, bound);
-		if (rc == XTC_OK) {
-			/*
-			 * The wait granted a SECOND entry at new_mode (the
-			 * newest of this locker's, head-most).  An upgrade
-			 * changes the mode of the lock the caller holds; it
-			 * does not add one -- before 1.50 it left the old
-			 * entry too, so a single xtc_lock_put released the
-			 * new mode and silently kept the old one.  Drop the
-			 * next-newest entry, the one that was upgraded.
-			 */
-			ne = __find_owned(o, locker);
-			for (e = (ne != NULL) ? ne->next : NULL; e != NULL;
-			    e = e->next)
-				if (e->locker == locker && e->owned)
-					break;
-			if (e != NULL)
-				__release_entry_locked(m, p, o, e);
-		}
+		rc = __do_acquire_locked(m, p, o, locker, new_mode, bound, &e);
+		if (rc == XTC_OK && e != NULL)
+			__upgrade_finish_locked(m, p, o, e, id);
 		(void)__xtc_mtx_unlock(&p->lock);
 		if (rc == XTC_E_ABORTED) __lockmgr_kill_deliver();
 		return rc;
 	}
 	/* In-place upgrade. */
-	{
-		struct locker_rec *lr;
-		(void)__xtc_mtx_lock(&m->locker_lock);
-		lr = __locker_find(m, locker);
-		(void)__xtc_mtx_unlock(&m->locker_lock);
-		if (lr && !__is_write_mode(cur->mode) && __is_write_mode(new_mode))
-			xtc_atomic_fetch_add_i32(&lr->n_write_held, 1,
-			    xtc_mo_relaxed);
-		else if (lr && __is_write_mode(cur->mode) && !__is_write_mode(new_mode))
-			xtc_atomic_fetch_sub_i32(&lr->n_write_held, 1,
-			    xtc_mo_relaxed);
-		cur->mode = new_mode;
-	}
+	__set_mode_locked(m, cur, new_mode);
 	(void)__xtc_mtx_unlock(&p->lock);
 	return XTC_OK;
 }
