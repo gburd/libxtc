@@ -68,7 +68,7 @@ saves the signal mask with a syscall on every switch -- an order of
 magnitude slower than a register swap. Since the switch is the hottest
 path in the library, libxtc ships hand-written `fcontext` assembly for
 seven architectures (x86-64 ~4.4 ns/switch).  It is the default on
-Linux x86-64 and AArch64 with glibc, on Apple Silicon, and on musl;
+Linux x86-64 and AArch64 with glibc, on macOS, and on musl;
 other targets default to `ucontext` until their assembly is selected
 (`--with-coro=fctx`), and Windows uses Win32 fibers.
 

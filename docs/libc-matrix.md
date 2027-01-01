@@ -20,7 +20,7 @@ Configuration: a fresh out-of-source build per libc / platform.
 | musl (Linux x86_64) | 1.2.5 | pass | pass (musl CI) | musl omits ucontext; the hand-written fcontext substrate covers it (the glibc default build runs the same substrate every commit) |
 | FreeBSD libc (15.0, clang, amd64) | 15.0 | pass | pass (gmake check) | Native kqueue file-AIO exercised |
 | illumos libc (SunOS 5.11, gcc, UltraSPARC v9) | illumos-31d3d510d0 | pass | pass (gmake check) | Big-endian sparcv9 -- validates byte order in codecs/hashing/atomics; event-ports backend, OpenSSL 3 |
-| macOS libSystem (Apple Silicon, clang) | -- | pass | pass | kqueue + fcontext (Mach-O aarch64 assembly); runtime-verified every commit in CI |
+| macOS libSystem (arm64 and x86-64, clang) | -- | pass | pass | kqueue + fcontext (Mach-O assembly); runtime-verified every commit in CI |
 | Windows ucrt (MinGW gcc 13.2) | UCRT | pass | IOCP runtime-verified on a host | loop/task/timer/wakeup/socket-poll/file-AIO; per-commit Windows CI is an MSVC xtc.lib + smoke build |
 | Windows MSVC (cl) | 14.x | builds (xtc.lib) | smoke | The munit harness uses GCC-isms cl rejects; a standalone smoke test stands in |
 
@@ -63,12 +63,12 @@ selected at compile time, presenting an identical surface
 
   * `src/evt/coro_uctx.c` -- the ucontext implementation, used when
     `XTC_HAVE_UCONTEXT` is defined and fcontext is not the platform
-    default (the BSDs, illumos, macOS x86-64, the amalgamation), or with
+    default (the BSDs, illumos, the amalgamation), or with
     `--with-coro=ucontext`.
   * `src/evt/coro_fctx.c` -- built on the hand-written
     `make_fcontext` / `jump_fcontext` assembly in
-    `src/os/asm/fctx_*.S`, used on Linux x86-64 with glibc, Apple
-    Silicon, and where ucontext is absent (musl), or with
+    `src/os/asm/fctx_*.S`, used on Linux x86-64 and aarch64 with
+    glibc, macOS, and where ucontext is absent (musl), or with
     `--with-coro=fctx`.  A coroutine's resume point is a single saved
     stack pointer; the scheduler's return point is a per-thread cursor.
     The rule lives in one place, `src/inc/coro_select.h`.

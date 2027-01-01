@@ -41,7 +41,7 @@ interleave hundreds of thousands of fibers.
 > substrate) also saves the signal mask with a syscall on every switch --
 > roughly an order of magnitude slower. libxtc ships assembly for x86-64,
 > AArch64, ppc64le, riscv64, arm, s390x, and sparc64.  A build uses it by
-> default on Linux x86-64 and AArch64 with glibc, on Apple Silicon, and
+> default on Linux x86-64 and AArch64 with glibc, on macOS, and
 > on musl; other targets default to `ucontext` (`--with-coro=fctx`
 > selects the assembly), and Windows uses Win32 fibers.  See
 > [Architecture]({{ '/reference/architecture/' | relative_url }}) for the substrate matrix.

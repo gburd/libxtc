@@ -1620,7 +1620,8 @@ jobs:
     # fcontext.  x86-64 ran on Darwin's ucontext until its swapcontext
     # was found to set every thread's signal mask at each switch; the
     # compiler's stack probe there still overshoots a large frame by its
-    # own size.  Four defects lived there because only arm64 ran.
+    # own size.  Three defects lived there because only arm64 ran; the
+    # fourth, the signal masks, showed on this leg as a skipped test.
     strategy:
       fail-fast: false
       matrix:

@@ -24,8 +24,10 @@ spread whatever mask the loop's thread had.  lts/2.9 and lts/2.1 have
 the same code.
 
 This entry is about a build whose fibers run on fcontext, which on
-macOS is arm64 by default.  On a ucontext build, which is every Intel
-Mac, the OPEN entry below applies and the masks are still lost.
+macOS is the default.  Through v2026.12.31 the default on x86-64 was
+ucontext.  On a ucontext build the entry "on a macOS ucontext build
+every fiber switch blocks every signal in every thread" below applies,
+and the masks are still lost.
 
 Measured on macOS 26.7 on arm64, with the main thread's `SIGTERM` open
 and one loop on a second thread: the main thread's mask became the
@@ -212,13 +214,14 @@ are skipped as before, and `/fault_recovery_unpoisons`, which
 contains a fault under it, passes through the new path.
 
 The x86-64 half of the macOS change was run only under Rosetta 2 on
-an arm64 host, where the fault tests pass; an Intel Mac has the next
-entry's defect in any case.
+an arm64 host, where the fault tests pass.  Through v2026.12.31 an
+Intel Mac had the next entry's defect in any case.
 
 ## FIXED (main) for the default build, OPEN where ucontext is chosen: on a macOS ucontext build every fiber switch blocks every signal in every thread
 
-**Status:** on main a default macOS build no longer uses ucontext on
-either architecture (below).  Still open on main for a build
+**Status:** on main, after v2026.12.31, a default macOS build no longer
+uses ucontext on either architecture (below); that release and every one
+before it have the defect on x86-64.  Still open on main for a build
 configured `--with-coro=ucontext` and for the single-file
 amalgamation, and open on lts/2.9 and lts/2.1.
 
@@ -248,8 +251,9 @@ and one loop on a second thread that has every signal blocked.  On a
 blocked after a proc that only returned, after one that yielded a
 hundred times and returned, and after each kind of exit.  An x86-64
 build of the same tree, which takes ucontext by default, did the same
-when run under Rosetta 2 on that host.  It was not run on an Intel
-Mac.
+when run under Rosetta 2 on that host.  On CI's x86-64 macOS runner the
+same tree's `test_thread_sigmask` got none of its 200 signals on the
+main thread.
 
 Nothing libxtc does after `swapcontext` can put the other threads'
 masks back.  The cure is to not switch fibers with it.
@@ -269,10 +273,11 @@ which skip on ucontext, run and pass 200 of 200 each;
 of 20 runs, where it saw none; and `test_fctx`, the test of the bare
 primitives, which was a skip on macOS, passes 30 of 30.  Rosetta 2
 translates the instructions and builds the signal frames itself, so
-this shows the assembly is right and that nothing calls
-`swapcontext`; it does not show the kernel's or a real processor's
-behaviour on Intel hardware, which CI's x86-64 macOS leg is the
-first to run.
+those runs say nothing of a real processor or the x86-64 kernel.  CI's
+x86-64 macOS runner then ran the whole suite once on this substrate and
+passed: the two mask tests run, `test_thread_sigmask` gets its 200
+signals on the main thread where the release before got none, and the
+contained-fault, stack-guard, and floating-point-state tests pass.
 
 A build that still chooses ucontext on macOS keeps the defect: an
 application on it cannot keep a signal open in any thread once a
@@ -3479,7 +3484,7 @@ keeps neither MXCSR nor the x87 control word: a plain
 fresh context starting with its resumer's modes.  So
 `xtc_preempt_involuntary(3)`'s "per fiber on both substrates" was false
 there, and `test_async /C10_fp_env_per_fiber` failed on every release
-that ran on it; CI's macOS job runs on arm64 only, where fibers use
+that ran on it; CI's macOS job ran on arm64 only then, where fibers use
 fcontext, which saves FPCR and FPSR.
 
 The ucontext substrate now saves MXCSR and the x87 control word on each
@@ -10253,9 +10258,10 @@ decision, not a TODO.
 
 ## RESOLVED: macOS now in CI
 
-The `macos` GitHub Actions job (macos-latest, Apple Silicon) builds and
+The `macos` GitHub Actions job (macos-latest on arm64 and
+macos-15-intel on x86-64) builds and
 runs the full C munit suite every commit -- kqueue backend, fcontext
-substrate (the runner is arm64), GCD dispatch semaphores.  Standing it
+substrate, GCD dispatch semaphores.  Standing it
 up fixed six real portability bugs (Darwin feature macro, rwlock
 storage size, unnamed semaphores, _SC_NPROCESSORS_ONLN, hardcoded -lrt,
 lrlock slot reclamation teardown order).
@@ -10273,9 +10279,8 @@ below).
 `src/os/asm/fctx_aarch64_aapcs_macho.S` provides the AAPCS64
 make/jump_fcontext in the Mach-O assembler dialect (leading-underscore
 symbols, `.p2align`, no ELF-only directives), byte-identical in register
-discipline to the ELF variant.  `src/evt/coro_fctx.c` and
-`src/evt/coro_uctx.c` select it as the default on `__APPLE__ &&
-__aarch64__` (equivalent to `-DXTC_CORO_FORCE_FCTX`); build with
+discipline to the ELF variant.  `src/inc/coro_select.h` selects it as
+the default on macOS (equivalent to `-DXTC_CORO_FORCE_FCTX`); build with
 `-DXTC_CORO_FORCE_UCONTEXT` to fall back to `swapcontext`.  This removes
 the per-switch `sigprocmask` syscall (measured on Apple M-series:
 ~34 us/task-switch on ucontext under `bench_million_tasks.c` at 1M
@@ -10704,7 +10709,7 @@ src/io/io_kqueue.c).  macOS is deliberately excluded and falls through
 to the blocking-pool offload (the XTC_E_NOSYS path), which is correct
 and never blocks the loop -- Darwin's POSIX AIO does not reliably
 support SIGEV_KEVENT completion on regular files anyway.  The macOS CI
-job (macos-latest, Apple Silicon) builds and runs the full C suite
+job (arm64 and x86-64) builds and runs the full C suite
 green on every commit.
 
 ## RESOLVED: pbt-hegel CI job failed on ubuntu-24.04 with no output
