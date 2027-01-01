@@ -117,6 +117,18 @@ with default caps; access it via
 runs until every spawned task has returned
 .Dv XTC_TASK_DONE
 and every pending timer has fired or been cancelled.
+The first time a thread runs a loop it also opens
+.Dv SIGSEGV , SIGBUS , SIGFPE , SIGILL , SIGABRT ,
+and the preemption signal in the thread's signal mask, and gives the
+thread an alternate signal stack of 64 KiB, so that a crash there can be
+reported
+.Pq Xr xtc_dump 3
+or contained
+.Pq Xr xtc_proc 3 .
+A thread that has an alternate stack of at least 16 KiB keeps it.  A
+smaller one is replaced, and stays the application's to free; to keep a
+small one, install it after the first run.
+libxtc's stack is unmapped when the thread exits.
 .Fn xtc_loop_stop
 flips a flag that causes the loop to return after the current task
 step completes.

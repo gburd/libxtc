@@ -143,7 +143,8 @@ XTC_API int   xtc_lwlock_held_by_me_in_mode(const xtc_lwlock_t *lock,
  * the handler, if set, fires with (held_tranche, acquired_tranche)
  * each time an acquisition reverses a previously-seen order.
  * xtc_lwlock_track_violations counts those; xtc_lwlock_track_reset
- * clears the edge set + counter.
+ * clears the edge set + counter.  The handler runs under the tracker's
+ * lock: it must not park.
  */
 typedef void (*xtc_lwlock_track_fn)(uint16_t held_tranche,
                                     uint16_t acquired_tranche, void *user);

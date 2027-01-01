@@ -1587,7 +1587,14 @@ or
 .Xr xtc_cskip 3
 during an insert or a remove, a victim picker of
 .Xr xtc_lockmgr 3 ,
+the handler of
+.Fn xtc_lwlock_track_set_handler
+.Pq Xr xtc_lwlock 3 ,
 a log sink, and an allocator hook.
+For the same reason none of them may park or yield, or end its process
+with
+.Fn xtc_exit_self :
+the lock would stay held meanwhile, or for good.
 The code between
 .Fn xtc_lrlock_write_begin
 and
