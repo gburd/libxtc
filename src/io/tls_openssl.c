@@ -1381,7 +1381,6 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		SSL_SESSION_free(sess);
 		return XTC_E_RANGE;     /* *out_len tells the caller the size */
 	}
-	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf);
 	p = (unsigned char *)buf + XTC_TLS_SESS_TAG_LEN;
 	/* i2d advances p, which is why it gets a local copy of the pointer. */
 	n = i2d_SSL_SESSION(sess, &p);
@@ -1390,6 +1389,8 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		*out_len = 0;
 		return XTC_E_NOTFOUND;
 	}
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)n;
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf, *out_len);
 	return XTC_OK;
 }
 
