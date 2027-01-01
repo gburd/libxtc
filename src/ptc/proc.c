@@ -7623,12 +7623,13 @@ xtc_down_info(const void *msg, size_t len, xtc_down_info_t *out)
  * live proc (gen match), and pushes -- so it cannot run against a freed
  * or recycled struct.  __notify detaches the peer-visible lists AND
  * releases the slot under the same lock, so a push either lands before
- * the exit (and is notified) or finds the slot gone (and is dropped).
+ * the exit (and is notified) or finds the slot gone.
  * Only ONE table lock is ever held at a time (never nested with a send,
  * which takes a peer mbox_lock), so there is no lock-order cycle.
  *
- * Returns 1 if the entry was pushed (peer live), 0 if the peer is gone
- * (caller frees the entry).
+ * Returns 1 if the entry was pushed (peer live), 0 if the peer is gone:
+ * the caller frees the entry, and reports the death or refuses the call,
+ * because the peer's exit will not.
  */
 static int
 __peer_push_link(xtc_pid_t peer_pid, struct link_entry *e)
@@ -7721,35 +7722,38 @@ int
 xtc_link(xtc_pid_t other)
 {
 	struct xtc_proc *self = __current_proc;
-	struct xtc_proc *peer;
-	struct link_entry *le;
+	struct link_entry *mine, *theirs;
 	if (self == NULL)
 		return __XTC_CTX_REFUSED(XTC_E_STATE, "xtc_link", "PROC");
-	peer = __resolve(other, NULL);
-	if (peer == NULL ||
-	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
-		if (peer) __proc_release(peer);
-		return XTC_E_INVAL;
+	mine = __link_alloc();
+	theirs = __link_alloc();
+	if (mine == NULL || theirs == NULL) {
+		if (mine != NULL)
+			__link_free(mine);
+		if (theirs != NULL)
+			__link_free(theirs);
+		return XTC_E_NOMEM;
 	}
-	__proc_release(peer);   /* only liveness was needed; the symmetric
-	                         * push below re-resolves under the peer lock */
-	le = __link_alloc();
-	if (le == NULL) return XTC_E_NOMEM;
-	le->peer = other;
-	/* Our own list too, under the lock: a peer's unlink drops from it.
-	 * We are running, so our slot is live and this lands. */
-	(void)__peer_push_link(self->pid, le);
-	/* Symmetric: add ourselves to the peer's link list.  This may be a
-	 * cross-loop push, so it goes through __peer_push_link, which holds
-	 * the peer's table lock and re-validates liveness.  If the peer is
-	 * already gone, free the entry (no link to maintain). */
-	{
-		struct link_entry *pe = __link_alloc();
-		if (pe != NULL) {
-			pe->peer = self->pid;
-			if (!__peer_push_link(other, pe))
-				__link_free(pe);
-		}
+	mine->peer = other;
+	theirs->peer = self->pid;
+	/* Our own list under the lock too: a peer's unlink drops from it.
+	 * It takes no more entries once our at-exit callbacks run. */
+	if (!__peer_push_link(self->pid, mine)) {
+		__link_free(mine);
+		__link_free(theirs);
+		return XTC_E_STATE;
+	}
+	/*
+	 * This push says, under the peer's table lock, whether the peer's
+	 * exit will see the link.  If not, the peer is gone: it was before
+	 * the call, or it exited during it.  Checking that it is alive any
+	 * earlier decides nothing.
+	 */
+	if (!__peer_push_link(other, theirs)) {
+		__link_free(theirs);
+		__peer_drop_link(self->pid, other);
+		return XTC_DST_BUG(XTC_DST_BUG_LINK_UNREPORTED) ? XTC_OK :
+		                                                  XTC_E_INVAL;
 	}
 	return XTC_OK;
 }
@@ -7822,101 +7826,88 @@ __xtc_monitor_pending(uint64_t ref)
 }
 
 /*
+ * Send `watcher` the DOWN for a monitor of a proc that is gone.  Erlang
+ * semantics: a monitor of a dead process delivers a DOWN at once rather
+ * than failing, which a target spawned on another running loop can meet
+ * by finishing first.  The real exit reason is lost with the proc, so the
+ * DOWN says XTC_DOWN_NOPROC, which is neither a signal number nor an
+ * XTC_E_ code: a supervisor can tell "already gone" from a fault.
+ * Returns XTC_E_NOMEM when the DOWN could not be sent, or XTC_OK, also
+ * for a watcher that is itself gone.
+ */
+static int
+__mon_noproc(xtc_pid_t watcher, xtc_pid_t target, uint64_t ref)
+{
+	XTC_PACK_PUSH
+	struct {
+		uint8_t kind;
+		uint64_t ref;
+		xtc_pid_t pid;
+		int     reason;
+		uint8_t exit_kind;
+	} XTC_PACKED down = { 'D', ref, target, XTC_DOWN_NOPROC, 3 };
+	XTC_PACK_POP
+
+	/* XTC_CONTROL_BOUND: one per monitor of a dead pid, to the watcher
+	 * (the caller itself for xtc_monitor). */
+	return __xtc_send_control(NULL, watcher, &down, sizeof down, NULL,
+	           XTC_SEND_F_SYS) == XTC_E_NOMEM ?
+	    XTC_E_NOMEM :
+	    XTC_OK;
+}
+
+/*
  * Monitor `target` for `watcher`.  With `self` (the caller, and the
  * watcher) the watcher's entry goes on self's list, where xtc_demonitor
  * finds it.  Without one the target's entry is the only holder of the
  * watcher's, so nothing can cancel the monitor and the target's exit
- * frees it; that form fails with XTC_E_NOMEM rather than arm a monitor
- * that never fires.
+ * frees it.  Either way XTC_OK means that one DOWN was or will be sent.
  */
 static int
 __monitor(struct xtc_proc *self, xtc_pid_t watcher, xtc_pid_t target,
     uint64_t *out_ref)
 {
-	struct xtc_proc *peer;
-	struct mon_entry *me;
-	peer = __resolve(target, NULL);
-	if (peer == NULL ||
-	    !xtc_atomic_load_i32(&peer->alive, xtc_mo_relaxed)) {
-		/*
-		 * Target is already gone (it exited and was reaped between
-		 * the caller's spawn and this monitor -- a real race when the
-		 * target is spawned cross-loop onto an already-running loop
-		 * and finishes immediately).  Erlang semantics: a monitor of
-		 * a dead process delivers an immediate DOWN rather than
-		 * failing.  Deliver it to the watcher so its normal DOWN
-		 * path runs; we missed the real exit reason (it is reaped),
-		 * so report it as XTC_DOWN_NOPROC -- a DISTINCT reason (not a
-		 * signal number and not an XTC_E_ code) so a supervisor can
-		 * tell "target already gone" apart from a real fault exit
-		 * (whose reason is the positive signal number).  A supervisor
-		 * that restarts on a crash treats NOPROC as "re-establish if
-		 * you would restart" but does NOT misclassify it as SIGSEGV.
-		 */
-		uint64_t ref = xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1,
-		                   xtc_mo_relaxed) +
-		    1;
-		XTC_PACK_PUSH
-		struct {
-			uint8_t kind;
-			uint64_t ref;
-			xtc_pid_t pid;
-			int     reason;
-			uint8_t exit_kind;
-		} XTC_PACKED down = { 'D', ref, target, XTC_DOWN_NOPROC, 3 };
-		XTC_PACK_POP
-		/* XTC_CONTROL_BOUND: one per monitor of a dead pid, to the
-		 * watcher (the caller itself for xtc_monitor); a watcher
-		 * already gone has no use for it. */
-		(void)__xtc_send_control(NULL, watcher, &down, sizeof down,
-		    NULL, XTC_SEND_F_SYS);
-		if (out_ref) *out_ref = ref;
-		if (peer) __proc_release(peer);
-		return XTC_OK;
-	}
-	/* Liveness confirmed; the symmetric push below re-resolves under the
-	 * peer's table lock, so we no longer need to pin peer here. */
-	__proc_release(peer);
+	struct mon_entry *me, *m2;
+	uint64_t ref;
+	int rc;
+
 	me = __mon_alloc();
-	if (me == NULL) return XTC_E_NOMEM;
-	me->ref =
-	    xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1, xtc_mo_relaxed) + 1;
-	me->target = target;
-	me->watcher = watcher;
-	me->peer = NULL;
-	me->down_queued = me->cancelled = 0;
-	xtc_atomic_store_i32(&me->refs, self != NULL, xtc_mo_relaxed);
-	{
-		struct mon_entry *m2 = __mon_alloc();
-		if (m2 == NULL && self == NULL) {
+	m2 = __mon_alloc();
+	if (me == NULL || m2 == NULL) {
+		if (me != NULL)
 			__mon_free(me);
-			return XTC_E_NOMEM;
-		}
-		if (m2 != NULL) {
-			m2->ref = me->ref;
-			m2->target = target;
-			m2->watcher = watcher;
-			m2->peer = me;
-			xtc_atomic_store_i32(&m2->refs, 0, xtc_mo_relaxed);
-			/* The target holds `me` once m2 is on its list (it may
-			 * exit and drop it at once), so count it first.
-			 * Cross-loop-safe push onto the peer's monitored_by
-			 * list; drop the entry if the peer exited meanwhile. */
-			xtc_atomic_fetch_add_i32(&me->refs, 1, xtc_mo_relaxed);
-			if (!__peer_push_monitored_by(target, m2)) {
-				xtc_atomic_fetch_sub_i32(&me->refs, 1,
-				    xtc_mo_relaxed);
-				__mon_free(m2);
-				if (self == NULL) {
-					__mon_free(me);
-					return XTC_E_INVAL;
-				}
-			}
-		}
+		if (m2 != NULL)
+			__mon_free(m2);
+		return XTC_E_NOMEM;
 	}
-	if (self != NULL)
+	ref = xtc_atomic_fetch_add_u64(&__mon_ref_seq, 1, xtc_mo_relaxed) + 1;
+	me->ref = m2->ref = ref;
+	me->target = m2->target = target;
+	me->watcher = m2->watcher = watcher;
+	me->peer = NULL;
+	m2->peer = me;
+	me->down_queued = me->cancelled = 0;
+	/* The target holds `me` once m2 is on its list (it may exit and drop
+	 * it at once), so that hold is counted before the push. */
+	xtc_atomic_store_i32(&me->refs, self != NULL ? 2 : 1, xtc_mo_relaxed);
+	xtc_atomic_store_i32(&m2->refs, 0, xtc_mo_relaxed);
+	/*
+	 * The push says, under the target's table lock, whether the target's
+	 * exit will see the monitor.  If not, the target is gone: it was
+	 * before the call, or it exited during it.  Checking that it is alive
+	 * any earlier decides nothing.
+	 */
+	if (!__peer_push_monitored_by(target, m2)) {
+		__mon_free(m2);
+		__mon_free(me);
+		rc = XTC_DST_BUG(XTC_DST_BUG_MON_UNREPORTED) ? XTC_OK :
+		    __mon_noproc(watcher, target, ref);
+		if (rc != XTC_OK)
+			return rc;
+	} else if (self != NULL) {
 		__mon_watch_push(self, me);
-	if (out_ref) *out_ref = me->ref;
+	}
+	if (out_ref) *out_ref = ref;
 	return XTC_OK;
 }
 

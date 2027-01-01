@@ -6,6 +6,46 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
+
+`xtc_monitor` and `xtc_link` looked the target up, and then put an entry
+on the target's list.  A target on another loop that exited between the
+two had no list left to put it on.  The entry was dropped, the call
+returned `XTC_OK`, and no DOWN or EXIT ever came, so a caller that waited
+for one without a timeout waited for good.  Found in a review of the
+whole library; every release since 0.7.0 has it, lts/2.9 and lts/2.1
+included.
+
+Measured on a 32-CPU Linux host, with a target that exits at a random
+moment around the call: 746 of 20,000 deaths lost by `xtc_monitor`, and
+635 of 20,000 by `xtc_link`.  On 2.9.1 it was 250 and 53, and on 2.1.15
+120 and 167.
+
+The registry was hit through the same call.  A name registered with
+`XTC_REG_MONITOR` is dropped when the reaper gets the DOWN for its
+process, so a DOWN that never came left the name of a dead process in
+the registry (173 of 100,000), and a restarted server was refused its
+own name with `XTC_E_EXIST`.  `xtc_svr_call` and `xtc_fsm_call` were not
+hit: their send fails for a target that is gone.  Neither were
+`xtc_proc_spawn_monitor` and `xtc_proc_spawn_link`, which make the
+relationship before the child can run.
+
+Now the one test that counts is the one made under the target's table
+lock as the entry goes on its list.  When it fails, `xtc_monitor` sends
+the caller the `XTC_DOWN_NOPROC` DOWN it has always sent for a target
+already gone, and `xtc_link` removes the caller's entry and returns
+`XTC_E_INVAL`, as it always did for one.  Three smaller cases of the
+same promise are fixed with it: a failed allocation of the target's
+entry, or of that DOWN, is now `XTC_E_NOMEM` instead of `XTC_OK`, and
+`xtc_link` in an at-exit callback of the caller, whose exit would not
+report the link, is `XTC_E_STATE`.
+
+After the change: 0 lost of 120,000 monitors and of 100,000 links, and 0
+stale names of 300,000.  `test_proc_link_race` and `test_reg` race the
+exit with threads (both fail on the old code), `test_oom_sweep` fails
+each allocation, and `test_sim_composition` counts every DOWN and EXIT
+under the simulator (planted as 297 and 298).
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

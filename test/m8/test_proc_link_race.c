@@ -17,6 +17,10 @@
  *	AddressSanitizer (the CI sanitizer job) it would fault on the
  *	use-after-free if the locking regressed; correctness here is "no
  *	crash, no sanitizer report, every loop drains."
+ *
+ *	/monitor_reported and /link_reported check the other half: a call
+ *	that returns XTC_OK is followed by the DOWN or the EXIT, when the
+ *	target exits during the call too.
  */
 
 #define _GNU_SOURCE
@@ -108,8 +112,110 @@ test_link_race(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A target on loop 1 exits while a watcher on loop 0 monitors or links
+ * it, each after a pseudo-random spin, so that in many rounds the exit
+ * falls inside the call.
+ */
+#define MAX_RACES 20000
+#define RACE_NS   (2000LL * 1000 * 1000)   /* enough on one CPU */
+#define LOST_NS   (10000LL * 1000 * 1000)  /* no DOWN by then: lost */
+
+static int g_go;          /* the target runs */
+static int g_races, g_lost, g_refused, g_spawn_rc;
+
+static void
+spin(unsigned n)
+{
+	volatile unsigned i;
+	for (i = 0; i < n; i++)
+		;
+}
+
+static void
+race_target(void *arg)
+{
+	xtc_atomic_store_i32(&g_go, 1, xtc_mo_release);
+	spin((unsigned)(uintptr_t)arg);
+}
+
+static void
+race_watcher(void *arg)
+{
+	int link = arg != NULL, rc;
+	unsigned rnd = 7;
+	int64_t t0 = xtc_clock_mono();
+	xtc_pid_t t;
+	uint64_t ref = 0;
+	void *m;
+	size_t n;
+
+	(void)xtc_proc_trap_exit(1);   /* a linked exit arrives as 'E' */
+	while (g_races < MAX_RACES && g_lost == 0 &&
+	    xtc_clock_mono() - t0 < RACE_NS) {
+		rnd = rnd * 1103515245u + 12345u;
+		xtc_atomic_store_i32(&g_go, 0, xtc_mo_relaxed);
+		g_spawn_rc = xtc_proc_spawn(xtc_exec_loop(g_exec, 1),
+		    race_target, (void *)(uintptr_t)((rnd >> 8) % 200), NULL,
+		    &t);
+		if (g_spawn_rc != XTC_OK)
+			break;
+		while (!xtc_atomic_load_i32(&g_go, xtc_mo_acquire))
+			;
+		spin((rnd >> 16) % 400);
+		g_races++;
+		rc = link ? xtc_link(t) : xtc_monitor(t, &ref);
+		if (rc != XTC_OK)
+			g_refused++;
+		else if (xtc_recv(&m, &n, LOST_NS) == XTC_OK)
+			free(m);
+		else
+			g_lost++;
+	}
+	(void)xtc_exec_stop(g_exec);
+}
+
+static void
+run_races(int link)
+{
+	g_races = g_lost = g_refused = 0;
+	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &g_exec), ==,
+	    XTC_OK);
+	xtc_exec_set_service_mode(g_exec, 1);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(g_exec, 0), race_watcher,
+	    (void *)(intptr_t)link, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(g_exec), ==, XTC_OK);
+	xtc_exec_destroy(g_exec);
+	munit_logf(MUNIT_LOG_INFO, "%d races, %d refused, %d lost", g_races,
+	    g_refused, g_lost);
+	munit_assert_int(g_spawn_rc, ==, XTC_OK);
+	munit_assert_int(g_lost, ==, 0);
+}
+
+static MunitResult
+test_monitor_reported(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	run_races(0);
+	munit_assert_int(g_refused, ==, 0); /* a dead target is no error */
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_link_reported(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	run_races(1);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/cross_loop", test_link_race, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/monitor_reported", test_monitor_reported, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/link_reported", test_link_reported, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

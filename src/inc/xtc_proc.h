@@ -996,6 +996,12 @@ XTC_API int       xtc_exit_self(int reason);
  * message for every exit, normal included.  Code that links and then
  * waits for that 'E' must now call xtc_proc_trap_exit(1) first.
  *
+ * xtc_link returns XTC_OK when the link is made: the peer's exit then
+ * reaches the caller, however soon it comes.  A peer that is gone, or
+ * that exits during the call, is XTC_E_INVAL and no link; XTC_E_NOMEM
+ * makes none either.  In the caller's own at-exit callback it is
+ * XTC_E_STATE.
+ *
  * xtc_unlink removes both ends of the link (through 2.7 only the
  * caller's, so the peer's exit still reached the caller); an 'E' already
  * queued for the caller stays queued.  Both return XTC_E_STATE off a
@@ -1031,8 +1037,8 @@ XTC_API int       xtc_proc_trap_exit(int on);
  *   < 0          -- an application exit code, typically an XTC_E_*
  *                   error code passed to xtc_exit_self.
  *   XTC_DOWN_NOPROC -- the monitor was registered on a target that had
- *                   ALREADY exited (the monitor raced the target's
- *                   exit), so its real exit reason was already reaped
+ *                   ALREADY exited (or exited during the call: the
+ *                   monitor raced it), so its real exit reason was reaped
  *                   and is unknown.  This is NOT a crash: a short-lived
  *                   target that a supervisor monitors just after it
  *                   finished delivers this, and it is expected.  It is a
@@ -1057,8 +1063,10 @@ xtc_down_is_noproc(int reason)
  * { uint8_t kind = 'D'; uint64_t ref; xtc_pid_t pid; int reason; }
  * when the monitored process exits (reason per the DOWN-reason space
  * above).  Registering a monitor on an ALREADY-dead target is not an
- * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC.
- * XTC_E_STATE off a proc.
+ * error: it delivers an immediate DOWN with reason XTC_DOWN_NOPROC, and
+ * so does a target that exits during the call.  XTC_OK therefore means
+ * that one DOWN is or will be sent.  XTC_E_NOMEM monitors nothing, and
+ * XTC_E_STATE is off a proc.
  *
  * @context PROC
  */

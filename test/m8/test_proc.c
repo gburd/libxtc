@@ -2486,7 +2486,8 @@ test_fault_keeps_signal_mask(const MunitParameter p[], void *d)
 
 /* at-exit hooks run LIFO on a normal proc exit. */
 static int g_atx_order;
-static int g_atx_a, g_atx_b;
+static int g_atx_a, g_atx_b, g_atx_link;
+static xtc_pid_t g_atx_peer;
 static void
 atx_a(void *u)
 {
@@ -2502,6 +2503,13 @@ atx_b(void *u)
 	xtc_atomic_store_i32(&g_atx_b,
 	    xtc_atomic_fetch_add_i32(&g_atx_order, 1, xtc_mo_seq_cst) + 1,
 	    xtc_mo_seq_cst);
+	/* Too late for a link: this proc's exit would not report it. */
+	g_atx_link = xtc_link(g_atx_peer);
+}
+static void atx_peer(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_sleep(20LL * 1000 * 1000);
 }
 static void atx_proc(void *arg)
 {
@@ -2522,6 +2530,8 @@ test_proc_at_exit(const MunitParameter p[], void *d)
 	xtc_atomic_store_i32(&g_atx_a, 0, xtc_mo_seq_cst);
 	xtc_atomic_store_i32(&g_atx_b, 0, xtc_mo_seq_cst);
 	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, atx_peer, NULL, NULL,
+	    &g_atx_peer), ==, XTC_OK);
 	opts.name = "atx";
 	munit_assert_int(xtc_proc_spawn(loop, atx_proc, NULL, &opts, &pid),
 	    ==, XTC_OK);
@@ -2530,6 +2540,7 @@ test_proc_at_exit(const MunitParameter p[], void *d)
 	/* Both ran; LIFO -> b (registered second) ran first. */
 	munit_assert_int(xtc_atomic_load_i32(&g_atx_b, xtc_mo_seq_cst), ==, 1);
 	munit_assert_int(xtc_atomic_load_i32(&g_atx_a, xtc_mo_seq_cst), ==, 2);
+	munit_assert_int(g_atx_link, ==, XTC_E_STATE);
 	return MUNIT_OK;
 }
 
