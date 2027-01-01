@@ -145,7 +145,8 @@ was: a file AIO submit with none of its ring's AIO in flight goes to the
 kernel at once (the device would otherwise sit idle: a lone read, a WAL
 fdatasync), and a loop whose run queue stays busy submits what is
 queued after a fiber yields and every 8 runs, so a parked connection's
-`POLL_ADD` does not wait for the 64-run fairness poll.  The alternative
+`POLL_ADD` does not wait for the fairness poll (every 64 runs, sooner
+when runs are long).  The alternative
 not chosen is `IORING_SETUP_SQPOLL`: a kernel thread per ring that
 polls the SQ removes the enter entirely, but costs a spinning core per
 loop.

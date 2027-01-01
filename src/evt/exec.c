@@ -139,6 +139,17 @@ __xtc_exec_try_steal(xtc_loop_t *me)
 		}
 	}
 
+	/*
+	 * No unpinned task is alive, so every deque is empty: skip the scan,
+	 * which reads two cache lines of every other loop.  After the draw
+	 * above, so that what the seed draws next does not depend on it.  A
+	 * task spawned just now is not missed: both callers go on to
+	 * __xtc_exec_steal_recheck_ns before they block, and that publishes
+	 * steal_sleep and reads the count again.
+	 */
+	if (xtc_atomic_load_i32(&exec->n_mig_loops, xtc_mo_relaxed) <= 0)
+		return NULL;
+
 	/* Pass 1: same NUMA node. */
 	for (i = 0; i < n; i++) {
 		int idx = (start + i) % n;

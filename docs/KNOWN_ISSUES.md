@@ -1172,6 +1172,135 @@ have both defects.
 the old code it fails on GnuTLS at the 1.0 hello and on wolfSSL at the
 1.1 one.
 
+## FIXED (main): beside a fiber that computes, I/O and timers waited for 64 of its runs
+
+Reported from PostgreSQL running on libxtc, where a query that computes
+calls `xtc_yield` when its 10 ms budget is used up, as xtc_async.h
+recommends.  One such query made the other sessions on its loop answer
+about 2 queries per second instead of 34,000, and a query that wrote a
+temporary file there could not be cancelled within 40 s.
+
+A loop polls for I/O and fires due timers when its run queue is empty.
+A fiber that computes and yields keeps the queue from being empty, and
+then the loop polled after every 64 runs, however long those took: 64
+runs of 10 ms are 0.64 s.  What the poll woke also waited behind the
+computing fiber, which had been queued again before the poll.
+
+After a run of 1 ms or more that ends in a yield, the loop now fires its
+due timers, takes in wakes from other threads, and polls before it
+queues that fiber again.  Otherwise it still polls after 64 runs, and
+once about 1 ms has passed also as soon as every task that was queued at
+the last poll has had its turn.
+
+It waits for that turn so that a loop which is merely busy keeps its
+order.  A poll that comes while earlier events are still being served
+adds more of them than were done since, and then every due timer and
+every message waits for each connection that has a request.  Beside 200
+connections that always have a request of 100 us waiting, a 1 ms sleep
+ends 0.6 ms late on average and a message with its reply takes 0.01 ms,
+as before.
+
+On io_uring a request queued for the next poll is now submitted before
+the computing fiber runs again; it would have sat through that run and
+completed during the one after.  Measured on one loop, on an x86-64
+Linux host, before and after:
+
+| beside a fiber that yields every | 10 ms | 1 ms | 100 us |
+|---|---|---|---|
+| 8 kB writes per second, io_uring | 2, 99 | 16, 997 | |
+| 8 kB writes per second, epoll | 50 to 100, 100 | 499, 998 | |
+| kill of the writer to its DOWN, io_uring, ms | 620, 10 | 62, 1.0 | |
+| a 1 ms sleep ends late by at most, ms | 629, 9.0 | 62, 0.0 | 5.3, 0.9 |
+| a ready socket is served after at most, ms | 626, 10 | 59, 1.0 | 6.3, 1.0 |
+
+The cost is a clock read after every run while some runs are long, and
+one every 8 runs while all are short.  A yield between two fibers that
+do nothing else takes 4 ns more (5 to 6%, about 68 ns before), or 3 ns
+(3%) with a yield budget set, which reads the clock already.  A run of
+180 ns grows by 2 to 3%.  Where the system has no cheaper coarse clock
+(everywhere but Linux) a yield costs more: 8% for an earlier version of
+this change, on Linux with the coarse clock left out.
+
+What remains.  A run is never interrupted, so each file operation still
+takes one run of the computing fiber, or one of each when there are
+several.  At the rates measured, 10,000 writes take 100 s beside one
+fiber with 10 ms runs (of 8 kB or of 128 kB alike) and 400 s beside
+four.  When runs turn from short to long the first poll can come up to 8
+runs late, and on Linux a kernel tick on top: 70 ms in the worst case
+seen with 10 ms runs (200 ms before), 9 ms with 1 ms runs, and 5 ms with
+200 us runs on a kernel with a 4 ms tick.  With a yield budget it comes
+at most one run late.  A fiber that computes now gives way to a steady
+stream of events, so its share of the CPU can fall: beside 200
+connections that always had a byte in flight it kept 97% with 10 ms
+runs, and with 1 ms runs 80% on io_uring and 74% on epoll, where it had
+99.8%.  In return those connections get one batch of 16 events for each
+of its runs when a request takes 100 us: 1,430 requests per second
+beside 10 ms runs, where they had 270.  On a busy loop whose requests
+each yield once in the middle a 1 ms sleep ends 2.3 ms late on average,
+where it had been 0.6.  And pinned and migratable fibers still delay
+each other; see the next entry.
+
+A loop with migratable fibers only, one with scheduling classes,
+preemption ticks, involuntary preemption, and a build with
+`--enable-sched-policy` were starved in the same way and are served in
+the same way now (each run on io_uring and on epoll).  A program that
+worked around the defect by waiting on an fd that is always ready,
+instead of calling `xtc_yield`, should stop: beside one such fiber on
+io_uring, writes and socket round trips get half of what they get beside
+one that yields.
+
+`test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
+take beside 10 ms runs, with and without a yield budget.  Before the fix
+the sleeps took 605 on io_uring and 604 on epoll, against a bound of 30;
+now they take 10 or 11.  `/busy_wide` counts them for what one poll has
+to take in at once: a wake from a plain thread, 80 pipes, and four
+direct writes.  `/busy_served_timer` and `/busy_served_msg` count the
+requests that a due timer, and a message with its reply, wait for on a
+loop that is merely busy.  `test_sim_fd_ready` checks both properties
+under the simulator (planted bugs 310, 311, and 313).  No other
+simulator test's output changed.  The releases of lts/2.9 and lts/2.1 up
+to 2.9.1 and 2.1.15 have the same defect.
+
+## OPEN: a pinned fiber that computes delays migratable fibers on its loop, and the reverse
+
+A loop keeps its pinned fibers in one queue and its migratable fibers in
+another, and takes from the two in turn when both hold work.  If a fiber
+in one queue computes for 10 ms at a time, and an event wakes many
+fibers in the other, one of them runs after each of its runs.  Ten
+sleepers that were due at the same instant beside such a fiber, on an
+executor of one loop, ended late by, at the median and at most:
+
+| computing fiber, sleepers | late by, ms |
+|---|---|
+| both pinned, or both migratable | 1 to 9, 1 to 9 |
+| one pinned, the other migratable | 54 to 69, 100 to 110 |
+
+The turns are as old as the two queues, and keep either kind from
+starving the other.  The bound on the time between polls (the entry
+above) does not help here: the fibers have been woken, and wait in their
+queue.  A program avoids it by keeping the fibers of a loop that
+computes of one kind; procs are pinned unless
+`xtc_proc_opts_t.migratable` is set.  lts/2.9 and lts/2.1 are the same.
+
+## FIXED (main): an idle loop looked for work to steal when there was none
+
+Reported from PostgreSQL running on libxtc.  A loop of an executor
+whose run queue empties looks at every other loop for work to steal,
+twice, before it waits.  It did so although no proc was migratable, so
+that nothing could be stolen, and on 64 loops that was the largest
+single function in the profile of libxtc.  It now returns at once
+when no unpinned task is alive.
+
+Measured with two procs on one loop that pass a byte back and forth
+through pipes, every proc pinned: one wait went from 1,645 to 1,375 ns
+on 64 loops and from 1,408 to 1,368 ns on 8.
+
+A task that becomes stealable just then is not missed: the loop
+publishes that it is about to block and counts again, and the spawn
+wakes it.  With that wake taken out, `test_exec`, `test_steal`, and four
+other tests of waking still passed; `test_steal`
+`/steal_wakes_blocked_loop` now fails.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

@@ -418,6 +418,12 @@ XTC_API int xtc_exit_pid_timeout(xtc_pid_t target, int reason,
  * it never returns a message or an error for one).  Through 2.4 nothing
  * was stored and such a wake was dropped.
  *
+ * NB: any libxtc call that may park can use up a stored wake without
+ * reporting it (xtc_net_recv_frame waits for its socket inside, takes
+ * the wake, and goes on waiting); only an xtc_proc_wait_fd that returns
+ * XTC_OK reports the one it used.  So check the condition after the last
+ * such call, directly before the wait.
+ *
  * Returns XTC_OK (including when the target is already runnable or
  * gone), XTC_E_INVAL for XTC_PID_NONE.
  *

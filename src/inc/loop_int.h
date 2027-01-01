@@ -63,6 +63,9 @@ struct xtc_task {
 	 * by the scheduler when loop->yield_budget_ns > 0.  xtc_yield_check
 	 * compares against it; 0 means not yet recorded this quantum. */
 	int64_t      run_start_ns;
+	/* This task's last run took as long as the time bound between two
+	 * polls, so its next one may too (loop.c). */
+	int          ran_long;
 	/* Pinned tasks run only on their home loop -- they go on the
 	 * owner-only FIFO, never the stealable deque.  Used for explicit
 	 * placement (xtc_exec_spawn_on) and for processes, which keep a
@@ -476,12 +479,27 @@ struct xtc_loop {
 	struct xtc_loop *live_prev;
 	struct xtc_loop *live_next;
 
-	/* I/O fairness: counts task runs since the last I/O poll.  When the
+	/* I/O fairness: what has passed since the last I/O poll.  When the
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
-	 * poll I/O and parked completions would starve.  Every
-	 * IO_FAIRNESS_QUANTUM runs the step does a non-blocking poll. */
+	 * poll I/O and parked completions would starve.  The step polls,
+	 * without blocking, after IO_FAIRNESS_QUANTUM runs or about
+	 * IO_FAIRNESS_NS, whichever comes first (loop.c __poll_due).
+	 *
+	 * poll_ns is when the last poll ended, and poll_look when the clock
+	 * was last read after a run.  Under the simulator both are on a clock
+	 * that counts only the virtual time inside runs, because the virtual
+	 * clock also jumps between them.  poll_slow is above 0 while some
+	 * runs are long, so that the clock is read after each.
+	 *
+	 * poll_turn is how many runs after a poll it takes until all that was
+	 * queued then has had its turn.  Another poll before that would pile
+	 * up work in front of what a timer or a message wakes next. */
 	unsigned int     runs_since_poll;
+	unsigned int     poll_turn;
+	int              poll_slow;
+	int64_t          poll_ns;
+	int64_t          poll_look;
 
 	/* --- sched (fix155): owner-written, kept off the producer-written
 	 * inbox line ---
@@ -753,7 +771,8 @@ void __xtc_io_owner_leave(xtc_io_t *io);
 void __xtc_io_aio_drain(xtc_io_t *io);
 /* io_uring only (submission is deferred to the poll): submit the io's
  * queued SQEs now.  Owner thread only; a no-op otherwise.  The loop calls
- * it after a yield and every few runs (io_uring.c __submit_wait). */
+ * it after a yield, every few runs, and before a run that may be long
+ * (io_uring.c __submit_wait). */
 void __xtc_io_flush(xtc_io_t *io);
 
 /* Implemented in proc.c.  Called from loop_fini to release the
