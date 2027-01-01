@@ -868,6 +868,19 @@ case "$xtc_tls" in
       [AC_CHECK_HEADER([gnutls/gnutls.h], [],
          [AC_MSG_ERROR([--with-tls=gnutls: gnutls/gnutls.h not found])])
        XTC_TLS_LIBS="-lgnutls"])
+    # tls_gnutls.c needs gnutls_set_default_priority_append.
+    AC_MSG_CHECKING([for GnuTLS 3.6.3 or later])
+    ac_save_CPPFLAGS=$CPPFLAGS
+    CPPFLAGS="$CPPFLAGS $XTC_TLS_CFLAGS"
+    AC_COMPILE_IFELSE(
+      [AC_LANG_PROGRAM([[#include <gnutls/gnutls.h>]],
+         [[#if GNUTLS_VERSION_NUMBER < 0x030603
+           #error too old
+           #endif]])],
+      [AC_MSG_RESULT([yes])],
+      [AC_MSG_RESULT([no])
+       AC_MSG_ERROR([--with-tls=gnutls needs GnuTLS 3.6.3 or later])])
+    CPPFLAGS=$ac_save_CPPFLAGS
     xtc_tls_backend=gnutls
     ;;
   wolfssl)

@@ -866,6 +866,312 @@ real one, and a child process is sent plain messages.
 three loops; planted bugs 304 to 307 each take one of them again and
 are caught at the first seed.
 
+## OPEN: on wolfSSL, and on mbedTLS at TLS 1.3, resuming renews a ticket's lifetime
+
+`session_tickets` is how long a ticket is good for.  A connection that
+resumes can get a new ticket, and on these two the new one starts a new
+lifetime.  With 3 seconds, a client that saved each new session was still
+resuming after 9 to 10 seconds.  A resumed handshake shows no
+certificate, so such a client is never checked again, although its
+certificate has expired or been revoked since.  OpenSSL, GnuTLS, and
+mbedTLS at TLS 1.2 stop at the first ticket's end.
+
+Both libraries write the ticket themselves and put the current time in
+it.  Carrying the first ticket's time along would take a ticket callback
+of our own on each, which is not written.  Until then, a server that must
+check again makes a new context with new ticket keys; `xtc_tls.h` and
+xtc_tls(3) say so.  lts/2.9 has it as well.  lts/2.1 has no
+`session_tickets`.
+
+## FIXED (main): a TLS handshake started by a read or a write skipped a check
+
+On two backends part of the peer's check was in `xtc_tls_handshake`
+only, and a program that called `xtc_tls_write` or `xtc_tls_read` on a
+new connection ran the handshake without it.  The header did not say that
+`xtc_tls_handshake` has to come first.
+
+- On wolfSSL the name given to `xtc_tls_set_hostname` was neither sent
+  nor checked, so a client set to one name completed with a server whose
+  certificate was for another.  The chain was still checked.
+- On mbedTLS a server with `XTC_TLS_VERIFY_REQUEST` accepted a client
+  whose certificate did not verify, which that mode refuses.
+  `XTC_TLS_VERIFY_REQUIRE` was not affected.
+
+Both were measured at TLS 1.2 and 1.3.  Reads and writes now go through
+the same steps.  On OpenSSL, LibreSSL, and BoringSSL they always did, and
+GnuTLS and SChannel fail a read or a write before the handshake is done
+(SChannel read in the code, not run).  A wolfSSL name that could not be
+applied is also no longer skipped when the call is repeated.
+
+`xtc_tls_set_hostname` itself returned `XTC_OK` in the middle of a
+handshake on OpenSSL, LibreSSL, BoringSSL, GnuTLS, and mbedTLS, and the
+new name could decide the handshake (OpenSSL at TLS 1.2 and 1.3, mbedTLS
+at 1.2).  It is `XTC_E_INVAL` there now, as it was on wolfSSL and
+SChannel.  lts/2.9 and lts/2.1 have the defect.
+
+`test_tls_client` `/first_io_checks_name` fails on the old code on
+wolfSSL, `test_tls_server` `/first_io_checks_client` on mbedTLS, and
+`test_tls_client` `/name_fixed_at_start` on all but wolfSSL.
+
+## FIXED (main): an OpenSSL context from NULL opts missed part of the hardening
+
+`xtc_tls_ctx_create(role, NULL, ...)` returned a context without two of
+the defaults that `xtc_tls.h` says every context has: renegotiation was
+not disabled, and a write that returned `XTC_E_AGAIN` could not be
+retried from another address.  Such a retry failed with
+`XTC_E_INTERNAL`, which a client that moves its buffer between attempts
+could not tell from a broken connection.  The code for NULL opts jumped
+over the lines that set them.  They now come first.  BoringSSL and
+LibreSSL builds had the same code; the other backends do not have these
+two settings.  lts/2.9 and lts/2.1 have the defect.
+
+`test_tls_client` `/null_opts_moved_write` fails on the old code on
+OpenSSL and BoringSSL.
+
+## FIXED (main): a context chosen by SNI did not keep its own TLS version limits
+
+A server context with `min_version` `XTC_TLS_VER_13` refused a TLS 1.2
+client that connected to it directly, and accepted the same client when
+the listener's `xtc_tls_ctx_set_sni_cb` callback chose it.  A
+`max_version` was ignored in the same way.  OpenSSL's `SSL_set_SSL_CTX`
+leaves the connection's version range as it was.  The header listed only
+the certificate, key, CA, and verify mode as following the swap, so this
+was also a gap in what it said.
+
+The connection now takes the chosen context's limits where they are
+stricter than the listener's.  They cannot loosen the listener's: with a
+listener at 1.3 and a tenant that sets no minimum, 1.2 stays refused, as
+before.  xtc_tls(3) lists what follows a swap and what does not; `groups`
+does not (measured on OpenSSL 3.5).  Only OpenSSL has the callback.
+lts/2.9 and lts/2.1 have the defect.
+
+`test_tls_server` `/sni_version` fails on the old code on OpenSSL.
+
+## FIXED (main): an encrypted key with no `passphrase_cb` stopped a server at a prompt
+
+`xtc_tls.h` says that an encrypted `key_file` with no `passphrase_cb`
+fails to load and never prompts.  On the OpenSSL backend
+`xtc_tls_ctx_create` printed "Enter PEM pass phrase:" on the terminal and
+waited, so a server started from a shell did not start and reported
+nothing.  The backend installed its callback, which answers "no
+passphrase" when the caller has none, only when the caller had one.  It
+always installs it now, and the create fails with `XTC_E_INVAL`.
+LibreSSL prompted too.  BoringSSL has no prompt, and the other backends
+do not prompt either.  lts/2.9 and lts/2.1 have the defect.
+
+`test_tls_server` `/encrypted_key_no_prompt` loads such a key in a
+process whose terminal is a pty.  On the old code it fails on OpenSSL
+and LibreSSL.
+
+## FIXED (main): every TLS backend but OpenSSL ignored `crl_file` and other options
+
+`xtc_tls_ctx_create` accepted options its backend never read.  On GnuTLS,
+mbedTLS, and wolfSSL a client whose `crl_file` revoked the server's
+certificate connected to it, and so did one whose `crl_file` did not
+exist.  `cipher_list`, `ciphersuites_13`, and `groups` were dropped the
+same way, whatever they held, and `passphrase_cb` was never called, so an
+encrypted key failed as a bad one.  GnuTLS, and mbedTLS at TLS 1.3, used
+the client's cipher order with `prefer_server_ciphers` set.  BoringSSL
+ignored `ciphersuites_13` and `groups`.  SChannel read none of them, nor
+`alpn_protos`, nor a client's `cert_file` (read in the code, not run).
+The header said that `crl_file` enables revocation checking.
+
+Each backend now refuses, with `XTC_E_NOSYS`, every option it does not
+implement, as it already did for the two resumption options; xtc_tls(3)
+says which those are.  BoringSSL honors `groups` now.  No option was
+added to a backend: revocation checking is still on the OpenSSL backend
+only.
+
+A program that sets one of these options on a backend without it now
+fails at startup, where before it ran without what it had asked for.
+lts/2.9 and lts/2.1 have the defect.
+
+`test_tls_server` `/no_option_ignored` fails on the old code on
+BoringSSL, GnuTLS, mbedTLS, and wolfSSL.
+
+## FIXED (main): a resumed TLS session skipped the checks of the context it resumed on
+
+A resumed handshake carries no certificate, so what was checked is
+whatever the first handshake checked.  libxtc let a session from one
+context resume where another would have checked more.  Resumption is off
+unless `session_tickets` or `session_cache_size` is set.
+
+On a server, a client with no certificate saved a session from a context
+that asked for none and offered it to one that requires one
+(`XTC_TLS_VERIFY_REQUIRE`).  It was accepted.  So was a client certified
+by one tenant's CA at a tenant that trusts another CA.  Measured:
+
+- OpenSSL, TLS 1.2 and 1.3, with both options set: between two contexts
+  given the same ticket keys, and, with no keys loaded, between a
+  listener and the context its SNI callback selects, because the swap
+  keeps the listener's cache and keys.
+- mbedTLS, TLS 1.2, between two contexts given the same ticket keys.
+
+The same cause refused clients that should have been served.  On OpenSSL
+with `session_tickets` and no `session_cache_size`, every client that
+returned with a session to a server that checks client certificates
+failed its handshake, with a certificate or without.  LibreSSL failed
+them at TLS 1.2.  On GnuTLS a client that held the right certificate
+failed when it offered a session from a context with other settings.
+
+On a client, a session saved from one host and offered on a connection
+set to another name completed against the first host, and one saved by a
+context that verifies nothing was accepted by one that does.  OpenSSL
+and wolfSSL did both at TLS 1.2 and 1.3, BoringSSL and mbedTLS at 1.2,
+and LibreSSL the second at 1.2.  `xtc_tls.h` said a session from another
+server is `XTC_E_INVAL`; no backend checked.
+
+On OpenSSL the cipher and group lists belong to what a context trusts.
+`@SECLEVEL` in `cipher_list` sets the weakest certificate it accepts, and
+at TLS 1.2 a certificate on a curve that `groups` leaves out is refused.
+A client whose 1024-bit certificate one server refused came in with a
+session from another that had `@SECLEVEL=0` and was otherwise the same,
+at TLS 1.2 and 1.3.  A P-256 certificate passed a P-384-only server the
+same way at 1.2, and so did a cipher the second server does not allow.
+
+Each context now has an identifier, a hash of its verify mode,
+`cipher_list`, `ciphersuites_13`, and `groups`, the contents of
+`cert_file`, `ca_file`, and `crl_file`, and the names and contents of the
+files in `crl_dir`.  OpenSSL puts it in every session as the session id
+context.  mbedTLS and GnuTLS, which have no such field, derive their
+ticket key from it and the key the caller loads.  A client's saved
+session carries it with a hash of the host name, and is offered only
+where both are the same.  In every other case the client gets a full
+handshake.  Two processes with the same files, settings, and ticket keys
+still resume each other's sessions.
+
+A connection that an SNI callback moves to another context is checked
+under the settings of both, because `groups` stays the listener's, so its
+sessions carry a hash of both identifiers.  They resume through a
+listener and a context with the same settings as those two, and not at
+either one alone.
+
+A saved session also carries a hash of its own bytes now, and
+`xtc_tls_session_set` returns `XTC_E_INVAL` if they do not match it.
+Damaged bytes used to go to the TLS library: GnuTLS 3.8.9 crashes in the
+handshake on most TLS 1.3 sessions that were cut short, as a file that
+was not written to the end is.  The hash has no key, so it finds damage
+and not a change made on purpose.
+
+What changes for a caller: tickets issued before the upgrade do not
+resume after it, and a session saved with `xtc_tls_session_get` before
+it is `XTC_E_INVAL` from `xtc_tls_session_set`.  Saved sessions are 68
+bytes longer.  Servers that share ticket keys but not every setting in
+the list above, for instance because each has its own certificate, run
+full handshakes for each other's clients.  A process that replaces its
+certificate, CA, or CRL file, or changes a file in `crl_dir`, and
+builds a new context stops resuming the old one's sessions.  That is how
+a revocation reaches a client that has a saved session: the context that
+made the session goes on resuming it until it expires, because a resumed
+handshake checks no CRL.  If `cert_file` or `ca_file` cannot be read
+twice, or changes while the context is made, or `crl_dir` holds something
+that is not a readable file, the context resumes only its own sessions.
+A `cert_file` or `ca_file` that is replaced and put back within one
+`xtc_tls_ctx_create` is not noticed.  `crl_file` is read once, so the
+identifier always stands for the CRLs the context has.
+
+lts/2.9 has all of this.  lts/2.1 has no resumption options and is not
+affected, apart from wolfSSL's shared cache (below).
+
+`test_tls_resume` `/trust_scope`, `/returning_client`,
+`/session_other_peer`, and `/sni_settings`, and `test_tls_server`
+`/sni_session_scope`, cover each case on every backend that can run it.
+On the old code `/trust_scope` fails on OpenSSL, GnuTLS, and mbedTLS,
+`/returning_client` on OpenSSL and LibreSSL, `/session_other_peer` on all
+but GnuTLS, and `/sni_settings` and `/sni_session_scope` on OpenSSL, the
+only backend that runs those two.
+
+## FIXED (main): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
+
+A client that offers a saved session to a server that can no longer open
+the ticket, for example after the server restarted with a new key,
+should get a full handshake.  On wolfSSL, at TLS 1.2, the handshake
+failed.  Measured with wolfSSL 5.7.2 against two `openssl s_server
+-tls1_2` processes: the client saved a session from the first, offered
+it to the second, and got `XTC_E_INTERNAL`.  OpenSSL, GnuTLS, and
+mbedTLS clients connected, and so did wolfSSL's at TLS 1.3.
+
+wolfSSL's client takes the server to have resumed whenever the session
+it offered holds a ticket, and then treats the server's certificate as a
+message out of order, unless its hello carried an empty session ID.
+`xtc_tls_session_set` now clears the session ID it offers.  The call for
+that is in wolfSSL builds made for OpenSSL's whole API, nginx, or
+HAProxy, which the packaged ones are; a build without it keeps the old
+behavior.  lts/2.9 has the defect; lts/2.1 has no session calls.
+
+`test_tls_resume` `/restarted_server` offers a ticket to a second server
+with a new key, and to one with tickets off, at TLS 1.2 and at the
+backend's best version.
+
+## FIXED (main): on wolfSSL a session from one server context resumed on another
+
+wolfSSL keeps one session cache for the whole process, and a server
+resumes from it by session ID without being asked.  So a TLS 1.2 client
+that connected to one server context, and saved the session, resumed it
+on any other server context in the process.  When the second context
+required a client certificate (`XTC_TLS_VERIFY_REQUIRE`), it accepted
+the client without one.  Any TLS client can do this: it was measured
+with `openssl s_client -tls1_2 -no_ticket` and no shared ticket keys.
+
+On main and lts/2.9 it needs `session_tickets` above 0, because with
+both resumption options at 0 the backend already turned the cache off.
+On lts/2.1, which has no resumption options and left the cache alone, it
+happens with the default options.  The other backends refused the
+session in the same test.
+
+A wolfSSL server context now never uses that cache.  Resumption through
+tickets is unchanged: a ticket is sealed under the key of the context
+that issued it.  A TLS 1.2 client that does not take tickets no longer
+resumes on wolfSSL, where `session_cache_size` is `XTC_E_NOSYS`.
+
+With both options at 0 a wolfSSL server also still issued TLS 1.2
+tickets, though the page says tickets are off.  It no longer does.
+
+`test_tls_server` `/session_id_scope` runs that client against two
+contexts.  On the old code it fails on wolfSSL.
+
+## FIXED (main): GnuTLS and wolfSSL accepted TLS versions below the minimum
+
+`xtc_tls_opts_t.min_version` was not a minimum on two backends.
+
+On GnuTLS, a server with `min_version` `XTC_TLS_VER_12` completed a
+handshake with a TLS 1.0 client and with a TLS 1.1 one, and so did a
+server with `min_version` 0.  A client with `min_version`
+`XTC_TLS_VER_13` completed a TLS 1.1 handshake with a server whose
+maximum was 1.2.  The backend started from GnuTLS's `NORMAL` priority,
+which includes TLS 1.0 and 1.1, and removed only 1.2 or 1.3.  A value
+`xtc_tls.h` does not name was accepted without an error.
+
+On wolfSSL, a `min_version` of 0 left wolfSSL's own floor, which took a
+TLS 1.1 client in the build measured (5.7.2), and `max_version` was
+never read, so a server limited to TLS 1.2 negotiated 1.3.
+
+Both now keep the window.  A `min_version` of 0 means TLS 1.2, and a
+value that is not `XTC_TLS_VER_12` or `XTC_TLS_VER_13`, or a minimum
+above the maximum, is `XTC_E_INVAL` from `xtc_tls_ctx_create`.  SChannel
+makes the same check; there a minimum above the maximum had selected the
+system's default versions (read in the code, not run).  OpenSSL,
+LibreSSL, BoringSSL, and mbedTLS refuse such a window too now; they had
+made a context that refused every peer.
+
+The GnuTLS backend takes the versions out of the library's default
+priority, so what a system's GnuTLS policy has disabled stays disabled,
+in an allowlist policy file as well.  `test_tls_server` `/system_policy`
+checks the allowlist, because GnuTLS's call for appending to the default
+ignores it (3.8.9).  The backend now needs GnuTLS 3.6.3, which has that
+call; configure and meson refuse an older one.
+
+A peer that speaks only TLS 1.0 or 1.1 can no longer connect, and a
+GnuTLS server with a `min_version` of TLS 1.3 now accepts a client that
+speaks only 1.3, which it refused.  OpenSSL, LibreSSL, BoringSSL, and
+mbedTLS passed the same test before the change.  lts/2.9 and lts/2.1
+have both defects.
+
+`test_tls_server` `/version_floor` sends a server a TLS 1.0, 1.1, and
+1.2 ClientHello and pairs a 1.2-only server with a 1.3-only client.  On
+the old code it fails on GnuTLS at the 1.0 hello and on wolfSSL at the
+1.1 one.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

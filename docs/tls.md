@@ -30,7 +30,7 @@ works identically across the backends below:
   docs/tls-matrix.md).  NB: the build was BROKEN from 1.30 through 2.4
   and works again in 2.5.0; see the KNOWN_ISSUES entry.
 - **mbedTLS** -- implemented, verified.
-- **GnuTLS** -- implemented, verified.
+- **GnuTLS** 3.6.3 or later -- implemented, verified.
 - **wolfSSL** -- implemented, verified.
 - **SChannel** (Windows native): implemented, TLS 1.2 only; its own
   loopback driver in the MSVC gate.

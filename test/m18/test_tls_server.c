@@ -30,6 +30,9 @@
  *	this suite returns MUNIT_SKIP cleanly.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* posix_openpt and friends, under -std=c11 */
+#endif
 #include "munit.h"
 
 #include "xtc_int.h"
@@ -37,6 +40,9 @@
 #include "xtc_async.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+#include <openssl/ssl.h>   /* OPENSSL_IS_BORINGSSL */
+#endif
 
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
@@ -59,8 +65,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <sys/ioctl.h>    /* TIOCSCTTY */
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
 #include <unistd.h>
 
 /*
@@ -85,6 +93,8 @@ static char TEST_SNI_CERT_BUF[256];
 static char TEST_SNI_KEY_BUF[256];
 static char TEST_PSS_CERT_BUF[256];
 static char TEST_PSS_KEY_BUF[256];
+static char TEST_ENC_CERT_BUF[256];
+static char TEST_ENC_KEY_BUF[256];
 
 static void
 __m18_paths_init(void)
@@ -103,6 +113,8 @@ __m18_paths_init(void)
 	(void)snprintf(TEST_SNI_KEY_BUF, sizeof TEST_SNI_KEY_BUF, "%s/xtc-tls2-%ld-sni-key.pem", td, pid);
 	(void)snprintf(TEST_PSS_CERT_BUF, sizeof TEST_PSS_CERT_BUF, "%s/xtc-tls2-%ld-pss-cert.pem", td, pid);
 	(void)snprintf(TEST_PSS_KEY_BUF, sizeof TEST_PSS_KEY_BUF, "%s/xtc-tls2-%ld-pss-key.pem", td, pid);
+	(void)snprintf(TEST_ENC_CERT_BUF, sizeof TEST_ENC_CERT_BUF, "%s/xtc-tls2-%ld-enc-cert.pem", td, pid);
+	(void)snprintf(TEST_ENC_KEY_BUF, sizeof TEST_ENC_KEY_BUF, "%s/xtc-tls2-%ld-enc-key.pem", td, pid);
 }
 
 /* -------------------------------------------------------------------------
@@ -127,11 +139,16 @@ __m18_paths_init(void)
 #define TEST_PSS_CERT ((const char *)TEST_PSS_CERT_BUF)
 #define TEST_PSS_KEY ((const char *)TEST_PSS_KEY_BUF)
 #define SNI_HOSTNAME    "tenant.example"
+/* A certificate whose key file is encrypted with ENC_PASSPHRASE. */
+#define TEST_ENC_CERT ((const char *)TEST_ENC_CERT_BUF)
+#define TEST_ENC_KEY ((const char *)TEST_ENC_KEY_BUF)
+#define ENC_PASSPHRASE  "xtc-test"
 
-/* Generate a self-signed RSA-2048 cert+key via the openssl CLI.
- * Returns 0 on success. */
+/* Generate a self-signed RSA-2048 cert+key via the openssl CLI, the key
+ * file protected as `keyopt' says.  Returns 0 on success. */
 static int
-generate_cert(const char *cert_path, const char *key_path, const char *cn)
+generate_cert_opt(const char *cert_path, const char *key_path, const char *cn,
+                  const char *keyopt)
 {
     char cmd[1024];
     char cnf_path[300];   /* path buffers are 256; +".cnf" */
@@ -149,12 +166,18 @@ generate_cert(const char *cert_path, const char *key_path, const char *cn)
         fclose(cnf_fp);
     }
     snprintf(cmd, sizeof(cmd),
-             "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+             "openssl req -x509 -newkey rsa:2048 %s -days 1 "
              "-config %s -keyout %s -out %s -subj /CN=%s 2>/dev/null",
-             cnf_path, key_path, cert_path, cn);
+             keyopt, cnf_path, key_path, cert_path, cn);
     int rc = system(cmd);
     (void)unlink(cnf_path);
     return rc;
+}
+
+static int
+generate_cert(const char *cert_path, const char *key_path, const char *cn)
+{
+    return generate_cert_opt(cert_path, key_path, cn, "-nodes");
 }
 
 /* Generate an RSA-PSS-signed self-signed cert whose message digest is
@@ -744,10 +767,15 @@ test_server_extended_opts(const MunitParameter params[], void *data)
     opts.min_version      = XTC_TLS_VER_12;
     /* tri-state: request a client cert but do not require one */
     opts.verify_peer_mode = XTC_TLS_VERIFY_REQUEST;
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+    /* The other backends refuse these (test_server_no_option_ignored). */
     opts.cipher_list      = "HIGH:!aNULL:!MD5";
+#if !defined(OPENSSL_IS_BORINGSSL)
     opts.ciphersuites_13  = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
+#endif
     opts.groups           = "X25519:prime256v1";
     opts.prefer_server_ciphers = 1;
+#endif
 
     rc = xtc_tls_ctx_create(XTC_TLS_SERVER, &opts, &ctx);
     munit_assert_int(rc, ==, XTC_OK);
@@ -1552,6 +1580,773 @@ test_server_verify_modes(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_first_io_checks_client:
+ *   As test_tls_client's first_io_checks_name, for the server: a handshake
+ *   that a read or a write runs must refuse the client certificates that
+ *   xtc_tls_handshake refuses, in that same call: the read hands over
+ *   nothing from a refused client, and the write sends it nothing.
+ * ----------------------------------------------------------------------- */
+struct talker {
+    int    fd;
+    size_t got;     /* bytes the server sent */
+};
+
+/* A client with a certificate that sends without being asked, as one whose
+ * handshake went well may, and then takes what it gets. */
+static void *
+client_thread_talks(void *arg)
+{
+    struct talker *a = arg;
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    struct pollfd  pfd;
+    char           buf[CLIENT_MSG_LEN];
+    size_t         n;
+    int            rc;
+
+    o.verify_peer_mode = XTC_TLS_VERIFY_NONE;
+    o.cert_file = TEST_CLI_CERT;
+    o.key_file  = TEST_CLI_KEY;
+    if (xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &ctx) == XTC_OK &&
+        xtc_tls_create(ctx, a->fd, &tls) == XTC_OK &&
+        poll_until_done(tls, a->fd, xtc_tls_handshake, 5000) == XTC_OK &&
+        tls_write_all(tls, a->fd, "hello", CLIENT_MSG_LEN, 5000) == XTC_OK)
+        while (a->got < sizeof buf) {
+            rc = xtc_tls_read(tls, buf, sizeof buf - a->got, &n);
+            if (rc == XTC_OK && n > 0) {
+                a->got += n;
+                continue;
+            }
+            pfd.fd = a->fd;
+            pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+            if (rc != XTC_E_AGAIN || poll(&pfd, 1, 5000) <= 0)
+                break;
+        }
+    (void)shutdown(a->fd, SHUT_WR);   /* the server reads EOF */
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    return arg;
+}
+
+/* A server whose first call is a read or a write.  Returns its first
+ * error; *took is what it read and *gave what reached the client. */
+static int
+serve_by_io(const xtc_tls_opts_t *o, int read_first, size_t *took,
+            size_t *gave)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    struct talker  cli;
+    struct pollfd  pfd;
+    pthread_t      tid;
+    char           rbuf[CLIENT_MSG_LEN];
+    size_t         n;
+    int            sv[2], i, rc = XTC_OK;
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
+                     XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
+    cli.fd = sv[1];
+    cli.got = 0;
+    *took = 0;
+    munit_assert_int(pthread_create(&tid, NULL, client_thread_talks, &cli),
+                     ==, 0);
+
+    for (i = 0; i < 2 && rc == XTC_OK; i++) {
+        if (i == read_first) {
+            rc = tls_write_all(tls, sv[0], "hello", CLIENT_MSG_LEN, 5000);
+            continue;
+        }
+        while ((rc = xtc_tls_read(tls, rbuf, sizeof rbuf, &n)) ==
+               XTC_E_AGAIN) {
+            pfd.fd = sv[0];
+            pfd.events = xtc_tls_wants_write(tls) ? POLLOUT : POLLIN;
+            if (poll(&pfd, 1, 5000) <= 0)
+                break;
+        }
+        *took += n;
+        if (rc == XTC_OK && n != CLIENT_MSG_LEN)
+            rc = XTC_E_IO;
+    }
+    (void)shutdown(sv[0], SHUT_WR);   /* the client reads EOF */
+    (void)pthread_join(tid, NULL);
+    *gave = cli.got;
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    return rc;
+}
+
+static MunitResult
+test_server_first_io_checks_client(const MunitParameter params[], void *data)
+{
+    static const xtc_tls_verify_mode_t vm[] = {
+        XTC_TLS_VERIFY_REQUEST, XTC_TLS_VERIFY_REQUIRE
+    };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    size_t took, gave;
+    int i, ran = 0;
+
+    (void)params;
+    (void)data;
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    for (i = 0; i < 8; i++) {
+        o.verify_peer_mode = vm[i >> 2];
+        o.max_version = i & 2 ? XTC_TLS_VER_12 : 0;
+        o.ca_file = TEST_FAKE_CA;    /* did not issue the client's */
+        munit_assert_int(serve_by_io(&o, i & 1, &took, &gave), !=, XTC_OK);
+        munit_assert_size(took, ==, 0);
+        munit_assert_size(gave, ==, 0);
+        /* The control, where a read or a write runs the handshake. */
+        o.ca_file = TEST_CLI_CERT;
+        ran += serve_by_io(&o, i & 1, &took, &gave) == XTC_OK &&
+               took == CLIENT_MSG_LEN && gave == CLIENT_MSG_LEN;
+    }
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    munit_assert_int(ran, ==, 0);
+    return MUNIT_SKIP;   /* it fails both calls: nothing to check */
+#else
+    munit_assert_int(ran, ==, 8);
+    return MUNIT_OK;
+#endif
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_version_floor:
+ *   No backend's server accepts a TLS 1.0 or 1.1 client, and a version
+ *   window is honoured at both ends.  Before, a GnuTLS server took both
+ *   whatever min_version said, a wolfSSL one took 1.1 with min_version 0
+ *   and ignored max_version, and a GnuTLS client with min_version 1.3
+ *   completed a 1.1 handshake against a server whose maximum was 1.2.
+ *   The old client is a raw ClientHello, since xtc_tls cannot be one.
+ * ----------------------------------------------------------------------- */
+
+/*
+ * Send a server from `sopts' a ClientHello whose highest version is
+ * 3.`minor' and return the type of the first record it answers with: 22
+ * is a ServerHello (the version was accepted), 21 an alert, and 0 a
+ * closed connection.
+ */
+static int
+answer_to_hello_from(const xtc_tls_opts_t *sopts, unsigned char minor,
+                     size_t first_suite)
+{
+    static const unsigned char exts[] = {
+        0x00, 0x0a, 0, 6, 0, 4, 0, 0x17, 0, 0x1d,  /* P-256, X25519 */
+        0x00, 0x0b, 0, 2, 1, 0,                    /* uncompressed */
+        0x00, 0x0d, 0, 6, 0, 4, 4, 1, 8, 4,        /* RSA-SHA256, PSS */
+        0xff, 0x01, 0, 1, 0                        /* renegotiation_info */
+    };
+    /* ECDHE-RSA and RSA, AES-CBC-SHA (1.0 on) and AES-GCM (1.2). */
+    static const unsigned char suites[] = {
+        0xc0, 0x2f, 0xc0, 0x30, 0xc0, 0x13, 0xc0, 0x14, 0, 0x2f, 0, 0x35
+    };
+    unsigned char h[128], r[5] = { 0 };
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+    size_t n = 0, body;
+    int sv[2], i;
+
+    h[n++] = 22; h[n++] = 3; h[n++] = 1; n += 2;       /* record */
+    h[n++] = 1; h[n++] = 0; n += 2;                    /* ClientHello */
+    h[n++] = 3; h[n++] = minor;
+    for (i = 0; i < 32; i++)
+        h[n++] = (unsigned char)(i + 1);               /* random */
+    h[n++] = 0;                                        /* no session id */
+    h[n++] = 0; h[n++] = (unsigned char)(sizeof suites - 2 * first_suite);
+    memcpy(h + n, suites + 2 * first_suite, sizeof suites - 2 * first_suite);
+    n += sizeof suites - 2 * first_suite;
+    h[n++] = 1; h[n++] = 0;                            /* no compression */
+    h[n++] = 0; h[n++] = sizeof exts;
+    memcpy(h + n, exts, sizeof exts); n += sizeof exts;
+    body = n - 5;
+    h[3] = 0; h[4] = (unsigned char)body;
+    h[7] = 0; h[8] = (unsigned char)(body - 4);
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, sopts, &ctx),
+                     ==, XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[0]), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
+    munit_assert_int((int)write(sv[1], h, n), ==, (int)n);
+    /* The hello is already there, so a few steps reach the answer. */
+    for (i = 0; i < 20; i++)
+        if (xtc_tls_handshake(tls) != XTC_E_AGAIN)
+            break;
+    if (read(sv[1], r, sizeof r) <= 0)
+        r[0] = 0;
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    close(sv[0]);
+    close(sv[1]);
+    return r[0];
+}
+
+static int
+answer_to_hello(const xtc_tls_opts_t *sopts, unsigned char minor)
+{
+    return answer_to_hello_from(sopts, minor, 0);
+}
+
+/* client_thread, with a client that accepts nothing below TLS 1.3. */
+static void *
+client_thread_min13(void *arg)
+{
+    struct client_args *a = arg;
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    xtc_tls_t     *tls = NULL;
+
+    a->rc = 1;
+    o.verify_peer_mode = XTC_TLS_VERIFY_NONE;
+    o.min_version = XTC_TLS_VER_13;
+    if (xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &ctx) == XTC_OK &&
+        xtc_tls_create(ctx, a->fd, &tls) == XTC_OK &&
+        poll_until_done(tls, a->fd, xtc_tls_handshake, 5000) == XTC_OK &&
+        tls_read_exact(tls, a->fd, a->echoed, CLIENT_MSG_LEN, 5000) ==
+            XTC_OK &&
+        tls_write_all(tls, a->fd, a->echoed, CLIENT_MSG_LEN, 5000) ==
+            XTC_OK)
+        a->rc = 0;
+    if (a->rc != 0)
+        (void)shutdown(a->fd, SHUT_WR);   /* the server reads EOF */
+    if (tls != NULL) xtc_tls_destroy(tls);
+    if (ctx != NULL) xtc_tls_ctx_destroy(ctx);
+    return arg;
+}
+
+static MunitResult
+test_server_version_floor(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    int i, cli_rc;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    for (i = 0; i < 2; i++) {
+        o.min_version = i == 0 ? 0 : XTC_TLS_VER_12;
+        munit_assert_int(answer_to_hello(&o, 1), !=, 22);   /* TLS 1.0 */
+        munit_assert_int(answer_to_hello(&o, 2), !=, 22);   /* TLS 1.1 */
+        /* The control: the same hello at TLS 1.2 is answered. */
+        munit_assert_int(answer_to_hello(&o, 3), ==, 22);
+    }
+    o.min_version = XTC_TLS_VER_13;
+    munit_assert_int(answer_to_hello(&o, 3), !=, 22);
+
+    /* No version in common: a 1.2-only server and a 1.3-only client. */
+    o.min_version = 0;
+    o.max_version = XTC_TLS_VER_12;
+    munit_assert_int(serve_one(&o, client_thread_min13, &cli_rc), !=,
+                     XTC_OK);
+    munit_assert_int(cli_rc, !=, 0);
+    /* The controls: each end still works with one it shares a version
+     * with. */
+    munit_assert_int(serve_one(&o, client_thread, &cli_rc), ==, XTC_OK);
+    munit_assert_int(cli_rc, ==, 0);
+    o.max_version = 0;
+    munit_assert_int(serve_one(&o, client_thread_min13, &cli_rc), ==,
+                     XTC_OK);
+    munit_assert_int(cli_rc, ==, 0);
+
+    /* A version xtc_tls.h does not name is refused, not ignored, and so
+     * is a window with nothing in it. */
+    o.min_version = 0x7777;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     XTC_E_INVAL);
+    o.min_version = 0;
+    o.max_version = 0x7777;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     XTC_E_INVAL);
+    o.min_version = XTC_TLS_VER_13;
+    o.max_version = XTC_TLS_VER_12;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     XTC_E_INVAL);
+    munit_assert_ptr_null(ctx);
+    return MUNIT_OK;
+}
+
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+/* From gnutls.h: NULL if the library is older than the argument. */
+extern const char *gnutls_check_version(const char *);
+
+static const char *g_self;      /* argv[0] */
+
+/* The child of test_server_system_policy: exits 0 if the server answers a
+ * hello that offers AES-CBC only, and 1 if it refuses it. */
+static int
+policy_child(const char *cert, const char *key)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+
+    o.cert_file = cert;
+    o.key_file  = key;
+    if (answer_to_hello(&o, 3) != 22)
+        return 2;               /* AES-GCM must work either way */
+    return answer_to_hello_from(&o, 3, 2) == 22 ? 0 : 1;
+}
+
+/* GnuTLS reads the system's policy when it is loaded, hence a child. */
+static MunitResult
+test_server_system_policy(const MunitParameter params[], void *data)
+{
+    char path[300], cmd[1400];
+    FILE *f;
+    int i, st;
+
+    (void)params;
+    (void)data;
+    if (gnutls_check_version("3.7.3") == NULL)
+        return MUNIT_SKIP;      /* no allowlist mode */
+    (void)snprintf(path, sizeof path, "%s.policy", TEST_CERT_PATH);
+    munit_assert_not_null(f = fopen(path, "w"));
+    fputs("[global]\noverride-mode = allowlist\n[overrides]\n"
+          "secure-hash = SHA256\nsecure-hash = SHA384\n"
+          "secure-sig = RSA-SHA256\nsecure-sig-for-cert = RSA-SHA256\n"
+          "secure-sig = RSA-PSS-RSAE-SHA256\n"
+          "enabled-curve = X25519\nenabled-curve = SECP256R1\n"
+          "enabled-version = TLS1.2\nenabled-version = TLS1.3\n"
+          "tls-enabled-cipher = AES-256-GCM\n"
+          "tls-enabled-cipher = AES-128-GCM\ntls-enabled-mac = AEAD\n"
+          "tls-enabled-group = GROUP-X25519\n"
+          "tls-enabled-group = GROUP-SECP256R1\n"
+          "tls-enabled-kx = ECDHE-RSA\n", f);
+    munit_assert_int(fclose(f), ==, 0);
+    for (i = 0; i < 2; i++) {
+        (void)snprintf(cmd, sizeof cmd,
+            "GNUTLS_SYSTEM_PRIORITY_FILE='%s' '%s' --policy-child '%s' '%s'",
+            i == 0 ? "/nonexistent" : path, g_self, TEST_CERT_PATH,
+            TEST_KEY_PATH);
+        st = system(cmd);
+        munit_assert_true(WIFEXITED(st));
+        munit_assert_int(WEXITSTATUS(st), ==, i);
+    }
+    (void)unlink(path);
+    return MUNIT_OK;
+}
+#endif
+
+/* -------------------------------------------------------------------------
+ * test_server_session_id_scope:
+ *   A TLS 1.2 session ID one server context gave a client must not resume
+ *   on another: here the first asks for no client certificate and the
+ *   second requires one.  wolfSSL keeps one session cache for the whole
+ *   process, so its second context accepted the client.  The client is
+ *   the openssl command, which saves a session and offers it again.
+ *   With the resumption knobs at 0 a server must issue no ticket either;
+ *   wolfSSL's issued TLS 1.2 ones.
+ * ----------------------------------------------------------------------- */
+
+/* A listening TCP socket on a kernel-picked loopback port. */
+static int
+listen_loopback(int *port)
+{
+    struct sockaddr_in sa;
+    socklen_t len = sizeof sa;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    munit_assert_int(fd, >=, 0);
+    munit_assert_int(bind(fd, (struct sockaddr *)&sa, sizeof sa), ==, 0);
+    munit_assert_int(listen(fd, 4), ==, 0);
+    munit_assert_int(getsockname(fd, (struct sockaddr *)&sa, &len), ==, 0);
+    *port = ntohs(sa.sin_port);
+    return fd;
+}
+
+static void *
+run_command(void *cmd)
+{
+    return system(cmd) == 0 ? cmd : NULL;
+}
+
+/* Serve one `openssl s_client' run with the extra arguments `args' from
+ * `ctx'.  Returns the server's handshake rc. */
+static int
+serve_s_client_ctx(xtc_tls_ctx_t *ctx, const char *args)
+{
+    xtc_tls_t     *tls = NULL;
+    struct pollfd  pfd;
+    pthread_t      tid;
+    char           cmd[1024];
+    int            lfd, fd, port, rc;
+
+    lfd = listen_loopback(&port);
+    (void)snprintf(cmd, sizeof cmd,
+                   "openssl s_client -ign_eof "
+                   "-connect 127.0.0.1:%d %s </dev/null >/dev/null 2>&1",
+                   port, args);
+    munit_assert_int(pthread_create(&tid, NULL, run_command, cmd), ==, 0);
+    pfd.fd = lfd;
+    pfd.events = POLLIN;
+    munit_assert_int(poll(&pfd, 1, 10000), ==, 1);
+    fd = accept(lfd, NULL, NULL);
+    munit_assert_int(fd, >=, 0);
+    munit_assert_int(set_nonblock(fd), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, fd, &tls), ==, XTC_OK);
+    rc = poll_until_done(tls, fd, xtc_tls_handshake, 5000);
+    (void)xtc_tls_shutdown(tls);
+    xtc_tls_destroy(tls);
+    close(fd);
+    close(lfd);
+    (void)pthread_join(tid, NULL);
+    return rc;
+}
+
+/* The same at TLS 1.2, from a context made of `o' for this one client. */
+static int
+serve_s_client(const xtc_tls_opts_t *o, const char *args)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    char           all[800];
+    int            rc;
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
+                     XTC_OK);
+    (void)snprintf(all, sizeof all, "-tls1_2 %s", args);
+    rc = serve_s_client_ctx(ctx, all);
+    xtc_tls_ctx_destroy(ctx);
+    return rc;
+}
+
+static MunitResult
+test_server_session_id_scope(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t pub = XTC_TLS_OPTS_INIT, req;
+    char sess[300], args[700];
+    int i;
+
+    (void)params;
+    (void)data;
+
+    pub.cert_file = TEST_CERT_PATH;
+    pub.key_file  = TEST_KEY_PATH;
+    (void)snprintf(sess, sizeof sess, "%s.sess", TEST_CERT_PATH);
+    for (i = 0; i < 2; i++) {
+        pub.session_tickets = i == 0 ? 0 : 300;
+        req = pub;
+        req.ca_file = TEST_CLI_CERT;
+        req.verify_peer_mode = XTC_TLS_VERIFY_REQUIRE;
+
+        /* The controls: the second context takes a client with the
+         * certificate it asks for, and refuses one without. */
+        (void)snprintf(args, sizeof args, "-cert %s -key %s", TEST_CLI_CERT,
+                       TEST_CLI_KEY);
+        munit_assert_int(serve_s_client(&req, args), ==, XTC_OK);
+        munit_assert_int(serve_s_client(&req, ""), !=, XTC_OK);
+
+        (void)unlink(sess);
+        (void)snprintf(args, sizeof args, "-no_ticket -sess_out %s", sess);
+        munit_assert_int(serve_s_client(&pub, args), ==, XTC_OK);
+        /* No file: the server gave no session to save. */
+        if (access(sess, R_OK) != 0)
+            continue;
+        (void)snprintf(args, sizeof args, "-no_ticket -sess_in %s", sess);
+        munit_assert_int(serve_s_client(&req, args), !=, XTC_OK);
+    }
+
+    /* The same client, now asking for a ticket, with the knobs at 0. */
+    (void)unlink(sess);
+    pub.session_tickets = 0;
+    (void)snprintf(args, sizeof args, "-sess_out %s", sess);
+    munit_assert_int(serve_s_client(&pub, args), ==, XTC_OK);
+    (void)snprintf(args, sizeof args,
+                   "openssl sess_id -in %s -noout -text 2>/dev/null | "
+                   "grep -q 'session ticket:'", sess);
+    munit_assert_int(system(args), !=, 0);
+    (void)unlink(sess);
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_sni_session_scope:
+ *   An SNI swap keeps the listener's session cache and ticket keys, so a
+ *   session the listener's own context gave a client reaches the tenant's
+ *   too.  The tenant requires a client certificate and must still get
+ *   one.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_sni_session_scope(const MunitParameter params[], void *data)
+{
+    static const char *const ver[] = { "-tls1_2", "-tls1_3" };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    char sess[300], args[900];
+    int i;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    o.session_tickets = 300;
+    o.session_cache_size = 100;
+    if (xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx) != XTC_OK)
+        return MUNIT_SKIP;   /* no settable session cache */
+    if (xtc_tls_ctx_set_sni_cb(ctx, sni_selector, NULL) != XTC_OK) {
+        xtc_tls_ctx_destroy(ctx);
+        return MUNIT_SKIP;   /* no context selection */
+    }
+    o.cert_file = TEST_SNI_CERT;
+    o.key_file  = TEST_SNI_KEY;
+    o.ca_file   = TEST_CLI_CERT;
+    o.verify_peer_mode = XTC_TLS_VERIFY_REQUIRE;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &g_sni_alt_ctx),
+                     ==, XTC_OK);
+
+    (void)snprintf(sess, sizeof sess, "%s.sess", TEST_CERT_PATH);
+    for (i = 0; i < 2; i++) {
+        (void)unlink(sess);
+        (void)snprintf(args, sizeof args,
+                       "%s -servername other.example -sess_out %s", ver[i],
+                       sess);
+        munit_assert_int(serve_s_client_ctx(ctx, args), ==, XTC_OK);
+        munit_assert_int(access(sess, R_OK), ==, 0);
+
+        /* The controls: the tenant takes a client with its certificate
+         * and refuses one without. */
+        (void)snprintf(args, sizeof args,
+                       "%s -servername " SNI_HOSTNAME " -cert %s -key %s",
+                       ver[i], TEST_CLI_CERT, TEST_CLI_KEY);
+        munit_assert_int(serve_s_client_ctx(ctx, args), ==, XTC_OK);
+        (void)snprintf(args, sizeof args, "%s -servername " SNI_HOSTNAME,
+                       ver[i]);
+        munit_assert_int(serve_s_client_ctx(ctx, args), !=, XTC_OK);
+
+        (void)snprintf(args, sizeof args,
+                       "%s -servername " SNI_HOSTNAME " -sess_in %s", ver[i],
+                       sess);
+        munit_assert_int(serve_s_client_ctx(ctx, args), !=, XTC_OK);
+    }
+    (void)unlink(sess);
+    xtc_tls_ctx_destroy(ctx);
+    xtc_tls_ctx_destroy(g_sni_alt_ctx);
+    g_sni_alt_ctx = NULL;
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_no_option_ignored:
+ *   An option a backend cannot honour is XTC_E_NOSYS from
+ *   xtc_tls_ctx_create, never dropped.  Where it can, a case sets a value
+ *   that must fail or have an effect if the backend reads the option.
+ * ----------------------------------------------------------------------- */
+static int g_pass_calls;
+
+static int
+test_passphrase(char *buf, int size, void *userdata)
+{
+    (void)userdata;
+    g_pass_calls++;
+    return snprintf(buf, (size_t)size, "%s", ENC_PASSPHRASE);
+}
+
+/* xtc_tls_ctx_create's answer for a server with these options. */
+static int
+server_create_rc(const xtc_tls_opts_t *o)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    int rc = xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx);
+
+    munit_assert_true((rc == XTC_OK) == (ctx != NULL));
+    xtc_tls_ctx_destroy(ctx);
+    return rc;
+}
+
+static MunitResult
+test_server_no_option_ignored(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT, x;
+    int rc;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    munit_assert_int(server_create_rc(&o), ==, XTC_OK);   /* the control */
+
+    /* Values no library knows: refused one way or the other. */
+    x = o; x.cipher_list = "NO-SUCH-CIPHER";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+    x = o; x.ciphersuites_13 = "NO-SUCH-SUITE";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+    x = o; x.groups = "NO-SUCH-GROUP";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+    x = o; x.crl_file = "/nonexistent/xtc-crl.pem";
+    munit_assert_int(server_create_rc(&x), !=, XTC_OK);
+
+    /* A CRL directory is read at each verification, so any name is taken
+     * where it is supported. */
+    x = o; x.crl_dir = "/nonexistent";
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+    munit_assert_int(server_create_rc(&x), ==, XTC_OK);
+#else
+    munit_assert_int(server_create_rc(&x), ==, XTC_E_NOSYS);
+#endif
+
+    /* An encrypted key: loaded with the callback, or refused as
+     * unsupported, not as a bad key. */
+    x = o;
+    x.cert_file = TEST_ENC_CERT;
+    x.key_file = TEST_ENC_KEY;
+    x.passphrase_cb = test_passphrase;
+    g_pass_calls = 0;
+    rc = server_create_rc(&x);
+    if (rc == XTC_OK)
+        munit_assert_int(g_pass_calls, >, 0);
+    else
+        munit_assert_int(rc, ==, XTC_E_NOSYS);
+
+    /* GnuTLS, and mbedTLS at TLS 1.3, follow the client's order. */
+    x = o; x.prefer_server_ciphers = 1;
+#if defined(XTC_TLS_BACKEND_GNUTLS) || defined(XTC_TLS_BACKEND_MBEDTLS)
+    munit_assert_int(server_create_rc(&x), ==, XTC_E_NOSYS);
+#else
+    munit_assert_int(server_create_rc(&x), ==, XTC_OK);
+#endif
+    x.max_version = XTC_TLS_VER_12;
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    munit_assert_int(server_create_rc(&x), ==, XTC_E_NOSYS);
+#else
+    munit_assert_int(server_create_rc(&x), ==, XTC_OK);
+#endif
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_encrypted_key_no_prompt:
+ *   An encrypted key_file with no passphrase_cb fails the create.  It must
+ *   not ask for the passphrase: a server started from a terminal would
+ *   wait there for good.  A library asks on the controlling terminal, so
+ *   the create runs in a child that has one, a pty nobody types on.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_encrypted_key_no_prompt(const MunitParameter params[], void *data)
+{
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    struct pollfd  pfd;
+    const char    *tty;
+    char           buf[256];
+    pid_t          pid;
+    int            m, s, st, rc, done[2];
+
+    (void)params;
+    (void)data;
+
+    if ((m = posix_openpt(O_RDWR | O_NOCTTY)) < 0)
+        return MUNIT_SKIP;   /* no ptys here */
+    if (grantpt(m) != 0 || unlockpt(m) != 0 || (tty = ptsname(m)) == NULL) {
+        (void)close(m);
+        return MUNIT_SKIP;
+    }
+    munit_assert_int(pipe(done), ==, 0);
+    o.cert_file = TEST_ENC_CERT;
+    o.key_file  = TEST_ENC_KEY;
+    if ((pid = fork()) == 0) {
+        (void)close(done[0]);
+        if (setsid() < 0 || (s = open(tty, O_RDWR)) < 0)
+            _exit(3);
+#if defined(TIOCSCTTY)
+        (void)ioctl(s, TIOCSCTTY, 0);
+#endif
+        (void)dup2(s, 0);
+        (void)dup2(s, 2);
+        rc = xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx);
+        _exit(rc == XTC_E_INVAL && ctx == NULL ? 0 : 4);
+    }
+    munit_assert_int(pid, >, 0);
+    (void)close(done[1]);
+
+    /* The child's end of the pipe closes when it exits. */
+    pfd.fd = done[0];
+    pfd.events = POLLIN;
+    rc = poll(&pfd, 1, 10000);
+    if (rc == 0)
+        (void)kill(pid, SIGKILL);   /* it is waiting for a passphrase */
+    munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+    /* ... and it wrote nothing to the terminal. */
+    munit_assert_int(set_nonblock(m), ==, 0);
+    munit_assert_int((int)read(m, buf, sizeof buf), <=, 0);
+    (void)close(m);
+    (void)close(done[0]);
+    munit_assert_int(rc, ==, 1);
+    munit_assert_true(WIFEXITED(st));
+    munit_assert_int(WEXITSTATUS(st), ==, 0);
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_sni_version:
+ *   A context chosen by SNI keeps its version limits, and cannot loosen
+ *   the listener's.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_sni_version(const MunitParameter params[], void *data)
+{
+    /* listener min, tenant min and max, and whether the tenant's clients
+     * get in at 1.2 and at 1.3. */
+    static const struct {
+        int lmin, tmin, tmax, ok12, ok13;
+    } tc[] = {
+        { 0, 0, 0, 1, 1 },                              /* the control */
+        { 0, XTC_TLS_VER_13, 0, 0, 1 },
+        { 0, 0, XTC_TLS_VER_12, 1, 0 },
+        { XTC_TLS_VER_13, 0, 0, 0, 1 },
+        { XTC_TLS_VER_13, XTC_TLS_VER_12, 0, 0, 1 },
+    };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT, t;
+    xtc_tls_ctx_t *ctx;
+    size_t i;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    t = o;
+    t.cert_file = TEST_SNI_CERT;
+    t.key_file  = TEST_SNI_KEY;
+    for (i = 0; i < sizeof tc / sizeof tc[0]; i++) {
+        ctx = NULL;
+        o.min_version = tc[i].lmin;
+        t.min_version = tc[i].tmin;
+        t.max_version = tc[i].tmax;
+        munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                         XTC_OK);
+        if (xtc_tls_ctx_set_sni_cb(ctx, sni_selector, NULL) != XTC_OK) {
+            xtc_tls_ctx_destroy(ctx);
+            return MUNIT_SKIP;   /* no context selection */
+        }
+        munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &t,
+                         &g_sni_alt_ctx), ==, XTC_OK);
+        munit_assert_int(serve_s_client_ctx(ctx,
+                         "-tls1_2 -servername " SNI_HOSTNAME) == XTC_OK, ==,
+                         tc[i].ok12);
+        munit_assert_int(serve_s_client_ctx(ctx,
+                         "-tls1_3 -servername " SNI_HOSTNAME) == XTC_OK, ==,
+                         tc[i].ok13);
+        xtc_tls_ctx_destroy(ctx);
+        xtc_tls_ctx_destroy(g_sni_alt_ctx);
+        g_sni_alt_ctx = NULL;
+    }
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -1568,6 +2363,9 @@ suite_setup(const MunitParameter params[], void *user_data)
         return NULL;
     if (generate_cert(TEST_FAKE_CA, TEST_FAKE_KEY, "xtc-client") != 0)
         return NULL;
+    if (generate_cert_opt(TEST_ENC_CERT, TEST_ENC_KEY, "localhost",
+                          "-passout pass:" ENC_PASSPHRASE) != 0)
+        return NULL;
     return (void *)(uintptr_t)1;   /* non-NULL: setup succeeded */
 }
 
@@ -1583,6 +2381,8 @@ suite_teardown(void *fixture)
     unlink(TEST_SNI_KEY);
     unlink(TEST_FAKE_CA);
     unlink(TEST_FAKE_KEY);
+    unlink(TEST_ENC_CERT);
+    unlink(TEST_ENC_KEY);
 }
 
 /* =========================================================================
@@ -2227,6 +3027,24 @@ static MunitTest tests[] = {
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/verify_modes",         test_server_verify_modes,        suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
+    { "/first_io_checks_client", test_server_first_io_checks_client,
+      suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    { "/system_policy",        test_server_system_policy,       suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+#endif
+    { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/sni_session_scope",    test_server_sni_session_scope,   suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/no_option_ignored",    test_server_no_option_ignored,   suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/encrypted_key_no_prompt", test_server_encrypted_key_no_prompt,
+      suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+    { "/sni_version",          test_server_sni_version,         suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
@@ -2272,6 +3090,11 @@ main(int argc, char *argv[])
 {
 #if defined(XTC_TLS_ENABLED)
     __m18_paths_init();   /* defined only with TLS */
+#endif
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+    g_self = argv[0];
+    if (argc == 4 && strcmp(argv[1], "--policy-child") == 0)
+        return policy_child(argv[2], argv[3]);
 #endif
     return munit_suite_main(&suite, NULL, argc, argv);
 }

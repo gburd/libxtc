@@ -559,26 +559,27 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	TimeStamp           ts;
 	SECURITY_STATUS     ss;
 	unsigned long       direction;
-	int                 rc;
+	int                 rc, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_opts_nosys(opts, XTC_TLS_NO_CIPHER_LIST |
+	    XTC_TLS_NO_CIPHERSUITES | XTC_TLS_NO_GROUPS | XTC_TLS_NO_CRL |
+	    XTC_TLS_NO_SERVER_ORDER | XTC_TLS_NO_PASSPHRASE | XTC_TLS_NO_ALPN |
+	    XTC_TLS_NO_TICKETS | XTC_TLS_NO_SESSION_CACHE)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
+	/* A client's certificate is not presented yet. */
+	if (role == XTC_TLS_CLIENT && opts != NULL &&
+	    (opts->cert_file != NULL || opts->key_file != NULL))
+		return XTC_E_NOSYS;
 
 	if ((rc = __os_calloc(1, sizeof(*c), (void **)&c)) != XTC_OK)
 		return rc;
 
 	c->role        = role;
-	/* Session resumption (2.5): SChannel runs its own session cache and
-	 * offers neither a cache-size knob nor a loadable ticket key, so
-	 * either knob is XTC_E_NOSYS here rather than silently ignored
-	 * (report 29.5's rule). */
-	if ((rc = xtc_tls_resumption_nosys(opts, 1, 1)) != XTC_OK) {
-		__os_free(c);
-		return rc;
-	}
 	/* The same resolution as every other backend (see resolve_verify):
 	 * verify_peer_mode wins, then legacy verify_peer, then the ROLE
 	 * default -- a CLIENT verifies.  Before 1.51 SChannel read only the
@@ -618,9 +619,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	memset(&sc, 0, sizeof(sc));
 	sc.dwVersion = SCHANNEL_CRED_VERSION;
-	sc.grbitEnabledProtocols = proto_mask(role,
-	    opts ? opts->min_version : 0,
-	    opts ? opts->max_version : 0);
+	sc.grbitEnabledProtocols = proto_mask(role, vmin, vmax);
 
 	if (c->cert != NULL) {
 		sc.cCreds = 1;

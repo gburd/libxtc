@@ -184,6 +184,15 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  * xtc_tls_ctx_create call only; the implementation copies any data
  * it needs before returning.
  *
+ * An option the backend does not implement is XTC_E_NOSYS from
+ * xtc_tls_ctx_create when it is set, never ignored.  cipher_list,
+ * groups, crl_file, and crl_dir are implemented on the OpenSSL backend
+ * only, and ciphersuites_13 and passphrase_cb too (BoringSSL has no
+ * ciphersuites_13).  prefer_server_ciphers is implemented there, on
+ * wolfSSL, and on mbedTLS with a max_version of TLS 1.2; the last two
+ * then use the server's order with or without it.  SChannel also lacks
+ * alpn_protos, a CLIENT's cert_file, and the two resumption options.
+ *
  * Fields:
  *   cert_file    Path to the PEM certificate file.  Required for
  *                SERVER role; ignored (may be NULL) for CLIENT role
@@ -217,11 +226,16 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *                negotiation.
  *
  *   min_version  Minimum TLS version to accept.  Use XTC_TLS_VER_12
- *                or XTC_TLS_VER_13.  0 means "backend default"
- *                (typically TLS 1.2).
+ *                or XTC_TLS_VER_13.  0 means TLS 1.2; on OpenSSL it
+ *                means the library's own default, which a system's
+ *                openssl.cnf can set, and @SECLEVEL=0 in cipher_list
+ *                lowers to TLS 1.0.
  *
- *   max_version  Maximum TLS version to offer.  0 means "backend
- *                default" (typically TLS 1.3).
+ *   max_version  Maximum TLS version to offer.  0 means the newest the
+ *                backend has (TLS 1.3; 1.2 on SChannel).  A value that
+ *                is not one of the two, in either field, is
+ *                XTC_E_INVAL, and so is a minimum above the maximum;
+ *                OpenSSL also takes the older versions it knows.
  *
  * Additions (all optional; a zeroed addition behaves as before 1.24 --
  * except that since 1.50 a zeroed CLIENT opts verifies the server):
@@ -241,7 +255,10 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *   crl_file          PEM CRL file for revocation checking.  NULL = none.
  *   crl_dir           Hashed CRL directory.  NULL = none.  When either
  *                crl_file or crl_dir is set, full-chain CRL checking is
- *                enabled.
+ *                enabled.  A resumed handshake checks no CRL: a session
+ *                made before its certificate was revoked resumes until
+ *                it expires, or until the context is replaced by one
+ *                made after the revocation was in place.
  *
  *   prefer_server_ciphers  Non-zero: honor the server's cipher order
  *                over the client's (SSL_OP_CIPHER_SERVER_PREFERENCE).
@@ -257,7 +274,10 @@ typedef int (*xtc_tls_passphrase_fn)(char *buf, int size, void *userdata);
  *                a server sends (see xtc_tls_session_get).  A ticket
  *                older than this is refused and the client falls back to
  *                a full handshake, so it bounds how long a stolen ticket
- *                is worth anything.  SECURITY: read the "Session
+ *                is worth anything.  But on wolfSSL, and on mbedTLS at
+ *                TLS 1.3, a resumed connection gets a ticket with a new
+ *                lifetime, so a client that keeps coming back is never
+ *                checked again.  SECURITY: read the "Session
  *                resumption" notes in xtc_tls(3) before turning this on.
  *
  *   session_cache_size  Entries in a SERVER's session-ID cache; 0 (the
@@ -331,7 +351,8 @@ typedef struct xtc_tls_opts {
  *	                or (mbedTLS only: no platform trust store) a
  *	                verifying CLIENT has no ca_file
  *	  XTC_E_NOMEM   on allocation failure
- *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *	  XTC_E_NOSYS   if TLS support was not compiled in, or opts sets an
+ *	                option this backend does not implement
  *
  * @context ANY
  */
@@ -419,6 +440,11 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  * other's tickets: give every process the same keys.  Without that each
  * process has its own randomly generated key (whatever the backend
  * chose) and a client that lands on a different process cannot resume.
+ * The processes must also have the same verify mode, cert_file, ca_file,
+ * CRL settings, cipher_list, ciphersuites_13, and groups: a session is
+ * resumed only by a context that would have made the same checks, and any
+ * other runs a full handshake.  What counts is what the files, and the
+ * files in crl_dir, held when the context was made, not their paths.
  * The keys are secret key material: derive or distribute them the way
  * you would a private key, and never log them.  NB: bytes 0..15, the
  * key NAME, are the exception -- a server puts them in the clear in
@@ -466,10 +492,10 @@ XTC_API int  xtc_tls_session_reused(const xtc_tls_t *tls);
  * so a caller that persists them must protect them as it would a
  * credential, and should honour opts.session_tickets as their expiry.
  *
- * XTC_E_NOTFOUND when there is no session to save (no handshake, a
- * server connection, or resumption off); XTC_E_RANGE when buf is too
- * small (*out_len then holds the size needed); XTC_E_INVAL on a NULL
- * argument; XTC_E_NOSYS on a backend without this call.
+ * XTC_E_NOTFOUND when there is no session to save (no completed
+ * handshake, a server connection, or resumption off); XTC_E_RANGE when
+ * buf is too small (*out_len then holds the size needed); XTC_E_INVAL
+ * on a NULL argument; XTC_E_NOSYS on a backend without this call.
  *
  * @context ANY
  */
@@ -482,12 +508,22 @@ XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
  * before xtc_tls_handshake.  Whether the server accepts is its decision:
  * check xtc_tls_session_reused afterwards, and expect a full handshake
  * when the ticket has expired, its key is gone, or the server does not
- * resume.  A session from a different server, or one the backend cannot
- * parse, is XTC_E_INVAL.
+ * resume.
+ *
+ * A resumed handshake shows no certificate, so nothing in it checks the
+ * server again.  The session is therefore offered only if it was saved
+ * under the checks this connection would make: the same
+ * xtc_tls_set_hostname name, given before or after this call, and a
+ * context with the same verify mode, ca_file, CRL settings, cert_file,
+ * cipher_list, ciphersuites_13, and groups.  Otherwise the call is still
+ * XTC_OK and the handshake is a full one.  The platform trust store,
+ * used when ca_file is NULL, and the TLS library's own configuration
+ * file are not compared.
  *
  * XTC_E_INVAL (NULL / empty, a SERVER connection, the handshake already
- * started, or bytes this backend does not recognise); XTC_E_NOSYS on a
- * backend without this call.
+ * started, or bytes that are not as this backend's xtc_tls_session_get
+ * wrote them: cut short, damaged, or saved by 2026.12.31 or earlier);
+ * XTC_E_NOSYS on a backend without this call.
  *
  * @context ANY
  */
@@ -537,9 +573,17 @@ XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
  * During the handshake, after the ClientHello is parsed but before the
  * certificate is chosen, the callback fires with the requested
  * server_name (the SNI host, or NULL if the client sent none) and may
- * return a DIFFERENT, pre-created xtc_tls_ctx_t whose certificate / key /
- * CA / verify-mode is then used for the rest of THIS handshake -- exactly
- * OpenSSL's SSL_CTX_set_client_hello_cb + SSL_set_SSL_CTX shape.
+ * return a DIFFERENT, pre-created xtc_tls_ctx_t for the rest of THIS
+ * handshake -- OpenSSL's SSL_CTX_set_client_hello_cb + SSL_set_SSL_CTX
+ * shape.  What follows from the returned context: its certificate and
+ * key, CA and verify mode, CRLs, cipher_list and ciphersuites_13, ALPN
+ * list, and its min_version and max_version where they are stricter than
+ * the listener's.  What stays the listener's: groups, the session cache,
+ * and the lifetime of a ticket.  To resume with tickets, set
+ * session_tickets on both, and call xtc_tls_ctx_set_ticket_keys on both
+ * if you call it at all: the returned context's keys are then used.  A
+ * session made through a swap resumes only behind a listener and a
+ * context with the same settings as those two.
  *
  * Contract:
  *   - Return a pointer to one of your pre-created SERVER xtc_tls_ctx_t to
@@ -638,7 +682,8 @@ XTC_API int  xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
  * does): a certificate that chains to a trusted CA but names a
  * DIFFERENT host fails the handshake.  The name is only enforced when
  * the context verifies peers.  name is copied; NULL or "" clears it
- * (chain-only verification).  Must be called before xtc_tls_handshake.
+ * (chain-only verification).  Must be called before the handshake
+ * starts; later, with a name or NULL, it is XTC_E_INVAL.
  * Ignored (harmless) on a SERVER connection.  Implemented on the
  * OpenSSL, GnuTLS, wolfSSL and mbedTLS backends (before 1.50 only
  * OpenSSL checked the name; the others returned XTC_E_NOSYS) and since
@@ -749,6 +794,11 @@ XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
  *	  XTC_E_IO      the peer or transport failed (EOF without close_notify,
  *	                reset, send/recv error); tear the connection down
  *	  (other)       backend-specific hard error; connection must be torn down
+ *
+ *	Complete the handshake before the first xtc_tls_read or
+ *	xtc_tls_write.  On an unfinished one GnuTLS and SChannel fail those
+ *	calls; the other backends run the handshake from them, with the
+ *	same checks and the same errors as here.
  *
  *	For a fiber that wants the whole handshake under a deadline, see
  *	xtc_tls_handshake_deadline below.
