@@ -566,6 +566,7 @@ TESTS_SH	= \
 	$(abs_top_srcdir)/../test/dist/test_s_include_idempotent.sh \
 	$(abs_top_srcdir)/../test/dist/test_s_include_inline_comment.sh \
 	$(abs_top_srcdir)/../test/dist/test_shellcheck.sh \
+	$(abs_top_srcdir)/../test/dist/test_workflow_pins.sh \
 	$(abs_top_srcdir)/../test/dist/test_api_discipline.sh \
 	$(abs_top_srcdir)/../test/dist/test_send_admission.sh \
 	$(abs_top_srcdir)/../test/dist/test_context_tags.sh \
