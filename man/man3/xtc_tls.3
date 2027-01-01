@@ -480,6 +480,21 @@ Whether a given handshake resumed is
 .Fn xtc_tls_session_reused ,
 which a caller should check rather than assume.
 .Pp
+A ticket is good for
+.Va session_tickets
+seconds.
+Servers that share ticket keys should set the same number: OpenSSL goes
+by the server that issued the ticket, mbedTLS by the one it comes back
+to, and GnuTLS servers with different numbers do not resume each other.
+A connection that resumes may get a new ticket.
+On OpenSSL and GnuTLS, and on mbedTLS at TLS 1.2, that one still ends
+with the first, so the client shows its certificate again at least that
+often.
+On wolfSSL, and on mbedTLS at TLS 1.3, it starts a new lifetime: a client
+that comes back in time, each time, is never checked again, although its
+certificate has expired or been revoked.
+A server that must check again makes a new context with new ticket keys.
+.Pp
 .Fn xtc_tls_ctx_set_ticket_keys "ctx" "keys" "len"
 loads the keys a server encrypts and decrypts tickets with.
 A key is
