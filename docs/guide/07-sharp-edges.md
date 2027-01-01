@@ -6,7 +6,8 @@ permalink: /guide/07-sharp-edges/
 lede: >-
   Three well-known threaded-C footguns from the C library -- getenv/setenv
   races, the process-global rand(), and strncpy's missing NUL -- and the
-  thin public helpers that file them down.
+  thin public helpers that file them down; and one of fibers, a large local
+  array.
 ---
 
 # Sharp edges
@@ -83,6 +84,38 @@ char buf[8];
 if (xtc_strlcpy(buf, "verylongvalue", sizeof buf) >= sizeof buf)
         /* truncated; buf is still a valid C string */;
 ```
+
+## 4. A large local array can step over a fiber's guard
+
+A fiber's stack is small (64 KiB by default), and below it libxtc keeps
+a page that no one may touch, so that an overflow faults instead of
+writing into the next fiber's stack. That catches the overflow that grows
+a little at a time, a deep recursion for example. A single function with a
+large local array is different: the compiler moves the stack pointer down
+by the whole frame at once, and by default gcc and clang on Linux and the
+BSDs do not touch the pages in between. If the frame is larger than what is
+left of the stack plus that page, the array lies beyond it, in someone
+else's stack, and nothing faults. A 71,000-byte array on a default stack is
+enough.
+
+Build the code that runs on fibers with `-fstack-clash-protection`, which
+makes a function touch every page of a large frame:
+
+```sh
+cc -fstack-clash-protection server.c $(pkg-config --cflags --libs xtc) -o server
+```
+
+gcc has it since version 8, and clang since 11 on x86 and 18 on AArch64. A
+clang that does not support it for your target says so in a warning and
+ignores it (riscv64, as of clang 19). On Windows the compilers do this by
+default, and so does Apple's. A function with a small frame compiles to the
+same code with it as without.
+
+Keep large buffers on the heap all the same, or give the process that needs
+a deep stack a larger one (`xtc_set_stack_size` sets the size for the
+processes spawned after it): with the flag, a frame that does not
+fit is a crash every time, which is better than silent corruption and still
+a crash.
 
 ## Putting it together
 
