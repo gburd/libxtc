@@ -98,8 +98,10 @@ counterexample) and a non-vacuity check (the asserted path is reachable).
   5.91.0), so a relaxed load or store that should have been acquire or
   release is invisible here.  The `memory_order_*` arguments the harnesses
   carry are there for the drift check, not because they are verified.
-  The memory-order class is covered by TSan (`make check` under
-  `-fsanitize=thread`, the CI TSan job), not by this tier.
+  A weak load or store is for TSan to find (the C tests under
+  `-fsanitize=thread`, the CI TSan job).  A missing fence is not: TSan
+  does not model fences, so only a stress test on a real CPU can show
+  one, as `test_deque` `/Dq6_pop_vs_steal` does for `xtc_deque_pop`.
 - **Pointers shared between threads.**  CBMC 5.x refuses
   `--pointer-check` together with threads and refuses `_Atomic` pointers
   between threads ("pointer handling for concurrency is unsound").  The

@@ -150,6 +150,8 @@ ordering.
 
 NOT CAUGHT: pure hardware memory-ordering races (missing/weak
 memory_order, store-buffer reorder) -- those remain the domain of
-ThreadSanitizer + the CI sanitizer jobs.  Sim DST owns the logical
+ThreadSanitizer + the CI sanitizer jobs, except a missing fence, which
+ThreadSanitizer does not model and only a stress test on a real CPU can
+show.  Sim DST owns the logical
 concurrency-correctness space; TSan owns the physical memory-ordering
 space.  They are complementary.
