@@ -84,43 +84,65 @@ void __xtc_proc_start_ack(void);
 int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
     size_t *out_size, int64_t timeout_ns);
 
-/* xtc_recv_match whose predicate is also told whether the library sent
- * the message (sys 1: a DOWN, link EXIT, ROOM, start ack, or xproc
- * incarnation start or end notice; 0: an xtc_send), for a wait that
- * takes one of each kind. */
-typedef int (*__xtc_match_flag_fn)(const void *data, size_t size,
-    int sys, void *u);
-int __xtc_recv_match_flag(__xtc_match_flag_fn fn, void *u, void **out,
+/*
+ * What a message is, carried in its envelope.  Only the library's own
+ * sends (__xtc_send_user, __xtc_send_control, __xtc_send_kind_dtor) set
+ * a kind; every public send, and every frame an xtc_xproc relay
+ * forwards from another process, is XTC_MK_APP.  A receiver of the
+ * library's messages decides by the kind and never by the payload: any
+ * sender can choose the payload's bytes, a hostile child process
+ * included.  The one exception is the drain request, which any proc may
+ * send and whose bytes are public (XTC_APP_SHUTDOWN_MSG).  Each
+ * protocol has its own reply kind, because its tags come from its own
+ * counter.
+ */
+enum {
+	XTC_MK_APP = 0,   /* an application's message */
+	XTC_MK_SYS,       /* reported to the application as XTC_MSG_SYS: a
+	                   * DOWN, link EXIT, ROOM, start ack, or xproc
+	                   * incarnation start or end notice */
+	XTC_MK_SVR_CALL,  /* xtc_svr_call's request */
+	XTC_MK_SVR_CAST,  /* xtc_svr_cast, xtc_svr_cast_dtor */
+	XTC_MK_SVR_REPLY, /* xtc_svr_reply to an in-proc caller */
+	XTC_MK_FSM_CALL,  /* xtc_fsm_call's request */
+	XTC_MK_FSM_EVENT, /* xtc_fsm_send */
+	XTC_MK_FSM_REPLY, /* xtc_fsm_reply */
+	XTC_MK_SUP_ADD,   /* xtc_sup_add_child's request */
+	XTC_MK_SUP_REPLY, /* its reply */
+	XTC_MK_REG_MON    /* a registry asks its reaper to watch a pid */
+};
+
+/* xtc_recv_match whose predicate is also told the message's kind
+ * (XTC_MK_*), for a wait that takes the library's messages. */
+typedef int (*__xtc_match_kind_fn)(const void *data, size_t size,
+    int kind, void *u);
+int __xtc_recv_match_kind(__xtc_match_kind_fn fn, void *u, void **out,
     size_t *out_size, int64_t timeout_ns);
 
-/* xtc_recv that also says whether the message is one the library sent:
- * *out_sys is 1 for a DOWN, link EXIT, ROOM, start ack, or xproc
- * incarnation start or end notice, 0 for anything an xtc_send made,
- * whatever its bytes.  For a receiver that takes every message (a
- * supervisor, the registry reaper) and acts on the library's.  Codes as
- * xtc_recv; XTC_E_INVAL for a NULL out_sys. */
-int __xtc_recv_sys(void **out, size_t *out_size, int *out_sys,
+/* xtc_recv that also reports the message's kind (XTC_MK_*), for a
+ * receiver that takes every message (a supervisor, a state machine, the
+ * registry reaper).  Codes as xtc_recv; XTC_E_INVAL for a NULL
+ * out_kind. */
+int __xtc_recv_kind(void **out, size_t *out_size, int *out_kind,
     int64_t timeout_ns);
 
 /*
- * xtc_svr_cast_dtor's send and its server's receive (report 42).  cast 1
- * marks the message as a cast, a bit no public send sets, so a server
- * never takes an ordinary message for one.  __xtc_recv_dtor is xtc_recv
- * that also hands over the taken message's destructor (fn NULL for a
- * message sent without one); the receiver then owns it, and runs it if
- * it never dispatches the message.  It reports the envelope's sender and
- * its sys flag too.  Codes as xtc_send_owned_dtor and xtc_recv;
- * XTC_E_INVAL for a NULL t.
+ * xtc_svr_cast_dtor's send and its server's receive (report 42).
+ * __xtc_send_kind_dtor is xtc_send_owned_dtor with a kind.
+ * __xtc_recv_dtor is xtc_recv that also hands over the taken message's
+ * destructor (fn NULL for a message sent without one); the receiver then
+ * owns it, and runs it if it never dispatches the message.  It reports
+ * the envelope's sender and kind too.  Codes as xtc_send_owned_dtor and
+ * xtc_recv; XTC_E_INVAL for a NULL t.
  */
 struct __xtc_dtor_take {
 	void (*fn)(void *buf, void *ud);
 	void *ud;
-	int cast;
-	int sys;          /* the library sent it (ENV_F_SYS) */
+	int kind;         /* XTC_MK_* */
 	xtc_pid_t from;   /* the envelope's sender */
 };
-int __xtc_send_cast_dtor(xtc_pid_t to, void *buf, size_t size,
-    void (*dtor)(void *buf, void *ud), void *ud, int cast);
+int __xtc_send_kind_dtor(xtc_pid_t to, void *buf, size_t size,
+    void (*dtor)(void *buf, void *ud), void *ud, int kind);
 int __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
     int64_t timeout_ns);
 
@@ -130,11 +152,9 @@ int __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
 int __xtc_exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target,
     int reason, int64_t timeout_ns, int *out_status);
 
-/* xtc_exit_pid / xtc_send resolved in `owner`'s table only (same owner
- * contract as above; XTC_E_INVAL if owner is NULL). */
+/* xtc_exit_pid resolved in `owner`'s table only (same owner contract as
+ * above; XTC_E_INVAL if owner is NULL). */
 int __xtc_exit_pid_on(xtc_loop_t *owner, xtc_pid_t target, int reason);
-int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size);
 
 /*
  * Mailbox admission for the messages the library itself sends.
@@ -162,18 +182,18 @@ int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
  * carries an XTC_USER_SEND_OK marker that says why, and checks its
  * result.  test/dist/test_send_admission.sh enforces both.
  *
- * __xtc_send_control sends one CONTROL message.  owner: resolve `to` in
- * that loop's table (NULL: by pid alone, as xtc_send).  owned: NULL to
- * copy `data`, or `data` itself to move an __os_malloc'd buffer in as
- * xtc_send_owned does (the library's on XTC_OK, still the caller's on
- * any error).  flags: XTC_SEND_F_SYS marks the message XTC_MSG_SYS for
- * the receiver, which is public meaning (a DOWN, link EXIT, ROOM, start
- * ack, or xtc_xproc incarnation start or end notice only); admission and
- * that flag are independent.
+ * __xtc_send_control sends one CONTROL message, and __xtc_send_user one
+ * USER message that is not the application's own xtc_send.  owner:
+ * resolve `to` in that loop's table (NULL: by pid alone, as xtc_send).
+ * owned: NULL to copy `data`, or `data` itself to move an __os_malloc'd
+ * buffer in as xtc_send_owned does (the library's on XTC_OK, still the
+ * caller's on any error).  kind: what the message is (XTC_MK_*);
+ * admission and kind are independent.
  */
-#define XTC_SEND_F_SYS 1u
 int __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size, void *owned, unsigned flags);
+    size_t size, void *owned, int kind);
+int __xtc_send_user(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, int kind);
 
 /*
  * Monitor `target` on behalf of `watcher`: when target exits, watcher

@@ -6,6 +6,55 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a child process could answer an `xtc_svr_call` made in its parent
+
+A security fix.  An `xtc_svr_call` from a process took for its reply any
+message in the caller's mailbox that ended in a constant eight-byte
+marker and the call's tag, and tags count up from 1.  A server told a
+call, a cast, and its stop kick from other messages by the first byte.
+`xtc_fsm` did the same with its own marker, and a supervisor took any
+message that began with `'A'` for an `xtc_sup_add_child` request, whose
+bytes hold the function to run.  That was safe while only code in the
+same process could send a message.  Since 2.4 `xtc_xproc_recv_from`
+delivers a child process's frames into a mailbox with the bytes the
+child chose.
+
+Who was affected: a program whose process receives from a child it does
+not trust and also makes an `xtc_svr_call` or `xtc_fsm_call`, or that
+names a server, a machine, or a supervisor as the receiver.  Measured,
+with a server that only ever answers "no" and a child that sent forged
+replies: all three calls returned the child's "yes".  Forged calls ran
+`handle_call`, and the server's answer went to a process that the child
+named.  A supervisor sent a forged request ran the function named in it
+(measured with an `xtc_send` of the bytes, which is what a relay does
+with a child's frame).
+
+It did harm without an attacker as well.  A plain `xtc_send` of
+"Cancel order 42" to a server reached no callback, a message of one
+byte `'S'` neither, and "Xylophone solo in the third act" arrived in
+`handle_cast` as "n the third act".  `xtc_svr(3)` promises
+`handle_info` such a message as it was sent.
+
+What a message is now travels in its envelope, where a DOWN's mark has
+been since 2.3.0, and only the library's own call, cast, reply, and
+request functions set it.  The library's receivers decide by that and
+never read it from the payload, the registry's reaper included.  (The
+drain request, `XTC_APP_SHUTDOWN_MSG`, is public and any process may
+send it, so it is still told by its bytes.)  A frame that a relay
+forwards from another process never carries a mark.  The markers and
+kind bytes are gone from the frames: a program that built these frames
+by hand to talk to a server (never documented) now reaches
+`handle_info`.  A server with no `handle_cast` gets an `xtc_svr_cast` in
+`handle_info`, now as the caller's bytes alone; through 2026.12.31 the
+library's 16-byte frame came with them.
+
+`test_xproc` `/child_cannot_forge` is the child and its forgeries,
+`test_svr` `/raw_send_verbatim` the plain sends, and `test_svr`
+`/inproc_reply_not_spoofed` the same-process form; each fails before.
+`test_sim_forged_down` sends forged replies, calls, and requests across
+three loops; planted bugs 304 to 307 each take one of them again and
+are caught at the first seed.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

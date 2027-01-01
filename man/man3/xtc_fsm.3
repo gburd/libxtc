@@ -158,6 +158,13 @@ returns the machine's pid.
 .Fn xtc_fsm_send
 delivers an asynchronous, fire-and-forget event (arrives with
 .Fa call No == NULL ) .
+The machine takes only the messages of
+.Fn xtc_fsm_send
+and
+.Fn xtc_fsm_call ;
+it drops any other in its mailbox unseen, a plain
+.Xr xtc_send 3
+and the DOWN of a monitor that a callback set included.
 .Fn xtc_fsm_call
 delivers a synchronous request and blocks until the machine replies or
 .Fa timeout_ns

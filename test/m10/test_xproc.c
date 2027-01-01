@@ -22,6 +22,7 @@
 #include "xtc_orc.h"   /* 21.5(b): xtc_xproc_child_body as a supervised child */
 #include "xtc_osproc.h" /* review F7: a channel the test itself writes to */
 #include "xtc_reg.h"   /* reports 26/28: the body's pid by its reg_name */
+#include "xtc_svr.h"   /* a server a child tries to speak for */
 #include "xtc_sync.h"  /* report 28: the notify a blocked-thread root waits on */
 #include "xtc_inject.h"
 #include "xtc_int.h"
@@ -1959,6 +1960,148 @@ test_xproc_parent_send(const MunitParameter p[], void *d)
 	munit_assert_int(c.down_from_matches, ==, 1);
 	munit_assert_int(c.down_kind, ==, XTC_DOWN_KIND_EXIT);
 	munit_assert_int(c.down_code, ==, PS_EXIT_CODE);
+	return MUNIT_OK;
+}
+
+/*
+ * A child cannot speak for a server in its parent.  The child sends
+ * messages shaped like an xtc_svr reply (the tags count up from 1, and
+ * the marker through 2026.12.31 was a constant) and like an xtc_svr call.
+ * A parent proc that receives from it and calls a server that only ever
+ * answers "no" must get "no", and its handle_call must see only that
+ * proc's requests.  Through 2026.12.31 every call here returned "yes",
+ * and the forged call ran handle_call, whose reply went to the pid the
+ * child named.
+ */
+#define CF_CALLS 3
+
+static void
+cf_child_root(void *arg)
+{
+	static const unsigned char magic[8] = { 0xfe, 'x', 't', 'c', 's', 'v',
+		'r', 0xa5 };
+	unsigned char m[64];
+	uint64_t t;
+
+	(void)arg;
+	for (t = 1; t <= 4 * CF_CALLS; t++) {
+		memcpy(m, "yes", 3);
+		memcpy(m + 3, &t, 8);
+		memcpy(m + 11, magic, 8);
+		(void)xtc_xproc_parent_send(m, 19);
+		(void)xtc_xproc_parent_send(m, 11);
+	}
+	memset(m, 0, sizeof m);
+	m[0] = 'C';
+	m[1] = 's';
+	memcpy(m + 16, "DROP TABLE", 10);
+	(void)xtc_xproc_parent_send(m, 26);
+}
+
+static int
+cf_is_down(const void *m, size_t n, void *u)
+{
+	(void)u;
+	return ps_is_down(m, n);
+}
+
+static int g_cf_strange; /* requests handle_call saw that no one made */
+static int g_cf_info;    /* messages that reached handle_info */
+
+static int
+cf_call(void *st, const void *req, size_t n, xtc_svr_call_t *call)
+{
+	(void)st;
+	if (n != 3 || memcmp(req, "may", 3) != 0)
+		g_cf_strange++;
+	(void)xtc_svr_reply(call, "no", 2);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+cf_info(void *st, const void *msg, size_t n)
+{
+	(void)st;
+	(void)msg;
+	(void)n;
+	g_cf_info++;
+	return XTC_SVR_CONTINUE;
+}
+
+struct cf_ctx {
+	xtc_loop_t *loop;
+	int to_server; /* the child's messages go to the server */
+	int rc;
+	int no;        /* calls that were answered "no" */
+};
+
+static void
+cf_parent(void *a)
+{
+	struct cf_ctx *c = a;
+	xtc_svr_callbacks_t cb = XTC_SVR_CALLBACKS_INIT;
+	xtc_svr_t *s = NULL;
+	xtc_xproc_t *x = NULL;
+	uint64_t ref = 0;
+	void *r, *m;
+	size_t n;
+	int i;
+
+	cb.handle_call = cf_call;
+	cb.handle_info = cf_info;
+	if ((c->rc = xtc_svr_start(c->loop, &cb, NULL, NULL, &s)) != XTC_OK)
+		return;
+	c->rc = xtc_xproc_spawn_entry(c->loop, "cf", "cf_root", NULL, 0, &x);
+	if (c->rc == XTC_OK)
+		c->rc = xtc_xproc_recv_from(x,
+		    c->to_server ? xtc_svr_pid(s) : xtc_self(), NULL);
+	if (c->rc == XTC_OK && (c->rc = xtc_xproc_monitor(x, &ref)) == XTC_OK) {
+		/* The DOWN follows the child's last message. */
+		if ((c->rc = xtc_recv_match(cf_is_down, NULL, &m, &n,
+		         10000LL * 1000 * 1000)) == XTC_OK)
+			xtc_free(m);
+		for (i = 0; i < CF_CALLS; i++) {
+			r = NULL;
+			if (xtc_svr_call(xtc_svr_pid(s), "may", 3, &r, &n,
+			        5000LL * 1000 * 1000) == XTC_OK && n == 2 &&
+			    memcmp(r, "no", 2) == 0)
+				c->no++;
+			xtc_free(r);
+		}
+	}
+	if (x != NULL)
+		xtc_xproc_destroy(x);
+	(void)xtc_svr_stop(s);
+	(void)xtc_svr_join(s, 5000LL * 1000 * 1000);
+}
+
+static MunitResult
+test_xproc_child_cannot_forge(const MunitParameter p[], void *d)
+{
+	struct cf_ctx c;
+	int to_server;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(xtc_xproc_register_entry("cf_root", cf_child_root),
+	    ==, XTC_OK);
+	for (to_server = 0; to_server < 2; to_server++) {
+		memset(&c, 0, sizeof c);
+		c.to_server = to_server;
+		g_cf_strange = g_cf_info = 0;
+		munit_assert_int(xtc_loop_create(&c.loop), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(c.loop, cf_parent, &c, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(c.loop), ==, XTC_OK);
+		xtc_loop_destroy(c.loop);
+		if (c.rc == XTC_E_NOSYS)
+			return MUNIT_SKIP;
+		munit_assert_int(c.rc, ==, XTC_OK);
+		munit_assert_int(c.no, ==, CF_CALLS);
+		munit_assert_int(g_cf_strange, ==, 0);
+		munit_assert_int(g_cf_info, ==,
+		    to_server ? 8 * CF_CALLS + 1 : 0);
+	}
 	return MUNIT_OK;
 }
 
@@ -6533,6 +6676,8 @@ static MunitTest tests[] = {
 	{ "/supervised_bad_spec", test_xproc_supervised_bad_spec, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send", test_xproc_parent_send, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/child_cannot_forge", test_xproc_child_cannot_forge, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_backpressure", test_xproc_parent_send_backpressure,
 	    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/parent_send_then_die", test_xproc_parent_send_then_die, NULL,
@@ -6624,6 +6769,7 @@ main(int argc, char *argv[])
 	(void)xtc_xproc_register_entry("kind_root", kind_child_root);
 	(void)xtc_xproc_register_entry("fh_root", fh_root);
 	(void)xtc_xproc_register_entry("ps_root", ps_child_root);
+	(void)xtc_xproc_register_entry("cf_root", cf_child_root);
 	(void)xtc_xproc_register_entry("bp_root", bp_child_root);
 	(void)xtc_xproc_register_entry("fsk_root", fsk_child_root);
 	(void)xtc_xproc_register_entry("fsb_root", fsb_child_root);

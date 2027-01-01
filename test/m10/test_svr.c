@@ -958,9 +958,12 @@ test_svr_inproc_late_replies(const MunitParameter p[], void *d)
 }
 
 /* (b) An ordinary app message already queued on the caller must not be
- * taken as the reply, even when its first bytes look like a small tag
- * (before: {1,0,0,0,...} was returned as the first call's reply). It must
- * still be there for the proc afterwards. */
+ * taken as the reply, whatever its bytes: its first bytes a small tag
+ * (before 1.55.1 {1,0,0,0,...} was returned as the first call's reply), or
+ * its last ones the tag and the marker that made a message a reply
+ * through 2026.12.31, or the tag alone.  It must still be there for the
+ * proc afterwards. */
+#define SPOOF_N 12 /* tags 1 to 4, in each of three shapes */
 struct spoof_args {
 	xtc_svr_t *svr;
 	int rc, got_real, app_kept;
@@ -970,25 +973,26 @@ static void
 spoof_caller(void *arg)
 {
 	struct spoof_args *a = arg;
-	unsigned char app[16] = { 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
-	                          'E', 'V', 'I', 'L' };
+	unsigned char app[32] = { 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+		'E', 'V', 'I', 'L', 1, 0, 0, 0, 0, 0, 0, 0,
+		0xfe, 'x', 't', 'c', 's', 'v', 'r', 0xa5 };
+	static const size_t len[] = { 16, 24, 32 };
 	uint32_t req[2] = { 1000, 7 }, *r = NULL;
 	size_t rs = 0;
 	void *m = NULL;
 	size_t ms = 0;
 	int i;
-	for (i = 1; i <= 4; i++) {
-		app[0] = (unsigned char)i;
-		app[8] = (unsigned char)i;
-		munit_assert_int(xtc_send(xtc_self(), app, sizeof app), ==,
+	for (i = 0; i < SPOOF_N; i++) {
+		app[0] = app[8] = app[16] = (unsigned char)(1 + i / 3);
+		munit_assert_int(xtc_send(xtc_self(), app, len[i % 3]), ==,
 		    XTC_OK);
 	}
 	a->rc = xtc_svr_call(xtc_svr_pid(a->svr), req, sizeof req,
 	    (void **)&r, &rs, 5000000000LL);
 	a->got_real = a->rc == XTC_OK && rs == sizeof req && r[1] == 7;
 	xtc_free(r);
-	for (i = 0; i < 4; i++) {
-		if (xtc_recv(&m, &ms, 0) == XTC_OK && ms == sizeof app &&
+	for (i = 0; i < SPOOF_N; i++) {
+		if (xtc_recv(&m, &ms, 0) == XTC_OK && ms == len[i % 3] &&
 		    memcmp((unsigned char *)m + 12, "EVIL", 4) == 0)
 			a->app_kept++;
 		xtc_free(m);
@@ -1017,9 +1021,97 @@ test_svr_inproc_reply_not_spoofed(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 	munit_assert_int(a.rc, ==, XTC_OK);
 	munit_assert_int(a.got_real, ==, 1);
-	munit_assert_int(a.app_kept, ==, 4);
+	munit_assert_int(a.app_kept, ==, SPOOF_N);
 	munit_assert_int(xtc_svr_join(svr, 1000LL * 1000 * 1000), ==, XTC_OK);
 	xtc_loop_destroy(loop);
+	return MUNIT_OK;
+}
+
+/*
+ * A plain xtc_send reaches handle_info as it was sent, whatever its
+ * first byte.  Through 2026.12.31 a server told calls, casts, and the
+ * stop kick from an application's message by the message's own bytes:
+ * of these, only the first arrived.  "Cancel order 42" and "S" reached no
+ * callback, the 'X' one handle_cast without its first 16 bytes, and the
+ * last handle_call.
+ */
+static const char *const g_raw[] = { "hello", "Cancel order 42", "S",
+	"Xylophone solo in the third act", "Cs: Czech locale file loaded" };
+#define RAW_N (int)(sizeof g_raw / sizeof g_raw[0])
+static int g_raw_info, g_raw_other;
+
+static int
+raw_info(void *st, const void *msg, size_t size)
+{
+	(void)st;
+	if (g_raw_info < RAW_N && size == strlen(g_raw[g_raw_info]) &&
+	    memcmp(msg, g_raw[g_raw_info], size) == 0)
+		g_raw_info++;
+	else
+		g_raw_other++;
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+raw_cast(void *st, const void *msg, size_t size)
+{
+	(void)st;
+	(void)msg;
+	(void)size;
+	g_raw_other++;
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+raw_call(void *st, const void *req, size_t size, xtc_svr_call_t *call)
+{
+	(void)st;
+	if (size != 4 || memcmp(req, "done", 4) != 0)
+		g_raw_other++;
+	(void)xtc_svr_reply(call, NULL, 0);
+	return XTC_SVR_CONTINUE;
+}
+
+static void
+raw_driver(void *arg)
+{
+	xtc_svr_t *s = arg;
+	void *r = NULL;
+	size_t n;
+	int i;
+
+	for (i = 0; i < RAW_N; i++)
+		munit_assert_int(xtc_send(xtc_svr_pid(s), g_raw[i],
+		    strlen(g_raw[i])), ==, XTC_OK);
+	munit_assert_int(xtc_svr_call(xtc_svr_pid(s), "done", 4, &r, &n,
+	    5000000000LL), ==, XTC_OK);
+	xtc_free(r);
+	(void)xtc_svr_stop(s);
+}
+
+static MunitResult
+test_svr_raw_send_verbatim(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop = NULL;
+	xtc_svr_t *svr = NULL;
+	xtc_svr_callbacks_t cb = XTC_SVR_CALLBACKS_INIT;
+
+	(void)p;
+	(void)d;
+	g_raw_info = g_raw_other = 0;
+	cb.handle_call = raw_call;
+	cb.handle_cast = raw_cast;
+	cb.handle_info = raw_info;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_start(loop, &cb, NULL, NULL, &svr), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, raw_driver, svr, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	munit_assert_int(xtc_svr_join(svr, 1000LL * 1000 * 1000), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_raw_other, ==, 0);
+	munit_assert_int(g_raw_info, ==, RAW_N);
 	return MUNIT_OK;
 }
 
@@ -1964,6 +2056,8 @@ static MunitTest tests[] = {
 	{ "/off_loop_late_reply", test_svr_off_loop_late_reply, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/inproc_late_replies", test_svr_inproc_late_replies, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/inproc_reply_not_spoofed", test_svr_inproc_reply_not_spoofed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/raw_send_verbatim", test_svr_raw_send_verbatim, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/huge_timeout", test_svr_huge_timeout, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/server_dies_mid_call", test_svr_server_dies_mid_call, NULL, NULL, MUNIT_TEST_OPTION_NONE, dying_params },
 	{ "/call_leaves_no_monitor", test_svr_call_leaves_no_monitor, NULL,
