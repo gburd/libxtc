@@ -999,6 +999,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 	/* ---- Minimum TLS version ---- */
+	/* A window with nothing in it, or a maximum no library has, which
+	 * LibreSSL would take. */
+	if (opts->max_version > XTC_TLS_VER_13 || (opts->max_version != 0 &&
+	    opts->min_version > opts->max_version)) {
+		xtc_tls_ctx_destroy(c);
+		return XTC_E_INVAL;
+	}
 	if (opts->min_version != 0) {
 		int v = xtc_ver_to_openssl(opts->min_version);
 		if (SSL_CTX_set_min_proto_version(c->ssl_ctx, v) <= 0) {
