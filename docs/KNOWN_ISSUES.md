@@ -159,9 +159,17 @@ where both are the same.  In every other case the client gets a full
 handshake.  Two processes with the same files, settings, and ticket keys
 still resume each other's sessions.
 
+A saved session also carries a hash of its own bytes now, and
+`xtc_tls_session_set` returns `XTC_E_INVAL` if they do not match it.
+Damaged bytes used to go to the TLS library: GnuTLS 3.8.9 crashes in the
+handshake on most TLS 1.3 sessions that were cut short, as a file that
+was not written to the end is.  The hash has no key, so it finds damage
+and not a change made on purpose.
+
 What changes for a caller: tickets issued before the upgrade do not
 resume after it, and a session saved with `xtc_tls_session_get` before
-it is `XTC_E_INVAL` from `xtc_tls_session_set`.  A process that replaces
+it is `XTC_E_INVAL` from `xtc_tls_session_set`.  Saved sessions are 68
+bytes longer.  A process that replaces
 its certificate, CA, or CRL file, or changes a file in `crl_dir`, and
 builds a new context stops resuming the old one's sessions.  That is how
 a revocation reaches a client that has a saved session: the context that

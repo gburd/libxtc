@@ -299,13 +299,17 @@ xtc_tls_seal_key(const unsigned char id[XTC_TLS_ID_LEN], const void *unit,
 /*
  * A client connection's half of resumption.  xtc_tls_session_get puts a
  * tag in front of the backend's bytes: four characters that name the
- * backend (XTC_TLS_SESS_TAG, which each one defines), then a hash of the
- * context's trust id and the name the connection checked.
- * xtc_tls_session_set keeps the bytes, and they are offered when the
- * handshake starts if the tag is the one this connection would write.
- * Not before, because xtc_tls_set_hostname may come after.
+ * backend (XTC_TLS_SESS_TAG, which each one defines), a hash of all that
+ * follows it, and a hash of the context's trust id and the name the
+ * connection checked.
+ *
+ * xtc_tls_session_set keeps the bytes if the first hash is right, because
+ * a library may crash on a session that was cut short or damaged where it
+ * was stored (GnuTLS 3.8.9 does).  They are offered when the handshake
+ * starts, if the second is the one this connection would write.  Not
+ * before, because xtc_tls_set_hostname may come after.
  */
-#define XTC_TLS_SESS_TAG_LEN (4 + XTC_TLS_ID_LEN)
+#define XTC_TLS_SESS_TAG_LEN (4 + 2 * XTC_TLS_ID_LEN)
 
 struct xtc_tls_offer {
 	unsigned char  name[XTC_TLS_ID_LEN];   /* hash of the peer's name */
@@ -338,11 +342,15 @@ xtc_tls_offer_drop(struct xtc_tls_offer *o)
 static inline int
 xtc_tls_offer_set(struct xtc_tls_offer *o, const void *session, size_t len)
 {
-	unsigned char *copy;
+	const unsigned char *p = session;
+	unsigned char sum[XTC_TLS_ID_LEN], *copy;
 	int rc;
 
 	if (o->started || len <= XTC_TLS_SESS_TAG_LEN ||
-	    memcmp(session, XTC_TLS_SESS_TAG, 4) != 0)
+	    memcmp(p, XTC_TLS_SESS_TAG, 4) != 0)
+		return XTC_E_INVAL;
+	(void)__os_crypto_blake3(p + 4 + sizeof sum, len - 4 - sizeof sum, sum);
+	if (memcmp(p + 4, sum, sizeof sum) != 0)
 		return XTC_E_INVAL;
 	if ((rc = __os_malloc(len, (void **)&copy)) != XTC_OK)
 		return rc;
@@ -353,18 +361,27 @@ xtc_tls_offer_set(struct xtc_tls_offer *o, const void *session, size_t len)
 	return XTC_OK;
 }
 
-/* Write the tag this connection puts on its sessions. */
+/* What this connection checks its peer against: the tag's second hash. */
+static inline void
+xtc_tls_offer_id(const struct xtc_tls_offer *o,
+    const unsigned char trust[XTC_TLS_ID_LEN],
+    unsigned char id[XTC_TLS_ID_LEN])
+{
+	memcpy(id, trust, XTC_TLS_ID_LEN);
+	xtc_tls_id_mix(id, o->name, sizeof o->name);
+}
+
+/* Put the tag on a session of len bytes, tag included, whose own bytes
+ * the backend has already written after it. */
 static inline void
 xtc_tls_offer_tag(const struct xtc_tls_offer *o,
-    const unsigned char trust[XTC_TLS_ID_LEN],
-    unsigned char out[XTC_TLS_SESS_TAG_LEN])
+    const unsigned char trust[XTC_TLS_ID_LEN], void *session, size_t len)
 {
-	unsigned char id[XTC_TLS_ID_LEN];
+	unsigned char *p = session, *id = p + 4 + XTC_TLS_ID_LEN;
 
-	memcpy(id, trust, sizeof id);
-	xtc_tls_id_mix(id, o->name, sizeof o->name);
-	memcpy(out, XTC_TLS_SESS_TAG, 4);
-	memcpy(out + 4, id, sizeof id);
+	memcpy(p, XTC_TLS_SESS_TAG, 4);
+	xtc_tls_offer_id(o, trust, id);
+	(void)__os_crypto_blake3(id, len - 4 - XTC_TLS_ID_LEN, p + 4);
 }
 
 /*
@@ -376,16 +393,16 @@ static inline const unsigned char *
 xtc_tls_offer_take(struct xtc_tls_offer *o,
     const unsigned char trust[XTC_TLS_ID_LEN], size_t *len)
 {
-	unsigned char tag[XTC_TLS_SESS_TAG_LEN];
+	unsigned char id[XTC_TLS_ID_LEN];
 
 	o->started = 1;
 	if (o->sess == NULL)
 		return NULL;
-	xtc_tls_offer_tag(o, trust, tag);
-	if (memcmp(tag, o->sess, sizeof tag) != 0)
+	xtc_tls_offer_id(o, trust, id);
+	if (memcmp(id, o->sess + 4 + XTC_TLS_ID_LEN, sizeof id) != 0)
 		return NULL;
-	*len = o->len - sizeof tag;
-	return o->sess + sizeof tag;
+	*len = o->len - XTC_TLS_SESS_TAG_LEN;
+	return o->sess + XTC_TLS_SESS_TAG_LEN;
 }
 #endif /* !XTC_TLS_NO_STRUCT */
 

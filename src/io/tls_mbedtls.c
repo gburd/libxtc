@@ -676,8 +676,6 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		rc = mbedtls_ssl_session_save(&sess,
 		    (unsigned char *)buf + XTC_TLS_SESS_TAG_LEN,
 		    buflen - XTC_TLS_SESS_TAG_LEN, &need);
-	if (rc == 0)
-		xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf);
 	*out_len = XTC_TLS_SESS_TAG_LEN + need;
 	mbedtls_ssl_session_free(&sess);
 	if (rc == MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL)
@@ -686,6 +684,7 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		*out_len = 0;
 		return XTC_E_NOTFOUND;
 	}
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf, *out_len);
 	return XTC_OK;
 }
 

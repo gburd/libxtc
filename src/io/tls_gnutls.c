@@ -541,9 +541,9 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		gnutls_free(d.data);
 		return XTC_E_RANGE;
 	}
-	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf);
 	memcpy((unsigned char *)buf + XTC_TLS_SESS_TAG_LEN, d.data, d.size);
 	gnutls_free(d.data);
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf, *out_len);
 	return XTC_OK;
 }
 

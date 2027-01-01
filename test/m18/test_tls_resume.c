@@ -46,6 +46,7 @@
  *	                            the same settings, and not at one that
  *	                            differs in any single setting that
  *	                            decides trust
+ *	  crl_dir_contents          the same for the files in crl_dir
  *	  revoked_client            a session does not carry a client past a
  *	                            CRL that a new context has
  *	  returning_client          a client with a certificate comes back to
@@ -54,6 +55,9 @@
  *	                            for a session saved under fewer
  *	  ticket_keys_args          the argument contract of
  *	                            xtc_tls_ctx_set_ticket_keys
+ *	  damaged_session           a saved session that was cut short or
+ *	                            changed is refused before the library
+ *	                            sees it
  *	  session_api_args          the argument contract of session_get /
  *	                            session_set, and that a knob a backend
  *	                            cannot honour is XTC_E_NOSYS from
@@ -1349,6 +1353,47 @@ test_trust_settings(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* A saved session that was cut short, or had a byte changed, where it was
+ * kept.  GnuTLS 3.8.9 crashes on most of them. */
+static MunitResult
+test_damaged_session(const MunitParameter p[], void *d)
+{
+	struct srv s = { NULL, XTC_TLS_VERIFY_NONE, 0, 0, 0, NULL, 0, NULL,
+	    NULL, NULL, NULL, NULL };
+	xtc_tls_ctx_t *cc;
+	xtc_tls_t *tls = NULL;
+	struct saved ses;
+	size_t i;
+	int v, r, sv[2];
+
+	(void)p; (void)d;
+	for (v = 0; v < 2; v++) {
+		s.max = v ? XTC_TLS_VER_12 : 0;
+		cc = lax_ctx(s.max);
+		munit_assert_int(visit(&s, cc, NAME_A, NULL, &ses, &r), ==,
+		    XTC_OK);
+		munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==,
+		    0);
+		munit_assert_int(xtc_tls_create(cc, sv[1], &tls), ==, XTC_OK);
+		for (i = 1; i < ses.len; i++)
+			munit_assert_int(xtc_tls_session_set(tls, ses.buf, i),
+			    ==, XTC_E_INVAL);
+		for (i = 0; i < ses.len; i++) {
+			ses.buf[i] ^= 1;
+			munit_assert_int(xtc_tls_session_set(tls, ses.buf,
+			    ses.len), ==, XTC_E_INVAL);
+			ses.buf[i] ^= 1;
+		}
+		munit_assert_int(xtc_tls_session_set(tls, ses.buf, ses.len),
+		    ==, XTC_OK);
+		xtc_tls_destroy(tls);
+		xtc_tls_ctx_destroy(cc);
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+	}
+	return MUNIT_OK;
+}
+
 /* Write a file in CRL_DIR, or with a NULL text remove it. */
 static void
 crl_dir_file(const char *name, const char *text)
@@ -1633,6 +1678,8 @@ static MunitTest tests[] = {
 	{ "/session_other_peer", test_session_other_peer,
 	  suite_setup_mtls, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ticket_keys_args", test_ticket_keys_args,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/damaged_session", test_damaged_session,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/session_api_args", test_session_api_args,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

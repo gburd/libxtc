@@ -516,9 +516,9 @@ XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
  * file are not compared.
  *
  * XTC_E_INVAL (NULL / empty, a SERVER connection, the handshake already
- * started, or bytes that do not begin as this backend's saved sessions
- * do, which includes one saved by 2026.12.31 or earlier); XTC_E_NOSYS on a
- * backend without this call.
+ * started, or bytes that are not as this backend's xtc_tls_session_get
+ * wrote them: cut short, damaged, or saved by 2026.12.31 or earlier);
+ * XTC_E_NOSYS on a backend without this call.
  *
  * @context ANY
  */

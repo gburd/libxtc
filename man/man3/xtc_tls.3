@@ -487,9 +487,12 @@ The platform trust store, used when
 is
 .Dv NULL ,
 and the TLS library's own configuration file are not compared.
-Bytes that do not begin as the backend's saved sessions do, which
-includes one saved by 2026.12.31 or earlier, are
-.Dv XTC_E_INVAL .
+Bytes that
+.Fn xtc_tls_session_get
+did not write on this backend, or that were cut short or damaged since,
+are
+.Dv XTC_E_INVAL ,
+and so is a session saved by 2026.12.31 or earlier.
 .Pp
 Whether a given handshake resumed is
 .Fn xtc_tls_session_reused ,
