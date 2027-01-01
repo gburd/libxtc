@@ -30,11 +30,14 @@ on:
         required: false
 
 # Read-only: these jobs run other people's actions and downloads, and
-# release.yml calls this workflow.  Each outside action is pinned to a
-# commit (the version is in the comment), and each download to a hash, a
-# commit, or an image digest.  test/dist/test_workflow_pins.sh checks the
-# actions.  To move one: git ls-remote --tags https://github.com/OWNER/NAME
-# (the line that ends ^{} where there is one).
+# release.yml calls this workflow.  Each action named here or in the other
+# workflows is pinned to a commit (the version is in the comment), and each
+# download a step makes itself to a hash, a commit, or an image digest.
+# Not pinned: what a package manager installs (apt, apk, brew, pkg, npm's
+# dependencies) and what an action fetches or calls by itself.
+# test/dist/test_workflow_pins.sh checks the actions.  To move one:
+# git ls-remote --tags https://github.com/OWNER/NAME (the line that ends
+# ^{} where there is one).
 permissions:
   contents: read
 
