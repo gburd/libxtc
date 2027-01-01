@@ -417,4 +417,11 @@
  */
 #define XTC_DST_BUG_SUP_FORGED_ADD 307
 
+/*
+ * 308 SUP_RESPAWN_LOST: a supervisor forgets a child whose respawn
+ * failed.  test_sim_sup_strategy's "a child whose restart failed was
+ * lost" check fires.
+ */
+#define XTC_DST_BUG_SUP_RESPAWN_LOST 308
+
 #endif /* XTC_DST_INJECT_H */

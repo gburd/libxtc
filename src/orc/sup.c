@@ -34,6 +34,7 @@ struct child {
 	uint64_t         monitor_ref;
 	int              alive;
 	int              dynamic;   /* added by xtc_sup_add_child */
+	int64_t          retry_at;  /* its respawn failed; 0: no retry waits */
 };
 
 /*
@@ -52,6 +53,7 @@ struct xtc_supervisor {
 
 	struct child          *children;
 	int                    n_children;
+	int                    n_retry;        /* children with a retry_at */
 
 	/* Restart-intensity tracking: a small ring of recent restart
 	 * timestamps.  When the count of timestamps within period_ns
@@ -277,7 +279,8 @@ __handle_add_child(struct xtc_supervisor *sup, const struct add_child_msg *a)
 	if (sup->opts.max_children > 0) {
 		int live = 0, i;
 		for (i = 0; i < sup->n_children; i++)
-			if (sup->children[i].alive) live++;
+			if (sup->children[i].alive || sup->children[i].retry_at)
+				live++; /* a waiting respawn holds its slot */
 		if (live >= sup->opts.max_children) {
 			rep.ok = 2;   /* at cap -> XTC_E_RESOURCE */
 			__add_child_reply(a, &rep);
@@ -499,6 +502,57 @@ __do_rest_for_one(struct xtc_supervisor *sup, int dead_idx)
 	}
 }
 
+/* How long after a failed respawn the supervisor tries again, at least:
+ * it looks when a message or its 100 ms tick wakes it.  A spawn fails for
+ * want of memory, so trying at once would spend the whole restart budget
+ * before any could be freed. */
+#define XTC_SUP_RESPAWN_RETRY_NS (100LL * 1000 * 1000)
+
+/*
+ * Respawn `c` alone (one_for_one and simple_one_for_one).  A respawn
+ * that fails is another death of that child: it takes its place in the
+ * intensity window and is tried again later.  Returns 1 when that spends
+ * the budget and the supervisor must give up.  Planted bug 308
+ * (SUP_RESPAWN_LOST) forgets the child.
+ */
+static int
+__respawn(struct xtc_supervisor *sup, struct child *c)
+{
+	int64_t now = 0;
+
+	if (__spawn_child(sup, c) == XTC_OK ||
+	    XTC_DST_BUG(XTC_DST_BUG_SUP_RESPAWN_LOST))
+		return 0;
+	(void)__os_clock_mono(&now);
+	__record_restart(sup, now);
+	if (__intensity_exceeded(sup, now))
+		return 1;
+	c->retry_at = now + XTC_SUP_RESPAWN_RETRY_NS;
+	sup->n_retry++;
+	return 0;
+}
+
+/* Try again every failed respawn whose time has come.  Returns 1 when
+ * the supervisor must give up. */
+static int
+__run_retries(struct xtc_supervisor *sup)
+{
+	int64_t now = 0;
+	int i;
+
+	(void)__os_clock_mono(&now);
+	for (i = 0; i < sup->n_children; i++) {
+		struct child *c = &sup->children[i];
+		if (c->retry_at == 0 || c->retry_at > now)
+			continue;
+		c->retry_at = 0;
+		sup->n_retry--;
+		if (__respawn(sup, c))
+			return 1;
+	}
+	return 0;
+}
+
 static int
 __find_child_by_pid(struct xtc_supervisor *sup, xtc_pid_t p)
 {
@@ -618,6 +672,9 @@ __sup_entry(void *arg)
 		int64_t now;
 		int kind;
 
+		if (sup->n_retry > 0 && __run_retries(sup))
+			break;
+
 		/* Receive ANY message (not a selective match): DOWN signals
 		 * AND ADD_CHILD control messages share this mailbox, and a
 		 * selective match would pile the others into the (capped)
@@ -683,7 +740,8 @@ __sup_entry(void *arg)
 
 		switch (sup->opts.strategy) {
 		case XTC_SUP_ONE_FOR_ONE:
-			(void)__spawn_child(sup, &sup->children[idx]);
+			if (__respawn(sup, &sup->children[idx]))
+				goto out;
 			break;
 		case XTC_SUP_ONE_FOR_ALL:
 			__do_one_for_all(sup, idx);
@@ -695,7 +753,8 @@ __sup_entry(void *arg)
 			/* simple_one_for_one is dynamic-only: children
 			 * spawned via xtc_sup_add_child are automatically
 			 * one-for-one'd here.  No-op for static children. */
-			(void)__spawn_child(sup, &sup->children[idx]);
+			if (__respawn(sup, &sup->children[idx]))
+				goto out;
 			break;
 		}
 	}

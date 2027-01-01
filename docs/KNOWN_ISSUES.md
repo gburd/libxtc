@@ -6,6 +6,27 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a supervised child whose restart failed was gone, and nothing said so
+
+Under `XTC_SUP_ONE_FOR_ONE` and `XTC_SUP_SIMPLE_OFO`, when a child died
+and the spawn of its replacement failed for want of memory, the
+supervisor dropped the error.  It stayed alive with the child missing
+for good.  Measured with one permanent child and one failed allocation:
+a second later the supervisor was alive, no child was running, and
+`xtc_sup_n_restarts` read 1.
+
+A failed restart now counts as another death of that child.  It takes
+its place in the restart budget (`max_restarts` within `period_ns`) and
+in `xtc_sup_n_restarts`, and is tried again after 100 to 200 ms.  The
+child comes back once there is memory, or the supervisor gives up, which
+its parent or `xtc_app_run` sees.  So under lasting memory pressure a
+supervisor now ends where it used to go on without the child.  Group
+restarts (`one_for_all`, `rest_for_one`) already stopped the supervisor
+on a failed spawn and still do.
+
+`test_sup` `/respawn_fails` and `test_sim_sup_strategy` (planted bug 308)
+fail before.
+
 ## FIXED (2.1.16): on io_uring a forked "isolated" child could crash its parent
 
 A security fix, for the io_uring backend (the default on Linux with

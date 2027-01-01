@@ -144,7 +144,9 @@ XTC_API int xtc_sup_join(xtc_supervisor_t *sup, int64_t timeout_ns);
 XTC_API int  xtc_sup_n_children(const xtc_supervisor_t *sup);
 XTC_API int  xtc_sup_n_alive(const xtc_supervisor_t *sup);
 /* Restart decisions, including the refused one that ends a supervisor
- * that gives up: after a give-up, opts.max_restarts + 1 in the period. */
+ * that gives up: after a give-up, opts.max_restarts + 1 in the period.
+ * Since 2.1.16 a restart that failed for want of memory is followed by
+ * another decision, as a death is, and by another try. */
 XTC_API int  xtc_sup_n_restarts(const xtc_supervisor_t *sup);
 XTC_API int  xtc_sup_alive(const xtc_supervisor_t *sup);
 

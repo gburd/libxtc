@@ -129,6 +129,7 @@ write_cases() {
 		"305;test_sim_forged_down;0;1;a forged call reached handle_call" \
 		"306;test_sim_forged_down;0;1;a forged message passed for the machine's" \
 		"307;test_sim_forged_down;0;1;a forged add_child request started a child" \
+		"308;test_sim_sup_strategy;0;1;a child whose restart failed was lost" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -227,6 +228,8 @@ write_cases() {
 #               caller one for the reply -> neither is ever forged
 # 307 SUP_FORGED_ADD sup.c a supervisor takes a user message the size of an
 #               add_child request for one -> it runs no function named there
+# 308 SUP_RESPAWN_LOST sup.c forgets a child whose respawn failed -> a
+#               failed restart is tried again, or the supervisor gives up
 #
 # Bug 13 fires before slot reuse: setup cancel(handle4) incorrectly finds
 # slot0/handle1. Its terminal callback expects OK but receives ABORTED.

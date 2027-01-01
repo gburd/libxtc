@@ -22,6 +22,7 @@
 #include "xtc_inspect.h"
 #include "xtc_reg.h"
 #include "xtc_int.h"
+#include "os_alloc.h" /* __os_alloc_set_hook: fail a respawn */
 
 /* Shared counter that flapping children bump on each spawn. */
 static int g_spawn_count;
@@ -1358,6 +1359,99 @@ test_add_child_keeps_mail(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A respawn that fails for want of memory: the child was forgotten, the
+ * supervisor alive with nothing running.  It is another death of the
+ * child, so it counts as one and is tried again.
+ */
+static size_t g_rf_proc; /* the size of a spawn's first allocation */
+static int g_rf_fail, g_rf_starts, g_rf_alive, g_rf_restarts;
+static xtc_supervisor_t *g_rf_sup;
+
+static void *
+rf_calloc(size_t n, size_t sz)
+{
+	/* Only a spawn's: the supervisor's park timer and the stack pool
+	 * allocate between the death and the respawn too. */
+	if (g_rf_proc == 0)
+		g_rf_proc = n * sz;
+	if (n * sz == g_rf_proc && g_rf_fail > 0) {
+		g_rf_fail--;
+		return NULL;
+	}
+	return calloc(n, sz);
+}
+
+static void
+rf_child(void *a)
+{
+	(void)a;
+	if (++g_rf_starts == 1) {
+		(void)xtc_proc_sleep(20 * NA_MS);
+		g_rf_fail = 1;
+		(void)xtc_exit_self(7);
+	}
+	for (;;)
+		(void)xtc_proc_sleep(1000 * NA_MS);
+}
+
+static void
+rf_observer(void *a)
+{
+	int i;
+	(void)a;
+	for (i = 0; i < 200 && g_rf_starts < 2; i++)
+		(void)xtc_proc_sleep(10 * NA_MS);
+	g_rf_alive = xtc_sup_n_alive(g_rf_sup);
+	g_rf_restarts = xtc_sup_n_restarts(g_rf_sup);
+	(void)xtc_sup_stop(g_rf_sup);
+}
+
+static MunitResult
+test_respawn_fails(const MunitParameter p[], void *d)
+{
+	static const xtc_restart_strategy_t strat[] = { XTC_SUP_ONE_FOR_ONE,
+		XTC_SUP_SIMPLE_OFO };
+	struct __os_alloc_hook saved, hook;
+	size_t i;
+	(void)p;
+	(void)d;
+	munit_assert_int(__os_alloc_get_hook(&saved), ==, XTC_OK);
+	hook = saved;
+	hook.calloc = rf_calloc;
+	for (i = 0; i < sizeof strat / sizeof strat[0]; i++) {
+		xtc_child_spec_t k;
+		xtc_sup_opts_t so = XTC_SUP_OPTS_DEFAULT;
+		xtc_loop_t *loop = NULL;
+		xtc_pid_t pid;
+
+		g_rf_starts = g_rf_alive = g_rf_restarts = 0;
+		memset(&k, 0, sizeof k);
+		k.size = sizeof k;
+		k.name = "rf";
+		k.fn = rf_child;
+		k.policy = XTC_RESTART_PERMANENT;
+		so.strategy = strat[i];
+		munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+		munit_assert_int(xtc_sup_start(loop, &so, &k, 1, &g_rf_sup),
+		    ==, XTC_OK);
+		g_rf_proc = 0; /* learned from the spawn below */
+		munit_assert_int(__os_alloc_set_hook(&hook), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, rf_observer, NULL, NULL,
+		                     &pid),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		munit_assert_int(__os_alloc_set_hook(&saved), ==, XTC_OK);
+		munit_assert_int(g_rf_fail, ==, 0); /* it did fail */
+		munit_assert_int(g_rf_starts, ==, 2);
+		munit_assert_int(g_rf_alive, ==, 1);
+		munit_assert_int(g_rf_restarts, ==, 2);
+		munit_assert_int(xtc_sup_join(g_rf_sup, 0), ==, XTC_OK);
+		munit_assert_int(xtc_loop_fini(loop), ==, XTC_OK);
+	}
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/add_child_other_loop", test_add_child_other_loop, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/supervisor_restarts",   test_supervisor_restarts, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1379,6 +1473,8 @@ static MunitTest tests[] = {
 	{ "/killed_sup_stops_children", test_killed_sup_stops_children, NULL,
 	    NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/add_child_keeps_mail", test_add_child_keeps_mail, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/respawn_fails", test_respawn_fails, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
