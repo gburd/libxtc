@@ -565,7 +565,8 @@ static void __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o);
 /*
  * Get mode on o for locker, waiting up to timeout_ns.  The caller holds
  * p->lock, which a wait drops.  When the call waited and returns XTC_OK,
- * *waited is the entry it was granted; it is left alone otherwise.
+ * *waited is the entry it was granted.  XTC_OK without a wait leaves it
+ * alone, and after an error it may point to an entry that is gone.
  */
 static int
 __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
