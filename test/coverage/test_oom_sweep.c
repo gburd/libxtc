@@ -43,6 +43,7 @@
 #include "xtc_cfg.h"
 #include "xtc_exec.h"
 #include "xtc_io.h"
+#include "xtc_lockmgr.h"
 #include "xtc_loop.h"
 #include "xtc_mctx.h"
 #include "xtc_proc.h"
@@ -854,6 +855,37 @@ test_io(const MunitParameter p[], void *d)
  * munit TODO passes while the case FAILS and errors ("marked TODO, but was
  * successful") once the fix lands, so the fixer must drop the mark; the
  * make check SKIP SUMMARY lists TODO cases as not-passing.  None today. */
+/* ---- lock manager ---------------------------------------------------- */
+
+static int
+step_lockmgr(int *ok)
+{
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
+	xtc_lockmgr_t *m = NULL;
+	xtc_locker_t l;
+	int rc;
+
+	o.detect_mode = XTC_LOCK_DETECT_NONE;
+	arm();
+	rc = xtc_lockmgr_create(&o, &m);
+	if (rc == XTC_OK && (rc = xtc_lockmgr_id(m, &l)) == XTC_OK)
+		rc = xtc_lock_get(m, l, "k", 1, XTC_LOCK_X, 0);
+	disarm();
+	/* A failure leaves nothing held. */
+	*ok = m == NULL ? rc != XTC_OK :
+	    xtc_lockmgr_n_held(m) == (rc == XTC_OK);
+	xtc_lockmgr_destroy(m);
+	return rc;
+}
+
+static MunitResult
+test_lockmgr(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	sweep("lockmgr", step_lockmgr);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	T("/loop_init_fini",   test_loop_init),
 	T("/proc_spawn",       test_proc_spawn),
@@ -875,6 +907,7 @@ static MunitTest tests[] = {
 	T("/spawn_link",       test_spawn_link),
 	T("/mctx",             test_mctx),
 	T("/slab",             test_slab),
+	T("/lockmgr",          test_lockmgr),
 	/* KI-059: the per-backend xtc_io_create/destroy cleanup edges.
 	 * Covers a different set in each build; the case logs which. */
 	T("/io",               test_io),
