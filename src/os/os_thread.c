@@ -97,6 +97,12 @@ altstack_guard(void)
 	return pg > 0 ? (size_t)pg : 4096u;
 }
 
+/* A key of its own, not __os_thread_atexit: that allocates, and a loop's
+ * thread would leave an embedder's allocator with a block in use. */
+static pthread_key_t altstack_key;
+static __os_once_t altstack_once = XTC_OS_ONCE_INIT;
+static int altstack_key_ok;
+
 /* Thread exit: the stack must be out of use before it is unmapped.  Any
  * other stack in its place is somebody else's to remove. */
 static void
@@ -111,6 +117,12 @@ altstack_free(void *base)
 		(void)sigaltstack(&ss, NULL);
 	}
 	(void)munmap(base, guard + ALTSTACK_SIZE);
+}
+
+static void
+altstack_key_init(void)
+{
+	altstack_key_ok = pthread_key_create(&altstack_key, altstack_free) == 0;
 }
 #endif
 
@@ -136,6 +148,9 @@ __os_thread_altstack(void)
 	if (sigaltstack(NULL, &ss) == 0 && (ss.ss_flags & SS_DISABLE) == 0 &&
 	    ss.ss_size >= ALTSTACK_MIN)
 		return XTC_OK;
+	(void)__os_call_once(&altstack_once, altstack_key_init);
+	if (!altstack_key_ok)
+		return XTC_E_INTERNAL;
 	base = mmap(NULL, guard + ALTSTACK_SIZE, PROT_NONE,
 	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (base == MAP_FAILED)
@@ -150,10 +165,7 @@ __os_thread_altstack(void)
 		(void)munmap(base, guard + ALTSTACK_SIZE);
 		return rc;
 	}
-	__os_alloc_unowned_enter();     /* the thread's, not a proc's */
-	rc = __os_thread_atexit(altstack_free, base);
-	__os_alloc_unowned_leave();
-	if (rc != XTC_OK) {
+	if (pthread_setspecific(altstack_key, base) != 0) {
 		altstack_free(base);
 		return XTC_E_NOMEM;
 	}
