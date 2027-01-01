@@ -364,6 +364,13 @@ GnuTLS and wolfSSL accepted versions below the minimum, and wolfSSL
 ignored
 .Va max_version ,
 until 2.9.2.
+A GnuTLS older than 3.6.3 still accepts TLS 1.0 and 1.1, whatever
+.Va min_version
+is, and there a
+.Va max_version
+of TLS 1.2 makes
+.Fn xtc_tls_create
+fail: libxtc needs a newer GnuTLS to do better.
 .It Va cipher_list , ciphersuites_13 , groups
 TLS 1.2 cipher list, TLS 1.3 ciphersuites, and key-exchange groups.
 OpenSSL backend only: the others ignore them, and BoringSSL ignores

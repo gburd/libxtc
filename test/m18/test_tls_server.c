@@ -62,6 +62,15 @@
 #include <stdlib.h>
 #include <signal.h>
 #include <sys/ioctl.h>    /* TIOCSCTTY */
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+#include <gnutls/gnutls.h>
+#if GNUTLS_VERSION_NUMBER < 0x030603
+/* It has nothing above TLS 1.2, and a context that asks for that limit
+ * cannot make a connection with it: ask for none. */
+#undef XTC_TLS_VER_12
+#define XTC_TLS_VER_12 0
+#endif
+#endif
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
@@ -1824,6 +1833,9 @@ test_server_version_floor(const MunitParameter params[], void *data)
     (void)params;
     (void)data;
 
+#if defined(XTC_TLS_BACKEND_GNUTLS) && GNUTLS_VERSION_NUMBER < 0x030603
+    return MUNIT_SKIP;   /* the old priorities: see version_priority */
+#endif
     o.cert_file = TEST_CERT_PATH;
     o.key_file  = TEST_KEY_PATH;
     for (i = 0; i < 2; i++) {
@@ -1869,9 +1881,6 @@ test_server_version_floor(const MunitParameter params[], void *data)
 }
 
 #if defined(XTC_TLS_BACKEND_GNUTLS)
-/* From gnutls.h: NULL if the library is older than the argument. */
-extern const char *gnutls_check_version(const char *);
-
 static const char *g_self;      /* argv[0] */
 
 /* The child of test_server_system_policy: exits 0 if the server answers a
