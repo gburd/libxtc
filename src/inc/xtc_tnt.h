@@ -377,9 +377,11 @@ XTC_API void *xtc_tnt_recv_take(xtc_tnt_message_t *msg);
  * NB: an operation that an Isolate on ANOTHER shard has on fd is not
  * seen: the close neither cancels it nor waits for it, and it goes on
  * with whatever connection gets the number next, which may be sent the
- * rest of a send or lose data to a recv.  Keep the Isolates of a
- * connection on one shard, or close only once the others have told that
- * their operations are over.
+ * rest of a send or lose data to a recv.  So give each Isolate that
+ * shares a connection a dup(2) of its descriptor, to use and to close;
+ * the connection ends with the last of them.  A reader and a writer on
+ * one shard need that as well: of two operations of a shard that wait
+ * for one fd, the second fails with -EIO.
  *
  * An Isolate that returns XTC_TNT_DONE or XTC_TNT_CRASH has its
  * operations cancelled the same way, its closes excepted, and its slot
