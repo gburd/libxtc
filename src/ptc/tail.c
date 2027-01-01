@@ -671,8 +671,7 @@ struct d9_pool {
 	size_t n;
 };
 
-/* The pool's strings, under __tail_dump_lock: static, so a dump from a
- * fault handler allocates nothing for them. */
+/* The pool's strings, under __tail_dump_lock. */
 static const char *__tail_pool[XTC_TAIL_RING + XTC_TAIL_LIVE_MAX];
 
 static int
@@ -706,10 +705,7 @@ __d9_pool_id(int fd, struct d9_pool *pl, const char *s, uint32_t *out_id,
  * named procs still names its threads.  Taken before the ring snapshot,
  * so every name is of a pid that existed when the snapshot was taken.
  *
- * Nothing is allocated.  The proc walk takes the proc table locks, as
- * the crash dump's xtc_inspect_procs does, so from a fault handler it is
- * best-effort in the same way: a fault taken while one of them was held
- * blocks here.
+ * Nothing is allocated here.  The proc walk takes the proc table locks.
  */
 static size_t
 __d9_live_names(void)
@@ -1003,13 +999,10 @@ out:
  *
  * Deliberately NO background thread (a thread is only warranted
  * once a consumer needs unattended periodic spill).  The caller decides
- * when to spill -- at shutdown, on a signal, on a health-check trigger, or
- * periodically from its own timer.  A crash-surviving trace is the caller
- * spilling from a fault handler; xtc_tail_spill_dial9 only writes and never
- * allocates beyond the one snapshot the dump already takes.  Naming the
- * live procs takes the proc table locks, as the crash dump's proc list
- * does (see __d9_live_names), so from a fault handler that part is
- * best-effort.
+ * when to spill -- at shutdown, on a health-check trigger, or periodically
+ * from its own timer, which is also how a trace survives a crash.  Not
+ * from a signal handler: the snapshot allocates, and the dump takes the
+ * ring's lock and the proc table locks.
  * ------------------------------------------------------------------ */
 
 

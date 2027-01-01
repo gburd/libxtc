@@ -253,13 +253,12 @@ and
 .Fn xtc_accel_wait_fence ,
 refuses.
 A wait that runs out returns
-.Dv XTC_E_AGAIN .
+.Dv XTC_E_TIMEDOUT .
 .It PROC
 The call needs a proc: a mailbox, or the proc's own wait machinery.
 Anywhere else it returns
-.Dv XTC_E_INVAL
-at once (the 2.3 receive-mark calls return
-.Dv XTC_E_STATE ) .
+.Dv XTC_E_STATE
+at once.
 A coroutine is not a proc.
 .It THREAD
 The call blocks the OS thread.
@@ -647,20 +646,19 @@ A call that can fail returns
 (0) or a negative
 .Dv XTC_E_*
 code, and writes its out-parameters only on success.
-A call added in 2.8 or later returns
+A wait that runs out returns
 .Dv XTC_E_TIMEDOUT
-when its wait runs out and
-.Dv XTC_E_CLOSED
-when the object it uses was shut down.
-The older calls return
-.Dv XTC_E_AGAIN
-for a wait that runs out, and each page says so;
+(in 2.x most calls returned
+.Dv XTC_E_AGAIN ;
 .Fn xtc_err_is_timeout
-is true for both.
+is true for both).
+A call added in 2.8 or later returns
+.Dv XTC_E_CLOSED
+when the object it uses was shut down; for an older one its page says.
 .Dv XTC_E_STATE
-means the wrong lifecycle state or calling context;
+means the wrong lifecycle state or calling context,
 .Dv XTC_E_INVAL
-a bad argument, and for the older proc calls also "not a proc".
+a bad argument.
 An operating-system error the codes do not name is
 .Fn XTC_E_SYS errno ,
 recovered with
@@ -693,13 +691,8 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks
 the OS thread, unless its page says it refuses.
 .It Dv PROC
 needs the calling proc's identity (mailbox, links, cancellation,
-recovery); off a proc it is refused
-.Po
-.Dv XTC_E_INVAL
-for the names before 2.3,
+recovery); off a proc it is refused with
 .Dv XTC_E_STATE
-after
-.Pc ,
 or does nothing, as its page says.
 .It Dv HANDLER
 only inside the callback or handler its page names; must not park.

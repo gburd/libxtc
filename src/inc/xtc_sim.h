@@ -563,7 +563,7 @@ XTC_API int xtc_sim_fd_ready_at(int fd, int64_t due_ns, uint32_t revents);
  * return XTC_E_STATE.  Any timed wait made on that thread off a fiber
  * (xtc_notify_wait, xtc_future_wait, a lock with a timeout) never
  * sleeps: virtual time cannot pass while the only thread is blocked, so
- * it expires at once (XTC_E_AGAIN) without reading the wall clock.
+ * it expires at once (XTC_E_TIMEDOUT) without reading the wall clock.
  *
  * Outside a run, begin stores NULL and complete(NULL, fn, user) calls
  * fn(user) at once on the calling thread: production code calls both

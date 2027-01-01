@@ -39,11 +39,13 @@ dropping the whole library into another build with no configure step;
 see [Architecture]({{ '/reference/architecture/' | relative_url }}) for when to prefer it.
 
 {: .note }
-> If `make check` reports a failure in `test_io_lifecycle` about
-> `xtc_io_create` on a machine with a low `ulimit -l`, configure with
-> `--with-io-backend=epoll` -- that is a memlock-limit quirk of
-> io_uring on the host, not a library fault. See
-> [Known issues]({{ '/reference/known-issues/' | relative_url }}).
+> On Linux, `configure` picks io_uring when it finds liburing, and there
+> is no fallback at run time. Where the host refuses io_uring,
+> `xtc_loop_create` fails with `XTC_E_INTERNAL` ("internal invariant
+> violation"). Docker's default seccomp profile refuses it, and so does a
+> kernel with `kernel.io_uring_disabled` set. An older kernel may refuse it
+> under a low `ulimit -l`, and the code is then `XTC_E_NOMEM`. Configure with `--with-io-backend=epoll` for
+> such a host. `xtc_io_backend_name()` says which backend a build has.
 
 ## Your first coroutine
 

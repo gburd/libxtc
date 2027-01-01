@@ -40,7 +40,7 @@ What the foundational tests verify against the Erlang reference:
 * **`spawn_monitor_down`** -- monitor delivers a DOWN message on target death.
 * **`self_returns_pid`** -- `self()` from inside a spawned proc returns a non-bottom Pid.
 * **`pingpong_50`** -- 50 round-trip messages between two processes; encodes sender Pid in payload (xtc has no implicit reply-to).
-* **`recv_timeout`** -- `receive ... after Timeout` maps to `xtc_recv` returning `XTC_E_AGAIN`.
+* **`recv_timeout`** -- `receive ... after Timeout` maps to `xtc_recv` returning `XTC_E_TIMEDOUT`.
 * **`selective_receive`** -- out-of-order match: take 42 first, then drain 1, 2, 3, 4 in arrival order.  Save-queue semantics.
 * **`fanout_100`** -- spawn 100 workers, send each a marker, every one runs.
 
@@ -49,7 +49,7 @@ What the foundational tests verify against the Erlang reference:
 * **`start_stop`** -- `gen_server:start_link` calls `init`; `gen_server:stop` calls `terminate`.
 * **`call_cast_info`** -- sync `call`, async `cast`, raw `info` messages all dispatch to the right callbacks.
 * **`stop_via_handle_call`** -- returning `XTC_SVR_STOP` from a callback ends the server cleanly.
-* **`call_timeout`** -- call returns `XTC_E_AGAIN` if the server doesn't reply in time.
+* **`call_timeout`** -- call returns `XTC_E_TIMEDOUT` if the server doesn't reply in time.
 
 ### `supervisor`
 

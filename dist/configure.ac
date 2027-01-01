@@ -105,6 +105,10 @@ case " $CFLAGS $LDFLAGS " in
 esac
 
 AC_PROG_CC
+# A 64-bit off_t on a 32-bit host, where the libc's default can be 32 bits
+# (src/inc/fs_int.h asserts the size).  It lands in xtc_config.h, so a
+# library source must include xtc_int.h before any system header.
+AC_SYS_LARGEFILE
 AC_PROG_INSTALL
 AC_PROG_RANLIB
 AC_PROG_AWK

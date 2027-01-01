@@ -82,6 +82,9 @@ test_sim_swarm.c  (needs a sim build)
         test_sim_swarm 100000 100000 &
         test_sim_swarm 100000 200000 &   # ... etc.
 
+    The CI job starts each run at its run number x 100000, so no two
+    nights sweep the same seeds; its log prints the bases.
+
     (~90 s per 100k shard; a few MB RSS each.)  The swarm surfaced a
     real use-after-free in the sim net-latency deferred-delivery path
     (a delayed cross-loop message to a proc killed inside the deferral
@@ -147,6 +150,8 @@ ordering.
 
 NOT CAUGHT: pure hardware memory-ordering races (missing/weak
 memory_order, store-buffer reorder) -- those remain the domain of
-ThreadSanitizer + the CI sanitizer jobs.  Sim DST owns the logical
+ThreadSanitizer + the CI sanitizer jobs, except a missing fence, which
+ThreadSanitizer does not model and only a stress test on a real CPU can
+show.  Sim DST owns the logical
 concurrency-correctness space; TSan owns the physical memory-ordering
 space.  They are complementary.

@@ -138,10 +138,10 @@ A wait follows one of three rules, the `@context` tag of its declaration
 - **FIBER.**  On a fiber (coroutine or proc) the call parks the fiber and
   the loop keeps running; on a plain thread it blocks the thread, or, for
   `xtc_future_await` and `xtc_accel_wait_fence`, refuses.  A wait that
-  runs out returns `XTC_E_AGAIN`.
+  runs out returns `XTC_E_TIMEDOUT`.
 - **PROC.**  The call needs a proc: a mailbox, or the proc's own wait
-  machinery.  Anywhere else it returns `XTC_E_INVAL` at once (the 2.3
-  receive-mark calls return `XTC_E_STATE`).  A coroutine is not a proc.
+  machinery.  Anywhere else it returns `XTC_E_STATE` at once.  A
+  coroutine is not a proc.
 - **THREAD.**  The call blocks the OS thread.  Never from a fiber; some
   refuse with `XTC_E_STATE`.
 
@@ -340,7 +340,7 @@ checks the mechanical ones.
 | Lifecycle | create/destroy: the library allocates the handle.  init/fini: caller storage.  open/close: an external resource.  start: begin a proc-backed handle and return.  run: block the calling thread driving it.  stop: ask it to end, from any thread.  join: wait for it to end, then free it.  shutdown: stop taking new work.  detach: let go while it continues. |
 | Options | A creation-time options struct is size-first and starts from its `XTC_*_INIT` macro; NULL means the defaults. |
 | Waits | Every `int64_t timeout_ns` means the same: `XTC_FOREVER` (-1) waits until the event, `XTC_NOWAIT` (0) tries once and does not park, and a positive value is a relative wait in nanoseconds on `xtc_clock_mono`.  An absolute time is a parameter named `deadline_ns`, an `xtc_clock_mono` time, taken only by a function named `_deadline`; a negative one means no deadline. |
-| Outcomes | A call that can fail returns `int`: `XTC_OK` (0) or a negative `XTC_E_*` code, and writes its out-parameters only on success.  A call added in 2.8 or later returns `XTC_E_TIMEDOUT` when its wait runs out and `XTC_E_CLOSED` when the object it uses was shut down; the older calls return `XTC_E_AGAIN` for a wait that runs out, each page says so, and `xtc_err_is_timeout` is true for both.  `XTC_E_STATE` means the wrong lifecycle state or calling context; `XTC_E_INVAL` a bad argument, and for the older proc calls also "not a proc".  An operating-system error the codes do not name is `XTC_E_SYS(errno)`, recovered with `xtc_err_errno`.  `xtc_strerror` names any of them. |
+| Outcomes | A call that can fail returns `int`: `XTC_OK` (0) or a negative `XTC_E_*` code, and writes its out-parameters only on success.  A wait that runs out returns `XTC_E_TIMEDOUT` (in 2.x most calls returned `XTC_E_AGAIN`; `xtc_err_is_timeout` is true for both).  A call added in 2.8 or later returns `XTC_E_CLOSED` when the object it uses was shut down; for an older one its page says.  `XTC_E_STATE` means the wrong lifecycle state or calling context, `XTC_E_INVAL` a bad argument.  An operating-system error the codes do not name is `XTC_E_SYS(errno)`, recovered with `xtc_err_errno`.  `xtc_strerror` names any of them. |
 | Ownership | `_owned` means the library takes the buffer on `XTC_OK` and the caller keeps it on any error.  A returned pointer is borrowed unless the page says to free it with `xtc_free`. |
 | Context | Every declaration carries one `@context` tag in the comment above it, and every man page lists its functions by tag in its CONTEXT section (the table below). |
 | Stability | Every installed header is stable (no incompatible change within a major version) or experimental (may change in any minor release); see [ABI stability]({{ '/reference/abi-stability/' | relative_url }}). |
@@ -351,7 +351,7 @@ checks the mechanical ones.
 | `THREAD` | blocks the calling OS thread; not from a fiber, where it would stall every other fiber on the loop. |
 | `LOOP` | on the loop's own thread (its tasks, coroutines and procs, or the thread that will run it); does not park. |
 | `FIBER` | parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS thread, unless its page says it refuses. |
-| `PROC` | needs the calling proc's identity (mailbox, links, cancellation, recovery); off a proc it is refused (`XTC_E_INVAL` for the names before 2.3, `XTC_E_STATE` after) or does nothing, as its page says. |
+| `PROC` | needs the calling proc's identity (mailbox, links, cancellation, recovery); off a proc it is refused with `XTC_E_STATE` or does nothing, as its page says. |
 | `HANDLER` | only inside the callback or handler its page names; must not park. |
 
 ## Every installed header

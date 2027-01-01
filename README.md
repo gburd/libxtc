@@ -51,7 +51,8 @@ start with libxtc, it's exqusite!"** -everyone who uses it.
   links and monitors, supervisors with the four canonical strategies
   (`one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one`),
   and a `gen_server`-shaped server abstraction.  Crashes are caught
-  and restarted by a tree, not by your shell script.
+  and restarted by a tree, not by your shell script (a memory fault
+  too, with `xtc_fault_guard_install` called on each loop thread).
 
 * **You care about tail latency.**  xtc has resource accountants
   (`xtc_res`) with high-water alert callbacks.  Metering is opt-in and
@@ -171,7 +172,7 @@ pkg-config does not find xtc.
 That's a one-process actor system in about 50 lines.  Note the shape:
 `xtc_self()` and `xtc_recv()` are **proc-context** calls -- off a proc
 `xtc_self()` returns `XTC_PID_NONE` and `xtc_recv()` rejects with
-`XTC_E_INVAL`, so the receive lives inside a proc and `main()` only
+`XTC_E_STATE`, so the receive lives inside a proc and `main()` only
 spawns and runs the loop.  This exact program is
 [`docs/_includes/snippets/00_readme_taste.c`](docs/_includes/snippets/00_readme_taste.c),
 compiled and run by `make check` -- doc code is a release gate here.
@@ -420,7 +421,9 @@ follow-up).
 
 ## License
 
-ISC.  See [LICENSE](LICENSE).
+ISC.  See [LICENSE](LICENSE).  The lwlock and the left-right lock hold
+code ported from PostgreSQL, which is under the PostgreSQL License;
+`debian/copyright` lists those files and has the text.
 
 ## Contributing
 

@@ -178,12 +178,84 @@ test_no_double_take(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * [Dq6] the fence in xtc_deque_pop.  Without it the owner's store to
+ * bottom can pass its load of top, and the owner and a thief both take
+ * one item; neither ThreadSanitizer nor CBMC models that.  The owner
+ * pushes two and pops two: a lone item is settled by the CAS on top, so
+ * it cannot show the fault.  It needs a second CPU to run a thief on.
+ * NB: only the owner calls pop, and the run queue calls xtc_deque_take
+ * instead, which this does not test.
+ */
+#define DQ6_ITEMS   1000000
+#define DQ6_THIEVES 3
+static xtc_deque_t g_dq6;
+static int g_dq6_taken[DQ6_ITEMS + 1];
+static int g_dq6_stop;
+
+static void
+dq6_took(void *v)
+{
+	(void)xtc_atomic_fetch_add_i32(&g_dq6_taken[(intptr_t)v], 1,
+	    xtc_mo_relaxed);
+}
+
+static void *
+dq6_thief(void *arg)
+{
+	void *v;
+
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_dq6_stop, xtc_mo_relaxed))
+		if ((v = xtc_deque_steal(&g_dq6)) != NULL)
+			dq6_took(v);
+	return NULL;
+}
+
+static MunitResult
+test_pop_vs_steal(const MunitParameter p[], void *d)
+{
+	pthread_t th[DQ6_THIEVES];
+	int i, k, twice = 0, lost = 0;
+	void *v;
+
+	(void)p; (void)d;
+	xtc_deque_init(&g_dq6);
+	for (k = 0; k < DQ6_THIEVES; k++)
+		munit_assert_int(pthread_create(&th[k], NULL, dq6_thief, NULL),
+		    ==, 0);
+	for (i = 1; i < DQ6_ITEMS; i += 2) {
+		munit_assert_int(xtc_deque_push(&g_dq6, (void *)(intptr_t)i),
+		    ==, XTC_OK);
+		munit_assert_int(xtc_deque_push(&g_dq6,
+		    (void *)(intptr_t)(i + 1)), ==, XTC_OK);
+		for (k = 0; k < 2; k++)
+			if ((v = xtc_deque_pop(&g_dq6)) != NULL)
+				dq6_took(v);
+	}
+	xtc_atomic_store_i32(&g_dq6_stop, 1, xtc_mo_relaxed);
+	for (k = 0; k < DQ6_THIEVES; k++)
+		pthread_join(th[k], NULL);
+	while ((v = xtc_deque_pop(&g_dq6)) != NULL)
+		dq6_took(v);
+	for (i = 1; i <= DQ6_ITEMS; i++) {
+		twice += g_dq6_taken[i] > 1;
+		lost += g_dq6_taken[i] == 0;
+	}
+	munit_logf(MUNIT_LOG_INFO, "%d items: %d taken twice, %d lost",
+	    DQ6_ITEMS, twice, lost);
+	munit_assert_int(twice, ==, 0);
+	munit_assert_int(lost, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/Dq1_basic",        test_basic,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Dq2_lifo",         test_lifo,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Dq3_thief_fifo",   test_thief_fifo,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Dq4_no_double_take",test_no_double_take,NULL,NULL,MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/Dq5_overflow",     test_overflow,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/Dq6_pop_vs_steal", test_pop_vs_steal,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m5/deque", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

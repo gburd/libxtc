@@ -166,12 +166,11 @@ These are the rules the surface follows today; the
   is `XTC_E_SYS(errno)`; `xtc_err_errno` recovers the errno.
 - **Timeouts.**  `int64_t` nanoseconds: below 0 waits forever, 0 tries
   once, above 0 bounds the wait, and a wait that runs out returns
-  `XTC_E_AGAIN`.  The `*_deadline` calls of `xtc_net.h` and `xtc_tls.h`
+  `XTC_E_TIMEDOUT`.  The `*_deadline` calls of `xtc_net.h` and `xtc_tls.h`
   take an absolute `xtc_clock_mono` time instead.
 - **Context.**  `XTC_E_STATE` means the call was made in the wrong
-  lifecycle state or calling context.  The older process calls
-  (`xtc_recv`, `xtc_proc_sleep`, `xtc_proc_wait_fd`) answer
-  `XTC_E_INVAL` when called off a proc.
+  lifecycle state or calling context, such as `xtc_recv`,
+  `xtc_proc_sleep`, or `xtc_proc_wait_fd` off a proc.
 - **Lifecycle.**  create/destroy: the library allocates the handle.
   init/fini: caller storage.  open/close: an external resource.  start:
   begin a proc-backed handle and return.  run: block the calling thread

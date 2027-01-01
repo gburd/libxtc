@@ -29,6 +29,18 @@ on:
         default: '25000'
         required: false
 
+# Read-only: these jobs run other people's actions and downloads, and
+# release.yml calls this workflow.  Each action named here or in the other
+# workflows is pinned to a commit (the version is in the comment), and each
+# download a step makes itself to a hash, a commit, or an image digest.
+# Not pinned: what a package manager installs (apt, apk, brew, pkg, npm's
+# dependencies) and what an action fetches or calls by itself.
+# test/dist/test_workflow_pins.sh checks the actions.  To move one:
+# git ls-remote --tags https://github.com/OWNER/NAME (the line that ends
+# ^{} where there is one).
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -37,7 +49,7 @@ jobs:
       matrix:
         compiler: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
 
@@ -91,7 +103,7 @@ jobs:
     # Keep this matrix outside make check to avoid recursive full rebuilds.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -135,7 +147,7 @@ jobs:
           ls -l crash
       - name: Upload cores
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sched-policy-cores
           path: crash/
@@ -161,7 +173,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -200,7 +212,7 @@ jobs:
     # with --with-coro=ucontext -- tested every commit.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -234,7 +246,7 @@ jobs:
     # library build is the supported musl path.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -359,12 +371,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Build + test (musl, aarch64, Alpine)
         run: |
-          docker run --rm -v "$PWD":/src -w /src alpine:latest sh -euc '
+          docker run --rm -v "$PWD":/src -w /src \
+            alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
+            sh -euc '
             apk add --no-cache gcc musl-dev make autoconf automake pkgconf \
               gawk linux-headers bash > /dev/null
             uname -m
@@ -396,7 +410,7 @@ jobs:
     # rot again -- this makes "the 36 properties still pass" a merge gate.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -413,6 +427,11 @@ jobs:
           curl -fsSL "$B/hegel.h" -o "$HOME/hegel/include/hegel.h"
           curl -fsSL "$B/libhegel-linux-amd64.so" \
                -o "$HOME/hegel/lib/libhegel.so"
+          # The same hashes as flake.nix.
+          sha256sum -c - <<EOF
+          8896f17a95a7fb9e60d3ff0048544ec845be2aa6ed6541ab791c219c7e7ce7f9  $HOME/hegel/include/hegel.h
+          309cca15a6b358889b7bacadcfbadff4ccd32c4966e7cfca6645c0b016fc8f92  $HOME/hegel/lib/libhegel.so
+          EOF
           chmod 755 "$HOME/hegel/lib/libhegel.so"
       - name: Autoreconf
         working-directory: dist
@@ -484,7 +503,7 @@ jobs:
     # deterministic with a seed).  See test/sim/ for the deterministic scheduler + replay tests.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -517,16 +536,17 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install Nix (for a pinned CBMC 5.x)
-        uses: cachix/install-nix-action@v27
+        uses: cachix/install-nix-action@ba0dd844c9180cbf77aa72a116d6fbc515d0e87b # v27
         with:
           nix_path: nixpkgs=channel:nixos-unstable
       - name: CBMC tier (drift gate + every harness must verify)
+        # nixpkgs at the head of nixos-23.11, whose CBMC is 5.x.
         run: |
-          nix shell github:NixOS/nixpkgs/nixos-23.11#cbmc --command sh -c '
+          nix shell github:NixOS/nixpkgs/205fd4226592cc83fd4c0885a3e4c9c400efabb5#cbmc --command sh -c '
             cbmc --version | head -1
             CBMC_TIMEOUT=1800 sh test/cbmc/run.sh
           '
@@ -547,7 +567,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -588,13 +608,15 @@ jobs:
   sim-swarm-nightly:
     # Large-scale DST swarm/soak: 4 disjoint shards x 25k = 100k seeds
     # over the combined fault set (partition + latency + buggify +
-    # machine-death).  Nightly (schedule) or on demand (workflow_dispatch);
+    # machine-death).  The base is the workflow's run number x
+    # 100000, which a re-run keeps, so at the default size no two runs
+    # sweep the same seeds.  Nightly (schedule) or on demand (workflow_dispatch);
     # NOT on every push -- the bounded 300-seed swarm in the sim-dst job
     # already gates each commit.  See test/sim/README.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install dependencies
@@ -621,12 +643,15 @@ jobs:
           N='${{ github.event.inputs.swarm_shard_seeds || 25000 }}'
           set -e
           rc=0
-          for base in 0 $N $((N*2)) $((N*3)); do
+          B=$((GITHUB_RUN_NUMBER * 100000))
+          bases="$B $((B+N)) $((B+N*2)) $((B+N*3))"
+          echo "run $GITHUB_RUN_NUMBER: $N seeds from each of: $bases"
+          for base in $bases; do
             ( ./build_sim/test_sim_swarm "$N" "$base" \
                 > "swarm-$base.log" 2>&1 ; echo "$? $base" > "swarm-$base.rc" ) &
           done
           wait
-          for base in 0 $N $((N*2)) $((N*3)); do
+          for base in $bases; do
             echo "--- shard base=$base ---"; tail -3 "swarm-$base.log"
             read -r code _ < "swarm-$base.rc"
             if [ "$code" != 0 ]; then
@@ -649,7 +674,7 @@ jobs:
         # seed, so a nightly failure could not be replayed.  if: always()
         # because a FAILED sweep is precisely the run whose log matters.
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: swarm-logs
           path: |
@@ -670,7 +695,7 @@ jobs:
     timeout-minutes: 10
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           submodules: true
@@ -696,7 +721,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -713,7 +738,7 @@ jobs:
         run: CC=clang sh scripts/fuzz.sh all 60
       - name: Keep crash reproducers
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-artifacts
           path: build_fuzz/fuzz-out/*/artifacts/
@@ -728,7 +753,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -740,6 +765,8 @@ jobs:
           # 2.x (as in the tls-backends job, build 3.6 from source).
           git clone --depth 1 --branch v3.6.2 --recurse-submodules \
             https://github.com/Mbed-TLS/mbedtls /tmp/mbed
+          test "$(git -C /tmp/mbed rev-parse HEAD)" = \
+            107ea89daaefb9867ea9121002fbbdf926780e98
           cmake -S /tmp/mbed -B /tmp/mbed/build -DCMAKE_BUILD_TYPE=Release \
                 -DENABLE_TESTING=Off -DENABLE_PROGRAMS=Off -DMBEDTLS_FATAL_WARNINGS=Off \
                 -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
@@ -761,7 +788,7 @@ jobs:
           exit $rc
       - name: Keep crash reproducers
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-nightly-artifacts
           path: build_fuzz*/fuzz-out/*/artifacts/
@@ -777,7 +804,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           submodules: true
@@ -809,7 +836,7 @@ jobs:
         # where gcc does not; a clang-only migration bug escaped 1.53.
         compiler: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
 
@@ -881,7 +908,7 @@ jobs:
       matrix:
         sanitizer: [address, undefined]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -958,7 +985,7 @@ jobs:
     # regressions, m8 proc, and every migratable-fiber path).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -979,13 +1006,19 @@ jobs:
       - name: Test under DIAGNOSTIC (owner-guard aborts are hard failures)
         run: make -C build_diag check
 
-  tsan-fibers:
-    # ThreadSanitizer over the cooperative-fiber runtime.  TSan needs
-    # each coroutine as a TSan fiber object (__tsan_create/switch/destroy
-    # _fiber), a clang-only compiler-rt feature the coro substrates emit
-    # under XTC_TSAN_FIBERS.  This job proves the fiber suite runs TSan-
-    # clean with clang; gcc TSan has no fiber support (documented), so
-    # this job is clang-only by design.
+  tsan:
+    # ThreadSanitizer over every C test, on a readiness and on a completion
+    # backend, with no suppression file: any report fails the job.  TSan
+    # needs each coroutine as a TSan fiber object (__tsan_create/switch/
+    # destroy_fiber), a clang-only compiler-rt feature the coro substrates
+    # emit under XTC_TSAN_FIBERS, so this job is clang-only by design.
+    #
+    # A suppression matches any stack that holds the function it names, and
+    # a loop step is on every task's and timer's stack: with the file this
+    # job used to load, a race between two task callbacks went unreported.
+    # Fix a report in the code; do not bring the file back.
+    #
+    # TSan does not model fences, so a missing one goes unseen here.
     #
     # --enable-sched-policy is on so that test_batch's cross-loop charge
     # changes (xtc_batch_post_change, 2.4) run here for real: without the
@@ -993,8 +1026,13 @@ jobs:
     # the control-record pools, which several threads touch, never see a
     # data-race check.
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [epoll, uring]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -1005,163 +1043,55 @@ jobs:
       - name: Autoreconf
         working-directory: dist
         run: autoreconf -i
-      - name: Configure with clang ThreadSanitizer
+      - name: Configure with clang ThreadSanitizer (${{ matrix.backend }})
         run: |
           mkdir -p build_tsan
           cd build_tsan
           CC=clang \
           CFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
           LDFLAGS="-fsanitize=thread" \
-            ../dist/configure --with-io-backend=epoll --with-tls=auto \
-              --enable-sched-policy
+            ../dist/configure --with-io-backend=${{ matrix.backend }} \
+              --with-tls=auto --enable-sched-policy
       - name: Build
         run: make -C build_tsan -j"$(nproc)"
-      - name: Fiber suite under TSan (zero warnings required)
+      - name: Every C test under TSan (zero reports)
         env:
           # detect_deadlocks=0: TSan's deadlock detector has a fixed
           # 64-lock history cap that the RCU-resize path (many slab
           # locks while retiring nodes) overflows -- a tool limit, not a
-          # libxtc deadlock.  suppressions catalogues the documented
-          # benign executor/steal hint races (see .github/tsan.supp).
+          # libxtc deadlock.
           # atexit_sleep_ms=0: TSan sleeps 1 s before every exit by
           # default, and test_xproc's /entry_mt_parent starts 400 child
           # processes in a row (506 s with the sleep, 55 s without).
-          TSAN_OPTIONS: halt_on_error=1:exitcode=66:detect_deadlocks=0:atexit_sleep_ms=0:suppressions=${{ github.workspace }}/.github/tsan.supp
+          # log_path: reports go to files of that name.  On stderr one can
+          # be lost: a report in a process that a test started need not
+          # fail the test, and munit drops the stderr of a test that
+          # passes.
+          TSAN_OPTIONS: halt_on_error=1:exitcode=66:detect_deadlocks=0:atexit_sleep_ms=0:log_path=${{ github.workspace }}/tsan-report
         run: |
-          cd build_tsan
           rc=0
-          for t in test_fctx test_async test_proc test_svr test_chan test_proc_table_stress test_atomic_pid test_blocking test_batch test_xproc; do
-            # A test that does not BUILD is a FAILURE, not a skip.  This
-            # loop used to `|| continue`, so a test that stopped compiling
-            # under clang+TSan vanished from the gate silently and the job
-            # went green having checked less than it claimed.
-            if ! make "$t" > "build_$t.log" 2>&1; then
-              echo "FAIL: $t did not build under clang ThreadSanitizer"
-              tail -40 "build_$t.log"
-              rc=1
-              continue
-            fi
-            echo "=== $t ==="
-            ./"$t" 2>&1 | tee "tsan_$t.log"
-            # The test's own status, not tee's: a child that TSan kills,
-            # or an assertion that fails, prints no WARNING line.
-            st=${PIPESTATUS[0]}
-            if [ "$st" -ne 0 ]; then
-              echo "FAIL: $t exited $st under ThreadSanitizer"; rc=1
-            fi
-            if grep -q "WARNING: ThreadSanitizer" "tsan_$t.log"; then
-              echo "TSan warning in $t"; rc=1
-            fi
+          # Builds the tests in parallel, then runs them all, one at a
+          # time; one that does not build fails the job.
+          make -C build_tsan -j"$(nproc)" CHECK_KEEP_GOING=1 tests-c \
+            > tsan.log 2>&1 || rc=1
+          for r in tsan-report.*; do
+            [ -e "$r" ] || continue
+            rc=1
+            echo "--- $r"
+            head -60 "$r"
           done
+          if [ "$rc" != 0 ]; then cat build_tsan/check-fails-c.txt || true; fi
+          echo "$(grep -c '^running C test' tsan.log) tests ran"
+          tail -5 tsan.log
           exit $rc
-
-  tsan-uring-migration:
-    # NON-GATING ThreadSanitizer over the HEAVY-MIGRATION suites on the
-    # URING backend -- the combination the gating tsan-fibers job above
-    # does NOT cover (it is epoll-only, and it deliberately excludes
-    # test_exec because heavy work-stealing migration is noisy under TSan).
-    #
-    # That gap was not theoretical: running it by hand found THREE REAL
-    # RACES that had been sitting behind an unrun configuration --
-    # task->park_timer written by both the parking fiber and the
-    # timer-expiry path, xtc_proc_table.n_used decremented under one
-    # stripe lock while the allocate path holds all of them, and
-    # xtc_proc.alive read by foreign threads as a plain int.  This job
-    # exists so the next one surfaces in CI instead.
-    #
-    # continue-on-error: TRUE, on purpose and with a documented reason,
-    # not to paper over noise:
-    #   1. The migration artifacts are suppressed by name in
-    #      .github/tsan.supp, but that list is inherently tied to which
-    #      frames the optimizer happens to inline -- a compiler bump can
-    #      shift one out of coverage without anything being wrong.
-    #   2. ONE report is NOT SUPPRESSIBLE AT ALL: the "use of an invalid
-    #      mutex" on a migrated proc's mbox_lock.  TSan has no "mutex:"
-    #      suppression type and silently ignores an unknown type, so it
-    #      cannot be filtered; it is safe (destroy is refcount-deferred to
-    #      __proc_free; ASan-clean is the control) and is documented in
-    #      tsan.supp.  A gating job would therefore be red forever.
-    # The job still prints every report and writes a summary, so a NEW
-    # race is visible in the run list even though it cannot fail the
-    # pipeline.  Promote it to gating if the mutex report ever becomes
-    # suppressible.
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            clang make autoconf pkg-config libssl-dev liburing-dev gawk
-      - name: Autoreconf
-        working-directory: dist
-        run: autoreconf -i
-      - name: Configure with clang ThreadSanitizer on the uring backend
-        run: |
-          mkdir -p build_tsan_uring
-          cd build_tsan_uring
-          CC=clang \
-          CFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
-          LDFLAGS="-fsanitize=thread" \
-            ../dist/configure --with-io-backend=uring --with-tls=auto
-      - name: Build
-        run: make -C build_tsan_uring -j"$(nproc)"
-      - name: Heavy-migration suites under TSan (advisory)
-        env:
-          # halt_on_error=0: we want the WHOLE population per run, not the
-          # first report.  Counting them is the signal here -- the by-hand
-          # audit only became tractable once every report was visible
-          # (the default halt-on-first showed 6 of 251).
-          TSAN_OPTIONS: halt_on_error=0:detect_deadlocks=0:suppressions=${{ github.workspace }}/.github/tsan.supp
-        run: |
-          cd build_tsan_uring
-          total=0
-          for t in test_exec test_proc test_aio_migrate_wake; do
-            if ! make "$t" > "build_$t.log" 2>&1; then
-              echo "::warning::$t did not build under clang TSan (uring)"
-              tail -40 "build_$t.log"
-              continue
-            fi
-            echo "=== $t ==="
-            ./"$t" > "tsan_$t.log" 2>&1 || true
-            n=$(grep -c "WARNING: ThreadSanitizer" "tsan_$t.log" || true)
-            total=$((total + n))
-            echo "$t: $n TSan report(s)"
-            if [ "$n" -gt 0 ]; then
-              grep -A12 "WARNING: ThreadSanitizer" "tsan_$t.log" | head -120
-            fi
-          done
-          echo "uring heavy-migration TSan reports: $total" \
-            >> "$GITHUB_STEP_SUMMARY"
-          if [ "$total" -gt 0 ]; then
-            echo "::warning::$total TSan report(s) on the uring migration path -- expected to include ONE non-suppressible mbox_lock invalid-mutex report; anything naming TWO DIFFERENT fibers is a NEW race, investigate it (see .github/tsan.supp)"
-          fi
-      - name: aio reaper use-after-return guard (TSan, no suppressions)
-        run: |
-          # The reaper read a->tag after its done store (a dead aio_do
-          # frame once a kill-woken fiber saw done), and tsan.supp hid it.
-          # No suppression file here, on purpose: any report is a bug.
-          cd build_tsan_uring
-          make test_aio_kill_stress > build_test_aio_kill_stress.log 2>&1 ||
-            { tail -40 build_test_aio_kill_stress.log; exit 1; }
-          ./test_aio_kill_stress --no-fork --show-stderr \
-            > tsan_test_aio_kill_stress.log 2>&1 || true
-          n=$(grep -c "WARNING: ThreadSanitizer" tsan_test_aio_kill_stress.log || true)
-          echo "aio reaper guard TSan reports: $n" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$n" -gt 0 ]; then
-            grep -A12 "WARNING: ThreadSanitizer" tsan_test_aio_kill_stress.log | head -60
-            echo "::error::$n TSan report(s) in test_aio_kill_stress"
-            exit 1
-          fi
-      - name: Upload TSan logs
+      - name: Upload the TSan log and reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tsan-uring-migration-logs
-          path: build_tsan_uring/tsan_*.log
+          name: tsan-${{ matrix.backend }}-log
+          path: |
+            tsan.log
+            tsan-report.*
           if-no-files-found: warn
           retention-days: 30
 
@@ -1205,9 +1135,8 @@ jobs:
     # the full 6h job limit -- every scheduled run was CANCELLED at the
     # ceiling rather than reporting anything.  memcheck (which does not
     # serialize) still covers a broad subset, and test_exec's races are
-    # covered by the tsan-fibers job.  Same call as 52b26ce made for
-    # test_aio_migrate_wake under TSan: a heavy-migration test is not a
-    # useful race-detector target.
+    # covered by the tsan job, which runs it with the other
+    # heavy-migration tests: TSan does not serialize threads either.
     #
     # timeout-minutes is belt-and-braces: an informational step that
     # hangs must not silently consume the 6h default and cancel the job.
@@ -1216,7 +1145,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
 
@@ -1331,7 +1260,7 @@ jobs:
     # not build them.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Fetch the Lime submodule (best-effort)
@@ -1504,7 +1433,7 @@ jobs:
       matrix:
         backend: [openssl, libressl, mbedtls, gnutls, wolfssl, boringssl]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install base toolchain
@@ -1529,6 +1458,9 @@ jobs:
               V=4.2.1
               curl -fsSLo /tmp/libressl.tar.gz \
                 "https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-$V.tar.gz"
+              # From the SHA256.sig beside it, checked with signify.
+              echo "6d5c2f58583588ea791f4c8645004071d00dfa554a5bf788a006ca1eb5abd70b  /tmp/libressl.tar.gz" |
+                sha256sum -c -
               mkdir -p /tmp/lrsrc
               tar xzf /tmp/libressl.tar.gz -C /tmp/lrsrc --strip-components=1
               ( cd /tmp/lrsrc && ./configure --prefix=/tmp/lr \
@@ -1543,6 +1475,8 @@ jobs:
               sudo apt-get install -y cmake
               git clone --depth 1 --branch v3.6.2 --recurse-submodules \
                 https://github.com/Mbed-TLS/mbedtls /tmp/mbed
+              test "$(git -C /tmp/mbed rev-parse HEAD)" = \
+                107ea89daaefb9867ea9121002fbbdf926780e98
               cmake -S /tmp/mbed -B /tmp/mbed/build -DCMAKE_BUILD_TYPE=Release \
                     -DENABLE_TESTING=Off -DENABLE_PROGRAMS=Off -DMBEDTLS_FATAL_WARNINGS=Off \
                     -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
@@ -1554,7 +1488,13 @@ jobs:
               # emits libssl.a / libcrypto.a directly under the build
               # dir; locate them rather than assume a layout.
               sudo apt-get install -y cmake golang-go
-              git clone --depth 1 https://boringssl.googlesource.com/boringssl /tmp/bssl
+              # BoringSSL has no releases, so this is its HEAD of
+              # 2026-12-30.
+              git init -q /tmp/bssl
+              git -C /tmp/bssl fetch -q --depth 1 \
+                https://boringssl.googlesource.com/boringssl \
+                698c3e8957d90731def1633e5ffe3445385e04d4
+              git -C /tmp/bssl checkout -q FETCH_HEAD
               # The runner's gcc 15.2 trips BoringSSL's own -Werror
               # (stringop-overflow in keccak); its warnings are not ours.
               # BoringSSL adds -Werror with add_compile_options, which
@@ -1628,7 +1568,7 @@ jobs:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -1735,11 +1675,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Build + test in a FreeBSD VM
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1.6.2
         with:
           usesh: true
           prepare: |
@@ -1780,18 +1720,23 @@ jobs:
     # action).  The full shell/dist tests stay on native Linux.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Register qemu-user binfmt (riscv64)
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: riscv64
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          # The action's cache saves and loads the image, which drops the
+          # digest it then looks it up by.
+          cache-image: false
       - name: Build + test under riscv64 emulation
         run: |
           docker run --rm --platform linux/riscv64 \
             -e XTC_TEST_EMULATED=1 \
-            -v "$PWD":/src -w /src riscv64/ubuntu:24.04 \
+            -v "$PWD":/src -w /src \
+            riscv64/ubuntu:24.04@sha256:5cc7c1bdf0ce8ddca5c90aafcb6d7a97cdffcd92aa869306867d3c49b5ae2a48 \
             bash -c '
               apt-get update &&
               apt-get install -y gcc make autoconf automake pkg-config gawk &&
@@ -1809,11 +1754,11 @@ jobs:
     # (see dist/build_msvc.bat / test/msvc/smoke.c).
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Set up MSVC (cl, ml64, lib on PATH)
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Build xtc.lib + smoke, run smoke
         shell: cmd
         run: |

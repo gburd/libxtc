@@ -895,10 +895,10 @@ XTC_API int xtc_recv_match_info(uint64_t mark, xtc_match_info_fn match_fn,
  *                the wait ran out with nothing else.  *out_revents has
  *                XTC_WAIT_TIMEOUT.
  *   XTC_E_AGAIN  XTC_NOWAIT and nothing ready, *out_revents as above.
+ *   XTC_E_STATE  called from outside a process.
  *   XTC_E_INVAL  bad args (NULL out_revents, fd<0, interest == 0, an
- *                fd that is not open -- POSIX), called from
- *                outside a process, OR the fd could not be registered
- *                because ANOTHER waiter already holds a live
+ *                fd that is not open -- POSIX), OR the fd could not be
+ *                registered because ANOTHER waiter already holds a live
  *                registration for it on this loop's io.  One fd, one
  *                waiter: two procs cannot wait on the same fd on the
  *                same loop at the same time; give the second a dup(2)

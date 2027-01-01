@@ -8,8 +8,8 @@
  * src/inc/xtc_lwlock.h
  *	Lightweight lock -- multi-reader / single-writer lock with an
  *	atomic state word and an explicit wait queue.  Ported from
- *	postgres/lrlck/src/backend/storage/lmgr/lwlock.c, retaining the
- *	state-encoding scheme verbatim:
+ *	PostgreSQL's src/backend/storage/lmgr/lwlock.c (its notice is
+ *	below), retaining the state-encoding scheme:
  *
  *	  bit 31:  LW_FLAG_HAS_WAITERS        -- wakeups are pending
  *	  bit 30:  LW_FLAG_WAKE_IN_PROGRESS   -- another thread is waking
@@ -37,6 +37,32 @@
  *	  + No second copy of the data.
  *	  + Reads aren't wait-free: they CAS the state word.
  *	  - Bigger contention surface; pick lrlock for read-mostly.
+ */
+
+/*
+ * The state word's layout and the names of its flags (LW_FLAG_LOCKED is
+ * LW_FLAG_QUEUE_LOCKED here) are taken from PostgreSQL's
+ * src/backend/storage/lmgr/lwlock.c, whose notice is:
+ *
+ * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1994, Regents of the University of California
+ *
+ * Permission to use, copy, modify, and distribute this software and its
+ * documentation for any purpose, without fee, and without a written agreement
+ * is hereby granted, provided that the above copyright notice and this
+ * paragraph and the following two paragraphs appear in all copies.
+ *
+ * IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+ * DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+ * LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+ * DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ * THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ * ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+ * PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
  */
 
 #ifndef XTC_LWLOCK_H
