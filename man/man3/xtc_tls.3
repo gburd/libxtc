@@ -310,7 +310,7 @@ and
 apply where they are stricter than the listener's; through 2.1.15
 they were ignored.
 .Va groups
-and the session cache and ticket keys stay the listener's.
+stays the listener's.
 Returning NULL keeps the current context.  Registering on a client
 context, or on a backend that cannot swap mid-handshake, returns
 .Dv XTC_E_NOSYS .
@@ -327,8 +327,8 @@ empty name clears it (chain-only verification); it is a no-op on a
 server connection.
 Once the handshake has started it is
 .Dv XTC_E_INVAL ,
-with a name or without; through 2.1.15 only wolfSSL and SChannel
-refused it, and elsewhere the new name could decide the handshake.
+with a name or without; through 2.1.15 only wolfSSL refused it, and
+elsewhere the new name could decide the handshake.
 BoringSSL cannot remove a name once set: there, clearing a connection
 that already has one returns
 .Dv XTC_E_NOSYS

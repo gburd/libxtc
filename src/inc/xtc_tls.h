@@ -227,7 +227,8 @@ typedef int (*xtc_tls_passphrase_cb_t)(char *buf, int size, void *userdata);
  *   min_version  Minimum TLS version to accept.  Use XTC_TLS_VER_12
  *                or XTC_TLS_VER_13.  0 means TLS 1.2; on OpenSSL it
  *                means the library's own default, which a system's
- *                openssl.cnf can set.
+ *                openssl.cnf can set, and @SECLEVEL=0 in cipher_list
+ *                lowers to TLS 1.0.
  *
  *   max_version  Maximum TLS version to offer.  0 means the newest the
  *                backend has (TLS 1.3; 1.2 on SChannel).  A value that
@@ -382,9 +383,7 @@ XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
  * shape.  What follows from the returned context: its certificate and
  * key, CA and verify mode, CRLs, cipher_list and ciphersuites_13, ALPN
  * list, and its min_version and max_version where they are stricter than
- * the listener's.  What stays the listener's: groups, and the session
- * cache and ticket keys (a session still resumes only under the settings
- * it was made under).
+ * the listener's.  groups stays the listener's.
  *
  * Contract:
  *   - Return a pointer to one of your pre-created SERVER xtc_tls_ctx_t to
