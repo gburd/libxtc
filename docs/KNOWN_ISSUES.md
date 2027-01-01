@@ -76,6 +76,23 @@ number where it compared an address, and costs the same.  `test_slab`
 and on the old library a long-lived thread's second cache hands it
 four objects that are not the cache's.
 
+## FIXED (main): releasing another locker's locks could leave an exclusive lock with two holders
+
+`xtc_lock_release_all` and `xtc_lockmgr_failchk` may be called for a
+locker that is waiting in `xtc_lock_get` somewhere else.  If the lock
+had just been granted to that wait, and the waiter had not run yet, the
+call released the lock and freed the waiter's entry.  The waiter then
+ran, read the freed entry, and returned `XTC_OK`, while the lock was
+free for the next locker to take as well.  `xtc_lock_put` for another
+locker did the same.  lts/2.9 and lts/2.1 have the same code.
+
+A lock is now the locker's only once the call that waited for it
+returns.  Until then, releasing the locker's locks aborts the wait,
+which returns `XTC_E_DEADLK`, as it does for a wait not yet granted,
+and the lock is free at once.  `xtc_lock_put` finds no lock there and
+returns `XTC_E_INVAL`.  `test_lockmgr` (`/m13/lockmgr/grant_not_seen`)
+and `test_sim_lockmgr` cover it, the latter with planted bug 301.
+
 ## FIXED (main): a reap of every slab cache could walk into one being destroyed
 
 `xtc_slab_reap_all` walks the list of live caches and reaps each one.

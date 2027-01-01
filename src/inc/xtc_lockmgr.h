@@ -249,7 +249,13 @@ XTC_API int  xtc_lock_get(xtc_lockmgr_t *mgr, xtc_locker_t locker,
 XTC_API int  xtc_lock_put(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           const void *obj, size_t obj_size);
 
-/* @context ANY */
+/* Release every lock the locker holds and abort its waits, which return
+ * XTC_E_DEADLK.  A wait that was granted but has not returned yet is
+ * aborted as well, and its lock is free at once.  Returns the number of
+ * locks released, or XTC_E_INVAL for a NULL mgr.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lock_release_all(xtc_lockmgr_t *mgr, xtc_locker_t locker);
 
 /* Atomic mode change on a held lock.  "Stronger" and "weaker" come from

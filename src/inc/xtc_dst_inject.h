@@ -1136,4 +1136,13 @@
  */
 #define XTC_DST_BUG_SUP_GIVEUP_KEEPBOUND 296
 
+/*
+ * 301 UNSEENGRANT: xtc_lock_release_all frees a lock entry that was
+ * granted to a waiter which has not run since, as it frees one the
+ * locker owns.  The waiter then returns XTC_OK for a lock that another
+ * locker can take as well (test_sim_lockmgr: "a wait granted and then
+ * released for its locker returned the lock").
+ */
+#define XTC_DST_BUG_UNSEENGRANT 301
+
 #endif /* XTC_DST_INJECT_H */

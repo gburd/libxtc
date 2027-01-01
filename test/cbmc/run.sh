@@ -126,7 +126,7 @@ REAL='
 down_decode_harness  src/ptc/proc.c -- --unwind 48 --bounds-check --pointer-check --signed-overflow-check
 net_frame_harness    src/io/io_net.c src/os/os_alloc.c src/os/os_time.c @RECV -- --unwind 2 --unwindset xtc_net_recv_frame.0:8,xtc_net_recv_frame.1:7,main.0:8,main.1:5,peer_recv.0:5,__net_wait_fd.0:2 --unwinding-assertions --bounds-check --pointer-check
 res_harness          src/ptc/res.c -- --unwind 3 --unwindset xtc_res_init.0:7 --unwinding-assertions --bounds-check --signed-overflow-check
-lockmgr_harness      -- --unwind 3 --unwindset __do_acquire_locked.0:1,__do_acquire_locked.1:1,__do_acquire_locked.2:1,__do_acquire_locked.3:1,__do_acquire_locked.4:1,__do_acquire_locked.5:1,__do_acquire_locked.6:1,__do_acquire_locked.7:1,__dominates.0:10,spec_dominates.0:10,main.0:4,xtc_lockmgr_create.0:2,__hash.0:2,memcmp.0:2,holds_at_least.0:5,newest_mode.0:5,exclusive.0:5,exclusive.1:5,__find_granted.0:3,__has_conflict_granted.0:3 --bounds-check --slice-formula
+lockmgr_harness      -- --unwind 3 --unwindset __do_acquire_locked.0:1,__do_acquire_locked.1:1,__do_acquire_locked.2:1,__do_acquire_locked.3:1,__do_acquire_locked.4:1,__do_acquire_locked.5:1,__do_acquire_locked.6:1,__do_acquire_locked.7:1,__dominates.0:10,spec_dominates.0:10,main.0:4,xtc_lockmgr_create.0:2,__hash.0:2,memcmp.0:2,holds_at_least.0:5,newest_mode.0:5,exclusive.0:5,exclusive.1:5,__find_granted.0:3,__find_owned.0:3,__has_conflict_granted.0:3 --bounds-check --slice-formula
 '
 
 want="${*:-}"
