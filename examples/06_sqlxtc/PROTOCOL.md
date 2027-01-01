@@ -50,7 +50,8 @@ Exactly one of these JSON keys is recognised per line:
 * `quit`     Graceful shutdown; the server closes the socket without
              a reply.
 
-Unrecognised top-level keys produce `{"err":"unknown message"}\n`.
+Unrecognised top-level keys produce `{"err":"unknown message"}\n`.  A
+key the server ignores may hold any JSON value, nested at most 64 deep.
 
 ## Server to client
 
