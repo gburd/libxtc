@@ -167,6 +167,16 @@ The same holds when the calling process is killed in the call.
 One call may be in progress on a handle at a time: a second is
 .Dv XTC_E_STATE
 too, and does not disturb the first.
+.Dv XTC_NOWAIT
+is of little use with this call: the worker has had no time to answer,
+so the call nearly always fails, and with it the handle.
+After a failure other than a bad argument
+.Fa *reply
+is
+.Dv NULL
+and
+.Fa *reply_len
+is 0.
 Through 2026.12.31 the call after a timeout returned the earlier
 request's reply, and the timeout did not bound the send.
 .Sh IMPLEMENTATION NOTES

@@ -265,9 +265,13 @@ XTC_API int xtc_osproc_isolated_spawn(const char *name,
  * max_reply caps the reply (0 = uncapped).  timeout_ns: XTC_FOREVER
  * waits until the reply is complete, XTC_NOWAIT tries once, a positive
  * value bounds the whole call, the send of the request included.
- * Requires a control socket.  Returns XTC_OK, XTC_E_TIMEDOUT when the
- * wait runs out (XTC_E_AGAIN for XTC_NOWAIT), XTC_E_INVAL for a bad
- * argument, XTC_E_STATE as below, or XTC_E_*.
+ * XTC_NOWAIT is of little use here: the worker has had no time to
+ * answer, so the call nearly always fails, and then costs the worker
+ * (below).  Requires a control socket.  Returns XTC_OK, XTC_E_TIMEDOUT
+ * when the wait runs out (XTC_E_AGAIN for XTC_NOWAIT), XTC_E_INVAL for a
+ * bad argument, XTC_E_RANGE for a reply over max_reply, XTC_E_STATE as
+ * below, or XTC_E_*.  After a failure other than a bad argument *reply is
+ * NULL and *reply_len is 0.
  *
  * NB: a call that fails once it has begun to send, by its timeout above
  * all, ends the handle's use for calls: the worker may still answer, and

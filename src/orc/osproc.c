@@ -1269,10 +1269,10 @@ int __xtc_net_send_frame_deadline(int fd, const void *buf, size_t len,
  * The frames carry no request id (a worker may write them by hand), so
  * the only thing that pairs a reply with its request is that the channel
  * holds no other.  p->in_call is therefore set from before the first
- * byte is sent until the reply is complete.  Any other way out of the call, the
- * caller killed in its wait included, leaves it set, and the handle
- * answers XTC_E_STATE from then on rather than hand a later request an
- * earlier one's reply.
+ * byte is sent until the reply is complete.  Any other way out of the
+ * call, the caller killed in its wait included, leaves it set, and the
+ * handle answers XTC_E_STATE from then on rather than hand a later
+ * request an earlier one's reply.
  */
 int
 xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
@@ -1285,6 +1285,8 @@ xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
 	if (p == NULL || reply == NULL || reply_len == NULL ||
 	    (req == NULL && req_len > 0) || req_len > 0xFFFFFFFFu)
 		return XTC_E_INVAL;
+	*reply = NULL;
+	*reply_len = 0;
 	fd = xtc_osproc_ctrl_fd(p);
 	if (fd < 0) return XTC_E_INVAL;
 	if (xtc_atomic_exchange_i32(&p->in_call, 1, xtc_mo_acq_rel))
