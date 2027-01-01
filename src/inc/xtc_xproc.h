@@ -100,6 +100,14 @@ typedef void (*xtc_xproc_root_fn)(void *arg);
  * where a child is a fresh process image and a function pointer does not
  * survive -- use xtc_xproc_spawn_entry there (and portably).
  *
+ * The child has a COPY OF THIS PROCESS'S MEMORY, secrets included, so
+ * root_fn must be code you trust with them; for code you do not, use
+ * xtc_xproc_spawn_entry, whose child is a fresh image.  It has none of
+ * this process's descriptors but 0, 1, and 2 (3.0; through 2026.12.31 it
+ * had all of them, other children's channels included): send it what it
+ * needs with xtc_xproc_send_fd, or spawn it with xtc_osproc_spawn and
+ * keep_fds, its fn calling xtc_xproc_child_main.
+ *
  * @context ANY
  */
 XTC_API int  xtc_xproc_spawn(xtc_loop_t *loop, const char *name,

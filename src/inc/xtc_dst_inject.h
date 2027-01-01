@@ -1205,4 +1205,45 @@
  */
 #define XTC_DST_BUG_UPGRADE_DROPS_SECOND 309
 
+/*
+ * 304 SVR_FORGED_REPLY: an in-proc xtc_svr_call takes any application
+ * message long enough to end in a tag for a reply, whatever its
+ * envelope says, so a sender that guesses the tag answers for the
+ * server.  test_sim_forged_down's "a forged message answered an
+ * xtc_svr_call" check fires.
+ */
+#define XTC_DST_BUG_SVR_FORGED_REPLY 304
+
+/*
+ * 305 SVR_FORGED_CALL: a server takes an application message as long as a
+ * call's header for a call, so a sender that is no xtc_svr_call reaches
+ * handle_call and names the proc the reply goes to.
+ * test_sim_forged_down's "a forged call reached handle_call" check
+ * fires.
+ */
+#define XTC_DST_BUG_SVR_FORGED_CALL 305
+
+/*
+ * 306 FSM_FORGED: fsm.c takes an application message for an xtc_fsm_call
+ * request (the machine) or its reply (the caller) by its size alone.
+ * test_sim_forged_down's "a forged message passed for the machine's"
+ * check fires.
+ */
+#define XTC_DST_BUG_FSM_FORGED 306
+
+/*
+ * 307 SUP_FORGED_ADD: a supervisor takes an application message of the
+ * right size for an xtc_sup_add_child request, and so runs the function
+ * pointer in it.  test_sim_forged_down's "a forged add_child request
+ * started a child" check fires.
+ */
+#define XTC_DST_BUG_SUP_FORGED_ADD 307
+
+/*
+ * 308 SUP_RESPAWN_LOST: a supervisor forgets a child whose respawn
+ * failed.  test_sim_sup_backoff's "a child whose restart failed was
+ * lost" check fires.
+ */
+#define XTC_DST_BUG_SUP_RESPAWN_LOST 308
+
 #endif /* XTC_DST_INJECT_H */

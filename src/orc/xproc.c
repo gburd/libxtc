@@ -746,7 +746,7 @@ __shadow_send_end(xtc_pid_t *end_to)
 	end.from = xtc_self();
 	/* XTC_CONTROL_BOUND: one per child, to the receiver that asked. */
 	(void)__xtc_send_control(NULL, *end_to, &end, sizeof end, NULL,
-	    XTC_SEND_F_SYS);
+	    XTC_MK_SYS);
 	*end_to = XTC_PID_NONE;
 }
 
@@ -972,6 +972,19 @@ struct xtc_xproc {
  * kernel equivalent at all, so they would have needed this anyway, and
  * now every POSIX platform takes one code path.
  */
+
+/*
+ * In a child that xtc_osproc_spawn forked: this process's parent is not
+ * the one that __xproc_child_ctrl leads to, so xtc_xproc_parent_send
+ * refuses until xtc_xproc_child_main publishes a channel of its own.
+ *
+ * PUBLIC: void __xtc_xproc_forked __P((void));
+ */
+void
+__xtc_xproc_forked(void)
+{
+	xtc_atomic_store_i64(&__xproc_child_ctrl, -1, xtc_mo_relaxed);
+}
 
 /*
  * Withdraw the senders' descriptor published by xtc_xproc_child_main and
@@ -3482,7 +3495,7 @@ xtc_xproc_child_body(void *arg)
 		up.from = from;
 		/* XTC_CONTROL_BOUND: one per incarnation. */
 		rc = __xtc_send_control(NULL, to, &up, sizeof up, NULL,
-		    XTC_SEND_F_SYS);
+		    XTC_MK_SYS);
 		if (rc == XTC_OK)
 			hold->ref = ref;
 		else if (rc != XTC_E_INVAL) {

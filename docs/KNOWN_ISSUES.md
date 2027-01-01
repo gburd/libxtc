@@ -506,6 +506,215 @@ a cache can no longer miss it because memory ran out.  `test_slab`
 (`/m11/slab/destroy_vs_reap_all`) creates and destroys 5,000 caches
 beside a thread that reaps in a loop; it aborts on the old library.
 
+## FIXED (main): a supervised child whose restart failed was gone, and nothing said so
+
+Under `XTC_SUP_ONE_FOR_ONE` and `XTC_SUP_SIMPLE_OFO`, when a child died
+and the spawn of its replacement failed for want of memory, the
+supervisor dropped the error.  It stayed alive with the child missing
+for good, and `xtc_sup_n_restarts` counted the restart that had not
+happened.  Measured with one permanent child and one failed allocation:
+a second later the supervisor was alive, no child was running, and the
+count read 1.
+
+A failed restart now counts as another death of that child.  It takes
+its place in the restart budget (`max_restarts` within `period_ns`) and
+is tried again after the child's next backoff delay, or after 100 ms for
+a child without one.  The child comes back once there is memory, or the
+supervisor gives up, which its parent or `xtc_app_run` sees.  So under
+lasting memory pressure a supervisor now ends where it used to go on
+without the child.  A restart counts only when its spawn succeeds.
+Group restarts (`one_for_all`, `rest_for_one`) already stopped the
+supervisor on a failed spawn and still do.
+
+`test_sup` `/respawn_fails` and `test_sim_sup_backoff` (planted bug 308)
+fail before.
+
+## FIXED (main): a forked "isolated" child held the parent's sockets and other children's channels
+
+A security fix.  A child of `xtc_osproc_spawn` that runs a callback
+(`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xproc_spawn` kept
+every descriptor the parent had open; only a child that execs closed
+them.  `xtc_osproc(3)` recommends these calls for untrusted work and
+said that a POSIX child does not inherit the parent's descriptors,
+without saying that this was true of the exec form only.  Measured with
+two children of one parent: the second found the parent's listening
+socket, an open file, and the first child's control channel, sent the
+first child a request on it, and read the answer.
+
+The child now closes every descriptor above 2 before the callback runs,
+except its control socket.  A program whose callback uses a descriptor
+of the parent's names it in the new `xtc_osproc_opts_t.keep_fds`, or
+keeps them all with `XTC_OSPROC_KEEP_ALL`.  This is a behaviour change:
+a callback that relied on an inherited descriptor finds it closed.
+
+Two things follow from the numbers being free again in the child.  The
+library forgets what it remembered by number (TLS sessions, the parent's
+channel, a default logger's `sink_fd`, which becomes standard error).
+And an app armed with `xtc_app_drain_on_signal` passed its handler and
+its pipe to the child, so a `SIGTERM` for the child drained the parent's
+app and left the child running.  `xtc_xproc_destroy` ends a child with
+that signal, so in such an app destroying one live child shut the whole
+app down.  The child now has the disposition from before.
+
+What the fork still shares is memory: the child has a copy of all of it,
+keys included.  Both man pages now say so and name the forms whose child
+is a fresh image (`opts.argv`, `xtc_xproc_spawn_entry`).
+
+`test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
+`/drain_child_sigterm`, fail before.
+
+## FIXED (main): after a timeout, `xtc_osproc_call` returned the previous request's reply
+
+A security fix.  `xtc_osproc_call` sends a request to a worker process
+and takes the next frame from the channel as its reply.  A call that
+timed out left its reply on the way, so the next call got that one, the
+call after it got the second request's, and so on: a caller asking
+about "bob" was told `XTC_OK` and "record of alice".  The man page did
+not say that a worker must be replaced after a timeout.  The timeout
+also did not bound the send: a 1 MiB request with a 100 ms timeout to a
+worker that had stopped reading was still waiting after 5 seconds.
+
+A call that fails once it has begun to send now ends the handle's use
+for calls.  Every later call returns `XTC_E_STATE`, and the program
+replaces the worker, as `examples/30_sandbox` always did.  That covers a
+caller killed in its wait, a reply longer than `max_reply`, and a second
+fiber that calls while the first is waiting, which used to share the
+channel and could take the other's reply.  The timeout bounds the whole
+call.  Request numbers in the frames would have let a handle live on,
+but a worker may write these frames by hand, and such a worker would
+stop working.
+
+`test_isolated` `/call_after_timeout` and `/call_timeout_covers_send`
+fail before.
+
+## FIXED (main): an `xtc_tnt` send went on after the close, to the next connection
+
+A security fix, in the experimental `xtc_tnt`.  `xtc_tnt_submit_close`
+closed the descriptor at once, whatever else the Isolate had in flight
+on it.  The kernel gives the lowest free number to the next connection,
+so an operation that had not finished went on there.  A server that
+times a connection out while a send waits for its client sent the rest
+of that client's reply to the next client.  Measured on epoll: 1 MiB of
+one client's reply reached a client that had asked for nothing, every
+time.  On io_uring the next connection's first recv failed with `-EIO`
+in the same test, and in a test that timed out half of its connections
+at random, 400,000 bytes crossed in one 8-second run there and 2 to 10
+million on epoll.  `examples/08_tnt` closes only after the operation has
+completed and was not affected.
+
+The same held for the Isolate's memory.  An Isolate that returned
+`XTC_TNT_DONE` with an `xtc_tnt_io_send` in flight gave its slot back at
+once, and the send went on reading it: the peer received 829,312 bytes
+of the next Isolate's state.
+
+A close now cancels the shard's other operations on the descriptor,
+whichever Isolates staged them, which complete with `-ECANCELED`, and
+closes it once each has been delivered.  A handler that answers such a
+completion with another close is common, and by then the number may be
+someone else's, so a second close of a descriptor that is closing closes
+nothing.  An operation staged on it meanwhile is cancelled and delivered
+before the close as well, for the same reason.  An Isolate that ends has
+its operations cancelled, and its slot is free once they are over.  What
+a program can see: completions with `-ECANCELED` where there were none
+or `-EIO`, a send staged in one turn with the close is cancelled
+(before, the close won that race as well: the peer read nothing), and
+`xtc_tnt_spawn` may report a full arena for the moment that a dying
+Isolate's operations need.  A request of `xtc_tnt_spawn_on` waits that
+moment out instead.
+
+Three smaller losses went with it.  A close staged in the turn that
+stops the system never ran, and the descriptor stayed open; the stop now
+closes it.  The buffer of a recv that completed after the shard had
+looked for completions for the last time was not freed; it now is.  A
+completion that found the ring of 4096 full was dropped, and its Isolate
+waited for good; it now waits for room.
+
+NOT fixed: an operation of an Isolate on another shard.  The close does
+not see it, and it goes on with the next connection that gets the
+number, as above: measured with a reader that closes on one shard while
+a writer's send waits on another, 4 MB of one client's reply reached the
+next, on io_uring and epoll.  Only a program that shares one connection
+between shards can meet this.  Give each Isolate that shares a
+connection a `dup(2)` of its descriptor, to use and to close: the same
+test then sends the next client nothing.
+
+`test_tnt_close` covers each of these but the last, and fails before on
+io_uring and epoll alike.  kqueue was not run.
+
+## FIXED (main): one message to an `xtc_tnt` shard's process stopped the shard
+
+A shard and each of its I/O couriers is a process, and waits for a
+descriptor with `xtc_proc_wait_fd`, which returns at once while the
+process has mail.  Neither reads its mail.  So one `xtc_send` to a
+shard's process made every later wait of it return at once without
+yielding, and its loop ran nothing else again: 0 timer messages in the
+next second where there had been about 950.  One to a courier ended its
+recv with -1, as if the connection had failed.  The library sends
+neither anything, but `xtc_inspect_procs` shows both (`tnt-shard`,
+`tnt-io`), so a program that messages every process it finds could do
+it.  Both now wait with `XTC_WAIT_FD_ONLY`.  `test_tnt_close`'s `MAIL`
+fails before.
+
+## FIXED (main): an `xtc_tnt` operation that could not start never completed
+
+A shard runs a staged operation on a courier, and made a new one for it
+after the handler had returned.  With no memory for the courier the
+operation was dropped: the handler had been told `XTC_TNT_IO_OK`, no
+completion came, and the Isolate waited for good, or a close left its
+descriptor open.  The call that stages the operation now takes the
+courier, and returns `XTC_TNT_IO_TOO_MANY` when there is none to be
+had.  Code that handled that result for a full turn needs no change.
+`test_tnt_close`'s `NOMEM` fails before.
+
+## FIXED (main): a child process could answer an `xtc_svr_call` made in its parent
+
+A security fix.  An `xtc_svr_call` from a process took for its reply any
+message in the caller's mailbox that ended in a constant eight-byte
+marker and the call's tag, and tags count up from 1.  A server told a
+call, a cast, and its stop kick from other messages by the first byte.
+`xtc_fsm` did the same with its own marker, and a supervisor took any
+message that began with `'A'` for an `xtc_sup_add_child` request, whose
+bytes hold the function to run.  That was safe while only code in the
+same process could send a message.  Since 2.4 `xtc_xproc_recv_from`
+delivers a child process's frames into a mailbox with the bytes the
+child chose.
+
+Who was affected: a program whose process receives from a child it does
+not trust and also makes an `xtc_svr_call` or `xtc_fsm_call`, or that
+names a server, a machine, or a supervisor as the receiver.  Measured,
+with a server that only ever answers "no" and a child that sent forged
+replies: all three calls returned the child's "yes".  Forged calls ran
+`handle_call`, and the server's answer went to a process that the child
+named.  A supervisor sent a forged request ran the function named in it
+(measured with an `xtc_send` of the bytes, which is what a relay does
+with a child's frame).
+
+It did harm without an attacker as well.  A plain `xtc_send` of
+"Cancel order 42" to a server reached no callback, a message of one
+byte `'S'` neither, and "Xylophone solo in the third act" arrived in
+`handle_cast` as "n the third act".  `xtc_svr(3)` promises
+`handle_info` such a message as it was sent.
+
+What a message is now travels in its envelope, where a DOWN's mark has
+been since 2.3.0, and only the library's own call, cast, reply, and
+request functions set it.  The library's receivers decide by that and
+never read it from the payload, the registry's reaper included.  (The
+drain request, `XTC_APP_SHUTDOWN_MSG`, is public and any process may
+send it, so it is still told by its bytes.)  A frame that a relay
+forwards from another process never carries a mark.  The markers and
+kind bytes are gone from the frames: a program that built these frames
+by hand to talk to a server (never documented) now reaches
+`handle_info`.  A server with no `handle_cast` gets an `xtc_svr_cast` in
+`handle_info`, now as the caller's bytes alone; through 2026.12.31 the
+library's 16-byte frame came with them.
+
+`test_xproc` `/child_cannot_forge` is the child and its forgeries,
+`test_svr` `/raw_send_verbatim` the plain sends, and `test_svr`
+`/inproc_reply_not_spoofed` the same-process form; each fails before.
+`test_sim_forged_down` sends forged replies, calls, and requests across
+three loops; planted bugs 304 to 307 each take one of them again and
+are caught at the first seed.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

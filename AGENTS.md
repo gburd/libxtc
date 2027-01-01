@@ -577,9 +577,7 @@ single line carries a `/* XTC_RAW_OK: reason */` (or the existing
      longer bounds it: an `/* XTC_CONTROL_BOUND: ... */` comment on the
      statement states the protocol's bound (one per call in flight, one
      per link or monitor, one per stop), and a discarded result is
-     `(void)`.  XTC_SEND_F_SYS is a separate flag: it marks a DOWN, link
-     EXIT, ROOM or start ack as XTC_MSG_SYS for the receiver, which is
-     public meaning; a reply or a kick is CONTROL without it.
+     `(void)`.
    - USER: the caller's own traffic that the library carries (the
      svr/fsm call and cast requests, add_child's request, the pg
      broadcast, the xproc relays) or a hint that something else backs
@@ -587,6 +585,13 @@ single line carries a `/* XTC_RAW_OK: reason */` (or the existing
      application's own send.  Mark it `/* XTC_USER_SEND_OK: why */` and
      check the result (a refusal is the caller's XTC_E_AGAIN, or the
      comment says why it is harmless).
+   Separately, every library send names what the message IS (XTC_MK_*,
+   src/inc/proc_int.h), and the envelope carries that.  A library
+   receiver decides by the kind, never by the payload: any sender
+   chooses the payload's bytes, a hostile xproc child included (the
+   drain request, XTC_APP_SHUTDOWN_MSG, is public and stays by bytes).
+   XTC_MK_SYS is the one kind with public meaning (XTC_MSG_SYS): a DOWN,
+   link EXIT, ROOM, start ack, or xproc incarnation notice.
    Davros reports 41 and the 2026-12 audit found must-deliver messages
    sent USER by hand (lost replies, a drain that never reached a full
    child); the gate makes that choice visible at every send.

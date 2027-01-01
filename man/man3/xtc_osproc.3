@@ -46,6 +46,12 @@ tier -- as opposed to
 which spawns an in-process fiber.
 Use this tier for un-cooperative or untrusted work that must not run in
 a loop thread, and for one-process-per-connection isolation.
+Code that must not read this process's memory needs the
+.Va argv
+form, or
+.Xr xtc_xproc_spawn_entry 3 :
+a forked callback has a copy of it
+.Pq see Sx What a forked callback has of the parent .
 .Pp
 .Fn xtc_osproc_spawn
 forks a child described by
@@ -132,13 +138,37 @@ spawns a worker running
 .Fa fn
 over a control socket, the setup for the request/reply protocol.
 The parent then ships a framed request with
-.Fn xtc_osproc_call
-.Pq which parks for the reply, capped at Fa max_reply No bytes, up to Fa timeout_ns ,
-while the child loops in
+.Fn xtc_osproc_call ,
+which parks for the reply, capped at
+.Fa max_reply
+bytes, while the child loops in
 .Fn xtc_osproc_serve
 handling framed requests with its
 .Fa handler
 until the control socket closes.
+.Fa timeout_ns
+bounds the whole call, the send of the request included.
+.Pp
+A
+.Fn xtc_osproc_call
+that fails once it has begun to send, by its timeout above all, ends the
+handle's use for calls: the worker may still answer, and nothing in the
+frames would tell that reply from the next one.
+Every later call on the handle returns
+.Dv XTC_E_STATE ;
+replace the worker
+.Po
+.Fn xtc_osproc_signal ,
+.Fn xtc_osproc_wait ,
+.Fn xtc_osproc_destroy ,
+and a new spawn
+.Pc .
+The same holds when the calling process is killed in the call.
+One call may be in progress on a handle at a time: a second is
+.Dv XTC_E_STATE
+too, and does not disturb the first.
+Through 2026.12.31 the call after a timeout returned the earlier
+request's reply, and the timeout did not bound the send.
 .Sh IMPLEMENTATION NOTES
 On Linux (>= 5.3) a
 .Xr pidfd 2
@@ -184,13 +214,63 @@ restrict itself to async-signal-safe work until it re-initialises its
 own runtime.
 Neither the POSIX child nor the Windows one inherits the parent's
 descriptors: the POSIX child closes every descriptor at or above 3
-before the exec, and the Windows child is given a
+before the exec or the callback, but its control socket and the ones in
+.Va opts->keep_fds ,
+and the Windows child is given a
 .Dv PROC_THREAD_ATTRIBUTE_HANDLE_LIST
 holding nothing but the three standard handles, so the loop's sockets,
 a listening socket and a TLS connection stay behind.
 Without that list a Windows child inherits every inheritable handle of
 the parent, and a child holding a listening socket keeps its port open
 after the parent exits.
+.Ss What a forked callback has of the parent
+A copy of the parent's memory, as
+.Xr fork 2
+gives it: keys, passwords, and other clients' data.
+The
+.Va fn
+form, and
+.Fn xtc_osproc_isolated_spawn
+with it, isolates a crash, a leak, or a loop that never ends.
+It does not keep a secret from the code it runs: that takes a fresh
+image
+.Pq Va opts->argv , No or Xr xtc_xproc_spawn_entry 3 .
+.Pp
+Of the parent's descriptors it has 0, 1, 2, its control socket, and the
+ones the parent named:
+.Va opts->keep_fds
+is an array of
+.Va opts->n_keep_fds
+numbers above 2 to leave open, and
+.Dv XTC_OSPROC_KEEP_ALL
+in
+.Va n_keep_fds
+leaves every one open.
+Both apply to the
+.Va argv
+form too, where an exec still closes a descriptor marked close-on-exec.
+Name only what the child may use: each is the parent's own open file,
+socket, or channel.
+.Pp
+A number that the parent's code remembers can name something else in the
+child, which reuses the numbers it closed.
+The library forgets its own; the default logger, if its
+.Va sink_fd
+was closed, writes to standard error.
+A program whose callback uses one of its own descriptors must name it in
+.Va keep_fds .
+Through 2026.12.31 a forked callback had every descriptor of the parent,
+the control sockets of its other children included.
+.Pp
+Signal handlers are inherited as well.
+An app armed with
+.Xr xtc_app_drain_on_signal 3
+is not drained by a
+.Dv SIGTERM
+or
+.Dv SIGINT
+sent to its child: the child has the disposition from before the drain
+was armed.
 .Ss Windows
 .Fn xtc_osproc_spawn
 runs the

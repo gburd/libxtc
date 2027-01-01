@@ -81,6 +81,23 @@ bytes the parent passed.  The parent gets an
 .Vt xtc_xproc_t
 handle in
 .Fa *out .
+The child also has a copy of the parent's whole memory, as
+.Xr fork 2
+gives it, secrets included: run code that must not read them with
+.Fn xtc_xproc_spawn_entry ,
+whose child is a fresh image.
+Of the parent's descriptors it has 0, 1, and 2 (3.0; through 2026.12.31
+it had them all, other children's channels included).
+Pass it what it needs with
+.Fn xtc_xproc_send_fd ,
+or spawn it with
+.Xr xtc_osproc_spawn 3
+and
+.Va keep_fds
+and call
+.Fn xtc_xproc_child_main
+from its
+.Va fn .
 It must be called from a fiber on
 .Fa loop
 (the monitor relay lives there).  On a platform without

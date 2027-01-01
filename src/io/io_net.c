@@ -2626,21 +2626,17 @@ __net_frame_deadline(void)
  * (_XOPEN_IOV_MAX); Linux/BSD/macOS are 1024. */
 #define __NET_FRAMEV_MAX  63
 
-/* PUBLIC: int xtc_net_send_framev __P((int, const struct iovec *, int)); */
-/*
- * One frame whose payload is the concatenation of iov[0..iovcnt), sent
- * straight from the caller's buffers: the 4-byte prefix and the payload
- * go out in the same sendmsg(2) (one TCP segment for a small frame), a
- * short write advances a private copy of the vector, EAGAIN parks.
- */
-int
-xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
+/* xtc_net_send_framev, until deadline_ns (xtc_clock_mono; < 0: none):
+ * XTC_E_TIMEDOUT then, with part of the frame possibly sent. */
+static int
+__net_send_framev(int fd, const struct iovec *iov, int iovcnt,
+    int64_t deadline_ns)
 {
 	struct iovec w[__NET_FRAMEV_MAX + 1];
 	struct msghdr mh;
 	uint8_t hdr[4];
 	size_t len = 0, left;
-	int i, n = 1, at = 0;
+	int i, rc, n = 1, at = 0;
 
 	if (fd < 0 || iovcnt < 0 || iovcnt > __NET_FRAMEV_MAX ||
 	    (iovcnt > 0 && iov == NULL))
@@ -2680,8 +2676,10 @@ xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
 			continue;
 		}
 		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
-				return XTC_E_INTERNAL;
+			rc = __net_wait_ready(fd, XTC_IO_WRITABLE, deadline_ns);
+			if (rc != XTC_OK)
+				return rc == XTC_E_TIMEDOUT ? rc :
+				                              XTC_E_INTERNAL;
 			continue;
 		}
 		if (r < 0 && errno == EINTR)
@@ -2689,6 +2687,19 @@ xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
 		return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
+}
+
+/* PUBLIC: int xtc_net_send_framev __P((int, const struct iovec *, int)); */
+/*
+ * One frame whose payload is the concatenation of iov[0..iovcnt), sent
+ * straight from the caller's buffers: the 4-byte prefix and the payload
+ * go out in the same sendmsg(2) (one TCP segment for a small frame), a
+ * short write advances a private copy of the vector, EAGAIN parks.
+ */
+int
+xtc_net_send_framev(int fd, const struct iovec *iov, int iovcnt)
+{
+	return __net_send_framev(fd, iov, iovcnt, -1);
 }
 
 /* ---- frames that carry a file descriptor (2.5, report 27) --------- */
@@ -3122,9 +3133,15 @@ __xtc_net_recv_frame_fd(int fd, void **out, size_t *out_len, size_t max_len,
 }
 #endif /* !_WIN32 */
 
-/* PUBLIC: int xtc_net_send_frame __P((int, const void *, size_t)); */
+/* PUBLIC: int __xtc_net_send_frame_deadline __P((int, const void *, size_t, int64_t)); */
+/*
+ * xtc_net_send_frame that gives up at deadline_ns (xtc_clock_mono;
+ * < 0: never) with XTC_E_TIMEDOUT.  NB: part of the frame may have been
+ * sent by then, so the stream can carry nothing more.
+ */
 int
-xtc_net_send_frame(int fd, const void *buf, size_t len)
+__xtc_net_send_frame_deadline(int fd, const void *buf, size_t len,
+    int64_t deadline_ns)
 {
 #if !defined(_WIN32)
 	struct iovec v;
@@ -3132,11 +3149,12 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 		return XTC_E_INVAL;
 	v.iov_base = (void *)(uintptr_t)buf;
 	v.iov_len = len;
-	return xtc_net_send_framev(fd, &v, 1);
+	return __net_send_framev(fd, &v, 1, deadline_ns);
 #else
 	uint8_t hdr[4];
 	const uint8_t *p = (const uint8_t *)buf;
 	size_t off;
+	int rc;
 	if (fd < 0 || (len > 0 && buf == NULL) || len > 0xFFFFFFFFu)
 		return XTC_E_INVAL;
 	hdr[0] = (uint8_t)(len >> 24); hdr[1] = (uint8_t)(len >> 16);
@@ -3146,8 +3164,10 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 		    __NET_NOSIG);
 		if (w > 0) { off += (size_t)w; continue; }
 		if (w < 0 && __net_would_block()) {
-			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
-				return XTC_E_INTERNAL;
+			rc = __net_wait_ready(fd, XTC_IO_WRITABLE, deadline_ns);
+			if (rc != XTC_OK)
+				return rc == XTC_E_TIMEDOUT ? rc :
+				                              XTC_E_INTERNAL;
 			continue;
 		}
 		if (w < 0 && __net_interrupted()) continue;
@@ -3158,8 +3178,10 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 		    __net_io_chunk(len - off), __NET_NOSIG);
 		if (w > 0) { off += (size_t)w; continue; }
 		if (w < 0 && __net_would_block()) {
-			if (__net_wait_fd(fd, XTC_IO_WRITABLE, -1) != 0)
-				return XTC_E_INTERNAL;
+			rc = __net_wait_ready(fd, XTC_IO_WRITABLE, deadline_ns);
+			if (rc != XTC_OK)
+				return rc == XTC_E_TIMEDOUT ? rc :
+				                              XTC_E_INTERNAL;
 			continue;
 		}
 		if (w < 0 && __net_interrupted()) continue;
@@ -3167,6 +3189,13 @@ xtc_net_send_frame(int fd, const void *buf, size_t len)
 	}
 	return XTC_OK;
 #endif
+}
+
+/* PUBLIC: int xtc_net_send_frame __P((int, const void *, size_t)); */
+int
+xtc_net_send_frame(int fd, const void *buf, size_t len)
+{
+	return __xtc_net_send_frame_deadline(fd, buf, len, -1);
 }
 
 /* PUBLIC: int __xtc_net_frame_marked __P((const uint8_t *, size_t *)); */

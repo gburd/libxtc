@@ -307,9 +307,10 @@ XTC_API int  xtc_sup_alive(const xtc_supervisor_t *sup);
  * that died, not for the siblings restarted with it).  Since 2.4 the
  * restart refused because the budget is spent is not counted, so after
  * a give-up the count is opts.max_restarts within the window, not one
- * more.  Any thread, any time while
- * the handle is valid.  XTC_E_INVAL for a NULL sup or out, XTC_E_NOTFOUND
- * for an index outside the static array.
+ * more; nor, since 3.0, is a restart that failed for want of memory,
+ * which spends the budget as a death does and is tried again.  Any
+ * thread, any time while the handle is valid.  XTC_E_INVAL for a NULL
+ * sup or out, XTC_E_NOTFOUND for an index outside the static array.
  *
  * @context ANY
  */

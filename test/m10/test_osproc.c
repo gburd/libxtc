@@ -14,6 +14,8 @@
 #include "xtc_proc.h"
 #include "xtc_osproc.h"
 #include "xtc_io.h"
+#include "xtc_log.h"
+#include "xtc_tls.h"
 
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
  * 2.x, XTC_E_TIMEDOUT from 3.0 (docs/upgrading-3.0.md). */
@@ -169,6 +171,150 @@ test_no_fd_leak(const MunitParameter p[], void *d)
 	got = read(pfd[0], rb, sizeof rb);
 	(void)close(pfd[0]);
 	munit_assert_int((int)got, <=, 0);   /* 0 = EOF, no sentinel = no leak */
+	return MUNIT_OK;
+}
+
+/*
+ * A forked callback does not hold the parent's descriptors either.
+ * Through 2026.12.31 it held all of them: the parent's sockets, and the
+ * control channels of its other children, on which it could ask them
+ * for work and read the answers.
+ */
+struct fn_fds {
+	int kept;      /* in keep_fds */
+	int others[2]; /* below and above it: not */
+};
+
+/* Exit status: bit 0, 1: others[i] is open; 2: kept is not; 3: the
+ * control descriptor is not. */
+static int
+child_look(int ctrl_fd, void *arg)
+{
+	const struct fn_fds *f = arg;
+
+	return (fcntl(f->others[0], F_GETFD) >= 0 ? 1 : 0) |
+	    (fcntl(f->others[1], F_GETFD) >= 0 ? 2 : 0) |
+	    (fcntl(f->kept, F_GETFD) < 0 ? 4 : 0) |
+	    (fcntl(ctrl_fd, F_GETFD) < 0 ? 8 : 0);
+}
+
+/* Spawn child_look with a keep list; its exit status, or -rc. */
+static int
+look(struct fn_fds *f, const int *keep, int64_t n)
+{
+	xtc_osproc_opts_t o = XTC_OSPROC_OPTS_INIT;
+	xtc_osproc_t *h = NULL;
+	int rc, st = 0;
+
+	o.fn = child_look;
+	o.arg = f;
+	o.ctrl_socket = 1;
+	o.keep_fds = keep;
+	o.n_keep_fds = n;
+	if ((rc = xtc_osproc_spawn(&o, &h)) != XTC_OK)
+		return rc;
+	munit_assert_int(xtc_osproc_wait(h, &st, 5000LL * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFEXITED(st));
+	return WEXITSTATUS(st);
+}
+
+static MunitResult
+test_fn_no_fd_leak(const MunitParameter p[], void *d)
+{
+	struct fn_fds f;
+	int pfd[2], keep[3];
+
+	(void)p;
+	(void)d;
+	munit_assert_int(pipe(pfd), ==, 0);
+	f.others[0] = pfd[0];
+	f.kept = fcntl(pfd[1], F_DUPFD, 60);
+	f.others[1] = fcntl(pfd[1], F_DUPFD, 80);
+	munit_assert_int(f.kept, >=, 60);
+	munit_assert_int(f.others[1], >=, 80);
+
+	munit_assert_int(look(&f, NULL, 0), ==, 4);
+	/* Unsorted, with a duplicate and a standard one. */
+	keep[0] = f.kept;
+	keep[1] = 1;
+	keep[2] = f.kept;
+	munit_assert_int(look(&f, keep, 3), ==, 0);
+	munit_assert_int(look(&f, NULL, XTC_OSPROC_KEEP_ALL), ==, 3);
+	munit_assert_int(look(&f, NULL, 1), ==, XTC_E_INVAL);
+	munit_assert_int(look(&f, keep, -2), ==, XTC_E_INVAL);
+	keep[1] = -1;
+	munit_assert_int(look(&f, keep, 3), ==, XTC_E_INVAL);
+
+	(void)close(f.kept);
+	(void)close(f.others[1]);
+	(void)close(pfd[0]);
+	(void)close(pfd[1]);
+	return MUNIT_OK;
+}
+
+/*
+ * The library remembers some descriptors by number, and the child reuses
+ * the numbers it closed: the default logger must not write into the
+ * child's new descriptor, nor that one be taken for a TLS session.
+ */
+int __xtc_tls_fd_bind(int fd, xtc_tls_t *tls);
+
+/* Exit status: bit 0: the logger wrote into *arg, a new pipe here; bit
+ * 1: *arg still names the parent's session. */
+static int
+child_reuse(int ctrl_fd, void *arg)
+{
+	int fd = *(const int *)arg, pfd[2], r;
+	char c;
+
+	(void)ctrl_fd;
+	if (pipe(pfd) != 0 || dup2(pfd[1], fd) != fd ||
+	    fcntl(pfd[0], F_SETFL, O_NONBLOCK) != 0)
+		return 64;
+	r = xtc_tls_by_fd(fd) != NULL ? 2 : 0;
+	xtc_logf(XTC_LOG_WARN, "test_osproc: a forked child's log line");
+	(void)xtc_log_drain(xtc_log_default());
+	if (read(pfd[0], &c, 1) == 1)
+		r |= 1;
+	return r;
+}
+
+static MunitResult
+test_fn_fd_reuse(const MunitParameter p[], void *d)
+{
+	xtc_log_opts_t lo = XTC_LOG_OPTS_INIT;
+	xtc_log_t *log = NULL, *prev = NULL;
+	xtc_osproc_t *h = NULL;
+	int pfd[2], fd, st = 0;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(pipe(pfd), ==, 0);
+	fd = fcntl(pfd[1], F_DUPFD, 60);
+	munit_assert_int(fd, >=, 60);
+	lo.sink_fd = fd;
+	munit_assert_int(xtc_log_create(&lo, &log), ==, XTC_OK);
+	munit_assert_int(xtc_log_swap_default(log, &prev), ==, XTC_OK);
+	/* The table only compares the pointer. */
+	munit_assert_int(__xtc_tls_fd_bind(fd, (xtc_tls_t *)(void *)&lo), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_osproc_isolated_spawn("reuse", child_reuse, &fd,
+	    &h), ==, XTC_OK);
+	munit_assert_int(xtc_osproc_wait(h, &st, 5000LL * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 0);
+	/* The parent's are as they were. */
+	munit_assert_not_null(xtc_tls_by_fd(fd));
+	munit_assert_int(__xtc_tls_fd_bind(fd, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_log_swap_default(prev, &log), ==, XTC_OK);
+	xtc_log_destroy(log);
+	(void)close(fd);
+	(void)close(pfd[0]);
+	(void)close(pfd[1]);
 	return MUNIT_OK;
 }
 
@@ -464,6 +610,8 @@ static MunitTest tests[] = {
 	{ "/bad_opts",     test_bad_opts,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/exec",         test_exec_true_false, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/no_fd_leak",   test_no_fd_leak,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fn_no_fd_leak", test_fn_no_fd_leak,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fn_fd_reuse",  test_fn_fd_reuse,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fn_ctrl_wait", test_fn_ctrl_wait,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/signal",       test_signal,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/wait_with_mail", test_wait_with_mail, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

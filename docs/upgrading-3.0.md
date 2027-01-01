@@ -529,6 +529,13 @@ The changes, one by one:
   `-Werror=incompatible-pointer-types`, since gcc 13 and older and
   clang 15 and older only warn when a predicate's type does not match
   (and the call then never matches).
+- A child process that runs a callback (`xtc_osproc_opts_t.fn`,
+  `xtc_osproc_isolated_spawn`, `xtc_xproc_spawn`) no longer has the
+  parent's descriptors above 2.  If yours uses one, name it in
+  `xtc_osproc_opts_t.keep_fds`; for an `xtc_xproc` child, send it with
+  `xtc_xproc_send_fd`.
+- `xtc_osproc_call` on a handle whose earlier call timed out or failed
+  returns `XTC_E_STATE`.  Replace the worker after any failed call.
 - `xtc_reg_register(r, name, pid)` is back, as the short form of
   `xtc_reg_put(r, name, pid, NULL, 0)`.  Nothing to change; a program
   may use it where it puts a unique name with no value.
