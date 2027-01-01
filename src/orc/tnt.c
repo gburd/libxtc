@@ -2206,6 +2206,7 @@ shard_destroy(xtc_tnt_shard_t *sh)
 {
 	int i;
 	xtc_tnt_spawn_req_t *req, *n;
+	xtc_tnt_completion_t c;
 
 	if (sh == NULL)
 		return;
@@ -2235,6 +2236,11 @@ shard_destroy(xtc_tnt_shard_t *sh)
 		sh->env_free = e->next;
 		__os_free(e);
 	}
+
+	/* Recvs that completed after the shard's last tick. */
+	while (comp_pop(sh, &c))
+		if (c.buffer != NULL)
+			__os_free(c.buffer);
 
 	/* Timers still armed when the runtime stopped: their fibers were
 	 * freed with the loop, before they could free their args. */

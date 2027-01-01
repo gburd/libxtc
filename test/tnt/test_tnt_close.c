@@ -41,6 +41,9 @@
  *	    on, and the recv completes with the peer's byte;
  *	  - NOMEM: the allocation that an operation's start needs fails.
  *	    The call that stages it says so, and the same call then works;
+ *	  - LATE: the system stops while a recv is under way (from the
+ *	    allocation of its buffer).  Whether or not its completion is
+ *	    still delivered, the buffer is freed;
  *	  - TIMERS: more timers than the completion ring holds fire at
  *	    once, and every one is delivered.
  *
@@ -71,6 +74,7 @@ int main(void) { return 77; }
 #define NTIMERS  5000         /* past the ring's 4096 */
 #define NHUB     16           /* HUB: clients a round */
 #define ROUNDS   200
+#define LATE_BUF 12344        /* LATE: a size nothing else allocates */
 #define MS       1000000
 #define T_BOOT   0
 #define T_CONN   1
@@ -81,10 +85,10 @@ int main(void) { return 77; }
 #define TAG_SLOW (XTC_TNT_USER_TAG_BASE + 4)
 
 enum { SEND, DUPLEX, RECV, AFTER, SLOT, STOP, HUB, MAIL, NOMEM,
-	TIMERS, NCASES };
+	LATE, TIMERS, NCASES };
 static const char *const names[] = { "SEND", "DUPLEX", "RECV", "AFTER",
 	"SLOT", "STOP", "HUB", "MAIL", "NOMEM",
-	"TIMERS" };
+	"LATE", "TIMERS" };
 
 static int g_case;
 static uint64_t g_ctl;        /* the boot Isolate, once it ran */
@@ -340,10 +344,13 @@ hub_client(void)
 	return bad;
 }
 
-/* NOMEM: the allocator, with the next allocation of a thread failing once
- * that thread has set tl_fail. */
+/* The allocator.  NOMEM: the next allocation of a thread fails once that
+ * thread has set tl_fail.  LATE: that of the recv buffer stops the
+ * system, and the free of it is noted. */
 static struct __os_alloc_hook g_down;
 static _Thread_local int tl_fail;
+static void *g_late;
+static int g_late_freed;
 
 static int
 fails(void)
@@ -351,7 +358,26 @@ fails(void)
 	return tl_fail && tl_fail-- > 0;
 }
 
-static void *c_malloc(size_t n) { return fails() ? NULL : g_down.malloc(n); }
+static void *
+c_malloc(size_t n)
+{
+	void *p = fails() ? NULL : g_down.malloc(n);
+
+	if (n == LATE_BUF) {
+		xtc_atomic_store_ptr(&g_late, p, xtc_mo_seq_cst);
+		xtc_tnt_stop();
+	}
+	return p;
+}
+
+static void
+c_free(void *q)
+{
+	if (q != NULL && q == xtc_atomic_load_ptr(&g_late, xtc_mo_seq_cst))
+		xtc_atomic_store_i32(&g_late_freed, 1, xtc_mo_seq_cst);
+	g_down.free(q);
+}
+
 static void *c_calloc(size_t k, size_t n)
 { return fails() ? NULL : g_down.calloc(k, n); }
 static void *c_realloc(void *q, size_t n)
@@ -553,6 +579,9 @@ client_run(void)
 		return hub_client();
 	case MAIL:
 		return mail_client();
+	case LATE:
+		(void)send(g_far[0], "B", 1, MSG_NOSIGNAL);
+		return NULL;
 	case NOMEM:
 		return nomem_client();
 	default:
@@ -572,7 +601,7 @@ client(void *arg)
 		xtc_thrd_sleep_ns(MS);
 	if ((f = client_run()) != NULL)
 		g_fail = f;
-	if (g_case != STOP)
+	if (g_case != STOP && g_case != LATE)
 		(void)xtc_tnt_send_from(XTC_TNT_HANDLE_NONE,
 		    xtc_atomic_load_u64(&g_ctl, xtc_mo_seq_cst), TAG_STOP,
 		    NULL, 0);
@@ -622,6 +651,8 @@ run_case(int which)
 	spec.shard_count = 1;
 	spec.boot_type = T_BOOT;
 	spec.recv_buf_size = 64;
+	if (which == LATE)
+		spec.recv_buf_size = LATE_BUF;
 	if (pair(0) != 0 ||
 	    pthread_create(&th, NULL, client, NULL) != 0) {
 		printf("FAIL: setup\n");
@@ -631,6 +662,9 @@ run_case(int which)
 	(void)pthread_join(th, NULL);
 	if (which == STOP && fcntl(g_near[0], F_GETFD) >= 0)
 		g_fail = "a close staged with the stop did not close";
+	if (which == LATE && !xtc_atomic_load_i32(&g_late_freed,
+	        xtc_mo_seq_cst))
+		g_fail = "the buffer of a recv that the stop overtook leaked";
 	if (which == HUB) {
 		printf("  HUB: %d accepted, %d served, %d operations failed\n",
 		    g_accepted, g_served, g_failed);
@@ -664,6 +698,7 @@ main(int argc, char **argv)
 	(void)__os_alloc_get_hook(&g_down);
 	hook = g_down;
 	hook.malloc = c_malloc;
+	hook.free = c_free;
 	hook.calloc = c_calloc;
 	hook.realloc = c_realloc;
 	hook.aligned = c_aligned;

@@ -122,9 +122,10 @@ nothing), and `xtc_tnt_spawn` may report a full arena for the moment
 that a dying Isolate's operations need.  A request of
 `xtc_tnt_spawn_on` waits that moment out instead.
 
-Two smaller losses went with it.  A close staged in the turn that
+Three smaller losses went with it.  A close staged in the turn that
 stops the system never ran, and the descriptor stayed open; the stop
-now closes it.  A completion that found the ring of 4096 full was
+now closes it.  The buffer of a recv that completed after the shard had
+looked for completions for the last time was not freed; it now is.  A completion that found the ring of 4096 full was
 dropped, and its Isolate waited for good; it now waits for room.
 
 NOT fixed: an operation of an Isolate on another shard.  The close does
