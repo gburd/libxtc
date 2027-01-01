@@ -631,10 +631,15 @@ __flush_pending(xtc_io_t *io)
  * in the xtc_io itself and never in a local, and across every fork (the
  * handlers below).  So a child's list names every ring mapped in it, and
  * a child of any fork can create and destroy loops of its own.  NB: it is
- * a leaf lock, so nothing that can take another one runs under it.
+ * a leaf lock, so nothing that can take another one runs under it, the
+ * allocator included.
  */
 static pthread_mutex_t __rings_lock = PTHREAD_MUTEX_INITIALIZER;
-static xtc_io_t *__rings;
+struct ring_io {
+	xtc_io_t *io;
+	struct ring_io *next;
+};
+static struct ring_io *__rings;
 static int __rings_atfork_rc; /* written by the constructor only */
 
 static void
@@ -656,29 +661,34 @@ __rings_atfork_register(void)
 	    __rings_atfork_done, __rings_atfork_done);
 }
 
-static void
+static int
 __rings_link(xtc_io_t *io)
 {
+	struct ring_io *r;
+	int rc;
+
+	if ((rc = __os_calloc(1, sizeof *r, (void **)&r)) != XTC_OK)
+		return rc;
+	r->io = io;
 	(void)__xtc_mtx_lock(&__rings_lock);
-	io->rings_prev = NULL;
-	io->rings_next = __rings;
-	if (__rings != NULL)
-		__rings->rings_prev = io;
-	__rings = io;
+	r->next = __rings;
+	__rings = r;
 	(void)__xtc_mtx_unlock(&__rings_lock);
+	return XTC_OK;
 }
 
 static void
-__rings_unlink(xtc_io_t *io)
+__rings_unlink(const xtc_io_t *io)
 {
+	struct ring_io **pp, *r;
+
 	(void)__xtc_mtx_lock(&__rings_lock);
-	if (io->rings_prev != NULL)
-		io->rings_prev->rings_next = io->rings_next;
-	else
-		__rings = io->rings_next;
-	if (io->rings_next != NULL)
-		io->rings_next->rings_prev = io->rings_prev;
+	for (pp = &__rings; (r = *pp) != NULL && r->io != io; pp = &r->next)
+		;
+	if (r != NULL)
+		*pp = r->next;
 	(void)__xtc_mtx_unlock(&__rings_lock);
+	__os_free(r);
 }
 
 /* io_uring_queue_init_params for a ring of a linked xtc_io; a ring that
@@ -751,13 +761,13 @@ __ring_take(struct io_uring *ring)
 int
 __xtc_io_forked(void)
 {
-	xtc_io_t *io;
+	struct ring_io *r;
 	int rc = __rings_atfork_rc == 0 ? XTC_OK : XTC_E_RESOURCE;
 
-	for (io = __rings; io != NULL && rc == XTC_OK; io = io->rings_next) {
-		rc = __ring_take(&io->ring);
+	for (r = __rings; r != NULL && rc == XTC_OK; r = r->next) {
+		rc = __ring_take(&r->io->ring);
 		if (rc == XTC_OK)
-			rc = __ring_take(&io->preempt_ring);
+			rc = __ring_take(&r->io->preempt_ring);
 	}
 	return rc;
 }
@@ -1200,6 +1210,9 @@ __xtc_io_backend_init(xtc_io_t *io)
 {
 	int rc;
 
+	if ((rc = __rings_link(io)) != XTC_OK)
+		return rc;
+
 	/* Ring memory comes from a per-user budget (RLIMIT_MEMLOCK, commonly
 	 * 8 MiB).  The default geometry (CQ = 2 x SQ) fits ~200 rings; a
 	 * 4096-entry CQ fits only ~67 and, once the budget fragments, a
@@ -1207,7 +1220,6 @@ __xtc_io_backend_init(xtc_io_t *io)
 	 * So the CQ stays at the default size: an executor with one ring per
 	 * loop must start on a 96-core host.  CQ overflow is not lossy (the
 	 * reap path re-arms a poll the kernel ended), only slower. */
-	__rings_link(io);
 	rc = __ring_setup(&io->ring, XTC_URING_CQ_ENTRIES,
 	    XTC_URING_INIT_RETRIES, __xtc_uring_init_tiers,
 	    XTC_URING_N_INIT_TIERS, &io->ring_flags);
