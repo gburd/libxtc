@@ -526,8 +526,11 @@ test_fork_while_reaping(const MunitParameter p[], void *d)
 	pid_t pid;
 	int i, st;
 	(void)p; (void)d;
-#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
-	return MUNIT_SKIP;   /* its runtime allows no thread after this fork */
+	/* ThreadSanitizer allows no new thread after such a fork, and
+	 * AddressSanitizer may leave its allocator's lock held in the child. */
+#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer) || \
+    defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
+	return MUNIT_SKIP;
 #endif
 	opts.name = "fork-reaping"; opts.obj_size = 64;
 	for (i = 0; i < 100; i++)
