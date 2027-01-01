@@ -103,8 +103,13 @@ static pthread_key_t altstack_key;
 static __os_once_t altstack_once = XTC_OS_ONCE_INIT;
 static int altstack_key_ok;
 
-/* Thread exit: the stack must be out of use before it is unmapped.  Any
- * other stack in its place is somebody else's to remove. */
+/*
+ * Thread exit: the stack must be out of use before it is unmapped.  Any
+ * other stack in its place is somebody else's to remove.  Where a signal
+ * handler ended the thread and the C library runs this on the handler's
+ * stack (musl, whose pthread_cancel can do that too), this is that stack:
+ * the system refuses to take it out of use, and it stays mapped.
+ */
 static void
 altstack_free(void *base)
 {
@@ -114,7 +119,8 @@ altstack_free(void *base)
 	if (sigaltstack(NULL, &ss) == 0 &&
 	    (char *)ss.ss_sp == (char *)base + guard) {
 		ss.ss_flags = SS_DISABLE;
-		(void)sigaltstack(&ss, NULL);
+		if (sigaltstack(&ss, NULL) != 0)
+			return;
 	}
 	(void)munmap(base, guard + ALTSTACK_SIZE);
 }

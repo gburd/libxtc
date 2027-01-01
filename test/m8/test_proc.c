@@ -1807,6 +1807,34 @@ alt_thread(void *arg)
 	}
 	return NULL;
 }
+
+#if !(defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
+/* A thread that ends in a signal handler on the guard's stack, where some
+ * C libraries (musl) also run the destructor that frees that stack. */
+static void
+alt_exit(int sig)
+{
+	(void)sig;
+	pthread_exit(&alt_guards);
+}
+
+static void *
+alt_exit_thread(void *arg)
+{
+	struct sigaction sa;
+
+	(void)arg;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = alt_exit;
+	sa.sa_flags = SA_ONSTACK;
+	if (xtc_fault_guard_install() != XTC_OK ||
+	    sigaction(SIGUSR2, &sa, NULL) != 0)
+		return (void *)1;
+	(void)pthread_kill(pthread_self(), SIGUSR2);
+	return (void *)2;            /* unreached */
+}
+#endif
 #endif
 
 static MunitResult
@@ -1835,6 +1863,15 @@ test_fault_guard_altstack(const MunitParameter p[], void *d)
 			munit_assert_int(errno, ==, ENOMEM);
 		}
 	}
+#if !(defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
+	/* A sanitizer has a stack of its own there, and a say in this. */
+	munit_assert_int(pthread_create(&t, NULL, alt_exit_thread, NULL), ==,
+	    0);
+	munit_assert_int(pthread_join(t, &res), ==, 0);
+	munit_assert_ptr_equal(res, &alt_guards);
+	(void)signal(SIGUSR2, SIG_DFL);
+#endif
 	return MUNIT_OK;
 #endif
 }
