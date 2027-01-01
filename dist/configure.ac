@@ -545,10 +545,11 @@ AC_CHECK_FUNC([swapcontext],
   [xtc_have_ucontext=no])
 
 # Coroutine substrate.  auto (default): the hand-written fcontext on
-# Linux x86-64 and aarch64 (glibc) and Apple arm64 (ucontext's swapcontext makes a
+# Linux x86-64 and aarch64 (glibc) and on macOS (ucontext's swapcontext makes a
 # rt_sigprocmask system call per fiber switch, and on Linux that call
 # takes one process-wide kernel lock, so multi-loop switching serializes
-# on it), and wherever the libc has no ucontext (musl); ucontext
+# on it; on macOS it sets every thread's signal mask), and wherever the
+# libc has no ucontext (musl); ucontext
 # elsewhere.  fctx / ucontext force one (same as -DXTC_CORO_FORCE_FCTX /
 # -DXTC_CORO_FORCE_UCONTEXT).  See src/inc/coro_select.h.
 AC_ARG_WITH([coro],
