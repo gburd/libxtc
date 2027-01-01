@@ -136,7 +136,7 @@ A cache now has a number that is never used again, and a magazine is
 found by that number, so one that outlives its cache matches nothing.
 A thread's table holds 8 magazines; when it is full, the ones of
 destroyed caches are dropped to make room.  The fast path compares a
-number where it compared an address, and costs the same.  `test_slab`
+number where it compared an address, and costs no more.  `test_slab`
 (`/m11/slab/magazine_outlives_cache`) gives every cache one address,
 and on the old library a long-lived thread's second cache hands it
 four objects that are not the cache's.
