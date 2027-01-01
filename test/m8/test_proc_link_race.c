@@ -21,7 +21,8 @@
  *	/monitor_reported and /link_reported check the other half: a call
  *	that returns XTC_OK is followed by the DOWN or the EXIT, when the
  *	target exits during the call too.  /link_refused checks that a
- *	refused link leaves nothing behind.
+ *	refused link leaves nothing behind, and /link_ended that links whose
+ *	other end has exited do not pile up on a proc that lives on.
  */
 
 #define _GNU_SOURCE
@@ -283,6 +284,92 @@ test_link_refused(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A proc that lives on while ENDED_N others link it or are linked by it,
+ * one after another, and exit.  The allocator's blocks in use are counted
+ * from half way; the entries come from a cache that takes a block when it
+ * has none free.
+ */
+#define ENDED_N 100000
+static int g_live, g_grown;
+static xtc_pid_t g_hub;
+
+static void *
+live_malloc(size_t n)
+{
+	xtc_atomic_fetch_add_i32(&g_live, 1, xtc_mo_relaxed);
+	return g_real.malloc(n);
+}
+
+static void *
+live_calloc(size_t n, size_t sz)
+{
+	xtc_atomic_fetch_add_i32(&g_live, 1, xtc_mo_relaxed);
+	return g_real.calloc(n, sz);
+}
+
+static void
+live_free(void *p)
+{
+	if (p != NULL)
+		xtc_atomic_fetch_sub_i32(&g_live, 1, xtc_mo_relaxed);
+	g_real.free(p);
+}
+
+static void
+link_hub(void *arg)
+{
+	(void)arg;
+	munit_assert_int(xtc_link(g_hub), ==, XTC_OK);
+}
+
+static void
+hub_proc(void *loop)
+{
+	void *m;
+	size_t n;
+	int i, half = 0;
+
+	g_hub = xtc_self();
+	(void)xtc_proc_trap_exit(1);
+	for (i = 0; i < ENDED_N; i++) {
+		if (i == ENDED_N / 2)
+			half = xtc_atomic_load_i32(&g_live, xtc_mo_relaxed);
+		munit_assert_int(i % 2 == 0 ?
+		    xtc_proc_spawn_link(loop, child_proc, NULL, NULL, NULL) :
+		    xtc_proc_spawn(loop, link_hub, NULL, NULL, NULL), ==,
+		    XTC_OK);
+		munit_assert_int(xtc_recv(&m, &n, LOST_NS), ==, XTC_OK);
+		xtc_free(m);
+	}
+	g_grown = xtc_atomic_load_i32(&g_live, xtc_mo_relaxed) - half;
+}
+
+static MunitResult
+test_link_ended(const MunitParameter p[], void *d)
+{
+	struct __os_alloc_hook h;
+	xtc_loop_t *loop;
+	(void)p; (void)d;
+
+	g_live = g_grown = 0;
+	munit_assert_int(__os_alloc_get_hook(&g_real), ==, XTC_OK);
+	h = g_real;
+	h.malloc = live_malloc;
+	h.calloc = live_calloc;
+	h.free = live_free;
+	(void)__os_alloc_set_hook(&h);
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, hub_proc, loop, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	(void)__os_alloc_set_hook(&g_real);
+	munit_logf(MUNIT_LOG_INFO, "%d blocks more", g_grown);
+	munit_assert_int(g_grown, <=, 2);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/cross_loop", test_link_race, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/monitor_reported", test_monitor_reported, NULL, NULL,
@@ -290,6 +377,8 @@ static MunitTest tests[] = {
 	{ "/link_reported", test_link_reported, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/link_refused", test_link_refused, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/link_ended", test_link_ended, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
