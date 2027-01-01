@@ -63,7 +63,9 @@ __child_close_range(unsigned lo, unsigned hi)
 {
 	long fd, maxfd;
 
+#if !defined(XTC_AMALGAMATION) /* which has no TLS, and so no table */
 	__xtc_tls_fd_forked(lo, hi);
+#endif
 	__xtc_log_forked(lo, hi);
 #if defined(SYS_close_range)
 	if (syscall(SYS_close_range, lo, hi, 0) == 0)
