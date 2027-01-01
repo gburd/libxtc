@@ -32,6 +32,7 @@
 #include "os_alloc.h"   /* __os_alloc_set_hook: fail the recv copy-out */
 #include "proc_int.h"   /* __xtc_proc_slot_gen_set: the gen-wrap seam */
 #include "coro_select.h"   /* XTC_CORO_FCTX: /exit_keeps_signal_mask */
+#include "xtc_reg.h"
 #include "xtc_res.h"
 #include "xtc_inject.h"   /* drive the wait_fd check/arm window deterministically */
 #include "xtc_exec.h"     /* >64-loop executor (M10) */
@@ -1965,19 +1966,77 @@ test_fault_recovery_unpoisons(const MunitParameter p[], void *d)
 
 /* Escalate path: a fault INSIDE a critical section must NOT be
  * contained -- shared state may be torn -- so it takes the whole
- * process down.  Verified in a forked child: the child arms a
- * recovery frame, enters a critical section, then faults; the parent
- * confirms the child died by SIGSEGV rather than recovering. */
+ * process down.  Nor must one raised with a lock of the library's held,
+ * in a callback documented to run under one or inside the allocator: the
+ * lock would stay held and block the loop that next takes it.  Verified in
+ * a forked child per case: the child arms a recovery frame and faults; the
+ * parent confirms it died by SIGSEGV rather than recovering. */
+enum { ESC_CRIT, ESC_VISIT, ESC_MALLOC, ESC_ALIGNED, ESC_N };
+
+static void
+esc_fault(void)
+{
+	volatile uintptr_t addr = 0x10;
+	*(volatile int *)addr = 1;
+}
+
+static int
+esc_visit(xtc_pid_t pid, void *user)
+{
+	(void)pid;
+	(void)user;
+	esc_fault();
+	return 0;
+}
+
+static void *
+esc_malloc(size_t n)
+{
+	esc_fault();
+	return malloc(n);
+}
+
+static void *
+esc_aligned(size_t align, size_t n)
+{
+	(void)align;
+	return esc_malloc(n);
+}
+
 static void
 esc_faulter(void *arg)
 {
-	(void)arg;
+	int how = *(int *)arg;
+	struct __os_alloc_hook h;
+	xtc_reg_t *reg = NULL;
+	void *m;
+
+	if (xtc_reg_create(&reg) != XTC_OK ||
+	    xtc_reg_put(reg, "n", xtc_self(), NULL, 0) != XTC_OK ||
+	    __os_alloc_get_hook(&h) != XTC_OK)
+		_exit(95);
 	if (xtc_proc_recovery_arm() != 0)
-		_exit(99);     /* contained -- WRONG inside a critical section */
-	xtc_proc_critical_enter();
-	{
-		volatile uintptr_t addr = 0x10;
-		*(volatile int *)addr = 1;    /* fault in crit -> escalate */
+		_exit(99);     /* contained -- WRONG */
+	switch (how) {
+	case ESC_CRIT:
+		xtc_proc_critical_enter();
+		esc_fault();
+		break;
+	case ESC_VISIT:
+		(void)xtc_reg_members(reg, "n", esc_visit, NULL);
+		break;
+	case ESC_MALLOC:
+		h.malloc = esc_malloc;
+		(void)__os_alloc_set_hook(&h);
+		m = xtc_malloc(64);
+		(void)m;
+		break;
+	default:
+		h.aligned = esc_aligned;
+		(void)__os_alloc_set_hook(&h);
+		m = xtc_aligned_alloc(64, 64);
+		(void)m;
+		break;
 	}
 	_exit(98);         /* survived the fault -- also wrong */
 }
@@ -1998,7 +2057,7 @@ test_fault_escalate(const MunitParameter p[], void *d)
 	return MUNIT_SKIP;
 #else
 	pid_t pid;
-	int st;
+	int st, how;
 	(void)p; (void)d;
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -2009,28 +2068,32 @@ test_fault_escalate(const MunitParameter p[], void *d)
 #  endif
 #endif
 
-	pid = fork();
-	munit_assert_int(pid, >=, 0);
-	if (pid == 0) {
-		/* Child: a single-loop process that faults in a critical
-		 * section.  Containment is armed but must be overridden. */
-		xtc_loop_t *loop = NULL;
-		xtc_proc_opts_t opts = XTC_PROC_OPTS_INIT;
-		xtc_pid_t fp;
-		(void)xtc_fault_guard_install();
-		if (xtc_loop_create(&loop) != XTC_OK) _exit(97);
-		opts.name = "esc";
-		if (xtc_proc_spawn(loop, esc_faulter, NULL, &opts, &fp)
-		    != XTC_OK) _exit(96);
-		(void)xtc_loop_run(loop);
-		_exit(0);     /* loop returned normally -> fault was contained */
+	for (how = 0; how < ESC_N; how++) {
+		pid = fork();
+		munit_assert_int(pid, >=, 0);
+		if (pid == 0) {
+			/* Child: a single-loop process.  Containment is armed
+			 * but must be overridden. */
+			xtc_loop_t *loop = NULL;
+			xtc_proc_opts_t opts = XTC_PROC_OPTS_INIT;
+			xtc_pid_t fp;
+			(void)xtc_fault_guard_install();
+			if (xtc_loop_create(&loop) != XTC_OK) _exit(97);
+			opts.name = "esc";
+			if (xtc_proc_spawn(loop, esc_faulter, &how, &opts, &fp)
+			    != XTC_OK) _exit(96);
+			(void)xtc_loop_run(loop);
+			_exit(0);     /* loop returned -> fault was contained */
+		}
+		munit_assert_int(waitpid(pid, &st, 0), ==, pid);
+		munit_logf(MUNIT_LOG_INFO, "case %d: status %#x", how, st);
+		/* The child must have been killed by the fault signal,
+		 * proving that the fault escalated instead of being
+		 * contained. */
+		munit_assert_true(WIFSIGNALED(st));
+		munit_assert_true(WTERMSIG(st) == SIGSEGV ||
+		    WTERMSIG(st) == SIGBUS);
 	}
-	munit_assert_int(waitpid(pid, &st, 0), ==, pid);
-	/* The child must have been killed by the fault signal, proving
-	 * the critical-section fault escalated instead of being
-	 * contained. */
-	munit_assert_true(WIFSIGNALED(st));
-	munit_assert_true(WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS);
 	return MUNIT_OK;
 #endif /* !_WIN32 */
 }

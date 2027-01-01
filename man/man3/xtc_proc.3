@@ -1549,6 +1549,40 @@ A dispatch of
 .Pq Xr xtc_par 3
 is such a region too: its pool threads use the dispatching proc's
 frames, which a contained fault would unwind under them.
+.Pp
+A fault raised while the thread holds one of libxtc's own locks, or is
+inside the allocator called through libxtc, is not contained either and
+ends the process: the unwind would leave the lock held, and the next
+process to need it would block its loop for good.
+An application meets this in the callbacks that run under a lock: the
+visitor of
+.Xr xtc_reg_members 3 ,
+.Xr xtc_reg_visit 3 ,
+or
+.Xr xtc_metrics_iterate 3 ,
+a destructor of
+.Xr xtc_pdict 3 ,
+a validator of
+.Xr xtc_cfg 3 ,
+the comparison function of an
+.Xr xtc_chash 3
+or
+.Xr xtc_cskip 3
+during an insert or a remove, a victim picker of
+.Xr xtc_lockmgr 3 ,
+a log sink, an allocator hook, and the code between
+.Fn xtc_lrlock_write_begin
+and
+.Fn xtc_lrlock_write_end .
+Copy what the callback needs, and work on the copy after the call.
+libxtc cannot see a lock that is not its own: a fault inside
+.Xr malloc 3
+or
+.Xr stdio 3
+called directly by the application is contained, and the C library's lock
+stays held.
+Through 2026.12.31, 2.9.1, and 2.1.15 a fault under libxtc's locks was
+contained as well.
 The recovery frame only
 unwinds the call stack; locks, fds, allocations and other resources
 held at fault time are the recovery block's responsibility to

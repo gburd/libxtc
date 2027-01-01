@@ -6,6 +6,50 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
+
+The fault guard (`xtc_fault_guard_install`) unwinds a process that
+faults, unless it is in a critical section.  It did not ask whether the
+fault came while the thread held one of the library's own locks.  Such a
+fault was contained, the supervisor got its DOWN, and the lock stayed
+held, so the next process that needed it blocked its loop for good.  An
+application meets it in a callback that runs under a lock (the visitor of
+`xtc_reg_members` or `xtc_reg_visit`, a process-dictionary destructor, a
+`xtc_cfg` validator, an allocator hook) and in a fault inside the
+allocator.  Found in a review of the whole library; lts/2.9 and lts/2.1
+have it too.
+
+Measured: with a fault in an `xtc_reg_visit` visitor, the next registry
+call never returned, and with one in an allocator hook that holds a
+mutex, the next allocation never did.  Both on main and on 2.9.1, and
+the second on 2.1.15, which has no `xtc_reg_visit`.
+
+Such a fault now goes the way of one in a critical section: to the crash
+handler or whatever action the guard displaced, and then it ends the
+process.  This is a change of behaviour.  A fault that used to be
+"contained" there ends the process, and a supervisor of processes, not of
+fibers, has to restart it.  `xtc_proc(3)` lists the callbacks.
+
+The guard reads the count of held locks that the preemption timer has
+always used, and eight places did not count: `xtc_aligned_alloc` and
+`xtc_aligned_free`, the log drain (whose sink is the application's), the
+`xtc_tnt` courier and timer lists, the shared-memory slab's free list,
+`xtc_app_drain_on_signal`'s lock, the illumos AIO submission lock, and
+the environment lock on Windows.  They count now, which also keeps the
+preemption timer from stopping a fiber that holds one of them.
+
+The crash handler had to follow: its listing of the loops and processes
+takes those same locks.  After such a fault it now does the listing the
+Windows handler does, which allocates nothing and waits on no lock, so
+the process ends and leaves a core.
+
+`test_proc` `/m8/proc/fault_escalate` faults in a registry visitor, in
+`xtc_malloc`, and in `xtc_aligned_alloc`; `test_dump`
+`/dump/library_lock_held` checks the dump (on the old code it never
+ends); `test_unsafe_depth` checks the count in all six allocator hooks;
+and `test_sim_down_kind` checks under the simulator that the process ends
+(planted as 299).
+
 ## FIXED (main): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
 
 `xtc_monitor` and `xtc_link` looked the target up, and then put an entry
@@ -535,6 +579,10 @@ after it).
 ## OPEN: a crash with the allocator's lock held can leave the process stopped in its handler
 
 **Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+On main it is down to a crash inside the application's own call to
+`malloc` or `free`: an allocation made through libxtc, and a fault under
+one of libxtc's locks, get a listing that waits for nothing (see "a fault
+raised under one of libxtc's own locks was contained", above).
 
 After the banner and the backtrace, the POSIX crash handler lists the
 loops and the procs with `xtc_inspect_loops` and `xtc_inspect_procs`.

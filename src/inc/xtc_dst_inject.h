@@ -1153,4 +1153,12 @@
  */
 #define XTC_DST_BUG_LINK_UNREPORTED 298
 
+/*
+ * 299 FAULT_LOCKED: the fault guard contains a fault raised while the
+ * thread holds one of the library's own locks, which then stays held: the
+ * next fiber to take it blocks its loop for good (test_sim_down_kind: "a
+ * fault under a library lock was contained").
+ */
+#define XTC_DST_BUG_FAULT_LOCKED 299
+
 #endif /* XTC_DST_INJECT_H */

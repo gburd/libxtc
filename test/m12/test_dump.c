@@ -30,6 +30,7 @@
 #include "xtc_proc.h"
 #include "xtc_runtime.h"   /* xtc_runtime_get_stack_size */
 #include "xtc_dump.h"
+#include "os_alloc.h"      /* __os_alloc_set_hook: an allocator that faults */
 
 /* ---------- /dump/basic: dump shows loops, procs, mailbox ---------- */
 
@@ -509,6 +510,58 @@ gc_pick(const uint64_t *cand, int n, void *user)
 	return n > 0 ? 0 : -1;
 }
 
+/* An allocator behind one lock, as an embedder's arena is, whose free
+ * faults while it holds that lock. */
+static pthread_mutex_t gc_heap_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct __os_alloc_hook gc_heap;
+
+static void *
+gc_heap_malloc(size_t n)
+{
+	void *m;
+
+	(void)pthread_mutex_lock(&gc_heap_lock);
+	m = gc_heap.malloc(n);
+	(void)pthread_mutex_unlock(&gc_heap_lock);
+	return m;
+}
+
+static void *
+gc_heap_realloc(void *o, size_t n)
+{
+	void *m;
+
+	(void)pthread_mutex_lock(&gc_heap_lock);
+	m = gc_heap.realloc(o, n);
+	(void)pthread_mutex_unlock(&gc_heap_lock);
+	return m;
+}
+
+static void
+gc_heap_free(void *m)
+{
+	(void)m;
+	(void)pthread_mutex_lock(&gc_heap_lock);
+	gc_fault();
+}
+
+static void
+gc_fault_in_free(void *arg)
+{
+	struct __os_alloc_hook h;
+	void *m = xtc_malloc(64);
+
+	(void)arg;
+	(void)__os_alloc_get_hook(&gc_heap);
+	h = gc_heap;
+	h.malloc = gc_heap_malloc;
+	h.realloc = gc_heap_realloc;
+	h.free = gc_heap_free;
+	(void)__os_alloc_set_hook(&h);
+	xtc_free(m);
+	_exit(99);   /* unreached */
+}
+
 static xtc_lockmgr_t *gc_mgr;
 static xtc_locker_t   gc_locker[3];
 
@@ -664,6 +717,11 @@ gc_child(int which)
 	case 15:
 		/* A fault in the recovery path of another is not contained. */
 		gc_one_proc(gc_fault_in_recovery);
+		break;
+	case 16:
+		/* A fault in a proc with the allocator's lock held, which the
+		 * guard does not contain: the dump must not wait for it. */
+		gc_one_proc(gc_fault_in_free);
 		break;
 	case 9: {
 		/* One thread faults, its dump blocks, and then it gets a
@@ -1085,6 +1143,32 @@ test_allocator_lock_held(const MunitParameter p[], void *d)
 #endif
 }
 
+/*
+ * A fault under a lock the dump's listing needs (here the allocator's,
+ * taken through the library) still ends the process: the listing waits on
+ * no lock then, and shows the loop and the proc all the same.
+ */
+static MunitResult
+test_library_lock_held(const MunitParameter p[], void *d)
+{
+	char buf[16384];
+	int st;
+	(void)p;
+	(void)d;
+#if defined(DUMP_SANITIZER)
+	return MUNIT_SKIP; /* the sanitizer owns SIGSEGV */
+#else
+	st = gc_run(16, buf, sizeof buf);
+	munit_logf(MUNIT_LOG_INFO, "status %#x, dump:\n%s", st, buf);
+	munit_assert_true(WIFSIGNALED(st));
+	munit_assert_int(WTERMSIG(st), ==, SIGSEGV);
+	munit_assert_not_null(strstr(buf, "*** xtc fatal signal 11 ***"));
+	munit_assert_not_null(strstr(buf, " procs=1 alive=1 "));
+	munit_assert_not_null(strstr(buf, "> running"));
+	return MUNIT_OK;
+#endif
+}
+
 static MunitTest tests[] = {
 	{ "/dump/basic",    test_dump_basic,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/crash_handler", test_crash_handler, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1097,6 +1181,7 @@ static MunitTest tests[] = {
 	{ "/concurrent_faults", test_concurrent_faults, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stalled_dump", test_stalled_dump, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/allocator_lock_held", test_allocator_lock_held, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/library_lock_held", test_library_lock_held, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 

@@ -61,9 +61,9 @@ struct xtc_mctx;
  * a Vectored Exception Handler restores the CONTEXT captured at
  * xtc_proc_recovery_arm() (no stack unwind).  Both paths are
  * runtime-verified on their hosts: a contained fault outside a
- * critical section unwinds the one proc and delivers DOWN to its
- * monitors; a fault inside a critical section escalates to process
- * abort (POSIX re-raise; Windows EXCEPTION_CONTINUE_SEARCH ->
+ * critical section and the library's own locks (below) unwinds the one
+ * proc and delivers DOWN to its monitors; one inside either escalates to
+ * process abort (POSIX re-raise; Windows EXCEPTION_CONTINUE_SEARCH ->
  * 0xC0000005), preserving PG's critical-section PANIC semantics.
  */
 /*
@@ -86,8 +86,10 @@ typedef struct xtc_recovery_buf xtc_recovery_buf_t;
  * (call once per loop thread for the alt stack; the handler is
  * installed once).  A thread that already has an alternate stack of at
  * least 16 KiB (ASan's, a language runtime's) keeps it.  A fault the
- * guard cannot contain (no proc, a critical section, a stack overflow)
- * goes to the handler the guard displaced -- an application's, a
+ * guard cannot contain (no proc, a critical section, a stack overflow, or
+ * one raised while the thread holds a lock of libxtc's or is inside its
+ * allocator, as in a callback documented to run under a lock: xtc_proc(3)
+ * lists them) goes to the handler the guard displaced -- an application's, a
  * sanitizer's, or xtc_crash_handler_install's (in either install order)
  * -- and then to the default action.  On Windows it registers a
  * Vectored Exception Handler.  Returns XTC_OK on success.

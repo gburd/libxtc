@@ -41,6 +41,7 @@
 #include "xtc_probes.h"
 #include <stdio.h>
 #include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -6141,14 +6142,15 @@ __xtc_fault_sig_install(int sig, const struct sigaction *act)
  * Process-wide fault handler.  The faulting coroutine is the faulting
  * thread's current proc (__current_proc is thread-local and set while
  * a proc runs), so we identify it with no extra bookkeeping.  If that
- * proc armed a recovery frame and is not inside a critical section we
- * contain the fault by siglongjmp'ing back to the frame
+ * proc armed a recovery frame and is not inside a critical section or
+ * a library lock we contain the fault by siglongjmp'ing back to the frame
  * (async-signal-safe); the proc then runs its cleanup and
  * xtc_exit_self, delivering DOWN to its monitors.  Otherwise the
  * fault escalates (__fault_escalate): the action the guard displaced
  * runs (a crash handler's dump, a sanitizer's report), then the default
  * disposition is restored and the signal re-raised so the whole process
- * dies (a torn critical section cannot be unwound).
+ * dies (a torn critical section cannot be unwound, and a library lock
+ * left held would block the next fiber that takes it, and its loop).
  *
  * On macOS the handler does not jump: it points the interrupted
  * context at __fault_landing and returns (__fault_land).
@@ -6323,6 +6325,8 @@ __xtc_fault_handler(int sig, siginfo_t *si, void *uctx)
 
 	if (!stack_overflow && p != NULL && p->recovery_armed &&
 	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0 &&
+	    (__xtc_unsafe_depth() == 0 ||
+	        XTC_DST_BUG(XTC_DST_BUG_FAULT_LOCKED)) &&
 	    !__recov_has_pre(p)) {
 #if defined(XTC_FAULT_LAND)
 		if (__fault_land(p, c, sig, uctx)) {
@@ -6362,8 +6366,9 @@ static volatile sig_atomic_t __fault_guard_installed_win;
  * from a VEH on a fiber stack).
  *
  * STACK_OVERFLOW is excluded (the guard page is gone; resuming is
- * unsafe) and escalates, as does any fault with no armed frame or
- * inside a critical section -- EXCEPTION_CONTINUE_SEARCH preserves the
+ * unsafe) and escalates, as does any fault with no armed frame, or
+ * inside a critical section or a library lock, as on POSIX:
+ * EXCEPTION_CONTINUE_SEARCH preserves the
  * process's default crash disposition (PG's PANIC).
  */
 /*
@@ -6425,7 +6430,7 @@ __xtc_veh(EXCEPTION_POINTERS *ep)
 	p = __current_proc;
 	if (p != NULL && p->recovery_armed &&
 	    xtc_atomic_load_i32(&p->crit_depth, xtc_mo_relaxed) == 0 &&
-	    !__recov_has_pre(p)) {
+	    __xtc_unsafe_depth() == 0 && !__recov_has_pre(p)) {
 		p->recovery_armed = 0;          /* one-shot */
 		p->fault_sig = __xtc_veh_code_to_signo(code);
 		p->recovery_fired = 1;          /* arm helper reads this */
@@ -8470,7 +8475,6 @@ xtc_inspect_loops(xtc_inspect_loop_fn cb, void *user)
 	return n;
 }
 
-#if defined(_WIN32)
 /*
  * Take m for the crash dump, or give up: a lock still held after a
  * hundred tries is likely one a faulted thread holds and will never
@@ -8484,16 +8488,16 @@ __crash_trylock(pthread_mutex_t *m)
 	for (i = 0; i < 100; i++) {
 		if (pthread_mutex_trylock(m) == 0)
 			return 1;
-		(void)SwitchToThread();
+		(void)sched_yield();
 	}
 	return 0;
 }
 
 /*
  * The crash dump's walk of the loops (loop_cb) or the procs (proc_cb),
- * for the Windows crash handler (dump.c): the walks of xtc_inspect_loops
- * and xtc_inspect_procs, without their heap buffer, and without waiting
- * on a lock.  A loop whose table it cannot lock is left out, and a proc
+ * for the crash handlers (dump.c): the walks of xtc_inspect_loops and
+ * xtc_inspect_procs, without their heap buffer, and without waiting on a
+ * lock.  A loop whose table it cannot lock is left out, and a proc
  * whose mailbox it cannot lock is shown without its mailbox counters
  * (mbox_cap 0, which a live proc's never is); the result counts both, or
  * is -1 when even the loop registry was busy.
@@ -8555,7 +8559,6 @@ __xtc_proc_crash_walk(xtc_inspect_loop_fn loop_cb, xtc_inspect_proc_fn proc_cb,
 	(void)pthread_mutex_unlock(&__lt_lock);
 	return skipped;
 }
-#endif /* _WIN32 */
 
 int
 xtc_proc_info(xtc_pid_t pid, xtc_proc_info_t *out)
