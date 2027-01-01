@@ -479,7 +479,8 @@ XTC_API int  xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
  * does): a certificate that chains to a trusted CA but names a
  * DIFFERENT host fails the handshake.  The name is only enforced when
  * the context verifies peers.  name is copied; NULL or "" clears it
- * (chain-only verification).  Must be called before xtc_tls_handshake.
+ * (chain-only verification).  Must be called before the handshake
+ * starts; later, with a name or NULL, it is XTC_E_INVAL.
  * Ignored (harmless) on a SERVER connection.  Implemented on the
  * OpenSSL, GnuTLS, wolfSSL and mbedTLS backends (before 1.50 only
  * OpenSSL checked the name; the others returned XTC_E_NOSYS); still

@@ -104,6 +104,7 @@ struct xtc_tls {
 	xtc_tls_ctx_t       *ctx;
 	int                  fd;
 	mbedtls_ssl_context  ssl;
+	int                  started;   /* the handshake has begun */
 	int                  wants_read;
 	int                  wants_write;
 };
@@ -582,6 +583,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name != NULL && name[0] == '\0')
 		name = NULL;
 	rc = mbedtls_ssl_set_hostname(&tls->ssl, name);
@@ -614,6 +617,7 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	xtc_tls_clear_wants(tls);
 
+	tls->started = 1;
 	rc = mbedtls_ssl_handshake(&tls->ssl);
 	if (rc == 0) {
 		/* REQUEST server (VERIFY_OPTIONAL): no certificate is fine,

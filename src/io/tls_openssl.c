@@ -135,6 +135,7 @@ struct xtc_tls {
 	int              ktls_sigpipe;     /* ktls on a socket without
 	                                    * SO_NOSIGPIPE: bracket the calls */
 	int              ssl_wpend;        /* an SSL_write wants a retry */
+	int              started;          /* the handshake has begun */
 };
 
 #include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
@@ -1179,6 +1180,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx != NULL && tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name == NULL || name[0] == '\0') {
 		(void)SSL_set_tlsext_host_name(tls->ssl, NULL);
 		/* Clear the name check (tls_set1_peername with NULL).
@@ -1237,6 +1240,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 static void
 tls_op_begin(xtc_tls_t *tls)
 {
+	tls->started = 1;
 	ERR_clear_error();
 	xtc_tls_clear_wants(tls);
 }

@@ -96,6 +96,7 @@ struct xtc_tls {
 	int               fd;
 	gnutls_session_t  session;
 	int               handshake_done;
+	int               started;       /* the handshake has begun */
 	char             *hostname;      /* expected peer name; NULL = none */
 	int               wants_read;
 	int               wants_write;
@@ -473,6 +474,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	len = (name != NULL) ? strlen(name) : 0;
 	if (len != 0) {
 		if (len > SIZE_MAX - 1)          /* len + 1 below must not wrap */
@@ -524,6 +527,7 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	xtc_tls_clear_wants(tls);
 
+	tls->started = 1;
 	rc = gnutls_handshake(tls->session);
 	if (rc == GNUTLS_E_SUCCESS) {
 		tls->handshake_done = 1;

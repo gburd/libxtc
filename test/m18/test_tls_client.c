@@ -823,6 +823,47 @@ connect_by_io(const char *expect, int read_first, int max)
     return rc;
 }
 
+/*
+ * A name given once the handshake has started is refused, and so is
+ * clearing one: the ClientHello is out, and a session saved here would say
+ * that the first name was checked.
+ */
+static void
+name_is_fixed_at_start(int max)
+{
+    xtc_tls_opts_t  opts = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t  *ctx = NULL;
+    xtc_tls_t      *tls = NULL;
+    int             sv[2];
+
+    opts.ca_file = NAME_CERT_PATH;
+    opts.max_version = max;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_CLIENT, &opts, &ctx), ==,
+                     XTC_OK);
+    munit_assert_int(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    munit_assert_int(set_nonblock(sv[1]), ==, 0);
+    munit_assert_int(xtc_tls_create(ctx, sv[1], &tls), ==, XTC_OK);
+    munit_assert_int(xtc_tls_set_hostname(tls, NAME_OTHER), ==, XTC_OK);
+    munit_assert_int(xtc_tls_handshake(tls), ==, XTC_E_AGAIN);
+    munit_assert_int(xtc_tls_set_hostname(tls, NAME_CERT), ==, XTC_E_INVAL);
+    munit_assert_int(xtc_tls_set_hostname(tls, NULL), ==, XTC_E_INVAL);
+    munit_assert_int(xtc_tls_set_hostname(tls, ""), ==, XTC_E_INVAL);
+    xtc_tls_destroy(tls);
+    xtc_tls_ctx_destroy(ctx);
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+}
+
+static MunitResult
+test_client_name_fixed_at_start(const MunitParameter params[], void *data)
+{
+    (void)params;
+    (void)data;
+    name_is_fixed_at_start(0);
+    name_is_fixed_at_start(XTC_TLS_VER_12);
+    return MUNIT_OK;
+}
+
 static MunitResult
 test_client_first_io_checks_name(const MunitParameter params[], void *data)
 {
@@ -1007,6 +1048,8 @@ static MunitTest tests[] = {
     { "/hostname_check",      test_client_hostname_check,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/default_verifies",    test_client_default_verifies,
+      suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+    { "/name_fixed_at_start", test_client_name_fixed_at_start,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
     { "/first_io_checks_name", test_client_first_io_checks_name,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
