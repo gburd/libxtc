@@ -42,8 +42,11 @@
  *	until its completion is taken, so each slot lists its undelivered
  *	ops (slot->ops).  A close first cancels the ops on its fd and runs
  *	once they have been delivered: a descriptor number is free for the
- *	next connection the moment it is closed.  An Isolate that ends
- *	cancels all of its ops, and its slot is free once they are gone.
+ *	next connection the moment it is closed.  For the same reason the
+ *	shard makes the close(2), not the courier, and only as it takes the
+ *	close off the list: an op on the next connection would otherwise
+ *	count as one on an fd that is closing.  An Isolate that ends cancels
+ *	all of its ops, and its slot is free once they are gone.
  */
 
 #ifndef _GNU_SOURCE
@@ -771,9 +774,9 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 			op_cancel(op);
 }
 
-/* The shard has taken op's completion: the op is over.  Starts the close
- * that waited for it, frees the slot of an ended Isolate with its last
- * op, and makes the courier idle. */
+/* The shard has taken op's completion: the op is over.  Closes the fd of
+ * a close, starts the close that waited for op, frees the slot of an
+ * ended Isolate with its last op, and makes the courier idle. */
 static void
 op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 {
@@ -784,6 +787,12 @@ op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 	while (*link != op)
 		link = &(*link)->op_next;
 	*link = op->op_next;
+	/* Off the list first: the number may be the next connection's from
+	 * here on. */
+	if (op->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE && !op->again) {
+		op->closed = 1;
+		(void)close(op->fd);
+	}
 	if (op->then != NULL && --op->then->n_before == 0)
 		courier_start(op->then);
 	if (meta->ops == NULL && meta->state == XTC_TNT_SLOT_FREE) {
@@ -1044,10 +1053,7 @@ courier_run_op(xtc_tnt_courier_arg_t *ca)
 		c.result = courier_recv(ca, &c);
 	else if (ca->kind == XTC_TNT_IO_TAG_SEND_COMPLETE)
 		c.result = courier_send(ca);
-	else if (!ca->again) {
-		ca->closed = 1;
-		(void)close(ca->fd);
-	}
+	/* A close is op_done()'s to make. */
 	if (ca->owned != NULL) {
 		__os_free(ca->owned);              /* io_send_owned: sent */
 		ca->owned = NULL;

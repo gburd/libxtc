@@ -26,6 +26,11 @@
  *	    in flight, in an arena of one slot.  Its successor starts, and
  *	    the peer reads only the first Isolate's bytes;
  *	  - STOP: a close staged in the turn that stops the system closes;
+ *	  - HUB: one Isolate accepts and serves many connections, every
+ *	    other one of which it closes at once, with nothing in flight
+ *	    at any close.  Each client gets its echo or the end of its
+ *	    connection, and no operation fails: one on a new connection
+ *	    does not count as one on the last that had its number;
  *	  - TIMERS: more timers than the completion ring holds fire at
  *	    once, and every one is delivered.
  *
@@ -43,6 +48,7 @@
 int main(void) { return 77; }
 #else
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
@@ -51,6 +57,8 @@ int main(void) { return 77; }
 #define BIG      (4u << 20)   /* more than a socketpair's buffers */
 #define PART     (1u << 20)   /* an Isolate's own send buffer */
 #define NTIMERS  5000         /* past the ring's 4096 */
+#define NHUB     16           /* HUB: clients a round */
+#define ROUNDS   200
 #define MS       1000000
 #define T_BOOT   0
 #define T_CONN   1
@@ -59,9 +67,9 @@ int main(void) { return 77; }
 #define TAG_HOLD (XTC_TNT_USER_TAG_BASE + 2)
 #define TAG_STOP (XTC_TNT_USER_TAG_BASE + 3)
 
-enum { SEND, RECV, SLOT, STOP, TIMERS, NCASES };
+enum { SEND, RECV, SLOT, STOP, HUB, TIMERS, NCASES };
 static const char *const names[] = { "SEND", "RECV", "SLOT", "STOP",
-	"TIMERS" };
+	"HUB", "TIMERS" };
 
 static int g_case;
 static uint64_t g_ctl;        /* the boot Isolate, once it ran */
@@ -70,6 +78,8 @@ static int g_closed;          /* CLOSE_COMPLETEs seen */
 static int g_canceled;        /* ops that ended with -ECANCELED */
 static int g_canceled_first;  /* such an op was delivered before a close */
 static int g_fired;
+static int g_lsn;             /* HUB: its listener, and what it did */
+static int g_accepted, g_served, g_failed;
 static int g_ready;           /* the shard's side is done: the client may
                                * read what it wrote above */
 static const char *g_fail;
@@ -188,6 +198,113 @@ conn_handler(void *self, xtc_tnt_message_t *msg)
 	return XTC_TNT_TRANSITION_WAIT_IO;
 }
 
+/* HUB: take the connections that wait, and refuse every other one. */
+static void
+hub_accept(void)
+{
+	int fd, i;
+
+	for (i = 0; i < 4 && (fd = accept(g_lsn, NULL, NULL)) >= 0; i++) {
+		(void)fcntl(fd, F_SETFL, O_NONBLOCK);
+		if (g_accepted++ % 2 == 0)
+			(void)xtc_tnt_submit_recv(fd);
+		else
+			(void)xtc_tnt_submit_close(fd);
+	}
+}
+
+static xtc_tnt_transition_t
+hub_init(void *self, const void *args, size_t n)
+{
+	(void)self; (void)args; (void)n;
+	xtc_tnt_register_timer(MS, TAG_GO);
+	return XTC_TNT_TRANSITION_WAIT_IO;
+}
+
+static xtc_tnt_transition_t
+hub_handler(void *self, xtc_tnt_message_t *msg)
+{
+	int fd = msg->body.io.fd;
+	int32_t n = msg->body.io.result;
+
+	(void)self;
+	if (msg->tag == TAG_GO) {
+		xtc_tnt_register_timer(MS, TAG_GO);
+	} else if (msg->tag == XTC_TNT_IO_TAG_RECV_COMPLETE && n > 0) {
+		(void)xtc_tnt_io_send_owned(fd, xtc_tnt_recv_take(msg),
+		    (size_t)n);
+	} else if (msg->tag != XTC_TNT_IO_TAG_CLOSE_COMPLETE) {
+		g_served += n > 0;
+		g_failed += n <= 0;
+		(void)xtc_tnt_submit_close(fd);
+	}
+	hub_accept();
+	return XTC_TNT_TRANSITION_WAIT_IO;
+}
+
+/* A listener on loopback, non-blocking. */
+static int
+hub_listen(struct sockaddr_in *sin)
+{
+	socklen_t len = sizeof *sin;
+
+	memset(sin, 0, sizeof *sin);
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if ((g_lsn = socket(AF_INET, SOCK_STREAM, 0)) < 0 ||
+	    bind(g_lsn, (struct sockaddr *)sin, len) != 0 ||
+	    getsockname(g_lsn, (struct sockaddr *)sin, &len) != 0 ||
+	    fcntl(g_lsn, F_SETFL, O_NONBLOCK) != 0)
+		return -1;
+	return listen(g_lsn, NHUB);
+}
+
+/* One round of clients: each sends a byte, and reads it back or the end
+ * of its connection. */
+static const char *
+hub_round(const struct sockaddr_in *sin)
+{
+	struct linger lg = { 1, 0 };   /* no TIME_WAIT */
+	struct pollfd p[NHUB];
+	const char *bad = NULL;
+	char b;
+	int i;
+
+	for (i = 0; i < NHUB; i++) {
+		p[i].fd = socket(AF_INET, SOCK_STREAM, 0);
+		p[i].events = POLLIN;
+		if (connect(p[i].fd, (const struct sockaddr *)sin,
+		        sizeof *sin) != 0)
+			return "a client could not connect";
+		(void)setsockopt(p[i].fd, SOL_SOCKET, SO_LINGER, &lg,
+		    sizeof lg);
+		(void)send(p[i].fd, "B", 1, MSG_NOSIGNAL);
+	}
+	for (i = 0; i < NHUB; i++) {
+		if (poll(&p[i], 1, bad == NULL ? 5000 : 0) <= 0)
+			bad = "a client had no answer and no end";
+		else if (read(p[i].fd, &b, 1) == 1 && b != 'B')
+			bad = "a client read another's byte";
+		(void)close(p[i].fd);
+	}
+	return bad;
+}
+
+static const char *
+hub_client(void)
+{
+	struct sockaddr_in sin;
+	const char *bad = NULL;
+	int i, hub = 0;
+
+	if (hub_listen(&sin) != 0)
+		return "the listener";
+	(void)xtc_tnt_spawn_on(0, T_CONN, &hub, sizeof hub);
+	for (i = 0; i < ROUNDS && bad == NULL; i++)
+		bad = hub_round(&sin);
+	return bad;
+}
+
 static xtc_tnt_transition_t
 timer_init(void *self, const void *args, size_t n)
 {
@@ -210,7 +327,7 @@ boot_init(void *self, const void *args, size_t n)
 	int i, nth = 0;
 
 	(void)self; (void)args; (void)n;
-	for (i = 0; i < (g_case == TIMERS ? NTIMERS : 1); i++)
+	for (i = 0; i < (g_case == TIMERS ? NTIMERS : g_case != HUB); i++)
 		(void)xtc_tnt_spawn(T_CONN, &nth, sizeof nth, NULL);
 	if (g_case == TIMERS)
 		xtc_tnt_register_timer(MS, TAG_HOLD);
@@ -298,6 +415,8 @@ client_run(void)
 		n = xtc_atomic_load_i32(&g_fired, xtc_mo_seq_cst);
 		printf("  TIMERS: %ld of %d fired\n", n, NTIMERS);
 		return n == NTIMERS ? NULL : "a timer was lost";
+	case HUB:
+		return hub_client();
 	default:
 		return NULL;
 	}
@@ -336,6 +455,7 @@ run_case(int which)
 
 	g_case = which;
 	g_closed = g_canceled = g_canceled_first = g_fired = g_ready = 0;
+	g_accepted = g_served = g_failed = 0;
 	g_fail = NULL;
 	xtc_atomic_store_u64(&g_ctl, 0, xtc_mo_seq_cst);
 	if (which == SLOT)
@@ -345,6 +465,10 @@ run_case(int which)
 		types[1].stride = 8;
 		types[1].init_fn = timer_init;
 		types[1].handler_fn = timer_handler;
+	}
+	if (which == HUB) {
+		types[1].init_fn = hub_init;
+		types[1].handler_fn = hub_handler;
 	}
 	spec.name = names[which];
 	spec.types = types;
@@ -361,6 +485,13 @@ run_case(int which)
 	(void)pthread_join(th, NULL);
 	if (which == STOP && fcntl(g_near[0], F_GETFD) >= 0)
 		g_fail = "a close staged with the stop did not close";
+	if (which == HUB) {
+		printf("  HUB: %d accepted, %d served, %d operations failed\n",
+		    g_accepted, g_served, g_failed);
+		if (g_fail == NULL && g_failed != 0)
+			g_fail = "an operation on a new connection failed";
+		(void)close(g_lsn);
+	}
 	if (which == SEND || which == RECV) {
 		(void)close(g_near[1]);
 		(void)close(g_far[1]);
