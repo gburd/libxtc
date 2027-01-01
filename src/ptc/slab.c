@@ -215,6 +215,14 @@ struct tls_mags {
 
 static void __tls_mags_retire(struct tls_mags *mags);
 
+/* Out of line: a magazine lookup's rare paths, inlined, made every
+ * lookup save six registers. */
+#if defined(_MSC_VER)
+#define SLAB_SLOW __declspec(noinline)
+#else
+#define SLAB_SLOW __attribute__((noinline, cold))
+#endif
+
 #if defined(_WIN32)
 /*
  * Windows: the runtime is a cooperative Win32-fiber scheduler, and
@@ -247,28 +255,24 @@ __slab_fls_init(void)
 	__slab_fls_index = FlsAlloc(__slab_fls_free);
 }
 
-/* Return this fiber's magazine table (allocated on first use), or NULL
- * if FLS or the allocation is unavailable (caller falls back to the
- * locked slow path). */
-static struct tls_mags *
-__win_fiber_mags(void)
+/* Allocate this fiber's magazine table, or NULL if FLS or the allocation
+ * is unavailable (caller falls back to the locked slow path). */
+SLAB_SLOW static struct tls_mags *
+__tls_mags_create(void)
 {
 	struct tls_mags *mags;
 	int rc;
 	(void)pthread_once(&__slab_fls_once, __slab_fls_init);
 	if (__slab_fls_index == FLS_OUT_OF_INDEXES)
 		return NULL;
-	mags = (struct tls_mags *)FlsGetValue(__slab_fls_index);
-	if (mags == NULL) {
-		__os_alloc_unowned_enter();   /* slab state, not a proc's */
-		rc = __os_calloc(1, sizeof *mags, (void **)&mags);
-		__os_alloc_unowned_leave();
-		if (rc != XTC_OK)
-			return NULL;
-		if (!FlsSetValue(__slab_fls_index, mags)) {
-			__os_free(mags);
-			return NULL;
-		}
+	__os_alloc_unowned_enter();   /* slab state, not a proc's */
+	rc = __os_calloc(1, sizeof *mags, (void **)&mags);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK)
+		return NULL;
+	if (!FlsSetValue(__slab_fls_index, mags)) {
+		__os_free(mags);
+		return NULL;
 	}
 	return mags;
 }
@@ -317,17 +321,15 @@ __slab_tls_key_init(void)
 	(void)pthread_key_create(&__slab_tls_key, __slab_tls_cleanup);
 }
 
-/* This thread's magazine table, allocated on first use with its
- * thread-exit destructor armed (the key's value is the table), or NULL
- * when either fails (the caller takes the locked slow path). */
-static struct tls_mags *
-__posix_thread_mags(void)
+/* Allocate this thread's magazine table and arm its thread-exit
+ * destructor (the key's value is the table).  NULL when either fails
+ * (the caller takes the locked slow path). */
+SLAB_SLOW static struct tls_mags *
+__tls_mags_create(void)
 {
-	struct tls_mags *mags = __tls_mags;
+	struct tls_mags *mags;
 	int rc;
 
-	if (XTC_LIKELY(mags != NULL))
-		return mags;
 	(void)pthread_once(&__slab_tls_once, __slab_tls_key_init);
 	/* On an exiting macOS thread the thread-local may be gone and the
 	 * table still there, waiting for the key's second run. */
@@ -496,7 +498,7 @@ __tls_mags_sweep(struct tls_mags *mags)
  * a thread that really uses more than TLS_MAGS caches does not pay for
  * one on every call.  Called with preemption held off, as __tls_mag_for.
  */
-static struct magazine *
+SLAB_SLOW static struct magazine *
 __tls_mag_claim(struct tls_mags *mags, const xtc_slab_t *cache)
 {
 	int i, pass;
@@ -521,14 +523,11 @@ XTC_HOT
 static struct magazine *
 __tls_mag_for(const xtc_slab_t *cache)
 {
-#if defined(_WIN32)
-	struct tls_mags *mags = __win_fiber_mags();
-#else
-	struct tls_mags *mags = __posix_thread_mags();
-#endif
+	struct tls_mags *mags = __my_mags();
 	int i;
 
-	if (mags == NULL) return NULL;
+	if (XTC_UNLIKELY(mags == NULL) && (mags = __tls_mags_create()) == NULL)
+		return NULL;
 	for (i = 0; i < TLS_MAGS; i++)
 		if (mags->e[i].id == cache->id)
 			return &mags->e[i].mag;
