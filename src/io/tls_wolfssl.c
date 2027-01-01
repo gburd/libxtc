@@ -630,6 +630,15 @@ xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 		return XTC_E_INVAL;
 	if ((sess = wolfSSL_d2i_SSL_SESSION(NULL, &p, (long)len)) == NULL)
 		return XTC_E_INVAL;
+#if defined(OPENSSL_ALL) || defined(WOLFSSL_NGINX) || defined(WOLFSSL_HAPROXY)
+	/*
+	 * Offer the ticket with an empty session ID (RFC 5077, 3.4).  With
+	 * one in the hello, wolfSSL's TLS 1.2 client takes the server to
+	 * have resumed whenever the session holds a ticket, and fails the
+	 * handshake when the server could not open it and ran a full one.
+	 */
+	(void)wolfSSL_SESSION_set1_id(sess, (const unsigned char *)"", 0);
+#endif
 	ok = wolfSSL_set_session(tls->ssl, sess) == WOLFSSL_SUCCESS;
 	wolfSSL_SESSION_free(sess);
 	return ok ? XTC_OK : XTC_E_INVAL;

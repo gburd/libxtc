@@ -16,7 +16,7 @@
  *	contexts resume each other's tickets (the multi-process case the
  *	report asks for).
  *
- *	Eight cases:
+ *	The cases:
  *	  default_does_not_resume   tickets off: the second connection runs
  *	                            a full handshake (this is the fail-safe
  *	                            half of the opt-in, and it is what 2.4
@@ -34,6 +34,9 @@
  *	                            under the key its name selects runs a
  *	                            full handshake, not a resumption and
  *	                            not an error
+ *	  restarted_server          a ticket from a server that has since
+ *	                            restarted, with a new key or with
+ *	                            tickets off, runs a full handshake
  *	  ticket_keys_args          the argument contract of
  *	                            xtc_tls_ctx_set_ticket_keys
  *	  session_api_args          the argument contract of session_get /
@@ -795,6 +798,42 @@ test_forged_ticket_refused(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A client keeps its ticket across a server restart.  The new server
+ * cannot open it, because its key is new or it issues no tickets at all,
+ * and the client must then get a full handshake, never a failed one.
+ */
+static MunitResult
+test_restarted_server(const MunitParameter p[], void *d)
+{
+	xtc_tls_ctx_t *s1 = NULL, *s2 = NULL, *cc = NULL;
+	struct conn_result r1, r2;
+	unsigned char sess[8192];
+	int i, max;
+
+	(void)p; (void)d;
+	for (i = 0; i < 4; i++) {
+		max = i & 1 ? XTC_TLS_VER_12 : 0;
+		if (server_ctx_max(3600, 0, max, &s1) != XTC_OK)
+			return MUNIT_SKIP;
+		munit_assert_int(client_ctx_max(3600, max, &cc), ==, XTC_OK);
+		one_conn(s1, cc, NULL, 0, sess, sizeof sess, &r1);
+		munit_assert_int(r1.rc, ==, XTC_OK);
+		xtc_tls_ctx_destroy(s1);
+
+		if (r1.saved_rc == XTC_OK && r1.saved_len > 0) {
+			munit_assert_int(server_ctx_max(i & 2 ? 0 : 3600, 0,
+			    max, &s2), ==, XTC_OK);
+			one_conn(s2, cc, sess, r1.saved_len, NULL, 0, &r2);
+			munit_assert_int(r2.rc, ==, XTC_OK);
+			assert_not_resumed(&r2, "a restarted server");
+			xtc_tls_ctx_destroy(s2);
+		}
+		xtc_tls_ctx_destroy(cc);
+	}
+	return MUNIT_OK;
+}
+
 /* The argument contract of xtc_tls_ctx_set_ticket_keys. */
 static MunitResult
 test_ticket_keys_args(const MunitParameter p[], void *d)
@@ -937,6 +976,8 @@ static MunitTest tests[] = {
 	{ "/rotation_keeps_previous", test_rotation_keeps_previous,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/forged_ticket_refused", test_forged_ticket_refused,
+	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/restarted_server", test_restarted_server,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ticket_keys_args", test_ticket_keys_args,
 	  suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
