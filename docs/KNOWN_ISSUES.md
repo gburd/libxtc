@@ -9,9 +9,10 @@ permalink: /reference/known-issues/
 ## FIXED (main): beside a fiber that computes, I/O and timers waited for 64 of its runs
 
 Reported from PostgreSQL running on libxtc, where a query that
-computes yields about every 10 ms.  A query on the same loop that
-wrote a temporary file got 12 kB/s, and cancelling it took over a
-minute in 11 of 36 runs.
+computes calls `xtc_yield` when its 10 ms budget is used up, as
+xtc_async.h recommends.  One such query made the other sessions on its
+loop answer about 2 queries per second instead of 34,000, and a query
+that wrote a temporary file there could not be cancelled within 40 s.
 
 A loop polls for I/O and fires due timers when its run queue is empty.
 A fiber that computes and yields keeps the queue from being empty, and
@@ -43,18 +44,25 @@ Linux with the coarse clock left out.
 
 What remains.  A run is never interrupted, so each file operation
 still takes one run of the computing fiber, or one of each when there
-are several.  At the rates measured, 256 MB in 8 kB blocks takes 5.5
-minutes beside one fiber with 10 ms runs, and 22 minutes beside four.
-A process that writes that much and should stop when asked needs a
-check in its own loop, or larger writes (in 128 kB blocks, 20 s beside
-one).  And when runs
+are several.  At the rates measured, 10,000 writes take 100 s beside
+one fiber with 10 ms runs (of 8 kB or of 128 kB alike) and 400 s beside
+four.  And when runs
 turn from short to long the first poll can come 8 runs late: 70 ms in
 the worst case seen with 10 ms runs (200 ms before), or 20 ms with a
 yield budget.
 
+Migratable fibers, preemption ticks, involuntary preemption, and a
+build with `--enable-sched-policy` were starved in the same way and
+are served in the same way now (each run on io_uring and on epoll).  A
+program that worked around the defect by waiting on an fd that is
+always ready, instead of calling `xtc_yield`, should stop: beside one
+such fiber on io_uring, writes and sleeps get half of what they get
+beside one that yields.
+
 `test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
-take beside 10 ms runs; before the fix they took 621 on io_uring, and
-the sleeps 620 on epoll, against a bound of 80.  `test_sim_fd_ready`
+take beside 10 ms runs, with and without a yield budget.  Before the
+fix the sleeps took 605 on io_uring and 604 on epoll, against a bound
+of 30; now they take 10 or 11.  `test_sim_fd_ready`
 checks under the simulator that a ready fd and a due timer are served
 when the run they came due in ends (planted bugs 310 and 311).  No
 other simulator test's output changed.  lts/2.9 and lts/2.1 have the

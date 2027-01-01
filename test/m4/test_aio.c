@@ -36,6 +36,7 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_async.h"     /* xtc_yield_if_due */
 #include "xtc_fs.h"
 #include "xtc_loop.h"
 #include "xtc_proc.h"
@@ -465,43 +466,41 @@ test_aio_timer_churn(const MunitParameter p[], void *d)
 
 /*
  * A loop whose fiber computes for BUSY_RUN_NS at a time still polls after
- * each such run, not after 64 of them: a fiber that writes a file and one
- * that sleeps 1 ms at a time both make a step per run, or close to it.
- * Polled by count alone each step took 64 runs, 0.64 s (from a report:
- * a query that spilled to disk beside one that computed wrote 12 kB/s and
- * took over a minute to cancel).  Counted in runs, not in time, so that a
- * slow host does not matter; the bound leaves a step four times the one
- * or two runs it takes.
+ * such a run, not after 64 of them: a fiber that writes a file and one that
+ * sleeps 1 ms at a time both make a step every run or two.  Polled by count
+ * alone each step took 64 runs, 0.64 s (from a report: a query that spilled
+ * to disk beside one that computed wrote 12 kB/s and took over a minute to
+ * cancel).
+ *
+ * The fiber makes BUSY_SHORT short runs first, so that the loop has stopped
+ * looking at the clock after each run and has to notice that they turn
+ * long, which takes it up to 8 runs.  On the second pass the loop has a
+ * yield budget, which it notices by another way, and the fiber computes
+ * until xtc_yield_if_due() yields for it, as the report's did.
+ *
+ * Progress is counted in runs, not in time, so a slow host does not matter.
+ * A write may need the disk or a pool thread as well, so its bound is wide;
+ * a sleep needs only the loop.
  */
-#define BUSY_RUN_NS  (10LL * 1000 * 1000)
-#define BUSY_STEPS   10
-#define BUSY_MAX     (2 * 4 * BUSY_STEPS)
-static int g_busy_left;
+#define BUSY_SHORT    2000
+#define BUSY_RUN_NS   (10LL * 1000 * 1000)
+#define BUSY_STEPS    10
+#define BUSY_MAX_WR   80   /* runs for all the writes */
+#define BUSY_MAX_SL   30   /* and for all the sleeps: 10 to 20 */
+#define BUSY_BOUND_NS (30LL * 1000 * 1000 * 1000)
+static int g_busy_left, g_busy_budget, g_busy_fd;
 static int g_busy_runs, g_busy_wrote_at, g_busy_slept_at;
-
-static void
-busy_compute(void *arg)
-{
-	int64_t t0;
-	(void)arg;
-	while (g_busy_left > 0 && g_busy_runs < 16 * BUSY_MAX) {
-		t0 = xtc_clock_mono();
-		while (xtc_clock_mono() - t0 < BUSY_RUN_NS)
-			;
-		g_busy_runs++;
-		xtc_yield();
-	}
-}
 
 static void
 busy_writer(void *arg)
 {
-	int fd = *(int *)arg, i, ok = 1;
+	int i, ok = 1;
 	unsigned char buf[8192];
 	size_t n = 0;
+	(void)arg;
 	memset(buf, 0x5a, sizeof buf);
 	for (i = 0; i < BUSY_STEPS && ok; i++)
-		ok = xtc_aio_pwrite(fd, buf, sizeof buf,
+		ok = xtc_aio_pwrite(g_busy_fd, buf, sizeof buf,
 		    (int64_t)i * (int64_t)sizeof buf, &n) == XTC_OK &&
 		    n == sizeof buf;
 	g_busy_wrote_at = ok ? g_busy_runs : -1;
@@ -519,43 +518,64 @@ busy_sleeper(void *arg)
 	g_busy_left--;
 }
 
+static void
+busy_compute(void *arg)
+{
+	xtc_loop_t *loop = arg;
+	int64_t t0, start;
+	int i;
+
+	for (i = 0; i < BUSY_SHORT; i++)
+		xtc_yield();
+	munit_assert_int(xtc_proc_spawn(loop, busy_writer, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, busy_sleeper, NULL, NULL, NULL),
+	    ==, XTC_OK);
+	start = xtc_clock_mono();
+	while (g_busy_left > 0 && xtc_clock_mono() - start < BUSY_BOUND_NS) {
+		if (g_busy_budget) {
+			g_busy_runs += xtc_yield_if_due();
+			continue;
+		}
+		t0 = xtc_clock_mono();
+		while (xtc_clock_mono() - t0 < BUSY_RUN_NS)
+			;
+		g_busy_runs++;
+		xtc_yield();
+	}
+}
+
 static MunitResult
 test_aio_busy_runs(const MunitParameter p[], void *d)
 {
 	xtc_loop_t *loop = NULL;
 	char tmpdir[512], tmpl[600];
-	int fd, budget;
 	(void)p; (void)d;
 
 	munit_assert_int(xtc_fs_tmpdir(tmpdir, sizeof tmpdir), ==, XTC_OK);
-	/* Without and with a yield budget, which takes another clock path. */
-	for (budget = 0; budget < 2; budget++) {
+	for (g_busy_budget = 0; g_busy_budget < 2; g_busy_budget++) {
 		snprintf(tmpl, sizeof tmpl, "%s/xtc_aio4_XXXXXX", tmpdir);
-		fd = mkstemp(tmpl);
-		munit_assert_int(fd, >=, 0);
+		g_busy_fd = mkstemp(tmpl);
+		munit_assert_int(g_busy_fd, >=, 0);
 		g_busy_left = 2;
 		g_busy_runs = 0;
 		g_busy_wrote_at = g_busy_slept_at = -1;
 		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
-		if (budget)
+		if (g_busy_budget)
 			xtc_loop_set_yield_budget(loop, BUSY_RUN_NS);
-		munit_assert_int(xtc_proc_spawn(loop, busy_compute, NULL, NULL,
-		    NULL), ==, XTC_OK);
-		munit_assert_int(xtc_proc_spawn(loop, busy_writer, &fd, NULL,
-		    NULL), ==, XTC_OK);
-		munit_assert_int(xtc_proc_spawn(loop, busy_sleeper, NULL, NULL,
+		munit_assert_int(xtc_proc_spawn(loop, busy_compute, loop, NULL,
 		    NULL), ==, XTC_OK);
 		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
 		xtc_loop_destroy(loop);
-		close(fd);
+		close(g_busy_fd);
 		unlink(tmpl);
 		munit_logf(MUNIT_LOG_INFO, "budget %d: %d writes in %d runs, "
-		    "%d sleeps in %d runs", budget, BUSY_STEPS,
+		    "%d sleeps in %d runs", g_busy_budget, BUSY_STEPS,
 		    g_busy_wrote_at, BUSY_STEPS, g_busy_slept_at);
+		munit_assert_int(g_busy_left, ==, 0);
 		munit_assert_int(g_busy_wrote_at, >=, 0);
-		munit_assert_int(g_busy_wrote_at, <=, BUSY_MAX);
-		munit_assert_int(g_busy_slept_at, >=, 0);
-		munit_assert_int(g_busy_slept_at, <=, BUSY_MAX);
+		munit_assert_int(g_busy_wrote_at, <=, BUSY_MAX_WR);
+		munit_assert_int(g_busy_slept_at, <=, BUSY_MAX_SL);
 	}
 	return MUNIT_OK;
 }
