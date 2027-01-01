@@ -418,6 +418,31 @@ caller that stores them protects them as it would a credential.
 With TLS 1.3 the server may send its ticket just after the handshake
 completes, so fetch the session after the first read rather than
 immediately.
+.Pp
+A resumed handshake shows no certificate, so nothing in it checks the
+server again.
+A client therefore offers a saved session only if it was saved under the
+checks the new connection would make: the same
+.Fn xtc_tls_set_hostname
+name, and a context with the same
+.Va verify_peer_mode ,
+.Va ca_file ,
+CRL settings, and
+.Va cert_file .
+Otherwise
+.Fn xtc_tls_session_set
+still returns
+.Dv XTC_OK
+and the handshake is a full one.
+The platform trust store, used when
+.Va ca_file
+is
+.Dv NULL ,
+is not compared.
+Bytes that do not begin as the backend's saved sessions do, which
+includes one saved by 2.9.1 or earlier, are
+.Dv XTC_E_INVAL .
+.Pp
 Whether a given handshake resumed is
 .Fn xtc_tls_session_reused ,
 which a caller should check rather than assume.
@@ -451,6 +476,16 @@ Loading the same keys into several server processes behind one address
 is how they resume each other's tickets.
 Without that, each process generates its own key and a client that lands
 on a different process cannot resume.
+The processes must also have the same role, verify mode,
+.Va cert_file ,
+.Va ca_file ,
+and CRL settings.
+What counts is the contents of the files, not their paths.
+A server resumes only a session from a context that would have made the
+same checks, so a client that proved nothing to one listener cannot use
+its session to skip the client certificate another one requires.
+A client that offers such a session gets a full handshake, as it does
+once after a certificate or a CA file is replaced.
 .Ss Security
 A ticket key encrypts session state that the client holds and replays,
 so it is as sensitive as the private key for the sessions it covers:

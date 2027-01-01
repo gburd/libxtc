@@ -423,6 +423,10 @@ XTC_API void xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx);
  * other's tickets: give every process the same keys.  Without that each
  * process has its own randomly generated key (whatever the backend
  * chose) and a client that lands on a different process cannot resume.
+ * The processes must also have the same role, verify mode, cert_file,
+ * ca_file, and CRL settings (the files' contents count, not their
+ * paths): a session is resumed only by a context that would have made
+ * the same checks, and any other runs a full handshake.
  * The keys are secret key material: derive or distribute them the way
  * you would a private key, and never log them.  NB: bytes 0..15, the
  * key NAME, are the exception -- a server puts them in the clear in
@@ -470,8 +474,8 @@ XTC_API int  xtc_tls_session_reused(const xtc_tls_t *tls);
  * so a caller that persists them must protect them as it would a
  * credential, and should honour opts.session_tickets as their expiry.
  *
- * XTC_E_NOTFOUND when there is no session to save (no handshake, a
- * server connection, or resumption off); XTC_E_RANGE when buf is too
+ * XTC_E_NOTFOUND when there is no session to save (no completed
+ * handshake, a server connection, or resumption off); XTC_E_RANGE when buf is too
  * small (*out_len then holds the size needed); XTC_E_INVAL on a NULL
  * argument; XTC_E_NOSYS on a backend without this call.
  *
@@ -486,11 +490,20 @@ XTC_API int  xtc_tls_session_get(const xtc_tls_t *tls, void *buf,
  * before xtc_tls_handshake.  Whether the server accepts is its decision:
  * check xtc_tls_session_reused afterwards, and expect a full handshake
  * when the ticket has expired, its key is gone, or the server does not
- * resume.  A session from a different server, or one the backend cannot
- * parse, is XTC_E_INVAL.
+ * resume.
+ *
+ * A resumed handshake shows no certificate, so nothing in it checks the
+ * server again.  The session is therefore offered only if it was saved
+ * under the checks this connection would make: the same
+ * xtc_tls_set_hostname name, given before or after this call, and a
+ * context with the same verify mode, ca_file, CRL settings, and
+ * cert_file.  Otherwise the call is still XTC_OK and the handshake is a
+ * full one.  The platform trust store, used when ca_file is NULL, is not
+ * compared.
  *
  * XTC_E_INVAL (NULL / empty, a SERVER connection, the handshake already
- * started, or bytes this backend does not recognise); XTC_E_NOSYS on a
+ * started, or bytes that do not begin as this backend's saved sessions
+ * do, which includes one saved by 2.9.1 or earlier); XTC_E_NOSYS on a
  * backend without this call.
  *
  * @context ANY

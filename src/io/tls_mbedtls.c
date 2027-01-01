@@ -84,6 +84,9 @@
 #include <mbedtls/ssl_ticket.h>   /* session resumption (2.5) */
 #endif
 
+#define XTC_TLS_SESS_TAG "xtm1"   /* marks this backend's saved sessions */
+#include "tls_common.h"
+
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
  * ----------------------------------------------------------------------- */
@@ -100,6 +103,7 @@ struct xtc_tls_ctx {
 	int                       have_ca;
 	char                    **alpn;
 	xtc_tls_verify_mode_t     verify;   /* resolved; never DEFAULT */
+	unsigned char             trust[XTC_TLS_ID_LEN]; /* see tls_common.h */
 #if defined(MBEDTLS_SSL_TICKET_C)
 	/* Session resumption (2.5).  The ticket context holds the key the
 	 * server encrypts tickets with; mbedtls_ssl_conf_session_tickets_cb
@@ -115,11 +119,10 @@ struct xtc_tls {
 	xtc_tls_ctx_t       *ctx;
 	int                  fd;
 	mbedtls_ssl_context  ssl;
+	struct xtc_tls_offer offer;   /* a CLIENT's saved session */
 	int                  wants_read;
 	int                  wants_write;
 };
-
-#include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 /* -------------------------------------------------------------------------
  * Transport BIO callbacks.
@@ -390,6 +393,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
+	xtc_tls_trust_id(c->trust, role, c->verify, opts);
 	mbedtls_ssl_config_init(&c->conf);
 	mbedtls_x509_crt_init(&c->cert);
 	mbedtls_pk_init(&c->pkey);
@@ -524,6 +528,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 done:
 	/* Session resumption (2.5, report 29.5).  Off unless asked; after
 	 * `done:` so a NULL opts lands here too. */
+	xtc_tls_trust_settle(c->trust, role, c->verify, opts);
 	if ((rc = mbed_apply_resumption(c, opts)) != XTC_OK)
 		goto fail;
 	*out = c;
@@ -592,17 +597,12 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 	 * mbedTLS's own grace period rather than one the caller names.  So
 	 * only the single-key form is honoured; the two-key form would
 	 * promise a caller-controlled previous key this backend cannot give.
-	 *
-	 * The 48-byte unit splits as this API documents: 16 bytes of key
-	 * name, then the 32-byte key, which is exactly what AES-256-GCM (the
-	 * cipher mbed_apply_resumption set up) needs.  The trailing 16 bytes
-	 * are the HMAC key of OpenSSL's layout, which mbedTLS's AEAD does
-	 * not use.
 	 */
 	if (len != XTC_TLS_TICKET_KEY_LEN)
 		return XTC_E_NOSYS;
 	{
-		const unsigned char *k = keys;
+		unsigned char seal[XTC_TLS_SEAL_LEN];
+		int bad;
 		/*
 		 * mbedTLS's key NAME is its own size, and
 		 * mbedtls_ssl_ticket_rotate's documented contract is that
@@ -611,17 +611,23 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 		 * 3.6, not this API's 16.  Passing 16 made the rotation fail,
 		 * so two contexts given one shared key did not resume each
 		 * other (caught in testing).  Take the first
-		 * MBEDTLS_SSL_TICKET_KEY_NAME_BYTES of the unit's 16-byte name
-		 * and the 32-byte encryption key after it, which is what
-		 * AES-256-GCM (mbed_apply_resumption's cipher) needs; the
-		 * unit's trailing MAC key belongs to OpenSSL's layout, which
-		 * an AEAD does not use.  Two processes given the same 80 bytes
-		 * derive the same mbedTLS key, which is what the shared-key
-		 * case needs.
+		 * MBEDTLS_SSL_TICKET_KEY_NAME_BYTES of the unit's 16-byte
+		 * name.
+		 *
+		 * The 32-byte AES-256-GCM key comes from the whole unit and
+		 * the context's trust id.  mbedTLS resumes a TLS 1.2 ticket
+		 * without checking for a client certificate again, so a
+		 * ticket from a context that checks less must not open here.
+		 * Two processes with the same unit and the same settings
+		 * derive the same key, which is what the shared-key case
+		 * needs.
 		 */
-		if (mbedtls_ssl_ticket_rotate(&ctx->ticket, k,
-		    MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, k + 16, 32,
-		    ctx->ticket_life) != 0)
+		xtc_tls_seal_key(ctx->trust, keys, seal);
+		bad = mbedtls_ssl_ticket_rotate(&ctx->ticket, keys,
+		    MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, seal, 32,
+		    ctx->ticket_life) != 0;
+		xtc_tls_wipe(seal, sizeof seal);
+		if (bad)
 			return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
@@ -664,8 +670,15 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 	}
 	/* A NULL buffer asks for the size; mbedTLS reports it through
 	 * BUFFER_TOO_SMALL with *need set. */
-	rc = mbedtls_ssl_session_save(&sess, buf, buflen, &need);
-	*out_len = need;
+	if (buflen < XTC_TLS_SESS_TAG_LEN)
+		rc = mbedtls_ssl_session_save(&sess, NULL, 0, &need);
+	else
+		rc = mbedtls_ssl_session_save(&sess,
+		    (unsigned char *)buf + XTC_TLS_SESS_TAG_LEN,
+		    buflen - XTC_TLS_SESS_TAG_LEN, &need);
+	if (rc == 0)
+		xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf);
+	*out_len = XTC_TLS_SESS_TAG_LEN + need;
 	mbedtls_ssl_session_free(&sess);
 	if (rc == MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL)
 		return XTC_E_RANGE;
@@ -679,23 +692,32 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 int
 xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 {
-	mbedtls_ssl_session sess;
-	int rc;
-
 	if (tls == NULL || session == NULL || len == 0)
 		return XTC_E_INVAL;
 	if (tls->ctx == NULL || tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_INVAL;
-	mbedtls_ssl_session_init(&sess);
-	if (mbedtls_ssl_session_load(&sess, session, len) != 0) {
+	return xtc_tls_offer_set(&tls->offer, session, len);
+}
+
+/* Start the handshake with the saved session, if this connection may use
+ * it (see struct xtc_tls_offer). */
+static void
+offer_session(struct xtc_tls *tls)
+{
+	mbedtls_ssl_session sess;
+	const unsigned char *p;
+	size_t len = 0;
+
+	p = xtc_tls_offer_take(&tls->offer, tls->ctx->trust, &len);
+	if (p != NULL) {
+		/* mbedtls_ssl_set_session copies what it needs, so the local
+		 * session is ours to free either way. */
+		mbedtls_ssl_session_init(&sess);
+		if (mbedtls_ssl_session_load(&sess, p, len) == 0)
+			(void)mbedtls_ssl_set_session(&tls->ssl, &sess);
 		mbedtls_ssl_session_free(&sess);
-		return XTC_E_INVAL;
 	}
-	/* mbedtls_ssl_set_session copies what it needs, so the local
-	 * session is ours to free either way. */
-	rc = mbedtls_ssl_set_session(&tls->ssl, &sess);
-	mbedtls_ssl_session_free(&sess);
-	return rc == 0 ? XTC_OK : XTC_E_INVAL;
+	xtc_tls_offer_drop(&tls->offer);
 }
 
 /* -------------------------------------------------------------------------
@@ -797,8 +819,10 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	if (name != NULL && name[0] == '\0')
 		name = NULL;
 	rc = mbedtls_ssl_set_hostname(&tls->ssl, name);
-	if (rc == 0)
+	if (rc == 0) {
+		xtc_tls_offer_name(&tls->offer, name);
 		return XTC_OK;
+	}
 	return (rc == MBEDTLS_ERR_SSL_ALLOC_FAILED) ? XTC_E_NOMEM
 	                                            : XTC_E_INVAL;
 }
@@ -818,6 +842,7 @@ xtc_tls_destroy(xtc_tls_t *tls)
 		return;
 	__xtc_tls_fd_unbind(tls->fd, tls);
 	mbedtls_ssl_free(&tls->ssl);
+	xtc_tls_offer_drop(&tls->offer);
 	__os_free(tls);
 }
 
@@ -835,6 +860,8 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	xtc_tls_clear_wants(tls);
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	rc = mbedtls_ssl_handshake(&tls->ssl);
 	if (rc == 0) {
 		/* REQUEST server (VERIFY_OPTIONAL): no certificate is fine,
@@ -867,6 +894,8 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 	*out_n           = 0;
 	xtc_tls_clear_wants(tls);
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	rc = mbedtls_ssl_read(&tls->ssl, (unsigned char *)buf, buflen);
 	if (rc == 0 && buflen > 0)
 		return XTC_E_IO;   /* transport EOF without close_notify */
@@ -893,6 +922,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 	*out_n           = 0;
 	xtc_tls_clear_wants(tls);
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	rc = mbedtls_ssl_write(&tls->ssl, (const unsigned char *)buf, buflen);
 	if (rc >= 0) {
 		*out_n = (size_t)rc;

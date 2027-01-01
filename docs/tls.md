@@ -181,9 +181,9 @@ installed.  TLS objects are not charged to `xtc_res`.
 - **SNI and ALPN** are supported: `xtc_tls_set_hostname` on a client,
   `xtc_tls_ctx_set_sni_cb` on a server, `opts.alpn_protos` on both, and
   `xtc_tls_get_alpn_selected` after the handshake.
-- **Session resumption and TLS 1.3 0-RTT** are not supported: the API
-  has no call for either, and the OpenSSL backend turns session
-  tickets and the session cache off.
+- **Session resumption** is off by default; `opts.session_tickets` and
+  `opts.session_cache_size` turn it on (see xtc_tls(3)).  **TLS 1.3
+  0-RTT** is not supported: the API has no call for it.
 - **BoringSSL** is not vendored; `--with-tls=boringssl` builds the
   OpenSSL-API backend against a BoringSSL the caller points
   `CPPFLAGS` at.

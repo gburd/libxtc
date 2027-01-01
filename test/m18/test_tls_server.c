@@ -1731,22 +1731,19 @@ run_command(void *cmd)
 }
 
 /* Serve one `openssl s_client' run with the extra arguments `args' from
- * a context made of `o'.  Returns the server's handshake rc. */
+ * `ctx'.  Returns the server's handshake rc. */
 static int
-serve_s_client(const xtc_tls_opts_t *o, const char *args)
+serve_s_client_ctx(xtc_tls_ctx_t *ctx, const char *args)
 {
-    xtc_tls_ctx_t *ctx = NULL;
     xtc_tls_t     *tls = NULL;
     struct pollfd  pfd;
     pthread_t      tid;
     char           cmd[1024];
     int            lfd, fd, port, rc;
 
-    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
-                     XTC_OK);
     lfd = listen_loopback(&port);
     (void)snprintf(cmd, sizeof cmd,
-                   "openssl s_client -tls1_2 -ign_eof "
+                   "openssl s_client -ign_eof "
                    "-connect 127.0.0.1:%d %s </dev/null >/dev/null 2>&1",
                    port, args);
     munit_assert_int(pthread_create(&tid, NULL, run_command, cmd), ==, 0);
@@ -1763,6 +1760,21 @@ serve_s_client(const xtc_tls_opts_t *o, const char *args)
     close(fd);
     close(lfd);
     (void)pthread_join(tid, NULL);
+    return rc;
+}
+
+/* The same at TLS 1.2, from a context made of `o' for this one client. */
+static int
+serve_s_client(const xtc_tls_opts_t *o, const char *args)
+{
+    xtc_tls_ctx_t *ctx = NULL;
+    char           all[800];
+    int            rc;
+
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, o, &ctx), ==,
+                     XTC_OK);
+    (void)snprintf(all, sizeof all, "-tls1_2 %s", args);
+    rc = serve_s_client_ctx(ctx, all);
     xtc_tls_ctx_destroy(ctx);
     return rc;
 }
@@ -1813,6 +1825,73 @@ test_server_session_id_scope(const MunitParameter params[], void *data)
                    "grep -q 'session ticket:'", sess);
     munit_assert_int(system(args), !=, 0);
     (void)unlink(sess);
+    return MUNIT_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * test_server_sni_session_scope:
+ *   An SNI swap keeps the listener's session cache and ticket keys, so a
+ *   session the listener's own context gave a client reaches the tenant's
+ *   too.  The tenant requires a client certificate and must still get
+ *   one.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_sni_session_scope(const MunitParameter params[], void *data)
+{
+    static const char *const ver[] = { "-tls1_2", "-tls1_3" };
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+    char sess[300], args[900];
+    int i;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    o.session_tickets = 300;
+    o.session_cache_size = 100;
+    if (xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx) != XTC_OK)
+        return MUNIT_SKIP;   /* no settable session cache */
+    if (xtc_tls_ctx_set_sni_cb(ctx, sni_selector, NULL) != XTC_OK) {
+        xtc_tls_ctx_destroy(ctx);
+        return MUNIT_SKIP;   /* no context selection */
+    }
+    o.cert_file = TEST_SNI_CERT;
+    o.key_file  = TEST_SNI_KEY;
+    o.ca_file   = TEST_CLI_CERT;
+    o.verify_peer_mode = XTC_TLS_VERIFY_REQUIRE;
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &g_sni_alt_ctx),
+                     ==, XTC_OK);
+
+    (void)snprintf(sess, sizeof sess, "%s.sess", TEST_CERT_PATH);
+    for (i = 0; i < 2; i++) {
+        (void)unlink(sess);
+        (void)snprintf(args, sizeof args,
+                       "%s -servername other.example -sess_out %s", ver[i],
+                       sess);
+        munit_assert_int(serve_s_client_ctx(ctx, args), ==, XTC_OK);
+        munit_assert_int(access(sess, R_OK), ==, 0);
+
+        /* The controls: the tenant takes a client with its certificate
+         * and refuses one without. */
+        (void)snprintf(args, sizeof args,
+                       "%s -servername " SNI_HOSTNAME " -cert %s -key %s",
+                       ver[i], TEST_CLI_CERT, TEST_CLI_KEY);
+        munit_assert_int(serve_s_client_ctx(ctx, args), ==, XTC_OK);
+        (void)snprintf(args, sizeof args, "%s -servername " SNI_HOSTNAME,
+                       ver[i]);
+        munit_assert_int(serve_s_client_ctx(ctx, args), !=, XTC_OK);
+
+        (void)snprintf(args, sizeof args,
+                       "%s -servername " SNI_HOSTNAME " -sess_in %s", ver[i],
+                       sess);
+        munit_assert_int(serve_s_client_ctx(ctx, args), !=, XTC_OK);
+    }
+    (void)unlink(sess);
+    xtc_tls_ctx_destroy(ctx);
+    xtc_tls_ctx_destroy(g_sni_alt_ctx);
+    g_sni_alt_ctx = NULL;
     return MUNIT_OK;
 }
 
@@ -2494,6 +2573,8 @@ static MunitTest tests[] = {
     { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/sni_session_scope",    test_server_sni_session_scope,   suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },
