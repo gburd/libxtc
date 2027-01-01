@@ -28,7 +28,7 @@
  *	  - SHARED_MEMORY mode: chunks carved from caller-supplied
  *	    region; offset/resolve work
  *	  - Magazines: per-loop, lock-free fast path
- *	  - Constructor/destructor: called once per object lifetime
+ *	  - Constructor/destructor: called on every alloc and free
  *	  - Stats: full hit/miss/inuse/free/reap counters
  *	  - OOM policies: FAIL, BACKOFF (one-shot retry), ABORT
  *	  - REDZONE: 8-byte magic before+after every object
@@ -168,13 +168,19 @@ struct audit_event {
 	int      bt_n;
 };
 
-/* ---- per-cache global registry (for reap_all + pressure) ---- */
-struct slab_registry_entry {
-	xtc_slab_t           *slab;
-	struct slab_registry_entry *next;
-};
+/*
+ * ---- the registry: every live cache (for reap_all + pressure) ----
+ *
+ * Linked through xtc_slab.reg_next.  A cache found here under
+ * __slab_reg_lock stays valid while the lock is held, because
+ * xtc_slab_destroy takes it off the list before it frees anything.  The
+ * registry lock comes before a cache's own lock.
+ */
 static pthread_mutex_t  __slab_reg_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct slab_registry_entry *__registry;
+static xtc_slab_t      *__registry;
+static uint64_t         __slab_last_id;   /* under the lock; see xtc_slab.id */
+static uint64_t         __slab_destroys;  /* caches destroyed; same lock */
+static uint64_t         __slab_inherited; /* ids a fork child inherited: <= */
 
 /* ---- per-loop magazine (TLS) ---- */
 struct magazine {
@@ -183,15 +189,40 @@ struct magazine {
 	int     cap;
 };
 
-/* Each thread holds at most one magazine PER cache, indexed by
- * cache pointer in a small TLS hash.  Cap at 8 entries per thread --
- * if a thread allocates from >8 caches, we fall back to slow path. */
+/*
+ * Each thread holds at most one magazine PER cache, in a small table.
+ * Cap at 8 entries per thread: a thread that uses more than 8 live
+ * caches takes the slow path for the others.
+ *
+ * An entry names its cache by xtc_slab.id, never by address.  Another
+ * thread may destroy the cache, which this table does not hear of, and
+ * the next cache can be given the same address; its id is new, so the
+ * old entry, whose slots point into unmapped chunks, is never taken for
+ * the new cache's.  See __tls_mag_claim for how such an entry is reused.
+ */
 #define TLS_MAGS  8
 
 struct tls_mag {
-	xtc_slab_t      *cache;
+	uint64_t         id;      /* the cache's xtc_slab.id; 0 = unused */
 	struct magazine  mag;
 };
+
+struct tls_mags {
+	struct tls_mag   e[TLS_MAGS];
+	uint64_t         swept;   /* __slab_destroys at the last sweep */
+	int              full;    /* no entry was unused at the last look */
+	int              exiting; /* macOS: the exit destructor has run once */
+};
+
+static void __tls_mags_retire(struct tls_mags *mags);
+
+/* Out of line: a magazine lookup's rare paths, inlined, made every
+ * lookup save six registers. */
+#if defined(_MSC_VER)
+#define SLAB_SLOW __declspec(noinline)
+#else
+#define SLAB_SLOW __attribute__((noinline, cold))
+#endif
 
 #if defined(_WIN32)
 /*
@@ -203,7 +234,7 @@ struct tls_mag {
  * Fiber Local Storage (FlsAlloc/FlsGetValue/FlsSetValue) is the Win32
  * mechanism designed for exactly this: an Fls slot follows the fiber
  * across SwitchToFiber.  Each fiber lazily allocates its own
- * struct tls_mag[TLS_MAGS]; the FlsAlloc callback frees it on fiber
+ * struct tls_mags; the FlsAlloc callback retires it on fiber
  * exit (the analogue of the pthread_key destructor below).
  */
 #include <windows.h>
@@ -213,12 +244,9 @@ static pthread_once_t __slab_fls_once = PTHREAD_ONCE_INIT;
 static void WINAPI
 __slab_fls_free(void *p)
 {
-	struct tls_mag *mags = p;
-	int i;
+	struct tls_mags *mags = p;
 	if (mags == NULL) return;
-	for (i = 0; i < TLS_MAGS; i++)
-		if (mags[i].mag.slots != NULL)
-			__os_free(mags[i].mag.slots);
+	__tls_mags_retire(mags);
 	__os_free(mags);
 }
 
@@ -228,28 +256,24 @@ __slab_fls_init(void)
 	__slab_fls_index = FlsAlloc(__slab_fls_free);
 }
 
-/* Return this fiber's tls_mag array (allocated on first use), or NULL
- * if FLS or the allocation is unavailable (caller falls back to the
- * locked slow path). */
-static struct tls_mag *
-__win_fiber_mags(void)
+/* Allocate this fiber's magazine table, or NULL if FLS or the allocation
+ * is unavailable (caller falls back to the locked slow path). */
+SLAB_SLOW static struct tls_mags *
+__tls_mags_create(void)
 {
-	struct tls_mag *mags;
+	struct tls_mags *mags;
 	int rc;
 	(void)pthread_once(&__slab_fls_once, __slab_fls_init);
 	if (__slab_fls_index == FLS_OUT_OF_INDEXES)
 		return NULL;
-	mags = (struct tls_mag *)FlsGetValue(__slab_fls_index);
-	if (mags == NULL) {
-		__os_alloc_unowned_enter();   /* slab state, not a proc's */
-		rc = __os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags);
-		__os_alloc_unowned_leave();
-		if (rc != XTC_OK)
-			return NULL;
-		if (!FlsSetValue(__slab_fls_index, mags)) {
-			__os_free(mags);
-			return NULL;
-		}
+	__os_alloc_unowned_enter();   /* slab state, not a proc's */
+	rc = __os_calloc(1, sizeof *mags, (void **)&mags);
+	__os_alloc_unowned_leave();
+	if (rc != XTC_OK)
+		return NULL;
+	if (!FlsSetValue(__slab_fls_index, mags)) {
+		__os_free(mags);
+		return NULL;
 	}
 	return mags;
 }
@@ -257,37 +281,49 @@ __win_fiber_mags(void)
 /*
  * POSIX: the magazines are on the heap, the thread-local holds only
  * their address, and the thread-exit destructor gets that address as
- * its key value.  So the destructor never reads thread-local storage:
- * on macOS dyld frees a thread's _Thread_local block in a key
- * destructor of its own, which may run first (docs/libc-matrix.md).
+ * its key value, not from here: on macOS dyld frees a thread's
+ * _Thread_local block in a key destructor of its own, which may run
+ * first (docs/libc-matrix.md).  NB: the lock and allocator wrappers the
+ * destructor calls do count in a thread-local (g_unsafe_depth), there too.
  */
-static XTC_THREAD_LOCAL struct tls_mag *__tls_mags;
+static XTC_THREAD_LOCAL struct tls_mags *__tls_mags;
 #endif
 
 #if !defined(_WIN32)
 /*
- * Thread-exit reclamation for per-thread magazines.  Each thread
- * that frees into a slab lazily allocates a magazine slots buffer
- * (see xtc_slab_free); without a thread-exit hook those buffers leak
- * when a worker thread ends, which accumulates under thread churn
- * (and trips LeakSanitizer in CI).  A pthread_key destructor frees
- * the exiting thread's slots buffers.  We only free the buffers --
- * the pooled objects they reference belong to slab chunks that are
- * released wholesale by xtc_slab_destroy, so there is no object leak
- * and the destructor never touches a possibly-already-destroyed
- * cache.
+ * Thread-exit reclamation for per-thread magazines: a pthread_key
+ * destructor gives the exiting thread's slots back to their caches and
+ * frees its table.
+ *
+ * Another key's destructor, the application's own for one, may use a slab
+ * after this one has run, in the same round or a later one.  So __tls_mags
+ * is left pointing at __tls_mags_gone, a table without a magazine, and the
+ * thread takes the slow path from then on.
+ *
+ * On macOS __tls_mags may not be written here (see above).  There the
+ * table is freed on this destructor's second run, which setting the key
+ * again asks for, and a destructor that uses a slab after that still
+ * finds the freed table.
  */
 static pthread_key_t  __slab_tls_key;
 static pthread_once_t __slab_tls_once = PTHREAD_ONCE_INIT;
+static struct tls_mags __tls_mags_gone;   /* never written */
 
 static void
 __slab_tls_cleanup(void *arg)
 {
-	struct tls_mag *mags = arg;
-	int i;
-	for (i = 0; i < TLS_MAGS; i++)
-		if (mags[i].mag.slots != NULL)
-			__os_free(mags[i].mag.slots);
+	struct tls_mags *mags = arg;
+
+	__tls_mags_retire(mags);
+#if defined(__APPLE__)
+	if (!mags->exiting) {
+		mags->exiting = 1;
+		if (pthread_setspecific(__slab_tls_key, mags) == 0)
+			return;
+	}
+#else
+	__tls_mags = &__tls_mags_gone;   /* XTC_TLS_DTOR_OK: not on macOS */
+#endif
 	__os_free(mags);
 }
 
@@ -297,20 +333,22 @@ __slab_tls_key_init(void)
 	(void)pthread_key_create(&__slab_tls_key, __slab_tls_cleanup);
 }
 
-/* This thread's magazine array, allocated on first use with its
- * thread-exit destructor armed (the key's value is the array), or NULL
- * when either fails (the caller takes the locked slow path). */
-static struct tls_mag *
-__posix_thread_mags(void)
+/* Allocate this thread's magazine table and arm its thread-exit
+ * destructor (the key's value is the table).  NULL when either fails
+ * (the caller takes the locked slow path). */
+SLAB_SLOW static struct tls_mags *
+__tls_mags_create(void)
 {
-	struct tls_mag *mags = __tls_mags;
+	struct tls_mags *mags;
 	int rc;
 
-	if (XTC_LIKELY(mags != NULL))
-		return mags;
 	(void)pthread_once(&__slab_tls_once, __slab_tls_key_init);
+	/* On an exiting macOS thread the thread-local may be gone and the
+	 * table still there, waiting for the key's second run. */
+	if ((mags = pthread_getspecific(__slab_tls_key)) != NULL)
+		return mags;
 	__os_alloc_unowned_enter();     /* the thread's, not a proc's */
-	rc = __os_calloc(TLS_MAGS, sizeof *mags, (void **)&mags);
+	rc = __os_calloc(1, sizeof *mags, (void **)&mags);
 	__os_alloc_unowned_leave();
 	if (rc != XTC_OK)
 		return NULL;
@@ -322,39 +360,6 @@ __posix_thread_mags(void)
 	return mags;
 }
 #endif
-
-XTC_HOT
-static struct magazine *
-__tls_mag_for(xtc_slab_t *cache)
-{
-	int i, free_slot = -1;
-#if defined(_WIN32)
-	/* Fiber-safe per-fiber magazine via FlsAlloc (see __win_fiber_mags):
-	 * an FLS slot follows the fiber across SwitchToFiber, unlike
-	 * __declspec(thread) static TLS. */
-	struct tls_mag *mags = __win_fiber_mags();
-	if (mags == NULL) return NULL;   /* FLS unavailable: slow path */
-	for (i = 0; i < TLS_MAGS; i++) {
-		if (mags[i].cache == cache) return &mags[i].mag;
-		if (mags[i].cache == NULL && free_slot == -1)
-			free_slot = i;
-	}
-	if (free_slot < 0) return NULL;     /* fall back to slow path */
-	mags[free_slot].cache = cache;
-	return &mags[free_slot].mag;
-#else
-	struct tls_mag *mags = __posix_thread_mags();
-	if (mags == NULL) return NULL;   /* no memory: slow path */
-	for (i = 0; i < TLS_MAGS; i++) {
-		if (mags[i].cache == cache) return &mags[i].mag;
-		if (mags[i].cache == NULL && free_slot == -1)
-			free_slot = i;
-	}
-	if (free_slot < 0) return NULL;     /* fall back to slow path */
-	mags[free_slot].cache = cache;
-	return &mags[free_slot].mag;
-#endif
-}
 
 /* ---- chunks and slabs ---- */
 
@@ -411,6 +416,7 @@ __stripe(xtc_slab_t *s);
 
 struct xtc_slab {
 	xtc_slab_opts_t  opts;
+	uint64_t         id;            /* never 0 and never reused; fixed */
 	size_t           slot_size;     /* obj_size + redzone + alignment pad */
 	size_t           rz_front;      /* bytes from slot start to the object */
 	size_t           rz_back;       /* bytes from slot start to the back guard */
@@ -420,6 +426,7 @@ struct xtc_slab {
 	struct slab_chunk    *chunks;
 	int              n_chunks;
 	uint64_t         next_chunk_id; /* under lock; never reused */
+	xtc_slab_t      *reg_next;      /* under __slab_reg_lock */
 
 	/* Stats (atomic for lock-free read).  The per-alloc/free counters
 	 * live in `stripes` below; these are slow-path or rare. */
@@ -443,6 +450,112 @@ struct xtc_slab {
 	 * __os_aligned_alloc. */
 	struct slab_stripe stripes[XTC_SLAB_STRIPES];
 };
+
+/* ---- magazine lookup ---- */
+
+/* The calling thread's (on Windows, fiber's) magazine table, or NULL if
+ * it has none yet.  Allocates nothing, so a reap may call it. */
+static struct tls_mags *
+__my_mags(void)
+{
+#if defined(_WIN32)
+	return __slab_fls_index == FLS_OUT_OF_INDEXES ? NULL :
+	    (struct tls_mags *)FlsGetValue(__slab_fls_index);
+#else
+	return __tls_mags;
+#endif
+}
+
+/* Empty an entry, forgetting its slots without touching them. */
+static void
+__tls_mag_drop(struct tls_mag *t)
+{
+	__os_free(t->mag.slots);
+	memset(t, 0, sizeof *t);
+}
+
+/*
+ * Drop the entries of destroyed caches from a full table.  A cache is
+ * destroyed when the registry does not have it; in a fork child the
+ * registry does not say that of an inherited cache (see
+ * __slab_atfork_child), so an inherited entry stays.
+ */
+static void
+__tls_mags_sweep(struct tls_mags *mags)
+{
+	const xtc_slab_t *s;
+	unsigned live = 0;
+	int i;
+
+	/* Tried, not taken: a reap of every cache can hold it for long, and
+	 * the slow path serves this call as well. */
+	if (pthread_mutex_trylock(&__slab_reg_lock) != 0)
+		return;
+	for (s = __registry; s != NULL; s = s->reg_next)
+		for (i = 0; i < TLS_MAGS; i++)
+			if (mags->e[i].id == s->id)
+				live |= 1u << i;
+	mags->swept = __slab_destroys;
+	(void)pthread_mutex_unlock(&__slab_reg_lock);
+
+	for (i = 0; i < TLS_MAGS; i++)
+		if (!(live & (1u << i)) && mags->e[i].id > __slab_inherited)
+			__tls_mag_drop(&mags->e[i]);
+}
+
+/*
+ * Give cache an entry of the calling thread's table, or NULL when every
+ * entry belongs to another live cache (the caller takes the slow path).
+ * A full table is swept once for each destroy since the last sweep, so
+ * a thread that really uses more than TLS_MAGS caches does not pay for
+ * one, or for another look at the table, on every call.  Called with
+ * preemption held off, as __tls_mag_for.
+ */
+SLAB_SLOW static struct magazine *
+__tls_mag_claim(struct tls_mags *mags, const xtc_slab_t *cache)
+{
+	int i, pass;
+
+#if !defined(_WIN32)
+	if (mags == &__tls_mags_gone)
+		return NULL;
+#endif
+	if (mags->full && xtc_atomic_load_u64(&__slab_destroys,
+	        xtc_mo_relaxed) == mags->swept)
+		return NULL;
+	mags->full = 0;
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < TLS_MAGS; i++)
+			if (mags->e[i].id == 0) {
+				mags->e[i].id = cache->id;
+				return &mags->e[i].mag;
+			}
+		if (xtc_atomic_load_u64(&__slab_destroys, xtc_mo_relaxed) ==
+		    mags->swept) {
+			mags->full = 1;
+			break;
+		}
+		__tls_mags_sweep(mags);
+	}
+	return NULL;
+}
+
+/* The calling thread's magazine for cache, its table created on first
+ * use, or NULL: the slow path. */
+XTC_HOT
+static struct magazine *
+__tls_mag_for(const xtc_slab_t *cache)
+{
+	struct tls_mags *mags = __my_mags();
+	int i;
+
+	if (XTC_UNLIKELY(mags == NULL) && (mags = __tls_mags_create()) == NULL)
+		return NULL;
+	for (i = 0; i < TLS_MAGS; i++)
+		if (mags->e[i].id == cache->id)
+			return &mags->e[i].mag;
+	return __tls_mag_claim(mags, cache);
+}
 
 /* ---- helpers ---- */
 
@@ -577,6 +690,32 @@ __rz_check(xtc_slab_t *s, void *slot)
 	return 0;
 }
 
+/* ---- free marks (caches with a destructor) ---- */
+
+/* Internal bit of opts.flags: the cache has a destructor.  The alloc
+ * fast path tests it together with XTC_SLAB_REDZONE. */
+#define SLAB_HAS_DTOR (1u << 31)
+
+/*
+ * The second word of every slot that holds no object, in a cache with a
+ * destructor: xtc_slab_destroy runs the destructor on each slot without
+ * it.  The free lists cannot tell destroy that, because a free slot may
+ * sit in the magazine of another live thread.  The value depends on the
+ * slot and the cache, so an object does not hold it by accident.
+ */
+static uintptr_t
+__free_mark(const xtc_slab_t *s, const void *slot)
+{
+	return (uintptr_t)slot ^ (uintptr_t)(s->id * 0x9E3779B97F4A7C15ULL);
+}
+
+/* Slots are aligned for pointers and hold two words at least. */
+static uintptr_t *
+__free_mark_at(void *slot)
+{
+	return (uintptr_t *)slot + 1;
+}
+
 /* ---- chunk management ---- */
 
 /* Chunks come from xtc_mem_map: the cache asked for a node or huge pages. */
@@ -696,6 +835,8 @@ __chunk_new(xtc_slab_t *s)
 			*slot = (i + 1 < s->objs_per_chunk)
 			    ? (void *)(p + s->slot_size)
 			    : NULL;
+			if (s->opts.dtor != NULL)
+				*__free_mark_at(slot) = __free_mark(s, slot);
 			p += s->slot_size;
 		}
 		c->free_head = base;
@@ -765,35 +906,70 @@ __push_slot_locked(xtc_slab_t *s, void *slot)
 }
 
 /*
- * Is this slot already on its chunk's free list?  O(free list), so this
- * is ONLY for the teardown drain below -- never the alloc/free hot path.
- *
- * The magazine and the chunk free lists are not disjoint in every state:
- * a slot can sit in the magazine while already being linked on its
- * chunk's list.  __push_slot_locked pushes unconditionally, so draining
- * such a slot links it to itself (*slot = free_head == slot), which makes
- * the list cyclic and drives n_inuse negative.  xtc_slab_destroy's own
- * free-list walk then never terminates.
+ * Lock m while a thread exits.  On Windows the exit may be the whole
+ * process's, after its other threads were killed where they stood, so
+ * m may never be unlocked: give up after a while.  0 if it was locked.
  */
 static int
-__slot_on_free_list_locked(xtc_slab_t *s, void *slot)
+__exit_lock(pthread_mutex_t *m)
 {
-	struct slab_chunk *c;
-	void *fh;
-	int guard;
+#if defined(_WIN32)
+	int i;
 
-	for (c = s->chunks; c != NULL; c = c->next) {
-		if ((uint8_t *)slot < (uint8_t *)c->base ||
-		    (uint8_t *)slot >= (uint8_t *)c->base + c->size)
-			continue;
-		guard = c->n_total + 1;
-		for (fh = c->free_head; fh != NULL && guard-- > 0;
-		     fh = *(void **)fh)
-			if (fh == slot)
-				return 1;
-		return 0;
+	for (i = 0; i < 1000; i++) {
+		if (pthread_mutex_trylock(m) == 0)
+			return 0;
+		Sleep(0);
 	}
-	return 0;
+	return -1;
+#else
+	return __xtc_mtx_lock(m);
+#endif
+}
+
+static void
+__exit_unlock(pthread_mutex_t *m)
+{
+#if defined(_WIN32)
+	(void)pthread_mutex_unlock(m);
+#else
+	(void)__xtc_mtx_unlock(m);
+#endif
+}
+
+/*
+ * Empty the table of a thread (on Windows, a fiber) that is going away.
+ * The slots go back to the caches that are still in the registry, or
+ * their chunks would count as in use for as long as the cache lives.  A
+ * cache that is not there was destroyed, and its slots with it, or a
+ * fork child inherited it, and then its slots stay stranded.
+ */
+static void
+__tls_mags_retire(struct tls_mags *mags)
+{
+	struct tls_mag *t;
+	xtc_slab_t *s;
+	int i;
+
+	if (__exit_lock(&__slab_reg_lock) == 0) {
+		for (s = __registry; s != NULL; s = s->reg_next) {
+			for (i = 0; i < TLS_MAGS && mags->e[i].id != s->id; i++)
+				;
+			if (i == TLS_MAGS || mags->e[i].mag.n == 0)
+				continue;
+			t = &mags->e[i];
+			if (__exit_lock(&s->lock) != 0)
+				continue;
+			xtc_atomic_fetch_add_u64(&s->s_n_free,
+			    (uint64_t)t->mag.n, xtc_mo_relaxed);
+			while (t->mag.n > 0)
+				__push_slot_locked(s, t->mag.slots[--t->mag.n]);
+			__exit_unlock(&s->lock);
+		}
+		__exit_unlock(&__slab_reg_lock);
+	}
+	for (i = 0; i < TLS_MAGS; i++)
+		__tls_mag_drop(&mags->e[i]);
 }
 
 /* ---- public API ---- */
@@ -838,21 +1014,19 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	memset(s, 0, sizeof *s);
 	s->opts = *opts;
 	if (s->opts.align == 0)         s->opts.align = 64;
-	/* A free slot holds pointers (the free-list link, the destroy pass's
-	 * marker), so a slot is never less aligned than one; below that the
-	 * links were misaligned stores, and so were the redzone words. */
+	/* A free slot holds pointers (the free-list link, the free mark), so
+	 * a slot is never less aligned than one; below that the links were
+	 * misaligned stores, and so were the redzone words. */
 	if (s->opts.align < sizeof(uint64_t))
 		s->opts.align = sizeof(uint64_t);
 	if (s->opts.chunk_size == 0)    s->opts.chunk_size = 64 * 1024;
 	if (s->opts.magazine_size <= 0) s->opts.magazine_size = 16;
+	if (s->opts.dtor != NULL)       s->opts.flags |= SLAB_HAS_DTOR;
 
 	/* Compute slot_size: obj + redzones, then aligned. */
 	slot = s->opts.obj_size;
-	/* Two words minimum: the first holds the free-list link, and
-	 * xtc_slab_destroy's live/free marker pass writes the SECOND word of
-	 * every slot.  With a one-word slot (e.g. align 8, obj_size <= 8)
-	 * that marker landed in the NEXT slot's link word and corrupted the
-	 * chunk free list. */
+	/* Two words minimum: a free slot's first holds the free-list link
+	 * and its second the free mark (__free_mark). */
 	if (slot < 2 * sizeof(void *)) slot = 2 * sizeof(void *);
 	s->rz_front = 0;
 	s->rz_back = 0;
@@ -979,16 +1153,11 @@ xtc_slab_create(const xtc_slab_opts_t *opts, xtc_slab_t **out)
 	}
 
 	/* Register globally for reap_all / pressure broadcasts. */
-	{
-		struct slab_registry_entry *re = NULL;
-		if (__os_calloc(1, sizeof *re, (void **)&re) == XTC_OK) {
-			(void)__xtc_mtx_lock(&__slab_reg_lock);
-			re->slab = s;
-			re->next = __registry;
-			__registry = re;
-			(void)__xtc_mtx_unlock(&__slab_reg_lock);
-		}
-	}
+	(void)__xtc_mtx_lock(&__slab_reg_lock);
+	s->id = ++__slab_last_id;
+	s->reg_next = __registry;
+	__registry = s;
+	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 
 	*out = s;
 	return XTC_OK;
@@ -998,80 +1167,39 @@ void
 xtc_slab_destroy(xtc_slab_t *s)
 {
 	struct slab_chunk *c, *next;
+	struct tls_mags *mags;
+	xtc_slab_t **link;
 	int i;
 	if (s == NULL) return;
 
-	/*
-	 * Return our magazine-cached slots to their chunk free lists before
-	 * dropping the magazine.  Simply freeing the slots array lost those
-	 * slots: destroy's "not on a free list => still live" scan below then
-	 * classified every magazine-cached slot as LIVE and ran its
-	 * destructor a SECOND time (xtc_slab_free already ran it before
-	 * caching the slot), so a dtor that closes an fd or drops a refcount
-	 * double-released it.
-	 */
-#if defined(_WIN32)
-	{
-		struct tls_mag *mags = __win_fiber_mags();
-		if (mags != NULL)
-			for (i = 0; i < TLS_MAGS; i++)
-				if (mags[i].cache == s) {
-					struct magazine *mag = &mags[i].mag;
-					(void)__xtc_mtx_lock(&s->lock);
-					while (mag->n > 0) {
-						void *sl = mag->slots[--mag->n];
-						if (!__slot_on_free_list_locked(s, sl))
-							__push_slot_locked(s, sl);
-					}
-					(void)__xtc_mtx_unlock(&s->lock);
-					__os_free(mag->slots);
-					mags[i].cache = NULL;
-					memset(mag, 0, sizeof *mag);
-				}
+	/* Leave the registry before anything is freed: a reap_all on another
+	 * thread holds its lock for the whole walk, so once this has the
+	 * lock no walk is inside s and none can reach it. */
+	(void)__xtc_mtx_lock(&__slab_reg_lock);
+	for (link = &__registry; *link != NULL; link = &(*link)->reg_next) {
+		if (*link == s) {
+			*link = s->reg_next;
+			break;
+		}
 	}
-#else
-	if (__tls_mags != NULL)
-		for (i = 0; i < TLS_MAGS; i++) {
-			if (__tls_mags[i].cache == s) {
-				struct magazine *mag = &__tls_mags[i].mag;
-				(void)__xtc_mtx_lock(&s->lock);
-				while (mag->n > 0) {
-					void *sl = mag->slots[--mag->n];
-					if (!__slot_on_free_list_locked(s, sl))
-						__push_slot_locked(s, sl);
-				}
-				(void)__xtc_mtx_unlock(&s->lock);
-				__os_free(mag->slots);
-				__tls_mags[i].cache = NULL;
-				memset(mag, 0, sizeof *mag);
-			}
-		}
-#endif
+	xtc_atomic_fetch_add_u64(&__slab_destroys, 1, xtc_mo_relaxed);
+	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 
-	/* Run dtors on every still-live object?  We don't track which
-	 * are in-use vs free per se; for simplicity, run dtor on all
-	 * slots that are NOT on a free list.  (Caller is expected to
-	 * have freed everything before destroy; we just clean up.) */
-	for (c = s->chunks; c != NULL; c = c->next) {
+	/* This thread's magazine now; another thread's is found by nobody
+	 * once the cache is gone (see struct tls_mag). */
+	mags = __my_mags();
+	for (i = 0; mags != NULL && i < TLS_MAGS; i++)
+		if (mags->e[i].id == s->id)
+			__tls_mag_drop(&mags->e[i]);
+
+	/* The caller should have freed every object; destroy the ones it did
+	 * not. */
+	for (c = s->chunks; s->opts.dtor != NULL && c != NULL; c = c->next) {
 		uint8_t *p = c->base;
-		void   *fh;
-		int     j;
-		/* Mark all slots that are on the free list. */
-		/* Slots are aligned as in __chunk_new's free-list build. */
-		for (j = 0; j < s->objs_per_chunk; j++)
-			((void **)(void *)(p + (size_t)j * s->slot_size))[1] =
-			    (void *)0;   /* repurpose; we'll restore */
-		for (fh = c->free_head; fh != NULL; fh = *(void **)fh)
-			((void **)fh)[1] = (void *)(uintptr_t)0xfeedf00dUL;
-		if (s->opts.dtor != NULL) {
-			for (j = 0; j < s->objs_per_chunk; j++) {
-				void *slot = p + (size_t)j * s->slot_size;
-				if (((void **)slot)[1] != (void *)(uintptr_t)0xfeedf00dUL) {
-					void *obj = __obj_from_slot(s, slot);
-					s->opts.dtor(obj, s->opts.cb_user);
-				}
-			}
-		}
+		for (i = 0; i < s->objs_per_chunk; i++, p += s->slot_size)
+			if (*__free_mark_at(p) != __free_mark(s, p))
+				s->opts.dtor(__obj_from_slot(s, p),
+				    s->opts.cb_user);
 	}
 
 	for (c = s->chunks; c != NULL; c = next) {
@@ -1081,21 +1209,6 @@ xtc_slab_destroy(xtc_slab_t *s)
 
 	if (s->audit_ring) __os_free(s->audit_ring);
 	(void)pthread_mutex_destroy(&s->lock);
-
-	/* Unlink from global registry. */
-	{
-		struct slab_registry_entry *re, **link;
-		(void)__xtc_mtx_lock(&__slab_reg_lock);
-		for (link = &__registry; (re = *link) != NULL; link = &re->next) {
-			if (re->slab == s) {
-				*link = re->next;
-				__os_free(re);
-				break;
-			}
-		}
-		(void)__xtc_mtx_unlock(&__slab_reg_lock);
-	}
-
 	__os_aligned_free(s);
 }
 
@@ -1258,8 +1371,12 @@ xtc_slab_alloc(xtc_slab_t *s)
 	__STAT_INC(s, alloc_slow);
 
 have_slot:
-	if (s->opts.flags & XTC_SLAB_REDZONE) __rz_paint(s, slot);
-	obj = __obj_from_slot(s, slot);
+	obj = slot;
+	if (XTC_UNLIKELY(s->opts.flags & (XTC_SLAB_REDZONE | SLAB_HAS_DTOR))) {
+		if (s->opts.dtor != NULL) *__free_mark_at(slot) = 0;
+		__rz_paint(s, slot);
+		obj = __obj_from_slot(s, slot);
+	}
 	if (s->opts.ctor != NULL) {
 		if (s->opts.ctor(obj, s->opts.cb_user) != XTC_OK) {
 			/* Constructor refused; return slot to its free list. */
@@ -1267,6 +1384,9 @@ have_slot:
 				__shm_free_push(s, (uint64_t)
 				    ((uint8_t *)slot - (uint8_t *)s->opts.shm_base));
 			} else {
+				if (s->opts.dtor != NULL)
+					*__free_mark_at(slot) =
+					    __free_mark(s, slot);
 				(void)__xtc_mtx_lock(&s->lock);
 				__push_slot_locked(s, slot);
 				xtc_atomic_fetch_add_u64(&s->s_n_free, 1,
@@ -1302,7 +1422,10 @@ xtc_slab_free(xtc_slab_t *s, void *obj)
 		    s->opts.name != NULL ? s->opts.name : "(unnamed)", obj);
 	}
 
-	if (s->opts.dtor != NULL) s->opts.dtor(obj, s->opts.cb_user);
+	if (s->opts.dtor != NULL) {
+		s->opts.dtor(obj, s->opts.cb_user);
+		*__free_mark_at(slot) = __free_mark(s, slot);
+	}
 	__audit_record(s, obj, 'F');
 
 	/*
@@ -1356,45 +1479,25 @@ int
 xtc_slab_reap(xtc_slab_t *s)
 {
 	int reaped = 0, i;
+	struct tls_mags *mags;
 	struct slab_chunk *c, **link, *next;
 	if (s == NULL) return 0;
 
 	/* Drain magazines associated with this thread. */
-#if defined(_WIN32)
-	{
-		struct tls_mag *mags = __win_fiber_mags();
-		if (mags != NULL)
-			for (i = 0; i < TLS_MAGS; i++)
-				if (mags[i].cache == s) {
-					struct magazine *mag = &mags[i].mag;
-					(void)__xtc_mtx_lock(&s->lock);
-					while (mag->n > 0) {
-						__push_slot_locked(s, mag->slots[--mag->n]);
-						xtc_atomic_fetch_add_u64(
-						    &s->s_n_free, 1,
-						    xtc_mo_relaxed);
-						reaped++;
-					}
-					(void)__xtc_mtx_unlock(&s->lock);
-				}
-	}
-#else
-	if (__tls_mags != NULL)
-		for (i = 0; i < TLS_MAGS; i++) {
-			if (__tls_mags[i].cache == s) {
-				struct magazine *mag = &__tls_mags[i].mag;
-				(void)__xtc_mtx_lock(&s->lock);
-				while (mag->n > 0) {
-					__push_slot_locked(s,
-					    mag->slots[--mag->n]);
-					xtc_atomic_fetch_add_u64(&s->s_n_free,
-					    1, xtc_mo_relaxed);
-					reaped++;
-				}
-				(void)__xtc_mtx_unlock(&s->lock);
-			}
+	mags = __my_mags();
+	for (i = 0; mags != NULL && i < TLS_MAGS; i++) {
+		struct magazine *mag = &mags->e[i].mag;
+		if (mags->e[i].id != s->id)
+			continue;
+		(void)__xtc_mtx_lock(&s->lock);
+		while (mag->n > 0) {
+			__push_slot_locked(s, mag->slots[--mag->n]);
+			xtc_atomic_fetch_add_u64(&s->s_n_free, 1,
+			    xtc_mo_relaxed);
+			reaped++;
 		}
-#endif
+		(void)__xtc_mtx_unlock(&s->lock);
+	}
 
 	/* Release empty chunks. */
 	(void)__xtc_mtx_lock(&s->lock);
@@ -1525,19 +1628,20 @@ xtc_slab_resolve(const xtc_slab_t *s, xtc_slab_off_t off)
  * lock and an EMPTY registry.
  *
  * The inherited registry is untrusted, which is why it is dropped
- * rather than kept.  Its entries are linked with plain stores under the
- * lock, so a child whose fork caught another thread inside
- * xtc_slab_create can see the new head without the stores that filled
- * it in: an entry with a garbage slab pointer or next.  And an entry
- * that is intact names a slab whose own chunk lock may be inherited
- * held by a thread the child does not have, so reaping it would hang.
+ * rather than kept.  It is linked with plain stores under the lock, so
+ * a child whose fork caught another thread inside xtc_slab_create can
+ * see the new head without the stores that filled it in: a slab with a
+ * garbage reg_next.  And an intact slab's own chunk lock may be
+ * inherited held by a thread the child does not have, so reaping it
+ * would hang.
  *
  * What that costs the child: xtc_slab_reap_all and the memory-pressure
  * listener reach only the slabs the child itself creates, never an
- * inherited one, and the registry entries of the inherited slabs are
- * leaked (as the blocking pool leaks its inherited queue).  Nothing
- * else reads the registry: xtc_slab_destroy only unlinks, and an
- * inherited slab it destroys simply finds no entry.  The slabs
+ * inherited one, and a thread that exits there leaves the slots of its
+ * magazines for an inherited slab stranded (__tls_mags_retire).  Two
+ * other readers allow for it: __tls_mags_sweep keeps every entry with a
+ * number up to __slab_inherited, and xtc_slab_destroy, which walks from
+ * the head to unlink, simply does not find an inherited slab.  The slabs
  * themselves still work in the child, allocation and free included.
  *
  * NB: this handler makes no libc call.  FreeBSD runs child handlers in
@@ -1556,6 +1660,7 @@ __slab_atfork_child(void)
 
 	__slab_reg_lock = mtx0;
 	__registry = NULL;
+	__slab_inherited = __slab_last_id;
 }
 
 /*
@@ -1579,10 +1684,10 @@ int
 xtc_slab_reap_all(void)
 {
 	int total = 0;
-	struct slab_registry_entry *re;
+	xtc_slab_t *s;
 	(void)__xtc_mtx_lock(&__slab_reg_lock);
-	for (re = __registry; re != NULL; re = re->next)
-		total += xtc_slab_reap(re->slab);
+	for (s = __registry; s != NULL; s = s->reg_next)
+		total += xtc_slab_reap(s);
 	(void)__xtc_mtx_unlock(&__slab_reg_lock);
 	return total;
 }

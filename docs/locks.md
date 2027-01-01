@@ -549,7 +549,11 @@ next, and none can release anything because none can proceed.
 The lock manager runs a periodic deadlock detector that walks
 the waits-for graph looking for cycles.  When it finds one, it
 breaks the cycle by aborting one of the lockers in it -- the
-victim.  The victim's `xtc_lock_get` returns
+victim.  A locker waits for the holders of the lock it asked for,
+and also for a waiter queued ahead of it that a holder keeps out,
+so a cycle can close through a queue.  A locker that only waits
+for deadlocked ones is in no cycle and is never the victim.  The
+victim's `xtc_lock_get` returns
 `XTC_E_DEADLK`; the application is responsible for reacting,
 typically by releasing every lock the locker holds and retrying
 the operation that triggered the cycle.
@@ -596,7 +600,10 @@ the cycle to abort.  The application chooses the policy through
                                  tick
     XTC_LOCK_VICTIM_CUSTOM    -- the application supplies the
                                  selection function in
-                                 opts.victim_pick_fn
+                                 opts.victim_pick_fn, which
+                                 runs with the manager locked:
+                                 it must not park or call the
+                                 manager
 
 The choice of policy depends on the workload.  RANDOM avoids
 starvation and is a defensible default.  YOUNGEST tends to abort
@@ -611,8 +618,9 @@ transaction.
 Independently of the deadlock detector, an acquisition can fail
 because its own timeout has expired.  The `timeout_ns`
 argument to `xtc_lock_get` is relative: below 0 waits forever and 0
-does not wait.  When it elapses without the
-lock being granted, the call returns `XTC_E_TIMEDOUT`.
+does not wait.  When it elapses without the lock being granted, the
+call returns `XTC_E_TIMEDOUT`.  With 0, a lock that is not free is
+`XTC_E_AGAIN`.
 
 Timeouts are independent of deadlock detection but interact
 with it.  The `XTC_LOCK_VICTIM_EXPIRE` policy makes the
@@ -626,13 +634,16 @@ robust deadline handling.
 
 #### Performance and tuning
 
-The detector walks the waits-for graph each tick.  The walk is
-linear in the number of waiting lockers; idle lockers (those
-not currently waiting) cost nothing.  In a workload with many
-idle lockers and few contention points the detector's overhead
-is negligible.  In a workload with many contention points the
-overhead can be observed; tune `detect_interval_ns` upward to
-amortize.
+The detector walks the waits-for graph each tick.  The walk looks
+at each waiting request once, and for each at the holders of the
+lock it waits for, so many waiters on a lock with many holders cost
+their product.  It starts over after each deadlock it breaks.  It
+also passes over every lock object, so locks that are held and not
+waited for cost a little too; lockers that hold nothing and do not
+wait cost nothing.  In a workload with many idle lockers and few
+contention points the detector's overhead is negligible.  In a
+workload with many contention points the overhead can be observed;
+tune `detect_interval_ns` upward to amortize.
 
 `xtc_lockmgr_stat_t` is size-first, like the options: start it from
 `XTC_LOCKMGR_STAT_INIT` and the call fills it up to its `size`.  It

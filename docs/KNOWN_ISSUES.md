@@ -324,6 +324,187 @@ destructor, `test_oom_sweep` fails each allocation, and
 `test_sim_composition` counts every DOWN and EXIT under the simulator
 (planted as 297 and 298).
 
+## FIXED (main): destroying a slab cache could run a destructor twice, or on a damaged object
+
+`xtc_slab_destroy` runs the cache's destructor on every object still
+allocated.  It took every slot that was on no free list for one, but
+a slot freed by another thread sits in that thread's magazine and is
+on none.  Its destructor had run at the free and ran again, so one that
+closes a descriptor closed it twice.  And to tell the slots apart,
+destroy wrote a marker into the second word of every slot, live ones
+too: a live object that held descriptor 7 reached its destructor
+holding 0.  lts/2.9 and lts/2.1 have the same code.
+
+In a cache with a destructor, a free slot now carries a mark, written
+when the object is freed and cleared when it is allocated, and destroy
+runs the destructor on the slots without one.  A cache without a
+destructor does nothing new.  `test_slab`
+(`/m11/slab/destroy_live_objects`) covers it.
+
+`xtc_slab.h` and xtc_slab(3) said that the constructor and destructor
+run once in an object's lifetime.  They run on every allocation and
+every free, as they always did; both now say so.
+
+## FIXED (main): a thread that exited stranded the slab slots in its magazines
+
+A thread's exit freed its magazines and not the free slots in them, so
+each thread that had used a cache took up to `magazine_size` slots with
+it.  Their chunks never counted as empty and no reap could release
+them.  10,000 short threads that each allocated and freed 16 objects of
+1 KiB left 160,000 KiB in a cache with nothing in use.  The message
+envelopes come from such a cache, and creating and destroying 2,000
+executors of 4 loops grew the process to 45 MiB.  On Windows a magazine
+belongs to a fiber, so there each fiber that ended did the same (read
+in the code, not run).  lts/2.9 and lts/2.1 have the same code.
+
+An exiting thread now gives its slots back to every cache that still
+exists.  The first program above holds nothing after a reap, and the
+second ends at 5 MiB.  The exit takes the lock of the list of caches
+for that.  In a fork child the slots of a cache the child inherited
+are still stranded, because the child does not keep the list.
+
+The same destructor freed the table of magazines at once.  A key
+destructor of the application's own that ran later and used a slab then
+used the freed table (AddressSanitizer: heap use after free).  Such a
+destructor now finds an empty table and takes the locked path, however
+many rounds of destructors it runs in.  `test_slab`
+(`/m11/slab/thread_exit_returns_slots`) covers both.
+
+What is left: on macOS a thread's exit may not write the pointer to the
+table, so there the table is freed in libxtc's second run, and a
+destructor that uses a slab after that, in the second round or a later
+one, still uses freed memory.  On Windows the table is freed when its
+fiber ends, and a fiber-local-storage callback of the application's that
+runs later may find it freed too (not run).
+
+## FIXED (main): a thread that outlived a slab cache could be handed the next cache's memory from the old one
+
+Each thread keeps a small magazine of free slots for a cache it uses,
+and found it by the cache's address.  `xtc_slab_destroy` emptied only
+the calling thread's magazine.  A thread that lived on kept its
+magazine for the dead cache, with slots in chunks that were unmapped,
+and when the next cache was given the same address its
+`xtc_slab_alloc` returned one of those slots.
+
+Every lock manager has a slab for its lock entries, so the public lock
+API was enough: a worker that takes and drops 8 locks in each of a
+series of managers that another thread creates and destroys died with
+SIGSEGV in the second manager, 3 runs of 3.  When the worker itself
+destroyed each manager, 2,000 passed.  lts/2.9 and lts/2.1 have the
+same code.
+
+A cache now has a number that is never used again, and a magazine is
+found by that number, so one that outlives its cache matches nothing.
+A thread's table holds 8 magazines; when it is full, the ones of
+destroyed caches are dropped to make room.  The fast path compares a
+number where it compared an address, and costs no more.  `test_slab`
+(`/m11/slab/magazine_outlives_cache`) gives every cache one address,
+and on the old library a long-lived thread's second cache hands it
+four objects that are not the cache's.
+
+## FIXED (main): the lock manager missed deadlocks, aborted lockers in none, and could overflow a fiber's stack
+
+The deadlock detector had five faults.  lts/2.9 and lts/2.1 have the
+same code.
+
+- It saw that a waiter waits for the holders of a lock, and not that it
+  waits for the waiters queued ahead of it.  T1 shares k1, T2 waits for
+  k1 exclusively, T3 holds k2 and queues behind T2 to share k1, and T1
+  waits for k2.  It was never found, and with no timeout all three
+  waited for good.
+- It chose the victim among all lockers its search had passed on the way
+  to the cycle.  A locker that only waited for a deadlocked one could be
+  aborted and lose its locks for nothing: that broke no deadlock, and
+  the same pass then aborted a second locker to break it.  It happened
+  in 99 of 200 rounds under `XTC_LOCK_VICTIM_OLDEST` when that locker
+  was the oldest.
+- It recursed once per locker, so a pass over about 1,000 chained
+  waiters ran off a fiber's stack.  With `XTC_LOCK_DETECT_ON_BLOCK` a
+  plain `xtc_lock_get` runs a pass.
+- It kept at most 32,768 wait-for edges and 4,096 lockers and dropped
+  the rest without a word.  200 holders and 200 waiters on one lock hid
+  a deadlock over two others.
+- `xtc_lockmgr.h` said that a custom victim picker might call
+  `xtc_recv`.  The picker runs with the whole manager locked, so that
+  hung the loop when the other process used the manager.  A picker was
+  also shown at most 64 candidates.
+
+The detector now follows the queue as well, chooses among the lockers on
+the cycle alone, and keeps its search in the waiting entries, so the
+search needs no memory, no recursion, and has no limit.  The header and
+xtc_lockmgr(3) say what a picker may do.  A program that hung in the
+first case now gets `XTC_E_DEADLK` from one of its waits, which it must
+handle as for any other deadlock.
+
+`test_lockmgr` covers each fault but the last
+(`/m13/lockmgr/deadlock_through_queue`, `deadlock_bystander`,
+`deadlock_beside_crowd`, and `deadlock_long_cycle`).  `test_sim_lockmgr`
+adds seeded storms of lockers that wait without a timeout, so a deadlock
+that is missed stops the run, with planted bugs 302 and 303.
+
+## FIXED (main): a lock manager that could not be created leaked its slab
+
+`xtc_lockmgr_create` makes the slab for its lock entries and then
+allocates the array of partitions.  When that allocation failed it
+returned `XTC_E_NOMEM` and left the slab behind, in the process's list
+of caches, for as long as the process ran.  lts/2.9 and lts/2.1 have the
+same code.  It now destroys the slab.  `test_oom_sweep`
+(`/coverage/oom_sweep/lockmgr`) fails each allocation of a create, a
+locker, and a first lock in turn, and requires that nothing is left.
+
+## FIXED (main): an upgrade could return XTC_OK and leave the locker without the new mode
+
+When `xtc_lock_upgrade` has to wait, its grant is a second lock of the
+locker on the object, and the call then dropped the older of the two.
+It took the locker's next-newest lock for that one.  Two procs may share
+a locker, as two procs of one transaction do.  If the other proc took
+another lock on the object after the grant and before the upgrade
+returned, the next-newest was the upgrade's own.  The call returned
+`XTC_OK`, the locker was left with two shared locks, and another locker
+could share what the caller thought it held exclusively.  lts/2.9 and
+lts/2.1 have the same code.  A program in which each locker belongs to
+one proc or thread could not meet it.
+
+An upgrade now raises the very lock it was called for, and drops the one
+it waited with.  `test_lockmgr` (`/m13/lockmgr/upgrade_shared_locker`)
+covers it, and two upgrades of one lock at once.
+
+## FIXED (main): releasing another locker's locks could leave an exclusive lock with two holders
+
+`xtc_lock_release_all` and `xtc_lockmgr_failchk` may be called for a
+locker that is waiting in `xtc_lock_get` somewhere else.  If the lock
+had just been granted to that wait, and the waiter had not run yet, the
+call released the lock and freed the waiter's entry.  The waiter then
+ran, read the freed entry, and returned `XTC_OK`, while the lock was
+free for the next locker to take as well.  `xtc_lock_put` for another
+locker did the same.  lts/2.9 and lts/2.1 have the same code.
+
+A lock is now the locker's only once the call that waited for it
+returns.  Until then, releasing the locker's locks aborts the wait,
+which returns `XTC_E_DEADLK`, as it does for a wait not yet granted,
+and the lock is free at once.  `xtc_lock_put` finds no lock there and
+returns `XTC_E_INVAL`.  `test_lockmgr` (`/m13/lockmgr/grant_not_seen`)
+and `test_sim_lockmgr` cover it, the latter with planted bug 301.
+
+## FIXED (main): a reap of every slab cache could walk into one being destroyed
+
+`xtc_slab_reap_all` walks the list of live caches and reaps each one.
+`xtc_slab_destroy` freed the cache's chunks and its lock first and took
+the cache off that list last.  A reap on another thread in between
+found the cache, released its chunks a second time, and the process
+died on the double free.  `xtc_slab_reaper_spawn`'s proc and the
+memory-pressure listener (`xtc_slab_pressure_create`) both call
+`xtc_slab_reap_all`, so a program that uses either and destroys a cache,
+a loop, or a lock manager could meet it.  lts/2.9 and lts/2.1 have the
+same code.
+
+Destroy now leaves the list first, under the list's lock, which a reap
+of every cache holds for its whole walk.  So a destroy can wait for a
+reap in progress.  The list runs through the caches themselves now, so
+a cache can no longer miss it because memory ran out.  `test_slab`
+(`/m11/slab/destroy_vs_reap_all`) creates and destroys 5,000 caches
+beside a thread that reaps in a loop; it aborts on the old library.
+
 ## FIXED (main), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

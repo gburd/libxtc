@@ -245,10 +245,14 @@ run_deadlock(uint64_t seed, int *out_done, int *out_deadlk, int *out_ok,
  * Every seed varies only the schedule around that: the oracle is that
  * the boss gets the lock, V sees XTC_E_DEADLK, and the manager ends with
  * nothing held and nothing waiting.
+ *
+ * With `granted` the boss releases first, so the lock is granted to V,
+ * and then marks V failed before V runs.  The oracle is the same: V has
+ * not been told that it holds the lock, so it must not be.
  */
 static xtc_lockmgr_t *g_ab_mgr;
 static xtc_locker_t g_ab_h, g_ab_v, g_ab_n;
-static int g_ab_vrc, g_ab_nrc;
+static int g_ab_vrc, g_ab_nrc, g_ab_granted;
 static const uint64_t g_ab_obj = 0xAB0;
 
 static void
@@ -266,8 +270,11 @@ ab_boss(void *arg)
 	(void)arg;
 	while (xtc_lockmgr_n_waiting(g_ab_mgr) < 1)
 		(void)xtc_proc_sleep(100000);
-	(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
+	if (!g_ab_granted)
+		(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
 	(void)xtc_lock_put(g_ab_mgr, g_ab_h, &g_ab_obj, sizeof g_ab_obj);
+	if (g_ab_granted)
+		(void)xtc_lockmgr_failchk(g_ab_mgr, g_ab_v);
 	g_ab_nrc = xtc_lock_get(g_ab_mgr, g_ab_n, &g_ab_obj, sizeof g_ab_obj,
 	    XTC_LOCK_X, 0);
 	(void)xtc_lock_release_all(g_ab_mgr, g_ab_n);
@@ -275,7 +282,7 @@ ab_boss(void *arg)
 
 /* Returns 1 iff the oracle held for this seed. */
 static int
-run_aborted(uint64_t seed, uint64_t *out_state)
+run_aborted(uint64_t seed, int granted, uint64_t *out_state)
 {
 	xtc_exec_t *e = NULL;
 	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_INIT;
@@ -283,6 +290,7 @@ run_aborted(uint64_t seed, uint64_t *out_state)
 
 	opts.detect_mode = XTC_LOCK_DETECT_NONE;
 	g_ab_vrc = g_ab_nrc = 1;
+	g_ab_granted = granted;
 	if (xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = 1 }, &e) != XTC_OK)
 		return 0;
@@ -304,6 +312,72 @@ run_aborted(uint64_t seed, uint64_t *out_state)
 	if (out_state) *out_state = xtc_sim_state_hash(e);
 	xtc_lockmgr_destroy(g_ab_mgr);
 	g_ab_mgr = NULL;
+	xtc_exec_destroy(e);
+	return ok;
+}
+
+/* ---- a grant out of order must not strand a waiter ----
+ *
+ * A and B share the lock.  A asks for it exclusively, which waits for B
+ * alone and goes to the head of the queue; X and S queue behind it.  When
+ * B leaves, A can be granted.  The simulator may pass A over for a later
+ * waiter (buggify lock.grant.skip_head), but X cannot be granted beside
+ * A's shared lock and S is behind X, so then nobody is, and no release
+ * is left to try again.  The oracle: every locker finishes.
+ */
+static xtc_lockmgr_t *g_po_mgr;
+static xtc_locker_t g_po_l[4];
+static int g_po_done;
+static const uint64_t g_po_obj = 0xC0;
+
+static void
+po_worker(void *arg)
+{
+	static const xtc_lock_mode_t mode[4] = { XTC_LOCK_X, XTC_LOCK_NL,
+		XTC_LOCK_X, XTC_LOCK_S };
+	static const int turn[4] = { 0, 3, 1, 2 };
+	int i = (int)(intptr_t)arg;
+
+	while (xtc_lockmgr_n_waiting(g_po_mgr) < turn[i])
+		(void)xtc_proc_sleep(1000);
+	if (mode[i] == XTC_LOCK_NL ||
+	    xtc_lock_get(g_po_mgr, g_po_l[i], &g_po_obj, sizeof g_po_obj,
+	    mode[i], -1) == XTC_OK)
+		g_po_done++;
+	(void)xtc_lock_release_all(g_po_mgr, g_po_l[i]);
+}
+
+/* Returns 1 iff all four lockers finished. */
+static int
+run_passed_over(uint64_t seed)
+{
+	xtc_exec_t *e = NULL;
+	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_INIT;
+	int i, ok;
+
+	opts.detect_mode = XTC_LOCK_DETECT_NONE;
+	g_po_done = 0;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &e) != XTC_OK)
+		return 0;
+	if (xtc_lockmgr_create(&opts, &g_po_mgr) != XTC_OK) {
+		xtc_exec_destroy(e);
+		return 0;
+	}
+	for (i = 0; i < 4; i++) {
+		(void)xtc_lockmgr_id(g_po_mgr, &g_po_l[i]);
+		if (i < 2)
+			(void)xtc_lock_get(g_po_mgr, g_po_l[i], &g_po_obj,
+			    sizeof g_po_obj, XTC_LOCK_S, 0);
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)(i % 2)),
+		    po_worker, (void *)(intptr_t)i, NULL, NULL);
+	}
+	xtc_sim_buggify_enable(1000);
+	ok = xtc_sim_exec_run(e, seed, 5000000) == XTC_OK;
+	xtc_sim_buggify_disable();
+	ok = ok && g_po_done == 4 && xtc_lockmgr_n_held(g_po_mgr) == 0 &&
+	    xtc_lockmgr_n_waiting(g_po_mgr) == 0;
+	xtc_lockmgr_destroy(g_po_mgr);
 	xtc_exec_destroy(e);
 	return ok;
 }
@@ -452,6 +526,217 @@ run_reget(uint64_t seed, int *out_done, int *out_viol, int *out_grants,
 	return rc;
 }
 
+/* ---- deadlock shapes: who is on the cycle ----
+ *
+ * Each proc takes its first lock, waits until all have theirs, and asks
+ * for its second in turn, with no timeout.  Only the detector, which runs
+ * as each one blocks, can end the deadlock that closes with the last.
+ *
+ *   through the queue: 0 shares k1, 1 wants k1 exclusively, 2 holds k2
+ *	and queues behind 1 to share k1, and 0 wants k2.  No holder keeps 2
+ *	out.  The oracle: one victim, and everybody finishes.
+ *   bystander: 1 and 2 deadlock over k1 and k2, and 0, the oldest, which
+ *	the policy prefers, only waits for 1.  The oracle: one victim, and
+ *	it is not 0.
+ */
+struct ds_step { int first, fmode, second, smode, turn; };
+static const struct ds_step DS_QUEUE[3] = {
+	{ 1, XTC_LOCK_S, 2, XTC_LOCK_X, 2 },
+	{ 3, XTC_LOCK_X, 1, XTC_LOCK_X, 0 },
+	{ 2, XTC_LOCK_X, 1, XTC_LOCK_S, 1 },
+};
+static const struct ds_step DS_BYSTANDER[3] = {
+	{ 3, XTC_LOCK_X, 1, XTC_LOCK_X, 0 },
+	{ 1, XTC_LOCK_X, 2, XTC_LOCK_X, 1 },
+	{ 2, XTC_LOCK_X, 1, XTC_LOCK_X, 2 },
+};
+static xtc_lockmgr_t *g_ds_mgr;
+static const struct ds_step *g_ds_steps;
+static xtc_locker_t g_ds_l[3];
+static int g_ds_rc[3], g_ds_ready;
+
+static void
+ds_worker(void *arg)
+{
+	int i = (int)(intptr_t)arg;
+	const struct ds_step *d = &g_ds_steps[i];
+
+	/* The policy goes by age: 0 is the oldest, on the virtual clock. */
+	(void)xtc_proc_sleep(1000 * (i + 1));
+	(void)xtc_lockmgr_id(g_ds_mgr, &g_ds_l[i]);
+	(void)xtc_lock_get(g_ds_mgr, g_ds_l[i], &d->first, sizeof d->first,
+	    (xtc_lock_mode_t)d->fmode, -1);
+	g_ds_ready++;
+	while (g_ds_ready < 3 || xtc_lockmgr_n_waiting(g_ds_mgr) < d->turn)
+		(void)xtc_proc_sleep(1000);
+	g_ds_rc[i] = xtc_lock_get(g_ds_mgr, g_ds_l[i], &d->second,
+	    sizeof d->second, (xtc_lock_mode_t)d->smode, -1);
+	(void)xtc_lock_release_all(g_ds_mgr, g_ds_l[i]);
+}
+
+/* Returns the number of victims, or -1 when the run did not finish. */
+static int
+run_shape(uint64_t seed, const struct ds_step *steps, uint64_t *out_state)
+{
+	xtc_exec_t *e = NULL;
+	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_INIT;
+	int i, rc, n = 0;
+
+	opts.detect_mode = XTC_LOCK_DETECT_ON_BLOCK;
+	opts.victim = XTC_LOCK_VICTIM_OLDEST;
+	g_ds_steps = steps;
+	g_ds_ready = 0;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 3 }, &e) != XTC_OK)
+		return -1;
+	if (xtc_lockmgr_create(&opts, &g_ds_mgr) != XTC_OK) {
+		xtc_exec_destroy(e);
+		return -1;
+	}
+	for (i = 0; i < 3; i++) {
+		g_ds_rc[i] = 1;
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)i), ds_worker,
+		    (void *)(intptr_t)i, NULL, NULL);
+	}
+	rc = xtc_sim_exec_run(e, seed, 5000000);
+	for (i = 0; i < 3; i++) {
+		if (g_ds_rc[i] == 1)
+			rc = XTC_E_DEADLK;
+		n += g_ds_rc[i] == XTC_E_DEADLK;
+	}
+	*out_state = xtc_sim_state_hash(e);
+	xtc_lockmgr_destroy(g_ds_mgr);
+	xtc_exec_destroy(e);
+	return rc == XTC_OK ? n : -1;
+}
+
+/* ---- deadlock storm ----
+ *
+ * Every locker takes three locks out of four in an order and in modes
+ * drawn from the seed, shared and exclusive, waits without a timeout, and
+ * starts over when it is the victim.  So deadlocks of every shape form
+ * all the time, and one the detector misses leaves its lockers waiting
+ * for good.  The oracle: every locker finishes its rounds and the manager
+ * ends empty.  Half the seeds also let a release grant out of order
+ * (buggify lock.grant.skip_head).
+ */
+#define ST_WORK   8
+#define ST_ROUNDS 4
+static xtc_lockmgr_t *g_st_mgr;
+static int g_st_done, g_st_deadlk;
+static uint64_t g_st_seed;
+
+static void
+st_worker(void *arg)
+{
+	uint64_t r = g_st_seed * 0x9E3779B97F4A7C15ULL +
+	    (uint64_t)(intptr_t)arg * 0xBF58476D1CE4E5B9ULL + 1;
+	xtc_locker_t id = 0;
+	int round, i, obj, rc;
+
+	if (xtc_lockmgr_id(g_st_mgr, &id) != XTC_OK)
+		return;
+	for (round = 0; round < ST_ROUNDS; ) {
+		rc = XTC_OK;
+		for (i = 0; i < 3 && rc == XTC_OK; i++) {
+			r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+			obj = (int)(r >> 32) & 3;
+			rc = xtc_lock_get(g_st_mgr, id, &obj, sizeof obj,
+			    (r & 1) ? XTC_LOCK_X : XTC_LOCK_S, -1);
+			xtc_yield();
+		}
+		if (rc == XTC_E_DEADLK)
+			g_st_deadlk++;
+		else
+			round++;
+		(void)xtc_lock_release_all(g_st_mgr, id);
+	}
+	(void)xtc_lockmgr_id_free(g_st_mgr, id);
+	g_st_done++;
+}
+
+static int
+run_storm(uint64_t seed, int *out_deadlk, uint64_t *out_state)
+{
+	xtc_exec_t *e = NULL;
+	xtc_lockmgr_opts_t opts = XTC_LOCKMGR_OPTS_INIT;
+	int i, ok;
+
+	opts.detect_mode = XTC_LOCK_DETECT_ON_BLOCK;
+	g_st_done = g_st_deadlk = 0;
+	g_st_seed = seed;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS }, &e) != XTC_OK)
+		return 0;
+	if (xtc_lockmgr_create(&opts, &g_st_mgr) != XTC_OK) {
+		xtc_exec_destroy(e);
+		return 0;
+	}
+	for (i = 0; i < ST_WORK; i++)
+		(void)xtc_proc_spawn(xtc_exec_loop(e, (unsigned)(i % N_LOOPS)),
+		    st_worker, (void *)(intptr_t)i, NULL, NULL);
+	if (seed & 1)
+		xtc_sim_buggify_enable(1000);
+	ok = xtc_sim_exec_run(e, seed, 5000000) == XTC_OK;
+	xtc_sim_buggify_disable();
+	ok = ok && g_st_done == ST_WORK && xtc_lockmgr_n_held(g_st_mgr) == 0 &&
+	    xtc_lockmgr_n_waiting(g_st_mgr) == 0;
+	*out_deadlk = g_st_deadlk;
+	*out_state = xtc_sim_state_hash(e);
+	xtc_lockmgr_destroy(g_st_mgr);
+	xtc_exec_destroy(e);
+	return ok;
+}
+
+/* Returns 0 when every shape and every storm held its oracle. */
+static int
+check_detector(uint64_t base, int n_seeds)
+{
+	uint64_t sd, s1 = 0, s2 = 0;
+	int i, n, d1 = 0, d2 = 0, total = 0;
+
+	for (i = 0; i < n_seeds; i++) {
+		sd = base + (uint64_t)i;
+		n = run_shape(sd, DS_QUEUE, &s1);
+		if (n != 1) {
+			printf("FAIL: seed 0x%llx: a deadlock through the queue "
+			    "was not found (%d victims, rc %d %d %d)\n",
+			    (unsigned long long)sd, n, g_ds_rc[0], g_ds_rc[1],
+			    g_ds_rc[2]);
+			return 1;
+		}
+		n = run_shape(sd, DS_BYSTANDER, &s1);
+		if (n != 1 || g_ds_rc[0] != XTC_OK) {
+			printf("FAIL: seed 0x%llx: the victim was not on the "
+			    "cycle (%d victims, rc %d %d %d)\n",
+			    (unsigned long long)sd, n, g_ds_rc[0], g_ds_rc[1],
+			    g_ds_rc[2]);
+			return 1;
+		}
+		if (!run_storm(sd, &d1, &s1)) {
+			printf("FAIL: seed 0x%llx: a deadlock storm did not "
+			    "finish (%d of %d lockers, %d victims)\n",
+			    (unsigned long long)sd, g_st_done, ST_WORK, d1);
+			return 1;
+		}
+		total += d1;
+		if (i == 0 && (!run_storm(sd, &d2, &s2) || d1 != d2 ||
+		    s1 != s2)) {
+			printf("FAIL: seed 0x%llx: a deadlock storm did not "
+			    "replay\n", (unsigned long long)sd);
+			return 1;
+		}
+	}
+	if (total == 0 && n_seeds > 1) {
+		printf("FAIL: the storms made no deadlock\n");
+		return 1;
+	}
+	printf("detector: %d seeds, the queue and bystander shapes broke one "
+	    "locker on the cycle, and every storm finished (%d victims)\n",
+	    n_seeds, total);
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -514,7 +799,7 @@ main(int argc, char **argv)
 	{
 		int seed_i;
 		for (seed_i = 0; seed_i < 16; seed_i++) {
-			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, &s1)) {
+			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, 0, &s1)) {
 				printf("FAIL: seed 0x%llx: a lock released before "
 				    "its aborted waiter ran was lost (victim "
 				    "rc=%d, next locker rc=%d)\n",
@@ -522,15 +807,38 @@ main(int argc, char **argv)
 				    (uint64_t)seed_i), g_ab_vrc, g_ab_nrc);
 				return 1;
 			}
+			if (!run_aborted(0xAB000ULL + (uint64_t)seed_i, 1, &s1)) {
+				printf("FAIL: seed 0x%llx: a wait granted and then "
+				    "released for its locker returned the lock "
+				    "(victim rc=%d, next locker rc=%d)\n",
+				    (unsigned long long)(0xAB000ULL +
+				    (uint64_t)seed_i), g_ab_vrc, g_ab_nrc);
+				return 1;
+			}
 		}
-		(void)run_aborted(0xAB000ULL, &s1);
-		(void)run_aborted(0xAB000ULL, &s2);
+		(void)run_aborted(0xAB000ULL, 1, &s1);
+		(void)run_aborted(0xAB000ULL, 1, &s2);
 		if (s1 != s2) {
 			printf("FAIL: aborted-waiter run did not replay\n");
 			return 1;
 		}
 		printf("aborted: 16 seeds, the lock released before its "
-		    "aborted waiter ran went to the next locker\n");
+		    "aborted waiter ran went to the next locker, whichever "
+		    "of the two came first\n");
+	}
+
+	/* --- a waiter passed over by a grant is not stranded --- */
+	{
+		int seed_i;
+		for (seed_i = 0; seed_i < 64; seed_i++)
+			if (!run_passed_over(0xC0000ULL + (uint64_t)seed_i)) {
+				printf("FAIL: seed 0x%llx: a waiter passed over "
+				    "by a grant was stranded (%d of 4 lockers "
+				    "finished)\n", (unsigned long long)
+				    (0xC0000ULL + (uint64_t)seed_i), g_po_done);
+				return 1;
+			}
+		printf("passed over: 64 seeds, every locker finished\n");
 	}
 
 	/* --- re-request: mutual-exclusion oracle over many seeds --- */
@@ -577,6 +885,8 @@ main(int argc, char **argv)
 		printf("reget: %d seeds x %d lockers, %d grants, 0 "
 		    "mutual-exclusion violations\n", n_seeds, RR_WORK,
 		    total_grants);
+		if (check_detector(base, n_seeds) != 0)
+			return 1;
 	}
 
 	printf("OK: lock manager parks fibers under contention (all %d "
