@@ -12,6 +12,7 @@
 
 #include "xtc_int.h"
 #include "io_int.h"
+#include "preempt_int.h" /* __xtc_mtx_* */
 #include "xtc_inject.h"
 #include "xtc_runtime.h"
 
@@ -49,6 +50,110 @@ __set_cloexec_nonblock(int fd)
 int  __xtc_io_backend_init(xtc_io_t *io);
 void __xtc_io_backend_fini(xtc_io_t *io);
 int  __xtc_io_register_wakeup(xtc_io_t *io, int fd);
+
+#if !defined(_WIN32)
+/*
+ * Every xtc_io of the process, for __xtc_io_forked.  __xtc_ios_lock
+ * guards the list, is held while io_uring.c maps or unmaps a ring, and is
+ * held across every fork (the handlers below).  So a child's list names
+ * every io that it has, and a child of any fork can create and destroy
+ * loops of its own.  NB: it is a leaf lock, so nothing that can take
+ * another one runs under it.
+ */
+pthread_mutex_t __xtc_ios_lock = PTHREAD_MUTEX_INITIALIZER;
+static xtc_io_t *__ios;
+static int __ios_atfork_rc; /* written by the constructor only */
+
+static void
+__ios_atfork_prepare(void)
+{
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
+}
+
+static void
+__ios_atfork_done(void)
+{
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
+}
+
+__attribute__((constructor)) static void
+__ios_atfork_register(void)
+{
+	__ios_atfork_rc = pthread_atfork(__ios_atfork_prepare,
+	    __ios_atfork_done, __ios_atfork_done);
+}
+
+static void
+__ios_link(xtc_io_t *io)
+{
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
+	io->ios_prev = NULL;
+	io->ios_next = __ios;
+	if (__ios != NULL)
+		__ios->ios_prev = io;
+	__ios = io;
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
+}
+
+static void
+__ios_unlink(xtc_io_t *io)
+{
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
+	if (io->ios_prev != NULL)
+		io->ios_prev->ios_next = io->ios_next;
+	else
+		__ios = io->ios_next;
+	if (io->ios_next != NULL)
+		io->ios_next->ios_prev = io->ios_prev;
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
+}
+
+/* Forget the descriptors of an inherited io that this child does not
+ * have: it reuses the numbers, and destroying the io would close those. */
+static void
+__forget_fds(xtc_io_t *io, int closed)
+{
+#if defined(XTC_IO_BACKEND_KQUEUE)
+	io->epfd = -1; /* a fork never passes a kqueue on */
+#endif
+	if (!closed)
+		return;
+	io->wakeup_rfd = io->wakeup_wfd = -1;
+#if defined(XTC_IO_BACKEND_EPOLL) || defined(XTC_IO_BACKEND_SOLARIS)
+	io->epfd = -1;
+#endif
+}
+
+/*
+ * In a child that xtc_osproc_spawn forked to run a callback: take the
+ * parent's io_uring rings from every io it inherited and, if `closed`
+ * (the child closes the parent's descriptors), forget their descriptors.
+ * Anything but XTC_OK: a ring may still be shared, and the callback must
+ * not run.  Takes no lock and makes system calls only.
+ *
+ * NB: for the library's own fork only.  A program that forks by itself
+ * keeps the rings shared and the descriptors open, as it always did.
+ *
+ * PUBLIC: int __xtc_io_forked __P((int));
+ */
+int
+__xtc_io_forked(int closed)
+{
+	xtc_io_t *io;
+	int rc = __ios_atfork_rc == 0 ? XTC_OK : XTC_E_RESOURCE;
+
+	for (io = __ios; io != NULL && rc == XTC_OK; io = io->ios_next) {
+#if defined(XTC_IO_BACKEND_URING)
+		rc = __xtc_io_rings_take(io);
+#endif
+		__forget_fds(io, closed);
+	}
+	return rc;
+}
+#else
+#define __ios_link(io) ((void)(io))
+#define __ios_unlink(io) ((void)(io))
+#endif
 
 /*
  * PUBLIC: int xtc_io_create __P((xtc_io_t **));
@@ -111,6 +216,7 @@ xtc_io_create(xtc_io_t **out)
 	}
 #endif
 
+	__ios_link(io);
 	if (xtc_inject_has_attachment("io.init.backend_fail")) {
 		xtc_inject_trigger("io.init.backend_fail");
 		rc = XTC_E_INTERNAL;
@@ -122,6 +228,7 @@ xtc_io_create(xtc_io_t **out)
 		(void)close(io->wakeup_rfd);
 		(void)close(io->wakeup_wfd);
 #endif
+		__ios_unlink(io);
 		__os_free(io);
 		return rc;
 	}
@@ -132,6 +239,7 @@ xtc_io_create(xtc_io_t **out)
 		(void)close(io->wakeup_rfd);
 		(void)close(io->wakeup_wfd);
 #endif
+		__ios_unlink(io);
 		__os_free(io);
 		return rc;
 	}
@@ -153,6 +261,7 @@ xtc_io_destroy(xtc_io_t *io)
 	if (io->wakeup_rfd >= 0) (void)close(io->wakeup_rfd);
 	if (io->wakeup_wfd >= 0) (void)close(io->wakeup_wfd);
 #endif
+	__ios_unlink(io);
 	__os_free(io);
 }
 

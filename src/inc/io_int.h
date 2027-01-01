@@ -154,6 +154,8 @@ struct __xtc_uring_fd {
 struct xtc_io {
 	int wakeup_rfd;
 	int wakeup_wfd;
+	xtc_io_t *ios_next; /* io_common.c's list of every io */
+	xtc_io_t *ios_prev;
 
 	/*
 	 * Per-io io-wq worker caps (2.5), overriding the process default
@@ -313,10 +315,6 @@ struct xtc_io {
 	struct io_uring  preempt_ring;
 	int              preempt_armed;
 	struct __kernel_timespec preempt_ts;   /* the rearm interval */
-	/* The process's ios, under io_uring.c's __rings_lock: a forked
-	 * child finds every ring it must not share (__xtc_io_forked). */
-	xtc_io_t *rings_next;
-	xtc_io_t *rings_prev;
 #elif defined(XTC_IO_BACKEND_POLL)
 	struct pollfd *pfds;
 	void         **tags;
@@ -499,6 +497,13 @@ int __xtc_io_uring_enter_stats(xtc_io_t *io, unsigned long *submits,
  * backend but io_uring and sim): the caller runs it on the blocking pool.
  */
 int __xtc_io_aio_submit_ns(xtc_io_t *io, xtc_aio_t *a);
+
+#if !defined(_WIN32)
+/* io_common.c's lock of the list of ios; io_uring.c holds it while it
+ * maps or unmaps a ring (see __xtc_io_forked). */
+extern pthread_mutex_t __xtc_ios_lock;
+#endif
+int __xtc_io_rings_take(xtc_io_t *io); /* io_uring.c only */
 
 /*
  * Submit as[0..n) as one linked chain (xtc_aio_submitn): each op starts

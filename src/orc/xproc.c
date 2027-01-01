@@ -773,6 +773,8 @@ __shadow_send_end(xtc_pid_t *end_to)
 #include <mach-o/dyld.h>   /* _NSGetExecutablePath */
 #endif
 
+int __xtc_osproc_fds_gone(const xtc_osproc_t *p); /* osproc.c */
+
 /*
  * POSIX fd passing: the kernel does the duplicating, in SCM_RIGHTS
  * ancillary data on the channel's AF_UNIX socketpair.  So there is no
@@ -1722,7 +1724,7 @@ xtc_xproc_destroy(xtc_xproc_t *p)
 	 */
 	if (p->os != NULL)
 		__xproc_terminate_and_reap(p->os);
-	if (p->send_fd >= 0)
+	if (p->send_fd >= 0 && (p->os == NULL || !__xtc_osproc_fds_gone(p->os)))
 		(void)close(p->send_fd);
 	if (p->hold != NULL)
 		__xproc_os_release(p->hold);
