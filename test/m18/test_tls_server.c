@@ -1654,6 +1654,41 @@ test_server_session_id_scope(const MunitParameter params[], void *data)
     return MUNIT_OK;
 }
 
+/* -------------------------------------------------------------------------
+ * test_server_crl_not_ignored:
+ *   crl_file and crl_dir are read, or refused with XTC_E_NOSYS.  GnuTLS,
+ *   mbedTLS, and wolfSSL ignored them, so a program that named a CRL ran
+ *   with no revocation checking.
+ * ----------------------------------------------------------------------- */
+static MunitResult
+test_server_crl_not_ignored(const MunitParameter params[], void *data)
+{
+#if defined(XTC_TLS_BACKEND_OPENSSL)
+    /* The directory is read at each verification, so any name is taken. */
+    const int file_rc = XTC_E_INVAL, dir_rc = XTC_OK;
+#else
+    const int file_rc = XTC_E_NOSYS, dir_rc = XTC_E_NOSYS;
+#endif
+    xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+    xtc_tls_ctx_t *ctx = NULL;
+
+    (void)params;
+    (void)data;
+
+    o.cert_file = TEST_CERT_PATH;
+    o.key_file  = TEST_KEY_PATH;
+    o.crl_file  = "/nonexistent/xtc-crl.pem";
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     file_rc);
+    munit_assert_ptr_null(ctx);
+    o.crl_file = NULL;
+    o.crl_dir  = "/nonexistent";
+    munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+                     dir_rc);
+    xtc_tls_ctx_destroy(ctx);
+    return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user_data)
 {
@@ -2330,6 +2365,8 @@ static MunitTest tests[] = {
     { "/version_floor",        test_server_version_floor,       suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/session_id_scope",     test_server_session_id_scope,    suite_setup, suite_teardown,
+      MUNIT_TEST_OPTION_NONE, NULL },
+    { "/crl_not_ignored",      test_server_crl_not_ignored,     suite_setup, suite_teardown,
       MUNIT_TEST_OPTION_NONE, NULL },
     { "/write_dead_peer_no_sigpipe", test_server_write_dead_peer_no_sigpipe,
       suite_setup, suite_teardown, MUNIT_TEST_OPTION_NONE, NULL },

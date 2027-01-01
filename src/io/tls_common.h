@@ -187,4 +187,15 @@ xtc_tls_version_window(const xtc_tls_opts_t *opts, int *min, int *max)
 	return *min <= *max ? XTC_OK : XTC_E_INVAL;
 }
 
+/*
+ * For the backends with no revocation checking: a program that names a CRL
+ * must not run without it.
+ */
+static inline int
+xtc_tls_crl_nosys(const xtc_tls_opts_t *opts)
+{
+	return opts != NULL && (opts->crl_file != NULL ||
+	    opts->crl_dir != NULL) ? XTC_E_NOSYS : XTC_OK;
+}
+
 #endif /* XTC_TLS_COMMON_H */
