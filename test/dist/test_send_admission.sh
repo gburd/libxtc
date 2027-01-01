@@ -9,9 +9,10 @@
 # site, so for every .c file under src/:
 #
 #  USER:    a call of xtc_send, xtc_send_owned, xtc_send_owned_dtor,
-#           xtc_send_wait, __xtc_send_user, __xtc_send_owned_fd or
-#           __xtc_send_kind_dtor carries an XTC_USER_SEND_OK marker that
-#           says why a refusal is acceptable.
+#           xtc_send_wait, __xtc_send_user, __xtc_send_wait_kind,
+#           __xtc_send_owned_fd or __xtc_send_kind_dtor carries an
+#           XTC_USER_SEND_OK marker that says why a refusal is
+#           acceptable.
 #  CONTROL: a call of __xtc_send_control carries an XTC_CONTROL_BOUND
 #           comment that states the protocol's bound, and its result is
 #           used or discarded with (void), never dropped by a bare call.
@@ -37,7 +38,7 @@ scan() {
 	BEGIN {
 		user = "(xtc_send|xtc_send_owned|xtc_send_owned_dtor|" \
 		    "xtc_send_wait|__xtc_send_user|__xtc_send_owned_fd|" \
-		    "__xtc_send_kind_dtor)"
+		    "__xtc_send_kind_dtor|__xtc_send_wait_kind)"
 		ucall = "(^|[^_A-Za-z0-9])" user "[ \t]*\\("
 		udef = "^" user "[ \t]*\\("
 		ccall = "(^|[^_A-Za-z0-9])__xtc_send_control[ \t]*\\("

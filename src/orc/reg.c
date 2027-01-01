@@ -14,7 +14,6 @@
 #include "xtc_reg.h"
 #include "xtc_proc.h"      /* reaper proc: monitor + recv + drop-on-DOWN */
 #include "xtc_svr.h"       /* xtc_svr_call_name via-dispatch */
-#include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the reaper drains */
 #include "xtc_sync.h"      /* xtc_notify: xtc_reg_whereis_wait */
 #include "proc_int.h"      /* __xtc_proc_alive */
 #include "sim_int.h"       /* XTC_SIM_BUGGIFY; __xtc_sim_offloop_wait */
@@ -391,12 +390,12 @@ xtc_reg_reaper(void *arg)
 		xtc_pid_t down_pid;
 		int reason, kind;
 
-		if (__xtc_recv_kind(&msg, &len, &kind, -1) != XTC_OK)
+		if (__xtc_recv_kind(&msg, &len, &kind, NULL, -1) != XTC_OK)
 			break;               /* loop torn down */
 		if (msg == NULL)
 			continue;
 		/* Run as an app's supervised child, it drains like one. */
-		if (xtc_app_is_shutdown_msg(msg, len)) {
+		if (__xtc_app_is_drain(msg, len, kind)) {
 			__os_free(msg);
 			break;
 		}

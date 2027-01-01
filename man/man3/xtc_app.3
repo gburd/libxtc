@@ -230,6 +230,10 @@ bytes with the NUL, to every static child (the children given to
 A child recognizes it with
 .Fn xtc_app_is_shutdown_msg
 and finishes by returning from its body.
+That function sees bytes alone, and a child process can send the same
+ones: a process that also receives from one
+.Pq Xr xtc_xproc_recv_from 3
+checks the sender as well.
 The message is never refused for a full mailbox: a child at its
 .Va mailbox_cap
 still gets it.

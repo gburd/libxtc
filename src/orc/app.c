@@ -384,6 +384,20 @@ xtc_app_is_shutdown_msg(const void *msg, size_t len)
 	    memcmp(msg, XTC_APP_SHUTDOWN_MSG, sizeof XTC_APP_SHUTDOWN_MSG) == 0;
 }
 
+/*
+ * Any proc of this process may ask another to drain, so the request has
+ * no kind of its own.  A child process may not: what its parent relays
+ * (XTC_MK_RELAYED) is a message like any other, even with these bytes.
+ * Planted bug 312 (DRAIN_RELAYED) looks at the bytes alone.
+ */
+int
+__xtc_app_is_drain(const void *msg, size_t len, int kind)
+{
+	return (kind != XTC_MK_RELAYED ||
+	           XTC_DST_BUG(XTC_DST_BUG_DRAIN_RELAYED)) &&
+	    xtc_app_is_shutdown_msg(msg, len);
+}
+
 /* Poll until every child is done or the deadline passes: drain phase
  * (force == 0) done = returned or gone; force phase done = gone, and the
  * supervisor has exited too (so xtc_app_destroy's join does not wait).

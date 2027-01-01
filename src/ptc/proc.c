@@ -3678,7 +3678,8 @@ xtc_send_owned(xtc_pid_t to, void *buf, size_t size)
  * rather than closing it.
  */
 int
-__xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock)
+__xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock,
+    int kind)
 {
 	struct env_fd a;
 
@@ -3690,7 +3691,7 @@ __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd, int fd_sock)
 	a.sock = fd_sock;
 	a.dtor = NULL;
 	a.ud = NULL;
-	return __send_ex(NULL, to, buf, size, buf, 0, NULL, &a);
+	return __send_ex(NULL, to, buf, size, buf, (unsigned)kind, NULL, &a);
 }
 
 /*
@@ -3846,6 +3847,15 @@ int
 xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
               int64_t timeout_ns)
 {
+	/* XTC_USER_SEND_OK: the public send itself. */
+	return __xtc_send_wait_kind(to, data, size, timeout_ns, XTC_MK_APP);
+}
+
+/* See proc_int.h. */
+int
+__xtc_send_wait_kind(xtc_pid_t to, const void *data, size_t size,
+    int64_t timeout_ns, int kind)
+{
 	struct xtc_proc *p;
 	int64_t deadline = -1, now = 0;
 	int rc;
@@ -3856,7 +3866,8 @@ xtc_send_wait(xtc_pid_t to, const void *data, size_t size,
 		    deadline + timeout_ns;
 	}
 	for (;;) {
-		rc = __send_on(NULL, to, data, size);
+		rc = __send_ex(NULL, to, data, size, NULL, (unsigned)kind, NULL,
+		    NULL);
 		if (rc != XTC_E_AGAIN || timeout_ns == 0)
 			return rc;
 		/* The simulator's thread off a fiber (a delivery fn): the
@@ -4937,14 +4948,16 @@ __xtc_recv_dtor(void **out, size_t *out_size, struct __xtc_dtor_take *t,
 
 /* See proc_int.h. */
 int
-__xtc_recv_kind(void **out, size_t *out_size, int *out_kind,
+__xtc_recv_kind(void **out, size_t *out_size, int *out_kind, int *out_fd,
     int64_t timeout_ns)
 {
-	struct __recv_opt o = { .out_kind = out_kind };
+	struct __recv_opt o = { .out_kind = out_kind, .out_fd = out_fd };
 
 	if (out_kind == NULL)
 		return XTC_E_INVAL;
 	*out_kind = XTC_MK_APP;
+	if (out_fd != NULL)
+		*out_fd = -1;
 	return __do_recv(__match_first, NULL, &o, out, out_size, timeout_ns);
 }
 

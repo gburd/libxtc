@@ -10,7 +10,9 @@
  *	only the DOWN the library sends counts.  The same holds for the
  *	frames of xtc_svr_call, xtc_fsm_call and xtc_sup_add_child and
  *	their replies: a child process whose messages an xtc_xproc relay
- *	forwards can send any bytes, and call tags count up from 1.
+ *	forwards can send any bytes, and call tags count up from 1.  Such a
+ *	message must not pass for the process's own drain request either,
+ *	whose bytes are public.
  *
  *	Per seed, on three loops with seeded cross-loop latency: a
  *	supervisor (one_for_one) over N_KIDS permanent children, a registry
@@ -23,7 +25,11 @@
  *	server and the machine), and forged add_child requests (to the
  *	supervisor), each in the layout through 2.9.1 and in the
  *	current one.  Midway one child crashes for real at a seeded time, so
- *	a real DOWN is in flight among the forged ones.
+ *	a real DOWN is in flight among the forged ones.  The rogues also
+ *	send drain requests as a relay delivers a child's (the relay and the
+ *	child process are real and so not simulated) to the reaper, a child
+ *	server, and a nested supervisor; at the end the coordinator sends
+ *	each of them a real one.
  *
  *	Invariants (per seed):
  *	  (a) the supervisor restarted exactly the one child that crashed,
@@ -38,8 +44,11 @@
  *	      SVR_FORGED_CALL and FSM_FORGED);
  *	  (d) the supervisor ran no function a forged add_child request
  *	      named (planted as SUP_FORGED_ADD);
- *	  (e) the run quiesces;
- *	  (f) REPLAY: the same seed gives the same counts and state hash.
+ *	  (e) no relayed drain request ended the reaper, the server, or the
+ *	      nested supervisor (planted as DRAIN_RELAYED), and the
+ *	      coordinator's own ended all three;
+ *	  (f) the run quiesces;
+ *	  (g) REPLAY: the same seed gives the same counts and state hash.
  *
  *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 16).
  */
@@ -53,6 +62,7 @@
 #include <string.h>
 
 #include "xtc.h"
+#include "xtc_app.h"
 #include "xtc_exec.h"
 #include "xtc_fsm.h"
 #include "xtc_inspect.h"
@@ -61,6 +71,7 @@
 #include "xtc_reg.h"
 #include "xtc_svr.h"
 #include "xtc_int.h" /* XTC_PACK_PUSH: the packed DOWN shape */
+#include "proc_int.h" /* XTC_MK_RELAYED, __xtc_send_user */
 #include "sim_int.h"
 
 #define N_LOOPS 3
@@ -69,6 +80,7 @@
 #define N_ROGUES 3
 #define N_CALLERS 2
 #define N_CALLS 20
+#define N_DRAIN 3
 #define MS (1000LL * 1000)
 
 XTC_PACK_PUSH
@@ -115,6 +127,10 @@ static int g_bad_svr, g_bad_fsm;      /* calls with a wrong answer */
 static int g_bad_req, g_bad_event;    /* requests no caller made */
 static int g_svr_sent, g_svr_info;    /* other messages to the server */
 static int g_evil;                    /* runs of a forged child fn */
+/* What takes a drain: the reaper, a child server, a nested supervisor. */
+static xtc_pid_t g_drain[N_DRAIN];
+static int g_drained;   /* how many a relayed request ended */
+static int g_undrained; /* how many the real one did not */
 
 static void
 kid(void *arg)
@@ -255,8 +271,10 @@ is_ours(xtc_pid_t p)
 	for (i = 0; i < N_CALLERS; i++)
 		if (xtc_pid_eq(p, g_caller[i]))
 			return 1;
-	return xtc_pid_eq(p, g_reaper) ||
-	    xtc_pid_eq(p, xtc_svr_pid(g_svr)) ||
+	for (i = 0; i < N_DRAIN; i++)
+		if (xtc_pid_eq(p, g_drain[i]))
+			return 1;
+	return xtc_pid_eq(p, xtc_svr_pid(g_svr)) ||
 	    xtc_pid_eq(p, xtc_fsm_pid(g_fsm));
 }
 
@@ -354,7 +372,11 @@ static void
 forge_frames(xtc_pid_t sup)
 {
 	int c = (int)__xtc_sim_rng_range(XTC_SIM_RNG_APP, N_CALLERS);
+	int i;
 
+	for (i = 0; i < N_DRAIN; i++)
+		(void)__xtc_send_user(NULL, g_drain[i], XTC_APP_SHUTDOWN_MSG,
+		    sizeof XTC_APP_SHUTDOWN_MSG, NULL, XTC_MK_RELAYED);
 	forge_replies(c);
 	forge_call(xtc_svr_pid(g_svr), XTC_MSG_HDR(2 + sizeof(xtc_pid_t) + 8),
 	    8, g_caller[c]);
@@ -395,6 +417,24 @@ rogue(void *arg)
 	xtc_atomic_fetch_add_i32(&g_rogues_done, 1, xtc_mo_seq_cst);
 }
 
+/* Count what the relayed requests ended, then send the real one. */
+static void
+check_drains(void)
+{
+	int i;
+
+	for (i = 0; i < N_DRAIN; i++)
+		g_drained += !__xtc_proc_alive(g_drain[i]);
+	for (i = 0; i < N_DRAIN; i++)
+		(void)xtc_send(g_drain[i], XTC_APP_SHUTDOWN_MSG,
+		    sizeof XTC_APP_SHUTDOWN_MSG);
+	(void)xtc_proc_sleep(20 * MS);
+	for (i = 0; i < N_DRAIN; i++) {
+		g_undrained += __xtc_proc_alive(g_drain[i]);
+		(void)xtc_exit_pid(g_drain[i], 1);
+	}
+}
+
 /* Wait for the rogues and the callers, then check the names and stop
  * everything. */
 static void
@@ -423,8 +463,27 @@ coordinator(void *arg)
 	(void)xtc_sup_stop(g_sup);
 	(void)xtc_svr_stop(g_svr);
 	(void)xtc_fsm_stop(g_fsm);
-	(void)xtc_exit_pid(g_reaper, 1);
+	check_drains();
 	g_done = 1;
+}
+
+static int
+start_drained(void)
+{
+	static xtc_svr_callbacks_t scb = XTC_SVR_CALLBACKS_INIT;
+	static xtc_svr_child_t svr = XTC_SVR_CHILD_INIT;
+	static xtc_sup_child_t sup = XTC_SUP_CHILD_INIT;
+
+	g_drained = g_undrained = 0;
+	scb.handle_call = svr_call;
+	svr.cb = &scb;
+	g_drain[0] = g_reaper;
+	if (xtc_proc_spawn(xtc_exec_loop(g_e, 1), xtc_svr_child_main, &svr,
+	        NULL, &g_drain[1]) != XTC_OK ||
+	    xtc_proc_spawn(xtc_exec_loop(g_e, 2), xtc_sup_child_main, &sup,
+	        NULL, &g_drain[2]) != XTC_OK)
+		return -1;
+	return 0;
 }
 
 static int
@@ -497,7 +556,7 @@ run_one(uint64_t seed, int *out_restarts, uint64_t *out_state)
 	if (xtc_sup_start(xtc_exec_loop(g_e, 0), &so, kids, N_KIDS, &g_sup) !=
 	    XTC_OK)
 		return -1;
-	if (start_called() != 0)
+	if (start_called() != 0 || start_drained() != 0)
 		return -1;
 	for (i = 0; i < N_ROGUES; i++)
 		(void)xtc_proc_spawn(xtc_exec_loop(g_e,
@@ -517,7 +576,7 @@ run_one(uint64_t seed, int *out_restarts, uint64_t *out_state)
 	return rc;
 }
 
-/* 1 iff the seed's run met (c) and (d); prints what failed. */
+/* 1 iff the seed's run met (c), (d), and (e); prints what failed. */
 static int
 check_frames(uint64_t k)
 {
@@ -548,10 +607,22 @@ check_frames(uint64_t k)
 		    s, g_evil);
 		pass = 0;
 	}
+	if (g_drained != 0) {
+		printf("  seed %llu: a relayed message drained %d of %d procs "
+		       "that take a drain\n",
+		    s, g_drained, N_DRAIN);
+		pass = 0;
+	}
+	if (g_undrained != 0) {
+		printf("  seed %llu: a real drain request ended only %d of %d "
+		       "procs\n",
+		    s, N_DRAIN - g_undrained, N_DRAIN);
+		pass = 0;
+	}
 	return pass;
 }
 
-/* 1 iff the seed's run met (a)-(e); prints what failed. */
+/* 1 iff the seed's run met (a)-(f); prints what failed. */
 static int
 check_one(uint64_t k, int rc, int restarts)
 {
@@ -620,7 +691,8 @@ main(int argc, char **argv)
 	printf("OK: forged DOWN DST -- %d seeds, %d forged DOWNs to a "
 	       "supervisor and a reaper across 3 loops with latency, one real "
 	       "crash each: only it restarted, every name kept; every call "
-	       "answered by its server or machine; all replay\n",
+	       "answered by its server or machine; only a real drain request "
+	       "drained; all replay\n",
 	    n, forged);
 	return 0;
 }

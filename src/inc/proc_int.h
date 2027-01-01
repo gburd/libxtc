@@ -76,17 +76,18 @@ int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
 /*
  * What a message is, carried in its envelope.  Only the library's own
  * sends (__xtc_send_user, __xtc_send_control, __xtc_send_kind_dtor) set
- * a kind; every public send, and every frame an xtc_xproc relay
- * forwards from another process, is XTC_MK_APP.  A receiver of the
+ * a kind; every public send is XTC_MK_APP.  A receiver of the
  * library's messages decides by the kind and never by the payload: any
  * sender can choose the payload's bytes, a hostile child process
  * included.  The one exception is the drain request, which any proc may
- * send and whose bytes are public (XTC_APP_SHUTDOWN_MSG).  Each
- * protocol has its own reply kind, because its tags come from its own
- * counter.
+ * send and whose bytes are public (XTC_APP_SHUTDOWN_MSG): its readers
+ * ask __xtc_app_is_drain, which refuses XTC_MK_RELAYED.  Each protocol
+ * has its own reply kind, because its tags come from its own counter.
  */
 enum {
 	XTC_MK_APP = 0,   /* an application's message */
+	XTC_MK_RELAYED,   /* an application's message from a child process,
+	                   * delivered by the parent's xtc_xproc relay */
 	XTC_MK_SYS,       /* reported to the application as XTC_MSG_SYS: a
 	                   * DOWN, link EXIT, ROOM, or start ack */
 	XTC_MK_SVR_CALL,  /* xtc_svr_call's request */
@@ -109,10 +110,16 @@ int __xtc_recv_match_kind(__xtc_match_kind_fn fn, void *u, void **out,
 
 /* xtc_recv that also reports the message's kind (XTC_MK_*), for a
  * receiver that takes every message (a supervisor, a state machine, the
- * registry reaper).  Codes as xtc_recv; XTC_E_INVAL for a NULL
+ * registry reaper, xtc_xproc_child_body).  out_fd: gets the descriptor
+ * the message carried, then the caller's to close, or -1; NULL to have
+ * the library close it.  Codes as xtc_recv; XTC_E_INVAL for a NULL
  * out_kind. */
-int __xtc_recv_kind(void **out, size_t *out_size, int *out_kind,
+int __xtc_recv_kind(void **out, size_t *out_size, int *out_kind, int *out_fd,
     int64_t timeout_ns);
+
+/* Whether a received message of that kind asks its receiver to drain
+ * (app.c). */
+int __xtc_app_is_drain(const void *msg, size_t len, int kind);
 
 /*
  * xtc_svr_cast_dtor's send and its server's receive (report 42).
@@ -174,12 +181,15 @@ int __xtc_exit_pid_on(xtc_loop_t *owner, xtc_pid_t target, int reason);
  * owned: NULL to copy `data`, or `data` itself to move an __os_malloc'd
  * buffer in as xtc_send_owned does (the library's on XTC_OK, still the
  * caller's on any error).  kind: what the message is (XTC_MK_*);
- * admission and kind are independent.
+ * admission and kind are independent.  __xtc_send_wait_kind is
+ * xtc_send_wait with a kind.
  */
 int __xtc_send_control(xtc_loop_t *owner, xtc_pid_t to, const void *data,
     size_t size, void *owned, int kind);
 int __xtc_send_user(xtc_loop_t *owner, xtc_pid_t to, const void *data,
     size_t size, void *owned, int kind);
+int __xtc_send_wait_kind(xtc_pid_t to, const void *data, size_t size,
+    int64_t timeout_ns, int kind);
 
 /* Waits for any fiber (see proc.c): a proc parks as the xtc_proc_* call
  * does, a coroutine parks its task, and off a fiber __xtc_fiber_wait_fd
@@ -267,19 +277,20 @@ void __xtc_fswatch_proc_exit(xtc_pid_t pid);
 /*
  * Cross-process fd passing, the library side (2.5, report 27).
  *
- * __xtc_send_owned_fd is xtc_send_owned with a descriptor attached: the
- * xtc_xproc relays' delivery call (src/orc/xproc.c).  On XTC_OK the
- * message is queued and both the buffer and the fd are the library's; on
- * any error the caller still owns both.  A receiver takes the fd through
- * xtc_recv_match_ex with an out_info covering xtc_msg_info_t.fd, and
- * every other path closes it.  fd_sock: closing needs closesocket()
- * rather than CloseHandle() on Windows (no difference on POSIX).
+ * __xtc_send_owned_fd is xtc_send_owned with a descriptor and a kind
+ * (XTC_MK_*): the xtc_xproc relays' delivery call (src/orc/xproc.c).  On
+ * XTC_OK the message is queued and both the buffer and the fd are the
+ * library's; on any error the caller still owns both.  A receiver takes
+ * the fd through xtc_recv_match_ex with an out_info covering
+ * xtc_msg_info_t.fd, or through __xtc_recv_kind with an out_fd, and every
+ * other path closes it.  fd_sock: closing needs closesocket() rather than
+ * CloseHandle() on Windows (no difference on POSIX).
  *
  * __xtc_fdpass_close is that close, where the Win32 headers are
  * (src/orc/xproc.c), so proc.c's envelope teardown needs none.
  */
 int __xtc_send_owned_fd(xtc_pid_t to, void *buf, size_t size, int fd,
-    int fd_sock);
+    int fd_sock, int kind);
 void __xtc_fdpass_close(int fd, int fd_sock);
 
 #endif /* XTC_PROC_INT_H */

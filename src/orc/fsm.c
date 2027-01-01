@@ -306,7 +306,7 @@ fsm_entry(void *arg)
 		 * recv by it; on timeout deliver a synthetic state-timeout
 		 * event (msg == NULL, len == 0). */
 		to = r->timeout_ns > 0 ? r->timeout_ns : 100LL * 1000 * 1000;
-		rc = __xtc_recv_kind(&msg, &size, &kind, to);
+		rc = __xtc_recv_kind(&msg, &size, &kind, NULL, to);
 		if (rc == XTC_E_AGAIN) {
 			if (r->timeout_ns > 0) {
 				/* state timeout fired */

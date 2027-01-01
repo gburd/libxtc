@@ -32,7 +32,7 @@
 #include "xtc_inject.h"    /* xproc.shadow.wait_fail: the shadow's NOCONNECTION path */
 #include "xtc_sync.h"      /* xtc_amutex: the child's send serialization */
 #include "os_thread.h"     /* __os_call_once: lazy creation of that mutex */
-#include "xtc_app.h"       /* xtc_app_is_shutdown_msg: the drain a child body forwards */
+#include "xtc_app.h"       /* xtc_app_is_shutdown_msg */
 #include "xtc_fs.h"        /* xtc_fs_close: the portable fd close */
 #include "xtc_log.h"       /* xtc_logf: a lost frame's only trace */
 #include "xtc_dst_inject.h" /* the planted fd-passing bugs (192-195) */
@@ -158,10 +158,15 @@ static int __xproc_fd_sock(int fd);
  * it is offered once, and a full mailbox refuses it and loses the
  * descriptor.  That is the one case where an fd message is dropped where
  * a plain one would have waited, and xtc_xproc(3) says so.
+ *
+ * `kind` says which side this is.  The parent's relay marks what a child
+ * sent (XTC_MK_RELAYED), so that no child can drain a part of its parent.
+ * The child's side passes on what its parent sent as an application's
+ * message (XTC_MK_APP), the parent's drain request included.
  */
 static int
 __xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
-    int fd_sock, int wait)
+    int fd_sock, int wait, int kind)
 {
 	int rc;
 
@@ -169,7 +174,7 @@ __xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
 	 * USER admission: the channel's back-pressure bounds them. */
 	if (fd >= 0) {
 		/* XTC_USER_SEND_OK: forwarded, offered once (above). */
-		rc = __xtc_send_owned_fd(to, *frame, flen, fd, fd_sock);
+		rc = __xtc_send_owned_fd(to, *frame, flen, fd, fd_sock, kind);
 		if (rc == XTC_OK)
 			*frame = NULL;
 		else
@@ -180,9 +185,10 @@ __xproc_relay_deliver(xtc_pid_t to, void **frame, size_t flen, int fd,
 		return XTC_OK;        /* nothing to deliver */
 	/* XTC_USER_SEND_OK: forwarded, waits for room. */
 	if (wait)
-		return xtc_send_wait(to, *frame, flen, -1);
+		return __xtc_send_wait_kind(to, *frame, flen, -1, kind);
 	/* XTC_USER_SEND_OK: forwarded; a refusal is the caller's. */
-	if ((rc = xtc_send_owned(to, *frame, flen)) == XTC_OK)
+	if ((rc = __xtc_send_user(NULL, to, *frame, flen, *frame, kind)) ==
+	    XTC_OK)
 		*frame = NULL;
 	return rc;
 }
@@ -482,8 +488,8 @@ child_pump_proc(void *a)
 			 * reading, the channel fills, and the parent's
 			 * xtc_xproc_send blocks.  The root's exit ends the wait
 			 * (XTC_E_INVAL), and its DOWN then ends the pump. */
-			(void)__xproc_relay_deliver(pp->root, &frame, flen,
-			    ffd, fsock, ffd < 0);
+			(void)__xproc_relay_deliver(pp->root, &frame, flen, ffd,
+			    fsock, ffd < 0, XTC_MK_APP);
 			if (frame != NULL)
 				__os_free(frame);
 			continue;
@@ -1184,7 +1190,7 @@ __shadow_relay_one(struct shadow_ctx *s, int64_t timeout_ns, int *eof)
 		/* An fd-carrying message is offered once, not waited for:
 		 * see __xproc_relay_deliver. */
 		drc = __xproc_relay_deliver(s->inbox_to, &frame, flen, ffd,
-		    fsock, ffd < 0);
+		    fsock, ffd < 0, XTC_MK_RELAYED);
 		if (drc != XTC_OK && drc != XTC_E_AGAIN)
 			s->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
@@ -2232,7 +2238,7 @@ __win_relay_one(struct xtc_xproc *p, int64_t timeout_ns)
 		 * costs that message and no more -- see __shadow_relay_one,
 		 * which carries the reasoning. */
 		drc = __xproc_relay_deliver(p->inbox_to, &frame, flen, ffd,
-		    fsock, ffd < 0);
+		    fsock, ffd < 0, XTC_MK_RELAYED);
 		if (drc != XTC_OK && drc != XTC_E_AGAIN)
 			p->inbox_to = XTC_PID_NONE;   /* really gone */
 		if (frame != NULL)
@@ -2641,7 +2647,7 @@ win_reader_thread(LPVOID a)
 				continue;
 			}
 			(void)__xproc_relay_deliver(r->root, &payload, plen,
-			    ffd, fsock, 0);
+			    ffd, fsock, 0, XTC_MK_APP);
 			if (payload != NULL)
 				__os_free(payload);
 			continue;
@@ -2651,7 +2657,8 @@ win_reader_thread(LPVOID a)
 		 * thread stops reading, so the parent's send blocks in turn.
 		 * The root's exit ends the wait. */
 		payload = buf;
-		(void)__xproc_relay_deliver(r->root, &payload, len, -1, 0, 1);
+		(void)__xproc_relay_deliver(r->root, &payload, len, -1, 0, 1,
+		    XTC_MK_APP);
 		if (payload != NULL)
 			__os_free(payload);
 	}
@@ -3089,15 +3096,17 @@ xtc_xproc_child_body(void *arg)
 	 * makes a supervised child process reachable at all: the parent's
 	 * only handle on it is this body's pid.
 	 *
-	 * Messages are taken with xtc_recv_match_ex for its msg_info, not
-	 * with xtc_recv, because forwarding makes the difference between a
-	 * library signal and an application message load-bearing.  The DOWN,
-	 * EXIT and ROOM layouts are public, so xtc_down_info accepts
-	 * any payload of the right shape: a caller that forwarded such bytes
-	 * would otherwise end the incarnation, and this body would report a
-	 * fate its child never had.  XTC_MSG_SYS is the discriminator the
-	 * library guarantees (no xtc_send can set it), and the header says so
-	 * already for every other DOWN reader.
+	 * The body looks at each message's kind, because forwarding makes
+	 * the difference between a library signal and an application message
+	 * load-bearing.  The DOWN, EXIT and ROOM layouts are public, so
+	 * xtc_down_info accepts any payload of the right shape: a caller
+	 * that forwarded such bytes would otherwise end the incarnation, and
+	 * this body would report a fate its child never had.
+	 *
+	 * A drain request that another child process sent here (sc.recv_to
+	 * of its body, or xtc_xproc_recv_from, names this pid) goes no
+	 * further, with sc.forward too: the channel carries bytes alone, so
+	 * the child would take it for its parent's.
 	 *
 	 * So: a SYS message that decodes as a DOWN is the child's fate; any
 	 * other SYS message (a ROOM notification, a start ack) is dropped
@@ -3108,12 +3117,12 @@ xtc_xproc_child_body(void *arg)
 	for (;;) {
 		void *m = NULL;
 		size_t n = 0;
-		xtc_msg_info_t mi = XTC_MSG_INFO_INIT;
 		xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+		int kind, mfd, pass;
 
-		if (xtc_recv_match_ex(0, NULL, NULL, &m, &n, &mi, -1) != XTC_OK)
+		if (__xtc_recv_kind(&m, &n, &kind, &mfd, -1) != XTC_OK)
 			continue;             /* a spurious wake: keep waiting */
-		if ((mi.flags & XTC_MSG_SYS) != 0) {
+		if (kind == XTC_MK_SYS) {
 			if (xtc_down_info(m, n, &di) == XTC_OK) {
 				__os_free(m);
 				/* A library signal never carries a descriptor,
@@ -3139,27 +3148,29 @@ xtc_xproc_child_body(void *arg)
 		 * see the forward note in xtc_xproc.h.
 		 *
 		 * A DESCRIPTOR GOES WITH ITS MESSAGE (2.5).  The receive above
-		 * uses a full-size out_info, so by the ownership rule this body
-		 * owns any descriptor the message carried, and the two features
-		 * davros asked for in this round are meant to combine: forward
-		 * carries requests, and a request names a fence or a step
-		 * buffer by descriptor.  So the forward is
-		 * xtc_xproc_send_fd, which duplicates the descriptor into the
-		 * child and leaves this process its own copy -- which is then
-		 * ours to close, whether the send succeeded, failed, or was
-		 * never made because forward is unset.  Closing it in every
-		 * case is what keeps a long-lived body (one per supervised
-		 * child, re-created per restart) from costing a descriptor per
-		 * message.
+		 * took any descriptor the message carried, so this body owns
+		 * it, and the two features davros asked for in this round are
+		 * meant to combine: forward carries requests, and a request
+		 * names a fence or a step buffer by descriptor.  So the
+		 * forward is xtc_xproc_send_fd, which duplicates the
+		 * descriptor into the child and leaves this process its own
+		 * copy -- which is then ours to close, whether the send
+		 * succeeded, failed, or was never made because forward is
+		 * unset.  Closing it in every case is what keeps a long-lived
+		 * body (one per supervised child, re-created per restart) from
+		 * costing a descriptor per message.
 		 */
-		if (sc.forward != 0 || xtc_app_is_shutdown_msg(m, n)) {
-			if (mi.fd >= 0)
-				(void)xtc_xproc_send_fd(child, m, n, mi.fd);
+		pass = sc.forward != 0;
+		if (xtc_app_is_shutdown_msg(m, n))
+			pass = __xtc_app_is_drain(m, n, kind);
+		if (pass) {
+			if (mfd >= 0)
+				(void)xtc_xproc_send_fd(child, m, n, mfd);
 			else
 				(void)xtc_xproc_send(child, m, n);
 		}
-		if (mi.fd >= 0)
-			__xtc_fdpass_close(mi.fd, __xproc_fd_sock(mi.fd));
+		if (mfd >= 0)
+			__xtc_fdpass_close(mfd, __xproc_fd_sock(mfd));
 		__os_free(m);
 	}
 }

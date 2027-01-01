@@ -6,6 +6,32 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): a child process could end a server or a supervisor in its parent
+
+A security fix.  An `xtc_app` asks a child to finish with a message of
+public bytes, `XTC_APP_SHUTDOWN_MSG`, and its receivers looked at the
+bytes alone.  A child process whose messages `xtc_xproc_recv_from` (or
+`xtc_xproc_sup_t.recv_to`) delivers to such a receiver could send the
+same bytes.  Measured with each of the four: a server of
+`xtc_svr_child_main` without `handle_info`, a nested supervisor
+(`xtc_sup_child_main`), a registry's reaper, and the body of another
+supervised child process (`xtc_xproc_child_body`, which passed the
+request on, so that process ended too).  Each ended cleanly, so a
+`TRANSIENT` spec did not restart it, and the nested supervisor did not
+restart its own `PERMANENT` child either.
+
+The parent's relay now marks what it delivers as a child's message, and
+those four receivers do not take such a message for a drain request.
+For an application nothing changes: the message arrives as before.  The
+parent's own drain still reaches a child process and everything in it.
+`xtc_app_is_shutdown_msg` sees bytes alone, so a receiver of the
+program's own that both drains and hears from a child compares the
+sender with the pid `xtc_xproc_recv_from` returned.
+
+`test_xproc` `/child_cannot_drain` tries all four in both directions and
+fails before.  `test_sim_forged_down` sends such messages across three
+loops; planted bug 312 takes one and is caught at the first seed.
+
 ## FIXED (main, 2.9.2): a supervised child whose restart failed was gone, and nothing said so
 
 Under `XTC_SUP_ONE_FOR_ONE` and `XTC_SUP_SIMPLE_OFO`, when a child died
@@ -122,13 +148,14 @@ been since 2.1.4 and 2.2.0, and only the library's own call, cast,
 reply, and request functions set it.  The library's receivers decide by
 that and never read it from the payload, the registry's reaper
 included.  (The drain request, `XTC_APP_SHUTDOWN_MSG`, is public and
-any process may send it, so it is still told by its bytes.)  A frame
-that a relay forwards from another process never carries a mark.  The
-markers and kind bytes are gone from the frames: a program that built
-these frames by hand to talk to a server (never documented) now reaches
-`handle_info`.  A server with no `handle_cast` gets an `xtc_svr_cast`
-in `handle_info`, now as the caller's bytes alone; through 2.9.1 the
-library's 16-byte frame came with them.
+any process of the program may send it, so it is still told by its
+bytes, but not in a child process's message: see the entry above.)  A
+frame that a relay forwards from another process never carries one of
+these marks.  The markers and kind bytes are gone from the frames: a
+program that built these frames by hand to talk to a server (never
+documented) now reaches `handle_info`.  A server with no `handle_cast`
+gets an `xtc_svr_cast` in `handle_info`, now as the caller's bytes
+alone; through 2.9.1 the library's 16-byte frame came with them.
 
 `test_xproc` `/child_cannot_forge` is the child and its forgeries,
 `test_svr` `/raw_send_verbatim` the plain sends, and `test_svr`
