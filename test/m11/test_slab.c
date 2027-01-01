@@ -810,6 +810,94 @@ test_concurrent(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A thread that outlives the caches it uses.  Its magazine for a cache
+ * that another thread destroyed must not serve the next cache, even one
+ * the allocator put at the same address: the slots in it point into
+ * unmapped chunks.  The hook gives every cache the same address, so the
+ * test does not rest on what malloc reuses.  And the magazines of dead
+ * caches must not use up the thread's table: the last of more caches
+ * than it has entries is still served from a magazine.
+ */
+#define SR_ROUNDS 12   /* over slab.c's TLS_MAGS, 8 */
+static _Alignas(128) unsigned char g_sr_mem[16384];
+static _Atomic int g_sr_turn;      /* even: main's turn, odd: the worker's */
+static int g_sr_foreign;   /* objects outside the cache that gave them */
+
+static void
+sr_wait_turn(int t)
+{
+	while (atomic_load_explicit(&g_sr_turn, memory_order_seq_cst) != t)
+		(void)__os_sleep_ns(20000);
+}
+
+static void *
+sr_aligned(size_t align, size_t sz)
+{
+	(void)align;
+	munit_assert_size(sz, <=, sizeof g_sr_mem);
+	return g_sr_mem;
+}
+
+static void
+sr_aligned_free(void *p)
+{
+	munit_assert_ptr_equal(p, g_sr_mem);
+}
+
+static void *
+sr_worker(void *arg)
+{
+	void *o[4];
+	int r, i;
+	(void)arg;
+	for (r = 0; r < SR_ROUNDS; r++) {
+		sr_wait_turn(2 * r + 1);
+		for (i = 0; i < 4; i++) {
+			o[i] = xtc_slab_alloc(g_slab);
+			if (xtc_slab_offset(g_slab, o[i]) == XTC_SLAB_OFF_NONE)
+				g_sr_foreign++;
+		}
+		for (i = 0; i < 4; i++)
+			xtc_slab_free(g_slab, o[i]);
+		xtc_slab_free(g_slab, xtc_slab_alloc(g_slab));
+		atomic_store_explicit(&g_sr_turn, 2 * r + 2, memory_order_seq_cst);
+	}
+	return NULL;
+}
+
+static MunitResult
+test_magazine_outlives_cache(const MunitParameter p[], void *d)
+{
+	struct __os_alloc_hook prev, hook;
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_DEFAULT;
+	xtc_slab_stats_t st = XTC_SLAB_STATS_INIT;
+	pthread_t th;
+	int r;
+	(void)p; (void)d;
+	opts.name = "outlived"; opts.obj_size = 128;
+	g_sr_foreign = 0;
+	munit_assert_int(__os_alloc_get_hook(&prev), ==, XTC_OK);
+	hook = prev;
+	hook.aligned = sr_aligned;
+	hook.aligned_free = sr_aligned_free;
+	munit_assert_int(__os_alloc_set_hook(&hook), ==, XTC_OK);
+	atomic_store_explicit(&g_sr_turn, 0, memory_order_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, sr_worker, NULL), ==, 0);
+	for (r = 0; r < SR_ROUNDS; r++) {
+		munit_assert_int(xtc_slab_create(&opts, &g_slab), ==, XTC_OK);
+		atomic_store_explicit(&g_sr_turn, 2 * r + 1, memory_order_seq_cst);
+		sr_wait_turn(2 * r + 2);
+		munit_assert_int(g_sr_foreign, ==, 0);
+		(void)xtc_slab_stat(g_slab, &st);
+		munit_assert_uint64(st.alloc_fast, ==, 1);
+		xtc_slab_destroy(g_slab);
+	}
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	munit_assert_int(__os_alloc_set_hook(&prev), ==, XTC_OK);
+	return MUNIT_OK;
+}
+
 /* ----- Magazine fast path vs involuntary preemption ---------- */
 
 /*
@@ -1323,6 +1411,7 @@ static MunitTest tests[] = {
 	{ "/offset_stable_across_growth", test_offset_stable_across_growth, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/shm_reclaim_single_process", test_shm_reclaim_single_process, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent",       test_concurrent,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/magazine_outlives_cache", test_magazine_outlives_cache, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_cross_thread", test_stats_cross_thread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_ctor_refused", test_stats_ctor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_scale",      test_stats_scale,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
