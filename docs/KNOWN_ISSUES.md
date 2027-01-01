@@ -6,6 +6,20 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): two lock files and two headers did not carry PostgreSQL's notice
+
+`src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
+they were ported from PostgreSQL code, and `AUTHORS` said that each such
+file carries the upstream notice.  Neither file did, and neither did
+`xtc_lwlock.h` or `xtc_lrlock.h`, which are installed.  All four now carry
+PostgreSQL's copyright lines and license text, and a sentence that says
+what was taken: the state word's layout, its flag names, and the sequence
+of an acquire for the lwlock, and the algorithm for the left-right lock.
+
+`debian/copyright` lists the four files, and also what it left out: munit
+(MIT, in the tests), `install-sh`, `config.guess`, `config.sub`, and
+`configure`.
+
 ## FIXED (2.1.16): on 32-bit Linux, file I/O past 2 GiB went to the wrong offset
 
 `configure` did not ask for large files, so on a 32-bit glibc host whose
