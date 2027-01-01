@@ -64,9 +64,9 @@
  *	  used: its descriptors are closed, so create a loop in the
  *	  callback).  Do not destroy an inherited xtc_xproc_t: that ends
  *	  the child it names, which is the parent's.  Leave any other
- *	  inherited handle that holds a descriptor alone (an xtc_fswatch or
- *	  an xtc_bdev, say): closing it closes what the child has under that
- *	  number.
+ *	  inherited handle that holds a descriptor alone (an xtc_fs_watch_t
+ *	  or an xtc_bdev_t, say): closing it closes what the child has under
+ *	  that number.
  *	  Signal handlers are inherited too, except that an app armed with
  *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  *
