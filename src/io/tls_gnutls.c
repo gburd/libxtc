@@ -152,6 +152,7 @@ map_again(struct xtc_tls *t, int rc)
  * string, keeps whatever the system's GnuTLS policy has already taken out.
  * ----------------------------------------------------------------------- */
 
+#if GNUTLS_VERSION_NUMBER >= 0x030603   /* gnutls_set_default_priority_append */
 #define SYSTEM_PRIO "@SYSTEM"
 #define VERS_FLOOR  SYSTEM_PRIO ":-VERS-TLS1.0:-VERS-TLS1.1"
 
@@ -192,7 +193,7 @@ default_is_system(void)
 }
 
 /* A whole priority string, which begins with '@', or what to append to
- * the default one, which begins with ':'. */
+ * the default one, which begins with ':'.  0 is no limit. */
 static const char *
 version_priority(int min_version, int max_version)
 {
@@ -204,6 +205,34 @@ version_priority(int min_version, int max_version)
 		p = VERS_FLOOR ":-VERS-TLS1.3";
 	return default_is_system() ? p : p + sizeof SYSTEM_PRIO - 1;
 }
+
+static int
+set_priority(gnutls_session_t s, const char *p)
+{
+	return p[0] == '@' ? gnutls_priority_set_direct(s, p, NULL)
+	                   : gnutls_set_default_priority_append(s, p + 1, NULL, 0);
+}
+#else
+/* An older GnuTLS cannot append to its default priority.  Requiring a newer
+ * one is not for a patch release, so there the priorities stay as they were
+ * through 2.1.15, and TLS 1.0 and 1.1 stay on.  NULL is the default. */
+static const char *
+version_priority(int min_version, int max_version)
+{
+	if (min_version == XTC_TLS_VER_13)
+		return "NORMAL:-VERS-TLS1.2";
+	if (max_version == XTC_TLS_VER_12)
+		return "NORMAL:-VERS-TLS1.3";
+	return min_version == 0 && max_version == 0 ? NULL : "NORMAL";
+}
+
+static int
+set_priority(gnutls_session_t s, const char *p)
+{
+	return p != NULL ? gnutls_priority_set_direct(s, p, NULL)
+	                 : gnutls_set_default_priority(s);
+}
+#endif
 
 /* -------------------------------------------------------------------------
  * ALPN wire form -> array of gnutls_datum_t (name pointers reference a
@@ -322,7 +351,8 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
-	c->priority = version_priority(vmin, vmax);
+	c->priority = opts == NULL ? version_priority(0, 0)
+	    : version_priority(opts->min_version, opts->max_version);
 
 	if (gnutls_certificate_allocate_credentials(&c->cred) != 0) {
 		__os_free(c);
@@ -430,12 +460,7 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 		return XTC_E_INTERNAL;
 	}
 
-	if (ctx->priority[0] == '@')
-		rc = gnutls_priority_set_direct(t->session, ctx->priority,
-		    NULL);
-	else
-		rc = gnutls_set_default_priority_append(t->session,
-		    ctx->priority + 1, NULL, 0);
+	rc = set_priority(t->session, ctx->priority);
 	if (rc != GNUTLS_E_SUCCESS)
 		goto fail;
 

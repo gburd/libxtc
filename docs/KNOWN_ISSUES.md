@@ -158,6 +158,13 @@ in an allowlist policy file as well.  `test_tls_server` `/system_policy`
 checks the allowlist, because GnuTLS's call for appending to the default
 ignores it (3.8.9).
 
+A GnuTLS older than 3.6.3 cannot append to its default priority, and this
+line still builds with one.  There the priorities are what they were, and
+the defect stays: TLS 1.0 and 1.1 are accepted whatever `min_version` is,
+and with `max_version` `XTC_TLS_VER_12` `xtc_tls_create` fails, as before
+(measured with 3.5.19 and 3.6.2).  Build with 3.6.3 or later to have the
+fix.  The development releases refuse an older one.
+
 A peer that speaks only TLS 1.0 or 1.1 can no longer connect, and a
 GnuTLS server with a `min_version` of TLS 1.3 now accepts a client that
 speaks only 1.3, which it refused.  OpenSSL, LibreSSL, BoringSSL, and

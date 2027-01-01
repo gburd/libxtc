@@ -228,7 +228,8 @@ typedef int (*xtc_tls_passphrase_cb_t)(char *buf, int size, void *userdata);
  *                or XTC_TLS_VER_13.  0 means TLS 1.2; on OpenSSL it
  *                means the library's own default, which a system's
  *                openssl.cnf can set, and @SECLEVEL=0 in cipher_list
- *                lowers to TLS 1.0.
+ *                lowers to TLS 1.0.  A GnuTLS older than 3.6.3 accepts
+ *                TLS 1.0 and 1.1 whatever this is.
  *
  *   max_version  Maximum TLS version to offer.  0 means the newest the
  *                backend has (TLS 1.3; 1.2 on SChannel).  A value that

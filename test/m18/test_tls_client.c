@@ -52,6 +52,15 @@
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#if defined(XTC_TLS_BACKEND_GNUTLS)
+#include <gnutls/gnutls.h>
+#if GNUTLS_VERSION_NUMBER < 0x030603
+/* It has nothing above TLS 1.2, and a context that asks for that limit
+ * cannot make a connection with it: ask for none. */
+#undef XTC_TLS_VER_12
+#define XTC_TLS_VER_12 0
+#endif
+#endif
 
 /*
  * Per-process certificate paths.  They were fixed "/tmp/xtc-tls3-*.pem"
