@@ -81,6 +81,7 @@
 
 #include "munit.h"
 #include "xtc_int.h"
+#include "xtc_atomic.h"
 #include "xtc_tls.h"
 
 #if defined(XTC_TLS_ENABLED)
@@ -88,7 +89,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1789,13 +1789,14 @@ test_revoked_client(const MunitParameter p[], void *d)
 static void *
 swap_crls(void *arg)
 {
+	int32_t *stop = arg;
 	char from[2][300], next[300];
 	int i;
 
 	(void)snprintf(from[0], sizeof from[0], "%s/good.pem", CRL_DIR);
 	(void)snprintf(from[1], sizeof from[1], "%s/revoked.pem", CRL_DIR);
 	(void)snprintf(next, sizeof next, "%s/next.pem", CRL_DIR);
-	for (i = 0; !atomic_load((atomic_int *)arg); i++)
+	for (i = 0; !xtc_atomic_load_i32(stop, xtc_mo_acquire); i++)
 		if (link(from[i & 1], next) == 0)
 			(void)rename(next, P_CRL);
 	return NULL;
@@ -1813,7 +1814,7 @@ test_crl_swapped(const MunitParameter p[], void *d)
 	    NULL, NULL, NULL, NULL, NULL };
 	xtc_tls_ctx_t *cc;
 	struct saved ses;
-	atomic_int stop = 0;
+	int32_t stop = 0;
 	pthread_t tid;
 	int i, r, can, refused = 0;
 
@@ -1839,7 +1840,7 @@ test_crl_swapped(const MunitParameter p[], void *d)
 			xtc_tls_ctx_destroy(s.ctx);
 			s.ctx = NULL;
 		}
-		atomic_store(&stop, 1);
+		xtc_atomic_store_i32(&stop, 1, xtc_mo_release);
 		(void)pthread_join(tid, NULL);
 		xtc_tls_ctx_destroy(cc);
 		munit_assert_int(refused, >, 0);
