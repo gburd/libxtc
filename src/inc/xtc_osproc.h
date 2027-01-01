@@ -62,8 +62,9 @@
  *	  default logger, if its sink_fd was closed, writes to stderr, and a
  *	  loop or an xtc_osproc_t that the parent made can be destroyed (not
  *	  used: its descriptors are closed, so create a loop in the
- *	  callback).  Leave any other inherited handle that holds a
- *	  descriptor alone (an xtc_fswatch or an xtc_bdev, say): closing it
+ *	  callback).  Do not destroy an inherited xtc_xproc_t: that ends
+ *	  the child it names, which is the parent's.  Leave any other
+ *	  inherited handle that holds a descriptor alone (an xtc_fswatch or an xtc_bdev, say): closing it
  *	  closes what the child has under that number.
  *	  Signal handlers are inherited too, except that an app armed with
  *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.

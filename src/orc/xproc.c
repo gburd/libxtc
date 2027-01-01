@@ -930,9 +930,9 @@ __xproc_os_release(struct __xproc_os *h)
 	if (h == NULL)
 		return;
 	if (xtc_atomic_fetch_sub_i32(&h->refs, 1, xtc_mo_acq_rel) == 1) {
-		xtc_osproc_destroy(h->os);
-		if (h->gc_anchor >= 0)
+		if (h->gc_anchor >= 0 && !__xtc_osproc_fds_gone(h->os))
 			(void)close(h->gc_anchor);
+		xtc_osproc_destroy(h->os);
 		__os_free(h);
 	}
 }
