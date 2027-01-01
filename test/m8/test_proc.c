@@ -1929,38 +1929,107 @@ test_fault_keeps_signal_mask(const MunitParameter p[], void *d)
 #endif
 }
 
-/* at-exit hooks run LIFO on a normal proc exit. */
-static _Atomic int g_atx_order;
-static _Atomic int g_atx_a, g_atx_b;
-static void atx_a(void *u) { (void)u; atomic_store(&g_atx_a, atomic_fetch_add(&g_atx_order, 1) + 1); }
-static void atx_b(void *u) { (void)u; atomic_store(&g_atx_b, atomic_fetch_add(&g_atx_order, 1) + 1); }
-static void atx_proc(void *arg)
+/*
+ * At-exit hooks run LIFO on a normal proc exit, and the proc's exit is not
+ * reported until they have run.  So a link, a spawn_link, and a monitor
+ * made while one runs are all reported, after its last message and with
+ * the real exit code.
+ */
+#define ATX_CODE 7
+static int g_atx_order;
+static int g_atx_a, g_atx_b, g_atx_link, g_atx_spawn;
+static xtc_loop_t *g_atx_loop;
+static xtc_pid_t   g_atx_peer, g_atx_self;
+static char        g_atx_got[2][16];    /* what each process was told */
+
+/* Record messages until one says that the exiting process is down: 'l' the
+ * callback's last message, 'E' its EXIT, 'D' its DOWN, '?' a wrong one. */
+static void
+atx_listen(char *got, char until)
+{
+	xtc_down_info_t di;
+	void *m;
+	size_t n, i = strlen(got);
+
+	while (i < 15 && (i == 0 || got[i - 1] != until) &&
+	    xtc_recv(&m, &n, 2000LL * 1000 * 1000) == XTC_OK) {
+		di = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
+		if (xtc_down_decode_ex(m, n, &di) != XTC_OK)
+			got[i] = 'l';
+		else if (!xtc_pid_eq(di.pid, g_atx_self) ||
+		    di.kind != XTC_DOWN_KIND_EXIT || di.reason != ATX_CODE)
+			got[i] = '?';
+		else
+			got[i] = di.ref == 0 ? 'E' : 'D';
+		i++;
+		xtc_free(m);
+	}
+}
+static void
+atx_child(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_trap_exit(1);
+	atx_listen(g_atx_got[1], 'E');
+}
+static void
+atx_a(void *u)
+{
+	(void)u;
+	g_atx_a = ++g_atx_order;
+}
+static void
+atx_b(void *u)
+{
+	(void)u;
+	g_atx_link = xtc_link(g_atx_peer);
+	g_atx_spawn = xtc_proc_spawn_link(g_atx_loop, atx_child, NULL, NULL,
+	    NULL);
+	g_atx_b = ++g_atx_order;
+	(void)xtc_proc_sleep(20LL * 1000 * 1000);   /* the peer monitors us */
+	(void)xtc_send(g_atx_peer, "last", 4);
+}
+static void
+atx_peer(void *arg)
+{
+	(void)arg;
+	(void)xtc_proc_trap_exit(1);
+	while (g_atx_b == 0)
+		(void)xtc_proc_sleep(1000 * 1000);
+	munit_assert_int(xtc_monitor(g_atx_self, NULL), ==, XTC_OK);
+	atx_listen(g_atx_got[0], 'D');
+}
+static void
+atx_proc(void *arg)
 {
 	(void)arg;
 	munit_assert_int(xtc_proc_at_exit(atx_a, NULL), ==, XTC_OK);
 	munit_assert_int(xtc_proc_at_exit(atx_b, NULL), ==, XTC_OK);
-	/* return -> normal exit -> hooks run */
+	(void)xtc_exit_self(ATX_CODE);
 }
 
 static MunitResult
 test_proc_at_exit(const MunitParameter p[], void *d)
 {
-	xtc_loop_t *loop = NULL;
 	xtc_proc_opts_t opts = XTC_PROC_OPTS_INIT;
-	xtc_pid_t pid;
 	(void)p; (void)d;
-	atomic_store(&g_atx_order, 0);
-	atomic_store(&g_atx_a, 0);
-	atomic_store(&g_atx_b, 0);
-	munit_assert_int(xtc_loop_init(&loop), ==, XTC_OK);
+	g_atx_order = g_atx_a = g_atx_b = 0;
+	memset(g_atx_got, 0, sizeof g_atx_got);
+	munit_assert_int(xtc_loop_init(&g_atx_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_atx_loop, atx_peer, NULL, NULL,
+	    &g_atx_peer), ==, XTC_OK);
 	opts.name = "atx";
-	munit_assert_int(xtc_proc_spawn(loop, atx_proc, NULL, &opts, &pid),
-	    ==, XTC_OK);
-	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-	munit_assert_int(xtc_loop_fini(loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_atx_loop, atx_proc, NULL, &opts,
+	    &g_atx_self), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(g_atx_loop), ==, XTC_OK);
+	(void)xtc_loop_fini(g_atx_loop);
 	/* Both ran; LIFO -> b (registered second) ran first. */
-	munit_assert_int(atomic_load(&g_atx_b), ==, 1);
-	munit_assert_int(atomic_load(&g_atx_a), ==, 2);
+	munit_assert_int(g_atx_b, ==, 1);
+	munit_assert_int(g_atx_a, ==, 2);
+	munit_assert_int(g_atx_link, ==, XTC_OK);
+	munit_assert_int(g_atx_spawn, ==, XTC_OK);
+	munit_assert_string_equal(g_atx_got[0], "lED");
+	munit_assert_string_equal(g_atx_got[1], "E");
 	return MUNIT_OK;
 }
 

@@ -6,6 +6,53 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
+
+`xtc_monitor` and `xtc_link` looked the target up, and then put an entry
+on the target's list.  A target on another loop that exited between the
+two had no list left to put it on.  The entry was dropped, the call
+returned `XTC_OK`, and no DOWN or EXIT ever came, so a caller that waited
+for one without a timeout waited for good.  Found in a review of the
+whole library; every 2.1 release through 2.1.15 has it.
+
+Measured on a 32-CPU Linux host with 2.1.15, with a target that exits at
+a random moment around the call: 120 of 20,000 deaths lost by
+`xtc_monitor`, and 167 of 20,000 by `xtc_link`.
+
+The registry was hit through the same call.  A name registered with
+`xtc_reg_register_mon` is dropped when the reaper gets the DOWN for its
+process, so a DOWN that never came left the name of a dead process in
+the registry (288 of 100,000), and a restarted server was refused its
+own name.
+
+`xtc_proc_spawn_monitor` and `xtc_proc_spawn_link` make the relationship
+before the child can run, so the child's exit was always reported.  The
+caller's was not, if it called `xtc_proc_spawn_link` in an at-exit
+callback of its own (`xtc_proc_at_exit`), and the same held for
+`xtc_link` there: both returned `XTC_OK`, and the other process never
+heard of the caller's exit, which was about to come.
+
+Now the one test that counts is the one made under the target's table
+lock as the entry goes on its list: whether the target's exit has still to
+report to that list.  If it has reported already, `xtc_monitor` sends the
+caller the `XTC_DOWN_NOPROC` DOWN it has always sent for a target already
+gone, and `xtc_link` removes the caller's entry and returns
+`XTC_E_INVAL`, as it always did for one.  A failed allocation of the
+target's entry, or of that DOWN, is now `XTC_E_NOMEM` instead of
+`XTC_OK`.
+
+Change to note: a process that is running its at-exit callbacks has still
+to report, so it can link and monitor, and be linked and monitored.  A
+monitor taken then used to get `XTC_DOWN_NOPROC` at once, before the last
+messages those callbacks send, and while the process still held what they
+release.  It now gets the DOWN after them, with the real exit code.
+
+`test_proc_link_race` and `test_reg` race the exit with threads,
+`test_proc` `/m8/proc/proc_at_exit` links, spawns, and is monitored during
+an at-exit callback, `test_oom_sweep` fails each allocation, and
+`test_sim_composition` counts every DOWN and EXIT under the simulator
+(planted as 297 and 298).
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

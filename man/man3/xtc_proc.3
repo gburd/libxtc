@@ -698,6 +698,19 @@ message
 decode with
 .Fn xtc_down_decode_ex Pc
 for every linked exit, normal or not.
+.Dv XTC_OK
+means that the link is made and that each end's exit will reach the
+other, however soon it comes.  That holds while either of them runs its
+.Fn xtc_proc_at_exit
+callbacks: its exit is reported after they end.
+A process that is gone, or whose exit completes during the call, is
+.Er XTC_E_INVAL
+and no link.  (Through 2.1.15, one that exited during the call, and a
+link made in the caller's own at-exit callback, could be
+.Dv XTC_OK
+with no link behind it.)
+.Er XTC_E_NOMEM
+makes no link either.
 .Fn xtc_unlink
 removes the link, both ends of it: after it returns, neither proc's exit
 kills the other or sends it an
@@ -731,6 +744,23 @@ creates a unidirectional monitor.  The watcher receives a
 message
 .Po Vt {kind='D', ref, pid, reason} Pc
 when the monitored process exits.
+A process that is already gone, or whose exit completes during the call,
+is not an error: the watcher receives its DOWN at once, with the reason
+.Dv XTC_DOWN_NOPROC .
+One that is running its
+.Fn xtc_proc_at_exit
+callbacks is not gone yet: its DOWN comes after they end, with its real
+reason.  (Through 2.1.15, that was
+.Dv XTC_DOWN_NOPROC
+at once, while the process still held what its callbacks release.)
+.Dv XTC_OK
+therefore means that one DOWN is or will be sent.  (Through 2.1.15, a
+process that exited during the call could send none.)
+.Er XTC_E_NOMEM
+monitors nothing.  An
+.Fn xtc_proc_at_exit
+callback of the caller can wait for no DOWN: the mailbox of a process
+that is exiting takes no more messages.
 DOWN and EXIT messages are not subject to
 .Fa mailbox_cap :
 they are bounded by the number of monitors and links, so a watcher

@@ -402,6 +402,87 @@ test_reg_mon_no_silent_loss(const MunitParameter p[], void *d)
 }
 
 /*
+ * A name registered with xtc_reg_register_mon goes when its proc does, also
+ * when the proc exits while the reaper is monitoring it.  The reaper has
+ * a loop of its own, and each proc exits after a pseudo-random spin.
+ */
+#define MR_PROCS 20000
+
+static xtc_exec_t *g_mr_exec;
+static xtc_reg_t *g_mr_reg;
+static atomic_int g_mr_put_failed;
+static int g_mr_stale;
+
+static void
+mr_proc(void *arg)
+{
+	unsigned i = (unsigned)(uintptr_t)arg;
+	volatile unsigned k;
+	char name[32];
+
+	(void)snprintf(name, sizeof name, "mr-%u", i);
+	if (xtc_reg_register_mon(g_mr_reg, name, xtc_self()) !=
+	    XTC_OK)
+		atomic_fetch_add_explicit(&g_mr_put_failed, 1, memory_order_relaxed);
+	for (k = 0; k < i * 2654435761u % 3000; k++)
+		;
+}
+
+static void
+mr_driver(void *arg)
+{
+	xtc_pid_t pid;
+	char name[32];
+	void *m;
+	size_t n;
+	unsigned i;
+	int tries = 0;
+	(void)arg;
+
+	/* A put before the reaper runs is a plain put, by design. */
+	(void)xtc_proc_sleep(50LL * 1000 * 1000);
+	for (i = 0; i < MR_PROCS; i++) {
+		if (xtc_proc_spawn_monitor(xtc_exec_loop(g_mr_exec, 1), mr_proc,
+		        (void *)(uintptr_t)i, NULL, &pid, NULL) != XTC_OK ||
+		    xtc_recv(&m, &n, -1) != XTC_OK)
+			break;
+		free(m);
+	}
+	/* The reaper drops them in order; give a slow host 10 s in all. */
+	for (i = 0; i < MR_PROCS; i++) {
+		(void)snprintf(name, sizeof name, "mr-%u", i);
+		while (xtc_reg_whereis(g_mr_reg, name, &pid) == XTC_OK &&
+		    tries++ < 2000)
+			(void)xtc_proc_sleep(5LL * 1000 * 1000);
+		if (xtc_reg_whereis(g_mr_reg, name, &pid) == XTC_OK)
+			g_mr_stale++;
+	}
+	(void)xtc_exec_stop(g_mr_exec);
+}
+
+static MunitResult
+test_reg_mon_exit_race(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	atomic_store(&g_mr_put_failed, 0);
+	g_mr_stale = 0;
+	munit_assert_int(xtc_reg_create(&g_mr_reg), ==, XTC_OK);
+	munit_assert_int(xtc_exec_init(&g_mr_exec, 3), ==,
+	    XTC_OK);
+	xtc_exec_set_service_mode(g_mr_exec, 1);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(g_mr_exec, 2),
+	    xtc_reg_reaper, g_mr_reg, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(xtc_exec_loop(g_mr_exec, 0), mr_driver,
+	    NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_exec_run(g_mr_exec), ==, XTC_OK);
+	(void)xtc_exec_fini(g_mr_exec);
+	xtc_reg_destroy(g_mr_reg);
+	munit_assert_int(g_mr_put_failed, ==, 0);
+	munit_assert_int(g_mr_stale, ==, 0);
+	return MUNIT_OK;
+}
+
+/*
  * E-M11: lookups stay O(1) as the table grows.  Before 1.55.1 the 256
  * buckets were fixed, so at 200k names every whereis walked a ~780-node
  * chain: ~100x the cost at 1k names (measured 47 ns at 100 names, 5.1 us
@@ -501,6 +582,7 @@ static MunitTest tests[] = {
 	{ "/reg_dup_keys", test_reg_dup_keys, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reg_crash_aware", test_reg_crash_aware, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reg_mon_no_silent_loss", test_reg_mon_no_silent_loss, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reg_mon_exit_race", test_reg_mon_exit_race, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m10.5/reg", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };
