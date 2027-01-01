@@ -157,6 +157,16 @@ documented) now reaches `handle_info`.  A server with no `handle_cast`
 gets an `xtc_svr_cast` in `handle_info`, now as the caller's bytes
 alone; through 2.9.1 the library's 16-byte frame came with them.
 
+One thing that used to work does not any more: passing a call or a cast
+on by its bytes.  A router that took an `xtc_svr_call` with `xtc_recv`
+and sent the bytes to the real server with `xtc_send` got its caller an
+answer; now the server's `handle_info` gets them and the call times out.
+An `xtc_svr_cast` to an `xtc_xproc_child_body` with
+`xtc_xproc_sup_t.forward` set reached `handle_cast` of a server at the
+child process's root; now it reaches `handle_info`.  Neither was
+documented.  A router has to be a server whose `handle_call` calls the
+real one, and a child process is sent plain messages.
+
 `test_xproc` `/child_cannot_forge` is the child and its forgeries,
 `test_svr` `/raw_send_verbatim` the plain sends, and `test_svr`
 `/inproc_reply_not_spoofed` the same-process form; each fails before.
