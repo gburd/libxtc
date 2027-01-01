@@ -899,6 +899,90 @@ test_magazine_outlives_cache(const MunitParameter p[], void *d)
 }
 
 /*
+ * Destroy runs the destructor on the objects still allocated and on no
+ * others: not on one that sits free in the magazine of another live
+ * thread, and not on a slot whose constructor refused.  The destructor
+ * sees the object as the program left it; destroy used to clear the
+ * second word of every slot first.
+ */
+struct ld_obj {
+	void *tag;
+	void *second;
+};
+static int g_ld_live, g_ld_bad, g_ld_refuse;
+
+static int
+ld_ctor(void *obj, void *user)
+{
+	(void)obj; (void)user;
+	return g_ld_refuse ? XTC_E_INVAL : XTC_OK;
+}
+
+static void
+ld_dtor(void *obj, void *user)
+{
+	struct ld_obj *o = obj;
+	(void)user;
+	if (o->tag == &g_ld_live && o->second == &g_ld_bad)
+		g_ld_live++;
+	else
+		g_ld_bad++;
+	o->tag = o->second = NULL;
+}
+
+static void *
+ld_worker(void *arg)
+{
+	struct ld_obj *o;
+	(void)arg;
+	o = xtc_slab_alloc(g_slab);
+	o->tag = &g_ld_live;
+	o->second = &g_ld_bad;
+	xtc_slab_free(g_slab, o);
+	atomic_store_explicit(&g_sr_turn, 1, memory_order_seq_cst);
+	sr_wait_turn(2);           /* alive while main destroys the cache */
+	return NULL;
+}
+
+static MunitResult
+test_destroy_live_objects(const MunitParameter p[], void *d)
+{
+	static const size_t aligns[] = { 8, 64 };
+	static const unsigned flags[] = { 0, XTC_SLAB_REDZONE,
+		XTC_SLAB_NO_MAGAZINE };
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_DEFAULT;
+	struct ld_obj *o;
+	pthread_t th;
+	int i;
+	(void)p; (void)d;
+	opts.name = "live-objects"; opts.obj_size = sizeof *o;
+	opts.ctor = ld_ctor; opts.dtor = ld_dtor;
+	for (i = 0; i < 6; i++) {
+		opts.align = aligns[i % 2];
+		opts.flags = flags[i / 2];
+		g_ld_live = g_ld_bad = g_ld_refuse = 0;
+		atomic_store_explicit(&g_sr_turn, 0, memory_order_seq_cst);
+		munit_assert_int(xtc_slab_create(&opts, &g_slab), ==, XTC_OK);
+		munit_assert_int(pthread_create(&th, NULL, ld_worker, NULL), ==,
+		    0);
+		sr_wait_turn(1);
+		munit_assert_int(g_ld_live, ==, 1);      /* the worker's free */
+		g_ld_refuse = 1;
+		munit_assert_null(xtc_slab_alloc(g_slab));
+		g_ld_refuse = 0;
+		munit_assert_not_null((o = xtc_slab_alloc(g_slab)));
+		o->tag = &g_ld_live;
+		o->second = &g_ld_bad;
+		xtc_slab_destroy(g_slab);
+		munit_assert_int(g_ld_live, ==, 2);      /* and the live one */
+		munit_assert_int(g_ld_bad, ==, 0);
+		atomic_store_explicit(&g_sr_turn, 2, memory_order_seq_cst);
+		munit_assert_int(pthread_join(th, NULL), ==, 0);
+	}
+	return MUNIT_OK;
+}
+
+/*
  * A thread that exits gives the slots in its magazines back, so a reap
  * can release every chunk once nothing is in use.  So does an object
  * that a key destructor of the program's own frees after libxtc's has
@@ -1468,6 +1552,7 @@ static MunitTest tests[] = {
 	{ "/shm_reclaim_single_process", test_shm_reclaim_single_process, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/concurrent",       test_concurrent,       NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/magazine_outlives_cache", test_magazine_outlives_cache, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_live_objects", test_destroy_live_objects, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/thread_exit_returns_slots", test_thread_exit_returns_slots, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_cross_thread", test_stats_cross_thread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stats_ctor_refused", test_stats_ctor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

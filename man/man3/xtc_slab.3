@@ -78,9 +78,21 @@ A thread that exits gives the objects in its magazines back to their
 caches.
 .Pp
 .Sy Constructor / destructor :
-optional callbacks run once per object lifetime.  Constructor on
-the first time an object is pulled from a slot; destructor at
-cache destroy or chunk reap.
+optional callbacks.
+The constructor runs on every
+.Fn xtc_slab_alloc ,
+on memory whose contents are undefined.
+If it returns anything but
+.Dv XTC_OK ,
+the alloc returns
+.Dv NULL
+and the destructor does not run for that object.
+The destructor runs on every
+.Fn xtc_slab_free .
+.Fn xtc_slab_destroy
+runs it once on each object of a process-local cache that is still
+allocated, and leaves the object's contents alone before that.
+A reap runs neither.
 .Pp
 .Sy Storage modes:
 .Bl -tag -width "XTC_SLAB_PROCESS_LOCAL" -offset indent
